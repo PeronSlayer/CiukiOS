@@ -191,3 +191,25 @@ name before interpreting a bound family record. It refuses a ViRGE record;
 the original Trident DDX view and its rendering callbacks are unchanged.
 See ../s3v/PATCHES.md for the complete ViRGE build-copy change list and
 unchanged production admission requirements.
+
+## Round 12: scoped ordinary resource deletion
+
+The native-only whole-server build view now registers paired pre-unlink and
+post-destructor guards for contexts, drawables and fullscreen resources. The
+guard closes admission on the same shared DRI1 server/DMA device, proves idle
+once and prepares the retiring context's lock using CAS. Its completion hook
+ends only that scope; it neither closes the file nor reclaims its grants.
+Original DDX callbacks/destructors retain their order. A destructor reuses the
+scope's proof without a second fallible idle after DIX has unlinked its handle.
+Nested resource deletion pairs independently and cannot reopen admission while
+an outer destructor is active. Failed preflight preserves the native handle,
+tag, private and reference count for retry, including after generation loss.
+
+Additional checked native-view changes: DRIDestroyDrawable validates the
+screen/resource/private and decrements refCount only for nonfinal references;
+the final reference reports whether guarded resource deletion succeeded.
+DRICloseFullScreen validates its screen and reports actual guarded deletion
+rather than returning unconditional success. Raw DMA admission is also closed
+for the scope. No original byte or manifest changes. The original unguarded
+AddResource OOM path remains a separate creation-time lifetime requirement.
+These changes supply no physical provider, full D5 or runtime admission.

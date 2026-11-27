@@ -268,10 +268,10 @@ definitions, not the SiS300 grammar.
 
 | Family | Recovered / verified here | Still partial or absent |
 | --- | --- | --- |
-| ViRGE | Original Mesa release; historical DRM and complete DDX directory; all 14 client units plus complete matching core link; bounded staging/error rollback; explicit original SAREA field conversion; whole three-unit DRI host provider and shared native GLX/window/protocol services; actual 28-import shared DMA/SAREA adapter and kernel context/file ownership; whole original DRI DDX host/target binding with eight GLX templates, all 17 setup allocation failures, exact retained DMA INIT, staging-only buffer views, PCI-owner error handling and busy/revoke/lower-cleanup retention; mandatory verified-DMA publication, idle-before-alias-revoke reclaim, retained grant rollback and one stable final drain with retryable rejected-INIT cleanup; serialized copied 608-to-616 client-state submission with original client/DDX/kernel host and i386 layout oracles; colour primitive model and copied colour-state stream validator bound to the original DMA host gate; author-only notices accepted by the owner in Round 9; authenticated native client/file cleanup before DIX destruction, per-file alias/grant reclaim through the original ViRGE semaphore path, retained failure/revocation and foreign-file isolation | Production client/server SAREA lifetime and transport admission; target/WGL packaging, production DDX and physical BO/MMIO/registry owner binding, full D5 state/resource verifier and owner/revoke/hang integration; textures/depth/other states; board evidence |
+| ViRGE | Original Mesa release; historical DRM and complete DDX directory; all 14 client units plus complete matching core link; bounded staging/error rollback; explicit original SAREA field conversion; whole three-unit DRI host provider and shared native GLX/window/protocol services; actual 28-import shared DMA/SAREA adapter and kernel context/file ownership; whole original DRI DDX host/target binding with eight GLX templates, all 17 setup allocation failures, exact retained DMA INIT, staging-only buffer views, PCI-owner error handling and busy/revoke/lower-cleanup retention; mandatory verified-DMA publication, idle-before-alias-revoke reclaim, retained grant rollback and one stable final drain with retryable rejected-INIT cleanup; serialized copied 608-to-616 client-state submission with original client/DDX/kernel host and i386 layout oracles; colour primitive model and copied colour-state stream validator bound to the original DMA host gate; author-only notices accepted by the owner in Round 9; authenticated native client/file cleanup before DIX destruction, per-file alias/grant reclaim through the original ViRGE semaphore path, retained failure/revocation and foreign-file isolation; scoped ordinary context/drawable/fullscreen cleanup with one idle proof and retained preflight refusal | Production client/server SAREA lifetime and transport admission; target/WGL packaging, production DDX and physical BO/MMIO/registry owner binding, full D5 state/resource verifier and owner/revoke/hang integration; textures/depth/other states; board evidence |
 | Trio3D/2X | Existing 2D path and bounded source search | Exact 3D engine/source coverage; no model triangle or runtime admission |
 | NV03 Riva 128 | Utah release names, upload date, primary architecture/status records; exact Debian 0.0-cvs-20010702-3 inventory/path | Archive/CVS bytes, SHA-256, file licences, matching Mesa core, renderer and entire platform port |
-| Trident | Original Mesa release, historical DRM skeleton and whole DDX/server source; all five client units and matching core link; the same complete DRI host provider, actual 28-import DMA/SAREA device adapter and guarded native teardown as ViRGE; original HIDE_X_CONTEXT swaps and three setup OOM rollbacks; complete original DRI DDX host/target-object binding with immutable version/exact register descriptors, native deferred loader startup, all fifteen setup OOM paths and retained DDX visual/info lifetime; i1/XP application colour triangles/quads; bounded Mesa CPU fallback for primitive/state/texture/depth paths; independent kernel decoder of both copied colour grammars with owned-surface/clip/vertex checks; copied submission and ordered colour execution on the existing shared DMA core, real context/file checks, bounded drain/deadline, retained write/revoke/idle failures and host pixel model; authenticated native client/file teardown, contextless alias/grant reclaim, native generation reuse and stable per-file destructor proofs | Hardware texture/depth, other Blade encodings, target/WGL packaging, production DDX and physical BO/MMIO/registry owner binding, full verifier/owner/revoke/hang integration and exact-chip evidence |
+| Trident | Original Mesa release, historical DRM skeleton and whole DDX/server source; all five client units and matching core link; the same complete DRI host provider, actual 28-import DMA/SAREA device adapter and guarded native teardown as ViRGE; original HIDE_X_CONTEXT swaps and three setup OOM rollbacks; complete original DRI DDX host/target-object binding with immutable version/exact register descriptors, native deferred loader startup, all fifteen setup OOM paths and retained DDX visual/info lifetime; i1/XP application colour triangles/quads; bounded Mesa CPU fallback for primitive/state/texture/depth paths; independent kernel decoder of both copied colour grammars with owned-surface/clip/vertex checks; copied submission and ordered colour execution on the existing shared DMA core, real context/file checks, bounded drain/deadline, retained write/revoke/idle failures and host pixel model; authenticated native client/file teardown, contextless alias/grant reclaim, native generation reuse and stable per-file destructor proofs; scoped ordinary cleanup and drawable/fullscreen refusal propagation | Hardware texture/depth, other Blade encodings, target/WGL packaging, production DDX and physical BO/MMIO/registry owner binding, full verifier/owner/revoke/hang integration and exact-chip evidence |
 | i740 | Primary Intel/DRI/XFree86/Utah search; Mesa inventories; cached Intel 290617-003 API/performance manual inspected | No open GL renderer located; no source hash or first 3D triangle can be claimed |
 | SiS 315/330 | Primary DRI/Utah/DDX search and existing SiS DDX bytes | Preliminary DDX infrastructure only; no open `sis315` GL renderer located |
 
@@ -1574,3 +1574,64 @@ remain readable. The corrected Debian `servGL/hwglx/nv` directory and raw-file
 requests failed, as did the Mesa 3.2 archive browser request. Actual SourceForge
 and Debian archive GETs again failed DNS, producing no source payload. The
 cached i740 manual does not resolve the independent Utah or SiS source gaps.
+
+## Round 12 continuation: scoped ordinary resource deletion
+
+Research clock: `date -Is` returned `2026-11-27T02:09:26+01:00`.
+Before implementation, compared the retained matching
+[DRI server](https://github.com/hatarch/dri-xc/blob/5311402930543531922c1dc7517f59086236178d/xc/programs/Xserver/GL/dri/dri.c)
+(`693–716`, `841–856`, `988–1067`, `2009–2042`) with the native DIX guard
+and shared DRI1 server. The original removes context tags last, but DIX
+unlinks a resource before its destructor. The native guard's idle proof was
+followed by another fallible idle in context/drawable destruction. On that
+second failure, the tag/private survived without its native resource handle.
+The original drawable path also decremented its reference count before a
+guard could refuse, and fullscreen close always reported success.
+Online requests for this exact original and the pinned
+[DRM context implementation](https://github.com/freedesktop-unofficial-mirror/mesa__drm/blob/b41983cae938f50772f2aabed6a3502101505b96/linux/drm_context.h)
+failed; retained source bytes are used, with existing manifest gates.
+The readable [Linux DMA guide](https://docs.kernel.org/6.1/core-api/dma-api-howto.html)
+separates lifetime/completion from coherent visibility. Resource Kit
+`wrkc27_2.htm:165–175,212–215` supplies resource/display diagnostics rather
+than a hardware release protocol.
+
+Decision before code: extend the private DIX guard with an optional paired
+completion callback. A successful historical guard closes server AND raw DMA
+admission until that callback, under the same display reservation. Prove idle
+once before unlink, check/release only the retiring context's lock with CAS,
+and retain the native handle/tag/private on any preflight failure. Destructors
+inside the scope reuse its proof; they cannot insert a second fallible idle.
+Nested resource deletion may borrow the outer scope; every successful begin
+must have exactly one end, even when a destructor returns failure. Keep all
+other files, contexts, locks and DMA grants live after successful ordinary
+deletion. Client/global close proofs remain independent. This is a scoped
+cleanup service, not a permanent idle cache, file-close operation or runtime
+admission. Correct drawable reference-count/refusal handling and report actual
+fullscreen close failure in the generated native view. Preserve original
+upstream bytes and the existing unguarded AddResource OOM contract; its own
+creation-time failure retention still needs separate integration work.
+
+### Retrieval checks for the subsequent families
+
+The newly readable manufacturer-authored [Intel 290618-002 datasheet](https://www.vgamuseum.info/images/doc/intel/i740.pdf)
+(April 1998, mirrored original) provides another exact primary document.
+Its register-interface overview (3-1) explicitly excludes the detailed
+graphics instruction interface; sections 4.1–4.2 explain HPF/LPF/DMA FIFOs,
+AGP batch chaining and the pipeline, without triangle/state packet encodings.
+This supplements the already inspected 290617-003 API/performance manual,
+not the missing exact renderer grammar. No i810 encoding is substituted.
+The [SiS driver's author manual](https://www.x.org/archive/X11R7.0/doc/PDF/SiS.pdf)
+and [DRI project's status](https://dri.freedesktop.org/wiki/SiS/) again identify
+315/330 outside the available 300-series DRI client. Queue-enable bits in
+framebuffer/DDX sources cannot supply that missing 3D grammar.
+
+[Utah's own architecture](https://utah-glx.sourceforge.net/docs/overview.txt)
+still requires matching Mesa 3.2 and its complete driver/infrastructure.
+The [nv-works listing](https://sourceforge.net/projects/utah-glx/files/Utah-GLX/snapshot%20of%20nv-works/)
+is readable. The [correct Debian NV directory](https://sources.debian.org/src/utah-glx/0.0-cvs-20010702-3/servGL/hwglx/nv/)
+and [Mesa 3.2 archive](https://archive.mesa3d.org/older-versions/3.x/MesaLib-3.2.tar.gz)
+failed browser retrieval; actual SourceForge and Debian archive GETs both
+returned curl exit 6 (DNS failure), with no payload. No new upstream bytes,
+SHA-256 or per-file licence inventory is claimed. K2's current MODULES table
+still contains Cirrus alone. Physical admission and family descriptors remain
+prerequisites to historical module/image packaging.

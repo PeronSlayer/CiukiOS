@@ -51,6 +51,7 @@ struct dri1_server {
     struct { uint32_t owner; bool drained; } closed_files[DRI1_SERVER_CONTEXTS];
     uint32_t next_context, next_drawable, locked, current;
     uint32_t maps, fd;
+    uint32_t resource_depth; /* paired DIX pre-unlink/destructor scope */
     bool open, bus_set, shm_added, frame_added, closing, drained, dispatch;
     bool buffers_added, table_added, buffers_mapped;
     void (*swap)(int, void *, void *);
@@ -68,6 +69,13 @@ int dri1_server_unmap(struct dri1_server *, void *, uint32_t);
  * device is quarantined and EVERY allocation, tag and map stays pinned. */
 int dri1_server_preclose(struct dri1_server *);
 int dri1_server_quiescent(struct dri1_server *);
+/* Under the display reservation: close admission, prove idle and prepare
+ * this context's lock BEFORE DIX unlink. Supply one context/drawable ID,
+ * or both zero for fullscreen with no remaining drawable. Nested scopes
+ * share the proof; end reopens only scoped admission.
+ * No file is closed, grant revoked or permanent idle proof cached here. */
+int dri1_server_resource_begin(struct dri1_server *, uint32_t context, uint32_t drawable);
+int dri1_server_resource_end(struct dri1_server *);
 int dri1_server_close(struct dri1_server *);
 int dri1_server_auth(struct dri1_server *, uint32_t);
 int dri1_server_context_create(struct dri1_server *, uint32_t owner, uint32_t *);

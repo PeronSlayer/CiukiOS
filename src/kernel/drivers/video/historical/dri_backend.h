@@ -31,6 +31,8 @@ Bool gpuhist_dri_backend_bind(struct gpuhist_dri_backend *, struct dri1_server *
 Bool gpuhist_dri_backend_unbind(struct gpuhist_dri_backend *);
 Bool gpuhist_dri_backend_preclose(int);
 Bool gpuhist_dri_backend_quiescent(int);
+Bool gpuhist_dri_backend_resource_begin(int, uint32_t context, uint32_t drawable);
+void gpuhist_dri_backend_resource_end(void);
 Bool gpuhist_dri_backend_sarea_layout(unsigned private_offset);
 int gpuhist_drmAvailable(void);
 int gpuhist_drmOpen(const char *, const char *);

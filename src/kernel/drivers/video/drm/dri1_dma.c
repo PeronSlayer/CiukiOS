@@ -18,6 +18,7 @@ int dri1_dma_live(drm_device_t *d)
     if (d->error) return d->error;
     if (d->quarantined) return -EIO;
     if (d->closing) return -EACCES;
+    if (d->resource_guard) return -EACCES;
     int e = d->platform->live(d->platform->ctx, d->generation);
     return e ? dri1_dma_fault(d, e) : 0;
 }

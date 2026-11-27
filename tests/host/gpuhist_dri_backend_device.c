@@ -11,6 +11,8 @@ static drm_device_t device;
 static unsigned allocations, revokes, last_revoke_owner, reclaims;
 static bool busy, revoked, revoke_error;
 static bool family, master_error, command_error;
+static unsigned idle_calls, idle_budget;
+static bool limit_idle, probe_guard;
 static unsigned char registers[131072];
 static int live(void *ctx, unsigned generation) { (void)ctx; return !revoked && generation == 7 ? 0 : -13; }
 static int context(void *ctx, unsigned owner, int hardware_context)
@@ -34,7 +36,22 @@ static int delay(void *ctx, unsigned us) { (void)ctx; (void)us; return 0; }
 static int read32(void *ctx, unsigned off, uint32_t *value) { (void)ctx; (void)off; *value=0; return 0; }
 static int write32(void *ctx, unsigned off, uint32_t value)
 { (void)ctx; (void)off; (void)value; assert(!"server services must never write a GPU register"); return -5; }
-static int idle(void *ctx) { (void)ctx; return busy ? -16 : 0; }
+static int idle(void *ctx)
+{
+    (void)ctx;
+    idle_calls++;
+    if (probe_guard) {
+        struct dri1_server *s = device.server;
+        uint32_t id=0;
+        assert(s && s->resource_depth && device.resource_guard);
+        assert(dri1_dma_begin(&device, 91) < 0 && dri1_server_live(s) < 0);
+        assert(dri1_server_context_create(s, 91, &id) < 0 && !id);
+        assert(dri1_server_resource_begin(s, 0, 0) < 0); /* no provider reentry */
+    }
+    if (busy || (limit_idle && !idle_budget)) return -16;
+    if (limit_idle) idle_budget--;
+    return 0;
+}
 static int port_read(void *ctx, uint16_t port, uint8_t *v)
 { (void)ctx; (void)port; (void)v; assert(!"DDX setup must not read GPU ports"); return -5; }
 static int port_write(void *ctx, uint16_t port, uint8_t v)
@@ -84,6 +101,9 @@ void *backend_staging(unsigned index) { return index < device.buffer_count ? dev
 int backend_dma_close_attempt(void) { return dri1_dma_close(&device); }
 unsigned backend_allocations(void) { return allocations; }
 void backend_busy(bool value) { busy=value; }
+void backend_idle_limit(bool limit, unsigned budget) { limit_idle=limit; idle_budget=budget; }
+unsigned backend_idle_calls(void) { return idle_calls; }
+void backend_guard_probe(bool value) { probe_guard=value; }
 void backend_revoked(bool value) { revoked=value; }
 void backend_revoke_error(bool value) { revoke_error=value; }
 unsigned backend_revokes(void) { return revokes; }

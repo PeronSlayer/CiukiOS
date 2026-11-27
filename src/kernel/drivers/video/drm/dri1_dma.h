@@ -105,6 +105,7 @@ typedef struct drm_device {
     unsigned sarea_offset, sarea_bytes, polls;
     int error;
     bool quarantined, touched, closing, drained;
+    bool resource_guard; /* native DIX deletion owns a scoped idle proof */
     uint64_t start_us;
     drm_device_dma_t dma_store;
     drm_buf_t buffers[DRI1_DMA_MAX_BUFFERS + 1];

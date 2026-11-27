@@ -136,6 +136,16 @@ Bool gpuhist_dri_backend_quiescent(int fd)
     struct dri1_server *s = device(fd, TRUE);
     return s && !dri1_server_quiescent(s);
 }
+Bool gpuhist_dri_backend_resource_begin(int fd, uint32_t context, uint32_t drawable)
+{
+    struct dri1_server *s = device(fd, TRUE);
+    return s && !dri1_server_resource_begin(s, context, drawable);
+}
+void gpuhist_dri_backend_resource_end(void)
+{
+    struct gpuhist_dri_backend *b = bound();
+    if (b) (void)dri1_server_resource_end(b->server);
+}
 Bool gpuhist_dri_backend_sarea_layout(unsigned offset)
 {
     struct gpuhist_dri_backend *b = bound();

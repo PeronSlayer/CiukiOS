@@ -339,22 +339,43 @@ gpuhist_ContextGuard(pointer value, XID id)
     DRIContextPrivPtr c = value;
     DRIScreenPrivPtr p = DRI_SCREEN_PRIV(c->pScreen);
     (void)id;
-    return p && gpuhist_dri_backend_quiescent(p->drmFD);
+    return p && gpuhist_dri_backend_resource_begin(p->drmFD, c->hwContext, 0);
 }
 static Bool
 gpuhist_DrawableGuard(pointer value, XID id)
 {
     DrawablePtr d = value;
+    if (!d || d->type != DRAWABLE_WINDOW) return FALSE;
     DRIScreenPrivPtr p = DRI_SCREEN_PRIV(d->pScreen);
+    DRIDrawablePrivPtr drawable = DRI_DRAWABLE_PRIV_FROM_WINDOW((WindowPtr)d);
     (void)id;
-    return p && gpuhist_dri_backend_quiescent(p->drmFD);
+    return p && gpuhist_dri_backend_resource_begin(p->drmFD, 0,
+        drawable ? drawable->hwDrawable : 0);
 }
 ''' + source[insertion:]
                 replace('''    if (!DRIDrawablePrivResType || !DRIContextPrivResType || !DRIFullScreenResType) return FALSE;''',
                     '''    if (!DRIDrawablePrivResType || !DRIContextPrivResType || !DRIFullScreenResType) return FALSE;
-    if (!xddx_resource_guard(DRIContextPrivResType, gpuhist_ContextGuard) ||
-        !xddx_resource_guard(DRIDrawablePrivResType, gpuhist_DrawableGuard) ||
-        !xddx_resource_guard(DRIFullScreenResType, gpuhist_DrawableGuard)) return FALSE;''')
+    if (!xddx_resource_guard_scope(DRIContextPrivResType, gpuhist_ContextGuard, gpuhist_dri_backend_resource_end) ||
+        !xddx_resource_guard_scope(DRIDrawablePrivResType, gpuhist_DrawableGuard, gpuhist_dri_backend_resource_end) ||
+        !xddx_resource_guard_scope(DRIFullScreenResType, gpuhist_DrawableGuard, gpuhist_dri_backend_resource_end)) return FALSE;''')
+                # Refusal must preserve refCount as well as the DIX handle.
+                # Only the last reference actually destroys the drawable.
+                replace('''	pDRIDrawablePriv->refCount--;
+	if (pDRIDrawablePriv->refCount <= 0) {
+	    /* This calls back DRIDrawablePrivDelete which frees private area */
+	    FreeResourceByType(id, DRIDrawablePrivResType, FALSE);
+	}''', '''        if (!pDRIDrawablePriv || pDRIDrawablePriv->pScreen != pScreen ||
+            LookupIDByType(id, DRIDrawablePrivResType) != pWin ||
+            pDRIDrawablePriv->refCount <= 0) return FALSE;
+        if (pDRIDrawablePriv->refCount > 1) --pDRIDrawablePriv->refCount;
+        else {
+            FreeResourceByType(id, DRIDrawablePrivResType, FALSE);
+            return LookupIDByType(id, DRIDrawablePrivResType) == NULL;
+        }''')
+                replace('''    FreeResourceByType(pDrawable->id, DRIFullScreenResType, FALSE);
+    return TRUE;''', '''    if (!pDrawable || pDrawable->pScreen != pScreen) return FALSE;
+    FreeResourceByType(pDrawable->id, DRIFullScreenResType, FALSE);
+    return LookupIDByType(pDrawable->id, DRIFullScreenResType) == NULL;''')
                 replace('''    if (pDRIPriv && pDRIPriv->directRenderingSupport) {''',
                     '''    if (pDRIPriv && pDRIPriv->directRenderingSupport) {
         if (!gpuhist_dri_backend_preclose(pDRIPriv->drmFD)) return;''')

@@ -10,6 +10,7 @@
 #include "dri_backend.h"
 #include "dri.h"
 #include "sarea.h"
+#include "dristruct.h"
 #include "dri_protocol.h"
 #include "trident_ddx.h"
 #include "s3v_ddx.h"
@@ -24,6 +25,9 @@ extern void backend_command_error(bool);
 extern int backend_device_close(void);
 extern unsigned backend_allocations(void);
 extern void backend_busy(bool);
+extern void backend_idle_limit(bool, unsigned);
+extern unsigned backend_idle_calls(void);
+extern void backend_guard_probe(bool);
 extern void backend_revoked(bool);
 extern void backend_revoke_error(bool);
 extern unsigned backend_revokes(void);
@@ -44,6 +48,23 @@ static struct gpuhist_dri_backend backend;
 static struct dri1_server server;
 static unsigned native_allocations, caller_id = 91, context_destroys, swaps, ddx_swaps;
 static unsigned attempts, fail_at;
+static bool scoped_context;
+static unsigned fb_access_changes;
+static void fb_access(int screen, Bool enabled)
+{
+    assert(!screen);
+    if (enabled) assert(server.resource_depth && backend_begin(caller_id) < 0);
+    fb_access_changes++;
+}
+static gpuhist_DRIDrawablePrivPtr drawable_private(WindowPtr window)
+{
+    gpuhist_DRIDrawablePrivPtr result=NULL;
+    for (unsigned i=0; i<XDDX_LEGACY_PRIVATES; ++i) if (window->legacyPrivates[i].ptr) {
+        assert(!result);
+        result=window->legacyPrivates[i].ptr;
+    }
+    return result;
+}
 static void *allocate(void *ctx, unsigned long bytes)
 { (void)ctx; if (++attempts == fail_at) return NULL; void *p = calloc(1, bytes); if (p) native_allocations++; return p; }
 static void release(void *ctx, void *p, unsigned long bytes)
@@ -68,7 +89,18 @@ static void swap(int fd, void *old, void *next)
     assert(!gpuhist_drmGetReservedContextList(fd, &count) && !count);
 }
 static void destroy_context(ScreenPtr screen, drmContext context, gpuhist_DRIContextType store)
-{ assert(screen == &port.screens[0].screen && context && store); context_destroys++; }
+{
+    assert(screen == &port.screens[0].screen && context && store);
+    context_destroys++;
+    if (scoped_context) {
+        assert(server.resource_depth && dri1_server_live(&server) < 0 && backend_begin(caller_id) < 0);
+        assert(dri1_server_client_close(&server, caller_id) == -16);
+        assert(!gpuhist_dri_backend_preclose((int)server.fd));
+        drm_context_t invalid=0;
+        assert(gpuhist_drmCreateContext((int)server.fd, &invalid) < 0 && !invalid);
+        backend_busy(true); /* a second idle AFTER unlink would now fail */
+    }
+}
 static void ddx_swap(ScreenPtr screen, gpuhist_DRISyncType sync, gpuhist_DRIContextType old_type,
                      void *old, gpuhist_DRIContextType next_type, void *next)
 {
@@ -170,9 +202,28 @@ static void imports(void)
     *lock=0;
     assert(gpuhist_drmRemoveSIGIOHandler(fd) == 1);
     assert(gpuhist_drmRemoveSIGIOHandler(fd) == 0); /* historical boolean, never -errno */
+    assert(dri1_server_resource_end(&server) == -22);
+    assert(!gpuhist_dri_backend_resource_begin(fd, c1, 1234) && !server.resource_depth);
+    assert(!gpuhist_dri_backend_resource_begin(fd, 1234, 0) && !server.resource_depth);
+    assert(!gpuhist_dri_backend_resource_begin(fd, 0, 1234) && !server.resource_depth);
+    assert(!gpuhist_drmGetLock(fd, c1, 0));
+    *lock |= 0x40000000u; /* DRM contention does not invalidate ownership */
+    unsigned idle_before=backend_idle_calls();
+    backend_guard_probe(true); backend_idle_limit(true, 1);
+    assert(gpuhist_dri_backend_resource_begin(fd, c1, 0));
+    assert(server.resource_depth == 1 && !server.locked && !*lock);
+    assert(gpuhist_dri_backend_resource_begin(fd, 0, 0) && server.resource_depth == 2);
+    assert(backend_idle_calls() == idle_before + 1 && backend_begin(91) < 0);
+    assert(!gpuhist_dri_backend_preclose(fd) && dri1_server_unbind(&server) == -16);
     assert(!gpuhist_drmDestroyContext(fd, c1));
     assert(gpuhist_drmGetContextTag(fd, c1) == (void *)0x100); /* remove tag LAST */
     assert(!gpuhist_drmDelContextTag(fd, c1));
+    gpuhist_dri_backend_resource_end();
+    assert(server.resource_depth == 1 && backend_begin(92) < 0);
+    gpuhist_dri_backend_resource_end();
+    assert(!server.resource_depth && !backend_begin(92) && !server.closing);
+    assert(backend_idle_calls() == idle_before + 1);
+    backend_guard_probe(false); backend_idle_limit(false, 0);
     assert(!gpuhist_drmDestroyContext(fd, c2)); assert(!gpuhist_drmDelContextTag(fd, c2));
     drm_drawable_t drawable;
     assert(!gpuhist_drmCreateDrawable(fd, &drawable) && drawable);
@@ -276,6 +327,34 @@ static void whole(const char *name, gpuhist_DRISwapMethod method, unsigned fail_
     assert(!gpuhist_drmUnlock(fd, hwcontext));
     gpuhist_DRILock(screen, 0);
     assert(ddx_swaps == (method == gpuhist_DRI_HIDE_X_CONTEXT ? 3u : 0u));
+    struct _WindowStub a={.drawable={.id=FakeClientID(7), .pScreen=screen,
+        .width=64, .height=64}, .viewable=TRUE};
+    a.clipList.extents=(BoxRec){0,0,64,64};
+    assert(xddx_legacy_window_init(&a));
+    drmDrawable drawable_a, duplicate;
+    assert(gpuhist_DRICreateDrawable(screen, a.drawable.id, &a.drawable, &drawable_a));
+    assert(gpuhist_DRICreateDrawable(screen, a.drawable.id, &a.drawable, &duplicate) && duplicate == drawable_a);
+    assert(drawable_private(&a)->refCount == 2);
+    unsigned idle_drawable=backend_idle_calls();
+    assert(gpuhist_DRIDestroyDrawable(screen, a.drawable.id, &a.drawable));
+    assert(drawable_private(&a)->refCount == 1 && backend_idle_calls() == idle_drawable);
+    backend_idle_limit(true, 1); backend_guard_probe(true);
+    assert(gpuhist_DRIDestroyDrawable(screen, a.drawable.id, &a.drawable));
+    assert(!drawable_private(&a) && backend_idle_calls() == idle_drawable + 1 && !server.resource_depth);
+    backend_idle_limit(false, 0); backend_guard_probe(false);
+    assert(!gpuhist_DRIDestroyDrawable(screen, a.drawable.id, &a.drawable));
+    /* Keep a second drawable/fullscreen resource for failure/retry below. */
+    a.drawable.id=FakeClientID(7);
+    assert(gpuhist_DRICreateDrawable(screen, a.drawable.id, &a.drawable, &drawable_a));
+    scrn.frameX1=scrn.frameY1=63; scrn.vtSema=TRUE; scrn.EnableDisableFBAccess=fb_access;
+    unsigned accesses=fb_access_changes;
+    assert(gpuhist_DRIOpenFullScreen(screen, &a.drawable));
+    assert(!scrn.vtSema && ((XF86DRISAREAPtr)backend_sarea())->frame.fullscreen);
+    backend_idle_limit(true, 1); backend_guard_probe(true);
+    assert(gpuhist_DRICloseFullScreen(screen, &a.drawable));
+    backend_idle_limit(false, 0); backend_guard_probe(false);
+    assert(scrn.vtSema && !((XF86DRISAREAPtr)backend_sarea())->frame.fullscreen && fb_access_changes == accesses + 2);
+    assert(gpuhist_DRIOpenFullScreen(screen, &a.drawable));
     drmContext second, peer, empty;
     XID second_id=(7u << CLIENTOFFSET) | 0x1001;
     assert(!native_context(&client, 93, second_id, &second));
@@ -293,7 +372,12 @@ static void whole(const char *name, gpuhist_DRISwapMethod method, unsigned fail_
     backend_grant(95, 3, 0x95, false);
     /* A closing native client may have already deleted its last context.
      * Its file grants and aliases must STILL be reclaimed before reuse. */
+    scoped_context=true; backend_guard_probe(true);
+    unsigned idle_before=backend_idle_calls();
     assert(gpuhist_DRIDestroyContext(screen, empty_id));
+    assert(backend_idle_calls() == idle_before + 1 && !server.resource_depth && !server.closing);
+    assert(!gpuhist_drmGetContextTag(fd, empty));
+    scoped_context=false; backend_guard_probe(false); backend_busy(false);
     assert(!backend_begin(95)); /* context deletion alone does not close its file */
     volatile uint32_t *lock=backend_sarea(); uint32_t retained_lock=*lock;
     unsigned reclaimed=backend_reclaims();
@@ -319,6 +403,15 @@ static void whole(const char *name, gpuhist_DRISwapMethod method, unsigned fail_
     unsigned destroys_before=context_destroys;
     unsigned client_retained=native_allocations;
     backend_busy(true);
+    gpuhist_DRIDrawablePrivPtr pinned_drawable=drawable_private(&a);
+    assert(pinned_drawable && pinned_drawable->refCount == 1);
+    assert(!gpuhist_DRIDestroyDrawable(screen, a.drawable.id, &a.drawable));
+    assert(drawable_private(&a) == pinned_drawable && pinned_drawable->refCount == 1);
+    assert(!gpuhist_DRICloseFullScreen(screen, &a.drawable) && !scrn.vtSema &&
+        ((XF86DRISAREAPtr)backend_sarea())->frame.fullscreen);
+    assert(!gpuhist_DRIDestroyContext(screen, xid));
+    assert(gpuhist_drmGetContextTag(fd, hwcontext) && !server.resource_depth);
+    assert(context_destroys == destroys_before && native_allocations == client_retained);
     FreeClientResources(&client);
     assert(xddx_client_closing(&client) && !xddx_client_active(&client));
     assert(context_destroys == destroys_before && native_allocations == client_retained && *lock == retained_lock);
@@ -336,8 +429,17 @@ static void whole(const char *name, gpuhist_DRISwapMethod method, unsigned fail_
     assert(xddx_client_closing(&client) && native_allocations == client_retained && *lock == retained_lock);
     backend_check_grant(0, 92, 0x92); backend_check_grant(1, 93, 0x93);
     backend_revoke_error(false); backend_revoked(true); /* retained cleanup outlives admission */
+    /* A corrupt live SHM word must fail BEFORE context unlink, without
+     * overwriting the other context's lock or dropping the real tag. */
+    *lock=0x80000000u | peer;
+    assert(!gpuhist_DRIDestroyContext(screen, request.context));
+    assert(*lock == (0x80000000u | peer) && gpuhist_drmGetContextTag(fd, response.hHWContext));
+    assert(!server.resource_depth && native_allocations == client_retained && context_destroys == destroys_before);
+    *lock=retained_lock;
     FreeClientResources(&client);
     assert(!xddx_client_closing(&client) && !xddx_client_active(&client) && context_destroys == destroys_before + 3);
+    assert(!drawable_private(&a) && scrn.vtSema && !((XF86DRISAREAPtr)backend_sarea())->frame.fullscreen);
+    xddx_legacy_window_fini(&a);
     assert(!*lock && !server.locked);
     backend_check_grant(0, 0, 0); backend_check_grant(1, 0, 0);
     backend_check_grant(2, 94, 0x94); /* the OTHER native client's grants survive */
@@ -453,7 +555,9 @@ static unsigned original_trident(unsigned failure, bool mismatch)
         assert(!native_context(&departed, 92, (4u << CLIENTOFFSET) | 1u, &departed_hw));
         unsigned reclaimed=backend_reclaims();
         backend_grant(92, 0, 0x92, true);
+        backend_idle_limit(true, 1); /* reclaim proves idle; guards MUST reuse it */
         FreeClientResources(&departed);
+        backend_idle_limit(false, 0);
         assert(!xddx_client_active(&departed) && backend_reclaims() == reclaimed + 1);
         assert(!gpuhist_drmGetContextTag(trident.drmSubFD, departed_hw));
         backend_check_grant(0, 0, 0);
@@ -581,7 +685,9 @@ static unsigned original_s3v(unsigned failure, unsigned fault)
         assert(!native_context(&departed, 92, (4u << CLIENTOFFSET) | 1u, &departed_hw));
         unsigned reclaimed=backend_reclaims();
         backend_grant(92, 0, 0x92, true);
+        backend_idle_limit(true, 1);
         FreeClientResources(&departed); /* includes the ORIGINAL ViRGE semaphore reclaim */
+        backend_idle_limit(false, 0);
         assert(!xddx_client_active(&departed) && backend_reclaims() == reclaimed + 1);
         assert(!gpuhist_drmGetContextTag(s3v.drmFD, departed_hw));
         backend_check_grant(0, 0, 0);

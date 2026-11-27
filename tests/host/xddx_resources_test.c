@@ -47,6 +47,28 @@ static int destroy(pointer value, XID id)
 static int destroy_b(pointer value, XID id)
 { (void)id; events[count++] = (unsigned)(uintptr_t)value; deleted++; return 1; }
 static Bool guard_allowed;
+static unsigned scope_depth, scope_begins, scope_ends;
+static Bool scope_guard(pointer value, XID id)
+{
+    assert(xddx_resources_busy() &&
+        (LookupIDByType(id, type_a) == value || LookupIDByType(id, type_b) == value));
+    if (!guard_allowed) return FALSE;
+    scope_depth++; scope_begins++;
+    return TRUE;
+}
+static void scope_finish(void)
+{
+    assert(scope_depth && xddx_resources_busy());
+    scope_depth--; scope_ends++;
+    xddx_resources_reset(); /* completion still pins the database */
+    assert(port.resource_db);
+}
+static int destroy_refuses(pointer value, XID id)
+{
+    assert(scope_depth);
+    destroy_b(value, id);
+    return 0; /* finish pairs even when an extension destructor refuses */
+}
 static Bool guard(pointer value, XID id)
 {
     assert(LookupIDByType(id, type_a) == value && xddx_resources_busy());
@@ -336,6 +358,29 @@ int main(void)
     guard_allowed=TRUE;
     FreeClientResources(&client);
     assert(!xddx_client_closing(&client) && deleted == 1 && !xddx_resources_pending(1));
+    reset();
+    type_a=CreateNewResourceType(destroy);
+    type_b=CreateNewResourceType(destroy_refuses);
+    assert(InitClientResources(&client));
+    assert(!xddx_resource_guard_scope(type_a, NULL, scope_finish));
+    assert(xddx_resource_guard_scope(type_a, scope_guard, scope_finish) &&
+           xddx_resource_guard_scope(type_b, scope_guard, scope_finish));
+    id=FakeClientID(7); other_id=FakeClientID(7);
+    assert(AddResource(id, type_a, (pointer)1) && AddResource(other_id, type_b, (pointer)2));
+    guard_allowed=FALSE;
+    FreeResource(id, RT_NONE);
+    assert(!scope_begins && !scope_ends && !deleted && LookupIDByType(id, type_a));
+    guard_allowed=TRUE; nested=1; nested_id=other_id;
+    FreeResource(id, RT_NONE);
+    assert(!scope_depth && scope_begins == 2 && scope_ends == 2 && deleted == 2);
+    id=FakeClientID(7);
+    assert(AddResource(id, type_a, (pointer)3));
+    FreeResourceByType(id, type_a, TRUE); /* skipped destructors skip both hooks */
+    assert(scope_begins == 2 && scope_ends == 2 && deleted == 2);
+    assert(xddx_resource_guard(type_a, NULL)); /* legacy setter clears finish */
+    id=FakeClientID(7); assert(AddResource(id, type_a, (pointer)4));
+    FreeResource(id, RT_NONE);
+    assert(scope_begins == 2 && scope_ends == 2 && deleted == 3);
     reset();
     protocol_and_visuals();
     legacy();

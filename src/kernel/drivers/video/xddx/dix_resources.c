@@ -20,6 +20,7 @@ struct xddx_resource_db {
     struct resource_entry *head;
     DeleteType destructors[NATIVE_TYPES];
     Bool (*guards[NATIVE_TYPES])(pointer, XID);
+    void (*finishes[NATIVE_TYPES])(void);
     unsigned types, count, draining, dispatch;
     Bool guard;
     struct { Bool live, closing; XID serial; ClientPtr identity; uint64_t generation; } clients[NATIVE_CLIENTS];
@@ -53,11 +54,15 @@ RESTYPE CreateNewResourceType(DeleteType destructor)
     return type;
 }
 Bool xddx_resource_guard(RESTYPE type, Bool (*guard)(pointer, XID))
+{ return xddx_resource_guard_scope(type, guard, NULL); }
+Bool xddx_resource_guard_scope(RESTYPE type, Bool (*guard)(pointer, XID), void (*finish)(void))
 {
     struct xddx_resource_db *db = database(FALSE);
     RESTYPE index = type & TypeMask;
-    if (!db || db->guard || db->dispatch || db->draining || index >= db->types || !db->destructors[index]) return FALSE;
+    if (!db || db->guard || db->dispatch || db->draining || index >= db->types ||
+        !db->destructors[index] || (finish && !guard)) return FALSE;
     db->guards[index] = guard;
+    db->finishes[index] = finish;
     return TRUE;
 }
 Bool InitClientResources(ClientPtr client)
@@ -137,6 +142,7 @@ static Bool remove_entry(struct xddx_resource_db *db, struct resource_entry **li
 {
     struct resource_entry *r = *link;
     Bool (*guard)(pointer, XID) = db->guards[r->type & TypeMask];
+    void (*finish)(void) = db->finishes[r->type & TypeMask];
     if (!skip && guard) {
         db->guard = TRUE;
         Bool allowed = guard(r->value, r->id);
@@ -149,7 +155,12 @@ static Bool remove_entry(struct xddx_resource_db *db, struct resource_entry **li
     pointer value = r->value;
     XID id = r->id;
     xfree(r);
-    if (!skip && destructor) { db->dispatch++; destructor(value, id); db->dispatch--; }
+    if (!skip && destructor) {
+        db->dispatch++;
+        destructor(value, id);
+        if (finish) finish();
+        db->dispatch--;
+    }
     return TRUE;
 }
 void FreeResourceByType(XID id, RESTYPE type, Bool skip)

@@ -22,6 +22,10 @@ RESTYPE CreateNewResourceType(DeleteType);
  * resource, client identity and borrowed records remain pinned for retry.
  * It may query records, never mutate/reenter this database. */
 Bool xddx_resource_guard(RESTYPE, Bool (*)(pointer, XID));
+/* Paired guard: finish runs once after the destructor, under the same
+ * reservation, only when the guard succeeded. It cannot borrow the value
+ * (the destructor may have freed it). Nested deletions pair independently. */
+Bool xddx_resource_guard_scope(RESTYPE, Bool (*)(pointer, XID), void (*finish)(void));
 Bool InitClientResources(ClientPtr);
 /* InitClientResources is called only for a kernel-authenticated frontend
  * client. Pointer identity prevents an index copied from another client
