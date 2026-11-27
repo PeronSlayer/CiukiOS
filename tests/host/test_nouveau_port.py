@@ -141,13 +141,29 @@ def main():
     binary = out / 'nouveau_port_test'
     subprocess.run(['clang', *common, '-std=gnu11', '-Wall', '-Wextra', '-Werror', '-Wno-unused-function', '-D__user=', *inc,
                     str(ROOT / 'tests/host/nouveau_port_test.c'), str(lib), f'-Wl,-rpath,{out}', '-o', str(binary)], check=True)
+    if '--scanout-only' in sys.argv or '--scanout-fast' in sys.argv:
+        subprocess.run([str(binary), '--scanout'], check=True, cwd=ROOT, env=ENV)
+        subprocess.run([str(binary), '--scanout-dcb'], check=True, cwd=ROOT, env=ENV)
+        if '--scanout-fast' in sys.argv:
+            return
+        subprocess.run([str(binary), '--scanout-oom'], check=True, cwd=ROOT, env=ENV)
+        for chip in range(10):
+            for fault in ('scanout-hang', 'scanout-bus', 'scanout-start', 'scanout-restore'):
+                subprocess.run([str(binary), '--fault', str(chip), fault], check=True, cwd=ROOT, env=ENV)
+            for point in range(1, 9):
+                subprocess.run([str(binary), '--flip-oom', str(chip), str(point)], check=True, cwd=ROOT, env=ENV)
+        return
     subprocess.run([str(binary)], check=True, cwd=ROOT, env=ENV)
-    for mode in ('--unposted', '--pci-rom', '--compute-mem', '--refuse-mem', '--routed', '--kms-oom'):
+    for mode in ('--unposted', '--pci-rom', '--compute-mem', '--refuse-mem', '--routed', '--kms-oom',
+                 '--scanout', '--scanout-dcb', '--scanout-oom'):
         subprocess.run([str(binary), mode], check=True, cwd=ROOT, env=ENV)
     for chip in range(10):
         for fault in ('init', 'hang', 'close', 'bus', 'dma', 'mismatch', 'rom', 'irq-detach', 'irq-queue', 'irq-bus',
-                      'irq-unhandled', 'aperture-map', 'aperture-unmap'):
+                      'irq-unhandled', 'aperture-map', 'aperture-unmap',
+                      'scanout-hang', 'scanout-bus', 'scanout-start', 'scanout-restore'):
             subprocess.run([str(binary), '--fault', str(chip), fault], check=True, cwd=ROOT, env=ENV)
+        for point in range(1, 9):
+            subprocess.run([str(binary), '--flip-oom', str(chip), str(point)], check=True, cwd=ROOT, env=ENV)
     if '--mesa' in sys.argv:
         mesa = load('mesa_build', ROOT / 'sdk/mesa/build.py')
         nv = load('nv_recipe', ROOT / 'sdk/mesa/drivers/nouveau/recipe.py')

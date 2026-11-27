@@ -2,8 +2,9 @@
 
 Date: 2026-11-27. Directive: [fx-nvvieux](../directives/fx-nvvieux.md).
 Status: **partial port; K2, AGP, shared ROM/aperture and private IRQ services
-implemented; original v3.3 KMS/output units built, with pre-scanout lifecycle,
-native output/console ownership and PM publication remaining**.
+implemented; original v3.3 KMS/output units and private native scanout
+transactions built and host-tested, with pre-scanout lifecycle, native
+provider/console publication and PM publication remaining**.
 
 ## Round 10 research decision (2026-11-27)
 
@@ -57,6 +58,34 @@ extent separately from nv2d's CPU window clamped to installed VRAM. A larger
 decoding aperture does not change the VRAM heap or RAM budget.
 
 ## Round 10 implementation
+
+### Native scanout transaction continuation
+
+Research before implementation: checked the upstream
+[legacy modeset helpers](https://docs.kernel.org/gpu/drm-kms-helpers.html)
+and [PCI lifecycle](https://docs.kernel.org/PCI/pci.html) online. The v3.3
+raw nouveau_display.c and nouveau_state.c requests returned cache misses;
+the pinned local originals remain the version-specific authority. Compared
+drm_crtc_helper.c:234-267,457-480,501-769, nouveau_display.c:40-132,369-530,
+nv04_crtc.c:776-866 and nv04_display.c:128-277. The v3.3 disable helper
+clears crtc->fb without unpinning it; full mode commits can add another
+pin. Flip submission changes crtc->fb before hardware completion. Thus the
+native adapter must own its framebuffer/BO references, drain queued work
+before releasing them, account for all its pins and explicitly restore the
+saved display through the original output routines. A failed restore or
+uncertain flip retains backing and quarantines; it must never free the
+previous scanout based solely on the new software pointer. Resource Kit
+wrkc30_3.htm:230-245 was read again: primary selection and actual display
+ownership remain separate.
+
+The upstream [unaligned-access guidance](https://docs.kernel.org/core-api/unaligned-memory-access.html)
+and [device-I/O guidance](https://docs.kernel.org/driver-api/device-io.html)
+were also checked. Packed ROM loads preserve the original byte offsets
+without C alignment assumptions; mapped VRAM clearing uses the existing
+volatile `memset_io` service. Register readback follows mode programming
+and fence completion, including the original NV04 CRE_HEB[6] start-bit
+quirk. A hotplug change serviced during a fence wait refuses/retries before
+mode mutation rather than treating the changed snapshot as a GPU fault.
 
 ### KMS continuation research
 
@@ -991,3 +1020,87 @@ covered KMS-initialization failure paths. They do not establish native
 mode-provider/scanout/console ownership, move POST before the existing
 scanout/tail claims, or publish PM/sensors/backlight/ACPI. Those remain
 implementation work; whole-port status stays **partial**.
+
+
+## Round 10: owned native scanout continuation (2026-11-27)
+
+The common production/host recipe is now 80 units (70 original and ten
+adapters), with 130 unchanged vendor pins. `mesa/scanout.c` and the private
+nv_mesa_kms_set/flip/restore seam own two linear framebuffer/GEM BOs, their
+maps and pins. Original connector probing, encoder masks and CRTC helpers
+select/commit the mode; original queued nouveau flips complete through
+checked original fence operations and scanout-address readback. The NV04
+CRE_HEB[6] address-bit-24 quirk follows nv_set_crtc_base. A changed hotplug
+snapshot during drain refuses/retries before mode mutation. Native leases
+and external client channels/GEM handles exclude each other.
+
+Set failure restores the previous managed graph and explicitly forces its
+saved timing. Restore/destroy disables the managed mode and restores the
+original saved encoder/CRTC state before releasing any of its BOs. The
+original disable helper leaves pins after clearing crtc->fb; full commits
+can add pins. Only a proved idle/restoration permits retiring all pins of
+these private BOs. An uncertain drain, stuck start register, bus fault or
+refused restore stops DMA and retains both current and candidate backing.
+No new panic path or public ABI/SDK change was introduced.
+
+A ninth patch checks adjusted-mode allocation in drm_crtc_helper.c. The
+existing nouveau_display patch now unpins the new BO on failed flip
+submission, preserving the old active scanout pin. A forced private
+bios_access.h expresses the original packed little-endian ROM loads without
+C alignment assumptions. The analog detector's original unaligned BAR0
+readl is supported with full-width bounds and packed volatile access.
+Mapped VRAM clearing uses the existing volatile memset_io service. All
+execution adaptations are listed in PATCHES.md and UPSTREAM.json; original
+vendor bytes remain unchanged. Alignment sanitizer checks remain enabled.
+
+Host evidence, sequential with niceness 19 and the explicitly authorized
+sandbox ASAN_OPTIONS=detect_leaks=0:
+
+- All ten legacy-output models; eight explicit synthetic BMP5.01/DCB3.0
+  models (NV04/NV05 retain their original pre-DCB path), including head-1
+  routing on the five dual-head models; original mode/flip/restore and
+  16/32-bit BO replacement, actual programmed scanout addresses and mutual
+  client exclusion pass.
+- 480 native initial/replacement allocation injections: 320 refusals and
+  160 optional recoveries; clean restore/retry and balanced teardown pass.
+  Eight flip allocation cases per model cover 40 clean refusals/retries,
+  20 retained post-submission quarantines and 20 uninjected successes.
+  Forty native fault boots cover hang, bus, stuck scanout and refused
+  restoration. Existing 425 KMS initialization allocation injections and
+  130 GPU/ROM/IRQ/aperture fault boots remain green.
+- Full port/Mesa PCI and coherent AGP rendering/admission, including 20
+  rendered-AGP hang/bus boots, passes ASan+UBSan. Both WGL composition tiers
+  (ASan+UBSan and independent UBSan) pass; the independent port tier also
+  includes all new native cases. The separate direct --mesa command is
+  required for the complete Mesa/AGP battery: the WGL runner imports the
+  port runner without forwarding its own --mesa argument.
+- Canonical i686 compile: 80 units, 15 private nv_mesa exports and permitted
+  libc/stack imports only. Fresh NVIDIA.CKM is 743,380 bytes, 127 RO pages,
+  four RW pages, one provider, 232 IDs and 91 versioned imports. nm finds no
+  duplicate external definition within the family or against freshly built
+  shared linuxdrm.o and no private weak import. The real C loader passes
+  24 checks and rejects six metadata mutations. The complete required K2
+  suite passes 72 groups with zero failures, including nv2d and linuxdrm.
+- All 16 ledger tests pass; regeneration is byte-idempotent and preserves
+  every evidence and unknown-device record. The original archive digest,
+  all 130 vendor files and three adapted-source hashes match. Source and
+  new-file whitespace checks pass.
+
+H1/i386 execution and LeakSanitizer remain outside-sandbox lead reruns,
+with exact commands in build/codex/nvvieux-report.md. The optional NV61
+on/off comparison still needs canonical integration output. No OS image,
+image hash, QEMU, hardware or Windows-runtime evidence is claimed.
+
+The lane is still incomplete. The private native transaction does not yet
+publish a display_mode_provider or console: fbdev revokes the old mapping
+and present bit before provider begin, while nv2d currently validates the
+live old framebuffer. An explicit quiesced-owner grant and transfer of the
+published BO out of the whole-heap registry claim must preserve all other
+backing and restore/reacquire on refusal. Pre-scanout BIOS POST must move
+before framebuffer/tail/heap claims; nesting a display change in the current
+presenter-held BIOS callback cannot supply that transaction. PM/sysfs/hwmon,
+the five original external I2C monitoring drivers, native suspend/resume and
+ACPI video/console lifetimes remain. Original nouveau_backlight.c:214-257
+only selects native NV40/NV50 backends, so no NV40 backlight register backend
+should be invented for NV04-NV2x. These are implementation tasks in this
+lane, not closed-lane dependencies or owner approval/tester prerequisites.

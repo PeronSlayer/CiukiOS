@@ -1,0 +1,5 @@
+--- a/drivers/gpu/drm/drm_crtc_helper.c
++++ b/drivers/gpu/drm/drm_crtc_helper.c
+@@ -354,0 +355,2 @@
++	if (!adjusted_mode)
++		return false;

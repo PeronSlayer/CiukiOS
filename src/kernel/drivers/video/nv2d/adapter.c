@@ -186,9 +186,20 @@ static bool io_valid(void *ctx)
         registry_valid(tail_claim,tail_generation);
 }
 static uint32_t read32(void *ctx, uint32_t reg)
-{ (void)ctx; return *(volatile uint32_t *)(registers+reg); }
+{
+    (void)ctx;
+    /* Linux/x86 readl permits the NV04 DAC detector's unaligned input
+     * status read. A packed member expresses the same movl without a C
+     * alignment assumption (aligned engine accesses are unchanged). */
+    struct mmio_word { uint32_t value; } __attribute__((packed));
+    return ((volatile struct mmio_word *)(registers+reg))->value;
+}
 static void write32(void *ctx, uint32_t reg, uint32_t value)
-{ (void)ctx; *(volatile uint32_t *)(registers+reg)=value; }
+{
+    (void)ctx;
+    struct mmio_word { uint32_t value; } __attribute__((packed));
+    ((volatile struct mmio_word *)(registers+reg))->value=value;
+}
 static uint8_t read8(void *ctx, uint32_t reg)
 { (void)ctx; return registers[reg]; }
 static void write8(void *ctx, uint32_t reg, uint8_t value)

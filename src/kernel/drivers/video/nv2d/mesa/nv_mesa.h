@@ -120,6 +120,28 @@ struct linuxdrm_kms_mode;
  * or mode-setting ownership crosses this boundary. Presenter serialized. */
 int nv_mesa_kms_output(struct nv_mesa *, uint32_t index, struct linuxdrm_kms_output *,
                       struct linuxdrm_kms_mode *, uint32_t max);
+/* Kernel-private native scanout lease. The display owner serializes all
+ * entries with render/IRQ service, stops CPU drawing before set/flip/restore,
+ * and keeps its aperture lease throughout. Both linear buffers are pinned
+ * and mapped until the next successful set or restore; failed calls do not
+ * publish new pointers. A fault retains both old and candidate backing.
+ * An initial set refuses an existing DRM scanout (another display owner).
+ * output is the connector index used by kms_output; timing comes only from
+ * the original connector's probed mode list. No Linux object escapes. */
+struct nv_mesa_scanout {
+    volatile uint8_t *pixels[2];
+    uint32_t offset[2];
+    uint32_t pitch, bytes, width, height, cpp, front;
+    uint32_t connector_id, crtc_id, hotplug_generation;
+};
+int nv_mesa_kms_set(struct nv_mesa *, uint32_t output, uint32_t width, uint32_t height,
+                   uint32_t cpp, struct nv_mesa_scanout *);
+/* Synchronous original nouveau page flip: returns after channel/fence
+ * completion, never just after crtc->fb has changed in software. */
+int nv_mesa_kms_flip(struct nv_mesa *, unsigned buffer, struct nv_mesa_scanout *);
+/* Disable the managed mode, restore original saved CRTC/encoder registers,
+ * then unmap/unpin/free. Error retains the transaction for quarantine. */
+int nv_mesa_kms_restore(struct nv_mesa *);
 /* A failed create with -EIO ends hardware use for this boot. The owner
  * must retain its DMA reservation/heap and refuse module unload: the port
  * may retain backing while the original Linux initializer unwinds. */

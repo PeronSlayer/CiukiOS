@@ -166,13 +166,15 @@ static bool valid(void)
 static uint32_t read32(void *ctx, uint32_t reg)
 {
     (void)ctx;
-    if (!valid() || reg >= NV2D_MMIO_BYTES || (reg & 3u)) return UINT32_MAX;
+    /* The original NV04 analog detector reads input status 1 with readl
+     * at 0x6013da. Linux/x86 permits this unaligned MMIO transaction. */
+    if (!valid() || reg > NV2D_MMIO_BYTES - sizeof(uint32_t)) return UINT32_MAX;
     return platform.view.engine->io.read(platform.view.engine->io.ctx, reg);
 }
 static void write32(void *ctx, uint32_t reg, uint32_t value)
 {
     (void)ctx;
-    if (!valid() || reg >= NV2D_MMIO_BYTES || (reg & 3u)) { platform.lost = true; return; }
+    if (!valid() || reg > NV2D_MMIO_BYTES - sizeof(uint32_t)) { platform.lost = true; return; }
     platform.view.engine->io.write(platform.view.engine->io.ctx, reg, value);
 }
 static uint8_t read8(void *ctx, uint32_t reg)

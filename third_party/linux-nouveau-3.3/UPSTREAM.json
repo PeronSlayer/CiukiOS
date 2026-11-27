@@ -135,8 +135,8 @@
     "lib/rbtree.c"
   ],
   "excluded": "Console/fbdev (nouveau_fbcon.c, nv04_fbcon.c), nouveau_mxm.c, NV30+ engines, nouveau_vm.c (NV50+), nouveau_acpi.c, nouveau_backlight.c, nouveau_debugfs.c, nouveau_ioc32.c, ttm_bo_vm.c (no client mapping), ttm_object.c, ttm_lock.c, ttm_execbuf_util.c, ttm_page_alloc_dma.c. KMS core/helpers, original NV04-NV2x display/output and CH7006/SIL164 encoder units are built; native mode-provider/console ownership, pre-scanout POST and PM publication remain integration gaps. No hardware/tester prerequisite or approved exception; see docs/validation/fx-nvvieux.md.",
-  "hashes": "SHA256SUMS records original release bytes. All vendored files stay unchanged. Eight explicit KMS refusal/unwind patches are applied with --fuzz=0 to derived build/external copies; see PATCHES.md. The existing fence and AGP .c wrappers remain included once.",
-  "admission": "Partial fx-nvvieux port on nv2d: original VBIOS/clock/GPIO/I2C/PM and TTM AGP backend compile. Native/PE disposable-triangle bootstrap, client-bound provisional admission/PRESENT gating, durable attempts and boot refusal are host-tested; no separate probe prerequisite. Private requester-bound shared AGP bridge and lifetime/fault fixtures are implemented. Shared requester-bound AGP, ROM assignment/shadow, whole-BAR borrower, private IRQ routing and K2 packaging are implemented. Original KMS/output and external encoder units build with checked allocation/unwind patches; pre-scanout POST, native mode-provider/console ownership and PM publication remain. No whole-driver hardware admission claimed.",
+  "hashes": "SHA256SUMS records original release bytes. All vendored files stay unchanged. Nine explicit KMS refusal/unwind patches are applied with --fuzz=0 to derived build/external copies; see PATCHES.md. The existing fence and AGP .c wrappers remain included once.",
+  "admission": "Partial fx-nvvieux port on nv2d: original VBIOS/clock/GPIO/I2C/PM and TTM AGP backend compile. Native/PE disposable-triangle bootstrap, client-bound provisional admission/PRESENT gating, durable attempts and boot refusal are host-tested; no separate probe prerequisite. Private requester-bound shared AGP bridge and lifetime/fault fixtures are implemented. Shared requester-bound AGP, ROM assignment/shadow, whole-BAR borrower, private IRQ routing and K2 packaging are implemented. Original KMS/output and external encoder units build with checked allocation/unwind patches; Native private scanout transactions use original mode selection/commit and synchronous flips, owned linear BOs and verified restoration; pre-scanout POST, display_mode_provider/console publication and PM publication remain. No whole-driver hardware admission claimed.",
   "kms_adapters": {
     "drm_crtc.c": {
       "compile_renames": [
@@ -160,7 +160,7 @@
     "allocation_patches": {
       "inventory": "PATCHES.md",
       "derived_sources": "build/external/linux-nouveau-3.3-ciuki",
-      "reason": "Propagate original KMS property/ID/gamma/cursor allocation failures, unwind display construction and encoder resources; keep release bytes and pin hashes unchanged."
+      "reason": "Propagate original KMS property/ID/gamma/cursor allocation failures, unwind display construction and encoder resources; keep release bytes and pin hashes unchanged. Check mode-helper adjusted-mode allocation; flip submission failure releases the new BO pin rather than the active old one."
     },
     "nouveau_mem.c": {
       "compile_renames": [
@@ -174,6 +174,15 @@
       "archive_file_sha256": "d076065b3c0ceb498bf9e85ad9ca41ee36b9bbd392c73d1eb2d12bc6a2a0b53c",
       "adapted_services": "Serialized ID match/probe, explicit client/adapter/driver lifetimes and builtin encoder registration; v3.3 private typed records, no OF/hotplug or external sensor-module autoload.",
       "glue": "src/kernel/drivers/video/nv2d/mesa/i2c.c"
+    },
+    "native_scanout": {
+      "glue": "src/kernel/drivers/video/nv2d/mesa/scanout.c",
+      "services": "Exclusive native transaction: original connector/encoder routing and modes, private mapped/pinned double-buffer framebuffer ownership, bounded original fence drain, synchronous original flips, scanout-address readback and saved-display restore; quarantine retains current and candidate backing. display_mode_provider/console publication remains."
+    },
+    "ROM16/ROM32/ROM64": {
+      "glue": "src/kernel/drivers/video/nv2d/mesa/bios_access.h",
+      "recipe": "Forced after drmP.h/nouveau_drv.h for original nouveau units only.",
+      "reason": "Preserve Linux/x86 packed little-endian ROM reads using memcpy loads instead of C pointers with invalid alignment. The original header and vendor pins are unchanged; sanitizer alignment checks remain enabled."
     }
   }
 }

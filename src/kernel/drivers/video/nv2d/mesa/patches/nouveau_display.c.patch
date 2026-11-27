@@ -74,3 +74,8 @@
  	return ret;
  }
  
+@@ -518 +518,3 @@
+-	nouveau_page_flip_unreserve(old_bo, new_bo, NULL);
++	ttm_bo_unreserve(&new_bo->bo);
++	ttm_bo_unreserve(&old_bo->bo);
++	nouveau_bo_unpin(new_bo);

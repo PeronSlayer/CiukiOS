@@ -11,6 +11,7 @@
 #define CIUKI_NV_BAR0_BYTES 0x01000000u
 struct ciuki_nv_window { const void *base; uint32_t bytes; int writable; };
 struct nouveau_bo;
+struct ciuki_nv_scanout;
 
 struct ciuki_nv_port {
     const struct nv_mesa_io *io;
@@ -38,6 +39,7 @@ struct ciuki_nv_port {
     /* Owner VRAM outside the heap, pinned when TTM's VRAM manager starts. */
     struct nouveau_bo *reserve_low, *reserve_high;
     int reserve_error;
+    struct ciuki_nv_scanout *scanout; /* native mode transaction, owns both BOs until restored */
     struct apertures_struct *apertures; /* fbcon is excluded: freed here on failed load */
     struct nv_mesa_stats stats;
     /* fx-q3cpu round 5: inside nv_mesa_control_ref, the caller's memory
@@ -79,4 +81,8 @@ void ciuki_nv_events_release(struct drm_file *);
 void ciuki_nv_event_destroy(struct drm_pending_event *);
 int ciuki_nv_kms_output(struct drm_device *, uint32_t, struct linuxdrm_kms_output *,
                        struct linuxdrm_kms_mode *, uint32_t);
+int ciuki_nv_scanout_set(struct ciuki_nv_port *, uint32_t, uint32_t, uint32_t, uint32_t,
+                         struct nv_mesa_scanout *);
+int ciuki_nv_scanout_flip(struct ciuki_nv_port *, unsigned, struct nv_mesa_scanout *);
+int ciuki_nv_scanout_restore(struct ciuki_nv_port *);
 #endif

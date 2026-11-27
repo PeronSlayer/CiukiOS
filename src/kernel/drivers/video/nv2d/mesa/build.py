@@ -9,7 +9,7 @@ The original TTM AGP unit is included once by agp_ttm.c, with listed lifetime
 wrappers; agp.c binds its services to the shared requester-owned OS GART.
 port.c and kms.c implement the matching v3.3 services and lifecycle adapters.
 The original KMS object/mode/EDID helpers and NV04-NV2x output units build
-whole, with the eight listed KMS allocation/unwind patches applied to
+whole, with the nine listed KMS allocation/unwind patches applied to
 derived copies (third_party/linux-nouveau-3.3/PATCHES.md). excluded.c retains
 console/PM publication and NV30+ gaps; device.c
 implements the seam (nv_mesa.h). Everything is linked
@@ -38,10 +38,11 @@ TTM_UNITS = ("ttm_bo.c", "ttm_bo_util.c", "ttm_bo_manager.c", "ttm_tt.c", "ttm_m
 CORE_UNITS = ("drm_gem.c", "drm_mm.c", "drm_hashtab.c", "drm_global.c",
               "drm_crtc.c", "drm_modes.c", "drm_edid.c", "drm_crtc_helper.c",
               "drm_encoder_slave.c", "drm_dp_i2c_helper.c")
-GLUE = ("port.c", "excluded.c", "device.c", "fence.c", "bios_platform.c", "agp.c", "agp_ttm.c", "kms.c", "i2c.c")
+GLUE = ("port.c", "excluded.c", "device.c", "fence.c", "bios_platform.c", "agp.c", "agp_ttm.c", "kms.c", "i2c.c", "scanout.c")
 
 
 PATCHES = {
+    "drivers/gpu/drm/drm_crtc_helper.c": ("drm_crtc_helper.c.patch",),
     "drivers/gpu/drm/drm_encoder_slave.c": ("drm_encoder_slave.c.patch",),
     'drivers/gpu/drm/i2c/ch7006_drv.c': ('ch7006_drv.c.patch',),
     'drivers/gpu/drm/drm_crtc.c': ('drm_crtc.c.patch',),
@@ -124,6 +125,8 @@ def flags(source=None):
     if source is not None:
         # module_init/module_exit name the port's entry per unit (ttm_module, nouveau_drv).
         out.append(f"-DCIUKI_NV_MODULE={Path(source).stem}")
+    if source is not None and Path(source).name in NOUVEAU_UNITS:
+        out += ["-include", str(HERE / "bios_access.h")]
     if source is not None and Path(source).name == "nouveau_mem.c":
         out += ["-Dttm_bo_init_mm=ciuki_nv_ttm_bo_init_mm",
                 "-Dnouveau_mem_vram_fini=ciuki_nv_linux_mem_vram_fini"]

@@ -10,7 +10,8 @@ The `.c` files in this directory remain byte-identical to the release.
 | --- | --- | --- |
 | drm_encoder_slave.c | drm_encoder_slave.c.patch | Clear slave/client pointers after failed initialization before client removal. |
 | drm_crtc.c | drm_crtc.c.patch | Return IDR errors, release failed mode/blob IDs and refuse EDID-blob allocation failure; retain errors of void object constructors in the private device; check standard, DVI, TV, scaling, dithering and dirty-property allocations and enum insertions; free a property when its ID allocation fails. The containing failed KMS initialization destroys the whole property list. |
-| nouveau_display.c | nouveau_display.c.patch | Check standard/scaling/DVI and mandatory underscan properties and enum insertions; unwind polling and mode objects when display/vblank construction fails; debug traces bracket KMS initialization. |
+| nouveau_display.c | nouveau_display.c.patch | Check standard/scaling/DVI and mandatory underscan properties and enum insertions; unwind polling and mode objects when display/vblank construction fails; debug traces bracket KMS initialization. On failed flip submission, unreserve both BOs and unpin the new BO, preserving the old active scanout pin. |
+| drm_crtc_helper.c | drm_crtc_helper.c.patch | Refuse failed adjusted-mode duplication before encoder/CRTC helpers dereference it. |
 | nv04_display.c | nv04_display.c.patch | Propagate failed CRTC construction and output allocation errors; restore VGA fonts without restoring unsaved head state on failure. |
 | nv04_crtc.c | nv04_crtc.c.patch | Refuse failed mode ID, gamma allocation, cursor BO/pin/map; destroy the partial CRTC. |
 | nv04_tv.c | nv04_tv.c.patch | Propagate slave resource creation refusal and destroy the slave client before the encoder. |
@@ -29,6 +30,24 @@ The existing original fence and TTM AGP `.c` wrappers remain included once.
 The newly imported encoder files do not include a `.c` file. Production
 module checks compare external definitions within NVIDIA.CKM and against
 shared linuxdrm.o with `nm`.
+
+`bios_access.h` is forced after drmP.h/nouveau_drv.h for original nouveau
+units only. ROM16/ROM32/ROM64 use memcpy loads for the original byte-packed
+little-endian fields, avoiding the original C alignment assumptions on
+valid DCB3.0 records. This does not change bytes or field offsets and does
+not disable sanitizer alignment checks. Production BAR0 access uses packed
+volatile words for the original analog detector's unaligned readl at
+0x6013da; full-width bounds still apply.
+
+`scanout.c` owns native framebuffer/BO references, mappings and all pins
+acquired by its original mode/flip helpers. The v3.3 disable helper clears
+the CRTC framebuffer without unpinning it, and full mode commits may add a
+pin. Only after a proved fence drain, original restore and scanout-address
+readback does the adapter retire those resources. It forces the saved
+managed timing after a failed replacement: set_config's restored software
+graph alone does not prove hardware restoration. Failed drain/restore or
+address readback retains both old and candidate backing and stops DMA.
+The NV04 CRE_HEB[6] address-bit-24 quirk follows nv_set_crtc_base.
 
 The I2C glue implements matching/probing and client/adapter lifetimes from
 v3.3 i2c-core.c against private v3.3 records. The linked encoder module entry

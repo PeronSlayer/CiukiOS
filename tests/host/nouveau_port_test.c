@@ -27,6 +27,7 @@
 #include <sanitizer/common_interface_defs.h>
 #include "nouveau_gpu_model.h"
 #include "nv_mesa.h"
+#include "src/kernel/drivers/video/linuxdrm/linuxdrm.h"
 #include "drm.h"
 #include "nouveau_drm.h"
 #include "sdk/mesa/drivers/nouveau/wire.h"
@@ -35,6 +36,12 @@ static struct nvgm gpu;
 static long live_allocs;
 static unsigned bus_master;
 static int verbose, failed, unposted, pci_rom, compute_mem, refuse_mem;
+static int scanout_test, scanout_dcb;
+static unsigned hsync_samples;
+static int scanout_bad_start;
+static int scanout_oom, scanout_active, scanout_injected;
+static unsigned scanout_fail_point, scanout_allocations;
+static unsigned flip_oom_point;
 static unsigned kms_fail_point, kms_allocations;
 static unsigned kms_refused, kms_recovered;
 static bool kms_active, kms_injected;
@@ -103,6 +110,7 @@ static struct { void *p; void *site[3]; size_t n; } tracked[TRACKED];
 static void *t_alloc(void *c, size_t n)
 {
     (void)c;
+    if (scanout_active && ++scanout_allocations == scanout_fail_point) { scanout_injected = 1; return NULL; }
     if (kms_active && ++kms_allocations == kms_fail_point) { kms_injected = true; return NULL; }
     void *p = malloc(n);
     if (!p) return NULL;
@@ -137,9 +145,30 @@ static void report_live(void)
         tracked[i].p = NULL;
     }
 }
-static uint32_t t_read(void *c, uint32_t o) { (void)c; return nvgm_read(&gpu, o) | (o==NV03_PMC_INTR_0 ? extra_pmc : 0); }
-static void t_write(void *c, uint32_t o, uint32_t v) { (void)c; nvgm_write(&gpu, o, v); }
-static uint8_t t_read8(void *c, uint32_t o) { (void)c; return nvgm_read8(&gpu, o); }
+static uint32_t t_read(void *c, uint32_t o)
+{
+    (void)c;
+    if (scanout_test && o == 0x6013dau) return ++hsync_samples & 1u;
+    if (scanout_test && (o == 0x680608u || o == 0x682608u || o == 0x680670u))
+        return nvgm_read(&gpu, o) | (1u << 28);
+    return nvgm_read(&gpu, o) | (o==NV03_PMC_INTR_0 ? extra_pmc : 0);
+}
+static void t_write(void *c, uint32_t o, uint32_t v)
+{
+    (void)c;
+    if (scanout_bad_start && (o == 0x600800u || o == 0x602800u)) return;
+    nvgm_write(&gpu, o, v);
+}
+static uint8_t t_read8(void *c, uint32_t o)
+{
+    (void)c;
+    /* Original analog load detection samples HBLANK transitions and the
+     * DAC comparator. Model a connected analog monitor, without overriding
+     * connector functions or inserting synthetic modes in the driver. */
+    if (scanout_test && (o == 0x6013dau || o == 0x6013bau)) return ++hsync_samples & 1u;
+    if (scanout_test && o == 0x6013c2u) return 0x10u;
+    return nvgm_read8(&gpu, o);
+}
 static void t_write8(void *c, uint32_t o, uint8_t v) { (void)c; nvgm_write8(&gpu, o, v); }
 static uint64_t t_now(void *c) { (void)c; return gpu.now_ns; }
 static void t_delay(void *c, unsigned us) { (void)c; gpu.now_ns += (uint64_t)us * 1000u; }
@@ -310,6 +339,28 @@ static void run(const struct chip *chip)
     if (unposted) memset(gpu.crtc, 0, sizeof(gpu.crtc));
     rom_bytes = rom_copies = bios_maps = bios_unmaps = 0;
     uint8_t *rom = (uint8_t *)gpu.regs + 0x300000;
+    unsigned scanout_output = 0, scanout_head = 0;
+    if (scanout_dcb && chip->chipset >= 0x10) {
+        /* A synthetic BMP5.01/DCB3.0 ROM with explicit analog outputs,
+         * connector table and disjoint encoder possible_crtcs masks. The
+         * original VBIOS parser and nouveau routing consume these bytes. */
+        unsigned heads = chip->chipset == 0x11 || chip->chipset == 0x17 || chip->chipset == 0x18 ||
+                         chip->chipset == 0x25 || chip->chipset == 0x28 ? 2u : 1u;
+        rom[0x85] = 5; rom[0x86] = 1;
+        rom[0x8e] = rom[0x8f] = 0; rom[0x92] = 0; rom[0x93] = 1;
+        rom[0x36] = 0x80; rom[0x37] = 1;
+        rom[0x180] = 0x30; rom[0x181] = 0x16; rom[0x182] = heads; rom[0x183] = 8;
+        uint32_t signature = 0x4edcbdcb; memcpy(rom + 0x186, &signature, 4);
+        rom[0x194] = 0xd0; rom[0x195] = 1;
+        for (unsigned j = 0; j < heads; j++) {
+            uint32_t entry = ((1u << j) << 24) | (j << 12) | ((1u << j) << 8) | 0xf0u;
+            memcpy(rom + 0x196 + j * 8, &entry, 4);
+        }
+        rom[0x1d0] = 0x30; rom[0x1d1] = 4; rom[0x1d2] = heads; rom[0x1d3] = 4;
+        unsigned sum = 0; for (unsigned j = 0x80; j < 0x87; j++) sum += rom[j]; rom[0x87] = (uint8_t)-sum;
+        sum = 0; for (unsigned j = 0; j < 511; j++) sum += rom[j]; rom[511] = (uint8_t)-sum;
+        scanout_output = scanout_head = heads - 1;
+    }
     if (compute_mem) {
         /* INIT_COMPUTE_MEM before the scratch write: original BIOS code
          * destructively measures BAR1 before any channel/TTM page exists. */
@@ -395,6 +446,70 @@ static void run(const struct chip *chip)
     assert(st.boot_core_khz > 0 && st.boot_memory_khz > 0); /* original PM boot profile */
     assert(st.chipset == chip->chipset && st.vram_bytes == vram && st.fb_available == vram - (512u << 10));
     assert(bus_master == 1 && st.channels == 2); /* the kernel's and the server's */
+    if (scanout_test) {
+        struct nv_mesa_scanout frame = {0}, guard;
+        struct linuxdrm_kms_output output;
+        struct linuxdrm_kms_mode modes[16];
+        assert(st.kms_connectors && st.kms_encoders);
+        assert(!nv_mesa_kms_output(nv, scanout_output, &output, modes, 16));
+        int result = nv_mesa_kms_set(nv, scanout_output, 640, 480, 4, &frame);
+        if (result) { fprintf(stderr, "%s: native scanout set=%d\n", chip->name, result); abort(); }
+        assert(frame.width == 640 && frame.height == 480 && frame.cpp == 4 && !frame.front);
+        assert(gpu.regs[(0x600800 + scanout_head * 0x2000) / 4] == frame.offset[0]);
+        assert(nv_mesa_swap(nv) == -EBUSY && nv_mesa_present(nv) == -EBUSY);
+        struct drm_nouveau_getparam busy = {.param = NOUVEAU_GETPARAM_CHIPSET_ID};
+        assert(control(nv, DRM_NOUVEAU_GETPARAM, &busy, sizeof(busy)) == -EBUSY);
+        assert(frame.pixels[0] && frame.pixels[1] && frame.offset[0] != frame.offset[1]);
+        for (unsigned i = 0; i < 2; i++) {
+            assert(frame.offset[i] >= cfg.heap_first && frame.offset[i] + frame.bytes <= cfg.heap_first + cfg.heap_bytes);
+            assert(frame.pixels[i] == gpu.vram + frame.offset[i]);
+            for (uint32_t j = 0; j < frame.bytes; j++) assert(!frame.pixels[i][j]);
+        }
+        guard = frame;
+        assert(nv_mesa_kms_set(nv, scanout_output, 123, 456, 4, &frame) == -ENOENT && !memcmp(&guard, &frame, sizeof(frame)));
+        assert(nv_mesa_kms_flip(nv, 2, &frame) == -EINVAL && !memcmp(&guard, &frame, sizeof(frame)));
+        memset((void *)frame.pixels[1], 0x65, frame.bytes);
+        assert(!nv_mesa_kms_flip(nv, 1, &frame) && frame.front == 1);
+        assert(gpu.regs[(0x600800 + scanout_head * 0x2000) / 4] == frame.offset[1]);
+        assert(!nv_mesa_kms_flip(nv, 0, &frame) && !frame.front);
+        assert(gpu.regs[(0x600800 + scanout_head * 0x2000) / 4] == frame.offset[0]);
+        assert(!nv_mesa_kms_set(nv, scanout_output, 640, 480, 2, &frame) && frame.cpp == 2);
+        assert(!nv_mesa_kms_restore(nv) && !nv_mesa_kms_restore(nv));
+        assert(nv_mesa_kms_flip(nv, 0, &frame) == -ENODEV);
+        if (scanout_oom) {
+            unsigned refused = 0, recovered = 0;
+            for (unsigned replacing = 0; replacing < 2; replacing++) {
+                for (scanout_fail_point = 1; scanout_fail_point < 512; scanout_fail_point++) {
+                    if (replacing) assert(!nv_mesa_kms_set(nv, 0, 640, 480, 4, &frame));
+                    guard = frame;
+                    scanout_allocations = 0; scanout_injected = 0; scanout_active = 1;
+                    result = nv_mesa_kms_set(nv, 0, 640, 480, 2, &frame);
+                    scanout_active = 0;
+                    if (result) {
+                        if (result == -EIO) {
+                            fprintf(stderr, "%s: scanout OOM phase=%u point=%u quarantine: %s\n",
+                                    chip->name, replacing, scanout_fail_point, fault_record);
+                        }
+                        assert(scanout_injected && result < 0 && result != -EIO && !memcmp(&guard, &frame, sizeof(frame)));
+                        refused++;
+                        if (replacing) assert(!nv_mesa_kms_flip(nv, 1, &frame));
+                        else assert(nv_mesa_kms_flip(nv, 1, &frame) == -ENODEV);
+                    } else if (scanout_injected) recovered++;
+                    assert(!nv_mesa_kms_restore(nv));
+                    if (!scanout_injected) break;
+                }
+                assert(scanout_fail_point < 512);
+            }
+            printf("%s: native initial/replacement scanout %u allocation refusals, %u optional recoveries, restore/retry PASS\n",
+                   chip->name, refused, recovered);
+        }
+        assert(!nv_mesa_destroy(nv));
+        assert(!live_allocs && !gpu.pages_live && !bus_master && !nv_mesa_unload_ready());
+        munmap(cookie, 16u << 20); nvgm_free(&gpu);
+        printf("%s: %s head %u original connector/encoder/CRTC mode commit, 32/16-bit BOs, real queued flips and saved-display restore PASS\n",
+               chip->name, scanout_dcb && chip->chipset >= 0x10 ? "explicit DCB" : "legacy DCB", scanout_head);
+        return;
+    }
     int32_t premature_admission = 0;
     assert(control(nv, CM_NOUVEAU_ADMISSION, &premature_admission, sizeof(premature_admission)) == -EINVAL);
     /* A reported success before any read-back cannot admit the device. */
@@ -417,6 +532,9 @@ static void run(const struct chip *chip)
     /* A client channel as libdrm's nouveau_channel_alloc. */
     struct drm_nouveau_channel_alloc ca = {.fb_ctxdma_handle = 0xbeef0201u, .tt_ctxdma_handle = 0xbeef0202u};
     assert(!control(nv, DRM_NOUVEAU_CHANNEL_ALLOC, &ca, sizeof(ca)));
+    struct nv_mesa_scanout blocked_scanout = {0}, before_scanout = blocked_scanout;
+    assert(nv_mesa_kms_set(nv, 0, 640, 480, 4, &blocked_scanout) == -EBUSY);
+    assert(!memcmp(&blocked_scanout, &before_scanout, sizeof(blocked_scanout)));
     assert(ca.pushbuf_domains == NOUVEAU_GEM_DOMAIN_VRAM && ca.nr_subchan == 2 && ca.subchan[0].grclass == 0x39);
     struct drm_nouveau_grobj_alloc go = {.channel = ca.channel, .handle = 0xd0000001u, .class = (int)chip->tri_class};
     assert(!control(nv, DRM_NOUVEAU_GROBJ_ALLOC, &go, sizeof(go)));
@@ -639,6 +757,8 @@ static void refusals(void)
  * its DMA backing, rooted by the port, and refuses all future use. */
 static void fault_case(const struct chip *chip, const char *kind)
 {
+    bool scanout_fault = !strncmp(kind, "scanout-", 8);
+    if (scanout_fault) scanout_test = 1;
     bool irq_fault = !strncmp(kind, "irq-", 4);
     if (irq_fault) routed = 1;
     nvgm_init(&gpu, chip->chipset, chip->device, 32u << 20);
@@ -691,6 +811,48 @@ static void fault_case(const struct chip *chip, const char *kind)
         return;
     }
     assert(!nv_mesa_create(&io, &cfg, &nv));
+    if (scanout_fault) {
+        struct nv_mesa_scanout frame, saved;
+        assert(!nv_mesa_kms_set(nv, 0, 640, 480, 4, &frame));
+        saved = frame;
+        if (flip_oom_point) {
+            scanout_fail_point = flip_oom_point; scanout_allocations = 0;
+            scanout_active = 1; scanout_injected = 0;
+            int e = nv_mesa_kms_flip(nv, 1, &frame);
+            scanout_active = 0;
+            if (e == -EIO) {
+                assert(scanout_injected && !bus_master && live_allocs > 0 && !memcmp(&frame, &saved, sizeof(frame)));
+                assert(nv_mesa_kms_restore(nv) == -EIO && nv_mesa_destroy(nv) == -EIO);
+                assert(nv_mesa_unload_ready() == -EBUSY);
+            } else {
+                if (e) {
+                    assert(e == -ENOMEM && scanout_injected && !memcmp(&frame, &saved, sizeof(frame)));
+                    assert(!nv_mesa_kms_flip(nv, 1, &frame));
+                }
+                assert(frame.front == 1 && gpu.regs[0x600800 / 4] == frame.offset[1]);
+                assert(!nv_mesa_kms_flip(nv, 0, &frame));
+                assert(!nv_mesa_destroy(nv)); /* implicit managed restore */
+                assert(!live_allocs && !gpu.pages_live && !bus_master && !nv_mesa_unload_ready());
+                munmap(cookie, 16u << 20); nvgm_free(&gpu);
+            }
+            printf("%s native flip allocation point %u: injected=%u result=%d, clean retry/restore or retained quarantine PASS\n",
+                   chip->name, flip_oom_point, scanout_injected, e);
+            return;
+        }
+        if (!strcmp(kind, "scanout-bus")) gpu.bus_fault = 1;
+        else if (!strcmp(kind, "scanout-start") || !strcmp(kind, "scanout-restore")) scanout_bad_start = 1;
+        else gpu.hung = 1;
+        if (!strcmp(kind, "scanout-restore")) assert(nv_mesa_kms_restore(nv) == -EIO);
+        else assert(nv_mesa_kms_flip(nv, 1, &frame) == -EIO);
+        assert(!memcmp(&saved, &frame, sizeof(frame)) && !bus_master && fault_record[0]);
+        long allocations = live_allocs;
+        assert(nv_mesa_kms_restore(nv) == -EIO && nv_mesa_destroy(nv) == -EIO);
+        assert(nv_mesa_create(&io, &cfg, &next) == -EIO && !next && live_allocs == allocations);
+        assert(nv_mesa_unload_ready() == -EBUSY && gpu.pages_live);
+        printf("%s %s: native scanout flip fault, DMA off, both framebuffer backings retained, reuse/unload refused PASS\n",
+               chip->name, kind);
+        return;
+    }
     if (irq_fault) {
         if (!strcmp(kind, "irq-detach")) {
             detach_refused = 1;
@@ -760,6 +922,13 @@ int main(int argc, char **argv)
     (void)argv;
     signal(SIGALRM, watchdog);
     alarm(240);
+    if (argc == 4 && !strcmp(argv[1], "--flip-oom")) {
+        unsigned index = (unsigned)strtoul(argv[2], NULL, 10);
+        flip_oom_point = (unsigned)strtoul(argv[3], NULL, 10);
+        assert(index < sizeof(chips) / sizeof(chips[0]) && flip_oom_point > 0);
+        fault_case(&chips[index], "scanout-flip-oom");
+        return 0;
+    }
     if (argc == 4 && !strcmp(argv[1], "--fault")) {
         unsigned index = (unsigned)strtoul(argv[2], NULL, 10);
         assert(index < sizeof(chips) / sizeof(chips[0]));
@@ -768,6 +937,9 @@ int main(int argc, char **argv)
     }
     pci_rom = argc == 2 && !strcmp(argv[1], "--pci-rom");
     routed = argc == 2 && !strcmp(argv[1], "--routed");
+    scanout_oom = argc == 2 && !strcmp(argv[1], "--scanout-oom");
+    scanout_dcb = argc == 2 && !strcmp(argv[1], "--scanout-dcb");
+    scanout_test = scanout_oom || scanout_dcb || (argc == 2 && !strcmp(argv[1], "--scanout"));
     refuse_mem = argc == 2 && !strcmp(argv[1], "--refuse-mem");
     compute_mem = refuse_mem || (argc == 2 && !strcmp(argv[1], "--compute-mem"));
     unposted = compute_mem || (argc == 2 && !strcmp(argv[1], "--unposted"));

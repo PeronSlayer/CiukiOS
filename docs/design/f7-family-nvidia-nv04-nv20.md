@@ -71,6 +71,29 @@ in `third_party/linux-nouveau-3.3/PATCHES.md`. The owner reservations and
 original VGA BO also leave before TTM teardown after a failed load. This
 adds no native modeset/console or PM-publication claim.
 
+The native scanout continuation supplies a private owned mode transaction
+in `mesa/scanout.c`: original connector mode probing and encoder/CRTC
+routing, linear 16/32-bit framebuffer BOs, pinned double buffers, original
+queued flips drained through checked original fences, and saved-register
+restoration with scanout-address readback. Client rendering and native
+scanout leases exclude each other. Failed restoration or uncertain flip
+completion disables DMA and retains both old and candidate backing.
+Explicit synthetic DCB3.0 connector/encoder tables exercise head-1 routing
+on dual-head models, alongside the original pre-DCB fallback. All vendor
+bytes remain pinned. A ninth patch checks adjusted-mode allocation; the
+existing display patch also corrects flip-failure pin ownership. A forced
+private ROM accessor header preserves x86 unaligned little-endian loads
+without disabling sanitizer checks. The common recipe is now 80 units
+(70 original and ten adapters).
+
+This private transaction still needs the native `display_mode_provider`
+and console/publication lifecycle. `fbdev_change_begin` revokes the old
+framebuffer and sets present=false, while current nv2d validity still
+requires the old live framebuffer; publishing a TTM BO also needs a
+non-overlapping transfer from the whole-heap registry claim. Neither may
+be solved by relaxing the existing ownership checks. Pre-scanout POST and
+PM publication remain implementation work in this lane.
+
 Round 2 adds five unmodified PM units (`nouveau_pm`, `nouveau_volt`,
 `nouveau_perf`, `nouveau_temp`, `nv04_pm`), including boot clock discovery and
 original teardown. Linux sysfs and unlinked I2C sensor-driver requests explicitly
