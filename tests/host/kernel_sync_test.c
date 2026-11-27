@@ -1292,6 +1292,10 @@ static void test_generation_exhaustion(void)
 {
     CHECK(!gen_matches(0, 0));
     CHECK(!registry_valid(-1, 1) && !registry_valid(1000, 1));
+    int aperture = registry_claim(RES_MMIO, 0xc0000000, 0xc8000000, "last-aperture", false);
+    CHECK(aperture >= 0);
+    gen_t ag = registry_get(aperture)->generation;
+    CHECK(!registry_activate(aperture, ag));
     /* Last test: force the allocator's terminal state without billions of calls. */
     last_gen = UINT32_MAX - 1;
     CHECK(gen_alloc() == UINT32_MAX && gen_alloc() == 0 && gen_alloc() == 0);
@@ -1300,6 +1304,18 @@ static void test_generation_exhaustion(void)
     CHECK(registry_claim(RES_PORT, 0x600, 0x610, "exhausted", false) == -ENOSPC);
     registry_snapshot(&after);
     CHECK(before.live == after.live && before.claims == after.claims);
+    struct registry_mmio_view view, unchanged;
+    memset(&view, 0x5a, sizeof(view)); unchanged = view;
+    uint32_t version = registry_generation();
+    CHECK(registry_mmio_view_open(aperture, ag, 0xc0000000, 0xc0001000, &view) == -ENOSPC);
+    CHECK(!memcmp(&view, &unchanged, sizeof(view)) && registry_generation() == version);
+    CHECK(!registry_quiesce(aperture, ag, idle_ok));
+    version = registry_generation();
+    gen_t next = 0x12345678;
+    CHECK(registry_replace_mmio(aperture, ag, 0xc0000000, 0xc0100000, "fbdev", &next) == -ENOSPC);
+    CHECK(next == 0x12345678 && registry_generation() == version);
+    CHECK(registry_get(aperture)->generation == ag && registry_get(aperture)->state == RS_QUIESCING);
+    CHECK(!registry_release(aperture, ag));
 }
 
 static bool takeover_idle(int h, gen_t g)
@@ -1380,6 +1396,252 @@ static void test_takeover(void)
     puts("PASS f3-43 registry: idle-authorized exact port/MMIO takeover only, unsafe/unoffered/foreign/stale rejected, fresh generation and live counters");
 }
 
+static int aperture_claim(const char *owner)
+{
+    int h = registry_claim(RES_MMIO, 0xd0100000, 0xd0200000, owner, false);
+    CHECK(h >= 0);
+    return h;
+}
+static unsigned aperture_proofs;
+static bool replace_during_proof(int h, gen_t generation)
+{
+    gen_t next = 0xfeed;
+    CHECK(flags & 0x200);
+    CHECK(registry_replace_mmio(h, generation, 0xd0000000, 0xd8000000, "kms", &next) == -EINVAL);
+    CHECK(next == 0xfeed);
+    aperture_proofs++;
+    return true;
+}
+static bool view_clean(void *ctx)
+{
+    CHECK(flags & 0x200);
+    if (ctx) (*(unsigned *)ctx)++;
+    return true;
+}
+static bool view_dirty(void *ctx)
+{
+    CHECK(flags & 0x200);
+    if (ctx) (*(unsigned *)ctx)++;
+    return false;
+}
+static bool view_reentrant(void *ctx)
+{
+    struct registry_mmio_view *v = ctx;
+    CHECK(flags & 0x200);
+    CHECK(!registry_mmio_view_valid(v));
+    CHECK(registry_mmio_view_close(v, view_clean, NULL) == -EBUSY);
+    CHECK(registry_quiesce(v->parent, v->parent_generation, idle_ok) == -EBUSY);
+    CHECK(registry_release(v->parent, v->parent_generation) == -EINVAL);
+    CHECK(registry_offer_takeover(v->parent, v->parent_generation, "intruder", takeover_idle) == -EBUSY);
+    CHECK(registry_get(v->parent)->state == RS_ACTIVE);
+    CHECK(registry_claim(RES_MMIO, v->start, v->end, "intruder", false) == -EINVAL);
+    aperture_proofs++;
+    return true;
+}
+static bool view_quarantine_in_proof(void *ctx)
+{
+    struct registry_mmio_view *v = ctx;
+    CHECK(!registry_quarantine(v->parent, v->parent_generation));
+    CHECK(!registry_mmio_view_valid(v));
+    return true;
+}
+static bool view_clear_token(void *ctx)
+{
+    memset(ctx, 0, sizeof(struct registry_mmio_view));
+    return true;
+}
+static void test_mmio_replacement(void)
+{
+    registry_init();
+    unsigned before_writes = writes;
+    int h = aperture_claim("fbdev");
+    gen_t old = registry_get(h)->generation, next = 0xfeed;
+    CHECK(registry_replace_mmio(h, old, 0xd0000000, 0xd8000000, "kms", &next) == -EINVAL); /* CLAIMED */
+    CHECK(!registry_activate(h, old));
+    CHECK(registry_replace_mmio(h, old, 0xd0000000, 0xd8000000, "kms", &next) == -EINVAL); /* ACTIVE */
+    CHECK(!registry_quiesce(h, old, replace_during_proof));
+    struct registry_stats before, after;
+    registry_snapshot(&before);
+    uint32_t version = registry_generation();
+    CHECK(registry_replace_mmio(-1, old, 0xd0000000, 0xd8000000, "kms", &next) == -EINVAL);
+    CHECK(registry_replace_mmio(h, old + 1, 0xd0000000, 0xd8000000, "kms", &next) == -EINVAL);
+    CHECK(registry_replace_mmio(h, old, 0xd0000000, 0xd8000000, NULL, &next) == -EINVAL);
+    CHECK(registry_replace_mmio(h, old, 0xd0000000, 0xd8000000, "", &next) == -EINVAL);
+    CHECK(registry_replace_mmio(h, old, 0xd0000000, 0xd8000000, "kms", NULL) == -EINVAL);
+    CHECK(registry_replace_mmio(h, old, 0xd0000000, 0xd0000000, "kms", &next) == -EINVAL);
+    CHECK(registry_replace_mmio(h, old, 0xfffff000, 0x1000, "kms", &next) == -EINVAL);
+    flags = 0;
+    CHECK(registry_replace_mmio(h, old, 0xd0000000, 0xd8000000, "kms", &next) == -EINVAL);
+    CHECK(!flags); flags = 0x200;
+    CHECK(next == 0xfeed && registry_generation() == version);
+    registry_snapshot(&after);
+    CHECK(before.live == after.live && before.claims == after.claims && before.releases == after.releases);
+
+    /* Each kind of retained reservation blocks expansion, including both
+     * edge overlaps and an interior cursor/cache allocation. */
+    for (enum res_state state = RS_FIRMWARE; state <= RS_DISCOVERED; state++) {
+        if (state == RS_RELEASED) continue;
+        int other = claim(RES_MMIO, 0xd0300000, 0xd0301000, "cursor", false, state);
+        CHECK(other >= 0);
+        version = registry_generation();
+        CHECK(registry_replace_mmio(h, old, 0xd0000000, 0xd8000000, "kms", &next) == -EBUSY);
+        CHECK(registry_replace_mmio(h, old, 0xd0000000, 0xd0300001, "kms", &next) == -EBUSY);
+        CHECK(registry_replace_mmio(h, old, 0xd0300fff, 0xd8000000, "kms", &next) == -EBUSY);
+        CHECK(registry_generation() == version && next == 0xfeed);
+        CHECK(registry_get(h)->generation == old && registry_get(h)->state == RS_QUIESCING);
+        /* Test fixture removes only its artificial unrelated reservation. */
+        res[other].state = RS_RELEASED; counters.live--;
+    }
+
+    /* No spare registry slot is needed, and the successor name is copied. */
+    for (unsigned i = 0; i < MAX_RES && registry_count() < MAX_RES; i++) {
+        int added = registry_claim(RES_MMIO, 0xa0000000 + i * 0x1000, 0xa0001000 + i * 0x1000,
+                                   "unrelated", false);
+        CHECK(added >= 0);
+        if (added < 0) break;
+    }
+    /* A previously released interior slot was reused by the fill above. */
+    char successor[] = "radeon-kms";
+    registry_snapshot(&before);
+    CHECK(!registry_replace_mmio(h, old, 0xd0000000, 0xd8000000, successor, &next));
+    successor[0] = 'X';
+    registry_snapshot(&after);
+    const struct resource *r = registry_get(h);
+    CHECK(next && next != old && !registry_valid(h, old));
+    CHECK(r->generation == next && r->start == 0xd0000000 && r->end == 0xd8000000 && r->state == RS_CLAIMED);
+    CHECK(!strcmp(r->owner, "radeon-kms") && !r->shareable);
+    CHECK(after.live == before.live && after.claims == before.claims + 1 && after.releases == before.releases + 1);
+    CHECK(registry_count() == MAX_RES && registry_release(h, old) == -EINVAL);
+    CHECK(registry_claim(RES_MMIO, 0xd0200000, 0xd0300000, "intruder", false) == -EINVAL);
+    CHECK(!registry_activate(h, next));
+    CHECK(!registry_quiesce(h, next, idle_ok));
+    old = next;
+    /* Reverse narrowing, then relocation, with a name aliasing the old slot. */
+    CHECK(!registry_replace_mmio(h, old, 0xd0100000, 0xd0200000, "fbdev", &next));
+    CHECK(next != old && !registry_activate(h, next) && !registry_quiesce(h, next, idle_ok));
+    old = next;
+    CHECK(!registry_replace_mmio(h, old, 0xe0100000, 0xe0200000, registry_get(h)->owner, &next));
+    CHECK(!strcmp(registry_get(h)->owner, "fbdev") && next != old);
+    CHECK(!registry_release(h, next)); /* untouched successor rollback */
+    CHECK(registry_replace_mmio(h, next, 0xd0000000, 0xd8000000, "kms", &old) == -EINVAL); /* RELEASED */
+    CHECK(writes == before_writes);
+
+    registry_init();
+    h = aperture_claim("unsafe"); old = registry_get(h)->generation;
+    CHECK(!registry_activate(h, old) && !registry_quarantine(h, old));
+    CHECK(registry_replace_mmio(h, old, 0xd0000000, 0xd8000000, "kms", &next) == -EINVAL);
+    h = registry_claim(RES_PORT, 0x700, 0x710, "not-mmio", false); old = registry_get(h)->generation;
+    CHECK(!registry_activate(h, old) && !registry_quiesce(h, old, idle_ok));
+    CHECK(registry_replace_mmio(h, old, 0xd0000000, 0xd8000000, "kms", &next) == -EINVAL);
+    CHECK(!registry_release(h, old));
+    puts("PASS aperture: atomic expand/narrow/relocate at full capacity, conflict/state/proof/stale/overflow/IF rejection, copied owners, fresh generations, no hardware writes");
+}
+
+static void test_mmio_views(void)
+{
+    registry_init();
+    int h = aperture_claim("aperture"); gen_t g = registry_get(h)->generation;
+    struct registry_mmio_view v, saved, other;
+    memset(&v, 0x5a, sizeof(v)); saved = v;
+    uint32_t version = registry_generation();
+    CHECK(registry_mmio_view_open(h, g, 0xd0100000, 0xd0101000, &v) == -EINVAL); /* CLAIMED */
+    CHECK(!memcmp(&v, &saved, sizeof(v)) && registry_generation() == version);
+    CHECK(!registry_activate(h, g));
+    version = registry_generation();
+    CHECK(!registry_mmio_view_valid(NULL));
+    CHECK(registry_mmio_view_open(-1, g, 0xd0100000, 0xd0101000, &v) == -EINVAL);
+    CHECK(registry_mmio_view_open(h, g + 1, 0xd0100000, 0xd0101000, &v) == -EINVAL);
+    CHECK(registry_mmio_view_open(h, g, 0xd0100000, 0xd0100000, &v) == -EINVAL);
+    CHECK(registry_mmio_view_open(h, g, 0xfffff000, 0x1000, &v) == -EINVAL);
+    CHECK(registry_mmio_view_open(h, g, 0xd00fffff, 0xd0101000, &v) == -EINVAL);
+    CHECK(registry_mmio_view_open(h, g, 0xd0100000, 0xd0200001, &v) == -EINVAL);
+    CHECK(registry_mmio_view_open(h, g, 0xd0100000, 0xd0101000, NULL) == -EINVAL);
+    flags = 0;
+    CHECK(registry_mmio_view_open(h, g, 0xd0100000, 0xd0101000, &v) == -EINVAL);
+    CHECK(!flags); flags = 0x200;
+    CHECK(!memcmp(&v, &saved, sizeof(v)) && registry_generation() == version);
+    CHECK(!registry_mmio_view_open(h, g, 0xd0100000, 0xd0101000, &v));
+    CHECK(registry_mmio_view_valid(&v)); saved = v;
+    CHECK(registry_quiesce(h, g, idle_ok) == -EBUSY && registry_get(h)->state == RS_ACTIVE);
+    CHECK(registry_offer_takeover(h, g, "intruder", takeover_idle) == -EBUSY);
+    CHECK(registry_get(h)->state == RS_ACTIVE && registry_mmio_view_valid(&v));
+    CHECK(registry_release(h, g) == -EINVAL);
+    for (unsigned field = 0; field < 6; field++) {
+        other = v;
+        switch (field) {
+        case 0: other.slot = MAX_RES; break;
+        case 1: other.generation++; break;
+        case 2: other.parent = -1; break;
+        case 3: other.parent_generation++; break;
+        case 4: other.start--; break;
+        default: other.end++; break;
+        }
+        CHECK(!registry_mmio_view_valid(&other));
+        CHECK(registry_mmio_view_close(&other, view_clean, NULL) == -EINVAL);
+    }
+    CHECK(registry_mmio_view_close(&v, NULL, NULL) == -EINVAL);
+    flags = 0; CHECK(registry_mmio_view_close(&v, view_clean, NULL) == -EINVAL); flags = 0x200;
+    CHECK(registry_mmio_view_valid(&v));
+    CHECK(!registry_mmio_view_close(&v, view_reentrant, &v));
+    CHECK(!registry_mmio_view_valid(&v) && registry_mmio_view_close(&v, view_clean, NULL) == -EINVAL);
+    CHECK(!registry_mmio_view_open(h, g, 0xd0100000, 0xd0200000, &v));
+    CHECK(v.slot == saved.slot && v.generation != saved.generation);
+    CHECK(!registry_mmio_view_valid(&saved) && registry_mmio_view_close(&saved, view_clean, NULL) == -EINVAL);
+    CHECK(registry_mmio_view_valid(&v));
+    saved = v;
+    CHECK(!registry_mmio_view_close(&v, view_clear_token, &v));
+    CHECK(!registry_mmio_view_valid(&saved));
+
+    /* Every view keeps a pin; overlapping aliases share the same owner. */
+    struct registry_mmio_view views[MAX_RES];
+    struct registry_stats before, after; registry_snapshot(&before);
+    unsigned resources = registry_count(), proofs = 0;
+    for (unsigned i = 0; i < MAX_RES; i++)
+        CHECK(!registry_mmio_view_open(h, g, 0xd0100000 + i, 0xd0200000, &views[i]));
+    memset(&v, 0x5a, sizeof(v)); saved = v; version = registry_generation();
+    CHECK(registry_mmio_view_open(h, g, 0xd0100000, 0xd0101000, &v) == -ENOSPC);
+    CHECK(!memcmp(&v, &saved, sizeof(v)) && registry_generation() == version);
+    for (unsigned i = 0; i < MAX_RES; i++) {
+        CHECK(registry_quiesce(h, g, idle_ok) == -EBUSY);
+        CHECK(registry_mmio_view_valid(&views[i]));
+        CHECK(!registry_mmio_view_close(&views[i], view_clean, &proofs));
+    }
+    registry_snapshot(&after);
+    CHECK(proofs == MAX_RES && before.live == after.live && resources == registry_count());
+    CHECK(before.claims == after.claims && before.releases == after.releases);
+    CHECK(!registry_quiesce(h, g, idle_ok));
+    gen_t next;
+    CHECK(!registry_replace_mmio(h, g, 0xd0000000, 0xd8000000, "kms", &next));
+    CHECK(!registry_activate(h, next));
+    CHECK(registry_mmio_view_open(h, g, 0xd0100000, 0xd0101000, &v) == -EINVAL);
+    CHECK(!registry_mmio_view_open(h, next, 0xd0000000, 0xd8000000, &v));
+    CHECK(!registry_mmio_view_close(&v, view_clean, NULL));
+    CHECK(!registry_quiesce(h, next, idle_ok) && !registry_release(h, next));
+
+    /* Failed revocation retains both pin and quarantine; cleanup never
+     * turns an uncertain aperture into another CPU writer. */
+    h = aperture_claim("failure"); g = registry_get(h)->generation;
+    CHECK(!registry_activate(h, g));
+    CHECK(!registry_mmio_view_open(h, g, 0xd0100000, 0xd0101000, &v));
+    CHECK(!registry_mmio_view_open(h, g, 0xd0101000, 0xd0102000, &other));
+    CHECK(registry_mmio_view_close(&v, view_dirty, &proofs) == -EFAULT);
+    CHECK(registry_get(h)->state == RS_QUARANTINED && !registry_valid(h, g));
+    CHECK(!registry_mmio_view_valid(&v) && !registry_mmio_view_valid(&other));
+    CHECK(registry_offer_takeover(h, g, "intruder", takeover_idle) == -EBUSY);
+    CHECK(registry_mmio_view_open(h, g, 0xd0102000, 0xd0103000, &saved) == -EINVAL);
+    CHECK(registry_mmio_view_close(&v, view_dirty, NULL) == -EFAULT);
+    CHECK(!registry_mmio_view_close(&v, view_clean, NULL));
+    CHECK(registry_offer_takeover(h, g, "intruder", takeover_idle) == -EBUSY);
+    CHECK(!registry_mmio_view_close(&other, view_quarantine_in_proof, &other));
+    CHECK(registry_get(h)->state == RS_QUARANTINED);
+    CHECK(registry_release(h, g) == -EINVAL && registry_activate(h, g) == -EINVAL);
+    CHECK(registry_claim(RES_MMIO, 0xd0100000, 0xd0200000, "intruder", false) == -EINVAL);
+    CHECK(registry_replace_mmio(h, g, 0xd0000000, 0xd8000000, "kms", &next) == -EINVAL);
+    CHECK(!registry_offer_takeover(h, g, "explicit-stopped-owner", takeover_idle));
+    CHECK(aperture_proofs == 2);
+    puts("PASS aperture aliases: containment, edited/stale tokens, 64 views, pinned/reentrant drain, quarantine/failure/retry, parent generations and immutable callback snapshot");
+}
+
 static bool thread_member(unsigned irq, const char *owner)
 {
     CHECK(irq == 12 && !flags && eoi_pending);
@@ -1442,6 +1704,8 @@ int main(void)
     test_takeover();
     test_vga_ports_with_lpt();
     test_release_rollback();
+    test_mmio_replacement();
+    test_mmio_views();
     test_generation_exhaustion();
     printf("kernel services: %s (%u failures)\n", failures ? "FAIL" : "PASS", failures);
     return failures ? 1 : 0;

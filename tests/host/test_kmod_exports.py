@@ -373,6 +373,13 @@ class RealTree(unittest.TestCase):
         self.assertEqual(self.res["exports"]["pmm_free_owned"]["target"], "kmod_checked_pmm_free_owned")
         self.assertNotIn("kmod_checked_kfree", self.res["exports"])
 
+    def test_registry_aperture_services_are_exported_without_retained_callbacks(self):
+        for name in ("registry_replace_mmio", "registry_mmio_view_open",
+                     "registry_mmio_view_valid", "registry_mmio_view_close"):
+            entry = self.res["exports"][name]
+            self.assertEqual(entry["kind"], "code", name)
+            self.assertIsNone(entry["retains"], name)
+
     def test_retains_registrations_are_paired(self):
         ex = self.res["exports"]
         for name, (table, release) in {n: e["retains"] for n, e in ex.items() if e["retains"]}.items():

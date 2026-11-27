@@ -145,6 +145,24 @@ a fresh generation; renewed quarantine cancels an in-flight proof/offer.
 Uncertain writers and ordinary quarantines remain excluded. See the
 [Savage handoff decision](savage-2d.md#f3-43-failed-acceleration-relinquishes-scanout-access).
 
+**[F7, fx-r300 continuation 9]** A successfully proven QUIESCING exclusive
+MMIO claim may change range/owner atomically with `registry_replace_mmio`.
+It gets a fresh generation in the same slot and returns to CLAIMED before
+hardware access. Every other reservation, including quarantine, conflicts;
+failed replacement leaves the old claim and output untouched. This does not
+permit takeover of uncertain writers or eliminate the device's stop proof.
+
+An ACTIVE exclusive MMIO claim may retain contained `registry_mmio_view`
+references for delegated mappings. These references are not competing resource
+claims. They prevent parent quiescence/release/replacement/takeover until their
+mapping/reader drain proofs complete. Parent quarantine invalidates access but
+retains the pins. A failed view-close proof quarantines the parent and retains
+the view; successful cleanup can retire the pin without reviving the owner.
+No callback is retained. BO backing, cache attributes and CPU/GPU arbitration
+remain the owning subsystem's obligations. See the
+[R300 registry contract](f7-family-radeon-r300.md#2116-continuation-round-9-registry-aperture-transfer-and-alias-lifetimes)
+and its primary-source comparison.
+
 ## Physical and virtual interrupts
 
 **[F0]** Only the PIC service MUST program the 8259A pair: master vectors

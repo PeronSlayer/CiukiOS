@@ -180,6 +180,7 @@ int main(void)
 {
     struct fn_model before[NFN];
     memcpy(before, fns, sizeof(fns));
+    CHECK(!registry_buffers_reserve()); /* as kmain, before registry_init */
     g_boot.pci_bios = 0x101;                 /* PCI BIOS present, configuration mechanism #1 */
     registry_init();
     CHECK(pci_count() == NFN);

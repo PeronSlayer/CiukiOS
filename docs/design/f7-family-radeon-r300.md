@@ -2471,3 +2471,68 @@ and the retained server archive (SHA-256 in UPSTREAM.json), and
 compared with the already retained exact 0.46.4 source. The web reader could
 retrieve the specification, design and pixman mirror; exact server/tag readers
 failed, so the retained archive is the version authority. No repin is made.
+
+### 21.16 Continuation round 9: registry aperture transfer and alias lifetimes
+
+The first takeover prerequisite belongs in the shared resource registry. Add
+an atomic `registry_replace_mmio` operation on an exclusive MMIO claim only
+after its successful quiesce proof has returned. Replace its range, owner and
+generation together in the same slot, returning a CLAIMED successor. Check
+all other reservations before allocating the new generation or changing any
+record. Failure preserves the old proven QUIESCING claim and the caller's
+output; no release/claim interval admits an unrelated writer. A full resource
+table must not prevent replacement of an existing slot. Quarantine, firmware,
+discovery, ACTIVE, CLAIMED and unproven QUIESCING claims cannot use this path.
+
+An active exclusive aperture can lend bounded CPU alias references through
+`registry_mmio_view_open/valid/close`. These are references to one owner, not
+new overlapping exclusive claims or permissions to access a BO. Retain an
+immutable parent handle/generation, half-open physical interval and fresh view
+generation in a bounded private table. Opening validates containment and
+leaves output untouched on failure. Every parent quiesce, release, explicit
+takeover and atomic replacement is refused while any view is retained. Closing
+marks a view draining before calling the caller's drain/revoke proof outside
+the IRQ lock; the parent stays pinned throughout the callback. Recursive close
+fails. A failed proof retains the pin and quarantines the parent. A successful
+retry can retire that alias but cannot revive the quarantined owner. Parent
+quarantine invalidates all view access immediately without freeing references.
+Reused view slots, edited descriptors and old parent/view generations fail.
+Validity is a snapshot, not an access critical section: the owning subsystem
+must serialize actual mapping access against quarantine/close and count its
+readers until the close proof drains them.
+Proof/context pointers are used only during close and never retained in the
+registry, including on failure; no module callback survives its invocation.
+
+The production out-of-probe fbdev worker must still stop the accelerator and
+retire scanout/cursor/cache/console/presenter mappings before replacing the old
+claim. Only after native KMS initialization may it activate the whole-aperture
+claim, pin the actual front BO, validate its VRAM placement/geometry/cache type,
+open the contained registry view and publish it through delegated fbdev glue.
+The registry view does not establish BO placement, mapping attributes, CPU/GPU
+exclusion or a confirmed display mode. The reverse path first withdraws and
+closes every view, stops DMA, proves idle, then replaces the claim with the
+confirmed firmware frame. A failed restore keeps resources withheld or
+quarantined; these primitives do not automatically publish a CPU writer.
+
+Research: Linux 6.1 [aperture ownership](https://docs.kernel.org/6.1/driver-api/aperture.html)
+requires removing the old framebuffer driver before native initialization;
+[KMS framebuffer objects](https://docs.kernel.org/6.1/gpu/drm-kms.html)
+retain real backing objects and validated metadata. The
+[X.Org VT lifecycle](https://www.x.org/releases/X11R7.6/doc/xorg-server/DESIGN.txt)
+retires cursor/cache and mapping access on leave. These establish the lifetime
+requirements; the registry token/state API is CiukiOS platform glue. The
+read-only Windows 98 Resource Kit `wrkc24_3.htm:202-212` confirms shared software
+drawing and initialization fallback, without granting concurrent framebuffer
+ownership. No upstream algorithm or release pin changes in this continuation.
+
+The existing eight-owner rollback fixture relies on section GC to link only
+the real release helper. Its optional ASan run must use ELF `-z start-stop-gc`:
+otherwise GNU ld's conservative start/stop retention roots sanitizer metadata
+for unrelated driver operation tables and their unlinked dependencies. This
+is the [documented ELF metadata GC behavior](https://lld.llvm.org/ELF/start-stop-gc.html).
+Keep all sanitizer instrumentation and the fixture's normal leak detection;
+do not supply success stubs for unused driver services or disable sanitizer
+global checking. The default UBSan path remains supported as well.
+The standalone PCI BAR fixture must reserve registry boot backing before
+`registry_init`, matching kmain; an unallocated table cannot produce a PCI
+inventory and must not be mistaken for a BAR-sizing regression.
