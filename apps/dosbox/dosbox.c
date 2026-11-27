@@ -151,6 +151,18 @@ static int autorun_launch_armed, autorun_launch_sent;
  * (Restart in MS-DOS mode) launches no program, so nothing is armed. */
 static int dos_mode_session, autorun_no_launch;
 static int autorun_wait_prompt=1;
+/* fx-instexit: the guest did not enter the requested working directory, so
+ * the command was not typed (autorun_step). The main loop ends the start
+ * panel: a waiting caller gets the reason, an interactive window shows it.
+ * acc-installers a018db65 and 25f4a0a4 (image 97a4e40b): the directory was
+ * read while FreeCOM was still inside CD (SHELL_READY during a keyboard-peek
+ * sleep, the misreading fx-pmwvesa removed); the launch was cancelled without
+ * a record, the window stayed on "Loading..." and the Win32 caller waited
+ * for its whole timeout. The directory is therefore read again at the next
+ * prompts for DOSBOX_DIRECTORY_SETTLE_MS before the launch is given up. */
+#define DOSBOX_DIRECTORY_SETTLE_MS 1000u
+static int autorun_cancelled;
+static uint64_t startup_mismatch_at;
 /* Types the next events; 0, or -1 on a fatal VM/input error. */
 static int autorun_step(uint32_t id, uint32_t generation, int focused, int prompt_ready)
 {
@@ -164,9 +176,14 @@ static int autorun_step(uint32_t id, uint32_t generation, int focused, int promp
     if(startup.directory && autorun_next==startup_command_at) {
         struct ciuki_dosvm_command c;command(&c,id,generation);
         c.text.buffer=(uint32_t)(uintptr_t)startup_guest_directory;c.text.capacity=sizeof(startup_guest_directory);
-        if(ciuki_dosvm(CIUKI_DOSVM_SESSION,&c) || strcasecmp(startup_guest_directory,startup.directory)) {
+        int error=ciuki_dosvm(CIUKI_DOSVM_SESSION,&c) ? (errno ? errno : EIO) : 0;
+        if(error || strcasecmp(startup_guest_directory,startup.directory)) {
+            if(!startup_mismatch_at)startup_mismatch_at=now ? now : 1;
+            if(now-startup_mismatch_at<DOSBOX_DIRECTORY_SETTLE_MS){autorun_wait_prompt=1;return 0;}
+            fprintf(stderr,"dosbox: working directory not entered vm=%u generation=%u want=%s got=%s error=%d\n",
+                    (unsigned)id,(unsigned)generation,startup.directory,error ? "-" : startup_guest_directory,error);
             db_notice(&window,_("The DOS working directory could not be entered. Launch cancelled."));
-            autorun_next=autorun_count;return 0;
+            autorun_next=autorun_count;autorun_cancelled=1;return 0;
         }
     }
     for (unsigned sent = 0; sent < AUTORUN_EVENTS_PER_TICK && autorun_next < autorun_count; sent++) {
@@ -1227,6 +1244,26 @@ int main(int argc, char **argv)
                 fprintf(stderr,"dosbox: fullscreen auto vm=%u generation=%u usage=%s graphics=%d result=refused error=%d continuation=windowed\n",
                         id,generation,dosbox_usage_name(window.profile.screen),fs_graphics,error);
             }
+        }
+        if (autorun_cancelled && !failure) {
+            /* fx-instexit: the command was not typed (autorun_step). A caller
+             * waiting for the program gets the reason at once (ENOTDIR; the
+             * agent's "did not run" exit code), as when the program is not
+             * found, and "Close on exit" closes the window; any other window
+             * leaves its start panel and says so. */
+            if (fullscreen) {
+                struct ciuki_dosvm_command leave;
+                command(&leave,id,generation);
+                if (!ciuki_dosvm(CIUKI_DOSVM_FULLSCREEN,&leave)) fullscreen=fullscreen_seen=0;
+            }
+            if (pipe_mode || waited_mode) {
+                pipe_status=-ENOTDIR; waited_done=1;
+                if (pipe_mode || window.profile.close_on_exit) break;
+            }
+            failure = _("Program did not start");
+            snprintf(detail, sizeof(detail), "%s", _("The DOS working directory could not be entered. Launch cancelled."));
+            result = 1;
+            goto panel;
         }
         if (fullscreen) {
             /* Full-screen usage starts before the command, so its launcher

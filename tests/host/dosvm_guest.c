@@ -621,8 +621,26 @@ static struct dosvm *gv;
  * simulated millisecond of every monitor wait. */
 static unsigned gate_records;
 static uint64_t gate_returned_tick;
+/* fx-instexit: SHELL_READY as the DOS Box's STATUS reads it during the last
+ * monitor wait (the typist's gate before each line of a waited command). */
+static bool session_ready_seen;
+/* The typist's gate (apps/dosbox/dosbox.c autorun_step): after a line's Enter
+ * the DOS Box waits for SHELL_READY, then (before a waited or shortcut
+ * program's command) reads the guest's current directory and cancels the
+ * launch when it is not the requested one. The first SHELL_READY seen after a
+ * typed line, with the directory DOS had then and the wait the VM slept in. */
+static struct { bool armed, seen; uint64_t tick; int error; char directory[68]; uint16_t cs, ip; uint8_t op[2]; } typist;
 static void gate_observe(void)
 {
+    if (gv) session_ready_seen = dosvm_shell_ready(gv);
+    if (gv && typist.armed && !typist.seen && session_ready_seen) {
+        uint32_t page = 0, at = gv->frame.tf.eip;
+        typist.seen = true; typist.tick = g_ticks;
+        typist.error = dosvm_file_session(gv, typist.directory, sizeof(typist.directory), &page);
+        typist.cs = (uint16_t)gv->frame.tf.cs; typist.ip = (uint16_t)at;
+        typist.op[0] = typist.op[1] = 0;
+        if (at >= 2) (void)dosvm_read(gv, (gv->frame.tf.cs << 4) + at - 2, typist.op, sizeof(typist.op));
+    }
     if (!gv || !gv->launch_exec || !dosvm_program_returned(gv) || !dosvm_shell_ready(gv)) return;
     if (gate_records && gate_returned_tick == gv->launch_returned_tick) return;
     gate_returned_tick = gv->launch_returned_tick;
@@ -2745,6 +2763,7 @@ int main(int argc, char **argv)
              * Box window (CIUKI_DOSVM_FOCUS), where the monitor counts empty
              * keyboard peeks across host ticks (dosvm.c idle_poll_return). */
             if (getenv("GUEST_WINDOW")) CHECK(dosvm_input_focus(dosvm_key(gv), true));
+            memset(&typist, 0, sizeof(typist)); typist.armed = true;
             type(argv[i]+6);
             CHECK(run(30000000ull,0)==2 && prompt());
             if (guest_kernel) {
@@ -2756,6 +2775,22 @@ int main(int argc, char **argv)
                 printf("H61 LAUNCH %s exec=%u returned=%u failed=%u exec_pending=%u shell_idle=%u dpmi=%u clients=%u\n",
                        argv[i]+6,gv->launch_exec,gv->launch_returned,gv->launch_failed,gv->exec_pending,
                        dosvm_shell_idle(gv),gv->dpmi.active,gv->dpmi.clients);
+            if (guest_kernel && getenv("GUEST_SESSION")) {
+                /* fx-instexit: what the DOS Box reads before it types a
+                 * waited program's command (CIUKI_DOSVM_SESSION: the guest's
+                 * current directory) and when that command has ended (STATUS:
+                 * PROGRAM_RETURNED, SHELL_READY, LAUNCH_FAILED, the exit word). */
+                char directory[68]=""; uint32_t page=0;
+                int session=dosvm_file_session(gv,directory,sizeof(directory),&page);
+                printf("H61 TYPIST %s seen=%u tick=%llu error=%d directory=%s at=%04x:%04x op=%02x%02x\n",argv[i]+6,
+                       typist.seen,(unsigned long long)typist.tick,typist.error,typist.seen && !typist.error ? typist.directory : "-",
+                       typist.cs,typist.ip,typist.op[0],typist.op[1]);
+                printf("H61 SESSION %s error=%d directory=%s page=%u returned=%u ready=%u failed=%u exit_valid=%u exit=%04x\n",
+                       argv[i]+6,session,session ? "-" : directory,(unsigned)page,
+                       dosvm_program_returned(gv),session_ready_seen,gv->launch_failed,
+                       gv->launch_exit_valid,(unsigned)gv->launch_exit);
+            }
+            typist.armed = false;
             if (armed)
                 printf("H61 GATES %s records=%u idle28=%u idle16=%u\n",argv[i]+6,gate_records,
                        gv->idle.count[DOSVM_IDLE_28],gv->idle.count[DOSVM_IDLE_16]);

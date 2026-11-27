@@ -497,6 +497,39 @@ int channel_pipe_kernel_rw(struct desktop_description *d,void *buffer,uint32_t b
     }
 }
 
+/* fx-instexit: an anonymous pipe end as a message attachment. Windows 98
+ * hands a Win32 parent's redirected standard handles to the MS-DOS program
+ * it starts (Microsoft KB Q150956: the child and its batch files inherit the
+ * redirected handles of the console they share); here the DOS window is
+ * started by the session desktop, so the ends travel from the requester
+ * (the DOS agent of a Win32 caller, the Terminal's DOS_PIPE) to the desktop
+ * in the request and reach the DOS Box by ordinary inheritance. acc-installers
+ * 59d52159: the agent's request was refused with EBADF (attachments carried
+ * surfaces only) and it ended with 255 before the desktop saw DOS_RUN.
+ * The rule keeps user-security-kernel.md's attachment row ("Rights may only
+ * be reduced. Cross-session/credential descriptor transfer is refused"): only
+ * an end of an anonymous pipe (never a named pipe, a mailslot or a message
+ * endpoint) that the sender may use itself, and only towards an endpoint
+ * bound to the same credential as the end, which is what every later
+ * channel_pipe_rw of the receiver requires anyway. The open description
+ * itself travels (same end, same access); it arrives close-on-exec like a
+ * surface. -EBADF: not such an end; -EACCES: the sender may not use it;
+ * -EPERM: the receiving endpoint has another credential. */
+static int pipe_attachment(struct process *p, const struct channel *link, unsigned peer, int32_t fd,
+                           struct desktop_description **out)
+{
+    struct desktop_description *x = desktop_fd(p, fd);
+    if (!x || !channel_is_pipe(x) || x->u.endpoint.channel->npipe || x->u.endpoint.channel->mailslot) return -EBADF;
+    const struct channel *c = x->u.endpoint.channel;
+    unsigned side = x->u.endpoint.side;
+    if (c->revoked[side] || !security_subject_matches(c->subjects[side], p)) return -EACCES;
+    const struct ciuki_credential *end = security_subject_credential(c->subjects[side]),
+                                  *to = security_subject_credential(link->subjects[peer]);
+    if (!end || !to || memcmp(end, to, sizeof(*end))) return -EPERM;
+    x->object.retain(&x->object);
+    *out = x;
+    return 0;
+}
 int channel_send(struct process *p, int32_t fd, uint32_t message, uint32_t flags)
 {
     struct desktop_description *d = desktop_fd(p, fd);
@@ -529,6 +562,9 @@ int channel_send(struct process *p, int32_t fd, uint32_t message, uint32_t flags
         if (w->fds[i]) return channel_end(op, -EINVAL);
     for (unsigned i = 0; i < w->fd_count; i++) {
         err = surface_attachment(p, w->fds[i], &op->message->attachments[i]);
+        /* Not a surface: an anonymous pipe end may travel too (above). */
+        if (err == -EBADF)
+            err = pipe_attachment(p, d->u.endpoint.channel, d->u.endpoint.side ^ 1, w->fds[i], &op->message->attachments[i]);
         if (err) return channel_end(op, err);
         w->fds[i] = 0;
     }
@@ -828,7 +864,8 @@ void channel_peer_put(struct security_peer *p)
  * last descriptor referring to it is closed. An ordinary endpoint reaches
  * another process only through same-credential inheritance (proc_inherit
  * requires security_same, channel_process_prepare checks the bound
- * credential; attachments carry surfaces only), and inheritance keeps the
+ * credential; attachments carry surfaces and, since fx-instexit, ends of
+ * anonymous pipes towards the same credential), and inheritance keeps the
  * established peer (user-security-kernel.md: "Dup/inheritance do not change
  * its peer"). So the bound subject's close does not revoke an ordinary side
  * while a live process with that credential still holds it; the side then
@@ -839,7 +876,16 @@ void channel_peer_put(struct security_peer *p)
 static bool channel_endpoint_inherited(const struct process *closing, const struct desktop_description *d,
                                        const struct security_subject *bound)
 {
-    if (d->references <= 1 || !proc_reserved_at_slot) return false; /* only the closing descriptor remains */
+    if (d->references <= 1) return false; /* only the closing descriptor remains */
+    /* fx-instexit: a pipe end queued as a message attachment is held for a
+     * receiver of the same credential (pipe_attachment); its creator's close
+     * after the send does not revoke it before that receiver has it. */
+    for (const struct channel *c = security_channels; c; c = c->security_next)
+        for (unsigned side = 0; side < 2; side++)
+            for (const struct channel_message *m = c->inbox[side].head; m; m = m->next)
+                for (unsigned i = 0; i < CIUKI_MESSAGE_FD_MAX; i++)
+                    if (m->attachments[i] == d) return true;
+    if (!proc_reserved_at_slot) return false;
     for (unsigned slot = 0; slot < CIUKI_PROCESS_MAX; slot++) {
         const struct process *q = proc_reserved_at_slot(slot);
         if (!q || q == closing || !q->fds || !security_process_live(q) || !security_subject_matches(bound, q)) continue;
@@ -953,7 +999,7 @@ int channel_listen_poll_events(struct process *p, const struct desktop_descripti
  * the registration; the descriptor carries no authority of its own: its
  * readiness re-checks the polling process's role every time. Noninheritable
  * (desktop_description_new) and close-on-exec; never an attachment
- * (surface_attachment accepts surfaces only). */
+ * (channel_send attaches surfaces and ends of anonymous pipes only). */
 int channel_service_listen(struct process *p, uint32_t service, bool w32, int32_t *fd)
 {
     int slot=desktop_fd_slot(p,0);

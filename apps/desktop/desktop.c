@@ -5,6 +5,7 @@
 #include "precise_clock.h"
 #include "desktop.h"
 #include "fd_guard.h"
+#include "launch_fds.h"   /* fx-instexit: DOS_PIPE/DOS_RUN descriptors for the spawn */
 #include "pointer_position.h"
 #include "../files/link_recovery.h"
 #include "../dosbox/realmode.h"
@@ -881,8 +882,12 @@ static int launch_prepare(struct desktop *d, const struct desk_program *program,
     if (d->launch_pipe_on) {
         /* fx-bc-dospipe: the DOS program's standard input and output become
          * the DOS Box's 0 and 1 (the VM binds them at CREATE); the error
-         * stream is its DESK_DOS_PIPE_FD. The job owns them from here. */
+         * stream is its DESK_DOS_PIPE_FD. The job owns them from here.
+         * fx-instexit: received attachments are close-on-exec and the spawn
+         * refuses such a source; a failure leaves them with the request. */
         static const int32_t targets[3]={0,1,DESK_DOS_PIPE_FD};
+        int inheritable=desk_launch_pipe_inheritable(d->launch_pipe);
+        if (inheritable) return inheritable;
         for (unsigned k=0;k<3;k++) {
             job->mapping[job->mappings++]=(struct ciuki_spawn_fd){d->launch_pipe[k],targets[k]};
             job->pipe_fds[k]=d->launch_pipe[k];

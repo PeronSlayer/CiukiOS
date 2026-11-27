@@ -147,6 +147,76 @@ class NativeEvidence(unittest.TestCase):
                                         ('progman_' + name + '=0').encode())
             self.assertEqual(check(broken)['status'], 'fail', name)
 
+    def test_restart_probes_follow_the_initiating_users_session_views(self):
+        """fx-instexit, acc-installer-restart b934bd87 (image 97a4e40b): `copied` failed with every file row
+        matching. The `text_absent` rows name C:\\WINDOWS\\TEMP\\SHELLAUD.LOG, the spelling shellaudit.exe wrote;
+        the probe read it at the machine's compatibility Windows directory (`exists: false`), while the file was
+        in CiukiUser's own Temp, where the session's WINDOWS\\TEMP view put it. The `absent` rows over
+        C:\\WINDOWS\\TEMP could likewise match no file of that Temp. With the spec's `profile_uid` the probes
+        resolve that account's session views, as the `files` rows do."""
+        import hashlib
+        suite = json.loads((ROOT / 'tests/suites/acc-installers.json').read_text())
+        spec = next(c['disk'] for c in suite['cases'] if c['id'] == 'acc-installer-restart')
+        self.assertEqual(spec['profile_uid'], 1000)
+        self.assertEqual(acceptance.disk_probe(spec)['profile_uid'], 1000)
+        temp = r'C:\CiukiOS\Users\CiukiUser\AppData\Local\Temp' + '\\'
+        base = r'HKLM\Software\Microsoft\Windows\CurrentVersion' + '\\'
+        # The log of run b934bd87, with Windows 98 SE's GetTempPath answer in place of the run's own
+        # (temp_length=46, temp=C:\CiukiOS\Users\CiukiUser\AppData\Local\Temp\: the divergence case below).
+        facts = (b'version=3221228036\r\ntemp_length=16\r\ntemp=C:\\WINDOWS\\TEMP\\\r\ntemp_exists=1\r\ndrive_c=3\r\n'
+                 b'drive_d=5\r\ndrive_q=1\r\nfree_space_ok=1\r\nspc=16\r\nbps=512\r\nfree_clusters=24973\r\n'
+                 b'total_clusters=65270\r\nfree_space_no_slash=0\r\nfree_space_no_slash_error=3\r\nfree_space_ex_ok=1\r\n'
+                 b'ex_available=204574720\r\nex_total=534695936\r\nex_free=204574720\r\nvolume_ok=1\r\n'
+                 b'volume_label=CIUKIOS\r\nvolume_fs=FAT32\r\nvolume_component=255\r\ndelay_move=0\r\n'
+                 b'delay_move_error=120\r\nwininit_absent=1\r\ncopy_once=1\r\ncopy_ex=1\r\n')
+        tree = {temp + 'SHELLAUD.LOG': facts, temp + 'FINAL.DAT': b'new', temp + 'child.done': b'child completed\r\n',
+                temp + 'ONCE.EXE': b'MZ', temp + 'EX.EXE': b'MZ',
+                r'C:\WINDOWS\WININIT.BAK': b'[rename]\r\n',
+                r'C:\CiukiOS\System\Security\allocations': allocations(1000, 'CiukiUser'),
+                r'C:\System\Security\Registry\Machine\SYSTEM.CRG.0':
+                    crg(0, 1, base + r'Uninstall\CiukiShellAudit', base + 'SharedDLLs')}
+        def check(after, wanted=spec):
+            delta = inventory.delta(TreeVolume(1, {}), TreeVolume(1, after), acceptance.disk_probe(wanted))
+            return acceptance.disk_check(wanted, delta)
+        result = check(tree)
+        self.assertEqual(result['status'], 'pass', result)
+        self.assertTrue(all(r['exists'] and not r['count'] for r in result['absence']['text_absent']))
+        self.assertEqual([r['count'] for r in result['absence']['absent']], [0, 0])
+        # Before: the same disk without the account in the probes is the run's verdict (exists false).
+        old = {k: v for k, v in acceptance.disk_probe(spec).items() if k != 'profile_uid'}
+        before = inventory.probe(TreeVolume(1, tree), TreeVolume(1, tree).walk(), {}, old)
+        self.assertEqual({r['exists'] for r in before['text_absent']}, {False})
+        # The run's own answer is a divergence the case reports with its lines, never a missing file.
+        run = dict(tree)
+        run[temp + 'SHELLAUD.LOG'] = facts.replace(b'temp_length=16', b'temp_length=46').replace(
+            b'temp=C:\\WINDOWS\\TEMP\\', b'temp=C:\\CiukiOS\\Users\\CiukiUser\\AppData\\Local\\Temp\\')
+        diverged = check(run)
+        self.assertEqual(diverged['status'], 'fail')
+        row = diverged['absence']['text_absent'][1]
+        self.assertTrue(row['exists'])
+        self.assertEqual(sorted(row['present']), ['temp=', 'temp_length='])
+        # What the restart had to remove from the user's Temp is seen there now.
+        for name in ('OLD.TMP', 'NEW.TMP'):
+            leftover = dict(tree); leftover[temp + name] = b'old'
+            left = check(leftover)
+            self.assertEqual(left['status'], 'fail', name)
+            self.assertEqual(left['absence']['absent'][1]['present'],
+                             [r'C:\Windows\Profiles\CiukiUser\AppData\Local\Temp' + '\\' + name])
+        # Another account's Temp is not this session's WINDOWS\TEMP.
+        other = dict(tree)
+        other[temp.replace('CiukiUser', 'Guest') + 'SHELLAUD.LOG'] = other.pop(temp + 'SHELLAUD.LOG')
+        self.assertEqual(check(other)['status'], 'fail')
+        guest = dict(tree); guest[temp.replace('CiukiUser', 'Guest') + 'OLD.TMP'] = b'old'
+        self.assertEqual(check(guest)['status'], 'pass')
+        # An account without a committed profile is an error of the probe, not a machine-view answer.
+        unknown = dict(tree); del unknown[r'C:\CiukiOS\System\Security\allocations']
+        missing = check(unknown)
+        self.assertEqual(missing['status'], 'fail')
+        self.assertEqual(missing.get('error') or missing['absence'].get('error'), 'no committed profile for uid 1000')
+        # A spec without profile_uid (acc-installer-progman names the canonical profile spelling) is unchanged.
+        progman = next(c['disk'] for c in suite['cases'] if c['id'] == 'acc-installer-progman')
+        self.assertNotIn('profile_uid', acceptance.disk_probe(progman))
+
     def test_install_delta_manifest_registry_and_guest_inventory(self):
         legacy = self.observed(0)
         manifest = inventory.manifest_from_delta(legacy, {'fixture': 'host'})
@@ -275,6 +345,32 @@ class NativeEvidence(unittest.TestCase):
         damaged = bytearray(stale)
         damaged[41] ^= 1   # a byte inside the record
         self.assertIsNone(inventory.parse_hive(bytes(damaged), 0))
+
+
+def allocations(uid, folder):
+    """ACCOUNT's committed allocation table (CIABLOB1, one CAFR binding): the profile root of `uid`."""
+    import hashlib
+    def envelope(magic, span):
+        row = bytearray(512)
+        struct.pack_into('<4sHHII4QII', row, 0, magic, 1, 64, 512, 0, 2, 9, 7, 7, 0, span)
+        return row
+    def seal(row):
+        struct.pack_into('<I', row, 48, zlib.crc32(row))
+        return bytes(row)
+    row = envelope(b'CAFR', 288)
+    struct.pack_into('<IIQQQ', row, 64, uid, 1, 21, 5, 7)
+    name, root = folder.encode(), ('/CiukiOS/Users/' + folder).encode()
+    row[140:140 + len(name)] = name
+    row[192:192 + len(root)] = root
+    payload = seal(row)
+    table = envelope(b'CTBL', 56)
+    struct.pack_into('<4sIIIQ', table, 64, b'CAFR', 1, 512, 0, 512)
+    table[88:120] = hashlib.sha256(payload).digest()
+    blob = bytearray(64) + seal(table) + payload
+    blob[:8] = b'CIABLOB1'
+    struct.pack_into('<IIQQ', blob, 8, len(blob), 0, 2, 0)
+    blob[32:64] = hashlib.sha256(blob).digest()
+    return bytes(blob)
 
 
 def crg(number, sequence, *keys):

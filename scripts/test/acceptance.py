@@ -926,6 +926,10 @@ def disk_probe(spec, case=None):
     if not spec:
         return None
     probe = {k: spec[k] for k in ('absent', 'registry_absent', 'registry_present', 'text_absent', 'nested_absent', 'dos_c') if spec.get(k)}
+    # fx-instexit: the path probes resolve the initiating account's session
+    # views (win32_inventory.probe), as the `files` rows do in disk_check.
+    if probe and 'profile_uid' in spec:
+        probe['profile_uid'] = spec['profile_uid']
     if case is not None and case.get('base_image'):
         probe['state'] = {'files': [f['path'] for f in spec.get('files', [])], 'menu_links': spec.get('menu_links', True)}
     return probe or None
@@ -2622,6 +2626,9 @@ def absence_check(spec, delta):
     if not wanted:
         return None, True
     found = delta.get('probe') or {}
+    wanted = {k: v for k, v in wanted.items() if k != 'profile_uid'}   # a parameter of the probes, not evidence
+    if found.get('error'):
+        return {'error': found['error'], **{k: found.get(k) for k in wanted}}, False
     ok = True
     for key in ('absent', 'registry_absent', 'text_absent'):
         if key in wanted:

@@ -1567,6 +1567,26 @@ have a nonzero TID matching their payload, preventing forged thread filters.
 Rebuild the native consumers together with this kernel. The independent oracle
 checks offset 28 under its new name. See [the validation](../validation/fx-rfix-gaps.md).
 
+**fx-instexit amendment (2026-11-27, pending the lead's contract review):** an
+attachment MAY also be an end of an anonymous pipe (`CIUKI_CHANNEL_PIPE`),
+besides a surface. Windows 98 hands a Win32 parent's redirected standard
+handles to the MS-DOS program it starts (Microsoft KB Q150956); here the DOS
+window is started by the session desktop, so the ends travel in the request
+(`DESK_DOS_RUN` with `DESK_DOS_RUN_STDIO` from the DOS agent, `DESK_DOS_PIPE`
+from the Terminal) and reach `/Programs/dosbox` by ordinary inheritance.
+Rules: the sender MUST be able to use the end itself (bound credential, not
+revoked; else EACCES); the receiving endpoint MUST be bound to the same
+credential as the end (else EPERM), which keeps the attachment row of
+`user-security-kernel.md` ("Rights may only be reduced. Cross-session/
+credential descriptor transfer is refused"); the open description itself
+travels (same end, same access, no new right) and arrives as a fresh CLOEXEC
+fd; while queued it holds its pipe side, so its creator's close does not
+revoke the side. A named pipe, a mailslot, a message endpoint, a display or
+input grant and every role, readiness or service description remain invalid
+attachment kinds (EBADF, EPERM for grants, as before). Surfaces are unchanged
+(read-only reference). Host test: `tests/host/proc/pipe_test.c`
+`pipe_attachments`; see [the validation](../validation/fx-instexit.md).
+
 **[F2]** Send MUST copy/pin the entire message before waiting and MUST retain
 attachment references while queued; closing the sender's fd MUST NOT invalidate
 them. O_NONBLOCK or DONTWAIT MUST select EAGAIN on full/empty queues. Closing
