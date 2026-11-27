@@ -1,10 +1,10 @@
 # Browser networking and Microsoft Networks completion (fx-netgaps)
 
-## Interactive domain logon: plan awaiting lead review
+## Interactive domain logon: accepted Round 2 plan
 
-This section is the review boundary required by fx-netgaps item NW-12(a).
-Do not implement the interactive hook or script execution before lead review.
-The existing manual NET LOGON command remains the available validation path.
+The last section of `docs/directives/fx-netgaps.md` accepts this plan and
+settles local fallback, the require-validation and synchronous-script policies,
+unified credentials, resource-specific password prompts and job/notice ownership.
 
 Windows 98 Resource Kit chapter 16, `wrkc16_4.htm`, makes Client for Microsoft
 Networks domain validation conditional on its logon configuration. Chapter 18,
@@ -13,7 +13,7 @@ requires the assigned script to come from the controller that validated logon.
 The existing RAP NetWkstaUserLogon primitive can supply the script assignment;
 an authenticated IPC$ connection alone does not supply that assignment.
 
-Proposed implementation for review:
+Accepted constraints:
 
 1. The ACCOUNT service, after local interactive authentication, checks Client
    for Microsoft Networks, primary logon and domain policy. It submits one
@@ -24,9 +24,10 @@ Proposed implementation for review:
 2. Resolve the domain controller group using the existing WINS/broadcast/
    LMHOSTS path. Validate the supplied account against a controller and obtain
    the account's assigned logon script with the existing RAP operation. Bound
-   controller retries and total time. Keep the supplied password in private
-   job storage only while needed; wipe on success, error, cancellation, logoff
-   and session replacement. Never log the account or credential. A network
+   controller retries and total time. Keep validation copies only while needed and erase them on every return.
+   The accepted kernel-only unified credential envelope survives local fallback
+   and is wiped on required-validation refusal, cancellation, logoff, expiry
+   before binding and session replacement. Never log the account or credential. A network
    password must not become a local account password or a persistent cache
    entry without the existing password-list consent.
 3. Publish a typed result to the initiating logon only: validated, bad network
@@ -51,15 +52,66 @@ Proposed implementation for review:
    controller, missing/oversized/escaping script, user execution context,
    mapping restore order, secret erasure and no credential-bearing diagnostics.
 
-Review needed: authorize the service/kernel job interface and notice channel,
-settle require-validation policy, and confirm executable/batch dispatch and
-cancellation ownership. No public ABI is proposed until that review.
-The review must also settle a kernel-only default network credential handle
-owned by the authenticated session, and a target-server authentication notice
-for DFS when neither an existing target connection nor the password list can
-authenticate it. The namespace mapping's explicit credential is not a default
-credential for unrelated servers. These missing session/prompt interfaces are
-reported separately from the implemented target-connection path below.
+Round 2 implementation uses ACCOUNT's existing serialized worker after successful
+local authentication (including eligible autologon), before delivering the outcome.
+Unlock, enrollment, Safe Mode recovery and failed local authentication do not
+stage network work. An administrator's proof for ending an existing console
+session is not a new logon. Safe Mode keeps its existing local recovery path.
+Only the sealed ACCOUNT role may prepare/cancel; only LOGON may consume an
+attempt into a new session of the authenticated uid. LOGON polls a worker for
+this bind and never performs network or profile I/O in its coordinator loop.
+Pending attempts expire after 30 seconds. SMB validation/NETLOGON download has
+one 20-second request budget and at most two transport attempts; credential
+refusal is not retried. Domain discovery uses the existing <domain><1C> resolver.
+The controller's NETLOGON tree shares its validated SMB uid/signing context;
+no referral, second authentication or caller-selected script path is used.
+[MS-RAP response Code](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-rap/ea3ec04f-f6ca-4fe5-9be0-19fd27cf43c2)
+is checked separately from the RAP transaction status: standalone, unvalidated,
+restricted and expired-account results cannot satisfy REQUIRE; a script-error
+code remains a validated logon with a separate script notice.
+Script data is limited to 64 KiB. Failed assignment/read is a script notice,
+not a claim that the domain rejected an otherwise validated password.
+
+The v2 configuration's REQUIRE (4) and SYNC (8) bits default off and persist
+with existing Client options. REQUIRE blocks failed domain validation; default
+failure produces a local logon and desktop notice. The synchronous override
+is implemented as explicitly accepted by the lead, not inferred from modern
+Windows NT Group Policy documentation. Session defaults preserve the full local UTF-8 secret (512-byte envelope),
+remain kernel-only and are never enumerated or saved. The existing resource
+password-list format and explicit mapping bounds are unchanged. The password list continues to use its existing
+protected unlock/storage path; accepting a session default does not save a new
+password-list entry. Existing target connections and saved resource passwords
+remain authoritative for those targets. An implicit server/DFS connection can
+then try the unified logon account, never the namespace server's explicit
+password. A refusal queues the target share for the existing Files “Enter
+Network Password” dialog and its consent checkbox. Referrals still do not
+replay failed mutations automatically.
+
+The desktop launcher worker copies script bytes into a private profile Temp
+subdirectory and converts its path through the existing DOS path adapter.
+The input thread launches an ordinary CiukiDOS box; BAT/CMD use COMMAND.COM /C,
+EXE/COM use the ordinary DOS loader. No SYSTEM token or descriptor is handed
+to it. Async scripts overlap the desktop; SYNC holds console activation until
+completion. The script job has a 110-second execution window; restoration has a 20-second
+request budget and its failure reports a network notice while preserving local
+access. The kernel activation fence expires at 180 seconds. Session end cancels member processes
+and wipes defaults, prompts and downloaded kernel bytes. Credential buffers
+are erased on every completed transport, rejected outcome and cancellation.
+
+Additional primary sources researched for this implementation:
+[Microsoft WNetAddConnection2](https://learn.microsoft.com/en-us/windows/win32/api/winnetwk/nf-winnetwk-wnetaddconnection2w)
+documents default account/password selection and interactive resource prompting;
+its modern parameter allowances are not treated as Windows 98 requirements.
+[MS-DFSC](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-dfsc/611b8b01-ee75-46af-a5ae-ca11920d6354)
+and [MS-CIFS client state](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-cifs/4a242e20-b3ca-426b-8727-c04e0cfbbd5a)
+keep target connections and signing context per server. [Samba's Windows 9x/Me logon sequence](https://www.samba.org/samba/docs/old/Samba3-HOWTO/samba-pdc.html)
+and [MS-RAP opcodes](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-rap/231c9549-4248-41aa-8e6c-ff97df1379d7)
+confirm IPC$, NetWkstaUserLogon (132), then NETLOGON on the controller. Local Resource Kit
+`wrkc18_2.htm` sections “Unified System Logon Overview”, “Setting Network Logon
+Options with System Policies” and “Using Logon Scripts with Microsoft Networking”,
+and `wrkc16_4.htm` “Configuring Logon and Reconnection Options”, are the
+Windows 98 behavioral references. They are read from the owner's read-only
+Resource Kit extraction; no private text is copied or redistributed.
 
 ## Independent browser/DFS/signing implementation decisions
 
@@ -93,8 +145,8 @@ Primary references checked against the current code:
   authenticated session with its own signing sequence/key. Resolve credentials
   from the caller's live target-server connection or unlocked target password
   list; never forward the namespace server's password to a referred server.
-  Missing target credentials return access denied through the existing caller
-  error path. Interactive domain defaults remain part of the reviewed hook.
+  Missing or refused target credentials queue that target for the session's
+  Enter Network Password dialog. Round 2 adds the accepted unified defaults.
 - [RFC 9111](https://www.rfc-editor.org/rfc/rfc9111.html) governs HTTP cache
   storage. Persist complete successful public GET responses only, exclude
   credentials, cookies, no-store/private and Vary responses, and replay
@@ -143,10 +195,10 @@ transport and signing key/sequence. Logoff/disconnect retires them along
 with the namespace connection. No extra plaintext password is retained by
 the SMB calldown after authentication; target secrets are temporary router
 copies, wiped on every completed lookup/connection attempt. A caller with no
-target credential must establish/cache that server connection through the
-existing mapping UI or NET USE. Automatic domain-logon defaults and a
-referral-target-specific prompt depend on the reviewed logon/session work;
-they are not claimed complete by the inventory.
+target credential, or whose default is refused, gets the target resource's
+password dialog through the desktop; accepting its consent checkbox uses the
+existing successful-connection password-list storage path. Round 2 supplies
+the automatic domain hook and session defaults described above.
 
 Host evidence is in `tests/host/netsurf/test_netgaps.py`, the Internet Options
 fixtures, and the existing provider/native/Win32/DOS/profile integration
@@ -154,3 +206,13 @@ fixtures. The browser gate relinks changed production units against the
 prepared host core and uses an authored HTTP peer over socketpairs. It is
 not evidence for an OS image, live modem, Windows domain or independent
 network peer. Leak and i386 H1 gates must be rerun outside the sandbox.
+
+Round 2 host evidence: `tests/host/net/test_network_logon.py` exercises the
+byte-level controller/DFS peer, production /dev/net authorization and desktop
+worker/launch boundary; `AccountTests.test_network_logon_boundary` drives the
+production ACCOUNT authentication core, and
+`LogonServiceTests.test_domain_logon_binding_and_sync` drives the production
+coordinator and security activation with asynchronous bind and sync fence.
+The target-object gate also checks included SMB-engine external definitions
+with `nm`. These are host evidence; native guest/domain and leak/H1 acceptance
+remain lead qualification.

@@ -136,7 +136,7 @@ static int dfs_follow(struct np_smb_connection *c,int link,const char *original,
             /* Never forward the namespace server's password to a referral.
              * The router supplies only this session's target-server account. */
             if(!c->router)continue;
-            struct np_cached *credential=fs_contig_alloc(sizeof(*credential));
+            struct np_credentials *credential=fs_contig_alloc(sizeof(*credential));
             struct np_mapping *mapping=fs_contig_alloc(sizeof(*mapping));
             if(!credential || !mapping) {fs_contig_free(credential,sizeof(*credential));fs_contig_free(mapping,sizeof(*mapping));return -ENOMEM;}
             memset(mapping,0,sizeof(*mapping));
@@ -150,7 +150,8 @@ static int dfs_follow(struct np_smb_connection *c,int link,const char *original,
             volatile unsigned char *secret=(void *)credential;for(size_t z=0;z<sizeof(*credential);z++)secret[z]=0;
             fs_contig_free(credential,sizeof(*credential));fs_contig_free(mapping,sizeof(*mapping));
         }
-        if(e) { target_error=e;if(client(c)->dead) return e; continue; }         /* try the next replica */
+        if(e) { if(e==-EACCES && c->router)np_auth_refused_locked(c->router,c->identity,d->root);
+            target_error=e;if(client(c)->dead) return e; continue; }         /* try the next replica */
         memcpy(l->prefix,prefix,strlen(prefix)+1); memcpy(l->base,d->target.path,strlen(d->target.path)+1);
         l->used=1; l->open=0; return 0;
     }
@@ -316,6 +317,23 @@ static int change_password(void *ctx,const char *server,const char *user,const c
     fs_contig_free(m,sizeof(*m));return e;
 }
 /* fx-gap61 round 3 NW-12: the Windows 9x domain logon record over a session of its own on \\server\IPC$. */
+static int download_logon(struct np_smb_connection *c,const struct np_domain_logon *q,const char *path)
+{
+    struct smb_tree tree;int e=smb_tree_connect(client(c),q->server,"NETLOGON",&tree);if(e)return e;
+    smb_tree_swap(client(c),&tree);
+    uint16_t fid=0;struct smb_info info;bool opened=false;
+    e=smb_open(client(c),path,0,&fid,&info);opened=!e;
+    if(!e && (!info.size || info.size>q->capacity || (info.attributes&16)))e=-EFBIG;
+    unsigned done=0;
+    while(!e && done<info.size) {
+        unsigned n=(unsigned)info.size-done;if(n>SMB_CHUNK)n=SMB_CHUNK;
+        int got=smb_read(client(c),fid,done,q->data+done,n);
+        if(got<=0 || (unsigned)got>n)e=got<0 ? got : -EIO;else done+=(unsigned)got;
+    }
+    if(opened) {int close=smb_close(client(c),fid);if(!e)e=close;}
+    smb_tree_swap(client(c),&tree);int close=smb_tree_disconnect(client(c),&tree);if(!e)e=close;
+    if(!e)*q->bytes=done;return e;
+}
 static int domain_logon(void *ctx,const struct np_domain_logon *q)
 {
     struct np_smb_transport *t=ctx;struct np_mapping *m=fs_contig_alloc(sizeof(*m));
@@ -330,10 +348,28 @@ static int domain_logon(void *ctx,const struct np_domain_logon *q)
     if(!e) {
         struct np_smb_connection *c=connection;begin(c);
         e=smb_wksta_user_logon(client(c),q->user,q->workstation,info);
+        /* MS-RAP 2.5.10.4.3: the response data's Code is separate from
+         * the RAP transport status. A standalone/nonvalidated logon is
+         * never evidence for the require-network-validation policy. */
+        if(!e && info->code && info->code!=2212) {
+            if(info->code==5 || (info->code>=2240 && info->code<=2242))e=-EACCES;
+            else if(info->code==2214 || info->code==2217)e=-ENETUNREACH;
+            else e=-EPROTO;
+        }
         /* The session setup already validated the password; a controller without the LAN Manager call still
          * logs the user on, without a logon record (privilege unknown, no script). */
-        if(e && e!=-EACCES && !client(c)->dead) { *q->privilege=NP_PRIVILEGE_UNKNOWN; e=0; info->script[0]=0; info->privilege=NP_PRIVILEGE_UNKNOWN; }
-        if(!e) { *q->privilege=info->privilege;e=smb_logon_script_unc(q->server,info->script,q->script,q->script_bytes);if(e==-ENOENT)e=0; }
+        if((e==-EOPNOTSUPP || e==-ENODEV || e==-ENOSYS) && !client(c)->dead) { *q->privilege=NP_PRIVILEGE_UNKNOWN; e=0; info->script[0]=0; info->privilege=NP_PRIVILEGE_UNKNOWN; }
+        if(!e) {
+            *q->privilege=info->privilege;e=smb_logon_script_unc(q->server,info->script,q->script,q->script_bytes);
+            if(e==-ENOENT)e=0;
+            if(q->data && q->bytes && q->script_error) {
+                /* Assignment/transfer failure is a separate notice after a
+                 * validated logon. Never follow DFS out of NETLOGON. */
+                *q->bytes=0;*q->script_error=info->code==2212 ? -EIO : e;
+                if(!*q->script_error && info->script[0]) *q->script_error=download_logon(c,q,info->script);
+                e=0;
+            }
+        }
         disconnect(c);
     }
     if(e)q->script[0]=0;

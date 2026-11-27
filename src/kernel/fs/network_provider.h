@@ -11,6 +11,7 @@
 /* fx-bc-nw6: the values of CIUKI_NETWORK_LOGON_CLIENT and _DOMAIN (abi.h). */
 #define NP_LOGON_CLIENT 1u
 #define NP_LOGON_DOMAIN 1u
+#define NP_LOGONS 16u
 #define NP_FORCE 4u
 /* A device-less printer connection (Windows 98 RESOURCETYPE_PRINT): its
  * tree uses the printer service and its root is one print-file object.
@@ -97,12 +98,15 @@ struct np_host {
 struct np_connection;
 struct np_handle;
 struct np_domain_logon;
+struct np_logon;
 struct np_router {
     fs_lock lock;
     struct np_host host;
     const struct np_ops *providers[NP_PROVIDERS];
     void *provider_context[NP_PROVIDERS];
     struct np_connection *connections[NP_CONNECTIONS];
+    struct np_logon *logons[NP_LOGONS];
+    uint32_t logon_fence[NP_LOGONS], logon_deadline[NP_LOGONS];
     struct np_handle *handles[NP_HANDLES];
     uint32_t serial;
     uint32_t epoch;
@@ -140,7 +144,18 @@ int np_password_register(struct np_router *,const char *,int (*)(void *,const ch
 int np_identity_register(struct np_router *,const char *,void (*)(void *,struct np_router *,struct np_identity));
 /* Router-locked calldown only. Target-server credentials never cross identities.
  * Returns an active server connection or an unlocked password-list entry. */
-int np_target_credentials_locked(struct np_router *,struct np_identity,const char *,struct np_cached *);
+struct np_credentials;
+int np_target_credentials_locked(struct np_router *,struct np_identity,const char *,struct np_credentials *);
+void np_auth_refused_locked(struct np_router *,struct np_identity,const char *);
+struct np_credentials { char user[128], domain[128], password[512]; };
+struct ciuki_network_logon;
+/* Trusted runtime checks roles/session/attempt binding before these calls. */
+int np_logon_prepare(struct np_router *,struct ciuki_network_logon *);
+int np_logon_bind(struct np_router *,struct np_identity,struct ciuki_network_logon *);
+int np_logon_control(struct np_router *,struct np_identity,struct ciuki_network_logon *);
+void np_logon_reap(struct np_router *);
+bool np_logon_allows_restore(struct np_router *,struct np_identity);
+bool np_logon_ready(struct np_router *,uint32_t session);
 int np_password_change(struct np_router *,struct np_identity,const char *,const char *,const char *,const char *);
 /* fx-gap61 round 3 NW-12: the Windows 9x domain logon record (RAP NetWkstaUserLogon). The provider connects to
  * \\server\IPC$ with the caller's credentials, asks, disconnects, and returns script (the NETLOGON UNC of the
@@ -149,6 +164,12 @@ int np_password_change(struct np_router *,struct np_identity,const char *,const 
 struct np_domain_logon {
     const char *server, *user, *domain, *password, *workstation;
     char *script; unsigned script_bytes; unsigned *privilege;
+    /* Optional interactive job: download from NETLOGON on the validating
+     * SMB session. Script failure does not undo password validation. */
+    unsigned char *data;
+    unsigned capacity;
+    unsigned *bytes;
+    int *script_error;
 };
 int np_logon_register(struct np_router *,const char *,int (*)(void *,const struct np_domain_logon *));
 int np_domain_logon(struct np_router *,struct np_identity,const struct np_domain_logon *);
@@ -166,6 +187,7 @@ int np_reconnect_ex(struct np_router *,struct np_identity,unsigned letter,const 
 int np_query(struct np_router *,struct np_identity,unsigned index,struct np_mapping *,bool *connected);
 int np_query_resource(struct np_router *,struct np_identity,unsigned index,struct np_mapping *,bool *connected);
 void np_logoff(struct np_router *,struct np_identity);
+void np_restore_reset(struct np_router *,struct np_identity);
 /* fx-bc-nw6: connect this logon's remembered letters now; returns how many. */
 unsigned np_verify(struct np_router *,struct np_identity);
 /* Password list: unlock replaces this session's entries with the stored

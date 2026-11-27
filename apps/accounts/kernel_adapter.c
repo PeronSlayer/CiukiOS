@@ -502,6 +502,15 @@ static void manage_note(void *ctx, unsigned operation, const char *step, int sta
              operation,step?step:"dispatch",status,retries);
     acct_sys_log(line);
 }
+extern int acct_sys_network_logon(uint32_t,uint64_t,const char *,const char *,int) __attribute__((weak));
+static int network_logon(void *ctx,uint32_t uid,uint64_t attempt,const char *name,const char *password,int cancel)
+{
+    (void)ctx;
+    /* A successful AUTH while a console session already exists is the
+     * administrator's forced-logoff proof, not a new interactive logon. */
+    if(!cancel && live_session(CIUKI_UID_INVALID)==1)return 0;
+    return acct_sys_network_logon ? acct_sys_network_logon(uid,attempt,name,password,cancel) : 0;
+}
 int acct_kernel_adapter_init(struct acct_kernel_adapter *k, struct acct_kernel *out)
 {
     if (!k || !out) return -EINVAL;
@@ -520,7 +529,7 @@ int acct_kernel_adapter_init(struct acct_kernel_adapter *k, struct acct_kernel *
         .gate_state=gate_state, .role_generations=role_generations, .auth_outcome=auth_outcome,
         .enrollment_authorized=enrollment_authorized, .session_lock=session_lock, .service_link=service_link,
         .exchange_begin=exchange_begin, .deliver_reply=deliver_reply, .exchange_end=exchange_end,
-        .audit=audit };   /* sec-user-06 */
+        .audit=audit, .network_logon=network_logon };   /* sec-user-06 */
     return 0;
 }
 int acct_kernel_adapter_accept(struct acct_kernel_adapter *k, uint32_t service, int *fd)

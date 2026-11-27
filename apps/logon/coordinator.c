@@ -242,7 +242,7 @@ static void start_session(struct lgn *g, const struct acct_auth_outcome *o, int 
     if (volume_closed(g,1)) { set_screen(g,LGN_MODE_WELCOME); return; }
     struct lgn_session *s=&g->session;
     lgn_wipe(s,sizeof(*s));
-    s->phase=LGN_CREATE; s->blank=blank; s->uid=o->challenge.uid;
+    s->phase=LGN_CREATE; s->blank=blank; s->uid=o->challenge.uid; s->network_attempt=o->challenge.attempt;
     memcpy(s->credential,o->credential,64); memcpy(s->profile,o->profile,112); memcpy(s->name,o->name,32);
     s->recovery=!!(a32(o->credential+56)&CIUKI_CRED_SAFE_RECOVERY);
     s->started=now_of(g); s->create_until=s->started+LGN_CREATE_BUSY_MS;
@@ -310,7 +310,7 @@ static void session_create(struct lgn *g)
     s->console.authentication_required=0; s->console_valid=g->boot_valid;
     lgn_wipe(s->credential,64);
     lgn_note(g,"[logon] session %u created uid=%u",s->id,s->uid);
-    s->phase=LGN_LAUNCH_W32;
+    s->phase=g->sys->network_bind && !g->safe ? LGN_NETWORK : LGN_LAUNCH_W32;
 }
 static void session_activate(struct lgn *g)
 {
@@ -828,6 +828,7 @@ static void outcome(struct lgn *g, unsigned i)
     } else if (o.disposition==LGN_FAILED && link==NO_LINK) {
         lgn_note(g,"[logon] automatic logon refused: %d",o.status); set_screen(g,LGN_MODE_WELCOME);
     }
+    if(o.disposition==LGN_FAILED && o.status==-ENETUNREACH)set_message(g,LGN_MSG_NETWORK_REQUIRED,o.status);
     /* sec-user-06: an interactive attempt that did not authenticate (wrong
      * password, unknown or disabled name: the same public refusal), with
      * the action (2 logon, 3 unlock) and status only, never the name. */
@@ -1218,6 +1219,12 @@ static void advance(struct lgn *g)
             set_screen(g,LGN_MODE_UNAVAILABLE);
         break;
     case LGN_CREATE: if (now>=s->next_poll) session_create(g); break;
+    case LGN_NETWORK: {
+        int e=g->sys->network_bind(g->sys->ctx,s->uid,s->id,s->network_attempt);
+        if(e==-EAGAIN)break;
+        if(e)session_failed(g,e,LGN_MSG_NETWORK_REQUIRED);else s->phase=LGN_LAUNCH_W32;
+        break;
+    }
     case LGN_LAUNCH_W32: {
         int e=launch(g,CIUKI_SECURITY_LAUNCH_W32SRV);
         if (e) session_failed(g,e,LGN_MSG_START_FAILED); else s->phase=LGN_LAUNCH_DESKTOP;
@@ -1290,7 +1297,7 @@ void lgn_step(struct lgn *g, unsigned idle_ms)
     uint32_t phase=g->session.phase;
     if (phase==LGN_LAUNCH_W32 || phase==LGN_LAUNCH_DESKTOP || (phase==LGN_CREATE && g->session.next_poll<=g->sys->now_ms(g->sys->ctx))) wait=0;
     else if (phase==LGN_CREATE) wait=LGN_COLLECT_MS;   /* SESSION_CREATE answered EBUSY: a session is still closing */
-    else if (phase==LGN_POLL || g->enter_reason) wait=LGN_POLL_MS;
+    else if (phase==LGN_NETWORK || phase==LGN_POLL || g->enter_reason) wait=LGN_POLL_MS;
     else if (phase==LGN_ENDING) wait=LGN_COLLECT_MS;
     else if (phase==LGN_ACTIVE && wait>WATCH_MS) wait=WATCH_MS;
     if ((!g->accounts_ready || !g->boot_valid) && wait>LGN_LIST_RETRY_MS) wait=LGN_LIST_RETRY_MS;

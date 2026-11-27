@@ -12,8 +12,10 @@
 #include <string.h>
 
 static unsigned allocations;
+static unsigned open_failures;
+static void (*free_observer)(void *,size_t);
 void *fs_contig_alloc(size_t n) { void *p=calloc(1,n); if(p) allocations++; return p; }
-void fs_contig_free(void *p,size_t n) { (void)n; if(p) { assert(allocations); allocations--; } free(p); }
+void fs_contig_free(void *p,size_t n) { (void)n; if(p) { assert(allocations); if(free_observer)free_observer(p,n); allocations--; } free(p); }
 
 static unsigned le16(const unsigned char *p) { return p[0]+256u*p[1]; }
 static void w16(unsigned char *p,unsigned v) { p[0]=(unsigned char)v;p[1]=(unsigned char)(v>>8); }
@@ -26,7 +28,8 @@ struct peer {
     unsigned referral_len;unsigned char referral[2048];
     char last_tree[300],last_path[300],referral_path[300],mkdir_path[300];
     unsigned last_tid,data_dfs;
-    unsigned logon_calls,logon_status,logon_missing;char logon_script[64],logon_user[24],logon_station[20];
+    unsigned deny_session,script_size,open_status,read_zero;char expected_user[64];
+    unsigned logon_calls,logon_status,logon_missing,logon_code;char logon_script[64],logon_user[24],logon_station[20];
 };
 static struct peer server,other;
 static unsigned tid_index(unsigned tid) { return tid>>8; }
@@ -59,8 +62,9 @@ static void reply(struct peer *s)
     } else if(cmd==0x73) {
         if(s==&other) {
             unsigned start=61+le16(q+47)+le16(q+49);if(start&1)start++;
-            char user[64];ascii(q,start,qn,user,sizeof(user));assert(!strcmp(user,"TargetUser"));
+            char user[64];ascii(q,start,qn,user,sizeof(user));assert(!strcmp(user,s->expected_user[0] ? s->expected_user : "TargetUser"));
         }
+        if(s->deny_session)status=0xc000006d;
         w16(p+28,0x123);
     } else if(cmd==0x75) {
         /* TREE_CONNECT_ANDX: no password on a user-level session (PasswordLength 1), Unicode \\server\share. */
@@ -70,6 +74,7 @@ static void reply(struct peer *s)
         if(!strcmp(s->last_tree,"\\\\Fs1\\Root")) { assert(password==24||password==1);new_tid=TID_ROOT;optional=2; }
         else if(!strcmp(s->last_tree,"\\\\Fs1\\IPC$")) { assert(password==1);new_tid=TID_IPC; }
         else if(!strcmp(s->last_tree,"\\\\Other\\data")) {assert(s==&other && (password==24 || password==1));new_tid=TID_DATA;}
+        else if(!strcmp(s->last_tree,"\\\\Pdc\\NETLOGON")) {assert(password==1);new_tid=TID_DATA;}
         else if(!strcmp(s->last_tree,"\\\\Fs1\\Data")) { assert(password==1);new_tid=TID_DATA;optional=s->data_dfs?2:0; }
         else if(!strcmp(s->last_tree,"\\\\Fs1\\IPC$")||!strcmp(s->last_tree,"\\\\Pdc\\IPC$")) { new_tid=TID_IPC; }
         else if(!strcmp(s->last_tree,"\\\\Fs1\\Nest")) { assert(password==1);new_tid=TID_NEST;optional=2; }
@@ -81,9 +86,9 @@ static void reply(struct peer *s)
         unsigned start=83+1;ascii(q,start,qn,s->last_path,sizeof(s->last_path));
         if(tid==TID_ROOT&&!strncmp(s->last_path,"\\Fs1\\Root\\",10)&&(!strncmp(s->last_path+10,"link",4)||!strncmp(s->last_path+10,"far",3)))
             status=0xc0000257;                                                   /* STATUS_PATH_NOT_COVERED */
-        else { s->opened_on=tid;w16(p+38,FID);w32(p+88,5); }
+        else { s->opened_on=tid;w16(p+38,FID);w32(p+88,s->script_size ? s->script_size : 5);status=s->open_status; }
     } else if(cmd==0x2e) {
-        assert(le16(q+37)==FID);s->read_on=tid;w16(p+43,5);w16(p+45,(unsigned)at);memcpy(p+at,"dfs!!",5);data=5;
+        assert(le16(q+37)==FID);s->read_on=tid;w16(p+43,s->read_zero ? 0 : 5);w16(p+45,(unsigned)at);memcpy(p+at,"dfs!!",5);data=s->read_zero ? 0 : 5;
     } else if(cmd==4) {
         assert(le16(q+33)==FID);s->closed_on=tid;
     } else if(cmd==0) {
@@ -98,7 +103,7 @@ static void reply(struct peer *s)
         if(s->logon_missing) status=0xc0000010;                                   /* a controller without the call */
         else {
             unsigned char *rp=p+at;w16(rp,s->logon_status);w16(rp+2,0);w16(rp+4,0);
-            unsigned char *d=rp+8;memset(d,0,200);memcpy(d+2,"ALICE",5);w16(d+24,2);unsigned off=78;
+            unsigned char *d=rp+8;memset(d,0,200);w16(d,s->logon_code);memcpy(d+2,"ALICE",5);w16(d+24,2);unsigned off=78;
             const char *strs[3]={"\\\\PDC","CORP",s->logon_script};
             for(unsigned i=0;i<3;i++) { w32(d+62+4*i,off);size_t n=strlen(strs[i])+1;memcpy(d+off,strs[i],n);off+=(unsigned)n; }
             unsigned dl=s->logon_status?0:off;
@@ -145,7 +150,7 @@ static int recv_bytes(void *ctx,void *p,size_t n)
 { struct peer *s=ctx;size_t left=s->size-s->used;if(n>left)n=left;memcpy(p,s->rx+s->used,n);s->used+=n;return (int)n; }
 static unsigned opened,closed;
 static int transport_open(void *ctx,const struct smb_path *p,struct smb_io *io,void **owner)
-{ assert(ctx==&server);struct peer *peer=!strcmp(p->server,"Other")?&other:&server;assert(peer==&other || ((!strcmp(p->server,"Fs1") && !strcmp(p->share,"Root")) || (!strcmp(p->server,"Pdc") && !strcmp(p->share,"IPC$"))));*io=(struct smb_io){peer,send_bytes,recv_bytes};*owner=peer;opened++;return 0; }
+{ if(open_failures){open_failures--;return -ETIMEDOUT;}assert(ctx==&server);struct peer *peer=!strcmp(p->server,"Other")?&other:&server;assert(peer==&other || ((!strcmp(p->server,"Fs1") && !strcmp(p->share,"Root")) || (!strcmp(p->server,"Pdc") && !strcmp(p->share,"IPC$"))));*io=(struct smb_io){peer,send_bytes,recv_bytes};*owner=peer;opened++;return 0; }
 static void transport_close(void *ctx,void *owner) { assert(ctx==&server && (owner==&server || owner==&other));closed++; }
 static int transport_random(void *ctx,void *out,size_t n) { (void)ctx;memset(out,0xaa,n);return 0; }
 static int save_maps(void *ctx,struct np_identity who,const struct np_mapping *maps,unsigned count) { (void)ctx;(void)who;(void)maps;(void)count;return 0; }
