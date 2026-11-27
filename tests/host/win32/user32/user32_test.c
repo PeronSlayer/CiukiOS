@@ -409,6 +409,7 @@ BOOL W32API IsDBCSLeadByteEx(DWORD cp, uint8_t ch) {
 extern char *W32API CharNextExA(uint16_t, const char *, DWORD);
 extern char *W32API CharPrevExA(uint16_t, const char *, const char *, DWORD);
 extern BOOL W32API DrawAnimatedRects(HWND, int, const RECT *, const RECT *);
+extern BOOL W32API AttachThreadInput(DWORD, DWORD, BOOL);   /* fx-deskfocus round 2 */
 static void win98_text_surface(void) {
   static const char sjis[] = "\x82\xa0" "a", latin[] = "\x82\xa0";
   CHECK(CharNextExA(932, sjis, 0) == sjis + 2 && CharNextExA(932, sjis + 2, 0) == sjis + 3);
@@ -2726,6 +2727,50 @@ static void test_input(void) {
     u32_input_exclusive = saved_exclusive; u32_capture = saved_capture; u32_foreground = saved_foreground;
     discard();
     puts("PASS fx-deskfocus USER: a pointer state the desktop reduces or releases resets the cursor clip (GetClipCursor reports the screen, no old rectangle is sent again), keeps a capture the desktop kept and ends one it released");
+  }
+  /* fx-deskfocus round 2: USER's own deactivation path follows the thread
+   * input too. Deactivating the window that has the focus because another
+   * window of THIS application is activated cancelled the pointer interaction
+   * whatever the window's thread; Windows keeps capture and clip while
+   * activation stays in the thread input (this thread, or an attached one:
+   * Wine 10.0 server/queue.c thread_input, set_foreground_input) and ends
+   * them when another thread input takes the foreground. The desktop names
+   * the activated window's thread in DESK_V3_ACTIVATE (index). */
+  {
+    struct u32_window *lw = u32_window(windows[0]);
+    HWND saved_exclusive = u32_input_exclusive, saved_capture = u32_capture, saved_foreground = u32_foreground;
+    discard();
+    u32_input_exclusive = 0; u32_capture = 0; u32_foreground = windows[0];
+    desk_reply_hook = pointer_state_echo;
+    DWORD me = u32_tid(), helper = 77001;
+    CHECK(u32_thread_for(helper));
+    POINT so = u32_surface_origin(lw);
+    RECT r = {so.x, so.y, so.x + 60, so.y + 50}, got;
+    for (UINT step = 0; step < 4; step++) {
+      /* 0: same thread; 1: another thread, not attached; 2: attached; 3: detached again */
+      if (step == 2) CHECK(AttachThreadInput(helper, me, 1));
+      if (step == 3) CHECK(AttachThreadInput(helper, me, 0));
+      u32_foreground = windows[0];
+      SetFocus(windows[0]);
+      CHECK(GetFocus() == windows[0]);
+      CHECK(ClipCursor(&r) && SetCapture(windows[0]) == 0 && u32_capture == windows[0]);
+      UINT away[3] = {0, 1, step == 0 ? me : helper};
+      event(lw, DESK_V3_ACTIVATE, away, 3);
+      u32_pump();
+      BOOL kept = step == 0 || step == 2;
+      printf("TRACE fx-deskfocus round 2 USER step=%u other=%s capture_kept=%d\n", step,
+             step == 0 ? "same thread" : step == 2 ? "attached" : "unattached", u32_capture == windows[0]);
+      CHECK(kept ? u32_capture == windows[0] && GetCapture() == windows[0] : u32_capture == 0 && GetCapture() == 0);
+      CHECK(GetClipCursor(&got) && (kept ? EqualRect(&got, &r) : got.right == (int)u32_screen_w));
+      if (kept) CHECK(ReleaseCapture() && ClipCursor(0));
+      else CHECK(ClipCursor(0));
+      discard();
+    }
+    u32_input_detach(helper);
+    desk_reply_hook = 0;
+    u32_input_exclusive = saved_exclusive; u32_capture = saved_capture; u32_foreground = saved_foreground;
+    discard();
+    puts("PASS fx-deskfocus round 2 USER: activation of another window keeps capture and clip inside the thread input (same thread, attached threads) and ends them for another thread input");
   }
   printf("TRACE capture focus loss/resync cursor clip warp\n");
 }

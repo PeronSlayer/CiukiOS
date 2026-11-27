@@ -54,3 +54,19 @@ on a same-program focus change and was updated to the new behaviour.
    the pointer stays hidden and relative.
 4. The same programs with Alt+Tab, Ctrl+Esc and a click on the taskbar: pointer free, mouse works on the desktop.
 5. A modal message box over the capturing window: capture released.
+
+## Round 2: thread input instead of process
+
+- `apps/desktop/input.c same_thread_input`: windows share the input state when they have the same
+  `v3_win32_tid` or their threads are in one attachment group of the desktop's `desk_thread_inputs` (also across
+  processes); a window without a reported thread falls back to the process. `desk_pointer_sharing_changed`
+  (called from the DESK_V3_THREAD_INPUT handler in `client.c`) releases the state when a DETACH/REMOVE ends the
+  sharing between the holder and the focused window.
+- `sdk/win32/user32/input.c u32_activate_thread`: the deactivation of the focused window clears capture and clip
+  only when the activated window's thread (DESK_V3_ACTIVATE index) is not the same thread input.
+- Tests: `tests/host/desktop/v3_test.c deskfocus_thread_input` (same thread kept; another thread of the process
+  released; attached kept; DETACH released at once and at the next activation; cross-process attach kept, detach
+  released; missing thread id falls back to the process) and `tests/host/win32/user32/user32_test.c`
+  ("fx-deskfocus round 2 USER").
+- Extra QEMU/acceptance cases: a program with a helper-thread window (activation of the helper window releases the
+  capture; AttachThreadInput keeps it); Worms/Half-Life/Quake III as in the round 1 list (no thread change expected).

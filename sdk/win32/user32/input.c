@@ -1129,10 +1129,22 @@ void u32_activate_thread(struct u32_window *w, BOOL focused, BOOL active, DWORD 
       SetFocus(h);
   } else if (t->input->focus && u32_root(u32_window(t->input->focus)) == w) {
     SetFocus(0);
-    /* Activating another window of this application (a dialog included)
-     * cancels pointer interaction without resetting its keyboard queue. */
-    if (active) clear_input(0);
-    else u32_clear_input();
+    /* fx-deskfocus round 2: pointer interaction (capture, ClipCursor) belongs
+     * to the thread input and survives an activation of another window of
+     * the same thread input: this thread, or a thread attached to it by
+     * AttachThreadInput (Wine 10.0 server/queue.c thread_input: capture is
+     * per thread input; set_foreground_input resets the clip only when the
+     * foreground input changes; a disabled owner is cancelled by
+     * EnableWindow's WM_CANCELMODE, windows.c). Activating a window of
+     * another thread input of this application (OTHER_TID names that
+     * window's thread; the desktop applied the same rule and told the
+     * holder with DESK_V3_POINTER_STATE) cancels pointer interaction
+     * without resetting the keyboard queue. */
+    if (active) {
+      if (other_tid && !u32_input_attached(other_tid, t->id))
+        clear_input(0);
+    } else
+      u32_clear_input();
   }
 }
 HWND W32API GetCapture(void) {

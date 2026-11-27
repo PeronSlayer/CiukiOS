@@ -7825,7 +7825,10 @@ int desk_v3_receive(struct desktop *d, int peer, const struct ciuki_message *m)
             if(action==CIUKI_USER_INPUT_SET || action==CIUKI_USER_INPUT_ATTACH || action==CIUKI_USER_INPUT_DETACH || action==CIUKI_USER_INPUT_REMOVE)
                 for(unsigned k=0;k<CIUKI_THREAD_MAX;k++)changed[k]=
                     d->thread_inputs->queue[k].state.group==ga || (action==CIUKI_USER_INPUT_ATTACH && d->thread_inputs->queue[k].state.group==gb);
+            int was_shared=desk_pointer_shared_with_focus(d);   /* fx-deskfocus round 2 */
             error=desk_ti_request(d->thread_inputs,anchor->pid,m->sender_tid,(uint32_t)peer+1,&p.thread_input);
+            if(!error && (action==CIUKI_USER_INPUT_DETACH || action==CIUKI_USER_INPUT_REMOVE))
+                desk_pointer_sharing_changed(d,was_shared);
         }
         if(!error && p.thread_input.action!=CIUKI_USER_INPUT_REMOVE) {
             struct ciuki_message answer;

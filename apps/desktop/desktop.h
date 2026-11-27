@@ -1911,6 +1911,8 @@ void desk_v3_revoke(struct desktop *);
 void desk_display_recovery_poll(struct desktop *);
 int desk_display_retry(struct desktop *);
 void desk_v3_pointer_release(struct desktop *);
+int desk_pointer_shared_with_focus(const struct desktop *);   /* fx-deskfocus round 2 */
+void desk_pointer_sharing_changed(struct desktop *, int was_shared);
 void desk_v3_restack(struct desktop *);
 void desk_native_flags(struct desktop *, int, unsigned);
 void desk_taskbar_raise(struct desktop *);

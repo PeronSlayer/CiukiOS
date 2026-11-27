@@ -241,35 +241,63 @@ extern void desk_anim3d_focus(struct desktop *) __attribute__((weak));   /* fx-a
 /* fx-deskfocus: does the pointer state a program set (SetCapture, ClipCursor,
  * relative / hidden pointer: DESK_V3_POINTER) survive an activation of window
  * I? Mouse capture belongs to the thread input of the window that set it, not
- * to a window. Microsoft SetCapture: "Only the foreground window can capture
- * the mouse"; the thread that owns it ends it with ReleaseCapture, and
- * EnableWindow(FALSE) sends the disabled window WM_CANCELMODE, whose default
- * processing releases the capture. Wine 10.0 server/queue.c
- * set_foreground_input resets the cursor clip only when the foreground
- * thread input changes, and win32u/input.c set_active_window sends
+ * to a window and not to a process. Microsoft SetCapture: "Only the
+ * foreground window can capture the mouse"; the thread that owns it ends it
+ * with ReleaseCapture, and EnableWindow(FALSE) sends the disabled window
+ * WM_CANCELMODE, whose default processing releases the capture. Wine 10.0
+ * server/queue.c set_foreground_input resets the cursor clip only when the
+ * foreground thread input changes, and win32u/input.c set_active_window sends
  * WM_ACTIVATEAPP only when the activated window's thread differs; an
- * activation between windows of the same thread touches neither the capture
- * (shared->capture is per thread input) nor the clip. The desktop's unit of
- * "same application" is the client process (the POINTER request itself is
- * accepted only while a window of that process has the focus,
- * desk_v3_receive), so the state is kept while activation stays inside the
- * holder's process and is released (the window is told with
- * DESK_V3_POINTER_STATE 0, USER sends WM_CAPTURECHANGED) when:
+ * activation between windows of the same thread input touches neither the
+ * capture (shared->capture is per thread input) nor the clip. A thread input
+ * is one thread, or the threads joined by AttachThreadInput (server/queue.c
+ * attach_thread_input; here the desktop's attachment graph, thread_input.h,
+ * also across processes, fx-w32gaps). The state is therefore kept while
+ * activation stays inside the holder's thread input and is released (the
+ * window is told with DESK_V3_POINTER_STATE 0, USER sends WM_CAPTURECHANGED)
+ * when:
  *  - the desktop shell, the taskbar or another application takes activation
- *    (I < 0, another pid, an internal window);
+ *    (I < 0, an internal window, a window of another thread input);
+ *  - a window of another thread of the same process takes activation and the
+ *    two threads are not attached (a game's helper-thread window: the thread
+ *    input changes, Windows releases);
  *  - a modal window disables the holder (the same-program dialog: DialogBox
  *    disables its owner, EnableWindow(FALSE) cancels its mode);
  *  - the holder is no longer a Win32 window (a DOS window's exclusive mouse
- *    is the desktop's own capture and follows desk_dos_pointer's policy). */
+ *    is the desktop's own capture and follows desk_dos_pointer's policy).
+ * The identity of a window's thread is v3_win32_tid (DESK_V3_WIN32_HWND). A
+ * window that has none yet (its HWND report has not arrived) or a holder
+ * without one falls back to the client process. */
+static int same_thread_input(const struct desktop *d, const struct desk_client *a, const struct desk_client *b)
+{
+    uint32_t ta=a->v3_win32_tid, tb=b->v3_win32_tid;
+    if (!ta || !tb || ta==tb) return a->pid==b->pid;
+    if (!d->thread_inputs) return 0;
+    unsigned k=desk_ti_find(d->thread_inputs,ta);
+    return k<CIUKI_THREAD_MAX && desk_ti_member(d->thread_inputs,k,tb);
+}
 static int pointer_survives(const struct desktop *d, int i)
 {
     if (d->v3_pointer_window<=0 || d->v3_pointer_window>DESK_CLIENTS || i<0 || i>=DESK_CLIENTS) return 0;
     int h=d->v3_pointer_window-1;
     const struct desk_client *hc=&d->clients[h], *c=&d->clients[i];
     if (!hc->window || hc->version!=DESK_V3_VERSION || hc->internal || !hc->pid) return 0;
-    if (!c->window || c->internal || c->pid!=hc->pid) return 0;
+    if (!c->window || c->internal || !same_thread_input(d,hc,c)) return 0;
     if (desk_modal_target(d,h)!=h) return 0;   /* a modal window disables the holder */
     return 1;
+}
+/* fx-deskfocus round 2: AttachThreadInput's DETACH (or a thread's removal) can
+ * end the sharing that kept the holder's state while another thread's window
+ * has the focus: that is a change of the foreground thread input and releases
+ * it. desk_pointer_shared_with_focus is sampled before the request and
+ * desk_pointer_sharing_changed settles after it. */
+int desk_pointer_shared_with_focus(const struct desktop *d)
+{
+    return d->v3_pointer_window>0 && d->focus>=0 && pointer_survives(d,d->focus);
+}
+void desk_pointer_sharing_changed(struct desktop *d, int was_shared)
+{
+    if (was_shared && !desk_pointer_shared_with_focus(d)) desk_v3_pointer_release(d);
 }
 void desk_focus(struct desktop *d, int i)
 {
