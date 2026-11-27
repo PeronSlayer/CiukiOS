@@ -2531,3 +2531,29 @@ half pair always refuses. Historical physical/native setup and owner open
 require BOTH services, with no permissive provider. This implements retained
 pin lifetime, not the actual family allocator/clip provider, full D5 grammar,
 process alias tracking, renderer admission or a new process/SDK ABI.
+
+## Round 13 continuation: native authentication before grant
+
+Research before implementation: the matching original [DRIAuthConnection](https://github.com/hatarch/dri-xc/blob/5311402930543531922c1dc7517f59086236178d/xc/programs/Xserver/GL/dri/dri.c#L589)
+delegates authentication to the server's libdrm import. Linux's
+[drm_getmagic/drm_authmagic](https://github.com/torvalds/linux/blob/v6.1/drivers/gpu/drm/drm_auth.c#L94)
+keeps a magic tied to an open file and consumes its lookup when granting
+authentication. This grant has a lasting effect; a subsequent failed native
+identity check cannot undo it safely. The current native adapter calls auth
+before validating the X client/generation and its existing file association.
+Its error result can therefore leave the real transport file authenticated.
+
+Decision: preflight the SAME scoped kernel file and pending magic without
+granting authentication, then validate the active native client/generation,
+association uniqueness and available association slot BEFORE the original
+authentication callback. Snapshot that checked client, generation and slot;
+publish the snapshot only after the callback succeeds, without another native
+identity lookup or fallible identity check after the grant.
+The preflight token identifies a pending file and grants no caller, copy,
+upload, context or DMA authority. Keep the explicit trusted server scope and
+the existing original native handshake; user commands cannot call this
+in-kernel libdrm import. The display reservation and native dispatch keep
+these records stable throughout the operation. Bad magic, foreign identity,
+closed file, exhausted association storage and reused X generations leave
+authentication and association state unchanged. This advances the copied
+client transport boundary, not production process bindings or runtime 3D.

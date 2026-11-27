@@ -57,6 +57,11 @@ int gpuhist_dri_file_magic(struct gpuhist_dri_transport *, const void *identity,
  * dispatch it directly. A client scope can authenticate only its own file;
  * an explicit trusted-server scope may authenticate any pending file. */
 int gpuhist_dri_transport_auth(void *, uint32_t magic);
+/* Native auth preflight ONLY: resolve the current scoped file (or explicit
+ * server scope) against this pending magic, without granting any authority
+ * or consuming it. Output is unchanged on error. The native backend must
+ * check its client/generation/association before calling auth. */
+int gpuhist_dri_transport_auth_caller(void *, uint32_t magic, uint32_t *owner);
 /* Per-request scopes, no nesting. Unauthenticated client scopes permit the
  * original native auth handshake, but caller/copies/uploads fail until auth.
  * The real transport supplies its own drm_user_copy; NEVER trust a client

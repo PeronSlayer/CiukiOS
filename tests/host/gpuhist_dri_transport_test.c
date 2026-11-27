@@ -281,11 +281,22 @@ static void identity_and_auth(void)
     assert(gpuhist_dri_transport_enter(&transport, &identities[1], 101, &user) == -EACCES);
     assert(gpuhist_dri_transport_enter(&transport, &identities[0], 101, NULL) == -EINVAL);
     assert(gpuhist_dri_transport_auth(&transport, m.magic[0]) == -EACCES);
+    uint32_t pending=0xdeadbeefu;
+    assert(gpuhist_dri_transport_auth_caller(&transport,m.magic[0],&pending) == -EACCES &&
+        pending == 0xdeadbeefu && !transport.files[0].authenticated);
     assert(gpuhist_dri_transport_server_scope(&transport) == -EACCES);
     enter(0);
     assert(gpuhist_dri_transport_server_scope(&transport) == -EACCES);
     assert(gpuhist_dri_transport_enter_server(&transport) == -EBUSY);
     assert(gpuhist_dri_transport_auth(&transport, m.magic[1]) == -EACCES);
+    assert(gpuhist_dri_transport_auth_caller(&transport,m.magic[1],&pending) == -EACCES &&
+        pending == 0xdeadbeefu);
+    assert(gpuhist_dri_transport_auth_caller(&transport,m.magic[0],NULL) == -EINVAL);
+    assert(!gpuhist_dri_transport_auth_caller(&transport,m.magic[0],&pending) &&
+        pending == m.owners[0] && !transport.files[0].authenticated &&
+        !gpuhist_dri_transport_caller(&transport));
+    /* An auth preflight is never sufficient for copies, contexts or DMA. */
+    assert(gpuhist_dri_transport_context(&transport,pending,0) == -EACCES);
     assert(gpuhist_dri_file_magic(&transport, &identities[1], 102, &out) == -EACCES);
     unsigned char byte;
     assert(copy_from(NULL, &byte, (void *)(uintptr_t)USER_BASE, 1) == -EACCES && !m.reads);
@@ -293,6 +304,9 @@ static void identity_and_auth(void)
     assert(gpuhist_dri_transport_auth(&transport, 999) == -EINVAL);
     assert(!dri1_server_auth(&server, m.magic[0]));
     assert(dri1_server_auth(&server, m.magic[0]) == -EINVAL); /* consumed */
+    pending=0xdeadbeefu;
+    assert(gpuhist_dri_transport_auth_caller(&transport,m.magic[0],&pending) == -EINVAL &&
+        pending == 0xdeadbeefu);
     assert(!gpuhist_dri_file_magic(&transport, &identities[0], 101, &out) && out == m.magic[0]);
     assert(gpuhist_dri_transport_caller(&transport) == m.owners[0]);
     assert(gpuhist_dri_transport_context(&transport, m.owners[1], 0) == -EACCES);
@@ -301,6 +315,8 @@ static void identity_and_auth(void)
     assert(!gpuhist_dri_transport_enter_server(&transport));
     assert(!gpuhist_dri_transport_server_scope(&transport));
     assert(gpuhist_dri_transport_caller(&transport) == server.config.owner);
+    assert(!gpuhist_dri_transport_auth_caller(&transport,m.magic[1],&pending) &&
+        pending == server.config.owner && !transport.files[1].authenticated);
     assert(!dri1_server_auth(&server, m.magic[1]));
     assert(copy_from(NULL, &byte, (void *)(uintptr_t)USER_BASE, 1) == -EACCES);
     leave();

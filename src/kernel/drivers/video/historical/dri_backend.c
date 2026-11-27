@@ -69,26 +69,48 @@ static int client_drain(void *ctx, const void *client, uint64_t generation)
     }
     return 0;
 }
-static int caller_owner(struct gpuhist_dri_backend *b, uint32_t *owner)
+struct client_association {
+    ClientPtr client;
+    uint64_t generation;
+    unsigned slot;
+};
+static int client_prepare(struct gpuhist_dri_backend *b, uint32_t owner,
+                          struct client_association *association)
 {
-    *owner = b->caller(b->ctx); /* the authenticated transport, exactly once */
-    int e = dri1_server_owner_live(b->server, *owner);
+    *association = (struct client_association){.slot=DRI1_SERVER_CONTEXTS};
+    int e = dri1_server_owner_live(b->server, owner);
     if (e) return e;
     ClientPtr client = xddx_extension_client();
     if (!client) return 0; /* trusted original DDX/server call */
-    if (!xddx_client_active(client) || *owner == b->server->config.owner) return -13;
+    if (!xddx_client_active(client) || owner == b->server->config.owner) return -13;
     uint64_t generation = xddx_client_generation((unsigned)client->index);
     if (!generation) return -13;
     unsigned empty = DRI1_SERVER_CONTEXTS;
     for (unsigned i = 0; i < DRI1_SERVER_CONTEXTS; ++i) {
         if (!b->clients[i].owner) { if (empty == DRI1_SERVER_CONTEXTS) empty = i; continue; }
-        if (b->clients[i].owner != *owner) continue;
+        if (b->clients[i].owner != owner) continue;
         return b->clients[i].client == client && b->clients[i].generation == generation ? 0 : -13;
     }
     if (empty == DRI1_SERVER_CONTEXTS) return -12;
-    b->clients[empty].client = client;
-    b->clients[empty].generation = generation;
-    b->clients[empty].owner = *owner;
+    *association = (struct client_association){.client=client, .generation=generation, .slot=empty};
+    return 0;
+}
+static void client_associate(struct gpuhist_dri_backend *b, uint32_t owner,
+                             const struct client_association *association)
+{
+    unsigned slot = association->slot;
+    if (slot == DRI1_SERVER_CONTEXTS) return; /* existing association or server */
+    b->clients[slot].client = association->client;
+    b->clients[slot].generation = association->generation;
+    b->clients[slot].owner = owner;
+}
+static int caller_owner(struct gpuhist_dri_backend *b, uint32_t *owner)
+{
+    *owner = b->caller(b->ctx); /* the authenticated transport, exactly once */
+    struct client_association association;
+    int e = client_prepare(b, *owner, &association);
+    if (e) return e;
+    client_associate(b, *owner, &association);
     return 0;
 }
 Bool gpuhist_dri_backend_bind(struct gpuhist_dri_backend *b, struct dri1_server *s,
@@ -317,9 +339,22 @@ int gpuhist_drmAuthMagic(int fd, drm_magic_t magic)
 {
     struct dri1_server *s = device(fd, FALSE);
     if (!s) return -13;
-    int e = dri1_server_auth(s, magic);
+    struct gpuhist_dri_backend *b = bound();
     uint32_t owner;
-    return e ? e : caller_owner(bound(), &owner);
+    int e = 0;
+    if (s->file_transport)
+        e = gpuhist_dri_transport_auth_caller(s->file_transport, magic, &owner);
+    else owner = b->caller(b->ctx);
+    if (e) return e;
+    struct client_association association;
+    e = client_prepare(b, owner, &association);
+    if (e) return e;
+    /* Authentication consumes the pending magic. Every fallible identity
+     * and capacity check belongs BEFORE that lasting grant. The existing
+     * native dispatch/display reservation retains the checked slot/client. */
+    e = dri1_server_auth(s, magic);
+    if (!e) client_associate(b, owner, &association);
+    return e;
 }
 int gpuhist_drmGetLock(int fd, drm_context_t id, drmLockFlags flags)
 { struct dri1_server *s = device(fd, FALSE); return s ? dri1_server_lock(s, id, flags) : -13; }

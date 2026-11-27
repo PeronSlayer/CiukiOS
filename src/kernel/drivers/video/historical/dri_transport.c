@@ -158,9 +158,9 @@ int gpuhist_dri_file_magic(struct gpuhist_dri_transport *t, const void *identity
     *magic = f->magic; /* stable GETMAGIC, consumed lookup never reappears */
     return 0;
 }
-int gpuhist_dri_transport_auth(void *ctx, uint32_t magic)
+static int auth_file(struct gpuhist_dri_transport *t, uint32_t magic,
+                     struct gpuhist_dri_file **out)
 {
-    struct gpuhist_dri_transport *t = ctx;
     int e = active(t);
     if (e) return e;
     if (busy(t)) return -EBUSY;
@@ -171,10 +171,27 @@ int gpuhist_dri_transport_auth(void *ctx, uint32_t magic)
         if (t->current != SERVER_SCOPE && t->current != i + 1u) return -EACCES;
         e = file_live(t, f);
         if (e) return e;
-        f->authenticated = true;
+        *out = f;
         return 0;
     }
     return -EINVAL;
+}
+int gpuhist_dri_transport_auth_caller(void *ctx, uint32_t magic, uint32_t *owner)
+{
+    struct gpuhist_dri_transport *t = ctx;
+    if (!owner) return -EINVAL;
+    struct gpuhist_dri_file *f;
+    int e = auth_file(t, magic, &f);
+    if (!e) *owner = t->current == SERVER_SCOPE ? t->server->config.owner : f->owner;
+    return e;
+}
+int gpuhist_dri_transport_auth(void *ctx, uint32_t magic)
+{
+    struct gpuhist_dri_transport *t = ctx;
+    struct gpuhist_dri_file *f;
+    int e = auth_file(t, magic, &f);
+    if (!e) f->authenticated = true;
+    return e;
 }
 int gpuhist_dri_transport_enter(struct gpuhist_dri_transport *t, const void *identity,
                                uint32_t process, const struct drm_user_copy *u)

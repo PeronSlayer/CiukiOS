@@ -52,6 +52,8 @@ static struct gpuhist_dri_backend backend;
 static struct dri1_server server;
 static struct gpuhist_dri_transport native_transport;
 static bool transport_mode;
+static unsigned auth_calls;
+static bool auth_failure;
 static unsigned native_allocations, caller_id = 91, context_destroys, swaps, ddx_swaps;
 static unsigned attempts, fail_at;
 static unsigned fail_live_at, setup_live_calls;
@@ -98,6 +100,8 @@ static uint32_t caller(void *ctx)
 static int auth(void *ctx, uint32_t magic)
 {
     assert(ctx == &port);
+    ++auth_calls;
+    if (auth_failure) return -5;
     return native_transport.server ? gpuhist_dri_transport_auth(&native_transport, magic) :
         magic == 817 ? 0 : -13;
 }
@@ -326,11 +330,53 @@ static void copied_native_roundtrip(ScreenPtr screen, gpuhist_DRIInfoPtr info)
     assert(!gpuhist_dri_file_magic(&native_transport, &identity, 202, &magic));
     const struct drm_user_copy u={.read=unexpected_user_read, .write=unexpected_user_write};
     ClientRec client={.index=7}; assert(InitClientResources(&client));
+    unsigned calls=auth_calls;
+    assert(!gpuhist_dri_transport_enter_server(&native_transport));
+    assert(!native_auth(&client,server.config.owner,magic));
+    assert(auth_calls == calls && !native_transport.files[0].authenticated);
+    assert(!gpuhist_dri_transport_leave(&native_transport));
     assert(!gpuhist_dri_transport_enter(&native_transport, &identity, 202, &u));
     drmContext hardware=0;
     assert(!native_auth(&client, owner, magic + 1));
+    assert(auth_calls == calls && !native_transport.files[0].authenticated);
+    /* A rejected native identity must not consume/grant the pending magic.
+     * Exercise the ORIGINAL protocol handler and real per-file transport,
+     * with actual X client generations; no permissive auth stub. */
+    ClientRec peer={.index=8}; assert(InitClientResources(&peer));
+    backend.clients[0].client=&peer;
+    backend.clients[0].generation=xddx_client_generation((unsigned)peer.index);
+    backend.clients[0].owner=owner;
+    assert(!native_auth(&client,owner,magic));
+    assert(auth_calls == calls && !native_transport.files[0].authenticated &&
+        backend.clients[0].client == &peer);
+    backend.clients[0].client=&client;
+    backend.clients[0].generation=xddx_client_generation((unsigned)client.index)+1;
+    assert(!native_auth(&client,owner,magic));
+    assert(auth_calls == calls && !native_transport.files[0].authenticated);
+    memset(backend.clients,0,sizeof(backend.clients));
+    for (unsigned i=0; i<DRI1_SERVER_CONTEXTS; ++i) {
+        backend.clients[i].client=&peer;
+        backend.clients[i].generation=xddx_client_generation((unsigned)peer.index);
+        backend.clients[i].owner=1000+i;
+    }
+    assert(!native_auth(&client,owner,magic));
+    assert(auth_calls == calls && !native_transport.files[0].authenticated);
+    for (unsigned i=0; i<DRI1_SERVER_CONTEXTS; ++i)
+        assert(backend.clients[i].owner == 1000+i && backend.clients[i].client == &peer);
+    memset(backend.clients,0,sizeof(backend.clients));
+    FreeClientResources(&peer);
+    auth_failure=true;
+    assert(!native_auth(&client,owner,magic));
+    ++calls;
+    assert(auth_calls == calls && !native_transport.files[0].authenticated);
+    for (unsigned i=0; i<DRI1_SERVER_CONTEXTS; ++i) assert(!backend.clients[i].owner);
+    auth_failure=false;
     assert(native_auth(&client, owner, magic)); /* original XF86DRI dispatch */
+    assert(auth_calls == calls+1 && native_transport.files[0].authenticated &&
+        backend.clients[0].client == &client && backend.clients[0].owner == owner &&
+        backend.clients[0].generation == xddx_client_generation((unsigned)client.index));
     assert(!native_auth(&client, owner, magic)); /* consumed original magic */
+    assert(auth_calls == calls+1);
     assert(!native_context(&client, owner, (7u << CLIENTOFFSET) | 1u, &hardware));
     assert(hardware && !backend_context(&server, owner, (int)hardware));
     assert(backend_context(&server, client.index, (int)hardware) == -13);
@@ -353,7 +399,7 @@ static void copied_native_roundtrip(ScreenPtr screen, gpuhist_DRIInfoPtr info)
     assert(!dri1_server_unbind(&server) && !backend_device_close());
     gpuhist_DRIDestroyInfoRec(info); xddx_glx_release(~0ul); xddx_free_all();
     assert(!native_allocations && !backend_allocations());
-    puts("Original native DRI auth/context -> actual file transport: magic replay refusal, XID/file separation and retained client death after generation loss PASS");
+    puts("Original native DRI auth/context -> actual file transport: pre-grant foreign/stale/full-table refusal, magic replay refusal, XID/file separation and retained client death after generation loss PASS");
 }
 
 static void whole(const char *name, gpuhist_DRISwapMethod method, unsigned fail_finish)
