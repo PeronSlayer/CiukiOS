@@ -68,6 +68,11 @@ if scenario.get('child'):
     signal.signal(signal.SIGTERM,signal.SIG_IGN)
 serial=None
 seq=0
+# fx-quiesce: "writer": true models the guest's storage writer, which has no
+# write-behind debt here and publishes "[storage] writeback drained" after any
+# other serial line, at most every writer_seconds (src/kernel/fs/mount.c
+# drained_publish: once a second in the kernel).
+writer={'lines':0,'covered':0,'last':0.0,'seq':0,'origin':time.monotonic()}
 
 def emit(items=None):
     global serial,seq,crash_arm_emitted
@@ -79,7 +84,7 @@ def emit(items=None):
             record={'v':'1','run':run_id,'seq':f'{seq:06d}','probe':probe,**item}
             line='CIUKI_TEST '+' '.join(f'{k}={v}' for k,v in record.items())
             if item.get('event')=='ARM' and item.get('action')=='crash_cut':crash_arm_emitted=True
-        serial.write(line.encode()+b'\n')
+        serial.write(line.encode()+b'\n');writer['lines']+=1
     if scenario.get('flood'):serial.write(b'x'*(4*1024*1024+65536))
     if scenario.get('application_bytes') and items is None:
         total=scenario['application_bytes'];digest=hashlib.sha256();offset=0
@@ -93,6 +98,15 @@ def emit(items=None):
             offset+=len(data)
         emit([{'event':'DATA','group':'app_digest','total_bytes':str(total),'sha256':digest.hexdigest()},
               *scenario.get('after_application',[])])
+
+def writer_turn():
+    now=time.monotonic()
+    if not scenario.get('writer') or serial is None or writer['lines']==writer['covered'] or \
+            now-writer['last']<scenario.get('writer_seconds',.2):return
+    writer['seq']+=1;writer['last']=now
+    serial.write(('[storage] writeback drained seq=%d state=idle errors=0 accepted=0 tick_ms=%d\n'
+                  %(writer['seq'],int((now-writer['origin'])*1000))).encode())
+    writer['lines']+=1;writer['covered']=writer['lines']
 
 stream=conn.makefile('rb');started=False
 input_pending=None
@@ -121,6 +135,7 @@ def suspend_gate():
 for raw in stream:
     request=json.loads(raw);cmd=request['execute'];reply={}
     if scenario.get('exit_on') == cmd: exit_early()
+    writer_turn()
     if input_pending and time.monotonic()>=input_pending['due'] and cmd=='query-status':
         counters={'event':'DATA','case':'gate','motion':str(input_motion),'buttons':str(input_buttons)}
         emit([f'[input] gate motion={input_motion} buttons={input_buttons}' if scenario.get('raw_input_counters') else counters])

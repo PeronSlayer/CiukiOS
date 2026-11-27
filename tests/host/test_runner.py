@@ -37,6 +37,7 @@ sys.path.insert(0,str(ROOT/'scripts/test'))
 from loader_model import selector, boot_options, F0_PROBES, F1_PROBES, F2_PROBES, SELECTOR_RE
 import run as runner
 import resources as res
+import quiesce
 from evidence import Parser,EvidenceError,ApplicationCapture,f2_metadata,F2_FIELDS
 
 
@@ -105,6 +106,9 @@ class FakeHost(runner.Host):
         except ProcessLookupError:pass
 
 
+DRAINED='[storage] writeback drained seq=3 state=idle errors=0 accepted=812 tick_ms=21000'
+
+
 class RunnerTests(unittest.TestCase):
     def setUp(self):
         scratch=ROOT/'build/runner-host-tests';scratch.mkdir(parents=True,exist_ok=True)
@@ -119,8 +123,11 @@ class RunnerTests(unittest.TestCase):
         self.profile=dict(name='qemu-t23',machine='pc-i440fx-9.2',cpu='pentium3',accelerator='tcg',ram_mib=512,vga='std',audio='AC97')
         self.case=dict(id='boot',probe='boot',timeout=2,expected=dict(terminal='END',predicates=[dict(where={'event':'DATA'},fields={'tick':{'ge':10000}})]))
     def tearDown(self):self.env.stop();self.identity.stop();self.temp.cleanup()
-    def run_fake(self,records=None,**scenario):
+    def run_fake(self,records=None,drained=True,**scenario):
         if records is None:records=[{'event':'BEGIN'},{'event':'DATA','tick':'10000'},{'event':'END','status':'PASS'}]
+        # fx-quiesce: the guest's storage writer publishes this after the
+        # last line when its write-behind is empty (src/kernel/fs/mount.c).
+        if drained and quiesce.consumers(self.case):records=[*records,DRAINED]
         self.script.write_text(json.dumps(dict(records=records,**scenario)))
         host=FakeHost(self.cgroup)
         with res.ExclusiveLock(self.root/'shared.lock'):
@@ -790,6 +797,80 @@ class RunnerTests(unittest.TestCase):
         self.case.pop('checks');self.case.pop('digests')
         result,_=self.run_fake(records=records)
         self.assertEqual(result['outcome'],'fail');self.assertIn('declarations',result['reason'])
+
+    def quiesce_case(self):
+        self.case['checks']={'offset':0,'size':len(self.image.read_bytes()),'listing_contains':['EMPTY']}
+        order=[]
+        @contextmanager
+        def export(host,overlay,directory,offset,size):
+            self.assertTrue((directory/'fake-stopped').exists());order.append('export');yield self.image
+        def check(host,args,directory):
+            return {'arguments':args,'returncode':0,'output':'EMPTY','output_sha256':'fixture'}
+        return order,patch.object(FakeHost,'export_readonly',export),patch.object(FakeHost,'checker',check)
+
+    def test_quiesce_waits_for_the_drained_record_after_the_last_line(self):
+        # fx-quiesce (acc-t23 B6 2bcc4822): the quit is the power cut; the
+        # overlay is read only after the guest said its write-behind is empty.
+        order,export,check=self.quiesce_case()
+        with export,check:
+            result,directory=self.run_fake(drained=False,delayed_records=[DRAINED],delay=.6)
+        self.assertEqual(result['outcome'],'pass',result['reason'])
+        q=result['quiesce']
+        self.assertEqual((q['status'],q['consumers'],q['record']['state'],q['record']['errors']),('drained',['checks'],'idle',0))
+        self.assertGreater(q['record_line'],q['reference_line'])
+        self.assertGreaterEqual(q['waited_seconds'],.2)
+        self.assertEqual(order,['export'])
+        lines=(directory/'serial.log').read_text().splitlines()
+        self.assertTrue(lines[q['reference_line']-1].endswith('event=END status=PASS'))
+        self.assertEqual(lines[q['record_line']-1],DRAINED)
+
+    def test_quiesce_bound_fails_closed_without_reading_the_disk(self):
+        order,export,check=self.quiesce_case()
+        # A record before the last line does not cover it (B6: the cancel
+        # record came after the unlink, the quit right after the record).
+        early=[{'event':'BEGIN'},{'event':'DATA','tick':'10000'},DRAINED,{'event':'END','status':'PASS'}]
+        with export,check,patch.object(quiesce,'QUIESCE_SECONDS',1.0):
+            for records in (None,early):
+                with self.subTest(early=records is not None):
+                    started=time.monotonic()
+                    result,directory=self.run_fake(records,drained=False)
+                    self.assertEqual(result['outcome'],'fail')
+                    self.assertIn('write-behind not drained: no [storage] writeback drained record after serial line',result['reason'])
+                    self.assertIn('(checks read the disk after the quit)',result['reason'])
+                    self.assertEqual(result['quiesce']['status'],'timeout')
+                    self.assertFalse(result['timeout']['occurred'])
+                    self.assertTrue(result['cleanup']['clean']);self.assertTrue(result['cleanup']['qmp_quit'])
+                    self.assertLess(time.monotonic()-started,15)
+                    self.assertTrue((directory/'run.qcow2').exists())   # failing evidence keeps its overlay
+        self.assertEqual(order,[])
+
+    def test_quiesce_stopped_record_covers_later_lines_and_errors_are_reported(self):
+        order,export,check=self.quiesce_case()
+        stopped='[storage] writeback drained seq=4 state=stopped errors=0 accepted=900 tick_ms=30000'
+        records=[{'event':'BEGIN'},{'event':'DATA','tick':'10000'},stopped,{'event':'ARM','action':'durable_shutdown'},{'event':'END','status':'PASS'}]
+        with export,check:
+            result,_=self.run_fake(records,drained=False)
+            self.assertEqual(result['outcome'],'pass',result['reason'])
+            self.assertEqual(result['quiesce']['record']['state'],'stopped')
+            self.assertLess(result['quiesce']['record_line'],result['quiesce']['reference_line'])
+            # A stopped record of an earlier boot never covers this one.
+            reboot=[{'event':'BEGIN'},stopped,'L:CPU signature=00000673',{'event':'DATA','tick':'10000'},{'event':'END','status':'PASS'}]
+            with patch.object(quiesce,'QUIESCE_SECONDS',1.0):
+                result,_=self.run_fake(reboot,drained=False)
+            self.assertEqual((result['outcome'],result['quiesce']['status']),('fail','timeout'))
+            lost=DRAINED.replace('errors=0','errors=1')
+            result,_=self.run_fake(drained=False,delayed_records=[lost],delay=.2)
+            self.assertEqual(result['outcome'],'pass',result['reason'])
+            self.assertEqual(result['quiesce']['record']['errors'],1)
+
+    def test_quiesce_only_for_disk_verdicts(self):
+        result,_=self.run_fake(drained=False)
+        self.assertEqual(result['outcome'],'pass',result['reason'])
+        self.assertNotIn('quiesce',result)
+        self.case['digests']=[{'kind':'file','source':'fixture','fixture':0,'path':'/X'}]
+        self.assertEqual(quiesce.consumers(self.case),())
+        self.case['digests']=[{'kind':'elf','path':'build/f0/x.elf','where':{}}]
+        self.assertEqual(quiesce.consumers(self.case),())
 
     def test_cut_is_guest_termination_and_reboot_uses_same_overlay(self):
         self.case['boots']=[{'actions':[{'type':'cut','after':{'event':'ARM','cut':'directory-publication'},'mode':'guest-termination'}],

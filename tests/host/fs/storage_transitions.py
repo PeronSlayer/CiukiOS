@@ -25,7 +25,7 @@ def run(*args):
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
-    names=('test_storage_power_flush','test_storage_namespace','test_storage',
+    names=('test_storage_power_flush','test_writeback_drained','test_storage_namespace','test_storage',
            'test_log_recovery','test_powercuts','test_update_apply','test_power_end')
     parser.add_argument('names',nargs='*',metavar='NAME')
     args=parser.parse_args()
@@ -33,7 +33,7 @@ def main():
     OUT.mkdir(parents=True, exist_ok=True)
     for name in args.names or names:
         sources = FS + EXTRA
-        if name == 'test_storage_power_flush':
+        if name in ('test_storage_power_flush', 'test_writeback_drained'):   # sparse FAT32 model
             sources = FS + ['src/kernel/drivers/blkpart.c', 'src/kernel/lib/fmt.c']
         if name in ('test_storage_namespace', 'test_power_end'):
             sources = sources + ['tests/host/security/subject_fixture.c']
@@ -42,7 +42,7 @@ def main():
                                  ('update', 'update_manifest', 'update_delta')]
         binary = OUT / name
         run('clang', *COMMON, *sources, f'tests/host/fs/{name}.c', '-o', str(binary))
-        images = [] if name == 'test_storage_power_flush' else [
+        images = [] if name in ('test_storage_power_flush', 'test_writeback_drained') else [
             str(OUT / f'fat{bits}.img') for bits in (32, 12, 16)]
         if images: run('python3', '-B', 'tests/host/fs/fixtures.py')
         run(str(binary), *images)

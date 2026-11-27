@@ -440,6 +440,24 @@ Directive `docs/directives/sec-user-06.md`; binding cases in
   SeaBIOS performs within 3 s after it (as `run.py` `unexpected_resets` already
   records). The guest loses what it had not written; the overlay keeps what
   reached it.
+- **Write-behind drained before the hard quit (fx-quiesce).** The runner ends
+  every case with QMP `quit`; for the guest that is a power cut (QEMU closes its
+  block backends, the guest's RAM and its cache are gone). Since fx-vcache the
+  guest writes FAT metadata behind, so a case whose verdict reads the disk
+  after the quit (acceptance `disk`, `selftest`, `dos_game` tree, installed
+  DOS trees, probe `checks` and overlay `digests`, the Win32 installers
+  inventory, DOS title captures: `scripts/test/quiesce.py consumers`) first
+  waits, as a user waits before switching off, for the kernel's
+  `[storage] writeback drained ... state=idle` record after the last serial
+  line it had seen when its observation ended, or a `state=stopped` record of
+  the current boot (storage stopped by Shut Down). The kernel publishes the
+  record under the cache lock (`src/kernel/fs/mount.c drained_publish`), so it
+  covers every write completed before any earlier line. The wait is bounded
+  by 30 guest seconds and fails the case closed (`result.json` `quiesce`);
+  the case deadline does not cut it short. Cases whose guest powered itself
+  off (QMP `SHUTDOWN` reason `guest-shutdown`) are unchanged; deliberate power
+  cuts (crash cuts, crash observation, interrupted-file checks, a preboot
+  crash marker) are never quiesced. Record: `docs/validation/fx-quiesce.md`.
 - **Suite `sec-users`** (`"acceptance": true`, profile qemu-t23):
   `scripts/test/acceptance.sh --suite sec-users` (`--list` validates and lists any
   acceptance suite without QEMU). Cases a runtime hook does not yet allow are

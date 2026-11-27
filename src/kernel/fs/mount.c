@@ -3274,6 +3274,46 @@ unsigned storage_stall_poll(uint32_t now)
     return 1;
 }
 #endif
+/* fx-quiesce (acc-t23 B6 2bcc4822, beta-download-cancel): with FAT metadata
+ * written behind (fx-vcache) NetSurf's unlink of its staging file was still
+ * in the cache when the runner's QMP quit cut the power; Windows 98 loses the
+ * same work when power fails within VCACHE's lazy-write delay (Resource Kit
+ * ch. 10). "[storage] writeback drained" tells an observer of the serial wire
+ * that nothing remains to be written: cache_quiesce_check publishes it under
+ * the cache lock, so a line published before it whose producer's writes
+ * completed first is covered, and none published after it is. Without debt
+ * it is published when the writer saw debt (the debt reached zero) or after
+ * any other serial line (an observer waiting after a line gets one), at most
+ * once a second (the desktop lazy-write age), and once more when Shut Down
+ * stopped storage (state=stopped: nothing can be written in this boot).
+ * Serial wire only: a disk log or black-box copy would itself be written. */
+#pragma weak serial_write_ticket
+#pragma weak serial_snapshot
+#define STORAGE_DRAINED_MIN_MS 1000u
+struct drained_request { struct storage *s; uint32_t now; bool final; };
+static uint64_t drained_publish(void *arg, const struct cache_quiesce *q)
+{
+    const struct drained_request *r=arg; struct storage *s=r->s;
+    if (!serial_write_ticket || !serial_snapshot || s->drained_final) return 0;
+    uint32_t now=r->now;
+    if (!r->final) {
+        struct serial_stats wire; serial_snapshot(&wire);
+        if (!q->debt_seen && wire.accepted==s->drained_ticket) return 0;
+        if (s->drained_seq && (uint32_t)(now-s->drained_ms)<STORAGE_DRAINED_MIN_MS) return 0;
+    }
+    char line[160];
+    int n=stall_format(line,sizeof(line),"[storage] writeback drained seq=%u state=%s errors=%u accepted=%llu tick_ms=%u\n",
+                       s->drained_seq+1,r->final ? "stopped" : "idle",q->errors,(unsigned long long)q->accepted,now);
+    if (n<=0 || (size_t)n>=sizeof(line)) return 0;
+    uint64_t ticket=serial_write_ticket(line,(size_t)n);
+    if (ticket) { s->drained_ticket=ticket; s->drained_ms=now; s->drained_seq++; s->drained_final=r->final; }
+    return ticket;
+}
+static void storage_drained(struct storage *s, bool final, uint32_t now)
+{
+    struct drained_request r={s,now,final};
+    (void)cache_quiesce_check(&s->cache,drained_publish,&r);
+}
 int storage_writeback(struct storage *s, uint32_t now)
 {
     if (!s || !s->ready || s->stopped) return -FS_EINVAL;
@@ -3296,6 +3336,7 @@ int storage_writeback(struct storage *s, uint32_t now)
             stats.dirty_bytes,stats.dirty_budget,stats.throttle_bytes,stats.tick_flushed,stats.max_flush_ms,
             (unsigned long long)stats.cache_sync_evictions,(unsigned long long)stats.writer_waits,
             (unsigned long long)stats.writer_wait_ms);
+    storage_drained(s,false,now);   /* fx-quiesce */
 #ifndef FS_HOST
     if (!ledger_pressure()) cache_prefetch_tick(&s->cache);
 #endif
@@ -3422,6 +3463,8 @@ int storage_shutdown(struct storage *s)
         if (e) { holder_begin(s,"pagefile",2); if (readers && dosvm_image_shutdown_resume) dosvm_image_shutdown_resume(); return e; }
     }
     int e=shutdown_volumes(s);
+    /* fx-quiesce: every volume committed and detached, storage stopped. */
+    if (!e && s->stopped) storage_drained(s,true,(uint32_t)fs_now_ms());
     if (e && !s->stopped && paged) { if (pager_resume) pager_resume(); else if (pagefile_reattach) pagefile_reattach(&system_pagefile); }
     if (e && !s->stopped && readers && dosvm_image_shutdown_resume) dosvm_image_shutdown_resume();
     return e;

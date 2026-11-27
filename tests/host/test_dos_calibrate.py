@@ -1194,7 +1194,9 @@ class RunnerExplorationTests(Base):
         self.script = work / 'scenario.json'
         frames = [work / 'a.ppm', work / 'b.ppm']
         frames[0].write_bytes(ppm((0, 0, 0))); frames[1].write_bytes(ppm((50, 60, 70)))
-        self.scenario = {'normal_boot': True, 'records': ['L:CPU signature=00000673', 'SELECT_READY'],
+        # fx-quiesce: the installed tree is read from the overlay after the
+        # quit, so the fake guest's storage writer reports its drained cache.
+        self.scenario = {'normal_boot': True, 'records': ['L:CPU signature=00000673', 'SELECT_READY'], 'writer': True,
                          'screens': [str(f) for f in frames], 'on_key': {'n#1': boot_lines(), 'ret#1': VM_LINES}}
         self.patches = [patch.object(runner, 'git_identity', return_value={'revision': 'fixture', 'dirty': False}),
                         patch.dict(os.environ, {'CIUKI_FAKE_SCRIPT': str(self.script)}),
@@ -1385,7 +1387,7 @@ class GameplayRunnerTreeTests(Base):
                    '[vm-audio] vm=1 gen=7 opl_writes=2 key_writes=1']
         returned = ['[console] dosbox: program returned vm=1 generation=7 early=0',
                     '[dosvm] lifecycle stage=cleanup vm=1 generation=7 result=0 data_loss=0 retained=0']
-        self.scenario = {'normal_boot': True, 'records': ['L:CPU signature=00000673', 'SELECT_READY'], 'screens': [str(frame)],
+        self.scenario = {'normal_boot': True, 'records': ['L:CPU signature=00000673', 'SELECT_READY'], 'writer': True, 'screens': [str(frame)],
                          'on_key': {'n#1': boot_lines(), 'ret#2': records, 'y#1': returned}}
         self.patches = [patch.object(runner, 'git_identity', return_value={'revision': 'fixture', 'dirty': False}),
                         patch.dict(os.environ, {'CIUKI_FAKE_SCRIPT': str(self.script)})]

@@ -2072,6 +2072,34 @@ bool cache_writeback_report(struct block_cache *c, uint32_t now, struct cache_st
     }
     fs_lock_drop(&c->lock); return report;
 }
+/* fx-quiesce (acc-t23 B6 2bcc4822: NetSurf's unlink still in the cache when
+ * the runner's QMP quit cut the power). A failed write leaves its block
+ * dirty, so an erroring device keeps debt; one that lost durability or holds
+ * an error after accepting writes is counted, never hidden. */
+static bool quiesce_debt(const struct block_cache *c, struct cache_quiesce *q) {
+    bool debt=c->dirty_bytes || c->phase_bytes;
+    for (unsigned i=0;i<CACHE_DEVICES;i++) {
+        const struct cache_device *s=&c->devices[i];
+        if (!s->dev) continue;
+        q->accepted+=s->accepted;
+        if (s->durability_lost || (s->error && s->accepted)) q->errors++;
+        debt|=s->dirty_bytes || s->phase_bytes || s->barrier_active || s->barrier_pending ||
+              s->ordered_pending || s->ordered_tail;
+    }
+    return debt;
+}
+uint64_t cache_quiesce_check(struct block_cache *c, uint64_t (*publish)(void *, const struct cache_quiesce *), void *arg) {
+    if (!c || !publish) return 0;
+    (void)fs_lock_retake(&c->lock,VFS_WAIT_CACHE);
+    struct cache_quiesce q={0}; uint64_t published=0;
+    if (quiesce_debt(c,&q)) c->quiesce_debt=true;
+    else {
+        q.debt_seen=c->quiesce_debt;
+        published=publish(arg,&q);
+        if (published) c->quiesce_debt=false;
+    }
+    fs_lock_drop(&c->lock); return published;
+}
 int cache_writeback_tick(struct block_cache *c, uint32_t now) {
     (void)fs_lock_retake(&c->lock,VFS_WAIT_CACHE); int result=0; c->tick_flushed=0;
     if (!cache_writeback_due(c,now)) { fs_lock_drop(&c->lock); return 0; }

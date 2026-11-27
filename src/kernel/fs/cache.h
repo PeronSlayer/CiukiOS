@@ -146,6 +146,7 @@ struct block_cache {
     uint32_t phase_bytes, phase_peak, dirty_peak;
     uint32_t dirty_budget, dirty_bytes, reserved_bytes, tick_flushed, max_flush_ms, max_writer_wait_ms;
     uint32_t report_time, writeback_pages;
+    bool quiesce_debt; /* fx-quiesce: debt seen by cache_quiesce_check since its last publication */
     uint8_t *writeback_buffer;
     bool batch_busy, writer_online; /* online installed at boot/quiescence */
     /* f1-09: refresh frozen block-view scalars even on cache hits. Media
@@ -300,6 +301,24 @@ uint32_t cache_writer_wait_ms(const struct block_cache *, uint32_t now, uint32_t
  * Unlike ordinary dirty-block kicks, this survives publication before wait. */
 void cache_writer_kick(struct block_cache *);
 bool cache_writeback_report(struct block_cache *, uint32_t now_ms, struct cache_stats *);
+/* fx-quiesce: write-behind debt is what the lazy writer still owes a device:
+ * dirty data or metadata, phase images, a checkpoint in progress or owed, an
+ * ordered tail or barrier flush. errors counts the devices that accepted
+ * writes and hold a sticky error or lost durability (their debt cannot be
+ * paid); accepted sums the sectors the attached devices accepted. */
+struct cache_quiesce {
+    bool debt_seen;      /* a check found debt since the last publication */
+    unsigned errors;
+    uint64_t accepted;
+};
+/* Under the cache lock. With debt, latch debt_seen and return 0. Without,
+ * call publish(arg, state) under that same lock: every acceptance that
+ * completed before the call has been written to its device (an ordered
+ * checkpoint with its device flush), and one that begins after it finds
+ * the record already published. A nonzero return means published and
+ * clears debt_seen; it is returned. */
+uint64_t cache_quiesce_check(struct block_cache *,
+                             uint64_t (*publish)(void *, const struct cache_quiesce *), void *);
 int cache_error(struct block_cache *, struct blkdev *);
 /* f9-02 lease preflight: dirty bytes currently held for one device view. */
 uint32_t cache_dirty_bytes(struct block_cache *, struct blkdev *);
