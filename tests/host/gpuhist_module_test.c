@@ -866,7 +866,7 @@ static void verify_gl_capture(const struct gpuhist_trident_capture *sink, unsign
     /* Trusted fixture surfaces, separate from all client register values.
      * Host storage only: this test does not supply a display owner's lease. */
     struct gpuhist_trident_binding b = {.owner = 17, .generation = 7,
-        .device = chip, .width = 32, .height = 32, .framebuffer_bytes = 8192,
+        .device = chip, .width = 32, .height = 32, .framebuffer_bytes = 12288,
         .x2 = 32, .y2 = 32,
         .colour = {.owner = 17, .generation = 7, .pitch = 128, .cpp = 4, .bytes = 4096},
         .depth = {.owner = 17, .generation = 7, .offset = 4096,
@@ -899,7 +899,7 @@ static void gl_triangle_test_for_device(tridentContextPtr driver, unsigned chip)
     s->frontPitch = s->backPitch = 32;
     record->deviceID = chip;
     driver->drawOffset = 0; driver->drawPitch = 32;
-    driver->driScreen->fbSize = 8192;
+    driver->driScreen->fbSize = 12288;
     glColor3ub(255, 128, 64);
     glEnableClientState(GL_VERTEX_ARRAY);
     for (unsigned p = 0; p < 6; ++p) {
@@ -962,6 +962,16 @@ static void gl_triangle_test_for_device(tridentContextPtr driver, unsigned chip)
     /* The loop-local permuted arrays have expired; these later fault draws
      * must point at the function-lifetime source instead. */
     glVertexPointer(3, GL_FLOAT, 0, source);
+    /* Full Mesa dispatch must preserve the cursor reservation too. Keep
+     * all packets/clips valid and move only the reported physical end. */
+    for (unsigned tail = 0; tail < (chip == 0x9910 ? 2u : 1u); ++tail) {
+        driver->driScreen->fbSize = tail ? 12287 : 8191;
+        sink.count = 0;
+        glDrawArrays(GL_TRIANGLES, 0, 3);
+        assert(glGetError() == GL_INVALID_OPERATION && sink.error == -EINVAL && !sink.count);
+        sink.error = 0;
+    }
+    driver->driScreen->fbSize = 12288;
     /* Ordinary application quads reach the checked splitter. The original
      * experimental quad never runs, and flat colour is the last quad vertex
      * for both triangles. Capacity refusal cannot leave half a quad. */

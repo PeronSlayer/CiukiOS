@@ -201,7 +201,7 @@ static void start(unsigned chip)
         .register_bytes=sizeof(registers), .register_handle=0x1000};
     assert(!dri1_dma_open(&device, &platform, &c));
     const struct dri1_server_config sc = {.generation=7, .owner=1, .framebuffer=0x1000000,
-        .framebuffer_bytes=8192, .driver="trident_dri", .busid="PCI:0:1:0",
+        .framebuffer_bytes=12288, .driver="trident_dri", .busid="PCI:0:1:0",
         .auth=auth, .revoke=server_revoke, .reclaim=reclaim};
     assert(!dri1_server_bind(&server, &device, &sc));
     assert(!gpuhist_dri_transport_bind(&transport, &server));
@@ -216,12 +216,12 @@ static void start(unsigned chip)
     assert(!gpuhist_dri_transport_caller(NULL));
     assert(!gpuhist_dri_transport_caller(&transport));
     m.binding = (struct gpuhist_trident_binding){.owner=m.owners[0], .generation=7, .device=chip,
-        .width=32, .height=32, .framebuffer_bytes=8192, .x2=32, .y2=32,
+        .width=32, .height=32, .framebuffer_bytes=12288, .x2=32, .y2=32,
         .colour={.owner=m.owners[0], .generation=7, .bytes=4096, .pitch=128, .cpp=4},
         .depth={.owner=m.owners[0], .generation=7, .offset=4096, .bytes=4096, .pitch=128, .cpp=4}};
     const struct gpuhist_trident_target t = {.device=chip, .width=32, .height=32,
         .pitch_pixels=32, .cpp=4, .depth_offset=4096, .depth_pitch_pixels=32,
-        .framebuffer_bytes=8192, .x2=32, .y2=32};
+        .framebuffer_bytes=12288, .x2=32, .y2=32};
     const struct gpuhist_trident_vertex vertices[3] = {
         {4,4,.25f,0xff804040}, {28,4,.5f,0xff406040}, {4,28,.75f,0xff404080}};
     struct gpuhist_pair packet[23];

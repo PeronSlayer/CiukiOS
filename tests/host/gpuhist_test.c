@@ -176,7 +176,7 @@ static void trident_application_packets(void)
     struct gpuhist_trident_target target = {
         .device = 0x9910, .width = 32, .height = 32, .pitch_pixels = 32,
         .cpp = 4, .depth_offset = 4096, .depth_pitch_pixels = 32,
-        .framebuffer_bytes = 8192, .x2 = 32, .y2 = 32
+        .framebuffer_bytes = 12288, .x2 = 32, .y2 = 32
     };
     struct gpuhist_trident_vertex v[3] = {
         {4, 4, .25f, 0xffff0000}, {28, 4, .5f, 0xff00ff00},
@@ -220,7 +220,7 @@ static void trident_application_packets(void)
         case 2: bad.width = 0; break;
         case 3: bad.pitch_pixels = 31; break;
         case 4: bad.depth_offset = 0; break; /* Overlapping surfaces. */
-        case 5: bad.framebuffer_bytes = 8191; break;
+        case 5: bad.framebuffer_bytes = 12287; break;
         case 6: bad.offset = UINT32_MAX; break;
         case 7: bad.x1 = 1; break;
         case 8: input[2].x = NAN; break;
@@ -242,7 +242,7 @@ static void trident_i1_packets(void)
 {
     struct gpuhist_trident_target t = {
         .device = 0x8500, .width = 32, .height = 32, .pitch_pixels = 32,
-        .cpp = 4, .framebuffer_bytes = 4096, .x2 = 32, .y2 = 32
+        .cpp = 4, .framebuffer_bytes = 8192, .x2 = 32, .y2 = 32
     };
     struct gpuhist_trident_vertex v[3] = {
         {4, 4, .25f, 0xff7f0000}, {28, 4, .5f, 0xff007f00},
@@ -280,7 +280,7 @@ static void trident_i1_packets(void)
     assert(gpuhist_trident_raster(raster, pixels) == 276);
     assert(pixels[8][8] == 0xff4f1818 && !pixels[31][31]);
     /* The same vertex colours are ARGB input even with a 565 destination. */
-    t.cpp = 2; t.framebuffer_bytes = 2048;
+    t.cpp = 2; t.framebuffer_bytes = 6144;
     assert(gpuhist_trident_i1_packet(&t, v, packet, 15) == 15);
     assert(packet[0].value >> 29 == 1);
     memset(packet, 0xa5, sizeof(packet)); memcpy(canary, packet, sizeof(packet));
@@ -292,7 +292,7 @@ static void trident_i1_packets(void)
         case 0: bad.device = 0x9910; break;
         case 1: bad.offset = 7; break;
         case 2: bad.pitch_pixels = 33; break;
-        case 3: bad.framebuffer_bytes = 2047; break;
+        case 3: bad.framebuffer_bytes = 6143; break;
         case 4: bad.x2 = 33; break;
         case 5: bad.y1 = bad.y2; break;
         case 6: input[2].x = NAN; break;
@@ -310,7 +310,7 @@ static void trident_i1_packets(void)
     assert(!memcmp(packet, canary, sizeof(packet)));
     struct gpuhist_trident_target large = t;
     large.width = large.height = large.pitch_pixels = large.x2 = large.y2 = 256;
-    large.framebuffer_bytes = 256 * 256 * 2;
+    large.framebuffer_bytes = 256 * 256 * 2 + 4096;
     for (unsigned i = 0; i < 3; ++i) steep[i].argb = 0xff7f3f1f;
     steep[0].x = steep[0].y = 0;
     steep[1].x = 64; steep[1].y = 0;
@@ -320,6 +320,50 @@ static void trident_i1_packets(void)
     steep[1].x = 63; steep[2].y = 127;
     assert(gpuhist_trident_i1_packet(&large, steep, packet, 15) == 15);
     puts("CiukiOS documented i1 sequential packet: 276 independent interior pixels, 565/8888 target, stream order and atomic malformed-input refusal PASS");
+}
+
+static void trident_cursor_boundaries(void)
+{
+    const unsigned chips[] = {0x8500, 0x8500, 0x9910};
+    const unsigned formats[] = {2, 4, 4};
+    const struct gpuhist_trident_vertex v[3] = {
+        {4, 4, .25f, 0xff404040}, {28, 4, .5f, 0xff404040},
+        {4, 28, .75f, 0xff404040}};
+    for (unsigned i = 0; i < 3; ++i) {
+        int (*encode)(const struct gpuhist_trident_target *,
+                      const struct gpuhist_trident_vertex *,
+                      struct gpuhist_pair *, unsigned) =
+            i == 2 ? gpuhist_trident_xp_packet : gpuhist_trident_i1_packet;
+        for (unsigned depth = 0; depth < (i == 2 ? 2u : 1u); ++depth) {
+            struct gpuhist_trident_target t = {.device=chips[i], .cpp=formats[i],
+                .width=32, .height=32, .pitch_pixels=32, .depth_pitch_pixels=32,
+                .framebuffer_bytes=16384, .x2=32, .y2=32};
+            /* End the selected surface exactly before the last page.
+             * The other XP surface remains disjoint and safely below it. */
+            if (depth) t.depth_offset = 8192;
+            else { t.offset = 12288 - 1024 * formats[i]; t.depth_offset = 4096; }
+            struct gpuhist_pair p[23], canary[23];
+            assert(encode(&t, v, p, 23) == (i == 2 ? 23 : 15));
+            memset(p, 0xa5, sizeof(p)); memcpy(canary, p, sizeof(p));
+            for (unsigned fault = 0; fault < 9; ++fault) {
+                struct gpuhist_trident_target bad = t;
+                switch (fault) {
+                case 0: --bad.framebuffer_bytes; break; /* one byte in tail */
+                case 1: bad.framebuffer_bytes = 0; break;
+                case 2: bad.framebuffer_bytes = 4095; break;
+                case 3: bad.framebuffer_bytes = 4096; break;
+                case 4: if (depth) bad.depth_offset += 16; else bad.offset += 16; break;
+                case 5: if (depth) bad.depth_offset = 12288; else bad.offset = 12288; break;
+                case 6: if (depth) bad.depth_offset = UINT32_MAX; else bad.offset = UINT32_MAX; break;
+                case 7: if (depth) bad.depth_pitch_pixels = UINT32_MAX; else bad.pitch_pixels = UINT32_MAX; break;
+                case 8: bad.height = UINT32_MAX; break;
+                }
+                assert(encode(&bad, v, p, 23) == -EINVAL);
+                assert(!memcmp(p, canary, sizeof(p)));
+            }
+        }
+    }
+    puts("Trident client cursor reservation: i1 565/8888, XP colour/depth exact ends, crossings, small VRAM, overflow and unchanged output PASS");
 }
 
 int main(void)
@@ -334,6 +378,7 @@ int main(void)
     puts("Trident application callback refuses missing context without output PASS");
     trident_application_packets();
     trident_i1_packets();
+    trident_cursor_boundaries();
     trident_debug();
     assert(gpuhist_trident_byte_transport(pairs, 64) == 2);
     assert(pairs[0].reg == 0x2127 && pairs[0].value == 0xcc && pairs[0].width == 8);

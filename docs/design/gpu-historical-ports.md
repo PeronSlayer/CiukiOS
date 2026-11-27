@@ -2612,3 +2612,32 @@ the reservation with a hidden/software cursor too: visibility is not a
 release of its backing. No budget, measured VRAM, physical reservation or
 upstream bytes change. These extent checks supply neither actual BO/clip/LRU
 pins nor the remaining full state/texture/depth grammar or runtime admission.
+
+## Round 13 continuation: Trident reserved-tail checks throughout submission
+
+Research before implementation: re-read the pinned original [Trident DDX
+layout](https://github.com/hatarch/dri-xc/blob/5311402930543531922c1dc7517f59086236178d/xc/programs/Xserver/hw/xfree86/drivers/trident/trident_dri.c#L471)
+through the GitHub file provider, lines 444–485, and compare native prepare,
+original DDX bind, both client encoders and the independent kernel decoder.
+Both original back/depth allocations stop before a fixed 4096-byte tail.
+The actual physical driver retains the cursor page there for admitted 8500
+and 9910 chips. The earlier native-layout audit did not cover the encoder
+or decoder: both still accepted rendering extents into that tail.
+
+Decision: preserve the same reservation independently in the client extent
+check and kernel surface decoder, for i1 colour and both XP colour/depth
+surfaces. Check the entire retained allocation, not just the primitive's
+small touched region. Use ordered subtraction and a wide pitch product;
+zero/undersized VRAM and overflow cannot turn the tail into usable storage.
+No register encoding, native layout, resource budget or upstream byte changes.
+Client rejection preserves the output packet. Kernel rejection precedes DMA
+publication and MMIO, and retains the existing resource pin through failed
+revoke and generation loss until successful allocation-free cleanup.
+
+Linux's [DMA lifetime guide](https://docs.kernel.org/6.1/core-api/dma-api-howto.html)
+and [GEM resource lifetime](https://docs.kernel.org/6.1/gpu/drm-mm.html#gem-objects-lifetime)
+still require actual backing references and completion separately from these
+bounds. Read-only Resource Kit `wrkc30_3.htm:426–437` describes graphics-driver
+heap ownership. These checks add no resource/clip/LRU or process-alias provider
+and do not resolve XP completion/write flow or its conservative address
+restrictions. Existing partial capability and admission records remain valid.

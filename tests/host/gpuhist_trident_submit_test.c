@@ -235,7 +235,7 @@ static void start(unsigned chip)
     memset(&m, 0, sizeof(m));
     m.alive = true; m.bus_next = 0x100000;
     m.target = (struct gpuhist_trident_binding){.owner=17, .generation=7, .device=chip,
-        .width=32, .height=32, .framebuffer_bytes=8192, .x2=32, .y2=32,
+        .width=32, .height=32, .framebuffer_bytes=12288, .x2=32, .y2=32,
         .colour={.owner=17, .generation=7, .bytes=4096, .pitch=128, .cpp=4},
         .depth={.owner=17, .generation=7, .offset=4096, .bytes=4096, .pitch=128, .cpp=4}};
     struct dri1_dma_config c = {.generation=7, .buffers=2, .bytes=65536,
@@ -243,7 +243,7 @@ static void start(unsigned chip)
         .register_bytes=sizeof(registers), .register_handle=0x1000};
     assert(!dri1_dma_open(&device, &platform, &c));
     struct dri1_server_config s = {.generation=7, .owner=1, .framebuffer=0x1000000,
-        .framebuffer_bytes=8192, .driver="trident_dri", .busid="PCI:0:1:0",
+        .framebuffer_bytes=12288, .driver="trident_dri", .busid="PCI:0:1:0",
         .auth=auth, .revoke=server_revoke, .reclaim=server_reclaim};
     assert(!dri1_server_bind(&server, &device, &s));
     assert(dri1_server_open(&server, "trident_dri", NULL) > 0);
@@ -257,7 +257,7 @@ static void start(unsigned chip)
     assert(!dri1_dma_grant(&device, &grant) && grant.granted_count == 1 && index == 0);
     struct gpuhist_trident_target t = {.device=chip, .width=32, .height=32,
         .pitch_pixels=32, .cpp=4, .depth_offset=4096, .depth_pitch_pixels=32,
-        .framebuffer_bytes=8192, .x2=32, .y2=32};
+        .framebuffer_bytes=12288, .x2=32, .y2=32};
     const struct gpuhist_trident_vertex v[3] = {
         {4, 4, .25f, 0xff804040}, {28, 4, .5f, 0xff406040}, {4, 28, .75f, 0xff404080}};
     struct gpuhist_pair pairs[23];
@@ -357,6 +357,40 @@ static void refusal(unsigned chip)
         finish();
     }
 }
+static void reserved_resources(unsigned chip)
+{
+    for (unsigned depth = 0; depth < (chip == 0x9910 ? 2u : 1u); ++depth) {
+        start(chip);
+        /* Keep the otherwise valid command stream and touched pixels.
+         * Only the retained descriptor extends into reserved storage. */
+        if (chip == 0x9910 && !depth) {
+            /* Put depth below colour, so extending colour crosses only
+             * the cursor boundary, never another referenced surface. */
+            m.target.colour.offset = 4096;
+            m.target.depth.offset = 0;
+            m.expected[2].value = 0x00100000u;
+            m.expected[4].value = 4096;
+            memcpy(device.buffers[0].staging, m.expected, sizeof(m.expected));
+        }
+        struct gpuhist_trident_surface *s = depth ? &m.target.depth : &m.target.colour;
+        s->bytes = m.target.framebuffer_bytes - 4096 - s->offset + 1;
+        assert(submit() == -EINVAL && m.verifies == 1 && !m.publications && !m.nwrites);
+        assert(!device.buffers[0].pending && !device.dma->this_buffer);
+        assert(m.resources_pinned && m.resource_pins == 1 && !m.resource_unpins);
+        m.revoke_error = -EIO;
+        assert(dri1_server_preclose(&server) == -EIO);
+        assert(device.platform && server.device && m.resources_pinned && !m.resource_unpins);
+        /* Loss prevents new submissions, but cannot discard the pin or
+         * keep retained cleanup from retrying without any allocations. */
+        m.alive = false;
+        m.alloc_fault = m.alloc_calls + 1;
+        unsigned allocations = m.alloc_calls;
+        finish();
+        assert(m.alloc_calls == allocations && m.resource_unpins == 1);
+    }
+    puts("Trident reserved-tail submission: independent colour/depth bounds, no publication/MMIO, failed revoke retention and allocation-free cleanup after loss PASS");
+}
+
 static void failures(unsigned chip)
 {
     for (unsigned kind = 0; kind < 8; ++kind) {
@@ -651,6 +685,7 @@ int main(void)
     for (unsigned i = 0; i < 2; ++i) {
         unsigned chip = i ? 0x9910 : 0x8500;
         success(chip); refusal(chip); failures(chip); lock_scope(chip); client_files(chip);
+        reserved_resources(chip);
     }
     file_capacity();
     blocked_io();

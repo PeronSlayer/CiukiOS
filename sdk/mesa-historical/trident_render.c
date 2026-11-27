@@ -12,7 +12,10 @@
 static int extent(unsigned offset, unsigned pitch, unsigned height,
                   unsigned bytes)
 {
-    return offset <= bytes && (uint64_t)pitch * height <= bytes - offset;
+    /* The original DDX leaves the final page for the hardware cursor.
+     * Hidden/software cursor state does not release this reservation. */
+    return bytes > 4096 && offset <= bytes - 4096 &&
+        (uint64_t)pitch * height <= bytes - 4096 - offset;
 }
 
 int gpuhist_trident_xp_packet(const struct gpuhist_trident_target *t,

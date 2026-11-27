@@ -11,8 +11,11 @@ static int surface(const struct gpuhist_trident_binding *b,
         (s->cpp == 2 || s->cpp == 4) && s->pitch % s->cpp == 0 &&
         s->pitch / s->cpp >= b->width && s->bytes &&
         (uint64_t)s->pitch * b->height <= s->bytes &&
-        s->offset <= b->framebuffer_bytes &&
-        s->bytes <= b->framebuffer_bytes - s->offset;
+        /* Original native back/depth layout and the physical cursor keep
+         * the last page reserved, independently of this descriptor. */
+        b->framebuffer_bytes > 4096 &&
+        s->offset <= b->framebuffer_bytes - 4096 &&
+        s->bytes <= b->framebuffer_bytes - 4096 - s->offset;
 }
 
 /* For nonnegative finite IEEE binary32, bit order is numeric order. Build

@@ -13,7 +13,7 @@ static struct gpuhist_trident_binding binding(unsigned device, unsigned cpp)
 {
     return (struct gpuhist_trident_binding){
         .owner = 17, .generation = 7, .device = device,
-        .width = 32, .height = 32, .framebuffer_bytes = 8192, .x2 = 32, .y2 = 32,
+        .width = 32, .height = 32, .framebuffer_bytes = 12288, .x2 = 32, .y2 = 32,
         .colour = {.owner = 17, .generation = 7, .pitch = 32 * cpp,
                    .cpp = cpp, .bytes = 32 * 32 * cpp},
         .depth = {.owner = 17, .generation = 7, .offset = 4096,
@@ -168,7 +168,7 @@ static void surface_boundaries(void)
         struct gpuhist_trident_binding b = binding(chips[i], 4);
         b.colour.offset = i ? 0xffff0 : 0x7ffff8;
         b.depth.offset = 0;
-        b.framebuffer_bytes = b.colour.offset + b.colour.bytes;
+        b.framebuffer_bytes = b.colour.offset + b.colour.bytes + 4096;
         if (!i) { b.x1 = b.y1 = 1; b.x2 = b.y2 = 31; }
         struct gpuhist_trident_pair p[23];
         unsigned n = encode(&b, p);
@@ -185,12 +185,49 @@ static void surface_boundaries(void)
     puts("Trident surface base limits, exact allocation ends, independent depth and inclusive clips PASS");
 }
 
+static void cursor_boundaries(void)
+{
+    const unsigned chips[] = {0x8500, 0x8500, 0x9910};
+    const unsigned formats[] = {2, 4, 4};
+    for (unsigned i = 0; i < 3; ++i) {
+        for (unsigned depth = 0; depth < (i == 2 ? 2u : 1u); ++depth) {
+            struct gpuhist_trident_binding b = binding(chips[i], formats[i]);
+            b.framebuffer_bytes = 16384;
+            if (depth) b.depth.offset = 8192;
+            else b.colour.offset = 12288 - b.colour.bytes;
+            struct gpuhist_trident_pair p[23], before[23];
+            unsigned n = encode(&b, p);
+            memcpy(before, p, n * sizeof(*p));
+            assert(!gpuhist_trident_verify(&b, p, n));
+            const struct gpuhist_trident_binding saved = b;
+            for (unsigned fault = 0; fault < 7; ++fault) {
+                b = saved;
+                struct gpuhist_trident_surface *s = depth ? &b.depth : &b.colour;
+                switch (fault) {
+                case 0: --b.framebuffer_bytes; break;
+                case 1: ++s->bytes; break; /* descriptor crosses; triangle stays small */
+                case 2: b.framebuffer_bytes = 0; break;
+                case 3: b.framebuffer_bytes = 4095; break;
+                case 4: b.framebuffer_bytes = 4096; break;
+                case 5: s->bytes = UINT32_MAX; break;
+                case 6: s->offset = UINT32_MAX; break;
+                }
+                assert(gpuhist_trident_verify(&b, p, n) == -EINVAL);
+                assert(!memcmp(p, before, n * sizeof(*p)));
+            }
+            b = saved;
+            assert(!gpuhist_trident_verify(&b, p, n));
+        }
+    }
+    puts("Trident kernel cursor reservation: i1 565/8888, XP colour/depth exact ends, retained descriptor crossings, small VRAM and overflow PASS");
+}
+
 static void i1_limits(void)
 {
     struct gpuhist_trident_binding b = binding(0x8500, 4);
     b.width = b.height = 256; b.x2 = b.y2 = 256;
     b.colour.pitch = 1024; b.colour.bytes = 256 * 1024;
-    b.framebuffer_bytes = b.colour.bytes;
+    b.framebuffer_bytes = b.colour.bytes + 4096;
     struct gpuhist_trident_pair p[23];
     unsigned n = encode(&b, p);
     p[7].value = p[8].value = bits(0);
@@ -221,5 +258,6 @@ int main(void)
     packet_tests(0x8500, 2); packet_tests(0x8500, 4); packet_tests(0x9910, 4);
     i1_limits();
     surface_boundaries();
+    cursor_boundaries();
     return 0;
 }
