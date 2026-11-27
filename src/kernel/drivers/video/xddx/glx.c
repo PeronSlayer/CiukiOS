@@ -41,8 +41,14 @@ Bool xddx_glx_bind(ScreenPtr screen, const VisualID *ids, unsigned count)
             if (found) return FALSE;
             found = &screen->visuals[j];
         }
+        /* X visual depth counts RGB planes; GLX buffer size can also
+         * include alpha (24-depth X, 32-bit RGBA). Retain the exact-depth
+         * case as well, including an existing 32-depth ARGB visual. */
         if (!found || (c->class != -1 && c->class != found->class) ||
-            c->bufferSize != found->nplanes || !c->rgba ||
+            c->bufferSize <= 0 || c->bufferSize > 32 ||
+            c->alphaSize < 0 || c->alphaSize > c->bufferSize ||
+            (c->bufferSize != found->nplanes &&
+             c->bufferSize - c->alphaSize != found->nplanes) || !c->rgba ||
             c->redMask != found->redMask || c->greenMask != found->greenMask ||
             c->blueMask != found->blueMask) return FALSE;
     }

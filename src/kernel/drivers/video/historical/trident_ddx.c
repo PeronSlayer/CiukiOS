@@ -19,7 +19,7 @@ int gpuhist_trident_native_prepare(const struct gpuhist_dri_physical *p, void **
     if (!p) return -22;
     if (p->device != 0x8500 && p->device != 0x9910) return -95;
     struct gpuhist_dri_screen_config c;
-    int e = gpuhist_dri_native_screen(&c, p);
+    int e = gpuhist_dri_native_screen(&c, p, true);
     if (e) return e;
     if ((uint64_t)p->visible_bytes * 3 + 4096 > p->framebuffer_bytes) return -22;
     e = xddx_fbman_hold(c.port, &physical_native);
@@ -78,11 +78,13 @@ Bool gpuhist_trident_ddx_bind(TRIDENTPtr t, struct gpuhist_dri_backend *b, ScrnI
         !scrn || scrn->scrnIndex < 0 || scrn->scrnIndex >= (int)XDDX_MAX_SCREENS ||
         xf86Screens[scrn->scrnIndex] != scrn ||
         scrn->pScreen != &xddx_current->screens[scrn->scrnIndex].screen ||
-        scrn->bitsPerPixel != 16 || scrn->depth != 16 ||
+        !((scrn->bitsPerPixel == 16 && scrn->depth == 16) ||
+          (scrn->bitsPerPixel == 32 && scrn->depth == 24)) ||
         scrn->virtualX <= 0 || scrn->virtualY <= 0 || scrn->displayWidth < scrn->virtualX ||
         scrn->virtualX > 2048 || scrn->virtualY > 2048 || scrn->displayWidth > 2048 ||
         scrn->videoRam <= 0 || (uint64_t)(unsigned)scrn->videoRam * 1024 != b->server->config.framebuffer_bytes ||
-        (uint64_t)(unsigned)scrn->displayWidth * 2 * (unsigned)scrn->virtualY * 3 + 4096 >
+        (uint64_t)(unsigned)scrn->displayWidth * (unsigned)(scrn->bitsPerPixel / 8) *
+            (unsigned)scrn->virtualY * 3 + 4096 >
             b->server->config.framebuffer_bytes || bus > 255 || slot > 31 || function > 7 || device > 65535)
         return FALSE;
     char busid[64];

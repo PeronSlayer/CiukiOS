@@ -20,7 +20,7 @@ int gpuhist_s3v_native_prepare(const struct gpuhist_dri_physical *p,
     if (!p || !layout) return -22;
     if (p->device != 0x5631) return -95;
     struct gpuhist_dri_screen_config c;
-    int e = gpuhist_dri_native_screen(&c, p);
+    int e = gpuhist_dri_native_screen(&c, p, false);
     if (e) return e;
     unsigned bytes = p->visible_bytes;
     if (layout->back < bytes || layout->depth < layout->back || layout->depth - layout->back < bytes ||

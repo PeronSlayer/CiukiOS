@@ -259,6 +259,29 @@ static void protocol_and_visuals(void)
     assert(!xddx_glx_bind(screen, &id, 1));
     serverGeneration++; assert(port.glx[0].generation != serverGeneration);
     xddx_free_owner(1); assert(!port.glx[0].pGlxVisual);
+    /* GLX RGBA8 has 32 colour-buffer bits on a depth-24 X visual. Alpha
+     * accounts for the entire difference; RGB masks still match exactly. */
+    visual=(VisualRec){.vid=9, .class=4, .nplanes=24,
+        .redMask=0xff0000, .greenMask=0xff00, .blueMask=0xff};
+    config=(__GLXvisualConfig){.vid=(VisualID)-1, .class=4, .rgba=TRUE,
+        .bufferSize=32, .alphaSize=8, .redMask=0xff0000, .greenMask=0xff00, .blueMask=0xff};
+    GlxSetVisualConfigs(1, &config, &private);
+    __GLXvisualConfig *copy=port.glx[0].pGlxVisual;
+    assert(copy && port.glx[0].pending == 1);
+    for (int alpha=-1; alpha<=33; ++alpha) if (alpha != 8) {
+        copy->alphaSize=alpha;
+        assert(!xddx_glx_bind(screen,&id,1) && !port.glx[0].numVisuals &&
+            copy->vid == (VisualID)-1);
+    }
+    copy->alphaSize=8; copy->blueMask=0x1f;
+    assert(!xddx_glx_bind(screen,&id,1)); copy->blueMask=0xff;
+    assert(xddx_glx_bind(screen,&id,1));
+    xddx_free_owner(1);
+    /* Existing depth-32 visuals retain their exact-depth binding. */
+    visual.nplanes=32;
+    GlxSetVisualConfigs(1, &config, &private);
+    assert(xddx_glx_bind(screen,&id,1));
+    xddx_free_owner(1);
     FreeClientResources(&client);
     assert(!xddx_legacy_lookup(window.drawable.id, &client));
     FreeClientResources(&alien);

@@ -22,6 +22,8 @@ static ScrnInfoRec scrn;
 static unsigned attempts, allocations, fail_at;
 static bool s3, attached, mutate;
 static bool probe_framebuffer_hold;
+static unsigned trident_bpp=16;
+void gpuhist_owner_native_format(unsigned bpp) { assert(bpp == 16 || bpp == 32); trident_bpp=bpp; }
 extern void gpuhist_owner_native_oom(void);
 static void *allocate(void *ctx, unsigned long bytes)
 {
@@ -216,6 +218,19 @@ int gpuhist_owner_native_attach(struct dri1_server *server, struct gpuhist_dri_t
     unsigned allocated=allocations, tried=attempts;
     prepare_refusals(&physical,&layout);
     assert(allocations == allocated && attempts == tried);
+    if (!s3 && trident_bpp == 32) {
+        scrn.depth=24; scrn.bitsPerPixel=32;
+        physical.bpp=32; physical.pitch=256; physical.visible_bytes=16384;
+        struct gpuhist_dri_physical bad=physical;
+        void *sentinel=(void *)1;
+        bad.pitch=128;
+        assert(prepare(&bad,&layout,&sentinel) == -22 && sentinel == (void *)1);
+        bad=physical; bad.bpp=24;
+        assert(prepare(&bad,&layout,&sentinel) == -22 && sentinel == (void *)1);
+        bad=physical; bad.framebuffer_bytes=4096; scrn.videoRam=4;
+        assert(prepare(&bad,&layout,&sentinel) == -22 && sentinel == (void *)1);
+        scrn.videoRam=4096;
+    }
     void *prepared=NULL;
     assert(!(s3 ? gpuhist_s3v_native_prepare(&physical,&layout,&prepared) :
                   gpuhist_trident_native_prepare(&physical,&prepared)));

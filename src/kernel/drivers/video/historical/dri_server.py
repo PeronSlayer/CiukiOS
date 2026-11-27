@@ -664,6 +664,14 @@ def generate_trident(view):
                 raise ValueError(('historical Trident DDX view drift', name, old))
             source = source.replace(old, new)
         if name.endswith('.c'):
+            # CiukiOS additions: repair the original 32-bpp template's
+            # copied 16-bit size and honour its existing depth loop. The
+            # original archive/source and all eight variants stay intact.
+            replace('''    pConfigs[i].bufferSize = 16;
+	    pConfigs[i].depthSize = 24;
+	    pConfigs[i].stencilSize = 8;''', '''    pConfigs[i].bufferSize = pScrn->bitsPerPixel;
+	    pConfigs[i].depthSize = depth ? 24 : 0;
+	    pConfigs[i].stencilSize = stencil ? 8 : 0;''')
             # The original declares these callbacks but defines different,
             # disabled TDFX callbacks. Native additions prove quiescence.
             source += '''

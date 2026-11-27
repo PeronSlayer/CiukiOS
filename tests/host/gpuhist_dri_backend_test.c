@@ -678,11 +678,13 @@ static void transported_family_close(ScreenPtr screen, void (*close_screen)(Scre
     assert(gpuhist_dri_extension_start());
     VisualRec visuals[16]; VisualID ids[16];
     unsigned count=(unsigned)port.glx[0].pending;
+    bool rgba32=xf86Screens[screen->myNum]->bitsPerPixel == 32;
     assert(count && count <= 16);
     for (unsigned i=0; i<count; ++i) {
         ids[i]=i+1;
-        visuals[i]=(VisualRec){.vid=ids[i], .class=4, .nplanes=16,
-            .redMask=0xf800, .greenMask=0x7e0, .blueMask=0x1f};
+        visuals[i]=(VisualRec){.vid=ids[i], .class=4, .nplanes=rgba32 ? 24 : 16,
+            .redMask=rgba32 ? 0xff0000 : 0xf800,
+            .greenMask=rgba32 ? 0xff00 : 0x7e0, .blueMask=rgba32 ? 0xff : 0x1f};
     }
     screen->visuals=visuals; screen->numVisuals=(int)count;
     assert(xddx_glx_bind(screen,ids,(int)count));
@@ -742,6 +744,7 @@ static void transported_family_close(ScreenPtr screen, void (*close_screen)(Scre
     screen->visuals=NULL; screen->numVisuals=0;
 }
 
+static unsigned original_trident_bpp = 16;
 static unsigned original_trident(unsigned failure, bool mismatch)
 {
     serverGeneration++;
@@ -763,10 +766,15 @@ static unsigned original_trident(unsigned failure, bool mismatch)
     assert(gpuhist_dri_backend_bind(&backend, &server, caller, &port));
     ScreenPtr screen=&port.screens[0].screen;
     screen->myNum=0; screen->width=screen->height=64;
-    ScrnInfoRec scrn={.scrnIndex=0, .pScreen=screen, .depth=16, .bitsPerPixel=16,
+    const unsigned cpp=original_trident_bpp/8, configs=cpp == 4 ? 8 : 16;
+    ScrnInfoRec scrn={.scrnIndex=0, .pScreen=screen, .depth=cpp == 4 ? 24 : 16, .bitsPerPixel=original_trident_bpp,
         .virtualX=64, .virtualY=64, .displayWidth=64, .videoRam=4096};
     xf86Screens[0]=&scrn; screenInfo.screens[0]=screen; screenInfo.numScreens=1;
     struct gpuhist_trident_ddx trident={0};
+    int depth=scrn.depth;
+    scrn.depth=15;
+    assert(!gpuhist_trident_ddx_bind(&trident, &backend, &scrn, 0x9910, 1, 0, 0));
+    scrn.depth=depth;
     assert(!gpuhist_trident_ddx_bind(&trident, &backend, &scrn, 0x9910, 2, 0, 0));
     assert(gpuhist_trident_ddx_bind(&trident, &backend, &scrn, 0x9910, 1, 0, 0));
     assert(!gpuhist_dri_backend_unbind(&backend));
@@ -797,7 +805,14 @@ static unsigned original_trident(unsigned failure, bool mismatch)
             trident.pDRIInfo->CreateContext && trident.pDRIInfo->DestroyContext &&
             trident.pDRIInfo->InitBuffers && trident.pDRIInfo->MoveBuffers);
         assert(trident.pDRIInfo->driverSwapMethod == gpuhist_DRI_HIDE_X_CONTEXT);
-        assert(trident.numVisualConfigs == 16 && port.glx[0].pending == 16);
+        assert(trident.numVisualConfigs == (int)configs && port.glx[0].pending == (int)configs);
+        if (cpp == 4) for (unsigned i=0; i<configs; ++i) {
+            const __GLXvisualConfig *v=&trident.pVisualConfigs[i];
+            assert(v->bufferSize == 32 && v->redSize == 8 && v->greenSize == 8 &&
+                v->blueSize == 8 && v->alphaSize == 8 && v->alphaMask == 0xff000000u);
+            assert(v->doubleBuffer == (i >= 4) && v->depthSize == ((i & 2) ? 24 : 0) &&
+                v->stencilSize == ((i & 2) ? 8 : 0) && v->accumRedSize == ((i & 1) ? 16 : 0));
+        }
         drmVersionPtr v1=gpuhist_drmGetVersion(trident.drmSubFD);
         drmVersionPtr v2=gpuhist_drmGetVersion(trident.drmSubFD);
         assert(v1 && v2 && v1 != v2 && v1->name != v2->name && v1->version_major == 1);
@@ -816,16 +831,19 @@ static unsigned original_trident(unsigned failure, bool mismatch)
         assert(!gpuhist_drmAddMap(trident.drmSubFD, 0xe1000000u, 0x20000, DRM_REGISTERS, 0, &handle) && handle == 0x1000);
         /* Drop the extra trusted server SAREA alias after preclose below. */
         TRIDENTDRIPtr info=trident.pDRIInfo->devPrivate;
-        assert(info->regs == 0x1000 && info->deviceID == 0x9910 && info->cpp == 2);
-        assert(info->backOffset == 4*1024*1024 - 2*8192 - 4096);
+        assert(info->regs == 0x1000 && info->deviceID == 0x9910 && info->cpp == (int)cpp);
+        assert(info->frontPitch == 64 && info->backPitch == 64 && info->depthPitch == 64);
+        assert(info->backOffset == 4*1024*1024 - 2*64*64*(int)cpp - 4096);
+        assert(info->depthOffset == 4*1024*1024 - 64*64*(int)cpp - 4096);
         VisualRec visuals[16]; VisualID ids[16];
-        for (unsigned i=0; i<16; ++i) {
+        for (unsigned i=0; i<configs; ++i) {
             ids[i]=i+1;
-            visuals[i]=(VisualRec){.vid=ids[i], .class=4, .nplanes=16,
-                .redMask=0xf800, .greenMask=0x7e0, .blueMask=0x1f};
+            visuals[i]=(VisualRec){.vid=ids[i], .class=4, .nplanes=cpp == 4 ? 24 : 16,
+                .redMask=cpp == 4 ? 0xff0000 : 0xf800,
+                .greenMask=cpp == 4 ? 0xff00 : 0x7e0, .blueMask=cpp == 4 ? 0xff : 0x1f};
         }
-        screen->visuals=visuals; screen->numVisuals=16;
-        assert(xddx_glx_bind(screen, ids, 16));
+        screen->visuals=visuals; screen->numVisuals=(int)configs;
+        assert(xddx_glx_bind(screen, ids, configs));
         ClientRec client={.index=3}; assert(InitClientResources(&client));
         drmContext hw;
         XID xid=FakeClientID(3);
@@ -1035,24 +1053,31 @@ int main(void)
     serverGeneration++;
     whole("trident_dri", gpuhist_DRI_HIDE_X_CONTEXT, 5);
     puts("Original Trident HIDE_X_CONTEXT: actual synchronous DRI/DDX swaps, three FinishScreenInit OOM rollbacks and exact allocation ledgers PASS");
-    unsigned stages=original_trident(0, false);
-    for (unsigned i=1; i<=stages; ++i) original_trident(i, false);
-    original_trident(0, true);
-    printf("Whole ORIGINAL Trident DDX -> whole original DRI -> real shared device: %u allocation failures, version refusal, real visuals/contexts, busy/revoke retention PASS\n", stages);
+    unsigned stages;
+    for (original_trident_bpp=16; original_trident_bpp<=32; original_trident_bpp+=16) {
+        stages=original_trident(0, false);
+        for (unsigned i=1; i<=stages; ++i) original_trident(i, false);
+        original_trident(0, true);
+        printf("Whole ORIGINAL Trident DDX %u bpp -> whole original DRI -> real shared device: %u allocation failures, version refusal, real visuals/contexts, busy/revoke retention PASS\n", original_trident_bpp, stages);
+    }
     stages=original_s3v(0, 0);
     for (unsigned i=1; i<=stages; ++i) original_s3v(i, 0);
     for (unsigned fault=1; fault<=3; ++fault) original_s3v(0, fault);
     printf("Whole ORIGINAL ViRGE DDX -> original DMA -> shared device: %u allocation failures, INIT/PCI/version failures, staging-only maps, retained revoke/close PASS\n", stages);
     serverGeneration++;
     transport_mode=true;
-    stages=original_trident(0,false);
-    unsigned live_stages=setup_live_calls;
-    for (unsigned i=1; i<=live_stages; ++i) {
-        fail_live_at=i; original_trident(0,false);
+    unsigned live_stages=0;
+    for (original_trident_bpp=16; original_trident_bpp<=32; original_trident_bpp+=16) {
+        stages=original_trident(0,false);
+        unsigned boundaries=setup_live_calls;
+        live_stages+=boundaries;
+        for (unsigned i=1; i<=boundaries; ++i) {
+            fail_live_at=i; original_trident(0,false);
+        }
+        fail_live_at=0;
+        for (unsigned i=1; i<=stages; ++i) original_trident(i,false);
+        original_trident(0,true);
     }
-    fail_live_at=0;
-    for (unsigned i=1; i<=stages; ++i) original_trident(i,false);
-    original_trident(0,true);
     stages=original_s3v(0,0);
     unsigned s3v_live_stages=setup_live_calls;
     for (unsigned i=1; i<=s3v_live_stages; ++i) {

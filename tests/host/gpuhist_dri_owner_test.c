@@ -23,6 +23,7 @@ static unsigned char user_bytes[64];
 static struct gpuhist_dri_owner_config *transient_config;
 extern unsigned gpuhist_owner_private_offset(void);
 extern void gpuhist_owner_native_failure(unsigned);
+extern void gpuhist_owner_native_format(unsigned);
 extern unsigned gpuhist_owner_native_attempts(void);
 extern unsigned gpuhist_owner_native_allocations(void);
 extern int gpuhist_owner_native_attach(struct dri1_server *, struct gpuhist_dri_transport *);
@@ -335,7 +336,9 @@ void gpuhist_owner_tests(void)
     assert(owner.server.config.version == &owner.version && owner.version.major == 1);
     assert(!gpuhist_dri_owner_close(&owner)); closed();
     lifecycle(false); lifecycle(true);
-    for (unsigned s3=0; s3<2; ++s3) {
+    for (unsigned profile=0; profile<3; ++profile) {
+        bool s3=profile == 2;
+        gpuhist_owner_native_format(profile == 1 ? 32 : 16);
         struct gpuhist_dri_owner_config c=config(s3);
         assert(!gpuhist_dri_owner_open(&owner,&c));
         unsigned native_stages=gpuhist_owner_native_attempts(), allocations=model.allocations, lives=model.lives;
@@ -362,7 +365,7 @@ void gpuhist_owner_tests(void)
             closed();
         }
         printf("Retained %s owner: %u lower OOM, %u original-native OOM and %u generation-loss boundaries PASS\n",
-            s3 ? "ViRGE" : "Trident", allocations,native_stages,lives);
+            s3 ? "ViRGE" : profile == 1 ? "Trident 32 bpp" : "Trident 16 bpp", allocations,native_stages,lives);
     }
     puts("Owner transaction: real original DDX/DMA/shared server/pool/transport, idle/revoke/native/family/2D retry, allocation-free cleanup and K2 retained callback/list scans PASS");
 }

@@ -1,5 +1,32 @@
 # Historical GPU ports (fx-gpuhist)
 
+## Trident native 32-bit visual binding (Round 13 continuation)
+
+Research clock (`date -Is`): `2026-11-27T14:26:25+01:00`.
+Compared the exact [original Trident DDX](https://github.com/hatarch/dri-xc/blob/5311402930543531922c1dc7517f59086236178d/xc/programs/Xserver/hw/xfree86/drivers/trident/trident_dri.c#L164)
+with the native adapters and Mesa colour renderer. The original has eight
+32-bit RGBA visual templates and byte-correct back/depth allocation offsets,
+but its 32-bit branch incorrectly reports a 16-bit colour buffer and ignores
+the depth-loop variable. The native adapter's blanket 16-bit requirement
+also makes the existing XP renderer (which requires four-byte colour)
+unreachable. The shared GLX adapter confuses colour-buffer size with X visual
+depth when the colour buffer includes alpha.
+
+Decision: retain the whole original DDX and make explicitly listed CiukiOS
+generated-view corrections: 32-bit buffer size and depth/stencil presence
+matching its existing loop. Admit the existing 24-depth/32-bpp Trident
+screen as well as 16/16, calculating stride and VRAM checks from cpp.
+Keep S3's original 16/16 restriction. Do not change the native screen,
+invent visual IDs, admit packed 24-bpp or claim a hardware renderer.
+The [matching shared X server](https://github.com/freedesktop-unofficial-mirror/xorg__xserver/blob/xorg-server-1.7.7/glx/glxscreens.c#L279)
+derives X visual depth from RGB component bits, independently of alpha;
+the existing GLX binding must accept that alpha-only difference while
+preserving exact RGB masks and all-or-nothing registration. Check original
+DDX device-private cpp, pixel pitches, byte offsets, all visual variants,
+native context creation/destruction and every setup OOM path in both
+formats. Existing physical resource/clip/alias providers and XP flow-control
+requirements remain mandatory; visual setup does not replace them.
+
 ## Trident i1 CPU submission flow control (Round 13 continuation)
 
 Research clock (`date -Is`): `2026-11-27T13:32:34+01:00`.

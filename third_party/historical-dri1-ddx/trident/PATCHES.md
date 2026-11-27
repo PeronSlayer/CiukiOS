@@ -266,3 +266,14 @@ X server library. Exact module imports use K2 versions. Original Mesa clients
 remain host libraries. Native pointer position and fullscreen VT-switch
 services are real shared-server services, not test definitions. Physical 3D
 admission, full D5 and native/PE/WGL transport remain incomplete.
+
+Round 13 continuation: `historical/dri_server.py` also corrects the original
+32-bpp visual branch's `bufferSize` from its copied 16 to the actual bpp,
+and sets `depthSize`/`stencilSize` from the existing depth/stencil loop.
+These are CiukiOS generated-view additions; all eight original templates,
+their callbacks and the byte-for-byte upstream source/archive are retained.
+The native adapter accepts depth-24/32-bpp Trident screens and derives VRAM
+requirements from cpp, alongside the existing depth-16/16-bpp path. The
+shared GLX binding distinguishes alpha bits from X visual depth, following
+the original shared server. This does not supply missing physical D5,
+resource authority, XP flow control or client runtime admission.
