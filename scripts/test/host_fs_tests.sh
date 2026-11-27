@@ -1160,7 +1160,9 @@ allocated=sum(p.stat().st_blocks*512 for p in files)
 # 2026-10-30: 260 MB; fx-chaincache added its path and replay binaries.
 # 2026-11-08: 280 MB; fx-t31 added the three-log boot-log and storage-wake ASan binaries (266.8 MB logical).
 # 2026-11-09: 320 MB; img34 added the fx-ota (update, sshd, netlog), fx-notify, fx-reboot-busy and fx-l10n host binaries (288.8 MB logical).
-assert logical<320_000_000 and allocated<320_000_000,(logical,allocated)
+# 2026-11-27: 450 MB; fx-vcache (write-behind phases, power cuts), fx-instwin32 (w32alias) and the late-November
+# storage/installer suites (382.6-393.8 MB logical, 246-271 MB allocated: the FAT images are sparse).
+assert logical<450_000_000 and allocated<450_000_000,(logical,allocated)
 print(f'ARTIFACTS files={len(files)} logical_bytes={logical} allocated_bytes={allocated} limit=320000000')
 
 PY
