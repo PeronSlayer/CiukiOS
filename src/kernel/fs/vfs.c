@@ -2916,6 +2916,8 @@ static int open_claim(struct vfs_table *t, const char *path, unsigned flags, enu
             if (e) goto undo;
         }
     }
+    /* fx-dosclose: a created or truncated file is this opener's change. */
+    if (create || (flags&VFS_TRUNCATE)) vfs_description_changed_locked(v,d,vol);
     d->position=0; d->cursor=(struct fat_cursor){0};
     /* The table is one operation at a time; still, publish into the lowest
      * free handle now and never over one that appeared meanwhile. */
@@ -3383,6 +3385,7 @@ int vfs_handle_set_times(struct vfs_table *t,int h,const struct fat_times *set,u
         if (mask&VFS_TIME_WRITE) { times.write_date=set->write_date; times.write_time=set->write_time; }
         e=vfs_fat_transaction_locked(t->vfs,d->node->volume,(struct fat_transaction_args){.op=FAT_TX_SET_METADATA,
             .entry=&d->node->entry,.attr=before.attr,.times=&times});
+        if (!e) vfs_description_changed_locked(t->vfs,d,d->node->volume); /* fx-dosclose */
         if (!e && px_legacy_changed) px_legacy_changed(t->vfs,d->node->volume,&before,&d->node->entry,false);
     }
     writer_unlock(t->vfs,turn); return e;
@@ -3500,16 +3503,59 @@ static int finish_shrink_locked(struct vfs_table *t,struct vfs_description *d) {
         &d->node->shrink,d->node->shrink.size));
     vfs_turn_drop_locked(t->vfs,turn); return e;
 }
+/* fx-dosclose: owner of a lazy-write failure (Windows 98 VCACHE write-behind,
+ * docs/design/fat-metadata-write-behind.md "Delayed write errors at close").
+ * VCACHE/VFAT accept a change into the cache and write it later (Windows 98
+ * Resource Kit ch. 10, "File System Management"); MS-DOS reports a buffer
+ * write failure once, through INT 24h, then frees the buffer and the SFT
+ * (MS-DOS 4.0 BUF.ASM CHECKFLUSH/BufWrite, CLOSE.ASM DOS_Close). The device
+ * keeps its error for the volume (ScanDisk); a close learns it only when its
+ * own change was accepted after the last durable frontier, and only once.
+ * The cache query never waits under the namespace lock when a volume
+ * reservation spans the call (VFS_IO), as vfs_close did before. */
+static bool lazy_tracked(const struct vfs_description *d, const struct fat_volume *vol) {
+    return d && !d->network && vol && vol->dev && !vol->dev->logical;
+}
+static int lazy_state(struct vfs *v, struct fat_volume *vol, struct cache_completion *state) {
+    return v->active ? VFS_IO(v,cache_completion(vol->cache,vol->dev,state)) :
+                       cache_completion(vol->cache,vol->dev,state);
+}
+void vfs_description_changed_locked(struct vfs *v, struct vfs_description *d, struct fat_volume *vol) {
+    if (!lazy_tracked(d,vol)) return;
+    struct cache_completion state={0};
+    int e=lazy_state(v,vol,&state);
+    /* The count bounds every earlier change of this description too. An
+     * unknown frontier is at risk; a durable one (write-through, an explicit
+     * commit inside the change) covers all of them. */
+    if (e) d->lazy_version=UINT64_MAX;
+    else d->lazy_version=state.accepted>state.durable ? state.accepted : 0;
+}
+int vfs_description_delayed_locked(struct vfs *v, struct vfs_description *d, struct fat_volume *vol) {
+    if (!d || !d->lazy_version) return 0;
+    if (!lazy_tracked(d,vol)) { d->lazy_version=0; return 0; }
+    struct cache_completion state={0};
+    int e=lazy_state(v,vol,&state);
+    /* A busy or cancelled query decides nothing: report it, keep the debt. */
+    if (e && e!=-FS_EIO) return e;
+    int error=e ? e : state.error;
+    if (d->lazy_version!=UINT64_MAX && d->lazy_version<=state.durable) { d->lazy_version=0; return 0; }
+    if (!error) return 0;              /* still owed to the lazy writer, no failure */
+    d->lazy_version=0; return error;   /* reported once, to this description */
+}
+int vfs_delayed_error(struct vfs_table *t, int h) {
+    int e=handle_lock(t,h); if (e) return e;
+    struct vfs_description *d=get(t,h);
+    if (!d) e=-FS_EBADF;
+    else if (!d->network && !d->node->ro) e=vfs_description_delayed_locked(t->vfs,d,d->node->volume);
+    vfs_unlock(t->vfs); return e;
+}
 int vfs_close(struct vfs_table *t, int h) {
     int admission=handle_lock(t,h); if (admission) return admission;
     operation_tag(t->vfs,"close"); struct vfs_description *d=get(t,h);
     int e=d ? d->network ? 0 : finish_shrink_locked(t,d) : -FS_EBADF;
-    int delayed=0;
-    if (!e && !d->network && (d->access&VFS_WRITE) && d->node->volume && !d->node->volume->dev->logical) {
-        struct fat_volume *volume=d->node->volume; struct cache_completion state;
-        delayed=VFS_IO(t->vfs,cache_completion(volume->cache,volume->dev,&state));
-        if (!delayed) delayed=state.error;
-    }
+    /* fx-dosclose: only this description's own unreported change learns a
+     * recorded lazy-write error; the handle is retired either way. */
+    int delayed=!e && !d->network && !d->node->ro ? vfs_description_delayed_locked(t->vfs,d,d->node->volume) : 0;
     if (!e) { e=close_handle(t,(unsigned)h); if (!e) e=delayed; }
     vfs_unlock(t->vfs); return e;
 }
@@ -3675,6 +3721,8 @@ int vfs_write(struct vfs_table *t, int h, const void *buf, size_t n, size_t *don
                 .entry=&d->node->entry,.cursor=&d->cursor,.position=d->position,.data=(const uint8_t *)buf+*done,.size=step,.done=&written});
             d->position+=written; *done+=written;
         }
+        if (*done || memcmp(&before,&d->node->entry,sizeof(before)))
+            vfs_description_changed_locked(t->vfs,d,d->node->volume); /* fx-dosclose */
         if (px_legacy_changed) px_legacy_changed(t->vfs,d->node->volume,&before,&d->node->entry,*done != 0);
     }
     writer_unlock(t->vfs,turn); return e;
@@ -3766,6 +3814,8 @@ static int resize_file(struct vfs_table *t, int h, uint64_t size, bool dos) {
         } else if (dos && d->node->volume->dev->logical && size<d->node->entry.size) {
             e=VFS_IO_MODE(t->vfs,VFS_WINDOW_FREE,fat_dos_shrink(d->node->volume,&d->node->entry,&d->node->shrink,(uint32_t)size));
         } else if (!e) e=vfs_fat_transaction_locked(t->vfs,d->node->volume,(struct fat_transaction_args){.op=FAT_TX_TRUNCATE,.entry=&d->node->entry,.position=size});
+        if (!e || memcmp(&before,&d->node->entry,sizeof(before)))
+            vfs_description_changed_locked(t->vfs,d,d->node->volume); /* fx-dosclose */
         if (px_legacy_changed) px_legacy_changed(t->vfs,d->node->volume,&before,&d->node->entry,false);
     }
     writer_unlock(t->vfs,turn); return e;

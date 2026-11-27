@@ -1321,6 +1321,8 @@ static uint32_t file_call(struct proc_thread *t, struct ciuki_w32_file_args *a) 
                                             .entry = &d->node->entry,
                                             .attr = d->node->entry.attr,
                                             .times = &times}));
+          if (!e) /* fx-dosclose: SetFileTime is this handle's own change */
+            vfs_description_changed_locked(s->vfs, &d->lock_description, d->node->volume);
           if (!e)
             px_changed_locked(d->node);
         }
@@ -1480,6 +1482,8 @@ static uint32_t file_call(struct proc_thread *t, struct ciuki_w32_file_args *a) 
               (struct fat_transaction_args){.op = FAT_TX_SET_METADATA,
                                             .entry = &d->node->entry,
                                             .attr = (uint8_t)(a->flags & 39)}));
+          if (!e) /* fx-dosclose: the new file's attributes, this handle's change */
+            vfs_description_changed_locked(s->vfs, &d->lock_description, d->node->volume);
           if (!e)
             px_changed_locked(d->node);
         }

@@ -2338,6 +2338,7 @@ static int open_inner(struct px_namespace *s, struct px_node *cwd, const char *p
     vfs_tag_locked(s->vfs,flags&O_TRUNC ? "truncate" : flags&O_CREAT ? "create" : "open");
     vfs_site_locked(s->vfs,"native");
     struct px_path r;
+    bool made = false; /* fx-dosclose: this open created or truncated a FAT file */
     int err = px_resolve_as_locked(s, cwd, path, !!(flags & O_CREAT), subject, &r);
     if (err) return err;
     if (vfs_update_blocked()) return -EBUSY;
@@ -2433,6 +2434,7 @@ static int open_inner(struct px_namespace *s, struct px_node *cwd, const char *p
         n->generation = r.parent->generation; r.node = n;
         px_changed_locked(n); px_changed_locked(r.parent);
         if ((err = creator_finish(&creator, n, s->vfs, false))) return err;
+        made = true;
     }
     if ((flags & O_TRUNC) && r.node->ro) {
         if ((err=px_range_locked(r.node,0,r.node->ro_size))) return err;
@@ -2447,7 +2449,12 @@ static int open_inner(struct px_namespace *s, struct px_node *cwd, const char *p
         err = px_fat_transaction_locked(r.node,r.node->parent,0,(struct fat_transaction_args){.op=FAT_TX_TRUNCATE,.entry=&r.node->entry});
         px_changed_locked(r.node);
         if (err) return px_error(err);
+        made = true;
     }
+    /* fx-dosclose: a created or truncated file is this opener's change; its
+     * close learns a later lazy-write failure of it. */
+    if (made && r.node->volume && !r.node->ro)
+        vfs_description_changed_locked(s->vfs, &d->lock_description, r.node->volume);
     if (vfs_update_blocked()) return -EBUSY;
     d->node = r.node;
     if (r.node->kind==PX_LPT) {
