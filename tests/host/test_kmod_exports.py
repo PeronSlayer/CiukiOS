@@ -375,7 +375,8 @@ class RealTree(unittest.TestCase):
 
     def test_registry_aperture_services_are_exported_without_retained_callbacks(self):
         for name in ("registry_replace_mmio", "registry_mmio_view_open",
-                     "registry_mmio_view_valid", "registry_mmio_view_close"):
+                     "registry_mmio_view_valid", "registry_mmio_view_close",
+                     "fbdev_change_take_aperture", "fbdev_aperture_quiesce", "fbdev_aperture_restore"):
             entry = self.res["exports"][name]
             self.assertEqual(entry["kind"], "code", name)
             self.assertIsNone(entry["retains"], name)

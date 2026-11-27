@@ -99,6 +99,12 @@ static struct kmutex presenter;
 static const struct accel_ops *acceleration;
 static const struct display_driver *adapter;
 static bool initialized, changing;
+/* An outstanding native aperture keeps the mode transaction closed, even
+ * if an unrelated caller tries change_end or a firmware video request.
+ * No module address or callback is retained here. */
+static enum { APERTURE_NONE, APERTURE_HELD, APERTURE_STOPPING, APERTURE_STOPPED,
+              APERTURE_FAILED } aperture_phase;
+static struct fbdev_aperture_lease aperture_lease;
 static struct vfs *accel_vfs;
 static bool accel_queued, accel_initializing;
 static bool accel_blocked;
@@ -2274,6 +2280,7 @@ const char *fbdev_display_reset_access(void)
 { return adapter && adapter->display_reset ? adapter->reset_access : 0; }
 int fbdev_change_reset_begin(void)
 {
+    if (aperture_phase != APERTURE_NONE) return -EBUSY;
     if (!changing) return change_begin(true,true);
     /* The admitted recovery already stopped its accelerator and revoked
      * scanout. It still owns the change while the broker gates video entry. */
@@ -2292,6 +2299,7 @@ int fbdev_change_reset_begin(void)
 
 int fbdev_change_commit(const struct fb_device *next)
 {
+    if (aperture_phase != APERTURE_NONE) return -EBUSY;
     if (!changing || !layout_valid(next)) return -EINVAL;
     if (next->windowed ? next->phys != window_phys || !window_phys || next->size > window_bytes :
         (uint64_t)next->size + (next->phys & 0xfff) > change_capacity) return -EINVAL;
@@ -2315,6 +2323,102 @@ int fbdev_change_commit(const struct fb_device *next)
     device = d;
     console_framebuffer_changed(&device);
     return 0;
+}
+
+static bool aperture_matches(const struct fbdev_aperture_lease *lease)
+{
+    if (!lease || aperture_phase == APERTURE_NONE || !changing ||
+        lease->handle != aperture_lease.handle || lease->generation != aperture_lease.generation ||
+        lease->start != aperture_lease.start || lease->end != aperture_lease.end) return false;
+    const struct resource *r = registry_get((unsigned)lease->handle);
+    return r && r->generation == lease->generation && r->type == RES_MMIO && !r->shareable &&
+        r->start == lease->start && r->end == lease->end;
+}
+
+int fbdev_change_take_aperture(uint32_t start, uint32_t bytes, const char *owner,
+                             struct fbdev_aperture_lease *out)
+{
+    if (!out || !owner || !*owner || !start || !bytes ||
+        ((start | bytes) & (PAGE_SIZE - 1u)) || bytes > UINT32_MAX - start) return -EINVAL;
+    if (presenter.owner && presenter.owner == g_current) return -EBUSY;
+    kmutex_lock(&presenter);
+    int e = -EBUSY;
+    if (!initialized || !changing || aperture_phase != APERTURE_NONE || device.windowed ||
+        device.present || device.mapped || acceleration || accel_initializing || accel_inflight ||
+        render3d_preparing || batch_owner || drawing) goto done;
+    /* Only the retired framebuffer's containing aperture is transferable.
+     * The registry checks the successful idle proof and all other claims. */
+    if (!device.size || device.phys < start || device.phys >= start + bytes ||
+        device.size > start + bytes - device.phys) { e = -EINVAL; goto done; }
+    struct fbdev_aperture_lease lease = { .handle = device.handle, .start = start, .end = start + bytes };
+    e = registry_replace_mmio(device.handle, device.generation, start, start + bytes, owner, &lease.generation);
+    if (!e) { aperture_lease = lease; aperture_phase = APERTURE_HELD; *out = lease; }
+done:
+    presenter_unlock();
+    return e;
+}
+
+int fbdev_aperture_quiesce(const struct fbdev_aperture_lease *lease, registry_idle_proof_fn proof)
+{
+    if (!lease || !proof) return -EINVAL;
+    if (presenter.owner && presenter.owner == g_current) return -EBUSY;
+    kmutex_lock(&presenter);
+    if (!aperture_matches(lease)) { presenter_unlock(); return -EINVAL; }
+    if (aperture_phase != APERTURE_HELD) { presenter_unlock(); return -EBUSY; }
+    /* The caller's token can be modified by its callback. Use the retained
+     * immutable copy after unlocking; recursive calls see STOPPING. */
+    struct fbdev_aperture_lease snapshot = aperture_lease;
+    aperture_phase = APERTURE_STOPPING;
+    presenter_unlock();
+    int e = registry_quiesce(snapshot.handle, snapshot.generation, proof);
+    kmutex_lock(&presenter);
+    const struct resource *r = registry_get((unsigned)snapshot.handle);
+    if (!e && aperture_matches(&snapshot) && r->state == RS_QUIESCING)
+        aperture_phase = APERTURE_STOPPED;
+    else {
+        aperture_phase = r && r->generation == snapshot.generation &&
+            (r->state == RS_ACTIVE || r->state == RS_CLAIMED) ? APERTURE_HELD : APERTURE_FAILED;
+        if (!e) e = -EIO;
+    }
+    presenter_unlock();
+    return e;
+}
+
+int fbdev_aperture_restore(const struct fbdev_aperture_lease *lease, const struct fb_device *confirmed)
+{
+    if (!lease || !confirmed) return -EINVAL;
+    if (presenter.owner && presenter.owner == g_current) return -EBUSY;
+    kmutex_lock(&presenter);
+    int e = -EINVAL;
+    if (!aperture_matches(lease)) goto done;
+    if (aperture_phase != APERTURE_STOPPED) { e = -EBUSY; goto done; }
+    struct fb_device d = *confirmed;
+    if (!layout_valid(&d) || d.windowed || !change_window || !d.size ||
+        d.phys < aperture_lease.start || d.phys >= aperture_lease.end ||
+        d.size > aperture_lease.end - d.phys ||
+        (uint64_t)d.size + (d.phys & (PAGE_SIZE - 1u)) > change_capacity) goto done;
+    d.handle = aperture_lease.handle;
+    e = registry_replace_mmio(d.handle, aperture_lease.generation, d.phys, d.phys + d.size,
+                              "fbdev", &d.generation);
+    if (e) goto done;
+    /* The old token is consumed in the registry, but keep FAILED exclusion
+     * until actual mapping and activation succeed. No CPU fallback on error. */
+    aperture_phase = APERTURE_FAILED;
+    d.mapped = vmm_replace_framebuffer(change_window, change_capacity, d.phys, d.size);
+    if (!d.mapped || registry_activate(d.handle, d.generation)) {
+        if (d.mapped) vmm_revoke_mmio(d.mapped, d.size);
+        registry_quarantine(d.handle, d.generation);
+        e = -EIO;
+        goto done;
+    }
+    d.present = true;
+    device = d;
+    memset(&aperture_lease, 0, sizeof(aperture_lease));
+    aperture_phase = APERTURE_NONE;
+    console_framebuffer_changed(&device);
+done:
+    presenter_unlock();
+    return e;
 }
 
 /* fx-accellost: Windows 98 re-initialises the display engine at every mode
@@ -2381,6 +2485,7 @@ int fbdev_accel_recover(const char *trigger)
  * leaves the previous frame, so the firmware text step may follow. */
 int fbdev_change_withdraw(void)
 {
+    if (aperture_phase != APERTURE_NONE) return -EBUSY;
     if (!changing) return -EINVAL;
     if (!device.present) return 0;
     kmutex_lock(&presenter);
@@ -2417,6 +2522,11 @@ bool fbdev_flip_firmware_ready(void)
 static bool powering, power_parked;
 bool fbdev_firmware_ready(void)
 {
+    if (aperture_phase != APERTURE_NONE) {
+        const struct resource *r = registry_get((unsigned)aperture_lease.handle);
+        return aperture_phase == APERTURE_STOPPED && changing && r &&
+            r->generation == aperture_lease.generation && r->state == RS_QUIESCING;
+    }
     /* A windowed desktop has no accelerator and no device mapping: its
      * presentation through the bank window is firmware video at any time. */
     return !initialized || ((changing || device.windowed) && !acceleration && !accel_initializing) ||
@@ -2576,6 +2686,7 @@ int fbdev_windowed_start(void)
 void fbdev_change_end(void)
 {
     kmutex_lock(&presenter);
+    if (aperture_phase != APERTURE_NONE) { presenter_unlock(); return; }
     changing = false;
     /* KM10.6 step 9: a module's hand-back leaves 2D blocked (module_unloaded)
      * until a new binding; nothing of the old driver is asked or restarted. */

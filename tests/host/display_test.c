@@ -342,6 +342,10 @@ int registry_quiesce(int h, gen_t g, registry_idle_proof_fn proof) {
     resources[h].state = RS_QUIESCING; return proof(h, g) ? 0 : -EIO;
 }
 int registry_release(int h, uint32_t g) { assert(registry_valid(h, g) && resources[h].state == RS_QUIESCING); event(5); resources[h].state = RS_RELEASED; return 0; }
+/* Native aperture transfer is covered with the real registry by
+ * fbdev_aperture_test.c; this firmware-only boundary refuses that service. */
+int registry_replace_mmio(int h, gen_t g, uint32_t s, uint32_t e, const char *o, gen_t *next)
+{ (void)h; (void)g; (void)s; (void)e; (void)o; (void)next; return -EOPNOTSUPP; }
 int registry_claim(enum res_type type, uint32_t start, uint32_t end, const char *owner_name, bool share) {
     assert(!share && resource_count < 16); event(6);
     if (fail_framebuffer_claim) { fail_framebuffer_claim=false;return -ENOMEM; }

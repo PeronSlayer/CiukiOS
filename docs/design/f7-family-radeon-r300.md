@@ -2536,3 +2536,57 @@ global checking. The default UBSan path remains supported as well.
 The standalone PCI BAR fixture must reserve registry boot backing before
 `registry_init`, matching kmain; an unallocated table cannot produce a PCI
 inventory and must not be mistaken for a BAR-sizing regression.
+
+### 21.17 Continuation round 10: fbdev aperture transaction
+
+Extend the shared fbdev mode transaction before native activation. A worker
+outside Probe/PreInit calls the existing `fbdev_change_begin`: this stops the
+old accelerator, drains entered jobs/DRM transactions, retires flip/cursor/cache
+state through the owner's stop, revokes console and framebuffer mappings and
+proves the framebuffer claim idle. Only then may
+`fbdev_change_take_aperture(start, bytes, owner, out)` atomically replace that
+exclusive claim with a containing, page-aligned aperture. It returns a private
+immutable handle/generation/range token and a CLAIMED resource, not permission
+to publish pixels. Failure leaves the admitted change and old claim untouched;
+the worker must confirm/commit a restored mode or leave output withdrawn.
+The caller activates the resource before hardware access, retaining all module,
+BO, mapping and device lifetimes. The token retains no module pointer/callback.
+
+While the native token is outstanding, keep submissions and framebuffer access
+withdrawn. Generic change commit/withdraw/reset/end cannot reopen the display
+or release the native owner's claim. Firmware is barred until
+`fbdev_aperture_quiesce(token, proof)` returns successfully. Its proof runs
+outside the presenter and registry locks and must stop DMA, retire all retained
+views/BOs and mappings, and confirm firmware register restoration. Registry
+quiescence itself refuses views still pinned; the caller must close them first.
+Refuse recursive stop/restore/end and stale/edited tokens. A false proof keeps
+the aperture quarantined and the display withheld. A busy refusal preserves
+the lease for a later stop. No callback or context is saved past the call.
+
+After successful stop, the firmware broker may restore and validate a mode.
+`fbdev_aperture_restore(token, confirmed)` atomically narrows the stopped claim
+to the confirmed, contained linear framebuffer with a fresh generation, maps
+and activates it, then publishes it to the console. Check geometry, overflow,
+window capacity, and physical containment before replacing ownership. Only a
+successful publication consumes the token and permits `fbdev_change_end`.
+Failed mapping/activation retains quarantine and the closed transaction; a
+failed firmware restore must not call the publication operation. This API does
+not itself run firmware or attest that a mode was confirmed: that remains the
+firmware broker's existing contract, as for `fbdev_change_commit`.
+
+This completes the shared withdrawal/atomic-transfer/confirmed-return building
+block, not a native activation worker or delegated KMS framebuffer publication.
+Native activation still needs a pinned real front BO, validated placement/cache
+attributes and a registry view, CPU/GPU arbitration, and integrated module/VT
+lifetimes before it can end this transaction and enable drawing. Do not call
+these new services from the existing radeon2d Probe callback, manufacture a
+front BO, or set kms_provider merely because transfer primitives now exist.
+
+Research: [Linux 6.1 aperture ownership](https://docs.kernel.org/6.1/driver-api/aperture.html)
+requires retirement of conflicting generic framebuffer access before native
+initialization. [Linux 6.1 KMS](https://docs.kernel.org/6.1/gpu/drm-kms.html)
+requires backing-object lifetimes rather than a bare framebuffer address.
+[X.Org's VT lifecycle](https://www.x.org/releases/X11R7.6/doc/xorg-server/DESIGN.txt)
+requires stopped cache/cursor/mapping access on leave. These sources establish
+the ordering; the token API is CiukiOS platform glue, with no upstream algorithm
+or source-pin change.

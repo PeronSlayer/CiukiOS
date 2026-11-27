@@ -163,6 +163,20 @@ remain the owning subsystem's obligations. See the
 [R300 registry contract](f7-family-radeon-r300.md#2116-continuation-round-9-registry-aperture-transfer-and-alias-lifetimes)
 and its primary-source comparison.
 
+**[F7, fx-r300 continuation 10]** The fbdev transaction now exposes
+`fbdev_change_take_aperture`, `fbdev_aperture_quiesce` and
+`fbdev_aperture_restore` to native lifecycle workers. Take requires the old
+linear framebuffer already stopped/revoked by an admitted mode change. It
+atomically replaces the proven registry claim with a containing CLAIMED
+aperture and retains a private generation/range token. Generic commit, reset,
+withdraw and end cannot release it or reopen drawing. Firmware access requires
+the native owner's successful stop proof; pinned views refuse that proof before
+it runs. The callback runs without the presenter and is never retained.
+Only a confirmed firmware-frame return, successful atomic narrowing, remap
+and activation consume the token. Failed stop/mapping retains exclusion and
+quarantine. This is not delegated native front-BO publication or native driver
+admission; see [the transaction contract](f7-family-radeon-r300.md#2117-continuation-round-10-fbdev-aperture-transaction).
+
 ## Physical and virtual interrupts
 
 **[F0]** Only the PIC service MUST program the 8259A pair: master vectors

@@ -200,12 +200,16 @@ void rec_emit(const char *probe, const char *event, const char *fmt, ...)
 #ifndef DISPLAY_MAPPING_FIXTURE_CUSTOM
 void *vmm_reserve_mmio(uint32_t capacity) { (void)capacity; return 0; }
 #endif
+#ifndef DISPLAY_REVOKE_FIXTURE_CUSTOM
 void vmm_revoke_mmio(void *p, uint32_t bytes) { (void)p; (void)bytes; }
+#endif
 #ifndef DISPLAY_MAPPING_FIXTURE_CUSTOM
 void *vmm_replace_framebuffer(void *p, uint32_t capacity, uint32_t phys, uint32_t bytes)
 { (void)p; (void)capacity; (void)phys; (void)bytes; return 0; }
 #endif
 #ifndef DISPLAY_REGISTRY_FIXTURE_REAL
+int registry_replace_mmio(int h, gen_t g, uint32_t s, uint32_t e, const char *o, gen_t *next)
+{ (void)h; (void)g; (void)s; (void)e; (void)o; (void)next; return -EINVAL; }
 int registry_quiesce(int h, gen_t g, registry_idle_proof_fn proof)
 {
     if (!windowed_fixture) return -EINVAL;

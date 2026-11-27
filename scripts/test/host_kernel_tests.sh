@@ -702,6 +702,8 @@ clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
 clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
     -I "$root/src/kernel/include" "$root/tests/host/fbdev_revokebusy_test.c" -o "$out/fbdev_revokebusy_test"
 "$out/fbdev_revokebusy_test"
+# Native aperture retirement/atomic transfer/confirmed return, real registry.
+python3 -B "$root/tests/host/test_fbdev_aperture.py"
 
 # X.Org DDX through the production resource owner and framebuffer renderer.
 python3 -B "$root/tests/host/test_savage_owner.py"
