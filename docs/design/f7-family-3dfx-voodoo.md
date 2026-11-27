@@ -1692,6 +1692,7 @@ last official release whose `drivers/glide` builds against its own core).
 - Glide2x sst1/cvg are vendored from the same commit (`third_party/glide3x/glide2x`, 123 files).
 - They are built as recipe chips `g2-sst1`/`g2-cvg` with listed changes 0005-0008 (the round-2 seam and hooks).
 - `dll.py` builds `glide{3,2}x-voodoo{1,2}.dll` (`__stdcall`, exports `_name@N` as MSVC gave 3dfx's `Makefile.win32` builds) and the front `glide3x.dll`/`glide2x.dll`, which load the board's build named by `CM_VOODOO_QUERY` at the first call. Without a board, every export returns 0.
+  Superseded for the no-board case by fx-hlupd12u (2026-11-27, `docs/validation/fx-hlupd12u.md`): without a board the front DLL refuses `DLL_PROCESS_ATTACH`, so it does not load at all, as on a Windows 9x machine where no 3dfx kit was installed; the stubs remain for a name the board's build lacks.
 - Glide init uses QUERY alone; the kernel runs Glide's detection.
 
 **Voodoo2 control-panel settings.**

@@ -8,6 +8,7 @@ static uint64_t now_frames; /* consumed device frames, simulated */
 uint32_t now_ms;
 long live_allocations;
 int key_down;
+unsigned mci_peeks;
 unsigned mci_notifications, mci_last_notify;
 unsigned audio_sound_notifications;
 unsigned mci_identity_fail;
@@ -360,6 +361,9 @@ int mci_host_key(int key) {
   if (mci_wait_hook) mci_wait_hook();
   return key_down;
 }
+/* The default yield's PeekMessage(PM_REMOVE | PM_QS_SENDMESSAGE) (mci.c
+ * yield_sent_messages): counted, USER is not modelled here. */
+void mci_host_peek(void) { mci_peeks++; }
 struct acm_api {
   void *open, *close, *prepare, *unprepare, *convert;
 };
