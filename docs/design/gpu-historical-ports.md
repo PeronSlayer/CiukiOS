@@ -1717,3 +1717,73 @@ DNS (curl exit 6), so no new payload/hash/licence audit is claimed. This is a
 recovery limit, not evidence that no archive anywhere contains the sources.
 The lane remains partial; physical owner/full D5/SAREA/2D/client transport,
 i740/SiS renderers and the full NV03/Mesa 3.2 port remain required.
+
+## Round 13 continuation: target client compilation boundary
+
+Research before implementation: the [Mesa 6.5.3 release record](https://docs.mesa3d.org/relnotes/6.5.3.html)
+identifies the matching core and archive. Retain all 180 C core sources,
+seven DRI utilities and the original family Makefile lists in both user
+targets. The existing host-only recipe does not establish target library
+availability. Native clients use the CiukiOS SDK's i686/newlib headers;
+PE clients use the existing Wine CRT declarations and x87 calling ABI,
+without selecting Mesa's Windows ICD. Neither belongs in a no-FPU CKM.
+The [LLVM object-copy contract](https://llvm.org/docs/CommandGuide/llvm-objcopy.html)
+provides symbol rewriting for object files. Namespace definitions AND
+references consistently, including included .c units, then inspect the
+actual target archives with nm. Reject unresolved Mesa/DRI/family internals
+and cross-family symbol collisions; record remaining runtime dependencies.
+No target execution or discarded-section link can stand in for this check.
+
+The [Windows rendering-context contract](https://learn.microsoft.com/en-us/windows/win32/opengl/rendering-contexts)
+requires the current thread's context to match its device and pixel format.
+A compiled historical library cannot be advertised through WGL until its
+authenticated transport, context dispatch and physical provider meet that
+contract. Keep target compilation separate from WGL and image admission.
+The current kernel verifiers cover colour subsets, not complete texture and
+depth grammars; neither native compilation nor PE packaging extends them.
+The real display owner still needs to supply the interfaces in the Round 13
+handoff. Preserve all pins after an idle/revoke refusal, as the [DMA guide](https://docs.kernel.org/6.1/core-api/dma-api-howto.html)
+requires allocation lifetime through device completion.
+
+The target recipe now compiles those full inventories, the existing shared
+DRI personality and whole libdrm hash/PRNG utilities into separate family
+archives. The PE profile also retains the existing `sdk/mesa/pe_runtime.c`
+Windows 98 CRT adapters, resolving `ffs`, `_fdclass` and the newer stdio
+accessor locally. COFF's compiler-created floating-point/string COMDAT
+symbols get per-unit names before ordinary duplicate checking; all external
+definitions and references then receive the family namespace. No duplicate
+function/data exemption is introduced. Both profiles use x87 with SIMD
+disabled; host tests inspect the real formats and disassembly without
+executing a target. The target gate needs an existing native SDK, selected
+by `CIUKI_HISTORICAL_SDK`; it never rebuilds or modifies that SDK. The pinned
+Expat header archive is checked before use, and Expat remains an explicit
+runtime dependency of the complete original XML configuration utility.
+
+The sole new upstream build-copy adaptation is `s3v_state.c`: replace its
+private Xlib include with `CARD32` declared as `uint32_t`, the only declaration
+from that include it uses. Driver state logic is unchanged. Target-only BSD
+integer spellings and file operations come from private compatibility
+declarations and Wine's existing `io.h`. No public SDK/header ABI is changed.
+
+Fresh research still does not provide i740 or SiS315/330 triangle grammars:
+the [Intel DRI record](https://dri.freedesktop.org/wiki/Intel/) excludes i740,
+the [Intel 290617 attachment](https://bugs.freedesktop.org/attachment.cgi?id=143001)
+again returns 403, and the [SiS DRI record](https://dri.freedesktop.org/wiki/SiS/)
+excludes 315/Xabre. The [DDX author's manual](https://xorg.freedesktop.org/archive/X11R7.0/doc/PDF/SiS.pdf)
+documents display support, not those 3D encodings. Utah's [upstream](https://utah-glx.sourceforge.net/),
+[FAQ](https://utah-glx.sourceforge.net/faq.html) and [nv-works listing](https://sourceforge.net/projects/utah-glx/files/Utah-GLX/snapshot%20of%20nv-works/)
+remain readable; the Debian archive GET again fails DNS, and the exact
+Debian `servGL/hwglx/nv/` browser request fails. The [PLD package recipe](https://github.com/pld-linux/glx/blob/master/glx.spec)
+was readable through the GitHub connector (file blob
+`8549b70b378d56d6b8697d4114b1a717f353a76c`) and provides distribution
+metadata, not a recovered source payload. No new Utah payload, hash or per-file
+licence audit is claimed. These retrieval limits do not prove absence of
+source in other archives.
+
+Additional primary search through the GitHub connector found the original
+[DirectFB SiS315 driver](https://github.com/deniskropp/DirectFB/blob/5b474ffbe2e91b8363b3dd7d2c04cac191dbaa37/gfxdrivers/sis315/sis315.c).
+Inspected lines 1–95 (file blob `4717fe7061897b23797016ebe2f1dc858bcdfabf`):
+its supported drawing mask contains rectangles/lines, and `sis_check_state`
+explicitly refuses `DFXL_FILLTRIANGLE`. This is not a recovered SiS315 Mesa
+3D renderer or a source for a 3D vertex/state grammar. No DirectFB source
+was vendored, and no 2D primitive was substituted for the requested 3D path.

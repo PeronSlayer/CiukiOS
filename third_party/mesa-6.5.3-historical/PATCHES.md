@@ -329,3 +329,23 @@ execution retains pending storage for the existing idle/revoke cleanup.
 There is no second DMA core, new rendering encoding, production registration
 or claim of complete D5/hardware/transport qualification. See the design
 record and `test_gpuhist.py` for independent host execution/fault evidence.
+## Round 13 continuation: user target compilation
+
+`sdk/mesa-historical/target.py` reuses the checked build view for complete
+i686/newlib ELF and i686 Wine-CRT COFF static user libraries. It retains the
+upstream driver/core/common source inventories and every object, uses x87
+without SIMD, and namespaces definitions and references per family. Native
+SDK ABI declarations are overlaid from the exact current headers, without
+changing either public header or importing kernel libc headers. The Expat
+declarations come from the repository's pinned NetSurf dependency archive;
+the original XML configuration parser remains compiled and its Expat runtime
+dependency is explicit. This is compilation/packaging, not WGL registration,
+complete runtime transport, image inclusion or physical 3D admission.
+PE archives retain the existing `sdk/mesa/pe_runtime.c` Windows 98 CRT
+adapters. Compiler-generated COFF floating-point/string constants receive
+per-unit COMDAT names, including their references, before per-family symbol
+isolation. Ordinary duplicate functions/data are still rejected by nm.
+
+The `s3v_state.c` build copy replaces its private Xlib include with the only
+declaration it uses: `CARD32` as `uint32_t`. No function or state logic is
+removed. Original archive/exposed source bytes remain unchanged.

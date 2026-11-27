@@ -88,7 +88,7 @@ def common_sources(mesa):
                         'COMMON_SOURCES')
 
 
-def build_core(out, mesa):
+def build_core(out, mesa, *, cflags=None, env=None):
     """Matching complete C core and DRI utilities, never another Mesa ABI."""
     objects = []
     core = core_sources(mesa)
@@ -100,22 +100,23 @@ def build_core(out, mesa):
             source = mesa / 'src/mesa/drivers/dri/s3v' / source.relative_to(
                 mesa / 'src/mesa/drivers/dri')
         obj = out / f'core-{index}.o'
-        subprocess.run(['clang', *flags(mesa), *extra, '-c', str(source), '-o', str(obj)], check=True)
+        subprocess.run(['clang', *(flags(mesa) if cflags is None else cflags), *extra,
+                        '-c', str(source), '-o', str(obj)], check=True, env=env)
         objects.append(obj)
     archive = out / 'core.a'
     subprocess.run(['ar', 'rcs', str(archive), *map(str, objects)], check=True)
     return archive, len(objects)
 
 
-def build_platform(out, mesa):
+def build_platform(out, mesa, *, cflags=None, env=None):
     obj = out / 'dri-platform.o'
-    subprocess.run(['clang', *flags(mesa), '-DCIUKI_MESA_DRI6',
+    subprocess.run(['clang', *(flags(mesa) if cflags is None else cflags), '-DCIUKI_MESA_DRI6',
                     '-idirafter', str(ROOT / 'src/kernel/include'),
-                    '-c', str(ROOT / 'sdk/mesa/dri_platform.c'), '-o', str(obj)], check=True)
+                    '-c', str(ROOT / 'sdk/mesa/dri_platform.c'), '-o', str(obj)], check=True, env=env)
     return obj
 
 
-def build_utilities(out, mesa):
+def build_utilities(out, mesa, *, cflags=None, env=None):
     base = ROOT / ('third_party/historical-dri1-ddx/s3v/upstream/xc/programs/'
                    'Xserver/hw/xfree86/os-support/linux/drm')
     objects = []
@@ -147,11 +148,13 @@ def build_utilities(out, mesa):
         else:
             source.write_bytes(data)
         obj = out / (name + '.o')
-        subprocess.run(['clang', *flags(mesa), '-c', str(source), '-o', str(obj)], check=True)
+        subprocess.run(['clang', *(flags(mesa) if cflags is None else cflags),
+                        '-c', str(source), '-o', str(obj)], check=True, env=env)
         objects.append(obj)
     obj = out / 'libdrm-util.o'
-    subprocess.run(['clang', *flags(mesa), '-c', str(HERE / 'libdrm_util.c'),
-                    '-o', str(obj)], check=True)
+    subprocess.run(['clang', *(flags(mesa) if cflags is None else cflags),
+                    '-c', str(HERE / 'libdrm_util.c'),
+                    '-o', str(obj)], check=True, env=env)
     objects.append(obj)
     archive = out / 'libdrm-utilities.a'
     subprocess.run(['ar', 'rcs', str(archive), *map(str, objects)], check=True)
@@ -178,6 +181,20 @@ def comdat_symbols(path):
     listing = subprocess.check_output(
         ['readelf', '--section-groups', '--wide', str(path)], text=True)
     return set(re.findall(r"COMDAT group section \[.*?\].*?\[(.*?)\] contains", listing))
+
+
+def isolate_coff_constants(path, unit):
+    """COFF's compiler-generated FP/string literals have external COMDAT keys.
+
+    Give each unit's literal its own identity before the normal duplicate
+    check. Rename its relocations too; never ignore a duplicate function or
+    variable and never let different family libraries share COMDAT keys.
+    """
+    names = strong_symbols(path)
+    literals = sorted(s for s in names if re.fullmatch(r'__real@[0-9a-f]+|\?\?_C@.+', s))
+    if literals:
+        subprocess.run(['llvm-objcopy', *('--redefine-sym=' + s +
+            '=_gpuhist_const_' + unit + '_' + s for s in literals), str(path)], check=True)
 
 
 def whole_module(out, family, driver, core, platform, utilities):
@@ -219,6 +236,14 @@ def whole_module(out, family, driver, core, platform, utilities):
 
 def patch_build_copy(mesa):
     """Checked C/transport/lifetime glue; vendor originals stay byte-identical."""
+    # CARD32 is the only Xlib declaration used by this state unit. Supply
+    # its exact wire width without importing a host Xlib private header.
+    path = mesa / 'src/mesa/drivers/dri/s3v/s3v_state.c'
+    data = path.read_text()
+    if data.count('#include <X11/Xlibint.h>') != 1:
+        raise ValueError('s3v unused Xlib include source changed')
+    path.write_text(data.replace('#include <X11/Xlibint.h>',
+                                 '#include <stdint.h>\ntypedef uint32_t CARD32;'))
     path = mesa / 'src/mesa/drivers/dri/s3v/s3v_tritmp.h'
     data = path.read_text()
     # Colour deltas may be negative: multiplication preserves the intended
@@ -844,8 +869,8 @@ def patch_s3v_transport(mesa):
                 f'gpuhist_s3v_control(vmesa, {command})')
 
 
-def build(out, mesa, family):
-    common = flags(mesa)
+def build(out, mesa, family, *, cflags=None, objcopy='objcopy', decoration='', env=None):
+    common = flags(mesa) if cflags is None else cflags
     objects = []
     symbols = {}
     directory = mesa / 'src/mesa/drivers/dri' / family
@@ -864,7 +889,9 @@ def build(out, mesa, family):
             source = HERE / (family + '_loader.c')
             extra += ['-I', str(directory)]
         obj = out / (original.stem + '.o')
-        subprocess.run(['clang', *common, *extra, '-c', str(source), '-o', str(obj)], check=True)
+        subprocess.run(['clang', *common, *extra, '-c', str(source), '-o', str(obj)], check=True, env=env)
+        if decoration == '_':
+            isolate_coff_constants(obj, family + '_' + original.stem)
         objects.append(obj)
         for line in subprocess.check_output(['nm', '-g', '--defined-only', str(obj)], text=True).splitlines():
             fields = line.split()
@@ -880,10 +907,11 @@ def build(out, mesa, family):
     # old private-ABI symbols. Names not defined here (matching core/libdrm)
     # are deliberately not rebound to another Mesa release.
     mapping = out / (family + '-symbols.txt')
-    mapping.write_text(''.join(f'{s} gpuhist_{family}_{s}\n' for s in sorted(symbols)
-                               if not s.startswith('gpuhist_')))
+    mapping.write_text(''.join(f'{s} {decoration}gpuhist_{family}_{s[len(decoration):]}\n'
+                               for s in sorted(symbols)
+                               if not s.removeprefix(decoration).startswith('gpuhist_')))
     for obj in objects:
-        subprocess.run(['objcopy', '--redefine-syms=' + str(mapping), str(obj)], check=True)
+        subprocess.run([objcopy, '--redefine-syms=' + str(mapping), str(obj)], check=True)
     archive = out / (family + '.a')
     subprocess.run(['ar', 'rcs', str(archive), *map(str, objects)], check=True)
     return archive, len(originals)
