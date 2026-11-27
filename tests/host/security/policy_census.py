@@ -453,6 +453,8 @@ MAP['devctl'] = {
     'MIXER_ENUM_ENDPOINT': (ANY + ' (mixer fd, admitted ports only)', AUD + '::audio_endpoint_control'),
     'MIXER_GET_DEFAULTS': (ANY + ' (mixer fd, session preferences)', AUD + '::audio_defaults_control'),
     'MIXER_GET_MIDI_MAP': (ANY + ' (mixer fd, session MIDI scheme)', AUD + '::MIXER_GET_MIDI_MAP'),
+    'MIXER_MIDI_INPUT': (OWN + ' (mixer fd; independent exclusive RX owner, bounded copied bytes)',
+                          'tests/host/audio/audiomore_test.c::midi_input_control(&rx,&rx)==-EACCES'),
     'MIXER_SET_MIDI_MAP': ('designated desktop or SYSTEM with the control fd; session MIDI scheme (fx-midicustom)', AUD + '::MIXER_SET_MIDI_MAP'),
     'MIXER_SET_DEFAULTS': ('designated desktop or SYSTEM, transient session preferences', AUD + '::MIXER_SET_DEFAULTS'),
     # fx-midisf: one system synth renderer; clients only reach it through their own MIDI streams/VMs.
@@ -470,6 +472,8 @@ MAP['devctl'] = {
     'NET_GET_COUNTERS': (ANY + ' (net fd, copied interface counters)', 'tests/host/net/net_test.c::NET_GET_COUNTERS'),
     'NET_PROVIDER_CONTROL': ('own logon session (network identity of the caller; other sessions ENOENT)',
                              'tests/host/net/network_profile_test.c::network_mapping_control(&vfs,other,&q)==-ENOENT'),
+    'NET_LOGON_CONTROL': ('sealed SYSTEM ACCOUNT prepares/cancels; SYSTEM LOGON binds authenticated uid/session; QUERY own live uid/session',
+                          'tests/host/net/network_logon_runtime_test.c::NET_LOGON_CONTROL'),
     # fx-bc-nw3: one NCB for the caller's own NetBIOS environment (its /dev/net description);
     # another environment's commands cannot be cancelled or read.
     'NET_NETBIOS': (ANY + ' (net fd; own NetBIOS environment, copied buffers)',

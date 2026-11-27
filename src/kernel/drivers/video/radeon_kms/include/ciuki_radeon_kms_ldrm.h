@@ -145,7 +145,9 @@ struct page *sg_page_iter_page(struct sg_page_iter *piter);
 #define for_each_sgtable_page(sgt, piter, pgoffset) \
     for (__sg_page_iter_start((piter), (sgt)->sgl, (sgt)->orig_nents, pgoffset); __sg_page_iter_next(piter);)
 #ifndef untagged_addr
-static inline unsigned long untagged_addr(unsigned long addr) { return addr; }
+/* Linux include/linux/mm.h: x86 has no address tags. Preserve a 64-bit
+ * USERPTR ioctl address until radeon_ttm_tt_set_userptr validates it. */
+#define untagged_addr(addr) (addr)
 #endif
 struct mmu_interval_notifier;
 static inline void mmu_notifier_synchronize(void) {}
