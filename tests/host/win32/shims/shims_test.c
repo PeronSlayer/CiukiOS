@@ -233,10 +233,21 @@ int main(int argc,char **argv){
         CHECK(w32_shim_ddraw_importer("HW.DLL")&&!w32_shim_ddraw_importer("hl.exe")&&!w32_shim_ddraw_importer("sw.dll"));
         /* fx-hlplay-gl: the same entry makes the hardware OpenGL renderer the
          * default once per profile (EngineType 2, standard GL driver). */
-        static const char hl_registry[]="HKCU\\Software\\Valve\\Half-Life\\Settings\\EngineType=dword:2;"
-            "HKCU\\Software\\Valve\\Half-Life\\Settings\\EngineGLDriver=sz:Default;"
+        static const char hl_registry[]="HKCU\\Software\\Valve\\Half-Life\\Settings\\EngineGLDriver=sz:Default;"
+            "HKCU\\Software\\Valve\\Half-Life\\Settings\\EngineType=dword:2;"
             "HKCU\\Software\\Valve\\Half-Life\\Settings\\EngineD3DDevice=sz:Default";
         CHECK(!strcmp(hm.registry,hl_registry));
+        /* 2026-11-27 (owner, upd12u): a profile marked by the upd12u value (the
+         * trial owner's, EngineGLDriver "3dfxgl.dll" stored while Glide loaded
+         * without a 3dfx board) is not marked for this one: Default once more. */
+        {
+            static const char upd12u[]="HKCU\\Software\\Valve\\Half-Life\\Settings\\EngineType=dword:2;"
+                "HKCU\\Software\\Valve\\Half-Life\\Settings\\EngineGLDriver=sz:Default;"
+                "HKCU\\Software\\Valve\\Half-Life\\Settings\\EngineD3DDevice=sz:Default";
+            char before[160],now[160];
+            CHECK(w32_shim_registry_marker_name(before,sizeof(before),hl.exe,hl.timestamp,upd12u));
+            CHECK(w32_shim_registry_marker_name(now,sizeof(now),hl.exe,hl.timestamp,hm.registry)&&strcmp(before,now));
+        }
         /* fx-hlnew: a profile marked by the upd12o value (the trial owner's,
          * EngineGLDriver "3dfxgl.dll" written later) is not marked for this one. */
         {
