@@ -418,7 +418,7 @@ static int v3_parse(const struct ciuki_message *m, int client,
     }
     if(p->opcode==DESK_V3_ABOUT_CLOSED)   /* fx-aboutui round 4: server to client, the token of the request it closes */
         return !client && !n && !m->fd_count && !p->window_id && !p->generation && p->request;
-    if ((!p->window_id || !p->generation) && !((p->opcode==DESK_ACCESS_SUBSCRIBE || p->opcode==DESK_ACCESS_PUBLISH || p->opcode==DESK_ACCESS_EVENT || p->opcode==DESK_ACCESS_LISTENERS || p->opcode==DESK_INPUT_SETTINGS || p->opcode==DESK_INPUT_STATE || p->opcode==DESK_REGIONAL || p->opcode==DESK_REGIONAL_CHANGED || p->opcode==DESK_SETTING_CHANGED || p->opcode==DESK_SYSCOLORS || p->opcode==DESK_HOTKEY || p->opcode==DESK_HOTKEY_PRESSED || p->opcode==DESK_V3_RESULT || p->opcode==DESK_V3_FOREGROUND || p->opcode==DESK_V3_WINDOW_AT || p->opcode==DESK_APPEARANCE_SPI || (client && p->opcode==DESK_LAUNCH)) && !p->window_id && !p->generation)) return 0;
+    if ((!p->window_id || !p->generation) && !((p->opcode==DESK_ACCESS_SUBSCRIBE || p->opcode==DESK_ACCESS_PUBLISH || p->opcode==DESK_ACCESS_EVENT || p->opcode==DESK_ACCESS_LISTENERS || p->opcode==DESK_INPUT_SETTINGS || p->opcode==DESK_INPUT_STATE || p->opcode==DESK_REGIONAL || p->opcode==DESK_REGIONAL_CHANGED || p->opcode==DESK_SETTING_CHANGED || p->opcode==DESK_SYSCOLORS || p->opcode==DESK_HOTKEY || p->opcode==DESK_HOTKEY_PRESSED || p->opcode==DESK_V3_RESULT || p->opcode==DESK_V3_THREAD_INPUT || p->opcode==DESK_V3_THREAD_EVENT || p->opcode==DESK_V3_FOREGROUND || p->opcode==DESK_V3_WINDOW_AT || p->opcode==DESK_APPEARANCE_SPI || (client && p->opcode==DESK_LAUNCH)) && !p->window_id && !p->generation)) return 0;
     switch (p->opcode) {
     case DESK_LAUNCH:
         /* v3 launch: byte count followed by one argument. G15B: Win32's
@@ -759,6 +759,20 @@ static int v3_parse(const struct ciuki_message *m, int client,
     case DESK_V3_LEASE:
         if (!client || n!=16 || !lease_request_fields(b,p,1)) return 0;
         expected=16; break;
+    case DESK_V3_THREAD_INPUT:
+        if(n!=sizeof(p->thread_input) || p->window_id || p->generation || m->fd_count) return 0;
+        memcpy(&p->thread_input,b,sizeof(p->thread_input));
+        if(p->thread_input.version!=CIUKI_USER_INPUT_VERSION || p->thread_input.size!=sizeof(p->thread_input) ||
+           !p->thread_input.tid || p->thread_input.action<1 || p->thread_input.action>CIUKI_USER_INPUT_CHECK ||
+           (p->thread_input.mask&~15u))return 0;
+        expected=n;break;
+    case DESK_V3_THREAD_EVENT: {
+        struct ciuki_user_input_event q;
+        if(client || p->window_id || p->generation || p->request || n!=sizeof(q))return 0;
+        memcpy(&q,b,sizeof(q));
+        if(q.version!=1 || q.size!=sizeof(q) || !q.tid || !q.focus || !valid_event(DESK_KEY,&q.event))return 0;
+        p->index=q.tid;p->values[0]=q.focus;p->event=q.event;expected=n;break;
+    }
     case DESK_V3_POINTER_STATE:
         if (client || n!=4) return 0;
         p->flags=desk_get32(b); if (p->flags&~15u) return 0;
@@ -810,7 +824,7 @@ static int v3_parse(const struct ciuki_message *m, int client,
         if (client || n!=8) return 0;
         p->index=desk_get32(b); p->result=(int32_t)desk_get32(b+4);
         if ((!p->window_id && p->index!=DESK_INPUT_SETTINGS && p->index!=DESK_REGIONAL && p->index!=DESK_HOTKEY && p->index!=DESK_LAUNCH && p->index!=DESK_ACCESS_SUBSCRIBE &&
-             p->index!=DESK_SETTING_CHANGED && p->index!=DESK_SYSCOLORS && p->index!=DESK_V3_FOREGROUND &&
+             p->index!=DESK_SETTING_CHANGED && p->index!=DESK_SYSCOLORS && p->index!=DESK_V3_THREAD_INPUT && p->index!=DESK_V3_FOREGROUND &&
              p->index!=DESK_V3_WINDOW_AT && p->index!=DESK_APPEARANCE_SPI) || !p->request || p->result>0 || p->result < -4095) return 0;
         expected=8; break;
     case DESK_V3_ACTIVATE:

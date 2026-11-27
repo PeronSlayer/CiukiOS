@@ -71,6 +71,7 @@ static void wg_pump(void) {
   for (UINT n = 0; n < 128 && PeekMessageA(&m, 0, 0, 0, PM_REMOVE); n++)
     DispatchMessageA(&m);
 }
+#include "w32gaps_round2_test.inc"
 static void test_w32gaps(void) {
   fg_fixture_error = activate_fixture_error = 0;
   /* Earlier fixtures deliberately lose the native desktop. Reconnect through
@@ -292,4 +293,6 @@ static void test_w32gaps(void) {
   peer = 1;
   puts("PASS w32gaps DDE: lists, REQUEST, asynchronous IDs/completion/abandon, "
        "disabled queues and hot/warm advise");
+  test_w32gaps_round2_raw();
+  test_w32gaps_round2_input();
 }

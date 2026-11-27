@@ -58,6 +58,8 @@ static void dq_release_data(uintptr_t h) {
 }
 static BOOL dq_send(HWND target, HWND sender, const struct dq_wire *wire,
                     const void *data) {
+  int raw=raw_dq_send(target,sender,wire,data);
+  if(raw)return raw>0;
   if (wire->bytes > 65528u - sizeof(*wire))
     return 0;
   uint8_t *p = u32_alloc(sizeof(*wire) + wire->bytes);
@@ -122,6 +124,8 @@ static void dq_terminated(HWND client, HWND server, DWORD conversation) {
 }
 static LRESULT W32API queue_client(HWND h, UINT message, WPARAM wp, LPARAM lp) {
   U32_GUARD;
+  LRESULT raw_result;
+  if(raw_ml_client(h,message,wp,lp,&raw_result))return raw_result;
   if (message == DQ_WAKE) {
     if (!wp) {
       for (UINT i = 0; i < INSTANCES; i++)
@@ -596,7 +600,7 @@ static uintptr_t queue_transaction(void *data, DWORD bytes,
   UINT base = type & ~0xcu;
   if (base != 0x4050u && base != 0x20b0u && base != 0x1030u && base != 0x8040u)
     return fail(i, DMLERR_INVALIDPARAMETER);
-  BOOL legacy = !conversations[k].server || conversations[k].raw;
+  BOOL legacy = !conversations[k].server || conversations[k].raw==1;
   if (legacy && timeout != 0xffffffffu)
     return legacy_transaction(data, bytes, conversation, item, format, type,
                               timeout, result);

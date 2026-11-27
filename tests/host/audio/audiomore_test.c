@@ -4,6 +4,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "../../../src/kernel/drivers/audiomore/internal.h"
+#include "../../../src/kernel/audio/midi_input.inc"
 #define CHECK(x) do {if(!(x)){fprintf(stderr,"audiomore FAIL %s:%d: %s\n",__FILE__,__LINE__,#x);exit(1);}}while(0)
 extern int crystal_host_backend_init(void);
 extern void crystal_host_bridge(const struct pci_func *);
@@ -19,7 +20,14 @@ static struct {
  unsigned midi_off,valid_writes,last_read,id,frame,capture_frame,pins,unpins,maps,revokes,irqs,samples,acks;
  uint64_t tick;
  bool gone,stuck,no_progress,codec_stuck,bridge,bridge_swallow;
+ bool rx_model,rx_ack;
+ uint8_t rx[256];unsigned rx_head,rx_count,rx_empty;
 } m;
+static uint8_t rx_read(void) {
+ if(m.rx_ack){m.rx_ack=false;return 0xfe;}
+ if(!m.rx_count){m.rx_empty++;return 0xfe;} /* upstream trigger flushes 64 data reads */
+ uint8_t byte=m.rx[m.rx_head++%sizeof(m.rx)];m.rx_count--;return byte;
+}
 static unsigned offset(unsigned old,unsigned recent){return m.id==1 ? old : recent;}
 static unsigned fifo(void){return offset(0xf800,0x16100);}
 static unsigned irq_source(void){return offset(0x12800,0x2a000);}
@@ -49,7 +57,8 @@ static u32 io_read(void *c,u16 p,unsigned w)
  if(p==0xcfc){CHECK(w==4);if(m.bridge && ((m.address>>11)&31)==4)return m.bridge_config[(m.address&255)/4];if(((m.address>>11)&31)!=9)return (m.address&255)==0x60 ? 0x0b0b0b0b : 0;return m.config[(m.address&255)/4];}
  CHECK(!m.id && p>=0x1000 && p<0x1404);
  if(m.gone)return w==1 ? 255 : w==2 ? 65535 : UINT32_MAX;
- if(p==0x1300)return 0xfe;
+ if(p==0x1300)return m.rx_model ? rx_read() : 0xfe;
+ if(p==0x1301 && m.rx_model)return m.rx_count || m.rx_ack ? 0 : 0x80;
  if(p==0x1105)return m.mixer[m.index];
  if(p==0x110c)return 0;
  if(p==0x110e){m.regs[7]&=~0x10u;return m.count ? 0x80 : 0;}
@@ -77,6 +86,7 @@ static void io_write(void *c,u16 p,u32 v,unsigned w)
  }
  CHECK(!m.id && p>=0x1000 && p<0x1404);
  if(p==0x1300){if(v==123)m.midi_off++;return;}
+ if(p==0x1301 && m.rx_model && (v==0xff || v==0x3f)){m.rx_ack=true;return;}
  if(p==0x1104){m.index=v;return;}
  if(p==0x1105){m.mixer[m.index]=v;if(m.index==0x7a && !(v&0x80)){m.regs[7]&=~0x20u;m.acks++;}return;}
  if(p==0x1106){if(!v && m.reset==3)queue(0xaa);m.reset=v;return;}
@@ -99,7 +109,8 @@ static u32 mmio_read(void *c,unsigned o,unsigned w)
  (void)c;CHECK(o<0x40000 && (w==1 || w==4) && !(o&3));m.last_read=o;
  if(m.gone)return UINT32_MAX;
  if(o==codec_ctrl())return m.codec_stuck ? 0 : m.regs[o/4]|0x100;
- if(o==midi_data())return 0xfe;
+ if(o==midi_data())return m.rx_model ? rx_read() : 0xfe;
+ if(o==midi_data()+4 && m.rx_model)return m.rx_count || m.rx_ack ? 0 : 0x80;
  if(o==stat())return m.regs[irq_source()/4] ? 1 : 0;
  return m.regs[o/4];
 }
@@ -107,6 +118,7 @@ static void mmio_write(void *c,unsigned o,u32 v,unsigned w)
 {
  (void)c;CHECK(o<0x40000 && (w==1 || w==4) && !(o&3));
  if(o==midi_data() && w==1 && v==123)m.midi_off++;
+ if(o==midi_data()+4 && m.rx_model && (v==0xff || v==0x3f)){m.rx_ack=true;return;}
  if(o==irq_source()){m.regs[o/4]&=~v;m.acks++;return;}
  if(o==codec_io()) {
   unsigned r=(v>>16)&0x7f;CHECK(!(r&1));
@@ -173,6 +185,32 @@ void audiomore_model_test(void)
   CHECK(audiomore_midi_ready(&audio_dma));CHECK(!audiomore_midi_open(&audio_dma,&m));
   CHECK(!audiomore_midi_write(&audio_dma,&m,0x90));CHECK(!audiomore_midi_write(&audio_dma,&m,60));CHECK(!audiomore_midi_write(&audio_dma,&m,100));
   audiomore_midi_close(&audio_dma,&m);CHECK(m.midi_off==16);
+  m.rx_model=true;
+  struct ciuki_midi_input rx={.version=1,.size=sizeof(rx),.action=CIUKI_MIDI_INPUT_ENUM};
+  CHECK(!midi_input_control(&m,&rx) && rx.device==1);
+  rx.action=CIUKI_MIDI_INPUT_OPEN;CHECK(!midi_input_control(&m,&rx));
+  CHECK(midi_input_control(&m,&rx)==-EBUSY);
+  memset(m.rx,0x55,sizeof(m.rx));m.rx_count=sizeof(m.rx);m.rx_head=0;
+  rx.action=CIUKI_MIDI_INPUT_START;CHECK(!midi_input_control(&m,&rx));
+  CHECK(!m.rx_count); /* more than one copied batch is flushed at Start */
+  const uint8_t input[]={0x90,60,0xf8,100,0xf7};memcpy(m.rx,input,sizeof(input));m.rx_count=sizeof(input);m.rx_head=0;
+  unsigned empty_reads=m.rx_empty;
+  rx.action=CIUKI_MIDI_INPUT_READ;CHECK(!midi_input_control(&m,&rx));
+  CHECK(rx.count==sizeof(input) && !memcmp(rx.data,input,sizeof(input)) && !m.rx_count && m.rx_empty==empty_reads);
+  rx=(struct ciuki_midi_input){.version=1,.size=sizeof(rx),.action=CIUKI_MIDI_INPUT_READ,.device=1};
+  CHECK(!midi_input_control(&m,&rx) && !rx.count);
+  CHECK(midi_input_control(&rx,&rx)==-EACCES);
+  CHECK(!audio_backend_suspend() && audio_dma.midi_input_suspended && audio_dma.midi_input_owner==&m);
+  CHECK(!audio_backend_resume() && !audio_dma.midi_input_suspended && audio_dma.midi_input_started);
+  memcpy(m.rx,input,sizeof(input));m.rx_count=sizeof(input);m.rx_head=0;
+  CHECK(!midi_input_control(&m,&rx) && rx.count==sizeof(input) && !memcmp(rx.data,input,sizeof(input)));
+  rx=(struct ciuki_midi_input){.version=1,.size=sizeof(rx),.action=CIUKI_MIDI_INPUT_CLOSE,.device=1};
+  CHECK(!audio_backend_suspend());CHECK(!midi_input_control(&m,&rx));
+  CHECK(!audio_backend_resume() && !audio_dma.midi_input_owner && !audio_dma.midi_input_suspended);
+  rx.action=CIUKI_MIDI_INPUT_OPEN;CHECK(!midi_input_control(&m,&rx));
+  rx.action=CIUKI_MIDI_INPUT_CLOSE;CHECK(!midi_input_control(&m,&rx));
+  CHECK(!audio_dma.midi_input_owner);m.rx_model=false;
+  printf("PASS fx-w32gaps Round 2 MPU-401 input model %u: upstream RX_EMPTY, UART bytes, independent ownership, bounded empty read, suspend/resume and close during sleep\n",id);
   struct audio_frame period[AUDIO_QUANTUM];for(unsigned i=0;i<AUDIO_QUANTUM;i++)period[i]=(struct audio_frame){123,-456};
   for(unsigned i=0;i<8;i++)CHECK(!audio_dma_publish(&audio_dma,period));
   CHECK(!audio_dma_start(&audio_dma));sleep_ms(&m,6);

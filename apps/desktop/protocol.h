@@ -330,6 +330,8 @@ enum desk_input_key { DESK_INPUT_LAYOUT=1, DESK_INPUT_DELAY, DESK_INPUT_SPEED,
  * client, with the same token, window 0, 12 bytes: lock time-out ms, flash
  * count, flags (bit 0: the lock is held). */
 #define DESK_V3_FOREGROUND 131u
+#define DESK_V3_THREAD_INPUT 135u /* connection scope, ciuki_user_input, reply before RESULT */
+#define DESK_V3_THREAD_EVENT 136u /* server to queue, ciuki_user_input_event, in channel order */
 #define DESK_FG_LOCK 1u
 #define DESK_FG_UNLOCK 2u
 #define DESK_FG_ALLOW 3u
@@ -1105,6 +1107,7 @@ struct desk_packet {
     uint32_t owned; /* fx-owned-dialogs: v2 header byte 3, the owned window (0 the main window) */
     uint32_t access_event[7];
     int32_t scroll_dx, scroll_dy; /* fx-deskaccel SCROLL: x, y, width, height carry its rectangle */
+    struct ciuki_user_input thread_input;
 };
 int desk_utf8_valid(const uint8_t *, unsigned);
 /* fx-notify: one native notification as DESK_NOTIFY messages (HEAD,

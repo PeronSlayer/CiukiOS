@@ -3132,7 +3132,55 @@ _Static_assert(sizeof(struct ciuki_audio_capture_data)==536,"audio capture data"
  * retains its ownership across START/STOP until RELEASE or last close. */
 #define AUDIO_CAPTURE_ACQUIRE 0x410eu
 #define AUDIO_CAPTURE_RELEASE 0x410fu
+/* Desktop-owned Win32 input queues; connection-scoped v3 payload. */
+#define CIUKI_USER_INPUT_VERSION 1u
+#define CIUKI_USER_INPUT_REGISTER 1u
+#define CIUKI_USER_INPUT_GET 2u
+#define CIUKI_USER_INPUT_SET 3u
+#define CIUKI_USER_INPUT_ATTACH 4u
+#define CIUKI_USER_INPUT_DETACH 5u
+#define CIUKI_USER_INPUT_REMOVE 6u
+#define CIUKI_USER_INPUT_CHECK 7u
+#define CIUKI_USER_INPUT_FOCUS 1u
+#define CIUKI_USER_INPUT_ACTIVE 2u
+#define CIUKI_USER_INPUT_CAPTURE 4u
+#define CIUKI_USER_INPUT_KEYS 8u
+struct ciuki_user_input {
+    uint32_t version;
+    uint32_t size;
+    uint32_t action;
+    uint32_t tid;
+    uint32_t peer_tid;
+    uint32_t mask;
+    uint32_t group;
+    uint32_t focus;
+    uint32_t focus_tid;
+    uint32_t active;
+    uint32_t active_tid;
+    uint32_t capture;
+    uint32_t capture_tid;
+    uint32_t background;
+    uint8_t keys[64]; /* four keys/byte: toggle, down, then next key */
+};
+_Static_assert(sizeof(struct ciuki_user_input)==120,"USER input record");
 #define AUDIO_MIDI_WRITE 0x4110u
+#define MIXER_MIDI_INPUT 0x4211u /* /dev/mixer, ciuki_midi_input; independent RX ownership */
+#define CIUKI_MIDI_INPUT_ENUM 1u
+#define CIUKI_MIDI_INPUT_OPEN 2u
+#define CIUKI_MIDI_INPUT_READ 3u
+#define CIUKI_MIDI_INPUT_CLOSE 4u
+#define CIUKI_MIDI_INPUT_START 5u
+#define CIUKI_MIDI_INPUT_STOP 6u
+struct ciuki_midi_input {
+    uint32_t version;
+    uint32_t size;
+    uint32_t action;
+    uint32_t device; /* ENUM: zero-based ordinal in; physical slot+1 out */
+    uint32_t count; /* READ: bytes returned, at most 128 */
+    uint8_t data[128];
+    uint32_t reserved;
+};
+_Static_assert(sizeof(struct ciuki_midi_input)==152,"MIDI input record");
 /* fx-midisf: one system MIDI synthesizer ("CiukiOS Wavetable Synth").
  * The desktop's MIDI worker (desktop/system identity only) claims it on its
  * /dev/mixer handle; native MIDI streams (Win32 midiOut/midiStream/MCI and
@@ -5442,6 +5490,15 @@ struct ciuki_message {
     uint32_t sender_tid; /* 28: kernel supplied; zero on send */
     uint8_t data[256]; /* 32 */
 };
+/* Desktop-to-USER input for a focused member of an attachment group. */
+struct ciuki_user_input_event {
+    uint32_t version;
+    uint32_t size;
+    uint32_t tid;
+    uint32_t focus;
+    struct ciuki_input_event event;
+};
+_Static_assert(sizeof(struct ciuki_user_input_event)==56,"attached input event");
 
 struct ciuki_pthread_mutex {
     uint32_t words[8]; /* 0 */

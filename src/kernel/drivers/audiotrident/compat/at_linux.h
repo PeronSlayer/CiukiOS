@@ -191,7 +191,7 @@ struct snd_ctl_elem_value { struct snd_ctl_elem_id id; union { struct { long val
 struct snd_kcontrol { int (*put)(struct snd_kcontrol *,struct snd_ctl_elem_value *); struct { unsigned access; } vd[32]; void *private_data; unsigned long private_value; struct snd_ctl_elem_id id; };
 struct snd_kcontrol_new { unsigned iface,access,count,index; const char *name; int (*info)(struct snd_kcontrol *,struct snd_ctl_elem_info *),(*get)(struct snd_kcontrol *,struct snd_ctl_elem_value *),(*put)(struct snd_kcontrol *,struct snd_ctl_elem_value *); unsigned long private_value; union { const unsigned *p; } tlv; };
 struct snd_rawmidi { void *private_data; char name[80]; unsigned info_flags; };
-struct snd_rawmidi_substream { struct snd_rawmidi *rmidi; };
+struct snd_rawmidi_substream { struct snd_rawmidi *rmidi; uint8_t buffer[512]; unsigned head,count; };
 struct snd_rawmidi_ops { int (*open)(struct snd_rawmidi_substream *),(*close)(struct snd_rawmidi_substream *); void (*trigger)(struct snd_rawmidi_substream *,int); };
 struct snd_opl3 { void (*command)(struct snd_opl3 *,unsigned short,unsigned char); void *private_data; spinlock_t reg_lock; };
 typedef long ssize_t;
@@ -311,7 +311,8 @@ static inline int snd_pcm_format_width(unsigned f) {return f==SNDRV_PCM_FMTBIT_S
 #define snd_card_free_on_error(d,e) (e)
 #define snd_ctl_find_id_mixer(c,n) ((struct snd_kcontrol *)0)
 #define snd_rawmidi_set_ops(...) ((void)0)
-#define snd_rawmidi_receive(s,b,n) 0
+int at_rawmidi_receive(struct snd_rawmidi_substream *,const u8 *,unsigned);
+#define snd_rawmidi_receive at_rawmidi_receive
 #define snd_rawmidi_transmit(s,b,n) 0
 static inline int snd_opl3_new(struct snd_card *c,int h,struct snd_opl3 **r) {(void)c;(void)h;*r=0;return -ENOTSUP;}
 #define snd_opl3_init(...) (-ENOTSUP)
