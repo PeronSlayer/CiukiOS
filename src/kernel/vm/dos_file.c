@@ -720,9 +720,18 @@ static __attribute__((noinline)) int handle_service(struct dos_file *d,struct do
         if (ah==0x3e) {
             if (s->kind!=DOS_FILE_REGULAR) return release_slot(d,p,f->bx);
             struct dos_storage_scope scope; dos_storage_table_enter(&scope,s->table,&d->request);
-            if (s->written) e=((s->mode&0x4000) || dos_storage_private_close(s->table,s->handle)) ?
-                vfs_commit(s->table,s->handle) : dos_storage_close_status(s->table,s->handle);
-            if (!e) e=release_slot(d,p,f->bx);
+            bool commit=(s->mode&0x4000) || dos_storage_private_close(s->table,s->handle);
+            uint8_t report=(s->mode&0x2000) ? DOS_FILE_CLOSE_NOCRIT : DOS_FILE_CLOSE_CRITICAL;
+            if (s->written) e=commit ? vfs_commit(s->table,s->handle) : dos_storage_close_status(s->table,s->handle);
+            /* fx-dosclose: a lazy-write error reported to this file's own
+             * change, or a commit that the failed device can never complete,
+             * still closes the handle as MS-DOS does ($CLOSE frees the JFN,
+             * DOS_Close the SFT); the error is then reported once. Timeouts,
+             * cancellation and a busy volume keep it for INT 24h Retry. */
+            if (e && fs_error_device(e) && (!commit || dos_storage_close_final(s->table,s->handle,e))) {
+                int released=release_slot(d,p,f->bx);
+                if (p->handles[f->bx]==255) d->close_report=report; else e=released;
+            } else if (!e) e=release_slot(d,p,f->bx);
             dos_storage_leave(&scope); return e;
         }
         if (ah==0x45 || ah==0x46) {
@@ -941,6 +950,7 @@ static bool critical_frame(struct dos_file *d,const struct dos_file_frame *origi
 }
 static enum dos_file_result execute_request(struct dos_file *d,struct dos_file_frame *f,bool retry) {
     struct dos_file_process *p=process(d,d->selected); struct dos_file_frame output=*f;
+    d->close_report=0;
     int e=preflight(d,p); bool memory_ok=!e;
     if (!e && retry && d->pending_commit) {
         struct dos_file_description *s=get_handle(d,p,f->bx);
@@ -963,7 +973,8 @@ static enum dos_file_result execute_request(struct dos_file *d,struct dos_file_f
     if (request_cancelled(d)) { retain_wait(d); d->ops.release(d->ops.arg); return DOS_FILE_PENDING; }
     if (e) {
         if (!p) { f->ax=6; f->flags|=1; retain_wait(d); trace_return(d,f); d->ops.release(d->ops.arg); return DOS_FILE_DONE; }
-        bool writing=(f->ax>>8)==0x40; dos_file_error_from_fs(&p->error,e,writing);
+        /* fx-dosclose: a retired close reports the failed write (29, write fault). */
+        bool writing=(f->ax>>8)==0x40 || d->close_report; dos_file_error_from_fs(&p->error,e,writing);
         output=*f; output.ax=p->error.code; output.flags|=1;
         if (d->vector==0x21 && (fcb_function(f->ax>>8) || (f->ax>>8)==0x29)) {
             output.ax=(uint16_t)((f->ax&0xff00)|255); output.flags=f->flags;
@@ -975,8 +986,13 @@ static enum dos_file_result execute_request(struct dos_file *d,struct dos_file_f
         unsigned ah=f->ax>>8;
         if ((ah==0x3f || ah==0x40 || ah==0x68 || ah==0x57) && f->bx<p->count && p->handles[f->bx]!=255)
             no_critical|=(d->sft[p->handles[f->bx]].mode&0x2000)!=0;
+        if (d->close_report==DOS_FILE_CLOSE_NOCRIT) no_critical=true;
         if (critical && memory_ok && !retry && !no_critical && d->ops.critical && !vfs_request_check(&d->request)) {
-            uint8_t flags=(uint8_t)(0x18|(writing ? 1 : 0));
+            /* fx-dosclose: the handle is already closed and the lost write
+             * cannot be repeated: Fail (and Abort) only, as DOS sets
+             * the INT 24h allowed-action bits (AH bit 4 = Retry). */
+            uint8_t flags=(uint8_t)((d->close_report ? 0x08 : 0x18)|(writing ? 1 : 0));
+            d->critical_flags=flags;
             uint8_t cause=(uint8_t)(p->error.code>=19 && p->error.code<=36 ? p->error.code-19 : 12);
             if (!critical_frame(d,f,flags,cause)) goto complete;
             d->pending=*f; d->critical=true; d->token=(d->request_sequence<<32)|d->generation;
@@ -1076,6 +1092,9 @@ enum dos_file_result dos_file_complete(struct dos_file *d,uint64_t token,unsigne
     if (request_cancelled(d) || !d->critical || token!=d->token || (uint32_t)token!=d->generation) return DOS_FILE_PENDING;
     d->critical=false; d->token=0; *f=d->pending;
     struct dos_file_process *p=process(d,d->selected);
+    /* A Retry the INT 24h did not allow is Fail (FreeDOS entry.asm
+     * CriticalError: "Check for retry and force fail if not ok"). */
+    if (reply==1 && !(d->critical_flags&0x10)) reply=3;
     if (reply==2) { uint16_t psp=d->owning ? d->owning : d->selected; p=process(d,psp);
         trace_terminal(d,&d->pending,d->request_sequence,d->origin,d->vector,d->selected);
         d->request_inflight=false;

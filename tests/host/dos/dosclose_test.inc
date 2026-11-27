@@ -1,0 +1,229 @@
+/* fx-dosclose: DOS close after a failed lazy write (write-behind, fx-vcache).
+ * Included by tests/host/dos_file_api_test.c: the production DOS bridge,
+ * unified IFS, VFS, FAT and VCACHE over one shared physical volume; only the
+ * block transport is a fixture (its first lazy write fails).
+ *
+ * MS-DOS frees the JFN before DOS_Close and DOS_Close frees the SFT even when
+ * its flush fails (MS-DOS 4.0 HANDLE.ASM $CLOSE, CLOSE.ASM); a buffer write
+ * failure is reported once through INT 24h and the buffer is then free
+ * (BUF.ASM CHECKFLUSH "Leave buffer marked free (lost)"). The error belongs to
+ * the file whose change was lost: an unrelated close on the same volume
+ * succeeds, and the device keeps its recorded error (ScanDisk state).
+ * SPDX-License-Identifier: GPL-2.0-only */
+static unsigned dosclose_open_on(const char *name) {
+    /* VFS descriptions are what Win32 DeleteFile/MoveFile check for DOS-held
+     * files (posixpath.c px_share_locked); count those naming the file. */
+    struct fat_entry e; if (vfs_stat(&native_table,name,&e)) return 0;
+    unsigned n=0;
+    for (unsigned i=0;i<VFS_DESCRIPTIONS;i++) {
+        const struct vfs_description *d=&space.descriptions[i];
+        if (d->refs && d->node && d->node->volume==&volume &&
+            d->node->entry.parent==e.parent && d->node->entry.index==e.index) n++;
+    }
+    return n;
+}
+static void dosclose_fail_lazy_write(void) {
+    /* The lazy writer's first sector write fails; the device records it. */
+    struct cache_completion state; OK(cache_completion(&cache,&device,&state));
+    CHECK(!state.error && state.accepted>state.durable);
+    fail_write=1; CHECK(cache_writeback_tick(&cache,fs_now_ms()+600000)==-FS_EIO);
+    OK(cache_completion(&cache,&device,&state)); CHECK(state.error==-FS_EIO && state.incomplete);
+}
+static void dosclose_volume_recorded(void) {
+    /* No silent loss: the device keeps the error, the volume stays revoked
+     * and FAT[1] keeps the in-use mark (ClnShutBitMask clear, Microsoft FAT
+     * specification; Windows 98 Resource Kit ch. 10 "How Win.com Determines
+     * Improper Shutdown": ScanDisk at the next start). */
+    struct cache_completion state; OK(cache_completion(&cache,&device,&state));
+    CHECK(state.error==-FS_EIO && state.incomplete);
+    CHECK(volume.readonly && (volume.ro_reasons&FAT_RO_WRITE_ERROR));
+    CHECK(!(fs_rd16(disk+512+2)&0x8000) && !(fs_rd16(disk+(1+32)*512+2)&0x8000));
+}
+static void dosclose_teardown(void) {
+    /* The failed device cannot be flushed: forget it before the detach. */
+    dos_file_cancel(&bridge); CHECK(!pins);
+    vfs_table_destroy(&table); vfs_table_destroy(&native_table);
+    cache_invalidate(&cache,&device,true);
+    volume.readonly=false; volume.ro_reasons=0; volume.readonly_reason=0;
+    (void)vfs_detach(&space,2);
+    for (unsigned i=0;i<VFS_DESCRIPTIONS;i++) CHECK(!space.descriptions[i].refs);
+    vfs_destroy(&space); cache_destroy(&cache); CHECK(!fs_host_contig_live);
+    fail_write=0;
+}
+/* Delete (41h) and rename (56h) of a closed file on the failed volume meet
+ * the volume's recorded write error (a device-class INT 24h), never the
+ * sharing refusal (error 5) of a handle left open. */
+static void dosclose_mutation_refused(unsigned ax,const char *from,const char *to) {
+    path_set(from);
+    if (to) strcpy((char *)guest+0x50300,to);
+    struct dos_file_frame f=frame(ax); f.dx=0x100; f.cx=0; f.es=0x5000; f.di=0x300;
+    unsigned before=callbacks;
+    enum dos_file_result r=dos_file_dispatch(&bridge,&f,DOS_FILE_V86,0x21);
+    if (r!=DOS_FILE_PENDING) fprintf(stderr,"fx-dosclose: %04x %s ax=%u cf=%u (expected the volume's INT 24h)\n",ax,from,f.ax,f.flags&1);
+    CHECK(r==DOS_FILE_PENDING && callbacks==before+1 && (critical_flags_seen&0x10));
+    CHECK(dos_file_complete(&bridge,callback_token,3,&f)==DOS_FILE_DONE && (f.flags&1) && f.ax==83);
+    struct dos_file_frame q=frame(0x5900); q.bx=0; q=call(q); CHECK(q.ax!=5 && q.ax!=32);
+}
+/* Unrelated closes on the failed volume: no error, no INT 24h. */
+static void dosclose_unrelated(unsigned b,unsigned r,unsigned w) {
+    unsigned before=callbacks;
+    struct dos_file_frame f=frame(0x3e00); f.bx=(uint16_t)b;
+    enum dos_file_result result=dos_file_dispatch(&bridge,&f,DOS_FILE_V86,0x21);
+    if (result!=DOS_FILE_DONE || (f.flags&1))
+        fprintf(stderr,"fx-dosclose: close of the committed (unrelated) file failed: %s ax=%u, handle %s\n",
+                result==DOS_FILE_PENDING ? "INT 24h raised" : "error",f.ax,bridge.process[0].handles[b]==255 ? "released" : "kept");
+    CHECK(result==DOS_FILE_DONE && !(f.flags&1) && callbacks==before);
+    close_file(r); close_file(w); CHECK(callbacks==before);
+    f=h50_fcb(0x10,0x900,0);
+    if (f.ax&255) fprintf(stderr,"fx-dosclose: FCB close of the clean file failed: al=%u\n",f.ax&255);
+    CHECK(!(f.ax&255) && callbacks==before);
+    CHECK(!dosclose_open_on("C:/UNREL.DAT") && !dosclose_open_on("C:/OTHER.DAT"));
+}
+/* The owner's close: the JFN is already free when INT 24h reports the
+ * write fault on C:, with Fail allowed and Retry not (AH 09h, DI 0Ah). */
+static void dosclose_owner(unsigned a,unsigned a2) {
+    unsigned before=callbacks;
+    struct dos_file_frame f=frame(0x3e00); f.bx=(uint16_t)a;
+    enum dos_file_result result=dos_file_dispatch(&bridge,&f,DOS_FILE_V86,0x21);
+    if (result!=DOS_FILE_PENDING) fprintf(stderr,"fx-dosclose: owner close returned ax=%u cf=%u\n",f.ax,f.flags&1);
+    CHECK(result==DOS_FILE_PENDING && callbacks==before+1);
+    if (critical_flags_seen!=0x09 || bridge.process[0].handles[a]!=255)
+        fprintf(stderr,"fx-dosclose: owner close INT 24h AH=%02x DI=%02x with the handle %s\n",critical_flags_seen,critical_cause_seen,
+                bridge.process[0].handles[a]==255 ? "released" : "still open (file in use)");
+    CHECK(critical_flags_seen==0x09 && critical_cause_seen==0x0a && bridge.process[0].handles[a]==255);
+    /* A Retry the handler was not offered is Fail: 83, 59h write fault. */
+    CHECK(dos_file_complete(&bridge,callback_token,1,&f)==DOS_FILE_DONE && (f.flags&1) && f.ax==83);
+    struct dos_file_frame q=frame(0x5900); q.bx=0; q=call(q); CHECK(q.ax==29);
+    struct dos_file_far jft=bridge.process[0].jft; CHECK(guest[((uint32_t)jft.seg<<4)+jft.off+a]==255);   /* guest JFT */
+    /* The duplicate shares the SFT; the loss was reported once. */
+    close_file(a2); CHECK(callbacks==before+1 && !dosclose_open_on("C:/LOST.DAT"));
+    /* FCB close of the written FCB file: FCB calls report through AL=FFh and
+     * 59h in this bridge (no INT 24h for any FCB error); the same single
+     * report, write fault 29, and the FCB's SFT freed. */
+    f=h50_fcb(0x10,0x800,0); CHECK((f.ax&255)==255 && callbacks==before+1);
+    q=frame(0x5900); q.bx=0; q=call(q); CHECK(q.ax==29);
+    f=h50_fcb(0x10,0x800,0); CHECK(!(f.ax&255) && callbacks==before+1);   /* closed: closing again is fine */
+}
+static void dosclose_bridge_tests(bool owner_first) {
+    device.logical=false; setup(); cache.writer_online=true; critical_close_expected=true;
+    struct dos_file_frame f;
+    /* Before the failure: OTHER.DAT exists; UNREL.DAT is written and
+     * committed (68h), so all of it is durable; both stay open. */
+    close_file(create_file("C:/OTHER.DAT"));
+    unsigned b=create_file("C:/UNREL.DAT");
+    memset(guest+0x50400,0x42,64); f=transfer_file(0x4000,b,64); CHECK(!(f.flags&1) && f.ax==64);
+    f=frame(0x6800); f.bx=(uint16_t)b; f=call(f); CHECK(!(f.flags&1));
+    f=path_call(0x3d00,"C:/UNREL.DAT"); CHECK(!(f.flags&1)); unsigned r=f.ax;   /* read only */
+    f=path_call(0x3d02,"C:/OTHER.DAT"); CHECK(!(f.flags&1)); unsigned w=f.ax;   /* read/write, never written */
+    f=frame(0x1a00); f.dx=0x1000; f=call(f); CHECK(!(f.flags&1));
+    h50_fcb_name(0x900,"UNREL   DAT",false); f=h50_fcb(0x0f,0x900,0); CHECK(!(f.ax&255));   /* FCB, clean */
+    /* After it: LOST.DAT (and its 45h duplicate) and an FCB file written,
+     * their bytes still waiting for the lazy writer. */
+    unsigned a=create_file("C:/LOST.DAT");
+    memset(guest+0x50400,0x41,64); f=transfer_file(0x4000,a,64); CHECK(!(f.flags&1) && f.ax==64);
+    f=frame(0x4500); f.bx=(uint16_t)a; f=call(f); CHECK(!(f.flags&1)); unsigned a2=f.ax;
+    h50_fcb_name(0x800,"FCBLOST DAT",false); f=h50_fcb(0x16,0x800,0); CHECK(!(f.ax&255));
+    memset(guest+0x51000,'F',128); f=h50_fcb(0x15,0x800,0); CHECK(!(f.ax&255));
+    dosclose_fail_lazy_write();
+    if (owner_first) { dosclose_owner(a,a2); dosclose_unrelated(b,r,w); }
+    else { dosclose_unrelated(b,r,w); dosclose_owner(a,a2); }
+    for (unsigned i=0;i<VFS_HANDLES;i++) CHECK(!table.handles[i]);
+    CHECK(!dosclose_open_on("C:/FCBLOST.DAT"));
+    /* Nothing holds the files: delete and rename meet the volume's state. */
+    dosclose_mutation_refused(0x4100,"C:/LOST.DAT",0);
+    dosclose_mutation_refused(0x5600,"C:/UNREL.DAT","C:/RENAMED.DAT");
+    CHECK(fs_error_device(vfs_delete(&native_table,"C:/LOST.DAT")));
+    CHECK(fs_error_device(vfs_rename(&native_table,"C:/UNREL.DAT","C:/RENAMED.DAT")));
+    dosclose_volume_recorded();
+    critical_close_expected=false; dosclose_teardown(); device.logical=true;
+    printf("PASS fx-dosclose DOS 3Eh/FCB (%s first): owner close retired then reported once (INT 24h write fault, Fail only); ",owner_first ? "owner" : "unrelated");
+    puts("unrelated/clean/read-only closes succeed; nothing left in use; volume error kept for ScanDisk");
+}
+/* The unified IFS (2F/1106h close) over the same failed physical volume. */
+static struct dfv2_call dosclose_ifs(struct dfv2_backend *back,unsigned ax,unsigned di,unsigned cx,struct dfv2_critical *crit) {
+    struct dfv2_call k={.ax=(uint16_t)ax,.es=0x9500,.di=(uint16_t)di,.cx=(uint16_t)cx,.flags=0x202};
+    *crit=(struct dfv2_critical){0};
+    CHECK(back->request(back->arg,DFV2_ROLE_LOCAL,&k,crit)==DOS_FILE_DONE); return k;
+}
+static void dosclose_ifs_sft(unsigned di,const char *name) {
+    strcpy((char *)guest+0x92000+DFV2_SDA_FN1,name);
+    uint8_t *sft=guest+0x95000+di; memset(sft,0,59); fs_wr16(sft,1); fs_wr16(sft+2,2); fs_wr16(sft+0x31,0x2000);
+}
+/* Unrelated IFS closes: the committed file and the clean stamped one. */
+static void dosclose_ifs_unrelated(struct dfv2_backend *back,struct dfv2_ifs *ifs) {
+    struct dfv2_critical crit;
+    struct dfv2_call k=dosclose_ifs(back,0x1106,0x00,0,&crit);
+    if (k.flags&1) fprintf(stderr,"fx-dosclose: IFS close of the committed file: ax=%u raise=%u slot %s\n",k.ax,crit.raise,
+                           ifs->file[0].used ? "kept" : "released");
+    CHECK(!(k.flags&1) && !crit.raise && !ifs->file[0].used && !fs_rd16(guest+0x95000));
+    k=dosclose_ifs(back,0x1106,0x80,0,&crit);
+    if (k.flags&1) fprintf(stderr,"fx-dosclose: IFS close of the clean stamped file: ax=%u raise=%u\n",k.ax,crit.raise);
+    CHECK(!(k.flags&1) && !crit.raise && !ifs->file[2].used && !fs_rd16(guest+0x95080));
+}
+/* The owner's IFS close: slot and SFT count released, then INT 24h (write
+ * fault 29, cause 0Ah, Fail/Abort only; no Retry armed). */
+static void dosclose_ifs_owner(struct dfv2_backend *back,struct dfv2_ifs *ifs) {
+    struct dfv2_critical crit;
+    struct dfv2_call k=dosclose_ifs(back,0x1106,0x40,0,&crit);
+    if (!(k.ax==29 && (crit.ax>>8)==0x09 && !ifs->file[1].used))
+        fprintf(stderr,"fx-dosclose: IFS owner close ax=%u cf=%u raise=%u AH=%02x DI=%02x slot %s, SFT count %u, retry %s\n",
+                k.ax,k.flags&1,crit.raise,crit.ax>>8,crit.di,ifs->file[1].used ? "kept (file in use)" : "released",
+                fs_rd16(guest+0x95040),ifs->retry.armed ? "armed" : "not armed");
+    CHECK((k.flags&1) && k.ax==29 && crit.raise && (crit.ax>>8)==0x09 && (crit.ax&255)==2 && crit.di==0x0a);
+    CHECK(!ifs->file[1].used && !fs_rd16(guest+0x95040) && !ifs->retry.armed);
+}
+static void dosclose_ifs_tests(bool owner_first) {
+    device.logical=false; setup(); cache.writer_online=true;
+    struct dos_unified u={0}; struct dfv2_ifs ifs; struct dfv2_backend back;
+    struct dfv2_layout *l=&u.layout;
+    l->cds=(struct dos_file_far){0,0x9000}; l->cds_count=26; l->cds_stride=88;
+    l->sda=(struct dos_file_far){0,0x9200}; l->sda_bytes=0x78c;
+    l->sft_count=3;
+    for (unsigned i=0;i<3;i++) l->slot[i]=(struct dos_file_far){(uint16_t)(0x40*i),0x9500};
+    l->field[DFV2_DRIVE]=(struct dos_file_far){0x16,0x9200};
+    l->drive_dpb=(struct dos_file_far){0,0x9300}; l->lol=(struct dos_file_far){0,0x9400};
+    memset(guest+0x90000,0,88*26); memset(guest+0x92000,0,0x78c); memset(guest+0x93000,0,26*61); guest[0x92016]=2;
+    for (unsigned g=0;g<3;g+=2) {
+        uint8_t *c=guest+0x90000+88*g;
+        c[0]=(uint8_t)('A'+g); c[1]=':'; c[2]='\\'; fs_wr16(c+0x43,0x4000); fs_wr16(c+0x4f,2);
+        fs_wr16(c+0x47,g ? 0x8800 : 0x9700);
+    }
+    memset(guest+0x97000,0,61); guest[0x97017]=0xf0;
+    struct dfv2_ifs_host host={.mount=query_mount};
+    dfv2_ifs_init(&ifs,&u,&ops,&host,1,fixture_generation); dfv2_ifs_backend(&ifs,&back);
+    u.staged=l; CHECK(!back.prepare(back.arg,DFV2_EVENT_BIND,0x2000,0));
+    back.commit(back.arg,DFV2_EVENT_BIND,0x2000); u.staged=0; CHECK(ifs.active);
+    uint8_t *dta=guest+0x92000+DFV2_SDA_DTA; fs_wr16(dta,0x400); fs_wr16(dta+2,0x5000);
+    struct dfv2_critical crit; struct dfv2_call k;
+    /* Slot 0: IUNREL.DAT created, written and committed (1107h): durable. */
+    dosclose_ifs_sft(0x00,"C:\\IUNREL.DAT");
+    k=dosclose_ifs(&back,0x1117,0x00,0,&crit); CHECK(!(k.flags&1));
+    memset(guest+0x50400,0x55,64); k=dosclose_ifs(&back,0x1109,0x00,64,&crit); CHECK(!(k.flags&1) && k.cx==64);
+    k=dosclose_ifs(&back,0x1107,0x00,0,&crit); CHECK(!(k.flags&1));
+    /* Slot 2: the same file opened again, clean; FreeDOS FcbClose stamps its
+     * SFT with the entry's own date and time (SFT_FDATE) before closing. */
+    dosclose_ifs_sft(0x80,"C:\\IUNREL.DAT");
+    k=dosclose_ifs(&back,0x1116,0x80,0,&crit); CHECK(!(k.flags&1));
+    fs_wr16(guest+0x95080+5,fs_rd16(guest+0x95080+5)|0x4000);
+    /* Slot 1: ILOST.DAT created and written after the commit. */
+    dosclose_ifs_sft(0x40,"C:\\ILOST.DAT");
+    k=dosclose_ifs(&back,0x1117,0x40,0,&crit); CHECK(!(k.flags&1));
+    memset(guest+0x50400,0x4c,64); k=dosclose_ifs(&back,0x1109,0x40,64,&crit); CHECK(!(k.flags&1) && k.cx==64);
+    dosclose_fail_lazy_write();
+    if (owner_first) { dosclose_ifs_owner(&back,&ifs); dosclose_ifs_unrelated(&back,&ifs); }
+    else { dosclose_ifs_unrelated(&back,&ifs); dosclose_ifs_owner(&back,&ifs); }
+    for (unsigned i=0;i<VFS_HANDLES;i++) CHECK(!table.handles[i]);
+    CHECK(!dosclose_open_on("C:/ILOST.DAT") && !dosclose_open_on("C:/IUNREL.DAT"));
+    /* Delete and rename through the redirector meet the volume's state. */
+    strcpy((char *)guest+0x92000+DFV2_SDA_FN1,"C:\\ILOST.DAT");
+    k=(struct dfv2_call){.ax=0x1113}; CHECK(back.request(back.arg,DFV2_ROLE_LOCAL,&k,&crit)==DOS_FILE_DONE);
+    CHECK((k.flags&1) && k.ax!=5 && k.ax!=32 && crit.raise);
+    dosclose_volume_recorded();
+    back.destroy(back.arg); dosclose_teardown(); device.logical=true;
+    printf("PASS fx-dosclose unified IFS 1106h (%s first): owner close releases slot and SFT then reports once (Fail only); ",
+           owner_first ? "owner" : "unrelated");
+    puts("committed and clean stamped closes succeed; volume error kept");
+}
+static void dosclose_tests(void) {
+    dosclose_bridge_tests(false); dosclose_bridge_tests(true); dosclose_ifs_tests(false); dosclose_ifs_tests(true);
+}

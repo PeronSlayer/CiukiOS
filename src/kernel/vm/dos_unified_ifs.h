@@ -93,6 +93,10 @@ struct dfv2_ifs {
     struct dfv2_ifs_search search[DFV2_IFS_SEARCHES];
     struct vfs_request request; struct vfs_wait_info wait; int cleanup_status;
     struct { bool armed; struct dfv2_call call; } retry; /* INT 24h Retry of a device error */
+    /* fx-dosclose: this request's close (1106h) released its slot and SFT
+     * count and reports a write error Retry cannot change: INT 24h with
+     * Fail/Abort only, write fault (or no INT 24h for an O_NOCRIT SFT). */
+    bool close_report;
     uint64_t started;
     struct dfv2_ifs_stats stats;
     struct dfv2_ifs_failure failure[DFV2_IFS_FAILURES];   /* first stats.failed entries */

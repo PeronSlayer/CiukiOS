@@ -88,7 +88,7 @@ or persistent journal is introduced for ordinary files.
 | --- | --- |
 | Ordinary create/mkdir, data write/append, truncate, delete/rmdir, rename/replace, attributes/times, volume label | All accepted changes and dependency state are owned by the cache; live readers see the completed operation. No per-operation stable-media checkpoint. Validation, sharing, permissions and ENOSPC still precede visible success. |
 | Ordinary native/Win32 close | Publish final metadata and release the handle. Do not force a volume sync merely because a handle closes. Report known errors; retain delayed errors after the handle disappears. |
-| Ordinary DOS close on a shared physical FAT volume | Publish SFT times/size and retire references without an unconditional VFS commit. Preserve DOS errors and critical-error retry state. Existing explicit provider seal/commit requirements for a private logical DOS disk are separate and remain durable. |
+| Ordinary DOS close on a shared physical FAT volume | Publish SFT times/size and retire references without an unconditional VFS commit. Preserve DOS errors and critical-error retry state. Existing explicit provider seal/commit requirements for a private logical DOS disk are separate and remain durable. Amended by fx-dosclose: a recorded lazy-write error is reported once, to the owner of the lost change, after the handle is retired (see "Delayed write errors at close"). |
 | Win32 FlushFileBuffers, native fsync/explicit sync, DOS INT 21h AH=68h and Reset Disk | Capture a finite accepted frontier, drain its data and metadata dependencies, flush qualified device caches, and return errors. A file flush may conservatively drain its device, as today. |
 | DOS 6C00h BX bit 14 (0x4000) auto-commit, Win32 FILE_FLAG_WRITE_THROUGH | Each completed modifying call must include its metadata in a successful durable frontier. Preserve short-write/error and DOS retry semantics. NO_BUFFERING alone does not imply a metadata flush. |
 | Volume lock / raw-write lease | Quiesce filesystem writers, drain and invalidate coherent aliases before granting exclusive access. Unlock does not certify future writes. Preserve blockers and managed-system-disk policy. |
@@ -421,3 +421,96 @@ is committed and detached. The QEMU runner waits for it before the hard quit
 of a case whose verdict reads the disk, as a user waits for the lazy writer
 (RK10b) or shuts down before switching off; a case that powers off is
 unchanged and a deliberate power cut is never quiesced.
+
+## Delayed write errors at close (fx-dosclose)
+
+Amendment of 2026-11-27, [fx-dosclose](../directives/fx-dosclose.md), decision
+1 of the fx-vcachefix report. Record and evidence in
+[fx-dosclose](../validation/fx-dosclose.md). Before it, INT 21h 3Eh, the FCB
+close (10h) and the unified IFS close (2F/1106h) of a written file kept the DOS
+handle whenever the volume's device held a recorded (sticky) lazy-write error,
+for an INT 24h Retry that could never succeed. The error is device-wide, so
+after one failed lazy write every later DOS close of a written file on the
+volume failed and kept its file "in use" for DOS and Win32 delete and rename
+until the VM ended; native and Win32 closes reported it on every write-access
+close.
+
+Sources checked (links and line numbers in the validation record):
+
+| ID | Source | Established behaviour |
+| --- | --- | --- |
+| DOS1 | MS-DOS 4.0 source (Microsoft, MIT): `HANDLE.ASM` `$CLOSE`, `CLOSE.ASM` `DOS_CLOSE`/`Free_SFT` | `$CLOSE` releases the JFN before `DOS_Close`: "DOS_Close may return an error. If we see such an error, we report it but the JFN stays closed because DOS_Close always frees the SFT!". `DOS_Close` decrements the SFT count before any disk work; a failed directory read or buffer flush returns error 5 and still frees the SFT; a clean file is "not stamped nor disk looked at". |
+| DOS2 | MS-DOS 4.0 `BUF.ASM` (`FlushBuf`, `CHECKFLUSH`, `BufWrite`), `DISK2.ASM` (`DWRITE`) | A buffer write failure raises INT 24h (Retry and Fail allowed, Ignore for data). Retry repeats the write; Fail returns the error; the buffer is freed before the write "in case write barfs" and stays "free (lost)" after a failure: the error is reported once and does not stick to later operations. |
+| DOS3 | MS-DOS 4.0 `FCBIO.ASM` `$FCB_Close` | Copies the FCB date, time and size into the SFT, then `DOS_Close`; the SFT is freed on every outcome; AL=FFh on error. |
+| FD1 | FreeDOS kernel (the CiukiDOS base): `dosfns.c` `DosClose`, `fcbfns.c` `FcbClose`, `entry.asm` `CriticalError` | The JFN is freed "before any critical error may occur, else e.g. ABORT will try to close the file twice". `FcbClose` stamps the SFT with the FCB's date and time at every close. A Retry the INT 24h did not allow is turned into Fail. |
+| RBIL | Ralf Brown's Interrupt List: INT 21h AH=3Eh, AH=10h, INT 2Fh AX=1106h | Close performs pending writes and updates the directory entry; the redirector decrements the SFT open count at close. |
+| DDK | Windows 95 DDK, IFSMgr `FS_CloseFile` | One FSD entry serves INT 21h 10h/3Eh and Win32 `CloseHandle`; the result is a DOS error code. No retention of the handle after an error is documented. |
+| W32 | Microsoft Learn: `CloseHandle`, system error codes | `CloseHandle` invalidates the handle; failure is FALSE plus `GetLastError`. NT reports a lost write-behind asynchronously (`ERROR_LOST_WRITEBEHIND_DATA`, 596), not to the closing program; comparison only. |
+| RK10d | Windows 98 Resource Kit ch. 10, `wrkc10_6.htm`, "How Win.com Determines Improper Shutdown" | VFAT clears the FAT[1] clean bit while it writes; Win.com runs ScanDisk at the next start when it is clear; a hard sector error leads to ScanDisk with a surface scan. |
+
+Source limits: no primary source found describes how Windows 98 VFAT/VCACHE
+delivers a lazy-write failure to the program that wrote the data (the Resource
+Kit only states that VFAT writes later, RK10b; the DDK `FS_CloseFile` page is
+silent). The rules below therefore take the DOS handle contract from MS-DOS
+(DOS1-DOS3, FD1) — inferred to hold for Windows 98 DOS sessions, whose INT 21h
+calls IFSMgr receives (RK10b) and serves through the same `FS_CloseFile` (DDK)
+— and keep the volume record that Windows 98 uses for ScanDisk (RK10d).
+
+Rules (implemented in `vfs.c`, `dos_storage_request.h`, `dos_file.c`,
+`dos_file_fcb.inc`, `dos_unified_ifs.c`, `fdtable.c`, `posixpath.c`,
+`win32/files.c`):
+
+1. **Owner of the data.** Every description of a shared physical FAT file
+   records, after its own change (write, extension, truncation, set times or
+   attributes, create or truncate at open), the device's accepted publication
+   count while that change is not yet covered by a durable frontier
+   (`vfs_description.lazy_version`; unknown counts as at risk). A recorded
+   lazy-write error reaches a close only when that count is newer than the
+   device's last durable frontier: the change of this description may be lost.
+   Descriptions whose changes were all durable (an explicit commit, 68h,
+   FlushFileBuffers, a completed checkpoint) or that changed nothing are
+   unrelated and close without error. Plain lazy passes that are not
+   checkpoints do not advance the durable frontier, so a change written by such
+   a pass stays at risk (a conservative report, never a missed one).
+2. **Once.** The report clears the description's count: a duplicate handle
+   (45h), the final native release or a second close does not report it again.
+3. **DOS handle retired first.** 3Eh releases the JFN and the SFT reference
+   (and the native handle at the last reference) before the error is
+   reported; FCB close releases the FCB's SFT; the IFS 1106h close decrements
+   the SFT count, releases its slot and closes the native handle (RBIL 1106h).
+   The same applies to an auto-commit (6Ch BX bit 14) and to the timestamp
+   publication on a shared physical volume, when it fails with a device-class
+   error and the device holds a recorded error: no Retry can change that. A
+   timeout, a cancellation, a busy volume, a revocation without a recorded
+   device error (a write-protect tab that may move back) and every failure of
+   a private logical DOS disk (its journal seal protocol) keep the existing
+   INT 24h Retry state.
+4. **DOS error path.** The handle close reports the lost write as INT 24h
+   write fault (AH=09h: write, Fail allowed, Retry not allowed; DI=0Ah; 59h
+   code 29). A Retry reply is Fail (FD1), so the call returns 83 (fail on INT
+   24h) with 59h = 29; Abort ends the program with nothing left to close. An
+   O_NOCRIT handle (6Ch BX bit 13) gets the code without INT 24h. FCB calls in
+   the DOS bridge report through AL=FFh and 59h (29), as every FCB error there.
+5. **Clean closes write nothing.** As MS-DOS `DOS_Close` does not stamp a clean
+   file, the bridge's FCB close publishes the FCB date and time only for a
+   written file, and the IFS close skips a FreeDOS `FcbClose` stamp of a clean
+   shared-volume file whose date and time equal the entry's. A clean close
+   therefore cannot fail on a failed volume.
+6. **Native and Win32.** The same ownership rule replaces the device-wide
+   report in native close and `CloseHandle` (ERROR_IO_DEVICE, 1117, only for
+   the owner); handles are retired as before.
+7. **Volume state unchanged (no silent loss).** The cache keeps the device's
+   error and incomplete debt until the volume is remounted, the FAT volume
+   stays revoked read-only (`FAT_RO_WRITE_ERROR`) and FAT[1] keeps its in-use
+   mark, so ScanDisk runs at the next start (RK10d); the storage writer's
+   drained record still counts the error. Delete and rename of a file whose
+   close reported the error are no longer refused as "in use"; on the failed
+   volume they meet its recorded write error like any other change.
+
+Not changed, decision for the lead: fx-vcache's rule that a physical write
+error stays sticky and revokes the writable volume until it is remounted.
+Windows 98 keeps a FAT volume writable after an I/O error and records it in
+FAT[1] for ScanDisk (HrdErrBitMask, Microsoft FAT specification; RK10d); MS-DOS
+discards the failed buffer after INT 24h (DOS2). Adopting that model changes
+the cache's error state, its checkpoint ordering guarantees and the FAT
+revocation, and is outside this amendment.
