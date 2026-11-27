@@ -575,3 +575,79 @@ These are registry-participant tests using the injected file adapter. They do
 not prove the still-unwired kernel BEGIN/checkpoint publication, final ownership
 file/manifest binding, global COMMIT, retirement or boot admission ordering.
 PREPARE remains diagnostic; installation/admission refusals remain in place.
+
+## Round 9 continuation: SYSTEM checkpoint journal and startup consumer
+
+Comparison with the Resource Kit Appendix C `wrkappc_6.htm` still requires
+effects to come from the selected Install sections. Microsoft's
+[RegFlushKey contract](https://learn.microsoft.com/en-us/windows/win32/api/winreg/nf-winreg-regflushkey)
+separates live publication from completed hive persistence. The new private
+transport carries only an already verified broker checkpoint; it exposes no
+client-supplied replay-plan RPC and does not lift global-effect refusals.
+
+The private call-99 snapshot interface now streams contiguous checkpoint pages
+of at most 4096 bytes under its retained administrator link and exclusive
+SYSTEM store handle. The extent is the existing NDJ1 bound. The kernel verifies
+the envelope's exact selected next/previous manifests, initiating uid, flags,
+header sizes and trailing digest, rechecks retained subjects/input versions,
+and publishes an immutable version-2 BEGIN with the payload extent and full-file
+SHA-256. The version-1 236-byte journal remains readable; version 2 is exactly
+272 bytes. Unknown versions, length/version disagreements and trailing bytes
+refuse. Existing next/old inventories remain bound by the BEGIN seal. The
+kernel streams the payload with its existing 4096-byte buffer; it does not
+allocate or parse whole registry trees. Nested plan/CRG/account semantics
+remain the trusted broker's responsibility, checked before persistence and
+again before seed/replay.
+
+BEGIN also requires the new namespace and previous-package tombstone to be
+free when appropriate. An unrelated directory without a manifest cannot be
+claimed as a transaction's partial cleanup. Failed/unsealed uploads can be
+discarded without live effects. A durable BEGIN survives snapshot close,
+initiator death and service death; its exact inventories/checkpoint stay in
+place. Kernel-only recovery and admission return a pending-recovery error
+until REGISTRY acknowledges completed hive replay. Closing a recovery handle
+does not acknowledge it. Ordinary clients and plain SYSTEM processes cannot
+obtain this recovery capability.
+
+The SYSTEM REGISTRY role can reopen pending recovery without the original
+client endpoint. A fresh, nonreused service-bound token holds store exclusion
+through checkpoint streaming, seed, normal hive loading and owned-object
+replay. OPEN returns the kernel's durable decision and BEGIN-bound payload
+digest; the broker verifies that digest before decoding or touching hives.
+Only a fully validated decision/checkpoint sets the pending-participant state;
+an unrelated I/O/sharing error cannot grant a recovery token. FINISH requires
+the same BEGIN and commit decision returned at OPEN and revalidates the
+on-disk checkpoint and inventories before namespace
+rollback/cleanup and existing retirement barriers. Failure keeps durable
+inputs and the handle for retry; CLOSE releases only the handle. Successful
+retirement schedules the ordinary NDIS rescan.
+
+Production REGISTRY startup and service restart now use this consumer before
+accepting clients. Baseline repair precedes normal CRG loading; private
+maintenance replay flushes the exact captured participants before FINISH.
+Registry Checker whole-hive restoration runs with those hives closed, after
+pending driver-pack recovery. A clean start still loads its registry once.
+Startup refuses/retries on checkpoint, account, seed, load, replay or retirement
+failure. This startup ordering is source-wired and i686-compiled; it has no
+native OS runtime evidence in this lane.
+
+Host evidence distinguishes the boundaries: the actual syscall/SYSTEM/FAT/VFS
+fixture tests envelope storage, fresh/update rollback, five durability cuts,
+streaming, token/role/sharing checks, corruption and foreign-directory safety.
+Its opaque dummy nested records do not demonstrate registry replay. The real
+broker/CRG participant fixture tests genuine encoded checkpoints over an
+injected kernel transport, interrupted upload/read, identity changes,
+BEGIN-bound digest verification and both reported decisions, alongside the
+existing restart/first-slot replay matrix. These are separate fixtures, not a
+joined outer FAT/broker power-cut test.
+
+**The live install coordinator is still incomplete.** `rb_ndp_persist` is a
+private retained-participant helper, but production PREPARE still drops its
+capture; no client action invokes persistence/apply/commit. The new writer
+publishes durable inputs only; it does not publish a bound ownership file or
+package namespace and exposes no forward COMMIT operation. The existing
+local-only install/remove path continues to use version-1 publication. Finish
+ownership/manifest binding, live serialized filesystem/broker apply/commit,
+update/removal and the joined retirement-cut tests before enabling global
+effects. Named destinations, services/helpers, Unicode/INF limits, Win9x/LE,
+3Com structural refusals and remaining mediated stores also remain.

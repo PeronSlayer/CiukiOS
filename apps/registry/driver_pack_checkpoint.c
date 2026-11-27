@@ -202,3 +202,63 @@ int rb_ndp_checkpoint_seed(const struct rb_authority *a,const struct rb_storage 
     }
     return rb_ndp_checkpoint_accounts(a,c);
 }
+
+int rb_ndp_persist(struct rb_ndp_participant *p,struct rb_ndp_store *store,uint32_t lo,uint32_t hi,
+                   const struct rb_ndp_checkpoint *c)
+{
+    if(!store || !store->call || !(lo|hi) || !c) return -EINVAL;
+    int e=rb_ndp_validate(p);if(e) return e;
+    if(memcmp(p->prepared,c->plan.seal,32) || !profile_equal(&p->subject,&c->subject) ||
+       !profile_equal(&p->previous,&c->previous) ||
+       c->flags!=((p->next_manifest?NDS_NEXT:0)|(p->old_manifest?NDS_OLD:0)) ||
+       (p->next_manifest && memcmp(p->next_seal,c->next.seal,32)) ||
+       (p->old_manifest && memcmp(p->old_seal,c->old.seal,32))) return -ESTALE;
+    uint8_t *image=NULL;size_t bytes=0;e=rb_ndp_checkpoint_encode(c,&image,&bytes);
+    for(size_t at=0;!e && at<bytes;) {
+        size_t take=bytes-at;if(take>NDS_PAGE) take=NDS_PAGE;
+        e=rb_ndp_validate(p);if(e) break;
+        struct nds_request r={.version=1,.size=sizeof(r),.action=NDS_CHECKPOINT,.token_lo=lo,.token_hi=hi,
+            .manifest_bytes=(uint32_t)bytes,.offset=(uint32_t)at,.bytes=(uint32_t)take};
+        e=store->call(store->context,p->retained,&r,NULL,NULL,NULL,image+at);at+=take;
+    }
+    if(!e) e=rb_ndp_validate(p);
+    if(!e) {
+        struct nds_request r={.version=1,.size=sizeof(r),.action=NDS_SEAL,.token_lo=lo,.token_hi=hi};
+        e=store->call(store->context,p->retained,&r,NULL,NULL,NULL,NULL);
+    }
+    if(image) memset(image,0,bytes);free(image);return e;
+}
+int rb_ndp_recovery_end(struct rb_ndp_store *store,const struct nds_request *opened,int finish)
+{
+    if(!store || !store->call || !opened || !(opened->token_lo|opened->token_hi) || (finish!=0 && finish!=1)) return -EINVAL;
+    struct nds_request r={.version=1,.size=sizeof(r),.action=finish?NDS_RECOVER_FINISH:NDS_RECOVER_CLOSE,
+        .token_lo=opened->token_lo,.token_hi=opened->token_hi};
+    return store->call(store->context,0,&r,NULL,NULL,NULL,NULL);
+}
+int rb_ndp_recovery_open(struct rb_ndp_store *store,struct nds_request *opened,struct rb_ndp_checkpoint **out)
+{
+    if(!store || !store->call || !opened || !out) return -EINVAL;
+    *out=NULL;*opened=(struct nds_request){.version=1,.size=sizeof(*opened),.action=NDS_RECOVER_OPEN};
+    int e=store->call(store->context,0,opened,NULL,NULL,NULL,NULL);
+    if(e==-ENOENT) { memset(opened,0,sizeof(*opened));return 0; }
+    if(e) return e;
+    uint32_t bytes=opened->manifest_bytes;
+    if(!(opened->token_lo|opened->token_hi) || (opened->flags&~NDS_RECOVER_COMMITTED) ||
+       !bytes || bytes>RB_NDP_CHECKPOINT_MAX) e=-EILSEQ;
+    uint8_t *image=e?NULL:malloc(bytes);if(!e && !image) e=-ENOMEM;
+    for(uint32_t at=0;!e && at<bytes;) {
+        uint32_t take=bytes-at;if(take>NDS_PAGE) take=NDS_PAGE;
+        struct nds_request r={.version=1,.size=sizeof(r),.action=NDS_RECOVER_READ,
+            .token_lo=opened->token_lo,.token_hi=opened->token_hi,.offset=at,.bytes=take};
+        e=store->call(store->context,0,&r,NULL,NULL,NULL,image+at);
+        if(!e && r.bytes!=take) e=-EIO;at+=take;
+    }
+    if(!e) {
+        uint8_t digest[32];sha256(image,bytes,digest);
+        if(memcmp(digest,opened->name,32) || !all_zero(opened->name+32,32)) e=-EILSEQ;
+    }
+    if(!e) e=rb_ndp_checkpoint_decode(image,bytes,out);
+    if(image) memset(image,0,bytes);free(image);
+    if(e) (void)rb_ndp_recovery_end(store,opened,0);
+    return e;
+}

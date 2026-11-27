@@ -131,7 +131,25 @@ static int driver_snapshot(struct process *p,struct security_subject *service,st
     struct nds_request r;
     int e=copy_from_user(&r,tf->ecx,sizeof(r));if(e) return e;
     if(r.version!=1 || r.size!=sizeof(r) || r.reserved0 || r.uid || r.reserved[0] || r.reserved[1] ||
-       r.reserved[2] || r.reserved[3] || !r.generation) return -EINVAL;
+       r.reserved[2] || r.reserved[3]) return -EINVAL;
+    if(NDS_RECOVERY_ACTION(r.action)) {
+        if(r.endpoint || r.generation || r.flags || r.manifest || r.manifest_bytes || r.sources ||
+           r.source_bytes || r.root || r.root_bytes || r.which || r.name[0] ||
+           (r.action==NDS_RECOVER_OPEN && (r.token_lo || r.token_hi)) ||
+           (r.action!=NDS_RECOVER_READ && (r.offset || r.buffer || r.bytes))) return -EINVAL;
+        uint32_t bytes=r.bytes;void *data=0;bool opened=false;
+        if(r.action==NDS_RECOVER_READ) {
+            if(!bytes || bytes>NDS_PAGE) return -EINVAL;
+            data=buffer_alloc(bytes);if(!data) return -ENOMEM;
+        }
+        e=sysvc_pack_registry_recovery(service,&r,data);opened=!e && r.action==NDS_RECOVER_OPEN;
+        if(!e && r.action==NDS_RECOVER_FINISH && ndis_installed_schedule) ndis_installed_schedule();
+        if(!e && data && r.bytes) e=copy_to_user(r.buffer,data,r.bytes);
+        if(!e) e=copy_to_user(tf->ecx,&r,sizeof(r));
+        if(e && opened) { r.action=NDS_RECOVER_CLOSE;(void)sysvc_pack_registry_recovery(service,&r,0); }
+        buffer_free(data,bytes);return e;
+    }
+    if(!r.generation) return -EINVAL;
     struct security_subject *peer=0;
     e=security_subject_acquire_endpoint(p,r.endpoint,r.generation,&peer);if(e) return e;
     e=security_subject_check(peer,(CIUKI_SECURITY_SERVICE_REGISTRY<<16)|1,0);
@@ -171,6 +189,15 @@ static int driver_snapshot(struct process *p,struct security_subject *service,st
         struct sysvc_pack_ops ops={&caller,pack_open,pack_present,pack_busy,pack_qualified};
         if(!e) { e=sysvc_pack_snapshot_open(service,peer,&ops,m,m?0:&device,(const char (*)[192])sources,&r);opened=!e; }
         if(cwd) release(cwd);
+    } else if(!e && (r.action==NDS_CHECKPOINT || r.action==NDS_SEAL)) {
+        if(r.flags || r.manifest || r.sources || r.source_bytes || r.root || r.root_bytes || r.which || r.name[0] ||
+           (r.action==NDS_SEAL && (r.manifest_bytes || r.offset || r.buffer || r.bytes))) e=-EINVAL;
+        if(!e && r.action==NDS_CHECKPOINT) {
+            if(!r.bytes || r.bytes>NDS_PAGE) e=-EINVAL;
+            if(!e) { data=buffer_alloc(r.bytes);if(!data) e=-ENOMEM; }
+            if(!e) e=copy_from_user(data,r.buffer,r.bytes);
+            if(!e) e=sysvc_pack_checkpoint(service,peer,&r,data);
+        } else if(!e) e=sysvc_pack_checkpoint_seal(service,peer,&r);
     } else if(!e && (r.action==NDS_READ || r.action==NDS_CLOSE)) {
         if(r.flags || r.manifest || r.manifest_bytes || r.sources || r.source_bytes || r.root || r.root_bytes ||
            (r.action==NDS_CLOSE && (r.which || r.offset || r.buffer || r.bytes || r.name[0]))) e=-EINVAL;

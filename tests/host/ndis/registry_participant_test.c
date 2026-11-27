@@ -231,6 +231,73 @@ static struct rb_ndp_checkpoint *small_checkpoint(const struct rb_ndp_checkpoint
     }
     return small;
 }
+struct checkpoint_transport {
+    uint8_t *image,digest[32];uint32_t bytes,written;
+    unsigned calls,fail,closes,seals,finishes;
+    int opened,committed,short_read,bad_hash,mutate;
+};
+static int checkpoint_call(void *ctx,uintptr_t lease,struct nds_request *r,const void *m,const void *s,const char *root,void *out)
+{
+    struct checkpoint_transport *t=ctx;assert(!m && !s && !root);
+    if(++t->calls==t->fail) return -EIO;
+    if(r->action==NDS_CHECKPOINT) {
+        assert(lease && r->token_lo==31 && r->token_hi==1 && r->bytes && r->bytes<=NDS_PAGE && out);
+        if(!t->image) { t->bytes=r->manifest_bytes;t->image=malloc(t->bytes);if(!t->image) return -ENOMEM; }
+        assert(r->manifest_bytes==t->bytes && r->offset==t->written && r->bytes<=t->bytes-t->written);
+        memcpy(t->image+t->written,out,r->bytes);t->written+=r->bytes;
+        if(t->mutate) { t->mutate=0;peers[lease-1].account_generation++; }
+        return 0;
+    }
+    if(r->action==NDS_SEAL) {
+        assert(lease && t->written==t->bytes);t->seals++;sha256(t->image,t->bytes,t->digest);return 0;
+    }
+    assert(!lease);
+    if(r->action==NDS_RECOVER_OPEN) {
+        if(!t->seals) return -ENOENT;
+        assert(!t->opened);t->opened=1;r->token_lo=31;r->token_hi=1;r->manifest_bytes=t->bytes;
+        r->flags=t->committed?NDS_RECOVER_COMMITTED:0;memcpy(r->name,t->digest,32);
+        if(t->bad_hash) r->name[0]^=1;return 0;
+    }
+    assert(t->opened && r->token_lo==31 && r->token_hi==1);
+    if(r->action==NDS_RECOVER_READ) {
+        assert(r->offset<t->bytes && r->bytes<=t->bytes-r->offset && r->bytes<=NDS_PAGE);
+        memcpy(out,t->image+r->offset,r->bytes);if(t->short_read) r->bytes--;return 0;
+    }
+    if(r->action==NDS_RECOVER_CLOSE) { t->closes++;t->opened=0;return 0; }
+    assert(r->action==NDS_RECOVER_FINISH);t->finishes++;t->opened=0;return 0;
+}
+static void checkpoint_wire(struct rb_ndp_participant *p,const struct rb_ndp_checkpoint *c)
+{
+    struct checkpoint_transport t={0};struct rb_ndp_store store={&t,checkpoint_call};
+    struct nds_request opened;struct rb_ndp_checkpoint *decoded=NULL;
+    assert(!rb_ndp_recovery_open(&store,&opened,&decoded) && !decoded && !opened.token_lo);
+    t.calls=0;t.fail=2;
+    assert(rb_ndp_persist(p,&store,31,1,c)==-EIO && !t.seals && broker.busy);
+    free(t.image);memset(&t,0,sizeof(t));
+    struct rb_identity identity=peers[p->retained-1];t.mutate=1;
+    assert(rb_ndp_persist(p,&store,31,1,c)==-ESTALE && t.calls==1 && !t.seals && broker.busy);
+    peers[p->retained-1]=identity;free(t.image);memset(&t,0,sizeof(t));
+    assert(!rb_ndp_persist(p,&store,31,1,c) && t.seals==1 && broker.busy);
+    uint8_t *expected=NULL;size_t bytes=0;assert(!rb_ndp_checkpoint_encode(c,&expected,&bytes));
+    assert(bytes==t.bytes && !memcmp(expected,t.image,bytes));free(expected);
+    for(unsigned bad=0;bad<4;bad++) {
+        t.short_read=bad==0;t.bad_hash=bad==1;t.fail=bad==2?t.calls+3:0;
+        if(bad==3) { t.image[t.bytes-40]^=1;reseal_checkpoint(t.image,t.bytes); }
+        unsigned closes=t.closes;
+        assert(rb_ndp_recovery_open(&store,&opened,&decoded)==(bad==0 || bad==2?-EIO:-EILSEQ));
+        assert(!decoded && !t.opened && t.closes==closes+1 && broker.busy);
+        if(bad==3) { t.image[t.bytes-40]^=1;reseal_checkpoint(t.image,t.bytes); }
+    }
+    t.short_read=t.bad_hash=0;t.fail=0;
+    for(unsigned decision=0;decision<2;decision++) {
+        t.committed=(int)decision;assert(!rb_ndp_recovery_open(&store,&opened,&decoded));
+        assert(decoded && opened.flags==(decision?NDS_RECOVER_COMMITTED:0) && !memcmp(decoded->plan.seal,c->plan.seal,32));
+        rb_ndp_checkpoint_drop(decoded);decoded=NULL;
+        assert(!rb_ndp_recovery_end(&store,&opened,decision));assert(!t.opened);
+    }
+    assert(t.finishes==1);free(t.image);
+    printf("PASS checkpoint coordinator wire: live retained participant, bounded pages, frozen identities, interrupted upload/read, BEGIN-bound digest before decode, both kernel decisions, close/finish\n");
+}
 static void checkpoint_codec(struct rb_ndp_checkpoint *c)
 {
     uint8_t *image=NULL,*again=NULL;size_t bytes=0,n=0;struct rb_ndp_checkpoint *decoded=NULL;
@@ -412,6 +479,7 @@ static void first_profile_baselines(struct rb_ndp_participant *p,const struct nd
         assert(!wr_hive_at(&server,p->view.roots[i].key->hive)->dirty);
     }
     checkpoint_codec(c);
+    checkpoint_wire(p,c);
     rb_ndp_checkpoint_drop(c);c=NULL;
     unsigned cuts=0;
     for(unsigned cut=1;;cut++) {

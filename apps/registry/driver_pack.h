@@ -75,6 +75,7 @@ void rb_ndp_checkpoint_drop(struct rb_ndp_checkpoint *);
  * complete baseline CRGs, participant set and the outer SHA-256. These are
  * SYSTEM-store inputs, never an uploaded replay capability. */
 #define RB_NDP_CHECKPOINT_MAX (3u*(W32R_TEXT+40u)+2u*sizeof(struct ndp_manifest)+sizeof(struct ndp_reg_plan)+1024u)
+_Static_assert(RB_NDP_CHECKPOINT_MAX==NDS_CHECKPOINT_MAX,"shared checkpoint bound");
 int rb_ndp_checkpoint_encode(const struct rb_ndp_checkpoint *,uint8_t **,size_t *);
 int rb_ndp_checkpoint_decode(const uint8_t *,size_t,struct rb_ndp_checkpoint **);
 /* Restart ignores dead process/session tokens, but rechecks the committed
@@ -91,4 +92,12 @@ int rb_ndp_checkpoint_seed(const struct rb_authority *,const struct rb_storage *
  * Holds broker maintenance/serialization until close; requires the trusted
  * outer coordinator's recovery decision and immutable checkpoint lifetime. */
 int rb_ndp_resume(struct rb_broker *,const struct rb_ndp_checkpoint *,struct rb_ndp_participant *);
+/* Trusted coordinator helpers. Persist only while the verified participant
+ * and kernel snapshot are retained. Recovery OPEN keeps store exclusion
+ * through seed/load/replay and FINISH (durable hive acknowledgement).
+ * No caller RPC accepts a checkpoint or replay plan. */
+int rb_ndp_persist(struct rb_ndp_participant *,struct rb_ndp_store *,uint32_t lo,uint32_t hi,
+                   const struct rb_ndp_checkpoint *);
+int rb_ndp_recovery_open(struct rb_ndp_store *,struct nds_request *,struct rb_ndp_checkpoint **);
+int rb_ndp_recovery_end(struct rb_ndp_store *,const struct nds_request *,int finish);
 #endif

@@ -132,6 +132,11 @@ extern int acct_sys_driver_store(struct nds_request *,const void *,const void *,
 static int pack_call(void *ctx,uintptr_t lease,struct nds_request *r,const void *manifest,
                      const void *sources,const char *root,void *out)
 {
+    if(!lease && NDS_RECOVERY_ACTION(r->action)) {
+        if(!acct_sys_driver_store) return -EOPNOTSUPP;
+        r->endpoint=0;r->generation=0;
+        return acct_sys_driver_store(r,manifest,sources,root,out);
+    }
     struct rb_kernel *k=ctx;struct rb_kernel_link *l=link(k,lease);struct ciuki_credential c;
     int e=peer(k,l,&c);if(e) return e;
     if(!acct_sys_driver_store) return -EOPNOTSUPP;

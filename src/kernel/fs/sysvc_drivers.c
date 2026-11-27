@@ -33,6 +33,8 @@
 #endif
 _Static_assert(sizeof(struct ndp_manifest) == CIUKI_DRIVER_PACK_MANIFEST_BYTES, "driver pack manifest ABI");
 _Static_assert(NDP_FILES == CIUKI_DRIVER_PACK_FILES, "driver pack file bound");
+_Static_assert(NDS_CHECKPOINT_MAX==3u*(4u*1024u*1024u+40u)+2u*sizeof(struct ndp_manifest)+sizeof(struct ndp_reg_plan)+1024u,
+               "private checkpoint extent bound");
 #define COPY_BYTES 4096u
 #define PACK_JOURNAL "_ndp.transaction"
 #define PACK_LOCK "_ndp.lock"
@@ -43,8 +45,12 @@ struct pack_begin {
     uint32_t version, size, removing;
     char next[64], previous[64];
     uint8_t next_seal[32], previous_seal[32], seal[32];
+    uint32_t checkpoint_bytes;
+    uint8_t checkpoint_hash[32];
 };
-_Static_assert(sizeof(struct pack_begin) == 236, "driver pack begin record");
+#define PACK_BEGIN_V1 236u
+_Static_assert(offsetof(struct pack_begin,checkpoint_bytes) == PACK_BEGIN_V1, "v1 journal prefix");
+_Static_assert(sizeof(struct pack_begin) == 272, "driver pack begin record");
 
 /* One heap area per request (a vfs_table alone is about 20 KiB). path is the
  * helpers' scratch; callers keep their own paths in stage/final/pattern. */
@@ -63,6 +69,9 @@ struct store {
     struct ndp_manifest observed;
     uint8_t buffer[COPY_BYTES];
     struct pack_begin begin;
+    bool registry_ready;
+    bool registry_forward;
+    bool registry_pending;
 };
 static void sysvc_pack_snapshot_reap(void);
 static void reason_set(char reason[SYSVC_REASON], const char *text)
@@ -138,6 +147,44 @@ static int read_blob(struct store *st, const char *directory, const char *name, 
     int closed = sysvc_error(vfs_close(&st->t, fd));
     if (!e) e = closed;
     return e;
+}
+static void begin_hash(const struct pack_begin *b,uint8_t digest[32])
+{
+    struct sha256_ctx hash;sha256_init(&hash);
+    sha256_update(&hash,b,offsetof(struct pack_begin,seal));
+    if(b->version==2) sha256_update(&hash,&b->checkpoint_bytes,sizeof(*b)-PACK_BEGIN_V1);
+    sha256_final(&hash,digest);
+}
+static int read_begin(struct store *st)
+{
+    memset(&st->begin,0,sizeof(st->begin));
+    int e=read_blob(st,PACK_JOURNAL,"begin.ndp",&st->begin,PACK_BEGIN_V1);
+    if(e==-EINVAL) {
+        e=read_blob(st,PACK_JOURNAL,"begin.ndp",&st->begin,sizeof(st->begin));
+        if(!e && st->begin.version!=2) e=-EILSEQ;
+    } else if(!e && st->begin.version!=1) e=-EILSEQ;
+    return e;
+}
+/* Stream the immutable payload; no full-hive allocation in the kernel. */
+static int checkpoint_hash(struct store *st,uint32_t bytes,uint8_t digest[32])
+{
+    if(!bytes || bytes>NDS_CHECKPOINT_MAX) return -EILSEQ;
+    int e=entry_path(st,PACK_JOURNAL,"checkpoint.ndp",st->path);
+    int fd=e?e:vfs_open(&st->t,st->path,VFS_READ,VFS_DENY_WRITE,0);
+    if(fd<0) return sysvc_error(fd);
+    struct fat_entry entry;uint64_t position;
+    e=sysvc_error(vfs_handle_stat(&st->t,fd,&entry,&position));
+    if(!e && entry.size!=bytes) e=-EILSEQ;
+    struct sha256_ctx hash;sha256_init(&hash);
+    uint32_t at=0;
+    while(!e && at<bytes) {
+        size_t got=0,want=bytes-at;if(want>sizeof(st->buffer)) want=sizeof(st->buffer);
+        e=sysvc_error(vfs_read(&st->t,fd,st->buffer,want,&got));
+        if(!e && got!=want) e=-EIO;
+        if(!e) { sha256_update(&hash,st->buffer,got);at+=(uint32_t)got; }
+    }
+    int closed=sysvc_error(vfs_close(&st->t,fd));if(!e) e=closed;
+    if(!e) sha256_final(&hash,digest);return e;
 }
 /* One whole record: a valid manifest image (manifest, remove, transaction). */
 static int read_record(struct store *st, const char *directory, const char *name, struct ndp_manifest *m)
@@ -253,7 +300,7 @@ static int journal_clear(struct store *st)
      * cleanup into a rollback after its old package had already been deleted. */
     int e = remove_entry(st, PACK_JOURNAL, "begin.ndp");
     if (!e) e = pack_barrier(st, "journal-retired");
-    const char *files[] = { "begin.tmp", "commit.tmp", "commit.ndp", "new.ndp", "old.ndp" };
+    const char *files[] = { "begin.tmp", "commit.tmp", "commit.ndp", "new.ndp", "old.ndp", "checkpoint.tmp", "checkpoint.ndp" };
     for (unsigned i = 0; !e && i < sizeof(files)/sizeof(files[0]); i++) e = remove_entry(st, PACK_JOURNAL, files[i]);
     if (!e) {
         e = entry_path(st, PACK_JOURNAL, 0, st->path);
@@ -268,12 +315,13 @@ static int verify_directory(struct store *, const char *, const struct ndp_manif
  * from sealed, SYSTEM-only immutable records, never a directory scan. */
 static int journal_recover(struct store *st)
 {
+    st->registry_pending=false;
     int present = directory_present(st, PACK_JOURNAL);
     if (present <= 0) return present;
     int e = pack_barrier(st, "recover-enter");
     if (e) return e;
     struct pack_begin *b = &st->begin;
-    e = read_blob(st, PACK_JOURNAL, "begin.ndp", b, sizeof(*b));
+    e = read_begin(st);
     if (e == -ENOENT) {
         /* BEGIN was never published: discard only a stage whose immutable
          * transaction inventory agrees with the fully written new plan. */
@@ -292,8 +340,8 @@ static int journal_recover(struct store *st)
     }
     if (e) return e;
     uint8_t digest[32], committed[32];
-    sha256(b, offsetof(struct pack_begin, seal), digest);
-    if (b->version != 1 || b->size != sizeof(*b) || b->removing > 1 ||
+    begin_hash(b,digest);
+    if ((b->version!=1 && b->version!=2) || b->size!=(b->version==1?PACK_BEGIN_V1:sizeof(*b)) || b->removing > 1 ||
         !terminated_name(b->next) || !terminated_name(b->previous) ||
         memcmp(digest, b->seal, 32) || (!b->removing && !ndp_component(b->next)) ||
         (b->previous[0] && !ndp_component(b->previous)) || (b->removing && (!b->previous[0] || b->next[0]))) return -EILSEQ;
@@ -313,6 +361,15 @@ static int journal_recover(struct store *st)
     if (e && e != -ENOENT) return e;
     if (!e && memcmp(committed, b->seal, 32)) return -EILSEQ;
     bool commit = !e;
+    if(b->version==2) {
+        e=checkpoint_hash(st,b->checkpoint_bytes,digest);
+        if(e || memcmp(digest,b->checkpoint_hash,32)) return e?e:-EILSEQ;
+        st->registry_forward=commit;
+        st->registry_pending=true;
+        /* Namespace replay/retirement must follow durable registry replay.
+         * COMMIT still selects the decision; the broker cannot supply it. */
+        if(!st->registry_ready) return -EAGAIN;
+    }
     if (commit) {
         if (!b->removing && (e = record_matches(st, b->next, b->next_seal))) return e;
         if (!b->removing && (e = verify_directory(st, b->next, &st->scratch))) return e;
@@ -337,7 +394,7 @@ static int journal_recover(struct store *st)
 static int journal_begin(struct store *st, const struct ndp_manifest *m, bool replacing, bool removing)
 {
     struct pack_begin *b = &st->begin;
-    memset(b, 0, sizeof(*b)); b->version = 1; b->size = sizeof(*b); b->removing = removing;
+    memset(b, 0, sizeof(*b)); b->version = 1; b->size = PACK_BEGIN_V1; b->removing = removing;
     if (!removing) { memcpy(b->next, m->package, sizeof(b->next)); memcpy(b->next_seal, m->seal, 32); }
     if (replacing) { memcpy(b->previous, st->previous.package, sizeof(b->previous)); memcpy(b->previous_seal, st->previous.seal, 32); }
     sha256(b, offsetof(struct pack_begin, seal), b->seal);
@@ -345,7 +402,7 @@ static int journal_begin(struct store *st, const struct ndp_manifest *m, bool re
     if (!e) e = sysvc_error(vfs_mkdir(&st->t, st->path, 0));
     if (!e && !removing) e = write_new(st, PACK_JOURNAL, "new.ndp", m, m->size);
     if (!e && replacing) e = write_new(st, PACK_JOURNAL, "old.ndp", &st->previous, st->previous.size);
-    if (!e) e = write_new(st, PACK_JOURNAL, "begin.tmp", b, sizeof(*b));
+    if (!e) e = write_new(st, PACK_JOURNAL, "begin.tmp", b, b->size);
     if (!e) e = pack_barrier(st, "begin-prepared");
     char a[FS_PATH_BYTES], c[FS_PATH_BYTES];
     if (!e) e = entry_path(st, PACK_JOURNAL, "begin.tmp", a);
@@ -693,6 +750,10 @@ struct pack_snapshot {
     uint64_t token;
     unsigned flags;
     bool staged;
+    bool journal, recovery, finish_started, recovery_forward;
+    uint8_t recovery_begin[32];
+    uint32_t checkpoint_bytes,checkpoint_written;
+    struct sha256_ctx checkpoint_digest;
     struct ndp_manifest next;
     struct frozen_pack packs[2];
 };
@@ -712,7 +773,8 @@ static int snapshot_drop(struct pack_snapshot *p)
         for(unsigned j=0;j<p->packs[i].count;j++) vfs_version_unpin(&p->packs[i].files[j].pin);
         vfs_table_destroy(&p->packs[i].table);
     }
-    if(p->staged) e=cleanup_owned(p->store,p->store->stage,&p->next);
+    if(p->journal && !p->recovery) e=journal_recover(p->store);
+    if(!e && p->staged && !p->recovery) e=cleanup_owned(p->store,p->store->stage,&p->next);
     store_close(p->store);
     security_subject_put(p->initiator);security_subject_put(p->service);
     fs_contig_free(p,sizeof(*p));return e;
@@ -721,7 +783,8 @@ static int snapshot_drop(struct pack_snapshot *p)
  * subjects prevent PID/endpoint reuse from reviving an abandoned snapshot. */
 static void sysvc_pack_snapshot_reap(void)
 {
-    if(snapshot_busy || !snapshot || (security_subject_live(snapshot->service) && security_subject_live(snapshot->initiator))) return;
+    if(snapshot_busy || !snapshot || (security_subject_live(snapshot->service) &&
+       (snapshot->recovery || security_subject_live(snapshot->initiator)))) return;
     snapshot_busy=true;
     struct pack_snapshot *p=snapshot;snapshot=0;(void)snapshot_drop(p);
     snapshot_busy=false;
@@ -760,6 +823,7 @@ static int snapshot_match(struct security_subject *service,struct security_subje
 {
     if(!snapshot_service(service)) return -EPERM;
     if(!snapshot || snapshot->service!=service || snapshot->token!=((uint64_t)r->token_hi<<32|r->token_lo)) return -ESTALE;
+    if(snapshot->recovery) return initiator?-EACCES:0;
     int e=security_subject_same_link(snapshot->initiator,initiator);
     if(e!=1) return e<0?e:-EACCES;
     return 0;
@@ -841,7 +905,7 @@ int sysvc_pack_snapshot_read(struct security_subject *service,struct security_su
     if(snapshot_busy) return -EBUSY;
     int e=snapshot_match(service,initiator,r);if(e) return e;
     e=snapshot_current(snapshot);if(e) return e;
-    if(r->which>1 || !terminated_name(r->name) || !ndp_component(r->name) ||
+    if(snapshot->recovery || r->which>1 || !terminated_name(r->name) || !ndp_component(r->name) ||
        !out || !r->bytes || r->bytes>NDS_PAGE || !(snapshot->flags&(r->which?NDS_OLD:NDS_NEXT))) return -EINVAL;
     struct frozen_pack *f=&snapshot->packs[r->which];unsigned i=0;
     while(i<f->count && !equal(f->files[i].name,r->name)) i++;
@@ -868,4 +932,216 @@ int sysvc_pack_snapshot_close(struct security_subject *service,struct security_s
     if(snapshot_busy) return -EBUSY;
     int e=snapshot_match(service,initiator,r);if(e) return e;
     snapshot_busy=true;struct pack_snapshot *p=snapshot;snapshot=0;e=snapshot_drop(p);snapshot_busy=false;return e;
+}
+
+static uint32_t checkpoint_u32(const uint8_t *p)
+{ return (uint32_t)p[0]|(uint32_t)p[1]<<8|(uint32_t)p[2]<<16|(uint32_t)p[3]<<24; }
+static int checkpoint_read(struct store *st,const char *name,uint32_t offset,void *out,size_t bytes)
+{
+    int e=entry_path(st,PACK_JOURNAL,name,st->path);
+    int fd=e?e:vfs_open(&st->t,st->path,VFS_READ,VFS_DENY_WRITE,0);
+    if(fd<0) return sysvc_error(fd);
+    uint64_t position;size_t got=0;
+    e=sysvc_error(vfs_seek(&st->t,fd,offset,VFS_SEEK_SET,&position));
+    if(!e) e=sysvc_error(vfs_read(&st->t,fd,out,bytes,&got));
+    if(!e && got!=bytes) e=-EIO;
+    int closed=sysvc_error(vfs_close(&st->t,fd));return e?e:closed;
+}
+/* Bind the trusted broker's NDJ1 envelope to this exact kernel selection.
+ * The broker validates all nested plan/CRG/account semantics before SEAL and
+ * again before recovery. The kernel never grants an uploaded plan authority. */
+static int checkpoint_selection(struct pack_snapshot *p)
+{
+    struct store *st=p->store;uint8_t h[64],digest[32],saved[32];
+    int e=checkpoint_read(st,"checkpoint.tmp",0,h,sizeof(h));if(e) return e;
+    uint32_t next=p->flags&NDS_NEXT?p->next.size:0,old=p->flags&NDS_OLD?st->previous.size:0;
+    uint32_t count=checkpoint_u32(h+20),bytes=p->checkpoint_bytes;
+    if(bytes<64u+360u+next+old+308860u+64u+40u+32u ||
+       memcmp(h,"NDJ1",4) || checkpoint_u32(h+4)!=1 || checkpoint_u32(h+8)!=64 ||
+       checkpoint_u32(h+12)!=bytes || checkpoint_u32(h+16)!=p->flags || !count || count>3 ||
+       checkpoint_u32(h+24)!=next || checkpoint_u32(h+28)!=old || checkpoint_u32(h+32)!=308860 ||
+       checkpoint_u32(h+36)!=180 || checkpoint_u32(h+40)!=64) return -EILSEQ;
+    for(unsigned i=44;i<64;i++) if(h[i]) return -EILSEQ;
+    e=checkpoint_read(st,"checkpoint.tmp",64,h,4);if(e) return e;
+    if(checkpoint_u32(h)!=security_subject_credential(p->initiator)->uid) return -ESTALE;
+    uint32_t offset=424;
+    for(unsigned which=0;which<2;which++) {
+        const struct ndp_manifest *m=which?&st->previous:&p->next;uint32_t n=which?old:next;
+        for(uint32_t at=0;at<n;) {
+            size_t take=n-at;if(take>sizeof(st->buffer)) take=sizeof(st->buffer);
+            e=checkpoint_read(st,"checkpoint.tmp",offset+at,st->buffer,take);if(e) return e;
+            if(memcmp(st->buffer,(const uint8_t *)m+at,take)) return -ESTALE;
+            at+=(uint32_t)take;
+        }
+        offset+=n;
+    }
+    /* Verify NDJ1's own trailing digest independently of the outer BEGIN hash. */
+    struct sha256_ctx hash;sha256_init(&hash);
+    for(uint32_t at=0;at<bytes-32;) {
+        size_t take=bytes-32-at;if(take>sizeof(st->buffer)) take=sizeof(st->buffer);
+        e=checkpoint_read(st,"checkpoint.tmp",at,st->buffer,take);if(e) return e;
+        sha256_update(&hash,st->buffer,take);at+=(uint32_t)take;
+    }
+    sha256_final(&hash,digest);
+    e=checkpoint_read(st,"checkpoint.tmp",bytes-32,saved,32);
+    return e?e:memcmp(saved,digest,32)?-EILSEQ:0;
+}
+int sysvc_pack_checkpoint(struct security_subject *service,struct security_subject *initiator,
+                           struct nds_request *r,const void *data)
+{
+    if(snapshot_busy) return -EBUSY;
+    int e=snapshot_match(service,initiator,r);if(e) return e;
+    struct pack_snapshot *p=snapshot;struct store *st=p->store;
+    if(p->recovery || !data || !r->bytes || r->bytes>NDS_PAGE || !r->manifest_bytes ||
+       r->manifest_bytes>NDS_CHECKPOINT_MAX || r->offset!=p->checkpoint_written ||
+       r->offset>r->manifest_bytes || r->bytes>r->manifest_bytes-r->offset ||
+       (p->checkpoint_bytes && p->checkpoint_bytes!=r->manifest_bytes)) return -EINVAL;
+    e=snapshot_current(p);if(e) return e;
+    /* A failed append/flush is terminal for this upload. It cannot silently
+     * resume at an uncertain offset or replace a published BEGIN. */
+    if(p->journal && !p->checkpoint_bytes) return -ESTALE;
+    snapshot_busy=true;
+    if(!p->journal) {
+        e=entry_path(st,PACK_JOURNAL,0,st->path);
+        if(!e) e=sysvc_error(vfs_mkdir(&st->t,st->path,0));
+        if(!e) {
+            p->journal=true;p->checkpoint_bytes=r->manifest_bytes;
+            sha256_init(&p->checkpoint_digest);
+            if(p->flags&NDS_NEXT) e=write_new(st,PACK_JOURNAL,"new.ndp",&p->next,p->next.size);
+            if(!e && (p->flags&NDS_OLD)) e=write_new(st,PACK_JOURNAL,"old.ndp",&st->previous,st->previous.size);
+        }
+    }
+    if(!e) e=entry_path(st,PACK_JOURNAL,"checkpoint.tmp",st->path);
+    int fd=e?e:vfs_open(&st->t,st->path,VFS_WRITE|(r->offset?0:VFS_CREATE|VFS_EXCLUSIVE),VFS_DENY_ALL,0);
+    if(fd<0) e=sysvc_error(fd);
+    uint64_t position;size_t done=0;
+    if(!e) e=sysvc_error(vfs_seek(&st->t,fd,r->offset,VFS_SEEK_SET,&position));
+    if(!e) e=sysvc_error(vfs_write(&st->t,fd,data,r->bytes,&done));
+    if(!e && done!=r->bytes) e=-EIO;
+    if(!e) e=sysvc_error(vfs_commit(&st->t,fd));
+    if(fd>=0) { int closed=sysvc_error(vfs_close(&st->t,fd));if(!e) e=closed; }
+    if(!e) e=snapshot_match(service,initiator,r);
+    if(!e) e=snapshot_current(p);
+    if(!e) { sha256_update(&p->checkpoint_digest,data,r->bytes);p->checkpoint_written+=r->bytes; }
+    else if(p->journal) p->checkpoint_bytes=0;
+    snapshot_busy=false;return e;
+}
+int sysvc_pack_checkpoint_seal(struct security_subject *service,struct security_subject *initiator,struct nds_request *r)
+{
+    if(snapshot_busy) return -EBUSY;
+    int e=snapshot_match(service,initiator,r);if(e) return e;
+    struct pack_snapshot *p=snapshot;struct store *st=p->store;
+    if(p->recovery || !p->journal || !p->checkpoint_bytes || p->checkpoint_written!=p->checkpoint_bytes) return -EINVAL;
+    e=snapshot_current(p);if(e) return e;
+    snapshot_busy=true;e=checkpoint_selection(p);
+    /* BEGIN reserves only the selected package namespace. Without this
+     * check, rollback of a not-yet-published fresh install could mistake an
+     * existing unrelated directory without a manifest for partial cleanup. */
+    if(!e && (p->flags&NDS_NEXT) && (!(p->flags&NDS_OLD) || !equal(p->next.package,st->previous.package))) {
+        e=directory_present(st,p->next.package);if(e>0) e=-EEXIST;
+    }
+    if(!e && (p->flags&NDS_OLD)) {
+        char backup[80];size_t n=strlen(st->previous.package);
+        memcpy(backup,st->previous.package,n);memcpy(backup+n,".remove",8);
+        e=directory_present(st,backup);if(e>0) e=-EEXIST;
+    }
+    char a[FS_PATH_BYTES],b[FS_PATH_BYTES];
+    if(!e) e=entry_path(st,PACK_JOURNAL,"checkpoint.tmp",a);
+    if(!e) e=entry_path(st,PACK_JOURNAL,"checkpoint.ndp",b);
+    if(!e) e=sysvc_error(vfs_rename(&st->t,a,b));
+    struct pack_begin *begin=&st->begin;
+    if(!e) {
+        memset(begin,0,sizeof(*begin));begin->version=2;begin->size=sizeof(*begin);
+        begin->removing=!(p->flags&NDS_NEXT);begin->checkpoint_bytes=p->checkpoint_bytes;
+        sha256_final(&p->checkpoint_digest,begin->checkpoint_hash);
+        uint8_t actual[32];e=checkpoint_hash(st,p->checkpoint_bytes,actual);
+        if(!e && memcmp(actual,begin->checkpoint_hash,32)) e=-ESTALE;
+        if(p->flags&NDS_NEXT) { memcpy(begin->next,p->next.package,64);memcpy(begin->next_seal,p->next.seal,32); }
+        if(p->flags&NDS_OLD) { memcpy(begin->previous,st->previous.package,64);memcpy(begin->previous_seal,st->previous.seal,32); }
+        begin_hash(begin,begin->seal);
+    }
+    if(!e) e=write_new(st,PACK_JOURNAL,"begin.tmp",begin,sizeof(*begin));
+    if(!e) e=pack_barrier(st,"checkpoint-prepared");
+    if(!e) e=snapshot_match(service,initiator,r);
+    if(!e && !sysvc_admin(initiator)) e=-EPERM;
+    if(!e) e=snapshot_current(p);
+    if(!e) {
+        uint8_t actual[32];e=checkpoint_hash(st,begin->checkpoint_bytes,actual);
+        if(!e && memcmp(actual,begin->checkpoint_hash,32)) e=-ESTALE;
+    }
+    if(!e) e=entry_path(st,PACK_JOURNAL,"begin.tmp",a);
+    if(!e) e=entry_path(st,PACK_JOURNAL,"begin.ndp",b);
+    if(!e) e=sysvc_error(vfs_rename(&st->t,a,b));
+    if(!e) e=pack_barrier(st,"checkpoint-durable");
+    /* Repeated SEAL/append must never rewrite immutable durable input. */
+    p->checkpoint_bytes=0;snapshot_busy=false;return e;
+}
+int sysvc_pack_registry_recovery(struct security_subject *service,struct nds_request *r,void *out)
+{
+    if(!snapshot_service(service)) return -EPERM;
+    if(snapshot_busy) return -EBUSY;
+    sysvc_pack_snapshot_reap();
+    int e=0;
+    if(r->action==NDS_RECOVER_OPEN) {
+        if(snapshot) return -EBUSY;
+        if(snapshot_serial==UINT64_MAX) return -EOVERFLOW;
+        snapshot_busy=true;
+        struct pack_snapshot *p=fs_contig_alloc(sizeof(*p));
+        if(!p) { snapshot_busy=false;return -ENOMEM; }
+        memset(p,0,sizeof(*p));p->recovery=true;
+        e=security_subject_get(service);if(!e) p->service=service;
+        if(!e) e=store_open(&p->store);
+        if(!e) {
+            int present=directory_present(p->store,PACK_JOURNAL);
+            if(present<=0) e=present?present:-ENOENT;
+        }
+        if(!e) e=store_lock(p->store);
+        if(!e) e=journal_recover(p->store);
+        if(e==-EAGAIN && p->store && p->store->registry_pending) {
+            p->token=++snapshot_serial;snapshot=p;
+            r->token_lo=(uint32_t)p->token;r->token_hi=(uint32_t)(p->token>>32);
+            r->manifest_bytes=p->store->begin.checkpoint_bytes;
+            p->checkpoint_bytes=r->manifest_bytes;p->recovery_forward=p->store->registry_forward;
+            memcpy(p->recovery_begin,p->store->begin.seal,32);
+            memset(r->name,0,sizeof(r->name));memcpy(r->name,p->store->begin.checkpoint_hash,32);
+            r->flags=p->store->registry_forward?NDS_RECOVER_COMMITTED:0;e=0;
+        } else { if(!e) e=-ENOENT;(void)snapshot_drop(p); }
+        snapshot_busy=false;return e;
+    }
+    e=snapshot_match(service,0,r);if(e) return e;
+    struct pack_snapshot *p=snapshot;
+    if(!p->recovery) return -EACCES;
+    snapshot_busy=true;
+    if(r->action==NDS_RECOVER_READ) {
+        uint32_t total=p->checkpoint_bytes;
+        if(!out || !r->bytes || r->bytes>NDS_PAGE || r->offset>total) e=-EINVAL;
+        else {
+            if(r->bytes>total-r->offset) r->bytes=total-r->offset;
+            e=checkpoint_read(p->store,"checkpoint.ndp",r->offset,out,r->bytes);
+        }
+    } else if(r->action==NDS_RECOVER_FINISH) {
+        /* The acknowledgement belongs to the exact decision returned at OPEN.
+         * A changed/removed COMMIT or replaced BEGIN cannot select a different
+         * filesystem outcome after the broker already replayed its hives. */
+        e=read_begin(p->store);
+        if(e==-ENOENT && p->finish_started) e=0; /* our interrupted retirement */
+        else if(!e) {
+            if(memcmp(p->store->begin.seal,p->recovery_begin,32)) e=-ESTALE;
+            uint8_t decision[32];
+            if(!e) {
+                int found=read_blob(p->store,PACK_JOURNAL,"commit.ndp",decision,32);
+                if(found && found!=-ENOENT) e=found;
+                else if(p->recovery_forward?(found || memcmp(decision,p->recovery_begin,32)):!found) e=-ESTALE;
+            }
+        }
+        if(!e) {
+            p->finish_started=true;p->store->registry_ready=true;
+            e=journal_recover(p->store);p->store->registry_ready=false;
+        }
+        /* FINISH failure retains all inputs and the exclusive handle for
+         * retry; CLOSE merely releases it and never retires recovery. */
+        if(!e) { snapshot=0;e=snapshot_drop(p); }
+    } else if(r->action==NDS_RECOVER_CLOSE) { snapshot=0;e=snapshot_drop(p); }
+    else e=-EINVAL;
+    snapshot_busy=false;return e;
 }

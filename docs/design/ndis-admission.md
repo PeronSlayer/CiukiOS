@@ -142,3 +142,16 @@ repair/resume for torn first-profile slots, with exact participant hive flushes
 and restart account checks. Its host cut/replay tests do not connect the outer
 kernel BEGIN/COMMIT or lift admission refusals. See the
 [checkpoint boundary](ndis-driver-pack-install.md#round-9-continuation-immutable-checkpoint-and-first-slot-repair).
+
+The following continuation adds bounded SYSTEM checkpoint upload/persistence,
+a BEGIN-bound digest and a service-only recovery token. Version-2 journals
+keep admission closed until REGISTRY's startup consumer seeds, loads, replays
+and flushes the captured hives and acknowledges namespace recovery. A corrupt
+checkpoint or failed acknowledgement preserves durable inputs; closing a
+handle does not retire them. Startup orders this before client admission and
+Registry Checker whole-hive maintenance. The actual live install coordinator,
+ownership publication and forward COMMIT remain unwired, so global-effect
+refusals stay in place. Separate real FAT and broker transport/participant host
+fixtures establish their respective boundaries, with no joined outer-transaction
+or native startup runtime claim. See the
+[current journal boundary](ndis-driver-pack-install.md#round-9-continuation-system-checkpoint-journal-and-startup-consumer).

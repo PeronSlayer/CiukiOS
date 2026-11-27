@@ -71,6 +71,9 @@ int sysvc_pack_snapshot_open(struct security_subject *service,struct security_su
                              const struct ndp_device *,const char (*)[192],struct nds_request *);
 int sysvc_pack_snapshot_read(struct security_subject *,struct security_subject *,struct nds_request *,void *);
 int sysvc_pack_snapshot_close(struct security_subject *,struct security_subject *,const struct nds_request *);
+int sysvc_pack_checkpoint(struct security_subject *,struct security_subject *,struct nds_request *,const void *);
+int sysvc_pack_checkpoint_seal(struct security_subject *,struct security_subject *,struct nds_request *);
+int sysvc_pack_registry_recovery(struct security_subject *,struct nds_request *,void *);
 
 /* ---- sec-sysvc2 (sysvc_jobs.c, abi.h "sec-sysvc2"): the SYSTEM jobs and
  * the sealed boot settings of call 99, and the sysvc.c pieces they share. */

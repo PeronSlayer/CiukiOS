@@ -55,6 +55,7 @@ class PackageTests(unittest.TestCase):
                        'src/kernel/ndis/package.c', 'src/kernel/lib/sha256.c',
                        'apps/registry/driver_pack.c', 'apps/registry/driver_pack_checkpoint.c', 'apps/registry/broker.c',
                        'apps/registry/kernel_adapter.c',
+                       'apps/registry/main.c',
                        'apps/registry/server.c', 'apps/accounts/kernel_sys_ciuki.c', 'apps/w32srv/registry.c',
                        'apps/w32srv/storage.c', 'src/kernel/ndis/reg_effects.c'):
             subprocess.run([clang, *manifest['flags'], '--sysroot='+str(sdk/'sysroot'),

@@ -6,6 +6,24 @@
 #define NDS_OPEN 3u
 #define NDS_READ 4u
 #define NDS_CLOSE 5u
+/* Trusted REGISTRY checkpoint transport. These are not client RPC opcodes.
+ * CHECKPOINT appends contiguous pages; SEAL publishes immutable BEGIN.
+ * Recovery needs only the sealed SYSTEM service, never a dead client link.
+ * FINISH acknowledges durable registry rollback. Forward publication is not
+ * exposed until ownership/manifest publication is connected. RECOVER_OPEN
+ * returns the exact payload extent in manifest_bytes and its BEGIN-bound
+ * SHA-256 in name[0..31] (name[32..63] are zero). */
+#define NDS_CHECKPOINT 6u
+#define NDS_SEAL 7u
+#define NDS_RECOVER_OPEN 8u
+#define NDS_RECOVER_READ 9u
+#define NDS_RECOVER_FINISH 10u
+#define NDS_RECOVER_CLOSE 11u
+#define NDS_RECOVER_COMMITTED 8u
+#define NDS_RECOVERY_ACTION(a) ((a)>=NDS_RECOVER_OPEN && (a)<=NDS_RECOVER_CLOSE)
+/* NDJ1's existing three 4 MiB hive images, two manifests and one plan.
+ * This is installer scratch/storage, not an increase to the F6 budget. */
+#define NDS_CHECKPOINT_MAX (3u*(4u*1024u*1024u+40u)+2u*108796u+308860u+1024u)
 #define NDS_NEXT 1u
 #define NDS_OLD 2u
 #define NDS_REMOVE 4u
