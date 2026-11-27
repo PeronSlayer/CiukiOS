@@ -641,6 +641,20 @@ static int v3_parse(const struct ciuki_message *m, int client,
             if (p->flags>3) return 0;
         }
         memcpy(p->title,b+36,p->count); fd=1; expected=n; break;
+    case DESK_V3_SIZEMOVE:
+        /* fx-w32resize: flags = phase; server: index = edge, style = flags;
+         * client: serial = the applied CONFIGURE. Never a request. */
+        if (p->request || m->fd_count) return 0;
+        p->flags=desk_get32(b);
+        if (client) {
+            if (n!=8 || p->flags!=DESK_SIZEMOVE_ACK || !(p->serial=desk_get32(b+4))) return 0;
+            expected=8; break;
+        }
+        if (n!=12 || (p->flags!=DESK_SIZEMOVE_BEGIN && p->flags!=DESK_SIZEMOVE_END)) return 0;
+        p->index=desk_get32(b+4); p->style=desk_get32(b+8);
+        if (p->index>8 || (p->style&~(DESK_SIZEMOVE_FULL|DESK_SIZEMOVE_KEYBOARD|DESK_SIZEMOVE_CANCELLED)) ||
+            (p->flags==DESK_SIZEMOVE_BEGIN && (p->style&DESK_SIZEMOVE_CANCELLED))) return 0;
+        expected=12; break;
     case DESK_V3_TRACK_OUTLINE:
         if (!client || n!=20) return 0;
         p->flags=desk_get32(b);p->x=(int32_t)desk_get32(b+4);p->y=(int32_t)desk_get32(b+8);

@@ -1453,6 +1453,10 @@ static BOOL set_pos(WINDOWPOS *pos, UINT mode) {
     BOOL frame_only = (flags & SWP_FRAMECHANGED) && (flags & SWP_NOSIZE) && (flags & SWP_NOMOVE) &&
                       !(flags & (SWP_SHOWWINDOW | SWP_HIDEWINDOW | SWP_STATECHANGED)) &&
                       !((old_exstyle ^ w->exstyle) & WS_EX_TOPMOST);
+    /* fx-w32resize: a plain size change keeps the surface's bits; the
+     * repaint below invalidates only what it exposed. */
+    w->resize_keep = !(flags & (SWP_FRAMECHANGED | SWP_STATECHANGED | SWP_SHOWWINDOW | SWP_HIDEWINDOW)) &&
+                     !(flags & SWP_NOREDRAW);
     if (known || frame_only)
       u32_resize(w);
     else {
@@ -1462,6 +1466,7 @@ static BOOL set_pos(WINDOWPOS *pos, UINT mode) {
         return 1;
       w->placing--;
       if (!placed) {
+        w->resize_keep = 0;
         w->rect = old;
         w->style = old_style;
         w->exstyle = old_exstyle;
@@ -1471,6 +1476,7 @@ static BOOL set_pos(WINDOWPOS *pos, UINT mode) {
       }
       rect = w->rect; /* the desktop's answer */
     }
+    w->resize_keep = 0;
   }
   if (!(flags & SWP_NOZORDER)) {
     if (!w->parent && !(mode & U32_POS_NOWIRE) && !u32_order_wire(w, after, 0, DESK_V3_ORDER_Z)) {
@@ -1524,9 +1530,10 @@ static BOOL set_pos(WINDOWPOS *pos, UINT mode) {
         u32_child_moved(w, old);
       else if (flags & SWP_FRAMECHANGED)
         u32_child_shown(w);
-    } else if (!w->parent && (w->style & WS_VISIBLE) &&
-               (!(flags & SWP_NOCLIENTSIZE) || (flags & (SWP_STATECHANGED | SWP_FRAMECHANGED))))
+    } else if (!w->parent && (w->style & WS_VISIBLE) && (flags & (SWP_STATECHANGED | SWP_FRAMECHANGED)))
       u32_invalidate_frame(h); /* fx-bc-w32q round 6: menu bar and scroll bars too */
+    else if (!w->parent && (w->style & WS_VISIBLE) && !(flags & SWP_NOCLIENTSIZE))
+      u32_invalidate_resized(w, old, old_client); /* fx-w32resize: what the size exposed */
   }
   /* fx-mdi: a child window SetWindowPos activates gets WM_CHILDACTIVATE;
    * a top-level one is activated (not while minimized: the desktop would
@@ -1971,7 +1978,31 @@ void u32_configure(struct u32_window *w, const struct desk_packet *p) {
     u32_sync_window(w);
     if (u32_input_exclusive == h)
       u32_input_focus();
+    if (w->desk_sizemove && !w->placing)
+      u32_sizemove_step(w, p->serial); /* fx-w32resize: nothing to apply, the step is done */
     return;
+  }
+  /* fx-w32resize: inside the desktop's move/size loop the proposal is first
+   * the drag rectangle of WM_SIZING (a size; wParam the WMSZ_ edge) or
+   * WM_MOVING (a move), in screen coordinates; the program may change it, and
+   * the rectangle it leaves is the one placed, the desktop told of it
+   * (Microsoft Learn WM_SIZING: "To change the size or position of the drag
+   * rectangle, an application must change the members of this structure";
+   * Wine 10.0 defwnd.c sys_command_size_move sends it before SetWindowPos). */
+  BOOL adjusted = 0;
+  if (w->desk_sizemove && !state && shown == visible && visible) {
+    RECT drag = r;
+    if (w->sizemove_edge)
+      SendMessageA(h, 0x0214 /* WM_SIZING */, w->sizemove_edge, (LPARAM)&drag);
+    else
+      SendMessageA(h, 0x0216 /* WM_MOVING */, 0, (LPARAM)&drag);
+    if (!(w = u32_window(h)))
+      return;
+    if (!EqualRect(&drag, &r) && drag.right > drag.left && drag.bottom > drag.top) {
+      r = drag;
+      adjusted = 1;
+      w->sm_adjusted++;
+    }
   }
   UINT flags = SWP_NOZORDER | SWP_NOACTIVATE;
   if (state) {
@@ -1997,15 +2028,115 @@ void u32_configure(struct u32_window *w, const struct desk_packet *p) {
     }
   }
   WINDOWPOS pos = {h, 0, r.left, r.top, r.right - r.left, r.bottom - r.top, flags};
-  u32_set_window_pos(&pos, U32_POS_DESKTOP);
+  /* An adjusted drag rectangle is the program's own placement: the desktop
+   * is told (U32_POS_DESKTOP would take it as the desktop's answer). */
+  u32_set_window_pos(&pos, adjusted ? 0 : U32_POS_DESKTOP);
   if (!(w = u32_window(h)))
     return;
   if (u32_input_exclusive == h)
     u32_input_focus();
-  BOOL resized = before.right - before.left != w->rect.right - w->rect.left ||
-                 before.bottom - before.top != w->rect.bottom - w->rect.top;
-  if (!IsIconic(h) && (resized || (old & WS_MINIMIZE) || (!shown && IsWindowVisible(h))))
+  /* fx-w32resize: a plain size change was invalidated by set_pos itself, as
+   * much as it exposed (u32_invalidate_resized); a restore or a show repaints
+   * whole (fx-hlrun, fx-bc-w32q round 6). */
+  if (!IsIconic(h) && ((old & WS_MINIMIZE) || (!shown && IsWindowVisible(h))))
     u32_invalidate_frame(h); /* fx-bc-w32q round 6: menu bar and scroll bars too */
+  if (w->desk_sizemove)
+    u32_sizemove_step(w, p->serial);
+}
+/* fx-w32resize: one step of the desktop's move/size loop is applied: the
+ * window and its children paint what the step invalidated now (Wine 10.0
+ * defwnd.c sys_command_size_move repaints the window before the loop with
+ * RDW_UPDATENOW | RDW_ALLCHILDREN; full window drag shows the contents at
+ * each position), published as one update, then the desktop may send the
+ * next proposal (DESK_SIZEMOVE_ACK). The desktop's proposals wait for this:
+ * the program sets the pace, as Windows' loop runs in its thread. */
+void u32_sizemove_step(struct u32_window *w, uint32_t serial) {
+  HWND h = w->handle;
+  DWORD start = u32_ticks();
+  if (IsWindowVisible(h) && !IsIconic(h)) {
+    u32_flush_hold++;
+    RedrawWindow(h, 0, 0, 0x100 /* RDW_UPDATENOW */ | 0x80 /* RDW_ALLCHILDREN */);
+    u32_flush_hold--;
+    u32_flush_now();
+  }
+  if (!(w = u32_window(h)) || !w->wire || w->closing)
+    return;
+  DWORD ms = u32_ticks() - start;
+  w->sm_steps++;
+  if (ms > w->sm_step_max_ms)
+    w->sm_step_max_ms = ms;
+  /* The newest CONFIGURE this window has taken: the step's own, or the
+   * desktop's answer to the placement an adjusted WM_SIZING made inside it. */
+  if (w->serial && (int32_t)(w->serial - serial) > 0)
+    serial = w->serial;
+  uint8_t b[8];
+  desk_put32(b, DESK_SIZEMOVE_ACK);
+  desk_put32(b + 4, serial);
+  u32_wire(w, DESK_V3_SIZEMOVE, b, sizeof(b), -1);
+}
+/* fx-w32resize: the desktop tracks the frame of a top-level window (it
+ * draws it) and tells the window's thread when the user starts and ends a
+ * move or size there, so the program sees Windows' modal loop: BEGIN is the
+ * press on the title bar or sizing border (Microsoft Learn WM_ENTERSIZEMOVE:
+ * "The window enters the moving or sizing modal loop when the user clicks the
+ * window's title bar or sizing border"): WM_GETMINMAXINFO (the track sizes
+ * the desktop holds the frame to; Wine get_min_max_info), the window painted
+ * (RDW_UPDATENOW), WM_ENTERSIZEMOVE; the loop's CONFIGUREs are its steps
+ * (u32_configure); END: WH_CBT HCBT_MOVESIZE, WM_EXITSIZEMOVE ("Sent one
+ * time to a window, after it has exited the moving or sizing modal loop"),
+ * then, with the outline or after Esc, the final placement the desktop sends
+ * next (Wine's order). GetGUIThreadInfo reports GUI_INMOVESIZE meanwhile. */
+void u32_sizemove_event(struct u32_window *w, const struct desk_packet *p) {
+  HWND h = w->handle;
+  if (p->flags == DESK_SIZEMOVE_BEGIN) {
+    if (w->desk_sizemove)
+      return;
+    MINMAXINFO mmi;
+    u32_minmax(w, &mmi, 0);
+    if (!(w = u32_window(h)))
+      return;
+    u32_limits_update(w);
+    if (!(w = u32_window(h)))
+      return;
+    w->desk_sizemove = 1;
+    w->sizemove_edge = p->index;
+    w->sizemove_flags = p->style;
+    w->sizemove_outer = u32_move_size_window;
+    w->sm_steps = w->sm_adjusted = w->sm_step_max_ms = 0;
+    w->sm_begin = u32_ticks();
+    u32_move_size_window = h;
+    if (IsWindowVisible(h) && !IsIconic(h)) {
+      u32_flush_hold++;
+      RedrawWindow(h, 0, 0, 0x100 /* RDW_UPDATENOW */ | 0x80 /* RDW_ALLCHILDREN */);
+      u32_flush_hold--;
+      u32_flush_now();
+    }
+    if (u32_window(h))
+      SendMessageA(h, 0x0231 /* WM_ENTERSIZEMOVE */, 0, 0);
+    return;
+  }
+  if (p->flags != DESK_SIZEMOVE_END || !w->desk_sizemove)
+    return;
+  w->desk_sizemove = 0;
+  if (u32_move_size_window == h)
+    u32_move_size_window = w->sizemove_outer;
+  w->sizemove_outer = 0;
+  RECT rect = w->rect;
+  u32_hooks(5 /* WH_CBT */, 0 /* HCBT_MOVESIZE */, (WPARAM)h, (LPARAM)&rect);
+  if (!(w = u32_window(h)))
+    return;
+  /* a click with full drag that moved nothing leaves no record */
+  if (w->sm_steps || !(w->sizemove_flags & DESK_SIZEMOVE_FULL) || (p->style & DESK_SIZEMOVE_CANCELLED)) {
+    extern int wsprintfA(char *, const char *, ...);
+    char line[200];
+    wsprintfA(line, "[user32] sizemove hwnd=%u kind=%s edge=%u full=%u outcome=%s ms=%u steps=%u adjusted=%u step_max_ms=%u",
+              U32_PTR(h), w->sizemove_edge ? "size" : "move", w->sizemove_edge,
+              !!(w->sizemove_flags & DESK_SIZEMOVE_FULL),
+              (p->style & DESK_SIZEMOVE_CANCELLED) ? "cancelled" : "accepted", (UINT)(u32_ticks() - w->sm_begin),
+              w->sm_steps, w->sm_adjusted, w->sm_step_max_ms);
+    u32_debug_line(line);
+  }
+  SendMessageA(h, 0x0232 /* WM_EXITSIZEMOVE */, 0, 0);
 }
 /* f7 (Quake III imports it): CloseWindow minimizes, never destroys.
  * Windows: "Minimizes (but does not destroy) the specified window"; a child

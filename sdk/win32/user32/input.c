@@ -102,6 +102,10 @@ BOOL W32API SetDoubleClickTime(UINT t) {
 }
 UINT u32_input_depth;
 static HWND point_search(HWND parent, POINT p, UINT depth); /* fx-wormsmatch */
+/* fx-w32resize: the window whose WM_NCHITTEST answer point_transparent took
+ * last, and that answer: input makes its message from it (u32_input). */
+static HWND point_hit_window;
+static LRESULT point_hit;
 static void input_event(struct u32_window *root, const struct ciuki_input_event *e, const POINT *history);
 /* Quake III console (QEMU 2026-10-26, every other keystroke lost): the
  * settings refresh inside the key down (DESK_INPUT_SETTINGS, once a second)
@@ -514,7 +518,10 @@ static void input_event(struct u32_window *root, const struct ciuki_input_event 
      * second for 70 pointer events, the dialog's frames stopped while the
      * mouse moved and clicks waited behind the motion). Windows 98 finds
      * the window under the cursor in USER's own window list. */
+    point_hit_window = 0;
     h = u32_capture ? u32_capture : point_search(0, p, 0);
+    HWND asked = point_hit_window;
+    LRESULT answered = point_hit;
     if (!h)
       h = root->handle;
     POINT client = p;
@@ -523,6 +530,15 @@ static void input_event(struct u32_window *root, const struct ciuki_input_event 
     /* f5-10C: points over a personality-owned band (menu bar, border,
      * scroll bar) become WM_NC* messages with the hit-test code. */
     UINT hit = u32_capture ? 1 : u32_hit_test(h, p);
+    /* fx-w32resize: the hit-test code is the window's own WM_NCHITTEST
+     * answer, as Windows makes the mouse message from it (Wine 10.0
+     * dlls/win32u/message.c process_mouse_message: a code other than
+     * HTCLIENT makes the WM_NC* message with that wParam). A window without a
+     * caption that answers HTCAPTION over its client area is dragged by it
+     * (DefWindowProc: WM_NCLBUTTONDOWN -> SC_MOVE). HTNOWHERE and HTERROR keep
+     * USER's own test. */
+    if (!u32_capture && asked == h && (int)answered >= 1)
+      hit = (UINT)answered;
     mask = e->type == CIUKI_INPUT_MOTION ? QS_MOUSEMOVE : QS_MOUSEBUTTON;
     wp = (async_keys[1] & 128 ? 1 : 0) | (async_keys[2] & 128 ? 2 : 0) |
          (async_keys[16] & 128 ? 4 : 0) | (async_keys[17] & 128 ? 8 : 0) |
@@ -1484,6 +1500,8 @@ static BOOL point_transparent(HWND h, POINT p) {
   if (w->tid != u32_tid())
     return 0;
   LRESULT r = SendMessageA(h, WM_NCHITTEST, 0, (LPARAM)((uint16_t)p.x | ((uint32_t)(uint16_t)p.y << 16)));
+  point_hit_window = h;
+  point_hit = r;
   return (int)r == HTTRANSPARENT || !u32_window(h);
 }
 static HWND point_search(HWND parent, POINT p, UINT depth) {

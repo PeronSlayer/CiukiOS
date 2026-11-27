@@ -430,6 +430,15 @@ struct desk_client {
     int slot_tier;   /* DESK_SLOT_*: the tier this slot was taken at (quota accounting) */
     uint32_t pid, serial, version, window_id;
     uint32_t minor, resize_serial, applied_serial;
+    /* fx-w32resize: a Win32 window's move/size loop the desktop tracks
+     * (DESK_V3_SIZEMOVE). v3_sizemove: the loop runs and its proposals are
+     * paced; v3_cfg_*: the last CONFIGURE sent (serial, unscaled content
+     * size), v3_cfg_inflight its serial while unacknowledged, v3_cfg_owed a
+     * newer proposal waiting for that ACK; sm_*: the loop's record. */
+    int v3_sizemove, v3_cfg_owed;
+    uint32_t v3_cfg_serial, v3_cfg_w, v3_cfg_h, v3_cfg_inflight;
+    uint32_t sm_edge, sm_flags, sm_proposals, sm_sent, sm_held, sm_coalesced, sm_acked, sm_late_resizes;
+    uint64_t sm_begin_ns, sm_sent_ns, sm_lag_max_ns;
     uint32_t min_width, min_height, max_width, max_height, step_width, step_height;
     uint64_t ping_sent_ns, next_ping_ns, order;
     uint64_t task_order; /* stable creation order; activation changes only order */
@@ -1001,6 +1010,7 @@ struct desktop {
     int v3_outline_window; /* slot + 1; cleared on disconnect */
     struct desk_box v3_outline;
     int keyboard_geometry;       /* 1 move, 2 size; drag identifies the window */
+    int v3_sizemove_slot;        /* fx-w32resize: slot + 1 of the Win32 window in a move/size loop */
     int geometry_zoomed;
     struct desk_box geometry_restore;
     unsigned cascade;
@@ -2166,6 +2176,20 @@ void desk_animation_retarget(struct desktop *, struct desk_box to);
 #define DESK_OPEN_PLACEHOLDER_NS 3000000000ull
 void desk_move(struct desktop *, int index, int32_t x, int32_t y);
 void desk_resize(struct desktop *, int index, struct desk_box frame);
+/* fx-w32resize: the frame desk_resize would give the window (limits, steps,
+ * work area, the tracked edge's opposite side kept) without applying it: the
+ * outline of a size drag without "Show window contents while dragging". */
+struct desk_box desk_resize_proposal(struct desktop *, int index, struct desk_box frame);
+/* fx-w32resize: a Win32 window's move/size loop (DESK_V3_SIZEMOVE). begin:
+ * edge 0 moves, 1..8 is the WMSZ_ edge; flags DESK_SIZEMOVE_*. end: sends the
+ * waiting proposal (full drag accepted) and DESK_SIZEMOVE_END; the caller
+ * places the window after it when the outline was shown or the loop was
+ * cancelled. No effect on other windows. */
+void desk_sizemove_begin(struct desktop *, int index, unsigned edge, unsigned flags);
+void desk_sizemove_end(struct desktop *, int index, int cancelled, int outline);
+void desk_sizemove_sweep(struct desktop *);
+/* DESK_EDGE_* bits to the WMSZ_ edge (1 left ... 8 bottom right). */
+unsigned desk_wmsz_edge(unsigned edges);
 enum { DESK_DISPLAY_NO_FRAME, DESK_DISPLAY_COMPLETE_FRAME, DESK_DISPLAY_PREVIEW_FRAME };
 void desk_display_start_recover(struct desktop *);
 int desk_display_frame_commit(struct desktop *, int redraw_result);

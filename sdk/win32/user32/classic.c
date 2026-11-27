@@ -1204,6 +1204,29 @@ static POINT point_of(LPARAM lp) {
 }
 LRESULT u32_nc_mouse(HWND h, UINT m, WPARAM wp, LPARAM lp) {
   POINT p = point_of(lp);
+  /* fx-w32resize: a press on a top-level window's caption or sizing border
+   * starts the move/size loop (Microsoft Learn WM_NCLBUTTONDOWN: "If
+   * appropriate, DefWindowProc sends the WM_SYSCOMMAND message to the window";
+   * Wine 10.0 defwnd.c handle_nc_lbutton_down: SC_MOVE + HTCAPTION, SC_SIZE +
+   * the WMSZ_ edge, SC_MOUSEMENU + HTSYSMENU), and a double click on the
+   * caption maximises or restores it, on the icon closes it
+   * (handle_nc_lbutton_dblclk). The desktop tracks the frame it draws itself
+   * (DESK_V3_SIZEMOVE); these presses come from a program's own WM_NCHITTEST
+   * answer (a window without a caption dragged by its client area) or a
+   * WM_NCLBUTTONDOWN it sends itself, which did nothing before. */
+  struct u32_window *top = u32_window(h);
+  if (top && !(top->style & WS_CHILD)) {
+    if (m == WM_NCLBUTTONDOWN && wp == HTCAPTION)
+      return SendMessageA(h, WM_SYSCOMMAND, SC_MOVE + HTCAPTION, lp);
+    if (m == WM_NCLBUTTONDOWN && wp >= HTLEFT && wp <= HTBOTTOMRIGHT && (top->style & WS_THICKFRAME))
+      return SendMessageA(h, WM_SYSCOMMAND, SC_SIZE + (wp - HTLEFT + 1), lp);
+    if (m == WM_NCLBUTTONDOWN && wp == HTSYSMENU && (top->style & WS_SYSMENU))
+      return SendMessageA(h, WM_SYSCOMMAND, SC_MOUSEMENU + HTSYSMENU, lp);
+    if (m == WM_NCLBUTTONDBLCLK && wp == HTCAPTION && (top->style & WS_MAXIMIZEBOX))
+      return SendMessageA(h, WM_SYSCOMMAND, (top->style & (WS_MAXIMIZE | WS_MINIMIZE)) ? SC_RESTORE : SC_MAXIMIZE, lp);
+    if (m == WM_NCLBUTTONDBLCLK && wp == HTSYSMENU && (top->style & WS_SYSMENU))
+      return SendMessageA(h, WM_SYSCOMMAND, SC_CLOSE, lp);
+  }
   if (wp == HTMENU && (m == WM_NCLBUTTONDOWN || m == WM_NCLBUTTONDBLCLK))
     return SendMessageA(h, WM_SYSCOMMAND, SC_MOUSEMENU | HTMENU, lp);
   if ((wp == HTVSCROLL || wp == HTHSCROLL) &&

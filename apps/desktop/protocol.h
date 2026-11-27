@@ -332,6 +332,32 @@ enum desk_input_key { DESK_INPUT_LAYOUT=1, DESK_INPUT_DELAY, DESK_INPUT_SPEED,
 #define DESK_V3_FOREGROUND 131u
 #define DESK_V3_THREAD_INPUT 135u /* connection scope, ciuki_user_input, reply before RESULT */
 #define DESK_V3_THREAD_EVENT 136u /* server to queue, ciuki_user_input_event, in channel order */
+/* fx-w32resize: the move/size modal loop of a Win32 top-level window whose
+ * frame the desktop tracks (Microsoft Learn WM_ENTERSIZEMOVE: "Sent one time
+ * to a window after it enters the moving or sizing modal loop ... when the user
+ * clicks the window's title bar or sizing border"; Wine 10.0 dlls/win32u/
+ * defwnd.c sys_command_size_move). Authenticated window tuple, no descriptors,
+ * request 0 (neither direction is answered).
+ * Desktop to client, 12 bytes: phase (BEGIN or END), edge (0: a move, 1..8:
+ * the WMSZ_ edge of a size), flags (FULL: the window follows the pointer,
+ * "Show window contents while dragging"; KEYBOARD: started from the
+ * keyboard; CANCELLED, END only: Esc put the window back). BEGIN precedes the
+ * loop's first DESK_CONFIGURE; with FULL every later proposal of the loop is a
+ * CONFIGURE, at most one unacknowledged at a time (newer pointer positions
+ * replace the one waiting); END follows the last of them. Without FULL the
+ * desktop draws the outline and END precedes the single final CONFIGURE, as
+ * the final SetWindowPos follows WM_EXITSIZEMOVE.
+ * Client to desktop, 8 bytes: phase ACK and the serial of the CONFIGURE the
+ * client has applied, painted and published (one WM_SIZE and one paint per
+ * step); an ACK of that serial or a later one lets the desktop send the next
+ * proposal. Only windows that sent DESK_V3_WIN32_HWND get it. */
+#define DESK_V3_SIZEMOVE 137u
+#define DESK_SIZEMOVE_BEGIN 1u
+#define DESK_SIZEMOVE_END 2u
+#define DESK_SIZEMOVE_ACK 3u
+#define DESK_SIZEMOVE_FULL 1u
+#define DESK_SIZEMOVE_KEYBOARD 2u
+#define DESK_SIZEMOVE_CANCELLED 4u
 #define DESK_FG_LOCK 1u
 #define DESK_FG_UNLOCK 2u
 #define DESK_FG_ALLOW 3u
