@@ -216,6 +216,74 @@
                 "eq": 1
               }
             }
+          },
+          {
+            "where": {
+              "event": "DATA",
+              "case": "deferred_irq"
+            },
+            "exact_count": 1,
+            "fields": {
+              "latch": "model",
+              "budget_us": {
+                "eq": 200
+              },
+              "callbacks_c": {
+                "eq": 1
+              },
+              "callbacks_d": {
+                "eq": 1
+              },
+              "held": {
+                "eq": 1
+              },
+              "resumed": {
+                "eq": 1
+              },
+              "quarantined": {
+                "eq": 0
+              },
+              "ok": {
+                "eq": 1
+              }
+            }
+          },
+          {
+            "where": {
+              "event": "DATA",
+              "case": "deferred_irq_ring_full"
+            },
+            "exact_count": 1,
+            "fields": {
+              "latch": "production",
+              "ring": {
+                "eq": 64
+              },
+              "capacity": {
+                "eq": 64
+              },
+              "entries_first": {
+                "le": 1
+              },
+              "entries_run": {
+                "eq": "$entries"
+              },
+              "worker": {
+                "eq": 1
+              },
+              "held": {
+                "eq": 1
+              },
+              "resumed": {
+                "eq": 1
+              },
+              "quarantined": {
+                "eq": 0
+              },
+              "ok": {
+                "eq": 1
+              }
+            }
           }
         ]
       }
@@ -3922,6 +3990,74 @@
                 "eq": 1
               }
             }
+          },
+          {
+            "where": {
+              "event": "DATA",
+              "case": "deferred_irq"
+            },
+            "exact_count": 1,
+            "fields": {
+              "latch": "model",
+              "budget_us": {
+                "eq": 200
+              },
+              "callbacks_c": {
+                "eq": 1
+              },
+              "callbacks_d": {
+                "eq": 1
+              },
+              "held": {
+                "eq": 1
+              },
+              "resumed": {
+                "eq": 1
+              },
+              "quarantined": {
+                "eq": 0
+              },
+              "ok": {
+                "eq": 1
+              }
+            }
+          },
+          {
+            "where": {
+              "event": "DATA",
+              "case": "deferred_irq_ring_full"
+            },
+            "exact_count": 1,
+            "fields": {
+              "latch": "production",
+              "ring": {
+                "eq": 64
+              },
+              "capacity": {
+                "eq": 64
+              },
+              "entries_first": {
+                "le": 1
+              },
+              "entries_run": {
+                "eq": "$entries"
+              },
+              "worker": {
+                "eq": 1
+              },
+              "held": {
+                "eq": 1
+              },
+              "resumed": {
+                "eq": 1
+              },
+              "quarantined": {
+                "eq": 0
+              },
+              "ok": {
+                "eq": 1
+              }
+            }
           }
         ]
       }
@@ -5621,6 +5757,74 @@
               },
               "masked": {
                 "eq": 1
+              },
+              "ok": {
+                "eq": 1
+              }
+            }
+          },
+          {
+            "where": {
+              "event": "DATA",
+              "case": "deferred_irq"
+            },
+            "exact_count": 1,
+            "fields": {
+              "latch": "model",
+              "budget_us": {
+                "eq": 200
+              },
+              "callbacks_c": {
+                "eq": 1
+              },
+              "callbacks_d": {
+                "eq": 1
+              },
+              "held": {
+                "eq": 1
+              },
+              "resumed": {
+                "eq": 1
+              },
+              "quarantined": {
+                "eq": 0
+              },
+              "ok": {
+                "eq": 1
+              }
+            }
+          },
+          {
+            "where": {
+              "event": "DATA",
+              "case": "deferred_irq_ring_full"
+            },
+            "exact_count": 1,
+            "fields": {
+              "latch": "production",
+              "ring": {
+                "eq": 64
+              },
+              "capacity": {
+                "eq": 64
+              },
+              "entries_first": {
+                "le": 1
+              },
+              "entries_run": {
+                "eq": "$entries"
+              },
+              "worker": {
+                "eq": 1
+              },
+              "held": {
+                "eq": 1
+              },
+              "resumed": {
+                "eq": 1
+              },
+              "quarantined": {
+                "eq": 0
               },
               "ok": {
                 "eq": 1

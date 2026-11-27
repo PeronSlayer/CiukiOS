@@ -93,6 +93,8 @@ void crit_label(const char *section) { (void)section; }
 static kwork_fn signal_work;
 static void *signal_work_arg;
 bool kwork_queue(kwork_fn fn,void *arg) { signal_work=fn;signal_work_arg=arg;return true; }
+/* fx-irqchain: the timer service is a latch (work.h); the same one deferred callback here. */
+void kwork_latch_raise(struct kwork_latch *latch) { signal_work=latch->fn;signal_work_arg=latch->arg; }
 uint64_t deadline_after_ms(uint32_t ms) { return g_ticks+ms; }
 static uint32_t read_eflags(void) { return host_flags; }
 void task_start(struct task *);

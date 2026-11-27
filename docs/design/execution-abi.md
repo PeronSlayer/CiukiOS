@@ -401,7 +401,8 @@ priority policy and audio period/lead policy remain the existing contracts.
 queue and an intrusive due FIFO. Arm/cancel cost O(log timers); a PIT turn
 transfers at most two due entries and executes no owner callback. An idle
 tick only tests the earliest deadline, independently of the task population.
-Thread work completes one timer per turn, then requeues. Cancellation removes
+Thread work completes one timer per turn, then asks for its next turn (the
+request is the timer latch since Amendment 2 below). Cancellation removes
 both armed and due entries; cancellation during execution returns false and
 requires retaining storage until completion. Callbacks cannot block/yield.
 The generation address stays live through that fence; validation precedes
@@ -420,8 +421,10 @@ using the existing task runtime clock to exclude other tasks and IRQ CPU
 time. Device IRQ notifications capture only queue state; the worker checks
 one waiter per continuation, with unlink cancellation of its cursor. These
 notification queues have permanent driver storage. Ring exhaustion remains
-counted; timer and wait notifications retain a retry, and input polling
-retries captured raw bytes. Native i8042 decoding and the virtual DOS audio
+counted. The timer service does not take a ring slot (Amendment 2 below); a
+wait notification whose ring entry is refused retains its retry through the
+queue's own timer, and the input hand-offs are latches (fx-w32wake rounds 2
+and 3). Native i8042 decoding and the virtual DOS audio
 clock/shared Win32 clock publication execute in thread context. Hardware
 audio cursor/inhibit operations retain their existing immediate safety role.
 
@@ -452,6 +455,41 @@ the ring's saturating count, each continuation requeues and returns,
 and failed enqueue is retried by the next tick without losing elapsed time.
 The generic worker measures each returned callback's CPU service separately
 and yields between continuations. Physical qualification remains separate.
+
+F0-46 Amendment 2 (fx-irqchain, 2026-11-27; design
+`docs/design/irq-continuations.md`, evidence `docs/validation/fx-irqchain.md`):
+the timer service's request is a latch of the device work queue
+(`core/sync.c` `timer_latch`, `ciuki/work.h` `kwork_latch_raise`), no longer a
+ring entry. Before, `ktimer_tick` called `kwork_queue(timer_work, 0)` and
+ignored the result: with 64 other entries in the ring the request was
+refused, counted as lost and repeated only by the next tick, so every due
+timer (sleeps, wait deadlines, the `kwait_wake_irq` fallback) waited for the
+first tick that found a free slot. Now:
+
+- `ktimer_tick` raises the latch whenever the due FIFO is not empty. The
+  raise takes no ring slot, counts no loss and cannot be refused; raises
+  while the bit is set fold into it.
+- The worker serves the first due timer at its next turn, before the ring's
+  entries (only a ring entry that waited through a latch's turn goes first).
+- `timer_work` is unchanged: one timer a turn, then `ktimer_tick(now)`, which
+  transfers the next due entries (at most `KTIMER_IRQ_BATCH`) and raises the
+  latch again, a new turn. With the ring busy its turns alternate with ring
+  entries, so n due timers complete within n latch turns and at most n ring
+  callbacks, with no further tick.
+- A full ring therefore neither loses nor delays the timer service. A wait
+  notification refused by the ring (`kwait_wake_irq`) is armed for the
+  current tick and served after the next tick's transfer; its following
+  waiters are served by the service's own continuation, one a turn.
+- The `rearm_refused` record of a shut-down timer (fx-kmod KM10.4) is handed
+  over by a latch as well (`timer_refused_latch`): a timer is recorded once,
+  so a refused ring entry could leave the record unwritten.
+
+Linux runs expired timers from `TIMER_SOFTIRQ`, raised with a pending bit
+(`kernel/time/timer.c` v6.12 `run_local_timers`: `raise_softirq
+(TIMER_SOFTIRQ)`; `kernel/softirq.c` `__raise_softirq_irqoff`:
+`or_softirq_pending(1UL << nr)`). Host tests: `tests/host/kernel_sync_test.c`
+`test_timer_ring_full` and `tests/host/timer_audio_load_test.c`
+`pit_full_ring` (1000 due timers behind a full 64-entry ring).
 
 Amendment fx-9 (2026-10-23, `docs/validation/fx-9-vm-clock-task.md`): the
 VM clock no longer rides the shared `device-work` ring. On the T23 (trial

@@ -4554,7 +4554,8 @@ R3-5. **USB HID, the gameport and the other producers are not changed**
    ignored.
 R3-6. **Two refusals outside the input sources are reported, not changed**:
    the shared interrupt chain's continuation and the timer service's
-   request (below).
+   request (below). fx-irqchain (2026-11-27) changed both, and four more
+   callers found by its audit: `docs/design/irq-continuations.md`.
 
 No lost input, PS/2. `raw_input` becomes non-empty only in `input_irq`,
 interrupts off, and the raise is in the same section. It finds the bit
@@ -4630,6 +4631,18 @@ source: not changed in this lane. `timer_work` as a latch would make every
 `kwait_wake_irq` fallback independent of the ring; the timer service's
 full-ring behaviour is a contract of its own (f0-46) with its own tests:
 not changed either.
+
+Follow-up, fx-irqchain (2026-11-27, `docs/design/irq-continuations.md`): the
+two tables above describe the code of round 3. Since fx-irqchain the chain's
+continuation and its detach report are latches (one pair per line),
+`timer_work` and the `rearm_refused` record are latches, and so are the wake
+of a Linux DRM module's interrupt thread and the EMU10K1 work hand-off; a
+shared line is quarantined only by the unclaimed-pass detector or a corrupt
+member record. For USB HID, the merged queue's pollers and the pointer
+tracker (`kwait_wake_irq`) a full ring now costs at most the next 1 ms tick
+plus the worker's turn, not the wait for a tick that finds a free slot
+(`docs/design/execution-abi.md`, F0-46 Amendment 2). `shared_tick_work` and
+`output_log` remain ring entries.
 
 ### Host evidence and measurement
 

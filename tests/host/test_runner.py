@@ -1524,6 +1524,9 @@ class F1RecordTests(unittest.TestCase):
             'case=quarantine owner=registry-quarantine other_owner=registry-retry generation=101 idle=-14 release=-22 retry=-22 retained=1 device_writes=0',
             'case=shared_irq irq=11 boundary=production_shadow frame=synthetic physical_unmasks=0 device_writes=0 callbacks_a=2 callbacks_b=1003',
             'case=stuck_irq owner=fixture-b generation=1 passes=1003 unclaimed=1000 quarantined=1 eois=1003 removed_a=1 masked=1 ok=1',
+            # fx-irqchain: a pass deferred past the interrupt, on the latch model and through core/work.c with its ring full.
+            'case=deferred_irq irq=10 latch=model budget_us=200 callbacks_c=1 callbacks_d=1 held=1 resumed=1 quarantined=0 ok=1',
+            'case=deferred_irq_ring_full irq=10 latch=production ring=64 capacity=64 entries=64 entries_first=0 entries_run=64 worker=1 held=1 resumed=1 quarantined=0 ok=1',
             'group=registry cycles=100 claim_delta=0 mapping_delta=0 buffer_delta=0 conflict_writes=0 stale_writes=0 unknown_size_writes=0',
             'group=registry quarantine_retained=1 second_claim_refused=1 irq_owner_errors=0',
             'group=metadata subcase=lifecycle owner=registry-scratch generation=100 errors=0 gate=registry timing_domain=icount']
