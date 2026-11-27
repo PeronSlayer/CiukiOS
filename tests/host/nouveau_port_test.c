@@ -35,6 +35,9 @@ static struct nvgm gpu;
 static long live_allocs;
 static unsigned bus_master;
 static int verbose, failed, unposted, pci_rom, compute_mem, refuse_mem;
+static unsigned kms_fail_point, kms_allocations;
+static unsigned kms_refused, kms_recovered;
+static bool kms_active, kms_injected;
 static uint8_t rom_image[65536];
 static uint32_t rom_bytes;
 static unsigned rom_copies, bios_maps, bios_unmaps;
@@ -100,6 +103,7 @@ static struct { void *p; void *site[3]; size_t n; } tracked[TRACKED];
 static void *t_alloc(void *c, size_t n)
 {
     (void)c;
+    if (kms_active && ++kms_allocations == kms_fail_point) { kms_injected = true; return NULL; }
     void *p = malloc(n);
     if (!p) return NULL;
     live_allocs++;
@@ -145,6 +149,8 @@ static int t_bus_master(void *c, int on) { (void)c; bus_master = (unsigned)on; r
 static void t_step(void *c) { (void)c; gpu.now_ns += 1000; nvgm_pump(&gpu); }
 static void t_log(void *c, const char *line) {
     (void)c;
+    if (strstr(line, "nouveau port: KMS initialization complete")) kms_active = false;
+    else if (strstr(line, "nouveau port: KMS initialization")) { kms_allocations = 0; kms_active = true; }
     if (mismatch_hang && strstr(line, "detected, owner says")) gpu.hung = 1;
     if (strstr(line, "quarantine reason=")) snprintf(fault_record, sizeof(fault_record), "%s", line);
     if (verbose) fprintf(stderr, "%s", line);
@@ -323,13 +329,36 @@ static void run(const struct chip *chip)
     struct nv_mesa_config cfg = {.pci_device = (uint16_t)chip->device, .bar0 = 0xd0000000u, .bar1 = NVGM_BAR1,
         .bar1_bytes = vram, .vram_bytes = vram, .irq = 11, .mmio_cookie = (uintptr_t)cookie, .heap = gpu.vram + (2u << 20),
         .heap_first = 2u << 20, .heap_bytes = vram - (3u << 20), .ram_budget = 32u << 20,
-        .width = w, .height = h, .cpp = cpp, .zcpp = 4, .scanout_offset = 0, .scanout_pitch = pitch};
+        .width = w, .height = h, .cpp = cpp, .zcpp = 4, .scanout_offset = 0, .scanout_pitch = pitch,
+        .debug = kms_fail_point != 0};
     /* The scanout holds the desktop: the port must never write it except
      * through PRESENT. */
     for (uint32_t i = 0; i < (2u << 20); i++) gpu.vram[i] = (uint8_t)(i * 7 + 3);
     struct nv_mesa *nv = NULL;
     assert(!nv_mesa_unload_ready());
     int e = nv_mesa_create(&io, &cfg, &nv);
+    kms_active = false;
+    if (kms_fail_point) {
+        if (e) { assert(kms_injected && e < 0 && !nv); kms_refused++; }
+        else {
+            assert(nv);
+            struct nv_mesa_stats stats;
+            nv_mesa_get_stats(nv, &stats);
+            unsigned heads = chip->chipset == 0x11 || chip->chipset == 0x17 || chip->chipset == 0x18 ||
+                             chip->chipset == 0x25 || chip->chipset == 0x28 ? 2u : 1u;
+            assert(stats.kms_crtcs == heads);
+            assert(!nv_mesa_destroy(nv));
+            if (kms_injected) kms_recovered++;
+        }
+        if (live_allocs || gpu.pages_live || bus_master || nv_mesa_unload_ready()) {
+            fprintf(stderr, "KMS OOM point %u: error %d, %ld allocations, %u pages, master %u\n",
+                    kms_fail_point, e, live_allocs, gpu.pages_live, bus_master);
+            report_live();
+        }
+        assert(!live_allocs && !gpu.pages_live && !bus_master && !nv_mesa_unload_ready());
+        munmap(cookie, 16u << 20); nvgm_free(&gpu);
+        return;
+    }
     if (refuse_mem) {
         assert(e && !nv && bios_maps == 1 && !bios_unmaps);
         assert(!live_allocs && !gpu.pages_live && !bus_master && !nv_mesa_unload_ready());
@@ -744,6 +773,22 @@ int main(int argc, char **argv)
     unposted = compute_mem || (argc == 2 && !strcmp(argv[1], "--unposted"));
     verbose = getenv("NV_VERBOSE") != NULL;
     setvbuf(stdout, NULL, _IOLBF, 0);
+    if (argc == 2 && !strcmp(argv[1], "--kms-oom")) {
+        for (unsigned i = 0; i < sizeof(chips) / sizeof(chips[0]); i++) {
+            unsigned injections = 0;
+            kms_refused = kms_recovered = 0;
+            for (kms_fail_point = 1; kms_fail_point < 512; kms_fail_point++) {
+                alarm(20);
+                kms_injected = false; run(&chips[i]);
+                if (!kms_injected) break;
+                injections++;
+            }
+            assert(kms_refused > 20 && injections == kms_refused + kms_recovered && kms_fail_point < 512);
+            printf("%s: %u original KMS allocation injections, %u refused / %u recovered, retry/idle/unload PASS\n",
+                   chips[i].name, injections, kms_refused, kms_recovered);
+        }
+        return 0;
+    }
     for (unsigned i = 0; i < sizeof(chips) / sizeof(chips[0]); i++) run(&chips[i]);
     refusals();
     if (routed) assert(irq_dispatches == sizeof(chips) / sizeof(chips[0]));

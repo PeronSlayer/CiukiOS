@@ -221,6 +221,7 @@ struct drm_device {
     struct drm_driver *driver;
     void *dev_private;
     struct address_space *dev_mapping;
+    int kms_init_error; /* first allocation failure of a void v3.3 constructor */
     struct drm_mode_config mode_config;
     struct drm_minor *primary;
     spinlock_t object_name_lock;

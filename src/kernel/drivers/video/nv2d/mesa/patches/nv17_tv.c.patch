@@ -1,0 +1,24 @@
+--- a/drivers/gpu/drm/nouveau/nv17_tv.c
++++ b/drivers/gpu/drm/nouveau/nv17_tv.c
+@@ -650,7 +650,8 @@
+ 				nouveau_tv_norm);
+ 	}
+ 
+-	drm_mode_create_tv_properties(dev, num_tv_norms, nv17_tv_norm_names);
++	if (drm_mode_create_tv_properties(dev, num_tv_norms, nv17_tv_norm_names))
++		return -ENOMEM;
+ 
+ 	drm_connector_attach_property(connector,
+ 					conf->tv_select_subconnector_property,
+@@ -819,7 +820,10 @@
+ 	encoder->possible_crtcs = entry->heads;
+ 	encoder->possible_clones = 0;
+ 
+-	nv17_tv_create_resources(encoder, connector);
++	if (nv17_tv_create_resources(encoder, connector)) {
++		encoder->funcs->destroy(encoder);
++		return -ENOMEM;
++	}
+ 	drm_mode_connector_attach_encoder(connector, encoder);
+ 	return 0;
+ }

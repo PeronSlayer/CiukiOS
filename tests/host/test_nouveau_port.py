@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
 """fx-mesanv stage 2: the Linux v3.3 nouveau DRM port (src/kernel/drivers/
-video/nv2d/mesa) built for the host from the unmodified upstream units and
-the CiukiOS glue, run on the NV04-NV2x model of tests/host/nouveau_gpu_model.h
+video/nv2d/mesa) built for the host from pinned upstream units, the explicit
+KMS refusal/unwind patches and the CiukiOS glue, run on the NV04-NV2x model of tests/host/nouveau_gpu_model.h
 (nouveau_port_test.c). Also verifies the vendored upstream bytes against
 their recorded hashes and that the i686 kernel object exports only nv_mesa_*.
 Default ASan/UBSan with leak detection; --ubsan for the independent tier.
+Includes original CH7006/SIL164 lifecycle and KMS allocation-failure fixtures.
 --kms-only runs the focused KMS fixture; --mesa adds the end-to-end run: the complete Mesa 7.11.2 nouveau_vieux driver
 through the wire to the port (mesa_nouveau_kernel_test.c)."""
 from pathlib import Path
@@ -124,6 +125,11 @@ def main():
                     *recipe.flags(), *recipe.includes(),
                     str(ROOT / 'tests/host/nouveau_kms_test.c'), *map(str, objects), '-o', str(kms_test)], check=True)
     subprocess.run([str(kms_test)], check=True, cwd=ROOT, env=ENV)
+    i2c_test = out / 'nouveau_i2c_test'
+    subprocess.run(['clang', *common, '-ffreestanding', '-std=gnu11', '-Wall', '-Wextra', '-Werror',
+                    *recipe.flags(), *recipe.includes(),
+                    str(ROOT / 'tests/host/nouveau_i2c_test.c'), *map(str, objects), '-o', str(i2c_test)], check=True)
+    subprocess.run([str(i2c_test)], check=True, cwd=ROOT, env=ENV)
     if '--kms-only' in sys.argv:
         return
     agp_test = out / 'nouveau_agp_test'
@@ -136,7 +142,7 @@ def main():
     subprocess.run(['clang', *common, '-std=gnu11', '-Wall', '-Wextra', '-Werror', '-Wno-unused-function', '-D__user=', *inc,
                     str(ROOT / 'tests/host/nouveau_port_test.c'), str(lib), f'-Wl,-rpath,{out}', '-o', str(binary)], check=True)
     subprocess.run([str(binary)], check=True, cwd=ROOT, env=ENV)
-    for mode in ('--unposted', '--pci-rom', '--compute-mem', '--refuse-mem', '--routed'):
+    for mode in ('--unposted', '--pci-rom', '--compute-mem', '--refuse-mem', '--routed', '--kms-oom'):
         subprocess.run([str(binary), mode], check=True, cwd=ROOT, env=ENV)
     for chip in range(10):
         for fault in ('init', 'hang', 'close', 'bus', 'dma', 'mismatch', 'rom', 'irq-detach', 'irq-queue', 'irq-bus',

@@ -60,6 +60,17 @@ complete idle proof a display-class stop veto before provider slots clear.
 The implementation report records the remaining production platform and
 shared-platform/module integration dependencies.
 
+The next Round 10 continuation links original CH7006/SIL164 encoder drivers
+and a device-scoped v3.3 I2C registry (driver ID match, probe/refusal, explicit
+client ownership, detach/rebind and adapter removal). The v3.3 and v6.1
+personalities retain separate typed records; no Linux object crosses that
+boundary. Eight explicit source patches check KMS property/ID/gamma/cursor
+allocation results and unwind failed output construction. Original vendored
+bytes remain pinned; derived compile copies and every adaptation are listed
+in `third_party/linux-nouveau-3.3/PATCHES.md`. The owner reservations and
+original VGA BO also leave before TTM teardown after a failed load. This
+adds no native modeset/console or PM-publication claim.
+
 Round 2 adds five unmodified PM units (`nouveau_pm`, `nouveau_volt`,
 `nouveau_perf`, `nouveau_temp`, `nv04_pm`), including boot clock discovery and
 original teardown. Linux sysfs and unlinked I2C sensor-driver requests explicitly
@@ -69,9 +80,10 @@ restores all ROM ownership in its platform callback. `bios_fb_map`/`unmap`
 requires an exclusive full BAR1 lease before TTM/scanout ownership, including
 all pages the unmodified interpreter can access. Missing leases fail
 initialization even when the original interpreter swallowed a script error.
-The current VBE/nv2d owner does not implement these two platform services.
-Host evidence covers original PCI-ROM fallback and INIT_COMPUTE_MEM, not
-production ROM/whole-aperture ownership. `nv_mesa_unload_ready()` refuses
+At Round 2 the VBE/nv2d owner did not implement these two platform services.
+Round 10 supplies shared ROM/aperture borrowers, but native pre-scanout
+ownership is still required before destructive POST. Host evidence covers
+original PCI-ROM fallback and INIT_COMPUTE_MEM. `nv_mesa_unload_ready()` refuses
 while a port instance or quarantined backing exists; K2 must combine that
 answer with provider-entry draining and owner-lease release.
 

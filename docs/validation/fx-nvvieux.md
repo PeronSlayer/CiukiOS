@@ -136,7 +136,7 @@ with the private adapter. Decisions and narrow source-specific renames:
 The focused production-object fixture covers original objects/properties,
 EDID through I2C, vblank, original flip completion and event faults/lifetimes.
 All ten full-driver models now assert the expected original CRTC count.
-Native output selection, KMS scanout/console leases, off-chip encoder drivers,
+Native output selection, KMS scanout/console leases,
 pre-TTM whole-BAR POST, PM publication and broader KMS allocation-failure
 containment remain necessary before the whole-port acceptance claim.
 
@@ -922,3 +922,72 @@ The generated ledger updates only the two NVIDIA OpenGL descriptions;
 all eight prior evidence records and unknown-device records are preserved.
 All 16 ledger tests pass. Exact commands and final logs are in the Round 9
 report. These results do not close the shared-service gaps listed above.
+
+## Round 10: external encoders and KMS allocation unwind (2026-11-27)
+
+Research: rechecked the primary [I2C device-instantiation documentation](https://docs.kernel.org/i2c/instantiating-devices.html),
+[Linux KMS documentation](https://docs.kernel.org/gpu/drm-kms.html),
+[Mesa 7.11.2 archive](https://archive.mesa3d.org/older-versions/7.x/7.11.2/)
+and [libdrm releases](https://dri.freedesktop.org/libdrm/) online. Requests
+for the v3.3 nouveau_display, drm_encoder_slave, CH7006 and SIL164 raw files
+returned cache misses; the kernel.googlesource alternatives were inaccessible.
+Version-specific decisions use the original local v3.3 archive, with its
+recorded SHA-256, and the vendored ranges. Resource Kit `wrkc30_3.htm:230-245`
+was read again: BIOS-selected primary VGA and desktop ownership are distinct.
+No ROM/POST ownership requirement is relaxed.
+
+The original `drm_i2c_encoder_init` explicitly creates a client, asks the
+I2C core to bind the matching driver, and calls that driver's encoder init.
+Replace the prior unconditional `i2c_new_device` refusal with a device-scoped
+v3.3 registry. It implements address exclusion, ID matching, actual original
+probe callbacks, unbound-client lifetime on failed probe, driver removal and
+rebind, and client cleanup on adapter deletion. The owner serializes all
+callbacks. Different Linux personalities keep their own typed records; no
+v3.3 object is cast to a v6.1 object. Built-in encoder module entry points
+register both original drivers before nouveau load, and unregister them
+after unload or failed load. Sensor autoload requests still explicitly
+refuse when no linked driver exists.
+
+The production recipe grows from 75 to **79 units**: three original
+CH7006/SIL164 `.c` units and `mesa/i2c.c`. Their private header is also
+imported; all **130 vendored files** retain the original release bytes,
+hashes and notices. No newly imported file includes another `.c` file.
+Eight explicit patches, described in
+[the patch inventory](../../third_party/linux-nouveau-3.3/PATCHES.md), apply
+with zero fuzz to derived compile copies. They check mode ID allocation,
+property creation/enum insertion, gamma allocation, cursor BO/pin/map and
+TV/encoder resources, and unwind partial display construction. Failed slave
+init clears its client pointers before freeing the client. The existing
+per-unit renames remain listed in the recipe. The additional VRAM-finalizer
+rename releases both owner reservations and original `vga_ram` before TTM
+teardown on failed load; upstream only releases `vga_ram` in normal unload.
+No new panic, public ABI change or sanitizer-default change is introduced.
+
+The new production-object fixture covers original CH7006 and single-/dual-link
+SIL164 probe, mode validation/programming, resource creation, save/restore,
+DPMS, failed probe, driver detach/rebind and clean teardown. It injects all
+72 property-allocation failures, encoder resource/mode failures and core
+mode/property/framebuffer/plane/CRTC/encoder/blob ID failures. The ten original full GPU models also
+inject failure into each allocation between the display constructor's debug
+entry/exit traces, proving refused loads or complete recovered CRTC graphs,
+allocation/page accounting, DMA-off cleanup and retry/unload. Optional
+allocation retries are accepted when the final graph and teardown are valid.
+See `build/codex/nvvieux-report.md` for exact final commands/results.
+
+Final checks pass: 72 kmod groups, zero failures (including nv2d and shared
+linuxdrm); fresh 732,908-byte NVIDIA.CKM, nm and C-loader checks; full
+ASan/UBSan and independent UBSan original-port/Mesa/WGL compositions; all
+425 full-model KMS allocation injections (395 refused, 30 recovered), 130
+containment faults, 72 property failures, nine ID/EDID refusal cases and 51
+CH7006 resource/mode failures. All 130 vendor files and three adapted-source
+hashes match the original archive. Ledger regeneration is byte-idempotent
+and preserves every evidence/unknown record; all 16 ledger tests pass.
+The requested sandbox run disables LSan through the environment and skips
+H1/i386 execution; repository defaults remain unchanged. Exact outside
+reruns and command logs are in the continuation report.
+
+These changes close the external encoder/I2C implementation gap and the
+covered KMS-initialization failure paths. They do not establish native
+mode-provider/scanout/console ownership, move POST before the existing
+scanout/tail claims, or publish PM/sensors/backlight/ACPI. Those remain
+implementation work; whole-port status stays **partial**.

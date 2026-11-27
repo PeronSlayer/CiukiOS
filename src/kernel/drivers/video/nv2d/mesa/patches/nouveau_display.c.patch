@@ -1,0 +1,76 @@
+--- a/drivers/gpu/drm/nouveau/nouveau_display.c
++++ b/drivers/gpu/drm/nouveau/nouveau_display.c
+@@ -195,11 +195,13 @@
+ 	}                                                                      \
+ 	if (c) {                                                               \
+ 		p = drm_property_create(dev, DRM_MODE_PROP_ENUM, n, c);        \
++		if (!p) { ret = -ENOMEM; goto fail_config; }                  \
+ 		l = (list);                                                    \
+ 		c = 0;                                                         \
+ 		while (p && l->gen_mask) {                                     \
+ 			if (l->gen_mask & (1 << (gen))) {                      \
+-				drm_property_add_enum(p, c, l->type, l->name); \
++				if (drm_property_add_enum(p, c, l->type, l->name)) { \
++					ret = -ENOMEM; goto fail_config; }           \
+ 				c++;                                           \
+ 			}                                                      \
+ 			l++;                                                   \
+@@ -264,9 +266,12 @@
+ 	struct nouveau_display_engine *disp = &dev_priv->engine.display;
+ 	int ret, gen;
+ 
++	printk(KERN_DEBUG "nouveau port: KMS initialization\n");
+ 	drm_mode_config_init(dev);
+-	drm_mode_create_scaling_mode_property(dev);
+-	drm_mode_create_dvi_i_properties(dev);
++	ret = dev->kms_init_error;
++	if (!ret) ret = drm_mode_create_scaling_mode_property(dev);
++	if (!ret) ret = drm_mode_create_dvi_i_properties(dev);
++	if (ret) goto fail_config;
+ 
+ 	if (dev_priv->card_type < NV_50)
+ 		gen = 0;
+@@ -283,12 +288,14 @@
+ 	disp->underscan_hborder_property =
+ 		drm_property_create(dev, DRM_MODE_PROP_RANGE,
+ 				    "underscan hborder", 2);
++	if (!disp->underscan_hborder_property) { ret = -ENOMEM; goto fail_config; }
+ 	disp->underscan_hborder_property->values[0] = 0;
+ 	disp->underscan_hborder_property->values[1] = 128;
+ 
+ 	disp->underscan_vborder_property =
+ 		drm_property_create(dev, DRM_MODE_PROP_RANGE,
+ 				    "underscan vborder", 2);
++	if (!disp->underscan_vborder_property) { ret = -ENOMEM; goto fail_config; }
+ 	disp->underscan_vborder_property->values[0] = 0;
+ 	disp->underscan_vborder_property->values[1] = 128;
+ 
+@@ -314,14 +321,23 @@
+ 
+ 	ret = disp->create(dev);
+ 	if (ret)
+-		return ret;
++		goto fail_poll;
+ 
+ 	if (dev->mode_config.num_crtc) {
+ 		ret = drm_vblank_init(dev, dev->mode_config.num_crtc);
+-		if (ret)
+-			return ret;
+-	}
+-
++		if (ret) {
++			disp->destroy(dev);
++			goto fail_poll;
++		}
++	}
++
++	printk(KERN_DEBUG "nouveau port: KMS initialization complete\n");
++	return ret;
++
++fail_poll:
++	drm_kms_helper_poll_fini(dev);
++fail_config:
++	drm_mode_config_cleanup(dev);
+ 	return ret;
+ }
+ 

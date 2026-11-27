@@ -2,14 +2,16 @@
 
 The upstream files in third_party/linux-nouveau-3.3 (the nouveau units of
 the NV04-NV2x 3D path, TTM, drm_gem.c, drm_mm.c, drm_hashtab.c,
-drm_global.c and lib/rbtree.c) are compiled unmodified against the Linux
+drm_global.c and lib/rbtree.c) are compiled against the Linux
 service headers of include/ (ciuki_nouveau_linux.h, ciuki_nouveau_drm.h).
 fx-nvvieux includes the original VBIOS, clock, GPIO, I2C and NV04-NV2x PM units.
 The original TTM AGP unit is included once by agp_ttm.c, with listed lifetime
 wrappers; agp.c binds its services to the shared requester-owned OS GART.
 port.c and kms.c implement the matching v3.3 services and lifecycle adapters.
 The original KMS object/mode/EDID helpers and NV04-NV2x output units build
-whole. excluded.c retains console/PM publication and NV30+ gaps; device.c
+whole, with the eight listed KMS allocation/unwind patches applied to
+derived copies (third_party/linux-nouveau-3.3/PATCHES.md). excluded.c retains
+console/PM publication and NV30+ gaps; device.c
 implements the seam (nv_mesa.h). Everything is linked
 into one relocatable object that exports only nv_mesa_*."""
 # SPDX-License-Identifier: GPL-2.0-only
@@ -36,12 +38,55 @@ TTM_UNITS = ("ttm_bo.c", "ttm_bo_util.c", "ttm_bo_manager.c", "ttm_tt.c", "ttm_m
 CORE_UNITS = ("drm_gem.c", "drm_mm.c", "drm_hashtab.c", "drm_global.c",
               "drm_crtc.c", "drm_modes.c", "drm_edid.c", "drm_crtc_helper.c",
               "drm_encoder_slave.c", "drm_dp_i2c_helper.c")
-GLUE = ("port.c", "excluded.c", "device.c", "fence.c", "bios_platform.c", "agp.c", "agp_ttm.c", "kms.c")
+GLUE = ("port.c", "excluded.c", "device.c", "fence.c", "bios_platform.c", "agp.c", "agp_ttm.c", "kms.c", "i2c.c")
+
+
+PATCHES = {
+    "drivers/gpu/drm/drm_encoder_slave.c": ("drm_encoder_slave.c.patch",),
+    'drivers/gpu/drm/i2c/ch7006_drv.c': ('ch7006_drv.c.patch',),
+    'drivers/gpu/drm/drm_crtc.c': ('drm_crtc.c.patch',),
+    'drivers/gpu/drm/nouveau/nouveau_display.c': ('nouveau_display.c.patch',),
+    'drivers/gpu/drm/nouveau/nv04_crtc.c': ('nv04_crtc.c.patch',),
+    'drivers/gpu/drm/nouveau/nv04_display.c': ('nv04_display.c.patch',),
+    'drivers/gpu/drm/nouveau/nv04_tv.c': ('nv04_tv.c.patch',),
+    'drivers/gpu/drm/nouveau/nv17_tv.c': ('nv17_tv.c.patch',),
+}
+PATCHED = ROOT / "build/external/linux-nouveau-3.3-ciuki"
+
+
+def patched(path):
+    """The patched copy of a vendored unit (PATCHES), rebuilt when the
+    vendored file or a patch changes; `path` is the vendored file."""
+    import hashlib
+    import json
+    import shutil
+    import subprocess
+    rel = Path(path).relative_to(LINUX).as_posix()
+    patches = [HERE / "patches" / n for n in PATCHES[rel]]
+    key = hashlib.sha256(Path(path).read_bytes() + b"".join(p.read_bytes() for p in patches)).hexdigest()
+    out = PATCHED / rel
+    stamp = out.with_name(out.name + ".stamp")
+    if out.is_file() and stamp.is_file() and json.loads(stamp.read_text()).get("key") == key:
+        return out
+    out.parent.mkdir(parents=True, exist_ok=True)
+    staging = out.with_name(out.name + ".new")
+    shutil.copyfile(path, staging)
+    for patch in patches:
+        subprocess.run(["patch", "--batch", "--fuzz=0", "--no-backup-if-mismatch", "-i", str(patch), str(staging)],
+                       check=True, stdout=subprocess.DEVNULL)
+    staging.replace(out)
+    stamp.write_text(json.dumps({"key": key}) + "\n")
+    return out
+
+
+def _vendored_upstream():
+    return ([DRM / "nouveau" / n for n in NOUVEAU_UNITS] + [DRM / "ttm" / n for n in TTM_UNITS] +
+            [DRM / n for n in CORE_UNITS] +
+            [DRM / "i2c" / n for n in ("ch7006_drv.c", "ch7006_mode.c", "sil164_drv.c")] + [LINUX / "lib/rbtree.c", LINUX / "lib/list_sort.c"])
 
 
 def upstream():
-    return ([DRM / "nouveau" / n for n in NOUVEAU_UNITS] + [DRM / "ttm" / n for n in TTM_UNITS] +
-            [DRM / n for n in CORE_UNITS] + [LINUX / "lib/rbtree.c", LINUX / "lib/list_sort.c"])
+    return [patched(f) if f.relative_to(LINUX).as_posix() in PATCHES else f for f in _vendored_upstream()]
 
 
 def sources():
@@ -53,7 +98,7 @@ def sources():
 
 
 def includes():
-    return ["-I", str(HERE / "include"), "-I", str(HERE), "-I", str(DRM / "nouveau"),
+    return ["-I", str(HERE / "include"), "-I", str(HERE), "-I", str(DRM / "nouveau"), "-I", str(DRM / "i2c"),
             "-I", str(LINUX / "include/drm"), "-I", str(LINUX / "include")]
 
 
@@ -80,7 +125,8 @@ def flags(source=None):
         # module_init/module_exit name the port's entry per unit (ttm_module, nouveau_drv).
         out.append(f"-DCIUKI_NV_MODULE={Path(source).stem}")
     if source is not None and Path(source).name == "nouveau_mem.c":
-        out.append("-Dttm_bo_init_mm=ciuki_nv_ttm_bo_init_mm")
+        out += ["-Dttm_bo_init_mm=ciuki_nv_ttm_bo_init_mm",
+                "-Dnouveau_mem_vram_fini=ciuki_nv_linux_mem_vram_fini"]
     if source is not None and Path(source).name == "nouveau_bios.c":
         out.append("-Dnouveau_bios_init=ciuki_nv_linux_bios_init")
     if source is not None and Path(source).name == "drm_crtc.c":

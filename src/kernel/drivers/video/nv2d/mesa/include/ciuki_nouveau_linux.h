@@ -257,6 +257,7 @@ static inline void print_hex_dump(const char *level, const char *prefix, int typ
 }
 #define printk_ratelimit() 1
 #define printk_once(...) do { static bool printed; if (!printed) { printed = true; printk(__VA_ARGS__); } } while (0)
+int ciuki_nv_vsnprintf(char *, size_t, const char *, va_list);
 int ciuki_nv_snprintf(char *, size_t, const char *, ...) __printf(3, 4);
 /* sysfs store handlers (never called: no sysfs) parse nothing. */
 int ciuki_nv_sscanf(const char *, const char *, ...);
@@ -517,7 +518,7 @@ struct kobject *ciuki_nv_kobject_create(const char *);
 #define sysfs_create_file(k, a) ((void)(k), (void)(a), 0)
 #define sysfs_remove_file(k, a) ((void)(k), (void)(a))
 struct device_type;
-struct device { struct device *parent; struct kobject kobj; void *driver_data; const struct device_type *type; void (*release)(struct device *); };
+struct device { struct device *parent; struct kobject kobj; void *driver_data, *platform_data; const struct device_type *type; void (*release)(struct device *); };
 struct device_attribute { struct attribute attr;
     ssize_t (*show)(struct device *, struct device_attribute *, char *);
     ssize_t (*store)(struct device *, struct device_attribute *, const char *, size_t); };
@@ -1005,7 +1006,8 @@ struct i2c_adapter;
 struct i2c_msg;
 struct i2c_algorithm { int (*master_xfer)(struct i2c_adapter *, struct i2c_msg *, int); u32 (*functionality)(struct i2c_adapter *); };
 struct i2c_adapter { struct module *owner; unsigned int class; const struct i2c_algorithm *algo; void *algo_data;
-    int timeout, retries; struct device dev; char name[48]; };
+    int timeout, retries; struct device dev; char name[48];
+    struct list_head registry_link, clients; bool registered; };
 struct i2c_algo_bit_data { void *data; void (*setsda)(void *, int); void (*setscl)(void *, int);
     int (*getsda)(void *); int (*getscl)(void *); int (*pre_xfer)(struct i2c_adapter *);
     void (*post_xfer)(struct i2c_adapter *); int udelay, timeout; };
@@ -1014,8 +1016,10 @@ struct i2c_board_info { char type[20]; unsigned short flags, addr; void *platfor
 struct i2c_device_id { char name[20]; unsigned long driver_data; };
 struct i2c_driver { unsigned int class; int (*probe)(struct i2c_client *, const struct i2c_device_id *);
     int (*remove)(struct i2c_client *); int (*detect)(struct i2c_client *, struct i2c_board_info *);
+    int (*suspend)(struct i2c_client *, pm_message_t); int (*resume)(struct i2c_client *);
+    struct list_head registry_link; bool registered;
     const struct i2c_device_id *id_table; struct { struct module *owner; const char *name; } driver; };
-struct i2c_client { unsigned short flags, addr; char name[20]; struct i2c_adapter *adapter; struct device dev; struct i2c_driver *driver; };
+struct i2c_client { unsigned short flags, addr; char name[20]; struct i2c_adapter *adapter; struct device dev; struct i2c_driver *driver; struct list_head registry_link; };
 #define I2C_NAME_SIZE 20
 #define I2C_M_RD 0x0001
 #define I2C_FUNC_I2C 0x00000001
@@ -1028,20 +1032,19 @@ struct i2c_client { unsigned short flags, addr; char name[20]; struct i2c_adapte
 #define I2C_SMBUS_BYTE_DATA 2
 union i2c_smbus_data { u8 byte; u16 word; u8 block[34]; };
 static inline void i2c_set_adapdata(struct i2c_adapter *a, void *d) { a->dev.driver_data = d; }
-static inline int i2c_add_adapter(struct i2c_adapter *a) { return a->algo && a->algo->master_xfer ? 0 : -EINVAL; }
-static inline void i2c_del_adapter(struct i2c_adapter *a) { (void)a; }
+int i2c_add_adapter(struct i2c_adapter *);
+void i2c_del_adapter(struct i2c_adapter *);
 int i2c_transfer(struct i2c_adapter *, struct i2c_msg *, int);
 s32 i2c_smbus_xfer(struct i2c_adapter *, u16, unsigned short, char, u8, int, union i2c_smbus_data *);
-static inline int i2c_register_driver(struct module *m, struct i2c_driver *d) { (void)m; (void)d; return -ENODEV; }
-static inline void i2c_del_driver(struct i2c_driver *d) { (void)d; }
-/* Linux sensor-driver autoloading is unavailable in this private port.
- * A missing driver must not claim to have detected a temperature sensor. */
+int i2c_register_driver(struct module *, struct i2c_driver *);
+void i2c_del_driver(struct i2c_driver *);
 #define I2C_MODULE_PREFIX "i2c:"
 #define I2C_BOARD_INFO(n, a) .type = n, .addr = a
-static inline int request_module(const char *fmt, ...) { (void)fmt; return -ENODEV; }
-static inline struct i2c_client *i2c_new_device(struct i2c_adapter *a, const struct i2c_board_info *b)
-{ (void)a; (void)b; return NULL; }
-static inline void i2c_unregister_device(struct i2c_client *c) { (void)c; }
+int request_module(const char *, ...);
+struct i2c_client *i2c_new_device(struct i2c_adapter *, const struct i2c_board_info *);
+void i2c_unregister_device(struct i2c_client *);
+int i2c_master_send(const struct i2c_client *, const char *, int);
+int i2c_master_recv(const struct i2c_client *, char *, int);
 /* Original PCI-ROM API over an owner-owned bounded snapshot. */
 int pci_enable_rom(struct pci_dev *);
 void pci_disable_rom(struct pci_dev *);

@@ -191,7 +191,7 @@ static void put_num(struct fmt_out *o, u64 v, unsigned base, int upper, int widt
     while (n < width && n < 23) tmp[n++] = zero && !neg ? '0' : ' ';
     while (n) put(o, tmp[--n]);
 }
-static int vformat(char *buf, size_t size, const char *fmt, va_list ap)
+int ciuki_nv_vsnprintf(char *buf, size_t size, const char *fmt, va_list ap)
 {
     struct fmt_out o = {buf, size, 0};
     for (const char *f = fmt; *f; f++) {
@@ -229,7 +229,7 @@ int ciuki_nv_snprintf(char *buf, size_t size, const char *fmt, ...)
 {
     va_list ap;
     va_start(ap, fmt);
-    int n = vformat(buf, size, fmt, ap);
+    int n = ciuki_nv_vsnprintf(buf, size, fmt, ap);
     va_end(ap);
     return n;
 }
@@ -240,7 +240,7 @@ int printk(const char *fmt, ...)
     char line[192];
     va_list ap;
     va_start(ap, fmt);
-    int n = vformat(line, sizeof(line), fmt, ap);
+    int n = ciuki_nv_vsnprintf(line, sizeof(line), fmt, ap);
     va_end(ap);
     /* KERN_DEBUG lines only with the owner's debug switch. */
     if (p && p->io->log && (p->cfg.debug || strncmp(line, KERN_DEBUG, 3)))
@@ -877,6 +877,8 @@ int drm_get_pci_dev(struct pci_dev *pdev, const struct pci_device_id *ent, struc
     dev->primary = &p->primary;
     p->dev = dev;
     ciuki_nv_agp_init(p, dev);
+    ret = ciuki_nv_i2c_init(p);
+    if (ret) goto out_gem;
     if (driver->load) {
         ret = driver->load(dev, ent->driver_data);
         if (ret) goto out_gem;
@@ -885,6 +887,7 @@ int drm_get_pci_dev(struct pci_dev *pdev, const struct pci_device_id *ent, struc
     return 0;
 out_gem:
     (void)ciuki_nv_irq_detach(p);
+    ciuki_nv_i2c_fini(p);
     ciuki_nv_agp_fini(dev);
     p->dev = NULL;
     pci_set_drvdata(pdev, NULL);
@@ -903,6 +906,7 @@ void drm_put_dev(struct drm_device *dev)
     if (!dev) return;
     if (ciuki_nv_irq_detach(p)) return;
     if (dev->driver->unload) dev->driver->unload(dev);
+    ciuki_nv_i2c_fini(p);
     ciuki_nv_agp_fini(dev);
     drm_ht_remove(&dev->map_hash);
     if (dev->driver->driver_features & DRIVER_GEM) drm_gem_destroy(dev);

@@ -133,6 +133,25 @@ static void release_reservations(struct ciuki_nv_port *p)
     unreserve(&p->reserve_high);
 }
 
+/* A failed original load also tears down the VRAM manager. The owner's
+ * reservations must leave before that teardown, even when no server file
+ * was opened (e.g. a KMS allocation refusal). */
+void ciuki_nv_linux_mem_vram_fini(struct drm_device *);
+void nouveau_mem_vram_fini(struct drm_device *dev)
+{
+    struct drm_nouveau_private *priv = dev->dev_private;
+    if (ciuki_nv_current->lost) return; /* retain the complete failed instance */
+    /* nouveau_card_takedown drops vga_ram, but card_init's failure labels
+     * omit it. Do the same balanced release before TTM in either path. */
+    if (priv->vga_ram) {
+        nouveau_bo_unpin(priv->vga_ram);
+        nouveau_bo_ref(NULL, &priv->vga_ram);
+    }
+    release_reservations(ciuki_nv_current);
+    ciuki_nv_flush_work();
+    ciuki_nv_linux_mem_vram_fini(dev);
+}
+
 /* ---- DRM files (drm_fops.c v3.3 drm_open_helper and drm_release) --------- */
 static struct drm_file *file_open(struct drm_device *dev, int master)
 {

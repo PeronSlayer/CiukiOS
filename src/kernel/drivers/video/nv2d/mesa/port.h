@@ -20,6 +20,7 @@ struct ciuki_nv_port {
     struct pci_driver *pci_driver;
     struct drm_device *dev;             /* drm_get_pci_dev */
     struct drm_minor primary;
+    struct list_head i2c_adapters, i2c_drivers;
     struct list_head works;             /* queued work items */
     struct ciuki_nv_window windows[CIUKI_NV_WINDOWS];
     unsigned nwindows;
@@ -72,6 +73,8 @@ void ciuki_nv_windows_clear(void);
 void ciuki_nv_user_window(uint64_t, uint32_t, int);
 /* Runs every due work item once (ttm delayed destroy and friends). */
 void ciuki_nv_run_work(int force);
+int ciuki_nv_i2c_init(struct ciuki_nv_port *);
+void ciuki_nv_i2c_fini(struct ciuki_nv_port *);
 void ciuki_nv_events_release(struct drm_file *);
 void ciuki_nv_event_destroy(struct drm_pending_event *);
 int ciuki_nv_kms_output(struct drm_device *, uint32_t, struct linuxdrm_kms_output *,

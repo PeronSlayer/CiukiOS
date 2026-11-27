@@ -1,0 +1,38 @@
+# Linux v3.3 nouveau adaptations
+
+`SHA256SUMS` pins the original release bytes. `mesa/build.py` applies these
+unified diffs with `patch --batch --fuzz=0 --no-backup-if-mismatch` to copies
+under `build/external/linux-nouveau-3.3-ciuki/`. Host and production builds
+use the same recipe. A source-plus-patch digest invalidates each cached copy.
+The `.c` files in this directory remain byte-identical to the release.
+
+| Original unit | Patch in `src/kernel/drivers/video/nv2d/mesa/patches/` | Adaptation |
+| --- | --- | --- |
+| drm_encoder_slave.c | drm_encoder_slave.c.patch | Clear slave/client pointers after failed initialization before client removal. |
+| drm_crtc.c | drm_crtc.c.patch | Return IDR errors, release failed mode/blob IDs and refuse EDID-blob allocation failure; retain errors of void object constructors in the private device; check standard, DVI, TV, scaling, dithering and dirty-property allocations and enum insertions; free a property when its ID allocation fails. The containing failed KMS initialization destroys the whole property list. |
+| nouveau_display.c | nouveau_display.c.patch | Check standard/scaling/DVI and mandatory underscan properties and enum insertions; unwind polling and mode objects when display/vblank construction fails; debug traces bracket KMS initialization. |
+| nv04_display.c | nv04_display.c.patch | Propagate failed CRTC construction and output allocation errors; restore VGA fonts without restoring unsaved head state on failure. |
+| nv04_crtc.c | nv04_crtc.c.patch | Refuse failed mode ID, gamma allocation, cursor BO/pin/map; destroy the partial CRTC. |
+| nv04_tv.c | nv04_tv.c.patch | Propagate slave resource creation refusal and destroy the slave client before the encoder. |
+| nv17_tv.c | nv17_tv.c.patch | Check TV-property creation and destroy the encoder when resource creation fails. |
+| i2c/ch7006_drv.c | ch7006_drv.c.patch | Check TV/scale-property allocation and mode duplication; propagate failures and allow teardown without a scale property. |
+
+The existing per-unit definition renames remain: the BIOS entry, TTM range
+initialization and CRTC cleanup/no-event flip handling. `nouveau_mem.c` also
+renames its VRAM finalizer so the adapter releases owner reservations and
+the original VGA BO before TTM teardown, including failed-load paths that
+omit those releases upstream. A lost instance retains the entire manager
+and backing instead of entering unproved TTM teardown. All renames are explicit in `mesa/build.py`;
+their implementations are in `port.c`, `device.c` and `kms.c`.
+
+The existing original fence and TTM AGP `.c` wrappers remain included once.
+The newly imported encoder files do not include a `.c` file. Production
+module checks compare external definitions within NVIDIA.CKM and against
+shared linuxdrm.o with `nm`.
+
+The I2C glue implements matching/probing and client/adapter lifetimes from
+v3.3 i2c-core.c against private v3.3 records. The linked encoder module entry
+points register and remove the actual original drivers around nouveau's
+device lifetime. `request_module` resolves those built-in drivers by name;
+unlinked sensor drivers still return `-ENODEV`. This is synchronous under
+the owner's serialization, not an asynchronous Linux module loader.
