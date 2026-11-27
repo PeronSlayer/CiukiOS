@@ -226,3 +226,4 @@ Documenti di design, validazione, fonti esterne.
 | [La beta diventa la versione per i tester: supporto base su tutto l'hardware 1998–2004 e 3D per ogni scheda video](2026-11-25-01-beta-tester-hardware-3d-tutte-le-schede.md) | 25 novembre 2026 | decisione, analisi, integrazione |
 | [Decisioni del proprietario sulla beta, integrazione del 25 novembre e prima build canonica con i nuovi driver](2026-11-25-02-decisioni-proprietario-integrazione-build.md) | 25 novembre 2026 | decisione, integrazione, correzione |
 | [Pacchetto B: collaudo completo, cause trovate e moduli del kernel K2 nell'integrazione](2026-11-26-01-pacchetto-b-collaudo-moduli-k2.md) | 26–27 novembre 2026 | decisione, integrazione, correzione, prova QEMU |
+| [Write-behind come VCACHE, Point and Print come Windows 98, aggiornamenti upd12u e upd12v](2026-11-27-01-decisioni-vcache-point-and-print-upd12u-upd12v.md) | 27 novembre 2026 | decisione, integrazione, correzione |
