@@ -2,6 +2,7 @@
  * SPDX-License-Identifier: GPL-2.0-only */
 #include "fat.h"
 #include "native_layout.h"
+#include <ciuki/system_settings.h>
 #include <ciuki/hardware_check.h>
 #include <ciuki/blackbox.h>
 #include <ciuki/bootlog.h>
@@ -117,6 +118,7 @@ static struct fat_transaction *transaction_alloc(bool mutation) {
     return t;
 }
 static int transaction_publish(struct fat_volume *, bool durable);
+static int transaction_durable(struct fat_volume *);
 static void defrag_redo_forget(struct fat_volume *);
 static int defrag_compact_recover(struct fat_volume *,bool);
 static bool transaction_suspend(struct fat_transaction *);
@@ -448,9 +450,17 @@ static int writable(struct fat_volume *v) {
     e=finish_mirrors(v); return e ? e : finish_delete(v);
 }
 static int barrier(struct fat_volume *v);
+static bool lazy_allowed(const struct fat_volume *v) {
+    const struct system_perf *p=system_performance ? system_performance() : 0;
+    return !v->dev->logical && !v->preparing && (!p || !p->disable_write_behind) &&
+        (!v->removable_trusted || (p && p->removable_write_behind));
+}
 static enum cache_ordered_stage write_stage(const struct fat_volume *v) {
-    return v->publication_stage==FAT_P_DATA ? CACHE_DATA :
-        v->publication_stage==FAT_P_CHAIN || v->publication_stage==FAT_P_LINK ? CACHE_CHAIN : CACHE_DIRECTORY;
+    return v->publication_stage==FAT_P_NAMES ? CACHE_NAMES :
+        v->publication_stage==FAT_P_PREPARE ? CACHE_PREPARED : v->publication_stage==FAT_P_DELETE ? CACHE_RETIRE :
+        v->publication_stage==FAT_P_RECLAIM ? CACHE_RECLAIM : v->publication_stage==FAT_P_FSINFO ? CACHE_HINT :
+        v->publication_stage==FAT_P_INIT ? CACHE_INIT : v->publication_stage==FAT_P_DATA ? CACHE_DATA :
+        v->publication_stage==FAT_P_CHAIN ? CACHE_CHAIN : v->publication_stage==FAT_P_LINK ? CACHE_LINK : CACHE_DIRECTORY;
 }
 static int publication_stage(struct fat_volume *v, enum fat_publication_stage stage) {
     if (v->publication_pending && v->publication_stage!=stage) {
@@ -504,8 +514,13 @@ static int writesec(struct fat_volume *v, uint64_t s, const void *b) {
         if (t->error) return t->error;
         if (s>=v->sectors) return -FS_EIO;
         unsigned i=0; while (i<t->count && t->sectors[i]!=s) i++;
-        unsigned limit=2*v->cache->dirty_budget/512;
+        unsigned cost=v->write_behind && write_stage(v)!=CACHE_DATA ? CACHE_HINT : 1u;
+        unsigned limit=2*v->cache->dirty_budget/(512u*cost);
+        if (!limit) return -FS_ENOSPC;
         if (limit>FAT_TX_SECTORS) limit=FAT_TX_SECTORS;
+        /* Seven prefix patches per metadata sector still fit the short
+         * CPU-only publication turn; transport retains its 64-sector cap. */
+        if (cost>1 && limit>4) limit=4;
         if (i==limit) {
             /* Not a C2 boundary: publish the chunk, no durability wait. */
             int e=transaction_publish(v,false); if (e) return e; i=0;
@@ -699,9 +714,10 @@ static int set_cluster(struct fat_volume *v, uint32_t c, uint32_t value) {
  * Complete each copy's sector write and barrier before touching the next.
  * A cut between copies remains detectable by the full-sector mount scan.
  * Preserve the hard-error flag and FAT32's reserved upper nibble. */
-static int set_clean_copy(struct fat_volume *v, unsigned f, bool clean) {
+static int set_clean_copy_durable(struct fat_volume *v, unsigned f, bool clean) {
     if (!cleanbit(v)) return 0;
     int stage_error=publication_stage(v,FAT_P_FLAGS); if (stage_error) return stage_error;
+    /* Control flags are durable before any ordinary cache acceptance. */
     unsigned n=v->type/8;
     uint8_t b[4]; int e=fat_bytes(v,f,offset(v,1),b,n,false);
     if (e) return write_error(v,e);
@@ -710,6 +726,11 @@ static int set_clean_copy(struct fat_volume *v, unsigned f, bool clean) {
     if (n==4) fs_wr32(b,x); else fs_wr16(b,(uint16_t)x);
     if ((e=fat_bytes(v,f,offset(v,1),b,n,true)) || (e=barrier(v))) return e;
     return 0;
+}
+static int set_clean_copy(struct fat_volume *v, unsigned f, bool clean) {
+    bool saved=v->write_behind; v->write_behind=false;
+    int e=set_clean_copy_durable(v,f,clean);
+    v->write_behind=saved; return e;
 }
 static int set_clean(struct fat_volume *v, bool clean) {
     for (unsigned f=0;f<v->fats;f++) {
@@ -1333,9 +1354,28 @@ static int release_chain(struct fat_volume *v, uint32_t c) {
     return c ? corrupt(v,"chain_cycle",c) : 0;
 }
 static bool split12(struct fat_volume *v, uint32_t c) { return v->type==12 && offset(v,c)%512==511; }
+/* Pressure on held reclamation is serviced outside the publication guard;
+ * publish the finite prefix first, then make its cache frontier reusable. */
+static int reclaim_checkpoint(struct fat_volume *v) {
+    int e=0; struct fat_transaction *t=v->transaction;
+    if (t) e=transaction_publish(v,false);
+    bool suspended=t && transaction_suspend(t);
+    if (!e) e=t ? transaction_durable(v) : cache_barrier_record(v->cache,v->dev,&v->completion);
+    if (suspended) transaction_resume(t);
+    return e;
+}
+static bool reclaim_held(struct fat_volume *v, uint32_t c) {
+    if (v->dev->logical || v->preparing) return false;
+    uint32_t off=offset(v,c); unsigned bit=(v->type==12 && (c&1)) ? 4 : 0;
+    return cache_reclaim_held(v->cache,v->dev,v->start+v->reserved+(uint64_t)v->active_fat*v->fat_sectors+off/512,
+                              (off%512)*8+bit,v->type==32 ? 28 : v->type);
+}
 static int allocate(struct fat_volume *v, uint32_t n, bool directory, uint32_t *first) {
     int stage_error=publication_stage(v,FAT_P_CHAIN); if (stage_error) return stage_error;
     *first=0;
+    if (!v->dev->logical && !v->preparing && n>fat_free_estimate(v,0)) {
+        int e=reclaim_checkpoint(v); if (e) return e;
+    }
     uint32_t available=v->free_clusters>v->capacity_reserved ? v->free_clusters-v->capacity_reserved : 0;
     if (n>v->free_clusters || (!v->transaction && n>available)) return -FS_ENOSPC;
     uint32_t tail=0, found=0, start=v->next_free, c=start;
@@ -1343,7 +1383,7 @@ static int allocate(struct fat_volume *v, uint32_t n, bool directory, uint32_t *
     for (uint32_t scanned=0;scanned<v->clusters && found<n;scanned++) {
         if (!valid(v,c)) c=2;
         uint32_t val; int e=link_next(v,&r,c,&val); if (e) return write_error(v,e);
-        if (!val && !(directory && split12(v,c))) {
+        if (!val && !reclaim_held(v,c) && !(directory && split12(v,c))) {
             r.loaded=UINT64_MAX; /* claims and links below: decode afresh */
             if (v->transaction && v->transaction->allocated==FAT_TX_CLUSTERS) {
                 /* allocate() consumes each claim immediately. Once this
@@ -1416,19 +1456,28 @@ static bool dir_growth_header(struct fat_volume *v, uint32_t dir, uint32_t tail,
 }
 static int dir_growth_intent(struct fat_volume *v, uint32_t dir, uint32_t tail,
                              uint32_t a, uint32_t b, uint32_t *next) {
-    uint32_t target=dir_growth_target(v,dir,tail,a,b); if (!target) return 0;
+    uint32_t target=dir_growth_target(v,dir,tail,a,b), first=target;
+    if (!target) return 0;
     uint8_t record[512];
-    int e=readsec(v,cluster_sector(v,target),record); if (e) return e;
-    if (!dir_growth_header(v,dir,tail,a,b,target,record)) return 0;
-    for (unsigned f=0;f<v->fats;f++) {
-        uint32_t n; if ((e=get_copy(v,f,target,&n))) return e;
-        if (n!=mask(v)) return 0;
+    /* One accepted batch may extend the same directory more than once.
+     * Every successor must have its own exact empty prepare record; a
+     * different live link alone is never authority. The ownership census
+     * still proves all of these clusters in every bitmap window. */
+    for (uint32_t steps=0;steps<v->clusters;steps++) {
+        fs_service();
+        int e=readsec(v,cluster_sector(v,target),record); if (e) return e;
+        if (!dir_growth_header(v,dir,tail,a,b,target,record)) return 0;
+        for (unsigned s=1;s<v->spc;s++) {
+            if ((e=readsec(v,cluster_sector(v,target)+s,record))) return e;
+            for (unsigned i=0;i<512;i++) if (record[i]) return 0;
+        }
+        if ((e=get_copy(v,0,target,&a))) return e;
+        b=a; if (v->fats==2 && (e=get_copy(v,1,target,&b))) return e;
+        if (a==mask(v) && b==mask(v)) { *next=first; return 1; }
+        tail=target; target=dir_growth_target(v,dir,tail,a,b);
+        if (!target) return 0;
     }
-    for (unsigned s=1;s<v->spc;s++) {
-        if ((e=readsec(v,cluster_sector(v,target)+s,record))) return e;
-        for (unsigned i=0;i<512;i++) if (record[i]) return 0;
-    }
-    *next=target; return 1;
+    return 0;
 }
 static int finish_directory_growth(struct fat_volume *v, uint32_t tail, uint32_t next) {
     int e=publication_stage(v,FAT_P_LINK);
@@ -1439,7 +1488,8 @@ static int finish_directory_growth(struct fat_volume *v, uint32_t tail, uint32_t
      * a previous transaction may have lost its durability wait to a retryable
      * cancellation. This transaction must own a real barrier of its own. */
     uint8_t zero[512]={0};
-    if ((e=publication_stage(v,FAT_P_DATA)) || (e=writesec(v,cluster_sector(v,next),zero))) return e;
+    if ((e=publication_stage(v,v->write_behind ? FAT_P_NAMES : FAT_P_DATA)) ||
+        (e=writesec(v,cluster_sector(v,next),zero))) return e;
     return barrier(v);
 }
 /* A live caller may retry after a timeout without remounting. Do not let
@@ -1473,6 +1523,7 @@ static int grow_directory(struct fat_volume *v, uint32_t dir) {
             if ((e=zero_chain(v,newc))) return e;
             uint8_t record[512];
             dir_growth_record(v,dir ? dir : v->root,c,newc,n,record);
+            if (v->write_behind && (e=publication_stage(v,FAT_P_PREPARE))) return e;
             if ((e=writesec(v,cluster_sector(v,newc),record)) || (e=barrier(v))) return e;
             /* Both live links are stable before slots()/publish() may put
              * an LFN or alias in this cluster, including a spanning LFN. */
@@ -1508,7 +1559,7 @@ static int slots(struct fat_volume *v, uint32_t dir, unsigned need, uint32_t *st
                      * foreign volume. Clear every newly exposed slot and a
                      * new terminator DURABLY while the old terminator still
                      * hides them. Otherwise a crash can expose stale owners. */
-                    if ((e=publication_stage(v,FAT_P_DIRECTORY))) return e;
+                    if ((e=publication_stage(v,FAT_P_INIT))) return e;
                     uint8_t zero[32]; memset(zero,0,sizeof(zero));
                     for (uint32_t j=first_zero+1;j<=i;j++)
                         if ((e=dir_write(v,dir,j,zero))) return e;
@@ -1632,7 +1683,7 @@ static int make_alias(struct fat_volume *v, uint32_t dir, const uint16_t *u, uns
     return -FS_ENOSPC;
 }
 static int publish(struct fat_volume *v, struct fat_entry *e, const uint16_t *u, unsigned n, const uint8_t alias[11]) {
-    int stage_error=publication_stage(v,FAT_P_DIRECTORY); if (stage_error) return stage_error;
+    int stage_error=publication_stage(v,FAT_P_NAMES); if (stage_error) return stage_error;
     /* LFN entries own no clusters. Make them durable before the sole owning
      * short entry, including when entries span multiple sectors. */
     uint8_t b[32]; uint8_t sum=checksum(alias);
@@ -1642,6 +1693,7 @@ static int publish(struct fat_volume *v, struct fat_entry *e, const uint16_t *u,
         int err=dir_write(v,e->parent,e->lfn_index+j,b); if (err) return err;
     }
     int err=barrier(v); if (err) return err;
+    if ((err=publication_stage(v,FAT_P_DIRECTORY))) return err;
     memset(b,0,sizeof(b)); memcpy(b,alias,11); encode_entry(v,b,e);
     if (v->transaction) {
         alias_decode(b,e->alias); path_from_ucs2(u,n,e->name,sizeof(e->name));
@@ -1864,17 +1916,26 @@ abandon:
  * fetch per 128 FAT32 entries; a claim may wait for other writers, so the
  * held copy is dropped after each one. */
 static int write_free(struct fat_volume *v, struct fat_link_reader *r, uint32_t *cursor, uint32_t *scanned, uint32_t *out) {
+    bool drained=false, held_seen=false;
+retry:
     while (*scanned<v->clusters) {
         uint32_t c=*cursor;
         if (!valid(v,c)) c=2;
         *cursor=c+1; (*scanned)++;
         uint32_t n; int e=link_next(v,r,c,&n); if (e) return e;
-        if (!n && !split12(v,c)) {
+        bool held=!n && !split12(v,c) && reclaim_held(v,c);
+        held_seen|=held;
+        if (!n && !split12(v,c) && !held) {
             e=transaction_cluster(v,c); r->loaded=UINT64_MAX;
             if (e==-FS_EBUSY) continue;
             if (e) return e;
             *out=c; return 0;
         }
+    }
+    if (!drained && !v->dev->logical && !v->preparing && (held_seen || cache_pending_frees(v->cache,v->dev,
+            v->start+v->reserved+(uint64_t)v->active_fat*v->fat_sectors,v->clusters,v->type))) {
+        int e=reclaim_checkpoint(v); if (e) return e;
+        drained=true; *scanned=0; *cursor=v->next_free; r->loaded=UINT64_MAX; goto retry;
     }
     return -FS_ENOSPC;
 }
@@ -2137,7 +2198,7 @@ static int write_span(struct fat_volume *v, struct fat_entry *file, struct fat_c
                       uint64_t pos, const void *data, size_t size, uint32_t end, size_t *done, bool initialize) {
     struct cost_probe *cost=fs_cost(); uint8_t phase=cost_switch(cost,COST_META);
     bool saved=v->write_behind;
-    v->write_behind=initialize && !v->dev->logical && !v->preparing;
+    v->write_behind=initialize && lazy_allowed(v);
     int e=write_span_phases(v,file,cursor,pos,data,size,end,done,initialize,cost);
     if (v->write_behind) {
         if (!e && v->transaction) e=transaction_publish(v,false);
@@ -2611,7 +2672,8 @@ static int repair_directory_growth(struct fat_volume *v, uint32_t first) {
         int intent=dir_growth_intent(v,first,c,a,b,&next); if (intent<0) return intent;
         if (intent) {
             if (a!=b) v->repaired_copies++;
-            return finish_directory_growth(v,c,next);
+            if ((e=finish_directory_growth(v,c,next))) return e;
+            c=next; continue;
         }
         if (a!=b) { v->ro_reasons|=FAT_RO_COPIES;fat_revoke_write(v,"fat_copies",c);return -FS_EUCLEAN; }
         if (eoc(v,a)) return 0;
@@ -3401,14 +3463,17 @@ int fat_census_step(struct fat_volume *v, unsigned budget) {
 uint32_t fat_free_estimate(const struct fat_volume *v, bool *known) {
     const struct fat_census *c=v->census;
     if (known) *known=!v->free_unknown;
-    if (!v->free_unknown) return v->free_clusters;
-    if (!c) return v->free_clusters<v->clusters ? v->free_clusters : v->clusters;
+    uint32_t held=v->dev->logical || v->preparing ? 0 : cache_pending_frees(v->cache,v->dev,
+        v->start+v->reserved+(uint64_t)v->active_fat*v->fat_sectors,v->clusters,v->type);
+    if (!v->free_unknown) return v->free_clusters>held ? v->free_clusters-held : 0;
+    if (!c) return v->free_clusters>held ? v->free_clusters-held : 0;
     uint64_t free=0;
     for (uint32_t i=0;i<c->sectors;i++) {
         bool pending=(__atomic_load_n(&c->dirty[i/32],__ATOMIC_ACQUIRE)>>(i%32))&1u;
         free+=pending ? 128u : c->free[i];
     }
-    return free>v->clusters ? v->clusters : (uint32_t)free;
+    if (free>v->clusters) free=v->clusters;
+    return free>held ? (uint32_t)free-held : 0;
 }
 
 static int census_free(struct fat_volume *v) {
@@ -3705,7 +3770,8 @@ static int transaction_publish_images(struct fat_volume *v, bool durable) {
 retry:
     ; struct cache_reservation reservation;
     if (suspending) transaction_suspend(t);
-    int e=cache_reserve(v->cache,v->dev,set,t->count,&reservation);
+    int e=v->write_behind ? cache_reserve_ordered(v->cache,v->dev,set,t->count,&reservation,write_stage(v)) :
+        cache_reserve(v->cache,v->dev,set,t->count,&reservation);
     if (suspending) {
         /* Never wait for the turn while holding pins (the holder may need
          * them): give the reservation up, wait holding nothing, retry. After
@@ -3722,7 +3788,7 @@ retry:
     if (e) return e;
     if (merging) transaction_merge(v);
     reservation.group_hint=t->open_group;
-    reservation.ordered_stage=v->write_behind ? write_stage(v) : 0;
+    if (!v->write_behind) reservation.ordered_stage=0;
     for (;;) {
         e=transaction_enter(t);
         if (e==-FS_EBUSY) {
@@ -3989,6 +4055,11 @@ static int transaction_run(struct fat_volume *source, const struct fat_transacti
     }
     t->view=*source; t->view.transaction=t; t->view.prepare_cache=0;
     t->view.publication_pending=false;
+    /* Ordinary filesystem operations accept owned cache state. Maintenance,
+     * journal/log publication and explicit commit retain their own fences. */
+    t->view.write_behind=lazy_allowed(source) && (a->op==FAT_TX_CREATE || a->op==FAT_TX_WRITE ||
+        a->op==FAT_TX_EXTEND || a->op==FAT_TX_TRUNCATE || a->op==FAT_TX_REMOVE ||
+        a->op==FAT_TX_RENAME || a->op==FAT_TX_RENAME_REPLACE || a->op==FAT_TX_SET_METADATA || a->op==FAT_TX_SET_LABEL);
     t->sequence=source->mutation_sequence; t->generation=source->dev->media_generation;
     t->read_only=a->op==FAT_TX_LOOKUP || a->op==FAT_TX_NEXT || a->op==FAT_TX_COMMIT;
     t->free_synced=source->free_clusters; t->hint_synced=source->next_free;
@@ -4031,7 +4102,13 @@ static int transaction_run(struct fat_volume *source, const struct fat_transacti
         break;
     default: e=-FS_EINVAL; break;
     }
-    if (!e) e=transaction_publish(v,!t->buffered && a->op!=FAT_TX_WRITE && a->op!=FAT_TX_EXTEND);
+    if (!e) e=transaction_publish(v,!v->write_behind && !t->buffered);
+    if (!e && v->write_behind) {
+        bool suspended=transaction_suspend(t);
+        e=cache_ordered_tick(v->cache,v->dev);
+        if (suspended) transaction_resume(t);
+        if (!e) e=cache_completion(v->cache,v->dev,&v->completion);
+    }
     /* Retirement cannot be cancelled: keep the list/node pins until a
      * namespace turn is available, but retain no cache pins while waiting. */
     phase=cost_switch(cost,COST_GUARD);

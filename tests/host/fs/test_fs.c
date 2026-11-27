@@ -50,8 +50,8 @@ static void read_tests(struct fake *f) {
     printf("PASS FAT%u read/names/aliases/UTF-8/cwd/masks zero_writes\n",vol.type);
 }
 static int create(const char *name) { int h=vfs_open(&table,name,VFS_READ|VFS_WRITE|VFS_CREATE|VFS_EXCLUSIVE,VFS_DENY_NONE,0); CHECK(h>=0); return h; }
-/* C2 batch order: DATA -> flush -> FAT -> flush -> directory/advisory
- * FSInfo. A submitted directory tail can share the next DATA flush. */
+/* Payload order after durable empty-file setup: DATA -> flush -> FAT ->
+ * flush -> owning directory/advisory FSInfo, with final completion. */
 static void ordering(struct fake *f, unsigned begin) {
     unsigned phase=0,copies=0,slices=1,last=3; bool fence=true;
     uint32_t rootsec=vol.type==32 ? vol.data_sector+(vol.root-2)*vol.spc : vol.root_sector;
@@ -78,7 +78,8 @@ static void ordering(struct fake *f, unsigned begin) {
     if (slices>1) printf("ORDER FAT%u write slices=%u each data->FAT->directory%s fenced\n",vol.type,slices,vol.type==32 ? "->FSInfo" : "");
 }
 static void write_file(struct fake *f, const char *name, unsigned bytes) {
-    int h=create(name); size_t n; unsigned begin=f->events; OK(vfs_write(&table,h,big,bytes,&n)); CHECK(n==bytes); OK(vfs_commit(&table,h)); if (bytes) ordering(f,begin);
+    int h=create(name); OK(vfs_commit(&table,h)); /* isolate payload ordering from cached slot/name initialization */
+    size_t n; unsigned begin=f->events; OK(vfs_write(&table,h,big,bytes,&n)); CHECK(n==bytes); OK(vfs_commit(&table,h)); if (bytes) ordering(f,begin);
     uint64_t pos; OK(vfs_seek(&table,h,0,VFS_SEEK_SET,&pos)); OK(vfs_read(&table,h,readback,sizeof(readback),&n)); CHECK(n==bytes && !memcmp(big,readback,bytes)); OK(vfs_close(&table,h));
 }
 struct reader { int h,error; size_t bytes; uint64_t sum; };
@@ -356,7 +357,8 @@ static void fault_tests(struct fake *f) {
     mounted(f,true); f->fail_write=geometry.reserved+(bits==12 ? vol.next_free+vol.next_free/2 : vol.next_free*(bits/8))/512;
     h=create("C:/Will fail.bin"); OK(vfs_write(&table,h,big,1024,&n)); CHECK(n==1024);
     CHECK(vfs_commit(&table,h)==-FS_EIO && vol.readonly); CHECK(fat_unmount(&vol)==-FS_EIO); abandon(); fake_power_loss(f); fake_reset(f);
-    mounted(f,true); f->fail_flush=true; h=vfs_open(&table,"C:/Flush fails",VFS_WRITE|VFS_CREATE,0,0); CHECK(h<0); CHECK(vol.readonly); CHECK(fat_unmount(&vol)==-FS_EIO); abandon(); fake_power_loss(f); fake_reset(f);
+    mounted(f,true); f->fail_flush=true; h=vfs_open(&table,"C:/Flush fails",VFS_WRITE|VFS_CREATE,0,0); CHECK(h>=0);
+    CHECK(vfs_commit(&table,h)==-FS_EIO && vol.readonly); CHECK(fat_unmount(&vol)==-FS_EIO); abandon(); fake_power_loss(f); fake_reset(f);
     /* ENOSPC must not publish a partially allocated file. */
     mounted(f,true); h=create("C:/Full.bin"); uint64_t too_large=(uint64_t)(vol.free_clusters+1)*vol.spc*512;
     CHECK(vfs_truncate(&table,h,too_large)==-FS_ENOSPC); OK(vfs_stat(&table,"C:/Full.bin",&entry)); CHECK(!entry.size && !entry.first); OK(vfs_close(&table,h)); OK(vfs_delete(&table,"C:/Full.bin")); unmounted(); fake_reset(f);

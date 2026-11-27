@@ -457,15 +457,16 @@ static int do_close(struct dfv2_ifs *s,struct dfv2_call *k,bool commit_only) {
     int e=apply_times(s,r,&f);
     /* A refused timestamp (read-only view, denied) still closes and reports
      * the error; only a retryable storage failure keeps it for Retry. */
-    if (e==-VFS_ETIMEOUT || e==-VFS_ECANCELLED || e==-FS_EAGAIN) goto out;
-    /* Native close retires a description, not its FAT buffers. Commit even
-     * a non-final DOS close, and never trust guest SFT_FCLEAN for durability.
-     * Preserve the description on failure so DOS can retry the commit. */
-    if (!e && (commit_only || r->dirty)) {
+    if (e==-VFS_ETIMEOUT || e==-VFS_ECANCELLED || e==-FS_EAGAIN || fs_error_device(e)) goto out;
+    /* Ordinary physical close accepts metadata into the shared VCACHE.
+     * Explicit commit and private logical provider seals remain durable;
+     * a failed required commit keeps the description for critical-error Retry. */
+    if (!e && (commit_only || (r->dirty && ((u16(f.b+2)&O_SYNC) || r->unbuffered || dos_storage_private_close(r->table,r->handle))))) {
         e=vfs_commit(r->table,r->handle);
         if (e) goto out;
         r->dirty=false;
     }
+    if (!e && r->dirty) { e=dos_storage_close_status(r->table,r->handle); if (e) goto out; }
     if (commit_only) goto out;
     unsigned count=u16(f.b);
     if (count>1) { w16(f.b,count-1); if (!sft_write(s,i,&f)) e=IFS_BAD_POINTER; goto out; }

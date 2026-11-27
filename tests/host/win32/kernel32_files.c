@@ -134,13 +134,23 @@ int __real_cache_reserve(struct block_cache *, struct blkdev *, const struct cac
                          unsigned, struct cache_reservation *);
 static atomic_bool race_armed, race_parked, race_release;
 static _Thread_local bool race_actor;
-int __wrap_cache_reserve(struct block_cache *c, struct blkdev *d, const struct cache_reserve_sector *set,
-                         unsigned n, struct cache_reservation *r) {
+static void race_reservation(void) {
   if (race_actor && atomic_exchange(&race_armed, false)) {
     atomic_store(&race_parked, true);
     while (!atomic_load(&race_release)) sched_yield();
   }
+}
+int __wrap_cache_reserve(struct block_cache *c, struct blkdev *d, const struct cache_reserve_sector *set,
+                         unsigned n, struct cache_reservation *r) {
+  race_reservation();
   return __real_cache_reserve(c, d, set, n, r);
+}
+int __real_cache_reserve_ordered(struct block_cache *, struct blkdev *, const struct cache_reserve_sector *,
+                                 unsigned, struct cache_reservation *, enum cache_ordered_stage);
+int __wrap_cache_reserve_ordered(struct block_cache *c, struct blkdev *d, const struct cache_reserve_sector *set,
+                                 unsigned n, struct cache_reservation *r, enum cache_ordered_stage stage) {
+  race_reservation();
+  return __real_cache_reserve_ordered(c, d, set, n, r, stage);
 }
 static int race_delete_error;
 static void *race_delete(void *arg) {

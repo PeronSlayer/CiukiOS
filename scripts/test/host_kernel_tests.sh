@@ -4,6 +4,10 @@ set -euo pipefail
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 out="$root/build/host"
 mkdir -p "$out"
+if [[ ${1:-} == --storage-transitions ]]; then
+    python3 -B "$root/tests/host/fs/storage_transitions.py" "${@:2}"
+    exit 0
+fi
 if [[ ${1:-} == --savage-ddx ]]; then
     python3 -B "$root/tests/host/test_savage_ddx.py" "${@:2}"
     exit 0

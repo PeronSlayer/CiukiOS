@@ -13,6 +13,21 @@ struct dos_storage_scope {
     uint64_t started;
     uint32_t tick_start;
 };
+/* Private logical DOS providers seal durable journals at close. Shared
+ * physical FAT close only publishes metadata; 68h/6Ch commits stay explicit. */
+static inline bool dos_storage_private_close(struct vfs_table *t, int fd)
+{
+    if (!t || fd<0 || fd>=(int)VFS_HANDLES || !t->handles[fd]) return false;
+    struct vfs_node *n=t->handles[fd]->node;
+    return !n || !n->volume || n->volume->dev->logical;
+}
+/* Observe known delayed errors without turning ordinary close into a flush.
+ * DOS keeps its description for INT 24h Retry before native close retires it. */
+static inline int dos_storage_close_status(struct vfs_table *t,int fd)
+{
+    struct cache_completion state;
+    int e=vfs_completion(t,fd,&state); return e ? e : state.error;
+}
 static inline uint64_t dos_storage_now(void *arg) {
     struct dos_storage_scope *s=arg;
     return (uint64_t)(uint32_t)(fs_now_ms()-s->tick_start)*1000u;

@@ -711,6 +711,10 @@ int probe_mount_crash(void)
                 e = make_file(probe_table, "C:/F109CUT.BIN", 8192);
                 if (!e) e = patch_file(probe_table, "C:/F109CUT.BIN", 8192);
                 if (!e) e = vfs_rename(probe_table, "C:/F109CUT.BIN", "C:/F109END.BIN");
+                /* Ordinary metadata now completes in VCACHE. Keep tracing
+                 * through its explicit drain so cuts still cover every
+                 * physical phase while the logger remains excluded. */
+                if (!e) e = vfs_flush_drive(probe_table, 2);
                 v->trace = 0;
                 bootlog_resume_drain();
                 rec_emit(probe, "DATA", "case=cut_missed result=%d status=not_run", e);

@@ -1,5 +1,13 @@
 # VFS and storage contract
 
+> **fx-vcache amendment accepted (2026-11-27).**
+> [FAT metadata write-behind](fat-metadata-write-behind.md) extends cache
+> acceptance to ordinary FAT metadata and physical DOS close. Its round-2
+> implementation replaces foreground stage commits with shared dependency
+> checkpoints, while preserving explicit flushes and security/maintenance
+> transactions. It supersedes the older C2 ordinary-metadata, removable and
+> publication rules below; the existing memory/cache bounds are retained.
+
 Contract 4 of 7 required by decision D11. Author: Claude (lead). Reviewer:
 Codex. Status: approved after the Claude–Codex cross-review, 2026-10-09.
 

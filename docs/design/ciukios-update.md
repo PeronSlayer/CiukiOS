@@ -418,6 +418,13 @@ deployment tool never initiates a restart; explicit `--restart` is unattended us
 | Recoverable I/O failure during apply | Existing apply restores the rollback set; if restoration also fails, PENDING/recovery evidence remains for startup recovery |
 
 This is the existing FAT durability contract, not a claim of hardware qualification.
+With physical FAT metadata write-behind (`fat-metadata-write-behind.md`),
+ordinary rename/delete success is cache completion. The updater explicitly
+flushes rollback records before changing originals and final install names
+before returning. It flushes restored targets before discarding rollback,
+PENDING removal before reclaiming staged sources, and a purge's earlier
+deletions before removing its retained manifest. Final flush errors propagate;
+the transaction markers and on-disk formats are unchanged.
 The fence is volatile; startup recovery runs before user programs can open targets.
 A durable `RECOVER` marker distinguishes apply from rollback. It survives PENDING
 removal while rollback runs, and is removed only after durable completion. An

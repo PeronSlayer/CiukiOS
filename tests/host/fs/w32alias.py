@@ -10,6 +10,8 @@ holds. fsck.fat checks the image before and after.
 
 --baseline reports without the cost bounds (the code before fx-instwin32
 exceeds them: one whole-directory scan per candidate tail).
+VCACHE_IO_MODEL=timed applies 2 ms per flush and 10 us per written sector
+during the Wise measurement; the default only counts the same model cost.
 SPDX-License-Identifier: GPL-2.0-only
 """
 from pathlib import Path
@@ -101,7 +103,7 @@ def main():
         '-Isrc/kernel/include', '-Isrc/kernel/fs', *sources, '-o', str(binary))
     try:
         fixture(image)
-        run(str(binary), str(image), str(HELD), str(GAP), *(['--baseline'] if '--baseline' in sys.argv[1:] else []))
+        run(str(binary), str(image), str(HELD), str(GAP), *([next(a for a in sys.argv[1:] if a in ('--baseline', '--write-through'))] if any(a in ('--baseline','--write-through') for a in sys.argv[1:]) else []))
         run('fsck.fat', '-n', str(image))
     finally:
         image.unlink(missing_ok=True)

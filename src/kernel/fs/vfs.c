@@ -3504,7 +3504,13 @@ int vfs_close(struct vfs_table *t, int h) {
     int admission=handle_lock(t,h); if (admission) return admission;
     operation_tag(t->vfs,"close"); struct vfs_description *d=get(t,h);
     int e=d ? d->network ? 0 : finish_shrink_locked(t,d) : -FS_EBADF;
-    if (!e) e=close_handle(t,(unsigned)h);
+    int delayed=0;
+    if (!e && !d->network && (d->access&VFS_WRITE) && d->node->volume && !d->node->volume->dev->logical) {
+        struct fat_volume *volume=d->node->volume; struct cache_completion state;
+        delayed=VFS_IO(t->vfs,cache_completion(volume->cache,volume->dev,&state));
+        if (!delayed) delayed=state.error;
+    }
+    if (!e) { e=close_handle(t,(unsigned)h); if (!e) e=delayed; }
     vfs_unlock(t->vfs); return e;
 }
 int vfs_dup(struct vfs_table *src, int h, struct vfs_table *dst, int target) {

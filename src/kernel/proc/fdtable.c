@@ -183,6 +183,16 @@ int file_description_close(struct file_description *d)
         if(d->node->network) err=px_network_close_locked(d);
         if (!d->node->network && d->node->generation==s->vfs->generation[d->node->drive] && d->node->volume==s->vfs->volumes[d->node->drive])
             err=px_delete_finish_locked(d->node);
+        if (!err && !d->node->network && !d->node->ro && d->node->volume &&
+            (d->flags&O_ACCMODE)!=O_RDONLY && !d->node->volume->dev->logical &&
+            d->node->generation==s->vfs->generation[d->node->drive] && d->node->volume==s->vfs->volumes[d->node->drive]) {
+            /* Closing ordinary FAT retires the handle without a flush, but
+             * a known lazy-write error must reach native/Win32 callers. */
+            struct fat_volume *v=d->node->volume; struct cache_completion state;
+            int delayed=VFS_IO(s->vfs,cache_completion(v->cache,v->dev,&state));
+            if (!delayed) delayed=state.error;
+            if (delayed) err=px_error(delayed);
+        }
         vfs_identity_put(s->vfs,d->identity);
         { int drop=px_drop_locked(d->node); if (!err) err=drop; }
         vfs_unlock(s->vfs);

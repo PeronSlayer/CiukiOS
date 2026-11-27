@@ -1,0 +1,53 @@
+"""Focused production shutdown/restart/suspend and storage recovery host gates."""
+# SPDX-License-Identifier: GPL-2.0-only
+from pathlib import Path
+import argparse
+import subprocess
+
+ROOT = Path(__file__).resolve().parents[3]
+OUT = ROOT / 'build/host/fs'
+COMMON = ['-std=c17', '-O1', '-g', '-Wall', '-Wextra', '-Werror',
+          '-fsanitize=address,undefined', '-ffunction-sections', '-fdata-sections',
+          '-Wl,--gc-sections', '-DFS_HOST', '-D_POSIX_C_SOURCE=200809L', '-pthread',
+          '-Isrc/kernel/include', '-Isrc/kernel/fs']
+FS = [f'src/kernel/fs/{name}.c' for name in
+      ('fs_port', 'blkreq', 'cache', 'partition', 'path', 'fat', 'vfs', 'fs_ro',
+       'iso9660', 'ntfs_fs', 'ntfs_ro', 'mount')]
+EXTRA = ['src/kernel/core/bootlog.c', 'src/kernel/core/blackbox.c',
+         'src/kernel/drivers/blkpart.c', 'src/kernel/probes/fat_probes.c',
+         'src/kernel/lib/sha256.c', 'src/kernel/lib/fmt.c',
+         'tests/host/fs/fake.c', 'tests/host/fs/scan.c']
+
+
+def run(*args):
+    subprocess.run(args, cwd=ROOT, check=True)
+
+
+def main():
+    parser=argparse.ArgumentParser(description=__doc__)
+    names=('test_storage_power_flush','test_storage_namespace','test_storage',
+           'test_log_recovery','test_powercuts','test_update_apply','test_power_end')
+    parser.add_argument('names',nargs='*',metavar='NAME')
+    args=parser.parse_args()
+    if any(name not in names for name in args.names): parser.error('unknown storage gate')
+    OUT.mkdir(parents=True, exist_ok=True)
+    for name in args.names or names:
+        sources = FS + EXTRA
+        if name == 'test_storage_power_flush':
+            sources = FS + ['src/kernel/drivers/blkpart.c', 'src/kernel/lib/fmt.c']
+        if name in ('test_storage_namespace', 'test_power_end'):
+            sources = sources + ['tests/host/security/subject_fixture.c']
+        if name in ('test_update_apply', 'test_power_end'):
+            sources = sources + [f'src/kernel/fs/{n}.c' for n in
+                                 ('update', 'update_manifest', 'update_delta')]
+        binary = OUT / name
+        run('clang', *COMMON, *sources, f'tests/host/fs/{name}.c', '-o', str(binary))
+        images = [] if name == 'test_storage_power_flush' else [
+            str(OUT / f'fat{bits}.img') for bits in (32, 12, 16)]
+        if images: run('python3', '-B', 'tests/host/fs/fixtures.py')
+        run(str(binary), *images)
+        binary.unlink()
+
+
+if __name__ == '__main__':
+    main()

@@ -22,8 +22,32 @@ group_w32alias() {
 # fx-instwin32: MoveFile of ~GLHnnnn.TMP to a long name (the Wise installer's
 # pattern, Python 2.2's Doc\lib) reads a constant number of directory passes;
 # the 8.3 aliases are the same lowest free numeric tails.
-python3 -B tests/host/fs/w32alias.py
+python3 -B tests/host/fs/w32alias.py "$@"
 }
+if [[ ${1:-} == --vcache-regressions ]]; then
+    ((missing == 0)) || exit 1
+    python3 -B tests/host/fs/vcache_regressions.py "${@:2}"
+    exit
+fi
+run_vcache_tests() {
+    python3 -B tests/host/fs/fixtures.py
+    clang -DFS_HOST -D_POSIX_C_SOURCE=200809L -std=c17 -Wall -Wextra -Werror -Wno-macro-redefined \
+        -g -O1 -fsanitize=address,undefined -fno-omit-frame-pointer -pthread \
+        -Isrc/kernel/include -Isrc/kernel/fs src/kernel/fs/fs_port.c src/kernel/fs/blkreq.c \
+        src/kernel/fs/cache.c src/kernel/fs/partition.c src/kernel/fs/path.c src/kernel/fs/fat.c \
+        src/kernel/fs/vfs.c src/kernel/fs/fs_ro.c src/kernel/fs/iso9660.c src/kernel/fs/scandisk.c \
+        tests/host/fs/fake.c tests/host/fs/scan.c tests/host/fs/test_vcache.c -o build/host/fs/test_vcache
+    build/host/fs/test_vcache build/host/fs/fat12.img build/host/fs/fat16.img build/host/fs/fat32.img
+}
+if [[ ${1:-} == --vcache || ${1:-} == --vcache-core ]]; then
+    ((missing == 0)) || exit 1
+    host_run_group vcache run_vcache_tests
+    if [[ $1 == --vcache-core ]]; then host_summary filesystem-vcache; exit; fi
+    host_run_group vcache-wise-enabled python3 -B tests/host/fs/w32alias.py
+    host_run_group vcache-wise-disabled python3 -B tests/host/fs/w32alias.py --write-through
+    host_summary filesystem-vcache
+    exit
+fi
 if [[ ${1:-} == --w32alias ]]; then
     ((missing == 0)) || exit 1
     host_run_group w32alias group_w32alias
@@ -690,6 +714,7 @@ python3 tests/host/fs/fixtures.py
 }
 host_run_group fixtures group_fixtures
 host_run_group ordered-write run_ordered_write_tests
+host_run_group vcache run_vcache_tests
 host_run_group directory-growth run_directory_growth_tests
 group_files_holds() {
 # Native desktop path/fd adapters must meet the same cold-device hold bound;
@@ -795,7 +820,7 @@ python3 -B tests/host/fs/chaincache.py
 host_run_group chaincache group_chaincache
 group_w32write() {
 # fx-w32write: Win32 WriteFile cost per call (barriers, cache walks, chain
-# steps) in the Quake III Demo setup's pattern, durable on return.
+# steps) in the Quake III Demo setup's pattern, with explicit flushes.
 python3 -B tests/host/fs/w32write.py
 }
 host_run_group w32write group_w32write
@@ -807,6 +832,7 @@ python3 -B tests/host/fs/w32bigfind.py
 }
 host_run_group w32bigfind group_w32bigfind
 host_run_group w32alias group_w32alias
+host_run_group w32alias-write-through group_w32alias --write-through
 group_q3io() {
 # fx-q3io: random 512-byte reads across a 46 MB file (contiguous, four
 # extents, scattered) bounded per read; appends keep the shared runs; the
