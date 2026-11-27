@@ -20,6 +20,9 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
 
+import runpy
+CONTROL_INCLUDES = runpy.run_path(str(ROOT / "tests/host/control_host.py"))["INCLUDES"]
+
 
 def load(name, path):
     spec = importlib.util.spec_from_file_location(name, path)
@@ -74,7 +77,7 @@ class VoodooPageTests(unittest.TestCase):
             subprocess.run(['clang', '-std=c17', '-O1', '-g', '-Wall', '-Wextra', '-Werror', '-D_POSIX_C_SOURCE=200809L',
                             '-fsanitize=address,undefined', '-fno-sanitize-recover=undefined', *icons.defines(),
                             '-I', str(ROOT / 'src/kernel/include'), '-I', str(ROOT / 'apps/control'),
-                            '-I', str(ROOT / 'sdk/win32/include'),
+                            *CONTROL_INCLUDES,
                             '-idirafter', str(ROOT / 'sdk/sysroot-overlay/include'), *ft.includes(), '-pthread',
                             *(str(ROOT / s) for s in sources), str(library), '-lm', '-o', str(binary)], check=True, env=env)
             frames = folder / 'frames'

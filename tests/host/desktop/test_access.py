@@ -10,6 +10,9 @@ import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[3]
+
+import runpy
+CONTROL_INCLUDES = runpy.run_path(str(ROOT / "tests/host/control_host.py"))["INCLUDES"]
 CFLAGS = ["-std=c17", "-O1", "-g", "-Wall", "-Wextra", "-Werror", "-D_POSIX_C_SOURCE=200809L",
           "-fsanitize=address,undefined", "-fno-sanitize-recover=undefined"]
 
@@ -67,7 +70,7 @@ class AccessTests(unittest.TestCase):
             library = ft.host()
             subprocess.run(["clang", *CFLAGS, *icons.defines(), "-I", str(ROOT / "src/kernel/include"),
                             "-I", str(ROOT / "apps/control"), "-I", str(ROOT / "tests/host/desktop"),
-                            "-idirafter", str(ROOT / "sdk/sysroot-overlay/include"), *ft.includes(), "-pthread",
+                            "-idirafter", str(ROOT / "sdk/sysroot-overlay/include"), *CONTROL_INCLUDES, *ft.includes(), "-pthread",
                             *(str(ROOT / s) for s in sources), str(library), "-lm", "-o", str(binary)], check=True, env=env)
             frames = folder / "frames"
             frames.mkdir()

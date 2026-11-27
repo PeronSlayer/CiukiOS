@@ -17,6 +17,9 @@ import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[3]
+
+import runpy
+CONTROL_INCLUDES = runpy.run_path(str(ROOT / "tests/host/control_host.py"))["INCLUDES"]
 BASELINE = RECORD = False
 
 
@@ -96,9 +99,7 @@ class ControlCompletionTests(unittest.TestCase):
                             f'-DCP_ROOT="{work / "spool"}"', *icons.defines(), *extra_flags, *baseline_flags,
                             '-I', str(ROOT / 'apps/control'), '-I', str(ROOT / 'tests/host/desktop'),
                             '-I', str(ROOT / 'src/kernel/include'),
-                            # fx-uninst32: app.c includes <w32/server.h> since fx-voodoo12 (voodoo_settings.inc),
-                            # as tests/host/test_voodoo_page.py already builds it.
-                            '-I', str(ROOT / 'sdk/win32/include'),
+                            *CONTROL_INCLUDES,
                             '-idirafter', str(ROOT / 'sdk/sysroot-overlay/include'), *ft.includes(),
                             *(str(p) for p in paths), str(library), '-pthread', '-lm', '-o', str(binary)], check=True)
             frames = work / 'frames'
