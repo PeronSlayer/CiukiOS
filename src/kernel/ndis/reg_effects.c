@@ -80,7 +80,7 @@ int ndp_reg_bind(struct ndp_manifest *m,const struct ndp_reg_ledger *l)
         int declared=0;
         for(unsigned j=0;j<m->effect_count;j++) {
             const struct ndp_reg_effect *e=&m->effects[j];struct ndp_reg_object o;
-            if((e->operation==NDP_REG_SET || e->operation==NDP_REG_KEY) &&
+            if((e->operation==NDP_REG_SET || e->operation==NDP_REG_KEY || e->operation==NDP_REG_BITS) &&
                !ndp_reg_identity(e,l->uid,&o)) {
                 const struct ndp_reg_object *claim=&l->records[i].object;
                 if(ndp_reg_object_equal(&o,claim)) declared=1;
@@ -246,6 +246,26 @@ static int apply_effect(const struct ndp_reg_io *io,struct ndp_reg_plan *p,const
     const struct ndp_reg_change *previous=0;
     if(old) for(unsigned i=0;i<old->count;i++) if(ndp_reg_object_equal(&old->records[i].object,&o)) previous=&old->records[i];
     int retired=previous && !owned && ndp_reg_state_equal(&c->before,&previous->after) && ndp_reg_state_equal(&c->after,&previous->before);
+    if(e->operation==NDP_REG_BITS) {
+        /* Existing bytes only. All changes stay in the detached plan until
+         * the outer journal and live participant publish them. */
+        const struct ndp_reg_state *source=retired?&c->before:&c->after;
+        if(!source->present) return 0;
+        if(source->type!=NDP_BINARY) return -EOPNOTSUPP;
+        unsigned index=e->value.data[1];
+        if(index>=source->bytes) return -ERANGE;
+        if(!retired && !zero(source->owner,32) && memcmp(source->owner,p->owned.owner,32)) return -EBUSY;
+        uint8_t before=source->data[index],mask=e->value.data[0];
+        uint8_t after=e->flags&NDP_REG_SETBITS?(uint8_t)(before|mask):(uint8_t)(before&~mask);
+        if(after==before && !retired) return 0; /* an unchanged system value stays unowned */
+        if(!owned) {
+            if(p->owned.count==NDP_REG_RECORDS) return -E2BIG;
+            owned=&p->owned.records[p->owned.count++];memset(owned,0,sizeof(*owned));
+            owned->object=o;owned->before=c->after;
+        }
+        if(retired) c->after=c->before; /* preserve the installed bytes during owner transfer */
+        c->after.data[index]=after;memcpy(c->after.owner,p->owned.owner,32);owned->after=c->after;return 0;
+    }
     int present=retired?c->before.present:c->after.present;
     /* KEYONLY opens an existing key without changing its owner. Packages
      * routinely share parents; only a key we actually create is our claim. */

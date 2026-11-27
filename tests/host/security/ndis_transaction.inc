@@ -101,20 +101,25 @@ static void ndtx_stop(void)
 static const char ndtx_inf_base[]=
     "[Version]\nSignature=\"$Windows NT$\"\nClass=Net\nProvider=Fixture\nDriverVer=1,1\n"
     "[Manufacturer]\nFixture=Models,NTx86\n[Models.NTx86]\nAdapter=Card,PCI\\VEN_10EC&DEV_8139\n"
-    "[Card.NTx86]\nCopyFiles=@netdrv.sys\nAddReg=Global,Private\n"
+    "[Card.NTx86]\nCopyFiles=@netdrv.sys\nBitReg=Bits\nAddReg=Global,Private\n"
     "[Card.NTx86.Services]\nAddService=netdrv,2,Service\n[Service]\nServiceType=1\nServiceBinary=%12%\\netdrv.sys\n"
     "[Global]\nHKLM,Software\\JoinedNdis,Machine,0,joined\nHKCU,Software\\JoinedNdis,Personal,0,personal\n"
     "HKLM,Software\\JoinedNdis,Literal,0x20000,%SystemRoot%\\fixture.dll\n"
     "HKLM,Software\\JoinedNdis,BigEndian,0x50001,12,34,56,78\n"
     "HKCU,Software\\JoinedNdis,WideNumber,0xb0001,0x8899aabbccddeeff\n"
-    "HKCR,JoinedNdis.File,Opaque,0x380001,00,ff,12\n";
+    "HKCR,JoinedNdis.File,Opaque,0x380001,00,ff,12\n"
+    "HKCR,JoinedNdis.File,Bits,1,00,ff,12\n"
+    "[Bits]\nHKCR,JoinedNdis.File,Bits,1,0x01,0\n"
+    "HKCR,JoinedNdis.File,Bits,0x4000,0x80,1\nHKCR,JoinedNdis.File,Bits,1,0x80,2\n"
+    "HKR,,P1,1,0x80,0\n";
 static char ndtx_inf[16384];
 static uint8_t ndtx_inf_source[32768];static size_t ndtx_inf_bytes;
 static void ndtx_build_inf(void)
 {
     size_t at=(size_t)snprintf(ndtx_inf,sizeof(ndtx_inf),"%s[Private]\n",ndtx_inf_base);
     for(unsigned i=0;i<NDP_PARAMS;i++) {
-        CHECK(at<sizeof(ndtx_inf));int n=i?snprintf(ndtx_inf+at,sizeof(ndtx_inf)-at,"HKR,,P%u,0x10001,%u\n",i,i):
+        CHECK(at<sizeof(ndtx_inf));int n=i==1?snprintf(ndtx_inf+at,sizeof(ndtx_inf)-at,"HKR,,P1,1,00,ff\n"):
+            i?snprintf(ndtx_inf+at,sizeof(ndtx_inf)-at,"HKR,,P%u,0x10001,%u\n",i,i):
             snprintf(ndtx_inf+at,sizeof(ndtx_inf)-at,"HKR,,P0,0,%%literal%%\n");
         CHECK(n>0 && (size_t)n<sizeof(ndtx_inf)-at);at+=(size_t)n;
     }
@@ -160,9 +165,11 @@ static void ndtx_state(int installed)
         struct ndp_reg_object object;struct ndp_reg_state state_;
         CHECK(!ndp_reg_identity(&manifest->effects[i],1000,&object));CHECK(!p.io.read(p.io.ctx,&object,&state_));
         CHECK(state_.present==(uint32_t)installed);
-        if(installed) CHECK(state_.type==manifest->effects[i].value.type &&
-                            state_.bytes==manifest->effects[i].value.bytes &&
-                            !memcmp(state_.data,manifest->effects[i].value.data,state_.bytes));
+        if(installed && !strcmp(object.name,"Bits"))
+            CHECK(state_.type==NDP_BINARY && state_.bytes==3 && !memcmp(state_.data,"\x01\x7f\x92",3));
+        else if(installed) CHECK(state_.type==manifest->effects[i].value.type &&
+                                 state_.bytes==manifest->effects[i].value.bytes &&
+                                 !memcmp(state_.data,manifest->effects[i].value.data,state_.bytes));
     }
     if(installed) {
         char path[256];snprintf(path,sizeof(path),"C:/System/drivers/%s/registry.ndp",manifest->package);
@@ -222,6 +229,8 @@ static void test_joined_ndis_transaction_codec(struct snapshot_link *link,unsign
     *manifest=parsed->manifest;manifest->enabled=0;strcpy(manifest->reason,NDP_DISABLED);
     CHECK(manifest->parameter_count==NDP_PARAMS && manifest->language==0x410);
     CHECK(!strcmp((const char *)ndp_parameter_at(manifest,0)->data,"%unexpanded%"));
+    CHECK(ndp_parameter_at(manifest,1)->type==NDP_BINARY && ndp_parameter_at(manifest,1)->bytes==2 &&
+          !memcmp(ndp_parameter_at(manifest,1)->data,"\x80\xff",2));
     CHECK(manifest->effects[2].value.type==NDP_EXPAND_STRING &&
           !strcmp((const char *)manifest->effects[2].value.data,"%SystemRoot%\\fixture.dll"));
     memset(sources,0,sizeof(sources));

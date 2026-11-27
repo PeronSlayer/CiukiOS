@@ -267,3 +267,12 @@ source-media selection. Installed INF matching and functional bring-up remain
 the admission criteria. Unsupported CAB codecs/sets, other INF effects,
 Win9x loading and original runtime observations remain work. See
 [cabinet sources](ndis-driver-pack-install.md#round-9-continuation-cabinet-source-selection).
+
+The BitReg/stack continuation adds bounded existing-binary bit declarations
+through staged-INF verification and the live SYSTEM ownership/recovery path.
+Private HKR bit operations follow dependency/delete/add processing. Exact
+before-images survive updates and removal; competing claims and malformed
+operands refuse before mutation. The protected-store mediator also supports
+scalar register/immediate/memory PUSH and direct/indirect near CALL at both
+operand widths, preserving original ESP and atomic refusal. These host models
+add no original-driver execution, Win9x ABI or hardware qualification.

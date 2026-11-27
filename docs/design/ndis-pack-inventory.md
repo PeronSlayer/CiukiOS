@@ -286,3 +286,11 @@ and their Win9x INF/service path remains unimplemented. CAB source selection
 also accepts a unique directory-bearing basename and refuses ambiguity before
 staging. PUSHA/PUSHAD adds a bounded model-tested store path. These facts do
 not change any family's hardware qualification or the ledger's partial rows.
+
+The following continuation adds NT INF BitReg declarations and private binary
+operations through the existing SYSTEM transaction, plus mediated scalar PUSH
+and near CALL. Its authored selection, ownership/recovery and protected-store
+fixtures do not install or invoke an owner-package binary. The earlier original
+preview results and partial hardware-ledger rows are unchanged. Named file/
+service/helper effects, Win9x selection/loading, remaining registry/media/store
+forms and original-device execution remain open.

@@ -1257,3 +1257,30 @@ staging refusal even with the selected bytes unchanged. Extend the joined
 broker/INF/call-99/FAT/CRG matrix to seventeen encodings, retaining rollback,
 COMMIT replay, repeated restart and owned removal. No public layout, service,
 helper, destination authority or memory ceiling changes.
+
+## Round 9 continuation: bounded binary bit operations
+
+Research compares the read-only Resource Kit Appendix C `wrkappc_6.htm`
+Add/Delete Registry sections with Microsoft's retained
+[BitReg reference](https://learn.microsoft.com/en-us/windows-hardware/drivers/install/inf-bitreg-directive).
+The latter specifies a byte mask and zero-based byte index applied to an existing
+REG_BINARY value, after ordinary registry installation. Wine's current
+[SetupAPI implementation](https://raw.githubusercontent.com/wine-mirror/wine/master/dlls/setupapi/install.c)
+orders BitReg after AddReg but its BitReg callback is a stub, so it supplies no
+result oracle. The original Windows 98 DDK archive remains inaccessible through
+the web tool. These retained NT rules establish no Win9x BitReg support.
+
+Keep the current v4 record extent and all capacities. A distinct private declared
+operation stores only mask/index and set/clear intent, with originating
+INF/section/row. Earlier manifest versions cannot carry it. Stage private HKR
+changes after dependency/delete/add processing. Global changes use the existing
+prepared live participant, sealed ownership, exact before-images, SYSTEM BEGIN,
+hive flush, COMMIT and recovery. A missing value is unchanged; a wrong type or
+out-of-range index refuses before live mutation. No key or value is created by
+BitReg. Competing package claims refuse; a system value may be modified with
+its exact before-image retained and restored on removal. Updates preserve the
+previous owned bytes as input and transfer their original before-image; the
+existing bounded ancestor mechanism retains their existing path. Binding
+permits that declared value and its ancestors, never an unrelated sibling. Unsupported flags/views and
+malformed or over-bound operands refuse. No public ABI, allocation allowance,
+service/helper authority or executable-host policy changes.

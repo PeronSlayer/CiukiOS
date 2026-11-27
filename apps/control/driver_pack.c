@@ -693,6 +693,39 @@ static int copyfiles(struct parser *p,struct document *d,const char *section)
     }
     return 0;
 }
+static int bitreg(struct parser *p,struct document *d,const char *section,const char *view)
+{
+    INF_SCRATCH();if(!scratch) return fail(p,_("Not enough memory for INF parser."));
+    if(!has_section(d,section)) return fail(p,_("Missing BitReg section."));
+    for(unsigned row=0;row<d->count;row++) if(equal(d->rows[row].section,section)) {
+        char *v[7];if(row_text(d,row,scratch->a)) return -EINVAL;
+        int n=fields(d,scratch->a,scratch->a,v,7);uint32_t flags,mask,index;
+        if(n!=6 || number(v[3],&flags) || (flags&~0x4001u) || !*v[4] || !*v[5] ||
+           number(v[4],&mask) || mask>255 || number(v[5],&index) || index>255)
+            return fail(p,_("Invalid BitReg flags, mask or byte index."));
+        struct ndp_parameter item={.type=NDP_BINARY,.bytes=2};
+        if(copy(item.key,sizeof(item.key),v[1]) || (*v[1] && !ndp_registry_path(v[1])) ||
+           copy(item.name,sizeof(item.name),v[2])) return fail(p,_("Invalid BitReg registry path or name."));
+        item.data[0]=(uint8_t)mask;item.data[1]=(uint8_t)index;
+        if(!equal(v[0],"HKR")) {
+            if(declared_effect(p,d,section,row,global_root(v[0]),NDP_REG_BITS,flags&NDP_REG_SETBITS,&item)) return -EINVAL;
+            continue;
+        }
+        if(snprintf(item.key,sizeof(item.key),"%s%s",view,v[1])>=(int)sizeof(item.key) ||
+           equal(v[2],"UpperFilters") || equal(v[2],"LowerFilters") || equal(v[2],"CoInstallers32"))
+            return fail(p,_("Unsafe BitReg private path or helper registration."));
+        struct ndp_manifest *m=&p->plan->manifest;
+        for(unsigned i=0;i<m->parameter_count;i++) {
+            struct ndp_parameter *value=ndp_parameter_mut(m,i);
+            if(value->type==NDP_PRIVATE_KEY || !ciuki_ndis_ansi_compare(value->key,item.key,0) ||
+               !ciuki_ndis_ansi_compare(value->name,item.name,0)) continue;
+            if(value->type!=NDP_BINARY || index>=value->bytes) return fail(p,_("BitReg target type or byte index is invalid."));
+            value->data[index]=flags&NDP_REG_SETBITS?(uint8_t)(value->data[index]|mask):(uint8_t)(value->data[index]&~mask);
+            break;
+        }
+    }
+    return 0;
+}
 static int walk(struct parser *,struct document *,const char *,const char *,int);
 static int service(struct parser *p,struct document *d,char **v,int n)
 {
@@ -732,15 +765,15 @@ static int walk(struct parser *p,struct document *d,const char *section,const ch
             for(int j=0;j<n;j++) { if(includes==DP_DOCS) return fail(p,_("Too many Include dependencies.")); included[includes]=load(p,v[j]); if(!included[includes++]) return -EINVAL; }
         }
     }
-    /* SetupAPI applies dependencies, deletions, then additions. A DelReg
+    /* SetupAPI applies dependencies, deletions, additions, then BitReg. A DelReg
      * appearing after AddReg in the INF must not erase the new defaults. */
-    for(unsigned phase=0;phase<3;phase++)
+    for(unsigned phase=0;phase<4;phase++)
     for(unsigned i=0;i<d->count;i++) if(equal(d->rows[i].section,section)) {
         char *line=scratch->a,*text=scratch->b; if(row_text(d,i,line)) return -EINVAL;
         char *eq=strchr(line,'='); if(!eq) return fail(p,_("Malformed install directive.")); *eq++=0;
         char *key=trim(line);
         if(equal(key,"Include")) continue; /* l10n-ignore: INF keywords */
-        unsigned operation=equal(key,"Needs")?0u:equal(key,"DelReg")?1u:2u; /* l10n-ignore: INF keywords */
+        unsigned operation=equal(key,"Needs")?0u:equal(key,"DelReg")?1u:equal(key,"BitReg")?3u:2u; /* l10n-ignore: INF keywords */
         if(operation!=phase) continue;
         char *v[32]; int n=fields(d,trim(eq),text,v,32); if(n<1) return fail(p,_("Malformed directive list."));
         if(equal(key,"Needs")) { /* l10n-ignore: INF keywords */
@@ -757,6 +790,8 @@ static int walk(struct parser *p,struct document *d,const char *section,const ch
             for(int j=0;j<n;j++) if(copyfiles(p,d,v[j])) return -EINVAL;
         } else if(equal(key,"AddReg") && mode!=1) {
             for(int j=0;j<n;j++) if(addreg(p,d,v[j],view)) return -EINVAL;
+        } else if(equal(key,"BitReg") && mode!=1) {
+            for(int j=0;j<n;j++) if(bitreg(p,d,v[j],view)) return -EINVAL;
         } else if(equal(key,"AddService") && mode==1) {
             if(service(p,d,v,n)) return -EINVAL;
         } else if(mode==2 && (equal(key,"ServiceBinary") || equal(key,"ServiceType") || equal(key,"StartType") || equal(key,"ErrorControl") || equal(key,"DisplayName") || equal(key,"LoadOrderGroup"))) {

@@ -187,6 +187,96 @@ static struct trap_frame store_frame(void)
 { return (struct trap_frame){.cs=0x1b,.vector=14,.err=7,.eflags=0x202,.eip=0x100020,.user_esp=0x103000}; }
 static int store(struct trap_frame *tf,uint32_t at)
 { return ndis_flags_page_fault(&host,tf,at,&access); }
+static int read_low(void *ctx,uint32_t at,void *out,uint32_t bytes)
+{
+    if(at>=0x2000 && at<=0x2100 && bytes<=0x2100-at) {
+        memcpy(out,memory+at,bytes);return 1;
+    }
+    return read_mem(ctx,at,out,bytes);
+}
+static void scalar_stack_stores(void)
+{
+    unsigned checks=0;
+    const struct ndis_flag_access low_access={0,read_low,write_mem};
+    for(unsigned form=0;form<36;form++) for(unsigned word=0;word<2;word++)
+        for(unsigned addr16=0;addr16<2;addr16++) for(unsigned crossing=0;crossing<2;crossing++) {
+            /* ESP addressing has no 16-bit ModR/M encoding. Absolute memory
+             * operands above exercise successful 16-bit effective addresses. */
+            if(addr16 && (form==21 || form==22 || form==34 || form==35)) continue;
+            unsigned width=word?2:4;uint8_t code[15]={0};unsigned n=0;
+            if(word) code[n++]=0x66;
+            if(addr16) code[n++]=0x67;
+            uint32_t values[]={0x12345678,0x23456789,0x3456789a,0x456789ab,
+                               crossing?0x101002u:0x100140u,0x56789abc,0x6789abcd,0x789abcde};
+            uint32_t expected=0,target=0;bool call=false;unsigned memory_at=0;
+            if(form<8) { code[n++]=(uint8_t)(0x50+form);expected=values[form]; }
+            else if(form<16) { code[n++]=0xff;code[n++]=(uint8_t)(0xf0+form-8);expected=values[form-8]; }
+            else if(form==16) {
+                code[n++]=0x68;expected=0x89abcdef;
+                if(word) pe_put16(code+n,(uint16_t)expected);else pe_put32(code+n,expected);n+=width;
+            } else if(form<20) {
+                code[n++]=0x6a;code[n++]=form==17?127:form==18?255:128;
+                expected=form==17?127:form==18?UINT32_MAX:0xffffff80u;
+            } else if(form==20 || form==33) {
+                call=form==33;code[n++]=0xff;code[n++]=(uint8_t)((call?0x10:0x30)+(addr16?6:5));
+                if(addr16) { pe_put16(code+n,0x2000);n+=2; }
+                else { pe_put32(code+n,0x102000);n+=4; }
+                memory_at=0x2000;expected=target=0x1234;
+            } else if(form==21 || form==22 || form==34 || form==35) {
+                call=form>=34;code[n++]=0xff;
+                bool overlap=form==22 || form==35;
+                code[n++]=(uint8_t)((call?0x10:0x30)+(overlap?0x44:4));code[n++]=0x24;
+                if(overlap) code[n++]=(uint8_t)(0u-width);
+                memory_at=values[4]-0x100000-(overlap?width:0);expected=target=0x1234;
+            } else if(form==23 || form==24) {
+                call=true;code[n++]=0xe8;
+                if(word) pe_put16(code+n,form==23?8:0xfff8);else pe_put32(code+n,form==23?8:0xfffffff8u);
+                n+=width;target=0x100020+n+(form==23?8u:0u-8);
+            } else { call=true;code[n++]=0xff;code[n++]=(uint8_t)(0xd0+form-25);target=values[form-25]; }
+            if(call) { expected=0x100020+n;if(word) target&=0xffff; }
+            else target=0x100020+n;
+            for(unsigned byte=0;byte<width;byte++) {
+                store_setup(code,n);struct trap_frame tf=store_frame();
+                tf.eax=values[0];tf.ecx=values[1];tf.edx=values[2];tf.ebx=values[3];tf.user_esp=values[4];
+                tf.ebp=values[5];tf.esi=values[6];tf.edi=values[7];
+                tf.eflags=0xed7;
+                if(byte&1) { host.sti_shadow=true;host.virtual_if=true;tf.eflags|=0x100; }
+                else host.virtual_if=false;
+                if(memory_at) { if(word) pe_put16(memory+memory_at,0x1234);else pe_put32(memory+memory_at,0x1234); }
+                struct trap_frame before=tf,wanted=before;uint8_t snapshot[sizeof(memory)];memcpy(snapshot,memory,sizeof(memory));
+                uint32_t dest=tf.user_esp-width;assert(ndis_flags_page_fault(&host,&tf,dest+byte,&low_access));
+                wanted.user_esp=dest;wanted.eip=target;if(byte&1) wanted.eflags&=~0x100u;
+                assert(!memcmp(&wanted,&tf,sizeof(tf)) && host.virtual_if==!!(byte&1) && !host.sti_shadow);
+                if(word) pe_put16(snapshot+(dest-0x100000),(uint16_t)expected);else pe_put32(snapshot+(dest-0x100000),expected);
+                assert(!memcmp(snapshot,memory,sizeof(memory)) && ndis_flags_valid(&image));checks++;
+            }
+        }
+    const uint8_t bad_code[][8]={
+        {0xf0,0x50},{0xf2,0x50},{0xf3,0x50},{0x64,0x50},{0x65,0x50},
+        {0xf0,0xe8,0,0,0,0},{0xf3,0xff,0xd0},
+        {0xff,0x1d,0,0x20,0x10,0},{0xff,0x2d,0,0x20,0x10,0}, /* far CALL/JMP */
+        {0x06},{0x0e},{0x16},{0x1e},{0x0f,0xa0},{0x0f,0xa8}, /* segment PUSH */
+        {0x50},{0x50},{0x50},{0x50},{0x50},{0x50},
+        {0xff,0x35,0,0,0xf0,0xff},{0xff,0xd0}
+    };
+    const unsigned lengths[]={2,2,2,2,2,6,3,6,6,1,1,1,1,2,2,1,1,1,1,1,1,6,2};
+    for(unsigned bad=0;bad<sizeof(lengths)/sizeof(*lengths);bad++) {
+        store_setup(bad_code[bad],lengths[bad]);struct trap_frame tf=store_frame();tf.user_esp=0x100140;
+        uint32_t fault=tf.user_esp-4;
+        if(bad==15) tf.user_esp=2;
+        if(bad==16) { tf.user_esp=0x100002;fault=0x100000; }
+        if(bad==17) fault=tf.user_esp;
+        if(bad==18) fault=tf.user_esp-5;
+        if(bad==19) image.pe.sections[1].flags&=~0x80000000u;
+        if(bad==20) { image.pe.sections[0].flags|=0x80000000u;tf.user_esp=0x100004;fault=0x100000; }
+        if(bad==22) tf.eax=0xc0000000;
+        struct trap_frame before=tf;uint8_t snapshot[sizeof(memory)];memcpy(snapshot,memory,sizeof(memory));
+        host.virtual_if=false;host.sti_shadow=true;
+        assert(!store(&tf,fault) && !memcmp(&before,&tf,sizeof(tf)) && !memcmp(snapshot,memory,sizeof(memory)));
+        assert(!host.virtual_if && host.sti_shadow);checks++;
+    }
+    printf("PASS %u mediated scalar stack cases: PUSH register/immediate/memory, near CALL relative/indirect, original ESP, word targets, cross-page and atomic refusal\n",checks);
+}
 static void push_all_stores(void)
 {
     const uint8_t code[][3]={{0x60},{0x66,0x60},{0x67,0x60},{0x67,0x66,0x60}};
@@ -491,7 +581,7 @@ int main(void)
     padding_and_rollback();
     switch_tables();
     push_all_stores();
-    mediated_stores();arithmetic_stores();bit_and_conditional_stores();shift_stores();double_shift_stores();
+    scalar_stack_stores();mediated_stores();arithmetic_stores();bit_and_conditional_stores();shift_stores();double_shift_stores();
     setup();memory[0]=0x9c;memory[1]=0xfa;memory[2]=0x9c;memory[3]=0x9d;memory[4]=0x9d;
     memory[16]=0x9c; /* a separately called function saves the current virtual IF */
     memory[32]=0xcf;memory[40]=0x66;memory[41]=0x9c;memory[42]=0x66;memory[43]=0x9d;

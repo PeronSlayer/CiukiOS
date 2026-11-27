@@ -9,6 +9,16 @@ OUT = ROOT / 'build/host/ndis/reg-effects'
 
 
 class RegistryEffectsTests(unittest.TestCase):
+    def test_binary_bit_operations(self):
+        OUT.mkdir(parents=True, exist_ok=True)
+        subprocess.run(['clang', '-std=c17', '-O1', '-g', '-Wall', '-Wextra', '-Werror',
+                        '-fsanitize=address,undefined', '-fno-sanitize-recover=all',
+                        '-I.', '-Isrc/kernel/include', 'apps/control/driver_pack.c',
+                        'src/kernel/ndis/reg_effects.c', 'src/kernel/ndis/package.c',
+                        'src/kernel/lib/sha256.c', 'tests/host/ndis/bitreg_test.c',
+                        '-o', str(OUT/'bitreg')], cwd=ROOT, check=True)
+        subprocess.run([OUT/'bitreg'], cwd=ROOT, check=True, env=dict(os.environ), timeout=60)
+
     def test_manifest_versions(self):
         OUT.mkdir(parents=True, exist_ok=True)
         subprocess.run(['clang', '-std=c17', '-O1', '-g', '-Wall', '-Wextra', '-Werror',

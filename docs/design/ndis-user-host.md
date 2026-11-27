@@ -350,3 +350,20 @@ Retire the instruction once after the complete store, retaining physical IF
 and watchdog behavior. Reject LOCK/REP and unsupported segments. This adds no
 allocation, PTE permission change or foreign callback; ENTER and other remaining
 store encodings still need their own implementations and bounded tests.
+
+Round 9 stack-store continuation compares Intel Volume 2B
+[PUSH](https://www.intel.com/content/dam/www/public/us/en/documents/manuals/64-ia-32-architectures-software-developer-vol-2b-manual.pdf)
+and Volume 2A
+[CALL](https://www.intel.com/content/dam/www/public/us/en/documents/manuals/64-ia-32-architectures-software-developer-vol-2a-manual.pdf)
+with the scalar protection-write mediator. Support near register/memory/immediate
+PUSH and near direct/indirect CALL at word/dword width through the existing
+supervisor alias. Snapshot source operands and ESP-relative effective addresses
+before the decrement; sign-extend PUSH imm8, retain original PUSH ESP/SP and
+truncate word CALL targets. Validate the complete write and immutable sites
+before publishing memory, stack pointer, destination EIP or STI retirement.
+Keep the flat 32-bit stack address size under 67. LOCK/REP, far transfers,
+segment pushes and unsupported segment overrides still refuse. This adds no
+allocation, PTE permission change, new target mapping or callback authority;
+physical IF/watchdog/generation fencing remain in force. ENTER's final-stack
+permission probe and overlapping frame-chain reads still need a separate
+bounded implementation, as do the other previously listed store classes.

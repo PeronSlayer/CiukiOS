@@ -109,14 +109,16 @@ int ndp_registry_path(const char *s)
 int ndp_effect_valid(const struct ndp_reg_effect *e)
 {
     if(!e || e->root<NDP_HKLM || e->root>NDP_HKCR ||
-       e->operation<NDP_REG_SET || e->operation>NDP_REG_REMOVE_STRING ||
-       (e->flags&~(NDP_REG_NOCLOBBER|NDP_REG_APPEND|NDP_REG_OVERWRITE)) ||
+       e->operation<NDP_REG_SET || e->operation>NDP_REG_BITS ||
+       (e->flags&~(e->operation==NDP_REG_BITS?NDP_REG_SETBITS:NDP_REG_NOCLOBBER|NDP_REG_APPEND|NDP_REG_OVERWRITE)) ||
        (e->flags&(NDP_REG_NOCLOBBER|NDP_REG_OVERWRITE))==(NDP_REG_NOCLOBBER|NDP_REG_OVERWRITE) ||
        !terminated(e->value.key,sizeof(e->value.key)) || (e->value.key[0] && !ndp_registry_path(e->value.key)) ||
        !terminated(e->value.name,sizeof(e->value.name)) ||
        !terminated(e->inf,sizeof(e->inf)) || !ndp_component(e->inf) ||
        !terminated(e->section,sizeof(e->section)) || !e->section[0] || !e->line) return 0;
     if(!ciuki_reg_ansi_name(e->value.name,sizeof(e->value.name))) return 0;
+    if(e->operation==NDP_REG_BITS)
+        return e->value.type==NDP_BINARY && e->value.bytes==2;
     if(e->operation==NDP_REG_REMOVE_STRING)
         return !e->flags && e->value.type==NDP_STRING && ndp_data_valid(NDP_STRING,e->value.data,e->value.bytes) &&
                strlen((const char *)e->value.data)+1==e->value.bytes;
@@ -178,7 +180,7 @@ int ndp_manifest_valid(const struct ndp_manifest *m)
     for(size_t i=0;i<sizeof(*m)-m->size;i++) if(extension[i]) return 0;
     for(unsigned i=0;i<m->effect_count;i++)
         if(!ndp_effect_valid(&m->effects[i]) ||
-           (m->version<4 && !ndp_legacy_type(m->effects[i].value.type))) return 0;
+           (m->version<4 && (m->effects[i].operation==NDP_REG_BITS || !ndp_legacy_type(m->effects[i].value.type)))) return 0;
 #define CHECK(f) if(!terminated(m->f,sizeof(m->f))) return 0
     CHECK(package); CHECK(inf); CHECK(models); CHECK(install); CHECK(services); CHECK(service);
     CHECK(hardware_id); CHECK(name); CHECK(provider); CHECK(driver_version); CHECK(reason);

@@ -463,6 +463,45 @@ int ndis_flags_page_fault(struct ndis_user_host *h,struct trap_frame *tf,uint32_
     }
     if(at>=length) return 0;
     unsigned op=c[at++],reg=0;uint32_t address=0,value=0,old=0,high=0;bool read_old=false;
+    if((op>=0x50 && op<=0x57) || op==0x68 || op==0x6a || op==0xe8 ||
+       (op==0xff && at<length && (((c[at]>>3)&7)==2 || ((c[at]>>3)&7)==6))) {
+        /* Read every source, including ESP-relative memory and PUSH ESP,
+         * before changing the stack. Near CALL pushes its next EIP. */
+        if(lock || rep || tf->user_esp<width) return 0;
+        bool call=op==0xe8;uint32_t target=tf->eip+length;
+        if(op>=0x50 && op<=0x57) value=reg_get(tf,op-0x50);
+        else if(op==0x68 || op==0xe8) {
+            if(width!=length-at) return 0;
+            uint32_t immediate=width==2?pe_u16(c+at):pe_u32(c+at);at+=width;
+            if(call) target+=width==2?(uint32_t)(int32_t)(int16_t)immediate:immediate;
+            else value=immediate;
+        } else if(op==0x6a) {
+            if(at+1!=length) return 0;
+            value=(uint32_t)(int32_t)(int8_t)c[at++];
+        } else {
+            call=((c[at]>>3)&7)==2;
+            if((c[at]>>6)==3) value=reg_get(tf,c[at++]&7);
+            else {
+                uint32_t from;uint8_t data[4]={0};
+                if(!effective(c,length,&at,tf,address16,&from,&reg) || !a->read(a->context,from,data,width)) return 0;
+                value=pe_u32(data);
+            }
+            if(call) target=value;
+        }
+        if(at!=length) return 0;
+        if(call) {
+            if(width==2) target&=0xffff;
+            /* No kernel/supervisor EIP is supplied by an emulated transfer. */
+            if(target>0xbfffffffu) return 0;
+            value=tf->eip+length;
+        }
+        uint8_t data[4];if(width==2) pe_put16(data,(uint16_t)value);else pe_put32(data,value);
+        address=tf->user_esp-width;
+        if(fault<address || fault-address>=width || !ndis_flags_store(h,address,data,width)) return 0;
+        next.user_esp=address;next.eip=target;ndis_host_retired(h,&next);
+        next.eflags=(next.eflags&~(0x3000u|0x20000u|0x4000u))|0x202u;
+        *tf=next;return 1;
+    }
     if(op==0x60) { /* PUSHA/PUSHAD: one complete, bounded stack frame. */
         unsigned bytes=8*width;uint8_t frame[32];
         if(lock || rep || at!=length || tf->user_esp<bytes) return 0;

@@ -56,7 +56,10 @@ struct ndp_parameter {
 /* Declared operations, never evidence that an effect has been applied. The
  * SYSTEM participant supplies ownership/before-images separately. */
 enum ndp_root { NDP_HKLM=1, NDP_HKCU=2, NDP_HKCR=3 };
-enum ndp_reg_op { NDP_REG_SET=1, NDP_REG_DELETE=2, NDP_REG_TREE=3, NDP_REG_KEY=4, NDP_REG_REMOVE_STRING=5 };
+enum ndp_reg_op { NDP_REG_SET=1, NDP_REG_DELETE=2, NDP_REG_TREE=3, NDP_REG_KEY=4, NDP_REG_REMOVE_STRING=5,
+                  NDP_REG_BITS=6 };
+/* v4 BitReg declaration: BINARY, bytes=2, data={mask,byte index}. */
+#define NDP_REG_SETBITS 1u
 #define NDP_REG_NOCLOBBER 2u
 #define NDP_REG_APPEND 8u
 #define NDP_REG_OVERWRITE 32u
