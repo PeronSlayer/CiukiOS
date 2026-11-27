@@ -1921,6 +1921,12 @@ BOOL u32_show_window(HWND h, int cmd, BOOL startup) {
  * pixels. */
 void u32_configure(struct u32_window *w, const struct desk_packet *p) {
   HWND h = w->handle;
+  /* fx-b4inst: older than the placement about to be sent (desktop.c u32_place). The desktop's answer to that
+   * placement follows it and carries the state and rectangle that result; this one leaves only its serial. */
+  if (w->place_unsent) {
+    w->serial = p->serial;
+    return;
+  }
   int bx, by;
   u32_frame(w->style, w->exstyle, &bx, &by);
   RECT r = {p->x - bx, p->y - by, p->x + (LONG)p->width + bx, p->y + (LONG)p->height + bx};

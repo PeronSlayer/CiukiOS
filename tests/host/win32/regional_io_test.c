@@ -15,7 +15,11 @@ DWORD W32API GetLastError(void) { return error; }
 void W32API SetLastError(DWORD value) { error=value; }
 /* fx-settings-save: no USERPROFILE here, so the machine file alone decides
  * (the per-user overlay is covered by tests/host/desktop/test_settings_save). */
-DWORD W32API GetTickCount(void) { return 0; }   /* fx-gap61 w32r3: the SetLocaleInfo overlay's clock; nothing is stored here */
+/* fx-gap61 w32r3: the SetLocaleInfo overlay's clock; nothing is stored here. fx-b4inst: also the clock of the
+ * kept snapshot (K32_REGIONAL_FRESH_MS); every query of this test comes a second after the one before, so each
+ * reads the file, as each did before (the snapshot itself is tests/host/win32/regional_cache_test.c). */
+static DWORD ticks;
+DWORD W32API GetTickCount(void) { return ticks+=1000; }
 DWORD W32API GetEnvironmentVariableA(const char *name,char *buffer,DWORD size) { (void)name; (void)buffer; (void)size; return 0; }
 HANDLE W32API CreateFileA(const char *path,DWORD access,DWORD share,SECURITY_ATTRIBUTES *security,DWORD disposition,DWORD flags,HANDLE template)
 {

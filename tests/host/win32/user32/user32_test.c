@@ -7144,6 +7144,7 @@ static void test_production_gdi(void) {
 #include "w32r4_test.inc"
 #include "deactivate_test.inc"
 #include "instfocus_test.inc"
+#include "b4inst_test.inc" /* fx-b4inst */
 #include "bksp_test.inc" /* fx-bksp */
 #include "modkeys_test.inc"
 #include "xprocwin_test.inc" /* fx-xprocwin */
@@ -8688,6 +8689,7 @@ static void run(void) {
   test_imm();
   test_modal_prompt_wire();
   test_instfocus();
+  test_b4inst_show_after_create(); /* fx-b4inst */
   test_bksp(); /* fx-bksp */
   test_modkeys();
   test_lifecycle();

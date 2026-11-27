@@ -320,7 +320,11 @@ owner's unchanged trial limit. See [the research and record contract](../validat
   only while the focused window belongs to a process started since that
   step and still running: the installer and what it started, never the
   Welcome window or another program; each logged press names the pid and
-  image. A `close_programs` step is the user's housekeeping before Shut
+  image. With `owned` (fx-b4inst, `docs/validation/fx-b4inst.md`) it
+  presses only while that focused window has an owner in its `window pid=
+  window= owner=` record: an installer's pages, not the backdrop or main
+  window they belong to, so a positional `keys` list is not spent while the
+  first page is still being built. A `close_programs` step is the user's housekeeping before Shut
   Down: while one of those processes has a shown or minimized window it
   brings a window of theirs forward (Alt held, Tab once, then twice, and so
   on) and presses Alt+F4 until the process exits; it passes when nothing of

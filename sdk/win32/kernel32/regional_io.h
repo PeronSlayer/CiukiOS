@@ -32,6 +32,7 @@ static inline void k32_overlay_apply(struct regional *r)
     reg_copy(r->value[k32_overlay[i].field], k32_overlay[i].value);
   }
 }
+static inline void k32_regional_forget(void);
 static inline DWORD k32_regional_store(unsigned field, const char *value)
 {
   HANDLE user = GetModuleHandleA("user32.dll");
@@ -47,6 +48,7 @@ static inline DWORD k32_regional_store(unsigned field, const char *value)
       if (!k32_overlay[i].used || k32_overlay[i].field == field) { slot = i; break; } else if (k32_overlay[i].at < k32_overlay[slot].at) slot = i;
     k32_overlay[slot].used = 1; k32_overlay[slot].at = GetTickCount(); k32_overlay[slot].field = field;
     reg_copy(k32_overlay[slot].value, value);
+    k32_regional_forget();   /* fx-b4inst: the next query reads the files again */
   }
   if (loaded) FreeLibrary(user);
   return e;
@@ -78,10 +80,9 @@ static int k32_regional_file(struct regional *r,const char *path)
  * them, as HKCU\Control Panel\International overrides the defaults on
  * Windows (Windows 98 Resource Kit, Table 31.11); before, a Win32 program
  * saw only the machine file. */
-static inline void k32_regional(struct regional *r)
+static inline void k32_regional_files(struct regional *r)
 {
   reg_defaults(r,0);
-  DWORD saved=GetLastError();
   /* C is the system volume even when a program changes its current drive. */
   if(!k32_regional_file(r,"C:\\system\\settings\\desktop.cfg")) reg_defaults(r,0);
   char own[224]; DWORD n=GetEnvironmentVariableA("USERPROFILE",own,sizeof(own)-24);
@@ -90,6 +91,52 @@ static inline void k32_regional(struct regional *r)
     for(unsigned i=0;i<sizeof(leaf);i++) own[n+i]=leaf[i];
     struct regional machine=*r;
     if(!k32_regional_file(r,own)) *r=machine;
+  }
+}
+/* fx-b4inst: what the two files said is kept in the process for K32_REGIONAL_FRESH_MS.
+ * Windows answers a locale query from memory: GetUserDefaultLCID "Returns the locale identifier for the user
+ * default locale" (Microsoft Learn), a value KERNEL32 holds (Wine 10.0 dlls/kernelbase/locale.c: `static LCID
+ * user_lcid;`, set once in init_locale), and the user's overrides of HKCU\Control Panel\International are read
+ * from the registry once and kept (same file, struct registry_entry: `enum { NOT_CACHED, CACHED, MISSING }
+ * status; WCHAR data[80];`, locale_return_reg_string). Here every query opened and read the machine file and
+ * asked for the user's, also GetThreadLocale, GetUserDefaultLCID and every call that resolves
+ * LOCALE_USER_DEFAULT (CompareString, LCMapString, GetLocaleInfo, the date and number formats). A Delphi
+ * program asks for its thread's locale in every string comparison: Ghost Installer Studio made about 170 such
+ * queries a second (acceptance run 447c5901, image f0ef0899: `[win32] file-fail ... Settings\desktop.cfg ...
+ * repeated=336` every 2 s, 1,350 opens and 1,600 reads per 4 s, 66 % of the processor), 70 s between its
+ * splash screen and its first window and 12 s to build its language dialog.
+ * The snapshot is the files' content; the SetLocaleInfo overlay and the checks are applied to each answer as
+ * before. A value changed in the Control Panel reaches a running program at its next query after the
+ * interval (the desktop writes the profile's file a moment after the change, as the overlay above already
+ * assumes), a value the program sets itself at once (the overlay; k32_regional_store also drops the snapshot).
+ * Two threads that ask together both read the files; neither waits for the other. */
+#define K32_REGIONAL_FRESH_MS 250u
+static struct { int busy, valid; DWORD at; struct regional files; } k32_regional_kept;
+static inline int k32_regional_take(void)
+{ return !__atomic_exchange_n(&k32_regional_kept.busy,1,__ATOMIC_ACQUIRE); }
+static inline void k32_regional_give(void)
+{ __atomic_store_n(&k32_regional_kept.busy,0,__ATOMIC_RELEASE); }
+/* Never waits: a snapshot another thread is storing at this instant may stay for one interval. */
+static inline void k32_regional_forget(void)
+{
+  int held=k32_regional_take();
+  __atomic_store_n(&k32_regional_kept.valid,0,__ATOMIC_RELEASE);
+  if(held) k32_regional_give();
+}
+static inline void k32_regional(struct regional *r)
+{
+  DWORD saved=GetLastError(), now=GetTickCount();
+  int kept=0;
+  if(k32_regional_take()) {
+    if(k32_regional_kept.valid && (DWORD)(now-k32_regional_kept.at)<K32_REGIONAL_FRESH_MS) { *r=k32_regional_kept.files; kept=1; }
+    k32_regional_give();
+  }
+  if(!kept) {
+    k32_regional_files(r);
+    if(k32_regional_take()) {
+      k32_regional_kept.files=*r; k32_regional_kept.at=now; k32_regional_kept.valid=1;
+      k32_regional_give();
+    }
   }
   k32_overlay_apply(r);
   reg_sanitize(r); SetLastError(saved);

@@ -20315,6 +20315,11 @@
          ["3985e134a8877a55aa9b3205b749c5e10f7882f05dce00f1321ee3f6b2f8aae3", [2210]],
          ["11b418f73c57db9229fa79e5e623818faf60df7277d505ac4659887cc269d61e", [2213]],
          ["75c7df3772e4251acbe6e8936968b772c967bb0bda617e2add3c2f36025a40ef", [2262]]
+       ]},
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "fx-b4inst: the wizard's `owned` rule (its documentation naming the desktop's window record, and the runner's own table of a program's windows); test infrastructure, no installed-path access.", "hits": [
+         ["531feae32696d75a48c9f13232e12d133404401e296c831188249c8204f4547e", [98]],
+         ["ea9fa60eb67c1ddebbca4b5a2091c8ee2e57ccef0e495c8e0dac149ad8b7ef08", [2445]]
        ]}
     ],
     "scripts/test/acceptance.sh": [
@@ -20892,7 +20897,6 @@
          ["6b59dcf670f0f2f9ed40334e8e823c59ee97a4c738a7b2610308f0ffe9fc451e", [313]],
          ["6b8256abb744488dd46c4e4799a6e39863c29ca31ee18ff8b8e2557189e60b05", [170]],
          ["6be6d2b13aa8c80cc579b8e8e3bd930f5e3f68c715cc3d2bc661d1ddac3dd4ee", [333]],
-         ["851180325e6149220d5ea3131f40fa7e522faabf8f16338c9805d39a81061664", [361]],
          ["86b196410a9c8f45ab5a62bb5f15688b9f37c06ee54baaebe4ced1ee518cc217", [303]],
          ["86e5f3466ee3a880aa60cc3c013e5fa06acb37982c1c751dea3dbfc61c130323", [388]],
          ["8f0c2eede5c562f136e87360d8fa253760c71e0c5d8beb2197666e5506a30e9b", [267]],
@@ -20945,6 +20949,12 @@
        "reason": "Installer window record regex and primary-source URL for keyboard exit semantics; no native path operation.", "hits": [
          ["9f6f49ec90143a2b5c7040a81adf3ec7c2d8d077973a24771b0dc893d8f33c75", [220]],
          ["b74798dff3bb0b5f839fc2966882b7cc310e346b731c6a1b2cb0f18bdfeb071f", [250]]
+       ]},
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "fx-b4inst: the serial record of the desktop's DOS run (its `[console]` tag) in the acceptance step expression and its comment; test infrastructure, no installed-path access.", "hits": [
+         ["53a0dce96dde9487772c1e45629ed1ba9a0e1e0cb420c130ccc155801a466d20", [492]],
+         ["4c70055528f36b1ad7816c86022f0bb9536cc6e6ce9c1fab5549dce7138052e1", [494]],
+         ["a5bfd30077eef08376a3dc23619eff053dd29c83d52f6ff5ebb89b0cb0059e33", [503]]
        ]}
     ],
     "scripts/test/iso_fixtures.py": [
@@ -25083,6 +25093,11 @@
          ["2136f5c87bafae8b5a7a0e62ee4150824247de484cf3f8949a7df8f6c8e1359a", [40]],
          ["82842bf40afe54ff2554d891c6c8a1a353e61da94d99aa9f2d86edb70d00d1cc", [13]],
          ["f1c642700ce585fea5d67d67d7c9e6a4b01ff3c1642186fbb697e3b0019f8866", [12]]
+       ]},
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "fx-b4inst: explanatory comment of the kept regional snapshot (the measured acceptance record and the desktop's save); the settings files themselves are the lines already classified above.", "hits": [
+         ["d1cacb3b2b451971bcd44899c9c279bdc89c66651c92a208c00a2691d85ecf9b", [105]],
+         ["e1e978f913609f0d3fa16837f14aeccace70e3f207416a6fc6482deda5dc571a", [110]]
        ]}
     ],
     "sdk/win32/kernel32/time.c": [
@@ -26015,6 +26030,12 @@
          ["277dcf8a8efc67e653d352f1c9c35b667d27929cd0a9beb0ec7e4902ae06fef5", [520]],
          ["a37309fafe9133eb0b5abada510060b018f7264cf145a0ad4d3abaa67d41af03", [158]],
          ["f68ddde5d730446af6b4892a194127d6d498fee09c31f5e9bf8c5d4387686f78", [269]]
+       ]},
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "fx-b4inst: explanatory comment of the placement held against an older DESK_CONFIGURE (desktop IPC vocabulary and serial record names); no installed filesystem location.", "hits": [
+         ["10b34457189cc837f7c76dcbd74157acec653a85a3c2c855634dece9b1ec59e6", [512]],
+         ["7bcef5593c748f74bca8265a4c9a169a4bf9d4db1361c359a50947d46ff13252", [513]],
+         ["996e9c785990c27ac9c61a648768c5bc93316bcd9038ba001fb06863b7cb814c", [517]]
        ]}
     ],
     "sdk/win32/user32/dialog.c": [
@@ -26604,6 +26625,10 @@
          ["3b89b7d5ea8f9f320edd95a3e89f1a131353ce308cc8408af6b97ec362f48a6b", [2941]],
          ["7e773a8633a7d2aeae280c457e8e0011c7d032fbae69b167680215d516aa3ded", [287]],
          ["3e5e521dad5ce19105d944749b97feef22da05641510596bcbfff4aef0433ea4", [933]]
+       ]},
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "fx-b4inst: explanatory comment of the placement held against an older DESK_CONFIGURE (desktop IPC vocabulary); no installed filesystem location.", "hits": [
+         ["78da0ee5c98478dacb3b8958f691df9727f7dc0bdbd8acc6657d16210929356a", [1924]]
        ]}
     ],
     "sdk/win32/user32/winevent.c": [
