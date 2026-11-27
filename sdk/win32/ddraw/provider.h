@@ -7,7 +7,7 @@
 #ifndef DD_PROVIDER_API
 #define DD_PROVIDER_API W32API
 #endif
-#define DD_PROVIDER_VERSION 1u
+#define DD_PROVIDER_VERSION 2u
 #define DD_PROVIDER_SURFACE 2u
 #define DD_PROVIDER_PALETTE 3u
 #define DD_PROVIDER_CLIPPER 4u
@@ -20,6 +20,9 @@ struct dd_provider_display {
   uint32_t height;
   uint32_t bits;
   uint32_t generation;
+  uint32_t lease_generation;
+  uint32_t lease_token;
+  uint32_t active;
 };
 struct dd_provider_surface {
   uint32_t width;
@@ -31,6 +34,7 @@ struct dd_provider_surface {
   uint32_t green;
   uint32_t blue;
   uint32_t alpha;
+  uint32_t generation;
 };
 struct dd_provider_palette {
   uint32_t flags;
@@ -56,6 +60,9 @@ struct dd_provider_ops {
   int32_t (DD_PROVIDER_API *attach)(void *view, void *depth, uint32_t add);
   int32_t (DD_PROVIDER_API *bind)(void *view, uint32_t kind, void *object);
   int32_t (DD_PROVIDER_API *query)(void *view, const void *iid, void **out);
+  int32_t (DD_PROVIDER_API *activate)(void *root);
+  int32_t (DD_PROVIDER_API *keys)(void *view, uint32_t flags, const uint32_t *ranges);
+  int32_t (DD_PROVIDER_API *bound_texture)(void *device, uint32_t generation, uint32_t stage, void **out);
 };
 typedef const struct dd_provider_ops *(DD_PROVIDER_API *dd_provider_get_ops)(uint32_t version, uint32_t size);
 #endif

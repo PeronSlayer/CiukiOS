@@ -70,7 +70,7 @@ struct dd_private {
 };
 struct dd_surface {
   struct dd_object base;
-  struct dd_surface *next, *attached[3];
+  struct dd_surface *next, *attached[3], *depth;
   struct dd_device *device;
   DD *parent; /* DD4/DD7 creating interface; legacy surfaces use a storage pin. */
   DWORD count, implicit, caps, lost, locked, lock_flags, busy, uniqueness;
@@ -78,6 +78,9 @@ struct dd_surface {
    * the application still held a reference (GetAttachedSurface): storage
    * returned, unlinked from the device, lost until its last Release. */
   DWORD orphan;
+  DWORD created_generation;
+  struct dd_d3d_child *legacy_device;
+  DDPF format; /* Exact texture/depth format; zero for ordinary RGB surfaces. */
   struct w32_dib dib;
   void *allocation, *lock_pointer;
   DWORD allocation_bytes, charge;
@@ -154,16 +157,8 @@ struct dd_device {
    * into its primary or fading its palette all the time needs no wake per
    * frame); cleared by a pass that finds nothing left (objects.c). */
   DWORD linger;
-  /* fx-wormsdd (direct3d.c): how the object was created (DirectDrawCreateEx:
-   * created_ex 1; COM factory: 2) and its driver argument (NULL, DDCREATE_HARDWAREONLY 1,
-   * DDCREATE_EMULATIONONLY 2), replayed on Wine's DirectDraw when
-   * QueryInterface(IID_IDirect3D*) hands the object over; handover: that
-   * hand-over is running; wine[]: Wine's IDirectDraw, 2, 4 and 7 a
-   * DD_KIND_FORWARD object forwards to (one reference each); wine_d3d[]:
-   * Wine's IDirect3D, 2, 3 and 7 its Direct3D interfaces (entries 7-10)
-   * forward to, each held once from the program's first request for it
-   * (round 2: the program only ever holds this object's own interfaces, so
-   * its COM identity survives the hand-over). */
+  /* Factory origin and explicit non-display board forwarding. Normal roots
+   * keep authored DD/D3D vtables; wine[] is used only by the board COM bind. */
   DWORD created_ex, handover;
   /* DirectX 7 SDK factory families: legacy D3D1/2/3 or modern D3D7.
    * DD-interface QI and Initialize never change this mask. */
@@ -179,6 +174,7 @@ struct dd_device {
   volatile uint32_t provider_waiters;
   uint64_t provider_serial;
   struct dd_provider_display provider_display;
+  struct dd_d3d_child *d3d_children;
   /* fx-d3dsav round 14 (glcaps.c): DDCAPS2_CANRENDERWINDOWED, asked of
    * opengl32 at the first GetCaps for the creation-time display depth. */
   DWORD window_caps_asked, window_caps;
@@ -190,18 +186,18 @@ extern const void *const dd_palette_vt[],
 extern const struct dd_backend dd_native_backend;
 /* fx-d3dsav round 2 (direct3d.c): Direct3D without a HAL. */
 extern const void *const dd_direct3d_vt[4][12];
+extern const void *const dd_bridge_root_vt[4][12];
+extern const void *const dd_bridge_texture_vt[2][8];
+DDRESULT dd_bridge_surface_query(DD *, const DDGUID *, void **);
+void dd_bridge_destroy(struct dd_object *);
+void dd_bridge_detach(struct dd_device *);
+void dd_bridge_forget(struct dd_object *);
+DD *dd_bridge_outer(struct dd_object *);
 extern const DDGUID dd_direct3d_iids[4];
 extern DWORD dd_direct3d_no_hal;
-/* fx-wormsdd (direct3d.c): QueryInterface(IID_IDirect3D, 2, 3, 7: INDEX 0-3)
- * of a device, called by dd_query with the lock held; the Direct3D client
- * proof of the process (a real request answered by Wine's DirectDraw);
- * the forwarding of DirectDrawCreate/Ex and DirectDrawCreateClipper to
- * Wine's DirectDraw once the process is proven (NULL: create the authored
- * object); and the resolver of wineddraw.dll exports (LoadLibraryA and
- * GetProcAddress; host tests replace it). */
+/* Static supported-family QI; private Wine module export resolution. */
 DDRESULT dd_direct3d_query(DD *, unsigned index, const DDGUID *, void **);
-extern DWORD dd_direct3d_proven;
-void *dd_direct3d_forward(const char *export_name);
+extern DWORD dd_direct3d_proven; /* explicit board diagnostic only */
 extern void *(*dd_wine_proc)(const char *);
 /* provider.c: internal resource operations, called with the DD lock held.
  * Every call into Wine drops that lock. Views contain only private pointers. */
@@ -237,29 +233,10 @@ extern const DDGUID dd_voodoo_guids[2];
 extern void *(*dd_gl_proc)(const char *module, const char *name);
 extern void *(*dd_gl_load)(const char *module, BOOL *loaded);
 extern BOOL(API *dd_gl_free)(void *module);
-/* fx-wormsdd round 2 (objects.c). Clippers and palettes can be attached to
- * another DirectDraw object's surfaces (Wine 9 ddraw7_CreateClipper is
- * DirectDrawCreateClipper; ddraw_surface7_SetClipper and
- * ddraw_surface_set_palette take any object and assert Wine's vtable).
- * DD4/DD7 palettes additionally retain their creation-time parent. Until
- * the private resource bridge replaces the handover, this still means
- * authored and Wine objects must never live side by side: the hand-over
- * needs D to be the only authored object alive (dd_handover_ready), and a
- * proven process creates Wine objects only while no authored object is
- * alive (dd_authored_alive). dd_interface_is: I is an authored interface of
- * object KIND (2 surface, 3 palette, 4 clipper), checked by its vtable as
- * Wine's unsafe_impl_from_* do, never by reading a foreign layout. */
-BOOL dd_handover_ready(struct dd_device *);
-BOOL dd_authored_alive(void);
+/* Validate public resource arguments by vtable before reading their layout. */
 BOOL dd_interface_is(const DD *, DWORD kind);
 extern const void *const dd_forward_vt[4][30];
 extern const void *const dd_forward_d3d_vt[4][12];
-/* fx-wormsdd round 2 (device.c): the hand-over gives the display back as
- * SetCooperativeLevel(DDSCL_NORMAL) does; a hand-over that cannot complete
- * sets the program's level and mode again through the same methods. */
-void dd_device_give_back(struct dd_device *);
-DDRESULT dd_device_restore(struct dd_device *, uintptr_t hwnd, DWORD coop, DWORD mode_set,
-                           struct dd_mode mode);
 /* fx-hlplay round 5 (device.c): a 16-bit lease of WxH is 1:5:5:5. */
 BOOL dd_lease_mode_555(const struct dd_display *, DWORD w, DWORD h);
 extern const struct dd_backend *dd_backend;
@@ -341,6 +318,7 @@ DDRESULT dd_create_palette(DD *, DWORD, PALETTEENTRY *, DD **, void *);
 DDRESULT dd_create_clipper(DD *, DWORD, DD **, void *);
 void dd_palette_update(struct dd_palette *, DWORD, DWORD);
 void dd_surface_destroy(struct dd_surface *);
+void dd_surface_detach_private(struct dd_surface *);
 DDRESULT dd_description(DD *, DDDESC *, BOOL);
 DDRESULT dd_surface_ready(struct dd_surface *, DWORD, DWORD);
 BOOL dd_rect_valid(RECT, const struct w32_dib *);

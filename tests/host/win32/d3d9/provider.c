@@ -17,7 +17,7 @@ void provider_resources(void)
     const struct dd_provider_ops *ops;
     struct dd_provider_display display = {(uintptr_t)7, DDSCL_NORMAL, 320, 240, 32, 1};
     struct dd_provider_surface desc = {13, 9, DDSCAPS_SYSTEMMEMORY | DDSCAPS_OFFSCREENPLAIN,
-        DDPF_RGB, 32, 0xff0000, 0xff00, 0xff, 0};
+        DDPF_RGB, 32, 0xff0000, 0xff00, 0xff, 0, 7};
     struct dd_provider_palette palette = {.flags = DDPCAPS_8BIT | DDPCAPS_ALLOW256};
     int32_t rectangles[] = {0, 0, 7, 9, 9, 1, 13, 8};
     struct dd_provider_clipper clipper = {0, 2, rectangles};
@@ -34,7 +34,7 @@ void provider_resources(void)
     OK(ops->surface(root, &desc, &view)); assert(view);
     {
         struct dd_provider_surface depth = {13, 9, DDSCAPS_SYSTEMMEMORY | DDSCAPS_ZBUFFER,
-            DDPF_ZBUFFER, 16, 0xffff, 0, 0, 0};
+            DDPF_ZBUFFER, 16, 0, 0xffff, 0, 0, 7};
         void *z = NULL;
         OK(ops->surface(root, &depth, &z));
         OK(ops->attach(view, z, 1));

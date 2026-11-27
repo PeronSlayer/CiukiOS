@@ -1143,6 +1143,22 @@ ExtCreateRegion instead of relying on Wine GDI accepting zero. CiukiOS's
 GDI length validation remains intact. Primary specifications, decisions,
 limitations and test evidence are in section 19 of
 `docs/design/direct3d-savage-qualification.md` and the worktree continuation
-report. These changes prepare the resource boundary; public D3D wrappers,
-state-block identity retention and removal of the old handover are outstanding.
+report. The next public-bridge continuation implements typed public D3D
+wrappers and state-block identity retention, and removes the old handover.
 All pristine upstream files and their manifest hashes remain unchanged.
+
+The private protocol is now version 2. It includes the actual lease tuple,
+surface creation generation, explicit drawable activation, color-key binding
+and an owned bound-texture getter. `device.c` supplies the internal target/depth
+rebind operation. Display transitions preserve resources/state without public
+SetCooperativeLevel/SetDisplayMode calls; borrowed teardown does not destroy
+the application window. A private surface's initial generation-specific
+reference is converted to the DD7 reference held by the resource registry.
+The D3D3 texture getter uses an owned DD7 result so its reference is released
+through the same interface counter used to acquire it.
+
+The authored surface builder's full texture-format coverage, combined
+private-storage budget accounting, and rendering/presentation qualification
+remain open in design section 19.9 and the report. `runtime_qualified` remains
+false. Native-host protocol/identity tests and reproducible PE builds are
+separate from the lead's exact-image qualification.

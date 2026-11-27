@@ -231,7 +231,7 @@
 
      wined3d_swapchain_decref(ddraw->wined3d_swapchain);
 
-@@ -388,6 +395,12 @@
+@@ -388,13 +395,19 @@
          wined3d_vertex_declaration_decref(ddraw->decls[i].decl);
      }
      free(ddraw->decls);
@@ -244,6 +244,14 @@
      ddraw->numConvertedDecls = 0;
 
      wined3d_swapchain_decref(ddraw->wined3d_swapchain);
+     ddraw->wined3d_swapchain = NULL;
+
+     /* Free the d3d window if one was created. */
+-    if (ddraw->d3d_window && ddraw->d3d_window != ddraw->dest_window)
++    if (!ddraw->ciuki_borrowed_display && ddraw->d3d_window && ddraw->d3d_window != ddraw->dest_window)
+     {
+         TRACE("Destroying the hidden render window %p.\n", ddraw->d3d_window);
+         DestroyWindow(ddraw->d3d_window);
 @@ -402,6 +415,8 @@
      }
 
@@ -282,7 +290,7 @@
      HRESULT hr;
 
      TRACE("ddraw %p.\n", ddraw);
-@@ -588,6 +609,11 @@
+@@ -588,6 +609,16 @@
      swapchain_desc.device_window = window;
      swapchain_desc.windowed = !(cooplevel & DDSCL_FULLSCREEN);
      swapchain_desc.flags = DDRAW_WINED3D_SWAPCHAIN_FLAGS;
@@ -290,11 +298,16 @@
 +    {
 +        swapchain_desc.flags = WINED3D_SWAPCHAIN_IMPLICIT | WINED3D_SWAPCHAIN_NO_WINDOW_CHANGES;
 +        swapchain_desc.auto_restore_display_mode = FALSE;
++        swapchain_desc.backbuffer_width = ddraw->ciuki_borrowed_width;
++        swapchain_desc.backbuffer_height = ddraw->ciuki_borrowed_height;
++        swapchain_desc.backbuffer_format = ddraw->ciuki_borrowed_bits == 16
++                ? WINED3DFMT_B5G6R5_UNORM : WINED3DFMT_B8G8R8X8_UNORM;
++        if (!window || window == GetDesktopWindow()) return DDERR_NOCOOPERATIVELEVELSET;
 +    }
 
      if ((cooplevel & DDSCL_NOWINDOWCHANGES) || window != GetForegroundWindow())
          swapchain_desc.flags |= WINED3D_SWAPCHAIN_NO_WINDOW_CHANGES;
-@@ -595,6 +621,35 @@
+@@ -595,6 +626,35 @@
      if (ddraw->flags & DDRAW_NO3D)
          return wined3d_swapchain_create(ddraw->wined3d_device, &swapchain_desc,
                  &ddraw->state_parent, NULL, &ddraw_null_wined3d_parent_ops, wined3d_swapchain);
@@ -330,7 +343,7 @@
 
      if (!window || window == GetDesktopWindow())
      {
-@@ -609,6 +664,7 @@
+@@ -609,6 +669,7 @@
 
          ShowWindow(window, SW_HIDE);   /* Just to be sure */
          WARN("No window for the Direct3DDevice, created hidden window %p.\n", window);
@@ -338,7 +351,7 @@
 
          swapchain_desc.device_window = window;
      }
-@@ -625,7 +681,11 @@
+@@ -625,7 +686,11 @@
              &ddraw->state_parent, NULL, &ddraw_null_wined3d_parent_ops, wined3d_swapchain)))
      {
          ddraw->flags &= ~DDRAW_D3D_INITIALIZED;
@@ -351,7 +364,7 @@
          ddraw->d3d_window = NULL;
          return hr;
      }
-@@ -636,7 +696,8 @@
+@@ -636,7 +701,8 @@
          ERR("Error allocating an array for the converted vertex decls.\n");
          ddraw->declArraySize = 0;
          wined3d_swapchain_decref(*wined3d_swapchain);
@@ -361,7 +374,7 @@
          ddraw->d3d_window = NULL;
          return E_OUTOFMEMORY;
      }
-@@ -747,6 +808,84 @@
+@@ -747,6 +813,84 @@
      TRACE("iface %p.\n", iface);
 
      return ddraw7_RestoreDisplayMode(&ddraw->IDirectDraw7_iface);
@@ -446,7 +459,7 @@
  }
 
  /*****************************************************************************
-@@ -796,7 +935,7 @@
+@@ -796,7 +940,7 @@
  {
      struct wined3d_rendertarget_view *rtv = NULL, *dsv = NULL;
      struct wined3d_stateblock *stateblock;
@@ -455,7 +468,7 @@
      RECT clip_rect;
      HRESULT hr;
 
-@@ -924,7 +1063,16 @@
+@@ -924,7 +1068,16 @@
      if (cooplevel & DDSCL_MULTITHREADED && !(ddraw->cooperative_level & DDSCL_MULTITHREADED))
          wined3d_device_set_multithreaded(ddraw->wined3d_device);
 
@@ -473,7 +486,7 @@
      {
          if (!(ddraw->flags & DDRAW_NO3D))
          {
-@@ -951,20 +1099,25 @@
+@@ -951,20 +1104,25 @@
          ddraw_destroy_swapchain(ddraw);
      }
 
@@ -502,7 +515,7 @@
              wined3d_rendertarget_view_decref(rtv);
          }
 
-@@ -1022,6 +1175,12 @@
+@@ -1022,6 +1180,12 @@
      /* Store the cooperative_level */
      ddraw->cooperative_level = cooplevel;
      ddraw->dest_window = window;
@@ -515,7 +528,7 @@
 
      TRACE("SetCooperativeLevel returning DD_OK\n");
      hr = DD_OK;
-@@ -1098,6 +1257,7 @@
+@@ -1098,6 +1262,7 @@
          DWORD bpp, DWORD refresh_rate, DWORD flags)
  {
      struct ddraw *ddraw = impl_from_IDirectDraw7(iface);
@@ -523,7 +536,7 @@
      struct wined3d_display_mode mode;
      enum wined3d_format_id format;
      RECT clip_rect;
-@@ -1148,7 +1308,9 @@
+@@ -1148,7 +1313,9 @@
       * can't be changed if a surface is locked or some drawing is in progress. */
      if (SUCCEEDED(hr = wined3d_output_set_display_mode(ddraw->wined3d_output, &mode)))
      {
@@ -534,7 +547,7 @@
          {
              DDSURFACEDESC2 *surface_desc = &ddraw->primary->surface_desc;
 
-@@ -1157,6 +1319,11 @@
+@@ -1157,6 +1324,11 @@
                  ERR("Failed to resize buffers, hr %#lx.\n", hr);
              else
                  ddrawformat_from_wined3dformat(&ddraw->primary->surface_desc.ddpfPixelFormat, mode.format_id);
@@ -546,7 +559,7 @@
          }
          ddraw->flags |= DDRAW_RESTORE_MODE;
 
-@@ -1236,8 +1403,36 @@
+@@ -1236,8 +1408,36 @@
      caps1->dpcTriCaps = caps7->dpcTriCaps;
      caps1->dwDeviceRenderBitDepth = caps7->dwDeviceRenderBitDepth;
      caps1->dwDeviceZBufferBitDepth = caps7->dwDeviceZBufferBitDepth;
@@ -584,7 +597,7 @@
      caps1->dwMinTextureWidth  = caps7->dwMinTextureWidth;
      caps1->dwMinTextureHeight = caps7->dwMinTextureHeight;
      caps1->dwMaxTextureWidth  = caps7->dwMaxTextureWidth;
-@@ -1460,6 +1655,33 @@
+@@ -1460,6 +1660,33 @@
      return DD_OK;
  }
 
@@ -618,7 +631,7 @@
  /*****************************************************************************
   * IDirectDraw7::GetCaps
   *
-@@ -1526,6 +1748,7 @@
+@@ -1526,6 +1753,7 @@
      caps.dwCKeyCaps = winecaps.ddraw_caps.color_key_caps;
      caps.dwFXCaps = winecaps.ddraw_caps.fx_caps;
      caps.dwPalCaps = DDPCAPS_8BIT | DDPCAPS_PRIMARYSURFACE;
@@ -626,7 +639,7 @@
      caps.ddsCaps.dwCaps = winecaps.ddraw_caps.dds_caps;
      caps.dwSVBCaps = winecaps.ddraw_caps.svb_caps;
      caps.dwSVBCKeyCaps = winecaps.ddraw_caps.svb_color_key_caps;
-@@ -2021,19 +2244,103 @@
+@@ -2021,19 +2249,103 @@
   *  DDERR_ALREADYINITIALIZED on repeated calls
   *
   *****************************************************************************/
@@ -734,7 +747,7 @@
 
      ddraw->flags |= DDRAW_INITIALIZED;
      return DD_OK;
-@@ -3441,6 +3748,15 @@
+@@ -3441,6 +3753,15 @@
  {
      struct ddraw_clipper *object;
      HRESULT hr;
@@ -750,7 +763,7 @@
 
      TRACE("flags %#lx, clipper %p, outer_unknown %p.\n",
              flags, clipper, outer_unknown);
-@@ -3868,7 +4184,10 @@
+@@ -3868,7 +4189,10 @@
       * never have POW2 unset in d3d7 on windows. */
      if (ddraw->d3dversion != 1)
      {
@@ -762,7 +775,7 @@
 
          TRACE("Enumerating WineD3D D3DDevice interface.\n");
          hal_desc = device_desc1;
-@@ -5050,7 +5369,8 @@
+@@ -5050,7 +5374,8 @@
      device_parent_texture_sub_resource_created,
  };
 
@@ -772,7 +785,7 @@
  {
      struct wined3d_caps caps;
      HRESULT hr;
-@@ -5076,6 +5396,8 @@
+@@ -5076,6 +5401,8 @@
      ddraw->ref7 = 1;
 
      flags |= DDRAW_WINED3D_FLAGS;
@@ -781,7 +794,7 @@
      if (!(ddraw->wined3d = wined3d_create(flags)))
      {
          flags |= WINED3D_NO3D;
-@@ -5086,11 +5408,13 @@
+@@ -5086,11 +5413,13 @@
          }
      }
 
@@ -799,7 +812,7 @@
      }
 
      if (!(ddraw->wined3d_output = wined3d_adapter_get_output(ddraw->wined3d_adapter, 0)))
-@@ -5136,3 +5460,218 @@
+@@ -5136,3 +5465,333 @@
 
      return DD_OK;
  }
@@ -832,22 +845,83 @@
 +{
 +    if (object) IUnknown_Release((IUnknown *)object);
 +}
-+static int32_t WINAPI ciuki_provider_display(void *root, const struct dd_provider_display *display)
++static void ciuki_provider_display_store(struct ddraw *ddraw, const struct dd_provider_display *display)
 +{
-+    struct ddraw *ddraw;
-+    if (!root || !display || !display->width || !display->height) return E_INVALIDARG;
-+    ddraw = impl_from_IDirectDraw7(root);
-+    if (!ddraw->ciuki_borrowed_display) return E_INVALIDARG;
-+    wined3d_mutex_lock();
-+    /* A snapshot notification, never an application mode/lease transaction. */
 +    ddraw->dest_window = (HWND)display->window;
 +    ddraw->focuswindow = (HWND)display->window;
 +    ddraw->cooperative_level = display->cooperative;
 +    ddraw->ciuki_borrowed_width = display->width;
 +    ddraw->ciuki_borrowed_height = display->height;
 +    ddraw->ciuki_borrowed_bits = display->bits;
++    ddraw->ciuki_borrowed_generation = display->generation;
++    ddraw->ciuki_borrowed_lease_generation = display->lease_generation;
++    ddraw->ciuki_borrowed_token = display->lease_token;
++    ddraw->ciuki_borrowed_active = display->active;
++}
++static int32_t WINAPI ciuki_provider_display(void *root, const struct dd_provider_display *display)
++{
++    struct wined3d_rendertarget_view *rtv = NULL, *dsv = NULL;
++    struct wined3d_stateblock *state = NULL;
++    struct ddraw *ddraw;
++    BOOL changed;
++    HRESULT hr = S_OK;
++    if (!root || !display || !display->width || !display->height) return E_INVALIDARG;
++    ddraw = impl_from_IDirectDraw7(root);
++    if (!ddraw->ciuki_borrowed_display) return E_INVALIDARG;
++    wined3d_mutex_lock();
++    changed = ddraw->dest_window != (HWND)display->window
++            || ddraw->cooperative_level != display->cooperative
++            || ddraw->ciuki_borrowed_width != display->width
++            || ddraw->ciuki_borrowed_height != display->height
++            || ddraw->ciuki_borrowed_bits != display->bits
++            || ddraw->ciuki_borrowed_generation != display->generation
++            || ddraw->ciuki_borrowed_lease_generation != display->lease_generation
++            || ddraw->ciuki_borrowed_token != display->lease_token
++            || ddraw->ciuki_borrowed_active != display->active;
++    if (!ddraw->wined3d_swapchain || !changed)
++    {
++        ciuki_provider_display_store(ddraw, display);
++        goto done;
++    }
++    if (ddraw->d3ddevice && !(display->cooperative & DDSCL_FULLSCREEN)
++            && !ddraw_ciuki_window_rendering(ddraw))
++    {
++        if (!ddraw->ciuki_swapchain_parked) ddraw_ciuki_park_swapchain(ddraw);
++        ciuki_provider_display_store(ddraw, display);
++        goto done;
++    }
++    /* The resource/state preservation part of ddraw_set_cooperative_level,
++     * without its application mode, focus, cursor or window transactions. */
++    if (!(ddraw->flags & DDRAW_NO3D))
++    {
++        if (FAILED(hr = wined3d_stateblock_create(ddraw->wined3d_device, ddraw->state, WINED3D_SBT_ALL, &state)))
++            goto done;
++        rtv = wined3d_device_context_get_rendertarget_view(ddraw->immediate_context, 0);
++        if (rtv && !wined3d_rendertarget_view_get_sub_resource_parent(rtv)) rtv = NULL;
++        else if (rtv) wined3d_rendertarget_view_incref(rtv);
++        if ((dsv = wined3d_device_context_get_depth_stencil_view(ddraw->immediate_context)))
++            wined3d_rendertarget_view_incref(dsv);
++    }
++    ddraw_destroy_swapchain(ddraw);
++    ciuki_provider_display_store(ddraw, display);
++    hr = (display->cooperative & DDSCL_EXCLUSIVE) && !display->active ? S_OK
++            : ddraw_create_swapchain(ddraw, ddraw->dest_window, ddraw->cooperative_level);
++    if (dsv)
++    {
++        if (ddraw->wined3d_swapchain) wined3d_device_context_set_depth_stencil_view(ddraw->immediate_context, dsv);
++        wined3d_rendertarget_view_decref(dsv);
++    }
++    if (rtv)
++    {
++        if (ddraw->wined3d_swapchain) wined3d_device_context_set_rendertarget_views(ddraw->immediate_context, 0, 1, &rtv, FALSE);
++        wined3d_rendertarget_view_decref(rtv);
++    }
++    if (state) { wined3d_stateblock_apply(state, ddraw->state); wined3d_stateblock_decref(state); }
++    if (SUCCEEDED(hr) && ddraw->d3ddevice && ddraw->wined3d_swapchain)
++        hr = d3d_device_ciuki_rebind(ddraw->d3ddevice);
++ done:
 +    wined3d_mutex_unlock();
-+    return S_OK;
++    return hr;
 +}
 +static int32_t WINAPI ciuki_provider_surface(void *root, const struct dd_provider_surface *desc, void **out)
 +{
@@ -874,12 +948,18 @@
 +    d.ddpfPixelFormat.dwBBitMask = desc->blue;
 +    d.ddpfPixelFormat.dwRGBAlphaBitMask = desc->alpha;
 +    wined3d_mutex_lock();
-+    hr = ddraw_surface_create(impl_from_IDirectDraw7(root), &d, &surface, NULL, 7);
++    hr = ddraw_surface_create(impl_from_IDirectDraw7(root), &d, &surface, NULL, desc->generation);
 +    if (SUCCEEDED(hr))
 +    {
 +        /* Match ddraw7_CreateSurface: a view retains its private parent. */
 +        IUnknown_AddRef((IUnknown *)root);
 +        surface->ifaceToRelease = root;
++        if (desc->generation != 7)
++        {
++            IDirectDrawSurface7_AddRef(&surface->IDirectDrawSurface7_iface);
++            if (desc->generation == 4) IDirectDrawSurface4_Release(&surface->IDirectDrawSurface4_iface);
++            else IDirectDrawSurface_Release(&surface->IDirectDrawSurface_iface);
++        }
 +        *out = &surface->IDirectDrawSurface7_iface;
 +    }
 +    wined3d_mutex_unlock();
@@ -955,7 +1035,8 @@
 +            DDLOCK_WAIT | (direction == DD_PROVIDER_DOWNLOAD ? DDLOCK_READONLY : DDLOCK_WRITEONLY), NULL);
 +    if (FAILED(hr)) return hr;
 +    if (height != desc.dwHeight || desc.lPitch <= 0 || row_bytes > (uint32_t)desc.lPitch
-+            || row_bytes != desc.dwWidth * (desc.ddpfPixelFormat.dwRGBBitCount / 8))
++            || row_bytes != desc.dwWidth * ((desc.ddpfPixelFormat.dwFlags & DDPF_ZBUFFER)
++                    && desc.ddpfPixelFormat.dwZBufferBitDepth == 24 ? 4 : desc.ddpfPixelFormat.dwRGBBitCount / 8))
 +        hr = E_INVALIDARG;
 +    else
 +        for (y = 0; y < height; ++y)
@@ -1010,12 +1091,59 @@
 +    if (!view || !iid) return E_INVALIDARG;
 +    return IUnknown_QueryInterface((IUnknown *)view, iid, out);
 +}
++static int32_t WINAPI ciuki_provider_activate(void *root)
++{
++    struct ddraw *ddraw;
++    HRESULT hr;
++    if (!root) return E_INVALIDARG;
++    ddraw = impl_from_IDirectDraw7(root);
++    if (!ddraw->ciuki_borrowed_display) return E_INVALIDARG;
++    wined3d_mutex_lock();
++    hr = (ddraw->cooperative_level & DDSCL_EXCLUSIVE) && !ddraw->ciuki_borrowed_active ? DDERR_SURFACELOST
++            : ddraw->flags & DDRAW_NO3D ? E_OUTOFMEMORY : ddraw->wined3d_swapchain ? S_OK
++            : ddraw_create_swapchain(ddraw, ddraw->dest_window, ddraw->cooperative_level);
++    if (SUCCEEDED(hr) && (ddraw->ciuki_swapchain_parked || ddraw->ciuki_cpu_swapchain)) hr = DDERR_SURFACELOST;
++    if (SUCCEEDED(hr) && ddraw->d3ddevice) hr = d3d_device_ciuki_rebind(ddraw->d3ddevice);
++    wined3d_mutex_unlock();
++    return hr;
++}
++static int32_t WINAPI ciuki_provider_keys(void *view, uint32_t flags, const uint32_t *ranges)
++{
++    DDCOLORKEY dest, src;
++    HRESULT hr;
++    if (!view || !ranges || (flags & ~(DDCKEY_DESTBLT | DDCKEY_SRCBLT))) return E_INVALIDARG;
++    dest.dwColorSpaceLowValue = ranges[0]; dest.dwColorSpaceHighValue = ranges[1];
++    src.dwColorSpaceLowValue = ranges[2]; src.dwColorSpaceHighValue = ranges[3];
++    hr = IDirectDrawSurface7_SetColorKey((IDirectDrawSurface7 *)view,
++            DDCKEY_DESTBLT | DDCKEY_COLORSPACE, flags & DDCKEY_DESTBLT ? &dest : NULL);
++    if (SUCCEEDED(hr)) hr = IDirectDrawSurface7_SetColorKey((IDirectDrawSurface7 *)view,
++            DDCKEY_SRCBLT | DDCKEY_COLORSPACE, flags & DDCKEY_SRCBLT ? &src : NULL);
++    return hr;
++}
++static int32_t WINAPI ciuki_provider_bound_texture(void *iface, uint32_t generation, uint32_t stage, void **out)
++{
++    struct d3d_device *device;
++    if (!out) return E_INVALIDARG;
++    *out = NULL;
++    if (!iface) return E_INVALIDARG;
++    switch (generation)
++    {
++        case 1: device = unsafe_impl_from_IDirect3DDevice(iface); break;
++        case 2: device = unsafe_impl_from_IDirect3DDevice2(iface); break;
++        case 3: device = unsafe_impl_from_IDirect3DDevice3(iface); break;
++        case 7: device = unsafe_impl_from_IDirect3DDevice7(iface); break;
++        default: return E_INVALIDARG;
++    }
++    /* Internal alias access preserves D3D1's public surface aggregation. */
++    return IDirect3DDevice7_GetTexture(&device->IDirect3DDevice7_iface, stage, (IDirectDrawSurface7 **)out);
++}
 +const struct dd_provider_ops * WINAPI ciuki_ddraw_provider(uint32_t version, uint32_t size)
 +{
 +    static const struct dd_provider_ops ops = {DD_PROVIDER_VERSION, sizeof(ops),
 +        ciuki_provider_open, ciuki_provider_release, ciuki_provider_display,
 +        ciuki_provider_surface, ciuki_provider_palette, ciuki_provider_clipper,
-+        ciuki_provider_transfer, ciuki_provider_attach, ciuki_provider_bind, ciuki_provider_query};
++        ciuki_provider_transfer, ciuki_provider_attach, ciuki_provider_bind, ciuki_provider_query,
++        ciuki_provider_activate, ciuki_provider_keys, ciuki_provider_bound_texture};
 +    return version == ops.version && size == ops.size ? &ops : NULL;
 +}
 --- a/dlls/ddraw/ddraw_private.h
@@ -1046,7 +1174,7 @@
  #define DDRAW_MAX_ACTIVE_LIGHTS 32
  #define DDRAW_MAX_TEXTURES 8
 
-@@ -107,9 +126,19 @@
+@@ -107,9 +126,21 @@
      struct wined3d_swapchain *wined3d_swapchain;
      struct wined3d_swapchain_state_parent state_parent;
      HWND swapchain_window;
@@ -1063,10 +1191,12 @@
      DWORD                   cooperative_level;
 +    BOOL ciuki_borrowed_display;
 +    unsigned int ciuki_borrowed_width, ciuki_borrowed_height, ciuki_borrowed_bits;
++    unsigned int ciuki_borrowed_generation, ciuki_borrowed_token, ciuki_borrowed_active;
++    unsigned int ciuki_borrowed_lease_generation;
 
      /* D3D things */
      HWND                    d3d_window;
-@@ -141,7 +170,20 @@
+@@ -141,7 +172,20 @@
 
  #define DDRAW_WINDOW_CLASS_NAME "DirectDrawDeviceWnd"
 
@@ -1088,7 +1218,7 @@
  void ddraw_d3dcaps1_from_7(D3DDEVICEDESC *caps1, D3DDEVICEDESC7 *caps7);
  HRESULT ddraw_get_d3dcaps(const struct ddraw *ddraw, D3DDEVICEDESC7 *caps);
  void ddraw_update_lost_surfaces(struct ddraw *ddraw);
-@@ -323,6 +365,7 @@
+@@ -323,6 +367,7 @@
      LONG ref;
      UINT version;
      BOOL hardware_device;
@@ -1096,20 +1226,21 @@
      BOOL have_draw_textures;
 
      IUnknown *outer_unknown;
-@@ -368,6 +411,12 @@
+@@ -368,6 +413,13 @@
 
  HRESULT d3d_device_create(struct ddraw *ddraw, const GUID *guid, struct ddraw_surface *target, IUnknown *rt_iface,
          UINT version, struct d3d_device **device, IUnknown *outer_unknown);
 +/* CiukiOS (fx-d3dsav round 8): bind the device's target to the current
 + * swapchain's drawable (device.c). */
 +void d3d_device_ciuki_bind(struct d3d_device *device, struct ddraw_surface *target);
++HRESULT d3d_device_ciuki_rebind(struct d3d_device *device);
 +/* CiukiOS (fx-d3dsav round 9): the last device released while its swapchain
 + * is parked: the normal level's GDI-presented swapchain (ddraw.c). */
 +void ddraw_ciuki_unpark(struct ddraw *ddraw);
  enum wined3d_depth_buffer_type d3d_device_update_depth_stencil(struct d3d_device *device);
 
  /* The IID */
-@@ -593,6 +642,7 @@
+@@ -593,6 +645,7 @@
      DWORD                size;
      BOOL                 dynamic;
      bool discarded;
@@ -1117,7 +1248,7 @@
  };
 
  HRESULT d3d_vertex_buffer_create(struct d3d_vertex_buffer **buffer, struct ddraw *ddraw,
-@@ -698,7 +748,8 @@
+@@ -698,7 +751,8 @@
 
  static inline struct wined3d_texture *ddraw_surface_get_any_texture(struct ddraw_surface *surface, unsigned int flags)
  {
@@ -1127,7 +1258,7 @@
          return ddraw_surface_get_default_texture(surface, flags);
 
      assert(surface->texture_location & DDRAW_SURFACE_LOCATION_DRAW);
-@@ -746,3 +797,66 @@
+@@ -746,3 +800,73 @@
  void viewport_free_active_light_index(struct d3d_light *light);
 
  #endif
@@ -1141,7 +1272,7 @@
 +#ifndef DD_PROVIDER_API
 +#define DD_PROVIDER_API WINAPI
 +#endif
-+#define DD_PROVIDER_VERSION 1u
++#define DD_PROVIDER_VERSION 2u
 +#define DD_PROVIDER_SURFACE 2u
 +#define DD_PROVIDER_PALETTE 3u
 +#define DD_PROVIDER_CLIPPER 4u
@@ -1154,6 +1285,9 @@
 +  uint32_t height;
 +  uint32_t bits;
 +  uint32_t generation;
++  uint32_t lease_generation;
++  uint32_t lease_token;
++  uint32_t active;
 +};
 +struct dd_provider_surface {
 +  uint32_t width;
@@ -1165,6 +1299,7 @@
 +  uint32_t green;
 +  uint32_t blue;
 +  uint32_t alpha;
++  uint32_t generation;
 +};
 +struct dd_provider_palette {
 +  uint32_t flags;
@@ -1190,6 +1325,9 @@
 +  int32_t (DD_PROVIDER_API *attach)(void *view, void *depth, uint32_t add);
 +  int32_t (DD_PROVIDER_API *bind)(void *view, uint32_t kind, void *object);
 +  int32_t (DD_PROVIDER_API *query)(void *view, const void *iid, void **out);
++  int32_t (DD_PROVIDER_API *activate)(void *root);
++  int32_t (DD_PROVIDER_API *keys)(void *view, uint32_t flags, const uint32_t *ranges);
++  int32_t (DD_PROVIDER_API *bound_texture)(void *device, uint32_t generation, uint32_t stage, void **out);
 +};
 +typedef const struct dd_provider_ops *(DD_PROVIDER_API *dd_provider_get_ops)(uint32_t version, uint32_t size);
 +#endif
@@ -1497,10 +1635,11 @@
 
          /* Now free the structure */
          free(This);
-@@ -1861,6 +1870,16 @@
+@@ -1860,6 +1869,16 @@
+         WARN("Trying to set render target to NULL.\n");
          return DDERR_INVALIDPARAMS;
      }
-
++
 +    /* CiukiOS (fx-d3dsav round 11, lead item 3 on round 10): CreateDevice's
 +     * binding rule for the new target, as after level changes and
 +     * SetDisplayMode (round 8). A device created on a window target (or on an
@@ -1510,10 +1649,9 @@
 +     * already bound to the swapchain, and the parked swapchain, are left
 +     * alone (d3d_device_ciuki_bind). */
 +    d3d_device_ciuki_bind(device, target);
-+
+
      rtv = ddraw_surface_get_rendertarget_view(target);
      if (FAILED(hr = wined3d_device_context_set_rendertarget_views(device->immediate_context, 0, 1, &rtv, FALSE)))
-         return hr;
 @@ -3573,9 +3592,11 @@
          WORD *indices, DWORD index_count, DWORD flags)
  {
@@ -1668,6 +1806,27 @@
      if (ddraw->d3ddevice)
      {
          FIXME("Only one Direct3D device per DirectDraw object supported.\n");
+@@ -6962,3 +7055,20 @@
+
+     return D3D_OK;
+ }
++
++/* Borrowed display changed its drawable while preserving public identities. */
++HRESULT d3d_device_ciuki_rebind(struct d3d_device *device)
++{
++    struct wined3d_rendertarget_view *rtv;
++    IDirectDrawSurface7 *iface;
++    struct ddraw_surface *target;
++    HRESULT hr;
++    if (FAILED(hr = IUnknown_QueryInterface(device->rt_iface, &IID_IDirectDrawSurface7, (void **)&iface))) return hr;
++    target = unsafe_impl_from_IDirectDrawSurface7(iface);
++    d3d_device_ciuki_bind(device, target);
++    rtv = ddraw_surface_get_rendertarget_view(target);
++    hr = wined3d_device_context_set_rendertarget_views(device->immediate_context, 0, 1, &rtv, TRUE);
++    if (SUCCEEDED(hr)) d3d_device_update_depth_stencil(device);
++    IDirectDrawSurface7_Release(iface);
++    return hr;
++}
 --- a/dlls/ddraw/surface.c
 +++ b/dlls/ddraw/surface.c
 @@ -51,7 +51,73 @@

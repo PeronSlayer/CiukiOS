@@ -10,15 +10,16 @@ static struct dd_provider_view *find(struct dd_device *d, struct dd_object *o) {
 static BOOL valid(const struct dd_provider_ops *ops) {
   return ops && ops->version == DD_PROVIDER_VERSION && ops->size == sizeof(*ops) &&
       ops->open && ops->release && ops->display && ops->surface && ops->palette &&
-      ops->clipper && ops->transfer && ops->attach && ops->bind && ops->query;
+      ops->clipper && ops->transfer && ops->attach && ops->bind && ops->query && ops->activate && ops->keys && ops->bound_texture;
 }
 static struct dd_provider_display display(struct dd_device *d) {
   return (struct dd_provider_display){d->hwnd, d->coop, d->mode.width,
-      d->mode.height, d->mode.bpp, d->generation};
+      d->mode.height, d->mode.bpp, d->generation, d->lease.generation, d->lease.token, d->lease.active};
 }
 static BOOL same_display(struct dd_provider_display a, struct dd_provider_display b) {
   return a.window == b.window && a.cooperative == b.cooperative && a.width == b.width &&
-      a.height == b.height && a.bits == b.bits && a.generation == b.generation;
+      a.height == b.height && a.bits == b.bits && a.generation == b.generation &&
+      a.lease_generation == b.lease_generation && a.lease_token == b.lease_token && a.active == b.active;
 }
 /* Staged operations own their public references while the lock is absent.
  * Busy marks prevent replacing memory or metadata passed to the provider. */
@@ -94,9 +95,10 @@ static DDRESULT create(struct dd_device *d, struct dd_object *o, void **out) {
   if (o->kind == DD_PROVIDER_SURFACE) {
     struct dd_surface *s = (void *)o;
     DDPF pf;
-    dd_pixel_format(&s->dib, &pf);
+    if (s->format.size) pf = s->format;
+    else dd_pixel_format(&s->dib, &pf);
     struct dd_provider_surface desc = {s->dib.width, s->dib.height, s->caps,
-        pf.flags, pf.bits, pf.red, pf.green, pf.blue, pf.alpha};
+        pf.flags, pf.bits, pf.red, pf.green, pf.blue, pf.alpha, s->created_generation};
     return ops->surface(d->provider_root, &desc, out);
   }
   if (o->kind == DD_PROVIDER_PALETTE) {
@@ -121,9 +123,7 @@ static DDRESULT metadata(struct dd_device *d, struct dd_surface *s, void *view) 
   DWORD count = 2;
   deps[0] = s->palette ? &s->palette->base : 0;
   deps[1] = s->clipper ? &s->clipper->base : 0;
-  for (DWORD i = 0; i < s->count; i++)
-    if (s->attached[i]->caps & DDSCAPS_ZBUFFER)
-      deps[count++] = &s->attached[i]->base;
+  if (s->depth) deps[count++] = &s->depth->base;
   s->base.provider_busy++;
   dd_add(&s->base.interfaces[0]);
   for (DWORD i = 0; i < count; i++)
@@ -148,6 +148,10 @@ static DDRESULT metadata(struct dd_device *d, struct dd_surface *s, void *view) 
       r = d->provider_ops->attach(view, private[i], 1);
     if (r >= 0 && count == 2)
       r = d->provider_ops->attach(view, 0, 0);
+    if (r >= 0) {
+      uint32_t ranges[4] = {s->dest_key.low,s->dest_key.high,s->source_key.low,s->source_key.high};
+      r = d->provider_ops->keys(view,s->keys,ranges);
+    }
     end(d, &s->base, depth);
   }
   for (DWORD i = 0; i < count; i++)

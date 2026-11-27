@@ -137,7 +137,9 @@ def build_runner(sanitize=False, mga=False, driver=None, color=None):
     units+=list((ROOT/'sdk/win32/opengl32').glob('*.c'))
     units+=[ROOT/'sdk/win32/gdi32'/n for n in gdi32.SOURCES if n not in ('compiler.c','compiler.S')]
     units+=[ROOT/'sdk/win32/services/bytes.c',ROOT/'tests/host/win32/gdi32/support.c',ROOT/'tests/host/win32/no_environment.c',ROOT/'sdk/libgl/software/renderer.c']
-    units+=[ROOT/'sdk/win32/ddraw/glcaps.c'] # fx-d3dsav round 14: the authored DirectDraw's windowed-rendering question
+    from scripts.win32 import ddraw
+    units += [ROOT/'sdk/win32/ddraw'/n for n in ddraw.SOURCES if n != 'native.c']
+    units += [HERE/'public_bridge.c']
     binary=out/('d3d_mesa_'+driver+(str(color) if color else ''))
     # fx-d3dsav round 14: one calloc or malloc (platform.c) and one wglMakeCurrent (mesa_common.inc) may be made
     # to fail; WineD3D's streaming-buffer uploads are counted (backport_wined3d.c).
