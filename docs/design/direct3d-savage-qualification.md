@@ -2687,7 +2687,8 @@ resource creation, strict object translation, state-block capture replacement,
 CPU/D3D/Flip transport oracles, actual Wine D3D1/2/3/7 public objects and
 display loss/regrant. The report records exact commands and their limits.
 
-Two implementation acceptance gaps remain. Authored surface creation still
+At this continuation's boundary, two implementation acceptance gaps remained
+(addressed by section 19.10 below). Authored surface creation still
 rejects mipmap/compressed/FourCC and other texture layouts that Wine may
 advertise; enumeration/capabilities must agree with the implemented builder.
 Also, Wine's [resource.c](https://github.com/wine-mirror/wine/blob/wine-9.0/dlls/wined3d/resource.c)
@@ -2748,3 +2749,41 @@ and follows Wine's [surface rename implementation](https://github.com/wine-mirro
 Pins and busy marks cover every unlocked bind/present, with no second display
 owner or primary. Admission, unsupported dimensions/formats, rendering,
 revocation/regrant and rejected presents must be tested through public objects.
+
+### 19.11 Round 2 host acceptance boundary (2026-11-27)
+
+Section 19.10 addresses the implementation gaps recorded at the end of
+section 19.9. The continuation's source is present at `b207f4249`; final
+verification does not introduce another runtime implementation. The 39 selected
+DirectDraw host tests and all eight actual-Wine provider tests pass, including
+ASan/UBSan resource, identity/state-block and public-presentation runs. The two
+i386 DirectDraw H1 methods are excluded explicitly; selected tests have no skips.
+The worktree report records exact commands, source/PE audits and measured costs.
+
+The actual public fixture creates all six offered texture layouts through
+D3D1/2/3/7 and all three offered depth layouts through D3D3/7. It checks captured
+texture identity after application Release, recorded capture replacement,
+unfinished recordings, allocation failure and concurrent public calls during
+Wine allocation/rendering. The presentation matrix covers 16/32-bit exclusive
+320x240/640x480 chains, 32-bit window Blt, failed-present rollback, front-plane
+draws and loss/regrant. Per-frame attachment transfers and software spans are
+zero. Final window-target preservation remains a separately measured lifecycle
+transfer. The existing 16-bit window-device refusal stays explicit and must
+leave no GPU client, storage charge or display change.
+
+These checks exercise the design derived from the period
+[DirectX 7 factory contract](https://library.thedatadungeon.com/directx7/devdoc/live/directx/imover_3p9g.content.htm),
+[recorded-state contract](https://library.thedatadungeon.com/directx7/devdoc/live/directx/imref_8ias.content.htm),
+Wine's Windows-run [parent-reference tests](https://github.com/wine-mirror/wine/blob/wine-9.0/dlls/ddraw/tests/refcount.c),
+[state-block resource tests](https://github.com/wine-mirror/wine/blob/wine-9.0/dlls/d3d9/tests/stateblock.c)
+and [capture implementation](https://github.com/wine-mirror/wine/blob/wine-9.0/dlls/wined3d/stateblock.c).
+The tests unavailable through the web transport were inspected as manifest-pinned
+local upstream sources. No Windows 98 runtime execution is claimed.
+
+LeakSanitizer and i386 H1 remain the lead's external reruns under the explicit
+sandbox exception. Host DRM is mocked and does not rasterize: packet, plane and
+transport evidence does not qualify physical pixels. `runtime_qualified` remains
+false pending the lead's review, integration and exact-image gates. No public
+SDK/kernel ABI changed; no memory limit, hardware reservation or panic path was
+added. These qualification limits are separate from completion of the authorized
+implementation and its runnable host checks.

@@ -1143,7 +1143,7 @@ ExtCreateRegion instead of relying on Wine GDI accepting zero. CiukiOS's
 GDI length validation remains intact. Primary specifications, decisions,
 limitations and test evidence are in section 19 of
 `docs/design/direct3d-savage-qualification.md` and the worktree continuation
-report. The next public-bridge continuation implements typed public D3D
+report. The subsequent public-bridge continuation implements typed public D3D
 wrappers and state-block identity retention, and removes the old handover.
 All pristine upstream files and their manifest hashes remain unchanged.
 
