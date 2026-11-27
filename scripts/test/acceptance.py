@@ -105,6 +105,7 @@ from guest_time import GuestTime, GUEST_RATE_MIN, GUEST_RATE_MAX, GUEST_MS  # no
 import iso_fixtures  # noqa: E402
 import dos_games  # noqa: E402
 import dos_output  # noqa: E402
+import dos_keys  # noqa: E402
 import dos_extender_matrix  # noqa: E402
 import acceptance_selftest  # noqa: E402
 import win32_play  # noqa: E402
@@ -2419,6 +2420,10 @@ class Session:
             if output['waveform']['status'] != 'pass': output['status'] = 'fail'
             evaluation['dos_output'] = output
             note('delivered-audio', output['status'], True, False)
+            # fx-dosreg: how each key reached the game (make-to-break exposure the
+            # kernel recorded). Evidence for a failed input step; never a verdict.
+            evaluation['dos_keys'] = dos_keys.assess(self.parser.lines, int(self.vars.get('game_vm', 0)),
+                                                     int(self.vars.get('game_gen', 0)), self.state)
             if title['coverage_targets']['extender'] != 'none':
                 first, last = self.window('vm', False), self.window('returned', True)
                 client = dos_extender_matrix.client_evidence(

@@ -9,6 +9,9 @@ import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[3]
+
+import runpy
+CONTROL_INCLUDES = runpy.run_path(str(ROOT / "tests/host/control_host.py"))["INCLUDES"]
 sys.path.insert(0, str(ROOT))
 
 
@@ -28,7 +31,7 @@ class InternetOptions(unittest.TestCase):
         subprocess.run(['clang', '-std=c17', '-D_POSIX_C_SOURCE=200809L', '-O1', '-g', '-Wall', '-Wextra', '-Werror',
                         '-fsanitize=address,undefined', '-fno-sanitize-recover=all', *icons.defines(),
                         '-I' + str(ROOT / 'apps/control'), '-I' + str(ROOT / 'src/kernel/include'),
-                        '-idirafter', str(ROOT / 'sdk/sysroot-overlay/include'), *ft.includes(),
+                        '-idirafter', str(ROOT / 'sdk/sysroot-overlay/include'), *CONTROL_INCLUDES, *ft.includes(),
                         *[str(ROOT / p) for p in sources], str(library), '-pthread', '-lm', '-o', str(out / 'internet')], check=True)
         with tempfile.TemporaryDirectory(dir=out) as frames:
             result = subprocess.run([out / 'internet', '--internet-nw5', frames], capture_output=True, text=True)

@@ -3,7 +3,7 @@
 static void test_multiple_audio_devices(void)
 {
     unsigned baseline=pages_used;
-    memset(&audio,0,sizeof(audio));memset(auxiliary,0,sizeof(auxiliary));auxiliary_count=0;backend_selected=true;
+    memset(&audio,0,sizeof(audio));memset(auxiliary,0,AUDIO_AUX_MAX*sizeof(*auxiliary));auxiliary_count=0;backend_selected=true;
     second_setup(AUDIO_ES1370,0);audio.master.left=audio.master.right=100;
     audio_dma.pci.dev=3;audio.backend_pci=audio_dma.pci;CHECK(!backend_dma_init(&audio_dma));
     struct audio_dma_device primary=audio_dma;struct second_hw primary_hw=second;struct audio_state primary_audio=audio;
@@ -51,6 +51,6 @@ static void test_multiple_audio_devices(void)
     CHECK(first->playback_endpoint==0 && preferred->playback_endpoint==1);audio.quarantined=false;
     audio_stream_close(first);audio_stream_close(second_stream);audio_stream_close(preferred);
     audio_backend_shutdown();CHECK(!audio.quarantined && pages_used==baseline && !d->phys && !audio_dma.phys);
-    auxiliary_count=0;memset(auxiliary,0,sizeof(auxiliary));audio.defaults=(struct ciuki_audio_defaults){0};
+    auxiliary_count=0;memset(auxiliary,0,AUDIO_AUX_MAX*sizeof(*auxiliary));audio.defaults=(struct ciuki_audio_defaults){0};
     puts("PASS multiple real audio transports: independent claims/pins/DMA/registers, stream mixes/clocks/preferences, simultaneous capture, suspend/resume and teardown");
 }

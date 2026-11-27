@@ -573,7 +573,7 @@ static void fake_reply_burst(struct fake_bus *b)
     while (b->count && b->bytes[b->head].ready <= b->now) {
         uint8_t status = fake_read(b, 0x64);
         uint8_t data = fake_read(b, 0x60);
-        capture_at(&native, status, data, b->now);
+        capture_at(native_storage, status, data, b->now);
     }
 }
 #include "../../src/kernel/drivers/fwinput_adapter.c"
@@ -607,7 +607,7 @@ static void reset_native(void)
     repeat_delay=1;repeat_speed=31;lock_leds=0;programmed_repeat=programmed_leds=~0u;keyboard_policy_requested=false;
     native_policy_override = false;
     i8042_fault_end();
-    memset(&native, 0, sizeof(native));
+    memset(native_storage, 0, sizeof(*native_storage));
     adapter = 0; generation = 0; loss_seen = 0;
     fw_head = fw_count = 0; fake_fw_loss = 0;
     fake_fw_state = BIOSVM_READY;
@@ -635,7 +635,7 @@ static void operator_motion(int dx, int dy)
         fwinput_adapter_step();
     } else {
         int raw_y = -dy;
-        replay_byte(true, 0x08 | native.queue.stats.buttons | (dx < 0 ? 0x10 : 0) | (raw_y < 0 ? 0x20 : 0));
+        replay_byte(true, 0x08 | native_storage->queue.stats.buttons | (dx < 0 ? 0x10 : 0) | (raw_y < 0 ? 0x20 : 0));
         replay_byte(true, (uint8_t)dx); replay_byte(true, (uint8_t)raw_y);
     }
     operator_script.last_event = hw.now;
@@ -681,8 +681,8 @@ static void operator_replay_step(void)
         operator_motion(operator_script.capture ? (at == 99 ? 4 : 37) : operator_script.dx,
                         operator_script.capture ? (at == 99 ? -8 : -48) : operator_script.dy);
         if (at + 1 == total) {
-            if (operator_script.loss) native.queue.stats.overflow++;
-            if (operator_script.lose_lease) native.stats.active = false;
+            if (operator_script.loss) native_storage->queue.stats.overflow++;
+            if (operator_script.lose_lease) native_storage->stats.active = false;
         }
     }
     if (operator_script.late && elapsed == total * 100 + 500)
@@ -735,10 +735,10 @@ static void test_policy_and_lifecycle(void)
     g_boot.input_policy = CBI_INPUT_FIRMWARE;
     g_boot.flags = CBI_F_INPUT_FORCED | CBI_F_SAFE_MODE;
     native_policy_override = true;
-    CHECK(!i8042_init() && native.stats.active && !native.stats.firmware);
-    unsigned events_before = native.queue.stats.pending;
+    CHECK(!i8042_init() && native_storage->stats.active && !native_storage->stats.firmware);
+    unsigned events_before = native_storage->queue.stats.pending;
     input_usb_event(INPUT_KEY, INPUT_KEY_A, 1, 123, 1);
-    CHECK(native.queue.stats.pending > events_before);
+    CHECK(native_storage->queue.stats.pending > events_before);
     CHECK(g_boot.input_policy == CBI_INPUT_FIRMWARE &&
           g_boot.flags == (CBI_F_INPUT_FORCED | CBI_F_SAFE_MODE));
     reset_native();
@@ -800,20 +800,20 @@ static void test_policy_and_lifecycle(void)
     hw.ack_delay = 1;
     hw.irq_reply = true;
     for (unsigned i = 0; i < 16; i++) {
-        kmutex_lock(&native.mutex);
-        CHECK(device_command(&native, i & 1, 0xF4, hw.now + 100) == 0);
-        kmutex_unlock(&native.mutex);
+        kmutex_lock(&native_storage->mutex);
+        CHECK(device_command(native_storage, i & 1, 0xF4, hw.now + 100) == 0);
+        kmutex_unlock(&native_storage->mutex);
         CHECK(pic_changes == pic_before && (hw.config & IRQ_BITS) == IRQ_BITS);
     }
-    CHECK(!native.stats.pending_command && !hw.count && !input_read(&event));
+    CHECK(!native_storage->stats.pending_command && !hw.count && !input_read(&event));
     hw.ack_delay = 0;
     hw.irq_reply = false;
     /* A stale generation must prevent both IRQ reads and shutdown writes. */
-    res[native.handle[0]].generation++;
+    res[native_storage->handle[0]].generation++;
     reads = hw.reads; writes = hw.writes;
     host_handlers[1](&tf);
     CHECK(hw.reads == reads && i8042_stop(s.generation) == -EINVAL && hw.writes == writes);
-    res[native.handle[0]].generation--;
+    res[native_storage->handle[0]].generation--;
     CHECK(i8042_stop(s.generation) == 0);
     input_devices_snapshot(&devices);CHECK(!devices.ps2 && !devices.firmware && !devices.usb);
     CHECK((hw.config & 0x33) == 0x30 && !host_masked[1] && !host_masked[12]);
@@ -828,9 +828,9 @@ static void test_policy_and_lifecycle(void)
     CHECK(i8042_init()==0);
     i8042_snapshot(&s);
     release_fault=2; /* one release succeeds; the next refuses its proof */
-    CHECK(i8042_stop(s.generation)==-EINVAL && native.stats.quarantined && !native.stats.active);
-    for (unsigned i=0;i<ARRAY_SIZE(native.handle);i++)
-        if (native.handle[i]>=0) CHECK(registry_get(native.handle[i])->state==RS_QUARANTINED);
+    CHECK(i8042_stop(s.generation)==-EINVAL && native_storage->stats.quarantined && !native_storage->stats.active);
+    for (unsigned i=0;i<ARRAY_SIZE(native_storage->handle);i++)
+        if (native_storage->handle[i]>=0) CHECK(registry_get(native_storage->handle[i])->state==RS_QUARANTINED);
     puts("i8042 PIC: IRQ/data/16 keyboard+AUX commands/clean stop+restart=0 writes after init; command byte IRQ gates verified PASS");
     printf("i8042 policy/claims/IRQ/quiescence: PASS\n");
 }
@@ -882,26 +882,26 @@ static void test_native_failures(void)
 static struct i8042_init_record init_failure(enum i8042_init_step step, int result)
 {
     struct i8042_init_record r = { 0 }, next;
-    CHECK(native.init_count && native.init_count <= I8042_INIT_STEPS);
-    CHECK(init_log_count == native.init_count);
-    for (unsigned i = 0; i < native.init_count; i++) {
+    CHECK(native_storage->init_count && native_storage->init_count <= I8042_INIT_STEPS);
+    CHECK(init_log_count == native_storage->init_count);
+    for (unsigned i = 0; i < native_storage->init_count; i++) {
         CHECK(i8042_init_record(i, &r));
-        CHECK(r.result == (i + 1 == native.init_count ? result : 0));
+        CHECK(r.result == (i + 1 == native_storage->init_count ? result : 0));
         char line[I8042_INIT_LINE];
         i8042_init_format(line, i, &r);
         CHECK(!strcmp(line, init_logs[i] + strlen("[i8042] ")));
         CHECK(r.elapsed_ms <= I8042_SETUP_MS);
     }
     CHECK(r.step == step && r.result == result);
-    CHECK(!i8042_init_record(native.init_count, &next));
+    CHECK(!i8042_init_record(native_storage->init_count, &next));
     CHECK(!i8042_init_record(0, 0));
     unsigned reads = hw.reads, writes = hw.writes, logs = init_log_count;
     CHECK(i8042_init() == -I8042_EIO);
     CHECK(hw.reads == reads && hw.writes == writes && init_log_count == logs);
-    CHECK(native.stats.quarantined && !native.stats.active && !native.accepting);
+    CHECK(native_storage->stats.quarantined && !native_storage->stats.active && !native_storage->accepting);
     CHECK(!host_handlers[1] && !host_handlers[12] && host_masked[1] && host_masked[12]);
-    for (unsigned i = 0; i < ARRAY_SIZE(native.handle); i++)
-        CHECK(registry_get(native.handle[i])->state == RS_QUARANTINED);
+    for (unsigned i = 0; i < ARRAY_SIZE(native_storage->handle); i++)
+        CHECK(registry_get(native_storage->handle[i])->state == RS_QUARANTINED);
     CHECK(!hw.resets && hw.selftests <= 1);
     return r;
 }
@@ -930,8 +930,8 @@ static void test_mouse_negotiation(void)
         unsigned length = i ? sizeof(extended) : sizeof(standard);
         CHECK(hw.aux_sends == length && !memcmp(hw.aux_trace, trace, length));
         CHECK(hw.rate_count == (i ? 6u : 3u) && hw.id_queries == (i ? 3u : 2u));
-        CHECK(s.last_elapsed_ms <= I8042_SETUP_MS && !hw.resets && native.init_count == 15);
-        CHECK(!native.queue.stats.pending && !native.queue.mouse_pos);
+        CHECK(s.last_elapsed_ms <= I8042_SETUP_MS && !hw.resets && native_storage->init_count == 15);
+        CHECK(!native_storage->queue.stats.pending && !native_storage->queue.mouse_pos);
         char expected[80];
         snprintf(expected, sizeof(expected), "[i8042] aux id=%u protocol=%s", ids[i],
                  ids[i] == 4 ? "explorer" : ids[i] == 3 ? "intellimouse" : "ps2");
@@ -941,14 +941,14 @@ static void test_mouse_negotiation(void)
     for (unsigned i = 1; i < ARRAY_SIZE(ids); i++) {
         reset_native();
         hw.mouse_id = hw.mouse_capability = ids[i];
-        CHECK(!i8042_init() && native.stats.aux_id == ids[i] && !hw.resets);
+        CHECK(!i8042_init() && native_storage->stats.aux_id == ids[i] && !hw.resets);
         if (ids[i] == 4)
             CHECK(hw.aux_sends == sizeof(explorer) && !memcmp(hw.aux_trace, explorer, sizeof(explorer)));
     }
     /* A fresh supported ID proves the lower format, even after stage two. */
     reset_native();
     hw.mouse_capability = 4; hw.fail_id_query = 3; hw.query_reply = 0;
-    CHECK(!i8042_init() && native.stats.aux_id == 0 && !hw.resets);
+    CHECK(!i8042_init() && native_storage->stats.aux_id == 0 && !hw.resets);
 
     /* Refuse every unknown ID, including reply-looking bytes, at each query. */
     const uint8_t unknown[] = { 1, 2, 5, 0xFA, 0xFE, 0xAA, 0xFF };
@@ -959,21 +959,21 @@ static void test_mouse_negotiation(void)
             CHECK(i8042_init() == -I8042_EPROTO);
             struct i8042_init_record r = init_failure(I8042_INIT_RESET_AUX, -I8042_EPROTO);
             CHECK(r.command == 0xF2 && r.reply == unknown[i]);
-            CHECK(native.stats.aux_id == (query == 3 ? 3 : 0));
-            CHECK(native.stats.quarantined && !native.stats.active && !native.stats.pending_command);
+            CHECK(native_storage->stats.aux_id == (query == 3 ? 3 : 0));
+            CHECK(native_storage->stats.quarantined && !native_storage->stats.active && !native_storage->stats.pending_command);
             CHECK(!hw.resets && host_masked[1] && host_masked[12]);
             unsigned writes = hw.writes, reads = hw.reads;
             CHECK(i8042_init() == -I8042_EIO && writes == hw.writes && reads == hw.reads);
-            for (unsigned j = 0; j < ARRAY_SIZE(native.handle); j++)
-                CHECK(registry_get(native.handle[j])->state == RS_QUARANTINED);
+            for (unsigned j = 0; j < ARRAY_SIZE(native_storage->handle); j++)
+                CHECK(registry_get(native_storage->handle[j])->state == RS_QUARANTINED);
         }
         for (unsigned mode = 0; mode < 2; mode++) {
             reset_native();
             hw.mouse_capability = 4; hw.fail_id_query = query;
             hw.missing_id = !mode; hw.wrong_id_aux = mode;
             CHECK(i8042_init() == -I8042_ETIMEDOUT);
-            CHECK(native.stats.quarantined && !native.stats.pending_command && !hw.resets);
-            CHECK(native.stats.last_elapsed_ms <= I8042_SETUP_MS);
+            CHECK(native_storage->stats.quarantined && !native_storage->stats.pending_command && !hw.resets);
+            CHECK(native_storage->stats.last_elapsed_ms <= I8042_SETUP_MS);
         }
     }
     /* Every rate command, parameter and GETID ACK can fail. Never enable
@@ -989,24 +989,24 @@ static void test_mouse_negotiation(void)
             struct i8042_init_record r = init_failure(I8042_INIT_RESET_AUX, expected);
             CHECK(r.command == extended[send - 1]);
             CHECK(hw.aux_sends == send + (replies[mode] == 0xFE ? I8042_RESENDS : 0));
-            CHECK(native.stats.quarantined && !native.stats.active && !native.stats.pending_command);
-            CHECK(native.stats.last_elapsed_ms <= I8042_SETUP_MS && !hw.resets);
+            CHECK(native_storage->stats.quarantined && !native_storage->stats.active && !native_storage->stats.pending_command);
+            CHECK(native_storage->stats.last_elapsed_ms <= I8042_SETUP_MS && !hw.resets);
         }
         reset_native();
         hw.mouse_capability = 4; hw.fail_aux_send = send; hw.fault_reply = 0xFE;
-        CHECK(!i8042_init() && native.stats.aux_id == 4 && native.stats.resends == 1);
+        CHECK(!i8042_init() && native_storage->stats.aux_id == 4 && native_storage->stats.resends == 1);
         CHECK(hw.aux_trace[send - 1] == hw.aux_trace[send] && hw.aux_sends == sizeof(extended) + 1);
     }
     reset_native();
     hw.mouse_capability = 4; hw.ack_delay = 3; hw.write_delay = 1; hw.mixed = true;
-    CHECK(!i8042_init() && native.stats.aux_id == 4 && !native.queue.stats.pending);
-    CHECK(!native.queue.extended && !native.queue.mouse_pos && !native.queue.stats.keys_down);
+    CHECK(!i8042_init() && native_storage->stats.aux_id == 4 && !native_storage->queue.stats.pending);
+    CHECK(!native_storage->queue.extended && !native_storage->queue.mouse_pos && !native_storage->queue.stats.keys_down);
     puts("i8042 ID 0/3/4: exact rate sequences, proven fallback, unknown/missing/wrong-source IDs, every negotiation ACK refusal/RESEND PASS");
 }
 
 static void native_packet(const uint8_t *packet, unsigned length)
 {
-    for (unsigned i = 0; i < length; i++) capture_at(&native, 0x21, packet[i], g_ticks);
+    for (unsigned i = 0; i < length; i++) capture_at(native_storage, 0x21, packet[i], g_ticks);
 }
 
 static void native_event(unsigned type, unsigned code, int value)
@@ -1014,7 +1014,7 @@ static void native_event(unsigned type, unsigned code, int value)
     struct input_event e;
     CHECK(input_read(&e));
     CHECK(e.type == type && e.code == code && e.value == value);
-    CHECK(e.source == INPUT_NATIVE && e.generation == native.stats.generation && e.tick == g_ticks);
+    CHECK(e.source == INPUT_NATIVE && e.generation == native_storage->stats.generation && e.tick == g_ticks);
 }
 
 static void test_extended_mouse_packets(void)
@@ -1027,7 +1027,7 @@ static void test_extended_mouse_packets(void)
         /* Every signed byte (ID 3) / nibble+button combination (ID 4). */
         for (unsigned byte = 0; byte < (id == 3 ? 256u : 64u); byte++) {
             uint8_t packet[] = { 0x38, 0xFE, 0xFF, (uint8_t)byte };
-            unsigned before = native.queue.stats.buttons;
+            unsigned before = native_storage->queue.stats.buttons;
             native_packet(packet, sizeof(packet));
             native_event(INPUT_REL, INPUT_X, -2);
             native_event(INPUT_REL, INPUT_Y, 1);
@@ -1038,7 +1038,7 @@ static void test_extended_mouse_packets(void)
             for (unsigned i = 0; i < 5; i++)
                 if ((before ^ buttons) & (1u << i))
                     native_event(INPUT_BTN, i, !!(buttons & (1u << i)));
-            CHECK(!input_read(&e) && native.queue.stats.buttons == buttons);
+            CHECK(!input_read(&e) && native_storage->queue.stats.buttons == buttons);
         }
         uint8_t all[] = { 0x0F, 200, 200, id == 4 ? 0x30 : 0 };
         native_packet(all, 3);
@@ -1057,36 +1057,36 @@ static void test_extended_mouse_packets(void)
         for (unsigned prefix = 1; prefix < 4; prefix++) {
             native_packet(all, prefix);
             CHECK(!input_read(&e));
-            uint64_t resync = native.queue.stats.resync;
+            uint64_t resync = native_storage->queue.stats.resync;
             g_ticks += MOUSE_PACKET_GAP_MS + 1;
             uint8_t clean[] = { 0x08, 2, 0, 1 };
             native_packet(clean, 4);
             native_event(INPUT_REL, INPUT_X, 2); native_event(INPUT_REL, INPUT_WHEEL, -1);
-            CHECK(!input_read(&e) && native.queue.stats.resync == resync + 1);
+            CHECK(!input_read(&e) && native_storage->queue.stats.resync == resync + 1);
         }
         /* A status error aborts partial packets; ACK/RESEND outside a
          * transaction are rejected as headers, not decoded as wheel data. */
         native_packet(all, 2);
-        capture_at(&native, 0xE1, 0, g_ticks);
+        capture_at(native_storage, 0xE1, 0, g_ticks);
         uint8_t noise[] = { 0xFA, 0xFE, 0x00, 0xC8 };
         native_packet(noise, sizeof(noise));
         native_packet(release, 4);
-        CHECK(!input_read(&e) && !native.queue.mouse_pos && native.queue.stats.errors == 1);
-        capture_at(&native, 1, 0x1C, g_ticks);
+        CHECK(!input_read(&e) && !native_storage->queue.mouse_pos && native_storage->queue.stats.errors == 1);
+        capture_at(native_storage, 1, 0x1C, g_ticks);
         native_event(INPUT_KEY, INPUT_KEY_A, 1); native_event(INPUT_TEXT, 'a', 0);
-        capture_at(&native, 1, 0xF0, g_ticks); capture_at(&native, 1, 0x1C, g_ticks);
+        capture_at(native_storage, 1, 0xF0, g_ticks); capture_at(native_storage, 1, 0x1C, g_ticks);
         native_event(INPUT_KEY, INPUT_KEY_A, 0);
         CHECK(!input_read(&e));
     }
     reset_native(); hw.mouse_capability = 4; CHECK(!i8042_init());
     const uint8_t bad[] = { 0x0F, 0, 0, 0xC0 };
     native_packet(bad, 4);
-    CHECK(!input_read(&e) && !native.queue.stats.buttons && !native.queue.mouse_pos);
+    CHECK(!input_read(&e) && !native_storage->queue.stats.buttons && !native_storage->queue.mouse_pos);
     /* Missing payload creates an invalid fourth byte; retain suffix header. */
     const uint8_t lost[] = { 0x08, 0x08, 0, 0x80, 0 };
     native_packet(lost, sizeof(lost));
     native_event(INPUT_REL, INPUT_Y, -128);
-    CHECK(!input_read(&e) && native.queue.stats.resync == 2 && !native.queue.mouse_pos);
+    CHECK(!input_read(&e) && native_storage->queue.stats.resync == 2 && !native_storage->queue.mouse_pos);
     /* Overflow RESYNC snapshots include held buttons 4/5, and USB's three
      * buttons neither erase nor alias those native bits. */
     uint8_t side[] = { 0x08, 0, 0, 0x30 };
@@ -1094,7 +1094,7 @@ static void test_extended_mouse_packets(void)
     native_event(INPUT_BTN, INPUT_SIDE, 1); native_event(INPUT_BTN, INPUT_EXTRA, 1);
     input_usb_event(INPUT_BTN, INPUT_LEFT, 1, 77, g_ticks);
     CHECK(input_read(&e) && e.source == INPUT_USB && e.code == INPUT_LEFT && e.value == 1);
-    native_packet(side, 4); CHECK(!input_read(&e) && native.queue.stats.buttons == 25);
+    native_packet(side, 4); CHECK(!input_read(&e) && native_storage->queue.stats.buttons == 25);
     side[1] = 1;
     for (unsigned i = 0; i <= INPUT_CAPACITY; i++) native_packet(side, 4);
     CHECK(input_read(&e) && e.type == INPUT_RESYNC && e.value == 25 && e.lost_count == INPUT_CAPACITY);
@@ -1103,7 +1103,7 @@ static void test_extended_mouse_packets(void)
     side[1] = side[3] = 0;
     native_packet(side, 4);
     native_event(INPUT_BTN, INPUT_SIDE, 0); native_event(INPUT_BTN, INPUT_EXTRA, 0);
-    CHECK(!input_read(&e) && native.queue.stats.buttons == 1);
+    CHECK(!input_read(&e) && native_storage->queue.stats.buttons == 1);
     input_usb_event(INPUT_BTN, INPUT_LEFT, 0, 77, g_ticks);
     CHECK(input_read(&e) && e.source == INPUT_USB && !e.value && !input_read(&e));
     puts("i8042 ID 3/4 decode: exhaustive signed wheel/buttons, motion, no early events, lost-byte/gap/status/reserved-byte resync, USB merge/overflow PASS");
@@ -1113,13 +1113,13 @@ static void test_init_diagnostics(void)
 {
     reset_native();
     hw.selftest_delay = I8042_REPLY_MS - 1;
-    CHECK(i8042_init() == 0 && native.init_count == 15);
+    CHECK(i8042_init() == 0 && native_storage->init_count == 15);
     struct i8042_init_record r;
     CHECK(i8042_init_record(3, &r) && r.step == I8042_INIT_SELF_TEST);
     CHECK(r.command == 0xAA && r.bytes == 1 && r.reply == 0x55 && r.elapsed_ms == 199);
     CHECK(hw.config_writes == 5 && hw.selftests == 1 && !hw.resets);
-    CHECK(native.stats.last_elapsed_ms < I8042_SETUP_MS && init_log_count == 15);
-    for (unsigned i = 0; i < native.init_count; i++) CHECK(!native.init_records[i].result);
+    CHECK(native_storage->stats.last_elapsed_ms < I8042_SETUP_MS && init_log_count == 15);
+    for (unsigned i = 0; i < native_storage->init_count; i++) CHECK(!native_storage->init_records[i].result);
     reset_native();
     hw.selftest_delay = I8042_REPLY_MS;
     CHECK(i8042_init() == -I8042_ETIMEDOUT);
@@ -1196,12 +1196,12 @@ static void test_init_diagnostics(void)
     reset_native();
     fake_push(&hw, false, 0xE0, 0);     /* drain firmware's prefix without decoder state */
     fake_push(&hw, true, 0x08, 0);
-    CHECK(i8042_init() == 0 && !hw.count && !native.queue.stats.pending);
-    CHECK(!native.queue.extended && !native.queue.mouse_pos);
+    CHECK(i8042_init() == 0 && !hw.count && !native_storage->queue.stats.pending);
+    CHECK(!native_storage->queue.extended && !native_storage->queue.mouse_pos);
     reset_native();
     hw.mixed = true;                  /* firmware traffic interleaved with setup ACKs */
-    CHECK(i8042_init() == 0 && !native.queue.stats.pending && !native.queue.stats.state_lost);
-    CHECK(!native.queue.extended && !native.queue.mouse_pos && !native.queue.stats.keys_down);
+    CHECK(i8042_init() == 0 && !native_storage->queue.stats.pending && !native_storage->queue.stats.state_lost);
+    CHECK(!native_storage->queue.extended && !native_storage->queue.mouse_pos && !native_storage->queue.stats.keys_down);
     reset_native();
     hw.final_obf = true;
     CHECK(i8042_init() == -I8042_ETIMEDOUT);
@@ -1210,7 +1210,7 @@ static void test_init_diagnostics(void)
     reset_native();
     hw.write_delay = 1;
     log_delay_ms = 100;
-    CHECK(i8042_init() == 0 && native.stats.last_elapsed_ms < I8042_SETUP_MS);
+    CHECK(i8042_init() == 0 && native_storage->stats.last_elapsed_ms < I8042_SETUP_MS);
     CHECK(hw.now >= 1500 && init_log_count == 15); /* logging spends no setup budget */
     printf("i8042 init trace/config/self-test/AUX/enable/drain/deadline replay: PASS\n");
 }
@@ -1237,29 +1237,29 @@ static void test_irqoff_sampling(void)
     hw.ack_delay = 1;
     irqoff_port_accesses = 0;
     unsigned reads = hw.reads;
-    CHECK(i8042_init() == 0 && native.stats.active && hw.reads > reads);
+    CHECK(i8042_init() == 0 && native_storage->stats.active && hw.reads > reads);
     CHECK(irqoff_port_accesses == 0 && (host_flags & 0x200));
     /* Live path: replies arrive through input_irq/input_work only. */
     hw.irq_reply = true;
     unsigned handler_reads = 0;
     for (unsigned i = 0; i < 8; i++) {
         unsigned before = hw.reads;
-        kmutex_lock(&native.mutex);
-        CHECK(device_command(&native, i & 1, 0xF4, hw.now + 100) == 0);
-        kmutex_unlock(&native.mutex);
+        kmutex_lock(&native_storage->mutex);
+        CHECK(device_command(native_storage, i & 1, 0xF4, hw.now + 100) == 0);
+        kmutex_unlock(&native_storage->mutex);
         CHECK(hw.reads > before);
         handler_reads += hw.reads - before;
     }
-    CHECK(handler_reads && irqoff_port_accesses == 0 && !native.stats.pending_command);
+    CHECK(handler_reads && irqoff_port_accesses == 0 && !native_storage->stats.pending_command);
     CHECK(!hw.count && !input_read(&event));
     hw.irq_reply = false;
     /* A pending byte while live is never read by the command engine. */
     fake_push(&hw, false, 0x1C, 0);
     reads = hw.reads;
-    kmutex_lock(&native.mutex);
-    struct poll_deadline d = limit(&native, hw.now + 5, 5);
-    CHECK(drain(&native, &d, false) == 0 && !capture_one(&native, false));
-    kmutex_unlock(&native.mutex);
+    kmutex_lock(&native_storage->mutex);
+    struct poll_deadline d = limit(native_storage, hw.now + 5, 5);
+    CHECK(drain(native_storage, &d, false) == 0 && !capture_one(native_storage, false));
+    kmutex_unlock(&native_storage->mutex);
     CHECK(hw.count == 1 && hw.reads == reads);
     host_in_irq = true;
     uint32_t f = irq_save();
@@ -1279,14 +1279,14 @@ static void test_advisory_interfaces_and_controller_acks(void)
 {
     reset_native();
     t23_bus();
-    CHECK(i8042_init() == 0 && native.stats.active && !native.stats.quarantined);
-    CHECK(native.stats.initial_config == 0x77 && hw.last_config == 0x07);
-    CHECK(native.init_count == 15 && hw.sends == 43 && !hw.resets); /* includes wheel probe */
+    CHECK(i8042_init() == 0 && native_storage->stats.active && !native_storage->stats.quarantined);
+    CHECK(native_storage->stats.initial_config == 0x77 && hw.last_config == 0x07);
+    CHECK(native_storage->init_count == 15 && hw.sends == 43 && !hw.resets); /* includes wheel probe */
     const uint8_t replies[] = { 0x00, 0x01, 0x03, 0x55, 0xFA, 0xFF };
     for (unsigned i = 0; i < ARRAY_SIZE(replies); i++) {
         reset_native();
         hw.kbd_test_reply = hw.aux_test_reply = replies[i];
-        CHECK(i8042_init() == 0 && native.stats.active);
+        CHECK(i8042_init() == 0 && native_storage->stats.active);
         struct i8042_init_record r;
         CHECK(i8042_init_record(5, &r) && !r.result && r.reply == replies[i] && r.bytes == 1);
         CHECK(i8042_init_record(6, &r) && !r.result && r.first == replies[i]);
@@ -1294,7 +1294,7 @@ static void test_advisory_interfaces_and_controller_acks(void)
     }
     reset_native();
     hw.silent_kbd_test = hw.silent_aux_test = true;
-    CHECK(i8042_init() == 0 && native.stats.last_elapsed_ms < I8042_SETUP_MS);
+    CHECK(i8042_init() == 0 && native_storage->stats.last_elapsed_ms < I8042_SETUP_MS);
     struct i8042_init_record r;
     CHECK(i8042_init_record(5, &r) && !r.result && !r.bytes && r.elapsed_ms == I8042_REPLY_MS);
     CHECK(i8042_init_record(6, &r) && !r.result && r.reply == 0x5A && r.bytes == 1);
@@ -1302,7 +1302,7 @@ static void test_advisory_interfaces_and_controller_acks(void)
     reset_native();
     hw.silent_kbd_test = hw.silent_aux_test = true;
     hw.missing_command = 0xF5;
-    CHECK(i8042_init() == -I8042_ETIMEDOUT && native.stats.last_elapsed_ms == I8042_SETUP_MS);
+    CHECK(i8042_init() == -I8042_ETIMEDOUT && native_storage->stats.last_elapsed_ms == I8042_SETUP_MS);
     r = init_failure(I8042_INIT_RESET_KBD, -I8042_ETIMEDOUT);
     CHECK(r.command == 0xF5 && !r.bytes);
     /* A late interface byte remains controller traffic, including at the
@@ -1323,10 +1323,10 @@ static void test_advisory_interfaces_and_controller_acks(void)
         hw.controller_ack_count = 1;
         hw.controller_ack_delay = 1;
         hw.config_ack = commands[i] == 0x60;
-        CHECK(i8042_init() == 0 && !hw.count && !native.queue.stats.pending);
+        CHECK(i8042_init() == 0 && !hw.count && !native_storage->queue.stats.pending);
         unsigned stray = 0;
-        for (unsigned j = 0; j < native.init_count; j++) stray += native.init_records[j].stray_ack;
-        CHECK(stray && !native.queue.stats.errors && !native.queue.stats.state_lost);
+        for (unsigned j = 0; j < native_storage->init_count; j++) stray += native_storage->init_records[j].stray_ack;
+        CHECK(stray && !native_storage->queue.stats.errors && !native_storage->queue.stats.state_lost);
         CHECK(hw.sends == 43 && !hw.resets);
         reset_native();
         t23_bus();
@@ -1395,8 +1395,8 @@ static void input_record_replay(const char *mode)
     replay_input = !result;
     replay_cycles = 0;
     CHECK(probe_input() == !!result);
-    CHECK(setup_records == native.init_count);
-    if (!result) CHECK(native.stats.active && record_ready && record_pass && !record_fail);
+    CHECK(setup_records == native_storage->init_count);
+    if (!result) CHECK(native_storage->stats.active && record_ready && record_pass && !record_fail);
     if (result) CHECK(hw.reads == reads && hw.writes == writes && !record_ready);
     expected_end[0] = 0;
     replay_input = false;
@@ -1681,7 +1681,7 @@ static void test_hook_selection(void)
     CHECK(i8042_fault_begin(&fake_io, &b) == -EINVAL && strstr(last_log, "reason=fixture_present"));
     CHECK(fixture->stats.generation == first);
     i8042_fault_end();
-    CHECK(!fixture_storage.io && !fixture_storage.io_arg && !fixture_storage.stats.generation);
+    CHECK(!fixture_backing->io && !fixture_backing->io_arg && !fixture_backing->stats.generation);
     select_fault("f1:input-fault run=12ab34cd platform=e500 safe=1");
     g_boot.flags |= CBI_F_INPUT_FORCED;
     CHECK(i8042_fault_begin(&fake_io, &b) == 0);
@@ -1708,7 +1708,7 @@ static void test_probe_records(void)
     CHECK(replay_cycles == 100 && record_ready == 1 && record_pass == 1 && !record_deferred);
     CHECK(strstr(input_arm, "criteria=exact keys=100 moves=100 buttons=10 x=2 y=-1"));
     CHECK(strstr(input_counts, "criteria=exact") && strstr(input_counts, "characters=100 key_transitions=200 button_transitions=20"));
-    CHECK(native.stats.active && !native.stats.quarantined);
+    CHECK(native_storage->stats.active && !native_storage->stats.quarantined);
     reset_native();
     g_boot.input_policy = CBI_INPUT_FIRMWARE;
     replay_input = true;
@@ -1726,7 +1726,7 @@ static void test_probe_records(void)
     unsigned skipped = record_deferred;
     CHECK(probe_input() == -ECANCELED && record_deferred == skipped + 1);
     CHECK(deadline_after_ms(0) - operator_prompt_at == 60000 && operator_prompts == 2);
-    CHECK(native.stats.active && !native.stats.quarantined);
+    CHECK(native_storage->stats.active && !native_storage->stats.quarantined);
     probes_operator_mode = false;
     reset_native();
     select_fault("f1:input-fault run=12ab34cd");
@@ -1810,8 +1810,8 @@ static void test_native_fault_probe(void)
     static const char selector[] = "f1:input-fault run=00000002";
     select_fault(selector);
     CHECK(g_boot.test_request_len == sizeof(selector) - 1);
-    CHECK(i8042_init() == 0 && native.stats.active && claims_active(&native));
-    struct controller saved = native;
+    CHECK(i8042_init() == 0 && native_storage->stats.active && claims_active(native_storage));
+    struct controller saved = *native_storage;
     struct registry_stats before, after;
     registry_snapshot(&before);
     unsigned reads = hw.reads, writes = hw.writes, pic = pic_changes, passes = record_pass;
@@ -1826,7 +1826,7 @@ static void test_native_fault_probe(void)
     CHECK(host_allocations == allocations);
     registry_snapshot(&after);
     CHECK(record_pass == passes + 1 && !fixture && !host_survivor);
-    CHECK(!memcmp(&native, &saved, sizeof(native)) && claims_active(&native));
+    CHECK(!memcmp(native_storage, &saved, sizeof(*native_storage)) && claims_active(native_storage));
     CHECK(hw.reads == reads && hw.writes == writes && pic_changes == pic);
     CHECK(before.claims == after.claims && before.live == after.live && before.quarantines == after.quarantines);
     for (unsigned i = 0; i < ARRAY_SIZE(host_pages); i++) CHECK(!host_page_used[i]);
@@ -1868,7 +1868,7 @@ static void test_fault_probe_refusals(void)
     reset_native();
     select_fault("f1:input-fault run=0bd02930");
     CHECK(i8042_init() == 0);
-    struct controller saved = native;
+    struct controller saved = *native_storage;
     unsigned reads = hw.reads, writes = hw.writes, pic = pic_changes;
     for (unsigned i = 0; i < 3; i++) {
         struct fake_bus b = { .pause_step = 1 };
@@ -1897,7 +1897,7 @@ static void test_fault_probe_refusals(void)
         i8042_fault_end();
         if (i == 2) last_gen = saved_gen;
     }
-    CHECK(!memcmp(&native, &saved, sizeof(native)) && claims_active(&native));
+    CHECK(!memcmp(native_storage, &saved, sizeof(*native_storage)) && claims_active(native_storage));
     CHECK(hw.reads == reads && hw.writes == writes && pic_changes == pic);
     printf("i8042 fault refusal diagnostics/END errno/survivor cleanup: PASS\n");
 }
@@ -1985,38 +1985,38 @@ static void test_firmware_mapping(void)
 static void test_ps2_resync(void)
 {
     reset_native();
-    native.accepting = true; native.stats.active = true;
+    native_storage->accepting = true; native_storage->stats.active = true;
     struct input_event e;
     while (input_read(&e)) ;
-    unsigned resyncs = native.queue.stats.resync;
+    unsigned resyncs = native_storage->queue.stats.resync;
     ps2_resync_count = 0;   /* earlier cases used the rate-limited records */
     /* Right held, then the next packet's header byte is lost (SMM read). */
-    mouse_byte(&native, 0x0A, 100); mouse_byte(&native, 0, 100); mouse_byte(&native, 0, 100);
+    mouse_byte(native_storage, 0x0A, 100); mouse_byte(native_storage, 0, 100); mouse_byte(native_storage, 0, 100);
     CHECK(input_read(&e) && e.type == INPUT_BTN && e.code == INPUT_RIGHT && e.value == 1);
-    mouse_byte(&native, 0x05, 110);   /* a delta byte: no sync bit */
+    mouse_byte(native_storage, 0x05, 110);   /* a delta byte: no sync bit */
     CHECK(input_read(&e) && e.type == INPUT_BTN && e.code == INPUT_RIGHT && !e.value && !input_read(&e));
-    CHECK(!native.queue.stats.buttons && !native.queue.native_buttons && native.queue.stats.resync == resyncs + 1);
+    CHECK(!native_storage->queue.stats.buttons && !native_storage->queue.native_buttons && native_storage->queue.stats.resync == resyncs + 1);
     CHECK(strstr(last_log, "[input] ps2 resync reason=sync byte=05 pos=0 held=02"));
-    mouse_byte(&native, 0x00, 110);
+    mouse_byte(native_storage, 0x00, 110);
     CHECK(!input_read(&e));
     /* The next aligned packet reports the real buttons: a held button is pressed anew. */
-    mouse_byte(&native, 0x0A, 120); mouse_byte(&native, 0, 120); mouse_byte(&native, 0, 120);
+    mouse_byte(native_storage, 0x0A, 120); mouse_byte(native_storage, 0, 120); mouse_byte(native_storage, 0, 120);
     CHECK(input_read(&e) && e.type == INPUT_BTN && e.code == INPUT_RIGHT && e.value == 1);
     /* A partial packet the device never completes: the reader's turn after
      * MOUSE_PACKET_GAP_MS ends the hold. */
-    mouse_byte(&native, 0x0A, 130); mouse_byte(&native, 0x01, 130);
+    mouse_byte(native_storage, 0x0A, 130); mouse_byte(native_storage, 0x01, 130);
     g_ticks = 130 + MOUSE_PACKET_GAP_MS;
-    CHECK(!input_read(&e) && native.queue.mouse_pos == 2);
+    CHECK(!input_read(&e) && native_storage->queue.mouse_pos == 2);
     g_ticks = 131 + MOUSE_PACKET_GAP_MS;
-    CHECK(input_read(&e) && e.type == INPUT_BTN && e.code == INPUT_RIGHT && !e.value && !native.queue.mouse_pos);
+    CHECK(input_read(&e) && e.type == INPUT_BTN && e.code == INPUT_RIGHT && !e.value && !native_storage->queue.mouse_pos);
     CHECK(strstr(last_log, "[input] ps2 resync reason=timeout byte=0a pos=2 held=02"));
     /* A late byte after the gap starts a new packet. */
-    mouse_byte(&native, 0x09, 2000); mouse_byte(&native, 0, 2000); mouse_byte(&native, 0, 2000);
+    mouse_byte(native_storage, 0x09, 2000); mouse_byte(native_storage, 0, 2000); mouse_byte(native_storage, 0, 2000);
     CHECK(input_read(&e) && e.type == INPUT_BTN && e.code == INPUT_LEFT && e.value == 1);
-    mouse_byte(&native, 0x09, 2100);
-    mouse_byte(&native, 0x08, 2100 + MOUSE_PACKET_GAP_MS + 1); mouse_byte(&native, 0, 2700); mouse_byte(&native, 0, 2700);
+    mouse_byte(native_storage, 0x09, 2100);
+    mouse_byte(native_storage, 0x08, 2100 + MOUSE_PACKET_GAP_MS + 1); mouse_byte(native_storage, 0, 2700); mouse_byte(native_storage, 0, 2700);
     CHECK(input_read(&e) && e.type == INPUT_BTN && e.code == INPUT_LEFT && !e.value && !input_read(&e));
-    CHECK(strstr(last_log, "[input] ps2 resync") && !native.queue.stats.buttons);
+    CHECK(strstr(last_log, "[input] ps2 resync") && !native_storage->queue.stats.buttons);
     puts("PS/2 resync (fx-rclick): lost sync byte, partial-packet timeout and gap end the device's holds; aligned packets restore them PASS");
 }
 static void test_usb_shared_queue(void)
@@ -2028,26 +2028,26 @@ static void test_usb_shared_queue(void)
     input_devices_snapshot(&devices);CHECK(!devices.ps2 && devices.usb==1);
     CHECK(strstr(last_log,"[input] devices=1 source=usb event=attach"));
     /* A failed PS/2 controller must not prevent independent USB input. */
-    native.stats.quarantined = true;
+    native_storage->stats.quarantined = true;
     input_devices_snapshot(&devices);CHECK(devices.usb==1);
     input_usb_event(INPUT_KEY, INPUT_KEY_A, 1, 71, 1);
     struct input_event e;
     CHECK(input_read(&e) && e.type == INPUT_KEY && e.value == 1 && e.source == INPUT_USB && e.generation == 71);
     CHECK(input_read(&e) && e.type == INPUT_TEXT && e.code == 'a');
-    key_transition(&native, INPUT_KEY_A, true, 2);
+    key_transition(native_storage, INPUT_KEY_A, true, 2);
     CHECK(!input_read(&e));
     input_usb_event(INPUT_KEY, INPUT_KEY_A, 0, 71, 3);
-    CHECK(!input_read(&e) && native.queue.stats.keys_down == 1);
-    key_transition(&native, INPUT_KEY_A, false, 4);
+    CHECK(!input_read(&e) && native_storage->queue.stats.keys_down == 1);
+    key_transition(native_storage, INPUT_KEY_A, false, 4);
     CHECK(input_read(&e) && e.type == INPUT_KEY && e.value == 0);
     input_usb_event(INPUT_KEY, INPUT_KEY_A, 1, 72, 5);
     input_usb_event(INPUT_KEY, INPUT_KEY_A, 1, 73, 6);
     input_usb_event(INPUT_KEY, INPUT_KEY_A, 0, 72, 7);
-    CHECK(native.queue.stats.keys_down == 1);
+    CHECK(native_storage->queue.stats.keys_down == 1);
     input_usb_event(INPUT_KEY, INPUT_KEY_A, 2, 73, 8);
-    CHECK(native.queue.stats.repeats == 1);
+    CHECK(native_storage->queue.stats.repeats == 1);
     input_usb_event(INPUT_KEY, INPUT_KEY_A, 0, 73, 9);
-    CHECK(!native.queue.stats.keys_down);
+    CHECK(!native_storage->queue.stats.keys_down);
     while (input_read(&e)) ;
     /* fx-rclick: each device's own transitions reach the queue (Linux input
      * core and mousedev mixdev; Windows per-device button messages). A press
@@ -2055,18 +2055,18 @@ static void test_usb_shared_queue(void)
      * the first release ends the merged button, a later one adds nothing. */
     input_usb_event(INPUT_BTN, INPUT_LEFT, 1, 73, 10);
     CHECK(input_read(&e) && e.type == INPUT_BTN && e.code == INPUT_LEFT && e.value == 1 && e.source == INPUT_USB);
-    mouse_byte(&native, 9, 10); mouse_byte(&native, 0, 10); mouse_byte(&native, 0, 10);
+    mouse_byte(native_storage, 9, 10); mouse_byte(native_storage, 0, 10); mouse_byte(native_storage, 0, 10);
     CHECK(input_read(&e) && e.type == INPUT_BTN && e.code == INPUT_LEFT && !e.value);
     CHECK(input_read(&e) && e.type == INPUT_BTN && e.code == INPUT_LEFT && e.value == 1 && !input_read(&e));
     input_usb_event(INPUT_BTN, INPUT_LEFT, 0, 73, 11);
-    CHECK(input_read(&e) && e.type == INPUT_BTN && e.code == INPUT_LEFT && !e.value && !native.queue.stats.buttons);
-    mouse_byte(&native, 8, 12); mouse_byte(&native, 0, 12); mouse_byte(&native, 0, 12);
-    CHECK(!input_read(&e) && !native.queue.stats.buttons && !native.queue.usb_buttons[INPUT_LEFT]);
+    CHECK(input_read(&e) && e.type == INPUT_BTN && e.code == INPUT_LEFT && !e.value && !native_storage->queue.stats.buttons);
+    mouse_byte(native_storage, 8, 12); mouse_byte(native_storage, 0, 12); mouse_byte(native_storage, 0, 12);
+    CHECK(!input_read(&e) && !native_storage->queue.stats.buttons && !native_storage->queue.usb_buttons[INPUT_LEFT]);
     /* The trial defect (upd11): a PS/2 packet that leaves the right bit set
      * absorbed every right press and release of the USB mouse. They are now
      * delivered; the overlap is counted and recorded with the holder. */
     unsigned masked_before = input_button_masked_count;
-    mouse_byte(&native, 0x0A, 12); mouse_byte(&native, 0, 12); mouse_byte(&native, 0, 12);
+    mouse_byte(native_storage, 0x0A, 12); mouse_byte(native_storage, 0, 12); mouse_byte(native_storage, 0, 12);
     CHECK(input_read(&e) && e.type == INPUT_BTN && e.code == INPUT_RIGHT && e.value == 1);
     for (unsigned click = 0; click < 2; click++) {
         input_usb_event(INPUT_BTN, INPUT_RIGHT, 1, 73, 12);
@@ -2079,18 +2079,18 @@ static void test_usb_shared_queue(void)
         input_usb_event(INPUT_BTN, INPUT_RIGHT, 0, 73, 12);
         CHECK(input_read(&e) && e.type == INPUT_BTN && e.code == INPUT_RIGHT && !e.value && !input_read(&e));
     }
-    CHECK(input_button_masked_count == masked_before + 1 && !native.queue.stats.buttons);
+    CHECK(input_button_masked_count == masked_before + 1 && !native_storage->queue.stats.buttons);
     /* The PS/2 release of the stale bit: the merged button is already up. */
-    mouse_byte(&native, 8, 12); mouse_byte(&native, 0, 12); mouse_byte(&native, 0, 12);
-    CHECK(!input_read(&e) && !native.queue.stats.buttons && !native.queue.native_buttons);
+    mouse_byte(native_storage, 8, 12); mouse_byte(native_storage, 0, 12); mouse_byte(native_storage, 0, 12);
+    CHECK(!input_read(&e) && !native_storage->queue.stats.buttons && !native_storage->queue.native_buttons);
     /* A release from a device that holds nothing is not a transition. */
     input_usb_event(INPUT_BTN, INPUT_MIDDLE, 0, 73, 12);
-    CHECK(!input_read(&e) && !native.queue.stats.buttons);
+    CHECK(!input_read(&e) && !native_storage->queue.stats.buttons);
     input_usb_event(INPUT_REL, INPUT_WHEEL, -2, 73, 13);
     CHECK(input_read(&e) && e.type == INPUT_REL && e.code == INPUT_WHEEL && e.value == -2 && e.source == INPUT_USB);
     g_boot.input_policy = CBI_INPUT_FIRMWARE;
     input_usb_event(INPUT_KEY, INPUT_KEY_A, 1, 73, 14);
-    CHECK(!input_read(&e) && !native.queue.stats.keys_down);
+    CHECK(!input_read(&e) && !native_storage->queue.stats.keys_down);
     CHECK(!hw.reads && !hw.writes && !pic_changes);
     input_devices_changed(INPUT_USB,false);
     input_devices_snapshot(&devices);CHECK(!devices.ps2 && !devices.firmware && !devices.usb);
@@ -2127,16 +2127,16 @@ static void test_g12_preferences(void)
     CHECK(input_keyboard_settings(&settings)==-EINVAL && hw.writes==before);
     settings.delay=0;settings.speed=32;CHECK(input_keyboard_settings(&settings)==-EINVAL);
     hw.keyboard_sends=0;
-    key_emit(&native,0x3a,true,1);key_emit(&native,0x3a,true,2);key_emit(&native,0x3a,false,3);
+    key_emit(native_storage,0x3a,true,1);key_emit(native_storage,0x3a,true,2);key_emit(native_storage,0x3a,false,3);
     CHECK(input_lock_leds()==4);
     struct input_event event;while(input_read(&event)){}
     CHECK(hw.keyboard_sends==2 && hw.keyboard_trace[0]==0xed && hw.keyboard_trace[1]==4);
     input_usb_event(INPUT_KEY,0x45,1,123,4);input_usb_event(INPUT_KEY,0x45,0,123,5);
     CHECK(input_lock_leds()==6);while(input_read(&event)){}
     CHECK(hw.keyboard_sends && hw.keyboard_trace[hw.keyboard_sends-1]==6);
-    key_emit(&native,0x46,true,6);key_emit(&native,0x46,false,7);while(input_read(&event)){}
+    key_emit(native_storage,0x46,true,6);key_emit(native_storage,0x46,false,7);while(input_read(&event)){}
     CHECK(input_lock_leds()==7 && hw.keyboard_sends && hw.keyboard_trace[hw.keyboard_sends-1]==7);
-    CHECK(!i8042_stop(native.stats.generation));CHECK(!i8042_init());
+    CHECK(!i8042_stop(native_storage->stats.generation));CHECK(!i8042_init());
     hw.keyboard_sends=0;while(input_read(&event)){}
     CHECK(hw.keyboard_sends==4 && hw.keyboard_trace[0]==0xf3 && hw.keyboard_trace[1]==0 &&
         hw.keyboard_trace[2]==0xed && hw.keyboard_trace[3]==7);
@@ -2145,7 +2145,7 @@ static void test_g12_preferences(void)
     settings.version=1;settings.size--;CHECK(input_keyboard_settings(&settings)==-EINVAL);
     settings.size=sizeof(settings);settings.speed=0;hw.missing_command=0xf3;
     uint64_t start=hw.now;
-    CHECK(input_keyboard_settings(&settings)==-I8042_ETIMEDOUT && native.stats.quarantined);
+    CHECK(input_keyboard_settings(&settings)==-I8042_ETIMEDOUT && native_storage->stats.quarantined);
     CHECK(hw.now-start<=I8042_REPLY_MS*4 && input_repeat_interval()==400);
     printf("PASS G12 PS/2 typematic, USB timing policy, shared lock LEDs, invalid bounds\n");
 }
@@ -2153,11 +2153,11 @@ static void test_g12_preferences(void)
 static void test_power_resume(void)
 {
     reset_native();t23_bus();input_sleep_mode=0;
-    CHECK(!i8042_init() && input_power_resume_ready());gen_t generation=native.stats.generation;
-    CHECK(!input_power_suspend() && !native.stats.active && !native.stats.quarantined);
+    CHECK(!i8042_init() && input_power_resume_ready());gen_t generation=native_storage->stats.generation;
+    CHECK(!input_power_suspend() && !native_storage->stats.active && !native_storage->stats.quarantined);
     CHECK(input_power_suspend()==-16);
     hw.config=0x77;
-    CHECK(!input_power_resume() && native.stats.active && native.stats.generation!=generation);
+    CHECK(!input_power_resume() && native_storage->stats.active && native_storage->stats.generation!=generation);
     CHECK((hw.config&0x73)==3 && input_power_resume_ready());
     struct input_event event;CHECK(input_read(&event) && event.type==INPUT_RESYNC);
     CHECK(!input_power_resume());
@@ -2168,6 +2168,7 @@ static void test_power_resume(void)
 
 int main(int argc, char **argv)
 {
+    if (i8042_buffers_reserve()) return 1;
     if(argc==2 && !strcmp(argv[1],"power-resume")){test_power_resume();return failures ? 1 : 0;}
     setvbuf(stdout,NULL,_IONBF,0);
     if(argc==2 && !strcmp(argv[1],"dukekeys")){test_dukekeys_physical();return failures ? 1 : 0;}

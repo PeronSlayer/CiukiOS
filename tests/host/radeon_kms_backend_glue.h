@@ -53,6 +53,7 @@ struct rkb_info { unsigned driver, chipset, width, height, color_bits, depth_bit
 struct rkb_counts {
     unsigned registers, kernel_inits, lost, closes, sections, section_open, nested, engine_quarantines;
     unsigned parks, resumes, parked, park_screen_clear;   /* round 7 */
+    unsigned park_screen_blocked, screen_clear;           /* round 11: actual park snapshot */
 };
 struct rkb_stats {
     int configured, selected, loaded, lost, last_error;

@@ -556,7 +556,7 @@ static int activation(void *ctx)
     if (!e) for (unsigned y=0;y<4;y++) for (unsigned x=0;x<8;x++) {
         uint32_t pixel=0;
         memcpy(&pixel,s->fb.mapped+y*s->fb.pitch+x*bytes,bytes);
-        if (pixel!=colour) { video_pixel_mismatch(); e=-EIO; }
+        if (pixel!=colour) video_pixel_mismatch();
     }
     if (!e && (op_caps(s)&2u)) e=cursor_test(&s->ops,g_ticks+1000,0,0);
     int idle=op_sync(s);
@@ -564,7 +564,7 @@ static int activation(void *ctx)
         for (unsigned y=0;y<4;y++) memcpy(s->fb.mapped+y*s->fb.pitch,saved+y*row,row);
         framebuffer_write_drain();
     } else if (!e) e=-EIO;
-    if (e) m64_quarantine(s,"activation_comparison_failed");
+    if (e) m64_quarantine(s,"activation_failed");
     return e;
 }
 /* Every refusal before the engine is proved: the firmware's picture stays

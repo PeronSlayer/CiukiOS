@@ -24,6 +24,9 @@ import zlib
 sys.dont_write_bytecode = True
 ROOT = Path(__file__).resolve().parents[3]
 
+import runpy
+CONTROL_INCLUDES = runpy.run_path(str(ROOT / "tests/host/control_host.py"))["INCLUDES"]
+
 
 def load(name, path):
     spec = importlib.util.spec_from_file_location(name, path)
@@ -68,7 +71,7 @@ class OwnedDialogTests(unittest.TestCase):
                       "-include", str(ROOT / "tests/host/desktop/replay_base.h"),
                       "-I", str(ROOT / "apps/desktop"), "-I", str(ROOT / "apps/control"), "-I", str(ROOT / "apps/libdeskui"),
                       "-I", str(ROOT / "src/kernel/include"), "-idirafter", str(ROOT / "sdk/sysroot-overlay/include"),
-                      *icons.defines(), *ft.includes()]
+                      *icons.defines(), *CONTROL_INCLUDES, *ft.includes()]
             units = [*DESKTOP, *CONTROL, *TOOLKIT, "tests/host/desktop/owned_dialogs_test.c"]
 
             def compile_unit(index_source):

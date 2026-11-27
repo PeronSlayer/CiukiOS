@@ -46,7 +46,8 @@ SHARED = (HERE / "xserver.c", HERE / "server.c", HERE / "softfloat.c", HERE / "c
                            ("fbsolid", "fbblt", "fbbltone", "fbtile", "fbstipple", "fbutil", "fbfillrect", "fbfillsp")],
           XSERVER / "ciuki/native_vbe.c",
           XSERVER / "ciuki/gen/vgaHW.c", XSERVER / "src/xaaROP.c",
-          HERE / "math/rint.c")  # newlib s_rint.c as xddx_rint: GTF in monitor.c
+          HERE / "math/rint.c", HERE / "dri.c", HERE / "cursors.c", HERE / "randr.c", HERE / "randr_core.c",
+          HERE / "regions.c", HERE / "damage.c", HERE / "shadow.c", HERE / "io.c", HERE / "timers.c")
 # What a driver's combined object may leave undefined: the kernel's C
 # library subset, 64-bit division and the stack protector.
 ALLOWED_UNDEFINED = {"memcpy", "memmove", "memset", "memcmp", "strlen",
@@ -70,7 +71,7 @@ def libm():
     rint is in SHARED; log is Intel's (math/e_log.c + xddx/math/log.c);
     fabs and copysign are the compiler's exact builtins (libc/math.h)."""
     return ([p for p in sorted((MATH / "math").glob("*.c")) if p.name not in ("s_fabs.c", "e_log.c")] +
-            [MATH / "common/s_scalbn.c", HERE / "math/pow.c"])
+            [MATH / "common/s_scalbn.c", MATH / "common/s_lrint.c", HERE / "math/pow.c", HERE / "math/fmod.c"])
 
 
 def includes(driver_dirs, freestanding=True):
@@ -80,7 +81,8 @@ def includes(driver_dirs, freestanding=True):
     (fdlibm.h and the xddx/math/include shims; searched last, so no port
     header is shadowed)."""
     dirs = [*driver_dirs] + ([HERE / "include/libc"] if freestanding else []) + [
-        HERE / "include", XSERVER / "include", XSERVER / "ciuki", HERE, HERE / "math/include", MATH / "common"]
+        HERE / "include", XSERVER / "include", XSERVER / "ciuki", HERE, HERE / "math/include", MATH / "common",
+        ROOT / "third_party/libdrm-headers"]
     return [arg for d in dirs for arg in ("-I", str(d))]
 
 
@@ -120,7 +122,8 @@ SECTION_FLAGS = ("-ffunction-sections", "-fdata-sections")
 # Server-side sources a native port names beside SHARED: MGA's registrations
 # (native_services.c), the SiS EDID copy entry (edid.c), the newlib
 # selection (libm) and Intel's log (math/e_log.c and math/log.c).
-EXTRA_SERVER = (HERE / "native_services.c", HERE / "edid.c")
+EXTRA_SERVER = (HERE / "native_services.c", HERE / "edid.c", HERE / "media.c",
+                HERE / "native_helpers.c", HERE / "xvmc.c")
 LOG = (MATH / "math/e_log.c", HERE / "math/log.c")
 
 

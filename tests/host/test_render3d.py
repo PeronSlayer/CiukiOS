@@ -426,7 +426,7 @@ class RenderTests(unittest.TestCase):
             'i810': 'i8103d_backend',
             'unichrome': 'uc3d_backend',
             'rage128': 'r1283d_backend',
-            'nv2d': 'render3d_nouveau_backend',  # fx-mesanv: DRM-only, admits after the hardware probe
+            'nv2d': 'family_backend',  # runtime architecture dispatch to classic or NV30 DRM
         }
         found=set()
         for folder in expected:
@@ -437,6 +437,10 @@ class RenderTests(unittest.TestCase):
             if folder in mesa_backends:
                 self.assertRegex(source, r'render_family\s*=\s*\{\s*(?:/\*.*?\*/\s*)?'
                     r'\.status=R3D_UNQUALIFIED,[^}]*\.backend\s*=\s*'+mesa_backends[folder]+r'\s*\}')
+            if folder=='nv2d':
+                self.assertIn('board_port==NV2D_3D_NV61',source)
+                self.assertIn('nv2d_nv61_backend()',source)
+                self.assertIn('return render3d_nouveau_backend();',source)
             if folder=='intel2d':
                 self.assertRegex(source,r'render_family\s*=\s*\{\s*\.status=R3D_UNQUALIFIED,[^}]*\.backend=i915_backend\}')
                 # fx-i915 round 5: gen3 registers the same DRM-only backend
@@ -507,8 +511,14 @@ class RenderTests(unittest.TestCase):
                                     ('radeon2d/mesa/','nv2d/mesa/','tdfx/linux/','mach64/mesa/','intel2d/i915/'))): continue
             if rel.startswith('src/kernel/drivers/video/linuxdrm/') and rel.rsplit('/',1)[1] not in ('adapter.c','kernel.c'): continue
             obj=OUT/(rel.removeprefix('src/kernel/').replace('/','_')+'.o')
+            extra=[]
+            if rel.startswith('src/kernel/drivers/video/xddx/'):
+                # Shared X server units need their own dialect/header view,
+                # with the same stack bound as the production recipe.
+                recipe=runpy.run_path(str(VIDEO/'xddx/build.py'))
+                extra=[*recipe['server_flags'](env['KERNEL_FRAME_LIMIT']),*recipe['server_includes']()]
             subprocess.run(['clang',*env['CFLAGS'],'-I',str(ROOT/'src/kernel/include'),
-                            '-c',str(ROOT/rel),'-o',str(obj)],check=True)
+                            *extra,'-c',str(ROOT/rel),'-o',str(obj)],check=True)
             objects.append(obj)
         # No FPU/SIMD in new renderer objects, and no duplicated public symbols.
         definitions={}

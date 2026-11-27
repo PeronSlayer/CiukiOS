@@ -101,14 +101,10 @@ struct radeon_kms_backend_host {
      * (the round-5 host tests). */
     int (*vram_hold)(void *ctx, struct radeon_kms_vram_grant *out);
     void (*vram_release)(void *ctx);
-    /* Round 7 (lead decision D23): the crash-safe attempt marker of the
-     * module's first lifetime per boot (attempt.c display_attempt_session,
-     * key "3d-r300kms": fx-glacc's ASD record and two-failure rule, as
-     * fx-savagefam's 3D session marker). BEGIN (clear false) before the
-     * first load: 0 and *previous (an unfinished earlier attempt: 3D stays
-     * off for this boot), or -errno (storage: fail closed, 3D off); END
-     * (clear true) after the clean unload or a bounded refusal. NULL: no
-     * marker (the host tests of earlier rounds). */
+    /* Attempt history of the module's first lifetime (key "3d-r300kms").
+     * BEGIN before the first load, END after clean unload/bounded refusal.
+     * Previous attempts and store errors are diagnostic only (fx-gpugates);
+     * shutdown cancellation still stops new work. NULL: no marker. */
     int (*marker)(void *ctx, bool clear, bool *previous);
     /* Round 8 (appended): the function's subsystem IDs (pci_func sub_vendor,
      * sub_device), for upstream's AGP-mode quirk list (radeon_agp.c 275-286). */

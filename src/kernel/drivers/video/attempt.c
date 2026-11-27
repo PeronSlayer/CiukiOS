@@ -93,6 +93,7 @@ int display_attempt_marker(struct vfs *vfs, const char *id, uint16_t vendor,
     char path[80], legacy_path[80];
     if (key_path(path,id,vendor,device)) return -EINVAL;
     if (legacy_leaf && settings_file(legacy_path,legacy_leaf)) return -EINVAL;
+    if (attempt_shutdown && !clear && !diagnostic) return -ECANCELED;
     if (!vfs || !vfs->volumes[2] || !vfs->volumes[2]->mounted) return -FS_ENOENT;
     if (attempt_busy) return -EBUSY;
     attempt_busy=true;
@@ -575,10 +576,10 @@ done:
     return err;
 }
 
-/* Session variant of the same ASD policy. The software-only boot is named
- * by the record's boot number, so a restart of the client cannot retry it.
- * No worker-stack panic exemption: a session runs on the application's stack.
- * END is durable success only after the owner proved idle and cleared BEGIN. */
+/* Session history uses the same ASD record format. Callers log previous
+ * attempts diagnostically (fx-gpugates); functional bring-up admits hardware.
+ * Shutdown cancellation precedes all history/storage shortcuts, so a retained
+ * record cannot authorize work after shutdown. END follows proved idle/close. */
 int display_attempt_session(struct vfs *vfs, const char *id, const struct pci_func *p,
     bool clear, bool *previous)
 {
@@ -586,6 +587,7 @@ int display_attempt_session(struct vfs *vfs, const char *id, const struct pci_fu
     char paths[1][80], record[80];
     if (!p || (!clear && !previous) || key_path(paths[0],id,p->vendor,p->device) ||
         asd_path(record,id,p->vendor,p->device)) return -EINVAL;
+    if (attempt_shutdown && !clear) return -ECANCELED;
     if (!vfs || !vfs->volumes[2] || !vfs->volumes[2]->mounted) return -FS_ENOENT;
     if (attempt_busy) return -EBUSY;
     struct bootstat_record boot={0};

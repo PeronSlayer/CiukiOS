@@ -1791,6 +1791,7 @@ static void banked_lease_tests(void)
 }
 int main(int argc,char **argv)
 {
+    if (fbdev_buffers_reserve()) return 1;
     if(argc==2) {
         if(!strcmp(argv[1],"power-save")) { power_display_tests();power_kept_tests(); }
         else if(!strcmp(argv[1],"banked-lease"))banked_lease_tests();

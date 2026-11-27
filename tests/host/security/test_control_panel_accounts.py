@@ -24,6 +24,8 @@ import subprocess
 import unittest
 
 ROOT = Path(__file__).resolve().parents[3]
+
+CONTROL_INCLUDES = runpy.run_path(str(ROOT / "tests/host/control_host.py"))["INCLUDES"]
 OUT = ROOT / 'build/host/security/control_panel_accounts'
 WARN = ['-std=c17', '-O1', '-g', '-Wall', '-Wextra', '-Werror', '-ffunction-sections', '-fdata-sections']
 SANITIZE = ['-fsanitize=address,undefined', '-fno-sanitize-recover=all']
@@ -103,7 +105,7 @@ class ControlPanelAccountsTests(unittest.TestCase):
             subprocess.run(['clang', *WARN, '-D_POSIX_C_SOURCE=200809L', *SANITIZE,
                             '-include', str(ROOT / 'tests/host/desktop/replay_base.h'),
                             f'-DDOSBOX_SETTINGS_DIR="{OUT / "settings"}"', *icons.defines(),
-                            '-I', str(include), '-I', str(ROOT / 'src/kernel/include'), '-I', str(ROOT / 'sdk/win32/include'),
+                            '-I', str(include), '-I', str(ROOT / 'src/kernel/include'), *CONTROL_INCLUDES,
                             '-idirafter', str(ROOT / 'sdk/sysroot-overlay/include'), *font_includes,
                             '-I'+str(ROOT/'third_party/bearssl/inc'),'-I'+str(ROOT/'third_party/bearssl/src'),
                             '-c', str(ROOT / source), '-o', str(obj)], check=True, env=cls.env)

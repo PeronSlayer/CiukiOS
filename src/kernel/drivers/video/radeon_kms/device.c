@@ -32,7 +32,8 @@
  *    radeon_driver_kms_fops whose unlocked_ioctl wraps radeon_drm_ioctl
  *    with the decision D7 reset policy, the D3
  *    revoke at GEM_CLOSE (round 7: no private request: the adapter answers
- *    type 'C'; a CS that wrote the scanout object is waited for);
+ *    type 'C'; Round 11 pipelines scanout CS and gates CPU borrowing
+ *    on all of the scanout object's reservation fences);
  *  - clients open the render minor (DRIVER_RENDER): every ioctl the Mesa
  *    winsys uses is DRM_RENDER_ALLOW, and a second primary client would
  *    not be authenticated (no X server issues drmAuthMagic);
@@ -82,6 +83,7 @@ static struct {
     bool grant_next;                  /* the next opened file may open the scanout's name */
     struct drm_file *granted[8];      /* files whose whole-mode layout named the scanout */
     u64 presents, presents_gpu, scanout_waits;
+    bool scanout_pending;             /* an observed batch, counted only after completion */
     bool parked;                      /* round 5: the CP stopped between 3D sessions (r100_cp_disable) */
     bool lost;                        /* round 5: the owner lost the device (radeon_kms_lost) */
     struct linuxdrm_module module;
@@ -429,18 +431,29 @@ void radeon_kms_present_stats(struct radeon_kms_present_stats *out)
     out->gpu_waits = dev.scanout_waits;
 }
 
-/* Round 7 (design 15.5): a CS that wrote the scanout object is waited for
- * before it returns, so the claim the owner parks afterwards has nothing
- * queued that writes the scanout (L.8.1: the shell's CPU presents and
- * pointer pass a parked claim); every other CS is pipelined as on Linux. */
-static int scanout_wait(void)
+/* A CPU writer must exclude GPU readers as well as writers. This runs
+ * under the existing DRM service serialization, without a completion wait.
+ * The upstream fence signaled operation may poll writeback/status.
+ * The presenter is held when the owner uses the snapshot to park. */
+static int scanout_clear_call(void *arg)
 {
+    (void)arg;
     struct radeon_bo *bo = dev.scanout;
-    if (!bo || dma_resv_test_signaled(bo->tbo.base.resv, DMA_RESV_USAGE_WRITE)) return 0;
-    dev.scanout_waits++;
-    int r = writers_wait(bo);
-    if (!r) dev.presents_gpu++;
-    return r;
+    bool clear = !bo || dma_resv_test_signaled(bo->tbo.base.resv, DMA_RESV_USAGE_READ);
+    if (!clear) dev.scanout_pending = true;
+    else if (dev.scanout_pending) {
+        dev.scanout_pending = false;
+        dev.presents_gpu++;
+    }
+    return clear;
+}
+
+int radeon_kms_scanout_clear(void)
+{
+    if (!dev.ld || !dev.rdev || dev.quarantined || dev.lost) return 0;
+    int r = linuxdrm_call(scanout_clear_call, NULL);
+    check_layer();
+    return r == 1 && !dev.quarantined && !dev.lost;   /* fail closed after status polling too */
 }
 
 /* radeon_drm_ioctl with the CiukiOS refusals, PRESENT and the decision D7
@@ -484,10 +497,9 @@ static long ciuki_radeon_drm_ioctl(struct file *filp, unsigned int cmd, unsigned
         if (e) return e;
         before = (unsigned int)atomic_read(&rdev->gpu_reset_counter);
         r = radeon_drm_ioctl(filp, cmd, arg);
-        /* Round 7 (D19 replaced): no wait for this CS's completion (the
-         * owner keeps the CP running between requests), except for a CS
-         * that wrote the scanout (the GPU present, design 15.5). */
-        if (!r) r = scanout_wait();
+        /* Round 11: scanout work is pipelined too. The owner's park
+         * snapshot excludes CPU access while any reservation fence is
+         * pending; release_cp still drains before native 2D resumes. */
         reset_policy(before, r);
         e = ciuki_radeon_kms_platform_engine(0);
         if (e && !r) r = e;

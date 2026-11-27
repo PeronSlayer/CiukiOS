@@ -1,5 +1,16 @@
 # Linux stable v6.1.100 radeon (R300/R4xx KMS) in CiukiOS: changes to upstream
 
+Round 11 (2026-11-27), platform glue only: device.c no longer waits for
+scanout completion inside each CS ioctl. radeon_kms_scanout_clear tests the
+real scanout BO reservation with DMA_RESV_USAGE_READ before the native
+owner parks. Pending GPU readers or writers refuse CPU borrowing, while
+the retained claim excludes native 2D. Full claim release still drains the
+upstream fences and stops the CP before restoring 2D. The source-backed
+CPU PRESENT retains its existing reservation wait/reset policy. No Linux
+source, source patch, permission flag or build recipe changes in this round.
+The merged ATI DDX still lacks an operational copy provider; no replacement
+GPU copy encoder or KMS modeset path is supplied by these prerequisites.
+
 **No upstream file is modified** (fx-r300 round 1, 2026-11-25). Every file
 under `drivers/`, `include/`, `COPYING` and `LICENSES/` is the byte-exact
 v6.1.100 file: `linux-6.1.tar.xz` (SHA-256

@@ -21,7 +21,7 @@
  * module (intel2d/i915), and on gen3 the Mesa 21.3.9 Gallium i915 driver
  * over the same module. Both families register the module's DRM-only
  * backend (i915_platform.c), which admits nothing until this boot's
- * hardware probe passed (self-test check, qualify_3d below). Round 5: the
+ * functional bring-up passed (desktop/first OPEN or self-test). Round 5: the
  * gen3 family too (the hand-over of the 915/945 ring, the GTTADR lease,
  * the chipset flush page); without the module linked (scripts/
  * build_kernel.py I915_LINK) the weak backend is absent and both families
@@ -769,9 +769,8 @@ int intel2d_i915_takeback(void)
     return fbdev_accel_probe(&display,takeback_activation,&engine);
 }
 void intel2d_i915_quarantine(const char *why) { intel_engine_quarantine(&engine,why); }
-/* The 3D qualification of a gen2 or (round 5) gen3 board is the hardware
- * probe of the i915 module (the only path that admits the DRM driver for
- * this boot). */
+/* The hardware-check page uses the same functional probe as ordinary
+ * desktop/first-OPEN bring-up; it is not an admission prerequisite. */
 static int qualify_3d(const struct pci_func *p, const struct fb_device *fb)
 {
     if (!intel_i915_probe || !chip || !p || p!=gpu || !fb) return -ENOSYS;
@@ -793,6 +792,6 @@ static const struct display_match gen3_matches[]={
     .match_count=ARRAY_SIZE(table),.framebuffer_bar=bar,.probe=probe,.eligible=eligible, \
     .start=start,.fallback=fallback,.attempt_begin=attempt_begin,.attempt_end=attempt_end, \
     .attempt_failed=attempt_failed,.record=record,.quarantine=quarantine,.summary=summary,.snapshot=snapshot, \
-    .qualify_3d=qualify_3d
+    .qualify_3d=qualify_3d,.desktop_presented=intel_i915_desktop_presented
 const struct display_driver intel2d_gen2_driver={ADAPTER(gen2_matches,0,render_family)};
 const struct display_driver intel2d_gen3_driver={ADAPTER(gen3_matches,2,gen3_family)};

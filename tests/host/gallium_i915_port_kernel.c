@@ -36,6 +36,7 @@
  * gen3_id); the E7221 kernel is bound, and the client refuses it (not in
  * the Gallium i915 driver's table), which closes the kernel unused. */
 #include "i915_gpu_model.h"
+static uint32_t fixture_generation=42;
 #include "gallium_i915_kernel.h"
 #include <drm/i915_drm.h>
 #include "src/kernel/drivers/video/drm/drm.h"
@@ -471,14 +472,14 @@ static int platform_open(struct shim *s, struct gallium_i915_kernel *k)
     own.device = (uint16_t)s->pci; own.bridge = bridge_of(s->pci);
     M.ifpaddr = IFP_BUS | 1u;                                   /* driver.c start(): the owner enabled its page */
     own.fb = (struct fb_device){.width = 256, .height = 128, .pitch = 1024, .size = 1024u * 128u, .phys = GMADR_BUS,
-        .mapped = M.scan, .bpp = 32, .present = true, .handle = 1, .generation = 42, .red_size = 8, .red_pos = 16,
+        .mapped = M.scan, .bpp = 32, .present = true, .handle = 1, .generation = ++fixture_generation, .red_size = 8, .red_pos = 16,
         .green_size = 8, .green_pos = 8, .blue_size = 8};
     owner_io = (struct intel_io){0, o_read, o_write, o_pte, o_set_pte, o_publish3, o_status, o_now, o_relax, o_valid};
     CHECK(!intel_reserve(&own.engine, &own.fb, &owner_io, (uint32_t *)(M.window + RAM_PAGES * 4096u),
                          WINDOW_BUS + RAM_PAGES * 4096u, ENTRIES, own.device));
     CHECK(!intel_engine_start(&own.engine));
     CHECK(!intel_engine_selfcheck(&own.engine, o_now(0) + INTEL_WAIT_US));
-    int e = intel_i915_probe(own.fb.generation);
+    int e = backend->prepare(own.fb.generation);
     if (e) { fprintf(stderr, "gallium e2e platform %04x: probe %d %s / %s\n", s->pci, e, own.lastklog, M.lastlog); exit(1); }
     CHECK(own.engine.active && !own.engine.handed && own.takebacks == 1);
     const struct render3d_backend *backend = render3d_intel_i915_backend();

@@ -1673,3 +1673,79 @@ The USERPTR patch also rejects page zero, an address above 32 bits or a
 range crossing 4 GiB before the 64-bit ioctl address reaches unsigned-long
 GUP/notifier arguments. These cannot be CiukiOS process pages; the check
 prevents truncation into an unrelated valid range on the i686 target.
+
+## 19. Round 11 contract (2026-11-27)
+
+The merged ATI release has UMS/DRI1/EXA source compositions, but its recipe
+still does not compile the four KMS units. Its operational primary/BO/CS,
+GC CopyArea and EXA migration providers remain absent (radeon-ddx-port.md,
+R300/KMS coordination). An inventory export is not a callable DDX copy
+provider. D4 also retains UMS modes while that document requests KMS mode
+objects; that ownership contract needs reconciliation by the lead. No new
+KMS mode owner, fabricated authenticated server or replacement copy encoder
+is authorized by this round.
+
+The binding presentation endpoint remains ATI 6.14.6
+[`radeon_dri2.c:438-499`](https://xorg.freedesktop.org/archive/individual/driver/xf86-video-ati-6.14.6.tar.bz2):
+the previous full-region FrontLeft BO is throttled before GC CopyArea.
+Keep that throttle when the real provider lands. The required chain is a
+VRAM back BO, authenticated primary/flink or PRIME import, DDX GPU copy and
+the kernel's BO reservations. Render-node GEM_OPEN permissions stay intact.
+
+Independent prerequisites are safe now:
+
+- The CPU fallback needs submission before PRESENT, but no client-side
+  fence_finish. The existing kernel PRESENT waits for the source's writers,
+  applies the bounded reset policy, then holds its reservation for CPU
+  access. Keep its linear GTT staging allocation until an actual DDX
+  provider can consume a VRAM back BO. Do not advertise that fallback as
+  GPU presentation.
+- Remove the kernel's per-CS scanout_wait. At each claim park, test the
+  scanout reservation nonblockingly with DMA_RESV_USAGE_READ (all pending
+  readers and writers). CPU writes, including a software pointer, are
+  allowed only after that snapshot is clear. The presenter and DRM service
+  serialization exclude new submissions during CPU borrowing; native 2D
+  remains excluded for the whole retained CP claim. A busy snapshot stays
+  conservative until the next park or full CP release. A lost device or
+  failed query never grants CPU access. Poll/mode-change/close still drain
+  all fences and stop the CP before restoring the 2D owner.
+- Private GPU statistics count observed pending scanout batches when they
+  subsequently become clear; the retired per-CS wait count remains zero.
+  These are not displayed-frame or DDX-copy counters.
+
+Research: [Linux 6.1 reservations](https://docs.kernel.org/6.1/driver-api/dma-buf.html)
+distinguishes READ usage (wait before writes) from WRITE usage (wait before
+reads). The pinned dma_resv_test_signaled is a nonblocking RCU traversal.
+[DRM render-node rules](https://docs.kernel.org/6.1/gpu/drm-uapi.html)
+exclude GEM_OPEN from render clients. Pinned Mesa 21.3.9 r300_texture.c
+1068-1072 selects GTT for staging; PIPE_USAGE_DEFAULT permits both VRAM
+and GTT and alone does not prove VRAM placement. No upstream bytes or pins
+change for these prerequisites. D-G7/G8 remain incomplete until the DDX
+provider and its real reservation-fenced copy are implemented and tested.
+
+The Windows 98 Resource Kit's Display Driver Overview (read-only
+wrkc24_3.htm:202-212) distinguishes accelerated operations from the shared
+software drawing engine and retains generic display fallback on driver
+initialization failure. These changes preserve that fallback boundary;
+they add neither a Windows NT display model nor a new admission hold.
+
+## fx-gpugates: functional admission supersedes evidence holds
+
+The owner's driver rule 1 and fx-gpugates supersede historical requirements in
+this record to wait for a board, tester, qualified profile or pixel-reference
+result. Implemented paths attempt bring-up on the running machine. Successful
+command completion and safe ownership/restoration authorize use; bounded hangs,
+bus faults and memory-containment failures quarantine the affected path for this
+boot and keep unproved writers' resources retained. Attempts and fallback causes
+are recorded. Comparisons and field reports remain diagnostics.
+
+This amendment does not complete an absent port or invent a hardware capability.
+Upstream chip tables describe programming differences, not tested-board lists;
+explicit user settings and live resource/protocol checks still apply. See the
+[source/decision record](../validation/fx-gpugates.md) and the family ledger in
+`config/hardware-support.json` (implementation tiers are independent of report
+status).
+
+`RADEON_KMS_LINK` is restored to the integration baseline (False in this
+worktree). fx-kmod K2 moves the staged object into `RADEON.CKM` and owns that
+switch; fx-gpugates does not decide the module packaging/link step. KMS attempts and AGP attempts are diagnostic: a previous record or store failure neither disables 3D nor persists an AGP-off setting. Explicit AGP-off and real module bring-up failures retain their meaning. Shutdown cancellation still wins. Missing DDX GPU presentation remains incomplete; Round 10's USERPTR integration is implemented. CPU presentation remains available, with Round 11's kernel reservation synchronization. The ledger now records the implemented Gallium/KMS path and its real exclusions.

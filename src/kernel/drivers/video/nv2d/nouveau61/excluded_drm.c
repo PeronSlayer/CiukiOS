@@ -160,6 +160,5 @@ struct sg_table *drm_prime_pages_to_sg(struct drm_device *dev, struct page **pag
 { (void)dev; (void)pages; (void)nr_pages; ciuki_nv61_excluded("drm_prime_pages_to_sg"); return ERR_PTR(-EOPNOTSUPP); }
 void drm_prime_gem_destroy(struct drm_gem_object *obj, struct sg_table *sg)
 { (void)obj; (void)sg; WARN(1, "nouveau61: drm_prime_gem_destroy without an import"); }
-int drm_prime_sg_to_dma_addr_array(struct sg_table *sgt, dma_addr_t *addrs, int max_pages)
-{ (void)sgt; (void)addrs; (void)max_pages; ciuki_nv61_excluded("drm_prime_sg_to_dma_addr_array"); return -EOPNOTSUPP; }
+/* drm_prime_sg_to_dma_addr_array: the shared layer's (linuxdrm/mem.c, drm_prime.c's own), since fx-r300 round 10. */
 

@@ -37,6 +37,12 @@ if [[ ${1:-} == --kmod ]]; then
     bash "$root/scripts/test/host_kmod_tests.sh"
     exit $?
 fi
+if [[ ${1:-} == --bootmap3 ]]; then
+    host_run_group bootmap3 python3 -B "$root/tests/host/test_bootmap3.py"
+    host_run_group bootmap3-core python3 -B "$root/tests/host/test_bootmap3.py" --core
+    host_summary bootmap3
+    exit 0
+fi
 if [[ ${1:-} == --bootmap2 ]]; then
     host_run_group bootmap2 python3 -B "$root/tests/host/test_bootmap2.py"
     host_run_group bootmap2-core python3 -B "$root/tests/host/test_bootmap2.py" --core
@@ -204,6 +210,7 @@ nice -n 19 python3 -B "$root/tests/host/test_openchrome_ddx.py"
 # fx-ddxintel: legacy i810 DDX, AGP ledger, VBE DDC, objects/regions models.
 nice -n 19 python3 -B "$root/tests/host/test_intel_ddx.py"
 nice -n 19 python3 -B "$root/tests/host/test_vesa_ddx.py"
+python3 -B "$root/tests/host/test_gpu_admission.py"
 python3 -B "$root/tests/host/test_display_driver_model.py"
 python3 -B "$root/tests/host/test_accellost.py"
 python3 -B "$root/tests/host/test_radeon2d.py"
@@ -475,7 +482,7 @@ void biosvm_input_snapshot(struct biosvm_input_diag *out) { memset(out, 0, sizeo
 (out / "fwqueue_i8042_test.c").write_text(source)
 PY
 clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
-    -I "$root/src/kernel/include" "$out/fwqueue_i8042_test.c" \
+    -I "$root/src/kernel/include" -I "$root/tests/host" "$out/fwqueue_i8042_test.c" \
     "$root/tests/host/entropy/unavailable_stub.c" -o "$out/i8042_test"
 "$out/i8042_test"
 "$out/i8042_test" power-resume

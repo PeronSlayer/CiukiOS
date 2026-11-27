@@ -741,6 +741,7 @@ static void cycles(void)
 #include "sntp.inc"
 int main(int argc,char **argv)
 {
+    CHECK(!lwip_buffers_reserve());
     setvbuf(stdout,NULL,_IOLBF,0);
     client=(struct process){.pid=1,.state=PROC_LIVE,.fds=fds};
     security_fixture_identity(&client,1000,1,true,0);arch_tests();

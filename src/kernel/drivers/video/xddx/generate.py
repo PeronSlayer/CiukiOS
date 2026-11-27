@@ -43,6 +43,9 @@ SOURCES = {
 # (id, file, upstream text, replacement); explained in
 # third_party/xorg-server-headers/PATCHES.md
 PATCHES = [
+    ('E11', 'xf86cvt.c',
+     '        /* 4) Minimum time of vertical sync + back porch interval (µs) ',
+     '        /* 4) Minimum time of vertical sync + back porch interval (µs)'),
     ('E5', 'xf86EdidModes.c',
      'DDCModesFromStandardTiming(struct std_timings *timing, ddc_quirk_t quirks,\n'
      '\t\t\t   int timing_level, Bool rb)',
@@ -353,6 +356,460 @@ PATCHES = [
      '\t}\n    }\n    for (DisplayModePtr m = modes; m; m = m->next) m->type |= M_T_DRIVER; /* CiukiOS E10 */\n\n    return modes;\n}'),
 ]
 
+# Optional native server services consumed by ATI, shared once.
+SOURCES.update({
+    'WaitFor.c': (HEADERS / 'src' / 'WaitFor.c', 'xorg-server-1.7.7/os/WaitFor.c'),
+    'dri.c': (HEADERS / 'src' / 'dri.c', 'xorg-server-1.7.7/hw/xfree86/dri/dri.c'),
+    'fi1236.c': (HEADERS / 'src' / 'fi1236.c', 'xorg-server-1.7.7/hw/xfree86/i2c/fi1236.c'),
+    'msp3430.c': (HEADERS / 'src' / 'msp3430.c', 'xorg-server-1.7.7/hw/xfree86/i2c/msp3430.c'),
+    'tda9885.c': (HEADERS / 'src' / 'tda9885.c', 'xorg-server-1.7.7/hw/xfree86/i2c/tda9885.c'),
+    'uda1380.c': (HEADERS / 'src' / 'uda1380.c', 'xorg-server-1.7.7/hw/xfree86/i2c/uda1380.c'),
+    'xf86xvmc.c': (HEADERS / 'src' / 'xf86xvmc.c', 'xorg-server-1.7.7/hw/xfree86/common/xf86xvmc.c'),
+})
+SELECT = {'WaitFor.c': ('static void\nDoTimer',
+               'OsTimerPtr\nTimerSet',
+               'Bool\nTimerForce',
+               'void\nTimerCancel',
+               'void\nTimerFree',
+               'void\nTimerCheck'),
+ 'dri.c': ('DRIInfoPtr\nDRICreateInfoRec',
+           'void\nDRIDestroyInfoRec',
+           'void\nDRIQueryVersion',
+           'void\nDRIMoveBuffersHelper',
+           'char *\nDRICreatePCIBusID'),
+ 'xf86xvmc.c': ('XF86MCAdaptorPtr xf86XvMCCreateAdaptorRec', 'void xf86XvMCDestroyAdaptorRec')}
+PATCHES += [('O7',
+  'WaitFor.c',
+  '\t\tif (flags & TimerForceOld)\n\t\t    (void)(*timer->callback)(timer, now, timer->arg);',
+  '                if (flags & TimerForceOld) {\n'
+  '                    unsigned long saved_owner = xddx_current->alloc_owner;\n'
+  '                    xddx_current->alloc_owner = timer->owner;\n'
+  '                    (void)(*timer->callback)(timer, now, timer->arg);\n'
+  '                    xddx_current->alloc_owner = saved_owner;\n'
+  '                }'),
+ ('O5',
+  'WaitFor.c',
+  '    newTime = (*timer->callback)(timer, now, timer->arg);',
+  '    unsigned long saved_owner = xddx_current->alloc_owner;\n'
+  '    xddx_current->alloc_owner = timer->owner;\n'
+  '    newTime = (*timer->callback)(timer, now, timer->arg);'),
+ ('O6',
+  'WaitFor.c',
+  '\tTimerSet(timer, 0, newTime, timer->callback, timer->arg);',
+  '\tTimerSet(timer, 0, newTime, timer->callback, timer->arg);\n'
+  '    xddx_current->alloc_owner = saved_owner;'),
+ ('T6',
+  'fi1236.c',
+  '\tTimerSet(NULL, 0, 300, AFC_TimerCallback, f);',
+  '\tif (!TimerSet(NULL, 0, 300, AFC_TimerCallback, f)) f->afc_timer_installed = FALSE;'),
+ ('T7', 'msp3430.c', '   I2CByte  receive[2];', '   I2CByte  receive[2] = {0, 0};'),
+ ('T8',
+  'tda9885.c',
+  'I2C_WriteRead(&(t->d), NULL, 0, &value, 1);',
+  'if (!I2C_WriteRead(&(t->d), NULL, 0, &value, 1)) return;'),
+ ('O1',
+  'WaitFor.c',
+  'timer = xalloc(sizeof(struct _OsTimerRec));',
+  'timer = xcalloc(1, sizeof(struct _OsTimerRec));'),
+ ('O3',
+  'WaitFor.c',
+  '\tif (!timer)\n\t    return NULL;\n    }',
+  '\tif (!timer)\n\t    return NULL;\n        timer->owner = xddx_current->alloc_owner;\n    }'),
+ ('O8',
+  'WaitFor.c',
+  '\tmillis = (*timer->callback)(timer, now, timer->arg);',
+  '        unsigned long saved_owner = xddx_current->alloc_owner;\n'
+  '        xddx_current->alloc_owner = timer->owner;\n'
+  '\tmillis = (*timer->callback)(timer, now, timer->arg);\n'
+  '        xddx_current->alloc_owner = saved_owner;'),
+ ('O4',
+  'WaitFor.c',
+  '\tif (!millis)\n\t    return timer;\n    }',
+  '\tif (!millis)\n'
+  '\t    return timer;\n'
+  '        timer->delta = millis;\n'
+  '        millis += now;\n'
+  '        timer->expires = millis;\n'
+  '    }'),
+ ('T1',
+  'fi1236.c',
+  '   f->d.DevName = strdup("FI12xx Tuner");',
+  '   f->d.DevName = xstrdup("FI12xx Tuner");\n   if (!f->d.DevName) { xfree(f); return NULL; }'),
+ ('T2', 'fi1236.c', '   \tfree(f);', '        xfree(f->d.DevName); xfree(f);'),
+ ('T3', 'fi1236.c', '       free(f);', '       xfree(f->d.DevName); xfree(f);'),
+ ('T4',
+  'msp3430.c',
+  '   m->d.DevName = strdup("MSP34xx");',
+  '   m->d.DevName = xstrdup("MSP34xx");\n   if (!m->d.DevName) { xfree(m); return NULL; }'),
+ ('T5',
+  'fi1236.c',
+  'while(1) {\n\tusleep(15000);',
+  'unsigned xok_attempts = 0;\n'
+  'while(1) {\n'
+  '    if (++xok_attempts > 16) { FatalError("MT2032 XOK timeout\\n"); return; }\n'
+  '\tusleep(15000);'),
+ ('L1',
+  'dri.c',
+  '    /* Wrapped function defaults */\n'
+  '    inforec->wrap.WakeupHandler         = DRIDoWakeupHandler;\n'
+  '    inforec->wrap.BlockHandler          = DRIDoBlockHandler;\n'
+  '    inforec->wrap.WindowExposures       = DRIWindowExposures;\n'
+  '    inforec->wrap.CopyWindow            = DRICopyWindow;\n'
+  '    inforec->wrap.ValidateTree          = DRIValidateTree;\n'
+  '    inforec->wrap.PostValidateTree      = DRIPostValidateTree;\n'
+  '    inforec->wrap.ClipNotify            = DRIClipNotify;\n'
+  '    inforec->wrap.AdjustFrame           = DRIAdjustFrame;\n',
+  '    /* Native provider absent: no X tree hooks are installed. */'),
+ ('L2', 'dri.c', '    if (DRIInfo->busIdString)', '    if (!DRIInfo) return;\n    if (DRIInfo->busIdString)')]
+
+SOURCES['xf86Cursors.c'] = (HEADERS / 'src' / 'xf86Cursors.c', 'xorg-server-1.7.7/hw/xfree86/modes/xf86Cursors.c')
+SELECT['xf86Cursors.c'] = ('static int\ncursor_bitpos',
+ 'static CARD8\nget_bit',
+ 'static void\nset_bit',
+ 'static void\nxf86_crtc_rotate_coord',
+ 'static void\nxf86_crtc_convert_cursor_to_argb',
+ 'static void\nxf86_set_cursor_colors',
+ 'static void\nxf86_crtc_hide_cursor',
+ 'void\nxf86_hide_cursors',
+ 'static void\nxf86_crtc_show_cursor',
+ 'void\nxf86_show_cursors',
+ 'static void\nxf86_crtc_set_cursor_position',
+ 'static void\nxf86_set_cursor_position',
+ 'static void\nxf86_crtc_load_cursor_image',
+ 'static void\nxf86_load_cursor_image',
+ 'static void\nxf86_crtc_load_cursor_argb',
+ 'static void\nxf86_load_cursor_argb',
+ 'Bool\nxf86_cursors_init')
+PATCHES += [('H1',
+  'xf86Cursors.c',
+  '    CursorPtr\t\tcursor = xf86_config->cursor;\n'
+  '    int\t\t\tc;\n'
+  '    CARD8\t\t*bits = cursor ?\n'
+  '#if XORG_VERSION_CURRENT < XORG_VERSION_NUMERIC(7,0,0,0,0)\n'
+  '        dixLookupPrivate(&cursor->devPrivates, CursorScreenKey(screen))\n'
+  '#else\n'
+  '        cursor->devPriv[screen->myNum]\n'
+  '#endif\n'
+  '      : NULL;\n'
+  '\n',
+  '    int c;\n    CARD8 *bits = xddx_saved_cursor_mono(scrn);\n\n'),
+ ('H2',
+  'xf86Cursors.c',
+  '    if (crtc->transform_in_use)\n'
+  '    {\n'
+  '\tScreenPtr\tscreen = scrn->pScreen;\n'
+  '\txf86CursorScreenPtr ScreenPriv =\n'
+  '\t    (xf86CursorScreenPtr)dixLookupPrivate(&screen->devPrivates,\n'
+  '\t\t\t\t\t\t  xf86CursorScreenKey);\n'
+  '\tstruct pict_f_vector   v;\n'
+  '\n'
+  '\tv.v[0] = x + ScreenPriv->HotX; v.v[1] = y + ScreenPriv->HotY; v.v[2] = 1;\n'
+  '\tpixman_f_transform_point (&crtc->f_framebuffer_to_crtc, &v);\n'
+  '\tx = floor (v.v[0] + 0.5);\n'
+  '\ty = floor (v.v[1] + 0.5);\n'
+  '\t/*\n'
+  '\t * Transform position of cursor upper left corner\n'
+  '\t */\n'
+  '\txf86_crtc_rotate_coord_back (crtc->rotation,\n'
+  '\t\t\t\t     cursor_info->MaxWidth,\n'
+  '\t\t\t\t     cursor_info->MaxHeight,\n'
+  '\t\t\t\t     ScreenPriv->HotX, ScreenPriv->HotY, &dx, &dy);\n'
+  '\tx -= dx;\n'
+  '\ty -= dy;\n'
+  '   }\n'
+  '    else\n'
+  '    {\n'
+  '\tx -= crtc->x;\n'
+  '\ty -= crtc->y;\n'
+  '    }\n',
+  '    /* Native preflight rejects transforms/rotation. */\n    x -= crtc->x;\n    y -= crtc->y;\n'),
+ ('H3', 'xf86Cursors.c', '    int\t\t\tdx, dy;', ''),
+ ('H4', 'xf86Cursors.c', '\nxf86_set_cursor_colors (', '\nxddx_xf86_set_cursor_colors_core ('),
+ ('H5', 'xf86Cursors.c', '\nxf86_hide_cursors (', '\nxddx_xf86_hide_cursors_core ('),
+ ('H6', 'xf86Cursors.c', '\nxf86_show_cursors (', '\nxddx_xf86_show_cursors_core ('),
+ ('H7', 'xf86Cursors.c', '\nxf86_set_cursor_position (', '\nxddx_xf86_set_cursor_position_core ('),
+ ('H8', 'xf86Cursors.c', '\nxf86_load_cursor_image (', '\nxddx_xf86_load_cursor_image_core ('),
+ ('H9', 'xf86Cursors.c', '\nxf86_load_cursor_argb (', '\nxddx_xf86_load_cursor_argb_core ('),
+ ('H10', 'xf86Cursors.c', '\nxf86_cursors_init (', '\nxddx_xf86_cursors_init_core ('),
+ ('H11',
+  'xf86Cursors.c',
+  '    cursor_info->UseHWCursor = xf86_use_hw_cursor;',
+  '    cursor_info->UseHWCursor = xddx_crtc_use_cursor; /* borrowed native preflight */'),
+ ('H12',
+  'xf86Cursors.c',
+  '\tcursor_info->UseHWCursorARGB = xf86_use_hw_cursor_argb;',
+  '        cursor_info->UseHWCursorARGB = xddx_crtc_use_argb; /* borrowed native preflight */'),
+ ('H13',
+  'xf86Cursors.c',
+  '    if (!crtc->cursor_shown && crtc->cursor_in_range)',
+  '    if (!crtc->cursor_shown && crtc->cursor_in_range &&\n'
+  '        XF86_CRTC_CONFIG_PTR(crtc->scrn)->cursor_on)'),
+ ('H14',
+  'xf86Cursors.c',
+  'crtc->funcs->load_cursor_argb (crtc, cursor_image);',
+  '{ crtc->funcs->load_cursor_argb (crtc, cursor_image); if (xddx_current->fault) return; }',
+  2),
+ ('H15',
+  'xf86Cursors.c',
+  'crtc->funcs->set_cursor_colors (crtc, bg, fg);',
+  '{ crtc->funcs->set_cursor_colors (crtc, bg, fg); if (xddx_current->fault) return; }'),
+ ('H16',
+  'xf86Cursors.c',
+  'crtc->funcs->hide_cursor (crtc);',
+  '{ crtc->funcs->hide_cursor (crtc); if (xddx_current->fault) return; }'),
+ ('H17',
+  'xf86Cursors.c',
+  'crtc->funcs->show_cursor (crtc);',
+  '{ crtc->funcs->show_cursor (crtc); if (xddx_current->fault) return; }'),
+ ('H18',
+  'xf86Cursors.c',
+  'crtc->funcs->set_cursor_position (crtc, x, y);',
+  '{ crtc->funcs->set_cursor_position (crtc, x, y); if (xddx_current->fault) return; }'),
+ ('H19',
+  'xf86Cursors.c',
+  'crtc->funcs->load_cursor_image (crtc, cursor_image);',
+  '{ crtc->funcs->load_cursor_image (crtc, cursor_image); if (xddx_current->fault) return; }'),
+ ('H20',
+  'xf86Cursors.c',
+  '\txf86CrtcPtr crtc = xf86_config->crtc[c];',
+  '        if (xddx_current->fault) return;\n\txf86CrtcPtr crtc = xf86_config->crtc[c];',
+  6),
+ ('H22', 'xf86Cursors.c', '    ScreenPtr\t\tscreen = scrn->pScreen;\n', ''),
+ ('H23',
+  'xf86Cursors.c',
+  'cursor_image[y * image_width + x] = bits;\n'
+  '\t}\n'
+  '    \n'
+  '    { crtc->funcs->load_cursor_argb (crtc, cursor_image); if (xddx_current->fault) return; }',
+  'cursor_image[y * image_width + x] = bits;\n'
+  '\t}\n'
+  '    \n'
+  '    { crtc->funcs->load_cursor_argb (crtc, cursor_image); if (xddx_current->fault) return; }\n'
+  '    crtc->cursor_argb = TRUE;')]
+
+# Native RandR property and gamma records; one registry for the unified CRTC objects.
+SOURCES['randr.c'] = (HEADERS / 'src' / 'randr.c', 'xorg-server-1.7.7/randr/randr.c')
+SELECT['randr.c'] = ('RROutputPtr\nRRFirstOutput',)
+SOURCES['rrcrtc.c'] = (HEADERS / 'src' / 'rrcrtc.c', 'xorg-server-1.7.7/randr/rrcrtc.c')
+SELECT['rrcrtc.c'] = ('Bool\nRRCrtcGammaSet',)
+SOURCES['rrproperty.c'] = (HEADERS / 'src' / 'rrproperty.c', 'xorg-server-1.7.7/randr/rrproperty.c')
+SELECT['rrproperty.c'] = ('static void\nRRInitOutputPropertyValue',
+ 'static RRPropertyPtr\nRRCreateOutputProperty',
+ 'static void\nRRDestroyOutputProperty',
+ 'void\nRRDeleteAllOutputProperties',
+ 'void\nRRDeleteOutputProperty',
+ 'RRPropertyPtr\nRRQueryOutputProperty',
+ 'RRPropertyValuePtr\nRRGetOutputProperty',
+ 'int\nRRConfigureOutputProperty',
+ 'int\nRRChangeOutputProperty',
+ 'Bool\nRRPostPendingProperties')
+SOURCES['xf86RandR12.c'] = (HEADERS / 'src' / 'xf86RandR12.c', 'xorg-server-1.7.7/hw/xfree86/modes/xf86RandR12.c')
+SELECT['xf86RandR12.c'] = ('static Bool\nxf86RandR12CrtcSetGamma',)
+PATCHES += [('Q21',
+  'randr.c',
+  '    rrScrPriv(pScreen);',
+  '    rrScrPriv(pScreen);\n    if (!pScrPriv) return NULL;'),
+ ('Q22',
+  'rrcrtc.c',
+  '    Bool\tret = TRUE;',
+  '    if (!crtc || crtc->gammaSize <= 0 || crtc->gammaSize > 65536 ||\n'
+  '        !crtc->gammaRed || !crtc->gammaGreen || !crtc->gammaBlue || !red || !green || !blue) '
+  'return FALSE;\n'
+  '    Bool\tret = TRUE;'),
+ ('Q23',
+  'rrcrtc.c',
+  '\tif (pScrPriv->rrCrtcSetGamma)',
+  '\tif (!pScrPriv || !pScrPriv->rrCrtcSetGamma) return FALSE;\n\tif (pScrPriv->rrCrtcSetGamma)'),
+ ('Q24',
+  'rrcrtc.c',
+  '    return ret;',
+  '    return ret && !(xddx_current && xddx_current->fault);'),
+ ('Q25',
+  'xf86RandR12.c',
+  '    if (crtc->funcs->gamma_set == NULL)',
+  '    if (!crtc || crtc->funcs->gamma_set == NULL)'),
+ ('Q26',
+  'xf86RandR12.c',
+  'realloc(crtc->gamma_red, 3 * crtc->gamma_size * sizeof (CARD16))',
+  'xddx_realloc(crtc->gamma_red, 3 * randr_crtc->gammaSize * sizeof (CARD16))'),
+ ('Q27',
+  'xf86RandR12.c',
+  'crtc->gamma_green = crtc->gamma_red + crtc->gamma_size;',
+  'crtc->gamma_green = crtc->gamma_red + randr_crtc->gammaSize;'),
+ ('Q28',
+  'xf86RandR12.c',
+  'crtc->gamma_blue = crtc->gamma_green + crtc->gamma_size;',
+  'crtc->gamma_blue = crtc->gamma_green + randr_crtc->gammaSize;'),
+ ('Q1', 'rrproperty.c', '    xRROutputPropertyNotifyEvent    event;\n', '', 3),
+ ('Q2',
+  'rrproperty.c',
+  '\tevent.type = RREventBase + RRNotify;\n'
+  '\tevent.subCode = RRNotify_OutputProperty;\n'
+  '\tevent.output = output->id;\n'
+  '\tevent.state = PropertyDelete;\n'
+  '\tevent.atom = prop->propertyName;\n'
+  '\tevent.timestamp = currentTime.milliseconds;\n'
+  '\tRRDeliverPropertyEvent (output->pScreen, (xEvent *)&event);',
+  '        output->property_serial++;',
+  2),
+ ('Q3',
+  'rrproperty.c',
+  '\tevent.type = RREventBase + RRNotify;\n'
+  '\tevent.subCode = RRNotify_OutputProperty;\n'
+  '\tevent.output = output->id;\n'
+  '\tevent.state = PropertyNewValue;\n'
+  '\tevent.atom = prop->propertyName;\n'
+  '\tevent.timestamp = currentTime.milliseconds;\n'
+  '\tRRDeliverPropertyEvent (output->pScreen, (xEvent *)&event);',
+  '        output->property_serial++;',
+  1),
+ ('Q4',
+  'rrproperty.c',
+  '    if (prop->valid_values)\n\txfree(prop->valid_values);\n    xfree(prop);',
+  '    xfree(prop);',
+  1),
+ ('Q5',
+  'rrproperty.c',
+  '\tif (prop->current.data)\n'
+  '\t    xfree(prop->current.data);\n'
+  '\tif (prop->pending.data)\n'
+  '\t    xfree(prop->pending.data);\n'
+  '\txfree(prop);\n'
+  '    }',
+  '        RRDestroyOutputProperty(prop);\n'
+  '    }\n'
+  '    output->properties = NULL;\n'
+  '    output->pendingProperties = FALSE;',
+  1),
+ ('Q6', 'rrproperty.c', '    rrScrPrivPtr    pScrPriv = rrGetScrPriv(output->pScreen);\n', '', 1),
+ ('Q7',
+  'rrproperty.c',
+  '    rrScrPrivPtr\t\t    pScrPriv = rrGetScrPriv(output->pScreen);\n',
+  '',
+  1),
+ ('Q8',
+  'rrproperty.c',
+  '\tif (pScrPriv->rrOutputGetProperty)\n'
+  '\t    pScrPriv->rrOutputGetProperty(output->pScreen, output,\n'
+  '\t\t\t\t\t  prop->propertyName);',
+  '        xddx_rr_get_property(output->pScreen, output, prop->propertyName);',
+  1),
+ ('Q9',
+  'rrproperty.c',
+  '\tif (pending && pScrPriv->rrOutputSetProperty &&\n'
+  '\t    !pScrPriv->rrOutputSetProperty(output->pScreen, output,',
+  '\tif (pending &&\n\t    !xddx_rr_set_property(output->pScreen, output,',
+  1),
+ ('Q10',
+  'rrproperty.c',
+  '\t    if (new_value.data)\n\t\txfree (new_value.data);\n\t    return (BadValue);',
+  '\t    if (new_value.data)\n'
+  '\t\txfree (new_value.data);\n'
+  '            if (add) RRDestroyOutputProperty(prop);\n'
+  '\t    return (BadValue);',
+  1),
+ ('Q11',
+  'rrproperty.c',
+  '    size_in_bytes = format >> 3;',
+  '    if (!output || (format != 8 && format != 16 && format != 32) ||\n'
+  '        (mode != PropModeReplace && mode != PropModeAppend && mode != PropModePrepend) ||\n'
+  '        (len && !value) || len > 0x1000000ul / (unsigned)(format >> 3)) return BadValue;\n'
+  '    size_in_bytes = format >> 3;',
+  1),
+ ('Q12',
+  'rrproperty.c',
+  '    if (mode == PropModeReplace || len > 0)',
+  '    if (total_len > 0x1000000ul / (unsigned)size_in_bytes) {\n'
+  '        if (add) RRDestroyOutputProperty(prop);\n'
+  '        return BadAlloc;\n'
+  '    }\n'
+  '    if (mode == PropModeReplace || len > 0)',
+  1),
+ ('Q13', 'rrproperty.c', '\tnew_value.size = len;', '\tnew_value.size = total_len;', 1),
+ ('Q14',
+  'rrproperty.c',
+  'old_data = (pointer) (((char *) new_value.data) + \n'
+  '\t\t\t\t  (prop_value->size * size_in_bytes));',
+  'old_data = (pointer) (((char *) new_value.data) +\n'
+  '                                  (len * size_in_bytes));',
+  1),
+ ('Q15',
+  'rrproperty.c',
+  '\t\t     pending_value->size))',
+  '\t\t     pending_value->size * (pending_value->format >> 3)))',
+  1),
+ ('Q20',
+  'rrproperty.c',
+  '\t    !memcmp (pending_value->data, current_value->data,\n'
+  '\t\t     pending_value->size * (pending_value->format >> 3)))',
+  '\t    (!pending_value->size || !memcmp (pending_value->data, current_value->data,\n'
+  '\t\t     pending_value->size * (pending_value->format >> 3))))'),
+ ('Q16',
+  'rrproperty.c',
+  '    if (!prop)\n    {\n        prop = RRCreateOutputProperty (property);',
+  '    if (!output || num_values < 0 || num_values > 0x1000000 / (int)sizeof(INT32) ||\n'
+  '        (num_values && !values)) return BadValue;\n'
+  '    if (range && (num_values & 1)) return BadMatch;\n'
+  '    if (!prop)\n'
+  '    {\n'
+  '        prop = RRCreateOutputProperty (property);',
+  1),
+ ('Q17',
+  'rrproperty.c',
+  '    if (!new_values && num_values)\n\treturn BadAlloc;',
+  '    if (!new_values && num_values) {\n'
+  '        if (add) RRDestroyOutputProperty(prop);\n'
+  '        return BadAlloc;\n'
+  '    }',
+  1),
+ ('Q18',
+  'rrproperty.c',
+  '\t    ret = FALSE;\n    }\n    return ret;',
+  '            ret = FALSE;\n    }\n    output->pendingProperties = !ret;\n    return ret;',
+  1),
+ ('Q19',
+  'rrproperty.c',
+  '    for (prop = output->properties; prop; prop = prop->next)',
+  '    if (!output) return NULL;\n    for (prop = output->properties; prop; prop = prop->next)',
+  1)]
+
+# Checked damage reports and packed copies over the one shared region core.
+SOURCES['damage.c'] = (HEADERS / 'src' / 'damage.c', 'xorg-server-1.7.7/miext/damage/damage.c')
+SELECT['damage.c'] = ('static void\ndamageReportDamage',
+ 'void\nDamageEmpty',
+ 'RegionPtr\nDamageRegion',
+ 'RegionPtr\nDamagePendingRegion',
+ 'void\nDamageDamageRegion',
+ 'void\nDamageSetReportAfterOp')
+SOURCES['shpacked.c'] = (HEADERS / 'src' / 'shpacked.c', 'xorg-server-1.7.7/miext/shadow/shpacked.c')
+PATCHES += [('W3',
+  'shpacked.c',
+  '    fbGetDrawable (&pShadow->drawable, shaBase, shaStride, shaBpp, shaXoff, shaYoff);',
+  '    shaBase = pShadow->devPrivate.ptr; shaStride = pShadow->devKind / sizeof(FbBits);\n'
+  '    shaBpp = pShadow->drawable.bitsPerPixel; shaXoff = shaYoff = 0;'),
+ ('W4',
+  'shpacked.c',
+  'if(!winBase)\n\t\t\treturn;',
+  'if (!winBase || xddx_current->fault || winSize < sizeof(FbBits) ||\n'
+  '                        winSize % sizeof(FbBits) || (uintptr_t)winBase % sizeof(FbBits)) {\n'
+  '                        if (!xddx_current->fault) xddx_current->fault = '
+  '"shadow_window_failed";\n'
+  '                        return;\n'
+  '                    }'),
+ ('W6', 'shpacked.c', 'shadowUpdatePacked (ScreenPtr', 'xddx_shadow_update_core (ScreenPtr'),
+ ('W5',
+  'damage.c',
+  '(*pDamage->damageReport) (',
+  'if (!xddx_current->fault) (*pDamage->damageReport) (',
+  4)]
+
+PATCHES += [('H24', 'xf86Cursors.c',
+    'xf86_config->cursor_image = xalloc (max_width * max_height * 4);',
+    'xf86_config->cursor_image = xalloc (xddx_cursor_scratch_bytes(scrn, max_width, max_height, flags));')]
+
+PATCHES += [('H25', 'xf86Cursors.c',
+    'get_bit (src, stride, flags, xin, yin, ',
+    'xddx_cursor_get_bit (src, stride, flags, cursor_info->MaxHeight, xin, yin, ', 2)]
 
 SKIP = {'SHA256SUMS', 'UPSTREAM.json', 'PATCHES.md', 'NOTICE.txt', 'README.md'}
 FLAGS = {
@@ -389,11 +846,15 @@ def verify(tree, rewrite=False):
         if not archive.is_file() or digest(archive) != record['archive_sha256']:
             raise SystemExit('xorg-server-headers: retained archive missing or changed')
     sums = tree / 'SHA256SUMS'
+    expected = files(tree)
+    if tree.resolve() == HEADERS.resolve():
+        # The archive is attested too, but is not an extracted source path.
+        expected = sorted([*expected, archive.name])
     if rewrite:
-        sums.write_text(''.join('%s  %s\n' % (digest(tree / n), n) for n in files(tree)))
+        sums.write_text(''.join('%s  %s\n' % (digest(tree / n), n) for n in expected))
     listed = dict(reversed(row.split('  ', 1)) for row in sums.read_text().splitlines())
-    if sorted(listed) != files(tree):
-        raise SystemExit('%s: imported file inventory changed: %s' % (tree.name, sorted(set(listed) ^ set(files(tree)))))
+    if sorted(listed) != expected:
+        raise SystemExit('%s: imported file inventory changed: %s' % (tree.name, sorted(set(listed) ^ set(expected))))
     for name, value in listed.items():
         if digest(tree / name) != value:
             raise SystemExit('%s: imported file changed: %s' % (tree.name, name))
@@ -428,11 +889,25 @@ def render(sources, patches):
     for name, (path, label) in sources.items():
         text = path.read_text(encoding='latin-1')
         applied = []
-        for ident, target, old, new in patches:
+        if name in SELECT:
+            fragments = [text[:text.index('*/') + 2]]
+            for function in SELECT[name]:
+                anchor = '\n' + function + '(' if '\n' + function + '(' in text else '\n' + function + ' ('
+                if text.count(anchor) != 1:
+                    raise ValueError('function must match exactly once: ' + function)
+                start = text.index(anchor) + 1
+                end = text.index('\n}\n', start) + 3
+                line = text.count('\n', 0, start) + 1
+                fragments.append('#line %d "%s"\n' % (line, label) + text[start:end])
+            text = '\n\n'.join(fragments) + '\n'
+            applied.append('U0(selected-whole-definitions)')
+        for patch in patches:
+            ident, target, old, new = patch[:4]
+            count = patch[4] if len(patch) == 5 else 1
             if target != name:
                 continue
-            if text.count(old) != 1:
-                raise ValueError('patch %s does not match exactly once' % ident)
+            if text.count(old) != count:
+                raise ValueError('patch %s does not match exactly %d times' % (ident, count))
             text = text.replace(old, new)
             applied.append(ident)
         text, includes = INCLUDE.subn(lambda m: '/* CiukiOS I1: ' + m.group(1).strip() + ' */', text)
@@ -456,7 +931,7 @@ def render(sources, patches):
 MODE_HELPERS = ('xf86ModeHSync', 'xf86ModeVRefresh', 'xf86DuplicateMode',
                 'xf86ModesEqual', 'xf86ModeIsReduced', 'xf86ModesAdd',
                 'xf86PruneDuplicateModes', 'xf86ValidateModesSync',
-                'xf86ModeWidth', 'xf86ModeHeight')
+                'xf86ModeWidth', 'xf86ModeHeight', 'xf86ModeBandwidth')
 
 
 def mode_helpers():
@@ -469,7 +944,7 @@ def mode_helpers():
         parts.append('/* Generated helper selection E1 from %s sha256 %s. See PATCHES.md. */\n' % (label, digest(path)))
         parts.append(text[:text.index('*/') + 2] + '\n')
         for name in names:
-            matches = list(re.finditer(r'(?m)^(?:DisplayModePtr|Bool|double|void|int|const char \*)\n' + name + r' ?\(.*?^}', text, re.S))
+            matches = list(re.finditer(r'(?m)^(?:DisplayModePtr|Bool|double|void|int|unsigned int|const char \*)\n' + name + r' ?\(.*?^}', text, re.S))
             if len(matches) != 1:
                 raise ValueError('helper selection does not match once: ' + name)
             match = matches[0]

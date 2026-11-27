@@ -77,6 +77,10 @@ struct dosvm_key dosvm_focused_key(void);
 /* Internal result: 0 entered, DISPLAY_FULLSCREEN_WINDOWED refused safely,
  * negative on failure. The owner syscall translates windowed to success. */
 int dosvm_fullscreen_enter(struct dosvm_key);
+/* fx-accfail: whether dosvm_fullscreen_enter would admit this VM now (the
+ * same refusals, no display transaction). A VBE information call uses it to
+ * answer with the full-screen inventory without taking the screen. */
+bool dosvm_fullscreen_admissible(struct dosvm_key);
 int dosvm_fullscreen_leave(struct dosvm_key, bool background);
 bool dosvm_fullscreen_active(struct dosvm_key);
 /* fx-gamesquit round 3: a full-screen session's packed VBE mode and, at 8 bpp,

@@ -17465,6 +17465,9 @@ const uint32_t *const *previews;
 
 Lists and trees: type-ahead (Win98: a typed letter jumps to the next item starting with it, a quick
 run of letters to the item starting with the run). own_find leaves the keys to the application.
+fx-uninst32: the search goes on from the active item only when the list shows it selected
+(selection_active, or items[active].selected set by the owner); a list without a selection searches
+from its first item, which can itself match.
 
 ```c
 int own_find;

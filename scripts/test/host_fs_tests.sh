@@ -884,6 +884,17 @@ build/host/fs/test_cache_adaptive build/host/fs/fat16.img
 
 }
 host_run_group cache-adaptive group_cache_adaptive
+group_cache_readahead_wait() {
+# fx-dosdisk: queued read-ahead bounds the storage writer's wait (10 ms retry, not the 250 ms housekeeping wait).
+clang -DFS_HOST -D_POSIX_C_SOURCE=200809L -std=c17 -Wall -Wextra -Werror \
+    -g -O1 -fsanitize=address,undefined -fno-sanitize-recover=undefined \
+    -fno-omit-frame-pointer -pthread -Isrc/kernel/include -Isrc/kernel/fs \
+    src/kernel/fs/fs_port.c src/kernel/fs/blkreq.c src/kernel/fs/cache.c \
+    tests/host/fs/cache_readahead_wait_test.c -o build/host/fs/cache_readahead_wait_test
+build/host/fs/cache_readahead_wait_test
+
+}
+host_run_group cache-readahead-wait group_cache_readahead_wait
 group_publication() {
 # F1-84: common file/page identities and all native/Win32/DOS lock pairs.
 build_publication_model
@@ -905,6 +916,7 @@ clang -DFS_HOST -DF182_AFTER -D_POSIX_C_SOURCE=200809L -std=c17 -Wall -Wextra -W
     src/kernel/lib/fmt.c src/kernel/core/bootlog.c src/kernel/drivers/blkpart.c src/kernel/fs/mount.c \
     -Wl,--wrap=cache_read_ahead,--wrap=cache_write -o build/host/fs/test_fairness
 build/host/fs/test_fairness
+rm build/host/fs/test_fairness
 
 }
 host_run_group fairness group_fairness
@@ -916,6 +928,7 @@ clang -DFS_HOST -D_POSIX_C_SOURCE=200809L -std=c17 -Wall -Wextra -Werror \
     src/kernel/fs/fat.c src/kernel/fs/path.c tests/host/fs/test_mount_budget.c \
     -o build/host/fs/test_mount_budget
 build/host/fs/test_mount_budget
+rm build/host/fs/test_mount_budget
 
 }
 host_run_group capacity group_capacity
@@ -933,6 +946,7 @@ clang -DFS_HOST -D_POSIX_C_SOURCE=200809L -std=c17 -Wall -Wextra -Werror \
     src/kernel/fs/fat.c src/kernel/fs/path.c tests/host/fs/test_throughput.c \
     -o build/host/fs/test_throughput
 build/host/fs/test_throughput
+rm build/host/fs/test_throughput
 
 }
 host_run_group throughput group_throughput
@@ -944,13 +958,15 @@ clang -DFS_HOST -D_POSIX_C_SOURCE=200809L -Dmain=ata_fixture_main -std=c17 \
     -Isrc/kernel/include -c tests/host/ata_test.c -o build/host/fs/ata_dma_fixture.o
 clang -DFS_HOST -D_POSIX_C_SOURCE=200809L -DATA_DMA_THROUGHPUT -std=c17 \
     -Wall -Wextra -Werror -g -O1 -fsanitize=address,undefined -pthread \
-    -Isrc/kernel/include -Isrc/kernel/fs build/host/fs/ata_dma_fixture.o \
+    -Isrc/kernel/include -Isrc/kernel/fs -Itests/host/ata_amd_linux \
+    build/host/fs/ata_dma_fixture.o tests/host/ata_amd_oracle.c \
     src/kernel/fs/fs_port.c src/kernel/fs/blkreq.c src/kernel/fs/cache.c src/kernel/fs/partition.c \
     src/kernel/fs/fat.c src/kernel/fs/path.c src/kernel/fs/vfs.c src/kernel/fs/fs_ro.c \
     src/kernel/fs/iso9660.c src/kernel/fs/ntfs_fs.c src/kernel/fs/ntfs_ro.c src/kernel/fs/mount.c \
     src/kernel/core/bootlog.c src/kernel/probes/fat_probes.c src/kernel/lib/sha256.c src/kernel/lib/fmt.c \
     tests/host/fs/test_throughput.c tests/host/entropy/unavailable_stub.c -o build/host/fs/test_throughput_dma
 build/host/fs/test_throughput_dma
+rm build/host/fs/test_throughput_dma build/host/fs/ata_dma_fixture.o
 
 }
 host_run_group throughput-dma group_throughput_dma

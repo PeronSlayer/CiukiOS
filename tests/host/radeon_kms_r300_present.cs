@@ -13,7 +13,7 @@
 # <relocs>; reloc <handle> <read domains> <write domain> <flags>; ib <8 hex dwords>; end.
 # present <handle> <offset> <pitch> <width> <height> <cpp>: the CG_DRM_IOCTL_PRESENT the family
 # sent after its blit stream (the back buffer drawn as a textured point sprite into the linear
-# GTT object <handle>, the fence awaited): the kernel shows rows of <width> pixels of <cpp>
+# GTT object <handle>, source writers awaited by kernel): rows of <width> pixels of <cpp>
 # bytes, <pitch> bytes apart from byte <offset>, row 0 at the top; the record ends the file.
 device 0x4150
 bo 3 8192 4 0 256

@@ -1509,8 +1509,11 @@ static void test_present(void)
     /* a CS that writes the object first: PRESENT waits for its fence */
     struct rk_reloc rel[] = {{h, 0, GEM_DOMAIN_GTT, 0}};
     uint32_t ib[] = {PACKET0(RB3D_COLOROFFSET0, 0), 0, PACKET3(NOP, 0), 0};
-    CHECK(rk_cs(f, ib, 4, rel, 1) == 0);
-    CHECK(rk_present(f, h, 0, 256, 64, 32, 4) == 0);
+    cp_async = 1;
+    CHECK(rk_cs(f, ib, 4, rel, 1) == 0 && m.cp_pending);
+    unsigned runs = m.ib_runs;
+    CHECK(rk_present(f, h, 0, 256, 64, 32, 4) == 0 && !m.cp_pending && m.ib_runs > runs);
+    cp_async = 0;
     CHECK(shown.calls == 1 && shown.client == CLIENT_A && shown.width == 64 && shown.height == 32 && shown.cpp == 4 &&
           shown.pitch == 256);
     CHECK(!memcmp(shown.rows, img, sizeof(img)));
@@ -2481,18 +2484,48 @@ static void test_backend(void)
         replay_scanout_name = li.front;
         cp_async = 1;
         unsigned ib0 = m.ib_runs;
+        rkb_counts(&c0);
         int r = replay_file("tests/host/radeon_kms_r300_present_gpu.cs", g, bos, &nbos, 0, &n);
-        cp_async = 0;
         replay_scanout_name = 0;
         if (r) fprintf(stderr, "  gpu present stream: %d after %u CS (%s)\n", r, n, m.last_fault);
         radeon_kms_present_stats(&ps1);
         unsigned scanout_handle = 0;
         for (unsigned i = 0; i < nbos; i++) if (bos[i].old == 6) scanout_handle = bos[i].handle;
-        CHECK(r == 0 && n == 2 && m.ib_runs == ib0 + 2 && scanout_handle);
+        CHECK(r == 0 && n == 2 && scanout_handle);
         CHECK(rk_bo_where(g, scanout_handle, &mem, &gpu, &pinned) == 0 && mem == TTM_PL_VRAM && pinned &&
-              gpu == APER_BASE && m.reg[RB3D_COLOROFFSET0 / 4] == (uint32_t)gpu);
-        CHECK(ps1.gpu == ps0.gpu + 1 && ps1.gpu_waits == ps0.gpu_waits + 1 && ps1.cpu == ps0.cpu);
-        CHECK(radeon_kms_owner_retained() == 2 && !m.cp_pending);   /* parked only after the scanout write */
+              gpu == APER_BASE);
+        CHECK(ps1.gpu == ps0.gpu && ps1.gpu_waits == ps0.gpu_waits && ps1.cpu == ps0.cpu);
+        CHECK(radeon_kms_owner_retained() == 2 && m.cp_pending);
+        rkb_counts(&c);
+        CHECK(c.park_screen_blocked > c0.park_screen_blocked && !c.screen_clear && !c.section_open);
+        /* No completion wait, command progress or time step in the snapshot. */
+        unsigned runs = m.ib_runs, clock = m.clock_us;
+        CHECK(!radeon_kms_scanout_clear() && m.ib_runs == runs && m.clock_us == clock && m.cp_pending);
+        p_step(NULL);
+        CHECK(!m.cp_pending && m.ib_runs == ib0 + 2 && radeon_kms_scanout_clear() &&
+              m.reg[RB3D_COLOROFFSET0 / 4] == (uint32_t)gpu);
+        radeon_kms_present_stats(&ps1);
+        CHECK(ps1.gpu == ps0.gpu + 1 && ps1.gpu_waits == ps0.gpu_waits);
+        /* A snapshot becoming clear does not publish a CPU grant on its
+         * own. Only another park under the presenter can do that. */
+        rkb_counts(&c);
+        CHECK(!c.screen_clear);
+        CHECK(radeon_kms_owner_enter() == 0 && radeon_kms_owner_leave() == 0);
+        rkb_counts(&c);
+        CHECK(c.screen_clear && c.parked && !c.section_open);
+        /* CPU writes must exclude scanout READ fences as well. A NOP CS
+         * with a read-only relocation installs the upstream shared fence. */
+        struct rk_reloc read_scanout[] = {{scanout_handle, GEM_DOMAIN_VRAM, 0, 0}};
+        uint32_t nop[] = {PACKET3(NOP, 0), 0};
+        CHECK(rk_cs(g, nop, 2, read_scanout, 1) == 0 && m.cp_pending && !radeon_kms_scanout_clear());
+        rkb_counts(&c);
+        CHECK(!c.screen_clear && c.parked && !c.section_open);
+        /* Mode handback drains the outstanding read, stops the CP and
+         * restores native 2D before the claim can be released. */
+        env.change_pending = 1;
+        CHECK(rkb_poll() == 0 && !m.cp_pending && !CSQ_RUNNING() && !radeon_kms_owner_retained() && saved_2d_intact());
+        env.change_pending = 0;
+        cp_async = 0;
         /* the scanout object cannot be mapped (pinned VRAM, D3) nor be a CPU PRESENT source */
         unsigned long long so = 0;
         struct radeon_kms_mapping sm;
@@ -2530,7 +2563,8 @@ static void test_backend(void)
           rk_gem_create(f, 4096, GEM_DOMAIN_GTT, 0, &h) == 0);
     rel[0].handle = h;
     rkb_engine_invalidate();
-    CHECK(rk_cs(f, ib, 4, rel, 1) != 0 && radeon_kms_owner_state() == RADEON_KMS_LOST);
+    CHECK(rk_cs(f, ib, 4, rel, 1) != 0 && radeon_kms_owner_state() == RADEON_KMS_LOST &&
+          !radeon_kms_scanout_clear());
     rkb_stats(&bs);
     CHECK(bs.lost && rkb_service_lost() && rkb_engine_quarantined() && !rkb_selected());
     radeon_kms_close(f);
@@ -2547,7 +2581,8 @@ static void test_backend(void)
            "pipelined (the claim parked with the CP running, resumed by the next CS without a CP restart, released by "
            "the poll after %llu us or at once for a mode change, re-entered when fbdev dropped it), the CPU PRESENT "
            "fallback through present_bo releases the CP first (clipped), the GPU present: the whole-mode layout names "
-           "the scanout object, Mesa r300's blit stream into it is relocated and waited for before the claim parks; "
+           "the scanout object, Mesa r300's blit stream is queued without waiting; scanout readers/writers block "
+           "CPU borrowing until a fresh clear park, and mode handback drains before native 2D resumes; "
            "unreserve unloads; a lost mapping quarantines the engine and the service, unloads safely and keeps 3D off "
            "PASS\n", (unsigned long long)RADEON_KMS_HOLD_US);
 }
@@ -2750,33 +2785,22 @@ static void test_backend_marker(void)
     rkb_unreserve();
     CHECK(mk.ends == 1 && rkb_stop() == 0);
     rkb_forget();
-    /* 2. an earlier boot left the attempt unfinished: 3D off, nothing touched */
-    memset(&mk, 0, sizeof(mk));
-    mk.previous = 1;
-    rkb_reset_boot();
-    owner_board(0x4150, RK_BUS_AGP);
-    rkb_configure(&env);
-    CHECK(rkb_attach() == 0 && rkb_reserve() == -95 && !radeon_kms_layer_device() && m.me_words == 0 &&
-          radeon_kms_owner_state() == RADEON_KMS_IDLE);
-    rkb_stats(&bs);
-    CHECK(!bs.selected && rkb_attempt_retained() && !strcmp(bs.marker, "retained") &&
-          !strcmp(bs.reason, "attempt_retained") && mk.ends == 0);
-    CHECK(rkb_reserve() == -19 && mk.begins == 1);   /* off for the boot */
-    rkb_configure(&env);
-    CHECK(!rkb_selected());                          /* a new start of radeon2d in the same boot too */
-    CHECK(rkb_stop() == 0);
-    rkb_forget();
-    /* 3. the store fails: fail closed */
-    memset(&mk, 0, sizeof(mk));
-    mk.error = -5;
-    rkb_reset_boot();
-    owner_board(0x4150, RK_BUS_AGP);
-    rkb_configure(&env);
-    CHECK(rkb_attach() == 0 && rkb_reserve() == -95 && !radeon_kms_layer_device() && m.me_words == 0);
-    rkb_stats(&bs);
-    CHECK(rkb_attempt_retained() && !strcmp(bs.marker, "failed") && !strcmp(bs.reason, "marker_store"));
-    CHECK(rkb_stop() == 0);
-    rkb_forget();
+    /* 2/3. History and store errors never substitute for this boot's bring-up. */
+    for (unsigned failure = 0; failure < 2; failure++) {
+        memset(&mk, 0, sizeof(mk));
+        mk.previous = !failure;
+        mk.error = failure ? -5 : 0;
+        rkb_reset_boot();
+        owner_board(0x4150, RK_BUS_AGP);
+        rkb_configure(&env);
+        CHECK(!rkb_attach() && !rkb_reserve() && radeon_kms_layer_device());
+        rkb_stats(&bs);
+        CHECK(bs.selected && bs.loaded && !bs.lost && !rkb_attempt_retained());
+        CHECK(!strcmp(bs.marker, failure ? "failed" : "armed") && !strcmp(bs.reason, "loaded"));
+        rkb_unreserve();
+        CHECK(!rkb_stop());
+        rkb_forget();
+    }
     /* 4. the module lost during its first lifetime: the marker stays */
     memset(&mk, 0, sizeof(mk));
     rkb_reset_boot();
@@ -2814,8 +2838,8 @@ static void test_backend_marker(void)
     radeon_kms_owner_reset_for_test();
     CHECK(radeon_kms_bind(&platform) == 0);
     printf("attempt marker (D23, display_attempt_session through kms_owner.c): BEGIN before the first load per boot, "
-           "END after the clean unload (later loads unmarked); an earlier unfinished attempt or a store failure keeps "
-           "3D off for the boot without touching the device; a lost module keeps the marker; a bounded load refusal "
+           "END after the clean unload (later loads unmarked); earlier attempts and store failures are diagnostic; "
+           "functional bring-up admits; a lost module keeps the marker; a bounded load refusal "
            "ends it PASS\n");
 }
 
@@ -2854,7 +2878,9 @@ static int t_agp_marker(void *c, int clear, int *previous)
 {
     (void)c;
     if (clear) {
-        if (agp_mk.previous) CHECK(agp_mk.fallbacks == 1 && !agp_mk.persist_error);
+        /* fx-gpugates supersedes the old persisted-off policy: attempts
+         * and marker errors are diagnostic, never a fallback setting. */
+        if (agp_mk.previous) CHECK(agp_mk.fallbacks == 0);
         agp_mk.ends++;
         return 0;
     }
@@ -2899,10 +2925,10 @@ static void test_agp_durable(void)
         CHECK(!rkb_attach() && !rkb_reserve());
         radeon_kms_status(&st);
         CHECK(st.loaded && st.accel_working && !st.quarantined);
-        CHECK(st.gart == (variant < 2 ? RADEON_KMS_GART_AGP : RADEON_KMS_GART_PCI));
+        CHECK(st.gart == (variant == 2 ? RADEON_KMS_GART_PCI : RADEON_KMS_GART_AGP));
         CHECK(agp_mk.begins == (variant == 2 ? 0u : 1u));
-        CHECK(agp_mk.fallbacks == (variant == 3 || variant == 5 ? 1u : 0u));
-        CHECK(agp_mk.ends == (variant < 2 || variant == 3 ? 1u : 0u));
+        CHECK(agp_mk.fallbacks == 0);
+        CHECK(agp_mk.ends == (variant == 2 || variant == 4 ? 0u : 1u));
         rkb_unreserve();
         CHECK(!rkb_stop());
         for (unsigned i = 0; i < 8; i++)
@@ -2912,8 +2938,8 @@ static void test_agp_durable(void)
     }
     rkb_reset_boot();
     CHECK(!radeon_kms_bind(&platform));
-    printf("round 9: AGP auto/on/off, durable unfinished-attempt and store-failure PCI GART fallback, "
-           "persist-before-clear, firmware scratch restored on every stop PASS\n");
+    printf("round 9: AGP auto/on/off; history and store errors diagnostic, no persisted fallback; "
+           "firmware scratch restored on every stop PASS\n");
 }
 
 /* Round 6, directive item 3 (R4xx): the module's r420 units on the model.

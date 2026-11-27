@@ -383,7 +383,7 @@ class RepositoryInventoryTests(unittest.TestCase):
                 self.assertEqual(vendored[name]["shipped"], "no")
                 self.assertIn("NOUVEAU61_LINK", vendored[name]["reason"])
                 continue
-            if name in ("xf86-video-intel-2.21.15", "xf86-video-i740-1.3.6"):
+            if name in ("xf86-video-intel-2.21.15", "xf86-video-i740-1.3.6", "xf86-video-ati-6.14.6"):
                 self.assertEqual(vendored[name]["shipped"], "no")
                 self.assertIn("admission", vendored[name]["reason"])
                 continue

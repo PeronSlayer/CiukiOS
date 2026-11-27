@@ -279,16 +279,20 @@ struct radeon_kms_mapping { unsigned int pages; int writable; int caching; /* LI
  * of the pinned scanout object (DRM_IOCTL_GEM_OPEN by the client, as Mesa's
  * DRI2 loader opens the front buffer the X server names) and its pitch;
  * -ENODEV without one. The name is created again after the last client
- * handle closed (drm_gem_object_handle_free drops it). Every CS that
- * writes the scanout object is waited for before its CS returns (bounded,
- * the D7 policy on expiry), so a parked claim never has scanout writes
- * pending (fbdev_render3d_park_screen(true)). Only the file opened right
+ * handle closed (drm_gem_object_handle_free drops it). Scanout submissions
+ * are pipelined; the owner parks with CPU access refused until all readers
+ * and writers in the object's reservation are complete. Only the file opened right
  * after the layout that called radeon_kms_scanout_name may GEM_OPEN the
  * name (linuxdrm_module.name_open; GEM_FLINK stays refused). */
 int radeon_kms_scanout_name(unsigned int *name, unsigned int *pitch);
 /* The next opened file gets no grant (a layout that offered no name). The
  * one after radeon_kms_scanout_name is granted the name (name_open). */
 void radeon_kms_scanout_withdraw(void);
+/* Nonblocking reservation snapshot under the DRM service serialization.
+ * Called with the presenter held before parking a retained claim. 1 only
+ * when CPU writes cannot race a scanout GPU reader/writer, 0 if busy,
+ * lost or unavailable. Upstream fence status polling, no completion wait. */
+int radeon_kms_scanout_clear(void);
 /* The CPU fallback (Mesa's when the GPU path is not offered): the client's
  * linear colour object (handle of the layer file lf) waited for its
  * writers (bounded, D7 on expiry) and its rows handed to the platform's
@@ -297,6 +301,8 @@ struct radeon_kms_present { unsigned int handle, offset, pitch, width, height, c
 struct linuxdrm_file;
 int radeon_kms_present(struct linuxdrm_file *lf, const struct radeon_kms_present *request);
 struct linuxdrm_file *radeon_kms_file_layer(struct radeon_kms_file *f);
+/* gpu counts completed observed pending scanout batches, not DDX copies
+ * or displayed frames. gpu_waits is the retired per-CS wait count (zero). */
 struct radeon_kms_present_stats { unsigned long long cpu, gpu, gpu_waits; };
 void radeon_kms_present_stats(struct radeon_kms_present_stats *out);
 int radeon_kms_map(struct radeon_kms_file *file, unsigned long long offset, unsigned long long bytes,

@@ -1,0 +1,214 @@
+/* Actual pinned DRI1 initializer refuses absent provider without DRM work.
+ * Tests do not emulate a successful DRM/GLX/3D owner.
+ * SPDX-License-Identifier: MIT */
+#include "config.h"
+#undef malloc
+#undef calloc
+#undef realloc
+#undef free
+#include <assert.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include "radeon.h"
+
+/* Keep the full source; static visual generation is tested independently
+ * of the refused screen registration. Function sections discard unused code. */
+#define malloc xddx_malloc
+#define calloc xddx_calloc
+#define realloc xddx_realloc_c
+#define free xddx_free
+#include "../../third_party/xf86-video-ati-6.14.6/ciuki/gen/radeon_dri.c"
+#undef malloc
+#undef calloc
+#undef realloc
+#undef free
+
+static struct xddx instance, other;
+static unsigned attempts, refuse, live, visual_calls;
+static __GLXvisualConfig *visuals;
+static void **visual_private;
+static unsigned visual_count;
+static Bool legacy_bus_id;
+extern Bool __real_xf86LoaderCheckSymbol(const char *);
+Bool __wrap_xf86LoaderCheckSymbol(const char *name)
+{
+    if (legacy_bus_id && name && !strcmp(name, "DRICreatePCIBusID")) return FALSE;
+    return __real_xf86LoaderCheckSymbol(name);
+}
+static void *allocate(void *ctx, unsigned long bytes)
+{
+    (void)ctx;
+    if (++attempts == refuse) return NULL;
+    void *p = calloc(1, bytes); if (p) live++; return p;
+}
+static void release(void *ctx, void *ptr, unsigned long bytes)
+{ (void)ctx; (void)bytes; assert(ptr && live); live--; free(ptr); }
+static const struct xddx_services sv = {.alloc = allocate, .free = release};
+
+/* No actual DRM or hardware function is allowed on refused registration.
+ * Link aliases are traps, deliberately never successful fake implementations.
+ * Any reached alias terminates the test. */
+__attribute__((noreturn)) void radeon_forbidden_drm(void)
+{ fputs("unexpected DRM/hardware call on DRI refusal\n", stderr); abort(); }
+#define FORBID(name) __asm__(".globl " #name "\n.set " #name ", radeon_forbidden_drm\n")
+FORBID(DRICloseScreen); FORBID(DRIFinishScreenInit); FORBID(DRIGetContext);
+FORBID(DRIGetDeviceInfo); FORBID(DRIGetSAREAPrivate);
+
+FORBID(drmAddBufs); FORBID(drmAddMap); FORBID(drmAgpAcquire);
+FORBID(drmAgpAlloc); FORBID(drmAgpBase); FORBID(drmAgpBind);
+FORBID(drmAgpDeviceId); FORBID(drmAgpEnable); FORBID(drmAgpFree);
+FORBID(drmAgpGetMode); FORBID(drmAgpRelease); FORBID(drmAgpUnbind);
+FORBID(drmAgpVendorId); FORBID(drmClose); FORBID(drmCommandNone);
+FORBID(drmCommandWrite); FORBID(drmCommandWriteRead); FORBID(drmCtlInstHandler);
+FORBID(drmCtlUninstHandler); FORBID(drmFreeVersion); FORBID(drmGetInterruptFromBusID);
+FORBID(drmGetLibVersion); FORBID(drmGetVersion); FORBID(drmMap);
+FORBID(drmMapBufs); FORBID(drmOpen); FORBID(drmScatterGatherAlloc);
+FORBID(drmScatterGatherFree); FORBID(drmUnmap); FORBID(drmUnmapBufs);
+FORBID(RADEONEngineInit); FORBID(RADEONCPGetBuffer); FORBID(RADEONCPFlushIndirect);
+FORBID(RADEONCPStop); FORBID(RADEONCPStart); FORBID(RADEONSelectBuffer);
+FORBID(RADEONEnableBackBuffer); FORBID(RADEONDisableBackBuffer);
+FORBID(RADEONWaitForIdleMMIO); FORBID(RADEONWaitForFifoFunction);
+FORBID(xf86ForceHWCursor); FORBID(RADEONCPReleaseIndirect);
+FORBID(RADEONChangeSurfaces); FORBID(RADEONOUTMC); FORBID(RADEONMinBits);
+void GlxSetVisualConfigs(int count, __GLXvisualConfig *configs, void **privates)
+{
+    assert(count > 0 && configs && privates && !visual_private);
+    visuals = configs; visual_private = privates; visual_count = (unsigned)count; visual_calls++;
+}
+static Bool close_screen(int index, ScreenPtr screen)
+{ (void)index; (void)screen; return TRUE; }
+static void setup(ScreenPtr screen, ScrnInfoPtr scrn)
+{
+    xddx_current = &instance; instance.sv = &sv; instance.fault = NULL;
+    xf86Screens[0] = scrn;
+    instance.screens[0].used = TRUE; instance.screens[0].scrn = scrn;
+    scrn->pScreen = screen;
+}
+static void record_tests(void)
+{
+    int major = 0, minor = 0, patch = -1;
+    DRIQueryVersion(&major, &minor, &patch);
+    assert(major == 5 && minor == 4 && patch == 0);
+    assert(xf86LoaderCheckSymbol("DRIQueryVersion") && xf86LoaderCheckSymbol("DRICreatePCIBusID"));
+    assert(!xf86LoaderCheckSymbol("GlxSetVisualConfigs") && !xf86LoaderCheckSymbol("drmAvailable"));
+    for (unsigned n = 1; n <= 2; n++) {
+        attempts = 0; refuse = n;
+        DRIInfoPtr info = DRICreateInfoRec();
+        if (n == 1) assert(!info && !live);
+        else {
+            assert(info && !info->wrap.BlockHandler && !info->wrap.WakeupHandler &&
+                   !info->wrap.CopyWindow && !info->wrap.WindowExposures && !info->wrap.ValidateTree &&
+                   !info->wrap.PostValidateTree && !info->wrap.ClipNotify && !info->wrap.AdjustFrame);
+            info->busIdString = DRICreatePCIBusID(&instance.dev); assert(!info->busIdString);
+            DRIDestroyInfoRec(info); assert(!live);
+        }
+    }
+    refuse = 0; attempts = 0;
+    struct pci_device dev = {.domain = 0xabcd, .bus = 0xef, .dev = 31, .func = 7};
+    char *bus = DRICreatePCIBusID(&dev); assert(bus && !strcmp(bus, "pci:abcd:ef:1f.7")); xddx_free(bus);
+    DRIInfoPtr info = DRICreateInfoRec(); assert(info); info->busIdString = DRICreatePCIBusID(&dev);
+    assert(info->busIdString); DRIDestroyInfoRec(info); DRIDestroyInfoRec(NULL); assert(!live);
+    *xddx_errno_location() = 16; xddx_current = &other; other.sv = &sv;
+    assert(*xddx_errno_location() == 0); *xddx_errno_location() = 5; xddx_current = &instance;
+    assert(*xddx_errno_location() == 16);
+}
+static void initializer_tests(void)
+{
+    ScreenRec screen = {.myNum = 0, .CloseScreen = close_screen};
+    ScrnInfoRec scrn = {.scrnIndex = 0, .displayWidth = 640, .virtualX = 640, .virtualY = 480};
+    RADEONInfoRec info = {0}; struct radeon_dri dri = {0};
+    setup(&screen, &scrn); scrn.driverPrivate = &info;
+    info.dri = &dri; info.CurrentLayout.pixel_bytes = 4; info.FbMapSize = 16 * 1024 * 1024;
+    info.PciInfo = &instance.dev;
+    assert(!RADEONDRIGetVersion(&scrn)); assert(!live && !instance.fault);
+    const int unsupported[] = {8, 15, 24};
+    for (unsigned k = 0; k < sizeof(unsupported) / sizeof(*unsupported); k++) {
+        info.CurrentLayout.pixel_code = unsupported[k]; attempts = 0;
+        assert(!RADEONDRIScreenInit(&screen)); assert(!attempts && !live && !dri.pDRIInfo);
+    }
+    for (unsigned bus_style = 0; bus_style < 2; bus_style++)
+    for (unsigned depth = 16; depth <= 32; depth += 16) {
+        legacy_bus_id = (Bool)bus_style;
+        info.CurrentLayout.pixel_code = (int)depth;
+        for (unsigned n = 1; n <= 5; n++) {
+            attempts = 0; refuse = n;
+            assert(!RADEONDRIScreenInit(&screen));
+            assert(!dri.pDRIInfo && !live && !dri.DRICloseScreen);
+            assert(screen.CloseScreen == close_screen && !instance.fault && !visual_calls);
+        }
+        refuse = 0;
+        for (unsigned n = 0; n < 100; n++) {
+            assert(!RADEONDRIScreenInit(&screen)); assert(!dri.pDRIInfo && !live);
+        }
+    }
+    legacy_bus_id = FALSE;
+    int descriptor = 123;
+    assert(!DRIScreenInit(&screen, NULL, &descriptor) && descriptor == 123);
+    assert(!DRIScreenInit(NULL, NULL, NULL));
+}
+static void visual_tests(void)
+{
+    ScreenRec screen = {.myNum = 0}; ScrnInfoRec scrn = {.scrnIndex = 0};
+    RADEONInfoRec info = {0}; struct radeon_dri dri = {0};
+    setup(&screen, &scrn); scrn.driverPrivate = &info; info.dri = &dri;
+    for (unsigned depth = 16; depth <= 32; depth += 16) for (unsigned z = 16; z <= 24; z += 8)
+        for (unsigned back = 0; back < 2; back++) {
+            info.CurrentLayout.pixel_code = (int)depth; dri.depthBits = (int)z; dri.noBackBuffer = (Bool)back;
+            for (unsigned fail = 1; fail <= 3; fail++) {
+                attempts = 0; refuse = fail; unsigned calls = visual_calls;
+                assert(!RADEONInitVisualConfigs(&screen));
+                assert(!live && visual_calls == calls && !dri.pVisualConfigs && !dri.pVisualConfigsPriv);
+            }
+            attempts = 0; refuse = 0;
+            assert(RADEONInitVisualConfigs(&screen)); assert(visuals == dri.pVisualConfigs);
+            assert(visual_count == (back ? 4u : 8u));
+            for (unsigned k = 0; k < visual_count; k++) {
+                __GLXvisualConfig *v = &visuals[k];
+                assert(v->rgba && v->bufferSize == (int)depth && v->depthSize == (int)z && !v->stereo);
+                assert(v->redMask == (depth == 16 ? 0xf800ul : 0xff0000ul));
+                assert(v->greenMask == (depth == 16 ? 0x07e0ul : 0x00ff00ul));
+                assert(v->blueMask == (depth == 16 ? 0x001ful : 0x0000fful));
+                assert(!back || !v->doubleBuffer); assert(visual_private[k]);
+                assert(v->visualRating == (v->accumRedSize || (v->stencilSize && z == 16) ? GLX_SLOW_CONFIG : GLX_NONE));
+            }
+            xddx_free(visual_private); visual_private = NULL;
+            xddx_free(dri.pVisualConfigs); xddx_free(dri.pVisualConfigsPriv);
+            dri.pVisualConfigs = NULL; dri.pVisualConfigsPriv = NULL; assert(!live);
+        }
+}
+static void region_tests(void)
+{
+    RegionPtr region; BoxRec boxes[] = {{0, 0, 2, 2}, {4, 0, 6, 2}, {0, 4, 2, 6}, {4, 4, 6, 6}};
+    for (int dy = -1; dy <= 7; dy++) for (int dx = -1; dx <= 7; dx++) {
+        region = REGION_CREATE(NULL, NULL, 0); assert(region);
+        for (unsigned n = 0; n < 4; n++) {
+            RegionRec r; REGION_INIT(NULL, &r, &boxes[n], 1);
+            assert(REGION_UNION(NULL, region, region, &r)); REGION_UNINIT(NULL, &r);
+        }
+        assert(REGION_NUM_RECTS(region) == 4); int xd = 0, yd = 0;
+        DRIMoveBuffersHelper(NULL, dx, dy, &xd, &yd, region);
+        assert(xd == (dx > 0 && dx < 6 ? -1 : 1)); assert(yd == (dy > 0 && dy < 6 ? -1 : 1));
+        BoxPtr out = REGION_RECTS(region);
+        for (unsigned k = 0; k < 4; k++) {
+            unsigned row = k / 2, col = k % 2;
+            if (yd == -1) row = 1 - row;
+            if ((xd == -1) != (yd == -1)) col = 1 - col;
+            assert(!memcmp(&out[k], &boxes[row * 2 + col], sizeof(BoxRec)));
+        }
+        REGION_DESTROY(NULL, region); assert(!live);
+    }
+    /* The pinned MI API returns its static broken sentinel on OOM; unlike
+     * the former standalone wrapper, it does not promise NULL destruction. */
+    attempts = 0; refuse = 1; region = REGION_CREATE(NULL, NULL, 0);
+    assert(region && REGION_NAR(region) && !live); refuse = 0;
+    REGION_DESTROY(NULL, region);
+}
+int main(void)
+{
+    xddx_current = &instance; instance.sv = &sv;
+    record_tests(); initializer_tests(); visual_tests(); region_tests();
+    xddx_free_all(); assert(!live);
+    puts("Radeon DRI1: pinned init refusal/OOM/retry, records/visuals/regions/errno PASS; no DRM admission");
+    return 0;
+}

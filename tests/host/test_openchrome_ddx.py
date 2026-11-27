@@ -212,8 +212,9 @@ class OpenChromeDdxTests(unittest.TestCase):
         generator = VIDEO / 'xddx/generate.py'
         run([sys.executable, '-B', generator, '--check'])
         shared = runpy.run_path(str(generator))
-        # I1 is the include-comment pass; E1/E6 are the mode_helpers() selection.
-        applied = {row[0] for row in shared['PATCHES']} | {'I1', 'E1', 'E6'}
+        # U0 selects whole definitions; I1 is the include-comment pass;
+        # E1/E6 are the mode_helpers() selection.
+        applied = {row[0] for row in shared['PATCHES']} | {'U0', 'I1', 'E1', 'E6'}
         documented = set(re.findall(r'^\| ([A-Z][A-Z0-9]*[0-9]) \|',
                          (ROOT / 'third_party/xorg-server-headers/PATCHES.md').read_text(), re.M))
         self.assertEqual(applied, documented)

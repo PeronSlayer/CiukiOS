@@ -34,4 +34,7 @@ void xddx_objects_screen_fini(ScreenPtr);
 void xddx_objects_reset(void);
 Bool xddx_pixmap_track(PixmapPtr, ScreenPtr);
 Bool xddx_pixmap_untrack(PixmapPtr);
+Bool xddx_pixmap_tracked(PixmapPtr);
+pointer xddx_lookup_private(PrivateRec **, const DevPrivateKey);
+Bool xddx_bind_pixmap_driver_private(PixmapPtr, pointer);
 #endif

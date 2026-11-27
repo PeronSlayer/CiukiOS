@@ -37,9 +37,9 @@
  *    util_blitter_blit, a textured point sprite drawn by
  *    r300_blitter_draw_rectangle, r300_blit.c:807-871, r300_render.c:
  *    1143-1238) into one linear buffer object per screen, in the display's
- *    format (XRGB8888 or RGB565); the context is flushed with a fence and
- *    the fence awaited (bounded), so the blit is submitted and finished
- *    before the kernel is asked; the object's GEM handle and pitch
+ *    format (XRGB8888 or RGB565); the context is flushed before PRESENT.
+ *    Round 11 delegates the source writer wait to kernel PRESENT's
+ *    reservation/reset path; the object's GEM handle and pitch
  *    (screen->resource_get_handle, WINSYS_HANDLE_TYPE_KMS,
  *    r300_texture.c:1024-1041, radeon_drm_bo.c:1330-1365) go to the kernel
  *    in one CG_DRM_IOCTL_PRESENT, whose display owner copies the rows into
@@ -67,9 +67,12 @@
  *    frame goes in with pipe->blit as dri2_flush_frontbuffer resolves into
  *    the real front (dri2.c 691-719: dri_pipe_blit, dri_drawable.c 344-380,
  *    then flush_resource, a no-op on r300: r300_blit.c 873-876), then the
- *    context is flushed with a fence and the fence awaited as above. No
+ *    context is flushed with a fence and that legacy fence is awaited. No
  *    CG_DRM_IOCTL_PRESENT is sent: the stream that writes the scanout object
- *    is the present (the kernel waits for it before its engine claim parks).
+ *    is the legacy present. Round 11 pipelines the kernel submission and
+ *    excludes CPU borrowing while the scanout reservation is busy. The
+ *    client's direct-scanout wait remains until the actual DDX provider
+ *    can supply the required previous-front throttle and CopyArea.
  *    The CPU path above stays the fallback, taken when the layout offers no
  *    scanout object (front or color_pitch 0), the attachment is not the
  *    whole offered size, or the import is refused (unknown name, a GEM_OPEN
@@ -231,7 +234,9 @@ static struct pipe_screen *screen_create(const struct cm_display *d) {
     return screen;
 }
 
-/* How long a present waits for its blit: without a deadline of its own
+/* Legacy direct-scanout path only. The CPU fallback uses kernel PRESENT's
+ * reservation synchronization. A direct present waits for its blit without
+ * a deadline of its own
  * (round 5, review finding 5). Mesa's radeon winsys emulates a finite
  * timeout by polling GEM_BUSY (src/gallium/winsys/radeon/drm/radeon_drm_bo.c
  * radeon_bo_wait, 155-160), so a private 2 s deadline gave up before the
@@ -403,18 +408,16 @@ static int present(const struct cm_display *d, struct pipe_screen *screen, struc
     blit.mask = PIPE_MASK_RGBA;
     blit.filter = PIPE_TEX_FILTER_NEAREST;
     pipe->blit(pipe, &blit);
+    /* Submit before handing the GEM handle to the kernel. PRESENT waits
+     * for the source's reservation writers under the owner's reset policy;
+     * a client fence_finish here only duplicates that synchronization. */
     struct pipe_fence_handle *fence = NULL;
     pipe->flush(pipe, &fence, 0);
     if (!fence) {
         result = -EIO;
         goto out;
     }
-    bool done = screen->fence_finish(screen, NULL, fence, PRESENT_TIMEOUT_NS);
     screen->fence_reference(screen, &fence, NULL);
-    if (!done) {
-        result = -ETIMEDOUT;
-        goto out;
-    }
     struct winsys_handle handle;
     memset(&handle, 0, sizeof(handle));
     handle.type = WINSYS_HANDLE_TYPE_KMS;

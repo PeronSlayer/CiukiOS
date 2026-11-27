@@ -18,6 +18,7 @@
 #include "exa.h"
 
 /* Engine waits: the "0.5 secs" X.Org drivers give their MAXLOOP constants. */
+#define XDDX_SCRN_PRIVATES 8 /* xf86ConfigPciEntity's unified native allocation */
 #define XDDX_ENGINE_BUDGET_US 500000u
 /* Two 50 Hz frames. Upstream bounds each retrace wait by 1,000,000 register
  * reads and then continues; the port bounds the same wait by time. */
@@ -227,6 +228,15 @@ bool xddx_3d_supported(void);
 int xddx_resume_2d(ScrnInfoPtr);
 int xddx_idle_2d(ScrnInfoPtr);
 struct xddx {
+    struct xddx_file *files[8]; /* optional read-only native streams */
+    int libc_errno; /* serialized native libdrm failures, never host errno */
+    OsTimerPtr timers;
+    struct xddx_native_cursor *crtc_cursors;
+    struct xddx_randr *randr_screens;
+    unsigned long alloc_failures;
+    struct _damage *damages;
+    struct xddx_shadow *shadows;
+    unsigned damage_dispatch;
     const struct xddx_driver *driver;
     const struct xddx_services *sv;
     struct xddx_pci pci;
@@ -279,6 +289,14 @@ struct xddx {
     unsigned extension_count, extension_replies;
 };
 extern struct xddx *xddx_current;
+void xddx_cursors_detach(ScrnInfoPtr);
+void xddx_cursors_release(unsigned long);
+void xddx_randr_release(unsigned long);
+void xddx_randr_notify(ScrnInfoPtr);
+void xddx_damage_release(unsigned long);
+void xddx_shadow_release(unsigned long);
+void xddx_damage_forget(DrawablePtr);
+void xddx_shadow_forget(DrawablePtr);
 bool xddx_default_mode(const struct xddx_mode *, int min_clock, int max_clock, int max_htotal, int max_vtotal);
 struct xddx_screen *xddx_screen(ScrnInfoPtr);
 bool xddx_driver_vbe_ddc(void); /* port hook opt-in (struct xddx_hooks), default false */

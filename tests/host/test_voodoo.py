@@ -251,7 +251,8 @@ class VoodooOwner(unittest.TestCase):
         fpu = {m for m in mnemonics if m.startswith('f') or m.endswith(('ps', 'pd')) or m in ('emms', 'movd', 'movq')}
         self.assertEqual(fpu, set(), 'kernel code must not use the FPU')
         # Round 2: the owner and its binding are built into VMM.ELF (not a
-        # kmod module: the callers name the binding weakly).
+        # kmod module); fx-integfix6: generic callers reach the binding only
+        # through drivers/video/addin.c (ciuki/display_addin.h).
         build = (ROOT / 'scripts/build_kernel.py').read_text()
         self.assertIn('[SRC / "drivers/video/voodoo" / name for name in ("voodoo_hw.c", "voodoo_verify.c", '
                       '"voodoo_owner.c", "driver.c")]', build)
@@ -266,6 +267,7 @@ class VoodooOwner(unittest.TestCase):
              '-Werror', '-Wno-unused-parameter', '-fsanitize=address,undefined', '-fno-sanitize-recover=all',
              '-fno-omit-frame-pointer', '-I', ROOT, '-I', ROOT / 'src/kernel/include',
              ROOT / 'tests/host/voodoo_binding_test.c', *[VOODOO / (s + '.c') for s in ('driver',) + SOURCES],
+             VOODOO.parent / 'addin.c',   # fx-integfix6: the generic table and dispatchers
              '-lm', '-o', binary])
         done = subprocess.run([str(binary)], capture_output=True, text=True, timeout=600)
         self.assertEqual(done.returncode, 0, done.stderr[-3000:])
@@ -282,24 +284,40 @@ class VoodooOwner(unittest.TestCase):
         display worker, process teardown and the presenter's screen changes;
         PCI configuration writes limited to the upstream sequences' registers."""
         kernel = ROOT / 'src/kernel'
+        # fx-integfix6 (display-driver-model.md DM12): generic code reaches the
+        # board only through the descriptor voodoo_addin (ciuki/display_addin.h)
+        # that drivers/video/addin.c lists; every hook is the binding's own.
+        driver = (VOODOO / 'driver.c').read_text()
+        descriptor = driver[driver.index('const struct display_addin voodoo_addin = {'):]
+        descriptor = descriptor[:descriptor.index('};')]
+        for field in ('.token = CIUKI_DRM_VOODOO_TOKEN', '.boot = voodoo_boot', '.call = voodoo_render3d_call',
+                      '.process_exit = voodoo_process_exit', '.display_event = voodoo_display_event',
+                      '.power_down = voodoo_power_down'):
+            self.assertIn(field, descriptor)
+        table = (kernel / 'drivers/video/addin.c').read_text()
+        self.assertIn('{.builtin=&voodoo_addin},', table)
+        route = table[table.index('bool display_addin_route('):]
+        self.assertLess(route.index('a->token!=d->token'), route.index('*result=d->call(t,a);'))
+        self.assertLess(route.index('a->error=EINVAL'), route.index('*result=d->call(t,a);'))
         init = (kernel / 'core/init.c').read_text()
-        self.assertIn('if (voodoo_boot && !safe) voodoo_boot();', init)
+        self.assertIn('if (display_addin_boot && !safe) display_addin_boot();', init)
         transport = (kernel / 'core/render3d_transport.c').read_text()
-        route = transport.index('a->token==CIUKI_DRM_VOODOO_TOKEN')
-        self.assertLess(route, transport.index('if (!render3d_wire_valid(a)', route - 2000))
-        self.assertIn('return voodoo_render3d_call(t,a);', transport)
+        call = transport.index('if (display_addin_route && display_addin_route(t,a,&routed)) return routed;')
+        self.assertLess(call, transport.index('if (!render3d_wire_valid(a)', call))
         process = (kernel / 'proc/process.c').read_text()
         body = process[process.index('static void close_resources'):]
-        self.assertLess(body.index('display_present_process_exit(p);'), body.index('voodoo_process_exit(p);'))
-        self.assertLess(body.index('voodoo_process_exit(p);'), body.index('if (p->fds)'))
+        self.assertLess(body.index('display_present_process_exit(p);'), body.index('display_addin_process_exit(p);'))
+        self.assertLess(body.index('display_addin_process_exit(p);'), body.index('if (p->fds)'))
         present = (kernel / 'core/display_present.c').read_text()
-        for call in ('voodoo_display_event(a->pid,"grant")', 'voodoo_display_event(0,"revoke")',
-                     'voodoo_display_event(0,"attention")'):
+        for call in ('display_addin_display_event(a->pid,"grant")', 'display_addin_display_event(0,"revoke")',
+                     'display_addin_display_event(0,"attention")'):
             self.assertIn(call, present)
-        self.assertIn('voodoo_display_event(0,"dos")', (kernel / 'core/display.c').read_text())
+        self.assertIn('display_addin_display_event(0,"dos")', (kernel / 'core/display.c').read_text())
+        for generic in ('core/init.c', 'core/render3d_transport.c', 'proc/process.c', 'core/display_present.c',
+                        'core/display.c', 'core/power_quiesce.c'):
+            self.assertNotIn('voodoo_', (kernel / generic).read_text(), generic)
         abi = (kernel / 'include/ciuki/abi.h').read_text()
         self.assertIn('#define CIUKI_DRM_VOODOO_TOKEN 0x3DF00012u', abi)
-        driver = (VOODOO / 'driver.c').read_text()
         allowed = set(re.findall(r'offset == (VD_PCI_\w+)', driver))
         written = set(re.findall(r'cfg\(b, (VD_PCI_\w+)', (VOODOO / 'voodoo_hw.c').read_text()))
         self.assertEqual(allowed, written)
@@ -313,15 +331,15 @@ class VoodooOwner(unittest.TestCase):
         # still there; standby calls nothing (the 3dfx Windows 9x driver has
         # no APM suspend/resume handling).
         quiesce = (kernel / 'core/power_quiesce.c').read_text()
-        self.assertIn('extern void voodoo_power_down(void) __attribute__((weak));', quiesce)
+        self.assertIn('#pragma weak display_addin_power_down', quiesce)
         terminal = quiesce[quiesce.index('int power_devices_quiesce_terminal(void)'):]
-        self.assertLess(terminal.index('power_shutdown_display();'), terminal.index('voodoo_power_down();'))
-        self.assertLess(terminal.index('voodoo_power_down();'), terminal.index('stage("network")'))
+        self.assertLess(terminal.index('power_shutdown_display();'), terminal.index('display_addin_power_down();'))
+        self.assertLess(terminal.index('display_addin_power_down();'), terminal.index('stage("network")'))
         forced = quiesce[quiesce.index('int power_devices_quiesce(void)'):]
-        self.assertLess(forced.index('voodoo_power_down();'), forced.index('net_power_quiesce()'))
+        self.assertLess(forced.index('display_addin_power_down();'), forced.index('net_power_quiesce()'))
         suspend = quiesce[quiesce.index('int power_devices_suspend(void)'):]
         suspend = suspend[:suspend.index('\n}\n')]
-        self.assertNotIn('voodoo', suspend)
+        self.assertNotIn('display_addin', suspend)
         owner = (VOODOO / 'voodoo_owner.c').read_text()
         close = owner[owner.index('int voodoo_owner_close('):owner.index('int voodoo_owner_power_down(')]
         self.assertIn('(void)shut_down(o);', close)

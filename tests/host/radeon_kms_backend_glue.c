@@ -77,7 +77,12 @@ int fbdev_render3d_enter(uint32_t generation)
 void fbdev_render3d_leave(void) { if (counts.section_open) counts.section_open--; else counts.nested++; }
 /* Round 7: the parked claim (drivers/fbdev.c fbdev_render3d_park_screen,
  * fbdev_render3d_park, fbdev_render3d_resume) and fbdev_change_pending. */
-void fbdev_render3d_park_screen(bool clear) { counts.park_screen_clear += clear; }
+void fbdev_render3d_park_screen(bool clear)
+{
+    counts.park_screen_clear += clear;
+    counts.park_screen_blocked += !clear;
+    counts.screen_clear = clear;
+}
 void fbdev_render3d_park(void)
 {
     if (counts.section_open) counts.section_open--;

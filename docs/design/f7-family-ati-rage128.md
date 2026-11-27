@@ -380,3 +380,22 @@ The production record hook does not run a 3D qualification, so there is no
 synchronous work to move and no mode cache to recheck.
 
 See [the common audit](../validation/f7-bgqual.md).
+
+## fx-gpugates: functional admission supersedes evidence holds
+
+The owner's driver rule 1 and fx-gpugates supersede historical requirements in
+this record to wait for a board, tester, qualified profile or pixel-reference
+result. Implemented paths attempt bring-up on the running machine. Successful
+command completion and safe ownership/restoration authorize use; bounded hangs,
+bus faults and memory-containment failures quarantine the affected path for this
+boot and keep unproved writers' resources retained. Attempts and fallback causes
+are recorded. Comparisons and field reports remain diagnostics.
+
+This amendment does not complete an absent port or invent a hardware capability.
+Upstream chip tables describe programming differences, not tested-board lists;
+explicit user settings and live resource/protocol checks still apply. See the
+[source/decision record](../validation/fx-gpugates.md) and the family ledger in
+`config/hardware-support.json` (implementation tiers are independent of report
+status).
+
+The DDX/CCE/Mesa path uses live bring-up, submission/idle checks and quarantine. Historical packet and pixel comparisons are validation diagnostics, not a tester admission requirement. Remaining unported features are not enabled by this amendment.

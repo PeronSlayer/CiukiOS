@@ -60,6 +60,8 @@
  * No upstream code copied; keep command deadlines and retained quarantine.
  * SPDX-License-Identifier: GPL-2.0-only */
 #include <ciuki/kernel.h>
+#include <ciuki/kpages.h>
+#include <ciuki/boot_buffers.h>
 #include <ciuki/abi.h>
 #include <ciuki/cpu.h>
 #include <ciuki/arch.h>
@@ -140,7 +142,7 @@ struct controller {
     uint8_t init_status;
 };
 struct poll_deadline { uint64_t end; unsigned polls; };
-static struct controller native;
+static struct controller *native_storage;
 static unsigned input_sleep_mode;
 #pragma weak biosvm_input_power_pause
 extern bool dosvm_fullscreen_input(uint16_t,uint16_t,int32_t) __attribute__((weak));
@@ -170,14 +172,16 @@ unsigned input_lock_leds(void) { return lock_leds; }
 static void keyboard_preferences_service(void);
 void input_devices_snapshot(struct input_devices *out)
 {
+    if (!native_storage) { memset(out,0,sizeof(*out)); return; }
     uint32_t f = irq_save();
-    bool active = native.stats.active && !native.stats.quarantined;
-    *out = (struct input_devices){ .ps2 = active && !native.stats.firmware ? 2 : 0,
-        .firmware = active && native.stats.firmware ? 2 : 0, .usb = usb_devices };
+    bool active = native_storage->stats.active && !native_storage->stats.quarantined;
+    *out = (struct input_devices){ .ps2 = active && !native_storage->stats.firmware ? 2 : 0,
+        .firmware = active && native_storage->stats.firmware ? 2 : 0, .usb = usb_devices };
     irq_restore(f);
 }
 void input_devices_changed(enum input_source source, bool attached)
 {
+    if (!native_storage) return;
     uint32_t f = irq_save();
     if (source == INPUT_USB) {
         if (attached) usb_devices++;
@@ -194,7 +198,14 @@ void input_devices_changed(enum input_source source, bool attached)
 /* One runtime-selected fixture, separate from the native controller and
  * its physical leases. Its queue exceeds kheap's 2040-byte payload limit;
  * reserve private storage instead of making an impossible heap request. */
-static struct controller fixture_storage;
+static struct controller *fixture_backing;
+int i8042_buffers_reserve(void)
+{
+    if (!native_storage) native_storage=kpages_alloc(sizeof(*native_storage));
+    if (!native_storage) return -ENOMEM;
+    if (!fixture_backing) fixture_backing=kpages_alloc(sizeof(*fixture_backing));
+    return fixture_backing ? 0 : -ENOMEM;
+}
 static struct controller *fixture;
 
 /* Set-2 wire positions -> the public set-1 positions. Checked against
@@ -260,7 +271,7 @@ static void queue_event(struct controller *c, uint16_t type, uint16_t code, int3
         .flags = type == INPUT_RESYNC ? INPUT_F_RESYNC : 0, .lost_count = lost };
     q->tail = (q->tail + 1) % INPUT_CAPACITY;
     q->stats.pending++;
-    if (c == &native && net_input_changed) net_input_changed();
+    if (c == native_storage && net_input_changed) net_input_changed();
 }
 static void queue_resync(struct controller *c, uint64_t tick)
 {
@@ -270,7 +281,7 @@ static void queue_resync(struct controller *c, uint64_t tick)
     q->stats.state_lost = true;
     q->head = q->tail = q->stats.pending = 0;
     c->touchpad.tap = false;
-    if (c==&native && dosvm_fullscreen_input) dosvm_fullscreen_input(INPUT_RESYNC,0,0);
+    if (c==native_storage && dosvm_fullscreen_input) dosvm_fullscreen_input(INPUT_RESYNC,0,0);
     queue_event(c, INPUT_RESYNC, 0, (int32_t)q->stats.buttons, tick, q->stats.overflow);
 }
 /* --- sec-k07 (begin): trusted secure attention and input domains ---
@@ -304,8 +315,9 @@ void input_secure_stats(uint64_t *discarded, uint64_t *attentions)
  * never reach the logon UI); both sides restart from one RESYNC. */
 void input_secure_domain(bool trusted, uint32_t attention)
 {
+    if (!native_storage) return;
     uint32_t f = irq_save();
-    struct input_queue *q = &native.queue;
+    struct input_queue *q = &native_storage->queue;
     if (secure_trusted != trusted) {
         secure_trusted = trusted;
         /* fx-dinputdirect: the trusted console takes the mouse back first. */
@@ -316,11 +328,11 @@ void input_secure_domain(bool trusted, uint32_t attention)
         secure_discarded += q->stats.pending;
         q->head = q->tail = q->stats.pending = 0;
         q->stats.resync++;
-        queue_event(&native, INPUT_RESYNC, 0, (int32_t)q->stats.buttons, g_ticks, q->stats.overflow);
+        queue_event(native_storage, INPUT_RESYNC, 0, (int32_t)q->stats.buttons, g_ticks, q->stats.overflow);
     }
     if (attention && trusted) {
-        if (q->stats.pending == INPUT_CAPACITY) queue_resync(&native, g_ticks);
-        queue_event(&native, INPUT_ATTENTION, (uint16_t)attention, 0, g_ticks, 0);
+        if (q->stats.pending == INPUT_CAPACITY) queue_resync(native_storage, g_ticks);
+        queue_event(native_storage, INPUT_ATTENTION, (uint16_t)attention, 0, g_ticks, 0);
         secure_attentions++;
     }
     irq_restore(f);
@@ -351,6 +363,7 @@ static bool secure_attention(struct controller *c, uint16_t code, int32_t value)
 extern bool selftest_active(void) __attribute__((weak));
 int input_selftest_attention(void)
 {
+    if (!native_storage) return -ENOMEM;
     if (!selftest_active || !selftest_active()) return -EPERM;
     if (!security_attention_armed || !security_attention_armed() || !security_attention_physical) return -ENOENT;
     klog("[input] self-test secure attention");
@@ -391,11 +404,11 @@ static bool coalesce_repeat(struct controller *c, uint16_t code)
 static bool enqueue(struct controller *c, uint16_t type, uint16_t code, int32_t value, uint64_t tick)
 {
     /* sec-k07: a trusted console never feeds a DOS full-screen guest. */
-    if (c==&native && dosvm_fullscreen_input && !secure_trusted && dosvm_fullscreen_input(type,code,value)) return false;
+    if (c==native_storage && dosvm_fullscreen_input && !secure_trusted && dosvm_fullscreen_input(type,code,value)) return false;
     /* fx-dinputdirect: mouse input of a full-screen lease holder that has the
      * pointer captured goes to it here (proc/lease_input.c); never with the
      * trusted console, never from another controller. */
-    if (c==&native && lease_input_divert && !secure_trusted && lease_input_divert(type,code,value,tick)) return false;
+    if (c==native_storage && lease_input_divert && !secure_trusted && lease_input_divert(type,code,value,tick)) return false;
     /* The firmware backend queues its own TEXT apart from the key record
      * (input_firmware_event): its repeats are not folded. */
     bool fold_text = c->queue.fold_text;
@@ -409,14 +422,14 @@ static bool enqueue(struct controller *c, uint16_t type, uint16_t code, int32_t 
     queue_event(c, type, code, value, tick, 0);
     /* fx-nsresponsive: wake the desktop's input reader above a busy focused
      * client (core/task.c task_input_raw; ReactOS RIT, Win95 VMOUSE). */
-    if (c==&native && task_input_raw) task_input_raw();
+    if (c==native_storage && task_input_raw) task_input_raw();
     /* fx-t31-ui: the hardware pointer follows the motion now, not at the
      * desktop's next frame (Windows 3.1 DDK MoveCursor: mouse-interrupt
      * time); drivers/pointer_track.c. */
-    if (c==&native && type==INPUT_REL && code<=INPUT_Y && pointer_track_motion)
+    if (c==native_storage && type==INPUT_REL && code<=INPUT_Y && pointer_track_motion)
         pointer_track_motion(code==INPUT_Y, value, c->queue.sequence);
     /* fx-usbhid: an absolute pointer moves the hardware pointer the same way. */
-    if (c==&native && type==INPUT_POINTER_ABS && pointer_track_motion)
+    if (c==native_storage && type==INPUT_POINTER_ABS && pointer_track_motion)
         pointer_track_motion(PTRACK_ABSOLUTE, value, c->queue.sequence);
     return false;
 }
@@ -431,7 +444,7 @@ static void key_emit(struct controller *c, uint16_t code, bool down, uint64_t ti
         value = 2;
     } else {
         q->down[code] = down;
-        if (c == &native && down) {
+        if (c == native_storage && down) {
             if (code == 0x3a) lock_leds ^= 4;
             else if (code == 0x45) lock_leds ^= 2;
             else if (code == 0x46) lock_leds ^= 1;
@@ -442,8 +455,8 @@ static void key_emit(struct controller *c, uint16_t code, bool down, uint64_t ti
     /* fx-hungdump: Alt+SysRq+T / +W request a task dump; only the command
      * key's own press, repeats and release are withheld from the queue
      * (never Ctrl, Alt or Del: the secure attention below sees them all). */
-    if (c == &native && hungtask_sysrq_key && hungtask_sysrq_key(code, value)) return;
-    if (c == &native && secure_attention(c, code, value)) return; /* sec-k07 */
+    if (c == native_storage && hungtask_sysrq_key && hungtask_sysrq_key(code, value)) return;
+    if (c == native_storage && secure_attention(c, code, value)) return; /* sec-k07 */
     enqueue(c, INPUT_KEY, code, value, tick);   /* fx-gamekeys: a folded repeat drops its TEXT */
     if (down && !c->stats.firmware) {
         char ch = input_unshifted(code);
@@ -487,7 +500,7 @@ static void keyboard_overrun(struct controller *c, uint64_t tick)
     q->extended = q->breaking = false;
     keys_forget(c);
     if (q->stats.pending + 1 >= INPUT_CAPACITY) { queue_resync(c, tick); return; }
-    if (c == &native && dosvm_fullscreen_input) dosvm_fullscreen_input(INPUT_RESYNC, 0, 0);
+    if (c == native_storage && dosvm_fullscreen_input) dosvm_fullscreen_input(INPUT_RESYNC, 0, 0);
     q->stats.resync++;
     uint32_t f = irq_save();
     queue_event(c, INPUT_RESYNC, 0, (int32_t)q->stats.buttons, tick, q->stats.overflow);
@@ -513,16 +526,17 @@ static void usb_event_drop(const char *reason, uint16_t type, uint16_t code,
 void input_hid_event(uint16_t type, uint16_t code, int32_t value, uint32_t device,
                      gen_t generation, uint64_t tick)
 {
+    if (!native_storage) return;
     if (!generation || !device || device>CIUKI_JOYSTICK_LAST ||
         type<INPUT_USAGE || type>INPUT_DEVICE || drivers_input_firmware()) return;
     uint32_t f=irq_save();
-    native.event_source=device>=CIUKI_GAMEPORT_FIRST ? INPUT_NATIVE : INPUT_USB; native.event_generation=generation;
+    native_storage->event_source=device>=CIUKI_GAMEPORT_FIRST ? INPUT_NATIVE : INPUT_USB; native_storage->event_generation=generation;
     /* HID extension has its own logical identity; DOS projection is separate. */
-    if (native.queue.stats.pending==INPUT_CAPACITY) queue_resync(&native,tick);
-    queue_event(&native,type,code,value,tick,0);
-    struct input_event *e=&native.queue.ring[(native.queue.tail+INPUT_CAPACITY-1)%INPUT_CAPACITY];
+    if (native_storage->queue.stats.pending==INPUT_CAPACITY) queue_resync(native_storage,tick);
+    queue_event(native_storage,type,code,value,tick,0);
+    struct input_event *e=&native_storage->queue.ring[(native_storage->queue.tail+INPUT_CAPACITY-1)%INPUT_CAPACITY];
     e->device=device;
-    native.event_source=0; native.event_generation=0;
+    native_storage->event_source=0; native_storage->event_generation=0;
     irq_restore(f);
 }
 /* fx-rclick: pointer buttons follow each device's own transitions, never
@@ -593,8 +607,9 @@ static void pointer_device_buttons(struct controller *c, uint8_t *held, unsigned
  * before every divert) and is not touched here. Called with IRQs disabled. */
 void input_lease_handback(uint16_t code, bool down, uint64_t tick)
 {
+    if (!native_storage) return;
     if (secure_trusted || code > INPUT_MIDDLE) return;
-    enqueue(&native, INPUT_BTN, code, down ? 1 : 0, tick);
+    enqueue(native_storage, INPUT_BTN, code, down ? 1 : 0, tick);
 }
 /* fx-phantomclick: true while the desktop's own queue still holds a button
  * transition (or a resync, which carries the button state) the desktop has
@@ -605,8 +620,9 @@ void input_lease_handback(uint16_t code, bool down, uint64_t tick)
  * oldest, for the hung-task scan's desktop check. */
 unsigned input_pending_age(uint64_t now, uint64_t *age_ms)
 {
+    if (!native_storage) { if (age_ms) *age_ms=0; return 0; }
     uint32_t f = irq_save();
-    const struct input_queue *q = &native.queue;
+    const struct input_queue *q = &native_storage->queue;
     unsigned n = q->stats.pending;
     uint64_t tick = n ? q->ring[q->head].tick : now;
     irq_restore(f);
@@ -615,7 +631,8 @@ unsigned input_pending_age(uint64_t now, uint64_t *age_ms)
 }
 bool input_buttons_pending(void)
 {
-    const struct input_queue *q = &native.queue;
+    if (!native_storage) return false;
+    const struct input_queue *q = &native_storage->queue;
     for (unsigned k = 0, i = q->head; k < q->stats.pending; k++, i = (i + 1) % INPUT_CAPACITY) {
         const struct input_event *e = &q->ring[i];
         if ((e->type == INPUT_BTN && e->code <= INPUT_MIDDLE) || e->type == INPUT_RESYNC) return true;
@@ -624,22 +641,23 @@ bool input_buttons_pending(void)
 }
 static void input_external_event(uint16_t type, uint16_t code, int32_t value, gen_t generation, uint64_t tick, bool serial)
 {
+    if (!native_storage) return;
     const char *drop = !generation ? "generation" :
         !serial && drivers_input_firmware() ? "firmware_policy" : 0;
     if (drop) { usb_event_drop(drop,type,code,value,generation); return; }
     bool masked = false; unsigned masked_refs = 0, masked_native = 0, masked_merged = 0;
     uint32_t f = irq_save();
-    struct input_queue *q = &native.queue;
-    native.event_source = serial ? INPUT_NATIVE : INPUT_USB; native.event_generation = generation;
+    struct input_queue *q = &native_storage->queue;
+    native_storage->event_source = serial ? INPUT_NATIVE : INPUT_USB; native_storage->event_generation = generation;
     if (type == INPUT_KEY && code < ARRAY_SIZE(q->down) && code) {
         uint8_t *refs = &q->usb_keys[code];
         if (value == 1 && *refs < 255) {
             bool held = q->down[code]; (*refs)++;
-            if (!held) key_emit(&native, code, true, tick);
+            if (!held) key_emit(native_storage, code, true, tick);
         } else if (value == 0 && *refs) {
             (*refs)--;
-            if (!*refs && !q->native_down[code]) key_emit(&native, code, false, tick);
-        } else if (value == 2 && *refs) key_emit(&native, code, true, tick);
+            if (!*refs && !q->native_down[code]) key_emit(native_storage, code, false, tick);
+        } else if (value == 2 && *refs) key_emit(native_storage, code, true, tick);
         else drop = value == 1 ? "key_refcount" : value == 0 ? "unbalanced_release" :
                     value == 2 ? "repeat_without_press" : "key_value";
     } else if (type == INPUT_KEY) {
@@ -649,17 +667,17 @@ static void input_external_event(uint16_t type, uint16_t code, int32_t value, ge
         masked_native = q->native_buttons; masked_merged = q->stats.buttons;
         if (value && *refs < 255) {
             (*refs)++;
-            masked = pointer_transition(&native, code, true, tick);
+            masked = pointer_transition(native_storage, code, true, tick);
         } else if (!value && *refs) {
             (*refs)--;
-            (void)pointer_transition(&native, code, false, tick);
+            (void)pointer_transition(native_storage, code, false, tick);
         } else drop = value ? "button_refcount" : "unbalanced_release";
         masked_refs = *refs;
     } else if (type == INPUT_REL && code <= INPUT_HWHEEL && value)   /* fx-usbhid: HWHEEL */
-        enqueue(&native, INPUT_REL, code, value, tick);
+        enqueue(native_storage, INPUT_REL, code, value, tick);
     else if (type == INPUT_POINTER_ABS && !code)   /* fx-usbhid: USB tablets */
-        enqueue(&native, INPUT_POINTER_ABS, 0, value, tick);
-    native.event_source = 0; native.event_generation = 0;
+        enqueue(native_storage, INPUT_POINTER_ABS, 0, value, tick);
+    native_storage->event_source = 0; native_storage->event_generation = 0;
     irq_restore(f);
     /* Diagnostics must not hold the queue's IRQ exclusion across serial I/O. */
     if (drop) usb_event_drop(drop,type,code,value,generation);
@@ -845,42 +863,46 @@ static bool dequeue(struct controller *c, struct input_event *out)
 static void input_retry(void);
 bool input_read(struct input_event *out)
 {
+    if (!native_storage) return false;
     input_retry();
     keyboard_preferences_service();
     uint32_t f = irq_save();
-    touchpad_flush(&native, g_ticks);
-    mouse_expire(&native, g_ticks);
+    touchpad_flush(native_storage, g_ticks);
+    mouse_expire(native_storage, g_ticks);
     irq_restore(f);
     ps2_resync_flush();
-    return dequeue(&native, out);
+    return dequeue(native_storage, out);
 }
 /* sec-k07: dequeue only while the queue feeds the caller's domain, in the
  * same IRQ-exclusive interval as the domain test (input_read may yield). */
 bool input_read_domain(struct input_event *out, bool trusted)
 {
+    if (!native_storage) return false;
     if (!out) return false;
     input_retry();
     keyboard_preferences_service();
     uint32_t f = irq_save();
-    touchpad_flush(&native, g_ticks);
-    mouse_expire(&native, g_ticks);
-    bool have = secure_trusted == trusted && dequeue(&native, out);
+    touchpad_flush(native_storage, g_ticks);
+    mouse_expire(native_storage, g_ticks);
+    bool have = secure_trusted == trusted && dequeue(native_storage, out);
     irq_restore(f);
     ps2_resync_flush();
     return have;
 }
 void input_snapshot(struct input_stats *out)
 {
+    if (!native_storage) { memset(out,0,sizeof(*out)); return; }
     if (!out) return;
     uint32_t f = irq_save();
-    *out = native.queue.stats;
+    *out = native_storage->queue.stats;
     irq_restore(f);
 }
 void input_key_snapshot(struct input_key_stats *out)
 {
+    if (!native_storage) { memset(out,0,sizeof(*out)); return; }
     if (!out) return;
     uint32_t f = irq_save();
-    const struct input_stats *q = &native.queue.stats;
+    const struct input_stats *q = &native_storage->queue.stats;
     *out = (struct input_key_stats){ .presses = q->presses, .releases = q->releases,
         .repeats = q->repeats, .coalesced = q->coalesced, .overruns = q->overruns,
         .resync = q->resync, .overflow = q->overflow, .forgotten = q->forgotten,
@@ -1067,7 +1089,7 @@ static void capture(struct controller *c, uint8_t status, uint8_t b)
  * clears OBF. Only the data read must have one owner. */
 static bool irq_path_live(const struct controller *c)
 {
-    return c == &native && c->accepting;
+    return c == native_storage && c->accepting;
 }
 
 static bool capture_one(struct controller *c, bool discard)
@@ -1235,30 +1257,31 @@ static int device_command(struct controller *c, bool aux, uint8_t b, uint64_t ou
 static void quarantine(struct controller *, int);
 static int keyboard_program(unsigned repeat, unsigned leds)
 {
-    if (!native.stats.active || native.stats.firmware || native.stats.quarantined)
+    if (!native_storage->stats.active || native_storage->stats.firmware || native_storage->stats.quarantined)
         return 0; /* preference remains usable by USB and a later activation */
     if (!(read_eflags() & 0x200) || !g_current) return -EINVAL;
-    kmutex_lock(&native.mutex);
+    kmutex_lock(&native_storage->mutex);
     int err = 0;
-    if (native.stats.active && !native.stats.quarantined) {
-        uint64_t end = native.io->now(native.io_arg) + I8042_REPLY_MS * 4;
+    if (native_storage->stats.active && !native_storage->stats.quarantined) {
+        uint64_t end = native_storage->io->now(native_storage->io_arg) + I8042_REPLY_MS * 4;
         if (repeat != programmed_repeat) {
-            err = device_command(&native, false, 0xf3, end);
-            if (!err) err = device_command(&native, false, (uint8_t)repeat, end);
+            err = device_command(native_storage, false, 0xf3, end);
+            if (!err) err = device_command(native_storage, false, (uint8_t)repeat, end);
             if (!err) programmed_repeat = repeat;
         }
         if (!err && leds != programmed_leds) {
-            err = device_command(&native, false, 0xed, end);
-            if (!err) err = device_command(&native, false, (uint8_t)leds, end);
+            err = device_command(native_storage, false, 0xed, end);
+            if (!err) err = device_command(native_storage, false, (uint8_t)leds, end);
             if (!err) programmed_leds = leds;
         }
     }
-    if(err)quarantine(&native,err);
-    kmutex_unlock(&native.mutex);
+    if(err)quarantine(native_storage,err);
+    kmutex_unlock(&native_storage->mutex);
     return err;
 }
 int input_keyboard_settings(const struct ciuki_keyboard_settings *s)
 {
+    if (!native_storage) return -ENOMEM;
     if (!s || s->version != 1 || s->size != sizeof(*s) || s->delay > 3 || s->speed > 31)
         return -EINVAL;
     keyboard_policy_requested=true;repeat_delay=s->delay;repeat_speed=s->speed;
@@ -1272,9 +1295,9 @@ static void keyboard_preferences_service(void)
     /* Desktop's first explicit policy request initializes the default LEDs.
      * An ordinary read with no lock change must not start a transaction. */
     if ((!keyboard_policy_requested && !lock_leds && programmed_leds==~0u) ||
-        (attempted_leds==lock_leds && attempted_generation==native.stats.generation) ||
-        !native.stats.active || native.stats.firmware || native.stats.quarantined) return;
-    attempted_leds=lock_leds;attempted_generation=native.stats.generation;
+        (attempted_leds==lock_leds && attempted_generation==native_storage->stats.generation) ||
+        !native_storage->stats.active || native_storage->stats.firmware || native_storage->stats.quarantined) return;
+    attempted_leds=lock_leds;attempted_generation=native_storage->stats.generation;
     (void)keyboard_program((repeat_delay << 5) | typematic_rate(repeat_speed), lock_leds);
 }
 
@@ -1334,10 +1357,11 @@ void i8042_init_format(char out[I8042_INIT_LINE], unsigned index,
 
 bool i8042_init_record(unsigned index, struct i8042_init_record *out)
 {
+    if (!native_storage) return false;
     if (!out) return false;
     uint32_t f = irq_save();
-    bool have = !native.stats.firmware && index < native.init_count;
-    if (have) *out = native.init_records[index];
+    bool have = !native_storage->stats.firmware && index < native_storage->init_count;
+    if (have) *out = native_storage->init_records[index];
     irq_restore(f);
     return have;
 }
@@ -1504,13 +1528,13 @@ static int init_aux_test(struct controller *c, uint64_t end)
 
 static void quarantine(struct controller *c, int err)
 {
-    bool active = c == &native && c->stats.active;
+    bool active = c == native_storage && c->stats.active;
     c->accepting = c->stats.active = false;
     c->stats.pending_command = false;
     c->stats.last_error = err;
     c->stats.quarantined = true;
     if (active) input_devices_changed(c->stats.firmware ? INPUT_FIRMWARE : INPUT_NATIVE, false);
-    if (c != &native) return;           /* fixtures own no physical resources */
+    if (c != native_storage) return;           /* fixtures own no physical resources */
     pic_mask(1);
     pic_mask(12);
     irq_set_handler(1, 0);
@@ -1543,20 +1567,20 @@ static void input_work(void *arg)
     (void)arg;
     uint32_t f = irq_save();
     if (raw_lost) {
-        if (native.accepting && raw_generation == native.stats.generation) {
+        if (native_storage->accepting && raw_generation == native_storage->stats.generation) {
             /* fx-dukekeys: after a raw FIFO cut its remaining prefix is
              * uncertain too. Do not replay an old make after RESYNC has
              * released it. Drop that prefix, then resume with fresh bytes. */
             uint64_t lost = (uint64_t)raw_lost + raw_count;
             raw_read = raw_count = 0;
-            native.queue.mouse_pos = 0;
-            native.queue.extended = native.queue.breaking = false;
-            native.queue.pause_pos = 0;
-            touchpad_loss(&native);
-            keys_forget(&native);   /* fx-gamekeys */
-            native.queue.stats.overflow += lost;
-            native.queue.stats.bytes += lost;
-            queue_resync(&native, g_ticks);
+            native_storage->queue.mouse_pos = 0;
+            native_storage->queue.extended = native_storage->queue.breaking = false;
+            native_storage->queue.pause_pos = 0;
+            touchpad_loss(native_storage);
+            keys_forget(native_storage);   /* fx-gamekeys */
+            native_storage->queue.stats.overflow += lost;
+            native_storage->queue.stats.bytes += lost;
+            queue_resync(native_storage, g_ticks);
         }
         raw_lost = 0;
     }
@@ -1570,8 +1594,8 @@ static void input_work(void *arg)
     }
     bool more = raw_count != 0;
     irq_restore(f);
-    if (have && native.accepting && generation == native.stats.generation)
-        capture_at(&native, status, byte, tick);
+    if (have && native_storage->accepting && generation == native_storage->stats.generation)
+        capture_at(native_storage, status, byte, tick);
     if (more) kwork_queue(input_work, 0);
 }
 
@@ -1584,19 +1608,19 @@ static void input_irq(struct trap_frame *tf)
 {
     (void)tf;
     if (crit_label) crit_label("i8042_irq");
-    if (!native.accepting || native.stats.quarantined || !claims_active(&native)) return;
-    uint8_t status = read_port(&native, STATUS_PORT);
+    if (!native_storage->accepting || native_storage->stats.quarantined || !claims_active(native_storage)) return;
+    uint8_t status = read_port(native_storage, STATUS_PORT);
     if (!(status & OBF)) return;
-    uint8_t byte = read_port(&native, DATA_PORT);
-    if (raw_generation != native.stats.generation) {
-        raw_generation = native.stats.generation; raw_read = raw_count = raw_lost = 0;
+    uint8_t byte = read_port(native_storage, DATA_PORT);
+    if (raw_generation != native_storage->stats.generation) {
+        raw_generation = native_storage->stats.generation; raw_read = raw_count = raw_lost = 0;
     }
     if (raw_count == ARRAY_SIZE(raw_input)) { if (raw_lost != UINT32_MAX) raw_lost++; }
     else {
         unsigned at = (raw_read + raw_count) % ARRAY_SIZE(raw_input);
         raw_input[at].status = status; raw_input[at].byte = byte;
-        raw_input[at].generation = native.stats.generation;
-        raw_input[at].tick = native.io->now(native.io_arg); raw_count++;
+        raw_input[at].generation = native_storage->stats.generation;
+        raw_input[at].tick = native_storage->io->now(native_storage->io_arg); raw_count++;
     }
     kwork_queue(input_work, 0); /* coalesced; dispatcher owns EOI */
 }
@@ -1673,255 +1697,262 @@ static void controller_init(struct controller *c, const struct i8042_test_io *io
 
 int i8042_init(void)
 {
+    if (!native_storage) return -ENOMEM;
     if (!(read_eflags() & 0x200) || !g_current) return -EINVAL;
     /* The boot activation owner resolves provenance and firmware failure
      * before native claims. Hardware sequencing below is unchanged. */
     if (drivers_input_firmware()) {
-        native.stats.firmware = true;
-        if (native.stats.quarantined || biosvm_backend_state() == BIOSVM_DISABLED_BACKEND)
+        native_storage->stats.firmware = true;
+        if (native_storage->stats.quarantined || biosvm_backend_state() == BIOSVM_DISABLED_BACKEND)
             return -I8042_EIO;
-        return native.stats.active ? 0 : -ENOSYS;
+        return native_storage->stats.active ? 0 : -ENOSYS;
     }
-    if (native.stats.quarantined) return -I8042_EIO;
-    if (native.stats.active) return claims_active(&native) ? 0 : -EINVAL;
-    if (!native.initialized) controller_init(&native, &physical_io, 0);
-    kmutex_lock(&native.mutex);
+    if (native_storage->stats.quarantined) return -I8042_EIO;
+    if (native_storage->stats.active) return claims_active(native_storage) ? 0 : -EINVAL;
+    if (!native_storage->initialized) controller_init(native_storage, &physical_io, 0);
+    kmutex_lock(&native_storage->mutex);
     /* Recheck after a contended mutex: another activation may have finished
      * or failed while this caller was asleep. */
-    if (native.stats.active || native.stats.quarantined) {
-        int result = native.stats.quarantined ? -I8042_EIO : (claims_active(&native) ? 0 : -EINVAL);
-        kmutex_unlock(&native.mutex);
+    if (native_storage->stats.active || native_storage->stats.quarantined) {
+        int result = native_storage->stats.quarantined ? -I8042_EIO : (claims_active(native_storage) ? 0 : -EINVAL);
+        kmutex_unlock(&native_storage->mutex);
         return result;
     }
-    int err = acquire(&native);
-    if (err) { kmutex_unlock(&native.mutex); return err; }
-    native.stats.generation = gen_alloc();
-    if (!native.stats.generation) {
-        quarantine(&native, -ENOSPC);
-        kmutex_unlock(&native.mutex);
+    int err = acquire(native_storage);
+    if (err) { kmutex_unlock(&native_storage->mutex); return err; }
+    native_storage->stats.generation = gen_alloc();
+    if (!native_storage->stats.generation) {
+        quarantine(native_storage, -ENOSPC);
+        kmutex_unlock(&native_storage->mutex);
         return -ENOSPC;
     }
     uint64_t start = physical_now(0), end = start + I8042_SETUP_MS;
     /* IBM controller command-byte bits 0/1 gate IRQs; AD/A7 inhibit the
      * interfaces. Keep PIC lines open across clean stop/reactivation. */
     uint8_t cfg = 0, reply = 0;
-    init_begin(&native, I8042_INIT_FLUSH, 0xAD);
-    err = init_ctl_write(&native, 0xAD, end);
-    if (!err) err = init_ctl_write(&native, 0xA7, end);
-    if (!err) err = init_idle(&native, end);
-    init_finish(&native, err);
+    init_begin(native_storage, I8042_INIT_FLUSH, 0xAD);
+    err = init_ctl_write(native_storage, 0xAD, end);
+    if (!err) err = init_ctl_write(native_storage, 0xA7, end);
+    if (!err) err = init_idle(native_storage, end);
+    init_finish(native_storage, err);
     if (!err) {
-        init_begin(&native, I8042_INIT_CONFIG_READ, 0x20);
-        err = init_config_read(&native, &cfg, end);
-        native.stats.initial_config = cfg;
-        init_finish(&native, err);
+        init_begin(native_storage, I8042_INIT_CONFIG_READ, 0x20);
+        err = init_config_read(native_storage, &cfg, end);
+        native_storage->stats.initial_config = cfg;
+        init_finish(native_storage, err);
     }
     cfg = (cfg | DISABLED) & ~(IRQ_BITS | TRANSLATE);
     if (!err) {
-        init_begin(&native, I8042_INIT_CONFIG_WRITE, 0x60);
-        err = init_config_write(&native, cfg, end, false);
-        init_finish(&native, err);
+        init_begin(native_storage, I8042_INIT_CONFIG_WRITE, 0x60);
+        err = init_config_write(native_storage, cfg, end, false);
+        init_finish(native_storage, err);
     }
     if (!err) {
-        init_begin(&native, I8042_INIT_SELF_TEST, 0xAA);
-        err = controller_reply(&native, 0xAA, &reply, end);
+        init_begin(native_storage, I8042_INIT_SELF_TEST, 0xAA);
+        err = controller_reply(native_storage, 0xAA, &reply, end);
         if (!err && reply != 0x55) err = -I8042_EIO;
-        init_finish(&native, err);
+        init_finish(native_storage, err);
     }
     if (!err) {
-        init_begin(&native, I8042_INIT_CONFIG_WRITE, 0x60);
+        init_begin(native_storage, I8042_INIT_CONFIG_WRITE, 0x60);
         /* AA can reset CTR and re-enable ports. Inhibit again before reading
          * the configuration; verify its actual nontranslated/IRQ-off state. */
-        err = init_ctl_write(&native, 0xAD, end);
-        if (!err) err = init_ctl_write(&native, 0xA7, end);
-        if (!err) err = init_config_write(&native, cfg, end, true);
-        init_finish(&native, err);
+        err = init_ctl_write(native_storage, 0xAD, end);
+        if (!err) err = init_ctl_write(native_storage, 0xA7, end);
+        if (!err) err = init_config_write(native_storage, cfg, end, true);
+        init_finish(native_storage, err);
     }
     if (!err) {
-        init_begin(&native, I8042_INIT_IFACE_KBD, 0xAB);
-        err = init_iface_test(&native, 0xAB, &reply, end);
-        init_finish(&native, err);
+        init_begin(native_storage, I8042_INIT_IFACE_KBD, 0xAB);
+        err = init_iface_test(native_storage, 0xAB, &reply, end);
+        init_finish(native_storage, err);
     }
     if (!err) {
-        init_begin(&native, I8042_INIT_IFACE_AUX, 0xA9);
-        err = init_aux_test(&native, end);
-        init_finish(&native, err);
+        init_begin(native_storage, I8042_INIT_IFACE_AUX, 0xA9);
+        err = init_aux_test(native_storage, end);
+        init_finish(native_storage, err);
     }
     cfg &= ~DISABLED;
     if (!err) {
-        init_begin(&native, I8042_INIT_ENABLE, 0x60);
-        err = init_config_write(&native, cfg, end, false);
-        if (!err) err = init_ctl_write(&native, 0xAE, end);
-        if (!err) err = init_ctl_write(&native, 0xA8, end);
-        if (!err) err = init_idle(&native, end);
-        init_finish(&native, err);
+        init_begin(native_storage, I8042_INIT_ENABLE, 0x60);
+        err = init_config_write(native_storage, cfg, end, false);
+        if (!err) err = init_ctl_write(native_storage, 0xAE, end);
+        if (!err) err = init_ctl_write(native_storage, 0xA8, end);
+        if (!err) err = init_idle(native_storage, end);
+        init_finish(native_storage, err);
     }
     if (!err) {
-        init_begin(&native, I8042_INIT_RESET_KBD, 0xF5);
-        err = init_device(&native, false, 0xF5, end, 0); /* disable scanning */
-        if (!err) err = init_device(&native, false, 0xF0, end, 0);
-        if (!err) err = init_device(&native, false, 0x02, end, 0); /* raw set 2 */
-        init_finish(&native, err);
+        init_begin(native_storage, I8042_INIT_RESET_KBD, 0xF5);
+        err = init_device(native_storage, false, 0xF5, end, 0); /* disable scanning */
+        if (!err) err = init_device(native_storage, false, 0xF0, end, 0);
+        if (!err) err = init_device(native_storage, false, 0x02, end, 0); /* raw set 2 */
+        init_finish(native_storage, err);
     }
     if (!err) {
-        init_begin(&native, I8042_INIT_RESET_AUX, 0xF5);
+        init_begin(native_storage, I8042_INIT_RESET_AUX, 0xF5);
         /* F6 defaults do not prove ID 0. Negotiate with reporting disabled;
          * no FF/BAT reset or unproven three-byte fallback. */
-        err = init_device(&native, true, 0xF5, end, 0);
-        if (!err) err = init_device(&native, true, 0xF6, end, 0);
-        if (!err) err = init_mouse_protocol(&native, end);
-        if (!err) err = init_device(&native, true, 0xEA, end, 0); /* stream */
-        if (!err && !native.touchpad.info.protocol)
-            err = init_device(&native, true, 0xE6, end, 0); /* 1:1 */
-        init_finish(&native, err);
+        err = init_device(native_storage, true, 0xF5, end, 0);
+        if (!err) err = init_device(native_storage, true, 0xF6, end, 0);
+        if (!err) err = init_mouse_protocol(native_storage, end);
+        if (!err) err = init_device(native_storage, true, 0xEA, end, 0); /* stream */
+        if (!err && !native_storage->touchpad.info.protocol)
+            err = init_device(native_storage, true, 0xE6, end, 0); /* 1:1 */
+        init_finish(native_storage, err);
     }
     if (!err) {
-        init_begin(&native, I8042_INIT_CONFIG_WRITE, 0x60);
-        err = init_ctl_write(&native, 0xAD, end);
-        if (!err) err = init_ctl_write(&native, 0xA7, end);
-        if (!err) err = init_config_write(&native, cfg | DISABLED, end, true);
-        init_finish(&native, err);
+        init_begin(native_storage, I8042_INIT_CONFIG_WRITE, 0x60);
+        err = init_ctl_write(native_storage, 0xAD, end);
+        if (!err) err = init_ctl_write(native_storage, 0xA7, end);
+        if (!err) err = init_config_write(native_storage, cfg | DISABLED, end, true);
+        init_finish(native_storage, err);
     }
     if (!err) {
-        init_begin(&native, I8042_INIT_ENABLE, 0x60);
+        init_begin(native_storage, I8042_INIT_ENABLE, 0x60);
         /* Both devices acknowledged F5. Enable/configure, then read back CTR
          * BEFORE F4 allows untagged scans/packets to race that reply. The old
          * last write was unverified and could leave an EC port inhibited. */
-        err = init_config_write(&native, cfg | IRQ_BITS, end, false);
-        if (!err) err = init_ctl_write(&native, 0xAE, end);
-        if (!err) err = init_ctl_write(&native, 0xA8, end);
-        if (!err) err = init_idle(&native, end);
+        err = init_config_write(native_storage, cfg | IRQ_BITS, end, false);
+        if (!err) err = init_ctl_write(native_storage, 0xAE, end);
+        if (!err) err = init_ctl_write(native_storage, 0xA8, end);
+        if (!err) err = init_idle(native_storage, end);
         if (!err) {
-            init_command(&native, 0x20);
-            err = init_config_read(&native, &reply, end);
+            init_command(native_storage, 0x20);
+            err = init_config_read(native_storage, &reply, end);
             if (!err && (reply & (TRANSLATE | DISABLED | IRQ_BITS)) != IRQ_BITS)
                 err = -I8042_EIO;
         }
-        for (unsigned i = 0; !err && i < ARRAY_SIZE(native.handle); i++)
-            err = registry_activate(native.handle[i], native.claim_gen[i]);
-        init_finish(&native, err);
+        for (unsigned i = 0; !err && i < ARRAY_SIZE(native_storage->handle); i++)
+            err = registry_activate(native_storage->handle[i], native_storage->claim_gen[i]);
+        init_finish(native_storage, err);
     }
     if (!err) {
-        init_begin(&native, I8042_INIT_RESET_KBD, 0xF4);
-        err = init_device(&native, false, 0xF4, end, 0);
-        init_finish(&native, err);
+        init_begin(native_storage, I8042_INIT_RESET_KBD, 0xF4);
+        err = init_device(native_storage, false, 0xF4, end, 0);
+        init_finish(native_storage, err);
     }
     if (!err) {
-        init_begin(&native, I8042_INIT_RESET_AUX, 0xF4);
-        err = init_device(&native, true, 0xF4, end, 0);
-        init_finish(&native, err);
+        init_begin(native_storage, I8042_INIT_RESET_AUX, 0xF4);
+        err = init_device(native_storage, true, 0xF4, end, 0);
+        init_finish(native_storage, err);
     }
     if (!err) {
-        init_begin(&native, I8042_INIT_FLUSH, 0x00); /* status/data only */
-        err = init_idle(&native, end);
-        init_finish(&native, err);
+        init_begin(native_storage, I8042_INIT_FLUSH, 0x00); /* status/data only */
+        err = init_idle(native_storage, end);
+        init_finish(native_storage, err);
     }
-    if (err) quarantine(&native, err);
+    if (err) quarantine(native_storage, err);
     else {
         uint32_t f = irq_save();
-        native.accepting = native.stats.active = true;
+        native_storage->accepting = native_storage->stats.active = true;
         irq_set_handler(1, input_irq);
         irq_set_handler(12, input_irq);
         irq_restore(f);
         pic_unmask(1);
         pic_unmask(12);                 /* PIC service also enables cascade */
     }
-    native.stats.last_elapsed_ms = (uint32_t)(physical_now(0) - start);
-    native.stats.last_error = err;
+    native_storage->stats.last_elapsed_ms = (uint32_t)(physical_now(0) - start);
+    native_storage->stats.last_error = err;
     /* Console/serial latency is outside the hardware transaction deadline. */
     if (!err) input_devices_changed(INPUT_NATIVE, true);
-    for (unsigned i = 0; i < native.init_count; i++) {
+    for (unsigned i = 0; i < native_storage->init_count; i++) {
         char line[I8042_INIT_LINE];
-        i8042_init_format(line, i, &native.init_records[i]);
+        i8042_init_format(line, i, &native_storage->init_records[i]);
         klog("[i8042] %s", line);
     }
-    if (!err && native.touchpad.info.fallback_error)
-        klog("[i8042] touchpad fallback=%d identity=%x", native.touchpad.info.fallback_error,
-             native.touchpad.info.identity);
-    if (!err) klog("[i8042] aux id=%u protocol=%s", native.stats.aux_id,
-                   touchpad_name(&native) ? touchpad_name(&native) :
-                   native.stats.aux_id == 4 ? "explorer" :
-                   native.stats.aux_id == 3 ? "intellimouse" : "ps2");
-    kmutex_unlock(&native.mutex);
+    if (!err && native_storage->touchpad.info.fallback_error)
+        klog("[i8042] touchpad fallback=%d identity=%x", native_storage->touchpad.info.fallback_error,
+             native_storage->touchpad.info.identity);
+    if (!err) klog("[i8042] aux id=%u protocol=%s", native_storage->stats.aux_id,
+                   touchpad_name(native_storage) ? touchpad_name(native_storage) :
+                   native_storage->stats.aux_id == 4 ? "explorer" :
+                   native_storage->stats.aux_id == 3 ? "intellimouse" : "ps2");
+    kmutex_unlock(&native_storage->mutex);
     return err;
 }
 
 static bool idle_proof(int handle, gen_t generation)
 {
     (void)handle; (void)generation;
-    return !native.accepting && !native.stats.pending_command;
+    return !native_storage->accepting && !native_storage->stats.pending_command;
 }
 int i8042_stop(gen_t generation)
 {
-    if (native.stats.firmware) return -ENOSYS; /* persistent BIOS lease */
-    if (!native.stats.active || !gen_matches(native.stats.generation, generation)) return -EINVAL;
+    if (!native_storage) return -ENOMEM;
+    if (native_storage->stats.firmware) return -ENOSYS; /* persistent BIOS lease */
+    if (!native_storage->stats.active || !gen_matches(native_storage->stats.generation, generation)) return -EINVAL;
     if (!(read_eflags() & 0x200) || !g_current) return -EINVAL;
-    kmutex_lock(&native.mutex);
-    if (!native.stats.active || !gen_matches(native.stats.generation, generation) || !claims_active(&native)) {
-        kmutex_unlock(&native.mutex);
+    kmutex_lock(&native_storage->mutex);
+    if (!native_storage->stats.active || !gen_matches(native_storage->stats.generation, generation) || !claims_active(native_storage)) {
+        kmutex_unlock(&native_storage->mutex);
         return -EINVAL;
     }
     programmed_repeat = programmed_leds = ~0u;
-    native.accepting = false;          /* reject submissions before stopping sources */
+    native_storage->accepting = false;          /* reject submissions before stopping sources */
     /* Command-byte IRQ_BITS are cleared and verified below. A latched
      * edge cannot consume controller replies after accepting is clear. */
     irq_set_handler(1, 0);
     irq_set_handler(12, 0);
     uint64_t end = physical_now(0) + I8042_REPLY_MS;
-    int err = controller_write(&native, 0xAD, end);
-    if (!err) err = controller_write(&native, 0xA7, end);
-    if (!err) err = config_write(&native, (native.stats.config | DISABLED) & ~IRQ_BITS, end);
-    struct poll_deadline d = limit(&native, end, I8042_REPLY_MS);
-    if (!err) err = drain(&native, &d, true);
+    int err = controller_write(native_storage, 0xAD, end);
+    if (!err) err = controller_write(native_storage, 0xA7, end);
+    if (!err) err = config_write(native_storage, (native_storage->stats.config | DISABLED) & ~IRQ_BITS, end);
+    struct poll_deadline d = limit(native_storage, end, I8042_REPLY_MS);
+    if (!err) err = drain(native_storage, &d, true);
     uint8_t cfg = 0;
-    if (!err) err = controller_reply(&native, 0x20, &cfg, end);
+    if (!err) err = controller_reply(native_storage, 0x20, &cfg, end);
     if (!err && (cfg & (DISABLED | IRQ_BITS)) != DISABLED) err = -I8042_EIO;
-    d = limit(&native, end, I8042_REPLY_MS);
-    if (!err) err = drain(&native, &d, true);
-    if (!err && (read_port(&native, STATUS_PORT) & (IBF | OBF))) err = -I8042_EIO;
-    for (unsigned i = 0; !err && i < ARRAY_SIZE(native.handle); i++)
-        err = registry_quiesce(native.handle[i], native.claim_gen[i], idle_proof);
-    for (unsigned i = 0; !err && i < ARRAY_SIZE(native.handle); i++) {
-        err = registry_release(native.handle[i], native.claim_gen[i]);
-        if (!err) native.handle[i] = -1;
+    d = limit(native_storage, end, I8042_REPLY_MS);
+    if (!err) err = drain(native_storage, &d, true);
+    if (!err && (read_port(native_storage, STATUS_PORT) & (IBF | OBF))) err = -I8042_EIO;
+    for (unsigned i = 0; !err && i < ARRAY_SIZE(native_storage->handle); i++)
+        err = registry_quiesce(native_storage->handle[i], native_storage->claim_gen[i], idle_proof);
+    for (unsigned i = 0; !err && i < ARRAY_SIZE(native_storage->handle); i++) {
+        err = registry_release(native_storage->handle[i], native_storage->claim_gen[i]);
+        if (!err) native_storage->handle[i] = -1;
     }
-    if (err) quarantine(&native, err);
+    if (err) quarantine(native_storage, err);
     else {
-        native.stats.active = false;
-        native.initialized = false;    /* fresh generation/state on next activation */
+        native_storage->stats.active = false;
+        native_storage->initialized = false;    /* fresh generation/state on next activation */
         input_devices_changed(INPUT_NATIVE, false);
     }
-    kmutex_unlock(&native.mutex);
+    kmutex_unlock(&native_storage->mutex);
     return err;
 }
 
-const char *i8042_backend(void) { return native.stats.firmware ? "firmware" : "native"; }
+const char *i8042_backend(void) {
+    if (!native_storage) return "unavailable"; return native_storage->stats.firmware ? "firmware" : "native"; }
 bool input_power_resume_ready(void)
-{ return !native.stats.quarantined && (!native.stats.firmware || biosvm_backend_state()!=BIOSVM_DISABLED_BACKEND); }
+{
+    if (!native_storage) return false; return !native_storage->stats.quarantined && (!native_storage->stats.firmware || biosvm_backend_state()!=BIOSVM_DISABLED_BACKEND); }
 int input_power_suspend(void)
 {
+    if (!native_storage) return 0;
     if(input_sleep_mode)return -16;
     if(!input_power_resume_ready())return -I8042_EIO;
-    unsigned mode=!native.stats.active ? 1 : native.stats.firmware ? 3 : 2;
-    int e=mode==2 ? i8042_stop(native.stats.generation) :
+    unsigned mode=!native_storage->stats.active ? 1 : native_storage->stats.firmware ? 3 : 2;
+    int e=mode==2 ? i8042_stop(native_storage->stats.generation) :
         mode==3 ? biosvm_input_power_pause ? biosvm_input_power_pause(true) : -ENOSYS : 0;
     if(!e)input_sleep_mode=mode;return e;
 }
 int input_power_resume(void)
 {
+    if (!native_storage) return 0;
     unsigned mode=input_sleep_mode;if(!mode)return 0;int e=0;
     if(mode==2)e=i8042_init();
-    if(mode==3){gen_t generation=native.stats.generation;
+    if(mode==3){gen_t generation=native_storage->stats.generation;
         if(!input_firmware_begin(generation))e=-I8042_EIO;
         int r=biosvm_input_power_pause ? biosvm_input_power_pause(false) : -ENOSYS;if(!e)e=r;}
-    uint32_t flags=irq_save();queue_resync(&native,g_ticks);irq_restore(flags);
+    uint32_t flags=irq_save();queue_resync(native_storage,g_ticks);irq_restore(flags);
     input_sleep_mode=0;return e;
 }
 void i8042_snapshot(struct i8042_stats *out)
 {
+    if (!native_storage) { memset(out,0,sizeof(*out)); return; }
     if (!out) return;
     uint32_t f = irq_save();
-    *out = native.stats;
+    *out = native_storage->stats;
     irq_restore(f);
 }
 
@@ -1929,16 +1960,17 @@ void i8042_snapshot(struct i8042_stats *out)
  * access. Generation/source are immutable for the persistent BIOS lease. */
 bool input_firmware_begin(gen_t generation)
 {
+    if (!native_storage) return false;
     if (!generation || !drivers_input_firmware()) return false;
     uint32_t f = irq_save();
-    if (native.stats.quarantined || (native.stats.active && !native.stats.firmware)) {
+    if (native_storage->stats.quarantined || (native_storage->stats.active && !native_storage->stats.firmware)) {
         irq_restore(f);
         return false;
     }
-    bool attached = !native.stats.active;
-    memset(&native.queue, 0, sizeof(native.queue));
-    native.stats.firmware = native.stats.active = true;
-    native.stats.generation = generation;
+    bool attached = !native_storage->stats.active;
+    memset(&native_storage->queue, 0, sizeof(native_storage->queue));
+    native_storage->stats.firmware = native_storage->stats.active = true;
+    native_storage->stats.generation = generation;
     irq_restore(f);
     if (attached) input_devices_changed(INPUT_FIRMWARE, true);
     return true;
@@ -1946,19 +1978,21 @@ bool input_firmware_begin(gen_t generation)
 
 void input_firmware_loss(uint64_t lost)
 {
+    if (!native_storage) return;
     uint32_t f = irq_save();
-    native.queue.stats.overflow += lost;
+    native_storage->queue.stats.overflow += lost;
     irq_restore(f);
 }
 
 void input_firmware_disable(gen_t generation)
 {
+    if (!native_storage) return;
     uint32_t f = irq_save();
-    bool detached = native.stats.active && native.stats.firmware && gen_matches(native.stats.generation, generation);
-    if (native.stats.firmware && gen_matches(native.stats.generation, generation)) {
-        native.stats.quarantined = true;
-        native.stats.active = false;
-        native.stats.last_error = -I8042_EIO;
+    bool detached = native_storage->stats.active && native_storage->stats.firmware && gen_matches(native_storage->stats.generation, generation);
+    if (native_storage->stats.firmware && gen_matches(native_storage->stats.generation, generation)) {
+        native_storage->stats.quarantined = true;
+        native_storage->stats.active = false;
+        native_storage->stats.last_error = -I8042_EIO;
     }
     irq_restore(f);
     if (detached) input_devices_changed(INPUT_FIRMWARE, false);
@@ -1966,28 +2000,29 @@ void input_firmware_disable(gen_t generation)
 
 void input_firmware_event(const struct fwinput_event *e, gen_t generation)
 {
+    if (!native_storage) return;
     if (!e) return;
     uint32_t f = irq_save();
-    struct input_queue *q = &native.queue;
-    if (!native.stats.firmware || !native.stats.active ||
-        !gen_matches(native.stats.generation, generation)) {
+    struct input_queue *q = &native_storage->queue;
+    if (!native_storage->stats.firmware || !native_storage->stats.active ||
+        !gen_matches(native_storage->stats.generation, generation)) {
         irq_restore(f);
         return;
     }
     switch (e->type) {
     case FWINPUT_KEY:
         if (e->code < ARRAY_SIZE(q->down) && (e->value == 0 || e->value == 1))
-            key_transition(&native, e->code, e->value != 0, e->tick);
+            key_transition(native_storage, e->code, e->value != 0, e->tick);
         else q->stats.errors++;
         break;
     case FWINPUT_TEXT:
         if (e->value > 0 && e->value <= UINT16_MAX)
-            enqueue(&native, INPUT_TEXT, (uint16_t)e->value, 0, e->tick);
+            enqueue(native_storage, INPUT_TEXT, (uint16_t)e->value, 0, e->tick);
         else q->stats.errors++;
         break;
     case FWINPUT_REL:
         if (e->code <= FWINPUT_Y)
-            enqueue(&native, INPUT_REL, e->code == FWINPUT_X ? INPUT_X : INPUT_Y, e->value, e->tick);
+            enqueue(native_storage, INPUT_REL, e->code == FWINPUT_X ? INPUT_X : INPUT_Y, e->value, e->tick);
         else q->stats.errors++;
         break;
     case FWINPUT_BUTTON:
@@ -1996,7 +2031,7 @@ void input_firmware_event(const struct fwinput_event *e, gen_t generation)
             if (!!(q->stats.buttons & mask) == !!e->value) q->stats.duplicates++;
             else {
                 q->stats.buttons ^= mask;
-                enqueue(&native, INPUT_BTN, e->code, e->value, e->tick);
+                enqueue(native_storage, INPUT_BTN, e->code, e->value, e->tick);
             }
         } else q->stats.errors++;
         break;
@@ -2004,7 +2039,7 @@ void input_firmware_event(const struct fwinput_event *e, gen_t generation)
         q->stats.keys_down = 0;
         memset(q->down, 0, sizeof(q->down));
         memset(q->native_down, 0, sizeof(q->native_down));
-        queue_resync(&native, e->tick);
+        queue_resync(native_storage, e->tick);
         break;
     default: q->stats.errors++; break;
     }
@@ -2046,6 +2081,7 @@ static int fault_refused(const char *reason, int err)
 
 int i8042_fault_begin(const struct i8042_test_io *io, void *arg)
 {
+    if (!fixture_backing) return -ENOMEM;
     if (!fault_selected()) {
         /* The loader supplies a byte count, not a terminated string. Keep
          * diagnostics bounded even when the selector itself is invalid. */
@@ -2063,7 +2099,7 @@ int i8042_fault_begin(const struct i8042_test_io *io, void *arg)
     if (fixture) return fault_refused("fixture_present", -EINVAL);
     if (!io || !io->read || !io->write || !io->now || !io->pause)
         return fault_refused("callbacks", -EINVAL);
-    fixture = &fixture_storage;
+    fixture = fixture_backing;
     controller_init(fixture, io, arg);
     fixture->stats.generation = gen_alloc();
     if (!fixture->stats.generation) {

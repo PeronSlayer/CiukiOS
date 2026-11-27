@@ -2,6 +2,8 @@
 /* Backend selection and cyclic DMA ownership.
  * References: docs/design/f4-audio-second-set.md. SPDX-License-Identifier: GPL-2.0-only */
 #include <ciuki/kernel.h>
+#include <ciuki/kpages.h>
+#include <ciuki/boot_buffers.h>
 #include "../probes/play_observer.h"
 #pragma weak play_runtime_audio_discard
 #pragma weak audio_midi_active
@@ -32,7 +34,12 @@ struct playback_aux {
     uint64_t output,played,non_silent,drain_since;
     int error;bool pending,asleep,admitted;
 };
-static struct playback_aux auxiliary[AUDIO_AUX_MAX];
+static struct playback_aux *auxiliary;
+int audio_aux_buffers_reserve(void)
+{
+    if (!auxiliary) auxiliary=kpages_alloc(AUDIO_AUX_MAX*sizeof(*auxiliary));
+    return auxiliary ? 0 : -ENOMEM;
+}
 static unsigned auxiliary_count;
 static const char *backend_owner(struct audio_dma_device *d){return d->playback_owner[0]?d->playback_owner:d->name;}
 static void backend_dma_shutdown(struct audio_dma_device *);

@@ -105,6 +105,8 @@ fbDestroyPixmap (PixmapPtr pPixmap)
     if (!pPixmap || pPixmap->refcnt <= 0) return FALSE;
     if(--pPixmap->refcnt)
 	return TRUE;
+    xddx_shadow_forget(&pPixmap->drawable);
+    xddx_damage_forget(&pPixmap->drawable);
     dixFreePrivates(pPixmap->devPrivates);
     pPixmap->devPrivates = NULL;
     if (xddx_pixmap_untrack(pPixmap)) xfree(pPixmap);

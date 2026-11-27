@@ -115,11 +115,39 @@ class DisplayDriverTests(unittest.TestCase):
         self.assertIn('drivers/video/s3virge/build.py', (ROOT/'scripts'/'build_kernel.py').read_text())
         # fx-kmod K1: a family with a module.c is linked as a loadable module (scripts/kmod_build.py MODULES),
         # not into VMM.ELF: its units are accounted for as module sources.
-        module_sources = {p.relative_to(ROOT/'src/kernel').as_posix()
-                          for m in (ROOT/'src/kernel/drivers/video').rglob('module.c')
-                          for p in m.parent.glob('*.c')}
+        # fx-integfix6: the module sources are the build's own MODULES lists
+        # (build_kernel.py), not every unit beside a module.c, so a unit of a
+        # module family that no module links is never counted as built.
+        modules = next(ast.literal_eval(node.value) for node in builder.body
+                       if isinstance(node, ast.Assign) and any(getattr(t, 'id', None) == 'MODULES' for t in node.targets))
+        module_sources = {rel for module in modules for rel in module['sources'] if rel.startswith('drivers/video/')}
         self.assertTrue(module_sources)
-        self.assertEqual(set(sources) | module_sources, expected)
+        for descriptor in (ROOT/'src/kernel/drivers/video').rglob('module.c'):
+            self.assertIn(descriptor.relative_to(ROOT/'src/kernel').as_posix(), module_sources)
+        # fx-integfix6: admission holds. These units are compiled only by
+        # their host and target-object gates until the design's admission
+        # transaction (the i740 DDX owner replaces the donor owner, which
+        # defines the same i740_driver; the narrow ViRGE packet verifier is a
+        # D5 building block); they are in no image and register nothing. Each
+        # hold must be stated by its design and exercised by its host gate.
+        held = {
+            'drivers/video/i740/ddx.c': ('docs/design/i740-ddx-port.md', 'tests/host/test_i740_ddx.py'),
+            'drivers/video/i740/platform.c': ('docs/design/i740-ddx-port.md', 'tests/host/test_i740_ddx.py'),
+            'drivers/video/i740/owner.c': ('docs/design/i740-ddx-port.md', 'tests/host/test_i740_ddx.py'),
+            'drivers/video/historical/s3v_verify.c': ('docs/design/gpu-historical-ports.md', 'tests/host/test_gpuhist.py'),
+        }
+        hold_text = {'docs/design/i740-ddx-port.md': 'compiled only by host and target-object tests until admission',
+                     'docs/design/gpu-historical-ports.md': 'It is not linked or registered by the production build.'}
+        for unit, (design, gate) in held.items():
+            self.assertNotIn(unit, set(sources) | module_sources, f'{unit} is built: retire its hold')
+            self.assertIn(hold_text[design], re.sub(r'\s+', ' ', (ROOT/design).read_text()), unit)
+            names = {node.value for node in ast.walk(ast.parse((ROOT/gate).read_text()))
+                     if isinstance(node, ast.Constant) and isinstance(node.value, str)}
+            path = Path(unit)
+            self.assertTrue(any(name.endswith(unit) for name in names) or
+                            (path.stem in names and any(name.endswith(path.parent.name+'/') for name in names)),
+                            f'{gate} does not compile {unit}')
+        self.assertEqual(set(sources) | module_sources | set(held), expected)
         self.assertEqual(len(sources), len(set(sources)))
         # Recipe units are linked into their recipe's own combined object
         # (radeon_dri1.o, mach64_dri1.o, ...) under its own prefix.

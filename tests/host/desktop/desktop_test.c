@@ -818,6 +818,33 @@ static void test_icon_full_label(void)
     free(out); d.pixels=NULL; cleanup();
     puts("PASS desktop icon labels: unselected two lines, selected full label, hit and repaint of the tail");
 }
+/* fx-uninst32: desktop type-ahead with two icons that share a prefix (the installer fixture's link beside the
+ * CiukiGram one). Windows list view (Wine comctl32/listview.c LISTVIEW_ProcessLetterKeys): the first letter
+ * selects the first matching icon, the rest of the run keeps it while it matches, one repeated letter cycles.
+ * The run used to hop to the other icon at every letter. */
+static void test_icon_typeahead_run(void)
+{
+    setup(1024,768); desk_shell_enable(&d);
+    assert(d.sh.icon_count>3 && d.sh.cfg.desktop_icons);
+    for (int k=0;k<d.sh.icon_count;k++) { char name[24]; snprintf(name,sizeof(name),"Zz item %d",k); sh_icon_text(&d.sh.icons[k].label,name); }
+    sh_icon_text(&d.sh.icons[1].label,"Ciuki Installer Fixture");
+    sh_icon_text(&d.sh.icons[3].label,"CiukiGram Messaging");
+    #define TYPE(code,after_ms) do { d.now_ns+=(uint64_t)(after_ms)*1000000ull; event(CIUKI_INPUT_KEY,(code),1,0); event(CIUKI_INPUT_KEY,(code),0,0); } while(0)
+    d.now_ns=10000000000ull; d.sh.icon_selected=-1; d.sh.icon_typeahead_length=0;
+    TYPE(0x2e,3000); assert(d.sh.icon_selected==1);    /* c: the first icon starting with it, no icon focused */
+    TYPE(0x17,150);  assert(d.sh.icon_selected==1);    /* ci: it still matches and stays */
+    TYPE(0x16,150);  assert(d.sh.icon_selected==1);    /* ciu */
+    TYPE(0x25,150);  assert(d.sh.icon_selected==1);    /* ciuk */
+    TYPE(0x17,150);  assert(d.sh.icon_selected==1);    /* ciuki */
+    TYPE(0x22,150);  assert(d.sh.icon_selected==3);    /* ciukig: only CiukiGram Messaging */
+    TYPE(0x2e,3000); assert(d.sh.icon_selected==1);    /* c again after the pause: the next icon starting with c */
+    TYPE(0x2e,150);  assert(d.sh.icon_selected==3);    /* cc: one repeated letter cycles */
+    TYPE(0x2e,150);  assert(d.sh.icon_selected==1);
+    TYPE(0x2d,3000); assert(d.sh.icon_selected==1);    /* x: nothing starts with it */
+    #undef TYPE
+    cleanup();
+    puts("PASS fx-uninst32 desktop type-ahead: a run keeps the focused icon while it matches, a repeated letter cycles");
+}
 static unsigned term_calls, term_pid;
 static int terminate(uint32_t pid, int signo)
 { assert(signo==SIGTERM); term_calls++; term_pid=pid; return 0; }
@@ -2566,6 +2593,7 @@ int main(void)
     /* fx-powerdisp: DESKTOP_TEST_ONLY=power runs the power tests alone. */
     const char *only=getenv("DESKTOP_TEST_ONLY");
     if (only && !strcmp(only,"rclick")) { test_rclick(); fake_reset(); return 0; }
+    if (only && !strcmp(only,"typeahead")) { test_icon_typeahead_run(); fake_reset(); return 0; }   /* fx-uninst32 */
     if (only && !strcmp(only,"power")) {
         test_power_status(); test_power_policy(); test_system_power(); test_native_power(); test_powerdisp(); test_scheme_monitor();
         fake_reset(); puts("PASS desktop power tests"); return 0;
@@ -2577,7 +2605,7 @@ int main(void)
     test_joystick_broker();
     test_protocol(); test_titles(); test_folder_windows(); test_cursor_requests(); test_resize_protocol(); test_damage();
     test_resize(); test_resize_title_buttons(); test_input(); test_console_typing(); test_lifecycle(); test_ping_receive_budget();
-    test_compositor(); test_icon_full_label(); test_shell(); test_rclick(); test_media_shell(); test_graphics_menu();
+    test_compositor(); test_icon_full_label(); test_icon_typeahead_run(); test_shell(); test_rclick(); test_media_shell(); test_graphics_menu();
     test_graphics_service(); test_native_lease(); test_menu(); test_ide_launch(); test_note_wordpad(); test_mail_send(); test_mail_url_open(); test_wordpad_media_launch(); test_sharing_launch(); test_terminal(); test_dos_pipe(); test_dos_run();
     test_volume_steps(); test_hid_consumer(); test_dos_fullscreen_menu(); test_dos_fullscreen_restore_frame();
     test_game_data_properties();

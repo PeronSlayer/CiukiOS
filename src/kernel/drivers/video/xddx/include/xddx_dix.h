@@ -99,6 +99,7 @@ typedef unsigned char KeyCode;
 #define BadValue 2
 #define BadMatch 8
 #define BadAlloc 11
+#define BadAccess 10
 #define BadImplementation 17
 #define LSBFirst 0
 #define MSBFirst 1
@@ -161,6 +162,8 @@ typedef unsigned char KeyCode;
 #define DRAWABLE_PIXMAP 1
 #define min(a, b) (((a) < (b)) ? (a) : (b))
 #define max(a, b) (((a) > (b)) ? (a) : (b))
+/* include/misc.h: signed remainder in [0,b), shared by Render and FB. */
+#define modulus(a,b,d) if (((d) = (a) % (b)) < 0) (d) += (b)
 #define MAXSHORT 32767
 #define MINSHORT (-MAXSHORT)
 #define BitmapBytePad(w) ((((w) + 31) >> 5) << 2)
@@ -216,12 +219,17 @@ typedef struct _CursorBits {
     int refcnt;
     CARD32 *argb;
 } CursorBits, *CursorBitsPtr;
+typedef CursorBits XddxCursorBits; /* retained-upload views use the one layout */
 typedef struct _CursorStub {
     CursorBitsPtr bits;
     unsigned short foreRed, foreGreen, foreBlue, backRed, backGreen, backBlue;
     int refcnt;
 } CursorRec, *CursorPtr;
 typedef struct _PictureStub *PicturePtr;
+typedef struct _XvPort *XvPortPtr;
+typedef struct _XvAdaptor *XvAdaptorPtr;
+typedef struct _XvImage *XvImagePtr;
+pointer exaGetPixmapDriverPrivate(PixmapPtr);
 typedef struct _FontStub *FontPtr;
 typedef struct _CharInfoStub *CharInfoPtr;
 typedef struct _GlyphStub *GlyphPtr;
@@ -297,6 +305,8 @@ struct _PictureStub {
     PictFormatShort format;
     PictTransform *transform;
     int repeat, repeatType, filter, componentAlpha;
+    PictFormatPtr pFormat;
+    union _XddxSourcePict *pSourcePict;
 };
 typedef struct _DeviceIntStub *DeviceIntPtr;
 typedef struct _InputInfoStub *InputInfoPtr;
@@ -417,6 +427,10 @@ typedef struct _Screen {
      * driver may wrap (fx-svga round 2). Last members. */
     GetImageProcPtr GetImage;
     CopyWindowProcPtr CopyWindow;
+    PixmapPtr (*GetWindowPixmap)(WindowPtr);
+    pointer randr_private;
+    pointer shadow_private;
+    int subpixel_order; /* native display metadata, no Render protocol object */
     RegionPtr (*BitmapToRegion)(PixmapPtr);
 } ScreenRec;
 typedef struct { ScreenPtr screens[MAXSCREENS]; int numScreens; } ScreenInfo;
@@ -427,6 +441,13 @@ typedef struct { CARD16 red, green, blue, pad; } xColorItemStub;
 typedef int (*ProcFunctionPtr)(ClientPtr);
 typedef struct _OsTimerRec *OsTimerPtr;
 typedef CARD32 (*OsTimerCallback)(OsTimerPtr, CARD32, pointer);
+#define TimerAbsolute (1 << 0)
+#define TimerForceOld (1 << 1)
+Bool TimerForce(OsTimerPtr);
+void TimerCancel(OsTimerPtr);
+void TimerFree(OsTimerPtr);
+void TimerCheck(void);
+OsTimerPtr TimerSet(OsTimerPtr, int, CARD32, OsTimerCallback, pointer);
 
 /* X server 1.7.7 os-support/xf86_OSproc.h AGP ABI. */
 typedef struct _AgpInfo {
@@ -488,6 +509,8 @@ int pci_device_has_kernel_driver(struct pci_device *);
  * byte); returns the image size (byte 2 * 512, at most max) or 0. */
 unsigned int xddx_video_bios(void *scrn, unsigned char *bios, unsigned int max);
 int pci_device_cfg_read_u8(struct pci_device *, uint8_t *, pciaddr_t);
+int pci_device_cfg_read(struct pci_device *, void *, pciaddr_t, pciaddr_t, pciaddr_t *);
+int pci_device_cfg_write(struct pci_device *, const void *, pciaddr_t, pciaddr_t, pciaddr_t *);
 struct pci_device *xddx_host_bridge(void);
 int pci_device_cfg_read_u32(struct pci_device *, uint32_t *, pciaddr_t);
 int pci_device_cfg_write_u32(struct pci_device *, uint32_t, pciaddr_t);

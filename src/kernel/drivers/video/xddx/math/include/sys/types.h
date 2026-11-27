@@ -6,7 +6,7 @@
 #include_next <sys/types.h>
 #elif !defined(CIUKI_XDDX_MATH_SYS_TYPES_H)
 #define CIUKI_XDDX_MATH_SYS_TYPES_H
-#include <stdint.h>
-typedef int32_t __int32_t;
-typedef uint32_t __uint32_t;
+/* Some standalone recipes put this directory before include/libc. Use
+ * the same freestanding declarations for fdlibm and libdrm in either order. */
+#include "../../../include/libc/sys/types.h"
 #endif

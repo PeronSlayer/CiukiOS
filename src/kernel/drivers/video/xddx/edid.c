@@ -14,6 +14,7 @@
 #include "xf86.h"
 #include "xf86DDC.h"
 #include <string.h>
+#include "xddx_edid.h"
 #undef xf86InterpretEDID
 xf86MonPtr xddx_interpret_edid_copy(int screen, Uchar *bytes);
 xf86MonPtr xddx_interpret_edid_copy(int screen, Uchar *bytes)
@@ -30,4 +31,33 @@ xf86MonPtr xddx_interpret_edid_copy(int screen, Uchar *bytes)
     xf86MonPtr monitor = xf86InterpretEDID(screen, copy);
     if (!monitor) xfree(copy);
     return monitor;
+}
+
+/* Borrowed EDID buffers from legacy/ATOM firmware callers become owned
+ * snapshots. The pristine parser's rawData ownership stays unchanged. */
+xf86MonPtr xddx_edid_copy(int index, const unsigned char *raw, unsigned bytes)
+{
+    if (!raw || bytes < 128 || bytes > 32768) return NULL;
+    Uchar *copy = xalloc(bytes);
+    if (!copy) return NULL;
+    memcpy(copy, raw, bytes);
+    xf86MonPtr mon = xf86InterpretEDID(index, copy);
+    if (!mon) xfree(copy);
+    return mon;
+}
+xf86MonPtr xddx_edid_clone(xf86MonPtr original)
+{
+    if (!original || !original->rawData) return NULL;
+    unsigned bytes = 128;
+    if (original->flags & EDID_COMPLETE_RAWDATA) {
+        if (original->no_sections < 0 || original->no_sections > 255) return NULL;
+        bytes *= 1 + (unsigned)original->no_sections;
+    }
+    xf86MonPtr copy = xalloc(sizeof(*copy));
+    if (!copy) return NULL;
+    *copy = *original;
+    copy->rawData = xalloc(bytes);
+    if (!copy->rawData) { xfree(copy); return NULL; }
+    memcpy(copy->rawData, original->rawData, bytes);
+    return copy;
 }

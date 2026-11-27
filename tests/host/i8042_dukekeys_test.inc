@@ -27,7 +27,7 @@ static void dukekeys_native_start(void)
 {
     dukekeys_input_watch = false;
     reset_native(); native_policy_override = true;
-    CHECK(!i8042_init() && native.stats.active && !native.stats.firmware);
+    CHECK(!i8042_init() && native_storage->stats.active && !native_storage->stats.firmware);
     struct input_event event;
     while (input_read(&event)) {}
     memset(&dukekeys_input, 0, sizeof(dukekeys_input));
@@ -72,7 +72,7 @@ static void test_dukekeys_physical(void)
         CHECK(!dukekeys_input.held[right ? 0x11D : 0x1D]);
         struct input_event event;
         CHECK(input_read(&event) && event.type == INPUT_RESYNC);
-        CHECK(!native.queue.extended && !native.queue.breaking && !native.queue.pause_pos);
+        CHECK(!native_storage->queue.extended && !native_storage->queue.breaking && !native_storage->queue.pause_pos);
         dukekeys_native_ctrl(right, false);
         dukekeys_native_ctrl(right, true); dukekeys_native_ctrl(right, false);
         CHECK(dukekeys_input.makes == 2 && dukekeys_input.breaks == 2);
@@ -90,14 +90,14 @@ static void test_dukekeys_physical(void)
     irq_restore(flags);
     CHECK(!raw_count && !raw_lost && dukekeys_input.resyncs == 1);
     CHECK(dukekeys_input.makes == 1 && dukekeys_input.breaks == 1 && !dukekeys_input.held[0x11D]);
-    CHECK(!native.queue.extended && !native.queue.breaking && !native.queue.pause_pos);
-    CHECK(native.queue.stats.overflow >= ARRAY_SIZE(raw_input) + 2);
+    CHECK(!native_storage->queue.extended && !native_storage->queue.breaking && !native_storage->queue.pause_pos);
+    CHECK(native_storage->queue.stats.overflow >= ARRAY_SIZE(raw_input) + 2);
     struct input_event event;
     CHECK(input_read(&event) && event.type == INPUT_RESYNC && !input_read(&event));
     dukekeys_native_ctrl(true, false);
     replay_byte(false, 0x1C); replay_byte(false, 0xF0); replay_byte(false, 0x1C);
     CHECK(dukekeys_input.makes == 2 && dukekeys_input.breaks == 2);
-    CHECK(!native.queue.stats.keys_down);
+    CHECK(!native_storage->queue.stats.keys_down);
     dukekeys_input_watch = false;
     puts("PASS fx-dukekeys physical IRQ: left/right Ctrl, device repeats only, spurious IRQ, parity/timeout and raw FIFO loss release consumers without stale makes");
 }

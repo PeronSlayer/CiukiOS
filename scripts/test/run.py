@@ -3241,7 +3241,10 @@ def main(argv=None):
             if accept_suite:
                 # fx-accept: one suite run keeps every case directory (retention
                 # still deletes passing overlays) and older runs are pruned.
-                cases=[{**c,'_prune_keep':len(cases)+1} for c in cases]
+                # Lead 2026-11-26: parallel shards of one suite share this directory;
+                # keeping only the shard's own count pruned the other shards' failure
+                # evidence, so an acceptance run keeps at least 300 run directories.
+                cases=[{**c,'_prune_keep':max(len(cases)+1,300)} for c in cases]
             for index,case in enumerate(cases):
                 name=options.profile or case['profile']
                 if not all(c.isalnum() or c in '-_' for c in name):raise res.Refusal('invalid profile name')

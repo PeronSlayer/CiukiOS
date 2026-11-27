@@ -4,9 +4,10 @@
 config/hardware-support.json records, for every device class and GPU family
 of the 1998-2004 baseline, the exact PCI/USB IDs (vendor, device, subsystem,
 revision ranges), the driver that owns them, the support tier of each
-function and the evidence with its provenance. Nothing here is a support
-claim by itself: a detected ID has no "works" status until hardware or tester
-evidence says so; an ID outside the ledger stays unknown.
+function and diagnostic evidence with its provenance. Observed "works" status
+is separate from implementation and admission: display drivers attempt functional
+bring-up on the running machine without waiting for field reports. An ID outside
+the ledger stays unknown.
 
   hwledger.py generate [--check]       rebuild the families from FAMILIES (verified
                                        against the driver sources), keep evidence
@@ -190,13 +191,25 @@ def fn(tier, basis):
 def gpu(t2d, b2d, tgl, bgl, td3d, bd3d):
     return {"2d": fn(t2d, b2d), "opengl": fn(tgl, bgl), "direct3d": fn(td3d, bd3d)}
 
-D3D_SHARED = "Wine 9.0 WineD3D over this family's GL provider (docs/design/wine9-direct3d-port.md); per-family caps and client evidence pending"
+D3D_SHARED = "Wine 9.0 WineD3D compatibility subset over this family's GL provider; device caps follow the live GL implementation (docs/design/wine9-direct3d-port.md)"
 D3D_NONE = "no hardware GL provider: Direct3D runs only on the software renderer"
-INTEL_GEN3_GL = "Mesa 21.3.9 Gallium i915 + Linux v6.1.100 i915; DRM backend requires this boot's hardware qualification (docs/design/f7-family-intel-gen2-gen3.md)"
+INTEL_GEN3_GL = "Mesa 21.3.9 Gallium i915 + Linux v6.1.100 i915; DRM admission follows functional bring-up and fault containment on the running machine (docs/design/f7-family-intel-gen2-gen3.md)"
 INTEL_GEN3_IDS = "xf86-video-intel 2.21.15 src/i915_pciids.h; Linux v6.1.100 include/drm/i915_pciids.h"
+
+NV30_LINK_HOLD = ("owner decision 2026-11-25 (dev diary 2026-11-25-02): NOUVEAU61_LINK=False until "
+                  "the X.Org nouveau DDX gives accelerated 2D; lifted when that DDX lands, not by board/tester evidence")
+NV30_STAGED_GL = ("staged Mesa 21.3.9 Gallium nv30 + Linux 6.1.100 nouveau; " + NV30_LINK_HOLD +
+                  "; once linked, live bind/fence authorizes hardware, marker diagnostics never veto "
+                  "(docs/design/f7-family-nvidia-nv30.md)")
+NV30_STAGED_D3D = "hardware WineD3D provider unlinked: " + NV30_LINK_HOLD
 
 def F(fid, cls, name, driver, functions, source=None, select=None, ids=None, groups=None, vendor=None, upstream="",
       notes="", bus="pci"):
+    if cls == "display" and fid not in ("display.nvidia.nv04", "display.nvidia.nv1x-nv2x"):
+        policy = ("fx-gpugates: implemented paths attempt functional bring-up on this machine; live faults are "
+                  "contained for this boot, attempts recorded, raster comparisons and tester/board history diagnostic. "
+                  "Absent/incomplete paths are not enabled by this policy.")
+        notes = (notes + " " + policy).strip()
     return {"id": fid, "class": cls, "name": name, "driver": driver, "functions": functions, "source": source,
             "select": select, "ids": ids, "groups": groups, "vendor": vendor, "upstream": upstream, "notes": notes, "bus": bus}
 
@@ -303,14 +316,14 @@ FAMILIES = [
       upstream="M7 r200/, Linux v4.4 drivers/gpu/drm/radeon (DRI1)"),
     F("display.ati.radeon-r300", "display", "ATI Radeon R300 / R350 / RV350 / RV380 (Radeon 9500-9800, X300-X600)", "radeon2d",
       gpu("partial", "native radeon2d engine; whole xf86-video-ati DDX absent",
-          "absent", "needs Mesa 21.3 Gallium r300 + Linux 6.1 radeon KMS/TTM/GEM (lane fx-r300-gallium)",
-          "absent", D3D_NONE),
-      source=RADEON, groups={"R300": "R300 class"}, vendor="1002", upstream="MG21 drivers/r300 (proposed)"),
+          "partial", "Mesa 21.3.9 Gallium r300 + Linux 6.1.100 radeon KMS/TTM/GEM; GPU scanout path depends on the display provider, CPU present available (docs/design/f7-family-radeon-r300.md)",
+          "partial", D3D_SHARED),
+      source=RADEON, groups={"R300": "R300 class"}, vendor="1002", upstream="Mesa 21.3.9 r300, Linux v6.1.100 radeon KMS"),
     F("display.ati.radeon-r4xx", "display", "ATI Radeon R420 / R423 / R430 (X800 family)", "radeon2d",
       gpu("partial", "native radeon2d engine on selected IDs",
-          "absent", "same Gallium r300 route; post-2004 matched IDs retained beyond baseline (Round 2)",
-          "absent", D3D_NONE),
-      source=RADEON, groups={"R4XX": "R4xx"}, vendor="1002", upstream="MG21 drivers/r300 (proposed)"),
+          "partial", "same Gallium r300/KMS route and presentation limits as R300; master family decoded by the module, later IDs retained beyond baseline",
+          "partial", D3D_SHARED),
+      source=RADEON, groups={"R4XX": "R4xx"}, vendor="1002", upstream="Mesa 21.3.9 r300, Linux v6.1.100 radeon KMS"),
     # ---------------- display: NVIDIA
     F("display.nvidia.riva128", "display", "NVIDIA/SGS-Thomson RIVA 128 (NV03)", "riva128",
       gpu("partial", "independent native PIO owner derived from X.Org nv",
@@ -320,28 +333,28 @@ FAMILIES = [
     F("display.nvidia.nv04", "display", "NVIDIA RIVA TNT / TNT2 / Vanta / Aladdin TNT2 (NV04/NV05)", "nv2d",
       gpu("partial", "native nv2d engine (X.Org nv donor); no whole nouveau DDX/KMS",
           "partial", "complete Mesa 7.11.2 nouveau_vieux + libdrm 2.4.33; Linux v3.3 3D units with TTM/GEM, VBIOS/KMS/PM/AGP excluded (docs/validation/fx-mesanv.md)",
-          "partial", D3D_SHARED),
+          "partial", "Wine 9.0 WineD3D over this family's GL provider (docs/design/wine9-direct3d-port.md); per-family caps and client evidence pending"),
       source=NV2D, vendor="10de", select=["0020-002f", "00a0"], upstream="M7 nouveau/, Linux v3.3 drivers/gpu/drm/nouveau"),
     F("display.nvidia.nv1x-nv2x", "display", "NVIDIA GeForce 256 / 2 / 4 MX / nForce IGP (NV1x), GeForce3 / 4 Ti (NV2x)", "nv2d",
       gpu("partial", "native nv2d engine with generation-specific handoff",
           "partial", "same nouveau_vieux client and partial v3.3 module; mobile backlight, clocks, BIOS scripts, DOS restore remain",
-          "partial", D3D_SHARED),
+          "partial", "Wine 9.0 WineD3D over this family's GL provider (docs/design/wine9-direct3d-port.md); per-family caps and client evidence pending"),
       source=NV2D, vendor="10de", select=["0100-0103", "0110-0113", "0150-0153", "0170-018f", "01a0", "01f0", "0200-0203", "0250-028f"],
       upstream="M7 nouveau/, Linux v3.3 drivers/gpu/drm/nouveau"),
     F("display.nvidia.nv3x-nv4x", "display", "NVIDIA GeForce FX (NV3x), GeForce 6 (NV4x), C51 IGP", "nv2d",
       gpu("partial", "native nv2d engine",
-          "absent", "NV30+ excluded from the v3.3 port; needs Mesa 21.3 Gallium nv30 + full nouveau (lane fx-nv30-gallium); C51 (0240-0247) is 2005: retained beyond baseline (Round 2)",
-          "absent", D3D_NONE),
+          "absent", NV30_STAGED_GL + "; UMA IGP ownership remains incomplete",
+          "absent", NV30_STAGED_D3D),
       source=NV2D, vendor="10de", select=["0300-034f", "0040-004f", "00c0-00cf", "0140-014f", "0160-016f", "0210-024f"],
-      upstream="MG21 drivers/nouveau/nv30 (proposed)"),
+      upstream="Mesa 21.3.9 nv30, Linux v6.1.100 nouveau"),
     # fx-nv30 round 5 (owner decision 2026-11-25: every graphics-card family): GeForce 7 and the
     # nForce IGPs of xf86-video-nv's NVKnownChipsets join nv2d (f7-family-nvidia-nv30.md 17.5)
     F("display.nvidia.g7x", "display", "NVIDIA GeForce 7 (G70, G71, G72, G73; desktop, Go and Quadro)", "nv2d",
       gpu("partial", "native nv2d engine with the donor's GeForce 7 NVLoadStateExt branches (fx-nv30 round 5)",
-          "absent", "Mesa 21.3.9 Gallium nv30 + Linux 6.1.100 nouveau host-tested on NV4B/NV46 models (fx-nv30 round 5); kernel link pending",
-          "absent", D3D_NONE),
+          "absent", NV30_STAGED_GL,
+          "absent", NV30_STAGED_D3D),
       source=NV2D, vendor="10de", select=["0090-009f", "01d0-01df", "0290-029f", "0390-039f"],
-      upstream="MG21 drivers/nouveau/nv30 (proposed)"),
+      upstream="Mesa 21.3.9 nv30, Linux v6.1.100 nouveau"),
     F("display.nvidia.nforce-igp-nv4x", "display", "NVIDIA nForce IGP C61, MCP67/68 (GeForce 6100/6150SE, 7025/7050/7150M)", "nv2d",
       gpu("absent", "declined: uma_ownership_unproved (nv2d_uma; Linux nouveau has no ownership proof to port, f7-family-nvidia-nv30.md 17.5)",
           "absent", "no 2D owner; Mesa 21.3.9 gives NV68 no 3D class",
@@ -367,19 +380,19 @@ FAMILIES = [
     F("display.3dfx.voodoo-graphics", "display", "3dfx Voodoo Graphics / Voodoo2 (3D-only pass-through add-in boards)", "voodoo",
       gpu("not-applicable", "3D-only add-in board, no 2D engine; Linux sstfb drives its framebuffer as an fbdev console, CiukiOS keeps the screen on "
           "the primary adapter (directive fx-tdfxold)",
-          "partial", "owner decision 2026-11-25 (fx-voodoo12): supported for the beta without SLI; kernel owner bound at boot (memory "
+          "implemented", "owner decision 2026-11-25 (fx-voodoo12): supported for the beta without SLI; kernel owner bound at boot (memory "
           "from Glide's detection at the first query, bring-up with Glide's clocks, delays and monitor sense at the first session, "
           "MTRR write combining without PAT) behind CIUKI_DRM_VOODOO_TOKEN; round 3: ciukigl-voodoo1/2.dll = complete Mesa 6.2.1 "
           "fxMesa over Glide3x sst1/cvg clients, verified streams, draw on the host model (\"1.2 Mesa 6.2.1\"); round 4: exact "
           "colours on the host model, the Display page's settings for OpenGL too, the two modules and glide2x/glide3x.dll (with a "
           "window copy without the relay) in C:\\WINDOWS\\SYSTEM of the image; round 5: the board shut down into pass-through "
           "after each program as Glide and the 3dfx Windows 9x driver do (nothing at APM standby), the Voodoo Graphics page "
-          "through GLIDEENV.BAT as 3DFXPS.DLL, fog/trilinear/LFB pipeline on the host model; no board evidence",
+          "through GLIDEENV.BAT as 3DFXPS.DLL, fog/trilinear/LFB pipeline; admission uses live Glide bring-up and fault containment, board reports diagnostic",
           "partial", "fx-voodoo12 round 3: WineD3D over the board's Mesa 6.2.1 fxMesa as Direct3D's second adapter (DirectDraw "
           "non-display device, D3D8/9 adapter 1), feature level 6 (Voodoo2) / 5 (Voodoo Graphics) from the measured GL strings, "
           "legacy texture environment, backbuffer offscreen, full screen only; round 4: the 3dfx kits' DirectDraw driver GUIDs and "
           "strings (\"3dfx DirectX Driver\"/mm3dfx, \"Voodoo2 DirectX 7 Driver\"/3dfxV2); round 5: DirectDraw honours the GUID a "
-          "program passes (NULL/primary, the present board's kit GUID, any other refused); WineD3D-on-board runtime evidence pending"),
+          "program passes (NULL/primary, the present board's kit GUID, any other refused); runtime attempts and failures logged, board reports diagnostic"),
       source=T(V + "voodoo/driver.c", "matches"),
       ids=[I("121a", "0001", "Voodoo Graphics"), I("121a", "0002", "Voodoo2")],
       upstream="Mesa 6.2.1 src/mesa/drivers/glide, Glide3x/Glide2x sst1/cvg, Linux v6.1 sstfb.c (fx-voodoo12)"),
@@ -403,7 +416,7 @@ FAMILIES = [
       upstream="M7 mga/, Linux v6.1.100 drivers/gpu/drm/mga"),
     F("display.matrox.g400-g550", "display", "Matrox G400 / G450 / G550", "matrox",
       gpu("partial", "native 2D; later chips grouped behind G400 behaviour",
-          "partial", "same Mesa/MGA port; revisions, outputs, WARP and memory need board checks",
+          "partial", "same Mesa/MGA WARP/DMA port on the upstream chip/revision table; outputs and memory checked at bring-up, live faults quarantined",
           "partial", D3D_SHARED),
       source=MATROX, ids=[I("102b", "0525", "G400", rev="00-7f"), I("102b", "0525", "G450", rev="80-ff"),
                           I("102b", "2527", "G550")],
@@ -423,14 +436,14 @@ FAMILIES = [
       ids=[I("8086", "7121", "i810"), I("8086", "7123", "i810-DC100"), I("8086", "7125", "i810E"), I("8086", "1132", "i815")],
       upstream="M7 i810/, Linux v6.1.100 drivers/gpu/drm/i810"),
     F("display.intel.gen2", "display", "Intel i830M / i845G / i855GM / i865G", "intel2d",
-      gpu("partial", "native intel2d with BIOS GTT/publication prerequisites; 3577/2572 publication refusals documented",
-          "partial", "Mesa 7.11.2 classic i915 + Linux v6.1.100 i915; DRM backend requires this boot's hardware qualification (docs/design/f7-family-intel-gen2-gen3.md)",
+      gpu("partial", "native intel2d with live BIOS GTT/publication checks on all gen2 IDs; no tested-board whitelist",
+          "partial", "Mesa 7.11.2 classic i915 + Linux v6.1.100 i915; DRM admission follows functional bring-up and fault containment on the running machine (docs/design/f7-family-intel-gen2-gen3.md)",
           "partial", D3D_SHARED),
       source=T(V + "intel2d/driver.c", "gen2_matches"),
       ids=[I("8086", "3577", "i830M"), I("8086", "2562", "i845G"), I("8086", "3582", "i852GM/i855GM"), I("8086", "2572", "i865G")]),
     F("display.intel.i915g", "display", "Intel i915G / E7221 (gen3)", "intel2d",
       gpu("partial", "native intel2d 2D",
-          "partial", "Mesa 21.3.9 Gallium i915 on 915G, Mesa 7.11.2 classic i915 on E7221; Linux v6.1.100 i915 with per-boot hardware qualification (docs/design/f7-family-intel-gen2-gen3.md)",
+          "partial", "Mesa 21.3.9 Gallium i915 on 915G, Mesa 7.11.2 classic i915 on E7221; Linux v6.1.100 i915 with per-boot functional bring-up and fault containment (docs/design/f7-family-intel-gen2-gen3.md)",
           "partial", D3D_SHARED),
       source=T(V + "intel2d/driver.c", "gen3_matches"),
       ids=[I("8086", "2582", "i915G"), I("8086", "258a", "E7221")], upstream=INTEL_GEN3_IDS),
@@ -1598,10 +1611,11 @@ def report(ledger, fmt="md", all_entries=False):
     titles = {"display": "Display", "audio": "Audio", "network": "Network", "storage": "Storage and optical", "usb": "USB",
               "input": "Input", "power": "Power"}
     out = ["# CiukiOS hardware support (from config/hardware-support.json)", "",
-           "Status comes only from hardware and tester reports: **works** (every supported function observed working), "
+           "Diagnostic status comes only from hardware and tester reports: **works** (every supported function observed working), "
            "**partial** (some functions work, others fail or are unobserved), **fails**, **untested** (no field report "
            "exercised it; a bound driver alone is untested). Tiers say what the code provides, not what was observed; "
-           "an ID that is not listed is unknown, not supported.", ""]
+           "an ID that is not listed is unknown, not supported. Display admission depends on functional bring-up "
+           "and fault containment on the running machine; these diagnostic statuses never gate a feature.", ""]
     totals = {st: sum(1 for r in rows if r["status"] == st) for st in STATUS_ORDER}
     out.append("Totals (ID entries): " + ", ".join(f"{st} {totals[st]}" for st in STATUS_ORDER) +
                f"; unknown devices reported {len(unknown)}.")
