@@ -251,6 +251,7 @@ struct u32_key_record {
 };
 struct u32_input_state {
   HWND focus, active;
+  DWORD focus_tid;
   /* fx-xprocwin round 3: the active window SetActiveWindow made while the
    * program could not take the foreground (u32_activate_background): its
    * caption stays inactive until the desktop activates the program. */
@@ -258,6 +259,10 @@ struct u32_input_state {
   uint8_t keys[256];
 };
 struct u32_thread {
+  BOOL input_registered, input_busy, input_attempted;
+  DWORD input_target;
+  DWORD input_token;
+  struct ciuki_user_input input_reply;
   /* fx-wormsplay: PeekMessage(NULL, PM_NOREMOVE) idle checks of this thread
    * (MFC's MLF_SHOWONIDLE test), how many found a message, the last four
    * messages found, and when the hidden dialogs were last examined. */
@@ -269,6 +274,8 @@ struct u32_thread {
   DWORD id;
   HANDLE imm_default;
   struct u32_input_state own_input, *input;
+  struct u32_input_state pending_input;
+  UINT input_pending;
   HCURSOR cursor;
   int cursor_count;
   HWND cursor_window; /* current WM_SETCURSOR input owner */
@@ -395,6 +402,9 @@ void u32_winevent_cleanup(DWORD tid);
 DWORD u32_progman_rpc_wait(UINT,DWORD,const char *,const char *,struct w32r_reply *,void *,DWORD,DWORD,const char *);
 
 BOOL u32_input_attached(DWORD, DWORD);
+BOOL u32_shared_input(struct u32_thread *, UINT, DWORD, UINT);
+void u32_shared_input_answer(const struct ciuki_user_input *,DWORD);
+void u32_shared_input_set(struct u32_thread *, UINT);
 void u32_input_detach(DWORD);
 struct u32_thread *u32_thread(void);
 struct u32_thread *u32_thread_for(DWORD);
@@ -436,6 +446,8 @@ BOOL u32_geometry_publish(void); /* everything waiting, now */
 DWORD u32_geometry_due(void);
 LRESULT u32_invoke(HWND, UINT, WPARAM, LPARAM);
 BOOL u32_dde_raw_message(HWND,WPARAM,LPARAM,LRESULT *);
+int u32_dde_wire_send(HWND,UINT,WPARAM,LPARAM,BOOL,UINT,LRESULT *);
+BOOL u32_dde_wire_receive(HWND,WPARAM,LPARAM,LRESULT *);
 LRESULT u32_hooks(int, int, WPARAM, LPARAM);
 BOOL u32_hook_set(int kind); /* fx-hlrun */
 BOOL u32_queue(DWORD, HWND, UINT, WPARAM, LPARAM, UINT, DWORD, POINT);

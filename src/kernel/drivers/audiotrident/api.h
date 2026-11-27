@@ -17,6 +17,10 @@ int at_codec_read(struct audio_dma_device *,uint16_t,uint16_t *);
 int at_codec_write(struct audio_dma_device *,uint16_t,uint16_t);
 int at_ak_write(struct audio_dma_device *,unsigned,unsigned);
 int at_midi_open(struct audio_dma_device *,const void *);
+bool at_midi_input_ready(struct audio_dma_device *);
+int at_midi_input_open(struct audio_dma_device *,const void *);
+int at_midi_input_read(struct audio_dma_device *,const void *,uint8_t *,unsigned);
+void at_midi_input_close(struct audio_dma_device *,const void *);
 int at_midi_write(struct audio_dma_device *,const void *,uint8_t);
 void at_midi_close(struct audio_dma_device *,const void *);
 #define AT_NATIVE_OPS {at_prepare,at_start,at_halt,at_cursor,at_mute,at_ack,at_inhibit}

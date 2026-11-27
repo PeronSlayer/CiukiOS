@@ -132,7 +132,7 @@ BOOL u32_sync_only_message(UINT m, WPARAM wp) {
  * reaches another one. */
 BOOL u32_broadcast_foreign_skip(UINT m, WPARAM wp) {
   if (m >= 0x3e0 && m <= 0x3e8)
-    return 1; /* WM_DDE_FIRST..WM_DDE_LAST */
+    return 0; /* raw DDE is marshalled per recipient */
   if (m == WM_COPYDATA || m == WM_SETTEXT || m == WM_GETTEXT || m == 0x1a || m == 0x1b)
     return 0;
   return u32_sync_only_message(m, wp);
@@ -209,6 +209,8 @@ BOOL W32API PostMessageA(HWND h, UINT m, WPARAM wp, LPARAM lp) {
   U32_GUARD;
   LRESULT dde;
   if (u32_progman_message(h,m,wp,lp,&dde)) return 1;
+  int raw=u32_dde_wire_send(h,m,wp,lp,0,0,&dde);
+  if(raw)return raw>0;
   /* fx-sshchk round 7: a pointer message is never posted, to any window or
    * HWND_BROADCAST (Wine NtUserPostMessage: ERROR_MESSAGE_SYNC_ONLY). */
   if (u32_sync_only_message(m, wp))
@@ -268,11 +270,12 @@ LRESULT u32_invoke(HWND h, UINT m, WPARAM wp, LPARAM lp) {
   if (!w)
     return 0;
   LRESULT dde_result;
+  if(m==WM_COPYDATA && u32_dde_wire_receive(h,wp,lp,&dde_result))return dde_result;
   if(m==WM_COPYDATA && u32_dde_raw_message(h,wp,lp,&dde_result))return dde_result;
   if (m == WM_COPYDATA && u32_winpos_request(h, lp, &dde_result)) /* fx-xprocwin */
     return dde_result;
   if (m == U32_FOREGROUND)
-    return u32_foreground_request(h);
+    return wp==3 ? ReleaseCapture() : wp==2 ? (LRESULT)SetActiveWindow(h) : u32_foreground_request(h);
   if (m == U32_REFRAME) /* fx-xprocwin round 4 */
     return u32_reframe(h, wp, lp);
   if (U32_FOREIGN_REQUEST(m)) /* fx-xprocwin: another process's ShowWindow, EnableWindow, SetWindowLong */
@@ -400,6 +403,9 @@ static LRESULT send(HWND h, UINT m, WPARAM wp, LPARAM lp, UINT flags,
   DWORD pid = 0, tid = GetWindowThreadProcessId(h, &pid);
   if (!tid)
     return u32_fail(1400);
+  LRESULT raw_result=0;
+  int raw=u32_dde_wire_send(h,m,wp,lp,!notify,timeout,&raw_result);
+  if(raw){if(output)*output=raw_result;return raw>0;}
   if (tid == u32_tid()) {
     LRESULT r = u32_invoke(h, m, wp, lp);
     if (output)
@@ -854,7 +860,9 @@ found:
     BOOL down = out->message == WM_KEYDOWN || out->message == WM_SYSKEYDOWN;
     UINT code=((DWORD)out->lParam>>16)&255;
     if ((DWORD)out->lParam&(1u<<24)) code|=0x100;
+    if(t->input_registered)u32_shared_input(t,CIUKI_USER_INPUT_GET,0,0);
     u32_key_state(t->input->keys,vk,code,down,!!((DWORD)out->lParam&(1u<<30)));
+    u32_shared_input_set(t,CIUKI_USER_INPUT_KEYS);
 
   }
   if ((flags & PM_REMOVE) && hardware) {

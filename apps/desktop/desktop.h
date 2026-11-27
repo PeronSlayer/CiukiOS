@@ -825,6 +825,7 @@ struct desk_fg_chain {
     int input_alive;                  /* the process of the last press still runs */
 };
 struct desktop {
+    struct desk_thread_inputs *thread_inputs;
     int console_dirty;
     /* fx-notify: the background print spooler's notification channel
      * (desktop end; spool_channel_open says it is valid). */

@@ -708,6 +708,8 @@ python3 -B "$root/tests/host/test_savage_owner.py"
 # fx-deskaccel: desktop composited through the EXA hooks (engine model, banded
 # moves, scroll hints, cache slots, fallbacks); also alone with --deskaccel.
 nice -n 19 python3 -B "$root/tests/host/desktop/test_deskaccel.py"
+# fx-w32gaps: desktop-owned input attachments, native delivery and peer exit.
+(cd "$root" && nice -n 19 python3 -B -m unittest tests.host.desktop.test_thread_input)
 
 # fx-area-shell filesperf: Files folder-change/animation T23 twin (budgets and guards), and the equivalence
 # tests of its fast paths (ASCII text, extension lookup, folder-cache adoption).

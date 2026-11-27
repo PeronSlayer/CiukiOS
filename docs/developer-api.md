@@ -4599,7 +4599,78 @@ retains its ownership across START/STOP until RELEASE or last close.
 ```c
 #define AUDIO_CAPTURE_ACQUIRE 0x410eu
 #define AUDIO_CAPTURE_RELEASE 0x410fu
+```
+
+Desktop-owned Win32 input queues; connection-scoped v3 payload.
+
+```c
+#define CIUKI_USER_INPUT_VERSION 1u
+#define CIUKI_USER_INPUT_REGISTER 1u
+#define CIUKI_USER_INPUT_GET 2u
+#define CIUKI_USER_INPUT_SET 3u
+#define CIUKI_USER_INPUT_ATTACH 4u
+#define CIUKI_USER_INPUT_DETACH 5u
+#define CIUKI_USER_INPUT_REMOVE 6u
+#define CIUKI_USER_INPUT_CHECK 7u
+#define CIUKI_USER_INPUT_FOCUS 1u
+#define CIUKI_USER_INPUT_ACTIVE 2u
+#define CIUKI_USER_INPUT_CAPTURE 4u
+#define CIUKI_USER_INPUT_KEYS 8u
+struct ciuki_user_input {
+    uint32_t version;
+    uint32_t size;
+    uint32_t action;
+    uint32_t tid;
+    uint32_t peer_tid;
+    uint32_t mask;
+    uint32_t group;
+    uint32_t focus;
+    uint32_t focus_tid;
+    uint32_t active;
+    uint32_t active_tid;
+    uint32_t capture;
+    uint32_t capture_tid;
+    uint32_t background;
+    uint8_t keys[64];
+```
+
+four keys/byte: toggle, down, then next key
+
+```c
+};
+
 #define AUDIO_MIDI_WRITE 0x4110u
+#define MIXER_MIDI_INPUT 0x4211u
+```
+
+/dev/mixer, ciuki_midi_input; independent RX ownership
+
+```c
+#define CIUKI_MIDI_INPUT_ENUM 1u
+#define CIUKI_MIDI_INPUT_OPEN 2u
+#define CIUKI_MIDI_INPUT_READ 3u
+#define CIUKI_MIDI_INPUT_CLOSE 4u
+#define CIUKI_MIDI_INPUT_START 5u
+#define CIUKI_MIDI_INPUT_STOP 6u
+struct ciuki_midi_input {
+    uint32_t version;
+    uint32_t size;
+    uint32_t action;
+    uint32_t device;
+```
+
+ENUM: zero-based ordinal in; physical slot+1 out
+
+```c
+uint32_t count;
+```
+
+READ: bytes returned, at most 128
+
+```c
+uint8_t data[128];
+    uint32_t reserved;
+};
 ```
 
 fx-midisf: one system MIDI synthesizer ("CiukiOS Wavetable Synth").
@@ -9756,6 +9827,19 @@ uint8_t data[256];
 
 ```c
 };
+```
+
+Desktop-to-USER input for a focused member of an attachment group.
+
+```c
+struct ciuki_user_input_event {
+    uint32_t version;
+    uint32_t size;
+    uint32_t tid;
+    uint32_t focus;
+    struct ciuki_input_event event;
+};
+
 
 struct ciuki_pthread_mutex {
     uint32_t words[8];
@@ -12576,6 +12660,18 @@ count, flags (bit 0: the lock is held).
 
 ```c
 #define DESK_V3_FOREGROUND 131u
+#define DESK_V3_THREAD_INPUT 135u
+```
+
+connection scope, ciuki_user_input, reply before RESULT
+
+```c
+#define DESK_V3_THREAD_EVENT 136u
+```
+
+server to queue, ciuki_user_input_event, in channel order
+
+```c
 #define DESK_FG_LOCK 1u
 #define DESK_FG_UNLOCK 2u
 #define DESK_FG_ALLOW 3u
@@ -13839,6 +13935,7 @@ uint32_t access_event[7];
 fx-deskaccel SCROLL: x, y, width, height carry its rectangle
 
 ```c
+struct ciuki_user_input thread_input;
 };
 int desk_utf8_valid(const uint8_t *, unsigned);
 ```

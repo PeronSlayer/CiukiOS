@@ -46,7 +46,7 @@ static DWORD serial,data_serial;
 /* fx-gap61 w32r4: service/topic string handles owned by the conversation (DdeQueryConvInfo), the
  * requested service name (DdeReconnect), DdeSetUserHandle's value and the EC_DISABLE state. */
 static struct {DWORD instance,id;uintptr_t handle;HWND server;BOOL raw;char topic[256];
-  char service[256];uintptr_t service_hsz,topic_hsz,user;BOOL blocked,terminated;} conversations[32];
+  char service[256];uintptr_t service_hsz,topic_hsz,user;BOOL blocked,terminated,closing;} conversations[32];
 static DWORD conv_serial;
 static UINT conv_index(uintptr_t h) {
   for(UINT i=0;i<32;i++)if(h && conversations[i].handle==h)return i;
@@ -57,6 +57,12 @@ BOOL W32API DdeDisconnect(uintptr_t);
 BOOL W32API DdeFreeDataHandle(uintptr_t);
 static void unregister_name(UINT,UINT);
 static UINT data_index(uintptr_t);
+struct dq_wire;
+static int raw_dq_send(HWND,HWND,const struct dq_wire *,const void *);
+static BOOL raw_ml_client(HWND,UINT,WPARAM,LPARAM,LRESULT *);
+static BOOL raw_ml_server(HWND,UINT,WPARAM,LPARAM,LRESULT *);
+static BOOL raw_initiate(HWND,HWND,const char *,const char *,DWORD *);
+static void raw_ml_cleanup(HWND,HWND);
 
 static LRESULT W32API queue_client(HWND,UINT,WPARAM,LPARAM);
 static BOOL queue_server(HWND,WPARAM,LPARAM,LRESULT *);
@@ -261,13 +267,14 @@ static struct {
   DWORD instance,id;
   HWND window,client;
   uintptr_t topic,service;
-  uintptr_t user;BOOL blocked; /* fx-gap61 w32r4: DdeSetUserHandle, DdeEnableCallback */
+  uintptr_t user;BOOL blocked,raw; /* DdeSetUserHandle, callback state and raw peer */
 } incoming[32];
 static DWORD incoming_serial;
 static void incoming_close(UINT k) {
   UINT i=instance_of(incoming[k].instance);
   DWORD id=incoming[k].id;uintptr_t topic=incoming[k].topic,service=incoming[k].service;
   dq_terminated(incoming[k].client,incoming[k].window,id);
+  if(incoming[k].raw)raw_ml_cleanup(incoming[k].window,incoming[k].client);
   dq_server_cleanup(id);
   w32_fill(&incoming[k],0,sizeof(incoming[k]));
   if(valid_string(service))strings[service-0xc000u].refs++;
@@ -279,6 +286,7 @@ static void incoming_close(UINT k) {
 static LRESULT W32API dde_window(HWND h,UINT message,WPARAM wp,LPARAM lp) {
   U32_GUARD;
   LRESULT queued;
+  if(raw_ml_server(h,message,wp,lp,&queued))return queued;
   if(message==WM_COPYDATA && queue_server(h,wp,lp,&queued))return queued;
   if(message!=WM_COPYDATA)return DefWindowProcA(h,message,wp,lp);
   const COPYDATASTRUCT *copy=(const void *)lp;
@@ -367,6 +375,7 @@ extern BOOL W32API GlobalUnlock(HANDLE);
 extern DWORD W32API GlobalSize(HANDLE);
 extern BOOL W32API UnpackDDElParam(UINT,LPARAM,uintptr_t *,uintptr_t *);
 extern BOOL W32API FreeDDElParam(UINT,LPARAM);
+extern LPARAM W32API PackDDElParam(UINT,uintptr_t,uintptr_t);
 extern ATOM W32API RegisterClassW(const WNDCLASSW *);
 static struct {
   DWORD id;
@@ -499,6 +508,9 @@ static BOOL W32API raw_search_window(HWND window,LPARAM context) {
   struct raw_search *s=(void *)context;
   if((DWORD)(u32_ticks()-s->started)>=30000)return 0;
   if(window==s->client)return 1;
+  if(raw_initiate(window,s->client,s->service,s->topic,&s->conversation)) {
+    s->server=window;return 0;
+  }
   char text[512];DWORD a=w32_strlen(s->service)+1,b=w32_strlen(s->topic)+1;
   if(a+b>sizeof(text))return 0;
   w32_copy(text,s->service,a);w32_copy(text+a,s->topic,b);DWORD id=0;
@@ -560,7 +572,7 @@ static uintptr_t connect_server(DWORD id, uintptr_t service, uintptr_t topic,
   if(!server) {
     struct raw_search search={instances[i].client,0,app,subject,0,u32_ticks()};
     EnumWindows(raw_search_window,(LPARAM)&search);
-    if(search.server){server=search.server;remote=search.conversation;raw=1;}
+    if(search.server){server=search.server;remote=search.conversation;raw=(remote&0x80000000u) ? 2 : 1;remote&=0x7fffffffu;}
   }
   if(server) {
     if(!raw && (remote_packet(server,instances[i].client,CIUKI_DDE_CONNECT,0,subject,30000,&remote) || !remote))
@@ -591,7 +603,15 @@ BOOL W32API DdeDisconnect(uintptr_t conversation) {
   if(u32_thread()->dde_active)return fail(instance_of(conversations[k].instance),DMLERR_REENTRANCY);
   queue_cleanup(conversations[k].instance,conversation);
   struct w32r_reply r;
-  if(conversations[k].server)remote_packet_kind(conversations[k].server,instances[instance_of(conversations[k].instance)].client,conversations[k].raw?CIUKI_DDE_RAW_COPYDATA:CIUKI_DDE_COPYDATA,CIUKI_DDE_CLOSE,conversations[k].id,0,0,30000,0);
+  if(conversations[k].raw==2) {
+    HWND client=instances[instance_of(conversations[k].instance)].client;
+    conversations[k].closing=1;
+    PostMessageA(conversations[k].server,0x3e1,(WPARAM)client,0);
+    DWORD begin=u32_ticks();
+    while(!conversations[k].terminated && IsWindow(conversations[k].server) && (DWORD)(u32_ticks()-begin)<1000)raw_pump();
+    raw_ml_cleanup(client,conversations[k].server);
+  }
+  else if(conversations[k].server)remote_packet_kind(conversations[k].server,instances[instance_of(conversations[k].instance)].client,conversations[k].raw?CIUKI_DDE_RAW_COPYDATA:CIUKI_DDE_COPYDATA,CIUKI_DDE_CLOSE,conversations[k].id,0,0,30000,0);
   else u32_progman_rpc(W32R_PROGMAN_CLOSE,conversations[k].id,"","",&r,0,0);
   if(valid_string(conversations[k].service_hsz))strings[conversations[k].service_hsz-0xc000u].refs--;
   if(valid_string(conversations[k].topic_hsz))strings[conversations[k].topic_hsz-0xc000u].refs--;
@@ -890,3 +910,5 @@ uintptr_t W32API DdeReconnect(uintptr_t conversation) {
 }
 
 #include "dde_queue.inc"
+#include "dde_wire.inc"
+#include "dde_raw.inc"
