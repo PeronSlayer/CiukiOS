@@ -11,7 +11,27 @@
  * board, or for a name the loaded build lacks, the export is a stub of the
  * same stack size that returns 0 (FXFALSE, no boards; 0.0 for the float
  * functions), as a Glide DLL without hardware answers grSstQueryBoards and
- * grSstQueryHardware. */
+ * grSstQueryHardware.
+ *
+ * fx-hlupd12u: without a board the DLL does not load at all. Windows 9x had
+ * GLIDE2X.DLL/GLIDE3X.DLL only where a 3dfx kit had installed its board
+ * (Voodoo Graphics kit 3.01.00 voodoo.inf [Voodoo.Copy] and Voodoo2 kit
+ * 3.02.02 voodoo2.inf [Voodoo2.Copy] copy them with the device, DestDir 11),
+ * and programs read "the Glide DLL loads" as "a 3dfx card is here":
+ * Half-Life 1.0's launcher makes "3dfxgl.dll" its OpenGL driver when
+ * LoadLibraryA("glide2x") succeeds (hl.exe 0x40e14a, and 0x472aa6 in its
+ * Video modes dialog), and its gldrv\3dfxgl.dll imports glide2x.dll
+ * statically, so on a machine without the kit that driver's own load fails.
+ * The image carries the DLLs for every machine (one image, detection at
+ * boot); DLL_PROCESS_ATTACH therefore asks the kernel for the board and
+ * returns FALSE without one: LoadLibrary fails and so does a module that
+ * imports this DLL, as where no kit was installed (ERROR_DLL_INIT_FAILED
+ * here, ERROR_MOD_NOT_FOUND there). CM_VOODOO_QUERY needs no session and
+ * answers ENODEV without a board; opengl32's gl_board_query asks the same
+ * question at any time. Trial upd12u boot 84 (S3 Savage/IX): the front
+ * loaded, gldrv\3dfxgl.dll bound to the stubs, and Half-Life's game start
+ * failed after its mode change instead of at the driver's load. The stubs
+ * stay for a board whose build is missing or lacks a name. */
 #include <stdint.h>
 #include <string.h>
 #ifdef CIUKI_MESA_PE
@@ -34,6 +54,7 @@ extern void *cg_front_slots[];
 extern void *const cg_front_fallbacks[];
 
 uint32_t cg_front_gate(uint32_t call, uint32_t a, uint32_t b, uint32_t c);
+#ifndef CG_FRONT_HOST_TEST   /* tests/host/voodoo_front_test.c supplies the gate and the loader */
 __asm__(".text\n"
         ".globl _cg_front_gate\n"
         "_cg_front_gate:\n"
@@ -42,6 +63,7 @@ __asm__(".text\n"
         " xorl %esi,%esi\n xorl %edi,%edi\n xorl %ebp,%ebp\n"
         " pushl $1f\n pushl $0x7ffe0100\n retl\n"
         "1:\n popl %edi\n popl %esi\n popl %ebx\n popl %ebp\n retl\n");
+#endif
 
 /* The board's PCI device (0x0001 Voodoo Graphics, 0x0002 Voodoo2), or 0. */
 static uint32_t board(void)
@@ -64,13 +86,14 @@ static uint32_t board(void)
 
 static void *chip;
 static volatile int resolved;
+static uint32_t attached;   /* the board DLL_PROCESS_ATTACH found */
 extern void *const cg_front_resolvers[];
 /* The first call of any export: load the board's DLL (outside the loader's
  * DllMain), fill every slot, return the called export's target. */
 void *cg_front_resolve(unsigned index)
 {
     if (!resolved) {
-        uint32_t device = board();
+        uint32_t device = attached;
         void *h = device ? LoadLibraryA(device == 1u ? CG_FRONT_API "-voodoo1.dll" : CG_FRONT_API "-voodoo2.dll") : 0;
         for (unsigned i = 0; i < cg_front_count; i++) {
             void *f = h ? GetProcAddress(h, cg_front_names[i]) : 0;
@@ -85,11 +108,20 @@ int __stdcall CgGlideFrontMain(void *module, cg_dword reason, void *reserved)
 {
     (void)module; (void)reserved;
     if (reason == 1u) {                                    /* DLL_PROCESS_ATTACH */
+        /* No 3dfx board: no Glide DLL (above). The loader calls
+         * DLL_PROCESS_DETACH after a refused attach, as Windows does; it
+         * finds nothing to undo. */
+        attached = board();
+        if (!attached) return 0;
+        resolved = 0;
         for (unsigned i = 0; i < cg_front_count; i++) cg_front_slots[i] = cg_front_resolvers[i];
-    } else if (reason == 0u && chip) {                     /* DLL_PROCESS_DETACH */
-        for (unsigned i = 0; i < cg_front_count; i++) cg_front_slots[i] = cg_front_fallbacks[i];
-        FreeLibrary(chip);
-        chip = 0;
+    } else if (reason == 0u) {                             /* DLL_PROCESS_DETACH */
+        if (chip) {
+            for (unsigned i = 0; i < cg_front_count; i++) cg_front_slots[i] = cg_front_fallbacks[i];
+            FreeLibrary(chip);
+            chip = 0;
+        }
+        attached = 0;
     }
     return 1;
 }

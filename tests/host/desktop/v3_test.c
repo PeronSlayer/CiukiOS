@@ -4097,6 +4097,62 @@ static void xprocwin_foreground_lock(void)
     d.process_chain=NULL; d.launch=NULL; cleanup();
     puts("PASS fx-xprocwin round 2 foreground lock: refusal flashes, time-out, Allow/Lock/Alt, launch grants, parent chain, menus, cross-process requests, SPI values");
 }
+/* fx-hlupd12u: "The calling process was started by the foreground process"
+ * (Microsoft Learn, SetForegroundWindow) when the foreground process is the
+ * shell itself. Trial upd12u boot 84: the owner answered the AutoPlay prompt,
+ * Half-Life (pid 35) showed its window 7.5 s later, and a press on the
+ * desktop in between had ended the launch grant: "[desktop] foreground
+ * refused pid=35 window=13 why=activate foreground=0 input=0 lock=0", three
+ * times; the launcher never got its 640x480 full-screen mode. */
+static void hlupd12u_shell_foreground(void)
+{
+    setup(); d.now_ns=1000000000ull; d.process_chain=fg_chain;
+    d.launch=fg_launch; d.program_count=1; snprintf(d.programs[0].name,sizeof(d.programs[0].name),"paint");
+    assert(d.shell && d.focus<0);
+    /* The answer to the prompt is a press on the shell; the shell starts the
+     * program; the user presses on the desktop again while it loads. */
+    fg_key(0x1c,1); fg_key(0x1c,0); assert(!d.fg.input_pid && d.fg.input_ns==d.now_ns);
+    d.now_ns+=1000; fg_launch_pid=35; desk_launch_origin(&d,DESK_LAUNCH_AUTOPLAY,NULL);
+    assert(desk_task_launch(&d,"paint",NULL)==35);
+    d.now_ns+=7500000000ull; fg_key(0x1e,1); fg_key(0x1e,0);
+    assert(!d.fg.input_pid && d.fg.input_ns==d.now_ns && d.focus<0);
+    unsigned refused=d.fg.refused;
+    int r35=peer(10,35), w35=create(r35,20,1,1,0,0);
+    assert(d.focus==w35 && d.fg.refused==refused && !d.clients[w35].tray_flash);
+    /* The Task Scheduler's program has no launch grant: it stays behind. */
+    desk_focus(&d,-1); assert(d.focus<0);
+    d.now_ns+=1000; fg_launch_pid=36; desk_launch_origin(&d,DESK_LAUNCH_SCHEDULE,NULL);
+    assert(desk_task_launch(&d,"paint",NULL)==36);
+    d.now_ns+=1000; fg_key(0x1e,1); fg_key(0x1e,0);
+    int r36=peer(11,36), w36=create(r36,21,1,1,0,0);
+    assert(d.focus!=w36 && d.fg.refused==refused+1 && d.clients[w36].tray_flash && !desk_fg_allowed(&d,36));
+    /* So does a program the shell did not start. */
+    int r43=peer(12,43), w43=create(r43,22,1,1,0,0);
+    assert(d.focus!=w43 && d.fg.refused==refused+2 && !desk_fg_allowed(&d,43));
+    /* "No menus are active" still comes first: an open Start menu refuses a
+     * program whose grant has ended; closed, the shell is the foreground. */
+    d.now_ns+=1000; fg_launch_pid=37; desk_launch_origin(&d,DESK_LAUNCH_SHELL,NULL);
+    assert(desk_task_launch(&d,"paint",NULL)==37);
+    d.now_ns+=1000; fg_key(0x1e,1); fg_key(0x1e,0);
+    d.menu_open=1; assert(!desk_fg_allowed(&d,37));
+    d.menu_open=0; assert(desk_fg_allowed(&d,37));
+    /* Another program in the foreground that took the last press: the grant
+     * has ended and the shell is not the foreground process (the existing
+     * rule). Back on the desktop the shell is, and it started pid 37. */
+    desk_focus(&d,w35); d.now_ns+=1000; fg_key(0x1e,1); fg_key(0x1e,0);
+    assert(d.fg.input_pid==35 && !desk_fg_allowed(&d,37) && !desk_fg_allowed(&d,36));
+    desk_focus(&d,-1); assert(d.focus<0 && desk_fg_allowed(&d,37) && !desk_fg_allowed(&d,36) && !desk_fg_allowed(&d,43));
+    /* The child of a program the shell started (a disc's autorun program
+     * that starts the game): fg_chain gives 47 the creators 46 and 45. */
+    d.now_ns+=1000; fg_launch_pid=45; desk_launch_origin(&d,DESK_LAUNCH_AUTOPLAY,NULL);
+    assert(desk_task_launch(&d,"paint",NULL)==45);
+    d.now_ns+=1000; fg_key(0x1e,1); fg_key(0x1e,0); assert(!d.fg.input_pid && d.focus<0);
+    refused=d.fg.refused;
+    int r47=peer(13,47), w47=create(r47,23,1,1,0,0);
+    assert(d.focus==w47 && d.fg.refused==refused);
+    d.process_chain=NULL; d.launch=NULL; cleanup();
+    puts("PASS fx-hlupd12u foreground: a program the shell started takes the foreground while the shell itself is the foreground process (AutoPlay, a press on the desktop meanwhile, a child of the started program); the scheduler's program, a program nobody started for the user, an open menu and another program in the foreground still refuse it");
+}
 /* fx-xprocwin round 3 (lead decisions of 2026-11-23): programs' own Win32
  * menus count as "menus active"; a launch a background program asks for
  * gives the new process no foreground right; WindowFromPoint hits Win32
@@ -5069,6 +5125,7 @@ int main(int argc,char **argv)
     lease_event_native8();
     if(argc==2 && !strcmp(argv[1],"--hlmode-only")){input_and_lease();return 0;}
     if(argc==2 && !strcmp(argv[1],"--gl-present-only")){gl_completion();return 0;}
+    if(argc==2 && !strcmp(argv[1],"--hlupd12u-only")){hlupd12u_shell_foreground();return 0;}
 #ifdef DESKTOP_GUEST_FIXTURE
     assert(argc==2);guest_fixture_run(argv[1]);return 0;
 #endif
@@ -5084,6 +5141,7 @@ int main(int argc,char **argv)
     production_lease_replay();
 #endif
     xprocwin_foreground_lock();
+    hlupd12u_shell_foreground();
     xprocwin_round3();
     xprocwin_round4();
     xprocwin_round5();

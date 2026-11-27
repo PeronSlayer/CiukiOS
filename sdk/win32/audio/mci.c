@@ -549,8 +549,37 @@ static uint32_t sysinfo_locked(uint32_t id, uint32_t flags,
   return 0;
 }
 
-/* Default yield: Ctrl+Break (or the MCI_BREAK key) aborts a wait. */
+/* A waiting thread without a yield procedure lets sent messages through:
+ * Wine 10.0 dlls/winmm/mci.c mciDriverYield without lpfnYieldProc,
+ * PeekMessageW(&msg, 0, 0, 0, PM_REMOVE | PM_QS_SENDMESSAGE). The yield
+ * procedure is what MCI calls "periodically when an MCI device is waiting
+ * for a command to finish because the "wait" (MCI_WAIT) flag was specified"
+ * (Microsoft, mciSetYieldProc). The call is also what keeps the thread
+ * responsive for USER (Microsoft, IsHungAppWindow: not responding is a
+ * thread that "has not called PeekMessage within the internal timeout
+ * period of 5 seconds"). */
+static void yield_sent_messages(void) {
+#ifdef W32_HOST_MODEL
+  extern void mci_host_peek(void);
+  mci_host_peek();
+#else
+  typedef BOOL(W32API * peek_fn)(void *, uintptr_t, uint32_t, uint32_t, uint32_t);
+  HANDLE user = GetModuleHandleA("user32.dll");
+  peek_fn peek = user ? (peek_fn)GetProcAddress(user, "PeekMessageA") : 0;
+  uint32_t msg[7];
+  if (peek)
+    peek(msg, 0, 0, 0, 0x00400001u); /* PM_REMOVE | PM_QS_SENDMESSAGE */
+#endif
+}
+/* Default yield: Ctrl+Break (or the MCI_BREAK key) aborts a wait.
+ * fx-hlupd12u: the wait of a "wait" command (mci_execute) is the driver's
+ * wait loop here, so its default yield is mciDriverYield's: sent messages
+ * first. Trial upd12u boot 84: Half-Life's launcher played its two opening
+ * movies with "play %s wait" (hl.exe's own string) and no PeekMessage until
+ * each ended, and the desktop marked its window not responding both times
+ * ("[desktop] not-responding pid=35 window=13 state=1 cause=ping"). */
 static uint32_t default_yield(int32_t break_key) {
+  yield_sent_messages();
   if (break_key < 0)
     return 0;
 #ifdef W32_HOST_MODEL
@@ -937,14 +966,7 @@ uint32_t W32API mciDriverYield(uint32_t id) {
     typedef uint32_t(W32API * yield_fn)(uint32_t, uint32_t);
     return ((yield_fn)yield)(id, data);
   }
-#ifndef W32_HOST_MODEL
-  typedef BOOL(W32API * peek_fn)(void *, uintptr_t, uint32_t, uint32_t, uint32_t);
-  HANDLE user = GetModuleHandleA("user32.dll");
-  peek_fn peek = user ? (peek_fn)GetProcAddress(user, "PeekMessageA") : 0;
-  uint32_t msg[7];
-  if (peek)
-    peek(msg, 0, 0, 0, 0x00400001u); /* PM_REMOVE | PM_QS_SENDMESSAGE */
-#endif
+  yield_sent_messages();
   return 0;
 }
 

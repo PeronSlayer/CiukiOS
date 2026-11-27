@@ -458,6 +458,21 @@ int desk_fg_menus_active(const struct desktop *d, uint32_t pid)
         if (d->clients[k].channel>=0 && !d->clients[k].v3_peer && d->clients[k].fg_menu_hwnd && d->clients[k].pid==fg) return 1;
     return 0;
 }
+/* fx-hlupd12u: SetForegroundWindow (Remarks), "The calling process was
+ * started by the foreground process". The shell starts programs for the user
+ * (every launch that records a grant: desk_fg_launch_grants, not the Task
+ * Scheduler's and not a background program's request), and the shell's own
+ * window (the desktop, the taskbar, one of its dialogs; Explorer's on
+ * Windows) is the foreground window whenever no program's window is. A PID
+ * is used once in a boot, so a recorded grant names that program for good;
+ * only its time (fg_still_valid: the next press aimed at another process)
+ * ends the grant itself. */
+static int fg_shell_started(struct desktop *d, uint32_t pid, uint64_t slot_ns)
+{
+    if (slot_ns) return 1;
+    for (unsigned k=0;k<DESK_FG_GRANTS;k++) if (d->fg.grants[k].pid==pid) return 1;
+    return d->launch_pid_granted && d->launch_pid_granted(d,pid)!=0;
+}
 /* SLOT_NS: the launch grant the client slot itself carries (launch_bind). */
 static int fg_allowed(struct desktop *d, uint32_t pid, uint64_t slot_ns)
 {
@@ -473,6 +488,17 @@ static int fg_allowed(struct desktop *d, uint32_t pid, uint64_t slot_ns)
     if (launched) return 1;
     int none; uint32_t fg=fg_foreground(d,&none);
     if (none || fg==pid) return 1;
+    /* fx-hlupd12u: started by the foreground process, which is the shell
+     * itself here. A press on the shell (the desktop, the taskbar, its
+     * prompt) after the launch ended the grant above, but the shell is still
+     * the foreground process and it started this program: Windows 98 lets it
+     * take the foreground (menus still refuse it, above). Trial upd12u boot
+     * 84: Half-Life started from the AutoPlay prompt and showed its window
+     * 7.5 s later; a press on the desktop in between gave "[desktop]
+     * foreground refused pid=35 window=13 why=activate foreground=0 input=0",
+     * its launcher never got its 640x480 full-screen mode and ran as a
+     * window of the desktop, marked not responding during its movies. */
+    if (!fg && fg_shell_started(d,pid,slot_ns)) return 1;
     if (f->input_ns && f->input_pid==pid) return 1;
     if (fg_timeout_expired(d)) return 1;
     if (f->allow_pid && (f->allow_pid==pid || f->allow_pid==DESK_FG_ANY) &&
@@ -489,6 +515,10 @@ static int fg_allowed(struct desktop *d, uint32_t pid, uint64_t slot_ns)
         for (unsigned k=0;k<chain.count && k<DESK_FG_ANCESTORS;k++) {
             if (!chain.up[k]) break;
             if ((fg && chain.up[k]==fg) || (f->input_ns && chain.up[k]==f->input_pid) || fg_granted(d,chain.up[k])) return 1;
+            /* fx-hlupd12u: the child of a program the shell started (a
+             * disc's autorun program starting the game), with the shell
+             * itself in the foreground. */
+            if (!fg && fg_shell_started(d,chain.up[k],0)) return 1;
         }
         /* Its creator has ended: it was started after the user's last press
          * by the program that press went to, which has ended too (Windows

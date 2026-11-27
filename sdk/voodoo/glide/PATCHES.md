@@ -97,6 +97,8 @@ that way.
   `glide3x-voodoo2.dll`, `glide2x-voodoo1.dll`, `glide2x-voodoo2.dll` (FX_CALL `__stdcall`, the API exported under the
   decorated names MSVC gives 3dfx's `Makefile.win32` builds, e.g. `_grDrawTriangle@12`), and the front DLLs
   `glide3x.dll`/`glide2x.dll` that load the build of the board `CM_VOODOO_QUERY` names at the first call.
+  Without a board the front refuses `DLL_PROCESS_ATTACH` (fx-hlupd12u): `LoadLibrary("glide2x")` fails and so does a
+  module importing it, as on a Windows 9x machine where no 3dfx kit was installed (`docs/validation/fx-hlupd12u.md`).
 - **Environment** (`glue.c` `cm_voodoo_glide_getenv`, `init_cvg.c`): cvg's `sst1InitGetenv` order (environment, then
   `HKLM\Software\3Dfx Interactive\Voodoo2\Glide`, then `...\Voodoo2`; `parse.c:1100-1145`), the refresh
   selection of `sst1InitFindVideoTimingStruct` with `SSTV2_SCREENREZ`, `SSTV2_SCREENREFRESH` and `SSTV2_REFRESH_<res>`
