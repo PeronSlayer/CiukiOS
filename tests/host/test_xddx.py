@@ -302,6 +302,10 @@ class SharedServerTests(unittest.TestCase):
             quiet(['clang', *flags, '-Wall', '-Wextra', '-Werror', '-Wno-unused-parameter',
                    ROOT / 'tests/host/xddx_resources_test.c', *objects, '-o', resource_binary])
             print(quiet([resource_binary], timeout=60).stdout.strip())
+            mapping_binary = out / 'mappings'
+            quiet(['clang', *flags, '-Wall', '-Wextra', '-Werror', '-Wno-unused-parameter',
+                   ROOT / 'tests/host/xddx_mapping_test.c', *objects, '-o', mapping_binary])
+            print(quiet([mapping_binary], timeout=60).stdout.strip())
 
     def test_unbind_references_and_private_slots(self):
         # fx-kmod K2 (lane unbind): the kernel-resident server's scanner of a

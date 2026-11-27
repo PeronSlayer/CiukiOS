@@ -69,13 +69,13 @@ struct xddx_screen *xddx_screen(ScrnInfoPtr scrn)
 }
 void xddx_forget_screen(int index)
 {
-    if (P && P->framebuffer_owner) return;
+    if (P && (P->framebuffer_owner || P->mapping_callbacks)) return;
     xddx_properties_forget_screen(index);
     if (index >= 0 && index < MAXSCREENS) { screens[index] = NULL; screenInfo.screens[index] = NULL; }
 }
 void xddx_reset_server(void)
 {
-    if (P && P->framebuffer_owner) return;
+    if (P && (P->framebuffer_owner || P->mapping_callbacks)) return;
     /* The next server generation never walks an old I2C bus list. */
     xddx_i2c_forget(-1);
     entity_private_count = 0;
@@ -123,7 +123,7 @@ void xddx_free(void *p)
 }
 void xddx_free_all(void)
 {
-    if (P && (P->historical_dri_backend || P->framebuffer_owner)) return; /* original CloseScreen + detach first */
+    if (P && (P->historical_dri_backend || P->framebuffer_owner || P->mapping_callbacks)) return; /* original CloseScreen + detach first */
     if (xddx_extensions_busy()) { if (P) P->fault = "cleanup_during_extension"; return; }
     if (xddx_legacy_busy && xddx_legacy_busy()) { if (P) P->fault = "cleanup_during_legacy"; return; }
     if (xddx_resources_busy && xddx_resources_busy()) { if (P) P->fault = "cleanup_during_resource"; return; }
@@ -171,7 +171,7 @@ bool xddx_allocation_set_owner(const void *p, unsigned long owner)
 }
 void xddx_free_owner(unsigned long owner)
 {
-    if (P && (P->historical_dri_backend || P->framebuffer_owner)) return;
+    if (P && (P->historical_dri_backend || P->framebuffer_owner || P->mapping_callbacks)) return;
     if (xddx_extensions_busy()) { if (P) P->fault = "cleanup_during_extension"; return; }
     if (xddx_legacy_busy && xddx_legacy_busy()) { if (P) P->fault = "cleanup_during_legacy"; return; }
     if (xddx_resources_busy && xddx_resources_busy()) { if (P) P->fault = "cleanup_during_resource"; return; }
@@ -441,7 +441,7 @@ __attribute__((weak)) int xddx_mapping_kind(uint64_t base, unsigned flags)
 __attribute__((weak)) unsigned xddx_driver_vram_kb(void)
 { unsigned (*h)(void) = XDDX_HOOK(driver_vram_kb); return h ? h() : 0; }
 __attribute__((weak)) void xddx_screen_dispose(ScrnInfoPtr s)
-{ if (P && P->framebuffer_owner) return;
+{ if (P && (P->framebuffer_owner || P->mapping_callbacks)) return;
   void (*h)(ScrnInfoPtr) = XDDX_HOOK(screen_dispose); if (h) h(s); }
 __attribute__((weak)) uint32_t xddx_wait_answer(const struct xddx_wait *w)
 { uint32_t (*h)(const struct xddx_wait *) = XDDX_HOOK(wait_answer); return h ? h(w) : w->done; }
@@ -651,16 +651,22 @@ TimeStamp xddx_timestamp(void) { TimeStamp t = {0, xddx_time()}; return t; }
 
 static int map(enum xddx_map_kind kind, uint64_t phys, unsigned long bytes, unsigned char **slot, unsigned long *size)
 {
+    struct xddx *p = P;
     void *address = NULL;
-    if (*slot) return -1;
-    if (P->sv->map(P->sv->ctx, kind, phys, (uint32_t)bytes, &address) || !address) return -1;
-    *slot = address; *size = bytes;
-    return 0;
+    if (!p || p->framebuffer_owner || p->mapping_callbacks || *slot) return -1;
+    /* The native owner cannot retain an unpublished mapping, and a
+     * provider cannot tear down this server while the record is pending. */
+    ++p->mapping_callbacks;
+    int e = p->sv->map(p->sv->ctx, kind, phys, (uint32_t)bytes, &address);
+    if (!e && address) { *slot = address; *size = bytes; }
+    --p->mapping_callbacks;
+    return e || !address ? -1 : 0;
 }
 int pci_device_map_range(struct pci_device *dev, pciaddr_t base, pciaddr_t size, unsigned flags, void **addr)
 {
     if (!P || dev != &P->dev || !addr) return 22;
     *addr = NULL;
+    if (P->framebuffer_owner || P->mapping_callbacks) return 16;
     if (P->sv->physical_read && P->sv->physical_write) {
         if (!size || size > UINT32_MAX || base > UINT64_MAX - size) return 22;
         bool inside = false;
@@ -673,14 +679,17 @@ int pci_device_map_range(struct pci_device *dev, pciaddr_t base, pciaddr_t size,
         for (unsigned i = 0; i < 32; i++) if (!P->maps[i].address) {
             enum xddx_map_kind kind = flags & PCI_DEV_MAP_FLAG_WRITE_COMBINE ? XDDX_MAP_FRAMEBUFFER : XDDX_MAP_REGISTERS;
             void *mapping = NULL;
+            ++P->mapping_callbacks;
             if (P->sv->map(P->sv->ctx, kind, base, (uint32_t)size, &mapping) || !mapping) {
                 P->fault = "mmio_map_failed";
+                --P->mapping_callbacks;
                 return 12;
             }
             P->maps[i].address = *addr = mapping;
             P->maps[i].physical = base;
             P->maps[i].bytes = (uint32_t)size;
             P->maps[i].kind = kind;
+            --P->mapping_callbacks;
             return 0;
         }
         P->fault = "mmio_map_limit";
@@ -707,35 +716,48 @@ int pci_device_map_legacy(struct pci_device *dev, pciaddr_t base, pciaddr_t size
 {
     if (!P || dev != &P->dev || !addr) return 22;
     *addr = NULL;
+    if (P->framebuffer_owner || P->mapping_callbacks) return 16;
     if (base != 0xA0000 || size != 0x10000 || map(XDDX_MAP_VGA, base, (unsigned long)size, &P->vga_map, &P->vga_bytes)) return 12;
     *addr = P->vga_map;
     return 0;
 }
 int pci_device_unmap_legacy(struct pci_device *dev, void *memory, pciaddr_t size)
 {
+    if (P && (P->framebuffer_owner || P->mapping_callbacks)) return 16;
     if (P && memory && memory == P->vga_map) {
+        ++P->mapping_callbacks;
         P->sv->unmap(P->sv->ctx, XDDX_MAP_VGA, memory, (uint32_t)P->vga_bytes);
         P->vga_map = NULL; P->vga_bytes = 0;
+        --P->mapping_callbacks;
     }
     return 0;
 }
 int pci_device_unmap_range(struct pci_device *dev, void *memory, pciaddr_t size)
 {
     if (!P || !memory) return 0; /* upstream unmaps a framebuffer PreInit never mapped */
+    /* The SAME retained owner pins registers and VGA as well as VRAM.
+     * Only its named close releases the hold, after completion/detach. */
+    if (P->framebuffer_owner || P->mapping_callbacks) return 16;
     if (P->sv->physical_read) {
         for (unsigned i = 0; i < 32; i++) if (P->maps[i].address == memory && P->maps[i].bytes == size) {
+            ++P->mapping_callbacks;
             P->sv->unmap(P->sv->ctx, P->maps[i].kind, memory, (uint32_t)size);
             P->maps[i].address = NULL;
+            --P->mapping_callbacks;
             return 0;
         }
         return 22;
     }
     if (memory == P->reg_map) {
+        ++P->mapping_callbacks;
         P->sv->unmap(P->sv->ctx, XDDX_MAP_REGISTERS, memory, (uint32_t)P->reg_bytes);
         P->reg_map = NULL; P->reg_bytes = 0;
+        --P->mapping_callbacks;
     } else if (memory == P->fb_map) {
+        ++P->mapping_callbacks;
         P->sv->unmap(P->sv->ctx, XDDX_MAP_FRAMEBUFFER, memory, (uint32_t)P->fb_bytes);
         P->fb_map = NULL; P->fb_bytes = 0;
+        --P->mapping_callbacks;
     }
     return 0;
 }
@@ -864,9 +886,12 @@ pointer xf86MapDomainMemory(int ScreenNum, int Flags, struct pci_device *dev, AD
 }
 void xf86UnMapVidMem(int screenNum, pointer base, unsigned long size)
 {
+    if (P && (P->framebuffer_owner || P->mapping_callbacks)) return;
     if (P && base && base == P->vga_map) {
+        ++P->mapping_callbacks;
         P->sv->unmap(P->sv->ctx, XDDX_MAP_VGA, base, (uint32_t)P->vga_bytes);
         P->vga_map = NULL; P->vga_bytes = 0;
+        --P->mapping_callbacks;
     }
 }
 

@@ -21,7 +21,7 @@ static int aligned(int offset,int granularity)
 int xddx_fbman_hold(struct xddx *p, const void *identity)
 {
     if (!p || p != xddx_current || !identity) return -22;
-    if (p->framebuffer_owner || p->allocator_callbacks) return -16;
+    if (p->framebuffer_owner || p->allocator_callbacks || p->mapping_callbacks) return -16;
     bool found = false;
     for (unsigned i = 0; i < XDDX_MAX_SCREENS; ++i)
         if (p->current == &p->screens[i]) found = true;

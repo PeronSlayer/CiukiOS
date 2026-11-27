@@ -99,6 +99,19 @@ static void framebuffer_retained(void *identity)
     assert(xddx_cursor_move(&port,17,19) == -16 && !port.cursor_x && !port.cursor_y);
     assert(xddx_cursor_show(&port,true) == -16 && xddx_dpms(&port,0) == -16);
     assert(xddx_blank(&port,false) == -16 && xddx_damage_begin(&port,0,0,1,1) == -16);
+    /* The family-owned hold must retain direct mappings too, including
+     * before attach and after the original native backend detached. */
+    void *mapping=(void *)1;
+    unsigned char *fb=port.fb_map;
+    unsigned long fb_bytes=port.fb_bytes;
+    assert(pci_device_map_range(&port.dev,0,4096,0,&mapping) == 16 && !mapping);
+    mapping=(void *)1;
+    assert(pci_device_map_legacy(&port.dev,0xa0000,0x10000,0,&mapping) == 16 && !mapping);
+    assert(!xf86MapDomainMemory(0,0,&port.dev,0xa0000,0x10000));
+    assert(pci_device_unmap_range(&port.dev,fb,fb_bytes) == 16);
+    assert(pci_device_unmap_legacy(&port.dev,fb,fb_bytes) == 16);
+    xf86UnMapVidMem(0,fb,fb_bytes);
+    assert(port.fb_map == fb && port.fb_bytes == fb_bytes);
     assert(!xf86InitFBManagerLinear(&port.current->screen,0,32));
     BoxRec box={0,0,64,64};
     assert(!xf86InitFBManager(&port.current->screen,&box));
@@ -310,6 +323,7 @@ int gpuhist_owner_native_detach(void)
     /* Detaching the original backend alone cannot release native storage.
      * Production's named physical close releases after restoration, too. */
     assert(port.framebuffer_owner == (s3 ? (void *)s3v : (void *)trident));
+    framebuffer_retained(s3 ? (void *)s3v : (void *)trident);
     if (e) {
         assert((s3 ? gpuhist_s3v_native_release(s3v) : gpuhist_trident_native_release(trident)) == -16);
         return e;

@@ -2557,3 +2557,31 @@ these records stable throughout the operation. Bad magic, foreign identity,
 closed file, exhausted association storage and reused X generations leave
 authentication and association state unchanged. This advances the copied
 client transport boundary, not production process bindings or runtime 3D.
+
+## Round 13 continuation: native mapping lifetime exclusion
+
+Research before implementation: Linux's [device I/O lifetime](https://docs.kernel.org/6.1/driver-api/device-io.html#getting-access-to-the-device)
+separates a device address from its CPU mapping; the mapping must survive its
+users. The [DMA lifetime guide](https://docs.kernel.org/6.1/core-api/dma-api-howto.html)
+also requires device access to finish before its backing is released. The
+original [libpciaccess mapping interface](https://github.com/freedesktop-unofficial-mirror/xorg__lib__libpciaccess/blob/6bfccc7ec4f0705595385f6684b6849663f781b4/src/common_interface.c)
+tracks map/unmap records and returns positive errno on failure. Resource Kit
+`wrkc30_3.htm:426–437` assigns graphics heap/mapping ownership to the system
+and graphics driver; it does not make a copied layout an allocation.
+
+Audit: the retained native framebuffer hold prevents screen/VT/allocator
+teardown, but the shared PCI range/legacy and old VGA unmap entry points can
+still invoke the physical provider and erase their mapping records. The PCI
+multi-map path can also create new mappings while held. A provider callback
+can attempt a new native hold before its mapping record is published or
+removed. These holes invalidate the existing retained-owner contract.
+
+Decision: refuse direct mapping mutation while the SAME native framebuffer
+hold exists, before invoking any provider. Keep libpciaccess's positive busy
+errno, null map output on failure, and the old void VGA unmap's retained
+record. Exclude native hold, mapping recursion, screen/VT teardown and bulk
+cleanup during mapping provider callbacks, including the bulk map release
+path. The original owner releases its hold only after the full existing
+transaction closes; normal unmapping can then proceed, also after generation
+loss. No new allocator, BO authority, process alias tracker, verifier or GPU
+runtime admission follows from this exclusion.

@@ -306,6 +306,7 @@ struct xddx {
      * detach too. Kernel identity, never a client/XID or a resource pin. */
     const void *framebuffer_owner;
     unsigned allocator_callbacks; /* no framebuffer hold during allocator reentry */
+    unsigned mapping_callbacks; /* no hold, map mutation or teardown during provider reentry */
 };
 extern struct xddx *xddx_current;
 void xddx_cursors_detach(ScrnInfoPtr);
