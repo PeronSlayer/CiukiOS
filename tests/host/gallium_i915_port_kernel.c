@@ -95,7 +95,9 @@ void intel2d_i915_mmio_write(uint32_t offset, uint32_t value, unsigned bytes) { 
 uint32_t intel2d_i915_pte_read(unsigned index) { return pte_read(NULL, index); }
 void intel2d_i915_pte_write(unsigned index, uint32_t pte)
 {
-    if (index < M.win_first || index - M.win_first >= M.win_pages) { own.refused_pte++; return; }
+    /* Round 10: the scanout lease takes its leased (firmware) values too. */
+    bool lease = index < M.lease_pages && pte == SCAN_BUS + index * 4096u + 1u;
+    if (!lease && (index < M.win_first || index - M.win_first >= M.win_pages)) { own.refused_pte++; return; }
     pte_write(NULL, index, pte);
 }
 unsigned intel2d_i915_pte_count(void) { return ENTRIES; }
@@ -373,6 +375,18 @@ static void platform_close(struct shim *s)
 {
     const struct render3d_backend *backend = render3d_intel_i915_backend();
     CHECK(!linuxdrm_close(s->file));
+    /* Round 10 (contract 21): the production platform lent the whole
+     * stolen range; the plane object is at its fixed GGTT address, bound
+     * with the leased values; the ring and the scratch are stolen objects. */
+    struct i915_port_stats live;
+    CHECK(!intel_i915_stats(&live));
+    if (!live.front_fixed || live.front_gtt || !live.ring_stolen || !live.scratch_stolen ||
+        live.stolen_pages != SCAN_BYTES / 4096u || live.lease_writes != M.lease_pages) {
+        fprintf(stderr, "gallium e2e platform %04x: front_fixed %d gtt %x ring %d scratch %d stolen %u lease %u/%u\n",
+                s->pci, live.front_fixed, live.front_gtt, live.ring_stolen, live.scratch_stolen, live.stolen_pages,
+                live.lease_writes, M.lease_pages);
+        exit(1);
+    }
     backend->unreserve(own.svc->device);                       /* drm.c after the last close: unbind, take-back */
     struct i915_port_stats st;
     CHECK(intel_i915_stats(&st) == -ENODEV);                   /* no module bound */
@@ -459,8 +473,8 @@ static uint16_t bridge_of(uint32_t pci)
 }
 
 /* Round 5: the production gen3 path, as at boot then at the first OPEN:
- * the 2D owner reserves and starts its ring and self-checks; the self-test
- * check's hardware probe qualifies the backend (intel_i915_probe: hand-over,
+ * the 2D owner reserves and starts its ring and self-checks; first-OPEN
+ * functional bring-up admits the backend (intel_i915_probe: hand-over,
  * bind, two verified COLOR_BLT batches read back, unbind, take-back); the
  * backend attaches (the adapter's owner registration) and lays out the
  * client (family 14); drm.c's reserve hands the engine over and binds the
@@ -474,15 +488,17 @@ static int platform_open(struct shim *s, struct gallium_i915_kernel *k)
     own.fb = (struct fb_device){.width = 256, .height = 128, .pitch = 1024, .size = 1024u * 128u, .phys = GMADR_BUS,
         .mapped = M.scan, .bpp = 32, .present = true, .handle = 1, .generation = ++fixture_generation, .red_size = 8, .red_pos = 16,
         .green_size = 8, .green_pos = 8, .blue_size = 8};
+    /* Round 10: the scanout entries the platform leases to the module. */
+    M.lease_pages = (own.fb.pitch * own.fb.height + 4095u) / 4096u;
     owner_io = (struct intel_io){0, o_read, o_write, o_pte, o_set_pte, o_publish3, o_status, o_now, o_relax, o_valid};
     CHECK(!intel_reserve(&own.engine, &own.fb, &owner_io, (uint32_t *)(M.window + RAM_PAGES * 4096u),
                          WINDOW_BUS + RAM_PAGES * 4096u, ENTRIES, own.device));
     CHECK(!intel_engine_start(&own.engine));
     CHECK(!intel_engine_selfcheck(&own.engine, o_now(0) + INTEL_WAIT_US));
+    const struct render3d_backend *backend = render3d_intel_i915_backend();
     int e = backend->prepare(own.fb.generation);
     if (e) { fprintf(stderr, "gallium e2e platform %04x: probe %d %s / %s\n", s->pci, e, own.lastklog, M.lastlog); exit(1); }
     CHECK(own.engine.active && !own.engine.handed && own.takebacks == 1);
-    const struct render3d_backend *backend = render3d_intel_i915_backend();
     CHECK(backend->drm == &linuxdrm_ciuki_driver && backend->qualified(NULL, own.fb.generation));
     own.svc = calloc(1, sizeof(*own.svc));
     CHECK(own.svc);

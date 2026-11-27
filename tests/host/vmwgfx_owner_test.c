@@ -48,6 +48,8 @@ int linuxdrm_open(struct linuxdrm_device *d, uint32_t pid, int render, struct li
     return 0;
 }
 int linuxdrm_close(struct linuxdrm_file *f) { CHECK(f); closes++; return 0; }
+int linuxdrm_device_held(const struct linuxdrm_device *d)
+{ CHECK(d == (const struct linuxdrm_device *)&layer_device); return 0; }
 int linuxdrm_ioctl(struct linuxdrm_file *f, uint32_t cmd, void *argument, uint32_t bytes, linuxdrm_u64 address,
                    const struct linuxdrm_user *user)
 {

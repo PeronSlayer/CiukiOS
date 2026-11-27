@@ -41,6 +41,7 @@ int ciuki_run_xarray(void);
 int ciuki_run_dmabuf(unsigned *refused);
 const char *ciuki_dmabuf_filter(void);
 int ciuki_adapter_tests(struct linuxdrm_device *);
+int ciuki_workqueue_tests(void);
 int ciuki_test_kmod_callbacks(void);
 
 #define CHECK(c) do { if (!(c)) { fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #c); exit(1); } } while (0)
@@ -148,6 +149,8 @@ static struct drm_ciukitest_info info(struct linuxdrm_file *f)
 static void upstream_suites(void)
 {
     unsigned passed, failed, refused;
+    CHECK(!ciuki_workqueue_tests());
+    printf("workqueues: distinct identities, queue-local flush, explicit pre-entry deferral, nested flush once PASS\n");
     int e = ciuki_run_kunit(&passed, &failed);
     printf("KUnit drm_mm (drivers/gpu/drm/tests/drm_mm_test.c, unchanged): %u passed, %u failed %s\n",
            passed, failed, !e && passed == 19 ? "PASS" : "FAIL");

@@ -527,7 +527,7 @@ def stage_radeon_kms(obj_dir: Path, library=None, kernel_objects=None) -> dict:
 # switch, as fx-r300 did"): the Linux v6.1.100 i915 module for Intel
 # gen2/gen3 (drivers/video/intel2d/i915) and its platform glue, the intel2d
 # owner's render3d backend (drivers/video/intel2d/i915_platform.c), are one
-# staged object (stage_i915), linked into VMM.ELF only when this is True.
+# staged object (stage_i915), carried by INTEL.CKM when this is True (KM14).
 # False leaves the module and the backend out: intel2d/driver.c reaches
 # them through weak references only (render3d_intel_i915_backend,
 # intel_i915_probe), so both Intel families stay software (gen2/gen3 3D
@@ -535,9 +535,9 @@ def stage_radeon_kms(obj_dir: Path, library=None, kernel_objects=None) -> dict:
 # (imports defined by the kernel objects, nothing defined twice, no large
 # statics, no FPU/SIMD) runs either way.
 I915_LINK = True
-# What the staged object imports from the kernel besides the layer's names
-# and the kernel libc: the intel2d owner's lease services (driver.c,
-# intel2d/i915_platform.h), fbdev's presenter section, the render3d
+# What the staged object imports besides the layer's names and the kernel
+# libc: the intel2d owner's module-local lease services (driver.c,
+# intel2d/i915_platform.h), the kernel's fbdev presenter section, render3d
 # framework, the layer's CiukiOS adapter and kernel platform
 # (linuxdrm/adapter.c, kernel.c), the PMM count and klog.
 I915_KERNEL_IMPORTS = {"intel2d_i915_view", "intel2d_i915_mmio_ok", "intel2d_i915_mmio_read",
@@ -552,10 +552,19 @@ I915_KERNEL_IMPORTS = {"intel2d_i915_view", "intel2d_i915_mmio_ok", "intel2d_i91
                        # fx-i915 round 8: the present's view of the window
                        # (driver.c) and the client mappings' hooks
                        # (linuxdrm/kernel.c linuxdrm_kernel_owner_hooks).
-                       "intel2d_i915_aperture_map", "intel2d_i915_aperture_unmap"}
-# The names it defines for the kernel: the module's seam and the backend.
+                       "intel2d_i915_aperture_map", "intel2d_i915_aperture_unmap",
+                       # fx-i915 round 10: the scanout lease's bound (the
+                       # GTT's entry count, driver.c).
+                       "intel2d_i915_pte_count",
+                       "intel2d_i915_display_lease", "intel2d_i915_firmware_ports", "intel2d_i915_port_read",
+                       "intel2d_i915_port_write", "intel2d_i915_revoke", "fbdev_accel_exclusive",
+                       "fbdev_get", "fbdev_kms_begin", "fbdev_kms_publish", "fbdev_kms_withdraw", "fbdev_kms_end",
+                       "display_kms_register", "display_kms_unregister", "display_kms_changed",
+                       "biosvm_video_prepare", "biosvm_video_rom", "biosvm_video_switch", "display_attempt_session",
+                       "w32_render3d_locked", "w32_render3d_try_locked"}
+# Names the stage defines for the family module, besides i915_port_*.
 I915_EXPORTS = {"render3d_intel_i915_backend", "intel_i915_probe", "intel_i915_stats",
-                "intel_i915_desktop_presented"}
+                "intel_i915_bind", "intel_i915_shutdown", "intel_i915_desktop_presented"}
 
 
 def stage_i915(obj_dir: Path, library, kernel_objects=None, pool_map=map) -> dict:
@@ -573,7 +582,7 @@ def stage_i915(obj_dir: Path, library, kernel_objects=None, pool_map=map) -> dic
     kernel_objects (a dry run of the link); it defines nothing the kernel
     objects define (strong); exports only i915_port_* and I915_EXPORTS; no
     data/bss object at or above the boot-statics limit; no FPU/SIMD
-    instruction. main() appends it to the link when I915_LINK is True.
+    instruction. KM14 places it in INTEL.CKM when I915_LINK is True.
     pool_map: how the units are compiled (tests/host/test_i915_port.py
     passes a thread pool's map)."""
     obj_dir.mkdir(parents=True, exist_ok=True)

@@ -83,16 +83,16 @@ int ldrm_irq_frame(struct linuxdrm_device *dev, int (*fn)(void *), void *arg)
     struct ldrm_frame f;
     unsigned long flags = ldrm_irq_save();
     int saved_deferred = ldrm.running_deferred, saved_irq_work = ldrm.running_irq_work;
+    int was_irq = ldrm.in_irq;
+    ldrm.in_irq = 1;
     int ret = ldrm_enter(&f, dev);
-    if (ret) { ldrm_irq_restore(flags); return ret; }
+    if (ret) { ldrm.in_irq = was_irq; ldrm_irq_restore(flags); return ret; }
     f.irq = 1;
     f.saved_running_deferred = saved_deferred;
     f.saved_running_irq_work = saved_irq_work;
     /* No user memory in interrupt context: the thread's window is saved in
      * the frame and comes back at its leave. */
     ldrm_set_window(NULL, 0, NULL, 0);
-    int was_irq = ldrm.in_irq;
-    ldrm.in_irq = 1;
     if (__builtin_setjmp(f.jmp)) {
         ret = ldrm_unwound(&f);
         ldrm.in_irq = was_irq;

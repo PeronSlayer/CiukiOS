@@ -33,6 +33,8 @@ struct ldrm_frame {
      * items or RCU callbacks, and its unwind keeps the thread's state. */
     int irq;
     int saved_running_deferred, saved_running_irq_work;
+    void (*operation_end)(void *, int);
+    void *operation_ctx;
 };
 
 struct linuxdrm_device {
@@ -42,11 +44,13 @@ struct linuxdrm_device {
     struct device parent;               /* the owner's function as Linux's device */
     struct drm_device *drm;             /* registered by the probe (drm_dev_register) */
     unsigned files;
+    unsigned views;
     int quarantined;
     /* Round 6 (fx-r300 D20, linuxdrm_quarantine_by_owner): taken out of
      * service by its owner (lost hardware): no dispatch of its interrupt
      * action, client requests refused; the owner's own calls still run. */
     int owner_lost;
+    int held;                          /* reversible firmware hand-over; retain client resources */
     /* The bytes of the last ioctl's argument written back into the call
      * window (upstream drm_ioctl's copy_to_user of out_size bytes), for
      * linuxdrm_ioctl_out; valid for reply_cmd until consumed. */
@@ -102,6 +106,7 @@ struct ldrm_state {
     int running_irq_work;               /* inside an irq work (no nesting) */
     struct ldrm_callback *callbacks;
     int initialised;
+    int owner_operation;
     struct linuxdrm_stats stats;
     /* Round 3 (irq.c): interrupt context and masking. */
     int in_irq;                         /* inside linuxdrm_irq or a polled handler run */
@@ -157,6 +162,7 @@ int ldrm_pfn_caching(unsigned long pfn, int *caching);
 int ldrm_pfn_request_caching(unsigned long pfn, int caching, int *applied);
 uint32_t ldrm_mem_converted(void);
 void ldrm_mem_unbind_check(void);
+int ldrm_revoke_mappings(struct linuxdrm_device *);
 int ldrm_agp_aperture(u64 address, size_t bytes);
 /* irq.c, firmware.c: statistics. */
 void ldrm_irq_stats(const struct linuxdrm_device *, struct linuxdrm_stats *);

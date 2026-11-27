@@ -99,6 +99,8 @@ static struct kmutex presenter;
 static const struct accel_ops *acceleration;
 static const struct display_driver *adapter;
 static bool initialized, changing;
+static bool kms_changing, kms_locked, kms_drawing, kms_view;
+static bool kms_blocked, kms_firmware;
 static struct vfs *accel_vfs;
 static bool accel_queued, accel_initializing;
 static bool accel_blocked;
@@ -311,7 +313,7 @@ unsigned fbdev_native_capabilities(void)
 }
 
 bool fbdev_cpu_ready(void)
-{ return !acceleration || acceleration->cpu_ready(acceleration->ctx); }
+{ return !kms_blocked && (!acceleration || acceleration->cpu_ready(acceleration->ctx)); }
 
 bool fbdev_console_begin(void)
 {
@@ -954,7 +956,7 @@ int fbdev_fill_to(const struct fb_device *d, const struct fb_rect *r, uint32_t c
 
 static bool live(void)
 {
-    if (!initialized || changing || !device.present || !registry_valid(device.handle, device.generation))
+    if (!initialized || changing || kms_blocked || !device.present || !registry_valid(device.handle, device.generation))
         return false;
     const struct resource *r = registry_get((unsigned)device.handle);
     return r && r->state == RS_ACTIVE;
@@ -2028,7 +2030,7 @@ static bool change_idle(int handle, gen_t generation)
     if (drawing) return false;
     framebuffer_write_drain();
     console_framebuffer_revoke();
-    if (!device.windowed) vmm_revoke_mmio(device.mapped, device.size); /* the shadow is kernel RAM */
+    if (!device.windowed && !kms_view) vmm_revoke_mmio(device.mapped, device.size); /* the shadow is kernel RAM */
     device.mapped = 0;
     device.present = false;
     return true;
@@ -2039,6 +2041,84 @@ static bool change_retired(void)
     const struct resource *old=device.handle>=0 ? registry_get((unsigned)device.handle) : 0;
     return old && old->generation==device.generation && !device.present && !device.mapped &&
         !acceleration && (old->state==RS_QUIESCING || old->state==RS_RELEASED);
+}
+
+static bool kms_idle(int handle, gen_t generation)
+{
+    (void)handle; (void)generation;
+    framebuffer_write_drain();
+    return kms_changing;
+}
+int fbdev_kms_begin(void)
+{
+    if (!initialized || changing || kms_changing) return -EBUSY;
+    bool owned = presenter.owner == g_current;
+    if (!owned) kmutex_lock(&presenter);
+    if (changing || kms_changing || (accel_inflight && inflight_owner != g_current)) {
+        if (!owned) presenter_unlock();
+        return -EBUSY;
+    }
+    unsigned idle = 0;
+    bool claimed = __atomic_compare_exchange_n(&drawing, &idle, PRESENT_BUSY, false,
+                                               __ATOMIC_ACQUIRE, __ATOMIC_RELAXED);
+    if (!claimed && !owned) { presenter_unlock(); return -EBUSY; }
+    kms_changing = changing = true;
+    kms_locked = !owned;
+    kms_drawing = claimed;
+    console_framebuffer_revoke();
+    framebuffer_write_drain();
+    return 0;
+}
+int fbdev_kms_publish(const struct fb_device *next)
+{
+    if (!kms_changing || !next || !next->mapped || !layout_valid(next)) return -EINVAL;
+    if (device.present && registry_valid(device.handle,device.generation) &&
+        device.phys == next->phys && device.size == next->size &&
+        device.width == next->width && device.height == next->height &&
+        device.pitch == next->pitch && device.bpp == next->bpp && device.mapped == next->mapped) {
+        device.mode_id = next->mode_id;
+        return 0;
+    }
+    struct fb_device d = *next;
+    const struct resource *old=registry_get((unsigned)device.handle);
+    int e=0;
+    if (!old || old->generation!=device.generation) return -EIO;
+    if (old->state!=RS_RELEASED) {
+        e = registry_quiesce(device.handle, device.generation, kms_idle);
+        if (e) return e;
+        e = registry_release(device.handle, device.generation);
+        if (e) return e;
+    }
+    d.handle = registry_claim(RES_MMIO, d.phys, d.phys + d.size, "fbdev", false);
+    if (d.handle < 0) { device.present = false; return d.handle; }
+    d.generation = registry_get((unsigned)d.handle)->generation;
+    e = registry_activate(d.handle, d.generation);
+    if (e) { device.present = false; return e; }
+    d.present = true;
+    device = d;
+    kms_view = true;
+    return 0;
+}
+int fbdev_kms_withdraw(void)
+{
+    if (!kms_changing) return -EINVAL;
+    if (!device.present) return 0;
+    int e=registry_quiesce(device.handle,device.generation,kms_idle);
+    if (!e) e=registry_release(device.handle,device.generation);
+    if (!e) device.present=false; /* provider retains the pinned mapping */
+    return e;
+}
+void fbdev_kms_end(bool drawable, bool firmware)
+{
+    if (!kms_changing) return;
+    kms_blocked = !drawable;
+    kms_firmware = firmware;
+    if (drawable && device.present) console_framebuffer_changed(&device);
+    framebuffer_write_drain();
+    if (kms_drawing) __atomic_store_n(&drawing, 0, __ATOMIC_RELEASE);
+    kms_changing = changing = false;
+    if (kms_locked) presenter_unlock();
+    kms_locked = kms_drawing = false;
 }
 static void flip_forget(void);
 static int change_admit(bool recovery, bool reset);
@@ -2313,6 +2393,7 @@ int fbdev_change_commit(const struct fb_device *next)
     }
     d.present = true;
     device = d;
+    kms_view=kms_blocked=kms_firmware=false;
     console_framebuffer_changed(&device);
     return 0;
 }
@@ -2419,7 +2500,7 @@ bool fbdev_firmware_ready(void)
 {
     /* A windowed desktop has no accelerator and no device mapping: its
      * presentation through the bank window is firmware video at any time. */
-    return !initialized || ((changing || device.windowed) && !acceleration && !accel_initializing) ||
+    return kms_firmware || !initialized || ((changing || device.windowed) && !acceleration && !accel_initializing) ||
         (changing && powering && power_parked);
 }
 int fbdev_power_begin(void)
