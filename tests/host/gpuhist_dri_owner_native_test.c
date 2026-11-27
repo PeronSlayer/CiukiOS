@@ -13,8 +13,8 @@
 #include "dri_physical.h"
 static struct xddx port;
 static struct xddx *saved;
-static struct gpuhist_s3v_native s3v;
-static struct gpuhist_trident_native trident;
+static struct gpuhist_s3v_native *s3v;
+static struct gpuhist_trident_native *trident;
 static unsigned char *borrowed;
 static unsigned baseline, extension_closes;
 static ScrnInfoRec scrn;
@@ -26,9 +26,9 @@ static void *allocate(void *ctx, unsigned long bytes)
     (void)ctx;
     if (mutate) {
         mutate=false;
-        if (s3) { memset(&s3v.config,0,sizeof(s3v.config)); memset(&s3v.layout,0,sizeof(s3v.layout)); }
-        else memset(&trident.config,0,sizeof(trident.config));
-        assert((s3 ? gpuhist_s3v_native_detach(&s3v) : gpuhist_trident_native_detach(&trident)) == -16);
+        if (s3) { memset(&s3v->config,0,sizeof(s3v->config)); memset(&s3v->layout,0,sizeof(s3v->layout)); }
+        else memset(&trident->config,0,sizeof(trident->config));
+        assert((s3 ? gpuhist_s3v_native_detach(s3v) : gpuhist_trident_native_detach(trident)) == -16);
     }
     if (++attempts == fail_at) { gpuhist_owner_native_oom(); return NULL; }
     void *p = calloc(1, bytes);
@@ -45,9 +45,86 @@ unsigned gpuhist_owner_native_attempts(void) { return attempts; }
 unsigned gpuhist_owner_native_allocations(void) { return allocations; }
 static int extension_request(ClientPtr client) { (void)client; return Success; }
 static void extension_close(ExtensionEntry *entry) { (void)entry; ++extension_closes; }
+static int prepare(const struct gpuhist_dri_physical *p, const struct gpuhist_s3v_layout *layout, void **out)
+{
+    return s3 ? gpuhist_s3v_native_prepare(p,layout,out) : gpuhist_trident_native_prepare(p,out);
+}
+static void prepare_refusals(const struct gpuhist_dri_physical *p, const struct gpuhist_s3v_layout *layout)
+{
+    void *sentinel=(void *)1;
+    assert(prepare(NULL,layout,&sentinel) == -22 && sentinel == (void *)1);
+    assert(prepare(p,layout,NULL) == -22);
+    struct gpuhist_dri_physical bad=*p;
+    bad.device=0xffff;
+    assert(prepare(&bad,layout,&sentinel) == -95);
+    bad=*p; bad.generation=0;
+    assert(prepare(&bad,layout,&sentinel) == -13);
+    bad=*p; bad.port=NULL;
+    assert(prepare(&bad,layout,&sentinel) == -13);
+    bad=*p; bad.register_token=NULL;
+    assert(prepare(&bad,layout,&sentinel) == -13);
+    bad=*p; bad.register_bytes=0;
+    assert(prepare(&bad,layout,&sentinel) == -13);
+    bad=*p; ++bad.width;
+    assert(prepare(&bad,layout,&sentinel) == -22);
+    bad=*p; ++bad.height;
+    assert(prepare(&bad,layout,&sentinel) == -22);
+    bad=*p; ++bad.pitch;
+    assert(prepare(&bad,layout,&sentinel) == -22);
+    bad=*p; ++bad.visible_bytes;
+    assert(prepare(&bad,layout,&sentinel) == -22);
+    bad=*p; ++bad.framebuffer_bytes;
+    assert(prepare(&bad,layout,&sentinel) == -22);
+    bad=*p; bad.bpp=32;
+    assert(prepare(&bad,layout,&sentinel) == -22);
+    bad=*p; bad.bus=256;
+    assert(prepare(&bad,layout,&sentinel) == -22);
+    bad=*p; bad.slot=32;
+    assert(prepare(&bad,layout,&sentinel) == -22);
+    bad=*p; bad.function=8;
+    assert(prepare(&bad,layout,&sentinel) == -22);
+    scrn.depth=15;
+    assert(prepare(p,layout,&sentinel) == -22); scrn.depth=16;
+    scrn.bitsPerPixel=32;
+    assert(prepare(p,layout,&sentinel) == -22); scrn.bitsPerPixel=16;
+    scrn.virtualX=0;
+    assert(prepare(p,layout,&sentinel) == -22); scrn.virtualX=64;
+    scrn.displayWidth=63;
+    assert(prepare(p,layout,&sentinel) == -22); scrn.displayWidth=64;
+    scrn.videoRam=0;
+    assert(prepare(p,layout,&sentinel) == -22); scrn.videoRam=4096;
+    scrn.scrnIndex=-1;
+    assert(prepare(p,layout,&sentinel) == -13); scrn.scrnIndex=0;
+    xf86Screens[0]=NULL;
+    assert(prepare(p,layout,&sentinel) == -13); xf86Screens[0]=&scrn;
+    port.current->open=false;
+    assert(prepare(p,layout,&sentinel) == -13); port.current->open=true;
+    port.fault="setup-refusal";
+    assert(prepare(p,layout,&sentinel) == -13); port.fault=NULL;
+    if (s3) {
+        struct gpuhist_s3v_layout invalid=*layout;
+        assert(prepare(p,NULL,&sentinel) == -22);
+        invalid.back=0;
+        assert(prepare(p,&invalid,&sentinel) == -22);
+        invalid=*layout; invalid.depth=invalid.back;
+        assert(prepare(p,&invalid,&sentinel) == -22);
+        invalid=*layout; invalid.texture=invalid.depth;
+        assert(prepare(p,&invalid,&sentinel) == -22);
+        invalid=*layout; invalid.texture_bytes=0;
+        assert(prepare(p,&invalid,&sentinel) == -22);
+        invalid=*layout; invalid.texture_bytes=UINT32_MAX;
+        assert(prepare(p,&invalid,&sentinel) == -22);
+        invalid=*layout; ++invalid.back;
+        assert(prepare(p,&invalid,&sentinel) == -22);
+    } else {
+        bad=*p; scrn.videoRam=16; bad.framebuffer_bytes=16384;
+        assert(prepare(&bad,layout,&sentinel) == -22); scrn.videoRam=4096;
+    }
+    assert(sentinel == (void *)1);
+}
 int gpuhist_owner_native_attach(struct dri1_server *server, struct gpuhist_dri_transport *transport)
 {
-    assert(!attached && !allocations && !s3v.port && !trident.port);
+    assert(!attached && !allocations && (!s3v || !s3v->port) && (!trident || !trident->port));
     attached=true;
     saved=xddx_current;
     port=(struct xddx){.sv=&services, .state=XDDX_ACTIVE, .alloc_owner=2};
@@ -67,17 +144,42 @@ int gpuhist_owner_native_attach(struct dri1_server *server, struct gpuhist_dri_t
     baseline=allocations; extension_closes=0; fail_at=failure; attempts=0;
     struct gpuhist_dri_screen_config config={.port=&port, .scrn=&scrn,
         .device=s3 ? 0x5631 : 0x9910, .bus=1};
-    if (s3) {
-        s3v.config=config;
-        s3v.layout=(struct gpuhist_s3v_layout){8192,16384,24576,1024*1024};
-    } else trident.config=config;
+    struct gpuhist_dri_physical physical={.port=&port, .generation=server->config.generation,
+        .register_token=(void *)0x1000000, .register_bytes=server->config.register_bytes,
+        .width=64, .height=64, .pitch=128, .bpp=16, .visible_bytes=8192,
+        .framebuffer_bytes=4*1024*1024, .device=config.device, .bus=1};
+    struct gpuhist_s3v_layout layout={8192,16384,24576,1024*1024};
+    unsigned allocated=allocations, tried=attempts;
+    prepare_refusals(&physical,&layout);
+    assert(allocations == allocated && attempts == tried);
+    void *prepared=NULL;
+    assert(!(s3 ? gpuhist_s3v_native_prepare(&physical,&layout,&prepared) :
+                  gpuhist_trident_native_prepare(&physical,&prepared)));
+    if (s3) s3v=prepared;
+    else trident=prepared;
+    assert(allocations == allocated && attempts == tried);
+    /* Reservation survives even before attach: a copied snapshot or a
+     * second caller cannot overwrite the actual retained native record. */
+    void *sentinel=(void *)1;
+    assert((s3 ? gpuhist_s3v_native_prepare(&physical,&layout,&sentinel) :
+                 gpuhist_trident_native_prepare(&physical,&sentinel)) == -16 && sentinel == (void *)1);
+    assert((s3 ? gpuhist_s3v_native_release(&physical) :
+                 gpuhist_trident_native_release(&physical)) == -22);
     /* Wrong scope, screen, existing GLX records and recursive attach refuse
      * before any original native allocation or replacement. */
-    struct gpuhist_dri_screen_config *input=s3 ? &s3v.config : &trident.config;
+    struct gpuhist_dri_screen_config *input=s3 ? &s3v->config : &trident->config;
     bool (*matches)(void *, struct xddx *, unsigned, unsigned, unsigned, unsigned) =
         s3 ? gpuhist_s3v_native_matches : gpuhist_trident_native_matches;
-    void *native=s3 ? (void *)&s3v : (void *)&trident;
+    void *native=s3 ? (void *)s3v : (void *)trident;
     assert(matches(native,&port,config.device,1,0,0));
+    /* A server restart can reuse addresses. The prepared generation, not
+     * just pointer/PCI equality, must survive all provider entries. */
+    ++serverGeneration;
+    assert(!matches(native,&port,config.device,1,0,0));
+    assert((s3 ? gpuhist_s3v_native_attach(s3v,server,transport) :
+        gpuhist_trident_native_attach(trident,server,transport)) == -13);
+    --serverGeneration;
+    assert(allocations == baseline && !attempts);
     assert(!matches(NULL,&port,config.device,1,0,0));
     assert(!matches(native,NULL,config.device,1,0,0));
     assert(!matches(native,&port,config.device+1,1,0,0));
@@ -92,40 +194,44 @@ int gpuhist_owner_native_attach(struct dri1_server *server, struct gpuhist_dri_t
     port.fault=NULL;
     input->scrn=NULL;
     assert(!matches(native,&port,config.device,1,0,0));
-    assert((s3 ? gpuhist_s3v_native_attach(&s3v,server,transport) :
-        gpuhist_trident_native_attach(&trident,server,transport)) == -13);
+    assert((s3 ? gpuhist_s3v_native_attach(s3v,server,transport) :
+        gpuhist_trident_native_attach(trident,server,transport)) == -13);
     input->scrn=&scrn;
     port.glx[0].pending=1;
-    assert((s3 ? gpuhist_s3v_native_attach(&s3v,server,transport) :
-        gpuhist_trident_native_attach(&trident,server,transport)) < 0);
+    assert((s3 ? gpuhist_s3v_native_attach(s3v,server,transport) :
+        gpuhist_trident_native_attach(trident,server,transport)) < 0);
     port.glx[0].pending=0;
     port.historical_dri_backend=&port; /* foreign owner: no dereference or replacement */
-    assert((s3 ? gpuhist_s3v_native_attach(&s3v,server,transport) :
-        gpuhist_trident_native_attach(&trident,server,transport)) == -16);
+    assert((s3 ? gpuhist_s3v_native_attach(s3v,server,transport) :
+        gpuhist_trident_native_attach(trident,server,transport)) == -16);
     port.historical_dri_backend=NULL;
     assert(allocations == baseline && !attempts && port.alloc_owner == 2);
     mutate=true;
-    int e=s3 ? gpuhist_s3v_native_attach(&s3v,server,transport) :
-        gpuhist_trident_native_attach(&trident,server,transport);
-    if (s3 ? s3v.port != NULL : trident.port != NULL)
+    int e=s3 ? gpuhist_s3v_native_attach(s3v,server,transport) :
+        gpuhist_trident_native_attach(trident,server,transport);
+    if (s3 ? s3v->port != NULL : trident->port != NULL)
         assert(!matches(native,&port,config.device,1,0,0));
     mutate=false;
     assert(port.alloc_owner == 2 && !extension_closes && CheckExtension("Retained-owner-fixture"));
-    assert((s3 ? gpuhist_s3v_native_attach(&s3v,server,transport) :
-        gpuhist_trident_native_attach(&trident,server,transport)) < 0);
+    assert((s3 ? gpuhist_s3v_native_attach(s3v,server,transport) :
+        gpuhist_trident_native_attach(trident,server,transport)) < 0);
     return e;
 }
 int gpuhist_owner_native_detach(void)
 {
     assert(attached && xddx_current == &port);
     unsigned long generation=serverGeneration;
-    if (s3 ? s3v.port != NULL : trident.port != NULL) {
+    if (s3 ? s3v->port != NULL : trident->port != NULL) {
         ++serverGeneration;
-        assert((s3 ? gpuhist_s3v_native_detach(&s3v) : gpuhist_trident_native_detach(&trident)) == -13);
+        assert((s3 ? gpuhist_s3v_native_detach(s3v) : gpuhist_trident_native_detach(trident)) == -13);
         serverGeneration=generation;
     }
-    int e=s3 ? gpuhist_s3v_native_detach(&s3v) : gpuhist_trident_native_detach(&trident);
-    if (e) return e;
+    int e=s3 ? gpuhist_s3v_native_detach(s3v) : gpuhist_trident_native_detach(trident);
+    if (e) {
+        assert((s3 ? gpuhist_s3v_native_release(s3v) : gpuhist_trident_native_release(trident)) == -16);
+        return e;
+    }
+    assert(!(s3 ? gpuhist_s3v_native_release(s3v) : gpuhist_trident_native_release(trident)));
     assert(port.alloc_owner == 2 && port.current == &port.screens[0] && port.current->open);
     assert(!extension_closes && CheckExtension("Retained-owner-fixture") && scrn.driverPrivate == borrowed);
     for (unsigned i=0; i<64; ++i) assert(borrowed[i] == 0xd9);
@@ -135,6 +241,6 @@ int gpuhist_owner_native_detach(void)
     assert(!allocations);
     xf86Screens[0]=NULL; screenInfo.screens[0]=NULL; screenInfo.numScreens=0;
     xddx_current=saved; saved=NULL; attached=false;
-    assert(!(s3 ? gpuhist_s3v_native_detach(&s3v) : gpuhist_trident_native_detach(&trident)));
+    assert(!(s3 ? gpuhist_s3v_native_detach(s3v) : gpuhist_trident_native_detach(trident)));
     return 0;
 }

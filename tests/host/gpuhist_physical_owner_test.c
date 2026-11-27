@@ -9,6 +9,9 @@
 #ifdef GPUHIST_PHYSICAL_S3V
 #include "../../src/kernel/drivers/video/s3virge/driver.c"
 #define OPEN s3virge_dri_open
+#define OPEN_NATIVE(c) s3virge_dri_open_native(c, &native_layout)
+#define NATIVE_PREPARE gpuhist_s3v_native_prepare
+#define NATIVE_RELEASE gpuhist_s3v_native_release
 #define CLOSE s3virge_dri_close
 #define LIVE s3virge_dri_live
 #define DESCRIBE s3virge_dri_describe
@@ -31,6 +34,9 @@
 #else
 #include "../../src/kernel/drivers/video/trident/driver.c"
 #define OPEN trident_dri_open
+#define OPEN_NATIVE(c) trident_dri_open_native(c)
+#define NATIVE_PREPARE gpuhist_trident_native_prepare
+#define NATIVE_RELEASE gpuhist_trident_native_release
 #define CLOSE trident_dri_close
 #define LIVE trident_dri_live
 #define DESCRIBE trident_dri_describe
@@ -69,6 +75,11 @@ static unsigned restore_calls, idle_calls, idle_fail_at;
 static int restore_error, idle_error;
 static bool exercise_restore_io;
 static unsigned restore_io_failure;
+static unsigned native_prepares, native_releases, embedded_native_record;
+static int native_prepare_error, native_release_error;
+#ifdef GPUHIST_PHYSICAL_S3V
+static struct gpuhist_s3v_layout native_layout = {8192, 16384, 24576, 4096};
+#endif
 static unsigned complete_after;
 static bool advance_clock, rewind_clock, lose_map, restore_busy;
 static _Alignas(4096) uint8_t mmio[REGISTER_BYTES];
@@ -112,6 +123,29 @@ int ciuki_agp_pci_master(const struct ciuki_agp_pci *p)
 #endif
 static struct gpuhist_dri_owner_config captured;
 const struct gpuhist_dri_family FAMILY = {0};
+int NATIVE_PREPARE(const struct gpuhist_dri_physical *p,
+#ifdef GPUHIST_PHYSICAL_S3V
+                   const struct gpuhist_s3v_layout *layout,
+#endif
+                   void **out)
+{
+    assert(p && out && !*out && !state.dri.generation && p->port == state.ddx.port &&
+        p->generation == state.generations[C_REGISTERS] && p->device == gpu.device &&
+        p->register_token == (void *)state.mapped[C_REGISTERS]);
+#ifdef GPUHIST_PHYSICAL_S3V
+    assert(layout == &native_layout);
+#endif
+    ++native_prepares;
+    if (native_prepare_error) return native_prepare_error;
+    *out = &embedded_native_record;
+    return 0;
+}
+int NATIVE_RELEASE(void *ctx)
+{
+    assert(ctx == &embedded_native_record && !state.dri.generation);
+    ++native_releases;
+    return native_release_error;
+}
 
 /* Unrelated activation/provider services are linked explicitly. Reaching
  * one means the guard failed; no unresolved-symbol or success stubs hide it. */
@@ -221,7 +255,7 @@ int DDX(dpms)(RECORD *d, int m) { (void)d; (void)m; ++touches; return 0; }
 
 bool MATCH(void *ctx, struct xddx *p, unsigned device, unsigned bus, unsigned slot, unsigned function)
 {
-    assert(ctx == &native_record && p == state.ddx.port && device == gpu.device &&
+    assert((ctx == &native_record || ctx == &embedded_native_record) && p == state.ddx.port && device == gpu.device &&
            bus == gpu.bus && slot == gpu.dev && function == gpu.fn);
     return match;
 }
@@ -332,6 +366,8 @@ static void reset(void)
     restore_calls = idle_calls = idle_fail_at = 0; restore_error = idle_error = 0;
     exercise_restore_io = false; restore_io_failure = 0;
     complete_after = 0;
+    native_prepares = native_releases = 0;
+    native_prepare_error = native_release_error = 0;
     advance_clock = rewind_clock = lose_map = restore_busy = false;
     g_ticks = 0; g_cpu_tsc = false; g_tsc_per_ms = 0;
 }
@@ -418,6 +454,78 @@ static void admission(void)
     assert(OPEN(&c) == -EBUSY && opens == 1);
     c.budget = 0; assert(captured.budget == 1024u * 1024);
     assert(!CLOSE() && !CURRENT() && cpu_ready(&state.native));
+}
+static int resource_verify(void *ctx, unsigned owner, unsigned generation,
+                           const uint32_t *words, unsigned count, const void *sarea, unsigned bytes)
+{ unexpected(); }
+static int alias_revoke(void *ctx, unsigned owner) { unexpected(); }
+static struct gpuhist_dri_owner_config native_config(void)
+{
+    struct gpuhist_dri_owner_config c = config();
+    c.hardware.ctx = &native_record;
+    c.hardware.verify = resource_verify;
+    c.hardware.revoke = alias_revoke;
+    /* The factory supplies its own native identity and callbacks. */
+    memset(&c.native, 0xff, sizeof(c.native));
+    return c;
+}
+static void native_setup(void)
+{
+    reset(); struct gpuhist_dri_owner_config c = native_config();
+    assert(OPEN_NATIVE(NULL) == -EINVAL && !native_prepares);
+    c.hardware.verify = NULL;
+    assert(OPEN_NATIVE(&c) == -EINVAL && !native_prepares && !opens);
+    c = native_config(); c.hardware.revoke = NULL;
+    assert(OPEN_NATIVE(&c) == -EINVAL && !native_prepares && !opens);
+    c = native_config(); dos = true;
+    assert(OPEN_NATIVE(&c) == -EACCES && !native_prepares && !opens); dos = false;
+    native_prepare_error = -ENOMEM;
+    assert(OPEN_NATIVE(&c) == -ENOMEM && native_prepares == 1 && !native_releases &&
+        !state.dri_native && state.native.cpu_safe && !opens);
+    native_prepare_error = 1;
+    assert(OPEN_NATIVE(&c) == -EIO && native_prepares == 2 && !state.dri_native);
+    native_prepare_error = 0;
+    c.server.generation++;
+    assert(OPEN_NATIVE(&c) == -EINVAL && native_prepares == 3 && native_releases == 1 &&
+        !state.dri_native && !opens && state.native.cpu_safe);
+    c = native_config();
+    assert(!OPEN_NATIVE(&c) && state.dri_native == &embedded_native_record &&
+        captured.native.ctx == &embedded_native_record && captured.native.attach == ATTACH &&
+        captured.native.detach == DETACH && captured.native.restore2d == dri_restore2d &&
+        captured.hardware.ctx == &native_record && captured.hardware.verify == resource_verify &&
+        captured.hardware.revoke == alias_revoke && !cpu_ready(&state.native));
+    unsigned prepared = native_prepares;
+    struct gpuhist_dri_physical p;
+    assert(OPEN_NATIVE(&c) == -EBUSY && OPEN(&c) == -EBUSY && DESCRIBE(&p) == -EBUSY &&
+        native_prepares == prepared);
+    close_error = -ETIMEDOUT;
+    assert(CLOSE() == -ETIMEDOUT && state.dri_native && native_releases == 1 && !cpu_ready(&state.native));
+    close_error = 0;
+    assert(!CLOSE() && !state.dri_native && native_releases == 2 && cpu_ready(&state.native));
+    assert(!CLOSE() && native_releases == 2);
+
+    /* Failed open before native attach must keep the same reservation when
+     * the shared transaction cannot roll back; a second setup never resets it. */
+    reset(); c = native_config(); open_error = -ENOMEM; retain_open = true;
+    assert(OPEN_NATIVE(&c) == -ENOMEM && state.dri_native && state.dri.generation && !native_releases);
+    assert(OPEN_NATIVE(&c) == -EBUSY && native_prepares == 1);
+    ++resources[C_REGISTERS].generation;
+    close_error = -EBUSY;
+    assert(CLOSE() == -EBUSY && state.dri_native && !native_releases);
+    close_error = 0;
+    assert(!CLOSE() && !state.dri_native && native_releases == 1);
+
+    reset(); c = native_config(); open_error = -ENOMEM;
+    assert(OPEN_NATIVE(&c) == -ENOMEM && !state.dri_native && native_releases == 1 && state.native.cpu_safe);
+    /* An unexpected native-release refusal also retains CPU/mode exclusion
+     * after the DMA transaction has gone, without rerunning native setup. */
+    native_release_error = -EBUSY;
+    assert(OPEN_NATIVE(&c) == -ENOMEM && state.dri_native && !state.dri.generation && !cpu_ready(&state.native));
+    assert(OPEN(&c) == -EBUSY && OPEN_NATIVE(&c) == -EBUSY && DESCRIBE(&p) == -EBUSY);
+    assert(window(C_REGISTERS, c.server.registers, REGISTER_BYTES) == -EBUSY && !lease_idle(0, 0));
+    assert(CLOSE() == -EBUSY && state.dri_native);
+    native_release_error = 0;
+    assert(!CLOSE() && !state.dri_native && cpu_ready(&state.native));
 }
 static void physical_io(void)
 {
@@ -714,7 +822,7 @@ static void retention(void)
 }
 int main(void)
 {
-    admission(); physical_io(); upstream_restore(); physical_completion(); retention();
+    admission(); native_setup(); physical_io(); upstream_restore(); physical_completion(); retention();
     puts("Historical physical owner: exact registry/screen admission, bounded ordered MMIO/time, retained cleanup, same-owner OOM/reentry/retirement, 2D/mode guards PASS");
     return 0;
 }

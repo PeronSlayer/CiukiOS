@@ -4,6 +4,10 @@
 #define CIUKI_TRIDENT_DRI_H
 #include <stdbool.h>
 #include "../historical/dri_physical.h"
+/* CKM-owned native storage. Allocation-free; only the physical owner may
+ * release it, AFTER successful transaction close (including rollback). */
+int gpuhist_trident_native_prepare(const struct gpuhist_dri_physical *, void **);
+int gpuhist_trident_native_release(void *);
 /* Native records are already configured for the current modern screen.
  * Preflight does not enter providers or change the borrowed screen. */
 bool gpuhist_trident_native_matches(void *, struct xddx *, unsigned device,
@@ -22,6 +26,9 @@ int gpuhist_trident_native_detach(void *);
 int trident_dri_live(void *, unsigned generation);
 int trident_dri_describe(struct gpuhist_dri_physical *);
 int trident_dri_open(const struct gpuhist_dri_owner_config *);
+/* Same mandatory owner/services, using this CKM's immovable native record.
+ * Always use trident_dri_close, also after failed open. */
+int trident_dri_open_native(const struct gpuhist_dri_owner_config *);
 int trident_dri_close(void);
 struct gpuhist_dri_owner *trident_dri_current(void);
 #endif

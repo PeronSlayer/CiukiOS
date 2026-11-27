@@ -97,6 +97,8 @@ class HistoricalGPU(unittest.TestCase):
                 self.assertIn(f'gpuhist_{family.upper() if family == "trident" else "S3V"}DRIScreenInit', names)
                 self.assertTrue({f'gpuhist_{family}_native_attach',
                                  f'gpuhist_{family}_native_detach',
+                                 f'gpuhist_{family}_native_prepare',
+                                 f'gpuhist_{family}_native_release',
                                  f'gpuhist_{family}_native_matches'} <= names)
                 if family == 's3v':
                     self.assertTrue({'gpuhist_s3v_dma_open', 'gpuhist_s3v_dma_submit',
@@ -110,7 +112,7 @@ class HistoricalGPU(unittest.TestCase):
             for module, family, prefix in (('S3', 's3virge', 's3virge'), ('TRIDENT', 'trident', 'trident')):
                 physical = out / 'kmod' / module / (family + '_driver.o')
                 names = RECIPE['strong_symbols'](physical)
-                self.assertTrue({prefix + '_dri_' + n for n in ('describe', 'open', 'close', 'live', 'current')} <= names)
+                self.assertTrue({prefix + '_dri_' + n for n in ('describe', 'open', 'open_native', 'close', 'live', 'current')} <= names)
                 undefined = {line.split()[-1] for line in subprocess.check_output(
                     ['nm', '-u', str(physical)], text=True).splitlines() if line.split()}
                 self.assertTrue({'gpuhist_dri_owner_open', 'gpuhist_dri_owner_close'} <= undefined)

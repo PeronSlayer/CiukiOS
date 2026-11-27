@@ -2321,3 +2321,53 @@ returned 403. No packet grammar was recovered. The exact Utah nv-works
 archive GET still failed DNS and produced no archive. The already recorded
 SiS DRI/DirectFB distinctions remain: a 2D queue or fill-triangle operation
 does not describe the 315/330 textured/depth 3D pipeline.
+
+### Round 13 continuation: family-owned native setup records
+
+Research before implementation (2026-11-27): the X.Org
+[driver interface](https://www.x.org/archive/X11R6.8.2/PDF/DESIGN.pdf),
+sections 3 and 5, ties ScreenInit/CloseScreen to the current server
+generation and existing screen. The Linux
+[DMA lifetime guide](https://docs.kernel.org/6.1/core-api/dma-api-howto.html)
+requires allocations to survive device use; the
+[device-I/O guide](https://docs.kernel.org/6.1/driver-api/device-io.html)
+requires device completion independently of CPU ordering. Compared these
+contracts with the retained original DDX init/close units and the actual
+physical owner transaction, which currently borrows caller-owned native
+records. The Resource Kit AGP section (`wrkc30_3.htm`, lines 426–436,
+read-only owner media) likewise describes system-managed mappings, not
+client authority to select GPU resources.
+
+Provide an immovable native record in each S3/TRIDENT CKM and an explicit
+physical `*_dri_open_native` entry. Configure it without allocation or
+provider entry from `*_dri_describe` and the SAME current native screen;
+check dimensions, depth, pixel pitch, visible extent and video RAM before
+original DDX setup. ViRGE's layout remains an explicit trusted input from
+the eventual pinned-resource owner: no inferred allocation or texture heap.
+The existing physical open still rechecks generation, DMA/register token,
+server extents, measured storage budget and required full-D5/alias providers.
+
+Reserve the native record before physical open; refuse replacement while
+reserved, including failed opens before native attachment. Keep the record
+and all providers through the existing named physical close, and clear it
+only after the whole transaction closes successfully. A failed immediate
+rollback leaves the record reserved and CPU drawing excluded for close
+retry. Never destroy unrelated extensions or screens; published detach
+still follows normal CloseDownExtensions. Keep the old configured-record
+entry for its existing callers/tests. This is setup/lifetime glue, not a
+second X server/allocator, a resource pin, process ABI or runtime admission.
+
+The concrete private entries are `s3virge_dri_open_native(config, layout)`
+and `trident_dri_open_native(config)`, paired with the existing named
+physical close. They replace config's native context/attach/detach only;
+the rest of the matching DMA/server configuration and actual full-D5/alias
+providers remain mandatory inputs. `gpuhist_*_native_prepare/release` are
+allocation-free family helpers, with untouched output on preparation error.
+Only the physical owner may release their reservation after transaction
+close. The native owner/OOM fixture exercises the actual CKM records,
+including pre-attach reservation and refusal without allocation; the
+physical fixture separately exercises setup and retained-close entry paths.
+The CKM reservation also captures the X server generation: pointer reuse
+after a server restart cannot validate a previously prepared record.
+Preflight and actual attach both recheck it; cleanup can still release an
+unattached record after that generation has been lost.

@@ -4,6 +4,11 @@
 #define CIUKI_S3VIRGE_DRI_H
 #include <stdbool.h>
 #include "../historical/dri_physical.h"
+struct gpuhist_s3v_layout { unsigned back, depth, texture, texture_bytes; };
+/* CKM-owned native storage. Allocation-free; only the physical owner may
+ * release it, AFTER successful transaction close (including rollback). */
+int gpuhist_s3v_native_prepare(const struct gpuhist_dri_physical *, const struct gpuhist_s3v_layout *, void **);
+int gpuhist_s3v_native_release(void *);
 /* Native records are already configured for the current modern screen.
  * Preflight does not enter providers or change the borrowed screen. */
 bool gpuhist_s3v_native_matches(void *, struct xddx *, unsigned device,
@@ -22,6 +27,10 @@ int gpuhist_s3v_native_detach(void *);
 int s3virge_dri_live(void *, unsigned generation);
 int s3virge_dri_describe(struct gpuhist_dri_physical *);
 int s3virge_dri_open(const struct gpuhist_dri_owner_config *);
+/* Same mandatory owner/services, using this CKM's immovable native record.
+ * layout describes actually pinned resources; this entry allocates none.
+ * Always use s3virge_dri_close, also after failed open. */
+int s3virge_dri_open_native(const struct gpuhist_dri_owner_config *, const struct gpuhist_s3v_layout *);
 int s3virge_dri_close(void);
 struct gpuhist_dri_owner *s3virge_dri_current(void);
 #endif

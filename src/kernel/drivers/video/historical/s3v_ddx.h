@@ -14,7 +14,6 @@
 #define GLX_NONE_EXT GLX_NONE
 struct gpuhist_s3v_pci_config { int busnum, devnum, funcnum; };
 struct gpuhist_s3v_pci { void *thisCard; int chipType; unsigned long memBase[1]; };
-struct gpuhist_s3v_layout { unsigned back, depth, texture, texture_bytes; };
 struct gpuhist_s3v_ddx {
     struct gpuhist_dri_backend *backend;
     ScrnInfoPtr scrn;

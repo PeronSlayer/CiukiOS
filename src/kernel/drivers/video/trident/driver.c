@@ -29,6 +29,7 @@ enum { C_COLOUR, C_MONO, C_REGISTERS, C_CURSOR, C_VGA, NCLAIMS };
 static struct trident {
     struct video_native native;
     struct gpuhist_dri_owner dri; /* same immovable transaction through failed close */
+    void *dri_native; /* this CKM's reserved native record, also before attach */
     const struct pci_func *dri_adapter;
     struct trident_ddx ddx;
     struct trident_arena arena;
@@ -78,7 +79,7 @@ int trident_dri_describe(struct gpuhist_dri_physical *out)
 {
     if (!out) return -EINVAL;
     memset(out, 0, sizeof(*out));
-    if (state.dri.generation || state.dri.operating) return -EBUSY;
+    if (state.dri_native || state.dri.generation || state.dri.operating) return -EBUSY;
     int e = trident_dri_live(NULL, state.generations[C_REGISTERS]);
     if (e) return e;
     const struct pci_func *p = state.dri_adapter;
@@ -205,7 +206,7 @@ static int dri_restore2d(void *ctx)
     return e > 0 ? -EIO : e;
 }
 
-int trident_dri_open(const struct gpuhist_dri_owner_config *input)
+static int dri_open(const struct gpuhist_dri_owner_config *input)
 {
     if (!input) return -EINVAL;
     if (state.dri.generation || state.dri.operating) return -EBUSY;
@@ -241,11 +242,43 @@ int trident_dri_open(const struct gpuhist_dri_owner_config *input)
     if (!state.dri.generation) state.native.cpu_safe = true; /* successful rollback */
     return e;
 }
+int trident_dri_open(const struct gpuhist_dri_owner_config *input)
+{
+    return state.dri_native ? -EBUSY : dri_open(input);
+}
+int trident_dri_open_native(const struct gpuhist_dri_owner_config *input)
+{
+    if (!input) return -EINVAL;
+    if (state.dri_native || state.dri.generation || state.dri.operating) return -EBUSY;
+    /* Snapshot transient inputs before any provider can reuse them. The
+     * native preparer has no allocation/provider or hardware side effects. */
+    struct gpuhist_dri_owner_config c = *input;
+    if (!c.hardware.verify || !c.hardware.revoke) return -EINVAL;
+    struct gpuhist_dri_physical p;
+    int e = trident_dri_describe(&p);
+    if (e) return e;
+    e = gpuhist_trident_native_prepare(&p, &state.dri_native);
+    if (e) return e < 0 ? e : -EIO;
+    c.native = (struct gpuhist_dri_native){.ctx=state.dri_native,
+        .attach=gpuhist_trident_native_attach, .detach=gpuhist_trident_native_detach};
+    e = dri_open(&c);
+    if (e && !state.dri.generation) {
+        int released = gpuhist_trident_native_release(state.dri_native);
+        if (!released) state.dri_native = NULL;
+        else state.native.cpu_safe = false; /* retry through named close */
+    }
+    return e;
+}
 int trident_dri_close(void)
 {
-    bool retained = state.dri.generation != 0;
+    bool retained = state.dri.generation != 0 || state.dri_native != NULL;
     int e = gpuhist_dri_owner_close(&state.dri);
-    if (!e && retained) state.native.cpu_safe = true; /* mandatory restore2d completed */
+    if (!e && state.dri_native) {
+        e = gpuhist_trident_native_release(state.dri_native);
+        if (!e) state.dri_native = NULL;
+        else e = e < 0 ? e : -EIO;
+    }
+    if (!e && retained) state.native.cpu_safe = true; /* restore2d AND native retirement completed */
     return e;
 }
 struct gpuhist_dri_owner *trident_dri_current(void)
@@ -255,7 +288,7 @@ struct gpuhist_dri_owner *trident_dri_current(void)
 }
 static bool cpu_ready(void *ctx)
 {
-    return !state.dri.generation && !state.dri.operating && video_cpu_ready(ctx);
+    return !state.dri_native && !state.dri.generation && !state.dri.operating && video_cpu_ready(ctx);
 }
 static int sync_2d(void *ctx)
 {
@@ -276,7 +309,7 @@ static bool extent(uint32_t base, uint32_t bytes)
 }
 static bool lease_idle(int handle, gen_t generation)
 {
-    if (state.dri.generation || state.dri.operating) return false;
+    if (state.dri_native || state.dri.generation || state.dri.operating) return false;
     (void)handle; (void)generation;
 
     for (unsigned i = 0; i < NCLAIMS; i++) if (state.mapped[i]) return false;
@@ -316,7 +349,7 @@ static int claim(unsigned which, enum res_type type, uint32_t base, uint32_t byt
 }
 static int window(unsigned which, uint32_t base, uint32_t bytes)
 {
-    if (state.dri.generation || state.dri.operating) return -EBUSY;
+    if (state.dri_native || state.dri.generation || state.dri.operating) return -EBUSY;
     if (!state.windows[which]) state.windows[which] = vmm_reserve_mmio(bytes);
     void *at = state.windows[which] ? vmm_replace_mmio(state.windows[which], bytes, base, bytes) : 0;
     if (!at) return -ENOMEM;
@@ -665,7 +698,7 @@ static const struct accel_ops *start(const struct fb_device *f, struct vfs *vfs)
     const char *why;
     struct xddx_layout l;
     struct xddx_mode m;
-    if (state.dri.generation || state.dri.operating || display_accel_disabled(&why) || s->quarantined || !s->armed || !f || f != fbdev_get() || !f->mapped || !probe(p) ||
+    if (state.dri_native || state.dri.generation || state.dri.operating || display_accel_disabled(&why) || s->quarantined || !s->armed || !f || f != fbdev_get() || !f->mapped || !probe(p) ||
         !trident_ddx_describe(p->device, f, bootinfo_get()->display.vram_bytes, &l, &m) ||
         display_driver_select(f, table, 1, &proved) != &trident_blade_driver || p != proved || !adopt(p, f)) return 0;
     s->fb = *f; s->cpu_safe = true; s->reason = "transport_refused"; s->pending_record = true;
@@ -927,7 +960,7 @@ static const struct display_mode_provider modes = {
 void trident_module_exit(void)
 {
     static const uint32_t sizes[NCLAIMS] = {0, 0, REGISTER_BYTES, PAGE_SIZE, VGA_BYTES};
-    if (state.dri.generation || state.dri.operating || state.acquired || state.ddx.lease || state.ddx.screen || linear) return;
+    if (state.dri_native || state.dri.generation || state.dri.operating || state.acquired || state.ddx.lease || state.ddx.screen || linear) return;
     for (unsigned i = 0; i < NCLAIMS; i++) {
         if (state.windows[i] && sizes[i]) vmm_release_mmio(state.windows[i], sizes[i]);
         state.windows[i] = 0;

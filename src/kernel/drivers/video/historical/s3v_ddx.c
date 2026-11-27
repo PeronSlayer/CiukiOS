@@ -6,10 +6,50 @@
 #include "dri_protocol.h"
 #include "xddx_legacy.h"
 #include "dri_physical.h"
+#include "dri_screen.h"
+static struct gpuhist_s3v_native physical_native;
+static bool physical_native_reserved;
+static unsigned long physical_native_generation;
+
+int gpuhist_s3v_native_prepare(const struct gpuhist_dri_physical *p,
+                              const struct gpuhist_s3v_layout *layout, void **out)
+{
+    if (!out) return -22;
+    if (physical_native_reserved) return -16;
+    if (!p || !layout) return -22;
+    if (p->device != 0x5631) return -95;
+    struct gpuhist_dri_screen_config c;
+    int e = gpuhist_dri_native_screen(&c, p);
+    if (e) return e;
+    unsigned bytes = p->visible_bytes;
+    if (layout->back < bytes || layout->depth < layout->back || layout->depth - layout->back < bytes ||
+        layout->texture < layout->depth || layout->texture - layout->depth < bytes ||
+        !layout->texture_bytes || layout->texture > p->framebuffer_bytes ||
+        layout->texture_bytes > p->framebuffer_bytes - layout->texture ||
+        ((layout->back | layout->depth | layout->texture | layout->texture_bytes) & 4095u)) return -22;
+    physical_native.config = c;
+    physical_native.layout = *layout;
+    physical_native_generation = serverGeneration;
+    physical_native_reserved = true;
+    *out = &physical_native;
+    return 0;
+}
+int gpuhist_s3v_native_release(void *ctx)
+{
+    if (!physical_native_reserved || ctx != &physical_native) return -22;
+    if (physical_native.operating || physical_native.port || physical_native.scrn ||
+        physical_native.generation || physical_native.backend.server || physical_native.ddx.backend) return -16;
+    memset(&physical_native, 0, sizeof(physical_native));
+    physical_native_reserved = false;
+    physical_native_generation = 0;
+    return 0;
+}
 bool gpuhist_s3v_native_matches(void *ctx, struct xddx *port, unsigned device,
                                unsigned bus, unsigned slot, unsigned function)
 {
     const struct gpuhist_s3v_native *n = ctx;
+    if (n == &physical_native && (!physical_native_reserved ||
+        physical_native_generation != serverGeneration)) return false;
     if (!n || n->operating || n->port || n->backend.server || n->ddx.backend ||
         !port || xddx_current != port || port->state != XDDX_ACTIVE || port->fault ||
         !port->current || !port->current->open) return false;
@@ -107,6 +147,8 @@ int gpuhist_s3v_native_attach(void *ctx, struct dri1_server *server,
 {
     struct gpuhist_s3v_native *n = ctx;
     if (!n) return -22;
+    if (n == &physical_native && (!physical_native_reserved ||
+        physical_native_generation != serverGeneration)) return -13;
     if (n->operating || n->port || n->backend.server || n->ddx.backend) return -16;
     const struct gpuhist_dri_screen_config c = n->config;
     const struct gpuhist_s3v_layout layout = n->layout;
