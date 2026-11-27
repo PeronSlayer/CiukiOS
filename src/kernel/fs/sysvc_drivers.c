@@ -64,6 +64,7 @@ struct store {
     uint8_t buffer[COPY_BYTES];
     struct pack_begin begin;
 };
+static void sysvc_pack_snapshot_reap(void);
 static void reason_set(char reason[SYSVC_REASON], const char *text)
 {
     size_t n = strlen(text);
@@ -191,7 +192,6 @@ static int pack_barrier(struct store *st, const char *step)
 }
 static int store_lock(struct store *st)
 {
-    extern void sysvc_pack_snapshot_reap(void);
     sysvc_pack_snapshot_reap();
     int e = entry_path(st, 0, PACK_LOCK, st->path);
     if (e) return e;
@@ -365,6 +365,9 @@ static int journal_commit(struct store *st)
 }
 int sysvc_pack_recover(char reason[SYSVC_REASON])
 {
+    /* A verification snapshot has no BEGIN yet. Retire its dead endpoint even
+     * on the clean-store fast path, before an admission reader takes the lock. */
+    sysvc_pack_snapshot_reap();
     struct store *st;
     int e = store_open(&st);
     if (!e) {
@@ -668,15 +671,21 @@ done:
     return e;
 }
 
-/* One serialized SYSTEM-store preparation. No namespace/hive publication is
- * available through this interface. Separate VFS tables keep both maximum
- * inventories within the existing 64-handle per-table bound. */
+/* One serialized SYSTEM-store preparation. The store lock excludes every
+ * authorized writer. Version-counter pins preserve each frozen identity even
+ * when unrelated I/O evicts ordinary change history. Short deny-write reads
+ * revalidate that identity before/after I/O; any changed byte invalidates the
+ * entire snapshot. Keeping both inventories open would exhaust VFS_NODES (64)
+ * before two maximum packages (up to 70 files) fit. No VFS bound is raised. */
 #define SNAP_FILES (NDP_FILES+3u)
 struct frozen_pack {
     struct vfs_table table;
+    struct fat_volume *volume;
+    char directory[80];
     bool initialized;
     unsigned count;
-    struct { char name[64]; int fd; uint32_t bytes; } files[SNAP_FILES];
+    struct { char name[64]; uint32_t bytes;
+        struct vfs_file_version version;struct vfs_version_pin pin; } files[SNAP_FILES];
 };
 struct pack_snapshot {
     struct store *store;
@@ -699,7 +708,10 @@ static bool snapshot_service(const struct security_subject *s)
 static int snapshot_drop(struct pack_snapshot *p)
 {
     int e=0;
-    for(unsigned i=0;i<2;i++) if(p->packs[i].initialized) vfs_table_destroy(&p->packs[i].table);
+    for(unsigned i=0;i<2;i++) if(p->packs[i].initialized) {
+        for(unsigned j=0;j<p->packs[i].count;j++) vfs_version_unpin(&p->packs[i].files[j].pin);
+        vfs_table_destroy(&p->packs[i].table);
+    }
     if(p->staged) e=cleanup_owned(p->store,p->store->stage,&p->next);
     store_close(p->store);
     security_subject_put(p->initiator);security_subject_put(p->service);
@@ -707,7 +719,7 @@ static int snapshot_drop(struct pack_snapshot *p)
 }
 /* Reap only outside an in-flight operation: I/O can yield. The retained dead
  * subjects prevent PID/endpoint reuse from reviving an abandoned snapshot. */
-void sysvc_pack_snapshot_reap(void)
+static void sysvc_pack_snapshot_reap(void)
 {
     if(snapshot_busy || !snapshot || (security_subject_live(snapshot->service) && security_subject_live(snapshot->initiator))) return;
     snapshot_busy=true;
@@ -725,15 +737,18 @@ static int frozen_add(struct pack_snapshot *p,unsigned which,const char *directo
     struct fat_entry entry;uint64_t at;
     e=sysvc_error(vfs_handle_stat(&f->table,fd,&entry,&at));
     if(!e && ((entry.attr&FAT_ATTR_DIR) || entry.size!=bytes)) e=-EILSEQ;
-    if(e) { (void)vfs_close(&f->table,fd);return e; }
-    strcpy(f->files[f->count].name,name);f->files[f->count].fd=fd;f->files[f->count++].bytes=bytes;
-    return 0;
+    if(!e) e=sysvc_error(vfs_handle_version(&f->table,fd,&f->files[f->count].version));
+    if(!e) e=sysvc_error(vfs_version_pin(&f->table,fd,&f->files[f->count].version,&f->files[f->count].pin));
+    int closed=sysvc_error(vfs_close(&f->table,fd));if(!e) e=closed;
+    if(e) { vfs_version_unpin(&f->files[f->count].pin);return e; }
+    memcpy(f->files[f->count].name,name,strlen(name)+1);f->files[f->count++].bytes=bytes;return 0;
 }
 static int frozen_open(struct pack_snapshot *p,unsigned which,const char *directory,const struct ndp_manifest *m)
 {
     struct frozen_pack *f=&p->packs[which];unsigned drive;
     int e=sysvc_table(&f->table,0,&drive);if(e) return e;f->initialized=true;
     if(drive!=p->store->drive) return -ESTALE;
+    f->volume=f->table.vfs->volumes[drive];memcpy(f->directory,directory,strlen(directory)+1);
     e=frozen_add(p,which,directory,"manifest.ndp",m->size);
     if(!e) e=frozen_add(p,which,directory,"registry.ndp",m->parameter_count*sizeof(m->parameters[0]));
     for(unsigned i=0;!e && i<m->file_count;i++) e=frozen_add(p,which,directory,m->files[i].name,m->files[i].bytes);
@@ -746,7 +761,17 @@ static int snapshot_match(struct security_subject *service,struct security_subje
     if(!snapshot_service(service)) return -EPERM;
     if(!snapshot || snapshot->service!=service || snapshot->token!=((uint64_t)r->token_hi<<32|r->token_lo)) return -ESTALE;
     int e=security_subject_same_link(snapshot->initiator,initiator);
-    return e==1?0:e<0?e:-EACCES;
+    if(e!=1) return e<0?e:-EACCES;
+    return 0;
+}
+static int snapshot_current(const struct pack_snapshot *p)
+{
+    for(unsigned i=0;i<2;i++) {
+        const struct frozen_pack *f=&p->packs[i];
+        for(unsigned j=0;j<f->count;j++)
+            if(!vfs_version_current(f->table.vfs,f->volume,&f->files[j].version)) return -ESTALE;
+    }
+    return 0;
 }
 int sysvc_pack_snapshot_open(struct security_subject *service,struct security_subject *initiator,
                              const struct sysvc_pack_ops *ops,const struct ndp_manifest *m,
@@ -802,6 +827,7 @@ int sysvc_pack_snapshot_open(struct security_subject *service,struct security_su
        ops->busy(ops->ctx,d)!=0 || (m && m->enabled && ops->qualified(ops->ctx,d,m->files[m->binary].hash,m->seal)!=1)) {
         e=-ESTALE;goto fail;
     }
+    e=snapshot_current(p);if(e) goto fail;
     p->token=++snapshot_serial;snapshot=p;
     r->token_lo=(uint32_t)p->token;r->token_hi=(uint32_t)(p->token>>32);r->flags=p->flags;
     r->uid=security_subject_credential(initiator)->uid;goto out;
@@ -814,7 +840,8 @@ int sysvc_pack_snapshot_read(struct security_subject *service,struct security_su
 {
     if(snapshot_busy) return -EBUSY;
     int e=snapshot_match(service,initiator,r);if(e) return e;
-    if(r->which>1 || !memchr(r->name,0,sizeof(r->name)) || !ndp_component(r->name) ||
+    e=snapshot_current(snapshot);if(e) return e;
+    if(r->which>1 || !terminated_name(r->name) || !ndp_component(r->name) ||
        !out || !r->bytes || r->bytes>NDS_PAGE || !(snapshot->flags&(r->which?NDS_OLD:NDS_NEXT))) return -EINVAL;
     struct frozen_pack *f=&snapshot->packs[r->which];unsigned i=0;
     while(i<f->count && !equal(f->files[i].name,r->name)) i++;
@@ -822,10 +849,18 @@ int sysvc_pack_snapshot_read(struct security_subject *service,struct security_su
     if(r->offset>f->files[i].bytes) return -EINVAL;
     snapshot_busy=true;uint64_t position;size_t got=0;uint32_t want=r->bytes;
     if(want>f->files[i].bytes-r->offset) want=f->files[i].bytes-r->offset;
-    e=sysvc_error(vfs_seek(&f->table,f->files[i].fd,r->offset,VFS_SEEK_SET,&position));
-    if(!e && want) e=sysvc_error(vfs_read(&f->table,f->files[i].fd,out,want,&got));
+    e=entry_path(snapshot->store,f->directory,f->files[i].name,snapshot->store->path);
+    int fd=e?e:vfs_open(&f->table,snapshot->store->path,VFS_READ,VFS_DENY_WRITE,0);
+    if(fd<0) e=sysvc_error(fd);
+    struct vfs_file_version version;
+    if(!e) e=sysvc_error(vfs_handle_version(&f->table,fd,&version));
+    if(!e && !vfs_file_version_equal(&version,&f->files[i].version)) e=-ESTALE;
+    if(!e) e=sysvc_error(vfs_seek(&f->table,fd,r->offset,VFS_SEEK_SET,&position));
+    if(!e && want) e=sysvc_error(vfs_read(&f->table,fd,out,want,&got));
     if(!e && got!=want) e=-EIO;
     if(!e) e=snapshot_match(service,initiator,r);
+    if(!e) e=snapshot_current(snapshot);
+    if(fd>=0) { int closed=sysvc_error(vfs_close(&f->table,fd));if(!e) e=closed; }
     r->bytes=e?0:(uint32_t)got;snapshot_busy=false;return e;
 }
 int sysvc_pack_snapshot_close(struct security_subject *service,struct security_subject *initiator,const struct nds_request *r)

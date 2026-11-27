@@ -50,4 +50,15 @@ int rb_ndp_prepare(struct rb_ndp_participant *,const struct rb_ndp_package *next
  * staging before rb_registry_step. Flush errors retain the changed live
  * hive for retry and forbid the outer COMMIT. */
 int rb_ndp_apply(struct rb_ndp_participant *,const struct ndp_reg_plan *,int forward);
+/* Private checkpoint inputs for the outer journal, not a persisted/native
+ * wire struct and not replay authority. The coordinator must encode and seal
+ * these with its immutable store identities before BEGIN becomes durable. */
+struct rb_ndp_checkpoint {
+    struct rb_identity subject,previous;
+    struct ndp_reg_plan plan;
+    unsigned count;
+    struct { uint32_t root,uid;unsigned slot;uint8_t *image;size_t bytes; } hives[3];
+};
+int rb_ndp_capture(struct rb_ndp_participant *,const struct ndp_reg_plan *,struct rb_ndp_checkpoint **);
+void rb_ndp_checkpoint_drop(struct rb_ndp_checkpoint *);
 #endif

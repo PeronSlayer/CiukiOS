@@ -121,18 +121,6 @@ enum { RB_RESTART_ADMIT=45, RB_RESTART_STATUS, RB_RESTART_NEXT, RB_RESTART_APPRO
  * counts, zero[2], plan digest[32]. No plan bytes or apply operation exist. */
 enum { RB_NDP_BEGIN=52,RB_NDP_PART,RB_NDP_PREPARE,RB_NDP_ABORT };
 #define RB_NDP_STAGE 0x4e4450u
-/* Driver-pack verification, no live apply/commit operation. BEGIN: 32 bytes,
- * version=1, upload bytes @4, rest zero. PART: version, upload bytes, offset,
- * payload bytes, reserved[4]=0; contiguous payload follows. PREPARE/ABORT:
- * version, upload bytes, remainder zero. Upload: version=1, action (1 install,
- * 2 remove), manifest bytes, source bytes, root bytes, reserved[3]=0, then
- * exact manifest (device record for remove), 192-byte sources and NUL root.
- * PREPARE reconstructs effects from kernel-frozen staged INF inputs and
- * returns 64 bytes: version, snapshot flags, next/old effect counts,
- * plan change/owned counts, reserved[2], digest[32]. Digest is diagnostic,
- * never a replay capability. Only administrators; one upload per live link. */
-enum { RB_NDP_BEGIN=52, RB_NDP_PART, RB_NDP_PREPARE, RB_NDP_ABORT };
-#define RB_NDP_STAGE 0x4e4450u
 /* Native bodies: 32-byte LE header (version=1, root, offset, length,
  * expected generation u64, reserved u64=0), then <=8128 bytes. Replies
  * have the same header, generation/total length and optional page bytes.

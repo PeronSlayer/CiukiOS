@@ -438,9 +438,9 @@ endpoint's initiating subject, checks administrator rights, uses its retained
 namespace for source reads, checks the actual PCI identity, recovers the store,
 and stages/verifies the full inventory under the exclusive store lock. It
 selects the previous package itself. Each snapshot has a separate bounded VFS
-table, with deny-write handles pinned for every declared file and metadata
-record; callers can read only those basenames. File bytes are streamed, not
-copied into an unbounded memory snapshot. Reads revalidate the exact retained
+table and pinned content-version counters for every declared file and metadata
+record; callers can read only those basenames through short deny-write handles.
+File bytes are streamed, not copied into an unbounded memory snapshot. Reads revalidate the exact retained
 link and a nonreused token. Closing drops the handles before deleting only the
 new stage; installed files never change. Process exit invalidates the snapshot;
 the next store operation retires abandoned state before acquiring the lock.
@@ -455,3 +455,59 @@ coordinator still has to persist the plan, frozen identities and full baseline
 hives before apply, flush all participants before COMMIT, bind ownership into
 the manifest, and recover on restart. Global-effect installation/admission
 refusals therefore remain until that transaction is complete.
+
+## Round 9 continuation: bounded snapshots and complete baseline capture
+
+The private upload schema is version 1 with removing=0/1 and an inferred root
+extent following the counted manifest/source records. The conflicting second
+enumeration/schema was removed; the broker, kernel adapter and fixtures retain
+one interpretation. PREPARE remains diagnostic and has no apply/commit opcode.
+
+The real FAT/VFS test exposed a shared resource bound: two full inventories
+need 68 files (70 with ownership), exceeding `VFS_NODES=64` even with separate
+64-handle tables. Do not raise those bounds or reserve more F6 memory. Retain
+the SYSTEM store lock, and use existing `vfs_version_pin` counter watches
+(`VFS_VERSION_PINS=88`) instead of keeping every file open. Each bounded read
+opens only its inventory basename with deny-write sharing, compares its entire
+version, and checks all frozen inventory counters before/after I/O. Any write,
+truncate, rename, unlink or media change invalidates the snapshot; even an
+identical-byte rewrite refuses. Watch exhaustion refuses and releases partial
+state. An authorized installer writer remains excluded by the store lock.
+Other trusted SYSTEM maintenance can invalidate the snapshot; it cannot supply
+changed bytes as frozen authority. CLOSE still releases an invalidated snapshot.
+
+Microsoft's [CreateFile sharing contract](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-createfilea)
+confirms that sharing restrictions last only while a handle is open. Counter
+watches are CiukiOS's existing content-version mechanism, not a claim that a
+closed sharing handle freezes a file. The Resource Kit Appendix C
+`wrkappc_6.htm`, Add Registry/Delete Registry, and Microsoft's
+[AddReg reference](https://learn.microsoft.com/en-us/windows-hardware/drivers/install/inf-addreg-directive)
+still supply the selected-section declaration rule. The original Windows 98
+DDK archive could not be retrieved; its verification remains outstanding.
+
+Recovery now reaps an abandoned snapshot even on the clean-store fast path:
+verification has no BEGIN yet, so checking only for a pending journal left a
+dead endpoint's store lock retained. Tests use real service CONNECT/ACCEPT and
+kernel endpoint acquisition, with production namespace/user copies/FAT/VFS;
+only hardware observations, RAM and block I/O remain fixtures. They cover
+initiator namespace/rights, stale endpoint/process/session, maximum inventories,
+watch exhaustion, allocation cuts, exact inventory reads and no live effects.
+
+`wr_ndp_baseline_image` serializes a complete CRG record even for a clean
+sequence-zero profile. `rb_ndp_capture` accepts only its participant's verified
+plan and copies that plan/ownership, both frozen identities and at most three
+complete machine/new-user/previous-user hive images. It validates identities
+again after capture, wipes/frees partial results on refusal, and changes neither
+live hives nor disk. PREPARE now performs this capture before returning diagnostics.
+Tests reopen those baseline records through the real CRG parser, preserve
+unrelated preferences, refuse corrupt records and inject allocation failures.
+The existing backup `wr_hive_image` retains its absent-clean-first-slot behavior.
+
+[RegFlushKey](https://learn.microsoft.com/en-us/windows/win32/api/winreg/nf-winreg-regflushkey)
+distinguishes visibility from completed persistence. These capture records are
+private in-process inputs, not a versioned outer BEGIN, a durable recovery path
+or user replay authority. The outer coordinator must still encode/seal/persist
+them with the immutable store selection, retain snapshots/exclusion through
+apply, validate restart profile identities, restore first-profile baselines,
+flush all participants before COMMIT and bind ownership into the published
+manifest. No global-effect refusal is lifted by this continuation.

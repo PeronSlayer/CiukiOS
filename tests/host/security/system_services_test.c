@@ -9,7 +9,16 @@
  * refused by the policy (K-Q4) while the services work.
  * SPDX-License-Identifier: GPL-2.0-only */
 #define FD_TABLE_STACK_TEST
+#define FILES_TEST_REAL_CHANNEL
+#define FILES_TEST_OWN_PLATFORM
 #include "../proc/files_test.c"
+#include "../../../src/kernel/proc/channel.c"
+uint32_t pmm_alloc_contig(uint32_t count) { return host_alloc_contig(count); }
+static bool snapshot_pci_visible;
+static struct pci_func snapshot_pci={.bus=0,.dev=3,.fn=0,.class_code=2,.subclass=0,
+    .vendor=0x10ec,.device=0x8139,.sub_vendor=0x10ec,.sub_device=0x8139,.revision=0x10};
+unsigned pci_count(void) { return snapshot_pci_visible?1:0; }
+const struct pci_func *pci_get(unsigned i) { return snapshot_pci_visible && !i?&snapshot_pci:0; }
 #include "../../../src/kernel/fs/owner_internal.h"
 #include "../../../src/kernel/fs/sysvc.h"
 #include "../../../src/kernel/ndis/package.h"
@@ -366,6 +375,9 @@ static void test_user_logs(void)
 
 /* ---- driver packs ---- */
 static int dev_present=1, dev_busy, dev_qualified;
+bool ndis_package_busy(const struct pci_func *f) { CHECK(f==&snapshot_pci);return dev_busy!=0; }
+bool ndis_qualified_package(const uint8_t hash[32],const struct pci_func *f,const uint8_t seal[32])
+{ (void)hash;(void)seal;CHECK(f==&snapshot_pci);return dev_qualified!=0; }
 static const char *pack_cut_step;
 static bool pack_cut_hit;
 static unsigned pack_changed_during_stage;
@@ -677,6 +689,189 @@ static void test_driver_packs(void)
     free(observed);free(manifest); manifest=0;
     printf("H16 driver pack transactions: %u durable cut/reopen/repeated-recovery cases, same-name and renamed updates, removal, exact previous/new values PASS\n",replay_cases);
     puts("H16 driver pack record: adapter validation, administrator check first (standard user/Guest EPERM), device observation, reason returned PASS");
+}
+
+/* Frozen-store calls use real service CONNECT/ACCEPT, retained endpoint leases,
+ * production user copies and FAT/VFS. Only PCI hardware remains a fake. */
+struct snapshot_link { struct actor *client; struct ciuki_security_link near,far; };
+static struct snapshot_link snapshot_link(struct actor *client)
+{
+    struct snapshot_link l={.client=client};uint32_t result=0;
+    struct ciuki_security_link in={.version=1,.size=64,.service=CIUKI_SECURITY_SERVICE_REGISTRY};
+    as(client);CHECK(!channel_security_link(client->p,CIUKI_SECURITY_SERVICE_CONNECT,&in,&l.near,&result));
+    as(&systemp);CHECK(!channel_security_link(systemp.p,CIUKI_SECURITY_SERVICE_ACCEPT,&in,&l.far,&result));
+    return l;
+}
+static void snapshot_unlink(struct snapshot_link *l)
+{
+    as(l->client);CHECK(!file_close(l->client->p,l->near.endpoint_fd));
+    as(&systemp);CHECK(!file_close(systemp.p,l->far.endpoint_fd));
+}
+static struct nds_request snapshot_request(struct snapshot_link *l,unsigned action)
+{
+    return (struct nds_request){.version=1,.size=sizeof(struct nds_request),.action=action,
+        .endpoint=l->far.endpoint_fd,.generation=l->far.endpoint_generation};
+}
+static int snapshot_begin(struct snapshot_link *l,const char *root,struct nds_request *r)
+{
+    *r=snapshot_request(l,NDS_OPEN);
+    r->manifest=systemp.data;r->manifest_bytes=manifest->size;
+    r->sources=systemp.data+sizeof(*manifest);r->source_bytes=manifest->file_count*192;
+    r->root=r->sources+r->source_bytes;r->root_bytes=(uint32_t)strlen(root)+1;
+    as(&systemp);CHECK(!ua_write(systemp.p->memory,r->manifest,manifest,manifest->size));
+    CHECK(!ua_write(systemp.p->memory,r->sources,sources,r->source_bytes));
+    CHECK(!ua_write(systemp.p->memory,r->root,root,r->root_bytes));
+    return service(&systemp,CIUKI_RECOVERY_DRIVER_PACK,r,sizeof(*r));
+}
+static struct nds_request snapshot_access(struct snapshot_link *l,const struct nds_request *opened,unsigned action)
+{
+    struct nds_request r=snapshot_request(l,action);r.token_lo=opened->token_lo;r.token_hi=opened->token_hi;return r;
+}
+static int snapshot_end(struct snapshot_link *l,const struct nds_request *opened)
+{
+    struct nds_request r=snapshot_access(l,opened,NDS_CLOSE);
+    return service(&systemp,CIUKI_RECOVERY_DRIVER_PACK,&r,sizeof(r));
+}
+static unsigned snapshot_watch_refs(void)
+{
+    unsigned n=0;for(unsigned i=0;i<VFS_VERSION_PINS;i++) n+=vfs.version_watches[i].refs;return n;
+}
+static void test_driver_snapshots(void)
+{
+    manifest=calloc(1,sizeof(*manifest));CHECK(manifest);make_manifest(0);
+    systemp.p->subject->role=CIUKI_SECURITY_ROLE_REGISTRY;
+    snapshot_pci_visible=true;
+    struct snapshot_link link=snapshot_link(&admin),other=snapshot_link(&admin),user=snapshot_link(&alice);
+    struct nds_request opened,r;
+    /* Demand-fault the caller's complete upload mapping before measuring
+     * kernel-owned request resources (including the maximum source list). */
+    uint8_t zero_page[PAGE_SIZE]={0};
+    for(unsigned at=0;at<128*1024;at+=PAGE_SIZE) CHECK(!ua_write(systemp.p->memory,systemp.data+at,zero_page,PAGE_SIZE));
+    unsigned base_pages=pages_used,base_heap=heap_blocks,base_contig=fs_host_contig_live;
+    unsigned base_watches=snapshot_watch_refs();
+    CHECK(snapshot_begin(&user,"/Program Files/pack",&opened)==-EPERM);
+    systemp.p->subject->role=0;CHECK(snapshot_begin(&link,"/Program Files/pack",&opened)==-EPERM);
+    systemp.p->subject->role=CIUKI_SECURITY_ROLE_REGISTRY;
+    CHECK(snapshot_begin(&link,"/System/Security/pack",&opened)==-EACCES);
+    CHECK(!kernel_exists("C:/System/drivers/netpkg.stage"));
+    void *origin_cwd=admin.p->cwd;admin.p->cwd=NULL;
+    CHECK(snapshot_begin(&link,"/Program Files/pack",&opened)==-ESRCH);admin.p->cwd=origin_cwd;
+    void *registry_cwd=systemp.p->cwd;systemp.p->cwd=NULL;
+    CHECK(!snapshot_begin(&link,"/Program Files/pack",&opened));systemp.p->cwd=registry_cwd;
+    CHECK(opened.flags==NDS_NEXT && opened.uid==1000 && (opened.token_lo || opened.token_hi));
+    uint64_t token=(uint64_t)opened.token_hi<<32|opened.token_lo;
+    CHECK(kernel_exists("C:/System/drivers/netpkg.stage/manifest.ndp") && !kernel_exists("C:/System/drivers/netpkg"));
+    CHECK(snapshot_begin(&other,"/Program Files/pack",&r)==-EBUSY);
+    char reason[160];CHECK(install(&admin,"/Program Files/pack",reason)<0);
+    CHECK(uninstall(&admin,reason)<0 && !sysvc_pack_recover(reason));
+    struct vfs_table *t=calloc(1,sizeof(*t));CHECK(t);CHECK(!vfs_table_init(&vfs,t,2));
+    CHECK(vfs_open(t,"C:/System/drivers/_ndp.lock",VFS_READ,VFS_DENY_WRITE,0)<0);
+    CHECK(sys_open_as(&admin,"/System/drivers/netpkg.stage/netdrv.sys",O_RDWR)==-EACCES);
+    r=snapshot_access(&link,&opened,NDS_READ);r.buffer=systemp.data;r.bytes=NDS_PAGE;strcpy(r.name,"NETDRV.SYS");
+    CHECK(!service(&systemp,CIUKI_RECOVERY_DRIVER_PACK,&r,sizeof(r)) && r.bytes==sizeof(driver_bytes)-1);
+    char bytes[sizeof(driver_bytes)];CHECK(!ua_read(systemp.p->memory,bytes,systemp.data,r.bytes));
+    CHECK(!memcmp(bytes,driver_bytes,r.bytes));
+    r.buffer=0;r.bytes=1;CHECK(service(&systemp,CIUKI_RECOVERY_DRIVER_PACK,&r,sizeof(r))==-EFAULT);
+    r.buffer=systemp.data;r.bytes=sizeof(driver_bytes)-1;
+    r.offset=r.bytes;r.bytes=1;CHECK(!service(&systemp,CIUKI_RECOVERY_DRIVER_PACK,&r,sizeof(r)) && !r.bytes);
+    r.offset++;r.bytes=1;CHECK(service(&systemp,CIUKI_RECOVERY_DRIVER_PACK,&r,sizeof(r))==-EINVAL);
+    r.offset=0;r.bytes=1;strcpy(r.name,"foreign.dat");CHECK(service(&systemp,CIUKI_RECOVERY_DRIVER_PACK,&r,sizeof(r))==-ENOENT);
+    strcpy(r.name,"../netdrv.sys");CHECK(service(&systemp,CIUKI_RECOVERY_DRIVER_PACK,&r,sizeof(r))==-EINVAL);
+    strcpy(r.name,"netdrv.sys");r.which=1;CHECK(service(&systemp,CIUKI_RECOVERY_DRIVER_PACK,&r,sizeof(r))==-EINVAL);
+    r.which=0;r.token_lo^=1;CHECK(service(&systemp,CIUKI_RECOVERY_DRIVER_PACK,&r,sizeof(r))==-ESTALE);r.token_lo^=1;
+    r.generation++;CHECK(service(&systemp,CIUKI_RECOVERY_DRIVER_PACK,&r,sizeof(r))==-EAGAIN);r.generation--;
+    r.bytes=NDS_PAGE+1;CHECK(service(&systemp,CIUKI_RECOVERY_DRIVER_PACK,&r,sizeof(r))==-EINVAL);r.bytes=1;
+    r.uid=1000;CHECK(service(&systemp,CIUKI_RECOVERY_DRIVER_PACK,&r,sizeof(r))==-EINVAL);r.uid=0;
+    CHECK(snapshot_end(&other,&opened)==-EACCES);
+    alloc_fail=0;CHECK(service(&systemp,CIUKI_RECOVERY_DRIVER_PACK,&r,sizeof(r))==-ENOMEM);alloc_fail=-1;
+    CHECK(!snapshot_end(&link,&opened));CHECK(snapshot_end(&link,&opened)==-ESTALE);
+    CHECK(!kernel_exists("C:/System/drivers/netpkg.stage") && !kernel_exists("C:/System/drivers/netpkg"));
+    vfs_table_destroy(t);free(t);
+    CHECK(pages_used==base_pages && heap_blocks==base_heap && fs_host_contig_live==base_contig);
+    unsigned heap_cuts=0,contig_cuts=0;
+    for(unsigned kind=0;kind<2;kind++) for(unsigned cut=1;;cut++) {
+        /* The userspace upload is outside the injected kernel allocation cut. */
+        CHECK(!snapshot_begin(&link,"/Program Files/pack",&opened));CHECK(!snapshot_end(&link,&opened));
+        r=snapshot_request(&link,NDS_OPEN);r.manifest=systemp.data;r.manifest_bytes=manifest->size;
+        r.sources=systemp.data+sizeof(*manifest);r.source_bytes=manifest->file_count*192;
+        r.root=r.sources+r.source_bytes;r.root_bytes=sizeof("/Program Files/pack");
+        if(kind) fs_host_contig_fail=cut;else alloc_fail=(int)cut-1;
+        int e=service(&systemp,CIUKI_RECOVERY_DRIVER_PACK,&r,sizeof(r));
+        fs_host_contig_fail=0;alloc_fail=-1;
+        if(!e) CHECK(!snapshot_end(&link,&r));
+        CHECK(pages_used==base_pages && heap_blocks==base_heap && fs_host_contig_live==base_contig);
+        CHECK(!kernel_exists("C:/System/drivers/netpkg.stage") && !kernel_exists("C:/System/drivers/netpkg"));
+        if(!e) { if(kind) contig_cuts=cut-1;else heap_cuts=cut-1;break; }
+        CHECK(cut<128);
+    }
+    /* Each frozen inventory needs 34 handles. Both must coexist, without
+     * consuming a single table's 64-handle allowance. */
+    manifest->file_count=NDP_FILES;
+    for(unsigned i=2;i<NDP_FILES;i++) {
+        snprintf(manifest->files[i].name,64,"extra%02u.bin",i);manifest->files[i].bytes=1;
+        sha256("x",1,manifest->files[i].hash);strcpy(sources[i],manifest->files[i].name);
+        char path[128];snprintf(path,sizeof(path),"C:/Program Files/pack/%s",sources[i]);kernel_file(path,"x",1);
+    }
+    ndp_seal(manifest);CHECK(ndp_manifest_valid(manifest));CHECK(!install(&admin,"/Program Files/pack",reason));
+    CHECK(!snapshot_begin(&link,"/Program Files/pack",&opened) && opened.flags==(NDS_NEXT|NDS_OLD));
+    CHECK(((uint64_t)opened.token_hi<<32|opened.token_lo)>token);
+    for(unsigned which=0;which<2;which++) for(unsigned i=0;i<NDP_FILES;i++) {
+        r=snapshot_access(&link,&opened,NDS_READ);r.which=which;r.buffer=systemp.data;r.bytes=NDS_PAGE;
+        strcpy(r.name,manifest->files[i].name);CHECK(!service(&systemp,CIUKI_RECOVERY_DRIVER_PACK,&r,sizeof(r)));
+        CHECK(r.bytes==manifest->files[i].bytes);
+    }
+    CHECK(!snapshot_end(&link,&opened) && installed_valid());
+    CHECK(snapshot_watch_refs()==base_watches);
+    /* Existing users of the shared counter-watch pool keep their capacity.
+     * Exhaustion refuses before publication and releases every partial pin. */
+    t=calloc(1,sizeof(*t));CHECK(t);CHECK(!vfs_table_init(&vfs,t,2));
+    struct vfs_version_pin pins[25]={0};
+    for(unsigned i=0;i<25;i++) {
+        char path[128];snprintf(path,sizeof(path),"C:/Program Files/pack/%s",sources[i]);
+        int fd=vfs_open(t,path,VFS_READ,VFS_DENY_WRITE,0);CHECK(fd>=0);
+        struct vfs_file_version version;CHECK(!vfs_handle_version(t,fd,&version));
+        CHECK(!vfs_version_pin(t,fd,&version,&pins[i]));CHECK(!vfs_close(t,fd));
+    }
+    CHECK(snapshot_begin(&link,"/Program Files/pack",&opened)==-ENOSPC);
+    CHECK(snapshot_watch_refs()==base_watches+25 && !kernel_exists("C:/System/drivers/netpkg.stage") && installed_valid());
+    for(unsigned i=0;i<25;i++) vfs_version_unpin(&pins[i]);vfs_table_destroy(t);free(t);
+    CHECK(snapshot_watch_refs()==base_watches);
+    /* A trusted SYSTEM writer bypassing the store lock cannot substitute
+     * bytes under a live snapshot. Even an identical-byte rewrite invalidates
+     * it, while CLOSE still releases resources and the exact owned stage. */
+    for(unsigned which=0;which<2;which++) {
+        CHECK(!snapshot_begin(&link,"/Program Files/pack",&opened));
+        kernel_file(which?"C:/System/drivers/netpkg/netdrv.sys":"C:/System/drivers/netpkg.stage/netdrv.sys",driver_bytes,sizeof(driver_bytes)-1);
+        r=snapshot_access(&link,&opened,NDS_READ);r.bytes=1;r.buffer=systemp.data;strcpy(r.name,"netdrv.inf");
+        CHECK(service(&systemp,CIUKI_RECOVERY_DRIVER_PACK,&r,sizeof(r))==-ESTALE);
+        CHECK(!snapshot_end(&link,&opened) && installed_valid());
+    }
+    /* Ending either link, process or session invalidates authority. The next
+     * store operation reaps it; a newly accepted link cannot revive the token. */
+    for(unsigned death=0;death<3;death++) {
+        struct snapshot_link abandoned=snapshot_link(&interim);
+        CHECK(!snapshot_begin(&abandoned,"/Program Files/pack",&opened));
+        if(death==0) { as(&interim);CHECK(!file_close(interim.p,abandoned.near.endpoint_fd)); }
+        else if(death==1) interim.p->subject->live=false;
+        else security_sessions[3].state=CIUKI_SECURITY_SESSION_CLOSING;
+        r=snapshot_access(&abandoned,&opened,NDS_READ);r.bytes=1;r.buffer=systemp.data;strcpy(r.name,"netdrv.sys");
+        CHECK(service(&systemp,CIUKI_RECOVERY_DRIVER_PACK,&r,sizeof(r))<0);
+        CHECK(!sysvc_pack_recover(reason));
+        interim.p->subject->live=true;security_sessions[3].state=CIUKI_SECURITY_SESSION_ACTIVE;
+        if(death==0) { as(&systemp);CHECK(!file_close(systemp.p,abandoned.far.endpoint_fd)); }
+        else snapshot_unlink(&abandoned);
+        CHECK(!kernel_exists("C:/System/drivers/netpkg.stage") && installed_valid());
+    }
+    /* Removal selects the installed package in the kernel; no source/root is
+     * accepted, and merely reading it never removes or modifies that package. */
+    r=snapshot_request(&link,NDS_OPEN);r.flags=NDS_REMOVE;r.manifest=systemp.data;r.manifest_bytes=sizeof(manifest->device);
+    as(&systemp);CHECK(!ua_write(systemp.p->memory,r.manifest,&manifest->device,sizeof(manifest->device)));
+    CHECK(!service(&systemp,CIUKI_RECOVERY_DRIVER_PACK,&r,sizeof(r)) && r.flags==NDS_OLD);
+    CHECK(!snapshot_end(&link,&r) && installed_valid());CHECK(!uninstall(&admin,reason));
+    snapshot_unlink(&link);snapshot_unlink(&other);snapshot_unlink(&user);
+    CHECK(snapshot_watch_refs()==base_watches);
+    snapshot_pci_visible=false;systemp.p->subject->role=0;free(manifest);manifest=0;
+    printf("PASS authenticated kernel snapshots: real CONNECT/ACCEPT, %u heap and %u contiguous allocation cuts, maximum inventories, rights/exclusion, stale link/process/session, cleanup, no live effects\n",heap_cuts,contig_cuts);
 }
 
 /* ---- System File Checker restore ---- */
@@ -1733,6 +1928,7 @@ int main(int argc,char **argv)
     test_settings_native();
     bind_policy();
     test_boot_config(); test_machine_logs(); test_user_logs(); test_driver_packs(); test_sfc_restore(); test_components();
+    test_driver_snapshots();
     test_jobs(); test_settings(); /* sec-sysvc2 */
     test_fonts();
     test_k08_settings(); /* sec-k08 */

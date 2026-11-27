@@ -23,4 +23,7 @@ int wr_ndp_stage(const struct wr_ndp_view *,struct wr_ndp_batch **,struct ndp_re
  * Consume immediately within the same request, before profile maintenance. */
 int wr_ndp_publish(void *,struct wr_server *);
 void wr_ndp_drop(struct wr_ndp_batch *);
+/* Complete CRG baseline, including a clean never-persisted profile. Same
+ * record/slot rules as wr_hive_image, malloc-owned, no live/durable mutation. */
+int wr_ndp_baseline_image(struct wr_server *,unsigned,uint8_t **,size_t *,unsigned *);
 #endif

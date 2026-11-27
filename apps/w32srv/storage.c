@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-2.1-or-later */
 #define _POSIX_C_SOURCE 200809L
 #include "registry.h"
+#include "driver_pack.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -180,20 +181,28 @@ uint32_t wr_commit(struct wr_server *s,unsigned h)
  * is its committed record (same sequence and slot); a dirty one's is the
  * record its next commit would write (sequence+1, the other slot), so a
  * restore of it loads exactly what clients saw when it was taken. */
-int wr_hive_image(struct wr_server *s,unsigned h,uint8_t **image,size_t *bytes,unsigned *slot)
+static int hive_image(struct wr_server *s,unsigned h,uint8_t **image,size_t *bytes,unsigned *slot,int complete)
 {
     *image=NULL;*bytes=0;*slot=0;
     struct wr_hive *v=WR_PERSISTENT(h)?wr_hive_at(s,h):NULL;
     if(!v||v->sequence>=UINT64_MAX-1)return -1;
-    if(!v->dirty&&!v->sequence)return 0;   /* never committed, unchanged: no slot file exists */
+    if(!v->dirty&&!v->sequence&&!complete)return 0;   /* no slot file exists */
     size_t n;uint8_t *b=serialise(s,h,&n);if(!b)return -1;
-    if(!v->dirty){   /* serialise numbered the next commit; a clean hive is its current record */
+    if(!v->dirty&&v->sequence){   /* a clean committed hive is its current record */
         put32(b+12,(uint32_t)v->sequence);put32(b+16,(uint32_t)(v->sequence>>32));put32(b+28,wr_crc(b,28));
         *slot=v->slot;
     }else *slot=v->sequence ? 1-v->slot : 0;
     put32(b+32,COMMITTED);
     *image=b;*bytes=n;return 1;
 }
+int wr_hive_image(struct wr_server *s,unsigned h,uint8_t **image,size_t *bytes,unsigned *slot)
+{ return hive_image(s,h,image,bytes,slot,0); }
+/* A transaction cannot encode a never-written profile as an absent baseline:
+ * its first torn slot would otherwise have nothing valid to recover. Capture
+ * the complete in-memory tree as a committed sequence-1 record even when that
+ * tree is clean. This is serialization only; no live state or disk is changed. */
+int wr_ndp_baseline_image(struct wr_server *s,unsigned h,uint8_t **image,size_t *bytes,unsigned *slot)
+{ return hive_image(s,h,image,bytes,slot,1); }
 int wr_load_hive(struct wr_server *s,unsigned h)
 {
     {

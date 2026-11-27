@@ -136,6 +136,34 @@ int rb_ndp_apply(struct rb_ndp_participant *p,const struct ndp_reg_plan *plan,in
     if(!e) e=rb_registry_step(p->broker,wr_ndp_publish,batch,0);
     wr_ndp_drop(batch);return e;
 }
+void rb_ndp_checkpoint_drop(struct rb_ndp_checkpoint *c)
+{
+    if(!c) return;
+    for(unsigned i=0;i<c->count;i++) {
+        if(c->hives[i].image) memset(c->hives[i].image,0,c->hives[i].bytes);
+        free(c->hives[i].image);
+    }
+    memset(c,0,sizeof(*c));free(c);
+}
+int rb_ndp_capture(struct rb_ndp_participant *p,const struct ndp_reg_plan *plan,struct rb_ndp_checkpoint **out)
+{
+    if(!out) return -EINVAL;*out=NULL;
+    int e=rb_ndp_validate(p);if(e) return e;
+    if(!ndp_reg_plan_valid(plan) || memcmp(p->prepared,plan->seal,32)) return -ESTALE;
+    if(!p->view.count || p->view.count>3) return -E2BIG;
+    struct rb_ndp_checkpoint *c=calloc(1,sizeof(*c));if(!c) return -ENOMEM;
+    c->subject=p->subject;c->previous=p->previous;c->plan=*plan;
+    for(unsigned i=0;i<p->view.count;i++) {
+        const struct wr_ndp_root *r=&p->view.roots[i];
+        c->hives[i].root=r->root;c->hives[i].uid=r->uid;c->count=i+1;
+        if(wr_ndp_baseline_image(p->view.server,r->key->hive,&c->hives[i].image,
+                                 &c->hives[i].bytes,&c->hives[i].slot)!=1) { e=-ENOMEM;goto fail; }
+    }
+    e=rb_ndp_validate(p);if(e) goto fail;
+    *out=c;return 0;
+fail:
+    rb_ndp_checkpoint_drop(c);return e;
+}
 
 struct store_reader {
     struct rb_ndp_store *store;
@@ -180,6 +208,7 @@ static int store_prepare(struct rb_broker *b,unsigned slot,const uint8_t *in,siz
     struct store_reader readers[2]={{b->ndp,b->links[slot].retained,r.token_lo,r.token_hi,0},
                                    {b->ndp,b->links[slot].retained,r.token_lo,r.token_hi,1}};
     struct ndp_manifest *next=NULL,*old=NULL;struct ndp_reg_plan *plan=NULL;
+    struct rb_ndp_checkpoint *checkpoint=NULL;
     struct rb_ndp_participant participant={0};struct ndp_reg_ledger *ledger=NULL;uint32_t old_uid=0;
     if(!(r.token_lo|r.token_hi) || (r.flags&~(NDS_NEXT|NDS_OLD)) ||
        (removing?r.flags!=NDS_OLD:!(r.flags&NDS_NEXT))) { e=-EIO;goto done; }
@@ -207,13 +236,14 @@ static int store_prepare(struct rb_broker *b,unsigned slot,const uint8_t *in,siz
     memcpy(binding,next?next->seal:old->seal,32);rb_put32(binding+32,r.token_lo);rb_put32(binding+36,r.token_hi);rb_put32(binding+40,r.uid);
     sha256(binding,sizeof(binding),owner);char reason[160];
     e=rb_ndp_prepare(&participant,next?&np:NULL,old?&op:NULL,owner,plan,reason);
+    if(!e) e=rb_ndp_capture(&participant,plan,&checkpoint);
     if(!e) {
         memset(out,0,64);rb_put32(out,1);rb_put32(out+4,r.flags);
         rb_put32(out+8,next?next->effect_count:0);rb_put32(out+12,old?old->effect_count:0);
         rb_put32(out+16,plan->count);rb_put32(out+20,plan->owned.count);memcpy(out+32,plan->seal,32);
     }
 done:
-    rb_ndp_close(&participant);free(ledger);free(plan);free(old);free(next);
+    rb_ndp_checkpoint_drop(checkpoint);rb_ndp_close(&participant);free(ledger);free(plan);free(old);free(next);
     struct nds_request close={.version=1,.size=sizeof(close),.action=NDS_CLOSE,.token_lo=r.token_lo,.token_hi=r.token_hi};
     int closed=b->ndp->call(b->ndp->context,b->links[slot].retained,&close,NULL,NULL,NULL,NULL);
     return e?e:closed;

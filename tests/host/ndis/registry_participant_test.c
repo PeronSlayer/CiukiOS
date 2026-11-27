@@ -209,6 +209,56 @@ static int wire_prepare(unsigned slot,const uint8_t *input,size_t n,uint8_t out[
     }
     return upload(slot,RB_NDP_PREPARE,(uint32_t)n,0,NULL,0,out);
 }
+struct baseline_reader { const uint8_t *image;size_t bytes;const char *name; };
+static int baseline_read(void *ctx,const char *name,uint8_t **out,size_t *bytes)
+{
+    struct baseline_reader *r=ctx;if(strcmp(name,r->name)) return 0;
+    *out=malloc(r->bytes);if(!*out) return -1;memcpy(*out,r->image,r->bytes);*bytes=r->bytes;return 1;
+}
+static void first_profile_baselines(struct rb_ndp_participant *p,const struct ndp_reg_plan *plan)
+{
+    struct rb_ndp_checkpoint *c=NULL;unsigned dirty[3];
+    for(unsigned i=0;i<p->view.count;i++) {
+        const struct wr_ndp_root *r=&p->view.roots[i];
+        uint32_t preference=0x10203040u+i;
+        assert(!wr_put(&server,r->key,"CheckpointForeign",4,&preference,4));
+        struct wr_hive *h=wr_hive_at(&server,r->key->hive);assert(h && !h->sequence);
+        dirty[i]=h->dirty;h->dirty=0; /* unchanged, unpersisted template state */
+        uint8_t *image=NULL;size_t bytes=0;unsigned slot=0;
+        assert(!wr_hive_image(&server,r->key->hive,&image,&bytes,&slot) && !image);
+    }
+    unsigned before_io=io_step;
+    assert(!rb_ndp_capture(p,plan,&c) && c->count==p->view.count);
+    assert(!memcmp(&c->plan,plan,sizeof(*plan)) && c->subject.uid==p->subject.uid && io_step==before_io);
+    for(unsigned i=0;i<c->count;i++) {
+        assert(c->hives[i].bytes>40 && !c->hives[i].slot && rb_get64(c->hives[i].image+12)==1);
+        unsigned h=c->hives[i].root==NDP_HKLM?0:1;
+        struct baseline_reader reader={c->hives[i].image,c->hives[i].bytes,h?"USER.CRG.0":"SYSTEM.CRG.0"};
+        struct wr_server restored={0};restored.io=(struct wr_io){&reader,baseline_read,write_file,patch_file,sync_file,log_file};
+        assert(wr_load_hive(&restored,h));unsigned found=0;
+        for(struct wr_key *k=restored.keys;k;k=k->next) for(struct wr_value *v=k->values;v;v=v->next)
+            if(!strcmp(v->name,"CheckpointForeign")) {
+                assert(v->type==4 && v->bytes==4 && rb_get32(v->data)==0x10203040u+i);found++;
+            }
+        assert(found==1);wr_destroy(&restored);
+        c->hives[i].image[36]=1;restored.io=(struct wr_io){&reader,baseline_read,write_file,patch_file,sync_file,log_file};
+        assert(!wr_load_hive(&restored,h));wr_destroy(&restored);c->hives[i].image[36]=0;
+        assert(!wr_hive_at(&server,p->view.roots[i].key->hive)->dirty);
+    }
+    rb_ndp_checkpoint_drop(c);c=NULL;
+    unsigned cuts=0;
+    for(unsigned cut=1;;cut++) {
+        size_t live=live_allocations;allocation=0;fail_allocation=cut;
+        int e=rb_ndp_capture(p,plan,&c);fail_allocation=0;
+        if(!e) { rb_ndp_checkpoint_drop(c);c=NULL;cuts=cut-1;break; }
+        assert(e==-ENOMEM && !c && live_allocations==live && cut<100);
+    }
+    assert(io_step==before_io);
+    struct rb_identity saved=peers[0];peers[0].account_generation++;
+    assert(rb_ndp_capture(p,plan,&c)==-ESTALE && !c);peers[0]=saved;
+    for(unsigned i=0;i<p->view.count;i++) wr_hive_at(&server,p->view.roots[i].key->hive)->dirty=dirty[i];
+    printf("PASS complete first-profile baseline capture: clean sequence zero, foreign preferences, CRG reopen/corruption, %u allocation cuts, no disk writes\n",cuts);
+}
 static void wire_preparation(struct staged_package *s)
 {
     struct rb_ndp_store binding={NULL,wire_store};broker.ndp=&binding;wire_next=s;wire_old=NULL;
@@ -275,6 +325,7 @@ static void verified_preparation(void)
     struct rb_ndp_package candidate={&s->manifest,staged_read,s},previous={&old->manifest,staged_read,old};
     start();wire_preparation(s);struct rb_ndp_participant p;assert(!rb_ndp_open(&broker,slots[0],0,&p));
     assert(!rb_ndp_prepare(&p,&candidate,NULL,owner,plan,reason));assert(ndp_reg_plan_valid(plan));
+    first_profile_baselines(&p,plan);
     struct ndp_reg_effect e=effect(NDP_HKLM,"Software\\StagedModel","Machine","declared");state(&p,&e,0,NULL,NULL);
     assert(rb_ndp_prepare(&p,&candidate,NULL,owner,alternate,reason)==-EBUSY);
     assert(!ndp_reg_prepare(&p.io,100,owner,NULL,&e,1,alternate));assert(rb_ndp_apply(&p,alternate,1)==-ESTALE);
@@ -337,6 +388,9 @@ static void verified_preparation(void)
     assert(!rb_ndp_apply(&p,plan,1));*ledger=plan->owned;*old=*s;old->ledger=ledger;
     assert(!ndp_reg_bind(&old->manifest,ledger));rb_ndp_close(&p);
     assert(!rb_ndp_open(&broker,slots[1],100,&p));assert(!rb_ndp_prepare(&p,&candidate,&previous,other,plan,reason));
+    struct rb_ndp_checkpoint *checkpoint=NULL;assert(!rb_ndp_capture(&p,plan,&checkpoint));
+    assert(checkpoint->count==3 && checkpoint->subject.uid==101 && checkpoint->previous.uid==100);
+    rb_ndp_checkpoint_drop(checkpoint);
     state(&p,&e,0,"declared",owner);assert(!rb_ndp_apply(&p,plan,1));state(&p,&e,0,"declared",other);
     /* The previous profile is frozen too, even if its account is no longer
      * logged on. Check again before publication, leaving its bytes intact. */
