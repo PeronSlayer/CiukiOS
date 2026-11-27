@@ -737,3 +737,30 @@ with invented native values. radeon_dri2.c also unconditionally includes
 sys/stat.h and fcntl.h; their use must be checked when its source view is
 admitted. The source-only probe supplied no implementations, changed no
 tracked files and qualified none of the four KMS units.
+
+
+## fx-r300 Round 12: KMS ownership and the copy entry
+
+The lead's 2026-11-27 Round 12 decision supersedes any earlier open
+ownership question: a bound Radeon KMS module owns CRTCs and memory, and
+the ATI DDX must run drmmode over it. UMS is used only without a bound KMS
+module. This requires the real module display objects and master/VT
+lifecycle; merely setting XF86DRM_MODE cannot transfer ownership.
+
+The opt-in KMS composition now compiles all four upstream KMS files and
+exports a private radeon_ddx_present_pixmaps entry. It consumes existing,
+server-owned BO-backed EXA pixmaps, verifies KMS, active VT, master and
+front-BO identity, retains the BOs, invokes the original DRI2 FrontLeft
+CopyRegion/throttle and flushes the EXA CS. xddx supplies only a clipped
+pixmap-copy dispatch into the DDX callbacks. The source-stage dependencies
+are explicitly inventoried; no missing service returns fabricated success.
+The native radeon2d owner is not replaced by this source-stage library.
+
+Still needed before connecting Gallium PRESENT: upstream radeon display
+bring-up and PROVIDER policy, the actual DDX lifecycle on the unified
+server, native libdrm primary/BO/map/CS/mode/event transport, EXA-managed
+pixmap registration/migration and DRI2 buffer import/lifetimes. The pinned
+1.7.7 DRI2InfoRec is version 3: the release's scheduling functions guarded
+by USE_DRI2_SCHEDULING are absent while drmmode references their event
+handlers. No no-op event callbacks are supplied to hide that dependency.
+These are implementation dependencies, not an undecided owner policy.

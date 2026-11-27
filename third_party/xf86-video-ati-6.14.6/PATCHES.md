@@ -217,3 +217,45 @@ operational driver descriptor. Host nm checks reject strong duplicates before
 localization, including included-C XAA/EXA families; link_ports checks a real
 single-server link beside other native ports. An exported host-only DriverRec
 size witness prevents section collection from hiding the actual driver graph.
+
+
+## fx-r300 Round 12 (2026-11-27): conditional KMS and DRI2 copy entry
+
+No upstream file is modified. The KMS source composition compiles every
+`RADEON_KMS_SRCS` entry with XF86DRM_MODE, RADEON_DRI2, XF86DRI and EXA.
+`HAVE_XF86CRTCCLIPVIDEOHELPER` selects the helper declared by the pinned
+server (avoiding the incompatible local static covering_crtc declaration).
+Its still-missing implementation is an explicit link dependency. The
+radeon_ddx_cs_start symbol is renamed at compile time to
+ciuki_radeon_cs_start so it does not accidentally enter the port export ABI.
+
+Three new exact-match generated views (ciuki/generate.py):
+
+- radeon_dri2.c omits its unused sys/stat.h include, checks scratch GC and
+  clip allocation/copy, and returns through FreeScratchGC if the original
+  full-region FrontLeft radeon_bo_wait fails. The original throttle and
+  GC CopyArea encoder path remain. FatalError records the existing server
+  fault; it never panics.
+- radeon_kms.c checks radeon_cs_emit before erasing the CS. A failed
+  submission records a fault and retains the failed CS for stopped-owner
+  teardown instead of reporting success.
+- drmmode_display.c uses xstrdup and drmIoctl for its original GEM_FLINK,
+  and explicitly includes the private sys/select wakeup-mask declarations.
+
+ciuki/radeon_present.c includes the generated DRI2 unit once (the recipe
+never also compiles it separately) to expose its static CopyRegion through
+radeon_ddx_present_pixmaps. It checks the real KMS/VT/master, current
+screen/EXA and nonaliased BO/pixmap geometry, holds temporary BO references,
+invokes the pinned full-region FrontLeft copy and flushes the DDX CS.
+Success means submitted, not displayed. The shared xddx_copy_gc_* slice is
+private to this pixmap-only copy; no partial general screen GCOps is
+installed. It clips, calls the DDX's real PrepareCopy/Copy/DoneCopy, and
+never CPU-maps a BO or substitutes hardware encoding. config.h maps the
+three scratch-GC calls to that slice only in the KMS composition.
+
+The host fixture compiles the real DRI2, EXA encoder and libdrm BO/CS code;
+only its DRM transport/device state is modeled. Forbidden UMS branches
+abort in the fixture. Raw nm and relocatable links check included-C
+collisions before localization. Mode/DRI2/EXA/DRM lifecycle imports remain
+explicit source-stage dependencies, never a widened kernel allowlist.
+This source composition is not a running KMS display provider yet.

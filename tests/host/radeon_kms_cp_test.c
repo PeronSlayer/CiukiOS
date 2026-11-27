@@ -1407,6 +1407,37 @@ static void test_replay(void)
     unload_and_check();
 }
 
+/* Round 12: ATI 6.14.6 DRI2 -> EXA CP copy -> libdrm 2.4.110 BO/CS.
+ * Byte-oracled by test_radeon_ddx.py. This proves real kernel checker,
+ * relocation and CP submission, not 2D pixels or the KMS display lifecycle. */
+static void test_ddx_copy_stream(void)
+{
+    struct radeon_kms_file *f = NULL;
+    struct replay_bo bos[4];
+    unsigned nbos = 0, n = 0;
+    CHECK(load(0x4150, RK_BUS_AGP, 0) == 0 && radeon_kms_open(CLIENT_A, &f) == 0);
+    unsigned before = m.ib_runs;
+    cp_async = 1;
+    int r = replay_file("tests/host/radeon_kms_r300_present_ddx.cs", f, bos, &nbos, 0, &n);
+    CHECK(r == 0 && n == 1 && nbos == 2);
+    CHECK(m.cp_pending && m.ib_runs == before); /* queued without a per-CS CPU wait */
+    p_step(NULL);
+    CHECK(rk_idle() == 0 && m.ib_runs == before + 1);
+    cp_async = 0;
+    for (unsigned i = 0; i < nbos; i++) {
+        unsigned mem = 0;
+        unsigned long long gpu = 0;
+        int pinned = 0;
+        CHECK(rk_bo_where(f, bos[i].handle, &mem, &gpu, &pinned) == 0 && mem == 2);
+        unsigned reg = i == 0 ? 0x142c : 0x1428; /* DST/SRC_PITCH_OFFSET */
+        CHECK((m.reg[reg / 4] & 0x003fffff) == ((unsigned)gpu >> 10));
+    }
+    CHECK(m.reg[0x143c / 4] == ((32u << 16) | 64)); /* DST_HEIGHT_WIDTH */
+    radeon_kms_close(f);
+    unload_and_check();
+    puts("ATI DRI2/EXA copy stream: real r300_cs_parse, source/destination relocations and CP IB PASS");
+}
+
 
 /* Round 3: the first rendered triangle in the host model. Mesa 21.3.9 r300's
  * glClear + glBegin(GL_TRIANGLES) red triangle on a 64x32 drawable
@@ -3187,6 +3218,7 @@ int main(int argc, char **argv)
     test_gartsize();
     test_reset();
     test_replay();
+    test_ddx_copy_stream();
     test_triangle("tests/host/radeon_kms_r300_triangle.cs", "3D_DRAW_IMMD_2");
     test_triangle("tests/host/radeon_kms_r300_triangle_vbuf.cs", "3D_LOAD_VBPNTR + 3D_DRAW_VBUF_2");
     test_present();

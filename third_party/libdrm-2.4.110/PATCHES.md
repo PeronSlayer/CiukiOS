@@ -73,3 +73,16 @@ of a vendored file changes):
   members it reads, and `sdk/gallium/i915.c` answers them as a system
   without PCI access (`pci_system_init` fails, so upstream reports no
   mappable aperture and the helper uses its 64 MiB minimum, 373-374).
+
+
+## fx-r300 Round 12 (2026-11-27)
+
+No upstream file is modified. Added the complete radeon/meson.build BO/CS
+input (radeon_bo.c, radeon_bo_gem.c, radeon_cs.c, radeon_cs_gem.c,
+radeon_cs_space.c, their BO/CS headers; radeon_surface.c already present)
+and xf86drmMode.h from the same verified 2.4.110 archive. The exact archive
+is now retained here as libdrm-2.4.110.tar.xz; its original SHA-256 is
+unchanged. Every selected file is checked against that archive. There is
+still one libdrm 2.4.110 tree. The DDX host composition runs the real BO/CS
+code on a modeled transport, with host pthreads/atomics and unchanged
+upstream bytes; native target transport and locking are not fabricated.

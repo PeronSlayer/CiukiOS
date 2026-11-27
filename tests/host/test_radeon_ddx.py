@@ -7,6 +7,7 @@ explicitly reports dependencies that still block canonical build admission.
 from pathlib import Path
 import hashlib
 import json
+import os
 import runpy
 import re
 import shutil
@@ -116,6 +117,14 @@ class RadeonDdxTests(unittest.TestCase):
         self.assertEqual(hashlib.sha256((ROOT / 'third_party/pixman/pixman-region.c').read_bytes()).hexdigest(),
                          'd1b9ed3adfbc7565eda1c18e00490bc705b0d8fbe595c869827dfbf0487429e4')
         record = json.loads((DDX / 'UPSTREAM.json').read_text())
+        modern = ROOT / 'third_party/libdrm-2.4.110'
+        modern_pin = json.loads((modern / 'UPSTREAM.json').read_text())
+        self.assertEqual(hashlib.sha256((modern / modern_pin['retained_archive']).read_bytes()).hexdigest(),
+                         modern_pin['archive_sha256'])
+        with tarfile.open(modern / modern_pin['retained_archive']) as archive:
+            for name in modern_pin['paths']:
+                self.assertEqual((modern / name).read_bytes(),
+                                 archive.extractfile('libdrm-2.4.110/' + name).read(), name)
         self.assertEqual(record['archive_sha256'], SHA256)
         self.assertEqual(hashlib.sha256((DDX / record['archive']).read_bytes()).hexdigest(), SHA256)
         math_record = json.loads((RECIPE['LIBM'] / 'UPSTREAM.json').read_text())
@@ -188,15 +197,40 @@ class RadeonDdxTests(unittest.TestCase):
              *SANITIZE, ROOT / 'tests/host/xddx_libm_test.c', *objects, '-lm', '-o', binary])
         run([binary], timeout=60)
 
-    def _fixture(self, name, source, definitions=(), extra=(), link=(), dri1=False, exa=False):
+    def _fixture(self, name, source, definitions=(), extra=(), link=(), dri1=False, exa=False, kms=False,
+                 runtime_env=None):
         binary = self.out / name
         run(['clang', '-std=gnu99', '-O1', '-g', '-ffp-contract=off',
              '-ffunction-sections', '-fdata-sections', *SANITIZE,
-             *RECIPE['includes'](False, dri1, exa), *RECIPE['flags'](32768, dri1, exa),
+             *RECIPE['includes'](False, dri1, exa, kms), *RECIPE['flags'](32768, dri1, exa, kms),
              '-I', ROOT, *definitions, ROOT / 'tests/host' / source, *extra,
              *self._server_objects(), '-Wl,--gc-sections,-z,start-stop-gc', *link, '-lm', '-o', binary],
             capture_output=True, text=True)
-        run([binary], timeout=60)
+        run([binary], timeout=60, env=runtime_env)
+
+    def test_kms_present(self):
+        drm = ROOT / 'third_party/libdrm-2.4.110'
+        objects = []
+        for name in RECIPE['LIBDRM_KMS']:
+            obj = self.out / (name + '.o')
+            run(['clang', '-std=gnu99', '-O1', '-g', '-ffunction-sections', '-fdata-sections',
+                 '-fsanitize=address', '-fno-omit-frame-pointer', '-DHAVE_LIBDRM_ATOMIC_PRIMITIVES=1',
+                 '-I', drm, '-I', drm / 'include/drm', '-I', drm / 'radeon',
+                 '-c', drm / 'radeon' / name, '-o', obj], capture_output=True, text=True)
+            objects.append(obj)
+        strong = set()
+        for obj in [*objects, *self._server_objects()]:
+            raw = run(['llvm-nm', '-g', '--defined-only', obj], capture_output=True, text=True).stdout
+            symbols = {line.split()[-1] for line in raw.splitlines()
+                       if line.split()[-2].upper() not in {'W', 'V', 'C'}}
+            self.assertFalse(strong & symbols, sorted(strong & symbols))
+            strong |= symbols
+        self._fixture('kms-present', 'radeon_ddx_present_test.c', kms=True,
+            extra=[DDX / 'ciuki/radeon_present.c', DDX / 'ciuki/gen/radeon_kms.c',
+                   DDX / 'ciuki/gen/radeon_accel.c', DDX / 'upstream/src/radeon_vbo.c', *objects],
+            runtime_env=dict(os.environ, R300_DDX_PRESENT_DUMP=str(self.out / 'present.cs')))
+        self.assertEqual((self.out / 'present.cs').read_bytes(),
+                         (ROOT / 'tests/host/radeon_kms_r300_present_ddx.cs').read_bytes())
 
     def test_shared_regions(self):
         # These authoritative fixtures use the i810 model only to create a
@@ -273,16 +307,19 @@ class RadeonDdxTests(unittest.TestCase):
     def test_exa_target_compilation_and_symbol_isolation(self):
         self._target_compilation_and_symbol_isolation(True, True)
 
-    def _target_compilation_and_symbol_isolation(self, dri1, exa):
+    def test_kms_target_compilation_and_symbol_isolation(self):
+        self._target_compilation_and_symbol_isolation(True, True, kms=True)
+
+    def _target_compilation_and_symbol_isolation(self, dri1, exa, kms=False):
         build = runpy.run_path(str(ROOT / 'scripts/build_kernel.py'))
-        out = self.out / ('target-exa' if exa else 'target-dri1' if dri1 else 'target')
+        out = self.out / ('target-kms' if kms else 'target-exa' if exa else 'target-dri1' if dri1 else 'target')
         out.mkdir()
         objects = self._server_objects(True)
         driver_objects = []
-        for i, source in enumerate(RECIPE['XDDX']['driver_sources'](RECIPE['sources'](dri1, exa))):
+        for i, source in enumerate(RECIPE['XDDX']['driver_sources'](RECIPE['sources'](dri1, exa, kms))):
             obj = out / f'{i}.o'
-            run(['clang', *build['CFLAGS'], *RECIPE['flags'](build['KERNEL_FRAME_LIMIT'], dri1, exa),
-                 *RECIPE['includes'](dri1=dri1, exa=exa), '-c', source, '-o', obj], capture_output=True, text=True)
+            run(['clang', *build['CFLAGS'], *RECIPE['flags'](build['KERNEL_FRAME_LIMIT'], dri1, exa, kms),
+                 *RECIPE['includes'](dri1=dri1, exa=exa, kms=kms), '-c', source, '-o', obj], capture_output=True, text=True)
             objects.append(obj)
             driver_objects.append(obj)
         combined = RECIPE['combine'](run, objects, out / 'radeon.o')
@@ -294,13 +331,13 @@ class RadeonDdxTests(unittest.TestCase):
             strong |= symbols
         listing = run(['llvm-nm', '--defined-only', '--extern-only', combined], capture_output=True, text=True).stdout
         names = {line.split()[-1] for line in listing.splitlines()}
-        self.assertEqual(names, {'radeon_ddx_card_info'})
+        self.assertEqual(names, {'radeon_ddx_card_info'} | ({'radeon_ddx_present_pixmaps'} if kms else set()))
         dis = run(['llvm-objdump', '-d', '--no-show-raw-insn', combined], capture_output=True, text=True).stdout
         self.assertEqual(build['audit_disassembly'](dis, {}), [])
         undefined = run(['llvm-nm', '-u', combined], capture_output=True, text=True).stdout
         needed = {line.split()[-1] for line in undefined.splitlines()}
         missing = needed - RECIPE['XDDX']['ALLOWED_UNDEFINED']
-        dependency_file = ROOT / ('build/codex/radeon-exa-dependencies.txt' if exa else 'build/codex/radeon-dri1-dependencies.txt' if dri1 else 'build/codex/radeon-ddx-dependencies.txt')
+        dependency_file = ROOT / ('build/codex/radeon-kms-dependencies.txt' if kms else 'build/codex/radeon-exa-dependencies.txt' if exa else 'build/codex/radeon-dri1-dependencies.txt' if dri1 else 'build/codex/radeon-ddx-dependencies.txt')
         dependency_file.write_text('NOT ADMITTED: unified-server source-stage dependencies\n' +
                                    ''.join(n + '\n' for n in sorted(missing)))
         print('Unified-server missing imports:', ' '.join(sorted(missing)))
@@ -357,11 +394,39 @@ class RadeonDdxTests(unittest.TestCase):
             # Shared resident locked allocations now resolve too; migration
             # and DRM providers remain explicit source-stage dependencies.
             conditional -= set("exaDriverAlloc exaDriverInit exaDriverFini exaGetPixmapOffset exaMarkSync exaWaitSync exaOffscreenAlloc exaOffscreenFree".split())
-        self.assertEqual(missing, unified_missing | (conditional if dri1 else set()))
+        if kms:
+            # Explicit source-stage imports, NOT a production allowlist.
+            expected = set("""AddGeneralSocket DRI2CloseScreen DRI2ScreenInit DRICloseScreen DRIFinishScreenInit DRIGetContext
+                DRIGetDeviceInfo DRIGetSAREAPrivate DRILock DRIUnlock ExaOffscreenMarkUsed FlushCallback
+                GlxSetVisualConfigs PictureTransformPoint RegisterBlockAndWakeupHandlers drmAddBufs drmAddMap
+                drmAgpAcquire drmAgpAlloc drmAgpBase drmAgpBind drmAgpDeviceId drmAgpEnable drmAgpFree drmAgpGetMode
+                drmAgpRelease drmAgpUnbind drmAgpVendorId drmCheckModesettingSupported drmClose drmCommandNone
+                drmCommandWrite drmCommandWriteRead drmCtlInstHandler drmCtlUninstHandler drmDMA drmDropMaster
+                drmFree drmFreeVersion drmGetDeviceNameFromFd drmGetInterruptFromBusID drmGetLibVersion drmGetVersion
+                drmHandleEvent drmIoctl drmIsMaster drmMap drmMapBufs drmModeAddFB drmModeConnectorSetProperty
+                drmModeCrtcSetGamma drmModeFreeConnector drmModeFreeEncoder drmModeFreeFB drmModeFreeProperty
+                drmModeFreePropertyBlob drmModeGetConnector drmModeGetCrtc drmModeGetEncoder drmModeGetFB
+                drmModeGetProperty drmModeGetPropertyBlob drmModeGetResources drmModeMoveCursor drmModePageFlip
+                drmModeRmFB drmModeSetCrtc drmModeSetCursor drmOpen drmScatterGatherAlloc drmScatterGatherFree
+                drmSetInterfaceVersion drmSetMaster drmUnmap drmUnmapBufs exaDrawableIsOffscreen exaMoveInPixmap
+                radeon_bo_get_src_domain radeon_bo_get_tiling radeon_bo_is_busy radeon_bo_is_referenced_by_cs
+                radeon_bo_manager_gem_ctor radeon_bo_map radeon_bo_open radeon_bo_ref radeon_bo_set_tiling
+                radeon_bo_unmap radeon_bo_unref radeon_bo_wait radeon_cs_begin radeon_cs_create radeon_cs_emit
+                radeon_cs_end radeon_cs_erase radeon_cs_manager_gem_ctor radeon_cs_set_limit
+                radeon_cs_space_add_persistent_bo radeon_cs_space_check radeon_cs_space_check_with_bo
+                radeon_cs_space_reset_bos radeon_cs_space_set_flush radeon_cs_write_reloc
+                radeon_dri2_flip_event_handler radeon_dri2_frame_event_handler radeon_gem_get_kernel_name
+                radeon_surface_best radeon_surface_init radeon_surface_manager_new xf86CrtcRotate
+                xf86CrtcSetScreenSubpixelOrder xf86ForceHWCursor xf86OutputFindClosestMode
+                xf86_crtc_clip_video_helper xorgGetVersion
+                """.split())
+            self.assertEqual(missing, expected)
+        else:
+            self.assertEqual(missing, unified_missing | (conditional if dri1 else set()))
         self.assertNotIn('ioctl', needed)  # always the private DRM provider, never a host syscall
         # This is a source-stage gate, never a relaxed kernel allowlist.
         self.assertNotIn('radeon_crtc_load_cursor_argb', missing)
-        report = ROOT / ('build/codex/radeon-exa-dependencies.txt' if exa else 'build/codex/radeon-dri1-dependencies.txt' if dri1 else 'build/codex/radeon-ddx-dependencies.txt')
+        report = dependency_file
         report.parent.mkdir(parents=True, exist_ok=True)
         report.write_text(('NOT ADMITTED: unresolved services beyond the kernel C subset\n' if missing else 'No unresolved symbols beyond the kernel C subset; lifecycle qualification still required\n') +
                           ''.join(n + '\n' for n in sorted(missing)))
@@ -395,8 +460,8 @@ class RadeonDdxTests(unittest.TestCase):
         witness.write_text('#include "xddx.h"\nextern DriverRec RADEON;\n'
                            'DriverPtr radeon_ddx_size_witness(void) { return &RADEON; }\n')
         witness_obj = out / 'size-witness.o'
-        run(['clang', *build['CFLAGS'], *RECIPE['flags'](4096, dri1, exa),
-             *RECIPE['includes'](dri1=dri1, exa=exa), '-c', witness, '-o', witness_obj],
+        run(['clang', *build['CFLAGS'], *RECIPE['flags'](4096, dri1, exa, kms),
+             *RECIPE['includes'](dri1=dri1, exa=exa, kms=kms), '-c', witness, '-o', witness_obj],
             capture_output=True, text=True)
         rooted = RECIPE['XDDX']['link_ports'](run, server,
             [([*driver_objects, witness_obj], 'radeon_ddx_*')], out / 'radeon-rooted.o',
@@ -404,7 +469,7 @@ class RadeonDdxTests(unittest.TestCase):
         def footprint(path):
             fields = run(['llvm-size', path], capture_output=True, text=True).stdout.splitlines()[-1].split()
             return dict(zip(('text', 'data', 'bss'), map(int, fields[:3])))
-        profile = 'exa' if exa else 'dri1' if dri1 else 'ums'
+        profile = 'kms' if kms else 'exa' if exa else 'dri1' if dri1 else 'ums'
         sizes = {'driver': footprint(own), 'driver_and_server_uncollected': footprint(combined),
                  'driver_record_rooted_with_server': footprint(rooted),
                  'unified_four_ports_inventory_root': footprint(unified),
@@ -413,7 +478,8 @@ class RadeonDdxTests(unittest.TestCase):
         (ROOT / f'build/codex/radeon-{profile}-size.json').write_text(json.dumps(sizes, indent=2) + '\n')
         print('one server / four native ports: PASS; target sizes', json.dumps(sizes))
         print('raw nm: no duplicate strong definitions before localization; nm + real link: all six DDX ports, no external collisions')
-        print(f'Radeon {"EXA" if exa else "DRI1" if dri1 else "UMS"}: {len(objects)} target objects, no FPU/SIMD; only inventory export; '
+        exports = 'copy + inventory exports' if kms else 'only inventory export'
+        print(f'Radeon {profile.upper()}: {len(objects)} target objects, no FPU/SIMD; {exports}; '
               f'{len(missing)} imports beyond kernel C; lifecycle not admitted')
 
 

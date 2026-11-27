@@ -84,6 +84,9 @@ typedef CARD32 Mask;
 typedef unsigned short Rotation;
 #define SubPixelUnknown 0
 #define SubPixelHorizontalRGB 1
+#define SubPixelHorizontalBGR 2
+#define SubPixelVerticalRGB 3
+#define SubPixelVerticalBGR 4
 #define SubPixelNone 5
 typedef XID Window, Drawable, Font, Pixmap, Cursor, Colormap, GContext, KeySym;
 typedef unsigned char KeyCode;
@@ -179,6 +182,10 @@ typedef int *DevPrivateKey;
 typedef struct _Private PrivateRec;
 typedef struct _CallbackList *CallbackListPtr;
 typedef void (*CallbackProcPtr)(CallbackListPtr *, pointer, pointer);
+Bool AddCallback(CallbackListPtr *, CallbackProcPtr, pointer);
+Bool DeleteCallback(CallbackListPtr *, CallbackProcPtr, pointer);
+extern CallbackListPtr FlushCallback;
+char *XNFprintf(const char *, ...);
 typedef struct { int numerator, denominator; } XvRationalRec;
 #define _printf_attribute(a, b) __attribute__((format(printf, a, b)))
 #define _X_ATTRIBUTE_MALLOC
@@ -376,6 +383,11 @@ typedef struct _Visual {
 typedef Bool (*CloseScreenProcPtr)(int, ScreenPtr);
 typedef Bool (*SaveScreenProcPtr)(ScreenPtr, int);
 typedef void (*ScreenBlockHandlerProcPtr)(int, pointer, pointer, pointer);
+struct timeval;
+typedef void (*BlockHandlerProcPtr)(pointer, struct timeval **, pointer);
+typedef void (*WakeupHandlerProcPtr)(pointer, int, pointer);
+Bool RegisterBlockAndWakeupHandlers(BlockHandlerProcPtr, WakeupHandlerProcPtr, pointer);
+void AddGeneralSocket(int);
 typedef void (*ScreenWakeupHandlerProcPtr)(int, pointer, unsigned long, pointer);
 typedef Bool (*CreateScreenResourcesProcPtr)(ScreenPtr);
 /* Pinned pixmapstr.h layout, with COMPOSITE disabled in this profile. */

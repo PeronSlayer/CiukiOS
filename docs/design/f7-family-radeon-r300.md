@@ -1749,3 +1749,77 @@ status).
 `RADEON_KMS_LINK` is restored to the integration baseline (False in this
 worktree). fx-kmod K2 moves the staged object into `RADEON.CKM` and owns that
 switch; fx-gpugates does not decide the module packaging/link step. KMS attempts and AGP attempts are diagnostic: a previous record or store failure neither disables 3D nor persists an AGP-off setting. Explicit AGP-off and real module bring-up failures retain their meaning. Shutdown cancellation still wins. Missing DDX GPU presentation remains incomplete; Round 10's USERPTR integration is implemented. CPU presentation remains available, with Round 11's kernel reservation synchronization. The ledger now records the implemented Gallium/KMS path and its real exclusions.
+
+
+## 20. Round 12 contract (2026-11-27)
+
+The lead's Round 12 decision supersedes D4 and the ownership question in
+sections 18–19: a bound Radeon KMS module owns CRTCs and memory. ATI 6.14.6
+must select its `XF86DRM_MODE`/drmmode path for that device. UMS is allowed
+only without a bound KMS module. EnterVT/LeaveVT and DRM master transitions
+serialize publication, revoke drawing before handover and preserve the
+single display owner. K2 still owns CKM packaging and the link switch.
+
+The copy endpoint must call the pinned `radeon_dri2_copy_region`, including
+its full-region FrontLeft previous-BO wait, through the unified server's
+GC/EXA dispatch, with real GEM BOs and libdrm_radeon CS submission. It must
+not substitute a register encoder, CPU copy presented as acceleration,
+render-node GEM_OPEN exception, or successful missing-service stub.
+The existing CPU fallback remains explicit until this entire chain works.
+
+Implementation first makes the conditional whole KMS/EXA DDX composition
+buildable alongside UMS. Missing generic X server declarations belong in
+xddx; libdrm BO/CS and mode declarations come from the existing, single
+2.4.110 archive and retain their notices and hashes. Each generated DDX
+adaptation is exact-match checked and listed in PATCHES.md. Raw nm checks
+precede symbol localization because included C code can collide.
+
+A callable copy bridge must validate the current KMS screen, VT/master,
+BO-backed source/destination and geometry before entering upstream code.
+It must retain BO references during a copy, flush the DDX CS, propagate
+provider failures and refuse calls after leave/loss. A host encoder model
+is not evidence of a complete KMS display lifecycle: the actual module's
+`radeon_modeset_init` and drmmode resource/CRTC path must exist before a
+KMS screen can be published. Missing lifecycle services remain explicit
+implementation work, never an owner policy question.
+
+Research compared the retained ATI release (radeon_kms.c EnterVT/LeaveVT,
+radeon_dri2.c 438–499 and radeon_exa_funcs.c), libdrm 2.4.110's
+radeon/meson.build and BO/CS implementations, and the pinned kernel's
+render-only load against [Linux KMS](https://docs.kernel.org/6.1/gpu/drm-kms.html),
+[DRM master/render-node rules](https://docs.kernel.org/6.1/gpu/drm-uapi.html)
+and [X.Org DDX VT lifecycle](https://www.x.org/releases/X11R7.6/doc/xorg-server/DESIGN.txt).
+Windows 98 Resource Kit wrkc24_3.htm:202–212 was read locally for the
+accelerated/software fallback boundary; it does not specify X.Org ABI.
+
+
+### 20.1 Implemented copy slice and remaining KMS prerequisites
+
+The optional KMS source composition compiles all four KMS units, with the
+Dri2 unit included once by the copy bridge. The bridge accepts two real
+server-owned EXA pixmaps; it checks master, active VT, screen identity,
+DDX limits, pitch/size, BO manager and distinct handles before retaining
+the BOs. The original full-region previous-front wait precedes the shared
+private GC CopyArea dispatch. That dispatch clips BO-only pixmaps and calls
+the original DDX PrepareCopy/Copy/DoneCopy. The DDX flush submits its real
+libdrm CS; no CPU mapping or replacement chip encoder is involved. Error
+exits latch the existing server fault and release temporary references.
+The libdrm persistent-BO references remain until reset_bos, as upstream.
+
+The host fixture records a deterministic 40-dword 2D-copy stream with two
+relocations. A separate real-module test replays it through r300_cs_parse,
+checks source/destination pitch-offset relocation and CP IB submission.
+This does not emulate 2D pixels or instantiate a KMS screen. The complete
+KMS source graph still has explicit unresolved native DRM/EXA/DRI2/event
+services, listed by the source gate; that list is not a production
+allowlist. The module's existing load remains render-only (empty mode
+configuration, modeset_init omitted, OBJECTS policy), and its reserved
+scanout/VRAM-heap scheme is still the UMS owner's scheme. Replacing it
+requires the actual upstream Radeon display/connector/encoder/I2C/CRTC
+path and KMS memory ownership before the DDX can initialize drmmode.
+
+Consequently the live Gallium PRESENT path is not switched to this entry,
+the client direct-scanout fence_finish is not yet replaced, and no claim
+of operational end-to-end D-G7/G8 is made. The CPU fallback and earlier
+reservation protections remain. These are remaining implementation items;
+Round 12 already settled the policy. K2's link and packaging remain untouched.

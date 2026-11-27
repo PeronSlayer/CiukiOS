@@ -1061,3 +1061,19 @@ Detach clears the previous CRTC ARGB upload type so re-registering mono
 cursors restores hardware colours. The configuration audit's ARGB predicate
 exception uses the native callback name xddx_crtc_use_argb; other incoming
 exceptions refer to the retained pinned helper names.
+
+
+## fx-r300 Round 12 (2026-11-27)
+
+Imported hw/xfree86/dri2/dri2.h byte for byte from the retained, unchanged
+1.7.7 archive, recorded in UPSTREAM.json and SHA256SUMS. The shared xddx
+layer supplies private attachment-number constants (wire ABI facts), copy
+scratch-GC dispatch and wakeup-mask vocabulary. This does not claim an X
+DRI2 protocol server or complete DRI2 scheduling/event services. Those
+native provider dependencies remain unresolved in the KMS source stage.
+
+The shared declaration vocabulary also exposes the existing AddCallback,
+DeleteCallback and XNFprintf signatures, the pending FlushCallback/socket
+and block/wakeup APIs, the exact timeval** timeout callback argument, and
+all subpixel-order constants. No existing record layout is changed. No successful missing-service
+implementation, event source or public CiukiOS SDK ABI is introduced.

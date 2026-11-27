@@ -9,7 +9,19 @@ ROOT = Path(__file__).resolve().parent.parent
 SRC = ROOT / 'upstream/src'
 # These references to X DRI members are outside upstream's XF86DRI guards.
 # The corresponding functionality cannot run in the no-X-DRI build.
-PATCHES = [('radeon_exa.c', '#include "radeon_exa_funcs.c"', '#include "radeon_exa_funcs.c" /* checked included-C view */', 2),
+PATCHES = [('radeon_dri2.c', '#include <sys/stat.h>', '/* Unused POSIX stat header; native DRM has no host device files. */'),
+('radeon_dri2.c', '    gc = GetScratchGC(dst_drawable->depth, pScreen);',
+ '    gc = GetScratchGC(dst_drawable->depth, pScreen);\n    if (!gc) { FatalError("DRI2 scratch GC unavailable\\n"); return; }'),
+('radeon_dri2.c', '    REGION_COPY(pScreen, copy_clip, region);',
+ '    if (!copy_clip || !REGION_COPY(pScreen, copy_clip, region)) {\n        if (copy_clip) REGION_DESTROY(pScreen, copy_clip);\n        FreeScratchGC(gc); FatalError("DRI2 clip allocation failed\\n"); return;\n    }'),
+('radeon_dri2.c', '\t\tif (exa_priv && exa_priv->bo)\n\t\t    radeon_bo_wait(exa_priv->bo);',
+ '\t\tif (exa_priv && exa_priv->bo)\n                    if (radeon_bo_wait(exa_priv->bo)) {\n                        FreeScratchGC(gc); FatalError("DRI2 front buffer wait failed\\n"); return;\n                    }'),
+('radeon_kms.c', '    radeon_cs_emit(info->cs);',
+ '    if (radeon_cs_emit(info->cs)) {\n        FatalError("DDX command submission failed\\n"); return;\n    }'),
+('drmmode_display.c', '#include <sys/ioctl.h>', '#include <sys/select.h> /* native wakeup mask */'),
+('drmmode_display.c', 'ioctl(drmmode->fd, DRM_IOCTL_GEM_FLINK, &flink)', 'drmIoctl(drmmode->fd, DRM_IOCTL_GEM_FLINK, &flink)'),
+('drmmode_display.c', 'strdup(kmode->name)', 'xstrdup(kmode->name)'),
+('radeon_exa.c', '#include "radeon_exa_funcs.c"', '#include "radeon_exa_funcs.c" /* checked included-C view */', 2),
 ('radeon_exa_funcs.c', '\tfree(info->accel_state->exa);\n\treturn FALSE;',
  '\tfree(info->accel_state->exa);\n        info->accel_state->exa = NULL;\n\treturn FALSE;'),
 ('radeon_exa_shared.c', 'PixmapPtr pPix = pScreen->CreatePixmap(pScreen, 1, 1, 32, 0);',
