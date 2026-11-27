@@ -119,6 +119,13 @@ int main(int argc,char **argv)
     frame(argv[1],"network-unc-password");
     ui.dialog.focus=0;key(DU_KEY_ENTER);
     assert(actions==5&&unlocked_unc&&!strcmp(app.model.path,"//server/locked/dir")&&!app.network.password[0]);
+    /* Round 2: desktop-dispatched DFS target prompt opens the same resource
+     * dialog without first trying the namespace server again. */
+    strcpy(app.network.unc,"\\\\Target\\share");app.network.device_less=1;app.network.remember=1;app.show_network_drive=3;
+    assert(ui.service);ui.service(&ui,&app);
+    assert(du_dialog_id(&ui)==752 && app.network.device_less && !app.show_network_drive);
+    assert(!strcmp(ui.dialog.items[5].text,"\\\\Target\\share") && ui.dialog.items[7].secret && ui.dialog.items[9].value);
+    key(DU_KEY_ESC);assert(!app.network.password[0] && !ui.dialog.items[7].text[0]);
     files_destroy(&app);du_release(&ui);fake_assert_clean();
     puts("PASS network UI: UNC confinement, real toolkit Map/Disconnect, worker-only provider calls, masked password, busy refusal, remembered-drive prompt/rejected password and resume of the original folder; unmapped-UNC password prompt with the password-list option");
 }

@@ -2857,6 +2857,14 @@ records keep the version 2 fields unchanged.
 #define CIUKI_NETWORK_LOGON_CLIENT 1u
 #define CIUKI_NETWORK_LOGON_DOMAIN 1u
 #define CIUKI_NETWORK_LOGON_RESTORE 2u
+```
+
+fx-netgaps: opt-in system policies; absent bits preserve local fallback
+and asynchronous NETLOGON scripts. Persisted with the v2 client options.
+
+```c
+#define CIUKI_NETWORK_LOGON_REQUIRE 4u
+#define CIUKI_NETWORK_LOGON_SYNC 8u
 struct ciuki_network_admin2 {
     struct ciuki_network_admin head;
     uint32_t sharing_bindings;
@@ -2928,6 +2936,51 @@ struct ciuki_network_mapping {
     char user[128];
     char domain[128];
     char password[128];
+};
+```
+
+ACCOUNT prepares only after local authentication, on its worker. LOGON
+binds that attempt to the verified new session before launching programs.
+Queries/reads/finish/prompt are confined to the caller's own live session.
+Secrets are input-only, never returned, persisted or placed in diagnostics.
+PREPARE returns validation state even on network failure; REQUIRE refuses
+the local outcome in ACCOUNT. BIND consumes one pending attempt. READ is
+bounded script data from the validating controller, never a client path.
+FINISH releases script bytes and the synchronous activation fence.
+
+```c
+#define NET_LOGON_CONTROL 0x4308u
+#define CIUKI_NETWORK_LOGON_PREPARE 1u
+#define CIUKI_NETWORK_LOGON_BIND 2u
+#define CIUKI_NETWORK_LOGON_QUERY 3u
+#define CIUKI_NETWORK_LOGON_READ 4u
+#define CIUKI_NETWORK_LOGON_FINISH 5u
+#define CIUKI_NETWORK_LOGON_CANCEL 6u
+#define CIUKI_NETWORK_LOGON_PROMPT 7u
+#define CIUKI_NETWORK_LOGON_NONE 0u
+#define CIUKI_NETWORK_LOGON_VALIDATED 1u
+#define CIUKI_NETWORK_LOGON_PASSWORD 2u
+#define CIUKI_NETWORK_LOGON_UNAVAILABLE 3u
+#define CIUKI_NETWORK_LOGON_SCRIPT_MAX 65536u
+struct ciuki_network_logon {
+    uint32_t version;
+    uint32_t size;
+    uint32_t operation;
+    uint32_t uid;
+    uint32_t session;
+    uint32_t attempt_lo;
+    uint32_t attempt_hi;
+    uint32_t flags;
+    uint32_t state;
+    int32_t error;
+    uint32_t offset;
+    uint32_t length;
+    uint32_t total;
+    char controller[256];
+    char user[128];
+    char password[512];
+    char script[260];
+    uint8_t data[1024];
 };
 #define CIUKI_DRIVER_PACK_VERSION 1u
 ```

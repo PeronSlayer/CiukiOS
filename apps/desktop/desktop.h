@@ -512,7 +512,7 @@ int desk_program_insert(struct desk_program *, unsigned *, const char *, const u
  * (console_bridge_desktop.c); serial is the bridge's token, the outcome goes
  * back to the SSH client (desk_console_bridge_completed). */
 enum { DESK_LAUNCH_SHELL, DESK_LAUNCH_RUN, DESK_LAUNCH_GAME, DESK_LAUNCH_AUTOPLAY, DESK_LAUNCH_CLIENT, DESK_LAUNCH_SCHEDULE, DESK_LAUNCH_STARTUP,
-       DESK_LAUNCH_BRIDGE };
+       DESK_LAUNCH_BRIDGE, DESK_LAUNCH_LOGON };
 /* fx-xprocwin round 3: or'ed into the origin a queued launch gives the Win32
  * launcher (desk_w32_launch_origin strips it): the program that asked for
  * the launch could not set the foreground, so the process started for it
@@ -1836,6 +1836,8 @@ int desk_recovery_startup_allowed(const struct desktop *);
 void desk_launch_origin(struct desktop *, unsigned origin, const char *label);
 int desk_autoplay_present_blocked(const struct desktop *, const struct desk_client *);
 void desk_background(struct desktop *, int index);
+void desk_logon_launched(struct desktop *,const struct desk_launch_request *,const char *,int) __attribute__((weak));
+void desk_logon_exited(struct desktop *,uint32_t,int) __attribute__((weak));
 void desk_launch_completed(struct desktop *, const struct desk_launch_request *, const char *name, int result);
 /* fx-bc-dospipe: the DOS Box of a DOS_PIPE request started as pid in
  * children[child]; and the native-path launch of that DOS Box in pipe mode

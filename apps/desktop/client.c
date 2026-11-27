@@ -5130,6 +5130,8 @@ int desk_ide_launch(struct desktop *d,const char *path)
  * the Run and Games messages, AutoPlay's message, else a notification. */
 void desk_launch_completed(struct desktop *d, const struct desk_launch_request *r, const char *name, int result)
 {
+    if(desk_logon_launched)desk_logon_launched(d,r,name,result);
+    if(r->origin==DESK_LAUNCH_LOGON)return;
     /* fx-xprocwin round 2: a queued launch started a process of the foreground. */
     if (result>0 && r->fg_grant) desk_fg_grant(d,(uint32_t)result);
     /* Ownership survives the requester: clean failed spawn stages before
