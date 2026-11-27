@@ -2,6 +2,7 @@
  * existing process dispatcher exclusively. SPDX-License-Identifier: GPL-2.0-only */
 #include "native.h"
 #include "execution.h"
+#include "package.h"
 #include <ciuki/kernel.h>
 #include <ciuki/net.h>
 static int queue(void *ctx,enum ndis_host_kind kind,uint32_t fn,unsigned argc,const uint32_t *args,uint32_t *token)
@@ -87,10 +88,15 @@ static void log_event(void *ctx,uint32_t code,const uint32_t *data,unsigned coun
 { (void)ctx;klog("[ndis] event=%x words=%u first=%x",code,count,count?data[0]:0); }
 static void refuse_device(void *ctx,const char *driver)
 { (void)ctx;klog("[ndis] control-device refused driver=%s",driver); }
+static int driver_file(void *ctx,const char *name,uint32_t offset,void *out,uint32_t bytes,uint32_t *size)
+{
+    struct ndis_native *n=ctx;
+    return n->ndis.parameters?ndis_package_driver_file(n->ndis.parameters,name,offset,out,bytes,size):-ENOENT;
+}
 int ndis_native_miniport_init(struct ndis_native *n)
 {
     struct ndis_mp_ops ops={n,queue,result,interrupt,link,record};
-    struct ndis_service_ops services={n,pci,ports,mmio,resources,log_event,refuse_device};
+    struct ndis_service_ops services={n,pci,ports,mmio,resources,log_event,refuse_device,driver_file};
     if(!ndis_mp_init(&n->miniport,&n->nt,&n->channel,&ops)) return 0;
     n->miniport.raw_irq=n->pci.irq_line;
     if(!ndis_services_init(&n->ndis,&n->miniport,&services,n->runtime_base+256+NDIS_NT_EXPORTS*32)) return 0;

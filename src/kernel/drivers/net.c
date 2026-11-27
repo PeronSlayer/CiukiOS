@@ -897,10 +897,15 @@ void net_shutdown(void)
         task_reap(worker); worker = 0;
     }
 }
+/* fx-ndis round 10: \\Callback\\PowerState of the hosted NDIS miniports
+ * (ndis/native.c), before the system leaves S0 and after it re-enters S0.
+ * Weak for kernels and harnesses without the NDIS host. */
+extern void ndis_power_state_change(bool entering_s0) __attribute__((weak));
 int net_power_quiesce(void)
 {
     /* The general shutdown API is also used at initialization failure. S5
      * needs a bounded barrier and must observe every driver's stop result. */
+    if (ndis_power_state_change) ndis_power_state_change(false);
     uint64_t end = deadline_after_ms(2000);
     shutting_down = true; net_worker_kick();
     if (!kmutex_lock_until(&registration_mutex,end)) return -NET_EBUSY;
@@ -990,12 +995,15 @@ int net_power_resume(void)
     net_sleeping=false;
     if (initialized) kmutex_unlock(&registration_mutex);
     net_state_changed();   /* fx-idlework2 */
-    net_worker_kick(); return first;
+    net_worker_kick();
+    if (ndis_power_state_change) ndis_power_state_change(true);
+    return first;
 }
 int net_power_suspend(void)
 {
     if (net_sleeping) return -NET_EBUSY;
     if (!net_power_resume_ready()) return -ENOTSUP;
+    if (ndis_power_state_change) ndis_power_state_change(false);
     if (initialized) kmutex_lock(&registration_mutex);
     net_sleeping=true;
     if (initialized) kmutex_unlock(&registration_mutex);

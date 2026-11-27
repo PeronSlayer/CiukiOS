@@ -13,6 +13,9 @@
 #define NDIS_BUS_MASTER 8u
 #define NDIS_DESERIALIZE 0x20u
 #define NDIS_PACKET_BYTES 192u
+/* One NDIS 5.1 NDIS_PACKET_STACK (IMReserved[2], NdisReserved[4]) after
+ * each host packet descriptor; NdisIMGetCurrentPacketStack returns it. */
+#define NDIS_PACKET_STACK_BYTES 24u
 #define NDIS_CONTROL_BYTES 1024u
 struct ndis_chars32 {
     uint8_t major,minor;
@@ -132,4 +135,7 @@ int ndis_mp_park(struct ndis_miniport *,struct trap_frame *);
 int ndis_mp_resume(struct ndis_miniport *,struct trap_frame *);
 uint32_t ndis_mp_packet_alloc(struct ndis_miniport *,uint32_t pool,unsigned protocol_bytes);
 int ndis_mp_packet_free(struct ndis_miniport *,uint32_t packet);
+/* The packet's stack location, 0 for a descriptor this host did not allocate
+ * or that is neither the driver's live packet object nor a host-owned one. */
+uint32_t ndis_mp_packet_stack(struct ndis_miniport *,uint32_t packet,bool driver_object);
 #endif

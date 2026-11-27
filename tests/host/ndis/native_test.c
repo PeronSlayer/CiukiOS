@@ -89,8 +89,42 @@ void klog(const char *fmt,...) { assert(fmt); }
 static void worker(void *ctx) { (void)ctx;worker_wakes++; }
 static void tx(void *ctx,uint32_t token,int status) { (void)ctx;assert(token && status==-1);tx_done++; }
 #include "src/kernel/ndis/native.c"
+/* Round 10 kernel glue fixtures: firmware windows, power cache, files, clock. */
+struct ciuki_boot_info g_boot;
+static unsigned firmware_maps,firmware_revokes;
+bool acpi_firmware_extent(const struct ciuki_e820 *m,unsigned c,uint32_t p,uint32_t l,bool tail)
+{ (void)m;(void)c;assert(tail);return l && p>=0xe0000 && l<=0x100000-p; }
+bool vmm_cache_alias_ok(uint32_t p,uint32_t b,uint32_t f) { (void)p;(void)b;return !f; }
+bool pmm_is_reserved(uint32_t p) { return p>=0xe0000 && p<0x100000; }
+int as_map_borrowed(struct aspace *a,uint32_t va,uint32_t p,uint32_t f)
+{ assert(a==&task.as && va>=0xb0000000u && !(f&PTE_W) && (f&PTE_U) && p>=0xe0000);firmware_maps++;return 0; }
+int as_revoke_borrowed(struct aspace *a,uint32_t va,uint32_t p) { assert(a==&task.as && va>=0xb0000000u && p);firmware_revokes++;return 0; }
+int ndis_package_driver_file(const struct ndp_manifest *m,const char *r,uint32_t o,void *out,uint32_t b,uint32_t *size)
+{ (void)m;(void)r;(void)o;(void)out;(void)b;(void)size;return -ENOENT; }
+void power_source_snapshot(struct power_source_snapshot *s)
+{ memset(s,0,sizeof(*s));s->active=true;s->provider=POWER_SOURCE_APM;s->status.ac=1; }
+void power_source_status(struct ciuki_power_status *s)
+{ memset(s,0,sizeof(*s));s->lid_open=1;s->battery_count=1;s->batteries[0].present=1;s->batteries[0].unit=2;s->batteries[0].remaining=80; }
+uint32_t power_source_standby_reason(void) { return CIUKI_POWER_STANDBY_AVAILABLE; }
+bool power_source_can_hibernate(void) { return false; }
+bool power_source_can_off(void) { return true; }
+int file_clock_now(uint32_t c,const struct process *p,struct ciuki_timespec *o)
+{ (void)p;assert(c==CLOCK_REALTIME);o->tv_sec=1;o->tv_nsec=500;return 0; }
+static void round10_glue(void)
+{
+    struct ndis_native probe={.task=&task};
+    assert(!nt_firmware(&probe,0xe0000,0x20000,0xb0000000u,true) && firmware_maps==32);
+    assert(nt_firmware(&probe,0x100000,0x1000,0xb0020000u,true)==-EACCES && firmware_maps==32); /* RAM */
+    assert(nt_firmware(&probe,0xe0100,0x1000,0xb0020000u,true)==-EINVAL);
+    assert(!nt_firmware(&probe,0xe0000,0x20000,0xb0000000u,false) && firmware_revokes==32);
+    struct ndis_nt_power_facts f;assert(nt_power(&probe,&f) && f.apm && !f.acpi && f.standby && f.soft_off && f.lid && f.ac==1);
+    assert(f.batteries==1 && f.battery[0].unit==2 && f.battery[0].remaining==80);
+    assert(nt_time_of_day(&probe)==(1+11644473600ull)*10000000+5);
+    puts("PASS native round-10 glue: firmware views (policy, read-only, revoke), power facts, time of day");
+}
 int main(void)
 {
+    round10_glue();
     task.state=task2.state=T_BLOCKED;task.user=task2.user=true;
     struct ndis_flag_table sites={.sealed=true};
     struct ntimage image={.loaded=true,.platform={.user_host=true,.flag_table=&sites},.pe={.base=0x100000,

@@ -344,3 +344,17 @@ evidence only; the hardware-ledger rows keep their partial status. The
 3Com Typhoon and Intel PRO/1000 representatives still stop at non-driver
 CopyFiles payloads (`EL99XRUN.OUT` to DIRID 12; `Prounstl.exe`/`.din` to
 DIRID 11), which need the named-destination file effects.
+
+Round 10 (lead decision 3 and the Remaining list's Marvell services): the 19
+imports listed above are implemented in the isolated host with host tests
+([user host](ndis-user-host.md), "Round 10"): NT callback objects with
+`\Callback\PowerState` notifications on CiukiOS's real transitions, work
+items, NDIS files, list/time/packet-stack services, `ZwPowerInformation`
+capabilities/battery records, read-only firmware views of
+`\Device\PhysicalMemory`, and bounded `strncmp`/`wcslen`. A static comparison
+of `Driver/D/yk51x86.sys` with the export table now resolves all 76 named
+imports. This is import-table evidence only: no original entry has run. Its
+adapter context is one 0x240C0-byte allocation (RVA 0x84b7), larger than the
+host's 64 KiB NT pool, so MiniportInitialize is expected to fail with
+NDIS_STATUS_RESOURCES until the pool budget is decided from measurements; the
+hardware-ledger rows keep their partial status.

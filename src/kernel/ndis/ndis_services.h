@@ -18,7 +18,16 @@ struct ndis_service_ops {
     unsigned (*resources)(void *,void *out,unsigned capacity);
     void (*log)(void *,uint32_t code,const uint32_t *,unsigned count);
     void (*refuse)(void *,const char *driver); /* optional: records a refused control device */
+    /* Optional NdisOpenFile source: the package's own files, then the
+     * Windows drivers directory. Reads [offset, offset+bytes) of a relative
+     * backslash path and reports the file size; -ENOENT when absent. */
+    int (*file)(void *,const char *name,uint32_t offset,void *out,uint32_t bytes,uint32_t *size);
 };
+#define NDIS_FILES 4u
+#define NDIS_FILE_LIMIT 32768u /* contents live in the bounded NT pool */
+#define NDIS_FILE_NOT_FOUND 0xc001001bu
+#define NDIS_ERROR_READING_FILE 0xc001001cu
+#define NDIS_ALREADY_MAPPED 0xc001001du
 struct ndis_services {
     struct ndis_miniport *miniport;
     struct ndis_service_ops ops;
@@ -33,6 +42,7 @@ struct ndis_services {
     struct { uint32_t handle;uint16_t index,length; } configuration[16];
     struct { uint32_t address,handle; } config_value[32];
     uint32_t resource_list,instance_string;
+    struct { uint32_t handle,buffer,bytes;bool mapped; } file[NDIS_FILES];
     bool wrapper_open;
 };
 int ndis_veneers(void *,uint32_t bytes,uint32_t base,struct ndis_user_export *,unsigned capacity,unsigned *count);

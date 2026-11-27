@@ -11,6 +11,10 @@
 #include <ciuki/clock.h>
 #include <ciuki/kernel.h>
 #include <ciuki/cpu.h>
+#include <ciuki/power_source.h>
+#include <ciuki/power.h>
+#include <ciuki/mm.h>
+#include <ciuki/abi.h>
 static struct ndis_native *adapters[NDIS_HOST_MAX];
 extern bool ndis_installed_replaceable(const struct pci_func *) __attribute__((weak));
 bool ndis_package_busy(const struct pci_func *p)
@@ -292,9 +296,8 @@ void ndis_native_callback_result(struct ndis_native *n,const struct ndis_host_ev
     unsigned slot=0;while(slot<NDIS_RING_SLOTS && n->callback_token[slot]!=e->token) slot++;
     if(slot==NDIS_RING_SLOTS) { ndis_host_stop(&n->host,"unknown-native-callback",0,e->address,ndis_execution_now());return; }
     n->callback_token[slot]=0;
-    if(n->host.nt) for(unsigned i=0;i<NDIS_NT_OBJECTS;i++) if(n->host.nt->dpc[i].running_token==e->token) {
-        n->host.nt->dpc[i].running_token=0;return; /* void NT DPC, no lifecycle result slot */
-    }
+    /* Void NT DPC, work item or callback notification: no result slot. */
+    if(n->host.nt && ndis_nt_void_done(n->host.nt,e->token)) return;
     if(e->token==n->isr_callback) {
         uint32_t recognized=__atomic_load_n(&n->channel.shared->irq_result[0],__ATOMIC_ACQUIRE);
         uint32_t queue=__atomic_load_n(&n->channel.shared->irq_result[1],__ATOMIC_ACQUIRE);
@@ -441,6 +444,22 @@ static uint64_t nt_wall(void *ctx)
 }
 static int nt_enqueue(void *ctx,uint32_t fn,unsigned argc,const uint32_t *args,uint32_t *token)
 { return ndis_native_enqueue(ctx,NDIS_HOST_DPC,fn,argc,args,ndis_execution_now(),token); }
+static int nt_call(void *ctx,enum ndis_host_kind kind,uint32_t fn,unsigned argc,const uint32_t *args,uint32_t *token)
+{
+    if(kind!=NDIS_HOST_PASSIVE && kind!=NDIS_HOST_INLINE) return 0;
+    return ndis_native_enqueue(ctx,kind,fn,argc,args,ndis_execution_now(),token);
+}
+static int nt_result(void *ctx,uint32_t token,uint32_t *value)
+{ struct ndis_native *n=ctx;return ndis_native_take_result(n,n->host.generation,token,value); }
+/* KeQuerySystemTime: the time of day Win32 reports, independent of the
+ * qualification that absolute NT timers require. */
+static uint64_t nt_time_of_day(void *ctx)
+{
+    (void)ctx;struct ciuki_timespec now;
+    if(file_clock_now(CLOCK_REALTIME,0,&now) || now.tv_sec<0 ||
+       (uint64_t)now.tv_sec>UINT64_MAX/10000000-11644473600ull) return 0;
+    return ((uint64_t)now.tv_sec+11644473600ull)*10000000+(uint64_t)now.tv_nsec/100;
+}
 static bool nt_cancel(void *ctx,uint32_t token)
 {
     struct ndis_native *n=ctx;
@@ -501,21 +520,100 @@ static bool nt_mmio(void *ctx,uint32_t address,unsigned width,uint32_t value)
     }
     return false;
 }
+/* Cache-only power facts (power_source.h); never calls firmware. */
+static bool nt_power(void *ctx,struct ndis_nt_power_facts *f)
+{
+    (void)ctx;struct power_source_snapshot snapshot;power_source_snapshot(&snapshot);
+    static struct ciuki_power_status status; /* boot-pinned scratch; syscall context is UP-serialized */
+    uint32_t flags=irq_save();power_source_status(&status);
+    *f=(struct ndis_nt_power_facts){.acpi=snapshot.active && snapshot.provider==POWER_SOURCE_ACPI,
+        .apm=snapshot.active && snapshot.provider==POWER_SOURCE_APM,
+        .standby=power_source_standby_reason()==CIUKI_POWER_STANDBY_AVAILABLE,
+        .hibernate=power_source_can_hibernate(),.soft_off=power_source_can_off(),
+        .lid=status.lid_open<=1,.ac=snapshot.active?snapshot.status.ac:UINT32_MAX};
+    unsigned count=status.battery_count<NDIS_NT_POWER_BATTERIES?status.battery_count:NDIS_NT_POWER_BATTERIES;
+    for(unsigned i=0;i<count;i++) {
+        const struct ciuki_power_battery *b=&status.batteries[i];
+        f->battery[i].present=b->present;f->battery[i].unit=b->unit;f->battery[i].state=b->state;
+        f->battery[i].full=b->full;f->battery[i].remaining=b->remaining;f->battery[i].rate=b->rate;
+        f->battery[i].voltage=b->voltage;f->battery[i].seconds=b->seconds;
+    }
+    f->batteries=count;irq_restore(flags);return true;
+}
+/* \\Device\\PhysicalMemory views: the ACPI table windows' policy (BIOS and
+ * EBDA area, E820 ACPI/NVS, the firmware reserved tail; never kernel-owned
+ * RAM or device windows), mapped read-only and write-back into the host. */
+static int nt_firmware(void *ctx,uint32_t physical,uint32_t bytes,uint32_t va,bool map)
+{
+    struct ndis_native *n=ctx;
+    if(!n->task || !bytes || ((physical|bytes|va)&4095) || physical>UINT32_MAX-bytes) return -EINVAL;
+    if(!map) {
+        for(uint32_t at=0;at<bytes;at+=4096) (void)as_revoke_borrowed(&n->task->as,va+at,physical+at);
+        return 0;
+    }
+    unsigned count=g_boot.e820_count<CIUKI_E820_MAX?g_boot.e820_count:CIUKI_E820_MAX;
+    if(!acpi_firmware_extent(g_boot.e820,count,physical,bytes,true) || !vmm_cache_alias_ok(physical,bytes,0)) return -EACCES;
+    for(uint32_t at=0;at<bytes;at+=4096) if(!pmm_is_reserved(physical+at)) return -EACCES;
+    for(uint32_t at=0;at<bytes;at+=4096) if(as_map_borrowed(&n->task->as,va+at,physical+at,PTE_U)) {
+        while(at) { at-=4096;(void)as_revoke_borrowed(&n->task->as,va+at,physical+at); }
+        return -ENOMEM;
+    }
+    return 0;
+}
 static int nt_start(struct ndis_native *n)
 {
     kwait_init(&n->nt_wait);
-    struct ndis_nt_ops ops={n,nt_read,nt_write,nt_now,nt_wall,nt_enqueue,nt_cancel,nt_wait,nt_wake};
+    struct ndis_nt_ops ops={n,nt_read,nt_write,nt_now,nt_wall,nt_enqueue,nt_cancel,nt_wait,nt_wake,
+        nt_call,nt_result,nt_time_of_day};
     struct clock_seed seed;file_clock_snapshot(&seed);
     if(!seed.valid || !seed.qualified) ops.system_time=0;
     uint32_t offset=n->runtime_bytes-NT_POOL_BYTES;
     if(!ndis_nt_init(&n->nt,&n->host,&ops,n->runtime_base+offset,NT_POOL_BYTES,&n->runtime_pin,offset)) return 0;
     n->host.nt=&n->nt;n->services=(struct ndis_nt_services){.runtime=&n->nt,.context=n,
-        .port=nt_port,.mmio=nt_mmio,.stall=nt_stall};return 1;
+        .port=nt_port,.mmio=nt_mmio,.stall=nt_stall,.power=nt_power,.firmware=nt_firmware};return 1;
+}
+/* PO_CB_AC_STATUS on a change of the provider's cached AC line state
+ * (Microsoft: TRUE on A/C power, FALSE on battery). Unknown is no change. */
+static void ac_status(struct ndis_native *n)
+{
+    struct power_source_snapshot snapshot;power_source_snapshot(&snapshot);
+    if(!snapshot.active || snapshot.status.ac>2) return;
+    bool online=snapshot.status.ac==1;
+    if(n->ac_known && n->ac_online!=online)
+        (void)ndis_nt_callback_system(n->host.nt,NDIS_NT_CALLBACK_POWER_STATE,NDIS_NT_PO_CB_AC_STATUS,online);
+    n->ac_known=true;n->ac_online=online;
+}
+static bool state_lock_sent;
+void ndis_power_state_change(bool entering_s0)
+{
+    /* Microsoft PowerState: FALSE before the system leaves S0, TRUE once it
+     * has re-entered S0; the routines run before devices change state. A
+     * routine that does not return is the watchdog's; the transition is not
+     * held beyond this bound. */
+    if(entering_s0 && !state_lock_sent) return;
+    state_lock_sent=!entering_s0;
+    for(unsigned i=0;i<NDIS_HOST_MAX;i++) {
+        struct ndis_native *n=adapters[i];
+        if(!n || !n->host.nt || !ndis_host_live(&n->host)) continue;
+        uint32_t flags=irq_save();
+        (void)ndis_nt_callback_system(n->host.nt,NDIS_NT_CALLBACK_POWER_STATE,NDIS_NT_PO_CB_SYSTEM_STATE_LOCK,entering_s0);
+        irq_restore(flags);
+    }
+    uint64_t end=deadline_after_ms(2000);
+    for(;;) {
+        bool idle=true;
+        for(unsigned i=0;i<NDIS_HOST_MAX;i++) {
+            struct ndis_native *n=adapters[i];
+            if(n && n->host.nt && ndis_host_live(&n->host) && !ndis_nt_callback_idle(n->host.nt)) idle=false;
+        }
+        if(idle || deadline_passed(end)) return;
+        task_sleep_ms(1);
+    }
 }
 void ndis_native_tick(struct ndis_native *n)
 {
     if(!n || !n->runtime_physical || !ndis_host_live(&n->host)) return;
-    if(n->host.nt && n->miniport.power_phase != 4) ndis_nt_poll(n->host.nt);
+    if(n->host.nt && n->miniport.power_phase != 4) { ac_status(n);ndis_nt_poll(n->host.nt); }
     uint32_t *tick=(uint32_t *)((uint8_t *)P2V(n->runtime_physical)+8192);
     uint64_t value=g_ticks;
     __atomic_store_n(tick+2,(uint32_t)(value>>32),__ATOMIC_RELEASE);

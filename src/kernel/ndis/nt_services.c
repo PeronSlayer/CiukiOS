@@ -48,7 +48,22 @@ static const struct spec specs[]={
     N("KeReleaseSemaphore",NDIS_ABI_STDCALL,16,4),
     H("KfRaiseIrql",NDIS_ABI_FASTCALL,0,1),
     H("KfLowerIrql",NDIS_ABI_FASTCALL,0,1),
-    N("RtlEqualUnicodeString",NDIS_ABI_STDCALL,12,3)
+    N("RtlEqualUnicodeString",NDIS_ABI_STDCALL,12,3),
+    /* fx-ndis round 10: callback objects (\\Callback\\PowerState), object
+     * references, bounded CRT helpers, firmware sections and power queries.
+     * Appended so earlier operation numbers stay stable. */
+    N("ExCreateCallback",NDIS_ABI_STDCALL,16,4),
+    N("ExRegisterCallback",NDIS_ABI_STDCALL,12,3),
+    N("ExUnregisterCallback",NDIS_ABI_STDCALL,4,1),
+    N("ExNotifyCallback",NDIS_ABI_STDCALL,12,3),
+    N("ObfReferenceObject",NDIS_ABI_FASTCALL,0,1),
+    N("ObfDereferenceObject",NDIS_ABI_FASTCALL,0,1),
+    N("strncmp",NDIS_ABI_CDECL,0,3),
+    N("wcslen",NDIS_ABI_CDECL,0,1),
+    N("ZwOpenSection",NDIS_ABI_STDCALL,12,3),
+    N("ZwMapViewOfSection",NDIS_ABI_STDCALL,40,10),
+    N("ZwUnmapViewOfSection",NDIS_ABI_STDCALL,8,2),
+    N("ZwPowerInformation",NDIS_ABI_STDCALL,20,5)
 };
 #undef N
 #undef H
@@ -102,10 +117,173 @@ static uint64_t divide(struct ndis_nt_services *s,uint64_t a,uint64_t b)
     }
     return neg?0-q:q;
 }
+/* ZwPowerInformation records (Microsoft CallNtPowerInformation levels 4 and
+ * 5; winnt.h SYSTEM_POWER_CAPABILITIES/SYSTEM_BATTERY_STATE). Only cached
+ * provider facts are reported; unknown values use the BATTERY_UNKNOWN_*
+ * encodings. ReactOS NtPowerInformation for the input/size statuses. */
+#define NT_STATUS_NOT_IMPLEMENTED 0xc0000002u
+#define NT_STATUS_BUFFER_TOO_SMALL 0xc0000023u
+uint32_t ndis_nt_power_record(const struct ndis_nt_power_facts *f,uint32_t level,uint8_t out[0x4c],uint32_t *bytes)
+{
+    struct ndis_nt_power_facts none={.ac=1};if(!f) f=&none;
+    for(unsigned i=0;i<0x4c;i++) out[i]=0;
+    unsigned present=0;
+    for(unsigned i=0;i<f->batteries && i<NDIS_NT_POWER_BATTERIES;i++) if(f->battery[i].present==1) present++;
+    if(level==4) {
+        *bytes=0x4c;
+        out[0]=f->acpi;           /* PowerButtonPresent: ACPI fixed or control-method button */
+        out[2]=f->lid;            /* LidPresent */
+        out[3]=f->standby;        /* SystemS1: CiukiOS Stand by retains context */
+        out[6]=f->hibernate;out[7]=f->soft_off; /* SystemS4, SystemS5 */
+        out[8]=f->hibernate;      /* HiberFilePresent */
+        out[11]=f->apm;           /* ApmPresent */
+        out[0x1e]=present!=0;     /* SystemBatteriesPresent; BatteriesAreShortTerm FALSE */
+        return 0;
+    }
+    if(level!=5) return NT_STATUS_NOT_IMPLEMENTED;
+    *bytes=0x20;
+    bool charging=false,discharging=false,capacity=present!=0,rate=present!=0,time=present!=0;
+    uint32_t full=0,remaining=0,seconds=0;int64_t watts=0;
+    for(unsigned i=0;i<f->batteries && i<NDIS_NT_POWER_BATTERIES;i++) {
+        const __typeof__(f->battery[0]) *b=&f->battery[i];
+        if(b->present!=1) continue;
+        if(b->state<=0xff) { charging|=(b->state&2)!=0;discharging|=(b->state&1)!=0; }
+        uint32_t scale=b->unit==0?1:b->unit==1 && b->voltage<UINT32_MAX?b->voltage:0;
+        uint64_t f_mwh=(uint64_t)b->full*scale/(b->unit==1?1000:1),r_mwh=(uint64_t)b->remaining*scale/(b->unit==1?1000:1);
+        if(b->unit==2) { f_mwh=100;r_mwh=b->remaining; } /* APM: percent only */
+        if(!scale && b->unit!=2) capacity=false;
+        if(b->full==UINT32_MAX || b->remaining==UINT32_MAX || f_mwh>UINT32_MAX || r_mwh>UINT32_MAX ||
+           full>UINT32_MAX-f_mwh || remaining>UINT32_MAX-r_mwh) capacity=false;
+        else { full+=(uint32_t)f_mwh;remaining+=(uint32_t)r_mwh; }
+        if(b->unit!=0 || b->rate==UINT32_MAX) rate=false;
+        else watts+=b->state<=0xff && (b->state&1)?-(int64_t)b->rate:(int64_t)b->rate;
+        if(b->seconds==UINT32_MAX) time=false;else seconds+=b->seconds;
+    }
+    out[0]=f->ac==1 || (f->ac>2 && !present);   /* AcOnLine */
+    out[1]=present!=0;out[2]=charging;out[3]=discharging;
+    uint32_t fields[6]={capacity?full:UINT32_MAX,capacity?remaining:UINT32_MAX,
+        rate && watts>=INT32_MIN && watts<=INT32_MAX?(uint32_t)(int32_t)watts:0x80000000u,
+        time && out[3]?seconds:UINT32_MAX,0,0};
+    for(unsigned i=0;i<6;i++) pe_put32(out+8+i*4,fields[i]);
+    return 0;
+}
+static uint64_t power_information(struct ndis_nt_services *s,const uint32_t *a)
+{
+    if(s->runtime->host->irql) return fault(s,"nt-power-irql");
+    struct ndis_nt_power_facts facts={.ac=1};uint8_t record[0x4c];uint32_t bytes=0;
+    if(s->power && !s->power(s->context,&facts)) facts=(struct ndis_nt_power_facts){.ac=UINT32_MAX};
+    uint32_t status=ndis_nt_power_record(&facts,a[0],record,&bytes);
+    if(status) return status;
+    if(a[1] || a[2]) return NDIS_NT_INVALID;
+    if(a[4]<bytes) return NT_STATUS_BUFFER_TOO_SMALL;
+    return wr(s,a[3],record,bytes)?0:fault(s,"nt-power-output");
+}
+/* ZwOpenSection/ZwMapViewOfSection/ZwUnmapViewOfSection (Microsoft wdm
+ * pages): the only named section is \\Device\\PhysicalMemory. Views are
+ * read-only, page granular (offset rounded down, size rounded up and written
+ * back) and limited to firmware pages; ordinary RAM and device memory stay
+ * outside the isolated host. */
+#define NT_STATUS_ACCESS_DENIED 0xc0000022u
+#define NT_STATUS_OBJECT_NAME_NOT_FOUND 0xc0000034u
+#define NT_STATUS_CONFLICTING_ADDRESSES 0xc0000018u
+#define NT_STATUS_NOT_MAPPED_VIEW 0xc0000019u
+#define NT_STATUS_INVALID_VIEW_SIZE 0xc000001fu
+#define NT_STATUS_INVALID_PAGE_PROTECTION 0xc0000045u
+#define NT_STATUS_SECTION_PROTECTION 0xc000004eu
+#define NT_STATUS_INSUFFICIENT_RESOURCES 0xc000009au
+#define NT_CURRENT_PROCESS 0xffffffffu
+static int section_index(struct ndis_nt_services *s,uint32_t handle)
+{ for(unsigned i=0;i<NDIS_NT_SECTIONS;i++) if(s->section[i].live && s->section[i].value==handle) return (int)i;return -1; }
+static uint64_t open_section(struct ndis_nt_services *s,const uint32_t *a)
+{
+    static const char physical[]="\\Device\\PhysicalMemory";
+    uint32_t oa[6];struct ndis_nt_string name;uint16_t text[sizeof(physical)-1];
+    if(s->runtime->host->irql || !rd(s,a[2],oa,sizeof(oa))) return fault(s,"nt-section-open");
+    if(oa[0]!=24 || (oa[3]&~0x7f2u)) return NDIS_NT_INVALID;
+    if(oa[1]) return 0xc0000008u;
+    if(!oa[2] || !rd(s,oa[2],&name,8) || (name.length&1) || name.length>name.maximum) return fault(s,"nt-section-name");
+    bool match=name.length==2*(sizeof(physical)-1);
+    if(match && !rd(s,name.buffer,text,name.length)) return fault(s,"nt-section-name");
+    for(unsigned i=0;match && i<sizeof(physical)-1;i++) {
+        unsigned x=text[i],y=(uint8_t)physical[i];
+        if(oa[3]&0x40) { if(x>='a' && x<='z') x-=32;if(y>='a' && y<='z') y-=32; }
+        if(x!=y) match=false;
+    }
+    if(!match) return NT_STATUS_OBJECT_NAME_NOT_FOUND;
+    /* SECTION_QUERY/MAP_READ/MAP_EXECUTE, READ_CONTROL, SYNCHRONIZE and
+     * GENERIC_READ/EXECUTE only: the host never grants a writable view. */
+    if(a[1]&~(0x1u|0x4u|0x8u|0x20000u|0x100000u|0x80000000u|0x20000000u)) return NT_STATUS_ACCESS_DENIED;
+    unsigned slot=0;while(slot<NDIS_NT_SECTIONS && s->section[slot].live) slot++;
+    if(slot==NDIS_NT_SECTIONS || s->next_handle==UINT32_MAX) return NT_STATUS_INSUFFICIENT_RESOURCES;
+    uint32_t handle=s->next_handle+1;
+    if(!wr(s,a[0],&handle,4)) return fault(s,"nt-section-output");
+    s->next_handle=handle;s->section[slot].value=handle;s->section[slot].access=a[1];s->section[slot].live=true;return 0;
+}
+static uint64_t map_section(struct ndis_nt_services *s,const uint32_t *a)
+{
+    uint32_t base,offset[2]={0,0},size;
+    if(s->runtime->host->irql || !rd(s,a[2],&base,4) || (a[5] && !rd(s,a[5],offset,8)) || !rd(s,a[6],&size,4))
+        return fault(s,"nt-section-map"); /* SectionOffset is optional: NULL maps from 0 */
+    int section=section_index(s,a[0]);
+    if(section<0 || a[1]!=NT_CURRENT_PROCESS) return 0xc0000008u;
+    if(a[7]<1 || a[7]>2) return NDIS_NT_INVALID; /* ViewShare or ViewUnmap */
+    if((a[9]&~0x200u)!=0x02u) return (a[9]&0xffu)==0x04u || (a[9]&0xffu)==0x08u || (a[9]&0xffu)==0x40u?
+        NT_STATUS_SECTION_PROTECTION:NT_STATUS_INVALID_PAGE_PROTECTION; /* PAGE_READONLY */
+    if(!(s->section[section].access&(0x4u|0x80000000u))) return NT_STATUS_ACCESS_DENIED;
+    if(base) return NT_STATUS_CONFLICTING_ADDRESSES;
+    if(!size) return NT_STATUS_INVALID_VIEW_SIZE;
+    uint32_t delta=offset[0]&4095u,first=offset[0]-delta;
+    if(offset[1] || size>NDIS_NT_VIEW_LIMIT || delta+size>NDIS_NT_VIEW_LIMIT) return NT_STATUS_INSUFFICIENT_RESOURCES;
+    uint32_t bytes=(delta+size+4095u)&~4095u;
+    if(bytes>UINT32_MAX-first) return NT_STATUS_INVALID_VIEW_SIZE;
+    unsigned slot=0;while(slot<NDIS_NT_VIEWS && s->view[slot].live) slot++;
+    if(slot==NDIS_NT_VIEWS) return NT_STATUS_INSUFFICIENT_RESOURCES;
+    uint32_t va=NDIS_NT_VIEW_BASE+slot*NDIS_NT_VIEW_LIMIT;
+    if(!s->firmware || s->firmware(s->context,first,bytes,va,true)) return NT_STATUS_ACCESS_DENIED;
+    s->view[slot].va=va;s->view[slot].physical=first;s->view[slot].bytes=bytes;s->view[slot].live=true;
+    offset[0]=first;
+    if(!wr(s,a[2],&va,4) || (a[5] && !wr(s,a[5],offset,8)) || !wr(s,a[6],&bytes,4)) return fault(s,"nt-section-output");
+    return 0;
+}
+static uint64_t unmap_section(struct ndis_nt_services *s,const uint32_t *a)
+{
+    if(s->runtime->host->irql) return fault(s,"nt-section-unmap");
+    if(a[0]!=NT_CURRENT_PROCESS) return 0xc0000008u;
+    for(unsigned i=0;i<NDIS_NT_VIEWS;i++) if(s->view[i].live && a[1]>=s->view[i].va && a[1]-s->view[i].va<s->view[i].bytes) {
+        if(s->firmware && s->firmware(s->context,s->view[i].physical,s->view[i].bytes,s->view[i].va,false))
+            return fault(s,"nt-section-revoke");
+        s->view[i].live=false;return 0;
+    }
+    return NT_STATUS_NOT_MAPPED_VIEW;
+}
+/* Bounded cdecl CRT helpers. MSVC strncmp compares unsigned bytes and stops
+ * at the first difference, NUL or count; a comparison longer than the bound
+ * is a contained fault, never a truncated answer. */
+#define CRT_BOUND 65536u
+static uint64_t crt_strncmp(struct ndis_nt_services *s,uint32_t left,uint32_t right,uint32_t count)
+{
+    for(uint32_t i=0;i<count;i++) {
+        uint8_t x,y;
+        if(i==CRT_BOUND || left>UINT32_MAX-i || right>UINT32_MAX-i ||
+           !rd(s,left+i,&x,1) || !rd(s,right+i,&y,1)) return fault(s,"nt-strncmp-bounds");
+        if(x!=y) return (uint32_t)((int32_t)x-(int32_t)y);
+        if(!x) break;
+    }
+    return 0;
+}
+static uint64_t crt_wcslen(struct ndis_nt_services *s,uint32_t text)
+{
+    for(uint32_t i=0;i<CRT_BOUND;i++) {
+        uint16_t c;
+        if(text>UINT32_MAX-2*i || !rd(s,text+2*i,&c,2)) return fault(s,"nt-wcslen-bounds");
+        if(!c) return i;
+    }
+    return fault(s,"nt-wcslen-bounds");
+}
 uint64_t ndis_nt_service(struct ndis_nt_services *s,uint32_t op,uint32_t arguments)
 {
     if(!s || !s->runtime || !ndis_host_live(s->runtime->host)) return NDIS_NT_CANCELLED;
-    struct ndis_nt_runtime *r=s->runtime;uint32_t a[8]={0};
+    struct ndis_nt_runtime *r=s->runtime;uint32_t a[10]={0};
     if(op>=sizeof(specs)/sizeof(specs[0]) || (specs[op].args && !rd(s,arguments,a,specs[op].args*4))) return fault(s,"nt-service-arguments");
     uint8_t old=0;
     switch(op) {
@@ -163,10 +341,13 @@ uint64_t ndis_nt_service(struct ndis_nt_services *s,uint32_t op,uint32_t argumen
         unsigned width=op==13?1:op==14?4:2;
         return s->mmio && s->mmio(s->context,a[0],width,a[1])?0:fault(s,"nt-mmio-ownership");
     }
-    case 16:
+    case 16: {
         if(r->host->irql) return fault(s,"nt-file-irql");
         for(unsigned i=0;i<NDIS_NT_OBJECTS;i++) if(s->handle[i].live && s->handle[i].value==a[0]) { s->handle[i].live=false;return 0; }
+        int section=section_index(s,a[0]); /* views outlive their section handle */
+        if(section>=0) { s->section[section].live=false;return 0; }
         return 0xc0000008u;
+    }
     case 17: {
         if(r->host->irql) return fault(s,"nt-file-irql");
         uint32_t attrs[6];struct ndis_nt_string name;
@@ -245,6 +426,20 @@ uint64_t ndis_nt_service(struct ndis_nt_services *s,uint32_t op,uint32_t argumen
         bool equal;
         return ndis_nt_unicode_equal(r,a[0],a[1],(a[2]&255)!=0,&equal)?equal:fault(s,"nt-equal-unicode");
     }
+    case 41:return ndis_nt_callback_create(r,a[0],a[1],(a[2]&255)!=0,(a[3]&255)!=0);
+    case 42:return ndis_nt_callback_register(r,a[0],a[1],a[2]);
+    case 43:return ndis_nt_callback_unregister(r,a[0])?0:NDIS_NT_INVALID;
+    case 44:return ndis_nt_callback_notify(r,a[0],a[1],a[2]);
+    case 45:case 46: {
+        uint32_t count;
+        return ndis_nt_object_reference(r,a[0],op==45,&count)?count:NDIS_NT_INVALID;
+    }
+    case 47:return crt_strncmp(s,a[0],a[1],a[2]);
+    case 48:return crt_wcslen(s,a[0]);
+    case 49:return open_section(s,a);
+    case 50:return map_section(s,a);
+    case 51:return unmap_section(s,a);
+    case 52:return power_information(s,a);
     default: {
         unsigned width=(op==25 || op==28)?1:(op==26 || op==29)?4:2;bool ok=false;
         uint32_t result=s->port?s->port(s->context,a[0],width,op>=28,a[1],&ok):0;
@@ -270,6 +465,9 @@ int ndis_nt_irp_register(struct ndis_nt_services *s,uint32_t address,uint32_t st
 void ndis_nt_services_stop(struct ndis_nt_services *s)
 {
     if(!s) return;
+    for(unsigned i=0;i<NDIS_NT_SECTIONS;i++) s->section[i].live=false;
+    /* Firmware views stay borrowed, read-only, in the retained address
+     * space until it is destroyed; nothing is freed through them. */
     for(unsigned i=0;i<NDIS_NT_OBJECTS;i++) {
         s->handle[i].live=false;
         if(s->irp[i].live) {

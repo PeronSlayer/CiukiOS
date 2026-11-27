@@ -60,6 +60,26 @@ static uint64_t clock_wall(void *c) { (void)c;return wall; }
 static int queue(void *c,uint32_t fn,unsigned argc,const uint32_t *args,uint32_t *token)
 { (void)c;assert(argc==4 && args);return ndis_host_enqueue(&h,NDIS_HOST_DPC,fn,args[0],now/10,token); }
 static bool cancel(void *c,uint32_t token) { (void)c;return ndis_host_cancel_queued(&h,7,token); }
+/* Round 10: PASSIVE/INLINE calls and their kernel-owned results. */
+static struct { uint32_t token,fn,args[3];unsigned argc;enum ndis_host_kind kind;bool live,done; } calls[64];
+static bool calls_refused;
+static int foreign_call(void *c,enum ndis_host_kind kind,uint32_t fn,unsigned argc,const uint32_t *args,uint32_t *token)
+{
+    (void)c;if(calls_refused) return 0;
+    unsigned i=0;while(i<64 && calls[i].live) i++;assert(i<64 && argc<=3);
+    if(!ndis_host_enqueue(&h,kind,fn,0,now/10,token)) return 0;
+    calls[i].token=*token;calls[i].fn=fn;calls[i].argc=argc;calls[i].kind=kind;calls[i].live=true;calls[i].done=false;
+    memset(calls[i].args,0,sizeof(calls[i].args));if(argc) memcpy(calls[i].args,args,argc*4);return 1;
+}
+static int foreign_result(void *c,uint32_t token,uint32_t *value)
+{
+    (void)c;
+    for(unsigned i=0;i<64;i++) if(calls[i].live && calls[i].done && calls[i].token==token) { *value=0;calls[i].live=false;return 1; }
+    return 0;
+}
+static int call_index(uint32_t token)
+{ for(unsigned i=0;i<64;i++) if(calls[i].live && calls[i].token==token) return (int)i;return -1; }
+static uint64_t time_of_day(void *c) { (void)c;return wall+5; }
 static void wake(void *c) { (void)c;notices++; }
 static bool wait(void *c,bool (*pred)(void *),void *ctx,uint64_t due)
 {
@@ -75,7 +95,8 @@ static void setup(void)
         .section_count=1,.sections={{.span=4096,.flags=0x60000000}}}};
     h=(struct ndis_user_host){.image=&image,.generation=7,.state=NDIS_HOST_LIVE,.dirql=5,.virtual_if=true,
         .ops={.owned=owned,.mask=mask,.fence=fence,.detach=detach,.retain=retain,.cancel=simple,.record=record,.notify=simple}};
-    struct ndis_nt_ops ops={0,rd,wr,clock_now,clock_wall,queue,cancel,wait,wake};
+    memset(calls,0,sizeof(calls));calls_refused=false;
+    struct ndis_nt_ops ops={0,rd,wr,clock_now,clock_wall,queue,cancel,wait,wake,foreign_call,foreign_result,time_of_day};
     assert(ndis_nt_init(&r,&h,&ops,0x200000,sizeof(memory),&pin,0));h.nt=&r;
     uint32_t token;struct ndis_host_event e;assert(ndis_host_enqueue(&h,NDIS_HOST_PASSIVE,0x100000,0,now/10,&token));
     assert(ndis_host_take(&h,now/10,&e));
@@ -114,7 +135,7 @@ static void equality_tests(void)
 static void service_tests(void)
 {
     setup();services=(struct ndis_nt_services){.runtime=&r,.port=port,.mmio=mmio,.stall=stall};
-    assert(ndis_nt_veneers(veneer_page,sizeof(veneer_page),0x500000,0x501000,veneers,NDIS_NT_EXPORTS,&veneer_count) && veneer_count==42);
+    assert(ndis_nt_veneers(veneer_page,sizeof(veneer_page),0x500000,0x501000,veneers,NDIS_NT_EXPORTS,&veneer_count) && veneer_count==54);
     for(unsigned i=0;i<veneer_count;i++) {
         assert(veneers[i].address<0xc0000000 && veneers[i].symbol->implemented && !veneers[i].symbol->ordinal);
         if(veneers[i].symbol->kind==NDIS_DATA) assert(veneers[i].address==0x501000 && veneers[i].bytes==12);
@@ -158,6 +179,288 @@ static void service_tests(void)
     assert(call("ZwOpenFile",args,6)==0 && pe_u32(memory+0x3540)==1 && pe_u32(memory+0x3554)==1);
     args[0]=1;assert(call("ZwClose",args,1)==0 && call("ZwClose",args,1)==0xc0000008u);
     args[0]=0x203400;args[1]=0;assert(call("IofCompleteRequest",args,2)==NDIS_NT_INVALID && image.quarantined);
+    /* Round 10 bounded CRT helpers and fastcall object references. */
+    setup();services=(struct ndis_nt_services){.runtime=&r,.port=port,.mmio=mmio,.stall=stall};
+    memcpy(memory+0x3100,"abcd\0x",6);memcpy(memory+0x3200,"abce\0y",6);
+    args[0]=0x203100;args[1]=0x203200;args[2]=3;assert(call("strncmp",args,3)==0);
+    args[2]=4;assert((int32_t)call("strncmp",args,3)<0);
+    args[0]=0x203200;args[1]=0x203100;assert((int32_t)call("strncmp",args,3)>0);
+    memcpy(memory+0x3200,"abcd\0y",6);args[2]=100;assert(call("strncmp",args,3)==0); /* stops at NUL */
+    memory[0x3100]=0xe9;memory[0x3200]='a';args[0]=0x203100;args[1]=0x203200;
+    assert((int32_t)call("strncmp",args,3)>0); /* unsigned bytes, as MSVC */
+    uint16_t wide[4]={'a',0x20ac,'b',0};memcpy(memory+0x3300,wide,8);
+    args[0]=0x203300;assert(call("wcslen",args,1)==3);
+    uint16_t empty=0;memcpy(memory+0x3300,&empty,2);assert(call("wcslen",args,1)==0);
+    puts("PASS NT strncmp/wcslen: unsigned bytes, NUL/count stops");
+    setup();services=(struct ndis_nt_services){.runtime=&r};
+    args[0]=0xbfffff00;args[1]=0x203200;args[2]=512;assert(call("strncmp",args,3)==NDIS_NT_INVALID && image.quarantined);
+    setup();services=(struct ndis_nt_services){.runtime=&r};
+    for(unsigned i=0x6100;i<sizeof(memory);i+=2) memory[i]=0x78; /* to the end of the mapping */
+    args[0]=0x206100;assert(call("wcslen",args,1)==NDIS_NT_INVALID && image.quarantined); /* unterminated */
+}
+static struct ndis_nt_power_facts power_facts;
+static bool fake_power(void *c,struct ndis_nt_power_facts *f) { (void)c;*f=power_facts;return true; }
+static void power_tests(void)
+{
+    setup();services=(struct ndis_nt_services){.runtime=&r,.power=fake_power};
+    power_facts=(struct ndis_nt_power_facts){.acpi=true,.standby=true,.soft_off=true,.lid=true,.ac=0,.batteries=2};
+    power_facts.battery[0]=(__typeof__(power_facts.battery[0])){1,0,1,40000,20000,10000,11100,7200};
+    power_facts.battery[1]=(__typeof__(power_facts.battery[1])){1,1,1,2000,1000,UINT32_MAX,10800,UINT32_MAX};
+    uint8_t record[0x4c];uint32_t args[5]={4,0,0,0x203600,0x4c};
+    assert(call("ZwPowerInformation",args,5)==0 && rd(0,0x203600,record,0x4c));
+    assert(record[0]==1 && record[2]==1 && record[3]==1 && !record[6] && record[7]==1 && !record[11] && record[0x1e]==1);
+    args[0]=5;args[4]=0x20;memset(memory+0x3600,0xcc,0x4c);
+    assert(call("ZwPowerInformation",args,5)==0 && rd(0,0x203600,record,0x20) && memory[0x3620]==0xcc); /* exact record size */
+    assert(record[0]==0 && record[1]==1 && record[2]==0 && record[3]==1);
+    assert(pe_u32(record+8)==40000+21600 && pe_u32(record+12)==20000+10800); /* mAh x mV / 1000 */
+    assert(pe_u32(record+16)==0x80000000u && pe_u32(record+20)==UINT32_MAX); /* mixed units: rate/time unknown */
+    power_facts=(struct ndis_nt_power_facts){.apm=true,.ac=1,.batteries=1};
+    power_facts.battery[0]=(__typeof__(power_facts.battery[0])){1,2,2,100,57,UINT32_MAX,UINT32_MAX,UINT32_MAX};
+    assert(call("ZwPowerInformation",args,5)==0 && rd(0,0x203600,record,0x20));
+    assert(record[0]==1 && record[2]==1 && !record[3] && pe_u32(record+8)==100 && pe_u32(record+12)==57);
+    args[0]=4;assert(call("ZwPowerInformation",args,5)==0xc0000023u); /* 0x20 < 0x4c */
+    args[4]=0x4c;assert(call("ZwPowerInformation",args,5)==0 && rd(0,0x203600,record,0x4c) && record[11]==1 && !record[0]);
+    args[1]=0x203700;assert(call("ZwPowerInformation",args,5)==NDIS_NT_INVALID);args[1]=0;
+    args[0]=8;args[4]=0xe8;assert(call("ZwPowerInformation",args,5)==0xc0000002u); /* policy: not implemented */
+    services.power=0;args[0]=5;args[4]=0x20;
+    assert(call("ZwPowerInformation",args,5)==0 && rd(0,0x203600,record,0x20) && record[0]==1 && !record[1]);
+    assert(h.state==NDIS_HOST_LIVE);
+    h.irql=2;args[0]=4;args[4]=0x4c;assert(call("ZwPowerInformation",args,5)==NDIS_NT_INVALID && h.state==NDIS_HOST_QUARANTINED);
+    puts("PASS NT ZwPowerInformation: capabilities/battery records from provider facts, unit conversion, unknown encodings, statuses");
+}
+static struct { uint32_t physical,bytes,va;bool live; } firmware_views[8];
+static int fake_firmware(void *c,uint32_t physical,uint32_t bytes,uint32_t va,bool map)
+{
+    (void)c;
+    if(!map) {
+        for(unsigned i=0;i<8;i++) if(firmware_views[i].live && firmware_views[i].va==va &&
+            firmware_views[i].physical==physical && firmware_views[i].bytes==bytes) { firmware_views[i].live=false;return 0; }
+        return -1;
+    }
+    if(physical<0xe0000 || physical+bytes>0x100000) return -13; /* firmware window only */
+    for(unsigned i=0;i<8;i++) if(!firmware_views[i].live) { firmware_views[i].physical=physical;firmware_views[i].bytes=bytes;
+        firmware_views[i].va=va;firmware_views[i].live=true;return 0; }
+    return -12;
+}
+static uint32_t put_name(const char *);
+static uint32_t put_attributes(uint32_t,uint32_t,uint32_t,uint32_t);
+static void section_tests(void)
+{
+    setup();services=(struct ndis_nt_services){.runtime=&r,.firmware=fake_firmware};memset(firmware_views,0,sizeof(firmware_views));
+    uint32_t out=ndis_nt_pool(&r,0,32,1),args[10];
+    uint32_t exact=put_attributes(put_name("\\Device\\PhysicalMemory"),0x600,0,24);
+    uint32_t folded=put_attributes(put_name("\\device\\physicalmemory"),0x640,0,24);
+    args[0]=out;args[1]=4;args[2]=exact;assert(call("ZwOpenSection",args,3)==0);
+    uint32_t section;assert(rd(0,out,&section,4) && section);
+    args[2]=put_attributes(put_name("\\device\\physicalmemory"),0x600,0,24);assert(call("ZwOpenSection",args,3)==0xc0000034u);
+    args[2]=put_attributes(put_name("\\Device\\Other"),0x640,0,24);assert(call("ZwOpenSection",args,3)==0xc0000034u);
+    args[2]=folded;args[1]=6;assert(call("ZwOpenSection",args,3)==0xc0000022u); /* SECTION_MAP_WRITE */
+    args[1]=0x80000000u;assert(call("ZwOpenSection",args,3)==0); /* GENERIC_READ */
+    uint32_t second;assert(rd(0,out,&second,4) && second && second!=section);
+    args[2]=put_attributes(put_name("\\Device\\PhysicalMemory"),0x600,4,24);args[1]=4;assert(call("ZwOpenSection",args,3)==0xc0000008u);
+    args[2]=put_attributes(put_name("\\Device\\PhysicalMemory"),0x601,0,24);assert(call("ZwOpenSection",args,3)==NDIS_NT_INVALID);
+    /* Yukon's own call: 0x1ffff bytes at 0xe0000, PAGE_READONLY, ViewShare. */
+    uint32_t base=out+4,offset=out+8,size=out+16,zero=0,off[2]={0xe0000,0},bytes=0x1ffff,got[2];
+    assert(wr(0,base,&zero,4) && wr(0,offset,off,8) && wr(0,size,&bytes,4));
+    uint32_t map[10]={section,0xffffffffu,base,0,0x1ffff,offset,size,1,0,2};
+    assert(call("ZwMapViewOfSection",map,10)==0);
+    uint32_t view;assert(rd(0,base,&view,4) && view==NDIS_NT_VIEW_BASE && rd(0,size,&bytes,4) && bytes==0x20000);
+    assert(firmware_views[0].live && firmware_views[0].physical==0xe0000 && firmware_views[0].bytes==0x20000);
+    off[0]=0xf5a10;bytes=0x2000;assert(wr(0,base,&zero,4) && wr(0,offset,off,8) && wr(0,size,&bytes,4));
+    assert(call("ZwMapViewOfSection",map,10)==0 && rd(0,offset,got,8) && got[0]==0xf5000 && !got[1]);
+    assert(rd(0,size,&bytes,4) && bytes==0x3000 && rd(0,base,&view,4) && view==NDIS_NT_VIEW_BASE+NDIS_NT_VIEW_LIMIT);
+    off[0]=0x100000;bytes=0x1000;assert(wr(0,base,&zero,4) && wr(0,offset,off,8) && wr(0,size,&bytes,4));
+    assert(call("ZwMapViewOfSection",map,10)==0xc0000022u); /* ordinary RAM stays outside the host */
+    off[0]=0xe0000;assert(wr(0,offset,off,8));
+    map[9]=4;assert(call("ZwMapViewOfSection",map,10)==0xc000004eu);map[9]=0x10;assert(call("ZwMapViewOfSection",map,10)==0xc0000045u);map[9]=2;
+    uint32_t nonzero=0x30000000;assert(wr(0,base,&nonzero,4) && call("ZwMapViewOfSection",map,10)==0xc0000018u);
+    assert(wr(0,base,&zero,4));bytes=0;assert(wr(0,size,&bytes,4) && call("ZwMapViewOfSection",map,10)==0xc000001fu);
+    bytes=NDIS_NT_VIEW_LIMIT+1;assert(wr(0,size,&bytes,4) && call("ZwMapViewOfSection",map,10)==0xc000009au);
+    map[1]=0;bytes=0x1000;assert(wr(0,size,&bytes,4) && call("ZwMapViewOfSection",map,10)==0xc0000008u);map[1]=0xffffffffu;
+    map[5]=0;assert(call("ZwMapViewOfSection",map,10)==0xc0000022u && h.state==NDIS_HOST_LIVE); /* NULL offset: page 0, RAM */
+    map[5]=offset;
+    uint32_t unmap[2]={0xffffffffu,NDIS_NT_VIEW_BASE+0x123};assert(call("ZwUnmapViewOfSection",unmap,2)==0 && !firmware_views[0].live);
+    assert(call("ZwUnmapViewOfSection",unmap,2)==0xc0000019u);
+    unmap[0]=0;assert(call("ZwUnmapViewOfSection",unmap,2)==0xc0000008u);
+    args[0]=section;assert(call("ZwClose",args,1)==0 && call("ZwMapViewOfSection",map,10)==0xc0000008u);
+    assert(firmware_views[1].live); /* views outlive their section handle */
+    assert(h.state==NDIS_HOST_LIVE);
+    h.irql=1;assert(call("ZwUnmapViewOfSection",unmap,2)==NDIS_NT_INVALID && h.state==NDIS_HOST_QUARANTINED);
+    puts("PASS NT \\Device\\PhysicalMemory: exact/folded names, read-only access, page-rounded firmware views, RAM refused, statuses, unmap");
+}
+static uint32_t put_name(const char *text)
+{
+    unsigned n=(unsigned)strlen(text);uint32_t at=ndis_nt_pool(&r,0,8+2*n+2,1);assert(at);
+    struct ndis_nt_string str={(uint16_t)(2*n),(uint16_t)(2*n+2),at+8};
+    assert(wr(0,at,&str,8));
+    for(unsigned i=0;i<=n;i++) { uint16_t c=(uint8_t)text[i];assert(wr(0,at+8+2*i,&c,2)); }
+    return at;
+}
+static uint32_t put_attributes(uint32_t name,uint32_t attributes,uint32_t root,uint32_t length)
+{
+    uint32_t at=ndis_nt_pool(&r,0,24,1);assert(at);
+    uint32_t oa[6]={length,root,name,attributes,0,0};assert(wr(0,at,oa,24));return at;
+}
+static uint32_t create(const char *text,uint32_t attributes,bool make,bool multiple,uint32_t *object)
+{
+    uint32_t out=ndis_nt_pool(&r,0,4,1),sentinel=0x5a5a5a5a;assert(out && wr(0,out,&sentinel,4));
+    uint32_t status=ndis_nt_callback_create(&r,out,put_attributes(text?put_name(text):0,attributes,0,24),make,multiple);
+    assert(rd(0,out,object,4));
+    if(status) assert(*object==sentinel);
+    return status;
+}
+static void finish_inline(struct trap_frame *tf,int expected)
+{
+    struct ndis_host_event e;assert(ndis_host_take(&h,now/10,&e) && e.kind==NDIS_HOST_INLINE && h.depth==2);
+    int i=call_index(e.token);assert(i>=0);
+    assert(ndis_host_complete(&h,7,e.token,now/10) && h.depth==1);
+    calls[i].done=true;assert(ndis_nt_wait_resume(&r,tf)==expected);
+}
+static int callback_index_live(uint32_t object)
+{ for(unsigned i=0;i<NDIS_NT_CALLBACKS;i++) if(r.callback[i].live && r.callback[i].address==object) return 1;return 0; }
+static void callback_object_tests(void)
+{
+    setup();uint32_t power,again,driver;
+    /* Open the permanent system object; case folding only on request. */
+    assert(create("\\Callback\\PowerState",0x40,false,false,&power)==0 && power);
+    assert(create("\\CALLBACK\\POWERSTATE",0x40,false,false,&again)==0 && again==power);
+    assert(create("\\CALLBACK\\POWERSTATE",0,false,false,&again)==0xc0000034u);
+    assert(create("\\Callback\\SetSystemTime",0x40,false,false,&again)==0 && again!=power);
+    assert(create("\\Callback\\Missing",0x40,false,false,&again)==0xc0000034u);
+    assert(create(0,0x40,true,true,&again)==0xc0000001u); /* unnamed: STATUS_UNSUCCESSFUL */
+    assert(create("Callback\\X",0x40,true,true,&again)==0xc000003bu);
+    assert(create("\\Callback\\",0x40,true,true,&again)==0xc0000033u);
+    assert(create("\\Callback\\\\X",0x40,true,true,&again)==0xc0000033u);
+    assert(create("\\Callback",0x40,true,true,&again)==0xc0000024u);
+    assert(create("\\Callback\\X",0x41,true,true,&again)==NDIS_NT_INVALID);
+    uint32_t out=ndis_nt_pool(&r,0,4,1);
+    assert(ndis_nt_callback_create(&r,out,put_attributes(put_name("\\Callback\\X"),0x40,0,20),true,true)==NDIS_NT_INVALID);
+    assert(ndis_nt_callback_create(&r,out,put_attributes(put_name("\\Callback\\X"),0x40,4,24),true,true)==0xc0000008u);
+    assert(h.state==NDIS_HOST_LIVE);
+    /* Driver-defined object: created once, opened by name afterwards. */
+    assert(create("\\Callback\\Yukon",0x40,true,false,&driver)==0 && driver!=power);
+    assert(create("\\Callback\\yukon",0x40,false,false,&again)==0 && again==driver);
+    unsigned c=0;while(r.callback[c].address!=driver) c++;
+    assert(r.callback[c].references==2 && !r.callback[c].multiple && !r.callback[c].permanent);
+    uint32_t single=ndis_nt_callback_register(&r,driver,0x100040,5);
+    assert(single && !ndis_nt_callback_register(&r,driver,0x100044,6)); /* one registration only */
+    uint32_t first=ndis_nt_callback_register(&r,power,0x100050,11),second=ndis_nt_callback_register(&r,power,0x100054,12);
+    assert(first && second && first!=second);
+    /* ExNotifyCallback: every routine, in registration order, at the caller's
+     * IRQL, while the caller stays parked with its frame and deadline. */
+    struct trap_frame tf={.cs=0x1b,.eip=0x100090,.eflags=0x202,.user_esp=0x20f000,.ebx=77};
+    uint64_t outer=h.active[0].deadline;
+    assert(ndis_nt_callback_notify(&r,power,7,8)==NDIS_NT_PENDING && r.wait[0].notify && h.inline_token[0]);
+    int k=call_index(h.inline_token[0]);assert(k>=0 && calls[k].kind==NDIS_HOST_INLINE && calls[k].fn==0x100050);
+    assert(calls[k].args[0]==11 && calls[k].args[1]==7 && calls[k].args[2]==8);
+    assert(ndis_nt_wait_park(&r,&tf) && ndis_nt_wait_resume(&r,&tf)==-1);
+    tf.ebx=0;finish_inline(&tf,-1);
+    k=call_index(h.inline_token[0]);assert(k>=0 && calls[k].fn==0x100054 && calls[k].args[0]==12);
+    finish_inline(&tf,1);
+    assert(tf.ebx==77 && tf.eax==0 && tf.eip==0x100090 && !r.wait[0].active && !h.inline_token[0] && h.active[0].deadline==outer);
+    /* A routine unregistered while a notification is pending is skipped. */
+    assert(ndis_nt_callback_notify(&r,power,1,1)==NDIS_NT_PENDING && ndis_nt_wait_park(&r,&tf));
+    assert(ndis_nt_callback_unregister(&r,second));
+    finish_inline(&tf,1);
+    assert(ndis_nt_callback_unregister(&r,first) && ndis_nt_callback_notify(&r,power,1,1)==0);
+    /* References: registrations hold the object; the last dereference of a
+     * temporary object deletes it, a permanent one stays. */
+    uint32_t count=0;
+    assert(ndis_nt_object_reference(&r,driver,true,&count) && count==4); /* create, open, registration */
+    assert(ndis_nt_object_reference(&r,driver,false,&count) && count==3);
+    assert(ndis_nt_callback_unregister(&r,single) && r.callback[c].references==2);
+    assert(ndis_nt_object_reference(&r,driver,false,&count) && count==1);
+    assert(ndis_nt_object_reference(&r,driver,false,&count) && count==0 && callback_index_live(driver)==0);
+    assert(create("\\Callback\\Yukon",0x40,false,false,&again)==0xc0000034u);
+    uint32_t kept;assert(create("\\Callback\\Kept",0x50,true,true,&kept)==0);
+    assert(ndis_nt_object_reference(&r,kept,false,&count) && count==0 && callback_index_live(kept)==1);
+    assert(create("\\Callback\\Kept",0x40,false,false,&again)==0 && again==kept);
+    assert(ndis_nt_object_reference(&r,power,false,&count) && count==1 && callback_index_live(power)); /* two opens; permanent */
+    assert(h.state==NDIS_HOST_LIVE);
+    puts("PASS NT callback objects: system/driver names, statuses, single/multiple registration, ordered inline notification, references");
+    /* Contained faults: foreign objects, double release, pool free of an
+     * identity, non-executable routines, busy unregistration. */
+    for(unsigned fault=0;fault<7;fault++) {
+        setup();assert(create("\\Callback\\PowerState",0x40,false,false,&power)==0);
+        uint32_t reg=ndis_nt_callback_register(&r,power,0x100050,1);assert(reg);
+        if(fault==0) assert(!ndis_nt_object_reference(&r,power+16,false,&count));
+        if(fault==1) { assert(ndis_nt_object_reference(&r,power,false,&count) && count==1);
+                       assert(ndis_nt_object_reference(&r,power,false,&count) && count==0);
+                       assert(!ndis_nt_object_reference(&r,power,false,&count)); }
+        if(fault==2) assert(!ndis_nt_free(&r,power));
+        if(fault==3) assert(!ndis_nt_callback_register(&r,power,0x300000,1));
+        if(fault==4) assert(!ndis_nt_callback_unregister(&r,reg+1));
+        if(fault==5) { assert(ndis_nt_callback_notify(&r,power,1,0)==NDIS_NT_PENDING);
+                       assert(!ndis_nt_callback_unregister(&r,reg)); /* would wait on itself */ }
+        if(fault==6) assert(ndis_nt_callback_notify(&r,0x5000,1,0)==NDIS_NT_INVALID);
+        assert(h.state==NDIS_HOST_QUARANTINED && image.quarantined);
+    }
+    puts("PASS NT callback faults: seven contained misuse cases quarantine the host");
+}
+static void deferred_tests(void)
+{
+    /* \\Callback\\PowerState from the kernel: PASSIVE calls, registration
+     * order, idle only after every routine returned. */
+    setup();uint32_t power;assert(create("\\Callback\\PowerState",0x40,false,false,&power)==0);
+    assert(ndis_nt_callback_system(&r,NDIS_NT_CALLBACK_SET_SYSTEM_TIME,0,0)==0);
+    uint32_t a=ndis_nt_callback_register(&r,power,0x100050,21),b=ndis_nt_callback_register(&r,power,0x100054,22);
+    assert(a && b && ndis_host_complete(&h,7,h.active[0].token,now/10) && !h.depth);
+    assert(ndis_nt_callback_system(&r,NDIS_NT_CALLBACK_POWER_STATE,NDIS_NT_PO_CB_SYSTEM_STATE_LOCK,0)==2);
+    assert(!ndis_nt_callback_idle(&r) && h.count==2);
+    struct ndis_host_event e;
+    for(unsigned n=0;n<2;n++) {
+        assert(ndis_host_take(&h,now/10,&e) && e.kind==NDIS_HOST_PASSIVE && !h.irql);
+        int k=call_index(e.token);assert(k>=0 && calls[k].args[0]==21+n && calls[k].args[1]==3 && calls[k].args[2]==0);
+        assert(ndis_host_complete(&h,7,e.token,now/10) && ndis_nt_void_done(&r,e.token));calls[k].live=false;
+        assert(ndis_nt_callback_idle(&r)==(n==1));
+    }
+    assert(!ndis_nt_void_done(&r,e.token));
+    /* Unregistering a queued notification cancels it from the host queue. */
+    assert(ndis_nt_callback_system(&r,NDIS_NT_CALLBACK_POWER_STATE,NDIS_NT_PO_CB_AC_STATUS,1)==2 && h.count==2);
+    assert(ndis_nt_callback_unregister(&r,a) && h.count==1 && !ndis_nt_callback_idle(&r));
+    assert(ndis_nt_callback_unregister(&r,b) && h.count==0 && ndis_nt_callback_idle(&r));
+    /* NdisScheduleWorkItem: Routine(WorkItem, Context) at PASSIVE; a full
+     * host queue keeps it pending in order, never drops it. */
+    uint32_t item=ndis_nt_pool(&r,0,40,1),header[2]={0x55,0x100060};assert(wr(0,item,header,8));
+    uint32_t filler;for(unsigned i=0;i<NDIS_HOST_QUEUE;i++) assert(ndis_host_enqueue(&h,NDIS_HOST_DPC,0x100010,0,now/10,&filler));
+    assert(ndis_nt_work_schedule(&r,item) && r.deferred[0].state==NDIS_NT_DEFERRED_PENDING);
+    for(unsigned i=0;i<NDIS_HOST_QUEUE;i++) { assert(ndis_host_take(&h,now/10,&e));assert(ndis_host_complete(&h,7,e.token,now/10)); }
+    ndis_nt_poll(&r);assert(r.deferred[0].state==NDIS_NT_DEFERRED_QUEUED && h.count==1);
+    assert(ndis_host_take(&h,now/10,&e) && e.kind==NDIS_HOST_PASSIVE && r.deferred[0].state==NDIS_NT_DEFERRED_RUNNING);
+    int k=call_index(e.token);assert(k>=0 && calls[k].fn==0x100060 && calls[k].args[0]==item && calls[k].args[1]==0x55);
+    assert(ndis_nt_work_schedule(&r,item)); /* its own routine may queue it again */
+    assert(ndis_host_complete(&h,7,e.token,now/10) && ndis_nt_void_done(&r,e.token));
+    assert(ndis_host_take(&h,now/10,&e) && ndis_host_complete(&h,7,e.token,now/10) && ndis_nt_void_done(&r,e.token));
+    for(unsigned i=0;i<NDIS_NT_DEFERRED;i++) assert(!r.deferred[i].state);
+    /* A parked PASSIVE wait admits PASSIVE work, an APC-level one does not. */
+    for(unsigned level=0;level<2;level++) {
+        setup();uint32_t object=0x20f800;assert(ndis_nt_event_init(&r,object,true,0,1));
+        h.irql=(uint8_t)level;
+        struct trap_frame tf={.cs=0x1b,.eip=0x100090,.eflags=0x202,.user_esp=0x20f000};
+        assert(ndis_nt_wait_begin(&r,&object,1,false,0,true)==NDIS_NT_PENDING && ndis_nt_wait_park(&r,&tf));
+        uint32_t work=ndis_nt_pool(&r,0,40,1);assert(wr(0,work,header,8) && ndis_nt_work_schedule(&r,work));
+        assert(ndis_host_take(&h,now/10,&e)==!level);
+        if(!level) assert(e.kind==NDIS_HOST_PASSIVE && h.depth==2 && !h.irql);
+    }
+    puts("PASS NT deferred calls: PowerState system notifications, idle/cancel, work items, full-queue order, PASSIVE under PASSIVE waits");
+    for(unsigned fault=0;fault<5;fault++) {
+        setup();item=ndis_nt_pool(&r,0,40,1);assert(wr(0,item,header,8));
+        if(fault==0) { assert(ndis_nt_work_schedule(&r,item));assert(!ndis_nt_work_schedule(&r,item)); }
+        if(fault==1) { uint32_t bad[2]={1,0x300000};assert(wr(0,item,bad,8) && !ndis_nt_work_schedule(&r,item)); }
+        if(fault==2) { assert(create("\\Callback\\PowerState",0x40,false,false,&power)==0);
+                       uint32_t reg=ndis_nt_callback_register(&r,power,0x100050,1);
+                       assert(ndis_host_complete(&h,7,h.active[0].token,now/10));
+                       assert(ndis_nt_callback_system(&r,NDIS_NT_CALLBACK_POWER_STATE,3,0)==1 && ndis_host_take(&h,now/10,&e));
+                       assert(!ndis_nt_callback_unregister(&r,reg)); }
+        if(fault==3) { assert(create("\\Callback\\PowerState",0x40,false,false,&power)==0);
+                       for(unsigned i=0;i<NDIS_NT_REGISTRATIONS;i++) assert(ndis_nt_callback_register(&r,power,0x100050,i));
+                       assert(ndis_nt_callback_system(&r,NDIS_NT_CALLBACK_POWER_STATE,1,0)==16);
+                       assert(ndis_nt_callback_system(&r,NDIS_NT_CALLBACK_POWER_STATE,1,1)==16);
+                       assert(ndis_nt_callback_system(&r,NDIS_NT_CALLBACK_POWER_STATE,1,0)==-1); /* bounded backlog */ }
+        if(fault==4) { h.irql=3;assert(!ndis_nt_work_schedule(&r,item)); }
+        assert(h.state==NDIS_HOST_QUARANTINED);
+    }
+    puts("PASS NT deferred faults: requeued/non-executable items, busy unregistration, bounded backlog, IRQL");
 }
 static void continuation_wait_tests(void)
 {
@@ -251,6 +554,10 @@ int main(int argc,char **argv)
     setup();assert(ndis_nt_raise(&r,2,&old));assert(!ndis_nt_pool(&r,1,8,1) && image.quarantined);
     setup();assert(ndis_nt_raise(&r,2,&old));assert(ndis_nt_wait(&r,0x200100,0)==NDIS_NT_INVALID && image.quarantined);
     service_tests();
+    power_tests();
+    section_tests();
+    callback_object_tests();
+    deferred_tests();
     continuation_wait_tests();
     if(argc==2) {
         FILE *out=fopen(argv[1],"wb");assert(out);

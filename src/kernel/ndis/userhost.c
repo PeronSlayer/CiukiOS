@@ -132,14 +132,16 @@ int ndis_host_take(struct ndis_user_host *h,uint64_t now,struct ndis_host_event 
     if(h->depth) {
         if((!h->virtual_if || h->synchronized || h->irql>=h->dirql) && !h->inline_token[h->depth-1]) return 0;
         /* A pending ISR preempts ordinary work; a parked wait admits DPCs,
-         * and an inline call admits only its kernel-owned continuation token. */
+         * a parked PASSIVE_LEVEL wait also admits PASSIVE work (a Windows
+         * system worker thread runs while a driver thread waits), and an
+         * inline call admits only its kernel-owned continuation token. */
         unsigned i=0;
         bool waiting=h->nt && h->nt->wait[h->depth-1].active;
         for(;i<h->count;i++) {
             enum ndis_host_kind k=h->queue[(h->head+i)%NDIS_HOST_QUEUE].kind;
             if((h->queue[(h->head+i)%NDIS_HOST_QUEUE].token==h->inline_token[h->depth-1] && k==NDIS_HOST_INLINE) ||
                (k==NDIS_HOST_ISR && h->virtual_if && !h->synchronized && h->irql<h->dirql) ||
-               (waiting && k==NDIS_HOST_DPC && h->irql<2)) break;
+               (waiting && k==NDIS_HOST_DPC && h->irql<2) || (waiting && k==NDIS_HOST_PASSIVE && !h->irql)) break;
         }
         if(i==h->count) return 0;
         pick=(h->head+i)%NDIS_HOST_QUEUE;

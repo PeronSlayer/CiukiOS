@@ -144,4 +144,10 @@ int ndis_package_admit(const char *path, const uint8_t hash[32], const struct pc
 /* Installed catalogue, with no native takeover. Caller owns manifest storage. */
 int ndis_package_find(const struct pci_func *,struct ndp_manifest *,char path[240]);
 int ndis_package_read_file(const struct ndp_manifest *,unsigned,void *,uint32_t);
+/* NdisOpenFile source: a file of the installed package (single component,
+ * case-insensitive), else <Windows>\\SYSTEM32\\DRIVERS\\<relative> as Windows
+ * opens \\SystemRoot\\System32\\Drivers. Reads [offset, offset+bytes) and
+ * reports the size. 0, -ENOENT or -EIO. */
+int ndis_package_driver_file(const struct ndp_manifest *,const char *relative,uint32_t offset,
+                             void *out,uint32_t bytes,uint32_t *size);
 #endif

@@ -15,6 +15,20 @@
 #define NDIS_NT_SMALL 0xc0000023u
 #define NDIS_NT_NOT_FOUND 0xc0000034u
 #define NDIS_NT_PENDING 0x103u
+/* NT callback objects (ExCreateCallback) and void foreign calls. Bounds are
+ * per host; overflow is an ordinary failure or a contained adapter fault. */
+#define NDIS_NT_CALLBACKS 8u
+#define NDIS_NT_REGISTRATIONS 16u
+#define NDIS_NT_DEFERRED 32u
+#define NDIS_NT_CALLBACK_NAME 64u /* UTF-16 units */
+/* System callback objects (Microsoft "Using a System-Defined Callback Object"). */
+enum ndis_nt_system_callback { NDIS_NT_CALLBACK_DRIVER=0, NDIS_NT_CALLBACK_POWER_STATE=1,
+                               NDIS_NT_CALLBACK_SET_SYSTEM_TIME=2, NDIS_NT_CALLBACK_PROCESSOR_ADD=3 };
+/* \Callback\PowerState Argument1 values (wdm.h PO_CB_*). */
+#define NDIS_NT_PO_CB_AC_STATUS 1u
+#define NDIS_NT_PO_CB_SYSTEM_STATE_LOCK 3u
+enum ndis_nt_deferred_kind { NDIS_NT_DEFERRED_FREE=0, NDIS_NT_DEFERRED_WORK=1, NDIS_NT_DEFERRED_NOTIFY=2 };
+enum ndis_nt_deferred_state { NDIS_NT_DEFERRED_PENDING=1, NDIS_NT_DEFERRED_QUEUED=2, NDIS_NT_DEFERRED_RUNNING=3 };
 struct ndis_nt_string { uint16_t length,maximum; uint32_t buffer; };
 struct ndis_nt_mdl32 {
     uint32_t next;
@@ -34,13 +48,32 @@ struct ndis_nt_ops {
      * exclusion, with cancellation and absolute monotonic deadline. */
     bool (*wait)(void *,bool (*predicate)(void *),void *,uint64_t deadline);
     void (*wake)(void *);
+    /* Optional: PASSIVE work and INLINE callback-notification calls, and the
+     * kernel-owned result of an INLINE call. Absent: those services fault. */
+    int (*call)(void *,enum ndis_host_kind,uint32_t function,unsigned argc,const uint32_t *,uint32_t *token);
+    int (*result)(void *,uint32_t token,uint32_t *value);
+    /* Optional: the time of day KeQuerySystemTime reports (NT epoch), even
+     * while system_time is withheld from absolute timers. 0: unknown. */
+    uint64_t (*time_of_day)(void *);
+};
+struct ndis_nt_callback {
+    uint32_t address,references;
+    uint16_t name[NDIS_NT_CALLBACK_NAME];
+    uint8_t units,system;
+    bool multiple,permanent,live;
+};
+struct ndis_nt_registration { uint32_t address,object,function,context,sequence; bool live; };
+struct ndis_nt_deferred {
+    uint32_t function,arguments[3],token,item,registration,serial;
+    uint8_t kind,state,argc;
 };
 struct ndis_nt_runtime {
     struct ndis_user_host *host;
     struct ndis_nt_ops ops;
     uint32_t arena,bytes,pin_offset;
     struct mm_pin pin; /* allocator's original token, never user-supplied */
-    struct { uint32_t address,bytes,tag; bool paged,live; } allocation[NDIS_NT_ALLOCS];
+    /* host: an object identity the driver may not free as pool memory. */
+    struct { uint32_t address,bytes,tag; bool paged,live,host; } allocation[NDIS_NT_ALLOCS];
     struct { uint32_t address,holder; uint8_t old_irql; bool initialized,held,dpc; } lock[NDIS_NT_OBJECTS];
     struct { uint32_t address,callback,context,token,running_token; bool live,queued; } dpc[NDIS_NT_OBJECTS];
     struct { uint32_t address; int32_t count,limit; bool live,notification; } event[NDIS_NT_OBJECTS];
@@ -56,7 +89,15 @@ struct ndis_nt_runtime {
         unsigned count;
         uint64_t due;
         bool active,parked,ready,all,boolean_result,delay;
+        /* ExNotifyCallback: registrations called in order, one INLINE call
+         * at a time at the caller's IRQL, the caller parked meanwhile. */
+        bool notify;
+        uint32_t notify_object,notify_arguments[2],notify_sequence,notify_call;
     } wait[NDIS_HOST_DEPTH];
+    struct ndis_nt_callback callback[NDIS_NT_CALLBACKS];
+    struct ndis_nt_registration registration[NDIS_NT_REGISTRATIONS];
+    struct ndis_nt_deferred deferred[NDIS_NT_DEFERRED];
+    uint32_t registration_sequence,deferred_serial;
 };
 int ndis_nt_init(struct ndis_nt_runtime *,struct ndis_user_host *,const struct ndis_nt_ops *,
                   uint32_t arena,uint32_t bytes,const struct mm_pin *,uint32_t pin_offset);
@@ -97,4 +138,29 @@ int ndis_nt_dma_start(struct ndis_nt_runtime *,unsigned index,uint32_t mdl,enum 
                        struct ndis_nt_segment *,unsigned *count);
 int ndis_nt_dma_complete(struct ndis_nt_runtime *,unsigned index,uint32_t generation,uint32_t ticket);
 int ndis_nt_dma_release(struct ndis_nt_runtime *);
+/* ExCreateCallback: returns an NTSTATUS; writes the object to output only on
+ * success. Names are host-local except the system objects. */
+uint32_t ndis_nt_callback_create(struct ndis_nt_runtime *,uint32_t output,uint32_t attributes,bool create,bool multiple);
+/* ExRegisterCallback: registration address, 0 for an ordinary refusal. */
+uint32_t ndis_nt_callback_register(struct ndis_nt_runtime *,uint32_t object,uint32_t function,uint32_t context);
+int ndis_nt_callback_unregister(struct ndis_nt_runtime *,uint32_t registration);
+/* ExNotifyCallback: 0 when no routine is registered, NDIS_NT_PENDING when the
+ * calling continuation parks until every registration has returned. */
+uint32_t ndis_nt_callback_notify(struct ndis_nt_runtime *,uint32_t object,uint32_t argument1,uint32_t argument2);
+/* ObfReferenceObject/ObfDereferenceObject on an object this host issued. */
+int ndis_nt_object_reference(struct ndis_nt_runtime *,uint32_t object,bool add,uint32_t *count);
+/* Kernel producer: every registration on a system object is called at
+ * PASSIVE_LEVEL with (context, argument1, argument2), in registration order.
+ * Returns the number queued, or -1 after a contained fault. */
+int ndis_nt_callback_system(struct ndis_nt_runtime *,unsigned system,uint32_t argument1,uint32_t argument2);
+/* True when no system notification is pending, queued or running. */
+bool ndis_nt_callback_idle(const struct ndis_nt_runtime *);
+/* NdisScheduleWorkItem: Routine(WorkItem, Context) at PASSIVE_LEVEL. */
+int ndis_nt_work_schedule(struct ndis_nt_runtime *,uint32_t item);
+/* Host-owned pool memory (object identities, NdisOpenFile contents): the
+ * driver can read it but NdisFreeMemory/ExFreePool on it is a fault. */
+uint32_t ndis_nt_host_pool(struct ndis_nt_runtime *,uint32_t bytes,uint32_t tag);
+void ndis_nt_host_free(struct ndis_nt_runtime *,uint32_t address);
+/* A void foreign call (NT DPC, work item, notification) returned. */
+bool ndis_nt_void_done(struct ndis_nt_runtime *,uint32_t token);
 #endif

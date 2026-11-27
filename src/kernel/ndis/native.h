@@ -48,6 +48,8 @@ struct ndis_native {
     struct ndis_nt_runtime nt;
     struct ndis_nt_services services;
     struct kwait nt_wait;
+    /* Last AC line state delivered to \\Callback\\PowerState (PO_CB_AC_STATUS). */
+    bool ac_known,ac_online;
     struct ndis_miniport miniport;
     struct ndis_services ndis;
     struct netif *netif;
@@ -70,6 +72,10 @@ int ndis_native_irq_bind(struct ndis_native *,uint32_t isr,uint32_t dpc);
 int ndis_native_irq_unbind(struct ndis_native *);
 int ndis_native_miniport_init(struct ndis_native *);
 int ndis_native_take_result(struct ndis_native *,uint32_t generation,uint32_t token,uint32_t *result);
+/* \\Callback\\PowerState producer (task context, bounded): every live host's
+ * registrations are called with (PO_CB_SYSTEM_STATE_LOCK, entering_s0) before
+ * CiukiOS leaves S0 (standby, shutdown, restart) and after it re-enters S0. */
+void ndis_power_state_change(bool entering_s0);
 unsigned ndis_native_pci_read(struct ndis_native *,unsigned offset,void *,unsigned bytes);
 unsigned ndis_native_pci_write(struct ndis_native *,unsigned offset,const void *,unsigned bytes);
 /* Function-local command/status operations with verified write readback. */

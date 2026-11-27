@@ -64,6 +64,19 @@ static const struct ndis_export exports[] = {
     U("HAL.DLL","WRITE_PORT_UCHAR",8,NDIS_ABI_STDCALL),
     U("HAL.DLL","WRITE_PORT_ULONG",8,NDIS_ABI_STDCALL),
     U("HAL.DLL","WRITE_PORT_USHORT",8,NDIS_ABI_STDCALL),
+    /* fx-ndis round 10 (nt_services.c operations 41-52). */
+    U("NTOSKRNL.EXE","ExCreateCallback",16,NDIS_ABI_STDCALL),
+    U("NTOSKRNL.EXE","ExRegisterCallback",12,NDIS_ABI_STDCALL),
+    U("NTOSKRNL.EXE","ExUnregisterCallback",4,NDIS_ABI_STDCALL),
+    U("NTOSKRNL.EXE","ExNotifyCallback",12,NDIS_ABI_STDCALL),
+    U("NTOSKRNL.EXE","ObfReferenceObject",0,NDIS_ABI_FASTCALL),
+    U("NTOSKRNL.EXE","ObfDereferenceObject",0,NDIS_ABI_FASTCALL),
+    U("NTOSKRNL.EXE","strncmp",0,NDIS_ABI_CDECL),
+    U("NTOSKRNL.EXE","wcslen",0,NDIS_ABI_CDECL),
+    U("NTOSKRNL.EXE","ZwOpenSection",12,NDIS_ABI_STDCALL),
+    U("NTOSKRNL.EXE","ZwMapViewOfSection",40,NDIS_ABI_STDCALL),
+    U("NTOSKRNL.EXE","ZwUnmapViewOfSection",8,NDIS_ABI_STDCALL),
+    U("NTOSKRNL.EXE","ZwPowerInformation",20,NDIS_ABI_STDCALL),
 };
 #undef S
 #undef F

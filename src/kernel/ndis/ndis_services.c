@@ -3,6 +3,7 @@
  * SPDX-License-Identifier: GPL-2.0-only */
 #include "ndis_services.h"
 #include <ciuki/kernel.h>
+#include <ciuki/abi.h>
 #include <stddef.h>
 #include "../../../sdk/private/system_ansi.h"
 #include "../../../sdk/private/ndis_names.h"
@@ -274,6 +275,60 @@ static uint32_t read_configuration(struct ndis_services *s,const uint32_t *a)
     if(!wr(s,at,value,12) || !wr(s,at+16,converted.data,converted.bytes)) return NDIS_FAILURE;
     output(s,a[1],at);output(s,a[0],NDIS_SUCCESS);return 0;
 }
+/* NdisOpenFile (Microsoft; ReactOS misc.c prefixes \\SystemRoot\\System32\\
+ * Drivers\\ and reads the whole file at open): counted name, components
+ * below the drivers directory only, whole contents in host-owned pool. */
+static int file_slot(struct ndis_services *s,uint32_t handle)
+{ for(unsigned i=0;i<NDIS_FILES;i++) if(s->file[i].handle && s->file[i].handle==handle) return (int)i;return -1; }
+static bool file_name(const uint16_t *text,unsigned units,char *out,unsigned capacity)
+{
+    unsigned component=0;
+    if(!units || units>=capacity) return false;
+    for(unsigned i=0;i<=units;i++) {
+        unsigned c=i<units?text[i]:'\\';
+        if(c=='\\') {
+            if(!component || (component==1 && out[i-1]=='.') || (component==2 && out[i-1]=='.' && out[i-2]=='.')) return false;
+            component=0;
+        } else {
+            if(c<0x20 || c>0x7e || c=='/' || c==':' || c=='*' || c=='?' || c=='"' || c=='<' || c=='>' || c=='|' ||
+               ++component>63) return false;
+        }
+        if(i<units) out[i]=(char)c;
+    }
+    out[units]=0;return true;
+}
+static uint32_t open_file(struct ndis_services *s,const uint32_t *a)
+{
+    struct ndis_nt_runtime *r=s->miniport->nt;struct ndis_nt_string text;uint16_t units[200];char name[201];
+    if(r->host->irql) return fault(s,"ndis-file-irql");
+    if(!rd(s,a[3],&text,8) || (text.length&1) || text.length>text.maximum ||
+       (text.length && text.length<=sizeof(units) && !rd(s,text.buffer,units,text.length))) return fault(s,"ndis-file-name");
+    uint32_t status=NDIS_FILE_NOT_FOUND,handle=0,size=0;
+    unsigned slot=0;while(slot<NDIS_FILES && s->file[slot].handle) slot++;
+    if(text.length>sizeof(units) || !file_name(units,text.length/2,name,sizeof(name)) || !s->ops.file) status=NDIS_FILE_NOT_FOUND;
+    else if(slot==NDIS_FILES) status=NDIS_RESOURCES;
+    else {
+        int e=s->ops.file(s->ops.context,name,0,NULL,0,&size);
+        if(e) status=e==-ENOENT?NDIS_FILE_NOT_FOUND:NDIS_ERROR_READING_FILE;
+        else if(!size) status=NDIS_ERROR_READING_FILE;
+        else if(size>NDIS_FILE_LIMIT) status=NDIS_RESOURCES;
+        else {
+            uint32_t buffer=ndis_nt_host_pool(r,size,0x6946644e),id=buffer?ndis_nt_host_pool(r,8,0x6846644e):0;
+            status=id?NDIS_SUCCESS:NDIS_RESOURCES;
+            uint8_t chunk[256];
+            for(uint32_t at=0;!status && at<size;) {
+                uint32_t n=size-at>sizeof(chunk)?(uint32_t)sizeof(chunk):size-at,again=0;
+                if(s->ops.file(s->ops.context,name,at,chunk,n,&again) || again!=size) status=NDIS_ERROR_READING_FILE;
+                else if(!wr(s,buffer+at,chunk,n)) return NDIS_FAILURE;
+                at+=n;
+            }
+            if(status) { if(buffer) ndis_nt_host_free(r,buffer);if(id) ndis_nt_host_free(r,id);size=0; }
+            else { s->file[slot].handle=handle=id;s->file[slot].buffer=buffer;s->file[slot].bytes=size;s->file[slot].mapped=false; }
+        }
+    }
+    if(output(s,a[1],handle) || output(s,a[2],status?0:size)) return NDIS_FAILURE;
+    return output(s,a[0],status);
+}
 uint32_t ndis_service(struct ndis_services *s,uint32_t op,uint32_t arguments)
 {
     if(!live(s)) return NDIS_FAILURE;
@@ -440,6 +495,68 @@ uint32_t ndis_service(struct ndis_services *s,uint32_t op,uint32_t arguments)
         entry[0]=a[0];entry[1]=list[1];uint32_t previous=list[1]==a[0]?0:list[1];
         output(s,list[1],a[1]);output(s,a[0]+4,a[1]);wr(s,a[1],entry,8);
         if(!ndis_nt_unlock(r,a[2],false,old)) return NDIS_FAILURE;return previous;
+    }
+    case NDIS_OP_NdisInterlockedInsertHeadList: {
+        /* ExInterlockedInsertHeadList: the previous first entry, or NULL
+         * for an empty list; both neighbours' links are validated first. */
+        uint32_t list[2],first[2],entry[2];
+        if(!ndis_nt_lock(r,a[2],false,&old) || !rd(s,a[0],list,8) || !rd(s,list[0],first,8) || first[1]!=a[0])
+            return fault(s,"ndis-list-state");
+        entry[0]=list[0];entry[1]=a[0];uint32_t previous=list[0]==a[0]?0:list[0];
+        if(!wr(s,a[1],entry,8) || output(s,list[0]+4,a[1]) || output(s,a[0],a[1]) ||
+           !ndis_nt_unlock(r,a[2],false,old)) return NDIS_FAILURE;
+        return previous;
+    }
+    case NDIS_OP_NdisInterlockedRemoveHeadList: {
+        /* ExInterlockedRemoveHeadList: NULL when empty; the removed entry's
+         * own links are left as Windows leaves them. */
+        uint32_t list[2],entry[2],next[2];
+        if(!ndis_nt_lock(r,a[1],false,&old) || !rd(s,a[0],list,8)) return fault(s,"ndis-list-state");
+        uint32_t removed=0;
+        if(list[0]!=a[0]) {
+            removed=list[0];
+            if(!rd(s,removed,entry,8) || entry[1]!=a[0] || !rd(s,entry[0],next,8) || next[1]!=removed)
+                return fault(s,"ndis-list-state");
+            if(output(s,a[0],entry[0]) || output(s,entry[0]+4,a[0])) return NDIS_FAILURE;
+        }
+        return ndis_nt_unlock(r,a[1],false,old)?removed:NDIS_FAILURE;
+    }
+    case NDIS_OP_NdisGetCurrentSystemTime: {
+        /* KeQuerySystemTime: 100 ns units since 1601-01-01 UTC. */
+        uint64_t now=r->ops.time_of_day?r->ops.time_of_day(r->ops.context):0;
+        if(!now && r->ops.system_time) now=r->ops.system_time(r->ops.context);
+        uint32_t value[2]={(uint32_t)now,(uint32_t)(now>>32)};
+        return wr(s,a[0],value,8)?0:NDIS_FAILURE;
+    }
+    case NDIS_OP_NdisScheduleWorkItem:
+        /* Always NDIS_STATUS_SUCCESS (Microsoft); a malformed item faults. */
+        return ndis_nt_work_schedule(r,a[0])?NDIS_SUCCESS:NDIS_FAILURE;
+    case NDIS_OP_NdisOpenFile:return open_file(s,a);
+    case NDIS_OP_NdisMapFile: {
+        int i=file_slot(s,a[2]);
+        if(i<0 || r->host->irql>2) return fault(s,"ndis-file-handle");
+        if(s->file[i].mapped) return output(s,a[0],NDIS_ALREADY_MAPPED);
+        if(output(s,a[1],s->file[i].buffer)) return NDIS_FAILURE;
+        s->file[i].mapped=true;return output(s,a[0],NDIS_SUCCESS);
+    }
+    case NDIS_OP_NdisUnmapFile: {
+        int i=file_slot(s,a[0]);
+        if(i<0 || r->host->irql) return fault(s,"ndis-file-handle");
+        s->file[i].mapped=false;return 0;
+    }
+    case NDIS_OP_NdisCloseFile: {
+        int i=file_slot(s,a[0]);
+        if(i<0 || r->host->irql) return fault(s,"ndis-file-handle");
+        ndis_nt_host_free(r,s->file[i].buffer);ndis_nt_host_free(r,s->file[i].handle);
+        memset(&s->file[i],0,sizeof(s->file[i]));return 0;
+    }
+    case NDIS_OP_NdisIMGetCurrentPacketStack: {
+        /* One location per host descriptor, zeroed when allocated: a
+         * miniport sees no IMReserved state from a driver above it. */
+        uint32_t stack=ndis_mp_packet_stack(m,a[0],object_index(s,a[0],true)>=0);
+        uint8_t remaining=1;
+        if(!stack) return fault(s,"ndis-packet-stack");
+        return wr(s,a[1],&remaining,1)?stack:NDIS_FAILURE;
     }
     case NDIS_OP_NdisMAllocateMapRegisters:
         return a[0]==m->adapter && m->attributes_set && (m->attributes&NDIS_BUS_MASTER) && !a[1] &&

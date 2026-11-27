@@ -36,8 +36,12 @@ void ndis_nt_stop(struct ndis_nt_runtime *r)
         if(r->dpc[i].queued) (void)r->ops.cancel(r->ops.context,r->dpc[i].token);
         r->dpc[i].queued=false;r->dpc[i].running_token=0;r->timer[i].armed=false;r->lock[i].held=false;
     }
+    for(unsigned i=0;i<NDIS_NT_DEFERRED;i++) {
+        if(r->deferred[i].state==NDIS_NT_DEFERRED_QUEUED) (void)r->ops.cancel(r->ops.context,r->deferred[i].token);
+        r->deferred[i]=(struct ndis_nt_deferred){0};
+    }
     r->irql_depth=0;r->host->irql=0;r->host->synchronized=false;r->ops.wake(r->ops.context);
-    for(unsigned i=0;i<NDIS_HOST_DEPTH;i++) r->wait[i].active=false;
+    for(unsigned i=0;i<NDIS_HOST_DEPTH;i++) { r->wait[i].active=false;r->wait[i].notify=false; }
     /* Pool/MDL and original ledger pins deliberately survive quarantine. */
 }
 int ndis_nt_raise(struct ndis_nt_runtime *r,uint8_t level,uint8_t *old)
@@ -115,6 +119,7 @@ uint32_t ndis_nt_pool(struct ndis_nt_runtime *r,uint32_t type,uint32_t bytes,uin
         if(conflict) { offset=next;continue; }
         r->allocation[slot].address=r->arena+offset;r->allocation[slot].bytes=bytes;
         r->allocation[slot].tag=tag;r->allocation[slot].paged=type==1;r->allocation[slot].live=true;
+        r->allocation[slot].host=false;
         return r->arena+offset;
     }
     return 0;
@@ -125,7 +130,7 @@ int ndis_nt_free(struct ndis_nt_runtime *r,uint32_t address)
 {
     if(!live(r)) return 0;
     int i=allocation(r,address);
-    if(i<0 || r->host->irql>2 || (r->allocation[i].paged && r->host->irql>1)) return bad(r,"nt-pool-free");
+    if(i<0 || r->allocation[i].host || r->host->irql>2 || (r->allocation[i].paged && r->host->irql>1)) return bad(r,"nt-pool-free");
     for(unsigned j=0;j<NDIS_NT_OBJECTS;j++) if(r->mdl[j].live &&
         (r->mdl[j].address==address || extent(r->mdl[j].buffer,r->mdl[j].bytes,address,r->allocation[i].bytes)))
         return bad(r,"nt-pool-mdl-still-owned");
@@ -163,9 +168,14 @@ int ndis_nt_dpc_remove(struct ndis_nt_runtime *r,uint32_t object)
     return bad(r,"nt-dpc-uninitialized");
 }
 void ndis_nt_dpc_started(struct ndis_nt_runtime *r,uint32_t token)
-{ if(r) for(unsigned i=0;i<NDIS_NT_OBJECTS;i++) if(r->dpc[i].queued && r->dpc[i].token==token) {
-    r->dpc[i].queued=false;r->dpc[i].running_token=token;
-} }
+{
+    if(!r || !token) return;
+    for(unsigned i=0;i<NDIS_NT_OBJECTS;i++) if(r->dpc[i].queued && r->dpc[i].token==token) {
+        r->dpc[i].queued=false;r->dpc[i].running_token=token;
+    }
+    for(unsigned i=0;i<NDIS_NT_DEFERRED;i++)
+        if(r->deferred[i].state==NDIS_NT_DEFERRED_QUEUED && r->deferred[i].token==token) r->deferred[i].state=NDIS_NT_DEFERRED_RUNNING;
+}
 int ndis_nt_event_init(struct ndis_nt_runtime *r,uint32_t object,bool notification,int32_t count,int32_t limit)
 {
     if(!live(r) || !object || count<0 || count>limit || limit<1) return bad(r,"nt-event-state");
@@ -222,7 +232,7 @@ static void poll_waits(struct ndis_nt_runtime *r)
 {
     if(!live(r)) return;
     for(unsigned d=0;d<NDIS_HOST_DEPTH;d++) {
-        if(!r->wait[d].active || r->wait[d].ready) continue;
+        if(!r->wait[d].active || r->wait[d].ready || r->wait[d].notify) continue;
         unsigned signaled=0,first=NDIS_NT_OBJECTS;
         for(unsigned j=0;j<r->wait[d].count;j++) {
             int i=event_index(r,r->wait[d].object[j]);
@@ -286,11 +296,13 @@ int ndis_nt_wait_park(struct ndis_nt_runtime *r,struct trap_frame *tf)
     if(!r->wait[d].active || r->wait[d].parked) return 0;
     r->wait[d].frame=*tf;r->wait[d].parked=true;return 1;
 }
+static int notify_resume(struct ndis_nt_runtime *,unsigned,struct trap_frame *);
 int ndis_nt_wait_resume(struct ndis_nt_runtime *r,struct trap_frame *tf)
 {
     if(!live(r) || !tf || !r->host->depth) return 0;
     unsigned d=r->host->depth-1;
     if(!r->wait[d].active || !r->wait[d].parked) return 0;
+    if(r->wait[d].notify) return notify_resume(r,d,tf);
     poll_waits(r);
     if(!r->wait[d].ready) return -1;
     if(r->wait[d].generation!=r->host->generation || r->wait[d].token!=r->host->active[d].token) {
@@ -343,10 +355,12 @@ int ndis_nt_timer_cancel(struct ndis_nt_runtime *r,uint32_t object,bool *previou
     }
     return bad(r,"nt-timer-object");
 }
+static void deferred_pump(struct ndis_nt_runtime *);
 void ndis_nt_poll(struct ndis_nt_runtime *r)
 {
     if(!live(r)) return;
     poll_waits(r);
+    deferred_pump(r);
     uint64_t now=r->ops.now(r->ops.context);
     for(unsigned i=0;i<NDIS_NT_OBJECTS;i++) if(r->timer[i].armed && now>=r->timer[i].due) {
         uint64_t period=r->timer[i].period;r->timer[i].armed=period && now<=UINT64_MAX-period;
@@ -508,4 +522,282 @@ int ndis_nt_dma_release(struct ndis_nt_runtime *r)
     if(!live(r) || r->host->irql) return 0;
     for(unsigned i=0;i<r->map_registers;i++) if(r->dma[i].active) return 0;
     r->map_registers=0;return 1;
+}
+
+/* NT callback objects: Microsoft ExCreateCallback, ExRegisterCallback,
+ * ExUnregisterCallback, ExNotifyCallback and "Using a System-Defined Callback
+ * Object"; ReactOS ntoskrnl/ex/callback.c for the open/create split. Objects
+ * and registrations are host pool identities, never kernel pointers. Names
+ * other than the system objects are local to this isolated host. */
+#define NT_STATUS_UNSUCCESSFUL 0xc0000001u
+#define NT_STATUS_INVALID_HANDLE 0xc0000008u
+#define NT_STATUS_OBJECT_TYPE_MISMATCH 0xc0000024u
+#define NT_STATUS_OBJECT_NAME_INVALID 0xc0000033u
+#define NT_STATUS_OBJECT_NAME_NOT_FOUND 0xc0000034u
+#define NT_STATUS_OBJECT_PATH_SYNTAX_BAD 0xc000003bu
+#define NT_STATUS_INSUFFICIENT_RESOURCES 0xc000009au
+#define NT_OBJ_VALID 0x7f2u /* OBJ_INHERIT through OBJ_FORCE_ACCESS_CHECK */
+#define NT_OBJ_PERMANENT 0x10u
+#define NT_OBJ_CASE_INSENSITIVE 0x40u
+#define NT_TAG_OBJECT 0x624f6243u /* 'CbOb' */
+#define NT_TAG_REGISTRATION 0x67526243u /* 'CbRg' */
+static const struct { const char *name; uint8_t system; } system_callbacks[]={
+    {"\\Callback\\PowerState",NDIS_NT_CALLBACK_POWER_STATE},
+    {"\\Callback\\SetSystemTime",NDIS_NT_CALLBACK_SET_SYSTEM_TIME},
+    {"\\Callback\\ProcessorAdd",NDIS_NT_CALLBACK_PROCESSOR_ADD},
+};
+uint32_t ndis_nt_host_pool(struct ndis_nt_runtime *r,uint32_t bytes,uint32_t tag)
+{
+    uint32_t at=ndis_nt_pool(r,0,bytes,tag);
+    int i=at?allocation(r,at):-1;
+    if(i<0) return 0;
+    r->allocation[i].host=true;return at;
+}
+void ndis_nt_host_free(struct ndis_nt_runtime *r,uint32_t at)
+{ int i=r?allocation(r,at):-1;if(i>=0 && r->allocation[i].host) r->allocation[i].live=false; }
+static uint32_t identity(struct ndis_nt_runtime *r,uint32_t tag)
+{
+    uint32_t at=ndis_nt_host_pool(r,16,tag);
+    uint8_t zero[16]={0};
+    if(at && !write_mem(r,at,zero,sizeof(zero))) { ndis_nt_host_free(r,at);return 0; }
+    return at;
+}
+static void identity_release(struct ndis_nt_runtime *r,uint32_t at) { ndis_nt_host_free(r,at); }
+static bool units_equal(const uint16_t *a,unsigned an,const uint16_t *b,unsigned bn,bool fold)
+{
+    if(an!=bn) return false;
+    for(unsigned i=0;i<an;i++) {
+        uint16_t x=a[i],y=b[i];
+        if(fold) { x=cu_unicode_upper(x);y=cu_unicode_upper(y); }
+        if(x!=y) return false;
+    }
+    return true;
+}
+static unsigned ascii_units(const char *text,uint16_t *out)
+{ unsigned n=0;while(text[n] && n<NDIS_NT_CALLBACK_NAME) { out[n]=(uint8_t)text[n];n++; }return n; }
+static int callback_index(const struct ndis_nt_runtime *r,uint32_t object)
+{
+    for(unsigned i=0;i<NDIS_NT_CALLBACKS;i++) if(r->callback[i].live && r->callback[i].address==object) return (int)i;
+    return -1;
+}
+static int registration_index(const struct ndis_nt_runtime *r,uint32_t address)
+{
+    for(unsigned i=0;i<NDIS_NT_REGISTRATIONS;i++) if(r->registration[i].live && r->registration[i].address==address) return (int)i;
+    return -1;
+}
+static void callback_release(struct ndis_nt_runtime *r,unsigned i)
+{
+    if(r->callback[i].references || r->callback[i].permanent) return;
+    identity_release(r,r->callback[i].address);r->callback[i]=(struct ndis_nt_callback){0};
+}
+uint32_t ndis_nt_callback_create(struct ndis_nt_runtime *r,uint32_t output,uint32_t attributes,bool create,bool multiple)
+{
+    if(!live(r)) return NDIS_NT_CANCELLED;
+    uint32_t oa[6];struct ndis_nt_string name;uint16_t text[NDIS_NT_CALLBACK_NAME];
+    if(r->host->irql>1 || !read_mem(r,attributes,oa,sizeof(oa))) { bad(r,"nt-callback-create");return NDIS_NT_INVALID; }
+    if(oa[0]!=24 || (oa[3]&~NT_OBJ_VALID)) return NDIS_NT_INVALID;
+    if(oa[1]) return NT_STATUS_INVALID_HANDLE; /* this host issues no directory handles */
+    if(!oa[2]) return NT_STATUS_UNSUCCESSFUL; /* unnamed callback objects are not permitted */
+    if(!read_mem(r,oa[2],&name,8) || (name.length&1) || name.length>name.maximum) { bad(r,"nt-callback-name");return NDIS_NT_INVALID; }
+    unsigned units=name.length/2;
+    if(!units) return NT_STATUS_OBJECT_NAME_INVALID;
+    if(units>NDIS_NT_CALLBACK_NAME) return create?NT_STATUS_INSUFFICIENT_RESOURCES:NT_STATUS_OBJECT_NAME_NOT_FOUND;
+    if(!read_mem(r,name.buffer,text,name.length)) { bad(r,"nt-callback-name");return NDIS_NT_INVALID; }
+    if(text[0]!='\\') return NT_STATUS_OBJECT_PATH_SYNTAX_BAD;
+    for(unsigned i=0;i<units;i++)
+        if(!text[i] || (text[i]=='\\' && (i+1==units || text[i+1]=='\\'))) return NT_STATUS_OBJECT_NAME_INVALID;
+    bool fold=(oa[3]&NT_OBJ_CASE_INSENSITIVE)!=0;
+    uint16_t known[NDIS_NT_CALLBACK_NAME];
+    unsigned n=ascii_units("\\Callback",known);
+    if(units_equal(text,units,known,n,fold)) return NT_STATUS_OBJECT_TYPE_MISMATCH; /* a directory */
+    int found=-1;uint8_t system=NDIS_NT_CALLBACK_DRIVER;
+    for(unsigned i=0;i<sizeof(system_callbacks)/sizeof(system_callbacks[0]);i++) {
+        n=ascii_units(system_callbacks[i].name,known);
+        if(units_equal(text,units,known,n,fold)) { system=system_callbacks[i].system;break; }
+    }
+    for(unsigned i=0;i<NDIS_NT_CALLBACKS && found<0;i++) if(r->callback[i].live &&
+        (system?r->callback[i].system==system:
+         !r->callback[i].system && units_equal(text,units,r->callback[i].name,r->callback[i].units,fold))) found=(int)i;
+    if(found<0) {
+        if(!create && !system) return NT_STATUS_OBJECT_NAME_NOT_FOUND;
+        unsigned slot=0;while(slot<NDIS_NT_CALLBACKS && r->callback[slot].live) slot++;
+        uint32_t at=slot<NDIS_NT_CALLBACKS?identity(r,NT_TAG_OBJECT):0;
+        if(!at) return live(r)?NT_STATUS_INSUFFICIENT_RESOURCES:NDIS_NT_CANCELLED;
+        struct ndis_nt_callback *c=&r->callback[slot];
+        *c=(struct ndis_nt_callback){.address=at,.system=system,.live=true,
+            /* System objects are permanent and accept every registration. */
+            .multiple=system?true:multiple,.permanent=system || (oa[3]&NT_OBJ_PERMANENT)};
+        if(system) c->units=(uint8_t)ascii_units(system_callbacks[system-1].name,c->name);
+        else { memcpy(c->name,text,units*2);c->units=(uint8_t)units; }
+        found=(int)slot;
+    }
+    struct ndis_nt_callback *c=&r->callback[found];
+    if(c->references==UINT32_MAX) return NT_STATUS_INSUFFICIENT_RESOURCES;
+    if(!write_mem(r,output,&c->address,4)) { callback_release(r,(unsigned)found);bad(r,"nt-callback-output");return NDIS_NT_INVALID; }
+    c->references++;return NDIS_NT_SUCCESS;
+}
+int ndis_nt_object_reference(struct ndis_nt_runtime *r,uint32_t object,bool add,uint32_t *count)
+{
+    int i=live(r)?callback_index(r,object):-1;
+    if(i<0 || !count) return bad(r,"nt-object-not-owned");
+    struct ndis_nt_callback *c=&r->callback[i];
+    if(add) { if(c->references==UINT32_MAX) return bad(r,"nt-object-overflow");c->references++; }
+    else { if(!c->references) return bad(r,"nt-object-underflow");c->references--; }
+    *count=c->references;callback_release(r,(unsigned)i);return 1;
+}
+uint32_t ndis_nt_callback_register(struct ndis_nt_runtime *r,uint32_t object,uint32_t function,uint32_t context)
+{
+    if(!live(r)) return 0;
+    int c=callback_index(r,object);
+    if(c<0 || r->host->irql>2 || !ntimage_executable(r->host->image,function)) { bad(r,"nt-callback-register");return 0; }
+    unsigned slot=NDIS_NT_REGISTRATIONS;
+    for(unsigned i=0;i<NDIS_NT_REGISTRATIONS;i++) {
+        if(r->registration[i].live && r->registration[i].object==object && !r->callback[c].multiple) return 0;
+        if(!r->registration[i].live && slot==NDIS_NT_REGISTRATIONS) slot=i;
+    }
+    if(slot==NDIS_NT_REGISTRATIONS || r->callback[c].references==UINT32_MAX || r->registration_sequence==UINT32_MAX) return 0;
+    uint32_t at=identity(r,NT_TAG_REGISTRATION);
+    if(!at) return 0;
+    r->registration[slot]=(struct ndis_nt_registration){at,object,function,context,++r->registration_sequence,true};
+    r->callback[c].references++;return at;
+}
+int ndis_nt_callback_unregister(struct ndis_nt_runtime *r,uint32_t address)
+{
+    int i=live(r)?registration_index(r,address):-1;
+    if(i<0 || r->host->irql>2) return bad(r,"nt-callback-unregister");
+    /* ExUnregisterCallback waits for a routine in progress. A routine still
+     * running in this single host thread could never finish: a self-wait. */
+    for(unsigned d=0;d<NDIS_HOST_DEPTH;d++) if(r->wait[d].active && r->wait[d].notify &&
+        r->wait[d].notify_object==r->registration[i].object && r->wait[d].notify_sequence==r->registration[i].sequence)
+        return bad(r,"nt-callback-unregister-busy");
+    for(unsigned j=0;j<NDIS_NT_DEFERRED;j++) {
+        struct ndis_nt_deferred *e=&r->deferred[j];
+        if(e->kind!=NDIS_NT_DEFERRED_NOTIFY || e->registration!=address) continue;
+        if(e->state==NDIS_NT_DEFERRED_RUNNING) return bad(r,"nt-callback-unregister-busy");
+        if(e->state==NDIS_NT_DEFERRED_QUEUED && !r->ops.cancel(r->ops.context,e->token)) return bad(r,"nt-callback-cancel");
+        *e=(struct ndis_nt_deferred){0};
+    }
+    int c=callback_index(r,r->registration[i].object);
+    if(c<0 || !r->callback[c].references) return bad(r,"nt-callback-object-lost");
+    identity_release(r,address);r->registration[i]=(struct ndis_nt_registration){0};
+    r->callback[c].references--;callback_release(r,(unsigned)c);return 1;
+}
+/* Next live registration of object after sequence, in registration order. */
+static int next_registration(const struct ndis_nt_runtime *r,uint32_t object,uint32_t after)
+{
+    int best=-1;
+    for(unsigned i=0;i<NDIS_NT_REGISTRATIONS;i++) if(r->registration[i].live && r->registration[i].object==object &&
+        r->registration[i].sequence>after && (best<0 || r->registration[i].sequence<r->registration[best].sequence)) best=(int)i;
+    return best;
+}
+static int notify_call(struct ndis_nt_runtime *r,unsigned d,int i)
+{
+    uint32_t args[3]={r->registration[i].context,r->wait[d].notify_arguments[0],r->wait[d].notify_arguments[1]},token=0;
+    if(!r->ops.call || !r->ops.call(r->ops.context,NDIS_HOST_INLINE,r->registration[i].function,3,args,&token) || !token)
+        return bad(r,"nt-callback-notify-queue");
+    r->wait[d].notify_sequence=r->registration[i].sequence;r->wait[d].notify_call=token;
+    r->host->inline_token[d]=token;return 1;
+}
+uint32_t ndis_nt_callback_notify(struct ndis_nt_runtime *r,uint32_t object,uint32_t argument1,uint32_t argument2)
+{
+    if(!live(r)) return NDIS_NT_CANCELLED;
+    if(callback_index(r,object)<0 || r->host->irql>2 || !r->host->depth || !r->ops.call || !r->ops.result) {
+        bad(r,"nt-callback-notify");return NDIS_NT_INVALID;
+    }
+    int first=next_registration(r,object,0);
+    if(first<0) return NDIS_NT_SUCCESS;
+    unsigned d=r->host->depth-1;
+    if(r->wait[d].active || r->host->inline_token[d]) { bad(r,"nt-callback-notify-reentry");return NDIS_NT_INVALID; }
+    memset(&r->wait[d],0,sizeof(r->wait[d]));
+    r->wait[d].notify=true;r->wait[d].notify_object=object;
+    r->wait[d].notify_arguments[0]=argument1;r->wait[d].notify_arguments[1]=argument2;
+    r->wait[d].token=r->host->active[d].token;r->wait[d].generation=r->host->generation;
+    if(!notify_call(r,d,first)) return NDIS_NT_INVALID;
+    r->wait[d].active=true;return NDIS_NT_PENDING;
+}
+static int notify_resume(struct ndis_nt_runtime *r,unsigned d,struct trap_frame *tf)
+{
+    uint32_t value;
+    if(!r->ops.result || !r->ops.result(r->ops.context,r->wait[d].notify_call,&value)) return -1;
+    r->host->inline_token[d]=0;
+    if(r->wait[d].generation!=r->host->generation || r->wait[d].token!=r->host->active[d].token) {
+        bad(r,"nt-wait-generation");return -1;
+    }
+    int next=next_registration(r,r->wait[d].notify_object,r->wait[d].notify_sequence);
+    if(next>=0) { (void)notify_call(r,d,next);return -1; }
+    *tf=r->wait[d].frame;tf->eax=0;tf->edx=0; /* VOID */
+    r->wait[d].active=r->wait[d].notify=false;return 1;
+}
+/* Pending entries enter the bounded host queue in FIFO order; a full queue
+ * leaves them pending for the next poll, never drops or reorders them. */
+static void deferred_pump(struct ndis_nt_runtime *r)
+{
+    for(;;) {
+        int pick=-1;
+        for(unsigned i=0;i<NDIS_NT_DEFERRED;i++) if(r->deferred[i].state==NDIS_NT_DEFERRED_PENDING &&
+            (pick<0 || r->deferred[i].serial<r->deferred[pick].serial)) pick=(int)i;
+        if(pick<0) return;
+        struct ndis_nt_deferred *e=&r->deferred[pick];uint32_t token=0;
+        if(!r->ops.call) { bad(r,"nt-deferred-unsupported");return; }
+        if(!r->ops.call(r->ops.context,NDIS_HOST_PASSIVE,e->function,e->argc,e->arguments,&token) || !token) return;
+        e->token=token;e->state=NDIS_NT_DEFERRED_QUEUED;
+    }
+}
+static struct ndis_nt_deferred *deferred_slot(struct ndis_nt_runtime *r)
+{
+    if(r->deferred_serial==UINT32_MAX) return NULL;
+    for(unsigned i=0;i<NDIS_NT_DEFERRED;i++) if(!r->deferred[i].state) {
+        r->deferred[i]=(struct ndis_nt_deferred){.serial=++r->deferred_serial,.state=NDIS_NT_DEFERRED_PENDING};
+        return &r->deferred[i];
+    }
+    return NULL;
+}
+int ndis_nt_work_schedule(struct ndis_nt_runtime *r,uint32_t item)
+{
+    uint32_t header[2];
+    if(!live(r) || r->host->irql>2 || !r->ops.call || !read_mem(r,item,header,8) ||
+       !ntimage_executable(r->host->image,header[1])) return bad(r,"nt-work-item");
+    /* A queued WORK_QUEUE_ITEM inserted again corrupts the worker list on
+     * Windows; a running one may be queued again by its own routine. */
+    for(unsigned i=0;i<NDIS_NT_DEFERRED;i++) if(r->deferred[i].kind==NDIS_NT_DEFERRED_WORK && r->deferred[i].item==item &&
+        r->deferred[i].state!=NDIS_NT_DEFERRED_RUNNING) return bad(r,"nt-work-item-requeued");
+    struct ndis_nt_deferred *e=deferred_slot(r);
+    if(!e) return bad(r,"nt-work-backlog");
+    e->kind=NDIS_NT_DEFERRED_WORK;e->item=item;e->function=header[1];
+    e->arguments[0]=item;e->arguments[1]=header[0];e->argc=2;
+    deferred_pump(r);return live(r);
+}
+int ndis_nt_callback_system(struct ndis_nt_runtime *r,unsigned system,uint32_t argument1,uint32_t argument2)
+{
+    if(!live(r) || !system) return -1;
+    int c=-1;
+    for(unsigned i=0;i<NDIS_NT_CALLBACKS;i++) if(r->callback[i].live && r->callback[i].system==system) c=(int)i;
+    if(c<0) return 0;
+    int queued=0;
+    for(int i=next_registration(r,r->callback[c].address,0);i>=0;
+        i=next_registration(r,r->callback[c].address,r->registration[i].sequence)) {
+        struct ndis_nt_deferred *e=deferred_slot(r);
+        if(!e) { bad(r,"nt-callback-backlog");return -1; }
+        e->kind=NDIS_NT_DEFERRED_NOTIFY;e->registration=r->registration[i].address;e->function=r->registration[i].function;
+        e->arguments[0]=r->registration[i].context;e->arguments[1]=argument1;e->arguments[2]=argument2;e->argc=3;
+        queued++;
+    }
+    deferred_pump(r);return live(r)?queued:-1;
+}
+bool ndis_nt_callback_idle(const struct ndis_nt_runtime *r)
+{
+    if(!r) return true;
+    for(unsigned i=0;i<NDIS_NT_DEFERRED;i++) if(r->deferred[i].kind==NDIS_NT_DEFERRED_NOTIFY) return false;
+    return true;
+}
+bool ndis_nt_void_done(struct ndis_nt_runtime *r,uint32_t token)
+{
+    if(!r || !token) return false;
+    for(unsigned i=0;i<NDIS_NT_OBJECTS;i++) if(r->dpc[i].running_token==token) { r->dpc[i].running_token=0;return true; }
+    for(unsigned i=0;i<NDIS_NT_DEFERRED;i++) if(r->deferred[i].state==NDIS_NT_DEFERRED_RUNNING && r->deferred[i].token==token) {
+        r->deferred[i]=(struct ndis_nt_deferred){0};
+        if(live(r)) deferred_pump(r);
+        return true;
+    }
+    return false;
 }

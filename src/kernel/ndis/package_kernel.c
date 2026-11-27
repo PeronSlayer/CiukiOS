@@ -151,3 +151,39 @@ int ndis_package_read_file(const struct ndp_manifest *m,unsigned index,void *out
     vfs_table_destroy(&r->table);
  done:desktop_buffer_free(r,sizeof(*r),MM_IO_REQUEST);return ok;
 }
+/* Windows compatibility folder (config/native-layout-folders.json ID 77). */
+#define FOLDER_ID_COMPAT_WINDOWS 77u
+int ndis_package_driver_file(const struct ndp_manifest *m,const char *relative,uint32_t offset,
+                             void *out,uint32_t bytes,uint32_t *size)
+{
+    struct storage *s=storage_get();
+    if(!m || !relative || !size || (bytes && !out) || !ndp_manifest_valid(m) || !s || !s->ready || s->stopped) return -EIO;
+    struct package_reader *r=desktop_buffer_alloc(sizeof(*r),MM_IO_REQUEST);if(!r) return -EIO;
+    memset(r,0,sizeof(*r));int e=-EIO;char path[240];
+    if(vfs_table_init(&s->vfs,&r->table,2)) goto done;
+    const char *package_name=0;
+    bool nested=false;
+    for(const char *c=relative;*c;c++) if(*c=='\\') nested=true;
+    if(!nested) for(unsigned i=0;i<m->file_count;i++) {
+        const char *a=m->files[i].name,*b=relative;
+        while(*a && *b && (*a|32)==(*b|32)) { a++;b++; }
+        if(!*a && !*b) { package_name=m->files[i].name;break; }
+    }
+    char leaf[220];
+    if(package_name) {
+        if(!folder_path(path,sizeof(path),"C:",FOLDER_ID_DRIVERS,m->package) || strlen(path)+strlen(package_name)+2>sizeof(path)) goto close;
+        size_t n=strlen(path);path[n]='\\';memcpy(path+n+1,package_name,strlen(package_name)+1);
+    } else if(ksnprintf(leaf,sizeof(leaf),"SYSTEM32\\DRIVERS\\%s",relative)>=(int)sizeof(leaf) ||
+              !folder_path(path,sizeof(path),"C:",FOLDER_ID_COMPAT_WINDOWS,leaf)) goto close;
+    int fd=vfs_open(&r->table,path,VFS_READ,VFS_DENY_WRITE,0);
+    if(fd<0) { e=fd==-FS_ENOENT || fd==-FS_ENOTDIR?-ENOENT:-EIO;goto close; }
+    uint64_t end=0,position=0;size_t got=0;
+    e=vfs_seek(&r->table,fd,0,VFS_SEEK_END,&end)?-EIO:0;
+    if(!e && end>UINT32_MAX) e=-EIO;
+    if(!e) *size=(uint32_t)end;
+    if(!e && bytes && ((uint64_t)offset+bytes>end || vfs_seek(&r->table,fd,offset,VFS_SEEK_SET,&position) ||
+       vfs_read(&r->table,fd,out,bytes,&got) || got!=bytes)) e=-EIO;
+    if(vfs_close(&r->table,fd)) e=-EIO;
+ close:vfs_table_destroy(&r->table);
+ done:desktop_buffer_free(r,sizeof(*r),MM_IO_REQUEST);return e;
+}

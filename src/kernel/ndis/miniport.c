@@ -150,9 +150,9 @@ int ndis_mp_irq(struct ndis_miniport *m,uint32_t object,uint32_t vector,uint32_t
 uint32_t ndis_mp_packet_alloc(struct ndis_miniport *m,uint32_t pool,unsigned protocol_bytes)
 {
     if(!live(m) || protocol_bytes>128) return 0;
-    uint32_t bytes=NDIS_PACKET_BYTES+(protocol_bytes>16?protocol_bytes-16:0);
+    uint32_t bytes=NDIS_PACKET_BYTES+(protocol_bytes>16?protocol_bytes-16:0)+NDIS_PACKET_STACK_BYTES;
     uint32_t at=alloc(m,bytes);if(!at) return 0;
-    uint8_t data[304]={0};struct ndis_packet32 *p=(struct ndis_packet32 *)(void *)data;
+    uint8_t data[304+NDIS_PACKET_STACK_BYTES]={0};struct ndis_packet32 *p=(struct ndis_packet32 *)(void *)data;
     p->pool=pool;p->oob=(uint16_t)((56+protocol_bytes+7)&~7u);
     if(p->oob<72) p->oob=72;
     p->packet_flags=0xc0; /* NDIS-owned descriptor and allocated OOB */
@@ -165,6 +165,17 @@ int ndis_mp_packet_free(struct ndis_miniport *m,uint32_t packet)
         (m->returns[i].live && m->returns[i].packet==packet)) return 0;
     if(m->transfer.live && m->transfer.packet==packet) return 0;
     return ndis_nt_free(m->nt,packet);
+}
+uint32_t ndis_mp_packet_stack(struct ndis_miniport *m,uint32_t packet,bool driver_object)
+{
+    if(!live(m) || !packet) return 0;
+    bool owned=driver_object || (m->transfer.live && m->transfer.packet==packet);
+    for(unsigned i=0;i<NDIS_RING_SLOTS;i++) if((m->tx[i].live && m->tx[i].packet==packet) ||
+        (m->returns[i].live && m->returns[i].packet==packet)) owned=true;
+    for(unsigned i=0;i<NDIS_NT_ALLOCS;i++) if(m->nt->allocation[i].live && !m->nt->allocation[i].host &&
+        m->nt->allocation[i].address==packet && m->nt->allocation[i].bytes>=NDIS_PACKET_BYTES+NDIS_PACKET_STACK_BYTES)
+        return owned?packet+m->nt->allocation[i].bytes-NDIS_PACKET_STACK_BYTES:0;
+    return 0;
 }
 int ndis_mp_oid(struct ndis_miniport *m,bool set,uint32_t oid,const void *buffer,uint32_t bytes)
 {

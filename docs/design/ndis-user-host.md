@@ -417,3 +417,101 @@ existing sizeof-based resident reservation. No port access can be rolled back;
 failed preflight performs none, and a failed native service/write stops the
 adapter rather than replaying the consumed element. Original-driver and actual
 Ciuki/i386 breakpoint/restart evidence remain lead work.
+
+## Round 10: callback objects, PowerState and the Marvell/SysKonnect imports
+
+Lead decision 3 (2026-11-27): implement the NT callback-object services and
+`\Callback\PowerState` as Windows does, notified on the power transitions
+CiukiOS performs. Sources: Microsoft
+[ExCreateCallback](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/wdm/nf-wdm-excreatecallback),
+[ExRegisterCallback](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/wdm/nf-wdm-exregistercallback),
+[ExUnregisterCallback](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/wdm/nf-wdm-exunregistercallback),
+[ExNotifyCallback](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/wdm/nf-wdm-exnotifycallback)
+and [Using a System-Defined Callback Object](https://learn.microsoft.com/en-us/windows-hardware/drivers/kernel/using-a-system-defined-callback-object);
+ReactOS [ex/callback.c](https://raw.githubusercontent.com/reactos/reactos/master/ntoskrnl/ex/callback.c)
+for the open/create split and
+[potypes.h](https://raw.githubusercontent.com/reactos/reactos/master/sdk/include/xdk/potypes.h)
+for the PO_CB numbers. The Marvell binary itself confirms PO_CB_AC_STATUS = 1:
+its registered routine (RVA 0x68a0) acts only when Argument1 is 1 and reads
+Argument2 as the A/C state.
+
+* Callback objects and registrations are host pool identities, never kernel
+  pointers. The three Windows system objects (`\Callback\PowerState`,
+  `\Callback\SetSystemTime`, `\Callback\ProcessorAdd`) are permanent and accept
+  multiple registrations; opening one creates the host's proxy. Driver-created
+  objects are named, single or multiple as requested, temporary unless
+  OBJ_PERMANENT, and local to the isolated host (cross-driver notification
+  would need a cross-host path; none of the measured originals uses one).
+  Statuses: unnamed STATUS_UNSUCCESSFUL, missing name with Create FALSE
+  STATUS_OBJECT_NAME_NOT_FOUND, relative name STATUS_OBJECT_PATH_SYNTAX_BAD,
+  empty components STATUS_OBJECT_NAME_INVALID, `\Callback` itself
+  STATUS_OBJECT_TYPE_MISMATCH, a root directory handle STATUS_INVALID_HANDLE,
+  invalid OBJECT_ATTRIBUTES STATUS_INVALID_PARAMETER; OBJ_CASE_INSENSITIVE
+  selects folding. ExRegisterCallback returns NULL for a second registration on
+  a single-callback object. References: each open and registration holds one;
+  ObfReferenceObject/ObfDereferenceObject (fastcall) count them and the last
+  release of a temporary object deletes it. Foreign objects, underflow, pool
+  frees of identities and non-executable routines fault the adapter.
+* ExNotifyCallback calls every registration in registration order, at the
+  caller's IRQL, one kernel-owned INLINE call at a time, with the caller's
+  frame parked in the existing NT wait slot and its deadline unchanged; it
+  returns after the last routine returned. A routine unregistered meanwhile is
+  skipped; unregistering the routine that is running would be a self-wait on
+  Windows and faults.
+* Kernel producer (`ndis_power_state_change`, `net.c`): PO_CB_SYSTEM_STATE_LOCK
+  with Argument2 FALSE before CiukiOS leaves S0 (Stand by in
+  `net_power_suspend`, shutdown/restart/forced Off in `net_power_quiesce`) and
+  TRUE after `net_power_resume` re-enters S0; PO_CB_AC_STATUS on a change of the
+  power provider's cached A/C state (polled at the host tick). Routines run at
+  PASSIVE_LEVEL in registration order; the producer waits at most 2 s for them,
+  the per-callback watchdog still owns a routine that does not return. The
+  power manager's ordering (routines before device power IRPs) is preserved:
+  the producer runs before any network device changes state.
+* NdisScheduleWorkItem uses the same bounded deferred list: Routine(WorkItem,
+  Context) at PASSIVE_LEVEL, FIFO, pending while the 16-entry host queue is
+  full (never dropped), re-queueing a still-queued item faults, re-queueing from
+  its own routine is allowed. A parked PASSIVE_LEVEL wait now admits PASSIVE
+  work, as a Windows system worker thread runs while a driver thread waits;
+  APC/DISPATCH waits do not.
+* `ZwPowerInformation`: SystemPowerCapabilities (4, 0x4C bytes) and
+  SystemBatteryState (5, 0x20 bytes) from the power provider's cache
+  (power-button presence with ACPI, lid, Stand by as S1, S4/hibernate, S5
+  soft-off, APM presence, batteries; mWh, mAh x mV and APM percent capacities;
+  BATTERY_UNKNOWN_* encodings). Microsoft
+  [CallNtPowerInformation](https://learn.microsoft.com/en-us/windows/win32/api/powerbase/nf-powerbase-callntpowerinformation)
+  levels; ReactOS NtPowerInformation for STATUS_INVALID_PARAMETER (input buffer)
+  and STATUS_BUFFER_TOO_SMALL. The policy levels (0, 1, 8) return
+  STATUS_NOT_IMPLEMENTED until the G11 machine/desktop policy is mapped to
+  SYSTEM_POWER_POLICY (the Marvell routine ignores that status).
+* `\Device\PhysicalMemory` (ZwOpenSection/ZwMapViewOfSection/
+  ZwUnmapViewOfSection, Microsoft wdm pages): exact or OBJ_CASE_INSENSITIVE
+  name, read-only access only (a write access mask is STATUS_ACCESS_DENIED),
+  PAGE_READONLY views in the current process, page-granular offset/size written
+  back, at most four 128 KiB views. A view is installed only over firmware pages
+  under the ACPI table-window policy (`acpi_firmware_extent` with the reserved
+  tail, every page `pmm_is_reserved`, cache-alias check), mapped read-only and
+  write-back at 0xB0000000 upward; kernel RAM and device windows stay outside
+  the isolated host (STATUS_ACCESS_DENIED). The Marvell driver uses this to scan
+  0xE0000-0xFFFFF for the RSDP and read the RSDT and its `ASF!` table.
+* NDIS files (Microsoft NdisOpenFile/NdisMapFile/NdisUnmapFile/NdisCloseFile;
+  ReactOS misc.c prefixes `\SystemRoot\System32\Drivers\` and reads the file
+  at open): the installed package's own files first, then
+  `<Windows>\SYSTEM32\DRIVERS`; the whole file is read once into host-owned pool
+  (at most 32 KiB, four handles), NDIS_STATUS_FILE_NOT_FOUND,
+  ERROR_READING_FILE (empty, unreadable or changing), RESOURCES and
+  ALREADY_MAPPED as documented. Traversal components never leave the drivers
+  directory. The Marvell driver opens `AcpiAsf.bin` and falls back to the
+  physical-memory scan when it is absent.
+* NdisInterlockedInsertHeadList/RemoveHeadList (ExInterlocked semantics, both
+  neighbours validated), NdisGetCurrentSystemTime (KeQuerySystemTime: the time
+  of day Win32 reports), NdisIMGetCurrentPacketStack (one zeroed 24-byte
+  NDIS_PACKET_STACK after each host descriptor, StacksRemaining TRUE), and the
+  bounded cdecl `strncmp` (unsigned bytes) and `wcslen`.
+
+Static evidence: every one of the 76 named imports of `Driver/D/yk51x86.sys`
+(SHA-256 `26dd216a…c373`) now resolves to an implemented export. Runtime gap
+for the lead: the Marvell driver allocates its adapter context with one
+NdisAllocateMemoryWithTag of 0x240C0 bytes plus its 4-byte header (RVA 0x84b7,
+147,652 bytes), above the 64 KiB NT pool (`NT_POOL_BYTES`), so its
+MiniportInitialize would receive NDIS_STATUS_RESOURCES; the pool size is a
+measured memory-budget decision, not changed here.

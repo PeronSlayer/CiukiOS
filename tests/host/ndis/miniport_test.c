@@ -5,6 +5,7 @@
 #include "src/kernel/ndis/ndis_services.h"
 #include <stddef.h>
 #include "src/kernel/ndis/activation.h"
+#include <ciuki/abi.h>
 static struct ndis_activation *admission;
 static bool defer_start,fail_initialize,attempt_marker;
 #include "tests/host/ndis/census_imports.h"
@@ -54,6 +55,23 @@ static unsigned fake_resources(void *ctx,void *data,unsigned n)
 { (void)ctx;assert(n>=8);memset(data,0,8);return 8; }
 static void fake_log(void *ctx,uint32_t code,const uint32_t *data,unsigned n)
 { (void)ctx;(void)code;(void)data;(void)n; }
+/* NdisOpenFile source fixture: name -> contents; "flaky" changes size. */
+static unsigned file_reads;
+static int fake_file(void *ctx,const char *name,uint32_t offset,void *out,uint32_t bytes,uint32_t *size)
+{
+    (void)ctx;static uint8_t big[40000];static const char asf[]="ASF!\x2a\0\0\0table";
+    const uint8_t *data=0;uint32_t length=0;file_reads++;
+    if(!strcmp(name,"AcpiAsf.bin")) { data=(const uint8_t *)asf;length=sizeof(asf); }
+    else if(!strcmp(name,"sub\\fw.bin")) { data=(const uint8_t *)"fw";length=2; }
+    else if(!strcmp(name,"empty.bin")) { data=big;length=0; }
+    else if(!strcmp(name,"big.bin")) { data=big;length=sizeof(big); }
+    else if(!strcmp(name,"flaky.bin")) { data=big;length=file_reads>1?600:300; }
+    else if(!strcmp(name,"broken.bin")) return -EIO;
+    else return -ENOENT;
+    *size=length;
+    if(bytes) { assert(offset<=length && bytes<=length-offset);memcpy(out,data+offset,bytes); }
+    return 0;
+}
 static uint32_t query_oid(const uint32_t *a)
 {
     uint32_t value=0,bytes=4;uint8_t data[256]={0};
@@ -142,7 +160,7 @@ static void mp_setup(bool deserialized)
     memset(cq,0,sizeof(cq));memset(&ns,0,sizeof(ns));completed=returned=records=irqs=transferred=0;
     deserialize=deserialized;pending_oid=true;reset_async=inline_complete=false;send_status=NDIS_PENDING;
     struct ndis_mp_ops ops={0,mp_queue,mp_result,mp_irq,mp_link,mp_record};
-    struct ndis_service_ops so={0,fake_pci,fake_port,fake_mmio,fake_resources,fake_log,mp_refuse};
+    struct ndis_service_ops so={0,fake_pci,fake_port,fake_mmio,fake_resources,fake_log,mp_refuse,fake_file};
     assert(ndis_channel_init(&channel,&shared,7,0,simple,simple,done));
     assert(ndis_mp_init(&mp,&r,&channel,&ops));mp.raw_irq=11;
     assert(ndis_services_init(&ns,&mp,&so,0x500000));
@@ -525,6 +543,114 @@ static void original_package_services(void)
         }
     }
 }
+/* Round 10: services the Marvell/SysKonnect yk51x86.sys imports. */
+static void list_time_work_services(void)
+{
+    for(unsigned fault=0;fault<4;fault++) {
+        mp_setup(false);
+        uint32_t token;struct ndis_host_event e;
+        assert(ndis_host_enqueue(&h,NDIS_HOST_PASSIVE,0x100000,0,now/10,&token) && ndis_host_take(&h,now/10,&e));
+        uint32_t lock=ndis_nt_pool(&r,0,8,1),head=ndis_nt_pool(&r,0,8,1),one=ndis_nt_pool(&r,0,8,1),two=ndis_nt_pool(&r,0,8,1);
+        uint32_t a[3]={lock},links[2]={head,head};
+        assert(!svc(NDIS_OP_NdisAllocateSpinLock,a,1) && wr(0,head,links,8));
+        uint32_t insert[3]={head,one,lock},remove[2]={head,lock},v[2];
+        if(fault==1) { uint32_t bad[2]={two,two};assert(wr(0,head,bad,8) && wr(0,two,bad,8)); } /* Flink->Blink mismatch */
+        if(fault==2) { h.irql=3; }
+        if(fault==3) insert[2]=lock+16; /* uninitialized lock */
+        if(fault) {
+            assert(svc(NDIS_OP_NdisInterlockedInsertHeadList,insert,3)==NDIS_FAILURE && h.state==NDIS_HOST_QUARANTINED);
+            continue;
+        }
+        assert(svc(NDIS_OP_NdisInterlockedInsertHeadList,insert,3)==0); /* empty list: NULL */
+        assert(rd(0,head,v,8) && v[0]==one && v[1]==one && rd(0,one,v,8) && v[0]==head && v[1]==head);
+        insert[1]=two;assert(svc(NDIS_OP_NdisInterlockedInsertHeadList,insert,3)==one);
+        assert(rd(0,head,v,8) && v[0]==two && v[1]==one && rd(0,two,v,8) && v[0]==one && v[1]==head);
+        assert(rd(0,one,v,8) && v[1]==two && !h.irql && !r.lock[0].held);
+        assert(svc(NDIS_OP_NdisInterlockedRemoveHeadList,remove,2)==two);
+        assert(rd(0,head,v,8) && v[0]==one && v[1]==one && rd(0,one,v,8) && v[1]==head);
+        assert(svc(NDIS_OP_NdisInterlockedRemoveHeadList,remove,2)==one);
+        assert(rd(0,head,v,8) && v[0]==head && v[1]==head);
+        assert(svc(NDIS_OP_NdisInterlockedRemoveHeadList,remove,2)==0 && !h.irql && !r.lock[0].held);
+        /* KeQuerySystemTime semantics: NT epoch time of day. */
+        uint32_t when=ndis_nt_pool(&r,0,8,1);assert(!svc(NDIS_OP_NdisGetCurrentSystemTime,&when,1));
+        uint64_t got;assert(rd(0,when,&got,8) && got==wall+5);
+        /* NdisScheduleWorkItem: NDIS_WORK_ITEM {Context, Routine, reserved}. */
+        uint32_t item=ndis_nt_pool(&r,0,40,1),work[2]={0x1234,0x100000+HANG};assert(wr(0,item,work,8));
+        assert(svc(NDIS_OP_NdisScheduleWorkItem,&item,1)==NDIS_SUCCESS);
+        bool queued=false;
+        for(unsigned i=0;i<64;i++) if(calls[i].live && calls[i].kind==NDIS_HOST_PASSIVE && calls[i].fn==0x100000+HANG &&
+            calls[i].args[0]==item && calls[i].args[1]==0x1234) queued=true;
+        assert(queued && h.state==NDIS_HOST_LIVE);
+    }
+    puts("PASS NDIS InsertHead/RemoveHead lists, NdisGetCurrentSystemTime and NdisScheduleWorkItem, three contained list faults");
+}
+static uint32_t open_named(const char *text,uint32_t *handle,uint32_t *length)
+{
+    unsigned n=(unsigned)strlen(text);uint32_t at=ndis_nt_pool(&r,0,8+2*n+12,1);assert(at);
+    struct ndis_nt_string str={(uint16_t)(2*n),(uint16_t)(2*n),at+20};assert(wr(0,at,&str,8));
+    for(unsigned i=0;i<n;i++) { uint16_t c=(uint8_t)text[i];assert(wr(0,at+20+2*i,&c,2)); }
+    uint32_t sentinel=0x77777777;assert(wr(0,at+8,&sentinel,4) && wr(0,at+12,&sentinel,4) && wr(0,at+16,&sentinel,4));
+    uint32_t args[6]={at+8,at+12,at+16,at,UINT32_MAX,UINT32_MAX};
+    assert(!svc(NDIS_OP_NdisOpenFile,args,6));
+    uint32_t status;assert(rd(0,at+8,&status,4) && rd(0,at+12,handle,4) && rd(0,at+16,length,4));
+    return status;
+}
+static void file_and_packet_stack_services(void)
+{
+    mp_setup(false);uint32_t handle,length,status,mapped,out=ndis_nt_pool(&r,0,8,1);
+    assert(open_named("AcpiAsf.bin",&handle,&length)==NDIS_SUCCESS && handle && length==14);
+    uint32_t map[3]={out,out+4,handle};
+    assert(!svc(NDIS_OP_NdisMapFile,map,3) && rd(0,out,&status,4) && status==NDIS_SUCCESS && rd(0,out+4,&mapped,4));
+    uint8_t contents[14];assert(rd(0,mapped,contents,14) && !memcmp(contents,"ASF!\x2a\0\0\0table",14));
+    assert(!svc(NDIS_OP_NdisMapFile,map,3) && rd(0,out,&status,4) && status==NDIS_ALREADY_MAPPED);
+    assert(!svc(NDIS_OP_NdisUnmapFile,&handle,1) && !svc(NDIS_OP_NdisMapFile,map,3) && rd(0,out,&status,4) && !status);
+    assert(open_named("sub\\fw.bin",&handle,&length)==NDIS_SUCCESS && length==2);
+    assert(!svc(NDIS_OP_NdisCloseFile,&handle,1));
+    assert(open_named("missing.bin",&handle,&length)==NDIS_FILE_NOT_FOUND && !handle && !length);
+    assert(open_named("..\\AcpiAsf.bin",&handle,&length)==NDIS_FILE_NOT_FOUND && !handle);
+    assert(open_named("sub\\\\fw.bin",&handle,&length)==NDIS_FILE_NOT_FOUND);
+    assert(open_named("C:AcpiAsf.bin",&handle,&length)==NDIS_FILE_NOT_FOUND);
+    assert(open_named("empty.bin",&handle,&length)==NDIS_ERROR_READING_FILE && !handle);
+    assert(open_named("broken.bin",&handle,&length)==NDIS_ERROR_READING_FILE);
+    assert(open_named("big.bin",&handle,&length)==NDIS_RESOURCES && !handle);
+    file_reads=0;assert(open_named("flaky.bin",&handle,&length)==NDIS_ERROR_READING_FILE && !handle);
+    uint32_t handles[3];
+    for(unsigned i=0;i<3;i++) assert(open_named("AcpiAsf.bin",&handles[i],&length)==NDIS_SUCCESS);
+    assert(open_named("AcpiAsf.bin",&handle,&length)==NDIS_RESOURCES); /* four open files */
+    for(unsigned i=0;i<3;i++) assert(!svc(NDIS_OP_NdisCloseFile,&handles[i],1));
+    handle=map[2];assert(!svc(NDIS_OP_NdisCloseFile,&handle,1));
+    unsigned host_owned=0;
+    for(unsigned i=0;i<NDIS_NT_ALLOCS;i++) if(r.allocation[i].live && r.allocation[i].host) host_owned++;
+    assert(!host_owned && h.state==NDIS_HOST_LIVE); /* every content and handle released */
+    /* NDIS 5.1 packet stack: one zeroed location per host descriptor. */
+    uint32_t pool_args[4]={out,out+4,4,16};assert(!svc(NDIS_OP_NdisAllocatePacketPool,pool_args,4));
+    uint32_t pool;assert(rd(0,out+4,&pool,4));
+    uint32_t alloc_args[3]={out,out+4,pool};assert(!svc(NDIS_OP_NdisAllocatePacket,alloc_args,3));
+    uint32_t packet;assert(rd(0,out+4,&packet,4) && packet);
+    uint32_t stack_args[2]={packet,out};uint8_t remaining=0;uint32_t stack=svc(NDIS_OP_NdisIMGetCurrentPacketStack,stack_args,2);
+    assert(stack>packet && rd(0,out,&remaining,1) && remaining==1);
+    uint8_t reserved[NDIS_PACKET_STACK_BYTES],zero[NDIS_PACKET_STACK_BYTES]={0};
+    assert(rd(0,stack,reserved,sizeof(reserved)) && !memcmp(reserved,zero,sizeof(zero)));
+    bool inside=false;
+    for(unsigned i=0;i<NDIS_NT_ALLOCS;i++) if(r.allocation[i].live && r.allocation[i].address==packet)
+        inside=stack+NDIS_PACKET_STACK_BYTES==packet+r.allocation[i].bytes;
+    assert(inside && h.state==NDIS_HOST_LIVE);
+    puts("PASS NDIS files: package/drivers-directory source, map/unmap/close, statuses, four handles; NdisIMGetCurrentPacketStack location");
+    for(unsigned fault=0;fault<5;fault++) {
+        mp_setup(false);out=ndis_nt_pool(&r,0,8,1);
+        if(fault==0) { h.irql=2;uint32_t a[6]={out,out,out,out,0,0};assert(svc(NDIS_OP_NdisOpenFile,a,6)==NDIS_FAILURE); }
+        if(fault==1) { uint32_t a[3]={out,out+4,0x5000};assert(svc(NDIS_OP_NdisMapFile,a,3)==NDIS_FAILURE); }
+        if(fault==2) { assert(open_named("AcpiAsf.bin",&handle,&length)==NDIS_SUCCESS);
+                       uint32_t a[3]={0,0,0};
+                       for(unsigned i=0;i<NDIS_NT_ALLOCS;i++) if(r.allocation[i].live && r.allocation[i].host && r.allocation[i].bytes==16) a[0]=r.allocation[i].address;
+                       assert(a[0] && svc(NDIS_OP_NdisFreeMemory,a,3)==NDIS_FAILURE); /* host-owned contents */ }
+        if(fault==3) { uint32_t a[2]={out,out+4};assert(svc(NDIS_OP_NdisIMGetCurrentPacketStack,a,2)==NDIS_FAILURE); }
+        if(fault==4) { assert(open_named("AcpiAsf.bin",&handle,&length)==NDIS_SUCCESS);
+                       assert(!svc(NDIS_OP_NdisCloseFile,&handle,1) && svc(NDIS_OP_NdisCloseFile,&handle,1)==NDIS_FAILURE); }
+        assert(h.state==NDIS_HOST_QUARANTINED);
+    }
+    puts("PASS NDIS file/packet-stack faults: IRQL, foreign handles, freeing host contents, foreign packet, double close");
+}
 static void power_sleep_test(void)
 {
     mp_setup(false);
@@ -696,7 +822,7 @@ static void legacy_registration(void)
 int main(void)
 {
     legacy_registration();
-    functional_admission();power_sleep_test(); census_resolution();refusal_paths();instance_names();configuration_values();configuration_subkeys();configuration_network_address();configuration_faults();original_package_services();
+    functional_admission();power_sleep_test(); census_resolution();refusal_paths();instance_names();configuration_values();configuration_subkeys();configuration_network_address();configuration_faults();original_package_services();list_time_work_services();file_and_packet_stack_services();
     mp_setup(false);uint8_t frame[60]={0};frame[12]=8;uint32_t token;
     assert(ndis_channel_send(&channel,frame,14,&token)==1);send_status=NDIS_RESOURCES;tick();assert(mp.tx_blocked && completed==0);
     uint32_t token2;assert(ndis_channel_send(&channel,frame,60,&token2)==1);tick();assert(mp.tx_consumed==1);
