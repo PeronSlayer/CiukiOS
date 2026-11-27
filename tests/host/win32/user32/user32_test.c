@@ -884,10 +884,12 @@ static DWORD desk_gate(DWORD call, DWORD a, DWORD b, DWORD c) {
         if (fg_fixture_last[1]) fg_fixture_menu_enters++, fg_fixture_menu_hwnd=fg_fixture_last[3];
         else fg_fixture_menu_leaves++;
       }
-      CHECK(in_tail-in_head<256);
-      struct ciuki_message *state=&incoming[in_tail++%256];
-      desk_v3_message(state,DESK_V3_FOREGROUND,12,desk_get32(sent->data+4),0,0);
-      desk_put32(state->data+16,fg_fixture_timeout); desk_put32(state->data+20,fg_fixture_flash); desk_put32(state->data+24,0);
+      if (desk_get32(sent->data+4)) {
+        CHECK(in_tail-in_head<256);
+        struct ciuki_message *state=&incoming[in_tail++%256];
+        desk_v3_message(state,DESK_V3_FOREGROUND,12,desk_get32(sent->data+4),0,0);
+        desk_put32(state->data+16,fg_fixture_timeout); desk_put32(state->data+20,fg_fixture_flash); desk_put32(state->data+24,0);
+      }
     }
     if (sent->data[1]==DESK_APPEARANCE_SPI) {
       struct desk_packet parsed; struct ap_spi q;
@@ -8380,6 +8382,23 @@ static intptr_t W32API w32first_proc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
   }
   return 0;
 }
+static void test_progress_notifications(void) {
+  WNDCLASSA cls={.lpfnWndProc=DefWindowProcA,.lpszClassName="Progress notification fixture"};
+  CHECK(RegisterClassA(&cls));
+  HWND h=CreateWindowExA(0,cls.lpszClassName,"Progress",WS_CAPTION,10,10,80,80,0,0,0,0);
+  CHECK(h);u32_pump();
+  struct u32_window *w=u32_window(h);
+  unsigned from=outgoing_count;
+  uint8_t damage[16]={0};desk_put32(damage+8,1);desk_put32(damage+12,1);
+  for(unsigned i=0;i<512;i++) {
+    CHECK(u32_wire(w,DESK_DAMAGE,damage,sizeof(damage),-1));
+    CHECK(!desk_get32(outgoing[outgoing_count-1].data+4));
+  }
+  CHECK(outgoing_count==from+512 && in_head==in_tail);
+  CHECK(SetWindowTextA(h,"Progress complete"));
+  CHECK(DestroyWindow(h));discard();CHECK(UnregisterClassA(cls.lpszClassName,0));
+  puts("PASS fx-instmore USER progress: 512 paints without pumping, zero notification tokens, subsequent request works");
+}
 static void test_creation_round_trips(void) {
   enum { CONTROLS = 12 };
   static uint16_t words[1024];
@@ -8661,6 +8680,7 @@ static void run(void) {
   HANDLE process_imm = ImmCreateContext();
   CHECK(process_imm);
   test_creation_round_trips();
+  test_progress_notifications();
   test_process_exit_detach(); /* process teardown precedes broker teardown */
   CHECK(!ImmSetOpenStatus(process_imm,0));
   clip_destroy(&fixture_clip_store);

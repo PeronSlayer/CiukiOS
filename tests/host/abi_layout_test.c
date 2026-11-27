@@ -10,6 +10,11 @@ _Static_assert(CIUKI_MIXER_TREBLE==8u,"hardware treble line");
 #include "../../apps/desktop/protocol.h"
 #include "../../apps/libdeskui/emoji.h"
 #include "../../apps/libdeskui/deskui.h"
+#include "../../apps/libdeskui/v3.h"
+/* fx-instmore adds one function, no records or numeric ABI constants. */
+_Static_assert(__builtin_types_compatible_p(__typeof__(&du3_notify),
+               int (*)(struct du3_connection *, unsigned, uint32_t, uint32_t, const void *, unsigned)),
+               "deskui notification signature");
 #include "../../apps/desktop/settings_catalog.h"   /* fx-sshchk round 5: DESK_SETTINGS_SHELLSTATE */
 /* fx-w98func2: appended edit state, independent per control and copied with dialogs. */
 _Static_assert(DESK_V3_SYSTEM_MENU==116u,"application-owned task-button system menu opcode");
