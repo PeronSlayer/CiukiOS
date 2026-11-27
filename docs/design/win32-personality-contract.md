@@ -335,7 +335,14 @@ CiukiOS PID and TID, so Task Manager, `[win32]` records and Toolhelp agree.
 `TerminateProcess`, `ExitProcess` (with `DLL_PROCESS_DETACH` notifications
 on the normal path only) and termination by Task Manager MUST converge on the
 existing idempotent teardown, then close every Win32 handle, release
-sections, leases, endpoints and audio streams. `ExitProcess` (and an
+sections, leases, endpoints and audio streams. The process object MUST
+become signalled, and `GetExitCodeProcess` MUST stop answering
+`STILL_ACTIVE`, only after that teardown has closed every Win32 handle and
+native descriptor, unmapped every image and view, released the process's
+current directories and destroyed its address space (fx-vcachefix,
+`docs/validation/fx-vcachefix.md`; Microsoft `ExitProcess` steps 6-8,
+ReactOS `PspExitThread`, Wine `process_killed`): a waiter may delete the
+program's EXE, its DLLs and the folder it ran in at once. `ExitProcess` (and an
 executable entry point that returns) MUST follow the Windows order
 (fx-exitproc, `docs/validation/fx-exitproc.md`): take the loader lock, have
 the kernel terminate every other thread of the process without

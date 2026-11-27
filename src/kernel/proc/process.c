@@ -15,6 +15,7 @@
 
 extern void w32_process_cleanup(struct process *) __attribute__((weak));
 extern void w32_process_died(struct process *) __attribute__((weak));
+extern void w32_process_ended(struct process *) __attribute__((weak));
 extern void w32_thread_died(struct proc_thread *) __attribute__((weak));
 extern void w32_process_stopping(struct process *, uint32_t) __attribute__((weak));
 extern void net_fd_changed(struct process *, unsigned) __attribute__((weak));
@@ -510,6 +511,7 @@ void proc_discard(struct process *p)
     }
     close_resources(p);
     release_threads(p);
+    if (w32_process_ended) w32_process_ended(p); /* fx-vcachefix */
     processes[p->slot] = 0;
     security_process_release(p);
     kfree(p);
@@ -575,6 +577,10 @@ void proc_collect(void)
             }
             close_resources(p);
             release_threads(p);
+            /* fx-vcachefix: a Win32 waiter is released only now, when the
+             * process holds no handle, view, descriptor, current directory
+             * or address space (Microsoft ExitProcess, steps 6-8). */
+            if (w32_process_ended) w32_process_ended(p);
             /* Adopt both live children and zombies, before publishing exit. */
             for (unsigned j = 1; j < CIUKI_PROCESS_MAX; j++)
                 if (processes[j] && processes[j]->ppid == p->pid)

@@ -564,7 +564,13 @@ static void test_paged_image(void)
     /* Idle: the backing detaches (no file held), resident pages stay cached;
      * a hit attaches it again without reading or hashing the view. */
     g_current = tb->task;
-    stop_collect(b);
+    /* fx-vcachefix: its waiter finds the paged EXE's file released (the
+     * view's hold dropped) when the process object is signalled. */
+    model_key_fill("/big.exe", bx->file_bytes, &exit_watch.files[0]);
+    exit_watch.file_count = 1; exit_watch.backing_active = &k->active;
+    CHECK(k->active == 1);
+    exit_watch_collect(b, 0);
+    exit_watch.file_count = 0; exit_watch.backing_active = 0;
     CHECK(e->valid && !e->refs && entry_idle(e) && !k->attached && !k->active);
     {
         struct file_image_key key; model_key_fill("/big.exe", bx->file_bytes, &key);

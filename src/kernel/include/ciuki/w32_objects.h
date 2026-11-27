@@ -178,6 +178,9 @@ uint32_t w32_changed_generation(void);      /* bumped by every w32_changed_wake 
 void w32_unpark(struct proc_thread *t);     /* resume of a thread parked at user return */
 void w32_services_desktop_died(uint32_t desktop_pid); /* retire the dead desktop's window server */
 void w32_process_died(struct process *p);
+/* fx-vcachefix: signals the process object once its teardown released
+ * every handle, view, descriptor, current directory and the address space. */
+void w32_process_ended(struct process *p);
 /* fx-w32first2: the program's start ended (first frame, first input idle,
  * LAUNCH_IDLE): AppStarting feedback off, start boost off, loader record. */
 void w32_start_finished(struct process *p);

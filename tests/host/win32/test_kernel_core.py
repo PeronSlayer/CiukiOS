@@ -100,6 +100,11 @@ class KernelCoreTests(unittest.TestCase):
                      'PASS fx-peimage idle', 'PASS fx-peimage retention',
                      'PASS fx-peimage round 2 attributes', 'PASS fx-peimage round 2 insert the disk'):
             self.assertIn(line,result.stdout)
+        # fx-vcachefix: the process object is signalled only after the EXE/DLL views, handles, current
+        # directories and address space are released (B6 acc-installer-cab-sfx/iexpress DeleteFile 5,
+        # RemoveDirectory 170); the paged EXE's check runs inside 'PASS fx-peimage idle'.
+        for line in ('PASS fx-vcachefix EXE and DLL', 'PASS fx-vcachefix DOS program'):
+            self.assertIn(line,result.stdout)
         print(result.stdout,end='')
 
     def test_tray_session_services(self):
