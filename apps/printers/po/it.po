@@ -14,6 +14,10 @@ msgid "Cannot start print queue worker."
 msgstr "Impossibile avviare il processo della coda di stampa."
 
 #: apps/printers/main.c
+msgid "Working..."
+msgstr "Operazione in corso..."
+
+#: apps/printers/main.c
 msgid " (Default)"
 msgstr " (predefinita)"
 
@@ -121,6 +125,14 @@ msgstr "Immettere un nome di stampante e un percorso assoluto di porta/file oppu
 #: apps/printers/main.c
 msgid "Enter the network path of the printer, for example \\\\server\\printer."
 msgstr "Immettere il percorso di rete della stampante, ad esempio \\\\server\\stampante."
+
+#: apps/printers/main.c
+msgid "Add Printer"
+msgstr "Aggiungi stampante"
+
+#: apps/printers/main.c
+msgid "The server does not provide a compatible printer driver. Select a driver from the list on this computer."
+msgstr "Il server non fornisce un driver di stampante compatibile. Selezionare un driver dall’elenco disponibile sul computer."
 
 #: apps/printers/main.c
 msgid "The selected printer is no longer available."
@@ -402,15 +414,3 @@ msgstr "Stampa non riuscita"
 #: apps/printers/spool_notify.c
 msgid "Open Printer"
 msgstr "Apri stampante"
-
-#: apps/printers/main.c
-msgid "Working..."
-msgstr "Operazione in corso..."
-
-#: apps/printers/main.c
-msgid "Add Printer"
-msgstr "Aggiungi stampante"
-
-#: apps/printers/main.c
-msgid "The server does not provide a compatible printer driver. Select a driver from the list on this computer."
-msgstr "Il server non fornisce un driver di stampante compatibile. Selezionare un driver dall’elenco disponibile sul computer."

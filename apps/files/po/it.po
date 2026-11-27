@@ -3673,6 +3673,10 @@ msgid "Reconnect Network Drive"
 msgstr "Riconnetti unità di rete"
 
 #: apps/files/network_ui.inc
+msgid "Type the share or account password. Select Save to use it next time."
+msgstr "Digitare la password della condivisione o dell’account. Selezionare Salva per riutilizzarla."
+
+#: apps/files/network_ui.inc
 msgid "Password"
 msgstr "Password"
 
@@ -4877,7 +4881,3 @@ msgstr "Selezionare una nuova cartella di destinazione per i file estratti:"
 #: apps/files/zip_ui.inc
 msgid "Extracting files..."
 msgstr "Estrazione dei file in corso..."
-
-#: apps/files/network_ui.inc
-msgid "Type the share or account password. Select Save to use it next time."
-msgstr "Digitare la password della condivisione o dell’account. Selezionare Salva per riutilizzarla."

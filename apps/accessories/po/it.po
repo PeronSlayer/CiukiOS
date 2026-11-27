@@ -2275,8 +2275,7 @@ msgstr "Segnalare un problema"
 
 #: apps/accessories/help_topics.c
 msgid "report;problem;logs;collect;beta;tester;crash;hang;privacy;CIUKILOG.ZIP"
-msgstr ""
-"segnalare;problema;registri;raccogliere;beta;tester;arresto anomalo;blocco;riservatezza;CIUKILOG.ZIP"
+msgstr "segnalare;problema;registri;raccogliere;beta;tester;arresto anomalo;blocco;riservatezza;CIUKILOG.ZIP"
 
 #: apps/accessories/help_topics.c
 #, c-format
