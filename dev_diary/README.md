@@ -225,3 +225,4 @@ Documenti di design, validazione, fonti esterne.
 | [Pacchetti upd12s e upd12t sulla macchina di prova: pannello LCD, accelerazione, Worms e Half-Life](2026-11-24-02-upd12s-upd12t-pannello-worms-half-life.md) | 24 novembre 2026 | correzione, analisi hardware, integrazione, decisione |
 | [La beta diventa la versione per i tester: supporto base su tutto l'hardware 1998–2004 e 3D per ogni scheda video](2026-11-25-01-beta-tester-hardware-3d-tutte-le-schede.md) | 25 novembre 2026 | decisione, analisi, integrazione |
 | [Decisioni del proprietario sulla beta, integrazione del 25 novembre e prima build canonica con i nuovi driver](2026-11-25-02-decisioni-proprietario-integrazione-build.md) | 25 novembre 2026 | decisione, integrazione, correzione |
+| [Pacchetto B: collaudo completo, cause trovate e moduli del kernel K2 nell'integrazione](2026-11-26-01-pacchetto-b-collaudo-moduli-k2.md) | 26–27 novembre 2026 | decisione, integrazione, correzione, prova QEMU |
