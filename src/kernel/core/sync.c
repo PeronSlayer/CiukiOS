@@ -398,11 +398,16 @@ static void timer_due_remove(struct ktimer *t)
  * of klog and kwait: host harnesses compile it on its own (the marker comment
  * above and "End F0-46 timers" below). ktimer_arm may run in an IRQ, so the
  * record is formatted in task context: a small ring carries the timer and
- * callback addresses to ktimer_refusal_record (below the region). */
+ * callback addresses to ktimer_refusal_record (below the region).
+ * fx-irqchain: the hand-off is a latch (work.h kwork_latch_raise). A timer is
+ * recorded once (t->refused), so a work-ring entry refused by a full ring
+ * left its record in this ring until another timer was refused. */
 void ktimer_refusal_record(uint32_t timer, uint32_t callback) __attribute__((weak));
 #define TIMER_REFUSED_RING 8u
 static struct { uint32_t timer, callback; } timer_refused[TIMER_REFUSED_RING];
 static unsigned timer_refused_head, timer_refused_count;
+static void timer_refused_work(void *arg);
+static struct kwork_latch timer_refused_latch = KWORK_LATCH(timer_refused_work, 0);
 static void timer_refused_work(void *arg)
 {
     (void)arg;
@@ -426,7 +431,7 @@ static void timer_rearm_refused(struct ktimer *t, ktimer_fn callback)
     unsigned at = (timer_refused_head + timer_refused_count++) % TIMER_REFUSED_RING;
     timer_refused[at].timer = (uint32_t)(uintptr_t)t;
     timer_refused[at].callback = (uint32_t)(uintptr_t)callback;
-    kwork_queue(timer_refused_work, 0);
+    kwork_latch_raise(&timer_refused_latch);
 }
 bool ktimer_cancel(struct ktimer *t)
 {
@@ -479,7 +484,20 @@ unsigned ktimer_references(uint32_t lo, uint32_t hi)
     irq_restore(f);
     return n;
 }
+/* fx-irqchain: the timer service is a latch of the device work queue (work.h
+ * kwork_latch_raise), not a ring entry. Its request was kwork_queue(timer_work,
+ * 0), refused while the 64-slot ring held 64 other entries and repeated only
+ * by the next tick; every sleep, wait deadline and kwait_wake_irq fallback
+ * then waited for the first tick that found a free slot. The level is the
+ * due FIFO: while it holds an entry the latch is raised or timer_work is
+ * running and raises it (through ktimer_tick) before it returns. Linux runs
+ * expired timers from TIMER_SOFTIRQ, asked for with a pending bit that has
+ * no failure path (kernel/time/timer.c v6.12 run_local_timers:
+ * raise_softirq(TIMER_SOFTIRQ); kernel/softirq.c __raise_softirq_irqoff:
+ * or_softirq_pending(1UL << nr)). docs/design/execution-abi.md, F0-46
+ * Amendment 2. */
 static void timer_work(void *arg);
+static struct kwork_latch timer_latch = KWORK_LATCH(timer_work, 0);
 void ktimer_tick(uint64_t now)
 {
     uint32_t f = irq_save();
@@ -493,7 +511,7 @@ void ktimer_tick(uint64_t now)
         timer_due_tail = t; timer_stats.due++; timer_stats.transferred++; moved++;
     }
     if (moved > timer_stats.max_irq_batch) timer_stats.max_irq_batch = moved;
-    if (timer_due_head) kwork_queue(timer_work, 0); /* full ring: next tick retries */
+    if (timer_due_head) kwork_latch_raise(&timer_latch); /* never refused; folds while raised */
     irq_restore(f);
 }
 bool ktimer_run_one(void)

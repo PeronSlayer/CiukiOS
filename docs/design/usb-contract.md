@@ -399,8 +399,12 @@ A source asserting after its member ran remains level asserted and is
 delivered again after EOI. On budget exhaustion the chain masks once before
 returning for EOI, then completes remaining members in the work thread and
 unmasks once with IF clear. An unclaimed streak reaching the existing stuck
-threshold, a stale lease or failed continuation queue quarantines the line:
-mask before EOI and never rearm. Removing the last member also keeps the
+threshold or a member record that no longer matches its registry claim
+quarantines the line: mask before EOI and never rearm. (Until fx-irqchain,
+2026-11-27, a continuation refused by a full work ring did too; the
+continuation is now the line's latch and cannot be refused,
+`docs/design/irq-continuations.md`. A stale, released or quarantined lease
+of one member detaches that member only.) Removing the last member also keeps the
 line masked. Quarantine during deferral must not duplicate the mask or
 permit the queued continuation to unmask. Exclusive ISA handlers and
 spurious IRQ7/15 EOI rules retain their existing handling.

@@ -224,6 +224,8 @@ bool ktime_elapsed_us(uint64_t start, uint32_t us) { (void)start; (void)us; retu
 int kwork_init(void) { return 0; }
 void kwork_yield(void) { CHECK(false); }
 bool kwork_queue(void (*fn)(void *), void *arg) { (void)fn; (void)arg; CHECK(false); return false; }
+struct kwork_latch;
+void kwork_latch_raise(struct kwork_latch *latch) { (void)latch; CHECK(false); }   /* fx-irqchain: registry.c's chain latches, unused here */
 
 void tss_set_kernel_stack(uint32_t x) { esp0 = x; }
 uint64_t deadline_after_ms(uint32_t ms) { return g_ticks + ms; }

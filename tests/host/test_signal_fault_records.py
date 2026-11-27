@@ -97,6 +97,8 @@ void task_start(struct task *t) { t->state=T_READY;rq_push(t); }
 static kwork_fn signal_work;
 static void *signal_arg;
 bool kwork_queue(kwork_fn fn,void *arg) { signal_work=fn;signal_arg=arg;return true; }
+/* fx-irqchain: the timer service is a latch (work.h); the same one deferred callback here. */
+void kwork_latch_raise(struct kwork_latch *latch) { signal_work=latch->fn;signal_arg=latch->arg; }
 static uint32_t read_eflags(void) { return 0x200; }
 static uint32_t irq_save(void) { return 0x200; }
 static void irq_restore(uint32_t f) { (void)f; }

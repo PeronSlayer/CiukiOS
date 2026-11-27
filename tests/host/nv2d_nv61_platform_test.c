@@ -113,6 +113,7 @@ static gen_t generations;
 gen_t gen_alloc(void) { return ++generations; }
 bool gen_matches(gen_t a, gen_t b) { return a && a == b; }
 bool kwork_queue(kwork_fn fn, void *arg) { (void)fn; (void)arg; abort(); }
+void kwork_latch_raise(struct kwork_latch *latch) { (void)latch; abort(); }   /* fx-irqchain: registry.c's chain latches, unused here */
 #include "src/kernel/core/registry.c"
 /* test_nv2d.py's mutants compile a changed scratch copy */
 #ifndef NV2D_NV61_PLATFORM_SOURCE

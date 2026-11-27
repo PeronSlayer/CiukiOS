@@ -9,6 +9,17 @@
  * vector=0x20+irq frame under irq_save; count synthetic EOI after return,
  * then drain its continuation with IF=1. Never call trap_dispatch: doing so
  * would send a physical EOI for an interrupt that never occurred.
+ *
+ * fx-irqchain (docs/design/irq-continuations.md): the chain's continuation
+ * and its detach report are latches (work.h kwork_latch_raise), no longer
+ * work-ring entries. The work boundary of the fixture is therefore a model
+ * of core/work.c's latch (raised bit, FIFO through the latch's own link, bit
+ * cleared before the callback). deferred_fixture then makes a pass that
+ * cannot finish in the interrupt (a member's virtual cost over the aggregate
+ * budget) twice: on that model, and with core/work.c's own latch while the
+ * production work ring holds KWORK_CAPACITY entries, so the device worker
+ * itself runs the shadow chain's continuation. That is the state in which
+ * the continuation used to be refused and the line quarantined.
  * SPDX-License-Identifier: GPL-2.0-only */
 #include <ciuki/kernel.h>
 #include <ciuki/cpu.h>
@@ -16,19 +27,26 @@
 #include <ciuki/registry.h>
 #include <ciuki/work.h>
 #include <ciuki/timing.h>
+#include <ciuki/irq_budget.h>
 #include <ciuki/init.h>
 #include <ciuki/probe.h>
 #include <ciuki/boot_buffers.h>
 #include <ciuki/task.h>
+#include <ciuki/sync.h>
 
 static struct {
     irq_handler_t handlers[16];
     bool masked[16];
-    kwork_fn work;
-    void *arg;
     unsigned masks, unmasks, eois, writes, calls_a, calls_b;
     bool asserted, failed, eoi_pending;
     char conflict[160];
+    /* fx-irqchain: the latch model's counters and the deferred-pass case
+     * (members c and d). late_us is the virtual time the members of the
+     * current pass have taken; slow_us is what member c adds to it. */
+    unsigned latched, folded, latch_turns;
+    unsigned calls_c, calls_d, slow_us, late_us, budget_logs;
+    unsigned thread_calls_d, fill_seen, fill_at_resume;
+    bool production, resumed_on_worker;
 } fixture_pic;
 static struct ciuki_boot_info fixture_boot;
 static void fixture_outb(uint16_t p, uint8_t v) { (void)p; (void)v; fixture_pic.writes++; }
@@ -49,17 +67,43 @@ static void fixture_log(const char *fmt, ...)
     va_start(ap, fmt);
     kvsnprintf(fixture_pic.conflict, sizeof(fixture_pic.conflict), fmt, ap);
     va_end(ap);
+    if (!strncmp(fixture_pic.conflict, "[irq] budget exceeded ", 22)) fixture_pic.budget_logs++;
 }
 static int fixture_work_init(void) { return 0; }
-static bool fixture_queue(kwork_fn fn, void *arg)
+/* The latch boundary (above). In the production mode the raise is
+ * core/work.c's: this function is defined before the name is substituted. */
+static struct kwork_latch *fixture_latch_head, **fixture_latch_tail = &fixture_latch_head;
+static void fixture_latch_raise(struct kwork_latch *latch)
 {
-    if (fixture_pic.work) return false;
-    fixture_pic.work = fn;
-    fixture_pic.arg = arg;
-    return true;
+    if (fixture_pic.production) { kwork_latch_raise(latch); return; }
+    uint32_t f = irq_save();
+    if (latch->raised) fixture_pic.folded++;
+    else {
+        latch->raised = true;
+        latch->next = 0;
+        *fixture_latch_tail = latch;
+        fixture_latch_tail = &latch->next;
+        fixture_pic.latched++;
+    }
+    irq_restore(f);
 }
-static void fixture_yield(void) { task_yield(); }
+/* The chain's continuation yields between members: on the device worker
+ * (production mode) that is kwork_yield, in the probe's own thread a plain
+ * yield. */
+static void fixture_yield(void)
+{
+    if (kwork_current && kwork_current()) kwork_yield();
+    else task_yield();
+}
 static void fixture_seed(void) { }
+/* Virtual member cost on top of the measured time (irq_budget.c). */
+static struct irq_elapsed fixture_elapsed(struct irq_stamp start)
+{
+    struct irq_elapsed e = irq_budget_elapsed(start);
+    e.us += fixture_pic.late_us;
+    e.work_us += fixture_pic.late_us;
+    return e;
+}
 
 /* Namespace the fixture, including static symbols for host inclusion. */
 #define res fixture_res
@@ -98,6 +142,8 @@ static void fixture_seed(void) { }
 #define chain_finish fixture_chain_finish
 #define chain_resume fixture_chain_resume
 #define chain_irq fixture_chain_irq
+#define chain_latch fixture_chain_latch
+#define detach_latch fixture_detach_latch
 #define registry_init fixture_registry_init
 #define registry_valid fixture_registry_valid
 #define registry_claim fixture_registry_claim
@@ -152,8 +198,9 @@ static void fixture_seed(void) { }
 #define irq_set_handler fixture_handler
 #define klog fixture_log
 #define kwork_init fixture_work_init
-#define kwork_queue fixture_queue
+#define kwork_latch_raise fixture_latch_raise
 #define kwork_yield fixture_yield
+#define irq_budget_elapsed fixture_elapsed
 #define g_boot fixture_boot
 #define stackprot_init fixture_seed
 #define registry_buffers_reserve fixture_buffers_reserve
@@ -196,6 +243,8 @@ int registry_fixture_buffers_reserve(void) { return fixture_buffers_reserve(); }
 #undef chain_finish
 #undef chain_resume
 #undef chain_irq
+#undef chain_latch
+#undef detach_latch
 #undef registry_init
 #undef registry_valid
 #undef registry_claim
@@ -248,8 +297,9 @@ int registry_fixture_buffers_reserve(void) { return fixture_buffers_reserve(); }
 #undef irq_set_handler
 #undef klog
 #undef kwork_init
-#undef kwork_queue
+#undef kwork_latch_raise
 #undef kwork_yield
+#undef irq_budget_elapsed
 #undef g_boot
 #undef stackprot_init
 
@@ -282,13 +332,46 @@ static bool fixture_b(unsigned irq, const char *owner)
     fixture_pic.calls_b++;
     return fixture_pic.asserted;
 }
+static bool fixture_c(unsigned irq, const char *owner)
+{
+    if (((read_eflags() & 0x200) && !fixture_pic.masked[irq]) ||
+        strncmp(owner, "fixture-c", 10)) fixture_pic.failed = true;
+    fixture_pic.calls_c++;
+    fixture_pic.late_us += fixture_pic.slow_us;
+    return fixture_pic.asserted;
+}
+static bool fixture_d(unsigned irq, const char *owner)
+{
+    bool thread = (read_eflags() & 0x200) != 0;
+    if ((thread && !fixture_pic.masked[irq]) || strncmp(owner, "fixture-d", 10)) fixture_pic.failed = true;
+    fixture_pic.calls_d++;
+    if (thread) {                       /* the continuation, after EOI */
+        if (fixture_pic.eoi_pending) fixture_pic.failed = true;
+        fixture_pic.thread_calls_d++;
+        fixture_pic.resumed_on_worker = kwork_current && kwork_current();
+        fixture_pic.fill_at_resume = fixture_pic.fill_seen;
+    }
+    return fixture_pic.asserted;
+}
+static void fixture_fill(void *arg) { (void)arg; fixture_pic.fill_seen++; }
+/* The fixture's worker turn(s): every raised latch of the model, oldest
+ * first, the bit cleared before its callback as core/work.c does. */
 static void fixture_drain(void)
 {
-    if (!fixture_pic.work) return;
-    kwork_fn fn = fixture_pic.work;
-    void *arg = fixture_pic.arg;
-    fixture_pic.work = 0;
-    fn(arg);
+    for (;;) {
+        uint32_t f = irq_save();
+        struct kwork_latch *latch = fixture_latch_head;
+        if (latch) {
+            fixture_latch_head = latch->next;
+            if (!fixture_latch_head) fixture_latch_tail = &fixture_latch_head;
+            latch->next = 0;
+            latch->raised = false;
+        }
+        irq_restore(f);
+        if (!latch) return;
+        fixture_pic.latch_turns++;
+        latch->fn(latch->arg);
+    }
 }
 static bool fixture_pass(unsigned irq)
 {
@@ -315,6 +398,115 @@ static bool fixture_release(int h)
     gen_t generation = fixture_registry_get((unsigned)h)->generation;
     return !fixture_registry_quiesce(h, generation, fixture_idle) &&
            !fixture_registry_release(h, generation);
+}
+
+/* fx-irqchain: one pass that cannot finish in the interrupt. Member c's
+ * virtual cost exceeds the aggregate budget, so the pass stops before
+ * member d, masks the line and raises the line's latch; the continuation
+ * runs d in thread context with the line still masked, reports the budget
+ * and unmasks once, after EOI. In the production mode the work ring is
+ * filled first (IF=1: the kernel is not preemptible, so the worker cannot
+ * take an entry before this thread sleeps) and the continuation is run by
+ * the device worker. */
+struct deferred_result {
+    unsigned ring, entries, first, ran;
+    bool held, resumed, worker, drained;
+};
+static bool deferred_pass(unsigned irq, bool production, struct deferred_result *r)
+{
+    struct irq_chain_stats s;
+    struct kwork_stats w;
+    unsigned c0 = fixture_pic.calls_c, d0 = fixture_pic.calls_d, t0 = fixture_pic.thread_calls_d;
+    unsigned m0 = fixture_pic.masks, u0 = fixture_pic.unmasks, b0 = fixture_pic.budget_logs;
+    unsigned fill0 = fixture_pic.fill_seen;
+    memset(r, 0, sizeof(*r));
+    if (!fixture_pic.handlers[irq] || fixture_pic.masked[irq]) return false;
+    fixture_irq_chain_snapshot(irq, &s);
+    uint64_t violations = s.budget_violations, handled = s.handled;
+    if (production)
+        for (unsigned i = 1; i <= KWORK_CAPACITY; i++) {
+            kwork_snapshot(&w);
+            if (w.pending >= KWORK_CAPACITY) break;     /* never ask for a 65th: nothing is refused or counted lost */
+            if (kwork_queue(fixture_fill, (void *)(uintptr_t)i)) r->entries++;
+        }
+    struct trap_frame tf = { .vector = 0x20 + irq, .cs = SEL_KCODE };
+    fixture_pic.asserted = true;
+    fixture_pic.late_us = 0;
+    fixture_pic.slow_us = 2 * CRIT_BUDGET_US;
+    uint32_t f = irq_save();
+    kwork_snapshot(&w);
+    r->ring = w.pending;
+    fixture_pic.production = production;
+    fixture_pic.eoi_pending = true;
+    fixture_pic.handlers[irq](&tf);
+    fixture_irq_chain_snapshot(irq, &s);
+    r->held = s.deferred && !s.quarantined && fixture_pic.masked[irq] && fixture_chain_latch[irq].raised &&
+              fixture_pic.calls_c == c0 + 1 && fixture_pic.calls_d == d0 && fixture_pic.masks == m0 + 1;
+    fixture_pic.handlers[irq](&tf);   /* a dispatch the PIC had already latched: returns at once, no second mask */
+    r->held = r->held && fixture_pic.calls_c == c0 + 1 && fixture_pic.calls_d == d0 && fixture_pic.masks == m0 + 1;
+    fixture_pic.eoi_pending = false;  /* dispatcher epilogue, no physical EOI */
+    irq_restore(f);
+    if (!production) fixture_drain();
+    else {
+        uint64_t until = deadline_after_ms(2000);
+        for (;;) {
+            fixture_irq_chain_snapshot(irq, &s);
+            if ((!s.deferred && fixture_pic.fill_seen == fill0 + r->entries) || deadline_passed(until)) break;
+            task_sleep_ms(1);
+        }
+    }
+    fixture_pic.production = false;
+    fixture_pic.slow_us = fixture_pic.late_us = 0;
+    fixture_irq_chain_snapshot(irq, &s);
+    r->first = fixture_pic.fill_at_resume - fill0;
+    r->ran = fixture_pic.fill_seen - fill0;
+    r->worker = fixture_pic.resumed_on_worker;
+    r->drained = r->ran == r->entries;
+    r->resumed = !s.deferred && !s.quarantined && !fixture_pic.masked[irq] && !fixture_chain_latch[irq].raised &&
+                 fixture_pic.calls_c == c0 + 1 && fixture_pic.calls_d == d0 + 1 &&
+                 fixture_pic.thread_calls_d == t0 + 1 && fixture_pic.unmasks == u0 + 1 &&
+                 fixture_pic.masks == m0 + 1 && fixture_pic.budget_logs == b0 + 1 &&
+                 s.budget_violations == violations + 1 && s.handled == handled + 1 && s.participants == 2;
+    return r->held && r->resumed && !fixture_pic.failed;
+}
+/* The shadow line is an index of the fixture's private chain state: no PIC
+ * or device is behind it (physical_unmasks=0, device_writes=0 above). */
+static bool deferred_fixture(unsigned irq)
+{
+    int c = fixture_registry_claim(RES_IRQ, irq, irq + 1, "fixture-c", true);
+    int d = fixture_registry_claim(RES_IRQ, irq, irq + 1, "fixture-d", true);
+    if (c < 0 || d < 0) return false;
+    bool ok = !fixture_registry_activate(c, fixture_registry_get((unsigned)c)->generation);
+    ok = !fixture_registry_activate(d, fixture_registry_get((unsigned)d)->generation) && ok;
+    ok = !fixture_irq_chain_add(irq, fixture_c, "fixture-c") && ok;
+    ok = !fixture_irq_chain_add(irq, fixture_d, "fixture-d") && ok;
+    struct deferred_result model, full;
+    struct irq_chain_stats s;
+    unsigned c0 = fixture_pic.calls_c, d0 = fixture_pic.calls_d;
+    bool first = deferred_pass(irq, false, &model);
+    fixture_irq_chain_snapshot(irq, &s);
+    first = first && !model.worker && !model.first;
+    rec_emit("registry", "DATA", "case=deferred_irq irq=%u latch=model budget_us=%u callbacks_c=%u callbacks_d=%u held=%u resumed=%u quarantined=%u ok=%u",
+             irq, 2 * CRIT_BUDGET_US, fixture_pic.calls_c - c0, fixture_pic.calls_d - d0, model.held, model.resumed,
+             s.quarantined, first);
+    /* New members for the second pass: member c's budget strikes start again. */
+    ok = !fixture_irq_chain_remove(irq, fixture_c, "fixture-c") && ok;
+    ok = !fixture_irq_chain_remove(irq, fixture_d, "fixture-d") && ok;
+    ok = !fixture_irq_chain_add(irq, fixture_c, "fixture-c") && ok;
+    ok = !fixture_irq_chain_add(irq, fixture_d, "fixture-d") && ok;
+    bool second = deferred_pass(irq, true, &full);
+    fixture_irq_chain_snapshot(irq, &s);
+    second = second && full.ring == KWORK_CAPACITY && full.first <= 1 && full.worker && full.drained;
+    /* entries: what the probe added to reach a full ring (64 unless another
+     * producer's entry was pending at that instant). */
+    rec_emit("registry", "DATA", "case=deferred_irq_ring_full irq=%u latch=production ring=%u capacity=%u entries=%u entries_first=%u entries_run=%u worker=%u held=%u resumed=%u quarantined=%u ok=%u",
+             irq, full.ring, KWORK_CAPACITY, full.entries, full.first, full.ran, full.worker, full.held, full.resumed,
+             s.quarantined, second);
+    ok = !fixture_irq_chain_remove(irq, fixture_c, "fixture-c") && ok;
+    ok = !fixture_irq_chain_remove(irq, fixture_d, "fixture-d") && ok;
+    ok = fixture_release(c) && ok;
+    ok = fixture_release(d) && ok;
+    return ok && first && second && !fixture_pic.writes && !fixture_pic.failed;
 }
 
 static int free_irq(void)
@@ -390,6 +582,7 @@ static bool shared_fixture(void)
                  fixture_registry_get((unsigned)b)->generation, s.passes, s.unclaimed, s.quarantined,
                  fixture_pic.eois, fixture_pic.masked[irq], ok);
         ok = fixture_irq_chain_remove((unsigned)irq, fixture_b, "fixture-b") == -ENOENT && ok; /* detached by the quarantine */
+        ok = deferred_fixture((unsigned)irq == 10 ? 11u : 10u) && ok;   /* another shadow line: this one is quarantined */
     }
     ok = !registry_quiesce(live, live_gen, probe_idle) && ok;
     ok = !registry_release(live, live_gen) && ok;

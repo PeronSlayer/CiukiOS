@@ -163,6 +163,9 @@ void pic_unmask(unsigned irq) { CHECK(irq < 16); masked[irq] = false; unmasks++;
 void irq_set_handler(unsigned irq, irq_handler_t h) { CHECK(irq < 16); handlers[irq] = h; }
 int kwork_init(void) { return 0; }
 bool kwork_queue(kwork_fn fn, void *arg) { (void)fn; (void)arg; return false; }
+/* fx-irqchain: the timer service and the chain continuation are latches
+ * (work.h). This fixture has no worker: nothing deferred runs, as before. */
+void kwork_latch_raise(struct kwork_latch *latch) { (void)latch; }
 void kwork_yield(void) { task_yield(); }
 struct task *task_create_user(const char *name, enum task_prio prio, uint32_t ip, uint32_t sp,
                               uint32_t a, uint32_t b, uint32_t c)
