@@ -168,5 +168,10 @@ struct xddx_services {
      * The existing kernel display/DRM owner supplies this, never a new GTT
      * publisher. Must keep leases valid for the driver's saved-state restore. */
     int (*gpu_quiesce)(void *);
+    /* Optional KMS DDX transport, serialized by the existing display owner.
+     * Files and BO mappings are provider-owned opaque leases. Every failure
+     * is negative errno; unmap/close failures retain the lease for retry. */
+    const struct xddx_drm_ops *drm;
+    void *drm_ctx;
 };
 #endif

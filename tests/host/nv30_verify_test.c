@@ -29,7 +29,7 @@ static int checks;
 #define GART_BYTES (8u << 20)
 enum { H_NULL = 0x00000000, H_VRAM = 0xbeef0201, H_GART = 0xbeef0202, H_FENCE = 0xbeef1e00, H_NTFY = 0xbeef0301,
        H_QUERY = 0xbeef0351, H_3D = 0xbeef3097, H_M2MF = 0xbeef3901, H_SF2D = 0xbeef6201, H_SWZ = 0xbeef5201,
-       H_SIFM = 0xbeef7701, H_GDI = 0xbeef4a01, H_BIG = 0xbeef0203 };
+       H_SIFM = 0xbeef7701, H_UNKNOWN = 0xbeef4a01, H_BIG = 0xbeef0203 };
 
 static uint8_t vram[VRAM_BYTES], gart[GART_BYTES];
 static int rd(void *ctx, uint32_t domain, uint64_t a, void *out, uint32_t n) {
@@ -90,7 +90,7 @@ static struct nv61_vfy *channel(uint32_t chipset) {
               !nv61_vfy_add_object(v, H_M2MF, 0x0039) && !nv61_vfy_add_object(v, H_SF2D, 0x0062) &&
               !nv61_vfy_add_object(v, H_SWZ, chipset >= 0x40 ? 0x309e : 0x039e) &&
               !nv61_vfy_add_object(v, H_SIFM, chipset >= 0x40 ? 0x3089 : 0x0389) &&
-              !nv61_vfy_add_object(v, H_GDI, 0x004a),
+              !nv61_vfy_add_object(v, H_UNKNOWN, 0xdead),
           "objects");
     CHECK(nv61_vfy_add_object(v, H_3D, c3d) == -22 && nv61_vfy_add_dma(v, H_VRAM, 1, 1, 0, 1) == -22,
           "duplicate handles refused");
@@ -169,6 +169,40 @@ static void run(uint32_t chipset) {
     uint64_t launches = v->stats.launches;
     CHECK(launches == 2, "[%s] %llu launches", label, (unsigned long long)launches);
 
+    if (!curie) {
+        struct stream aux = {0};
+        m(&aux, 7, 0x01ac, 2, H_VRAM, H_VRAM); end(&aux);
+        CHECK(!submit(v, &aux, 6, &f), "inactive DDX auxiliary DMA binding");
+        aux.n = 0; m(&aux, 7, 0x1da4, 1, 1u); m(&aux, 7, 0x1808, 1, 5u); end(&aux);
+        EXPECT_REFUSED(v, &aux, 6, -13, "auxiliary");
+        aux.n = 0; m(&aux, 7, 0x0a74, 1, 1u); m(&aux, 7, 0x1808, 1, 5u); end(&aux);
+        EXPECT_REFUSED(v, &aux, 6, -13, "auxiliary");
+        aux.n = 0; m(&aux, 7, 0x1d94, 1, 3u); end(&aux);
+        EXPECT_REFUSED(v, &aux, 6, -13, "ZCULL");
+        aux.n = 0; m(&aux, 7, 0x1da0, 1, 0u); end(&aux);
+        EXPECT_REFUSED(v, &aux, 6, -13, "method");
+        aux.n = 0; m(&aux, 7, 0x01ac, 2, H_NULL, H_NULL); end(&aux);
+        CHECK(!submit(v, &aux, 6, &f), "restore auxiliary DMA NULL policy");
+    }
+
+    /* DDX RT viewport 4096 with a small linear BO: only scissored draws
+     * fit. A scissor change inside Xv BEGIN/END is checked again; clears
+     * cannot use the scissor to hide an oversized target. */
+    struct stream clipped = {0};
+    m(&clipped, 7, 0x200, 3, 4096u << 16, 4096u << 16, 0x148u);
+    m(&clipped, 7, 0x8c0, 2, 16u << 16, 16u << 16);
+    m(&clipped, 7, 0x1808, 1, 5u);
+    m(&clipped, 7, 0x8c0, 1, 32u << 16);
+    m(&clipped, 7, 0x1808, 1, 0u); end(&clipped);
+    CHECK(!submit(v, &clipped, 6, &f), "DDX clipped viewport and Xv scissor: %s", f.rule);
+    clipped.n = 0; m(&clipped, 7, 0x1808, 1, 5u); m(&clipped, 7, 0x8c0, 1, 65u << 16); end(&clipped);
+    EXPECT_REFUSED(v, &clipped, 6, -13, "pitch");
+    clipped.n = 0; m(&clipped, 7, 0x1d94, 1, 0xf0u); end(&clipped);
+    EXPECT_REFUSED(v, &clipped, 6, -13, "pitch");
+    clipped.n = 0;
+    frame(&clipped, curie, 0x100000, 0x104000, 0x108000, 0x200000, 3); end(&clipped);
+    CHECK(!submit(v, &clipped, 6, &f), "restore baseline RT");
+
     /* 1. Render target over memory no buffer of the submission covers. */
     struct stream t = {0};
     frame(&t, curie, 0x000000, 0x104000, 0x108000, 0x200000, 3);   /* the owner's scanout at VRAM 0 */
@@ -228,8 +262,8 @@ static void run(uint32_t chipset) {
         EXPECT_REFUSED(v, &t, 6, -13, "FIFO");
     }
     /* 7. Binding: a handle the channel does not own, an object of a class
-     * without rules (GDI 0x004a), the NULL object, a second 3D object. */
-    const uint32_t binds[] = {0xdeadbeef, H_GDI, H_NULL, H_VRAM};
+     * without rules (unknown 0xdead), the NULL object, a second 3D object. */
+    const uint32_t binds[] = {0xdeadbeef, H_UNKNOWN, H_NULL, H_VRAM};
     for (unsigned i = 0; i < 4; i++) {
         t.n = 0;
         m(&t, 3, 0x0000, 1, binds[i]);
@@ -452,9 +486,9 @@ static void run(uint32_t chipset) {
         m(&t, 5, 0x0184, 1, H_VRAM);
         m(&t, 5, 0x0198, 1, k == 3 ? H_M2MF : H_SWZ);
         if (k == 2)
-            m(&t, 5, 0x0188, 1, H_GDI);
+            m(&t, 5, 0x0188, 1, H_UNKNOWN);
         m(&t, 5, 0x0300, 8, 3u, 3u, 0u, 64u << 16 | 64u, 0u, 64u << 16 | 64u, 1u << 20, 1u << 20);
-        m(&t, 5, 0x0400, 4, 64u << 16 | 64u, 256u | 0x01000000u, 0x110000u - 0x10000u, 0u);
+        m(&t, 5, 0x0400, 4, 64u << 16 | 64u, 256u | 0x01010000u, 0x110000u - 0x10000u, 0u);
         end(&t);
         if (!k) {
             CHECK(!submit(v, &t, 6, &f), "[%s] SIFM inside: %s", label, f.rule);

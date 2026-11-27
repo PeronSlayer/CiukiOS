@@ -881,6 +881,7 @@ static void heap_layout(void)
 
 int main(void)
 {
+    assert(registry_buffers_reserve() == 0); /* production boot reserves the dynamic registry before PCI discovery */
     heap_layout();
     bind_at_detection();
     test_backend();

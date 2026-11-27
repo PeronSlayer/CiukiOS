@@ -407,6 +407,14 @@ struct drm_file *linuxdrm_drm_file(const struct linuxdrm_file *);
  * minor, or on the render minor when render is nonzero and the driver has
  * DRIVER_RENDER. pid names the client in drm_file.pid. */
 int linuxdrm_open(struct linuxdrm_device *, uint32_t pid, int render, struct linuxdrm_file **);
+/* Kernel DDX only: one primary current master on a KMS PROVIDER device.
+ * Its GEM_FLINK names may be imported by authenticated files belonging to
+ * the same master. Client opens never receive export authority. */
+int linuxdrm_open_display(struct linuxdrm_device *, uint32_t pid, struct linuxdrm_file **);
+/* Nonblocking upstream DRM event read, with nested copies through user.
+ * Returns bytes or negative errno. The buffer address belongs to user. */
+long linuxdrm_read(struct linuxdrm_file *, linuxdrm_u64 address, uint32_t bytes,
+                   const struct linuxdrm_user *user);
 /* The file's release (fops->release, i.e. drm_release: postclose, GEM
  * handles, master). A failure (an unwound release) keeps the file. */
 int linuxdrm_close(struct linuxdrm_file *);
@@ -418,8 +426,10 @@ int linuxdrm_close(struct linuxdrm_file *);
  * the argument use that copy, every other user pointer goes through user.
  * argument_address is a user address as struct linuxdrm_user names it
  * (64-bit, zero-extended for CiukiOS clients); one the layer's unsigned long
- * cannot hold is -EFAULT. 0 or -errno (upstream's). GEM_FLINK and GEM_OPEN (global buffer names)
- * are refused with -EOPNOTSUPP before dispatch, and GET_CAP answers 0 for
+ * cannot hold is -EFAULT. 0 or -errno (upstream's). Ordinary clients cannot
+ * create global GEM names. A trusted display master may export them;
+ * authenticated files of the same master may import them (open_display).
+ * Other imports require the module's name_open policy. GET_CAP answers 0 for
  * PRIME and syncobj, which the layer refuses (doc 4.2, section 3). */
 int linuxdrm_ioctl(struct linuxdrm_file *, uint32_t cmd, void *argument, uint32_t argument_bytes,
                    linuxdrm_u64 argument_address, const struct linuxdrm_user *user);
@@ -519,6 +529,10 @@ struct linuxdrm_bo_view {
 };
 int linuxdrm_bo_vmap(struct linuxdrm_file *, uint32_t handle, struct linuxdrm_bo_view *);
 void linuxdrm_bo_vunmap(struct linuxdrm_file *, struct linuxdrm_bo_view *);
+/* 0 clears the view; an error keeps its record for owner quarantine.
+ * After an unwound driver callback the view must not be retried or freed
+ * without an owner stop proof: the callback may have partly run. */
+int linuxdrm_bo_vunmap_checked(struct linuxdrm_file *, struct linuxdrm_bo_view *);
 
 /* ---- round 4: the mode provider's seam (doc 13.2; PROVIDER modules) -----
  * The CiukiOS owner of a PROVIDER module sets modes as Linux's fbdev

@@ -31,7 +31,7 @@
  * 3D/M2MF/SIFM/surface registers) is shadowed per channel; a refused
  * submission leaves the shadow and the hardware as they were at its last
  * sync point (see nv61_vfy_reader), or untouched when it had none. All storage is
- * in struct nv61_vfy (allocate it; it is about 26 KiB). */
+ * in struct nv61_vfy (allocate it on the heap; never on the kernel stack). */
 #ifndef CIUKI_NV61_VERIFY_H
 #define CIUKI_NV61_VERIFY_H
 #ifndef CIUKI_LINUXDRM_LINUX_H   /* the module side has the kernel's uintN_t (ciuki_linuxdrm.h) */
@@ -124,7 +124,9 @@ struct nv61_vfy_stats {
 };
 struct nv61_vfy_object {
     uint32_t handle, oclass;
-    uint32_t reg[8];    /* surface objects: their own state (see verify.c) */
+    /* Surfaces keep their compact layout; DDX objects use method/4 up to
+     * 0x4fc. IFC data is consumed, not stored; 0x4fc tracks its word cursor. */
+    uint32_t reg[0x500 / 4];
 };
 struct nv61_vfy_dma {
     uint32_t handle, domain;
@@ -141,6 +143,7 @@ struct nv61_vfy_state {
      * (NV61_VFY_POISON once freed: the group is retired). */
     uint32_t objsurf2d, objswz;
     uint8_t hassurf2d, hasswz;
+    uint32_t ddx_object[8]; /* singleton groups, POISON after deletion */
     uint32_t r3d[0x2000 / 4];
     uint32_t m2mf[0x400 / 4];
     uint32_t sifm[0x420 / 4];

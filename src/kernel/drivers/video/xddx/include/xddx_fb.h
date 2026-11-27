@@ -4,6 +4,14 @@
 #define CIUKI_XDDX_FB_H
 #include "xddx_objects.h"
 #include "native_fbbits.h"
+/* DDX-internal DRI2 copies use a 32-bit back buffer for a depth-24 front
+ * drawable (nouveau_dri2_create_buffer rounds depth to storage bpp). */
+static inline Bool xddx_fb_copy_storage(DrawablePtr a, DrawablePtr b)
+{
+    return a->bitsPerPixel == b->bitsPerPixel &&
+        (a->depth == b->depth || (a->bitsPerPixel == 32 &&
+         (a->depth == 24 || a->depth == 32) && (b->depth == 24 || b->depth == 32)));
+}
 /* Private preflight services for batched GC dispatch. They perform no
  * damage/pixel writes; access may synchronize the current engine. */
 int xddx_fb_validate(PixmapPtr);

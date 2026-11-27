@@ -8,6 +8,7 @@
  * server role in server.c calls back. None of them programs the chip.
  * Functions that follow an X server routine name it. */
 #include "xddx.h"
+#include "xddx_drm.h"
 #include <string.h>
 #include "xddx_objects.h"
 #include "xddx_fb.h"
@@ -1424,6 +1425,7 @@ void xf86AddDriver(DriverPtr driver, pointer module, int flags) {}
  * loader; the built-in server modules' entry points a driver asks for are. */
 Bool xf86LoaderCheckSymbol(const char *name)
 {
+    if (name && !xf86NameCmp(name, "drmGetLibVersion") && xddx_drm_available()) return TRUE;
     static const char *const built_in[] = {"vgaHWFreeHWRec", "vgaHWGetHWRec", "vgaHWSetStdFuncs",
         "DRIQueryVersion", "DRICreatePCIBusID"}; /* record utilities, never drmAvailable/GLX */
     for (unsigned i = 0; name && i < sizeof(built_in) / sizeof(*built_in); i++) {
@@ -1748,9 +1750,14 @@ int xf86XVListGenericAdaptors(ScrnInfoPtr pScrn, XF86VideoAdaptorPtr **Adaptors)
 Bool xf86XVScreenInit(ScreenPtr pScreen, XF86VideoAdaptorPtr *Adaptors, int num)
 {
     struct xddx_screen *s = xddx_screen(xf86Screens[pScreen->myNum]);
-    if (!s) return FALSE;
-    /* xf86XVScreenInit copies what the driver passes (here the address of a
-     * local variable); only the count is kept. */
+    if (!s || num < 0 || num > 64 || (num && !Adaptors)) return FALSE;
+    XF86VideoAdaptorPtr *copy = num ? xcalloc(num, sizeof(*copy)) : NULL;
+    if (num && !copy) return FALSE;
+    for (int i = 0; i < num; i++) {
+        if (!Adaptors[i]) { xfree(copy); return FALSE; }
+        copy[i] = Adaptors[i];
+    }
+    xfree(s->adaptors); s->adaptors = copy;
     s->adaptor_count = num;
     return TRUE;
 }
@@ -1767,7 +1774,22 @@ void xf86XVCopyPacked(const void *src, void *dst, int srcPitch, int dstPitch, in
     for (; h > 0; h--, s += srcPitch, d += dstPitch) bytes_copy(d, s, (unsigned long)w * 2);
 }
 void xf86XVCopyYUV12ToPacked(const void *srcy, const void *srcv, const void *srcu, void *dst,
-                             int srcPitchy, int srcPitchuv, int dstPitch, int h, int w) {}
+                             int srcPitchy, int srcPitchuv, int dstPitch, int h, int w)
+{
+    /* xf86xv.c 1.7.7: little-endian Y0 U Y1 V, chroma shared by two
+     * consecutive rows. Byte stores also admit unaligned native buffers. */
+    const uint8_t *y = srcy, *u = srcu, *v = srcv; uint8_t *out = dst;
+    if (!y || !u || !v || !out || w < 0 || h < 0 || (w & 1) ||
+        srcPitchy < w || srcPitchuv < w / 2 || (int64_t)dstPitch < (int64_t)w * 2) return;
+    for (int row = 0; row < h; row++) {
+        for (int x = 0; x < w; x += 2) {
+            out[x * 2] = y[x]; out[x * 2 + 1] = u[x / 2];
+            out[x * 2 + 2] = y[x + 1]; out[x * 2 + 3] = v[x / 2];
+        }
+        y += srcPitchy; out += dstPitch;
+        if (row & 1) { u += srcPitchuv; v += srcPitchuv; }
+    }
+}
 
 /* ---- Native VBE: DDC only. VBEInit/VBEExtendedInit/vbeDoEDID/vbeFree are
  * the pinned vbe.c view (native_vbe.c) over the int10 broker in
@@ -1965,18 +1987,14 @@ pointer LoadSubModule(pointer mod, const char *name, const char **paths, const c
     pointer options, const XF86ModReqInfo *req, int *major, int *minor)
 {
     if (!xf86NameCmp(name, "exa") && (!req || req->majorversion == 2)) return (pointer)1;
+    if (!xf86NameCmp(name, "dri") && xddx_drm_available()) return (pointer)1;
     if (major) *major = 1; if (minor) *minor = 0; return NULL;
 }
 void LoaderErrorMsg(const char *name, const char *sub, int major, int minor) {}
 /* EXA registration, sync markers and pixmap offsets: exa.c; the linear
  * offscreen manager: fbman.c (fx-ddxchrome, shared since fx-xddxinteg). */
 int *xddx_errno_location(void);
-/* File-backed Linux mappings have no native provider. Private entry points
- * preserve hosted libc/sanitizer mappings and the per-instance errno slot. */
-void *xddx_mmap(void *address, size_t bytes, int protection, int flags, int fd, int64_t offset)
-{ *xddx_errno_location()=38; return (void *)-1; }
-int xddx_munmap(void *address, size_t bytes)
-{ *xddx_errno_location()=38; return -1; }
+/* Native DRM mappings: drm.c. Hosted libc mappings are never interposed. */
 Bool xf86IsPc98(void) { return FALSE; }
 void xf86ShowClocks(ScrnInfoPtr scrn, MessageType from) {}
 void xf86GetClocks(ScrnInfoPtr scrn, int num, Bool (*clock)(ScrnInfoPtr,int),

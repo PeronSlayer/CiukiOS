@@ -828,6 +828,10 @@ void ldrm_udelay(unsigned long us)
 }
 
 struct task_struct *ldrm_current(void) { return &ldrm.task; }
+/* A weak list of live identities: drm_auth compares struct pid pointers,
+ * including after a different client ran. References belong to files and
+ * current, never to this list, so the last put removes the entry. */
+static struct pid *pid_identities;
 
 struct pid *ldrm_get_pid(struct pid *p)
 {
@@ -837,7 +841,12 @@ struct pid *ldrm_get_pid(struct pid *p)
 
 void ldrm_put_pid(struct pid *p)
 {
-    if (p && refcount_dec_and_test(&p->count)) ldrm_kfree(p);
+    if (p && refcount_dec_and_test(&p->count)) {
+        struct pid **link = &pid_identities;
+        while (*link && *link != p) link = &(*link)->next_ciuki;
+        if (*link) *link = p->next_ciuki;
+        ldrm_kfree(p);
+    }
 }
 
 /* The calling client's pid for this operation (drm_file.pid takes a
@@ -848,10 +857,19 @@ void ldrm_set_pid(uint32_t pid)
     t->pid = t->tgid = (int)pid;
     t->mm = ldrm_mm_of(pid);             /* fx-i915 round 8: current->mm (mem.c) */
     if (t->thread_pid && t->thread_pid->nr == (int)pid) return;
-    struct pid *p = ldrm_kmalloc(sizeof(*p), GFP_KERNEL);
-    if (!p) return;              /* keeps the previous pid object */
-    refcount_set(&p->count, 1);
-    p->nr = (int)pid;
+    struct pid *p;
+    for (p = pid_identities; p && p->nr != (int)pid; p = p->next_ciuki) {}
+    if (p) ldrm_get_pid(p);
+    else {
+        p = ldrm_kmalloc(sizeof(*p), GFP_KERNEL);
+        /* Every caller is inside an entry frame. Fail the operation on
+         * OOM; using the preceding client's identity would grant its DRM
+         * master permissions to the wrong process. No quarantine/reset. */
+        if (!p) unwind(-ENOMEM);
+        refcount_set(&p->count, 1);
+        p->nr = (int)pid;
+        p->next_ciuki = pid_identities; pid_identities = p;
+    }
     ldrm_put_pid(t->thread_pid);
     t->thread_pid = p;
 }

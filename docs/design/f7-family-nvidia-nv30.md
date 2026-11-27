@@ -3043,6 +3043,15 @@ module's init) follows when the layer adopts it.
 
 Waits for fx-xddxinteg round 2 on the integration (22, preamble).
 
+Update from fx-ddxnouveau Round 3: the pinned DDX now has a private recipe
+on the unified server. Its additional channel objects, methods, arguments,
+BO bounds and independent model effects are specified in
+[`nouveau-ddx-methods.md`](nouveau-ddx-methods.md); lifecycle and K2 handoff
+are in [`nouveau-ddx-port.md`](nouveau-ddx-port.md). This extends section
+15.1's former refusal of pattern/ROP/beta groups under the existing
+per-channel ownership and transactional shadow contract. It does not enable
+`NOUVEAU61_LINK` or replace the production owner by itself.
+
 ### 22.6 Host evidence (round 10)
 
 `build/codex/nv30-report.md` "Round 10" has the commands and exit codes.

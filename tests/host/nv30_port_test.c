@@ -37,10 +37,14 @@
 #include "linuxdrm.h"
 #include "nv30_port_linux.h"
 #include "nv30_libdrm_client.h"
+#include "nv30_ddx_client.h"
+extern int nouveau_ddx_model_run(struct nv61 *, uint16_t, void (*)(void *), void *) __attribute__((weak));
 #include "nv40_gpu_model.h"
 #include "nouveau_drm.h"    /* libdrm 2.4.110: the abi16 records (and drm.h) */
 
+#ifndef NV30_DDX_LP64_MODEL
 _Static_assert(sizeof(void *) == 4, "the module test runs with 32-bit user addresses (-m32)");
+#endif
 
 static int failures;
 #define CHECK(cond, ...) do { if (!(cond)) { failures++; printf("FAIL %s:%d: ", __FILE__, __LINE__); printf(__VA_ARGS__); printf("\n"); } } while (0)
@@ -388,7 +392,7 @@ static int kioctl(struct linuxdrm_file *f, uint32_t cmd, void *arg)
         return -EINVAL;
     if (n)
         memcpy(k, arg, n);
-    int r = linuxdrm_ioctl(f, cmd, n ? k : NULL, n, n ? (uint32_t)(uintptr_t)arg : 0, &user);
+    int r = linuxdrm_ioctl(f, cmd, n ? k : NULL, n, n ? (uintptr_t)arg : 0, &user);
     uint32_t out = linuxdrm_ioctl_out(DEV, cmd, n);
     if (out)
         memcpy(arg, k, out);
@@ -2410,6 +2414,59 @@ static void test_chip(const struct chip *c, enum rom_source source)
     board_down();
 }
 
+static void ddx_stall(void *arg) { ((struct nv40gm *)arg)->stalled=1; }
+static void ddx_chip(const struct chip *c)
+{
+    if(failures)return;
+    struct nv61_io io=make_io();
+    struct nv61_config cfg=make_config(c);
+    struct linuxdrm_owner owner=make_owner(c,HEAP_FIRST,HEAP_BYTES);
+    struct nv61 *nv=NULL;
+    CHECK(board_up(c,ROM_PROM)==0,"%s DDX model",c->name);
+    H.g.dac_load=1;
+    int e=nv61_bind_display(&io,&cfg,&owner,&nv);
+    CHECK(!e && nv,"%s DDX provider bind %d",c->name,e);
+    if(nv) {
+        DEV=nv61_device(nv);NV=nv;
+        struct gr3d *gr=calloc(1,sizeof(*gr));
+        struct nv40gm_gr3d_ctx *gx=calloc(1,sizeof(*gx));
+        CHECK(gx,"%s DDX 3D DMA context allocation",c->name);
+        if(!gx)return;
+        *gx=(struct nv40gm_gr3d_ctx){.g=&H.g,.chid=-1};
+        CHECK(gr,"%s DDX 3D model allocation",c->name);
+        if(!gr)return;
+        gr3d_init(gr,c->cls3d>=0x4097,gx,nv40gm_gr3d_dma);
+        H.g.gr3d=gr;H.g.gr3d_chid=-1;H.g.ddx_auto3d=1;
+        int fault=getenv("NV30_DDX_FAULT")!=NULL;
+        e=nouveau_ddx_model_run?nouveau_ddx_model_run(nv,c->pci_device,fault?ddx_stall:NULL,&H.g):-ENOSYS;
+        CHECK(!e,"%s whole DDX (%d): %s",c->name,e,H.g.error);
+        CHECK(!H.g.errors,"%s DDX model effects: %s",c->name,H.g.error);
+        if(e) {
+            printf("---- DDX provider log ----\n%s--------------------------\n",logbuf);
+            return; /* Retain the failed board and its live backing until exit. */
+        }
+        if(fault) {
+            CHECK(nv61_unbind(nv)<0,"%s stalled DDX must retain its device",c->name);
+            return; /* Live quarantined resources remain reachable until process exit. */
+        }
+        struct nv61_stats stats;
+        nv61_get_stats(nv,&stats);
+        CHECK(stats.verified_pushes && !stats.refused_pushes,"%s DDX verified submissions, no refusal",c->name);
+        CHECK(H.g.ddx_solids && H.g.ddx_copies && gr->triangles && gr->tex_fetches,
+              "%s DDX must execute 2D and textured 3D effects",c->name);
+        printf("%s DDX: %u verified pushes, %u refused, %u solids, %u copies, %u textured triangles, %u texture fetches PASS\n",
+               c->name,stats.verified_pushes,stats.refused_pushes,H.g.ddx_solids,H.g.ddx_copies,gr->triangles,gr->tex_fetches);
+        /* A failed DDX retains its live channel/mapping evidence. The
+         * failing test process ends instead of freeing hardware backing. */
+        e=nv61_unbind(nv);
+        CHECK(!e,"%s DDX provider unbind",c->name);
+        if(e)return;
+        H.g.gr3d=NULL;free(gr);free(gx);
+        DEV=NULL;NV=NULL;
+    }
+    board_down();
+}
+
 int main(void)
 {
     setvbuf(stdout, NULL, _IONBF, 0);
@@ -2478,7 +2535,11 @@ int main(void)
     /* Round 6: test_nv30_port.py runs the G7x/NV44A set in a second
      * process (a second boot for the layer's per-boot record budget). */
     const char *set = getenv("NV30_CHIP_SET");
-    if (set && !strcmp(set, "g7x")) {
+    if (getenv("NV30_DDX_MODEL")) {
+        if (getenv("NV30_DDX_FAULT")) ddx_chip(&nv40);
+        else if (set && !strcmp(set,"g7x")) { ddx_chip(&nv47);ddx_chip(&nv49);ddx_chip(&nv4a); }
+        else { ddx_chip(&nv40);ddx_chip(&nv34);ddx_chip(&nv4b);ddx_chip(&nv46); }
+    } else if (set && !strcmp(set, "g7x")) {
         test_chip(&nv47, ROM_PROM);
         test_chip(&nv49, ROM_PROM);
         test_chip(&nv4a, ROM_PROM);
@@ -2500,7 +2561,7 @@ int main(void)
         test_dos_handoff(&nv34);
         test_above_bar1(&nv40);    /* round 10: an AGP NV40 with more VRAM than BAR1 (the mutants' run) */
     }
-    munmap(cookies, COOKIE_BYTES);
+    if (!getenv("NV30_DDX_FAULT") && (!getenv("NV30_DDX_MODEL") || !failures)) munmap(cookies, COOKIE_BYTES);
     if (failures) {
         printf("%d check(s) FAILED\n", failures);
         return 1;

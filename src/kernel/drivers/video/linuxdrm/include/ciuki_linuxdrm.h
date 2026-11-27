@@ -1106,7 +1106,7 @@ void ldrm_udelay(unsigned long us);
 #define TASK_WAKEKILL 0x0100
 #define TASK_NORMAL (TASK_INTERRUPTIBLE | TASK_UNINTERRUPTIBLE)
 #define TASK_IDLE 0x0402
-struct pid { refcount_t count; int nr; };
+struct pid { refcount_t count; int nr; struct pid *next_ciuki; };
 struct cred;
 struct mm_struct;
 struct task_struct { int state; int pid, tgid; char comm[TASK_COMM_LEN]; struct pid *thread_pid; struct mm_struct *mm;

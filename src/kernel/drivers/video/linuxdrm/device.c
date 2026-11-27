@@ -292,6 +292,49 @@ fail:
     return ret;
 }
 
+int linuxdrm_open_display(struct linuxdrm_device *dev, uint32_t pid, struct linuxdrm_file **out)
+{
+    if (!out) return -EINVAL;
+    *out = NULL;
+    if (!dev || dev != ldrm.bound || dev->kms_policy != LINUXDRM_KMS_PROVIDER) return -EACCES;
+    if (dev->display_file) return -EBUSY;
+    struct linuxdrm_file *file = NULL;
+    int ret = linuxdrm_open(dev, pid, 0, &file);
+    if (ret) return ret;
+    /* drm_open makes the first primary file master. Never steal an
+     * existing master's display or grant a render file this capability. */
+    if (!drm_is_current_master(linuxdrm_drm_file(file))) {
+        ret = linuxdrm_close(file);
+        return ret ? ret : -EACCES;
+    }
+    dev->display_file = file;
+    *out = file;
+    return 0;
+}
+
+long linuxdrm_read(struct linuxdrm_file *file, linuxdrm_u64 address, uint32_t bytes,
+                   const struct linuxdrm_user *user)
+{
+    struct ldrm_frame f;
+    if (!file || !user || !user->write || !address || address != (unsigned long)address ||
+        !bytes || bytes > 65536u) return -EINVAL;
+    struct linuxdrm_device *dev = file->device;
+    if (owner_lost_refusal(dev)) return -EIO;
+    int ret = ldrm_enter(&f, dev);
+    if (ret) return ret;
+    if (__builtin_setjmp(f.jmp)) return ldrm_unwound(&f);
+    ldrm_set_pid(file->pid);
+    ldrm_set_window(user, 0, NULL, 0);
+    unsigned saved_flags = file->file.f_flags;
+    file->file.f_flags |= O_NONBLOCK;
+    loff_t pos = 0;
+    long got = file->file.f_op && file->file.f_op->read ?
+        file->file.f_op->read(&file->file, (char *)(uintptr_t)address, bytes, &pos) : -EOPNOTSUPP;
+    file->file.f_flags = saved_flags;
+    ldrm_leave(&f);
+    return got;
+}
+
 int linuxdrm_close(struct linuxdrm_file *file)
 {
     struct ldrm_frame f;
@@ -306,6 +349,7 @@ int linuxdrm_close(struct linuxdrm_file *file)
     ldrm_set_pid(file->pid);
     /* close(2) ignores the release's result (fs/file_table.c __fput). */
     if (file->file.f_op && file->file.f_op->release) file->file.f_op->release(&file->inode, &file->file);
+    if (dev->display_file == file) dev->display_file = NULL;
     dev->files--;
     dev->closes++;
     ldrm_kfree(file);
@@ -353,11 +397,18 @@ int linuxdrm_ioctl(struct linuxdrm_file *file, uint32_t cmd, void *argument, uin
     dev->ioctls++;
     ldrm_agp_coherence();             /* round 6, N7: no PAT, write-back pages bound in the aperture */
     long r;
-    if (cmd == DRM_IOCTL_GEM_FLINK || (cmd == DRM_IOCTL_GEM_OPEN && !dev->module->name_open)) {
+    struct drm_file *display = dev->display_file ? linuxdrm_drm_file(dev->display_file) : NULL;
+    struct drm_file *caller = linuxdrm_drm_file(file);
+    bool display_master = display && drm_is_current_master(display);
+    bool display_import = display_master && caller && caller->authenticated &&
+                          caller->master == display->master;
+    if ((cmd == DRM_IOCTL_GEM_FLINK && !(display_master && file == dev->display_file)) ||
+        (cmd == DRM_IOCTL_GEM_OPEN && !display_import && !dev->module->name_open)) {
         /* Global GEM names share buffers across files and processes: no
          * cross-process sharing (doc section 3). Nothing is copied back. */
         r = -EOPNOTSUPP;
-    } else if (cmd == DRM_IOCTL_GEM_OPEN && (r = dev->module->name_open(file, ((const struct drm_gem_open *)argument)->name))) {
+    } else if (cmd == DRM_IOCTL_GEM_OPEN && !display_import &&
+               (r = dev->module->name_open(file, ((const struct drm_gem_open *)argument)->name))) {
         /* fx-r300 round 7 (linuxdrm.h name_open): only a name the module
          * made and admits for this file; nothing is copied back. */
     } else if (ldrm_kms_ioctl_refused(dev, cmd, argument)) {
