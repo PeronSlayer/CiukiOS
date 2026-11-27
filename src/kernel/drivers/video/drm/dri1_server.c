@@ -138,8 +138,10 @@ int dri1_server_preclose(struct dri1_server *s)
     if (s->resource_depth || s->device->submitting) return -EBUSY;
     if (s->drained) return 0;
     s->closing = true; /* No new work, even if idle or revoke fails. */
+    s->dispatch = true; /* callbacks cannot erase/rebind the retained owner */
     e = idle(s);
     if (!e) e = s->config.revoke(s->config.ctx);
+    s->dispatch = false;
     if (e) { s->device->quarantined = true; return e < 0 ? e : -EIO; }
     /* Cleanup authority now proves DMA idle AND all client aliases gone.
      * Only here may a corrupt/dead client's lock word be discarded. */

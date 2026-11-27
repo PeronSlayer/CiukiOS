@@ -5,6 +5,36 @@ original family directory, including Imakefile and manual. It is a locally
 packed subset of the preserved CVS conversion, not a complete XFree86
 distribution or an upstream release archive.
 
+## Round 13 continuation: native file retirement and setup rollback
+
+The checked native build view reserves DRIScreenPrivRec before drmOpen.
+Private-allocation OOM therefore cannot strand an fd when a current request
+scope refuses rollback. The four busid/map setup failures now use original
+DRICloseScreen, retaining the attached private and its borrowed DRIInfoRec
+when scope/idle/revoke refuses cleanup. The Trident DDX's failed ScreenInit
+also uses original TRIDENTDRICloseScreen instead of unconditionally freeing
+that borrowed info/devPrivate. Family preclose reads the pinned backend's
+retained fd, including init failures before the family's output fd is set.
+Original destructor bodies remain; upstream bytes/blobs/archives do not change.
+
+The shared native backend retires its bound file transport before original
+CloseScreen, drmClose rollback or whole-backend drain proceeds. No active
+scope/copy/submission/resource destructor or provider reentry is permitted.
+Idle/all-alias-revoke failure retains every file identity, authentication
+tombstone and original family/native/DMA record for retry after generation
+loss. Successful global proof retires files and detaches the pin without
+allocations or repeated per-file reclaim; original DIX/tag destructors still
+own their records. Global proof callbacks cannot reenter shared-server
+cleanup. No force-unlock/reset, alternate core, new panic or runtime 3D
+admission. The full original server/DDX and included-source nm checks remain.
+
+The original native context destructor also clears matching myContextPriv
+and dummyCtxPriv owner references before freeing its private. If a live DIX
+client keeps drmClose busy after that safe partial teardown, a repeated
+original CloseScreen cannot reuse an already freed server-context pointer.
+Both original family gates cover this case with an actual XF86DRI client
+context, normal FreeClientResources and an allocation-free close retry.
+
 The shared-record host/target oracle includes the original headers. No old
 DDX translation unit is yet selected by the production kernel. The existing
 Trident 2D owner is preserved; the recovered old server's DRI services must

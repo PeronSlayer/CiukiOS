@@ -1954,3 +1954,59 @@ client-only CAS cannot substitute for the shared server's lock service. This
 change supplies no new physical idle proof, D5 grammar, mapping, public ABI,
 runtime capability or image admission. The physical owner/2D integration and
 remaining renderers/source recovery still require the directive's work.
+
+## Round 13 continuation: native close and file-transport retirement
+
+Before implementation, compared Linux v2.6.12's original
+[drm_release](https://github.com/torvalds/linux/blob/v2.6.12/drivers/char/drm/drm_fops.c)
+with the retained original DRI/DDX CloseScreen paths and the shared server's
+file pin. Linux reclaims a file's work before freeing its identity, and the
+[DMA guide](https://docs.kernel.org/6.1/core-api/dma-api-howto.html) requires
+storage to remain alive through device completion. A server-wide close can
+reuse a full idle/all-alias-revocation proof; an open file or an SHM lock
+word cannot supply that proof. The [device-I/O guide](https://docs.kernel.org/6.1/driver-api/device-io.html)
+still requires the physical provider to drain posted writes separately.
+
+The copied transport currently pins server close until the owner manually
+closes every file and unbinds it. Coordinate that retirement in the existing
+native backend, before original CloseScreen can unlink contexts, aliases or
+family records. Refuse during any current server/client scope, user copy,
+DMA submission or nested retirement. First stop admission and invalidate
+authentication; then prove shared-server idle and revoke ALL client aliases.
+On failure retain the transport, every identity/tombstone, native resource,
+DMA allocation and family binding for retry, including after generation
+loss. On success retire the file records without allocations or further
+fallible per-file reclaim, detach the pin, and let the ORIGINAL DRI/DDX
+destructors run. Retiring the transport does not destroy DIX contexts/tags.
+Those continue through their existing guarded destructors. A later family
+CLEANUP failure retains the original family/DMA state and invalidates the
+drain proof as before.
+
+Guard global idle/revoke callbacks against recursive server cleanup as well
+as transport reentry. Apply the same retirement to backend-wide drain and
+the native drmClose rollback path, so setup OOM before the DRI screen
+private exists remains retryable after the owner leaves its request scope.
+Never force that scope to end from a destructor. This adds no physical
+owner, renderer, client alias, public ABI or runtime admission; the remaining
+physical services/full D5/2D restoration still precede admission.
+
+The expanded original-family OOM sweep also exposes the fd bootstrap:
+the pinned [DRIScreenInit](https://github.com/hatarch/dri-xc/blob/5311402930543531922c1dc7517f59086236178d/xc/programs/Xserver/GL/dri/dri.c)
+opens DRM before allocating its screen private, and publishes the family fd
+only after success in the checked view. Allocate the native private BEFORE
+open, so OOM cannot strand a bare fd when a bound request scope refuses
+rollback. Retain the attached private on the four early map/busid failures
+and route them through original CloseScreen; never free it after refused
+close. Family preclose uses its pinned backend's fd, including failed init
+before the family output fd is published. The native private keeps its own
+fd for the original destructor. No invalid user fd becomes authority and
+no orphan-cleanup allocation or new destructor is introduced.
+
+Retirement does not erase live native DIX clients. If they still own a
+context, native drmClose correctly refuses after the safe partial teardown.
+Clear the screen's owning myContextPriv/dummyCtxPriv references when their
+original context destructor succeeds; a later CloseScreen retry must not
+dereference an already freed server private. Test both complete original
+families with an authenticated file's real XF86DRI context surviving that
+first close, followed by normal FreeClientResources and another original
+CloseScreen. No allocation may be needed for any step of this retry.

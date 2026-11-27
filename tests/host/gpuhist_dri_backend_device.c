@@ -15,7 +15,15 @@ static unsigned idle_calls, idle_budget;
 static bool limit_idle, probe_guard;
 static bool expect_shared_sarea;
 static unsigned char registers[131072];
-static int live(void *ctx, unsigned generation) { (void)ctx; return !revoked && generation == 7 ? 0 : -13; }
+static unsigned live_calls, fail_live;
+static int live(void *ctx, unsigned generation)
+{
+    (void)ctx;
+    if (++live_calls == fail_live) revoked=true;
+    return !revoked && generation == 7 ? 0 : -13;
+}
+void backend_live_fail(unsigned call) { live_calls=0; fail_live=call; }
+unsigned backend_live_calls(void) { return live_calls; }
 static int context(void *ctx, unsigned owner, int hardware_context)
 { (void)ctx; return dri1_server_context_owned(device.server, owner, hardware_context); }
 static void *allocate(void *ctx, size_t bytes, unsigned alignment, bool dma, uint32_t *bus)

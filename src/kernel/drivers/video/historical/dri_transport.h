@@ -24,6 +24,8 @@ struct gpuhist_dri_transport {
     uint32_t next_magic;
     uint32_t current; /* 0: none, 1..CONTEXTS: file, CONTEXTS+1: trusted server */
     bool copying; /* no scope/lifetime reentry across a fallible callback */
+    bool closing; /* permanent admission stop until successful retirement */
+    bool retiring; /* provider callbacks cannot retire or unbind recursively */
     struct drm_user_copy user; /* copied per request; ctx lives through leave */
     struct gpuhist_dri_file files[DRI1_SERVER_CONTEXTS];
 };
@@ -34,6 +36,13 @@ int gpuhist_dri_transport_bind(struct gpuhist_dri_transport *, struct dri1_serve
 /* All files closed, no request active; unbind before server close/unbind.
  * Global preclose may run first, then file close reuses its drain proof. */
 int gpuhist_dri_transport_unbind(struct gpuhist_dri_transport *);
+/* Native backend/display-owner close, never a client request. No active
+ * request scope may survive this call. Stop admission, prove full idle and
+ * ALL alias revocation through this SAME server, then close every retained
+ * file and unbind. Failure retains the complete transport for retry after
+ * generation loss. No allocation, DIX/tag destruction or per-file callback
+ * follows the global proof. Original native destructors run afterward. */
+int gpuhist_dri_transport_retire(struct gpuhist_dri_transport *);
 /* Kernel-only identity and process arguments, supplied from the actual open
  * file and caller, NEVER from a client record, fd number, XID or context.
  * Tokens and identity tombstones are not reused within a bind. A failed

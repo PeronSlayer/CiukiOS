@@ -87,6 +87,10 @@ gpuhist_InitContextPriv(ScreenPtr pScreen, drmContext hHWContext,
     while (*link && *link != pDRIContextPriv) link = &(*link)->nativeNext;
     if (*link) *link = pDRIContextPriv->nativeNext;
     drmDelContextTag(pDRIPriv->drmFD, pDRIContextPriv->hwContext);
+    /* Close may have safely destroyed this server context before the fd
+     * refuses a remaining DIX client. Its next retry must see no owner. */
+    if (pDRIPriv->myContextPriv == pDRIContextPriv) pDRIPriv->myContextPriv = NULL;
+    if (pDRIPriv->dummyCtxPriv == pDRIContextPriv) pDRIPriv->dummyCtxPriv = NULL;
     xfree(pDRIContextPriv);''')
     replace('''        if (!gpuhist_dri_backend_preclose(pDRIPriv->drmFD)) return;''',
             '''        if (!gpuhist_dri_backend_preclose(pDRIPriv->drmFD)) return;
@@ -261,8 +265,25 @@ Bool gpuhist_dri_screens_ready(void)
         drmClose(fd);
         return FALSE;
     }''')
-            # All four early screen failures have already closed/unmapped
-            # their DRM ownership; also free the native private allocation.
+            if native_backend:
+                # Reserve the discoverable native record before an open
+                # can need fallible retirement. A scope may refuse close.
+                allocation = '''    pDRIPriv = (DRIScreenPrivPtr) xcalloc(1, sizeof(DRIScreenPrivRec));
+    if (!pDRIPriv) {
+        pScreen->devPrivates[DRIScreenPrivIndex].ptr = NULL;
+        drmClose(fd);
+        return FALSE;
+    }
+'''
+                replace(allocation, '')
+                replace('''    drmWasAvailable = drmAvailable();''', '''    pDRIPriv = (DRIScreenPrivPtr) xcalloc(1, sizeof(DRIScreenPrivRec));
+    if (!pDRIPriv) return FALSE;
+    drmWasAvailable = drmAvailable();''')
+                replace('''        /* failed to open DRM */''', '''        /* No device ownership was acquired; the reserved private is unused. */
+        xfree(pDRIPriv);
+        /* failed to open DRM */''')
+            # Native failures keep ownership through a refused CloseScreen.
+            # The nonnative host personality closes/unmaps synchronously.
             start = source.index('Bool\nDRIScreenInit(')
             end = source.index('Bool\nDRIFinishScreenInit(', start)
             body = source[start:end]
@@ -270,7 +291,26 @@ Bool gpuhist_dri_screens_ready(void)
             before, after = body[:owned], body[owned:]
             if after.count('return FALSE;') != 4:
                 raise ValueError('historical DRI early cleanup drift')
-            body = before + after.replace('return FALSE;', 'xfree(pDRIPriv);\n        return FALSE;')
+            if native_backend:
+                # The original record stays attached if native close
+                # refuses a scope/idle/revoke. All four failures return
+                # through the same original destructor, including a
+                # failure before publishing the family output fd.
+                ownership_clear = '''	pDRIPriv->directRenderingSupport = FALSE;
+	pScreen->devPrivates[DRIScreenPrivIndex].ptr = NULL;
+'''
+                if after.count(ownership_clear) != 4:
+                    raise ValueError('historical native early ownership drift')
+                after = after.replace(ownership_clear, '')
+                after = after.replace('''	drmUnmap(pDRIPriv->pSAREA, pDRIPriv->pDriverInfo->SAREASize);
+''', '')
+                if after.count('drmClose(pDRIPriv->drmFD);') != 4:
+                    raise ValueError('historical native early close drift')
+                after = after.replace('''	drmClose(pDRIPriv->drmFD);
+''', '')
+                body = before + after.replace('return FALSE;', 'DRICloseScreen(pScreen);\n        return FALSE;')
+            else:
+                body = before + after.replace('return FALSE;', 'xfree(pDRIPriv);\n        return FALSE;')
             body = body.replace('    *pDRMFD = pDRIPriv->drmFD;\n', '')
             body = body.replace('    return TRUE;', '    *pDRMFD = pDRIPriv->drmFD;\n    return TRUE;')
             source = source[:start] + body + source[end:]
@@ -649,6 +689,12 @@ static void TRIDENTDRITransitionTo3d(ScreenPtr screen)
   sprintf''')
             replace('''     if (version) {''', '''     if (!version) { TRIDENTDRICloseScreen(pScreen); return FALSE; }
      if (version) {''')
+            replace('''    xfree(pDRIInfo->devPrivate);
+    pDRIInfo->devPrivate=0;
+    DRIDestroyInfoRec(pTrident->pDRIInfo);
+    pTrident->pDRIInfo=0;''', '''    /* Native ScreenInit may have retained its screen private on a
+     * scope/idle/revoke refusal. It still borrows this info/devPrivate. */
+    TRIDENTDRICloseScreen(pScreen);''')
             replace('''  GlxSetVisualConfigs(numConfigs, pConfigs, (void**)pTRIDENTConfigPtrs);
   return TRUE;''', '''  pTrident->visual_ptrs = (void **)pTRIDENTConfigPtrs;
   GlxSetVisualConfigs(numConfigs, pConfigs, (void**)pTRIDENTConfigPtrs);
@@ -662,7 +708,7 @@ static void TRIDENTDRITransitionTo3d(ScreenPtr screen)
             replace('''  DRICloseScreen(pScreen);
 
   if (pTrident->pDRIInfo)''', '''  if (pTrident->backend->server->open &&
-      !gpuhist_dri_backend_preclose(pTrident->drmSubFD)) return;
+      !gpuhist_dri_backend_preclose((int)pTrident->backend->server->fd)) return;
   DRICloseScreen(pScreen);
   if (pTrident->backend->server->open) return;
   gpuhist_trident_ddx_visuals_release(pTrident);
@@ -716,6 +762,11 @@ def generate_s3v(view):
    }''')
             replace('''      if (version) {''', '''      if (!version) { S3VDRICloseScreen(pScreen); return FALSE; }
       if (version) {''')
+            replace('''      xfree(pDRIInfo->devPrivate);
+      pDRIInfo->devPrivate=0;
+      DRIDestroyInfoRec(ps3v->pDRIInfo);
+      ps3v->pDRIInfo=0;''', '''      /* The retained native screen private still borrows this info. */
+      S3VDRICloseScreen(pScreen);''')
             replace('''      assert(i == numConfigs);''', '''      if (i != numConfigs) {
          xfree(ps3vConfigPtrs); xfree(ps3vConfigs); xfree(pConfigs); return FALSE;
       }''')
@@ -739,7 +790,7 @@ def generate_s3v(view):
 {
    if (!pScreen || pScreen->myNum < 0 || pScreen->myNum >= (int)XDDX_MAX_SCREENS ||
        !S3VPTR(xf86Screens[pScreen->myNum])) return;''')
-            replace('''   S3VCleanupDma(pScrn);''', '''   if (ps3v->backend->server->open && !gpuhist_dri_backend_preclose(ps3v->drmFD)) return;
+            replace('''   S3VCleanupDma(pScrn);''', '''   if (ps3v->backend->server->open && !gpuhist_dri_backend_preclose((int)ps3v->backend->server->fd)) return;
    if (ps3v->dma_initialized && S3VCleanupDma(pScrn)) return;
    ps3v->dma_initialized = FALSE;''')
             replace('''      drmUnmapBufs(ps3v->buffers);''', '''      if (drmUnmapBufs(ps3v->buffers)) return;''')

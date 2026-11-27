@@ -31,6 +31,8 @@ extern void backend_idle_limit(bool, unsigned);
 extern unsigned backend_idle_calls(void);
 extern void backend_guard_probe(bool);
 extern void backend_revoked(bool);
+extern void backend_live_fail(unsigned);
+extern unsigned backend_live_calls(void);
 extern void backend_revoke_error(bool);
 extern unsigned backend_revokes(void);
 extern int backend_dma_close_attempt(void);
@@ -52,6 +54,7 @@ static struct gpuhist_dri_transport native_transport;
 static bool transport_mode;
 static unsigned native_allocations, caller_id = 91, context_destroys, swaps, ddx_swaps;
 static unsigned attempts, fail_at;
+static unsigned fail_live_at, setup_live_calls;
 static bool busy_on_allocation_failure;
 static bool scoped_context;
 static unsigned fb_access_changes;
@@ -343,9 +346,8 @@ static void copied_native_roundtrip(ScreenPtr screen, gpuhist_DRIInfoPtr info)
     assert(!gpuhist_dri_file_close(&native_transport, &identity, 202));
     FreeClientResources(&client);
     assert(!xddx_client_active(&client));
-    assert(!gpuhist_dri_transport_unbind(&native_transport));
     gpuhist_DRICloseScreen(screen);
-    assert(!server.open && !server.maps);
+    assert(!server.open && !server.maps && !native_transport.server && !server.file_transport);
     xddx_extensions_close();
     assert(gpuhist_dri_backend_unbind(&backend));
     assert(!dri1_server_unbind(&server) && !backend_device_close());
@@ -390,28 +392,27 @@ static void whole(const char *name, gpuhist_DRISwapMethod method, unsigned fail_
     if (transport_mode && fail_finish == 6) assert(AllocateScreenPrivateIndex() >= 0);
     unsigned before_init=native_allocations;
     if (transport_mode && fail_finish == 6) {
-        /* First allocation is the original native screen private, AFTER
-         * drmOpen. Refuse both its allocation and the rollback's idle. */
+        /* The native screen private is now reserved BEFORE drmOpen.
+         * OOM cannot leave an untracked fd when scope/idle refuse close. */
         fail_at=attempts + 1; busy_on_allocation_failure=true;
         assert(!gpuhist_DRIScreenInit(screen, info, &fd));
         fail_at=0; busy_on_allocation_failure=false;
-        /* Failed native initialization cannot erase a still-bound file
-         * transport. The owner's teardown retires that pin explicitly. */
-        assert(server.open && native_transport.server == &server && fd == -1 &&
+        assert(!server.open && !server.fd && native_transport.server == &server && fd == -1 &&
             native_allocations == before_init);
         unsigned retained=native_allocations, dma_retained=backend_allocations();
-        assert(gpuhist_drmClose((int)server.fd) == -16);
-        assert(server.open && native_allocations == retained && backend_allocations() == dma_retained);
-        backend_busy(false);
+        assert(port.historical_dri_drain(&backend) == -16); /* current scope */
         assert(!gpuhist_dri_transport_leave(&native_transport));
-        assert(!gpuhist_dri_transport_unbind(&native_transport));
-        assert(!gpuhist_drmClose((int)server.fd));
-        assert(!server.open);
+        assert(port.historical_dri_drain(&backend) == -16); /* physical idle */
+        assert(native_transport.server == &server && native_allocations == retained &&
+            backend_allocations() == dma_retained);
+        backend_busy(false); backend_revoked(true);
+        assert(!port.historical_dri_drain(&backend));
+        assert(!server.open && !native_transport.server && !server.file_transport);
         assert(gpuhist_dri_backend_unbind(&backend));
         assert(!dri1_server_unbind(&server) && !backend_device_close());
         gpuhist_DRIDestroyInfoRec(info); xddx_free_all();
         assert(!native_allocations && !backend_allocations());
-        puts("Native DRI failed ScreenInit: bound transport/idle refusal retains all records, explicit owner detach and close retry PASS");
+        puts("Native DRI failed ScreenInit: OOM precedes open, scope/idle refusal retains transport, native drain retires the pin after loss PASS");
         return;
     }
     if (!transport_mode) {
@@ -430,9 +431,9 @@ static void whole(const char *name, gpuhist_DRISwapMethod method, unsigned fail_
         assert(!finished);
         if (transport_mode) {
             assert(!gpuhist_dri_transport_leave(&native_transport));
-            assert(!gpuhist_dri_transport_unbind(&native_transport));
         }
         gpuhist_DRICloseScreen(screen);
+        assert(!native_transport.server && !server.file_transport);
         xddx_extensions_close();
         assert(gpuhist_dri_backend_unbind(&backend));
         assert(!dri1_server_unbind(&server) && !backend_device_close());
@@ -669,6 +670,78 @@ static void whole(const char *name, gpuhist_DRISwapMethod method, unsigned fail_
     assert(!native_allocations);
     puts("Whole historical DRI: authenticated per-file client death, contextless grants, native generation reuse, dead/foreign locks, idle/revoke retention after generation loss, original DRI cleanup PASS");
 }
+/* The ORIGINAL family CloseScreen must retire real open files itself.
+ * Identities without contexts cover grants that no DIX destructor owns.
+ * Idle/revoke are physical models; every native/family destructor is real. */
+static void transported_family_close(ScreenPtr screen, void (*close_screen)(ScreenPtr))
+{
+    assert(gpuhist_dri_extension_start());
+    VisualRec visuals[16]; VisualID ids[16];
+    unsigned count=(unsigned)port.glx[0].pending;
+    assert(count && count <= 16);
+    for (unsigned i=0; i<count; ++i) {
+        ids[i]=i+1;
+        visuals[i]=(VisualRec){.vid=ids[i], .class=4, .nplanes=16,
+            .redMask=0xf800, .greenMask=0x7e0, .blueMask=0x1f};
+    }
+    screen->visuals=visuals; screen->numVisuals=(int)count;
+    assert(xddx_glx_bind(screen,ids,(int)count));
+    int identities[2]={0};
+    uint32_t owners[2]={0}, magic=0;
+    for (unsigned i=0; i<2; ++i)
+        assert(!gpuhist_dri_file_open(&native_transport,&identities[i],202+i,&owners[i]));
+    assert(!gpuhist_dri_file_magic(&native_transport,&identities[0],202,&magic));
+    assert(!gpuhist_dri_transport_enter_server(&native_transport));
+    assert(!dri1_server_auth(&server,magic));
+    unsigned retained=native_allocations, dma_retained=backend_allocations();
+    close_screen(screen); /* no destructor may retire a current server scope */
+    assert(server.open && native_transport.current && !native_transport.closing &&
+        native_allocations == retained && backend_allocations() == dma_retained);
+    assert(!gpuhist_dri_transport_leave(&native_transport));
+    const struct drm_user_copy user={.read=unexpected_user_read, .write=unexpected_user_write};
+    assert(!gpuhist_dri_transport_enter(&native_transport,&identities[0],202,&user));
+    ClientRec client={.index=7}; assert(InitClientResources(&client));
+    drmContext hardware=0;
+    assert(!native_context(&client,owners[0],(7u << CLIENTOFFSET) | 1u,&hardware));
+    assert(hardware && !backend_context(&server,owners[0],(int)hardware));
+    retained=native_allocations;
+    close_screen(screen); /* nor may it retire a current authenticated client */
+    assert(server.open && !native_transport.closing && native_allocations == retained);
+    assert(!gpuhist_dri_transport_leave(&native_transport));
+    backend_grant(owners[0],0,0x71,true); backend_grant(owners[1],1,0x72,false);
+    unsigned before=attempts;
+    fail_at=attempts+1; /* successful retirement needs no allocation */
+    backend_busy(true);
+    close_screen(screen);
+    assert(server.open && native_transport.closing && !server.drained &&
+        native_transport.files[0].identity == &identities[0] &&
+        native_transport.files[1].identity == &identities[1] &&
+        native_transport.files[0].magic == magic && !native_transport.files[0].closed &&
+        !native_transport.files[1].closed && !native_transport.files[0].authenticated &&
+        native_allocations == retained && backend_allocations() == dma_retained);
+    backend_check_grant(0,owners[0],0x71); backend_check_grant(1,owners[1],0x72);
+    assert(!gpuhist_dri_backend_unbind(&backend) && dri1_server_unbind(&server) == -16);
+    backend_busy(false); backend_revoke_error(true);
+    close_screen(screen);
+    assert(server.open && native_transport.server == &server && !server.drained &&
+        native_allocations == retained && backend_allocations() == dma_retained);
+    backend_revoke_error(false); backend_revoked(true);
+    close_screen(screen);
+    /* Files are retired; a real DIX context still pins the native screen.
+     * Safe partial teardown must survive another original CloseScreen. */
+    assert(server.open && !native_transport.server && !server.file_transport &&
+        !server.maps && xddx_client_active(&client) &&
+        gpuhist_drmGetContextTag((int)server.fd,hardware));
+    FreeClientResources(&client);
+    assert(!xddx_client_active(&client) && !gpuhist_drmGetContextTag((int)server.fd,hardware));
+    close_screen(screen);
+    assert(!server.open &&
+        !server.maps && attempts == before && backend_allocations() == dma_retained);
+    fail_at=0;
+    close_screen(screen); /* original close remains idempotent */
+    screen->visuals=NULL; screen->numVisuals=0;
+}
+
 static unsigned original_trident(unsigned failure, bool mismatch)
 {
     serverGeneration++;
@@ -683,6 +756,10 @@ static unsigned original_trident(unsigned failure, bool mismatch)
         .version=mismatch ? &wrong_version : &version,
         .driver="trident_dri", .busid="PCI:1:0:0", .ctx=&port, .auth=auth, .revoke=backend_revoke, .reclaim=backend_reclaim};
     assert(!dri1_server_bind(&server, device, &config));
+    if (transport_mode) {
+        assert(!gpuhist_dri_transport_bind(&native_transport,&server));
+        assert(!gpuhist_dri_transport_enter_server(&native_transport));
+    }
     assert(gpuhist_dri_backend_bind(&backend, &server, caller, &port));
     ScreenPtr screen=&port.screens[0].screen;
     screen->myNum=0; screen->width=screen->height=64;
@@ -702,13 +779,17 @@ static unsigned original_trident(unsigned failure, bool mismatch)
     port.alloc_owner=1;
     unsigned start=attempts;
     if (failure) fail_at=attempts + failure;
+    backend_live_fail(fail_live_at);
     Bool initialized=gpuhist_TRIDENTDRIScreenInit(screen);
     Bool finished=initialized && gpuhist_TRIDENTDRIFinishScreenInit(screen);
+    setup_live_calls=backend_live_calls(); backend_live_fail(0);
     fail_at=0;
     unsigned used=attempts-start;
-    if (failure || mismatch) assert(!finished);
+    if (transport_mode) assert(!gpuhist_dri_transport_leave(&native_transport));
+    if (failure || mismatch || fail_live_at) assert(!finished);
     else assert(finished);
-    if (finished) {
+    if (finished && transport_mode) transported_family_close(screen,gpuhist_TRIDENTDRICloseScreen);
+    else if (finished) {
         assert(!gpuhist_TRIDENTDRIScreenInit(screen));
         assert(!gpuhist_TRIDENTDRIFinishScreenInit(screen));
         assert(gpuhist_dri_extension_start());
@@ -785,6 +866,7 @@ static unsigned original_trident(unsigned failure, bool mismatch)
     assert(!server.open && !trident.pDRIInfo && !trident.pVisualConfigs && !trident.visual_ptrs);
     gpuhist_TRIDENTDRICloseScreen(screen); /* idempotent */
     assert(gpuhist_trident_ddx_unbind(&trident));
+    if (native_transport.server) assert(!port.historical_dri_drain(&backend));
     xddx_extensions_close();
     assert(gpuhist_dri_backend_unbind(&backend));
     assert(!dri1_server_unbind(&server) && !backend_device_close());
@@ -807,6 +889,10 @@ static unsigned original_s3v(unsigned failure, unsigned fault)
         .version=fault == 1 ? &wrong : &version, .driver="s3v", .busid="PCI:1:0:0",
         .ctx=&port, .auth=auth, .revoke=backend_revoke, .reclaim=backend_reclaim, .command=backend_command, .bus_master=backend_master};
     assert(!dri1_server_bind(&server, device, &config));
+    if (transport_mode) {
+        assert(!gpuhist_dri_transport_bind(&native_transport,&server));
+        assert(!gpuhist_dri_transport_enter_server(&native_transport));
+    }
     assert(gpuhist_dri_backend_bind(&backend, &server, caller, &port));
     ScreenPtr screen=&port.screens[0].screen;
     screen->myNum=0; screen->width=screen->height=64;
@@ -828,14 +914,18 @@ static unsigned original_s3v(unsigned failure, unsigned fault)
     unsigned start=attempts;
     if (failure) fail_at=start+failure;
     backend_command_error(fault == 2); backend_master_error(fault == 3);
+    backend_live_fail(fail_live_at);
     Bool initialized=gpuhist_S3VDRIScreenInit(screen);
     Bool finished=initialized && gpuhist_S3VDRIFinishScreenInit(screen);
-    if (!failure && !fault && !finished) fprintf(stderr, "ViRGE init=%d open=%d buffers=%d table=%d mapped=%d info=%p dma=%d fault=%s\n",
+    setup_live_calls=backend_live_calls(); backend_live_fail(0);
+    if (!failure && !fault && !fail_live_at && !finished) fprintf(stderr, "ViRGE init=%d open=%d buffers=%d table=%d mapped=%d info=%p dma=%d fault=%s\n",
         initialized, server.open, server.buffers_added, server.table_added, server.buffers_mapped,
         (void *)s3v.pDRIInfo, s3v.dma_initialized, port.fault ? port.fault : "none");
     unsigned stages=attempts-start;
     fail_at=0; backend_command_error(false); backend_master_error(false);
-    if (failure || fault) assert(!finished);
+    if (transport_mode) assert(!gpuhist_dri_transport_leave(&native_transport));
+    if (failure || fault || fail_live_at) assert(!finished);
+    else if (transport_mode) transported_family_close(screen,gpuhist_S3VDRICloseScreen);
     else {
         assert(finished && s3v.finished && s3v.dma_initialized);
         assert(!gpuhist_S3VDRIScreenInit(screen) && !gpuhist_S3VDRIFinishScreenInit(screen));
@@ -921,6 +1011,7 @@ static unsigned original_s3v(unsigned failure, unsigned fault)
     assert(!server.open && !s3v.pDRIInfo && !s3v.buffers && !backend.buffers && !s3v.visual_ptrs);
     gpuhist_S3VDRICloseScreen(screen);
     assert(gpuhist_s3v_ddx_unbind(&s3v));
+    if (native_transport.server) assert(!port.historical_dri_drain(&backend));
     xddx_extensions_close();
     assert(gpuhist_dri_backend_unbind(&backend));
     assert(!dri1_server_unbind(&server) && !backend_device_close());
@@ -953,6 +1044,25 @@ int main(void)
     printf("Whole ORIGINAL ViRGE DDX -> original DMA -> shared device: %u allocation failures, INIT/PCI/version failures, staging-only maps, retained revoke/close PASS\n", stages);
     serverGeneration++;
     transport_mode=true;
+    stages=original_trident(0,false);
+    unsigned live_stages=setup_live_calls;
+    for (unsigned i=1; i<=live_stages; ++i) {
+        fail_live_at=i; original_trident(0,false);
+    }
+    fail_live_at=0;
+    for (unsigned i=1; i<=stages; ++i) original_trident(i,false);
+    original_trident(0,true);
+    stages=original_s3v(0,0);
+    unsigned s3v_live_stages=setup_live_calls;
+    for (unsigned i=1; i<=s3v_live_stages; ++i) {
+        fail_live_at=i; original_s3v(0,0);
+    }
+    fail_live_at=0;
+    for (unsigned i=1; i<=stages; ++i) original_s3v(i,0);
+    for (unsigned fault=1; fault<=3; ++fault) original_s3v(0,fault);
+    puts("Original ViRGE/Trident CloseScreen: real file transport, scope/idle/revoke retention, every setup OOM and allocation-free lost-generation retirement PASS");
+    printf("Original setup liveness loss: %u Trident and %u ViRGE callback boundaries, retained original records and exact allocation ledgers PASS\n",
+        live_stages,s3v_live_stages);
     whole("trident_dri", gpuhist_DRI_HIDE_X_CONTEXT, 0);
     for (unsigned failure=1; failure<=3; ++failure) {
         serverGeneration++;

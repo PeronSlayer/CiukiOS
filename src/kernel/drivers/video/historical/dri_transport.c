@@ -19,7 +19,7 @@ static int retained(const struct gpuhist_dri_transport *t)
 static int live(struct gpuhist_dri_transport *t)
 {
     int e = retained(t);
-    return e ? e : dri1_server_live(t->server);
+    return e ? e : t->closing ? -EACCES : dri1_server_live(t->server);
 }
 static int active(struct gpuhist_dri_transport *t)
 {
@@ -28,7 +28,7 @@ static int active(struct gpuhist_dri_transport *t)
 }
 static bool busy(const struct gpuhist_dri_transport *t)
 {
-    return t->copying || t->server->device->submitting;
+    return t->copying || t->retiring || t->server->dispatch || t->server->device->submitting;
 }
 static struct gpuhist_dri_file *file(struct gpuhist_dri_transport *t,
                                    const void *identity, uint32_t process)
@@ -64,7 +64,8 @@ int gpuhist_dri_transport_context(void *ctx, unsigned owner, int context)
 int gpuhist_dri_transport_bind(struct gpuhist_dri_transport *t, struct dri1_server *s)
 {
     if (!t || !s) return -EINVAL;
-    if (t->server || t->used || t->current || t->copying || s->file_transport || s->fd)
+    if (t->server || t->used || t->current || t->copying || t->closing || t->retiring ||
+        s->file_transport || s->fd)
         return -EBUSY; /* sole token issuer, before the server's first open */
     int e = dri1_server_live(s);
     if (e) return e;
@@ -78,10 +79,30 @@ int gpuhist_dri_transport_unbind(struct gpuhist_dri_transport *t)
     int e = retained(t);
     if (e) return e;
     if (t->current || busy(t)) return -EBUSY;
+    if (t->closing && !t->server->drained) return -EBUSY;
     for (unsigned i = 0; i < t->used; ++i) if (!t->files[i].closed) return -EBUSY;
     t->server->file_transport = NULL;
     memset(t, 0, sizeof(*t));
     return 0;
+}
+int gpuhist_dri_transport_retire(struct gpuhist_dri_transport *t)
+{
+    int e = retained(t);
+    if (e) return e;
+    if (t->current || busy(t) || t->server->resource_depth) return -EBUSY;
+    t->closing = t->retiring = true;
+    for (unsigned i = 0; i < t->used; ++i) {
+        t->files[i].closing = true;
+        t->files[i].authenticated = false;
+    }
+    e = dri1_server_preclose(t->server);
+    t->retiring = false;
+    if (e) return e;
+    /* The global proof already covers every file, including contextless
+     * grants. Keep original DIX contexts/tags for their native destructors;
+     * do not invent another fallible reclaim after that proof. */
+    for (unsigned i = 0; i < t->used; ++i) t->files[i].closed = true;
+    return gpuhist_dri_transport_unbind(t);
 }
 int gpuhist_dri_file_open(struct gpuhist_dri_transport *t, const void *identity,
                          uint32_t process, uint32_t *owner)

@@ -25,6 +25,7 @@ static struct model {
     unsigned idles, revokes, phase;
     int read_error, output_error, idle_error, revoke_error;
     bool alive, lose_read, lose_alloc, pending_read, foreign_read, reenter, mutate;
+    bool retire_probe;
 } m;
 
 static int live(void *ctx, unsigned gen) { (void)ctx; return m.alive && gen == 7 ? 0 : -EACCES; }
@@ -61,12 +62,28 @@ static int write32(void *ctx, unsigned off, uint32_t value)
     ++m.writes;
     return 0;
 }
+static void retirement_probe(void)
+{
+    if (!m.retire_probe) return;
+    assert(transport.closing && transport.retiring && server.closing && server.dispatch);
+    assert(!transport.current && !transport.copying && !server.drained);
+    assert(!transport.files[0].authenticated && transport.files[0].closing &&
+           !transport.files[0].closed && !transport.files[1].closed);
+    assert(gpuhist_dri_transport_retire(&transport) < 0);
+    assert(gpuhist_dri_transport_unbind(&transport) < 0);
+    assert(gpuhist_dri_file_close(&transport, &identities[0], 101) < 0);
+    assert(gpuhist_dri_transport_enter_server(&transport) < 0);
+    assert(dri1_server_preclose(&server) < 0 && dri1_server_close(&server) < 0);
+    assert(dri1_server_unbind(&server) < 0 && dri1_dma_close(&device) < 0);
+    assert(!gpuhist_dri_transport_caller(&transport));
+}
 static int idle(void *ctx)
-{ (void)ctx; ++m.idles; m.phase = 1; return m.idle_error; }
+{ (void)ctx; ++m.idles; m.phase = 1; retirement_probe(); return m.idle_error; }
 static int revoke(void *ctx, unsigned owner)
 {
     (void)ctx; (void)owner;
     assert(m.phase == 1); /* full idle MUST precede every alias revoke */
+    retirement_probe();
     ++m.revokes;
     m.phase = 2;
     return m.revoke_error;
@@ -82,6 +99,7 @@ static int verify(void *ctx, unsigned owner, unsigned gen, const uint32_t *copy,
     if (m.reenter) {
         uint32_t token=0, magic=0;
         assert(device.submitting && !transport.copying);
+        assert(gpuhist_dri_transport_retire(&transport) == -EBUSY);
         assert(gpuhist_dri_transport_leave(&transport) == -EBUSY);
         assert(gpuhist_dri_file_close(&transport, &identities[0], 101) == -EBUSY);
         assert(gpuhist_dri_file_open(&transport, &identities[2], 103, &token) == -EBUSY && !token);
@@ -127,6 +145,7 @@ static int user_read(void *ctx, void *out, uint32_t address, uint32_t bytes)
     if (address < USER_BASE || bytes > sizeof(user_bytes) ||
         address - USER_BASE > sizeof(user_bytes) - bytes) return -EFAULT;
     if (m.reenter) {
+        assert(gpuhist_dri_transport_retire(&transport) == -EBUSY);
         assert(gpuhist_dri_transport_leave(&transport) == -EBUSY);
         assert(gpuhist_dri_transport_enter_server(&transport) == -EBUSY);
         assert(gpuhist_dri_file_close(&transport, &identities[0], 101) == -EBUSY);
@@ -417,10 +436,76 @@ static void exhaustion(void)
     assert(gpuhist_dri_file_open(&transport,&identities[3],104,&owner) == -EOVERFLOW && owner == 999);
     finish();
 }
+static void retire_transport(void)
+{
+    for (unsigned kind=0; kind<3; ++kind) {
+        start(0x8500); authenticate();
+        unsigned allocations=m.allocations, attempts=m.attempts;
+        unsigned idles=m.idles, revokes=m.revokes;
+        enter(0);
+        assert(gpuhist_dri_transport_retire(&transport) == -EBUSY);
+        assert(!transport.closing && !server.closing);
+        leave();
+        assert(!gpuhist_dri_transport_enter_server(&transport));
+        assert(gpuhist_dri_transport_retire(&transport) == -EBUSY);
+        assert(m.idles == idles && m.revokes == revokes);
+        leave();
+        assert(!dri1_server_resource_begin(&server,0,0));
+        assert(gpuhist_dri_transport_retire(&transport) == -EBUSY);
+        assert(!transport.closing && !server.closing);
+        assert(!dri1_server_resource_end(&server));
+        assert(!dri1_server_lock(&server, m.contexts[0], 0));
+        uint32_t *lock=&((dri1_hw_lock *)device.maps[0].handle)->lock;
+        uint32_t held=*lock;
+        m.retire_probe=true;
+        m.fail_at=m.attempts+1; /* retirement must never need allocation */
+        if (!kind) m.idle_error=-EBUSY;
+        else m.revoke_error=kind == 1 ? -EIO : 1; /* normalize provider errors */
+        assert(gpuhist_dri_transport_retire(&transport) == (!kind ? -EBUSY : -EIO));
+        assert(transport.server == &server && server.file_transport == &transport &&
+               transport.closing && !transport.retiring && server.closing && !server.drained);
+        assert(transport.used == 2 && m.allocations == allocations && m.attempts == attempts);
+        assert(transport.files[0].identity == &identities[0] &&
+               transport.files[0].process == 101 && transport.files[0].owner == m.owners[0] &&
+               transport.files[0].magic == m.magic[0] && !transport.files[0].closed &&
+               !transport.files[1].closed && *lock == held);
+        assert(m.revokes == revokes + (kind != 0));
+        assert(gpuhist_dri_transport_unbind(&transport) == -EBUSY);
+        assert(gpuhist_dri_transport_enter(&transport,&identities[0],101,&user) < 0);
+        uint32_t token=0;
+        assert(gpuhist_dri_file_open(&transport,&identities[2],103,&token) < 0 && !token);
+        assert(gpuhist_dri_transport_auth(&transport,m.magic[0]) < 0);
+        m.alive=false; m.idle_error=m.revoke_error=0;
+        assert(!gpuhist_dri_transport_retire(&transport));
+        m.retire_probe=false;
+        assert(!transport.server && !transport.used && !server.file_transport &&
+               server.drained && !*lock && !server.dispatch);
+        assert(m.allocations == allocations && m.attempts == attempts);
+        /* Retiring files never frees original context/tag or DMA storage. */
+        for (unsigned i=0; i<2; ++i) {
+            assert(server.contexts[i+1].live);
+            assert(!dri1_server_context_destroy(&server,m.contexts[i]));
+        }
+        m.fail_at=0;
+        assert(!dri1_server_close(&server) && !dri1_server_unbind(&server));
+        assert(!dri1_dma_close(&device) && !m.allocations);
+    }
+    /* A preexisting successful global drain needs no new fallible proof. */
+    start(0x8500);
+    assert(!dri1_server_preclose(&server));
+    unsigned idles=m.idles, revokes=m.revokes;
+    m.idle_error=m.revoke_error=-EIO;
+    assert(!gpuhist_dri_transport_retire(&transport));
+    assert(m.idles == idles && m.revokes == revokes && !server.file_transport);
+    m.idle_error=m.revoke_error=0;
+    assert(!dri1_server_close(&server) && !dri1_server_unbind(&server));
+    assert(!dri1_dma_close(&device) && !m.allocations);
+    puts("Historical file retirement: global proof, scope/reentry refusal, all identities retained on failure, no-allocation generation-loss retry PASS");
+}
 int main(void)
 {
     identity_and_auth(); copy_ranges(); pipeline(0x8500); pipeline(0x9910);
-    upload_failures(); close_retention(); exhaustion();
+    upload_failures(); close_retention(); exhaustion(); retire_transport();
     puts("Historical copied transport: per-open identity/magic, strict user-copy, real Trident DMA, OOM/loss/revoke retention and bounded tombstones PASS");
     return 0;
 }

@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: MIT */
 #include "dri_backend.h"
+#include "dri_transport.h"
 #include "dri.h"
 #include "xddx_protocol.h"
 #include "resource.h"
@@ -44,10 +45,15 @@ static void *resolve(void *ctx, const char *name)
 #undef IMPORT
     return NULL;
 }
+static int retire(struct dri1_server *s)
+{
+    return s->file_transport ? gpuhist_dri_transport_retire(s->file_transport) :
+        s->open ? dri1_server_preclose(s) : 0;
+}
 static int drain(void *ctx)
 {
     struct gpuhist_dri_backend *b = ctx;
-    return bound() != b ? -13 : b->reserved ? -16 : b->server->open ? dri1_server_preclose(b->server) : 0;
+    return bound() != b ? -13 : b->reserved ? -16 : retire(b->server);
 }
 static int detach(void *ctx)
 { return gpuhist_dri_backend_unbind(ctx) ? 0 : -16; }
@@ -111,7 +117,8 @@ Bool gpuhist_dri_backend_bind(struct gpuhist_dri_backend *b, struct dri1_server 
 Bool gpuhist_dri_backend_unbind(struct gpuhist_dri_backend *b)
 {
     if (!b || bound() != b || xddx_extensions_busy() || xddx_resources_busy() || xddx_legacy_busy() ||
-        b->family || b->versions || b->buffers || b->buffer_list || b->reserved || b->server->open || b->server->maps ||
+        b->family || b->versions || b->buffers || b->buffer_list || b->reserved || b->server->file_transport ||
+        b->server->open || b->server->maps ||
         b->server->swap || b->server->locked) return FALSE;
     xddx_current->historical_dri_backend = NULL;
     xddx_current->historical_dri_drain = NULL;
@@ -129,7 +136,7 @@ Bool gpuhist_dri_backend_unbind(struct gpuhist_dri_backend *b)
 Bool gpuhist_dri_backend_preclose(int fd)
 {
     struct dri1_server *s = device(fd, TRUE);
-    return s && !bound()->reserved && !dri1_server_preclose(s);
+    return s && !bound()->reserved && !retire(s);
 }
 Bool gpuhist_dri_backend_quiescent(int fd)
 {
@@ -158,7 +165,10 @@ int gpuhist_drmClose(int fd)
 {
     struct gpuhist_dri_backend *b = bound();
     struct dri1_server *s = device(fd, TRUE);
-    return !s ? -13 : b->reserved || b->buffers ? -16 : dri1_server_close(s);
+    if (!s) return -13;
+    if (b->reserved || b->buffers) return -16;
+    int e = retire(s);
+    return e ? e : dri1_server_close(s);
 }
 int gpuhist_drmAddBufs(int fd, int count, int bytes, drmBufDescFlags flags, int start)
 {

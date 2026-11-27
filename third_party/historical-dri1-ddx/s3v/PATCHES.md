@@ -5,6 +5,19 @@ original family directory, including Imakefile, manual and development notes.
 It is a locally packed subset of the preserved CVS conversion, not a complete
 XFree86 distribution or an upstream release archive.
 
+## Round 13 continuation: native file retirement and setup rollback
+
+The checked s3v_dri.c build view now routes failed DRIScreenInit through its
+original S3VDRICloseScreen instead of freeing the DRIInfoRec/devPrivate that
+a refused native rollback still borrows. Preclose uses the SAME backend's
+retained fd, including init failures before the original output fd is set.
+The original DMA CLEANUP, buffer unmapping and DRI destructor ordering remain.
+All shared server/private-allocation/transport retirement adaptations are
+listed in ../trident/PATCHES.md, “Round 13 continuation: native file retirement
+and setup rollback”. Original source bytes, notices, blobs, manifests and
+archives are unchanged. No runtime owner/verifier or hardware-3D admission
+is implied by the native host lifecycle gate.
+
 The shared-record host/target oracle includes the original headers. No old
 DDX translation unit is yet selected by the production kernel. The current
 X.Org 1.10.4 2D DDX remains its mode/acceleration provider; the recovered old
