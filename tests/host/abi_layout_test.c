@@ -1345,6 +1345,14 @@ _Static_assert(DESK_ACCESS_PUBLISH==114u,"fx-gaps-a DESK_ACCESS_PUBLISH");
 _Static_assert(DESK_ACCESS_EVENT==115u,"fx-gaps-a DESK_ACCESS_EVENT");
 _Static_assert(DESK_ACCESS_LISTENERS==130u,"fx-t23logs X1 DESK_ACCESS_LISTENERS (server to client, listening u32)");
 _Static_assert(DESK_V3_THREAD_EVENT==136u,"desktop attached input event opcode");
+/* fx-w32resize: the Win32 move/size loop the desktop tracks (next opcode after DESK_V3_THREAD_EVENT 136). */
+_Static_assert(DESK_V3_SIZEMOVE==137u,"fx-w32resize move/size loop opcode");
+_Static_assert(DESK_SIZEMOVE_BEGIN==1u,"fx-w32resize DESK_V3_SIZEMOVE phase BEGIN (desktop to client)");
+_Static_assert(DESK_SIZEMOVE_END==2u,"fx-w32resize DESK_V3_SIZEMOVE phase END (desktop to client)");
+_Static_assert(DESK_SIZEMOVE_ACK==3u,"fx-w32resize DESK_V3_SIZEMOVE phase ACK (client to desktop)");
+_Static_assert(DESK_SIZEMOVE_FULL==1u,"fx-w32resize flag: show window contents while dragging");
+_Static_assert(DESK_SIZEMOVE_KEYBOARD==2u,"fx-w32resize flag: started from the keyboard");
+_Static_assert(DESK_SIZEMOVE_CANCELLED==4u,"fx-w32resize flag (END): cancelled with Esc");
 _Static_assert(DESK_V3_THREAD_INPUT==135u,"desktop input attachment opcode");
 _Static_assert(DESK_V3_FOREGROUND==131u && DESK_V3_WINDOW_AT==132u,"fx-xprocwin round 2 desktop opcodes (foreground lock, WindowFromPoint)");
 _Static_assert(DESK_FG_LOCK==1u && DESK_FG_UNLOCK==2u && DESK_FG_ALLOW==3u && DESK_FG_SET_TIMEOUT==4u && DESK_FG_SET_FLASH==5u &&

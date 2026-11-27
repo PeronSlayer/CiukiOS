@@ -161,7 +161,7 @@ BOOL u32_wire_token(struct u32_window *w, UINT op, const void *data, UINT n, int
   DWORD wire = w ? w->wire : 0, generation = w ? w->generation : 0;
   UINT retries = 0;
   BOOL nowait = op == DESK_ACCESS_PUBLISH || op == DESK_DAMAGE || op == DESK_V3_SOUND || op == DESK_TEXT_CARET ||
-                op == DESK_SCROLL ||
+                op == DESK_SCROLL || op == DESK_V3_SIZEMOVE /* fx-w32resize: the step ACK */ ||
                 /* fx-xprocwin round 3: the menu-mode notice (u32_menu_mode) does not wait */
                 (op == DESK_V3_FOREGROUND && data && n >= 4 && desk_get32(data) == DESK_FG_MENU);
   /* fx-wormsmouse round 5: the record of a request that waits, before it is
@@ -411,6 +411,38 @@ BOOL u32_create_wire(struct u32_window *w) {
   (void)u32_window_icon(w); /* fx-exeicons: caption, taskbar and Alt+Tab icon */
   return 1;
 }
+/* fx-w32resize: the colour a new surface area shows until the program's
+ * WM_ERASEBKGND/WM_PAINT reaches it: the class brush when it names a system
+ * colour (COLOR_x + 1), the window colour for another brush, the button face
+ * without one (the desktop pads a lagging surface with it too). XRGB. */
+static DWORD class_paper(const struct u32_window *w) {
+  uintptr_t brush = w->cls ? (uintptr_t)w->cls->c.hbrBackground : 0;
+  DWORD c = GetSysColor(brush ? 5 /* COLOR_WINDOW */ : 15 /* COLOR_BTNFACE */);
+  if (brush && brush <= 31)
+    c = GetSysColor((int)brush - 1);
+  return (c & 0xff) << 16 | (c & 0xff00) | (c >> 16 & 0xff);
+}
+/* The old surface's pixels at the top left of the new one (the bits Windows
+ * keeps on a resize, WM_NCCALCSIZE), PAPER elsewhere: the desktop shows the
+ * new surface as soon as it has it, before the program has painted. A fresh
+ * kernel surface is zero, black. */
+static void surface_carry(const struct u32_surface *from, struct u32_surface *to, DWORD paper) {
+  if (!to->pixels || to->format != U32_SURFACE_XRGB8888)
+    return;
+  BOOL same = from->pixels && from->format == U32_SURFACE_XRGB8888;
+  DWORD keep_w = same ? (from->width < to->width ? from->width : to->width) : 0,
+        keep_h = same ? (from->height < to->height ? from->height : to->height) : 0;
+  for (DWORD y = 0; y < to->height; y++) {
+    uint32_t *row = (uint32_t *)((uint8_t *)to->pixels + (size_t)y * to->pitch);
+    DWORD x = 0;
+    if (y < keep_h) {
+      w32_copy(row, (const uint8_t *)from->pixels + (size_t)y * from->pitch, keep_w * 4u);
+      x = keep_w;
+    }
+    for (; x < to->width; x++)
+      row[x] = paper;
+  }
+}
 BOOL u32_resize(struct u32_window *w) {
   if (!w || w->destroying || w->creating || !w->serial ||
       (w->dcs && !u32_dcs_movable(w))) /* fx-wormsauto: held DCs move along */
@@ -422,6 +454,7 @@ BOOL u32_resize(struct u32_window *w) {
   struct u32_surface replacement = {.fd = -1};
   if (!u32_backend.surface(width, height, &replacement))
     return 0;
+  surface_carry(&w->surface, &replacement, class_paper(w)); /* fx-w32resize */
   uint8_t data[12];
   desk_put32(data, width);
   desk_put32(data + 4, height);
@@ -440,7 +473,9 @@ BOOL u32_resize(struct u32_window *w) {
   w->scroll_pending = 0; /* fx-deskaccel: the old surface's scroll */
   if (w->dcs)
     u32_dcs_retarget(w);
-  u32_invalidate_frame(w->handle); /* fx-bc-w32q round 6: the menu bar is in the surface too */
+  /* fx-w32resize: set_pos invalidates what a plain resize exposed itself. */
+  if (!w->resize_keep)
+    u32_invalidate_frame(w->handle); /* fx-bc-w32q round 6: the menu bar is in the surface too */
   return 1;
 }
 /* WM_GETMINMAXINFO: the window procedure may change the smallest and
@@ -505,6 +540,9 @@ static BOOL u32_limits(struct u32_window *w) {
   w32_copy(w->limits, limits, sizeof(limits));
   return 1;
 }
+/* fx-w32resize: the track sizes of the WM_GETMINMAXINFO a move/size loop
+ * just asked (u32_sizemove_event), told to the desktop that tracks the frame. */
+BOOL u32_limits_update(struct u32_window *w) { return u32_limits(w); }
 BOOL u32_place(struct u32_window *w) {
   if (!w->wire)
     return 1;
@@ -683,6 +721,15 @@ static void event_dispatch_desktop(const struct desk_packet *p, BOOL deferred) {
       t->events_tail->packet = *p;
       return;
     }
+    /* fx-w32resize: a placement waiting behind another for the same window
+     * in the same state replaces it (the desktop coalesces the same way in
+     * its transmit ring): a busy thread applies the newest size once. */
+    if (t && p->opcode == DESK_CONFIGURE && t->events_tail && t->events_tail->packet.opcode == DESK_CONFIGURE &&
+        t->events_tail->packet.window_id == p->window_id && t->events_tail->packet.generation == p->generation &&
+        t->events_tail->packet.flags == p->flags && t->events_tail->packet.style == p->style) {
+      t->events_tail->packet = *p;
+      return;
+    }
     /* fx-gamekeys: a thread that is not pumping (creating a window, a long
      * frame) folds a key's autorepeat into the held autorepeat of the same
      * window and key at the tail, raising its count (Microsoft "About
@@ -841,6 +888,9 @@ static void event_dispatch_desktop(const struct desk_packet *p, BOOL deferred) {
     break;
   case DESK_CONFIGURE:
     u32_configure(w, p); /* fx-winpos: windows.c */
+    break;
+  case DESK_V3_SIZEMOVE:
+    u32_sizemove_event(w, p); /* fx-w32resize: windows.c */
     break;
   case DESK_V3_RELATIVE_EVENT:
     u32_input_notify(w->handle, &p->event, 1);

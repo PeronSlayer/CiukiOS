@@ -992,6 +992,24 @@ static int32_t v3_sum(int32_t a, int32_t b)
     int64_t n=(int64_t)a+b;
     return n>INT32_MAX ? INT32_MAX : n<INT32_MIN ? INT32_MIN : (int32_t)n;
 }
+/* fx-w32resize: a v3 CONFIGURE replaces an unsent one of the same window in
+ * the same state (minimised, hidden, maximised) and style, in that one's
+ * place, as the native protocol coalesces size proposals (desk_queue, v2
+ * branch) and Windows keeps one WM_MOUSEMOVE: the program sees the newest
+ * placement once instead of every pointer position it missed. */
+static int v3_configure_fold(struct desk_client *p, const struct ciuki_message *m)
+{
+    if (m->data[0]!=DESK_V3_VERSION || m->data[1]!=DESK_CONFIGURE || m->length!=48 || !p->tx) return 0;
+    for (unsigned pass=0;pass<2;pass++) {
+        unsigned count=pass ? p->v3_over_count : p->tx_count;
+        for (unsigned k=0;k<count;k++) {
+            struct ciuki_message *q=pass ? &p->v3_over[(p->v3_over_head+k)%DESK_V3_OVER_MAX] : &p->tx[(p->tx_head+k)%DESK_TX_MAX];
+            if (q->data[0]==DESK_V3_VERSION && q->data[1]==DESK_CONFIGURE && q->length==m->length &&
+                !memcmp(q->data+8,m->data+8,8) && !memcmp(q->data+40,m->data+40,8)) { *q=*m; return 1; }
+        }
+    }
+    return 0;
+}
 static struct ciuki_message *v3_trailing(struct desk_client *p)
 {
     if (p->v3_over_count) return &p->v3_over[(p->v3_over_head+p->v3_over_count-1)%DESK_V3_OVER_MAX];
@@ -1437,6 +1455,7 @@ void desk_queue(struct desktop *d, int i, const struct ciuki_message *m)
         struct desk_client *peer=c->v3_peer ? &d->clients[c->v3_peer-1] : c;
         int pi=(int)(peer-d->clients);
         if (key_fold(d,peer,c,&wire)) return;   /* fx-gamekeys */
+        if (v3_configure_fold(peer,&wire)) { c->sm_coalesced++; return; }   /* fx-w32resize */
         if (peer->tx_count==DESK_TX_MAX || peer->v3_over_count || !tx_ready(d,peer)) { v3_hold(d,pi,&wire); return; }
         if (!peer->tx_count) peer->v3_progress_ns=d->now_ns;
         peer->tx[(peer->tx_head+peer->tx_count++)%DESK_TX_MAX]=wire;
@@ -1716,13 +1735,12 @@ static int32_t size_limit(int32_t v, uint32_t min, uint32_t max, uint32_t step)
     if (v > (int32_t)max) v = (int32_t)max;
     return v - (v - (int32_t)min) % (int32_t)step;
 }
-void desk_resize(struct desktop *d, int i, struct desk_box f)
+/* The frame of a size proposal F: track limits, steps, the work area, and
+ * the edge opposite a tracked left or top edge kept where it is. */
+static struct desk_box resize_limit(struct desktop *d, int i, struct desk_box f)
 {
-    if (i < 0 || i >= DESK_CLIENTS) return;
     struct desk_client *c = &d->clients[i];
-    /* Captionless sizing pop-ups use their negotiated frame width. */
     int popup = desk_popup_sizing(c);
-    if (!c->window || (!c->resizable && !popup) || c->collapsed || c->internal) return;
     int pb = popup ? desk_popup_border(c->v3_style) : 0;
     int side = popup ? pb : DESK_BORDER, head = popup ? pb : DESK_TITLE, foot = popup ? pb : DESK_BORDER;
     int left=d->drag==i && (d->resize_edges&DESK_EDGE_LEFT);
@@ -1747,10 +1765,28 @@ void desk_resize(struct desktop *d, int i, struct desk_box f)
     f.w = w + 2 * side; f.h = h + head + foot;
     if (f.x < 0) f.x = 0;
     if (f.y < DESK_TOPBAR) f.y = DESK_TOPBAR;
+    return f;
+}
+struct desk_box desk_resize_proposal(struct desktop *d, int i, struct desk_box f)
+{
+    if (i < 0 || i >= DESK_CLIENTS) return f;
+    struct desk_client *c = &d->clients[i];
+    if (!c->window || (!c->resizable && !desk_popup_sizing(c)) || c->collapsed || c->internal) return c->frame;
+    return resize_limit(d, i, f);
+}
+void desk_resize(struct desktop *d, int i, struct desk_box f)
+{
+    if (i < 0 || i >= DESK_CLIENTS) return;
+    struct desk_client *c = &d->clients[i];
+    /* Captionless sizing pop-ups use their negotiated frame width. */
+    int popup = desk_popup_sizing(c);
+    if (!c->window || (!c->resizable && !popup) || c->collapsed || c->internal) return;
+    f = resize_limit(d, i, f);
     if (!memcmp(&f, &c->frame, sizeof(f))) return;
     desk_damage_add(&d->damage, desk_outer(c), d->width, d->height);
     c->frame = f;
     if (!++c->resize_serial) ++c->resize_serial;
+    if (c->v3_sizemove) c->sm_proposals++;
     configure(d, i, 0);
     desk_damage_add(&d->damage, desk_outer(c), d->width, d->height);
 }
@@ -2688,6 +2724,7 @@ void desk_move(struct desktop *d, int i, int32_t x, int32_t y)
         desk_damage_add(&d->damage,frame,d->width,d->height);
     }
     c->frame.x = x; c->frame.y = y;
+    if (c->v3_sizemove) c->sm_proposals++;   /* fx-w32resize */
     desk_track_sources(d);
     if (c->version==DESK_V3_VERSION) v3_configure(d,i);
     else if (c->minor==DESK_PLACEMENT_MINOR) configure(d,i,1);
@@ -3942,6 +3979,7 @@ int desk_receive_skip(struct desktop *d, int i, uint64_t polled_ns)
 void desk_heartbeat(struct desktop *d, uint64_t now)
 {
     d->now_ns = now;
+    desk_sizemove_sweep(d);   /* fx-w32resize */
     desk_saver_tick(d);
     desk_modal_alert_tick(d);   /* fx-owned-dialogs */
     desk_display_recovery_poll(d);
@@ -6806,16 +6844,115 @@ void desk_v3_lease_failed(struct desktop *d, int error)
         if (d->clients[k].window_id==d->v3_lease_window) d->clients[k].v3_lease_wanted=0;
     desk_v3_revoke(d);
 }
-static void v3_configure(struct desktop *d, int i)
+static void v3_configure_now(struct desktop *d, int i)
 {
     struct desk_client *c=&d->clients[i]; struct desk_box b=desk_content(c);
     struct ciuki_message m;
+    unsigned scale=c->v3_scale ? c->v3_scale : 1;
     desk_v3_message(&m,DESK_CONFIGURE,32,0,c->v3_id,c->v3_generation);
-    desk_put32(m.data+16,(unsigned)b.w/c->v3_scale); desk_put32(m.data+20,(unsigned)b.h/c->v3_scale);
+    desk_put32(m.data+16,(unsigned)b.w/scale); desk_put32(m.data+20,(unsigned)b.h/scale);
     desk_put32(m.data+24,c->v3_scale); desk_put32(m.data+28,c->resize_serial);
     desk_put32(m.data+32,(uint32_t)b.x); desk_put32(m.data+36,(uint32_t)b.y);
     desk_put32(m.data+40,c->minimized ? (uint32_t)c->minimized : c->zoomed ? 3u : 0u); desk_put32(m.data+44,c->v3_style);
     desk_queue(d,i,&m);
+    /* fx-w32resize: what was proposed last (its RESIZE is accepted while the
+     * frame has gone on), and, inside a move/size loop, the step that waits
+     * for the program's ACK. */
+    c->v3_cfg_serial=c->resize_serial; c->v3_cfg_w=(unsigned)b.w/scale; c->v3_cfg_h=(unsigned)b.h/scale;
+    c->v3_cfg_owed=0;
+    if (c->v3_sizemove) { c->v3_cfg_inflight=c->resize_serial; c->sm_sent++; c->sm_sent_ns=d->now_ns; }
+}
+/* fx-w32resize: inside a Win32 window's move/size loop the program applies
+ * one proposal at a time (Windows runs that loop in the program's own thread:
+ * Wine 10.0 dlls/win32u/defwnd.c sys_command_size_move takes the next
+ * WM_MOUSEMOVE only after the previous SetWindowPos returned, and the queue
+ * holds only the latest pointer position). A proposal made while the last one
+ * is unacknowledged waits, the newest replacing it (v3_cfg_owed); the ACK
+ * sends it (v3_sizemove_ack). Before, every pointer motion queued one
+ * CONFIGURE: a program needing 100-250 ms per WM_SIZE and repaint (WinRAR on
+ * the T23, upd12v boot 86) had up to 128 stale sizes ahead of its input and
+ * took clicks 27-34 s late. */
+static void v3_configure(struct desktop *d, int i)
+{
+    struct desk_client *c=&d->clients[i];
+    if (c->v3_sizemove && c->v3_cfg_inflight) { c->v3_cfg_owed=1; c->sm_held++; return; }
+    v3_configure_now(d,i);
+}
+static void v3_sizemove_ack(struct desktop *d, int i, uint32_t serial)
+{
+    struct desk_client *c=&d->clients[i];
+    if (!c->v3_cfg_inflight || (int32_t)(serial-c->v3_cfg_inflight)<0 || (int32_t)(serial-c->v3_cfg_serial)>0) return;
+    if (c->sm_sent_ns && d->now_ns>c->sm_sent_ns && d->now_ns-c->sm_sent_ns>c->sm_lag_max_ns) c->sm_lag_max_ns=d->now_ns-c->sm_sent_ns;
+    c->v3_cfg_inflight=0; c->sm_acked++;
+    if (c->v3_sizemove && c->v3_cfg_owed && c->window && !c->closing) v3_configure_now(d,i);
+}
+static int sizemove_window(const struct desk_client *c)
+{
+    return c->window && !c->closing && c->version==DESK_V3_VERSION && c->v3_win32_tid;
+}
+unsigned desk_wmsz_edge(unsigned edges)
+{
+    int l=!!(edges&DESK_EDGE_LEFT), r=!!(edges&DESK_EDGE_RIGHT);
+    if (edges&DESK_EDGE_TOP) return l ? 4u : r ? 5u : 3u;
+    if (edges&DESK_EDGE_BOTTOM) return l ? 7u : r ? 8u : 6u;
+    return l ? 1u : r ? 2u : 0u;
+}
+void desk_sizemove_begin(struct desktop *d, int i, unsigned edge, unsigned flags)
+{
+    if (i<0 || i>=DESK_CLIENTS) return;
+    struct desk_client *c=&d->clients[i];
+    if (!sizemove_window(c) || c->v3_sizemove) return;
+    if (d->v3_sizemove_slot && d->v3_sizemove_slot!=i+1) desk_sizemove_end(d,d->v3_sizemove_slot-1,0,0);
+    d->v3_sizemove_slot=i+1;
+    struct ciuki_message m;
+    desk_v3_message(&m,DESK_V3_SIZEMOVE,12,0,c->v3_id,c->v3_generation);
+    desk_put32(m.data+16,DESK_SIZEMOVE_BEGIN); desk_put32(m.data+20,edge);
+    desk_put32(m.data+24,flags&(DESK_SIZEMOVE_FULL|DESK_SIZEMOVE_KEYBOARD));
+    desk_queue(d,i,&m);
+    c->v3_sizemove=1; c->v3_cfg_owed=0; c->v3_cfg_inflight=0;
+    c->sm_edge=edge; c->sm_flags=flags&(DESK_SIZEMOVE_FULL|DESK_SIZEMOVE_KEYBOARD);
+    c->sm_proposals=c->sm_sent=c->sm_held=c->sm_coalesced=c->sm_acked=c->sm_late_resizes=0;
+    c->sm_begin_ns=d->now_ns; c->sm_sent_ns=0; c->sm_lag_max_ns=0;
+}
+/* A loop whose drag another path ended (focus change, input reset, a program
+ * activating another window, the window going away) ends accepted. */
+void desk_sizemove_sweep(struct desktop *d)
+{
+    int k=d->v3_sizemove_slot-1;
+    if (k>=0 && k<DESK_CLIENTS && d->drag!=k) desk_sizemove_end(d,k,0,0);
+}
+void desk_sizemove_end(struct desktop *d, int i, int cancelled, int outline)
+{
+    if (i<0 || i>=DESK_CLIENTS) return;
+    struct desk_client *c=&d->clients[i];
+    if (d->v3_sizemove_slot==i+1) d->v3_sizemove_slot=0;
+    if (!c->v3_sizemove) return;
+    c->v3_sizemove=0;
+    int owed=c->v3_cfg_owed;
+    /* Full drag accepted: the last position, then END (Wine: the loop's last
+     * SetWindowPos, then WM_EXITSIZEMOVE). With the outline, or cancelled,
+     * END comes first and the caller's placement after it. */
+    if (owed && !outline && !cancelled && sizemove_window(c)) v3_configure_now(d,i);
+    c->v3_cfg_owed=0; c->v3_cfg_inflight=0;
+    if (sizemove_window(c)) {
+        struct ciuki_message m;
+        desk_v3_message(&m,DESK_V3_SIZEMOVE,12,0,c->v3_id,c->v3_generation);
+        desk_put32(m.data+16,DESK_SIZEMOVE_END); desk_put32(m.data+20,c->sm_edge);
+        desk_put32(m.data+24,c->sm_flags|(cancelled ? DESK_SIZEMOVE_CANCELLED : 0u));
+        desk_queue(d,i,&m);
+    }
+    /* The loop's record: how far the program followed (also in quiet boots);
+     * a press on the title bar that moved nothing leaves none. */
+    if (!c->sm_proposals && !cancelled && !outline) return;
+    char line[240];
+    uint64_t ms=d->now_ns>c->sm_begin_ns ? (d->now_ns-c->sm_begin_ns)/1000000ull : 0;
+    int n=snprintf(line,sizeof(line),"[desktop] sizemove pid=%u window=%u kind=%s edge=%u full=%u keyboard=%u outcome=%s ms=%llu "
+                   "proposals=%u sent=%u held=%u coalesced=%u acked=%u late_resizes=%u lag_max_ms=%llu",
+                   (unsigned)c->pid,(unsigned)c->window_id,c->sm_edge ? "size" : "move",c->sm_edge,
+                   !!(c->sm_flags&DESK_SIZEMOVE_FULL),!!(c->sm_flags&DESK_SIZEMOVE_KEYBOARD),cancelled ? "cancelled" : "accepted",
+                   (unsigned long long)ms,c->sm_proposals,c->sm_sent,c->sm_held,c->sm_coalesced,c->sm_acked,c->sm_late_resizes,
+                   (unsigned long long)(c->sm_lag_max_ns/1000000ull));
+    if (n>0 && (size_t)n<sizeof(line)) desk_diag_record(line,n);
 }
 /* The track limits a window asked for (WM_GETMINMAXINFO) on top of the scale. */
 static void v3_apply_limits(struct desk_client *c)
@@ -6860,7 +6997,7 @@ static void v3_place(struct desktop *d, int i, const struct desk_packet *p)
         desk_resize(d,i,desk_work_area(d));
     }
     desk_damage_add(&d->damage,desk_outer(c),d->width,d->height);
-    v3_configure(d,i); desk_v3_restack(d);
+    v3_configure_now(d,i); desk_v3_restack(d);   /* fx-w32resize: the PLACE's own answer is never held */
     /* fx-deskmotion2: an owned Win32 dialog (an overlapped window with an
      * owner: DialogBox, MessageBox, property sheets) unrolls like a sheet from
      * its owner's title bar each time it appears (created visible, or
@@ -7769,7 +7906,8 @@ int desk_v3_receive(struct desktop *d, int peer, const struct ciuki_message *m)
     if (p.opcode==DESK_V3_CLIPBOARD && desk_clip_receive) { desk_clip_receive(d,peer,m,&p); return 0; }
     int error=0;
     if (!p.request && p.opcode!=DESK_PONG && p.opcode!=DESK_DAMAGE &&
-        p.opcode!=DESK_SCROLL && p.opcode!=DESK_TEXT_CARET && p.opcode!=DESK_V3_SOUND) error=-EINVAL;
+        p.opcode!=DESK_SCROLL && p.opcode!=DESK_TEXT_CARET && p.opcode!=DESK_V3_SOUND &&
+        p.opcode!=DESK_V3_SIZEMOVE /* fx-w32resize: the step ACK is never answered */) error=-EINVAL;
     if (p.opcode==DESK_CREATE_WINDOW && !error) {
         unsigned web_slot=0;
         if(p.style&DESK_V3_DESKTOP) {
@@ -7873,6 +8011,9 @@ int desk_v3_receive(struct desktop *d, int peer, const struct ciuki_message *m)
         memset(&d->launch_request,0,sizeof(d->launch_request));
         break;
     }
+    case DESK_V3_SIZEMOVE:
+        v3_sizemove_ack(d,i,p.serial);   /* fx-w32resize: one step applied and painted */
+        break;
     case DESK_V3_TRAY_ICON:
         error=desk_shell_program_icon(d,i,&p,&info,m->fd_count ? m->fds[0] : -1);
         if (!error && m->fd_count) d->ops.close(m->fds[0]);
@@ -8017,8 +8158,17 @@ int desk_v3_receive(struct desktop *d, int peer, const struct ciuki_message *m)
     }
     case DESK_V3_RESIZE: {
         struct desk_box b=desk_content(c);
-        if (p.serial!=c->resize_serial || p.serial<=c->applied_serial || p.width!=(unsigned)b.w/c->v3_scale || p.height!=(unsigned)b.h/c->v3_scale) error=-ENOENT;
+        int current=p.serial==c->resize_serial && p.width==(unsigned)b.w/c->v3_scale && p.height==(unsigned)b.h/c->v3_scale;
+        /* fx-w32resize: the surface of the last proposal sent, while the
+         * frame has gone on with the pointer (its proposal waits for this
+         * step's ACK): Windows keeps the window at the size its program last
+         * applied; the compositor shows it at the top left of the frame
+         * (client_rows), never stretched. Refusing it left the program
+         * painting a layout for the new size into the old surface. */
+        int sent=!current && c->v3_win32_tid && p.serial==c->v3_cfg_serial && p.width==c->v3_cfg_w && p.height==c->v3_cfg_h;
+        if ((!current && !sent) || p.serial<=c->applied_serial) error=-ENOENT;
         else {
+            if (sent) c->sm_late_resizes++;
             void *pixels=d->ops.map(m->fds[0],PROT_READ);
             if (!pixels || pixels==MAP_FAILED) error=-ENOMEM;
             else {

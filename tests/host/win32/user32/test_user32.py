@@ -265,6 +265,13 @@ class User32Tests(unittest.TestCase):
         for part in ('child','track sizes','states','SWP_NOREDRAW','enumeration','top-level','menu bar'):
             self.assertIn('TRACE fx-winpos '+part+':',output)
         self.assertIn('PASS fx-winpos WM_WINDOWPOSCHANGING/CHANGED, WM_GETMINMAXINFO, EnumThreadWindows',output)
+        # fx-w32resize: the desktop's move/size loop over USER (w32resize_test.inc).
+        self.assertIn('RESULT fx-w32resize USER failures=0',output)
+        self.assertIn('TRACE fx-w32resize full drag: 10 steps, 10 WM_SIZING, 10 WM_SIZE,',output)
+        self.assertIn('TRACE fx-w32resize exposure:',output)
+        self.assertIn('TRACE fx-w32resize client drag:',output)
+        self.assertIn('PASS fx-w32resize USER:',output)
+        self.assertRegex(output,r'\[user32\] sizemove hwnd=\d+ kind=size edge=8 full=1 outcome=accepted ms=\d+ steps=10 adjusted=1 ')
         # fx-xprocwin: xprocwin_test.inc
         for part in ('queries','requests','receiver','publication','round 2','round 2 receiver','round 3','round 4','round 5','round 6'):
             self.assertIn('TRACE fx-xprocwin '+part+':',output)

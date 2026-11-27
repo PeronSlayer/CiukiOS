@@ -4991,7 +4991,8 @@ static void tracking_outline(void)
     bad=m;desk_put32(bad.data+32,8193);assert(!desk_parse(&bad,1,NULL,&p));
     assert(!desk_v3_receive(&d,root,&m) && d.v3_outline_window==w+1);
     assert(!memcmp(&frame,&d.clients[w].frame,sizeof(frame)) && !desk_redraw(&d));
-    assert(memcmp(before,d.pixels,800*600*4) && d.pixels[60*800+20]==0x101010);
+    /* fx-w32resize: the outline inverts the scene under it (PATINVERT with a gray brush). */
+    assert(memcmp(before,d.pixels,800*600*4) && d.pixels[60*800+20]==(before[60*800+20]^0x808080u));
     memcpy(incremental,d.pixels,800*600*4);desk_composite(&d,(struct desk_box){0,0,800,600});
     assert(!memcmp(incremental,d.pixels,800*600*4));
     bad=m;desk_put32(bad.data+12,2);assert(desk_v3_receive(&d,root,&bad)==-ENOENT && d.v3_outline_window==w+1);
@@ -5116,6 +5117,164 @@ static void win32_tooltip_fade(void)
     desk_appearance=saved; desk_appearance_active=saved_active;
     puts("PASS fx-followups1 Win32 tooltips fade in on show and out on hide or close (steps 1, 5, 9 and 6 out); TTS_NOFADE, the Effects switch off and Safe Mode appear at once");
 }
+/* fx-w32resize (owner report 2026-11-27: WinRAR flickers and stops
+ * responding while it is resized, upd12v boot 86): the desktop tracks a Win32
+ * window's frame and runs Windows 98's move/size loop with the program
+ * (DESK_V3_SIZEMOVE). Checked here on the production desktop with a client
+ * that applies its steps late: BEGIN at the press and END after the last
+ * step; one CONFIGURE in flight, newer pointer positions waiting for its ACK
+ * and sent as one; a RESIZE of the step in flight accepted after the frame
+ * moved on and shown unscaled at the top left; unsent CONFIGUREs of a stalled
+ * transport coalesced (the 128-deep backlog that made clicks 27-34 s late);
+ * without full drag the size outline and one final CONFIGURE after END; the
+ * outline inverting the scene; no loop for a window that is not Win32.
+ * Counted checks (FAIL lines) so a run before the change lists them all. */
+static unsigned rz_fail;
+#define RZ_EXPECT(x,what) do { if (!(x)) { rz_fail++; printf("FAIL fx-w32resize desktop %s (line %d: %s)\n",what,__LINE__,#x); } } while (0)
+static unsigned rz_count(unsigned from, unsigned op, unsigned id)
+{
+    unsigned n=0;
+    for (unsigned k=from;k<fake_sent;k++) n+=fake_messages[k].data[1]==op && desk_get32(fake_messages[k].data+8)==id;
+    return n;
+}
+static int rz_last(unsigned from, unsigned op, unsigned id)
+{
+    int at=-1;
+    for (unsigned k=from;k<fake_sent;k++) if (fake_messages[k].data[1]==op && desk_get32(fake_messages[k].data+8)==id) at=(int)k;
+    return at;
+}
+static void rz_ack(int root, uint32_t serial)
+{
+    struct ciuki_message m; msg(&m,137 /* DESK_V3_SIZEMOVE */,8,1,1); desk_put32(m.data+4,0);
+    desk_put32(m.data+16,3 /* ACK */); desk_put32(m.data+20,serial);
+    int r=desk_v3_receive(&d,root,&m);
+    RZ_EXPECT(!r,"the program's ACK is accepted");
+}
+static void rz_win32(int root)
+{
+    struct ciuki_message m; msg(&m,DESK_V3_WIN32_HWND,8,1,1);
+    desk_put32(m.data+16,101); desk_put32(m.data+20,111); assert(!desk_v3_receive(&d,root,&m));
+}
+static void rz_point(int x, int y)
+{
+    struct ciuki_input_event e={.type=CIUKI_INPUT_MOTION,.value=x-d.mouse_x,.value2=y-d.mouse_y};
+    desk_input(&d,&e);
+}
+static void rz_button(int down)
+{
+    struct ciuki_input_event e={.type=CIUKI_INPUT_BUTTON,.code=CIUKI_BUTTON_LEFT,.value=down};
+    desk_input(&d,&e);
+}
+static void w32resize_desktop(void)
+{
+    rz_fail=0;
+    struct appearance saved=desk_appearance; int saved_active=desk_appearance_active;
+    /* Full drag, a client that applies its steps late. */
+    setup(); int root=peer(10,42), w=create(root,20,1,1,DESK_V3_OVERLAPPED,0); rz_win32(root); flush();
+    struct desk_client *c=&d.clients[w];
+    struct desk_box f=c->frame;
+    rz_point(f.x+f.w-1,f.y+f.h-1); unsigned from=fake_sent;
+    rz_button(1); flush();
+    RZ_EXPECT(d.drag==w && d.resize_edges==(DESK_EDGE_RIGHT|DESK_EDGE_BOTTOM),"the press on the corner sizes");
+    int begin=rz_last(from,137,1);
+    RZ_EXPECT(begin>=0 && desk_get32(fake_messages[begin].data+16)==1 && desk_get32(fake_messages[begin].data+20)==8 &&
+              (desk_get32(fake_messages[begin].data+24)&1),"BEGIN, WMSZ_BOTTOMRIGHT, full drag, at the press");
+    from=fake_sent;
+    for (int k=1;k<=20;k++) { rz_point(f.x+f.w-1+3*k,f.y+f.h-1+2*k); flush(); }
+    unsigned configures=rz_count(from,DESK_CONFIGURE,1);
+    RZ_EXPECT(configures==1,"twenty pointer positions, one CONFIGURE in flight");
+    RZ_EXPECT(c->frame.w==f.w+60 && c->frame.h==f.h+40,"the frame follows the pointer meanwhile");
+    int first=rz_last(from,DESK_CONFIGURE,1);
+    uint32_t s1=first>=0 ? desk_get32(fake_messages[first].data+28) : 0, w1=first>=0 ? desk_get32(fake_messages[first].data+16) : 0,
+             h1=first>=0 ? desk_get32(fake_messages[first].data+20) : 0;
+    /* The client applied the first step: its surface is accepted although the frame went on. */
+    fake_surface(21,w1 ? w1 : 1,h1 ? h1 : 1,0x22aa33);
+    struct ciuki_message m; msg(&m,DESK_V3_RESIZE,12,1,1); m.fd_count=1; m.fds[0]=21;
+    desk_put32(m.data+16,w1); desk_put32(m.data+20,h1); desk_put32(m.data+24,s1);
+    int resized=desk_v3_receive(&d,root,&m);
+    RZ_EXPECT(!resized && c->info.width==w1 && c->applied_serial==s1,"the RESIZE of the step in flight is accepted");
+    if (resized) fake_ops.close(21);
+    /* Shown at the top left, the rest in the window colour, never stretched. */
+    struct desk_box b=desk_content(c);
+    uint32_t *drawn=calloc(800*600,4); assert(drawn);
+    uint32_t *screen=d.pixels; d.pixels=drawn; desk_composite(&d,(struct desk_box){0,0,800,600}); d.pixels=screen;
+    uint32_t inside=drawn[(size_t)(b.y+5)*800+(size_t)b.x+5], beyond=drawn[(size_t)(b.y+5)*800+(size_t)b.x+(int)w1+20];
+    RZ_EXPECT(inside==0x22aa33u && beyond==(desk_theme->face&0xffffffu),"a lagging surface padded, not stretched");
+    free(drawn);
+    from=fake_sent; rz_ack(root,s1); flush();
+    int second=rz_last(from,DESK_CONFIGURE,1);
+    RZ_EXPECT(rz_count(from,DESK_CONFIGURE,1)==1 && second>=0 &&
+              desk_get32(fake_messages[second].data+16)==(uint32_t)desk_content(c).w,"the ACK sends the newest position once");
+    uint32_t s2=second>=0 ? desk_get32(fake_messages[second].data+28) : 0;
+    /* Two more positions wait; the release sends the last one, then END. */
+    for (int k=21;k<=23;k++) { rz_point(f.x+f.w-1+3*k,f.y+f.h-1+2*k); flush(); }
+    from=fake_sent; rz_button(0); flush();
+    int last=rz_last(from,DESK_CONFIGURE,1), end=rz_last(from,137,1);
+    RZ_EXPECT(last>=0 && end>last && desk_get32(fake_messages[end].data+16)==2 && !(desk_get32(fake_messages[end].data+24)&4),
+              "the last position, then END (accepted)");
+    RZ_EXPECT(d.drag<0 && !c->v3_sizemove,"the loop is over");
+    (void)s2;
+    cleanup();
+    /* A stalled transport: CONFIGUREs that cannot leave are coalesced. */
+    setup(); root=peer(10,42); w=create(root,20,1,1,DESK_V3_OVERLAPPED,0); rz_win32(root); flush(); c=&d.clients[w];
+    f=c->frame; fake_block=1;
+    for (int k=1;k<=40;k++) desk_resize(&d,w,(struct desk_box){f.x,f.y,f.w+k,f.h+k});
+    flush();
+    struct desk_client *t=&d.clients[root];
+    unsigned queued=0;
+    for (unsigned k=0;k<t->tx_count;k++) queued+=t->tx[(t->tx_head+k)%DESK_TX_MAX].data[1]==DESK_CONFIGURE;
+    for (unsigned k=0;k<t->v3_over_count;k++) queued+=t->v3_over[(t->v3_over_head+k)%DESK_V3_OVER_MAX].data[1]==DESK_CONFIGURE;
+    RZ_EXPECT(queued==1 && !t->v3_busy,"forty unsent proposals are one CONFIGURE, the transport not busy");
+    fake_block=0; from=fake_sent; flush();
+    int one=rz_last(from,DESK_CONFIGURE,1);
+    RZ_EXPECT(rz_count(from,DESK_CONFIGURE,1)==1 && one>=0 && desk_get32(fake_messages[one].data+16)==(uint32_t)desk_content(c).w,
+              "the newest size reaches the program once");
+    cleanup();
+    /* Without "Show window contents while dragging": the outline, END, one CONFIGURE. */
+    setup(); root=peer(10,42); w=create(root,20,1,1,DESK_V3_OVERLAPPED,0); rz_win32(root); flush(); c=&d.clients[w];
+    ap_default(&desk_appearance,0); desk_appearance.effects&=(uint16_t)~AP_FULL_DRAG; desk_appearance_active=1;
+    f=c->frame; assert(desk_redraw(&d)>=0);
+    rz_point(f.x+f.w-1,f.y+f.h/2); from=fake_sent; rz_button(1);
+    for (int k=1;k<=10;k++) rz_point(f.x+f.w-1+4*k,f.y+f.h/2+k);
+    flush();
+    RZ_EXPECT(!memcmp(&f,&c->frame,sizeof(f)) && d.geometry_outline && d.geometry_preview.w==f.w+40 &&
+              d.geometry_preview.h==f.h && !rz_count(from,DESK_CONFIGURE,1),"a size drag without full drag shows the outline only");
+    begin=rz_last(from,137,1);
+    RZ_EXPECT(begin>=0 && !(desk_get32(fake_messages[begin].data+24)&1),"BEGIN without full drag");
+    /* The outline inverts the scene under it. */
+    struct desk_box o=d.geometry_preview;
+    if (o.w<2 || o.h<2) o=(struct desk_box){f.x,f.y,f.w,f.h};
+    uint32_t *with=calloc(800*600,4),*without=calloc(800*600,4); assert(with && without);
+    screen=d.pixels; d.pixels=with; desk_composite(&d,(struct desk_box){0,0,800,600});
+    d.geometry_outline=0; d.pixels=without; desk_composite(&d,(struct desk_box){0,0,800,600}); d.geometry_outline=1; d.pixels=screen;
+    size_t ring=(size_t)(o.y+o.h/2)*800+(size_t)(o.x+o.w-1);
+    RZ_EXPECT(with[ring]==(without[ring]^0x808080u),"the outline is the scene inverted (PATINVERT, gray brush)");
+    free(with); free(without);
+    from=fake_sent; rz_button(0); flush();
+    end=rz_last(from,137,1); last=rz_last(from,DESK_CONFIGURE,1);
+    RZ_EXPECT(end>=0 && last>end && rz_count(from,DESK_CONFIGURE,1)==1 && c->frame.w==f.w+40,
+              "END, then the one CONFIGURE of the outline's size");
+    cleanup();
+    desk_appearance=saved; desk_appearance_active=saved_active;
+    /* The title bar: BEGIN and END around a press (Windows enters SC_MOVE's loop at the press). */
+    setup(); root=peer(10,42); w=create(root,20,1,1,DESK_V3_OVERLAPPED,0); rz_win32(root); flush(); c=&d.clients[w];
+    f=c->frame; rz_point(f.x+f.w/2,f.y+8); from=fake_sent; rz_button(1); rz_point(f.x+f.w/2+30,f.y+18); rz_button(0); flush();
+    begin=-1;
+    for (unsigned k=from;k<fake_sent && begin<0;k++) if (fake_messages[k].data[1]==137 && desk_get32(fake_messages[k].data+16)==1) begin=(int)k;
+    int moved=rz_last(from,DESK_CONFIGURE,1); end=begin;
+    for (unsigned k=from;k<fake_sent;k++) if (fake_messages[k].data[1]==137 && desk_get32(fake_messages[k].data+16)==2) end=(int)k;
+    RZ_EXPECT(begin>=0 && desk_get32(fake_messages[begin].data+20)==0 && moved>begin && end>moved && c->frame.x==f.x+30,
+              "a caption drag is a move loop: BEGIN edge 0, the moves, END");
+    cleanup();
+    /* A v3 window that is not a Win32 window gets no loop messages. */
+    setup(); root=peer(10,42); w=create(root,20,1,1,DESK_V3_OVERLAPPED,0); flush(); c=&d.clients[w];
+    f=c->frame; rz_point(f.x+f.w-1,f.y+f.h-1); from=fake_sent; rz_button(1); rz_point(f.x+f.w+20,f.y+f.h+10); rz_button(0); flush();
+    RZ_EXPECT(!rz_count(from,137,1) && c->frame.w==f.w+21,"no DESK_V3_SIZEMOVE for a native v3 window, which still sizes");
+    cleanup();
+    printf("RESULT fx-w32resize desktop failures=%u\n",rz_fail);
+    assert(!rz_fail);
+    puts("PASS fx-w32resize desktop: BEGIN/END around the loop, one CONFIGURE in flight paced by the ACK, lagging RESIZE accepted and padded, stalled CONFIGUREs coalesced, outline size with END first, inverted outline, caption move loop");
+}
 int main(int argc,char **argv)
 {
     zero_token_requests();
@@ -5136,6 +5295,7 @@ int main(int argc,char **argv)
     mouse_motion_sources();
     mouse_gate_motion();
     tracking_outline();
+    w32resize_desktop();   /* fx-w32resize */
     display_recovery_ui();
 #ifdef DESKTOP_ADAPTER_FIXTURE
     production_lease_replay();

@@ -550,6 +550,17 @@ void desk_cursor_update(struct desktop *d)
     if (shape>=DESK_CURSOR_COUNT) shape=DESK_CURSOR_ARROW;
     if (d->cursor_shape!=shape) { trail_damage(d);d->cursor_shape=shape; d->cursor_dirty=1; }
 }
+/* fx-w32resize: "Show window contents while dragging" (SPI_GETDRAGFULLWINDOWS,
+ * Display Properties > Effects); without it a move or a size shows the
+ * outline and places the window once, when the button is released. */
+static int full_drag(void)
+{
+    return !desk_appearance_active || (desk_appearance.effects&AP_FULL_DRAG);
+}
+static unsigned sizemove_flags(int keyboard)
+{
+    return (full_drag() ? DESK_SIZEMOVE_FULL : 0u) | (keyboard ? DESK_SIZEMOVE_KEYBOARD : 0u);
+}
 void desk_geometry_begin(struct desktop *d, int i, int size)
 {
     if (i<0 || i>=DESK_CLIENTS || !d->clients[i].window || d->clients[i].minimized ||
@@ -561,21 +572,35 @@ void desk_geometry_begin(struct desktop *d, int i, int size)
     d->resize_edges=0; /* keyboard Size waits for the first arrow to pick an edge */
     d->resize_start=d->clients[i].frame;
     d->geometry_zoomed=d->clients[i].zoomed; d->geometry_restore=d->clients[i].restore;
+    /* fx-w32resize: a keyboard Move enters the loop now; a keyboard Size when
+     * the first arrow picks the edge (Wine start_size_move). */
+    if (!size) desk_sizemove_begin(d,i,0,sizemove_flags(1));
     desk_cursor_update(d);
 }
 void desk_geometry_end(struct desktop *d, int cancel)
 {
     int i=d->drag;
-    if(d->geometry_outline) {
+    int size=d->keyboard_geometry==2 || d->resize_edges, outline=d->geometry_outline;
+    /* fx-w32resize: a Win32 window's loop ends here. With full drag the last
+     * position reaches the program before WM_EXITSIZEMOVE; with the outline,
+     * or cancelled, the final placement follows it (Wine 10.0 defwnd.c
+     * sys_command_size_move). */
+    if (i>=0) desk_sizemove_end(d,i,cancel,outline);
+    if(outline) {
         desk_damage_outline(&d->damage,d->geometry_preview,d->width,d->height);
         d->geometry_outline=0;
-        if(i>=0 && !cancel) desk_move(d,i,d->geometry_preview.x,d->geometry_preview.y);
+        if(i>=0 && !cancel) {
+            if (size) desk_resize(d,i,d->geometry_preview);
+            else desk_move(d,i,d->geometry_preview.x,d->geometry_preview.y);
+        }
     }
-    if (i>=0 && cancel && d->clients[i].window) {
-        int size=d->keyboard_geometry==2 || d->resize_edges;
+    if (i>=0 && cancel && d->clients[i].window && !outline) {
         d->resize_edges=0;
         if (size) desk_resize(d,i,d->resize_start);
         else desk_move(d,i,d->resize_start.x,d->resize_start.y);
+        d->clients[i].zoomed=d->geometry_zoomed; d->clients[i].restore=d->geometry_restore;
+    }
+    if (i>=0 && cancel && d->clients[i].window && outline) {
         d->clients[i].zoomed=d->geometry_zoomed; d->clients[i].restore=d->geometry_restore;
     }
     /* fx-bc-ax8: a moved tool window tells its program where it is now. */
@@ -812,8 +837,11 @@ static void route_input(struct desktop *d, const struct ciuki_input_event *in)
             struct desk_box f=d->clients[d->drag].frame;
             if (d->keyboard_geometry==2) {
                 struct desk_client *c=&d->clients[d->drag];
-                if (!d->resize_edges) d->resize_edges=dx<0 ? DESK_EDGE_LEFT : dx>0 ? DESK_EDGE_RIGHT :
-                    dy<0 ? DESK_EDGE_TOP : dy>0 ? DESK_EDGE_BOTTOM : 0;
+                if (!d->resize_edges) {
+                    d->resize_edges=dx<0 ? DESK_EDGE_LEFT : dx>0 ? DESK_EDGE_RIGHT :
+                        dy<0 ? DESK_EDGE_TOP : dy>0 ? DESK_EDGE_BOTTOM : 0;
+                    if (d->resize_edges) desk_sizemove_begin(d,d->drag,desk_wmsz_edge(d->resize_edges),sizemove_flags(1));
+                }
                 if (dx && c->step_width>8) dx=dx>0 ? (int)c->step_width : -(int)c->step_width;
                 if (dy && c->step_height>8) dy=dy>0 ? (int)c->step_height : -(int)c->step_height;
                 if (d->resize_edges&DESK_EDGE_LEFT) { f.x+=dx; f.w-=dx; }
@@ -931,8 +959,18 @@ static void route_input(struct desktop *d, const struct ciuki_input_event *in)
                 if (d->resize_edges & DESK_EDGE_RIGHT) f.w += dx;
                 if (d->resize_edges & DESK_EDGE_TOP) { f.y += dy; f.h -= dy; }
                 if (d->resize_edges & DESK_EDGE_BOTTOM) f.h += dy;
-                desk_resize(d, d->drag, f);
-            } else if(desk_appearance_active && !(desk_appearance.effects&AP_FULL_DRAG)) {
+                /* fx-w32resize: without "Show window contents while
+                 * dragging" a size shows the outline of the frame it would
+                 * take and sizes the window once, at the release (Windows 98
+                 * draws the moving frame and makes one SetWindowPos: Wine
+                 * 10.0 defwnd.c sys_command_size_move, draw_moving_frame). */
+                if (!full_drag()) {
+                    if(d->geometry_outline) desk_damage_outline(&d->damage,d->geometry_preview,d->width,d->height);
+                    d->geometry_preview=desk_resize_proposal(d,d->drag,f);
+                    d->geometry_outline=1;
+                    desk_damage_outline(&d->damage,d->geometry_preview,d->width,d->height);
+                } else desk_resize(d, d->drag, f);
+            } else if(!full_drag()) {
                 if(d->geometry_outline) desk_damage_outline(&d->damage,d->geometry_preview,d->width,d->height);
                 d->geometry_preview=d->clients[d->drag].frame;
                 d->geometry_preview.x=d->mouse_x-d->drag_x; d->geometry_preview.y=d->mouse_y-d->drag_y;
@@ -1041,7 +1079,10 @@ static void route_input(struct desktop *d, const struct ciuki_input_event *in)
                     d->geometry_zoomed=c->zoomed; d->geometry_restore=c->restore;
                     c->zoomed = 0; d->drag = i; d->resize_edges = edges;
                     d->resize_start = c->frame; d->drag_x = d->mouse_x; d->drag_y = d->mouse_y;
-                    d->title_click_window = -1; break;
+                    d->title_click_window = -1;
+                    /* fx-w32resize: the press on the sizing border enters the loop (WM_ENTERSIZEMOVE). */
+                    desk_sizemove_begin(d,i,desk_wmsz_edge(edges),sizemove_flags(0));
+                    break;
                 }
                 if ((c->v3_style&3)!=DESK_V3_POPUP && d->mouse_y < c->frame.y + DESK_TITLE) {
                     /* A stationary second title click toggles maximize. */
@@ -1061,7 +1102,9 @@ static void route_input(struct desktop *d, const struct ciuki_input_event *in)
                     d->resize_edges = 0;
                     d->resize_start=c->frame; d->geometry_zoomed=c->zoomed; d->geometry_restore=c->restore;
                     d->drag = i; d->drag_x = d->mouse_x - c->frame.x;
-                    d->drag_y = d->mouse_y - c->frame.y; break;
+                    d->drag_y = d->mouse_y - c->frame.y;
+                    desk_sizemove_begin(d,i,0,sizemove_flags(0));   /* fx-w32resize: on the title bar */
+                    break;
                 }
                 if (c->internal && desk_contains(desk_content(c), d->mouse_x, d->mouse_y)) {
                     desk_internal_click(d, i, d->mouse_x, d->mouse_y); break;
@@ -1135,6 +1178,7 @@ static void input_unfiltered(struct desktop *d, const struct ciuki_input_event *
     desk_startup_key(&d->startup,in);
     if (desk_saver_input(d,in)) return;
     input(d,in); desk_cursor_update(d);
+    desk_sizemove_sweep(d);   /* fx-w32resize: a loop another path ended */
 }
 void desk_input_unfiltered(struct desktop *d, const struct ciuki_input_event *in)
 {

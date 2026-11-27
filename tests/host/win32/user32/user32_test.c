@@ -3501,8 +3501,11 @@ static void test_hidden_no_sync_paint(void) {
   erase_count = 0;
   CHECK(MoveWindow(parent, 44, 44, 130, 96, 0));
   CHECK(!erase_count && !u32_window(parent)->update.n);
-  /* MoveWindow(TRUE) on a visible window paints it now (UpdateWindow). */
-  CHECK(MoveWindow(parent, 46, 46, 120, 90, 1));
+  /* MoveWindow(TRUE) on a visible window paints it now (UpdateWindow).
+   * fx-w32resize: what the size exposed; the class has no CS_HREDRAW or
+   * CS_VREDRAW, so a smaller window keeps its bits and has nothing to paint
+   * (Microsoft Learn, Window Class Styles and WM_NCCALCSIZE): it grows here. */
+  CHECK(MoveWindow(parent, 46, 46, 140, 100, 1));
   CHECK(erase_find(parent, WM_PAINT));
   CHECK(DestroyWindow(child) && DestroyWindow(parent) && DestroyWindow(top));
   discard();
@@ -7149,6 +7152,7 @@ static void test_production_gdi(void) {
 #include "xprocwin_test.inc" /* fx-xprocwin */
 #include "wormsmouse_foreign_test.inc" /* fx-wormsmouse round 3 */
 #include "hlnew_test.inc" /* fx-hlnew */
+#include "w32resize_test.inc" /* fx-w32resize */
 /* fx-exeicons: a captioned top-level window tells the desktop its icon
  * (DESK_V3_WINDOW_ICON, 32 then 16 px, one surface each): WM_SETICON, else
  * the class icon; WM_GETICON answers the WM_SETICON icons, ICON_SMALL2 the
@@ -8639,6 +8643,7 @@ static void run(void) {
   if(getenv("CIUKI_REVFIX_CASE"))test_w98func2(); /* isolate review regressions before MDI */
   test_mdi();
   test_winpos();
+  test_w32resize(); /* fx-w32resize */
   test_xprocwin(); /* fx-xprocwin */
   test_wormsmouse_foreign(); /* fx-wormsmouse round 3 */
   test_wormsmouse_window_at(); /* fx-wormsmouse round 4 */

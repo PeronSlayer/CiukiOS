@@ -191,6 +191,18 @@ struct u32_window {
   RECT normal;
   BOOL restore_max, nc_active;
   BOOL need_size; /* WM_SIZE/WM_MOVE still due at the first show (WIN_NEED_SIZE) */
+  /* fx-w32resize: the desktop's move/size loop of this top-level window
+   * (DESK_V3_SIZEMOVE BEGIN to END): its WMSZ_ edge (0 a move), its
+   * DESK_SIZEMOVE_* flags, the move/size window it replaced in
+   * GetGUIThreadInfo, and the loop's record (steps applied, WM_SIZING or
+   * WM_MOVING answers that changed the rectangle, the slowest step).
+   * resize_keep: the caller of u32_resize invalidates what the resize exposed
+   * itself (set_pos), so the surface keeps its bits. */
+  BOOL desk_sizemove, resize_keep;
+  UINT sizemove_edge, sizemove_flags;
+  HWND sizemove_outer;
+  UINT sm_steps, sm_adjusted, sm_step_max_ms;
+  DWORD sm_begin;
   void *mdi;
   /* fx-winpos: the client rectangle (parent client coordinates, screen
    * coordinates for a top-level window) the window was last told about,
@@ -752,6 +764,18 @@ void u32_child_caption(struct u32_window *, HDC, RECT inside);
 UINT u32_child_hit(struct u32_window *, POINT screen);
 LRESULT u32_child_nc_mouse(HWND, UINT, WPARAM, LPARAM, BOOL *handled);
 void u32_child_track(HWND, UINT command, LPARAM);
+/* fx-w32resize (windows.c): DESK_V3_SIZEMOVE BEGIN/END of a desktop-tracked
+ * move/size loop; the per-step paint and ACK after a CONFIGURE of the loop. */
+extern HWND u32_move_size_window;
+void u32_sizemove_event(struct u32_window *, const struct desk_packet *);
+void u32_sizemove_step(struct u32_window *, uint32_t serial);
+BOOL u32_limits_update(struct u32_window *);
+/* fx-w32resize (paint.c): what a plain resize of a top-level window exposes
+ * (Windows keeps the old client bits at the top left unless the class has
+ * CS_HREDRAW/CS_VREDRAW for the dimension that changed); u32_flush_hold
+ * keeps one step's paints in one publication. */
+void u32_invalidate_resized(struct u32_window *, RECT old_window, RECT old_client);
+extern UINT u32_flush_hold;
 struct u32_child_outline *u32_child_outline_suspend(void);
 void u32_child_outline_resume(struct u32_child_outline **);
 void u32_menu_cancel(HWND);
