@@ -8,6 +8,7 @@
  * mutation path; the caller verifies the image with ntfs-3g.
  * SPDX-License-Identifier: GPL-2.0-only */
 #define _POSIX_C_SOURCE 200809L
+#include "../boot_buffers_fixture.h"
 #include <ciuki/storage.h>
 #include <ciuki/sha256.h>
 #include <ciuki/kernel.h>
