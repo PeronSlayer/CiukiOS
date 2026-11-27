@@ -36,6 +36,14 @@ static const char common[]="[shared.defaults]\nAddReg=shared.params\n[shared.par
 static void path(char out[512],const char *a,const char *b) { assert(snprintf(out,512,"%s/%s",a,b)<512); }
 static void put(const char *root,const char *name,const void *bytes,size_t n)
 { char p[512]; path(p,root,name); FILE *f=fopen(p,"wb"); assert(f); assert(fwrite(bytes,1,n,f)==n); assert(!fclose(f)); }
+static void compressed(const char *root,const char *name,const uint8_t *data,size_t n)
+{
+    uint8_t *bytes=malloc(14+n+(n+7)/8);assert(bytes);
+    const uint8_t header[14]={'S','Z','D','D',0x88,0xf0,0x27,0x33,'A','s'};memcpy(bytes,header,14);
+    for(unsigned i=0;i<4;i++) bytes[10+i]=(uint8_t)(n>>(i*8));
+    size_t at=14;for(size_t i=0;i<n;) { bytes[at++]=255;for(unsigned j=0;j<8 && i<n;j++) bytes[at++]=data[i++]; }
+    put(root,name,bytes,at);free(bytes);
+}
 static int count(const char *p)
 { DIR *d=opendir(p); assert(d); int n=0; struct dirent *e; while((e=readdir(d))) if(strcmp(e->d_name,".") && strcmp(e->d_name,"..")) n++; assert(!closedir(d)); return n; }
 static int fetch(void *ctx,const char *name,uint8_t **out,size_t *n)
@@ -348,7 +356,9 @@ int main(int argc,char **argv)
     bad(other,reason,"Needs=shared.defaults","Needs=Card.NTx86");
     bad(other,reason,"mini.sys\nsupport.dat","mini.sys\n../support.dat");
     bad(other,reason,"mini.sys\nsupport.dat","mini.sys\nsetup.exe");
-    bad(other,reason,"mini.sys\nsupport.dat","mini.sys,mini.sy_\nsupport.dat");
+    char *compressed_inf=replace(inf,"mini.sys\nsupport.dat","mini.sys,mini.sy_\nsupport.dat");changed=compressed_inf;
+    assert(!dp_parse(other,"synthetic.inf",&device,2,fetch_changed,NULL,reason));
+    assert(!strcmp(other->source[other->manifest.binary],"mini.sy_"));free(compressed_inf);
     bad(other,reason,"HKR,,Count","HKU,,Count");
     bad(other,reason,"Count,0x10001,42","Count,0x10001,4294967296");
     bad(other,reason,"Count,0x10001,42","Count,0x10001,2,3");
@@ -402,6 +412,29 @@ int main(int argc,char **argv)
     /* Case-insensitive source lookup, with collisions rejected. */
     put(media,"synthetic.inf",inf,strlen(inf)); path(file,media,"mini.sys"); path(link,media,"MINI.SYS"); assert(!rename(file,link));
     assert(!dp_preview(other,media,"synthetic.inf",&device,reason)); put(media,"mini.sys",pe,sizeof(pe)); assert(dp_preview(other,media,"synthetic.inf",&device,reason)); assert(!unlink(link));
+    /* Compressed source lookup affects media only. The final store contains
+     * decoded bytes whose ordinary manifest survives trusted reparse. */
+    path(file,media,"mini.sys");assert(!unlink(file));compressed(media,"mini.sy_",pe,sizeof(pe));
+    compressed(media,"common.in_",(const uint8_t *)common,strlen(common));path(file,media,"common.inf");assert(!unlink(file));
+    assert(!dp_preview(other,media,"synthetic.inf",&device,reason));
+    assert(other->manifest.files[other->manifest.binary].bytes==sizeof(pe));
+    assert(!dp_install(other,media,store,reason));path(installed,store,other->manifest.package);
+    assert(!dp_verify_staged(&other->manifest,read_package,installed,reason));
+    uint8_t decoded[256];size_t got=0;assert(!read_package(installed,"mini.sys",0,decoded,sizeof(decoded),&got) &&
+                                          got==sizeof(pe) && !memcmp(decoded,pe,got));
+    assert(!dp_uninstall(&device,store,reason));assert(count("/proc/self/fd")==descriptors);
+    /* Changed/trailing input cannot publish, and an invalid existing normal
+     * spelling cannot silently choose the compressed alternative. */
+    path(file,media,"mini.sy_");FILE *append=fopen(file,"ab");assert(append && fputc(0,append)!=EOF && !fclose(append));
+    assert(dp_preview(other,media,"synthetic.inf",&device,reason));assert(dp_install(plan,media,store,reason));assert(!count(store));
+    compressed(media,"mini.sy_",pe,sizeof(pe));put(media,"mini.sys","invalid",7);
+    assert(dp_preview(other,media,"synthetic.inf",&device,reason));path(file,media,"mini.sys");assert(!unlink(file));
+    /* A PE header beyond the first chunk remains discoverable. */
+    uint8_t large_pe[2300]={0};memcpy(large_pe,pe,64);large_pe[60]=0;large_pe[61]=8;
+    memcpy(large_pe+2048,pe+64,94);compressed(media,"mini.sy_",large_pe,sizeof(large_pe));
+    assert(!dp_preview(other,media,"synthetic.inf",&device,reason));
+    path(file,media,"mini.sys");assert(!symlink("mini.sy_",file));
+    assert(dp_preview(other,media,"synthetic.inf",&device,reason));assert(!unlink(file));
     free(plan); free(other);
     printf("PASS driver packs: exact ID/OS/service selection, Includes/Needs, typed defaults, hostile paths, %u rollback points, 100 install/remove cycles, hash and registry checks, UTF-16, stable descriptors\n",failures);
     fflush(stdout);

@@ -204,8 +204,39 @@ static void bounds(struct dp_plan *p)
     assert(!ndp_multi_append(base,255,(const uint8_t *)"xx\0",4,out,&bytes));
     assert(bytes==0x12345678 && !memcmp(out,saved,sizeof(out)));
 }
+static void string_tokens(struct dp_plan *p)
+{
+    assert(!parse(p,"","",
+        "HKR,,Literal,0x20000,%SystemRoot%\\driver.dll\n"
+        "HKR,,Unknown,0,%unknown%\nHKR,,Incomplete,0,100%\n"
+        "HKR,,Escaped,0,100%%\nHKR,,Nested,0,%first%\n"
+        "HKR,,Delimiters,0,%delimiters%\nHKR,,Quoted,0,%quote%\n"
+        "HKR,,BareToken,0,%literal%\n"
+        "[Strings]\nfirst=%second%\nsecond=wrong\n"
+        "delimiters=\"commas, semicolons; and 50%\"\n"
+        "quote=\"\"\"quoted\"\"\"\nliteral=100%%\n"));
+    assert(!strcmp((const char *)find(p,"adapter/","Literal")->data,"%SystemRoot%\\driver.dll"));
+    assert(!strcmp((const char *)find(p,"adapter/","Unknown")->data,"%unknown%"));
+    assert(!strcmp((const char *)find(p,"adapter/","Incomplete")->data,"100%"));
+    assert(!strcmp((const char *)find(p,"adapter/","Escaped")->data,"100%"));
+    assert(!strcmp((const char *)find(p,"adapter/","Nested")->data,"%second%"));
+    assert(!strcmp((const char *)find(p,"adapter/","Delimiters")->data,"commas, semicolons; and 50%"));
+    assert(!strcmp((const char *)find(p,"adapter/","Quoted")->data,"\"quoted\""));
+    assert(!strcmp((const char *)find(p,"adapter/","BareToken")->data,"100%%"));
+    /* Cycles are literal after one substitution and cannot recurse/allocate. */
+    assert(!parse(p,"","","HKR,,Cycle,0,%a%\n[Strings]\na=%b%\nb=%a%\n"));
+    assert(!strcmp((const char *)find(p,"adapter/","Cycle")->data,"%b%"));
+    /* Substitution never creates an additional registry declaration. */
+    assert(!parse(p,"","","HKLM,Software\\Tokens,v,0x20000,%SystemRoot%\\x\n"));
+    assert(p->manifest.effect_count==1 && p->manifest.effects[0].value.type==NDP_EXPAND_STRING &&
+           !strcmp((const char *)p->manifest.effects[0].value.data,"%SystemRoot%\\x"));
+    char huge[400];memset(huge,'x',sizeof(huge));
+    const char lead[]="HKR,,TooLarge,0,%big%\n[Strings]\nbig=";
+    memcpy(huge,lead,sizeof(lead)-1);huge[sizeof(huge)-2]='\n';huge[sizeof(huge)-1]=0;
+    assert(parse(p,"","",huge));
+}
 int main(void)
 {
-    struct dp_plan *p=malloc(sizeof(*p));assert(p);global(p);private(p);private_metadata(p);private_keys(p);bounds(p);free(p);
-    printf("PASS INF operations: %u parses; optional fields, native view, DWORD bytes, private flags, ACP folding, MULTI_SZ, exact capacities\n",checks);
+    struct dp_plan *p=malloc(sizeof(*p));assert(p);global(p);private(p);private_metadata(p);private_keys(p);bounds(p);string_tokens(p);free(p);
+    printf("PASS INF operations: %u parses; optional fields, native view, DWORD bytes, private flags, ACP folding, MULTI_SZ, exact capacities, literal/one-pass tokens\n",checks);
 }

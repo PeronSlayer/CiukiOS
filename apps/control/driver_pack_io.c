@@ -4,6 +4,7 @@
 #include "../../sdk/private/namespace_walk.h"
 #include "driver_pack.h"
 #include "../../sdk/private/system_ansi.h"
+#include "../../sdk/private/pack_stream.h"
 #include "../../src/kernel/include/ciuki/sha256.h"
 #include <dirent.h>
 #include <errno.h>
@@ -62,7 +63,8 @@ static int source_open(const char *root,const char *relative)
         if(!directory) { if(scan_fd>=0) close(scan_fd); close(fd); return -1; }
         struct dirent *entry;
         while((entry=readdir(directory))) if(equal(entry->d_name,at)) { if(actual[0]) duplicate=1; else snprintf(actual,sizeof(actual),"%s",entry->d_name); }
-        if(closedir(directory) || duplicate || !actual[0]) { close(fd); errno=EINVAL; return -1; }
+        int closed=closedir(directory);
+        if(closed || duplicate || !actual[0]) { close(fd); if(!closed) errno=duplicate?EINVAL:ENOENT; return -1; }
         int next=openat(fd,actual,O_RDONLY|O_CLOEXEC|O_NOFOLLOW|(slash?O_DIRECTORY:0));
         int saved=errno; close(fd); errno=saved; if(next<0) return -1; fd=next;
         if(!slash) break;
@@ -74,43 +76,86 @@ static int source_open(const char *root,const char *relative)
 #endif
     struct stat st; if(fstat(fd,&st) || !S_ISREG(st.st_mode)) { close(fd); errno=EINVAL; return -1; } return fd;
 }
+struct media_stream { int fd;struct ciuki_pack_stream stream; };
+static int media_read(void *ctx,uint32_t at,void *out,uint32_t bytes)
+{
+    struct media_stream *m=ctx;
+    if(fault("read") || lseek(m->fd,at,SEEK_SET)<0) return -1;
+    uint8_t *p=out;while(bytes) { ssize_t n=read(m->fd,p,bytes);if(n<=0) return -1;p+=n;bytes-=(uint32_t)n; }
+    return 0;
+}
+static struct media_stream *media_open(const char *root,const char *name)
+{
+    int fd=source_open(root,name);
+    if(fd<0 && errno==ENOENT) {
+        char compressed[192];size_t n=strlen(name);
+        if(!n || n>=sizeof(compressed)) { errno=EINVAL;return NULL; }
+        memcpy(compressed,name,n+1);compressed[n-1]='_';fd=source_open(root,compressed);
+    }
+    if(fd<0) return NULL;
+    struct media_stream *m=malloc(sizeof(*m));if(!m) { close(fd);errno=ENOMEM;return NULL; }
+    m->fd=fd;struct stat st;
+    if(fstat(fd,&st) || st.st_size<=0 || (uint64_t)st.st_size>CIUKI_PACK_FILE_LIMIT ||
+       ciuki_pack_stream_init(&m->stream,(uint32_t)st.st_size,media_read,m)) {
+        close(fd);free(m);errno=EINVAL;return NULL;
+    }
+    return m;
+}
+static int media_close(struct media_stream *m,int result)
+{
+    uint8_t extra;
+    if(!result && (lseek(m->fd,m->stream.source_bytes,SEEK_SET)<0 || read(m->fd,&extra,1)!=0)) result=-EIO;
+    if(close(m->fd) && !result) result=-EIO;free(m);return result;
+}
+struct fetch_output { uint8_t *out;uint32_t at,bytes; };
+static int fetch_write(void *ctx,const void *data,uint32_t bytes)
+{
+    struct fetch_output *f=ctx;if(bytes>f->bytes-f->at) return -1;
+    memcpy(f->out+f->at,data,bytes);f->at+=bytes;return 0;
+}
 static int fetch(void *ctx,const char *name,uint8_t **out,size_t *length)
 {
-    const char *root=ctx; int fd=source_open(root,name); if(fd<0) return -errno;
-    struct stat st; int result=-EINVAL;
-    if(fstat(fd,&st) || st.st_size<=0 || st.st_size>DP_INF_LIMIT) goto done;
-    *length=(size_t)st.st_size; *out=malloc(*length); if(!*out) { result=-ENOMEM; goto done; }
-    size_t at=0; while(at<*length) { ssize_t n=read(fd,*out+at,*length-at); if(n<=0) goto done; at+=(size_t)n; }
-    uint8_t extra; if(read(fd,&extra,1)!=0) goto done;
-    result=0;
- done:
-    if(close(fd) && !result) result=-EIO;
-    if(result) { free(*out); *out=NULL; }
-    return result;
+    *out=NULL;*length=0;struct media_stream *m=media_open(ctx,name);if(!m) return -errno;
+    if(m->stream.bytes>DP_INF_LIMIT) return media_close(m,-EFBIG);
+    struct fetch_output f={.bytes=m->stream.bytes};f.out=malloc(f.bytes);
+    int e=f.out?ciuki_pack_stream_copy(&m->stream,fetch_write,&f):-ENOMEM;
+    e=media_close(m,e);if(e) { free(f.out);return e; }*out=f.out;*length=f.at;return 0;
 }
-static int hash_file(const char *root,const char *name,uint32_t *size,uint8_t hash[32])
+struct hash_output { struct sha256_ctx hash;uint32_t at;int fd;uint8_t dos[64],pe[94]; };
+static int hash_write(void *ctx,const void *data,uint32_t bytes)
 {
-    int fd=source_open(root,name); if(fd<0) return -errno;
-    uint8_t block[1024]; struct sha256_ctx ctx; sha256_init(&ctx); *size=0; int result=0;
-    for(;;) { ssize_t n=read(fd,block,sizeof(block)); if(n<0) { result=-errno; break; } if(!n) break;
-        if((uint32_t)n>4u*1024*1024-*size) { result=-EFBIG; break; }
-        *size+=(uint32_t)n; sha256_update(&ctx,block,(size_t)n);
+    struct hash_output *h=ctx;
+    if(h->at<sizeof(h->dos)) {
+        size_t n=sizeof(h->dos)-h->at;if(n>bytes) n=bytes;memcpy(h->dos+h->at,data,n);
     }
-    if(close(fd) && !result) result=-errno;
-    if(!*size) result=-EINVAL;
-    sha256_final(&ctx,hash); return result;
+    if(h->at+bytes>=sizeof(h->dos)) {
+        uint32_t offset=(uint32_t)h->dos[60]|((uint32_t)h->dos[61]<<8)|((uint32_t)h->dos[62]<<16)|((uint32_t)h->dos[63]<<24);
+        if(offset<=CIUKI_PACK_FILE_LIMIT-sizeof(h->pe)) {
+            uint32_t start=h->at>offset?h->at:offset,end=h->at+bytes;
+            if(end>offset+sizeof(h->pe)) end=offset+sizeof(h->pe);
+            if(end>start) memcpy(h->pe+start-offset,(const uint8_t *)data+start-h->at,end-start);
+        }
+    }
+    if(h->fd>=0) {
+        const uint8_t *p=data;uint32_t left=bytes;
+        while(left) { if(fault("write")) return -1;ssize_t n=write(h->fd,p,left);if(n<=0) return -1;p+=n;left-=(uint32_t)n; }
+    }
+    sha256_update(&h->hash,data,bytes);h->at+=bytes;return 0;
 }
-static int pe_header(const char *root,const char *name)
+static int hash_file(const char *root,const char *name,uint32_t *size,uint8_t hash[32],int binary)
 {
-    int fd=source_open(root,name); if(fd<0) return -1;
-    unsigned char dos[64],pe[94]; int ok=0;
-    if(read(fd,dos,sizeof(dos))!=(ssize_t)sizeof(dos) || dos[0]!='M' || dos[1]!='Z') goto done;
-    uint32_t offset=(uint32_t)dos[60]|((uint32_t)dos[61]<<8)|((uint32_t)dos[62]<<16)|((uint32_t)dos[63]<<24);
-    if(offset>4u*1024*1024-sizeof(pe) || lseek(fd,offset,SEEK_SET)<0 || read(fd,pe,sizeof(pe))!=(ssize_t)sizeof(pe)) goto done;
-    ok=!memcmp(pe,"PE\0\0",4) && pe[4]==0x4c && pe[5]==1 && pe[24]==0x0b && pe[25]==1 && pe[92]==1 && !pe[93];
- done:
-    if(close(fd)) ok=0;
-    return ok?0:-1;
+    struct media_stream *m=media_open(root,name);if(!m) return -errno;
+    struct hash_output h={.fd=-1};sha256_init(&h.hash);
+    int e=ciuki_pack_stream_copy(&m->stream,hash_write,&h);
+    /* Capture only DOS and PE header intersections, even for a large DOS stub. */
+    if(!e && binary) {
+        uint32_t at=(uint32_t)h.dos[60]|((uint32_t)h.dos[61]<<8)|((uint32_t)h.dos[62]<<16)|((uint32_t)h.dos[63]<<24);
+        if(h.at<64 || h.dos[0]!='M' || h.dos[1]!='Z' || at>h.at || h.at-at<94) e=-EINVAL;
+        else { const uint8_t *pe=h.pe;
+            if(memcmp(pe,"PE\0\0",4) || pe[4]!=0x4c || pe[5]!=1 || pe[24]!=0x0b || pe[25]!=1 || pe[92]!=1 || pe[93]) e=-EINVAL;
+        }
+    }
+    *size=h.at;sha256_final(&h.hash,hash);return media_close(m,e);
 }
 int dp_preview(struct dp_plan *plan,const char *root,const char *inf,const struct ndp_device *dev,char reason[160])
 {
@@ -120,11 +165,10 @@ int dp_preview(struct dp_plan *plan,const char *root,const char *inf,const struc
     if(name) { size_t n=(size_t)(name-inf); if(n>=sizeof(prefix)) return -ENAMETOOLONG; memcpy(prefix,inf,n); prefix[n]=0; if(join(folder,root,prefix)) return -errno; name++; }
     else name=inf;
     int r=dp_parse(plan,name,dev,2,fetch,folder,reason); if(r) return r;
-    if(pe_header(folder,plan->source[plan->manifest.binary])) { snprintf(reason,160,_("Binary is not a native i386 PE32 NT driver.")); return -EINVAL; }
     for(unsigned i=0;i<plan->manifest.file_count;i++) {
         struct ndp_file *file=&plan->manifest.files[i];
         uint32_t bytes; uint8_t hash[32];
-        if(hash_file(folder,plan->source[i],&bytes,hash)) { snprintf(reason,160,_("Missing, unsafe, compressed or oversized dependency: %.64s"),plan->source[i]); return -EINVAL; }
+        if(hash_file(folder,plan->source[i],&bytes,hash,i==plan->manifest.binary)) { snprintf(reason,160,_("Invalid, unsafe or oversized dependency: %.64s"),plan->source[i]); return -EINVAL; }
         if(file->bytes && (file->bytes!=bytes || memcmp(file->hash,hash,32))) { snprintf(reason,160,_("Source INF changed during selection; select the package again.")); return -EINVAL; }
         file->bytes=bytes; memcpy(file->hash,hash,32);
         if(*prefix) { char source[192]; if(snprintf(source,sizeof(source),"%s/%s",prefix,plan->source[i])>=(int)sizeof(source)) return -ENAMETOOLONG; strcpy(plan->source[i],source); }
@@ -186,20 +230,17 @@ static int write_file(const char *dir,const char *name,const void *bytes,size_t 
 { return write_file_pair(dir,name,bytes,length,NULL,0); }
 static int copy_file(const char *source,const char *relative,const char *stage,const struct ndp_file *file)
 {
-    int from=source_open(source,relative); if(from<0) return -1;
+    struct media_stream *m=media_open(source,relative);if(!m) return -1;
     char path[DP_PATH]; int to=-1,r=-1;
     if(join(path,stage,file->name) || fault("create")) goto done;
     to=open(path,O_WRONLY|O_CREAT|O_EXCL|O_CLOEXEC,0600); if(to<0) goto done;
-    uint8_t block[1024],hash[32]; struct sha256_ctx ctx; uint32_t bytes=0; sha256_init(&ctx);
-    for(;;) { if(fault("read")) goto done; ssize_t n=read(from,block,sizeof(block)); if(n<0) goto done; if(!n) break;
-        if((uint32_t)n>file->bytes-bytes || write_all(to,block,(size_t)n)) goto done;
-        bytes+=(uint32_t)n; sha256_update(&ctx,block,(size_t)n);
-    }
-    sha256_final(&ctx,hash);
-    if(bytes!=file->bytes || memcmp(hash,file->hash,32) || fault("fsync") || fsync(to)) goto done;
+    struct hash_output h={.fd=to};uint8_t hash[32];sha256_init(&h.hash);
+    if(m->stream.bytes!=file->bytes || ciuki_pack_stream_copy(&m->stream,hash_write,&h)) goto done;
+    sha256_final(&h.hash,hash);
+    if(h.at!=file->bytes || memcmp(hash,file->hash,32) || fault("fsync") || fsync(to)) goto done;
     r=0;
  done:
-    if(close(from)) r=-1;
+    r=media_close(m,r);
     if(to>=0 && close(to)) r=-1;
     return r;
 }

@@ -944,3 +944,59 @@ storage returns resources. Preserve outputs on failure and retain successful
 buffers until the exact handle closes. The functional Ethernet admission
 check still validates the MAC returned by the miniport's OID. This supplies
 neither a valid address nor a Win9x configuration ABI by assumption.
+
+## Round 9 continuation: literal tokens and deferred text conversion
+
+Research compared Resource Kit Appendix C `wrkappc_8.htm` (Strings) and
+`wrkappc_6.htm` (Add Registry), Microsoft's retained
+[INF syntax](https://learn.microsoft.com/en-us/windows-hardware/drivers/install/general-syntax-rules-for-inf-files)
+and [Strings reference](https://learn.microsoft.com/en-us/windows-hardware/drivers/install/inf-strings-section),
+and upstream Wine's [parser](https://github.com/wine-mirror/wine/blob/master/dlls/setupapi/parser.c)
+and [parser tests](https://github.com/wine-mirror/wine/blob/master/dlls/setupapi/tests/parser.c).
+Wine preserves unknown/incomplete percent tokens and substitutes a Strings
+value once, without recursively interpreting its contents. This is an upstream
+behavior comparison, not proof of every Windows 98 Setup detail. The original
+Windows 98 DDK download is still inaccessible through the web tool.
+
+The measured Intel refusal is a literal `%SystemRoot%` in an EXPAND_SZ value.
+Preserve unknown tokens, incomplete tokens and replacement contents exactly;
+continue decoding `%%` in the original field. Directory IDs 11/12 remain
+literal until the existing destination policy validates them. Do not expand
+an operating-system environment or execute the referenced program. Strings
+contents containing commas, semicolons, quotes or percent signs stay in their
+original field. A substitution must fit its complete bounded destination.
+
+The measured Marvell UTF-16 INF contains Chinese and other localized Strings
+sections unrelated to its neutral selection. Keep valid Unicode source text
+until a row is consumed, rather than requiring the entire document to fit
+CP1252. Convert consumed rows/Strings values losslessly through the same system
+ACP table. An unrepresentable consumed row poisons the parse, including optional
+lookups, so fallback cannot hide it. Malformed UTF-16, NULs, UTF-8 input and
+unrepresentable section identifiers still refuse. Unused localized values and
+comments never supply installation effects. The existing neutral-first Strings
+selection is unchanged; full locale selection remains separate work. This
+changes installer scratch only, not manifest extents or F6 runtime memory.
+
+Compressed source decision: Microsoft's
+[LZCopy](https://learn.microsoft.com/en-us/windows/win32/api/lzexpand/nf-lzexpand-lzcopy)
+copies ordinary input and expands compressed input to an ordinary destination;
+[LZOpenFile](https://learn.microsoft.com/en-us/windows/win32/api/lzexpand/nf-lzexpand-lzopenfilea)
+documents compressed-name lookup. Compare upstream libmspack's
+[SZDD header reader](https://github.com/kyz/libmspack/blob/master/libmspack/mspack/szddd.c)
+and [LZSS decoder](https://github.com/kyz/libmspack/blob/master/libmspack/mspack/lzssd.c):
+normal SZDD mode A has a 14-byte header, little-endian output extent, a
+4096-byte space-filled window starting at 4080, low-bit-first literal flags
+and 3–18-byte backreferences. Implement an authored bounded streaming decoder,
+shared by preview/local staging and SYSTEM staging. No upstream code is copied.
+Keep both source and expanded extents within the existing 4 MiB per-file bound;
+require exact declared output and complete input consumption, and hash the
+decoded bytes written into the stage. Corrupt/truncated/oversized streams,
+unsupported compression modes and trailing bytes refuse before publication.
+
+Only a missing regular media filename may try its final-character underscore
+spelling. Unsafe paths, case collisions, access errors and links cannot request
+fallback. Installed readers never use this lookup. The manifest continues to
+describe ordinary installed files; trusted staged-INF reparse, BEGIN, COMMIT,
+rollback and recovery need no new format or compression authority. CAB, KWAJ
+and Win9x selection remain separate work. Decoder storage is bounded installer
+scratch, allocated off the kernel stack, and freed on every staging exit.

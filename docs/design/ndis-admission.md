@@ -215,3 +215,14 @@ requires. The returned OID MAC still must be six-byte, nonzero and unicast
 before functional admission. A fresh read-only SiS preview reaches 135 records
 and succeeds; this is no original-driver, DMA/IRQ, traffic or board result.
 See [capacity decisions](ndis-driver-pack-install.md#round-9-continuation-private-record-capacity-and-nt-conversion).
+
+The next continuation preserves unknown/incomplete percent tokens and performs
+Strings substitution once. It defers lossless ACP conversion of UTF-16 source
+to consumed rows/values and the selected model description; unused localized
+text does not block the package. Selected unrepresentable data still refuses.
+Ordinary/SZDD mode-A sources now share bounded decoded staging, exact hashes
+and the existing SYSTEM transaction; installed readers consume ordinary files.
+Named destination/service/helper effects, other compression formats, Win9x
+loading and all original runtime observations remain work. No hardware-family
+status changes follow from these host checks. See
+[source decisions](ndis-driver-pack-install.md#round-9-continuation-literal-tokens-and-deferred-text-conversion).

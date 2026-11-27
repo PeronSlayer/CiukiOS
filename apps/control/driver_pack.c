@@ -8,16 +8,17 @@
 #include <errno.h>
 #include "../../sdk/private/system_ansi.h"
 #include "../../sdk/private/ndis_names.h"
+#include "../../sdk/private/registry_names.h"
 #include "l10n.h"
 #define DP_DOCS 8
 #define DP_ROWS 8192
 #define DP_LINE 4096
 struct row { char *section,*text; };
-struct document { char name[64]; char *text; struct row rows[DP_ROWS]; unsigned count; int *oom; };
+struct document { char name[64]; char *text; struct row rows[DP_ROWS]; unsigned count; int wide; int *oom,*encoding; };
 struct parser {
     struct document docs[DP_DOCS]; unsigned count;
     struct dp_plan *plan; dp_fetch fetch; void *ctx; char *reason;
-    char stack[16][128]; unsigned depth; int oom;
+    char stack[16][128]; unsigned depth; int oom,encoding;
 };
 /* Automatic cleanup also covers early parser refusals and allocation failure.
  * The supported Clang target implements cleanup for ordinary C scope exits. */
@@ -93,40 +94,59 @@ static int ndi_number(const char *s,int signed_value,int64_t *value)
 }
 static int has_section(const struct document *d,const char *section)
 { for(unsigned i=0;i<d->count;i++) if(equal(d->rows[i].section,section)) return 1; return 0; }
-static int value(const struct document *d,const char *section,const char *key,char *out,size_t cap)
+/* UTF-16 documents retain valid UTF-8 internally. Only consumed text crosses
+ * the manifest's ACP boundary. Poison even an optional lookup on conversion
+ * failure: a missing value and an unrepresentable value are different facts. */
+static int ansi_text(const struct document *d,const char *text,char *out,size_t cap)
+{
+    if(!d->wide) return copy(out,cap,text);
+    if(ciuki_reg_name_convert(text,1,out,cap)) return 0;
+    *d->encoding=1;return -1;
+}
+static int row_text(const struct document *d,unsigned row,char *out)
+{ return ansi_text(d,d->rows[row].text,out,DP_LINE); }
+static int lookup(const struct document *d,const char *section,const char *key,char *out,size_t cap,int unique)
 {
     INF_SCRATCH();if(!scratch) return -1;
-
+    const char *name=key;
+    if(d->wide) {
+        if(!ciuki_reg_name_convert(key,0,scratch->b,DP_LINE)) return -1;
+        name=scratch->b;
+    }
     int found=0;
     for(unsigned i=0;i<d->count;i++) if(equal(d->rows[i].section,section)) {
-        char *line=scratch->a; if(copy(line,DP_LINE,d->rows[i].text)) return -1;
-        char *eq=strchr(line,'='); if(!eq) continue; *eq++=0;
-        if(equal(trim(line),key)) { if(found || copy(out,cap,trim(eq))) return -1; found=1; }
+        const char *line=d->rows[i].text,*eq=strchr(line,'=');if(!eq) continue;
+        const char *end=eq;
+        while(*line==' ' || *line=='\t' || *line=='\r') line++;
+        while(end>line && (end[-1]==' ' || end[-1]=='\t' || end[-1]=='\r')) end--;
+        size_t n=(size_t)(end-line);if(n!=strlen(name)) continue;
+        size_t j=0;while(j<n && lower((unsigned char)line[j])==lower((unsigned char)name[j])) j++;
+        if(j!=n) continue;
+        if(found || ansi_text(d,eq+1,scratch->a,DP_LINE) || copy(out,cap,trim(scratch->a))) return -1;
+        found=1;if(!unique) break;
     }
     return found ? 0 : -1;
 }
+static int value(const struct document *d,const char *section,const char *key,char *out,size_t cap)
+{ return lookup(d,section,key,out,cap,1); }
 static int string_value(const struct document *d,const char *section,const char *key,char *out,size_t cap)
-{
-    INF_SCRATCH();if(!scratch) return -1;
-
-    for(unsigned i=0;i<d->count;i++) if(equal(d->rows[i].section,section)) {
-        char *line=scratch->a; if(copy(line,DP_LINE,d->rows[i].text)) return -1;
-        char *eq=strchr(line,'='); if(!eq) continue; *eq++=0;
-        if(equal(trim(line),key)) return copy(out,cap,trim(eq));
-    }
-    return -1;
-}
-static int expand(const struct document *d,const char *in,char *out,size_t cap,unsigned depth)
+{ return lookup(d,section,key,out,cap,0); }
+static int expand(const struct document *d,const char *in,char *out,size_t cap)
 {
     INF_SCRATCH();if(!scratch) return -1;
 
     size_t at=0;
-    if(depth>8) return -1;
     while(*in) {
         if(*in=='%') {
             if(in[1]=='%') { if(at+1>=cap) return -1; out[at++]='%'; in+=2; continue; }
-            const char *end=strchr(in+1,'%'); char key[96],*raw=scratch->a,*replacement=scratch->b;
-            if(!end || end-in-1>=(long)sizeof(key)) return -1;
+            const char *end=strchr(in+1,'%'); char *key=scratch->b,*raw=scratch->a;
+            /* Incomplete and unknown tokens are literal data, not an
+             * instruction to expand the host environment. */
+            if(!end) {
+                size_t n=strlen(in);if(n>=cap-at) return -1;
+                memcpy(out+at,in,n);at+=n;break;
+            }
+            if(end-in-1>=DP_LINE) return -1;
             memcpy(key,in+1,(size_t)(end-in-1)); key[end-in-1]=0;
             /* Directory IDs are resolved by the restricted file policy. */
             if(equal(key,"12") || equal(key,"11")) {
@@ -139,11 +159,16 @@ static int expand(const struct document *d,const char *in,char *out,size_t cap,u
                     for(unsigned i=0;i<d->count;i++) if(prefix(d->rows[i].section,"strings.") &&
                         (!best || strcmp(d->rows[i].section,best)<0) &&
                         !string_value(d,d->rows[i].section,key,raw,DP_LINE)) best=d->rows[i].section;
-                    if(!best || string_value(d,best,key,raw,DP_LINE)) return -1;
+                    if(!best || string_value(d,best,key,raw,DP_LINE)) {
+                        size_t n=(size_t)(end-in+1);if(n>=cap-at) return -1;
+                        memcpy(out+at,in,n);at+=n;in=end+1;continue;
+                    }
                 }
                 unquote(raw);
-                if(expand(d,raw,replacement,DP_LINE,depth+1) || at+strlen(replacement)>=cap) return -1;
-                memcpy(out+at,replacement,strlen(replacement)); at+=strlen(replacement);
+                /* Setup substitutes once. Replacement text, including percent
+                 * signs and quoted delimiters, is never parsed a second time. */
+                size_t n=strlen(raw);if(n>=cap-at) return -1;
+                memcpy(out+at,raw,n);at+=n;
             }
             in=end+1;
         } else { if(at+1>=cap) return -1; out[at++]=*in++; }
@@ -154,7 +179,7 @@ static int expanded_value(const struct document *d,const char *section,const cha
 {
     INF_SCRATCH();if(!scratch) return -1;
     char *raw=scratch->a; if(value(d,section,key,raw,DP_LINE)) return -1;
-    unquote(raw); return expand(d,raw,out,cap,0);
+    unquote(raw); return expand(d,raw,out,cap);
 }
 static int fields(const struct document *d,const char *raw,char out[DP_LINE],char **v,unsigned capacity)
 {
@@ -166,7 +191,7 @@ static int fields(const struct document *d,const char *raw,char out[DP_LINE],cha
     /* Token contents belong to their original field. A localized comma or
      * semicolon must not create another directive argument. */
     for(int i=0;i<count;i++) {
-        if(at>=DP_LINE || expand(d,v[i],out+at,DP_LINE-at,0)) return -1;
+        if(at>=DP_LINE || expand(d,v[i],out+at,DP_LINE-at)) return -1;
         v[i]=out+at; at+=strlen(v[i])+1;
     }
     return count;
@@ -177,10 +202,11 @@ static int add_file(struct parser *p,const char *source,const char *dest)
     if(!ndp_relative(source) || strlen(source)>=sizeof(plan->source[0]) || !ndp_component(dest)) return fail(p,_("Unsafe dependency path."));
     const char *ext=strrchr(dest,'.');
     if(!ext || !(equal(ext,".inf") || equal(ext,".sys") || equal(ext,".bin") || equal(ext,".dat") || equal(ext,".fw")))
-        return fail(p,_("Unsupported dependency or compressed source; no helpers are executed."));
+        return fail(p,_("Unsupported dependency type; helper installation is not implemented."));
     const char *source_ext=strrchr(source,'.');
-    if(!source_ext || !(equal(source_ext,".inf") || equal(source_ext,".sys") || equal(source_ext,".bin") || equal(source_ext,".dat") || equal(source_ext,".fw")))
-        return fail(p,_("Compressed or unsupported source dependency."));
+    if(!source_ext || !(equal(source_ext,".inf") || equal(source_ext,".sys") || equal(source_ext,".bin") || equal(source_ext,".dat") || equal(source_ext,".fw") ||
+        equal(source_ext,".in_") || equal(source_ext,".sy_") || equal(source_ext,".bi_") || equal(source_ext,".da_") || equal(source_ext,".f_")))
+        return fail(p,_("Unsupported source dependency type."));
     if(equal(dest,"manifest.ndp") || equal(dest,"registry.ndp") || equal(dest,"transaction.ndp")) return fail(p,_("Reserved package filename."));
     for(unsigned i=0;i<m->file_count;i++) if(equal(m->files[i].name,dest)) {
         if(equal(plan->source[i],source)) return (int)i;
@@ -200,8 +226,7 @@ static struct document *load(struct parser *p,const char *name)
     uint8_t *bytes=NULL; size_t size=0;
     if(p->fetch(p->ctx,name,&bytes,&size) || !bytes || !size || size>DP_INF_LIMIT) { free(bytes); fail(p,_("Missing or oversized INF dependency.")); return NULL; }
     uint8_t source_hash[32]; sha256(bytes,size,source_hash);
-    struct document *d=&p->docs[p->count++];d->oom=&p->oom;copy(d->name,sizeof(d->name),name);
-    d->text=calloc(size+2,1); if(!d->text) { free(bytes); fail(p,_("Not enough memory for INF.")); return NULL; }
+    struct document *d=&p->docs[p->count++];d->oom=&p->oom;d->encoding=&p->encoding;copy(d->name,sizeof(d->name),name);
     size_t n=0,start=0; int wide=0,be=0;
     if(size>=2 && ((bytes[0]==255 && bytes[1]==254)||(bytes[0]==254 && bytes[1]==255))) { wide=1; be=bytes[0]==254; start=2; }
     else {
@@ -213,14 +238,27 @@ static struct document *load(struct parser *p,const char *name)
         }
     }
     if(wide && (size-start)%2) { free(bytes); fail(p,_("Truncated UTF-16 INF.")); return NULL; }
+    d->wide=wide;
+    /* A UTF-16 code unit needs at most three UTF-8 bytes; twice the source
+     * byte extent also accommodates every valid surrogate pair. */
+    d->text=calloc((wide?size*2:size)+2,1);
+    if(!d->text) { free(bytes); fail(p,_("Not enough memory for INF.")); return NULL; }
     for(size_t i=start;i<size;i+=(wide?2:1)) {
         unsigned c=wide ? (be ? ((unsigned)bytes[i]<<8)|bytes[i+1] : ((unsigned)bytes[i+1]<<8)|bytes[i]) : bytes[i];
         if(!c) { free(bytes); fail(p,_("NUL in INF.")); return NULL; }
-        /* ANSI bytes already use the system page. UTF-16 must be exactly
-         * representable in that same page; never change a registry value. */
-        int encoded=wide ? ciuki_ansi_byte(ciuki_system_ansi_page(),c) : (int)c;
-        if(encoded<0) { free(bytes); fail(p,_("INF text is not lossless in the system ANSI code page.")); return NULL; }
-        d->text[n++]=(char)encoded;
+        if(!wide || c<128) { d->text[n++]=(char)c;continue; }
+        if(c>=0xd800 && c<=0xdbff) {
+            if(size-i<4) { free(bytes);fail(p,_("Malformed UTF-16 INF."));return NULL; }
+            i+=2;unsigned low=be?((unsigned)bytes[i]<<8)|bytes[i+1]:((unsigned)bytes[i+1]<<8)|bytes[i];
+            if(low<0xdc00 || low>0xdfff) { free(bytes);fail(p,_("Malformed UTF-16 INF."));return NULL; }
+            c=0x10000+((c-0xd800)<<10)+(low-0xdc00);
+        } else if(c>=0xdc00 && c<=0xdfff) { free(bytes);fail(p,_("Malformed UTF-16 INF."));return NULL; }
+        if(c>=0x10000) d->text[n++]=(char)(0xf0|(c>>18));
+        else if(c>=0x800) d->text[n++]=(char)(0xe0|(c>>12));
+        else d->text[n++]=(char)(0xc0|(c>>6));
+        if(c>=0x10000) d->text[n++]=(char)(0x80|((c>>12)&63));
+        if(c>=0x800) d->text[n++]=(char)(0x80|((c>>6)&63));
+        d->text[n++]=(char)(0x80|(c&63));
     }
     free(bytes); d->text[n]=0;
     /* Collapse line continuations before comments and sections. */
@@ -231,10 +269,16 @@ static struct document *load(struct parser *p,const char *name)
         char *next=strchr(line,'\n'); if(next) *next++=0;
         int quoted=0; for(char *s=line;*s;s++) { if(*s=='"') quoted=!quoted; else if(*s==';' && !quoted) { *s=0; break; } }
         char *s=trim(line);
-        if(strlen(s)>=DP_LINE || quoted) { fail(p,_("Oversized or malformed INF line.")); return NULL; }
+        size_t characters=0;
+        for(const unsigned char *c=(const unsigned char *)s;*c;c++) if(!wide || (*c&192)!=128) {
+            characters++;if(wide && *c>=0xf0) characters++; /* original UTF-16 units */
+        }
+        if(characters>=DP_LINE || quoted) { fail(p,_("Oversized or malformed INF line.")); return NULL; }
         if(*s=='[') {
             char *end=strchr(s,']'); if(!end || *trim(end+1)) { fail(p,_("Malformed INF section.")); return NULL; }
-            *end=0; section=trim(s+1); for(char *c=section;*c;c++) *c=(char)lower(*c);
+            *end=0; section=trim(s+1);
+            if(wide && ansi_text(d,section,section,strlen(section)+1)) { fail(p,_("INF section is not lossless in the system ANSI code page."));return NULL; }
+            for(char *c=section;*c;c++) *c=(char)lower(*c);
         } else if(*s && section) {
             if(d->count==DP_ROWS) { fail(p,_("Too many INF entries.")); return NULL; }
             d->rows[d->count++]=(struct row){section,s};
@@ -260,11 +304,12 @@ static int select_model(struct parser *p,struct document *d,unsigned minor)
 {
     INF_SCRATCH();if(!scratch) return fail(p,_("Not enough memory for INF parser."));
 
-    struct ndp_manifest *m=&p->plan->manifest; int best_id=0,best_os=-1,ambiguous=0;
+    struct ndp_manifest *m=&p->plan->manifest; int best_id=0,best_os=-1,ambiguous=0;unsigned best_row=0;
     for(unsigned i=0;i<d->count;i++) if(equal(d->rows[i].section,"Manufacturer")) { /* l10n-ignore: INF keywords */
-        char *line=scratch->a,*expanded=scratch->b; copy(line,DP_LINE,d->rows[i].text);
-        char *eq=strchr(line,'='); if(!eq) return fail(p,_("Malformed Manufacturer row."));
-        char *parts[16]; int count=fields(d,eq+1,expanded,parts,16); if(count<1) return fail(p,_("Malformed Manufacturer decoration."));
+        char *line=scratch->a,*expanded=scratch->b;
+        const char *entry=strchr(d->rows[i].text,'=');if(!entry) return fail(p,_("Malformed Manufacturer row."));
+        if(ansi_text(d,entry+1,line,DP_LINE)) return -EINVAL;
+        char *parts[16]; int count=fields(d,line,expanded,parts,16); if(count<1) return fail(p,_("Malformed Manufacturer decoration."));
         /* x86 permits an undecorated model table, but requires an explicit NT
          * DDInstall section and associated kernel service below. */
         int rank=-1; char section[96]; section[0]=0;
@@ -272,21 +317,28 @@ static int select_model(struct parser *p,struct document *d,unsigned minor)
         for(int j=1;j<count;j++) { int r=os_rank(parts[j],minor); if(r>rank) { rank=r; if(snprintf(section,sizeof(section),"%s.%s",parts[0],parts[j])>=(int)sizeof(section)) return fail(p,_("Model section name too long.")); } }
         if(rank<0) continue;
         for(unsigned j=0;j<d->count;j++) if(equal(d->rows[j].section,section)) {
-            copy(line,DP_LINE,d->rows[j].text); eq=strchr(line,'='); if(!eq) return fail(p,_("Malformed model row.")); *eq++=0;
-            char label[128]; if(expand(d,trim(line),label,sizeof(label),0)) return fail(p,_("Unresolved model string.")); unquote(label);
-            int n=fields(d,eq,expanded,parts,16); if(n<2) return fail(p,_("Malformed model hardware IDs."));
+            char *eq=strchr(d->rows[j].text,'=');if(!eq) return fail(p,_("Malformed model row."));
+            if(ansi_text(d,eq+1,line,DP_LINE)) return -EINVAL;
+            int n=fields(d,line,expanded,parts,16); if(n<2) return fail(p,_("Malformed model hardware IDs."));
             for(int k=1;k<n;k++) {
                 int r=(int)ndp_id_rank(parts[k],&m->device,k>1); if(!r) continue;
                 if(r>best_id || (r==best_id && rank>best_os)) {
                     if(copy(m->models,sizeof(m->models),section) || copy(m->install,sizeof(m->install),parts[0]) ||
-                       copy(m->hardware_id,sizeof(m->hardware_id),parts[k]) || copy(m->name,sizeof(m->name),label)) return fail(p,_("Model metadata too long."));
-                    best_id=r; best_os=rank; ambiguous=0;
+                       copy(m->hardware_id,sizeof(m->hardware_id),parts[k])) return fail(p,_("Model metadata too long."));
+                    best_id=r; best_os=rank;best_row=j;ambiguous=0;
                 } else if(r==best_id && rank==best_os && (!equal(m->install,parts[0]) || !equal(m->models,section))) ambiguous=1;
             }
         }
     }
     if(!best_id) return fail(p,_("No exact PCI hardware ID and NT 5.x x86 model match."));
     if(ambiguous) return fail(p,_("Ambiguous model selection; select an unambiguous INF."));
+    /* Other devices and lower-ranked matches do not supply the selected
+     * description. Decode that one label after ranking is complete. */
+    char *eq=strchr(d->rows[best_row].text,'=');*eq=0;
+    int bad=ansi_text(d,d->rows[best_row].text,scratch->a,DP_LINE);*eq='=';
+    if(bad) return -EINVAL;
+    char *label=trim(scratch->a);unquote(label);
+    if(expand(d,label,m->name,sizeof(m->name))) return fail(p,_("Unresolved or oversized model string."));
     char base[96],candidate[96]; copy(base,sizeof(base),m->install);
     const char *suffixes[]={"ntx86.5.2","ntx86.5.1","ntx86.5.0","ntx86","nt"};
     for(unsigned i=0;i<5;i++) if(os_rank(suffixes[i],minor)>=0) {
@@ -445,7 +497,8 @@ static int addreg(struct parser *p,struct document *d,const char *section,const 
     if(!has_section(d,section)) return fail(p,_("Missing AddReg section."));
     for(unsigned i=0;i<d->count;i++) if(equal(d->rows[i].section,section)) {
         char *expanded=scratch->a; char *v[260];
-        int n=fields(d,d->rows[i].text,expanded,v,260);
+        if(row_text(d,i,expanded)) return -EINVAL;
+        int n=fields(d,expanded,expanded,v,260);
         if(n<0) return fail(p,_("Unresolved or malformed AddReg string."));
         /* Missing optional subkey/name/flags fields have their empty defaults.
          * Data parsing still distinguishes omitted data from malformed data. */
@@ -462,7 +515,8 @@ static int delreg(struct parser *p,struct document *d,const char *section,const 
     if(!has_section(d,section)) return fail(p,_("Missing DelReg section."));
     struct ndp_manifest *m=&p->plan->manifest;
     for(unsigned row=0;row<d->count;row++) if(equal(d->rows[row].section,section)) {
-        char *v[6];int n=fields(d,d->rows[row].text,scratch->a,v,6);
+        char *v[6];if(row_text(d,row,scratch->a)) return -EINVAL;
+        int n=fields(d,scratch->a,scratch->a,v,6);
         uint32_t flags=0;
         if(n<2 || n>5) return fail(p,_("Malformed registry deletion."));
         if(n>=4 && number(v[3],&flags)) return fail(p,_("Unsupported DelReg flags or operation."));
@@ -531,7 +585,8 @@ static int copyfiles(struct parser *p,struct document *d,const char *section)
     if(!has_section(d,section)) return fail(p,_("Missing CopyFiles section."));
     for(unsigned i=0;i<d->count;i++) if(equal(d->rows[i].section,section)) {
         char *text=scratch->a; char *v[8];
-        int n=fields(d,d->rows[i].text,text,v,8);uint32_t flags=0;
+        if(row_text(d,i,text)) return -EINVAL;
+        int n=fields(d,text,text,v,8);uint32_t flags=0;
         if(n<1 || (n>2 && *v[2]) || n>4 || (n>3 && *v[3] && number(v[3],&flags)) ||
            flags>2u) return fail(p,_("Unsupported CopyFiles operation."));
         /* WARN_IF_SKIP/NOSKIP: staging requires every file and never offers
@@ -571,7 +626,8 @@ static int walk(struct parser *p,struct document *d,const char *section,const ch
     struct document *included[DP_DOCS]; unsigned includes=0; int needs=0;
     /* Load Includes before Needs regardless of textual order. */
     for(unsigned i=0;i<d->count;i++) if(equal(d->rows[i].section,section)) {
-        char *line=scratch->a; copy(line,DP_LINE,d->rows[i].text); char *eq=strchr(line,'='); if(!eq) return fail(p,_("Malformed install directive.")); *eq++=0;
+        char *line=scratch->a; if(row_text(d,i,line)) return -EINVAL;
+        char *eq=strchr(line,'='); if(!eq) return fail(p,_("Malformed install directive.")); *eq++=0;
         if(equal(trim(line),"Include")) { /* l10n-ignore: INF keywords */
             char *text=scratch->b; char *v[16];
             int n=fields(d,eq,text,v,16); if(n<1) return fail(p,_("Malformed Include list."));
@@ -582,7 +638,8 @@ static int walk(struct parser *p,struct document *d,const char *section,const ch
      * appearing after AddReg in the INF must not erase the new defaults. */
     for(unsigned phase=0;phase<3;phase++)
     for(unsigned i=0;i<d->count;i++) if(equal(d->rows[i].section,section)) {
-        char *line=scratch->a,*text=scratch->b; copy(line,DP_LINE,d->rows[i].text); char *eq=strchr(line,'='); if(!eq) return fail(p,_("Malformed install directive.")); *eq++=0;
+        char *line=scratch->a,*text=scratch->b; if(row_text(d,i,line)) return -EINVAL;
+        char *eq=strchr(line,'='); if(!eq) return fail(p,_("Malformed install directive.")); *eq++=0;
         char *key=trim(line);
         if(equal(key,"Include")) continue; /* l10n-ignore: INF keywords */
         unsigned operation=equal(key,"Needs")?0u:equal(key,"DelReg")?1u:2u; /* l10n-ignore: INF keywords */
@@ -692,6 +749,7 @@ int dp_parse(struct dp_plan *plan,const char *inf,const struct ndp_device *devic
  done:
     /* Optional INF lookups use the same missing-value return as an allocation
      * failure. An OOM must never become a successful fallback installation. */
+    if(p->encoding) { fail(p,_("Selected INF text is not lossless in the system ANSI code page."));result=-EINVAL; }
     if(p->oom) { fail(p,_("Not enough memory for INF parser."));result=-ENOMEM; }
     for(unsigned i=0;i<p->count;i++) free(p->docs[i].text);
     free(p); return result;

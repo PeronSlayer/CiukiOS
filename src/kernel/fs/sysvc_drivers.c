@@ -21,6 +21,7 @@
 #include "../ndis/package.h"
 #include "../ndis/reg_effects.h"
 #include "../../../sdk/private/ndis_store.h"
+#include "../../../sdk/private/pack_stream.h"
 #include <ciuki/elf.h>
 #include <ciuki/security.h>
 #include <ciuki/sha256.h>
@@ -558,30 +559,41 @@ static int verify_directory(struct store *st, const char *directory, const struc
     if (r.fd >= 0) { int closed = sysvc_error(vfs_close(&st->t, r.fd)); if (!e) e = closed; }
     return e;
 }
-/* The caller's file into the stage, hashed as written. */
+struct pack_source { struct ciuki_file *file;int error; };
+static int pack_read(void *ctx,uint32_t offset,void *data,uint32_t bytes)
+{
+    struct pack_source *s=ctx;int e=s->file->read?s->file->read(s->file->cookie,offset,data,bytes):-EIO;
+    if(e) s->error=e<0?e:-EIO;return e;
+}
+struct pack_sink { struct store *store;int fd,error;struct sha256_ctx hash; };
+static int pack_write(void *ctx,const void *data,uint32_t bytes)
+{
+    struct pack_sink *s=ctx;size_t done=0;
+    int e=sysvc_error(vfs_write(&s->store->t,s->fd,data,bytes,&done));
+    if(!e && done!=bytes) e=-EIO;
+    if(!e) sha256_update(&s->hash,data,bytes);else s->error=e;
+    return e;
+}
+/* The caller's ordinary/SZDD file into the stage, hashed as written. */
 static int copy_in(struct store *st, const struct sysvc_pack_ops *ops, const char *source, const struct ndp_file *file)
 {
     struct ciuki_file in;
     int e = ops->open(ops->ctx, source, &in);
     if (e) return e < 0 ? e : -EIO;
-    if (in.bytes != file->bytes) { if (in.close) in.close(in.cookie); return -EINVAL; }
+    struct ciuki_pack_stream *stream=fs_contig_alloc(sizeof(*stream));
+    if(!stream) { if(in.close) in.close(in.cookie);return -ENOMEM; }
+    struct pack_source input={.file=&in};
+    if(ciuki_pack_stream_init(stream,in.bytes,pack_read,&input) || stream->bytes!=file->bytes) {
+        fs_contig_free(stream,sizeof(*stream));if(in.close) in.close(in.cookie);return input.error?input.error:-EINVAL;
+    }
     e = entry_path(st, st->stage, file->name, st->path);
     int fd = e ? e : vfs_open(&st->t, st->path, VFS_WRITE | VFS_CREATE | VFS_EXCLUSIVE, VFS_DENY_ALL, 0);
-    if (fd < 0) { if (in.close) in.close(in.cookie); return sysvc_error(fd); }
-    struct sha256_ctx hash; uint8_t digest[32];
-    sha256_init(&hash);
-    e = 0;
-    for (uint32_t at = 0; !e && at < in.bytes;) {
-        uint32_t want = in.bytes - at < COPY_BYTES ? in.bytes - at : COPY_BYTES;
-        size_t done = 0;
-        e = in.read(in.cookie, at, st->buffer, want);
-        if (e > 0) e = -EIO;
-        if (!e) e = sysvc_error(vfs_write(&st->t, fd, st->buffer, want, &done));
-        if (!e && done != want) e = -EIO;
-        if (!e) { sha256_update(&hash, st->buffer, want); at += want; }
-    }
+    if (fd < 0) { fs_contig_free(stream,sizeof(*stream));if (in.close) in.close(in.cookie); return sysvc_error(fd); }
+    struct pack_sink sink={.store=st,.fd=fd};uint8_t digest[32];sha256_init(&sink.hash);
+    e=ciuki_pack_stream_copy(stream,pack_write,&sink)?(input.error?input.error:sink.error?sink.error:-EILSEQ):0;
+    fs_contig_free(stream,sizeof(*stream));
     if (in.close) in.close(in.cookie);
-    sha256_final(&hash, digest);
+    sha256_final(&sink.hash, digest);
     if (!e && memcmp(digest, file->hash, 32)) e = -EILSEQ;
     if (!e) e = sysvc_error(vfs_commit(&st->t, fd));
     int closed = sysvc_error(vfs_close(&st->t, fd));

@@ -1067,6 +1067,9 @@ static void test_driver_snapshots(void)
     test_checkpoint_journal(&link);
     test_live_journal(&link);
     test_joined_ndis_transaction(&link);
+    if(pages_used!=base_pages || heap_blocks!=base_heap || fs_host_contig_live!=base_contig || snapshot_watch_refs()!=base_watches)
+        fprintf(stderr,"NDIS resource baseline: pages %u/%u heap %u/%u contiguous %u/%u watches %u/%u\n",
+                pages_used,base_pages,heap_blocks,base_heap,fs_host_contig_live,base_contig,snapshot_watch_refs(),base_watches);
     CHECK(pages_used==base_pages && heap_blocks==base_heap && fs_host_contig_live==base_contig && snapshot_watch_refs()==base_watches);
     unsigned heap_cuts=0,contig_cuts=0;
     for(unsigned kind=0;kind<2;kind++) for(unsigned cut=1;;cut++) {

@@ -109,6 +109,11 @@ static int pack_open(void *ctx, const char *relative, struct ciuki_file *out)
         for (size_t i = 0; i <= b; i++) path[at + i] = relative[i] == '\\' ? '/' : relative[i];
         /* Read as the caller: the same namespace, cwd and retained subject. */
         e = file_image_open_as(cwd, c->s, path, true, out);
+        /* Setup's compressed spelling is a media-source lookup only. Never
+         * fall back after a denial, unsafe path, I/O error or type failure. */
+        if(e==-ENOENT && b && path[at+b-1]!='_') {
+            path[at+b-1]='_';e=file_image_open_as(cwd,c->s,path,true,out);
+        }
     }
     kfree(path);
     return e;

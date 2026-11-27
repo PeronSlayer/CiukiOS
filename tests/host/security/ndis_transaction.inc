@@ -3,6 +3,7 @@
  * SPDX-License-Identifier: GPL-2.0-only */
 #include "../../../apps/registry/driver_pack.h"
 #include "../../../apps/control/driver_pack.h"
+static int32_t sys_unlink_as(struct actor *,const char *);
 static struct rb_broker ndtx_broker;
 static struct wr_server ndtx_tree;
 static struct snapshot_link *ndtx_link;
@@ -102,20 +103,34 @@ static const char ndtx_inf_base[]=
     "[Manufacturer]\nFixture=Models,NTx86\n[Models.NTx86]\nAdapter=Card,PCI\\VEN_10EC&DEV_8139\n"
     "[Card.NTx86]\nCopyFiles=@netdrv.sys\nAddReg=Global,Private\n"
     "[Card.NTx86.Services]\nAddService=netdrv,2,Service\n[Service]\nServiceType=1\nServiceBinary=%12%\\netdrv.sys\n"
-    "[Global]\nHKLM,Software\\JoinedNdis,Machine,0,joined\nHKCU,Software\\JoinedNdis,Personal,0,personal\n";
+    "[Global]\nHKLM,Software\\JoinedNdis,Machine,0,joined\nHKCU,Software\\JoinedNdis,Personal,0,personal\n"
+    "HKLM,Software\\JoinedNdis,Literal,0x20000,%SystemRoot%\\fixture.dll\n";
 static char ndtx_inf[16384];
+static uint8_t ndtx_inf_source[32768];static size_t ndtx_inf_bytes;
 static void ndtx_build_inf(void)
 {
     size_t at=(size_t)snprintf(ndtx_inf,sizeof(ndtx_inf),"%s[Private]\n",ndtx_inf_base);
     for(unsigned i=0;i<NDP_PARAMS;i++) {
-        CHECK(at<sizeof(ndtx_inf));int n=snprintf(ndtx_inf+at,sizeof(ndtx_inf)-at,"HKR,,P%u,0x10001,%u\n",i,i);
+        CHECK(at<sizeof(ndtx_inf));int n=i?snprintf(ndtx_inf+at,sizeof(ndtx_inf)-at,"HKR,,P%u,0x10001,%u\n",i,i):
+            snprintf(ndtx_inf+at,sizeof(ndtx_inf)-at,"HKR,,P0,0,%%literal%%\n");
         CHECK(n>0 && (size_t)n<sizeof(ndtx_inf)-at);at+=(size_t)n;
+    }
+    const char strings[]="[Strings]\nliteral=%unexpanded%\n[Strings.0404]\nliteral=\"";
+    CHECK(at+sizeof(strings)<sizeof(ndtx_inf));memcpy(ndtx_inf+at,strings,sizeof(strings));at+=sizeof(strings)-1;
+    ndtx_inf_source[0]=255;ndtx_inf_source[1]=254;ndtx_inf_bytes=2;
+    for(size_t i=0;i<at;i++) { ndtx_inf_source[ndtx_inf_bytes++]=(uint8_t)ndtx_inf[i];ndtx_inf_source[ndtx_inf_bytes++]=0; }
+    /* The entire trusted staged-INF path sees the original Unicode bytes,
+     * including an unused localized BMP character and surrogate pair. */
+    const uint16_t tail[]={0x4e00,0xd83d,0xde00,'"','\n'};
+    CHECK(ndtx_inf_bytes+sizeof(tail)<=sizeof(ndtx_inf_source));
+    for(unsigned i=0;i<sizeof(tail)/sizeof(*tail);i++) {
+        ndtx_inf_source[ndtx_inf_bytes++]=(uint8_t)tail[i];ndtx_inf_source[ndtx_inf_bytes++]=(uint8_t)(tail[i]>>8);
     }
 }
 static int ndtx_fetch(void *ctx,const char *name,uint8_t **out,size_t *bytes)
 {
     (void)ctx;if(strcmp(name,"netdrv.inf")) return -ENOENT;
-    *bytes=strlen(ndtx_inf);*out=malloc(*bytes);CHECK(*out);memcpy(*out,ndtx_inf,*bytes);return 0;
+    *bytes=ndtx_inf_bytes;*out=malloc(*bytes);CHECK(*out);memcpy(*out,ndtx_inf_source,*bytes);return 0;
 }
 static int ndtx_rpc(unsigned slot,unsigned op,uint32_t total,uint32_t offset,const void *data,uint32_t bytes)
 {
@@ -141,7 +156,9 @@ static void ndtx_state(int installed)
         struct ndp_reg_object object;struct ndp_reg_state state_;
         CHECK(!ndp_reg_identity(&manifest->effects[i],1000,&object));CHECK(!p.io.read(p.io.ctx,&object,&state_));
         CHECK(state_.present==(uint32_t)installed);
-        if(installed) CHECK(state_.type==NDP_STRING && !memcmp(state_.data,manifest->effects[i].value.data,state_.bytes));
+        if(installed) CHECK(state_.type==manifest->effects[i].value.type &&
+                            state_.bytes==manifest->effects[i].value.bytes &&
+                            !memcmp(state_.data,manifest->effects[i].value.data,state_.bytes));
     }
     if(installed) {
         char path[256];snprintf(path,sizeof(path),"C:/System/drivers/%s/registry.ndp",manifest->package);
@@ -199,20 +216,37 @@ static void test_joined_ndis_transaction(struct snapshot_link *link)
     CHECK(!dp_parse(parsed,"netdrv.inf",&manifest->device,2,ndtx_fetch,NULL,reason));
     *manifest=parsed->manifest;manifest->enabled=0;strcpy(manifest->reason,NDP_DISABLED);
     CHECK(manifest->parameter_count==NDP_PARAMS);
+    CHECK(!strcmp((const char *)ndp_parameter_at(manifest,0)->data,"%unexpanded%"));
+    CHECK(manifest->effects[2].value.type==NDP_EXPAND_STRING &&
+          !strcmp((const char *)manifest->effects[2].value.data,"%SystemRoot%\\fixture.dll"));
     memset(sources,0,sizeof(sources));
     for(unsigned i=0;i<manifest->file_count;i++) {
-        const char *data=!strcmp(manifest->files[i].name,"netdrv.inf")?ndtx_inf:driver_bytes;
-        size_t bytes=!strcmp(manifest->files[i].name,"netdrv.inf")?strlen(ndtx_inf):sizeof(driver_bytes)-1;
+        const void *data=!strcmp(manifest->files[i].name,"netdrv.inf")?ndtx_inf_source:(const void *)driver_bytes;
+        size_t bytes=!strcmp(manifest->files[i].name,"netdrv.inf")?ndtx_inf_bytes:sizeof(driver_bytes)-1;
         manifest->files[i].bytes=(uint32_t)bytes;sha256(data,bytes,manifest->files[i].hash);
         strcpy(sources[i],!strcmp(manifest->files[i].name,"netdrv.sys")?"bin/netdrv.sys":manifest->files[i].name);
     }
     ndp_seal(manifest);free(parsed);
-    kernel_file("C:/Program Files/pack/netdrv.inf",ndtx_inf,strlen(ndtx_inf));
+    kernel_file("C:/Program Files/pack/netdrv.inf",ndtx_inf_source,ndtx_inf_bytes);
+    uint8_t compressed_driver[128]={'S','Z','D','D',0x88,0xf0,0x27,0x33,'A','s'};
+    size_t driver_size=sizeof(driver_bytes)-1,compressed_size=14;
+    for(unsigned i=0;i<4;i++) compressed_driver[10+i]=(uint8_t)(driver_size>>(8*i));
+    for(size_t i=0;i<driver_size;) { compressed_driver[compressed_size++]=255;
+        for(unsigned j=0;j<8 && i<driver_size;j++) compressed_driver[compressed_size++]=(uint8_t)driver_bytes[i++]; }
+    kernel_file("C:/Program Files/pack/bin/netdrv.sy_",compressed_driver,compressed_size);
+    CHECK(!sys_unlink_as(&admin,"/Program Files/pack/bin/netdrv.sys"));
     const char root[]="/Program Files/pack";
     size_t bytes=32+manifest->size+manifest->file_count*192+sizeof(root);
     uint8_t *input=calloc(1,bytes);CHECK(input);rb_put32(input,1);rb_put32(input+8,manifest->size);
     rb_put32(input+12,manifest->file_count*192);memcpy(input+32,manifest,manifest->size);
     memcpy(input+32+manifest->size,sources,manifest->file_count*192);memcpy(input+bytes-sizeof(root),root,sizeof(root));
+    /* A truncated media stream fails staging before BEGIN or any live hive
+     * change. Restoring that source permits the normal cut/recovery matrix. */
+    kernel_file("C:/Program Files/pack/bin/netdrv.sy_",compressed_driver,compressed_size-1);
+    ndtx_clear_hives();ndtx_step=ndtx_fail=ndtx_apply_fail=0;ndtx_start();ndtx_preference();
+    unsigned bad_slot;CHECK(!rb_connect(&ndtx_broker,1,&bad_slot));
+    CHECK(ndtx_execute(bad_slot,input,bytes)<0);ndtx_state(0);ndtx_stop();
+    kernel_file("C:/Program Files/pack/bin/netdrv.sy_",compressed_driver,compressed_size);
     const char *cuts[]={NULL,"ownership-prepared","ownership-unlinked","ownership-published","next-published",
         "apply-durable","commit-durable","recovered-commit","journal-retired","journal-cleared"};
     for(unsigned trial=0;trial<18;trial++) {
@@ -269,5 +303,11 @@ static void test_joined_ndis_transaction(struct snapshot_link *link)
     free(original);free(prior);free(observed);
     free(input);ndtx_clear_hives();make_manifest(0);
     kernel_file("C:/Program Files/pack/netdrv.inf",inf_bytes,sizeof(inf_bytes)-1);
-    printf("PASS joined NDIS transaction: real broker/INF/call-99/FAT/CRG, 192 private records, 9 outer cuts, 8 first-profile hive cuts, %u update/removal/v1-v2 migration cases, both decisions, repeated restart, foreign preferences\n",replacement_cases);
+    kernel_file("C:/Program Files/pack/bin/netdrv.sys",driver_bytes,sizeof(driver_bytes)-1);
+    CHECK(!sys_unlink_as(&admin,"/Program Files/pack/bin/netdrv.sy_"));
+    /* The namespace deliberately retains named identities until teardown.
+     * Recreate the original source's warmed identity after replacing it. */
+    struct ciuki_file restored;CHECK(!file_image_open_as(admin.p->cwd,admin.p->subject,
+        "/Program Files/pack/bin/netdrv.sys",true,&restored));restored.close(restored.cookie);
+    printf("PASS joined NDIS transaction: real broker/INF/call-99/FAT/CRG, Unicode source, literal strings, compressed driver, 192 private records, 9 outer cuts, 8 first-profile hive cuts, %u update/removal/v1-v2 migration cases, both decisions, repeated restart, foreign preferences\n",replacement_cases);
 }

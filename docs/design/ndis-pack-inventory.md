@@ -228,3 +228,16 @@ or family support is claimed, and its era still needs review. Historical
 tables above remain historical. Named destinations/services/helpers, remaining
 INF limits/flags/encoding, compressed installation, Win9x/LE and the three
 3Com structural positions remain implementation work.
+
+The next source-text continuation resolves the two last measured early
+refusals. Intel's unescaped `%SystemRoot%` remains literal registry data;
+Marvell's unused non-ACP localized Strings sections do not supply selected
+effects and no longer prevent parsing. Intel now reaches an unsupported
+helper dependency after 89 private records; Marvell reaches its unsupported
+service directive after 88. Broadcom, Accton and SiS retain their prior preview
+results. Neither later refusal is waived. SZDD mode-A media sources can now
+be decoded into ordinary, hash-verified staging through the existing journal;
+this does not supply Win9x INF selection or resolve the three 3Com instruction
+sweep positions. No original miniport is invoked by source decoding or preview.
+Selected non-ACP values, other INF effects/limits, CAB/KWAJ, LE/VxD and native
+runtime validation remain work.
