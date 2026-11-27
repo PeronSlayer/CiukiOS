@@ -11,6 +11,17 @@ ROOT = Path(__file__).resolve().parents[3]
 
 
 class TerminalSettingsTests(unittest.TestCase):
+    def test_sshrun_arguments(self):
+        """SSH dispatch -> cmd argv adapter -> bridge -> Run's launcher seam."""
+        parent = ROOT / 'build/host'; parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix='sshrun-', dir=parent) as temp:
+            harness = test_terminal.TerminalTests('test_console')
+            binary, env = harness.build_fixture(Path(temp), 'sshrun_test')
+            result = subprocess.run([str(binary)], env=env, capture_output=True, text=True, timeout=60)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertIn('sshrun: PASS', result.stdout)
+            print(result.stdout.strip().splitlines()[-1])
+
     def test_settings_command(self):
         """SETTINGS on fake providers: live through the bridge, saved for the next logon, refusals, power store."""
         parent = ROOT / 'build/host'; parent.mkdir(parents=True, exist_ok=True)
@@ -47,7 +58,7 @@ class TerminalSettingsTests(unittest.TestCase):
         self.assertIn('desk_console_bridge_start(d)', desktop)
         self.assertIn('desk_console_bridge_tick(d)', desktop)
         run = (ROOT / 'apps/sshd/shell/run.c').read_text()
-        self.assertIn('"START"', run)
+        self.assertIn('"--console-launch"', run)
 
 
 if __name__ == '__main__':

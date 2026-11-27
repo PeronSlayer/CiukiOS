@@ -101,7 +101,7 @@ static int run_line(struct shell *s, char *line)
         return shell_scp_command(s, n, argv);
     }
     int argc = shell_split(line, argv, SHELL_ARGS_MAX);
-    if (argc < 0) { shell_write(s, _("ciuki-shell: too many arguments\n")); return 2; }
+    if (argc < 0) { shell_write(s, _("ciuki-shell: invalid quoting or too many arguments\n")); return 2; }
     if (!argc) return 0;
     return shell_execute(s, argc, argv);
 }

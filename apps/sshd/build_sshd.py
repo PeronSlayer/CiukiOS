@@ -201,6 +201,7 @@ def link(objects, output, libs=()):
 def inputs():
     files = [q for q in HERE.rglob("*") if q.is_file() and "__pycache__" not in q.parts]
     files += [PIN, ROOT / "src/kernel/include/ciuki/abi.h", SDK / "manifest.json",
+              ROOT / "apps/files/launch_arguments.h",  # Run/ciuki-run shared parser
               ROOT / "apps/areatest/model.c", ROOT / "apps/areatest/model.h",
               ROOT / "apps/areatest/shots.c", ROOT / "apps/areatest/shots.h",
               # fx-folderids: the user-mode folder-ID helper and its location table

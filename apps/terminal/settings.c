@@ -629,7 +629,7 @@ int term_console_power(struct terminal *t, unsigned action)
                        _("The computer goes into stand by.\n") : _("The computer hibernates.\n"));
     return e;
 }
-int term_console_launch(struct terminal *t, const char *program, const char *argument)
+static int console_launch(struct terminal *t, const char *program, const char *argument, const char *const *args, unsigned count, int vector)
 {
     if (!program || !*program) return -EINVAL;
     struct term_console_state c; int who = console_state(t, &c);
@@ -642,10 +642,22 @@ int term_console_launch(struct terminal *t, const char *program, const char *arg
     struct desk_bridge_request q; struct desk_bridge_reply r; memset(&q, 0, sizeof(q));
     if (strlen(program) >= sizeof(q.program) || (argument && strlen(argument) >= sizeof(q.argument))) return -ENAMETOOLONG;
     snprintf(q.program, sizeof(q.program), "%s", program);
-    if (argument) snprintf(q.argument, sizeof(q.argument), "%s", argument);
+    if (vector) {
+        int e = desk_bridge_pack_args(&q, args, count);
+        if (e) return e;
+    } else if (argument) snprintf(q.argument, sizeof(q.argument), "%s", argument);
     int e = bridge(t, &c, DESK_BRIDGE_LAUNCH, &q, &r);
-    audit(t, "console launch %s%s%s result=%d", program, argument ? " " : "", argument ? argument : "", e);   /* l10n-ignore */
+    if (vector) audit(t, "console launch %s argc=%u result=%d", program, count, e);   /* l10n-ignore */
+    else audit(t, "console launch %s%s%s result=%d", program, argument ? " " : "", argument ? argument : "", e);   /* l10n-ignore */
     return e;
+}
+int term_console_launch(struct terminal *t, const char *program, const char *argument)
+{
+    return console_launch(t, program, argument, NULL, 0, 0);
+}
+int term_console_launch_args(struct terminal *t, const char *program, const char *const *args, unsigned count)
+{
+    return console_launch(t, program, NULL, args, count, 1);
 }
 int term_console_volume(struct terminal *t, uint32_t left, uint32_t right, uint32_t mute)
 {
