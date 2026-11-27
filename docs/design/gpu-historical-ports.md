@@ -2371,3 +2371,36 @@ The CKM reservation also captures the X server generation: pointer reuse
 after a server restart cannot validate a previously prepared record.
 Preflight and actual attach both recheck it; cleanup can still release an
 unattached record after that generation has been lost.
+
+## Round 13 continuation: retained native framebuffer exclusion
+
+Research before implementation: the original [X server framebuffer manager](https://github.com/freedesktop-unofficial-mirror/xorg__xserver/blob/xorg-server-1.7.7/hw/xfree86/common/xf86fbman.c)
+separates allocation/resize/purge from driver synchronization. The retained
+native manager in `xddx/fbman.c` has no movable pixmaps, but a prepared DRI
+record previously did not prevent another manager allocation or native screen
+teardown before backend attachment, or after backend detach during retained
+physical cleanup. The original [Trident DDX layout](https://github.com/hatarch/dri-xc/blob/5311402930543531922c1dc7517f59086236178d/xc/programs/Xserver/hw/xfree86/drivers/trident/trident_dri.c#L471)
+uses fixed framebuffer offsets; copying those offsets does not exclude reuse.
+
+Decision: the CKM-owned native preparers acquire an allocation-free, exclusive
+hold on their SAME active native framebuffer manager. Refuse existing XAA
+linear/area allocations and EXA ownership rather than evict or relocate them.
+While held, refuse allocator mutation, ordinary native drawing, VT/mode/screen
+teardown and bulk allocator cleanup before side effects. The hold retains the
+actual native screen across setup, failed opens, backend detach and physical
+2D restoration. Only the named physical close's final native release drops
+it, with exact kernel identity and the retained port, including after server
+generation loss. Allocator callback reentry cannot establish a hold before
+an in-progress allocation is published. K2 marks `xddx_fbman_hold` as retaining
+the existing `xddx` table, paired with `xddx_fbman_release`; the shared scanner
+observes that identity. No second
+allocator or guessed suballocation is introduced.
+
+The [Linux DMA guide](https://docs.kernel.org/6.1/core-api/dma-api-howto.html)
+requires storage lifetime through device completion; the [device I/O guide](https://docs.kernel.org/6.1/driver-api/device-io.html)
+distinguishes ordering from completion. This coarse native exclusion supplies
+neither completion nor authenticated per-client colour/depth/texture pins,
+clips, LRU lifetimes or alias revocation. Keep the existing full verifier and
+revoke providers mandatory. Read-only Resource Kit `wrkc30_3.htm:426–436`
+likewise assigns AGP mappings/heaps to the system and display driver. Actual
+per-client resource binding, full grammar and runtime frontend remain required.

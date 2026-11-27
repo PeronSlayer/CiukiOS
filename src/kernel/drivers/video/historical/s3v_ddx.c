@@ -10,6 +10,7 @@
 static struct gpuhist_s3v_native physical_native;
 static bool physical_native_reserved;
 static unsigned long physical_native_generation;
+static struct xddx *physical_native_framebuffer; /* survives config mutation/generation loss */
 
 int gpuhist_s3v_native_prepare(const struct gpuhist_dri_physical *p,
                               const struct gpuhist_s3v_layout *layout, void **out)
@@ -27,6 +28,9 @@ int gpuhist_s3v_native_prepare(const struct gpuhist_dri_physical *p,
         !layout->texture_bytes || layout->texture > p->framebuffer_bytes ||
         layout->texture_bytes > p->framebuffer_bytes - layout->texture ||
         ((layout->back | layout->depth | layout->texture | layout->texture_bytes) & 4095u)) return -22;
+    e = xddx_fbman_hold(c.port, &physical_native);
+    if (e) return e;
+    physical_native_framebuffer = c.port;
     physical_native.config = c;
     physical_native.layout = *layout;
     physical_native_generation = serverGeneration;
@@ -39,6 +43,9 @@ int gpuhist_s3v_native_release(void *ctx)
     if (!physical_native_reserved || ctx != &physical_native) return -22;
     if (physical_native.operating || physical_native.port || physical_native.scrn ||
         physical_native.generation || physical_native.backend.server || physical_native.ddx.backend) return -16;
+    int e = xddx_fbman_release(physical_native_framebuffer, &physical_native);
+    if (e) return e;
+    physical_native_framebuffer = NULL;
     memset(&physical_native, 0, sizeof(physical_native));
     physical_native_reserved = false;
     physical_native_generation = 0;

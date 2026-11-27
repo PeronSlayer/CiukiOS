@@ -11,6 +11,7 @@
 #include "dri_transport.h"
 #include "dri_protocol.h"
 #include "dri_physical.h"
+#include "xf86fbman.h"
 static struct xddx port;
 static struct xddx *saved;
 static struct gpuhist_s3v_native *s3v;
@@ -20,10 +21,12 @@ static unsigned baseline, extension_closes;
 static ScrnInfoRec scrn;
 static unsigned attempts, allocations, fail_at;
 static bool s3, attached, mutate;
+static bool probe_framebuffer_hold;
 extern void gpuhist_owner_native_oom(void);
 static void *allocate(void *ctx, unsigned long bytes)
 {
     (void)ctx;
+    if (probe_framebuffer_hold) assert(xddx_fbman_hold(&port,&probe_framebuffer_hold) == -16);
     if (mutate) {
         mutate=false;
         if (s3) { memset(&s3v->config,0,sizeof(s3v->config)); memset(&s3v->layout,0,sizeof(s3v->layout)); }
@@ -36,7 +39,9 @@ static void *allocate(void *ctx, unsigned long bytes)
     return p;
 }
 static void release(void *ctx, void *p, unsigned long bytes)
-{ (void)ctx; (void)bytes; assert(p && allocations); --allocations; free(p); }
+{ (void)ctx; (void)bytes;
+  if (probe_framebuffer_hold) assert(xddx_fbman_hold(&port,&probe_framebuffer_hold) == -16);
+  assert(p && allocations); --allocations; free(p); }
 static uint64_t now(void *ctx) { (void)ctx; return 1; }
 static const struct xddx_services services = {.alloc=allocate, .free=release, .now_us=now};
 unsigned gpuhist_owner_private_offset(void) { return sizeof(XF86DRISAREARec); }
@@ -48,6 +53,62 @@ static void extension_close(ExtensionEntry *entry) { (void)entry; ++extension_cl
 static int prepare(const struct gpuhist_dri_physical *p, const struct gpuhist_s3v_layout *layout, void **out)
 {
     return s3 ? gpuhist_s3v_native_prepare(p,layout,out) : gpuhist_trident_native_prepare(p,out);
+}
+static void framebuffer_conflicts(const struct gpuhist_dri_physical *p,
+                                  const struct gpuhist_s3v_layout *layout)
+{
+    void *sentinel=(void *)1;
+    /* The native manager is the actual shared implementation. A previous
+     * XAA allocation cannot be silently overlapped/evicted by DRI setup. */
+    port.fb_map=borrowed; port.fb_bytes=64;
+    assert(xf86InitFBManagerLinear(&port.current->screen,0,32));
+    probe_framebuffer_hold=true;
+    FBLinearPtr linear=xf86AllocateOffscreenLinear(&port.current->screen,8,1,NULL,NULL,NULL);
+    assert(linear);
+    assert(prepare(p,layout,&sentinel) == -16 && !port.framebuffer_owner);
+    /* Cached screens share the same device, including inactive screens. */
+    port.screens[1].linears=port.current->linears; port.current->linears=NULL;
+    assert(prepare(p,layout,&sentinel) == -16 && !port.framebuffer_owner);
+    port.current->linears=port.screens[1].linears; port.screens[1].linears=NULL;
+    xf86FreeOffscreenLinear(linear);
+    probe_framebuffer_hold=false;
+    ExaDriverRec exa={0}; port.current->exa=&exa;
+    assert(prepare(p,layout,&sentinel) == -16 && !port.framebuffer_owner);
+    port.current->exa=NULL;
+    assert(sentinel == (void *)1);
+    xddx_fbman_fini(port.current);
+}
+static void framebuffer_retained(void *identity)
+{
+    unsigned allocated=allocations, tried=attempts;
+    unsigned long generation=serverGeneration;
+    struct xddx_layout layout={0}; struct xddx_mode mode={0};
+    assert(port.framebuffer_owner == identity);
+    assert(xddx_fbman_hold(&port,identity) == -16);
+    assert(xddx_fbman_release(&port,&port) == -13);
+    port.framebuffer_owner=&port;
+    assert((s3 ? gpuhist_s3v_native_release(identity) :
+        gpuhist_trident_native_release(identity)) == -13);
+    port.framebuffer_owner=identity; /* retained owner can retry, never replaced */
+    assert(xddx_close(&port) == -16 && xddx_destroy(&port) == -16);
+    assert(xddx_enter(&port,&layout,&mode) == -16 && xddx_leave(&port) == -16);
+    assert(xddx_fill(&port,0,0,1,1,0) == -16 && xddx_sync(&port) == -16);
+    assert(xddx_handoff_3d(&port) == -16 && xddx_handback_2d(&port) == -16);
+    assert(xddx_cursor_move(&port,17,19) == -16 && !port.cursor_x && !port.cursor_y);
+    assert(xddx_cursor_show(&port,true) == -16 && xddx_dpms(&port,0) == -16);
+    assert(xddx_blank(&port,false) == -16 && xddx_damage_begin(&port,0,0,1,1) == -16);
+    assert(!xf86InitFBManagerLinear(&port.current->screen,0,32));
+    BoxRec box={0,0,64,64};
+    assert(!xf86InitFBManager(&port.current->screen,&box));
+    assert(!xf86InitFBManagerArea(&port.current->screen,4096,0));
+    assert(!xf86PurgeUnlockedOffscreenAreas(&port.current->screen));
+    assert(!xf86AllocateOffscreenLinear(&port.current->screen,8,1,NULL,NULL,NULL));
+    xddx_free_owner(0); xddx_free_all(); xddx_reset_server(); xddx_forget_screen(0);
+    assert(xf86Screens[0] == &scrn && port.current->open && port.current->scrn == &scrn);
+    assert(port.framebuffer_owner == identity && serverGeneration == generation);
+    assert(allocations == allocated && attempts == tried);
+    uint32_t address=(uint32_t)(uintptr_t)identity;
+    assert(xddx_references(address,address+1)); /* retained CKM data before backend attach too */
 }
 static void prepare_refusals(const struct gpuhist_dri_physical *p, const struct gpuhist_s3v_layout *layout)
 {
@@ -149,6 +210,9 @@ int gpuhist_owner_native_attach(struct dri1_server *server, struct gpuhist_dri_t
         .width=64, .height=64, .pitch=128, .bpp=16, .visible_bytes=8192,
         .framebuffer_bytes=4*1024*1024, .device=config.device, .bus=1};
     struct gpuhist_s3v_layout layout={8192,16384,24576,1024*1024};
+    fail_at=0;
+    framebuffer_conflicts(&physical,&layout);
+    fail_at=failure; attempts=0;
     unsigned allocated=allocations, tried=attempts;
     prepare_refusals(&physical,&layout);
     assert(allocations == allocated && attempts == tried);
@@ -171,6 +235,7 @@ int gpuhist_owner_native_attach(struct dri1_server *server, struct gpuhist_dri_t
     bool (*matches)(void *, struct xddx *, unsigned, unsigned, unsigned, unsigned) =
         s3 ? gpuhist_s3v_native_matches : gpuhist_trident_native_matches;
     void *native=s3 ? (void *)s3v : (void *)trident;
+    framebuffer_retained(native);
     assert(matches(native,&port,config.device,1,0,0));
     /* A server restart can reuse addresses. The prepared generation, not
      * just pointer/PCI equality, must survive all provider entries. */
@@ -227,11 +292,15 @@ int gpuhist_owner_native_detach(void)
         serverGeneration=generation;
     }
     int e=s3 ? gpuhist_s3v_native_detach(s3v) : gpuhist_trident_native_detach(trident);
+    /* Detaching the original backend alone cannot release native storage.
+     * Production's named physical close releases after restoration, too. */
+    assert(port.framebuffer_owner == (s3 ? (void *)s3v : (void *)trident));
     if (e) {
         assert((s3 ? gpuhist_s3v_native_release(s3v) : gpuhist_trident_native_release(trident)) == -16);
         return e;
     }
     assert(!(s3 ? gpuhist_s3v_native_release(s3v) : gpuhist_trident_native_release(trident)));
+    assert(!port.framebuffer_owner);
     assert(port.alloc_owner == 2 && port.current == &port.screens[0] && port.current->open);
     assert(!extension_closes && CheckExtension("Retained-owner-fixture") && scrn.driverPrivate == borrowed);
     for (unsigned i=0; i<64; ++i) assert(borrowed[i] == 0xd9);

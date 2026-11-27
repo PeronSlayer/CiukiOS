@@ -74,14 +74,18 @@ class HistoricalGPU(unittest.TestCase):
                              'gpuhist_dri_owner_references'} <= symbols)
             exports_recipe = runpy.run_path(str(ROOT / 'scripts/kmod_exports.py'))
             retained = exports_recipe['library_exports'](kernel['library_specs'](out, None),
-                {'gpuhist_dri_owner_open', 'gpuhist_dri_owner_close'})
+                {'gpuhist_dri_owner_open', 'gpuhist_dri_owner_close',
+                 'xddx_fbman_hold', 'xddx_fbman_release'})
             self.assertEqual(retained[0]['exports']['gpuhist_dri_owner_open']['retains'],
                              ('gpuhist_dri_owner', 'gpuhist_dri_owner_close'))
+            self.assertEqual(retained[0]['exports']['xddx_fbman_hold']['retains'],
+                             ('xddx', 'xddx_fbman_release'))
             retained_out = out / 'retained-exports'
             marked = exports_recipe['generate'](retained_out, retained_out / 'exports.tsv',
                 kernel['CFLAGS'], ['-I', str(ROOT / 'src/kernel/include')], kernel['KERNEL_LIBC'],
                 libraries=retained)
             self.assertIn('gpuhist_dri_owner_references', marked['scanners'])
+            self.assertIn('xddx_references', marked['scanners'])
             prebuilt = {}
             for family in ('s3v', 'trident'):
                 obj = recipe['build'](out / family, kernel['CFLAGS'], family=family)

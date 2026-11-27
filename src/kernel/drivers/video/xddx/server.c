@@ -369,6 +369,7 @@ int xddx_open(const struct xddx_driver *driver, const struct xddx_pci *pci, cons
 enum xddx_state xddx_state(const struct xddx *p) { return p ? p->state : XDDX_CLOSED; }
 int xddx_destroy(struct xddx *p)
 {
+    if (p && p->framebuffer_owner) return -EBUSY_;
     if (!p) return 0;
     if (p != xddx_current) return -EINVAL_;
     if (xddx_resources_busy() || xddx_legacy_busy() || xddx_extensions_busy()) return -EBUSY_;
@@ -404,6 +405,7 @@ void xddx_subsystem(struct xddx *p, uint16_t subvendor, uint16_t subdevice)
 }
 int xddx_close(struct xddx *p)
 {
+    if (p && p->framebuffer_owner) return -EBUSY_;
     if (!p || p != xddx_current) return -EINVAL_;
     if (xddx_resources_busy() || xddx_legacy_busy() || xddx_extensions_busy()) return -EBUSY_;
     xddx_wait_begin();
@@ -418,7 +420,7 @@ int xddx_close(struct xddx *p)
 int xddx_enter(struct xddx *p, const struct xddx_layout *l, const struct xddx_mode *want)
 {
     if (!p || p != xddx_current || !l || !want) return -EINVAL_;
-    if (p->vt_switch_disabled) return -EBUSY_;
+    if (p->framebuffer_owner || p->vt_switch_disabled) return -EBUSY_;
     if (p->state == XDDX_BORROWED_3D) return -EBUSY_;
     if (p->driver->mode_valid(p->pci.device, l, want, 0)) return -EINVAL_;
     xddx_wait_begin();
@@ -555,6 +557,7 @@ int xddx_enter(struct xddx *p, const struct xddx_layout *l, const struct xddx_mo
 }
 int xddx_leave(struct xddx *p)
 {
+    if (p && p->framebuffer_owner) return -EBUSY_;
     if (!p || p != xddx_current) return -EINVAL_;
     if (p->vt_switch_disabled) return -EBUSY_;
     xddx_wait_begin();
@@ -579,6 +582,7 @@ void xddx_fault_clear(struct xddx *p) { if (p) p->fault = NULL; }
 /* ---- 2D ---- */
 static struct xddx_screen *engine(struct xddx *p, int x, int y, int w, int h, int *error)
 {
+    if (p && p->framebuffer_owner) { *error = -EBUSY_; return NULL; }
     struct xddx_screen *s = p && p == xddx_current ? p->current : NULL;
     if (!s || p->state != XDDX_ACTIVE) { *error = -EINVAL_; return NULL; }
     if (s->exa && s->exa_sync_failed && !p->fault) p->fault = "xddx_exa_sync_failed";
@@ -601,6 +605,7 @@ static int finish(struct xddx *p, struct xddx_screen *s)
 }
 int xddx_sync(struct xddx *p)
 {
+    if (p && p->framebuffer_owner) return -EBUSY_;
     struct xddx_screen *s = p && p == xddx_current ? p->current : NULL;
     if (!s || p->state != XDDX_ACTIVE) return -EINVAL_;
     xddx_wait_begin();
@@ -610,6 +615,7 @@ int xddx_sync(struct xddx *p)
 }
 int xddx_handoff_3d(struct xddx *p)
 {
+    if (p && p->framebuffer_owner) return -EBUSY_;
     if (!p || p != xddx_current || !p->current) return -EINVAL_;
     if (p->state != XDDX_ACTIVE) return -EBUSY_;
     struct xddx_screen *s = p->current;
@@ -633,6 +639,7 @@ int xddx_handoff_3d(struct xddx *p)
 }
 int xddx_handback_2d(struct xddx *p)
 {
+    if (p && p->framebuffer_owner) return -EBUSY_;
     if (!p || p != xddx_current || !p->current) return -EINVAL_;
     if (p->state != XDDX_BORROWED_3D) return -EBUSY_;
     if (!xddx_3d_supported() || !p->sv->gpu_quiesce) return -EOPNOTSUPP_;
@@ -936,6 +943,7 @@ int xddx_image(struct xddx *p, int x, int y, int w, int h, const void *rows, uns
 /* ---- hardware cursor (ramdac/xf86HWCurs.c) ---- */
 static struct xddx_screen *cursor(struct xddx *p, int *error)
 {
+    if (p && p->framebuffer_owner) { *error = -EBUSY_; return NULL; }
     struct xddx_screen *s = p && p == xddx_current ? p->current : NULL;
     if (!s || p->state != XDDX_ACTIVE) { *error = -EINVAL_; return NULL; }
     if (!s->cursor) { *error = -EOPNOTSUPP_; return NULL; }
@@ -1084,6 +1092,7 @@ int xddx_cursor_colors(struct xddx *p, uint32_t bg, uint32_t fg)
 }
 int xddx_cursor_move(struct xddx *p, int x, int y)
 {
+    if (p && p->framebuffer_owner) return -EBUSY_;
     if (p) { p->cursor_x = x; p->cursor_y = y; }
     int e = 0;
     struct xddx_screen *s = cursor(p, &e);
@@ -1105,6 +1114,7 @@ int xddx_cursor_show(struct xddx *p, bool show)
 /* ---- damage (shadowfb/shadow.c) ---- */
 static int damage(struct xddx *p, int x, int y, int w, int h, bool after)
 {
+    if (p && p->framebuffer_owner) return -EBUSY_;
     struct xddx_screen *s = p && p == xddx_current ? p->current : NULL;
     if (!s || p->state != XDDX_ACTIVE) return -EINVAL_;
     if (!s->shadow_pre && !s->shadow_post) return -EOPNOTSUPP_;
@@ -1123,6 +1133,7 @@ int xddx_damage_end(struct xddx *p, int x, int y, int w, int h) { return damage(
 /* ---- DPMS, blanking, palette ---- */
 int xddx_dpms(struct xddx *p, int mode)
 {
+    if (p && p->framebuffer_owner) return -EBUSY_;
     struct xddx_screen *s = p && p == xddx_current ? p->current : NULL;
     if (!s || p->state != XDDX_ACTIVE || mode < DPMSModeOn || mode > DPMSModeOff) return -EINVAL_;
     if (!s->dpms) return -EOPNOTSUPP_;
@@ -1131,12 +1142,14 @@ int xddx_dpms(struct xddx *p, int mode)
 }
 int xddx_blank(struct xddx *p, bool blank)
 {
+    if (p && p->framebuffer_owner) return -EBUSY_;
     struct xddx_screen *s = p && p == xddx_current ? p->current : NULL;
     if (!s || p->state != XDDX_ACTIVE || !s->screen.SaveScreen) return -EINVAL_;
     return s->screen.SaveScreen(&s->screen, blank ? SCREEN_SAVER_ON : SCREEN_SAVER_OFF) ? result(p) : -EIO_;
 }
 int xddx_palette(struct xddx *p, unsigned first, unsigned count, const uint8_t *rgb)
 {
+    if (p && p->framebuffer_owner) return -EBUSY_;
     struct xddx_screen *s = p && p == xddx_current ? p->current : NULL;
     if (!s || !rgb || first > 255 || count > 256 - first) return -EINVAL_;
     if (!s->open || s->scrn->depth > 8) return -EOPNOTSUPP_;

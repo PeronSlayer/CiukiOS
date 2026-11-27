@@ -302,6 +302,10 @@ struct xddx {
     int (*historical_dri_detach)(void *); /* only after original CloseScreen */
     unsigned long historical_dri_generation;
     bool historical_dri_loaded;
+    /* Exclusive native framebuffer lifetime, before DRI attach and after
+     * detach too. Kernel identity, never a client/XID or a resource pin. */
+    const void *framebuffer_owner;
+    unsigned allocator_callbacks; /* no framebuffer hold during allocator reentry */
 };
 extern struct xddx *xddx_current;
 void xddx_cursors_detach(ScrnInfoPtr);
@@ -330,6 +334,11 @@ void xddx_free_all(void);
 bool xddx_driver_i2c(void);
 Bool xddx_exa_pixmap_valid(PixmapPtr);
 void xddx_fbman_fini(struct xddx_screen *);
+/* Existing display reservation held. Empty XAA manager, no EXA owner;
+ * allocation-free, no eviction, I/O or completion proof. The immovable
+ * identity/port live until release after the physical transaction closes. */
+int xddx_fbman_hold(struct xddx *, const void *identity);
+int xddx_fbman_release(struct xddx *, const void *identity);
 bool xddx_driver_offscreen(void);
 int xddx_fbman_pattern(struct xddx_screen *, const uint8_t[8], int *, int *);
 /* After an owner idle proof, restore the native cache's borrowed bytes.

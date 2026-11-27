@@ -69,11 +69,13 @@ struct xddx_screen *xddx_screen(ScrnInfoPtr scrn)
 }
 void xddx_forget_screen(int index)
 {
+    if (P && P->framebuffer_owner) return;
     xddx_properties_forget_screen(index);
     if (index >= 0 && index < MAXSCREENS) { screens[index] = NULL; screenInfo.screens[index] = NULL; }
 }
 void xddx_reset_server(void)
 {
+    if (P && P->framebuffer_owner) return;
     /* The next server generation never walks an old I2C bus list. */
     xddx_i2c_forget(-1);
     entity_private_count = 0;
@@ -98,7 +100,9 @@ void *xddx_alloc(unsigned long bytes, int zero)
 {
     if (!P || !bytes) return NULL;
     if (bytes > 0x1000000ul) { P->alloc_failures++; return NULL; }
+    ++P->allocator_callbacks;
     struct block *b = P->sv->alloc(P->sv->ctx, bytes + sizeof(*b));
+    --P->allocator_callbacks;
     if (!b) { P->alloc_failures++; return NULL; }
     b->bytes = bytes; b->owner = P->alloc_owner; b->prev = NULL;
     b->next = P->blocks;
@@ -113,11 +117,13 @@ void xddx_free(void *p)
     struct block *b = (struct block *)p - 1;
     if (b->prev) b->prev->next = b->next; else P->blocks = b->next;
     if (b->next) b->next->prev = b->prev;
+    ++P->allocator_callbacks;
     P->sv->free(P->sv->ctx, b, sizeof(*b) + b->bytes);
+    --P->allocator_callbacks;
 }
 void xddx_free_all(void)
 {
-    if (P && P->historical_dri_backend) return; /* original CloseScreen + detach first */
+    if (P && (P->historical_dri_backend || P->framebuffer_owner)) return; /* original CloseScreen + detach first */
     if (xddx_extensions_busy()) { if (P) P->fault = "cleanup_during_extension"; return; }
     if (xddx_legacy_busy && xddx_legacy_busy()) { if (P) P->fault = "cleanup_during_legacy"; return; }
     if (xddx_resources_busy && xddx_resources_busy()) { if (P) P->fault = "cleanup_during_resource"; return; }
@@ -165,7 +171,7 @@ bool xddx_allocation_set_owner(const void *p, unsigned long owner)
 }
 void xddx_free_owner(unsigned long owner)
 {
-    if (P && P->historical_dri_backend) return;
+    if (P && (P->historical_dri_backend || P->framebuffer_owner)) return;
     if (xddx_extensions_busy()) { if (P) P->fault = "cleanup_during_extension"; return; }
     if (xddx_legacy_busy && xddx_legacy_busy()) { if (P) P->fault = "cleanup_during_legacy"; return; }
     if (xddx_resources_busy && xddx_resources_busy()) { if (P) P->fault = "cleanup_during_resource"; return; }
@@ -435,7 +441,8 @@ __attribute__((weak)) int xddx_mapping_kind(uint64_t base, unsigned flags)
 __attribute__((weak)) unsigned xddx_driver_vram_kb(void)
 { unsigned (*h)(void) = XDDX_HOOK(driver_vram_kb); return h ? h() : 0; }
 __attribute__((weak)) void xddx_screen_dispose(ScrnInfoPtr s)
-{ void (*h)(ScrnInfoPtr) = XDDX_HOOK(screen_dispose); if (h) h(s); }
+{ if (P && P->framebuffer_owner) return;
+  void (*h)(ScrnInfoPtr) = XDDX_HOOK(screen_dispose); if (h) h(s); }
 __attribute__((weak)) uint32_t xddx_wait_answer(const struct xddx_wait *w)
 { uint32_t (*h)(const struct xddx_wait *) = XDDX_HOOK(wait_answer); return h ? h(w) : w->done; }
 __attribute__((weak)) const char *const *xddx_driver_modules(void)
@@ -1035,6 +1042,8 @@ void xddx_forget(uint32_t lo, uint32_t hi)
  *                       the port's descriptor and hooks, its services table,
  *                       its option list, the wait in progress and a latched
  *                       fault label (a literal of the port or the server);
+ *   framebuffer_owner  the retained kernel identity, including before DRI
+ *                       backend attach and after detach during physical close;
  *   xf86Screens[],      ScrnInfoRec/ScreenRec of the run, holding the
  *   screenInfo.screens  driver's entry points and private records;
  *   ConfiguredMonitor   the run's DDC record;
@@ -1065,6 +1074,7 @@ unsigned xddx_references(uint32_t lo, uint32_t hi)
     if (p) {
         n += xddx_in(p, lo, hi) + xddx_in(p->driver, lo, hi) + xddx_in(p->sv, lo, hi) + xddx_in(p->options, lo, hi);
         n += xddx_in(p->poll, lo, hi) + xddx_in(p->fault, lo, hi) + xddx_in(p->blocks, lo, hi);
+        n += xddx_in(p->framebuffer_owner, lo, hi);
     }
     for (unsigned i = 0; i < MAXSCREENS; i++)
         n += xddx_in(screens[i], lo, hi) + xddx_in(screenInfo.screens[i], lo, hi);
@@ -1838,20 +1848,20 @@ struct _XAAInfoRec *xddx_xaa_info(struct _ScrnInfoRec *scrn)
 Bool xf86InitFBManager(ScreenPtr pScreen, BoxPtr FullBox)
 {
     struct xddx_screen *s = xddx_screen(xf86Screens[pScreen->myNum]);
-    if (!s) return FALSE;
+    if (!s || P->framebuffer_owner) return FALSE;
     s->offscreen = *FullBox;
     return TRUE;
 }
 /* Qualified pinned offscreen areas: fbman.c. Existing ports keep their
  * previous refusal until their descriptor opts in. */
-Bool xf86PurgeUnlockedOffscreenAreas(ScreenPtr pScreen) { return TRUE; }
+Bool xf86PurgeUnlockedOffscreenAreas(ScreenPtr pScreen) { return !P || !P->framebuffer_owner; }
 /* xf86fbman.c xf86InitFBManagerArea: the same single region as
  * xf86InitFBManager, PixelArea pixels from the top-left at the screen pitch. */
 Bool xf86InitFBManagerArea(ScreenPtr pScreen, int PixelArea, int Verbosity)
 {
     ScrnInfoPtr scrn = xf86Screens[pScreen->myNum];
     struct xddx_screen *s = xddx_screen(scrn);
-    if (!s || !scrn || scrn->displayWidth <= 0 || PixelArea < scrn->displayWidth) return FALSE;
+    if (!s || P->framebuffer_owner || !scrn || scrn->displayWidth <= 0 || PixelArea < scrn->displayWidth) return FALSE;
     int rows = PixelArea / scrn->displayWidth;
     s->offscreen = (BoxRec){0, 0, (short)scrn->displayWidth, (short)(rows > 32767 ? 32767 : rows)};
     return TRUE;

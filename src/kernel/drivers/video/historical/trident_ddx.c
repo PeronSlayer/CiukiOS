@@ -10,6 +10,7 @@
 static struct gpuhist_trident_native physical_native;
 static bool physical_native_reserved;
 static unsigned long physical_native_generation;
+static struct xddx *physical_native_framebuffer; /* survives config mutation/generation loss */
 
 int gpuhist_trident_native_prepare(const struct gpuhist_dri_physical *p, void **out)
 {
@@ -21,6 +22,9 @@ int gpuhist_trident_native_prepare(const struct gpuhist_dri_physical *p, void **
     int e = gpuhist_dri_native_screen(&c, p);
     if (e) return e;
     if ((uint64_t)p->visible_bytes * 3 + 4096 > p->framebuffer_bytes) return -22;
+    e = xddx_fbman_hold(c.port, &physical_native);
+    if (e) return e;
+    physical_native_framebuffer = c.port;
     physical_native.config = c;
     physical_native_generation = serverGeneration;
     physical_native_reserved = true;
@@ -32,6 +36,9 @@ int gpuhist_trident_native_release(void *ctx)
     if (!physical_native_reserved || ctx != &physical_native) return -22;
     if (physical_native.operating || physical_native.port || physical_native.scrn ||
         physical_native.generation || physical_native.backend.server || physical_native.ddx.backend) return -16;
+    int e = xddx_fbman_release(physical_native_framebuffer, &physical_native);
+    if (e) return e;
+    physical_native_framebuffer = NULL;
     memset(&physical_native, 0, sizeof(physical_native));
     physical_native_reserved = false;
     physical_native_generation = 0;

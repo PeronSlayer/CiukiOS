@@ -926,6 +926,9 @@ LIBRARY_RETAINS: dict[str, tuple[str, str]] = {
     # driver descriptor, hooks, screen procedures and privates until
     # xddx_destroy (xddx/include/xddx_port.h); scanner xddx_references.
     "xddx_open": ("xddx", "xddx_destroy"),
+    # The historical physical transaction also retains its CKM identity
+    # before backend attachment and after detach during 2D restoration.
+    "xddx_fbman_hold": ("xddx", "xddx_fbman_release"),
     # Historical setup may retain providers before an X port attaches,
     # and after it detached. Failed setup/close still pins those bindings.
     "gpuhist_dri_owner_open": ("gpuhist_dri_owner", "gpuhist_dri_owner_close"),
