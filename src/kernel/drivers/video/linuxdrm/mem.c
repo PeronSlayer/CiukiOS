@@ -614,6 +614,7 @@ static int shrink_all(void *arg)
 
 unsigned long linuxdrm_shrink(unsigned long pages)
 {
+    if (ldrm.bound && (ldrm.bound->held || ldrm.bound->quarantined || ldrm.bound->owner_lost)) return 0;
     struct shrink_args a = { pages, 0 };
     if (!pages || linuxdrm_call(shrink_all, &a)) return a.freed;
     return a.freed;

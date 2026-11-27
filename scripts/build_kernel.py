@@ -241,8 +241,10 @@ BOOT_STATICS_LIMIT = 16 * 1024
 # (CG_FAMILY_NV30: ciukigl-nv30.dll, sdk/gallium MODULE_FAMILIES; design
 # 20.4-20.5). Owner decision 2026-11-25 (dev diary 2026-11-25-02):
 # NV30/NV40/G7x 3D turns on only when the X.Org nouveau DDX gives accelerated
-# 2D as well. Lift this hold when that DDX lands; board evidence is diagnostic.
-NOUVEAU61_LINK = False
+# 2D as well. fx-ddxnouveau Round 4 wires the DDX's DRM/KMS front buffer
+# into this owner's presenter and packages both in NVIDIA.CKM. Its channel
+# models pass accelerated 2D; board evidence remains diagnostic.
+NOUVEAU61_LINK = True
 # fx-nv30 round 9 (lead decision: "the nouveau 6.1.100 rows in the About
 # credits come with the link switch"): what the image credits and ships
 # because of NOUVEAU61_LINK, and nothing of it while the switch is off.
@@ -257,12 +259,18 @@ NOUVEAU61_LINK = False
 # goldens re-pinned) is caught.
 NOUVEAU61_CREDITS = (
     ("Linux nouveau DRM (GeForce FX to 7)", "Linux v6.1.100", "MIT; GPL-2.0"),
+    ("X.Org nouveau DDX", "1.0.1", "MIT/X11"),
+    ("libdrm_nouveau (GeForce FX to 7)", "2.4.110", "MIT"),
 )
 NOUVEAU61_NOTICES = {
     "Nouveau61-NOTICE.txt": "third_party/linux-nouveau-6.1.100/NOTICE.txt",
     "Nouveau61-COPYING.txt": "third_party/linux-nouveau-6.1.100/COPYING",
     "Nouveau61-GPL-2.txt": "third_party/linux-nouveau-6.1.100/LICENSES/preferred/GPL-2.0",
     "Nouveau61-MIT.txt": "third_party/linux-nouveau-6.1.100/LICENSES/preferred/MIT",
+    "Nouveau-DDX-NOTICE.txt": "third_party/xf86-video-nouveau-1.0.1/NOTICE.txt",
+    "Nouveau-DDX-COPYING.txt": "third_party/xf86-video-nouveau-1.0.1/COPYING",
+    "Nouveau-DDX-UPSTREAM.json": "third_party/xf86-video-nouveau-1.0.1/UPSTREAM.json",
+    "Nouveau-libdrm-NOTICE.txt": "third_party/libdrm-2.4.110/NOTICE.txt",
 }
 # The kernel names nv2d/nouveau61_platform.c imports (nv2d's adapter and
 # engine, fbdev's presenter, the registry, the MMIO windows and their
@@ -288,7 +296,10 @@ NOUVEAU61_OWNER_KERNEL_IMPORTS = {
     "task_create_kernel", "task_reap", "task_sleep_ms", "task_start", "task_yield",
     # fx-kmod K2: the module reads the running task through task_current (KM4:
     # no mutable data export) and returns its MMIO windows (vmm_release_mmio).
-    "task_current", "vmm_release_mmio"}
+    "task_current", "vmm_release_mmio", "kmalloc", "kfree", "pmm_alloc_normal_run", "pmm_free", "pmm_free_owned",
+    "ledger_move", "fbdev_accel_scanout",
+    "nouveau_ddx_start", "nouveau_ddx_destroy", "nouveau_ddx_sync",
+    "nouveau_ddx_fill", "nouveau_ddx_copy", "nouveau_ddx_drm_ops"}
 # Upstream data the module keeps in .data/.bss at or above the boot-statics
 # limit (tests/host/test_kernel_boot_statics.py): none so far.
 NOUVEAU61_LARGE_STATICS = set()
@@ -527,7 +538,7 @@ def stage_radeon_kms(obj_dir: Path, library=None, kernel_objects=None) -> dict:
 # switch, as fx-r300 did"): the Linux v6.1.100 i915 module for Intel
 # gen2/gen3 (drivers/video/intel2d/i915) and its platform glue, the intel2d
 # owner's render3d backend (drivers/video/intel2d/i915_platform.c), are one
-# staged object (stage_i915), linked into VMM.ELF only when this is True.
+# staged object (stage_i915), carried by INTEL.CKM when this is True (KM14).
 # False leaves the module and the backend out: intel2d/driver.c reaches
 # them through weak references only (render3d_intel_i915_backend,
 # intel_i915_probe), so both Intel families stay software (gen2/gen3 3D
@@ -535,9 +546,9 @@ def stage_radeon_kms(obj_dir: Path, library=None, kernel_objects=None) -> dict:
 # (imports defined by the kernel objects, nothing defined twice, no large
 # statics, no FPU/SIMD) runs either way.
 I915_LINK = True
-# What the staged object imports from the kernel besides the layer's names
-# and the kernel libc: the intel2d owner's lease services (driver.c,
-# intel2d/i915_platform.h), fbdev's presenter section, the render3d
+# What the staged object imports besides the layer's names and the kernel
+# libc: the intel2d owner's module-local lease services (driver.c,
+# intel2d/i915_platform.h), the kernel's fbdev presenter section, render3d
 # framework, the layer's CiukiOS adapter and kernel platform
 # (linuxdrm/adapter.c, kernel.c), the PMM count and klog.
 I915_KERNEL_IMPORTS = {"intel2d_i915_view", "intel2d_i915_mmio_ok", "intel2d_i915_mmio_read",
@@ -552,10 +563,19 @@ I915_KERNEL_IMPORTS = {"intel2d_i915_view", "intel2d_i915_mmio_ok", "intel2d_i91
                        # fx-i915 round 8: the present's view of the window
                        # (driver.c) and the client mappings' hooks
                        # (linuxdrm/kernel.c linuxdrm_kernel_owner_hooks).
-                       "intel2d_i915_aperture_map", "intel2d_i915_aperture_unmap"}
-# The names it defines for the kernel: the module's seam and the backend.
+                       "intel2d_i915_aperture_map", "intel2d_i915_aperture_unmap",
+                       # fx-i915 round 10: the scanout lease's bound (the
+                       # GTT's entry count, driver.c).
+                       "intel2d_i915_pte_count",
+                       "intel2d_i915_display_lease", "intel2d_i915_firmware_ports", "intel2d_i915_port_read",
+                       "intel2d_i915_port_write", "intel2d_i915_revoke", "fbdev_accel_exclusive",
+                       "fbdev_get", "fbdev_kms_begin", "fbdev_kms_publish", "fbdev_kms_withdraw", "fbdev_kms_end",
+                       "display_kms_register", "display_kms_unregister", "display_kms_changed",
+                       "biosvm_video_prepare", "biosvm_video_rom", "biosvm_video_switch", "display_attempt_session",
+                       "w32_render3d_locked", "w32_render3d_try_locked"}
+# Names the stage defines for the family module, besides i915_port_*.
 I915_EXPORTS = {"render3d_intel_i915_backend", "intel_i915_probe", "intel_i915_stats",
-                "intel_i915_desktop_presented"}
+                "intel_i915_bind", "intel_i915_shutdown", "intel_i915_desktop_presented"}
 
 
 def stage_i915(obj_dir: Path, library, kernel_objects=None, pool_map=map) -> dict:
@@ -573,7 +593,7 @@ def stage_i915(obj_dir: Path, library, kernel_objects=None, pool_map=map) -> dic
     kernel_objects (a dry run of the link); it defines nothing the kernel
     objects define (strong); exports only i915_port_* and I915_EXPORTS; no
     data/bss object at or above the boot-statics limit; no FPU/SIMD
-    instruction. main() appends it to the link when I915_LINK is True.
+    instruction. KM14 places it in INTEL.CKM when I915_LINK is True.
     pool_map: how the units are compiled (tests/host/test_i915_port.py
     passes a thread pool's map)."""
     obj_dir.mkdir(parents=True, exist_ok=True)
@@ -708,12 +728,14 @@ MODULES = [
     {"name": "NVIDIA.CKM", "class": "display",
      "sources": ["drivers/video/nv2d/adapter.c", "drivers/video/nv2d/engine.c", "drivers/video/nv2d/hardware.c", "drivers/video/nv2d/dma_hw.c", "drivers/video/nv2d/mesa_owner.c", "drivers/video/nv2d/mesa_platform.c",
                  *([] if NOUVEAU61_LINK else ["drivers/video/nv2d/nv61_absent.c"]), "drivers/video/nv2d/module.c"],
-     "prebuilt": ["nouveau_drm", "nouveau61"]},
+     "prebuilt": ["nouveau_drm", "nouveau61"],
+     "recipes": ["drivers/video/nv2d/ddx/build.py"] if NOUVEAU61_LINK else []},
     {"name": "SIS.CKM", "class": "display",
      "sources": ["drivers/video/sis/engine.c", "drivers/video/sis/cursor.c", "drivers/video/sis/ddx.c", "drivers/video/sis/register.c", "drivers/video/sis/mesa_drm.c", "drivers/video/sis/mesa_owner.c", "drivers/video/sis/sis3d.c", "drivers/video/sis/sis3d_owner.c", "drivers/video/sis/module.c"],
      "recipes": ["drivers/video/sis/build.py"]},
     {"name": "UNICHROM.CKM", "class": "display",
-     "sources": ["drivers/video/unichrome/engine.c", "drivers/video/unichrome/driver.c", "drivers/video/unichrome/unichrome3d.c", "drivers/video/unichrome/unichrome3d_state.c", "drivers/video/unichrome/unichrome3d_backend.c", "drivers/video/unichrome/unichrome3d_probe.c", "drivers/video/unichrome/unichrome3d_owner.c", "drivers/video/unichrome/mesa_drm.c", "drivers/video/unichrome/mesa_owner.c", "drivers/video/unichrome/module.c"]},
+     "sources": ["drivers/video/unichrome/engine.c", "drivers/video/unichrome/driver.c", "drivers/video/unichrome/unichrome3d.c", "drivers/video/unichrome/unichrome3d_state.c", "drivers/video/unichrome/unichrome3d_backend.c", "drivers/video/unichrome/unichrome3d_probe.c", "drivers/video/unichrome/unichrome3d_owner.c", "drivers/video/unichrome/mesa_drm.c", "drivers/video/unichrome/mesa_owner.c", "drivers/video/unichrome/via_platform.c", "drivers/video/unichrome/module.c"],
+     "prebuilt": ["via_drm", "via_ddx"]},
     {"name": "TDFX.CKM", "class": "display",
      "sources": ["drivers/video/tdfx/driver.c", "drivers/video/tdfx/ddx.c", "drivers/video/tdfx/tdfx3d.c", "drivers/video/tdfx/tdfx3d_experiment.c", "drivers/video/tdfx/tdfx3d_backend.c", "drivers/video/tdfx/tdfx3d_owner.c", "drivers/video/tdfx/tdfx3d_probe.c", "drivers/video/tdfx/mesa_drm.c", "drivers/video/tdfx/mesa_owner.c", "drivers/video/tdfx/mesa_transport.c", "drivers/video/tdfx/mesa_platform.c", "drivers/video/tdfx/module.c"],
      "recipes": ["drivers/video/tdfx/build.py"],
@@ -808,9 +830,10 @@ def module_port_object(recipe_path: str, obj_dir: Path, run_cmd=None, server_dir
     run_cmd = run_cmd or run
     xddx = runpy.run_path(str(XDDX_BUILD))
     objects, exports, native = ddx_port_objects(recipe_path, obj_dir, run_cmd)
+    recipe = runpy.run_path(str(SRC / recipe_path))
     imported = xddx["server_globals"](xddx_server_objects(server_dir or obj_dir, run_cmd)) if native else None
     return xddx["link_ports"](run_cmd, [], [(objects, exports)], obj_dir / (xddx_family(recipe_path) + "_ddxport.o"),
-                              imported=imported)
+                              imported=imported, allowed=recipe.get("ALLOWED_UNDEFINED"))
 
 
 def kernel_weak_undefined(objects) -> set[str]:
@@ -919,6 +942,10 @@ def build_family_objects(obj: Path, linuxdrm: tuple[Path, list]) -> dict:
     out["tdfx_linux"] = combined("drivers/video/tdfx/linux/build.py", "tdfx_linux_", "tdfx_linux.o")
     # fx-gap61 (G5): the drm.git mach64 DRI1 module over mach64/mesa/port.c (mach64_mesa_* seam).
     out["mach64_dri1"] = combined("drivers/video/mach64/mesa/build.py", "mach64_dri1_", "mach64_dri1.o")
+    # fx-viadrm Round 2: whole VIA module and OpenChrome's DRI1 master
+    # belong to UNICHROM.CKM, beside the owner and its kernel platform.
+    out["via_drm"] = combined("drivers/video/unichrome/via_drm/build.py", "via_drm_", "via_drm.o")
+    out["via_ddx"] = combined("drivers/video/unichrome/via_drm/ddx_build.py", "via_ddx_", "via_ddx.o")
     # fx-svga: the Linux v6.1.100 vmwgfx module as a whole module of the layer
     # (combine_module against the library's renamed names; only vmw_port_*).
     vmwgfx = runpy.run_path(str(SRC / "drivers/video/vmwaresvga/vmwgfx/build.py"))
@@ -1392,7 +1419,7 @@ def main(argv: list[str] | None = None) -> int:
                         "i810/driver.c", "i810/memory.c", "i810/i8103d.c", "i810/i8103d_runtime.c", "i810/i8103d_probe.c", "i810/i8103d_owner.c", "i810/mesa_drm.c")] +
                     # fx-voodoo12 round 2: the Voodoo Graphics/Voodoo2 owner and its binding
                     [SRC / "drivers/video/voodoo" / name for name in ("voodoo_hw.c", "voodoo_verify.c", "voodoo_owner.c", "driver.c")] +
-                    [SRC / "drivers/video/drm" / name for name in ("drm.c", "dri1_irq.c", "dri1_irq_kernel.c")] +
+                    [SRC / "drivers/video/drm" / name for name in ("drm.c", "dri1_irq.c", "dri1_irq_kernel.c", "shared_map.c")] +
                     [SRC / "drivers/video/linuxdrm" / name for name in ("adapter.c", "kernel.c", "irq_kernel.c", "firmware_kernel.c", "agp_kernel.c")] +
                     [SRC / "drivers/video/xddx" / name for name in ("services.c", "vga_mode.c", "vgahw.c", "resources.c", "dri1.c")] +
                     [SRC / "drivers/video/s3savage" / name for name in ("register.c", "owner.c", "savage3d.c", "savage3d_owner.c", "mesa_drm.c", "platform.c", "engine_ddx.c")] +

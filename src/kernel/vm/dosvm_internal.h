@@ -502,6 +502,16 @@ struct dosvm {
      * (LIFO; an overflow is never treated as an idle shell). */
     bool launch_returned, exec_overflow;
     uint64_t launch_returned_tick;
+    /* fx-batchpause: what the session shell (no EXEC record above it) last
+     * announced with INT 2Fh AX=C149h BX=4853h CX=2, DH=state, DL=batch
+     * files in progress (the CiukiDOS FreeCOM fork, patch 0003
+     * ciukiShellState). aware: it has announced, so its prompt is the
+     * announced one and no other key wait; prompt: it waits for an
+     * interactive command line; batch: DL of the last announcement;
+     * launch_batch: the armed command started a batch file. A shell that
+     * never announces keeps the fx-pmwvesa rule (every announced input
+     * wait of the shell is its prompt). */
+    struct { bool aware, prompt, launch_batch; uint8_t batch; uint32_t announces; } shell;
     /* fx-bc-dospipe: the DOS kernel's return code (SDA+14h, the INT 21h/4Dh
      * word) when the armed EXEC completed; valid only with launch_returned. */
     uint16_t launch_exit; bool launch_exit_valid;
@@ -1135,6 +1145,11 @@ bool dosvm_fullscreen_vga_lease(const struct dosvm *);
 bool dosvm_fullscreen_service(void);
 #define DOSVM_FULLSCREEN_PIN_WAIT_MS 3000u
 bool dosvm_shell_idle(const struct dosvm *);
+/* fx-batchpause: the shell-state announcement (DH of the INT 2Fh call). */
+#define DOSVM_SHELL_BUSY 0u    /* a command line was taken and runs */
+#define DOSVM_SHELL_PROMPT 1u  /* waiting for an interactive command line */
+#define DOSVM_SHELL_BATCH 2u   /* a batch file started or ended */
+void dosvm_shell_state(struct dosvm *, unsigned state, unsigned batch);
 bool dosvm_program_returned(const struct dosvm *);
 bool dosvm_shell_ready(const struct dosvm *);
 bool dosvm_compat_rte200(struct dosvm *, struct v86_frame *);

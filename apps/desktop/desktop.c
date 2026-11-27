@@ -5,6 +5,7 @@
 #include "precise_clock.h"
 #include "desktop.h"
 #include "fd_guard.h"
+#include "launch_fds.h"   /* fx-instexit: DOS_PIPE/DOS_RUN descriptors for the spawn */
 #include "pointer_position.h"
 #include "../files/link_recovery.h"
 #include "../dosbox/realmode.h"
@@ -882,8 +883,12 @@ static int launch_prepare(struct desktop *d, const struct desk_program *program,
     if (d->launch_pipe_on) {
         /* fx-bc-dospipe: the DOS program's standard input and output become
          * the DOS Box's 0 and 1 (the VM binds them at CREATE); the error
-         * stream is its DESK_DOS_PIPE_FD. The job owns them from here. */
+         * stream is its DESK_DOS_PIPE_FD. The job owns them from here.
+         * fx-instexit: received attachments are close-on-exec and the spawn
+         * refuses such a source; a failure leaves them with the request. */
         static const int32_t targets[3]={0,1,DESK_DOS_PIPE_FD};
+        int inheritable=desk_launch_pipe_inheritable(d->launch_pipe);
+        if (inheritable) return inheritable;
         for (unsigned k=0;k<3;k++) {
             job->mapping[job->mappings++]=(struct ciuki_spawn_fd){d->launch_pipe[k],targets[k]};
             job->pipe_fds[k]=d->launch_pipe[k];
@@ -3420,6 +3425,7 @@ __attribute__((weak)) int desk_logon_detect(int *display, int *input) { (void)di
 __attribute__((weak)) void desk_logon_profile(struct desktop *d) { users_profile(&d->sh.profile,"",0,0); }
 __attribute__((weak)) void desk_logon_ready(struct desktop *d) { (void)d; }
 __attribute__((weak)) int desk_logon_ready_sent(void) { return 1; }
+__attribute__((weak)) int desk_logon_programs_ready(void) { return 1; }
 __attribute__((weak)) void desk_logon_poll(struct desktop *d) { (void)d; }
 __attribute__((weak)) int desk_logon_lock(struct desktop *d) { (void)d; return -ENOSYS; }
 __attribute__((weak)) void desk_logon_end(struct desktop *d, unsigned notice) { (void)d; (void)notice; exit(0); }
@@ -5429,7 +5435,8 @@ static void shell_setup(struct desktop *d, int gate)
 #endif
     }
     scan_programs(d);
-    /* Runtime gate scenarios keep the built-in defaults and never touch desktop.cfg. */
+    /* Runtime gate scenarios use built-in settings, with the linear pointer
+     * profile set by desk_shell_enable, and never touch desktop.cfg. */
     d->sh.gate=gate;
     if (d->logon_session) desk_logon_profile(d);   /* sec-user-03: the session's committed profile */
     else users_profile(&d->sh.profile,"",0,0);
@@ -5549,6 +5556,7 @@ static void desktop_turn_reap(struct desktop *d)
     launch_service(d);
     while ((pid=waitpid(-1,&status,WNOHANG))>0) {
         launch_note_exit(d,(uint32_t)pid,status);
+        if(desk_logon_exited)desk_logon_exited(d,(uint32_t)pid,status);
         desk_w32_child_exited(d,(uint32_t)pid,status); desk_child_exited(d,(uint32_t)pid,status);
     }
 }
@@ -5950,6 +5958,7 @@ int main(int argc, char **argv)
         desktop_watchdog_work(d); desktop_stage(STALL_LAUNCH);
         /* fx-instacc round 2: Run/StartUp after the logon replay of the restart queues */
         if ((!desk_w32_restart_settled || desk_w32_restart_settled(now/1000000ull)) &&
+            (!d->logon_session || desk_logon_programs_ready()) &&
             desk_startup_due(&d->startup,d->presents!=0,!fifo_count,now)) {
             /* fx-desk-threads: a refused worker thread retries, never a notice. */
             /* fx-instacc round 3: a logon session leaves HKLM RunServicesOnce/RunOnce to the restart journals */
@@ -6033,7 +6042,7 @@ int main(int argc, char **argv)
          * concealed): the session's readiness; then LOGON's menu choices. */
         if (d->logon_session && render_ready && !desk_logon_ready_sent()) { startup_stage("session_ready"); desk_logon_ready(d); }
         if (d->logon_session) desk_logon_poll(d);
-        int firstboot_pages=firstboot_turn(d,&firstboot_pending,desk_logon_ready_sent());
+        int firstboot_pages=firstboot_turn(d,&firstboot_pending,desk_logon_ready_sent() && desk_logon_programs_ready());
         if(firstboot_pages&(1u<<FB_DISPLAY))desk_task_launch_args(d,"control",(const char *const[]){"--panel=display"},1);
         if(firstboot_pages&(1u<<FB_CHANGE_CLOCK))desk_task_launch_args(d,"control",(const char *const[]){"--panel=datetime"},1);
         desktop_stage(STALL_REPORT); startup_flush();

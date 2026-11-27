@@ -196,12 +196,11 @@ D3D_NONE = "no hardware GL provider: Direct3D runs only on the software renderer
 INTEL_GEN3_GL = "Mesa 21.3.9 Gallium i915 + Linux v6.1.100 i915; DRM admission follows functional bring-up and fault containment on the running machine (docs/design/f7-family-intel-gen2-gen3.md)"
 INTEL_GEN3_IDS = "xf86-video-intel 2.21.15 src/i915_pciids.h; Linux v6.1.100 include/drm/i915_pciids.h"
 
-NV30_LINK_HOLD = ("owner decision 2026-11-25 (dev diary 2026-11-25-02): NOUVEAU61_LINK=False until "
-                  "the X.Org nouveau DDX gives accelerated 2D; lifted when that DDX lands, not by board/tester evidence")
-NV30_STAGED_GL = ("staged Mesa 21.3.9 Gallium nv30 + Linux 6.1.100 nouveau; " + NV30_LINK_HOLD +
-                  "; once linked, live bind/fence authorizes hardware, marker diagnostics never veto "
+NV30_DDX_LINK = "NOUVEAU61_LINK=True after accelerated X.Org nouveau DDX 2D integration"
+NV30_GL = ("Mesa 21.3.9 Gallium nv30 + Linux 6.1.100 nouveau in NVIDIA.CKM; " + NV30_DDX_LINK +
+                  "; live bind/fence authorizes hardware, marker diagnostics never veto "
                   "(docs/design/f7-family-nvidia-nv30.md)")
-NV30_STAGED_D3D = "hardware WineD3D provider unlinked: " + NV30_LINK_HOLD
+NV30_D3D = "Wine 9.0 WineD3D over the linked Gallium nv30/OpenGL provider (NOUVEAU61_LINK=True); per-family caps and client evidence pending"
 
 def F(fid, cls, name, driver, functions, source=None, select=None, ids=None, groups=None, vendor=None, upstream="",
       notes="", bus="pci"):
@@ -342,17 +341,17 @@ FAMILIES = [
       source=NV2D, vendor="10de", select=["0100-0103", "0110-0113", "0150-0153", "0170-018f", "01a0", "01f0", "0200-0203", "0250-028f"],
       upstream="M7 nouveau/, Linux v3.3 drivers/gpu/drm/nouveau"),
     F("display.nvidia.nv3x-nv4x", "display", "NVIDIA GeForce FX (NV3x), GeForce 6 (NV4x), C51 IGP", "nv2d",
-      gpu("partial", "native nv2d engine",
-          "absent", NV30_STAGED_GL + "; UMA IGP ownership remains incomplete",
-          "absent", NV30_STAGED_D3D),
+      gpu("partial", "xf86-video-nouveau 1.0.1 EXA on NVIDIA.CKM nouveau 6.1.100 DRM/KMS; pinned front-buffer production owner; UMA IGP ownership remains incomplete",
+          "partial", NV30_GL + "; UMA IGP ownership remains incomplete",
+          "partial", NV30_D3D),
       source=NV2D, vendor="10de", select=["0300-034f", "0040-004f", "00c0-00cf", "0140-014f", "0160-016f", "0210-024f"],
       upstream="Mesa 21.3.9 nv30, Linux v6.1.100 nouveau"),
     # fx-nv30 round 5 (owner decision 2026-11-25: every graphics-card family): GeForce 7 and the
     # nForce IGPs of xf86-video-nv's NVKnownChipsets join nv2d (f7-family-nvidia-nv30.md 17.5)
     F("display.nvidia.g7x", "display", "NVIDIA GeForce 7 (G70, G71, G72, G73; desktop, Go and Quadro)", "nv2d",
-      gpu("partial", "native nv2d engine with the donor's GeForce 7 NVLoadStateExt branches (fx-nv30 round 5)",
-          "absent", NV30_STAGED_GL,
-          "absent", NV30_STAGED_D3D),
+      gpu("partial", "xf86-video-nouveau 1.0.1 EXA on NVIDIA.CKM nouveau 6.1.100 DRM/KMS; pinned front-buffer production owner",
+          "partial", NV30_GL,
+          "partial", NV30_D3D),
       source=NV2D, vendor="10de", select=["0090-009f", "01d0-01df", "0290-029f", "0390-039f"],
       upstream="Mesa 21.3.9 nv30, Linux v6.1.100 nouveau"),
     F("display.nvidia.nforce-igp-nv4x", "display", "NVIDIA nForce IGP C61, MCP67/68 (GeForce 6100/6150SE, 7025/7050/7150M)", "nv2d",

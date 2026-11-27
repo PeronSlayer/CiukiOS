@@ -39,7 +39,8 @@ int16_t W32API GetKeyState(int key) {
   struct u32_thread *t = u32_thread();
   if (!t || key < 0 || key > 255)
     return 0;
-  return (t->keys[key] & 128 ? 0x8000 : 0) | (t->keys[key] & 1);
+  if(t->input_registered)u32_shared_input(t,CIUKI_USER_INPUT_GET,0,0);
+  return (t->input->keys[key] & 128 ? 0x8000 : 0) | (t->input->keys[key] & 1);
 }
 int16_t W32API GetAsyncKeyState(int key) {
   U32_GUARD;
@@ -54,7 +55,8 @@ BOOL W32API GetKeyboardState(uint8_t *keys) {
   struct u32_thread *t = u32_thread();
   if (!t || !keys)
     return u32_fail(87);
-  w32_copy(keys, t->keys, 256);
+  if(t->input_registered)u32_shared_input(t,CIUKI_USER_INPUT_GET,0,0);
+  w32_copy(keys, t->input->keys, 256);
   return 1;
 }
 BOOL W32API SetKeyboardState(const uint8_t *keys) {
@@ -62,7 +64,8 @@ BOOL W32API SetKeyboardState(const uint8_t *keys) {
   struct u32_thread *t = u32_thread();
   if (!t || !keys)
     return u32_fail(87);
-  w32_copy(t->keys, keys, 256);
+  w32_copy(t->input->keys, keys, 256);
+  u32_shared_input_set(t,CIUKI_USER_INPUT_KEYS);
   return 1;
 }
 static void clear_input(BOOL keyboard) {
@@ -307,8 +310,8 @@ static void input_event(struct u32_window *root, const struct ciuki_input_event 
   /* The desktop has already chosen the top-level recipient. A queued key
    * for the old root must not migrate to a newly activated window on the
    * same thread; only that root's focused descendant refines the target. */
-  HWND h = t->focus && u32_root(u32_window(t->focus)) == root ?
-             t->focus : root->handle;
+  HWND h = t->input->focus && u32_root(u32_window(t->input->focus)) == root ?
+             t->input->focus : root->handle;
   DWORD time = (DWORD)(e->monotonic_ns / 1000000);
   UINT m = 0, mask = QS_KEY;
   WPARAM wp = 0;
@@ -687,12 +690,14 @@ void u32_click_retrieved(const MSG *m) {
 HWND W32API GetFocus(void) {
   U32_GUARD;
   struct u32_thread *t = u32_thread();
-  return t ? t->focus : 0;
+  if(t && t->input_registered)u32_shared_input(t,CIUKI_USER_INPUT_GET,0,0);
+  return t ? t->input->focus : 0;
 }
 HWND W32API GetActiveWindow(void) {
   U32_GUARD;
   struct u32_thread *t = u32_thread();
-  return t ? t->active : 0;
+  if(t && t->input_registered)u32_shared_input(t,CIUKI_USER_INPUT_GET,0,0);
+  return t ? t->input->active : 0;
 }
 HWND W32API GetForegroundWindow(void) {
   U32_GUARD;
@@ -703,12 +708,12 @@ HWND W32API SetFocus(HWND h) {
   struct u32_thread *t = u32_thread();
   if (!t)
     return 0;
-  if (h && (!IsWindowEnabled(h) || !u32_root(u32_window(h)) ||
-            GetWindowThreadProcessId(h, 0) != t->id)) {
+  if (h && (!IsWindowEnabled(h) || (u32_window(h) ? !u32_root(u32_window(h)) : !IsWindow(h)) ||
+            !u32_input_attached(GetWindowThreadProcessId(h, 0), t->id))) {
     u32_fail(87);
     return 0;
   }
-  HWND old = t->focus;
+  HWND old = GetFocus();
   if (old == h)
     return old;
   /* fx-hlrun: WH_CBT HCBT_SETFOCUS (wParam gains, lParam loses the focus);
@@ -716,12 +721,13 @@ HWND W32API SetFocus(HWND h) {
   if ((h || old) && u32_hooks(5, 9 /* HCBT_SETFOCUS */, (WPARAM)h, (LPARAM)old))
     return 0;
   t->dead_accent=0;
-  t->focus = h;
+  t->input->focus = h;
+  u32_shared_input_set(t,CIUKI_USER_INPUT_FOCUS);
   if (old)
     SendMessageA(old, WM_KILLFOCUS, (WPARAM)h, 0);
-  if (t->focus == h && h)
+  if (t->input->focus == h && h)
     SendMessageA(h, WM_SETFOCUS, (WPARAM)old, 0);
-  if (h && t->focus == h)
+  if (h && t->input->focus == h)
     u32_winevent(0x8005 /* EVENT_OBJECT_FOCUS */, h, -4 /* OBJID_CLIENT */);
   u32_caret_sync();
   return old;
@@ -739,12 +745,18 @@ HWND u32_set_active(HWND h, BOOL flash) {
   struct u32_window *w = u32_window(h);
   if (!t)
     return 0;
-  if (h && (!w || w->tid != t->id || w->parent)) {
+  if(h && !w && t->input_registered && u32_input_attached(GetWindowThreadProcessId(h,0),t->id)) {
+    HWND old=GetActiveWindow();
+    SendMessageA(h,U32_FOREGROUND,2,0);
+    u32_shared_input(t,CIUKI_USER_INPUT_GET,0,0);
+    return old;
+  }
+  if (h && (!w || !u32_input_attached(w->tid, t->id) || w->parent)) {
     u32_fail(87);
     return 0;
   }
   if (w && !IsWindowVisible(h)) return 0;
-  HWND old = t->active;
+  HWND old = GetActiveWindow();
   if (!h && old) {
     struct u32_window *previous = u32_window(old);
     if (previous) {
@@ -756,8 +768,9 @@ HWND u32_set_active(HWND h, BOOL flash) {
       if (!u32_wire(previous, DESK_V3_ACTIVATE, off, 8, -1) && GetLastError() != 1460)
         return 0;
     }
-    if (t->active == old) {
-      t->active = 0;
+    if (t->input->active == old) {
+      t->input->active = 0;
+      u32_shared_input_set(t,CIUKI_USER_INPUT_ACTIVE);
       SendMessageA(old, WM_NCACTIVATE, 0, 0);
       SendMessageA(old, WM_ACTIVATE, 0, 0);
     }
@@ -979,9 +992,9 @@ BOOL W32API SetForegroundWindow(HWND h) {
 void u32_activate_background(struct u32_window *w) {
   struct u32_thread *t = u32_thread();
   HWND h = w->handle;
-  if (!t || w->parent || w->tid != t->id)
+  if (!t || w->parent || !u32_input_attached(w->tid,t->id))
     return;
-  HWND old = t->active;
+  HWND old = t->input->active;
   if (old == h)
     return;
   struct {
@@ -990,8 +1003,9 @@ void u32_activate_background(struct u32_window *w) {
   } cbt = {0, old};
   if (u32_hooks(5, 5 /* HCBT_ACTIVATE */, (WPARAM)h, (LPARAM)&cbt) || !u32_window(h))
     return;
-  t->active = h;
-  t->active_background = h;
+  t->input->active = h;
+  t->input->active_background = h;
+  u32_shared_input_set(t,CIUKI_USER_INPUT_ACTIVE);
   for (struct u32_window *o = w; o; o = u32_window(o->owner)) {
     o->last_active = h;
     if (o->owner == o->handle)
@@ -999,11 +1013,11 @@ void u32_activate_background(struct u32_window *w) {
   }
   if (old && u32_window(old))
     SendMessageA(old, WM_NCACTIVATE, 0, (LPARAM)h), SendMessageA(old, WM_ACTIVATE, 0, (LPARAM)h);
-  if (u32_window(h) && t->active == h)
+  if (u32_window(h) && t->input->active == h)
     SendMessageA(h, WM_NCACTIVATE, 0, (LPARAM)old), SendMessageA(h, WM_ACTIVATE, 1, (LPARAM)old);
-  if (!u32_window(h) || t->active != h)
+  if (!u32_window(h) || t->input->active != h)
     return;
-  if (!t->focus || u32_root(u32_window(t->focus)) != w)
+  if (!t->input->focus || u32_root(u32_window(t->input->focus)) != w)
     SetFocus(h);
 }
 void u32_activate(struct u32_window *w, BOOL focused, BOOL active) {
@@ -1030,7 +1044,7 @@ void u32_activate_thread(struct u32_window *w, BOOL focused, BOOL active, DWORD 
     return;
   }
   w->focus_pending = w->focus_requested = 0;
-  HWND old = t->active;
+  HWND old = t->input->active;
   BOOL was_app = !!u32_foreground;
   /* fx-hlrun: WH_CBT HCBT_ACTIVATE before the window becomes the active
    * window (CBTACTIVATESTRUCT: fMouse, hWndActive); a nonzero result keeps
@@ -1044,7 +1058,7 @@ void u32_activate_thread(struct u32_window *w, BOOL focused, BOOL active, DWORD 
       return;
   }
   if (focused) {
-    t->active = h;
+    t->input->active = h;
     /* fx-xprocwin round 2: GetLastActivePopup of the window and its owners. */
     for (struct u32_window *o = w; o; o = u32_window(o->owner)) {
       o->last_active = h;
@@ -1056,8 +1070,8 @@ void u32_activate_thread(struct u32_window *w, BOOL focused, BOOL active, DWORD 
       u32_winevent(3 /* EVENT_SYSTEM_FOREGROUND */, h, 0);
     }
   } else {
-    if (t->active == h)
-      t->active = 0;
+    if (t->input->active == h)
+      t->input->active = 0;
     if (!active && u32_foreground == h)
       u32_foreground = 0;
   }
@@ -1069,12 +1083,13 @@ void u32_activate_thread(struct u32_window *w, BOOL focused, BOOL active, DWORD 
    * window's WM_QUERYNEWPALETTE, WM_ACTIVATEAPP when the application gains
    * or loses the foreground, then the new window's WM_NCACTIVATE and
    * WM_ACTIVATE and last the focus. */
-  BOOL changed = old != t->active;
+  BOOL changed = old != t->input->active;
   /* fx-xprocwin round 3: a window SetActiveWindow activated in the
    * background now has the foreground: its caption is drawn active. */
-  BOOL background = focused && !changed && t->active_background == h;
+  BOOL background = focused && !changed && t->input->active_background == h;
   if (changed || background)
-    t->active_background = 0;
+    t->input->active_background = 0;
+  u32_shared_input_set(t,CIUKI_USER_INPUT_ACTIVE);
   if (changed && old)
     SendMessageA(old, WM_NCACTIVATE, 0, (LPARAM)h),
         SendMessageA(old, WM_ACTIVATE, 0, (LPARAM)h);
@@ -1092,11 +1107,11 @@ void u32_activate_thread(struct u32_window *w, BOOL focused, BOOL active, DWORD 
   else if (background && u32_window(h))
     SendMessageA(h, WM_NCACTIVATE, 1, 0);
   if (focused) {
-    if (!u32_window(h) || t->active != h)
+    if (!u32_window(h) || t->input->active != h)
       return;
-    if (!t->focus || u32_root(u32_window(t->focus)) != w)
+    if (!t->input->focus || u32_root(u32_window(t->input->focus)) != w)
       SetFocus(h);
-  } else if (t->focus && u32_root(u32_window(t->focus)) == w) {
+  } else if (t->input->focus && u32_root(u32_window(t->input->focus)) == w) {
     SetFocus(0);
     /* Activating another window of this application (a dialog included)
      * cancels pointer interaction without resetting its keyboard queue. */
@@ -1106,7 +1121,11 @@ void u32_activate_thread(struct u32_window *w, BOOL focused, BOOL active, DWORD 
 }
 HWND W32API GetCapture(void) {
   U32_GUARD;
-  return u32_capture;
+  struct u32_thread *t=u32_thread();
+  if(t && t->input_registered && u32_shared_input(t,CIUKI_USER_INPUT_GET,0,0))
+    return (HWND)(uintptr_t)t->input_reply.capture;
+  struct u32_window *w = u32_window(u32_capture);
+  return w && u32_input_attached(w->tid, u32_tid()) ? u32_capture : 0;
 }
 /* fx-hlperf: the last pointer state the desktop confirmed for one window
  * (its wire id and generation, the 20-byte POINTER payload). Half-Life sets
@@ -1227,23 +1246,26 @@ HWND W32API SetCapture(HWND h) {
     u32_fail(1400);
     return 0;
   }
-  HWND old = u32_capture;
+  HWND old = GetCapture();
   if (old == h)
     return old;
   if (!pointer_request(h, 1))
     return 0;
   u32_capture = h;
+  u32_shared_input_set(u32_thread(),CIUKI_USER_INPUT_CAPTURE);
   if (old && old != h)
     SendMessageA(old, WM_CAPTURECHANGED, 0, (LPARAM)h);
   return old;
 }
 BOOL W32API ReleaseCapture(void) {
   U32_GUARD;
-  HWND old = u32_capture;
+  HWND old = GetCapture();
   if (old) {
+    if(!u32_window(old))return (BOOL)SendMessageA(old,U32_FOREGROUND,3,0);
     if (!pointer_request(old, 0))
       return 0;
     u32_capture = 0;
+    u32_shared_input_set(u32_thread(),CIUKI_USER_INPUT_CAPTURE);
     SendMessageA(old, WM_CAPTURECHANGED, 0, 0);
   }
   return 1;

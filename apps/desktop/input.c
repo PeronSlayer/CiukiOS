@@ -56,9 +56,20 @@ static void key_record(struct desktop *d, int i, const struct ciuki_input_event 
                    (unsigned)c->window_id, c->internal, e->code==0x1c ? "enter" : e->code==0x01 ? "esc" : "other", app);
     if (n > 0 && (size_t)n < sizeof(line)) desk_diag_record(line, n);
 }
+#include "thread_input.h"
 static void route(struct desktop *d, int i, unsigned op, const struct ciuki_input_event *e)
 {
     struct ciuki_message m;
+    if(op==DESK_KEY && i>=0 && i<DESK_CLIENTS) {
+        struct ciuki_user_input_event event;
+        unsigned target=desk_ti_route(d->thread_inputs,d->clients[i].v3_win32_tid,e,&event);
+        if(target && target<=DESK_CLIENTS && d->clients[target-1].channel>=0 && d->clients[target-1].hello) {
+            key_record(d,i,e);
+            if(e->type==CIUKI_INPUT_KEY && e->value==1)desk_fg_press(d,(int)target-1);
+            desk_v3_message(&m,DESK_V3_THREAD_EVENT,sizeof(event),0,0,0);
+            memcpy(m.data+16,&event,sizeof(event));desk_queue(d,(int)target-1,&m);return;
+        }
+    }
     if (op==DESK_KEY) key_record(d,i,e);
     /* fx-xprocwin round 2: the process that received the last input event
      * (SetForegroundWindow); a press only, not a release or a repeat. */

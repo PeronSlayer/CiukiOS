@@ -7,6 +7,7 @@
  * https://raw.githubusercontent.com/coreboot/seabios/rel-1.16.3/src/hw/ps2port.c
  * SPDX-License-Identifier: GPL-2.0-only */
 #include <ciuki/kernel.h>
+#include <ciuki/mm.h>
 #include <ciuki/indexed_palette.h>
 #include <ciuki/cpu.h>
 #include <ciuki/task.h>
@@ -1439,6 +1440,26 @@ int biosvm_video_prepare(void)
     kmutex_unlock(&request_mutex);
     return e;
 }
+const void *biosvm_video_rom(uint32_t *bytes)
+{
+    static uint8_t *copy;
+    static uint32_t size;
+    if (!bytes) return 0;
+    *bytes=0;
+    if (!copy) {
+        const uint8_t *image=P2V(0xc0000);
+        uint32_t n=(uint32_t)image[2]*512u;
+        if (image[0]!=0x55 || image[1]!=0xaa || !n || n>0x30000u) return 0;
+        uint32_t phys=pmm_alloc_normal_run(PAGE_ALIGN_UP(n)/PAGE_SIZE);
+        if (!phys) return 0;
+        mm_claim(phys,PAGE_ALIGN_UP(n)/PAGE_SIZE,MM_DEVICE);
+        copy=P2V(phys);
+        memcpy(copy,image,n);
+        size=n;
+    }
+    *bytes=size;
+    return copy;
+}
 /* fx-vesaddx: hardware was programmed outside the VESA driver. */
 static void ddx_hardware_changed(void);
 static bool video_idle(int handle, gen_t generation)
@@ -2645,6 +2666,16 @@ int biosvm_video_fullscreen_end(uint16_t mode, uint8_t info[256])
     fullscreen_video=false;
     e=video_finish(e,recovery);
 done_restore:
+    kmutex_unlock(&request_mutex);
+    return e;
+}
+int biosvm_video_handoff_finish(uint16_t mode)
+{
+    uint8_t info[256];
+    if (fullscreen_video) return biosvm_video_fullscreen_end(mode,info);
+    kmutex_lock(&request_mutex);
+    int e=family_disabled(BIOS_VIDEO) || video_active || request_pending || firmware.io ? -V86_EIO :
+        video_claimed ? release_video() : 0;
     kmutex_unlock(&request_mutex);
     return e;
 }

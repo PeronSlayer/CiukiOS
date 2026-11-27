@@ -3506,3 +3506,34 @@ The post-K2 Codex review is also closed by this integration:
   `ksync_references` scanner covers held locks, waiting predicates and
   arguments, owned queue callbacks and dependency objects. Historical
   lock-order records remain copies forgotten at module release.
+
+### NVIDIA DDX integration (fx-ddxnouveau Round 4)
+
+NVIDIA.CKM now includes `nv2d/ddx/build.py` when `NOUVEAU61_LINK=True`,
+alongside the staged nouveau 6.1.100 and existing v3.3 service. The DDX's
+private libdrm instance exports only `nouveau_ddx_*`; the module imports
+the kernel's one X server and Linux DRM layer. `module_port_object` honors
+each recipe's explicit additional import allowlist; the final module must
+still resolve those imports through its family objects or reviewed exports.
+The host `nvidia_family_object` gate uses the production packaging routine
+for both DRM generations and the DDX, including duplicate-symbol checks
+before localization, loader metadata/layout rules and the common band guard.
+
+The `xddx` retained root covers the DDX descriptor, service table, DRM ops
+and context, event registrations and DRI2 callbacks/records until checked
+destruction. `xddx_references` also checks DRM ops/context independently
+when a kernel-owned service record references module-owned transport.
+Normal display stop withdraws fbdev's borrowed BO before destroying this
+root and unbinding the device. A refused close/unmap/fence keeps it, so
+the existing unbind scanner blocks unloading. No new RETAINS table or
+user/SDK ABI is introduced; the added `fbdev_accel_scanout` export borrows
+a mapping, restores the original framebuffer on NULL, and retains no
+callback or pointer to module code.
+
+The new `AddCallback`, `RegisterBlockAndWakeupHandlers`, `DRI2ScreenInit`
+and `xf86XVScreenInit` imports carry RETAINS annotations for that same
+`xddx` table and `xddx_destroy` release. `FlushCallback` and `serverClient`
+are reviewed by name as upstream server globals: the former holds the
+DDX flush registration until NVCloseScreen/generation cleanup removes it;
+the latter is the server-owned DRI2 client identity. The callback manager
+and per-run registrations are reset before the root disappears.

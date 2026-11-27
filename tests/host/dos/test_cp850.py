@@ -80,6 +80,21 @@ class CodePage850(unittest.TestCase):
             self.assertIn(raw, source)
             self.assertIn(raw, binary)
             self.assertNotIn(text.encode("utf-8"), binary)
+        # fx-batchpause: the shipped Italian shell is the CiukiDOS fork's
+        # build of the same strings/italian.lng (patch 0003 changes no
+        # string file): the same CP850 bytes, when a qualified build exists.
+        try:
+            files, identity = unified_dos.fork_guest_files()
+        except (OSError, ValueError, KeyError):
+            files = None            # no current H57 qualification in this checkout
+        if files:
+            shipped = files[unified_dos.ITALIAN_SHELL_PATH]
+            self.assertEqual(identity["nls"]["italian_shell"]["sha256"], unified_dos.sha(shipped))
+            for text in ("Copia uno o più file in un'altra posizione.", "Cancella uno o più file."):
+                self.assertIn(text.encode("cp850"), shipped)
+                self.assertNotIn(text.encode("utf-8"), shipped)
+            self.assertIn(b"Comando o nome", shipped)
+            self.assertNotIn(b"Bad command or", shipped)
 
     def test_fork_nls_tables_equal_pinned_country_source(self):
         country = unified_dos.sources()["kernel/country.asm"].decode("latin-1")

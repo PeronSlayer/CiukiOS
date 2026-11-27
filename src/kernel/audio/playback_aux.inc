@@ -157,6 +157,7 @@ static void playback_aux_fail(struct playback_aux *a,int error)
 {
     struct audio_dma_device *d=&a->device;
     if(d->midi_owner)es137x_midi_close(d,d->midi_owner);
+    backend_midi_input_quiesce(d,false);
     int stop=d->capture.phys?audio_capture_shutdown(d):0;
     if(!stop)stop=audio_dma_stop(d);a->error=error?error:-EIO;d->state.ready=false;
     if(stop){d->state.quarantine=true;d->ops->inhibit(d);audio.quarantined=true;
@@ -208,6 +209,7 @@ static int playback_aux_suspend(void)
         struct playback_aux *a=&auxiliary[i];struct audio_dma_device *d=&a->device;if(!a->admitted || a->asleep)continue;
         if(a->error || d->state.quarantine)return -EIO;
         if(d->midi_owner){const void *owner=d->midi_owner;es137x_midi_close(d,owner);d->midi_owner=owner;}
+        backend_midi_input_quiesce(d,true);
         a->saved=*d;a->asleep=true;
         if(maestro_kind(d->kind)){int save=maestro_power_save(d);if(save){a->asleep=false;return save;}}
         int e=0;
@@ -251,6 +253,7 @@ static int playback_aux_resume(void)
                 memcpy(d->capture.saved,a->saved.capture.saved,sizeof(d->capture.saved));d->capture.observed=d->capture.progressed=d->io.now(d->io.cookie);}kmutex_unlock(&d->register_lock);}
         if(!e && a->saved.cmi.running)e=cmipci_capture_start(d,a->saved.cmi.rate);
         if(!e && d->midi_owner){const void *owner=d->midi_owner;d->midi_owner=NULL;e=es137x_midi_open(d,owner);}
+        if(!e)e=backend_midi_input_restore(d);
         if(e){playback_aux_fail(a,e);if(!first)first=e;}else{d->state.frame_base=a->output-(a->pending?AUDIO_QUANTUM:0);a->played=d->state.frame_base;a->drain_since=0;}
         a->asleep=false;
     }

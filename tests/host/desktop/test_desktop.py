@@ -1,6 +1,7 @@
 """Native production desktop tests with fake surfaces/channels; never boots QEMU."""
 # SPDX-License-Identifier: MIT
 import concurrent.futures
+import errno
 import hashlib
 import json
 import importlib.util
@@ -807,6 +808,24 @@ class DesktopTests(unittest.TestCase):
         """fx-dosfromwin: DOS_RUN's waited mode (59 Close on exit on, 60 off)."""
         self.dosbox_loading_replay((59, 60), False)
 
+    def test_dosbox_waited_directory(self):
+        """fx-instexit: a waited program whose working directory the guest did not enter ends the caller's
+        wait with ENOTDIR (63 Close on exit on, 64 off) and one that enters it a moment late still runs (65)."""
+        self.dosbox_loading_replay((63, 64, 65), False)
+
+    def test_dos_launch_descriptors(self):
+        """fx-instexit: the handed DOS_PIPE/DOS_RUN descriptors are made inheritable for the DOS Box's spawn mapping."""
+        parent = ROOT / "build/host"
+        parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix="launch-fds-", dir=parent) as temp:
+            binary = Path(temp) / "launch-fds-test"
+            subprocess.run(["clang", "-std=c17", "-O1", "-g", "-Wall", "-Wextra", "-Werror", "-fsanitize=address,undefined",
+                            str(ROOT / "tests/host/desktop/launch_fds_test.c"), "-o", str(binary)], check=True)
+            result = subprocess.run([str(binary)], capture_output=True, text=True, timeout=30,
+                                    env=dict(os.environ, ASAN_OPTIONS="detect_leaks=0"))
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertIn("PASS fx-instexit launch descriptors:", result.stdout)
+
     def test_dosbox_restart_launch_fields(self):
         for scenario in range(50, 58):
             with self.subTest(scenario=scenario):
@@ -833,6 +852,14 @@ class DesktopTests(unittest.TestCase):
                 self.assertEqual(result.returncode, 0, f"scenario {scenario}: {result.stderr}")
                 if scenario in (59, 60):
                     self.assertIn("PASS fx-dosfromwin waited scenario=%d " % scenario, result.stdout)
+                    continue
+                if scenario in (63, 64, 65):
+                    # fx-instexit: a waited program whose working directory the guest did not enter.
+                    self.assertIn("PASS fx-instexit waited scenario=%d " % scenario, result.stdout)
+                    record = "dosbox: working directory not entered vm=1 generation=9 want=D:\\DOOM got=D:\\ error=0"
+                    self.assertEqual(result.stderr.count(record), 0 if scenario == 65 else 1, result.stderr)
+                    if scenario != 65:
+                        self.assertIn("dosbox: pipe ended status=-%d" % errno.ENOTDIR, result.stderr)
                     continue
                 if 50 <= scenario <= 57:
                     self.assertIn("PASS fx-bc restart scenario=%d " % scenario, result.stdout)
@@ -1128,7 +1155,11 @@ class DesktopTests(unittest.TestCase):
             notices = folder / "sdk" / "licenses"
             load("fixture_freetype", ROOT / "sdk/freetype/build.py").notices(notices)
             load("fixture_tinygl", ROOT / "sdk/libgl/build.py").notices(notices)
-            with patch.object(image, "SDK", notices.parent):
+            # fx-mail round 3 added a generated Unicode notice. Generate the
+            # actual notice from the pinned archive without a target build.
+            desktop = folder / "desktop"
+            load("fixture_mail_parserutils", ROOT / "apps/mail/parserutils.py").tables(desktop / "temp/mail-parserutils")
+            with patch.object(image, "SDK", notices.parent), patch.object(image, "DESKTOP", desktop):
                 sources = image.desktop_license_payloads()
             self.assertEqual(sum(p.startswith("/system/licenses/lwip-") for p in sources), 3)
             sources["/Programs/grown.bin"] = payload

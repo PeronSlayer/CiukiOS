@@ -135,7 +135,7 @@ BOOL u32_wire_token(struct u32_window *w, UINT op, const void *data, UINT n, int
    * (a packet with window 0 ended the program's whole connection).
    * fx-os-help: a NULL window is only the authenticated Help broker request;
    * its result is matched by the connection request token, with both IDs zero. */
-  if ((!w && op!=DESK_LAUNCH && op!=DESK_ACCESS_SUBSCRIBE && op!=DESK_ACCESS_PUBLISH) ||
+  if ((!w && op!=DESK_LAUNCH && op!=DESK_ACCESS_SUBSCRIBE && op!=DESK_ACCESS_PUBLISH && op!=DESK_V3_THREAD_INPUT) ||
       (w && ((!w->wire && op!=DESK_INPUT_SETTINGS && op!=DESK_REGIONAL && op!=DESK_HOTKEY &&
               op!=DESK_SETTING_CHANGED /* fx-sshchk round 6 */ && op!=DESK_SYSCOLORS /* round 8 */ &&
               op!=DESK_V3_FOREGROUND && op!=DESK_V3_WINDOW_AT /* fx-xprocwin round 2 */ &&
@@ -171,7 +171,16 @@ BOOL u32_wire_token(struct u32_window *w, UINT op, const void *data, UINT n, int
    * cleanup finds only the records still linked. */
   struct request *request = 0;
 retry:
-  if (!nowait && !(request = u32_alloc(sizeof(*request))))
+  if (nowait) {
+    /* fx-instmore: a progress renderer can stay outside GetMessage while
+     * unpacking. It has no RESULT waiter, so request no acknowledgement;
+     * never pump window procedures merely to drain internal paint replies. */
+    if (du3_notify(&u32_desktop, op, w ? w->wire : 0, w ? w->generation : 0, data, n)<0)
+      return u32_fail(1062);
+    if (out_token) *out_token=0;
+    return 1;
+  }
+  if (!(request = u32_alloc(sizeof(*request))))
     return u32_fail(8);
   DWORD token =
       du3_request(&u32_desktop, op, w ? w->wire : 0, w ? w->generation : 0, data, n, fd);
@@ -181,8 +190,6 @@ retry:
   }
   if (out_token)
     *out_token = token;
-  if (nowait)
-    return 1;
   *request = (struct request){requests, token, w ? w->wire : 0, w ? w->generation : 0, u32_tid(), 0, 0};
   requests = request;
   DWORD start = u32_ticks();
@@ -549,6 +556,7 @@ BOOL u32_order_wire(struct u32_window *w, HWND after, HWND owner, UINT flags) {
 }
 static struct u32_window *event_window(const struct desk_packet *p)
 {
+  if(p->opcode==DESK_V3_THREAD_EVENT)return u32_root(u32_window((HWND)(uintptr_t)p->values[0]));
   for (UINT i = 0; i < U32_WINDOWS; i++)
     if (u32_windows[i].handle && u32_windows[i].wire == p->window_id &&
         u32_windows[i].generation == p->generation)
@@ -596,6 +604,7 @@ static void event_dispatch_desktop(const struct desk_packet *p, BOOL deferred) {
   if(p->opcode==DESK_V3_ABOUT_CLOSED) { about_closed_event(p->request); return; }
   if(p->opcode==DESK_V3_FOREGROUND) { u32_foreground_state(p); return; }   /* fx-xprocwin round 2 */
   if(p->opcode==DESK_V3_WINDOW_AT) { u32_window_at_answer(p); return; }   /* fx-xprocwin round 2 */
+  if(p->opcode==DESK_V3_THREAD_INPUT) { u32_shared_input_answer(&p->thread_input,p->request); return; }
   if(p->opcode==DESK_INPUT_STATE) {
     BOOL changed=0;
     if(p->index<=DESK_INPUT_VALUES)for(UINT k=1;k<=p->count;k++)
@@ -680,7 +689,7 @@ static void event_dispatch_desktop(const struct desk_packet *p, BOOL deferred) {
      * Keyboard Input", Repeat Count); the folded repeat's TEXT is in that
      * count. A key press, release or RESYNC is never refused for a full
      * queue: the reserve above the 256 events is theirs alone. */
-    if (t && p->opcode == DESK_KEY) {
+    if (t && (p->opcode == DESK_KEY || p->opcode == DESK_V3_THREAD_EVENT)) {
       UINT folded = t->key_folded;
       t->key_folded = 0;
       if (folded && p->event.type == CIUKI_INPUT_TEXT) {
@@ -693,12 +702,12 @@ static void event_dispatch_desktop(const struct desk_packet *p, BOOL deferred) {
       if (p->event.type == CIUKI_INPUT_KEY && p->event.value == 2 && t->events_tail) {
         for (struct u32_pending_event *e = t->events; e && e != t->events_tail; e = e->next) before = e;
         struct u32_pending_event *tail = t->events_tail;
-        repeat = tail->packet.opcode == DESK_KEY && tail->packet.event.type == CIUKI_INPUT_TEXT ? before : tail;
+        repeat = tail->packet.opcode == p->opcode && tail->packet.event.type == CIUKI_INPUT_TEXT ? before : tail;
         if (repeat && repeat != tail && repeat->next != tail) repeat = 0;
       }
-      if (repeat && repeat->packet.opcode == DESK_KEY && repeat->packet.event.type == CIUKI_INPUT_KEY &&
+      if (repeat && repeat->packet.opcode == p->opcode && repeat->packet.event.type == CIUKI_INPUT_KEY &&
           repeat->packet.event.value == 2 && repeat->packet.event.code == p->event.code &&
-          repeat->packet.window_id == p->window_id && repeat->packet.generation == p->generation &&
+          repeat->packet.window_id == p->window_id && repeat->packet.generation == p->generation && repeat->packet.values[0] == p->values[0] &&
           (repeat == t->events_tail || t->events_tail->packet.window_id == p->window_id)) {
         int64_t n = (int64_t)(repeat->packet.event.value2 > 0 ? repeat->packet.event.value2 : 0) + 1 +
                     (p->event.value2 > 0 ? p->event.value2 : 0);
@@ -708,13 +717,13 @@ static void event_dispatch_desktop(const struct desk_packet *p, BOOL deferred) {
       }
     }
     BOOL edge = p->opcode == DESK_BUTTON ||
-                (p->opcode == DESK_KEY && (p->event.type == CIUKI_INPUT_RESYNC ||
+                ((p->opcode == DESK_KEY || p->opcode == DESK_V3_THREAD_EVENT) && (p->event.type == CIUKI_INPUT_RESYNC ||
                  (p->event.type == CIUKI_INPUT_KEY && p->event.value != 2)));
     /* fx-q3stab: the shell's control events (close request, closed, focus,
      * activation, configure, lease) are never refused for a full queue of
      * input: only pointer motion and key autorepeat may be (trial d44cde08,
      * End Task's close to Quake III left no trace). A refusal is recorded. */
-    BOOL control = p->opcode != DESK_MOTION && p->opcode != DESK_V3_RELATIVE_EVENT && p->opcode != DESK_KEY &&
+    BOOL control = p->opcode != DESK_MOTION && p->opcode != DESK_V3_RELATIVE_EVENT && p->opcode != DESK_KEY && p->opcode != DESK_V3_THREAD_EVENT &&
                    p->opcode != DESK_BUTTON;
     if (!t || t->event_count >= (edge || control ? 256u + 64u : 256u)) {
       static DWORD dropped;
@@ -800,6 +809,12 @@ static void event_dispatch_desktop(const struct desk_packet *p, BOOL deferred) {
     u32_queue(w->tid, h, WM_SYSCOMMAND, 0xf180u /* SC_CONTEXTHELP */, 0, QS_POSTMESSAGE, u32_ticks(),
               u32_pointer);
     break;
+  case DESK_V3_THREAD_EVENT: {
+    struct u32_thread *input=u32_existing_thread(p->index);
+    if(input && input->id==u32_tid() && input->input_registered &&
+       input->input->focus==(HWND)(uintptr_t)p->values[0])u32_input(w,&p->event);
+    break;
+  }
   case DESK_V3_ACTIVATE:
     /* Owner thread only (foreign events were queued above): a deactivation
      * clears the cached lease before any WndProc observes WM_ACTIVATEAPP. */
@@ -888,7 +903,7 @@ void u32_event_release(const struct desk_packet *p)
  * an event of a window still being created still stops the scan. Returns
  * whether an event was dispatched (the queue may have changed). */
 static BOOL input_packet(const struct desk_packet *p) {
-  return p->opcode == DESK_MOTION || p->opcode == DESK_BUTTON || p->opcode == DESK_KEY ||
+  return p->opcode == DESK_MOTION || p->opcode == DESK_BUTTON || (p->opcode == DESK_KEY || p->opcode == DESK_V3_THREAD_EVENT) ||
          p->opcode == DESK_V3_RELATIVE_EVENT;
 }
 static BOOL control_past_held(struct u32_thread *t) {

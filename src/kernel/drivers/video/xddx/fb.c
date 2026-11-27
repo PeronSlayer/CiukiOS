@@ -156,7 +156,7 @@ int xddx_fb_copy(PixmapPtr src, PixmapPtr dst, int sx, int sy, int dx, int dy,
                  int w, int h, int alu, uint32_t mask)
 {
     if (clipped(dst, NULL, dx, dy, w, h, alu) || rectangle(src, sx, sy, w, h) ||
-        src->drawable.depth != dst->drawable.depth ||
+        !xddx_fb_copy_storage(&src->drawable, &dst->drawable) ||
         src->drawable.bitsPerPixel != dst->drawable.bitsPerPixel) return -22;
     bool overlap = aliases(src, dst);
     /* Offset/stride aliases have no common coordinate system for the

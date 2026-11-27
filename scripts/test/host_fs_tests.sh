@@ -18,6 +18,18 @@ for tool in clang ar python3 mkfs.fat fsck.fat mcopy mmd mdir mtype mdel nm nasm
     if ! command -v "$tool" >/dev/null; then printf 'MISSING TOOL: %s\n' "$tool"; missing=1; fi
 done
 # The full and focused runs use the identical production storage group.
+group_w32alias() {
+# fx-instwin32: MoveFile of ~GLHnnnn.TMP to a long name (the Wise installer's
+# pattern, Python 2.2's Doc\lib) reads a constant number of directory passes;
+# the 8.3 aliases are the same lowest free numeric tails.
+python3 -B tests/host/fs/w32alias.py
+}
+if [[ ${1:-} == --w32alias ]]; then
+    ((missing == 0)) || exit 1
+    host_run_group w32alias group_w32alias
+    host_summary filesystem-w32alias
+    exit
+fi
 group_storage() {
 clang -DFS_HOST -DIS5HL_MEDIA_TEST -D_POSIX_C_SOURCE=200809L -std=c17 -Wall -Wextra -Werror \
     -g -O1 -fsanitize=address,undefined -fno-omit-frame-pointer -pthread \
@@ -794,6 +806,7 @@ group_w32bigfind() {
 python3 -B tests/host/fs/w32bigfind.py
 }
 host_run_group w32bigfind group_w32bigfind
+host_run_group w32alias group_w32alias
 group_q3io() {
 # fx-q3io: random 512-byte reads across a 46 MB file (contiguous, four
 # extents, scattered) bounded per read; appends keep the shared runs; the

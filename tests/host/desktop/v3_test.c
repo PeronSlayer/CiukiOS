@@ -1523,6 +1523,35 @@ static void slow_client_storm(void)
     puts("PASS v3 slow client: merged motion, ordered keys/buttons, busy mark, a busy client is never dropped, control-only overflow dropped after the deadline");
 }
 
+/* A busy unpacker can paint progress without reading its message queue.
+ * Its one-way DAMAGE packets must not build an unread RESULT backlog. */
+static void progress_notifications(void)
+{
+    setup(); int root=peer(10,42), a=create(root,20,1,1,0,0); flush();
+    struct ciuki_message m;
+    struct desk_client *r=&d.clients[root];
+    unsigned before=fake_sent;
+    fake_block=1;
+    for(unsigned k=0;k<1024;k++) {
+        desk_v3_message(&m,DESK_DAMAGE,16,0,1,1); m.sender_pid=42;
+        desk_put32(m.data+24,1); desk_put32(m.data+28,1);
+        assert(!desk_v3_receive(&d,root,&m));
+        d.now_ns+=10000000ull;
+        assert(!r->tx_count && !r->v3_over_count && !r->v3_failed);
+    }
+    assert(d.clients[a].window && fake_sent==before);
+    /* Ordinary requests still get exactly their matching RESULT. */
+    msg(&m,DESK_SET_TITLE,5,1,1); desk_put32(m.data+16,1); m.data[20]='P';
+    assert(!desk_v3_receive(&d,root,&m));
+    fake_block=0; flush();
+    assert(fake_sent==before+1);
+    struct desk_packet p;
+    assert(desk_parse(&fake_messages[before],0,NULL,&p) && p.opcode==DESK_V3_RESULT &&
+           p.request==desk_get32(m.data+4) && !p.result);
+    cleanup();
+    puts("PASS fx-instmore progress notifications: 1024 paints without reads, no RESULT backlog, synchronous reply preserved");
+}
+
 /* fx-phantomclick: a slow client (Quake III on the trial laptop stalls for
  * hundreds of milliseconds at a time) must neither miss a button edge nor see
  * its raw mouse deltas pile up in the transport. */
@@ -3152,6 +3181,18 @@ static void bridge(void)
     assert(!du3_connect(&c,10,&ops)); assert(bridge_sends==1 && bridge_wire.data[1]==DESK_HELLO);
     uint8_t title[8]={0}; desk_put32(title,4); memcpy(title+4,"Test",4);
     assert(du3_request(&c,DESK_SET_TITLE,1,1,title,8,-1)==1);
+    uint8_t damage[16]={0}; desk_put32(damage+8,1); desk_put32(damage+12,1);
+    assert(!du3_notify(&c,DESK_DAMAGE,1,1,damage,sizeof(damage)) && !desk_get32(bridge_wire.data+4) && c.request==1);
+    unsigned sent=bridge_sends;
+    assert(du3_notify(&c,DESK_CREATE_WINDOW,1,1,NULL,0)<0 && errno==EINVAL && bridge_sends==sent);
+    assert(du3_notify(&c,DESK_DAMAGE,0,0,damage,sizeof(damage))<0 && errno==EINVAL && bridge_sends==sent);
+    bridge_block=1;
+    assert(du3_notify(&c,DESK_DAMAGE,1,1,damage,sizeof(damage))<0 && errno==EAGAIN && c.request==1);
+    bridge_block=0;
+    uint8_t menu[16]={0}; desk_put32(menu,DESK_FG_MENU); desk_put32(menu+4,1);
+    assert(!du3_notify(&c,DESK_V3_FOREGROUND,0,0,menu,sizeof(menu)) && c.request==1);
+    desk_put32(menu,DESK_FG_QUERY); sent=bridge_sends;
+    assert(du3_notify(&c,DESK_V3_FOREGROUND,0,0,menu,sizeof(menu))<0 && errno==EINVAL && bridge_sends==sent);
     bridge_block=1; assert(!du3_request(&c,DESK_CLOSE,1,1,NULL,0,-1) && errno==EAGAIN && c.request==1); bridge_block=0;
     unsigned before=bridge_sends;
     desk_v3_message(&bridge_wire,DESK_PING,4,0,1,1); desk_put32(bridge_wire.data+16,99);
@@ -4780,13 +4821,14 @@ static void zero_token_requests(void)
 {
     setup(); int root=peer(10,42), w=create_size(root,20,1,1,0,0,200,100);
     flush();
-    const unsigned ops[]={DESK_POWER_REPLY,DESK_DAMAGE,DESK_V3_LIMITS,DESK_V3_PLACE,DESK_V3_ACTIVATE,DESK_SET_CURSOR};
-    const unsigned sizes[]={8,16,16,28,8,12};
+    /* DAMAGE is a notification (progress_notifications); these actions
+     * still require a definitive acknowledgement. */
+    const unsigned ops[]={DESK_POWER_REPLY,DESK_V3_LIMITS,DESK_V3_PLACE,DESK_V3_ACTIVATE,DESK_SET_CURSOR};
+    const unsigned sizes[]={8,16,28,8,12};
     for (unsigned k=0;k<sizeof(ops)/sizeof(*ops);k++) {
         fake_sent=0;
         struct ciuki_message m; desk_v3_message(&m,ops[k],sizes[k],0,1,1); m.sender_pid=42;
         if (ops[k]==DESK_POWER_REPLY) desk_put32(m.data+20,1);
-        if (ops[k]==DESK_DAMAGE) { desk_put32(m.data+24,200); desk_put32(m.data+28,100); }
         if (ops[k]==DESK_V3_PLACE) {
             desk_put32(m.data+16,100); desk_put32(m.data+20,100);
             desk_put32(m.data+24,200); desk_put32(m.data+28,100); desk_put32(m.data+32,1);
@@ -4985,6 +5027,6 @@ int main(int argc,char **argv)
     xprocwin_round6();
     wormsmouse_round6();
     wormsmouse_round7();
-    win32_tooltip_fade(); shell_window_band(); native_session(); userr7_protocol(); many_windows(); web_admission(); creation_typeahead(); protocol(); appearance_snapshots(); regional_request(); setting_changed(); syscolors_session(); hotkey_request(); high_contrast_snapshot(); ownership(); captionless_popups(); modal_page_shown(); owned_dialog_sheets(); stale_updates(); window_order(); about_closed(); help_broker(); context_help(); input_and_lease(); lease_cost_trace(); lease_route_tick_test(); mouse_route_settings(); lease_route_race_test(); q3vid_lease_screen_test(); hl_application_lease(); alt_tab_leaves_lease_holder(); alttab_minimises_full_screen(); q3tab_hidden_console(); resize_and_cursor(); bridge(); native_power(); links(); shell_links(); q3_personal_menu(); close_and_native_tasks(); slow_client_storm(); phantom_slow_client(); gamekeys_slow_client(); bksp_text_routing(); ghl_busy_program(); exclusive_liveness_test(); ping_receive_budget(); frames(argv[2]); q3keys_stale_alt(); scperf_cover_route_test(); scperf_receive_skip_test();
+    win32_tooltip_fade(); shell_window_band(); native_session(); userr7_protocol(); many_windows(); web_admission(); creation_typeahead(); protocol(); appearance_snapshots(); regional_request(); setting_changed(); syscolors_session(); hotkey_request(); high_contrast_snapshot(); ownership(); captionless_popups(); modal_page_shown(); owned_dialog_sheets(); stale_updates(); window_order(); about_closed(); help_broker(); context_help(); input_and_lease(); lease_cost_trace(); lease_route_tick_test(); mouse_route_settings(); lease_route_race_test(); q3vid_lease_screen_test(); hl_application_lease(); alt_tab_leaves_lease_holder(); alttab_minimises_full_screen(); q3tab_hidden_console(); resize_and_cursor(); bridge(); native_power(); links(); shell_links(); q3_personal_menu(); close_and_native_tasks(); slow_client_storm(); progress_notifications(); phantom_slow_client(); gamekeys_slow_client(); bksp_text_routing(); ghl_busy_program(); exclusive_liveness_test(); ping_receive_budget(); frames(argv[2]); q3keys_stale_alt(); scperf_cover_route_test(); scperf_receive_skip_test();
     puts("PASS desktop v3 integration (host only)"); return 0;
 }

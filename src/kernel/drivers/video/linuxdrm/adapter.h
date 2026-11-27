@@ -149,7 +149,9 @@ void linuxdrm_ciuki_map_stats(struct linuxdrm_ciuki_map_stats *);
  * vmap under the object's reservation), 0 when every row of the record
  * lies inside the object, -EINVAL when one does not, -ENOENT for an
  * unknown handle, other -errno from the module. The view ends with
- * linuxdrm_ciuki_present_view_end. Only inside the present_bo hook. */
+ * linuxdrm_ciuki_present_view_end. Release errors retain the view: the owner
+ * must retain its record/backing and contain the device. Only inside the
+ * present_bo hook. */
 CKM_EXPORT int linuxdrm_ciuki_present_view(struct linuxdrm_file *, const struct ciuki_drm_present *, struct linuxdrm_bo_view *);
-CKM_EXPORT void linuxdrm_ciuki_present_view_end(struct linuxdrm_file *, struct linuxdrm_bo_view *);
+CKM_EXPORT int linuxdrm_ciuki_present_view_end(struct linuxdrm_file *, struct linuxdrm_bo_view *);
 #endif

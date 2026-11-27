@@ -3,6 +3,52 @@
 #include "xddx.h"
 #include <string.h>
 #include "picturestr.h"
+#include "xddx_events.h"
+
+/* render/matrix.c delegates this to pixman_transform_point: homogeneous
+ * 16.16 coordinates, failure for a zero divisor or out-of-range result.
+ * Checked integer arithmetic keeps both kernel and host free of FP here. */
+Bool PictureTransformPoint(PictTransformPtr transform, PictVectorPtr vector)
+{
+    if (!transform || !vector) return FALSE;
+    int64_t sum[3] = {0};
+    for (unsigned i = 0; i < 3; i++)
+        for (unsigned j = 0; j < 3; j++) {
+            int64_t product = (int64_t)transform->matrix[i][j] * vector->vector[j];
+            if (__builtin_add_overflow(sum[i], product, &sum[i])) return FALSE;
+        }
+    if (!sum[2]) return FALSE;
+    PictVector result = {{0, 0, 65536}};
+    for (unsigned i = 0; i < 2; i++) {
+        Bool negative = (sum[i] < 0) != (sum[2] < 0);
+        uint64_t numerator = sum[i] < 0 ? 0ull - (uint64_t)sum[i] : (uint64_t)sum[i];
+        uint64_t denominator = sum[2] < 0 ? 0ull - (uint64_t)sum[2] : (uint64_t)sum[2];
+        uint64_t whole = numerator / denominator, rem = numerator % denominator;
+        if (whole > 32768) return FALSE;
+        uint32_t fraction = 0;
+        for (unsigned bit = 0; bit < 16; bit++) {
+            rem <<= 1; fraction <<= 1;
+            if (rem >= denominator) { rem -= denominator; fraction |= 1; }
+        }
+        uint64_t fixed = whole * 65536 + fraction;
+        if (fixed > (negative ? 2147483648ull : 2147483647ull)) return FALSE;
+        result.vector[i] = negative ? (int32_t)(0u - (uint32_t)fixed) : (int32_t)fixed;
+    }
+    *vector = result; return TRUE;
+}
+
+Bool wfbScreenInit(ScreenPtr screen, pointer bits, int w, int h, int dx, int dy, int pitch, int bpp,
+                    SetupWrapProcPtr setup, FinishWrapProcPtr finish)
+{
+    (void)screen; (void)bits; (void)w; (void)h; (void)dx; (void)dy; (void)pitch; (void)bpp;
+    (void)setup; (void)finish;
+    /* WFB swizzled CPU access is only requested on NV50+ by this DDX.
+     * The bound nouveau module admits NV30/NV40/G7x. Never report an
+     * installed WFB wrapper while using linear FB access instead. */
+    return FALSE;
+}
+Bool wfbPictureInit(ScreenPtr screen, PictFormatPtr formats, int n)
+{ (void)screen; (void)formats; (void)n; return FALSE; }
 
 Bool PictureSetSubpixelOrder(ScreenPtr screen, int order)
 {

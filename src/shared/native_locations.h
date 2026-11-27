@@ -102,4 +102,23 @@ static inline bool nl_location_native_path(const char *root)
     for(size_t i=0;i<n;i++) padded[i]=root[i];
     return nl_location_native_root(padded);
 }
+/* fx-instexit round 2 (additive): VALUE is the native spelling of the private
+ * Temp (folder 18) of the native-layout profile ROOT ("/CiukiOS/Users/<name>"),
+ * whatever the case (one directory on a FAT volume), with or without a final
+ * slash. Win32 reads that directory as C:\WINDOWS\TEMP, the name at which the
+ * kernel's session view shows it (fs/native_namespace.inc). Syntax only. */
+static inline bool nl_location_private_temp(const char *value,const char *root)
+{
+    if(!value || !nl_location_native_path(root)) return false;
+    const char *parts[2]={root,nl_name_profile_suffix(18,true)};
+    for(unsigned part=0;part<2;part++)
+        for(const char *c=parts[part];*c;c++,value++) {
+            unsigned a=(unsigned char)*value,b=(unsigned char)*c;
+            if(a>='A' && a<='Z') a+=32;
+            if(b>='A' && b<='Z') b+=32;
+            if(a!=b) return false;
+        }
+    if(*value=='/') value++;
+    return !*value;
+}
 #endif

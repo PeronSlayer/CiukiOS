@@ -27,3 +27,29 @@ Copyright 2006 Tungsten Graphics, Inc., 2016 Intel Corporation) and
 lib/rbtree.c with include/linux/rbtree*.h and interval_tree_generic.h
 (GPL-2.0-or-later, Copyright (C) 1999 Andrea Arcangeli, (C) 2002 David
 Woodhouse, (C) 2012 Michel Lespinasse).
+
+Round 11 (fx-i915) adds, from the same archive: the display units of
+drivers/gpu/drm/i915/display that Intel gen2/gen3 use (mode setting, planes,
+PLLs, power domains, hotplug, VGA, VBT, GMBUS, the LVDS, CRT, DVO, SDVO and
+TV encoders, panels, backlight, FBC), intel_pm.c, i915_irq.c, i915_suspend.c,
+gem/i915_gem_phys.c and gem/i915_gem_pm.c, with the i915 headers they
+include (SPDX MIT; Copyright (c) 2006-2022 Intel Corporation; the DVO
+transmitter drivers dvo_*.c also Copyright (c) 2006 Dave Airlie, 2006 Thomas
+Richter, 2007 Dave Mueller, 2011-2012 Texas Instruments and the authors each
+file names), and these headers: include/drm/display/drm_dp_dual_mode_helper.h
+(MIT, Copyright (c) 2016 Intel Corporation), drm_dsc.h and drm_dsc_helper.h
+(MIT, Copyright (C) 2018 Intel Corp.), drm_hdcp.h and drm_hdcp_helper.h (MIT,
+Copyright (C) 2017 Google, Inc.), drm_hdmi_helper.h (MIT),
+include/drm/drm_mipi_dsi.h (GPL-2.0-only, Copyright (C) 2012-2013 Samsung
+Electronics Co., Ltd.), include/drm/i915_mei_hdcp_interface.h (GPL-2.0+,
+Copyright (c) 2017-2019 Intel Corporation), include/linux/circ_buf.h
+(GPL-2.0) and include/video/vga.h (Copyright 1999 Jeff Garzik; the kernel's
+GPL-2.0). For upstream's fbdev console the same round adds
+drivers/gpu/drm/i915/display/intel_fbdev.c (MIT; Copyright (c) 2007 David
+Airlie), drivers/gpu/drm/drm_fb_helper.c (the historical X11-style permission
+notice of its header; Copyright (c) 2006-2009 Red Hat Inc., 2006-2008 Intel
+Corporation, 2007 Dave Airlie) with the two private DRM headers it includes,
+drivers/gpu/drm/drm_internal.h (MIT; Copyright (c) 2014 Intel Corporation)
+and drm_crtc_helper_internal.h (MIT; Copyright (c) 2016 Intel Corporation),
+and include/linux/fb.h (GPL-2.0). Two units are compiled from patched copies
+(PATCHES.md): the vendored bytes stay those of the archive.

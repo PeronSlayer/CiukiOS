@@ -19,6 +19,7 @@ struct audiomore_context {
  unsigned ndevices;
  struct snd_rawmidi *rawmidi;
  struct snd_rawmidi_substream midi_output;
+ struct snd_rawmidi_substream midi_input;
  unsigned gameport_base;
  struct gameport *gameport;
  struct snd_pcm *pcm;

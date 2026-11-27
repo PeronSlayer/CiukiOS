@@ -127,6 +127,9 @@ struct linuxdrm_device;
  * read through the owner before any Linux code runs; another -errno when
  * the probe fails (everything released, recorded). */
 int nv61_bind(const struct nv61_io *, const struct nv61_config *, const struct linuxdrm_owner *, struct nv61 **);
+/* The DDX owner selects this before the bind, while the display is
+ * stopped. Same device/probe, KMS PROVIDER policy. No live policy change. */
+int nv61_bind_display(const struct nv61_io *, const struct nv61_config *, const struct linuxdrm_owner *, struct nv61 **);
 /* nouveau_drm_remove through linuxdrm_unbind; -EBUSY while a file is open. */
 int nv61_unbind(struct nv61 *);
 /* The bound layer device (files, ioctls: linuxdrm.h). */
@@ -149,6 +152,9 @@ int nv61_smoke(struct nv61 *);
 struct linuxdrm_file;
 int nv61_cpu_reach(struct nv61 *, struct linuxdrm_file *, uint32_t handle, void **pin);
 void nv61_cpu_release(struct nv61 *, void *pin);
+/* 0 consumes the pin; an error retains its reference and backing. An
+ * unwound operation requires owner quarantine, never an unchecked retry. */
+int nv61_cpu_release_checked(struct nv61 *, void *pin);
 /* Name of the n-th excluded entry point reached (NULL past the end). */
 const char *nv61_excluded_name(const struct nv61 *, unsigned n);
 

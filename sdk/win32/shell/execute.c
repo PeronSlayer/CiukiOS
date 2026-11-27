@@ -362,8 +362,13 @@ static int directory_file(const char *file,const char *directory,char out[260]){
 BOOL W32API ShellExecuteExA(SHELL_EXECUTE *a){
   if(!a || a->size!=sizeof(*a) || !a->file){SetLastError(87);return 0;}
   a->process=0;a->instance=0;
+  /* fx-instmore: Diablo's SETUP passes "" for lpDirectory. Wine 10.0
+   * SHELL_ExecuteW changes the working directory only for a nonempty
+   * string. An empty shell directory therefore inherits the caller's;
+   * passing it to CreateProcess instead fails its path validation. */
+  const char *directory=a->directory && *a->directory?a->directory:0;
   char located[260];
-  const char *file=directory_file(a->file,a->directory,located)?located:a->file;
+  const char *file=directory_file(a->file,directory,located)?located:a->file;
   char action[64];DWORD e=association_verb(file,a->verb,action);
   const char *verb=action;
   if(!e)e=refused(file);
@@ -390,7 +395,7 @@ BOOL W32API ShellExecuteExA(SHELL_EXECUTE *a){
     /* fx-instacc round 5 (D9): the command's own first token is searched
      * (lpApplicationName NULL), as Wine's SHELL_ExecuteW does; a non-NULL
      * lpApplicationName is no longer searched by kernel32. */
-    BOOL started=CreateProcessA(0,command,0,0,0,0,0,a->directory,&s,&p);
+    BOOL started=CreateProcessA(0,command,0,0,0,0,0,directory,&s,&p);
     if(!started){
       e=GetLastError();
       if((e==2 || e==3) && base(file)==file && !w32_strcmp(exe,file) && !w32_stricmp(verb,"open")){
@@ -398,7 +403,7 @@ BOOL W32API ShellExecuteExA(SHELL_EXECUTE *a){
         if(!lookup){
           char *environment=0;e=command_for(target,verb,a->parameters,exe,command);
           if(!e)e=app_environment(extra,&environment);
-          if(!e){started=CreateProcessA(0,command,0,0,0,0,environment,a->directory,&s,&p);if(!started)e=GetLastError();}
+          if(!e){started=CreateProcessA(0,command,0,0,0,0,environment,directory,&s,&p);if(!started)e=GetLastError();}
           shell_free(environment);
         }else if(lookup!=2)e=lookup;
       }

@@ -194,7 +194,28 @@ struct channel_operation {
     struct process *process;
     struct ua_pin pin;
     bool pinned;
+    bool pending; /* on pending_sends (below) */
+    struct channel_operation *pending_next;
 };
+/* fx-instexit round 3 (design review P2-1): the sends that have retained
+ * their attachments and not yet queued them. A full queue blocks the sender
+ * with the message in its operation only; until round 3 nothing but the
+ * reference said that the attached pipe end was on its way, so another
+ * thread's close of the sender's last descriptor revoked the side and the
+ * send then delivered an end that answered EACCES. An operation is listed
+ * from before its first attachment is retained until the message is queued
+ * (the queue then holds the ends) or the send is cancelled (channel_cleanup:
+ * the close that was held back takes effect then). */
+static struct channel_operation *pending_sends;
+static void channel_pending_remove(struct channel_operation *op)
+{
+    if (!op->pending) return;
+    struct channel_operation **at = &pending_sends;
+    while (*at && *at != op) at = &(*at)->pending_next;
+    if (*at) *at = op->pending_next;
+    op->pending = false; op->pending_next = 0;
+}
+static void channel_end_closed(struct process *p, struct desktop_description *d);
 
 static void channel_message_free(struct channel_message *m)
 {
@@ -336,6 +357,25 @@ static void channel_cleanup(void *arg)
 {
     struct channel_operation *op = arg;
     if (op->pinned) ua_unpin(op->process->memory, &op->pin);
+    if (op->pending) {
+        /* fx-instexit round 3: a send given up before its message was queued
+         * (signal, peer gone, bad attachment, the sender stopping). Its
+         * attachments stop counting as held; an end the sender holds through
+         * no descriptor any more is treated as closed by it now, exactly as
+         * the close that found this send in progress would have treated it.
+         * p->fds is absent when a discarded process's threads are released
+         * after its descriptors (proc_discard). */
+        struct process *p = op->process;
+        channel_pending_remove(op);
+        for (unsigned i = 0; op->message && i < CIUKI_MESSAGE_FD_MAX; i++) {
+            struct desktop_description *d = op->message->attachments[i];
+            if (!d || d->kind != DESKTOP_CHANNEL) continue;
+            bool held = false;
+            for (unsigned fd = 0; p->fds && fd < CIUKI_OPEN_MAX && !held; fd++)
+                held = p->fds[fd].object == &d->object;
+            if (!held) channel_end_closed(p, d);
+        }
+    }
     channel_message_free(op->message);
     op->endpoint->object.release(&op->endpoint->object);
     kfree(op);
@@ -497,6 +537,39 @@ int channel_pipe_kernel_rw(struct desktop_description *d,void *buffer,uint32_t b
     }
 }
 
+/* fx-instexit: an anonymous pipe end as a message attachment. Windows 98
+ * hands a Win32 parent's redirected standard handles to the MS-DOS program
+ * it starts (Microsoft KB Q150956: the child and its batch files inherit the
+ * redirected handles of the console they share); here the DOS window is
+ * started by the session desktop, so the ends travel from the requester
+ * (the DOS agent of a Win32 caller, the Terminal's DOS_PIPE) to the desktop
+ * in the request and reach the DOS Box by ordinary inheritance. acc-installers
+ * 59d52159: the agent's request was refused with EBADF (attachments carried
+ * surfaces only) and it ended with 255 before the desktop saw DOS_RUN.
+ * The rule keeps user-security-kernel.md's attachment row ("Rights may only
+ * be reduced. Cross-session/credential descriptor transfer is refused"): only
+ * an end of an anonymous pipe (never a named pipe, a mailslot or a message
+ * endpoint) that the sender may use itself, and only towards an endpoint
+ * bound to the same credential as the end, which is what every later
+ * channel_pipe_rw of the receiver requires anyway. The open description
+ * itself travels (same end, same access); it arrives close-on-exec like a
+ * surface. -EBADF: not such an end; -EACCES: the sender may not use it;
+ * -EPERM: the receiving endpoint has another credential. */
+static int pipe_attachment(struct process *p, const struct channel *link, unsigned peer, int32_t fd,
+                           struct desktop_description **out)
+{
+    struct desktop_description *x = desktop_fd(p, fd);
+    if (!x || !channel_is_pipe(x) || x->u.endpoint.channel->npipe || x->u.endpoint.channel->mailslot) return -EBADF;
+    const struct channel *c = x->u.endpoint.channel;
+    unsigned side = x->u.endpoint.side;
+    if (c->revoked[side] || !security_subject_matches(c->subjects[side], p)) return -EACCES;
+    const struct ciuki_credential *end = security_subject_credential(c->subjects[side]),
+                                  *to = security_subject_credential(link->subjects[peer]);
+    if (!end || !to || memcmp(end, to, sizeof(*end))) return -EPERM;
+    x->object.retain(&x->object);
+    *out = x;
+    return 0;
+}
 int channel_send(struct process *p, int32_t fd, uint32_t message, uint32_t flags)
 {
     struct desktop_description *d = desktop_fd(p, fd);
@@ -527,8 +600,14 @@ int channel_send(struct process *p, int32_t fd, uint32_t message, uint32_t flags
         if (w->data[i]) return channel_end(op, -EINVAL);
     for (unsigned i = w->fd_count; i < CIUKI_MESSAGE_FD_MAX; i++)
         if (w->fds[i]) return channel_end(op, -EINVAL);
+    /* fx-instexit round 3: listed before the first end is retained (an
+     * allocation below may reach a voluntary point). */
+    if (w->fd_count) { op->pending = true; op->pending_next = pending_sends; pending_sends = op; }
     for (unsigned i = 0; i < w->fd_count; i++) {
         err = surface_attachment(p, w->fds[i], &op->message->attachments[i]);
+        /* Not a surface: an anonymous pipe end may travel too (above). */
+        if (err == -EBADF)
+            err = pipe_attachment(p, d->u.endpoint.channel, d->u.endpoint.side ^ 1, w->fds[i], &op->message->attachments[i]);
         if (err) return channel_end(op, err);
         w->fds[i] = 0;
     }
@@ -575,6 +654,7 @@ int channel_send(struct process *p, int32_t fd, uint32_t message, uint32_t flags
             else q->head = op->message;
             q->tail = op->message;
             q->count++;
+            channel_pending_remove(op); /* fx-instexit round 3: the queue holds the attachments now */
             if (c->readiness) c->ready_sent=true;
             desktop_objects.messages++;
             /* The successful enqueue is delivery; failed/full queues and
@@ -828,47 +908,94 @@ void channel_peer_put(struct security_peer *p)
  * last descriptor referring to it is closed. An ordinary endpoint reaches
  * another process only through same-credential inheritance (proc_inherit
  * requires security_same, channel_process_prepare checks the bound
- * credential; attachments carry surfaces only), and inheritance keeps the
+ * credential; attachments carry surfaces and, since fx-instexit, ends of
+ * anonymous pipes towards the same credential), and inheritance keeps the
  * established peer (user-security-kernel.md: "Dup/inheritance do not change
  * its peer"). So the bound subject's close does not revoke an ordinary side
  * while a live process with that credential still holds it; the side then
  * closes at the final release (channel_release) or with the subject's exit
- * (channel_security_revoke). Service links keep revocation at close. */
+ * (channel_security_revoke; fx-instexit round 3: an anonymous pipe side that
+ * is still held outlives that exit too). Service links keep revocation at
+ * close. */
 /* Weak: channel host harnesses without the process table keep the plain rule. */
 #pragma weak proc_reserved_at_slot
-static bool channel_endpoint_inherited(const struct process *closing, const struct desktop_description *d,
-                                       const struct security_subject *bound)
+/* An end is held for a process that may use it, apart from the descriptors
+ * of EXCEPT (the process closing or ending): the one question of the close
+ * rule above and of the exit rule (channel_security_revoke). The close rule
+ * asks for the description D that was closed, as it always did (a named pipe
+ * instance can have a disconnected client's description on the same side);
+ * the exit rule has no description and asks for side END_SIDE of END, which
+ * for an anonymous pipe is one description (channel_pipe_pair).
+ * Three holders count, each of the side's bound credential:
+ * - a descriptor of another live process (inheritance, a received end);
+ * - fx-instexit: an end queued as a message attachment on an endpoint that
+ *   can still receive it. pipe_attachment admitted it only towards an endpoint
+ *   bound to the end's credential; an endpoint that is closed, revoked or
+ *   bound to a subject that is no longer live (ended, or its session closing)
+ *   delivers nothing, and its queued messages go with it;
+ * - fx-instexit round 3 (design review P2-1): an end retained by a send that
+ *   is still waiting for queue space (pending_sends), while its sender is
+ *   live: a stopping sender's send ends without delivering.
+ * Message endpoints are never attachments, so only the first applies to them. */
+static bool channel_end_is(const struct desktop_description *x, const struct desktop_description *d,
+                           const struct channel *end, unsigned end_side)
 {
-    if (d->references <= 1 || !proc_reserved_at_slot) return false; /* only the closing descriptor remains */
+    if (d) return x == d;
+    return x && x->kind == DESKTOP_CHANNEL && x->u.endpoint.channel == end && x->u.endpoint.side == end_side;
+}
+static bool channel_end_held(const struct process *except, const struct desktop_description *d,
+                             const struct channel *end, unsigned end_side)
+{
+    const struct security_subject *bound = end->subjects[end_side];
+    for (const struct channel *c = security_channels; c; c = c->security_next)
+        for (unsigned side = 0; side < 2; side++) {
+            if (!c->open[side] || c->revoked[side] || !security_subject_live(c->subjects[side])) continue;
+            for (const struct channel_message *m = c->inbox[side].head; m; m = m->next)
+                for (unsigned i = 0; i < CIUKI_MESSAGE_FD_MAX; i++)
+                    if (channel_end_is(m->attachments[i], d, end, end_side)) return true;
+        }
+    for (const struct channel_operation *op = pending_sends; op; op = op->pending_next) {
+        if (!op->message || op->process->state == PROC_STOPPING || !security_process_live(op->process)) continue;
+        for (unsigned i = 0; i < CIUKI_MESSAGE_FD_MAX; i++)
+            if (channel_end_is(op->message->attachments[i], d, end, end_side)) return true;
+    }
+    if (!proc_reserved_at_slot) return false;
     for (unsigned slot = 0; slot < CIUKI_PROCESS_MAX; slot++) {
         const struct process *q = proc_reserved_at_slot(slot);
-        if (!q || q == closing || !q->fds || !security_process_live(q) || !security_subject_matches(bound, q)) continue;
+        if (!q || q == except || !q->fds || !security_process_live(q) || !security_subject_matches(bound, q)) continue;
         for (unsigned fd = 0; fd < CIUKI_OPEN_MAX; fd++)
-            if (q->fds[fd].object == &d->object) return true;
+            if (channel_end_is(desktop_fd(q, (int32_t)fd), d, end, end_side)) return true;
     }
     return false;
+}
+static bool channel_endpoint_inherited(const struct process *closing, const struct desktop_description *d)
+{
+    if (d->references <= 1) return false; /* only the closing descriptor remains */
+    return channel_end_held(closing, d, d->u.endpoint.channel, d->u.endpoint.side);
+}
+/* The close rule for an end P has just stopped holding: its last descriptor
+ * (channel_fd_closed) or, with no descriptor left, the attachment of a send
+ * it gave up (channel_cleanup). */
+static void channel_end_closed(struct process *p, struct desktop_description *d)
+{
+    struct channel *c = d->u.endpoint.channel;
+    unsigned side = d->u.endpoint.side;
+    if (c->subjects[side] == p->subject && (c->service || !channel_endpoint_inherited(p, d))) {
+        c->revoked[side] = true;
+        if (c->service) channel_security_discard(c);
+        channel_receive_owners(c);
+        channel_wake(c, 0); channel_wake(c, 1);
+        channel_security_reclaim(c);
+    }
 }
 void channel_fd_closed(struct process *p, struct proc_object *object)
 {
     /* Called after detaching the slot. A duplicate still owns the endpoint. */
     for (unsigned i = 0; i < CIUKI_OPEN_MAX; i++)
         if (p->fds[i].object == object) return;
-    struct desktop_description *d = 0;
     /* Object may be a file/socket; never inspect a foreign object layout. */
     if (!desktop_object_is_channel(object)) return;
-    d = (struct desktop_description *)object;
-    if (d->kind == DESKTOP_CHANNEL) {
-        struct channel *c = d->u.endpoint.channel;
-        unsigned side = d->u.endpoint.side;
-        if (c->subjects[side] == p->subject &&
-            (c->service || !channel_endpoint_inherited(p, d, c->subjects[side]))) {
-            c->revoked[side] = true;
-            if (c->service) channel_security_discard(c);
-            channel_receive_owners(c);
-            channel_wake(c, 0); channel_wake(c, 1);
-            channel_security_reclaim(c);
-        }
-    }
+    channel_end_closed(p, (struct desktop_description *)object);
 }
 /* Inheritance preserves the established peer and generation. Only an explicit
  * controller handoff may replace an initially unbound endpoint identity. */
@@ -953,7 +1080,7 @@ int channel_listen_poll_events(struct process *p, const struct desktop_descripti
  * the registration; the descriptor carries no authority of its own: its
  * readiness re-checks the polling process's role every time. Noninheritable
  * (desktop_description_new) and close-on-exec; never an attachment
- * (surface_attachment accepts surfaces only). */
+ * (channel_send attaches surfaces and ends of anonymous pipes only). */
 int channel_service_listen(struct process *p, uint32_t service, bool w32, int32_t *fd)
 {
     int slot=desktop_fd_slot(p,0);
@@ -1160,11 +1287,29 @@ static void channel_security_reclaim(struct channel *c)
         if (server->fds[i].object==endpoint) desktop_close(server,(int32_t)i);
     endpoint->release(endpoint); /* May free c; callers must own an end or stop using c. */
 }
+/* The subject's exit. fx-instexit round 3 (design review P2-2): a side of an
+ * anonymous pipe that is still held for a live process of the bound
+ * credential (channel_end_held: its descriptor, an end queued for it, the
+ * waiting send of another live process) is not revoked: Windows keeps a pipe
+ * while any process has a handle to it, and an inherited or duplicated handle
+ * refers to the same pipe object as its creator's (Microsoft Learn "Anonymous
+ * Pipe Operations": "An anonymous pipe exists until all pipe handles, both
+ * read and write, have been closed"; "Handle Inheritance": "A duplicated or
+ * inherited handle is a unique value, but it refers to the same object as the
+ * original handle"; "Pipe Handle Inheritance"; CloseHandle). The side stays
+ * bound to the ended subject, whose credential every later use is still
+ * checked against (channel_pipe_rw, channel_pipe_end, channel_process_prepare),
+ * so only that credential can use it and no close revokes it again; it closes
+ * at its last release. A credential includes its session, and a holder counts
+ * only while it is live: a side nobody of that credential holds, and every
+ * side at the end of the session, is revoked as before. Message endpoints,
+ * whose peer is one process, and service links are revoked as before. */
 void channel_security_revoke(struct process *p)
 {
     for (struct channel *c=security_channels,*next;c;c=next) {
         next=c->security_next;
         for (unsigned side=0;side<2;side++) if (c->subjects[side]==p->subject) {
+            if (c->pipe_buffer && c->open[side] && !c->revoked[side] && channel_end_held(p,0,c,side)) continue;
             c->revoked[side]=true;
             if (c->service) channel_security_discard(c);
             channel_receive_owners(c);

@@ -116,6 +116,10 @@ int W32API ExtSelectClipRgn(HDC h, HRGN region, int mode) {
     gdi_region_free(&translated);
     return ERROR;
   }
+  if(d->s.layout & 1) {
+    LONG width=(LONG)gdi_target(d)->width;
+    for(unsigned n=0;n<translated.count;n++) {RECT *q=&translated.rects[n];LONG l=q->left;q->left=width-q->right;q->right=width-l;}
+  }
   int result = select_device_region(d, &translated, mode);
   gdi_region_free(&translated);
   return result;
@@ -207,6 +211,7 @@ int W32API GetClipBox(HDC h, RECT *box) {
   int type = gdi_region_type(&out);
   gdi_region_free(&out);
   POINT p[2] = {{box->left, box->top}, {box->right, box->bottom}};
+  if(d->s.layout & 1) {p[0].x--;p[1].x--;}
   if (!gdi_transform(d, p, 2, 1))
     return ERROR;
   *box = (RECT){
@@ -222,10 +227,12 @@ int W32API GetClipRgn(HDC h, HRGN region) {
     return -1;
   if (!d->s.has_clip)
     return 0;
-  return gdi_region_copy(&r->u.region, &d->s.clip) &&
-                 gdi_region_shift(&r->u.region, -d->origin.x, -d->origin.y)
-             ? 1
-             : -1;
+  if(!gdi_region_copy(&r->u.region, &d->s.clip))return -1;
+  if(d->s.layout & 1) {
+    LONG width=(LONG)gdi_target(d)->width;
+    for(unsigned n=0;n<r->u.region.count;n++) {RECT *q=&r->u.region.rects[n];LONG l=q->left;q->left=width-q->right;q->right=width-l;}
+  }
+  return gdi_region_shift(&r->u.region,-d->origin.x,-d->origin.y) ? 1 : -1;
 }
 int W32API GetRandomRgn(HDC h, HRGN region, int kind) {
   GDI_GUARD;

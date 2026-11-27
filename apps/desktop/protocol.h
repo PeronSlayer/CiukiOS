@@ -321,7 +321,8 @@ enum desk_input_key { DESK_INPUT_LAYOUT=1, DESK_INPUT_DELAY, DESK_INPUT_SPEED,
  * fx-xprocwin round 3: 8 menu mode, value 1 when the program enters a menu
  * loop (its menu bar, the system menu or TrackPopupMenu), 0 when it leaves
  * it, hwnd = the menu's owner window: SetForegroundWindow's "No menus are
- * active" covers programs' own menus. USER does not wait for this answer.
+ * active" covers programs' own menus. MENU alone may carry token zero,
+ * a one-way notice with no foreground snapshot or RESULT (du3_notify).
  * RESULT 0, -EACCES (the caller may not set the foreground, or does not hold
  * the lock it releases) or -EINVAL (no such process or window: Windows'
  * ERROR_INVALID_PARAMETER). Before the
@@ -329,6 +330,8 @@ enum desk_input_key { DESK_INPUT_LAYOUT=1, DESK_INPUT_DELAY, DESK_INPUT_SPEED,
  * client, with the same token, window 0, 12 bytes: lock time-out ms, flash
  * count, flags (bit 0: the lock is held). */
 #define DESK_V3_FOREGROUND 131u
+#define DESK_V3_THREAD_INPUT 135u /* connection scope, ciuki_user_input, reply before RESULT */
+#define DESK_V3_THREAD_EVENT 136u /* server to queue, ciuki_user_input_event, in channel order */
 #define DESK_FG_LOCK 1u
 #define DESK_FG_UNLOCK 2u
 #define DESK_FG_ALLOW 3u
@@ -1104,6 +1107,7 @@ struct desk_packet {
     uint32_t owned; /* fx-owned-dialogs: v2 header byte 3, the owned window (0 the main window) */
     uint32_t access_event[7];
     int32_t scroll_dx, scroll_dy; /* fx-deskaccel SCROLL: x, y, width, height carry its rectangle */
+    struct ciuki_user_input thread_input;
 };
 int desk_utf8_valid(const uint8_t *, unsigned);
 /* fx-notify: one native notification as DESK_NOTIFY messages (HEAD,

@@ -1696,12 +1696,82 @@ uint32_t dosvm_task_esp0(const struct task *t, uint32_t normal)
  * loss. Here: DOS ready, no DPMI client, no V86 EXEC frame outstanding and
  * the worker blocked in (or just back from) its input wait. A device HLT,
  * a cooperative yield or the keyboard-peek count between batch lines does
- * not finish the batch (idle.input_wait, idle_wait_since). */
+ * not finish the batch (idle.input_wait, idle_wait_since).
+ * fx-batchpause: nor does a key wait of the shell inside a batch (PAUSE, a
+ * (Y/N) question) or of one of its own commands. A shell that announces its
+ * state (shell.aware, dosvm_shell_state) is idle only while the prompt it
+ * announced is the wait in progress. */
+static bool shell_level(const struct dosvm *v)
+{
+    return !v->exec_pending && !v->exec_overflow && !v->dpmi.active && !v->dpmi.clients;
+}
+static bool shell_prompt(const struct dosvm *v) { return !v->shell.aware || v->shell.prompt; }
 bool dosvm_shell_idle(const struct dosvm *v)
 {
-    return v->info.state < DOSVM_STOPPING && v->info.dos_ready && !v->dpmi.active && !v->dpmi.clients &&
-        !v->exec_pending && !v->exec_overflow && v->idle.input_wait &&
-        (v->idle.sleeping || (v->idle.seen && g_ticks - v->idle.last_tick < 250));
+    return v->info.state < DOSVM_STOPPING && v->info.dos_ready && shell_level(v) && v->idle.input_wait &&
+        shell_prompt(v) && (v->idle.sleeping || (v->idle.seen && g_ticks - v->idle.last_tick < 250));
+}
+/* fx-batchpause: the session shell tells the monitor what it is doing (INT
+ * 2Fh AX=C149h BX=4853h CX=2 from interrupt_dispatch; the CiukiDOS FreeCOM
+ * fork, third_party/freedos/unified/ciuki/patches/0003-freecom-shell-state.patch).
+ * CiukiOS keeps one interactive shell per DOS session and types the launched
+ * command at its prompt, so "the launched command has ended" is "that shell
+ * waits at its own prompt again". DOS cannot say that: the prompt, PAUSE and
+ * every (Y/N) question of a batch are the same character input call with the
+ * same INT 28h. Windows 98 has no such question: the window belongs to the
+ * command it was opened for and closes when that command is complete ("after
+ * the batch file has finished", Resource Kit chapter 25, Close on exit;
+ * "closes automatically when the command is complete", chapter 18), so a
+ * PAUSE keeps the window open until its key.
+ * Only the session shell is heard: a COMMAND.COM running as somebody's child
+ * (an EXEC record or a DPMI client outstanding) describes itself, not the
+ * session, and its parent's EXEC record already says "program running". */
+void dosvm_shell_state(struct dosvm *v, unsigned state, unsigned batch)
+{
+    if (!shell_level(v) || state > DOSVM_SHELL_BATCH) return;
+    if (!v->shell.aware)
+        klog("[dosvm] shell vm=%u generation=%u aware=1 state=%u batch=%u", v->info.key.id, v->info.key.generation,
+             state, batch);
+    v->shell.aware = true; v->shell.announces++;
+    v->shell.batch = (uint8_t)batch;
+    v->shell.prompt = state == DOSVM_SHELL_PROMPT;
+    bool launched = v->launch_armed && v->launch_enter_consumed;
+    /* The armed command line turned out to be a batch file. */
+    if (state == DOSVM_SHELL_BATCH && batch && launched && !v->launch_exec) v->shell.launch_batch = true;
+    if (state != DOSVM_SHELL_PROMPT || !launched || v->launch_exec) return;
+    /* Back at the prompt after an armed command line that ran no program
+     * (an EXEC that happened speaks for itself: its record's return, or its
+     * error). A batch file, or a command of the shell that asked for a key
+     * and was shown, has ended like a program that returned; no EXEC record
+     * exists to say so, and no exit code. Anything else did not start: an
+     * unknown name. A silent shell gets the same answer from the prompt's
+     * INT 28h (launch_input_wait), where its prompt text has already made a
+     * program that drew nothing "ready" (dosvm_launch_video); here the
+     * prompt is not printed yet, so a program that ran is not judged. */
+    if (v->shell.launch_batch || v->launch_ready) {
+        if (!v->launch_returned) {
+            v->launch_returned = true; v->launch_returned_tick = g_ticks; v->launch_exit_valid = false;
+            dosvm_present_notify(v);
+        }
+    } else v->launch_failed = true;
+}
+/* The armed command line was consumed and something now waits for a key
+ * with no first frame yet (INT 28h or a blocking BIOS read). A shell that
+ * says nothing: that is its prompt again, the command did not start. An
+ * announcing shell decides that at its prompt (dosvm_shell_state); every
+ * other wait is the launched command asking for a key (PAUSE before the
+ * batch's first program, a (Y/N) question, a program that reads before it
+ * draws), and the DOS Box must show the screen that asks. */
+static void launch_input_wait(struct dosvm *v)
+{
+    if (!v->launch_enter_consumed || v->launch_ready) return;
+    if (!v->shell.aware) { v->launch_failed = true; return; }
+    if (shell_level(v) && v->shell.prompt) return;
+    if (!v->launch_armed || v->launch_failed) return;
+    v->launch_ready = true;
+    klog("[dosvm] launch vm=%u generation=%u shown=input-wait exec=%u batch=%u", v->info.key.id,
+         v->info.key.generation, v->launch_exec, v->shell.batch);
+    dosvm_present_notify(v);
 }
 /* The two STATUS facts /Programs/dosbox ends a command on (close on exit,
  * pipes, waited programs): the armed EXEC returned to its shell with no
@@ -1826,8 +1896,10 @@ static void idle_wait_since(struct dosvm *v, enum dosvm_idle_reason reason, cons
      * termination handler or an intermediate batch/launcher return. Only
      * the final shell input boundary retires the devices. HLT/1680h and the
      * peek count are also reached by running applications and batches and
-     * cannot establish completion. */
-    if (v->audio.reset_pending && input &&
+     * cannot establish completion. fx-batchpause: nor can a PAUSE between
+     * two programs of a batch; an announcing shell retires them at its
+     * prompt (shell_prompt). */
+    if (v->audio.reset_pending && input && shell_prompt(v) &&
         v->info.dos_ready && !v->exec_pending && !v->exec_overflow &&
         !v->dpmi.active && !v->dpmi.clients &&
         (!v->audio.reset_psp || (dosvm_file_current_psp &&
@@ -1837,8 +1909,7 @@ static void idle_wait_since(struct dosvm *v, enum dosvm_idle_reason reason, cons
     /* COMMAND now announces an empty prompt with INT 28h rather than a
      * BIOS read. Preserve the launch gate's detection of returning to input
      * without ever producing the requested program's first frame. */
-    if (reason == DOSVM_IDLE_28 && v->launch_enter_consumed && !v->launch_ready)
-        v->launch_failed = true;
+    if (reason == DOSVM_IDLE_28) launch_input_wait(v);
     dosvm_input_poll(v);
     uint32_t flags = irq_save();
     struct idle_wait w = {v, events ? *events : v->idle.events, reason == DOSVM_IDLE_HLT};
@@ -1950,7 +2021,7 @@ void dosvm_input_poll(struct dosvm *v)
 }
 int dosvm_wait(struct dosvm *v, bool keyboard, uint64_t deadline)
 {
-    if (keyboard && v->launch_enter_consumed && !v->launch_ready) v->launch_failed = true;
+    if (keyboard) launch_input_wait(v);
     if (keyboard) {
         if (dosvm_keyboard_refresh(v)) return -EFAULT;
         idle_wait(v, DOSVM_IDLE_16);
@@ -2593,6 +2664,7 @@ static int interrupt_dispatch(void *arg, struct v86_frame *f, uint8_t vector)
             v->exec_pending++;
         } else v->exec_overflow = true;
         v->launch_returned = false; v->launch_exit_valid = false;
+        v->shell.prompt = false; /* fx-batchpause: a program runs above the shell */
         v->vbe_set_refused = false; /* fx-vbefull: a new program asks the adapter afresh */
     }
     /* XMS 3.0 installation check and control-function address (2Fh/4300h,
@@ -2610,6 +2682,14 @@ static int interrupt_dispatch(void *arg, struct v86_frame *f, uint8_t vector)
             /* fx-l10n: DX = the guest's country (1, or 39 for Italian:
              * CIUKISH then starts FreeCOM's Italian build). */
             f->tf.edx=(f->tf.edx&0xffff0000u)|(v->country==39 ? 39u : 1u);
+            return 0;
+        }
+        /* fx-batchpause: the shell's state, same private family (CX=2):
+         * DH=state, DL=batch files in progress. AX=0 says the monitor
+         * heard it; nothing else is returned and no guest memory is read. */
+        if ((uint16_t)f->tf.eax==0xc149 && (uint16_t)f->tf.ebx==0x4853 && (uint16_t)f->tf.ecx==2) {
+            dosvm_shell_state(v,(uint8_t)(f->tf.edx>>8),(uint8_t)f->tf.edx);
+            f->tf.eax&=0xffff0000u;
             return 0;
         }
         int xms = dosvm_xms_multiplex(v, f);

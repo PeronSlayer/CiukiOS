@@ -55,7 +55,9 @@ static void frame(const char *directory, const char *state)
 }
 static void point(int x, int y)
 {
-    struct ciuki_input_event e={.type=CIUKI_INPUT_MOTION,.value=x-d.mouse_x,.value2=y-d.mouse_y};
+    /* Screen-pixel placement, matching MouseKeys rather than relative counts. */
+    struct ciuki_input_event e={.type=CIUKI_INPUT_MOTION,.source=DESK_ACCESS_SOURCE,
+                               .value=x-d.mouse_x,.value2=y-d.mouse_y};
     desk_input(&d,&e);
 }
 static void click(void)

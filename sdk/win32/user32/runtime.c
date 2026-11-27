@@ -201,19 +201,167 @@ struct u32_thread *u32_thread_for(DWORD id) {
   for (UINT i = 0; i < U32_THREADS; i++)
     if (!threads[i].id) {
       threads[i].id = id;
+      threads[i].input = &threads[i].own_input;
       threads[i].cursor = (HCURSOR)(uintptr_t)32512u;
       return &threads[i];
     }
   u32_fail(8);
   return 0;
 }
-struct u32_thread *u32_thread(void) { return u32_thread_for(u32_tid()); }
+struct u32_thread *u32_thread(void) {
+  struct u32_thread *t=u32_thread_for(u32_tid());
+  if(t && !t->input_attempted && !t->input_busy && !u32_exiting) {
+#ifdef W32_HOST_MODEL
+    if(!u32_connected())return t; /* legacy host transports have no desktop server */
+#else
+    t->input_busy=1;
+    BOOL ready=u32_connect();
+    t->input_busy=0;
+    if(!ready)return t;
+#endif
+    t->input_attempted=1;
+    t->input_registered=u32_shared_input(t,CIUKI_USER_INPUT_REGISTER,0,0);
+#ifndef W32_HOST_MODEL
+    if(!t->input_registered)t->input_attempted=0;
+#endif
+  }
+  return t;
+}
+void u32_shared_input_answer(const struct ciuki_user_input *r,DWORD token) {
+  for(UINT i=0;token && i<U32_THREADS;i++)if(threads[i].input_busy && threads[i].input_target==r->tid && threads[i].input_token==token)
+    threads[i].input_reply=*r;
+  struct u32_thread *t=u32_existing_thread(r->tid);
+  if(!t)return;
+  t->input->focus=(HWND)(uintptr_t)r->focus;
+  t->input->focus_tid=r->focus_tid;
+  t->input->active=(HWND)(uintptr_t)r->active;
+  t->input->active_background=(HWND)(uintptr_t)r->background;
+  for(UINT k=0;k<256;k++) {
+    UINT bits=(r->keys[k/4]>>((k%4)*2))&3;
+    t->input->keys[k]=(bits&1) | (bits&2 ? 128 : 0);
+  }
+  /* A native activation or an application callback may mutate input while
+   * this thread waits for the server. Preserve those newer fields until
+   * the outer request has returned, then publish them separately. */
+  if(t->input_pending&CIUKI_USER_INPUT_FOCUS){t->input->focus=t->pending_input.focus;t->input->focus_tid=t->pending_input.focus_tid;}
+  if(t->input_pending&CIUKI_USER_INPUT_ACTIVE){t->input->active=t->pending_input.active;t->input->active_background=t->pending_input.active_background;}
+  if(t->input_pending&CIUKI_USER_INPUT_KEYS)w32_copy(t->input->keys,t->pending_input.keys,256);
+}
+static BOOL shared_input_request(struct u32_thread *t,UINT action,DWORD from,DWORD peer,UINT mask) {
+  if(!t || t->input_busy || u32_exiting)return 0;
+  t->input_busy=1;
+  t->input_target=from;
+  struct ciuki_user_input q={.version=CIUKI_USER_INPUT_VERSION,.size=sizeof(q),
+      .action=action,.tid=from,.peer_tid=peer,.mask=mask,
+      .focus=U32_PTR(t->input->focus),.active=U32_PTR(t->input->active),
+      .background=U32_PTR(t->input->active_background),.capture=U32_PTR(u32_capture)};
+  q.focus_tid=GetWindowThreadProcessId(t->input->focus,0);
+  q.active_tid=GetWindowThreadProcessId(t->input->active,0);
+  q.capture_tid=GetWindowThreadProcessId(u32_capture,0);
+  for(UINT k=0;k<256;k++)q.keys[k/4]|=((t->input->keys[k]&1) | (t->input->keys[k]&128 ? 2 : 0))<<((k%4)*2);
+  t->input_reply.action=0;
+  t->input_token=0;
+  BOOL ok=u32_wire_token(0,DESK_V3_THREAD_INPUT,&q,sizeof(q),-1,&t->input_token);
+  t->input_busy=0;t->input_target=0;t->input_token=0;
+  BOOL complete=ok && (action==CIUKI_USER_INPUT_REMOVE || t->input_reply.action==action);
+  UINT pending=t->input_pending;t->input_pending=0;
+  struct ciuki_user_input answer=t->input_reply;
+  if(complete && pending && action!=CIUKI_USER_INPUT_REMOVE) {
+    shared_input_request(t,CIUKI_USER_INPUT_SET,t->id,0,pending);
+    t->input_reply=answer;
+  }
+  return complete;
+}
+BOOL u32_shared_input(struct u32_thread *t,UINT action,DWORD peer,UINT mask) {
+  return t && shared_input_request(t,action,t->id,peer,mask);
+}
+void u32_shared_input_set(struct u32_thread *t,UINT mask) {
+  if(t && t->input_busy) {t->pending_input=*t->input;t->input_pending|=mask;return;}
+  if(t && t->input_registered)u32_shared_input(t,CIUKI_USER_INPUT_SET,0,mask);
+}
 struct u32_thread *u32_existing_thread(DWORD id) {
   for (UINT i=0;i<U32_THREADS;i++) if (threads[i].id==id) return &threads[i];
   return 0;
 }
 /* fx-wormsmouse round 3: this process's thread slot I (0..U32_THREADS-1), or 0 when unused. */
 struct u32_thread *u32_thread_slot(UINT i) { return i<U32_THREADS && threads[i].id ? &threads[i] : 0; }
+/* Input attachment is a graph: removing A-B must preserve an A-C-B path.
+ * State lives in a member's embedded record; rebuild before a member exits. */
+static uint8_t input_edges[U32_THREADS][U32_THREADS];
+BOOL u32_input_attached(DWORD a, DWORD b) {
+  if(!a || !b)return 0;
+  if(a==b)return 1;
+  struct u32_thread *current=u32_existing_thread(u32_tid());
+  if(current && current->input_registered && !current->input_busy) {
+    return shared_input_request(current,CIUKI_USER_INPUT_CHECK,a,b,0) && current->input_reply.mask;
+  }
+  struct u32_thread *x = u32_existing_thread(a), *y = u32_existing_thread(b);
+  return x && y && x->input == y->input;
+}
+static void input_rebuild(struct u32_input_state *a, struct u32_input_state *b) {
+  struct u32_input_state state[U32_THREADS];
+  uint8_t visited[U32_THREADS] = {0};
+  for (UINT i=0;i<U32_THREADS;i++)
+    if (threads[i].id) {
+      state[i] = *threads[i].input;
+      if (threads[i].input==a || threads[i].input==b) w32_fill(state[i].keys,0,sizeof(state[i].keys));
+    }
+  for (UINT i=0;i<U32_THREADS;i++) if (threads[i].id && !visited[i]) {
+    UINT members[U32_THREADS], count=1;
+    members[0]=i; visited[i]=1;
+    for (UINT j=0;j<count;j++) for (UINT k=0;k<U32_THREADS;k++)
+      if (threads[k].id && !visited[k] && input_edges[members[j]][k]) {
+        visited[k]=1; members[count++]=k;
+      }
+    threads[i].own_input=state[i];
+    struct u32_input_state *shared=&threads[i].own_input;
+    for (UINT j=0;j<count;j++) threads[members[j]].input=shared;
+  }
+  /* All memberships must be published before pruning a split component. */
+  for (UINT i=0;i<U32_THREADS;i++) if (threads[i].id) {
+    struct u32_input_state *shared=threads[i].input;
+    struct u32_window *f=u32_window(shared->focus), *active=u32_window(shared->active);
+    if (!f || !u32_input_attached(f->tid, threads[i].id)) shared->focus=0;
+    if (!active || !u32_input_attached(active->tid, threads[i].id)) shared->active=0;
+    struct u32_window *background=u32_window(shared->active_background);
+    if (!background || !u32_input_attached(background->tid,threads[i].id))shared->active_background=0;
+  }
+}
+BOOL W32API AttachThreadInput(DWORD from, DWORD to, BOOL attach) {
+  U32_GUARD;
+  struct u32_thread *caller=u32_thread();
+  if(caller && caller->input_registered) {
+    if(!from || from==to)return 0;
+    return shared_input_request(caller,attach ? CIUKI_USER_INPUT_ATTACH : CIUKI_USER_INPUT_DETACH,from,to,0);
+  }
+  struct u32_thread *a=u32_existing_thread(from), *b=u32_existing_thread(to);
+  if (!from || from==to || !a || !b) return 0;
+  UINT x=(UINT)(a-threads), y=(UINT)(b-threads);
+  if (attach) {
+    if (input_edges[x][y]==255) return 0;
+    struct u32_input_state merged=*b->input;
+    if (!merged.focus) merged.focus=a->input->focus;
+    if (!merged.active) {
+      merged.active=a->input->active;
+      merged.active_background=a->input->active_background;
+    }
+    *a->input=*b->input=merged;
+    input_edges[x][y]++; input_edges[y][x]++;
+  } else {
+    if (!input_edges[x][y]) return 0;
+    input_edges[x][y]--; input_edges[y][x]--;
+  }
+  input_rebuild(a->input,b->input);
+  return 1;
+}
+void u32_input_detach(DWORD id) {
+  struct u32_thread *t=u32_existing_thread(id);
+  if (!t) return;
+  if(t->input_registered && u32_connected())u32_shared_input(t,CIUKI_USER_INPUT_REMOVE,0,0);
+  UINT x=(UINT)(t-threads);
+  for (UINT i=0;i<U32_THREADS;i++) input_edges[x][i]=input_edges[i][x]=0;
+  input_rebuild(t->input,0);
+}
 void u32_keyboard_reset(void) {
   for (UINT i=0;i<U32_THREADS;i++) {
     threads[i].keyboard_layout=0;threads[i].dead_accent=0;threads[i].dead_layout=0;
@@ -846,7 +994,7 @@ void u32_settings(void) {
 void u32_clear_thread_input(void) {
   for (UINT i=0;i<U32_THREADS;i++) if (threads[i].id) {
     threads[i].dead_accent=0;
-    w32_fill(threads[i].keys,0,256);threads[i].text_count=0;
+    w32_fill(threads[i].input->keys,0,256);threads[i].text_count=0;
     threads[i].key_window=0;threads[i].key_lparam=0;threads[i].key_typed=0;
     u32_key_clear(&threads[i]);
   }
@@ -894,6 +1042,7 @@ static void cleanup_thread(DWORD tid, UINT mode) {
         u32_free(f);
       }
       u32_key_clear(t);
+      u32_input_detach(t->id);
       w32_fill(t, 0, sizeof(*t));
     }
   }

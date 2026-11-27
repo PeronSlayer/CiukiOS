@@ -386,7 +386,9 @@ int render3d_readback(struct render3d_service *, uint32_t, uint32_t, uint32_t, v
 void render3d_process_exit(struct render3d_service *, uint32_t);
 /* fx-gpuplat round 4 (core/render3d_transport.c): fn(arg) under the DRM
  * service reservation, re-entrant for its holder; thread context. */
-int w32_render3d_locked(int (*fn)(void *), void *arg);
+CKM_EXPORT int w32_render3d_locked(int (*fn)(void *), void *arg);
+/* Same reservation, but no wait while a display stop holds its presenter. */
+CKM_EXPORT int w32_render3d_try_locked(int (*fn)(void *), void *arg);
 /* fx-kmod K2 (core/render3d_transport.c; docs/design/kernel-modules.md
  * KM10.4, KM10.7.1): the display module's unbind of the production service.
  * unbind_busy: step 1, no side effect, an application uses the module's 3D

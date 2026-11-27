@@ -7,6 +7,52 @@ image or hardware result is claimed here. The failing runs are the lead's
 12-16 with the guests at 0.27-0.81 of the host's time. Candidate B is commit
 `785bdf3ce`. The cases to run again are listed at the end.
 
+## Round 2: staging reconciliation and lead decisions
+
+Research checked on 2026-11-27 before implementation:
+
+- [Linux e100 source](https://raw.githubusercontent.com/torvalds/linux/master/drivers/net/ethernet/intel/e100.c),
+  `e100_get_defaults`: RFD minimum 16, maximum 256, default 256;
+  `e100_set_ringparam` clamps to those limits. These are fields of
+  `param_range rfds`, not upstream macros named `E100_DEFAULT_RFDS`.
+  The Ciuki driver has eight 2048-byte RFD slots and six DMA pages.
+  Apply the lead's decision: 256 slots, setup after the receive area,
+  TX one page after setup, 130 DMA pages (532480 bytes), with static
+  layout checks. Keep the existing descriptor format and CU protocol.
+- [Microsoft, Dialog Box Programming Considerations](https://learn.microsoft.com/en-us/windows/win32/dlgbox/dlgbox-programming-considerations#dialog-box-keyboard-interface):
+  Enter sends the default button's control ID (or IDOK) to the dialog.
+  `u32_dialog_log` records visible button ID bits; IDCANCEL is bit 2.
+  Jazz2's pending extraction UI records have `buttons=00000004`.
+  Apply the lead's decision: both wizard drivers withhold Enter on a
+  matching pending Cancel-only dialog even when its picture is still.
+  Win32 HWND and desktop window ID belong to different namespaces;
+  correlate process and caption using the desktop's diagnostic token.
+- Keep both staging's scaled small_backoff and this lane's new-picture
+  detection. A small change to a new picture resets the scaled waiting
+  interval; repeated caret pictures still permit the backoff rule.
+- The accepted type-ahead capacity is already 128 key presses plus their
+  releases (256 events); retain its dropped count and existing overflow
+  test. No capacity change or public ABI change is required in Round 2.
+
+Round 2 host verification (all suites sequential at nice 19, with the
+owner-authorized sandbox setting `ASAN_OPTIONS=detect_leaks=0`): DOS VM
+24 groups/0 failed; network 7382212 checks; process 4101764 checks;
+desktop v3 5 tests, mailbox 1 test, input attachments 2 tests, launch 2 tests;
+ABI 5199 checks plus command/opcode uniqueness; wizard 35 tests. The API
+reference was regenerated. The full acceptance host run executed 188 tests:
+185 passed, one pre-existing skip, two socket-creation errors (EPERM in this
+sandbox), no assertion failures. LeakSanitizer, H1 execution, and the optional
+ABI i386 runtime probe have no sandbox execution evidence. The e100 unit
+compiles with production i686 flags. Exact commands, logs, baseline failures
+and lead reruns are in `build/codex/b2acc-report.md`; no QEMU/hardware result
+is claimed. Native-layout classification has zero unclassified/stale hits,
+and the regenerated log schema passes its currentness check.
+The staging browser's new default-cache consumer is classified `move` to
+CACHE folder ID 20: it currently appends Temporary Internet Files below
+Roaming/NetSurf (folder ID 16). Classification coverage does not assert that
+this separate native-layout migration is implemented; no cache path was
+changed by fx-b2acc.
+
 ## Summary
 
 | Case | Cause | Merged change responsible | Fixed in |

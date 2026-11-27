@@ -107,6 +107,12 @@ class LogonServiceTests(unittest.TestCase):
         for marker in markers:
             self.assertIn(marker, result.stdout)
 
+    def test_domain_logon_binding_and_sync(self):
+        self.run_scenario("network-logon", ("H10 domain logon:",))
+
+    def test_domain_logon_safe_mode_bypass(self):
+        self.run_scenario("network-safe", ("H10 Safe Mode:",))
+
     def test_real_welcome_tile(self):
         self.run_scenario('welcome-tile', ('runtime Welcome tile: blank authenticated, protected prompts PASS',))
 

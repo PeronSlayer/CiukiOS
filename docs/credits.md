@@ -71,6 +71,9 @@ Status: **image** is installed in the image, **build only** is used to build or 
 | Linux DRI1 DRM modules | Linux v6.1.100 | GPL-2.0; MIT-style grants | `third_party/linux-dri1-drm/NOTICE.txt` | image |
 | Linux Savage DRM | Linux v6.1.100 | GPL-2.0; MIT-style grants | `third_party/linux-savage-drm/NOTICE.txt` | image |
 | Linux nouveau DRM and TTM | Linux v3.3 | MIT-style grants; GPL-2.0 | `third_party/linux-nouveau-3.3/NOTICE.txt` | image |
+| Linux nouveau DRM (GeForce FX to 7) | Linux v6.1.100 | MIT; GPL-2.0 | `third_party/linux-nouveau-6.1.100/NOTICE.txt` | image |
+| X.Org nouveau DDX | 1.0.1 | MIT/X11 | `third_party/xf86-video-nouveau-1.0.1/NOTICE.txt` | image |
+| libdrm_nouveau (GeForce FX to 7) | 2.4.110 | MIT | `third_party/libdrm-2.4.110/NOTICE.txt` | image |
 | Matrox WARP microcode | linux-firmware | Matrox permissive | `third_party/linux-firmware/matrox/LICENSE.mga` | image |
 | ATI Rage 128 CCE microcode | linux-firmware | MIT | `third_party/linux-firmware/r128/COPYING.MIT` | image |
 | libdrm headers | 2.4.134 | MIT | `third_party/libdrm-headers/NOTICE.txt` | image |
@@ -260,8 +263,8 @@ The retained source inventory also includes `third_party/linux-crystal`,
 `third_party/xf86-video-ati-6.14.6` (host-tested Radeon DDX, not yet in the image),
 `third_party/linux-sis900`, `third_party/mesa-21.3.9`,
 `third_party/python-mako` and `third_party/xf86-video-sis-0.12.0`; the
-GeForce FX to 7 stack, retained while `NOUVEAU61_LINK` is False pending accelerated
-X.Org nouveau DDX 2D (owner decision 2026-11-25), keeps `third_party/linux-nouveau-6.1.100` and
+GeForce FX to 7 stack, linked with accelerated X.Org nouveau DDX 2D in NVIDIA.CKM
+(`NOUVEAU61_LINK=True`, owner decision 2026-11-25), keeps `third_party/linux-nouveau-6.1.100` and
 `third_party/xf86-video-nouveau-1.0.1`, and its libdrm_nouveau subset is in
 `third_party/libdrm-2.4.110` beside the Radeon surface allocator. Its About
 row and image notices come with that switch (`scripts/build_kernel.py`

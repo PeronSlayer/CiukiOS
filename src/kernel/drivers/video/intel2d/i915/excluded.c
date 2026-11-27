@@ -246,10 +246,6 @@ intel_wakeref_t intel_runtime_pm_get_if_active(struct intel_runtime_pm *rpm) { r
 intel_wakeref_t intel_runtime_pm_get_if_in_use(struct intel_runtime_pm *rpm) { return -1; }
 ABSENT_VOID(intel_runtime_pm_put_unchecked, struct intel_runtime_pm *rpm)
 /* interrupts: none armed (polled completion, port.c) */
-ABSENT_VOID(intel_synchronize_irq, struct drm_i915_private *i915)
-ABSENT_VOID(intel_synchronize_hardirq, struct drm_i915_private *i915)
-ABSENT_VOID(intel_runtime_pm_enable_interrupts, struct drm_i915_private *dev_priv)
-ABSENT_VOID(intel_runtime_pm_disable_interrupts, struct drm_i915_private *dev_priv)
 /* shrinker (gem/i915_gem_shrinker.c): the leased window is all the port's
  * memory and nothing is swapped; no object is ever reclaimed under
  * pressure (an allocation that does not fit fails with -ENOSPC/-ENOMEM),
@@ -318,7 +314,6 @@ void i915_gem_object_make_purgeable(struct drm_i915_gem_object *obj)
     GEM_BUG_ON(!i915_gem_object_has_pages(obj));
     __i915_gem_object_make_purgeable(obj);
 }
-ABSENT_VOID(i915_gem_suspend_late, struct drm_i915_private *i915)     /* no system suspend in the port */
 /* I915_PARAM_PERF_REVISION: i915_perf.c i915_perf_ioctl_version (5 in
  * v6.1.100); the perf ioctls themselves are not in the port's table. */
 int i915_perf_ioctl_version(void) { return 5; }
@@ -328,26 +323,12 @@ bool i915_memcpy_from_wc(void *dst, const void *src, unsigned long len) { return
 void i915_unaligned_memcpy_from_wc(void *dst, const void *src, unsigned long len) { memcpy(dst, src, len); }
 /* display (P4, the mode provider): the port owns no plane, frontbuffer or
  * power domain yet; the GEM paths that consult them see "none". */
-intel_wakeref_t intel_display_power_get(struct drm_i915_private *dev_priv, enum intel_display_power_domain domain) { return -1; }
-ABSENT_VOID(__intel_display_power_put_async, struct drm_i915_private *i915, enum intel_display_power_domain domain, intel_wakeref_t wakeref)
-ABSENT_VOID(__intel_fb_flush, struct intel_frontbuffer *front, enum fb_op_origin origin, unsigned int frontbuffer_bits)
-ABSENT_VOID(__intel_fb_invalidate, struct intel_frontbuffer *front, enum fb_op_origin origin, unsigned int frontbuffer_bits)
-ABSENT_VOID(intel_frontbuffer_put, struct intel_frontbuffer *front)
-bool intel_has_pending_fb_unpin(struct drm_i915_private *dev_priv) { return false; }
-bool intel_scanout_needs_vtd_wa(struct drm_i915_private *i915) { return false; }
-ABSENT_VOID(intel_display_prepare_reset, struct drm_i915_private *dev_priv)
-ABSENT_VOID(intel_display_finish_reset, struct drm_i915_private *dev_priv)
 ABSENT_VOID(intel_overlay_reset, struct drm_i915_private *dev_priv)
-u32 intel_plane_fb_max_stride(struct drm_i915_private *dev_priv, u32 pixel_format, u64 modifier) { return 0; }
-unsigned int intel_rotation_info_size(const struct intel_rotation_info *rot_info) { excluded("intel_rotation_info_size"); return 0; }
-unsigned int intel_remapped_info_size(const struct intel_remapped_info *rem_info) { excluded("intel_remapped_info_size"); return 0; }
 /* intel_pm.c intel_init_clock_gating: on gen2/gen3 only display FIFO and
  * memory-arbitration bits (i830/i85x/gen3_init_clock_gating), which belong
  * to the display owner until the port provides modes (P4). */
-ABSENT_VOID(intel_init_clock_gating, struct drm_i915_private *dev_priv)
 /* display/intel_cdclk.c intel_read_rawclk returns 0 below display 3; on
  * display 3 it reads the CLKCFG MCHBAR mirror for the display. */
-u32 intel_read_rawclk(struct drm_i915_private *dev_priv) { return 0; }
 /* i915_driver.c: the Linux driver entry points the unchanged i915_pci.c
  * table names. The port never registers with a bus: probe.c runs the
  * probe sequence on the lease. */
@@ -355,7 +336,6 @@ const struct dev_pm_ops i915_pm_ops;
 int i915_driver_probe(struct pci_dev *pdev, const struct pci_device_id *ent) { excluded("i915_driver_probe"); return -ENODEV; }
 EXCLUDED_VOID(i915_driver_remove, struct drm_i915_private *i915)
 EXCLUDED_VOID(i915_driver_shutdown, struct drm_i915_private *i915)
-bool intel_modeset_probe_defer(struct pci_dev *pdev) { return false; }
 /* i915_utils.c add_taint_for_CI: no CI taint in CiukiOS. */
 ABSENT_VOID(add_taint_for_CI, struct drm_i915_private *i915, unsigned int taint)
 

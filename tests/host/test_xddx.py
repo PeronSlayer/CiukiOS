@@ -101,7 +101,7 @@ KERNEL_RECIPES = ('drivers/video/s3virge/build.py', 'drivers/video/vesa/build.py
                   'drivers/video/mach64/build.py', 'drivers/video/tdfx/build.py', 'drivers/video/sis/build.py',
                   'drivers/video/rage128/build.py', 'drivers/video/trident/build.py', 'drivers/video/cirrus/build.py',
                   'drivers/video/matrox/build.py', 'drivers/video/riva128/build.py',
-                  'drivers/video/vmwaresvga/ddx/build.py')
+                  'drivers/video/vmwaresvga/ddx/build.py', 'drivers/video/nv2d/ddx/build.py')
 # The server functions whose code differs between the server configuration
 # (xorg-server.h: RENDER, PANORAMIX) and a port's configuration without them:
 # the two allocations of records with RENDER-dependent members (the larger
@@ -180,7 +180,8 @@ class SharedServerTests(unittest.TestCase):
                     # A native port compiles none of the server's sources and defines none of its names.
                     self.assertFalse(any(o.name.startswith(family + 'ddx_xserver') for o in objects), family)
                     self.assertFalse(defined & server_names, family)
-                    self.assertLessEqual(undefined, server_names | xddx['ALLOWED_UNDEFINED'], family)
+                    recipe=runpy.run_path(str(ROOT/'src/kernel'/recipe_path))
+                    self.assertLessEqual(undefined, server_names | recipe.get('ALLOWED_UNDEFINED',xddx['ALLOWED_UNDEFINED']), family)
                     imported |= undefined & server_names
                 else:
                     self.assertEqual(family, 's3savage')       # its own server view, nothing imported from it

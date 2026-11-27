@@ -66,6 +66,21 @@ rule off) and every screen change in that time stayed inside a box of at most
 why it has not pressed (screen never still, focus not matched, presses used
 up), its poll count and its longest still interval, so a step timeout tells
 an unsettled screen from an input failure.
+fx-b2acc: a small change to a previously unseen frame resets that waiting
+interval, including the small_backoff scale. Enter is withheld while the
+matching pending Win32 UI record reports only IDCANCEL, even on a still
+extraction dialog; withholding a key consumes no press or retry budget.
+fx-instwin32: `small_backoff` (2..64, off when absent) is for a progress
+window that lasts: a press under the small rule that the window does not
+answer is repeated after `focus_stable` twice more and then after 2, 4, 8...
+times `focus_stable`, at most `small_backoff` times it. An answer is a change
+larger than `small_px` within `focus_stable` seconds of the press, or another
+focus record: either starts again at `focus_stable`. A larger change at any
+other time is not an answer. Without the option a copy phase longer than `max`
+presses x `focus_stable` used every press up and the final page was never
+confirmed (acc-installer-wise32: 32 of 40 presses on "Installing"). `max` and
+the step's wait are unchanged; `wizard_wait.blocked` counts the polls held
+back as `unanswered presses back off`.
 fx-idlework2: `screen_settle` takes the same `small_px`: a change inside a box
 of at most that many pixels (a caret, a progress bar) does not restart its
 `stable` interval and does not count as the `changed` the step waits for, so
@@ -138,7 +153,7 @@ KIND = 'acceptance'
 CASE_KEYS = {'id', 'kind', 'probe', 'profile', 'timeout', 'expected', 'item', 'items', 'title', 'gate', 'devices',
              'media', 'resets', 'forbid', 'steps', 'assertions', 'figures', 'disk', 'pending', 'note',
              'browser_download', '_browser_ports', 'blocking', '_run_id', '_prune_keep', 'dos_game', 'dos_install', 'guests', '_lan', 'lan_fixture', 'winsock_probe', 'disk_resize', 'selftest', 'dos_extenders', 'play_gate',
-             'base_image', 'serial_log_bytes', 'private_payloads'}
+             'base_image', 'serial_log_bytes', 'private_payloads', 'dos_batchpause'}
 STEP_KEYS = {'name', 'check', 'wait', 'fail', 'since', 'timeout', 'wait_event', 'settle', 'actions',
              'screen_settle', 'screen', 'required', 'on_fail', 'known_failure', 'requires', 'unless', 'fallback',
              'arm', 'note', 'wizard', 'dismiss_low_resources', 'when', 'close_programs'}
@@ -152,7 +167,7 @@ PRIVATE_SCREEN = 'private input may be on screen'
 ASSERTION_KEYS = {'name', 'check', 'pattern', 'from', 'to', 'min', 'max', 'required', 'known_failure', 'note', 'tcg_user_work'}
 FIGURE_KEYS = {'name', 'check', 'pattern', 'from', 'to', 'reducer', 'page'}
 WIZARD_KEYS = {'keys', 'then', 'idle', 'max', 'focus', 'press_when', 'close_when', 'close_keys', 'max_closes',
-               'focus_stable', 'small_px',
+               'focus_stable', 'small_px', 'small_backoff',
                'region', 'start_after', 'pid', 'pages', 'page_timeout', 'retry', 'max_retries', 'programs'}
 # fx-endsession round 2: the step that closes what an installer left open.
 CLOSE_KEYS = {'since', 'keys', 'idle', 'max', 'quiet', 'grace', 'front_max', 'focus_stable', 'small_px', 'region'}
@@ -195,6 +210,9 @@ DESKTOP = r'\[user \d+\] \[desktop\]'
 WINDOW_RECORD = re.compile(r'^\[user \d+\] \[desktop\] window pid=(?P<pid>\d+) window=(?P<window>\d+) owner=(?P<owner>\d+) '
                            r'modal=(?P<modal>[01]) state=(?P<state>[a-z]+) title=(?P<title>\S+)$')
 FOCUS_RECORD = re.compile(r'^\[user \d+\] \[desktop\] focus pid=(?P<pid>\d+) window=(?P<window>\d+) ')
+UI_RECORD = re.compile(r'^\[win32\] ui pid=(?P<pid>\d+) hwnd=(?P<hwnd>[0-9a-fA-F]+) '
+                       r'api=(?:MessageBox|DialogBox|CreateDialog) title="(?P<title>[^"]*)" text="[^"]*" '
+                       r'buttons=(?P<buttons>[0-9a-fA-F]{8}) result=(?P<result>pending|-?\d+)$')
 NOTICE_RECORD = re.compile(r'^\[user (?P<source>\d+)\] \[desktop\] (?P<kind>message|notify)(?P<closed>-closed)? icon=(?P<icon>\w+) '
                            r'title="(?P<title>[^"]*)" text="(?P<text>[^"]*)"$')
 # fx-endsession round 2: the kernel's process records (src/kernel/proc/win32/
@@ -563,6 +581,9 @@ def validate_wizard(spec, where):
             refuse(type(spec[key]) is int and 0 <= spec[key] <= 64, '%s: wizard %s 0..64' % (where, key))
     if 'small_px' in spec:
         refuse(type(spec['small_px']) is int and 0 <= spec['small_px'] <= 1 << 20, where + ': wizard small_px 0..1048576')
+    if 'small_backoff' in spec:
+        refuse(type(spec['small_backoff']) is int and 2 <= spec['small_backoff'] <= 64, where + ': wizard small_backoff 2..64')
+        refuse('pages' not in spec, where + ': wizard small_backoff is for a wizard without pages (pages have retry)')
     for key in ('focus', 'press_when', 'close_when'):
         if key in spec:
             compile_pattern(spec[key], where + ' wizard ' + key)
@@ -681,6 +702,9 @@ def validate_case(case, root=ROOT):
     # explorations must equal that generated recipe (checked below and in
     # dos_calibrate.validate_case), and the stager writes the file.
     refuse(devices.get('network') in NICS, 'devices.network: ' + ', '.join(n for n in NICS if n))
+    if 'dos_batchpause' in case:
+        refuse(case['dos_batchpause'] is True and case.get('profile') == 'qemu-t23',
+               'dos_batchpause requires true and qemu-t23')
     if 'dos_extenders' in case:
         refuse({k:v for k,v in case.items() if k not in ('_run_id','_prune_keep')} == dos_extender_matrix.cases()[0],
                'DOS extenders require the complete pinned probe recipe')
@@ -1001,6 +1025,10 @@ def disk_probe(spec, case=None):
     if not spec:
         return None
     probe = {k: spec[k] for k in ('absent', 'registry_absent', 'registry_present', 'text_absent', 'nested_absent', 'dos_c') if spec.get(k)}
+    # fx-instexit: the path probes resolve the initiating account's session
+    # views (win32_inventory.probe), as the `files` rows do in disk_check.
+    if probe and 'profile_uid' in spec:
+        probe['profile_uid'] = spec['profile_uid']
     if case is not None and case.get('base_image'):
         probe['state'] = {'files': [f['path'] for f in spec.get('files', [])], 'menu_links': spec.get('menu_links', True)}
     return probe or None
@@ -2198,25 +2226,77 @@ class Session:
         diag['last_block'] = {'t': self._rel(now), 'reason': reason, 'still_s': round(now - w['last_change'], 1)}
         diag['last_focus'] = text[:160] if text else None
 
-    def _wizard_ready(self, w, spec, now, focused):
+    def _wizard_ready(self, w, spec, now, focused, scale=1):
         """'still' once the screen has not changed for `idle` seconds since
         its last change and the wizard's last action; 'small' once the focus
         has stayed on the same record for `focus_stable` seconds and only
         small regions changed meanwhile, each to a picture already shown (a
-        blinking caret); None otherwise.
-        fx-b2acc (acc-installers 2f22281a, vendor-jazz2): a progress bar is
-        a small change too, and 'small' pressed Enter on the extraction
-        dialog, whose only and default button is Cancel; the installer
-        asked to confirm, the next Enter answered Yes and it rolled back
-        (exit code 8). Work in progress is not a page waiting for a key."""
+        blinking caret). Wait `scale` times focus_stable since the last
+        action, large change or new picture (small_backoff). Work in
+        progress is not a page waiting for a key; None otherwise."""
         idle = spec.get('idle', 6)
         if now - max(w['last_change'], w['last_action']) >= idle:
             return 'still'
         stable = self._focus_stable(spec)
         if stable and focused and w.get('focus_since') is not None and now - w['focus_since'] >= stable and \
-                now - max(w.get('last_large', now), w.get('last_new', float('-inf')), w['last_action']) >= stable:
+                now - max(w.get('last_large', now), w.get('last_new', float('-inf')), w['last_action']) >= stable * scale:
             return 'small'
         return None
+
+    def _small_scale(self, w, spec, text):
+        """fx-instwin32: how many times `focus_stable` the small rule waits.
+        w['unanswered'] counts the presses made under that rule on this focus
+        record that the window did not answer. An answer is a change larger
+        than `small_px` within `focus_stable` seconds of the press (the next
+        page); a larger change at any other time (a progress window
+        repainting more than its bar) is not one, or every such repaint
+        would start the presses again at `focus_stable`."""
+        limit = spec.get('small_backoff')
+        if not limit:
+            return 1
+        if w.get('unanswered_focus') != text:
+            w['unanswered'] = 0; w['unanswered_focus'] = text
+        elif w['last_action'] < w.get('last_large', 0) <= w['last_action'] + self._focus_stable(spec):
+            w['unanswered'] = 0
+        return min(1 << max(0, w.get('unanswered', 0) - 2), limit)
+
+    def _wizard_cancel_only(self, w, text, keys):
+        """Enter invokes a dialog's default button, which may be Cancel.
+        Track pending UI records through results, destruction, process exit
+        and boot. HWNDs differ from desktop IDs: match PID and the caption's
+        24-byte focus token (diag_record.h), taking the newest matching UI.
+        Missing diagnostics leave the ordinary pacing rules in charge."""
+        dialogs = w.setdefault('dialogs', {})
+        lines = self.parser.lines
+        for row in lines[w.get('ui_scanned', 0):]:
+            if row['boot'] != w.get('ui_boot'):
+                dialogs.clear(); w['ui_boot'] = row['boot']
+            record = row['text']
+            match = UI_RECORD.match(record)
+            if match:
+                key = (match['pid'], match['hwnd'].lower())
+                dialogs.pop(key, None)
+                if match['result'] == 'pending':
+                    token = re.sub(r'[^A-Za-z0-9._-]', '_', match['title'].encode('utf-8')[:24].decode('latin1')) or '-'
+                    dialogs[key] = (token, int(match['buttons'], 16))
+                continue
+            match = re.match(r'^\[win32\] window pid=(\d+) hwnd=([0-9a-fA-F]+) event=destroy ', record)
+            if match:
+                dialogs.pop((match[1], match[2].lower()), None)
+                continue
+            match = PROGRAM_START.match(record) or PROGRAM_EXIT.match(record)
+            if match:
+                for key in [key for key in dialogs if key[0] == match['pid']]:
+                    del dialogs[key]
+        w['ui_scanned'] = len(lines)
+        focus = FOCUS_RECORD.match(text)
+        app = re.search(r' app=(\S+)', text)
+        if not focus or not app or not any('ret' in chord(key) for key in keys):
+            return False
+        for (pid, _), (title, buttons) in reversed(dialogs.items()):
+            if pid == focus['pid'] and title == app[1]:
+                return buttons == 1 << 2     # IDCANCEL, not the translated label
+        return False
 
     @staticmethod
     def _page_spec(spec, window):
@@ -2294,15 +2374,20 @@ class Session:
             return
         if closing and w['closes'] < spec.get('max_closes', 8):
             keys, kind = spec.get('close_keys', ['alt+f4']), 'close'
-            w['closes'] += 1
         elif page and page.get('keys') and w['focus_pid'] == pid and \
                 (w['presses'] == 0 or (w['presses'] <= spec.get('max_retries', 2) and now - w['last_press'] >= spec.get('retry', 45))):
             keys, kind = page['keys'], 'press'
-            w['presses'] += 1; w['last_press'] = now
         else:
             self._wizard_block('no page' if not window else 'page without keys' if not (page and page.get('keys')) else
                                'focus not matched' if w['focus_pid'] != pid else 'retry not due', w, now, text)
             return
+        if self._wizard_cancel_only(w, text, keys):
+            self._wizard_block('only Cancel button', w, now, text)
+            return
+        if kind == 'close':
+            w['closes'] += 1
+        else:
+            w['presses'] += 1; w['last_press'] = now
         for k in keys:
             self._press(chord(k), qmp)
         w['last_action'] = now
@@ -2344,27 +2429,35 @@ class Session:
         selective = bool(spec.get('press_when')) or family is not None
         matched = own and (bool(press and press.match(text)) if spec.get('press_when') else family is not None)
         # The small-change rule needs a focus record that names the target.
-        rule = self._wizard_ready(w, spec, now, closing or matched)
+        scale = self._small_scale(w, spec, text)
+        rule = self._wizard_ready(w, spec, now, closing or matched, scale)
         if rule is None:
-            self._wizard_block('screen not still', w, now, text)
+            held = scale > 1 and self._wizard_ready(w, spec, now, closing or matched) == 'small'
+            self._wizard_block('unanswered presses back off' if held else 'screen not still', w, now, text)
             return
         if closing and w['closes'] < spec.get('max_closes', 8):
             keys, kind = spec.get('close_keys', ['alt+f4']), 'close'
-            w['closes'] += 1
         elif (not selective or matched) and w['presses'] < spec.get('max', 12):
             keys = [spec['keys'][w['presses']] if w['presses'] < len(spec.get('keys', [])) else spec.get('then', 'ret')]
-            kind = 'press'; w['presses'] += 1
+            kind = 'press'
         else:
             self._wizard_block('presses used up' if w['presses'] >= spec.get('max', 12) else
                                'focus on another program' if text and not own else
                                'focus not matched' if text else 'no focus record', w, now, text)
             return
+        if self._wizard_cancel_only(w, text, keys):
+            self._wizard_block('only Cancel button', w, now, text)
+            return
+        w['closes' if kind == 'close' else 'presses'] += 1
         for k in keys:
             self._press(chord(k), qmp)
         w['last_action'] = now
+        if kind == 'press' and rule == 'small':
+            w['unanswered'] = w.get('unanswered', 0) + 1
         if len(log) < 64:
             log.append({'t': self._rel(now), 'kind': kind, 'keys': keys, 'focus': text[:160],
                         'idle': round(now - w['last_change'], 1), 'rule': rule,
+                        **({'backoff': scale} if rule == 'small' and scale > 1 else {}),
                         **({'pid': target['pid'], 'exe': target['exe']} if target and kind == 'press' else {})})
 
     def _family(self, name=None):
@@ -2872,6 +2965,9 @@ def absence_check(spec, delta):
     if not wanted:
         return None, True
     found = delta.get('probe') or {}
+    wanted = {k: v for k, v in wanted.items() if k != 'profile_uid'}   # a parameter of the probes, not evidence
+    if found.get('error'):
+        return {'error': found['error'], **{k: found.get(k) for k in wanted}}, False
     ok = True
     for key in ('absent', 'registry_absent', 'text_absent'):
         if key in wanted:

@@ -12,7 +12,8 @@
 #define VFY_ENOSPC 28
 #define VFY_EAGAIN 11   /* round 10: the reader moved an object (verify.h read), restart */
 
-enum { G_NONE, G_NULL, G_RANKINE, G_CURIE, G_M2MF, G_SURF2D, G_SWZ, G_SIFM };
+enum { G_NONE, G_NULL, G_RANKINE, G_CURIE, G_M2MF, G_SURF2D, G_SWZ, G_SIFM,
+       G_BETA1, G_BETA4, G_ROP, G_PATTERN, G_CLIP, G_RECT, G_BLIT, G_IFC };
 
 struct ctx {
     struct nv61_vfy *v;
@@ -59,6 +60,14 @@ static int group_of(const struct nv61_vfy *v, uint32_t oclass)
     case 0x0042: case 0x0062: return G_SURF2D;
     case 0x0052: case 0x009e: case 0x039e: case 0x309e: return G_SWZ;
     case 0x0077: case 0x0063: case 0x0089: case 0x0389: case 0x3089: return G_SIFM;
+    case 0x0012: return G_BETA1;
+    case 0x0072: return G_BETA4;
+    case 0x0043: return G_ROP;
+    case 0x0044: return G_PATTERN;
+    case 0x0019: return G_CLIP;
+    case 0x004a: return G_RECT;
+    case 0x005f: case 0x009f: return G_BLIT;
+    case 0x0061: case 0x008a: return G_IFC;
     default: return G_NONE;
     }
 }
@@ -72,6 +81,14 @@ static const uint32_t *table_of(int g)
     case G_SURF2D: return nv61_vfy_surf2d_methods;
     case G_SWZ: return nv61_vfy_swzsurf_methods;
     case G_SIFM: return nv61_vfy_sifm_methods;
+    case G_BETA1: return nv61_vfy_beta1_methods;
+    case G_BETA4: return nv61_vfy_beta4_methods;
+    case G_ROP: return nv61_vfy_rop_methods;
+    case G_PATTERN: return nv61_vfy_pattern_methods;
+    case G_CLIP: return nv61_vfy_clip_methods;
+    case G_RECT: return nv61_vfy_rect_methods;
+    case G_BLIT: return nv61_vfy_blit_methods;
+    case G_IFC: return nv61_vfy_ifc_methods;
     default: return 0;
     }
 }
@@ -189,6 +206,20 @@ static int surface(struct ctx *c, uint32_t dma, uint32_t offset, uint32_t pitch,
             return refuse(c, VFY_EACCES, "swizzled render target clip outside its size");
         bytes = ((uint64_t)1 << lw) * ((uint64_t)1 << lh) * cpp;
     } else if ((fmt & 0xf00) == 0x100) { /* LINEAR */
+        /* The DDX keeps the RT viewport at 4096 and sets SCISSOR for each
+         * smaller pixmap draw (nv30_exa.c/nv40_exa.c). PGRAPH writes only
+         * their intersection; bounding the viewport alone rejects it. */
+        if (c->mthd != 0x1d94) {
+            uint32_t sx = R(0x08c0) & 0xffff, ex = sx + (R(0x08c0) >> 16);
+            uint32_t sy = R(0x08c4) & 0xffff, ey = sy + (R(0x08c4) >> 16);
+            uint32_t rx = x + w, ry = y + h;
+            if (x < sx) x = sx;
+            if (y < sy) y = sy;
+            if (rx > ex) rx = ex;
+            if (ry > ey) ry = ey;
+            w = rx > x ? rx - x : 0;
+            h = ry > y ? ry - y : 0;
+        }
         if (!w || !h)
             bytes = 1;
         else if ((uint64_t)(x + w) * cpp > pitch)
@@ -484,6 +515,14 @@ static int uses_zeta(struct ctx *c)
 
 static int draw_state(struct ctx *c)
 {
+    /* The pinned DDX binds VRAM to RANKINE's formerly unnamed 1AC/1B0,
+     * but never enables their auxiliary surfaces. Envytools' hardware
+     * method tests identify these as clip-ID and ZCULL. Admit the context
+     * binding only with these effects disabled; no unchecked DMA access. */
+    if (c->s->subc_class[c->subc] < 0x4097 &&
+        ((R(0x01ac) && !is_null(c, R(0x01ac)) && R(0x1da4)) ||
+         (R(0x01b0) && !is_null(c, R(0x01b0)) && (uses_zeta(c) || R(0x1d84)))))
+        return refuse(c, VFY_EACCES, "DDX auxiliary clip-ID/ZCULL surface enabled without bounds");
     int e = render_targets(c, 1, uses_zeta(c));
     if (!e)
         e = fragment_program(c);
@@ -620,7 +659,8 @@ static int m3d(struct ctx *c, uint32_t mthd, uint32_t data)
     /* NV30_3D_DMA_* (nv30-40_3d.xml.h:89-117), bound as nv30_screen.c:698-723 */
     switch (mthd) {
     case 0x0180: case 0x01a4: case 0x01a8: e = dma_method(c, data, 1); break;
-    case 0x0190: case 0x01ac: case 0x01b0: e = dma_method(c, data, 2); break;
+    case 0x0190: e = dma_method(c, data, 2); break;
+    case 0x01ac: case 0x01b0: e = dma_method(c, data, curie ? 2 : 0); break;
     case 0x0184: case 0x0188: case 0x018c: case 0x0194: case 0x0198: case 0x019c: case 0x01a0:
         e = dma_method(c, data, 0);
         break;
@@ -629,7 +669,14 @@ static int m3d(struct ctx *c, uint32_t mthd, uint32_t data)
     }
     if (e)
         return e;
+    if (!curie && mthd == 0x1da0)
+        return refuse(c, VFY_EACCES, "clip-ID clear is not a DDX operation");
     R(mthd) = data;
+    /* NV30/NV40 Xv updates scissors between triangles inside BEGIN/END.
+     * This can only change render-target reach, so recheck that reach at
+     * each change instead of admitting an unchecked state mutation. */
+    if (c->s->prim && (mthd == 0x8c0 || mthd == 0x8c4))
+        return render_targets(c, 1, uses_zeta(c));
     if (mthd == 0x08e4) {
         c->fp_range = c->range;
         c->fp_burst1 = c->burst + 1;
@@ -641,6 +688,8 @@ static int m3d(struct ctx *c, uint32_t mthd, uint32_t data)
         return is_null(c, R(0x0180)) ? 0 : inside(c, R(0x0180), 0, 16, "NOTIFY outside its notifier", 0, 0);
     case 0x1d94:                    /* CLEAR_BUFFERS: COLOR_R..A 0x10-0x80, DEPTH 1, STENCIL 2 */
         c->v->stats.launches++;
+        if (!curie && (data & 3) && R(0x01b0) && !is_null(c, R(0x01b0)))
+            return refuse(c, VFY_EACCES, "ZCULL clear requires an inactive auxiliary DMA");
         return render_targets(c, (data & 0xf0) != 0, (data & 3) != 0);
     case 0x1808:                    /* VERTEX_BEGIN_END */
         if (data > 10)
@@ -699,6 +748,8 @@ static int mm2mf(struct ctx *c, uint32_t mthd, uint32_t data)
     int e = 0;
     if (mthd >= 0x400)
         return refuse(c, VFY_EINVAL, "M2MF method");
+    if ((mthd == 0x104 || mthd == 0x328) && data > 1)
+        return refuse(c, VFY_EINVAL, "M2MF NOTIFY argument");
     if (mthd == 0x180)
         e = dma_method(c, data, 1);
     else if (mthd == 0x184 || mthd == 0x188)
@@ -712,7 +763,8 @@ static int mm2mf(struct ctx *c, uint32_t mthd, uint32_t data)
         return 0;
     c->v->stats.launches++;
     uint32_t fmt = r[0x324 / 4], in = fmt & 7, out = (fmt >> 8) & 7, len = r[0x31c / 4], lines = r[0x320 / 4];
-    if ((in != 1 && in != 2 && in != 4) || (out != 1 && out != 2 && out != 4) || lines > 0x7ff || len > 0x3fffff)
+    if ((fmt & ~0x707u) || (in != 1 && in != 2 && in != 4) ||
+        (out != 1 && out != 2 && out != 4) || lines > 0x7ff || len > 0x3fffff)
         return refuse(c, VFY_EACCES, "M2MF format or size not admitted");
     if (!lines || !len)
         return 0;
@@ -732,8 +784,16 @@ static int msurf(struct ctx *c, int g, uint32_t mthd, uint32_t data)
     int e = 0;
     if (!o)
         return refuse(c, VFY_EACCES, "surface object vanished");
-    if (mthd == 0x180)
-        return dma_method(c, data, 1);
+    if (mthd == 0x180) {
+        e = dma_method(c, data, 1);
+        if (!e) o->reg[6] = data;
+        return e;
+    }
+    if (mthd == 0x104) {
+        if (data > 1)
+            return refuse(c, VFY_EINVAL, "surface NOTIFY argument");
+        return is_null(c, o->reg[6]) ? 0 : inside(c, o->reg[6], 0, 16, "surface NOTIFY outside its notifier", 0, 0);
+    }
     if (mthd == 0x184 || (g == G_SURF2D && mthd == 0x188)) {
         if ((e = dma_method(c, data, 0)))
             return e;
@@ -741,9 +801,14 @@ static int msurf(struct ctx *c, int g, uint32_t mthd, uint32_t data)
         return 0;
     }
     if (g == G_SURF2D) {
+        if (mthd == 0x300 && (data < 1 || data > 0xb))
+            return refuse(c, VFY_EINVAL, "2D surface format encoding");
         if (mthd >= 0x300 && mthd <= 0x30c)
             o->reg[2 + (mthd - 0x300) / 4] = data;
     } else {
+        if (mthd == 0x300 && ((data & 0xff00) || (data & 0xff) < 1 ||
+            (data & 0xff) > 0xb || ((data >> 16) & 0xff) > 12 || (data >> 24) > 12))
+            return refuse(c, VFY_EINVAL, "swizzled surface format encoding");
         if (mthd == 0x300)
             o->reg[2] = data;
         else if (mthd == 0x304)
@@ -763,6 +828,142 @@ static uint32_t surf_cpp(uint32_t fmt)
     }
 }
 
+/* DDX context references are PFIFO RAMHT lookups in this channel. Checking
+ * again at a launch also detects GPUOBJ_FREE after the method was written. */
+static int object_ref(struct ctx *c, uint32_t h, int group, int nullable)
+{
+    struct nv61_vfy_object *o = object_of(c->s, h);
+    if (o && ((nullable && is_null(c, h)) || group_of(c->v, o->oclass) == group))
+        return 0;
+    return refuse(c, VFY_EACCES, "DDX context reference has the wrong class or channel owner");
+}
+
+static int rect_span(struct ctx *c, struct nv61_vfy_object *surf, int source,
+                     uint32_t x, uint32_t y, uint32_t w, uint32_t h)
+{
+    uint32_t cpp = surf_cpp(surf->reg[2]);
+    uint32_t pitch = source ? surf->reg[3] & 0xffff : surf->reg[3] >> 16;
+    if (!cpp || x > 0x7fff || y > 0x7fff || w > 0x7fff || h > 0x7fff ||
+        x + w > 0x8000 || y + h > 0x8000 || !pitch || (uint64_t)(x + w) * cpp > pitch)
+        return refuse(c, VFY_EACCES, "DDX rectangle format, coordinates or pitch");
+    if (!w || !h)
+        return 0;
+    return inside(c, surf->reg[source ? 0 : 1],
+                  (uint64_t)surf->reg[source ? 4 : 5] + (uint64_t)y * pitch + (uint64_t)x * cpp,
+                  (uint64_t)(h - 1) * pitch + (uint64_t)w * cpp,
+                  source ? "DDX source outside its submission BO" : "DDX destination outside its submission BO", 0, 0);
+}
+
+static int ddx_launch(struct ctx *c, int g, struct nv61_vfy_object *o, uint32_t mthd)
+{
+    uint32_t *r = o->reg, sh = r[(g == G_RECT ? 0x198 : 0x19c) / 4];
+    int e = object_ref(c, sh, G_SURF2D, 0);
+    if (e)
+        return e;
+    struct nv61_vfy_object *surf = object_of(c->s, sh);
+    uint32_t op = r[0x2fc / 4];
+    if (op != 1 && op != 3)
+        return refuse(c, VFY_EACCES, "DDX operation is neither ROP_AND nor SRCCOPY");
+    if (op == 1) {
+        if ((e = object_ref(c, r[(g == G_RECT ? 0x18c : 0x190) / 4], G_ROP, 0)) ||
+            (e = object_ref(c, r[(g == G_RECT ? 0x188 : 0x18c) / 4], G_PATTERN, 0)))
+            return e;
+    }
+    c->v->stats.launches++;
+    if (g == G_RECT) {
+        uint32_t point = r[(mthd - 4) / 4], size = r[mthd / 4];
+        if (r[0x300 / 4] < 1 || r[0x300 / 4] > 3)
+            return refuse(c, VFY_EACCES, "DDX rectangle colour format");
+        return rect_span(c, surf, 0, point >> 16, point & 0xffff, size >> 16, size & 0xffff);
+    }
+    if ((e = object_ref(c, r[0x188 / 4], G_CLIP, 1)))
+        return e;
+    uint32_t point = r[0x304 / 4], size = r[0x308 / 4];
+    if (g == G_BLIT) {
+        uint32_t src = r[0x300 / 4];
+        if ((e = rect_span(c, surf, 1, src & 0xffff, src >> 16, size & 0xffff, size >> 16)))
+            return e;
+    } else {
+        uint32_t iw = r[0x30c / 4] & 0xffff, ih = r[0x30c / 4] >> 16;
+        uint32_t fmt = r[0x300 / 4], cpp = fmt <= 3 ? 2 : 4;
+        uint64_t words = ((uint64_t)iw * cpp + 3) / 4 * ih;
+        if (!iw || !ih || fmt < 1 || fmt > 5 || op != 3 ||
+            (size & 0xffff) > iw || (size >> 16) > ih || r[0x4fc / 4] >= words)
+            return refuse(c, VFY_EACCES, "DDX IFC input extent or excess inline data");
+        r[0x4fc / 4]++;
+    }
+    return rect_span(c, surf, 0, point & 0xffff, point >> 16, size & 0xffff, size >> 16);
+}
+
+static int mddx(struct ctx *c, int g, uint32_t m, uint32_t data)
+{
+    struct nv61_vfy_object *o = object_of(c->s, c->s->subc_handle[c->subc]);
+    uint32_t *r = o->reg;
+    int e = 0;
+    if (m == 0x100) /* NOP: data is ignored by the hardware. */
+        return 0;
+    if (m == 0x104) {
+        if (data > 1)
+            return refuse(c, VFY_EINVAL, "DDX NOTIFY argument");
+        return is_null(c, r[0x180 / 4]) ? 0 : inside(c, r[0x180 / 4], 0, 16, "DDX NOTIFY outside its notifier", 0, 0);
+    }
+    if (m == 0x180)
+        e = dma_method(c, data, 1);
+    else if (m >= 0x184 && m < 0x200) {
+        if (g == G_RECT) {
+            switch (m) {
+            case 0x184: e = object_ref(c, data, G_NULL, 1); break;
+            case 0x188: e = object_ref(c, data, G_PATTERN, 1); break;
+            case 0x18c: e = object_ref(c, data, G_ROP, 1); break;
+            case 0x198: e = object_ref(c, data, G_SURF2D, 0); break;
+            default: return refuse(c, VFY_EACCES, "DDX rectangle reference");
+            }
+        } else if (g == G_BLIT || g == G_IFC) {
+            switch (m) {
+            case 0x184: e = object_ref(c, data, G_NULL, 1); break;
+            case 0x188: e = object_ref(c, data, G_CLIP, 1); break;
+            case 0x18c: e = object_ref(c, data, G_PATTERN, 1); break;
+            case 0x190: e = object_ref(c, data, G_ROP, 1); break;
+            case 0x194: e = object_ref(c, data, G_BETA1, 1); break;
+            case 0x198: e = object_ref(c, data, G_BETA4, 1); break;
+            case 0x19c: e = object_ref(c, data, G_SURF2D, 0); break;
+            default: return refuse(c, VFY_EACCES, "DDX blit/IFC reference");
+            }
+        }
+    } else if (g == G_BETA1 && m == 0x300 && (data & 0x80000000u))
+        e = refuse(c, VFY_EINVAL, "negative beta factor");
+    else if (g == G_ROP && m == 0x300 && data > 255)
+        e = refuse(c, VFY_EINVAL, "ROP is an eight-bit truth table");
+    else if (g == G_CLIP && (m == 0x300 || m == 0x304) && (data & 0x80008000u))
+        e = refuse(c, VFY_EINVAL, "DDX clip signed coordinates or extents");
+    else if (g == G_PATTERN && ((m == 0x300 && (data < 1 || data > 3)) ||
+             (m == 0x304 && (data < 1 || data > 2)) || (m == 0x308 && data > 2) ||
+             (m == 0x30c && data != 1)))
+        e = refuse(c, VFY_EINVAL, "DDX monochrome pattern encoding");
+    else if ((g == G_RECT || g == G_BLIT || g == G_IFC) && m == 0x2fc && data != 1 && data != 3)
+        e = refuse(c, VFY_EINVAL, "DDX operation encoding");
+    else if (g == G_RECT && ((m == 0x300 && (data < 1 || data > 3)) ||
+             (m == 0x304 && (data < 1 || data > 2))))
+        e = refuse(c, VFY_EINVAL, "DDX rectangle format encoding");
+    else if (g == G_IFC && m == 0x300 && (data < 1 || data > 5))
+        e = refuse(c, VFY_EINVAL, "DDX IFC colour format encoding");
+    else if (g == G_BLIT && m >= 0x120 && m <= 0x134 &&
+             (o->oclass != 0x9f || data > (m == 0x134 ? 1u : m >= 0x12c ? 0u : 2u)))
+        e = refuse(c, VFY_EINVAL, "NV15 flip counter or CRTC encoding");
+    if (e)
+        return e;
+    if (g == G_IFC && m >= 0x400)
+        return ddx_launch(c, g, o, m);
+    if (m >= 0x500)
+        return refuse(c, VFY_EINVAL, "DDX state method outside shadow");
+    r[m / 4] = data;
+    if (g == G_IFC && m == 0x30c)
+        r[0x4fc / 4] = 0;
+    if ((g == G_RECT && m >= 0x404 && (m & 7) == 4) || (g == G_BLIT && m == 0x308))
+        return ddx_launch(c, g, o, m);
+    return 0;
+}
+
 /* ---------------------------------------------------------------- SIFM --- */
 /* NV03_SIFM/NV05_SIFM (nv01_2d.xml.h:890-984): source SIZE (h << 16 | w),
  * FORMAT (pitch in 0-15), OFFSET through DMA_IMAGE; destination the bound
@@ -773,7 +974,8 @@ static uint32_t sifm_cpp(uint32_t fmt)
 {
     switch (fmt) {
     case 1: case 2: case 7: return 2;
-    case 3: case 4: case 5: case 6: return 4;
+    case 3: case 4: return 4;
+    case 5: case 6: return 2; /* packed YUV: four bytes per two pixels */
     case 8: case 9: return 1;
     default: return 0;
     }
@@ -788,8 +990,11 @@ static int msifm(struct ctx *c, uint32_t mthd, uint32_t data)
     switch (mthd) {
     case 0x180: e = dma_method(c, data, 1); break;
     case 0x184: e = dma_method(c, data, 0); break;
-    case 0x188: case 0x18c: case 0x190: e = is_null(c, data) ? 0 : refuse(c, VFY_EACCES, "SIFM pattern/ROP/beta objects not admitted"); break;
-    case 0x194: case 0x198: {
+    case 0x188: e = object_ref(c, data, G_PATTERN, 1); break;
+    case 0x18c: e = object_ref(c, data, G_ROP, 1); break;
+    case 0x190: e = object_ref(c, data, G_BETA1, 1); break;
+    case 0x194: e = object_ref(c, data, G_BETA4, 1); break;
+    case 0x198: {
         struct nv61_vfy_object *o = object_of(c->s, data);
         int g = o ? group_of(c->v, o->oclass) : G_NONE;
         if (!is_null(c, data) && g != G_SURF2D && g != G_SWZ)
@@ -800,6 +1005,11 @@ static int msifm(struct ctx *c, uint32_t mthd, uint32_t data)
     }
     if (e)
         return e;
+    if ((mthd == 0x104 && data > 1) ||
+        (mthd == 0x300 && !sifm_cpp(data)) ||
+        (mthd == 0x304 && data != 3) || (mthd == 0x2fc && data > 2) ||
+        (mthd == 0x404 && ((data & 0xfefc0000u) || !((data >> 16) & 3) || ((data >> 16) & 3) > 2)))
+        return refuse(c, VFY_EINVAL, "SIFM operation/conversion/filter encoding");
     r[mthd / 4] = data;
     if (mthd == 0x0104)
         return is_null(c, r[0x180 / 4]) ? 0 : inside(c, r[0x180 / 4], 0, 16, "NOTIFY outside its notifier", 0, 0);
@@ -809,16 +1019,22 @@ static int msifm(struct ctx *c, uint32_t mthd, uint32_t data)
     /* source */
     uint32_t sw = r[0x400 / 4] & 0xffff, sh = r[0x400 / 4] >> 16, spitch = r[0x404 / 4] & 0xffff;
     uint32_t scpp = sifm_cpp(r[0x300 / 4]);
-    if (!scpp || (uint64_t)sw * scpp > spitch)
+    /* Packed YUV fetches a complete pair, including at the right edge. */
+    if (!scpp || ((r[0x300 / 4] == 5 || r[0x300 / 4] == 6) && (sw & 1)) ||
+        (uint64_t)sw * scpp > spitch)
         return refuse(c, VFY_EACCES, "SIFM source format or pitch not admitted");
     if (sw && sh && (e = inside(c, r[0x184 / 4], r[0x408 / 4], (uint64_t)sh * spitch, "SIFM source outside its buffer", 0, 0)))
         return e;
     /* destination: the surface bound with SURFACE (NV05) or SURFACE_DST */
-    uint32_t sh_ = r[0x198 / 4] ? r[0x198 / 4] : r[0x194 / 4];
+    uint32_t sh_ = r[0x198 / 4];
     struct nv61_vfy_object *o = object_of(c->s, sh_);
     if (!o || is_null(c, sh_))
         return refuse(c, VFY_EACCES, "SIFM without a destination surface");
     uint32_t cx = r[0x308 / 4] & 0xffff, cy = r[0x308 / 4] >> 16, cw = r[0x30c / 4] & 0xffff, ch = r[0x30c / 4] >> 16;
+    uint32_t ox = r[0x310 / 4] & 0xffff, oy = r[0x310 / 4] >> 16, ow = r[0x314 / 4] & 0xffff, oh = r[0x314 / 4] >> 16;
+    if (((cx | cy | cw | ch | ox | oy | ow | oh) & 0x8000) ||
+        cx + cw > 0x8000 || cy + ch > 0x8000 || ox + ow > 0x8000 || oy + oh > 0x8000)
+        return refuse(c, VFY_EACCES, "SIFM signed coordinates or extents wrap");
     uint32_t dcpp = surf_cpp(o->reg[2]);
     if (!dcpp)
         return refuse(c, VFY_EACCES, "SIFM destination format not admitted");
@@ -845,6 +1061,12 @@ static int bind(struct ctx *c, uint32_t handle)
     int g = o ? group_of(c->v, o->oclass) : G_NONE;
     if (!o || g == G_NONE || g == G_NULL)
         return refuse(c, VFY_EACCES, "bind of an object this channel does not own or whose class has no rules");
+    if (g >= G_BETA1) {
+        uint32_t *h = &s->ddx_object[g - G_BETA1];
+        if (*h && *h != handle)
+            return refuse(c, VFY_EACCES, "a second DDX object of its group on the channel");
+        *h = handle;
+    }
     if (g == G_RANKINE || g == G_CURIE) {
         if (s->has3d && s->obj3d != handle)
             return refuse(c, VFY_EACCES, "a second 3D object on the channel");
@@ -911,7 +1133,8 @@ static int method(struct ctx *c, uint32_t subc, uint32_t mthd, uint32_t data)
      * saw, so every other method there is refused, on any subchannel. */
     if (c->s->prim) {
         int g3 = group_of(c->v, c->s->subc_class[subc]);
-        if ((g3 != G_RANKINE && g3 != G_CURIE) || !vertex_data(mthd))
+        if ((g3 != G_RANKINE && g3 != G_CURIE) ||
+            (!vertex_data(mthd) && mthd != 0x8c0 && mthd != 0x8c4))
             return refuse(c, VFY_EACCES, "method inside VERTEX_BEGIN_END other than vertex data");
     }
     if (!mthd)
@@ -934,6 +1157,8 @@ static int method(struct ctx *c, uint32_t subc, uint32_t mthd, uint32_t data)
     case G_M2MF: return mm2mf(c, mthd, data);
     case G_SURF2D: case G_SWZ: return msurf(c, g, mthd, data);
     case G_SIFM: return msifm(c, mthd, data);
+    case G_BETA1: case G_BETA4: case G_ROP: case G_PATTERN: case G_CLIP: case G_RECT: case G_BLIT: case G_IFC:
+        return mddx(c, g, mthd, data);
     default: return refuse(c, VFY_EACCES, "class has no rules");
     }
 }
@@ -1051,6 +1276,11 @@ void nv61_vfy_remove(struct nv61_vfy *v, uint32_t handle)
         if (v->dmas[i].handle == handle)
             v->dmas[i] = v->dmas[--v->ndmas];
     for (uint32_t i = 0; i < s->nobjects; i++)
+        poison(s->objects[i].reg, handle);
+    for (uint32_t i = 0; i < 8; i++)
+        if (s->ddx_object[i] == handle)
+            s->ddx_object[i] = NV61_VFY_POISON;
+    for (uint32_t i = 0; i < s->nobjects; i++)
         if (s->objects[i].handle == handle)
             s->objects[i] = s->objects[--s->nobjects];
     for (uint32_t i = 0; i < 8; i++)
@@ -1059,10 +1289,17 @@ void nv61_vfy_remove(struct nv61_vfy *v, uint32_t handle)
     poison(s->r3d, handle);
     poison(s->m2mf, handle);
     poison(s->sifm, handle);
-    for (uint32_t i = 0; i < s->nobjects; i++)
-        for (uint32_t k = 0; k < 2; k++)
-            if (s->objects[i].reg[k] == handle)
-                s->objects[i].reg[k] = NV61_VFY_POISON;
+    for (uint32_t i = 0; i < s->nobjects; i++) {
+        struct nv61_vfy_object *o = &s->objects[i];
+        int g = group_of(v, o->oclass);
+        if (g == G_SURF2D || g == G_SWZ) {
+            /* These three slots use the older compact surface layout. */
+            const uint32_t slots[] = { 0, 1, 6 };
+            for (uint32_t k = 0; k < 3; k++)
+                if (o->reg[slots[k]] == handle)
+                    o->reg[slots[k]] = NV61_VFY_POISON;
+        }
+    }
     /* A freed 3D, M2MF, SIFM or surface object retires its group on the
      * channel: the engine state is the channel's context, not the object's,
      * so the hardware keeps it and the shadow keeps it too; a later object

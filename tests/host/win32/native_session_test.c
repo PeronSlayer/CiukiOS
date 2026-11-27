@@ -6,6 +6,9 @@
  * GetTempPath from it. Only the loader and code-page boundaries are fakes.
  * Return values and buffer rules: Microsoft Learn GetWindowsDirectoryA,
  * GetSystemDirectoryA, GetTempPathA, ExpandEnvironmentStringsA.
+ * fx-instexit round 2 (lead decision 1, 2026-11-27): TMP, TEMP and
+ * GetTempPath of a native-layout logon session are Windows 98's
+ * C:\WINDOWS\TEMP (Resource Kit chapters 5 and 7).
  * SPDX-License-Identifier: GPL-2.0-only */
 #include <w32/kernel32.h>
 #include <w32/ldr.h>
@@ -158,17 +161,24 @@ int main(void)
         expands("%APPDATA%", "C:\\CiukiOS\\Users\\CiukiUser\\AppData\\Roaming");
         expands("%LOCALAPPDATA%", "C:\\CiukiOS\\Users\\CiukiUser\\AppData\\Local");
         expands("%ALLUSERSPROFILE%\\Desktop", "C:\\CiukiOS\\Shared\\Desktop");
-        expands("%TEMP%", "C:\\CiukiOS\\Users\\CiukiUser\\AppData\\Local\\Temp");
-        expands("%TMP%", "C:\\CiukiOS\\Users\\CiukiUser\\AppData\\Local\\Temp");
+        /* fx-instexit round 2: TMP and TEMP are the Windows 98 value (Resource
+         * Kit chapter 5, "tmp=c:\windows\temp temp=c:\windows\temp"); the
+         * kernel's session view shows the user's private Temp at that name. */
+        expands("%TEMP%", "C:\\WINDOWS\\TEMP");
+        expands("%TMP%", "C:\\WINDOWS\\TEMP");
+        expands("%tmp%\\~SETUP.TMP", "C:\\WINDOWS\\TEMP\\~SETUP.TMP");
         expands("%HOMEDRIVE%%HOMEPATH%", "C:\\CiukiOS\\Users\\CiukiUser");
         expands("%COMSPEC% /C", "C:\\WINDOWS\\COMMAND\\COMMAND.COM /C");
         expands("%NoSuchName%", "%NoSuchName%");
         directories();
-        /* GetTempPath: the private Temp with a trailing backslash; the
-         * length excludes the terminator, a short buffer gets length+1. */
-        static const char temp[] = "C:\\CiukiOS\\Users\\CiukiUser\\AppData\\Local\\Temp\\";
-        directories_exist("C:\\CiukiOS\\Users\\CiukiUser\\AppData\\Local\\Temp", 0);
-        CHECK(GetTempPathA(sizeof(a), a) == sizeof(temp) - 1 && !strcmp(a, temp));
+        /* GetTempPath: Windows 98's C:\WINDOWS\TEMP\ (16 characters, as
+         * shellaudit.exe expects of Windows 98 SE) with a trailing backslash;
+         * the length excludes the terminator, a short buffer gets length+1.
+         * Only that name exists here: the answer never depends on the long
+         * spelling of the private Temp. */
+        static const char temp[] = "C:\\WINDOWS\\TEMP\\";
+        directories_exist("C:\\WINDOWS\\TEMP", 0);
+        CHECK(GetTempPathA(sizeof(a), a) == 16 && sizeof(temp) - 1 == 16 && !strcmp(a, temp));
         CHECK(GetTempPathA(sizeof(temp) - 1, a) == sizeof(temp) && GetTempPathA(0, 0) == sizeof(temp));
         CHECK(GetTempPathW(400, w) == sizeof(temp) - 1 && wide_is(w, temp) && GetTempPathW(4, w) == sizeof(temp));
         CHECK(GetEnvironmentVariableA("winbootdir", a, sizeof(a)) == 10 && !strcmp(a, "C:\\WINDOWS"));
@@ -176,8 +186,42 @@ int main(void)
          *    that built a short block): identical answers. */
         if (!pass) session("USERPROFILE=C:\\CiukiOS\\Users\\CiukiUser\0\0");
     }
+    /* 2b. fx-instexit round 2: which values become C:\WINDOWS\TEMP. The
+     *     native spelling of this session's private Temp does, whatever
+     *     the case of the key or of the path, with or without a final
+     *     slash, for TMP and TEMP each on its own. */
+    session("USERPROFILE=/CiukiOS/Users/CiukiUser\0tmp=/ciukios/users/CIUKIUSER/appdata/local/temp/\0"
+            "Temp=/CiukiOS/Users/CiukiUser/AppData/Local/Temp\0TMPDIR=/CiukiOS/Users/CiukiUser/AppData/Local/Temp\0\0");
+    expands("%TMP%|%TEMP%", "C:\\WINDOWS\\TEMP|C:\\WINDOWS\\TEMP");
+    CHECK(GetEnvironmentVariableA("tmp", a, sizeof(a)) == 15 && !strcmp(a, "C:\\WINDOWS\\TEMP"));
+    /*     TMPDIR is the native programs' name, not a Windows one: it keeps
+     *     the DOS spelling of the private Temp, as before. */
+    expands("%TMPDIR%", "C:\\CiukiOS\\Users\\CiukiUser\\AppData\\Local\\Temp");
+    directories_exist("C:\\WINDOWS\\TEMP", "C:\\CiukiOS\\Users\\CiukiUser\\AppData\\Local\\Temp");
+    CHECK(GetTempPathA(sizeof(a), a) == 16 && !strcmp(a, "C:\\WINDOWS\\TEMP\\"));
+    /*     Any other inherited value wins and is DOS-spelled as before: a
+     *     directory of the user's choice, a folder below the private Temp,
+     *     another account's Temp (this session's view does not show it). */
+    session("USERPROFILE=/CiukiOS/Users/CiukiUser\0TMP=/Data/Scratch\0"
+            "TEMP=/CiukiOS/Users/CiukiUser/AppData/Local/Temp/Setup\0\0");
+    expands("%TMP%|%TEMP%", "C:\\Data\\Scratch|C:\\CiukiOS\\Users\\CiukiUser\\AppData\\Local\\Temp\\Setup");
+    directories_exist("C:\\Data\\Scratch", 0);
+    CHECK(GetTempPathA(sizeof(a), a) == 16 && !strcmp(a, "C:\\Data\\Scratch\\"));
+    session("USERPROFILE=/CiukiOS/Users/CiukiUser\0TMP=/CiukiOS/Users/Other/AppData/Local/Temp\0"
+            "TEMP=/CiukiOS/Users/CiukiUserX/AppData/Local/Temp\0\0");
+    expands("%TMP%|%TEMP%", "C:\\CiukiOS\\Users\\Other\\AppData\\Local\\Temp|"
+                            "C:\\CiukiOS\\Users\\CiukiUserX\\AppData\\Local\\Temp");
+    /*     A Win32 parent's own block is never rewritten (CreateProcess hands
+     *     lpEnvironment to the child as it is): its long spelling of the
+     *     same folder stays, and one absent name still gets the default. */
+    session("USERPROFILE=C:\\CiukiOS\\Users\\CiukiUser\0TEMP=C:\\CiukiOS\\Users\\CiukiUser\\AppData\\Local\\Temp\0\0");
+    expands("%TEMP%|%TMP%", "C:\\CiukiOS\\Users\\CiukiUser\\AppData\\Local\\Temp|C:\\WINDOWS\\TEMP");
+    directories_exist("C:\\WINDOWS\\TEMP", "C:\\CiukiOS\\Users\\CiukiUser\\AppData\\Local\\Temp");
+    CHECK(GetTempPathA(sizeof(a), a) == 16 && !strcmp(a, "C:\\WINDOWS\\TEMP\\"));   /* TMP first */
     /* 3. Layout 0: nothing is added, the names stay unexpanded as before,
-     *    the directory APIs and the profile Temp are unchanged. */
+     *    the directory APIs and the profile Temp are unchanged (that layout
+     *    has no session view of C:\WINDOWS\TEMP: the private spelling stays,
+     *    also for a TMP/TEMP the kernel launch supplies). */
     session("USERPROFILE=/Windows/Profiles/u00000003\0\0");
     expands("%USERPROFILE%", "C:\\Windows\\Profiles\\u00000003");
     expands("%windir%;%ProgramFiles%;%APPDATA%;%ALLUSERSPROFILE%", "%windir%;%ProgramFiles%;%APPDATA%;%ALLUSERSPROFILE%");
@@ -185,6 +229,11 @@ int main(void)
     directories();
     directories_exist("C:\\Windows\\Profiles\\u00000003\\Local Settings\\Temp", 0);
     CHECK(GetTempPathA(sizeof(a), a) == 50 && !strcmp(a, "C:\\Windows\\Profiles\\u00000003\\Local Settings\\Temp\\"));
+    session("USERPROFILE=/Windows/Profiles/u00000003\0TEMP=/Windows/Profiles/u00000003/Local Settings/Temp\0"
+            "TMP=/Windows/Profiles/u00000003/Local Settings/Temp\0\0");
+    expands("%TMP%|%TEMP%", "C:\\Windows\\Profiles\\u00000003\\Local Settings\\Temp|"
+                            "C:\\Windows\\Profiles\\u00000003\\Local Settings\\Temp");
+    CHECK(GetTempPathA(sizeof(a), a) == 50);
     /* 4. fx-inst-shellreboot, Windows 95/98 GetTempPath (Platform SDK Remarks):
      *    TMP when it names an existing directory, else TEMP, else the current
      *    directory; never USERPROFILE or the Windows directory (those are

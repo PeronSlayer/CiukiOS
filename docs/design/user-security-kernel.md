@@ -1172,6 +1172,60 @@ must hold an actual endpoint/subject reference across asynchronous work;
 QUERY_PEER's copied answer alone is not a revocation-proof authorization lease.
 Sec-k01 provides retained-subject primitives; later brokers use them.
 
+**fx-instexit round 3 amendment (2026-11-27; design review
+`build/codex/instexit-channel-review.md`, findings P2-1 and P2-2), to the
+subject-exit rule above ("or with the subject's exit"), for ends of anonymous
+pipes (`CIUKI_CHANNEL_PIPE`) only.** Windows keeps a pipe while any process
+has a handle to it, and a duplicated or inherited handle is the same object
+as its creator's: "An anonymous pipe exists until all pipe handles, both read
+and write, have been closed" ([Anonymous Pipe Operations](https://learn.microsoft.com/en-us/windows/win32/ipc/anonymous-pipe-operations));
+"A duplicated or inherited handle is a unique value, but it refers to the
+same object as the original handle" ([Handle Inheritance](https://learn.microsoft.com/en-us/windows/win32/sysinfo/handle-inheritance)).
+The end of the process that created the pipe closes that process's handles
+and nothing else.
+
+1. A side of an anonymous pipe is **held** while one of these exists, each
+   for the credential the side is bound to (the whole 64-byte credential,
+   session id included):
+   - a descriptor of the end in another live process with that credential
+     (inherited at spawn, or received as a channel attachment);
+   - the end queued as a channel attachment on an endpoint that can still
+     receive it: open, not revoked, bound subject live. The send admitted it
+     only towards an endpoint bound to the end's own credential
+     (`execution-abi.md`, fx-instexit amendment);
+   - the end retained by a send that still waits for queue space, while the
+     sending process is live and not stopping.
+2. **Exit.** The bound subject's exit does not revoke a held side. The side
+   stays bound to the ended subject: every read, write, inheritance and
+   kernel use still requires a live caller with exactly that credential, so
+   the exit transfers nothing to another credential or session and widens
+   no right. No later close revokes the side (no holder is its bound
+   subject); it closes at its last release, and the other side then sees the
+   end of file or EPIPE as for any closed pipe.
+3. **Revocation kept.** A side that nothing in (1) holds is revoked at the
+   exit as before. A process with another credential, a process that is
+   stopping, and every member of a session that is CLOSING (not live) are no
+   holders, so logoff step 3 and the end of a REMOTE session revoke as
+   before. Message endpoints, whose peer identity is one process, and
+   service links are revoked at the subject's exit as before. Named pipes and
+   mailslots are not on the subject-exit list and are unchanged.
+4. **Close.** The close rule (sec-wire above) uses the same holders. A send
+   that waits for queue space therefore holds its attached ends against a
+   close of the sender's last descriptor, from before it retains the first
+   end until the message is queued (the queue holds them) or the send is
+   given up (signal, peer gone, sender stopping). When it is given up, an end
+   its process holds through no descriptor any more is closed by the close
+   rule at that moment: the held-back close takes effect.
+
+Pipe sides handed to a remote shell by `proc_spawn_remote` are bound to that
+shell (`channel_endpoint_handoff`), so (2) applies to them too: the shell's
+children of the same REMOTE credential keep their standard handles after the
+shell ends, until they close them or the REMOTE session ends.
+Code: `src/kernel/proc/channel.c` `channel_end_held`, `channel_end_closed`,
+`channel_security_revoke`, `pending_sends`. Host tests:
+`tests/host/proc/pipe_test.c` `pipe_attachment_waits`, `pipe_creator_exit`;
+record: [fx-instexit validation](../validation/fx-instexit.md), Round 3.
+
 Privilege-family denial is EPERM before target-dependent side effects;
 object/profile/target-scope denial EACCES, absent permitted pid/session ESRCH,
 invalid fd EBADF, malformed record/flags EINVAL, unsupported version
@@ -1732,8 +1786,8 @@ not a statement that credentials already exist.
 | 60 CIUKI_SYS_PRESENT | Exclusive owner-bound display/input fd. | own-session compositor/grant owner; SYSTEM secure UI; no admin bypass of ownership | src/kernel/include/ciuki/abi.h:729; src/kernel/proc/syscalls_desktop.c:80; docs/design/execution-abi.md:1393 |
 | 61 CIUKI_SYS_INPUT_READ | Exclusive owner-bound display/input fd. | own-session compositor/grant owner; SYSTEM secure UI; no admin bypass of ownership | src/kernel/include/ciuki/abi.h:730; src/kernel/proc/syscalls_desktop.c:80; docs/design/execution-abi.md:1393 |
 | 62 CIUKI_SYS_CHANNEL_PAIR | Owned endpoints; copied surface attachments; hints require input grant. | own-session; cross-session links only explicit SYSTEM broker endpoints | src/kernel/include/ciuki/abi.h:731; src/kernel/proc/syscalls_desktop.c:96; docs/design/execution-abi.md:554 |
-| 63 CIUKI_SYS_CHANNEL_SEND | Owned endpoints; copied surface attachments; hints require input grant. | own-session; cross-session links only explicit SYSTEM broker endpoints | src/kernel/include/ciuki/abi.h:732; src/kernel/proc/syscalls_desktop.c:96; docs/design/execution-abi.md:554 |
-| 64 CIUKI_SYS_CHANNEL_RECV | Owned endpoints; copied surface attachments; hints require input grant. | own-session; cross-session links only explicit SYSTEM broker endpoints | src/kernel/include/ciuki/abi.h:733; src/kernel/proc/syscalls_desktop.c:96; docs/design/execution-abi.md:554 |
+| 63 CIUKI_SYS_CHANNEL_SEND | Owned endpoints; copied surface attachments and, towards the same credential, ends of anonymous pipes (fx-instexit, execution-abi.md amendment); hints require input grant. | own-session; cross-session links only explicit SYSTEM broker endpoints | src/kernel/include/ciuki/abi.h:732; src/kernel/proc/syscalls_desktop.c:96; docs/design/execution-abi.md:554 |
+| 64 CIUKI_SYS_CHANNEL_RECV | Owned endpoints; copied surface attachments and, towards the same credential, ends of anonymous pipes (fx-instexit, execution-abi.md amendment); hints require input grant. | own-session; cross-session links only explicit SYSTEM broker endpoints | src/kernel/include/ciuki/abi.h:733; src/kernel/proc/syscalls_desktop.c:96; docs/design/execution-abi.md:554 |
 | 65 CIUKI_SYS_THREAD_JOIN | Own process/thread/address space; native personality restrictions. | own-session; self, no credential changes | src/kernel/include/ciuki/abi.h:734; src/kernel/proc/syscalls_proc.c:286 |
 | 66 CIUKI_SYS_THREAD_DETACH | Own process/thread/address space; native personality restrictions. | own-session; self, no credential changes | src/kernel/include/ciuki/abi.h:735; src/kernel/proc/syscalls_proc.c:286 |
 | 67 CIUKI_SYS_DISPLAY_INFO | Exclusive owner-bound display/input fd. | own-session compositor/grant owner; SYSTEM secure UI; no admin bypass of ownership | src/kernel/include/ciuki/abi.h:736; src/kernel/proc/syscalls_desktop.c:80; docs/design/execution-abi.md:1393 |

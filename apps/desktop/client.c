@@ -31,6 +31,21 @@ void desk_console_bridge_completed(struct desktop *, uint32_t token, int result)
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include "thread_input.h"
+static void thread_input_publish(struct desktop *d,const uint8_t *changed,uint32_t skip)
+{
+    if(!d->thread_inputs)return;
+    for(unsigned i=0;i<CIUKI_THREAD_MAX;i++) {
+        struct ciuki_user_input q=d->thread_inputs->queue[i].state;
+        unsigned peer=d->thread_inputs->queue[i].anchor;
+        if(!q.tid || q.tid==skip || (changed && !changed[i]) || !peer || peer>DESK_CLIENTS)continue;
+        if(d->clients[peer-1].channel<0 || !d->clients[peer-1].hello)continue;
+        q.action=CIUKI_USER_INPUT_GET;q.mask=0;q.peer_tid=0;
+        struct ciuki_message event;
+        desk_v3_message(&event,DESK_V3_THREAD_INPUT,sizeof(q),0,0,0);
+        memcpy(event.data+16,&q,sizeof(q));desk_queue(d,(int)peer-1,&event);
+    }
+}
 #include "l10n.h"   /* fx-l10n */
 extern int unlink(const char *);
 extern void desk_clip_receive(struct desktop *, int, const struct ciuki_message *, const struct desk_packet *) __attribute__((weak));
@@ -771,6 +786,13 @@ void desk_drop_client(struct desktop *d, int i)
     /* fx-gap61 w32r4: a connection's hot keys go with it. */
     if (!c->v3_peer)
         for (unsigned k=0;k<DESK_HOTKEYS;k++) if (d->win32_hotkeys[k].anchor==i+1) memset(&d->win32_hotkeys[k],0,sizeof(d->win32_hotkeys[k]));
+    if (!c->v3_peer && d->thread_inputs) {
+        desk_ti_drop(d->thread_inputs,(uint32_t)i+1);
+        thread_input_publish(d,NULL,0);
+        unsigned k=0;
+        while(k<CIUKI_THREAD_MAX && !d->thread_inputs->queue[k].state.tid)k++;
+        if(k==CIUKI_THREAD_MAX){free(d->thread_inputs);d->thread_inputs=NULL;}
+    }
     /* fx-aboutui: a connection that goes is not told that the About window closed. */
     if (!c->v3_peer && d->sh.about_wait_peer==(unsigned)i+1) d->sh.about_wait_peer=0;
     /* fx-owned-dialogs: the owned windows of a native (v2) connection share
@@ -933,7 +955,7 @@ static int v3_is_droppable(const struct ciuki_message *m)
 }
 static int v3_is_edge(const struct ciuki_message *m)
 {
-    return m->data[1]==DESK_BUTTON || m->data[1]==DESK_KEY;
+    return m->data[1]==DESK_BUTTON || m->data[1]==DESK_KEY || m->data[1]==DESK_V3_THREAD_EVENT;
 }
 static int32_t v3_sum(int32_t a, int32_t b)
 {
@@ -1048,7 +1070,7 @@ static void v3_busy_verdict(struct desktop *d, int pi)
 static int v3_is_input(const struct ciuki_message *m)
 {
     unsigned op=m->data[1];
-    return op==DESK_MOTION || op==DESK_V3_RELATIVE_EVENT || op==DESK_BUTTON || op==DESK_KEY;
+    return op==DESK_MOTION || op==DESK_V3_RELATIVE_EVENT || op==DESK_BUTTON || op==DESK_KEY || op==DESK_V3_THREAD_EVENT;
 }
 static int v3_over_has_input(const struct desk_client *p)
 {
@@ -1096,6 +1118,8 @@ static void v3_check_silent(struct desktop *d, int pi)
  * after which the program releases what it holds (user32 input.c). */
 static int key_payload(const struct ciuki_message *m)
 {
+    if(m->data[0]==DESK_V3_VERSION && m->data[1]==DESK_V3_THREAD_EVENT)
+        return m->length==16+sizeof(struct ciuki_user_input_event) ? 32 : -1;
     if (m->data[1]!=DESK_KEY) return -1;
     if (m->data[0]==DESK_V3_VERSION) return m->length==56 ? 16 : -1;
     return m->length==44 ? 4 : -1;
@@ -1104,6 +1128,8 @@ static uint32_t key_field(const struct ciuki_message *m, int base, unsigned offs
 { return desk_get32(m->data+base+offset); }   /* 12 type, 24 code, 28 value, 32 value2 */
 static int key_same_window(const struct ciuki_message *a, const struct ciuki_message *b)
 {
+    if(a->data[1]==DESK_V3_THREAD_EVENT || b->data[1]==DESK_V3_THREAD_EVENT)
+        return a->data[1]==b->data[1] && desk_get32(a->data+24)==desk_get32(b->data+24) && desk_get32(a->data+28)==desk_get32(b->data+28);
     int v3=a->data[0]==DESK_V3_VERSION;
     if (v3!=(b->data[0]==DESK_V3_VERSION)) return 0;
     if (v3) return desk_get32(a->data+8)==desk_get32(b->data+8) && desk_get32(a->data+12)==desk_get32(b->data+12);
@@ -1167,6 +1193,8 @@ static int key_window(struct desktop *d, int pi, const struct ciuki_message *wir
     if (wire->data[0]!=DESK_V3_VERSION) return pi;
     for (int k=0;k<DESK_CLIENTS;k++) {
         const struct desk_client *w=&d->clients[k];
+        if(wire->data[1]==DESK_V3_THREAD_EVENT && (k==pi || w->v3_peer==(unsigned)pi+1) && w->channel>=0 &&
+           w->v3_win32_tid==desk_get32(wire->data+24))return k;
         if ((k==pi || w->v3_peer==(unsigned)pi+1) && w->channel>=0 &&
             w->v3_id==desk_get32(wire->data+8) && w->v3_generation==desk_get32(wire->data+12)) return k;
     }
@@ -3992,6 +4020,10 @@ void desk_shell_enable(struct desktop *d)
     d->sh.autoplay.workspace=ap_workspace_create();
     /* desktop.c loads desktop.cfg first; otherwise the built-in defaults. */
     if (!d->sh.cfg.theme[0]) desk_shell_reset(d);
+    /* The automated crash-isolation gate scripts specify pixel distances at neutral
+     * speed. Use an explicit linear pointer profile in that runtime session,
+     * shared by the guest and host replay. Normal sessions keep acceleration. */
+    if (d->sh.gate) d->sh.cfg.mouse_acceleration=0;
     desk_shell_prepare_icons(d);
     d->sh.icon_selected = d->sh.click_icon = -1;
     d->sh.web_press_icon = d->sh.web_point_icon = -1;   /* fx-explorer */
@@ -5130,6 +5162,8 @@ int desk_ide_launch(struct desktop *d,const char *path)
  * the Run and Games messages, AutoPlay's message, else a notification. */
 void desk_launch_completed(struct desktop *d, const struct desk_launch_request *r, const char *name, int result)
 {
+    if(desk_logon_launched)desk_logon_launched(d,r,name,result);
+    if(r->origin==DESK_LAUNCH_LOGON)return;
     /* fx-xprocwin round 2: a queued launch started a process of the foreground. */
     if (result>0 && r->fg_grant) desk_fg_grant(d,(uint32_t)result);
     /* Ownership survives the requester: clean failed spawn stages before
@@ -6291,6 +6325,9 @@ void desk_end_task_choice(struct desktop *d, int end)
  * All parsing is byte based; channel sender_pid remains the sole PID authority. */
 static void v3_reply(struct desktop *d, int peer, const struct desk_packet *p, int error)
 {
+    /* fx-instmore: zero-token notifications have no waiter. Painting while
+     * an installer unpacks must not fill its channel with unread RESULTs. */
+    if (!p->request) return;
     struct ciuki_message m;
     desk_v3_message(&m,DESK_V3_RESULT,8,p->request,p->window_id,p->generation);
     desk_put32(m.data+16,p->opcode); desk_put32(m.data+20,(uint32_t)error);
@@ -7553,6 +7590,35 @@ int desk_v3_receive(struct desktop *d, int peer, const struct ciuki_message *m)
         if(p.request)v3_reply(d,peer,&p,error);
         return error;
     }
+    if(p.opcode==DESK_V3_THREAD_INPUT && !id && !generation) {
+        int error=0;
+        uint8_t changed[CIUKI_THREAD_MAX]={0};
+        unsigned action=p.thread_input.action;
+        if(!d->thread_inputs && p.thread_input.action==CIUKI_USER_INPUT_REGISTER)
+            d->thread_inputs=calloc(1,sizeof(*d->thread_inputs));
+        if(!d->thread_inputs)error=-ENOMEM;
+        else {
+            unsigned a=desk_ti_find(d->thread_inputs,p.thread_input.tid),b=desk_ti_find(d->thread_inputs,p.thread_input.peer_tid);
+            uint32_t ga=a<CIUKI_THREAD_MAX ? d->thread_inputs->queue[a].state.group : 0;
+            uint32_t gb=b<CIUKI_THREAD_MAX ? d->thread_inputs->queue[b].state.group : 0;
+            if(action==CIUKI_USER_INPUT_SET || action==CIUKI_USER_INPUT_ATTACH || action==CIUKI_USER_INPUT_DETACH || action==CIUKI_USER_INPUT_REMOVE)
+                for(unsigned k=0;k<CIUKI_THREAD_MAX;k++)changed[k]=
+                    d->thread_inputs->queue[k].state.group==ga || (action==CIUKI_USER_INPUT_ATTACH && d->thread_inputs->queue[k].state.group==gb);
+            error=desk_ti_request(d->thread_inputs,anchor->pid,m->sender_tid,(uint32_t)peer+1,&p.thread_input);
+        }
+        if(!error && p.thread_input.action!=CIUKI_USER_INPUT_REMOVE) {
+            struct ciuki_message answer;
+            desk_v3_message(&answer,DESK_V3_THREAD_INPUT,sizeof(p.thread_input),p.request,0,0);
+            memcpy(answer.data+16,&p.thread_input,sizeof(p.thread_input));desk_queue(d,peer,&answer);
+        }
+        if(!error) {
+            unsigned target=desk_ti_find(d->thread_inputs,p.thread_input.tid);
+            uint32_t skip=target<CIUKI_THREAD_MAX && d->thread_inputs->queue[target].anchor==(uint32_t)peer+1 ? p.thread_input.tid : 0;
+            thread_input_publish(d,changed,skip);
+        }
+        if(p.request)v3_reply(d,peer,&p,error);
+        return error;
+    }
     if(p.opcode==DESK_REGIONAL && !id && !generation) {
         int error=regional_setting(d,&p);
         if(p.request)v3_reply(d,peer,&p,error);
@@ -7588,7 +7654,7 @@ int desk_v3_receive(struct desktop *d, int peer, const struct ciuki_message *m)
     }
     if(p.opcode==DESK_V3_FOREGROUND && !id && !generation) {   /* fx-xprocwin round 2 */
         int error=desk_fg_request(d,peer,p.index,p.values[0],p.flags,p.values[1]);
-        fg_state(d,peer,p.request);
+        if (p.request) fg_state(d,peer,p.request);
         v3_reply(d,peer,&p,error);
         return error;
     }
@@ -7618,7 +7684,8 @@ int desk_v3_receive(struct desktop *d, int peer, const struct ciuki_message *m)
     }
     if (p.opcode==DESK_V3_CLIPBOARD && desk_clip_receive) { desk_clip_receive(d,peer,m,&p); return 0; }
     int error=0;
-    if (!p.request && p.opcode!=DESK_PONG) error=-EINVAL;
+    if (!p.request && p.opcode!=DESK_PONG && p.opcode!=DESK_DAMAGE &&
+        p.opcode!=DESK_SCROLL && p.opcode!=DESK_TEXT_CARET && p.opcode!=DESK_V3_SOUND) error=-EINVAL;
     if (p.opcode==DESK_CREATE_WINDOW && !error) {
         unsigned web_slot=0;
         if(p.style&DESK_V3_DESKTOP) {

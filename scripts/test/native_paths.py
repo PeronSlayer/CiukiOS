@@ -115,18 +115,31 @@ class Layout:
             raise ValueError('session view needs a profile: ' + path)
         return resolved
 
-    def logical_spellings(self, path):
+    def logical_spellings(self, path, profile=None):
         """Usable logical aliases of a physical path, for offline evidence.
         Check each inverse against forward resolution: an overridden child
         view must not invent an alias for a different object.
+
+        fx-instexit: with `profile` (a committed profile root) the aliases
+        that account's session reaches through its session-scope views are
+        included (C:\\WINDOWS\\TEMP\\x for <profile>/AppData/Local/Temp/x), the
+        spellings a program of that session used. acc-installer-restart
+        b934bd87: the absence patterns over C:\\WINDOWS\\TEMP could match no
+        file of the user's own Temp, so they passed whatever was left there.
         """
         result = {path}
         if self.layout:
             for source, target, scope in self.rows:
-                if scope != views().MACHINE or not views().inside(path, target):
+                if scope == views().SESSION_SCOPE:
+                    if profile is None:
+                        continue
+                    target = target.replace('{profile}', profile)
+                elif scope != views().MACHINE:
+                    continue
+                if not views().inside(path, target):
                     continue
                 candidate = source + path[len(target):]
-                if self.physical(candidate).casefold() == path.casefold():
+                if self.physical(candidate, profile if scope == views().SESSION_SCOPE else None).casefold() == path.casefold():
                     result.add(candidate)
         return result
 

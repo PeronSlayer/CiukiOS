@@ -2857,6 +2857,14 @@ records keep the version 2 fields unchanged.
 #define CIUKI_NETWORK_LOGON_CLIENT 1u
 #define CIUKI_NETWORK_LOGON_DOMAIN 1u
 #define CIUKI_NETWORK_LOGON_RESTORE 2u
+```
+
+fx-netgaps: opt-in system policies; absent bits preserve local fallback
+and asynchronous NETLOGON scripts. Persisted with the v2 client options.
+
+```c
+#define CIUKI_NETWORK_LOGON_REQUIRE 4u
+#define CIUKI_NETWORK_LOGON_SYNC 8u
 struct ciuki_network_admin2 {
     struct ciuki_network_admin head;
     uint32_t sharing_bindings;
@@ -2928,6 +2936,51 @@ struct ciuki_network_mapping {
     char user[128];
     char domain[128];
     char password[128];
+};
+```
+
+ACCOUNT prepares only after local authentication, on its worker. LOGON
+binds that attempt to the verified new session before launching programs.
+Queries/reads/finish/prompt are confined to the caller's own live session.
+Secrets are input-only, never returned, persisted or placed in diagnostics.
+PREPARE returns validation state even on network failure; REQUIRE refuses
+the local outcome in ACCOUNT. BIND consumes one pending attempt. READ is
+bounded script data from the validating controller, never a client path.
+FINISH releases script bytes and the synchronous activation fence.
+
+```c
+#define NET_LOGON_CONTROL 0x4308u
+#define CIUKI_NETWORK_LOGON_PREPARE 1u
+#define CIUKI_NETWORK_LOGON_BIND 2u
+#define CIUKI_NETWORK_LOGON_QUERY 3u
+#define CIUKI_NETWORK_LOGON_READ 4u
+#define CIUKI_NETWORK_LOGON_FINISH 5u
+#define CIUKI_NETWORK_LOGON_CANCEL 6u
+#define CIUKI_NETWORK_LOGON_PROMPT 7u
+#define CIUKI_NETWORK_LOGON_NONE 0u
+#define CIUKI_NETWORK_LOGON_VALIDATED 1u
+#define CIUKI_NETWORK_LOGON_PASSWORD 2u
+#define CIUKI_NETWORK_LOGON_UNAVAILABLE 3u
+#define CIUKI_NETWORK_LOGON_SCRIPT_MAX 65536u
+struct ciuki_network_logon {
+    uint32_t version;
+    uint32_t size;
+    uint32_t operation;
+    uint32_t uid;
+    uint32_t session;
+    uint32_t attempt_lo;
+    uint32_t attempt_hi;
+    uint32_t flags;
+    uint32_t state;
+    int32_t error;
+    uint32_t offset;
+    uint32_t length;
+    uint32_t total;
+    char controller[256];
+    char user[128];
+    char password[512];
+    char script[260];
+    uint8_t data[1024];
 };
 #define CIUKI_DRIVER_PACK_VERSION 1u
 ```
@@ -4606,7 +4659,78 @@ retains its ownership across START/STOP until RELEASE or last close.
 ```c
 #define AUDIO_CAPTURE_ACQUIRE 0x410eu
 #define AUDIO_CAPTURE_RELEASE 0x410fu
+```
+
+Desktop-owned Win32 input queues; connection-scoped v3 payload.
+
+```c
+#define CIUKI_USER_INPUT_VERSION 1u
+#define CIUKI_USER_INPUT_REGISTER 1u
+#define CIUKI_USER_INPUT_GET 2u
+#define CIUKI_USER_INPUT_SET 3u
+#define CIUKI_USER_INPUT_ATTACH 4u
+#define CIUKI_USER_INPUT_DETACH 5u
+#define CIUKI_USER_INPUT_REMOVE 6u
+#define CIUKI_USER_INPUT_CHECK 7u
+#define CIUKI_USER_INPUT_FOCUS 1u
+#define CIUKI_USER_INPUT_ACTIVE 2u
+#define CIUKI_USER_INPUT_CAPTURE 4u
+#define CIUKI_USER_INPUT_KEYS 8u
+struct ciuki_user_input {
+    uint32_t version;
+    uint32_t size;
+    uint32_t action;
+    uint32_t tid;
+    uint32_t peer_tid;
+    uint32_t mask;
+    uint32_t group;
+    uint32_t focus;
+    uint32_t focus_tid;
+    uint32_t active;
+    uint32_t active_tid;
+    uint32_t capture;
+    uint32_t capture_tid;
+    uint32_t background;
+    uint8_t keys[64];
+```
+
+four keys/byte: toggle, down, then next key
+
+```c
+};
+
 #define AUDIO_MIDI_WRITE 0x4110u
+#define MIXER_MIDI_INPUT 0x4211u
+```
+
+/dev/mixer, ciuki_midi_input; independent RX ownership
+
+```c
+#define CIUKI_MIDI_INPUT_ENUM 1u
+#define CIUKI_MIDI_INPUT_OPEN 2u
+#define CIUKI_MIDI_INPUT_READ 3u
+#define CIUKI_MIDI_INPUT_CLOSE 4u
+#define CIUKI_MIDI_INPUT_START 5u
+#define CIUKI_MIDI_INPUT_STOP 6u
+struct ciuki_midi_input {
+    uint32_t version;
+    uint32_t size;
+    uint32_t action;
+    uint32_t device;
+```
+
+ENUM: zero-based ordinal in; physical slot+1 out
+
+```c
+uint32_t count;
+```
+
+READ: bytes returned, at most 128
+
+```c
+uint8_t data[128];
+    uint32_t reserved;
+};
 ```
 
 fx-midisf: one system MIDI synthesizer ("CiukiOS Wavetable Synth").
@@ -9797,6 +9921,19 @@ uint8_t data[256];
 
 ```c
 };
+```
+
+Desktop-to-USER input for a focused member of an attachment group.
+
+```c
+struct ciuki_user_input_event {
+    uint32_t version;
+    uint32_t size;
+    uint32_t tid;
+    uint32_t focus;
+    struct ciuki_input_event event;
+};
+
 
 struct ciuki_pthread_mutex {
     uint32_t words[8];
@@ -12607,7 +12744,8 @@ activation), otherwise the window's taskbar button flashes.
 fx-xprocwin round 3: 8 menu mode, value 1 when the program enters a menu
 loop (its menu bar, the system menu or TrackPopupMenu), 0 when it leaves
 it, hwnd = the menu's owner window: SetForegroundWindow's "No menus are
-active" covers programs' own menus. USER does not wait for this answer.
+active" covers programs' own menus. MENU alone may carry token zero,
+a one-way notice with no foreground snapshot or RESULT (du3_notify).
 RESULT 0, -EACCES (the caller may not set the foreground, or does not hold
 the lock it releases) or -EINVAL (no such process or window: Windows'
 ERROR_INVALID_PARAMETER). Before the
@@ -12617,6 +12755,18 @@ count, flags (bit 0: the lock is held).
 
 ```c
 #define DESK_V3_FOREGROUND 131u
+#define DESK_V3_THREAD_INPUT 135u
+```
+
+connection scope, ciuki_user_input, reply before RESULT
+
+```c
+#define DESK_V3_THREAD_EVENT 136u
+```
+
+server to queue, ciuki_user_input_event, in channel order
+
+```c
 #define DESK_FG_LOCK 1u
 #define DESK_FG_UNLOCK 2u
 #define DESK_FG_ALLOW 3u
@@ -13880,6 +14030,7 @@ uint32_t access_event[7];
 fx-deskaccel SCROLL: x, y, width, height carry its rectangle
 
 ```c
+struct ciuki_user_input thread_input;
 };
 int desk_utf8_valid(const uint8_t *, unsigned);
 ```
@@ -19584,6 +19735,15 @@ transport transfers a reference. Payload is the documented byte encoding.
 ```c
 uint32_t du3_request(struct du3_connection *, unsigned opcode, uint32_t window,
                      uint32_t generation, const void *payload, unsigned bytes, int fd);
+```
+
+One-way DAMAGE, SCROLL, TEXT_CARET, SOUND, ACCESS_PUBLISH or foreground
+MENU notice. Zero token, no RESULT, no fd; 0 sent, -1 errno. Does not
+retrieve input or acknowledge UI progress. Other operations are refused.
+
+```c
+int du3_notify(struct du3_connection *, unsigned opcode, uint32_t window,
+               uint32_t generation, const void *payload, unsigned bytes);
 ```
 
 1 event, 0 clean EOF, -1 errno (including EAGAIN); no implicit PONG.
