@@ -4659,3 +4659,93 @@ on the production queue (`tests/host/com_test.c`
   unavailable; resources retained." and "RX continuation unavailable;
   resources retained." can no longer appear. `[work] lost=` still counts
   refused ring entries of the remaining `kwork_queue` callers.
+
+## Amendment fx-deskfocus (2026-11-27): pointer state across activation changes follows the owning application
+
+Scope: `desk_focus` (`apps/desktop/input.c`) and the USER bridge's reading of
+`DESK_V3_POINTER_STATE` (`sdk/win32/user32/desktop.c`, `input.c`). No record,
+syscall, message or ABI field changes: no new number was taken.
+
+### Sources
+
+- Microsoft Learn, SetCapture
+  (https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-setcapture):
+  "Only the foreground window can capture the mouse"; the thread that created
+  the window calls ReleaseCapture when it no longer needs the mouse; "even if
+  the foreground window has captured the mouse, the user can still click
+  another window, bringing it to the foreground"; capture cannot capture input
+  meant for another process. GetCapture: "NULL ... the current thread has not
+  captured the mouse", another thread may have. Capture belongs to a thread,
+  not to a window and not to the activation state.
+- Microsoft Learn, EnableWindow
+  (https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-enablewindow):
+  disabling a window sends it WM_CANCELMODE before EnableWindow returns, whose
+  default processing releases the capture (Wine 10.0 `dlls/win32u/defwnd.c`
+  `case WM_CANCELMODE: if (get_capture() == hwnd) release_capture()`;
+  `window.c enable_window` sends it). A DialogBox/modal window disables its
+  owner, so the owner's capture ends as the dialog opens.
+- Microsoft Learn, WM_CAPTURECHANGED and WM_ACTIVATEAPP
+  (https://learn.microsoft.com/en-us/windows/win32/inputdev/wm-capturechanged,
+  https://learn.microsoft.com/en-us/windows/win32/winmsg/wm-activateapp):
+  WM_CAPTURECHANGED goes to the window losing the capture; WM_ACTIVATEAPP goes
+  to the windows of the application (thread) whose activation changes.
+- Microsoft Learn, ClipCursor
+  (https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-clipcursor):
+  the cursor is a shared resource; an application that confines it must
+  release it before relinquishing control to another application. ShowCursor:
+  an internal display counter (no activation clause).
+- Wine 10.0 (the implementation to follow): `server/queue.c`
+  `set_foreground_input` calls `set_clip_rectangle(desktop, NULL, ...)` when
+  the foreground thread input changes, and changes nothing else of the old
+  input's `shared->capture`; `find_hardware_message_window` honours the
+  capture only of the foreground input (`desktop->foreground_input`);
+  `set_capture_window` stores the capture in the calling thread's input;
+  `thread_input_cleanup_window` clears it when its window is destroyed;
+  `dlls/win32u/input.c set_active_window` sends WM_ACTIVATEAPP only when the
+  old and new active windows belong to different threads;
+  `set_capture_window` sends WM_CAPTURECHANGED to the previous capture window;
+  `dlls/win32u/sysparams.c display_mode_changed` resets the clip
+  (`NtUserClipCursor(NULL)`) when an application changed the display
+  settings. The DirectInput cooperative levels are per window: a
+  DISCL_FOREGROUND device is unacquired when its window loses the foreground
+  (`sdk/win32/input/directinput.c`, unchanged and already per window).
+
+### Model
+
+The desktop keeps one pointer state (`v3_pointer_window` + the window's
+`v3_pointer`: capture, clip, relative, hidden), set by `DESK_V3_POINTER`,
+which it accepts only while a window of the requesting process has the focus.
+The owning application is that process. `desk_focus` now decides with
+`pointer_survives(d, i)`:
+
+| Activation | Windows | Desktop before | Desktop now |
+| --- | --- | --- | --- |
+| another window of the holder's process (a second top-level, a launcher or options window, an MDI sibling, a window the capture opened, a menu/tip redirected to its owner) | capture, clip, hidden/relative pointer unchanged | released | kept; the window is not told |
+| a window of another process, an internal (shell) window, the desktop or taskbar (`i < 0`), Alt+Tab, Ctrl+Esc / Windows key (Start menu), Ctrl+Alt+Del, a secure-desktop switch | capture ends (WM_CAPTURECHANGED), clip reset | released | released (unchanged) |
+| a modal window of the same program that disables the holder (`desk_modal_target(holder) != holder`) | WM_CANCELMODE ends the owner's capture | released | released (explicit: USER has usually ended it first with EnableWindow) |
+| a modal window owned by another window of the program | holder untouched | released | kept |
+| DOS window exclusive mouse (`desk_dos_pointer`) | MS-DOS session policy | released | released (unchanged) |
+| lease grant to the focused program | none | kept | kept |
+| lease revoke by the holder (mode change) | capture, relative, hidden kept; clip reset | fx-wormsupd12u | unchanged |
+| lease revoke by Alt+Tab or another application | capture ends | released | released (unchanged) |
+| minimise / hide of the holder, activation moves to a sibling | no release in Win32 (Wine `window.c`) | released | kept; clicks still route to the holder |
+
+Open point recorded for the lead: a window of the same *process* but another
+*thread* is another thread input on Windows (capture dormant, clip reset,
+WM_ACTIVATEAPP). The desktop's unit is the process, as the lease code
+(`desk_lease_same_app`), the POINTER admission and DESK_V3_ACTIVATE's
+"same application" word already are, so such a move keeps the state here.
+
+USER bridge: when the desktop releases or reduces a window's pointer state
+itself (not in answer to the program's own request, `u32_pointer_changing`),
+`u32_pointer_state_lost` resets USER's records of that window: a state
+without CLIP resets `ClipCursor` (GetClipCursor reports the screen and no later
+request re-sends the old rectangle: a stale rectangle used to ride on the
+next unrelated SetCapture), a state without RELATIVE ends the relative and
+the exclusive (DirectInput) records. The capture is cleared and
+WM_CAPTURECHANGED sent as before when the state has no CAPTURE.
+
+### Host evidence
+
+`docs/validation/fx-deskfocus.md`; implementer report
+`build/codex/deskfocus-report.md`.

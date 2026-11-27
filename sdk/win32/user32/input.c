@@ -1323,6 +1323,31 @@ BOOL W32API GetClipCursor(RECT *r) {
     *r = clipped ? clip : (RECT){0, 0, u32_screen_w, u32_screen_h};
   return 1;
 }
+/* fx-deskfocus: the desktop changed or released the pointer state of window W
+ * itself (a mode change, activation of another application, Alt+Tab, the
+ * Start menu, a modal window): FLAGS is what remains (DESK_V3_POINTER_STATE).
+ * Windows resets the cursor clip when the foreground thread input changes
+ * (Wine 10.0 server/queue.c set_foreground_input: set_clip_rectangle(NULL))
+ * and a display change by an application does the same (win32u/sysparams.c
+ * display_mode_changed: NtUserClipCursor(NULL)); GetClipCursor then reports
+ * the screen, and no later request may send the old rectangle again. The
+ * relative and exclusive (DirectInput) acquisitions end with the pointer the
+ * desktop took back. The capture itself is handled by the caller. */
+void u32_pointer_state_lost(struct u32_window *w, DWORD flags) {
+  if (!(flags & DESK_V3_CLIP) && clipped && clip_window &&
+      u32_root(u32_window(clip_window)) == w) {
+    clipped = 0;
+    clip_window = 0;
+  }
+  if (flags & DESK_V3_RELATIVE)
+    return;
+  if (relative_window && u32_root(u32_window(relative_window)) == w)
+    relative_window = 0;
+  if (u32_input_exclusive && u32_root(u32_window(u32_input_exclusive)) == w) {
+    u32_input_exclusive = 0;
+    u32_cursor_publish();
+  }
+}
 void u32_input_window_destroyed(HWND h) {
   /* The desktop retires the authoritative pointer at CLOSED. Retire USER's
    * aliases too, so a later window cannot reissue a dead HWND's capture. */

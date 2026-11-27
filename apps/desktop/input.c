@@ -238,6 +238,39 @@ void desk_window_record(const struct desktop *d, int i, const char *state)
 }
 extern void desk_shell_edit_blur(struct desktop *) __attribute__((weak));
 extern void desk_anim3d_focus(struct desktop *) __attribute__((weak));   /* fx-anim3d round 4 */
+/* fx-deskfocus: does the pointer state a program set (SetCapture, ClipCursor,
+ * relative / hidden pointer: DESK_V3_POINTER) survive an activation of window
+ * I? Mouse capture belongs to the thread input of the window that set it, not
+ * to a window. Microsoft SetCapture: "Only the foreground window can capture
+ * the mouse"; the thread that owns it ends it with ReleaseCapture, and
+ * EnableWindow(FALSE) sends the disabled window WM_CANCELMODE, whose default
+ * processing releases the capture. Wine 10.0 server/queue.c
+ * set_foreground_input resets the cursor clip only when the foreground
+ * thread input changes, and win32u/input.c set_active_window sends
+ * WM_ACTIVATEAPP only when the activated window's thread differs; an
+ * activation between windows of the same thread touches neither the capture
+ * (shared->capture is per thread input) nor the clip. The desktop's unit of
+ * "same application" is the client process (the POINTER request itself is
+ * accepted only while a window of that process has the focus,
+ * desk_v3_receive), so the state is kept while activation stays inside the
+ * holder's process and is released (the window is told with
+ * DESK_V3_POINTER_STATE 0, USER sends WM_CAPTURECHANGED) when:
+ *  - the desktop shell, the taskbar or another application takes activation
+ *    (I < 0, another pid, an internal window);
+ *  - a modal window disables the holder (the same-program dialog: DialogBox
+ *    disables its owner, EnableWindow(FALSE) cancels its mode);
+ *  - the holder is no longer a Win32 window (a DOS window's exclusive mouse
+ *    is the desktop's own capture and follows desk_dos_pointer's policy). */
+static int pointer_survives(const struct desktop *d, int i)
+{
+    if (d->v3_pointer_window<=0 || d->v3_pointer_window>DESK_CLIENTS || i<0 || i>=DESK_CLIENTS) return 0;
+    int h=d->v3_pointer_window-1;
+    const struct desk_client *hc=&d->clients[h], *c=&d->clients[i];
+    if (!hc->window || hc->version!=DESK_V3_VERSION || hc->internal || !hc->pid) return 0;
+    if (!c->window || c->internal || c->pid!=hc->pid) return 0;
+    if (desk_modal_target(d,h)!=h) return 0;   /* a modal window disables the holder */
+    return 1;
+}
 void desk_focus(struct desktop *d, int i)
 {
     if (i>=0 && i<DESK_CLIENTS && d->clients[i].window) { desk_desktop_lower(d); d->sh.task_page_manual=0; }
@@ -313,7 +346,10 @@ void desk_focus(struct desktop *d, int i)
     uint32_t left_pid=0;
     if (d->focus>=0 && d->focus<DESK_CLIENTS && d->clients[d->focus].window && !d->clients[d->focus].internal &&
         !desk_lease_same_app(d,i,d->clients[d->focus].pid)) left_pid=d->clients[d->focus].pid;
-    desk_v3_pointer_release(d);
+    /* fx-deskfocus: an activation inside the holder's application keeps its
+     * pointer state (capture, clip, relative, hidden); any other releases it. */
+    if (pointer_survives(d,i)) d->cursor_dirty=1;
+    else desk_v3_pointer_release(d);
     struct ciuki_input_event e = { .monotonic_ns = d->now_ns };
     /* Balance the old window's pressed keys as before, but give the new
      * input consumer the held modifiers before activation and its next key.

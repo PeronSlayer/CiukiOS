@@ -2188,6 +2188,7 @@ static void test_quake_pump(void) {
   puts("PASS Quake III pump: PeekMessage(PM_NOREMOVE)/GetMessage/TranslateMessage per message types every character of \"map q3dm17\" for six arrival points of the next key");
 }
 static UINT sent_count(UINT opcode);
+static const struct ciuki_message *last_sent(UINT opcode);   /* fx-deskfocus */
 #include "layout_wire_test.inc"
 static void thread_input_locales(void) {
   desktop_thread_locales();
@@ -2681,6 +2682,50 @@ static void test_input(void) {
     u32_input_exclusive = saved_exclusive; u32_capture = saved_capture; u32_foreground = saved_foreground;
     discard();
     puts("PASS fx-hlperf USER: a repeated ClipCursor is not sent until the desktop changes the pointer state (confirmed by its own POINTER_STATE echo; a release, also one right after the RESULT, a refusal or no echo asks again)");
+  }
+  /* fx-deskfocus: the desktop resets the cursor clip when activation leaves
+   * the program (Wine 10.0 server/queue.c set_foreground_input:
+   * set_clip_rectangle(NULL); a display change by the program does the same,
+   * win32u/sysparams.c display_mode_changed) and an activation inside the
+   * program resets nothing. GetClipCursor then reports the screen and no later
+   * request sends the old rectangle again. */
+  {
+    struct u32_window *lw = u32_window(windows[0]);
+    HWND saved_exclusive = u32_input_exclusive, saved_capture = u32_capture, saved_foreground = u32_foreground;
+    discard();
+    u32_input_exclusive = 0; u32_capture = 0; u32_foreground = windows[0];
+    desk_reply_hook = pointer_state_echo;
+    POINT so = u32_surface_origin(lw);
+    RECT r = {so.x, so.y, so.x + 60, so.y + 50}, got;
+    CHECK(ClipCursor(&r) && GetClipCursor(&got) && EqualRect(&got, &r));
+    /* The desktop kept the clip and the capture (an activation inside the
+     * program) or only the capture (the program's own mode change): the
+     * clip follows what remains. */
+    static const UINT kept[1] = {DESK_V3_CAPTURE | DESK_V3_CLIP};
+    event(lw, DESK_V3_POINTER_STATE, kept, 1);
+    u32_pump();
+    CHECK(GetClipCursor(&got) && EqualRect(&got, &r));
+    CHECK(SetCapture(windows[0]) == 0 && u32_capture == windows[0]);
+    static const UINT unclipped[1] = {DESK_V3_CAPTURE};
+    event(lw, DESK_V3_POINTER_STATE, unclipped, 1);
+    u32_pump();
+    CHECK(u32_capture == windows[0]);   /* the capture is kept */
+    CHECK(GetClipCursor(&got) && got.left == 0 && got.top == 0 && got.right == (int)u32_screen_w &&
+          got.bottom == (int)u32_screen_h);
+    /* A later request does not bring the old rectangle back. */
+    CHECK(ReleaseCapture() && SetCapture(windows[0]) == 0);
+    const struct ciuki_message *ptr = last_sent(DESK_V3_POINTER);
+    CHECK(ptr && desk_get32(ptr->data + 16) == DESK_V3_CAPTURE);
+    /* Another program takes activation: everything is released, the window
+     * is told with WM_CAPTURECHANGED (u32_capture is cleared first). */
+    static const UINT released_all[1] = {0};
+    event(lw, DESK_V3_POINTER_STATE, released_all, 1);
+    u32_pump();
+    CHECK(u32_capture == 0 && GetCapture() == 0);
+    desk_reply_hook = 0;
+    u32_input_exclusive = saved_exclusive; u32_capture = saved_capture; u32_foreground = saved_foreground;
+    discard();
+    puts("PASS fx-deskfocus USER: a pointer state the desktop reduces or releases resets the cursor clip (GetClipCursor reports the screen, no old rectangle is sent again), keeps a capture the desktop kept and ends one it released");
   }
   printf("TRACE capture focus loss/resync cursor clip warp\n");
 }

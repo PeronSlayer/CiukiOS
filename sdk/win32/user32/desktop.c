@@ -895,6 +895,8 @@ static void event_dispatch_desktop(const struct desk_packet *p, BOOL deferred) {
     w->gl_generation = p->flags == 1 ? p->values[0] : 0;
     break;
   case DESK_V3_POINTER_STATE:
+    if (!u32_pointer_changing)
+      u32_pointer_state_lost(w, p->flags);   /* fx-deskfocus: clip, relative, exclusive */
     if (!u32_pointer_changing && !(p->flags & DESK_V3_CAPTURE) && u32_capture &&
         u32_root(u32_window(u32_capture)) == w) {
       HWND old = u32_capture;

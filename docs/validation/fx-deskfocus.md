@@ -1,0 +1,56 @@
+# fx-deskfocus: pointer state across activation changes inside one application
+
+Directive `docs/directives/fx-deskfocus.md`, 2026-11-27. Design: `docs/design/win32-personality-contract.md`,
+"Amendment fx-deskfocus" (sources, model table). Host evidence only: no QEMU, no image, nothing on the trial
+machine. Exact commands and exit codes: `build/codex/deskfocus-report.md`.
+
+## Defect
+
+`desk_focus` (`apps/desktop/input.c`) called `desk_v3_pointer_release` on every focus change, also between two windows
+of the same program. The release sends the holder `DESK_V3_POINTER_STATE` 0, so USER dropped `u32_capture`
+(WM_CAPTURECHANGED) and the desktop dropped the clip, relative and hidden pointer. Windows keeps a capture while
+activation stays in the owning thread input (Wine 10.0 `server/queue.c set_foreground_input` resets only the clip and
+only when the foreground thread input changes; the capture is per thread input and unaffected). Worms worked only
+because it activates its match window before `SetCapture`; an installer with a child dialog, a launcher/options
+window, an MDI program or a drag that opens a window lost its capture or its hidden/relative pointer.
+
+## Change
+
+- `apps/desktop/input.c pointer_survives`: the state is kept when activation moves to a window of the holder's
+  process; released for another process, an internal window, the desktop/taskbar, Alt+Tab, Start menu, and when a
+  modal window disables the holder. DOS exclusive-mouse holders keep their own policy.
+- `sdk/win32/user32/input.c u32_pointer_state_lost` (called from `desktop.c`): a state the desktop reduced or released
+  itself resets USER's ClipCursor record (GetClipCursor reports the screen; a stale rectangle used to be re-sent with
+  the next unrelated SetCapture), and ends the relative/exclusive records when RELATIVE is gone.
+- No ABI, syscall or message number added.
+
+## Audit of the sites that drop pointer state
+
+| Site | Event | Verdict |
+| --- | --- | --- |
+| `input.c desk_focus` | any activation | fixed (above) |
+| `input.c` `CIUKI_INPUT_RESYNC` | console changed hands | unchanged, not a Windows notion |
+| `shell.c` Start menu open (`desk_menu_open`) | Start menu belongs to the taskbar | unchanged (release is right) |
+| `shell.c switcher_open/switcher_step`, Tab | Alt+Tab | unchanged (release is right) |
+| `shell.c` Ctrl+Alt+Del, `logon.inc`, `win32_native.c` restart | secure desktop, restart | unchanged |
+| `shell.c` crash/notice dialog in front | another (shell) application | unchanged |
+| `client.c` client drop | window destroyed | unchanged (Wine `thread_input_cleanup_window`) |
+| `client.c v3_revoke` | holder's own mode change | already kept by fx-wormsupd12u |
+| `client.c` POINTER request from another window of the program | replaces the single desktop pointer state | unchanged |
+| minimise/hide of the holder | Wine releases nothing | now kept (follows from the `desk_focus` fix) |
+
+## Host evidence
+
+See the report for the commands. `tests/host/desktop/v3_test.c deskfocus_pointer_state` and
+`tests/host/win32/user32/user32_test.c` ("fx-deskfocus USER"). `input_and_lease` (existing) asserted the old release
+on a same-program focus change and was updated to the new behaviour.
+
+## Cases for the lead's QEMU/acceptance runs
+
+1. Worms Armageddon: front end -> match (WAGame/Worms2) and back; capture and pointer unchanged from upd12u.
+2. An installer with a child dialog or a program with a separate options/launcher window: press and hold in one
+   window, activate a second window of the program through its own code, release: the button-up reaches the first.
+3. Half-Life / Quake III with a hidden relative pointer: open the console or an options window of the same program;
+   the pointer stays hidden and relative.
+4. The same programs with Alt+Tab, Ctrl+Esc and a click on the taskbar: pointer free, mouse works on the desktop.
+5. A modal message box over the capturing window: capture released.

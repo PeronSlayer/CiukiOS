@@ -158,6 +158,7 @@ class User32Tests(unittest.TestCase):
         self.assertRegex(output,r'\[user32\] empty-peek pid=\d+ window_ms=2000 peeks=301 empty=301 polls=0 yields=300 calls=\d+ work_us=\d+ yield_us=\d+ max_us=\d+')
         self.assertIn('PASS fx-scperf round 3 USER: COVER route read without a capture',output)   # round 3: lease route without capture
         self.assertIn('PASS fx-hlperf USER: a repeated ClipCursor is not sent until the desktop changes the pointer state',output)   # trial upd12t Half-Life
+        self.assertIn('PASS fx-deskfocus USER: a pointer state the desktop reduces or releases resets the cursor clip',output)   # fx-deskfocus
         # fx-scperf round 2: PeekMessage's yield (the fixture installs its own
         # backend) stays within the process: the production record's value.
         runtime=(ROOT/'sdk/win32/user32/runtime.c').read_text()

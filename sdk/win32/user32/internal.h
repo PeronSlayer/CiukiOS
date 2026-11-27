@@ -643,6 +643,9 @@ extern UINT u32_pointer_changing;
  * channel; the next pointer request goes to the desktop even when it repeats
  * the last one (input.c pointer_wire). */
 void u32_pointer_state_seen(DWORD wire, DWORD flags);
+/* fx-deskfocus: the desktop released or reduced a window's pointer state itself;
+ * the clip, relative and exclusive records follow (input.c). */
+void u32_pointer_state_lost(struct u32_window *, DWORD flags);
 void u32_activate(struct u32_window *, BOOL, BOOL);
 void u32_activate_background(struct u32_window *); /* fx-xprocwin round 3: SetActiveWindow without the foreground */
 void u32_activate_thread(struct u32_window *, BOOL, BOOL, DWORD);
