@@ -514,6 +514,7 @@ static int media(struct resolver *r, struct pp_inf_file *f)
     e=put(f->description,sizeof(f->description),c.v[0]); if (e) return e;
     if (c.n>1 && *c.v[1]) { e=basename(c.v[1],f->tag); if (e) return e; }
     char path[256]={0}; if (c.n>3) { e=relative(c.v[3],path); if (e) return e; }
+    strcpy(f->disk_path,path);
     size_t a=strlen(path), b=strlen(subdir);
     size_t tag_bytes=strlen(f->tag);
     if (tag_bytes>=4 && !strcmp(f->tag+tag_bytes-4,".cab")) {

@@ -12,8 +12,9 @@ bridge. Round 5 connects full source plans to the native descriptor copier,
 with subdirectories, renames and bounded SZDD expansion. The next continuation
 adds INF-named source cabinets (NONE/MSZIP/standard LZX) and an INF/media-to-owned
 package snapshot through the real native source descriptors. Explicit local or
-mounted installation media now uses the same copy/inspection pipeline. Split
-cabinets, media-set traversal and the remaining source/password flow stay open.
+mounted installation media now uses the same copy/inspection pipeline. Linked
+cabinet sets (split members/blocks located by link name) are decoded; interactive
+disk swapping and the remaining source/password flow stay open.
 Round 6 adds typed HKR AddReg planning bound into the source-media manifest;
 these records are inert and do not register a driver or printer.
 Round 7 adds immutable PE/NE import/export and relocation-chain inspection, plus
@@ -31,6 +32,13 @@ printer: protected installation, supported driver hosting, NetWare and the
 remaining wizard password/media-set/Keep/Replace
 flow remain open. The runtime exclusions below still apply. Component tests
 do not establish P1-P8 acceptance.
+
+The private local-source/controller interface also accepts explicit disk-ID
+roots for simultaneously mounted media. It binds the canonical root map,
+checks declared removable tags independently of per-file subdirectories, and
+separates same-named cabinets on different disks. This is byte preparation;
+the wizard still collects one INF root. Interactive media swapping, disk-set
+UI collection and native removal/namespace lifetime qualification remain open.
 
 ## fx-bc review fixes
 

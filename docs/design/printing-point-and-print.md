@@ -985,9 +985,10 @@ Use the existing 8 MiB raw-file, 32 MiB package/work and 128-entry bounds.
 MSZIP checks each frame exactly with its preceding dictionary. LZX accepts
 ordinary 32 KiB frames (a short final frame), windows 15-21, and no DELTA.
 Uncompressed folders and optional header/folder/data reserves are supported.
-Split/linked cabinets, Quantum, non-ASCII/UTF-8 names, aliases/traversal,
-ambiguous names, unknown encodings and exceeded bounds fail explicitly.
-Multi-cabinet referral/media prompting remains controller work. These limits
+Quantum, non-ASCII/UTF-8 names, aliases/traversal, ambiguous names, unknown
+encodings and exceeded bounds fail explicitly. A lone cabinet that is linked,
+or continues a member or CFDATA block, is unsupported through the single-cabinet
+entry point; linked sets are the next section's continuation. These limits
 do not change kernel memory admission or establish trust, installation, DDI
 compatibility, original-driver or period-peer qualification.
 
@@ -1130,8 +1131,89 @@ unsupported-driver result until the real broker and printer DDI are supplied.
 The host UI injects its private staging allocator and discovery adapter; native
 profile/credential/entropy service execution is not established by that test.
 
-This implements selection from one mounted source root, not split cabinets,
-per-disk/tag validation, multi-disk traversal, the denied-resource password
+This implements selection from one mounted source root, not split cabinets
+(a later continuation), per-disk/tag validation, multi-disk traversal, the denied-resource password
 protocol, arbitrary manufacturer/model selection, Keep/Replace or the original
 HP/PostScript execution gates. Those remain explicit P2/P4/P5/P7 work. No
 P1-P8 acceptance or installed-printer interoperability is claimed.
+
+## Round 2 continuation: explicitly mounted disk sets
+
+Research before implementation (2026-11-27): reread the Resource Kit chapter
+11's installation and Point and Print sections, Microsoft's period
+[Q203604](https://ftp.zx.net.nz/pub/archive/ftp.microsoft.com/MISC/KB/en-us/203/604.HTM)
+and [Installing a Printer](https://techshelps.github.io/MSDN/DNWIN95/HTML/S65E6.HTM).
+The [SourceDisksNames reference](https://learn.microsoft.com/en-us/windows-hardware/drivers/install/inf-sourcedisksnames-section)
+distinguishes the disk path and tag/cabinet from per-file subdirectories.
+[SetupPromptForDisk](https://learn.microsoft.com/en-us/windows/win32/api/setupapi/nf-setupapi-setuppromptfordiskw)
+describes removable-media tag lookup at the root, then the source path, and
+file lookup when no tag is supplied. These current references do not supply
+a period SETUPX oracle or authorize XP-only separate tag/cabinet flags.
+
+Decision: add a private, explicit map from INF disk IDs to already mounted
+absolute roots, with a caller-specified removable-media bit. Copy and bind
+the entire map before callbacks; require exactly the selected plan's disks.
+Keep the old single-root operation as fixed/unspecified media. Never infer
+removability from a pathname or change fixed-media tag behavior. Retain the
+disk path separately from the per-file subdirectory. On explicitly removable
+roots, validate a declared tag at the root, then the disk path only on
+ENOENT; retain and recheck its path, size, generation and two-pass hash.
+Tags identify media, not trust. Recheck all used tags at the final source
+snapshot, including cabinet tags when loose files exist. A source change
+fails and cleans the whole preparation attempt.
+
+The map grants no mount, credential, broker or install authority. Host root
+descriptors stay pinned with the existing no-symlink traversal; the native
+adapter retains its documented VFS limitations. Multiple simultaneously
+mounted disks can share a preparation attempt. Interactive disk swapping,
+GUI disk-set collection and split-cabinet traversal remain separate work.
+
+## Round 2 continuation: linked cabinet sets
+
+Research before implementation (2026-11-27): the Cabinet file format is
+specified in Microsoft's [MS-CAB] (CFHEADER flags/set ID/cabinet index and the
+previous/next cabinet and disk strings; CFFILE folder indices 0xFFFD/0xFFFE/
+0xFFFF; CFDATA blocks whose first piece carries cbUncomp==0). The upstream
+[libmspack cabd.c](https://github.com/kyz/libmspack/blob/master/libmspack/mspack/cabd.c)
+`cabd_merge`, `cabd_can_merge_folders` and `cabd_sys_read_block` are the working
+peer reference for merging the last folder of one cabinet with the first of the
+next, for requiring identical continued file lists (same order, offsets and
+lengths), and for joining split blocks with each piece checksummed on its own.
+The Windows 98 Resource Kit chapter 11 and the period Setup documentation say
+only that a driver's files may span installation disks; they give no cabinet
+set algorithm, so the structure follows [MS-CAB] and the peer reference, not an
+invented rule. Disk labels (`szDiskNext`) are informational only: no label ever
+selects, authorizes or names a source.
+
+Decision: `pp_cab_open_set` decodes one complete, ordered set of cabinets in
+memory (at most `PP_CAB_SET`=32): first without a previous link, last without
+a next link, same set ID, cabinet index 0..n-1. Continued CFFILE entries must
+repeat the earlier entry exactly (name, size, folder offset, order). The last
+folder of a cabinet and the first of the next merge when a member or a split
+CFDATA block crosses (also when only a split block does); both must use the
+same compression type and the folder keeps one dictionary/LZX stream. A split
+piece may end only a cabinet's folder, needs a continuation, and joins within
+the 38 KiB compressed-block bound; each piece's checksum covers that piece.
+Any inconsistency is EPROTO; the single-cabinet entry keeps EOPNOTSUPP for
+linked/continued input. The cabinet layer never names or locates files:
+`pp_cab_link` exposes only the validated link fields (names canonicalized as
+plain cabinet names, never paths).
+
+The media copier finds the other cabinets only by link name: through a plan file
+that declares that cabinet (its own disk and disk path, so removable-media tag
+validation and the mounted-root map apply), otherwise beside the named cabinet
+(its disk path, then the root only after ENOENT). The named cabinet may be any
+member of its set: it walks previous links to the head and next links to the
+tail, requiring reciprocal names that never repeat. With one live handle, it
+closes the first cabinet, reads and hashes each other cabinet completely under
+the shared deadline/budget, reopens and re-hashes the first, and records every
+part's disk, path, size, generation and digest. A cached set re-hashes every
+other part before another member is served, so a part changed between members
+is ESTALE and nothing is staged. A missing continuation is ENOENT (Have Disk
+and Retry already treat it as a source error); budget, size and aggregate
+bounds are the existing ones, charged once per distinct cabinet.
+
+Remaining limits: intermediate cabinets that are declared only as an
+unreferenced INF disk on yet another disk are not located (the resolved plan
+carries no disk table; adding one changes the plan digest domains), split
+members across KWAJ/SZDD, interactive disk prompting and Quantum.

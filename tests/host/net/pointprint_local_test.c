@@ -18,6 +18,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 
 struct fixture {
     struct pp_stage stage;
@@ -25,6 +26,9 @@ struct fixture {
     char *selected;
     uint64_t clock;
     unsigned polls,stop,armed,dead,changed,discoveries;
+    struct pp_local_disk disks[PP_FILES+1];
+    unsigned disk_count;
+    const char *tag;
 };
 static uint64_t now(void *v) { return ((struct fixture *)v)->clock; }
 static int poll(void *v)
@@ -38,6 +42,28 @@ static int poll(void *v)
     if (!strcmp(f->fault,"timeout") && f->stage.owned) f->clock+=PP_WORK_MS;
     if (!strcmp(f->fault,"positive") && f->stage.owned) return 1;
     if (!strcmp(f->fault,"caller-mutate")) strcpy(f->selected,"/does-not-exist/evil.inf");
+    if (!strcmp(f->fault,"maps-mutate") || !strcmp(f->fault,"direct-maps-mutate"))
+        memset(f->disks,0,sizeof(f->disks));
+    if (f->tag && !f->changed && f->stage.count &&
+        (!strcmp(f->fault,"tag-mutate") || !strcmp(f->fault,"tag-remove") ||
+         !strcmp(f->fault,"tag-root-shadow") || !strcmp(f->fault,"tag-same-generation"))) {
+        if (!strcmp(f->fault,"tag-remove")) assert(!unlink(f->tag));
+        else if (!strcmp(f->fault,"tag-same-generation")) {
+            struct stat st; assert(!stat(f->tag,&st));
+            struct timespec times[2]={st.st_atim,st.st_mtim};
+            int fd=open(f->tag,O_WRONLY); assert(fd>=0);
+            assert(pwrite(fd,"XX",2,0)==2 && !futimens(fd,times) && !close(fd));
+        }
+        else {
+            int fd=open(f->tag,O_WRONLY|O_CREAT|O_TRUNC,0600); assert(fd>=0);
+            assert(write(fd,"replaced",8)==8 && !close(fd));
+        }
+        f->changed=1;
+    }
+    if (!strcmp(f->fault,"root-rename") && !f->changed && f->stage.owned) {
+        char held[PP_PATH+16]; snprintf(held,sizeof(held),"%s-held",f->disks[0].root);
+        assert(!rename(f->disks[0].root,held) && !mkdir(f->disks[0].root,0700)); f->changed=1;
+    }
     if (!strcmp(f->fault,"inf-mutate") && !f->changed && f->stage.count) {
         int fd=open(f->original,O_WRONLY|O_APPEND); assert(fd>=0);
         assert(write(fd,"\n",1)==1 && !close(fd)); f->changed=1;
@@ -61,9 +87,20 @@ static unsigned descriptors(void)
 }
 int main(int argc,char **argv)
 {
-    assert(argc==7);
+    assert(argc==7 || argc==8 || argc==9);
     struct fixture *f=calloc(1,sizeof(*f)); assert(f);
     f->fault=argv[4]; f->original=argv[1]; f->model=argv[2]; f->clock=1000;
+    if (argc>=8) {
+        FILE *map=fopen(argv[7],"r"); assert(map);
+        char line[PP_PATH+64];
+        while (fgets(line,sizeof(line),map)) {
+            assert(f->disk_count<PP_FILES+1); struct pp_local_disk *d=&f->disks[f->disk_count++];
+            int off=0; assert(sscanf(line,"%u %u %n",&d->disk,&d->flags,&off)==2);
+            line[strcspn(line,"\n")]=0; assert(strlen(line+off)<sizeof(d->root)); strcpy(d->root,line+off);
+        }
+        assert(!fclose(map));
+    }
+    if (argc==9) f->tag=argv[8];
     char selected[PP_PATH]; assert(strlen(argv[1])<sizeof(selected)); strcpy(selected,argv[1]); f->selected=selected;
     struct pp_native_ops ops={f,now,poll,control,source_close};
     uint8_t nonce[16]={1}; assert(!pp_stage_init(&f->stage,argv[3],nonce));
@@ -78,9 +115,10 @@ int main(int argc,char **argv)
     if (!strncmp(f->fault,"stop=",5)) f->stop=(unsigned)strtoul(f->fault+5,NULL,10);
     if (!strcmp(f->fault,"foreign")) assert(!pp_stage_begin(&f->stage));
     struct pp_package *p=(void *)1; int e;
-    if (!strcmp(f->fault,"direct")) e=pp_local_media_package(selected,f->model,&ops,&f->stage,&p);
+    unsigned direct=!strncmp(f->fault,"direct",6);
+    if (direct) e=pp_local_media_package_disks(selected,f->model,f->disks,f->disk_count,&ops,&f->stage,&p);
     else {
-        e=pp_connect_local_media(c,ticket,selected,&f->stage);
+        e=pp_connect_local_media_disks(c,ticket,selected,f->disks,f->disk_count,&f->stage);
         if (!strcmp(f->fault,"retry")) {
             assert(e==-ENOENT && !pp_connect_view(c,view) && view->state==PP_CONNECT_SOURCE);
             char root[PP_PATH],from[PP_PATH+32],to[PP_PATH+32]; strcpy(root,argv[1]);
@@ -88,7 +126,7 @@ int main(int argc,char **argv)
             snprintf(from,sizeof(from),"%s/disk/saved",root); snprintf(to,sizeof(to),"%s/disk/SOURCE.DLL",root);
             assert(!rename(from,to));
             assert(pp_connect_local_media(c,ticket+1,selected,&f->stage)==-ESTALE);
-            e=pp_connect_local_media(c,ticket,selected,&f->stage);
+            e=pp_connect_local_media_disks(c,ticket,selected,f->disks,f->disk_count,&f->stage);
         }
         p=NULL; if (!e) e=pp_connect_package(c,ticket,&p);
     }
@@ -99,6 +137,7 @@ int main(int argc,char **argv)
         assert(p); struct pp_metadata *m=calloc(1,sizeof(*m)); struct pp_manifest *manifest=calloc(1,sizeof(*manifest)); assert(m && manifest);
         assert(!pp_package_records(p,m,manifest)); assert(m->peer==PP_LOCAL && m->count>=1);
         assert(!strcmp(m->model,argv[2]) && m->source[0]=='/');
+        printf("BINDING:"); for (unsigned i=0;i<32;i++) printf("%02x",manifest->metadata[i]); printf("\n");
         FILE *out=fopen(argv[6],"wb"); assert(out);
         for (unsigned i=0;i<m->count;i++) {
             uint8_t buffer[4096]; unsigned offset=0;
@@ -111,7 +150,7 @@ int main(int argc,char **argv)
         assert(!fclose(out)); free(m); free(manifest);
     } else {
         assert(!p);
-        if (strcmp(f->fault,"direct")) {
+        if (!direct) {
             assert(!pp_connect_view(c,view));
             if (f->dead) assert(view->state==((f->dead==ECANCELED) ? PP_CONNECT_CANCELLED : PP_CONNECT_FAILED));
             else if (e==-ETIMEDOUT) assert(view->state==PP_CONNECT_FAILED);

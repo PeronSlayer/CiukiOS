@@ -70,21 +70,30 @@ def registry_hash(records=()):
     return hashlib.sha256(value).digest()
 
 
-def plan_hash(inf, declared=0, disk='disk', tag='', root=ROOT, layout=None, records=()):
-    metadata = (text('CiukiOS Point and Print metadata 1') + word(1) + word(0)
+def plan_hash(inf, declared=0, disk='disk', tag='', root=ROOT, layout=None, records=(), peer=1, disks=None):
+    metadata = (text('CiukiOS Point and Print metadata 1') + word(peer) + word(0)
                 + b''.join(map(text, ('Authored Printer', 'Windows 4.0', root,
                                       'model.drv', 'model.drv', 'model.drv', '', '', 'RAW')))
                 + word(1) + text('model.drv'))
     md = hashlib.sha256(metadata).digest()
     cabinet = (disk + '\\' if disk else '') + tag if tag.endswith('.cab') else ''
-    domain = b'CiukiOS Point and Print media plan 3' if cabinet else b'CiukiOS Point and Print media plan 2'
-    plan = (domain + md + text('Install') + text('')
+    domain = (b'CiukiOS Point and Print media plan 4' if disks else
+              b'CiukiOS Point and Print media plan 3' if cabinet else b'CiukiOS Point and Print media plan 2')
+    media_digest = b''
+    if disks:
+        roots = b'CiukiOS Point and Print local media roots 1' + word(len(disks))
+        for disk_id, flags, path in sorted(disks):
+            roots += word(disk_id) + word(flags) + text(str(path))
+        media_digest = hashlib.sha256(roots).digest()
+    plan = (domain + md + media_digest + text('Install') + text('')
             + hashlib.sha256(inf).digest() + (hashlib.sha256(layout).digest() if layout else bytes(32))
             + registry_hash(records) + word(1)
             + text('model.drv') + text('source.dll') + text(disk) + word(1) + word(0)
             + word(declared) + text('Authored disk') + text(tag))
     if cabinet:
         plan += text(cabinet)
+    if disks:
+        plan += text(disk)
     binding = hashlib.sha256(plan).digest()
     sealed = hashlib.sha256(b'CiukiOS Point and Print source binding 1' + md + binding).digest()
     return binding, sealed
@@ -179,6 +188,12 @@ def media_cases(test, binary):
     run(disk='')
     run(root=r'\\nt\print$\win40\0')
     run(fault='caller-mutate')
+    run(fault='select-mutate')
+    for fault, error in {'select-denied': errno.EACCES, 'select-positive': errno.EPROTO,
+                         'select-timeout': errno.ETIMEDOUT, 'disk-path-unterminated': errno.EINVAL,
+                         'disk-path-traversal': errno.EINVAL, 'disk-path-parent': errno.EINVAL,
+                         'zero-disk': errno.EINVAL, 'disk-conflict': errno.EINVAL}.items():
+        run(fault=fault, expected=error)
     run(b'SZDDx', expected=errno.EPROTO)
     run(b'MSCFcontainer', expected=errno.EOPNOTSUPP)
     run(b'KWAJcontainer', expected=errno.EOPNOTSUPP)

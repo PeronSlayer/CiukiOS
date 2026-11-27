@@ -11,13 +11,31 @@
 struct fixture { unsigned polls, fail; int error; };
 static int poll(void *v)
 { struct fixture *f=v; f->polls++; return f->polls==f->fail ? f->error : 0; }
+static uint8_t *load(const char *path, long *length)
+{
+    FILE *file=fopen(path,"rb"); assert(file && !fseek(file,0,SEEK_END));
+    *length=ftell(file); assert(*length>=0 && *length<=PP_FILE_BYTES+1);
+    rewind(file); uint8_t *raw=malloc((size_t)*length+1); assert(raw);
+    assert(fread(raw,1,(size_t)*length,file)==(size_t)*length && !fclose(file));
+    return raw;
+}
 int main(int argc, char **argv)
 {
-    assert(argc==7);
-    FILE *file=fopen(argv[1],"rb"); assert(file && !fseek(file,0,SEEK_END));
-    long length=ftell(file); assert(length>=0 && length<=PP_FILE_BYTES+1);
-    rewind(file); uint8_t *raw=malloc((size_t)length+1); assert(raw);
-    assert(fread(raw,1,(size_t)length,file)==(size_t)length && !fclose(file));
+    assert(argc>=7);
+    long length; uint8_t *raw=load(argv[1],&length);
+    if (!strcmp(argv[2],"link")) { /* header link fields of one cabinet, no decoding */
+        struct pp_cab_link l; int e=pp_cab_link(raw,(uint32_t)length,&l);
+        if (e!=atoi(argv[3])) fprintf(stderr,"link got %d expected %s\n",e,argv[3]);
+        assert(e==atoi(argv[3]));
+        if (!e) printf("LINK:%u,%u,%u,%s,%s,%s,%s\n",l.flags,l.set_id,l.index,l.prev,l.next,l.prev_disk,l.next_disk);
+        free(raw); return 0;
+    }
+    unsigned parts=1+(unsigned)(argc-7); struct pp_cab_part part[PP_CAB_SET+1]; uint8_t *extra[PP_CAB_SET+1];
+    assert(parts<=PP_CAB_SET+1);
+    part[0].data=raw; part[0].bytes=(uint32_t)length;
+    for (unsigned i=1;i<parts;i++) {
+        long n; extra[i]=load(argv[6+i],&n); part[i].data=extra[i]; part[i].bytes=(uint32_t)n;
+    }
     struct fixture f={0,(unsigned)atoi(argv[4]),atoi(argv[5])};
     uint32_t limit=(uint32_t)strtoul(argv[6],NULL,10);
     struct pp_cab *cab=(void *)(uintptr_t)1;
@@ -36,9 +54,10 @@ int main(int argc, char **argv)
         }
         free(mutated); free(raw); puts("PASS 4096 malformed cabinet cases"); return 0;
     }
-    int e=pp_cab_open_limit(raw,(uint32_t)length,limit,&f,poll,&cab);
+    int e=pp_cab_open_set(part,parts,limit,&f,poll,&cab);
     if (e) assert(!cab);
     memset(raw,0xa5,(size_t)length); free(raw); /* Owned output survives source loss. */
+    for (unsigned i=1;i<parts;i++) { memset(extra[i],0xa5,part[i].bytes); free(extra[i]); }
     uint32_t size=0;
     if (!e) e=pp_cab_size(cab,argv[2],&size);
     if (e!=atoi(argv[3])) fprintf(stderr,"cab got %d expected %s (polls %u)\n",e,argv[3],f.polls);

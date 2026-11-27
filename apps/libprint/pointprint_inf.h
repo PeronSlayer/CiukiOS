@@ -34,6 +34,7 @@ struct pp_inf_file {
     char destination[PP_NAME];
     char source[PP_NAME];
     char subdir[256]; /* disk path + file path, relative to consented media root */
+    char disk_path[256]; /* SourceDisksNames path only, never the file subdir */
     char cabinet[PP_PATH]; /* disk path + .cab tag; excludes per-file subdir */
     uint32_t disk;
     uint32_t flags; /* preserved CopyFiles flags, never silently applied */
@@ -52,6 +53,7 @@ struct pp_inf_plan {
     char catalog[PP_NAME];
     uint8_t inf_digest[32];
     uint8_t layout_digest[32];
+    uint8_t media_digest[32]; /* provider-owned explicit root map, zero for legacy single root */
     uint32_t count;
     struct pp_inf_file files[PP_FILES];
     uint32_t registry_count;

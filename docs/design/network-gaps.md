@@ -11,8 +11,10 @@ Round 5 adds native source-media copy with subdirectories/renames and bounded
 SZDD expansion, retaining source/plan hashes. The next continuation adds bounded
 INF-named CAB sources (NONE/MSZIP/standard LZX) and the complete native
 INF/media-to-owned-package handoff. Explicit local/mounted media now has a
-same-account adapter and model-only wizard Have Disk/Retry/Cancel flow. Split
-cabinets and traversal of removable media sets remain open.
+same-account adapter and model-only wizard Have Disk/Retry/Cancel flow. Linked
+cabinet sets (split members and CFDATA blocks, located by link name on declared
+or adjacent media) are supported; interactive disk swapping and a plan disk
+table remain open.
 Round 6 adds typed HKR AddReg source plans and an independently checked registry/
 media digest; no protected registry installation is supplied by that planner.
 Round 7 adds immutable PE/NE import/export and relocation-chain inspection, plus
@@ -25,6 +27,13 @@ copy/media snapshots, retries and cancellation; the Printers worker uses real
 discovery instead of an unconditional missing-driver message. Installation,
 driver execution, NetWare and end-to-end acceptance remain open; the compatibility
 item is not complete or qualified.
+
+The private local-source/controller interface also accepts explicit disk-ID
+roots for simultaneously mounted media. It binds the canonical root map,
+checks declared removable tags independently of per-file subdirectories, and
+separates same-named cabinets on different disks. This is byte preparation;
+the wizard still collects one INF root. Interactive media swapping, disk-set
+UI collection and native removal/namespace lifetime qualification remain open.
 
 ## Interactive domain logon: accepted Round 2 plan
 

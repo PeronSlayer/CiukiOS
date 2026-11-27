@@ -4,6 +4,7 @@
 #include "pointprint_media.h"
 #include "pointprint_package.h"
 #include "pointprint_stage.h"
+#include <ciuki/sha256.h>
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -21,7 +22,21 @@ struct local_media {
     char root[PP_PATH], inf[PP_NAME], layout[PP_NAME], model[128];
     uint8_t binding[32];
     uint64_t last, end;
-    int root_fd, fd;
+    int root_fd, active_fd, fd;
+    const char *active_root;
+    struct {
+        struct pp_local_disk source;
+        int fd;
+        unsigned used, tagged;
+        char tag_path[PP_PATH];
+        uint8_t tag_digest[32];
+        uint32_t tag_bytes;
+        uint64_t tag_generation;
+    } disks[PP_FILES];
+    unsigned disk_count;
+    uint32_t tag_total;
+    uint8_t media_digest[32];
+    uint8_t tag_buffer[4096];
     struct stat opened;
 };
 static int normalized(int e) { return e>0 ? -EPROTO : e; }
@@ -44,13 +59,13 @@ static int flags(int directory)
 #endif
     return f;
 }
-static int root_open(struct local_media *c)
+static int root_open(struct local_media *c,const char *root,int *out)
 {
 #ifndef __CIUKIOS__
     /* Pin every ancestor without following POSIX symlinks. A directory fd
      * keeps all later reads under the selected object across pathname edits. */
     int fd=open("/",flags(1)); if (fd<0) return -errno;
-    char path[PP_PATH]; strcpy(path,c->root);
+    char path[PP_PATH]; strcpy(path,root);
     for (char *part=path+1;*part;) {
         char *end=strchr(part,'/'); if (end) *end=0;
         int next=openat(fd,part,flags(1)); int e=next<0 ? -errno : 0;
@@ -58,11 +73,11 @@ static int root_open(struct local_media *c)
         if (e) { if (next>=0) (void)close(next); return e; }
         fd=next; if (!end) break; part=end+1;
     }
-    c->root_fd=fd;
+    *out=fd;
 #else
-    c->root_fd=open(c->root,flags(1)); if (c->root_fd<0) return -errno;
+    *out=open(root,flags(1)); if (*out<0) return -errno;
 #endif
-    struct stat st; if (fstat(c->root_fd,&st)) return -errno;
+    struct stat st; if (fstat(*out,&st)) return -errno;
     return S_ISDIR(st.st_mode) ? poll(c) : -ENOTDIR;
 }
 static unsigned fold(unsigned c) { return c>='A' && c<='Z' ? c+32 : c; }
@@ -122,9 +137,9 @@ static int source_open(void *v,const char *relative,uint64_t end,uint32_t *handl
     }
     int e=check(c,end); if (e) return e;
 #ifndef __CIUKIOS__
-    int dir=openat(c->root_fd,".",flags(1)); if (dir<0) return -errno;
+    int dir=openat(c->active_fd,".",flags(1)); if (dir<0) return -errno;
 #else
-    char path[PP_PATH]; strcpy(path,c->root);
+    char path[PP_PATH]; strcpy(path,c->active_root);
     int dir=-1;
 #endif
     for (char *part=parts;!e && *part;) {
@@ -202,48 +217,173 @@ static int input(struct local_media *c,const char *name,uint64_t end,unsigned li
     if (e) free(p); else { out->bytes=p; out->size=bytes; }
     return e;
 }
+static void number(struct sha256_ctx *h,uint32_t n)
+{
+    uint8_t bytes[4]={(uint8_t)n,(uint8_t)(n>>8),(uint8_t)(n>>16),(uint8_t)(n>>24)};
+    sha256_update(h,bytes,sizeof(bytes));
+}
+static int bind_disks(struct local_media *c,struct pp_inf_plan *plan)
+{
+    if (!c->disk_count) return 0;
+    unsigned used[PP_FILES]={0};
+    for (unsigned i=0;i<plan->count;i++) {
+        const struct pp_inf_file *f=&plan->files[i];
+        unsigned disk=0; for (;disk<c->disk_count;disk++) if (c->disks[disk].source.disk==f->disk) break;
+        if (disk==c->disk_count) return -ENOENT;
+        used[disk]=1;
+        size_t n=strlen(c->disks[disk].source.root);
+        if (n+strlen(f->subdir)+strlen(f->source)+2>=PP_PATH ||
+            n+strlen(f->disk_path)+strlen(f->tag)+2>=PP_PATH) return -ENAMETOOLONG;
+    }
+    for (unsigned i=0;i<c->disk_count;i++) if (!used[i]) return -EINVAL;
+    memcpy(plan->media_digest,c->media_digest,32); return 0;
+}
+/* Read a tag twice through one stable handle, then compare to the previous
+ * selected-disk snapshot. No content/signature or installation verdict. */
+static int tag_check(struct local_media *c,unsigned disk,const struct pp_inf_file *f,uint64_t end)
+{
+    if (!(c->disks[disk].source.flags&PP_LOCAL_REMOVABLE) || !f->tag[0]) return 0;
+    char path[PP_PATH]; strcpy(path,f->tag);
+    uint32_t fd,bytes; uint64_t gen; int e=source_open(c,path,end,&fd,&bytes,&gen);
+    if (e==-ENOENT && f->disk_path[0]) {
+        size_t n=strlen(f->disk_path); memcpy(path,f->disk_path,n); path[n++]='\\'; strcpy(path+n,f->tag);
+        e=source_open(c,path,end,&fd,&bytes,&gen);
+    }
+    if (e) return e;
+    uint8_t digest[32]={0}; uint8_t *buffer=c->tag_buffer;
+    if (!c->disks[disk].tagged && bytes>PP_PACKAGE_BYTES-c->tag_total) e=-EFBIG;
+    for (unsigned pass=0;!e && pass<2;pass++) {
+        struct sha256_ctx hash; sha256_init(&hash);
+        for (uint32_t off=0;!e && off<bytes;) {
+            unsigned n=bytes-off; if (n>sizeof(c->tag_buffer)) n=sizeof(c->tag_buffer);
+            int got=source_read(c,fd,off,buffer,n,end);
+            if (got<=0) e=got ? got : -EIO;
+            else { sha256_update(&hash,buffer,(unsigned)got); off+=(unsigned)got; }
+        }
+        uint32_t actual; uint64_t generation;
+        if (!e) {
+            int got=source_read(c,fd,bytes,buffer,1,end);
+            if (got) e=got<0 ? got : -ESTALE;
+        }
+        if (!e) e=inspect(c,fd,end,&actual,&generation);
+        if (!e && (actual!=bytes || generation!=gen)) e=-ESTALE;
+        if (!e) {
+            uint8_t value[32]; sha256_final(&hash,value);
+            if (pass && memcmp(digest,value,32)) e=-ESTALE;
+            else memcpy(digest,value,32);
+        }
+    }
+    int closed=source_close(c,fd); if (!e) e=closed;
+    if (!e && c->disks[disk].tagged && (strcmp(path,c->disks[disk].tag_path) ||
+        bytes!=c->disks[disk].tag_bytes || gen!=c->disks[disk].tag_generation ||
+        memcmp(digest,c->disks[disk].tag_digest,32))) e=-ESTALE;
+    if (!e && !c->disks[disk].tagged) {
+        strcpy(c->disks[disk].tag_path,path); memcpy(c->disks[disk].tag_digest,digest,32);
+        c->disks[disk].tag_bytes=bytes; c->disks[disk].tag_generation=gen;
+        c->disks[disk].tagged=1; c->tag_total+=bytes;
+    }
+    return e;
+}
+static int select_disk(void *v,const struct pp_inf_file *f,uint64_t end)
+{
+    struct local_media *c=v; if (c->fd>=0) return -EBUSY;
+    if (!c->disk_count) { c->active_fd=c->root_fd; c->active_root=c->root; return check(c,end); }
+    unsigned disk=0; for (;disk<c->disk_count;disk++) if (c->disks[disk].source.disk==f->disk) break;
+    if (disk==c->disk_count) return -ENOENT;
+    c->active_fd=c->disks[disk].fd; c->active_root=c->disks[disk].source.root;
+    int e=check(c,end);
+    if (!e) e=tag_check(c,disk,f,end);
+    if (!e) c->disks[disk].used=1;
+    return e;
+}
 static int snapshot(void *v,uint64_t end,struct pp_inf_plan *plan)
 {
     struct local_media *c=v; struct pp_inf_input inf={0},layout={0};
+    c->active_fd=c->root_fd; c->active_root=c->root;
     char name[PP_NAME]; int e=input(c,c->inf,end,PP_METADATA_BYTES,&inf);
     if (!e) e=pp_inf_layout_name(&inf,name);
     if (!e && strcmp(name,c->layout)) e=-ESTALE;
     if (!e && name[0]) e=input(c,name,end,PP_METADATA_BYTES-(unsigned)inf.size,&layout);
     if (!e) e=pp_inf_resolve(&inf,layout.bytes ? &layout : NULL,c->model,plan);
+    if (!e) e=bind_disks(c,plan);
+    /* Refuse changed instructions before they can select/read a different
+     * tag inside a retained root. The copier repeats this binding check. */
+    uint8_t digest[32];
+    if (!e) e=pp_media_digest(plan,PP_LOCAL,c->root,digest);
+    if (!e && memcmp(digest,c->binding,32)) e=-ESTALE;
+    for (unsigned disk=0;!e && disk<c->disk_count;disk++) if (c->disks[disk].used) {
+        unsigned i=0; for (;i<plan->count;i++) if (plan->files[i].disk==c->disks[disk].source.disk) break;
+        if (i==plan->count) e=-ESTALE;
+        else e=select_disk(c,&plan->files[i],end);
+    }
     free((void *)inf.bytes); free((void *)layout.bytes); return e;
 }
-int pp_local_media_package(const char *inf_path,const char *model,const struct pp_native_ops *ops,
-                            struct pp_stage *stage,struct pp_package **out)
+int pp_local_media_package_disks(const char *inf_path,const char *model,
+                                  const struct pp_local_disk *disks,unsigned count,const struct pp_native_ops *ops,
+                                  struct pp_stage *stage,struct pp_package **out)
 {
     if (!out) return -EINVAL; *out=NULL;
     if (!inf_path || !model || !ops || !ops->now || !ops->poll || !stage || stage->owned) return -EINVAL;
     if (strnlen(inf_path,PP_PATH)==PP_PATH || strnlen(model,128)==128) return -ENAMETOOLONG;
     if (!*model) return -EINVAL;
+    if (count>PP_FILES) return -E2BIG;
+    if (count && !disks) return -EINVAL;
     struct local_media *c=calloc(1,sizeof(*c)); if (!c) return -ENOMEM;
-    c->fd=c->root_fd=-1; c->source=*ops; strcpy(c->model,model); strcpy(c->root,inf_path);
+    c->fd=c->root_fd=c->active_fd=-1; c->source=*ops; strcpy(c->model,model); strcpy(c->root,inf_path);
+    c->disk_count=count;
+    for (unsigned i=0;i<PP_FILES;i++) c->disks[i].fd=-1;
+    for (unsigned i=0;i<count;i++) c->disks[i].source=disks[i];
     char *leaf=strrchr(c->root,'/'); int e=!leaf || !leaf[1] ? -EINVAL : pp_filename(leaf+1,c->inf);
     if (!e && (strchr(leaf+1,'\\') || strchr(leaf+1,':'))) e=-EINVAL;
     if (!e) { if (leaf==c->root) leaf[1]=0; else *leaf=0; e=pp_local_root(c->root); }
+    for (unsigned i=0;!e && i<count;i++) {
+        const struct pp_local_disk *d=&c->disks[i].source;
+        if (!d->disk || d->flags&~PP_LOCAL_REMOVABLE) e=-EINVAL;
+        if (!e && strnlen(d->root,PP_PATH)==PP_PATH) e=-ENAMETOOLONG;
+        if (!e) e=pp_local_root(d->root);
+    }
+    /* Canonical map ordering makes caller list order immaterial. */
+    for (unsigned i=1;!e && i<count;i++) for (unsigned j=i;j && c->disks[j-1].source.disk>c->disks[j].source.disk;j--) {
+        struct pp_local_disk swap=c->disks[j-1].source;
+        c->disks[j-1].source=c->disks[j].source; c->disks[j].source=swap;
+    }
+    struct sha256_ctx hash; sha256_init(&hash);
+    const char domain[]="CiukiOS Point and Print local media roots 1";
+    sha256_update(&hash,domain,sizeof(domain)-1); number(&hash,count);
+    for (unsigned i=0;!e && i<count;i++) {
+        const struct pp_local_disk *d=&c->disks[i].source;
+        if (i && d->disk==c->disks[i-1].source.disk) { e=-EEXIST; break; }
+        number(&hash,d->disk); number(&hash,d->flags); number(&hash,(uint32_t)strlen(d->root));
+        sha256_update(&hash,d->root,strlen(d->root));
+    }
+    if (!e && count) sha256_final(&hash,c->media_digest);
     c->last=now(c);
     if (!e && c->last>UINT64_MAX-PP_WORK_MS) e=-ETIMEDOUT;
     if (!e) c->end=c->last+PP_WORK_MS;
     if (!e) e=poll(c);
-    if (!e) e=root_open(c);
+    if (!e) e=root_open(c,c->root,&c->root_fd);
+    c->active_fd=c->root_fd; c->active_root=c->root;
     struct pp_inf_input inf={0},layout={0};
     if (!e) e=input(c,c->inf,c->end,PP_METADATA_BYTES,&inf);
     if (!e) e=pp_inf_layout_name(&inf,c->layout);
     if (!e && c->layout[0]) e=input(c,c->layout,c->end,PP_METADATA_BYTES-(unsigned)inf.size,&layout);
     if (!e) e=pp_inf_resolve(&inf,layout.bytes ? &layout : NULL,c->model,&c->plan);
+    if (!e) e=bind_disks(c,&c->plan);
     free((void *)inf.bytes); free((void *)layout.bytes);
+    for (unsigned i=0;!e && i<count;i++) e=root_open(c,c->disks[i].source.root,&c->disks[i].fd);
     if (!e) e=pp_media_describe(&c->plan,PP_LOCAL,c->root,&c->metadata,c->binding);
-    const struct pp_media_ops media={c,now,poll,snapshot,source_open,source_read,inspect,source_close};
+    const struct pp_media_ops media={c,now,poll,snapshot,source_open,source_read,inspect,source_close,select_disk};
     struct pp_package *package=NULL;
     if (!e) e=pp_media_copy(&c->plan,PP_LOCAL,c->root,&media,stage,&c->manifest);
     if (!e) e=pp_stage_package(stage,&c->metadata,c->binding,&c->manifest,c,now,poll,&package);
     if (stage->owned) { pp_stage_abort(stage); if (!e && stage->owned) e=-EIO; }
     if (c->fd>=0) { int closed=source_close(c,(unsigned)c->fd); if (!e) e=closed; }
     if (c->root_fd>=0 && close(c->root_fd) && !e) e=-errno;
+    for (unsigned i=0;i<count;i++) if (c->disks[i].fd>=0 && close(c->disks[i].fd) && !e) e=-errno;
     if (!e) e=poll(c);
     if (e) pp_package_close(package); else *out=package;
     free(c); return e;
 }
+int pp_local_media_package(const char *inf_path,const char *model,const struct pp_native_ops *ops,
+                            struct pp_stage *stage,struct pp_package **out)
+{ return pp_local_media_package_disks(inf_path,model,NULL,0,ops,stage,out); }

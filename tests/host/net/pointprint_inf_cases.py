@@ -102,6 +102,7 @@ def inf_cases(test, binary):
     moved = moved.replace(b'1=%Disk%,,,', b'1=%Disk%,,,\n2="Disk two",DISK2.CAB,0,media')
     result = run(moved, meta=errno.EOPNOTSUPP)
     test.assertIn('FILE model.drv|model.src|media\\drivers|2|2|123|Disk two|disk2.cab\n', result)
+    test.assertIn('DISK 2|media\n', result)
     source_start = BASE.index(b'[SourceDisksFiles]')
     source_end = BASE.index(b'[Strings]')
     layout = BASE[source_start:source_end] + b'[Strings]\nDisk="Layout media"\n'

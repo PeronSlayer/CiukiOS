@@ -528,9 +528,18 @@ class PointPrintTests(unittest.TestCase):
         from pointprint_local_cases import local_cases
         local_cases(self, self.local_binary, OUT)
 
+    def test_mounted_disk_sets(self):
+        from pointprint_disks_cases import disk_cases
+        disk_cases(self, self.local_binary, OUT)
+
     def test_source_cabinets(self):
         from pointprint_cab_cases import cab_cases
         cab_cases(self, self.cab_binary, self.media_binary)
+
+    def test_cabinet_sets(self):
+        from pointprint_cabset_cases import cabset_cases
+        count = cabset_cases(self, self.cab_binary, self.media_binary)
+        print(f'PASS {count} linked cabinet set / link / media calls', flush=True)
 
     def test_package_snapshots(self):
         from pointprint_package_cases import package_cases

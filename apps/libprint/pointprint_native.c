@@ -224,7 +224,7 @@ int pp_native_media_download(const struct pp_inf_input *inf,const struct pp_inf_
         strcpy(c->inf,inf->name);if(layout)strcpy(c->layout,layout->name);strcpy(c->model,model);
         c->copy.request=calloc(1,sizeof(*c->copy.request));if(!c->copy.request)e=-ENOMEM;
         if(!e) {
-            const struct pp_media_ops media={c,native_now,native_poll,media_snapshot,media_open,native_read,native_inspect,native_close};
+            const struct pp_media_ops media={c,native_now,native_poll,media_snapshot,media_open,native_read,native_inspect,native_close,NULL};
             e=pp_media_copy(plan,peer,root,&media,stage,out);
         }
         if(c->copy.fd>=0) {int closed=native_close(&c->copy,(unsigned)c->copy.fd);if(!e)e=closed;}

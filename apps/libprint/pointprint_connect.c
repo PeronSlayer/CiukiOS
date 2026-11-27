@@ -170,15 +170,22 @@ int pp_connect_package(struct pp_connect *c,uint64_t ticket,struct pp_package **
     if (c->view.state!=PP_CONNECT_PACKAGE || !c->package) return -EINVAL;
     *out=c->package; c->package=NULL; return 0;
 }
-int pp_connect_local_media(struct pp_connect *c,uint64_t ticket,const char *path,struct pp_stage *stage)
+int pp_connect_local_media_disks(struct pp_connect *c,uint64_t ticket,const char *path,
+                                 const struct pp_local_disk *disks,unsigned count,struct pp_stage *stage)
 {
     if (!path) return -EINVAL;
     size_t n=strnlen(path,PP_PATH); if (n==PP_PATH) return -ENAMETOOLONG;
     char selected[PP_PATH]; memcpy(selected,path,n+1);
-    int e=expected(c,ticket); if (e) return e;
-    if (c->view.state!=PP_CONNECT_COPY && c->view.state!=PP_CONNECT_SOURCE) return -EINVAL;
+    if (count>PP_FILES) return -E2BIG;
+    if (count && !disks) return -EINVAL;
+    struct pp_local_disk *pinned=count ? malloc(count*sizeof(*pinned)) : NULL;
+    if (count && !pinned) return -ENOMEM;
+    if (count) memcpy(pinned,disks,count*sizeof(*pinned));
+    int e=expected(c,ticket); if (e) { free(pinned); return e; }
+    if (c->view.state!=PP_CONNECT_COPY && c->view.state!=PP_CONNECT_SOURCE) { free(pinned); return -EINVAL; }
     c->view.state=PP_CONNECT_COPYING; e=begin(c); struct pp_native_ops ops=native(c);
-    if (!e) e=pp_local_media_package(selected,c->view.metadata.model,&ops,stage,&c->package);
+    if (!e) e=pp_local_media_package_disks(selected,c->view.metadata.model,pinned,count,&ops,stage,&c->package);
+    free(pinned);
     int source_error=e,live=lifetime(c); if (live) e=live;
     e=finish(c,e,PP_CONNECT_PACKAGE);
     /* Source errors can be retried for the same displayed model/consent.
@@ -187,3 +194,5 @@ int pp_connect_local_media(struct pp_connect *c,uint64_t ticket,const char *path
         c->view.state=PP_CONNECT_SOURCE;
     return e;
 }
+int pp_connect_local_media(struct pp_connect *c,uint64_t ticket,const char *path,struct pp_stage *stage)
+{ return pp_connect_local_media_disks(c,ticket,path,NULL,0,stage); }

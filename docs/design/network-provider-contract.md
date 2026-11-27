@@ -71,6 +71,14 @@ unverified. This remains a partial NW-12 implementation: it does not provide
 every WNet entry point, SMB authentication mode or file API. Files supplies the
 remembered-drive credential prompt through its storage worker.
 
+The private local-source/controller interface also accepts explicit disk-ID
+roots for simultaneously mounted media. It binds the canonical root map,
+checks declared removable tags independently of per-file subdirectories, and
+separates same-named cabinets on different disks; it also decodes linked
+cabinet sets whose later cabinets are named by link and declared by the plan or
+adjacent. This is byte preparation; the wizard still collects one INF root. Interactive media swapping, disk-set
+UI collection and native removal/namespace lifetime qualification remain open.
+
 ## Sources and comparison
 
 Windows 98 Resource Kit `wrkc28_5.htm`, **Installable File System Manager**,

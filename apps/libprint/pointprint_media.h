@@ -19,6 +19,9 @@ struct pp_media_ops {
     int (*read)(void *, uint32_t, uint32_t offset, void *, unsigned, uint64_t deadline);
     int (*inspect)(void *, uint32_t, uint64_t deadline, uint32_t *bytes, uint64_t *generation);
     int (*close)(void *, uint32_t);
+    /* Optional explicit disk selection, before open and with no live file.
+     * snapshot independently revalidates the selected roots/media. */
+    int (*select)(void *, const struct pp_inf_file *, uint64_t deadline);
 };
 /* Hash every normalized plan field and raw INF/layout hash, independent of
  * padding/unused array slots, including every typed registry record. Also

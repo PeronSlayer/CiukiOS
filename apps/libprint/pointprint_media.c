@@ -58,8 +58,19 @@ static int metadata(const struct pp_inf_plan *p, enum pp_peer peer, const char *
         e=name(f->source,sizeof(f->source),0);
         if (!e) e=name(f->destination,sizeof(f->destination),0);
         if (!e) e=relative(f->subdir);
+        if (!e) e=relative(f->disk_path);
+        if (e) break;
+        size_t disk_path_bytes=strlen(f->disk_path);
+        if (!e && (!f->disk || (disk_path_bytes &&
+            (strncmp(f->subdir,f->disk_path,disk_path_bytes) ||
+             (f->subdir[disk_path_bytes] && f->subdir[disk_path_bytes]!='\\'))))) e=-EINVAL;
         if (!e) e=name(f->tag,sizeof(f->tag),1);
         if (!e) e=text(f->description,sizeof(f->description));
+        for (unsigned j=0;!e && j<i;j++) {
+            const struct pp_inf_file *other=&p->files[j];
+            if (other->disk==f->disk && (strcmp(other->tag,f->tag) ||
+                strcmp(other->description,f->description) || strcmp(other->disk_path,f->disk_path))) e=-EINVAL;
+        }
         if (!e && ((f->flags & ~3u) || f->flags==3u)) e=-EOPNOTSUPP;
         if (!e && f->declared_bytes>PP_FILE_BYTES) e=-EFBIG;
         total+=f->declared_bytes;
@@ -77,6 +88,8 @@ static int metadata(const struct pp_inf_plan *p, enum pp_peer peer, const char *
                     else { memcpy(dir,f->cabinet,len); dir[len]=0; e=relative(dir); }
                 }
                 if (!e && strlen(root)+strlen(f->cabinet)+1>=PP_PATH) e=-ENAMETOOLONG;
+                if (!e && ((slash ? (size_t)(slash-f->cabinet) : 0)!=disk_path_bytes ||
+                    strncmp(f->cabinet,f->disk_path,disk_path_bytes))) e=-EINVAL;
             } else if (strlen(f->tag)>=4 && !strcmp(f->tag+strlen(f->tag)-4,".cab")) e=-EINVAL;
         }
         if (!e) {
@@ -98,8 +111,11 @@ static int metadata(const struct pp_inf_plan *p, enum pp_peer peer, const char *
     uint8_t md[32]; e=pp_metadata_digest(m,md); if (e) return e;
     struct sha256_ctx h; sha256_init(&h);
     unsigned cabinets=0; for (unsigned i=0;i<p->count;i++) if (p->files[i].cabinet[0]) cabinets=1;
-    const char *domain=cabinets ? "CiukiOS Point and Print media plan 3" : "CiukiOS Point and Print media plan 2";
+    uint8_t zero[32]={0}; unsigned mapped=memcmp(p->media_digest,zero,32)!=0;
+    const char *domain=mapped ? "CiukiOS Point and Print media plan 4" :
+        cabinets ? "CiukiOS Point and Print media plan 3" : "CiukiOS Point and Print media plan 2";
     sha256_update(&h,domain,strlen(domain)); sha256_update(&h,md,32);
+    if (mapped) sha256_update(&h,p->media_digest,32);
     text_hash(&h,p->section); text_hash(&h,p->catalog);
     sha256_update(&h,p->inf_digest,32); sha256_update(&h,p->layout_digest,32);
     sha256_update(&h,registry,32);
@@ -110,6 +126,7 @@ static int metadata(const struct pp_inf_plan *p, enum pp_peer peer, const char *
         number(&h,f->disk); number(&h,f->flags); number(&h,f->declared_bytes);
         text_hash(&h,f->description); text_hash(&h,f->tag);
         if (cabinets) text_hash(&h,f->cabinet);
+        if (mapped) text_hash(&h,f->disk_path);
     }
     sha256_final(&h,digest); return 0;
 }
@@ -128,6 +145,15 @@ int pp_media_describe(const struct pp_inf_plan *p, enum pp_peer peer, const char
     if (e) { memset(m,0,sizeof(*m)); memset(binding,0,32); }
     return e;
 }
+/* One cabinet of a linked set. path/file name how it was located: a plan file
+ * on its own declared disk, else beside the first cabinet. */
+struct part {
+    char name[PP_NAME], path[PP_PATH];
+    int file;
+    uint32_t disk, bytes;
+    uint64_t generation;
+    uint8_t digest[32], *raw;
+};
 struct media {
     const struct pp_media_ops *ops;
     struct pp_stage *stage;
@@ -137,8 +163,13 @@ struct media {
     struct pp_cab *cab;
     uint8_t cab_digest[32];
     char cab_path[PP_PATH], member[PP_NAME];
+    uint32_t cab_disk;
+    char main_path[PP_PATH];
+    struct part parts[PP_CAB_SET];
+    unsigned cab_parts, main_part;
     struct {
         char path[PP_PATH];
+        uint32_t disk;
         uint8_t digest[32];
         uint32_t bytes;
         uint64_t generation;
@@ -207,17 +238,180 @@ static int close_source(void *v, uint32_t handle)
     c->live=0; return c->ops->close(c->ops->ctx,handle);
 }
 static int cab_poll(void *v) { struct media *c=v; return check(c,c->deadline); }
+/* Source the cabinets of a linked set through the single live handle: close the
+ * first, read/hash each continuation completely (never opening a file that the
+ * plan or the first cabinet's own link did not name), then reopen and re-hash
+ * the first. Every part is bound by digest/size/generation to one snapshot. */
+static int load_part(struct media *c, struct part *p, uint64_t end, int keep, int track)
+{
+    int e=check(c,end); if (e) return e;
+    if (c->live) return -EBUSY;
+    if (p->file>=0 && c->ops->select) {
+        struct pp_inf_file selected=c->plan.files[p->file];
+        e=c->ops->select(c->ops->ctx,&selected,end);
+        if (e>0) e=-EPROTO;
+        if (!e) e=check(c,end);
+        if (e) return e;
+    }
+    uint32_t handle=0, bytes=0; uint64_t generation=0;
+    e=c->ops->open(c->ops->ctx,p->path,end,&handle,&bytes,&generation);
+    if (e) return e>0 ? -EPROTO : e;
+    c->live=1; c->handle=handle; c->raw_bytes=bytes; c->generation=generation;
+    unsigned seen=0;
+    if (track) for (;seen<c->seen_count;seen++)
+        if (c->seen[seen].disk==p->disk && !strcmp(c->seen[seen].path,p->path)) break;
+    unsigned fresh=track && seen==c->seen_count;
+    e=check(c,end);
+    if (!e && (bytes>PP_FILE_BYTES || (fresh && bytes>PP_PACKAGE_BYTES-c->raw_total))) e=-EFBIG;
+    if (!e && fresh && seen==PP_FILES) e=-E2BIG;
+    uint8_t *raw=NULL; uint8_t digest[32]; struct sha256_ctx h; sha256_init(&h);
+    if (!e && keep) { raw=malloc(bytes ? bytes : 1); if (!raw) e=-ENOMEM; }
+    for (uint32_t off=0;!e && off<bytes;) {
+        unsigned n=bytes-off; if (n>PP_COPY_BYTES) n=PP_COPY_BYTES;
+        int got=raw_read(c,off,c->scratch,n,end);
+        if (got<=0) { e=got ? got : -EIO; break; }
+        sha256_update(&h,c->scratch,(unsigned)got);
+        if (raw) memcpy(raw+off,c->scratch,(unsigned)got);
+        off+=(unsigned)got;
+    }
+    if (!e) { int got=raw_read(c,bytes,c->scratch,1,end); if (got) e=got<0 ? got : -ESTALE; }
+    if (!e) sha256_final(&h,digest);
+    int closed=close_source(c,handle); if (!e) e=closed;
+    if (!e && track && !fresh && (memcmp(c->seen[seen].digest,digest,32) || c->seen[seen].bytes!=bytes ||
+        c->seen[seen].generation!=generation)) e=-ESTALE;
+    if (e) { free(raw); return e; }
+    if (fresh) {
+        strcpy(c->seen[seen].path,p->path); c->seen[seen].disk=p->disk;
+        memcpy(c->seen[seen].digest,digest,32); c->seen[seen].bytes=bytes;
+        c->seen[seen].generation=generation; c->seen_count++; c->raw_total+=bytes;
+    }
+    p->bytes=bytes; p->generation=generation; memcpy(p->digest,digest,32); p->raw=raw;
+    return 0;
+}
+static int reopen_main(struct media *c, const struct pp_inf_file *f, const struct part *first, uint64_t end)
+{
+    int e=check(c,end); if (e) return e;
+    if (c->ops->select) {
+        struct pp_inf_file selected=*f;
+        e=c->ops->select(c->ops->ctx,&selected,end);
+        if (e>0) e=-EPROTO;
+        if (!e) e=check(c,end);
+        if (e) return e;
+    }
+    e=c->ops->open(c->ops->ctx,c->main_path,end,&c->handle,&c->raw_bytes,&c->generation);
+    if (e) return e>0 ? -EPROTO : e;
+    c->live=1;
+    if (c->raw_bytes!=first->bytes || c->generation!=first->generation) return -ESTALE;
+    uint8_t digest[32]; e=raw_hash(c,end,digest);
+    return e ? e : memcmp(digest,first->digest,32) ? -ESTALE : 0;
+}
+/* Re-hash every other cabinet of the cached set before another member is served. */
+static int parts_verify(struct media *c, const struct pp_inf_file *f, uint64_t end)
+{
+    struct part first; memset(&first,0,sizeof(first));
+    first.bytes=c->raw_bytes; first.generation=c->generation; memcpy(first.digest,c->raw_digest,32);
+    int e=close_source(c,c->handle); if (e) return e;
+    for (unsigned i=0;!e && i<c->cab_parts;i++) {
+        if (i==c->main_part) continue;
+        struct part now=c->parts[i]; now.raw=NULL;
+        e=load_part(c,&now,end,0,0);
+        if (!e && (now.bytes!=c->parts[i].bytes || now.generation!=c->parts[i].generation ||
+            memcmp(now.digest,c->parts[i].digest,32))) e=-ESTALE;
+    }
+    return e ? e : reopen_main(c,f,&first,end);
+}
+/* Locate a cabinet named only by a link: a plan file declaring it (its own
+ * disk and path), else beside the main cabinet; never anywhere else. */
+static int locate(struct media *c, const struct pp_inf_file *f, struct part *p)
+{
+    p->file=-1;
+    for (unsigned i=0;i<c->plan.count;i++) {
+        const char *cabinet=c->plan.files[i].cabinet; if (!*cabinet) continue;
+        const char *slash=strrchr(cabinet,'\\');
+        if (!strcmp(slash ? slash+1 : cabinet,p->name)) { p->file=(int)i; break; }
+    }
+    if (p->file>=0) {
+        strcpy(p->path,c->plan.files[p->file].cabinet); p->disk=c->plan.files[p->file].disk; return 0;
+    }
+    if (strlen(f->disk_path)+strlen(p->name)+2>=PP_PATH) return -ENAMETOOLONG;
+    if (f->disk_path[0]) { strcpy(p->path,f->disk_path); strcat(p->path,"\\"); } else p->path[0]=0;
+    strcat(p->path,p->name); p->disk=f->disk; return 0;
+}
+static int fetch(struct media *c, const struct pp_inf_file *f, struct part *p, uint64_t end)
+{
+    int e=locate(c,f,p); if (e) return e;
+    e=load_part(c,p,end,1,1);
+    if (e==-ENOENT && strcmp(p->path,p->name)) { /* root fallback only after ENOENT */
+        strcpy(p->path,p->name); e=load_part(c,p,end,1,1);
+    }
+    return e;
+}
+/* The named cabinet may be any member of its set: walk the previous links to
+ * the head, then the next links to the tail. Every link must be reciprocal,
+ * names never repeat and the set stays within PP_CAB_SET cabinets. */
+static int set_open(struct media *c, const struct pp_inf_file *f, uint64_t end,
+                    const uint8_t *raw, const struct pp_cab_link *main_link)
+{
+    struct part *parts=c->parts; memset(parts,0,sizeof(c->parts));
+    struct part first; memset(&first,0,sizeof(first));
+    first.bytes=c->raw_bytes; first.generation=c->generation; memcpy(first.digest,c->raw_digest,32);
+    strcpy(parts[0].name,f->tag); strcpy(parts[0].path,c->main_path); parts[0].file=-1; parts[0].disk=f->disk;
+    parts[0].bytes=first.bytes; parts[0].generation=first.generation; memcpy(parts[0].digest,first.digest,32);
+    unsigned n=1, before=0; int e=close_source(c,c->handle);
+    struct pp_cab_link link=*main_link;
+    while (!e && (link.flags&1u)) { /* backward, nearest first */
+        if (n==PP_CAB_SET) { e=-E2BIG; break; }
+        struct part *p=&parts[n]; strcpy(p->name,link.prev);
+        for (unsigned i=0;i<n;i++) if (!strcmp(parts[i].name,p->name)) e=-EPROTO;
+        if (e) break;
+        e=fetch(c,f,p,end); if (e) break;
+        e=pp_cab_link(p->raw,p->bytes,&link);
+        if (!e && (!(link.flags&2u) || strcmp(link.next,parts[n-1].name))) e=-EPROTO;
+        n++; before++;
+    }
+    /* parts[1..before] hold the earlier cabinets, nearest first: reverse them
+     * and move the named cabinet behind them, leaving set order. */
+    if (!e && before) {
+        for (unsigned i=1,j=before;i<j;i++,j--) { struct part swap=parts[i]; parts[i]=parts[j]; parts[j]=swap; }
+        struct part named=parts[0]; memmove(parts,parts+1,before*sizeof(parts[0])); parts[before]=named;
+    }
+    c->main_part=before;
+    link=*main_link;
+    while (!e && (link.flags&2u)) { /* forward */
+        if (n==PP_CAB_SET) { e=-E2BIG; break; }
+        struct part *p=&parts[n]; strcpy(p->name,link.next);
+        for (unsigned i=0;i<n;i++) if (!strcmp(parts[i].name,p->name)) e=-EPROTO;
+        if (e) break;
+        e=fetch(c,f,p,end); if (e) break;
+        e=pp_cab_link(p->raw,p->bytes,&link);
+        if (!e && (!(link.flags&1u) || strcmp(link.prev,parts[n-1].name))) e=-EPROTO;
+        n++;
+    }
+    if (!e) e=reopen_main(c,f,&first,end);
+    if (!e) {
+        struct pp_cab_part cp[PP_CAB_SET];
+        for (unsigned i=0;i<n;i++) {
+            cp[i].data=i==before ? raw : parts[i].raw; cp[i].bytes=parts[i].bytes;
+        }
+        c->deadline=end;
+        e=pp_cab_open_set(cp,n,PP_PACKAGE_BYTES-c->cab_work,c,cab_poll,&c->cab);
+    }
+    for (unsigned i=0;i<PP_CAB_SET;i++) { free(parts[i].raw); parts[i].raw=NULL; }
+    if (!e) c->cab_parts=n;
+    return e;
+}
 static int cabinet_open(struct media *c, const struct pp_inf_file *f, uint64_t end)
 {
     int e=raw_hash(c,end,c->raw_digest); if (e) return e;
-    unsigned seen=0; for (;seen<c->seen_count;seen++) if (!strcmp(c->seen[seen].path,f->cabinet)) break;
+    unsigned seen=0; for (;seen<c->seen_count;seen++)
+        if (c->seen[seen].disk==f->disk && !strcmp(c->seen[seen].path,f->cabinet)) break;
     if (seen<c->seen_count && (memcmp(c->seen[seen].digest,c->raw_digest,32) ||
         c->seen[seen].bytes!=c->raw_bytes || c->seen[seen].generation!=c->generation)) return -ESTALE;
-    if (!c->cab || strcmp(c->cab_path,f->cabinet) || memcmp(c->cab_digest,c->raw_digest,32)) {
-        /* One decoded cabinet cache, bounded by the same archive/folder caps.
+    if (!c->cab || c->cab_disk!=f->disk || strcmp(c->cab_path,f->cabinet) || memcmp(c->cab_digest,c->raw_digest,32)) {
+        /* One decoded cabinet (set) cache, bounded by the same archive/folder caps.
          * Reopen/read/hash the held source before every reuse; the cache never
          * substitutes for source authorization, raw-byte or generation checks. */
-        pp_cab_close(c->cab); c->cab=NULL; c->cab_path[0]=0;
+        pp_cab_close(c->cab); c->cab=NULL; c->cab_path[0]=0; c->cab_parts=0;
         uint8_t *raw=malloc(c->raw_bytes ? c->raw_bytes : 1); if (!raw) return -ENOMEM;
         uint32_t at=0;
         while (!e && at<c->raw_bytes) {
@@ -232,14 +426,22 @@ static int cabinet_open(struct media *c, const struct pp_inf_file *f, uint64_t e
             if (memcmp(digest,c->raw_digest,32)) e=-ESTALE;
         }
         c->deadline=end;
-        if (!e) e=pp_cab_open_limit(raw,c->raw_bytes,PP_PACKAGE_BYTES-c->cab_work,c,cab_poll,&c->cab);
+        struct pp_cab_link link; memset(&link,0,sizeof(link));
+        /* A malformed header is reported by the decoder below. */
+        if (!e && pp_cab_link(raw,c->raw_bytes,&link)) link.flags=0;
+        if (!e && link.flags) e=set_open(c,f,end,raw,&link);
+        else if (!e) { e=pp_cab_open_limit(raw,c->raw_bytes,PP_PACKAGE_BYTES-c->cab_work,c,cab_poll,&c->cab); c->cab_parts=1; }
         free(raw); if (e) return e;
         c->cab_work+=pp_cab_work(c->cab);
         memcpy(c->cab_digest,c->raw_digest,32); strcpy(c->cab_path,f->cabinet);
+        c->cab_disk=f->disk;
+    } else if (c->cab_parts>1) {
+        e=parts_verify(c,f,end); if (e) return e;
     }
     if (seen==c->seen_count) {
         if (seen==PP_FILES) return -E2BIG;
         strcpy(c->seen[seen].path,f->cabinet); memcpy(c->seen[seen].digest,c->raw_digest,32);
+        c->seen[seen].disk=f->disk;
         c->seen[seen].bytes=c->raw_bytes; c->seen[seen].generation=c->generation; c->seen_count++;
     }
     strcpy(c->member,f->source);
@@ -255,6 +457,15 @@ static int open_source(void *v, const char *dest, uint64_t end, uint32_t *handle
     char path[256+PP_NAME]; size_t a=strlen(f->subdir), b=strlen(f->source);
     memcpy(path,f->subdir,a); if (a) path[a++]='\\'; memcpy(path+a,f->source,b+1);
     int e=check(c,end); if (e) return e;
+    if (c->ops->select) {
+        /* Do not expose the owned plan to a callback retaining/mutating its
+         * input. Subsequent paths and manifest still use the pinned record. */
+        struct pp_inf_file selected=*f;
+        e=c->ops->select(c->ops->ctx,&selected,end);
+        if (e>0) e=-EPROTO;
+        if (!e) e=check(c,end);
+        if (e) return e;
+    }
     int fallback=0;
     e=c->ops->open(c->ops->ctx,path,end,&c->handle,&c->raw_bytes,&c->generation);
     if (e==-ENOENT && strchr(f->source,'.') && f->source[b-1]!='_') {
@@ -265,7 +476,13 @@ static int open_source(void *v, const char *dest, uint64_t end, uint32_t *handle
     c->cabinet=0;
     if (e==-ENOENT && *f->cabinet) {
         e=check(c,end); if (e) return e;
+        strcpy(c->main_path,f->cabinet);
         e=c->ops->open(c->ops->ctx,f->cabinet,end,&c->handle,&c->raw_bytes,&c->generation);
+        if (e==-ENOENT && strcmp(f->cabinet,f->tag)) {
+            e=check(c,end); if (e) return e;
+            strcpy(c->main_path,f->tag);
+            e=c->ops->open(c->ops->ctx,f->tag,end,&c->handle,&c->raw_bytes,&c->generation);
+        }
         c->cabinet=!e;
     }
     if (e) return e;
@@ -273,7 +490,7 @@ static int open_source(void *v, const char *dest, uint64_t end, uint32_t *handle
     e=check(c,end);
     unsigned charged=1;
     for (unsigned i=0;c->cabinet && i<c->seen_count;i++)
-        if (!strcmp(c->seen[i].path,f->cabinet)) charged=0;
+        if (c->seen[i].disk==f->disk && !strcmp(c->seen[i].path,f->cabinet)) charged=0;
     if (!e && (c->raw_bytes>PP_FILE_BYTES || (charged && c->raw_bytes>PP_PACKAGE_BYTES-c->raw_total))) e=-EFBIG;
     if (!e && charged) c->raw_total+=c->raw_bytes;
     unsigned n=0;

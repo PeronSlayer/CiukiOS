@@ -50,8 +50,11 @@ static int snapshot(void *v,uint64_t end,struct pp_inf_plan *out)
     if(!e && ((fault(c,"registry-stale") && c->snapshots==2) || fault(c,"registry-initial-stale")))
         out->registry[0].data[0]^=1;
     if(!e && fault(c,"registry-flags-stale") && c->snapshots==2)out->registry[0].flags^=2;
-    if(!e && fault(c,"cab-snapshot-mutate") && c->snapshots==2)
-        strcpy(out->files[0].cabinet,"other\\drivers.cab");
+    if(!e && fault(c,"cab-snapshot-mutate") && c->snapshots==2) {
+        strcpy(out->files[0].tag,"other.cab");
+        snprintf(out->files[0].cabinet,sizeof(out->files[0].cabinet),"%s%sother.cab",
+            out->files[0].disk_path,out->files[0].disk_path[0] ? "\\" : "");
+    }
     if(fault(c,"caller-mutate"))strcpy(c->plan.files[0].subdir,"evil");
     return fault(c,"snapshot") ? -EACCES : e;
 }
@@ -106,7 +109,23 @@ static int source_close(void *v,uint32_t handle)
         int fd=openat(c->root,"disk/drivers.cab",O_WRONLY);assert(fd>=0);
         assert(pwrite(fd,"X",1,54)==1);assert(!close(fd));
     }
+    if(fault(c,"part-between") && c->closed==3) {
+        int fd=openat(c->root,"disk/drivers2.cab",O_WRONLY);if(fd<0)fd=openat(c->root,"disk2/drivers2.cab",O_WRONLY);
+        assert(fd>=0);assert(pwrite(fd,"X",1,54)==1);assert(!close(fd));
+    }
     return fault(c,"close") ? -EIO : 0;
+}
+static int select_disk(void *v,const struct pp_inf_file *file,uint64_t end)
+{
+    struct fixture *c=v; assert(c->fd<0 && end>c->clock);
+    if (fault(c,"select-denied")) return -EACCES;
+    if (fault(c,"select-positive")) return 1;
+    if (fault(c,"select-timeout")) c->clock+=PP_OPERATION_MS;
+    if (fault(c,"select-mutate")) {
+        strcpy(((struct pp_inf_file *)file)->source,"evil.dll");
+        strcpy(c->plan.files[0].source,"evil.dll");
+    }
+    return 0;
 }
 int main(int argc,char **argv)
 {
@@ -122,6 +141,14 @@ int main(int argc,char **argv)
     if(fault(c,"bad-flags"))c->plan.files[0].flags=8;
     if(fault(c,"bad-count"))c->plan.count=PP_FILES+1;
     if(fault(c,"unterminated"))memset(c->plan.files[0].source,'x',PP_NAME);
+    if(fault(c,"disk-path-unterminated"))memset(c->plan.files[0].disk_path,'x',sizeof(c->plan.files[0].disk_path));
+    if(fault(c,"disk-path-traversal"))strcpy(c->plan.files[0].disk_path,"..\\evil");
+    if(fault(c,"disk-path-parent"))strcpy(c->plan.files[0].disk_path,"other");
+    if(fault(c,"zero-disk"))c->plan.files[0].disk=0;
+    if(fault(c,"disk-conflict")) {
+        c->plan.files[1]=c->plan.files[0];c->plan.count=2;
+        strcpy(c->plan.files[1].destination,"extra.dat");strcpy(c->plan.files[1].tag,"other.tag");
+    }
     if(fault(c,"duplicate")) {c->plan.files[1]=c->plan.files[0];c->plan.count=2;}
     if(fault(c,"registry-invalid"))c->plan.registry[0].bytes=3;
     if(fault(c,"registry-count"))c->plan.registry_count=PP_INF_REGS+1;
@@ -157,7 +184,7 @@ int main(int argc,char **argv)
     }
     if(fault(c,"collision"))assert(!mkdir(s->path,0700));
     if(fault(c,"fuzz")) {
-        const struct pp_media_ops o={c,now,poll,snapshot,source_open,source_read,inspect,source_close};
+        const struct pp_media_ops o={c,now,poll,snapshot,source_open,source_read,inspect,source_close,select_disk};
         uint32_t random=0x98f00du;
         for(unsigned round=0;round<4096;round++) {
             unsigned char input[256];unsigned length=14+(round%243);
@@ -178,7 +205,7 @@ int main(int argc,char **argv)
     }
     uint8_t digest[32];int e=pp_media_digest(&c->plan,PP_WIN98,root,digest);
     {
-        const struct pp_media_ops o={c,now,poll,snapshot,source_open,source_read,inspect,source_close};
+        const struct pp_media_ops o={c,now,poll,snapshot,source_open,source_read,inspect,source_close,select_disk};
         memset(m,0xa5,sizeof(*m));e=pp_media_copy(&c->plan,PP_WIN98,root,&o,s,m);
     }
     if(e!=atoi(argv[6]))fprintf(stderr,"got %d expected %s\n",e,argv[6]);

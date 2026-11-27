@@ -102,6 +102,7 @@ int main(int argc,char **argv)
             const struct pp_inf_file *f=&plan.files[i];
             printf("FILE %s|%s|%s|%u|%u|%u|%s|%s\n",f->destination,f->source,f->subdir,
                 f->disk,f->flags,f->declared_bytes,f->description,f->tag);
+            printf("DISK %u|%s\n",f->disk,f->disk_path);
         }
         int meta=atoi(argv[5]); memset(&metadata,0xa5,sizeof(metadata));
         e=pp_inf_metadata(&plan,PP_WIN98,"\\\\server\\PRINTER$",&metadata);

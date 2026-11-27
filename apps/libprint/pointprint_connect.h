@@ -4,6 +4,7 @@
 #include "pointprint_native.h"
 struct pp_package;
 struct pp_connect;
+struct pp_local_disk;
 enum pp_connect_protocol { PP_CONNECT_AUTO, PP_CONNECT_NT, PP_CONNECT_WIN98 };
 enum pp_connect_state {
     PP_CONNECT_SELECTED, PP_CONNECT_DISCOVERING, PP_CONNECT_CONFIRM,
@@ -45,6 +46,10 @@ int pp_connect_media(struct pp_connect *, uint64_t ticket, const struct pp_inf_i
  * Recoverable media errors leave SOURCE with view.error for Retry/Have Disk;
  * lifetime failures and timeouts fail the attempt. No installed verdict. */
 int pp_connect_local_media(struct pp_connect *, uint64_t ticket, const char *inf_path, struct pp_stage *);
+/* Same consent/lifetime/retry state machine, with explicit mounted disk roots.
+ * Copies the disk map before any session callback; no mount/installation. */
+int pp_connect_local_media_disks(struct pp_connect *, uint64_t ticket, const char *inf_path,
+                                 const struct pp_local_disk *, unsigned count, struct pp_stage *);
 /* Transfers only an immutable byte/structure snapshot. No signed/usable/
  * installed verdict exists. Late cancellation/lifetime failure discards it. */
 int pp_connect_package(struct pp_connect *, uint64_t ticket, struct pp_package **);

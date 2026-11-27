@@ -22,6 +22,14 @@ components do not install or execute downloaded files. The printer DDI, registry
 through an installed vendor driver remain open. The native-driver boundary
 below still describes the connected runtime.
 
+The private local-source/controller interface also accepts explicit disk-ID
+roots for simultaneously mounted media. It binds the canonical root map,
+checks declared removable tags independently of per-file subdirectories, and
+separates same-named cabinets on different disks; it also decodes linked
+cabinet sets whose later cabinets are named by link and declared by the plan or
+adjacent. This is byte preparation; the wizard still collects one INF root. Interactive media swapping, disk-set
+UI collection and native removal/namespace lifetime qualification remain open.
+
 ## fx-bc review fixes
 
 Raster and text EMFs share physical-page header generation. The selected
