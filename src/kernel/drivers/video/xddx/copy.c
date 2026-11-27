@@ -22,13 +22,17 @@ static Bool backed(PixmapPtr p, ScreenPtr screen)
         !p->drawable.x && !p->drawable.y && p->devKind > 0 &&
         (p->drawable.bitsPerPixel == 16 || p->drawable.bitsPerPixel == 32) &&
         (unsigned)p->devKind >= (unsigned)p->drawable.width * (p->drawable.bitsPerPixel / 8u) &&
-        exaGetPixmapDriverPrivate(p);
+        exaGetPixmapDriverPrivate(p) && xddx_exa_gpu_ready(p) &&
+        (!xddx_exa_managed_pixmap(p) || exaPixmapIsOffscreen(p));
 }
 static RegionPtr copy_area(DrawablePtr src, DrawablePtr dst, GCPtr gc,
                           int sx, int sy, int w, int h, int dx, int dy)
 {
     struct xddx_screen *s = ready(gc->pScreen);
     PixmapPtr from = (PixmapPtr)src, to = (PixmapPtr)dst;
+    if (s && src && dst && src->type == DRAWABLE_PIXMAP && dst->type == DRAWABLE_PIXMAP) {
+        exaMoveInPixmap(from); exaMoveInPixmap(to);
+    }
     if (!s || !s->exa || !src || !dst || src == dst || !backed(from, gc->pScreen) ||
         !backed(to, gc->pScreen) || src->depth != dst->depth || gc->depth != dst->depth ||
         s->exa->maxX <= 0 || s->exa->maxY <= 0 || src->width > s->exa->maxX ||

@@ -7,11 +7,12 @@
 
 static Bool image_valid(PixmapPtr pixmap, ScreenPtr screen, struct radeon_bo_manager *manager)
 {
-    if (!xddx_pixmap_tracked(pixmap) || pixmap->drawable.type != DRAWABLE_PIXMAP ||
+    if (!xddx_pixmap_tracked(pixmap) || !xddx_exa_gpu_ready(pixmap) || pixmap->drawable.type != DRAWABLE_PIXMAP ||
         pixmap->drawable.pScreen != screen || !pixmap->drawable.width || !pixmap->drawable.height ||
         pixmap->drawable.width > 8192 || pixmap->drawable.height > 8192 ||
         pixmap->drawable.x || pixmap->drawable.y || pixmap->devKind <= 0 ||
         (pixmap->drawable.bitsPerPixel != 16 && pixmap->drawable.bitsPerPixel != 32)) return FALSE;
+    if (xddx_exa_managed_pixmap(pixmap) && !exaPixmapIsOffscreen(pixmap)) return FALSE;
     struct radeon_exa_pixmap_priv *priv = exaGetPixmapDriverPrivate(pixmap);
     if (!priv || !priv->bo || !priv->bo->handle || ((struct radeon_bo_int *)priv->bo)->bom != manager)
         return FALSE;
@@ -40,6 +41,9 @@ int radeon_ddx_present_pixmaps(PixmapPtr source, PixmapPtr front)
     const struct radeon_cs_int *cs = (const struct radeon_cs_int *)info->cs;
     if (!info->csm || cs->csm != info->csm || info->csm->fd != info->dri2.drm_fd ||
         info->bufmgr->fd != info->dri2.drm_fd || info->drmmode.fd != info->dri2.drm_fd) return -13;
+    if (drmIsMaster(info->dri2.drm_fd) <= 0) return -13;
+    exaMoveInPixmap(source);
+    exaMoveInPixmap(front);
     if (!image_valid(source, screen, info->bufmgr) || !image_valid(front, screen, info->bufmgr) ||
         source->drawable.width != front->drawable.width || source->drawable.height != front->drawable.height ||
         source->drawable.depth != front->drawable.depth ||
@@ -50,7 +54,6 @@ int radeon_ddx_present_pixmaps(PixmapPtr source, PixmapPtr front)
     if (src->bo == dst->bo || src->bo->handle == dst->bo->handle || dst->bo != info->front_bo) return -22;
     /* The real primary/master check precedes the pinned previous-front
      * throttle. No render-node GEM_OPEN exception or synthetic master. */
-    if (drmIsMaster(info->dri2.drm_fd) <= 0) return -13;
     radeon_bo_ref(src->bo);
     radeon_bo_ref(dst->bo);
     struct dri2_buffer_priv sp = {.pixmap = source, .attachment = DRI2BufferBackLeft, .refcnt = 1};

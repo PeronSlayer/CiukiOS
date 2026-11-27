@@ -37,8 +37,8 @@ static const struct xddx_services sv = {.alloc = allocate, .free = release};
 static PixmapPtr create_pixmap(ScreenPtr screen, int w, int h, int d, unsigned usage)
 { assert(w == 1 && h == 1 && d == 32 && !usage); pixel.drawable.pScreen = screen; return create_fail ? NULL : &pixel; }
 static Bool destroy_pixmap(PixmapPtr p) { assert(p == &pixel); destroys++; return TRUE; }
-void exaMoveInPixmap(PixmapPtr p) { assert(p == &pixel); moves++; }
-Bool exaDrawableIsOffscreen(DrawablePtr p) { assert(p == &pixel.drawable); return is_offscreen; }
+void __wrap_exaMoveInPixmap(PixmapPtr p) { assert(p == &pixel); moves++; }
+Bool __wrap_exaDrawableIsOffscreen(DrawablePtr p) { assert(p == &pixel.drawable); return is_offscreen; }
 unsigned long __wrap_exaGetPixmapOffset(PixmapPtr p) { assert(p == &pixel); return 4; }
 static void wait_marker(ScreenPtr screen, int marker) { assert(screen == pixel.drawable.pScreen && marker == 0); waits++; }
 __attribute__((noreturn)) void forbidden_drm(void) { abort(); }

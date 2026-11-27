@@ -36,7 +36,7 @@ MATH = ROOT / "third_party/newlib-xddx-math/upstream/newlib/libm"
 # the native vgaHW view; see PATCHES.md for every generated adaptation.
 SHARED = (HERE / "xserver.c", HERE / "server.c", HERE / "softfloat.c", HERE / "crtc.c",
           HERE / "i2c.c", HERE / "ddc.c", HERE / "properties.c", HERE / "monitor.c",
-          HERE / "exa.c", HERE / "fbman.c", HERE / "agp.c", HERE / "native_ddc.c", HERE / "objects.c",
+          HERE / "exa.c", HERE / "exa_pixmaps.c", HERE / "fbman.c", HERE / "agp.c", HERE / "native_ddc.c", HERE / "objects.c",
           XSERVER / "ciuki/native_xvclip.c", XSERVER / "ciuki/native_regions.c", XSERVER / "ciuki/native_region16.c",
           XSERVER / "ciuki/native_privates.c", XSERVER / "ciuki/native_callbacks.c",
           XSERVER / "ciuki/native_pixmap.c", XSERVER / "ciuki/native_fbpixmap.c", XSERVER / "ciuki/native_mipixmap.c",
@@ -46,7 +46,7 @@ SHARED = (HERE / "xserver.c", HERE / "server.c", HERE / "softfloat.c", HERE / "c
                            ("fbsolid", "fbblt", "fbbltone", "fbtile", "fbstipple", "fbutil", "fbfillrect", "fbfillsp")],
           XSERVER / "ciuki/native_vbe.c",
           XSERVER / "ciuki/gen/vgaHW.c", XSERVER / "src/xaaROP.c",
-          HERE / "math/rint.c", HERE / "dri.c", HERE / "cursors.c", HERE / "randr.c", HERE / "randr_core.c",
+          HERE / "math/rint.c", HERE / "dri.c", HERE / "dri2.c", HERE / "cursors.c", HERE / "randr.c", HERE / "randr_core.c",
           HERE / "regions.c", HERE / "damage.c", HERE / "shadow.c", HERE / "io.c", HERE / "timers.c")
 # What a driver's combined object may leave undefined: the kernel's C
 # library subset, 64-bit division and the stack protector.

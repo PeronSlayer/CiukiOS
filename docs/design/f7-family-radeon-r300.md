@@ -1965,3 +1965,66 @@ client operations recreated `struct pid`, so Linux's pointer comparison in
 reused until their final get_pid reference is put, matching that upstream
 identity rule. The correction applies to the shared layer, with the
 alternating authenticated-primary/master test as its regression oracle.
+
+### 21.3 Round 13 continuation: native EXA storage contract
+
+Before activating KMS, the single native server must own driver-managed
+pixmap lifetimes. Registration validates the allocation/destruction,
+offscreen and CPU-access callbacks as one set; mixed pixmaps additionally
+need upload/download. Screen hooks wrap the existing FB/MI hooks rather
+than replacing their object tracker. A pixmap's final reference releases
+its driver storage exactly once. The embedded screen header is borrowed,
+so its driver private must be released without freeing the header.
+
+CPU pointers for driver storage exist only between balanced prepare/finish
+calls. Repeated accesses to the same pixmap nest and call the driver once;
+the matching finish uses the index actually passed at prepare. Preparation
+refuses away/borrowed/faulted screens, and final release remains possible
+after loss. Mixed storage migrates through the driver's upload/download
+callbacks, preserving a valid old copy on failure. External CPU headers
+remain borrowed. No allocator or mapping failure is converted to success.
+This is native server glue; ATI BO allocation, tiling, mapping and GPU
+encoding remain the pinned driver's code. The native display transition
+must wait for these storage and DRI2 services, not enable a provider flag
+ahead of them.
+
+Research: the retained X server 1.7.7 archive's exa/exa_driver.c,
+exa/exa_mixed.c and exa/exa.c (nested access and pointer hiding), compared
+with ATI 6.14.6 radeon_exa.c:301-382,449-610 and radeon_dri2.c:438-499.
+[X.Org lifecycle](https://www.x.org/releases/X11R7.6/doc/xorg-server/DESIGN.txt),
+[DRM KMS](https://docs.kernel.org/6.1/gpu/drm-kms.html) and
+[reservation lifetime](https://docs.kernel.org/6.1/driver-api/dma-buf.html)
+require ownership and teardown to remain separate from object allocation.
+Full pixmap transfer rather than damage-region tracking is a conservative
+native migration choice, not an alteration of the ATI encoder. Public
+SDK and syscall ABI records are unchanged.
+
+The native libdrm BO personality cannot cache a kernel vmap across CPU
+accesses as a Linux process caches a faultable mmap. The native view retains a
+placement-specific address; caching it across a TTM move can name stale
+storage. The upstream ttm_bo_vmap does not pin BO placement.
+Its generated BO unit therefore releases the kernel view at the final
+bo_unmap, clears the cached pointer, and balances map_count on every failed
+map/wait. An unmap refusal keeps both the pointer and the count for retry.
+Original library bytes remain unchanged and the alteration is restricted
+to the native DDX composition, not the Gallium winsys.
+
+The shared native DRI2 registry implements the pinned version-3 storage
+interface for tracked native pixmap drawables: copied screen metadata,
+referenced drawables, transactional buffer-set replacement/reuse, and the
+driver's actual CopyRegion/DestroyBuffer callbacks. Authentication and
+master queries are port hooks into the real DRM primary. It advertises no
+vblank scheduler or X client protocol. The pinned 1.7.7 DRI2 header is
+version 3, while ATI's frame/flip scheduler needs version 4 and list/client
+resources; that ABI/service gap remains explicit work, not empty handlers.
+
+Host proof also needs a truthful 2D memory model: the existing CP model
+executes TTM's BITBLT_MULTI packets but formerly only recorded the DDX's
+type-0 DST_HEIGHT_WIDTH launches. Extend the test model with bounded linear
+8/16/32-bit source-copy ROP, pitch/offset, direction, clipping and write-mask
+interpretation. Unsupported tiled/other ROP launches fail the test. This
+permits byte checks through real ATI upload/download/copy, not a claim of
+hardware timing, tiling or active scanout. References: AMD R5xx Acceleration
+v1.5 (https://r500.idk.st/doc/R5xx_Acceleration_v1.5.pdf), ATI's original
+radeon_exa_funcs.c and radeon_reg.h, and the existing independent native
+2D model. This changes only host tests, never the production encoder.

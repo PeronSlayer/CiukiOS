@@ -29,6 +29,11 @@ KMS = ('radeon_dri2.c', 'radeon_kms.c', 'drmmode_display.c', 'radeon_vbo.c')
 # libdrm's radeon/meson.build, reused from the single pinned tree.
 LIBDRM_KMS = ('radeon_bo_gem.c', 'radeon_cs_gem.c', 'radeon_cs_space.c',
               'radeon_bo.c', 'radeon_cs.c', 'radeon_surface.c')
+
+
+def libdrm_kms_sources():
+    return [DDX / 'ciuki/gen/libdrm_bo_gem.c' if name == 'radeon_bo_gem.c' else
+            ROOT / 'third_party/libdrm-2.4.110/radeon' / name for name in LIBDRM_KMS]
 DRI1 = ('radeon_dri.c',)
 EXA_GENERATED = ('radeon_exa.c', 'radeon_exa_shared.c')
 EXA = tuple('''radeon_exa.c r600_exa.c r6xx_accel.c r600_textured_videofuncs.c
@@ -52,7 +57,7 @@ def sources(dri1=False, exa=False, kms=False):
         drivers += [DDX / 'ciuki/radeon_present.c', DDX / 'ciuki/gen/radeon_kms.c',
                     DDX / 'ciuki/gen/drmmode_display.c', DDX / 'upstream/src/radeon_vbo.c']
         drivers += [DDX / 'ciuki/radeon_drm.c', DDX / 'ciuki/gen/libdrm_mode.c']
-        drivers += [ROOT / 'third_party/libdrm-2.4.110/radeon' / n for n in LIBDRM_KMS]
+        drivers += libdrm_kms_sources()
     drivers += [DDX / 'ciuki' / n for n in ('theatre_dispatch.c', 'radeon_inventory.c', 'radeon_wait.c')]
     return XDDX['sources'](drivers, XDDX['server_sources']())
 

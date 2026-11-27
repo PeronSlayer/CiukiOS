@@ -378,7 +378,10 @@ def native_ddx_objects(hdir, common, peers):
     libdrm = ROOT / "third_party/libdrm-2.4.110"
     sources = [*shared["server_sources"](), vendor / "ciuki/radeon_drm.c",
                vendor / "ciuki/gen/libdrm_mode.c",
-               *[libdrm / "radeon" / n for n in ddx["LIBDRM_KMS"]],
+               vendor / "ciuki/radeon_present.c", vendor / "ciuki/gen/radeon_kms.c",
+               vendor / "ciuki/gen/drmmode_display.c", vendor / "ciuki/gen/radeon_accel.c",
+               vendor / "upstream/src/radeon_vbo.c",
+               *ddx["libdrm_kms_sources"](),
                ROOT / "tests/host/radeon_kms_ddx_libdrm_test.c"]
     objects = []
     definitions = {}

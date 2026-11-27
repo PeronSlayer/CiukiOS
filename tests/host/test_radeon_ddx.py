@@ -258,6 +258,12 @@ class RadeonDdxTests(unittest.TestCase):
     def test_unified_exa(self):
         self._fixture('exa', 'xddx_exa_test.c')
 
+    def test_exa_driver_storage(self):
+        self._fixture('exa-storage', 'xddx_exa_storage_test.c')
+
+    def test_native_dri2_storage(self):
+        self._fixture('dri2-storage', 'xddx_dri2_test.c')
+
     def test_shared_io(self):
         self._fixture('io', 'xddx_io_test.c')
 
@@ -305,7 +311,7 @@ class RadeonDdxTests(unittest.TestCase):
     def test_exa_source_helpers(self):
         self._fixture('exa-helpers', 'radeon_exa_test.c', exa=True,
             extra=[DDX / 'ciuki/gen/radeon_exa_shared.c'],
-            link=['-Wl,--wrap=exaDriverInit,--wrap=exaGetPixmapOffset,--wrap=exaMarkSync,--wrap=exaWaitSync'])
+            link=['-Wl,--wrap=exaDriverInit,--wrap=exaGetPixmapOffset,--wrap=exaMarkSync,--wrap=exaWaitSync,--wrap=exaMoveInPixmap,--wrap=exaDrawableIsOffscreen'])
 
     def test_exa_target_compilation_and_symbol_isolation(self):
         self._target_compilation_and_symbol_isolation(True, True)
@@ -397,6 +403,7 @@ class RadeonDdxTests(unittest.TestCase):
             # Shared resident locked allocations now resolve too; migration
             # and DRM providers remain explicit source-stage dependencies.
             conditional -= set("exaDriverAlloc exaDriverInit exaDriverFini exaGetPixmapOffset exaMarkSync exaWaitSync exaOffscreenAlloc exaOffscreenFree".split())
+            conditional -= {'exaDrawableIsOffscreen', 'exaMoveInPixmap'}
         if kms:
             # Explicit source-stage imports, NOT a production allowlist.
             expected = set("""AddGeneralSocket DRI2CloseScreen DRI2ScreenInit DRICloseScreen DRIFinishScreenInit DRIGetContext
@@ -409,6 +416,7 @@ class RadeonDdxTests(unittest.TestCase):
                 radeon_kms_ddx_close radeon_kms_ddx_end radeon_kms_ddx_ioctl radeon_kms_ddx_map radeon_kms_ddx_master radeon_kms_ddx_open
                 radeon_kms_ddx_read radeon_kms_ddx_unmap xf86CrtcRotate xf86CrtcSetScreenSubpixelOrder xf86ForceHWCursor xf86OutputFindClosestMode
                 xf86_crtc_clip_video_helper xorgGetVersion""".split())
+            expected -= {'DRI2CloseScreen', 'DRI2ScreenInit', 'exaDrawableIsOffscreen', 'exaMoveInPixmap', 'FlushCallback'}
             self.assertEqual(missing, expected)
         else:
             self.assertEqual(missing, unified_missing | (conditional if dri1 else set()))

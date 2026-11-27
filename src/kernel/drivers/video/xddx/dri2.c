@@ -1,0 +1,174 @@
+/* Native storage side of X server 1.7.7 DRI2: real DDX callbacks and
+ * referenced pixmaps. Scheduling/protocol require separate services.
+ * SPDX-License-Identifier: MIT */
+#include "xddx_dri2.h"
+#include <limits.h>
+#include <string.h>
+
+#define MAX_BUFFERS 16
+struct native_drawable {
+    struct native_drawable *next;
+    DrawablePtr drawable;
+    unsigned refs;
+    int width, height, count;
+    DRI2BufferPtr *buffers;
+};
+struct xddx_dri2 {
+    DRI2InfoRec info;
+    struct native_drawable *drawables;
+};
+static struct xddx_screen *screen_state(ScreenPtr screen)
+{
+    if (!xddx_current || !screen || screen->myNum < 0 || screen->myNum >= (int)XDDX_MAX_SCREENS)
+        return NULL;
+    struct xddx_screen *s = &xddx_current->screens[screen->myNum];
+    return &s->screen == screen && s->scrn ? s : NULL;
+}
+static Bool ready(struct xddx_screen *s)
+{
+    return s && s->dri2 && !xddx_current->fault && !xddx_current->damage_dispatch &&
+        xddx_current->state == XDDX_ACTIVE && s->scrn->vtSema &&
+        XDDX_HOOK(dri2_master) && XDDX_HOOK(dri2_master)(s->dri2->info.fd) > 0;
+}
+Bool DRI2ScreenInit(ScreenPtr screen, DRI2InfoPtr info)
+{
+    struct xddx_screen *s = screen_state(screen);
+    if (!s || s->dri2 || !s->exa || !info || info->version < 2 || info->version > DRI2INFOREC_VERSION ||
+        !info->driverName || !info->deviceName || !info->CreateBuffer || !info->DestroyBuffer ||
+        !info->CopyRegion || !XDDX_HOOK(dri2_auth) || !XDDX_HOOK(dri2_master) ||
+        XDDX_HOOK(dri2_master)(info->fd) <= 0 || xddx_current->fault) return FALSE;
+    struct xddx_dri2 *d = xcalloc(1, sizeof(*d));
+    if (!d) return FALSE;
+    d->info = *info;
+    d->info.driverName = xstrdup(info->driverName);
+    d->info.deviceName = xstrdup(info->deviceName);
+    if (!d->info.driverName || !d->info.deviceName) {
+        xfree((void *)d->info.driverName); xfree((void *)d->info.deviceName); xfree(d); return FALSE;
+    }
+    s->dri2 = d;
+    return TRUE;
+}
+Bool DRI2Connect(ScreenPtr screen, unsigned type, int *fd, const char **driver, const char **device)
+{
+    struct xddx_screen *s = screen_state(screen);
+    if (!ready(s) || type != DRI2DriverDRI || !fd || !driver || !device) return FALSE;
+    *fd = s->dri2->info.fd; *driver = s->dri2->info.driverName; *device = s->dri2->info.deviceName;
+    return TRUE;
+}
+Bool DRI2Authenticate(ScreenPtr screen, drm_magic_t magic)
+{
+    struct xddx_screen *s = screen_state(screen);
+    return ready(s) && XDDX_HOOK(dri2_auth) && !XDDX_HOOK(dri2_auth)(s->dri2->info.fd, magic);
+}
+static struct native_drawable *find_drawable(struct xddx_screen *s, DrawablePtr draw)
+{
+    for (struct native_drawable *n = s && s->dri2 ? s->dri2->drawables : NULL; n; n = n->next)
+        if (n->drawable == draw) return n;
+    return NULL;
+}
+int DRI2CreateDrawable(DrawablePtr draw)
+{
+    if (!draw || draw->type != DRAWABLE_PIXMAP || !xddx_pixmap_tracked((PixmapPtr)draw)) return BadMatch;
+    struct xddx_screen *s = screen_state(draw->pScreen);
+    if (!ready(s) || xddx_exa_access_active(draw->pScreen)) return BadAccess;
+    struct native_drawable *n = find_drawable(s, draw);
+    if (n) {
+        if (n->refs == UINT_MAX) return BadAlloc;
+        n->refs++; return Success;
+    }
+    if (((PixmapPtr)draw)->refcnt == INT_MAX) return BadAlloc;
+    n = xcalloc(1, sizeof(*n));
+    if (!n) return BadAlloc;
+    n->drawable = draw; n->refs = 1; n->next = s->dri2->drawables; s->dri2->drawables = n;
+    ((PixmapPtr)draw)->refcnt++;
+    return Success;
+}
+static void destroy_drawable(struct xddx_screen *s, struct native_drawable *n)
+{
+    struct native_drawable **p = &s->dri2->drawables;
+    while (*p && *p != n) p = &(*p)->next;
+    if (*p) *p = n->next;
+    for (int i = 0; i < n->count; i++) s->dri2->info.DestroyBuffer(n->drawable, n->buffers[i]);
+    xfree(n->buffers);
+    n->drawable->pScreen->DestroyPixmap((PixmapPtr)n->drawable);
+    xfree(n);
+}
+void DRI2DestroyDrawable(DrawablePtr draw)
+{
+    struct xddx_screen *s = draw ? screen_state(draw->pScreen) : NULL;
+    struct native_drawable *n = find_drawable(s, draw);
+    if (s && xddx_exa_access_active(draw->pScreen)) return;
+    if (n && --n->refs == 0) destroy_drawable(s, n);
+}
+void DRI2CloseScreen(ScreenPtr screen)
+{
+    struct xddx_screen *s = screen_state(screen);
+    if (!s || !s->dri2) return;
+    if (xddx_exa_access_active(screen)) return;
+    while (s->dri2->drawables) destroy_drawable(s, s->dri2->drawables);
+    xfree((void *)s->dri2->info.driverName); xfree((void *)s->dri2->info.deviceName);
+    xfree(s->dri2); s->dri2 = NULL;
+}
+static DRI2BufferPtr *get_buffers(DrawablePtr draw, int *w, int *h, unsigned *attachments,
+                                 int count, int *out_count, Bool formats)
+{
+    struct xddx_screen *s = draw ? screen_state(draw->pScreen) : NULL;
+    struct native_drawable *n = find_drawable(s, draw);
+    if (!ready(s) || !n || xddx_exa_access_active(draw->pScreen) || !w || !h || !out_count || count < 0 || count >= MAX_BUFFERS ||
+        (count && !attachments) || !draw->width || !draw->height) return NULL;
+    unsigned names[MAX_BUFFERS], fmt[MAX_BUFFERS];
+    unsigned front_format = 0;
+    Bool back = FALSE, front = FALSE, reused[MAX_BUFFERS] = {FALSE};
+    for (int i = 0; i < count; i++) {
+        names[i] = attachments[i * (formats ? 2 : 1)]; fmt[i] = formats ? attachments[2 * i + 1] : 0;
+        if (names[i] > DRI2BufferDepthStencil) return NULL;
+        for (int j = 0; j < i; j++) if (names[i] == names[j]) return NULL;
+        back |= names[i] == DRI2BufferBackLeft; front |= names[i] == DRI2BufferFrontLeft;
+        if (names[i] == DRI2BufferBackLeft) front_format = fmt[i];
+    }
+    if (back && !front) { names[count] = DRI2BufferFrontLeft; fmt[count] = front_format; count++; }
+    DRI2BufferPtr *buffers = xcalloc(count ? count : 1, sizeof(*buffers));
+    if (!buffers) return NULL;
+    for (int i = 0; i < count; i++) {
+        if (n->width == draw->width && n->height == draw->height)
+            for (int j = 0; j < n->count; j++)
+                if (n->buffers[j]->attachment == names[i] && n->buffers[j]->format == fmt[i]) {
+                    buffers[i] = n->buffers[j]; reused[j] = TRUE; break;
+                }
+        if (!buffers[i]) buffers[i] = s->dri2->info.CreateBuffer(draw, names[i], fmt[i]);
+        if (!buffers[i] || xddx_current->fault) {
+            for (int k = 0; k <= i; k++) if (buffers[k]) {
+                Bool old = FALSE;
+                for (int j = 0; j < n->count; j++) old |= buffers[k] == n->buffers[j];
+                if (!old) s->dri2->info.DestroyBuffer(draw, buffers[k]);
+            }
+            xfree(buffers); return NULL;
+        }
+    }
+    for (int j = 0; j < n->count; j++) if (!reused[j]) s->dri2->info.DestroyBuffer(draw, n->buffers[j]);
+    xfree(n->buffers); n->buffers = buffers; n->count = count; n->width = draw->width; n->height = draw->height;
+    *w = n->width; *h = n->height; *out_count = n->count;
+    return buffers;
+}
+DRI2BufferPtr *DRI2GetBuffers(DrawablePtr draw, int *w, int *h, unsigned *a, int count, int *out)
+{ return get_buffers(draw, w, h, a, count, out, FALSE); }
+DRI2BufferPtr *DRI2GetBuffersWithFormat(DrawablePtr draw, int *w, int *h, unsigned *a, int count, int *out)
+{ return get_buffers(draw, w, h, a, count, out, TRUE); }
+int DRI2CopyRegion(DrawablePtr draw, RegionPtr region, unsigned dest, unsigned source)
+{
+    struct xddx_screen *s = draw ? screen_state(draw->pScreen) : NULL;
+    struct native_drawable *n = find_drawable(s, draw);
+    if (!ready(s) || !n || xddx_exa_access_active(draw->pScreen)) return BadAccess;
+    if (n->width != draw->width || n->height != draw->height) return BadMatch;
+    if (!region || REGION_NAR(region)) return BadValue;
+    DRI2BufferPtr from = NULL, to = NULL;
+    for (int i = 0; i < n->count; i++) {
+        if (n->buffers[i]->attachment == source) from = n->buffers[i];
+        if (n->buffers[i]->attachment == dest) to = n->buffers[i];
+    }
+    if (!from || !to || from == to) return BadMatch;
+    s->dri2->info.CopyRegion(draw, region, to, from);
+    return xddx_current->fault ? BadImplementation : Success;
+}
+void DRI2Version(int *major, int *minor)
+{ if (major) *major = 1; if (minor) *minor = 1; /* buffers/formats, no scheduling */ }

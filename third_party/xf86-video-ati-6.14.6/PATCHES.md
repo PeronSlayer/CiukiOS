@@ -219,6 +219,53 @@ single-server link beside other native ports. An exported host-only DriverRec
 size witness prevents section collection from hiding the actual driver graph.
 
 
+## fx-r300 Round 13 continuation: native EXA and DRI2 storage
+
+No upstream file is modified. The shared native server now wraps the
+driver/mixed pixmap hooks, owns final driver-private destruction, balances
+nested PrepareAccess/FinishAccess and uses the original upload/download
+callbacks for system shadows. Exported BO identities survive CPU fallback;
+software writes to a driver BO are uploaded at the last finish. Generic FB
+and GC entry points balance those views on every return. CPU views block
+GPU copies, VT leave, close and 3D borrowing. This is native server glue,
+not a replacement Radeon encoder or a complete KMS display admission.
+
+The server also supplies the pinned version-3 DRI2 storage registry and
+copies the screen's strings/callback record. Buffer replacement is
+transactional, retains drawable references and reuses matching buffers;
+the port's real primary master/authentication callbacks guard new work.
+The server does not supply ATI's version-4 frame/flip scheduler, so its two
+handlers remain explicit unresolved services. The complete active native
+KMS/DRI2 screen still requires the lifecycle noted in the lane report.
+
+Additional exact generated adaptations:
+
+- `radeon_dri2.c`: check both driver private and BO before the flink query;
+  an empty private after failed allocation is a normal failure, not a NULL
+  BO dereference. The original callback frees the failed buffer/pixmap.
+- `libdrm_bo_gem.c` is generated from the single unchanged libdrm 2.4.110
+  `radeon/radeon_bo_gem.c`, retaining its entire notice and source. Native
+  kernel views retain placement-specific addresses, unlike Linux faultable
+  process mmap; ttm_bo_vmap does not pin placement.
+  Final `bo_unmap` therefore releases the view and clears `priv_ptr`.
+  Refused unmap restores the nesting count and retains the pointer. Failed
+  ioctl/mmap attempts reset the count; a failed BO wait balances the map.
+  Count overflow and unmatched unmap return EINVAL. A forward declaration
+  permits that cleanup call. Every replacement anchor is checked exactly
+  once. Only the native KMS DDX selects this view; Gallium is unchanged.
+- The private copy bridge checks primary master before migration, migrates
+  native system shadows through EXA before copy validation, and refuses
+  live CPU views. The original CopyRegion, previous-front BO wait and real
+  CS submission remain unchanged.
+
+Native libdrm now implements GET_MAGIC/AUTH_MAGIC through the actual ioctl
+transport. No primary/render permission exception is introduced. The
+actual-module fixture includes the generated EXA C unit once; raw nm audits
+run against the module, shared DRM, native library and server before link.
+Its unreachable UMS/modeset/later-ASIC branches are failing test traps,
+never successful production services. It remains a component fixture with
+manually constructed screen/engine state, not PreInit/ScreenInit evidence.
+
 ## fx-r300 Round 12 (2026-11-27): conditional KMS and DRI2 copy entry
 
 No upstream file is modified. The KMS source composition compiles every

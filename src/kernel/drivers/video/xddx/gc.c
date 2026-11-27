@@ -49,6 +49,9 @@ int xddx_gc_fill_box(DrawablePtr d, GCPtr gc, int x, int y, int w, int h)
 }
 int xddx_gc_fill_rects(PixmapPtr p, const GC *gc, int count, const xRectangle *rects)
 {
+    PixmapPtr pattern = gc && gc->fillStyle == FillTiled && !gc->tileIsPixel ? gc->tile.pixmap :
+        gc && (gc->fillStyle == FillStippled || gc->fillStyle == FillOpaqueStippled) ? gc->stipple : NULL;
+    XDDX_CPU_VIEWS(p, pattern);
     if (count < 0 || count > XDDX_GC_MAX_BATCH || (count && !rects)) return -22;
     int error = validate(p, gc);
     if (error || !count) return error;
@@ -65,6 +68,9 @@ int xddx_gc_fill_rects(PixmapPtr p, const GC *gc, int count, const xRectangle *r
 int xddx_gc_fill_spans(PixmapPtr p, const GC *gc, int count, const DDXPointRec *points,
                       const int *widths, int sorted)
 {
+    PixmapPtr pattern = gc && gc->fillStyle == FillTiled && !gc->tileIsPixel ? gc->tile.pixmap :
+        gc && (gc->fillStyle == FillStippled || gc->fillStyle == FillOpaqueStippled) ? gc->stipple : NULL;
+    XDDX_CPU_VIEWS(p, pattern);
     if (count < 0 || count > XDDX_GC_MAX_BATCH || (count && (!points || !widths))) return -22;
     /* The original loop adds an int width to a signed 16-bit coordinate.
      * Check the entire array before any primitive can touch destination. */

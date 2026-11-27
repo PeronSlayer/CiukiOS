@@ -37,4 +37,18 @@ Bool xddx_pixmap_untrack(PixmapPtr);
 Bool xddx_pixmap_tracked(PixmapPtr);
 pointer xddx_lookup_private(PrivateRec **, const DevPrivateKey);
 Bool xddx_bind_pixmap_driver_private(PixmapPtr, pointer);
+Bool xddx_exa_storage_init(ScreenPtr);
+Bool xddx_exa_storage_fini(ScreenPtr);
+void xddx_exa_screen_private_fini(ScreenPtr);
+Bool exaPixmapIsOffscreen(PixmapPtr);
+Bool exaDrawableIsOffscreen(DrawablePtr);
+void exaMoveInPixmap(PixmapPtr);
+void exaMoveOutPixmap(PixmapPtr);
+Bool xddx_exa_prepare_access(PixmapPtr, int);
+void exaPrepareAccess(DrawablePtr, int);
+void exaFinishAccess(DrawablePtr, int);
+Bool xddx_exa_gpu_ready(PixmapPtr);
+Bool xddx_exa_access_active(ScreenPtr);
+Bool xddx_exa_managed_pixmap(PixmapPtr);
+void DRI2CloseScreen(ScreenPtr);
 #endif

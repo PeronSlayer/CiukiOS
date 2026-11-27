@@ -6,26 +6,6 @@
 #include "xddx_objects.h"
 #include <limits.h>
 
-static int driver_private_key;
-struct driver_private { struct xddx *instance; pointer value; };
-Bool xddx_bind_pixmap_driver_private(PixmapPtr pixmap, pointer value)
-{
-    if (!xddx_pixmap_tracked(pixmap) || xddx_current->damage_dispatch ||
-        (value && xddx_current->fault)) return FALSE;
-    if (!dixRequestPrivate(&driver_private_key, sizeof(struct driver_private))) return FALSE;
-    struct driver_private *p = dixLookupPrivate(&pixmap->devPrivates, &driver_private_key);
-    if (!p) return FALSE;
-    p->instance = value ? xddx_current : NULL;
-    p->value = value; /* borrowed: no BO allocation or ownership grant */
-    return TRUE;
-}
-pointer exaGetPixmapDriverPrivate(PixmapPtr pixmap)
-{
-    if (!xddx_pixmap_tracked(pixmap) || xddx_current->fault || !driver_private_key) return NULL;
-    struct driver_private *p = xddx_lookup_private(&pixmap->devPrivates, &driver_private_key);
-    return p && p->instance == xddx_current ? p->value : NULL;
-}
-
 static struct xddx_screen *screen(ScreenPtr p)
 {
     if (!p || p->myNum < 0 || p->myNum >= MAXSCREENS) return NULL;
@@ -47,18 +27,23 @@ Bool exaDriverInit(ScreenPtr pScreen, ExaDriverPtr info)
     struct xddx *p = xddx_current;
     if (!s || !info || s->exa || s->xaa || info->exa_major != EXA_VERSION_MAJOR ||
         info->exa_minor > EXA_VERSION_MINOR || info->exa_minor < 0 ||
-        !info->memoryBase || info->memoryBase != p->fb_map || !info->memorySize ||
-        info->memorySize > p->fb_bytes || info->offScreenBase > info->memorySize ||
+        (!(info->flags & EXA_HANDLES_PIXMAPS) &&
+         (!info->memoryBase || info->memoryBase != p->fb_map || !info->memorySize ||
+          info->memorySize > p->fb_bytes || info->offScreenBase > info->memorySize)) ||
         info->pixmapOffsetAlign <= 0 || info->pixmapPitchAlign <= 0 ||
         info->maxX <= 0 || info->maxY <= 0 || !info->PrepareSolid || !info->Solid ||
         !info->DoneSolid || !info->PrepareCopy || !info->Copy || !info->DoneCopy ||
-        !info->WaitMarker || (info->flags & EXA_HANDLES_PIXMAPS)) return FALSE;
+        !info->WaitMarker || ((info->flags & EXA_MIXED_PIXMAPS) && !(info->flags & EXA_HANDLES_PIXMAPS))) return FALSE;
     /* exa.c 1.7.7: without a pitch limit, assume the maxX pixel limit. */
     if (!info->maxPitchPixels && !info->maxPitchBytes) info->maxPitchPixels = info->maxX;
     s->exa = info;
     s->exa_sync_failed = false;
     info->needsSync = FALSE;
     info->lastMarker = 0;
+    if ((info->flags & EXA_HANDLES_PIXMAPS) && !xddx_exa_storage_init(pScreen)) {
+        s->exa = NULL;
+        return FALSE;
+    }
     return TRUE;
 }
 void exaDriverFini(ScreenPtr pScreen)
@@ -68,6 +53,7 @@ void exaDriverFini(ScreenPtr pScreen)
     if (!usable(s)) return;
     exaWaitSync(pScreen);
     if (!usable(s) || s->exa->needsSync) return;
+    if (!xddx_exa_storage_fini(pScreen)) return;
     while (s->exa->offScreenAreas) {
         ExaOffscreenArea *area = s->exa->offScreenAreas;
         if (area->save) area->save(pScreen, area);
@@ -121,6 +107,12 @@ Bool xddx_exa_pixmap_valid(PixmapPtr pixmap)
     struct xddx_screen *s = pixmap ? screen(pixmap->drawable.pScreen) : NULL;
     if (!s || !s->exa || pixmap->devKind <= 0 || !pixmap->drawable.width || !pixmap->drawable.height ||
         !pixmap->drawable.bitsPerPixel || pixmap->drawable.bitsPerPixel > 32) return FALSE;
+    if (s->exa->flags & EXA_HANDLES_PIXMAPS)
+        return xddx_exa_gpu_ready(pixmap) && exaPixmapIsOffscreen(pixmap) && pixmap->drawable.width <= s->exa->maxX &&
+            pixmap->drawable.height <= s->exa->maxY &&
+            (!s->exa->maxPitchBytes || pixmap->devKind <= s->exa->maxPitchBytes) &&
+            (!s->exa->maxPitchPixels ||
+             (uint64_t)pixmap->devKind * 8 <= (uint64_t)s->exa->maxPitchPixels * pixmap->drawable.bitsPerPixel);
     uintptr_t base = (uintptr_t)s->exa->memoryBase, address = (uintptr_t)pixmap->devPrivate.ptr;
     unsigned long bytes = s->exa->memorySize;
     uint64_t row = ((uint64_t)pixmap->drawable.width * pixmap->drawable.bitsPerPixel + 7) / 8;

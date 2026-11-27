@@ -8,6 +8,7 @@ struct xddx_pixmap_node {
     PixmapPtr pixmap;
 };
 static unsigned long serial_number;
+CallbackListPtr FlushCallback; /* DIX callback manager owns/clears the list */
 
 void *xddx_global_alloc(unsigned long bytes, int zero)
 {
@@ -90,6 +91,11 @@ void xddx_objects_screen_fini(ScreenPtr screen)
         screen->myNum >= (int)XDDX_MAX_SCREENS) return;
     struct xddx_screen *s = &xddx_current->screens[screen->myNum];
     if (screen != &s->screen) return;
+    if (xddx_exa_access_active(screen)) {
+        if (!xddx_current->fault) xddx_current->fault = "xddx_cleanup_during_cpu_access";
+        return;
+    }
+    DRI2CloseScreen(screen);
     xddx_gc_screen_fini(screen);
     /* End of the stopped generation invalidates all client references. */
     screen->pScratchPixmap = NULL;
@@ -98,6 +104,7 @@ void xddx_objects_screen_fini(ScreenPtr screen)
         pixmap->refcnt = 1;
         screen->DestroyPixmap(pixmap);
     }
+    xddx_exa_screen_private_fini(screen);
     dixFreePrivates(screen->pixmap.devPrivates);
     screen->pixmap.devPrivates = NULL;
     dixFreePrivates(screen->devPrivates);

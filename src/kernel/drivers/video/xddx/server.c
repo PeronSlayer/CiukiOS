@@ -276,6 +276,7 @@ static void generation_end(struct xddx *p, struct xddx_screen *s, bool failed_st
 }
 static int close_screen(struct xddx *p, struct xddx_screen *s)
 {
+    if (xddx_exa_access_active(&s->screen)) return -EBUSY_;
     if (!s->open && !s->failed_start) return 0;
     if (s->failed_start) {
         /* The owner's stop proof first (fx-ddxintel); then the checked
@@ -543,6 +544,7 @@ int xddx_leave(struct xddx *p)
     xddx_wait_begin();
     if (p->state != XDDX_ACTIVE || !p->current) return p->state == XDDX_AWAY ? 0 : -EINVAL_;
     struct xddx_screen *s = p->current;
+    if (xddx_exa_access_active(&s->screen)) return -EBUSY_;
     p->fault = NULL;
     if (!engine_lost(p)) quiesce(p, s);
     if (p->sv->physical_read && p->fault) return result(p);
@@ -596,6 +598,7 @@ int xddx_handoff_3d(struct xddx *p)
     if (!p || p != xddx_current || !p->current) return -EINVAL_;
     if (p->state != XDDX_ACTIVE) return -EBUSY_;
     struct xddx_screen *s = p->current;
+    if (xddx_exa_access_active(&s->screen)) return -EBUSY_;
     if (!xddx_3d_supported() || !p->sv->gpu_quiesce) return -EOPNOTSUPP_;
     if (s->exa) {
         if (!s->exa->WaitMarker || !XDDX_HOOK(idle_2d) || !XDDX_HOOK(resume_2d))

@@ -1063,6 +1063,27 @@ exception uses the native callback name xddx_crtc_use_argb; other incoming
 exceptions refer to the retained pinned helper names.
 
 
+## fx-r300 Round 13 continuation: native EXA/DRI2 storage (no view change)
+
+The native server's `exa_pixmaps.c` supplies driver/mixed pixmap lifecycle
+over the existing tracked FB/MI headers and DIX privates, following the
+retained 1.7.7 archive's exa_driver.c, exa_mixed.c and exa.c contracts.
+The classic framebuffer EXA path remains separate. Native migration uses
+full pixmap transfers instead of damage-region optimization; exported BOs
+keep their driver-private identity until final destruction.
+CPU pointers are hidden outside balanced access, including FB/GC failure
+returns. Native storage allocation, callback/format validation and cleanup
+use bounded failures, with no new FatalError/panic path in this server glue.
+
+The native `dri2.c` implements the unchanged version-3 header's storage API
+for tracked pixmap drawables, with copied metadata, primary master/auth
+hooks, drawable references and transactional buffer-set reuse/replacement.
+X client protocol/window resources and the later version-4 scheduling ABI
+are not advertised. `FlushCallback` is owned by the existing DIX callback
+manager and is cleared by its generation reset. All native allocations and
+included-C definitions remain in the one shared-server composition.
+No original X.Org source/header or inventory/hash changed.
+
 ## fx-r300 Round 12 (2026-11-27)
 
 Imported hw/xfree86/dri2/dri2.h byte for byte from the retained, unchanged

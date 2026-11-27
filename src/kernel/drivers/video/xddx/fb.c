@@ -2,6 +2,25 @@
  * SPDX-License-Identifier: MIT */
 #include "xddx_fb.h"
 
+int xddx_fb_cpu_begin(struct xddx_cpu_views *views, PixmapPtr dst, PixmapPtr src)
+{
+    if (xddx_exa_managed_pixmap(dst)) {
+        if (!xddx_exa_prepare_access(dst, EXA_PREPARE_DEST)) return -5;
+        views->dst = dst;
+    }
+    if (xddx_exa_managed_pixmap(src)) {
+        if (!xddx_exa_prepare_access(src, EXA_PREPARE_SRC)) { xddx_fb_cpu_end(views); return -5; }
+        views->src = src;
+    }
+    return 0;
+}
+void xddx_fb_cpu_end(struct xddx_cpu_views *views)
+{
+    if (views->src) exaFinishAccess(&views->src->drawable, EXA_PREPARE_SRC);
+    if (views->dst) exaFinishAccess(&views->dst->drawable, EXA_PREPARE_DEST);
+    views->src = views->dst = NULL;
+}
+
 static uint32_t depth_mask(PixmapPtr p)
 {
     return p->drawable.depth == 32 ? UINT32_MAX : (1u << p->drawable.depth) - 1;
@@ -28,9 +47,10 @@ static bool aliases(PixmapPtr a, PixmapPtr b)
     return x < y + (size_t)b->devKind * b->drawable.height &&
            y < x + (size_t)a->devKind * a->drawable.height;
 }
-int xddx_fb_validate(PixmapPtr p) { return storage(p); }
+int xddx_fb_validate(PixmapPtr p) { XDDX_CPU_VIEWS(p, NULL); return storage(p); }
 int xddx_fb_validate_pattern(PixmapPtr p, PixmapPtr pattern, bool stipple)
 {
+    XDDX_CPU_VIEWS(p, pattern);
     if (storage(p) || storage(pattern) || aliases(p, pattern) ||
         p->drawable.pScreen != pattern->drawable.pScreen) return -22;
     if (stipple) return pattern->drawable.bitsPerPixel == 1 ? 0 : -22;
@@ -88,12 +108,14 @@ static int damage(bool frame, int x, int y, int w, int h, bool after)
 }
 int xddx_fb_check_access(PixmapPtr p)
 {
+    XDDX_CPU_VIEWS(p, NULL);
     if (storage(p)) return -22;
     bool frame;
     return access(p, &frame);
 }
 int xddx_fb_bitmap_region(PixmapPtr p, RegionPtr *out)
 {
+    XDDX_CPU_VIEWS(p, NULL);
     if (!out || storage(p) || p->drawable.depth != 1 ||
         p->drawable.bitsPerPixel != 1) return -22;
     int error = xddx_fb_check_access(p);
@@ -142,6 +164,7 @@ static void solid(struct paint *a, int x, int y, int w, int h)
 int xddx_fb_fill(PixmapPtr p, RegionPtr clip, int x, int y, int w, int h,
                  uint32_t pixel, int alu, uint32_t mask)
 {
+    XDDX_CPU_VIEWS(p, NULL);
     if (clipped(p, clip, x, y, w, h, alu)) return -22;
     bool frame;
     int e = access(p, &frame);
@@ -155,6 +178,7 @@ int xddx_fb_fill(PixmapPtr p, RegionPtr clip, int x, int y, int w, int h,
 int xddx_fb_copy(PixmapPtr src, PixmapPtr dst, int sx, int sy, int dx, int dy,
                  int w, int h, int alu, uint32_t mask)
 {
+    XDDX_CPU_VIEWS(dst, src);
     if (clipped(dst, NULL, dx, dy, w, h, alu) || rectangle(src, sx, sy, w, h) ||
         src->drawable.depth != dst->drawable.depth ||
         src->drawable.bitsPerPixel != dst->drawable.bitsPerPixel) return -22;
@@ -217,6 +241,7 @@ static int pattern(struct paint *a, RegionPtr clip, int x, int y, int w, int h,
 int xddx_fb_tile(PixmapPtr p, RegionPtr clip, int x, int y, int w, int h,
                  PixmapPtr tile, int ox, int oy, int alu, uint32_t mask)
 {
+    XDDX_CPU_VIEWS(p, tile);
     if (storage(p) || storage(tile) || p->drawable.depth != tile->drawable.depth ||
         p->drawable.bitsPerPixel != tile->drawable.bitsPerPixel) return -22;
     struct paint a = {.dst = p, .pattern = tile, .alu = alu,
@@ -227,6 +252,7 @@ int xddx_fb_stipple(PixmapPtr p, RegionPtr clip, int x, int y, int w, int h,
                     PixmapPtr stipple, int ox, int oy, uint32_t fg, uint32_t bg,
                     bool opaque, int alu, uint32_t mask)
 {
+    XDDX_CPU_VIEWS(p, stipple);
     if (storage(p) || storage(stipple) || stipple->drawable.bitsPerPixel != 1 ||
         alu < GXclear || alu > GXset) return -22;
     if (p->drawable.bitsPerPixel == 1) {

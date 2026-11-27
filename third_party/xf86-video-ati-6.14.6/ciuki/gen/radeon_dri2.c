@@ -357,7 +357,7 @@ radeon_dri2_create_buffer(DrawablePtr drawable,
     exaMoveInPixmap(pixmap);
     info->exa_force_create = FALSE;
     driver_priv = exaGetPixmapDriverPrivate(pixmap);
-    if (!driver_priv ||
+    if (!driver_priv || !driver_priv->bo ||
 	(radeon_gem_get_kernel_name(driver_priv->bo, &buffers->name) != 0))
         goto error;
 

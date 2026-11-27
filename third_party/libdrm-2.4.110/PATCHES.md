@@ -109,3 +109,17 @@ shared DRM objects in the integrated host fixture. No upstream file is
 edited and no native display ownership is inferred from this composition.
 The KMS recipe selects `_FILE_OFFSET_BITS=64`, as required by the original
 libdrm mapping ABI/static assertion on hosted ILP32 as well as the target.
+
+The native ATI DDX additionally selects a generated
+`xf86-video-ati-6.14.6/ciuki/gen/libdrm_bo_gem.c` view of this tree's unchanged
+`radeon/radeon_bo_gem.c`. Kernel views name the current TTM placement and can become stale after a
+move, so the final BO unmap releases the view instead of retaining Linux's
+faultable mmap cache. ttm_bo_vmap does not pin placement.
+Failed ioctl/mmap/wait paths balance map_count; unmap refusal retains the
+view/count, and unmatched/overflowing nesting is refused. The exact
+adaptations and original notice are in that generated view and the ATI
+PATCHES.md; the generator checks every anchor. The native library also
+implements GET_MAGIC/AUTH_MAGIC over the real primary ioctl transport.
+No original libdrm member, inventory or SHA-256 changed. Gallium's winsys
+does not select this native view. Raw nm checks precede both the target
+localization and the real-module/library host link.

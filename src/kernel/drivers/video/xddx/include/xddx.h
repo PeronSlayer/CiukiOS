@@ -54,6 +54,11 @@ struct xddx_screen {
     XAAInfoRecPtr xaa;
     ExaDriverPtr exa;
     bool exa_sync_failed; /* retained until proven owner recovery/new generation */
+    CreatePixmapProcPtr exa_create_pixmap;
+    DestroyPixmapProcPtr exa_destroy_pixmap;
+    ModifyPixmapHeaderProcPtr exa_modify_pixmap;
+    struct exa_storage *exa_pixmaps;
+    struct xddx_dri2 *dri2;
     xf86CursorInfoPtr cursor;
     DPMSSetProcPtr dpms;
     xf86LoadPaletteProc *load_palette;
@@ -166,6 +171,8 @@ struct xddx_hooks {
      * Marker completion alone is insufficient. NULL refuses EXA handoff. */
     int (*idle_2d)(ScrnInfoPtr);
     bool (*driver_offscreen)(void); /* qualified pinned framebuffer areas, false */
+    int (*dri2_master)(int fd); /* >0 only for the real current primary master */
+    int (*dri2_auth)(int fd, unsigned magic); /* real DRM_AUTH_MAGIC, negative errno */
 };
 /* The running port's hook `member`, or NULL (no server run, no hooks, or
  * the default). */

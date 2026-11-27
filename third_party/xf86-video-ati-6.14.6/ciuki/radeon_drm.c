@@ -164,6 +164,20 @@ drmVersionPtr drmGetLibVersion(int fd)
 }
 int drmSetMaster(int fd) { return drmIoctl(fd, DRM_IOCTL_SET_MASTER, NULL); }
 int drmDropMaster(int fd) { return drmIoctl(fd, DRM_IOCTL_DROP_MASTER, NULL); }
+int drmGetMagic(int fd, drm_magic_t *magic)
+{
+    drm_auth_t auth = {0};
+    if (!magic) return -22;
+    *magic = 0;
+    if (drmIoctl(fd, DRM_IOCTL_GET_MAGIC, &auth)) return -errno;
+    *magic = auth.magic;
+    return 0;
+}
+int drmAuthMagic(int fd, drm_magic_t magic)
+{
+    drm_auth_t auth = {.magic = magic};
+    return drmIoctl(fd, DRM_IOCTL_AUTH_MAGIC, &auth) ? -errno : 0;
+}
 int drmIsMaster(int fd)
 {
     int e = radeon_kms_ddx_master(fd);

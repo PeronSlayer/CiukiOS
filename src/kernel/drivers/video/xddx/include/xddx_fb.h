@@ -4,6 +4,15 @@
 #define CIUKI_XDDX_FB_H
 #include "xddx_objects.h"
 #include "native_fbbits.h"
+/* Every exit from a CPU fallback balances both managed-pixmap views.
+ * Nested FB/GC calls reuse EXA's per-pixmap prepare count. */
+struct xddx_cpu_views { PixmapPtr dst, src; };
+int xddx_fb_cpu_begin(struct xddx_cpu_views *, PixmapPtr dst, PixmapPtr src);
+void xddx_fb_cpu_end(struct xddx_cpu_views *);
+#define XDDX_CPU_VIEWS(dst, src) \
+    struct xddx_cpu_views cpu_views __attribute__((cleanup(xddx_fb_cpu_end))) = {0}; \
+    int cpu_error = xddx_fb_cpu_begin(&cpu_views, (dst), (src)); \
+    if (cpu_error) return cpu_error
 /* Private preflight services for batched GC dispatch. They perform no
  * damage/pixel writes; access may synchronize the current engine. */
 int xddx_fb_validate(PixmapPtr);

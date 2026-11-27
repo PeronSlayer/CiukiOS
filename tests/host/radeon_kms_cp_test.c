@@ -78,6 +78,9 @@ enum {
     PCIE_TX_GART_CNTL = 0x10, PCIE_TX_GART_BASE = 0x13, PCIE_TX_GART_START_LO = 0x14, PCIE_TX_GART_END_LO = 0x16,
     MC_AGP_LOCATION = 0x014c, AGP_BASE = 0x0170,
     CP_RESYNC_ADDR = 0x0778, RB3D_DSTCACHE_CTLSTAT = 0x4e4c,   /* round 6: radeon_reg.h 3342, r500_reg.h 65 */
+    SRC_PITCH_OFFSET = 0x1428, DST_PITCH_OFFSET = 0x142c, SRC_Y_X = 0x1434, DST_Y_X = 0x1438,
+    DST_HEIGHT_WIDTH = 0x143c, DP_GUI_MASTER_CNTL = 0x146c, DP_WRITE_MASK = 0x16cc, DP_CNTL = 0x16c0,
+    SC_TOP_LEFT = 0x16ec, SC_BOTTOM_RIGHT = 0x16f0, DEFAULT_SC_BOTTOM_RIGHT = 0x16e8,
 };
 #define RB3D_DC_FINISH (1u << 4)   /* r500_reg.h 68 */
 #define RB_NO_UPDATE (1u << 27)
@@ -198,6 +201,59 @@ static uint32_t fetch(uint64_t addr)
 
 static void execute(uint64_t base, uint32_t dwords, uint32_t mask, uint32_t *rptr, uint32_t wptr, bool ring);
 
+/* The DDX's linear type-0 source-copy path. Register definitions and launch
+ * order: pristine ATI 6.14.6 radeon_reg.h/radeon_exa_funcs.c, cross-checked
+ * with the independent radeon2d_test.c model. Not a tiling/timing model.
+ * The existing kernel parser has already validated every relocation. */
+static void ddx_linear_copy(uint32_t dimensions)
+{
+    unsigned width = dimensions & 0x3fff, height = (dimensions >> 16) & 0x3fff;
+    uint32_t gui = m.reg[DP_GUI_MASTER_CNTL/4], direction = m.reg[DP_CNTL/4];
+    unsigned format = (gui >> 8) & 15u;
+    unsigned cpp = format == 2 ? 1 : format == 3 || format == 4 ? 2 : format == 6 ? 4 : 0;
+    uint32_t src_po = m.reg[SRC_PITCH_OFFSET/4], dst_po = m.reg[DST_PITCH_OFFSET/4];
+    if (!width || !height) return;
+    if (!cpp || (gui & 0x00ff0000u) != 0x00cc0000u || (gui & 0x07000000u) != 0x02000000u ||
+        ((src_po | dst_po) & 0xc0000000u) || (direction & 0x18u) || width > 8192 || height > 8192) {
+        fprintf(stderr, "unsupported DDX 2D model gui=%08x direction=%08x\n", gui, direction);
+        m.faults++; return;
+    }
+    uint64_t src = (uint64_t)(src_po & 0x3fffffu) << 10, dst = (uint64_t)(dst_po & 0x3fffffu) << 10;
+    unsigned sp = ((src_po >> 22) & 0xffu) * 64u, dp = ((dst_po >> 22) & 0xffu) * 64u;
+    int sx = m.reg[SRC_Y_X/4] & 0x3fff, sy = (m.reg[SRC_Y_X/4] >> 16) & 0x3fff;
+    int dx = m.reg[DST_Y_X/4] & 0x3fff, dy = (m.reg[DST_Y_X/4] >> 16) & 0x3fff;
+    uint32_t top = gui & 8 ? m.reg[SC_TOP_LEFT/4] : 0;
+    uint32_t bottom = gui & 8 ? m.reg[SC_BOTTOM_RIGHT/4] : m.reg[DEFAULT_SC_BOTTOM_RIGHT/4];
+    for (unsigned row = 0; row < height; row++) for (unsigned col = 0; col < width; col++) {
+        int ox = direction & 1 ? (int)col : -(int)col;
+        int oy = direction & 2 ? (int)row : -(int)row;
+        int x = dx + ox, y = dy + oy;
+        if (x < (int)(top & 0x3fff) || y < (int)((top >> 16) & 0x3fff) ||
+            x > (int)(bottom & 0x3fff) || y > (int)((bottom >> 16) & 0x3fff)) continue;
+        if (sx + ox < 0 || sy + oy < 0 || x < 0 || y < 0 ||
+            (unsigned)(sx + ox) * cpp + cpp > sp || (unsigned)x * cpp + cpp > dp) {
+            m.faults++; return;
+        }
+        uint8_t *s = gpu_ptr(src + (uint64_t)(sy + oy) * sp + (unsigned)(sx + ox) * cpp, cpp);
+        uint8_t *d = gpu_ptr(dst + (uint64_t)y * dp + (unsigned)x * cpp, cpp);
+        if (!s || !d) { m.unmapped++; return; }
+        for (unsigned byte = 0; byte < cpp; byte++) {
+            uint8_t mask = gui & (1u << 30) ? 0xff : (uint8_t)(m.reg[DP_WRITE_MASK/4] >> (byte * 8));
+            d[byte] = (d[byte] & (uint8_t)~mask) | (s[byte] & mask);
+        }
+    }
+}
+
+/* Component-fixture preconditions, not DDX ScreenInit: scissor/write mask
+ * as RADEONEngineInit establishes, forward direction as an ATI PrepareCopy
+ * establishes. The real copy overwrites pitches, coordinates and ROP. */
+void rk_ddx_model_2d_state(void)
+{
+    m.reg[DP_CNTL/4] = 3;
+    m.reg[DP_WRITE_MASK/4] = 0xffffffffu;
+    m.reg[DEFAULT_SC_BOTTOM_RIGHT/4] = 0x1fff1fffu;
+}
+
 /* A register write the CP performs (from the ring or an IB). */
 static void cp_write(uint32_t reg, uint32_t value, bool from_ib)
 {
@@ -211,6 +267,7 @@ static void cp_write(uint32_t reg, uint32_t value, bool from_ib)
     if (!from_ib && reg == RB3D_DSTCACHE_CTLSTAT && value == RB3D_DC_FINISH) m.dc_finishes++;
     if (reg == GEN_INT_STATUS) { if (value & SW_INT_FIRE) { m.reg[reg / 4] |= SW_INT_TEST; m.sw_ints++; } return; }
     m.reg[reg / 4] = value;
+    if (from_ib && reg == DST_HEIGHT_WIDTH) ddx_linear_copy(value);
     if (r3d) r3d_write(r3d, reg, value);
     if (reg >= SCRATCH_REG0 && reg < SCRATCH_REG0 + 32) {
         unsigned n = (reg - SCRATCH_REG0) / 4;
