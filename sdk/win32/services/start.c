@@ -83,13 +83,14 @@ static int environment_has(const char *environment, const char *entry) {
 /* --- sec-user-05 (user-security-contract.md 8.2, A1-10): a session that
  * LOGON launched carries the kernel-generated native profile paths
  * (USERPROFILE=<committed profile root>, TEMP/TMP=<root>/Local Settings/Temp).
- * Win32 sees them DOS-spelled on the system drive, and an absent TMP/TEMP
- * defaults to the profile's Local Settings\Temp: there is no shared
- * C:\WINDOWS\TEMP for a profile session. Only a process with no profile at
- * all (SYSTEM tools, the pre-logon bootstrap desktop) keeps the IO.SYS
- * default above, which the kernel path policy leaves writable to
- * administrators alone. Values confer no identity or right; the kernel
- * checks every access. --- */
+ * Win32 sees them DOS-spelled on the system drive, and in a layout-0
+ * profile session an absent TMP/TEMP defaults to the profile's Local
+ * Settings\Temp: that layout has no shared C:\WINDOWS\TEMP a standard user
+ * may write. A native-layout session is the exception below (fx-instexit
+ * round 2). A process with no profile at all (SYSTEM tools, the pre-logon
+ * bootstrap desktop) keeps the IO.SYS default above, which the kernel path
+ * policy leaves writable to administrators alone. Values confer no identity
+ * or right; the kernel checks every access. --- */
 static int environment_key(const char *entry, const char *key) {
     ULONG i = 0;
     while (key[i] && entry[i] && (entry[i] | 32) == (key[i] | 32))
@@ -111,7 +112,39 @@ static int environment_native(const char *entry) {
         }
     return 0;
 }
-static ULONG environment_emit(WCHAR *out, const char *entry) {
+/* fx-instexit round 2 (lead decision 1, 2026-11-27): in a native-layout
+ * logon session TMP and TEMP are the Windows 98 value, C:\WINDOWS\TEMP
+ * (Resource Kit chapter 5, "The default Windows 98 environment includes
+ * the following: tmp=c:\windows\temp temp=c:\windows\temp"; chapter 7
+ * lists what a Windows 98 user profile folder holds, and no temporary
+ * folder is among it: every user of a Windows 98 computer has that one
+ * value). The kernel's session view shows the logged-on user's private Temp
+ * at that name (src/kernel/fs/native_namespace.inc: /Windows/TEMP ->
+ * {profile}/AppData/Local/Temp), so the directory is the one the kernel
+ * launch names; only the spelling a Win32 program reads changes, from 46
+ * characters with long names to an 8.3 path. A TMP/TEMP that names the
+ * session's private Temp in the native spelling (the kernel launch, a native
+ * parent) is converted; any other value is inherited as it is, and a Win32
+ * parent's own block is never rewritten. Native programs read TMPDIR and the
+ * native block, which this file does not change. ROOT is the native profile
+ * root of such a session ("/CiukiOS/Users/<name>"), or NULL. */
+static const char windows_temp[] = "C:\\WINDOWS\\TEMP";
+static int environment_private_temp(const char *entry, const char *root) {
+    unsigned at = environment_key(entry, "TEMP") ? 5 : environment_key(entry, "TMP") ? 4 : 0;
+    return at && root && nl_location_private_temp(entry + at, root);
+}
+static ULONG environment_emit(WCHAR *out, const char *entry, const char *root) {
+    if (environment_private_temp(entry, root)) {
+        ULONG n = 0;
+        for (const char *c = entry; *c != '='; c++, n++)
+            if (out) out[n] = w32_acp_character((uint8_t)*c);
+        if (out) out[n] = '=';
+        n++;
+        for (const char *c = windows_temp; *c; c++, n++)
+            if (out) out[n] = (uint8_t)*c;
+        if (out) out[n] = 0;
+        return n + 1;
+    }
     int at = environment_native(entry);
     int drive=at>0; if(at<0) at=-at;
     ULONG n = 0;
@@ -275,16 +308,19 @@ NTSTATUS w32_ciuki_start(struct w32_loader *l, struct w32_peb *peb, const char *
     const char *source=profile?(native?profile:(w32_strlen(profile)>2?profile+2:NULL)):NULL;
     if(source && w32_strlen(source)<sizeof(profile_root))
         for(unsigned i=0;source[i];i++) profile_root[i]=source[i]=='\\'?'/':source[i];
-    const char *profile_temp=nl_name_profile_suffix(18,nl_location_native_root(profile_root));
+    int native_session = nl_location_native_root(profile_root);
+    const char *profile_temp=nl_name_profile_suffix(18,native_session);
+    /* fx-instexit round 2: the session whose TMP/TEMP are C:\WINDOWS\TEMP. */
+    const char *session_root = native_session ? profile_root : 0;
     ULONG total = 0;
     for (const char *q = environment; *q; q += w32_strlen(q) + 1)
         if (!environment_private(q))
-            total += environment_emit(0, q);
+            total += environment_emit(0, q, session_root);
     for (unsigned d = 0; d < sizeof(default_environment) / sizeof(*default_environment); d++)
         if (!environment_has(environment, default_environment[d]))
-            total += profile ? (d ? 5u : 4u) + (native ? 2u : 0u) + w32_strlen(profile) + w32_strlen(profile_temp)+1
-                             : w32_strlen(default_environment[d]) + 1;
-    int native_session = nl_location_native_root(profile_root);
+            total += profile && !native_session
+                         ? (d ? 5u : 4u) + (native ? 2u : 0u) + w32_strlen(profile) + w32_strlen(profile_temp)+1
+                         : w32_strlen(default_environment[d]) + 1;
     for (unsigned d = 0; native_session && d < sizeof(native_environment) / sizeof(*native_environment); d++)
         if (native_default_absent(environment, d))
             total += native_default(0, d, profile_root);
@@ -295,12 +331,12 @@ NTSTATUS w32_ciuki_start(struct w32_loader *l, struct w32_peb *peb, const char *
     ULONG at = 0;
     for (const char *q = environment; *q; q += w32_strlen(q) + 1)
         if (!environment_private(q))
-            at += environment_emit(p->Environment + at, q);
+            at += environment_emit(p->Environment + at, q, session_root);
     for (unsigned d = 0; d < sizeof(default_environment) / sizeof(*default_environment); d++) {
         if (environment_has(environment, default_environment[d]))
             continue;
-        if (!profile) {
-            at += environment_emit(p->Environment + at, default_environment[d]);
+        if (!profile || native_session) {
+            at += environment_emit(p->Environment + at, default_environment[d], 0);
             continue;
         }
         const char *key = d ? "TEMP=" : "TMP=";

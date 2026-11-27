@@ -71,7 +71,13 @@ static uint32_t expand(const char *in,char *out,unsigned cap)
             char dos[264];
             int profile_key=(n==11 && !strncasecmp(in+1,"USERPROFILE",11)) || (n==4 && !strncasecmp(in+1,"TEMP",4)) ||
                             (n==3 && !strncasecmp(in+1,"TMP",3));
-            if (profile_key && value && value[0]=='/' && strlen(value)<sizeof(dos)-3) {
+            /* fx-instexit round 2 (lead decision 1): TEMP and TMP of a
+             * native-layout session are Windows 98's C:\WINDOWS\TEMP for
+             * Win32, as the program itself reads them
+             * (sdk/win32/services/start.c): the kernel's session view shows
+             * the private Temp at that name. */
+            if (profile_key && n!=11 && nl_location_private_temp(value,profile_root_path())) value="C:\\WINDOWS\\TEMP";
+            else if (profile_key && value && value[0]=='/' && strlen(value)<sizeof(dos)-3) {
                 snprintf(dos,sizeof(dos),"C:%s",value);
                 for (char *c=dos+2;*c;c++) if (*c=='/') *c='\\';
                 value=dos;

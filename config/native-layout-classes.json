@@ -33153,20 +33153,23 @@
     "src/kernel/proc/channel.c": [
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
-         ["2ff34c92261921ed585ab7eecc9a909f4c64e623dd39d36140716a125fcf274c", [760]],
+         ["2ff34c92261921ed585ab7eecc9a909f4c64e623dd39d36140716a125fcf274c", [904]],
          ["5243973a8261e650444545bdfabb34e7702b0e11166f07a5830247013f515fbb", [13]],
-         ["6185768894d1a6c313451e802eebd7589967f6b1500463cf3dd4841b07a6b8be", [1097]],
-         ["7e916a61fba63cf09922027c88c147c0bd625a200f5005ef8fd2d8f20402d7a6", [191]],
-         ["cc9f324c031ca2c091a5c1fce9d544442ec649f050bf2a71c6c8129b73d60a13", [762]],
-         ["ec12489e590e9531c3da1e13af3f8fdee3a4623c39adb07230a7dba8841cb6d7", [759]],
-         ["f9a4175642e5ebad1addbfc32595a1750425ee18de1519f6763aa780b4d0f690", [718]],
-         ["cfa02db0c2a639f34b2ed0def4aa286ebe90a3b66ec7ce6f507382b10b549177", [1123]],
-         ["824677216a5ff7902b8e3b43905d9acbad37ebfb0201ba0cc6f428fcd284b041", [901]]
+         ["6185768894d1a6c313451e802eebd7589967f6b1500463cf3dd4841b07a6b8be", [1334]],
+         ["7e916a61fba63cf09922027c88c147c0bd625a200f5005ef8fd2d8f20402d7a6", [235]],
+         ["cc9f324c031ca2c091a5c1fce9d544442ec649f050bf2a71c6c8129b73d60a13", [906]],
+         ["ec12489e590e9531c3da1e13af3f8fdee3a4623c39adb07230a7dba8841cb6d7", [903]],
+         ["f9a4175642e5ebad1addbfc32595a1750425ee18de1519f6763aa780b4d0f690", [840]],
+         ["cfa02db0c2a639f34b2ed0def4aa286ebe90a3b66ec7ce6f507382b10b549177", [1337]],
+         ["824677216a5ff7902b8e3b43905d9acbad37ebfb0201ba0cc6f428fcd284b041", [1028]]
        ]},
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Incidental source include, type/API name, diagnostic, UI text or explanatory comment; no fixed installed-path operation. Reviewed in its caller context.", "hits": [
-         ["56a02c651c64cf515cc32b2f246a7937852a884d70dc8050f2a11e0c4b5f9973", [140]],
-         ["18933d487b8e5ef89ccef828520fc7b75efffaf775a99db4aa3fa38805cdec06", [672]]
+         ["56a02c651c64cf515cc32b2f246a7937852a884d70dc8050f2a11e0c4b5f9973", [152]],
+         ["18933d487b8e5ef89ccef828520fc7b75efffaf775a99db4aa3fa38805cdec06", [784]],
+         ["8859562af7318dedb2d480da2d81746a853b0858fe3da9f128fd069669605d07", [544]],
+         ["0a717f8fcc30a3452435788f62a6538db23500f341bb437525d8327d6cc2795b", [545]],
+         ["628ae4970ccfe178291b17109501b7e2876b8d56d0d0a1cb15dfaaaff7819f0b", [548]]
        ]}
     ],
     "src/kernel/proc/channel_mailslot.inc": [

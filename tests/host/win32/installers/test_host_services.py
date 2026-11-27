@@ -559,6 +559,54 @@ class HostServiceTests(unittest.TestCase):
         print(output, end='')
 
 
+class SessionViewTests(unittest.TestCase):
+    """fx-instexit round 2: the logon session's view of C:\\WINDOWS\\TEMP in the H1 services, as the
+    kernel resolves it (src/kernel/fs/native_namespace.inc "/Windows/TEMP" ->
+    "{profile}/AppData/Local/Temp"; nl_namespace_map). Pure path resolution: no bridge, no PE."""
+
+    def setUp(self):
+        OUT.mkdir(parents=True, exist_ok=True)
+        self.directory = tempfile.TemporaryDirectory(dir=OUT)
+        self.addCleanup(self.directory.cleanup)
+        self.root = Path(self.directory.name).resolve()
+        (self.root / 'C/WINDOWS/TEMP').mkdir(parents=True)
+        self.service = SimpleNamespace(root=self.root, views=(), environment=None,
+                                       registry=SimpleNamespace(select_profile=lambda name, root: 0))
+
+    def test_native_session_reads_windows_temp_as_the_private_temp(self):
+        from . import test_is5boot
+        machine = h.Session(self.service, 1, 'C:\\').path('C:\\WINDOWS\\TEMP\\X.LOG', True)
+        self.assertEqual(machine, self.root / 'C/WINDOWS/TEMP/X.LOG')        # no session: the machine tree
+        profile = test_is5boot.native_session(self.service)
+        self.assertEqual(profile, self.root / 'C/CiukiOS/Users/CiukiUser')
+        private = profile / 'AppData/Local/Temp'
+        self.assertTrue(private.is_dir())
+        # The Win32 program's environment: Windows 98's value, never the long private spelling.
+        block = self.service.environment.split(b'\0')
+        self.assertIn(b'TEMP=C:\\WINDOWS\\TEMP', block)
+        self.assertIn(b'TMP=C:\\WINDOWS\\TEMP', block)
+        self.assertIn(b'USERPROFILE=C:\\CiukiOS\\Users\\CiukiUser', block)
+        self.assertFalse([e for e in block if e.upper().startswith((b'TEMP=', b'TMP=')) and b'CiukiOS' in e])
+        s = h.Session(self.service, 2, 'C:\\WINDOWS\\TEMP')
+        # The directory itself, a file, a nested path, any case, a relative name from that directory,
+        # an 8.3 alias of a long entry inside it.
+        self.assertEqual(s.path('C:\\WINDOWS\\TEMP'), private)
+        self.assertEqual(s.path('c:\\windows\\temp\\X.LOG', True), private / 'X.LOG')
+        self.assertEqual(s.path('C:\\Windows\\Temp\\_ISTMP1.DIR\\SETUP.INS', True), private / '_ISTMP1.DIR/SETUP.INS')
+        self.assertEqual(s.path('DIRPROBE.LOG', True), private / 'DIRPROBE.LOG')
+        (private / 'Long setup name.tmp').write_bytes(b'x')
+        self.assertEqual(s.path('C:\\WINDOWS\\TEMP\\LONGSE~1.TMP'), private / 'Long setup name.tmp')
+        # Complete components only; every other C:\WINDOWS name is the machine tree.
+        self.assertEqual(s.path('C:\\WINDOWS\\TEMPLATES\\A'), self.root / 'C/WINDOWS/TEMPLATES/A')
+        self.assertEqual(s.path('C:\\WINDOWS\\TEMP2'), self.root / 'C/WINDOWS/TEMP2')
+        self.assertEqual(s.path('C:\\WINDOWS\\WIN.INI'), self.root / 'C/WINDOWS/WIN.INI')
+        # The long spelling names the same directory; ".." leaves the view by the logical parent.
+        self.assertEqual(s.path('C:\\CiukiOS\\Users\\CiukiUser\\AppData\\Local\\Temp\\X.LOG'), private / 'X.LOG')
+        self.assertEqual(s.path('C:\\WINDOWS\\TEMP\\..\\SYSTEM\\A.DLL'), self.root / 'C/WINDOWS/SYSTEM/A.DLL')
+        # Nothing was created in the machine directory by resolving.
+        self.assertEqual(list((self.root / 'C/WINDOWS/TEMP').iterdir()), [])
+
+
 class NativeBridgeTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):

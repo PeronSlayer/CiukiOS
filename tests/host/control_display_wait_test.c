@@ -75,6 +75,14 @@ bool security_subject_matches(const struct security_subject *s,const struct proc
 { return security_process_live(p) && s==p->subject; }
 uint32_t security_subject_pid(const struct security_subject *s)
 { CHECK(s==fixture_subject()); return 42; }
+#ifndef CIUKI_CHANNEL_DONATION_TEST
+/* fx-instexit: channel_send compares the bound credentials of an attached
+ * pipe end and of the receiving endpoint (pipe_attachment). The one fixture
+ * subject has one credential (channel_donation_test.c brings its own); the
+ * comparison itself is exercised by tests/host/proc/pipe_test.c. */
+const struct ciuki_credential *security_subject_credential(const struct security_subject *s)
+{ static const struct ciuki_credential credential; return s==fixture_subject() ? &credential : NULL; }
+#endif
 int security_subject_get(struct security_subject *s)
 { CHECK(s==fixture_subject()); subject_refs++; return 0; }
 void security_subject_put(struct security_subject *s)
