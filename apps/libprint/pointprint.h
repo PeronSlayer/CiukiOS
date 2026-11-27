@@ -21,7 +21,7 @@
  * No files/defaults are returned; source selection is still required. */
 #define PP_MODEL_ONLY 1
 
-enum pp_peer { PP_NT, PP_WIN98, PP_BINDERY, PP_NDS };
+enum pp_peer { PP_NT, PP_WIN98, PP_BINDERY, PP_NDS, PP_LOCAL };
 enum pp_signature { PP_UNSIGNED, PP_VERIFIED, PP_INVALID_SIGNATURE, PP_UNVERIFIED };
 enum pp_trust_action { PP_ALLOW, PP_WARN, PP_BLOCK };
 struct pp_file { char name[PP_NAME]; };
@@ -45,6 +45,9 @@ int pp_filename(const char *, char out[PP_NAME]);
 /* Whitelisted SMB driver-source root, canonical media dirs and basename.
  * This validates a read path only; it grants neither consent nor installation. */
 int pp_source_file(const char *);
+/* Explicit local/removable source metadata, never a server-discovery root.
+ * Canonical absolute native directory; ordinary initiating-user file rights. */
+int pp_local_root(const char *);
 int pp_metadata_valid(const struct pp_metadata *);
 /* Decode the relative-offset, UTF-16LE DRIVER_INFO_3 buffer, not an NDR PDU.
  * source is an independently authorized NT print$/win40/0 or Win98 PRINTER$ root.

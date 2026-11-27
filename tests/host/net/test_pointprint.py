@@ -67,6 +67,18 @@ class PointPrintTests(unittest.TestCase):
         print('COMMAND:', ' '.join(command), flush=True)
         subprocess.run(command, check=True)
 
+        cls.local_binary = OUT / 'pointprint-local-test'
+        sources = ['tests/host/net/pointprint_local_test.c', 'apps/libprint/pointprint_local.c',
+                   'apps/libprint/pointprint_connect.c', 'apps/libprint/pointprint_native.c',
+                   'apps/libprint/pointprint_package_native.c', 'apps/libprint/pointprint_package_stage.c',
+                   'apps/libprint/pointprint_package.c', 'apps/libprint/pointprint_binary.c',
+                   'apps/libprint/pointprint_media.c', 'apps/libprint/pointprint_inf.c',
+                   'apps/libprint/pointprint_copy.c', 'apps/libprint/pointprint_stage.c',
+                   'apps/libprint/pointprint.c', 'sdk/pe/pe.c', 'sdk/win16/ne/ne.c', 'src/kernel/lib/sha256.c'] + CAB_SOURCES
+        command = ['clang', *cls.flags, *(str(ROOT / source) for source in sources), '-o', str(cls.local_binary)]
+        print('COMMAND:', ' '.join(command), flush=True)
+        subprocess.run(command, check=True)
+
         cls.store_binary = OUT / 'pointprint-store-test'
         sources = ['tests/host/net/pointprint_store_test.c', 'apps/libprint/pointprint_store.c',
                    'apps/libprint/pointprint_package.c', 'apps/libprint/pointprint_package_stage.c',
@@ -512,6 +524,10 @@ class PointPrintTests(unittest.TestCase):
         from pointprint_media_cases import media_cases
         media_cases(self, self.media_binary)
 
+    def test_local_source_media(self):
+        from pointprint_local_cases import local_cases
+        local_cases(self, self.local_binary, OUT)
+
     def test_source_cabinets(self):
         from pointprint_cab_cases import cab_cases
         cab_cases(self, self.cab_binary, self.media_binary)
@@ -563,7 +579,7 @@ class PointPrintTests(unittest.TestCase):
                    'apps/libprint/pointprint_media.c', 'apps/libprint/pointprint_binary.c',
                    'apps/libprint/pointprint_package.c', 'apps/libprint/pointprint_package_stage.c',
                    'apps/libprint/pointprint_package_native.c', 'sdk/pe/pe.c', 'sdk/win16/ne/ne.c',
-                   'apps/libprint/pointprint_store.c', 'apps/libprint/pointprint_connect.c',
+                   'apps/libprint/pointprint_store.c', 'apps/libprint/pointprint_connect.c', 'apps/libprint/pointprint_local.c',
                    'src/kernel/lib/sha256.c'] + CAB_SOURCES + [
             'src/kernel/fs/' + n + '.c' for n in (
                 'fs_port', 'blkreq', 'cache', 'path', 'fat', 'vfs', 'fs_ro', 'iso9660',
@@ -658,7 +674,7 @@ class PointPrintTests(unittest.TestCase):
                        'apps/libprint/pointprint_media.c', 'apps/libprint/pointprint_binary.c',
                        'apps/libprint/pointprint_package.c', 'apps/libprint/pointprint_package_stage.c',
                        'apps/libprint/pointprint_package_native.c',
-                       'apps/libprint/pointprint_store.c', 'apps/libprint/pointprint_connect.c',
+                       'apps/libprint/pointprint_store.c', 'apps/libprint/pointprint_connect.c', 'apps/libprint/pointprint_local.c',
                        'sdk/pe/pe.c', 'sdk/win16/ne/ne.c', 'apps/files/smb_client.c', *CAB_SOURCES):
             command = ['clang', *flags, '-c', str(ROOT / source), '-o', str(OUT / (Path(source).stem + '.o'))]
             print('COMMAND:', ' '.join(command), flush=True)
@@ -681,6 +697,7 @@ class PointPrintTests(unittest.TestCase):
                          'pp_store_put', 'pp_store_get', 'pp_store_recover',
                          'pp_cab_open', 'pp_cab_read', 'lzxd_decompress', 'inflate',
                          'pp_media_describe', 'pp_native_media_package', 'pp_connect_open', 'pp_connect_media',
+                         'pp_inf_layout_name', 'pp_local_media_package', 'pp_connect_local_media',
                          'pp_binary_open', 'pp_binary_export', 'pp_binary_link', 'pe_parse', 'ne_parse'} <= defined)
         self.assertFalse({name for name in referenced if name.startswith(('pp_', 'pe_', 'ne_', 'lzxd_'))} - defined)
 

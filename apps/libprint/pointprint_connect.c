@@ -1,6 +1,7 @@
 /* Shared wizard/open/drag preparation, no installer. SPDX-License-Identifier: MIT */
 #include "pointprint_connect.h"
 #include "pointprint_package.h"
+#include "pointprint_local.h"
 #include <errno.h>
 #include <stdlib.h>
 #include <string.h>
@@ -168,4 +169,21 @@ int pp_connect_package(struct pp_connect *c,uint64_t ticket,struct pp_package **
     if (e) return e;
     if (c->view.state!=PP_CONNECT_PACKAGE || !c->package) return -EINVAL;
     *out=c->package; c->package=NULL; return 0;
+}
+int pp_connect_local_media(struct pp_connect *c,uint64_t ticket,const char *path,struct pp_stage *stage)
+{
+    if (!path) return -EINVAL;
+    size_t n=strnlen(path,PP_PATH); if (n==PP_PATH) return -ENAMETOOLONG;
+    char selected[PP_PATH]; memcpy(selected,path,n+1);
+    int e=expected(c,ticket); if (e) return e;
+    if (c->view.state!=PP_CONNECT_COPY && c->view.state!=PP_CONNECT_SOURCE) return -EINVAL;
+    c->view.state=PP_CONNECT_COPYING; e=begin(c); struct pp_native_ops ops=native(c);
+    if (!e) e=pp_local_media_package(selected,c->view.metadata.model,&ops,stage,&c->package);
+    int source_error=e,live=lifetime(c); if (live) e=live;
+    e=finish(c,e,PP_CONNECT_PACKAGE);
+    /* Source errors can be retried for the same displayed model/consent.
+     * Logoff, cancellation and exhausted work never become a media prompt. */
+    if (source_error && !live && e!=-ECANCELED && e!=-ETIMEDOUT && c->view.state==PP_CONNECT_FAILED)
+        c->view.state=PP_CONNECT_SOURCE;
+    return e;
 }

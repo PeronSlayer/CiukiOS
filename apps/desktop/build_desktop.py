@@ -368,7 +368,7 @@ def build():
                             "../../sdk/win32/lz32/mspack/lzxd.c",
                             "../libprint/pointprint_binary.c", "../../sdk/pe/pe.c", "../../sdk/win16/ne/ne.c",
                             "../libprint/pointprint_package.c", "../libprint/pointprint_package_stage.c",
-                            "../libprint/pointprint_package_native.c", "../libprint/pointprint_connect.c",
+                            "../libprint/pointprint_package_native.c", "../libprint/pointprint_connect.c", "../libprint/pointprint_local.c",
                             "../libprint/pointprint_store.c",
                             "../../src/kernel/lib/sha256.c"]
     sources["printspool"] = ["../printers/spool.c", "../libprint/print.c", "../libprint/render.c", "../libprint/emf.c", "../libprint/netprint.c", "../printers/spool_notify.c", "protocol.c"]   # fx-notify: print notifications

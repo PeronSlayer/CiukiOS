@@ -30,7 +30,7 @@ void pp_connect_close(struct pp_connect *);
 void pp_connect_cancel(struct pp_connect *);
 int pp_connect_view(const struct pp_connect *, struct pp_connect_view *);
 /* discover is also retry: it invalidates old consent/package/tickets. Failed
- * copy needs fresh discovery and consent. Cancellation is permanent. */
+ * server copy needs fresh discovery and consent. Cancellation is permanent. */
 int pp_connect_discover(struct pp_connect *);
 /* Answer for the exact displayed metadata revision. Decline cancels; allow
  * permits only user-mode copying. This is not broker consent evidence. */
@@ -40,6 +40,11 @@ int pp_connect_copy(struct pp_connect *, uint64_t ticket, struct pp_stage *);
  * INF/layout/root; no server model replacement or automatic media guessing. */
 int pp_connect_media(struct pp_connect *, uint64_t ticket, const struct pp_inf_input *,
                      const struct pp_inf_input *layout, const char *root, struct pp_stage *);
+/* Have Disk on an explicit local/removable INF; exact retained model, same
+ * consent ticket/lifetime and byte-only outcome as the network media path.
+ * Recoverable media errors leave SOURCE with view.error for Retry/Have Disk;
+ * lifetime failures and timeouts fail the attempt. No installed verdict. */
+int pp_connect_local_media(struct pp_connect *, uint64_t ticket, const char *inf_path, struct pp_stage *);
 /* Transfers only an immutable byte/structure snapshot. No signed/usable/
  * installed verdict exists. Late cancellation/lifetime failure discards it. */
 int pp_connect_package(struct pp_connect *, uint64_t ticket, struct pp_package **);

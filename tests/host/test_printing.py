@@ -4,6 +4,7 @@ from pathlib import Path
 import hashlib
 import json
 import os
+import runpy
 import subprocess
 import tempfile
 import unittest
@@ -19,6 +20,10 @@ class PrintingTests(unittest.TestCase):
                 sources += ["apps/libprint/pointprint_connect.c", "apps/libprint/pointprint_native.c",
                             "apps/libprint/pointprint.c", "apps/libprint/pointprint_package.c",
                             "apps/libprint/pointprint_binary.c", "sdk/pe/pe.c", "sdk/win16/ne/ne.c", "src/kernel/lib/sha256.c"]
+                sources += ["apps/libprint/pointprint_" + name + ".c" for name in
+                            ("local", "inf", "media", "cab", "copy", "stage", "package_stage", "package_native")]
+                sources += ["sdk/win32/lz32/mspack/lzxd.c"] + ["sdk/libzip/" + name + ".c" for name in
+                            ("inflate", "inftrees", "inffast", "zutil", "adler32", "crc32")]
                 sources += ["apps/libdeskui/" + s + ".c" for s in ("draw", "widgets", "list", "menu", "dialog", "controls", "commdlg", "textarea", "icons", "icon_map", "iconx", "fileicon")]
                 sources += ["apps/desktop/compositor.c", "apps/desktop/theme.c", "apps/desktop/protocol.c"]
                 sources += ["apps/w32srv/"+n+".c" for n in ("registry","storage","defaults","directory","protocol","posix_io")]
@@ -28,10 +33,17 @@ class PrintingTests(unittest.TestCase):
             flags = ["clang", "-std=c11", "-D_POSIX_C_SOURCE=200809L", "-O1", "-g", "-Wall", "-Wextra", "-Werror", "-fsanitize=address,undefined", "-fno-sanitize-recover=undefined", "-ffunction-sections", "-fdata-sections", "-Wl,--gc-sections", "-pthread", "-I", str(ROOT / "src/kernel/include")]
             if ui:
                 flags += ["-I", str(ROOT / "sdk/win32/include")]
+                flags += ["-DHAVE_INTTYPES_H=1", "-I", str(ROOT / "sdk/win32/lz32/mspack")]
             env = dict(os.environ, TMPDIR=scratch)
             if ui:
                 env.setdefault('CIUKI_PR_FRAMES', str(Path(scratch)/'frames'))
                 Path(env['CIUKI_PR_FRAMES']).mkdir(parents=True,exist_ok=True)
+                media = Path(scratch)/'media'; (media/'disk').mkdir(parents=True)
+                vectors = runpy.run_path(str(ROOT/'tests/host/net/pointprint_binary_cases.py'))
+                (media/'disk'/'SOURCE.DLL').write_bytes(vectors['ne']())
+                vectors = runpy.run_path(str(ROOT/'tests/host/net/pointprint_media_cases.py'))
+                (media/'Printer.INF').write_bytes(vectors['media_inf']().replace(b'Authored Printer', b'Authored Laser Printer'))
+                env['CIUKI_PR_MEDIA'] = str(media/'Printer.INF')
             if not ui:
                 flags.append("-Wl,--wrap=open")  # printing_test.c counts the library's opens
             subprocess.run([*flags, *(str(ROOT / s) for s in sources), "-o", str(binary)], check=True, env=env)

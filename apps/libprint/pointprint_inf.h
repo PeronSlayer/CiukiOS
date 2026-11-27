@@ -67,6 +67,9 @@ struct pp_inf_plan {
  * *out is zero on every failure. Allocate this large output off the stack. */
 int pp_inf_resolve(const struct pp_inf_input *, const struct pp_inf_input *layout,
                    const char *model, struct pp_inf_plan *out);
+/* Validate the supported Version stanza and return its optional canonical
+ * LayoutFile basename. Empty means none. No IO, path following or execution. */
+int pp_inf_layout_name(const struct pp_inf_input *, char out[PP_NAME]);
 /* Validate and hash only used registry records/bytes, never padding/unused
  * slots. Noncanonical/forged/conflicting records fail; out is zero on error. */
 int pp_inf_registry_digest(const struct pp_inf_plan *, uint8_t out[32]);

@@ -25,9 +25,10 @@
 #include "l10n.h"
 
 enum { LIST=1,JOBS,ADD,DEFAULT,PRINTER_PAUSE,PURGE,PAUSE,RESUME,CANCEL,STATUS,NAME,PORT,DRIVER,FINISH,BACK,INTRO,OFFLINE,NAME_LABEL,PORT_LABEL,PROPERTIES,SAVE_PROPERTIES,RESTART,REFRESH,ABOUT,PRINT_DROP,SHORTCUT,
-       KIND,PASSWORD,PASSWORD_LABEL,CAPTURE_NEW,CAPTURE,CONNECT,DRIVER_LABEL,KIND_LABEL,POINT_DISCOVER,POINT_COPY };
+       KIND,PASSWORD,PASSWORD_LABEL,CAPTURE_NEW,CAPTURE,CONNECT,DRIVER_LABEL,KIND_LABEL,POINT_DISCOVER,POINT_COPY,POINT_MEDIA };
 /* Modal dialogs of this window (libprint/dialog.c uses 31000..31002). */
 enum { CONNECT_DIALOG=33100,CAPTURE_DIALOG,POINT_CONFIRM };
+enum { POINT_ANSWER_CONFIRM,POINT_ANSWER_MEDIA,POINT_ANSWER_RETRY };
 /* fx-netprint. Windows 98 connects a network printer when it is added
  * (WNetAddConnection2, RESOURCETYPE_PRINT) and asks for its password;
  * the kernel redirector keeps that connection and its password for this
@@ -86,7 +87,8 @@ struct printers {
     struct pp_connect_view point_view;
     struct pp_native_ops point_ops;
     unsigned point_sequence;
-    int point_dialog;
+    int point_dialog,point_answer;
+    char point_inf[PP_PATH];
 #if defined(__i386__)
     struct ciuki_credential point_subject;
 #endif
@@ -128,6 +130,7 @@ static int point_live(void *v)
 static int point_open(struct printers *a,const char *target)
 {
     pp_connect_close(a->point);a->point=NULL;a->point_dialog=0;
+    a->point_inf[0]=0;a->point_answer=POINT_ANSWER_CONFIRM;
     if(a->point_sequence>=(unsigned)(INT_MAX-POINT_CONFIRM))return -EOVERFLOW;
     unsigned sequence=++a->point_sequence;
     if(!a->point_ops.now || a->point_ops.now==point_now){
@@ -147,21 +150,23 @@ static int point_open(struct printers *a,const char *target)
     if(!e)a->point_dialog=POINT_CONFIRM+(int)sequence;
     return e;
 }
-static int point_copy(struct printers *a)
+static int point_stage(struct pp_stage *stage)
 {
     /* No global Temp fallback: use the initiating profile's existing Temp. */
     const char *root=profile_root_path(),*temp=profile_temp();
     if(!root || strncmp(temp,root,strlen(root)) || temp[strlen(root)]!='/')return -EACCES;
     uint8_t nonce[16];
-#if defined(__i386__)
     extern int getentropy(void *,size_t);
     if(getentropy(nonce,sizeof(nonce)))return -errno;
-#else
-    (void)nonce;return -EOPNOTSUPP;
-#endif
+    return pp_stage_init(stage,temp,nonce);
+}
+static int (*prepare_point_stage)(struct pp_stage *)=point_stage;
+static int point_copy(struct printers *a)
+{
     struct pp_stage *stage=calloc(1,sizeof(*stage));if(!stage)return -ENOMEM;
-    int e=pp_stage_init(stage,temp,nonce);
-    if(!e)e=pp_connect_copy(a->point,a->point_view.ticket,stage);
+    int e=prepare_point_stage(stage);
+    if(!e)e=a->command==POINT_MEDIA ? pp_connect_local_media(a->point,a->point_view.ticket,a->point_inf,stage) :
+                                    pp_connect_copy(a->point,a->point_view.ticket,stage);
     free(stage);return e;
 }
 static void message(struct du_window *,const struct desk_packet *,void *);
@@ -261,7 +266,7 @@ static int print_file(struct printers *a,const char *path)
 static void background(void *v)
 {
     struct printers *a=v;int e=0;
-    if(a->command==POINT_DISCOVER || a->command==POINT_COPY){
+    if(a->command==POINT_DISCOVER || a->command==POINT_COPY || a->command==POINT_MEDIA){
         e=a->command==POINT_DISCOVER ? pp_connect_discover(a->point) : point_copy(a);
         a->error=e<0 ? -e : e;return;
     }
@@ -458,11 +463,27 @@ static void printer_properties(struct printers *a)
         snprintf(a->requested_name,sizeof(a->requested_name),"%s",a->config.printers[a->selected].name);
     }else{a->property.root=a->root;cp_ui_properties(&a->property,&a->ui,a->selected);}
 }
+static int point_dialog_next(struct printers *a,int answer)
+{
+    a->point_dialog=0;
+    if(a->point_sequence>=(unsigned)(INT_MAX-POINT_CONFIRM))return -EOVERFLOW;
+    a->point_dialog=POINT_CONFIRM+(int)++a->point_sequence;a->point_answer=answer;return 0;
+}
+static void point_have_disk(struct printers *a)
+{
+    int r=point_dialog_next(a,POINT_ANSWER_MEDIA);
+    const struct du_file_filter filter={_("Printer installation files (*.inf)"),"*.inf"};
+    const struct du_file_options options={.flags=DU_FILE_FILE_MUST_EXIST|DU_FILE_PATH_MUST_EXIST|DU_FILE_NO_NEW_FOLDER,
+        .title=_("Have Disk"),.folder=profile_root_path() ? profile_root_path() : "/",
+        .filters=&filter,.filter_count=1};
+    if(!r)r=du_file_open(&a->ui,a->point_dialog,&options);
+    if(r){a->point_dialog=0;du_set_text(du_get(&a->ui,STATUS),ciuki_strerror(-r));}
+}
 static void event(struct du_ui *u,const struct du_event *e,void *v)
 {
     struct printers *a=v;
     if(e->type==DU_EV_ACTIVATE && e->id==BACK && a->work.started &&
-       (a->command==POINT_DISCOVER || a->command==POINT_COPY)){
+       (a->command==POINT_DISCOVER || a->command==POINT_COPY || a->command==POINT_MEDIA)){
         pp_connect_cancel(a->point);du_set_text(du_get(u,STATUS),_("Cancelling printer setup..."));return;
     }
     if(e->type==DU_EV_DIALOG && a->point_dialog && e->id==a->point_dialog){
@@ -471,10 +492,23 @@ static void event(struct du_ui *u,const struct du_event *e,void *v)
         if(!a->network || a->local_driver_selected || strcmp(a->point_view.target,du_get(u,PORT)->text)){
             pp_connect_cancel(a->point);du_set_text(du_get(u,STATUS),_("The printer selection changed. Choose Finish to try again."));return;
         }
+        if(a->point_answer==POINT_ANSWER_MEDIA){
+            if(e->index!=0){pp_connect_cancel(a->point);du_set_text(du_get(u,STATUS),_("Printer setup cancelled."));return;}
+            const char *path=e->text ? e->text : "";
+            if(path[0]!='/' || strlen(path)>=sizeof(a->point_inf)){
+                du_set_text(du_get(u,STATUS),_("Choose an installation INF on a local disk or mounted installation media."));return;
+            }
+            strcpy(a->point_inf,path);schedule(a,POINT_MEDIA);return;
+        }
+        if(a->point_answer==POINT_ANSWER_RETRY){
+            if(e->index==0){schedule(a,POINT_MEDIA);return;}
+            if(e->index==1){point_have_disk(a);return;}
+            pp_connect_cancel(a->point);du_set_text(du_get(u,STATUS),_("Printer setup cancelled."));return;
+        }
         int r=pp_connect_confirm(a->point,a->point_view.ticket,e->index==0);
         if(r || e->index!=0){du_set_text(du_get(u,STATUS),_("Printer setup cancelled."));return;}
         if(!a->point_view.metadata.count){
-            du_set_text(du_get(u,STATUS),_("Select a driver for this printer from your installation media."));return;
+            du_set_text(du_get(u,STATUS),_("Select a driver for this printer from your installation media."));point_have_disk(a);return;
         }
         schedule(a,POINT_COPY);return;
     }
@@ -584,11 +618,17 @@ static void idle(void *v)
 {
     struct printers *a=v;
     if(du_job_ready(&a->work)){
-        if(a->command==POINT_DISCOVER || a->command==POINT_COPY){
+        if(a->command==POINT_DISCOVER || a->command==POINT_COPY || a->command==POINT_MEDIA){
             int command=a->command;du_job_finish(&a->work);
             int r=pp_connect_view(a->point,&a->point_view);
             if(!r && a->point_view.state==PP_CONNECT_CANCELLED){
                 du_set_text(du_get(&a->ui,STATUS),_("Printer setup cancelled."));
+            }else if(command==POINT_MEDIA && !r && a->point_view.state==PP_CONNECT_SOURCE && a->point_view.error){
+                char text[768];const char *buttons[]={_("Retry"),_("Have Disk..."),_("Cancel")};
+                snprintf(text,sizeof(text),_("Cannot read the driver files from %s: %s. Insert the required media, retry, or choose another installation INF."),
+                         a->point_inf,ciuki_strerror(a->error ? a->error : EIO));
+                if(!point_dialog_next(a,POINT_ANSWER_RETRY))
+                    du_message(&a->ui,a->point_dialog,_("Add Printer"),text,DU_DLG_ICON_WARNING,buttons,3,2,2);
             }else if(a->error || r){
                 char text[256];snprintf(text,sizeof(text),_("Cannot set up the network printer: %s. No printer was added."),ciuki_strerror(a->error ? a->error : -r));
                 du_set_text(du_get(&a->ui,STATUS),text);

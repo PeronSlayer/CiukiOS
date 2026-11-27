@@ -10,8 +10,9 @@ Round 4 adds a private INF/model/media plan and tested flat-file staging bridge.
 Round 5 adds native source-media copy with subdirectories/renames and bounded
 SZDD expansion, retaining source/plan hashes. The next continuation adds bounded
 INF-named CAB sources (NONE/MSZIP/standard LZX) and the complete native
-INF/media-to-owned-package handoff. Split cabinets and removable media remain
-open.
+INF/media-to-owned-package handoff. Explicit local/mounted media now has a
+same-account adapter and model-only wizard Have Disk/Retry/Cancel flow. Split
+cabinets and traversal of removable media sets remain open.
 Round 6 adds typed HKR AddReg source plans and an independently checked registry/
 media digest; no protected registry installation is supplied by that planner.
 Round 7 adds immutable PE/NE import/export and relocation-chain inspection, plus

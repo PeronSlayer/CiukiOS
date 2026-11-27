@@ -1061,7 +1061,77 @@ and revalidate signing/DDI support before a serialized printer commit. No
 Keep/Replace, period-settings import, NetWare provider, Authenticode verifier
 or original printer DDI is supplied by this controller. Its actual discovery
 uses existing redirector credentials; the wizard's entered-password/source
-retry interactions and Have Disk dialog are still unconnected. A source
+authentication interactions remain unconnected. Model-only discovery now uses
+the Have Disk and local-source retry path described below. A source
 control that reports access denial must not silently probe another protocol
 or change shared credentials/mappings. Cross-window duplicate coalescing and
 installed-driver conflict resolution remain part of the common installer.
+
+## Round 2 continuation: explicit local installation media
+
+Compared the Resource Kit chapter 11's model-only/local-or-network installation
+source behavior, Microsoft-authored [Q203604](https://ftp.zx.net.nz/pub/archive/ftp.microsoft.com/MISC/KB/en-us/203/604.HTM)
+and the period [Installing a Printer](https://techshelps.github.io/MSDN/DNWIN95/HTML/S65E6.HTM)
+with the existing INF/media copier and wizard. The previous implementation only
+offered the native driver selector after model-only discovery; the actual
+Have Disk flow is now connected to the common preparation controller.
+Microsoft's current [SourceDisksNames reference](https://learn.microsoft.com/en-us/windows-hardware/drivers/install/inf-sourcedisksnames-section)
+was also checked for loose-file/cabinet source semantics. Its XP-only flags and
+current [Version reference](https://learn.microsoft.com/en-us/windows-hardware/drivers/install/inf-version-section)
+do not establish Windows 98 class-installer/SETUPX behavior. The previously
+supported single LayoutFile subset is unchanged; the helper only locates its
+explicit basename. No newer directive or runtime capability is inferred.
+
+`pp_local_media_package` accepts one explicitly selected absolute INF path and
+the retained discovered model. It snapshots path/model/callbacks before any
+callback, reads that INF and its optional declared LayoutFile from the same
+directory, resolves the exact model, and feeds the common two-pass media copier.
+Only copied ordinary file bytes reach the immutable package reader; no setup
+application or vendor callback runs. Raw/SZDD and the existing NONE/MSZIP/LZX
+single-cabinet subset work for loose installation media, including a mounted
+removable source. Every normalized source-plan field, raw INF/layout hash and
+expanded output digest is bound as before. Initial and final snapshots re-read
+the source descriptions; missing, changed, malformed and unsupported inputs
+fail with no printer/default/capture/store/registry changes.
+
+Private metadata uses the new PP_LOCAL source discriminator and a canonical
+absolute native directory, preserving existing peer numbers and serialized
+field widths. The metadata digest already includes the source discriminator
+and directory. NT/RAP parsers, native discovery and SMB source-file validation
+retain their original UNC whitelist: a server response cannot select a local
+path. No ABI or public SDK record changed. This source identity is descriptive;
+it is never a broker capability, publisher or signing verdict.
+
+Compared host descriptor semantics with the Linux man-pages project's
+[open/openat](https://man7.org/linux/man-pages/man2/open.2.html) and
+[pread](https://man7.org/linux/man-pages/man2/pread.2.html) documentation.
+On POSIX hosts the source root and every ancestor are opened with directory
+descriptors and NOFOLLOW; each relative lookup stays beneath the held root.
+Every case-insensitive lookup scans at most 8,192 entries and refuses ambiguous
+case aliases. Intermediate symlinks, final symlinks and nonregular files fail;
+NONBLOCK avoids waiting on FIFO open. Native FAT has no symlink/openat API:
+the native branch uses ordinary authorized path opens and retains each source
+descriptor through its reads and rechecks. Host directory-fd evidence does not
+establish native directory-rename or media-removal race behavior. Native IO
+latency is bounded by the VFS; this adapter checks active-work/operation
+deadlines and session/cancellation before and after IO, without claiming it can
+preempt a blocked local filesystem syscall. Native root/media lifetime still
+needs integration qualification.
+
+The wizard enters the existing file picker after model-only metadata consent.
+Source failures offer Retry, Have Disk or Cancel, defaulting to Cancel. Retry
+re-resolves all files for the same retained model and copying consent; a new
+source selection is explicit. Recoverable errors return SOURCE with an error;
+timeout, cancellation and logoff fail the attempt. Every dialog has a distinct
+single-use ID, including source/retry dialogs. Replayed replies or an edited
+printer target cannot select a new source or authorize work. The worker keeps
+all source IO off the UI thread and still disposes the byte snapshot with an
+unsupported-driver result until the real broker and printer DDI are supplied.
+The host UI injects its private staging allocator and discovery adapter; native
+profile/credential/entropy service execution is not established by that test.
+
+This implements selection from one mounted source root, not split cabinets,
+per-disk/tag validation, multi-disk traversal, the denied-resource password
+protocol, arbitrary manufacturer/model selection, Keep/Replace or the original
+HP/PostScript execution gates. Those remain explicit P2/P4/P5/P7 work. No
+P1-P8 acceptance or installed-printer interoperability is claimed.

@@ -23,8 +23,12 @@ native INF/media package helper then snapshots the sealed bytes and disposes
 staging with one outer lifetime/work budget. This is not installation.
 The shared preparation controller now connects the Printers worker to actual
 discovery, metadata-bound confirmation and native package copying; retry
-invalidates old consent. It performs no credential/mapping mutation or printer
-publication. NetWare, protected installation and the remaining source/password
+invalidates old consent. Explicit local/mounted source media uses ordinary
+initiating-user file access and a separate private PP_LOCAL source identity;
+server metadata and native SMB source controls still require their original
+UNC roots. Model-only wizard discovery now reaches Have Disk/Retry/Cancel.
+It performs no credential/mapping mutation or printer
+publication. NetWare, protected installation and the remaining media-set/password
 UI flow remain open. The
 existing printer byte transport does not install downloaded drivers.
 

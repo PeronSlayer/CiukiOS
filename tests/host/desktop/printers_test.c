@@ -21,7 +21,10 @@ static int fake_connect(const char *target,const char *password)
     snprintf(connected_target,sizeof(connected_target),"%s",target);snprintf(connected_password,sizeof(connected_password),"%s",password);
     if(connect_result){errno=connect_result;return -1;}return 0;
 }
-static int point_failure=-EOPNOTSUPP,point_calls;
+static int point_failure=-EOPNOTSUPP,point_calls,point_model_only;
+static const char *point_temp_root;
+static int fake_point_stage(struct pp_stage *stage)
+{ uint8_t nonce[16]={4};return pp_stage_init(stage,point_temp_root,nonce); }
 static uint64_t fake_point_now(void *v){(void)v;return 1000;}
 static int fake_point_poll(void *v){(void)v;return 0;}
 static int fake_point_close(void *v,int fd){(void)v;(void)fd;assert(0);return -EBADF;}
@@ -30,7 +33,7 @@ static int fake_point_control(void *v,unsigned op,void *data,unsigned bytes)
     (void)v;point_calls++;assert(op==NET_PRINT_DISCOVER && bytes==sizeof(struct ciuki_print_discovery));
     if(point_failure)return point_failure;
     struct ciuki_print_discovery *q=data;
-    q->result=CIUKI_PRINT_DISCOVERY_FILES;q->count=1;
+    q->result=point_model_only ? CIUKI_PRINT_DISCOVERY_MODEL_ONLY : CIUKI_PRINT_DISCOVERY_FILES;q->count=point_model_only ? 0 : 1;
     strcpy(q->model,"Authored Laser Printer");strcpy(q->environment,PP_ENVIRONMENT);
     strcpy(q->source,"\\\\server\\print$\\win40\\0");strcpy(q->driver,"authored.drv");
     strcpy(q->config,"authored.drv");strcpy(q->data,"authored.drv");
@@ -274,6 +277,32 @@ int main(void)
     du_set_text(du_get(&a->ui,PORT),"\\\\OTHER\\LASER");decline.index=0;event(&a->ui,&decline,a);
     assert(!a->work.started && strstr(du_get(&a->ui,STATUS)->text,"selection changed"));
     du_set_text(du_get(&a->ui,PORT),"\\\\SERVER\\LASER");
+    /* Model-only discovery enters Have Disk. Each retry/source answer is
+     * single-use, and none of these paths publishes a native printer. */
+    point_model_only=1;point_temp_root=tmp;prepare_point_stage=fake_point_stage;
+    e=(struct du_event){.type=DU_EV_ACTIVATE,.id=FINISH};event(&a->ui,&e,a);point_finish(a);
+    int confirmation=a->point_dialog;du_dialog_close(&a->ui);
+    struct du_event media_answer={.type=DU_EV_DIALOG,.id=confirmation,.index=0};event(&a->ui,&media_answer,a);
+    assert(a->ui.dialog.kind==DU_DLG_OPEN && a->point_dialog!=confirmation && a->point_answer==POINT_ANSWER_MEDIA);
+    int source_dialog=a->point_dialog;event(&a->ui,&media_answer,a);assert(a->point_dialog==source_dialog && !a->work.started);
+    const char *media_path=getenv("CIUKI_PR_MEDIA");assert(media_path);char missing[1024];snprintf(missing,sizeof(missing),"%s.missing",media_path);
+    du_dialog_close(&a->ui);media_answer.id=source_dialog;media_answer.text=missing;event(&a->ui,&media_answer,a);assert(a->work.started);point_finish(a);
+    assert(a->ui.dialog.kind==DU_DLG_MESSAGE && a->point_answer==POINT_ANSWER_RETRY && a->ui.dialog.cancel==2 && a->ui.dialog.focus==2);
+    assert(!memcmp(&a->config,&before_point,sizeof(before_point)));
+    int retry_dialog=a->point_dialog;du_dialog_close(&a->ui);media_answer.id=retry_dialog;media_answer.index=0;event(&a->ui,&media_answer,a);point_finish(a);
+    assert(a->ui.dialog.kind==DU_DLG_MESSAGE && a->point_dialog!=retry_dialog);
+    retry_dialog=a->point_dialog;du_dialog_close(&a->ui);media_answer.id=retry_dialog;media_answer.index=1;event(&a->ui,&media_answer,a);
+    assert(a->ui.dialog.kind==DU_DLG_OPEN && a->point_answer==POINT_ANSWER_MEDIA);
+    source_dialog=a->point_dialog;du_dialog_close(&a->ui);media_answer.id=source_dialog;media_answer.index=0;media_answer.text=media_path;
+    event(&a->ui,&media_answer,a);assert(a->work.started);point_finish(a);
+    assert(!a->point && strstr(du_get(&a->ui,STATUS)->text,"not supported") && !memcmp(&a->config,&before_point,sizeof(before_point)));
+    /* Cancelling source selection leaves no prepared work or queue edits. */
+    e.id=FINISH;event(&a->ui,&e,a);point_finish(a);du_dialog_close(&a->ui);
+    media_answer.id=a->point_dialog;media_answer.index=0;event(&a->ui,&media_answer,a);assert(a->ui.dialog.kind==DU_DLG_OPEN);
+    du_dialog_close(&a->ui);media_answer.id=a->point_dialog;media_answer.index=1;event(&a->ui,&media_answer,a);
+    assert(!a->work.started && strstr(du_get(&a->ui,STATUS)->text,"cancelled") && !memcmp(&a->config,&before_point,sizeof(before_point)));
+    point_model_only=0;prepare_point_stage=point_stage;
+    puts("PASS Point and Print Have Disk: model-only discovery, real local INF/NE copy, source Retry/selection, stale replies, cancellation and unchanged queue");
     e=(struct du_event){.type=DU_EV_SELECT,.id=DRIVER,.index=CP_POSTSCRIPT};event(&a->ui,&e,a);
     assert(a->local_driver_selected&&a->driver==CP_POSTSCRIPT);
     du_combo_set(du_get(&a->ui,DRIVER),a->driver_items,3,CP_POSTSCRIPT);du_combo_drop(&a->ui,du_get(&a->ui,DRIVER),1);

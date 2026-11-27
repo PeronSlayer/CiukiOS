@@ -66,6 +66,14 @@ msgid "My Printer"
 msgstr "La mia stampante"
 
 #: apps/printers/main.c
+msgid "Printer installation files (*.inf)"
+msgstr "File di installazione della stampante (*.inf)"
+
+#: apps/printers/main.c
+msgid "Have Disk"
+msgstr "Disco driver"
+
+#: apps/printers/main.c
 msgid "Cancelling printer setup..."
 msgstr "Annullamento dell’installazione della stampante..."
 
@@ -76,6 +84,10 @@ msgstr "La stampante selezionata è cambiata. Scegliere Fine per riprovare."
 #: apps/printers/main.c
 msgid "Printer setup cancelled."
 msgstr "Installazione della stampante annullata."
+
+#: apps/printers/main.c
+msgid "Choose an installation INF on a local disk or mounted installation media."
+msgstr "Scegliere un file INF di installazione su un disco locale o un supporto di installazione montato."
 
 #: apps/printers/main.c
 msgid "Select a driver for this printer from your installation media."
@@ -147,6 +159,27 @@ msgid "Enter the network path of the printer, for example \\\\server\\printer."
 msgstr "Immettere il percorso di rete della stampante, ad esempio \\\\server\\stampante."
 
 #: apps/printers/main.c
+msgid "Retry"
+msgstr "Riprova"
+
+#: apps/printers/main.c
+msgid "Have Disk..."
+msgstr "Disco driver..."
+
+#: apps/printers/main.c
+msgid "Cancel"
+msgstr "Annulla"
+
+#: apps/printers/main.c
+#, c-format
+msgid "Cannot read the driver files from %s: %s. Insert the required media, retry, or choose another installation INF."
+msgstr "Impossibile leggere i file del driver da %s: %s. Inserire il supporto richiesto, riprovare o scegliere un altro file INF di installazione."
+
+#: apps/printers/main.c
+msgid "Add Printer"
+msgstr "Aggiungi stampante"
+
+#: apps/printers/main.c
 #, c-format
 msgid "Cannot set up the network printer: %s. No printer was added."
 msgstr "Impossibile installare la stampante di rete: %s. Nessuna stampante è stata aggiunta."
@@ -156,17 +189,9 @@ msgid "Continue"
 msgstr "Continua"
 
 #: apps/printers/main.c
-msgid "Cancel"
-msgstr "Annulla"
-
-#: apps/printers/main.c
 #, c-format
 msgid "Printer: %s\nDriver: %s\nContinue setting up this printer?"
 msgstr "Stampante: %s\nDriver: %s\nContinuare l’installazione di questa stampante?"
-
-#: apps/printers/main.c
-msgid "Add Printer"
-msgstr "Aggiungi stampante"
 
 #: apps/printers/main.c
 msgid "This printer driver is not supported. No printer was added."

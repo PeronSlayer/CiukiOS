@@ -15,7 +15,9 @@ without reopening checked files during graph inspection. The same handoff now
 accepts explicitly bound native INF/layout/media inputs, including source
 cabinets. A common user-mode preparation controller now owns discovery,
 displayed-metadata consent, native copy/media snapshots and cancellation; the
-Printers wizard uses it for actual discovery and copy confirmation. These
+Printers wizard uses it for actual discovery and copy confirmation. Its
+model-only path now selects an INF from local/mounted media, with source retry
+and the same immutable package outcome; no Win32 installation API is added. These
 components do not install or execute downloaded files. The printer DDI, registry installation and Win32/native dispatch
 through an installed vendor driver remain open. The native-driver boundary
 below still describes the connected runtime.

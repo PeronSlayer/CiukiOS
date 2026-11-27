@@ -531,6 +531,22 @@ static int listed(const struct pp_inf_plan *p, const char *name)
     for (unsigned i=0; i<p->count; i++) if (!strcmp(name,p->files[i].destination)) return 0;
     return -ENOENT;
 }
+int pp_inf_layout_name(const struct pp_inf_input *inf, char out[PP_NAME])
+{
+    if (!out) return -EINVAL; memset(out,0,PP_NAME);
+    if (!inf || !inf->name || inf->size>PP_METADATA_BYTES) return -EINVAL;
+    struct resolver *r=calloc(1,sizeof(*r)); if (!r) return -ENOMEM;
+    struct csv c; char name[PP_NAME]={0}; int e=parse(inf,&r->inf);
+    if (!e) {
+        e=get(r,&r->inf,"Version","LayoutFile",&c);
+        if (e==-ENOENT) e=0;
+        else if (!e) e=c.n==1 ? basename(c.v[0],name) : -EOPNOTSUPP;
+    }
+    struct pp_inf_input layout={NULL,0,name};
+    if (!e) e=version(r,name[0] ? &layout : NULL);
+    if (!e) strcpy(out,name);
+    free(r->inf.text); free(r); return e;
+}
 int pp_inf_resolve(const struct pp_inf_input *inf, const struct pp_inf_input *layout,
                    const char *wanted, struct pp_inf_plan *out)
 {

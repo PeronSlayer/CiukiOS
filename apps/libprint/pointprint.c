@@ -77,8 +77,22 @@ int pp_filename(const char *s, char out[PP_NAME])
     for (size_t i = 0; i <= n; i++) out[i] = (char)lower((unsigned char)base[i]);
     return 0;
 }
+int pp_local_root(const char *s)
+{
+    if (!s || text(s,PP_PATH,1) || *s!='/') return -EINVAL;
+    if (!s[1]) return 0;
+    for (const char *p=s+1; *p;) {
+        const char *end=strchr(p,'/'); size_t n=end ? (size_t)(end-p) : strlen(p);
+        if (!n || n>255 || (n==1 && p[0]=='.') || (n==2 && !memcmp(p,"..",2))) return -EINVAL;
+        for (size_t i=0;i<n;i++) if (strchr("\\:*?\"<>|",p[i])) return -EINVAL;
+        if (!end) break;
+        p=end+1; if (!*p) return -EINVAL;
+    }
+    return 0;
+}
 static int source_root(const char *s, enum pp_peer peer)
 {
+    if (peer==PP_LOCAL) return pp_local_root(s);
     if (text(s, PP_PATH, 1)) return -EINVAL;
     if (s[0] != '\\' || s[1] != '\\') return -EINVAL;
     const char *server = s + 2, *share = strchr(server, '\\');
@@ -150,7 +164,7 @@ static int listed(const struct pp_metadata *m, const char *field, int required)
 }
 int pp_metadata_valid(const struct pp_metadata *m)
 {
-    if (!m || (m->peer != PP_NT && m->peer != PP_WIN98)) return -EOPNOTSUPP;
+    if (!m || (m->peer != PP_NT && m->peer != PP_WIN98 && m->peer != PP_LOCAL)) return -EOPNOTSUPP;
     if (text(m->model, sizeof(m->model), 1) || text(m->environment, sizeof(m->environment), 1) ||
         strcmp(m->environment, PP_ENVIRONMENT) || source_root(m->source, m->peer)) return -EINVAL;
     if (!m->count || m->count > PP_FILES) return -E2BIG;
