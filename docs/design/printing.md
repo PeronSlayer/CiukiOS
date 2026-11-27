@@ -9,8 +9,10 @@ components have host coverage. `NET_PRINT_SOURCE` and the native download adapte
 now connect private read-only source descriptors to sealed user staging.
 Round 4 adds a bounded INF/model/media source-plan subset and a flat-file copy
 bridge. Round 5 connects full source plans to the native descriptor copier,
-with subdirectories, renames and bounded SZDD expansion; cabinets, local/removable
-media and the wizard's source interactions still need implementation.
+with subdirectories, renames and bounded SZDD expansion. The next continuation
+adds INF-named source cabinets (NONE/MSZIP/standard LZX) and an INF/media-to-owned
+package snapshot through the real native source descriptors. Local/removable
+media, split cabinets and the wizard's source interactions remain open.
 Round 6 adds typed HKR AddReg planning bound into the source-media manifest;
 these records are inert and do not register a driver or printer.
 Round 7 adds immutable PE/NE import/export and relocation-chain inspection, plus

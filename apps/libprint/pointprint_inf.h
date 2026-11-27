@@ -34,6 +34,7 @@ struct pp_inf_file {
     char destination[PP_NAME];
     char source[PP_NAME];
     char subdir[256]; /* disk path + file path, relative to consented media root */
+    char cabinet[PP_PATH]; /* disk path + .cab tag; excludes per-file subdir */
     uint32_t disk;
     uint32_t flags; /* preserved CopyFiles flags, never silently applied */
     uint32_t declared_bytes; /* 0 means unspecified; actual bytes still checked */

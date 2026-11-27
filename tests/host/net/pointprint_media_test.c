@@ -50,6 +50,8 @@ static int snapshot(void *v,uint64_t end,struct pp_inf_plan *out)
     if(!e && ((fault(c,"registry-stale") && c->snapshots==2) || fault(c,"registry-initial-stale")))
         out->registry[0].data[0]^=1;
     if(!e && fault(c,"registry-flags-stale") && c->snapshots==2)out->registry[0].flags^=2;
+    if(!e && fault(c,"cab-snapshot-mutate") && c->snapshots==2)
+        strcpy(out->files[0].cabinet,"other\\drivers.cab");
     if(fault(c,"caller-mutate"))strcpy(c->plan.files[0].subdir,"evil");
     return fault(c,"snapshot") ? -EACCES : e;
 }
@@ -57,6 +59,7 @@ static int source_open(void *v,const char *path,uint64_t end,uint32_t *handle,ui
 {
     struct fixture *c=v;assert(c->fd<0 && end>c->clock);c->opens++;
     if(fault(c,"denied"))return -EACCES;
+    if(fault(c,"cab-denied") && strstr(path,".cab"))return -EACCES;
     char unix_path[512];assert(strlen(path)<sizeof(unix_path));strcpy(unix_path,path);
     for(char *s=unix_path;*s;s++)if(*s=='\\')*s='/';
     int fd=openat(c->root,unix_path,O_RDONLY|O_NOFOLLOW);if(fd<0)return -errno;
@@ -90,11 +93,19 @@ static int inspect(void *v,uint32_t handle,uint64_t end,uint32_t *size,uint64_t 
         int fd=openat(c->root,"disk/source.dl_",O_WRONLY);assert(fd>=0);
         assert(pwrite(fd,"X",1,9)==1);assert(!close(fd));
     }
+    if(fault(c,"cab-raw-mutate") && c->inspects==1) {
+        int fd=openat(c->root,"disk/drivers.cab",O_WRONLY);assert(fd>=0);
+        assert(pwrite(fd,"X",1,54)==1);assert(!close(fd));
+    }
     return 0;
 }
 static int source_close(void *v,uint32_t handle)
 {
     struct fixture *c=v;assert(c->fd==(int)handle);assert(!close(c->fd));c->fd=-1;c->closed++;
+    if(fault(c,"cab-between") && c->closed==1) {
+        int fd=openat(c->root,"disk/drivers.cab",O_WRONLY);assert(fd>=0);
+        assert(pwrite(fd,"X",1,54)==1);assert(!close(fd));
+    }
     return fault(c,"close") ? -EIO : 0;
 }
 int main(int argc,char **argv)

@@ -15,7 +15,12 @@ or print$/win40/0 roots. READ permits a one-byte EOF/growth probe at the inclusi
 8 MiB file bound; larger reads there or offsets beyond it remain errors. The
 native media adapter re-reads/resolves the explicit INF/layout before and after
 copying, binds their hashes and all media fields into the sealed manifest, and
-streams SZDD method A into renamed staging files. This is not installation.
+streams SZDD method A or INF-named cabinets (NONE/MSZIP/standard LZX) into
+renamed staging files. Cabinet paths bind the disk directory separately from
+the per-file subdirectory; archives never choose local output paths. Repeated
+cabinet opens retain a byte/generation binding for the whole attempt. The
+native INF/media package helper then snapshots the sealed bytes and disposes
+staging with one outer lifetime/work budget. This is not installation.
 NetWare, installation and the runtime controller remain open. The
 existing printer byte transport does not install downloaded drivers.
 

@@ -515,6 +515,12 @@ static int media(struct resolver *r, struct pp_inf_file *f)
     if (c.n>1 && *c.v[1]) { e=basename(c.v[1],f->tag); if (e) return e; }
     char path[256]={0}; if (c.n>3) { e=relative(c.v[3],path); if (e) return e; }
     size_t a=strlen(path), b=strlen(subdir);
+    size_t tag_bytes=strlen(f->tag);
+    if (tag_bytes>=4 && !strcmp(f->tag+tag_bytes-4,".cab")) {
+        memcpy(f->cabinet,path,a); size_t end=a;
+        if (end) f->cabinet[end++]='\\';
+        memcpy(f->cabinet+end,f->tag,tag_bytes+1);
+    }
     if (a+b+(a && b ? 1u : 0u)>=sizeof(f->subdir)) return -E2BIG;
     memcpy(f->subdir,path,a); if (a && b) f->subdir[a++]='\\';
     memcpy(f->subdir+a,subdir,b+1); return 0;
@@ -584,7 +590,7 @@ int pp_inf_metadata(const struct pp_inf_plan *p, enum pp_peer peer, const char *
     for (unsigned i=0; !e && i<p->count; i++) {
         const struct pp_inf_file *f=&p->files[i];
         if (!memchr(f->source,0,sizeof(f->source)) || !memchr(f->destination,0,sizeof(f->destination))) e=-EINVAL;
-        else if (f->subdir[0] || strcmp(f->source,f->destination)) e=-EOPNOTSUPP;
+        else if (f->subdir[0] || f->cabinet[0] || strcmp(f->source,f->destination)) e=-EOPNOTSUPP;
         else e=put(m->files[i].name,sizeof(m->files[i].name),f->destination);
     }
     if (!e) e=pp_metadata_valid(m);

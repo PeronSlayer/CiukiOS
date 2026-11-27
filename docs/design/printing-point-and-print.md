@@ -954,3 +954,60 @@ Anchor protection and resolved labels apply to both descendants and 8.3 aliases.
 This uses the approved CiukiOS role contract, not a claim that Windows 98 had
 XP account isolation. It provides a path boundary only: the future SYSTEM broker
 still needs its narrow operation, validation, consent and session checks.
+
+## Round 2 continuation: source cabinets
+
+Research before implementation: R1 chapter 11 (read-only `wrkc11_1.htm`,
+lines 173-270) and R3 keep media copying separate from installed printer
+state. Microsoft's [1997 Cabinet Format, MSZIP and LZX specification](https://learn.microsoft.com/en-us/previous-versions/bb417343(v=msdn.10))
+defines folders, file offsets, optional reserves, block checksums and compression
+history. The [SourceDisksNames documentation](https://learn.microsoft.com/en-us/windows-hardware/drivers/install/inf-sourcedisksnames-section)
+distinguishes the disk directory containing the cabinet from the per-file
+subdirectory, and searches loose files before the named cabinet. Its XP-only
+flags are outside the accepted Chicago grammar. The repository's
+`sdk/win32/ldr/dxredist.c` already handles cabinets for a different installer;
+it does not provide this media provider's held-handle/lifetime semantics.
+The pinned [libmspack cabinet controller](https://raw.githubusercontent.com/kyz/libmspack/55d501976171397ccd5d5a7a1ca7da065b1d9a06/libmspack/mspack/cabd.c)
+documents LZX's normal 32 KiB frame constraint. Reuse the existing unmodified
+LZX decoder and zlib inflater; do not duplicate their external definitions.
+
+Decision: bind an explicit cabinet-relative path in the private INF plan,
+without deriving it from a merged file subdirectory. Preserve existing v2
+digests for plans without a cabinet; cabinet-bearing plans use a v3 domain
+and include every cabinet path. A previous cabinet-bearing binding therefore
+fails closed when re-resolved. Only ENOENT from loose/underscore files permits
+cabinet fallback; authorization and malformed loose files never do. Decode
+only in memory, validate the complete namespace and data before exposing a
+requested member, and keep the original source handle for the existing raw
+hash/generation checks. Cabinet entries never choose output paths.
+
+Use the existing 8 MiB raw-file, 32 MiB package/work and 128-entry bounds.
+MSZIP checks each frame exactly with its preceding dictionary. LZX accepts
+ordinary 32 KiB frames (a short final frame), windows 15-21, and no DELTA.
+Uncompressed folders and optional header/folder/data reserves are supported.
+Split/linked cabinets, Quantum, non-ASCII/UTF-8 names, aliases/traversal,
+ambiguous names, unknown encodings and exceeded bounds fail explicitly.
+Multi-cabinet referral/media prompting remains controller work. These limits
+do not change kernel memory admission or establish trust, installation, DDI
+compatibility, original-driver or period-peer qualification.
+
+The media attempt pins each opened cabinet's path, size, generation and full
+hash, refusing a changed generation when later members reopen that path.
+One decoded cabinet is cached; every reopen still authenticates the source and
+rechecks its raw bytes. Charge unique raw sources and all actual folder decode
+work against the existing aggregate bounds, before expansion. MSZIP uses the
+repository's zlib 1.3.1 raw inflater with explicit prior-folder dictionary,
+exact input consumption, stream end and per-block output size; the
+[upstream manual](https://zlib.net/manual.html) and [RFC 1951](https://www.rfc-editor.org/rfc/rfc1951)
+were compared with the pinned header/source, without upgrading it.
+
+`pp_media_describe` derives normalized destination metadata and the source-plan
+binding for the package reader. `pp_native_media_package` snapshots raw INF,
+layout, model, root and callback records before its first callback, reuses the
+native media copier, snapshots the sealed stage into immutable binary records
+and removes the attempt-owned stage. One outer monotonic budget covers copy,
+inspection, cleanup and the final lifetime poll, including time spent inside
+that poll. This extends the already accepted snapshot handoff; it creates no
+new broker capability or guest executable eligibility. The native provider
+fixture uses authored NE bytes inside an authored MSZIP cabinet, not a working
+Unidrv/PostScript driver or independent period peer.

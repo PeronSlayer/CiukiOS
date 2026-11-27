@@ -3,6 +3,7 @@
  * Authored here; no upstream implementation vendored. SPDX-License-Identifier: MIT */
 #include "pointprint_media.h"
 #include "pointprint_stage.h"
+#include "pointprint_cab.h"
 #include <ciuki/sha256.h>
 #include <errno.h>
 #include <stdlib.h>
@@ -63,7 +64,25 @@ static int metadata(const struct pp_inf_plan *p, enum pp_peer peer, const char *
         if (!e && f->declared_bytes>PP_FILE_BYTES) e=-EFBIG;
         total+=f->declared_bytes;
         if (!e && total>PP_PACKAGE_BYTES) e=-EFBIG;
-        if (!e) { strcpy(flat->files[i].source,f->destination); flat->files[i].subdir[0]=0; }
+        if (!e) {
+            if (text(f->cabinet,sizeof(f->cabinet))) e=-EINVAL;
+            else if (*f->cabinet) {
+                const char *slash=strrchr(f->cabinet,'\\');
+                const char *base=slash ? slash+1 : f->cabinet;
+                size_t taglen=strlen(f->tag);
+                if (taglen<4 || strcmp(f->tag+taglen-4,".cab") || strcmp(base,f->tag)) e=-EINVAL;
+                else if (slash) {
+                    size_t len=(size_t)(slash-f->cabinet); char dir[256];
+                    if (!len || len>=sizeof(dir)) e=-EINVAL;
+                    else { memcpy(dir,f->cabinet,len); dir[len]=0; e=relative(dir); }
+                }
+                if (!e && strlen(root)+strlen(f->cabinet)+1>=PP_PATH) e=-ENAMETOOLONG;
+            } else if (strlen(f->tag)>=4 && !strcmp(f->tag+strlen(f->tag)-4,".cab")) e=-EINVAL;
+        }
+        if (!e) {
+            strcpy(flat->files[i].source,f->destination); flat->files[i].subdir[0]=0;
+            flat->files[i].cabinet[0]=0;
+        }
     }
     if (!e) e=pp_inf_metadata(flat,peer,root,m);
     free(flat); if (e) return e;
@@ -78,8 +97,9 @@ static int metadata(const struct pp_inf_plan *p, enum pp_peer peer, const char *
     }
     uint8_t md[32]; e=pp_metadata_digest(m,md); if (e) return e;
     struct sha256_ctx h; sha256_init(&h);
-    static const char domain[]="CiukiOS Point and Print media plan 2";
-    sha256_update(&h,domain,sizeof(domain)-1); sha256_update(&h,md,32);
+    unsigned cabinets=0; for (unsigned i=0;i<p->count;i++) if (p->files[i].cabinet[0]) cabinets=1;
+    const char *domain=cabinets ? "CiukiOS Point and Print media plan 3" : "CiukiOS Point and Print media plan 2";
+    sha256_update(&h,domain,strlen(domain)); sha256_update(&h,md,32);
     text_hash(&h,p->section); text_hash(&h,p->catalog);
     sha256_update(&h,p->inf_digest,32); sha256_update(&h,p->layout_digest,32);
     sha256_update(&h,registry,32);
@@ -89,6 +109,7 @@ static int metadata(const struct pp_inf_plan *p, enum pp_peer peer, const char *
         text_hash(&h,f->destination); text_hash(&h,f->source); text_hash(&h,f->subdir);
         number(&h,f->disk); number(&h,f->flags); number(&h,f->declared_bytes);
         text_hash(&h,f->description); text_hash(&h,f->tag);
+        if (cabinets) text_hash(&h,f->cabinet);
     }
     sha256_final(&h,digest); return 0;
 }
@@ -98,13 +119,34 @@ int pp_media_digest(const struct pp_inf_plan *p, enum pp_peer peer, const char *
     struct pp_metadata *m=malloc(sizeof(*m)); if (!m) return -ENOMEM;
     int e=metadata(p,peer,root,m,out); free(m); return e;
 }
+int pp_media_describe(const struct pp_inf_plan *p, enum pp_peer peer, const char *root,
+                      struct pp_metadata *m, uint8_t binding[32])
+{
+    if (m) memset(m,0,sizeof(*m)); if (binding) memset(binding,0,32);
+    if (!m || !binding) return -EINVAL;
+    int e=metadata(p,peer,root,m,binding);
+    if (e) { memset(m,0,sizeof(*m)); memset(binding,0,32); }
+    return e;
+}
 struct media {
     const struct pp_media_ops *ops;
     struct pp_stage *stage;
     struct pp_inf_plan plan;
     struct pp_metadata metadata;
     uint8_t binding[32], raw_digest[32], header[14];
-    uint32_t handle, raw_bytes, raw_total, expanded, position, input, buffered, used;
+    struct pp_cab *cab;
+    uint8_t cab_digest[32];
+    char cab_path[PP_PATH], member[PP_NAME];
+    struct {
+        char path[PP_PATH];
+        uint8_t digest[32];
+        uint32_t bytes;
+        uint64_t generation;
+    } seen[PP_FILES];
+    unsigned seen_count;
+    uint64_t deadline;
+    unsigned cabinet;
+    uint32_t handle, raw_bytes, raw_total, cab_work, expanded, position, input, buffered, used;
     uint64_t generation, last;
     unsigned live, compressed, bits, flags, dictionary, match, remaining;
     uint8_t table[4096], buffer[PP_COPY_BYTES], scratch[PP_COPY_BYTES];
@@ -164,6 +206,45 @@ static int close_source(void *v, uint32_t handle)
     struct media *c=v; if (!c->live || handle!=c->handle) return -EBADF;
     c->live=0; return c->ops->close(c->ops->ctx,handle);
 }
+static int cab_poll(void *v) { struct media *c=v; return check(c,c->deadline); }
+static int cabinet_open(struct media *c, const struct pp_inf_file *f, uint64_t end)
+{
+    int e=raw_hash(c,end,c->raw_digest); if (e) return e;
+    unsigned seen=0; for (;seen<c->seen_count;seen++) if (!strcmp(c->seen[seen].path,f->cabinet)) break;
+    if (seen<c->seen_count && (memcmp(c->seen[seen].digest,c->raw_digest,32) ||
+        c->seen[seen].bytes!=c->raw_bytes || c->seen[seen].generation!=c->generation)) return -ESTALE;
+    if (!c->cab || strcmp(c->cab_path,f->cabinet) || memcmp(c->cab_digest,c->raw_digest,32)) {
+        /* One decoded cabinet cache, bounded by the same archive/folder caps.
+         * Reopen/read/hash the held source before every reuse; the cache never
+         * substitutes for source authorization, raw-byte or generation checks. */
+        pp_cab_close(c->cab); c->cab=NULL; c->cab_path[0]=0;
+        uint8_t *raw=malloc(c->raw_bytes ? c->raw_bytes : 1); if (!raw) return -ENOMEM;
+        uint32_t at=0;
+        while (!e && at<c->raw_bytes) {
+            unsigned n=c->raw_bytes-at; if (n>PP_COPY_BYTES) n=PP_COPY_BYTES;
+            int got=raw_read(c,at,raw+at,n,end);
+            if (got<=0) e=got ? got : -EIO; else at+=(unsigned)got;
+        }
+        /* The decoded snapshot must be precisely the bytes hashed above. */
+        uint8_t digest[32]; struct sha256_ctx hash;
+        if (!e) {
+            sha256_init(&hash); sha256_update(&hash,raw,c->raw_bytes); sha256_final(&hash,digest);
+            if (memcmp(digest,c->raw_digest,32)) e=-ESTALE;
+        }
+        c->deadline=end;
+        if (!e) e=pp_cab_open_limit(raw,c->raw_bytes,PP_PACKAGE_BYTES-c->cab_work,c,cab_poll,&c->cab);
+        free(raw); if (e) return e;
+        c->cab_work+=pp_cab_work(c->cab);
+        memcpy(c->cab_digest,c->raw_digest,32); strcpy(c->cab_path,f->cabinet);
+    }
+    if (seen==c->seen_count) {
+        if (seen==PP_FILES) return -E2BIG;
+        strcpy(c->seen[seen].path,f->cabinet); memcpy(c->seen[seen].digest,c->raw_digest,32);
+        c->seen[seen].bytes=c->raw_bytes; c->seen[seen].generation=c->generation; c->seen_count++;
+    }
+    strcpy(c->member,f->source);
+    return pp_cab_size(c->cab,c->member,&c->expanded);
+}
 static int open_source(void *v, const char *dest, uint64_t end, uint32_t *handle,
                        uint32_t *bytes, uint64_t *generation)
 {
@@ -181,12 +262,20 @@ static int open_source(void *v, const char *dest, uint64_t end, uint32_t *handle
         path[a+b-1]='_'; fallback=1;
         e=c->ops->open(c->ops->ctx,path,end,&c->handle,&c->raw_bytes,&c->generation);
     }
-    if (e==-ENOENT && strlen(f->tag)>=4 && !strcmp(f->tag+strlen(f->tag)-4,".cab")) return -EOPNOTSUPP;
+    c->cabinet=0;
+    if (e==-ENOENT && *f->cabinet) {
+        e=check(c,end); if (e) return e;
+        e=c->ops->open(c->ops->ctx,f->cabinet,end,&c->handle,&c->raw_bytes,&c->generation);
+        c->cabinet=!e;
+    }
     if (e) return e;
     c->live=1; c->compressed=0; c->expanded=c->raw_bytes;
     e=check(c,end);
-    if (!e && (c->raw_bytes>PP_FILE_BYTES || c->raw_bytes>PP_PACKAGE_BYTES-c->raw_total)) e=-EFBIG;
-    if (!e) c->raw_total+=c->raw_bytes;
+    unsigned charged=1;
+    for (unsigned i=0;c->cabinet && i<c->seen_count;i++)
+        if (!strcmp(c->seen[i].path,f->cabinet)) charged=0;
+    if (!e && (c->raw_bytes>PP_FILE_BYTES || (charged && c->raw_bytes>PP_PACKAGE_BYTES-c->raw_total))) e=-EFBIG;
+    if (!e && charged) c->raw_total+=c->raw_bytes;
     unsigned n=0;
     while (!e && n<sizeof(c->header) && n<c->raw_bytes) {
         unsigned want=(unsigned)sizeof(c->header)-n;
@@ -195,8 +284,9 @@ static int open_source(void *v, const char *dest, uint64_t end, uint32_t *handle
         if (got<=0) e=got ? got : -EIO; else n+=(unsigned)got;
     }
     static const uint8_t magic[8]={'S','Z','D','D',0x88,0xf0,0x27,0x33};
-    if (!e && n>=4 && (!memcmp(c->header,"MSCF",4) || !memcmp(c->header,"KWAJ",4))) e=-EOPNOTSUPP;
-    if (!e && n>=4 && !memcmp(c->header,"SZDD",4)) {
+    if (!e && c->cabinet) e=cabinet_open(c,f,end);
+    else if (!e && n>=4 && (!memcmp(c->header,"MSCF",4) || !memcmp(c->header,"KWAJ",4))) e=-EOPNOTSUPP;
+    else if (!e && n>=4 && !memcmp(c->header,"SZDD",4)) {
         if (n<14 || memcmp(c->header,magic,8)) e=-EPROTO;
         else if (c->header[8]!='A') e=-EOPNOTSUPP;
         else {
@@ -227,6 +317,11 @@ static int byte(struct media *c, uint64_t end)
 static int read_source(void *v, uint32_t handle, uint32_t off, void *out, unsigned n, uint64_t end)
 {
     struct media *c=v; if (!c->live || handle!=c->handle) return -EBADF;
+    if (c->cabinet) {
+        int e=check(c,end); if (e) return e;
+        int got=pp_cab_read(c->cab,c->member,off,out,n);
+        e=check(c,end); return e ? e : got;
+    }
     if (!c->compressed) return raw_read(c,off,out,n,end);
     int e=check(c,end); if (e) return e;
     if (!off && c->position) reset(c);
@@ -289,12 +384,13 @@ int pp_media_copy(const struct pp_inf_plan *p, enum pp_peer peer, const char *ro
     c->plan=*p;
     int e=metadata(&c->plan,peer,root,&c->metadata,c->binding);
     if (!e) {
-        c->ops=o; c->stage=stage; c->last=o->now(o->ctx);
+        const struct pp_media_ops pinned=*o;
+        c->ops=&pinned; c->stage=stage; c->last=pinned.now(pinned.ctx);
         const struct pp_copy_ops copy={c,now,poll,snapshot,open_source,read_source,inspect,close_source,
             begin,sink_open,write_sink,finish,seal,abort_copy};
         e=pp_copy_package_bound(&c->metadata,c->binding,&copy,out);
         if (c->live) { int closed=close_source(c,c->handle); if (!e) e=closed; }
         if (e) { pp_stage_abort(stage); memset(out,0,sizeof(*out)); }
     }
-    free(c); return e;
+    pp_cab_close(c->cab); free(c); return e;
 }

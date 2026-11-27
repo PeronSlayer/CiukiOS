@@ -364,7 +364,8 @@ def build():
     # The installer/controller must still validate and publish the package.
     sources["printers"] += ["../libprint/pointprint.c", "../libprint/pointprint_copy.c",
                             "../libprint/pointprint_stage.c", "../libprint/pointprint_native.c",
-                            "../libprint/pointprint_inf.c", "../libprint/pointprint_media.c",
+                            "../libprint/pointprint_inf.c", "../libprint/pointprint_media.c", "../libprint/pointprint_cab.c",
+                            "../../sdk/win32/lz32/mspack/lzxd.c",
                             "../libprint/pointprint_binary.c", "../../sdk/pe/pe.c", "../../sdk/win16/ne/ne.c",
                             "../libprint/pointprint_package.c", "../libprint/pointprint_package_stage.c",
                             "../libprint/pointprint_package_native.c",
@@ -395,12 +396,13 @@ def build():
                           "-idirafter" + str(ROOT / "src/kernel/include"),  # joined: ciuki-cc forwards single "-" arguments
                           *(["-I",str(ROOT / "third_party/bearssl/src"),"-I",str(ROOT / "third_party/bearssl/inc")] if name in ("control", "terminal", "cmd") else []),   # fx-sshcmd: NET SHARE's DES (term_users)
                           *(["-I",str(ROOT / "sdk/win32/lz32/mspack"),"-DHAVE_INTTYPES_H=1","-DSIZEOF_OFF_T=8"] if name=="help" else []),
+                          *(["-I",str(ROOT / "sdk/win32/lz32/mspack"),"-DHAVE_INTTYPES_H=1"] if name=="printers" else []),
                           *(["-I",str(ROOT / "third_party/bearssl/src"),"-I",str(ROOT / "third_party/bearssl/inc")] if name=="netshare" else []),
                           *(mail_flags if name == "mail" else []),
                           *(str(ROOT / "apps/desktop" / p) for p in files), *(mail_libs if name == "mail" else []),
                           *([str(library)] if name in ("desktop", "dosbox", "files", "tasks", "ciuknote", "ciukide", "control", "terminal", "cmd", "regedit", "gfxdemo", "hwreport", "printers", "printspool", "netshare", *SYSTOOLS, *ACCESSORIES) else []),
                           *( ["-I", str(ROOT / "build/apps/lua/lua-5.4.8/src"), str(ROOT / "build/apps/lua/liblua.a")] if name in ("terminal", "cmd") else []),
-                          *(["-lzip"] if name=="files" else []),
+                          *(["-lzip"] if name in ("files", "printers") else []),
                           *( ["-ldisk"] if name in ("terminal", "cmd", "diskmgmt") else []), *( [str(mesa_lib), "-lm"] if name == "desktop" else ["-lm"] if name in ACCESSORIES else []),
                           # fx-picfreeze round 2: fd_guard.c protects the desktop's display, input and output descriptors.
                           *(["-Wl,--wrap=close,--wrap=_close_r,--wrap=dup2"] if name == "desktop" else []), *( ["-lgl"] if name == "gfxdemo" else []), *( ["-lfont"] if name in ("control", "charmap", "wordpad", "dosbox", "ciuknote", "telnet", "desktop") else []), *( ["-lreg"] if name in ("regedit", "desktop", "control", "terminal", "cmd", "msconfig", "sectest", "ciuknote", "files", "welcome", "serial", "printers", "hwreport") else []), "-o", str(OUT / name)]

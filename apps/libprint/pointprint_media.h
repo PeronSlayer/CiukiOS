@@ -25,9 +25,15 @@ struct pp_media_ops {
  * validates canonical source/dest paths and supported flags/bounds. A digest
  * is provenance, never a trust verdict. */
 int pp_media_digest(const struct pp_inf_plan *, enum pp_peer, const char *root, uint8_t out[32]);
-/* Renames/subdirectories, raw files and SZDD method A, into new private staging.
- * Only ENOENT permits an underscore-extension fallback. CAB/KWAJ/other methods
- * are explicit unsupported errors. Declared sizes never replace actual limits.
+/* Same validation/serialization, with the flattened destination metadata for
+ * an immutable package snapshot. Both outputs clear on failure; no IO/trust. */
+int pp_media_describe(const struct pp_inf_plan *, enum pp_peer, const char *root,
+                      struct pp_metadata *, uint8_t binding[32]);
+/* Renames/subdirectories, raw files, SZDD A and INF-named source cabinets into
+ * new private staging. Only ENOENT permits underscore/cabinet fallback. Cabinets
+ * support NONE/MSZIP/standard LZX within the existing bounds; split cabinets,
+ * Quantum, KWAJ/other methods are explicit unsupported errors. No archive name
+ * selects a destination. Declared sizes never replace actual limits.
  * Rechecks plan, raw held bytes and expanded bytes; zero manifest on failure. */
 int pp_media_copy(const struct pp_inf_plan *, enum pp_peer, const char *root,
                   const struct pp_media_ops *, struct pp_stage *, struct pp_manifest *);

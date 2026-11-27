@@ -76,11 +76,15 @@ def plan_hash(inf, declared=0, disk='disk', tag='', root=ROOT, layout=None, reco
                                       'model.drv', 'model.drv', 'model.drv', '', '', 'RAW')))
                 + word(1) + text('model.drv'))
     md = hashlib.sha256(metadata).digest()
-    plan = (b'CiukiOS Point and Print media plan 2' + md + text('Install') + text('')
+    cabinet = (disk + '\\' if disk else '') + tag if tag.endswith('.cab') else ''
+    domain = b'CiukiOS Point and Print media plan 3' if cabinet else b'CiukiOS Point and Print media plan 2'
+    plan = (domain + md + text('Install') + text('')
             + hashlib.sha256(inf).digest() + (hashlib.sha256(layout).digest() if layout else bytes(32))
             + registry_hash(records) + word(1)
             + text('model.drv') + text('source.dll') + text(disk) + word(1) + word(0)
             + word(declared) + text('Authored disk') + text(tag))
+    if cabinet:
+        plan += text(cabinet)
     binding = hashlib.sha256(plan).digest()
     sealed = hashlib.sha256(b'CiukiOS Point and Print source binding 1' + md + binding).digest()
     return binding, sealed
@@ -190,7 +194,7 @@ def media_cases(test, binary):
                          'unterminated': errno.EINVAL, 'duplicate': errno.EEXIST}.items():
         run(fault=fault, expected=error)
     run(expected=errno.ENOENT, missing=True)
-    run(expected=errno.EOPNOTSUPP, missing=True, tag='drivers.cab')
+    run(expected=errno.ENOENT, missing=True, tag='drivers.cab')
     run(tag='drivers.cab')  # extracted files take precedence over cabinet lookup
     run(declared=22, expected=errno.EPROTO)
     run(root=r'\\peer\other', expected=errno.EINVAL)

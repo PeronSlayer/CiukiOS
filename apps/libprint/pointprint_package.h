@@ -6,6 +6,7 @@
 struct pp_package;
 struct pp_stage;
 struct pp_native_ops;
+struct pp_inf_input;
 /* The caller retains subject/session and serializes the source. open returns
  * a stable read-only handle; failures retain none. close retires it even on
  * error. Enforce deadlines inside blocking IO; now is monotonic milliseconds.
@@ -54,4 +55,12 @@ int pp_stage_package(const struct pp_stage *, const struct pp_metadata *, const 
  * survive success; no consent/install/export/DDI/signature verdict is supplied. */
 int pp_native_package(const struct pp_metadata *, const char *target, const struct pp_native_ops *,
                        struct pp_stage *, struct pp_package **out);
+/* Explicit INF/layout source -> native media copy (loose/SZDD/CAB) -> owned
+ * binary snapshot. Pins raw INF/layout/model/root/callbacks before callbacks,
+ * independently derives metadata and the complete source-plan binding, removes
+ * attempt-owned staging, enforces a whole-pipeline deadline. No host-export,
+ * DDI, signature, consent or installation verdict is supplied. */
+int pp_native_media_package(const struct pp_inf_input *, const struct pp_inf_input *layout,
+                             const char *exact_model, enum pp_peer, const char *root,
+                             const struct pp_native_ops *, struct pp_stage *, struct pp_package **out);
 #endif

@@ -17,6 +17,9 @@ from pointprint_download_peer import download_case
 
 ROOT = Path(__file__).resolve().parents[3]
 OUT = ROOT / 'build/host/pointprint'
+CAB_SOURCES = ['apps/libprint/pointprint_cab.c', 'sdk/win32/lz32/mspack/lzxd.c'] + [
+    'sdk/libzip/' + name + '.c' for name in (
+        'inflate', 'inftrees', 'inffast', 'zutil', 'adler32', 'crc32')]
 
 
 def driver3(*, environment='Windows 4.0', dependencies=None, driver='UNIDRV.DLL'):
@@ -58,6 +61,7 @@ class PointPrintTests(unittest.TestCase):
                    'src/kernel/lib/sha256.c']
         cls.flags = ['-std=c17', '-D_POSIX_C_SOURCE=200809L', '-O1', '-g', '-Wall', '-Wextra', '-Werror',
                      '-fsanitize=address,undefined', '-fno-sanitize-recover=all',
+                     '-DHAVE_INTTYPES_H=1', '-I' + str(ROOT / 'sdk/win32/lz32/mspack'),
                      '-I' + str(ROOT / 'src/kernel/include')]
         command = ['clang', *cls.flags, *(str(ROOT / source) for source in sources), '-o', str(cls.binary)]
         print('COMMAND:', ' '.join(command), flush=True)
@@ -85,8 +89,15 @@ class PointPrintTests(unittest.TestCase):
         sources = ['tests/host/net/pointprint_media_test.c', 'apps/libprint/pointprint_media.c',
                    'apps/libprint/pointprint_inf.c', 'apps/libprint/pointprint.c',
                    'apps/libprint/pointprint_copy.c', 'apps/libprint/pointprint_stage.c',
-                   'src/kernel/lib/sha256.c']
+                   'src/kernel/lib/sha256.c'] + CAB_SOURCES
         command = ['clang', *cls.flags, *(str(ROOT / source) for source in sources), '-o', str(cls.media_binary)]
+        print('COMMAND:', ' '.join(command), flush=True)
+        subprocess.run(command, check=True)
+
+        cls.cab_binary = OUT / 'pointprint-cab-test'
+        sources = ['tests/host/net/pointprint_cab_test.c', 'apps/libprint/pointprint.c',
+                   'src/kernel/lib/sha256.c'] + CAB_SOURCES
+        command = ['clang', *cls.flags, *(str(ROOT / source) for source in sources), '-o', str(cls.cab_binary)]
         print('COMMAND:', ' '.join(command), flush=True)
         subprocess.run(command, check=True)
 
@@ -501,6 +512,10 @@ class PointPrintTests(unittest.TestCase):
         from pointprint_media_cases import media_cases
         media_cases(self, self.media_binary)
 
+    def test_source_cabinets(self):
+        from pointprint_cab_cases import cab_cases
+        cab_cases(self, self.cab_binary, self.media_binary)
+
     def test_package_snapshots(self):
         from pointprint_package_cases import package_cases
         package_cases(self, self.package_binary, OUT)
@@ -549,7 +564,7 @@ class PointPrintTests(unittest.TestCase):
                    'apps/libprint/pointprint_package.c', 'apps/libprint/pointprint_package_stage.c',
                    'apps/libprint/pointprint_package_native.c', 'sdk/pe/pe.c', 'sdk/win16/ne/ne.c',
                    'apps/libprint/pointprint_store.c',
-                   'src/kernel/lib/sha256.c'] + [
+                   'src/kernel/lib/sha256.c'] + CAB_SOURCES + [
             'src/kernel/fs/' + n + '.c' for n in (
                 'fs_port', 'blkreq', 'cache', 'path', 'fat', 'vfs', 'fs_ro', 'iso9660',
                 'network_provider', 'vfs_network')]
@@ -561,10 +576,14 @@ class PointPrintTests(unittest.TestCase):
         print('COMMAND:', ' '.join(command), flush=True)
         subprocess.run(command, check=True)
         from pointprint_binary_cases import ne
+        from pointprint_cab_cases import cabinet
         with tempfile.TemporaryDirectory(prefix='native-package-', dir=OUT) as tmp:
             fixture = Path(tmp) / 'authored.drv'
-            fixture.write_bytes(ne())
-            subprocess.run([binary, str(fixture)], check=True, timeout=60)
+            payload = ne()
+            fixture.write_bytes(payload)
+            cab = Path(tmp) / 'authored.cab'
+            cab.write_bytes(cabinet([('SOURCE.DLL', payload, 0)], (1,)))
+            subprocess.run([binary, str(fixture), str(cab)], check=True, timeout=60)
 
     def test_kernel_compile(self):
         """Object-only kernel qualification; does not build a kernel/image."""
@@ -627,6 +646,7 @@ class PointPrintTests(unittest.TestCase):
         resource = Path(subprocess.check_output(['clang', '-print-resource-dir'], text=True).strip()) / 'include'
         flags = ['--target=i686-unknown-elf', '-march=pentiumpro', '-mno-sse', '-mno-sse2', '-mno-mmx',
                  '-std=c17', '-O2', '-Wframe-larger-than=4096', '-ffreestanding', '-Wall', '-Wextra', '-Werror',
+                 '-DHAVE_INTTYPES_H=1', '-I' + str(ROOT / 'sdk/win32/lz32/mspack'),
                  '-D__CIUKIOS__=1', '-D_DEFAULT_SOURCE=1', '-D__DYNAMIC_REENT__', '-nostdinc',
                  '-isystem', str(resource), '-I' + str(ROOT / 'sdk/sysroot-overlay/include'),
                  '-I' + str(ROOT / 'src/kernel/include'), '-isystem', str(sysroot)]
@@ -639,7 +659,7 @@ class PointPrintTests(unittest.TestCase):
                        'apps/libprint/pointprint_package.c', 'apps/libprint/pointprint_package_stage.c',
                        'apps/libprint/pointprint_package_native.c',
                        'apps/libprint/pointprint_store.c',
-                       'sdk/pe/pe.c', 'sdk/win16/ne/ne.c', 'apps/files/smb_client.c'):
+                       'sdk/pe/pe.c', 'sdk/win16/ne/ne.c', 'apps/files/smb_client.c', *CAB_SOURCES):
             command = ['clang', *flags, '-c', str(ROOT / source), '-o', str(OUT / (Path(source).stem + '.o'))]
             print('COMMAND:', ' '.join(command), flush=True)
             subprocess.run(command, check=True)
@@ -653,8 +673,10 @@ class PointPrintTests(unittest.TestCase):
         self.assertTrue({'pp_inf_resolve', 'pp_inf_metadata', 'pp_native_download',
                          'pp_package_open', 'pp_stage_package', 'pp_native_package', 'pp_manifest_check',
                          'pp_store_put', 'pp_store_get', 'pp_store_recover',
+                         'pp_cab_open', 'pp_cab_read', 'lzxd_decompress', 'inflate',
+                         'pp_media_describe', 'pp_native_media_package',
                          'pp_binary_open', 'pp_binary_export', 'pp_binary_link', 'pe_parse', 'ne_parse'} <= defined)
-        self.assertFalse({name for name in referenced if name.startswith(('pp_', 'pe_', 'ne_'))} - defined)
+        self.assertFalse({name for name in referenced if name.startswith(('pp_', 'pe_', 'ne_', 'lzxd_'))} - defined)
 
 
 if __name__ == '__main__':

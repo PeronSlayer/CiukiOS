@@ -38,6 +38,9 @@ static int source_fault;
 static bool source_revoke;
 static unsigned source_inf_opens;
 static bool source_media,source_media_layout;
+static bool source_media_cab;
+static unsigned char *source_cab_bytes;
+static unsigned source_cab_size;
 static bool source_binary;
 static unsigned char *source_binary_bytes;
 static unsigned source_binary_size;
@@ -56,15 +59,24 @@ static const char source_inf_layout[]=
     "[Install]\nDriverFile=AUTHORED.DRV\nDataFile=AUTHORED.DRV\nConfigFile=AUTHORED.DRV\nCopyFiles=Files\nAddReg=Settings\n"
     "[Settings]\nHKR,Options,Count,0x10001,7\nHKR,Options,Label,,Authored\n"
     "[Files]\nAUTHORED.DRV,SOURCE.DLL\n[DestinationDirs]\nDefaultDestDir=11\n";
+static const char source_inf_cab[]=
+    "[Version]\nSignature=\"$Chicago$\"\nClass=Printer\n"
+    "[Manufacturer]\nAuthored=Models\n[Models]\n\"Authored Printer\"=Install\n"
+    "[Install]\nDriverFile=AUTHORED.DRV\nDataFile=AUTHORED.DRV\nConfigFile=AUTHORED.DRV\nCopyFiles=Files\nAddReg=Settings\n"
+    "[Settings]\nHKR,Options,Count,0x10001,7\nHKR,Options,Label,,Authored\n"
+    "[Files]\nAUTHORED.DRV,SOURCE.DLL\n[DestinationDirs]\nDefaultDestDir=11\n"
+    "[SourceDisksFiles]\nSOURCE.DLL=1,drivers\n[SourceDisksNames]\n1=Authored,drivers.cab,,disk\n";
 static const char source_layout[]="[SourceDisksFiles]\nSOURCE.DLL=1,,6\n[SourceDisksNames]\n1=Authored,,,disk\n";
 static const unsigned char source_szdd[]={
     'S','Z','D','D',0x88,0xf0,0x27,0x33,'A','l',6,0,0,0,0x3f,'D','R','I','V','E','R'};
 static const void *source_payload(uint32_t fid,unsigned *n)
 {
-    if(fid==38) {if(source_media_layout) {*n=sizeof(source_inf_layout)-1;return source_inf_layout;}
+    if(fid==38) {if(source_media_cab) {*n=sizeof(source_inf_cab)-1;return source_inf_cab;}
+        if(source_media_layout) {*n=sizeof(source_inf_layout)-1;return source_inf_layout;}
         *n=sizeof(source_inf)-1;return source_inf;}
     if(fid==39) {*n=sizeof(source_layout)-1;return source_layout;}
     if(fid==40) {*n=sizeof(source_szdd);return source_szdd;}
+    if(fid==41) {*n=source_cab_size;return source_cab_bytes;}
     CHECK(fid==37);
     if(source_binary) {*n=source_binary_size;return source_binary_bytes;}
     *n=6;return "DRIVER";
@@ -100,6 +112,9 @@ static int source_open(void *v,const char *path,unsigned flags,uint32_t *fid,str
     if(source_media) {
         if(!strcmp(path,"\\win40\\0\\layout.inf")) {CHECK(source_media_layout);file=39;}
         else if(!strcmp(path,"\\win40\\0\\printer.inf")) {file=38;source_inf_opens++;}
+        else if(source_media_cab && (!strcmp(path,"\\win40\\0\\disk\\drivers\\source.dll") ||
+                                   !strcmp(path,"\\win40\\0\\disk\\drivers\\source.dl_")))return -ENOENT;
+        else if(source_media_cab && !strcmp(path,"\\win40\\0\\disk\\drivers.cab"))file=41;
         else if(!strcmp(path,"\\win40\\0\\disk\\source.dll"))return -ENOENT;
         else {CHECK(!strcmp(path,"\\win40\\0\\disk\\source.dl_"));file=40;}
     } else CHECK(!strcmp(path,"\\win40\\0\\authored.drv"));
@@ -108,10 +123,10 @@ static int source_open(void *v,const char *path,unsigned flags,uint32_t *fid,str
     *fid=file;source_opens++;*out=(struct np_info){.size=1,.attributes=32};return 0;
 }
 static int source_close(void *v,uint32_t fid)
-{source_unlocked();CHECK(v && (fid==37 || fid==38 || fid==39 || fid==40));source_closes++;return source_fault==3 ? -EACCES : 0;}
+{source_unlocked();CHECK(v && fid>=37 && fid<=41);source_closes++;return source_fault==3 ? -EACCES : 0;}
 static int source_io(void *v,uint32_t fid,uint64_t off,void *p,unsigned n,bool write)
 {
-    source_unlocked();CHECK(v && (fid==37 || fid==38 || fid==39 || fid==40) && !write);source_reads++;
+    source_unlocked();CHECK(v && fid>=37 && fid<=41 && !write);source_reads++;
     if(source_fault==4)return -ETIMEDOUT;
     if(source_fault==5)source_clock+=20000;
     if(source_fault==6)client->subject->live=false;
@@ -136,7 +151,7 @@ static int source_lock(void *v,uint32_t f,uint64_t a,uint64_t b,bool x,bool u)
 {(void)a;(void)b;(void)x;(void)u;return source_flush(v,f);}
 static int source_snapshot(void *v,uint32_t fid,struct np_snapshot *out)
 {
-    source_unlocked();CHECK(v && (fid==37 || fid==38 || fid==39 || fid==40));source_snapshots++;
+    source_unlocked();CHECK(v && fid>=37 && fid<=41);source_snapshots++;
     if(source_fault==7)return -EOPNOTSUPP;
     if(source_fault==8)return -EPROTO;
     if(source_revoke)client->subject->live=false;
@@ -187,10 +202,14 @@ static void source_no_output(const struct ciuki_print_source *q)
 }
 int main(int argc,char **argv)
 {
-    CHECK(argc==2);FILE *binary_file=fopen(argv[1],"rb");CHECK(binary_file);
+    CHECK(argc==3);FILE *binary_file=fopen(argv[1],"rb");CHECK(binary_file);
     CHECK(!fseek(binary_file,0,SEEK_END));long binary_size=ftell(binary_file);CHECK(binary_size>0 && binary_size<=PP_FILE_BYTES);
     rewind(binary_file);source_binary_size=(unsigned)binary_size;source_binary_bytes=malloc(source_binary_size);CHECK(source_binary_bytes);
     CHECK(fread(source_binary_bytes,1,source_binary_size,binary_file)==source_binary_size && !fclose(binary_file));
+    binary_file=fopen(argv[2],"rb");CHECK(binary_file && !fseek(binary_file,0,SEEK_END));
+    binary_size=ftell(binary_file);CHECK(binary_size>0 && binary_size<=PP_FILE_BYTES);
+    rewind(binary_file);source_cab_size=(unsigned)binary_size;source_cab_bytes=malloc(source_cab_size);CHECK(source_cab_bytes);
+    CHECK(fread(source_cab_bytes,1,source_cab_size,binary_file)==source_cab_size && !fclose(binary_file));
     ram=calloc(HOST_PAGES,PAGE_SIZE);CHECK(ram);controller.state=T_RUNNING;g_current=&controller;proc_init();vfs_init(&vfs);
     space=kzalloc(sizeof(*space));CHECK(space);space->vfs=&vfs;space->next=spaces;spaces=space;
     space->root=node_new(space,0,PX_DIRECTORY);CHECK(space->root);space->root->parent=space->root;space->root->mountpoint=true;
@@ -403,7 +422,39 @@ int main(int argc,char **argv)
         "\\\\server\\print$\\win40\\0",&native,stage,manifest));
     CHECK(stage->owned && stage->sealed && manifest->bytes==6);pp_stage_abort(stage);
     CHECK(source_connections==source_disconnects+1);
-    source_media_layout=false;source_media=false;source_fault=0;CHECK(!rmdir(temp));
+    source_media_layout=false;source_media_cab=true;
+    const struct pp_inf_input selected_cab={source_inf_cab,sizeof(source_inf_cab)-1,"printer.inf"};
+    CHECK(!pp_native_media_package(&selected_cab,NULL,"Authored Printer",PP_NT,
+        "\\\\server\\print$\\win40\\0",&native,stage,&package));
+    CHECK(package && !stage->owned && source_connections==source_disconnects+1);
+    held=malloc(source_binary_size);CHECK(held);
+    CHECK(pp_package_read(package,0,0,held,source_binary_size)==(int)source_binary_size);
+    CHECK(!memcmp(held,source_binary_bytes,source_binary_size));free(held);
+    CHECK(!pp_package_binary(package,0,&binary_info) && binary_info.kind==PP_BINARY_NE);
+    CHECK(pp_package_link(package,NULL,NULL,&links)==-ENOENT);
+    pp_package_close(package);
+    for(unsigned i=0;i<5;i++) {
+        static const int faults[]={4,7,14,6,12},errors[]={-ETIMEDOUT,-EOPNOTSUPP,-ESTALE,-EACCES,-ECANCELED};
+        source_inf_opens=0;source_fault=faults[i];
+        CHECK(pp_native_media_package(&selected_cab,NULL,"Authored Printer",PP_NT,
+            "\\\\server\\print$\\win40\\0",&native,stage,&package)==errors[i]);
+        CHECK(!package && !stage->owned && source_connections==source_disconnects+1);
+        client->subject->live=true;client_thread->interrupted=false;
+    }
+    source_fault=0;
+    for(unsigned stop=1;stop<=5;stop++) {
+        source_package_stage=stage;source_package_polls=0;source_package_stop=stop;
+        CHECK(pp_native_media_package(&selected_cab,NULL,"Authored Printer",PP_NT,
+            "\\\\server\\print$\\win40\\0",&native,stage,&package)==-ECANCELED);
+        CHECK(!package && !stage->owned && source_connections==source_disconnects+1);
+        source_package_stage=NULL;
+    }
+    CHECK(!pp_stage_begin(stage));
+    CHECK(pp_native_media_package(&selected_cab,NULL,"Authored Printer",PP_NT,
+        "\\\\server\\print$\\win40\\0",&native,stage,&package)==-EINVAL);
+    CHECK(!package && stage->owned);pp_stage_abort(stage);
+    puts("PASS native media package: INF-bound CAB through real source fds, retained NE bytes, stage disposal, cancel/logoff and no fabricated DDI support");
+    source_media_cab=false;source_media=false;source_fault=0;CHECK(!rmdir(temp));
     free(metadata);free(manifest);free(stage);
     /* A driver reference on another server never borrows origin credentials. */
     source_request(q,CIUKI_PRINT_SOURCE_OPEN,0);strcpy(q->path,"\\\\backup\\print$\\win40\\0\\authored.drv");
@@ -436,7 +487,7 @@ int main(int argc,char **argv)
     source_request(q,CIUKI_PRINT_SOURCE_READ,fd);CHECK(network_print_source_control(client,&vfs,q)==-ENOTCONN);source_no_output(q);
     CHECK(!file_close(client,fd));CHECK(np_handle_check(vfs.network,who,stale)==-EBADF);
     free(q);all_closed();stop_collect(client);vfs_destroy(&vfs);
-    CHECK(!pages_used && heap_blocks==1 && !fs_host_contig_live);free(ram);free(source_binary_bytes);
+    CHECK(!pages_used && heap_blocks==1 && !fs_host_contig_live);free(ram);free(source_binary_bytes);free(source_cab_bytes);
     printf("PASS native source fds: lifecycle, held FIDs, read-only, deadlines, revoke, cancel and mapping isolation (%u opens, %u closes, %u snapshots, %u reads)\n",source_opens,source_closes,source_snapshots,source_reads);
     return 0;
 }
