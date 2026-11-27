@@ -7123,6 +7123,7 @@ static void test_production_gdi(void) {
 #include "deactivate_test.inc"
 #include "instfocus_test.inc"
 #include "bksp_test.inc" /* fx-bksp */
+#include "modkeys_test.inc"
 #include "xprocwin_test.inc" /* fx-xprocwin */
 #include "wormsmouse_foreign_test.inc" /* fx-wormsmouse round 3 */
 #include "hlnew_test.inc" /* fx-hlnew */
@@ -8647,6 +8648,7 @@ static void run(void) {
   test_modal_prompt_wire();
   test_instfocus();
   test_bksp(); /* fx-bksp */
+  test_modkeys();
   test_lifecycle();
   test_victim_send_frame();
   test_clip_wait_terminated();

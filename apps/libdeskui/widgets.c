@@ -490,10 +490,16 @@ int du_focused(const struct du_ui *u)
 
 void du_release(struct du_ui *u)
 {
+    memset(u->keys, 0, sizeof(u->keys));
+    u->modifiers = 0;
+    du_pointer_release(u);
+}
+
+void du_pointer_release(struct du_ui *u)
+{
     u->input_dead=0;
     du_tip_hide(u); du_help_tip_hide(u); u->whats_this = 0;
-    memset(u->keys, 0, sizeof(u->keys));
-    u->modifiers = u->buttons = 0; u->menu_armed = 0;
+    u->buttons = 0; u->menu_armed = 0;
     if (u->capture >= 0 && (unsigned)u->capture < u->count) {
         struct du_widget *w = &u->widgets[u->capture];
         if (w->kind == DU_CANVAS) du_post(u, DU_EV_POINTER, w->id, DU_POINTER_CANCEL);
@@ -524,7 +530,7 @@ void du_release(struct du_ui *u)
 
 void du_window_focus(struct du_ui *u, int focused)
 {
-    if (!focused) { u->input_dead=0;du_release(u); du_menu_close(u); }
+    if (!focused) { du_pointer_release(u); du_menu_close(u); }
     if (u->focused_window != focused) {
         u->focused_window = focused;
         du_caret_restart(u);
@@ -537,7 +543,7 @@ void du_window_focus(struct du_ui *u, int focused)
 unsigned du_key_char(const struct du_ui *u, unsigned code)
 {
     if(u->input_text_ready)return u->input_text_count ? u->input_text[0] : 0;
-    if ((u->modifiers&DU_CTRL) || ((u->modifiers&DU_ALT) && !u->keys[0x138]))return 0;
+    if ((u->modifiers&(DU_CTRL|DU_ALT)) && !u->keys[DU_KEY_RALT])return 0;
     return ciuki_input_char((int)u->input_layout,code,
         (u->modifiers&DU_SHIFT ? CIUKI_KEYMAP_SHIFT : 0) |
         (u->keys[0x138] ? CIUKI_KEYMAP_ALTGR : 0) | (u->caps ? CIUKI_KEYMAP_CAPS : 0));
@@ -2537,7 +2543,7 @@ void du_input(struct du_ui *u, const struct ciuki_input_event *e)
     if (e->type == CIUKI_INPUT_TEXT) {
         /* Ordinary text derives from KEY events. Committed numeric Alt and
          * injected Unicode have no printable key edge to derive from. */
-        if (e->source==2 && e->code>=32 && e->code!=127 && e->code<=0x10ffff &&
+        if (ciuki_input_committed(e->source,e->sequence,e->generation) && e->code>=32 && e->code!=127 && e->code<=0x10ffff &&
             !(e->code>=0xd800 && e->code<=0xdfff)) {
             u->input_text_ready=1; u->input_text_count=1; u->input_text[0]=(unsigned)e->code;
             u->input_dead=0; key_down(u,0); u->input_text_ready=0;

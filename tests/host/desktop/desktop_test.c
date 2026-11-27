@@ -615,6 +615,31 @@ static void test_input(void)
     event(CIUKI_INPUT_RESYNC,0,0,0); pointer(5,5); event(CIUKI_INPUT_BUTTON,1,1,0);
     puts("PASS focus/input: set-1 A/E0/Pause, TEXT, routing, RESYNC releases, drag/close, empty desktop");
 }
+static void test_modkeys(void)
+{
+    setup(640,480);
+    int a=client(10,11,100,80,0x112233), b=client(12,13,100,80,0x445566);
+    static const unsigned modifiers[]={0x1d,0x11d,0x2a,0x36,0x38,0x138};
+    for(unsigned k=0;k<sizeof(modifiers)/sizeof(*modifiers);k++) {
+        desk_focus(&d,b);
+        event(CIUKI_INPUT_KEY,modifiers[k],1,0); flush_all(); fake_sent=0;
+        desk_focus(&d,a);
+        assert(d.keys[modifiers[k]]); /* the next A still belongs to the chord */
+        event(CIUKI_INPUT_KEY,0x1e,1,0);event(CIUKI_INPUT_TEXT,'a',0,0);
+        event(CIUKI_INPUT_KEY,0x1e,0,0);event(CIUKI_INPUT_KEY,modifiers[k],0,0);
+        flush_all();
+        unsigned held=0,letter=0,released=0;
+        for(unsigned n=0;n<fake_sent;n++) {
+            struct desk_packet p;assert(desk_parse(&fake_messages[n],0,NULL,&p));
+            if(fake_destinations[n]!=10 || p.opcode!=DESK_KEY || p.event.type!=CIUKI_INPUT_KEY)continue;
+            if((unsigned)p.event.code==modifiers[k]) { if(p.event.value)held++;else released++; }
+            if(p.event.code==0x1e && p.event.value) { assert(held==1);letter++; }
+        }
+        assert(held==1 && letter==1 && released==1 && !d.keys[modifiers[k]]);
+    }
+    cleanup();
+    puts("PASS fx-modkeys desktop: held modifiers precede the next window's chord and receive their release");
+}
 static struct ciuki_message drain_backlog[17];
 static unsigned drain_at, drain_count;
 static int drain_fd, drain_interrupt;
@@ -2565,6 +2590,7 @@ int main(void)
 {
     /* fx-powerdisp: DESKTOP_TEST_ONLY=power runs the power tests alone. */
     const char *only=getenv("DESKTOP_TEST_ONLY");
+    if (only && !strcmp(only,"modkeys")) { test_modkeys(); fake_reset(); return 0; }
     if (only && !strcmp(only,"rclick")) { test_rclick(); fake_reset(); return 0; }
     if (only && !strcmp(only,"power")) {
         test_power_status(); test_power_policy(); test_system_power(); test_native_power(); test_powerdisp(); test_scheme_monitor();
@@ -2576,7 +2602,7 @@ int main(void)
     test_creation_typeahead();
     test_joystick_broker();
     test_protocol(); test_titles(); test_folder_windows(); test_cursor_requests(); test_resize_protocol(); test_damage();
-    test_resize(); test_resize_title_buttons(); test_input(); test_console_typing(); test_lifecycle(); test_ping_receive_budget();
+    test_resize(); test_resize_title_buttons(); test_input(); test_modkeys(); test_console_typing(); test_lifecycle(); test_ping_receive_budget();
     test_compositor(); test_icon_full_label(); test_shell(); test_rclick(); test_media_shell(); test_graphics_menu();
     test_graphics_service(); test_native_lease(); test_menu(); test_ide_launch(); test_note_wordpad(); test_mail_send(); test_mail_url_open(); test_wordpad_media_launch(); test_sharing_launch(); test_terminal(); test_dos_pipe(); test_dos_run();
     test_volume_steps(); test_hid_consumer(); test_dos_fullscreen_menu(); test_dos_fullscreen_restore_frame();
