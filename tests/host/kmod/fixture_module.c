@@ -12,6 +12,10 @@
 void klog(const char *fmt, ...);
 void *memset(void *, int, unsigned);
 extern volatile unsigned long long fixture_kernel_ticks;
+extern int long_59(int) __asm__("fixture_long_59_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx");
+extern int long_60(int) __asm__("fixture_long_60_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx");
+extern int long_61(int) __asm__("fixture_long_61_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx");
+extern int long_200(int) __asm__("fixture_long_200_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx");
 
 struct fake_match { unsigned short vendor, device; unsigned char class_code, class_mask; };
 struct fake_modes { int (*begin)(int); const char *label; };
@@ -37,7 +41,8 @@ static int probe(const void *p)
     memset(buffer, 0, sizeof(buffer));
     buffer[0] = (char)(p != 0);
     state[0]++;
-    return buffer[0] + (int)fixture_kernel_ticks;
+    return buffer[0] + (int)fixture_kernel_ticks +
+        long_59(1) + long_60(2) + long_61(3) + long_200(4);
 }
 static const struct fake_driver driver = {
     .id = "fixture", .name = "Fixture Display", .matches = matches, .match_count = 2,

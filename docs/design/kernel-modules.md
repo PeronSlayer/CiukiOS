@@ -496,7 +496,8 @@ whose undefined symbols include a symbol that is not exported, such as
   - `.data`, `.data.*`: `WA`.
   - `.bss`, `.bss.*`: `WA` `NOBITS`.
 - **Non-allocated sections allowed.** `.symtab`, `.strtab`, `.shstrtab`,
-  `.rel<allocated section>`, `.ckm.meta` and `.ckm.versions`.
+  `.rel<allocated section>`, `.ckm.meta`, `.ckm.versions` and
+  `.ckm.versions_ext`.
 - **Refused at build and at load.** Any other section, and specifically:
   - `SHT_RELA`.
   - Any section with `SHF_WRITE|SHF_EXECINSTR`.
@@ -531,10 +532,34 @@ whose undefined symbols include a symbol that is not exported, such as
   The build copies them into the manifest (KM7). The loader never parses
   them. It compares the relocated descriptor with the manifest's copy
   instead (KM9 step 11).
-- **`.ckm.versions` (non-allocated).** One record per import,
+- **`.ckm.versions` (non-allocated).** One record per import whose name is
+  fewer than 60 bytes (excluding NUL),
   `struct { uint32_t version; char name[60]; }`, the analogue of Linux
-  `__versions`. The build stamps it from the export table (KM4) and refuses a
-  name of 60 bytes or more.
+  `__versions`. The build stamps it from the export table (KM4); its existing
+  64-byte records are unchanged.
+- **`.ckm.versions_ext` (non-allocated, optional).** Imports with names of
+  60 bytes or more use a second section: a sequence of a little-endian u32
+  version followed immediately by the full NUL-terminated name, without
+  padding or a fixed name limit. Records are sorted strictly by name; empty,
+  short, repeated or out-of-order names and incomplete records are refused.
+  At most one section of each version format is allowed. The loader checks
+  the entire extended section before resolving imports, reads unaligned
+  CRCs byte-wise and compares full names through their terminating NUL.
+  Only the diagnostic record's copy is bounded (`kmod_error.symbol`).
+
+  **fx-kmodext source check.** Linux's extended modversions separate the
+  u32 CRC array (`__version_ext_crcs`) from concatenated NUL-terminated names
+  (`__version_ext_names`): [upstream modpost, `add_extended_versions`](https://kernel.googlesource.com/pub/scm/linux/kernel/git/torvalds/linux.git/+/85cdaca6970028bf6f544c355c90035586836ddf/scripts/mod/modpost.c),
+  [Linux v6.14 `version.c`, `check_version` and the extended iterator](https://github.com/torvalds/linux/blob/v6.14/kernel/module/version.c), and
+  [kbuild's version information formats](https://docs.kernel.org/kbuild/modules.html#version-information-formats).
+  The directive cites v6.13, but that tag's
+  [modpost](https://github.com/torvalds/linux/blob/v6.13/scripts/mod/modpost.c)
+  and [Kconfig](https://github.com/torvalds/linux/blob/v6.13/kernel/module/Kconfig)
+  have no extended modversions. CKM adopts the full-name/CRC mechanism,
+  packing each CRC beside its name to meet the directive's single additional
+  section requirement. Short imports stay in the fixed table; unlike Linux's
+  extended-table preference, both tables are checked and a missing version
+  always refuses the load. No descriptor or user ABI record changes.
 
 ### KM3 Descriptor (the one entry)
 
@@ -679,7 +704,7 @@ carry one of three markers, each of which expands to nothing in C:
      schema), and the kinds are code, data, string, or array with its count
      member. KM9 step 11 walks this table.
 4. **Writes** `build/f0/modules/exports.tsv`, the analogue of
-   `Module.symvers`. It is used to stamp `.ckm.versions` and to check every
+   `Module.symvers`. It is used to stamp both version sections (KM2) and to check every
    module.
 
 **What modules can see.** Only marked symbols resolve. Every other kernel
@@ -702,8 +727,8 @@ gates serve out-of-tree modules, which CiukiOS does not load.
 
 - The descriptor's `exports_version` must equal `kmod_exports_version`, and
   its `layout_version` must equal `kmod_layout_version`.
-- Every import needs a `.ckm.versions` record whose version equals the
-  kernel's.
+- Every import needs a `.ckm.versions` or `.ckm.versions_ext` record whose
+  full name and version equal the kernel's.
 - A mismatch refuses the load: `reason=exports_version`,
   `reason=layout_version`, or `reason=import_version symbol=<name>`.
 - A missing record also refuses it. That is stricter than Linux's warn-once
@@ -2517,7 +2542,8 @@ There is still one canonical build per source state, with no variants
    1. links it with `ld.lld -m elf_i386 -r`;
    2. drops `.modinfo`, debug, `.comment`, `.note*` and `.llvm_addrsig`;
    3. keeps only `ckm_module` global;
-   4. adds `.ckm.versions` from `exports.tsv` (`llvm-objcopy --add-section`);
+   4. adds `.ckm.versions` and, when needed, `.ckm.versions_ext` from
+      `exports.tsv` (`llvm-objcopy --add-section`);
    5. writes `build/f0/modules/<NAME>.CKM` and the unstripped
       `<NAME>.dbg`.
 4. **Check each module.** Any failure stops the build:
