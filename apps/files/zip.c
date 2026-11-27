@@ -32,7 +32,8 @@ static int zip_error(int code)
     case CIUKIZIP_OK: case CIUKIZIP_E_END: return 0;
     case CIUKIZIP_E_NOMEM: return -ENOMEM;
     case CIUKIZIP_E_IO: return -EIO;
-    case CIUKIZIP_E_LIMIT: case CIUKIZIP_E_TOOBIG: case CIUKIZIP_E_BOMB: return -EFBIG;
+    case CIUKIZIP_E_LIMIT: return -ENAMETOOLONG;
+    case CIUKIZIP_E_TOOBIG: case CIUKIZIP_E_BOMB: return -EFBIG;
     case CIUKIZIP_E_ENCRYPTED: case CIUKIZIP_E_BADPASSWORD: return -EACCES;
     case CIUKIZIP_E_UNSAFE_NAME: return -EPERM;
     case CIUKIZIP_E_METHOD: case CIUKIZIP_E_LEGACY_METHOD: return -ENOTSUP;
@@ -69,16 +70,17 @@ static int zip_open(struct zip_archive *a,const char *path)
     memset(a,0,sizeof(*a));
     a->input.file=fopen(path,"rb"); if (!a->input.file) return -errno;
     int error=0;
-    if (fseeko(a->input.file,0,SEEK_END)) error=-EIO;
+    if (fseeko(a->input.file,0,SEEK_END)) error=errno ? -errno : -EIO;
     off_t size=error ? -1 : ftello(a->input.file);
-    if (size<0) error=-EFBIG;
-    if (!error && fseeko(a->input.file,0,SEEK_SET)) error=-EIO;
+    if (!error && size<0) error=errno ? -errno : -EIO;
+    if (!error && fseeko(a->input.file,0,SEEK_SET)) error=errno ? -errno : -EIO;
     ciukizip_source source={zip_read,&a->input,size<0 ? 0 : (uint64_t)size};
     if (!error) error=zip_error(ciukizip_open(&a->zip,&source,NULL));
     uint64_t count=0;
     if (!error) error=zip_error(ciukizip_entry_count(a->zip,&count));
+    if (!error && (count>UINT_MAX || count>SIZE_MAX/sizeof(*a->members))) error=-ENOMEM;
     if (!error) { a->members=calloc(count ? (size_t)count : 1,sizeof(*a->members)); if (!a->members) error=-ENOMEM; }
-    ciukizip_entry e; uint64_t total=0;
+    ciukizip_entry e;
     int rc=error ? CIUKIZIP_E_END : ciukizip_first(a->zip,&e);
     while (!error && rc==CIUKIZIP_OK) {
         /* Attributes' high word holds Unix mode; never follow archive links or special nodes. */
@@ -86,10 +88,6 @@ static int zip_open(struct zip_archive *a,const char *path)
         if (type && type!=0100000u && type!=0040000u) { error=-EPERM; break; }
         if (e.encrypted || (e.flags&0x2040u)) { error=-EACCES; break; }
         if (e.method!=0 && e.method!=8) { error=-ENOTSUP; break; }
-        if (e.uncompressed_size>256u*1024u*1024u || e.uncompressed_size>SIZE_MAX ||
-            total>1024u*1024u*1024u-e.uncompressed_size ||
-            (e.uncompressed_size && (!e.compressed_size || (e.uncompressed_size-1)/e.compressed_size>=1100))) { error=-EFBIG; break; }
-        total+=e.uncompressed_size;
         if (a->count>=count) { error=-EILSEQ; break; }
         struct zip_member *m=&a->members[a->count];
         m->name=malloc(strlen(e.name)+1); if (!m->name) { error=-ENOMEM; break; }
@@ -170,7 +168,8 @@ int files_zip_list(const char *location,fm_shell_emit emit,void *ctx)
 struct zip_created { char *path; int directory; };
 static int zip_record(struct zip_created **created,unsigned *count,const char *path,int directory)
 {
-    void *v=realloc(*created,(*count+1)*sizeof(**created)); if (!v) return -ENOMEM;
+    if (*count==UINT_MAX || (uint64_t)*count+1>SIZE_MAX/sizeof(**created)) return -ENOMEM;
+    void *v=realloc(*created,((size_t)*count+1)*sizeof(**created)); if (!v) return -ENOMEM;
     *created=v; char *copy=malloc(strlen(path)+1); if (!copy) return -ENOMEM;
     strcpy(copy,path); (*created)[(*count)++]=(struct zip_created){copy,directory}; return 0;
 }
@@ -185,6 +184,19 @@ static int zip_mkdir(const struct fm_vfs *fs,const char *path,struct zip_created
     error=zip_record(created,count,path,1);
     if (error) fs->rmdir(fs->ctx,path);
     return error;
+}
+struct zip_output { const struct fm_vfs *fs; int fd, error; };
+static int zip_write(void *ctx,const void *bytes,size_t len)
+{
+    struct zip_output *out=ctx; const unsigned char *data=bytes;
+    while (len) {
+        unsigned n=len>FM_CHUNK ? FM_CHUNK : (unsigned)len;
+        int put=out->fs->write(out->fs->ctx,out->fd,data,n);
+        if (put==-EINTR) continue;
+        if (put<=0 || (unsigned)put>n) { out->error=put<0 ? put : -EIO; return -1; }
+        data+=put; len-=(unsigned)put;
+    }
+    return 0;
 }
 int files_zip_extract(const struct fm_vfs *fs,const char *archive,const char *destination)
 {
@@ -207,9 +219,6 @@ int files_zip_extract(const struct fm_vfs *fs,const char *archive,const char *de
         }
         if (error) break;
         if (m->directory) { error=zip_mkdir(fs,path,&created,&count,0); continue; }
-        unsigned char *data=malloc(m->size ? (size_t)m->size : 1); if (!data) { error=-ENOMEM; break; }
-        size_t got=0; error=zip_error(ciukizip_extract(a.zip,NULL,data,(size_t)m->size,&got));
-        if (!error && got!=m->size) error=-EILSEQ;
         int fd=-1;
         /* Allocate the cleanup record before creating a file: an allocation
          * failure must not require unlinking an open file on a DOS volume. */
@@ -218,17 +227,16 @@ int files_zip_extract(const struct fm_vfs *fs,const char *archive,const char *de
             fd=fs->open(fs->ctx,path,1);
             if (fd<0) { error=fd; free(created[--count].path); }
         }
-        size_t at=0;
-        while (!error && at<got) {
-            unsigned n=(unsigned)(got-at>FM_CHUNK ? FM_CHUNK : got-at);
-            int put=fs->write(fs->ctx,fd,data+at,n);
-            if (put<=0 || (unsigned)put>n) error=put<0 ? put : -EIO; else at+=(unsigned)put;
+        if (!error) {
+            struct zip_output output={.fs=fs,.fd=fd}; uint64_t got=0;
+            error=zip_error(ciukizip_extract_stream(a.zip,NULL,zip_write,&output,&got));
+            if (output.error) error=output.error;
+            if (!error && got!=m->size) error=-EILSEQ;
         }
         if (fd>=0) {
             if (!error && fs->sync) error=fs->sync(fs->ctx,fd);
             int close_error=fs->close(fs->ctx,fd); if (!error) error=close_error;
         }
-        free(data);
     }
     while (count) {
         struct zip_created *c=&created[--count];

@@ -1,4 +1,5 @@
 /* SPDX-License-Identifier: MIT. XF-6 read-only compressed folder shell. */
+#define C_ZIP_OPEN 7465
 #define C_ZIP_EXTRACT 7462
 #define D_ZIP_DEST 7463
 #define D_ZIP_BUSY 7464
@@ -19,7 +20,9 @@ static const char *zip_message(int error)
     case -EACCES: return _("Encrypted ZIP files cannot be opened or extracted.");
     case -EPERM: return _("The ZIP contains an unsafe filename, a link, or conflicting entries.");
     case -ENOTSUP: return _("The ZIP uses an unsupported compression method.");
-    case -EFBIG: return _("The ZIP exceeds the supported size or expansion limits.");
+    case -ENOMEM: return _("There is not enough memory to open or extract the compressed folder.");
+    case -ENOSPC: return _("There is not enough disk space to extract the compressed folder.");
+    case -EFBIG: return _("The destination file system cannot store this file size.");
     case -EILSEQ: return _("The compressed (zipped) folder is invalid or corrupted.");
     case -EEXIST: return _("The destination already exists. Choose a new folder.");
     default: return _("The compressed (zipped) folder could not be read or extracted.");
@@ -32,6 +35,12 @@ static int zip_location(char out[FM_PATH],const char *archive)
     if (strchr(archive,'|')) return -EINVAL;
     int n=snprintf(out,FM_PATH,"zip:%s|",archive);
     return n<0 || n>=FM_PATH ? -ENAMETOOLONG : 0;
+}
+static void zip_open_folder(struct files_app *a,const char *path)
+{
+    char location[FM_PATH]; int error=zip_location(location,path);
+    if (!error) error=files_navigate(a,location);
+    if (error) zip_error_box(a,error);
 }
 static int ns_zip_claims(void *ctx,const char *path,int *augment)
 {

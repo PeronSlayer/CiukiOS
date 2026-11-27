@@ -85,3 +85,14 @@ the glue never calls them, it installs its own positional ioapi). Upstream files
 - The ZipCrypto 12-byte header check byte is not verified by minizip; a wrong password is detected through
   the inflate/CRC failure (`CIUKIZIP_E_BADPASSWORD`).
 - minizip issues tiny reads (one `ZREAD` per header field): a read callback should be buffered or cached.
+
+
+## fx-zipopen runtime policy
+
+The CiukiOS glue defaults to no caller-imposed entry-count, expanded-size or
+ratio budgets (zero fields in `ciukizip_limits`). Name safety remains enabled.
+`ciukizip_extract_stream` uses a 64 KiB heap buffer and incremental CRC; the
+buffer API still enforces the actual caller buffer capacity. Signed positional
+I/O accepts representable offsets and checks seek arithmetic before addition.
+See `docs/validation/fx-zipopen.md` for primary-source research and consumer
+behavior. This changes only CiukiOS glue, not the upstream source inventory.

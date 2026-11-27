@@ -16422,7 +16422,7 @@ struct ciuki_w32_fault {
 
 Source: `sdk/libzip/ciukizip.h`.
 
-ciukizip.h -- bounded ZIP reader for CiukiOS installers.
+ciukizip.h -- ZIP reader for CiukiOS installers.
 
 CiukiOS glue over the unmodified-but-for-one-hunk minizip unzip.c and zlib 1.3.1
 inflate (see UPSTREAM.md).  No stdio FILE use: the archive is read through a
@@ -16457,7 +16457,7 @@ bad argument / wrong state
 CIUKIZIP_E_IO = -2,
 ```
 
-the read callback failed
+a read or write callback failed
 
 ```c
 CIUKIZIP_E_FORMAT = -3,
@@ -16541,25 +16541,25 @@ typedef struct ciukizip_limits {
     uint32_t max_entries;
 ```
 
-central directory entries; 0 = default 65536
+central directory entries; 0 = no caller budget
 
 ```c
 uint64_t max_entry_size;
 ```
 
-uncompressed bytes of one entry; 0 = default 256 MiB
+uncompressed bytes of one entry; 0 = no caller budget
 
 ```c
 uint64_t max_total_size;
 ```
 
-sum of bytes extracted through one handle; 0 = 1 GiB
+sum of bytes extracted through one handle; 0 = no caller budget
 
 ```c
 uint32_t max_ratio;
 ```
 
-uncompressed/compressed bound, 0 = default 1100
+uncompressed/compressed bound, 0 = no caller budget
 
 ```c
 int allow_unsafe_names;
@@ -16635,7 +16635,7 @@ result of ciukizip_safe_name(name)
 typedef struct ciukizip ciukizip;
 ```
 
-limits may be NULL (defaults).  The archive buffer/callback must outlive the handle.
+limits may be NULL (no caller budgets; name safety remains enabled).  The archive buffer/callback must outlive the handle.
 
 ```c
 int ciukizip_open_mem(ciukizip **out, const void *data, size_t len, const ciukizip_limits *limits);
@@ -16667,11 +16667,22 @@ int ciukizip_locate(ciukizip *z, const char *name, int case_sensitive, ciukizip_
 ```
 
 Extract the current entry into buf (cap bytes); *out_len gets the size.  Checks the
-   method, size limits, expansion ratio, the stream/size consistency and CRC-32.
+   method, optional caller budgets, stream/size consistency and CRC-32.
    password may be NULL.
 
 ```c
 int ciukizip_extract(ciukizip *z, const char *password, void *buf, size_t cap, size_t *out_len);
+```
+
+Stream the current entry in bounded chunks, without allocating its expanded size.
+   write returns 0 after consuming the whole chunk, nonzero to abort with E_IO.
+   A callback may receive bytes before a later CRC/decode failure; the caller must
+   discard partial output on any error. *out_len is set only on success.
+   No callbacks for an empty entry. Same password/method/safety checks as extract.
+
+```c
+int ciukizip_extract_stream(ciukizip *z, const char *password,
+                           int (*write)(void *, const void *, size_t), void *ctx, uint64_t *out_len);
 ```
 
 1 when the name is safe to map under an extraction root, 0 otherwise: rejects empty,

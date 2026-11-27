@@ -3,9 +3,22 @@
 #include "fake_vfs.h"
 #include "../../../apps/files/app.h"
 #include "../../../apps/files/zip.h"
+#include "../../../apps/w32srv/registry.h"
+#include "../../../apps/files/l10n.h"
 #include <assert.h>
 #include <pthread.h>
 #include "files_wait.h"
+static struct wr_server registry;
+static uint32_t exchange(const void *in,uint32_t n,void *out,uint32_t cap,uint32_t *used)
+{ size_t count=0; uint32_t e=wr_dispatch(&registry,42,in,n,out,cap,&count); *used=(uint32_t)count; return e; }
+static unsigned launches;
+static int external_open(struct files_app *a,const char *path)
+{
+    struct desk_launch_record record;
+    assert(!fm_launch_resolve(&a->model.fs,path,NULL,&record));
+    assert(!strcmp(record.target,"/Program Files/WinRAR/WinRAR.exe"));
+    assert(!strcmp(record.arguments,"\"/installer.zip\"")); launches++; return 0;
+}
 static struct files_app app;
 static struct du_ui ui;
 static uint32_t pixels[760*520];
@@ -51,6 +64,7 @@ static int mapped_extract(const struct fm_vfs *fs,const char *archive,const char
 int main(int argc,char **argv)
 {
     assert(argc==3); frames=argv[1]; fixture=argv[2]; const char *folder="/";
+    struct wr_io io; wr_posix_io(&io,fixture); assert(wr_init(&registry,&io,0)); fm_registry_exchange=exchange;
     fake_image_tree();
     const char *names[]={"installer.zip","encrypted.zip","truncated.zip","traversal.zip","zip64.zip"};
     for (unsigned i=0;i<5;i++) { char path[FM_PATH]; assert(!fm_join(path,folder,names[i])); assert(fake_file(path,1,0)>=0); }
@@ -88,5 +102,34 @@ int main(int argc,char **argv)
     event(DU_EV_ACTIVATE,3,0,NULL); assert(!strcmp(app.model.path,folder));
     files_open_document(&app,"/zip64.zip"); files_test_wait(&app);
     assert(app.model.count==1 && find("SETUP.EXE")>=0);
-    files_destroy(&app); fake_assert_clean(); puts("PASS XF-6 ZIP UI, navigation, extraction and refusals"); return 0;
+    /* Installer takeover is observed by both item opening and --open/Start Documents. */
+    assert(!files_navigate(&app,folder));
+    assert(!fm_registry_set(".zip","","WinRAR.ZIP"));
+    assert(!fm_registry_set("WinRAR.ZIP","","Archivio WinRAR ZIP"));
+    assert(!fm_registry_set("WinRAR.ZIP\\shell\\open\\command","","\"C:\\Program Files\\WinRAR\\WinRAR.exe\" \"%1\""));
+    app.shell_open=external_open;
+    event(DU_EV_OPEN,107,find("installer.zip"),NULL); assert(launches==1 && !strcmp(app.model.path,folder));
+    files_open_document(&app,"/installer.zip"); assert(launches==2);
+    app.shell_open=NULL;
+    /* Explicit context choice still opens the built-in namespace. */
+    fm_select_name(&app.model,"installer.zip",0);
+    event(DU_EV_CONTEXT,107,find("installer.zip"),NULL);
+    int compressed=0; for (unsigned i=0;i<app.popup_count;i++) if(app.popup[i].id==7465) compressed=1;
+    assert(compressed); frame("zip-thirdparty-menu"); du_menu_close(&ui);
+    event(DU_EV_ACTIVATE,7465,0,NULL); files_test_wait(&app); assert(fm_is_namespace(app.model.path));
+    assert(!files_navigate(&app,folder));
+    fm_select_name(&app.model,"installer.zip",0);
+    event(DU_EV_ACTIVATE,FILES_OPEN_WITH,0,NULL);
+    assert(du_dialog_id(&ui)==242);
+    struct du_widget *list=&ui.dialog.items[6];
+    assert(list->count && !strcmp(list->items[0].text[0],_("Compressed (zipped) Folders")));
+    struct du_event choice={.type=DU_EV_SELECT,.id=list->id,.index=0};
+    ui.dialog.changed(&ui,&choice,ui.dialog.sheet_ctx);
+    assert(!strcmp(ui.dialog.items[3].text,_("Compressed (zipped) Folders")));
+    frame("zip-open-with");
+    ui.dialog.items[4].value=1;
+    assert(!ui.dialog.accept(&ui,0,ui.dialog.accept_ctx));
+    du_dialog_close(&ui); files_test_wait(&app); assert(fm_is_namespace(app.model.path));
+    char cls[64]; assert(!fm_registry_get(".zip","",cls,sizeof(cls)) && !strcmp(cls,"CompressedFolder"));
+    files_destroy(&app); fm_registry_exchange=NULL; wr_destroy(&registry); fake_assert_clean(); puts("PASS XF-6 ZIP UI, navigation, extraction and refusals"); return 0;
 }
