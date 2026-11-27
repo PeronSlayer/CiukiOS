@@ -110,9 +110,11 @@ int gpuhist_s3v_dma_open(drm_device_t *d, const struct dri1_dma_platform *p,
         c->sarea_bytes != sizeof(drm_s3v_sarea_t)) return -EINVAL;
     int e = dri1_dma_open(d, p, c);
     if (e) return e;
+    /* Even rejected INIT may retain allocations if the cleanup provider
+     * fails. Keep the same family close authority available for retry. */
+    gpuhist_s3v_active_dma = d;
     e = init_valid(d, init);
     if (!e) {
-        gpuhist_s3v_active_dma = d;
         e = dri1_dma_begin(d, 1); /* initialization is the display owner's */
         if (!e) {
             drm_file_t priv = {.dev = d};
@@ -185,7 +187,13 @@ static int dma_command(drm_device_t *d, struct file *f, void *client)
     if (!e) e = p->copy_to(p->ctx, client, &original, sizeof(original));
     if (e) {
         /* Output failure cannot strand a grant the caller cannot use. No
-         * send+grant combinations enter this path. */
+         * send+grant combinations enter this path. A partially returned ID
+         * may already be associated with a client staging alias. Revoke
+         * before recycling; on failure retain EVERY grant for cleanup. */
+        if (r.granted_count) {
+            int revoke_error = dri1_dma_revoke(d, d->owner);
+            if (revoke_error) return revoke_error;
+        }
         for (int i = 0; i < r.granted_count; ++i) d->buffers[indices[i]].owner = 0;
     }
     return e;
@@ -225,8 +233,8 @@ int gpuhist_s3v_dma_close(drm_device_t *d)
 {
     if (!d || d != gpuhist_s3v_active_dma || !d->platform) return -EINVAL;
     if (d->server) return -EBUSY; /* retain original module state with its live server */
-    int e = d->platform->idle(d->platform->ctx);
-    if (e) { d->quarantined = true; return e < 0 ? e : -EIO; }
+    int e = dri1_dma_quiesce(d);
+    if (e) return e;
     /* Cancel the original deferred task before destroying its context. */
     d->task.routine = NULL;
     dri1_dma_complete(d);

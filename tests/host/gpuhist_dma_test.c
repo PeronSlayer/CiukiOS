@@ -21,7 +21,10 @@ struct model {
     struct allocation allocations[80];
     unsigned attempts, fail_at, live, copies, copy_fault, outputs, output_fault;
     uint32_t next_bus, wp, rp;
-    unsigned writes, reads, verifies, delays, ports, logs;
+    unsigned writes, reads, verifies, delays, ports, logs, publications, idles, revokes;
+    unsigned revoke_owner, idle_fault_at;
+    int publish_error, revoke_error;
+    bool revoke_publish;
     unsigned offsets[64];
     uint32_t values[64];
     uint64_t now;
@@ -109,6 +112,7 @@ static int write32(void *ctx, unsigned off, uint32_t value)
 {
     struct model *m = ctx;
     assert(m->alive && m->writes < 64);
+    assert(m->publications); /* No register write before DMA visibility. */
     m->offsets[m->writes] = off;
     m->values[m->writes++] = value;
     if (m->write_fault) return -EIO;
@@ -122,7 +126,30 @@ static int port_read(void *ctx, uint16_t port, uint8_t *value)
 { struct model *m = ctx; assert(port == 0x3d5); ++m->ports; *value = 0x20; return 0; }
 static int port_write(void *ctx, uint16_t port, uint8_t value)
 { struct model *m = ctx; assert(port == 0x3d4 || port == 0x3d5); (void)value; ++m->ports; return 0; }
-static int idle(void *ctx) { return ((struct model *)ctx)->hold ? -EBUSY : 0; }
+static int idle(void *ctx)
+{
+    struct model *m = ctx;
+    ++m->idles;
+    return m->hold || m->idles == m->idle_fault_at ? -EBUSY : 0;
+}
+static int revoke(void *ctx, unsigned owner)
+{
+    struct model *m = ctx;
+    ++m->revokes;
+    m->revoke_owner = owner;
+    if (!owner) assert(device.closing && !device.drained && m->idles);
+    return m->revoke_error;
+}
+static int publish(void *ctx, const void *kernel, uint32_t bus, unsigned bytes)
+{
+    struct model *m = ctx;
+    assert(m->verifies && !m->writes && bytes == sizeof(packet));
+    assert(kernel == device.buffers[0].address && bus == device.buffers[0].bus_address);
+    assert(!memcmp(kernel, packet, sizeof(packet))); /* Verified COPY, not staging. */
+    ++m->publications;
+    if (m->revoke_publish) m->alive = false;
+    return m->publish_error;
+}
 static void module_log(void *ctx, const char *format, va_list ap)
 {
     struct model *m = ctx;
@@ -160,7 +187,8 @@ static struct dri1_dma_platform platform(struct model *m)
     return (struct dri1_dma_platform){.ctx = m, .live = live, .context = context, .alloc = allocate,
         .free = deallocate, .copy_from = copy_from, .copy_to = copy_to,
         .now_us = now, .delay_us = delay, .read32 = read32, .write32 = write32,
-        .port_read8 = port_read, .port_write8 = port_write, .log = module_log, .idle = idle, .verify = verify};
+        .port_read8 = port_read, .port_write8 = port_write, .log = module_log, .idle = idle, .verify = verify,
+        .publish = publish, .revoke = revoke};
 }
 static struct dri1_dma_config config(void)
 {
@@ -231,7 +259,7 @@ static void dispatch(void)
     memcpy(staging, packet, sizeof(packet));
     m.mutate = true;
     assert(send(9, 0, sizeof(packet)) == 0);
-    assert(m.verifies == 1 && m.writes == 6);
+    assert(m.verifies == 1 && m.publications == 1 && m.writes == 6);
     assert(!memcmp(packet, device.buffers[0].address, sizeof(packet)));
     const unsigned offsets[] = {0x850c, 0x850c, 0x8590, 0x8594, 0x8598, 0x8594};
     const uint32_t values[] = {2, 0, device.buffers[0].bus_address | 2u, 0, 0, sizeof(packet) | 0x10000u};
@@ -245,6 +273,7 @@ static void dispatch(void)
     assert(gpuhist_s3v_dma_command(&device, 9, 1, NULL) == 0 && m.ports == 4);
     memset(device.buffers[0].staging, 0xab, 65536);
     assert(gpuhist_s3v_dma_reclaim(&device, 9) == 0);
+    assert(m.revokes == 1 && m.revoke_owner == 9);
     assert(!device.buffers[0].owner && !device.buffers[1].owner);
     assert(grant(10, 2, indices, sizes) == 2 && indices[0] == 0);
     const uint32_t *fresh = dri1_dma_staging(&device, 10, 0);
@@ -303,6 +332,7 @@ static void refusals(void)
         start(&m, &p);
         m.output_fault = fault;
         assert(grant(9, 2, indices, sizes) == -EFAULT);
+        assert(m.revokes == 1 && m.revoke_owner == 9);
         assert(!device.buffers[0].owner && !device.buffers[1].owner);
         m.output_fault = 0;
         assert(grant(10, 2, indices, sizes) == 2);
@@ -359,11 +389,116 @@ static void allocations(void)
     drm_s3v_init_t i = init_record();
     p.verify = NULL;
     assert(gpuhist_s3v_dma_open(&device, &p, &c, &i) == -EINVAL && !m.attempts);
+    p.verify = verify; p.publish = NULL;
+    assert(gpuhist_s3v_dma_open(&device, &p, &c, &i) == -EINVAL && !m.attempts);
+    p.publish = publish; p.revoke = NULL;
+    assert(gpuhist_s3v_dma_open(&device, &p, &c, &i) == -EINVAL && !m.attempts);
+    p.revoke = revoke;
     p.verify = verify; c.sarea_offset = 8190;
     assert(gpuhist_s3v_dma_open(&device, &p, &c, &i) == -EINVAL && !m.attempts);
     c = config(); i.mmio_offset++;
     assert(gpuhist_s3v_dma_open(&device, &p, &c, &i) == -EINVAL && !m.live && !m.writes);
-    puts("Shared DRI1 DMA: all 35 constructor allocation failures, required verifier and SAREA/MMIO admission cleanup PASS");
+    puts("Shared DRI1 DMA: all 35 constructor allocation failures, mandatory verifier/publication/revoke and SAREA/MMIO admission cleanup PASS");
+}
+static void publication_and_lifetime(void)
+{
+    struct model m;
+    struct dri1_dma_platform p;
+    int indices[16], sizes[16];
+    for (unsigned kind = 0; kind < 3; ++kind) {
+        start(&m, &p);
+        assert(grant(9, 1, indices, sizes) == 1);
+        memcpy(device.buffers[0].staging, packet, sizeof(packet));
+        m.publish_error = kind == 0 ? -EIO : kind == 1 ? 7 : 0;
+        m.revoke_publish = kind == 2;
+        assert(send(9, 0, sizeof(packet)) == (kind == 2 ? -EACCES : -EIO));
+        assert(m.publications == 1 && m.verifies == 1 && !m.writes && m.live == 35);
+        assert(device.buffers[0].owner == 9 && device.dev_private);
+        assert(!device.buffers[0].pending && !device.dma->this_buffer);
+        assert(send(9, 0, sizeof(packet)) < 0 && m.publications == 1);
+        finish(&m);
+    }
+    for (unsigned kind = 0; kind < 3; ++kind) {
+        start(&m, &p);
+        assert(grant(9, 1, indices, sizes) == 1);
+        memcpy(device.buffers[0].staging, packet, sizeof(packet));
+        assert(!send(9, 0, sizeof(packet)));
+        assert(device.buffers[0].pending && device.dma->this_buffer == &device.buffers[0]);
+        m.hold = kind == 0;
+        m.revoke_error = kind == 1 ? -EIO : kind == 2 ? 7 : 0;
+        assert(gpuhist_s3v_dma_reclaim(&device, 9) == (kind == 0 ? -EBUSY : -EIO));
+        assert(m.revokes == (kind == 0 ? 0u : 1u)); /* idle MUST precede revoke */
+        assert(m.live == 35 && device.dev_private && device.quarantined);
+        assert(device.buffers[0].pending && device.dma->this_buffer == &device.buffers[0]);
+        assert(device.buffers[0].owner == 9);
+        assert(!memcmp(device.buffers[0].staging, packet, sizeof(packet)));
+        assert(!memcmp(device.buffers[0].address, packet, sizeof(packet)));
+        assert(grant(10, 1, indices, sizes) < 0);
+        m.hold = false; m.revoke_error = 0; m.alive = false;
+        assert(!gpuhist_s3v_dma_reclaim(&device, 9)); /* cleanup authority after revoke */
+        assert(!device.buffers[0].owner && !device.buffers[0].pending && !device.dma->this_buffer);
+        for (unsigned j = 0; j < device.buffer_bytes / 4; ++j) {
+            assert(!((uint32_t *)device.buffers[0].staging)[j]);
+            assert(!((uint32_t *)device.buffers[0].address)[j]);
+        }
+        finish(&m);
+    }
+    for (unsigned fault = 1; fault <= 3; ++fault) {
+        start(&m, &p);
+        m.output_fault = fault; m.revoke_error = -EIO;
+        assert(grant(9, 2, indices, sizes) == -EIO);
+        assert(m.revokes == 1 && m.revoke_owner == 9 && device.quarantined);
+        assert(device.buffers[0].owner == 9 && device.buffers[1].owner == 9);
+        assert(m.live == 35 && !m.writes && grant(10, 1, indices, sizes) < 0);
+        m.revoke_error = 0; m.alive = false;
+        assert(!gpuhist_s3v_dma_reclaim(&device, 9));
+        assert(!device.buffers[0].owner && !device.buffers[1].owner);
+        finish(&m);
+    }
+    start(&m, &p);
+    assert(grant(9, 1, indices, sizes) == 1);
+    void *private_state = device.dev_private;
+    m.revoke_error = -EIO;
+    assert(gpuhist_s3v_dma_close(&device) == -EIO);
+    assert(m.idles == 1 && m.revokes == 1 && m.revoke_owner == 0);
+    assert(device.closing && !device.drained && device.quarantined && m.live == 35);
+    assert(device.dev_private == private_state && device.buffers[0].owner == 9);
+    assert(grant(10, 1, indices, sizes) < 0);
+    m.revoke_error = 0; m.hold = true;
+    assert(gpuhist_s3v_dma_close(&device) == -EBUSY && m.revokes == 1);
+    assert(device.dev_private == private_state && m.live == 35);
+    m.hold = false; m.alive = false;
+    /* A second idle call after destroying private_state would fail. There
+     * is exactly one stable drain while admission remains closed. */
+    m.idle_fault_at = m.idles + 2;
+    unsigned before = m.idles;
+    finish(&m);
+    assert(m.idles == before + 1 && m.revokes == 2);
+    start(&m, &p);
+    /* Also cover direct core close: it must not poison a live family when
+     * refusing dev_private, or destroy it before a successful drain. */
+    assert(dri1_dma_close(&device) == -EBUSY && !device.closing && !m.idles && !m.revokes);
+    assert(!dri1_dma_quiesce(&device) && device.closing && device.drained);
+    assert(dri1_dma_begin(&device, 9) == -EACCES);
+    assert(!dri1_dma_staging(&device, 9, 0) && !dri1_dma_sarea(&device));
+    before = m.idles;
+    m.idle_fault_at = before + 1; /* stable proof is not repeated */
+    finish(&m);
+    assert(m.idles == before && m.revokes == 1);
+    for (unsigned kind = 0; kind < 2; ++kind) {
+        m = (struct model){.alive = true, .next_bus = 0x1000000, .revoke_error = -EIO,
+            .fail_at = kind ? 35 : 0};
+        p = platform(&m);
+        struct dri1_dma_config c = config();
+        drm_s3v_init_t i = init_record();
+        if (!kind) ++i.mmio_offset;
+        assert(gpuhist_s3v_dma_open(&device, &p, &c, &i) == (kind ? -ENOMEM : -EINVAL));
+        assert(m.live == 34 && !device.dev_private && device.closing && device.platform);
+        assert(gpuhist_s3v_dma_open(&other, &p, &c, &i) == -EBUSY);
+        m.revoke_error = 0; m.alive = false;
+        finish(&m); /* Rejected INIT must retain a reachable family close. */
+    }
+    puts("Shared DMA publication/lifetime: exact verified extent before writes, callback failure/revoke, idle-before-alias-revoke, retained reclaim/grant/close, post-generation cleanup and single stable final drain PASS");
 }
 static void state_verifier(void)
 {
@@ -411,5 +546,6 @@ int main(void)
     refusals();
     faults();
     allocations();
+    publication_and_lifetime();
     return 0;
 }

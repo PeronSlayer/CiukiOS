@@ -43,10 +43,14 @@ static void log_message(void *ctx, const char *format, va_list ap) { (void)ctx; 
 static int verify(void *ctx, unsigned owner, unsigned generation, const uint32_t *words,
                   unsigned count, const void *sarea, unsigned bytes)
 { (void)ctx; (void)owner; (void)generation; (void)words; (void)count; (void)sarea; (void)bytes; return -95; }
+static int publish(void *ctx, const void *kernel, uint32_t bus, unsigned bytes)
+{ (void)ctx; (void)kernel; (void)bus; (void)bytes; assert(!"DDX setup must not publish DMA"); return -5; }
+static int revoke_dma(void *ctx, unsigned owner)
+{ (void)ctx; assert(!owner); revokes++; return revoke_error ? -5 : 0; }
 static const struct dri1_dma_platform platform = {.live=live, .alloc=allocate, .free=release,
     .context=context,
     .copy_from=copy, .copy_to=copy, .now_us=now, .delay_us=delay,
-    .read32=read32, .write32=write32, .idle=idle, .verify=verify,
+    .read32=read32, .write32=write32, .idle=idle, .verify=verify, .publish=publish, .revoke=revoke_dma,
     .port_read8=port_read, .port_write8=port_write, .log=log_message};
 struct drm_device *backend_device_open(unsigned private_offset)
 {

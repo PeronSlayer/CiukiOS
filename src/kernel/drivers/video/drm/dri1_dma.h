@@ -59,8 +59,9 @@ struct dri1_dma_platform {
     /* Validate an original DRM hardware context for this authenticated file
      * owner. Process/file ownership and the HW context are distinct IDs. */
     int (*context)(void *, unsigned owner, int hardware_context);
-    /* DMA: physically contiguous, aligned, 32-bit bus extent; non-DMA: bus
-     * ignored. On failure return NULL, with no retained allocation. */
+    /* DMA: coherent, physically contiguous, aligned, 32-bit bus extent;
+     * CPU access remains valid until free. Non-DMA: bus ignored. On failure
+     * return NULL, with no retained allocation. */
     void *(*alloc)(void *, size_t bytes, unsigned alignment, bool dma, uint32_t *bus);
     void (*free)(void *, void *, size_t bytes, bool dma);
     int (*copy_from)(void *, void *kernel, const void *client, size_t bytes);
@@ -80,6 +81,16 @@ struct dri1_dma_platform {
      * Required, no permissive default. Never retains either pointer. */
     int (*verify)(void *, unsigned owner, unsigned generation,
                   const uint32_t *, unsigned words, const void *sarea, unsigned bytes);
+    /* Publish CPU stores to this exact retained DMA extent before any
+     * device register write. Includes the platform's required ordering/
+     * cache maintenance even for coherent allocations. No MMIO or submit;
+     * bounded, no pointer retention, no success default. */
+    int (*publish)(void *, const void *kernel, uint32_t bus, unsigned bytes);
+    /* Revoke EVERY client alias belonging to this authenticated file owner;
+     * zero means all clients (including SAREA/staging aliases). Idempotent,
+     * bounded, works after generation loss using cleanup authority. A
+     * failure may have revoked some aliases: it never permits reuse/free. */
+    int (*revoke)(void *, unsigned owner);
 };
 
 typedef struct drm_device {
@@ -92,7 +103,7 @@ typedef struct drm_device {
     unsigned generation, owner, buffer_count, buffer_bytes;
     unsigned sarea_offset, sarea_bytes, polls;
     int error;
-    bool quarantined, touched;
+    bool quarantined, touched, closing, drained;
     uint64_t start_us;
     drm_device_dma_t dma_store;
     drm_buf_t buffers[DRI1_DMA_MAX_BUFFERS + 1];
@@ -112,6 +123,11 @@ int dri1_dma_open(drm_device_t *, const struct dri1_dma_platform *, const struct
 /* Close refuses to free ANY allocation until idle is proved. Retry after
  * quarantine with the same record/provider; success clears the record. */
 int dri1_dma_close(drm_device_t *);
+/* Stop admission, prove idle, revoke all client aliases. Failure retains
+ * every allocation for retry; success is stable because admission is shut.
+ * Families call this BEFORE destroying original dev_private. */
+int dri1_dma_quiesce(drm_device_t *);
+int dri1_dma_revoke(drm_device_t *, unsigned owner);
 int dri1_dma_reclaim(drm_device_t *, unsigned owner);
 int dri1_dma_begin(drm_device_t *, unsigned owner);
 int dri1_dma_fault(drm_device_t *, int);

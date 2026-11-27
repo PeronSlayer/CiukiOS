@@ -268,7 +268,7 @@ definitions, not the SiS300 grammar.
 
 | Family | Recovered / verified here | Still partial or absent |
 | --- | --- | --- |
-| ViRGE | Original Mesa release; historical DRM and complete DDX directory; all 14 client units plus complete matching core link; bounded staging/error rollback; explicit original SAREA field conversion; whole three-unit DRI host provider and shared native GLX/window/protocol services; actual 28-import shared DMA/SAREA adapter and kernel context/file ownership; whole original DRI DDX host/target binding with eight GLX templates, all 17 setup allocation failures, exact retained DMA INIT, staging-only buffer views, PCI-owner error handling and busy/revoke/lower-cleanup retention; colour primitive model and copied colour-state stream validator bound to the original DMA host gate; author-only notices accepted by the owner in Round 9 | SAREA synchronization and incompatible-layout admission; target/WGL packaging, production DDX and physical BO/MMIO/registry owner binding, full D5 state/resource verifier and owner/revoke/hang integration; textures/depth/other states; board evidence |
+| ViRGE | Original Mesa release; historical DRM and complete DDX directory; all 14 client units plus complete matching core link; bounded staging/error rollback; explicit original SAREA field conversion; whole three-unit DRI host provider and shared native GLX/window/protocol services; actual 28-import shared DMA/SAREA adapter and kernel context/file ownership; whole original DRI DDX host/target binding with eight GLX templates, all 17 setup allocation failures, exact retained DMA INIT, staging-only buffer views, PCI-owner error handling and busy/revoke/lower-cleanup retention; mandatory verified-DMA publication, idle-before-alias-revoke reclaim, retained grant rollback and one stable final drain with retryable rejected-INIT cleanup; colour primitive model and copied colour-state stream validator bound to the original DMA host gate; author-only notices accepted by the owner in Round 9 | SAREA synchronization and incompatible-layout admission; target/WGL packaging, production DDX and physical BO/MMIO/registry owner binding, full D5 state/resource verifier and owner/revoke/hang integration; textures/depth/other states; board evidence |
 | Trio3D/2X | Existing 2D path and bounded source search | Exact 3D engine/source coverage; no model triangle or runtime admission |
 | NV03 Riva 128 | Utah release names, upload date, primary architecture/status records; exact Debian 0.0-cvs-20010702-3 inventory/path | Archive/CVS bytes, SHA-256, file licences, matching Mesa core, renderer and entire platform port |
 | Trident | Original Mesa release, historical DRM skeleton and whole DDX/server source; all five client units and matching core link; the same complete DRI host provider, actual 28-import DMA/SAREA device adapter and guarded native teardown as ViRGE; original HIDE_X_CONTEXT swaps and three setup OOM rollbacks; complete original DRI DDX host/target-object binding with immutable version/exact register descriptors, native deferred loader startup, all fifteen setup OOM paths and retained DDX visual/info lifetime; i1/XP application colour triangles/quads; bounded Mesa CPU fallback for primitive/state/texture/depth paths; independent kernel decoder of both copied colour grammars with owned-surface/clip/vertex checks | Hardware texture/depth, other Blade encodings, target/WGL packaging, production DDX and physical BO/MMIO/registry owner binding, full verifier/owner/revoke/hang integration and exact-chip evidence |
@@ -1033,6 +1033,37 @@ production object, be compiled by `tests/host/test_gpuhist.py`, and this
 document must keep stating that it is not linked or registered by the
 production build. The family's admission removes the entry when the complete
 D5 verifier and its owner are built.
+
+## Round 12 continuation: DMA publication and alias lifetime
+
+Research before implementation (2026-11-27): Linux's
+[DMA mapping guide](https://docs.kernel.org/6.1/core-api/dma-api-howto.html)
+requires ordering even for coherent DMA allocations. Its
+[buffer sharing documentation](https://www.kernel.org/doc/html/v6.1/driver-api/dma-buf.html)
+separates CPU visibility, completion and mapping lifetime. The retained
+[original ViRGE DMA unit](https://github.com/freedesktop-unofficial-mirror/mesa__drm/blob/b41983cae938f50772f2aabed6a3502101505b96/linux/s3v_dma.c)
+publishes the bus address and write pointer after preparing a buffer. The
+online pinned source request failed; the retained manifest-checked unit was
+inspected. The Resource Kit's `wrkc27_2.htm` Hardware Resources/Display
+sections describe resource diagnostics, not DMA ordering or revocation.
+
+Decision: the private shared DMA platform must supply coherent DMA storage,
+an explicit bounded publication service for the exact verified extent, and
+an idempotent alias-revoke service for an authenticated file owner (zero
+means all clients). Publication precedes every original dispatch write and
+is followed by a generation check. Reclaim proves idle, then revokes that
+owner's aliases before scrubbing or transferring any buffer. Failed grant
+outputs revoke the recipient's aliases before recycling their grants.
+Failed idle/revoke/publication retains resources and closes admission.
+Final close stops admission and obtains one idle/revoke proof before the
+original module's private state is destroyed; a second fallible drain after
+that destruction must not partially tear down the device. Cleanup remains
+possible after generation loss. These are required provider obligations,
+not default-success callbacks or a new DMA core.
+
+The production holds on `historical/s3v_dma.c` and `drm/dri1_dma.c` remain.
+Actual physical-owner publication/revoke providers, synchronized client
+SAREA conversion, full D5 verification and 2D hand-back are still required.
 
 ## Round 12: copied ViRGE and Trident command verification
 

@@ -17,6 +17,7 @@ int dri1_dma_live(drm_device_t *d)
     if (!d || !d->platform) return -EINVAL;
     if (d->error) return d->error;
     if (d->quarantined) return -EIO;
+    if (d->closing) return -EACCES;
     int e = d->platform->live(d->platform->ctx, d->generation);
     return e ? dri1_dma_fault(d, e) : 0;
 }
@@ -37,7 +38,7 @@ int dri1_dma_open(drm_device_t *d, const struct dri1_dma_platform *p, const stru
 {
     if (!d || d->platform || !p || !c || !p->live || !p->alloc || !p->free ||
         !p->copy_from || !p->copy_to || !p->now_us || !p->delay_us ||
-        !p->read32 || !p->write32 || !p->idle || !p->verify || !c->generation ||
+        !p->read32 || !p->write32 || !p->idle || !p->verify || !p->publish || !p->revoke || !c->generation ||
         !c->buffers || c->buffers > DRI1_DMA_MAX_BUFFERS ||
         (c->bytes != 4096 && c->bytes != DRI1_DMA_MAX_BYTES) ||
         c->sarea_offset < sizeof(dri1_hw_lock) || (c->sarea_offset & 3u) ||
@@ -100,14 +101,35 @@ int dri1_dma_open(drm_device_t *d, const struct dri1_dma_platform *p, const stru
     return 0;
 }
 
+int dri1_dma_revoke(drm_device_t *d, unsigned owner)
+{
+    if (!d || !d->platform) return -EINVAL;
+    int e = d->platform->revoke(d->platform->ctx, owner);
+    if (e) { d->quarantined = true; return e < 0 ? e : -EIO; }
+    return 0;
+}
+
+int dri1_dma_quiesce(drm_device_t *d)
+{
+    if (!d || !d->platform) return -EINVAL;
+    if (d->server) return -EBUSY;
+    d->closing = true;
+    if (d->drained) return 0;
+    int e = d->platform->idle(d->platform->ctx);
+    if (e) { d->quarantined = true; return e < 0 ? e : -EIO; }
+    e = dri1_dma_revoke(d, 0);
+    if (!e) d->drained = true;
+    return e;
+}
+
 int dri1_dma_close(drm_device_t *d)
 {
     if (!d || !d->platform) return -EINVAL;
     if (d->server) return -EBUSY;
-    int e = d->touched ? d->platform->idle(d->platform->ctx) : 0;
-    if (e) { d->quarantined = true; return e < 0 ? e : -EIO; }
-    /* The family destroys dev_private after this same idle proof. */
+    /* A direct core-close cannot destroy a family's private record. */
     if (d->dev_private) return -EBUSY;
+    int e = dri1_dma_quiesce(d);
+    if (e) return e;
     release(d);
     return 0;
 }
@@ -128,6 +150,8 @@ int dri1_dma_reclaim(drm_device_t *d, unsigned owner)
     if (!d || !d->platform || !owner) return -EINVAL;
     int e = d->platform->idle(d->platform->ctx);
     if (e) { d->quarantined = true; return e < 0 ? e : -EIO; }
+    e = dri1_dma_revoke(d, owner);
+    if (e) return e;
     dri1_dma_complete(d);
     d->task.routine = NULL;
     for (unsigned i = 0; i < d->buffer_count; ++i) {
@@ -188,7 +212,13 @@ int dri1_dma_prepare(drm_device_t *d, unsigned index, unsigned bytes)
                             (unsigned char *)d->maps[0].handle + d->sarea_offset, d->sarea_bytes);
     if (!e) e = p->verify(p->ctx, d->owner, d->generation, copy, bytes / 4, sarea, d->sarea_bytes);
     if (!e) e = dri1_dma_live(d); /* verification may sleep/revoke */
-    if (!e) memcpy(d->buffers[index].address, copy, bytes);
+    if (!e) {
+        drm_buf_t *b = &d->buffers[index];
+        memcpy(b->address, copy, bytes);
+        e = p->publish(p->ctx, b->address, b->bus_address, bytes);
+        if (e) { d->quarantined = true; e = dri1_dma_fault(d, e); }
+        if (!e) e = dri1_dma_live(d); /* publication may sleep/revoke too */
+    }
     p->free(p->ctx, copy, bytes + d->sarea_bytes, false);
     return e;
 }

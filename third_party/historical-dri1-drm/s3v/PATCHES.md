@@ -12,7 +12,7 @@ The checked temporary build view makes these platform/security adaptations:
    dispatch, lock, polling and cleanup functions and register order.
 2. Compile the original external `inline` status helper as an ordinary external
    C definition. Localize all original module globals/helpers after compilation;
-   export only the four private `gpuhist_s3v_dma_*` entry points. No standalone
+   export only the five private `gpuhist_s3v_dma_*` entry points. No standalone
    compilation duplicates the included `.c` unit; `nm` checks both compositions.
 3. Replace FIFO spins and timer sleeps by the shared deadline/poll budget.
    Propagate ignored semaphore failures; leave wait loops on a latched fault.
@@ -56,3 +56,16 @@ state. The existing owner still closes the original module after server
 unbind. The generated upstream DMA view is unchanged. The recipe exposes
 the additional `gpuhist_s3v_dma_server_command` symbol, permits the kernel's
 memcmp import and retains its nm localization/duplicate/import checks.
+
+The following Round 12 continuation leaves the original inclusion/view
+unchanged too. The shared DMA service requires coherent allocations and an
+explicit provider publication barrier for the verified copied extent, then
+rechecks generation before entering the original dispatch. Shared reclaim
+requires idle and per-owner alias revocation before scrubbing/recycling.
+Partial grant-output failures likewise revoke before rollback and retain
+all grants on failure. Final family close shuts admission, proves idle and
+revokes every alias before destroying original module state. The shared
+core consumes that stable proof without a second fallible drain. A rejected
+INIT retains the same reachable family close authority if cleanup fails.
+These are private owner-service obligations; no default-success provider,
+new DMA core, client ABI or production registration is added.

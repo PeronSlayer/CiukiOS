@@ -345,10 +345,12 @@ class HistoricalGPU(unittest.TestCase):
         subprocess.run([str(binary)], check=True)
         target = out / 'dma-target'
         target.mkdir()
-        flags = runpy.run_path(str(ROOT / 'scripts/build_kernel.py'))['CFLAGS']
-        recipe['build'](target, flags, target=True)
+        kernel = runpy.run_path(str(ROOT / 'scripts/build_kernel.py'))
+        for obj in recipe['build'](target, kernel['CFLAGS'], target=True):
+            assembly = subprocess.check_output(['objdump', '-d', '--no-show-raw-insn', str(obj)], text=True)
+            self.assertEqual(kernel['audit_disassembly'](assembly, {}), [], obj)
         print('Complete original s3v DMA + shared DRI1 ownership: ASan/UBSan, '
-              'client/kernel nm collision check and canonical i686 objects PASS; runtime admission OPEN', flush=True)
+              'client/kernel nm collision check and canonical i686/no-FPU objects PASS; runtime admission OPEN', flush=True)
 
     def check_module(self, out, mesa, family, module):
         header = out / (family + '-namespace.h')
