@@ -902,3 +902,55 @@ oracle. Signature policy, catalog verification, exact printer DDI checks,
 privileged publication and user/session-bound execution remain separate gates.
 Tests using authored exports cannot establish that real original printer
 drivers are supported. No rights, system memory limits or loader policy change.
+
+## Round 2 continuation: persistent immutable package generations
+
+Research before implementation: Resource Kit chapter 11 (Printer Drivers and
+Remote Installation) and chapter 27 (Signature Checking), Microsoft Q203604
+and Q142667, Samba's classical printing guide, and Novell's Client 32 printing
+article were rechecked. Q203604 separates copying files, registering the driver
+and adding the printer. The next persistence component retains that separation:
+a content-addressed package directory is not a registered or usable printer.
+Wine's current winspool and Microsoft's current AddPrinterDriver documentation
+are useful comparisons, but their NT registry and privilege behavior are not
+independent Windows 98 registry oracles.
+
+The [fsync documentation](https://man7.org/linux/man-pages/man2/fsync.2.html)
+requires the containing directory to be flushed for durable namespace changes;
+[rename](https://man7.org/linux/man-pages/man2/rename.2.html) can replace an
+existing empty directory. Repository `syscalls_file.c` and
+`posixpath.c:rename_commit` were checked: native rename also has replacement
+paths. Decision: require one exclusive, trusted service writer over an already
+verified protected local root; explicitly inspect an existing generation and
+refuse corrupt/empty/conflicting entries instead of renaming over them. No
+claim of safety against a hostile writer to that root is made. The future
+broker owns this serialization and kernel role/subject/session/consent binding;
+this private storage helper does not grant any of those rights.
+
+Use portable versioned, checksummed records with explicit little-endian fields
+and bounded strings, never serialized C padding. Retain the complete metadata,
+optional media binding and manifest. Create an exclusive nonce attempt with a
+durable intent before copying files. Flush and re-read every copied byte into
+an immutable package, then publish the entire generation with one rename and
+flush its parent. Check cancellation before rename; after it, report a visible
+but durability-uncertain result on a flush failure and never claim rollback.
+This is a package-publication fence only; registry, queue, System projection,
+references and the full printer commit journal remain separate P6 work.
+
+At exclusive service startup, recover only recognized unpublished attempts
+with valid intents and a fully validated namespace. Preserve corrupt/partial
+records, links and unexpected files for repair without deleting their contents.
+Deletion is idempotent; published generations are never garbage-collected by
+this helper. Reopening a generation validates its record, exact file set,
+metadata binding, every hash and binary structure anew, and confers no saved
+trust or execution verdict. Original printer DDI and period registry/original
+HP/PostScript qualification remain required.
+
+The accepted broker exception also requires the store path itself to resist
+ordinary client mutation. Repository comparison found `/System/PrintDrivers`
+would inherit PROGRAM, allowing Administrator writes. Use the existing SEALED
+policy (all subjects may read; only SYSTEM may mutate), as for `/System/Drivers`.
+Anchor protection and resolved labels apply to both descendants and 8.3 aliases.
+This uses the approved CiukiOS role contract, not a claim that Windows 98 had
+XP account isolation. It provides a path boundary only: the future SYSTEM broker
+still needs its narrow operation, validation, consent and session checks.

@@ -19,7 +19,9 @@
 #include "../../../apps/libprint/pointprint_stage.h"
 #include "../../../apps/libprint/pointprint_inf.h"
 #include "../../../apps/libprint/pointprint_package.h"
+#include "../../../apps/libprint/pointprint_store.h"
 #include <fcntl.h>
+#include <sys/stat.h>
 
 static uint32_t source_clock=100;
 uint32_t fs_host_clock_ms(void) { return source_clock; }
@@ -330,6 +332,31 @@ int main(int argc,char **argv)
     CHECK(pp_package_read(package,0,0,held,source_binary_size)==(int)source_binary_size);
     CHECK(!memcmp(held,source_binary_bytes,source_binary_size));free(held);
     struct pp_binary_links links;CHECK(pp_package_link(package,NULL,NULL,&links)==-ENOENT); /* no fabricated host support */
+    /* Concrete source-descriptor -> immutable snapshot -> persistent bytes ->
+     * fresh snapshot. This scratch root grants no protected-store authority. */
+    char store_root[PP_PATH], store_dir[PP_PATH], stored_file[PP_PATH+PP_NAME];
+    CHECK(snprintf(store_root,sizeof(store_root),"%s/store",temp)<(int)sizeof(store_root));
+    CHECK(!mkdir(store_root,0700));
+    const struct pp_store_ops storage={NULL,source_native_now,source_native_poll};
+    struct pp_store_result receipt;
+    CHECK(!pp_store_put(store_root,nonce,package,NULL,&storage,&receipt));
+    CHECK(receipt.state==PP_STORE_DURABLE && !receipt.reused);
+    struct pp_package *loaded=NULL;CHECK(!pp_store_get(store_root,receipt.digest,&storage,&loaded));
+    held=malloc(source_binary_size);CHECK(held);
+    CHECK(pp_package_read(loaded,0,0,held,source_binary_size)==(int)source_binary_size);
+    CHECK(!memcmp(held,source_binary_bytes,source_binary_size));free(held);
+    CHECK(pp_package_link(loaded,NULL,NULL,&links)==-ENOENT);
+    pp_package_close(loaded);
+    CHECK(!pp_store_put(store_root,nonce,package,NULL,&storage,&receipt) && receipt.reused);
+    unsigned removed=99;CHECK(!pp_store_recover(store_root,&storage,&removed) && !removed);
+    static const char hex[]="0123456789abcdef";char digest_hex[65];
+    for(unsigned i=0;i<32;i++){digest_hex[2*i]=hex[receipt.digest[i]>>4];digest_hex[2*i+1]=hex[receipt.digest[i]&15];}digest_hex[64]=0;
+    CHECK(snprintf(store_dir,sizeof(store_dir),"%s/p-%s",store_root,digest_hex)<(int)sizeof(store_dir));
+    CHECK(snprintf(stored_file,sizeof(stored_file),"%s/files/authored.drv",store_dir)<(int)sizeof(stored_file));CHECK(!unlink(stored_file));
+    CHECK(snprintf(stored_file,sizeof(stored_file),"%s/files",store_dir)<(int)sizeof(stored_file));CHECK(!rmdir(stored_file));
+    CHECK(snprintf(stored_file,sizeof(stored_file),"%s/intent.pp",store_dir)<(int)sizeof(stored_file));CHECK(!unlink(stored_file));
+    CHECK(!rmdir(store_dir) && !rmdir(store_root));
+    puts("PASS native package persistence: private source descriptors, retained NE bytes, portable store generation, readback/reuse, no fabricated host support");
     pp_package_close(package);
     for(unsigned i=0;i<5;i++) {
         static const int faults[]={4,7,13,6,12},errors[]={-ETIMEDOUT,-EOPNOTSUPP,-ESTALE,-EACCES,-ECANCELED};source_fault=faults[i];

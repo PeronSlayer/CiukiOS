@@ -818,6 +818,12 @@ rendering execute as the initiating user in the ordinary Win16/PE hosts;
 SYSTEM never executes a vendor callback or inherits a network password for it.
 Ordinary registry/file routes retain their existing administrator checks.
 
+The package root `/System/PrintDrivers` uses the kernel's SEALED policy:
+clients, including Administrator, may read but cannot mutate it or its
+descendants through native, Win32 or legacy file routes. Resolved 8.3 aliases
+carry the same policy. SYSTEM publication still requires the checked broker
+operation described above; the path policy alone grants no installation.
+
 This amendment specifies the authorized path; the Point and Print report
 must distinguish its tested private components from a connected production
 broker and from end-to-end acceptance.

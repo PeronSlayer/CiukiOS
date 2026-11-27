@@ -179,6 +179,7 @@ static void layout(void)
         "/System/Win32","/System/Security","/OLDGAME",
         /* fx-ota ssh: the kernel-protected names of the remote-session regressions */
         "/System/Logs","/System/Settings","/System/Drivers",ALICE_HOME "/Settings",ALICE_HOME "/Settings/Registry",
+        "/System/PrintDrivers","/System/PrintDrivers/package",
         ADMIN_HOME,ADMIN_HOME "/Documents",BOB_HOME "/Documents","/RECYCLED"};
     for(unsigned i=0;i<sizeof(dirs)/sizeof(*dirs);i++) { int e=make_dir(dirs[i]); CHECK(!e || e==-EEXIST); }
     kernel_file("C:" ALICE_HOME "/private.txt","alice private data");
@@ -189,6 +190,7 @@ static void layout(void)
     kernel_file("C:/Documents/shared.txt","shared data");
     kernel_file("C:/System/Win32/kernel32.dll","builtin");
     kernel_file("C:/System/other.dat","machine data");
+    kernel_file("C:/System/PrintDrivers/package/driver.drv","immutable driver bytes");
     kernel_file("C:/System/Security/secret.dat","secret");
     kernel_file("C:/OLDGAME/data.dat","unowned public root data");
     kernel_file("D:/disk.txt","fixed unmanaged volume");
@@ -369,6 +371,45 @@ static void test_creator_roots(void)
     fd=sys_open(&bob,"/GAMEX/after-crash.txt",O_CREAT|O_RDWR); CHECK(fd>=0); CHECK(!sys_close(&bob,fd));
     CHECK(sys_open(&alice,"/GAMEX/after-crash.txt",O_WRONLY)==-EACCES);
     puts("H04 creator roots: Standard mkdir/create commit OWNER records, other Users read, Guest read-only, owner/admin rename transaction, open-entry EBUSY, retire, tombstone, slot reuse unowned, interrupted create/rename reconciled PASS");
+}
+static void test_printer_store(void)
+{
+    const char *driver="/System/PrintDrivers/package/driver.drv";
+    kernel_file("C:/Documents/pointprint-input.dat","input");
+    struct vfs_table kernel;struct fat_entry entry;
+    CHECK(!vfs_table_init(&vfs,&kernel,2));CHECK(!vfs_stat(&kernel,"C:/System/PrintDrivers",&entry));
+    vfs_table_destroy(&kernel);
+    char alias[128];ksnprintf(alias,sizeof(alias),"/System/%s/package/driver.drv",entry.alias);
+    struct actor *clients[]={&admin,&alice,&bob,&guest,&remote,&member};
+    for(unsigned i=0;i<sizeof(clients)/sizeof(*clients);i++) {
+        struct actor *a=clients[i];int fd=sys_open(a,driver,O_RDONLY);CHECK(fd>=0);CHECK(!sys_close(a,fd));
+        fd=sys_open(a,alias,O_RDONLY);CHECK(fd>=0);CHECK(!sys_close(a,fd));
+        CHECK(sys_open(a,driver,O_WRONLY|O_TRUNC)==-EACCES);
+        CHECK(sys_open(a,alias,O_RDWR)==-EACCES);
+        CHECK(sys_open(a,"/System/PrintDrivers/new.drv",O_CREAT|O_WRONLY)==-EACCES);
+        CHECK(sys1(a,CIUKI_SYS_UNLINK,driver,0,0)==-EACCES);
+        CHECK(sys1(a,CIUKI_SYS_MKDIR,"/System/PrintDrivers/new",0777,0)==-EACCES);
+        CHECK(sys1(a,CIUKI_SYS_RMDIR,"/System/PrintDrivers/package",0,0)==-EACCES);
+        CHECK(sys_rename(a,driver,"/Documents/stolen.drv")==-EACCES);
+        CHECK(sys_rename(a,"/Documents/pointprint-input.dat","/System/PrintDrivers/incoming.drv")==-EACCES);
+        CHECK(sys_rename(a,"/System/PrintDrivers","/System/OtherDrivers")==-EACCES);
+        CHECK(sys_info_set(a,driver,CIUKI_FILE_INFO_ATTRIBUTES,0)==-EACCES);
+        CHECK(w32(a,W32_F_OPEN,"C:/System/PrintDrivers/package/driver.drv",0x40000000u,3,NULL)==5);
+        CHECK(w32(a,W32_F_OPEN,"C:/System/PrintDrivers/new.drv",0x40000000u,2,NULL)==5);
+        CHECK(w32(a,W32_F_DELETE,"C:/System/PrintDrivers/package/driver.drv",0,0,NULL)==5);
+        struct vfs_table dos;CHECK(!vfs_table_init_subject(&vfs,&dos,2,a->p->subject));
+        as(a);
+        CHECK(vfs_open(&dos,"C:/System/PrintDrivers/package/driver.drv",VFS_WRITE,VFS_DENY_NONE,0)==-FS_EACCES);
+        CHECK(vfs_delete(&dos,"C:/System/PrintDrivers/package/driver.drv")==-FS_EACCES);
+        CHECK(vfs_rename(&dos,"C:/System/PrintDrivers/package/driver.drv","C:/Documents/stolen.drv")==-FS_EACCES);
+        vfs_table_destroy(&dos);
+    }
+    CHECK(kernel_size("C:/System/PrintDrivers/package/driver.drv")==22);
+    CHECK(kernel_exists("C:/Documents/pointprint-input.dat") && !kernel_exists("C:/System/PrintDrivers/new.drv"));
+    int fd=sys_open(&systemp,"/System/PrintDrivers/broker.drv",O_CREAT|O_WRONLY);CHECK(fd>=0);
+    CHECK(sys_rw(&systemp,fd,true,"broker",6)==6);CHECK(!sys_close(&systemp,fd));
+    CHECK(!sys1(&systemp,CIUKI_SYS_UNLINK,"/System/PrintDrivers/broker.drv",0,0));
+    puts("H04 Point and Print store: SYSTEM writes; Administrator/Standard/Guest/REMOTE native, Win32, DOS and resolved alias mutations denied PASS");
 }
 static void test_moves(void)
 {
@@ -915,6 +956,7 @@ int main(int argc,char **argv)
     test_files_profile_operations();
     test_private_recycle();
     test_profiles_native(); test_descriptions(); test_creator_roots(); test_moves(); test_unmanaged_and_guest();
+    test_printer_store();
     test_win32(); test_legacy_tables(); test_lease(); test_missing_subject(); test_remote_administrator();
     test_remote_session_member();
     test_path_check();   /* fx-instacc round 4 */
