@@ -1,18 +1,24 @@
 # Pinned Linux DRI1 modules
 
 The `via/` directory contains all three supplied VIA files from Linux stable
-v6.1.100. Original per-file notices are retained. `SHA256SUMS` records the
-original bytes, before the documented Ciuki platform changes;
-`UPSTREAM.json` identifies their upstream paths. No tarball or firmware is
-included.
+v6.1.100 and the v6.1.100 `include/drm/drm_pciids.h` (byte-identical to the
+tdfx copy; its `viadrv_PCI_IDS` gives the module's chipset families).
+Original per-file notices are retained. `SHA256SUMS` records the original
+bytes, before the documented Ciuki platform changes; `UPSTREAM.json`
+identifies their upstream paths. No tarball or firmware is included.
 
-The Ciuki branch in `via_dri1.c` currently compiles the original command
-verifier, hazard tables, PCI parser and VRAM memory manager. Linux PCI
-probing, unrestricted mapping, video DMA, AGP ring and IRQ lifecycle remain
-in the original Linux branch. They are retained source, not a claim of
-completed platform admission. See
-[the validation record](../../docs/validation/fx-mesaunichrome.md) for the
-precise boundary and pending owner-interface decision.
+`via_dri1.c` is compiled twice. The PIO port
+(`src/kernel/drivers/video/unichrome/mesa_drm.c`) compiles the original
+command verifier, hazard tables, PCI parser and VRAM memory manager for each
+client. The whole module (`src/kernel/drivers/video/unichrome/via_drm`,
+fx-viadrm) compiles the original Linux branch in full — AGP command ring,
+IRQ/vblank/events, PCI DMA blit engines, XvMC futex, lifecycle and ioctl
+table — against private Linux 6.1 service headers. Every change to the
+upstream text is listed in [`via/PATCHES.md`](via/PATCHES.md). See
+[the fx-mesaunichrome record](../../docs/validation/fx-mesaunichrome.md),
+[the fx-viadrm record](../../docs/validation/fx-viadrm.md) and
+[the module contract](../../docs/design/via-drm-complete.md). Admission of
+the ring and the interrupt line on a board remains a lead decision.
 
 The `radeon/` directory holds the Linux v4.4 DRI1 radeon module (the last
 release with the UMS/DRI1 paths) for the R100/R200 Mesa port of fx-gap61:

@@ -78,6 +78,8 @@ class SelftestTests(unittest.TestCase):
         self.assertIn('t23: 41 passed, 0 failed, 1 skipped', self.checks_out)
         self.assertIn('t23 without 3D: 39 passed, 1 failed, 2 skipped', self.checks_out)
         self.assertIn('selftest checks: 0 failures', self.checks_out)
+        # fx-kmod K2: the 3D report is the bound provider's operation, under a binding entry.
+        self.assertIn('PASS kmod report3d: the qualification report is the provider operation', self.checks_out)
         self.assertIn('KDF timing: threshold, WARN, partial sampling and deadline enforced', self.checks_out)
         self.assertIn('fx-gap61 dos.mode: payload, one-shot selector and whole-disk sector map; refusals named', self.checks_out)
         self.assertIn('fx-gap61 network.adapters: PCI vendor/device/subsystem/revision and driver of each network controller', self.checks_out)
@@ -290,7 +292,8 @@ class SelftestTests(unittest.TestCase):
         display = (ROOT / 'src/kernel/core/display.c').read_text()
         self.assertIn('(CBI_F_HW_CHECK | CBI_F_SELF_TEST)) || grants_display_pid()', display)
         savage = (ROOT / 'src/kernel/drivers/video/s3savage/savage3d_owner.c').read_text()
-        self.assertIn('return (g_boot.flags&CBI_F_SELF_TEST)!=0;', savage)
+        # fx-kmod K2: SAVAGE.CKM reads the boot record through the accessor (KM4).
+        self.assertIn('return (bootinfo_get()->flags&CBI_F_SELF_TEST)!=0;', savage)
         desktop = (ROOT / 'apps/desktop/desktop.c').read_text()
         self.assertIn('devices.boot_flags&(1u<<23)', desktop)
         self.assertIn('v->id!=0x7F000u', desktop)

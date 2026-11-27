@@ -14,6 +14,7 @@ static void mac(const unsigned char *p,size_t n,unsigned seq,unsigned char out[1
 }
 static void verify(struct peer *s,const unsigned char *p,size_t n)
 {
+    assert(!(le16(p+10)&0x10)); /* the client never requires signing */
     (void)s;if(p[4]==0x72) { assert(le16(p+10)&4);return; }
     assert(le16(p+10)&4);
     if(p[4]==0x73) { assert(!memcmp(p+14,"BSRSPYL ",8));sequence=0;return; }
@@ -63,5 +64,16 @@ int main(void)
             unsigned before=peer.commands[0];assert(smb_mkdir(&c,"dir")==-ENOTCONN&&peer.commands[0]==before);
         }
     }
-    puts("PASS CIFS signing: v1/v2 keys, optional/required, setup, sequences, fragments, signed errors, payload/sequence/signature tampering, no replay and key erasure");
+    /* Stock-client policy never requires signing from an unsigned-only peer. */
+    memset(&peer,0,sizeof(peer));peer.security=3;peer.caps=4|16;
+    assert(!smb_session_random(&c,(struct smb_io){&peer,send_bytes,recv_bytes},&path,"User","Password","Domain",0,0));
+    assert(!c.signing_bytes && !(c.flags2&4));assert(!smb_disconnect(&c));
+    /* A server requirement cannot be bypassed through an anonymous session
+     * or share-level security, which supplies no user session signing key. */
+    for(unsigned mode=10;mode<=11;mode++) {
+        memset(&peer,0,sizeof(peer));peer.security=mode;peer.caps=4|16;
+        assert(smb_session_random(&c,(struct smb_io){&peer,send_bytes,recv_bytes},&path,mode==11?"":"User","Password","Domain",0,0)==-EACCES);
+        assert(!peer.commands[0x73] && !c.signing_bytes);
+    }
+    puts("PASS CIFS signing: v1/v2 keys, optional/required/unsigned, required anonymous/share refusal, setup, sequences, fragments, signed errors, tampering, no replay and key erasure");
 }

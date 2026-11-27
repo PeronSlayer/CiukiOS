@@ -92,7 +92,8 @@ enum w32r_op {
  * the broker validates ownership and appends unranked hidden windows.
  * USER POLL(2,index is action, type=TID), REPLY(3,key=HWND,type=TID,
  * flags=query answer). reply POLL: key=HWND,type=message,count=wParam,
- * disposition=lParam. STATUS: key=0 pending,1 accepted,2 vetoed,3 held.
+ * disposition=lParam. STATUS: key=0 pending,1 accepted,2 vetoed,3 held,
+ * 4 vetoed with WM_ENDSESSION(FALSE) still in delivery (HOLD only).
  * Notifications are serialized, delivered on the owning UI thread. */
 #define W32R_SESSION_BEGIN 1u
 #define W32R_SESSION_POLL 2u
@@ -109,6 +110,22 @@ enum w32r_op {
 #define W32R_SESSION_CANCEL 6u
 #define W32R_SESSION_COMMIT 7u
 #define W32R_SESSION_HOLD 0x100u
+/* fx-endsession (HOLD sessions). STATUS key 4: a window answered FALSE, or
+ * the desktop cancelled; the session is not ended and this is known at once
+ * ("the system stops sending WM_QUERYENDSESSION messages as soon as one
+ * application returns zero"), while WM_ENDSESSION(FALSE) is still being
+ * delivered to the windows already asked (key 2 once that is done; a window
+ * that does not take it within the 5 s HungAppTimeout is passed over). With
+ * key 2 or 4, count/type name the window that answered FALSE (both zero
+ * after the desktop's CANCEL). While a query runs, disposition is a bit
+ * mask: FETCHED once the window's USER thread took the message (POLL),
+ * UNREACHABLE while the kernel refuses to notify that thread (it is not a
+ * reachable USER thread; tried again every 250 ms). An unreachable or
+ * unfetched window is never an answer: the desktop finds it not responding
+ * after the HungAppTimeout. */
+#define W32R_SESSION_REFUSING 4u
+#define W32R_SESSION_FETCHED 1u
+#define W32R_SESSION_UNREACHABLE 2u
 /* G11 WM_POWERBROADCAST (docs/design/power-policy.md), desktop only:
  * POWER_BEGIN (type = PBT_* event, flags = lParam) sends it to every
  * top-level window of a live client in turn, on the owning USER thread

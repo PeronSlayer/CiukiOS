@@ -1798,9 +1798,12 @@ static void legacy_dib(void) {
   assert(DeleteDC(dc)); test_reset();
   puts("PASS fx-os-dib GDI CORE/RLE independent pixels, DDB and pattern input, truncated streams atomic and OOM");
 }
+#include "layout_test.inc"
 int main(int argc, char **argv) {
   assert(argc >= 2);
-  if (!strcmp(argv[1], "rle-skips"))
+  if (!strcmp(argv[1], "rtl-layout"))
+    rtl_layout();
+  else if (!strcmp(argv[1], "rle-skips"))
     rle_review(0);
   else if (!strcmp(argv[1], "rle-bands"))
     rle_review(1);

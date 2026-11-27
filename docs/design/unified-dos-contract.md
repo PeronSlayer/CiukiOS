@@ -847,6 +847,30 @@ requested. Do not transplant bare-metal reset/APM writes into the native desktop
 Preserve any legacy-only
 behavior only in the old personality and identify it as such in tests.
 
+**Amendment: the shell fork's first patch (fx-batchpause, 2026-11-27,
+[fx-batchpause.md](../validation/fx-batchpause.md)).** Until this amendment
+the fork guest shipped the pinned FreeCOM 0.85a release binaries
+(`BIN/COMMAND.COM` and `XSWAP/CMD-IT.COM`; their C runtime banner reads
+"Open Watcom Contributors 2002-2021", an Open Watcom 2.0 runtime): f3-58 was
+never started. The fork guest now installs the source-built
+shell this section chose, with one patch and no other f3-58 item:
+
+| Item | Value |
+| --- | --- |
+| Sources | `freecom-0.85a-sources.zip` (pin above) plus `ciuki/patches/0003-freecom-shell-state.patch`, pinned with its four postimages in `ciuki/shell.json`; strict application, no offset or fuzz (`scripts/unified_shell.py`) |
+| Change | `shell/batch.c` `ciukiShellState()`: INT 2Fh AX=C149h BX=4853h CX=0002h, DH=state (0 a command line was taken, 1 waiting for an interactive command line, 2 a batch file started or ended), DL=batch files in progress. Called around the interactive `readcommand` (`shell/command.c`) and at `batch()`/`exit_batch()`. `shell/ver.c`: `- CiukiDOS 1` in the version string and the fixed date `Nov 27 2026 00:00:00` in place of `__DATE__`/`__TIME__` |
+| Build | upstream's `build.sh wc <language>` (XMS swap, heap patched to 6 KB), unchanged, with the Open Watcom 1.9 tools of `config/openwatcom.json`; English `COMMAND.COM` 85,678 bytes, Italian `IT\COMMAND.COM` 88,775 bytes |
+| Runtime | the link map names FreeCOM's own four libraries and `lib286/dos/clibs.lib` (95 modules; Sybase Open Watcom Public License 1.0, the pinned support file); the compiler's default-library records also name `math87s.lib` and `emu87.lib`, which the pinned tool set does not hold: Wlink warns (W1008) and resolves every symbol without them |
+| Qualification | H57 builds both languages twice (different roots and input times), requires identical bytes and records the two builds in `fork-qualified.json` (`shell_first`, `shell_second`); the installer, the Startup Disk payloads and the read-back take the shell only from that record |
+| Identity | `/D48/UNI.JSN` `shell.personality` = `ciukidos-shell-fork` with the manifest, patch and release-binary hashes; `/D48/SHELL.LIC` stays FreeCOM's licence text; `CIUKIDOS.TXT` names the patch and the C runtime |
+| Reference | the conformance reference guest and the pristine unified profile keep the release binaries |
+
+The monitor's use of the announcement is in
+[execution-abi.md](execution-abi.md) (fx-batchpause). The call is harmless
+without the monitor: nothing serves multiplex number C1h with BX=4853h and
+the registers return unchanged. Branding, the ported Ciuki commands and the
+other rows of f3-58 are not part of this amendment.
+
 ## Memory and device boundaries
 
 Do not raise any VM memory cap to make the new DOS fit. Existing VMM ownership

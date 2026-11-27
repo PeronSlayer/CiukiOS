@@ -26,8 +26,8 @@ static void drain(void *ctx) { (void)ctx; framebuffer_write_drain(); }
 static uint64_t now(void *ctx)
 {
     (void)ctx;
-    uint64_t cycles=g_tsc_per_ms ? read_tsc_unserialized() : 0;
-    return g_tsc_per_ms ? cycles/g_tsc_per_ms*1000 + cycles%g_tsc_per_ms*1000/g_tsc_per_ms : g_ticks*1000;
+    uint64_t cycles=ktime_tsc_per_ms() ? read_tsc_unserialized() : 0;
+    return ktime_tsc_per_ms() ? cycles/ktime_tsc_per_ms()*1000 + cycles%ktime_tsc_per_ms()*1000/ktime_tsc_per_ms() : ktime_ticks()*1000;
 }
 static int delay(void *ctx,unsigned us) { (void)ctx; return udelay(us); }
 struct vmsvga_io vmsvga_port_io(struct vmsvga_ports *ports)

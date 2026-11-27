@@ -130,6 +130,23 @@
      "note": "the installer process ends with exit code 0 (the check `completed`; the files it installed are the check `copied`)"
     },
     {
+     "name": "installer-leftovers",
+     "check": "shutdown",
+     "timeout": 240,
+     "required": false,
+     "close_programs": {
+      "since": "installer-start",
+      "keys": [
+       "alt+f4"
+      ],
+      "idle": 3,
+      "max": 8,
+      "quiet": 3,
+      "grace": 20
+     },
+     "note": "close what the installer left open (a launched program, a readme viewer), as a user does before Shut Down"
+    },
+    {
      "name": "sd-shutdown",
      "check": "shutdown",
      "arm": "shutdown",
@@ -358,6 +375,23 @@
      "note": "the installer process ends with exit code 0 (the check `completed`; the files it installed are the check `copied`)"
     },
     {
+     "name": "installer-leftovers",
+     "check": "shutdown",
+     "timeout": 240,
+     "required": false,
+     "close_programs": {
+      "since": "installer-start",
+      "keys": [
+       "alt+f4"
+      ],
+      "idle": 3,
+      "max": 8,
+      "quiet": 3,
+      "grace": 20
+     },
+     "note": "close what the installer left open (a launched program, a readme viewer), as a user does before Shut Down"
+    },
+    {
      "name": "sd-shutdown",
      "check": "shutdown",
      "arm": "shutdown",
@@ -562,6 +596,23 @@
       "^\\[win32\\] crash pid=<<inst>> "
      ],
      "note": "the installer process ends with exit code 0 (the check `completed`; the files it installed are the check `copied`)"
+    },
+    {
+     "name": "installer-leftovers",
+     "check": "shutdown",
+     "timeout": 240,
+     "required": false,
+     "close_programs": {
+      "since": "installer-start",
+      "keys": [
+       "alt+f4"
+      ],
+      "idle": 3,
+      "max": 8,
+      "quiet": 3,
+      "grace": 20
+     },
+     "note": "close what the installer left open (a launched program, a readme viewer), as a user does before Shut Down"
     },
     {
      "name": "sd-shutdown",
@@ -790,6 +841,23 @@
      "note": "the installer process ends with exit code 0 (the check `completed`; the files it installed are the check `copied`)"
     },
     {
+     "name": "installer-leftovers",
+     "check": "shutdown",
+     "timeout": 240,
+     "required": false,
+     "close_programs": {
+      "since": "installer-start",
+      "keys": [
+       "alt+f4"
+      ],
+      "idle": 3,
+      "max": 8,
+      "quiet": 3,
+      "grace": 20
+     },
+     "note": "close what the installer left open (a launched program, a readme viewer), as a user does before Shut Down"
+    },
+    {
      "name": "sd-shutdown",
      "check": "shutdown",
      "arm": "shutdown",
@@ -1014,6 +1082,23 @@
       "^\\[win32\\] crash pid=<<inst>> "
      ],
      "note": "the installer process ends with exit code 0 (the check `completed`; the files it installed are the check `copied`)"
+    },
+    {
+     "name": "installer-leftovers",
+     "check": "shutdown",
+     "timeout": 240,
+     "required": false,
+     "close_programs": {
+      "since": "installer-start",
+      "keys": [
+       "alt+f4"
+      ],
+      "idle": 3,
+      "max": 8,
+      "quiet": 3,
+      "grace": 20
+     },
+     "note": "close what the installer left open (a launched program, a readme viewer), as a user does before Shut Down"
     },
     {
      "name": "sd-shutdown",
@@ -1266,6 +1351,23 @@
      "note": "the two children write child.done and exit"
     },
     {
+     "name": "installer-leftovers",
+     "check": "shutdown",
+     "timeout": 240,
+     "required": false,
+     "close_programs": {
+      "since": "installer-start",
+      "keys": [
+       "alt+f4"
+      ],
+      "idle": 3,
+      "max": 8,
+      "quiet": 3,
+      "grace": 20
+     },
+     "note": "close what the installer left open (a launched program, a readme viewer), as a user does before Shut Down"
+    },
+    {
      "name": "sd-shutdown",
      "check": "shutdown",
      "arm": "shutdown",
@@ -1475,6 +1577,23 @@
       "^\\[win32\\] crash pid=<<inst>> "
      ],
      "note": "the installer process ends with exit code 0 (the check `completed`; the files it installed are the check `copied`)"
+    },
+    {
+     "name": "installer-leftovers",
+     "check": "shutdown",
+     "timeout": 240,
+     "required": false,
+     "close_programs": {
+      "since": "installer-start",
+      "keys": [
+       "alt+f4"
+      ],
+      "idle": 3,
+      "max": 8,
+      "quiet": 3,
+      "grace": 20
+     },
+     "note": "close what the installer left open (a launched program, a readme viewer), as a user does before Shut Down"
     },
     {
      "name": "sd-shutdown",
@@ -1688,6 +1807,23 @@
       "^\\[win32\\] crash pid=<<inst>> "
      ],
      "note": "the installer process ends with exit code 0 (the check `completed`; the files it installed are the check `copied`)"
+    },
+    {
+     "name": "installer-leftovers",
+     "check": "shutdown",
+     "timeout": 240,
+     "required": false,
+     "close_programs": {
+      "since": "installer-start",
+      "keys": [
+       "alt+f4"
+      ],
+      "idle": 3,
+      "max": 8,
+      "quiet": 3,
+      "grace": 20
+     },
+     "note": "close what the installer left open (a launched program, a readme viewer), as a user does before Shut Down"
     },
     {
      "name": "sd-shutdown",
@@ -1909,6 +2045,23 @@
      "note": "the installer process ends with exit code 0 (the check `completed`; the files it installed are the check `copied`)"
     },
     {
+     "name": "installer-leftovers",
+     "check": "shutdown",
+     "timeout": 240,
+     "required": false,
+     "close_programs": {
+      "since": "installer-start",
+      "keys": [
+       "alt+f4"
+      ],
+      "idle": 3,
+      "max": 8,
+      "quiet": 3,
+      "grace": 20
+     },
+     "note": "close what the installer left open (a launched program, a readme viewer), as a user does before Shut Down"
+    },
+    {
      "name": "sd-shutdown",
      "check": "shutdown",
      "arm": "shutdown",
@@ -2126,6 +2279,23 @@
       "^\\[win32\\] crash pid=<<inst>> "
      ],
      "note": "the installer process ends with exit code 0 (the check `completed`; the files it installed are the check `copied`)"
+    },
+    {
+     "name": "installer-leftovers",
+     "check": "shutdown",
+     "timeout": 240,
+     "required": false,
+     "close_programs": {
+      "since": "installer-start",
+      "keys": [
+       "alt+f4"
+      ],
+      "idle": 3,
+      "max": 8,
+      "quiet": 3,
+      "grace": 20
+     },
+     "note": "close what the installer left open (a launched program, a readme viewer), as a user does before Shut Down"
     },
     {
      "name": "sd-shutdown",
@@ -2367,6 +2537,23 @@
      "note": "the installer process ends with exit code 0 (the check `completed`; the files it installed are the check `copied`)"
     },
     {
+     "name": "installer-leftovers",
+     "check": "shutdown",
+     "timeout": 240,
+     "required": false,
+     "close_programs": {
+      "since": "installer-start",
+      "keys": [
+       "alt+f4"
+      ],
+      "idle": 3,
+      "max": 8,
+      "quiet": 3,
+      "grace": 20
+     },
+     "note": "close what the installer left open (a launched program, a readme viewer), as a user does before Shut Down"
+    },
+    {
      "name": "sd-shutdown",
      "check": "shutdown",
      "arm": "shutdown",
@@ -2586,6 +2773,23 @@
      "note": "the installer process ends with exit code 0 (the check `completed`; the files it installed are the check `copied`)"
     },
     {
+     "name": "installer-leftovers",
+     "check": "shutdown",
+     "timeout": 240,
+     "required": false,
+     "close_programs": {
+      "since": "installer-start",
+      "keys": [
+       "alt+f4"
+      ],
+      "idle": 3,
+      "max": 8,
+      "quiet": 3,
+      "grace": 20
+     },
+     "note": "close what the installer left open (a launched program, a readme viewer), as a user does before Shut Down"
+    },
+    {
      "name": "sd-shutdown",
      "check": "shutdown",
      "arm": "shutdown",
@@ -2803,6 +3007,23 @@
       "^\\[win32\\] crash pid=<<inst>> "
      ],
      "note": "the installer process ends with exit code 0 (the check `completed`; the files it installed are the check `copied`)"
+    },
+    {
+     "name": "installer-leftovers",
+     "check": "shutdown",
+     "timeout": 240,
+     "required": false,
+     "close_programs": {
+      "since": "installer-start",
+      "keys": [
+       "alt+f4"
+      ],
+      "idle": 3,
+      "max": 8,
+      "quiet": 3,
+      "grace": 20
+     },
+     "note": "close what the installer left open (a launched program, a readme viewer), as a user does before Shut Down"
     },
     {
      "name": "sd-shutdown",
@@ -3048,6 +3269,23 @@
       "^\\[win32\\] crash pid=<<inst>> "
      ],
      "note": "the installer process ends with exit code 0 (the check `completed`; the files it installed are the check `copied`)"
+    },
+    {
+     "name": "installer-leftovers",
+     "check": "shutdown",
+     "timeout": 240,
+     "required": false,
+     "close_programs": {
+      "since": "installer-start",
+      "keys": [
+       "alt+f4"
+      ],
+      "idle": 3,
+      "max": 8,
+      "quiet": 3,
+      "grace": 20
+     },
+     "note": "close what the installer left open (a launched program, a readme viewer), as a user does before Shut Down"
     },
     {
      "name": "sd-shutdown",
@@ -3316,6 +3554,7 @@
      "wait": "^\\[win32\\] window pid=\\d+ hwnd=[0-9a-f]+ event=show title=\"License\" class=",
      "wizard": {
       "focus": "^\\[user \\d+\\] \\[desktop\\] focus pid=\\d+ ",
+      "programs": "installer-start",
       "press_when": "^\\[user \\d+\\] \\[desktop\\] focus pid=[1-9]\\d* window=\\d+ titled=\\d internal=0 app=(?!files$)\\S*$",
       "keys": [
        "ret"
@@ -3358,6 +3597,7 @@
      "note": "the installer process ends with exit code 0 (the check `completed`; the files it installed are the check `copied`)",
      "wizard": {
       "focus": "^\\[user \\d+\\] \\[desktop\\] focus pid=\\d+ ",
+      "programs": "installer-start",
       "press_when": "^\\[user \\d+\\] \\[desktop\\] focus pid=[1-9]\\d* window=\\d+ titled=\\d internal=0 app=(?!files$)\\S*$",
       "keys": [
        "ret"
@@ -3372,6 +3612,23 @@
       "max_closes": 3,
       "start_after": 3
      }
+    },
+    {
+     "name": "installer-leftovers",
+     "check": "shutdown",
+     "timeout": 240,
+     "required": false,
+     "close_programs": {
+      "since": "installer-start",
+      "keys": [
+       "alt+f4"
+      ],
+      "idle": 3,
+      "max": 8,
+      "quiet": 3,
+      "grace": 20
+     },
+     "note": "close what the installer left open (a launched program, a readme viewer), as a user does before Shut Down"
     },
     {
      "name": "sd-shutdown",
@@ -3440,7 +3697,7 @@
      "min_files": 1
     }
    },
-   "note": "fx-inst-acceptance, census id inno-2: started/completed from the serial records; interactive families also require a shown window. Disk evidence after shutdown checks application files, the VB6 SYSTEM files/registration, or the already available MSI runtime. The wizard presses Enter on every application window that holds the focus (Files windows opened over the last page close); the regexes follow acc-installshield5/acc-uninstall-win32 and are calibrated by the first QEMU run."
+   "note": "fx-inst-acceptance, census id inno-2: started/completed from the serial records; interactive families also require a shown window. Disk evidence after shutdown checks application files, the VB6 SYSTEM files/registration, or the already available MSI runtime. The wizard presses Enter only on windows of the installer and of the processes started after it (Files windows opened over the last page close); what the installer leaves open is closed before Shut Down (fx-endsession round 2); the regexes follow acc-installshield5/acc-uninstall-win32 and are calibrated by the first QEMU run."
   },
   {
    "kind": "acceptance",
@@ -3602,6 +3859,7 @@
      "wait": "^\\[win32\\] window pid=\\d+ hwnd=[0-9a-f]+ event=show title=\"I &accept the agreement\" class=",
      "wizard": {
       "focus": "^\\[user \\d+\\] \\[desktop\\] focus pid=\\d+ ",
+      "programs": "installer-start",
       "press_when": "^\\[user \\d+\\] \\[desktop\\] focus pid=[1-9]\\d* window=\\d+ titled=\\d internal=0 app=(?!files$)\\S*$",
       "keys": [
        "ret"
@@ -3644,6 +3902,7 @@
      "note": "the installer process ends with exit code 0 (the check `completed`; the files it installed are the check `copied`)",
      "wizard": {
       "focus": "^\\[user \\d+\\] \\[desktop\\] focus pid=\\d+ ",
+      "programs": "installer-start",
       "press_when": "^\\[user \\d+\\] \\[desktop\\] focus pid=[1-9]\\d* window=\\d+ titled=\\d internal=0 app=(?!files$)\\S*$",
       "keys": [
        "ret"
@@ -3658,6 +3917,23 @@
       "max_closes": 3,
       "start_after": 3
      }
+    },
+    {
+     "name": "installer-leftovers",
+     "check": "shutdown",
+     "timeout": 240,
+     "required": false,
+     "close_programs": {
+      "since": "installer-start",
+      "keys": [
+       "alt+f4"
+      ],
+      "idle": 3,
+      "max": 8,
+      "quiet": 3,
+      "grace": 20
+     },
+     "note": "close what the installer left open (a launched program, a readme viewer), as a user does before Shut Down"
     },
     {
      "name": "sd-shutdown",
@@ -3726,7 +4002,7 @@
      "min_files": 1
     }
    },
-   "note": "fx-inst-acceptance, census id inno-3: started/completed from the serial records; interactive families also require a shown window. Disk evidence after shutdown checks application files, the VB6 SYSTEM files/registration, or the already available MSI runtime. The wizard presses Enter on every application window that holds the focus (Files windows opened over the last page close); the regexes follow acc-installshield5/acc-uninstall-win32 and are calibrated by the first QEMU run."
+   "note": "fx-inst-acceptance, census id inno-3: started/completed from the serial records; interactive families also require a shown window. Disk evidence after shutdown checks application files, the VB6 SYSTEM files/registration, or the already available MSI runtime. The wizard presses Enter only on windows of the installer and of the processes started after it (Files windows opened over the last page close); what the installer leaves open is closed before Shut Down (fx-endsession round 2); the regexes follow acc-installshield5/acc-uninstall-win32 and are calibrated by the first QEMU run."
   },
   {
    "kind": "acceptance",
@@ -3888,6 +4164,7 @@
      "wait": "^\\[win32\\] window pid=\\d+ hwnd=[0-9a-f]+ event=show title=\"I &accept the agreement\" class=",
      "wizard": {
       "focus": "^\\[user \\d+\\] \\[desktop\\] focus pid=\\d+ ",
+      "programs": "installer-start",
       "press_when": "^\\[user \\d+\\] \\[desktop\\] focus pid=[1-9]\\d* window=\\d+ titled=\\d internal=0 app=(?!files$)\\S*$",
       "keys": [
        "ret"
@@ -3930,6 +4207,7 @@
      "note": "the installer process ends with exit code 0 (the check `completed`; the files it installed are the check `copied`)",
      "wizard": {
       "focus": "^\\[user \\d+\\] \\[desktop\\] focus pid=\\d+ ",
+      "programs": "installer-start",
       "press_when": "^\\[user \\d+\\] \\[desktop\\] focus pid=[1-9]\\d* window=\\d+ titled=\\d internal=0 app=(?!files$)\\S*$",
       "keys": [
        "ret"
@@ -3944,6 +4222,23 @@
       "max_closes": 3,
       "start_after": 3
      }
+    },
+    {
+     "name": "installer-leftovers",
+     "check": "shutdown",
+     "timeout": 240,
+     "required": false,
+     "close_programs": {
+      "since": "installer-start",
+      "keys": [
+       "alt+f4"
+      ],
+      "idle": 3,
+      "max": 8,
+      "quiet": 3,
+      "grace": 20
+     },
+     "note": "close what the installer left open (a launched program, a readme viewer), as a user does before Shut Down"
     },
     {
      "name": "sd-shutdown",
@@ -4012,7 +4307,7 @@
      "min_files": 1
     }
    },
-   "note": "fx-inst-acceptance, census id inno-4: started/completed from the serial records; interactive families also require a shown window. Disk evidence after shutdown checks application files, the VB6 SYSTEM files/registration, or the already available MSI runtime. The wizard presses Enter on every application window that holds the focus (Files windows opened over the last page close); the regexes follow acc-installshield5/acc-uninstall-win32 and are calibrated by the first QEMU run."
+   "note": "fx-inst-acceptance, census id inno-4: started/completed from the serial records; interactive families also require a shown window. Disk evidence after shutdown checks application files, the VB6 SYSTEM files/registration, or the already available MSI runtime. The wizard presses Enter only on windows of the installer and of the processes started after it (Files windows opened over the last page close); what the installer leaves open is closed before Shut Down (fx-endsession round 2); the regexes follow acc-installshield5/acc-uninstall-win32 and are calibrated by the first QEMU run."
   },
   {
    "kind": "acceptance",
@@ -4174,6 +4469,7 @@
      "wait": "^\\[win32\\] window pid=\\d+ hwnd=[0-9a-f]+ event=show title=\"I &accept the agreement\" class=",
      "wizard": {
       "focus": "^\\[user \\d+\\] \\[desktop\\] focus pid=\\d+ ",
+      "programs": "installer-start",
       "press_when": "^\\[user \\d+\\] \\[desktop\\] focus pid=[1-9]\\d* window=\\d+ titled=\\d internal=0 app=(?!files$)\\S*$",
       "keys": [
        "ret"
@@ -4216,6 +4512,7 @@
      "note": "the installer process ends with exit code 0 (the check `completed`; the files it installed are the check `copied`)",
      "wizard": {
       "focus": "^\\[user \\d+\\] \\[desktop\\] focus pid=\\d+ ",
+      "programs": "installer-start",
       "press_when": "^\\[user \\d+\\] \\[desktop\\] focus pid=[1-9]\\d* window=\\d+ titled=\\d internal=0 app=(?!files$)\\S*$",
       "keys": [
        "ret"
@@ -4230,6 +4527,23 @@
       "max_closes": 3,
       "start_after": 3
      }
+    },
+    {
+     "name": "installer-leftovers",
+     "check": "shutdown",
+     "timeout": 240,
+     "required": false,
+     "close_programs": {
+      "since": "installer-start",
+      "keys": [
+       "alt+f4"
+      ],
+      "idle": 3,
+      "max": 8,
+      "quiet": 3,
+      "grace": 20
+     },
+     "note": "close what the installer left open (a launched program, a readme viewer), as a user does before Shut Down"
     },
     {
      "name": "sd-shutdown",
@@ -4298,7 +4612,7 @@
      "min_files": 1
     }
    },
-   "note": "fx-inst-acceptance, census id inno-5: started/completed from the serial records; interactive families also require a shown window. Disk evidence after shutdown checks application files, the VB6 SYSTEM files/registration, or the already available MSI runtime. The wizard presses Enter on every application window that holds the focus (Files windows opened over the last page close); the regexes follow acc-installshield5/acc-uninstall-win32 and are calibrated by the first QEMU run."
+   "note": "fx-inst-acceptance, census id inno-5: started/completed from the serial records; interactive families also require a shown window. Disk evidence after shutdown checks application files, the VB6 SYSTEM files/registration, or the already available MSI runtime. The wizard presses Enter only on windows of the installer and of the processes started after it (Files windows opened over the last page close); what the installer leaves open is closed before Shut Down (fx-endsession round 2); the regexes follow acc-installshield5/acc-uninstall-win32 and are calibrated by the first QEMU run."
   },
   {
    "kind": "acceptance",
@@ -4465,6 +4779,7 @@
      "note": "the installer process ends with exit code 0 (the check `completed`; the files it installed are the check `copied`)",
      "wizard": {
       "focus": "^\\[user \\d+\\] \\[desktop\\] focus pid=\\d+ ",
+      "programs": "installer-start",
       "press_when": "^\\[user \\d+\\] \\[desktop\\] focus pid=[1-9]\\d* window=\\d+ titled=\\d internal=0 app=(?!files$)\\S*$",
       "keys": [
        "ret"
@@ -4479,6 +4794,23 @@
       "max_closes": 3,
       "start_after": 3
      }
+    },
+    {
+     "name": "installer-leftovers",
+     "check": "shutdown",
+     "timeout": 240,
+     "required": false,
+     "close_programs": {
+      "since": "installer-start",
+      "keys": [
+       "alt+f4"
+      ],
+      "idle": 3,
+      "max": 8,
+      "quiet": 3,
+      "grace": 20
+     },
+     "note": "close what the installer left open (a launched program, a readme viewer), as a user does before Shut Down"
     },
     {
      "name": "sd-shutdown",
@@ -4547,7 +4879,7 @@
      "min_files": 1
     }
    },
-   "note": "fx-inst-acceptance, census id nsis-2: started/completed from the serial records; interactive families also require a shown window. Disk evidence after shutdown checks application files, the VB6 SYSTEM files/registration, or the already available MSI runtime. The wizard presses Enter on every application window that holds the focus (Files windows opened over the last page close); the regexes follow acc-installshield5/acc-uninstall-win32 and are calibrated by the first QEMU run."
+   "note": "fx-inst-acceptance, census id nsis-2: started/completed from the serial records; interactive families also require a shown window. Disk evidence after shutdown checks application files, the VB6 SYSTEM files/registration, or the already available MSI runtime. The wizard presses Enter only on windows of the installer and of the processes started after it (Files windows opened over the last page close); what the installer leaves open is closed before Shut Down (fx-endsession round 2); the regexes follow acc-installshield5/acc-uninstall-win32 and are calibrated by the first QEMU run."
   },
   {
    "kind": "acceptance",
@@ -4714,6 +5046,7 @@
      "note": "the installer process ends with exit code 0 (the check `completed`; the files it installed are the check `copied`)",
      "wizard": {
       "focus": "^\\[user \\d+\\] \\[desktop\\] focus pid=\\d+ ",
+      "programs": "installer-start",
       "press_when": "^\\[user \\d+\\] \\[desktop\\] focus pid=[1-9]\\d* window=\\d+ titled=\\d internal=0 app=(?!files$)\\S*$",
       "keys": [
        "ret"
@@ -4728,6 +5061,23 @@
       "max_closes": 3,
       "start_after": 3
      }
+    },
+    {
+     "name": "installer-leftovers",
+     "check": "shutdown",
+     "timeout": 240,
+     "required": false,
+     "close_programs": {
+      "since": "installer-start",
+      "keys": [
+       "alt+f4"
+      ],
+      "idle": 3,
+      "max": 8,
+      "quiet": 3,
+      "grace": 20
+     },
+     "note": "close what the installer left open (a launched program, a readme viewer), as a user does before Shut Down"
     },
     {
      "name": "sd-shutdown",
@@ -4797,7 +5147,7 @@
     }
    },
    "serial_log_bytes": 16777216,
-   "note": "fx-inst-acceptance, census id wise-32: started/completed from the serial records; interactive families also require a shown window. Disk evidence after shutdown checks application files, the VB6 SYSTEM files/registration, or the already available MSI runtime. The wizard presses Enter on every application window that holds the focus (Files windows opened over the last page close); the regexes follow acc-installshield5/acc-uninstall-win32 and are calibrated by the first QEMU run."
+   "note": "fx-inst-acceptance, census id wise-32: started/completed from the serial records; interactive families also require a shown window. Disk evidence after shutdown checks application files, the VB6 SYSTEM files/registration, or the already available MSI runtime. The wizard presses Enter only on windows of the installer and of the processes started after it (Files windows opened over the last page close); what the installer leaves open is closed before Shut Down (fx-endsession round 2); the regexes follow acc-installshield5/acc-uninstall-win32 and are calibrated by the first QEMU run."
   },
   {
    "kind": "acceptance",
@@ -4968,6 +5318,7 @@
      },
      "wizard": {
       "focus": "^\\[user \\d+\\] \\[desktop\\] focus pid=\\d+ ",
+      "programs": "installer-start",
       "press_when": "^\\[user \\d+\\] \\[desktop\\] focus pid=[1-9]\\d* window=\\d+ titled=\\d internal=0 app=(?!files$)\\S*$",
       "keys": [
        "ret"
@@ -4982,6 +5333,23 @@
       "max_closes": 3,
       "start_after": 3
      }
+    },
+    {
+     "name": "installer-leftovers",
+     "check": "shutdown",
+     "timeout": 240,
+     "required": false,
+     "close_programs": {
+      "since": "installer-start",
+      "keys": [
+       "alt+f4"
+      ],
+      "idle": 3,
+      "max": 8,
+      "quiet": 3,
+      "grace": 20
+     },
+     "note": "close what the installer left open (a launched program, a readme viewer), as a user does before Shut Down"
     },
     {
      "name": "sd-shutdown",
@@ -5051,7 +5419,7 @@
     },
     "required": false
    },
-   "note": "fx-inst-acceptance, census id wise-uplink: started/completed from the serial records; interactive families also require a shown window. Disk evidence after shutdown checks application files, the VB6 SYSTEM files/registration, or the already available MSI runtime. The wizard presses Enter on every application window that holds the focus (Files windows opened over the last page close); the regexes follow acc-installshield5/acc-uninstall-win32 and are calibrated by the first QEMU run."
+   "note": "fx-inst-acceptance, census id wise-uplink: started/completed from the serial records; interactive families also require a shown window. Disk evidence after shutdown checks application files, the VB6 SYSTEM files/registration, or the already available MSI runtime. The wizard presses Enter only on windows of the installer and of the processes started after it (Files windows opened over the last page close); what the installer leaves open is closed before Shut Down (fx-endsession round 2); the regexes follow acc-installshield5/acc-uninstall-win32 and are calibrated by the first QEMU run."
   },
   {
    "kind": "acceptance",
@@ -5210,6 +5578,7 @@
      "note": "the installer process ends with exit code 0 (the check `completed`; the files it installed are the check `copied`)",
      "wizard": {
       "focus": "^\\[user \\d+\\] \\[desktop\\] focus pid=\\d+ ",
+      "programs": "installer-start",
       "press_when": "^\\[user \\d+\\] \\[desktop\\] focus pid=[1-9]\\d* window=\\d+ titled=\\d internal=0 app=(?!files$)\\S*$",
       "keys": [
        "ret"
@@ -5224,6 +5593,23 @@
       "max_closes": 3,
       "start_after": 3
      }
+    },
+    {
+     "name": "installer-leftovers",
+     "check": "shutdown",
+     "timeout": 240,
+     "required": false,
+     "close_programs": {
+      "since": "installer-start",
+      "keys": [
+       "alt+f4"
+      ],
+      "idle": 3,
+      "max": 8,
+      "quiet": 3,
+      "grace": 20
+     },
+     "note": "close what the installer left open (a launched program, a readme viewer), as a user does before Shut Down"
     },
     {
      "name": "sd-shutdown",
@@ -5292,7 +5678,7 @@
      "^HKLM\\\\Software\\\\Microsoft\\\\Windows\\\\CurrentVersion\\\\Installer$"
     ]
    },
-   "note": "fx-inst-acceptance, census id msi-20: started/completed from the serial records; interactive families also require a shown window. Disk evidence after shutdown checks application files, the VB6 SYSTEM files/registration, or the already available MSI runtime. The wizard presses Enter on every application window that holds the focus (Files windows opened over the last page close); the regexes follow acc-installshield5/acc-uninstall-win32 and are calibrated by the first QEMU run."
+   "note": "fx-inst-acceptance, census id msi-20: started/completed from the serial records; interactive families also require a shown window. Disk evidence after shutdown checks application files, the VB6 SYSTEM files/registration, or the already available MSI runtime. The wizard presses Enter only on windows of the installer and of the processes started after it (Files windows opened over the last page close); what the installer leaves open is closed before Shut Down (fx-endsession round 2); the regexes follow acc-installshield5/acc-uninstall-win32 and are calibrated by the first QEMU run."
   },
   {
    "kind": "acceptance",
@@ -5463,6 +5849,7 @@
      },
      "wizard": {
       "focus": "^\\[user \\d+\\] \\[desktop\\] focus pid=\\d+ ",
+      "programs": "installer-start",
       "press_when": "^\\[user \\d+\\] \\[desktop\\] focus pid=[1-9]\\d* window=\\d+ titled=\\d internal=0 app=(?!files$)\\S*$",
       "keys": [
        "ret"
@@ -5477,6 +5864,23 @@
       "max_closes": 3,
       "start_after": 3
      }
+    },
+    {
+     "name": "installer-leftovers",
+     "check": "shutdown",
+     "timeout": 240,
+     "required": false,
+     "close_programs": {
+      "since": "installer-start",
+      "keys": [
+       "alt+f4"
+      ],
+      "idle": 3,
+      "max": 8,
+      "quiet": 3,
+      "grace": 20
+     },
+     "note": "close what the installer left open (a launched program, a readme viewer), as a user does before Shut Down"
     },
     {
      "name": "sd-shutdown",
@@ -5546,7 +5950,7 @@
     },
     "required": false
    },
-   "note": "fx-inst-acceptance, census id msi-python24: started/completed from the serial records; interactive families also require a shown window. Disk evidence after shutdown checks application files, the VB6 SYSTEM files/registration, or the already available MSI runtime. The wizard presses Enter on every application window that holds the focus (Files windows opened over the last page close); the regexes follow acc-installshield5/acc-uninstall-win32 and are calibrated by the first QEMU run."
+   "note": "fx-inst-acceptance, census id msi-python24: started/completed from the serial records; interactive families also require a shown window. Disk evidence after shutdown checks application files, the VB6 SYSTEM files/registration, or the already available MSI runtime. The wizard presses Enter only on windows of the installer and of the processes started after it (Files windows opened over the last page close); what the installer leaves open is closed before Shut Down (fx-endsession round 2); the regexes follow acc-installshield5/acc-uninstall-win32 and are calibrated by the first QEMU run."
   },
   {
    "kind": "acceptance",
@@ -5705,6 +6109,7 @@
      "note": "the installer process ends with exit code 0 (the check `completed`; the files it installed are the check `copied`)",
      "wizard": {
       "focus": "^\\[user \\d+\\] \\[desktop\\] focus pid=\\d+ ",
+      "programs": "installer-start",
       "press_when": "^\\[user \\d+\\] \\[desktop\\] focus pid=[1-9]\\d* window=\\d+ titled=\\d internal=0 app=(?!files$)\\S*$",
       "keys": [
        "ret"
@@ -5719,6 +6124,23 @@
       "max_closes": 3,
       "start_after": 3
      }
+    },
+    {
+     "name": "installer-leftovers",
+     "check": "shutdown",
+     "timeout": 240,
+     "required": false,
+     "close_programs": {
+      "since": "installer-start",
+      "keys": [
+       "alt+f4"
+      ],
+      "idle": 3,
+      "max": 8,
+      "quiet": 3,
+      "grace": 20
+     },
+     "note": "close what the installer left open (a launched program, a readme viewer), as a user does before Shut Down"
     },
     {
      "name": "sd-shutdown",
@@ -5804,7 +6226,7 @@
      "^HKLM\\\\Software\\\\Classes\\\\CLSID\\\\\\{D5DE8D20-5BB8-11D1-A1E3-00A0C90F2731\\}$"
     ]
    },
-   "note": "fx-inst-acceptance, census id vb6-runtime: started/completed from the serial records; interactive families also require a shown window. Disk evidence after shutdown checks application files, the VB6 SYSTEM files/registration, or the already available MSI runtime. The wizard presses Enter on every application window that holds the focus (Files windows opened over the last page close); the regexes follow acc-installshield5/acc-uninstall-win32 and are calibrated by the first QEMU run."
+   "note": "fx-inst-acceptance, census id vb6-runtime: started/completed from the serial records; interactive families also require a shown window. Disk evidence after shutdown checks application files, the VB6 SYSTEM files/registration, or the already available MSI runtime. The wizard presses Enter only on windows of the installer and of the processes started after it (Files windows opened over the last page close); what the installer leaves open is closed before Shut Down (fx-endsession round 2); the regexes follow acc-installshield5/acc-uninstall-win32 and are calibrated by the first QEMU run."
   },
   {
    "kind": "acceptance",
@@ -5975,6 +6397,7 @@
      },
      "wizard": {
       "focus": "^\\[user \\d+\\] \\[desktop\\] focus pid=\\d+ ",
+      "programs": "installer-start",
       "press_when": "^\\[user \\d+\\] \\[desktop\\] focus pid=[1-9]\\d* window=\\d+ titled=\\d internal=0 app=(?!files$)\\S*$",
       "keys": [
        "ret"
@@ -5989,6 +6412,23 @@
       "max_closes": 3,
       "start_after": 3
      }
+    },
+    {
+     "name": "installer-leftovers",
+     "check": "shutdown",
+     "timeout": 240,
+     "required": false,
+     "close_programs": {
+      "since": "installer-start",
+      "keys": [
+       "alt+f4"
+      ],
+      "idle": 3,
+      "max": 8,
+      "quiet": 3,
+      "grace": 20
+     },
+     "note": "close what the installer left open (a launched program, a readme viewer), as a user does before Shut Down"
     },
     {
      "name": "sd-shutdown",
@@ -6058,7 +6498,7 @@
     },
     "required": false
    },
-   "note": "fx-inst-acceptance, census id dx81: started/completed from the serial records; interactive families also require a shown window. Disk evidence after shutdown checks application files, the VB6 SYSTEM files/registration, or the already available MSI runtime. The wizard presses Enter on every application window that holds the focus (Files windows opened over the last page close); the regexes follow acc-installshield5/acc-uninstall-win32 and are calibrated by the first QEMU run."
+   "note": "fx-inst-acceptance, census id dx81: started/completed from the serial records; interactive families also require a shown window. Disk evidence after shutdown checks application files, the VB6 SYSTEM files/registration, or the already available MSI runtime. The wizard presses Enter only on windows of the installer and of the processes started after it (Files windows opened over the last page close); what the installer leaves open is closed before Shut Down (fx-endsession round 2); the regexes follow acc-installshield5/acc-uninstall-win32 and are calibrated by the first QEMU run."
   },
   {
    "kind": "acceptance",
@@ -6229,6 +6669,7 @@
      },
      "wizard": {
       "focus": "^\\[user \\d+\\] \\[desktop\\] focus pid=\\d+ ",
+      "programs": "installer-start",
       "press_when": "^\\[user \\d+\\] \\[desktop\\] focus pid=[1-9]\\d* window=\\d+ titled=\\d internal=0 app=(?!files$)\\S*$",
       "keys": [
        "ret"
@@ -6243,6 +6684,23 @@
       "max_closes": 3,
       "start_after": 3
      }
+    },
+    {
+     "name": "installer-leftovers",
+     "check": "shutdown",
+     "timeout": 240,
+     "required": false,
+     "close_programs": {
+      "since": "installer-start",
+      "keys": [
+       "alt+f4"
+      ],
+      "idle": 3,
+      "max": 8,
+      "quiet": 3,
+      "grace": 20
+     },
+     "note": "close what the installer left open (a launched program, a readme viewer), as a user does before Shut Down"
     },
     {
      "name": "sd-shutdown",
@@ -6312,7 +6770,7 @@
     },
     "required": false
    },
-   "note": "fx-inst-acceptance, census id dx9c: started/completed from the serial records; interactive families also require a shown window. Disk evidence after shutdown checks application files, the VB6 SYSTEM files/registration, or the already available MSI runtime. The wizard presses Enter on every application window that holds the focus (Files windows opened over the last page close); the regexes follow acc-installshield5/acc-uninstall-win32 and are calibrated by the first QEMU run."
+   "note": "fx-inst-acceptance, census id dx9c: started/completed from the serial records; interactive families also require a shown window. Disk evidence after shutdown checks application files, the VB6 SYSTEM files/registration, or the already available MSI runtime. The wizard presses Enter only on windows of the installer and of the processes started after it (Files windows opened over the last page close); what the installer leaves open is closed before Shut Down (fx-endsession round 2); the regexes follow acc-installshield5/acc-uninstall-win32 and are calibrated by the first QEMU run."
   },
   {
    "kind": "acceptance",
@@ -6483,6 +6941,7 @@
      },
      "wizard": {
       "focus": "^\\[user \\d+\\] \\[desktop\\] focus pid=\\d+ ",
+      "programs": "installer-start",
       "press_when": "^\\[user \\d+\\] \\[desktop\\] focus pid=[1-9]\\d* window=\\d+ titled=\\d internal=0 app=(?!files$)\\S*$",
       "keys": [
        "ret"
@@ -6497,6 +6956,23 @@
       "max_closes": 3,
       "start_after": 3
      }
+    },
+    {
+     "name": "installer-leftovers",
+     "check": "shutdown",
+     "timeout": 240,
+     "required": false,
+     "close_programs": {
+      "since": "installer-start",
+      "keys": [
+       "alt+f4"
+      ],
+      "idle": 3,
+      "max": 8,
+      "quiet": 3,
+      "grace": 20
+     },
+     "note": "close what the installer left open (a launched program, a readme viewer), as a user does before Shut Down"
     },
     {
      "name": "sd-shutdown",
@@ -6566,7 +7042,7 @@
     },
     "required": false
    },
-   "note": "fx-inst-acceptance, census id is5-pe: started/completed from the serial records; interactive families also require a shown window. Disk evidence after shutdown checks application files, the VB6 SYSTEM files/registration, or the already available MSI runtime. The wizard presses Enter on every application window that holds the focus (Files windows opened over the last page close); the regexes follow acc-installshield5/acc-uninstall-win32 and are calibrated by the first QEMU run."
+   "note": "fx-inst-acceptance, census id is5-pe: started/completed from the serial records; interactive families also require a shown window. Disk evidence after shutdown checks application files, the VB6 SYSTEM files/registration, or the already available MSI runtime. The wizard presses Enter only on windows of the installer and of the processes started after it (Files windows opened over the last page close); what the installer leaves open is closed before Shut Down (fx-endsession round 2); the regexes follow acc-installshield5/acc-uninstall-win32 and are calibrated by the first QEMU run."
   },
   {
    "kind": "acceptance",
@@ -6737,6 +7213,7 @@
      },
      "wizard": {
       "focus": "^\\[user \\d+\\] \\[desktop\\] focus pid=\\d+ ",
+      "programs": "installer-start",
       "press_when": "^\\[user \\d+\\] \\[desktop\\] focus pid=[1-9]\\d* window=\\d+ titled=\\d internal=0 app=(?!files$)\\S*$",
       "keys": [
        "ret"
@@ -6751,6 +7228,23 @@
       "max_closes": 3,
       "start_after": 3
      }
+    },
+    {
+     "name": "installer-leftovers",
+     "check": "shutdown",
+     "timeout": 240,
+     "required": false,
+     "close_programs": {
+      "since": "installer-start",
+      "keys": [
+       "alt+f4"
+      ],
+      "idle": 3,
+      "max": 8,
+      "quiet": 3,
+      "grace": 20
+     },
+     "note": "close what the installer left open (a launched program, a readme viewer), as a user does before Shut Down"
     },
     {
      "name": "sd-shutdown",
@@ -6820,7 +7314,7 @@
     },
     "required": false
    },
-   "note": "fx-inst-acceptance, census id is-ar40: started/completed from the serial records; interactive families also require a shown window. Disk evidence after shutdown checks application files, the VB6 SYSTEM files/registration, or the already available MSI runtime. The wizard presses Enter on every application window that holds the focus (Files windows opened over the last page close); the regexes follow acc-installshield5/acc-uninstall-win32 and are calibrated by the first QEMU run."
+   "note": "fx-inst-acceptance, census id is-ar40: started/completed from the serial records; interactive families also require a shown window. Disk evidence after shutdown checks application files, the VB6 SYSTEM files/registration, or the already available MSI runtime. The wizard presses Enter only on windows of the installer and of the processes started after it (Files windows opened over the last page close); what the installer leaves open is closed before Shut Down (fx-endsession round 2); the regexes follow acc-installshield5/acc-uninstall-win32 and are calibrated by the first QEMU run."
   },
   {
    "kind": "acceptance",
@@ -6991,6 +7485,7 @@
      },
      "wizard": {
       "focus": "^\\[user \\d+\\] \\[desktop\\] focus pid=\\d+ ",
+      "programs": "installer-start",
       "press_when": "^\\[user \\d+\\] \\[desktop\\] focus pid=[1-9]\\d* window=\\d+ titled=\\d internal=0 app=(?!files$)\\S*$",
       "keys": [
        "ret"
@@ -7005,6 +7500,23 @@
       "max_closes": 3,
       "start_after": 3
      }
+    },
+    {
+     "name": "installer-leftovers",
+     "check": "shutdown",
+     "timeout": 240,
+     "required": false,
+     "close_programs": {
+      "since": "installer-start",
+      "keys": [
+       "alt+f4"
+      ],
+      "idle": 3,
+      "max": 8,
+      "quiet": 3,
+      "grace": 20
+     },
+     "note": "close what the installer left open (a launched program, a readme viewer), as a user does before Shut Down"
     },
     {
      "name": "sd-shutdown",
@@ -7074,7 +7586,7 @@
     },
     "required": false
    },
-   "note": "fx-inst-acceptance, census id is-ar505: started/completed from the serial records; interactive families also require a shown window. Disk evidence after shutdown checks application files, the VB6 SYSTEM files/registration, or the already available MSI runtime. The wizard presses Enter on every application window that holds the focus (Files windows opened over the last page close); the regexes follow acc-installshield5/acc-uninstall-win32 and are calibrated by the first QEMU run."
+   "note": "fx-inst-acceptance, census id is-ar505: started/completed from the serial records; interactive families also require a shown window. Disk evidence after shutdown checks application files, the VB6 SYSTEM files/registration, or the already available MSI runtime. The wizard presses Enter only on windows of the installer and of the processes started after it (Files windows opened over the last page close); what the installer leaves open is closed before Shut Down (fx-endsession round 2); the regexes follow acc-installshield5/acc-uninstall-win32 and are calibrated by the first QEMU run."
   },
   {
    "kind": "acceptance",
@@ -7245,6 +7757,7 @@
      },
      "wizard": {
       "focus": "^\\[user \\d+\\] \\[desktop\\] focus pid=\\d+ ",
+      "programs": "installer-start",
       "press_when": "^\\[user \\d+\\] \\[desktop\\] focus pid=[1-9]\\d* window=\\d+ titled=\\d internal=0 app=(?!files$)\\S*$",
       "keys": [
        "ret"
@@ -7259,6 +7772,23 @@
       "max_closes": 3,
       "start_after": 3
      }
+    },
+    {
+     "name": "installer-leftovers",
+     "check": "shutdown",
+     "timeout": 240,
+     "required": false,
+     "close_programs": {
+      "since": "installer-start",
+      "keys": [
+       "alt+f4"
+      ],
+      "idle": 3,
+      "max": 8,
+      "quiet": 3,
+      "grace": 20
+     },
+     "note": "close what the installer left open (a launched program, a readme viewer), as a user does before Shut Down"
     },
     {
      "name": "sd-shutdown",
@@ -7328,7 +7858,7 @@
     },
     "required": false
    },
-   "note": "fx-inst-acceptance, census id is-ar30-32: started/completed from the serial records; interactive families also require a shown window. Disk evidence after shutdown checks application files, the VB6 SYSTEM files/registration, or the already available MSI runtime. The wizard presses Enter on every application window that holds the focus (Files windows opened over the last page close); the regexes follow acc-installshield5/acc-uninstall-win32 and are calibrated by the first QEMU run."
+   "note": "fx-inst-acceptance, census id is-ar30-32: started/completed from the serial records; interactive families also require a shown window. Disk evidence after shutdown checks application files, the VB6 SYSTEM files/registration, or the already available MSI runtime. The wizard presses Enter only on windows of the installer and of the processes started after it (Files windows opened over the last page close); what the installer leaves open is closed before Shut Down (fx-endsession round 2); the regexes follow acc-installshield5/acc-uninstall-win32 and are calibrated by the first QEMU run."
   },
   {
    "kind": "acceptance",
@@ -7499,6 +8029,7 @@
      },
      "wizard": {
       "focus": "^\\[user \\d+\\] \\[desktop\\] focus pid=\\d+ ",
+      "programs": "installer-start",
       "press_when": "^\\[user \\d+\\] \\[desktop\\] focus pid=[1-9]\\d* window=\\d+ titled=\\d internal=0 app=(?!files$)\\S*$",
       "keys": [
        "ret"
@@ -7513,6 +8044,23 @@
       "max_closes": 3,
       "start_after": 3
      }
+    },
+    {
+     "name": "installer-leftovers",
+     "check": "shutdown",
+     "timeout": 240,
+     "required": false,
+     "close_programs": {
+      "since": "installer-start",
+      "keys": [
+       "alt+f4"
+      ],
+      "idle": 3,
+      "max": 8,
+      "quiet": 3,
+      "grace": 20
+     },
+     "note": "close what the installer left open (a launched program, a readme viewer), as a user does before Shut Down"
     },
     {
      "name": "sd-shutdown",
@@ -7582,7 +8130,7 @@
     },
     "required": false
    },
-   "note": "fx-inst-acceptance, census id isx2: started/completed from the serial records; interactive families also require a shown window. Disk evidence after shutdown checks application files, the VB6 SYSTEM files/registration, or the already available MSI runtime. The wizard presses Enter on every application window that holds the focus (Files windows opened over the last page close); the regexes follow acc-installshield5/acc-uninstall-win32 and are calibrated by the first QEMU run."
+   "note": "fx-inst-acceptance, census id isx2: started/completed from the serial records; interactive families also require a shown window. Disk evidence after shutdown checks application files, the VB6 SYSTEM files/registration, or the already available MSI runtime. The wizard presses Enter only on windows of the installer and of the processes started after it (Files windows opened over the last page close); what the installer leaves open is closed before Shut Down (fx-endsession round 2); the regexes follow acc-installshield5/acc-uninstall-win32 and are calibrated by the first QEMU run."
   },
   {
    "kind": "acceptance",
@@ -7753,6 +8301,7 @@
      },
      "wizard": {
       "focus": "^\\[user \\d+\\] \\[desktop\\] focus pid=\\d+ ",
+      "programs": "installer-start",
       "press_when": "^\\[user \\d+\\] \\[desktop\\] focus pid=[1-9]\\d* window=\\d+ titled=\\d internal=0 app=(?!files$)\\S*$",
       "keys": [
        "ret"
@@ -7767,6 +8316,23 @@
       "max_closes": 3,
       "start_after": 3
      }
+    },
+    {
+     "name": "installer-leftovers",
+     "check": "shutdown",
+     "timeout": 240,
+     "required": false,
+     "close_programs": {
+      "since": "installer-start",
+      "keys": [
+       "alt+f4"
+      ],
+      "idle": 3,
+      "max": 8,
+      "quiet": 3,
+      "grace": 20
+     },
+     "note": "close what the installer left open (a launched program, a readme viewer), as a user does before Shut Down"
     },
     {
      "name": "sd-shutdown",
@@ -7836,7 +8402,7 @@
     },
     "required": false
    },
-   "note": "fx-inst-acceptance, census id is6-mdk2: started/completed from the serial records; interactive families also require a shown window. Disk evidence after shutdown checks application files, the VB6 SYSTEM files/registration, or the already available MSI runtime. The wizard presses Enter on every application window that holds the focus (Files windows opened over the last page close); the regexes follow acc-installshield5/acc-uninstall-win32 and are calibrated by the first QEMU run."
+   "note": "fx-inst-acceptance, census id is6-mdk2: started/completed from the serial records; interactive families also require a shown window. Disk evidence after shutdown checks application files, the VB6 SYSTEM files/registration, or the already available MSI runtime. The wizard presses Enter only on windows of the installer and of the processes started after it (Files windows opened over the last page close); what the installer leaves open is closed before Shut Down (fx-endsession round 2); the regexes follow acc-installshield5/acc-uninstall-win32 and are calibrated by the first QEMU run."
   },
   {
    "kind": "acceptance",
@@ -8007,6 +8573,7 @@
      },
      "wizard": {
       "focus": "^\\[user \\d+\\] \\[desktop\\] focus pid=\\d+ ",
+      "programs": "installer-start",
       "press_when": "^\\[user \\d+\\] \\[desktop\\] focus pid=[1-9]\\d* window=\\d+ titled=\\d internal=0 app=(?!files$)\\S*$",
       "keys": [
        "ret"
@@ -8021,6 +8588,23 @@
       "max_closes": 3,
       "start_after": 3
      }
+    },
+    {
+     "name": "installer-leftovers",
+     "check": "shutdown",
+     "timeout": 240,
+     "required": false,
+     "close_programs": {
+      "since": "installer-start",
+      "keys": [
+       "alt+f4"
+      ],
+      "idle": 3,
+      "max": 8,
+      "quiet": 3,
+      "grace": 20
+     },
+     "note": "close what the installer left open (a launched program, a readme viewer), as a user does before Shut Down"
     },
     {
      "name": "sd-shutdown",
@@ -8090,7 +8674,7 @@
     },
     "required": false
    },
-   "note": "fx-inst-acceptance, census id iexpress-aoe: started/completed from the serial records; interactive families also require a shown window. Disk evidence after shutdown checks application files, the VB6 SYSTEM files/registration, or the already available MSI runtime. The wizard presses Enter on every application window that holds the focus (Files windows opened over the last page close); the regexes follow acc-installshield5/acc-uninstall-win32 and are calibrated by the first QEMU run."
+   "note": "fx-inst-acceptance, census id iexpress-aoe: started/completed from the serial records; interactive families also require a shown window. Disk evidence after shutdown checks application files, the VB6 SYSTEM files/registration, or the already available MSI runtime. The wizard presses Enter only on windows of the installer and of the processes started after it (Files windows opened over the last page close); what the installer leaves open is closed before Shut Down (fx-endsession round 2); the regexes follow acc-installshield5/acc-uninstall-win32 and are calibrated by the first QEMU run."
   },
   {
    "kind": "acceptance",
@@ -8261,6 +8845,7 @@
      },
      "wizard": {
       "focus": "^\\[user \\d+\\] \\[desktop\\] focus pid=\\d+ ",
+      "programs": "installer-start",
       "press_when": "^\\[user \\d+\\] \\[desktop\\] focus pid=[1-9]\\d* window=\\d+ titled=\\d internal=0 app=(?!files$)\\S*$",
       "keys": [
        "ret"
@@ -8275,6 +8860,23 @@
       "max_closes": 3,
       "start_after": 3
      }
+    },
+    {
+     "name": "installer-leftovers",
+     "check": "shutdown",
+     "timeout": 240,
+     "required": false,
+     "close_programs": {
+      "since": "installer-start",
+      "keys": [
+       "alt+f4"
+      ],
+      "idle": 3,
+      "max": 8,
+      "quiet": 3,
+      "grace": 20
+     },
+     "note": "close what the installer left open (a launched program, a readme viewer), as a user does before Shut Down"
     },
     {
      "name": "sd-shutdown",
@@ -8344,7 +8946,7 @@
     },
     "required": false
    },
-   "note": "fx-inst-acceptance, census id winzipse-ut: started/completed from the serial records; interactive families also require a shown window. Disk evidence after shutdown checks application files, the VB6 SYSTEM files/registration, or the already available MSI runtime. The wizard presses Enter on every application window that holds the focus (Files windows opened over the last page close); the regexes follow acc-installshield5/acc-uninstall-win32 and are calibrated by the first QEMU run."
+   "note": "fx-inst-acceptance, census id winzipse-ut: started/completed from the serial records; interactive families also require a shown window. Disk evidence after shutdown checks application files, the VB6 SYSTEM files/registration, or the already available MSI runtime. The wizard presses Enter only on windows of the installer and of the processes started after it (Files windows opened over the last page close); what the installer leaves open is closed before Shut Down (fx-endsession round 2); the regexes follow acc-installshield5/acc-uninstall-win32 and are calibrated by the first QEMU run."
   },
   {
    "kind": "acceptance",
@@ -8515,6 +9117,7 @@
      },
      "wizard": {
       "focus": "^\\[user \\d+\\] \\[desktop\\] focus pid=\\d+ ",
+      "programs": "installer-start",
       "press_when": "^\\[user \\d+\\] \\[desktop\\] focus pid=[1-9]\\d* window=\\d+ titled=\\d internal=0 app=(?!files$)\\S*$",
       "keys": [
        "ret"
@@ -8529,6 +9132,23 @@
       "max_closes": 3,
       "start_after": 3
      }
+    },
+    {
+     "name": "installer-leftovers",
+     "check": "shutdown",
+     "timeout": 240,
+     "required": false,
+     "close_programs": {
+      "since": "installer-start",
+      "keys": [
+       "alt+f4"
+      ],
+      "idle": 3,
+      "max": 8,
+      "quiet": 3,
+      "grace": 20
+     },
+     "note": "close what the installer left open (a launched program, a readme viewer), as a user does before Shut Down"
     },
     {
      "name": "sd-shutdown",
@@ -8598,7 +9218,7 @@
     },
     "required": false
    },
-   "note": "fx-inst-acceptance, census id winzipse-rct: started/completed from the serial records; interactive families also require a shown window. Disk evidence after shutdown checks application files, the VB6 SYSTEM files/registration, or the already available MSI runtime. The wizard presses Enter on every application window that holds the focus (Files windows opened over the last page close); the regexes follow acc-installshield5/acc-uninstall-win32 and are calibrated by the first QEMU run."
+   "note": "fx-inst-acceptance, census id winzipse-rct: started/completed from the serial records; interactive families also require a shown window. Disk evidence after shutdown checks application files, the VB6 SYSTEM files/registration, or the already available MSI runtime. The wizard presses Enter only on windows of the installer and of the processes started after it (Files windows opened over the last page close); what the installer leaves open is closed before Shut Down (fx-endsession round 2); the regexes follow acc-installshield5/acc-uninstall-win32 and are calibrated by the first QEMU run."
   },
   {
    "kind": "acceptance",
@@ -8765,6 +9385,7 @@
      "note": "the installer process ends with exit code 0 (the check `completed`; the files it installed are the check `copied`)",
      "wizard": {
       "focus": "^\\[user \\d+\\] \\[desktop\\] focus pid=\\d+ ",
+      "programs": "installer-start",
       "press_when": "^\\[user \\d+\\] \\[desktop\\] focus pid=[1-9]\\d* window=\\d+ titled=\\d internal=0 app=(?!files$)\\S*$",
       "keys": [
        "ret"
@@ -8779,6 +9400,23 @@
       "max_closes": 3,
       "start_after": 3
      }
+    },
+    {
+     "name": "installer-leftovers",
+     "check": "shutdown",
+     "timeout": 240,
+     "required": false,
+     "close_programs": {
+      "since": "installer-start",
+      "keys": [
+       "alt+f4"
+      ],
+      "idle": 3,
+      "max": 8,
+      "quiet": 3,
+      "grace": 20
+     },
+     "note": "close what the installer left open (a launched program, a readme viewer), as a user does before Shut Down"
     },
     {
      "name": "sd-shutdown",
@@ -8847,7 +9485,7 @@
      "min_files": 1
     }
    },
-   "note": "fx-inst-acceptance, census id vendor-jazz2: started/completed from the serial records; interactive families also require a shown window. Disk evidence after shutdown checks application files, the VB6 SYSTEM files/registration, or the already available MSI runtime. The wizard presses Enter on every application window that holds the focus (Files windows opened over the last page close); the regexes follow acc-installshield5/acc-uninstall-win32 and are calibrated by the first QEMU run."
+   "note": "fx-inst-acceptance, census id vendor-jazz2: started/completed from the serial records; interactive families also require a shown window. Disk evidence after shutdown checks application files, the VB6 SYSTEM files/registration, or the already available MSI runtime. The wizard presses Enter only on windows of the installer and of the processes started after it (Files windows opened over the last page close); what the installer leaves open is closed before Shut Down (fx-endsession round 2); the regexes follow acc-installshield5/acc-uninstall-win32 and are calibrated by the first QEMU run."
   },
   {
    "kind": "acceptance",
@@ -8988,7 +9626,7 @@
      "name": "installer-start",
      "check": "started",
      "timeout": 300,
-     "wait": "^\\[win32\\] start pid=(?P<inst>\\d+) exe=[^\\n]*?(?i:Total\\ Annihilation\\.exe) ",
+     "wait": "^\\[win32\\] start pid=(?P<inst>\\d+) exe=[^\\n]*?(?i:Total_Annihilation\\.exe) ",
      "fail": [
       "^\\[user \\d+\\] \\[desktop\\] message icon=error ",
       "^\\[user \\d+\\] \\[launch\\] name="
@@ -9018,6 +9656,7 @@
      },
      "wizard": {
       "focus": "^\\[user \\d+\\] \\[desktop\\] focus pid=\\d+ ",
+      "programs": "installer-start",
       "press_when": "^\\[user \\d+\\] \\[desktop\\] focus pid=[1-9]\\d* window=\\d+ titled=\\d internal=0 app=(?!files$)\\S*$",
       "keys": [
        "ret"
@@ -9032,6 +9671,23 @@
       "max_closes": 3,
       "start_after": 3
      }
+    },
+    {
+     "name": "installer-leftovers",
+     "check": "shutdown",
+     "timeout": 240,
+     "required": false,
+     "close_programs": {
+      "since": "installer-start",
+      "keys": [
+       "alt+f4"
+      ],
+      "idle": 3,
+      "max": 8,
+      "quiet": 3,
+      "grace": 20
+     },
+     "note": "close what the installer left open (a launched program, a readme viewer), as a user does before Shut Down"
     },
     {
      "name": "sd-shutdown",
@@ -9100,7 +9756,7 @@
      "min_files": 1
     }
    },
-   "note": "fx-inst-acceptance, census id vendor-ta: started/completed from the serial records; interactive families also require a shown window. Disk evidence after shutdown checks application files, the VB6 SYSTEM files/registration, or the already available MSI runtime. The wizard presses Enter on every application window that holds the focus (Files windows opened over the last page close); the regexes follow acc-installshield5/acc-uninstall-win32 and are calibrated by the first QEMU run."
+   "note": "fx-inst-acceptance, census id vendor-ta: started/completed from the serial records; interactive families also require a shown window. Disk evidence after shutdown checks application files, the VB6 SYSTEM files/registration, or the already available MSI runtime. The wizard presses Enter only on windows of the installer and of the processes started after it (Files windows opened over the last page close); what the installer leaves open is closed before Shut Down (fx-endsession round 2); the regexes follow acc-installshield5/acc-uninstall-win32 and are calibrated by the first QEMU run."
   },
   {
    "kind": "acceptance",
@@ -9271,6 +9927,7 @@
      },
      "wizard": {
       "focus": "^\\[user \\d+\\] \\[desktop\\] focus pid=\\d+ ",
+      "programs": "installer-start",
       "press_when": "^\\[user \\d+\\] \\[desktop\\] focus pid=[1-9]\\d* window=\\d+ titled=\\d internal=0 app=(?!files$)\\S*$",
       "keys": [
        "ret"
@@ -9285,6 +9942,23 @@
       "max_closes": 3,
       "start_after": 3
      }
+    },
+    {
+     "name": "installer-leftovers",
+     "check": "shutdown",
+     "timeout": 240,
+     "required": false,
+     "close_programs": {
+      "since": "installer-start",
+      "keys": [
+       "alt+f4"
+      ],
+      "idle": 3,
+      "max": 8,
+      "quiet": 3,
+      "grace": 20
+     },
+     "note": "close what the installer left open (a launched program, a readme viewer), as a user does before Shut Down"
     },
     {
      "name": "sd-shutdown",
@@ -9354,7 +10028,7 @@
     },
     "required": false
    },
-   "note": "fx-inst-acceptance, census id vise-q3: started/completed from the serial records; interactive families also require a shown window. Disk evidence after shutdown checks application files, the VB6 SYSTEM files/registration, or the already available MSI runtime. The wizard presses Enter on every application window that holds the focus (Files windows opened over the last page close); the regexes follow acc-installshield5/acc-uninstall-win32 and are calibrated by the first QEMU run."
+   "note": "fx-inst-acceptance, census id vise-q3: started/completed from the serial records; interactive families also require a shown window. Disk evidence after shutdown checks application files, the VB6 SYSTEM files/registration, or the already available MSI runtime. The wizard presses Enter only on windows of the installer and of the processes started after it (Files windows opened over the last page close); what the installer leaves open is closed before Shut Down (fx-endsession round 2); the regexes follow acc-installshield5/acc-uninstall-win32 and are calibrated by the first QEMU run."
   },
   {
    "kind": "acceptance",
@@ -9525,6 +10199,7 @@
      },
      "wizard": {
       "focus": "^\\[user \\d+\\] \\[desktop\\] focus pid=\\d+ ",
+      "programs": "installer-start",
       "press_when": "^\\[user \\d+\\] \\[desktop\\] focus pid=[1-9]\\d* window=\\d+ titled=\\d internal=0 app=(?!files$)\\S*$",
       "keys": [
        "ret"
@@ -9539,6 +10214,23 @@
       "max_closes": 3,
       "start_after": 3
      }
+    },
+    {
+     "name": "installer-leftovers",
+     "check": "shutdown",
+     "timeout": 240,
+     "required": false,
+     "close_programs": {
+      "since": "installer-start",
+      "keys": [
+       "alt+f4"
+      ],
+      "idle": 3,
+      "max": 8,
+      "quiet": 3,
+      "grace": 20
+     },
+     "note": "close what the installer left open (a launched program, a readme viewer), as a user does before Shut Down"
     },
     {
      "name": "sd-shutdown",
@@ -9608,7 +10300,7 @@
     },
     "required": false
    },
-   "note": "fx-inst-acceptance, census id blizzard-diablo: started/completed from the serial records; interactive families also require a shown window. Disk evidence after shutdown checks application files, the VB6 SYSTEM files/registration, or the already available MSI runtime. The wizard presses Enter on every application window that holds the focus (Files windows opened over the last page close); the regexes follow acc-installshield5/acc-uninstall-win32 and are calibrated by the first QEMU run."
+   "note": "fx-inst-acceptance, census id blizzard-diablo: started/completed from the serial records; interactive families also require a shown window. Disk evidence after shutdown checks application files, the VB6 SYSTEM files/registration, or the already available MSI runtime. The wizard presses Enter only on windows of the installer and of the processes started after it (Files windows opened over the last page close); what the installer leaves open is closed before Shut Down (fx-endsession round 2); the regexes follow acc-installshield5/acc-uninstall-win32 and are calibrated by the first QEMU run."
   },
   {
    "kind": "acceptance",
@@ -9779,6 +10471,7 @@
      },
      "wizard": {
       "focus": "^\\[user \\d+\\] \\[desktop\\] focus pid=\\d+ ",
+      "programs": "installer-start",
       "press_when": "^\\[user \\d+\\] \\[desktop\\] focus pid=[1-9]\\d* window=\\d+ titled=\\d internal=0 app=(?!files$)\\S*$",
       "keys": [
        "ret"
@@ -9793,6 +10486,23 @@
       "max_closes": 3,
       "start_after": 3
      }
+    },
+    {
+     "name": "installer-leftovers",
+     "check": "shutdown",
+     "timeout": 240,
+     "required": false,
+     "close_programs": {
+      "since": "installer-start",
+      "keys": [
+       "alt+f4"
+      ],
+      "idle": 3,
+      "max": 8,
+      "quiet": 3,
+      "grace": 20
+     },
+     "note": "close what the installer left open (a launched program, a readme viewer), as a user does before Shut Down"
     },
     {
      "name": "sd-shutdown",
@@ -9862,7 +10572,7 @@
     },
     "required": false
    },
-   "note": "fx-inst-acceptance, census id blizzard-sc: started/completed from the serial records; interactive families also require a shown window. Disk evidence after shutdown checks application files, the VB6 SYSTEM files/registration, or the already available MSI runtime. The wizard presses Enter on every application window that holds the focus (Files windows opened over the last page close); the regexes follow acc-installshield5/acc-uninstall-win32 and are calibrated by the first QEMU run."
+   "note": "fx-inst-acceptance, census id blizzard-sc: started/completed from the serial records; interactive families also require a shown window. Disk evidence after shutdown checks application files, the VB6 SYSTEM files/registration, or the already available MSI runtime. The wizard presses Enter only on windows of the installer and of the processes started after it (Files windows opened over the last page close); what the installer leaves open is closed before Shut Down (fx-endsession round 2); the regexes follow acc-installshield5/acc-uninstall-win32 and are calibrated by the first QEMU run."
   },
   {
    "kind": "acceptance",
@@ -10029,6 +10739,7 @@
      "note": "the installer process ends with exit code 0 (the check `completed`; the files it installed are the check `copied`)",
      "wizard": {
       "focus": "^\\[user \\d+\\] \\[desktop\\] focus pid=\\d+ ",
+      "programs": "installer-start",
       "press_when": "^\\[user \\d+\\] \\[desktop\\] focus pid=[1-9]\\d* window=\\d+ titled=\\d internal=0 app=(?!files$)\\S*$",
       "keys": [
        "ret"
@@ -10043,6 +10754,23 @@
       "max_closes": 3,
       "start_after": 3
      }
+    },
+    {
+     "name": "installer-leftovers",
+     "check": "shutdown",
+     "timeout": 240,
+     "required": false,
+     "close_programs": {
+      "since": "installer-start",
+      "keys": [
+       "alt+f4"
+      ],
+      "idle": 3,
+      "max": 8,
+      "quiet": 3,
+      "grace": 20
+     },
+     "note": "close what the installer left open (a launched program, a readme viewer), as a user does before Shut Down"
     },
     {
      "name": "sd-shutdown",
@@ -10111,7 +10839,7 @@
      "min_files": 1
     }
    },
-   "note": "fx-inst-acceptance, census id setupfactory-5: started/completed from the serial records; interactive families also require a shown window. Disk evidence after shutdown checks application files, the VB6 SYSTEM files/registration, or the already available MSI runtime. The wizard presses Enter on every application window that holds the focus (Files windows opened over the last page close); the regexes follow acc-installshield5/acc-uninstall-win32 and are calibrated by the first QEMU run."
+   "note": "fx-inst-acceptance, census id setupfactory-5: started/completed from the serial records; interactive families also require a shown window. Disk evidence after shutdown checks application files, the VB6 SYSTEM files/registration, or the already available MSI runtime. The wizard presses Enter only on windows of the installer and of the processes started after it (Files windows opened over the last page close); what the installer leaves open is closed before Shut Down (fx-endsession round 2); the regexes follow acc-installshield5/acc-uninstall-win32 and are calibrated by the first QEMU run."
   },
   {
    "kind": "acceptance",
@@ -10282,6 +11010,7 @@
      },
      "wizard": {
       "focus": "^\\[user \\d+\\] \\[desktop\\] focus pid=\\d+ ",
+      "programs": "installer-start",
       "press_when": "^\\[user \\d+\\] \\[desktop\\] focus pid=[1-9]\\d* window=\\d+ titled=\\d internal=0 app=(?!files$)\\S*$",
       "keys": [
        "ret"
@@ -10296,6 +11025,23 @@
       "max_closes": 3,
       "start_after": 3
      }
+    },
+    {
+     "name": "installer-leftovers",
+     "check": "shutdown",
+     "timeout": 240,
+     "required": false,
+     "close_programs": {
+      "since": "installer-start",
+      "keys": [
+       "alt+f4"
+      ],
+      "idle": 3,
+      "max": 8,
+      "quiet": 3,
+      "grace": 20
+     },
+     "note": "close what the installer left open (a launched program, a readme viewer), as a user does before Shut Down"
     },
     {
      "name": "sd-shutdown",
@@ -10365,7 +11111,7 @@
     },
     "required": false
    },
-   "note": "fx-inst-acceptance, census id setupfactory-6: started/completed from the serial records; interactive families also require a shown window. Disk evidence after shutdown checks application files, the VB6 SYSTEM files/registration, or the already available MSI runtime. The wizard presses Enter on every application window that holds the focus (Files windows opened over the last page close); the regexes follow acc-installshield5/acc-uninstall-win32 and are calibrated by the first QEMU run."
+   "note": "fx-inst-acceptance, census id setupfactory-6: started/completed from the serial records; interactive families also require a shown window. Disk evidence after shutdown checks application files, the VB6 SYSTEM files/registration, or the already available MSI runtime. The wizard presses Enter only on windows of the installer and of the processes started after it (Files windows opened over the last page close); what the installer leaves open is closed before Shut Down (fx-endsession round 2); the regexes follow acc-installshield5/acc-uninstall-win32 and are calibrated by the first QEMU run."
   },
   {
    "kind": "acceptance",
@@ -10532,9 +11278,14 @@
      "note": "the installer process ends with exit code 0 (the check `completed`; the files it installed are the check `copied`)",
      "wizard": {
       "focus": "^\\[user \\d+\\] \\[desktop\\] focus pid=\\d+ ",
-      "press_when": "^\\[user \\d+\\] \\[desktop\\] focus pid=[1-9]\\d* window=\\d+ titled=\\d internal=0 app=(?!files$)\\S*$",
+      "programs": "installer-start",
+      "press_when": "^\\[user \\d+\\] \\[desktop\\] focus pid=[1-9]\\d* window=\\d+ titled=\\d internal=0 app=(?!files$|GISplashWindow$|GIPresetupWindow$)\\S*$",
       "keys": [
-       "ret"
+       "ret",
+       "ret",
+       "ret",
+       "tab",
+       "spc"
       ],
       "then": "ret",
       "idle": 4,
@@ -10546,6 +11297,23 @@
       "max_closes": 3,
       "start_after": 3
      }
+    },
+    {
+     "name": "installer-leftovers",
+     "check": "shutdown",
+     "timeout": 240,
+     "required": false,
+     "close_programs": {
+      "since": "installer-start",
+      "keys": [
+       "alt+f4"
+      ],
+      "idle": 3,
+      "max": 8,
+      "quiet": 3,
+      "grace": 20
+     },
+     "note": "close what the installer left open (a launched program, a readme viewer), as a user does before Shut Down"
     },
     {
      "name": "sd-shutdown",
@@ -10614,7 +11382,7 @@
      "min_files": 1
     }
    },
-   "note": "fx-inst-acceptance, census id ghost-studio: started/completed from the serial records; interactive families also require a shown window. Disk evidence after shutdown checks application files, the VB6 SYSTEM files/registration, or the already available MSI runtime. The wizard presses Enter on every application window that holds the focus (Files windows opened over the last page close); the regexes follow acc-installshield5/acc-uninstall-win32 and are calibrated by the first QEMU run."
+   "note": "fx-inst-acceptance, census id ghost-studio: started/completed from the serial records; interactive families also require a shown window. Disk evidence after shutdown checks application files, the VB6 SYSTEM files/registration, or the already available MSI runtime. The wizard presses Enter only on windows of the installer and of the processes started after it (Files windows opened over the last page close); what the installer leaves open is closed before Shut Down (fx-endsession round 2); the regexes follow acc-installshield5/acc-uninstall-win32 and are calibrated by the first QEMU run."
   },
   {
    "kind": "acceptance",
@@ -10755,7 +11523,7 @@
      "name": "installer-start",
      "check": "started",
      "timeout": 300,
-     "wait": "^\\[win32\\] start pid=(?P<inst>\\d+) exe=[^\\n]*?(?i:Setup\\ Generator\\.ver\\.2000\\.2\\.6\\.Multi\\ \\(eng\\)\\.exe) ",
+     "wait": "^\\[win32\\] start pid=(?P<inst>\\d+) exe=[^\\n]*?(?i:Setup_Generator\\.ver\\.2000\\.2\\.6\\.Multi__eng_\\.exe) ",
      "fail": [
       "^\\[user \\d+\\] \\[desktop\\] message icon=error ",
       "^\\[user \\d+\\] \\[launch\\] name="
@@ -10770,6 +11538,27 @@
      "note": "a window of the installer is shown (the check `ui`)"
     },
     {
+     "name": "installer-license",
+     "check": "ui",
+     "timeout": 180,
+     "wait": "^\\[user \\d+\\] \\[desktop\\] window pid=<<inst>> window=\\d+ owner=[1-9]\\d* modal=1 state=shown title=Installing_Setup_Generator$",
+     "note": "the licence page, after the nonmodal installer background"
+    },
+    {
+     "name": "installer-license-accept",
+     "check": "ui",
+     "settle": 2,
+     "actions": [
+      {
+       "sleep": 2
+      },
+      {
+       "keys": "spc"
+      }
+     ],
+     "note": "the focused I agree checkbox (candidate-B screen); Space enables Next"
+    },
+    {
      "name": "installer-exit",
      "check": "completed",
      "timeout": 1200,
@@ -10781,6 +11570,7 @@
      "note": "the installer process ends with exit code 0 (the check `completed`; the files it installed are the check `copied`)",
      "wizard": {
       "focus": "^\\[user \\d+\\] \\[desktop\\] focus pid=\\d+ ",
+      "programs": "installer-start",
       "press_when": "^\\[user \\d+\\] \\[desktop\\] focus pid=[1-9]\\d* window=\\d+ titled=\\d internal=0 app=(?!files$)\\S*$",
       "keys": [
        "ret"
@@ -10795,6 +11585,23 @@
       "max_closes": 3,
       "start_after": 3
      }
+    },
+    {
+     "name": "installer-leftovers",
+     "check": "shutdown",
+     "timeout": 240,
+     "required": false,
+     "close_programs": {
+      "since": "installer-start",
+      "keys": [
+       "alt+f4"
+      ],
+      "idle": 3,
+      "max": 8,
+      "quiet": 3,
+      "grace": 20
+     },
+     "note": "close what the installer left open (a launched program, a readme viewer), as a user does before Shut Down"
     },
     {
      "name": "sd-shutdown",
@@ -10863,7 +11670,7 @@
      "min_files": 1
     }
    },
-   "note": "fx-inst-acceptance, census id gentee: started/completed from the serial records; interactive families also require a shown window. Disk evidence after shutdown checks application files, the VB6 SYSTEM files/registration, or the already available MSI runtime. The wizard presses Enter on every application window that holds the focus (Files windows opened over the last page close); the regexes follow acc-installshield5/acc-uninstall-win32 and are calibrated by the first QEMU run."
+   "note": "fx-inst-acceptance, census id gentee: started/completed from the serial records; interactive families also require a shown window. Disk evidence after shutdown checks application files, the VB6 SYSTEM files/registration, or the already available MSI runtime. The wizard presses Enter only on windows of the installer and of the processes started after it (Files windows opened over the last page close); what the installer leaves open is closed before Shut Down (fx-endsession round 2); the regexes follow acc-installshield5/acc-uninstall-win32 and are calibrated by the first QEMU run."
   },
   {
    "kind": "acceptance",
@@ -11038,6 +11845,7 @@
      },
      "wizard": {
       "focus": "^\\[user \\d+\\] \\[desktop\\] focus pid=\\d+ ",
+      "programs": "installer-start",
       "press_when": "^\\[user \\d+\\] \\[desktop\\] focus pid=[1-9]\\d* window=\\d+ titled=\\d internal=0 app=(?!files$)\\S*$",
       "keys": [
        "ret"
@@ -11052,6 +11860,23 @@
       "max_closes": 3,
       "start_after": 3
      }
+    },
+    {
+     "name": "installer-leftovers",
+     "check": "shutdown",
+     "timeout": 240,
+     "required": false,
+     "close_programs": {
+      "since": "installer-start",
+      "keys": [
+       "alt+f4"
+      ],
+      "idle": 3,
+      "max": 8,
+      "quiet": 3,
+      "grace": 20
+     },
+     "note": "close what the installer left open (a launched program, a readme viewer), as a user does before Shut Down"
     },
     {
      "name": "sd-shutdown",
@@ -11125,7 +11950,7 @@
     },
     "required": false
    },
-   "note": "fx-inst-acceptance, census id is5-ne-worms: started/completed from the serial records; interactive families also require a shown window. Disk evidence after shutdown checks application files, the VB6 SYSTEM files/registration, or the already available MSI runtime. The wizard presses Enter on every application window that holds the focus (Files windows opened over the last page close); the regexes follow acc-installshield5/acc-uninstall-win32 and are calibrated by the first QEMU run."
+   "note": "fx-inst-acceptance, census id is5-ne-worms: started/completed from the serial records; interactive families also require a shown window. Disk evidence after shutdown checks application files, the VB6 SYSTEM files/registration, or the already available MSI runtime. The wizard presses Enter only on windows of the installer and of the processes started after it (Files windows opened over the last page close); what the installer leaves open is closed before Shut Down (fx-endsession round 2); the regexes follow acc-installshield5/acc-uninstall-win32 and are calibrated by the first QEMU run."
   },
   {
    "kind": "acceptance",
@@ -11300,6 +12125,7 @@
      },
      "wizard": {
       "focus": "^\\[user \\d+\\] \\[desktop\\] focus pid=\\d+ ",
+      "programs": "installer-start",
       "press_when": "^\\[user \\d+\\] \\[desktop\\] focus pid=[1-9]\\d* window=\\d+ titled=\\d internal=0 app=(?!files$)\\S*$",
       "keys": [
        "ret"
@@ -11314,6 +12140,23 @@
       "max_closes": 3,
       "start_after": 3
      }
+    },
+    {
+     "name": "installer-leftovers",
+     "check": "shutdown",
+     "timeout": 240,
+     "required": false,
+     "close_programs": {
+      "since": "installer-start",
+      "keys": [
+       "alt+f4"
+      ],
+      "idle": 3,
+      "max": 8,
+      "quiet": 3,
+      "grace": 20
+     },
+     "note": "close what the installer left open (a launched program, a readme viewer), as a user does before Shut Down"
     },
     {
      "name": "sd-shutdown",
@@ -11387,7 +12230,7 @@
     },
     "required": false
    },
-   "note": "fx-inst-acceptance, census id is3-16: started/completed from the serial records; interactive families also require a shown window. Disk evidence after shutdown checks application files, the VB6 SYSTEM files/registration, or the already available MSI runtime. The wizard presses Enter on every application window that holds the focus (Files windows opened over the last page close); the regexes follow acc-installshield5/acc-uninstall-win32 and are calibrated by the first QEMU run."
+   "note": "fx-inst-acceptance, census id is3-16: started/completed from the serial records; interactive families also require a shown window. Disk evidence after shutdown checks application files, the VB6 SYSTEM files/registration, or the already available MSI runtime. The wizard presses Enter only on windows of the installer and of the processes started after it (Files windows opened over the last page close); what the installer leaves open is closed before Shut Down (fx-endsession round 2); the regexes follow acc-installshield5/acc-uninstall-win32 and are calibrated by the first QEMU run."
   },
   {
    "kind": "acceptance",
@@ -11554,6 +12397,7 @@
      "note": "the installer process ends with exit code 0 (the check `completed`; the files it installed are the check `copied`)",
      "wizard": {
       "focus": "^\\[user \\d+\\] \\[desktop\\] focus pid=\\d+ ",
+      "programs": "installer-start",
       "press_when": "^\\[user \\d+\\] \\[desktop\\] focus pid=[1-9]\\d* window=\\d+ titled=\\d internal=0 app=(?!files$)\\S*$",
       "keys": [
        "ret"
@@ -11568,6 +12412,23 @@
       "max_closes": 3,
       "start_after": 3
      }
+    },
+    {
+     "name": "installer-leftovers",
+     "check": "shutdown",
+     "timeout": 240,
+     "required": false,
+     "close_programs": {
+      "since": "installer-start",
+      "keys": [
+       "alt+f4"
+      ],
+      "idle": 3,
+      "max": 8,
+      "quiet": 3,
+      "grace": 20
+     },
+     "note": "close what the installer left open (a launched program, a readme viewer), as a user does before Shut Down"
     },
     {
      "name": "sd-shutdown",
@@ -11636,7 +12497,7 @@
      "min_files": 1
     }
    },
-   "note": "fx-inst-acceptance, census id nsis-20: started/completed from the serial records; interactive families also require a shown window. Disk evidence after shutdown checks application files, the VB6 SYSTEM files/registration, or the already available MSI runtime. The wizard presses Enter on every application window that holds the focus (Files windows opened over the last page close); the regexes follow acc-installshield5/acc-uninstall-win32 and are calibrated by the first QEMU run."
+   "note": "fx-inst-acceptance, census id nsis-20: started/completed from the serial records; interactive families also require a shown window. Disk evidence after shutdown checks application files, the VB6 SYSTEM files/registration, or the already available MSI runtime. The wizard presses Enter only on windows of the installer and of the processes started after it (Files windows opened over the last page close); what the installer leaves open is closed before Shut Down (fx-endsession round 2); the regexes follow acc-installshield5/acc-uninstall-win32 and are calibrated by the first QEMU run."
   },
   {
    "kind": "acceptance",
@@ -11803,6 +12664,7 @@
      "note": "the installer process ends with exit code 0 (the check `completed`; the files it installed are the check `copied`)",
      "wizard": {
       "focus": "^\\[user \\d+\\] \\[desktop\\] focus pid=\\d+ ",
+      "programs": "installer-start",
       "press_when": "^\\[user \\d+\\] \\[desktop\\] focus pid=[1-9]\\d* window=\\d+ titled=\\d internal=0 app=(?!files$)\\S*$",
       "keys": [
        "ret"
@@ -11817,6 +12679,23 @@
       "max_closes": 3,
       "start_after": 3
      }
+    },
+    {
+     "name": "installer-leftovers",
+     "check": "shutdown",
+     "timeout": 240,
+     "required": false,
+     "close_programs": {
+      "since": "installer-start",
+      "keys": [
+       "alt+f4"
+      ],
+      "idle": 3,
+      "max": 8,
+      "quiet": 3,
+      "grace": 20
+     },
+     "note": "close what the installer left open (a launched program, a readme viewer), as a user does before Shut Down"
     },
     {
      "name": "sd-shutdown",
@@ -11885,7 +12764,7 @@
      "min_files": 1
     }
    },
-   "note": "fx-inst-acceptance, census id nsis-3: started/completed from the serial records; interactive families also require a shown window. Disk evidence after shutdown checks application files, the VB6 SYSTEM files/registration, or the already available MSI runtime. The wizard presses Enter on every application window that holds the focus (Files windows opened over the last page close); the regexes follow acc-installshield5/acc-uninstall-win32 and are calibrated by the first QEMU run."
+   "note": "fx-inst-acceptance, census id nsis-3: started/completed from the serial records; interactive families also require a shown window. Disk evidence after shutdown checks application files, the VB6 SYSTEM files/registration, or the already available MSI runtime. The wizard presses Enter only on windows of the installer and of the processes started after it (Files windows opened over the last page close); what the installer leaves open is closed before Shut Down (fx-endsession round 2); the regexes follow acc-installshield5/acc-uninstall-win32 and are calibrated by the first QEMU run."
   }
  ]
 }

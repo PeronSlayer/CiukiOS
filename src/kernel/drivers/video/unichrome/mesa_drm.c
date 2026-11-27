@@ -4,6 +4,7 @@
  * and every accessed footprint pass. No client mapping or second PCI owner. */
 #include "mesa_drm.h"
 #define CIUKI_VIA_DRM_PORT 1
+#define CIUKI_VIA_FIXES 1
 #include "mesa_drm_port.h"
 #include "regs.h"
 #pragma clang diagnostic push
@@ -26,6 +27,10 @@ struct uc_mesa_drm {
     uint32_t *output;
     unsigned count,draws,error;
     const struct uc_mesa_user *user; /* fx-q3cpu round 5: inside uc_mesa_wire_ref only */
+    /* fx-viadrm: a dry run's rollback image until uc_mesa_settle. */
+    drm_via_state_t tx_hc;
+    struct uc_registers tx_regs;
+    bool pending;
 };
 void *uc_port_alloc(struct drm_device *d,size_t bytes) {
     struct uc_mesa_drm *m=d->port;void *p=m->host.alloc(m->host.ctx,bytes);
@@ -187,9 +192,22 @@ void uc_mesa_destroy(struct uc_mesa_drm *m) {
     }
     m->host.free(m->host.ctx,m->output);m->host.free(m->host.ctx,m);
 }
+/* PCICMD (dry: fx-viadrm footprint dry run of an AGP-ring stream, nothing
+ * submitted; the rollback image is kept until uc_mesa_settle). */
+static int pci_stream(struct uc_mesa_drm *m,drm_via_cmdbuffer_t *b,bool dry) {
+    drm_via_state_t saved=m->upstream.hc_state;m->saved=m->regs;m->count=m->draws=m->error=0;
+    replay_state(m);
+    int e=via_dispatch_pci_cmdbuffer(&m->device,b);
+    if(!e && m->error) e=-(int)m->error;
+    if(!e && !dry && m->count) e=m->host.submit(m->host.ctx,m->output,m->count);
+    if(e) { m->upstream.hc_state=saved;m->regs=m->saved;m->stats.rejected++; }
+    else if(dry) { m->tx_hc=saved;m->tx_regs=m->saved;m->pending=true; }
+    else { m->stats.submissions++;m->stats.writes+=m->count/2;m->stats.draws+=m->upstream.num_fire_offsets; }
+    return e;
+}
 int uc_mesa_ioctl(struct uc_mesa_drm *m,unsigned command,void *data,size_t bytes) {
     if(!m || (bytes && !data)) return -EINVAL;
-    int e=-EINVAL;struct drm_file f={&m->file};
+    struct drm_file f={&m->file};
     if(command==DRM_VIA_ALLOCMEM) {
         if(bytes!=sizeof(drm_via_mem_t)) return -EINVAL;
         drm_via_mem_t *b=data;
@@ -200,15 +218,8 @@ int uc_mesa_ioctl(struct uc_mesa_drm *m,unsigned command,void *data,size_t bytes
     if(command==DRM_VIA_FLUSH) return bytes?-EINVAL:0; /* every accepted PIO call is synchronous */
     if(command!=DRM_VIA_PCICMD || bytes!=sizeof(drm_via_cmdbuffer_t)) return -EOPNOTSUPP;
     drm_via_cmdbuffer_t *b=data;
-    if(!b->buf || !b->size || b->size>VIA_PCI_BUF_SIZE || (b->size&3)) return -EINVAL;
-    drm_via_state_t saved=m->upstream.hc_state;m->saved=m->regs;m->count=m->draws=m->error=0;
-    replay_state(m);
-    e=via_dispatch_pci_cmdbuffer(&m->device,b);
-    if(!e && m->error) e=-(int)m->error;
-    if(!e && m->count) e=m->host.submit(m->host.ctx,m->output,m->count);
-    if(e) { m->upstream.hc_state=saved;m->regs=m->saved;m->stats.rejected++; }
-    else { m->stats.submissions++;m->stats.writes+=m->count/2;m->stats.draws+=m->upstream.num_fire_offsets; }
-    return e;
+    if(!b->buf || !b->size || b->size>VIA_PCI_BUF_SIZE || (b->size&3) || m->pending) return -EINVAL;
+    return pci_stream(m,b,false);
 }
 int uc_mesa_wire(struct uc_mesa_drm *m,unsigned command,void *data,uint32_t bytes) {
     if(command==DRM_VIA_PCICMD) { drm_via_cmdbuffer_t b={(char *)data,bytes};return uc_mesa_ioctl(m,command,&b,sizeof(b)); }
@@ -241,3 +252,47 @@ uint32_t uc_mesa_reply_bytes(uint32_t command,const void *record,uint32_t bytes)
     (void)record;return command==DRM_VIA_ALLOCMEM && bytes==16 ? 16 : 0;
 }
 void uc_mesa_stats(const struct uc_mesa_drm *m,struct uc_mesa_stats *s) { *s=m->stats; }
+/* fx-viadrm: AGP-ring hooks of the complete module (via_drm/module.c). */
+int uc_mesa_prologue(const struct uc_mesa_drm *m,uint32_t *out,unsigned max) {
+    /* The same registers replay_state stages, in command-stream form: the
+     * original hazard tables select them; each bank is one HALCYON_HEADER2
+     * block with the PIO replay's selector, the 2D bank HEADER1 pairs. */
+    const hazard_t *tables[]={table1,table2,table2,table3};
+    const uint32_t selectors[]={0x10000,0x20000,0x1020000,0xfe020000};
+    const unsigned regs[]={UC_MODE,UC_SRC,UC_DST,UC_DIM,UC_FG,0x2c,UC_SRCBASE,UC_DSTBASE,UC_PITCH};
+    if(!m || !out) return -EINVAL;
+    unsigned n=0;
+    for(unsigned bank=0;bank<4;bank++) {
+        if(n+2>max) return -ENOSPC;
+        out[n++]=HALCYON_HEADER2;out[n++]=selectors[bank];
+        for(unsigned reg=0;reg<256;reg++) {
+            hazard_t hz=tables[bank][reg];
+            if(hz==no_check || seqs[hz]!=no_sequence || hz==check_for_vertex_count || hz==check_number_texunits) {
+                if(n+1>max) return -ENOSPC;
+                out[n++]=(reg<<24)|m->regs.state[bank][reg];
+            }
+        }
+    }
+    /* AGP primitive lists must end on a quadword of the whole buffer: keep
+     * the client's parity by repeating the last state word (idempotent). */
+    if(n&1) { if(n+1>max) return -ENOSPC; out[n]=out[n-1];n++; }
+    for(unsigned i=0;i<ARRAY_SIZE(regs);i++) {
+        if(n+2>max) return -ENOSPC;
+        out[n++]=(regs[i]>>2)|HALCYON_HEADER1;out[n++]=m->regs.blit[regs[i]/4];
+    }
+    return (int)n;
+}
+int uc_mesa_check(struct uc_mesa_drm *m,const uint32_t *words,uint32_t bytes) {
+    if(!m || !words || !bytes || bytes>VIA_PCI_BUF_SIZE || (bytes&3) || m->pending || m->user) return -EINVAL;
+    drm_via_cmdbuffer_t b={(char *)(uintptr_t)words,bytes};
+    return pci_stream(m,&b,true);
+}
+void uc_mesa_settle(struct uc_mesa_drm *m,bool accept) {
+    if(!m || !m->pending) return;
+    if(accept) { m->stats.submissions++;m->stats.writes+=m->count/2;m->stats.draws+=m->upstream.num_fire_offsets; }
+    else { m->upstream.hc_state=m->tx_hc;m->regs=m->tx_regs;m->stats.rejected++; }
+    m->pending=false;
+}
+bool uc_mesa_owns(const struct uc_mesa_drm *m,uint64_t at,uint64_t bytes) {
+    return m && (surface(&m->config,at,bytes) || inside(m->config.texture,m->config.texture_bytes,at,bytes));
+}

@@ -300,6 +300,7 @@ static int links_starting;   /* the shell thread's desk_launch_starting, read by
 #define LINKS_WATCH_MAX 8u          /* fx-idlework2: shortcut roots with a directory watch */
 static uint64_t input_settings_retry_ns;
 static uint64_t mouse_registry_deadline(const struct desktop *d);
+static uint64_t endtask_registry_deadline(const struct desktop *d);   /* fx-endsession round 2 */
 static void loop_deadline_for(uint64_t now,uint64_t deadline,uint64_t *wait,unsigned reason)
 {
     if (deadline==UINT64_MAX) return;
@@ -347,6 +348,7 @@ static uint64_t desktop_pause_ns(const struct desktop *d,uint64_t now,int input_
     if (d->shell && !d->sh.gate && !d->power.state && input_settings_retry_ns)
         loop_deadline(now,input_settings_retry_ns,&wait);
     loop_deadline(now,mouse_registry_deadline(d),&wait);
+    loop_deadline(now,endtask_registry_deadline(d),&wait);
     if (desk_clip_wake) loop_deadline(now,desk_clip_wake(d,now),&wait);
     if(!d->v3_lease_state && d->shell && d->shell_caret_next)loop_deadline(now,d->shell_caret_next,&wait);
     loop_deadline(now,timer,&wait);
@@ -1865,6 +1867,7 @@ static void fg_registry_service(struct desktop *d)
     f->registry_dirty&=~fg_registry.mask;
 }
 #include "mouse_registry.inc"
+#include "endtask_registry.inc"   /* fx-endsession round 2: AutoEndTasks, HungAppTimeout, WaitToKillAppTimeout */
 static void settings_save_failed(struct desktop *d,int error);
 static void settings_load(struct desktop *d)
 {
@@ -1877,6 +1880,7 @@ static void settings_load(struct desktop *d)
         snprintf(d->notice,sizeof(d->notice),"%s",_("Settings could not be read; saved preferences have been kept."));
         if (error==EISDIR) settings_save_failed(d,error);
         mouse_registry_logon(d); /* HKCU remains authoritative when desktop.cfg cannot be read. */
+        endtask_registry_logon(d);
         return;
     }
     settings_snapshot_error=0;
@@ -1889,6 +1893,7 @@ static void settings_load(struct desktop *d)
     d->fg.flash_count=d->sh.cfg.foreground_flash_set ? (uint32_t)d->sh.cfg.foreground_flash_count : DESK_NOTICE_FLASH_COUNT;
     /* fx-xprocwin round 3: the user's HKCU\Control Panel\Desktop values follow (fg_registry_service). */
     mouse_registry_logon(d);
+    endtask_registry_logon(d);   /* fx-endsession round 2 */
     d->fg.registry_logon=1; d->fg.registry_dirty=0; fg_registry.attempts=0; fg_registry.retry_ns=0;
     desk_syscolors_end(d);   /* fx-sshchk round 8: SetSysColors lasts one session (Microsoft Learn) */
     int rejected=user_worker.settings_rejected;
@@ -1982,6 +1987,8 @@ static int shutdown_wait(struct desktop *d)
     master_candidate_latest(d); /* fx-9b: a press after the last mixer poll too */
     if (d->mixer_reply_active || master_candidate_save(d->mixer_fd)) return 0; /* fx-9b: the last key change first */
     if (custom_busy() || media_busy() || media_remove_busy() || observer_repair_busy() || shell_reads.job.started || fg_registry.job.started || mouse_registry.job.started) return 0;
+    endtask_registry_reap(d);   /* fx-endsession round 2 */
+    if (endtask_registry.job.started) return 0;
     if (desk_autoplay_busy(d)) return 0;
     if (desk_folder_busy(d)) return 0;
     if (wallpaper_worker_started && desk_wall_worker_busy(&wallpaper_worker)) return 0;
@@ -3348,6 +3355,7 @@ __attribute__((weak)) int desk_logon_detect(int *display, int *input) { (void)di
 __attribute__((weak)) void desk_logon_profile(struct desktop *d) { users_profile(&d->sh.profile,"",0,0); }
 __attribute__((weak)) void desk_logon_ready(struct desktop *d) { (void)d; }
 __attribute__((weak)) int desk_logon_ready_sent(void) { return 1; }
+__attribute__((weak)) int desk_logon_programs_ready(void) { return 1; }
 __attribute__((weak)) void desk_logon_poll(struct desktop *d) { (void)d; }
 __attribute__((weak)) int desk_logon_lock(struct desktop *d) { (void)d; return -ENOSYS; }
 __attribute__((weak)) void desk_logon_end(struct desktop *d, unsigned notice) { (void)d; (void)notice; exit(0); }
@@ -3757,6 +3765,7 @@ static void user_service(struct desktop *d)
     }
     s->icon_count=0; desk_shell_apply(d);
     mouse_registry_logon(d); /* import this profile's hive before mirroring its settings */
+    endtask_registry_logon(d);
     int error=d->autoplay_fs ? desk_folder_init_async(d,d->autoplay_fs) : -ENOSYS;
     settings_writer_started=!cfg_writer_start(&settings_writer,s->profile.settings,s->profile.temporary);
     wallpaper_load(d); wallpaper_update(d);
@@ -3792,7 +3801,7 @@ static void system_end_service(struct desktop *d)
     if (system_end_requested==1 && !d->power.state && !d->session.state) {
         system_end_requested=2;
         fprintf(stderr,"[desktop] end of session requested by the system: logging off\n");
-        d->sh.want_power=3;
+        d->sh.want_power=3; d->sh.want_power_unattended=1;   /* fx-endsession: nobody is here to answer End Task */
     }
 }
 static void shell_service(struct desktop *d)
@@ -3893,7 +3902,7 @@ static void shell_service(struct desktop *d)
             desk_damage_add(&d->damage,(struct desk_box){0,0,(int)d->width,(int)d->height},d->width,d->height);
         }
     }
-    if (sh->gate) { sh->want_save=sh->want_mixer=sh->want_power=sh->want_power_force=sh->want_standby=0; sh->want_reload&=~1; sh->want_run[0]=0; }
+    if (sh->gate) { sh->want_save=sh->want_mixer=sh->want_power=sh->want_power_force=sh->want_power_unattended=sh->want_standby=0; sh->want_reload&=~1; sh->want_run[0]=0; }
     if (d->power.state) {
         mouse_registry_service(d); /* normal shell service below is suspended */
         links_service(d);
@@ -3915,12 +3924,18 @@ static void shell_service(struct desktop *d)
     desktop_wait("folder-service"); desk_folder_service(d);
     custom_service(d);
     desk_shell_menu_keys_service(d);   /* fx-verifyinput: type-ahead waiting for the snapshot */
-    if (sh->want_power) {
-        int action=sh->want_power, force=sh->want_power_force; sh->want_power=sh->want_power_force=0;
+    /* fx-endsession round 2: the user's AutoEndTasks, HungAppTimeout and
+     * WaitToKillAppTimeout are read before the programs are asked (Windows
+     * reads them when the end of session begins); the request waits one
+     * registry read, at most ENDTASK_READ_NS. */
+    if (sh->want_power && (d->session.state || endtask_registry_gate(d))) {
+        int action=sh->want_power, force=sh->want_power_force, unattended=sh->want_power_unattended;
+        sh->want_power=sh->want_power_force=sh->want_power_unattended=0;
         if (d->session.state) return;   /* G3: the programs are being asked already */
         if (settings_save(d)) settings_save_failed(d,errno);
         desk_session_begin(d,action);   /* G3: ask every program; power only when all agreed */
         if (force && d->session.state) d->session.force=1;   /* G11 alarm "Force" */
+        if (unattended && d->session.state) d->session.unattended=1;
         return;
     }
     if (sh->want_programs) {
@@ -4086,6 +4101,7 @@ static void shell_service(struct desktop *d)
     shell_reads_service(d);
     mouse_registry_service(d);
     fg_registry_service(d);   /* fx-xprocwin round 3 */
+    endtask_registry_service(d);   /* fx-endsession round 2 */
     desktop_wait("shell-done");
 }
 __attribute__((weak)) int desk_startup_begin(int skip, int logon) { (void)skip; (void)logon; return -ENOSYS; }
@@ -5444,6 +5460,7 @@ static void desktop_turn_reap(struct desktop *d)
     launch_service(d);
     while ((pid=waitpid(-1,&status,WNOHANG))>0) {
         launch_note_exit(d,(uint32_t)pid,status);
+        if(desk_logon_exited)desk_logon_exited(d,(uint32_t)pid,status);
         desk_w32_child_exited(d,(uint32_t)pid,status); desk_child_exited(d,(uint32_t)pid,status);
     }
 }
@@ -5845,6 +5862,7 @@ int main(int argc, char **argv)
         desktop_watchdog_work(d); desktop_stage(STALL_LAUNCH);
         /* fx-instacc round 2: Run/StartUp after the logon replay of the restart queues */
         if ((!desk_w32_restart_settled || desk_w32_restart_settled(now/1000000ull)) &&
+            (!d->logon_session || desk_logon_programs_ready()) &&
             desk_startup_due(&d->startup,d->presents!=0,!fifo_count,now)) {
             /* fx-desk-threads: a refused worker thread retries, never a notice. */
             /* fx-instacc round 3: a logon session leaves HKLM RunServicesOnce/RunOnce to the restart journals */
@@ -5928,7 +5946,7 @@ int main(int argc, char **argv)
          * concealed): the session's readiness; then LOGON's menu choices. */
         if (d->logon_session && render_ready && !desk_logon_ready_sent()) { startup_stage("session_ready"); desk_logon_ready(d); }
         if (d->logon_session) desk_logon_poll(d);
-        int firstboot_pages=firstboot_turn(d,&firstboot_pending,desk_logon_ready_sent());
+        int firstboot_pages=firstboot_turn(d,&firstboot_pending,desk_logon_ready_sent() && desk_logon_programs_ready());
         if(firstboot_pages&(1u<<FB_DISPLAY))desk_task_launch_args(d,"control",(const char *const[]){"--panel=display"},1);
         if(firstboot_pages&(1u<<FB_CHANGE_CLOCK))desk_task_launch_args(d,"control",(const char *const[]){"--panel=datetime"},1);
         desktop_stage(STALL_REPORT); startup_flush();

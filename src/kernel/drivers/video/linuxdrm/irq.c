@@ -83,16 +83,16 @@ int ldrm_irq_frame(struct linuxdrm_device *dev, int (*fn)(void *), void *arg)
     struct ldrm_frame f;
     unsigned long flags = ldrm_irq_save();
     int saved_deferred = ldrm.running_deferred, saved_irq_work = ldrm.running_irq_work;
+    int was_irq = ldrm.in_irq;
+    ldrm.in_irq = 1;
     int ret = ldrm_enter(&f, dev);
-    if (ret) { ldrm_irq_restore(flags); return ret; }
+    if (ret) { ldrm.in_irq = was_irq; ldrm_irq_restore(flags); return ret; }
     f.irq = 1;
     f.saved_running_deferred = saved_deferred;
     f.saved_running_irq_work = saved_irq_work;
     /* No user memory in interrupt context: the thread's window is saved in
      * the frame and comes back at its leave. */
     ldrm_set_window(NULL, 0, NULL, 0);
-    int was_irq = ldrm.in_irq;
-    ldrm.in_irq = 1;
     if (__builtin_setjmp(f.jmp)) {
         ret = ldrm_unwound(&f);
         ldrm.in_irq = was_irq;
@@ -113,7 +113,11 @@ static void thread_work_fn(struct work_struct *w)
     a->thread_result = 0;
     if (a->used && !a->freed && !a->disabled && a->device && !a->device->quarantined &&
         !a->device->owner_lost && a->thread_fn)
+    {
+        struct ldrm_callback cb;ldrm_callback_begin(&cb,a->dev_id,(uintptr_t)a->thread_fn);
         a->thread_result = a->thread_fn((int)a->irq, a->dev_id) != IRQ_NONE;
+        ldrm_callback_end(&cb);
+    }
     a->thread_pending = 0;
     const struct linuxdrm_platform *p = ldrm.platform;
     if (a->mode == LINUXDRM_IRQ_INTERRUPT && p->irq_thread_complete)
@@ -123,7 +127,9 @@ static void thread_work_fn(struct work_struct *w)
 static int run_handler(void *arg)
 {
     struct ldrm_irq_action *a = arg;
+    struct ldrm_callback cb;ldrm_callback_begin(&cb,a->dev_id,(uintptr_t)a->handler);
     irqreturn_t r = a->handler((int)a->irq, a->dev_id);
+    ldrm_callback_end(&cb);
     if (r & IRQ_WAKE_THREAD) {
         if (a->thread_fn && !a->thread_pending) {
             a->thread_pending = 1;
@@ -267,10 +273,11 @@ const void *ldrm_free_irq(unsigned int irq, void *dev_id)
     /* From here the handler is never entered again (the module may free
      * its state as soon as free_irq returns; Linux's free_irq cannot fail). */
     a->freed = 1;
+    ldrm_cancel_work_sync(&a->thread_work);
+    ldrm_callback_wait(a->dev_id);
     if (a->thread_pending && a->mode == LINUXDRM_IRQ_INTERRUPT && p->irq_thread_complete)
         p->irq_thread_complete(p->ctx, irq, 0);
     a->thread_pending = 0;
-    ldrm_cancel_work(&a->thread_work);
     if (a->mode == LINUXDRM_IRQ_INTERRUPT && p->irq_detach && p->irq_detach(p->ctx, irq)) {
         a->detach_pending = 1;
         ldrm_record("[linuxdrm] irq %u: detach refused, retried at the next poll", irq);
@@ -323,4 +330,14 @@ void ldrm_irq_stats(const struct linuxdrm_device *dev, struct linuxdrm_stats *ou
     out->interrupts_handled = action.handled;
     out->interrupts_polled = action.polled;
     out->irq_mode = action.used && !action.freed ? action.mode : LINUXDRM_IRQ_NONE;
+}
+
+unsigned linuxdrm_irq_references(uint32_t lo,uint32_t hi)
+{
+    if(!action.used && !action.detach_pending)return 0;
+    unsigned long fl=ldrm_irq_save();
+    unsigned n=ldrm_reference(action.device,lo,hi)+ldrm_reference(action.dev_id,lo,hi)+
+        ldrm_reference(action.name,lo,hi)+ldrm_reference((const void *)action.handler,lo,hi)+
+        ldrm_reference((const void *)action.thread_fn,lo,hi);
+    ldrm_irq_restore(fl);return n;
 }

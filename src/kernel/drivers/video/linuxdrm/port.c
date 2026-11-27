@@ -8,6 +8,7 @@
 #include <linux/dma-fence.h>
 
 struct ldrm_state ldrm;
+static struct work_struct *running_work;
 
 /* ---- entry frames, BUG, WARN, hung waits --------------------------------- */
 int ldrm_enter(struct ldrm_frame *f, struct linuxdrm_device *dev)
@@ -15,7 +16,17 @@ int ldrm_enter(struct ldrm_frame *f, struct linuxdrm_device *dev)
     if (!ldrm.initialised) return -ENODEV;
     if (dev && dev->quarantined) return -EIO;
     memset(f, 0, sizeof(*f));
+    struct linuxdrm_device *owner = dev ? dev : ldrm.bound;
+    if (!ldrm.frame && !ldrm.owner_operation && !ldrm.in_irq && owner && owner->owner.operation_begin) {
+        ldrm.owner_operation = 1;
+        int e = owner->owner.operation_begin(owner->owner.operation_ctx);
+        if (e) { ldrm.owner_operation = 0; return e; }
+        f->operation_end = owner->owner.operation_end;
+        f->operation_ctx = owner->owner.operation_ctx;
+    }
     f->outer = ldrm.frame;
+    f->callbacks = ldrm.callbacks;
+    f->running_work = running_work;
     f->device = dev;
     f->locks = ldrm.nlocks;
     f->rcu_nesting = ldrm.rcu_nesting;
@@ -38,6 +49,9 @@ static void restore_window(const struct ldrm_frame *f)
 
 static void run_rcu_callbacks(void);
 
+void ldrm_leave_quiet(struct ldrm_frame *f)
+{ restore_window(f); ldrm.frame=f->outer; }
+
 void ldrm_leave(struct ldrm_frame *f)
 {
     restore_window(f);
@@ -52,8 +66,12 @@ void ldrm_leave(struct ldrm_frame *f)
     ldrm.frame = f->outer;
     if (!ldrm.frame) {
         /* The operation is over: a grace period, and no lock is held. */
-        ldrm_run_deferred();
+        if (!ldrm.bound || (!ldrm.bound->quarantined && !ldrm.bound->owner_lost)) ldrm_run_deferred();
         run_rcu_callbacks();
+    }
+    if (f->operation_end) {
+        f->operation_end(f->operation_ctx, 0);
+        ldrm.owner_operation = 0;
     }
 }
 
@@ -67,6 +85,8 @@ int ldrm_unwound(struct ldrm_frame *f)
         if (l) l->held = 0;
     }
     ldrm.rcu_nesting = f->rcu_nesting;
+    ldrm.callbacks = f->callbacks;
+    running_work = f->running_work;
     int reason = f->reason ? f->reason : -EIO;
     restore_window(f);
     ldrm.frame = f->outer;
@@ -79,6 +99,10 @@ int ldrm_unwound(struct ldrm_frame *f)
     ldrm.running_deferred = 0;
     ldrm.running_irq_work = 0;
     if (!ldrm.frame) run_rcu_callbacks();
+    if (f->operation_end) {
+        f->operation_end(f->operation_ctx, reason);
+        ldrm.owner_operation = 0;
+    }
     return reason;
 }
 
@@ -86,6 +110,7 @@ static void quarantine(int reason, const char *file, int line, const char *what)
 {
     struct ldrm_frame *f = ldrm.frame;
     struct linuxdrm_device *dev = f && f->device ? f->device : ldrm.bound;
+    if (dev) dev->held=0; /* permanent quarantine supersedes reversible exclusion */
     if (dev && !dev->quarantined) { dev->quarantined = 1; ldrm.stats.quarantined++; }
     const char *base = file;
     for (const char *p = file; *p; p++) if (*p == '/') base = p + 1;
@@ -670,10 +695,6 @@ bool ldrm_lock_try(struct spinlock *l)
 
 void ldrm_mutex_lock(struct mutex *m)
 {
-    /* A held mutex can only be the caller's own: sleeping on it would
-     * never end. (With amendment 13 it can also be the lock of a waiter
-     * whose wait step runs this work item: the deadlock Linux would have
-     * when the waiter waits without a timeout.) */
     acquire((struct spinlock *)m, 1);
 }
 
@@ -788,7 +809,7 @@ static void run_rcu_callbacks(void)
         /* kfree_rcu passes the head's offset in the object, as
          * __kvfree_rcu (include/linux/rcupdate.h) does. */
         if (func < 4096) ldrm_kfree((char *)head - func);
-        else head->func(head);
+        else { struct ldrm_callback cb; ldrm_callback_begin(&cb,head,func); head->func(head); ldrm_callback_end(&cb); }
     }
 }
 
@@ -835,9 +856,22 @@ struct pid *ldrm_get_pid(struct pid *p)
     return p;
 }
 
+/* fx-i915 round 11 (listed for fx-gpuplat): the live pid objects. Linux has
+ * one struct pid per process while anything references it, and the DRM core
+ * compares the pointers: drm_master_check_perm (drm_auth.c 236-245) lets a
+ * file set or drop the master without CAP_SYS_ADMIN only when
+ * file_priv->pid == task_pid(current) and the file was the master. A new
+ * object at every change of the calling client made a former master (a KMS
+ * DDX at EnterVT) a stranger to its own file as soon as another client had
+ * used the layer. */
+static struct pid *live_pids;
+
 void ldrm_put_pid(struct pid *p)
 {
-    if (p && refcount_dec_and_test(&p->count)) ldrm_kfree(p);
+    if (!p || !refcount_dec_and_test(&p->count)) return;
+    for (struct pid **at = &live_pids; *at; at = &(*at)->next_ciuki)
+        if (*at == p) { *at = p->next_ciuki; break; }
+    ldrm_kfree(p);
 }
 
 /* The calling client's pid for this operation (drm_file.pid takes a
@@ -848,10 +882,18 @@ void ldrm_set_pid(uint32_t pid)
     t->pid = t->tgid = (int)pid;
     t->mm = ldrm_mm_of(pid);             /* fx-i915 round 8: current->mm (mem.c) */
     if (t->thread_pid && t->thread_pid->nr == (int)pid) return;
-    struct pid *p = ldrm_kmalloc(sizeof(*p), GFP_KERNEL);
-    if (!p) return;              /* keeps the previous pid object */
-    refcount_set(&p->count, 1);
-    p->nr = (int)pid;
+    struct pid *p;
+    for (p = live_pids; p; p = p->next_ciuki) if (p->nr == (int)pid) break;
+    if (p) {
+        refcount_inc(&p->count);          /* the process's one object, still held by a file of its */
+    } else {
+        p = ldrm_kmalloc(sizeof(*p), GFP_KERNEL);
+        if (!p) return;          /* keeps the previous pid object */
+        refcount_set(&p->count, 1);
+        p->nr = (int)pid;
+        p->next_ciuki = live_pids;
+        live_pids = p;
+    }
     ldrm_put_pid(t->thread_pid);
     t->thread_pid = p;
 }
@@ -974,6 +1016,7 @@ void ldrm_timer_setup(struct timer_list *t, void (*fn)(struct timer_list *), uns
     t->function = fn;
     t->flags = flags;
     t->pending = 0;
+    t->shutdown = 0;
     t->expires = 0;
 }
 
@@ -984,6 +1027,7 @@ int ldrm_mod_timer(struct timer_list *t, unsigned long expires)
 {
     unsigned long fl = ldrm_irq_save();
     int was = t->pending;
+    if (t->shutdown) { ldrm_irq_restore(fl); return was; }
     lists_ready();
     if (was) list_del(&t->entry);
     t->expires = expires;
@@ -1003,16 +1047,22 @@ int ldrm_del_timer(struct timer_list *t)
 }
 
 static struct workqueue_struct system_wq_storage = { "events" };
+static struct workqueue_struct system_unbound_storage = { "events_unbound" };
+static struct workqueue_struct system_long_storage = { "events_long" };
+static struct workqueue_struct system_highpri_storage = { "events_highpri" };
+static unsigned long work_sequence;
 struct workqueue_struct *system_wq = &system_wq_storage;
-struct workqueue_struct *system_unbound_wq = &system_wq_storage;
-struct workqueue_struct *system_long_wq = &system_wq_storage;
-struct workqueue_struct *system_highpri_wq = &system_wq_storage;
+struct workqueue_struct *system_unbound_wq = &system_unbound_storage;
+struct workqueue_struct *system_long_wq = &system_long_storage;
+struct workqueue_struct *system_highpri_wq = &system_highpri_storage;
 
 void ldrm_init_work(struct work_struct *w, work_func_t fn)
 {
     INIT_LIST_HEAD(&w->entry);
     w->func = fn;
     w->pending = 0;
+    w->wq_ciuki = NULL;
+    w->after_locks_ciuki = 0;
 }
 
 static void delayed_work_timer(struct timer_list *t)
@@ -1030,11 +1080,12 @@ void ldrm_init_delayed_work(struct delayed_work *dw, work_func_t fn)
 
 bool ldrm_queue_work(struct workqueue_struct *wq, struct work_struct *w)
 {
-    (void)wq;
     unsigned long fl = ldrm_irq_save();
     bool queued = !w->pending;
     if (queued) {
         lists_ready();
+        w->wq_ciuki = wq;
+        w->sequence_ciuki = ++work_sequence;
         w->pending = 1;
         list_add_tail(&w->entry, &ldrm.works);
     }
@@ -1068,16 +1119,16 @@ bool ldrm_cancel_delayed_work(struct delayed_work *dw)
 
 /* Round 4: kernel/workqueue.c current_work (drm_probe_helper.c asks
  * whether it runs inside its own output-poll work). */
-static struct work_struct *running_work;
 struct work_struct *ldrm_current_work(void) { return running_work; }
 static void run_work(struct work_struct *w)
 {
     struct work_struct *outer = running_work;
     running_work = w;
+    struct ldrm_callback cb; ldrm_callback_begin(&cb,w,(uintptr_t)w->func);
     w->func(w);
+    ldrm_callback_end(&cb);
     running_work = outer;
 }
-
 /* flush_work: a queued item runs now, in the caller's thread. */
 bool ldrm_flush_work(struct work_struct *w)
 {
@@ -1086,13 +1137,24 @@ bool ldrm_flush_work(struct work_struct *w)
     return true;
 }
 
+/* kernel/workqueue.c flush_workqueue: the items of this queue, not every
+ * pending item of the layer (fx-i915 round 11, listed for fx-gpuplat: a
+ * blocking atomic commit flushes its driver's modeset queue under the
+ * mode-setting locks, intel_display.c intel_atomic_commit 7799; a hotplug
+ * work pending on system_wq, which takes those locks itself, is not that
+ * queue's and must not run there). */
 void ldrm_flush_workqueue(struct workqueue_struct *wq)
 {
-    (void)wq;
     lists_ready();
-    for (unsigned n = 0; n < 4096 && !list_empty(&ldrm.works); n++) {
-        struct work_struct *w = list_first_entry(&ldrm.works, struct work_struct, entry);
-        ldrm_flush_work(w);
+    unsigned long before=work_sequence;
+    for (unsigned n = 0; n < 4096; n++) {
+        struct work_struct *w, *found = NULL;
+        unsigned long fl = ldrm_irq_save();
+        list_for_each_entry(w, &ldrm.works, entry)
+            if (w->wq_ciuki == wq && (long)(w->sequence_ciuki-before)<=0) { found = w; break; }
+        ldrm_irq_restore(fl);
+        if (!found) break;
+        ldrm_flush_work(found);
     }
 }
 
@@ -1105,8 +1167,15 @@ struct workqueue_struct *ldrm_alloc_workqueue(const char *name)
 
 void ldrm_destroy_workqueue(struct workqueue_struct *wq)
 {
-    ldrm_flush_workqueue(wq);
-    if (wq != &system_wq_storage) ldrm_kfree(wq);
+    for (unsigned n=0;n<4096;n++) {
+        bool pending=false;
+        struct work_struct *w;
+        list_for_each_entry(w,&ldrm.works,entry) if (w->wq_ciuki==wq) { pending=true;break; }
+        if (!pending) break;
+        if (n==4095) { ldrm_record("[linuxdrm] workqueue still pending at destroy: retained");return; }
+        ldrm_flush_workqueue(wq);
+    }
+    if (wq != system_wq && wq != system_unbound_wq && wq != system_long_wq && wq != system_highpri_wq) ldrm_kfree(wq);
 }
 
 void ldrm_init_irq_work(struct irq_work *w, void (*fn)(struct irq_work *))
@@ -1158,7 +1227,8 @@ static void irq_works_now(void)
     for (unsigned n = 0; n < 4096; n++) {
         struct irq_work *w = take_irq_work();
         if (!w) break;
-        w->func(w);
+        struct ldrm_callback cb; ldrm_callback_begin(&cb,w,(uintptr_t)w->func);
+        w->func(w); ldrm_callback_end(&cb);
     }
     ldrm.running_irq_work = 0;
 }
@@ -1182,7 +1252,8 @@ void ldrm_irq_work_sync(struct irq_work *w)
     bool was = w->pending;
     if (was) { list_del_init(&w->entry); w->pending = 0; }
     ldrm_irq_restore(fl);
-    if (was) w->func(w);
+    ldrm_callback_wait(w);
+    if (was) { struct ldrm_callback cb; ldrm_callback_begin(&cb,w,(uintptr_t)w->func); w->func(w); ldrm_callback_end(&cb); }
 }
 
 /* Due timers, then irq work, then work items; each list is re-read after
@@ -1207,23 +1278,35 @@ static void run_deferred(int at_wait)
             if (time_after_eq(now, t->expires)) { due = t; break; }
         if (due) { list_del_init(&due->entry); due->pending = 0; }
         ldrm_irq_restore(fl);
-        if (due) { due->function(due); continue; }
+        if (due) { struct ldrm_callback cb; ldrm_callback_begin(&cb,due,(uintptr_t)due->function);
+            due->function(due); ldrm_callback_end(&cb); continue; }
         struct irq_work *iw = take_irq_work();
-        if (iw) { iw->func(iw); continue; }
-        struct work_struct *w = NULL;
+        if (iw) { struct ldrm_callback cb; ldrm_callback_begin(&cb,iw,(uintptr_t)iw->func);
+            iw->func(iw); ldrm_callback_end(&cb); continue; }
+        struct work_struct *w = NULL, *q;
         fl = ldrm_irq_save();
-        if (!list_empty(&ldrm.works)) {
-            w = list_first_entry(&ldrm.works, struct work_struct, entry);
+        list_for_each_entry(q, &ldrm.works, entry) {
+            /* Round 11: an item marked ldrm_work_after_locks waits for a
+             * step without the waiter's mutexes (ciuki_linuxdrm.h). */
+            if (at_wait && ldrm.nlocks && q->after_locks_ciuki) continue;
+            w = q;
+            break;
+        }
+        if (w) {
             list_del_init(&w->entry);
             w->pending = 0;
         }
         ldrm_irq_restore(fl);
-        if (w) { run_work(w); continue; }
+        if (w) {
+            run_work(w);
+            continue;
+        }
         struct kthread_work *kw = take_kthread_work();
         if (kw) {
             struct kthread_worker *worker = kw->worker;
             worker->current_work = kw;
-            kw->func(kw);
+            struct ldrm_callback cb; ldrm_callback_begin(&cb,kw,(uintptr_t)kw->func);
+            kw->func(kw); ldrm_callback_end(&cb);
             if (worker->current_work == kw) worker->current_work = NULL;
             continue;
         }
@@ -1285,6 +1368,7 @@ static struct kthread_work *take_kthread_work(void)
 /* kernel/kthread.c kthread_cancel_work_sync: dequeue; true if it was queued. */
 bool ldrm_kthread_cancel_work_sync(struct kthread_work *work)
 {
+    work->canceling++;
     unsigned long fl = ldrm_irq_save();
     bool was = !list_empty(&work->node);
     if (was) {
@@ -1293,13 +1377,18 @@ bool ldrm_kthread_cancel_work_sync(struct kthread_work *work)
             list_del_init(&work->worker->node_ciuki);
     }
     ldrm_irq_restore(fl);
+    ldrm_callback_wait(work);
+    work->canceling--;
     return was;
 }
 
 /* kthread_flush_work: a queued item runs now, in the caller. */
 void ldrm_kthread_flush_work(struct kthread_work *work)
 {
-    if (ldrm_kthread_cancel_work_sync(work)) work->func(work);
+    if (ldrm_kthread_cancel_work_sync(work)) {
+        struct ldrm_callback cb; ldrm_callback_begin(&cb,work,(uintptr_t)work->func);
+        work->func(work); ldrm_callback_end(&cb);
+    }
 }
 
 void ldrm_kthread_flush_worker(struct kthread_worker *worker)
@@ -1549,6 +1638,9 @@ void ldrm_iput(struct inode *inode)
 void ldrm_device_initialize(struct device *d)
 {
     d->refs_ciuki = 1;
+    if (!ldrm.devices.next) INIT_LIST_HEAD(&ldrm.devices);
+    INIT_LIST_HEAD(&d->registry_ciuki);
+    list_add_tail(&d->registry_ciuki,&ldrm.devices);
     if (!d->devres_ciuki.next) INIT_LIST_HEAD(&d->devres_ciuki);
     if (!d->dma_pools.next) INIT_LIST_HEAD(&d->dma_pools);   /* round 5: core.c:3152 */
 }
@@ -1563,7 +1655,11 @@ void ldrm_put_device(struct device *d)
 {
     if (!d) return;
     if (d->refs_ciuki <= 0) { WARN_ON(1); return; }
-    if (!--d->refs_ciuki && d->release) d->release(d);
+    if (!--d->refs_ciuki) {
+        if (d->registry_ciuki.next && d->registry_ciuki.prev) list_del_init(&d->registry_ciuki);
+        if (d->release) { struct ldrm_callback cb; ldrm_callback_begin(&cb,d,(uintptr_t)d->release);
+            d->release(d); ldrm_callback_end(&cb); }
+    }
 }
 
 
@@ -1662,4 +1758,110 @@ u32 ldrm_get_random_u32(void)
     if (!x) x = (u32)ldrm_now_ns() | 1;
     x ^= x << 13; x ^= x >> 17; x ^= x << 5;
     return x;
+}
+
+/* The adapter calls this scanner at both unload scans; no module code runs.
+ * IRQ masking excludes list mutation on the UP kernel. */
+void ldrm_callback_begin(struct ldrm_callback *cb,const void *object,uintptr_t function)
+{ *cb=(struct ldrm_callback){ldrm.callbacks,object,function};ldrm.callbacks=cb; }
+void ldrm_callback_end(struct ldrm_callback *cb) { ldrm.callbacks=cb->outer; }
+static bool callback_active(const void *object)
+{
+    for (const struct ldrm_callback *cb=ldrm.callbacks;cb;cb=cb->outer)
+        if (cb->object==object) return true;
+    return false;
+}
+void ldrm_callback_wait(const void *object)
+{ (void)ldrm_wait_cond(!callback_active(object),LINUXDRM_UNBOUNDED_WAIT_MS,true); }
+int ldrm_del_timer_sync(struct timer_list *t)
+{ int was=ldrm_del_timer(t);ldrm_callback_wait(t);return ldrm_del_timer(t)||was; }
+int ldrm_timer_shutdown_sync(struct timer_list *t)
+{ t->shutdown=1;return ldrm_del_timer_sync(t); }
+bool ldrm_cancel_work_sync(struct work_struct *w)
+{ bool was=ldrm_cancel_work(w);ldrm_callback_wait(w);return ldrm_cancel_work(w)||was; }
+bool ldrm_cancel_delayed_work_sync(struct delayed_work *dw)
+{ bool was=ldrm_del_timer_sync(&dw->timer);return ldrm_cancel_work_sync(&dw->work)||was; }
+unsigned linuxdrm_deferred_references(uint32_t lo,uint32_t hi)
+{
+    unsigned n=0;unsigned long fl=ldrm_irq_save();
+    lists_ready();
+    struct timer_list *t;struct work_struct *w;struct irq_work *iw;
+    list_for_each_entry(t,&ldrm.timers,entry) {
+        n+=ldrm_reference(t,lo,hi)+ldrm_reference((const void *)t->function,lo,hi);
+        if(t->function==delayed_work_timer) {
+            const struct delayed_work *dw=container_of(t,struct delayed_work,timer);
+            n+=ldrm_reference((const void *)dw->work.func,lo,hi);
+        }
+    }
+    list_for_each_entry(w,&ldrm.works,entry)
+        n+=ldrm_reference(w,lo,hi)+ldrm_reference((const void *)w->func,lo,hi);
+    list_for_each_entry(iw,&ldrm.irq_works,entry)
+        n+=ldrm_reference(iw,lo,hi)+ldrm_reference((const void *)iw->func,lo,hi);
+    if(ldrm.kworkers.next) {
+        struct kthread_worker *worker;
+        list_for_each_entry(worker,&ldrm.kworkers,node_ciuki) {
+            struct kthread_work *kw;
+            n+=ldrm_reference(worker,lo,hi)+ldrm_reference(worker->name,lo,hi);
+            list_for_each_entry(kw,&worker->work_list,node)
+                n+=ldrm_reference(kw,lo,hi)+ldrm_reference((const void *)kw->func,lo,hi);
+        }
+    }
+    for(const struct rcu_head *r=ldrm.rcu_first;r;r=r->next)
+        n+=ldrm_reference(r,lo,hi)+ldrm_reference((const void *)r->func,lo,hi);
+    for(const struct ldrm_callback *cb=ldrm.callbacks;cb;cb=cb->outer)
+        n+=ldrm_reference(cb->object,lo,hi)+ldrm_reference((const void *)cb->function,lo,hi);
+    for(unsigned i=0;i<ldrm.nlocks;i++) n+=ldrm_reference(ldrm.locks[i],lo,hi);
+    ldrm_irq_restore(fl);return n;
+}
+unsigned linuxdrm_layer_references(uint32_t lo,uint32_t hi)
+{
+    return linuxdrm_deferred_references(lo,hi)+linuxdrm_memory_references(lo,hi)+
+        linuxdrm_device_references(lo,hi)+linuxdrm_irq_references(lo,hi);
+}
+
+bool ldrm_callbacks_pending(void)
+{
+    lists_ready();
+    return !list_empty(&ldrm.timers) || !list_empty(&ldrm.works) || !list_empty(&ldrm.irq_works) ||
+        (ldrm.kworkers.next && !list_empty(&ldrm.kworkers)) || ldrm.rcu_first || ldrm.callbacks ||
+        ldrm_memory_callbacks_pending();
+}
+/* Devices whose final put has not run can retain release/devres callbacks
+ * even after unregister. Compare pointers only; never invoke them here. */
+static unsigned device_slots(const struct device *d,uint32_t lo,uint32_t hi)
+{
+    unsigned n=ldrm_reference(d,lo,hi)+ldrm_reference(d->init_name,lo,hi)+
+        ldrm_reference(d->driver_data,lo,hi)+ldrm_reference(d->driver,lo,hi)+
+        ldrm_reference((const void *)d->release,lo,hi);
+    if(d->devres_ciuki.next) {
+        const struct ldrm_devres *r;
+        list_for_each_entry(r,&d->devres_ciuki,node) {
+            n+=ldrm_reference(r->data,lo,hi)+ldrm_reference((const void *)r->action,lo,hi);
+            if(r->action==devres_run) {
+                const struct ldrm_devres_node *node=r->data;
+                n+=ldrm_reference((const void *)node->release,lo,hi);
+            }
+        }
+    }
+    return n;
+}
+unsigned linuxdrm_device_references(uint32_t lo,uint32_t hi)
+{
+    unsigned n=0;unsigned long fl=ldrm_irq_save();
+    const struct linuxdrm_device *d;
+    if(ldrm.native_devices.next) list_for_each_entry(d,&ldrm.native_devices,retained_ciuki) {
+        const struct linuxdrm_module *m=d->module;
+        n+=ldrm_reference(m,lo,hi)+ldrm_reference(d->owner.name,lo,hi)+
+            ldrm_reference(d->owner.io_ctx,lo,hi)+ldrm_reference((const void *)d->owner.io_map,lo,hi)+
+            ldrm_reference((const void *)d->owner.io_unmap,lo,hi)+ldrm_reference((const void *)d->owner.step,lo,hi)+
+            ldrm_reference(d->owner.step_ctx,lo,hi);
+        if(m) n+=ldrm_reference(m->name,lo,hi)+ldrm_reference(m->driver,lo,hi)+
+            ldrm_reference(m->firmware,lo,hi)+ldrm_reference((const void *)m->probe,lo,hi)+
+            ldrm_reference((const void *)m->remove,lo,hi)+ldrm_reference((const void *)m->name_open,lo,hi);
+    }
+    if(ldrm.devices.next) {
+        const struct device *d;
+        list_for_each_entry(d,&ldrm.devices,registry_ciuki) n+=device_slots(d,lo,hi);
+    }
+    ldrm_irq_restore(fl);return n;
 }

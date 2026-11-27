@@ -53,8 +53,12 @@ CHILD = {'size': 2560, 'sha256': 'a96b3d802c50201060e5ee9bdfe467d8484e51aa9237c3
 NSIS_UNINSTALLER = {'size': 37879, 'sha256': '77d13cf176db9e4639998df48119c1e2488f5e980e42c24a058fd0512bf00287'}
 
 FOCUS = r'^\[user \d+\] \[desktop\] focus pid=\d+ '
-# An application window (internal=0) other than Files has the keyboard: a wizard page of any process.
+# An application window (internal=0) other than Files has the keyboard. fx-endsession round 2: the wizard
+# also names its processes (`programs`: the installer and what was started after it), so this alone never
+# sends a key to the Welcome window or another program that holds the focus.
 PRESS = r'^\[user \d+\] \[desktop\] focus pid=[1-9]\d* window=\d+ titled=\d internal=0 app=(?!files$)\S*$'
+# The step whose first serial line starts the installer's process family (start_step).
+FAMILY = 'installer-start'
 CLOSE = r'^\[user \d+\] \[desktop\] focus pid=\d+ window=\d+ titled=1 internal=0 app=files$'
 REFUSED = r'^\[win32\] refuse (?:missing-dll|missing-export|invalid-image) pid=\d+ '
 WINDOW = r'^\[user \d+\] \[desktop\] window pid=[1-9]\d* window=\d+ owner=\d+ modal=\d state=shown '
@@ -113,15 +117,33 @@ def run_steps(command):
 
 
 def start_step(entry, since=None):
-    name = re.escape(entry)
+    # diagnostics.c:diag_path makes exe= one safe token. This affects only
+    # serial matching; Run still receives the original Joliet long name.
+    name = re.escape(re.sub(r'[^a-zA-Z0-9._/\\:-]', '_', entry))
     return {'name': 'installer-start', 'check': 'started', 'timeout': 300,
             'wait': r'^\[win32\] start pid=(?P<inst>\d+) exe=[^\n]*?(?i:%s) ' % name,
             'fail': [r'^\[user \d+\] \[desktop\] message icon=error ', r'^\[user \d+\] \[launch\] name='],
             'note': 'the first process of the installer; the check `started` of the census'}
 
 
+def leftover_steps():
+    """fx-endsession round 2 (lead decision 2026-11-26): before Shut Down the case closes the programs the installer
+    started and left open, as a user does. Windows 98 cancels the shutdown when one of them answers FALSE to
+    WM_QUERYENDSESSION (Inno Setup 5's compiler IDE does while its Welcome dialog is open: acc-installer-inno5 on
+    image e7c7f2c2, docs/validation/fx-endsession.md), so the open program is the case's to close, never the
+    shutdown check's to tolerate. Runner step `close_programs` (scripts/test/acceptance.py): the Win32 processes
+    started since the installer, their windows brought forward and closed with Alt+F4 until each process exits;
+    processes that never show a window are left to the end of session. The step is recorded but not required: a
+    program that could not be closed is judged by the required shutdown steps that follow, which are unchanged."""
+    return [
+        {'name': 'installer-leftovers', 'check': 'shutdown', 'timeout': 240, 'required': False,
+         'close_programs': {'since': FAMILY, 'keys': ['alt+f4'], 'idle': 3, 'max': 8, 'quiet': 3, 'grace': 20},
+         'note': 'close what the installer left open (a launched program, a readme viewer), as a user does before Shut Down'}]
+
+
 def shutdown_steps():
     return [
+        *leftover_steps(),
         {'name': 'sd-shutdown', 'check': 'shutdown', 'arm': 'shutdown', 'settle': 5,
          'actions': [{'keys': ['esc', 'esc', 'ctrl+esc', 'u'], 'pause': 1.0}, {'sleep': 2}, {'keys': 's', 'pause': 1.0}, {'keys': 'ret'}],
          'note': 'Start > Shut Down... > Shut down (S) > Enter: everything reaches the disk before the overlay is read'},
@@ -135,7 +157,8 @@ def shutdown_steps():
 
 
 def wizard(max_presses=40):
-    return {'focus': FOCUS, 'press_when': PRESS, 'keys': ['ret'], 'then': 'ret', 'idle': 4, 'max': max_presses,
+    # fx-endsession round 2: `programs` limits Enter to windows of the installer's own processes.
+    return {'focus': FOCUS, 'programs': FAMILY, 'press_when': PRESS, 'keys': ['ret'], 'then': 'ret', 'idle': 4, 'max': max_presses,
             'close_when': CLOSE, 'close_keys': ['alt+f4'], 'max_closes': 3, 'start_after': 3}
 
 
@@ -174,7 +197,16 @@ def local_case(name, family):
                           ('ASYCFILT.DLL', 'COMCAT.DLL', 'MSVBVM60.DLL', 'OLEAUT32.DLL', 'OLEPRO32.DLL')],
                 'registry_present': [r'^HKLM\\Software\\Classes\\CLSID\\\{D5DE8D20-5BB8-11D1-A1E3-00A0C90F2731\}$']}
     license_steps = []
-    if name in ('inno-2', 'inno-3', 'inno-4', 'inno-5'):
+    if name == 'gentee':
+        license_steps = [
+            {'name': 'installer-license', 'check': 'ui', 'timeout': 180,
+             'wait': r'^\[user \d+\] \[desktop\] window pid=<<inst>> window=\d+ owner=[1-9]\d* modal=1 state=shown title=Installing_Setup_Generator$',
+             'note': 'the licence page, after the nonmodal installer background'},
+            {'name': 'installer-license-accept', 'check': 'ui', 'settle': 2,
+             'actions': [{'sleep': 2}, {'keys': 'spc'}],
+             'note': 'the focused I agree checkbox (candidate-B screen); Space enables Next'},
+        ]
+    elif name in ('inno-2', 'inno-3', 'inno-4', 'inno-5'):
         old = name == 'inno-2'
         license_steps = [
             {'name': 'installer-license', 'check': 'ui', 'timeout': 180,
@@ -185,6 +217,13 @@ def local_case(name, family):
              'actions': [{'sleep': 2}, {'keys': 'alt+y' if old else 'alt+a'}],
              'note': 'choose Yes (Inno 2) or I accept the agreement (Inno 3/4/5), as shown by the saved screen'},
         ]
+    completed = completed_step(floor, lanes)
+    if name == 'ghost-studio':
+        # The existing H1 fixture (census.ANSWERS): language, welcome,
+        # readme, Tab to Yes I agree, Space, then ordinary Next/Finish.
+        # Splash/unpacking windows cannot consume these page answers.
+        completed['wizard']['press_when'] = PRESS.replace('(?!files$)', '(?!files$|GISplashWindow$|GIPresetupWindow$)')
+        completed['wizard']['keys'] = ['ret', 'ret', 'ret', 'tab', 'spc']
     return {
         'kind': 'acceptance', 'probe': 'acceptance', 'profile': 'qemu-t23', 'expected': {'evidence_kind': 'acceptance'},
         'id': family['case'], 'item': 9, 'timeout': 3000, 'blocking': True,
@@ -198,14 +237,15 @@ def local_case(name, family):
                     'reason': 'local-only installer media absent: %s/%s (lawful download or owner media, never tracked)' % (source, entry)},
         'steps': [*boot_steps(), *insert_steps('orig'), *run_steps('D:\\' + entry),
                   start_step('msiexec.exe' if entry.lower().endswith('.msi') else entry), *([ui] if has_ui else []),
-                  *license_steps, completed_step(floor, lanes), *shutdown_steps()],
+                  *license_steps, completed, *shutdown_steps()],
         'assertions': [refusal],
         'disk': disk,
         **({'serial_log_bytes': 16 * 1024**2} if name == 'wise-32' else {}),
         'note': ('fx-inst-acceptance, census id %s: started/completed from the serial records; interactive families also require a shown '
                  'window. Disk evidence after shutdown checks application files, the VB6 SYSTEM files/registration, or the already available MSI runtime. The '
-                 'wizard presses Enter on every application window that holds the focus (Files windows opened over the last page '
-                 'close); the regexes follow acc-installshield5/acc-uninstall-win32 and are calibrated by the first QEMU run.') % name,
+                 'wizard presses Enter only on windows of the installer and of the processes started after it (Files windows opened over the last '
+                 'page close); what the installer leaves open is closed before Shut Down (fx-endsession round 2); the regexes follow '
+                 'acc-installshield5/acc-uninstall-win32 and are calibrated by the first QEMU run.') % name,
     }
 
 

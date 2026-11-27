@@ -16,6 +16,8 @@ static BOOL fail_null(DWORD e) { return u32_fail(e); }
 
 /* ---- window tree ------------------------------------------------------ */
 HWND W32API GetDesktopWindow(void) { return U32_DESKTOP; }
+/* The native desktop owns CiukiOS shell identity, including for PE clients. */
+HWND W32API GetShellWindow(void) { U32_GUARD; return u32_connect() ? U32_DESKTOP : 0; }
 /* fx-xprocwin: GetAncestor of another process's window, from the window
  * server's tree (Wine 10.0 NtUserGetAncestor asks the server's
  * get_window_parents for a window of another process). */

@@ -417,3 +417,36 @@ the unit builds and passes its records again.
    pipe to a child, `acc-dos-terminal` of `acc-t23`. A regression would show as a reader that never
    sees the end of file (a side that should have been revoked or closed and was kept): a waited DOS
    run or a Terminal pipeline that does not return.
+
+## Round 4 integration reconciliation
+
+The staging merge's `tests/host/dosvm_guest.c` conflict is resolved with both
+observers retained. `gate_observe` samples `session_ready_seen` and the first
+typist-ready directory before checking an armed command's return. Its close
+gate uses `launch_armed`, including a batch with no EXEC. `input_hook` still
+records `wait_seen` while the VM sleeps, before answering a batch's key wait.
+Neither lane's assertions are weakened. Production VM/channel code is unchanged
+in this round. The channel class inventory includes the three attachment
+comment lines and refreshed advisory line numbers for its existing findings.
+
+Sources checked before reconciling the observers: the owner's Windows 98
+Resource Kit, `wrkc25_3.htm`, Programs/Close on exit and batch-file instructions
+(read-only `/home/peronslayer/Desktop/CiukiOS/build/rskt`), says the window
+closes when the batch has finished. This requires the batchpause observer even
+when no program executes; a program return alone cannot establish completion.
+Microsoft's [CreateProcessA documentation](https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-createprocessa)
+documents the child's current-directory parameter; retaining the typist's
+directory observation checks the separate working-directory launch requirement.
+Its modern command-interpreter example is not treated as the Windows 98 shell.
+The Round 3 lifetime rule remains supported by
+[Anonymous Pipe Operations](https://learn.microsoft.com/en-us/windows/win32/ipc/anonymous-pipe-operations)
+and [Handle Inheritance](https://learn.microsoft.com/en-us/windows/win32/sysinfo/handle-inheritance),
+and by Wine 10.0's
+[`server/handle.c`](https://github.com/wine-mirror/wine/blob/wine-10.0/server/handle.c)
+(`grab_object_for_handle`, `inherit_handle`, `handle_table_destroy`): handles
+retain the shared object, and termination releases only that process's handles.
+These sources justify keeping the existing channel ownership tests unchanged.
+
+Exact host commands, results, sandbox exclusions and lead reruns are recorded
+in `build/codex/instexit-report.md`, Round 4. No QEMU or image evidence is
+claimed here.

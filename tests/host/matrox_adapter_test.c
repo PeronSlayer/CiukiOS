@@ -26,7 +26,16 @@ int matrox_ddx_start(struct matrox_engine *s,const struct fb_device *f,const str
 { (void)regs;(void)p;(void)ram;return matrox_engine_init(s,f,io,cursor,page); }
 int matrox_ddx_stop(struct matrox_engine *s) { (void)s;return 0; }
 const struct display_mode_provider matrox_ddx_modes={0};
+/* fx-kmod K2: the DDX glue's and the 3D owner's windows are released by their own hooks (own tests). */
+static unsigned ddx_releases, owner3d_releases;
+void matrox_ddx_module_release(void) { ddx_releases++; }
+void matrox3d_module_release(void) { owner3d_releases++; }
+/* fx-kmod K2: the exit joins the 3D owner's qualification worker first, unconditionally (lane unbind). */
+static unsigned joins3d;
+int matrox3d_probe_join(void) { joins3d++; return 0; }
 #include "../../src/kernel/drivers/video/registry.c"
+#include "../../src/kernel/drivers/video/matrox/module.c"
+#include "kmod_family_fixture.h"
 #include "folder_fixture.h" /* fx-folderids: layout fact + expected folder paths, both layouts */
 
 volatile uint64_t g_ticks;
@@ -76,6 +85,9 @@ void *vmm_reserve_mmio(uint32_t bytes)
 { return bytes==MATROX_MMIO_BYTES ? (void *)fake.regs : fake.cursor+16; }
 void *vmm_replace_mmio(void *window,uint32_t capacity,uint32_t phys,uint32_t bytes)
 { assert(window && capacity==bytes && phys>=0x100000); maps++; return bad_mapping ? 0 : window; }
+static unsigned window_releases; static uint32_t window_released_bytes;
+void vmm_release_mmio(void *window,uint32_t capacity)
+{ assert(window && (capacity==PAGE_SIZE || capacity==MATROX_MMIO_BYTES)); window_releases++; window_released_bytes+=capacity; }
 void vmm_revoke_mmio(void *window,uint32_t bytes)
 { assert(window && (bytes==PAGE_SIZE || bytes==MATROX_MMIO_BYTES)); revokes++; }
 void framebuffer_write_drain(void) { fake.drains++; }
@@ -260,4 +272,35 @@ static void dma_master(void) {
     assert(!runtime_stop(&engine));
     puts("Matrox DMA: exact existing PCI owner, 16-bit command enable/restore, failed readback refusal PASS");
 }
-int main(void) { pci_paths(); lifecycle(); marker_paths(); charged_loss(); dma_master();return 0; }
+/* fx-kmod K2: MATROX.CKM. Stub nominated from the manifest alone, real provider bound by the fake load,
+ * start on the fake G200, busy_fullscreen and busy_3d refusals, stop leaves no claim or alias, exit gives
+ * the register and cursor windows back and calls the DDX/3D hooks, reload works. */
+static const struct kfam_meta metas[]={KFAM_META(matrox_driver)};
+static void module_lifecycle(void)
+{
+    display_driver_unbind(); boot();
+    window_releases=0; window_released_bytes=0; ddx_releases=owner3d_releases=0; kfam_enters=kfam_leaves=0;
+    kfam_declarations(&ckm_module,0,&metas[0]);
+    const struct display_driver *stub=kfam_nominate(&fake.fb);
+    assert(stub && display_driver_is_stub(stub) && !stub->probe && !stub->start && stub->match_count==4);
+    assert(!strcmp(stub->id,"matrox") && !kfam_enters && !claims && !maps && !fake.writes);
+    const struct accel_ops *ops=activate_fake(); assert(ops && claims==2 && maps==2);
+    kfam_fullscreen=1; assert(!strcmp(kfam_query(),"busy_fullscreen")); kfam_fullscreen=0;
+    kfam_clients3d=1; assert(!strcmp(kfam_query(),"busy_3d")); kfam_clients3d=0; assert(!kfam_query());
+    unsigned joins_before=joins3d;
+    matrox_module_exit(); assert(!window_releases && ddx_releases==1 && owner3d_releases==1);   /* live: nothing released */
+    assert(joins3d==joins_before+1);   /* the 3D worker joined first, even with the binding live */
+    assert(!attempt_end(&volume) && !runtime_stop(&engine) && !registers && !engine.cursor && revokes==2);
+    assert(reg_claim<0 && cursor_claim<0 && resources[1].state==RS_RELEASED && resources[2].state==RS_RELEASED);
+    matrox_module_exit();
+    assert(window_releases==2 && window_released_bytes==MATROX_MMIO_BYTES+PAGE_SIZE && !register_window && !cursor_window);
+    matrox_module_exit(); assert(window_releases==2);                 /* nothing left to give back */
+    resources[0].generation=++fake.fb.generation;                      /* reload: a fresh start */
+    ops=activate_fake(); assert(ops && claims==4 && maps==4);
+    assert(!attempt_end(&volume) && !runtime_stop(&engine) && !registers);
+    matrox_module_exit(); assert(window_releases==4);
+    display_driver_unbind(); assert(!display_driver_bound());
+    assert(display_driver_bind(&fake.fb)==&matrox_driver && kfam_enters==kfam_leaves);
+    puts("Matrox module: stub nomination, bind, start, busy refusals, stop, exit windows, reload PASS");
+}
+int main(void) { kfam_load(&ckm_module,metas,1,0,0); pci_paths(); lifecycle(); marker_paths(); charged_loss(); dma_master(); module_lifecycle();return 0; }

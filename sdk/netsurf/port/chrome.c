@@ -51,6 +51,7 @@
 #include "framebuffer/schedule.h"
 #include "apps/libdeskui/deskui.h"
 #include "apps/libdeskui/internal.h"
+#include "apps/desktop/input_text.h"
 #include "apps/libdeskui/keymap.h"
 #include "apps/libprint/dialog.h"
 #include "apps/libprint/areatest_root.h"
@@ -165,6 +166,7 @@ static unsigned proxy_prompt;
 static const char *print_sink;
 #endif
 static const char *profile_path="/Documents/NetSurf";
+#include "autodial_chrome.inc"
 struct gui_download_window {
     struct download_context *context;
     struct ciuki_download_store store;
@@ -336,6 +338,7 @@ static nsurl *search_url(const char *terms)
 }
 static void navigate(const char *text)
 {
+    if(automatic_choice==-1)automatic_choice=0;
     nsurl *url=NULL;const char *terms=NULL;
     nserror err=browser_internet.address_search && !browser_internet.policy_error && search_terms(text,&terms)?
         ((url=search_url(terms))?NSERROR_OK:NSERROR_BAD_URL):nsurl_create(text,&url);
@@ -1629,6 +1632,7 @@ static void event(struct du_ui *u,const struct du_event *e,void *unused)
 static void event_body(struct du_ui *u,const struct du_event *e,void *unused)
 {
     (void)unused;
+    if(automatic_event(u,e))return;
     if(e->type==DU_EV_ACTIVATE && ciuki_context_id(e->id)) { context_activate(e->id);return; }
     /* fx-browser2-ui: tab strip, address suggestions */
     if(e->id==TABS && e->type==DU_EV_SELECT) { tab_switch((unsigned)e->index);return; }
@@ -2069,7 +2073,7 @@ void ciuki_chrome_icon(struct gui_window *window,struct hlcache_handle *icon)
     if(active)tab_show();
 }
 void ciuki_chrome_release(void)
-{ if(active)du_release(&ui); }
+{ if(active)du_pointer_release(&ui); }
 bool ciuki_chrome_modal(void) { return active && (ui.dialog.kind || ui.popup); }
 static void open_profile_page(const char *name)
 {
@@ -2112,17 +2116,15 @@ void ciuki_chrome_help_print(void)
  * next progress refresh filtered the live row away, so Down and Delete had
  * no row to cancel. Two rules, as in Windows:
  *
- * - The keys that are down stay down when a dialog opens. The key state
- *   belongs to the thread's input, not to a window (GetKeyState; no key-up is
- *   sent when a dialog opens): the modifier keys an event found down are
- *   down after it, unless the event is their own release or a RESYNC. The
- *   toolkit's pointer state is released as before.
+ * The toolkit now retains keyboard state across dialog opening; there is
+ * no frontend-specific modifier restoration.
+ *
  * - A character belongs to what had the keyboard when its key went down.
  *   TranslateMessage posts WM_CHAR for the window of the WM_KEYDOWN before
  *   that message is dispatched, and a key that TranslateAccelerator or the
  *   dialog manager took as a command is never translated. A key-derived
- *   TEXT (source 2 is committed text without a key: numeric Alt, an inserted
- *   character) is delivered only if the page, or the same text field of the
+ *   TEXT (a source 2 event without hardware identity is committed text:
+ *   numeric Alt or an inserted character) is delivered only if the page, or the same text field of the
  *   same dialog, has the keyboard now as it had at its make. This
  *   covers what no modifier marks: Space or an access key on a button whose
  *   command opens a dialog with a text field, a menu's access key, a dialog
@@ -2153,30 +2155,18 @@ bool ciuki_chrome_input(const struct ciuki_input_event *input)
 {
     if(!active)return false;
     bool key=input->type==CIUKI_INPUT_KEY && input->code>=0 && input->code<=0x200,modifier=false;
-    uint8_t down[MODIFIER_KEYS];
-    for(unsigned i=0;i<MODIFIER_KEYS;i++) {
-        down[i]=ui.keys[modifier_keys[i]];
-        if(key && input->code==modifier_keys[i])modifier=true;
-    }
+    for(unsigned i=0;i<MODIFIER_KEYS;i++)if(key && input->code==modifier_keys[i])modifier=true;
     if(key) {
         text_owner_known=input->value && !modifier;
         if(text_owner_known)text_owner=keyboard_owner_now();
     } else if((input->type==CIUKI_INPUT_BUTTON && input->value) || input->type==CIUKI_INPUT_RESYNC)text_owner_known=false;
-    else if(input->type==CIUKI_INPUT_TEXT && input->source!=2 && text_owner_known) {
+    else if(input->type==CIUKI_INPUT_TEXT && !ciuki_input_committed(input->source,input->sequence,input->generation) && text_owner_known) {
         struct keyboard_owner now=keyboard_owner_now();
         text_owner_known=false;
         if(now.edit!=text_owner.edit || now.serial!=text_owner.serial || now.page!=text_owner.page || now.menu!=text_owner.menu)
             return true;        /* the character of a key that was a command, or was another control's */
     }
-    bool taken=chrome_input(input);
-    if(active && !modifier && input->type!=CIUKI_INPUT_RESYNC) {
-        bool restored=false;
-        for(unsigned i=0;i<MODIFIER_KEYS;i++)if(down[i] && !ui.keys[modifier_keys[i]]) { ui.keys[modifier_keys[i]]=1;restored=true; }
-        if(restored)ui.modifiers=(ui.keys[DU_KEY_LSHIFT] || ui.keys[DU_KEY_RSHIFT]?DU_SHIFT:0) |
-                                 (ui.keys[DU_KEY_LCTRL] || ui.keys[DU_KEY_RCTRL]?DU_CTRL:0) |
-                                 (ui.keys[DU_KEY_LALT] || ui.keys[DU_KEY_RALT]?DU_ALT:0);
-    }
-    return taken;
+    return chrome_input(input);
 }
 static bool chrome_input(const struct ciuki_input_event *input)
 {
@@ -2189,7 +2179,7 @@ static bool chrome_input(const struct ciuki_input_event *input)
         return false;
     }
     struct ciuki_input_event e=*input;
-    if(e.type==CIUKI_INPUT_RESYNC) { wallpaper_menu_end();du_menu_close(&ui);wallpaper_release();ciuki_chrome_release();return false; }
+    if(e.type==CIUKI_INPUT_RESYNC) { wallpaper_menu_end();du_menu_close(&ui);wallpaper_release();du_release(&ui);return false; }
     if(ui.popup) {
         du_input(&ui,&e);
         if(!ui.popup) { wallpaper_menu_end();wallpaper_release();fbtk_request_redraw(fbtk); }
@@ -2202,6 +2192,10 @@ static bool chrome_input(const struct ciuki_input_event *input)
         }
         bool ctrl=ui.modifiers&DU_CTRL,alt=ui.modifiers&DU_ALT;
         if(e.value && !ui.dialog.kind) {
+            if(ctrl && (ui.modifiers&DU_SHIFT) && e.code==0x18) {
+                browser_internet.work_offline=!browser_internet.work_offline;automatic_choice=0;
+                ciuki_chrome_status(browser_internet.work_offline?_("Working Offline. Ctrl+Shift+O returns online."):_("Working Online."));return true;
+            }
             if(print_key(e.code))return true;
             /* fx-nsresponsive: Shift+F10 and the Menu key open the page's context menu */
             if(!toolbar_keys && ciuki_context_menu_key(e.code,ui.modifiers)) { (void)context_keyboard();return true; }
@@ -2249,9 +2243,17 @@ static bool chrome_input(const struct ciuki_input_event *input)
          * Ctrl or Alt chord, so Ctrl+L selected the address and then typed
          * "l" over it ("lhttp://..."). As in a Windows edit control, a Ctrl
          * or (left) Alt chord is a command, never text; AltGr still types. */
-        if((ui.modifiers&(DU_CTRL|DU_ALT)) && !altgr)return true;
+        if(!ciuki_input_committed(e.source,e.sequence,e.generation) &&
+           (ui.modifiers&(DU_CTRL|DU_ALT)) && !altgr)return true;
         char utf8[5];
-        if(e.code>=32 && e.code!=127 && du_utf8_encode(e.code,utf8))du_edit_insert(edit,utf8);
+        if(e.code>=32 && e.code!=127 && du_utf8_encode(e.code,utf8)) {
+            /* TEXT owns layout characters here, so keep the same typing
+             * undo record the toolkit makes for its KEY-derived text. */
+            char before[DU_TEXT_MAX];size_t cursor=edit->cursor,anchor=edit->anchor;
+            if(!edit->secret)snprintf(before,sizeof(before),"%s",edit->text);
+            du_edit_insert(edit,utf8);
+            if(!edit->secret && strcmp(before,edit->text))du_undo_note(&ui,edit,before,cursor,anchor,1);
+        }
         ui.dirty=1;return true;
     }
     if(e.type==CIUKI_INPUT_KEY && e.value && edit &&
@@ -2298,7 +2300,13 @@ void ciuki_chrome_dispatch(struct ciuki_browser_surface *s,const struct ciuki_in
         if(ui.capture>=0 && e->type==CIUKI_INPUT_BUTTON)id=ui.widgets[ui.capture].id;
     }
     bool chrome=!page_drag && ciuki_chrome_input(e);
-    if(!chrome)ciuki_browser_input(s,e);
+    /* A modifier is input state even while a chrome field or dialog takes
+     * the keyboard. The page may receive the following key without a new
+     * modifier make (click/focus change, dialog close, Ctrl+L then Tab). */
+    bool modifier=e->type==CIUKI_INPUT_KEY &&
+        (e->code==DU_KEY_LCTRL || e->code==DU_KEY_RCTRL || e->code==DU_KEY_LSHIFT ||
+         e->code==DU_KEY_RSHIFT || e->code==DU_KEY_LALT || e->code==DU_KEY_RALT);
+    if(!chrome || modifier)ciuki_browser_input(s,e);
     /* First 512 edges per window, then silence; no motion or typed text data. */
     if(e->type==CIUKI_INPUT_BUTTON || e->type==CIUKI_INPUT_KEY || e->type==CIUKI_INPUT_TEXT) {
         if(input_records<512) {
@@ -2791,7 +2799,8 @@ void ciuki_chrome_defaults(void)
         browser_internet=*internet;
         ciuki_profile_history_days(internet->history_days);
         nsoption_set_charp(homepage_url,strdup(internet->home));
-        nsoption_set_int(memory_cache_size,internet->cache_mb*1024*1024);
+        /* Temporary Internet Files is a disk allowance. Keep NetSurf's
+         * independently configured memory cache choice. */
         nsoption_set_bool(http_proxy,internet->proxy[0]!=0);
         nsoption_set_charp(http_proxy_host,internet->proxy[0]?strdup(internet->proxy):NULL);
         nsoption_set_int(http_proxy_port,internet->port);
@@ -2929,6 +2938,7 @@ int ciuki_chrome_start(void)
 }
 void ciuki_chrome_finish(void)
 {
+    ciuki_autodial_cancel(automatic_call);ciuki_autodial_release(automatic_call);automatic_call=NULL;
     wallpaper_menu_end();wallpaper_release();
     (void)framebuffer_schedule(-1,profile_tick,NULL);
     (void)framebuffer_schedule(-1,window_tick,NULL);

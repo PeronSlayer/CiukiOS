@@ -107,6 +107,7 @@ struct uc3d_device {
     uint32_t generation, mode_width, mode_height, texture_bytes;
     uint32_t mesa_chipset;
     bool qualified, fullsize_qualified, perspective_qualified, probing, locked, lost;
+    bool mesa_transaction;
     struct render3d_service *consumer;
     void (*lost_notify)(void *);
     void (*probe_record)(void *, unsigned, unsigned, unsigned, unsigned, uint64_t, int);
@@ -175,6 +176,7 @@ int uc3d_owner_prepare(uint32_t);
 int uc3d_owner_attach(struct render3d_service *, const struct render3d_host *, uint32_t);
 bool uc3d_owner_admission_pending(uint32_t);   /* fx-glqual: read-only, render3d_backend.admission_pending */
 struct uc_mesa_config;
+int uc3d_mesa_call(struct uc3d_device *, const struct uc_mesa_config *, int (*)(void *), void *);
 int uc3d_mesa_submit(struct uc3d_device *,const struct uc_mesa_config *,const uint32_t *,unsigned);
 int uc3d_mesa_initialize(struct uc3d_device *,const struct uc_mesa_config *);
 int uc3d_mesa_retire(struct uc3d_device *,const struct uc_mesa_config *);

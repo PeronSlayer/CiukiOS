@@ -122,3 +122,66 @@ int ciuki_run_dmabuf(unsigned *refused)
     return e;
 }
 const char *ciuki_dmabuf_filter(void) { return dmabuf_filter; }
+
+/* Round 12: queue identity, explicit deferral before entry, and nested
+ * flushes. The prefix and nested item must execute exactly once. */
+static unsigned work_runs[4], work_prefix, nested_runs;
+static struct mutex work_mutex;
+static struct work_struct builtin_work[4], blocked_work, nested_work, completion_work;
+static bool work_completed;
+static unsigned requeue_runs;
+static struct work_struct requeue_work;
+static void requeue_fn(struct work_struct *w)
+{ if (++requeue_runs==1) queue_work(system_wq,w); }
+static void builtin_fn(struct work_struct *w)
+{ for (unsigned i=0;i<4;i++) if (w==&builtin_work[i]) work_runs[i]++; }
+static void nested_fn(struct work_struct *w) { (void)w; nested_runs++; }
+static void completion_fn(struct work_struct *w) { (void)w; work_completed=true; }
+static void blocked_fn(struct work_struct *w)
+{
+    (void)w;
+    work_prefix++;
+    void *p=kmalloc(32,GFP_KERNEL);
+    flush_work(&nested_work);
+    mutex_lock(&work_mutex);
+    mutex_unlock(&work_mutex);
+    kfree(p);
+}
+static int workqueue_fn(void *arg)
+{
+    (void)arg;
+    struct workqueue_struct *queues[]={system_wq,system_unbound_wq,system_long_wq,system_highpri_wq};
+    for (unsigned i=0;i<4;i++) {
+        for (unsigned j=0;j<i;j++) if (queues[i]==queues[j]) return -EINVAL;
+        INIT_WORK(&builtin_work[i],builtin_fn);
+        queue_work(queues[i],&builtin_work[i]);
+    }
+    flush_workqueue(system_highpri_wq);
+    if (work_runs[0] || work_runs[1] || work_runs[2] || work_runs[3]!=1) return -EINVAL;
+    for (unsigned i=0;i<3;i++) flush_workqueue(queues[i]);
+    for (unsigned i=0;i<4;i++) if (work_runs[i]!=1) return -EINVAL;
+    INIT_WORK(&requeue_work,requeue_fn);
+    queue_work(system_wq,&requeue_work);
+    flush_workqueue(system_wq);
+    if (requeue_runs!=1 || !work_pending(&requeue_work)) return -EINVAL;
+    flush_workqueue(system_wq);
+    if (requeue_runs!=2 || work_pending(&requeue_work)) return -EINVAL;
+    INIT_WORK(&blocked_work,blocked_fn);
+    INIT_WORK(&nested_work,nested_fn);
+    INIT_WORK(&completion_work,completion_fn);
+    ldrm_work_after_locks(&blocked_work);
+    mutex_init(&work_mutex);
+    mutex_lock(&work_mutex);
+    queue_work(system_wq,&blocked_work);
+    queue_work(system_unbound_wq,&completion_work);
+    queue_work(system_long_wq,&nested_work);
+    /* Linux's sleeping worker could block on work_mutex; this single
+     * executor defers the explicitly marked item before its prefix. */
+    for (unsigned i=0;i<4 && !work_completed;i++) schedule();
+    if (!work_completed || work_prefix) return -EINVAL;
+    mutex_unlock(&work_mutex);
+    flush_work(&blocked_work);
+    if (work_prefix!=1 || nested_runs!=1) return -EINVAL;
+    return 0;
+}
+int ciuki_workqueue_tests(void) { return linuxdrm_call(workqueue_fn,NULL); }

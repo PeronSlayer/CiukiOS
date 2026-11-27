@@ -42,7 +42,12 @@ SCENARIOS = ('submit-830', 'submit-845', 'submit-855', 'submit-865', 'faults', '
              'gtt-mmap', 'gtt-mmap-945', 'gtt-mmap-gen2', 'gtt-mmap-unknown',
              # Round 8: USERPTR as the Linux module supports it on these chips.
              # Round 9: the present by the blitter (port plan P4).
-             'userptr', 'present-blt', 'lost')
+             'userptr', 'present-blt',
+             # Round 11 (port plan P4a): the display lent with the device.
+             'display-gen2', 'display-gen3',
+             # Round 11: hotplug across the console and the DOS hand-over;
+             # partial probe and the containment of a failed return.
+             'display-hotplug', 'display-biosfb', 'display-fail', 'display-rollback-fail', 'lost')
 
 
 def load(name, path):
@@ -149,7 +154,8 @@ def run(cmd, **kw):
 # kernel flags for the dry run of the link.
 IMPORT_DEFINERS = ('drivers/video/intel2d/driver.c', 'drivers/video/intel2d/engine.c', 'drivers/fbdev.c',
                    'drivers/video/render3d.c', 'drivers/video/linuxdrm/adapter.c', 'drivers/video/linuxdrm/kernel.c',
-                   'core/pmm.c', 'core/output.c', 'core/task.c')
+                   'core/pmm.c', 'core/output.c', 'core/task.c', 'core/display.c', 'vm/biosvm.c',
+                   'drivers/video/attempt.c', 'core/render3d_transport.c')
 
 
 def kernel_object():
@@ -204,6 +210,30 @@ def kernel_object():
     assert not re.search(r'%xmm\d|\t(?:fld|fst|fstp|fadd|fmul|fdiv)\w*\s', dis), 'FPU/SIMD in the module object'
     staged_exports = sorted(n for n in stage['exported'] if not n.startswith('i915_port_'))
     assert staged_exports == sorted(bk.I915_EXPORTS), staged_exports
+    # KM14: the family owns this stage, with kernel services resolved only
+    # through the real CKM_EXPORT table and the shared Linux library.
+    intel = next(m for m in bk.MODULES if m['name'] == 'INTEL.CKM')
+    assert intel['prebuilt'] == ['i915']
+    assert 'drivers/video/intel2d/driver.c' in bk.MODULE_SOURCES
+    family = {n for rel, obj in zip(IMPORT_DEFINERS, kernel)
+              if rel.startswith('drivers/video/intel2d/') for n in combine.defined_globals(obj)}
+    imports = set(stage['undefined']) - family
+    exports = load('i915_kmod_exports', ROOT / 'scripts/kmod_exports.py')
+    libraries = exports.library_exports([{
+        'name': 'linuxdrm', 'objects': [lib],
+        'interface': [Path(a) for a in layer.includes()[1::2]], 'flags': layer.flags(),
+    }], imports)
+    table = exports.generate(out / 'exports', out / 'exports/exports.tsv', kflags,
+                             ['-I', str(ROOT / 'src/kernel/include')], bk.KERNEL_LIBC,
+                             libraries=libraries)
+    assert not imports - table['exports'].keys(), sorted(imports - table['exports'].keys())
+    assert not set(stage['exported']) & table['exports'].keys(), 'family symbols exported by the kernel'
+    for name in imports:
+        pair = table['exports'][name]['retains']
+        if pair and pair[1] != 'none':
+            assert pair[1] in imports, (name, pair)
+    print(f'KM14 INTEL.CKM: stage only in the family, {len(imports)} kernel imports exported, '
+          'registration/release pairs present, no family definitions in the kernel export table PASS', flush=True)
     assert isinstance(bk.I915_LINK, bool)
     builder = (ROOT / 'scripts/build_kernel.py').read_text()
     assert '"intel2d/i915_platform.c"' not in builder.split('def main')[1], 'the platform is staged, not a main source'

@@ -3,6 +3,7 @@
 #ifndef CIUKI_SYSTEM_SETTINGS_H
 #define CIUKI_SYSTEM_SETTINGS_H
 #include <stdint.h>
+#include "ckm_export.h"   /* fx-kmod K2: CKM_EXPORT, any include path */
 #include <stddef.h>
 #include <stdbool.h>
 #include "../../../shared/native_locations.h"
@@ -242,10 +243,10 @@ static inline bool system_watchdog_parse(const char *input, size_t size, struct 
     *out = w; return true;
 }
 const struct system_watchdog *system_watchdog_settings(void) __attribute__((weak));
-bool system_agp_enabled(void) __attribute__((weak));
-unsigned system_agp_setting(void) __attribute__((weak));
-bool system_present_overlap_enabled(void) __attribute__((weak));
-unsigned system_shadow_setting(void) __attribute__((weak));
+CKM_EXPORT bool system_agp_enabled(void) __attribute__((weak));
+CKM_EXPORT unsigned system_agp_setting(void) __attribute__((weak));
+CKM_EXPORT bool system_present_overlap_enabled(void) __attribute__((weak));
+CKM_EXPORT unsigned system_shadow_setting(void) __attribute__((weak));
 static inline bool system_agp_switch(void) { return system_agp_enabled && system_agp_enabled(); }
 static inline unsigned system_agp_mode(void)
 { return system_agp_setting ? system_agp_setting() : SYSTEM_AGP_AUTO; }

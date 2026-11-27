@@ -1972,6 +1972,1244 @@ with a real client (libdrm 2.4.110 `has_userptr`).
    watermarks, DOS/VGA restore) is a multi-round port; ordering and the
    owner hand-over of the display (fbdev and DOS sessions) need a plan review.
 
+## 21. Round 10 amendment (2026-11-25 21:47)
+
+Directive section "Round 10" (2026-11-25 21:17). Following Linux (not lead
+choices): the module gets the whole stolen range as Linux uses it (rings and
+scratch included); the taken-over framebuffer keeps its original fixed GTT
+address as Linux does. P4 (the module drives the display): the plan section
+only (21.4), for the lead's Codex plan review; no P4 code this round. Primary
+sources: the pinned `linux-6.1.100.tar.xz` (`b9aa6ec1…65a8b9`;
+`gem/i915_gem_stolen.c`, `gt/intel_ring.c`, `gt/intel_gt.c`,
+`gt/intel_ggtt.c`, `i915_vma.c`, `display/intel_plane_initial.c`,
+`display/intel_display.c`, `display/intel_fbdev.c`, `display/intel_vga.c`,
+`display/intel_bios.c`, `display/intel_gmbus.c`, `display/intel_crtc.c`,
+`display/intel_fbc.c`, `display/intel_display_power_well.c`, `i915_pci.c`,
+`i915_driver.c`, `i915_suspend.c`, `gem/i915_gem_object.c`,
+`drivers/char/agp/intel-gtt.c`), xf86-video-intel 2.21.15
+(`xf86-video-intel-2.21.15.tar.bz2`, `7d5a140f…6fc`, section 3:
+`src/intel_module.c`), the Windows 98 Resource Kit (`build/rskt`).
+Round 9's decisions 1 and 3 (20.9) are settled by 21.1 and 21.2; its
+decision 2 is 21.4.
+
+### 21.1 The whole stolen range (rings and scratch in stolen memory)
+
+**Linux.** `i915_gem_init_stolen` (`gem/i915_gem_stolen.c` 395-501) takes the
+range `intel_graphics_stolen_res` publishes; `i915_adjust_stolen` (80-178)
+keeps the GTT out on gen <= 4 other than G33/Pineview/G4x (the GTT's range
+from `PGTBL_CTL`, the larger chunk kept) and requests the region; gen2/gen3
+have no reserved part (the reserved-area readers start at G4x); the
+allocator spans `[0, stolen_usable_size)` and allocations start at
+`I915_GEM_STOLEN_BIAS` (128 KiB, `i915_gem_stolen.h` 37). On these chips its
+users are the initial plane object (taken first, 20.2), the ring
+(`create_ring_vma`, `gt/intel_ring.c` 117-122: lmem, else stolen when the GGTT
+has an aperture and the chip has no LLC, else internal), the scratch
+(`intel_gt_init_scratch`, `gt/intel_gt.c` 420-426: stolen, else internal; 256
+KiB on gen2, 4 KiB on gen3) and, with the display (21.4), FBC's compressed
+buffer (FBC is off by default on these chips: `intel_fbc.c` 1640-1652).
+
+**Lent.** `i915_platform.c i915_stolen_lent` now lends the owner's whole
+decoded range (`driver.c stolen_valid`, the `early-quirks.c` rule), bounded
+below 4 GiB; round 9 lent the scanout's pages only. The owner holds nothing in
+stolen memory besides the scanout: its ring, status page and DMA pages are a
+PMM run (`driver.c start`). The firmware's 1:1 entries for the rest of stolen
+stay the owner's (ballooned); they alias frames the module's window entries
+name, and nothing reads through them.
+
+**CPU path.** Linux gives stolen objects no `struct page`: `intel_ring_pin`
+(`gt/intel_ring.c` 34-60) pins a stolen ring `PIN_MAPPABLE` and maps it with
+`i915_vma_pin_iomap`, an `io_mapping_map_wc` of the GGTT aperture at the vma's
+offset, kept until the unbind's `__i915_vma_iounmap`. The port's io_mapping
+(`glue.c ciuki_i915_aperture_map`) resolves a range whose entries all name
+frames of the stolen region (`i915->dsm`, after the adjustment) to the
+owner's write-combined view of that part of the aperture (`io.aperture_map`:
+`driver.c intel2d_i915_aperture_map`, `vmm_ioremap` WC), recorded (16 slots)
+until `io_mapping_unmap`; a range of the module's own pages keeps the direct
+map; a mixed or foreign range is refused (the atomic forms fault, as before).
+Views still mapped at teardown are released and logged
+(`ciuki_i915_aperture_release_all`). The platform's view stays limited to the
+window (a stolen ring is bound there). Publication is unchanged: the TAIL
+gate's WBINVD (serializing: it drains the write-combining buffers) and chipset
+flush precede every request.
+
+**Statistics** (appended to `i915_port_stats`): `ring_stolen`,
+`scratch_stolen`, `stolen_views`, `stolen_views_live`, `stolen_usable_pages`.
+
+### 21.2 The initial plane object at its fixed GGTT address
+
+**Linux.** `initial_plane_vma` (`intel_plane_initial.c` 139-149) pins the
+object `PIN_GLOBAL | PIN_OFFSET_FIXED | base`, `PIN_MAPPABLE` on GMCH chips,
+in `intel_modeset_init_nogem`, before `i915_gem_init` -> `init_ggtt`, whose
+hole clearing skips it (`gt/intel_ggtt.c` 549-642); the plane state holds the
+pin (`intel_find_initial_plane_obj` 258-259: `__i915_vma_pin`,
+`plane_state->ggtt_vma`).
+
+**The lease.** The owner leases the scanout's GTT entries with their values:
+`[scan_gtt / 4096, ceil((scan_gtt + pitch * height) / 4096))` (the platform's
+`i915_scan_lease`: valid, contiguous stolen pages as `scanout_valid` admitted
+them at the owner's start; otherwise no lease and no takeover; the port's
+`probe.c lease_record`). `i915_port.h` documents it on `scan_*`.
+
+**The pin.** `present.c ciuki_i915_takeover`: the 1:1 check now compares with
+`i915->dsm.start` (the pages the object will name after
+`i915_adjust_stolen`), the object range must equal the lease, then
+`i915_gem_object_create_region_at`, `I915_CACHE_NONE`, `i915_vma_instance` on
+the GGTT and `i915_vma_pin` with `initial_plane_vma`'s flags; any failure: no
+takeover (PRESENT reads through the GTT, round 8). The pin is the plane
+state's; the port holds it (`p->front_vma`) and releases it at teardown
+(`intel_unpin_fb_vma`'s `i915_vma_unpin`, then the object).
+
+**Order and balloon.** The pin runs before the balloon, as Linux pins before
+`init_ggtt`'s `intel_vgt_balloon`. The balloon now reserves the complement of
+the window and, when the object is pinned, of the lease widened by one page
+on each side: `i915_ggtt_color_adjust` (`gt/intel_ggtt.c` 36-53) keeps a
+guard page between nodes of different colours, so a balloon
+(`I915_COLOR_UNEVICTABLE`) cannot touch the plane object (`I915_CACHE_NONE`);
+no node fits in those guard pages, and their clears are dropped as the owner's.
+Without a takeover the lease is ballooned with the rest. Up to three balloon
+nodes.
+
+**Writes and clears.** The GTT gate admits an entry of the lease only with
+its leased value, which is exactly what binding the object writes
+(`intel-gtt.c i830_write_entry` 733-742: `I810_PTE_VALID` for
+`I915_CACHE_NONE`; the owner admits only such entries); any other value is
+refused and faults the port; the platform's own bound does the same. A
+`clear_range` reaching the lease (the object's unbind) writes the leased
+values back instead of the scratch page: Linux clears them only after the
+display stopped scanning them out (`intel_modeset_driver_remove` disables the
+planes before the framebuffers go), and here the owner's plane keeps scanning
+them. The GGTT cleanup and the teardown's last resort put the lease back and
+read it back (`lease_restore` fault otherwise); the platform's `end` checks
+the lease before the take-back (otherwise the owner is quarantined,
+`i915_lease_not_restored`).
+
+**Remaining deviations.** No plane state exists yet (no KMS), so the port
+holds the pin; `GET_APERTURE` counts the two guard pages as available (no
+object can ever use them).
+
+**Statistics** (appended): `front_gtt`, `front_fixed`, `lease_writes`,
+`lease_restores`.
+
+### 21.3 Host evidence (round 10)
+
+- `present-blt` (`tests/host/i915_port_test.c`) on 855GM, 915G and 945G, and
+  on 830M with the GTT in the top 128 KiB of stolen memory: the whole model
+  stolen range lent (512 pages; 480 usable when the GTT is inside, Linux's
+  adjustment), the plane object pinned at GGTT 0, bound with the leased
+  values (the model counts any other value as a write outside the leases),
+  ring and scratch stolen objects, the ring's CPU path one owner view
+  (aliasing the model's memory), every present as before, the unbind's clear
+  answered with the leased values, every view given back, the firmware's
+  entries at hand-back; without stolen memory the lease stays ballooned and
+  untouched.
+- The model's aperture view (`tests/host/i915_gpu_model.h`): a linear range
+  that no fence covers aliases the memory (the CPU's write-combined path to a
+  ring the GPU runs); a fenced or scattered range is a copy as before;
+  `check_handback` requires every view given back.
+- Production platform (`i915_platform.c` on the model): the Mesa 7.11.2 end to
+  end (830M, 845G, 855GM, 865G, E7221 variants), the Gallium end to end
+  (945GME, 945G) and the WGL stack assert the whole range lent, the fixed
+  front, the stolen ring and scratch and the lease writes.
+
+### 21.4 Port plan P4: the module drives the display (plan for review; no code this round)
+
+**Why.** D3 (`gpu-platform-complete.md` 4.8, 13.2) makes the module the
+family's mode provider because the family's DDX requires KMS: xf86-video-intel
+2.21.15 takes its UMS path only for gen < 2 (`src/intel_module.c` 462-465:
+`lg_i810_init`), every gen2/gen3 chip goes to UXA/SNA on the kernel driver
+(466-476). Linux binds i915 at boot and the module owns planes, pipes,
+encoders and connectors from then on.
+
+**P4.1 Lifetime.** Today the module binds at a 3D client's reserve and unbinds
+after the last close (sections 6, 15.3); a KMS owner cannot do that (every
+bind and unbind would be a mode set: Linux enables fastboot only on display
+version >= 9 and VLV/CHV, `intel_display.c` 5500-5515, so a commit on these
+chips is a full modeset). Proposed, as fx-nv30 round 10 does for nouveau
+(`f7-family-nvidia-nv30.md` 22.1): the module binds once per mode generation at
+the device binding (intel2d's `start` after its activation, in the shared
+idle-priority worker, released by the desktop's first frame), under an
+Automatic Skip Driver session marker (`display_attempt_session`; RSKT
+`wrkc27_3.htm` 305), and stays bound; GL programs only open and close files. The
+intel2d engine is lent for the bound time (its ring is the module's).
+
+**P4.2 Units** (Linux v6.1.100, compiled unchanged as the GT units are, with
+the functions of other generations they reference as excluded stand-ins in
+`excluded.c`): `display/intel_display.c` (CRTC enable/disable for gen2/gen3:
+`i9xx_crtc_enable/disable`, `i9xx_get_pipe_config`, `intel_setup_outputs`,
+`intel_modeset_init_noirq/nogem`, `i830_enable_pipe/disable_pipe`),
+`intel_modeset_setup.c` (readout and sanitize), `intel_atomic.c`,
+`intel_atomic_plane.c`, `intel_crtc.c`, `i9xx_plane.c`, `intel_cursor.c`,
+`intel_fb.c`, `intel_fb_pin.c`, `intel_frontbuffer.c`, `intel_plane_initial.c`
+(replacing the port's `cfg.scan_*` stand-in with
+`i9xx_get_initial_plane_config` itself), `intel_dpll.c` (i8xx/i9xx limits and
+the DPLL/FP programming), `intel_cdclk.c` (the per-chip readers: PCI
+configuration reads of the GPU), `intel_display_power.c`,
+`intel_display_power_map.c`, `intel_display_power_well.c` (the i830 "pipes"
+well that keeps both pipes running, 1032-1051), `intel_pm.c` (gen2/gen3 FIFO
+and watermarks: `i9xx_update_wm`, `i845_update_wm`, `DSPARB`, `FW_BLC`),
+`intel_fifo_underrun.c`, `intel_hotplug.c`, `intel_vga.c`, `intel_bios.c`,
+`intel_gmbus.c`, `intel_quirks.c`, `intel_connector.c`, `intel_color.c`,
+`intel_global_state.c`, `intel_modeset_verify.c`, the encoders below, the
+display halves of `i915_irq.c` and `i915_suspend.c`, `gem/i915_gem_phys.c`
+(the cursor and overlay need physical objects on these chips:
+`cursor_needs_physical`, `overlay_needs_physical`, `i915_pci.c`), and
+`display/intel_fbdev.c` (P4.6). Later, with fx-ddx-intel: `intel_overlay.c`
+(Xv). FBC (`intel_fbc.c`) is compiled but stays off by upstream's default.
+
+**P4.3 Pipes and planes** (`i915_pci.c` `I830_FEATURES`, `I845_FEATURES`,
+`GEN3_FEATURES`): 830M, 852GM/855GM and every gen3 chip have pipes A and B;
+845G and 865G pipe A only. Primary planes are `i9xx_plane` (plane A/B);
+cursors `i845_cursor` on 845G/865G, `i9xx_cursor` elsewhere (physical
+objects); no sprites. The 830M keeps both pipes running (the "pipes" power
+well). Watermarks and the FIFO split follow `intel_pm.c`; cdclk is read, not
+set. The desktop drives one CRTC; the other outputs follow upstream's client
+modeset (clone where the modes allow).
+
+**P4.4 Encoders and connectors** (`intel_setup_outputs`, `intel_display.c`
+7911+; gen3 8088-8131, gen2 8132-8137): gen2: LVDS on 852GM/855GM
+(`intel_lvds.c`), CRT (`intel_crt.c`, `ADPA`), DVO (`intel_dvo.c` with
+`dvo_ch7xxx.c`, `dvo_ivch.c`, `dvo_ns2501.c`, `dvo_sil164.c`, `dvo_tfp410.c`,
+`dvo_ch7017.c`: the 830M's IVCH LVDS and the ADD cards' DVI); gen3: LVDS on
+the mobile chips, CRT, SDVO B/C (`intel_sdvo.c`, ADD2 cards, by the SDVO
+detect straps), TV-out on 915GM/945GM (`intel_tv.c`, `supports_tv`). Panels:
+`intel_panel.c` (fixed mode from the VBT, EDID or the firmware's timings),
+`intel_backlight.c` (`BLC_PWM_CTL`; the legacy combination mode also writes
+the GPU's `LBPC`, configuration byte 0xf4: a configuration write the owner
+must admit), panel power sequencing in `intel_lvds.c`. Detection: CRT hotplug
+on 945G/945GM (`has_hotplug`), load detection or DDC elsewhere; output
+polling otherwise (the layer's hotplug hook, 13.2). I2C: `intel_gmbus.c`
+(GMBUS; the i830 bit-bangs, 930-931) over the Linux I2C core and
+`i2c-algo-bit` (already in the layer, 13.2): the I2C core and client devices
+are fx-gpuplat's, to be shared with fx-nv30's request (`f7-family-nvidia-nv30.md`
+22.4).
+
+**P4.5 VBT.** `intel_bios_init` reads the VBT from the ACPI OpRegion, else
+from the option ROM (`intel_bios.c` 3059-3067, 3140-3160: `pci_map_rom`, for
+the IGD the shadowed VGA BIOS at 0xC0000). CiukiOS has no ACPI interpreter:
+proposed, build without `CONFIG_ACPI` as Linux allows (the Makefile builds
+`intel_acpi.o`/`intel_opregion.o` only with it; the header stubs answer),
+and give the layer's `pci_map_rom` the BIOS VM's copy of the shadowed image.
+Machines whose VBT lives only in the OpRegion then use the VBT defaults
+(`init_vbt_defaults`), as Linux without ACPI: tester logs will tell.
+
+**P4.6 The CiukiOS console and mode setting.** Linux 6.1's i915 objects have
+no GEM `vmap` (`gem/i915_gem_object.c` 798-802), so the layer's
+`linuxdrm_kms_set` (`drm_client_buffer_vmap`, 13.2) cannot serve this module.
+Linux's own in-kernel console on i915 is `intel_fbdev.c`: the BIOS framebuffer
+reused when it is large enough (`intel_fbdev_init_bios`), else a stolen
+object (shmem fallback; `intelfb_alloc` 134-189), pinned and mapped through
+the aperture (`i915_vma_pin_iomap`, 298): write-combined and coherent with the
+scanout, no clflush. Proposed: build `intel_fbdev.c` with `drm_fb_helper.c`
+for this module (an amendment for fx-gpuplat: 13.2 leaves the helper out),
+with `register_framebuffer` handing the `fb_info` (screen base = that view,
+pitch, mode) to the CiukiOS fbdev, which draws as the DIB engine on it; mode
+changes (Display Properties) through the helper's `set_par` path, DPMS
+through its blank. The round-9/10 initial plane object becomes that
+framebuffer (Linux's own reuse) and PRESENT's blitter copy targets it
+unchanged.
+
+**P4.7 DOS/VGA restore** (DM6 full-screen transaction, `display_driver.h`
+`display_mode_provider`). `begin`: the display half of `i915_drm_suspend`
+(`i915_driver.c` 1167+: `intel_display_suspend`, i.e. the atomic state saved
+and every CRTC off; `intel_suspend_encoders`; `i915_save_display`,
+`i915_suspend.c` 86-101: `DSPARB` and the VBIOS scratch registers `SWF*`),
+then the VGA state the firmware had before the module's `intel_vga_disable`
+(`intel_vga.c` 27-46: `VGACNTRL` and sequencer `SR01`, saved at the module's
+first bind; legacy decode stays on: `intel_vga_set_state`, 100-125, runs only
+through the VGA arbiter with several VGA devices); the BIOS VM's INT 10h then
+sets the DOS mode (the VBIOS programs pipe, PLL and the VGA plane, as after an
+S3 POST). `end`: `i915_drm_resume`'s display order (`i915_ggtt_resume`, every
+bound vma's entries rewritten; `i915_restore_display`, 104-121: `SWF*`,
+`DSPARB`, `intel_vga_redisable`; `intel_modeset_init_hw`;
+`intel_display_resume`, `intel_display.c` 8943+: readout and sanitize, then
+the saved state committed). The layer's `linuxdrm_kms_suspend/resume` (14.8)
+uses the generic `drm_mode_config_helper_suspend/resume`, which lacks the
+`SWF`/`DSPARB`/VGA steps: proposed, a module suspend/resume hook in that seam
+(amendment) running the upstream halves above. While a DDX is DRM master, the
+full-screen transaction waits for its LeaveVT (a VT switch). Windows 98 keeps
+the primary adapter's VGA resources available ("the VGA device cannot be
+stopped", RSKT `wrkc30_3.htm` 236).
+
+**P4.8 Hand-back** (unbind: quarantine, a new mode generation, safe mode,
+shutdown): `i915_driver_remove`'s display teardown (planes and CRTCs off,
+`intel_vga_unregister`), then P4.7's VGA step, then the generic `vesa` mode
+owner sets the desktop mode through VBE in the BIOS VM (DM6 amendment,
+xf86-video-vesa 2.3.0) and intel2d activates on it (as at boot). A display
+driver that fails falls back to the generic driver (RSKT `wrkc24_3.htm` 212).
+
+**P4.9 Interrupts and vblank.** Atomic commits wait for flip-done and vblank;
+gen2 has no frame counter (`intel_crtc.c` 100-112: 24 bits from gen3, none on
+gen2), so vblank accounting is interrupt driven and the display needs the
+module's own `i8xx`/`i915` handlers (`i915_irq.c`: `PIPESTAT`, flip pending)
+instead of the port's breadcrumb-only stand-in: P5 joins P4. Either the
+layer's interrupt route (`gpu-platform-complete.md` 16.8, `IER` written as
+upstream) or the polled service calling the upstream handler with `IER`
+clear; the second relies on `IIR` latching unmasked events with `IER` clear,
+to be checked in the PRM's interrupt-control description before the choice
+(not assumed here).
+
+**P4.10 Leases.** While bound the module owns the device: the register lease
+grows to the whole MMADR BAR (display 0x60000-0x72000, GPIO/GMBUS
+0x5000-0x5fff), the VGA ports 0x3c0-0x3df for `intel_vga_*`, the GPU's `LBPC`
+write, the whole GGTT (no window, no balloon, the lease of 21.2 becomes the
+plane state's own); the 2D owner writes nothing until the hand-back.
+
+**P4.11 One display owner with fx-ddx-intel.** The DDX is DRM master on the
+module (its modes through the KMS ioctls, its 2D through libdrm_intel); the
+CiukiOS fbdev client restores its mode at lastclose (`drm_fb_helper`'s restore,
+Linux's console behaviour); DOS full screen only with no master.
+
+**P4.12 Phases and evidence.**
+
+| Phase | Content | Evidence |
+| --- | --- | --- |
+| P4a | P4.2 units compiled; readout only (no commit): pipes, planes, encoders, connectors and the initial plane from upstream readout; EDID/DDC over the GMBUS/GPIO model | host display-register model per chip (pipe masks, encoder sets of P4.3/P4.4) |
+| P4b | P4.1 lifetime (bind at the device binding, ASD marker), P4.10 leases, P4.6 console framebuffer (BIOS fb reuse) | host (production platform harness); board or tester logs |
+| P4c | mode setting (DM6 desktop modes, DPMS, panel and backlight) through the helper; P4.9 interrupts | host model of the DPLL/pipe/plane programming against upstream values; boards |
+| P4d | P4.7 DOS/VGA restore and P4.8 hand-back | host model of the sequence; boards and tester logs (no gen2/gen3 QEMU device) |
+| P4e | overlay (Xv) and the DDX as master (with fx-ddx-intel) | with fx-ddx-intel |
+
+**P4.13 Decisions needed (for the review).** (1) P4.1 lifetime: bind once per
+mode generation at the device binding (recommended, Linux and fx-nv30) or
+keep the per-session bind with readout only until fx-ddx-intel. (2) Desktop
+2D while bound: the DIB engine on the console framebuffer until
+fx-ddx-intel's UXA (as nv2d does while lent), or an interim in-kernel BLT
+client like the present client (not upstream code). (3) P4.6: `intel_fbdev.c`
+with `drm_fb_helper.c` (recommended, upstream's path) or a layer seam without
+`vmap`. (4) P4.9: interrupt route or polled upstream handler. (5) P4.5:
+without `CONFIG_ACPI` (VBT from the ROM image) or an OpRegion reader. (6)
+Layer amendments for fx-gpuplat: I2C core and client devices, `drm_fb_helper.c`,
+`pci_map_rom` of the shadowed VBIOS, the module suspend/resume hook of P4.7,
+the VGA ports and `LBPC` write. (7) P4.7 through the module's own suspend and
+resume halves instead of the generic helper.
+
+## 22. Round 11 amendment (2026-11-26 10:04)
+
+Directive section "Round 11" (2026-11-26 09:57). The Codex plan review of
+21.4 (`build/codex/i915-p4-plan-review.md`: 3 P1, 2 P2, 1 P3) is answered in
+22.2, following Linux v6.1.100 and xf86-video-intel 2.21.15 (not lead
+choices); the implementation records follow from 22.3. Primary sources: the
+pinned `linux-6.1.100.tar.xz` (`b9aa6ec1…65a8b9`: `drivers/gpu/drm/drm_client.c`,
+`drm_client_modeset.c`, `drm_auth.c`, `drm_file.c`, `drm_fb_helper.c`,
+`i915/i915_driver.c`, `i915/i915_suspend.c`, `i915/display/intel_fbdev.c`,
+`intel_display.c`, `intel_hotplug.c`, `i915/i915_irq.c`, `i915/gt/intel_ggtt.c`,
+`i915/gem/i915_gem_pm.c`, `i915/intel_device_info.c`), xf86-video-intel
+2.21.15 (`third_party/xf86-video-intel-2.21.15/upstream`, archive
+`7d5a140f…6fc`: `src/uxa/intel_display.c`, `src/uxa/intel_driver.c`),
+`gpu-platform-complete.md` 4.8, 6, 13.2, 14.8, 16.7.
+
+Revised 2026-11-26 15:13 (the same round, after its first report): 22.9 to
+22.11 are new, 22.3 and 22.5 to 22.8 are brought up to date. Further
+sources of that part, all from the pinned archive: `drivers/char/agp/intel-gtt.c`,
+`i915/display/intel_hotplug.c`, `intel_backlight.c`, `intel_fb_pin.c`,
+`intel_frontbuffer.c`, `intel_plane_initial.c`, `intel_modeset_setup.c`,
+`intel_crt.c`, `intel_tv.c`, `drm_probe_helper.c`, `drm_atomic_helper.c`,
+`drm_atomic_uapi.c`, `drm_mode_config.c`,
+`drivers/video/backlight/backlight.c`, `kernel/power/suspend.c`.
+
+### 22.1 Merge
+
+`git merge --no-commit --no-ff wt/beta-img53L` (`afd35aff2`; the directive
+allows it) merged without conflicts and is left uncommitted for the lead.
+
+### 22.2 The P4 plan, amended
+
+Unchanged from 21.4: P4.2 (units), P4.3 (pipes and planes), P4.4 (encoders and
+connectors), P4.5 (VBT without `CONFIG_ACPI`), P4.9 (interrupts and vblank).
+The items below replace P4.1, P4.6, P4.7, P4.8, P4.10, P4.11 and P4.12 where
+they differ.
+
+**P4.1a The module's files: kernel users are internal clients (review 1).**
+Linux counts and masters only files opened through the character device:
+`drm_open` increments `dev->open_count` (`drm_file.c` 420) and
+`drm_open_helper` calls `drm_master_open` for a primary file (346-351), which
+makes the first one the master (`drm_auth.c` 333-352); the last `drm_release`
+runs `drm_lastclose` (`drm_file.c` 492-493: the driver's `lastclose`, then
+`drm_client_dev_restore`, 451-463). A kernel user is an internal client:
+`drm_client_init` (`drm_client.c` 79-114) calls `drm_client_open` (35-51):
+`drm_file_alloc(dev->primary)` (the driver's `open` runs, so the file has its
+GEM context) and a link on `dev->filelist_internal`; no `open_count`, no
+master, released by `drm_client_release` (171-183) from the client's
+`unregister` at `drm_dev_unregister` (185-203). Round 9's present client
+(`present.c`: `linuxdrm_open(p->ldev, 0, 0, ...)`, an ordinary primary open
+kept for the module's life) is therefore replaced:
+
+- The present client is a `struct drm_client_dev` of the module
+  (`drm_client_init(&i915->drm, &client, "ciukios-present", &funcs)`,
+  registered with `drm_client_register`; `funcs.unregister` releases it). Its
+  requests are the same ioctl functions called in the kernel with
+  `client->file`, as `drm_client.c` itself calls `drm_mode_create_dumb(dev,
+  &args, client->file)` and `drm_mode_addfb` (289, 404):
+  `i915_gem_create_ioctl`, `i915_gem_pwrite_ioctl`,
+  `i915_gem_execbuffer2_ioctl`, `i915_gem_wait_ioctl`, `drm_gem_handle_create`
+  and `drm_gem_handle_delete`. Their user pointers name kernel memory: one
+  layer entry carries a kernel accessor (`linuxdrm_client_call`: listed for
+  fx-gpuplat).
+- Consequences, each a host test: a client's primary open with the module
+  bound is the first open and becomes the master; a console commit answers
+  `-EBUSY` while it is master and succeeds after DROPMASTER; SETMASTER takes
+  the display back; the DDX's exit (last close) reaches `lastclose`
+  (`i915_driver_lastclose`, `i915_driver.c` 1054-1059:
+  `intel_fbdev_restore_mode`) and the console's restore; a GL session's open
+  and close (render node: never a master, `drm_is_primary_client`,
+  `include/drm/drm_file.h` 381) leaves all of that unchanged, any number of
+  times; `linuxdrm_unbind` is not held by the internal files (it counts
+  character-device opens only).
+- The module binds once (21.4 P4.1 kept: at the device binding, under the
+  Automatic Skip Driver marker) and its `drm_driver` is upstream's
+  (`DRIVER_MODESET | DRIVER_ATOMIC` with `dumb_create`; `i915_driver_probe`
+  clears `DRIVER_ATOMIC` before ILK, 883-885). An owner that does not lend
+  the display (the production platform until P4b) binds a device without
+  display as upstream defines one: `HAS_DISPLAY` false (`i915_drv.h`: no
+  pipe in `pipe_mask`), for which `intel_device_info_runtime_init`
+  (`intel_device_info.c` 432-444) clears `DRIVER_MODESET | DRIVER_ATOMIC` and
+  the display information of the device; the module then runs as today and
+  the present client stays an ordinary file until the display is lent.
+
+**P4.6a Console framebuffer and Display Properties (review 2).**
+`intel_fbdev_set_par` (`intel_fbdev.c` 80-92) is `drm_fb_helper_set_par`
+(`drm_fb_helper.c` 1460-1493), which only commits the helper's existing
+modesets again and returns 0 whatever the commit answered;
+`drm_fb_helper_check_var` (1370-1446) refuses a size beyond the framebuffer
+and every format change ("changes ... are currently not pushed back to KMS").
+So fbdev is not the mode-setting path. Amended:
+
+- `intel_fbdev.c` with `drm_fb_helper.c` stays for what it does upstream: the
+  first console framebuffer (`intel_fbdev_init_bios` 372-515 reuses the
+  firmware's when every active pipe fits in it; `intelfb_create` 191-340
+  releases one that is too small, 214-224, and `intelfb_alloc` 134-189 takes a
+  stolen object when twice its size fits in stolen, else shmem), its pin and
+  its write-combined aperture mapping (`intel_pin_and_fence_fb_obj`,
+  `i915_vma_pin_iomap`, 244-298), the `fb_info` handed to the CiukiOS fbdev at
+  `register_framebuffer`, blanking (`fb_blank`: DPMS through
+  `drm_client_modeset_dpms`), `lastclose` restore and hotplug.
+- A Display Properties change is a KMS commit by an in-kernel DRM client, the
+  DDX's sequence in the kernel: `intel_xf86crtc_resize`
+  (`src/uxa/intel_display.c` 1514-1605) allocates the new front buffer,
+  `drmModeAddFB` (1559), applies every enabled CRTC with `drmModeSetCrtc`
+  (`intel_crtc_apply`, 448-503), removes the old framebuffer (1586) and on
+  any failure puts the old front buffer and framebuffer id back (1592-1603).
+  The console client does the same with upstream's calls: a new object as
+  `intelfb_alloc` allocates it and `intel_framebuffer_create` (growth beyond
+  the firmware framebuffer is an ordinary allocation), pinned and mapped as
+  `intelfb_create` does; the CRTC routing of `drm_client_modeset_probe`
+  (`drm_client_modeset.c`) with the requested mode in each `drm_mode_set`
+  (the user mode `drmModeSetCrtc` carries: on a fixed panel the encoder's
+  `compute_config` scales it, `intel_lvds.c`), then
+  `drm_client_modeset_commit`, which builds the atomic state with
+  `__drm_atomic_helper_set_config`, the function behind SETCRTC's
+  `drm_atomic_helper_set_config`.
+- Master exclusion: `drm_client_modeset_commit` holds
+  `drm_master_internal_acquire` (`drm_auth.c` 455-465) for the commit and
+  answers `-EBUSY` while a master exists; the request then fails unchanged
+  (the DDX owns the modes).
+- Errors and rollback: the commit's error is the request's result. On any
+  failure after the allocation the previous framebuffer and modesets are put
+  back in the client and committed again when the failed commit had touched
+  the hardware (an atomic check failure touches nothing), the new framebuffer
+  is released, and the console keeps the previous `fb_info` view. On success
+  the fb helper adopts the new framebuffer (`helper->fb`, its client's
+  modesets and `fb_info` geometry and view), so `lastclose`, blanking and
+  hotplug act on the current mode, and the previous framebuffer is released
+  after the commit (its unpin is the plane state's).
+
+**P4.7a The DOS/firmware hand-over as one transaction (review 3).** The DM6
+full-screen transaction runs upstream's system suspend and resume around the
+VBIOS mode set, with the PCI device powered (no `pci_save_state`,
+`pci_disable_device`, `pci_set_power_state`: the firmware needs the device),
+serialized under the display owner's presenter section and the DRM
+reservation, so no client request, present, hotplug work or fbdev access runs
+between `begin` and the end of `end`.
+
+`begin`, in upstream's order (`i915_pm_prepare`/`i915_pm_suspend`/
+`i915_pm_suspend_late`, `i915_driver.c` 1154-1278):
+
+| Step | Upstream | Gen2/gen3 |
+| --- | --- | --- |
+| refuse with a master | — | CiukiOS: `-EBUSY` while a file is the DRM master (P4.11a); nothing touched |
+| GEM idle | `i915_drm_prepare` → `i915_gem_backup_suspend` → `i915_gem_suspend` (`gem/i915_gem_pm.c` 23-84: user fault mappings revoked, the GT idle within `I915_GT_SUSPEND_IDLE_TIMEOUT`, else wedged) | the lmem backup steps do nothing (no lmem) |
+| power domains, polling | `intel_power_domains_disable`; `drm_kms_helper_poll_disable` | as upstream |
+| display off | `intel_display_suspend` (`intel_display.c` 2422-2439: `drm_atomic_helper_suspend`, the state kept in `modeset_restore_state`) | as upstream; `intel_dp_mst_suspend`: no DP, not called |
+| interrupts, hotplug | `intel_runtime_pm_disable_interrupts` (`i915_irq.c` 4614), `intel_hpd_cancel_work` (`intel_hotplug.c` 724) | as upstream (queued hotplug and poll work cancelled, so nothing commits under the firmware) |
+| encoders, hw | `intel_suspend_encoders`, `intel_suspend_hw` | encoders without a `suspend` hook; `intel_suspend_hw` is LPT only |
+| GGTT | `intel_dpt_suspend`; `i915_ggtt_suspend` (`gt/intel_ggtt.c` 131-203: unpinned vmas evicted, every entry cleared) | no DPT; then CiukiOS writes the firmware's entries back (the 1:1 stolen map the owner recorded at the binding: a VBE mode's linear framebuffer is reached through them) |
+| display registers | `i915_save_display` (`i915_suspend.c` 86-101: `DSPARB`, `SWF*`) | as upstream; `intel_opregion_suspend`: no ACPI |
+| console | `intel_fbdev_set_suspend(SUSPENDED, true)` (`intel_fbdev.c` 633-691: the fbdev suspended, fbdev hotplug processing held) | as upstream; the CiukiOS fbdev stops drawing |
+| late | `i915_gem_suspend_late` (126-211), `intel_uncore_suspend`, `intel_power_domains_suspend` | as upstream; no DMC, no `vlv_suspend_complete` |
+| VGA | — | CiukiOS: the firmware's `VGACNTRL` and `SR01` the module saved before its first `intel_vga_disable` (21.4 P4.7), then the VBIOS mode set in the BIOS VM |
+
+`end`, in upstream's order (`i915_pm_resume_early`/`i915_pm_resume`,
+1299-1440): `intel_uncore_resume_early`, `intel_gt_check_and_clear_faults`,
+`intel_power_domains_resume`; `sanitize_gpu` (312-321: nothing on gen2/gen3,
+whose reset clobbers the display, `i915_pci.c` 182, 204, 244);
+`i915_ggtt_enable_hw` (`gt/intel_ggtt.c` 1222: `intel_gmch_enable_gtt`, the
+firmware may have changed `PGETBL_CTL`); `i915_ggtt_resume` (1308: every bound
+vma's entries rewritten, fences restored); `i915_restore_display`
+(`i915_suspend.c` 104-121: `SWF*`, `DSPARB`, `intel_vga_redisable`);
+`intel_runtime_pm_enable_interrupts` before any batch and any mode set (the
+comment at 1325-1335); `drm_mode_config_reset`; `i915_gem_resume`
+(`gem/i915_gem_pm.c` 213: the engines restarted from reset state: the
+firmware's engine configuration is not trusted); `intel_modeset_init_hw`,
+`intel_init_clock_gating`, `intel_hpd_init`; `intel_display_resume`
+(`intel_display.c` 8943: readout, sanitize, the saved state committed);
+`intel_hpd_poll_disable`, `drm_kms_helper_poll_enable`;
+`intel_fbdev_set_suspend(RUNNING)` (a stolen console framebuffer is cleared
+first, 676-679: the CiukiOS fbdev repaints); `intel_power_domains_enable`.
+Not called on these chips: `i915_pcode_init`, `intel_dpt_resume`,
+`intel_dmc_ucode_resume`, `intel_pps_unlock_regs_wa`, `intel_init_pch_refclk`,
+`intel_dp_mst_resume`, `intel_opregion_resume`, `intel_gvt_resume`,
+`vlv_resume_prepare`, `intel_display_power_resume_early` (HSW+/VLV paths).
+Stolen memory is volatile across the session as across S3 (the firmware
+draws in it): upstream keeps nothing there that outlives a suspend (rings are
+reset, the scratch is rewritten, the console is cleared).
+
+The transaction completes only when `end` did: a step of `begin` that fails
+before the display went off aborts with the display untouched; a failure
+later, or in `end`, is P4.8a's containment (the display stays the
+firmware's, the generic `vesa` owner takes it). While DOS owns the display
+SETMASTER is refused (`-EBUSY`, the dispatcher's guard: the transaction holds
+the reservation), so no master is acquired between `begin` and `end`. The
+layer's `linuxdrm_kms_suspend/resume` (generic helper, 14.8) is not used for
+this module: it has none of the GEM, GGTT, interrupt, hotplug, fbdev or
+`SWF`/`DSPARB`/VGA steps (a module hook in that seam, listed for fx-gpuplat).
+
+**P4.10a PRESENT follows the committed scanout (review 4).** The presenter
+keeps no probe-time copy of the plane (`cfg.scan_*`, `front_handle`). The
+module publishes one scanout record: the framebuffer reference
+(`drm_framebuffer_get`), its object's handle in the present client, pitch,
+visible size, bytes per pixel, tiling, GGTT view and the pipe of the CRTC
+that scans it out, taken from the committed plane state under the modeset
+locks; `valid` only while the console client's configuration is the
+committed one. Publication is transactional: every commit path of the
+console (initial configuration, a Display Properties change and its
+rollback, `lastclose` restore, hotplug reconfiguration, the DOS transaction)
+first withdraws the record and drains presents (a present holds the record
+across its batch and its `GEM_WAIT`; replacement waits for the holder, bounded
+by the present's own wait), commits, then publishes the new one. PRESENT
+answers `-EAGAIN` with no valid record: while a file is the DRM master (the
+DDX presents its own clients through DRI2), during the DOS transaction, and
+between a failed commit and its rollback. The scan-line wait is emitted only
+for an active pipe (`crtc_state->hw.active`); the round-8 GTT read stays the
+fallback when the scanout is not a blitter target.
+
+**P4.8a Clean removal and containment (review 5; gpuplat D3, section 6,
+16.7).** Two different ends:
+
+- *Clean removal* (a new mode generation, safe mode, shutdown, a refused
+  qualification), only while the leases are valid and nothing is open: in
+  upstream's order (`i915_driver_remove`, `i915_driver.c` 972-1001):
+  `i915_driver_unregister` (767-790: `intel_fbdev_unregister`,
+  `drm_kms_helper_poll_fini`, `drm_atomic_helper_shutdown`: every CRTC off;
+  `drm_dev_unplug`), `i915_gem_suspend`, `intel_modeset_driver_remove`,
+  `intel_irq_uninstall`, `intel_modeset_driver_remove_noirq`,
+  `i915_gem_driver_remove`, `intel_modeset_driver_remove_nogem`
+  (`intel_vga_unregister`), `i915_driver_hw_remove`, then the release. Only
+  after it returned does authority move: the firmware's GTT entries and VGA
+  state written back (P4.7a's last row), the `vesa` owner sets the mode
+  through VBE and intel2d activates on it. `i915_port_destroy` still answers
+  `-EBUSY` with an open character-device file or a client mapping, and then
+  nothing is torn down (gpuplat 13.2: unbind refuses while the client is
+  open).
+- *Containment* (the engine not proven idle, an unwound probe or teardown, a
+  lost lease, a failed `end` of P4.7a, a failed VBE takeover after a clean
+  removal): no module code runs again (`i915_port_abandon`, the layer's
+  quarantine); every page that may still be DMA-visible (ring, status page,
+  scratch, bound objects, the console framebuffer) stays retained for the
+  boot; intel2d does not activate on the device (the owner stays stopped and
+  quarantined: no competing register access); the display falls to the
+  generic driver only through a VBE mode set, which reprograms the pipes from
+  the firmware's own state, and when that fails too the last committed
+  scanout stays on screen and the failure is reported in the self-test
+  record (RSKT `wrkc24_3.htm` 212: the generic driver is the fallback, never
+  a second programming of the same chip).
+
+**P4.11a One display owner with fx-ddx-intel.** As 21.4 P4.11, with P4.1a's
+consequences: the DDX's primary open is the master while X runs
+(`I830EnterVT`/`I830LeaveVT`: `drmSetMaster`/`drmDropMaster`,
+`src/uxa/intel_driver.c` 1114-1132); the console commits and PRESENT are
+refused meanwhile; LeaveVT (DROPMASTER) lets the console commit and the DOS
+transaction run; the DDX's exit restores the console through `lastclose`.
+
+**P4.12a Acceptance (review 6).** Admission gates are functional, per phase:
+a mode change shows the requested mode and the console draws in it; GL
+renders and presents after it; panel power, backlight and DPMS switch;
+repeated DOS and DDX sessions return to a working desktop; every fault above
+ends contained within its bound. Comparisons of register values, PLL
+dividers or pixels against upstream's are diagnostics in the host model and
+the self-test report, never a gate (driver rule 1).
+
+| Phase | Content | Functional gate (host model unless noted) |
+| --- | --- | --- |
+| P4a | P4.2 units compiled and linked; `DRIVER_MODESET`; upstream probe order with the display (`intel_modeset_init_noirq`, `intel_irq_install`, `intel_modeset_init_nogem`, `i915_gem_init`, `intel_modeset_init`); readout of pipes, planes, encoders, connectors, VBT, EDID over the GMBUS/GPIO model | per chip: the pipe mask, planes, encoder and connector sets of P4.3/P4.4; connectors report modes; an owner that does not lend the display binds as before |
+| P4b | P4.1a internal clients; P4.10 leases; `intel_fbdev` console framebuffer and `fb_info`; P4.10a scanout record | master/console/DDX/GL sequences of P4.1a; reuse and rejection of the firmware framebuffer; PRESENT on the published scanout |
+| P4c | P4.6a mode changes with rollback, DPMS, panel and backlight; P4.9 interrupts | mode changes incl. growth, a refused change keeps the previous mode, master exclusion; boards for the PLL/panel timing |
+| P4d | P4.7a transaction, P4.8a removal and containment | pending GPU work, queued hotplug, firmware-modified GTT and engine state, rendering after return; busy clients, failed idle, partial probe, failed VBE takeover; boards and tester logs (no gen2/gen3 QEMU device) |
+| P4e | overlay (Xv), the DDX as master | with fx-ddx-intel |
+
+**P4.13 settled by the round-11 directive.** (1) bind once; (3) `intel_fbdev`
+with `drm_fb_helper.c` for allocation and mapping, modes through the KMS
+commit; (7) the module's own suspend and resume. Still open: (2) desktop 2D
+while bound, (4) interrupt route or polled handler, (5) VBT without
+`CONFIG_ACPI`, (6) the layer amendments (now also `linuxdrm_client_call` and
+the module suspend/resume hook).
+
+### 22.3 P4a: the display units linked, readout (implemented)
+
+**Units** (`build.py DISPLAY`, 48, compiled unchanged from the pinned
+archive; 144 files vendored with their header closure, 149 with 22.9's):
+`display/intel_display.c`, `intel_modeset_setup.c`, `intel_modeset_verify.c`,
+`intel_atomic.c`, `intel_atomic_plane.c`, `intel_crtc.c`,
+`intel_crtc_state_dump.c`, `i9xx_plane.c`, `intel_sprite.c`, `intel_cursor.c`,
+`intel_fb.c`, `intel_fb_pin.c`, `intel_frontbuffer.c`, `intel_plane_initial.c`,
+`intel_dpll.c`, `intel_cdclk.c`, `intel_display_power.c`,
+`intel_display_power_map.c`, `intel_display_power_well.c`,
+`intel_fifo_underrun.c`, `intel_hotplug.c`, `intel_vga.c`, `intel_bios.c`,
+`intel_gmbus.c`, `intel_quirks.c`, `intel_connector.c`, `intel_color.c`,
+`intel_global_state.c`, `intel_bw.c`, `intel_lvds.c`, `intel_crt.c`,
+`intel_dvo.c`, the six `dvo_*.c`, `intel_sdvo.c`, `intel_tv.c`,
+`intel_panel.c`, `intel_backlight.c`, `intel_fbc.c`, `intel_pm.c`,
+`i915_irq.c`, `i915_suspend.c`, `gem/i915_gem_phys.c`, `gem/i915_gem_pm.c`.
+Against 21.4 P4.2: `intel_sprite.c`, `intel_crtc_state_dump.c` and
+`intel_bw.c` are added (the plane checks, the state dump and the bandwidth
+state run on every platform); `intel_fbdev.c` with `drm_fb_helper.c` joined
+later in the round (22.9); `intel_overlay.c` (P4e) is not compiled yet. The
+i686 object grows from 390 250 to 910 125 bytes of text with P4a and to
+941 596 with 22.4, 22.5 and 22.9-22.10 (123 units; data 288, bss 11 440;
+`stage_i915`, `tests/host/test_i915_port.py`); no FPU/SIMD instruction, no
+frame over 4 KiB.
+
+**What they reference in units not compiled** (`excluded_display.c`, 216
+functions, classified by reading every call site): 133 EXCLUDED (a path of
+another generation: reaching one faults the port), 70 ABSENT (a generic
+path calls it and upstream returns at once on gen2/gen3; the condition is
+cited at each) and 13 with upstream's body for the gen2/gen3 branch (the
+panel power sequencer of a GMCH chip, predicates and table lookups, the
+DBUF global state every platform records active pipes in). The host model
+runs the probe, connector probing, load detection, mode sets and the
+teardown on every admitted chip with a reached EXCLUDED stand-in as a
+failure. The list is in `third_party/linux-i915-6.1.100/PATCHES.md`
+(round 11).
+
+**Probe and teardown** (`display.c`, `probe.c`): upstream's order,
+`i915_driver_probe` 873-970: the software state of the early probe for
+every bind; with the display lent, `intel_device_info_runtime_init`,
+`intel_modeset_init_noirq`, `intel_irq_install`, `intel_modeset_init_nogem`,
+then the GEM/GT steps of rounds 2-10 with `intel_init_clock_gating`,
+`intel_modeset_init`, `drm_dev_register`, `intel_display_driver_register`,
+`intel_power_domains_enable`; the teardown is `i915_driver_remove`'s order
+(972-1001). Not called: `intel_detect_pch` (no PCH), `intel_setup_mchbar`
+(when the firmware left MCHBAR disabled it allocates bus space and writes
+the bridge's configuration, `i915_driver.c` 177-214; the mirror then reads
+as the firmware left it), `intel_opregion_setup` (no ACPI),
+`intel_dram_detect`, `intel_bw_init_hw` (display 9+). `i915_ggtt_enable_hw`
+runs at upstream's place (`i915_driver_hw_probe` 638) since 22.10. A bind
+without the display (the production platform until P4b) is a device
+without display as upstream defines one; it runs as in rounds 1-10 (the 21
+earlier scenarios pass unchanged).
+
+**The display lease** (`i915_port.h`: `cfg.display`, `io.port_read`,
+`io.port_write`, `io.rom`): every register of the BAR, the whole GTT (the
+firmware's entries recorded at the bind and put back at the hand-back), the
+VGA ports 0x3c0-0x3df, the video BIOS image. Upstream's own
+`intel_plane_initial.c` takes the firmware plane over (the round 9-10
+stand-in built from `cfg.scan_*` serves only the bind without display).
+
+**Interrupts** (21.4 P4.9, decision 4 still open): polled. `intel_irq_install`
+registers upstream's handler; the layer's action is the port's wrapper
+(upstream's handler, then the breadcrumb signalling of rounds 2-10); `IER`
+writes are dropped by the gate, so no line is asserted. A consequence seen
+in the model: the DRM core's vblank count is as fresh as the last wait step
+(a relative vblank wait can end early by the frames that passed unpolled).
+
+**Upstream defects met.** (1) `i830_enable_pipe` before any CRTC exists
+(`intel_power_domains_init_hw` on an 830M whose firmware left a pipe off)
+waits through a NULL CRTC: one listed patch (`patches/0002`) plus an empty
+CRTC list from the glue. (2) `intel_dvo_init` leaks the connector state when
+no transmitter answers: suppressed by count in the host test, not patched.
+
+**Layer changes** (listed for fx-gpuplat): `struct seq_file.private`,
+`struct device.power.is_suspended` (fields upstream units read), and one
+`struct pid` per process while referenced: `drm_master_check_perm`
+(`drm_auth.c` 236-245) compares the pointers, and the layer made a new
+object at every change of the calling client, so a former master (the DDX
+at EnterVT) could not set the master again once another client had called
+the layer. P4.1a's master sequences need it.
+
+**Host evidence** (`tests/host/i915_port_test.c` `display-gen2`,
+`display-gen3`, on `tests/host/i915_display_model.h`: pipes running from
+their PLL's dot clock, PIPESTAT and ISR/IMR/IIR, the panel sequencer, GMBUS
+with EDIDs, open-drain GPIO lines without a slave, VGA ports, a ROM with a
+VBT), per chip, functional gates only:
+
+| Chip | CRTCs | Connectors | Firmware output |
+| --- | --- | --- | --- |
+| 830M | 2 (both kept running, the "pipes" well; pipe B off at the bind: patch 0002) | VGA (no DDC answer on the bit-banged bus: load detection, a full mode set) | CRT, pipe A |
+| 845G, 865G | 1 | VGA | CRT, pipe A |
+| 855GM | 2 | VGA, LVDS | panel, pipe B (plane A); VBT from the ROM |
+| 915G, E7221, 945G | 2 | VGA (945G: hotplug detection, then DDC) | CRT, pipe A; 915G: VBT from the ROM |
+| 915GM, 945GM, 945GME | 2 | VGA, LVDS, TV | panel, pipe B; 945GM: VBT from the ROM |
+
+For each: `DRIVER_MODESET`; the object counts through
+`DRM_IOCTL_MODE_GETRESOURCES`; the firmware's 1024x768 mode and framebuffer
+inherited on its pipe (`GETCRTC`, `GETFB`) with the picture intact; connected
+outputs report modes (the monitor's EDID over GMBUS, the panel's fixed mode);
+the first primary file is the master, drops and sets it again, a second file
+may not; two relative vblank waits through the polled handler; a blit
+through the engine; no `drm_err` line, no WARN, no fault; a clean removal
+leaves every pipe, plane and port off (the 830M's pipes stay on, as
+upstream) and the firmware's GTT entries back. The TV connector's forced
+probe (a load detection) answers "unknown" while both pipes show the
+console and runs on a free pipe in the hotplug scenario (22.10).
+
+### 22.4 P4.1a and P4.10a: the internal present client, PRESENT on the committed scanout (implemented, module side)
+
+**The client** (`present.c`). With the display lent, the present client is
+`drm_client_init(&i915->drm, &p->present_client, "ciukios-present", ...)`
+with `drm_client_register`; its unregister callback (`drm_client_release`)
+runs at `drm_dev_unregister`. Its file is on `dev->filelist_internal`: not
+counted in `open_count`, never the master, and not counted by
+`linuxdrm_unbind`. Its requests are `i915_gem_create_ioctl`,
+`i915_gem_pwrite_ioctl`, `i915_gem_execbuffer2_ioctl`, `i915_gem_wait_ioctl`,
+`drm_gem_handle_create` and `drm_gem_handle_delete` called with that file;
+their user pointers are kernel memory through `linuxdrm_call_user` (new
+layer entry, listed for fx-gpuplat: `linuxdrm_call` with a user accessor in
+force for the operation). On the window lease (no display) the round-9
+ordinary file stays.
+
+**PRESENT** (`i915_port_present_blt` with the display): one layer operation.
+It holds `drm_master_internal_acquire` (`-EAGAIN` while a file is the
+master), reads under the mode-setting locks the framebuffer the committed
+primary plane of the active CRTC scans out (object, pitch, visible size of
+the CRTC's mode, bytes per pixel, tiling, pipe), takes a framebuffer
+reference, submits the X server's copy into it (the scan-line wait names
+that pipe; the verifier admits the wait for the pipe and lines of the
+running present, `ciuki_i915_present_scanout`), waits for it and drops the
+references. The layer runs one operation at a time, so no commit can
+replace the framebuffer while a present is in flight and no present can
+start on a stale one: the drain of P4.10a is the operation boundary.
+`-EAGAIN` also with no active CRTC and while the display is handed to the
+firmware (22.5); `-EINVAL` when the client's pixel size is not the
+framebuffer's.
+
+**A consequence for the adapter (decision needed, 22.7-2).** The layer's
+CiukiOS adapter opens every client on the primary minor
+(`linuxdrm/adapter.c` 269: `linuxdrm_open(o->device, 0, 0, ...)`, pid 0). On
+a mode provider the first such file is the DRM master (upstream
+`drm_master_open`): console commits and PRESENT would then be refused for
+as long as any GL program runs. Linux's GL clients are never masters (render
+node, or a DRI2-authenticated file of the X server's). The host scenarios
+open GL files on the render minor (`linuxdrm_open(dev, pid, 1, ...)`:
+`DRIVER_RENDER`, every ioctl Mesa's clients use is `DRM_RENDER_ALLOW`).
+
+**Host evidence** (`display-gen2`, `display-gen3`, all ten chips): no
+character-device file open after the bind; a render-node GL file presents
+64 rows into the inherited framebuffer (pixels compared in the model's
+stolen memory, the rest of the firmware picture kept, the wait on the
+firmware's pipe: B on the panel chips); a wrong pixel size refused; with a
+primary file open (the master) `-EAGAIN`; after DROPMASTER presents again;
+after SETMASTER refused again; after the master's close presents again;
+three more GL sessions open, present and close; `files_open` 0 at the end;
+the unbind is not held by the internal file.
+
+### 22.5 P4.7a: the hand-over transaction (implemented, module side)
+
+`i915_port_display_suspend` / `i915_port_display_resume` (`display.c`), each
+one layer operation, in the order of 22.2's tables, calling upstream's
+functions: `i915_gem_suspend`, `intel_power_domains_disable`,
+`drm_kms_helper_poll_disable`, `intel_display_suspend`,
+`intel_runtime_pm_disable_interrupts`, `intel_hpd_cancel_work`, the
+encoders' `suspend` hooks, `intel_suspend_hw`, `i915_ggtt_suspend`,
+`i915_save_display`, `intel_fbdev_set_suspend`, `i915_gem_suspend_late`,
+`intel_uncore_suspend`, `intel_power_domains_suspend`; then the firmware's
+GTT entries recorded at the bind are written back and `VGACNTRL`/`SR01` take
+the values read before the module's first `intel_vga_disable`. The return:
+`intel_uncore_resume_early`, `intel_gt_check_and_clear_faults`,
+`intel_power_domains_resume`, `i915_ggtt_resume`, `i915_restore_display`,
+`intel_pps_unlock_regs_wa`, `intel_runtime_pm_enable_interrupts`,
+`drm_mode_config_reset`, `i915_gem_resume`, `intel_modeset_init_hw`,
+`intel_init_clock_gating`, `intel_hpd_init`, `intel_display_resume`,
+`intel_hpd_poll_disable`, `drm_kms_helper_poll_enable`,
+`intel_fbdev_set_suspend`, `intel_power_domains_enable`. Refused with
+`-EBUSY` while a file is the master. A failed `intel_display_suspend` puts
+polling, power domains and GEM back and reports its error with the display
+untouched. The return succeeds only when no saved state is left and the
+CRTCs active before the hand-over are active again; otherwise `-EIO` (the
+owner's containment, P4.8a). In between: PRESENT `-EAGAIN`, a new file
+`-EBUSY` (the port's `open`; CiukiOS glue), and the owner's reservation
+keeps client requests out (production wiring, open).
+
+Completed later in the round (22.10): `i915_ggtt_enable_hw` at the return,
+the refusal of every client request while the firmware has the display, and
+the return's repetition after a failed GTT enable.
+
+**Host evidence** (all ten chips, twice each): refused with a master; a
+blit pending at `begin` is finished first; then every CRTC and plane off
+(the 830M's pipes stay on), the firmware's 512 stolen entries back in the
+GTT, `VGACNTRL` as at the bind, PRESENT and a new open refused; the model's
+firmware session then enables the VGA plane with a 640x480 pipe A and its
+own PLL, locks the panel registers, rewrites the ring registers and the
+status page address and fills stolen memory; after `end`: the saved
+1024x768 mode on its pipe with a framebuffer, the VGA plane off, the pending
+blit's result, a new blit, a present with its pixels in the scanout, no
+`drm_err`, no WARN, no fault. A second `end` answers `-EINVAL`.
+Not covered by the model: a hotplug queued at `begin` (the cancel is
+upstream's call), a failing restore.
+
+### 22.6 State of the phases after round 11
+
+| Phase | State |
+| --- | --- |
+| P4a | **Done on the host model** (22.3), ten chips. |
+| P4b | **Module side done** (22.4, 22.9): internal present client, PRESENT on the committed scanout, upstream's fbdev console with its `fb_info` view, the display lease in the port's seam. **Open: the owner's side** (22.11): intel2d binds the module once and lends the display, the CiukiOS fbdev draws in the console's view, the adapter's render-node opens (22.7-2). Production still binds without the display. |
+| P4c | **Module side done** (22.9): Display Properties mode changes with growth, refusal without change and rollback; the outputs' probe with their modes; DPMS; panel power and backlight; the TV load detection. **Open:** the interrupt route (decision 4), the owner's side (22.11), boards for PLL and panel timing. |
+| P4d | **Module side done** (22.5, 22.10): the hand-over transaction with the GTT enable, the request gate, a hung engine at its start, hotplug across it; clean removal, a removal refused whole (open file, engine not idle), a failed bind unwound whole, a failed return contained by abandon. **Open: the owner's side** (22.11): the BIOS VM's mode set between the two calls, the reservation, the `vesa` take-over. |
+| P4e | Open (overlay, the DDX as master, physical cursor objects) with fx-ddx-intel. |
+
+### 22.7 Decisions needed (round 11)
+
+1. **Patch 0002** (upstream `i830_enable_pipe` waits through a NULL CRTC
+   when a pipe is off at the bind of an 830M): keep the listed patch, or do
+   not admit the display on the 830M until an upstream fix exists.
+2. **GL client files on a mode provider**: the adapter must not make a GL
+   program the DRM master (22.4). Open them on the render minor when the
+   module has `DRIVER_RENDER`, in the adapter (fx-gpuplat's file, all
+   families) — recommended, upstream's model; or keep primary opens and drop
+   the master after each open.
+3. **The console mode selector** (implemented as proposed, 22.9): the
+   connectors' `cmdline_mode` with upstream's fbdev reconfiguration and
+   commit, instead of 22.2 P4.6a's own client that swaps the helper's
+   framebuffer. Consequence to accept or not: a growth releases the old
+   framebuffer before the new one is shown (upstream's `intel_fbdev_fini`),
+   so the screen is off for that mode set, and a failure after the memory
+   check comes back on a new framebuffer the owner repaints (the memory
+   check makes that failure improbable: 22.9).
+4. **Interrupts**: still polled. A routed line (the layer's interrupt
+   service, `IER` written as upstream) removes the staleness of vblank
+   counts between wait steps; it needs the owner's routed PCI line in
+   `cfg`.
+5. **Kernel text**: the module's object grows by about 538 KiB (390 250 to
+   941 596 bytes) with the display and fbdev units; fx-kmod K2's family
+   module carries it.
+6. **Layer changes for fx-gpuplat**: `linuxdrm_call_user`; one `struct pid`
+   per process; `seq_file.private`; `device.power.is_suspended`; a work item
+   whose first lock is a mutex the waiter holds is postponed;
+   `flush_workqueue` flushes its own queue; `ldrm_work_after_locks`. One
+   request (22.11): a hold on a bound device (no open, ioctl, mapping fault
+   or close dispatched until released), the part Linux's process freezer
+   plays during a suspend.
+7. **DMI**: no quirk table matches (no SMBIOS strings reach the module):
+   upstream's DMI quirks for these chips (LVDS absent on some desktop
+   boards, backlight inversion, spurious CRT detection) do not apply until a
+   DMI service exists. Accept for the beta or provide `dmi_check_system`
+   from the kernel's SMBIOS reader.
+8. **A monitor plugged in later on a chip without CRT hotplug** (every chip
+   but the 945 family): upstream 6.1.100 does not poll that connector
+   (22.10, defect 2). Accept the rescan at Display Properties
+   (`i915_port_output`), recommended; or have the owner call it
+   periodically (CiukiOS behaviour upstream does not have); or patch
+   upstream's poll initialisation (a listed patch).
+9. **A failed bind keeps the firmware's picture** (22.10): the unwinding
+   writes no display register, so the generic driver goes on with the
+   inherited mode. The alternative is upstream's shutdown (every CRTC off)
+   followed by the owner's VBE mode set, the same path as after a clean
+   removal.
+10. **The owner's side** (22.11) is a plan for review: it changes
+    `core/display.c`'s mode ownership for this family and the CiukiOS
+    fbdev's framebuffer during a session.
+
+### 22.8 Evidence boundary
+
+Host model only. No gen2/gen3 device exists in QEMU; everything above needs
+boards or tester logs before it is called working on silicon: the PLL and
+panel timing of every mode set, the polled handler's assumption that `IIR`
+latches unmasked events with `IER` clear, GMBUS and bit-banged DDC timing,
+the VBT of real video BIOS images (the model's has one block), stolen
+memory and GTT contents after a real VBIOS mode set, the DOS return on
+machines whose firmware reprograms `PGETBL_CTL` or `GMCH_CTRL`, backlight
+control on panels in the legacy combination mode (the `LBPC` configuration
+byte, which the gate refuses today), CRT hotplug on the 945 family, the TV
+DAC's load detection.
+
+### 22.9 P4b/P4c: the console, Display Properties, outputs, backlight (implemented, module side)
+
+**Units.** `display/intel_fbdev.c` and `drivers/gpu/drm/drm_fb_helper.c`
+(149 files vendored in all this round, 438 in the import), compiled
+unchanged into the module's namespace; the second against upstream's
+`include/linux/fb.h`. `fbdev.c` is the part of `drivers/video/fbdev/core`
+the two units call, for a system without `/dev/fb` and fbcon:
+`framebuffer_alloc`/`_release`, `register_framebuffer` (the one `fb_info`
+becomes the port's console and gets fbcon's first `fb_set_par`,
+`fbcon.c fbcon_init`), `unregister_framebuffer`, `fb_set_suspend`, the
+colour-map arrays; the drawing and deferred-I/O entry points exist because
+the helper's tables name them and report a fault if reached.
+
+**The console** (`i915_port_console`): the framebuffer upstream's fbdev
+registered: the firmware's when every active pipe fits in it and the
+console's configuration fits in it too (`intel_fbdev_init_bios` 372-515,
+`intelfb_create` 219-230), else a new object at the firmware's depth
+(`preferred_bpp`, 486; 32 bpp when there was no firmware framebuffer, 543);
+the view is `fb_info.screen_base`, the write-combined aperture mapping
+`intelfb_create` made. Width and height are what every active output shows
+(the smallest committed mode), the surface is the framebuffer.
+`i915_port_console_blank` is the fbdev's `fb_blank` (DPMS through
+`drm_client_modeset_dpms`). `lastclose` is upstream's
+(`intel_fbdev_restore_mode`).
+
+**Display Properties** (`i915_port_console_mode`; decision 22.7-3). The
+requested size becomes the selected mode of every connected output that
+reaches it, through the connector's `cmdline_mode` (what `video=WxH@R`
+leaves; `drm_client_modeset.c drm_connector_pick_cmdline_mode` 162-232
+honours it), after a forced probe of each (`fill_modes`). Then upstream's
+own reconfiguration: `drm_fb_helper_hotplug_event` when the framebuffer is
+large enough, else `intel_fbdev_fini`, `intel_fbdev_init` and
+`intel_fbdev_initial_config_async` (a new framebuffer through
+`intelfb_alloc`); the commit's result is
+`drm_fb_helper_restore_fbdev_mode_unlocked`'s (the review's objection was to
+`set_par`, which drops it). A fixed panel shows a smaller size the way the
+DDX's scaled modes reach the kernel (`intel_output_panel_edid`,
+`src/uxa/intel_display.c` 961-1004, then `drmModeSetCrtc`): its modeset
+takes a CVT user mode of the selected size and `intel_lvds_compute_config`
+scales it; after a later hotplug the module's registered client puts that
+user mode back. The commits are a DRM client's
+(`drm_client_modeset_commit`: `__drm_atomic_helper_set_config`, the function
+behind SETCRTC).
+
+Answers, each tested: `-EBUSY` while a file is the master, nothing touched;
+`-EINVAL` when no connected output reaches the size, nothing touched;
+`-ENOMEM` when the framebuffer must grow and the memory for the new one is
+not there beside the current one, nothing touched: the memory is obtained
+and given back before anything is reconfigured, the DDX's order
+(`intel_xf86crtc_resize` 1551-1562 allocates the new front buffer and adds
+its framebuffer first); any later failure rolls back: the previous
+selection is put back the same way and committed, and the request answers
+the failed attempt's error (`-ENODEV` when no console came up; upstream
+drops the cause). Because a growth releases the old framebuffer first, a
+rollback from there comes back on a new framebuffer the owner repaints, and
+should that fail too there is no console until a later request succeeds
+(the owner's containment case).
+
+**Outputs** (`i915_port_output`): the index-th connector with a forced
+probe (the module's detect and get_modes), its status and modes in the
+layer's `linuxdrm_kms_output` records: Display Properties' list of modes
+and its rescan. A status that changed fires upstream's delayed hotplug
+event, which reconfigures the console.
+
+**Backlight** (`i915_port_backlight`, `_set`): Linux's backlight class on
+the device `intel_backlight.c` registers for the panel
+(`backlight_device_set_brightness`, `actual_brightness`).
+
+**Host evidence** (`display-gen2`, `display-gen3`, `display-biosfb`; ten
+chips): the firmware framebuffer reused with its picture, drawn through the
+view, blanked and unblanked with the panel's power and backlight, the
+backlight level set and kept across DPMS, the console restored after a
+master turned every CRTC off and exited; 800x600 in the same framebuffer
+(the panel scales it) with PRESENT clipped to it; a size no output reaches
+refused; a growth without the memory refused untouched; one whose pages
+vanish after the check rolled back to 800x600 on a framebuffer of its own
+with PRESENT following; the same with the pages gone for good leaving no
+console until the next request; growth to 1280x1024 on a new framebuffer
+with PRESENT following, and back; a firmware framebuffer too small for the
+monitor's preferred mode released at the bind (945G: 800x600 firmware mode,
+1024x768 monitor), PRESENT landing in the console's framebuffer and not in
+the firmware's memory.
+
+### 22.10 P4d and failure paths, completed on the module side (implemented)
+
+**The return enables the GTT** (`resume_fn`): `i915_ggtt_enable_hw` first,
+as `i915_drm_resume` 1312 (`intel-gtt.c intel_gmch_enable_gtt` 744-786:
+`PGETBL_CTL` rewritten with the value saved at the probe, on gen2
+`I830_GMCH_ENABLED` in the bridge's `I830_GMCH_CTRL`). The gate admits that
+configuration word with exactly that bit added to what the register holds,
+writes nothing when the bit is set, and needs the owner's configuration
+write otherwise (`io.pci_write`, gen2 too with the display lease). Upstream
+logs a failure and goes on; here the return stops with `-EIO`, nothing else
+touched and the display still handed over, and may be called again (the
+early half runs once). The same call runs at the bind, where upstream runs
+it.
+
+**No request runs under the firmware.** Linux suspends devices with every
+process frozen (`kernel/power/suspend.c` 358-372, before
+`dpm_suspend_start`, 508). Here the owner's reservation plays that part
+(22.11); what arrives anyway is refused whole: a new file and every ioctl
+of an open one `-EBUSY` (`device.c`: so a former master cannot set the
+master again while DOS owns the display), PRESENT `-EAGAIN`, the console,
+output and backlight requests `-ENODEV`; the polled interrupt service does
+nothing. A mapping fault or a file's close cannot be refused by the module:
+they are the reservation's (22.7-6).
+
+**A hung engine at `begin`**: upstream's `i915_gem_suspend` waits its bound
+and wedges the GT; the hand-over proceeds and the return restarts the
+engine (no reset on gen2/gen3, whose reset clobbers the display).
+
+**Hotplug.** An event queued when the hand-over begins commits nothing
+under the firmware (`intel_hpd_cancel_work`, interrupts reset) and is
+processed after the return (`intel_hpd_poll_disable`'s work runs
+`drm_helper_hpd_irq_event`). PRESENT's pipe follows the committed state
+through plug and unplug.
+
+**A failed bind** after the hardware state readout is unwound whole and
+writes no display register (decision 22.7-9): the pins, frontbuffer bits
+and connector references the readout took are released
+(`display.c release_inherited_state`), the deferred object frees run before
+the memory regions go, the firmware's GTT entries return. **Containment**:
+after a return that cannot succeed the owner revokes the lease and calls
+`i915_port_abandon`: quarantined, every page retained, no register, VGA
+port or GTT write afterwards, every later entry refused.
+
+**Upstream defects met** (listed in `PATCHES.md`, none patched): (1)
+`intel_dvo_init`'s connector-state leak (22.3); (2) connectors without a
+hotplug pin are never polled (`intel_hotplug.c` 623-632) although their
+drivers ask for it: a monitor plugged in later is found by a forced probe
+(`i915_port_output`); (3) the probe's error path leaves plane pins and
+connector references (`i915_driver.c` 944-948, "FIXME clean up the error
+path"), released by the glue.
+
+**A layer limit met**: a work item's wait steps run no other work item, so
+a hotplug or poll work that commits three times in a row (the TV
+connector's load detection, then the console) met `stall_checks`' 10 s wait
+for a commit cleanup that was queued behind it. From inside a work item the
+cleanup now runs where upstream queues it (the overlay's `queue_work` for
+`system_highpri_wq`; upstream defers it only for latency).
+
+**Host evidence**: `display-gen2`/`display-gen3` (two hand-overs per chip:
+refused with a master, begun after its DROPMASTER; SETMASTER, a GL ioctl, a
+new file, the console requests and 12 s of the polled service refused or
+idle meanwhile; the firmware's session disables the page table; the GTT
+enabled again, on gen2 through the owner's one configuration write; a
+return on a page table that will not enable answers `-EIO` twice, then
+succeeds; the former master takes the display back); `display-hotplug`
+(855GM: found by the outputs' probe; 945GM: by the CRT hotplug interrupt
+through the polled handler, the TV load detection on the free pipe, an
+unplug queued across a hand-over of 30 s); `display-fail` (855GM and 915GM:
+a bind refused its pages after the display stages, the next bind; a
+hand-over begun with the engine hung; a removal with the engine not idle
+refused whole; a failed return abandoned).
+
+### 22.11 The owner's side: plan for review (no code this round)
+
+What exists below the owner is 22.4, 22.5, 22.9 and 22.10's seam
+(`i915_port.h`). The owner's side changes who sets this family's modes in
+`core/display.c` and what the CiukiOS fbdev draws in during a session, so
+it is written here first (contract-first rule) and not implemented.
+Production binds the module without the display, as in rounds 1-10.
+
+**O1 Lease** (`intel2d/driver.c`): with the display lent the owner maps the
+whole MMADR BAR for the module (today writes reach `[0, 0x10000)`; the
+display registers are at 0x5000-0x6fff, 0x30000, 0x60000-0x6ffff,
+0x70000-0x72fff and on gen3 the MCHBAR mirror at 0x10000), lends every GTT
+entry, the VGA ports 0x3c0-0x3df (`io.port_read`/`port_write`, through the
+registry's port claim of the VGA device), the shadowed video BIOS image
+(`io.rom`: the BIOS VM's copy at 0xC0000, its length from byte 2), the
+gen2 configuration write of `I830_GMCH_ENABLED`, and on the chips in the
+legacy backlight combination mode the GPU's `LBPC` byte (0xf4; refused
+today). Its `live()` check drops the plane and pitch comparisons while the
+display is lent (the module programs them).
+
+**O2 Lifetime** (`intel2d/i915_platform.c`, as nouveau since fx-nv30 round
+10; 22.2 P4.1a): one bind, at the device binding after the 2D owner's
+activation, in the shared idle-priority worker, under an Automatic
+Skip Driver session marker (`display_attempt_session`; RSKT `wrkc27_3.htm`
+305). The 2D engine stays lent for the bound time; GL programs open and
+close files only (`reserve`/`unreserve`). A bind that fails cleanly leaves
+the generic driver on the inherited mode (22.10); one that was unwound or
+lost is 22.2 P4.8a's containment.
+
+**O3 The fbdev's framebuffer.** While bound the CiukiOS fbdev draws on the
+CPU in the console's view (`i915_port_console`: pixels, pitch, size, pixel
+layout). At the bind the view is normally the firmware framebuffer the
+fbdev already uses (the same stolen pages through the aperture): nothing
+changes. After a mode change, or when upstream released the firmware
+framebuffer, the view is another range of the aperture: the fbdev's
+`fb_device` is published again from the view (a display.c transaction of
+the kind `display_mode_provider.publish` describes), with the registry's
+lease of the aperture range it names.
+
+**O4 Display Properties** (`core/display.c`): for this family the mode
+owner is the module, not `vesa`: the list of modes comes from
+`i915_port_output` (every connected output's modes), a change is
+`i915_port_console_mode` inside the presenter's exclusive section (the
+desktop stops drawing, the call, the view fetched again, the fbdev
+republished, a full repaint), DPMS is `i915_port_console_blank`, the panel
+backlight `i915_port_backlight_set`. `-EBUSY`, `-EINVAL` and `-ENOMEM`
+leave the desktop as it was; any other error is followed by the view's
+re-fetch and repaint; no view is the containment case.
+
+**O5 DOS full screen** (DM6, `display_mode_provider` `begin`/`end`): the
+reservation first (no request, mapping fault or close for the device is
+dispatched until `end`: the hold of 22.7-6), `i915_port_display_suspend`,
+the BIOS VM's INT 10h mode set and the DOS session, then
+`i915_port_display_resume`, the view fetched again and the desktop
+repainted. `-EBUSY` from `begin` (a DDX is the master) defers the
+full-screen switch to its LeaveVT. `-EIO` from `end`: repeated once after
+the BIOS VM's own mode set was repeated, then containment.
+
+**O6 Containment and hand-back** (22.2 P4.8a): after a clean
+`i915_port_destroy` the `vesa` owner sets the desktop mode through VBE and
+intel2d activates on it as at boot; after `-EIO`, a lost lease or a failed
+return: `i915_port_abandon`, the owner stays stopped, the display falls to
+`vesa` only through a VBE mode set, and when that fails too the last
+picture stays and the self-test record says so.
+
+**O7 Evidence**: the production-platform harnesses
+(`mesa_i915_kernel_test.c`, `gallium_i915_port_kernel.c`) with the display
+model for O1-O3 and PRESENT; `core/display.c`'s host fixtures for O4-O6;
+then boards or tester logs.
+
+## 23. Round 12 ownership amendment (2026-11-26 21:47)
+
+This section supersedes 22.9's destructive growth and O1-O6 above. Sources:
+[Linux render nodes](https://docs.kernel.org/6.1/gpu/drm-uapi.html#render-nodes),
+[workqueues](https://docs.kernel.org/6.1/core-api/workqueue.html),
+[DRM clients](https://www.kernel.org/doc/html/v6.1/gpu/drm-client.html), and
+[fbdev helpers](https://www.kernel.org/doc/html/v6.1/gpu/drm-kms-helpers.html).
+The pinned 6.1.100 source, particularly intel_fbdev.c, drm_client_modeset.c,
+drm_fb_helper.c and i915_driver.c, and the pinned Intel 2.21.15 DDX's
+intel_display.c:1551-1603 are the implementation references. Online source
+mirrors were unavailable; the vendored, hash-checked source supplies those
+exact versions.
+
+The reversible device hold rejects client open, ioctl (including GEM_CLOSE),
+close, mmap, faults, VMA close and unbind before any callback, retaining
+their resources. Owner calls remain possible to resume the device. Failure
+before suspend releases the hold; failure after resume retains it until the
+owner contains the device. GL files use render nodes where DRIVER_RENDER is
+advertised (already present in the merged adapter). Work deferral happens
+only before entry, through the explicit after-locks mark; callbacks are
+never restarted. Built-in queues have separate identities.
+
+P4.6a retains the previous framebuffer, aperture pin, mapping and modesets
+until a candidate has been allocated, pinned, mapped and committed by an
+internal DRM client. Failure returns explicit rollback error, view validity
+and view generation, independently of errno. The helper adopts the candidate
+only after success; its lastclose, hotplug and DPMS then use that framebuffer.
+
+Device authority is the immutable PCI/BAR/GTT/VGA lease, separate from each
+published console view. Publishing stops CPU drawing and drains PRESENT,
+retains the old view until the new view is published, then requests repaint;
+it does not stop or restart intel2d. The same exclusion surrounds polling,
+hotplug, lastclose and explicit modesets. A DDX master suppresses console
+drawing until the console client restores its view.
+
+DOS entry acquires the device hold, suspends upstream, then relinquishes the
+stopped VGA claims before the BIOS broker claims them. A master refusal
+releases the hold before waiting for LeaveVT. Exit finishes the broker and
+releases its claims before reacquiring the module's VGA authority and
+resuming it. Entry abort follows the same return sequence. Resume exposes
+whether firmware still owns the device; only the early GGTT-enable failure
+is retryable. A later restore failure is contained, never sent to BIOS again.
+
+Containment revokes authority and checks abandon's result. Software revocation
+and retained DMA allocations do not prove idle. VESA takeover requires an
+independent idle/reset proof; otherwise CPU drawing and firmware remain
+blocked with all hardware resources retained.
+
+Provider mode IDs are stable geometry/format entries for the bound device,
+with refresh selected separately. Connected-output timings plus the DDX's
+scaled panel sizes supply the inventory; the committed framebuffer supplies
+pitch. Hotplug invalidates inventory without recycling IDs. VBE fallback IDs
+are kept separately and are never interpreted as provider mode IDs.
+
+### 23.1 Implemented owner and publication boundary
+
+The idle activation worker calls `intel_i915_bind` once under the existing
+ASD marker (`kms-i915`). The persistent port lends the whole GGTT and display
+to upstream; render clients reserve files, not the device lifetime. The
+provider is retained by the display binding, and core callbacks pin that
+binding. The kernel exports the publication, reservation and immutable ROM
+services the family module imports; no public SDK or syscall layout changes.
+
+`linuxdrm_owner.operation_begin/end` encloses the outer thread operation,
+including its deferred hotplug work and lastclose. It drains presentation,
+excludes CPU drawing, obtains the current committed console, publishes its
+physical aperture/pitch/layout/generation, then retires the previous view.
+Interrupt handlers never enter these sleeping hooks. Master ownership blocks
+drawing until upstream restores the console. Explicit mode/refresh changes,
+DPMS, output probing, power and DOS transitions use the same serialization.
+
+Patch 0003 includes a platform seam in the build copy of `intel_fbdev.c` so
+the original allocator supplies the candidate's framebuffer, pins, iomap and
+fb_info. The live helper identity survives adoption, keeping upstream's
+hotplug/lastclose callbacks valid. Cleanup drops a framebuffer reference;
+it must not use RMFB, which would disable a reused live framebuffer. A failed
+commit rolls back on the retained live helper; failed rollback retains both
+views and reports invalid view state until the owner revokes and contains it.
+Regular `io_mapping_map_wc` failure returns NULL; only the atomic/local
+single-page mapping path uses the layer's page-sized fault sink.
+
+The real owner's device check validates PCI configuration, full MMIO/GTT and
+VGA leases independently of fbdev address, geometry, handle and generation.
+The gen2 GMCH-enable bit alone can vary during firmware return; changing the
+stolen-memory configuration still invalidates device authority. Explicit
+revocation invalidates the old 2D idle proof, preventing firmware takeover
+beside an unproven module writer.
+
+During DOS, fbdev withdraws its published aperture claim while retaining the
+module's pinned view. Packed VBE modes use the separately saved firmware
+aperture base. The broker's finish/abort releases its VGA and framebuffer
+claims before the owner reacquires VGA and resumes. Power suspend/resume also
+keeps this persistent provider and never passes a provider ID to VBE.
+
+The mode inventory uses connected timings and the exact X server default
+mode table already vendored for XDDX (the Intel DDX's scaled panel source).
+It provides 16/32-bpp entries with stable IDs, exact connector refresh
+selection, saved timing reapplication after hotplug, and committed pitch.
+
+### 23.2 Host evidence and remaining qualification
+
+The Round 12 report in `build/codex/i915-report.md` records the exact commands
+and results. The module model covers ten chips, held client faults/close,
+candidate allocation/mapping/commit failure, rollback failure and containment.
+The production-owner harness covers one bind, repeated render sessions,
+growth/shrink, master/lastclose, scaled panel inventory, DPMS, DOS abort and
+early-retry versus late-containment return. The core/fbdev fixture covers
+provider modes, asynchronous publication, drawing exclusion, power and packed
+DOS restoration after the console moved. Shared-layer tests cover distinct
+queues, flush snapshots/requeue and explicit deferral without callback replay.
+
+These are host-model results, with LeakSanitizer and i386 H1 reruns assigned
+to the lead outside the sandbox. They do not qualify routed IRQs, physical
+panels/backlights/cursors, DMI quirks, the real Intel DDX or overlay. Existing
+P4e and board/tester evidence remain open. No image, QEMU or hardware run was
+performed by the implementer.
+
+## 24. Round 13 publication and firmware exclusion corrections
+
+The Round 12 review requires these corrections before its ownership claims
+are complete. References: Linux 6.1 [GEM memory management](https://docs.kernel.org/6.1/gpu/drm-mm.html),
+[kernel clients](https://www.kernel.org/doc/html/v6.1/gpu/drm-client.html),
+and [KMS helpers](https://docs.kernel.org/6.1/gpu/drm-kms-helpers.html).
+The exact pinned Linux 6.1.100 `gem/i915_gem_mman.c:497-550` revokes
+installed CPU PTEs before GGTT/fence changes and requires the next access to
+fault again. The Round 12 suspend/resume ordering remains unchanged.
+The pinned Intel 2.21.15 `upstream/src/uxa/intel_display.c:1514-1605`
+keeps the old front buffer until the replacement is committed. The online
+exact-file mirrors were unavailable; these version-specific statements were
+checked against the local pinned source.
+
+The reversible hold must synchronously revoke existing client mappings
+before returning success, retaining their VMAs and object references.
+All cached-frame accessors must pass through `linuxdrm_map_pages`, including
+when a cached frame already exists. Missing revocation support refuses the
+hold before ownership moves. Release permits fresh faults, never restoration
+of stale installed PTEs. The shared-layer implementation conservatively
+revokes every client VMA of that device, including RAM-backed mappings.
+
+An upstream hardware commit is only one part of a provider operation.
+The outer operation's publication/retirement error must reach the caller;
+containment remains mandatory and must prevent further success acknowledgments
+or a firmware retry after the module has resumed. This applies to mode changes,
+firmware entry/return, and the initial persistent bind.
+
+Persistent-provider activation starts the display worker before publishing
+the provider. Failure leaves the provider unregistered; repeated activation
+uses the existing worker. Polling and mode-check timeout restoration then
+operate on an otherwise idle desktop.
+
+Hand-back snapshots the provider's separately saved `firmware_mode` before
+stopping/unregistering the module. The recovery ladder consumes that firmware
+ID even when the last published console has a device-local `0x8000+` ID.
+Host regressions must demonstrate each review finding before its fix and
+pass afterward; board/DDX qualification and the existing P4e work remain open.
 ## fx-gpugates: functional admission supersedes evidence holds
 
 The owner's driver rule 1 and fx-gpugates supersede historical requirements in
@@ -1990,3 +3228,45 @@ explicit user settings and live resource/protocol checks still apply. See the
 status).
 
 An ordinary desktop frame now queues an idle i915 bring-up worker; the first OPEN can run the same probe if it arrives first. QUERY is read-only and reports pending admission. Generation pins protect the module hand-over and take-back. A functional refusal is cached for that generation; an unproved stop loses the path for the boot. GEM submission/wait/readback failures and guard corruption still fail; colour values are logged diagnostics. Both Intel families retain the upstream device tables, with no board confirmation requirement.
+
+## 25. Round 14: K2 integration
+
+The module boundary follows `kernel-modules.md` KM14 and section 13.1:
+`stage_i915` remains an input of `INTEL.CKM`, never a second built-in copy.
+The integration's `I915_LINK=True` is retained. Kernel services reached by
+the persistent KMS owner use `CKM_EXPORT`; module-local intel2d lease
+functions are resolved within the family. The export/import audit must
+reject undefined services and duplicate external definitions.
+
+The fx-gpugates amendment applies to both transient and persistent owners.
+Pixel/self-test comparisons remain diagnostic; submission, waits, guards,
+lease validity and restoration failures decide admission. An unfinished
+attempt record is diagnostic history, not a reason to refuse bring-up.
+Persistent admission keeps the already bound module and serializes any
+needed functional check with the DRM owner; it must never take the
+transient load/unload path while DOS or a DDX owns scanout.
+
+Round 13's synchronous client-PTE revocation and cached-frame fault gates,
+publication/retirement error propagation, provider polling worker, and
+saved firmware-mode recovery remain required. The native owner, display,
+layer and admission regressions verify these alongside the K2 suites.
+Primary-source semantics remain Linux 6.1
+[kernel clients](https://www.kernel.org/doc/html/v6.1/gpu/drm-client.html)
+and [KMS helpers](https://docs.kernel.org/6.1/gpu/drm-kms-helpers.html);
+the pinned Linux 6.1.100 `drm_client.c:35-47` and
+`gem/i915_gem_mman.c:497-550`, and Intel DDX 2.21.15
+`upstream/src/uxa/intel_display.c:1514-1605` were checked locally.
+No upstream source changes or new userspace ABI are needed for this merge.
+
+K2 tracks initialized Linux devices for its unload scanner. The backlight
+adapter must therefore pair `device_initialize` with `put_device`, freeing
+the containing backlight only in its release callback. Direct `kfree` at
+unregister leaves a freed device in that registry. The Linux 6.1
+[device lifetime contract](https://docs.kernel.org/6.1/driver-api/infrastructure.html)
+requires releasing the initialization reference even for an unregistered
+device. The existing repeated gen2/gen3 display scenarios cover teardown
+under ASan; no vendored Linux unit needs modification. The same audit found
+the two embedded PCI devices also retained their initialization references.
+Their final puts follow devres teardown, before the static port can be
+reinitialized. Every clean model hand-back now requires zero references in
+the shared layer's K2 scanner, covering devices and deferred callbacks.

@@ -857,3 +857,29 @@ void wa_midi_tick(void) {
       d->offset += ((event & 0xffffff) + 3) & ~3u;
   }
 }
+
+/* Existing endpoints are synths/output ports, never MOD_MIDIPORT thru
+ * sources. No MIDI input handles exist (midiInGetNumDevs == 0). */
+uint32_t W32API midiConnect(uintptr_t from, uintptr_t to, void *reserved) {
+  CiukiAudioLock();
+  uint32_t error=!get(from) || !get(to) ? 5 : reserved ? 11 : 8;
+  CiukiAudioUnlock();
+  return error;
+}
+uint32_t W32API midiDisconnect(uintptr_t from, uintptr_t to, void *reserved) {
+  return midiConnect(from,to,reserved);
+}
+static uint32_t cache_patches(uintptr_t h, uint16_t *patches, uint32_t flags) {
+  CiukiAudioLock();
+  uint32_t error=!get(h) ? 5 : !patches ? 11 : flags<1 || flags>4 ? 10 : 8;
+  CiukiAudioUnlock();
+  return error;
+}
+uint32_t W32API midiOutCachePatches(uintptr_t h, uint32_t bank_id, uint16_t *patches, uint32_t flags) {
+  (void)bank_id;
+  return cache_patches(h,patches,flags);
+}
+uint32_t W32API midiOutCacheDrumPatches(uintptr_t h, uint32_t patch, uint16_t *keys, uint32_t flags) {
+  (void)patch;
+  return cache_patches(h,keys,flags);
+}

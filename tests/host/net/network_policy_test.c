@@ -38,6 +38,9 @@ int px_rename_locked(struct px_namespace *s,struct px_node *r,const char *a,cons
  assert(s==&space && r==&root && locked && !strcmp(a,fixture_settings_nodrive("NETWORK.NEW")) && !strcmp(b,fixture_settings_nodrive("NETWORK.CFG")));renames++;if(fault==3)return -EIO;durable=pending;return 0;}
 static unsigned dhcp_wins=2,dhcp_node;
 unsigned net_stack_netbios(uint32_t *wins,char *scope,unsigned *node) {if(dhcp_wins){wins[0]=1;wins[1]=2;}strcpy(scope,"DHCP");*node=dhcp_node;return dhcp_wins;}
+#ifdef NETWORK_LOGON_RUNTIME
+#define main prior_policy_main
+#endif
 int main(void)
 {
     struct np_router router;struct backend backend={0};np_init(&router,(struct np_host){&backend,occupied,save_provider,0});
@@ -73,17 +76,17 @@ int main(void)
     struct ciuki_network_admin2 x={.head={.version=2,.size=sizeof(x),.operation=CIUKI_NETWORK_ADMIN_GET}};
     assert(!network_admin_control(&v,&user,&x.head) && x.sharing_bindings==3 && x.primary_logon==CIUKI_NETWORK_LOGON_CLIENT && !x.logon_flags && x.node_type==8);
     x.head.size=sizeof(x.head);assert(network_admin_control(&v,&user,&x.head)==-EINVAL);x.head.size=sizeof(x);
-    x.head.operation=CIUKI_NETWORK_ADMIN_SET;x.sharing_bindings=1;x.logon_flags=CIUKI_NETWORK_LOGON_DOMAIN|CIUKI_NETWORK_LOGON_RESTORE;
+    x.head.operation=CIUKI_NETWORK_ADMIN_SET;x.sharing_bindings=1;x.logon_flags=CIUKI_NETWORK_LOGON_DOMAIN|CIUKI_NETWORK_LOGON_RESTORE|CIUKI_NETWORK_LOGON_REQUIRE|CIUKI_NETWORK_LOGON_SYNC;
     unsigned before=writes;
     assert(network_admin_control(&v,&system,&x.head)==-EINVAL);                        /* domain logon needs a domain */
     strcpy(x.logon_domain,"BAD NAME");assert(network_admin_control(&v,&system,&x.head)==-EINVAL);
     strcpy(x.logon_domain,"OFFICE");x.sharing_bindings=4;assert(network_admin_control(&v,&system,&x.head)==-EINVAL);x.sharing_bindings=1;
     x.head.installed=CIUKI_NETWORK_TCPIP;assert(network_admin_control(&v,&system,&x.head)==-EINVAL); /* primary client not installed */
     x.head.installed=3;assert(writes==before);
-    assert(!network_admin_control(&v,&system,&x.head) && durable.v1.magic==0x4e504332 && durable.sharing==1 && durable.logon_flags==3 && !strcmp(durable.logon_domain,"OFFICE"));
-    assert(router.sharing==1 && router.logon_flags==3 && !strcmp(router.logon_domain,"OFFICE") && x.sharing_bindings==1);
-    q=x.head;q.version=1;q.size=sizeof(q);assert(!network_admin_control(&v,&system,&q) && router.sharing==1 && durable.logon_flags==3); /* v1 keeps them */
-    router.sharing=3;router.logon_flags=0;assert(!policy_load(&v) && router.sharing==1 && router.logon_flags==3 && !strcmp(router.logon_domain,"OFFICE"));
+    assert(!network_admin_control(&v,&system,&x.head) && durable.v1.magic==0x4e504332 && durable.sharing==1 && durable.logon_flags==15 && !strcmp(durable.logon_domain,"OFFICE"));
+    assert(router.sharing==1 && router.logon_flags==15 && !strcmp(router.logon_domain,"OFFICE") && x.sharing_bindings==1);
+    q=x.head;q.version=1;q.size=sizeof(q);assert(!network_admin_control(&v,&system,&q) && router.sharing==1 && durable.logon_flags==15); /* v1 keeps them */
+    router.sharing=3;router.logon_flags=0;assert(!policy_load(&v) && router.sharing==1 && router.logon_flags==15 && !strcmp(router.logon_domain,"OFFICE"));
     durable.v1.magic=0x4e504331;durable_bytes=sizeof(durable.v1);assert(!policy_load(&v) && router.sharing==3 && router.primary_logon==CIUKI_NETWORK_LOGON_CLIENT && !router.logon_flags);
     durable.v1.magic=0x4e504332;durable_bytes=sizeof(durable);
     x.head.operation=CIUKI_NETWORK_ADMIN_SET;x.head.installed=CIUKI_NETWORK_TCPIP;x.primary_logon=CIUKI_NETWORK_LOGON_WINDOWS;x.logon_flags=0;x.logon_domain[0]=0;x.head.generation=router.configuration_generation;
@@ -97,4 +100,5 @@ int main(void)
     assert(!pwl_path(1000,px_name,sizeof(px_name),true,"") && !strcmp(px_name,fixture_folder_on("",51,"PWL1000.NEW")) && !strchr(px_name,':'));
     assert(!policy_path(px_name,false,"") && !strchr(px_name,':') && !strcmp(px_name,fixture_settings_nodrive("NETWORK.CFG")));
     puts("PASS native management: Standard-user, dead/revoked-subject and NULL refusal; sessionless SYSTEM policy; WINS/scope; write/flush/rename cuts; durable reload; secret erasure; v2 bindings/Primary Network Logon/logon options/node type, NPC1 migration; drive-less rename paths");
+    return 0;
 }

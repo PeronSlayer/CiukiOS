@@ -97,6 +97,9 @@ struct acct_kernel {
     /* Private diagnostic, separate from the stable management audit record.
      * A retry is nonterminal; failure names the last executing sub-step. */
     void (*manage_note)(void *, unsigned operation, const char *step, int status, unsigned retries);
+    /* Interactive authentication worker only; cancel drops an undelivered
+     * attempt. No hook on unlock, enrollment or failed local authentication. */
+    int (*network_logon)(void *,uint32_t uid,uint64_t attempt,const char *name,const char *password,int cancel);
 };
 
 enum acct_owner_op { ACCT_OWNER_PREPARE = 1, ACCT_OWNER_COMMIT,

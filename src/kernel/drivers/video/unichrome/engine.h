@@ -30,6 +30,14 @@ struct uc_engine {
     const char *reason;
     int (*pause)(void *);
     void *pause_ctx;
+    /* One owner: the DRM ring is quiesced before native engine access. */
+    struct uc_via_device *drm;
+    int (*drm_start)(struct uc_engine *, uint32_t, uint32_t);
+    int (*drm_stop)(struct uc_engine *);
+    int (*drm_quiesce)(struct uc_engine *);
+    void *(*drm_map_create)(void *);
+    int (*drm_map_control)(void *, uint32_t, uint32_t, void *, uint32_t);
+    int (*drm_map_close)(void *);
 };
 int uc_engine_init(struct uc_engine *, const struct fb_device *, const struct uc_io *,
                    uint8_t *, uint32_t);
