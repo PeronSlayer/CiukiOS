@@ -88,7 +88,7 @@ static int parameters(struct installed *s)
     struct ndis_services *out=&s->native.ndis;
     if(s->package.parameter_count>NDP_PARAMS) return 0;
     for(unsigned i=0;i<s->package.parameter_count;i++) {
-        const struct ndp_parameter *p=&s->package.parameters[i];
+        const struct ndp_parameter *p=ndp_parameter_at(&s->package,i);
         if(strncmp(p->key,"adapter/",sizeof(p->key)) || p->type==NDP_PRIVATE_KEY) continue;
         /* Registry metadata need not have an NDIS parameter representation.
          * These stored types return ordinary failure if the driver reads them;

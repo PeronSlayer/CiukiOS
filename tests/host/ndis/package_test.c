@@ -53,7 +53,7 @@ static char *replace(const char *old,const char *find,const char *with)
     char *s=malloc(size); assert(s); size_t prefix=(size_t)(at-old); memcpy(s,old,prefix); strcpy(s+prefix,with); strcpy(s+prefix+strlen(with),at+strlen(find)); return s;
 }
 static const struct ndp_parameter *param(const struct ndp_manifest *m,const char *key,const char *name)
-{ for(unsigned i=0;i<m->parameter_count;i++) if(!strcmp(m->parameters[i].key,key) && !strcmp(m->parameters[i].name,name)) return &m->parameters[i]; assert(0); return NULL; }
+{ for(unsigned i=0;i<m->parameter_count;i++) if(!strcmp(ndp_parameter_at(m,i)->key,key) && !strcmp(ndp_parameter_at(m,i)->name,name)) return ndp_parameter_at(m,i); assert(0); return NULL; }
 static int failure_at,operations;
 static int inject(const char *op,void *ctx) { (void)op;(void)ctx; return ++operations==failure_at; }
 static int read_package(void *ctx,const char *name,uint32_t off,void *out,size_t cap,size_t *got)
@@ -86,14 +86,14 @@ static void deletion_cases(struct dp_plan *plan,char reason[160])
     assert(param(&plan->manifest,"adapter/LegacySibling","Old"));
     assert(param(&plan->manifest,"service/Parameters","Owner"));
     for(unsigned i=0;i<plan->manifest.parameter_count;i++) {
-        const struct ndp_parameter *p=&plan->manifest.parameters[i];
+        const struct ndp_parameter *p=ndp_parameter_at(&plan->manifest,i);
         assert(strcmp(p->name,"Gone") && strcmp(p->key,"adapter/Legacy") &&
                strcmp(p->key,"adapter/Legacy\\Child") && strcmp(p->key,"adapter/Ordinary\\Child") &&
                strcmp(p->key,"adapter/Empty\\Child"));
     }
     struct ndp_parameter zero={0};
     for(unsigned i=plan->manifest.parameter_count;i<NDP_PARAMS;i++)
-        assert(!memcmp(&plan->manifest.parameters[i],&zero,sizeof(zero)));
+        assert(!memcmp(ndp_parameter_at(&plan->manifest,i),&zero,sizeof(zero)));
     /* Global roots are declarations; malformed paths and Services-root HKR
      * operations still cannot alias the private adapter view. */
     const char *unsupported[]={"HKU,Legacy", "HKR,../Legacy", "HKR,Legacy/Child", "HKR,\\Legacy",
@@ -125,7 +125,7 @@ static void global_registry_cases(struct dp_plan *plan,char reason[160])
     char *base=replace(inf,"AddReg=adapter.params",operations);
     char *text=malloc(strlen(base)+sizeof(sections));assert(text);strcpy(text,base);strcat(text,sections);free(base);changed=text;
     assert(!dp_parse(plan,"synthetic.inf",&device,2,fetch_changed,NULL,reason));
-    assert(plan->manifest.version==2 && plan->manifest.effect_count==7);
+    assert(plan->manifest.version==NDP_VERSION && plan->manifest.effect_count==7);
     const struct ndp_reg_effect *e=plan->manifest.effects;
     /* DelReg phase first, including a present-but-empty name: default value,
      * distinct from omitting the third field (the complete subtree). */
@@ -303,9 +303,14 @@ int main(int argc,char **argv)
     char *text=malloc(strlen(base)+sizeof(optional));assert(text);strcpy(text,base);strcat(text,optional);free(base);changed=text;
     assert(!dp_parse(other,"synthetic.inf",&device,2,fetch_changed,NULL,reason));
     for(unsigned i=0;i<other->manifest.parameter_count;i++)
-        assert(strcmp(other->manifest.parameters[i].key,"adapter/") || strcmp(other->manifest.parameters[i].name,"NetworkAddress"));
+        assert(strcmp(ndp_parameter_at(&other->manifest,i)->key,"adapter/") || strcmp(ndp_parameter_at(&other->manifest,i)->name,"NetworkAddress"));
     char *required=replace(text,"NetworkAddress,optional,0,1","NetworkAddress,optional,0,0");changed=required;
-    assert(dp_parse(other,"synthetic.inf",&device,2,fetch_changed,NULL,reason));free(required);free(text);
+    assert(!dp_parse(other,"synthetic.inf",&device,2,fetch_changed,NULL,reason));
+    assert(param(&other->manifest,"adapter/","NetworkAddress")->bytes==1);free(required);
+    char *zero_address=replace(text,"NetworkAddress,default,0,\"\"","NetworkAddress,default,0,000000000000");changed=zero_address;
+    assert(!dp_parse(other,"synthetic.inf",&device,2,fetch_changed,NULL,reason));
+    assert(!strcmp((const char *)param(&other->manifest,"adapter/","NetworkAddress")->data,"000000000000"));
+    free(zero_address);free(text);
     char *no_skip=replace(inf,"mini.sys\nsupport.dat","mini.sys,,,2\nsupport.dat");changed=no_skip;
     assert(!dp_parse(other,"synthetic.inf",&device,2,fetch_changed,NULL,reason));free(no_skip);
     char *compatible=replace(inf,"%label%=Card,PCI\\VEN_1234&DEV_5678&SUBSYS_22221111&REV_07",

@@ -97,16 +97,25 @@ static void ndtx_start(void)
 }
 static void ndtx_stop(void)
 { rb_destroy(&ndtx_broker);wr_destroy(&ndtx_tree);CHECK(!ndtx_refs); }
-static const char ndtx_inf[]=
+static const char ndtx_inf_base[]=
     "[Version]\nSignature=\"$Windows NT$\"\nClass=Net\nProvider=Fixture\nDriverVer=1,1\n"
     "[Manufacturer]\nFixture=Models,NTx86\n[Models.NTx86]\nAdapter=Card,PCI\\VEN_10EC&DEV_8139\n"
-    "[Card.NTx86]\nCopyFiles=@netdrv.sys\nAddReg=Global\n"
+    "[Card.NTx86]\nCopyFiles=@netdrv.sys\nAddReg=Global,Private\n"
     "[Card.NTx86.Services]\nAddService=netdrv,2,Service\n[Service]\nServiceType=1\nServiceBinary=%12%\\netdrv.sys\n"
     "[Global]\nHKLM,Software\\JoinedNdis,Machine,0,joined\nHKCU,Software\\JoinedNdis,Personal,0,personal\n";
+static char ndtx_inf[16384];
+static void ndtx_build_inf(void)
+{
+    size_t at=(size_t)snprintf(ndtx_inf,sizeof(ndtx_inf),"%s[Private]\n",ndtx_inf_base);
+    for(unsigned i=0;i<NDP_PARAMS;i++) {
+        CHECK(at<sizeof(ndtx_inf));int n=snprintf(ndtx_inf+at,sizeof(ndtx_inf)-at,"HKR,,P%u,0x10001,%u\n",i,i);
+        CHECK(n>0 && (size_t)n<sizeof(ndtx_inf)-at);at+=(size_t)n;
+    }
+}
 static int ndtx_fetch(void *ctx,const char *name,uint8_t **out,size_t *bytes)
 {
     (void)ctx;if(strcmp(name,"netdrv.inf")) return -ENOENT;
-    *bytes=sizeof(ndtx_inf)-1;*out=malloc(*bytes);CHECK(*out);memcpy(*out,ndtx_inf,*bytes);return 0;
+    *bytes=strlen(ndtx_inf);*out=malloc(*bytes);CHECK(*out);memcpy(*out,ndtx_inf,*bytes);return 0;
 }
 static int ndtx_rpc(unsigned slot,unsigned op,uint32_t total,uint32_t offset,const void *data,uint32_t bytes)
 {
@@ -133,6 +142,13 @@ static void ndtx_state(int installed)
         CHECK(!ndp_reg_identity(&manifest->effects[i],1000,&object));CHECK(!p.io.read(p.io.ctx,&object,&state_));
         CHECK(state_.present==(uint32_t)installed);
         if(installed) CHECK(state_.type==NDP_STRING && !memcmp(state_.data,manifest->effects[i].value.data,state_.bytes));
+    }
+    if(installed) {
+        char path[256];snprintf(path,sizeof(path),"C:/System/drivers/%s/registry.ndp",manifest->package);
+        size_t bytes=manifest->parameter_count*sizeof(struct ndp_parameter),got=0,head=ndp_registry_head_bytes(manifest);
+        uint8_t *data=malloc(bytes);CHECK(data);
+        CHECK(!kernel_read(path,data,bytes,&got) && got==bytes);
+        CHECK(!memcmp(data,manifest->parameters,head) && !memcmp(data+head,manifest->extra_parameters,bytes-head));free(data);
     }
     unsigned foreign=0;
     for(struct wr_value *v=ndtx_tree.roots[0]->values;v;v=v->next)
@@ -169,6 +185,7 @@ static void ndtx_clear_hives(void)
 }
 static void test_joined_ndis_transaction(struct snapshot_link *link)
 {
+    ndtx_build_inf();
     ndtx_link=link;ndtx_io=(struct wr_io){NULL,ndtx_read,ndtx_write,ndtx_patch,ndtx_sync,ndtx_log};
     ndtx_identity=(struct rb_identity){.uid=1000,.session=2,.groups={544},.group_count=1,.process_generation=1,
         .account_generation=1,.volume=1,.machine_sid={1,2,3}};
@@ -181,15 +198,16 @@ static void test_joined_ndis_transaction(struct snapshot_link *link)
     struct dp_plan *parsed=malloc(sizeof(*parsed));CHECK(parsed);make_manifest(0);char reason[160];
     CHECK(!dp_parse(parsed,"netdrv.inf",&manifest->device,2,ndtx_fetch,NULL,reason));
     *manifest=parsed->manifest;manifest->enabled=0;strcpy(manifest->reason,NDP_DISABLED);
+    CHECK(manifest->parameter_count==NDP_PARAMS);
     memset(sources,0,sizeof(sources));
     for(unsigned i=0;i<manifest->file_count;i++) {
         const char *data=!strcmp(manifest->files[i].name,"netdrv.inf")?ndtx_inf:driver_bytes;
-        size_t bytes=!strcmp(manifest->files[i].name,"netdrv.inf")?sizeof(ndtx_inf)-1:sizeof(driver_bytes)-1;
+        size_t bytes=!strcmp(manifest->files[i].name,"netdrv.inf")?strlen(ndtx_inf):sizeof(driver_bytes)-1;
         manifest->files[i].bytes=(uint32_t)bytes;sha256(data,bytes,manifest->files[i].hash);
         strcpy(sources[i],!strcmp(manifest->files[i].name,"netdrv.sys")?"bin/netdrv.sys":manifest->files[i].name);
     }
     ndp_seal(manifest);free(parsed);
-    kernel_file("C:/Program Files/pack/netdrv.inf",ndtx_inf,sizeof(ndtx_inf)-1);
+    kernel_file("C:/Program Files/pack/netdrv.inf",ndtx_inf,strlen(ndtx_inf));
     const char root[]="/Program Files/pack";
     size_t bytes=32+manifest->size+manifest->file_count*192+sizeof(root);
     uint8_t *input=calloc(1,bytes);CHECK(input);rb_put32(input,1);rb_put32(input+8,manifest->size);
@@ -220,12 +238,14 @@ static void test_joined_ndis_transaction(struct snapshot_link *link)
     unsigned replacement_cases=0;
     struct ndp_manifest *original=malloc(sizeof(*original)),*prior=malloc(sizeof(*prior)),*observed=malloc(sizeof(*observed));
     CHECK(original && prior && observed);*original=*manifest;
-    for(unsigned mode=0;mode<3;mode++) for(unsigned cut=0;cut<6;cut++) {
+    for(unsigned mode=0;mode<4;mode++) for(unsigned cut=0;cut<6;cut++) {
         if(mode==1 && cut==1) continue;
         ndtx_clear_hives();ndtx_step=ndtx_fail=ndtx_apply_fail=0;ndtx_start();ndtx_preference();
         unsigned slot;CHECK(!rb_connect(&ndtx_broker,1,&slot));
-        if(mode==2) {
-            *manifest=*original;manifest->version=1;manifest->size=NDP_V1_BYTES;manifest->effect_count=0;
+        if(mode>=2) {
+            *manifest=*original;manifest->version=mode==2?1:2;
+            manifest->size=mode==2?NDP_V1_BYTES:NDP_V2_BYTES;manifest->effect_count=0;
+            manifest->parameter_count=NDP_LEGACY_PARAMS;memset(manifest->extra_parameters,0,sizeof(manifest->extra_parameters));
             memset(manifest->effects,0,sizeof(manifest->effects));ndp_seal(manifest);
             CHECK(!install(&admin,root,reason));*manifest=*original;
         } else CHECK(!ndtx_execute(slot,input,bytes));
@@ -236,7 +256,7 @@ static void test_joined_ndis_transaction(struct snapshot_link *link)
         int e=ndtx_execute(slot,mode==1?removal:input,mode==1?sizeof(removal):bytes);
         CHECK(e==(cut?-EIO:0));if(cut) CHECK(ndtx_broker.faulted && pack_cut_hit);
         pack_cut_step=NULL;pack_cut_hit=false;ndtx_stop();ndtx_recover();
-        int forward=!cut || cut>=4,installed=mode==1?!forward:mode==2?forward:1;
+        int forward=!cut || cut>=4,installed=mode==1?!forward:mode>=2?forward:1;
         ndtx_state(installed);
         if(!forward) {
             memset(observed,0,sizeof(*observed));CHECK(!kernel_read(path,observed,sizeof(*observed),&got));
@@ -249,5 +269,5 @@ static void test_joined_ndis_transaction(struct snapshot_link *link)
     free(original);free(prior);free(observed);
     free(input);ndtx_clear_hives();make_manifest(0);
     kernel_file("C:/Program Files/pack/netdrv.inf",inf_bytes,sizeof(inf_bytes)-1);
-    printf("PASS joined NDIS transaction: real broker/INF/call-99/FAT/CRG, 9 outer cuts, 8 first-profile hive cuts, %u update/removal/v1-migration cases, both decisions, repeated restart, foreign preferences\n",replacement_cases);
+    printf("PASS joined NDIS transaction: real broker/INF/call-99/FAT/CRG, 192 private records, 9 outer cuts, 8 first-profile hive cuts, %u update/removal/v1-v2 migration cases, both decisions, repeated restart, foreign preferences\n",replacement_cases);
 }

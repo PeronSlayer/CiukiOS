@@ -4,11 +4,13 @@
 #define CIUKI_NDIS_PACKAGE_H
 #include <stdint.h>
 #include <stddef.h>
-#define NDP_VERSION 2u
+#define NDP_VERSION 3u
 #define NDP_V1_BYTES 48088u
+#define NDP_V2_BYTES 108796u
 #define NDP_EFFECTS 96u
 #define NDP_FILES 32u
-#define NDP_PARAMS 96u
+#define NDP_LEGACY_PARAMS 96u
+#define NDP_PARAMS 192u
 #define NDP_DATA 256u
 #define NDP_ROOT "/System/drivers"
 #define NDP_DISABLED "Installed disabled. Enable in Device Manager to start."
@@ -64,13 +66,16 @@ struct ndp_manifest {
     char reason[96];
     struct ndp_file files[NDP_FILES];
     /* Relative HKR views: adapter/, service/ and eventlog/. */
-    struct ndp_parameter parameters[NDP_PARAMS];
+    struct ndp_parameter parameters[NDP_LEGACY_PARAMS];
     /* Keep the v1 prefix and seal in place: old on-disk records are read
      * verbatim, with a zero extension. v2 hashes prefix AND extension. */
     uint8_t seal[32];
     uint32_t effect_count;
     struct ndp_reg_effect effects[NDP_EFFECTS];
     uint8_t ownership_hash[32];
+    /* v3 extends the immutable v2 prefix. Use the logical accessors below;
+     * registry.ndp contains the records without the intervening extension. */
+    struct ndp_parameter extra_parameters[NDP_PARAMS-NDP_LEGACY_PARAMS];
 };
 _Static_assert(sizeof(struct ndp_device)==32,"package device layout");
 _Static_assert(sizeof(struct ndp_file)==100,"package file layout");
@@ -78,7 +83,27 @@ _Static_assert(sizeof(struct ndp_parameter)==456,"package parameter layout");
 _Static_assert(offsetof(struct ndp_manifest,seal)==48056,"package seal offset");
 _Static_assert(sizeof(struct ndp_reg_effect)==632,"package effect layout");
 _Static_assert(offsetof(struct ndp_manifest,effect_count)==NDP_V1_BYTES,"v1 prefix layout");
-_Static_assert(sizeof(struct ndp_manifest)==108796,"package manifest layout");
+_Static_assert(offsetof(struct ndp_manifest,extra_parameters)==NDP_V2_BYTES,"v2 prefix layout");
+_Static_assert(sizeof(struct ndp_manifest)==152572,"package manifest layout");
+static inline unsigned ndp_parameter_limit(uint32_t version)
+{ return version==1 || version==2?NDP_LEGACY_PARAMS:version==NDP_VERSION?NDP_PARAMS:0; }
+static inline const struct ndp_parameter *ndp_parameter_at(const struct ndp_manifest *m,unsigned i)
+{
+    if(!m || i>=NDP_PARAMS) return NULL;
+    return i<NDP_LEGACY_PARAMS?&m->parameters[i]:&m->extra_parameters[i-NDP_LEGACY_PARAMS];
+}
+static inline struct ndp_parameter *ndp_parameter_mut(struct ndp_manifest *m,unsigned i)
+{
+    if(!m || i>=NDP_PARAMS) return NULL;
+    return i<NDP_LEGACY_PARAMS?&m->parameters[i]:&m->extra_parameters[i-NDP_LEGACY_PARAMS];
+}
+static inline int ndp_manifest_extent(size_t bytes)
+{ return bytes==NDP_V1_BYTES || bytes==NDP_V2_BYTES || bytes==sizeof(struct ndp_manifest); }
+static inline size_t ndp_registry_head_bytes(const struct ndp_manifest *m)
+{ return (m->parameter_count<NDP_LEGACY_PARAMS?m->parameter_count:NDP_LEGACY_PARAMS)*sizeof(struct ndp_parameter); }
+/* Copy an exact logical registry-file range. No allocation or partial output
+ * on invalid count/extent. A slice may cross the v3 physical record split. */
+int ndp_registry_copy(const struct ndp_manifest *,size_t,void *,size_t);
 int ndp_component(const char *);
 int ndp_relative(const char *);
 int ndp_manifest_valid(const struct ndp_manifest *);

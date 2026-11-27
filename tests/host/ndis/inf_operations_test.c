@@ -29,7 +29,7 @@ static int parse(struct dp_plan *p,const char *seed,const char *del,const char *
 static const struct ndp_parameter *find(const struct dp_plan *p,const char *key,const char *name)
 {
     for(unsigned i=0;i<p->manifest.parameter_count;i++) {
-        const struct ndp_parameter *v=&p->manifest.parameters[i];
+        const struct ndp_parameter *v=ndp_parameter_at(&p->manifest,i);
         if(!strcmp(v->key,key) && !strcmp(v->name,name)) return v;
     }
     return NULL;
@@ -193,6 +193,12 @@ static void bounds(struct dp_plan *p)
     assert(parse(p,seed,"","HKR,,Extra,0,x\n"));
     /* Replacement at capacity does not consume a new record. */
     assert(!parse(p,seed,"","HKR,,p95,0,replaced\n"));assert(p->manifest.parameter_count==NDP_PARAMS);
+    assert(!parse(p,seed,"HKR,,p95\n","HKR,,P191,0,replaced\nHKR,,Extra,0,added\n"));
+    assert(p->manifest.parameter_count==NDP_PARAMS && !find(p,"adapter/","P95") &&
+           !strcmp((const char *)find(p,"adapter/","P96")->data,"x") &&
+           !strcmp((const char *)find(p,"adapter/","P191")->data,"replaced") && find(p,"adapter/","Extra"));
+    for(unsigned i=0;i<p->manifest.file_count;i++) p->manifest.files[i].bytes=1;
+    ndp_seal(&p->manifest);assert(ndp_manifest_valid(&p->manifest));
     uint8_t out[NDP_DATA],saved[NDP_DATA],base[NDP_DATA]={0};uint32_t bytes=0x12345678;
     memset(out,0xa5,sizeof(out));memcpy(saved,out,sizeof(out));memset(base,'a',253);base[253]=base[254]=0;
     assert(!ndp_multi_append(base,255,(const uint8_t *)"xx\0",4,out,&bytes));

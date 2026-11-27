@@ -230,3 +230,22 @@ changing the output pointer. Unqueried metadata does not block bring-up. See
 [type comparison](ndis-driver-pack-install.md#round-9-continuation-omitted-global-subkeys).
 The existing supported-type conversion bounds, passive IRQL requirement,
 retained-handle lifetimes and adapter containment remain in force.
+
+The capacity continuation uses logical accessors for all 192 NDP v3 private
+records, including relative/indexed keys in the appended half, and expands
+the temporary conversion result to 512 bytes. All valid supported 256-byte
+ACP values now fit their counted UTF-16 representation. The stored-data,
+16-handle and 32-result bounds remain; allocated results and the enlarged
+installed manifest consume the existing 4 MiB network reservation. NDP v1/v2
+remain readable at their original extents and 96-record limit.
+
+NT NdisReadNetworkAddress follows the
+[documented conversion contract](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/ndis/nf-ndis-ndisreadnetworkaddress):
+decode bounded hex byte pairs and discard hyphens, retaining the result until
+the selected handle closes. It returns all-zero, multicast and non-six-byte
+data for the miniport to validate, instead of imposing Ethernet semantics on
+the configuration read. Missing/non-string, empty or malformed text returns
+ordinary failure without changing outputs or consuming storage; exhaustion
+returns resources. This never bypasses the six-byte/nonzero/unicast OID check
+at functional startup. These are NT host-model results, not Win9x or original
+miniport execution evidence.

@@ -73,7 +73,22 @@ unsigned ndp_id_rank(const char *id,const struct ndp_device *d,unsigned compatib
 size_t ndp_manifest_bytes(uint32_t version,uint32_t size)
 {
     if(version==1 && size==NDP_V1_BYTES) return NDP_V1_BYTES;
+    if(version==2 && size==NDP_V2_BYTES) return NDP_V2_BYTES;
     return version==NDP_VERSION && size==sizeof(struct ndp_manifest)?size:0;
+}
+int ndp_registry_copy(const struct ndp_manifest *m,size_t offset,void *out,size_t bytes)
+{
+    if(!m || !ndp_parameter_limit(m->version) || m->parameter_count>ndp_parameter_limit(m->version) || (!out && bytes)) return 0;
+    size_t total=m->parameter_count*sizeof(struct ndp_parameter);
+    if(offset>total || bytes>total-offset) return 0;
+    uint8_t *dest=out;
+    while(bytes) {
+        size_t inside=offset%sizeof(struct ndp_parameter),n=sizeof(struct ndp_parameter)-inside;
+        if(n>bytes) n=bytes;
+        memcpy(dest,(const uint8_t *)ndp_parameter_at(m,(unsigned)(offset/sizeof(struct ndp_parameter)))+inside,n);
+        dest+=n;offset+=n;bytes-=n;
+    }
+    return 1;
 }
 int ndp_registry_path(const char *s)
 {
@@ -145,8 +160,9 @@ static void manifest_hash(const struct ndp_manifest *m,uint8_t hash[32])
 {
     struct sha256_ctx ctx;sha256_init(&ctx);
     sha256_update(&ctx,m,offsetof(struct ndp_manifest,seal));
-    if(m->version==NDP_VERSION)
-        sha256_update(&ctx,(const uint8_t *)m+NDP_V1_BYTES,sizeof(*m)-NDP_V1_BYTES);
+    size_t bytes=ndp_manifest_bytes(m->version,m->size);
+    if(bytes>NDP_V1_BYTES)
+        sha256_update(&ctx,(const uint8_t *)m+NDP_V1_BYTES,bytes-NDP_V1_BYTES);
     sha256_final(&ctx,hash);
 }
 void ndp_seal(struct ndp_manifest *m) { manifest_hash(m,m->seal); }
@@ -154,12 +170,10 @@ int ndp_manifest_valid(const struct ndp_manifest *m)
 {
     uint8_t hash[32];
     if (!m || !ndp_manifest_bytes(m->version,m->size) || m->enabled>1 ||
-        !m->file_count || m->file_count>NDP_FILES || m->parameter_count>NDP_PARAMS || m->binary>=m->file_count) return 0;
+        !m->file_count || m->file_count>NDP_FILES || m->parameter_count>ndp_parameter_limit(m->version) || m->binary>=m->file_count) return 0;
     if(m->effect_count>NDP_EFFECTS || (m->version==1 && m->effect_count)) return 0;
-    if(m->version==1) {
-        const uint8_t *extension=(const uint8_t *)m+NDP_V1_BYTES;
-        for(size_t i=0;i<sizeof(*m)-NDP_V1_BYTES;i++) if(extension[i]) return 0;
-    }
+    const uint8_t *extension=(const uint8_t *)m+m->size;
+    for(size_t i=0;i<sizeof(*m)-m->size;i++) if(extension[i]) return 0;
     for(unsigned i=0;i<m->effect_count;i++) if(!ndp_effect_valid(&m->effects[i])) return 0;
 #define CHECK(f) if(!terminated(m->f,sizeof(m->f))) return 0
     CHECK(package); CHECK(inf); CHECK(models); CHECK(install); CHECK(services); CHECK(service);
@@ -177,7 +191,7 @@ int ndp_manifest_valid(const struct ndp_manifest *m)
         }
     }
     for(unsigned i=0;i<m->parameter_count;i++) {
-        const struct ndp_parameter *p=&m->parameters[i];
+        const struct ndp_parameter *p=ndp_parameter_at(m,i);
         if(!terminated(p->key,sizeof(p->key)) || !terminated(p->name,sizeof(p->name))) return 0;
         if(p->type==NDP_PRIVATE_KEY) {
             const char *path=!strncmp(p->key,"adapter/",8)?p->key+8:
@@ -187,11 +201,13 @@ int ndp_manifest_valid(const struct ndp_manifest *m)
             if(m->version==1 || !*path || p->name[0] || p->bytes) return 0;
             for(unsigned j=0;j<sizeof(p->data);j++) if(p->data[j]) return 0;
         } else if((p->type!=NDP_STRING && p->type!=NDP_BINARY && p->type!=NDP_DWORD && p->type!=NDP_MULTI_STRING &&
-                   !(m->version==NDP_VERSION && (p->type==NDP_NONE || p->type==NDP_EXPAND_STRING))) ||
+                   !(m->version>=2 && (p->type==NDP_NONE || p->type==NDP_EXPAND_STRING))) ||
                   !ndp_data_valid(p->type,p->data,p->bytes)) return 0;
-        for(unsigned j=0;j<i;j++) if(ciuki_ndis_ansi_compare(p->key,m->parameters[j].key,0) &&
-            ciuki_ndis_ansi_compare(p->name,m->parameters[j].name,0) &&
-            (p->type==NDP_PRIVATE_KEY)==(m->parameters[j].type==NDP_PRIVATE_KEY)) return 0;
+        for(unsigned j=0;j<i;j++) {
+            const struct ndp_parameter *before=ndp_parameter_at(m,j);
+            if(ciuki_ndis_ansi_compare(p->key,before->key,0) && ciuki_ndis_ansi_compare(p->name,before->name,0) &&
+               (p->type==NDP_PRIVATE_KEY)==(before->type==NDP_PRIVATE_KEY)) return 0;
+        }
     }
     manifest_hash(m,hash);
     return !memcmp(hash,m->seal,32);
@@ -234,12 +250,12 @@ int ndp_verify(const struct ndp_manifest *m,const struct ndp_device *d,ndp_reade
     }
     /* The driver's private registry key is committed with its manifest. */
     size_t registry_bytes=m->parameter_count*sizeof(m->parameters[0]),at=0;
-    uint8_t block[512];
+    uint8_t block[512],expected[512];
     while(at<registry_bytes) {
         size_t got=0,want=registry_bytes-at;
         if(want>sizeof(block)) want=sizeof(block);
         if(read(ctx,"registry.ndp",(uint32_t)at,block,want,&got) || !got || got>want ||
-           memcmp(block,(const uint8_t *)m->parameters+at,got)) return 0;
+           !ndp_registry_copy(m,at,expected,got) || memcmp(block,expected,got)) return 0;
         at+=got;
     }
     size_t got=0;

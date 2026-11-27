@@ -66,11 +66,11 @@ static void names(void)
     assert(parameters(&card) && ndis_config_convert(p,&value) && value.type==3 && value.bytes==10);
     const uint16_t expected[]={0xe9,0,0xff,0,0};
     assert(!memcmp(value.data,expected,sizeof(expected)));
-    /* The existing runtime buffer holds 128 counted UTF-16 units. */
-    for(unsigned bytes=127;bytes<=129;bytes++) {
+    /* Every accepted 256-byte ACP value fits as counted UTF-16. */
+    for(unsigned bytes=127;bytes<=256;bytes++) {
         memset(p->data,'x',bytes);p->bytes=bytes;p->data[bytes-1]=p->data[bytes-2]=0;
-        assert(parameters(&card)==(bytes<=128));
-        if(bytes<=128) assert(ndis_config_convert(p,&value) && value.bytes==bytes*2);
+        assert(parameters(&card));
+        assert(ndis_config_convert(p,&value) && value.bytes==bytes*2);
     }
     p->type=NDP_BINARY;p->bytes=0;
     assert(parameters(&card) && ndis_config_convert(p,&value) && value.type==4 && !value.bytes);
@@ -81,7 +81,7 @@ static void names(void)
     /* Bind all declared values without a duplicate 32-value runtime cache. */
     p->type=NDP_BINARY;p->bytes=0;card.package.parameter_count=NDP_PARAMS;
     for(unsigned i=1;i<NDP_PARAMS;i++) {
-        card.package.parameters[i]=*p;snprintf(card.package.parameters[i].name,64,"Value%u",i);
+        *ndp_parameter_mut(&card.package,i)=*p;snprintf(ndp_parameter_mut(&card.package,i)->name,64,"Value%u",i);
     }
     assert(parameters(&card) && card.native.ndis.parameters==&card.package);
     card.package.parameter_count=NDP_PARAMS+1;assert(!parameters(&card));card.package.parameter_count=1;

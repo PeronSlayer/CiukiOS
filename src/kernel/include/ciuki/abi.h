@@ -4255,7 +4255,7 @@ _Static_assert(sizeof(struct ciuki_system_log) == 96, "system log ABI");
 #define CIUKI_DRIVER_PACK_JOB_VERSION 1u
 #define CIUKI_DRIVER_PACK_INSTALL 1u
 #define CIUKI_DRIVER_PACK_REMOVE 2u
-#define CIUKI_DRIVER_PACK_MANIFEST_BYTES 108796u
+#define CIUKI_DRIVER_PACK_MANIFEST_BYTES 152572u
 #define CIUKI_DRIVER_PACK_SOURCE_BYTES 192u
 #define CIUKI_DRIVER_PACK_FILES 32u
 struct ciuki_driver_pack_job {
@@ -4263,7 +4263,7 @@ struct ciuki_driver_pack_job {
     uint32_t size; /* 4 */
     uint32_t action; /* 8: INSTALL or REMOVE */
     uint32_t manifest; /* 12: INSTALL: address of the sealed manifest image */
-    uint32_t manifest_bytes; /* 16: CIUKI_DRIVER_PACK_MANIFEST_BYTES */
+    uint32_t manifest_bytes; /* 16: exact versioned extent, at most CIUKI_DRIVER_PACK_MANIFEST_BYTES */
     uint32_t sources; /* 20: INSTALL: one 192-byte path per manifest file, relative to root */
     uint32_t source_bytes; /* 24: file count times 192 */
     uint32_t reserved; /* 28 */

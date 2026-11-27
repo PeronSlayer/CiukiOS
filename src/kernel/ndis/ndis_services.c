@@ -129,7 +129,7 @@ static int config_handle(struct ndis_services *s,uint32_t handle)
 static void config_path(struct ndis_services *s,unsigned handle,char path[128])
 {
     unsigned n=s->configuration[handle].length;
-    if(n) memcpy(path,s->parameters->parameters[s->configuration[handle].index].key+8,n);
+    if(n) memcpy(path,ndp_parameter_at(s->parameters,s->configuration[handle].index)->key+8,n);
     path[n]=0;
 }
 static unsigned config_count(struct ndis_services *s)
@@ -161,7 +161,7 @@ static const struct ndp_parameter *config_parameter(struct ndis_services *s,unsi
 {
     char path[128];config_path(s,handle,path);
     for(unsigned i=0;i<config_count(s);i++) {
-        const struct ndp_parameter *p=&s->parameters->parameters[i];
+        const struct ndp_parameter *p=ndp_parameter_at(s->parameters,i);
         if(p->type!=NDP_PRIVATE_KEY && !strncmp(p->key,"adapter/",8) &&
            ciuki_ndis_ansi_compare(p->key+8,path,0) && config_equal(p->name,name,length,false)) return p;
     }
@@ -203,7 +203,7 @@ static uint32_t config_subkey(struct ndis_services *s,const uint32_t *a,bool by_
         }
         if(parent_bytes+(parent_bytes?1:0)+length>119) return output(s,a[0],NDIS_FAILURE);
         for(unsigned i=0;i<config_count(s);i++) {
-            const char *candidate=s->parameters->parameters[i].key;
+            const char *candidate=ndp_parameter_at(s->parameters,i)->key;
             if(strncmp(candidate,"adapter/",8)) continue;
             candidate+=8;
             if(parent_bytes && (!ciuki_ndis_ansi_compare(candidate,path,1) || candidate[parent_bytes]!='\\')) continue;
@@ -213,7 +213,7 @@ static uint32_t config_subkey(struct ndis_services *s,const uint32_t *a,bool by_
     } else {
         unsigned index=0;
         for(unsigned i=0;i<config_count(s);i++) {
-            const char *candidate=s->parameters->parameters[i].key;
+            const char *candidate=ndp_parameter_at(s->parameters,i)->key;
             if(strncmp(candidate,"adapter/",8)) continue;
             candidate+=8;
             if(!ciuki_ndis_ansi_compare(candidate,path,1) && parent_bytes) continue;
@@ -224,7 +224,7 @@ static uint32_t config_subkey(struct ndis_services *s,const uint32_t *a,bool by_
             memcpy(requested,candidate,end);requested[end]=0;
             bool duplicate=false;
             for(unsigned j=0;j<i;j++) {
-                const char *previous=s->parameters->parameters[j].key;
+                const char *previous=ndp_parameter_at(s->parameters,j)->key;
                 if(!strncmp(previous,"adapter/",8) && ciuki_ndis_ansi_compare(previous+8,requested,1)) { duplicate=true;break; }
             }
             if(duplicate) continue;
@@ -232,7 +232,7 @@ static uint32_t config_subkey(struct ndis_services *s,const uint32_t *a,bool by_
         }
     }
     if(found==NDP_PARAMS) return output(s,a[0],NDIS_FAILURE);
-    const char *key=s->parameters->parameters[found].key+8;
+    const char *key=ndp_parameter_at(s->parameters,found)->key+8;
     unsigned name_start=s->configuration[parent].length+(s->configuration[parent].length?1u:0u);
     unsigned name_bytes=by_index?(unsigned)(length-name_start)*2:0;
     uint32_t handle=config_open(s,found,(unsigned)length,name_bytes);
@@ -534,28 +534,27 @@ uint32_t ndis_service(struct ndis_services *s,uint32_t op,uint32_t arguments)
     case NDIS_OP_NdisReadNetworkAddress: {
         int handle=config_handle(s,a[3]);
         if(handle<0 || r->host->irql) return fault(s,"ndis-network-address-handle");
-        uint8_t address[6]={0};unsigned digits=0;bool found=false;
+        uint8_t address[NDP_DATA/2]={0};unsigned digits=0;bool found=false;
         static const uint16_t keyword[]={'N','e','t','w','o','r','k','A','d','d','r','e','s','s'};
         const struct ndp_parameter *p=config_parameter(s,(unsigned)handle,keyword,sizeof(keyword)/sizeof(keyword[0]));
         struct ndis_config_value converted;
         if(p && ndis_config_convert(p,&converted) && converted.type==2) {
             found=true;unsigned bytes=converted.bytes;
             for(unsigned j=0;j<bytes;j+=2) {
-                unsigned c=pe_u16(converted.data+j);if(!c && j+2==bytes) break;if(c=='-') continue;
+                unsigned c=pe_u16(converted.data+j);if(!c) break;if(c=='-') continue;
                 unsigned digit=c>='0' && c<='9'?c-'0':c>='A' && c<='F'?c-'A'+10:c>='a' && c<='f'?c-'a'+10:16;
-                if(digit==16 || digits==12) { found=false;break; }
+                if(digit==16 || digits==sizeof(address)*2) { found=false;break; }
                 address[digits/2]=(uint8_t)((address[digits/2]<<4)|digit);digits++;
             }
         }
         unsigned slot=0;while(slot<32 && s->config_value[slot].address) slot++;
-        unsigned any=0;for(unsigned i=0;i<6;i++) any|=address[i];
-        if(!found || digits!=12 || !any || (address[0]&1) || slot==32) {
-            output(s,a[1],0);output(s,a[2],0);return output(s,a[0],NDIS_FAILURE);
-        }
-        uint32_t at=pool_alloc(s,8);if(!at) return output(s,a[0],NDIS_RESOURCES);
-        if(!wr(s,at,address,6)) return NDIS_FAILURE;
+        if(!found || !digits || (digits&1)) return output(s,a[0],NDIS_FAILURE);
+        if(slot==32) return output(s,a[0],NDIS_RESOURCES);
+        unsigned length=digits/2;
+        uint32_t at=pool_alloc(s,length);if(!at) return output(s,a[0],NDIS_RESOURCES);
+        if(!wr(s,at,address,length)) return NDIS_FAILURE;
         s->config_value[slot].address=at;s->config_value[slot].handle=a[3];
-        output(s,a[1],at);output(s,a[2],6);return output(s,a[0],NDIS_SUCCESS);
+        output(s,a[1],at);output(s,a[2],length);return output(s,a[0],NDIS_SUCCESS);
     }
     case NDIS_OP_NdisMQueryAdapterInstanceName:
         if(a[1]!=m->adapter || !s->instance_string) return NDIS_FAILURE;

@@ -370,9 +370,9 @@ static int private_key(struct parser *p,const char *key)
     size_t n=strlen(key);
     if(n && key[n-1]=='/') return 0; /* private view roots always exist */
     for(unsigned i=0;i<m->parameter_count;i++)
-        if(ciuki_ndis_ansi_compare(m->parameters[i].key,key,1)) return 0;
+        if(ciuki_ndis_ansi_compare(ndp_parameter_at(m,i)->key,key,1)) return 0;
     if(m->parameter_count==NDP_PARAMS) return fail(p,_("Too many registry parameters."));
-    struct ndp_parameter *item=&m->parameters[m->parameter_count++];memset(item,0,sizeof(*item));
+    struct ndp_parameter *item=ndp_parameter_mut(m,m->parameter_count++);memset(item,0,sizeof(*item));
     memcpy(item->key,key,n+1);item->type=NDP_PRIVATE_KEY;return 0;
 }
 static int private_delete(struct parser *p,const char *key,const char *name,int subtree)
@@ -380,15 +380,16 @@ static int private_delete(struct parser *p,const char *key,const char *name,int 
     struct ndp_manifest *m=&p->plan->manifest;
     unsigned kept=0,old=m->parameter_count;size_t len=strlen(key);
     for(unsigned i=0;i<old;i++) {
-        const struct ndp_parameter *item=&m->parameters[i];
+        const struct ndp_parameter *item=ndp_parameter_at(m,i);
         int match=ciuki_ndis_ansi_compare(item->key,key,subtree);
         /* The private view root ends in '/', before its registry path. */
         if(subtree && len && key[len-1]=='/' && !strncmp(item->key,key,len)) match=1;
         if(!match || (!subtree && (item->type==NDP_PRIVATE_KEY || !ciuki_ndis_ansi_compare(item->name,name,0)))) {
-            if(kept!=i) m->parameters[kept]=*item;kept++;
+            if(kept!=i) *ndp_parameter_mut(m,kept)=*item;kept++;
         }
     }
-    memset(m->parameters+kept,0,(old-kept)*sizeof(m->parameters[0]));m->parameter_count=kept;
+    for(unsigned i=kept;i<old;i++) memset(ndp_parameter_mut(m,i),0,sizeof(struct ndp_parameter));
+    m->parameter_count=kept;
     if(kept==old) return 0;
     char retained[128];memcpy(retained,key,len+1);
     if(subtree) {
@@ -420,12 +421,12 @@ static int parameter(struct parser *p,const char *view,char **v,int n)
     if(flags==4) return private_delete(p,item.key,item.name,!*item.name);
     if(parameter_value(p,&item,v,n,flags)) return -EINVAL;
     unsigned index=0;
-    while(index<m->parameter_count && !(m->parameters[index].type!=NDP_PRIVATE_KEY && ciuki_ndis_ansi_compare(m->parameters[index].key,item.key,0) &&
-          ciuki_ndis_ansi_compare(m->parameters[index].name,item.name,0))) index++;
+    while(index<m->parameter_count && !(ndp_parameter_at(m,index)->type!=NDP_PRIVATE_KEY && ciuki_ndis_ansi_compare(ndp_parameter_at(m,index)->key,item.key,0) &&
+          ciuki_ndis_ansi_compare(ndp_parameter_at(m,index)->name,item.name,0))) index++;
     if((options&NDP_REG_NOCLOBBER) && index<m->parameter_count) return 0;
     if((options&NDP_REG_OVERWRITE) && index==m->parameter_count) return 0;
     if(options&NDP_REG_APPEND) {
-        static const uint8_t empty[2]={0,0};const struct ndp_parameter *before=index<m->parameter_count?&m->parameters[index]:NULL;
+        static const uint8_t empty[2]={0,0};const struct ndp_parameter *before=index<m->parameter_count?ndp_parameter_at(m,index):NULL;
         if(!item.data[0]) return 0;
         if(before && before->type!=NDP_MULTI_STRING) return fail(p,_("Append target is not a multi-string."));
         uint8_t combined[NDP_DATA];uint32_t bytes;
@@ -433,9 +434,9 @@ static int parameter(struct parser *p,const char *view,char **v,int n)
             return fail(p,_("Multi-string parameter too long."));
         memcpy(item.data,combined,sizeof(item.data));item.bytes=bytes;
     }
-    if(index<m->parameter_count) { m->parameters[index]=item;return 0; }
+    if(index<m->parameter_count) { *ndp_parameter_mut(m,index)=item;return 0; }
     if(m->parameter_count==NDP_PARAMS) return fail(p,_("Too many registry parameters."));
-    m->parameters[m->parameter_count++]=item; return 0;
+    *ndp_parameter_mut(m,m->parameter_count++)=item; return 0;
 }
 static int addreg(struct parser *p,struct document *d,const char *section,const char *view)
 {
@@ -493,7 +494,7 @@ static int delreg(struct parser *p,struct document *d,const char *section,const 
         if(remove_string) {
             if(strlen(v[4])>=NDP_DATA) return fail(p,_("Registry deletion string too long."));
             for(unsigned i=0;i<m->parameter_count;i++) {
-                struct ndp_parameter *item=&m->parameters[i];
+                struct ndp_parameter *item=ndp_parameter_mut(m,i);
                 if(item->type==NDP_MULTI_STRING && ciuki_ndis_ansi_compare(item->key,key,0) &&
                    ciuki_ndis_ansi_compare(item->name,v[2],0)) {
                     uint8_t result[NDP_DATA];uint32_t bytes;
@@ -614,7 +615,13 @@ static int walk(struct parser *p,struct document *d,const char *section,const ch
     p->depth--; return 0;
 }
 static struct ndp_parameter *find_param(struct ndp_manifest *m,const char *key,const char *name)
-{ for(unsigned i=0;i<m->parameter_count;i++) if(m->parameters[i].type!=NDP_PRIVATE_KEY && ciuki_ndis_ansi_compare(m->parameters[i].key,key,0) && ciuki_ndis_ansi_compare(m->parameters[i].name,name,0)) return &m->parameters[i]; return NULL; }
+{
+    for(unsigned i=0;i<m->parameter_count;i++) {
+        struct ndp_parameter *item=ndp_parameter_mut(m,i);
+        if(item->type!=NDP_PRIVATE_KEY && ciuki_ndis_ansi_compare(item->key,key,0) && ciuki_ndis_ansi_compare(item->name,name,0)) return item;
+    }
+    return NULL;
+}
 static int valid_label(const char *s)
 {
     /* Selection already bounded the full model/provider fields. Preserve
@@ -627,7 +634,7 @@ static int defaults(struct parser *p)
 {
     struct ndp_manifest *m=&p->plan->manifest; unsigned count=m->parameter_count;
     for(unsigned i=0;i<count;i++) {
-        struct ndp_parameter item=m->parameters[i];
+        struct ndp_parameter item=*ndp_parameter_at(m,i);
         const char *stem="adapter/Ndi\\Params\\";
         if(!prefix(item.key,stem) || !equal(item.name,"default")) continue;
         const char *name=item.key+strlen(stem); if(!ndp_component(name) || item.type!=NDP_STRING) return fail(p,_("Invalid Ndi parameter default."));
@@ -674,13 +681,6 @@ int dp_parse(struct dp_plan *plan,const char *inf,const struct ndp_device *devic
        expanded_value(d,"Version","DriverVer",m->driver_version,sizeof(m->driver_version))) { fail(p,_("Missing or oversized driver metadata.")); goto done; } /* l10n-ignore: INF keywords */
     if(select_model(p,d,minor) || walk(p,d,m->install,"adapter/",0) || walk(p,d,m->services,"service/",1) || !m->service[0] || defaults(p)) goto done;
     if(!valid_label(m->name) || !valid_label(m->provider)) { fail(p,_("Invalid display name or provider.")); goto done; }
-    struct ndp_parameter *address=find_param(m,"adapter/","NetworkAddress");
-    if(address) {
-        uint8_t mac[6]; unsigned any=0;
-        if(address->type!=NDP_STRING || address->bytes!=13) { fail(p,_("Invalid NetworkAddress override.")); goto done; }
-        for(unsigned i=0;i<6;i++) { char byte[3]={(char)address->data[i*2],(char)address->data[i*2+1],0}; if(hexbyte(byte,&mac[i])) { fail(p,_("Invalid NetworkAddress override.")); goto done; } any|=mac[i]; }
-        if(!any || (mac[0]&1)) { fail(p,_("NetworkAddress override must be nonzero unicast.")); goto done; }
-    }
     for(unsigned i=0;i<m->file_count;i++) {
         const char *ext=strrchr(m->files[i].name,'.');
         if(ext && equal(ext,".sys") && i!=m->binary) { fail(p,_("Additional kernel service binary is prohibited.")); goto done; }

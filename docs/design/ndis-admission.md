@@ -204,3 +204,14 @@ an allocation, partial output or quarantine. Its mere presence no longer
 blocks initialization. No environment expansion, new original-package preview
 or hardware success is claimed; see
 [global roots](ndis-driver-pack-install.md#round-9-continuation-omitted-global-subkeys).
+
+The capacity continuation adds NDP v3's 192 private records, preserving exact
+v1/v2 readers and seals through trusted staging, ownership checkpoints and
+SYSTEM rollback/recovery. NT conversion now holds every supported 256-byte
+ACP value as at most 512 UTF-16 bytes; handle/result counts and the 4 MiB
+network ceiling remain unchanged. NT NetworkAddress returns bounded decoded
+bytes and leaves address validity to the miniport, as its documented contract
+requires. The returned OID MAC still must be six-byte, nonzero and unicast
+before functional admission. A fresh read-only SiS preview reaches 135 records
+and succeeds; this is no original-driver, DMA/IRQ, traffic or board result.
+See [capacity decisions](ndis-driver-pack-install.md#round-9-continuation-private-record-capacity-and-nt-conversion).

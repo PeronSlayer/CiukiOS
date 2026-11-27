@@ -315,12 +315,12 @@ static void configuration_subkeys(void)
     const char *names[]={"Count","Other","Sibling","","Secret","Secret","","NetworkAddress","NetworkAddress"};
     configuration.parameter_count=sizeof(keys)/sizeof(keys[0]);
     for(unsigned i=0;i<configuration.parameter_count;i++) {
-        struct ndp_parameter *p=&configuration.parameters[i];strcpy(p->key,keys[i]);strcpy(p->name,names[i]);
+        struct ndp_parameter *p=ndp_parameter_mut(&configuration,i);strcpy(p->key,keys[i]);strcpy(p->name,names[i]);
         p->type=NDP_DWORD;p->bytes=4;p->data[0]=(uint8_t)(7+i);
     }
     configuration.parameters[3].type=NDP_PRIVATE_KEY;configuration.parameters[3].bytes=0;configuration.parameters[3].data[0]=0;
     for(unsigned i=7;i<=8;i++) {
-        struct ndp_parameter *p=&configuration.parameters[i];p->type=NDP_STRING;p->bytes=13;
+        struct ndp_parameter *p=ndp_parameter_mut(&configuration,i);p->type=NDP_STRING;p->bytes=13;
         strcpy((char *)p->data,i==7?"020102030405":"020a0b0c0d0e");
     }
     uint32_t buf=ndis_nt_pool(&r,0,512,1);assert(buf);unsigned baseline=live_allocations();
@@ -382,26 +382,84 @@ static void configuration_subkeys(void)
     assert(rd(0,value,v,12) && v[1]==42);
     assert(!svc(NDIS_OP_NdisCloseConfiguration,&root,1) && !svc(NDIS_OP_NdisCloseConfiguration,&child,1));
     assert(live_allocations()==baseline);
-    /* A retained manifest has all 96 slots, including the 96th root value. */
+    /* The logical namespace crosses the immutable legacy prefix. */
     memset(&configuration,0,sizeof(configuration));configuration.parameter_count=NDP_PARAMS;
     for(unsigned i=0;i<NDP_PARAMS;i++) {
-        struct ndp_parameter *p=&configuration.parameters[i];strcpy(p->key,"adapter/");
+        struct ndp_parameter *p=ndp_parameter_mut(&configuration,i);strcpy(p->key,"adapter/");
         snprintf(p->name,sizeof(p->name),"P%u",i);p->type=NDP_DWORD;p->bytes=4;p->data[0]=(uint8_t)i;
     }
-    root=config_root(buf);value=config_read(buf,root,"p95",NDIS_SUCCESS);assert(rd(0,value,v,12) && v[1]==95);
-    struct ndp_parameter *last=&configuration.parameters[NDP_PARAMS-1];
-    last->type=NDP_STRING;last->bytes=130;memset(last->data,'x',129);last->data[129]=0;
-    config_read(buf,root,"p95",NDIS_FAILURE); /* 129 UTF-16 units exceed the existing 256-byte result bound. */
-    last->type=NDP_DWORD;last->bytes=4;memset(last->data,0,sizeof(last->data));last->data[0]=95;
-    for(unsigned i=1;i<32;i++) config_read(buf,root,"p0",NDIS_SUCCESS);
+    root=config_root(buf);
+    const unsigned positions[]={0,95,96,191};
+    for(unsigned i=0;i<4;i++) {
+        char key[16];snprintf(key,sizeof(key),"p%u",positions[i]);
+        value=config_read(buf,root,key,NDIS_SUCCESS);assert(rd(0,value,v,12) && v[1]==positions[i]);
+    }
+    struct ndp_parameter *last=ndp_parameter_mut(&configuration,NDP_PARAMS-1);
+    last->type=NDP_MULTI_STRING;last->bytes=NDP_DATA;memset(last->data,0xe9,NDP_DATA-2);
+    last->data[NDP_DATA-2]=last->data[NDP_DATA-1]=0;
+    value=config_read(buf,root,"p191",NDIS_SUCCESS);assert(rd(0,value,v,12) && v[0]==3 && (v[1]&65535u)==512);
+    uint16_t full[256];assert(rd(0,v[2],full,sizeof(full)) && full[0]==0xe9 && full[253]==0xe9 && !full[254] && !full[255]);
+    last->bytes=NDP_DATA+1;config_read(buf,root,"p191",NDIS_FAILURE);
+    last->type=NDP_DWORD;last->bytes=4;memset(last->data,0,sizeof(last->data));last->data[0]=191;
+    for(unsigned i=5;i<32;i++) config_read(buf,root,"p0",NDIS_SUCCESS);
     config_read(buf,root,"p0",NDIS_RESOURCES);assert(!svc(NDIS_OP_NdisCloseConfiguration,&root,1));
+    assert(live_allocations()==baseline);
+    /* Both subkey services retain a record index in the appended half. */
+    strcpy(last->key,"adapter/Late\\Child");root=config_root(buf);
+    parent=config_child(buf,root,"Late",NDIS_SUCCESS);child=config_child(buf,parent,"Child",NDIS_SUCCESS);
+    uint32_t tail_index[5]={buf,parent,0,buf+16,buf+4};
+    assert(!svc(NDIS_OP_NdisOpenConfigurationKeyByIndex,tail_index,5) && config_status(buf)==NDIS_SUCCESS && rd(0,buf+4,&indexed,4));
+    assert(!svc(NDIS_OP_NdisCloseConfiguration,&parent,1) && !svc(NDIS_OP_NdisCloseConfiguration,&root,1));
+    value=config_read(buf,indexed,"p191",NDIS_SUCCESS);assert(rd(0,value,v,12) && v[1]==191);
+    value=config_read(buf,child,"p191",NDIS_SUCCESS);assert(rd(0,value,v,12) && v[1]==191);
+    assert(!svc(NDIS_OP_NdisCloseConfiguration,&child,1) && !svc(NDIS_OP_NdisCloseConfiguration,&indexed,1));
     assert(live_allocations()==baseline);
     uint32_t handles[16];
     for(unsigned i=0;i<16;i++) handles[i]=config_root(buf);
     uint32_t a[3]={buf,buf+4,mp.config};assert(!svc(NDIS_OP_NdisOpenConfiguration,a,3) && config_status(buf)==NDIS_FAILURE);
     for(unsigned i=0;i<16;i++) assert(!svc(NDIS_OP_NdisCloseConfiguration,handles+i,1));
     assert(live_allocations()==baseline && ndis_nt_free(&r,buf));
-    puts("PASS NT subkeys: implicit/empty/relative keys, deduplicated enumeration, scoped names/network addresses, independent lifetimes, 96 values, 16 handles and 32 retained results");
+    puts("PASS NT subkeys: implicit/empty/relative keys, deduplicated enumeration, scoped names/network addresses, independent lifetimes, 192 values, 512-byte conversion, 16 handles and 32 retained results");
+}
+static void configuration_network_address(void)
+{
+    const char *texts[]={"000000000000","010203040506","02-11-22-33-44-55","12","1234","","---","0","zz","00ff0","\200"};
+    const unsigned lengths[]={6,6,6,1,2,0,0,0,0,0,0};
+    for(unsigned test=0;test<sizeof(texts)/sizeof(texts[0])+4;test++) {
+        mp_setup(false);memset(&configuration,0,sizeof(configuration));ns.parameters=&configuration;
+        configuration.parameter_count=1;struct ndp_parameter *p=&configuration.parameters[0];
+        strcpy(p->key,"adapter/");strcpy(p->name,"NetworkAddress");p->type=NDP_STRING;
+        unsigned length=0;
+        if(test<sizeof(texts)/sizeof(texts[0])) { strcpy((char *)p->data,texts[test]);p->bytes=(uint32_t)strlen(texts[test])+1;length=lengths[test]; }
+        else if(test==11) { memset(p->data,'a',254);p->data[254]=0;p->bytes=255;length=127; }
+        else if(test==12) { p->type=NDP_DWORD;p->bytes=4; }
+        else if(test==13) { p->type=NDP_NONE;p->bytes=0; }
+        else configuration.parameter_count=0;
+        uint32_t buf=ndis_nt_pool(&r,0,32,1);assert(buf);unsigned baseline=live_allocations();
+        uint32_t root=config_root(buf),a[4]={buf,buf+4,buf+8,root},sentinels[2]={0x12345678,0x87654321},outputs[2];
+        assert(wr(0,buf+4,sentinels,8) && !svc(NDIS_OP_NdisReadNetworkAddress,a,4));
+        assert(config_status(buf)==(length?NDIS_SUCCESS:NDIS_FAILURE) && rd(0,buf+4,outputs,8));
+        if(length) {
+            uint8_t data[127];assert(outputs[1]==length && rd(0,outputs[0],data,length));
+            if(test==0) { for(unsigned i=0;i<length;i++) assert(!data[i]); }
+            if(test==1) { for(unsigned i=0;i<length;i++) assert(data[i]==i+1); }
+            if(test==2) { static const uint8_t expected[]={2,0x11,0x22,0x33,0x44,0x55};assert(!memcmp(data,expected,6)); }
+            if(test==3 || test==4) assert(data[0]==0x12 && (length==1 || data[1]==0x34));
+            if(test==11) { for(unsigned i=0;i<length;i++) assert(data[i]==0xaa); }
+            assert(live_allocations()==baseline+2);
+        } else assert(!memcmp(outputs,sentinels,8) && live_allocations()==baseline+1 && ndis_host_live(&h));
+        assert(!svc(NDIS_OP_NdisCloseConfiguration,&root,1) && live_allocations()==baseline && ndis_nt_free(&r,buf));
+    }
+    mp_setup(false);memset(&configuration,0,sizeof(configuration));ns.parameters=&configuration;configuration.parameter_count=1;
+    struct ndp_parameter *p=&configuration.parameters[0];strcpy(p->key,"adapter/");strcpy(p->name,"NetworkAddress");
+    p->type=NDP_STRING;p->bytes=13;strcpy((char *)p->data,"000000000000");
+    uint32_t buf=ndis_nt_pool(&r,0,32,1);assert(buf);unsigned baseline=live_allocations();
+    uint32_t root=config_root(buf),a[4]={buf,buf+4,buf+8,root};
+    for(unsigned i=0;i<32;i++) assert(!svc(NDIS_OP_NdisReadNetworkAddress,a,4) && config_status(buf)==NDIS_SUCCESS);
+    uint32_t saved[2],out[2];assert(rd(0,buf+4,saved,8));
+    assert(!svc(NDIS_OP_NdisReadNetworkAddress,a,4) && config_status(buf)==NDIS_RESOURCES && rd(0,buf+4,out,8) && !memcmp(saved,out,8));
+    assert(!svc(NDIS_OP_NdisCloseConfiguration,&root,1) && live_allocations()==baseline && ndis_nt_free(&r,buf));
+    puts("PASS NT network address: zero/multicast/arbitrary lengths, hyphens, 127-byte decode, ordinary refusal without output/allocation, 32 results and exact close cleanup");
 }
 static void configuration_faults(void)
 {
@@ -636,7 +694,7 @@ static void legacy_registration(void)
 int main(void)
 {
     legacy_registration();
-    functional_admission();power_sleep_test(); census_resolution();refusal_paths();instance_names();configuration_values();configuration_subkeys();configuration_faults();original_package_services();
+    functional_admission();power_sleep_test(); census_resolution();refusal_paths();instance_names();configuration_values();configuration_subkeys();configuration_network_address();configuration_faults();original_package_services();
     mp_setup(false);uint8_t frame[60]={0};frame[12]=8;uint32_t token;
     assert(ndis_channel_send(&channel,frame,14,&token)==1);send_status=NDIS_RESOURCES;tick();assert(mp.tx_blocked && completed==0);
     uint32_t token2;assert(ndis_channel_send(&channel,frame,60,&token2)==1);tick();assert(mp.tx_consumed==1);

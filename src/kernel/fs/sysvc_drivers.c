@@ -195,7 +195,7 @@ static int read_record(struct store *st, const char *directory, const char *name
     struct fat_entry entry; uint64_t position; size_t at = 0;
     memset(m, 0, sizeof(*m));
     e = sysvc_error(vfs_handle_stat(&st->t, fd, &entry, &position));
-    if (!e && entry.size != NDP_V1_BYTES && entry.size != sizeof(*m)) e = -EINVAL;
+    if (!e && !ndp_manifest_extent(entry.size)) e = -EINVAL;
     while (!e && at < entry.size) {
         size_t got = 0;
         e = sysvc_error(vfs_read(&st->t, fd, (uint8_t *)m + at, entry.size - at, &got));
@@ -206,7 +206,8 @@ static int read_record(struct store *st, const char *directory, const char *name
     if (!e) e = closed;
     return e ? e : entry.size == m->size && ndp_manifest_valid(m) ? 0 : -EINVAL;
 }
-static int write_new(struct store *st, const char *directory, const char *name, const void *data, size_t bytes)
+static int write_new_pair(struct store *st, const char *directory, const char *name, const void *data, size_t bytes,
+                          const void *tail,size_t extra)
 {
     int e = entry_path(st, directory, name, st->path);
     int fd = e ? e : vfs_open(&st->t, st->path, VFS_WRITE | VFS_CREATE | VFS_EXCLUSIVE, VFS_DENY_ALL, 0);
@@ -214,10 +215,16 @@ static int write_new(struct store *st, const char *directory, const char *name, 
     size_t done = 0;
     e = bytes ? sysvc_error(vfs_write(&st->t, fd, data, bytes, &done)) : 0;
     if (!e && done != bytes) e = -EIO;
+    if(!e && extra) {
+        done=0;e=sysvc_error(vfs_write(&st->t,fd,tail,extra,&done));
+        if(!e && done!=extra) e=-EIO;
+    }
     if (!e) e = sysvc_error(vfs_commit(&st->t, fd));
     int closed = sysvc_error(vfs_close(&st->t, fd));
     return e ? e : closed;
 }
+static int write_new(struct store *st,const char *directory,const char *name,const void *data,size_t bytes)
+{ return write_new_pair(st,directory,name,data,bytes,NULL,0); }
 static int remove_entry(struct store *st, const char *directory, const char *name)
 {
     int e = entry_path(st, directory, name, st->path);
@@ -591,7 +598,8 @@ static int stage_build(struct store *st, const struct sysvc_pack_ops *ops, const
 {
     int e = write_new(st, st->stage, "transaction.ndp", m, m->size);
     for (unsigned i = 0; !e && i < m->file_count; i++) e = copy_in(st, ops, sources[i], &m->files[i]);
-    if (!e) e = write_new(st, st->stage, "registry.ndp", m->parameters, m->parameter_count * sizeof(m->parameters[0]));
+    size_t head=ndp_registry_head_bytes(m),tail=m->parameter_count*sizeof(struct ndp_parameter)-head;
+    if (!e) e = write_new_pair(st, st->stage, "registry.ndp",m->parameters,head,m->extra_parameters,tail);
     if (!e) e = write_new(st, st->stage, "manifest.ndp", m, m->size);
     if (!e) e = verify_directory(st, st->stage, m);
     return e ? e : pack_barrier(st, "stage-verified");

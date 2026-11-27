@@ -1,12 +1,13 @@
 # f6-07 local driver package import
 
-Current Round 9 continuation: NDP v2 carries global registry declarations and
-an ownership-ledger digest, with v1 readers and tested v1/v2 publication recovery.
+Current Round 9 continuation: NDP v3 extends private configuration to 192
+records while retaining the exact v1/v2 prefixes, readers and seals. Global
+registry declarations and the ownership-ledger digest retain their v2 layout.
 The live broker participant now drives the private SYSTEM store journal through
 ownership publication, exact hive flushes, COMMIT and retirement. Device Manager
 uses that coordinator. Admission accepts its bound global registry effects and
 verifies the ownership file, with pending recovery still closing admission.
-The final section records the current boundary; earlier round notes describe
+The final sections record the current boundary; earlier round notes describe
 their respective implementation states. Other INF effects still refuse.
 
 The implementation follows [ND11](ndis-miniport-host-contract.md). Research
@@ -900,3 +901,46 @@ conversion checks and runtime bounds stay in place. Remove the eventlog-only
 EXPAND_SZ-to-SZ rewrite for newly parsed v2 packages; no native message-DLL
 loading or environment expansion follows. Historical v1 type validation is
 unchanged. This establishes NT behavior only, not Win9x services.
+
+## Round 9 continuation: private record capacity and NT conversion
+
+Research compared the read-only Resource Kit Appendix C `wrkappc_6.htm`
+(Add Registry permits multiple entries) and Microsoft's retained
+[INF syntax](https://learn.microsoft.com/en-us/windows-hardware/drivers/install/general-syntax-rules-for-inf-files),
+[Ndi parameters](https://learn.microsoft.com/en-us/windows-hardware/drivers/network/specifying-configuration-parameters-for-the-advanced-properties-page)
+and [NDIS configuration reads](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/ndis/nf-ndis-ndisreadconfiguration)
+and its [parameter structure](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/configurationparameter/ns-configurationparameter-ndis_configuration_parameter)
+with the parser, private manifest and runtime converter. The SiS original
+selected install chain contains more than 96 private declarations. The
+converter's 256-byte output also cannot represent every accepted 256-byte
+ACP value as UTF-16; a single-byte page needs at most 512 bytes. Neither
+restriction is an NDIS ABI rule. The original Windows 98 DDK download remains
+inaccessible; retained NT references establish no Win9x loading semantics.
+
+Use NDP v3 with 192 private records: retain the complete original v1/v2
+prefix and append 96 additional records. Existing v1/v2 images, seals and
+96-record limits remain readable unchanged; new v3 seals cover the tail.
+Use checked logical indexing and streaming registry-file slices across the
+physical split. Staging, trusted reparse, checkpoint and SYSTEM recovery must
+retain all records; no parser-only capacity exemption. Increase the temporary
+NT conversion result to 512 bytes, preserving stored bytes, counted string
+lengths and CloseConfiguration ownership. Keep 96 global effects, 256 stored
+data bytes, 16 handles and 32 retained results. Installer scratch increases
+by the manifest extension; installed metadata and returned pool storage stay
+charged to the unchanged 4 MiB F6 ceiling. Refuse an exhausted allocation
+through existing status/cleanup paths. Do not add panic paths or change a
+hardware memory limit.
+
+The next original-input preview reaches 135 SiS private records and then
+exposes a second parser refusal: an all-zero NetworkAddress default. Microsoft's
+[NdisReadNetworkAddress](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/ndis/nf-ndis-ndisreadnetworkaddress)
+explicitly leaves address validity and length validation to the caller. The
+importer must preserve typed metadata instead of interpreting a default as a
+functioning Ethernet address. Remove its NetworkAddress semantic check, and
+make the NT service return bounded decoded byte pairs (hyphens ignored), even
+for zero, multicast or non-six-byte data. Absent/non-string, malformed hex,
+empty or incomplete byte pairs return ordinary failure; exhausted result
+storage returns resources. Preserve outputs on failure and retain successful
+buffers until the exact handle closes. The functional Ethernet admission
+check still validates the MAC returned by the miniport's OID. This supplies
+neither a valid address nor a Win9x configuration ABI by assumption.

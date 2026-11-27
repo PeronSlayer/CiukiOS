@@ -204,3 +204,27 @@ or rejecting unqueried metadata at bring-up. This removes those particular INF
 refusals. No new owner-package preview or runtime run occurred. The historical
 dry-run table and all other remaining capacities/effects/loader work above
 remain unchanged evidence.
+
+The capacity continuation introduces NDP v3's 192 private records with exact
+v1/v2 readers/seals and a 512-byte NT UTF-16 conversion result. A fresh read-only
+preview of the same six unmodified representatives now gives:
+
+| INF | Current preview result |
+| --- | --- |
+| `Driver/D/EL99x_NT.inf` | Refused: unsupported dependency or compressed source, after 86 private records. |
+| `Driver/D/b57win32.inf` | Passes, 84 records; b57w2k service selects b57xp32.sys. |
+| `Driver/D/e1000325.inf` | Refused: unresolved/malformed AddReg string, after 88 records. |
+| `Driver/D/yk51x86.inf` | Refused: text is not lossless in the system ACP, before selection. |
+| `UIU/NET100VT.INF` | Passes, 59 records. |
+| `Driver/D/A1600/SISGBE.INF` | Passes, 135 records; SiSGbeXP service. |
+
+The SiS default NetworkAddress is all-zero text: preserve its exact metadata
+and let the miniport validate the NT service's bounded decoded bytes. The
+actual OID MAC check and functional-admission rules are unchanged. The preview
+checks only input selection, parsing and file hashes; no payload is installed,
+copied into the repository or executed. Static named-import comparison still
+finds zero missing imports for Broadcom's 55 and Accton's 46. No new SiS runtime
+or family support is claimed, and its era still needs review. Historical
+tables above remain historical. Named destinations/services/helpers, remaining
+INF limits/flags/encoding, compressed installation, Win9x/LE and the three
+3Com structural positions remain implementation work.

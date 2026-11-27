@@ -238,7 +238,7 @@ static int store_prepare(struct rb_broker *b,unsigned slot,const uint8_t *in,siz
        n<32u+manifest_bytes+source_bytes) return -EINVAL;
     size_t root_bytes=n-32-manifest_bytes-source_bytes;
     if(removing?(manifest_bytes!=sizeof(struct ndp_device) || source_bytes || root_bytes):
-       ((manifest_bytes!=sizeof(struct ndp_manifest) && manifest_bytes!=NDP_V1_BYTES) ||
+       (!ndp_manifest_extent(manifest_bytes) ||
         !source_bytes || source_bytes%192 || root_bytes<2 || root_bytes>256)) return -EINVAL;
     const uint8_t *image=in+32,*sources=image+manifest_bytes;const char *root=(const char *)sources+source_bytes;
     if(!removing && (root[0]!='/' || root[root_bytes-1] || memchr(root,0,root_bytes)!=(const void *)(root+root_bytes-1))) return -EINVAL;

@@ -7028,7 +7028,7 @@ char name[48];
 #define CIUKI_DRIVER_PACK_JOB_VERSION 1u
 #define CIUKI_DRIVER_PACK_INSTALL 1u
 #define CIUKI_DRIVER_PACK_REMOVE 2u
-#define CIUKI_DRIVER_PACK_MANIFEST_BYTES 108796u
+#define CIUKI_DRIVER_PACK_MANIFEST_BYTES 152572u
 #define CIUKI_DRIVER_PACK_SOURCE_BYTES 192u
 #define CIUKI_DRIVER_PACK_FILES 32u
 struct ciuki_driver_pack_job {
@@ -7059,7 +7059,7 @@ uint32_t manifest;
 uint32_t manifest_bytes;
 ```
 
-16: CIUKI_DRIVER_PACK_MANIFEST_BYTES
+16: exact versioned extent, at most CIUKI_DRIVER_PACK_MANIFEST_BYTES
 
 ```c
 uint32_t sources;

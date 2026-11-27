@@ -173,14 +173,17 @@ static int write_all(int fd,const void *bytes,size_t length)
     while(length) { if(fault("write")) return -1; ssize_t n=write(fd,p,length); if(n<=0) return -1; p+=n; length-=(size_t)n; }
     return 0;
 }
-static int write_file(const char *dir,const char *name,const void *bytes,size_t length)
+static int write_file_pair(const char *dir,const char *name,const void *bytes,size_t length,const void *tail,size_t extra)
 {
     char path[DP_PATH]; if(join(path,dir,name) || fault("create")) return -1;
     int fd=open(path,O_WRONLY|O_CREAT|O_EXCL|O_CLOEXEC,0600); if(fd<0) return -1;
-    int r=write_all(fd,bytes,length); if(!r && (fault("fsync") || fsync(fd))) r=-1;
+    int r=write_all(fd,bytes,length); if(!r) r=write_all(fd,tail,extra);
+    if(!r && (fault("fsync") || fsync(fd))) r=-1;
     if(close(fd)) r=-1;
     return r;
 }
+static int write_file(const char *dir,const char *name,const void *bytes,size_t length)
+{ return write_file_pair(dir,name,bytes,length,NULL,0); }
 static int copy_file(const char *source,const char *relative,const char *stage,const struct ndp_file *file)
 {
     int from=source_open(source,relative); if(from<0) return -1;
@@ -310,7 +313,8 @@ int dp_install(const struct dp_plan *plan,const char *root,const char *store,cha
     int r=-EIO;
     if(write_file(stage,"transaction.ndp",m,m->size)) goto rollback;
     for(unsigned i=0;i<m->file_count;i++) if(copy_file(root,plan->source[i],stage,&m->files[i])) goto rollback;
-    if(write_file(stage,"registry.ndp",m->parameters,m->parameter_count*sizeof(m->parameters[0])) ||
+    size_t head=ndp_registry_head_bytes(m),tail=m->parameter_count*sizeof(struct ndp_parameter)-head;
+    if(write_file_pair(stage,"registry.ndp",m->parameters,head,m->extra_parameters,tail) ||
        write_file(stage,"manifest.ndp",m,m->size)) goto rollback;
     struct read_context ctx={stage};
     if(fault("verify") || !ndp_verify(m,&m->device,reader,&ctx)) goto rollback;

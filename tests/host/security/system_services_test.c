@@ -69,8 +69,8 @@ static struct actor alice, bob, admin, guest, interim, systemp;
 static void identity(struct actor *a,const char *name,uint32_t uid,unsigned count,uint32_t g0,uint32_t g1)
 {
     a->t=make_process(proc_supervisor(),&a->p); a->name=name;
-    /* 128 KiB of anonymous memory for service data (NDP v2 is 108796 bytes). */
-    struct ciuki_mmap_args mapping={.size=sizeof(mapping),.length=128*1024,.prot=PROT_READ|PROT_WRITE,.flags=MAP_PRIVATE|MAP_ANONYMOUS,.fd=-1};
+    /* 256 KiB of anonymous memory for service data (NDP v3 is 152572 bytes). */
+    struct ciuki_mmap_args mapping={.size=sizeof(mapping),.length=256*1024,.prot=PROT_READ|PROT_WRITE,.flags=MAP_PRIVATE|MAP_ANONYMOUS,.fd=-1};
     a->data=(uint32_t)ua_mmap(a->p->memory,&mapping); CHECK(a->data>=CIUKI_MMAP_BASE && a->data<CIUKI_MMAP_LIMIT);
     struct ciuki_credential *c=&a->p->subject->credential;
     if(uid) { c->uid=uid; c->primary_gid=g0==544?545:g0; c->group_count=count; c->groups[0]=g0; c->groups[1]=count>1?g1:0; c->flags=1; }
@@ -686,7 +686,7 @@ static void test_driver_packs(void)
     CHECK(observed->version==1 && ndp_manifest_valid(observed));
     CHECK(!install(&admin,"/Program Files/pack",reason));
     CHECK(!kernel_read("C:/System/drivers/netpkg/manifest.ndp",observed,sizeof(*observed),&n) && n==sizeof(*observed));
-    CHECK(observed->version==2 && !strcmp(observed->name,"V2 replacement"));CHECK(!uninstall(&admin,reason));replay_cases+=2;
+    CHECK(observed->version==NDP_VERSION && !strcmp(observed->name,"V2 replacement"));CHECK(!uninstall(&admin,reason));replay_cases+=2;
     free(observed);free(manifest); manifest=0;
     printf("H16 driver pack transactions: %u durable cut/reopen/repeated-recovery cases, same-name and renamed updates, removal, exact previous/new values PASS\n",replay_cases);
     puts("H16 driver pack record: adapter validation, administrator check first (standard user/Guest EPERM), device observation, reason returned PASS");
@@ -1022,7 +1022,7 @@ static void test_driver_snapshots(void)
     /* Demand-fault the caller's complete upload mapping before measuring
      * kernel-owned request resources (including the maximum source list). */
     uint8_t zero_page[PAGE_SIZE]={0};
-    for(unsigned at=0;at<128*1024;at+=PAGE_SIZE) CHECK(!ua_write(systemp.p->memory,systemp.data+at,zero_page,PAGE_SIZE));
+    for(unsigned at=0;at<256*1024;at+=PAGE_SIZE) CHECK(!ua_write(systemp.p->memory,systemp.data+at,zero_page,PAGE_SIZE));
     unsigned base_pages=pages_used,base_heap=heap_blocks,base_contig=fs_host_contig_live;
     unsigned base_watches=snapshot_watch_refs();
     CHECK(snapshot_begin(&user,"/Program Files/pack",&opened)==-EPERM);

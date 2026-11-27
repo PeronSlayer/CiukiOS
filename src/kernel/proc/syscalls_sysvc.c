@@ -165,7 +165,7 @@ static int driver_snapshot(struct process *p,struct security_subject *service,st
             if(r.root || r.root_bytes || r.sources || r.source_bytes || r.manifest_bytes!=sizeof(device)) e=-EINVAL;
             else e=copy_from_user(&device,r.manifest,sizeof(device));
         } else if(!e) {
-            if((r.manifest_bytes!=sizeof(*m) && r.manifest_bytes!=NDP_V1_BYTES) ||
+            if(!ndp_manifest_extent(r.manifest_bytes) ||
                !r.source_bytes || r.source_bytes%192 || r.source_bytes>NDP_FILES*192 ||
                r.root_bytes<2 || r.root_bytes>sizeof(root)) e=-EINVAL;
             if(!e) { m=fs_contig_alloc(sizeof(*m));sources=fs_contig_alloc(r.source_bytes);if(!m || !sources) e=-ENOMEM; }
@@ -232,7 +232,7 @@ static int driver_pack(struct process *p, struct security_subject *s, struct tra
     struct sysvc_pack_ops ops = { &caller, pack_open, pack_present, pack_busy, pack_qualified };
     struct ndp_manifest *m = 0; char (*sources)[192] = 0;
     if (!e && r->action == CIUKI_DRIVER_PACK_INSTALL) {
-        if ((r->manifest_bytes != sizeof(*m) && r->manifest_bytes != NDP_V1_BYTES) || !r->source_bytes || r->source_bytes % CIUKI_DRIVER_PACK_SOURCE_BYTES ||
+        if (!ndp_manifest_extent(r->manifest_bytes) || !r->source_bytes || r->source_bytes % CIUKI_DRIVER_PACK_SOURCE_BYTES ||
             r->source_bytes > CIUKI_DRIVER_PACK_FILES * CIUKI_DRIVER_PACK_SOURCE_BYTES || r->root[0] != '/') e = -EINVAL;
         if (!e) { m = fs_contig_alloc(sizeof(*m)); sources = fs_contig_alloc(r->source_bytes); if (!m || !sources) e = -ENOMEM; }
         if (!e) { memset(m, 0, sizeof(*m)); e = copy_from_user(m, r->manifest, r->manifest_bytes); }

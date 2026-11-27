@@ -5,7 +5,8 @@
 #include "package.h"
 #include "../../../sdk/private/system_ansi.h"
 struct ndis_config_value {
-    uint8_t data[256];
+    /* Every accepted single-byte ACP record fits after UTF-16 conversion. */
+    uint8_t data[NDP_DATA*2];
     uint32_t type;
     uint16_t bytes;
 };

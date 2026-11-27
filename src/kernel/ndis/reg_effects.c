@@ -75,7 +75,7 @@ int ndp_reg_plan_valid(const struct ndp_reg_plan *p)
 }
 int ndp_reg_bind(struct ndp_manifest *m,const struct ndp_reg_ledger *l)
 {
-    if(!m || m->version!=2 || !ndp_manifest_valid(m) || !ndp_reg_ledger_valid(l)) return -EINVAL;
+    if(!m || m->version<2 || !ndp_manifest_valid(m) || !ndp_reg_ledger_valid(l)) return -EINVAL;
     for(unsigned i=0;i<l->count;i++) {
         int declared=0;
         for(unsigned j=0;j<m->effect_count;j++) {

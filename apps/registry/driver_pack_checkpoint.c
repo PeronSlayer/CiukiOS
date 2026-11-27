@@ -134,8 +134,8 @@ int rb_ndp_checkpoint_decode(const uint8_t *p,size_t bytes,struct rb_ndp_checkpo
        !rb_get32(p+20) || rb_get32(p+20)>3 || rb_get32(p+32)!=sizeof(struct ndp_reg_plan) ||
        rb_get32(p+36)!=NDJ_IDENTITY || rb_get32(p+40)!=NDJ_HIVE || !all_zero(p+44,20)) return -EILSEQ;
     uint32_t flags=rb_get32(p+16),count=rb_get32(p+20),next=rb_get32(p+24),old=rb_get32(p+28);
-    if((flags&NDS_NEXT)?(next!=NDP_V1_BYTES && next!=sizeof(struct ndp_manifest)):next!=0) return -EILSEQ;
-    if((flags&NDS_OLD)?(old!=NDP_V1_BYTES && old!=sizeof(struct ndp_manifest)):old!=0) return -EILSEQ;
+    if((flags&NDS_NEXT)?!ndp_manifest_extent(next):next!=0) return -EILSEQ;
+    if((flags&NDS_OLD)?!ndp_manifest_extent(old):old!=0) return -EILSEQ;
     size_t fixed=NDJ_HEADER+2*NDJ_IDENTITY+(size_t)next+old+sizeof(struct ndp_reg_plan)+count*NDJ_HIVE;
     if(fixed>bytes-NDJ_DIGEST) return -EILSEQ;
     for(unsigned i=0;i<2;i++) {
