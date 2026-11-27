@@ -51,6 +51,7 @@
 #include <drm/ttm/ttm_range_manager.h>
 #include "linuxdrm.h"
 #include "ciuki_radeon_kms.h"
+#include "front.h"
 
 struct radeon_kms_file {
     struct linuxdrm_file *lf;
@@ -950,7 +951,7 @@ int radeon_kms_unload(void)
 {
     int r;
     if (!dev.ld) return 0;
-    if (!list_empty(&dev.files)) return -EBUSY;
+    if (!list_empty(&dev.files) || radeon_kms_front_live()) return -EBUSY;
     r = linuxdrm_unbind(dev.ld);
     if (r) return r;
     memset(&dev, 0, sizeof(dev));

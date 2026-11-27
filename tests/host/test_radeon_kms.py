@@ -404,6 +404,8 @@ def native_ddx_objects(hdir, common, peers):
             "native_regions.c", "native_region16.c", "native_xvclip.c") else []
         flags = shared["server_flags"](32768) if is_server else ddx["flags"](32768, kms=True)
         includes = shared["server_includes"](False) if is_server else ddx["includes"](False, kms=True)
+        if source.name == "radeon_kms_ddx_libdrm_test.c":
+            includes = [*includes, "-I", PORT]
         try:
             run(["clang", *common, *exempt, "-ffp-contract=off", "-ffunction-sections", "-fdata-sections",
                  *flags, *includes, "-c", source, "-o", obj], capture_output=True, text=True)

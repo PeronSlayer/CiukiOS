@@ -2590,3 +2590,49 @@ requires backing-object lifetimes rather than a bare framebuffer address.
 requires stopped cache/cursor/mapping access on leave. These sources establish
 the ordering; the token API is CiukiOS platform glue, with no upstream algorithm
 or source-pin change.
+
+### 21.18 Continuation round 11: retained native front BO
+
+Before delegated fbdev publication, provide a private front-buffer lease in
+the KMS module. Acquire through the native DDX primary file only while it is
+master, using the real framebuffer ID and active CRTC. Retain the framebuffer
+lookup reference and an additional Radeon VRAM pin; never create a synthetic
+front object. Validate single-plane linear packed RGB, geometry, BO extent,
+visible VRAM containment and the TTM I/O mapping's physical/cache request.
+The returned immutable descriptor has a nonreused token, framebuffer/CRTC
+identity, geometry, format, physical interval and TTM cache request. It is metadata,
+not permission for an unguarded CPU mapping. Failed acquisition leaves output
+unchanged. An outstanding lease prevents its file close and module unload.
+
+CPU access is a synchronous callback, with no callback/context retained.
+Revalidate the descriptor, file/master, active CRTC and BO placement, try the
+BO reservation without waiting, and refuse while any reader or writer fence
+is unsignaled. Map through TTM, verify its physical interval and cache request,
+run the callback under the reservation, then unmap and release it on success
+or callback error. Refuse reentrant access/release and native transport
+mutation while this callback runs. This preserves implicit synchronization
+without adding a completion wait per frame. Dropping master or changing the
+CRTC invalidates access immediately but leaves the pin retained for explicit
+retirement. Release removes only this service's pin and framebuffer reference,
+including after master loss. Owner-initiated loss first requires the existing
+owner's stopped-DMA/fence-completion policy; framebuffer/BO destruction remains
+upstream TTM work. A terminal layer BUG/hung operation retains the lease and
+module for this boot, as it retains every other module resource.
+
+This is the real-BO lifetime prerequisite, not fbdev publication or a native
+activation worker. The worker must retain its module/binding, open and retain
+the contained registry view, serialize publication/access/withdrawal against
+quarantine and all display jobs, and retire that view before releasing the BO
+lease and stopping the aperture. A successful component lease must not enable
+`kms_provider` in today's UMS Probe or reopen the aperture transaction.
+The descriptor's `ttm_caching` deliberately records TTM's request, not an
+attestation of the applied PTE/MTRR type. The existing platform may strengthen
+WC to UC; the owner `io_map` seam discards that result. Delegated publication
+still needs an authoritative applied-type query before creating any alias.
+
+Research: Linux 6.1 [KMS framebuffer lifetimes](https://docs.kernel.org/6.1/gpu/drm-kms.html)
+and [reservation synchronization](https://docs.kernel.org/6.1/driver-api/dma-buf.html),
+compared with the exact retained v6.1.100 `drm_framebuffer_lookup`,
+`radeon_bo_pin/unpin`, `radeon_ttm_io_mem_reserve` and legacy/ATOM CRTC base
+updates. Use upstream TTM mapping and pinning; the lease/access protocol is
+CiukiOS platform glue. No register algorithm or upstream source changes.

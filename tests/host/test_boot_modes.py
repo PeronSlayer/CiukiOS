@@ -569,10 +569,16 @@ int main(void)
     reservation.end=g_boot.fb_phys+SIZE;
     CHECK(!fbdev_init());console_set_quiet(false);CHECK(console_init_lfb());
     console_display_owned(true);memset(fake_lfb,0x5a,SIZE);memcpy(saved,fake_lfb,SIZE);
+    for(unsigned i=0;i<64;i++)console_write("early history\n",14);
+    CHECK(!memcmp(saved,fake_lfb,SIZE) && hist_count==32 && hist_capacity==32 && !drawing);
+    /* Match main.c's boot-buffer reservation before expecting full history.
+     * The early fallback must preserve desktop ownership too. */
+    CHECK(!console_history_reserve() && hist_capacity==HIST_LINES && hist_count==32);
     for(unsigned i=0;i<5000;i++)console_write("a verbose USB/CPU record wraps and scrolls history\n",49);
     CHECK(!memcmp(saved,fake_lfb,SIZE) && hist_count==HIST_LINES && !drawing);
     /* Panic takes ownership explicitly and paints again. */
     console_reclaim();console_write("a",1);CHECK(memcmp(saved,fake_lfb,SIZE));
+    kpages_free(hist,HIST_LINES*sizeof(*hist));
     free(fake_lfb);free(saved);return failures ? 1 : 0;
 }
 ''')

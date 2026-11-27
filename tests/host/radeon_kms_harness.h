@@ -34,6 +34,9 @@ struct rk_reloc { unsigned int handle, read_domains, write_domain, flags; };
 int rk_display_master(struct radeon_kms_file *f, int set);
 int rk_ddx_transport(void);
 int rk_ddx_libdrm(void);
+/* Front-BO fault/proof probes on the real object: pin count, tiling,
+ * reservation, unsignaled read/write fence, visibility and CPU flags. */
+int rk_front_probe(unsigned int framebuffer, int operation);
 int rk_ddx_queue_event(unsigned int type);
 int rk_pid_probe_alloc(void);
 int rk_display_disable(struct radeon_kms_file *f);

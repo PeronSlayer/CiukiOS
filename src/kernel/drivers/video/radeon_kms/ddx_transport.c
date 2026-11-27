@@ -50,6 +50,7 @@ static int copy_write(void *ctx, linuxdrm_u64 address, const void *src, unsigned
 
 int radeon_kms_ddx_open(unsigned int pid, unsigned int generation)
 {
+    if (radeon_kms_front_accessing()) return -16;
     struct linuxdrm_device *dev = radeon_kms_layer_device();
     struct linuxdrm_stats stats;
     if (!dev || !generation) return -19;
@@ -73,6 +74,7 @@ int radeon_kms_ddx_close(int fd)
 {
     struct linuxdrm_file *file = file_of(fd);
     if (!file) return -9;
+    if (radeon_kms_front_accessing() || radeon_kms_front_file_busy(file)) return -16;
     for (unsigned int i = 0; i < DDX_MAPS; i++)
         if (maps[i].file == file && maps[i].view.pixels) return -16;
     int e = linuxdrm_close(file);
@@ -88,6 +90,7 @@ int radeon_kms_ddx_ioctl(int fd, unsigned long command, void *argument)
 {
     struct linuxdrm_file *file = file_of(fd);
     if (!file) return -9;
+    if (radeon_kms_front_accessing()) return -16;
     if (command > 0xffffffffUL) return -22;
     unsigned int bytes = _IOC_SIZE(command), slot = DDX_MAPS;
     if (bytes && !argument) return -22;
@@ -149,6 +152,7 @@ static void *map_view(int fd, unsigned int handle, unsigned long long offset, si
     *error = file ? -22 : -9;
     if (lease) *lease = 0;
     if (!file || !bytes) return NULL;
+    if (radeon_kms_front_accessing()) { *error = -16; return NULL; }
     if (lease && map_serial == 0xffffffffU) { *error = -28; return NULL; }
     for (unsigned int i = 0; i < DDX_MAPS; i++) {
         if (maps[i].file != file || maps[i].offset != offset || maps[i].bytes != bytes || maps[i].closed) continue;
@@ -190,6 +194,7 @@ void *radeon_kms_ddx_map_bo(int fd, unsigned int handle, unsigned long long offs
 }
 static int unmap_view(unsigned int index)
 {
+    if (radeon_kms_front_accessing()) return -16;
     struct linuxdrm_device *dev = radeon_kms_layer_device();
     if (!dev || linuxdrm_quarantined(dev)) return -5;
     linuxdrm_bo_vunmap(maps[index].file, &maps[index].view);
@@ -221,4 +226,22 @@ int radeon_kms_ddx_end(unsigned int generation)
     for (unsigned int i = 0; i < DDX_FILES; i++) if (files[i].file) return -16;
     current_generation = 0;
     return 0;
+}
+
+int radeon_kms_ddx_front_acquire(int fd, unsigned int fb, unsigned int crtc,
+                                struct radeon_kms_front *out)
+{
+    struct linuxdrm_file *file = file_of(fd);
+    return file ? radeon_kms_front_acquire_file(file, fb, crtc, out) : -9;
+}
+int radeon_kms_ddx_front_access(int fd, const struct radeon_kms_front *info,
+                               radeon_kms_front_access_fn fn, void *ctx)
+{
+    struct linuxdrm_file *file = file_of(fd);
+    return file ? radeon_kms_front_access_file(file, info, fn, ctx) : -9;
+}
+int radeon_kms_ddx_front_release(int fd, const struct radeon_kms_front *info)
+{
+    struct linuxdrm_file *file = file_of(fd);
+    return file ? radeon_kms_front_release_file(file, info) : -9;
 }

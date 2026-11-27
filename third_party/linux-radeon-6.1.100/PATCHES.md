@@ -371,3 +371,26 @@ after unwind.
 there are fewer than two power states and no DPM method. It verifies those
 preconditions rather than trapping valid DPMS callbacks. It does not add
 or implement a new clock-management policy.
+
+### Round 13 continuation: native front-buffer retention
+
+`src/kernel/drivers/video/radeon_kms/front.c` is new platform glue, compiled
+with the staged module. It uses the original DRM framebuffer lookup/put,
+Radeon BO pin/unpin, TTM kmap/kunmap and reservation/fence services. Native
+primary-file wrappers retain a real active CRTC framebuffer and its visible
+linear VRAM BO, verify TTM physical/cache-request metadata, and provide
+synchronous CPU access under the BO reservation. Unsignaled readers/writers
+refuse access without a completion wait. Callback pointers are never retained.
+File close/module unload refuse retained front leases; explicit retirement
+releases only the extra BO pin and framebuffer reference. A full CPU memory
+barrier precedes unmapping/releasing the reservation, since the shared layer's
+`wmb` is only a compiler barrier. This is lifetime glue, not chip programming,
+a new scanout allocator, or an operational native fbdev/DDX activation worker.
+The source locally suppresses the existing upstream TTM header's signedness
+warning around those includes, as the host Linux-side harness already does;
+the new glue itself keeps strict warnings and the existing sanitizer profile.
+No original upstream file or source pin changes.
+The private descriptor names the TTM cache request explicitly; the existing
+owner mapping seam may strengthen WC to UC without reporting that result.
+An authoritative applied-type query remains required before delegated fbdev
+publication creates any CPU alias. This service creates no persistent alias.

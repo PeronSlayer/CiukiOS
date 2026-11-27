@@ -25,6 +25,63 @@
 #include "ddx_transport.h"
 #include <drm/drm_file.h>
 #include <drm/drm_auth.h>
+#include <drm/drm_framebuffer.h>
+
+struct front_probe_fence { struct dma_fence base; spinlock_t lock; };
+static struct dma_fence *front_fence;
+static u64 saved_visible;
+static const char *front_fence_name(struct dma_fence *f) { (void)f; return "front-probe"; }
+static void front_fence_free(struct dma_fence *f) { kfree(container_of(f, struct front_probe_fence, base)); }
+static const struct dma_fence_ops front_fence_ops = {.get_driver_name = front_fence_name,
+    .get_timeline_name = front_fence_name, .release = front_fence_free};
+static int front_probe(void *argument)
+{
+    unsigned int *q = argument;
+    struct drm_device *d = linuxdrm_drm_device(radeon_kms_layer_device());
+    struct drm_framebuffer *fb = drm_framebuffer_lookup(d, NULL, q[0]);
+    if (!fb || !fb->obj[0]) { if (fb) drm_framebuffer_put(fb); return -ENOENT; }
+    struct radeon_bo *bo = gem_to_radeon_bo(fb->obj[0]);
+    int e = 0;
+    switch (q[1]) {
+    case 0: e = (int)bo->tbo.pin_count; break;
+    case 1: bo->tiling_flags = RADEON_TILING_MACRO; break;
+    case 2: bo->tiling_flags = 0; break;
+    case 3: e = ttm_bo_reserve(&bo->tbo, false, true, NULL); break;
+    case 4: ttm_bo_unreserve(&bo->tbo); break;
+    case 5: case 6: {
+        if (front_fence) { e = -EBUSY; break; }
+        struct front_probe_fence *f = kzalloc(sizeof(*f), GFP_KERNEL);
+        if (!f) { e = -ENOMEM; break; }
+        spin_lock_init(&f->lock);
+        dma_fence_init(&f->base, &front_fence_ops, &f->lock, dma_fence_context_alloc(1), 1);
+        e = ttm_bo_reserve(&bo->tbo, false, true, NULL);
+        if (!e) {
+            e = dma_resv_reserve_fences(bo->tbo.base.resv, 1);
+            if (!e) dma_resv_add_fence(bo->tbo.base.resv, &f->base,
+                q[1] == 5 ? DMA_RESV_USAGE_READ : DMA_RESV_USAGE_WRITE);
+            ttm_bo_unreserve(&bo->tbo);
+        }
+        if (e) dma_fence_put(&f->base);
+        else front_fence = &f->base;
+        break;
+    }
+    case 7:
+        if (!front_fence) { e = -EINVAL; break; }
+        dma_fence_signal(front_fence); dma_fence_put(front_fence); front_fence = NULL; break;
+    case 8:
+        saved_visible = bo->rdev->mc.visible_vram_size;
+        bo->rdev->mc.visible_vram_size = ((u64)bo->tbo.resource->start << PAGE_SHIFT) + bo->tbo.base.size - 1;
+        break;
+    case 9: bo->rdev->mc.visible_vram_size = saved_visible; break;
+    case 10: bo->flags |= RADEON_GEM_NO_CPU_ACCESS; break;
+    case 11: bo->flags &= ~RADEON_GEM_NO_CPU_ACCESS; break;
+    default: e = -EINVAL;
+    }
+    drm_framebuffer_put(fb);
+    return e;
+}
+int rk_front_probe(unsigned int fb, int operation)
+{ unsigned int q[] = {fb, (unsigned int)operation}; return linuxdrm_call(front_probe, q); }
 
 static int queue_native_event(void *arg)
 {
