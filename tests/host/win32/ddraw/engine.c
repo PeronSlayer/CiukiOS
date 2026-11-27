@@ -3183,6 +3183,7 @@ struct provider_fake {
   unsigned width,height;
   uint8_t pixels[320 * 240 * 4];
   struct provider_fake *root;
+  struct dd_provider_budget budget;
 };
 static void pb_destroy(struct provider_fake *);
 static unsigned pv_bridge;
@@ -3205,12 +3206,14 @@ static struct provider_fake *pv_checked(void *v, unsigned kind) {
   assert(p && p->magic == 0xc10c1u && p->kind == kind);
   return p;
 }
-static DDRESULT API pv_open(uintptr_t driver, uint32_t modern, void **out) {
+static DDRESULT API pv_open(uintptr_t driver, uint32_t modern, const struct dd_provider_budget *budget, void **out) {
   assert(driver == 0 && modern <= 1);
+  assert(budget && budget->account && budget->context);
   *out = 0;
   if (pv_fail == 1) return DDERR_OUTOFMEMORY;
   struct provider_fake *p = calloc(1, sizeof(*p)); assert(p);
   p->vt = pb_root_vt; p->refs = 1; p->magic = 0xc10c1u; p->kind = 1; pv_live++; pv_roots++;
+  p->budget = *budget;
   *out = p;
   return 0;
 }
@@ -3304,6 +3307,15 @@ static const struct dd_provider_ops *API pv_get(uint32_t version, uint32_t size)
   pv_get_version++;
   return &pv_ops;
 }
+static int32_t API pv_drawable(void *root, void *front, void *back) {
+  (void)root; (void)front; (void)back; return 1;
+}
+static int32_t API pv_flip(void *root, void *front, void *back, uint32_t interval) {
+  (void)root; (void)front; (void)back; (void)interval; return 1;
+}
+static int32_t API pv_window(void *root, void *source, uintptr_t window, const int32_t *dest, const int32_t *src) {
+  (void)root; (void)source; (void)window; (void)dest; (void)src; return 1;
+}
 static void *pv_proc(const char *name) {
   assert(!strcmp(name, "ciuki_ddraw_provider")); return pv_get;
 }
@@ -3313,7 +3325,7 @@ static DDRESULT pv_view(DD *root, DD *source, void **out) {
 static void pv_setup(void) {
   pv_ops = (struct dd_provider_ops){DD_PROVIDER_VERSION, sizeof(pv_ops), pv_open, pv_release,
       pv_display, pv_create_surface, pv_create_palette, pv_create_clipper, pv_transfer,
-      pv_attach, pv_bind, pv_query, pv_activate, pv_keys, pv_bound_texture};
+      pv_attach, pv_bind, pv_query, pv_activate, pv_keys, pv_bound_texture, pv_drawable, pv_flip, pv_window};
   dd_wine_proc = pv_proc;
 }
 static void provider_resources(void) {
@@ -3399,6 +3411,37 @@ static void provider_resources(void) {
   RELEASE(modern);
   assert(pv_view(legacy,s,&v) == 0 && v);
   RELEASE(legacy); RELEASE(s); assert(!pv_live); exit_clean();
+  /* Both public available-memory APIs share the private/staging budget.
+   * The strict provider supplies independent reservations, including values
+   * too large for DWORD, and cannot make the counters wrap. */
+  a = device(); s = surface(a,13,9,32,DDSCAPS_SYSTEMMEMORY|DDSCAPS_OFFSCREENPLAIN);
+  assert(pv_view(a,s,&v)==0);
+  struct provider_fake *root=((struct dd_device *)a->owner)->provider_root;
+  struct dd_provider_budget budget=root->budget;
+  assert(!budget.account(budget.context,DD_PROVIDER_VIDEO,4096,1));
+  assert(!budget.account(budget.context,DD_PROVIDER_SYSMEM,2048,1));
+  assert(dd_private_bytes==6144);
+  DWORD mc=DDSCAPS_TEXTURE,total=0,free_bytes=0;
+  assert(METHOD(a,23,DDRESULT (*)(DD *,const DWORD *,DWORD *,DWORD *))(a,&mc,&total,&free_bytes)==0);
+  assert(total==dd_budget && free_bytes==dd_budget-dd_bytes-6144);
+  assert(budget.account(budget.context,DD_PROVIDER_VIDEO,UINT64_MAX,1)==DDERR_OUTOFVIDEOMEMORY);
+  assert(budget.account(budget.context,DD_PROVIDER_VIDEO,4097,0)==DDERR_INVALIDPARAMS);
+  assert(dd_private_bytes==6144);
+  DWORD saved_budget=dd_budget;
+  dd_budget=dd_bytes+6144;
+  dd_provider_written(s->owner);
+  DDDESC2 lock={.old.size=sizeof(lock)};
+  unsigned downloads=pv_downloads;
+  assert(LOCK(s,0,&lock.old,DDLOCK_READONLY)==DDERR_OUTOFVIDEOMEMORY && pv_downloads==downloads);
+  assert(dd_storage_available()==0 && dd_private_bytes==6144);
+  dd_budget--; assert(dd_storage_available()==0); /* no unsigned wrap after a mode change */
+  dd_budget=saved_budget;
+  assert(LOCK(s,0,&lock.old,DDLOCK_READONLY)==0 && UNLOCK(s,0)==0);
+  assert(dd_private_bytes==6144);
+  assert(!budget.account(budget.context,DD_PROVIDER_VIDEO,4096,0));
+  assert(!budget.account(budget.context,DD_PROVIDER_SYSMEM,2048,0));
+  assert(!dd_private_bytes);
+  RELEASE(s); RELEASE(a); assert(!pv_live); exit_clean();
   dd_wine_proc = saved;
   puts("PASS private provider resources: rollback, formats, identity, cross-root clippers, busy and content synchronization");
 }

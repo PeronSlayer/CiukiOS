@@ -207,6 +207,8 @@ DDRESULT API dd_blt(DD *c, const RECT *dest, DD *source, const RECT *src,
     return DDERR_INVALIDPARAMS;
   if ((flags & (DDBLT_KEYSRC | DDBLT_KEYSRCOVERRIDE)) && !s)
     return DDERR_INVALIDPARAMS;
+  DDRESULT gpu = dd_provider_window(d,dest,s,src,flags);
+  if (gpu != 1) return gpu;
   DDRESULT r = dd_surface_ready(d, flags, DDBLT_WAIT);
   if (r)
     return r;

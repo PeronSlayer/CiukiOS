@@ -435,6 +435,23 @@ void d3d_native_application_readback(int begin) {
             (unsigned long long)(attachment_read_bytes-before_bytes),(unsigned long long)attachment_write_bytes);
     }
 }
+/* Last-device release preserves the window target before its drawable dies.
+ * This scope measures that single lifecycle transfer after all per-frame
+ * zero-transfer gates; it cannot permit attachment access during a frame. */
+void d3d_native_public_teardown(int begin) {
+    static uint64_t before_read,before_write;
+    if (begin) {
+        assert(!attachment_access && !attachment_front_update);
+        attachment_access=1; before_read=attachment_read_bytes; before_write=attachment_write_bytes;
+    } else {
+        assert(attachment_access==1); attachment_access=0;
+        uint64_t read=attachment_read_bytes-before_read,write=attachment_write_bytes-before_write;
+        assert(read && read <= (uint64_t)d3d_mode_w*d3d_mode_h*4*4);
+        assert(write <= (uint64_t)d3d_mode_w*d3d_mode_h*4*4);
+        printf("PASS public window drawable teardown: read=%llu write=%llu bytes, outside per-frame cost gate\n",
+            (unsigned long long)read,(unsigned long long)write);
+    }
+}
 void d3d_native_surface_close(int hardware) {
     extern int d3d_formats_only, d3d_gl_refused, d3d_windowed, d3d_ddraw_first, d3d_backport_mode, d3d_provider_resources;
     /* fx-d3dsav: with the GL provider refused no GPU client may ever open.

@@ -30,6 +30,21 @@ const DDGUID dd_color_iid = {
 const struct dd_backend *dd_backend = &dd_native_backend;
 struct dd_device *dd_devices;
 DWORD dd_bytes, dd_budget;
+uint64_t dd_private_bytes, dd_storage_peak;
+DWORD dd_storage_available(void) {
+  uint64_t used = (uint64_t)dd_bytes + dd_private_bytes;
+  return used < dd_budget ? dd_budget - used : 0;
+}
+BOOL dd_storage_reserve(uint64_t bytes) {
+  if (bytes > dd_storage_available()) return 0;
+  dd_private_bytes += bytes;
+  uint64_t used = (uint64_t)dd_bytes + dd_private_bytes;
+  if (used > dd_storage_peak) dd_storage_peak = used;
+  return 1;
+}
+void dd_storage_return(uint64_t bytes) {
+  dd_private_bytes -= bytes;
+}
 static struct dd_object *objects;
 static volatile DWORD lock_owner;
 static DWORD lock_depth;

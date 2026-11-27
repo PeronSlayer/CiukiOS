@@ -7,11 +7,29 @@
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
+#include <stdint.h>
 #define DD_PROVIDER_API WINAPI
 #include "../../../../sdk/win32/ddraw/provider.h"
 extern const struct dd_provider_ops *WINAPI ddraw_native_ciuki_ddraw_provider(uint32_t, uint32_t);
 extern unsigned d3d_display_changes;
+extern size_t d3d_calloc_fail_size;
+extern unsigned d3d_calloc_failures;
 #define OK(x) do { HRESULT r = (x); if (FAILED(r)) fprintf(stderr, "%s: %#x at %d\n", #x, (unsigned)r, __LINE__); assert(SUCCEEDED(r)); } while (0)
+static uint64_t charged[2], peak, limit = UINT64_MAX;
+static int32_t WINAPI account(void *context, uint32_t kind, uint64_t bytes, uint32_t reserve)
+{
+    assert(context == charged && kind >= 1 && kind <= 2);
+    uint64_t used = charged[0] + charged[1];
+    if (reserve) {
+        if (used > limit || bytes > limit - used) return DDERR_OUTOFVIDEOMEMORY;
+        charged[kind - 1] += bytes;
+        if (used + bytes > peak) peak = used + bytes;
+    } else {
+        assert(charged[kind - 1] >= bytes);
+        charged[kind - 1] -= bytes;
+    }
+    return S_OK;
+}
 void provider_resources(void)
 {
     const struct dd_provider_ops *ops;
@@ -28,7 +46,8 @@ void provider_resources(void)
     assert(!ddraw_native_ciuki_ddraw_provider(DD_PROVIDER_VERSION, sizeof(*ops) - 1));
     ops = ddraw_native_ciuki_ddraw_provider(DD_PROVIDER_VERSION, sizeof(*ops));
     assert(ops && ops->version == DD_PROVIDER_VERSION && ops->size == sizeof(*ops));
-    OK(ops->open(0, 1, &root)); assert(root);
+    const struct dd_provider_budget budget = {charged, account};
+    OK(ops->open(0, 1, &budget, &root)); assert(root);
     OK(ops->display(root, &display));
     OK(ops->query(root, &IID_IDirect3D7, &alias)); assert(alias); ops->release(alias);
     OK(ops->surface(root, &desc, &view)); assert(view);
@@ -71,5 +90,106 @@ void provider_resources(void)
     for (unsigned y = 0; y < 9; ++y) assert(!memcmp(source + y * 60, result + y * 64, 13));
     ops->release(view);
     assert(d3d_display_changes == baseline);
+    assert(!charged[0] && !charged[1] && peak);
+    /* Refuse an actual private allocation before it consumes storage, then
+     * retry on the same root. Failure may not leave an unowned reservation. */
+    OK(ops->open(0, 1, &budget, &root));
+    OK(ops->display(root, &display));
+    limit = 0; view = (void *)1;
+    HRESULT hr = ops->surface(root, &desc, &view);
+    if (SUCCEEDED(hr)) {
+        assert(FAILED(ops->transfer(view, DD_PROVIDER_UPLOAD, source, 60, 13, 9)));
+        ops->release(view);
+    } else assert(!view);
+    assert(!charged[0] && !charged[1]);
+    limit = UINT64_MAX;
+    OK(ops->surface(root, &desc, &view));
+    OK(ops->transfer(view, DD_PROVIDER_UPLOAD, source, 60, 13, 9));
+    assert(charged[1]);
+    uint64_t padded = charged[1];
+    ops->release(view);
+    assert(!charged[0] && !charged[1]);
+    OK(ops->surface(root, &desc, &view));
+    unsigned failures = d3d_calloc_failures;
+    d3d_calloc_fail_size = padded;
+    assert(FAILED(ops->transfer(view, DD_PROVIDER_UPLOAD, source, 60, 13, 9)));
+    assert(d3d_calloc_failures == failures + 1 && !d3d_calloc_fail_size);
+    /* Wine may keep successfully prepared helper resources on a failed
+     * map. Releasing the candidate must also return the failed allocation's
+     * reservation, which has no heap pointer for cleanup to discover. */
+    ops->release(view);
+    assert(!charged[0] && !charged[1]);
+    OK(ops->surface(root, &desc, &view));
+    OK(ops->transfer(view, DD_PROVIDER_UPLOAD, source, 60, 13, 9));
+    ops->release(view); ops->release(root);
+    assert(!charged[0] && !charged[1]);
+    printf("Wine private resource accounting: peak=%llu balance=0, admission refusal/retry passed\n", (unsigned long long)peak);
     puts("PASS Wine private provider: version/size, pitched RGB/indexed transfers, palette/clipper, parent-first release, no display changes");
+}
+
+/* Use upstream SDK types as the caps-layout oracle for the authored bridge. */
+struct format_list { unsigned count; DDPIXELFORMAT formats[32]; };
+static HRESULT CALLBACK format7(DDPIXELFORMAT *pf, void *context)
+{
+    struct format_list *list = context;
+    assert(dd_provider_rgb_supported(pf->dwFlags, pf->dwRGBBitCount,
+            pf->dwRBitMask, pf->dwGBitMask, pf->dwBBitMask, pf->dwRGBAlphaBitMask));
+    assert(list->count < 32);
+    list->formats[list->count++] = *pf;
+    return DDENUMRET_OK;
+}
+static HRESULT CALLBACK format1(DDSURFACEDESC *d, void *context)
+{
+    assert(d->dwFlags == (DDSD_CAPS | DDSD_PIXELFORMAT) && d->ddsCaps.dwCaps == DDSCAPS_TEXTURE);
+    return format7(&d->ddpfPixelFormat, context);
+}
+void provider_format_contract(void *object, unsigned version, void (*create)(void *, const void *), void *context)
+{
+    D3DDEVICEDESC7 modern = {0};
+    D3DDEVICEDESC old = {.dwSize = sizeof(old)}, hel = {.dwSize = sizeof(hel)};
+    D3DPRIMCAPS line, triangle;
+    DWORD operations;
+    struct format_list list = {0};
+    if (version == 7) {
+        IDirect3DDevice7 *d = object;
+        OK(IDirect3DDevice7_GetCaps(d, &modern));
+        OK(IDirect3DDevice7_EnumTextureFormats(d, format7, &list));
+        line = modern.dpcLineCaps; triangle = modern.dpcTriCaps; operations = modern.dwTextureOpCaps;
+    } else {
+        if (version == 1) {
+            OK(IDirect3DDevice_GetCaps((IDirect3DDevice *)object, &old, &hel));
+            OK(IDirect3DDevice_EnumTextureFormats((IDirect3DDevice *)object, format1, &list));
+        } else if (version == 2) {
+            OK(IDirect3DDevice2_GetCaps((IDirect3DDevice2 *)object, &old, &hel));
+            OK(IDirect3DDevice2_EnumTextureFormats((IDirect3DDevice2 *)object, format1, &list));
+        } else {
+            OK(IDirect3DDevice3_GetCaps((IDirect3DDevice3 *)object, &old, &hel));
+            OK(IDirect3DDevice3_EnumTextureFormats((IDirect3DDevice3 *)object, format7, &list));
+        }
+        line = old.dpcLineCaps; triangle = old.dpcTriCaps; operations = old.dwTextureOpCaps;
+    }
+    assert(list.count && !(line.dwTextureCaps & D3DPTEXTURECAPS_CUBEMAP));
+    const DWORD mip = D3DPTFILTERCAPS_MIPNEAREST | D3DPTFILTERCAPS_MIPLINEAR
+            | D3DPTFILTERCAPS_LINEARMIPNEAREST | D3DPTFILTERCAPS_LINEARMIPLINEAR
+            | D3DPTFILTERCAPS_MIPFPOINT | D3DPTFILTERCAPS_MIPFLINEAR;
+    assert(!(line.dwTextureFilterCaps & mip) && !(triangle.dwTextureFilterCaps & mip));
+    assert(!(operations & (D3DTEXOPCAPS_BUMPENVMAP | D3DTEXOPCAPS_BUMPENVMAPLUMINANCE)));
+    for (unsigned i=0; i<list.count; ++i) create(context, &list.formats[i]);
+    printf("PASS public D3D%u caps/formats: %u created layouts, no unsupported mip/cube/bump claims\n", version, list.count);
+}
+static HRESULT CALLBACK depth_format(DDPIXELFORMAT *pf, void *context)
+{
+    struct format_list *list = context;
+    assert((pf->dwFlags & DDPF_ZBUFFER) && list->count < 32);
+    list->formats[list->count++] = *pf;
+    return DDENUMRET_OK;
+}
+void provider_depth_contract(void *object, unsigned version, void (*create)(void *, const void *), void *context)
+{
+    struct format_list list = {0};
+    if (version == 7) OK(IDirect3D7_EnumZBufferFormats((IDirect3D7 *)object,&IID_IDirect3DHALDevice,depth_format,&list));
+    else OK(IDirect3D3_EnumZBufferFormats((IDirect3D3 *)object,&IID_IDirect3DHALDevice,depth_format,&list));
+    assert(list.count);
+    for (unsigned i=0;i<list.count;i++) create(context,&list.formats[i]);
+    printf("PASS public D3D%u depth formats: %u created and imported layouts\n",version,list.count);
 }

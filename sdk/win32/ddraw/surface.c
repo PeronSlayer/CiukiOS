@@ -55,7 +55,7 @@ static void init_surface(struct dd_surface *s, struct dd_device *d,
 }
 static DDRESULT allocate_pixels(struct dd_surface *s) {
   DWORD size = s->dib.size;
-  if (dd_bytes > dd_budget || size > dd_budget - dd_bytes)
+  if (size > dd_storage_available())
     return DDERR_OUTOFVIDEOMEMORY;
   s->allocation = dd_alloc(size);
   if (!s->allocation)
@@ -64,6 +64,8 @@ static DDRESULT allocate_pixels(struct dd_surface *s) {
   s->allocation_bytes = size;
   s->charge = size;
   dd_bytes += size;
+  if ((uint64_t)dd_bytes + dd_private_bytes > dd_storage_peak)
+    dd_storage_peak = (uint64_t)dd_bytes + dd_private_bytes;
   return 0;
 }
 DDRESULT dd_create_surface(DD *c, const DDDESC *desc, DD **out, void *outer) {
@@ -79,6 +81,12 @@ DDRESULT dd_create_surface(DD *c, const DDDESC *desc, DD **out, void *outer) {
   struct dd_device *d = c->owner;
   dd_sync(d);
   DWORD caps = desc->caps;
+  /* Extended storage layouts must not silently become a one-level DIB. */
+  if ((desc->flags & 0x20000u) ||
+      (c->generation >= 4 && (((const DDDESC2 *)desc)->caps2 ||
+                            ((const DDDESC2 *)desc)->caps3 ||
+                            ((const DDDESC2 *)desc)->caps4)))
+    return DDERR_INVALIDCAPS;
   if (caps & DDSCAPS_OVERLAY)
     return DDERR_NOOVERLAYHW;
   /* fx-wormsrun: DDSCAPS_3DDEVICE only says the surface may become a
@@ -111,6 +119,10 @@ DDRESULT dd_create_surface(DD *c, const DDDESC *desc, DD **out, void *outer) {
         (pf->bits == 32 && (pf->green == 0xffffffu || pf->green == 0xffffff00u || pf->green == 0xffffffffu)));
     if (!(desc->flags & DDSD_PIXELFORMAT) || !valid) return DDERR_INVALIDPIXELFORMAT;
   } else if ((desc->flags & DDSD_PIXELFORMAT) && (desc->pixel.flags & 0x4400u))
+    return DDERR_INVALIDPIXELFORMAT;
+  if ((caps & DDSCAPS_TEXTURE) && (desc->flags & DDSD_PIXELFORMAT) &&
+      !dd_provider_rgb_supported(desc->pixel.flags, desc->pixel.bits,
+          desc->pixel.red, desc->pixel.green, desc->pixel.blue, desc->pixel.alpha))
     return DDERR_INVALIDPIXELFORMAT;
   /* A plain 3D render target (3DDEVICE without OFFSCREENPLAIN) is an
    * off-screen surface too (Wine: WINED3D_BIND_RENDER_TARGET storage). */
@@ -1280,6 +1292,10 @@ static DDRESULT API flip(DD *c, DD *target, DWORD flags) {
       !((flags & DDFLIP_WAIT) || (c->generation == 7 && !(flags & DDFLIP_DONOTWAIT))))
     return DDERR_WASSTILLDRAWING;
   dd_present_settle(s->device);
+  DWORD gpu_flags = flags;
+  if (c->generation == 7 && !(flags & DDFLIP_DONOTWAIT)) gpu_flags |= DDFLIP_WAIT;
+  DDRESULT gpu = dd_provider_flip(s,target,gpu_flags,interval);
+  if (gpu != 1) return gpu;
   DDRESULT r = dd_surface_ready(s, flags, DDFLIP_WAIT);
   if (r)
     return r;

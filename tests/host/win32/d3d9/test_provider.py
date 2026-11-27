@@ -49,6 +49,22 @@ class ProviderTests(unittest.TestCase):
     def test_actual_wine_public_bridge_under_address_sanitizer(self):
         self.run_public(True)
 
+    def run_presentation(self, sanitize):
+        for color in (32, 16):
+            binary = build.build_runner(sanitize=sanitize, driver='savage', color=color)
+            for options in ([], ['--windowed'], ['--mode=640x480']):
+                with self.subTest(color=color, options=options):
+                    run = subprocess.run([str(binary), '7', '--public-present', *options],
+                                         env=dict(os.environ), text=True, capture_output=True, timeout=120)
+                    self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+                    self.assertIn('PASS public Wine presentation:', run.stdout)
+
+    def test_actual_public_presentation_and_costs(self):
+        self.run_presentation('undefined')
+
+    def test_actual_public_presentation_under_address_sanitizer(self):
+        self.run_presentation(True)
+
     def run_resources(self, sanitize):
         binary = build.build_runner(sanitize=sanitize, driver='savage')
         run = subprocess.run([str(binary), '7', '--provider-resources'],

@@ -310,7 +310,7 @@ static DDRESULT API get_caps(DD *c, void *hardware, void *software) {
              0x00010000u | 0x00020000u;
       p[6] = 0x00000004u | 0x00000010u | 0x00000040u;
       p[15] = dd_budget;
-      p[16] = dd_budget - dd_bytes;
+      p[16] = dd_storage_available();
       const unsigned rops[] = {0x00, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77,
                                0x88, 0x99, 0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff};
       for (unsigned k = 0; k < 16; k++)
@@ -554,7 +554,7 @@ static DDRESULT API available(DD *c, const DWORD *caps, DWORD *total,
   if (total)
     *total = dd_budget;
   if (free_bytes)
-    *free_bytes = dd_budget - dd_bytes;
+    *free_bytes = dd_storage_available();
   return 0;
 }
 static DDRESULT API from_dc(DD *c, HDC dc, DD **out) {

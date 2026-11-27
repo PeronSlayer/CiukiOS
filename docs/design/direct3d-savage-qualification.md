@@ -2698,3 +2698,53 @@ uses the existing DRM budget; this does not establish combined private-view
 peak accounting or correct authored GetAvailableVidMem results. No memory
 limit has changed. Those gaps, measured rendering/presentation costs and
 the external loader/sanitizer gates prevent a complete lane claim.
+
+### 19.10 Remaining acceptance work: formats and storage
+
+The continuation retains the supported single-level RGB/palettized/depth
+builder. It filters private-provider texture enumeration to that subset and
+removes cube, mip-filter, bump-format and nonlocal-memory claims from the
+borrowed root's capabilities. It does not add capabilities to Wine's answer.
+Both enumeration and creation use the same private pixel-format predicate;
+unsupported extended caps and mip counts fail before allocation. Raw Wine
+roots retain their upstream format/capability policy. This follows Wine 9's
+[device enumeration](https://github.com/wine-mirror/wine/blob/wine-9.0/dlls/ddraw/device.c)
+and [capability conversion](https://github.com/wine-mirror/wine/blob/wine-9.0/dlls/ddraw/ddraw.c),
+intersected with the actual authored storage implementation.
+
+The existing authored allocation budget also admits private Wine resource
+reservations, actual padded sysmem allocations and transient download staging.
+A private callback is installed before the borrowed device creates resources.
+Wine reserves a GPU-accessible resource's logical size at resource_init and
+returns it only when destruction runs; separately it admits size plus
+RESOURCE_ALIGNMENT before allocating sysmem, rolls back failed allocation,
+and returns that charge on free. This counts reserved resource payload and
+actual sysmem bytes separately; it does not claim that logical resource size
+equals physical GPU allocation or include every allocator/driver metadata byte.
+DRM's physical admission remains authoritative. Public available-memory answers
+subtract all these outstanding charges, saturating rather than wrapping.
+Microsoft's [GetAvailableVidMem contract](https://learn.microsoft.com/en-us/windows/win32/api/ddraw/nf-ddraw-idirectdraw7-getavailablevidmem)
+requires an allocatable free amount, and Wine's
+[resource allocator](https://github.com/wine-mirror/wine/blob/wine-9.0/dlls/wined3d/resource.c)
+distinguishes resource size, video admission and padded sysmem. Neither source
+specifies this private CiukiOS accounting boundary. The existing budget and
+hardware reservation limits are unchanged. The callback must work while the
+authored lock is suspended, preserve failure rollback and outlive delayed
+resource destruction. Tests must observe peak charges, budget refusals and
+zero balances, independently of LeakSanitizer.
+
+For public presentation, private explicit surfaces keep their COM identities.
+An eligible two-buffer exclusive chain binds its two private textures to the
+existing drawable planes. Flip uses Wine's texture-rename operation to exchange
+backing resources and render-target views, then presents the selected plane;
+public CPU backing and freshness swap only after success. Failed presentation
+reverses the private rename. Windowed full-client, unkeyed Blt from the bound
+target uses that drawable's existing window present, with the exact clipper
+window and screen-coordinate client rectangle checked in Wine. Other Blts keep
+the authored path. As in the existing raw-Wine window-present path, a GPU
+window present does not replace the primary's authored CPU shadow. This
+preserves [Flip's allocation-exchange contract](https://learn.microsoft.com/en-us/windows/win32/api/ddraw/nf-ddraw-idirectdrawsurface7-flip)
+and follows Wine's [surface rename implementation](https://github.com/wine-mirror/wine/blob/wine-9.0/dlls/ddraw/surface.c).
+Pins and busy marks cover every unlocked bind/present, with no second display
+owner or primary. Admission, unsupported dimensions/formats, rendering,
+revocation/regrant and rejected presents must be tested through public objects.

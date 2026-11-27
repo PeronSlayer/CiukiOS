@@ -391,6 +391,10 @@ static DDRESULT bridge_prepare_work(struct dd_bridge_call *call) {
   if (!o) return 0;
   DDRESULT r = bridge_work_pin(call,&o->base.interfaces[o->canonical]);
   if (r < 0) return r;
+  struct dd_surface *primary = o->root->primary;
+  if (primary && primary->count == 1 && o->target &&
+      (o->target->owner == primary || o->target->owner == primary->attached[0]))
+    if ((r = bridge_work_pin(call,&primary->base.interfaces[0])) < 0) return r;
   /* Pin the entire weak handle table before the first unlock. Execute buffers
    * can select any texture/material by scalar handle while Wine executes. */
   for (struct dd_bridge_handle *h = o->handles; h; h = h->next)
@@ -422,6 +426,7 @@ static DDRESULT bridge_sync_child(struct dd_d3d_child *o) {
     void *view;
     DDRESULT r = dd_provider_view(o->root, &((struct dd_object *)o->target->owner)->interfaces[0], &view);
     if (r < 0) return r;
+    if ((r = dd_provider_drawable(o->target->owner)) < 0) return r;
   }
   for (DWORD i = 0; i < BRIDGE_STAGES; i++)
     if (o->textures[i]) {

@@ -597,7 +597,27 @@
      caps1->dwMinTextureWidth  = caps7->dwMinTextureWidth;
      caps1->dwMinTextureHeight = caps7->dwMinTextureHeight;
      caps1->dwMaxTextureWidth  = caps7->dwMaxTextureWidth;
-@@ -1460,6 +1660,33 @@
+@@ -1436,6 +1636,19 @@
+             | D3DPTBLENDCAPS_MODULATEALPHA;
+     caps->dpcLineCaps.dwStippleWidth = 32;
+     caps->dpcLineCaps.dwStippleHeight = 32;
++    if (ddraw->ciuki_borrowed_display)
++    {
++        /* Intersect with authored single-level colour storage, never add caps. */
++        caps->dwDevCaps &= ~D3DDEVCAPS_TEXTURENONLOCALVIDMEM;
++        caps->dpcLineCaps.dwTextureCaps &= ~D3DPTEXTURECAPS_CUBEMAP;
++        caps->dpcLineCaps.dwRasterCaps &= ~D3DPRASTERCAPS_MIPMAPLODBIAS;
++        caps->dpcLineCaps.dwTextureFilterCaps &= ~(D3DPTFILTERCAPS_MIPNEAREST | D3DPTFILTERCAPS_MIPLINEAR
++                | D3DPTFILTERCAPS_LINEARMIPNEAREST | D3DPTFILTERCAPS_LINEARMIPLINEAR
++                | D3DPTFILTERCAPS_MIPFPOINT | D3DPTFILTERCAPS_MIPFLINEAR);
++        caps->dwTextureOpCaps &= ~(D3DTEXOPCAPS_BUMPENVMAP | D3DTEXOPCAPS_BUMPENVMAPLUMINANCE);
++        caps->dwMaxTextureWidth = min(caps->dwMaxTextureWidth, 8192);
++        caps->dwMaxTextureHeight = min(caps->dwMaxTextureHeight, 8192);
++    }
+     /* Use the same for the TriCaps */
+     caps->dpcTriCaps = caps->dpcLineCaps;
+
+@@ -1460,6 +1673,33 @@
      return DD_OK;
  }
 
@@ -631,7 +651,7 @@
  /*****************************************************************************
   * IDirectDraw7::GetCaps
   *
-@@ -1526,6 +1753,7 @@
+@@ -1526,6 +1766,7 @@
      caps.dwCKeyCaps = winecaps.ddraw_caps.color_key_caps;
      caps.dwFXCaps = winecaps.ddraw_caps.fx_caps;
      caps.dwPalCaps = DDPCAPS_8BIT | DDPCAPS_PRIMARYSURFACE;
@@ -639,7 +659,7 @@
      caps.ddsCaps.dwCaps = winecaps.ddraw_caps.dds_caps;
      caps.dwSVBCaps = winecaps.ddraw_caps.svb_caps;
      caps.dwSVBCKeyCaps = winecaps.ddraw_caps.svb_color_key_caps;
-@@ -2021,19 +2249,103 @@
+@@ -2021,19 +2262,103 @@
   *  DDERR_ALREADYINITIALIZED on repeated calls
   *
   *****************************************************************************/
@@ -747,7 +767,7 @@
 
      ddraw->flags |= DDRAW_INITIALIZED;
      return DD_OK;
-@@ -3441,6 +3753,15 @@
+@@ -3441,6 +3766,15 @@
  {
      struct ddraw_clipper *object;
      HRESULT hr;
@@ -763,7 +783,7 @@
 
      TRACE("flags %#lx, clipper %p, outer_unknown %p.\n",
              flags, clipper, outer_unknown);
-@@ -3868,7 +4189,10 @@
+@@ -3868,7 +4202,10 @@
       * never have POW2 unset in d3d7 on windows. */
      if (ddraw->d3dversion != 1)
      {
@@ -775,7 +795,7 @@
 
          TRACE("Enumerating WineD3D D3DDevice interface.\n");
          hal_desc = device_desc1;
-@@ -5050,7 +5374,8 @@
+@@ -5050,7 +5387,8 @@
      device_parent_texture_sub_resource_created,
  };
 
@@ -785,7 +805,7 @@
  {
      struct wined3d_caps caps;
      HRESULT hr;
-@@ -5076,6 +5401,8 @@
+@@ -5076,6 +5414,8 @@
      ddraw->ref7 = 1;
 
      flags |= DDRAW_WINED3D_FLAGS;
@@ -794,7 +814,7 @@
      if (!(ddraw->wined3d = wined3d_create(flags)))
      {
          flags |= WINED3D_NO3D;
-@@ -5086,11 +5413,13 @@
+@@ -5086,11 +5426,13 @@
          }
      }
 
@@ -812,19 +832,20 @@
      }
 
      if (!(ddraw->wined3d_output = wined3d_adapter_get_output(ddraw->wined3d_adapter, 0)))
-@@ -5136,3 +5465,333 @@
+@@ -5136,3 +5478,394 @@
 
      return DD_OK;
  }
 +
 +/* CiukiOS fx-d3dquery: the public authored root is the sole display owner.
 + * Only private Wine interfaces enter this table. No authored layout casts. */
-+static int32_t WINAPI ciuki_provider_open(uintptr_t driver, uint32_t modern, void **out)
++static int32_t WINAPI ciuki_provider_open(uintptr_t driver, uint32_t modern, const struct dd_provider_budget *budget, void **out)
 +{
 +    struct ddraw *ddraw;
 +    HRESULT hr;
 +    if (!out) return E_INVALIDARG;
 +    *out = NULL;
++    if (!budget || !budget->account) return E_INVALIDARG;
 +    if (!(ddraw = calloc(1, sizeof(*ddraw)))) return E_OUTOFMEMORY;
 +    ddraw->ciuki_borrowed_display = TRUE;
 +    if (FAILED(hr = ddraw_init(ddraw, modern ? 0 : WINED3D_LEGACY_FFP_LIGHTING,
@@ -835,6 +856,12 @@
 +        return hr;
 +    }
 +    wined3d_mutex_lock();
++    if (!wined3d_device_ciuki_accounting(ddraw->wined3d_device, budget->account, budget->context))
++    {
++        IDirectDraw7_Release(&ddraw->IDirectDraw7_iface);
++        wined3d_mutex_unlock();
++        return E_FAIL;
++    }
 +    /* Private roots must not escape through public surface/DC enumeration. */
 +    list_init(&ddraw->ddraw_list_entry);
 +    wined3d_mutex_unlock();
@@ -1137,13 +1164,67 @@
 +    /* Internal alias access preserves D3D1's public surface aggregation. */
 +    return IDirect3DDevice7_GetTexture(&device->IDirect3DDevice7_iface, stage, (IDirectDrawSurface7 **)out);
 +}
++static int32_t WINAPI ciuki_provider_drawable(void *root, void *front, void *back)
++{
++    struct ddraw *ddraw = impl_from_IDirectDraw7(root);
++    struct ddraw_surface *f = unsafe_impl_from_IDirectDrawSurface7(front);
++    struct ddraw_surface *b = unsafe_impl_from_IDirectDrawSurface7(back);
++    HRESULT hr;
++    wined3d_mutex_lock();
++    if (!ddraw->wined3d_swapchain || !ddraw->d3ddevice || f->ddraw != ddraw || b->ddraw != ddraw)
++        hr = S_FALSE;
++    else {
++        hr = wined3d_swapchain_bind_drawable(ddraw->wined3d_swapchain,
++                ddraw_surface_get_draw_texture(f, 0), ddraw_surface_get_draw_texture(b, 0));
++        if (SUCCEEDED(hr)) hr = d3d_device_ciuki_rebind(ddraw->d3ddevice);
++        else hr = S_FALSE;
++    }
++    wined3d_mutex_unlock();
++    return hr;
++}
++static int32_t WINAPI ciuki_provider_flip(void *root, void *front, void *back, uint32_t interval)
++{
++    struct ddraw *ddraw = impl_from_IDirectDraw7(root);
++    struct ddraw_surface *f = unsafe_impl_from_IDirectDrawSurface7(front);
++    struct ddraw_surface *b = unsafe_impl_from_IDirectDrawSurface7(back);
++    HRESULT hr = S_FALSE;
++    wined3d_mutex_lock();
++    if (ddraw->wined3d_swapchain && ddraw->d3ddevice && f->ddraw == ddraw && b->ddraw == ddraw
++            && wined3d_texture_get_swapchain(ddraw_surface_get_draw_texture(f,0)) == ddraw->wined3d_swapchain
++            && wined3d_texture_get_swapchain(ddraw_surface_get_draw_texture(b,0)) == ddraw->wined3d_swapchain)
++        hr = ddraw_surface_ciuki_exchange(f,b,interval);
++    wined3d_mutex_unlock();
++    return hr;
++}
++static int32_t WINAPI ciuki_provider_window(void *root, void *source, uintptr_t window, const int32_t *dest, const int32_t *src)
++{
++    struct ddraw *ddraw = impl_from_IDirectDraw7(root);
++    struct ddraw_surface *s = unsafe_impl_from_IDirectDrawSurface7(source);
++    POINT origin = {0,0};
++    RECT client;
++    HRESULT hr = S_FALSE;
++    wined3d_mutex_lock();
++    if (!(ddraw->cooperative_level & DDSCL_EXCLUSIVE) && ddraw->wined3d_swapchain
++            && window == (uintptr_t)ddraw->dest_window && s->ddraw == ddraw
++            && !src[0] && !src[1] && src[2] == s->surface_desc.dwWidth && src[3] == s->surface_desc.dwHeight
++            && GetClientRect((HWND)window,&client) && ClientToScreen((HWND)window,&origin))
++    {
++        OffsetRect(&client,origin.x,origin.y);
++        if (EqualRect(&client,(const RECT *)dest))
++            hr = wined3d_swapchain_present_drawable(ddraw->wined3d_swapchain,
++                    ddraw_surface_get_draw_texture(s,DDRAW_SURFACE_READ),0);
++    }
++    wined3d_mutex_unlock();
++    return hr == (HRESULT)0x88760868 ? DDERR_SURFACELOST : hr;
++}
 +const struct dd_provider_ops * WINAPI ciuki_ddraw_provider(uint32_t version, uint32_t size)
 +{
 +    static const struct dd_provider_ops ops = {DD_PROVIDER_VERSION, sizeof(ops),
 +        ciuki_provider_open, ciuki_provider_release, ciuki_provider_display,
 +        ciuki_provider_surface, ciuki_provider_palette, ciuki_provider_clipper,
 +        ciuki_provider_transfer, ciuki_provider_attach, ciuki_provider_bind, ciuki_provider_query,
-+        ciuki_provider_activate, ciuki_provider_keys, ciuki_provider_bound_texture};
++        ciuki_provider_activate, ciuki_provider_keys, ciuki_provider_bound_texture,
++        ciuki_provider_drawable, ciuki_provider_flip, ciuki_provider_window};
 +    return version == ops.version && size == ops.size ? &ops : NULL;
 +}
 --- a/dlls/ddraw/ddraw_private.h
@@ -1196,7 +1277,7 @@
 
      /* D3D things */
      HWND                    d3d_window;
-@@ -141,7 +172,20 @@
+@@ -141,7 +172,23 @@
 
  #define DDRAW_WINDOW_CLASS_NAME "DirectDrawDeviceWnd"
 
@@ -1205,6 +1286,9 @@
 + * the program passed; ddraw_ciuki_driver_adapter (main.c) gives its wined3d
 + * adapter: the primary display's, or DDRAW_CIUKI_BOARD_ADAPTER, the 3D add-in
 + * board's (CIUKI_VOODOO_DEVICE_GUID). */
++HRESULT ddraw_surface_ciuki_exchange(struct ddraw_surface *front, struct ddraw_surface *back, unsigned int interval);
++BOOL CDECL wined3d_device_ciuki_accounting(struct wined3d_device *device,
++        int32_t (WINAPI *account)(void *, uint32_t, uint64_t, uint32_t), void *context);
 +HRESULT ddraw_init(struct ddraw *ddraw, DWORD flags, enum wined3d_device_type device_type,
 +        const GUID *driver_guid);
 +HRESULT ddraw_ciuki_driver_adapter(struct wined3d *wined3d, const GUID *driver_guid,
@@ -1218,7 +1302,7 @@
  void ddraw_d3dcaps1_from_7(D3DDEVICEDESC *caps1, D3DDEVICEDESC7 *caps7);
  HRESULT ddraw_get_d3dcaps(const struct ddraw *ddraw, D3DDEVICEDESC7 *caps);
  void ddraw_update_lost_surfaces(struct ddraw *ddraw);
-@@ -323,6 +367,7 @@
+@@ -323,6 +370,7 @@
      LONG ref;
      UINT version;
      BOOL hardware_device;
@@ -1226,7 +1310,7 @@
      BOOL have_draw_textures;
 
      IUnknown *outer_unknown;
-@@ -368,6 +413,13 @@
+@@ -368,6 +416,13 @@
 
  HRESULT d3d_device_create(struct ddraw *ddraw, const GUID *guid, struct ddraw_surface *target, IUnknown *rt_iface,
          UINT version, struct d3d_device **device, IUnknown *outer_unknown);
@@ -1240,7 +1324,7 @@
  enum wined3d_depth_buffer_type d3d_device_update_depth_stencil(struct d3d_device *device);
 
  /* The IID */
-@@ -593,6 +645,7 @@
+@@ -593,6 +648,7 @@
      DWORD                size;
      BOOL                 dynamic;
      bool discarded;
@@ -1248,7 +1332,7 @@
  };
 
  HRESULT d3d_vertex_buffer_create(struct d3d_vertex_buffer **buffer, struct ddraw *ddraw,
-@@ -698,7 +751,8 @@
+@@ -698,7 +754,8 @@
 
  static inline struct wined3d_texture *ddraw_surface_get_any_texture(struct ddraw_surface *surface, unsigned int flags)
  {
@@ -1258,7 +1342,7 @@
          return ddraw_surface_get_default_texture(surface, flags);
 
      assert(surface->texture_location & DDRAW_SURFACE_LOCATION_DRAW);
-@@ -746,3 +800,73 @@
+@@ -746,3 +803,101 @@
  void viewport_free_active_light_index(struct d3d_light *light);
 
  #endif
@@ -1272,12 +1356,18 @@
 +#ifndef DD_PROVIDER_API
 +#define DD_PROVIDER_API WINAPI
 +#endif
-+#define DD_PROVIDER_VERSION 2u
++#define DD_PROVIDER_VERSION 3u
 +#define DD_PROVIDER_SURFACE 2u
 +#define DD_PROVIDER_PALETTE 3u
 +#define DD_PROVIDER_CLIPPER 4u
 +#define DD_PROVIDER_UPLOAD 1u
 +#define DD_PROVIDER_DOWNLOAD 2u
++#define DD_PROVIDER_VIDEO 1u
++#define DD_PROVIDER_SYSMEM 2u
++struct dd_provider_budget {
++  void *context;
++  int32_t (DD_PROVIDER_API *account)(void *context, uint32_t kind, uint64_t bytes, uint32_t reserve);
++};
 +struct dd_provider_display {
 +  uintptr_t window;
 +  uint32_t cooperative;
@@ -1301,6 +1391,25 @@
 +  uint32_t alpha;
 +  uint32_t generation;
 +};
++/* The authored DIB transport supports these exact single-level colour
++ * layouts. Shared by creation and Wine's borrowed-root enumeration. */
++static inline int dd_provider_rgb_supported(uint32_t flags, uint32_t bits,
++    uint32_t red, uint32_t green, uint32_t blue, uint32_t alpha) {
++  if (flags == 0x60u && bits == 8)
++    return !red && !green && !blue && !alpha;
++  if ((flags != 0x40u && flags != 0x41u) || (blue != 0x1fu && blue != 0xffu && blue != 0xfu))
++    return 0;
++  if (bits == 16 && blue == 0x1fu) {
++    if (red == 0xf800u && green == 0x7e0u) return flags == 0x40u && !alpha;
++    if (red == 0x7c00u && green == 0x3e0u)
++      return flags == 0x40u ? !alpha : alpha == 0x8000u;
++  }
++  if (bits == 16 && red == 0xf00u && green == 0xf0u && blue == 0xfu)
++    return flags == 0x41u && alpha == 0xf000u;
++  if ((bits == 24 || bits == 32) && red == 0xff0000u && green == 0xff00u && blue == 0xffu)
++    return flags == 0x40u ? !alpha : bits == 32 && alpha == 0xff000000u;
++  return 0;
++}
 +struct dd_provider_palette {
 +  uint32_t flags;
 +  uint8_t entries[1024];
@@ -1314,7 +1423,7 @@
 +struct dd_provider_ops {
 +  uint32_t version;
 +  uint32_t size;
-+  int32_t (DD_PROVIDER_API *open)(uintptr_t driver, uint32_t modern, void **root);
++  int32_t (DD_PROVIDER_API *open)(uintptr_t driver, uint32_t modern, const struct dd_provider_budget *budget, void **root);
 +  void (DD_PROVIDER_API *release)(void *object);
 +  int32_t (DD_PROVIDER_API *display)(void *root, const struct dd_provider_display *display);
 +  int32_t (DD_PROVIDER_API *surface)(void *root, const struct dd_provider_surface *desc, void **view);
@@ -1328,6 +1437,9 @@
 +  int32_t (DD_PROVIDER_API *activate)(void *root);
 +  int32_t (DD_PROVIDER_API *keys)(void *view, uint32_t flags, const uint32_t *ranges);
 +  int32_t (DD_PROVIDER_API *bound_texture)(void *device, uint32_t generation, uint32_t stage, void **out);
++  int32_t (DD_PROVIDER_API *drawable)(void *root, void *front, void *back);
++  int32_t (DD_PROVIDER_API *flip)(void *root, void *front, void *back, uint32_t interval);
++  int32_t (DD_PROVIDER_API *window)(void *root, void *source, uintptr_t window, const int32_t *dest, const int32_t *src);
 +};
 +typedef const struct dd_provider_ops *(DD_PROVIDER_API *dd_provider_get_ops)(uint32_t version, uint32_t size);
 +#endif
@@ -1635,7 +1747,36 @@
 
          /* Now free the structure */
          free(This);
-@@ -1860,6 +1869,16 @@
+@@ -1143,6 +1152,9 @@
+             memset(&pformat, 0, sizeof(pformat));
+             pformat.dwSize = sizeof(pformat);
+             ddrawformat_from_wined3dformat(&pformat, FormatList[i]);
++            if (device->ddraw->ciuki_borrowed_display && !dd_provider_rgb_supported(pformat.dwFlags,
++                    pformat.dwRGBBitCount, pformat.dwRBitMask, pformat.dwGBitMask,
++                    pformat.dwBBitMask, pformat.dwRGBAlphaBitMask)) continue;
+
+             TRACE("Enumerating WineD3DFormat %d\n", FormatList[i]);
+             hr = callback(&pformat, context);
+@@ -1166,6 +1178,7 @@
+             memset(&pformat, 0, sizeof(pformat));
+             pformat.dwSize = sizeof(pformat);
+             ddrawformat_from_wined3dformat(&pformat, BumpFormatList[i]);
++            if (device->ddraw->ciuki_borrowed_display) continue;
+
+             TRACE("Enumerating WineD3DFormat %d\n", BumpFormatList[i]);
+             hr = callback(&pformat, context);
+@@ -1275,6 +1288,10 @@
+             sdesc.ddsCaps.dwCaps = DDSCAPS_TEXTURE;
+             sdesc.ddpfPixelFormat.dwSize = sizeof(sdesc.ddpfPixelFormat);
+             ddrawformat_from_wined3dformat(&sdesc.ddpfPixelFormat, FormatList[i]);
++            if (device->ddraw->ciuki_borrowed_display && !dd_provider_rgb_supported(sdesc.ddpfPixelFormat.dwFlags,
++                    sdesc.ddpfPixelFormat.dwRGBBitCount, sdesc.ddpfPixelFormat.dwRBitMask,
++                    sdesc.ddpfPixelFormat.dwGBitMask, sdesc.ddpfPixelFormat.dwBBitMask,
++                    sdesc.ddpfPixelFormat.dwRGBAlphaBitMask)) continue;
+
+             TRACE("Enumerating WineD3DFormat %d\n", FormatList[i]);
+             hr = callback(&sdesc, context);
+@@ -1860,6 +1877,16 @@
          WARN("Trying to set render target to NULL.\n");
          return DDERR_INVALIDPARAMS;
      }
@@ -1652,7 +1793,7 @@
 
      rtv = ddraw_surface_get_rendertarget_view(target);
      if (FAILED(hr = wined3d_device_context_set_rendertarget_views(device->immediate_context, 0, 1, &rtv, FALSE)))
-@@ -3573,9 +3592,11 @@
+@@ -3573,9 +3600,11 @@
          WORD *indices, DWORD index_count, DWORD flags)
  {
      struct d3d_device *device = impl_from_IDirect3DDevice7(iface);
@@ -1665,7 +1806,7 @@
      UINT vb_pos, ib_pos;
 
      TRACE("iface %p, primitive_type %#x, fvf %#lx, vertices %p, vertex_count %lu, "
-@@ -3588,11 +3609,19 @@
+@@ -3588,11 +3617,19 @@
          return D3D_OK;
      }
 
@@ -1687,7 +1828,7 @@
          goto done;
 
      if (FAILED(hr = wined3d_streaming_buffer_upload(device->wined3d_device,
-@@ -3609,7 +3638,7 @@
+@@ -3609,7 +3646,7 @@
              wined3d_primitive_type_from_ddraw(primitive_type), 0);
      wined3d_device_apply_stateblock(device->wined3d_device, device->state);
      d3d_device_sync_surfaces(device);
@@ -1696,7 +1837,7 @@
              ib_pos / sizeof(*indices), index_count, 0, 0);
 
  done:
-@@ -4119,7 +4148,7 @@
+@@ -4119,7 +4156,7 @@
 
      stride = get_flexible_vertex_size(vb_impl->fvf);
 
@@ -1705,7 +1846,7 @@
      {
          TRACE("Drawing from D3DVBCAPS_SYSTEMMEMORY vertex buffer, forwarding to DrawPrimitive().\n");
          wined3d_mutex_lock();
-@@ -4237,7 +4266,7 @@
+@@ -4237,7 +4274,7 @@
 
      vb_impl->discarded = false;
 
@@ -1714,7 +1855,7 @@
      {
          TRACE("Drawing from D3DVBCAPS_SYSTEMMEMORY vertex buffer, forwarding to DrawIndexedPrimitive().\n");
          wined3d_mutex_lock();
-@@ -6814,6 +6843,54 @@
+@@ -6814,6 +6851,54 @@
      wined3d_stateblock_set_scissor_rect(ddraw->state, &rect);
  }
 
@@ -1769,7 +1910,7 @@
  static HRESULT d3d_device_init(struct d3d_device *device, struct ddraw *ddraw, const GUID *guid,
          struct ddraw_surface *target, IUnknown *rt_iface, UINT version, IUnknown *outer_unknown)
  {
-@@ -6838,6 +6915,7 @@
+@@ -6838,6 +6923,7 @@
      device->IUnknown_inner.lpVtbl = &d3d_device_inner_vtbl;
      device->ref = 1;
      device->version = version;
@@ -1777,7 +1918,7 @@
      device->hardware_device = IsEqualGUID(&IID_IDirect3DTnLHalDevice, guid)
              || IsEqualGUID(&IID_IDirect3DHALDevice, guid);
 
-@@ -6876,6 +6954,8 @@
+@@ -6876,6 +6962,8 @@
      wined3d_streaming_buffer_init(&device->vertex_buffer, WINED3D_BIND_VERTEX_BUFFER);
      wined3d_streaming_buffer_init(&device->index_buffer, WINED3D_BIND_INDEX_BUFFER);
 
@@ -1786,7 +1927,7 @@
      /* Render to the back buffer */
      rtv = ddraw_surface_get_rendertarget_view(target);
      if (FAILED(hr = wined3d_device_context_set_rendertarget_views(device->immediate_context, 0, 1, &rtv, TRUE)))
-@@ -6938,6 +7018,19 @@
+@@ -6938,6 +7026,19 @@
          return DDERR_OUTOFMEMORY;
      }
 
@@ -1806,7 +1947,7 @@
      if (ddraw->d3ddevice)
      {
          FIXME("Only one Direct3D device per DirectDraw object supported.\n");
-@@ -6962,3 +7055,20 @@
+@@ -6962,3 +7063,20 @@
 
      return D3D_OK;
  }
@@ -1904,10 +2045,11 @@
  }
 
  /* This is slow, of course. Also, in case of locks, we can't prevent other
-@@ -107,6 +173,29 @@
+@@ -106,6 +172,29 @@
+             ddraw->frames = 0;
          }
      }
-
++
 +    /* CiukiOS (fx-d3dsav round 8): nothing is presented through a parked
 +     * swapchain (ddraw.c ddraw_ciuki_park_swapchain); the normal level's
 +     * route below is the one without a swapchain. */
@@ -1930,10 +2072,9 @@
 +    /* CiukiOS (fx-d3dsav round 10): the primary while the swapchain is parked. */
 +    if (ddraw->ciuki_swapchain_parked)
 +        return ddraw_ciuki_parked_present(surface, x, y, w, h, read);
-+
+
      /* The interaction between ddraw and GDI drawing is not all that well
       * documented, and somewhat arcane. In ddraw exclusive mode, GDI draws
-      * seemingly go to the *original* frontbuffer/primary surface, while ddraw
 @@ -121,7 +210,16 @@
       *
       * This affects the "Deer Hunter" demo, which uses a popup window and GDI
@@ -1975,7 +2116,38 @@
          ddraw_surface_cleanup(This);
          wined3d_mutex_unlock();
 
-@@ -1542,6 +1645,8 @@
+@@ -1366,6 +1469,30 @@
+     dst_surface->draw_texture = draw_texture;
+
+     dst_texture->texture_memory = texture_memory;
++}
++
++/* Private explicit views keep their COM objects while exchanging resources,
++ * exactly as the public Flip path below. Roll back a rejected present. */
++static void ciuki_exchange(struct ddraw_surface *front, struct ddraw_surface *back)
++{
++    struct wined3d_texture *texture = front->wined3d_texture, *draw = front->draw_texture;
++    struct wined3d_rendertarget_view *rtv = ddraw_surface_get_rendertarget_view(front);
++    struct wined3d_rendertarget_view *current = wined3d_device_context_get_rendertarget_view(front->ddraw->immediate_context, 0);
++    struct ddraw_texture *f = wined3d_texture_get_parent(texture);
++    struct ddraw_texture *b = wined3d_texture_get_parent(back->wined3d_texture);
++    void *memory = f->texture_memory;
++    ddraw_texture_rename_to(f, back->wined3d_texture, back->draw_texture,
++            ddraw_surface_get_rendertarget_view(back), b->texture_memory, current);
++    ddraw_texture_rename_to(b, texture, draw, rtv, memory, current);
++}
++HRESULT ddraw_surface_ciuki_exchange(struct ddraw_surface *front, struct ddraw_surface *back, unsigned int interval)
++{
++    HRESULT hr;
++    ciuki_exchange(front, back);
++    hr = wined3d_swapchain_present_drawable(front->ddraw->wined3d_swapchain,
++            ddraw_surface_get_draw_texture(front, DDRAW_SURFACE_READ), interval);
++    if (hr != S_OK) ciuki_exchange(front, back);
++    return hr == (HRESULT)0x88760868 ? DDERR_SURFACELOST : hr;
+ }
+
+ /* FRAPS hooks IDirectDrawSurface::Flip and expects the version 1 method to be called when the
+@@ -1542,6 +1669,8 @@
 
      if (flags & DDBLT_COLORFILL)
      {
@@ -1984,7 +2156,7 @@
          wined3d_flags = WINED3DCLEAR_TARGET;
          if (!(flags & DDBLT_ASYNC))
              wined3d_flags |= WINED3DCLEAR_SYNCHRONOUS;
-@@ -1550,8 +1655,13 @@
+@@ -1550,8 +1679,13 @@
                  dst_surface->palette, fill_colour, &colour))
              return DDERR_INVALIDPARAMS;
 
@@ -1999,10 +2171,12 @@
          return wined3d_device_context_clear_rendertarget_view(ddraw->immediate_context,
                  ddraw_surface_get_rendertarget_view(dst_surface),
                  dst_rect, wined3d_flags, &colour, 0.0f, 0);
-@@ -1590,6 +1700,51 @@
+@@ -1588,6 +1722,51 @@
+             ddraw_surface_get_any_texture(dst_surface, DDRAW_SURFACE_RW), dst_surface->sub_resource_idx, dst_rect,
+             ddraw_surface_get_any_texture(src_surface, DDRAW_SURFACE_READ), src_surface->sub_resource_idx, src_rect,
              wined3d_flags, fx, filter);
- }
-
++}
++
 +/* CiukiOS (fx-d3dsav round 4): the windowed present of the DirectX 7 SDK
 + * framework (d3dframe.cpp ShowFrame): Blt(primary, client rectangle in
 + * screen coordinates, render target, NULL, DDBLT_WAIT), the primary clipped
@@ -2046,22 +2220,20 @@
 +    if (!InterlockedExchange(&recorded, 1))
 +        ddraw_ciuki_diag("direct3d:window-present");
 +    return TRUE;
-+}
-+
+ }
+
  static HRESULT ddraw_surface_blt_clipped(struct ddraw_surface *dst_surface, const RECT *dst_rect_in,
-         struct ddraw_surface *src_surface, const RECT *src_rect_in, DWORD flags, DWORD fill_colour,
-         const struct wined3d_blt_fx *fx, enum wined3d_texture_filter_type filter)
-@@ -1627,6 +1782,9 @@
+@@ -1626,6 +1805,9 @@
+     {
          SetRectEmpty(&src_rect);
      }
-
++
 +    if (src_surface && ddraw_surface_window_present(dst_surface, &dst_rect, src_surface, &src_rect, flags, fx))
 +        return DD_OK;
-+
+
      if (!dst_surface->clipper)
      {
-         if (src_surface && src_surface->surface_desc.ddsCaps.dwCaps & DDSCAPS_PRIMARYSURFACE)
-@@ -3817,7 +3975,11 @@
+@@ -3817,7 +3999,11 @@
          struct wined3d_display_mode mode;
          HRESULT hr;
 
@@ -2074,7 +2246,7 @@
          {
              WARN("Failed to get display mode, hr %#lx.\n", hr);
              return hr;
-@@ -4606,7 +4768,9 @@
+@@ -4606,7 +4792,9 @@
      if (old_clipper && ddraw_clipper_is_valid(old_clipper))
          IDirectDrawClipper_Release(&old_clipper->IDirectDrawClipper_iface);
 
@@ -2085,7 +2257,7 @@
      {
          clipWindow = NULL;
          if(clipper) {
-@@ -6286,7 +6450,19 @@
+@@ -6286,7 +6474,19 @@
 
          if (FAILED(hr = wined3d_texture_create(wined3d_device, &draw_texture_desc, layers,
                  levels, 0, NULL, texture, &ddraw_texture_wined3d_parent_ops, &draw_texture)))
@@ -2106,7 +2278,7 @@
      }
 
      /* Some applications assume surfaces will always be mapped at the same
-@@ -6489,15 +6665,17 @@
+@@ -6489,15 +6689,17 @@
 
  fail:
      if (draw_texture)
@@ -2131,20 +2303,21 @@
      return hr;
  }
 
-@@ -6730,8 +6908,11 @@
+@@ -6730,8 +6932,11 @@
          /* The first surface is a front buffer, the back buffers are created
           * afterwards. */
          desc->ddsCaps.dwCaps |= DDSCAPS_VISIBLE;
 -        if (ddraw->cooperative_level & DDSCL_EXCLUSIVE)
+-        {
 +        /* CiukiOS (fx-d3dsav round 9): no swapchain to reset after a failed
 +         * creation at SetCooperativeLevel. */
 +        if ((ddraw->cooperative_level & DDSCL_EXCLUSIVE) && ddraw->wined3d_swapchain)
-         {
++        {
 +            struct wined3d_rendertarget_view *rtv = NULL, *dsv = NULL;
              struct wined3d_swapchain_desc swapchain_desc;
 
              wined3d_swapchain_get_desc(ddraw->wined3d_swapchain, &swapchain_desc);
-@@ -6739,25 +6920,60 @@
+@@ -6739,25 +6944,60 @@
              swapchain_desc.backbuffer_height = mode.height;
              swapchain_desc.backbuffer_format = mode.format_id;
 
@@ -2213,7 +2386,7 @@
          }
      }
 
-@@ -6808,11 +7024,19 @@
+@@ -6808,11 +7048,19 @@
      {
          if (!(desc->ddsCaps.dwCaps2 & (DDSCAPS2_TEXTUREMANAGE | DDSCAPS2_D3DTEXTUREMANAGE)))
          {
@@ -2234,7 +2407,7 @@
              if (desc->ddsCaps.dwCaps & DDSCAPS_ZBUFFER)
                  bind_flags |= WINED3D_BIND_DEPTH_STENCIL;
              else if (desc->ddsCaps.dwCaps & DDSCAPS_3DDEVICE)
-@@ -6926,8 +7150,15 @@
+@@ -6926,8 +7174,15 @@
      if (desc->ddsCaps.dwCaps2 & DDSCAPS2_CUBEMAP)
          layers = 6;
 
@@ -3727,7 +3900,31 @@
  }
 --- a/dlls/wined3d/resource.c
 +++ b/dlls/wined3d/resource.c
-@@ -150,6 +150,13 @@
+@@ -51,6 +51,23 @@
+         WARN_(d3d_perf)("WINED3DUSAGE_DYNAMIC used with WINED3D_RESOURCE_ACCESS_MAP_R.\n");
+ }
+
++/* Private borrowed-DirectDraw accounting. Install before any resource exists;
++ * the parent keeps context alive through device/CS destruction. Other devices
++ * retain upstream allocation/admission semantics. */
++BOOL CDECL wined3d_device_ciuki_accounting(struct wined3d_device *device,
++        int32_t (WINAPI *account)(void *, uint32_t, uint64_t, uint32_t), void *context)
++{
++    if (!device || !account || device->ciuki_account || !list_empty(&device->resources)) return FALSE;
++    device->ciuki_account = account;
++    device->ciuki_account_context = context;
++    return TRUE;
++}
++static HRESULT ciuki_account(struct wined3d_resource *resource, uint32_t kind, uint64_t bytes, BOOL reserve)
++{
++    struct wined3d_device *device = resource->device;
++    return device->ciuki_account ? device->ciuki_account(device->ciuki_account_context, kind, bytes, reserve) : S_OK;
++}
++
+ HRESULT resource_init(struct wined3d_resource *resource, struct wined3d_device *device,
+         enum wined3d_resource_type type, const struct wined3d_format *format,
+         enum wined3d_multisample_type multisample_type, unsigned int multisample_quality, uint32_t usage,
+@@ -150,6 +167,13 @@
              tex_2d_ok = TRUE;
              continue;
          }
@@ -3741,6 +3938,59 @@
          break;
      }
 
+@@ -211,12 +235,21 @@
+     resource->heap_pointer = NULL;
+     resource->heap_memory = NULL;
+
++    resource->ciuki_video_reserved = FALSE;
++    if (device->ciuki_account && access & WINED3D_RESOURCE_ACCESS_GPU)
++    {
++        if (FAILED(ciuki_account(resource, 1, size, TRUE))) return WINED3DERR_OUTOFVIDEOMEMORY;
++        resource->ciuki_video_reserved = TRUE;
++    }
++
+     /* Check that we have enough video ram left */
+     if (!(access & WINED3D_RESOURCE_ACCESS_CPU) && usage & WINED3DUSAGE_VIDMEM_ACCOUNTING)
+     {
+         if (size > wined3d_device_get_available_texture_mem(device))
+         {
+             ERR("Out of adapter memory.\n");
++            if (resource->ciuki_video_reserved) ciuki_account(resource, 1, size, FALSE);
++            resource->ciuki_video_reserved = FALSE;
+             return WINED3DERR_OUTOFVIDEOMEMORY;
+         }
+         adapter_adjust_memory(device->adapter, size);
+@@ -235,6 +268,11 @@
+     TRACE("resource %p.\n", resource);
+
+     wined3d_resource_free_sysmem(resource);
++    if (resource->ciuki_video_reserved)
++    {
++        ciuki_account(resource, 1, resource->size, FALSE);
++        resource->ciuki_video_reserved = FALSE;
++    }
+     context_resource_released(resource->device, resource);
+ }
+
+@@ -339,8 +377,10 @@
+     static const SIZE_T align = RESOURCE_ALIGNMENT;
+     void *mem;
+
++    if (FAILED(ciuki_account(resource, 2, (uint64_t)resource->size + align, TRUE))) return FALSE;
+     if (!(mem = heap_alloc_zero(resource->size + align)))
+     {
++        ciuki_account(resource, 2, (uint64_t)resource->size + align, FALSE);
+         ERR("Failed to allocate system memory.\n");
+         return FALSE;
+     }
+@@ -367,6 +407,7 @@
+
+     heap_free(resource->heap_pointer);
+     resource->heap_pointer = NULL;
++    ciuki_account(resource, 2, (uint64_t)resource->size + RESOURCE_ALIGNMENT, FALSE);
+ }
+
+ GLbitfield wined3d_resource_gl_storage_flags(const struct wined3d_resource *resource)
 --- a/dlls/wined3d/surface.c
 +++ b/dlls/wined3d/surface.c
 @@ -255,7 +255,9 @@
@@ -5062,7 +5312,7 @@
  @ cdecl wined3d_device_context_clear_uav_float(ptr ptr ptr)
  @ cdecl wined3d_device_context_clear_uav_uint(ptr ptr ptr)
  @ cdecl wined3d_device_context_copy_resource(ptr ptr ptr)
-@@ -374,3 +375,11 @@
+@@ -374,3 +375,13 @@
  @ cdecl vkd3d_shader_scan(ptr ptr)
  @ cdecl vkd3d_shader_serialize_dxbc(long ptr ptr ptr)
  @ cdecl vkd3d_shader_serialize_root_signature(ptr ptr ptr)
@@ -5074,6 +5324,8 @@
 +@ cdecl wined3d_texture_unbind_drawable(ptr)
 +# fx-d3dsav round 10: DirectDraw's parked swapchain (2D on the CPU path).
 +@ cdecl wined3d_swapchain_ciuki_park(ptr)
++
++@ cdecl wined3d_device_ciuki_accounting(ptr ptr ptr)
 --- a/dlls/wined3d/wined3d_main.c
 +++ b/dlls/wined3d/wined3d_main.c
 @@ -115,9 +115,9 @@
@@ -5123,16 +5375,16 @@
  extern const struct wined3d_fragment_pipe_ops atifs_fragment_pipeline;
  extern const struct wined3d_fragment_pipe_ops arbfp_fragment_pipeline;
  extern const struct wined3d_fragment_pipe_ops nvts_fragment_pipeline;
-@@ -2089,6 +2096,9 @@
+@@ -2088,6 +2095,9 @@
+
  struct wined3d_blitter *wined3d_cpu_blitter_create(void);
  void wined3d_vk_blitter_create(struct wined3d_blitter **next);
-
++
 +void cpu_blitter_clear_texture(struct wined3d_texture *texture, unsigned int sub_resource_idx,
 +        const struct wined3d_box *box, const struct wined3d_color *colour);
-+
+
  BOOL wined3d_clip_blit(const RECT *clip_rect, RECT *clipped, RECT *other);
 
- void context_invalidate_compute_state(struct wined3d_context *context, DWORD state_id);
 @@ -2641,6 +2651,10 @@
      const struct wined3d_state_entry_template *misc_state_template;
      const struct wined3d_shader_backend_ops *shader_backend;
@@ -5149,16 +5401,26 @@
      unsigned int flags;
      unsigned int adapter_count;
 -    struct wined3d_adapter *adapters[1];
+-};
 +    /* CiukiOS (fx-voodoo12 round 3): the primary adapter and the 3D add-in
 +     * board's (WINED3D_CIUKI_BOARD_ORDINAL). */
 +    struct wined3d_adapter *adapters[2];
- };
++};
 +#define WINED3D_CIUKI_BOARD_ORDINAL 1u
 +BOOL wined3d_adapter_is_no3d(const struct wined3d_adapter *adapter);
 
  BOOL wined3d_filter_messages(HWND window, BOOL filter);
  HRESULT wined3d_init(struct wined3d *wined3d, uint32_t flags);
-@@ -3012,7 +3030,31 @@
+@@ -2946,6 +2964,8 @@
+
+     /* WineD3D Information  */
+     struct wined3d_device_parent *device_parent;
++    int32_t (WINAPI *ciuki_account)(void *, uint32_t, uint64_t, uint32_t);
++    void *ciuki_account_context;
+     struct wined3d *wined3d;
+     struct wined3d_adapter *adapter;
+
+@@ -3012,7 +3032,31 @@
      UINT context_count;
 
      CRITICAL_SECTION bo_map_lock;
@@ -5191,7 +5453,15 @@
 
  void wined3d_device_cleanup(struct wined3d_device *device);
  BOOL device_context_add(struct wined3d_device *device, struct wined3d_context *context);
-@@ -3319,6 +3361,8 @@
+@@ -3201,6 +3245,7 @@
+     unsigned int priority;
+     void *heap_pointer;
+     void *heap_memory;
++    BOOL ciuki_video_reserved;
+
+     uint32_t pin_sysmem : 1;
+
+@@ -3319,6 +3364,8 @@
      struct wined3d_resource resource;
      const struct wined3d_texture_ops *texture_ops;
      struct wined3d_swapchain *swapchain;
@@ -5200,7 +5470,7 @@
      unsigned int pow2_width;
      unsigned int pow2_height;
      UINT layer_count;
-@@ -4020,6 +4064,9 @@
+@@ -4020,6 +4067,9 @@
      const struct wined3d_swapchain_ops *swapchain_ops;
      struct wined3d_device *device;
 
@@ -5210,13 +5480,14 @@
      struct wined3d_texture **back_buffers;
      struct wined3d_texture *front_buffer;
      struct wined3d_gamma_ramp orig_gamma;
-@@ -4036,8 +4083,33 @@
+@@ -4036,7 +4086,32 @@
 
      struct wined3d_swapchain_state state;
      HWND win_handle;
+-};
 +    BOOL ciuki_parked; /* CiukiOS (fx-d3dsav round 10): wined3d_swapchain_ciuki_park. */
- };
-
++};
++
 +/* CiukiOS (fx-d3dsav round 10): the device's implicit swapchain is a
 + * full-screen one DirectDraw keeps for a live Direct3D device at the normal
 + * level (parked, ddraw.c ddraw_ciuki_park_swapchain): its GL context has no
@@ -5240,11 +5511,10 @@
 +    if (entered)
 +        --device->ciuki_cpu_scope;
 +}
-+
+
  void wined3d_swapchain_activate(struct wined3d_swapchain *swapchain, BOOL activate);
  void wined3d_swapchain_cleanup(struct wined3d_swapchain *swapchain);
- struct wined3d_output * wined3d_swapchain_get_output(const struct wined3d_swapchain *swapchain);
-@@ -4049,6 +4121,10 @@
+@@ -4049,6 +4124,10 @@
          struct wined3d_device *device, const struct wined3d_swapchain_desc *desc,
          struct wined3d_swapchain_state_parent *state_parent, void *parent,
          const struct wined3d_parent_ops *parent_ops);

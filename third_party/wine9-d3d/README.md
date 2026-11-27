@@ -1147,7 +1147,7 @@ report. The next public-bridge continuation implements typed public D3D
 wrappers and state-block identity retention, and removes the old handover.
 All pristine upstream files and their manifest hashes remain unchanged.
 
-The private protocol is now version 2. It includes the actual lease tuple,
+The private protocol is now version 3. It includes the actual lease tuple,
 surface creation generation, explicit drawable activation, color-key binding
 and an owned bound-texture getter. `device.c` supplies the internal target/depth
 rebind operation. Display transitions preserve resources/state without public
@@ -1157,8 +1157,29 @@ reference is converted to the DD7 reference held by the resource registry.
 The D3D3 texture getter uses an owned DD7 result so its reference is released
 through the same interface counter used to acquire it.
 
-The authored surface builder's full texture-format coverage, combined
-private-storage budget accounting, and rendering/presentation qualification
-remain open in design section 19.9 and the report. `runtime_qualified` remains
-false. Native-host protocol/identity tests and reproducible PE builds are
-separate from the lead's exact-image qualification.
+Borrowed roots intersect texture enumeration with the exact authored
+RGB/palettized single-level builder and remove unsupported mip, cube, bump
+and nonlocal-memory capabilities. Raw Wine roots keep their previous policy.
+The shared private format predicate lives only in the internal protocol.
+`resource.c` / `wined3d_private.h` and the private
+`wined3d_device_ciuki_accounting` export admit logical GPU resource
+reservations and actual padded sysmem allocations against the authored
+budget. Failed allocations return their reservations; destruction returns
+outstanding payload charges. The device callback is installed before its
+first resource. Public CPU buffers and transient download staging share
+that admission counter. These are payload/storage reservations, not a
+measurement of every driver or allocator metadata byte; DRM still admits
+physical GPU allocations. No memory limit or hardware reservation changed.
+
+The table also binds the private textures of an authored two-buffer chain
+to the existing drawable, exchanges their backing through Wine's texture
+rename operation, and presents the selected plane. Rejected presents reverse
+the exchange. Eligible public window Blts use the existing full-client GPU
+window present. Public identities, metadata and display ownership stay with
+the authored objects. Window-target teardown retains the existing upstream
+content-preservation readback, measured separately from frame costs.
+
+See design section 19.10 and the continuation report for source comparison,
+native-host admission/failure/concurrency and presentation evidence.
+`runtime_qualified` remains false; host tests and reproducible PE builds are
+separate from the lead's external sanitizer/loader and exact-image gates.
