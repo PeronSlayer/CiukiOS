@@ -43,6 +43,8 @@ const char *ciuki_dmabuf_filter(void);
 int ciuki_adapter_tests(struct linuxdrm_device *);
 int ciuki_workqueue_tests(void);
 int ciuki_test_kmod_callbacks(void);
+int ciuki_test_current_pid_is(void *);
+int ciuki_test_same_pid(void *);
 
 #define CHECK(c) do { if (!(c)) { fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #c); exit(1); } } while (0)
 
@@ -51,7 +53,9 @@ static uint64_t clock_ns = 1000000000ull;
 static uint64_t steps;
 static char last_log[256];
 static unsigned logs;
-static void *p_alloc(void *c, size_t n) { (void)c; return malloc(n); }
+static unsigned fail_alloc;
+static void *p_alloc(void *c, size_t n)
+{ (void)c; if (fail_alloc) { fail_alloc--; return NULL; } return malloc(n); }
 static void p_free(void *c, void *p) { (void)c; free(p); }
 static linuxdrm_u64 p_now(void *c) { (void)c; return clock_ns; }
 static void p_delay(void *c, unsigned us) { (void)c; clock_ns += us * 1000ull; }
@@ -195,6 +199,13 @@ static void generic_device(void)
 
     struct linuxdrm_file *primary, *second, *render;
     CHECK(!linuxdrm_open(dev, 41, 0, &primary));
+    CHECK(!linuxdrm_call(ciuki_test_current_pid_is, primary));
+    struct linuxdrm_file *refused = (void *)1;
+    struct linuxdrm_stats before_oom = stats();
+    fail_alloc = 1;
+    CHECK(linuxdrm_open(dev, 4242, 0, &refused) == -12 && !refused && !fail_alloc);
+    CHECK(!linuxdrm_call(ciuki_test_current_pid_is, primary));
+    CHECK(!linuxdrm_quarantined(dev) && stats().allocations_live == before_oom.allocations_live);
     CHECK(!linuxdrm_open(dev, 42, 0, &second));
     CHECK(!linuxdrm_open(dev, 43, 1, &render));
     CHECK(linuxdrm_unbind(dev) == -16);
@@ -204,6 +215,15 @@ static void generic_device(void)
     CHECK(!i.is_master && !i.authenticated && !i.render);
     i = info(render);
     CHECK(!i.is_master && i.render);
+    struct linuxdrm_file *same_pid;
+    CHECK(!linuxdrm_open(dev, 41, 0, &same_pid));
+    CHECK(!linuxdrm_call(ciuki_test_same_pid, (struct linuxdrm_file *[]){ primary, same_pid }));
+    CHECK(!linuxdrm_close(same_pid));
+    CHECK(!XIOCTL(primary, DRM_IOCTL_DROP_MASTER, 0));
+    (void)info(second);                    /* another process used the layer */
+    CHECK(!XIOCTL(primary, DRM_IOCTL_SET_MASTER, 0));
+    CHECK(!linuxdrm_call(ciuki_test_current_pid_is, primary));
+    puts("PID identity: shared live object, former master after another client, OOM refuses without identity change PASS");
     printf("files: first primary open is master and authenticated, second is neither, render node is a render client PASS\n");
 
     /* Flag checks of drm_ioctl_permit. */

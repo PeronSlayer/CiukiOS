@@ -62,6 +62,7 @@ struct linuxdrm_device {
     struct linuxdrm_kms *kms_client;
     uint32_t kms_policy;                /* the effective LINUXDRM_KMS_* (ldrm_kms_policy) */
     uint32_t kms_refused, kms_hotplugs, kms_commits, kms_restores;
+    struct linuxdrm_file *display_file; /* trusted DDX master; never a client */
 };
 /* kms.c (round 4): the D3 policy before the probe (the effective policy or
  * -EINVAL), at bind, ioctl and unbind; hotplug. */

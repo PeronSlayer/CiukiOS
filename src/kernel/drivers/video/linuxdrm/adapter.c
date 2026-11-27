@@ -279,15 +279,15 @@ int linuxdrm_ciuki_present_view(struct linuxdrm_file *f, const struct ciuki_drm_
     if (e) return e;
     uint64_t last = (uint64_t)r->offset + (uint64_t)(r->height - 1) * r->pitch + (uint64_t)r->width * r->cpp;
     if (last > view->bytes) {
-        linuxdrm_bo_vunmap(f, view);
-        return -EINVAL;
+        e = linuxdrm_bo_vunmap(f, view);
+        return e ? e : -EINVAL;
     }
     return 0;
 }
 
-void linuxdrm_ciuki_present_view_end(struct linuxdrm_file *f, struct linuxdrm_bo_view *view)
+int linuxdrm_ciuki_present_view_end(struct linuxdrm_file *f, struct linuxdrm_bo_view *view)
 {
-    linuxdrm_bo_vunmap(f, view);
+    return linuxdrm_bo_vunmap(f, view);
 }
 
 static int ld_private(struct ldrm_client *c, uint32_t request, void *argument, uint32_t bytes)

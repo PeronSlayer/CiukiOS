@@ -151,14 +151,13 @@ class LedgerTests(unittest.TestCase):
             self.assertEqual(hw.entry_status(fam, hw.entry_key(fam["ids"][0]), [])[0], "untested")
         self.assertIn("diagnostic statuses never gate a feature", hw.report(ledger))
 
-    def test_nv30_owner_ddx_link_hold(self):
+    def test_nv30_accelerated_ddx_link(self):
         families = {f["id"]: f for f in hw.load()["families"]}
         for fid in ("display.nvidia.nv3x-nv4x", "display.nvidia.g7x"):
             for function in ("opengl", "direct3d"):
                 row = families[fid]["functions"][function]
-                self.assertEqual(row["tier"], "absent")
-                for reason in ("owner decision 2026-11-25", "NOUVEAU61_LINK=False",
-                               "X.Org nouveau DDX gives accelerated 2D", "lifted when that DDX lands"):
+                self.assertEqual(row["tier"], "partial")
+                for reason in ("NOUVEAU61_LINK=True", "Gallium nv30"):
                     self.assertIn(reason, row["basis"])
 
     def test_round2_runtime_and_scope(self):
@@ -169,7 +168,8 @@ class LedgerTests(unittest.TestCase):
             func = pcx["functions"][name]
             self.assertEqual(func["tier"], "runtime")
             self.assertEqual(fams[func["runtime_families"]["NV1x-NV2x"]]["functions"][name]["tier"], "partial")
-            self.assertEqual(fams[func["runtime_families"]["NV3x-NV4x"]]["functions"][name]["tier"], "absent")
+            self.assertEqual(fams[func["runtime_families"]["NV3x-NV4x"]]["functions"][name]["tier"],
+                             "partial")
         bad = copy.deepcopy(ledger)
         f = next(f for f in bad["families"] if f["id"] == pcx["id"])
         del f["functions"]["opengl"]["runtime_families"]

@@ -849,6 +849,10 @@ void ldrm_udelay(unsigned long us)
 }
 
 struct task_struct *ldrm_current(void) { return &ldrm.task; }
+/* A weak list of live identities: drm_auth compares struct pid pointers,
+ * including after a different client ran. References belong to files and
+ * current, never to this list, so the last put removes the entry. */
+static struct pid *pid_identities;
 
 struct pid *ldrm_get_pid(struct pid *p)
 {
@@ -856,22 +860,14 @@ struct pid *ldrm_get_pid(struct pid *p)
     return p;
 }
 
-/* fx-i915 round 11 (listed for fx-gpuplat): the live pid objects. Linux has
- * one struct pid per process while anything references it, and the DRM core
- * compares the pointers: drm_master_check_perm (drm_auth.c 236-245) lets a
- * file set or drop the master without CAP_SYS_ADMIN only when
- * file_priv->pid == task_pid(current) and the file was the master. A new
- * object at every change of the calling client made a former master (a KMS
- * DDX at EnterVT) a stranger to its own file as soon as another client had
- * used the layer. */
-static struct pid *live_pids;
-
 void ldrm_put_pid(struct pid *p)
 {
-    if (!p || !refcount_dec_and_test(&p->count)) return;
-    for (struct pid **at = &live_pids; *at; at = &(*at)->next_ciuki)
-        if (*at == p) { *at = p->next_ciuki; break; }
-    ldrm_kfree(p);
+    if (p && refcount_dec_and_test(&p->count)) {
+        struct pid **link = &pid_identities;
+        while (*link && *link != p) link = &(*link)->next_ciuki;
+        if (*link) *link = p->next_ciuki;
+        ldrm_kfree(p);
+    }
 }
 
 /* The calling client's pid for this operation (drm_file.pid takes a
@@ -879,23 +875,27 @@ void ldrm_put_pid(struct pid *p)
 void ldrm_set_pid(uint32_t pid)
 {
     struct task_struct *t = &ldrm.task;
-    t->pid = t->tgid = (int)pid;
-    t->mm = ldrm_mm_of(pid);             /* fx-i915 round 8: current->mm (mem.c) */
-    if (t->thread_pid && t->thread_pid->nr == (int)pid) return;
+    if (t->thread_pid && t->thread_pid->nr == (int)pid) {
+        t->mm = ldrm_mm_of(pid);
+        return;
+    }
     struct pid *p;
-    for (p = live_pids; p; p = p->next_ciuki) if (p->nr == (int)pid) break;
-    if (p) {
-        refcount_inc(&p->count);          /* the process's one object, still held by a file of its */
-    } else {
+    for (p = pid_identities; p && p->nr != (int)pid; p = p->next_ciuki) {}
+    if (p) ldrm_get_pid(p);
+    else {
         p = ldrm_kmalloc(sizeof(*p), GFP_KERNEL);
-        if (!p) return;          /* keeps the previous pid object */
+        /* Every caller is inside an entry frame. Fail the operation on
+         * OOM; using the preceding client's identity would grant its DRM
+         * master permissions to the wrong process. No quarantine/reset. */
+        if (!p) unwind(-ENOMEM);
         refcount_set(&p->count, 1);
         p->nr = (int)pid;
-        p->next_ciuki = live_pids;
-        live_pids = p;
+        p->next_ciuki = pid_identities; pid_identities = p;
     }
     ldrm_put_pid(t->thread_pid);
     t->thread_pid = p;
+    t->pid = t->tgid = (int)pid;
+    t->mm = ldrm_mm_of(pid);             /* fx-i915: current->mm (mem.c) */
 }
 
 static void run_deferred(int at_wait);

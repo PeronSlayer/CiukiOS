@@ -305,17 +305,25 @@ int linuxdrm_bo_vmap(struct linuxdrm_file *file, uint32_t handle, struct linuxdr
     return 0;
 }
 
-void linuxdrm_bo_vunmap(struct linuxdrm_file *file, struct linuxdrm_bo_view *view)
+int linuxdrm_bo_vunmap_checked(struct linuxdrm_file *file, struct linuxdrm_bo_view *view)
 {
     struct ldrm_frame f;
     struct ldrm_view *v = view ? (struct ldrm_view *)view->priv : NULL;
-    if (!file || !v || !v->obj || file->device->held) return;
-    if (ldrm_enter(&f, file->device)) { memset(view, 0, sizeof(*view)); return; }
-    if (__builtin_setjmp(f.jmp)) { (void)ldrm_unwound(&f); memset(view, 0, sizeof(*view)); return; }
+    if (!file || !v || !v->obj) return -EINVAL;
+    if (file->device->held) return -EBUSY;
+    int ret = ldrm_enter(&f, file->device);
+    if (ret) return ret;
+    if (__builtin_setjmp(f.jmp)) return ldrm_unwound(&f);
     ldrm_set_pid(file->pid);
     drm_gem_vunmap(v->obj, &v->map);   /* amendment request 20: drm_client.c:369, the helper locks */
     drm_gem_object_put(v->obj);
     file->device->views--;
     memset(view, 0, sizeof(*view));
     ldrm_leave(&f);
+    return 0;
+}
+
+int linuxdrm_bo_vunmap(struct linuxdrm_file *file, struct linuxdrm_bo_view *view)
+{
+    return linuxdrm_bo_vunmap_checked(file, view);
 }

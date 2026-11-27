@@ -6,6 +6,7 @@
   "fetched": "2026-11-25 (identical to the lead's cached build/downloads/batch2/libdrm-2.4.110.tar.xz)",
   "paths": [
     "include/drm/drm.h",
+    "include/drm/drm_fourcc.h",
     "include/drm/drm_mode.h",
     "include/drm/i915_drm.h",
     "include/drm/nouveau_drm.h",
@@ -51,6 +52,7 @@
     "radeon/radeon_surface.h",
     "xf86atomic.h",
     "xf86drm.h",
+    "xf86drmMode.c",
     "xf86drmMode.h"
   ],
   "one_tree": "fx-nv30 round 8 (directive 'Round 8': one libdrm 2.4.110 subset): the union of the former third_party/libdrm-2.4.110-radeon (fx-r300) and third_party/libdrm-2.4.110-nouveau (fx-nv30) trees; libdrm_macros.h, the one file both held, byte-identical in both, is kept once; fx-i915 round 9 (directive 'Round 9': keep every family of both sides) folded the intel subset of the former third_party/libdrm-2.4.110-intel (fx-i915 rounds 4-8) into this tree: its six common files (include/drm/drm.h, include/drm/drm_mode.h, libdrm_lists.h, libdrm_macros.h, xf86atomic.h, xf86drm.h) were byte-identical here and are kept once",
@@ -72,5 +74,6 @@
     "build": "the six units are compiled as libdrm's own meson build does (oracle: meson 1.3.2 setup with -Dintel=true and every other driver, libkms, udev, valgrind, cairo-tests, man-pages and install-test-programs off; command and config.h recorded in sdk/gallium/build.py LIBDRM_INTEL)",
     "consumers": "Mesa 21.3.9 meson.build (dep_libdrm_intel >= 2.4.75 for -Dgallium-drivers=i915) for the Gallium i915 DRM winsys (src/gallium/winsys/i915/drm); compiled unchanged into the CiukiOS Gallium module and ciukigl-i915.dll by sdk/gallium/build.py (LIBDRM_INTEL); gen3 915G/915GM/945G/945GM/945GME/G33-class as the Linux 6.1.100 i915 module lists them",
     "coexistence": "third_party/libdrm-intel (libdrm 2.4.33) stays the gen2 classic Mesa 7.11.2 client library (830M/845G/855GM/865G/E7221); the two define the same external names and are never linked into one module"
-  }
+  },
+  "xddx": "fx-ddxnouveau adds pristine xf86drmMode.c/.h for the shared native KMS transport; no upstream changes."
 }

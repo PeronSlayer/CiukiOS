@@ -908,7 +908,11 @@ LIBRARY_REVIEWED_DATA = {
     # xf86CrtcConfigPrivateIndex, xf86ScreenKey, ConfiguredMonitor, the input
     # device list inputInfo of include/inputstr.h) and the
     # CiukiOS server's current run (xddx_current, xserver.c: one run at a time).
-    "xserver": {"ConfiguredMonitor", "inputInfo", "miEmptyBox", "miEmptyData", "noPanoramiXExtension", "screenInfo",
+    # Nouveau 1.0.1 NVScreenInit/NVCloseScreen registers/removes its
+    # NVFlushCallback on the server's FlushCallback list. DRI2 uses the
+    # serverClient identity. Both are the one server's upstream globals;
+    # checked DDX destruction removes callbacks before the retained root ends.
+    "xserver": {"ConfiguredMonitor", "FlushCallback", "serverClient", "inputInfo", "miEmptyBox", "miEmptyData", "noPanoramiXExtension", "screenInfo",
                 "serverGeneration", "xddx_current", "xf86CrtcConfigPrivateIndex", "xf86ScreenKey", "xf86Screens"},
     # Linux v6.1.100 EXPORT_SYMBOL data the whole modules use: the system
     # workqueues (kernel/workqueue.c), __drm_debug (drm_print.c),
@@ -926,6 +930,12 @@ LIBRARY_RETAINS: dict[str, tuple[str, str]] = {
     # driver descriptor, hooks, screen procedures and privates until
     # xddx_destroy (xddx/include/xddx_port.h); scanner xddx_references.
     "xddx_open": ("xddx", "xddx_destroy"),
+    # Nouveau DDX registrations are children of that same server run;
+    # its checked destroy unregisters them before the root can disappear.
+    "AddCallback": ("xddx", "xddx_destroy"),
+    "RegisterBlockAndWakeupHandlers": ("xddx", "xddx_destroy"),
+    "DRI2ScreenInit": ("xddx", "xddx_destroy"),
+    "xf86XVScreenInit": ("xddx", "xddx_destroy"),
 }
 
 

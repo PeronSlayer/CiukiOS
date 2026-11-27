@@ -544,6 +544,33 @@ static void accel_initialize(void)
     kwait_wake_all(&accel_marker_wait);
 }
 
+static struct fb_device accel_original;
+static bool accel_borrowed;
+int fbdev_accel_scanout(uint32_t generation, const struct fb_device *view)
+{
+    if ((!drawing && (!changing || view)) || !device.present || device.generation != generation) return -EBUSY;
+    if (!view) {
+        if (!accel_borrowed) return 0;
+        device = accel_original;
+        accel_borrowed = false;
+    } else {
+        /* accel_initializing pins this generation. A mode request may set
+         * changing before waiting for this presenter, but cannot commit. */
+        if (accel_borrowed || !accel_initializing || !layout_valid(view) ||
+            !view->mapped || view->windowed || view->width != device.width ||
+            view->height != device.height || view->bpp != device.bpp ||
+            (uintptr_t)view->mapped > UINTPTR_MAX - view->size ||
+            (uint64_t)view->phys + view->size > UINT32_MAX) return -EINVAL;
+        accel_original = device;
+        device.mapped = view->mapped; device.phys = view->phys;
+        device.pitch = view->pitch; device.size = view->size;
+        accel_borrowed = true;
+    }
+    framebuffer_write_drain();
+    console_framebuffer_changed(&device);
+    return 0;
+}
+
 int fbdev_accel_probe(const struct fb_device *d, int (*probe)(void *), void *ctx)
 {
     int err = -EBUSY;

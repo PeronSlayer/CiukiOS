@@ -98,14 +98,16 @@ class UnbindLinks(unittest.TestCase):
         drm = build / 'obj/nouveau_drm.o'
         tsv = build / 'modules/exports.tsv'
         lib = build / 'obj/linuxdrm.o'
-        needed = [mod / 'nv2d_adapter.o', mod / 'nv2d_nv61_absent.o', staged, drm, tsv, lib]
+        port = mod / 'nv2d_ddxport.o'
+        needed = [mod / 'nv2d_adapter.o', port, staged, drm, tsv, lib]
         if not all(p.exists() for p in needed):
             self.skipTest(f'no kernel build output with NVIDIA.CKM objects under {build}')
         common = [mod / f'nv2d_{n}.o' for n in ('adapter', 'dma_hw', 'engine', 'hardware', 'mesa_owner',
                                                 'mesa_platform', 'module')] + [drm]
         exports = {line.split('\t')[0] for line in tsv.read_text().splitlines() if line.strip()}
         library = {f[-1] for f in nm(lib, '-g', '--defined-only') if len(f) == 3}
-        for name, extra in (('on', [staged]), ('off', [mod / 'nv2d_nv61_absent.o'])):
+        absent = self.kcc('drivers/video/nv2d/nv61_absent.c')
+        for name, extra in (('on', [staged, port]), ('off', [absent])):
             out = OUT / f'nvidia_{name}.o'
             subprocess.run(['ld.lld', '-m', 'elf_i386', '-r', '-o', str(out), *map(str, common + extra)], check=True)
             undefined = {f[-1] for f in nm(out, '-u')}

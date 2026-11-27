@@ -1,7 +1,14 @@
 # NVIDIA TNT through GeForce6 native 2D port
 
 Registry id: `nv2d`; display name: `NVIDIA TNT-GeForce6`.
-VBE owns modes. NV4–NV2x PIO activation is enabled under f2-104 amendment 1;
+NV30/NV40/G7x use the complete nouveau 1.0.1 DDX on the unified server,
+with KMS and EXA on NVIDIA.CKM's Linux 6.1.100 device. fbdev borrows the
+pinned KMS front buffer until owner stop withdraws it and restores the
+retained firmware view. DOS/mode transactions stop that owner and use the
+existing firmware provider; the next desktop activation binds fresh objects.
+See [the production contract](../../../../../docs/design/nouveau-ddx-port.md#round-4-production-integration).
+
+VBE owns NV4–NV2x modes. NV4–NV2x PIO activation is enabled under f2-104 amendment 1;
 DM9 must pass before operations are published. NV30/FX and NV40/GeForce6
 use the separate local-VRAM pushbuffer in `engine.c` and `dma_hw.c`.
 f2-105 amendment 1 approves this transport: `ring_transport_reviewed=true`
@@ -64,12 +71,12 @@ self-test check `display.3d_qualification` passed in this boot; without it
 NV30-NV4x/G7x boards go to the Linux v6.1.100 nouveau module in
 `nouveau61/` (`docs/design/f7-family-nvidia-nv30.md`), probed by
 `nouveau61_platform.c`. The canonical build stages it
-(`scripts/build_kernel.py` `stage_nouveau61`) and links it into VMM.ELF only
+(`scripts/build_kernel.py` `stage_nouveau61`) and links it into NVIDIA.CKM only
 with `NOUVEAU61_LINK` (fx-nv30 round 7, design 19.4); without the switch,
 GL on these boards stays on the software provider (with it, the module's
 render3d backend and `ciukigl-nv30.dll`, round 8, design 20.4-20.5). Since
 round 9 (design 21.10) the module includes nouveau's NV04-class display
-(dispnv04) under the layer's OBJECTS policy: while bound it creates and
+(dispnv04). The rendering-only path described here uses the layer's OBJECTS policy: while bound it creates and
 probes CRTCs, encoders and connectors from the VBIOS's DCB and never commits
 a mode; nv2d keeps the scanout. Upstream's own unbind writes back the
 firmware's VGA head owner (CR44, nvkm devinit/nv04.c) that nv2d's take-back

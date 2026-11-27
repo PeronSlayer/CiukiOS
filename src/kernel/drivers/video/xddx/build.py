@@ -40,14 +40,14 @@ SHARED = (HERE / "xserver.c", HERE / "server.c", HERE / "softfloat.c", HERE / "c
           XSERVER / "ciuki/native_xvclip.c", XSERVER / "ciuki/native_regions.c", XSERVER / "ciuki/native_region16.c",
           XSERVER / "ciuki/native_privates.c", XSERVER / "ciuki/native_callbacks.c",
           XSERVER / "ciuki/native_pixmap.c", XSERVER / "ciuki/native_fbpixmap.c", XSERVER / "ciuki/native_mipixmap.c",
-          HERE / "fb.c", HERE / "gc.c", HERE / "gcstate.c", XSERVER / "ciuki/native_migc.c",
+          HERE / "fb.c", HERE / "gc.c", HERE / "gcstate.c", HERE / "gc_copy.c", XSERVER / "ciuki/native_migc.c",
           XSERVER / "ciuki/native_fbbitmap.c",
           *[XSERVER / ("ciuki/native_" + n + ".c") for n in
                            ("fbsolid", "fbblt", "fbbltone", "fbtile", "fbstipple", "fbutil", "fbfillrect", "fbfillsp")],
           XSERVER / "ciuki/native_vbe.c",
           XSERVER / "ciuki/gen/vgaHW.c", XSERVER / "src/xaaROP.c",
-          HERE / "math/rint.c", HERE / "dri.c", HERE / "cursors.c", HERE / "randr.c", HERE / "randr_core.c",
-          HERE / "regions.c", HERE / "damage.c", HERE / "shadow.c", HERE / "io.c", HERE / "timers.c")
+          HERE / "math/rint.c", HERE / "dri.c", HERE / "drm.c", HERE / "dri2.c", HERE / "cursors.c", HERE / "randr.c", HERE / "randr_core.c",
+          HERE / "regions.c", HERE / "damage.c", HERE / "shadow.c", HERE / "io.c", HERE / "timers.c", HERE / "events.c", HERE / "xv.c")
 # What a driver's combined object may leave undefined: the kernel's C
 # library subset, 64-bit division and the stack protector.
 ALLOWED_UNDEFINED = {"memcpy", "memmove", "memset", "memcmp", "strlen",

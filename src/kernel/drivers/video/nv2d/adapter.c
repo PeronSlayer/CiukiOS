@@ -41,9 +41,12 @@ void nv2d_nv61_desktop_presented(uint32_t) __attribute__((weak));
 void nv2d_nv61_bind_vfs(struct vfs *) __attribute__((weak));
 int nv2d_nv61_probe(uint32_t generation) __attribute__((weak));
 void nv2d_nv61_module_release(void) __attribute__((weak));
+const struct accel_ops *nv2d_nv61_start(const struct fb_device *) __attribute__((weak));
+const struct accel_ops *nv2d_nv61_fallback(void) __attribute__((weak));
 static const struct nv2d_nv61_operations nv61_hosted = {
     .backend = nv2d_nv61_backend, .detected = nv2d_nv61_detected, .desktop_presented = nv2d_nv61_desktop_presented,
     .bind_vfs = nv2d_nv61_bind_vfs, .probe = nv2d_nv61_probe, .module_release = nv2d_nv61_module_release,
+    .start = nv2d_nv61_start, .fallback = nv2d_nv61_fallback,
 };
 #define NV61 (&nv61_hosted)
 #else
@@ -78,6 +81,7 @@ static struct vfs *diagnostic_vfs;
 static struct vfs_table *marker_table; /* lowmem2: NORMAL pages while open (vfs_table_pages.h) */
 static const char *declined="pending";
 static bool report_pending;
+static const struct accel_ops *ddx_ops;
 
 static bool probe(const struct pci_func *p)
 {
@@ -171,7 +175,7 @@ static bool io_valid(void *ctx)
     return registers && tail_mapping && r && t &&
         r->start==register_phys && r->end==(uint64_t)register_phys+NV2D_MMIO_BYTES &&
         t->start==tail_phys && t->end==(uint64_t)tail_phys+tail_bytes &&
-        f->present && f->phys==activation_fb.phys &&
+        f->present && (engine.lent || f->phys==activation_fb.phys) &&
         f->generation==activation_fb.generation &&
         registry_valid(activation_fb.handle,activation_fb.generation) &&
         registry_valid(register_claim,register_generation) &&
@@ -233,6 +237,21 @@ static int activate_probe(void *ctx)
     if (e) return e;
     return nv2d_compare(&engine);
 }
+static int activate_owner(void *ctx)
+{
+    int e=activate_probe(ctx);
+    if (!e && board_port==NV2D_3D_NV61 && NV61 && NV61->start) {
+        ddx_ops=NV61->start(fbdev_get());
+        if (!ddx_ops) {
+            declined="nouveau_ddx_start_failed";
+            const struct accel_ops *guard=NV61->fallback ? NV61->fallback() : NULL;
+            if (!guard && !engine.lent && !engine.quarantined && engine.cpu_safe)
+                e=engine.active ? 0 : activate_probe(ctx);
+            else e=-EIO;
+        }
+    }
+    return e;
+}
 static const struct accel_ops *start(const struct fb_device *f, struct vfs *vfs)
 {
     (void)vfs;
@@ -274,9 +293,16 @@ static const struct accel_ops *start(const struct fb_device *f, struct vfs *vfs)
         map_claim(tail_phys,tail_bytes,"nv2d-vram",&tail_claim,
                   &tail_generation,&tail_window,&tail_capacity,&tail_mapping)) { declined="vram_claim_failed"; return NULL; }
     active_vram=vram;
-    int e=fbdev_accel_probe(f,activate_probe,&vram);
+    ddx_ops=NULL;
+    /* One presenter claim covers setup, KMS publication and clean rollback. */
+    int e=fbdev_accel_probe(f,activate_owner,&vram);
     report_pending=true;
     if (e) { declined=engine.reason ? engine.reason : "activation_failed"; return NULL; }
+    /* The same owner lends its stopped engines to KMS before publishing
+     * acceleration. The fallback adapter is used only after a real failure. */
+    if (board_port==NV2D_3D_NV61 && NV61 && NV61->start) {
+        return ddx_ops ? ddx_ops : &engine.ops;
+    }
     /* Round 10: the device binding of an NV30-NV4x/NV6x board (queues the
      * module's bind; nothing more runs here). */
     if (board_port==NV2D_3D_NV61 && NV61 && NV61->detected) NV61->detected(f->generation,io.now,io.ctx);
@@ -324,7 +350,7 @@ int nv2d_mesa_restart(void)
     engine.lent=false; engine.port_stop=NULL; engine.port_ctx=NULL;
     if (engine.active || !engine.cpu_safe || !io_valid(NULL)) return -EBUSY;
     uint32_t vram=active_vram;
-    int e=fbdev_accel_probe(&activation_fb,activate_probe,&vram);
+    int e=fbdev_accel_probe(fbdev_get(),activate_probe,&vram);
     report_pending=true;
     if (e) quarantine("nouveau_takeback_failed");
     return e;
@@ -429,6 +455,10 @@ int nv2d_mesa_heap_release(void)
 
 static const struct accel_ops *fallback(void)
 {
+    if (board_port==NV2D_3D_NV61 && NV61 && NV61->fallback) {
+        const struct accel_ops *guard=NV61->fallback();
+        if (guard) return guard;
+    }
     if (!engine.touched) return NULL;
     /* Failure retains this nonwaiting guard. No reset is an idle proof. */
     if (nv2d_idle(&engine)) engine.cpu_safe=false;
@@ -438,6 +468,11 @@ static void quarantine(const char *reason)
 { blocked=true; report_pending=true; nv2d_quarantine(&engine,reason); }
 static bool summary(bool *ready, bool *used, const char **reason)
 {
+    if (ddx_ops) {
+        *ready=ddx_ops->capabilities(ddx_ops->ctx)!=0; *used=engine.operations!=0;
+        *reason=*ready ? "nouveau_ddx" : "nouveau_ddx_fault";
+        return true;
+    }
     *ready=engine.active && !engine.quarantined; *used=false;
     /* fx-nv30 round 10: engines lent to a bound 3D port (the desktop draws
      * on the CPU meanwhile) are named, not reported with a stale reason. */
@@ -450,11 +485,22 @@ static void snapshot(struct ciuki_accel_info *out)
         .capabilities=engine.ops.capabilities ? engine.ops.capabilities(&engine) : 0,
         .quarantined=engine.quarantined,.generation=activation_fb.generation,
         .operations=engine.operations,.idle_waits=engine.waits};
+    if (ddx_ops) {
+        out->capabilities=ddx_ops->capabilities(ddx_ops->ctx);
+        out->quarantined=!out->capabilities;
+    }
 }
 static void record(void)
 {
     if (!report_pending && !engine.quarantined) return;
     report_pending=false;
+    if (ddx_ops) {
+        bool ready,used; const char *reason;
+        summary(&ready,&used,&reason);
+        bool safe=ddx_ops->cpu_ready(ddx_ops->ctx);
+        klog("[accel] driver=nv2d ready=%u quarantined=%u cpu_ready=%u reason=%s",ready,!ready,safe,reason);
+        return;
+    }
     klog("[accel] driver=nv2d ready=%u quarantined=%u cpu_ready=%u reason=%s",
         engine.active,engine.quarantined,engine.cpu_safe,
         engine.quarantined ? engine.reason : engine.active ? "none" : declined);

@@ -88,7 +88,7 @@ int linuxdrm_map_pages(struct linuxdrm_mapping *m, uint32_t first, uint32_t coun
 int linuxdrm_unmap(struct linuxdrm_mapping *m) { CHECK(m == (void *)&layer_mapping && maps_live); maps_live--; return 0; }
 int linuxdrm_bo_vmap(struct linuxdrm_file *f, uint32_t handle, struct linuxdrm_bo_view *v)
 { (void)f; (void)handle; (void)v; CHECK(0); return -ENOENT; }
-void linuxdrm_bo_vunmap(struct linuxdrm_file *f, struct linuxdrm_bo_view *v) { (void)f; (void)v; CHECK(0); }
+int linuxdrm_bo_vunmap(struct linuxdrm_file *f, struct linuxdrm_bo_view *v) { (void)f; (void)v; CHECK(0); return -5; }
 static int map_client(void *ctx, struct linuxdrm_ciuki_map *m, uint32_t pages, uint32_t prot, uint32_t *address,
                       void **cookie)
 {

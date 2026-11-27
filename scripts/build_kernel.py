@@ -241,8 +241,10 @@ BOOT_STATICS_LIMIT = 16 * 1024
 # (CG_FAMILY_NV30: ciukigl-nv30.dll, sdk/gallium MODULE_FAMILIES; design
 # 20.4-20.5). Owner decision 2026-11-25 (dev diary 2026-11-25-02):
 # NV30/NV40/G7x 3D turns on only when the X.Org nouveau DDX gives accelerated
-# 2D as well. Lift this hold when that DDX lands; board evidence is diagnostic.
-NOUVEAU61_LINK = False
+# 2D as well. fx-ddxnouveau Round 4 wires the DDX's DRM/KMS front buffer
+# into this owner's presenter and packages both in NVIDIA.CKM. Its channel
+# models pass accelerated 2D; board evidence remains diagnostic.
+NOUVEAU61_LINK = True
 # fx-nv30 round 9 (lead decision: "the nouveau 6.1.100 rows in the About
 # credits come with the link switch"): what the image credits and ships
 # because of NOUVEAU61_LINK, and nothing of it while the switch is off.
@@ -257,12 +259,18 @@ NOUVEAU61_LINK = False
 # goldens re-pinned) is caught.
 NOUVEAU61_CREDITS = (
     ("Linux nouveau DRM (GeForce FX to 7)", "Linux v6.1.100", "MIT; GPL-2.0"),
+    ("X.Org nouveau DDX", "1.0.1", "MIT/X11"),
+    ("libdrm_nouveau (GeForce FX to 7)", "2.4.110", "MIT"),
 )
 NOUVEAU61_NOTICES = {
     "Nouveau61-NOTICE.txt": "third_party/linux-nouveau-6.1.100/NOTICE.txt",
     "Nouveau61-COPYING.txt": "third_party/linux-nouveau-6.1.100/COPYING",
     "Nouveau61-GPL-2.txt": "third_party/linux-nouveau-6.1.100/LICENSES/preferred/GPL-2.0",
     "Nouveau61-MIT.txt": "third_party/linux-nouveau-6.1.100/LICENSES/preferred/MIT",
+    "Nouveau-DDX-NOTICE.txt": "third_party/xf86-video-nouveau-1.0.1/NOTICE.txt",
+    "Nouveau-DDX-COPYING.txt": "third_party/xf86-video-nouveau-1.0.1/COPYING",
+    "Nouveau-DDX-UPSTREAM.json": "third_party/xf86-video-nouveau-1.0.1/UPSTREAM.json",
+    "Nouveau-libdrm-NOTICE.txt": "third_party/libdrm-2.4.110/NOTICE.txt",
 }
 # The kernel names nv2d/nouveau61_platform.c imports (nv2d's adapter and
 # engine, fbdev's presenter, the registry, the MMIO windows and their
@@ -288,7 +296,10 @@ NOUVEAU61_OWNER_KERNEL_IMPORTS = {
     "task_create_kernel", "task_reap", "task_sleep_ms", "task_start", "task_yield",
     # fx-kmod K2: the module reads the running task through task_current (KM4:
     # no mutable data export) and returns its MMIO windows (vmm_release_mmio).
-    "task_current", "vmm_release_mmio"}
+    "task_current", "vmm_release_mmio", "kmalloc", "kfree", "pmm_alloc_normal_run", "pmm_free", "pmm_free_owned",
+    "ledger_move", "fbdev_accel_scanout",
+    "nouveau_ddx_start", "nouveau_ddx_destroy", "nouveau_ddx_sync",
+    "nouveau_ddx_fill", "nouveau_ddx_copy", "nouveau_ddx_drm_ops"}
 # Upstream data the module keeps in .data/.bss at or above the boot-statics
 # limit (tests/host/test_kernel_boot_statics.py): none so far.
 NOUVEAU61_LARGE_STATICS = set()
@@ -717,7 +728,8 @@ MODULES = [
     {"name": "NVIDIA.CKM", "class": "display",
      "sources": ["drivers/video/nv2d/adapter.c", "drivers/video/nv2d/engine.c", "drivers/video/nv2d/hardware.c", "drivers/video/nv2d/dma_hw.c", "drivers/video/nv2d/mesa_owner.c", "drivers/video/nv2d/mesa_platform.c",
                  *([] if NOUVEAU61_LINK else ["drivers/video/nv2d/nv61_absent.c"]), "drivers/video/nv2d/module.c"],
-     "prebuilt": ["nouveau_drm", "nouveau61"]},
+     "prebuilt": ["nouveau_drm", "nouveau61"],
+     "recipes": ["drivers/video/nv2d/ddx/build.py"] if NOUVEAU61_LINK else []},
     {"name": "SIS.CKM", "class": "display",
      "sources": ["drivers/video/sis/engine.c", "drivers/video/sis/cursor.c", "drivers/video/sis/ddx.c", "drivers/video/sis/register.c", "drivers/video/sis/mesa_drm.c", "drivers/video/sis/mesa_owner.c", "drivers/video/sis/sis3d.c", "drivers/video/sis/sis3d_owner.c", "drivers/video/sis/module.c"],
      "recipes": ["drivers/video/sis/build.py"]},
@@ -818,9 +830,10 @@ def module_port_object(recipe_path: str, obj_dir: Path, run_cmd=None, server_dir
     run_cmd = run_cmd or run
     xddx = runpy.run_path(str(XDDX_BUILD))
     objects, exports, native = ddx_port_objects(recipe_path, obj_dir, run_cmd)
+    recipe = runpy.run_path(str(SRC / recipe_path))
     imported = xddx["server_globals"](xddx_server_objects(server_dir or obj_dir, run_cmd)) if native else None
     return xddx["link_ports"](run_cmd, [], [(objects, exports)], obj_dir / (xddx_family(recipe_path) + "_ddxport.o"),
-                              imported=imported)
+                              imported=imported, allowed=recipe.get("ALLOWED_UNDEFINED"))
 
 
 def kernel_weak_undefined(objects) -> set[str]:

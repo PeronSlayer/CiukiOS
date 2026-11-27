@@ -219,6 +219,8 @@ python3 -B "$root/tests/host/test_accellost.py"
 python3 -B "$root/tests/host/test_radeon2d.py"
 python3 -B "$root/tests/host/test_radeon3d.py"
 python3 -B "$root/tests/host/test_nv2d.py"
+# Nouveau DDX source inventory and driver-owned EXA pixmap prerequisites.
+nice -n 19 python3 -B "$root/tests/host/test_nouveau_ddx.py"
 python3 -B "$root/tests/host/test_riva128.py"
 nice -n 19 python3 -B "$root/tests/host/test_riva_ddx.py"
 python3 -B "$root/tests/host/test_intel2d.py"

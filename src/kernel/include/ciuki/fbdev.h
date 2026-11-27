@@ -58,6 +58,12 @@ void fbdev_kmod_register(void);
 /* Worker-only saved-pixel probe. Register setup runs without this exclusion;
  * the pending initialization pins the mode until publication completes. */
 CKM_EXPORT int fbdev_accel_probe(const struct fb_device *, int (*probe)(void *), void *);
+/* Presenter and either accel_probe's drawing claim or a mode-change stop.
+ * Borrow a pinned KMS BO from the bound display owner. The firmware claim
+ * remains the mode-generation pin; its original mapping is retained until
+ * stop withdraws the BO, before the provider unmaps/frees it. NULL restores
+ * that original view. No ownership or mapping is acquired by this call. */
+CKM_EXPORT int fbdev_accel_scanout(uint32_t generation, const struct fb_device *view);
 /* fx-q3cpu round 8: the display marker worker's step after the driver's
  * start, while its activation is still in progress (the ops published, no
  * drawing request or 3D pin admitted yet): presenter and drawing claim held
