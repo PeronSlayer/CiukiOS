@@ -3,8 +3,9 @@
 The fork is the pinned FreeCOM 0.85a source archive plus patch 0003, listed in
 third_party/freedos/unified/ciuki/shell.json: the shell announces its
 interactive prompt and the start and end of every batch file to the DOS VM
-monitor (INT 2Fh AX=C149h BX=4853h CX=2), and VER shows the CiukiDOS revision
-and a fixed date. Every input is hash-checked before extraction. The build is
+monitor (INT 2Fh AX=C149h BX=4853h CX=2). VER preserves the upstream
+version/compiler/swap string and date format, with a deterministic build
+date. Every input is hash-checked before extraction. The build is
 upstream's own build.sh (Open Watcom, XMS swap) with the Open Watcom 1.9
 tools pinned in config/openwatcom.json, once per shipped language.
 No downloads, emulator, image build or alternate compiler.
@@ -25,10 +26,10 @@ import unified_fork as fork  # noqa: E402
 SHELL = u.VENDOR / "ciuki/shell.json"
 PATCH = "ciuki/patches/0003-freecom-shell-state.patch"
 # The version string VER prints (shell/ver.c shellver) and its fixed date.
-IDENTITY = "0.85a - WATCOMC - XMS_Swap - CiukiDOS 1"
+IDENTITY = "0.85a - WATCOMC - XMS_Swap"
 BUILD_DATE = "Nov 27 2026 00:00:00"
 MODIFICATION = ("CiukiDOS shell: FreeCOM 0.85a with patch 0003 (shell state announced to the DOS VM "
-                "monitor; CiukiDOS revision and fixed build date in VER)")
+                "monitor; upstream VER string and fixed build date)")
 # build.sh language -> the file a build root holds. The canonical builder
 # installs them as /COMMAND.COM and /IT/COMMAND.COM (unified_dos.py).
 LANGUAGES = (("english", "COMMAND.COM"), ("italian", "CMD-IT.COM"))

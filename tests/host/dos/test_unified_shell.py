@@ -83,8 +83,12 @@ class ShellForkInputs(unittest.TestCase):
         self.assertNotIn("__DATE__", code)
         self.assertNotIn("__TIME__", code)
         self.assertIn(f'static const char shelldate[] = "{shell.BUILD_DATE}";', ver)
-        self.assertIn('" - CiukiDOS 1"', ver)
-        self.assertTrue(shell.IDENTITY.endswith(" - CiukiDOS 1"))
+        self.assertNotIn('CiukiDOS 1', code)
+        self.assertEqual(shell.IDENTITY, "0.85a - WATCOMC - XMS_Swap")
+        upstream = u.sources("shell")["shell/ver.c"].decode("latin-1")
+        def version(text):
+            return text[text.index("const char shellver[]"):text.index("static const char shelldate[]")]
+        self.assertEqual(version(ver), version(upstream))
         # Changed files carry a dated notice of the change (GPL section 2a).
         for name in ("shell/batch.c", "shell/ver.c"):
             self.assertIn("2026/11/27 CiukiOS contributors (CiukiDOS patch 0003)",

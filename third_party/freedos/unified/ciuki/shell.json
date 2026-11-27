@@ -4,15 +4,15 @@
     "include/batch.h": "8a0f81ab69ec6fff56ca341e14ad8b3d5aaaa3fa177971b5c8e4261b5fde914a",
     "shell/batch.c": "2d5a2e4e109729477a0df80143286298929cff62c868eb49c61ff05fa25daae4",
     "shell/command.c": "a8918a45629d1600b9ed1fb19ae1b92ca5afe7dbaa2f2d3b92971665ad599459",
-    "shell/ver.c": "8a91e2a95115068307fb25f72237681b693cd0efcbafa63e8a0a27c3f1fe4e97"
+    "shell/ver.c": "3adc5ccc23aabc5ee62ce36f17adce91d8c8d29f2039e2b5c05441169837030f"
   },
   "date": "Nov 27 2026 00:00:00",
-  "identity": "0.85a - WATCOMC - XMS_Swap - CiukiDOS 1",
+  "identity": "0.85a - WATCOMC - XMS_Swap",
   "license": "GPL-2.0-or-later",
-  "modification": "CiukiDOS shell: FreeCOM 0.85a with patch 0003 (shell state announced to the DOS VM monitor; CiukiDOS revision and fixed build date in VER)",
+  "modification": "CiukiDOS shell: FreeCOM 0.85a with patch 0003 (shell state announced to the DOS VM monitor; upstream VER string and fixed build date)",
   "patch": {
     "path": "ciuki/patches/0003-freecom-shell-state.patch",
-    "sha256": "ed712d7b600b01b2f7bcb4d0ef6046aa09fe2d56f18b97587459c661113c241b"
+    "sha256": "a61ead014f32548c34d3a6d93ab793eec0090ddb1a3ff9baa143d455281e475a"
   },
   "schema": 1
 }

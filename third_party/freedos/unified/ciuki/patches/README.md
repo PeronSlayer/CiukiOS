@@ -63,7 +63,7 @@ exact context (no offset or fuzz) and builds the shell with upstream's own
 | `include/batch.h` | `CIUKI_SHELL_BUSY` 0, `CIUKI_SHELL_PROMPT` 1, `CIUKI_SHELL_BATCH` 2 and the prototype of `ciukiShellState` |
 | `shell/batch.c` | `ciukiShellState(state)`: INT 2Fh AX=C149h BX=4853h CX=0002h, DH=state, DL=batch files in progress (contexts with a file name, 255 at most). Called at the end of `batch()` (a batch file starts) and in `exit_batch()` after a batch file's context is removed (not for a FOR context) |
 | `shell/command.c` | `process_input()`: `ciukiShellState(CIUKI_SHELL_PROMPT)` before the interactive `readcommand` and `ciukiShellState(CIUKI_SHELL_BUSY)` after it |
-| `shell/ver.c` | `" - CiukiDOS 1"` appended to the version string; the date is the constant `Nov 27 2026 00:00:00` instead of `__DATE__ " " __TIME__` (Open Watcom 1.9 refuses to redefine those macros, as patch 0001 records) |
+| `shell/ver.c` | Upstream version/compiler/swap string unchanged; the date is the constant `Nov 27 2026 00:00:00` instead of `__DATE__ " " __TIME__` (Open Watcom 1.9 refuses to redefine those macros, as patch 0001 records) |
 
 The call needs no answer and no monitor: multiplex number C1h with BX=4853h
 is served by nobody else and returns with the registers unchanged. The DOS VM

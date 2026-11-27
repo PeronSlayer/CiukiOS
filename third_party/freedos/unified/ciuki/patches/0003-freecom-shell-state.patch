@@ -131,16 +131,15 @@
   * chg: using strings (except FreeCOM's own name)
 + *
 + * 2026/11/27 CiukiOS contributors (CiukiDOS patch 0003)
-+ * chg: the CiukiDOS revision in the version string; a fixed date instead
++ * chg: a fixed date in upstream format instead
 + *	of the compiler's __DATE__ and __TIME__ (reproducible binary)
   */
  
  #include "../config.h"
-@@ -54,8 +58,9 @@
+@@ -54,8 +58,8 @@
  #ifdef FEATURE_XMS_SWAP
  	" - XMS_Swap"
  #endif
-+	" - CiukiDOS 1"
  ;
 -static const char shelldate[] = __DATE__ " " __TIME__;
 +static const char shelldate[] = "Nov 27 2026 00:00:00";

@@ -81,6 +81,7 @@ BATCHES = {
                           "BPPROG.COM", "GOTO END", ":NO", "ECHO BP2 NO", ":END", "ECHO BP2 END"),
     "BPCALL.BAT": lines("@ECHO OFF", "BPPROG.COM", "CALL BPSUB.BAT", "ECHO BP3 BACK", "PAUSE", "ECHO BP3 END"),
     "BPSUB.BAT": lines("@ECHO OFF", "ECHO BP3 SUB", "PAUSE", "BPPROG.COM", "ECHO BP3 SUBEND"),
+    "BPACC.BAT": lines("@ECHO OFF", "BPSTEP.COM P", "PAUSE", "BPSTEP.COM C"),
     "BPKEY.BAT": lines("@ECHO OFF", "BPPROG.COM", "ECHO BP4 LAST", "BPKEY.COM"),
     "BPNOPROG.BAT": lines("@ECHO OFF", "ECHO BP5 ONLY", "PAUSE", "ECHO BP5 END"),
 }
@@ -107,6 +108,11 @@ CASES = {
     "noprog": ("BPNOPROG.BAT", "_", [
         dict(WAIT, batch="1", exec_pending="0", launch_exec="0", launch_ready="1", launch_batch="1"),
         dict(PROMPT, launch_exec="0")], ("BP5 ONLY", "BP5 END")),
+    "acceptance": ("BPACC.BAT", "_xy", [
+        dict(WAIT, batch="1", exec_pending="0", returned="1"),
+        dict(WAIT, batch="1", exec_pending="1"),
+        dict(WAIT, batch="1", exec_pending="1"),
+        PROMPT], ("Choose Y or N:",)),
     "silent": ("BPPROG.COM >NUL", "", [
         dict(PROMPT, launch_exec="1", launch_batch="0")], ()),
     "unknown": ("BPNONE", "", [
@@ -219,6 +225,8 @@ def main():
     programs = {"/DOSREADY.COM": h56.assemble(ROOT / "src/probes/doscompat/dosready.asm", OUT / "DOSREADY.COM")}
     for name, source in (("BPPROG.COM", "bpprog"), ("CHOICE.COM", "choice"), ("BPKEY.COM", "bpkey")):
         programs["/BP/" + name] = h56.assemble(ROOT / f"tests/host/dos/batchpause/{source}.asm", OUT / name)
+    programs["/BP/BPSTEP.COM"] = h56.assemble(
+        ROOT / "tests/suites/fixtures/batchpause/bpstep.asm", OUT / "BPSTEP.COM")
     programs.update({"/BP/" + name: data for name, data in BATCHES.items()})
     image = OUT / "img/UNIFIED.IMG"
     image.parent.mkdir(parents=True)
@@ -238,7 +246,7 @@ def main():
     shutil.rmtree(localized.parent, ignore_errors=True)
     # Control: the same image with the release FreeCOM in place of the fork.
     release, _ = ref.reference_files(folder)
-    check(shell.IDENTITY.encode() not in release["/COMMAND.COM"], "control: the release shell is not the fork")
+    check(release["/COMMAND.COM"] != files["/COMMAND.COM"], "control: the release shell differs from the qualified fork")
     control = OUT / "img-release/UNIFIED.IMG"
     control.parent.mkdir(parents=True)
     ref.build_reference(control, programs, ("D48", "BP"), None, folder,

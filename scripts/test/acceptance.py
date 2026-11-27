@@ -116,7 +116,7 @@ KIND = 'acceptance'
 CASE_KEYS = {'id', 'kind', 'probe', 'profile', 'timeout', 'expected', 'item', 'items', 'title', 'gate', 'devices',
              'media', 'resets', 'forbid', 'steps', 'assertions', 'figures', 'disk', 'pending', 'note',
              'browser_download', '_browser_ports', 'blocking', '_run_id', '_prune_keep', 'dos_game', 'dos_install', 'guests', '_lan', 'lan_fixture', 'winsock_probe', 'disk_resize', 'selftest', 'dos_extenders', 'play_gate',
-             'base_image', 'serial_log_bytes', 'private_payloads'}
+             'base_image', 'serial_log_bytes', 'private_payloads', 'dos_batchpause'}
 STEP_KEYS = {'name', 'check', 'wait', 'fail', 'since', 'timeout', 'wait_event', 'settle', 'actions',
              'screen_settle', 'screen', 'required', 'on_fail', 'known_failure', 'requires', 'unless', 'fallback',
              'arm', 'note', 'wizard', 'dismiss_low_resources', 'when'}
@@ -613,6 +613,9 @@ def validate_case(case, root=ROOT):
     # explorations must equal that generated recipe (checked below and in
     # dos_calibrate.validate_case), and the stager writes the file.
     refuse(devices.get('network') in NICS, 'devices.network: ' + ', '.join(n for n in NICS if n))
+    if 'dos_batchpause' in case:
+        refuse(case['dos_batchpause'] is True and case.get('profile') == 'qemu-t23',
+               'dos_batchpause requires true and qemu-t23')
     if 'dos_extenders' in case:
         refuse({k:v for k,v in case.items() if k not in ('_run_id','_prune_keep')} == dos_extender_matrix.cases()[0],
                'DOS extenders require the complete pinned probe recipe')

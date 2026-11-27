@@ -292,3 +292,53 @@ tree (it builds the shell fork and republishes `fork-qualified.json`).
    `C:\COMMAND.COM`.
 5. The boot smoke before a hardware image, as usual; on the T23 one
    batch-launched title with sound (the audio devices retire at the prompt).
+
+## Round 2 — lead decisions applied (2026-11-27)
+
+This section supersedes the Round 1 open decisions and version-string rows
+above. The lead accepted the source-built FreeCOM port and Open Watcom
+runtime, retains the CIUKIDOS.TXT notice, and will package the changed
+UNIFIED.IMG with `--retain-dos-base`. The i915-probe scrub entry belongs to
+lead integration.
+
+VER now keeps upstream's `0.85a - WATCOMC - XMS_Swap` string without a
+CiukiOS suffix. The build date retains upstream's `Mon dd yyyy hh:mm:ss`
+format and the deterministic `Nov 27 2026 00:00:00` value. The upstream
+0.85a `shell/ver.c` in the pinned archive supplies the compiler and swap
+tags; [upstream FreeCOM ver.c](https://github.com/FDOS/freecom/blob/master/shell/ver.c)
+was also consulted. This is a build of the same upstream version with the
+listed state-announcement patch, not a new branded version. Patch 0003,
+its postimage and manifest hashes, and both licence-ledger rows are refreshed.
+The [Open Watcom 1.9 documentation](https://open-watcom.github.io/open-watcom-1.9/c_readme.html)
+remains the toolchain reference. The attempted web fetch of the historical
+release ZIP/tag was unavailable; version-specific evidence is the local
+hash-pinned archive, not current upstream master.
+
+The owner's read-only Resource Kit `wrkc25_3.htm`, Programs/Batch file,
+was re-read: the Close on exit setting closes the VM after the batch has
+finished. [RBIL INT 28h](https://fd.lod.bz/rbil/interrup/dos_kernel/28.html)
+confirms that a DOS character-input wait alone cannot establish completion.
+[RBIL close awareness](https://fd.lod.bz/rbil/interrup/windows/2f168fdh00.html)
+controls permission to close, not command completion. The production rule
+from Round 1 therefore remains unchanged.
+
+`tests/suites/fx-batchpause.json` is an isolated candidate, absent from
+acc-t23. `scripts/test/dos_batchpause.py` stages its authored batch,
+BPSTEP.COM and Trial shortcut into the run's writable overlay only. The
+batch returns from a program, executes PAUSE, then ends with BPSTEP.COM's
+CHOICE-style DOS function 08h wait. The runner waits five seconds at each
+boundary, sends an invalid X at the final wait, waits again, then sends Y.
+Three existing-port proof records (BPAUSE, BPCHOICE, BPANSWER) identify the
+boundaries using the existing bounded whitelist in `dosvm_record_byte`;
+there is no new trap or status flag. Assertions forbid DOS Box return and
+cleanup before the final key, and require exactly one answer, return and
+clean cleanup. The real CHOICE utility is not claimed: the fixture accepts
+Y/N and exercises its own outstanding EXEC record.
+
+`tests/host/test_batchpause_acceptance.py` checks staging and the acceptance
+oracle, including early-close/duplicate-return/missing-answer failures.
+The existing BPAUSE production-VM replay also runs this fixture with the
+PAUSE key, invalid X and valid Y when a current shell qualification exists.
+Round 2 commands, sandbox limitations and exact lead reruns are recorded in
+`build/codex/batchpause-report.md`. No Round 2 QEMU or hardware result is
+claimed. The lead must run the separate candidate before promoting it.
