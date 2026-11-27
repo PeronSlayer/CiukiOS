@@ -33,6 +33,8 @@ int ciuki_radeon_drm_fprintf(void *, const char *, ...);
 #endif
 void *ciuki_radeon_drm_mmap(void *, size_t, int, int, int, int64_t);
 int ciuki_radeon_drm_munmap(void *, size_t);
+void *ciuki_radeon_drm_bo_map(int fd, unsigned handle, uint64_t offset, size_t bytes, unsigned *lease);
+int ciuki_radeon_drm_bo_unmap(unsigned lease, void *, size_t);
 #undef mmap
 #undef munmap
 #define mmap ciuki_radeon_drm_mmap

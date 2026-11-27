@@ -2018,6 +2018,71 @@ vblank scheduler or X client protocol. The pinned 1.7.7 DRI2 header is
 version 3, while ATI's frame/flip scheduler needs version 4 and list/client
 resources; that ABI/service gap remains explicit work, not empty handlers.
 
+### 21.4 Native event-loop contract
+
+The native server supplies the block/wakeup registration and descriptor
+readiness boundary used by ATI's drmmode_init. The order follows the pinned
+X server dix/dixutils.c:373-489 and os/WaitFor.c:216-232: screen block,
+registered block callbacks, nonblocking platform readiness, registered wakeup
+callbacks in reverse order, then screen wakeup. TimerCheck runs on the same
+serialized display worker. This is platform event-loop glue, with no host
+select syscall, parallel event thread or fabricated readiness.
+
+Registrations belong to their screen allocation owner. Removal during a
+dispatch marks records deleted; the outer dispatch reclaims them only after
+callbacks return. New registrations wait for the next dispatch. Ownership
+transitions and destruction refuse during a dispatch. Failed registration
+cannot silently enable DRM events. Closing a failed or completed screen
+releases its registrations before freeing callback closures. Descriptor masks
+contain native integer tokens rather than POSIX fd bit positions, so growing
+monotonic transport tokens never index past FD_SETSIZE. A bounded mask covers
+the native provider's eight files; exhaustion is an explicit failure.
+
+The DRM readiness query calls the real file's upstream poll operation under
+the shared layer's serialized frame. It consumes no event and checks owner
+loss. The DDX's original wakeup callback then calls the existing libdrm event
+reader. This does not supply the still-missing version-4 frame scheduler,
+front-buffer mapping lifecycle or KMS display handover.
+
+Research: [X.Org lifecycle](https://www.x.org/releases/X11R7.6/doc/xorg-server/DESIGN.txt),
+[Linux DRM file/master rules](https://docs.kernel.org/6.1/gpu/drm-uapi.html),
+the unchanged retained dixutils.c and ATI drmmode_display.c:1480-1537, and
+Linux 6.1.100 drm_file.c's drm_poll. No public SDK/syscall ABI changes.
+
+The intentional NoopDDA block callback uses an exactly typed shared thunk
+instead of an incompatible function-pointer cast. K2's existing xddx
+scanner also counts registered callback/closure addresses, including records
+pending dispatch deletion. Registration's library retention record names
+xddx_destroy: whole-server teardown releases all registrations, while the
+normal remove API can retire individual callbacks earlier.
+
+### 21.5 Native BO-view alias leases
+
+Linux process mmaps have distinct virtual ranges; kernel TTM views of the
+same BO may instead share one address. The native BO library therefore
+uses an explicit monotonically allocated mapping lease, returned only for
+its file, handle and successful full-object GEM_MMAP offset. Release checks
+the lease, address and size together. Repeated mappings and authenticated
+imports may alias without allowing one library object to release another's
+view. Unscoped mmap/munmap retain the previous ambiguity refusal and cannot
+release scoped views. Leases retain the GEM reference through handle close,
+reject stale tokens, and block file/generation release until balanced.
+
+This resolves address identity, not TTM placement stability: the final BO
+unmap still releases the native view, and a long-lived front map must be
+reconciled with modeset pin/migration before ScreenInit can be admitted.
+No fabricated faultable mmap or unconditional VRAM pin is introduced.
+Research: [Linux reservation/sharing](https://docs.kernel.org/6.1/driver-api/dma-buf.html),
+the retained drm_gem_ttm_helper.c and libdrm radeon_bo_gem.c, compared with
+the native view registry. Original sources and Gallium mmap behavior stay
+unchanged; adaptations are confined to the native DDX library personality.
+
+Source audit clarification: the accelerated R300 front path itself does not
+retain an initial front BO map (`radeon_kms.c:1346-1353` maps only the shadow
+fallback). The persistent mappings that still need activation work are the
+cursor upload path and the software/shadow front path; a blanket claim that
+every accelerated front is persistently mapped would be incorrect.
+
 Host proof also needs a truthful 2D memory model: the existing CP model
 executes TTM's BITBLT_MULTI packets but formerly only recorded the DDX's
 type-0 DST_HEIGHT_WIDTH launches. Extend the test model with bounded linear

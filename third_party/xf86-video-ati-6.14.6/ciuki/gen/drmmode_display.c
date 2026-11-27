@@ -32,7 +32,7 @@
 
 #include <errno.h>
 #ifdef XF86DRM_MODE
-#include <sys/select.h> /* native wakeup mask */
+#include "xddx_events.h" /* native descriptor tokens */
 #include "micmap.h"
 #include "xf86cmap.h"
 #include "radeon.h"
@@ -1482,9 +1482,9 @@ static void
 drm_wakeup_handler(pointer data, int err, pointer p)
 {
 	drmmode_ptr drmmode = data;
-	fd_set *read_mask = p;
+	struct xddx_fd_set *read_mask = p;
 
-	if (err >= 0 && FD_ISSET(drmmode->fd, read_mask)) {
+	if (err >= 0 && xddx_fd_isset(drmmode->fd, read_mask)) {
 		drmHandleEvent(drmmode->fd, &drmmode->event_context);
 	}
 }
@@ -1531,8 +1531,11 @@ void drmmode_init(ScrnInfoPtr pScrn, drmmode_ptr drmmode)
 	if (pRADEONEnt->fd_wakeup_registered != serverGeneration &&
 	    info->dri->pKernelDRMVersion->version_minor >= 4) {
 		AddGeneralSocket(drmmode->fd);
-		RegisterBlockAndWakeupHandlers((BlockHandlerProcPtr)NoopDDA,
-				drm_wakeup_handler, drmmode);
+		if (!RegisterBlockAndWakeupHandlers(xddx_noop_block,
+				drm_wakeup_handler, drmmode)) {
+                    RemoveGeneralSocket(drmmode->fd);
+                    FatalError("DRM wakeup registration failed\n"); return;
+                }
 		pRADEONEnt->fd_wakeup_registered = serverGeneration;
 	}
 }

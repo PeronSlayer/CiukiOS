@@ -15,7 +15,15 @@ static const char *const *radeon_modules(void)
 }
 /* Future operational descriptor consumes these hooks after admission. They
  * are localized with the source-stage driver, never a global server override. */
-const struct xddx_hooks ciuki_radeon_hooks = {.driver_modules = radeon_modules};
+#ifdef CIUKI_DDX_KMS
+#include "radeon_drm_native.h"
+#include "xf86drm.h"
+#endif
+const struct xddx_hooks ciuki_radeon_hooks = {.driver_modules = radeon_modules,
+#ifdef CIUKI_DDX_KMS
+    .event_ready = ciuki_radeon_drm_event_ready, .dri2_master = drmIsMaster, .dri2_auth = drmAuthMagic,
+#endif
+};
 #define DISPATCH(name, parameters, arguments) \
     void xddx_rt100_##name parameters; \
     void xddx_rt200_##name parameters; \

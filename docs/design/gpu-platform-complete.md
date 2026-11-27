@@ -3697,3 +3697,20 @@ and the pinned `drm_auth.c:236-287`, `drm_file.c:552-630,686-743,850-869`,
 the Round 13 continuation report for exact host commands and outstanding
 native display/EXA/PRESENT work. No KMS DDX admission follows from these
 transport services alone.
+
+The native event worker additionally uses `linuxdrm_events_ready(file)`:
+it enters the same serialized DRM frame, rejects lost ownership and calls
+the actual file operation `poll` with no wait registration. It returns 1/0
+from EPOLLIN/EPOLLRDNORM without consuming the upstream event list; errors
+remain negative errno. The nonblocking reader above consumes whole records
+only after readiness. This is a private K2 library service, with the normal
+header-content versioning; no public ABI or host select syscall is added.
+
+The family transport's new scoped BO-view API resolves the previously
+reported same-address aliases using monotonically allocated mapping leases.
+The unscoped interface still refuses ambiguity and cannot release a scoped
+view. Each scoped record retains its actual GEM reference and the real file;
+the reference survives handle close and blocks file/generation release.
+This does not change the shared `linuxdrm_bo_vmap` placement semantics or
+pin a buffer. See family contract section 21.5; persistent front/shadow and
+cursor mappings still need their native lifecycle before activation.

@@ -264,6 +264,9 @@ class RadeonDdxTests(unittest.TestCase):
     def test_native_dri2_storage(self):
         self._fixture('dri2-storage', 'xddx_dri2_test.c')
 
+    def test_native_events(self):
+        self._fixture('events', 'xddx_events_test.c')
+
     def test_shared_io(self):
         self._fixture('io', 'xddx_io_test.c')
 
@@ -416,7 +419,10 @@ class RadeonDdxTests(unittest.TestCase):
                 radeon_kms_ddx_close radeon_kms_ddx_end radeon_kms_ddx_ioctl radeon_kms_ddx_map radeon_kms_ddx_master radeon_kms_ddx_open
                 radeon_kms_ddx_read radeon_kms_ddx_unmap xf86CrtcRotate xf86CrtcSetScreenSubpixelOrder xf86ForceHWCursor xf86OutputFindClosestMode
                 xf86_crtc_clip_video_helper xorgGetVersion""".split())
-            expected -= {'DRI2CloseScreen', 'DRI2ScreenInit', 'exaDrawableIsOffscreen', 'exaMoveInPixmap', 'FlushCallback'}
+            expected -= {'DRI2CloseScreen', 'DRI2ScreenInit', 'exaDrawableIsOffscreen', 'exaMoveInPixmap', 'FlushCallback',
+                         'AddGeneralSocket', 'RegisterBlockAndWakeupHandlers'}
+            expected.add('radeon_kms_ddx_ready')
+            expected |= {'radeon_kms_ddx_map_bo', 'radeon_kms_ddx_unmap_bo'}
             self.assertEqual(missing, expected)
         else:
             self.assertEqual(missing, unified_missing | (conditional if dri1 else set()))

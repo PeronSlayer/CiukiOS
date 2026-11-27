@@ -12,6 +12,7 @@
 #include <string.h>
 #include <limits.h>
 #include "xddx_objects.h"
+extern void xddx_events_release(unsigned long) __attribute__((weak));
 
 #define EINVAL_ 22
 #define ENODEV_ 19
@@ -263,6 +264,7 @@ static void release_maps(struct xddx *p)
  * hook drops its own stale pointers and anything its ScreenInit left. */
 static void generation_end(struct xddx *p, struct xddx_screen *s, bool failed_start)
 {
+    if (xddx_events_release) xddx_events_release((unsigned long)(s - p->screens) + 1);
     if (p->driver->generation_end) p->driver->generation_end(s->scrn, failed_start);
     xddx_fbman_fini(s);
     (void)xf86GARTCloseScreen(s->scrn->scrnIndex); /* fx-ddxintel AGP ledger */
@@ -276,6 +278,7 @@ static void generation_end(struct xddx *p, struct xddx_screen *s, bool failed_st
 }
 static int close_screen(struct xddx *p, struct xddx_screen *s)
 {
+    if (p->event_dispatch) return -EBUSY_;
     if (xddx_exa_access_active(&s->screen)) return -EBUSY_;
     if (!s->open && !s->failed_start) return 0;
     if (s->failed_start) {
@@ -361,6 +364,7 @@ int xddx_destroy(struct xddx *p)
 {
     if (!p) return 0;
     if (p != xddx_current) return -EINVAL_;
+    if (p->event_dispatch) return -EBUSY_;
     int e = xddx_close(p);
     /* A screen that could not be closed keeps the port, its mappings and
      * outstanding resources for a retry (fx-ddxriva checked profile,
@@ -392,6 +396,7 @@ void xddx_subsystem(struct xddx *p, uint16_t subvendor, uint16_t subdevice)
 int xddx_close(struct xddx *p)
 {
     if (!p || p != xddx_current) return -EINVAL_;
+    if (p->event_dispatch) return -EBUSY_;
     xddx_wait_begin();
     p->fault = NULL;
     if (p->current) {
@@ -404,6 +409,7 @@ int xddx_close(struct xddx *p)
 int xddx_enter(struct xddx *p, const struct xddx_layout *l, const struct xddx_mode *want)
 {
     if (!p || p != xddx_current || !l || !want) return -EINVAL_;
+    if (p->event_dispatch) return -EBUSY_;
     if (p->state == XDDX_BORROWED_3D) return -EBUSY_;
     if (p->driver->mode_valid(p->pci.device, l, want, 0)) return -EINVAL_;
     xddx_wait_begin();
@@ -541,6 +547,7 @@ int xddx_enter(struct xddx *p, const struct xddx_layout *l, const struct xddx_mo
 int xddx_leave(struct xddx *p)
 {
     if (!p || p != xddx_current) return -EINVAL_;
+    if (p->event_dispatch) return -EBUSY_;
     xddx_wait_begin();
     if (p->state != XDDX_ACTIVE || !p->current) return p->state == XDDX_AWAY ? 0 : -EINVAL_;
     struct xddx_screen *s = p->current;
@@ -596,6 +603,7 @@ int xddx_sync(struct xddx *p)
 int xddx_handoff_3d(struct xddx *p)
 {
     if (!p || p != xddx_current || !p->current) return -EINVAL_;
+    if (p->event_dispatch) return -EBUSY_;
     if (p->state != XDDX_ACTIVE) return -EBUSY_;
     struct xddx_screen *s = p->current;
     if (xddx_exa_access_active(&s->screen)) return -EBUSY_;

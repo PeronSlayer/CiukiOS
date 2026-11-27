@@ -332,3 +332,24 @@ frame/flip scheduling callbacks remain prerequisites for live PRESENT.
 The transport fixture uses actual kernel files, permissions, mode queries,
 GEM storage and DRM event queues, with a manually constructed server
 context; it is not DDX PreInit/ScreenInit or a physical scanout proof.
+
+### Native event worker and aliased BO views
+
+The generated drmmode view includes the shared `xddx_events.h` sparse-token
+mask instead of POSIX select. Only its mask type and membership operation
+change; the original drm_wakeup_handler still calls drmHandleEvent. The
+drmmode_init registration now checks failure, removes the descriptor and
+latches the existing recoverable server fault. The KMS-only descriptor
+hooks use real primary authentication and upstream file readiness. No
+version-4 frame/flip scheduler is advertised by these changes.
+The intentional no-op block function has an exact timeout-callback type,
+replacing upstream's incompatible NoopDDA pointer cast under native UBSan.
+
+The generated native libdrm BO view adds a private mapping-lease token and
+uses scoped native map/unmap callbacks. Destruction balances a still-mapped
+lease; a refused release retains the BO reference and latches the server
+fault rather than freeing live backing. The native transport checks the
+file/handle/offset/size at map time and lease/address/size at release, so
+several views may share an address safely. Final unmap still clears the
+cached pointer; no placement pin or process-fault emulator is introduced.
+The Gallium personality and all original release bytes are unchanged.

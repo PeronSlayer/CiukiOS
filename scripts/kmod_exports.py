@@ -926,6 +926,8 @@ LIBRARY_RETAINS: dict[str, tuple[str, str]] = {
     # driver descriptor, hooks, screen procedures and privates until
     # xddx_destroy (xddx/include/xddx_port.h); scanner xddx_references.
     "xddx_open": ("xddx", "xddx_destroy"),
+    # Native event callbacks/closures stay live through dispatch return.
+    "RegisterBlockAndWakeupHandlers": ("xddx", "xddx_destroy"),
 }
 
 

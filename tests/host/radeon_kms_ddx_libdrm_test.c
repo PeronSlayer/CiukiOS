@@ -9,6 +9,7 @@
 #include "gen/radeon_exa.c" /* once; raw nm audited against every module/library */
 #include "radeon_present.h"
 #include "xddx_dri2.h"
+#include "xddx_events.h"
 #undef malloc
 #undef calloc
 #undef realloc
@@ -50,8 +51,18 @@ static void *allocate(void *ctx, size_t bytes)
 static void release(void *ctx, void *p, size_t bytes)
 { (void)ctx; (void)bytes; if (p) { live--; free(p); } }
 static const struct xddx_services services = {.alloc = allocate, .free = release};
-static const struct xddx_hooks native_hooks = {.dri2_master = drmIsMaster, .dri2_auth = drmAuthMagic};
+static const struct xddx_hooks native_hooks = {.dri2_master = drmIsMaster, .dri2_auth = drmAuthMagic,
+    .event_ready = ciuki_radeon_drm_event_ready};
 static const struct xddx_driver native_driver = {.hooks = &native_hooks};
+struct event_data { int fd, calls, error; drmEventContext *context; };
+static void event_wakeup(void *data, int result, pointer mask)
+{
+    struct event_data *e = data;
+    if (result >= 0 && xddx_fd_isset(e->fd, mask)) {
+        e->calls++;
+        e->error = drmHandleEvent(e->fd, e->context);
+    }
+}
 
 static PixmapPtr front_pixmap(ScreenPtr screen) { return &screen->pixmap; }
 static void image_pattern(void *pixels, unsigned pitch, unsigned seed)
@@ -117,6 +128,7 @@ static int native_storage(int fd, struct radeon_bo_manager *manager)
     image_pattern(back->devPrivate.ptr, back->devKind, 0x31415926);
     REQUIRE(xddx_exa_prepare_access(back, EXA_PREPARE_SRC));
     REQUIRE(!xddx_exa_gpu_ready(back));
+    REQUIRE(xddx_dispatch(&instance) == -16); /* CPU lease excludes wakeup/DRI2 drawing */
     REQUIRE(radeon_ddx_present_pixmaps(back, &s->screen.pixmap) == -22);
     REQUIRE(xddx_leave(&instance) == -16 && instance.state == XDDX_ACTIVE);
     REQUIRE(xddx_handoff_3d(&instance) == -16 && instance.state == XDDX_ACTIVE);
@@ -225,6 +237,9 @@ int rk_ddx_libdrm(void)
     REQUIRE(!radeon_bo_map(bo, 1) && bo->ptr);
     REQUIRE(!radeon_bo_map(bo, 1));
     ((unsigned int *)bo->ptr)[0] = 0x31415926;
+    REQUIRE(!radeon_bo_map(imported, 1) && imported->ptr);
+    REQUIRE(((unsigned int *)imported->ptr)[0] == 0x31415926);
+    REQUIRE(!radeon_bo_unmap(imported) && !imported->ptr && bo->ptr);
     REQUIRE(!radeon_bo_unmap(bo));
     REQUIRE(bo->ptr && !radeon_bo_unmap(bo) && !bo->ptr);
     REQUIRE(radeon_bo_unmap(bo) == -22);
@@ -232,7 +247,19 @@ int rk_ddx_libdrm(void)
     REQUIRE(!radeon_bo_unmap(bo));
     REQUIRE(!radeon_bo_map(bo, 1));
     REQUIRE(drmClose(fd) == -1 && *xddx_errno_location() == 16);
+    struct radeon_bo_manager *peer_manager;
+    int peer_fd = drmOpen("radeon", "pci:0000:00:00.0"); REQUIRE(peer_fd > 0 && peer_fd != fd);
+    drm_magic_t peer_magic = 0;
+    REQUIRE(!drmGetMagic(peer_fd, &peer_magic) && !drmAuthMagic(fd, peer_magic));
+    peer_manager = radeon_bo_manager_gem_ctor(peer_fd); REQUIRE(peer_manager);
+    struct radeon_bo *peer = radeon_bo_open(peer_manager, name, 8192, 4096, RADEON_GEM_DOMAIN_VRAM, 0);
+    REQUIRE(peer && !radeon_bo_map(peer, 1) && peer->ptr);
+    REQUIRE(((unsigned int *)peer->ptr)[0] == 0x31415926);
+    REQUIRE(drmClose(peer_fd) == -1 && *xddx_errno_location() == 16);
     REQUIRE(!radeon_bo_unmap(bo));
+    REQUIRE(peer->ptr && ((unsigned int *)peer->ptr)[0] == 0x31415926);
+    radeon_bo_unref(peer); /* final destruction of a still-mapped BO balances its lease */
+    radeon_bo_manager_gem_dtor(peer_manager); REQUIRE(!drmClose(peer_fd));
     /* Both handles retain the same GEM storage independently. */
     radeon_bo_unref(imported);
     radeon_bo_unref(bo);
@@ -249,9 +276,18 @@ int rk_ddx_libdrm(void)
     delivered = 0;
     events.vblank_handler = event_handler;
     events.page_flip_handler = event_handler;
+    REQUIRE(ciuki_radeon_drm_event_ready(fd) == 0);
     REQUIRE(!rk_ddx_queue_event(DRM_EVENT_VBLANK));
     REQUIRE(!rk_ddx_queue_event(DRM_EVENT_FLIP_COMPLETE));
-    REQUIRE(!drmHandleEvent(fd, &events) && delivered == 2);
+    REQUIRE(ciuki_radeon_drm_event_ready(fd) == 1 && ciuki_radeon_drm_event_ready(fd) == 1);
+    ScrnInfoRec event_scrn = {.vtSema = TRUE};
+    instance.current = &instance.screens[0]; instance.current->scrn = &event_scrn;
+    instance.alloc_owner = 1;
+    struct event_data event = {.fd = fd, .context = &events};
+    AddGeneralSocket(fd); REQUIRE(!instance.fault);
+    REQUIRE(RegisterBlockAndWakeupHandlers(xddx_noop_block, event_wakeup, &event));
+    REQUIRE(xddx_dispatch(&instance) == 1 && !event.error && event.calls == 1 && delivered == 2);
+    REQUIRE(ciuki_radeon_drm_event_ready(fd) == 0 && xddx_dispatch(&instance) == 0 && event.calls == 1);
     events.version = 3;
     events.page_flip_handler2 = flip_handler2;
     REQUIRE(!rk_ddx_queue_event(DRM_EVENT_FLIP_COMPLETE));
@@ -259,14 +295,18 @@ int rk_ddx_libdrm(void)
     events.version = 4;
     events.sequence_handler = sequence_handler;
     REQUIRE(!rk_ddx_queue_event(DRM_EVENT_CRTC_SEQUENCE));
-    REQUIRE(!drmHandleEvent(fd, &events) && delivered == 4);
+    REQUIRE(xddx_dispatch(&instance) == 1 && !event.error && delivered == 4);
     REQUIRE(!rk_ddx_queue_event(99));
     REQUIRE(!drmHandleEvent(fd, &events) && delivered == 4);
     REQUIRE(!rk_ddx_queue_event(DRM_EVENT_VBLANK | 0x80000000U));
     REQUIRE(drmHandleEvent(fd, &events) == -1 && *xddx_errno_location() == 22 && delivered == 4);
     REQUIRE(!drmDropMaster(fd) && !drmIsMaster(fd));
     REQUIRE(!drmSetMaster(fd) && drmIsMaster(fd) == 1);
+    xddx_events_release(1);
+    REQUIRE(xddx_dispatch(&instance) == 0);
+    instance.current->scrn = NULL; instance.current = NULL;
     REQUIRE(!drmClose(fd) && !ciuki_radeon_drm_end());
+    REQUIRE(ciuki_radeon_drm_event_ready(fd) == -19);
     REQUIRE(!live);
     xddx_current = NULL;
     puts("native EXA/DRI2 component: real ATI/libdrm/module BOs, CPU views, sharing, copy bytes, master and teardown PASS");

@@ -350,6 +350,24 @@ int linuxdrm_file_is_master(struct linuxdrm_file *file)
     return ret;
 }
 
+int linuxdrm_events_ready(struct linuxdrm_file *file)
+{
+    struct ldrm_frame f;
+    if (!file) return -EINVAL;
+    if (owner_lost_refusal(file->device)) return -EIO;
+    if (!file->file.f_op || !file->file.f_op->poll) return -EOPNOTSUPP;
+    int ret = ldrm_enter(&f, file->device);
+    if (ret) return ret;
+    if (__builtin_setjmp(f.jmp)) return ldrm_unwound(&f);
+    ldrm_set_pid(file->pid);
+    /* drm_poll checks the actual event list under its lock. NULL wait
+     * registers no sleeper: the native display worker polls without blocking. */
+    __poll_t mask = file->file.f_op->poll(&file->file, NULL);
+    ret = !!(mask & (EPOLLIN | EPOLLRDNORM));
+    ldrm_leave(&f);
+    return ret;
+}
+
 int linuxdrm_read_events(struct linuxdrm_file *file, void *buffer, uint32_t bytes)
 {
     struct ldrm_frame f;

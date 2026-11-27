@@ -119,8 +119,31 @@ int rk_ddx_transport(void)
     DDX_CHECK(radeon_kms_ddx_close(fd) == -EBUSY);
     DDX_CHECK(radeon_kms_ddx_unmap(pixels, PAGE_SIZE - 1) == -EINVAL);
     DDX_CHECK(!radeon_kms_ddx_unmap(pixels, PAGE_SIZE));
+    unsigned int lease = 0, alias_lease = 0, nested_lease = 0;
+    DDX_CHECK(!radeon_kms_ddx_map_bo(fd, bo.handle + 99, map.addr_ptr, PAGE_SIZE, &lease, &error));
+    DDX_CHECK(!lease && error == -EINVAL);
+    pixels = radeon_kms_ddx_map_bo(fd, bo.handle, map.addr_ptr, PAGE_SIZE, &lease, &error);
+    DDX_CHECK(pixels && !error && lease && pixels[0] == 0x12345678);
+    unsigned int *alias_pixels = radeon_kms_ddx_map_bo(other, imported.handle, alias.addr_ptr,
+                                                     PAGE_SIZE, &alias_lease, &error);
+    DDX_CHECK(alias_pixels && !error && alias_lease && alias_lease != lease);
+    DDX_CHECK(alias_pixels == pixels && alias_pixels[0] == 0x12345678);
+    DDX_CHECK(!radeon_kms_ddx_ioctl(fd, DRM_IOCTL_RADEON_GEM_MMAP, &map));
+    unsigned int *nested_pixels = radeon_kms_ddx_map_bo(fd, bo.handle, map.addr_ptr,
+                                                      PAGE_SIZE, &nested_lease, &error);
+    DDX_CHECK(nested_pixels == pixels && nested_lease && nested_lease != lease);
+    DDX_CHECK(radeon_kms_ddx_unmap(pixels, PAGE_SIZE) == -EINVAL);
+    DDX_CHECK(radeon_kms_ddx_unmap_bo(lease, pixels, PAGE_SIZE - 1) == -EINVAL);
+    DDX_CHECK(radeon_kms_ddx_unmap_bo(lease, (char *)pixels + 4, PAGE_SIZE) == -EINVAL);
+    DDX_CHECK(!radeon_kms_ddx_unmap_bo(lease, pixels, PAGE_SIZE));
+    DDX_CHECK(radeon_kms_ddx_unmap_bo(lease, pixels, PAGE_SIZE) == -EINVAL);
+    DDX_CHECK(alias_pixels[0] == 0x12345678 && nested_pixels[0] == 0x12345678);
+    DDX_CHECK(!radeon_kms_ddx_unmap_bo(alias_lease, alias_pixels, PAGE_SIZE));
+    DDX_CHECK(!radeon_kms_ddx_unmap_bo(nested_lease, nested_pixels, PAGE_SIZE));
     pixels = radeon_kms_ddx_map(fd, map.addr_ptr, PAGE_SIZE, &error);
     DDX_CHECK(pixels && !error && pixels[0] == 0x12345678);
+    alias_pixels = radeon_kms_ddx_map_bo(other, imported.handle, alias.addr_ptr, PAGE_SIZE, &alias_lease, &error);
+    DDX_CHECK(alias_pixels == pixels && alias_lease && !error);
     /* A mapping retains its GEM object after the last handles close. */
     struct drm_gem_close close = {.handle = bo.handle};
     DDX_CHECK(!radeon_kms_ddx_ioctl(fd, DRM_IOCTL_GEM_CLOSE, &close));
@@ -141,6 +164,9 @@ int rk_ddx_transport(void)
     close.handle = bo.handle;
     DDX_CHECK(!radeon_kms_ddx_ioctl(fd, DRM_IOCTL_GEM_CLOSE, &close));
     DDX_CHECK(pixels[0] == 0x12345678 && !radeon_kms_ddx_unmap(pixels, PAGE_SIZE));
+    DDX_CHECK(alias_pixels[0] == 0x12345678 && radeon_kms_ddx_close(other) == -EBUSY);
+    DDX_CHECK(!radeon_kms_ddx_unmap_bo(alias_lease, alias_pixels, PAGE_SIZE));
+    DDX_CHECK(radeon_kms_ddx_unmap_bo(alias_lease, alias_pixels, PAGE_SIZE) == -EINVAL);
     DDX_CHECK(!radeon_kms_ddx_map(fd, map.addr_ptr, PAGE_SIZE, &error) && error == -EINVAL);
     DDX_CHECK(!radeon_kms_ddx_ioctl(fd, DRM_IOCTL_DROP_MASTER, NULL));
     DDX_CHECK(!radeon_kms_ddx_master(fd));
@@ -151,6 +177,7 @@ int rk_ddx_transport(void)
     DDX_CHECK(radeon_kms_ddx_close(fd) == -EBADF && radeon_kms_ddx_master(fd) == -EBADF);
     DDX_CHECK(radeon_kms_ddx_ioctl(fd, DRM_IOCTL_VERSION, &version) == -EBADF);
     DDX_CHECK(radeon_kms_ddx_read(fd, event, sizeof(event)) == -EBADF);
+    DDX_CHECK(radeon_kms_ddx_ready(fd) == -EBADF);
     DDX_CHECK(!radeon_kms_ddx_end(generation));
     other = radeon_kms_ddx_open(1001, generation + 1);
     DDX_CHECK(other > fd && !radeon_kms_ddx_close(other));

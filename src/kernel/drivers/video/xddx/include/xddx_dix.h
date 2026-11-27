@@ -387,7 +387,10 @@ struct timeval;
 typedef void (*BlockHandlerProcPtr)(pointer, struct timeval **, pointer);
 typedef void (*WakeupHandlerProcPtr)(pointer, int, pointer);
 Bool RegisterBlockAndWakeupHandlers(BlockHandlerProcPtr, WakeupHandlerProcPtr, pointer);
+void RemoveBlockAndWakeupHandlers(BlockHandlerProcPtr, WakeupHandlerProcPtr, pointer);
+void xddx_noop_block(pointer, struct timeval **, pointer);
 void AddGeneralSocket(int);
+void RemoveGeneralSocket(int);
 typedef void (*ScreenWakeupHandlerProcPtr)(int, pointer, unsigned long, pointer);
 typedef Bool (*CreateScreenResourcesProcPtr)(ScreenPtr);
 /* Pinned pixmapstr.h layout, with COMPOSITE disabled in this profile. */
@@ -426,6 +429,7 @@ typedef struct _Screen {
      * xf86-video-tdfx wraps BlockHandler for its Xv timer). */
     ScreenBlockHandlerProcPtr BlockHandler;
     ScreenWakeupHandlerProcPtr WakeupHandler;
+    pointer blockData, wakeupData;
     GetScreenPixmapProcPtr GetScreenPixmap;
     ModifyPixmapHeaderProcPtr ModifyPixmapHeader;
     CreatePixmapProcPtr CreatePixmap;

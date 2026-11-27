@@ -10,8 +10,14 @@ int radeon_kms_ddx_close(int fd);
 int radeon_kms_ddx_ioctl(int fd, unsigned long command, void *argument);
 int radeon_kms_ddx_master(int fd);
 int radeon_kms_ddx_read(int fd, void *buffer, unsigned int bytes);
+int radeon_kms_ddx_ready(int fd);
 void *radeon_kms_ddx_map(int fd, unsigned long long offset, size_t bytes, int *error);
 int radeon_kms_ddx_unmap(void *address, size_t bytes);
+/* BO-library views have identity independent of their possibly equal
+ * kernel addresses. *lease is nonzero on success; release exactly once. */
+void *radeon_kms_ddx_map_bo(int fd, unsigned int handle, unsigned long long offset,
+                          size_t bytes, unsigned int *lease, int *error);
+int radeon_kms_ddx_unmap_bo(unsigned int lease, void *address, size_t bytes);
 /* Refuses while any file or BO view remains. Call before losing a display
  * generation; never clears a still-live descriptor or mapping. */
 int radeon_kms_ddx_end(unsigned int generation);

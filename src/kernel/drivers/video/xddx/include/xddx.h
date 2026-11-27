@@ -173,6 +173,7 @@ struct xddx_hooks {
     bool (*driver_offscreen)(void); /* qualified pinned framebuffer areas, false */
     int (*dri2_master)(int fd); /* >0 only for the real current primary master */
     int (*dri2_auth)(int fd, unsigned magic); /* real DRM_AUTH_MAGIC, negative errno */
+    int (*event_ready)(int fd); /* real nonblocking readiness: 1/0 or negative errno */
 };
 /* The running port's hook `member`, or NULL (no server run, no hooks, or
  * the default). */
@@ -244,6 +245,9 @@ struct xddx {
     struct _damage *damages;
     struct xddx_shadow *shadows;
     unsigned damage_dispatch;
+    unsigned event_dispatch;
+    struct xddx_event_handler *event_handlers;
+    struct xddx_event_socket *event_sockets;
     const struct xddx_driver *driver;
     const struct xddx_services *sv;
     struct xddx_pci pci;

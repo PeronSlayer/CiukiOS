@@ -76,6 +76,10 @@ enum xddx_state xddx_state(const struct xddx *);
  * depth (nothing was written). -ETIMEDOUT: the engine did not answer; the
  * fault is latched and the caller must stop using the engine. */
 int xddx_sync(struct xddx *);
+/* One nonblocking event/timer turn on the serialized display worker.
+ * Requires ACTIVE VT ownership and no CPU pixmap access. Returns the number
+ * of ready native descriptors or negative errno; never sleeps or owns IRQs. */
+int xddx_dispatch(struct xddx *);
 /* Serialized by the single display/DRM owner. Handoff flushes 2D; handback
  * requires gpu_quiesce's bounded stop proof and the driver's original ring
  * refresh. Refusal retains ownership/backing; never call Mesa concurrently.

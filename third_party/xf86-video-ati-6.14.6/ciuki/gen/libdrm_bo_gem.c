@@ -50,6 +50,7 @@ struct radeon_bo_gem {
     int                     map_count;
     atomic_t                reloc_in_cs;
     void                    *priv_ptr;
+    unsigned int             native_lease;
 };
 
 struct bo_manager_gem {
@@ -131,7 +132,9 @@ static struct radeon_bo *bo_unref(struct radeon_bo_int *boi)
         return (struct radeon_bo *)boi;
     }
     if (bo_gem->priv_ptr) {
-        drm_munmap(bo_gem->priv_ptr, boi->size);
+        if (ciuki_radeon_drm_bo_unmap(bo_gem->native_lease, bo_gem->priv_ptr, boi->size)) {
+            boi->cref = 1; FatalError("BO view release failed\n"); return (struct radeon_bo *)boi;
+        }
     }
 
     /* close object */
@@ -175,7 +178,7 @@ static int bo_map(struct radeon_bo_int *boi, int write)
         bo_gem->map_count = 0;
         return r;
     }
-    ptr = drm_mmap(0, args.size, PROT_READ|PROT_WRITE, MAP_SHARED, boi->bom->fd, args.addr_ptr);
+    ptr = ciuki_radeon_drm_bo_map(boi->bom->fd, boi->handle, args.addr_ptr, args.size, &bo_gem->native_lease);
     if (ptr == MAP_FAILED) {
         bo_gem->map_count = 0;
         return -errno;
@@ -200,11 +203,12 @@ static int bo_unmap(struct radeon_bo_int *boi)
         return 0;
     }
     /* A native kernel view is not a faultable process mmap. */
-    if (bo_gem->priv_ptr && drm_munmap(bo_gem->priv_ptr, boi->size)) {
+    if (bo_gem->priv_ptr && ciuki_radeon_drm_bo_unmap(bo_gem->native_lease, bo_gem->priv_ptr, boi->size)) {
         bo_gem->map_count = 1;
         return -errno;
     }
     bo_gem->priv_ptr = NULL;
+    bo_gem->native_lease = 0;
     boi->ptr = NULL;
     return 0;
 }

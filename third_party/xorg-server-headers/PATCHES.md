@@ -1098,3 +1098,22 @@ DeleteCallback and XNFprintf signatures, the pending FlushCallback/socket
 and block/wakeup APIs, the exact timeval** timeout callback argument, and
 all subpixel-order constants. No existing record layout is changed. No successful missing-service
 implementation, event source or public CiukiOS SDK ABI is introduced.
+
+## Native block/wakeup platform service
+
+The shared xddx events.c implements the native wait boundary in the order
+of the retained 1.7.7 dixutils.c and WaitFor.c. It owns screen-scoped
+registrations, delays deletion until callback return, snapshots additions
+for the next dispatch, queries a real nonblocking readiness hook and runs
+the existing pinned TimerCheck. ScreenRec's private vocabulary now carries
+blockData/wakeupData. A sparse integer-token mask replaces POSIX fd bit
+positions only in the native ATI view; this is no process-select ABI.
+Ownership/destruction changes refuse during dispatch; screen/generation
+cleanup removes callbacks before their closures are freed. Registrations
+and readiness sets each have a checked native bound of 128. Allocation,
+readiness and registration failures propagate; no X protocol or DRI2
+version-4 scheduler is supplied. No original source/header bytes changed.
+K2's existing xddx reference scanner includes callback/closure pointers;
+registration is marked retained through xddx_destroy. Deleted callbacks stay
+counted until dispatch returns. The intentional no-op callback uses the
+exact shared signature, avoiding an incompatible function-pointer call.

@@ -53,6 +53,11 @@ int ciuki_radeon_drm_end(void)
     bound_pid = bound_generation = 0;
     return 0;
 }
+int ciuki_radeon_drm_event_ready(int fd)
+{
+    if (!bound_server || bound_server != xddx_current || bound_server->fault) return -19;
+    return radeon_kms_ddx_ready(fd);
+}
 static int bus_matches(const char *busid)
 {
     if (!bound_server || bound_server != xddx_current || !busid) return 0;
@@ -232,6 +237,19 @@ void *ciuki_radeon_drm_mmap(void *address, size_t bytes, int protection, int fla
 int ciuki_radeon_drm_munmap(void *address, size_t bytes)
 {
     int e = radeon_kms_ddx_unmap(address, bytes);
+    if (e) { errno = -e; return -1; }
+    return 0;
+}
+void *ciuki_radeon_drm_bo_map(int fd, unsigned handle, uint64_t offset, size_t bytes, unsigned *lease)
+{
+    int e = 0;
+    void *address = radeon_kms_ddx_map_bo(fd, handle, offset, bytes, lease, &e);
+    if (!address) { errno = -e; return MAP_FAILED; }
+    return address;
+}
+int ciuki_radeon_drm_bo_unmap(unsigned lease, void *address, size_t bytes)
+{
+    int e = radeon_kms_ddx_unmap_bo(lease, address, bytes);
     if (e) { errno = -e; return -1; }
     return 0;
 }

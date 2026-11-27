@@ -123,3 +123,12 @@ implements GET_MAGIC/AUTH_MAGIC over the real primary ioctl transport.
 No original libdrm member, inventory or SHA-256 changed. Gallium's winsys
 does not select this native view. Raw nm checks precede both the target
 localization and the real-module/library host link.
+
+The generated native BO view now records a private, monotonic kernel-view
+lease instead of selecting unmap by address alone. File/handle/offset/size
+authorize mapping; lease/address/size authorize release. This admits
+same-address TTM aliases for repeated views and authenticated-primary BO
+imports while preserving independent lifetimes. Final destruction releases
+a live lease; a refused release retains the BO and faults the native server.
+It does not pin placement or emulate process faults. The original mmap
+cache remains unchanged in the Gallium library personality.

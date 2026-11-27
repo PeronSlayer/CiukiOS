@@ -418,6 +418,8 @@ int linuxdrm_close(struct linuxdrm_file *);
  * and consume complete DRM events without blocking the display worker. */
 int linuxdrm_file_is_master(struct linuxdrm_file *);
 int linuxdrm_read_events(struct linuxdrm_file *, void *buffer, uint32_t bytes);
+/* Non-consuming upstream file poll; 1/0 or negative errno. */
+int linuxdrm_events_ready(struct linuxdrm_file *);
 /* One ioctl on the file through the driver's file_operations
  * (unlocked_ioctl, i.e. drm_ioctl or the driver's wrapper of it), with
  * Linux v6.1.100 semantics. argument is the kernel's copy of the caller's

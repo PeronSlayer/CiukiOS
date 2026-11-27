@@ -24,6 +24,8 @@
  * The native server inventory always includes it. */
 extern void xddx_io_release(unsigned long) __attribute__((weak));
 extern void xddx_timer_release(unsigned long) __attribute__((weak));
+extern void xddx_events_release(unsigned long) __attribute__((weak));
+extern unsigned xddx_events_references(uint32_t, uint32_t) __attribute__((weak));
 extern void xddx_cursors_release(unsigned long) __attribute__((weak));
 extern void xddx_randr_release(unsigned long) __attribute__((weak));
 extern void xddx_shadow_release(unsigned long) __attribute__((weak));
@@ -107,11 +109,13 @@ void xddx_free(void *p)
 }
 void xddx_free_all(void)
 {
+    if (P && P->event_dispatch) { P->fault = "cleanup_during_event"; return; }
     if (P && P->damage_dispatch) { P->fault = "cleanup_during_damage"; return; }
     if (xddx_shadow_release) xddx_shadow_release(~0ul);
     if (xddx_damage_release) xddx_damage_release(~0ul);
     if (xddx_io_release) xddx_io_release(~0ul);
     if (xddx_timer_release) xddx_timer_release(~0ul);
+    if (xddx_events_release) xddx_events_release(~0ul);
     if (xddx_cursors_release) xddx_cursors_release(~0ul);
     if (xddx_randr_release) xddx_randr_release(~0ul);
     xddx_i2c_forget(-1);
@@ -146,11 +150,13 @@ bool xddx_allocation_set_owner(const void *p, unsigned long owner)
 }
 void xddx_free_owner(unsigned long owner)
 {
+    if (P && P->event_dispatch) { P->fault = "cleanup_during_event"; return; }
     if (P && P->damage_dispatch) { P->fault = "cleanup_during_damage"; return; }
     if (xddx_shadow_release) xddx_shadow_release(owner);
     if (xddx_damage_release) xddx_damage_release(owner);
     if (xddx_io_release) xddx_io_release(owner);
     if (xddx_timer_release) xddx_timer_release(owner);
+    if (xddx_events_release) xddx_events_release(owner);
     if (xddx_cursors_release) xddx_cursors_release(owner);
     if (xddx_randr_release) xddx_randr_release(owner);
     if (P && owner && owner <= XDDX_MAX_SCREENS) {
@@ -1034,6 +1040,7 @@ unsigned xddx_references(uint32_t lo, uint32_t hi)
      * LIBRARY_REVIEWED_DATA "xserver"): the monitor record and the input
      * pointer handle. */
     n += xddx_in(ConfiguredMonitor, lo, hi) + xddx_in(inputInfo.pointer, lo, hi);
+    if (xddx_events_references) n += xddx_events_references(lo, hi);
     return n;
 }
 /* fx-kmod K2 (KM10.4 step 4, KM10.5 step 6): the display binding's end,

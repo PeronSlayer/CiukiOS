@@ -17,11 +17,12 @@ static struct {
 static struct {
     struct linuxdrm_file *file;
     unsigned int handle;
+    unsigned int lease;
     int closed;
     unsigned long long offset, bytes;
     struct linuxdrm_bo_view view;
 } maps[DDX_MAPS];
-static unsigned int serial, current_generation;
+static unsigned int serial, map_serial, current_generation;
 
 static struct linuxdrm_file *file_of(int fd)
 {
@@ -97,8 +98,8 @@ int radeon_kms_ddx_ioctl(int fd, unsigned long command, void *argument)
          * offset. A cached record may be reused only while unmapped. */
         for (unsigned int i = 0; i < DDX_MAPS; i++) {
             if (maps[i].file == file && maps[i].handle == q->handle && !maps[i].closed) {
-                if (maps[i].view.pixels) return -16;
-                slot = i; break;
+                if (maps[i].view.pixels && !maps[i].lease) return -16;
+                if (!maps[i].view.pixels) { slot = i; break; }
             }
             if (!maps[i].file && slot == DDX_MAPS) slot = i;
         }
@@ -135,15 +136,24 @@ int radeon_kms_ddx_read(int fd, void *buffer, unsigned int bytes)
     struct linuxdrm_file *file = file_of(fd);
     return file ? linuxdrm_read_events(file, buffer, bytes) : -9;
 }
-void *radeon_kms_ddx_map(int fd, unsigned long long offset, size_t bytes, int *error)
+int radeon_kms_ddx_ready(int fd)
+{
+    struct linuxdrm_file *file = file_of(fd);
+    return file ? linuxdrm_events_ready(file) : -9;
+}
+static void *map_view(int fd, unsigned int handle, unsigned long long offset, size_t bytes,
+                      unsigned int *lease, int *error)
 {
     struct linuxdrm_file *file = file_of(fd);
     if (!error) return NULL;
     *error = file ? -22 : -9;
+    if (lease) *lease = 0;
     if (!file || !bytes) return NULL;
+    if (lease && map_serial == 0xffffffffU) { *error = -28; return NULL; }
     for (unsigned int i = 0; i < DDX_MAPS; i++) {
         if (maps[i].file != file || maps[i].offset != offset || maps[i].bytes != bytes || maps[i].closed) continue;
-        if (maps[i].view.pixels) { *error = -16; return NULL; }
+        if (lease && maps[i].handle != handle) continue;
+        if (maps[i].view.pixels) { if (lease) continue; *error = -16; return NULL; }
         int e = linuxdrm_bo_vmap(file, maps[i].handle, &maps[i].view);
         if (e) { *error = e; return NULL; }
         struct linuxdrm_device *dev = radeon_kms_layer_device();
@@ -151,37 +161,58 @@ void *radeon_kms_ddx_map(int fd, unsigned long long offset, size_t bytes, int *e
             *error = -5; /* keep the view and file with the quarantined device */
             return NULL;
         }
-        /* GEM kernel views may share one address, unlike mmap's distinct
-         * virtual ranges. munmap has no fd, so refuse an ambiguous alias
-         * instead of releasing another file's live view. */
-        for (unsigned int j = 0; j < DDX_MAPS; j++) if (j != i && maps[j].view.pixels &&
+        /* Unscoped munmap has no identity. Scoped BO releases use a
+         * separate lease token and never select another view by address. */
+        for (unsigned int j = 0; !lease && j < DDX_MAPS; j++) if (j != i && maps[j].view.pixels &&
                 maps[j].view.pixels == maps[i].view.pixels) {
             linuxdrm_bo_vunmap(file, &maps[i].view);
             *error = -16;
             return NULL;
         }
-        if (!maps[i].view.pixels || bytes > maps[i].view.bytes) {
+        if (!maps[i].view.pixels || bytes != maps[i].view.bytes) {
             linuxdrm_bo_vunmap(file, &maps[i].view);
             *error = -22;
             return NULL;
         }
+        if (lease) *lease = maps[i].lease = ++map_serial;
         *error = 0;
         return (void *)maps[i].view.pixels;
     }
     return NULL;
 }
+void *radeon_kms_ddx_map(int fd, unsigned long long offset, size_t bytes, int *error)
+{ return map_view(fd, 0, offset, bytes, NULL, error); }
+void *radeon_kms_ddx_map_bo(int fd, unsigned int handle, unsigned long long offset, size_t bytes,
+                          unsigned int *lease, int *error)
+{
+    if (!lease) { if (error) *error = -22; return NULL; }
+    return map_view(fd, handle, offset, bytes, lease, error);
+}
+static int unmap_view(unsigned int index)
+{
+    struct linuxdrm_device *dev = radeon_kms_layer_device();
+    if (!dev || linuxdrm_quarantined(dev)) return -5;
+    linuxdrm_bo_vunmap(maps[index].file, &maps[index].view);
+    if (linuxdrm_quarantined(dev)) return -5;
+    maps[index].lease = 0;
+    if (maps[index].closed) memset(&maps[index], 0, sizeof(maps[index]));
+    return 0;
+}
 int radeon_kms_ddx_unmap(void *address, size_t bytes)
 {
     if (!address || !bytes) return -22;
     for (unsigned int i = 0; i < DDX_MAPS; i++) {
-        if (maps[i].view.pixels != address || maps[i].bytes != bytes) continue;
-        struct linuxdrm_device *dev = radeon_kms_layer_device();
-        if (!dev || linuxdrm_quarantined(dev)) return -5;
-        linuxdrm_bo_vunmap(maps[i].file, &maps[i].view);
-        if (linuxdrm_quarantined(dev)) return -5;
-        if (maps[i].closed) memset(&maps[i], 0, sizeof(maps[i]));
-        return 0;
+        if (maps[i].lease || maps[i].view.pixels != address || maps[i].bytes != bytes) continue;
+        return unmap_view(i);
     }
+    return -22;
+}
+int radeon_kms_ddx_unmap_bo(unsigned int lease, void *address, size_t bytes)
+{
+    if (!lease || !address || !bytes) return -22;
+    for (unsigned int i = 0; i < DDX_MAPS; i++)
+        if (maps[i].lease == lease && maps[i].view.pixels == address && maps[i].bytes == bytes)
+            return unmap_view(i);
     return -22;
 }
 int radeon_kms_ddx_end(unsigned int generation)
