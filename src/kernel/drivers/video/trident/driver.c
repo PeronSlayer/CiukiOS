@@ -216,6 +216,7 @@ static int dri_open(const struct gpuhist_dri_owner_config *input)
     const struct pci_func *p = state.dri_adapter;
     if (p->device != 0x8500 && p->device != 0x9910) return -EOPNOTSUPP;
     if (!state.native.cpu_safe || c.storage || !c.budget ||
+        !c.hardware.pin_resources || !c.hardware.unpin_resources ||
         c.hardware.live != trident_dri_live || c.server.generation != c.dma.generation ||
         c.dma.register_token != (void *)state.mapped[C_REGISTERS] ||
         c.dma.register_bytes != REGISTER_BYTES || c.server.register_bytes != REGISTER_BYTES ||
@@ -253,7 +254,8 @@ int trident_dri_open_native(const struct gpuhist_dri_owner_config *input)
     /* Snapshot transient inputs before any provider can reuse them. The
      * native preparer has no allocation/provider or hardware side effects. */
     struct gpuhist_dri_owner_config c = *input;
-    if (!c.hardware.verify || !c.hardware.revoke) return -EINVAL;
+    if (!c.hardware.verify || !c.hardware.revoke ||
+        !c.hardware.pin_resources || !c.hardware.unpin_resources) return -EINVAL;
     struct gpuhist_dri_physical p;
     int e = trident_dri_describe(&p);
     if (e) return e;

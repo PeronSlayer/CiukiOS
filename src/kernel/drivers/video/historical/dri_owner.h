@@ -60,7 +60,9 @@ struct gpuhist_dri_owner {
  * copy, context and publish members and server auth/revoke/reclaim/command
  * are never accepted as alternative authorities. Config records are copied;
  * pointed-to service contexts AND their family/native module code/data
- * bindings remain pinned by the caller until close succeeds. */
+ * bindings remain pinned by the caller until close succeeds. Both hardware
+ * resource-pin callbacks are mandatory; the verifier uses those SAME actual
+ * resource/clip/LRU pins, never a client-derived layout. */
 int gpuhist_dri_owner_open(struct gpuhist_dri_owner *, const struct gpuhist_dri_owner_config *);
 /* Allocation-free retry after ANY failure, including lost generation.
  * Returns busy before mutation for an active scope/copy/submission/provider.

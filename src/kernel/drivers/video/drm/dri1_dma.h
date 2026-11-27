@@ -36,6 +36,7 @@ typedef struct drm_buf {
     unsigned owner;
     void *address; /* kernel DMA storage, never the client mapping */
     void *staging;
+    void *resource_pin; /* opaque kernel render-resource reference, not a client handle */
     uint32_t bus_address;
 } drm_buf_t;
 typedef struct { unsigned sequence; } dri1_dma_wait;
@@ -93,6 +94,22 @@ struct dri1_dma_platform {
      * bounded, works after generation loss using cleanup authority. A
      * failure may have revoked some aliases: it never permits reuse/free. */
     int (*revoke)(void *, unsigned owner);
+    /* Pin the ACTUAL resources/clips/LRU used by the full verifier AND
+     * execution, selected from these SAME immutable kernel snapshots.
+     * Never retain either input pointer. A nonnull output is retained even
+     * on failure (partial acquisition); NULL on success is an error.
+     * Tokens own independent references and outlive submission/completion.
+     * Paired callbacks are optional only for independent core users; the
+     * historical physical owner requires both. No callback grants authority
+     * from a copied client layout, and neither may reenter the core. */
+    int (*pin_resources)(void *, unsigned owner, unsigned generation,
+                         const uint32_t *, unsigned words, const void *sarea,
+                         unsigned bytes, void **pin);
+    /* Only zero releases the entire token; failure may release some pins
+     * but keeps this SAME token retryable. Bounded, allocation-free; works
+     * after generation loss. Core proves full idle before reuse and full
+     * idle + alias revocation before reclaim/close. */
+    int (*unpin_resources)(void *, void *pin);
 };
 
 typedef struct drm_device {
@@ -111,6 +128,8 @@ typedef struct drm_device {
     bool quarantined, touched, closing, drained;
     bool resource_guard; /* native DIX deletion owns a scoped idle proof */
     bool submitting; /* one copied submission; no provider lifetime reentry */
+    bool resource_callback; /* pin/unpin/old-pin idle callback owns the core */
+    bool preparing; /* immutable-copy/pin/verify/publish transaction cannot nest */
     int submission_context;
     uint64_t start_us;
     drm_device_dma_t dma_store;

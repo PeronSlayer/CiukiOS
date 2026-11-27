@@ -371,10 +371,14 @@ static void reset(void)
     advance_clock = rewind_clock = lose_map = restore_busy = false;
     g_ticks = 0; g_cpu_tsc = false; g_tsc_per_ms = 0;
 }
+static int resource_pin(void *ctx, unsigned owner, unsigned generation,
+                        const uint32_t *words, unsigned count, const void *sarea,
+                        unsigned bytes, void **pin) { unexpected(); }
+static int resource_unpin(void *ctx, void *pin) { unexpected(); }
 static struct gpuhist_dri_owner_config config(void)
 {
     return (struct gpuhist_dri_owner_config){.budget = 1024u * 1024,
-        .hardware = {.live = LIVE},
+        .hardware = {.live = LIVE, .pin_resources = resource_pin, .unpin_resources = resource_unpin},
         .dma = {.generation = state.generations[C_REGISTERS], .register_token = (void *)state.mapped[C_REGISTERS],
                 .register_bytes = REGISTER_BYTES},
         .server = {.generation = state.generations[C_REGISTERS], .framebuffer = gpu.bar[0],
@@ -477,6 +481,10 @@ static void native_setup(void)
     assert(OPEN_NATIVE(&c) == -EINVAL && !native_prepares && !opens);
     c = native_config(); c.hardware.revoke = NULL;
     assert(OPEN_NATIVE(&c) == -EINVAL && !native_prepares && !opens);
+    c = native_config(); c.hardware.pin_resources = NULL;
+    assert(OPEN_NATIVE(&c) == -EINVAL && !native_prepares && !opens);
+    c = native_config(); c.hardware.unpin_resources = NULL;
+    assert(OPEN_NATIVE(&c) == -EINVAL && !native_prepares && !opens);
     c = native_config(); dos = true;
     assert(OPEN_NATIVE(&c) == -EACCES && !native_prepares && !opens); dos = false;
     native_prepare_error = -ENOMEM;
@@ -493,7 +501,8 @@ static void native_setup(void)
         captured.native.ctx == &embedded_native_record && captured.native.attach == ATTACH &&
         captured.native.detach == DETACH && captured.native.restore2d == dri_restore2d &&
         captured.hardware.ctx == &native_record && captured.hardware.verify == resource_verify &&
-        captured.hardware.revoke == alias_revoke && !cpu_ready(&state.native));
+        captured.hardware.revoke == alias_revoke && captured.hardware.pin_resources == resource_pin &&
+        captured.hardware.unpin_resources == resource_unpin && !cpu_ready(&state.native));
     unsigned prepared = native_prepares;
     struct gpuhist_dri_physical p;
     assert(OPEN_NATIVE(&c) == -EBUSY && OPEN(&c) == -EBUSY && DESCRIBE(&p) == -EBUSY &&

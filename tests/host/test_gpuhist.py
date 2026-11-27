@@ -140,6 +140,21 @@ class HistoricalGPU(unittest.TestCase):
             print('Historical K2: actual S3/TRIDENT CKM packaging, versioned imports, '
                   'one shared server/core, nm no duplicates, i686/no-FPU PASS', flush=True)
 
+    def test_retained_resource_pins(self):
+        """Real shared DMA pin lifetime; backing and hardware providers modeled."""
+        parent = ROOT / 'build/host'
+        parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix='gpuhist-resource-pins-', dir=parent) as temp:
+            binary = Path(temp) / 'pins'
+            subprocess.run(['clang', '-std=c17', '-O1', '-g', '-Wall', '-Wextra', '-Werror',
+                            '-fsanitize=address,undefined', '-fno-sanitize-recover=all',
+                            '-fno-omit-frame-pointer', '-I', str(ROOT / 'src/kernel/include'),
+                            str(ROOT / 'src/kernel/drivers/video/drm/dri1_dma.c'),
+                            str(ROOT / 'src/kernel/drivers/video/drm/dri1_irq.c'),
+                            str(ROOT / 'tests/host/gpuhist_resource_pins_test.c'),
+                            '-o', str(binary)], check=True)
+            subprocess.run([str(binary)], check=True, timeout=60)
+
     def test_shared_dma_pool(self):
         """Real DRI1 storage/rollback over the shared page-service seam.
 

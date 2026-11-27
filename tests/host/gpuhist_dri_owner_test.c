@@ -98,6 +98,15 @@ static int verify(void *ctx, unsigned token, unsigned generation, const uint32_t
     assert(ctx == &model && token && generation == 7 && words && count && sarea && bytes);
     probe(); ++model.verifies; return -95;
 }
+static int pin_resources(void *ctx, unsigned token, unsigned generation, const uint32_t *words,
+                         unsigned count, const void *sarea, unsigned bytes, void **pin)
+{
+    (void)ctx; (void)token; (void)generation; (void)words; (void)count;
+    (void)sarea; (void)bytes; (void)pin;
+    assert(!"owner lifecycle must not pin render resources"); return -5;
+}
+static int unpin_resources(void *ctx, void *pin)
+{ (void)ctx; (void)pin; assert(!"owner lifecycle has no render resource pins"); return -5; }
 static int family_open(drm_device_t *d, const struct dri1_dma_platform *p,
                        const struct dri1_dma_config *c, const void *init)
 { return model.s3 ? gpuhist_s3v_owner_family.open(d,p,c,init) : gpuhist_trident_owner_family.open(d,p,c,init); }
@@ -156,6 +165,7 @@ static struct gpuhist_dri_owner_config config(bool s3)
         .hardware={.ctx=&model, .live=live, .now_us=now, .delay_us=delay,
             .read32=read32, .write32=write32, .port_read8=port_read, .port_write8=port_write,
             .log=log_message, .idle=idle, .revoke=revoke, .verify=verify,
+            .pin_resources=pin_resources, .unpin_resources=unpin_resources,
             .copy_from=forbidden_copy, .copy_to=forbidden_copy},
         .dma={.generation=7, .buffers=s3 ? 16 : 4, .bytes=s3 ? 65536 : 4096,
             .sarea_offset=gpuhist_owner_private_offset(), .sarea_bytes=616,
@@ -191,6 +201,7 @@ static void retained(unsigned heap, unsigned runs)
     assert(owner.generation == 7 && owner.closing && model.heap == heap && model.runs == runs);
     assert(references(&owner) && references(&model) && references((const void *)family_open) &&
         references((const void *)restore) && references((const void *)verify) &&
+        references((const void *)pin_resources) && references((const void *)unpin_resources) &&
         references((const void *)attach) && references((const void *)pages));
     assert(gpuhist_dri_owner_open(&owner,&(struct gpuhist_dri_owner_config){0}) == -16);
     assert(dri1_dma_begin(&owner.device,91) < 0);
@@ -239,6 +250,12 @@ static void lifecycle(bool s3)
     owner.device.submitting=true;
     assert(gpuhist_dri_owner_close(&owner) == -16 && !owner.closing);
     owner.device.submitting=false;
+    owner.device.preparing=true;
+    assert(gpuhist_dri_owner_close(&owner) == -16 && !owner.closing);
+    owner.device.preparing=false;
+    owner.device.resource_callback=true;
+    assert(gpuhist_dri_owner_close(&owner) == -16 && !owner.closing);
+    owner.device.resource_callback=false;
     model.idle_error=1;
     assert(gpuhist_dri_owner_close(&owner) == -5); retained(heap,runs);
     assert(owner.transport.server && owner.native_pending && !model.detaches && !model.closes);
@@ -289,6 +306,10 @@ void gpuhist_owner_tests(void)
     multiple_retained();
     struct gpuhist_dri_owner_config bad=config(false);
     bad.hardware.verify=NULL;
+    assert(gpuhist_dri_owner_open(&owner,&bad) == -22); closed();
+    bad=config(false); bad.hardware.pin_resources=NULL;
+    assert(gpuhist_dri_owner_open(&owner,&bad) == -22); closed();
+    bad=config(false); bad.hardware.unpin_resources=NULL;
     assert(gpuhist_dri_owner_open(&owner,&bad) == -22); closed();
     bad=config(false); bad.native.restore2d=NULL;
     assert(gpuhist_dri_owner_open(&owner,&bad) == -22); closed();

@@ -11,13 +11,18 @@
 static int retained(struct dri1_server *s)
 {
     return s && s->device && s->device->platform &&
-        s->device->generation == s->config.generation && !s->dispatch ? 0 : -EINVAL;
+        s->device->generation == s->config.generation && !s->dispatch &&
+        !s->device->resource_callback ? 0 : -EINVAL;
 }
 int dri1_server_live(struct dri1_server *s)
 {
     int e = retained(s);
     if (e) return e;
     return s->closing || s->resource_depth ? -EACCES : dri1_dma_live(s->device);
+}
+static bool submission_busy(const struct dri1_server *s)
+{
+    return s->device->submitting || s->device->preparing || s->device->resource_callback;
 }
 int dri1_server_sarea_layout(struct dri1_server *s, uint32_t offset)
 {
@@ -71,7 +76,7 @@ int dri1_server_bind(struct dri1_server *s, struct drm_device *d, const struct d
 int dri1_server_unbind(struct dri1_server *s)
 {
     if (retained(s)) return -EINVAL;
-    if (s->resource_depth || s->file_transport || s->device->submitting) return -EBUSY;
+    if (s->resource_depth || s->file_transport || submission_busy(s)) return -EBUSY;
     if (s->open || s->maps || s->buffers_mapped || s->swap || s->locked) return -EBUSY;
     for (unsigned i = 0; i < DRI1_SERVER_CONTEXTS; ++i)
         if (s->contexts[i].tag || (i && s->contexts[i].live)) return -EBUSY;
@@ -135,7 +140,7 @@ int dri1_server_preclose(struct dri1_server *s)
 {
     int e = retained(s);
     if (e) return e;
-    if (s->resource_depth || s->device->submitting) return -EBUSY;
+    if (s->resource_depth || submission_busy(s)) return -EBUSY;
     if (s->drained) return 0;
     s->closing = true; /* No new work, even if idle or revoke fails. */
     s->dispatch = true; /* callbacks cannot erase/rebind the retained owner */
@@ -292,7 +297,7 @@ int dri1_server_client_close(struct dri1_server *s, uint32_t owner)
 {
     int e = retained(s);
     if (e) return e;
-    if (s->resource_depth || s->device->submitting) return -EBUSY;
+    if (s->resource_depth || submission_busy(s)) return -EBUSY;
     if (!s->open || !owner) return -EINVAL;
     /* Global preclose has already stopped admission and proved full
      * idle/revocation. Do not repeat a fallible callback after that proof. */
@@ -347,7 +352,7 @@ int dri1_server_resource_begin(struct dri1_server *s, uint32_t id, uint32_t draw
 {
     int e = retained(s);
     if (e) return e;
-    if (s->device->submitting) return -EBUSY;
+    if (submission_busy(s)) return -EBUSY;
     if (!s->open || (id && drawable)) return -EINVAL;
     struct dri1_server_context *c = id ? context(s, id) : NULL;
     if (id && (!c || !c->live)) return -EINVAL;
@@ -424,7 +429,7 @@ int dri1_server_context_destroy(struct dri1_server *s, uint32_t id)
 {
     int e = retained(s);
     if (e) return e;
-    if (s->device->submitting) return -EBUSY;
+    if (submission_busy(s)) return -EBUSY;
     struct dri1_server_context *c = id ? context(s, id) : NULL;
     if (!s->open || !c || !c->live) return -EINVAL;
     /* A closed file cannot submit again or retain aliases. Do not insert
@@ -452,6 +457,7 @@ int dri1_server_context_tag(struct dri1_server *s, uint32_t id, void *tag, bool 
 {
     int e = remove ? retained(s) : active(s);
     if (e) return e;
+    if (submission_busy(s)) return -EBUSY;
     struct dri1_server_context *c = context(s, id);
     if (!s->open || !c || (remove ? !c->tag : !c->live || !tag || (c->tag && c->tag != tag))) return -EINVAL;
     c->tag = remove ? NULL : tag;
@@ -484,7 +490,7 @@ int dri1_server_drawable_destroy(struct dri1_server *s, uint32_t id)
 {
     int e = retained(s);
     if (e) return e;
-    if (s->device->submitting) return -EBUSY;
+    if (submission_busy(s)) return -EBUSY;
     if (!s->open || !id) return -EINVAL;
     for (unsigned i = 0; i < DRI1_SERVER_DRAWABLES; ++i) if (s->drawables[i].id == id) {
         e = s->resource_depth || client_drained(s, s->drawables[i].owner) ? 0 : idle(s);
@@ -498,7 +504,7 @@ int dri1_server_lock(struct dri1_server *s, uint32_t id, unsigned flags)
 {
     int e = active(s);
     if (e) return e;
-    if (s->device->submitting) return -EBUSY;
+    if (submission_busy(s)) return -EBUSY;
     struct dri1_server_context *c = context(s, id);
     if (!c || !c->live || !id || flags & ~15u) return -EINVAL;
     e = dri1_server_owner_live(s, c->owner);
@@ -525,7 +531,7 @@ int dri1_server_unlock(struct dri1_server *s, uint32_t id)
 {
     int e = retained(s);
     if (e) return e;
-    if (s->device->submitting) return -EBUSY;
+    if (submission_busy(s)) return -EBUSY;
     /* Original CloseScreen unlocks again after destroying its context. */
     if (s->drained && !s->locked) return 0;
     if (!s->open || !id || s->locked != id) return -EACCES;
@@ -539,6 +545,7 @@ int dri1_server_unlock(struct dri1_server *s, uint32_t id)
 int dri1_server_handler(struct dri1_server *s, void (*handler)(int, void *, void *))
 {
     if (handler ? active(s) : retained(s)) return 0;
+    if (submission_busy(s)) return 0;
     if (!s->open || (handler && s->swap) || (!handler && !s->swap)) return 0;
     s->swap = handler;
     return 1;

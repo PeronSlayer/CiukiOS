@@ -15,6 +15,7 @@ int dri1_dma_fault(drm_device_t *d, int error)
 int dri1_dma_live(drm_device_t *d)
 {
     if (!d || !d->platform) return -EINVAL;
+    if (d->resource_callback) return -EBUSY;
     if (d->error) return d->error;
     if (d->quarantined) return -EIO;
     if (d->closing) return -EACCES;
@@ -41,7 +42,8 @@ int dri1_dma_open(drm_device_t *d, const struct dri1_dma_platform *p, const stru
 {
     if (!d || d->platform || !p || !c || !p->live || !p->alloc || !p->free ||
         !p->copy_from || !p->copy_to || !p->now_us || !p->delay_us ||
-        !p->read32 || !p->write32 || !p->idle || !p->verify || !p->publish || !p->revoke || !c->generation ||
+        !p->read32 || !p->write32 || !p->idle || !p->verify || !p->publish || !p->revoke ||
+        (!!p->pin_resources != !!p->unpin_resources) || !c->generation ||
         !c->buffers || c->buffers > DRI1_DMA_MAX_BUFFERS ||
         (c->bytes != 4096 && c->bytes != DRI1_DMA_MAX_BYTES) ||
         c->sarea_offset < sizeof(dri1_hw_lock) || (c->sarea_offset & 3u) ||
@@ -107,21 +109,46 @@ int dri1_dma_open(drm_device_t *d, const struct dri1_dma_platform *p, const stru
 int dri1_dma_revoke(drm_device_t *d, unsigned owner)
 {
     if (!d || !d->platform) return -EINVAL;
+    if (d->resource_callback || d->preparing) return -EBUSY;
     int e = d->platform->revoke(d->platform->ctx, owner);
     if (e) { d->quarantined = true; return e < 0 ? e : -EIO; }
+    return 0;
+}
+
+/* Caller has a full idle proof, and (for cleanup) successful alias revoke.
+ * Keep every failing token attached to its original allocation/owner. */
+static int unpin(drm_device_t *d, drm_buf_t *b)
+{
+    if (!b->resource_pin) return 0;
+    d->resource_callback = true;
+    int e = d->platform->unpin_resources(d->platform->ctx, b->resource_pin);
+    d->resource_callback = false;
+    if (e) { d->quarantined = true; return e < 0 ? e : -EIO; }
+    b->resource_pin = NULL;
+    return 0;
+}
+static int unpin_owner(drm_device_t *d, unsigned owner)
+{
+    for (unsigned i = 0; i < d->buffer_count; ++i) {
+        drm_buf_t *b = &d->buffers[i];
+        if (owner && b->owner != owner) continue;
+        int e = unpin(d, b);
+        if (e) return e;
+    }
     return 0;
 }
 
 int dri1_dma_quiesce(drm_device_t *d)
 {
     if (!d || !d->platform) return -EINVAL;
-    if (d->submitting) return -EBUSY;
+    if (d->submitting || d->resource_callback || d->preparing) return -EBUSY;
     if (d->server) return -EBUSY;
     d->closing = true;
     if (d->drained) return 0;
     int e = d->platform->idle(d->platform->ctx);
     if (e) { d->quarantined = true; return e < 0 ? e : -EIO; }
     e = dri1_dma_revoke(d, 0);
+    if (!e) e = unpin_owner(d, 0);
     if (!e) d->drained = true;
     return e;
 }
@@ -141,7 +168,7 @@ int dri1_dma_close(drm_device_t *d)
 int dri1_dma_begin(drm_device_t *d, unsigned owner)
 {
     if (!owner) return -EINVAL;
-    if (d && d->submitting) return -EBUSY;
+    if (d && (d->submitting || d->resource_callback || d->preparing)) return -EBUSY;
     int e = dri1_dma_live(d);
     if (e) return e;
     if (d->server) {
@@ -178,6 +205,7 @@ int dri1_dma_submission_begin(drm_device_t *d, unsigned owner, int context)
 int dri1_dma_submission_end(drm_device_t *d, int result)
 {
     if (!d || !d->platform || !d->submitting) return -EINVAL;
+    if (d->resource_callback || d->preparing) return -EBUSY;
     int e = dri1_dma_live(d); /* also observe loss in the final callback */
     d->submitting = false;
     d->submission_context = 0;
@@ -192,10 +220,12 @@ static int owner_live(drm_device_t *d)
 int dri1_dma_reclaim(drm_device_t *d, unsigned owner)
 {
     if (!d || !d->platform || !owner) return -EINVAL;
-    if (d->submitting) return -EBUSY;
+    if (d->submitting || d->resource_callback || d->preparing) return -EBUSY;
     int e = d->platform->idle(d->platform->ctx);
     if (e) { d->quarantined = true; return e < 0 ? e : -EIO; }
     e = dri1_dma_revoke(d, owner);
+    if (e) return e;
+    e = unpin_owner(d, owner);
     if (e) return e;
     dri1_dma_complete(d);
     d->task.routine = NULL;
@@ -246,7 +276,7 @@ int dri1_dma_grant(drm_device_t *d, drm_dma_t *r)
     return 0;
 }
 
-static int prepare(drm_device_t *d, unsigned index, unsigned bytes,
+static int prepare_owned(drm_device_t *d, unsigned index, unsigned bytes,
                    const void *kernel_sarea)
 {
     int e = dri1_dma_live(d);
@@ -256,6 +286,22 @@ static int prepare(drm_device_t *d, unsigned index, unsigned bytes,
     e = owner_live(d);
     if (e) return e;
     const struct dri1_dma_platform *p = d->platform;
+    drm_buf_t *b = &d->buffers[index];
+    if (b->resource_pin) {
+        /* Original command-buffer completion is not full engine idle.
+         * Reusing this slot may drop its old pins only after that proof. */
+        d->resource_callback = true;
+        e = p->idle(p->ctx);
+        d->resource_callback = false;
+        if (e) { d->quarantined = true; return e < 0 ? e : -EIO; }
+        e = dri1_dma_live(d);
+        if (!e) e = owner_live(d);
+        if (!e) e = unpin(d, b);
+        if (e) return e;
+        e = dri1_dma_live(d);
+        if (!e) e = owner_live(d);
+        if (e) return e;
+    }
     uint32_t ignored = 0;
     void *copy = p->alloc(p->ctx, bytes + d->sarea_bytes, 4, false, &ignored);
     if (!copy) return -ENOMEM;
@@ -267,11 +313,21 @@ static int prepare(drm_device_t *d, unsigned index, unsigned bytes,
     memcpy(copy, d->buffers[index].staging, bytes);
     memcpy(sarea, kernel_sarea ? kernel_sarea :
            (unsigned char *)d->maps[0].handle + d->sarea_offset, d->sarea_bytes);
+    if (p->pin_resources) {
+        d->resource_callback = true;
+        e = p->pin_resources(p->ctx, d->owner, d->generation, copy, bytes / 4,
+                             sarea, d->sarea_bytes, &b->resource_pin);
+        d->resource_callback = false;
+        if (e > 0) e = -EIO;
+        if (!e && !b->resource_pin) e = -EIO;
+        if (e && b->resource_pin) d->quarantined = true;
+        if (!e) e = dri1_dma_live(d);
+        if (!e) e = owner_live(d);
+    }
     if (!e) e = p->verify(p->ctx, d->owner, d->generation, copy, bytes / 4, sarea, d->sarea_bytes);
     if (!e) e = dri1_dma_live(d); /* verification may sleep/revoke */
     if (!e) e = owner_live(d);
     if (!e) {
-        drm_buf_t *b = &d->buffers[index];
         memcpy(b->address, copy, bytes);
         e = p->publish(p->ctx, b->address, b->bus_address, bytes);
         if (e) { d->quarantined = true; e = dri1_dma_fault(d, e); }
@@ -279,6 +335,16 @@ static int prepare(drm_device_t *d, unsigned index, unsigned bytes,
         if (!e) e = owner_live(d);
     }
     p->free(p->ctx, copy, bytes + d->sarea_bytes, false);
+    return e;
+}
+
+static int prepare(drm_device_t *d, unsigned index, unsigned bytes, const void *kernel_sarea)
+{
+    if (!d || !d->platform) return -EINVAL;
+    if (d->preparing || d->resource_callback) return -EBUSY;
+    d->preparing = true;
+    int e = prepare_owned(d, index, bytes, kernel_sarea);
+    d->preparing = false;
     return e;
 }
 
@@ -297,6 +363,7 @@ int dri1_dma_prepare_sarea(drm_device_t *d, unsigned index, unsigned bytes,
 
 void dri1_dma_complete(drm_device_t *d)
 {
+    if (d->resource_callback || d->preparing) return;
     /* An original deferred routine must not turn a read/callback failure
      * into completion. Cleanup after scope end still uses full idle/revoke. */
     if (d->submitting && dri1_dma_live(d)) return;

@@ -28,7 +28,8 @@ static int active(struct gpuhist_dri_transport *t)
 }
 static bool busy(const struct gpuhist_dri_transport *t)
 {
-    return t->copying || t->retiring || t->server->dispatch || t->server->device->submitting;
+    return t->copying || t->retiring || t->server->dispatch || t->server->device->submitting ||
+        t->server->device->resource_callback || t->server->device->preparing;
 }
 static struct gpuhist_dri_file *file(struct gpuhist_dri_transport *t,
                                    const void *identity, uint32_t process)

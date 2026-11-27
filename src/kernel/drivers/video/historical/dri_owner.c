@@ -26,6 +26,7 @@ unsigned gpuhist_dri_owner_references(uint32_t lo, uint32_t hi)
         HW(live); HW(context); HW(alloc); HW(free); HW(copy_from); HW(copy_to);
         HW(now_us); HW(delay_us); HW(read32); HW(write32); HW(port_read8); HW(port_write8);
         HW(log); HW(idle); HW(verify); HW(publish); HW(revoke);
+        HW(pin_resources); HW(unpin_resources);
 #undef HW
         const struct linuxdrm_platform *p = o->pool.platform;
         REF(p);
@@ -35,6 +36,7 @@ unsigned gpuhist_dri_owner_references(uint32_t lo, uint32_t hi)
         REF(o->transport.user.ctx); REF(o->transport.user.read); REF(o->transport.user.write);
         for (unsigned i = 0; i < o->transport.used; ++i) REF(o->transport.files[i].identity);
         REF(o->device.maps[1].handle);
+        for (unsigned i = 0; i < o->device.buffer_count; ++i) REF(o->device.buffers[i].resource_pin);
 #undef REF
     }
     return count;
@@ -120,6 +122,10 @@ FORWARD(revoke, (void *ctx, unsigned owner), (o->hardware.ctx, owner))
 FORWARD(verify, (void *ctx, unsigned owner, unsigned generation, const uint32_t *words,
                  unsigned count, const void *sarea, unsigned bytes),
                 (o->hardware.ctx, owner, generation, words, count, sarea, bytes))
+FORWARD(pin_resources, (void *ctx, unsigned owner, unsigned generation, const uint32_t *words,
+                 unsigned count, const void *sarea, unsigned bytes, void **pin),
+                (o->hardware.ctx, owner, generation, words, count, sarea, bytes, pin))
+FORWARD(unpin_resources, (void *ctx, void *pin), (o->hardware.ctx, pin))
 #undef FORWARD
 static void log_message(void *ctx, const char *format, va_list args)
 {
@@ -161,7 +167,8 @@ static int master(void *ctx)
 static bool busy(const struct gpuhist_dri_owner *o)
 {
     return o->operating || o->callbacks || o->transport.current || o->transport.copying ||
-        o->transport.retiring || o->device.submitting || o->device.resource_guard ||
+        o->transport.retiring || o->device.submitting || o->device.preparing ||
+        o->device.resource_callback || o->device.resource_guard ||
         o->server.resource_depth || o->server.dispatch;
 }
 static int close_owned(struct gpuhist_dri_owner *o)
@@ -224,7 +231,8 @@ int gpuhist_dri_owner_open(struct gpuhist_dri_owner *o, const struct gpuhist_dri
     const struct dri1_dma_platform *h = &c->hardware;
     if (!c->budget || !c->dma.generation || c->server.generation != c->dma.generation ||
         !h->live || !h->now_us || !h->delay_us || !h->read32 || !h->write32 ||
-        !h->idle || !h->verify || !h->revoke || !c->family.open || !c->family.close ||
+        !h->idle || !h->verify || !h->revoke || !h->pin_resources || !h->unpin_resources ||
+        !c->family.open || !c->family.close ||
         !c->family.reclaim || !c->native.attach || !c->native.detach || !c->native.restore2d ||
         !c->server.version) return -EINVAL;
     int e = text_copy(o->driver, sizeof(o->driver), c->server.driver);
@@ -246,7 +254,8 @@ int gpuhist_dri_owner_open(struct gpuhist_dri_owner *o, const struct gpuhist_dri
         .now_us=now_us, .delay_us=delay_us, .read32=read32, .write32=write32,
         .port_read8=h->port_read8 ? port_read8 : NULL,
         .port_write8=h->port_write8 ? port_write8 : NULL, .log=h->log ? log_message : NULL,
-        .idle=idle, .verify=verify, .revoke=revoke};
+        .idle=idle, .verify=verify, .revoke=revoke,
+        .pin_resources=pin_resources, .unpin_resources=unpin_resources};
     o->operating = true;
     o->next = owners;
     owners = o; /* before storage/liveness/provider entry, including failed open */

@@ -31,6 +31,9 @@ static struct model {
     int publish_error, verify_error, context_error, revoke_error;
     bool alive, mutate;
     uint32_t context, other_context;
+    struct gpuhist_trident_binding pinned_target;
+    bool resources_pinned;
+    unsigned resource_pins, resource_unpins;
 } m;
 
 static int live(void *ctx, unsigned generation)
@@ -71,6 +74,7 @@ static int write32(void *ctx, unsigned off, uint32_t value)
 {
     (void)ctx;
     assert(m.alive && m.verifies == 1 && m.publications == 1);
+    assert(m.resources_pinned && device.buffers[0].resource_pin == &m.pinned_target);
     assert(device.dma->this_buffer == &device.buffers[0] && device.buffers[0].pending);
     assert(m.nwrites < m.pairs);
     const struct gpuhist_trident_pair *p = &m.expected[m.nwrites];
@@ -113,6 +117,8 @@ static int verify(void *ctx, unsigned owner, unsigned generation, const uint32_t
     assert(words != device.buffers[0].staging && words != device.buffers[0].address);
     assert(sarea != (unsigned char *)device.maps[0].handle + device.sarea_offset && bytes == 616);
     assert(count * 4 == m.pairs * sizeof(struct gpuhist_trident_pair));
+    assert(m.resources_pinned && device.buffers[0].resource_pin == &m.pinned_target);
+    assert(dri1_dma_prepare(&device, 0, count * 4) == -EBUSY);
     if (m.probe_scope) {
         assert(device.submitting && device.submission_context == (int)m.context);
         assert(dri1_dma_begin(&device, 18) == -EBUSY && device.owner == 17);
@@ -127,7 +133,7 @@ static int verify(void *ctx, unsigned owner, unsigned generation, const uint32_t
         assert(dri1_server_unlock(&server, m.context) == -EBUSY);
         assert(!dri1_server_context_locked(&server, 17, (int)m.context));
     }
-    int e = gpuhist_trident_verify(&m.target, (const void *)words, m.pairs);
+    int e = gpuhist_trident_verify(&m.pinned_target, (const void *)words, m.pairs);
     if (m.mutate) {
         memset(device.buffers[0].staging, 0xff, m.pairs * sizeof(struct gpuhist_trident_pair));
         memset((unsigned char *)device.maps[0].handle + device.sarea_offset, 0xff, device.sarea_bytes);
@@ -148,10 +154,32 @@ static int publish(void *ctx, const void *ptr, uint32_t bus, unsigned bytes)
     if (m.lose_lock_publish) ((dri1_hw_lock *)device.maps[0].handle)->lock = 0;
     return m.publish_error;
 }
+static int pin_resources(void *ctx, unsigned owner, unsigned generation, const uint32_t *words,
+                         unsigned count, const void *sarea, unsigned bytes, void **pin)
+{
+    (void)ctx;
+    assert(device.resource_callback && device.preparing && !m.resources_pinned && !*pin &&
+        owner == 17 && generation == 7 && words && count && sarea && bytes == 616);
+    assert(dri1_server_preclose(&server) < 0 && !server.closing);
+    assert(dri1_server_context_destroy(&server, m.context) < 0);
+    assert(dri1_dma_prepare(&device, 0, count * 4) == -EBUSY);
+    m.pinned_target = m.target;
+    m.resources_pinned = true; ++m.resource_pins;
+    *pin = &m.pinned_target;
+    return 0;
+}
+static int unpin_resources(void *ctx, void *pin)
+{
+    (void)ctx;
+    assert(device.resource_callback && pin == &m.pinned_target && m.resources_pinned && m.revokes);
+    m.resources_pinned = false; ++m.resource_unpins;
+    return 0;
+}
 static struct dri1_dma_platform platform = {
     .live=live, .context=context, .alloc=allocate, .free=release, .copy_from=copy_from,
     .copy_to=copy_to, .now_us=now, .delay_us=delay, .read32=read32, .write32=write32,
-    .idle=idle, .verify=verify, .publish=publish, .revoke=revoke
+    .idle=idle, .verify=verify, .publish=publish, .revoke=revoke,
+    .pin_resources=pin_resources, .unpin_resources=unpin_resources
 };
 
 static void start(unsigned chip)
@@ -213,7 +241,7 @@ static void finish(void)
     assert(!dri1_server_close(&server));
     assert(!dri1_server_unbind(&server));
     assert(!dri1_dma_close(&device));
-    assert(!m.allocations && !m.outputs);
+    assert(!m.allocations && !m.outputs && !m.resources_pinned && m.resource_pins == m.resource_unpins);
 }
 static float number(uint32_t bits) { float f; memcpy(&f, &bits, 4); return f; }
 static void pixels(unsigned chip)
@@ -237,6 +265,7 @@ static void success(unsigned chip)
     assert(m.copies == 1 && m.verifies == 1 && m.publications == 1 && m.idles == 2);
     assert(m.nwrites == m.pairs && !device.buffers[0].pending && !device.dma->this_buffer);
     assert(!memcmp(m.writes, m.expected, m.pairs * sizeof(*m.expected)));
+    assert(m.resources_pinned && m.resource_pins == 1 && !m.resource_unpins);
     pixels(chip);
     finish();
     start(chip);
@@ -311,12 +340,15 @@ static void failures(unsigned chip)
             m.idle_fault = m.idles + 1;
             assert(dri1_dma_reclaim(&device, 17) == -EBUSY);
             assert(m.allocations == allocations && device.buffers[0].pending);
+            assert(m.resources_pinned && device.buffers[0].resource_pin == &m.pinned_target);
             m.idle_fault = 0; m.revoke_error = -EIO;
             assert(dri1_dma_reclaim(&device, 17) == -EIO);
             assert(m.allocations == allocations && device.buffers[0].pending);
+            assert(m.resources_pinned && !m.resource_unpins);
             m.revoke_error = 0;
             assert(!dri1_dma_reclaim(&device, 17));
             assert(!device.buffers[0].pending && !device.dma->this_buffer && !device.buffers[0].owner);
+            assert(!m.resources_pinned && m.resource_unpins == 1);
             finish();
         }
     }

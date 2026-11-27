@@ -595,6 +595,14 @@ identifies `glx-20000407.tar.bz2`, Mesa 3.1 and NV03 support, with recorded
 MD5 `e822567d4f92a5f864b736f92df35d48`. The distfile endpoint failed DNS
 from the sandbox; that MD5 is maintainer metadata, not a verified payload
 hash or individual NVIDIA licence. No NV03 code or first triangle is claimed.
+The [Debian woody source tree](https://sources.debian.org/src/utah-glx/0.0-cvs-20010702-3/)
+provides another recovery route: its inspected top-level inventory includes
+`mesa`, `servGL`, `libGL` and `LICENSE`, and the inspected
+[`servGL/hwglx` inventory](https://sources.debian.org/src/utah-glx/0.0-cvs-20010702-3/servGL/hwglx/)
+includes `nv` beside `i810`, `sis6326`, `s3virge` and the other original
+backends. Fetches of the actual `nv`, `mesa` and licence contents were
+inaccessible; the original tarball download failed DNS. An inventory is
+neither a per-file notice audit nor proof of a compatible complete payload.
 i740/SiS315/330 retain the bounded negative primary-source findings above;
 no renderer is inferred from 2D sources or from another engine's client.
 
@@ -2404,3 +2412,44 @@ clips, LRU lifetimes or alias revocation. Keep the existing full verifier and
 revoke providers mandatory. Read-only Resource Kit `wrkc30_3.htm:426–436`
 likewise assigns AGP mappings/heaps to the system and display driver. Actual
 per-client resource binding, full grammar and runtime frontend remain required.
+
+## Round 13 continuation: retained submission resource pins
+
+Research before implementation: Linux's [GEM object and reservation lifetime](https://docs.kernel.org/6.1/gpu/drm-mm.html#gem-objects-lifetime)
+keeps backing references separate from file handles and associates rendering
+completion with the object's reservation. The [DMA lifetime guide](https://docs.kernel.org/6.1/core-api/dma-api-howto.html)
+requires mappings to outlive device access; [device I/O ordering](https://docs.kernel.org/6.1/driver-api/device-io.html)
+does not turn a posted command write into an engine-completion proof.
+Compared with these sources, the SAME `drm/dri1_dma.c` core snapshots command
+and SAREA bytes, but has no explicit retained token for the referenced render
+resources. Its `dri1_dma_complete` only retires the original command buffer.
+An outer native framebuffer hold alone cannot supply per-submission resource
+lifetime. Read-only Resource Kit `wrkc30_3.htm:426–436` likewise assigns AGP
+mapping and heap ownership to Windows and its graphics driver.
+
+Decision: add paired private `pin_resources`/`unpin_resources` services to
+that shared core, mandatory for the historical owner transaction. Pin from
+the SAME immutable command/SAREA snapshots before the mandatory full
+verifier; the provider must bind verification and execution to those actual
+resource/clip/LRU pins. Retain a per-buffer opaque kernel token, including a
+partially acquired token returned with an error. No token is a client handle
+or authority inferred from a copied layout. Completion/submission return
+does not release it. Reuse first proves full idle; reclaim/close first prove
+full idle AND successful alias revocation. Failed idle, revocation or unpin
+retains the unreleased tokens and backing records for retry, including after
+generation loss. Resource provider callbacks cannot reenter lifetime or
+submission operations. Cleanup allocates nothing. K2 scans the callbacks and
+retained tokens through the existing owner transaction.
+
+The full copy/pin/verify/publication transaction also excludes nested prepare,
+buffer reclaim and lifetime changes, including callbacks running outside a
+family submission scope. This keeps a recursive verifier/publication callback
+from overwriting the just-retained per-buffer token. Native context tags,
+handlers, context/drawable deletion and transport/owner teardown cannot
+mutate that transaction. Original command-buffer completion retains its pins.
+
+The core permits an absent pair for existing independent DRI1 fixtures; a
+half pair always refuses. Historical physical/native setup and owner open
+require BOTH services, with no permissive provider. This implements retained
+pin lifetime, not the actual family allocator/clip provider, full D5 grammar,
+process alias tracking, renderer admission or a new process/SDK ABI.

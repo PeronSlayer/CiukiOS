@@ -39,6 +39,9 @@ struct model {
     int context_error;
     bool lose_lock_verify, lose_lock_publish, probe_scope;
     unsigned lose_lock_read, lose_lock_write;
+    struct gpuhist_s3v_binding resource_targets[16];
+    bool resource_held[16];
+    unsigned resource_current, resource_pins, resource_unpins;
 };
 static struct gpuhist_s3v_binding target(unsigned owner, unsigned generation)
 {
@@ -134,6 +137,7 @@ static int write32(void *ctx, unsigned off, uint32_t value)
     struct model *m = ctx;
     assert(m->alive && m->writes < 64);
     assert(m->publications); /* No register write before DMA visibility. */
+    assert(m->resource_pins > m->resource_unpins);
     m->offsets[m->writes] = off;
     m->values[m->writes++] = value;
     if (m->lose_lock_write == m->writes)
@@ -192,6 +196,9 @@ static int verify(void *ctx, unsigned owner, unsigned generation,
     assert(words != device.buffers[0].staging && words != device.buffers[0].address);
     const drm_s3v_sarea_t *s = shared;
     assert(s != (void *)((unsigned char *)device.maps[0].handle + device.sarea_offset));
+    assert(m->resource_held[m->resource_current] &&
+        device.buffers[0].resource_pin == &m->resource_targets[m->resource_current]);
+    assert(dri1_dma_prepare(&device, 0, count * 4) == -EBUSY);
     if (m->check_sarea) assert(!memcmp(s, &m->expected_sarea, sizeof(*s)));
     if (m->probe_scope) {
         assert(device.submitting);
@@ -201,8 +208,7 @@ static int verify(void *ctx, unsigned owner, unsigned generation,
         assert(dri1_server_unlock(&server, (unsigned)device.submission_context) == -EBUSY);
     }
     if (s->dirty != m->expected_dirty || s->vertex_prim != m->expected_primitive) return -EINVAL;
-    struct gpuhist_s3v_binding binding = target(owner, generation);
-    int e = gpuhist_s3v_verify_stream(&binding, words, count);
+    int e = gpuhist_s3v_verify_stream(&m->resource_targets[m->resource_current], words, count);
     if (m->mutate) {
         memset(device.buffers[0].staging, 0xff, sizeof(packet));
         drm_s3v_sarea_t *client = (void *)((unsigned char *)device.maps[0].handle + device.sarea_offset);
@@ -215,13 +221,41 @@ static int verify(void *ctx, unsigned owner, unsigned generation,
     if (m->lose_lock_verify) ((dri1_hw_lock *)device.maps[0].handle)->lock = 0;
     return e;
 }
+static int pin_resources(void *ctx, unsigned owner, unsigned generation, const uint32_t *words,
+                         unsigned count, const void *sarea, unsigned bytes, void **pin)
+{
+    struct model *m = ctx;
+    assert(device.resource_callback && device.preparing && !*pin && words && count &&
+        sarea && bytes == sizeof(drm_s3v_sarea_t));
+    assert(dri1_dma_prepare(&device, 0, count * 4) == -EBUSY);
+    if (device.server) assert(dri1_server_preclose(&server) < 0 && !server.closing);
+    for (unsigned i = 0; i < 16; ++i) if (!m->resource_held[i]) {
+        m->resource_targets[i] = target(owner, generation);
+        m->resource_held[i] = true; m->resource_current = i; ++m->resource_pins;
+        *pin = &m->resource_targets[i];
+        return 0;
+    }
+    return -ENOMEM;
+}
+static int unpin_resources(void *ctx, void *pin)
+{
+    struct model *m = ctx;
+    assert(device.resource_callback && m->idles && !m->hold &&
+        (device.preparing || (m->revokes && !m->revoke_error)));
+    for (unsigned i = 0; i < 16; ++i) if (pin == &m->resource_targets[i]) {
+        assert(m->resource_held[i]); m->resource_held[i] = false; ++m->resource_unpins;
+        return 0;
+    }
+    assert(!"foreign resource token"); return -EINVAL;
+}
 static struct dri1_dma_platform platform(struct model *m)
 {
     return (struct dri1_dma_platform){.ctx = m, .live = live, .context = context, .alloc = allocate,
         .free = deallocate, .copy_from = copy_from, .copy_to = copy_to,
         .now_us = now, .delay_us = delay, .read32 = read32, .write32 = write32,
         .port_read8 = port_read, .port_write8 = port_write, .log = module_log, .idle = idle, .verify = verify,
-        .publish = publish, .revoke = revoke};
+        .publish = publish, .revoke = revoke,
+        .pin_resources = pin_resources, .unpin_resources = unpin_resources};
 }
 static struct dri1_dma_config config(void)
 {
@@ -274,6 +308,7 @@ static void finish(struct model *m)
     m->hold = false;
     assert(gpuhist_s3v_dma_close(&device) == 0);
     assert(!m->live && !device.platform && !device.dev_private);
+    assert(m->resource_pins == m->resource_unpins);
 }
 static void dispatch(void)
 {
@@ -698,12 +733,14 @@ static void publication_and_lifetime(void)
         assert(m.live == 35 && device.dev_private && device.quarantined);
         assert(device.buffers[0].pending && device.dma->this_buffer == &device.buffers[0]);
         assert(device.buffers[0].owner == 9);
+        assert(device.buffers[0].resource_pin && m.resource_pins == 1 && !m.resource_unpins);
         assert(!memcmp(device.buffers[0].staging, packet, sizeof(packet)));
         assert(!memcmp(device.buffers[0].address, packet, sizeof(packet)));
         assert(grant(10, 1, indices, sizes) < 0);
         m.hold = false; m.revoke_error = 0; m.alive = false;
         assert(!gpuhist_s3v_dma_reclaim(&device, 9)); /* cleanup authority after revoke */
         assert(!device.buffers[0].owner && !device.buffers[0].pending && !device.dma->this_buffer);
+        assert(!device.buffers[0].resource_pin && m.resource_unpins == 1);
         for (unsigned j = 0; j < device.buffer_bytes / 4; ++j) {
             assert(!((uint32_t *)device.buffers[0].staging)[j]);
             assert(!((uint32_t *)device.buffers[0].address)[j]);
