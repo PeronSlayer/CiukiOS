@@ -204,6 +204,7 @@ static void ndtx_clear_hives(void)
     }
     vfs_table_destroy(t);free(t);
 }
+#include "tests/host/ndis/pack_media.h"
 static void test_joined_ndis_transaction_codec(struct snapshot_link *link,unsigned codec)
 {
     ndtx_build_inf();
@@ -244,10 +245,15 @@ static void test_joined_ndis_transaction_codec(struct snapshot_link *link,unsign
         compressed_driver[10]=(uint8_t)compressed_size;compressed_driver[12]=(uint8_t)length;
         if(length) for(unsigned i=0;i<4;i++) compressed_driver[14+i]=(uint8_t)(driver_size>>(8*i));
     }
-    for(size_t i=0;i<driver_size;) {
+    for(size_t i=0;i<driver_size && method<3;) {
         if(method==2) compressed_driver[compressed_size++]=255;
         for(unsigned j=0;j<(method==2?8u:1u) && i<driver_size;j++,i++)
             compressed_driver[compressed_size++]=(uint8_t)driver_bytes[i]^(method==1?255:0);
+    }
+    if(method>=3) {
+        size_t body=pack_media_body(compressed_driver+compressed_size,sizeof(compressed_driver)-compressed_size,
+                                    (const uint8_t *)driver_bytes,driver_size,method);
+        CHECK(body);compressed_size+=body;
     }
     kernel_file("C:/Program Files/pack/bin/netdrv.sy_",compressed_driver,compressed_size);
     CHECK(!sys_unlink_as(&admin,"/Program Files/pack/bin/netdrv.sys"));
@@ -334,7 +340,7 @@ static void test_joined_ndis_transaction_codec(struct snapshot_link *link,unsign
 }
 static void test_joined_ndis_transaction(struct snapshot_link *link)
 {
-    for(unsigned codec=0;codec<7;codec++) {
+    for(unsigned codec=0;codec<11;codec++) {
         /* Each completed codec fixture has consumed its trace assertions.
          * Reuse that bounded trace without changing pending writes, undo
          * sectors or fault-injection limits for the next independent case. */

@@ -1,6 +1,7 @@
 /* Authored compressed bytes and callbacks; no vendor input.
  * SPDX-License-Identifier: GPL-2.0-only */
 #include "sdk/private/pack_stream.h"
+#include "pack_media.h"
 #include <assert.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -44,6 +45,12 @@ static void kwaj_header(unsigned method,unsigned flags,uint32_t bytes)
 static void kwaj_literals(unsigned method,unsigned flags,uint32_t bytes)
 {
     kwaj_header(method,flags,bytes);
+    if(method>=3) {
+        uint8_t *plain=malloc(bytes);assert(plain);
+        for(uint32_t i=0;i<bytes;i++) plain[i]=(uint8_t)(i*37u);
+        size_t n=pack_media_body(input+source_bytes,sizeof(input)-source_bytes,plain,bytes,method);
+        assert(n);source_bytes+=(uint32_t)n;free(plain);return;
+    }
     for(uint32_t i=0;i<bytes;) {
         if(method==2) input[source_bytes++]=255;
         unsigned group=method==2?8:1;
@@ -59,12 +66,12 @@ static void kwaj_tests(struct ciuki_pack_stream *s)
 {
     /* All combinations of optional header records, including absent length.
      * Embedded names/text supply no path authority. */
-    for(unsigned method=0;method<=2;method++) for(unsigned flags=0;flags<64;flags++) {
+    for(unsigned method=0;method<=4;method++) for(unsigned flags=0;flags<64;flags++) {
         kwaj_literals(method,flags,8193);assert(!decode(s) && written==8193 && s->bytes==8193);
         for(unsigned i=0;i<written;i++) assert(output[i]==(uint8_t)(i*37u));
         assert(ciuki_pack_stream_copy(s,sink,NULL)); /* one-shot copy */
     }
-    for(unsigned method=0;method<=2;method++) {
+    for(unsigned method=0;method<=4;method++) {
         kwaj_literals(method,63,1057);assert(!decode(s));
         unsigned nr=reads,nw=writes;uint32_t valid=source_bytes;
         for(unsigned i=1;i<=nr;i++) { fail_read=i;assert(decode(s)); }fail_read=0;
@@ -83,7 +90,7 @@ static void kwaj_tests(struct ciuki_pack_stream *s)
         kwaj_header(2,flags,18);input[source_bytes++]=0;input[source_bytes++]=0;input[source_bytes++]=15;
         assert(!decode(s) && written==18);for(unsigned i=0;i<written;i++) assert(output[i]==' ');
     }
-    const unsigned invalid_methods[]={3,4,5,65535};
+    const unsigned invalid_methods[]={5,6,65535};
     for(unsigned i=0;i<sizeof(invalid_methods)/sizeof(invalid_methods[0]);i++) {
         kwaj_literals(0,1,1);input[8]=(uint8_t)invalid_methods[i];input[9]=(uint8_t)(invalid_methods[i]>>8);assert(decode(s));
     }
@@ -97,7 +104,7 @@ static void kwaj_tests(struct ciuki_pack_stream *s)
     kwaj_literals(0,16,1);memset(input+14,'x',4);assert(decode(s));
     kwaj_literals(0,4,1);input[14]=input[15]=255;assert(decode(s));
     kwaj_literals(0,32,1);input[14]=input[15]=255;assert(decode(s));
-    for(unsigned method=0;method<=2;method++) {
+    for(unsigned method=0;method<=4;method++) {
         kwaj_header(method,1,0);input[source_bytes++]=0;assert(decode(s));
         kwaj_header(method,1,CIUKI_PACK_FILE_LIMIT+1);input[source_bytes++]=0;assert(decode(s));
         kwaj_header(method,0,0);assert(decode(s));
@@ -153,5 +160,5 @@ int main(void)
     }
     assert(ciuki_pack_stream_init(s,CIUKI_PACK_FILE_LIMIT+1,source,NULL));
     kwaj_tests(s);
-    free(s);puts("PASS package streams: raw/SZDD/KWAJ stored/XOR/LZSS, 192 optional-header combinations, lengthless counting, overlap/wrap/chunks, read/write/truncation failures, exact 4 MiB and overflow refusal");
+    free(s);puts("PASS package streams: raw/SZDD/all five KWAJ methods, 320 optional-header combinations, lengthless counting, overlap/wrap/chunks, read/write/truncation failures, exact 4 MiB and overflow refusal");
 }

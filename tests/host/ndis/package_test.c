@@ -1,6 +1,7 @@
 /* Synthetic packages only. SPDX-License-Identifier: GPL-2.0-only */
 #define _POSIX_C_SOURCE 200809L
 #include "apps/control/driver_pack.h"
+#include "pack_media.h"
 #include <ciuki/sha256.h>
 #include <assert.h>
 #include <errno.h>
@@ -47,10 +48,15 @@ static void compressed(const char *root,const char *name,const uint8_t *data,siz
 }
 static void kwaj(const char *root,const char *name,const uint8_t *data,size_t n,unsigned method,unsigned length)
 {
-    uint8_t *bytes=calloc(1,18+n+(n+7)/8);assert(bytes);
+    size_t capacity=32+n+n/2+(n/32768+1)*9;
+    uint8_t *bytes=calloc(1,capacity);assert(bytes);
     const uint8_t h[14]={'K','W','A','J',0x88,0xf0,0x27,0xd1};memcpy(bytes,h,14);
     size_t at=length?18:14;bytes[8]=(uint8_t)method;bytes[10]=(uint8_t)at;bytes[12]=(uint8_t)length;
     if(length) for(unsigned i=0;i<4;i++) bytes[14+i]=(uint8_t)(n>>(8*i));
+    if(method>=3) {
+        size_t body=pack_media_body(bytes+at,capacity-at,data,n,method);assert(body);
+        put(root,name,bytes,at+body);free(bytes);return;
+    }
     for(size_t i=0;i<n;) {
         if(method==2) bytes[at++]=255;
         for(unsigned j=0;j<(method==2?8u:1u) && i<n;j++,i++) bytes[at++]=data[i]^(method==1?255:0);
@@ -436,7 +442,7 @@ int main(int argc,char **argv)
     uint8_t decoded[256];size_t got=0;assert(!read_package(installed,"mini.sys",0,decoded,sizeof(decoded),&got) &&
                                           got==sizeof(pe) && !memcmp(decoded,pe,got));
     assert(!dp_uninstall(&device,store,reason));assert(count("/proc/self/fd")==descriptors);
-    for(unsigned method=0;method<=2;method++) for(unsigned length=0;length<=1;length++) {
+    for(unsigned method=0;method<=4;method++) for(unsigned length=0;length<=1;length++) {
         kwaj(media,"mini.sy_",pe,sizeof(pe),method,length);
         kwaj(media,"common.in_",(const uint8_t *)common,strlen(common),method,length);
         assert(!dp_preview(other,media,"synthetic.inf",&device,reason));
@@ -445,6 +451,11 @@ int main(int argc,char **argv)
         assert(!dp_verify_staged(&other->manifest,read_package,installed,reason));got=0;
         assert(!read_package(installed,"mini.sys",0,decoded,sizeof(decoded),&got) && got==sizeof(pe) && !memcmp(decoded,pe,got));
         assert(!dp_uninstall(&device,store,reason));assert(count("/proc/self/fd")==descriptors);
+        uint8_t altered[sizeof(pe)];memcpy(altered,pe,sizeof(pe));altered[sizeof(pe)-1]^=1;
+        kwaj(media,"mini.sy_",altered,sizeof(altered),method,length);
+        assert(dp_install(other,media,store,reason) && !count(store));
+        kwaj(media,"mini.sy_",pe,sizeof(pe)-1,method,length);
+        assert(dp_install(other,media,store,reason) && !count(store));
     }
     /* A lengthless compressed file changed after preview is measured again;
      * different decoded bytes/extent cannot publish under the original hash. */

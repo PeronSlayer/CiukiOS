@@ -1127,3 +1127,56 @@ Each encoding also refuses a shortened source before BEGIN. Completed fixture
 traces are reused between encodings while retaining undo sectors and pending
 writes; no fixture or production memory cap changes. These are host facts,
 not original-driver execution or hardware evidence.
+
+## Round 9 continuation: Huffman KWAJ media
+
+Research compares the Resource Kit Appendix C `wrkappc_6.htm` File-List and
+DestinationDirs definitions with the existing shared source reader, local
+staging and SYSTEM staging. Microsoft's
+[LZCopy](https://learn.microsoft.com/en-us/windows/win32/api/lzexpand/nf-lzexpand-lzcopy)
+describes decoding source media into ordinary destination bytes. Upstream
+libmspack's [format description](https://github.com/kyz/libmspack/blob/master/libmspack/doc/szdd_kwaj_format.html),
+[KWAJ decoder](https://github.com/kyz/libmspack/blob/master/libmspack/mspack/kwajd.c)
+and [MSZIP decoder](https://github.com/kyz/libmspack/blob/master/libmspack/mspack/mszipd.c),
+plus [RFC 1951](https://www.rfc-editor.org/rfc/rfc1951) and Microsoft's
+[MS-MCI](https://learn.microsoft.com/en-us/openspecs/exchange_server_protocols/ms-mci/27f0a9bf-9567-4e40-ad66-6ae9ab9d2786),
+define LZH's five canonical Huffman tables and MSZIP's CK-prefixed DEFLATE
+frames. The current reader refuses both methods. Implement them in the authored
+private reader with bounded bit/table operations and a 32 KiB history window,
+allocated in the existing off-stack installer workspace. Keep the 4 MiB input
+and decoded-file limits, ordinary installed bytes and the existing transaction.
+Do not import upstream code, invoke a driver or interpret embedded filenames.
+
+LZH has no end marker: EOF during a final symbol/token can also be legal byte
+padding, and a lengthless stream cannot prove intended completeness. Count it
+before allocation, preserve upstream's final-partial-symbol EOF interpretation
+with at most seven padding bits, and require an exact declared extent when
+supplied. Staging still checks the manifest's decoded
+extent/hash. MSZIP frames carry their exact compressed lengths, at most 32 KiB
+decoded per frame, shared history and a final zero-length frame; reject bad
+trees, reserved codes, impossible distances, short/overlong frames and trailing
+bytes. The original Windows 98 DDK download remains inaccessible through the
+web tool; these format references do not establish Win9x installer/loader ABI.
+
+The MSZIP compressed length is its KWAJ 16-bit field, bounded by the source
+extent. Do not impose a 32780-byte compressor-output assumption: a valid raw
+DEFLATE stream can partition incompressible data into more stored blocks.
+Decoded frames still cannot exceed 32768 bytes, and all but the last must
+fill that frame. This distinction is tested with independently generated
+zlib streams and compared with upstream libmspack.
+
+The authored source fixture covers all 320 method/header combinations, all
+1024 LZH table-encoding combinations with unequal canonical code lengths,
+short/full literal runs, overlap and dictionary wrap. Independent DEFLATE
+inputs exercise stored/fixed/dynamic blocks, cross-frame history, distance
+32768, empty/one-symbol distance alphabets, reserved codes, invalid repeats,
+bad trees, exact extents, read/write failures, the 4 MiB output boundary and
+one-byte overflow refusal. Local staging tests all ten KWAJ method/length
+combinations, compressed dependency INFs, trusted reparse and source changes
+after preview. The joined broker/call-99/FAT/CRG fixture retains its full
+existing SZDD recovery/migration matrix and adds LZH/MSZIP to the encoding
+matrix: malformed-source refusal before BEGIN, successful publication, undo
+before COMMIT, replay after COMMIT, repeated reopen and exact owned removal.
+Completed traces are reused without raising trace, pending-write, undo-sector
+or production resource limits. Host tests establish no original DriverEntry,
+Win9x VxD, IRQ/DMA, packet or hardware-family result.

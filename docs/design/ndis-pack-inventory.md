@@ -261,3 +261,9 @@ are installer mechanisms exercised with authored input; no original package
 or hardware family acquires a new runtime result. CAB, KWAJ LZH/MSZIP and the
 remaining named destination/service/helper, Win9x and instruction work are
 still outstanding. See the final installation decisions and lane report.
+
+The Huffman-media continuation adds authored KWAJ LZH and MSZIP decoding,
+covering all five KWAJ methods through local and SYSTEM staging. The comparison
+uses authored streams and the installed upstream libmspack; no owner miniport
+is invoked, installed or newly qualified. CAB, remaining registry/INF forms,
+named destination/service/helper effects, Win9x and instruction work remain.

@@ -262,3 +262,9 @@ QWORDs, including through trusted staging and SYSTEM recovery. This adds no
 NT NDIS parameter representation: querying such private metadata still fails
 without allocation or output changes. KWAJ stored/XOR/LZSS decoding changes
 installer media input only; installed host input remains ordinary sealed data.
+
+KWAJ LZH/MSZIP now use the same decoded staging path too. The larger fixed
+history/table workspace is installer scratch allocated off the stack and freed
+on every exit; it is neither resident miniport state nor a new F6 allowance.
+No NT service, callback ABI or runtime qualification changes with that input
+format support.

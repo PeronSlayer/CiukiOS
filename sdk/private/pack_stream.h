@@ -15,17 +15,21 @@ typedef int (*ciuki_pack_read)(void *,uint32_t,void *,uint32_t);
 typedef int (*ciuki_pack_write)(void *,const void *,uint32_t);
 /* Caller allocates this workspace off the kernel/native application's stack. */
 struct ciuki_pack_stream {
-    uint8_t window[4096],input[1024],output[1024];
+    uint8_t window[32768],input[1024],output[1024];
     uint32_t source_bytes,bytes,at,cached,available,window_at,used,produced;
-    int compressed; /* 0 ordinary, 1 LZSS, 2 KWAJ stored, 3 KWAJ XOR */
+    uint32_t end;
+    unsigned bit_byte,bit_count;
+    struct { uint16_t counts[16],symbols[288]; } trees[5];
+    uint8_t lengths[320];
+    int compressed; /* 0 ordinary, 1 LZSS, 2 KWAJ stored, 3 XOR, 4 LZH, 5 MSZIP */
     ciuki_pack_read read;
     void *reader;
 };
 static inline int ciuki_pack_byte(struct ciuki_pack_stream *s,uint8_t *out)
 {
-    if(s->at>=s->source_bytes) return -1;
+    if(s->at>=s->end) return -1;
     if(!s->available || s->at<s->cached || s->at-s->cached>=s->available) {
-        s->cached=s->at;s->available=s->source_bytes-s->at;
+        s->cached=s->at;s->available=s->end-s->at;
         if(s->available>sizeof(s->input)) s->available=sizeof(s->input);
         if(s->read(s->reader,s->at,s->input,s->available)) return -1;
     }
@@ -34,11 +38,12 @@ static inline int ciuki_pack_byte(struct ciuki_pack_stream *s,uint8_t *out)
 static inline int ciuki_pack_emit(struct ciuki_pack_stream *s,uint8_t byte,ciuki_pack_write write,void *ctx)
 {
     if(s->produced>=s->bytes) return -1;
-    s->window[s->window_at]=byte;s->window_at=(s->window_at+1)&4095;
+    s->window[s->window_at]=byte;s->window_at=(s->window_at+1)&(s->compressed==5?32767:4095);
     s->output[s->used++]=byte;s->produced++;
     if(s->used==sizeof(s->output)) { if(write(ctx,s->output,s->used)) return -1;s->used=0; }
     return 0;
 }
+#include "pack_huffman.h"
 static inline int ciuki_pack_lzss(struct ciuki_pack_stream *s,ciuki_pack_write write,void *ctx,int sized)
 {
     while(sized?s->produced<s->bytes:s->at<s->source_bytes) {
@@ -76,7 +81,7 @@ static inline int ciuki_pack_count(void *ctx,const void *data,uint32_t bytes)
 static inline int ciuki_pack_stream_init(struct ciuki_pack_stream *s,uint32_t bytes,ciuki_pack_read read,void *ctx)
 {
     if(!s || !read || !bytes || bytes>CIUKI_PACK_FILE_LIMIT) return -1;
-    memset(s,0,sizeof(*s));s->source_bytes=bytes;s->bytes=bytes;s->read=read;s->reader=ctx;
+    memset(s,0,sizeof(*s));s->source_bytes=s->end=bytes;s->bytes=bytes;s->read=read;s->reader=ctx;
     uint8_t header[14];uint32_t n=bytes<sizeof(header)?bytes:(uint32_t)sizeof(header);
     if(read(ctx,0,header,n)) return -1;
     int szdd=n>=4 && !memcmp(header,"SZDD",4),kwaj=n>=4 && !memcmp(header,"KWAJ",4);
@@ -92,7 +97,7 @@ static inline int ciuki_pack_stream_init(struct ciuki_pack_stream *s,uint32_t by
     } else {
         uint32_t method=ciuki_pack_u16(header+8),offset=ciuki_pack_u16(header+10);
         uint32_t flags=ciuki_pack_u16(header+12),at=14;
-        if(method>2 || (flags&~63u) || offset<at || offset>=bytes) return -1;
+        if(method>4 || (flags&~63u) || offset<at || offset>=bytes) return -1;
         uint8_t value[4];s->bytes=0;
         if(flags&1) {
             if(ciuki_pack_header(s,&at,offset,value,4)) return -1;
@@ -120,6 +125,15 @@ static inline int ciuki_pack_stream_init(struct ciuki_pack_stream *s,uint32_t by
         if(method<2) {
             if((flags&1) && s->bytes!=bytes-offset) return -1;
             s->bytes=bytes-offset;s->compressed=method?3:2;
+        } else if(method>=3) {
+            uint32_t declared=s->bytes;
+            s->compressed=method==3?4:5;s->window_at=0;
+            s->bytes=declared?declared:CIUKI_PACK_FILE_LIMIT;
+            if(ciuki_pack_huffman(s,ciuki_pack_count,NULL) || !s->produced ||
+               (declared && s->produced!=declared)) return -1;
+            s->bytes=s->produced;s->at=offset;s->end=bytes;
+            s->produced=s->used=s->available=s->cached=s->bit_byte=s->bit_count=0;
+            s->window_at=0;memset(s->window,' ',sizeof(s->window));
         } else if(!(flags&1)) {
             /* Count a lengthless LZSS stream before the caller allocates a
              * destination. Both passes retain the same bounded workspace. */
@@ -135,6 +149,7 @@ static inline int ciuki_pack_stream_copy(struct ciuki_pack_stream *s,ciuki_pack_
 {
     if(!s || !write || !s->read || s->produced || !s->bytes) return -1;
     if(s->compressed==1) return ciuki_pack_lzss(s,write,ctx,1);
+    if(s->compressed>=4) return ciuki_pack_huffman(s,write,ctx) || s->produced!=s->bytes?-1:0;
     if(s->at>s->source_bytes || s->bytes!=s->source_bytes-s->at) return -1;
     while(s->produced<s->bytes) {
         uint32_t n=s->bytes-s->produced;if(n>sizeof(s->input)) n=sizeof(s->input);

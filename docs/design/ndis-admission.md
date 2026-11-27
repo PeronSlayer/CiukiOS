@@ -252,3 +252,11 @@ ownership/recovery ordering and runtime admission requirements are unchanged.
 CAB, KWAJ LZH/MSZIP, named destination/service/helper effects, registry links,
 Win9x loading and original runtime observations remain work. See the final
 [source decisions](ndis-driver-pack-install.md#round-9-continuation-scalar-qword-and-kwaj-source-streams).
+
+The Huffman-media continuation completes the five KWAJ source methods with
+bounded LZH and framed MSZIP decoding in the same local/SYSTEM staging reader.
+Counted decoding precedes allocation, and installed files still contain ordinary
+hash-verified bytes. CAB, remaining registry/INF forms, named destinations,
+services/helpers, Win9x and original runtime observations remain work. No
+hardware qualification follows from the source models; see
+[Huffman media](ndis-driver-pack-install.md#round-9-continuation-huffman-kwaj-media).
