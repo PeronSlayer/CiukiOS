@@ -203,6 +203,10 @@ struct u32_window {
    * restores the answer around a nested call). */
   RECT client;
   UINT placing, rounds;
+  /* fx-b4inst: a placement of this window is being prepared and DESK_V3_PLACE has not left yet (u32_place, while
+   * its DESK_V3_LIMITS is answered). A DESK_CONFIGURE taken in that interval is older than what the program has
+   * just decided: its state and rectangle are not adopted (u32_configure). */
+  UINT place_unsent;
   BOOL mmi_round;
   MINMAXINFO mmi, mmi_default;
   /* Last WM_GETMINMAXINFO answer/defaults. Move-only placements reuse it

@@ -508,7 +508,23 @@ static BOOL u32_limits(struct u32_window *w) {
 BOOL u32_place(struct u32_window *w) {
   if (!w->wire)
     return 1;
-  if (!u32_limits(w))
+  /* fx-b4inst: the placement below is read from the window (its rectangle, WS_VISIBLE, the minimised and
+   * maximised states) after u32_limits, which may wait for the desktop's answer to DESK_V3_LIMITS and pump.
+   * A DESK_CONFIGURE taken by that pump describes the window as the desktop had it before this placement
+   * (the one held behind the window's creation, state hidden, is the first event the pump finds) and must
+   * not replace what the program has just set: ShowWindow of a window that answers WM_GETMINMAXINFO with
+   * its own track sizes sent "hidden" and the window never appeared (acc-installer-blizzard-diablo, run
+   * a8bf328f: `[win32] window ... event=show` with no `[desktop] window ... state=shown`; the program
+   * then waited in WaitMessage for input that could not come). Windows applies a ShowWindow or
+   * SetWindowPos as the caller asked it; no earlier state of the window comes back in between
+   * (Microsoft Learn, ShowWindow: "Sets the specified window's show state"). */
+  HWND h = w->handle;
+  w->place_unsent++;
+  BOOL limits = u32_limits(w);
+  if (u32_window(h) != w)
+    return 0;
+  w->place_unsent--;
+  if (!limits)
     return 0;
   UINT width, height;
   u32_surface_size(w, &width, &height);

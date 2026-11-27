@@ -256,6 +256,12 @@ def local_case(name, family):
         # Splash/unpacking windows cannot consume these page answers.
         completed['wizard']['press_when'] = PRESS.replace('(?!files$)', '(?!files$|GISplashWindow$|GIPresetupWindow$)')
         completed['wizard']['keys'] = ['ret', 'ret', 'ret', 'tab', 'spc']
+        # fx-b4inst: the answers go to the pages (dialogs owned by the full-screen backdrop window
+        # STDUIMainWindow), never to the backdrop itself, which has the same title and takes the focus
+        # before the first page is shown. Run 447c5901 (image f0ef0899) spent Enter, Enter, Enter, Tab,
+        # Space and Enter on the backdrop during the 12 s the language page took to appear; the pages
+        # then got Enter only and the licence's check box was never ticked (acceptance.py `owned`).
+        completed['wizard']['owned'] = True
     return {
         'kind': 'acceptance', 'probe': 'acceptance', 'profile': 'qemu-t23', 'expected': {'evidence_kind': 'acceptance'},
         'id': family['case'], 'item': 9, 'timeout': 3000, 'blocking': True,
@@ -483,6 +489,10 @@ W16BAT = {'size': len(W16BAT_BYTES), 'sha256': hashlib.sha256(W16BAT_BYTES).hexd
 # Serial records of a DOS program started from a Win32 or Win16 program (docs/validation/fx-dosfromwin.md part 6):
 # the kernel's `[win32] dos agent pid=N kind=K` (1 program, 2 batch) and the desktop's `dos run ... flags=F result=R`
 # (F 0 window, 1 STDIO descriptors). The desktop line is matched with or without the `[user N]` and `[desktop]` decoration.
+# fx-b4inst: it is the desktop's own stderr line (client.c `desktop: dos run ...`), which the kernel prints with the
+# `[console] ` tag of every program's output (acceptance run c9bd0070, image f0ef0899, line 930:
+# `[console] desktop: dos run pid=13 flags=1 result=0`); without that tag in the expression the step timed out
+# while the DOS program ran and the fixture ended with exit code 0.
 # A missing agent image is the loader's `[win32] load check=dos-agent-missing error=2 image=...` (dosagent.h).
 DOS_FAIL = [r'^\[win32\] dos agent pid=\d+ kind=\d+ check=', r'^\[win32\] load check=dos-agent-missing ']
 
@@ -490,7 +500,7 @@ DOS_FAIL = [r'^\[win32\] dos agent pid=\d+ kind=\d+ check=', r'^\[win32\] load c
 def dos_run_step(name, kind, flags=None):
     wait = [r'^\[win32\] dos agent pid=\d+ kind=%d$' % kind]
     if flags is not None:
-        wait.append(r'^(?:\[user \d+\] )?(?:\[desktop\] |desktop: )dos run pid=\d+ flags=%d result=0$' % flags)
+        wait.append(r'^(?:\[(?:user \d+|console)\] )?(?:\[desktop\] |desktop: )dos run pid=\d+ flags=%d result=0$' % flags)
     return {'name': name, 'check': 'started', 'timeout': 120, 'wait': wait, 'fail': DOS_FAIL,
             'note': 'the kernel started the DOS agent for the program and the desktop opened its DOS Box (fx-dosfromwin part 6)'}
 

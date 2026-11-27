@@ -94,6 +94,15 @@ line and that is still running (`[win32] start pid= exe=` and `[win32] exit
 pid=`): the installer and the processes started after it, never the Welcome
 window, Files or another program that happens to hold the focus; every
 logged press names the pid and image it went to.
+fx-b4inst: `owned` (with `programs`) presses only while the focused window of
+such a process has an owner in the desktop's `window pid= window= owner=`
+record: the installer's dialogs and pages, not the main or backdrop window
+they belong to. A positional `keys` list answers pages in order; a key
+pressed on the backdrop while the first page is still being built is spent
+on nothing and shifts every later answer by one (acc-installer-ghost-studio,
+run 447c5901: six keys on the backdrop window, the licence check box never
+ticked). The polls held back are `wizard_wait.blocked` `focus on an unowned
+window`.
 A `close_programs` step does what a user does before Shut Down: it closes the
 programs an installer started and left open. It follows the same Win32
 processes (`since`, an earlier step; the whole boot without it) and their
@@ -168,7 +177,7 @@ ASSERTION_KEYS = {'name', 'check', 'pattern', 'from', 'to', 'min', 'max', 'requi
 FIGURE_KEYS = {'name', 'check', 'pattern', 'from', 'to', 'reducer', 'page'}
 WIZARD_KEYS = {'keys', 'then', 'idle', 'max', 'focus', 'press_when', 'close_when', 'close_keys', 'max_closes',
                'focus_stable', 'small_px', 'small_backoff',
-               'region', 'start_after', 'pid', 'pages', 'page_timeout', 'retry', 'max_retries', 'programs'}
+               'region', 'start_after', 'pid', 'pages', 'page_timeout', 'retry', 'max_retries', 'programs', 'owned'}
 # fx-endsession round 2: the step that closes what an installer left open.
 CLOSE_KEYS = {'since', 'keys', 'idle', 'max', 'quiet', 'grace', 'front_max', 'focus_stable', 'small_px', 'region'}
 CLOSE_IDLE = 3        # seconds of still screen before a key
@@ -595,6 +604,10 @@ def validate_wizard(spec, where):
                where + ': wizard programs is the name of an earlier step')
         refuse('focus' in spec and 'pages' not in spec,
                where + ': wizard programs needs a focus pattern (pages name their process with pid)')
+    if 'owned' in spec:
+        # fx-b4inst: only the dialogs of the installer's processes, never the window that owns them.
+        refuse(spec['owned'] is True and 'programs' in spec and 'pages' not in spec,
+               where + ': wizard owned is true and needs programs (pages already follow owned windows)')
     pages = spec.get('pages')
     if pages is not None:
         # fx-acc1: page-driven wizard. Each shown window of the installer's
@@ -2427,7 +2440,11 @@ class Session:
         target = family.get(focused['pid']) if focused else None
         own = family is None or target is not None
         selective = bool(spec.get('press_when')) or family is not None
-        matched = own and (bool(press and press.match(text)) if spec.get('press_when') else family is not None)
+        # fx-b4inst: with `owned`, only a window of theirs that has an owner
+        # (a dialog or page); the window record precedes the focus record.
+        shown = target['windows'].get(focused['window']) if target and spec.get('owned') else None
+        unowned = bool(spec.get('owned')) and target is not None and (shown is None or shown['owner'] == '0')
+        matched = own and not unowned and (bool(press and press.match(text)) if spec.get('press_when') else family is not None)
         # The small-change rule needs a focus record that names the target.
         scale = self._small_scale(w, spec, text)
         rule = self._wizard_ready(w, spec, now, closing or matched, scale)
@@ -2443,6 +2460,7 @@ class Session:
         else:
             self._wizard_block('presses used up' if w['presses'] >= spec.get('max', 12) else
                                'focus on another program' if text and not own else
+                               'focus on an unowned window' if text and unowned else
                                'focus not matched' if text else 'no focus record', w, now, text)
             return
         if self._wizard_cancel_only(w, text, keys):
