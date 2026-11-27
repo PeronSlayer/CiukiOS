@@ -203,8 +203,8 @@ int rb_ndp_checkpoint_seed(const struct rb_authority *a,const struct rb_storage 
     return rb_ndp_checkpoint_accounts(a,c);
 }
 
-int rb_ndp_persist(struct rb_ndp_participant *p,struct rb_ndp_store *store,uint32_t lo,uint32_t hi,
-                   const struct rb_ndp_checkpoint *c)
+static int persist(struct rb_ndp_participant *p,struct rb_ndp_store *store,uint32_t lo,uint32_t hi,
+                    const struct rb_ndp_checkpoint *c,unsigned flags)
 {
     if(!store || !store->call || !(lo|hi) || !c) return -EINVAL;
     int e=rb_ndp_validate(p);if(e) return e;
@@ -223,10 +223,34 @@ int rb_ndp_persist(struct rb_ndp_participant *p,struct rb_ndp_store *store,uint3
     }
     if(!e) e=rb_ndp_validate(p);
     if(!e) {
-        struct nds_request r={.version=1,.size=sizeof(r),.action=NDS_SEAL,.token_lo=lo,.token_hi=hi};
+        struct nds_request r={.version=1,.size=sizeof(r),.action=NDS_SEAL,.flags=flags,.token_lo=lo,.token_hi=hi};
         e=store->call(store->context,p->retained,&r,NULL,NULL,NULL,NULL);
     }
     if(image) memset(image,0,bytes);free(image);return e;
+}
+int rb_ndp_persist(struct rb_ndp_participant *p,struct rb_ndp_store *store,uint32_t lo,uint32_t hi,
+                   const struct rb_ndp_checkpoint *c)
+{ return persist(p,store,lo,hi,c,0); }
+int rb_ndp_execute(struct rb_ndp_participant *p,struct rb_ndp_store *store,uint32_t lo,uint32_t hi,
+                   const struct rb_ndp_checkpoint *c)
+{
+    if(!p || !p->broker || !c) return -EINVAL;
+    int e=persist(p,store,lo,hi,c,NDS_LIVE);
+    const unsigned actions[]={NDS_APPLY,NDS_COMMIT,NDS_FINISH};
+    for(unsigned i=0;!e && i<3;i++) {
+        e=rb_ndp_validate(p);if(e) break;
+        if(i==1) e=rb_ndp_apply(p,&c->plan,1);
+        if(!e) e=rb_ndp_validate(p);
+        if(!e) {
+            struct nds_request r={.version=1,.size=sizeof(r),.action=actions[i],.token_lo=lo,.token_hi=hi};
+            e=store->call(store->context,p->retained,&r,NULL,NULL,NULL,NULL);
+        }
+    }
+    /* A failed COMMIT can already be durable. Stop serving before dropping
+     * exclusion; startup reads the actual decision and replays it. Never
+     * guess rollback from a transport/I/O failure or discard dirty hives. */
+    if(e) p->broker->faulted=1;
+    return e;
 }
 int rb_ndp_recovery_end(struct rb_ndp_store *store,const struct nds_request *opened,int finish)
 {

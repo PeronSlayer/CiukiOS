@@ -118,8 +118,10 @@ enum { RB_RESTART_ADMIT=45, RB_RESTART_STATUS, RB_RESTART_NEXT, RB_RESTART_APPRO
  * removal), source paths (192 bytes/file), NUL-terminated absolute root.
  * PREPARE opens authenticated kernel snapshots and verifies actual INF effects.
  * Reply 64 bytes: version, snapshot flags, next/old effect counts, plan/owned
- * counts, zero[2], plan digest[32]. No plan bytes or apply operation exist. */
-enum { RB_NDP_BEGIN=52,RB_NDP_PART,RB_NDP_PREPARE,RB_NDP_ABORT };
+ * counts, zero[2], plan digest[32]. EXECUTE uses PREPARE's header and uploaded
+ * selection, then synchronously drives the trusted durable transaction. No
+ * client plan/ownership/checkpoint bytes or recovery decision are accepted. */
+enum { RB_NDP_BEGIN=52,RB_NDP_PART,RB_NDP_PREPARE,RB_NDP_ABORT,RB_NDP_EXECUTE };
 #define RB_NDP_STAGE 0x4e4450u
 /* Native bodies: 32-byte LE header (version=1, root, offset, length,
  * expected generation u64, reserved u64=0), then <=8128 bytes. Replies

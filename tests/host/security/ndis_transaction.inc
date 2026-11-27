@@ -1,0 +1,253 @@
+/* Joined production broker/call-99/FAT/CRG transaction fixture. Included only
+ * by H16 to reuse its native process/namespace/block adapters.
+ * SPDX-License-Identifier: GPL-2.0-only */
+#include "../../../apps/registry/driver_pack.h"
+#include "../../../apps/control/driver_pack.h"
+static struct rb_broker ndtx_broker;
+static struct wr_server ndtx_tree;
+static struct snapshot_link *ndtx_link;
+static struct rb_identity ndtx_identity;
+static unsigned ndtx_refs,ndtx_step,ndtx_fail,ndtx_apply_fail;
+static struct wr_io ndtx_io;
+static int ndtx_path(const char *name,char path[256])
+{ return snprintf(path,256,"C:%s",name)>=256?-1:0; }
+static int ndtx_read(void *ctx,const char *name,uint8_t **out,size_t *bytes)
+{
+    (void)ctx;*out=NULL;*bytes=0;char path[256];if(ndtx_path(name,path)) return -1;
+    struct vfs_table *t=calloc(1,sizeof(*t));CHECK(t);CHECK(!vfs_table_init(&vfs,t,2));
+    struct fat_entry entry;int e=vfs_stat(t,path,&entry);
+    if(e==-FS_ENOENT || e==-FS_ENOTDIR) { vfs_table_destroy(t);free(t);return 0; }
+    if(!e && entry.size>W32R_TEXT+40u) e=-FS_EINVAL;
+    uint8_t *data=e?NULL:malloc(entry.size?entry.size:1);if(!e && !data) e=-FS_ENOMEM;
+    int fd=e?e:vfs_open(t,path,VFS_READ,VFS_DENY_NONE,0);if(fd<0) e=fd;
+    size_t got=0;if(!e) e=vfs_read(t,fd,data,entry.size,&got);
+    if(!e && got!=entry.size) e=-FS_EIO;
+    if(fd>=0) CHECK(!vfs_close(t,fd));vfs_table_destroy(t);free(t);
+    if(e) { free(data);return -1; }*out=data;*bytes=got;return 1;
+}
+static int ndtx_write_at(const char *name,size_t offset,const void *data,size_t bytes,int truncate)
+{
+    if(++ndtx_step==ndtx_fail) return -1;
+    char path[256];if(ndtx_path(name,path)) return -1;
+    struct vfs_table *t=calloc(1,sizeof(*t));CHECK(t);CHECK(!vfs_table_init(&vfs,t,2));
+    int fd=vfs_open(t,path,VFS_WRITE|(truncate?VFS_CREATE|VFS_TRUNCATE:0),VFS_DENY_NONE,0),e=fd<0?fd:0;
+    uint64_t at;size_t done=0;
+    if(!e) e=vfs_seek(t,fd,(int64_t)offset,VFS_SEEK_SET,&at);
+    if(!e) e=vfs_write(t,fd,data,bytes,&done);
+    if(!e && done!=bytes) e=-FS_EIO;
+    if(fd>=0) CHECK(!vfs_close(t,fd));vfs_table_destroy(t);free(t);return e?-1:0;
+}
+static int ndtx_write(void *ctx,const char *name,const void *data,size_t bytes)
+{ (void)ctx;return ndtx_write_at(name,0,data,bytes,1); }
+static int ndtx_patch(void *ctx,const char *name,size_t at,const void *data,size_t bytes)
+{ (void)ctx;return ndtx_write_at(name,at,data,bytes,0); }
+static int ndtx_sync(void *ctx,const char *name)
+{
+    (void)ctx;if(++ndtx_step==ndtx_fail) return -1;
+    char path[256];if(ndtx_path(name,path)) return -1;
+    struct vfs_table *t=calloc(1,sizeof(*t));CHECK(t);CHECK(!vfs_table_init(&vfs,t,2));
+    int fd=vfs_open(t,path,VFS_WRITE,VFS_DENY_NONE,0),e=fd<0?fd:0;
+    if(!e) e=vfs_commit(t,fd);
+    if(fd>=0) CHECK(!vfs_close(t,fd));if(!e) e=vfs_flush_drive(t,2);
+    vfs_table_destroy(t);free(t);return e?-1:0;
+}
+static int ndtx_role(void *ctx) { (void)ctx;return 0; }
+static int ndtx_retain(void *ctx,uintptr_t lease) { (void)ctx;CHECK(lease==1);ndtx_refs++;return 0; }
+static void ndtx_release(void *ctx,uintptr_t lease) { (void)ctx;CHECK(lease==1 && ndtx_refs);ndtx_refs--; }
+static int ndtx_inspect(void *ctx,uintptr_t lease,struct rb_identity *out)
+{ (void)ctx;CHECK(lease==1);*out=ndtx_identity;return 0; }
+static int ndtx_account(void *ctx,uint32_t uid,struct rb_identity *out,int *enabled)
+{ (void)ctx;if(uid!=ndtx_identity.uid) return -ENOENT;*out=ndtx_identity;*enabled=1;return 0; }
+static int ndtx_storage_read(void *ctx,unsigned root,char **out,size_t *bytes)
+{ (void)ctx;(void)root;(void)out;(void)bytes;return -EOPNOTSUPP; }
+static int ndtx_storage_write(void *ctx,unsigned root,const char *text,size_t bytes,uint64_t generation)
+{ (void)ctx;(void)root;(void)text;(void)bytes;(void)generation;return -EOPNOTSUPP; }
+static int ndtx_profile(void *ctx,const struct rb_identity *who)
+{
+    (void)ctx;if((who->uid && who->uid!=1000) || strcmp(who->profile,ndtx_identity.profile)) return -ESTALE;
+    return kernel_exists("C:/Windows/Profiles/u000003e8/Settings/Registry")?0:-ENOENT;
+}
+static struct rb_authority ndtx_authority={.registry_role=ndtx_role,.retain=ndtx_retain,.release=ndtx_release,
+    .inspect=ndtx_inspect,.account=ndtx_account};
+static struct rb_storage ndtx_storage={.read=ndtx_storage_read,.write=ndtx_storage_write,.profile=ndtx_profile};
+static int ndtx_call(void *ctx,uintptr_t lease,struct nds_request *r,const void *m,const void *sources_,const char *root,void *out)
+{
+    (void)ctx;CHECK(!lease || lease==1);
+    if(lease) { r->endpoint=ndtx_link->far.endpoint_fd;r->generation=ndtx_link->far.endpoint_generation; }
+    as(&systemp);
+    if(r->action==NDS_OPEN) {
+        r->manifest=systemp.data;CHECK(!ua_write(systemp.p->memory,r->manifest,m,r->manifest_bytes));
+        if(r->source_bytes) { r->sources=r->manifest+r->manifest_bytes;CHECK(!ua_write(systemp.p->memory,r->sources,sources_,r->source_bytes)); }
+        if(r->root_bytes) { r->root=r->sources+r->source_bytes;CHECK(!ua_write(systemp.p->memory,r->root,root,r->root_bytes)); }
+    } else if(r->action==NDS_CHECKPOINT || r->action==NDS_READ || r->action==NDS_RECOVER_READ) {
+        r->buffer=systemp.data;
+        if(r->action==NDS_CHECKPOINT) CHECK(!ua_write(systemp.p->memory,r->buffer,out,r->bytes));
+    }
+    int e=service(&systemp,CIUKI_RECOVERY_DRIVER_PACK,r,sizeof(*r));
+    if(!e && r->action==NDS_APPLY) { ndtx_step=0;ndtx_fail=ndtx_apply_fail; }
+    if(!e && (r->action==NDS_READ || r->action==NDS_RECOVER_READ)) CHECK(!ua_read(systemp.p->memory,out,r->buffer,r->bytes));
+    return e;
+}
+static struct rb_ndp_store ndtx_store={NULL,ndtx_call};
+static void ndtx_log(void *ctx,const char *line) { (void)ctx;fprintf(stderr,"%s\n",line); }
+static void ndtx_start(void)
+{
+    CHECK(wr_init_secure(&ndtx_tree,&ndtx_io,0));
+    CHECK(!rb_init(&ndtx_broker,&ndtx_authority,&ndtx_storage,&ndtx_tree));ndtx_broker.ndp=&ndtx_store;
+}
+static void ndtx_stop(void)
+{ rb_destroy(&ndtx_broker);wr_destroy(&ndtx_tree);CHECK(!ndtx_refs); }
+static const char ndtx_inf[]=
+    "[Version]\nSignature=\"$Windows NT$\"\nClass=Net\nProvider=Fixture\nDriverVer=1,1\n"
+    "[Manufacturer]\nFixture=Models,NTx86\n[Models.NTx86]\nAdapter=Card,PCI\\VEN_10EC&DEV_8139\n"
+    "[Card.NTx86]\nCopyFiles=@netdrv.sys\nAddReg=Global\n"
+    "[Card.NTx86.Services]\nAddService=netdrv,2,Service\n[Service]\nServiceType=1\nServiceBinary=%12%\\netdrv.sys\n"
+    "[Global]\nHKLM,Software\\JoinedNdis,Machine,0,joined\nHKCU,Software\\JoinedNdis,Personal,0,personal\n";
+static int ndtx_fetch(void *ctx,const char *name,uint8_t **out,size_t *bytes)
+{
+    (void)ctx;if(strcmp(name,"netdrv.inf")) return -ENOENT;
+    *bytes=sizeof(ndtx_inf)-1;*out=malloc(*bytes);CHECK(*out);memcpy(*out,ndtx_inf,*bytes);return 0;
+}
+static int ndtx_rpc(unsigned slot,unsigned op,uint32_t total,uint32_t offset,const void *data,uint32_t bytes)
+{
+    uint8_t *in=calloc(1,32+bytes),out[64];CHECK(in);rb_put32(in,1);rb_put32(in+4,total);
+    rb_put32(in+8,offset);rb_put32(in+12,bytes);if(bytes) memcpy(in+32,data,bytes);
+    size_t used=0;int e=rb_exchange(&ndtx_broker,slot,op,in,32+bytes,out,sizeof(out),&used);
+    CHECK(used==(e?0:64));free(in);return e;
+}
+static int ndtx_execute(unsigned slot,const uint8_t *input,size_t bytes)
+{
+    int e=ndtx_rpc(slot,RB_NDP_BEGIN,(uint32_t)bytes,0,NULL,0);
+    for(uint32_t at=0;!e && at<bytes;) {
+        uint32_t take=(uint32_t)bytes-at;if(take>RB_BODY_MAX-32) take=RB_BODY_MAX-32;
+        e=ndtx_rpc(slot,RB_NDP_PART,(uint32_t)bytes,at,input+at,take);at+=take;
+    }
+    return e?e:ndtx_rpc(slot,RB_NDP_EXECUTE,(uint32_t)bytes,0,NULL,0);
+}
+static void ndtx_state(int installed)
+{
+    struct rb_ndp_participant p;unsigned slot;CHECK(!rb_connect(&ndtx_broker,1,&slot));
+    CHECK(!rb_ndp_open(&ndtx_broker,slot,0,&p));
+    for(unsigned i=0;i<manifest->effect_count;i++) {
+        struct ndp_reg_object object;struct ndp_reg_state state_;
+        CHECK(!ndp_reg_identity(&manifest->effects[i],1000,&object));CHECK(!p.io.read(p.io.ctx,&object,&state_));
+        CHECK(state_.present==(uint32_t)installed);
+        if(installed) CHECK(state_.type==NDP_STRING && !memcmp(state_.data,manifest->effects[i].value.data,state_.bytes));
+    }
+    unsigned foreign=0;
+    for(struct wr_value *v=ndtx_tree.roots[0]->values;v;v=v->next)
+        if(!strcmp(v->name,"UnrelatedNdisPreference")) {
+            CHECK(v->type==NDP_DWORD && v->bytes==4 && rb_get32(v->data)==0x12345678);foreign++;
+        }
+    CHECK(foreign==1);
+    rb_ndp_close(&p);
+}
+static void ndtx_preference(void)
+{ uint32_t pref=0x12345678;CHECK(!wr_put(&ndtx_tree,ndtx_tree.roots[0],"UnrelatedNdisPreference",NDP_DWORD,&pref,4)); }
+static void ndtx_recover(void)
+{
+    struct nds_request opened;struct rb_ndp_checkpoint *c=NULL;
+    CHECK(!rb_ndp_recovery_open(&ndtx_store,&opened,&c));
+    if(c) CHECK(!rb_ndp_checkpoint_seed(&ndtx_authority,&ndtx_storage,&ndtx_io,c));
+    ndtx_start();
+    if(c) {
+        struct rb_ndp_participant p;CHECK(!rb_ndp_resume(&ndtx_broker,c,&p));
+        CHECK(!rb_ndp_apply(&p,&c->plan,!!(opened.flags&NDS_RECOVER_COMMITTED)));
+        CHECK(!rb_ndp_recovery_end(&ndtx_store,&opened,1));rb_ndp_close(&p);
+    }
+    rb_ndp_checkpoint_drop(c);
+}
+static void ndtx_clear_hives(void)
+{
+    struct vfs_table *t=calloc(1,sizeof(*t));CHECK(t);CHECK(!vfs_table_init(&vfs,t,2));
+    const char *base[]={"C:/System/Security/Registry/Machine/SYSTEM.CRG.","C:/System/Security/Registry/Machine/USER.CRG.",
+        "C:/Windows/Profiles/u000003e8/Settings/Registry/USER.CRG."};
+    for(unsigned i=0;i<3;i++) for(unsigned slot=0;slot<2;slot++) {
+        char path[256];snprintf(path,sizeof(path),"%s%u",base[i],slot);int e=vfs_delete(t,path);CHECK(!e || e==-FS_ENOENT);
+    }
+    vfs_table_destroy(t);free(t);
+}
+static void test_joined_ndis_transaction(struct snapshot_link *link)
+{
+    ndtx_link=link;ndtx_io=(struct wr_io){NULL,ndtx_read,ndtx_write,ndtx_patch,ndtx_sync,ndtx_log};
+    ndtx_identity=(struct rb_identity){.uid=1000,.session=2,.groups={544},.group_count=1,.process_generation=1,
+        .account_generation=1,.volume=1,.machine_sid={1,2,3}};
+    strcpy(ndtx_identity.name,"admin");strcpy(ndtx_identity.profile,"/Windows/Profiles/u000003e8");
+    const char *dirs[]={"C:/System/Security/Registry","C:/System/Security/Registry/Machine","C:/Windows/Profiles",
+        "C:/Windows/Profiles/u000003e8","C:/Windows/Profiles/u000003e8/Settings","C:/Windows/Profiles/u000003e8/Settings/Registry"};
+    struct vfs_table *t=calloc(1,sizeof(*t));CHECK(t);CHECK(!vfs_table_init(&vfs,t,2));
+    for(unsigned i=0;i<sizeof(dirs)/sizeof(dirs[0]);i++) { int e=vfs_mkdir(t,dirs[i],0);CHECK(!e || e==-FS_EEXIST); }
+    vfs_table_destroy(t);free(t);
+    struct dp_plan *parsed=malloc(sizeof(*parsed));CHECK(parsed);make_manifest(0);char reason[160];
+    CHECK(!dp_parse(parsed,"netdrv.inf",&manifest->device,2,ndtx_fetch,NULL,reason));
+    *manifest=parsed->manifest;manifest->enabled=0;strcpy(manifest->reason,NDP_DISABLED);
+    memset(sources,0,sizeof(sources));
+    for(unsigned i=0;i<manifest->file_count;i++) {
+        const char *data=!strcmp(manifest->files[i].name,"netdrv.inf")?ndtx_inf:driver_bytes;
+        size_t bytes=!strcmp(manifest->files[i].name,"netdrv.inf")?sizeof(ndtx_inf)-1:sizeof(driver_bytes)-1;
+        manifest->files[i].bytes=(uint32_t)bytes;sha256(data,bytes,manifest->files[i].hash);
+        strcpy(sources[i],!strcmp(manifest->files[i].name,"netdrv.sys")?"bin/netdrv.sys":manifest->files[i].name);
+    }
+    ndp_seal(manifest);free(parsed);
+    kernel_file("C:/Program Files/pack/netdrv.inf",ndtx_inf,sizeof(ndtx_inf)-1);
+    const char root[]="/Program Files/pack";
+    size_t bytes=32+manifest->size+manifest->file_count*192+sizeof(root);
+    uint8_t *input=calloc(1,bytes);CHECK(input);rb_put32(input,1);rb_put32(input+8,manifest->size);
+    rb_put32(input+12,manifest->file_count*192);memcpy(input+32,manifest,manifest->size);
+    memcpy(input+32+manifest->size,sources,manifest->file_count*192);memcpy(input+bytes-sizeof(root),root,sizeof(root));
+    const char *cuts[]={NULL,"ownership-prepared","ownership-unlinked","ownership-published","next-published",
+        "apply-durable","commit-durable","recovered-commit","journal-retired","journal-cleared"};
+    for(unsigned trial=0;trial<18;trial++) {
+        ndtx_clear_hives();ndtx_step=ndtx_fail=ndtx_apply_fail=0;ndtx_start();ndtx_preference();unsigned slot;CHECK(!rb_connect(&ndtx_broker,1,&slot));
+        if(trial<10) { pack_cut_step=cuts[trial];pack_cut_hit=false; } else ndtx_apply_fail=trial-9;
+        int e=ndtx_execute(slot,input,bytes);
+        fprintf(stderr,"joined transaction trial=%u result=%d hive_steps=%u cut_hit=%u\n",trial,e,ndtx_step,pack_cut_hit);
+        CHECK(e==(trial?-EIO:0));
+        CHECK(!trial || ndtx_broker.faulted);if(trial && trial<10) CHECK(pack_cut_hit);
+        ndtx_fail=ndtx_apply_fail=0;pack_cut_step=NULL;pack_cut_hit=false;ndtx_stop();
+        ndtx_recover();int installed=!trial || (trial>=6 && trial<10);ndtx_state(installed);ndtx_stop();
+        /* Reopen once more after retirement, using real committed CRG slots. */
+        ndtx_recover();ndtx_state(installed);
+        if(installed) {
+            uint8_t removal[64]={0};rb_put32(removal,1);rb_put32(removal+4,1);rb_put32(removal+8,32);
+            memcpy(removal+32,&manifest->device,32);CHECK(!rb_connect(&ndtx_broker,1,&slot));
+            CHECK(!ndtx_execute(slot,removal,sizeof(removal)));ndtx_state(0);
+        }
+        ndtx_stop();CHECK(!kernel_exists("C:/System/drivers/_ndp.transaction"));
+        char path[256];snprintf(path,sizeof(path),"C:/System/drivers/%s",manifest->package);CHECK(!kernel_exists(path));
+    }
+    const char *replacement_cuts[]={NULL,"ownership-published","previous-detached","apply-durable","commit-durable","journal-retired"};
+    unsigned replacement_cases=0;
+    struct ndp_manifest *original=malloc(sizeof(*original)),*prior=malloc(sizeof(*prior)),*observed=malloc(sizeof(*observed));
+    CHECK(original && prior && observed);*original=*manifest;
+    for(unsigned mode=0;mode<3;mode++) for(unsigned cut=0;cut<6;cut++) {
+        if(mode==1 && cut==1) continue;
+        ndtx_clear_hives();ndtx_step=ndtx_fail=ndtx_apply_fail=0;ndtx_start();ndtx_preference();
+        unsigned slot;CHECK(!rb_connect(&ndtx_broker,1,&slot));
+        if(mode==2) {
+            *manifest=*original;manifest->version=1;manifest->size=NDP_V1_BYTES;manifest->effect_count=0;
+            memset(manifest->effects,0,sizeof(manifest->effects));ndp_seal(manifest);
+            CHECK(!install(&admin,root,reason));*manifest=*original;
+        } else CHECK(!ndtx_execute(slot,input,bytes));
+        char path[256];snprintf(path,sizeof(path),"C:/System/drivers/%s/manifest.ndp",manifest->package);
+        size_t got=0;memset(prior,0,sizeof(*prior));CHECK(!kernel_read(path,prior,sizeof(*prior),&got) && got==prior->size);
+        uint8_t removal[64]={0};rb_put32(removal,1);rb_put32(removal+4,1);rb_put32(removal+8,32);memcpy(removal+32,&manifest->device,32);
+        pack_cut_step=replacement_cuts[cut];pack_cut_hit=false;
+        int e=ndtx_execute(slot,mode==1?removal:input,mode==1?sizeof(removal):bytes);
+        CHECK(e==(cut?-EIO:0));if(cut) CHECK(ndtx_broker.faulted && pack_cut_hit);
+        pack_cut_step=NULL;pack_cut_hit=false;ndtx_stop();ndtx_recover();
+        int forward=!cut || cut>=4,installed=mode==1?!forward:mode==2?forward:1;
+        ndtx_state(installed);
+        if(!forward) {
+            memset(observed,0,sizeof(*observed));CHECK(!kernel_read(path,observed,sizeof(*observed),&got));
+            CHECK(got==prior->size && !memcmp(observed,prior,sizeof(*prior)));
+        }
+        CHECK(!rb_connect(&ndtx_broker,1,&slot));
+        if(kernel_exists(path)) CHECK(!ndtx_execute(slot,removal,sizeof(removal)));
+        ndtx_state(0);ndtx_stop();replacement_cases++;
+    }
+    free(original);free(prior);free(observed);
+    free(input);ndtx_clear_hives();make_manifest(0);
+    kernel_file("C:/Program Files/pack/netdrv.inf",inf_bytes,sizeof(inf_bytes)-1);
+    printf("PASS joined NDIS transaction: real broker/INF/call-99/FAT/CRG, 9 outer cuts, 8 first-profile hive cuts, %u update/removal/v1-migration cases, both decisions, repeated restart, foreign preferences\n",replacement_cases);
+}

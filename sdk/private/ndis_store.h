@@ -9,8 +9,9 @@
 /* Trusted REGISTRY checkpoint transport. These are not client RPC opcodes.
  * CHECKPOINT appends contiguous pages; SEAL publishes immutable BEGIN.
  * Recovery needs only the sealed SYSTEM service, never a dead client link.
- * FINISH acknowledges durable registry rollback. Forward publication is not
- * exposed until ownership/manifest publication is connected. RECOVER_OPEN
+ * RECOVER_FINISH acknowledges durable registry replay. Live APPLY/COMMIT/
+ * FINISH retain the verified snapshot through ownership publication, exact
+ * participant flushes and retirement. RECOVER_OPEN
  * returns the exact payload extent in manifest_bytes and its BEGIN-bound
  * SHA-256 in name[0..31] (name[32..63] are zero). */
 #define NDS_CHECKPOINT 6u
@@ -19,6 +20,11 @@
 #define NDS_RECOVER_READ 9u
 #define NDS_RECOVER_FINISH 10u
 #define NDS_RECOVER_CLOSE 11u
+#define NDS_APPLY 12u
+#define NDS_COMMIT 13u
+#define NDS_FINISH 14u
+/* SEAL only: version-3 BEGIN derives final ownership from its checkpoint. */
+#define NDS_LIVE 16u
 #define NDS_RECOVER_COMMITTED 8u
 #define NDS_RECOVERY_ACTION(a) ((a)>=NDS_RECOVER_OPEN && (a)<=NDS_RECOVER_CLOSE)
 /* NDJ1's existing three 4 MiB hive images, two manifests and one plan.

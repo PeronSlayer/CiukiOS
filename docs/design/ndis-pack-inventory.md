@@ -158,3 +158,10 @@ snapshots before private broker preparation and preserves representable system
 ACP/UTF-16 data. The original-package dry-run table remains historical: no new
 owner-payload inventory or preview was run. Outer global transactions, named
 destinations/services/helpers, Win9x selection/LE and 3Com decoding still remain.
+
+The live transaction continuation connects the currently parsed global registry
+subset through Device Manager and the retained SYSTEM broker/store coordinator,
+including bound ownership, exact participant flushes, durable COMMIT and startup
+recovery. The earlier dry-run table is unchanged historical evidence; no new
+original input was inventoried or executed. Unicode/INF limits, destination
+files/services/helpers, Win9x/LE, 3Com decoding and runtime qualification remain.

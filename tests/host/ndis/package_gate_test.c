@@ -11,11 +11,14 @@
 #include <ciuki/net.h>
 #include <ciuki/sha256.h>
 #include "src/kernel/ndis/package.h"
+#include "src/kernel/ndis/reg_effects.h"
 static int profile_enabled=1; static const char *profile_driver;
 bool system_device_allowed(uint32_t id,const char *driver)
 { assert(id==0x10018); return profile_enabled && (!profile_driver || !driver || !strcmp(profile_driver,driver)); }
 static struct storage storage;
 static struct ndp_manifest manifest;
+static struct ndp_reg_ledger ownership;
+static int missing_ownership,tamper_ownership;
 static struct pci_func pci={.bus=0,.dev=3,.fn=0,.vendor=0x1234,.device=0x5678,.sub_vendor=0x1111,.sub_device=0x2222,.revision=7,.class_code=2};
 static struct netif native;
 static uint8_t approved_hash[32],approved_seal[32];
@@ -65,8 +68,9 @@ int vfs_open(struct vfs_table *t,const char *path,unsigned flags,enum vfs_share 
     }
     if(!strcasecmp(folded,"C:/System/Drivers/_ndp.transaction/begin.ndp")) return catalog_pending ? -FS_EACCES : -FS_ENOENT;
     if(strncasecmp(folded,prefix,pn)) return -FS_ENOENT;
-    const char *name=folded+pn; int file=!strcmp(name,"manifest.ndp")?0:!strcmp(name,"mini.sys")?1:!strcmp(name,"registry.ndp")?2:!strcmp(name,"synthetic.inf")?3:-1;
+    const char *name=folded+pn; int file=!strcmp(name,"manifest.ndp")?0:!strcmp(name,"mini.sys")?1:!strcmp(name,"registry.ndp")?2:!strcmp(name,"synthetic.inf")?3:!strcmp(name,"ownership.ndp")?5:-1;
     if(file<0) return -FS_ENOENT;
+    if(file==5 && missing_ownership) return -FS_ENOENT;
     for(int i=0;i<8;i++) if(!handles[i].live) { handles[i]=(struct handle){1,file,0,t}; opens++; return i; }
     assert(0); return -1;
 }
@@ -82,12 +86,13 @@ int vfs_read(struct vfs_table *t,int fd,void *out,size_t cap,size_t *got)
     case 0: data=&manifest; n=sizeof(manifest); if(extra_manifest && h->at==n) { *(unsigned char *)out=1; *got=1; return 0; } break;
     case 1: data=binary; n=sizeof(binary); break;
     case 2: data=manifest.parameters; n=manifest.parameter_count*sizeof(manifest.parameters[0]); break;
+    case 5: data=&ownership;n=sizeof(ownership);break;
     default: data=inf; n=sizeof(inf); break;
     }
     *got=h->at>=n?0:n-h->at; if(*got>cap) *got=cap;
     if(*got) {
         memcpy(out,(const unsigned char *)data+h->at,*got);
-        if((tamper_file && h->file==3) || (tamper_registry && h->file==2)) *(uint8_t *)out^=1;
+        if((tamper_file && h->file==3) || (tamper_registry && h->file==2) || (tamper_ownership && h->file==5)) *(uint8_t *)out^=1;
     }
     h->at+=*got; return 0;
 }
@@ -136,6 +141,22 @@ int main(void)
     const char *paths[]={"/System/drivers/../mini.sys","/System/drivers/synthetic-00-03-0/sub/mini.sys","/media/mini.sys","/System/drivers/synthetic-00-03-0/other.sys"};
     for(unsigned i=0;i<sizeof(paths)/sizeof(*paths);i++) assert(!ndis_package_admit(paths[i],approved_hash,NULL,NULL));
     for(unsigned i=0;i<100;i++) assert(admit(NULL,NULL));
+    manifest.effect_count=1;struct ndp_reg_effect *effect=&manifest.effects[0];
+    effect->root=NDP_HKLM;effect->operation=NDP_REG_SET;effect->line=1;
+    strcpy(effect->inf,"synthetic.inf");strcpy(effect->section,"Global");
+    strcpy(effect->value.key,"Software\\Synthetic");strcpy(effect->value.name,"Value");
+    effect->value.type=NDP_STRING;effect->value.bytes=4;memcpy(effect->value.data,"one",4);
+    ndp_seal(&manifest);assert(!admit(NULL,NULL)); /* unbound preview */
+    ownership.version=2;ownership.size=sizeof(ownership);ownership.uid=1000;ownership.owner[0]=1;
+    sha256(&ownership,offsetof(struct ndp_reg_ledger,seal),ownership.seal);
+    assert(!ndp_reg_bind(&manifest,&ownership) && admit(NULL,NULL));
+    missing_ownership=1;assert(!admit(NULL,NULL));missing_ownership=0;
+    tamper_ownership=1;assert(!admit(NULL,NULL));tamper_ownership=0;
+    catalog_pending=true;assert(!admit(NULL,NULL));catalog_pending=false;
+    catalog_locked=true;assert(!admit(NULL,NULL));catalog_locked=false;
+    native_match=true;assert(!admit(NULL,NULL));native_match=false;
+    assert(admit(NULL,NULL));
+    puts("PASS bound NDIS effects: ledger required, exact ownership bytes, pending/live-writer/native priority refusal");
     assert(!opens && !tables && !allocations);
     puts("PASS installed NDIS gate: installed INF required before load/bind; no binary evidence oracle, exact present device and sealed parameters, all hashes, native owner precedence, bounded cleanup"); return 0;
 }

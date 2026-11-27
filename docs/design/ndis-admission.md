@@ -155,3 +155,14 @@ refusals stay in place. Separate real FAT and broker transport/participant host
 fixtures establish their respective boundaries, with no joined outer-transaction
 or native startup runtime claim. See the
 [current journal boundary](ndis-driver-pack-install.md#round-9-continuation-system-checkpoint-journal-and-startup-consumer).
+
+The live-publication continuation connects Device Manager's verified selection
+to the retained broker/store coordinator, derives and publishes ownership from
+the sealed checkpoint, flushes the exact hives before COMMIT and recovers either
+decision before admission. Bound global-registry manifests now pass the existing
+integrity/INF/functional boundary; missing or changed ownership files, pending
+transactions and native owners still refuse. Earlier unfinished-coordinator
+notes above describe historical states. Additional INF effects, Win9x/LE and
+original miniport runtime evidence remain required; no new working hardware
+family follows from this integration. See
+[live publication](ndis-driver-pack-install.md#round-9-continuation-live-publication-ordering).

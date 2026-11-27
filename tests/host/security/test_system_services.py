@@ -33,7 +33,11 @@ class SystemServicesTests(unittest.TestCase):
                    'src/kernel/fs/path.c', 'src/kernel/fs/fat.c', 'src/kernel/fs/vfs.c',
                    'src/kernel/fs/fs_ro.c', 'src/kernel/fs/iso9660.c', 'tests/host/fs/fake.c',
                    'src/kernel/probes/f2_probes_files.c', 'src/kernel/lib/sha256.c',
-                   'src/kernel/net/ipx_config.c', 'src/kernel/ndis/package.c', 'src/kernel/lib/tzrule.c', *OWNER]
+                   'src/kernel/net/ipx_config.c', 'src/kernel/ndis/package.c', 'src/kernel/ndis/reg_effects.c', 'src/kernel/lib/tzrule.c', *OWNER]
+        sources += ['apps/registry/driver_pack.c', 'apps/registry/driver_pack_checkpoint.c',
+                    'apps/registry/broker.c', 'apps/control/driver_pack.c',
+                    'apps/w32srv/registry.c', 'apps/w32srv/storage.c', 'apps/w32srv/defaults.c',
+                    'apps/w32srv/directory.c', 'sdk/libreg/registry.c', 'sdk/libreg/transport.c']
         program = OUT / 'system_services'
         subprocess.run(['clang', '-std=c17', '-O1', '-g', '-Wall', '-Wextra', '-Werror', '-Wno-macro-redefined',
                         '-ffunction-sections', '-fdata-sections', '-Wl,--gc-sections',
@@ -43,6 +47,7 @@ class SystemServicesTests(unittest.TestCase):
                         # the fake device's pending-write limit unchanged.
                         '-DFAKE_UNDO_LIMIT=131072u',
                         '-DFS_HOST', '-D_POSIX_C_SOURCE=200809L', '-pthread',
+                        '-I.', '-Isdk/win32/include',
                         '-I', str(ROOT / 'src/kernel/include'), '-I', str(ROOT / 'src/kernel/fs'),
                         *[str(ROOT / s) for s in sources], '-o', str(program)], check=True, env=env)
         result = subprocess.run([str(program), str(FAT / 'fat32.img'),

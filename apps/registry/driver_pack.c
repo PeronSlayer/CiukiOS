@@ -229,7 +229,7 @@ static void upload_drop(struct rb_link *l)
     if(l->stage) { memset(l->stage,0,l->total);free(l->stage); }
     l->stage=NULL;l->root=l->total=l->received=0;l->expected=0;
 }
-static int store_prepare(struct rb_broker *b,unsigned slot,const uint8_t *in,size_t n,uint8_t out[64])
+static int store_prepare(struct rb_broker *b,unsigned slot,const uint8_t *in,size_t n,uint8_t out[64],int execute)
 {
     if(n<32 || rb_get32(in)!=1 || rb_get64(in+16) || rb_get64(in+24)) return -EINVAL;
     unsigned removing=rb_get32(in+4);uint32_t manifest_bytes=rb_get32(in+8),source_bytes=rb_get32(in+12);
@@ -280,6 +280,7 @@ static int store_prepare(struct rb_broker *b,unsigned slot,const uint8_t *in,siz
     sha256(binding,sizeof(binding),owner);char reason[160];
     e=rb_ndp_prepare(&participant,next?&np:NULL,old?&op:NULL,owner,plan,reason);
     if(!e) e=rb_ndp_capture(&participant,plan,&checkpoint);
+    if(!e && execute) e=rb_ndp_execute(&participant,b->ndp,r.token_lo,r.token_hi,checkpoint);
     if(!e) {
         memset(out,0,64);rb_put32(out,1);rb_put32(out+4,r.flags);
         rb_put32(out+8,next?next->effect_count:0);rb_put32(out+12,old?old->effect_count:0);
@@ -313,9 +314,9 @@ int rb_ndp_exchange(struct rb_broker *b,unsigned slot,unsigned op,const uint8_t 
         } else if(op==RB_NDP_PART) {
             if(!bytes || n!=32u+bytes || offset!=l->received || bytes>l->total-l->received) return -EINVAL;
             memcpy(l->stage+l->received,in+32,bytes);l->received+=bytes;
-        } else if(op==RB_NDP_PREPARE) {
+        } else if(op==RB_NDP_PREPARE || op==RB_NDP_EXECUTE) {
             if(n!=32 || offset || bytes || l->received!=l->total) return -EINVAL;
-            e=store_prepare(b,slot,l->stage,l->total,out);upload_drop(l);
+            e=store_prepare(b,slot,l->stage,l->total,out,op==RB_NDP_EXECUTE);upload_drop(l);
             if(!e) *used=64;return e;
         } else return -EOPNOTSUPP;
     }

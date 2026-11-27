@@ -98,6 +98,11 @@ int rb_ndp_resume(struct rb_broker *,const struct rb_ndp_checkpoint *,struct rb_
  * No caller RPC accepts a checkpoint or replay plan. */
 int rb_ndp_persist(struct rb_ndp_participant *,struct rb_ndp_store *,uint32_t lo,uint32_t hi,
                    const struct rb_ndp_checkpoint *);
+/* Synchronous trusted coordinator: retain preparation/store exclusion through
+ * persist, namespace apply, exact hive flushes, COMMIT and retirement. Errors
+ * fault the broker for startup recovery; callers still close their handles. */
+int rb_ndp_execute(struct rb_ndp_participant *,struct rb_ndp_store *,uint32_t lo,uint32_t hi,
+                   const struct rb_ndp_checkpoint *);
 int rb_ndp_recovery_open(struct rb_ndp_store *,struct nds_request *,struct rb_ndp_checkpoint **);
 int rb_ndp_recovery_end(struct rb_ndp_store *,const struct nds_request *,int finish);
 #endif

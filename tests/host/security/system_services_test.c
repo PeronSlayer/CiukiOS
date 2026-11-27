@@ -22,6 +22,7 @@ const struct pci_func *pci_get(unsigned i) { return snapshot_pci_visible && !i?&
 #include "../../../src/kernel/fs/owner_internal.h"
 #include "../../../src/kernel/fs/sysvc.h"
 #include "../../../src/kernel/ndis/package.h"
+#include "../../../src/kernel/ndis/reg_effects.h"
 static int component_test_rewrite(const char *,const char *,size_t,size_t);
 static int component_test_delete(struct vfs_table *,const char *);
 #define sysvc_system_rewrite component_test_rewrite
@@ -756,7 +757,7 @@ static uint8_t *checkpoint_envelope(const struct nds_request *opened,size_t *byt
     }
     sha256(p,*bytes-32,p+*bytes-32);return p;
 }
-static int checkpoint_upload(struct snapshot_link *link,const struct nds_request *opened,const uint8_t *data,size_t bytes)
+static int checkpoint_upload_flags(struct snapshot_link *link,const struct nds_request *opened,const uint8_t *data,size_t bytes,unsigned flags)
 {
     for(uint32_t at=0;at<bytes;) {
         struct nds_request r=snapshot_access(link,opened,NDS_CHECKPOINT);
@@ -765,8 +766,11 @@ static int checkpoint_upload(struct snapshot_link *link,const struct nds_request
         int e=service(&systemp,CIUKI_RECOVERY_DRIVER_PACK,&r,sizeof(r));if(e) return e;at+=r.bytes;
     }
     struct nds_request r=snapshot_access(link,opened,NDS_SEAL);
+    r.flags=flags;
     return service(&systemp,CIUKI_RECOVERY_DRIVER_PACK,&r,sizeof(r));
 }
+static int checkpoint_upload(struct snapshot_link *link,const struct nds_request *opened,const uint8_t *data,size_t bytes)
+{ return checkpoint_upload_flags(link,opened,data,bytes,0); }
 static struct nds_request checkpoint_recovery(unsigned action,const struct nds_request *opened)
 {
     struct nds_request r={.version=1,.size=sizeof(r),.action=action};
@@ -914,6 +918,100 @@ static void test_checkpoint_journal(struct snapshot_link *link)
     vfs_table_destroy(t);free(t);free(payload);
     printf("PASS SYSTEM checkpoint journal: fresh/update, 5 durability cuts, immutable streaming, role/token/exclusion, tamper refusal, repeat recovery; kernel envelope only\n");
 }
+/* The v3 kernel writer consumes a valid authored ownership ledger inside the
+ * sealed envelope. Full INF/CRG validation/replay belongs to the broker tests. */
+static uint8_t *live_envelope(const struct nds_request *opened,size_t *bytes,struct ndp_manifest *bound)
+{
+    uint8_t *p=checkpoint_envelope(opened,bytes);
+    size_t next=opened->flags&NDS_NEXT?manifest->size:0,old=opened->flags&NDS_OLD?manifest->size:0;
+    struct ndp_reg_plan *plan=(void *)(p+424+next+old);
+    plan->version=2;plan->size=sizeof(*plan);
+    plan->owned.version=2;plan->owned.size=sizeof(plan->owned);plan->owned.uid=1000;plan->owned.owner[0]=1;
+    sha256(&plan->owned,offsetof(struct ndp_reg_ledger,seal),plan->owned.seal);
+    sha256(plan,offsetof(struct ndp_reg_plan,seal),plan->seal);
+    CHECK(ndp_reg_plan_valid(plan));
+    if(bound) { *bound=*manifest;CHECK(!ndp_reg_bind(bound,&plan->owned)); }
+    sha256(p,*bytes-32,p+*bytes-32);return p;
+}
+static int live_action(struct snapshot_link *link,const struct nds_request *opened,unsigned action)
+{
+    struct nds_request r=snapshot_access(link,opened,action);
+    return service(&systemp,CIUKI_RECOVERY_DRIVER_PACK,&r,sizeof(r));
+}
+static int live_remove_begin(struct snapshot_link *link,struct nds_request *opened)
+{
+    *opened=snapshot_request(link,NDS_OPEN);opened->flags=NDS_REMOVE;
+    opened->manifest=systemp.data;opened->manifest_bytes=sizeof(manifest->device);
+    as(&systemp);CHECK(!ua_write(systemp.p->memory,opened->manifest,&manifest->device,sizeof(manifest->device)));
+    return service(&systemp,CIUKI_RECOVERY_DRIVER_PACK,opened,sizeof(*opened));
+}
+static void live_remove(struct snapshot_link *link)
+{
+    struct nds_request opened;CHECK(!live_remove_begin(link,&opened));
+    size_t bytes=0;uint8_t *payload=live_envelope(&opened,&bytes,NULL);
+    CHECK(!checkpoint_upload_flags(link,&opened,payload,bytes,NDS_LIVE));
+    CHECK(!live_action(link,&opened,NDS_APPLY));CHECK(!live_action(link,&opened,NDS_COMMIT));
+    CHECK(!live_action(link,&opened,NDS_FINISH));CHECK(!snapshot_end(link,&opened));free(payload);
+}
+static void test_live_journal(struct snapshot_link *link)
+{
+    const char *cuts[]={NULL,"ownership-prepared","ownership-unlinked","ownership-published","previous-detached",
+        "next-published","apply-durable","commit-durable","recovered-commit","journal-retired","journal-cleared"};
+    unsigned cases=0;char reason[160];struct ndp_manifest *bound=malloc(sizeof(*bound)),*actual=malloc(sizeof(*actual));CHECK(bound && actual);
+    for(unsigned mode=0;mode<3;mode++) for(unsigned cut=0;cut<sizeof(cuts)/sizeof(cuts[0]);cut++) {
+        if((!mode && cut==4) || (mode==2 && cut>=1 && cut<=3)) continue;
+        make_manifest(0);if(mode) CHECK(!install(&admin,"/Program Files/pack",reason));
+        struct nds_request opened;CHECK(!(mode==2?live_remove_begin(link,&opened):snapshot_begin(link,"/Program Files/pack",&opened)));
+        CHECK(live_action(link,&opened,NDS_APPLY)<0); /* no durable BEGIN */
+        size_t bytes=0;uint8_t *payload=live_envelope(&opened,&bytes,mode==2?NULL:bound);
+        CHECK(!checkpoint_upload_flags(link,&opened,payload,bytes,NDS_LIVE));
+        CHECK(live_action(link,&opened,NDS_COMMIT)==-ESTALE && live_action(link,&opened,NDS_FINISH)==-ESTALE);
+        if(cut) { pack_cut_step=cuts[cut];pack_cut_hit=false; }
+        int e=live_action(link,&opened,NDS_APPLY);
+        if(!e) {
+            struct nds_request read=snapshot_access(link,&opened,NDS_READ);read.bytes=1;read.buffer=systemp.data;strcpy(read.name,"manifest.ndp");
+            CHECK(service(&systemp,CIUKI_RECOVERY_DRIVER_PACK,&read,sizeof(read))<0);
+            CHECK(live_action(link,&opened,NDS_APPLY)==-ESTALE);
+            if(mode!=2) {
+                size_t got=0;CHECK(!kernel_read("C:/System/drivers/netpkg/manifest.ndp",actual,sizeof(*actual),&got));
+                CHECK(got==sizeof(*bound) && !memcmp(actual,bound,sizeof(*bound)));
+                CHECK(kernel_exists("C:/System/drivers/netpkg/ownership.ndp"));
+            }
+            e=live_action(link,&opened,NDS_COMMIT);
+        }
+        if(!e) e=live_action(link,&opened,NDS_FINISH);
+        CHECK(e==(cut?-EIO:0));if(cut) CHECK(pack_cut_hit);
+        if(!cut) CHECK(!snapshot_end(link,&opened));
+        else {
+            (void)snapshot_end(link,&opened);pack_cut_step=NULL;pack_cut_hit=false;
+            struct nds_request recovery=checkpoint_recovery(NDS_RECOVER_OPEN,NULL);
+            int opened_recovery=service(&systemp,CIUKI_RECOVERY_DRIVER_PACK,&recovery,sizeof(recovery));
+            if(cut>=9) CHECK(opened_recovery==-ENOENT);
+            else {
+                CHECK(!opened_recovery && !!(recovery.flags&NDS_RECOVER_COMMITTED)==(cut>=7));
+                struct nds_request finish=checkpoint_recovery(NDS_RECOVER_FINISH,&recovery);
+                CHECK(!service(&systemp,CIUKI_RECOVERY_DRIVER_PACK,&finish,sizeof(finish)));
+            }
+        }
+        CHECK(!sysvc_pack_recover(reason) && !sysvc_pack_recover(reason));
+        CHECK(!kernel_exists("C:/System/drivers/_ndp.transaction") && !kernel_exists("C:/System/drivers/netpkg.stage"));
+        CHECK(!kernel_exists("C:/System/drivers/netpkg.remove"));
+        int forward=!cut || cut>=7;
+        int present=forward?mode!=2:mode!=0;
+        CHECK(kernel_exists("C:/System/drivers/netpkg/manifest.ndp")==!!present);
+        if(present) {
+            if(forward) {
+                CHECK(uninstall(&admin,reason)==-EOPNOTSUPP);
+                CHECK(install(&admin,"/Program Files/pack",reason)==-EOPNOTSUPP);
+                live_remove(link);
+            } else CHECK(!uninstall(&admin,reason));
+        }
+        free(payload);cases++;
+    }
+    free(bound);free(actual);
+    printf("PASS SYSTEM live journal: %u fresh/update/removal cases, ownership switch, durable decision, retirement, repeat recovery; authored kernel envelope\n",cases);
+}
+#include "ndis_transaction.inc"
 static void test_driver_snapshots(void)
 {
     manifest=calloc(1,sizeof(*manifest));CHECK(manifest);make_manifest(0);
@@ -967,6 +1065,8 @@ static void test_driver_snapshots(void)
     vfs_table_destroy(t);free(t);
     CHECK(pages_used==base_pages && heap_blocks==base_heap && fs_host_contig_live==base_contig);
     test_checkpoint_journal(&link);
+    test_live_journal(&link);
+    test_joined_ndis_transaction(&link);
     CHECK(pages_used==base_pages && heap_blocks==base_heap && fs_host_contig_live==base_contig && snapshot_watch_refs()==base_watches);
     unsigned heap_cuts=0,contig_cuts=0;
     for(unsigned kind=0;kind<2;kind++) for(unsigned cut=1;;cut++) {

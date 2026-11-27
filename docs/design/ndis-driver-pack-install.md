@@ -2,10 +2,12 @@
 
 Current Round 9 continuation: NDP v2 carries global registry declarations and
 an ownership-ledger digest, with v1 readers and tested v1/v2 publication recovery.
-The live broker participant now has a prepared in-process binding; its outer
-driver-store protocol/journal connection is unfinished. Global effects still
-refuse at installation/admission. The final section records this boundary; earlier round
-notes describe their respective implementation states.
+The live broker participant now drives the private SYSTEM store journal through
+ownership publication, exact hive flushes, COMMIT and retirement. Device Manager
+uses that coordinator. Admission accepts its bound global registry effects and
+verifies the ownership file, with pending recovery still closing admission.
+The final section records the current boundary; earlier round notes describe
+their respective implementation states. Other INF effects still refuse.
 
 The implementation follows [ND11](ndis-miniport-host-contract.md). Research
 compared `scripts/build_hwids.py` with Microsoft's
@@ -651,3 +653,71 @@ ownership/manifest binding, live serialized filesystem/broker apply/commit,
 update/removal and the joined retirement-cut tests before enabling global
 effects. Named destinations, services/helpers, Unicode/INF limits, Win9x/LE,
 3Com structural refusals and remaining mediated stores also remain.
+
+## Round 9 continuation: live publication ordering
+
+Research rechecked the read-only Resource Kit Appendix C `wrkappc_6.htm`,
+Add Registry/Delete Registry, against Microsoft's
+[AddReg reference](https://learn.microsoft.com/en-us/windows-hardware/drivers/install/inf-addreg-directive)
+and [RegFlushKey persistence contract](https://learn.microsoft.com/en-us/windows/win32/api/winreg/nf-winreg-regflushkey).
+The original [Windows 98 DDK download](https://download.microsoft.com/download/win98se/install/gold/w98/en-us/98ddk.exe)
+is still inaccessible through the web tool; that original reference remains
+unverified. Selected INF sections define authority; a flush completes hive
+persistence. These sources do not define CiukiOS's crash journal format.
+
+Repository comparison found that the sealed checkpoint already contains the
+trusted resulting ledger, while its selected next manifest intentionally has
+no ownership digest. Keep those inputs immutable. A live journal version must
+derive its final manifest deterministically from that selected manifest and
+the checkpoint's ledger, rather than replace BEGIN's selected inventory.
+Recovery can then recognize both the original staged manifest and the final
+bound manifest across the ownership-file/manifest publication cuts. Keep the
+old namespace until the broker has flushed every captured hive and SYSTEM
+has durably published COMMIT. Failure after BEGIN requires serialized recovery
+using the actual durable decision; a failed COMMIT reply cannot authorize
+unconditional rollback. Existing version-1 and version-2 journals remain
+readable, with their original meanings. Client-supplied ownership or plans
+never enter this private coordinator.
+
+Version 3 retains the exact 272-byte BEGIN extent and version-2 checkpoint
+transport, giving the version field a distinct sealed meaning. Its selected
+next inventory remains unchanged; the final manifest is derived from the
+checkpoint's valid, scoped ownership ledger. The writer commits the ownership
+file and a complete temporary manifest before switching the staged manifest,
+then detaches the old package and publishes the new namespace. Recovery knows
+both manifest identities and cleans only the selected inventory. The manifest
+switch may leave the old manifest, the final manifest or no manifest; its
+immutable transaction inventory and reserved namespace survive those cuts.
+Both package cleanup paths include the bound ownership file.
+
+The new private EXECUTE operation consumes the same authenticated bounded
+selection upload as diagnostic PREPARE. It reopens/reparses the staged INF,
+retains the participant and frozen inputs, captures and seals BEGIN, applies
+the namespace, publishes and flushes exactly the captured hives, commits in
+SYSTEM, then acknowledges retirement. No client supplies a replay plan,
+ownership ledger or recovery decision. An error after starting persistence
+faults the broker before it can serve another client; startup reads the actual
+durable decision. A failed COMMIT reply never requests unconditional rollback.
+Device Manager install/update/removal uses this synchronous broker operation.
+The older package-local paths refuse replacement/removal of bound effects,
+preventing removal behind the registry broker. Admission requires a bound
+ownership digest for any global declarations, verifies the ledger bytes and
+retains the existing store lock/pending-BEGIN/native-driver checks.
+
+This implements the currently parsed global registry subset. Unicode identity
+folding, additional INF types/flags/capacities, named destination files, owned
+services/helpers, Win9x loading and original driver execution remain separate
+requirements; no unsupported directive becomes a successful no-op.
+
+The H16 host fixture now joins the production broker, staged-INF verifier,
+checkpoint codec, call-99 adapter, SYSTEM store, FAT/VFS and CRG slot writer.
+It covers nine outer durability cuts, all eight first-profile writes/flushes
+of the machine and initiating-user hives, both durable decisions, repeated
+restart, bound update/removal, byte-exact v1 rollback/migration and preservation
+of an unrelated preference. Separate kernel-envelope tests cover 29 fresh/
+update/removal cases and the intermediate ownership-manifest switch. All
+kernel page/heap/contiguous-allocation/watch counters return to their baseline.
+The joined fixture supplies fixed account/profile and hardware adapters and
+invokes the broker/transport synchronously; it does not execute native service
+startup, original miniport code or a physical-sector power-loss simulation.
+The existing three-hive/cross-administrator participant tests remain separate.

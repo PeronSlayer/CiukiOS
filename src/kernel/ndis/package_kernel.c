@@ -78,8 +78,14 @@ int ndis_package_admit(const char *path,const uint8_t hash[32],const struct pci_
     if(!read_package(r,"remove.ndp",0,&removed,1,&removed_bytes)) goto close;
     if(!ndp_read_manifest(m,"manifest.ndp",read_package,r)) goto close;
     if(!ndp_manifest_valid(m) ||
-       !ndp_manifest_local_only(m) || !m->enabled || strncmp(m->package,name,sizeof(m->package)) || strncmp(m->files[m->binary].name,slash+1,64) || memcmp(m->files[m->binary].hash,hash,32) ||
+       !m->enabled || strncmp(m->package,name,sizeof(m->package)) || strncmp(m->files[m->binary].name,slash+1,64) || memcmp(m->files[m->binary].hash,hash,32) ||
        (qualified_seal && memcmp(m->seal,qualified_seal,32))) goto close;
+    /* Global declarations become installed authority only with the broker's
+     * bound ledger. ndp_verify checks its exact bytes/hash below; a pending
+     * BEGIN or live store writer still closes admission. */
+    if(m->effect_count) {
+        uint8_t zero[32]={0};if(!memcmp(m->ownership_hash,zero,32)) goto close;
+    }
     if(!ndp_id_rank(m->hardware_id,&m->device,0)) goto close;
     int present=p ? system_admit(system_pci_id(p->bus,p->dev,p->fn),m->service) && match_device(&m->device,p) : 0;
     if(!p) for(unsigned i=0;i<pci_count();i++) {

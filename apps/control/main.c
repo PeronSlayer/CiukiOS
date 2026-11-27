@@ -33,6 +33,8 @@
 #include <ciuki/audio.h>
 #include <ciuki/proc.h>
 #include "../../sdk/sysroot-overlay/include/ciuki/registry.h" /* fx-accuninst: Programs root */
+#include "../../sdk/libreg/transport.h"
+#include "../../sdk/private/registry_protocol.h"
 #include "../desktop/welcome_policy.h"   /* fx-bc-ux1: registration keys */
 #include <ciuki/devices.h>
 #include <ciuki/net.h>
@@ -630,13 +632,41 @@ static int pack_present(const struct ndp_device *d)
 /* sec-sysvc: the driver store is sealed (K-Q4); the SYSTEM driver-pack
  * service installs and removes packages after an administrator check, reads
  * the package folder as this user and verifies every byte it writes. */
-static int pack_service(struct ciuki_driver_pack_job *job,char reason[160])
+static int pack_rpc(struct reg_remote *remote,unsigned op,uint32_t total,uint32_t offset,
+                    const void *data,uint32_t bytes,uint8_t *message)
 {
-    job->version=CIUKI_DRIVER_PACK_JOB_VERSION; job->size=sizeof(*job);
-    int r=ciuki_driver_pack(job) ? -errno : 0;
-    snprintf(reason,160,"%s",job->reason[0] ? job->reason : r==-EPERM ? _("You must be an administrator to change driver packages.") :
-             r ? _("The driver package service is unavailable.") : "");
-    return r;
+    memset(message,0,32);rb_put32(message,1);rb_put32(message+4,total);rb_put32(message+8,offset);rb_put32(message+12,bytes);
+    if(bytes) memcpy(message+32,data,bytes);
+    uint8_t reply[64];size_t used=0;
+    if(reg_registry_rpc(remote,op,message,32+bytes,reply,sizeof(reply),&used)) return -errno;
+    return used==sizeof(reply) && rb_get32(reply)==1?0:-EIO;
+}
+static int pack_transaction(const struct dp_plan *plan,const char *root,const struct ndp_device *device,char reason[160])
+{
+    size_t root_bytes=plan && root?strlen(root)+1:0;
+    if((plan && (!root || !ndp_manifest_valid(&plan->manifest) || root_bytes>256 || root[0]!='/')) || !device) {
+        snprintf(reason,160,_("Invalid driver package location or selection."));return -EINVAL;
+    }
+    uint32_t manifest_bytes=plan?plan->manifest.size:sizeof(*device),source_bytes=plan?plan->manifest.file_count*192:0;
+    uint32_t total=32+manifest_bytes+source_bytes+(uint32_t)root_bytes;
+    uint8_t *input=calloc(1,total),*message=malloc(RB_BODY_MAX);
+    if(!input || !message) { free(input);free(message);snprintf(reason,160,_("Not enough memory to install the package."));return -ENOMEM; }
+    rb_put32(input,1);rb_put32(input+4,plan?0:1);rb_put32(input+8,manifest_bytes);rb_put32(input+12,source_bytes);
+    memcpy(input+32,plan?(const void *)&plan->manifest:(const void *)device,manifest_bytes);
+    if(plan) { memcpy(input+32+manifest_bytes,plan->source,source_bytes);memcpy(input+32+manifest_bytes+source_bytes,root,root_bytes); }
+    struct reg_remote remote={.fd=-1,.deadline_ms=REG_RPC_BACKGROUND_MS};
+    int e=pack_rpc(&remote,RB_NDP_BEGIN,total,0,NULL,0,message),begun=!e;
+    for(uint32_t at=0;!e && at<total;) {
+        uint32_t take=total-at;if(take>RB_BODY_MAX-32) take=RB_BODY_MAX-32;
+        e=pack_rpc(&remote,RB_NDP_PART,total,at,input+at,take,message);at+=take;
+    }
+    if(!e) e=pack_rpc(&remote,RB_NDP_EXECUTE,total,0,NULL,0,message);
+    if(e && begun) (void)pack_rpc(&remote,RB_NDP_ABORT,total,0,NULL,0,message);
+    reg_remote_close(&remote);memset(input,0,total);free(input);free(message);
+    snprintf(reason,160,"%s",e==-EPERM || e==-EACCES?_("You must be an administrator to change driver packages."):
+        e?_("The driver package transaction failed. Refresh the installed driver before retrying."):
+        plan?_("Driver package installed. Restart the computer to use the new driver."):_("Driver package removed. Native driver remains the default."));
+    return e;
 }
 static int pack_install(void *ctx,const struct dp_plan *plan,const char *root,char reason[160])
 {
@@ -648,25 +678,14 @@ static int pack_install(void *ctx,const struct dp_plan *plan,const char *root,ch
             snprintf(reason,160,_("Device eligibility changed or the driver host is busy. Select the package again.")); return -EBUSY;
         }
     }
-    struct ciuki_driver_pack_job *job=calloc(1,sizeof(*job));
-    if(!job) { snprintf(reason,160,_("Not enough memory to install the package.")); return -ENOMEM; }
-    if(strlen(root)>=sizeof(job->root)) { free(job); snprintf(reason,160,_("The location is too long.")); return -ENAMETOOLONG; }
-    job->action=CIUKI_DRIVER_PACK_INSTALL; strcpy(job->root,root);
-    job->manifest=(uint32_t)(uintptr_t)&plan->manifest; job->manifest_bytes=sizeof(plan->manifest);
-    job->sources=(uint32_t)(uintptr_t)plan->source; job->source_bytes=plan->manifest.file_count*(uint32_t)sizeof(plan->source[0]);
-    int r=pack_service(job,reason);
-    free(job);
-    return r;
+    return pack_transaction(plan,root,&plan->manifest.device,reason);
 }
 static int pack_remove(void *ctx,const struct ndp_device *d,char reason[160])
 {
     (void)ctx;
     if(!pack_present(d)) { snprintf(reason,160,_("Device changed or is quarantined. Refresh the inventory.")); return -EBUSY; }
     /* The service checks the host as SYSTEM: an unreadable host state counts as busy. */
-    struct ciuki_driver_pack_job job; memset(&job,0,sizeof(job));
-    job.action=CIUKI_DRIVER_PACK_REMOVE; job.bus=d->bus; job.slot=d->slot; job.function=d->function;
-    job.vendor=d->vendor; job.device=d->device; job.sub_vendor=d->sub_vendor; job.sub_device=d->sub_device; job.revision=d->revision;
-    return pack_service(&job,reason);
+    return pack_transaction(NULL,NULL,d,reason);
 }
 /* The id database is intentionally opened on first Device Manager lookup.
  * Its generator emits a flat, deterministic JSON object with no escaped

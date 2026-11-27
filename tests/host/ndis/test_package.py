@@ -32,7 +32,7 @@ class PackageTests(unittest.TestCase):
         OUT.mkdir(parents=True, exist_ok=True)
         subprocess.run(['clang', '-std=c17', '-O1', '-g', '-Wall', '-Wextra', '-Werror',
                         '-fsanitize=undefined', '-fno-sanitize-recover=all', '-ffunction-sections', '-fdata-sections', '-Wl,--gc-sections', '-I.', '-Isrc/kernel/include',
-                        'src/kernel/ndis/package_kernel.c', 'src/kernel/ndis/package.c',
+                        'src/kernel/ndis/package_kernel.c', 'src/kernel/ndis/package.c', 'src/kernel/ndis/reg_effects.c',
                         'src/kernel/lib/sha256.c', 'tests/host/ndis/package_gate_test.c',
                         '-o', str(OUT/'gate')], cwd=ROOT, check=True)
         r = subprocess.run([OUT/'gate'], cwd=ROOT, text=True, capture_output=True, timeout=30)

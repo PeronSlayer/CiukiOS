@@ -190,7 +190,7 @@ static int driver_snapshot(struct process *p,struct security_subject *service,st
         if(!e) { e=sysvc_pack_snapshot_open(service,peer,&ops,m,m?0:&device,(const char (*)[192])sources,&r);opened=!e; }
         if(cwd) release(cwd);
     } else if(!e && (r.action==NDS_CHECKPOINT || r.action==NDS_SEAL)) {
-        if(r.flags || r.manifest || r.sources || r.source_bytes || r.root || r.root_bytes || r.which || r.name[0] ||
+        if((r.action==NDS_SEAL?(r.flags && r.flags!=NDS_LIVE):r.flags) || r.manifest || r.sources || r.source_bytes || r.root || r.root_bytes || r.which || r.name[0] ||
            (r.action==NDS_SEAL && (r.manifest_bytes || r.offset || r.buffer || r.bytes))) e=-EINVAL;
         if(!e && r.action==NDS_CHECKPOINT) {
             if(!r.bytes || r.bytes>NDS_PAGE) e=-EINVAL;
@@ -198,6 +198,12 @@ static int driver_snapshot(struct process *p,struct security_subject *service,st
             if(!e) e=copy_from_user(data,r.buffer,r.bytes);
             if(!e) e=sysvc_pack_checkpoint(service,peer,&r,data);
         } else if(!e) e=sysvc_pack_checkpoint_seal(service,peer,&r);
+    } else if(!e && (r.action==NDS_APPLY || r.action==NDS_COMMIT || r.action==NDS_FINISH)) {
+        if(r.flags || r.manifest || r.manifest_bytes || r.sources || r.source_bytes || r.root || r.root_bytes ||
+           r.which || r.offset || r.buffer || r.bytes || r.name[0]) e=-EINVAL;
+        struct sysvc_pack_ops ops={0,0,pack_present,pack_busy,pack_qualified};
+        if(!e) e=sysvc_pack_live(service,peer,&ops,&r);
+        if(!e && r.action==NDS_FINISH && ndis_installed_schedule) ndis_installed_schedule();
     } else if(!e && (r.action==NDS_READ || r.action==NDS_CLOSE)) {
         if(r.flags || r.manifest || r.manifest_bytes || r.sources || r.source_bytes || r.root || r.root_bytes ||
            (r.action==NDS_CLOSE && (r.which || r.offset || r.buffer || r.bytes || r.name[0]))) e=-EINVAL;

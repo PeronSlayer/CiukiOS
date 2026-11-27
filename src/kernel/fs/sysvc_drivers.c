@@ -152,7 +152,7 @@ static void begin_hash(const struct pack_begin *b,uint8_t digest[32])
 {
     struct sha256_ctx hash;sha256_init(&hash);
     sha256_update(&hash,b,offsetof(struct pack_begin,seal));
-    if(b->version==2) sha256_update(&hash,&b->checkpoint_bytes,sizeof(*b)-PACK_BEGIN_V1);
+    if(b->version>=2) sha256_update(&hash,&b->checkpoint_bytes,sizeof(*b)-PACK_BEGIN_V1);
     sha256_final(&hash,digest);
 }
 static int read_begin(struct store *st)
@@ -161,7 +161,7 @@ static int read_begin(struct store *st)
     int e=read_blob(st,PACK_JOURNAL,"begin.ndp",&st->begin,PACK_BEGIN_V1);
     if(e==-EINVAL) {
         e=read_blob(st,PACK_JOURNAL,"begin.ndp",&st->begin,sizeof(st->begin));
-        if(!e && st->begin.version!=2) e=-EILSEQ;
+        if(!e && st->begin.version!=2 && st->begin.version!=3) e=-EILSEQ;
     } else if(!e && st->begin.version!=1) e=-EILSEQ;
     return e;
 }
@@ -254,6 +254,8 @@ static int cleanup(struct store *st, const char *directory, const struct ndp_man
     for (unsigned i = 0; i < m->file_count; i++) { int e = remove_entry(st, directory, m->files[i].name); if (!r) r = e; }
     int e = remove_entry(st, directory, "registry.ndp");
     if (!r) r = e;
+    uint8_t zero[32]={0};
+    if (!r && memcmp(m->ownership_hash,zero,32)) r=remove_entry(st,directory,"ownership.ndp");
     if (r) return r;
     if ((r = remove_entry(st, directory, "transaction.ndp")) || (r = remove_entry(st, directory, "remove.ndp"))) return r;
     r = entry_path(st, directory, 0, st->path);
@@ -300,7 +302,7 @@ static int journal_clear(struct store *st)
      * cleanup into a rollback after its old package had already been deleted. */
     int e = remove_entry(st, PACK_JOURNAL, "begin.ndp");
     if (!e) e = pack_barrier(st, "journal-retired");
-    const char *files[] = { "begin.tmp", "commit.tmp", "commit.ndp", "new.ndp", "old.ndp", "checkpoint.tmp", "checkpoint.ndp" };
+    const char *files[] = { "begin.tmp", "commit.tmp", "commit.ndp", "new.ndp", "old.ndp", "checkpoint.tmp", "checkpoint.ndp", "bound.ndp" };
     for (unsigned i = 0; !e && i < sizeof(files)/sizeof(files[0]); i++) e = remove_entry(st, PACK_JOURNAL, files[i]);
     if (!e) {
         e = entry_path(st, PACK_JOURNAL, 0, st->path);
@@ -311,6 +313,40 @@ static int journal_clear(struct store *st)
     return e ? e : pack_barrier(st, "journal-cleared");
 }
 static int verify_directory(struct store *, const char *, const struct ndp_manifest *);
+static int checkpoint_read(struct store *,const char *,uint32_t,void *,size_t);
+static uint32_t checkpoint_u32(const uint8_t *);
+/* Derive, never upload, the final inventory. BEGIN binds the exact checkpoint
+ * and original selection. Only the trusted REGISTRY writer can create v3. */
+static int journal_bound(struct store *st,struct ndp_manifest *m,struct ndp_reg_ledger **out)
+{
+    *out=0;
+    if(m->version==1) return m->effect_count?-EILSEQ:0;
+    uint8_t h[64]={0},uid[4]={0};
+    int e=checkpoint_read(st,"checkpoint.ndp",0,h,sizeof(h));
+    if(!e) e=checkpoint_read(st,"checkpoint.ndp",64,uid,sizeof(uid));
+    uint32_t next=checkpoint_u32(h+24),old=checkpoint_u32(h+28);
+    uint64_t offset=424ull+next+old+offsetof(struct ndp_reg_plan,owned);
+    if(!e && (memcmp(h,"NDJ1",4) || checkpoint_u32(h+4)!=1 || checkpoint_u32(h+8)!=64 ||
+       next!=m->size || checkpoint_u32(h+32)!=sizeof(struct ndp_reg_plan) ||
+       offset+sizeof(struct ndp_reg_ledger)>st->begin.checkpoint_bytes)) e=-EILSEQ;
+    struct ndp_reg_ledger *l=e?0:fs_contig_alloc(sizeof(*l));
+    if(!e && !l) e=-ENOMEM;
+    if(!e) e=checkpoint_read(st,"checkpoint.ndp",(uint32_t)offset,l,sizeof(*l));
+    if(!e && (!ndp_reg_ledger_valid(l) || l->uid!=checkpoint_u32(uid))) e=-EILSEQ;
+    if(!e) e=ndp_reg_bind(m,l);
+    if(e) fs_contig_free(l,sizeof(*l));else *out=l;
+    return e;
+}
+/* Rollback may encounter either side of the manifest switch. The checkpoint
+ * derives both identities; no filename or missing manifest grants a new claim. */
+static int cleanup_bound(struct store *st,const char *directory,const struct ndp_manifest *m)
+{
+    int e=directory_present(st,directory);if(e<=0) return e;
+    e=record_matches(st,directory,m->seal);
+    if(e==-EILSEQ && !memcmp(st->observed.seal,st->begin.next_seal,32)) e=0;
+    if(e && e!=-ENOENT) return e;
+    return cleanup(st,directory,m);
+}
 /* Idempotent rollback before COMMIT, cleanup after it. All inventory comes
  * from sealed, SYSTEM-only immutable records, never a directory scan. */
 static int journal_recover(struct store *st)
@@ -341,7 +377,7 @@ static int journal_recover(struct store *st)
     if (e) return e;
     uint8_t digest[32], committed[32];
     begin_hash(b,digest);
-    if ((b->version!=1 && b->version!=2) || b->size!=(b->version==1?PACK_BEGIN_V1:sizeof(*b)) || b->removing > 1 ||
+    if ((b->version!=1 && b->version!=2 && b->version!=3) || b->size!=(b->version==1?PACK_BEGIN_V1:sizeof(*b)) || b->removing > 1 ||
         !terminated_name(b->next) || !terminated_name(b->previous) ||
         memcmp(digest, b->seal, 32) || (!b->removing && !ndp_component(b->next)) ||
         (b->previous[0] && !ndp_component(b->previous)) || (b->removing && (!b->previous[0] || b->next[0]))) return -EILSEQ;
@@ -361,7 +397,7 @@ static int journal_recover(struct store *st)
     if (e && e != -ENOENT) return e;
     if (!e && memcmp(committed, b->seal, 32)) return -EILSEQ;
     bool commit = !e;
-    if(b->version==2) {
+    if(b->version>=2) {
         e=checkpoint_hash(st,b->checkpoint_bytes,digest);
         if(e || memcmp(digest,b->checkpoint_hash,32)) return e?e:-EILSEQ;
         st->registry_forward=commit;
@@ -370,8 +406,12 @@ static int journal_recover(struct store *st)
          * COMMIT still selects the decision; the broker cannot supply it. */
         if(!st->registry_ready) return -EAGAIN;
     }
+    if(b->version==3 && !b->removing) {
+        struct ndp_reg_ledger *ledger=0;e=journal_bound(st,&st->scratch,&ledger);
+        fs_contig_free(ledger,sizeof(*ledger));if(e) return e;
+    }
     if (commit) {
-        if (!b->removing && (e = record_matches(st, b->next, b->next_seal))) return e;
+        if (!b->removing && (e = record_matches(st, b->next, st->scratch.seal))) return e;
         if (!b->removing && (e = verify_directory(st, b->next, &st->scratch))) return e;
         if (!b->removing && (e = remove_entry(st, b->next, "transaction.ndp"))) return e;
         if (old && (e = cleanup_owned(st, backup, &st->previous))) return e;
@@ -380,13 +420,13 @@ static int journal_recover(struct store *st)
         if (saved < 0) return saved;
         if (saved && (e = record_matches(st, backup, b->previous_seal))) return e;
         if (!b->removing && (!old || saved || !equal(b->next, b->previous))) {
-            e = cleanup_owned(st, b->next, &st->scratch);
+            e = b->version==3?cleanup_bound(st,b->next,&st->scratch):cleanup_owned(st, b->next, &st->scratch);
             if (e) return e;
         }
         if (saved) {
             if ((e = rename_directory(st, backup, b->previous))) return e;
         } else if (old && (e = record_matches(st, b->previous, b->previous_seal))) return e;
-        if (!b->removing && (e = cleanup_owned(st, stage, &st->scratch))) return e;
+        if (!b->removing && (e = b->version==3?cleanup_bound(st,stage,&st->scratch):cleanup_owned(st, stage, &st->scratch))) return e;
     }
     e = pack_barrier(st, commit ? "recovered-commit" : "recovered-rollback");
     return e ? e : journal_clear(st);
@@ -615,6 +655,10 @@ int sysvc_pack_install(struct security_subject *s, const struct sysvc_pack_ops *
         reason_set(reason, "An earlier removal needs to finish; remove the package again."); e = -EBUSY; goto done;
     }
     bool replacing = found == FOUND_INSTALLED;
+    if(replacing && !ndp_manifest_local_only(&st->scratch)) {
+        reason_set(reason,"Updating owned registry effects requires the SYSTEM registry transaction participant.");
+        e=-EOPNOTSUPP;goto done;
+    }
     char previous[64] = "", backup[64] = "";
     if (replacing) {
         if (ops->busy(ops->ctx, &m->device) != 0) {
@@ -700,6 +744,8 @@ int sysvc_pack_remove(struct security_subject *s, const struct sysvc_pack_ops *o
             e = cleanup(st, st->found, m) ? -EIO : 0;
             reason_set(reason, e ? "Removal cleanup needs retry." : "Driver package removed.");
         }
+    } else if (!ndp_manifest_local_only(m)) {
+        reason_set(reason,"Removing owned registry effects requires the SYSTEM registry transaction participant."); e=-EOPNOTSUPP;
     } else if (ops->present(ops->ctx, d) != 1) {
         reason_set(reason, "Device changed or is quarantined. Refresh the inventory."); e = -EBUSY;
     } else if (m->enabled && ops->busy(ops->ctx, d) != 0) {
@@ -750,7 +796,7 @@ struct pack_snapshot {
     uint64_t token;
     unsigned flags;
     bool staged;
-    bool journal, recovery, finish_started, recovery_forward;
+    bool journal, recovery, finish_started, recovery_forward, applying, applied;
     uint8_t recovery_begin[32];
     uint32_t checkpoint_bytes,checkpoint_written;
     struct sha256_ctx checkpoint_digest;
@@ -905,7 +951,7 @@ int sysvc_pack_snapshot_read(struct security_subject *service,struct security_su
     if(snapshot_busy) return -EBUSY;
     int e=snapshot_match(service,initiator,r);if(e) return e;
     e=snapshot_current(snapshot);if(e) return e;
-    if(snapshot->recovery || r->which>1 || !terminated_name(r->name) || !ndp_component(r->name) ||
+    if(snapshot->recovery || snapshot->applying || r->which>1 || !terminated_name(r->name) || !ndp_component(r->name) ||
        !out || !r->bytes || r->bytes>NDS_PAGE || !(snapshot->flags&(r->which?NDS_OLD:NDS_NEXT))) return -EINVAL;
     struct frozen_pack *f=&snapshot->packs[r->which];unsigned i=0;
     while(i<f->count && !equal(f->files[i].name,r->name)) i++;
@@ -1031,7 +1077,8 @@ int sysvc_pack_checkpoint_seal(struct security_subject *service,struct security_
     if(snapshot_busy) return -EBUSY;
     int e=snapshot_match(service,initiator,r);if(e) return e;
     struct pack_snapshot *p=snapshot;struct store *st=p->store;
-    if(p->recovery || !p->journal || !p->checkpoint_bytes || p->checkpoint_written!=p->checkpoint_bytes) return -EINVAL;
+    if((r->flags && r->flags!=NDS_LIVE) || p->recovery || !p->journal || !p->checkpoint_bytes ||
+       p->checkpoint_written!=p->checkpoint_bytes) return -EINVAL;
     e=snapshot_current(p);if(e) return e;
     snapshot_busy=true;e=checkpoint_selection(p);
     /* BEGIN reserves only the selected package namespace. Without this
@@ -1051,7 +1098,7 @@ int sysvc_pack_checkpoint_seal(struct security_subject *service,struct security_
     if(!e) e=sysvc_error(vfs_rename(&st->t,a,b));
     struct pack_begin *begin=&st->begin;
     if(!e) {
-        memset(begin,0,sizeof(*begin));begin->version=2;begin->size=sizeof(*begin);
+        memset(begin,0,sizeof(*begin));begin->version=(r->flags&NDS_LIVE)?3:2;begin->size=sizeof(*begin);
         begin->removing=!(p->flags&NDS_NEXT);begin->checkpoint_bytes=p->checkpoint_bytes;
         sha256_final(&p->checkpoint_digest,begin->checkpoint_hash);
         uint8_t actual[32];e=checkpoint_hash(st,p->checkpoint_bytes,actual);
@@ -1073,8 +1120,96 @@ int sysvc_pack_checkpoint_seal(struct security_subject *service,struct security_
     if(!e) e=entry_path(st,PACK_JOURNAL,"begin.ndp",b);
     if(!e) e=sysvc_error(vfs_rename(&st->t,a,b));
     if(!e) e=pack_barrier(st,"checkpoint-durable");
+    if(!e) memcpy(p->recovery_begin,begin->seal,32);
     /* Repeated SEAL/append must never rewrite immutable durable input. */
     p->checkpoint_bytes=0;snapshot_busy=false;return e;
+}
+static int live_eligible(const struct pack_snapshot *p,const struct sysvc_pack_ops *ops)
+{
+    const struct ndp_manifest *m=(p->flags&NDS_NEXT)?&p->next:&p->store->previous;
+    return ops->present(ops->ctx,&m->device)==1 && ops->busy(ops->ctx,&m->device)==0 &&
+        (!(p->flags&NDS_NEXT) || !m->enabled ||
+         ops->qualified(ops->ctx,&m->device,m->files[m->binary].hash,m->seal)==1)?0:-EBUSY;
+}
+/* These calls are available only to the retained SYSTEM REGISTRY participant.
+ * No ownership bytes/manifest/decision are accepted from its client. */
+int sysvc_pack_live(struct security_subject *service,struct security_subject *initiator,
+                    const struct sysvc_pack_ops *ops,struct nds_request *r)
+{
+    if(snapshot_busy) return -EBUSY;
+    int e=snapshot_match(service,initiator,r);if(e) return e;
+    struct pack_snapshot *p=snapshot;struct store *st=p->store;
+    if(p->recovery || !p->journal || !ops || !ops->present || !ops->busy || !ops->qualified ||
+       (r->action!=NDS_APPLY && r->action!=NDS_COMMIT && r->action!=NDS_FINISH)) return -EINVAL;
+    if(r->action==NDS_APPLY?p->applying:!p->applied) return -ESTALE;
+    if(!sysvc_admin(initiator)) return -EPERM;
+    snapshot_busy=true;
+    e=read_begin(st);
+    if(!e && (st->begin.version!=3 || memcmp(st->begin.seal,p->recovery_begin,32))) e=-ESTALE;
+    if(!e) {
+        e=journal_recover(st);
+        if(e==-EAGAIN && st->registry_pending) e=0;
+    }
+    if(!e && (st->registry_forward!=(r->action==NDS_FINISH))) e=-ESTALE;
+    if(!e && r->action!=NDS_FINISH) e=live_eligible(p,ops);
+    if(!e && r->action==NDS_APPLY) {
+        e=snapshot_current(p);
+        if(!e && (p->flags&NDS_NEXT)) e=verify_directory(st,st->stage,&p->next);
+        if(!e && (p->flags&NDS_OLD)) e=verify_directory(st,st->previous.package,&st->previous);
+        /* Any mutation makes this a recovery-only attempt on failure. Version
+         * watches intentionally cannot certify the manifests we now replace. */
+        if(!e) p->applying=true;
+        struct ndp_reg_ledger *ledger=0;
+        if(!e && (p->flags&NDS_NEXT)) {
+            st->scratch=p->next;e=journal_bound(st,&st->scratch,&ledger);
+            if(!e && ledger) e=write_new(st,st->stage,"ownership.ndp",ledger,sizeof(*ledger));
+            if(!e && ledger) e=write_new(st,PACK_JOURNAL,"bound.ndp",&st->scratch,st->scratch.size);
+            if(!e && ledger) e=pack_barrier(st,"ownership-prepared");
+            if(!e && ledger) e=remove_entry(st,st->stage,"manifest.ndp");
+            if(!e && ledger) e=pack_barrier(st,"ownership-unlinked");
+            char a[FS_PATH_BYTES],b[FS_PATH_BYTES];
+            if(!e && ledger) e=entry_path(st,PACK_JOURNAL,"bound.ndp",a);
+            if(!e && ledger) e=entry_path(st,st->stage,"manifest.ndp",b);
+            if(!e && ledger) e=sysvc_error(vfs_rename(&st->t,a,b));
+            if(!e && ledger) e=pack_barrier(st,"ownership-published");
+            if(!e) e=verify_directory(st,st->stage,&st->scratch);
+        }
+        fs_contig_free(ledger,sizeof(*ledger));
+        if(!e) e=snapshot_match(service,initiator,r);
+        if(!e && !sysvc_admin(initiator)) e=-EPERM;
+        if(!e) e=live_eligible(p,ops);
+        if(!e && (p->flags&NDS_OLD)) {
+            char backup[80];size_t n=strlen(st->previous.package);
+            memcpy(backup,st->previous.package,n);memcpy(backup+n,".remove",8);
+            e=rename_directory(st,st->previous.package,backup);
+            if(!e) e=pack_barrier(st,"previous-detached");
+        }
+        if(!e && (p->flags&NDS_NEXT)) e=rename_directory(st,st->stage,p->next.package);
+        if(!e) e=pack_barrier(st,"next-published");
+        if(!e) p->applied=true;
+    } else if(!e && r->action==NDS_COMMIT) {
+        if(p->flags&NDS_NEXT) {
+            st->scratch=p->next;struct ndp_reg_ledger *ledger=0;
+            e=journal_bound(st,&st->scratch,&ledger);fs_contig_free(ledger,sizeof(*ledger));
+            if(!e) e=record_matches(st,p->next.package,st->scratch.seal);
+            if(!e) e=verify_directory(st,p->next.package,&st->scratch);
+        }
+        if(!e && (p->flags&NDS_OLD)) {
+            char backup[80];size_t n=strlen(st->previous.package);
+            memcpy(backup,st->previous.package,n);memcpy(backup+n,".remove",8);
+            e=record_matches(st,backup,st->previous.seal);
+            if(!e) e=verify_directory(st,backup,&st->previous);
+        }
+        if(!e) e=snapshot_match(service,initiator,r);
+        if(!e && !sysvc_admin(initiator)) e=-EPERM;
+        if(!e) e=live_eligible(p,ops);
+        /* The trusted broker calls COMMIT only after its exact hive flushes. */
+        if(!e) e=journal_commit(st);
+    } else if(!e) {
+        st->registry_ready=true;e=journal_recover(st);st->registry_ready=false;
+        if(!e) { p->journal=false;p->staged=false; }
+    }
+    snapshot_busy=false;return e;
 }
 int sysvc_pack_registry_recovery(struct security_subject *service,struct nds_request *r,void *out)
 {

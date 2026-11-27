@@ -868,7 +868,7 @@ int rb_exchange(struct rb_broker *b,unsigned slot,unsigned op,const void *p,size
      * requests the same way. */
     if(b->win32)b->win32->request_at=b->win32->now;
     int e=current(b,l,&c);
-    if(!e && l->stage && l->root==RB_NDP_STAGE && (op<RB_NDP_BEGIN || op>RB_NDP_ABORT)) e=-EBUSY;
+    if(!e && l->stage && l->root==RB_NDP_STAGE && (op<RB_NDP_BEGIN || op>RB_NDP_EXECUTE)) e=-EBUSY;
     if(!e&&op==RB_MACHINE_ID){
         if(n||cap<32)e=-EINVAL;
         else{memset(out,0,32);rb_put32(out,1);for(unsigned i=0;i<3;i++)rb_put32((uint8_t *)out+4+i*4,c.machine_sid[i]);
@@ -890,7 +890,7 @@ int rb_exchange(struct rb_broker *b,unsigned slot,unsigned op,const void *p,size
     }else if(!e&&op>=RB_RESTART_ADMIT&&op<=RB_RESTART_DONE) {   /* fx-instacc round 4: DONE */
         /* fx-instacc round 2: the owned restart journals, the session's DESKTOP link only (restart_work.c). */
         e=b->restart&&rw_exchange?rw_exchange(b->restart,l,slot,&c,op,p,n,out,cap,used):-EOPNOTSUPP;
-    }else if(!e&&op>=RB_NDP_BEGIN&&op<=RB_NDP_ABORT) {
+    }else if(!e&&op>=RB_NDP_BEGIN&&op<=RB_NDP_EXECUTE) {
         e=b->ndp&&rb_ndp_exchange?rb_ndp_exchange(b,slot,op,p,n,out,cap,used):-EOPNOTSUPP;
     }else if(!e&&l->snapshot)e=-EBUSY;
     else if(!e)e=op>=RB_WIN32?win32_stream(b,l,&c,op,p,n,out,cap,used):native(b,l,&c,op,p,n,out,cap,used);
