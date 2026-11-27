@@ -166,3 +166,12 @@ notes above describe historical states. Additional INF effects, Win9x/LE and
 original miniport runtime evidence remain required; no new working hardware
 family follows from this integration. See
 [live publication](ndis-driver-pack-install.md#round-9-continuation-live-publication-ordering).
+
+The registry-identity continuation adds lossless ACP names at the broker's
+UTF-8 boundary, shares its Unicode folding with the planner and preserves
+ownership through expanding aliases. Global NONE, EXPAND_SZ and MULTI_SZ
+values, including bounded append and typed before-images, use the existing
+durable transaction. Non-ACP input, private configuration limits, other INF
+effects and all previously listed loader/runtime work remain. This changes
+neither device selection nor hardware qualification; see
+[identity and typed data](ndis-driver-pack-install.md#round-9-continuation-registry-identity-and-typed-data).

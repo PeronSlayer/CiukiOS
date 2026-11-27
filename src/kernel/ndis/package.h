@@ -21,7 +21,21 @@ struct ndp_file {
     uint32_t bytes;
     uint8_t hash[32];
 };
-enum ndp_type { NDP_STRING = 1, NDP_BINARY = 3, NDP_DWORD = 4 };
+enum ndp_type { NDP_NONE=0, NDP_STRING=1, NDP_EXPAND_STRING=2, NDP_BINARY=3, NDP_DWORD=4, NDP_MULTI_STRING=7 };
+/* Global registry bytes use the manifest's ACP, including every string NUL.
+ * Private NDIS configuration has a separate supported-type check. */
+static inline int ndp_data_valid(uint32_t type,const uint8_t *data,uint32_t bytes)
+{
+    if(bytes>NDP_DATA) return 0;
+    if(type==NDP_NONE || type==NDP_BINARY) return 1;
+    if(type==NDP_DWORD) return bytes==4;
+    if(type==NDP_STRING || type==NDP_EXPAND_STRING) return bytes && !data[bytes-1];
+    if(type!=NDP_MULTI_STRING || bytes<2 || data[bytes-1] || data[bytes-2]) return 0;
+    if(bytes==2) return !data[0];
+    if(!data[0]) return 0;
+    for(uint32_t i=0;i+2<bytes;i++) if(!data[i] && !data[i+1]) return 0;
+    return 1;
+}
 struct ndp_parameter {
     char key[128], name[64];
     uint32_t type, bytes;
@@ -32,6 +46,7 @@ struct ndp_parameter {
 enum ndp_root { NDP_HKLM=1, NDP_HKCU=2, NDP_HKCR=3 };
 enum ndp_reg_op { NDP_REG_SET=1, NDP_REG_DELETE=2, NDP_REG_TREE=3, NDP_REG_KEY=4 };
 #define NDP_REG_NOCLOBBER 2u
+#define NDP_REG_APPEND 8u
 #define NDP_REG_OVERWRITE 32u
 struct ndp_reg_effect {
     uint32_t root, operation, flags;

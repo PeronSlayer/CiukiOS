@@ -4,6 +4,7 @@
 #include "apps/registry/driver_pack.h"
 #include "apps/control/driver_pack.h"
 #include "sdk/private/system_ansi.h"
+#include "sdk/private/registry_names.h"
 #include <ciuki/sha256.h>
 #include <assert.h>
 #include <errno.h>
@@ -706,6 +707,98 @@ static void verified_preparation(void)
     free(saved);free(ledger);free(alternate);free(plan);free(parsed);free(old);free(s);
     puts("PASS authenticated preparation: frozen identities, update across administrators, ledger binding and removal");
 }
+static void names_and_types(void)
+{
+    /* Compare every ACP byte pair against the actual native UTF-8 namespace.
+     * Include expansions and non-ACP aliases, never a second casing oracle. */
+    for(unsigned a=1;a<256;a++) for(unsigned b=1;b<256;b++) {
+        char x[2]={(char)a,0},y[2]={(char)b,0},u[4],v[4];
+        assert(ciuki_reg_name_convert(x,0,u,sizeof(u)) && ciuki_reg_name_convert(y,0,v,sizeof(v)));
+        assert(ciuki_reg_compare(x,1,y,1,0)==wr_equal(u,v));
+        assert(ciuki_reg_compare(x,1,v,0,0)==wr_equal(u,v));
+        char back[2];assert(ciuki_reg_name_convert(u,1,back,sizeof(back)) && !memcmp(back,x,2));
+        char short_name[4]={'X','X','X','X'};
+        assert(!ciuki_reg_name_convert(x,0,short_name,strlen(u)) && !memcmp(short_name,"XXXX",4));
+    }
+    assert(ciuki_reg_compare("Stra\337e\\Child",1,"STRASSE",1,1));
+    assert(!ciuki_reg_compare("Stra\337ePlus\\Child",1,"STRASSE",1,1));
+    assert(!ciuki_reg_compare("Stra\337e\\Child",1,"STRAS",1,1));
+    assert(ciuki_reg_compare("K",1,"\342\204\252",0,0));
+    assert(ciuki_reg_compare("s",1,"\305\277",0,0));
+    assert(!ciuki_reg_compare("@",1,"`",0,0) && !ciuki_reg_compare("[",1,"{",0,0));
+    char invalid[8]="keep";assert(!ciuki_reg_name_convert("\300\257",1,invalid,sizeof(invalid)) && !strcmp(invalid,"keep"));
+    assert(!ciuki_reg_name_convert("\342\204\252",1,invalid,sizeof(invalid)) && !strcmp(invalid,"keep"));
+    struct ndp_reg_plan *plan=calloc(1,sizeof(*plan)),*next=calloc(1,sizeof(*next));assert(plan && next);
+    start();struct rb_ndp_participant p;assert(!rb_ndp_open(&broker,slots[0],0,&p));
+    struct wr_key *software=wr_walk(&server,0,"Software"),*base=wr_add_key(&server,software,"NdpStra\303\237e",0);
+    assert(base);struct wr_key *key=wr_add_key(&server,base,"Caf\303\251",0);assert(key);
+    uint8_t original[]={0,0,255};assert(!wr_put(&server,key,"Gr\303\266\303\237",NDP_NONE,original,sizeof(original)));
+    struct ndp_reg_effect effects[4]={effect(NDP_HKLM,"Software\\NdpSTRASSE\\Caf\311","GR\326SS",""),
+        effect(NDP_HKLM,"Software\\NdpStra\337e\\Caf\351","Gr\366\337",""),
+        effect(NDP_HKLM,"Software\\NdpNames\\Cr\350me","\234uf",""),
+        effect(NDP_HKLM,"Software\\NdpNames\\Cr\350me","\377","%%SystemRoot%%")};
+    static const uint8_t multi[]={0xe9,0,'B',0,0};
+    for(unsigned i=0;i<2;i++) { effects[i].value.type=NDP_MULTI_STRING;effects[i].value.bytes=sizeof(multi);memcpy(effects[i].value.data,multi,sizeof(multi)); }
+    effects[2].value.type=NDP_NONE;effects[2].value.bytes=0;effects[3].value.type=NDP_EXPAND_STRING;
+    assert(!ndp_reg_prepare(&p.io,100,owner,NULL,effects,4,plan));
+    assert(plan->owned.count==5); /* two created keys plus three values, aliases coalesce */
+    assert(!rb_ndp_apply(&p,plan,1));rb_ndp_close(&p);stop();
+    start();assert(!rb_ndp_open(&broker,slots[0],0,&p));
+    for(unsigned i=0;i<4;i++) {
+        struct ndp_reg_object o=object(&effects[i],0);struct ndp_reg_state state_;
+        assert(!p.io.read(p.io.ctx,&o,&state_) && state_.present && state_.type==effects[i].value.type &&
+               state_.bytes==effects[i].value.bytes && !memcmp(state_.data,effects[i].value.data,state_.bytes));
+    }
+    struct ndp_reg_effect competing=effects[0];assert(ndp_reg_prepare(&p.io,100,other,NULL,&competing,1,next)==-EBUSY);
+    assert(!ndp_reg_prepare(&p.io,100,owner,&plan->owned,NULL,0,next));assert(!rb_ndp_apply(&p,next,1));
+    key=wr_walk(&server,0,"Software\\NdpStra\303\237e\\Caf\303\251");assert(key);
+    struct wr_value *restored=key->values;assert(restored && !restored->next && restored->type==NDP_NONE &&
+                                               restored->bytes==sizeof(original) && !memcmp(restored->data,original,sizeof(original)));
+    assert(!wr_walk(&server,0,"Software\\NdpNames"));
+    /* Claim through a native unrepresentable alias, then relinquish it on an
+     * identical-byte Unicode write. Removal must preserve the foreign value. */
+    software=wr_walk(&server,0,"Software");key=wr_add_key(&server,software,"NdpAlias\342\204\252",0);assert(key);
+    put_string(key,"\305\277","same");struct ndp_reg_effect alias=effect(NDP_HKLM,"Software\\NdpAliasK","S","same");
+    assert(!ndp_reg_prepare(&p.io,100,owner,NULL,&alias,1,plan));assert(!rb_ndp_apply(&p,plan,1));
+    state(&p,&alias,0,"same",owner);put_string(key,"\305\277","same");state(&p,&alias,0,"same",NULL);
+    assert(!ndp_reg_prepare(&p.io,100,owner,&plan->owned,NULL,0,next));assert(!rb_ndp_apply(&p,next,1));
+    state(&p,&alias,0,"same",NULL);
+    struct ndp_reg_effect malformed=effects[0];malformed.value.bytes--;
+    assert(!ndp_effect_valid(&malformed) && ndp_reg_prepare(&p.io,100,owner,NULL,&malformed,1,next)==-EINVAL);
+    software=wr_walk(&server,0,"Software");key=wr_add_key(&server,software,"NdpAppend",0);assert(key);
+    static const char prior_list[]="base\0Caf\351\0",append_list[]="BASE\0caf\351\0CAF\311\0tail\0tail\0\337\0SS\0";
+    static const char final_list[]="base\0Caf\351\0tail\0\337\0SS\0";
+    uint8_t wide[NDP_DATA*2];size_t produced,required;
+    assert(ciuki_ansi_to_utf16(1252,prior_list,sizeof(prior_list),wide,sizeof(wide),&produced,&required)==CIUKI_ANSI_OK);
+    assert(!wr_put(&server,key,"List",NDP_MULTI_STRING,wide,(uint32_t)produced));
+    struct ndp_reg_effect append=effect(NDP_HKLM,"Software\\NdpAppend","List","");
+    append.flags=NDP_REG_APPEND;append.value.type=NDP_MULTI_STRING;append.value.bytes=sizeof(append_list);
+    memcpy(append.value.data,append_list,sizeof(append_list));
+    assert(!ndp_reg_prepare(&p.io,100,owner,NULL,&append,1,plan));assert(!rb_ndp_apply(&p,plan,1));
+    struct ndp_reg_object list=object(&append,0);struct ndp_reg_state current;
+    assert(!p.io.read(p.io.ctx,&list,&current) && current.bytes==sizeof(final_list) && !memcmp(current.data,final_list,sizeof(final_list)));
+    assert(!ndp_reg_prepare(&p.io,100,owner,&plan->owned,NULL,0,next));assert(!rb_ndp_apply(&p,next,1));
+    assert(!p.io.read(p.io.ctx,&list,&current) && current.bytes==sizeof(prior_list) && !memcmp(current.data,prior_list,sizeof(prior_list)));
+    /* Exact capacity succeeds; one more byte refuses during preparation,
+     * before either value or ownership changes. */
+    memset(append.value.data,0,sizeof(append.value.data));memcpy(append.value.data,"x\0",3);append.value.bytes=3;
+    for(unsigned bytes=254;bytes<=255;bytes++) {
+        uint8_t large[NDP_DATA];memset(large,'q',bytes);large[bytes-2]=large[bytes-1]=0;
+        assert(ciuki_ansi_to_utf16(1252,large,bytes,wide,sizeof(wide),&produced,&required)==CIUKI_ANSI_OK);
+        assert(!wr_put(&server,key,"List",NDP_MULTI_STRING,wide,(uint32_t)produced));
+        int result=ndp_reg_prepare(&p.io,100,owner,NULL,&append,1,plan);
+        if(bytes==255) assert(result==-E2BIG && !ndp_reg_plan_valid(plan));
+        else {
+            assert(!result && !rb_ndp_apply(&p,plan,1));assert(!p.io.read(p.io.ctx,&list,&current) && current.bytes==NDP_DATA);
+            assert(!ndp_reg_prepare(&p.io,100,owner,&plan->owned,NULL,0,next));assert(!rb_ndp_apply(&p,next,1));
+        }
+        assert(!p.io.read(p.io.ctx,&list,&current) && current.bytes==bytes && !memcmp(current.data,large,bytes));
+    }
+    assert(!wr_put(&server,key,"List",NDP_NONE,original,sizeof(original)));
+    assert(ndp_reg_prepare(&p.io,100,owner,NULL,&append,1,plan)==-EOPNOTSUPP);
+    rb_ndp_close(&p);stop();free(next);free(plan);
+    puts("PASS registry names/types: 65025 ACP pairs, expanding folds, non-ACP aliases, exact native before-images, restart, competing ownership, disown and bounded MULTI_SZ append");
+}
 int main(void)
 {
     for(unsigned i=0;i<2;i++) {
@@ -781,11 +874,11 @@ int main(void)
     /* An unsupported/unrepresentable before-image is a preparation error. */
     key=wr_walk(&server,0,"Software\\NdpModel\\Child");uint8_t invalid[]={0,1,0,0};assert(!wr_put(&server,key,"Value",1,invalid,4));
     assert(ndp_reg_prepare(&p.io,101,other,NULL,effects,1,plan)==-EILSEQ);
-    assert(!wr_put(&server,key,"Value",2,invalid,4));assert(ndp_reg_prepare(&p.io,101,other,NULL,effects,1,plan)==-EOPNOTSUPP);
+    assert(!wr_put(&server,key,"Value",2,invalid,4));assert(ndp_reg_prepare(&p.io,101,other,NULL,effects,1,plan)==-EILSEQ);
     struct wr_key *software=wr_walk(&server,0,"Software");assert(software);
     assert(wr_add_key(&server,software,"Ndp\342\204\252",0));
     struct ndp_reg_effect alias=effect(NDP_HKLM,"Software\\NdpK","Name","text");
-    assert(ndp_reg_prepare(&p.io,101,other,NULL,&alias,1,plan)==-EILSEQ);
+    assert(!ndp_reg_prepare(&p.io,101,other,NULL,&alias,1,plan));
     /* Undo cannot remove a parent once someone else has added children. */
     struct ndp_reg_effect undo=effect(NDP_HKLM,"Software\\NdpUndo\\Child","Owned","value");
     assert(!ndp_reg_prepare(&p.io,101,other,NULL,&undo,1,plan));assert(!rb_ndp_apply(&p,plan,1));
@@ -809,6 +902,7 @@ int main(void)
     state(&p,&fenced,0,"value",other);assert(!rb_ndp_apply(&p,plan,0));state(&p,&fenced,0,NULL,NULL);
     puts("PASS broker cache-fence failure: faulted service refuses work; reopened hive recovers");
     rb_ndp_close(&p);stop();
+    names_and_types();
     for(unsigned i=0;i<FILES;i++) free(files[i].data);
     free(next);free(plan);assert(!live_allocations);
     puts("PASS SYSTEM registry participant: live hives, bounded refusal and no retained allocations");return 0;

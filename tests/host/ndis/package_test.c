@@ -153,6 +153,32 @@ static void global_registry_cases(struct dp_plan *plan,char reason[160])
     char *non_ascii=replace(text,"Association","Associ\xe9");changed=non_ascii;
     assert(!dp_parse(plan,"synthetic.inf",&device,2,fetch_changed,NULL,reason));
     assert(!strcmp((char *)plan->manifest.effects[4].value.data,"Associ\xe9"));free(non_ascii);
+    static const struct { const char *row;unsigned type,bytes;uint8_t data[32]; } typed[]={
+        {"HKLM,Software\\Mod\xe9le,Gr\xf6\xdf,0x10000,one,two",NDP_MULTI_STRING,9,"one\0two\0"},
+        {"HKLM,Software\\Model,Count,0x10000",NDP_MULTI_STRING,2,{0,0}},
+        {"HKLM,Software\\Model,Count,0x10000,",NDP_MULTI_STRING,2,{0,0}},
+        {"HKLM,Software\\Model,Count,0x20000,%%SystemRoot%%\\model",NDP_EXPAND_STRING,19,"%SystemRoot%\\model"},
+        {"HKLM,Software\\Model,Count,0x20001,00,ff,01",NDP_NONE,3,{0,255,1}},
+        {"HKLM,Software\\Model,Count,0x20001",NDP_NONE,0,{0}},
+        {"HKLM,Software\\Model,Count,1",NDP_BINARY,0,{0}},
+        {"HKLM,Software\\Model,Count,0x10008,one,two",NDP_MULTI_STRING,9,"one\0two\0"},
+    };
+    for(unsigned i=0;i<sizeof(typed)/sizeof(typed[0]);i++) {
+        char *input=replace(text,"HKLM,Software\\Model,Count,0x10001,-1",typed[i].row);changed=input;
+        assert(!dp_parse(plan,"synthetic.inf",&device,2,fetch_changed,NULL,reason));
+        const struct ndp_parameter *value=&plan->manifest.effects[2].value;
+        assert(value->type==typed[i].type && value->bytes==typed[i].bytes && !memcmp(value->data,typed[i].data,value->bytes));
+        for(unsigned j=0;j<plan->manifest.file_count;j++) plan->manifest.files[j].bytes=1;
+        ndp_seal(&plan->manifest);assert(ndp_manifest_valid(&plan->manifest));free(input);
+    }
+    const char *bad_types[]={"HKLM,Software\\Model,Count,0x10000,one,,two",
+        "HKLM,Software\\Model,Count,0x10000,,two","HKLM,Software\\Model,Count,0x10000,one,",
+        "HKLM,Software\\Model,Count,0x20000,one,two","HKLM,Software\\Model,Count,0x20001,100",
+        "HKLM,Software\\Model,Count,8,one","HKLM,Software\\Model,Count,0xB0001,1"};
+    for(unsigned i=0;i<sizeof(bad_types)/sizeof(bad_types[0]);i++) {
+        char *input=replace(text,"HKLM,Software\\Model,Count,0x10001,-1",bad_types[i]);changed=input;
+        assert(dp_parse(plan,"synthetic.inf",&device,2,fetch_changed,NULL,reason));free(input);
+    }
     changed=text;free(text);
     puts("PASS global INF registry declarations: roots, order, source identity, types, flags, paths and sealed v2 extension");
 }

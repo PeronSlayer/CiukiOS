@@ -13,17 +13,12 @@ struct driver_claim {
 _Static_assert(sizeof(struct driver_claim)==244,"private hive ownership record");
 static int driver_zero(const void *p,size_t n)
 { const uint8_t *v=p;for(size_t i=0;i<n;i++) if(v[i]) return 0;return 1; }
-static int driver_ascii(const char *s,size_t cap)
-{
-    for(size_t i=0;i<cap;i++) { if(!s[i]) return 1;if((uint8_t)s[i]<32 || (uint8_t)s[i]>=127) return 0; }
-    return 0;
-}
 static int driver_object(const struct ndp_reg_object *o)
 {
     if(!o || (o->root!=NDP_HKLM && o->root!=NDP_HKCU) ||
        (o->root==NDP_HKCU?!o->uid:o->uid!=0) ||
        (o->kind!=NDP_OBJECT_KEY && o->kind!=NDP_OBJECT_VALUE) ||
-       !driver_ascii(o->key,sizeof(o->key)) || !driver_ascii(o->name,sizeof(o->name)) ||
+       !ciuki_reg_ansi_name(o->key,sizeof(o->key)) || !ciuki_reg_ansi_name(o->name,sizeof(o->name)) ||
        !o->key[0] || (o->kind==NDP_OBJECT_KEY && o->name[0])) return 0;
     size_t n=0;
     for(const char *p=o->key;*p;p++) {
@@ -37,17 +32,17 @@ static int driver_object(const struct ndp_reg_object *o)
     return n!=0;
 }
 static int driver_same(const struct ndp_reg_object *a,const struct ndp_reg_object *b)
-{ return a->root==b->root && a->uid==b->uid && a->kind==b->kind && wr_equal(a->key,b->key) && wr_equal(a->name,b->name); }
+{ return a->root==b->root && a->uid==b->uid && a->kind==b->kind && ciuki_reg_compare(a->key,1,b->key,1,0) && ciuki_reg_compare(a->name,1,b->name,1,0); }
 static struct wr_key *driver_lookup(struct wr_server *s,struct wr_key *root,const char *path,int create,int *error)
 {
-    char part[128];struct wr_key *k=root;
+    char part[128],utf8[384];struct wr_key *k=root;
     while(k && *path) {
         const char *end=strchr(path,'\\');size_t n=end?(size_t)(end-path):strlen(path);
         if(!n || n>=sizeof(part)) return NULL;
         memcpy(part,path,n);part[n]=0;
-        struct wr_key *child=wr_child(s,k,part);
-        if(!child && create) child=wr_add_key(s,k,part,k->hive);
-        if(child && !driver_ascii(child->name,128)) { *error=-EILSEQ;return NULL; }
+        if(!ciuki_reg_name_convert(part,0,utf8,sizeof(utf8))) { *error=-EILSEQ;return NULL; }
+        struct wr_key *child=wr_child(s,k,utf8);
+        if(!child && create) child=wr_add_key(s,k,utf8,k->hive);
         k=child;if(!end) break;path=end+1;
     }
     return k;
@@ -87,20 +82,26 @@ static int driver_disown(struct wr_server *s,struct wr_key *k,const char *name,i
     if(!s->ownership_active || wr_reserved_key(k)) return 0;
     struct wr_key *root=driver_branch(s,k),*meta=root?driver_metadata(s,root,0):NULL;
     if(!meta) return 0;
-    char path[128];
-    /* Only ASCII paths within this bound can have a driver claim. Compute
-     * the target once; never walk the entire live hive once per claim. */
-    if(driver_relative(k,root,path)) return 0;
-    size_t length=strlen(path);
+    /* Retain native components, not an ACP re-encoding: e.g. Kelvin sign
+     * and long s can alias an ACP name but are not representable in CP1252.
+     * Only a path within the maximum declared component count can match. */
+    const struct wr_key *parts[128];unsigned depth=0;
+    for(struct wr_key *at=k;at!=root;at=at->parent) {
+        if(!at || depth==128) return 0;parts[depth++]=at;
+    }
     unsigned n=0;struct driver_claim c;
     for(struct wr_value *v=meta->values;v;v=v->next) if(++n>WR_NDP_CLAIMS || driver_claim_read(v,&c)) return -EIO;
     int removed=0;struct wr_value **at=&meta->values;
     while(*at) {
         struct wr_value *v=*at;(void)driver_claim_read(v,&c);
-        int match=0;
-        if(tree && strlen(c.object.key)>=length && (!c.object.key[length] || c.object.key[length]=='\\')) {
-            char prefix[128];memcpy(prefix,c.object.key,length);prefix[length]=0;match=wr_equal(prefix,path);
-        } else if(!tree) match=wr_equal(c.object.key,path) && c.object.kind==NDP_OBJECT_VALUE && wr_equal(c.object.name,name);
+        int match=1;const char *path=c.object.key;
+        for(unsigned i=depth;i;i--) {
+            const char *end=strchr(path,'\\');size_t len=end?(size_t)(end-path):strlen(path);
+            char component[128];memcpy(component,path,len);component[len]=0;
+            if(!ciuki_reg_compare(component,1,parts[i-1]->name,0,0) || (!end && i>1)) { match=0;break; }
+            path=end?end+1:path+len;
+        }
+        if(!tree) match=match && !*path && c.object.kind==NDP_OBJECT_VALUE && ciuki_reg_compare(c.object.name,1,name,0,0);
         if(!match) { at=&v->next;continue; }
         *at=v->next;struct wr_hive *h=wr_hive_at(s,meta->hive);if(h) h->text-=value_cost(v);
         v->next=NULL;free_values(v);removed=1;
@@ -133,10 +134,10 @@ static int driver_read(void *ctx,const struct ndp_reg_object *o,struct ndp_reg_s
     if(k->hive!=root->hive || wr_reserved_key(k) || wr_key_policy(v->server,k,0)) return -EACCES;
     if(o->kind==NDP_OBJECT_KEY) out->present=1;
     else {
-        struct wr_value *data=value(k,o->name);if(!data) return 0;
-        if(!driver_ascii(data->name,64)) return -EILSEQ;
+        char utf8[192];if(!ciuki_reg_name_convert(o->name,0,utf8,sizeof(utf8))) return -EILSEQ;
+        struct wr_value *data=value(k,utf8);if(!data) return 0;
         out->type=data->type;
-        if(data->type==NDP_STRING) {
+        if(data->type==NDP_STRING || data->type==NDP_EXPAND_STRING || data->type==NDP_MULTI_STRING) {
             if(data->bytes<2 || data->bytes%2 || data->data[data->bytes-1] || data->data[data->bytes-2]) return -EILSEQ;
             size_t produced,required;
             enum ciuki_ansi_result e=ciuki_ansi_from_utf16(ciuki_system_ansi_page(),data->data,data->bytes/2,
@@ -144,10 +145,11 @@ static int driver_read(void *ctx,const struct ndp_reg_object *o,struct ndp_reg_s
             if(e!=CIUKI_ANSI_OK) { memset(out,0,sizeof(*out));return e==CIUKI_ANSI_SHORT?-E2BIG:-EILSEQ; }
             out->bytes=(uint32_t)produced;
         } else {
-            if(data->type!=NDP_BINARY && (data->type!=NDP_DWORD || data->bytes!=4)) return -EOPNOTSUPP;
+            if(data->type!=NDP_NONE && data->type!=NDP_BINARY && (data->type!=NDP_DWORD || data->bytes!=4)) return -EOPNOTSUPP;
             if(data->bytes>NDP_DATA) return -E2BIG;
             out->bytes=data->bytes;memcpy(out->data,data->data,data->bytes);
         }
+        if(!ndp_data_valid(out->type,out->data,out->bytes)) { memset(out,0,sizeof(*out));return -EILSEQ; }
         out->present=1;
     }
     int e=driver_owner(v->server,root,o,out->owner);if(e) memset(out,0,sizeof(*out));return e;
@@ -156,12 +158,12 @@ static int driver_relative(const struct wr_key *k,const struct wr_key *root,char
 {
     const struct wr_key *parts[128];unsigned n=0;size_t length=0;
     for(;k && k!=root;k=k->parent) {
-        if(n==128 || !driver_ascii(k->name,128)) return -EILSEQ;
-        size_t len=strlen(k->name);if(length+len+(n!=0)>=128) return -ENAMETOOLONG;
+        char ansi[128];if(n==128 || !ciuki_reg_name_convert(k->name,1,ansi,sizeof(ansi))) return -EILSEQ;
+        size_t len=strlen(ansi);if(length+len+(n!=0)>=128) return -ENAMETOOLONG;
         parts[n++]=k;length+=len+(n>1);
     }
     if(k!=root || !n) return -EINVAL;
-    size_t at=0;while(n) { const char *name=parts[--n]->name;size_t len=strlen(name);memcpy(out+at,name,len);at+=len;if(n) out[at++]='\\'; }
+    size_t at=0;while(n) { char name[128];if(!ciuki_reg_name_convert(parts[--n]->name,1,name,sizeof(name))) return -EILSEQ;size_t len=strlen(name);memcpy(out+at,name,len);at+=len;if(n) out[at++]='\\'; }
     out[at]=0;return 0;
 }
 static int driver_enumerate(void *ctx,const struct ndp_reg_object *o,unsigned index,struct ndp_reg_object *out)
@@ -180,8 +182,8 @@ static int driver_enumerate(void *ctx,const struct ndp_reg_object *o,unsigned in
         if(at++==index) { *out=item;return 1; }
         if(wr_reserved_key(k)) continue; /* opaque shared infrastructure */
         for(struct wr_value *val=k->values;val;val=val->next) {
-            if(!driver_ascii(val->name,sizeof(item.name))) return -EILSEQ;
-            if(at++==index) { item.kind=NDP_OBJECT_VALUE;strcpy(item.name,val->name);*out=item;return 1; }
+            char name[64];if(!ciuki_reg_name_convert(val->name,1,name,sizeof(name)) || !ciuki_reg_ansi_name(name,sizeof(name))) return -EILSEQ;
+            if(at++==index) { item.kind=NDP_OBJECT_VALUE;strcpy(item.name,name);*out=item;return 1; }
         }
     }
     return 0;
@@ -213,7 +215,7 @@ static int driver_exchange_inner(void *ctx,const struct ndp_reg_object *o,const 
        (!to->present && !driver_zero(to,sizeof(*to))) ||
        (to->present && o->kind==NDP_OBJECT_KEY && (to->type || to->bytes)) ||
        (to->present && o->kind==NDP_OBJECT_VALUE &&
-        !((to->type==NDP_STRING && to->bytes && !to->data[to->bytes-1]) || to->type==NDP_BINARY || (to->type==NDP_DWORD && to->bytes==4)))) return -EINVAL;
+        !ndp_data_valid(to->type,to->data,to->bytes))) return -EINVAL;
     struct wr_ndp_view *v=ctx;struct ndp_reg_state live;int e=driver_read(ctx,o,&live);if(e) return e;
     if(live.present!=from->present || live.type!=from->type || live.bytes!=from->bytes ||
        memcmp(live.data,from->data,live.bytes) || memcmp(live.owner,from->owner,32)) return -ESTALE;
@@ -226,23 +228,28 @@ static int driver_exchange_inner(void *ctx,const struct ndp_reg_object *o,const 
             struct wr_key *p=root;const char *name=parent;
             if(slash) { *slash=0;p=driver_walk(v->server,root,parent,0);name=slash+1; }
             if(!p || o->kind!=NDP_OBJECT_KEY) return -ENOENT;
-            struct wr_key prospective={.parent=p,.name=(char *)name,.hive=p->hive};
+            char utf8[384];if(!ciuki_reg_name_convert(name,0,utf8,sizeof(utf8))) return -EILSEQ;
+            struct wr_key prospective={.parent=p,.name=utf8,.hive=p->hive};
             if(wr_key_policy(v->server,&prospective,2)) return -EACCES;
-            k=wr_add_key(v->server,p,name,p->hive);if(!k) return -ENOMEM;
+            k=wr_add_key(v->server,p,utf8,p->hive);if(!k) return -ENOMEM;
         }
         if(wr_key_policy(v->server,k,2)) return -EACCES;
         if(o->kind==NDP_OBJECT_VALUE) {
             uint8_t wide[NDP_DATA*2];const void *bytes=to->data;uint32_t n=to->bytes;
-            if(to->type==NDP_STRING) {
+            if(to->type==NDP_STRING || to->type==NDP_EXPAND_STRING || to->type==NDP_MULTI_STRING) {
                 size_t produced,required;
                 if(ciuki_ansi_to_utf16(ciuki_system_ansi_page(),to->data,n,wide,sizeof(wide),&produced,&required)!=CIUKI_ANSI_OK) return -EILSEQ;
                 bytes=wide;n=(uint32_t)produced;
             }
-            uint32_t r=wr_put(v->server,k,o->name,to->type,bytes,n);if(r) return r==8?-ENOMEM:-EIO;
+            char utf8[192];if(!ciuki_reg_name_convert(o->name,0,utf8,sizeof(utf8))) return -EILSEQ;
+            uint32_t r=wr_put(v->server,k,utf8,to->type,bytes,n);if(r) return r==8?-ENOMEM:-EIO;
         }
     } else if(k) {
         if(wr_key_policy(v->server,k,o->kind==NDP_OBJECT_VALUE?2:0x10000)) return -EACCES;
-        if(o->kind==NDP_OBJECT_VALUE) { uint32_t r=wr_remove_value(v->server,k,o->name);if(r && r!=2) return -EIO; }
+        if(o->kind==NDP_OBJECT_VALUE) {
+            char utf8[192];if(!ciuki_reg_name_convert(o->name,0,utf8,sizeof(utf8))) return -EILSEQ;
+            uint32_t r=wr_remove_value(v->server,k,utf8);if(r && r!=2) return -EIO;
+        }
         else {
             if(k->values) return -ENOTEMPTY;
             for(struct wr_key *c=v->server->keys;c;c=c->next) if(!c->deleted && c->parent==k) return -ENOTEMPTY;

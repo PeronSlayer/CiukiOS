@@ -1,5 +1,7 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
 #include "reg_effects.h"
+#include "../../../sdk/private/registry_names.h"
+#include "../../shared/unicode_upper.inc"
 #include <ciuki/sha256.h>
 #if __STDC_HOSTED__ || defined(__CIUKIOS__)
 #include <string.h>
@@ -10,9 +12,8 @@
 #endif
 static int zero(const void *p,size_t n)
 { const uint8_t *b=p;for(size_t i=0;i<n;i++) if(b[i]) return 0;return 1; }
-static unsigned lower(unsigned char c) { return c>='A' && c<='Z'?c+32u:c; }
 static int equal(const char *a,const char *b)
-{ while(*a && *b && lower((unsigned char)*a)==lower((unsigned char)*b)) { a++;b++; }return !*a && !*b; }
+{ return ciuki_reg_compare(a,1,b,1,0); }
 static int term(const char *s,size_t n) { for(size_t i=0;i<n;i++) if(!s[i]) return 1;return 0; }
 int ndp_reg_object_valid(const struct ndp_reg_object *o)
 {
@@ -20,7 +21,7 @@ int ndp_reg_object_valid(const struct ndp_reg_object *o)
            (o->root==NDP_HKCU?o->uid!=0:o->uid==0) &&
            (o->kind==NDP_OBJECT_KEY || o->kind==NDP_OBJECT_VALUE) &&
            term(o->key,sizeof(o->key)) && ndp_registry_path(o->key) &&
-           term(o->name,sizeof(o->name)) && (o->kind!=NDP_OBJECT_KEY || !o->name[0]);
+           ciuki_reg_ansi_name(o->name,sizeof(o->name)) && (o->kind!=NDP_OBJECT_KEY || !o->name[0]);
 }
 int ndp_reg_object_equal(const struct ndp_reg_object *a,const struct ndp_reg_object *b)
 { return a->root==b->root && a->uid==b->uid && a->kind==b->kind && equal(a->key,b->key) && equal(a->name,b->name); }
@@ -38,8 +39,7 @@ int ndp_reg_state_valid(const struct ndp_reg_object *o,const struct ndp_reg_stat
     if(!o || !s || s->present>1 || s->bytes>NDP_DATA) return 0;
     if(!s->present) return zero(s,sizeof(*s));
     if(o->kind==NDP_OBJECT_KEY) return !s->type && !s->bytes && zero(s->data,sizeof(s->data));
-    return (s->type==NDP_STRING && s->bytes && !s->data[s->bytes-1]) ||
-           s->type==NDP_BINARY || (s->type==NDP_DWORD && s->bytes==4);
+    return ndp_data_valid(s->type,s->data,s->bytes);
 }
 int ndp_reg_state_equal(const struct ndp_reg_state *a,const struct ndp_reg_state *b)
 {
@@ -83,12 +83,8 @@ int ndp_reg_bind(struct ndp_manifest *m,const struct ndp_reg_ledger *l)
                 if(ndp_reg_object_equal(&o,claim)) declared=1;
                 /* Missing parents are effects of creating the declared key or
                  * value, not authority to claim an unrelated sibling. */
-                size_t n=strlen(claim->key);
                 if(claim->kind==NDP_OBJECT_KEY && claim->root==o.root && claim->uid==o.uid &&
-                   strlen(o.key)>=n && (!o.key[n] || o.key[n]=='\\')) {
-                    char prefix[128];memcpy(prefix,o.key,n);prefix[n]=0;
-                    if(equal(prefix,claim->key)) declared=1;
-                }
+                   ciuki_reg_compare(o.key,1,claim->key,1,1)) declared=1;
             }
         }
         if(!declared) return -EINVAL;
@@ -133,9 +129,7 @@ static int erase(struct ndp_reg_plan *p,struct ndp_reg_change *c)
 static int below(const struct ndp_reg_object *o,const struct ndp_reg_object *root)
 {
     if(o->root!=root->root || o->uid!=root->uid) return 0;
-    const char *a=o->key,*b=root->key;
-    while(*b && *a && lower((unsigned char)*a)==lower((unsigned char)*b)) { a++;b++; }
-    return !*b && (!*a || *a=='\\');
+    return ciuki_reg_compare(o->key,1,root->key,1,1);
 }
 static unsigned depth(const struct ndp_reg_object *o)
 { unsigned n=1;for(const char *s=o->key;*s;s++) if(*s=='\\') n++;return n; }
@@ -204,6 +198,36 @@ static void sort_changes(struct ndp_reg_plan *p)
         p->changes[j]=c;
     }
 }
+/* MULTI_SZ data comparison follows the existing NT simple-uppercase seam,
+ * not the registry namespace's full (potentially expanding) name folding. */
+static int multi_equal(const uint8_t *a,const uint8_t *b)
+{
+    while(*a && *b) {
+        uint16_t x=*a<128?*a:ciuki_ansi_1252[*a-128],y=*b<128?*b:ciuki_ansi_1252[*b-128];
+        if(cu_unicode_upper(x)!=cu_unicode_upper(y)) return 0;a++;b++;
+    }
+    return !*a && !*b;
+}
+static int append_multi(const struct ndp_reg_state *before,const struct ndp_parameter *value,
+                        uint8_t out[NDP_DATA],uint32_t *bytes)
+{
+    size_t end=0;memset(out,0,NDP_DATA);
+    if(before->present) {
+        if(before->type!=NDP_MULTI_STRING) return -EOPNOTSUPP;
+        memcpy(out,before->data,before->bytes);if(out[0]) end=before->bytes-1;
+    }
+    for(size_t at=0;value->data[at];) {
+        size_t n=strlen((const char *)value->data+at)+1;int found=0;
+        for(size_t i=0;i<end;i+=strlen((const char *)out+i)+1)
+            if(multi_equal(out+i,value->data+at)) { found=1;break; }
+        if(!found) {
+            if(n+1>NDP_DATA-end) return -E2BIG;
+            memcpy(out+end,value->data+at,n);end+=n;out[end]=0;
+        }
+        at+=n;
+    }
+    *bytes=(uint32_t)(end?end+1:2);return 0;
+}
 static int apply_effect(const struct ndp_reg_io *io,struct ndp_reg_plan *p,const struct ndp_reg_ledger *old,const struct ndp_reg_effect *e)
 {
     struct ndp_reg_object o;int identity=ndp_reg_identity(e,p->owned.uid,&o);if(identity) return identity;
@@ -233,6 +257,11 @@ static int apply_effect(const struct ndp_reg_io *io,struct ndp_reg_plan *p,const
     if((e->flags&NDP_REG_NOCLOBBER) && present && !retired) return 0;
     if((e->flags&NDP_REG_OVERWRITE) && !present) return 0;
     if(c->after.present && !zero(c->after.owner,32) && memcmp(c->after.owner,p->owned.owner,32)) return -EBUSY;
+    uint8_t combined[NDP_DATA];uint32_t combined_bytes=0;
+    if((e->flags&NDP_REG_APPEND) && !(retired && (e->flags&NDP_REG_NOCLOBBER))) {
+        if(!e->value.data[0]) return 0;
+        int result=append_multi(&c->after,&e->value,combined,&combined_bytes);if(result) return result;
+    }
     if(!owned) {
         if(p->owned.count==NDP_REG_RECORDS) return -E2BIG;
         owned=&p->owned.records[p->owned.count++];memset(owned,0,sizeof(*owned));
@@ -241,7 +270,8 @@ static int apply_effect(const struct ndp_reg_io *io,struct ndp_reg_plan *p,const
     if(retired && (e->flags&NDP_REG_NOCLOBBER)) c->after=c->before;
     else { memset(&c->after,0,sizeof(c->after));c->after.present=1;
     if(e->operation==NDP_REG_SET) {
-        c->after.type=e->value.type;c->after.bytes=e->value.bytes;memcpy(c->after.data,e->value.data,e->value.bytes);
+        c->after.type=e->value.type;c->after.bytes=combined_bytes?combined_bytes:e->value.bytes;
+        memcpy(c->after.data,combined_bytes?combined:e->value.data,c->after.bytes);
     } }
     memcpy(c->after.owner,p->owned.owner,32);owned->after=c->after;return 0;
 }

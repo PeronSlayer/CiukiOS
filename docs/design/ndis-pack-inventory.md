@@ -165,3 +165,11 @@ including bound ownership, exact participant flushes, durable COMMIT and startup
 recovery. The earlier dry-run table is unchanged historical evidence; no new
 original input was inventoried or executed. Unicode/INF limits, destination
 files/services/helpers, Win9x/LE, 3Com decoding and runtime qualification remain.
+
+The registry-identity continuation extends the parsed global subset with ACP
+names compared through the live registry's Unicode fold, NONE/EXPAND_SZ/MULTI_SZ
+types and bounded MULTI_SZ append. It retains the existing private parameter
+and effect bounds. No original package has been re-previewed or executed by
+this continuation; the historical refusal table above is unchanged evidence.
+Remaining INF flags/capacities, named files/services/helpers, Win9x/LE and the
+three original 3Com structural positions still need implementation.

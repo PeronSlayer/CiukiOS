@@ -319,11 +319,20 @@ static int parameter_value(struct parser *p,struct ndp_parameter *item,char **v,
         if(n!=5 || ndi_number(v[4],*v[4]=='-',&parsed)) return fail(p,_("Invalid DWORD parameter."));
         uint32_t value=(uint32_t)parsed;
         item->type=NDP_DWORD; item->bytes=4; for(unsigned i=0;i<4;i++) item->data[i]=(uint8_t)(value>>(8*i));
-    } else if(flags==1) {
-        item->type=NDP_BINARY; if(n<5 || (unsigned)(n-4)>NDP_DATA) return fail(p,_("Invalid binary parameter length."));
+    } else if(flags==1 || flags==0x20001) {
+        item->type=flags==1?NDP_BINARY:NDP_NONE; if(n<4 || (unsigned)(n-4)>NDP_DATA) return fail(p,_("Invalid binary parameter length."));
         item->bytes=(unsigned)(n-4); for(unsigned i=0;i<item->bytes;i++) if(hexbyte(v[i+4],&item->data[i])) return fail(p,_("Invalid binary parameter."));
+    } else if(flags==0x10000) {
+        item->type=NDP_MULTI_STRING;size_t at=0;
+        for(int i=4;i<n;i++) {
+            size_t len=strlen(v[i]);
+            if(!len) { if(n==5) break;return fail(p,_("Empty interior multi-string parameter.")); }
+            if(len+2>sizeof(item->data)-at) return fail(p,_("Multi-string parameter too long."));
+            memcpy(item->data+at,v[i],len+1);at+=len+1;
+        }
+        item->data[at++]=0;if(at==1) item->data[at++]=0;item->bytes=(uint32_t)at;
     } else {
-        item->type=NDP_STRING; const char *s=n==4?"":v[4]; if(n>5 || copy((char *)item->data,sizeof(item->data),s)) return fail(p,_("Invalid string parameter.")); item->bytes=(uint32_t)strlen(s)+1;
+        item->type=flags==0x20000?NDP_EXPAND_STRING:NDP_STRING; const char *s=n==4?"":v[4]; if(n>5 || copy((char *)item->data,sizeof(item->data),s)) return fail(p,_("Invalid string parameter.")); item->bytes=(uint32_t)strlen(s)+1;
     }
     return 0;
 }
@@ -332,13 +341,14 @@ static int global_addreg(struct parser *p,struct document *d,const char *section
     uint32_t flags=0,root=global_root(v[0]);struct ndp_parameter item={0};
     if(!root || n<4 || number(v[3],&flags) || copy(item.key,sizeof(item.key),v[1]) ||
        copy(item.name,sizeof(item.name),v[2])) return fail(p,_("Invalid global registry root, flags or path."));
-    unsigned op=NDP_REG_SET,options=flags&(NDP_REG_NOCLOBBER|NDP_REG_OVERWRITE);
-    flags&=~(NDP_REG_NOCLOBBER|NDP_REG_OVERWRITE);
+    unsigned op=NDP_REG_SET,options=flags&(NDP_REG_NOCLOBBER|NDP_REG_APPEND|NDP_REG_OVERWRITE);
+    flags&=~(NDP_REG_NOCLOBBER|NDP_REG_APPEND|NDP_REG_OVERWRITE);
     if(flags==4 || flags==16) {
         if(n!=4 || options) return fail(p,_("Unsupported global AddReg key or deletion operation."));
         op=flags==4?NDP_REG_DELETE:NDP_REG_KEY;
     } else {
-        if(flags!=0 && flags!=1 && flags!=0x10001) return fail(p,_("Unsupported global AddReg type or operation."));
+        if(flags!=0 && flags!=1 && flags!=0x10001 && flags!=0x10000 && flags!=0x20000 && flags!=0x20001)
+            return fail(p,_("Unsupported global AddReg type or operation."));
         if(parameter_value(p,&item,v,n,flags)) return -EINVAL;
     }
     return declared_effect(p,d,section,row,root,op,options,&item);
@@ -357,6 +367,7 @@ static int parameter(struct parser *p,const char *view,char **v,int n)
     struct ndp_parameter item; memset(&item,0,sizeof(item));
     if(snprintf(item.key,sizeof(item.key),"%s%s",view,v[1])>=(int)sizeof(item.key) || copy(item.name,sizeof(item.name),v[2])) return fail(p,_("Registry key too long."));
     if(parameter_value(p,&item,v,n,flags)) return -EINVAL;
+    if(!item.bytes) return fail(p,_("Empty private registry parameter."));
     for(unsigned i=0;i<m->parameter_count;i++) if(equal(m->parameters[i].key,item.key) && equal(m->parameters[i].name,item.name)) { m->parameters[i]=item; return 0; }
     if(m->parameter_count==NDP_PARAMS) return fail(p,_("Too many registry parameters."));
     m->parameters[m->parameter_count++]=item; return 0;

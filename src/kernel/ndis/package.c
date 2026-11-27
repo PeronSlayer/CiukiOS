@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
 #include "package.h"
 #include "reg_effects.h"
+#include "../../../sdk/private/registry_names.h"
 #include "../include/ciuki/sha256.h"
 #if __STDC_HOSTED__ || defined(__CIUKIOS__)
 #include <string.h>
@@ -81,7 +82,7 @@ int ndp_registry_path(const char *s)
         unsigned char c=(unsigned char)*s;
         if(c=='\\') { if(!component) return 0; component=0; }
         else {
-            if(c<32 || c>=127 || c=='/' || c==':' || c=='*' || c=='?' ||
+            if(c<32 || c==127 || c=='/' || c==':' || c=='*' || c=='?' ||
                (c=='.' && !component && (!s[1] || s[1]=='.' || s[1]=='\\'))) return 0;
             component++;
         }
@@ -92,22 +93,19 @@ int ndp_effect_valid(const struct ndp_reg_effect *e)
 {
     if(!e || e->root<NDP_HKLM || e->root>NDP_HKCR ||
        e->operation<NDP_REG_SET || e->operation>NDP_REG_KEY ||
-       (e->flags&~(NDP_REG_NOCLOBBER|NDP_REG_OVERWRITE)) ||
-       e->flags==(NDP_REG_NOCLOBBER|NDP_REG_OVERWRITE) ||
+       (e->flags&~(NDP_REG_NOCLOBBER|NDP_REG_APPEND|NDP_REG_OVERWRITE)) ||
+       (e->flags&(NDP_REG_NOCLOBBER|NDP_REG_OVERWRITE))==(NDP_REG_NOCLOBBER|NDP_REG_OVERWRITE) ||
        !terminated(e->value.key,sizeof(e->value.key)) || !ndp_registry_path(e->value.key) ||
        !terminated(e->value.name,sizeof(e->value.name)) ||
        !terminated(e->inf,sizeof(e->inf)) || !ndp_component(e->inf) ||
        !terminated(e->section,sizeof(e->section)) || !e->section[0] || !e->line) return 0;
-    /* Until the broker's Windows name-folding seam is bound, keep global
-     * identities ASCII. Never treat two non-ASCII aliases as separate owners. */
-    for(const unsigned char *p=(const unsigned char *)e->value.name;*p;p++) if(*p<32 || *p>=127) return 0;
+    if(!ciuki_reg_ansi_name(e->value.name,sizeof(e->value.name))) return 0;
     if(e->operation!=NDP_REG_SET)
         return !e->flags && !e->value.type && !e->value.bytes &&
                (e->operation==NDP_REG_DELETE || !e->value.name[0]);
     const struct ndp_parameter *p=&e->value;
-    return p->bytes<=NDP_DATA &&
-           ((p->type==NDP_STRING && p->bytes && !p->data[p->bytes-1]) ||
-            (p->type==NDP_BINARY) || (p->type==NDP_DWORD && p->bytes==4));
+    if((e->flags&NDP_REG_APPEND) && p->type!=NDP_MULTI_STRING) return 0;
+    return ndp_data_valid(p->type,p->data,p->bytes);
 }
 static void manifest_hash(const struct ndp_manifest *m,uint8_t hash[32])
 {

@@ -721,3 +721,45 @@ The joined fixture supplies fixed account/profile and hardware adapters and
 invokes the broker/transport synchronously; it does not execute native service
 startup, original miniport code or a physical-sector power-loss simulation.
 The existing three-hive/cross-administrator participant tests remain separate.
+
+## Round 9 continuation: registry identity and typed data
+
+Research compared the owner's read-only Resource Kit Appendix C,
+`wrkappc_6.htm` Add Registry/Delete Registry, with Microsoft's
+[AddReg](https://learn.microsoft.com/en-us/windows-hardware/drivers/install/inf-addreg-directive),
+[registry value types](https://learn.microsoft.com/en-us/windows/win32/sysinfo/registry-value-types)
+and [registry structure](https://learn.microsoft.com/en-us/windows/win32/sysinfo/structure-of-the-registry).
+Registry keys are case insensitive; MULTI_SZ has a final empty-string sentinel,
+and EXPAND_SZ stores its environment references without expanding them.
+The original Windows 98 DDK download was retried but remains unavailable.
+Retained NT INF flags therefore describe the current NT importer, not verified
+Windows 98 flag behavior.
+
+Repository comparison found that the planner's ASCII comparison disagrees with
+the live broker's existing Unicode 16 full folding. Share that exact folding
+mechanism across both, preserving the existing broker namespace. The
+[Unicode mapping](https://www.unicode.org/Public/16.0.0/ucd/CaseFolding.txt)
+permits expanding folds; prefix comparisons must respect complete components,
+rather than assume equal byte lengths. This is consistency with the current
+CiukiOS registry, not a claim that its Unicode 16 folding table is identical to
+Windows 98's NLS tables. Keep NDP v1/v2's exact ACP encoding and extents; convert
+names losslessly at the UTF-8 broker boundary. Non-ACP INF text and over-capacity
+effects continue to refuse. Ordinary Unicode writes must relinquish a claim
+through aliases even when the native spelling cannot be encoded in the ACP.
+
+Extend global declarations and before-images to NONE, EXPAND_SZ and MULTI_SZ,
+with bounded validation and exact type/bytes preserved through the existing
+checkpoint, ownership and hive transaction. Private NDIS configuration retains
+its separately supported types until its runtime consumer implements more.
+AddReg APPEND is valid only for MULTI_SZ. Compare entries case insensitively
+without multi-character expansion, using the existing NT counted-string simple
+uppercase table; preserve existing order and skip duplicates. Microsoft's
+AddReg reference and Wine's upstream
+[SetupAPI implementation](https://raw.githubusercontent.com/wine-mirror/wine/master/dlls/setupapi/install.c)
+agree that append operates on a multi-string and refuses a different existing
+type. This is a behavior comparison; no Wine implementation is copied. The
+entire resulting value must fit the existing bound before any mutation, and
+removal restores its exact typed before-image rather than deleting foreign
+entries from a shared value.
+No layout, memory ceiling, destination/service/helper authority or Win9x ABI
+is changed by these extensions.

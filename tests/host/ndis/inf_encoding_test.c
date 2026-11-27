@@ -10,7 +10,7 @@ static const char prefix[]=
     "[Version]\nSignature=\"$Windows NT$\"\nClass=Net\nProvider=\"Provider @ \200\"\nDriverVer=1,1\n"
     "[Manufacturer]\nProvider=Models,NTx86\n[Models.NTx86]\n\"Adapter @ \351\"=Card,PCI\\VEN_1234&DEV_5678\n"
     "[Card.NTx86]\nCopyFiles=@mini.sys\nAddReg=Values\n[Card.NTx86.Services]\nAddService=Model,2,Service\n"
-    "[Service]\nServiceType=1\nServiceBinary=%12%\\mini.sys\n[Values]\nHKLM,Software\\Encoding,Value,0,\"";
+    "[Service]\nServiceType=1\nServiceBinary=%12%\\mini.sys\n[Values]\nHKLM,Software\\Encod\351,Valu\377,0,\"";
 static const char suffix[]="\"\nHKR,,Private,0,%text%\n[Strings]\ntext=\"\200\223\350\"\n";
 static uint8_t raw[8192];static size_t raw_size;
 static int fetch(void *ctx,const char *name,uint8_t **out,size_t *n)
@@ -39,6 +39,8 @@ int main(void)
         encode(byte,form);assert(!dp_parse(p,"model.inf",&d,2,fetch,NULL,reason));
         assert(p->manifest.effect_count==1 && p->manifest.effects[0].value.bytes==2 &&
                p->manifest.effects[0].value.data[0]==byte && !p->manifest.effects[0].value.data[1]);
+        assert(!strcmp(p->manifest.effects[0].value.key,"Software\\Encod\351") &&
+               !strcmp(p->manifest.effects[0].value.name,"Valu\377"));
         assert(p->manifest.parameter_count==1 && p->manifest.parameters[0].bytes==4 &&
                !memcmp(p->manifest.parameters[0].data,"\200\223\350",4));
         assert(!strcmp(p->manifest.name,"Adapter @ \351") && !strcmp(p->manifest.provider,"Provider @ \200"));
@@ -54,7 +56,7 @@ int main(void)
     encode(128,1);raw[2]=raw[3]=0;assert(dp_parse(p,"model.inf",&d,2,fetch,NULL,reason) && strstr(reason,"NUL"));
     encode(128,0);memmove(raw+3,raw,raw_size);raw[0]=0xef;raw[1]=0xbb;raw[2]=0xbf;raw_size+=3;
     assert(dp_parse(p,"model.inf",&d,2,fetch,NULL,reason) && strstr(reason,"UTF-8"));
-    encode(128,0);uint8_t *key=(uint8_t *)strstr((char *)raw,"Software\\Encoding");assert(key);*key=0xe9;
+    encode(128,0);raw[raw_size]=0;uint8_t *key=(uint8_t *)strstr((char *)raw,"Software\\Encod");assert(key);*key=0x7f;
     assert(dp_parse(p,"model.inf",&d,2,fetch,NULL,reason) && strstr(reason,"global registry"));
-    free(p);puts("PASS INF encodings: all 128 high bytes x 5 forms, shared substitutions, exact labels, malformed/unrepresentable/UTF-8/name refusals");
+    free(p);puts("PASS INF encodings: all 128 high bytes x 5 forms, ACP names, shared substitutions, exact labels, malformed/unrepresentable/UTF-8/control-name refusals");
 }

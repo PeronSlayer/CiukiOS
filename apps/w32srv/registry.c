@@ -5,23 +5,14 @@
 #include "../desktop/session_profile.h"
 #include <stdlib.h>
 #include <string.h>
-#include "../../sdk/libreg/casefold.h"
+#include "../../sdk/private/registry_names.h"
 #include "console_impl.h"
 static int driver_disown(struct wr_server *,struct wr_key *,const char *,int);
 static void changed(struct wr_server *s) { if(s->mutation!=UINT64_MAX) s->mutation++; }
 
 static uint32_t scalar(const char **p)
 {
-    const unsigned char *s = (const unsigned char *)*p;
-    uint32_t c = *s++, min; unsigned n;
-    if (c < 128) { *p = (const char *)s; return c; }
-    if (c >= 0xc2 && c <= 0xdf) { c &= 31; n = 1; min = 128; }
-    else if (c >= 0xe0 && c <= 0xef) { c &= 15; n = 2; min = 2048; }
-    else if (c >= 0xf0 && c <= 0xf4) { c &= 7; n = 3; min = 65536; }
-    else return UINT32_MAX;
-    while (n--) { if ((*s & 192) != 128) return UINT32_MAX; c = (c << 6) | (*s++ & 63); }
-    if (c < min || c > 0x10ffff || (c >= 0xd800 && c <= 0xdfff)) return UINT32_MAX;
-    *p = (const char *)s; return c;
+    return ciuki_reg_scalar(p,0);
 }
 int wr_name(const char *s)
 {
@@ -30,25 +21,9 @@ int wr_name(const char *s)
     while (*s) if (scalar(&s) == UINT32_MAX || ++count > 255) return 0;
     return 1;
 }
-struct cursor { const char *s; uint32_t pending[3]; unsigned at; };
-static uint32_t fold(struct cursor *f)
-{
-    if (f->at < 3 && f->pending[f->at]) return f->pending[f->at++];
-    if (!*f->s) return 0;
-    uint32_t c = scalar(&f->s);
-    if (c == UINT32_MAX) { f->s = ""; return c; }
-    size_t lo = 0, hi = sizeof(folds) / sizeof(*folds);
-    while (lo < hi) { size_t m = (lo + hi) / 2; if (folds[m].from < c) lo = m + 1; else hi = m; }
-    memset(f->pending, 0, sizeof(f->pending)); f->at = 1;
-    if (lo < sizeof(folds) / sizeof(*folds) && folds[lo].from == c) {
-        memcpy(f->pending, folds[lo].to, sizeof(f->pending)); return f->pending[0];
-    }
-    return c;
-}
 int wr_equal(const char *a, const char *b)
 {
-    struct cursor x = {.s = a}, y = {.s = b};
-    for (;;) { uint32_t c = fold(&x), d = fold(&y); if (c != d || c == UINT32_MAX) return 0; if (!c) return 1; }
+    return ciuki_reg_compare(a,0,b,0,0);
 }
 uint32_t wr_crc(const void *v, size_t n)
 {
