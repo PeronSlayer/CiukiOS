@@ -27,6 +27,7 @@
 #include <ciuki/uaddr.h>
 #include "src/kernel/drivers/video/linuxdrm/adapter.h"
 #include "src/kernel/drivers/video/linuxdrm/kernel.h"
+#include "src/kernel/drivers/video/historical/dma_pool.h"
 
 #define CHECK(c) do { if (!(c)) { fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #c); exit(1); } } while (0)
 
@@ -37,7 +38,11 @@
 #define ISA_BASE 0x00100000u
 #define ISA_PAGES 32u
 #define HIGH_PAGE 0x40000000u
-static unsigned char pool[POOL_PAGES * 4096], isa[ISA_PAGES * 4096], high[4096];
+/* The real direct map preserves 64 KiB bus/CPU alignment for the historical
+ * pool's subruns too. Model that property, not a linker-chosen byte address. */
+_Alignas(65536) static unsigned char pool[POOL_PAGES * 4096];
+_Alignas(65536) static unsigned char isa[ISA_PAGES * 4096];
+_Alignas(4096) static unsigned char high[4096];
 static bool used[POOL_PAGES], isa_used[ISA_PAGES], high_used;
 static unsigned frees, owned_frees, claims_dma, releases_dma, pins, unpins, irq_depth;
 static int pin_error, unpin_error, alias_refuse, high_next, contig_fail, init_error, inits;
@@ -384,6 +389,33 @@ int main(void)
     p->free(p->ctx, small); p->free(p->ctx, edge); p->free(p->ctx, large); p->free(p->ctx, NULL);
     linuxdrm_kernel_get_stats(&st);
     CHECK(!st.heap_blocks && !st.page_blocks && st.bad_frees == 1 && st.alloc_refused == 2 && !heap_live);
+    /* Historical storage uses the ACTUAL kernel page/heap service. Offset
+     * its run by a page so page alignment cannot hide the 64 KiB problem. */
+    {
+        struct gpuhist_dma_pool historical = {0};
+        uint32_t guard_bus, aligned_bus = 0;
+        void *guard = p->dma_alloc_run(p->ctx, 1, UINT32_MAX, &guard_bus);
+        CHECK(guard && !gpuhist_dma_pool_bind(&historical, 256u * 1024u));
+        void *aligned = gpuhist_dma_pool_alloc(&historical, 65536, 65536, true, &aligned_bus);
+        void *shm = gpuhist_dma_pool_alloc(&historical, 8192, 4096, false, NULL);
+        CHECK(aligned && shm && !(aligned_bus & 65535u) && !((uintptr_t)aligned & 65535u) &&
+              aligned == ldk_test_p2v(aligned_bus) && !((uintptr_t)shm & 4095u));
+        linuxdrm_kernel_get_stats(&st);
+        CHECK(pins == 2 && claims_dma == 32 && pool_used() == 32 && st.page_blocks == 1);
+        CHECK(!gpuhist_dma_pool_publish(&historical, aligned, aligned_bus, 65536));
+        memset(aligned, 0x36, 65536);
+        unsigned held = pool_used();
+        gpuhist_dma_pool_free(&historical, aligned, 4096, true);
+        CHECK(pool_used() == held && !unpins && historical.count == 2 && historical.bad_frees == 1);
+        CHECK(gpuhist_dma_pool_unbind(&historical) == -EBUSY);
+        gpuhist_dma_pool_free(&historical, aligned, 65536, true);
+        gpuhist_dma_pool_free(&historical, shm, 8192, false);
+        CHECK(!gpuhist_dma_pool_unbind(&historical) && unpins == 1 && pool_used() == 1);
+        p->dma_free_run(p->ctx, guard, guard_bus, 1);
+        CHECK(!pool_used() && !heap_live && unpins == 2 && owned_frees == 32);
+        printf("Historical DMA pool on actual LinuxDRM kernel service: MM_DMA/pins, 64 KiB aligned subrun, "
+               "heap/SAREA alignment, publication and exact raw-run retirement PASS\n");
+    }
     /* DMA runs: contiguous, zeroed, MM_DMA, pinned, on the run list. */
     reset();
     uint32_t bus = 0;

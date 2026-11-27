@@ -1787,3 +1787,64 @@ its supported drawing mask contains rectangles/lines, and `sis_check_state`
 explicitly refuses `DFXL_FILLTRIANGLE`. This is not a recovered SiS315 Mesa
 3D renderer or a source for a 3D vertex/state grammar. No DirectFB source
 was vendored, and no 2D primitive was substituted for the requested 3D path.
+
+## Round 13 continuation: shared pinned DMA storage
+
+Research before implementation: the [Linux DMA guide](https://docs.kernel.org/6.1/core-api/dma-api-howto.html)
+distinguishes CPU pointers from DMA bus addresses, requires contiguous DMA
+storage to remain alive until completion, and requires store ordering even
+for coherent allocations. The existing kernel implementation of that contract
+is `linuxdrm/kernel.c:ldk_dma_alloc_run`: contiguous direct-map write-back
+pages, the MM_DMA charge and an mm_pin token, with retention when unpin or
+cache-type restoration fails. Reuse this service; do not introduce another
+PMM/DMA allocator for the historical module. Its page alignment alone does
+not satisfy the original ViRGE module's 64 KiB CPU AND bus alignment.
+
+Add a private, reservation-serialized historical pool over that same
+`linuxdrm_platform`. Track each raw allocation before exposing an aligned
+subextent. For DMA, reserve enough whole pages to align the bus subextent,
+check that its corresponding CPU pointer has the same alignment, retain the
+original bus/base/page count, and return that original tuple at retirement.
+For SHM/staging/snapshots, align within the shared heap allocation. Account
+for requested raw storage, alignment slack and tracking against the caller's
+explicit budget; the lower heap's own headers/page rounding remain charged
+by its existing allocator. This adds no physical-memory limit or default
+budget.
+
+Publication accepts only the start of a live DMA allocation, its exact bus
+address, and a nonempty bounded prefix; it performs an x86 coherent-memory
+store fence without SIMD. Reject heap, stale, foreign, interior and oversized
+requests. A mismatched free retains its record and storage. Unbind refuses
+while any record survives; it never frees live storage as a shortcut. The
+DRI1 core still supplies the idle/revoke-before-free proof, including on
+generation loss. The adapter neither acquires nor releases display/PCI/MMIO
+ownership, and never makes a physical 3D provider eligible. Its kernel bind
+uses `linuxdrm_kernel_platform()`; one host gate runs the actual DRI1 core
+through the adapter over a modeled lower page service. The existing kernel
+platform fixture additionally runs the pool through the actual shared
+allocator and pin accounting over its PMM/ledger model. Physical
+owner/full D5/SAREA/client transport/2D restoration remain required.
+
+Subsequent source checks for the remaining families: Intel's readable
+[290618-002 datasheet](https://old.vgamuseum.info/images/stories/doc/intel/i740.pdf),
+section 3 (PDF page 27), explicitly places the register/instruction interface
+outside its scope; sections 4.1–4.2 describe the pipeline/FIFOs and require
+textures in AGP memory, without the triangle/state packet bitfields. This
+does not supply the missing 290617 programming grammar. The [Intel DRI
+record](https://dri.freedesktop.org/wiki/Intel/) still excludes i740; the
+[SiS record](https://dri.freedesktop.org/wiki/SiS/) still excludes 315/Xabre.
+The original [DirectFB SiS315 register header](https://github.com/DirectFB/directfb/blob/e97c8d40ae10585ad10cb55800efcd2ea13fbdf8/gfxdrivers/sis315/sis315_regs.h)
+(blob `25ff40d013601ab19aced9840115b889e1c242b1`, inspected lines 1–185)
+contains the enum `SIS315_2D_CMD_3D_FUNCTION = 0x08`, but only 2D register,
+line/blit and queue layouts. An enum name alone supplies no 3D vertex/state
+encoding and does not authorize substituting SiS300's packets.
+
+The Utah [architecture](https://utah-glx.sourceforge.net/docs/overview.txt)
+continues to require the matching Mesa 3.2 core, hardware driver and GLX
+infrastructure together. The [nv-works listing](https://sourceforge.net/projects/utah-glx/files/Utah-GLX/snapshot%20of%20nv-works/)
+is available; actual Debian and SourceForge archive GETs still fail DNS in
+the sandbox. GitHub repository search returns the previously inspected PLD
+package metadata; exact code searches for `servGL/hwglx/nv`, Riva with
+`GLXProcs`, and the nvworks archive filename return no result. Neither a
+payload SHA-256 nor a per-file licence audit is newly established. These
+checks do not establish that recoverable source is absent elsewhere.

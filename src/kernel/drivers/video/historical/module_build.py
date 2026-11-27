@@ -29,6 +29,7 @@ def includes(view):
 def shared_sources(view):
     return [*[view / name for name in ('dri.c', 'xf86dri.c', 'drimodule.c')],
             HERE / 'dri_frontend.c', HERE / 'dri_backend.c',
+            HERE / 'dma_pool.c',
             HERE.parent / 'drm/dri1_dma.c', HERE.parent / 'drm/dri1_server.c']
 
 

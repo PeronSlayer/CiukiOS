@@ -1449,7 +1449,8 @@ def main(argv: list[str] | None = None) -> int:
         ((kernel_undefined(objs) - kernel_defined_symbols(objs)) & xddx_recipe["server_globals"](server_objects))
     if server_keep:
         server_obj = xddx_recipe["link_server"](run, server_objects, sorted(server_keep), OBJ / "xddx_server.o",
-            allowed=xddx_recipe["ALLOWED_UNDEFINED"] | {"dri1_queue_seen", "dri1_queue_sleep"})
+            allowed=xddx_recipe["ALLOWED_UNDEFINED"] | {"dri1_queue_seen", "dri1_queue_sleep",
+                                                      "linuxdrm_kernel_platform"})
         objs.append(server_obj)
         print(f"[build-kernel] xddx: one X server, {len(kmod['libraries'].get('xserver', []))} names exported to the "
               f"modules, {len(server_keep)} kept global, text/data/bss "

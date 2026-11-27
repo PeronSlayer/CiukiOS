@@ -258,7 +258,12 @@ class I740Ddx(unittest.TestCase):
         symbols = quiet(['llvm-nm', bundle]).stdout.splitlines()
         for name in ('xddx_open', 'xf86Screens', 'vgaHWInit', '__adddf3'):
             self.assertEqual(sum(line.split()[-1] == name for line in symbols), 1, name)
-        baseline = XDDX['link_ports'](quiet, server, all_ports[1:], out / 'baseline.o')
+        # This no-i740 baseline retains the whole historical server too.
+        # Its pool binds to the kernel's ONE existing LinuxDRM page service;
+        # permit exactly the same kernel import as the production server
+        # link, rather than supplying a fake platform or broad prefix rule.
+        baseline = XDDX['link_ports'](quiet, server, all_ports[1:], out / 'baseline.o',
+            allowed=XDDX['ALLOWED_UNDEFINED'] | {'linuxdrm_kernel_platform'})
         owned_bundle = out / 'all-with-owner.o'
         quiet(['ld.lld', '-m', 'elf_i386', '-r', bundle, *glue, '-o', owned_bundle])
         run(['llvm-size', *glue, *objects, port, integrated, baseline, bundle, owned_bundle])

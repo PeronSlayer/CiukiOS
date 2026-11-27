@@ -48,6 +48,7 @@ class HistoricalGPU(unittest.TestCase):
                 symbols |= strong
             self.assertIn('gpuhist_DRICreateContext', symbols)
             self.assertIn('dri1_dma_open', symbols)
+            self.assertIn('gpuhist_dma_pool_alloc', symbols)
             prebuilt = {}
             for family in ('s3v', 'trident'):
                 obj = recipe['build'](out / family, kernel['CFLAGS'], family=family)
@@ -72,7 +73,8 @@ class HistoricalGPU(unittest.TestCase):
             self.assertEqual(len(result['modules']), 2)
             xddx = runpy.run_path(str(ROOT / 'src/kernel/drivers/video/xddx/build.py'))
             xddx['link_server'](kernel['run'], shared, result['libraries']['xserver'], out / 'server.o',
-                allowed=xddx['ALLOWED_UNDEFINED'] | {'dri1_queue_seen', 'dri1_queue_sleep'})
+                allowed=xddx['ALLOWED_UNDEFINED'] | {'dri1_queue_seen', 'dri1_queue_sleep',
+                                                    'linuxdrm_kernel_platform'})
             # Run the actual C module loader as well as the packager; no
             # execution of module/i386 code and no sanitizer override here.
             fixture = runpy.run_path(str(ROOT / 'tests/host/test_kmod_built_modules.py'))
@@ -86,6 +88,43 @@ class HistoricalGPU(unittest.TestCase):
             subprocess.run([str(binary), str(out)], check=True, timeout=60)
             print('Historical K2: actual S3/TRIDENT CKM packaging, versioned imports, '
                   'one shared server/core, nm no duplicates, i686/no-FPU PASS', flush=True)
+
+    def test_shared_dma_pool(self):
+        """Real DRI1 storage/rollback over the shared page-service seam.
+
+        The lower allocator and hardware owner are models; the pool, core,
+        retirement and target objects are the production implementation.
+        """
+        parent = ROOT / 'build/host'
+        parent.mkdir(parents=True, exist_ok=True)
+        historical = ROOT / 'src/kernel/drivers/video/historical'
+        sources = [historical / 'dma_pool.c', historical.parent / 'drm/dri1_dma.c',
+                   historical.parent / 'drm/dri1_irq.c']
+        kernel = runpy.run_path(str(ROOT / 'scripts/build_kernel.py'))
+        with tempfile.TemporaryDirectory(prefix='gpuhist-dma-pool-', dir=parent) as temp:
+            out = Path(temp)
+            flags = ['-std=c17', '-O1', '-g', '-Wall', '-Wextra', '-Werror',
+                     '-fsanitize=address,undefined', '-fno-sanitize-recover=all',
+                     '-fno-omit-frame-pointer', '-I', str(ROOT / 'src/kernel/include')]
+            binary = out / 'pool'
+            subprocess.run(['clang', *flags, *map(str, sources),
+                            str(ROOT / 'tests/host/gpuhist_dma_pool_test.c'), '-o', str(binary)], check=True)
+            subprocess.run([str(binary)], check=True, timeout=60)
+            obj = out / 'pool.o'
+            subprocess.run(['clang', *kernel['CFLAGS'],
+                            '-I', str(historical.parent / 'xddx/include/libc'),
+                            '-I', str(ROOT / 'src/kernel/include'),
+                            '-c', str(sources[0]), '-o', str(obj)], check=True)
+            assembly = subprocess.check_output(['objdump', '-d', '--no-show-raw-insn', str(obj)], text=True)
+            self.assertEqual(kernel['audit_disassembly'](assembly, {}), [])
+            self.assertIn('lock', assembly)  # the actual no-SIMD publication barrier
+            undefined = {line.split()[-1] for line in subprocess.check_output(
+                ['nm', '-u', str(obj)], text=True).splitlines() if line.split()}
+            self.assertLessEqual(undefined, {'linuxdrm_kernel_platform', 'memset',
+                                            '__stack_chk_guard', '__stack_chk_fail'})
+            self.assertIn('linuxdrm_kernel_platform', undefined)
+            print('Historical DMA pool: real core rollback/retention, aligned shared pinned runs, '
+                  'bounded publication, ASan/UBSan and i686/no-FPU PASS', flush=True)
 
     def test_trident_shared_submission(self):
         """Real context ownership and shared DMA core, modeled outer owner.
