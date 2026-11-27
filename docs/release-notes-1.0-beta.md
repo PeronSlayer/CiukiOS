@@ -1,9 +1,9 @@
 # CiukiOS 1.0.0 Beta 1 Release Notes
 
 - **Version:** 1.0.0-beta.1 — unreleased.
-- **Documentation updated:** 2026-11-25 (corrections only; the merged changes since the first notes are in the [changelog](https://github.com/PeronSlayer/CiukiOS/blob/main/CHANGELOG.md)).
+- **Documentation updated:** 2026-11-27 (installed beta build; the merged changes since the first notes are in the [changelog](https://github.com/PeronSlayer/CiukiOS/blob/main/CHANGELOG.md)).
 - **Release channel:** beta; three release tags share version `1.0.0-beta.1` (see below).
-- **Architecture:** i686 PCs with CMOV, BIOS/E820, VBE 2.0+ video, parallel ATA and PS/2 input; late-1990s and early-2000s desktops and laptops. Current acceptance requires at least 128 MiB RAM; VM packages use 512 MiB.
+- **Architecture:** i686 PCs with CMOV, BIOS/E820, VBE 2.0+ video, supported IDE/SATA storage and PS/2 input; late-1990s and early-2000s desktops and laptops. Current acceptance requires at least 128 MiB RAM; VM packages use 512 MiB.
 - **Media:** Base has a 512 MiB FAT32 disk image and Setup CD ISO; Games edition has a larger disk image; VM packages use Base.
 - **Qualification:** publication requires the release image to pass automated acceptance and the unattended self-test on the reference QEMU profile. Those results and the approved SHA-256 must be recorded at release time. These notes do not certify an image or completion of hardware qualification.
 
@@ -65,9 +65,9 @@ Setup installations create a named first administrator instead of CiukiUser and 
 
 ### Windows programs and installers
 
-The Win32 subsystem includes dialogs, controls, file and registry APIs, shell shortcuts, media playback and reused Wine 10.0 components. Installer wizard painting, window lifetime and focus are improved. Unresponsive programs and shutdown use bounded waits with End Task and Force choices.
+The Win32 subsystem includes dialogs, controls, file and registry APIs, shell shortcuts, media playback and reused Wine 10.0 components. Installer wizard painting, window lifetime and focus are improved. Shut Down, Restart and Log Off follow the Windows 98 end-session protocol: programs can refuse, and unresponsive windows offer End Task with the configured timeout and automatic-end-task policy.
 
-Supported Windows CD AutoPlay entries can start installers. A native bootstrap handles supported InstallShield 5 NE stubs without requiring the deferred Win16 subsystem. GDI paths and metafiles, serial communication and game-port joystick interfaces expand compatibility. The Wine component set now includes DirectPlay, oledlg and wininet; WinINet TLS is unavailable.
+Supported Windows CD AutoPlay entries can start installers. A native bootstrap handles supported InstallShield 5 NE stubs; other supported NE programs and installers use the implemented Win16 subsystem. GDI paths and metafiles, serial communication and game-port joystick interfaces expand compatibility. The Wine component set includes DirectPlay, oledlg and wininet; WinINet TLS is unavailable. Cross-process AttachThreadInput, DDEML and raw DDE transactions, saved right-to-left GDI layout, MIDI input and MIDI thru expand Windows application support. Installer fixes cover temporary paths, inherited pipe lifetimes, activation, painting, working directories and FAT alias searches.
 
 Win32 startup batches adjacent image pages that need the same protection,
 reducing loader work while retaining page permissions and DLL initialization
@@ -79,7 +79,7 @@ not by itself mark the drive faulty.
 
 ### OpenGL and graphics
 
-Software OpenGL supports the Quake III Arena demo's rendering path, including multitexturing, depth/stencil and full-screen presentation. Native SDK OpenGL and Win32 OpenGL share the rendering engine.
+Software OpenGL supports a Windows 3D demo rendering path, including multitexturing, depth/stencil and full-screen presentation. Native SDK OpenGL and Win32 OpenGL share the rendering engine.
 
 Software rendering is faster on Pentium III-class CPUs through runtime-selected
 SSE/MMX span routines, with a scalar fallback on CPUs without the required
@@ -87,7 +87,23 @@ features, producing the same images as the scalar renderer. CPU SIMD support doe
 accelerator was detected or enabled: hardware acceleration remains separately
 qualified, and unsupported states continue to use software rendering.
 
-A common 3D service provides guarded command validation, resource accounting and software fallback. Probe-gated backends cover S3 Savage, ATI Radeon R100/R200, ATI Mach64, Matrox G200/G400 and VMware SVGA3D. Admission depends on the adapter, mode and state. NVIDIA NV04–NV20 uses software rendering. Matrox's incomplete deeper mipmapping sends Quake III to software. Background qualification and VRAM-resident targets improve the Savage path; BIOS VBE mode setting and palette/state restoration improve full-screen transitions.
+Graphics drivers load as one kernel module per family for detected hardware,
+with Windows 98-style Disable per device in Device Manager. NVIDIA desktop
+2D uses X.Org nouveau with Linux 6.1.100 nouveau DRM/KMS; Intel i915 and VIA
+DRM/OpenChrome run in their own family modules. Mesa classic/Gallium provides
+hardware OpenGL on the supported families, including partial Radeon
+R300/R400, Intel gen3 and GeForce FX/6/7 paths. Voodoo Graphics/Voodoo2
+add-in boards provide Glide 2/3, fxMesa OpenGL and a secondary Direct3D
+adapter. Functional bring-up and supported states determine acceleration;
+real faults use containment and available fallback. The
+[per-ID support list](https://github.com/PeronSlayer/CiukiOS/blob/main/config/hardware-support.json)
+records the limits and evidence. Matrox cannot accelerate every tested texture/mipmap state. BIOS VBE and palette/state restoration improve full-screen transitions.
+
+Direct3D through Wine's wined3d is in the beta line. Programs can query
+Direct3D while DirectDraw surfaces, palettes and clippers remain alive; the
+bridge retains object identity and resource lifetime. Supported formats and
+capabilities remain limited to the actual provider; this does not establish
+universal Direct3D compatibility.
 
 The first-boot hardware-acceleration message reports the display driver's
 acceleration state for that boot. It is not a 3D accelerator qualification;
@@ -98,11 +114,22 @@ back to software rendering.
 
 lwIP provides TCP/IP, DHCP and DNS; NetSurf 3.11 provides a graphical browser with TLS 1.2 and JavaScript enabled through Duktape. New CSS support includes custom properties, modern colours, sRGB color-mix() and flexbox gaps; image reuse and layout scheduling reduce rendering work.
 
+Internet Options adds Internet Explorer-style automatic proxy configuration
+from an explicit PAC URL, optional automatic Dial-Up Networking through a
+saved connection, and persistent Temporary Internet Files for Work Offline.
+Offline misses do not dial; scheduled Web subscriptions are not implemented.
+
+Client for Microsoft Networks supports Windows NT domain validation, NETLOGON
+batch scripts and remembered drive mappings. Local logon remains available
+when validation fails unless policy requires network validation. Log Off
+clears network credentials. Live domain and modem qualification remains
+configuration-specific.
+
 Win32 IPX/SPX and DOS networking share the kernel IPX hub. A frame-type setting supports legacy LAN framing, and Wine DirectPlay provides TCP/IP and IPX providers and lobby support. Multi-guest LAN tests exist; their presence does not certify every game or physical network card.
 
 ### DOS games, sound and desktop
 
-The unified FreeDOS-based DOS kernel supplies XMS, EMS, upper memory, Sound Blaster/OPL emulation and a virtual network adapter. DOS games start full screen for graphics by default; Alt+Enter returns to a window, and screen choices are remembered per program. Mouse callbacks, IRQ timing, windowed presentation and full-screen audio paths are improved.
+The unified FreeDOS-based DOS kernel supplies XMS, EMS, upper memory, Sound Blaster/OPL emulation and a virtual network adapter. DOS games start full screen for graphics by default; Alt+Enter returns to a window, and screen choices are remembered per program. Mouse callbacks, IRQ timing, windowed presentation and full-screen audio paths are improved. Close-on-exit batch windows remain open at PAUSE and other key waits, then close after the command finishes; VESA discovery in a window retains firmware mode data without switching the display.
 
 DOS virtual-8086 extensions are enabled by default on CPUs that report VME.
 For a program that needs the older software path, open its Properties >
@@ -123,11 +150,11 @@ to use the new drive. Terminal `FDISK` follows the same restrictions, and
 `FORMAT d:` can format an eligible unmounted fixed FAT data partition. Back up
 data before destructive changes.
 
-The Base edition includes shareware/demo distributions of DOOM, Quake, Wolfenstein 3-D, Warcraft II and Duke Nukem 3D. The Quake III Arena demo installer is no longer included. The Games edition additionally carries all twenty calibrated DOS catalogue installations with their original sound settings, Games menu entries and Add/Remove Programs inventory. Original licence and distribution terms accompany its image and notices archive. Base and VM retain the smaller bundled set. Bundling does not certify every gameplay or LAN path. Sound setup uses the VM's BLASTER configuration, including IRQ 7.
+The Base edition includes shareware/demo distributions of DOOM, Quake, Wolfenstein 3-D, Warcraft II and Duke Nukem 3D. The larger Windows 3D demo installer is no longer included. The Games edition additionally carries all twenty calibrated DOS catalogue installations with their original sound settings, Games menu entries and Add/Remove Programs inventory. Original licence and distribution terms accompany its image and notices archive. Base and VM retain the smaller bundled set. Bundling does not certify every gameplay or LAN path. Sound setup uses the VM's BLASTER configuration, including IRQ 7.
 
 The desktop includes Files, Control Panel, WordPad, Paint, Music, Classic Games, Clock, Task Manager, CiukIDE and System Information. Application launch feedback, executable and shortcut icons, persistent empty-drive letters, display preference recovery and ACPI soft-off fallback are improved. Tango remains the official icon family and the approved Ciuki portrait remains the system identity.
 
-The original Half-Life installer, main menu and t0a0 map run in the host runtime harness through the Win32 libraries with software and OpenGL renderers. This is host evidence; it does not certify the release image on hardware. **Half-Life and commercial game data are not included.**
+A commercial game's original installer, main menu and first map run in the host runtime harness through the Win32 libraries with software and OpenGL renderers. This is host evidence; it does not certify the release image on hardware. **Commercial game data is not included.**
 
 ## Installation and VM packages
 
@@ -137,8 +164,7 @@ Three asset groups share this version: **Base** (canonical ready disk and Setup
 CD), **Games** (ready disk with twenty calibrated DOS titles), and **VM** (Base
 only). Each group has its own sources, notices, notes and checksum file. The
 common `SHA256SUMS` covers every asset. The Games disk has a separate approved
-SHA-256; the source commit is shared. Both disks need lead qualification and
-owner approval before publication. Games uses a 256 MiB managed FAT16 C: and
+SHA-256; the source commit is shared. Both disks need release qualification and approval before publication. Games uses a 256 MiB managed FAT16 C: and
 its measured outer-disk capacity; Base remains 512 MiB with a 128 MiB managed
 C:.
 
@@ -214,7 +240,10 @@ its logs. One action collects everything we need in one file.
    is CIUKIL01.ZIP, CIUKIL02.ZIP and so on: the window names it; send the
    newest.)
 
-Where to send it: **[REPORT-DESTINATION: the CiukiOS team fills this in]**.
+Open [ciukios.com][report-destination]; the report page is linked from there.
+Upload **CIUKILOG.ZIP** by hand through the form, with a description of the
+problem. You can use another computer with Internet access. CiukiOS never
+sends the file automatically.
 
 What the file contains: the hardware report, the installed build, the logs of
 this boot, the previous one and the last one that did not end normally, the
@@ -255,7 +284,7 @@ When CiukiOS does not start:
 
 - Twenty titles are bundled in Games edition, but the reviewed beta history records promoted gameplay calibration for sixteen. Jazz Jackrabbit, Raptor, Descent II demo and Wacky Wheels still need completed gameplay qualification; inclusion is not a compatibility guarantee.
 - Hardware qualification remains incomplete. The beta is a prerelease; adapter support, installers and applications need qualification on the actual configuration. Use the unattended self-test boot to collect hardware diagnostics, then Collect logs for CiukiOS (see "How to report a problem").
-- Accelerated 3D requires successful qualification and supported states. Software fallback may be slow. NVIDIA 3D is software-only and Matrox cannot accelerate the full Quake III state set.
+- Accelerated 3D requires successful qualification and supported states. Software fallback may be slow. NVIDIA hardware support varies by chip, and Matrox cannot accelerate every tested texture/mipmap state.
 - Direct3D through wined3d (starting with the Savage family) and the Win16 subsystem are in the beta line but limited to the tested programs and installers; neither implies general Direct3D or Win16 compatibility.
 - The Win32 API and device support remain incomplete. WinINet has no TLS; NetSurf uses its separate BearSSL TLS 1.2 implementation.
 - NetSurf is an ES5-era browser with partial modern CSS support. Modern JavaScript applications and some current websites will not work.
@@ -272,8 +301,11 @@ The reused Wine 10.0 libraries are LGPL-2.1-or-later, without warranty. Recipien
 
 ### Game data policy
 
-**Commercial game data is never included.** Release media may contain only approved shareware, demo and freeware distributions with their required notices and redistribution terms. A demo label alone is not permission to redistribute. The owner-selected Games edition includes the twenty catalogue titles and carries their original terms; this packaging selection does not rewrite publisher terms or the historical test-media provenance. Users supply their own lawfully obtained commercial software; private test media and keys are excluded from public packages and sources.
+**Commercial game data is never included.** Release media may contain only approved shareware, demo and freeware distributions with their required notices and redistribution terms. A demo label alone is not permission to redistribute. The Games edition includes the twenty catalogue titles and carries their original terms; this packaging selection does not rewrite publisher terms or the historical test-media provenance. Users supply their own lawfully obtained commercial software; private test media and keys are excluded from public packages and sources.
 
 ## Release evidence
 
 The release manifest and notes record the approved image SHA-256, source commit and approval record. Acceptance and self-test results must refer to that image before publication. See the published release assets for the final evidence; no beta image is qualified by this document alone.
+
+<!-- Generated from apps/hwreport/report_destination.h; scripts/report_destination.py --update -->
+[report-destination]: https://ciukios.com/

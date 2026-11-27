@@ -2,6 +2,8 @@
 /* Backend selection and cyclic DMA ownership.
  * References: docs/design/f4-audio-second-set.md. SPDX-License-Identifier: GPL-2.0-only */
 #include <ciuki/kernel.h>
+#include <ciuki/kpages.h>
+#include <ciuki/boot_buffers.h>
 #include "../probes/play_observer.h"
 #pragma weak play_runtime_audio_discard
 #pragma weak audio_midi_active
@@ -32,10 +34,47 @@ struct playback_aux {
     uint64_t output,played,non_silent,drain_since;
     int error;bool pending,asleep,admitted;
 };
-static struct playback_aux auxiliary[AUDIO_AUX_MAX];
+static struct playback_aux *auxiliary;
+int audio_aux_buffers_reserve(void)
+{
+    if (!auxiliary) auxiliary=kpages_alloc(AUDIO_AUX_MAX*sizeof(*auxiliary));
+    return auxiliary ? 0 : -ENOMEM;
+}
 static unsigned auxiliary_count;
 static const char *backend_owner(struct audio_dma_device *d){return d->playback_owner[0]?d->playback_owner:d->name;}
 static void backend_dma_shutdown(struct audio_dma_device *);
+#pragma weak audiomore_midi_input_open
+#pragma weak audiomore_midi_input_close
+#pragma weak es137x_midi_input_open
+#pragma weak es137x_midi_input_close
+/* Close the hardware stream before its upstream context is rebuilt, retaining
+ * only the fd's logical ownership across sleep. A close during sleep cancels
+ * that ownership without calling an already destroyed substream. */
+static void backend_midi_input_quiesce(struct audio_dma_device *d,bool retain)
+{
+    const void *owner=d->midi_input_owner;
+    bool started=d->midi_input_started;
+    if(!owner)return;
+    if(d->kind==AUDIO_ES1370 || d->kind==AUDIO_ES1371) {
+        if(es137x_midi_input_close)es137x_midi_input_close(d,owner);
+    } else if(audiomore_midi_input_close)audiomore_midi_input_close(d,owner);
+    d->midi_input_owner=retain ? owner : NULL;
+    d->midi_input_started=retain && started;
+    d->midi_input_suspended=retain;
+}
+static int backend_midi_input_restore(struct audio_dma_device *d)
+{
+    if(!d->midi_input_suspended || !d->midi_input_owner)return 0;
+    const void *owner=d->midi_input_owner;bool started=d->midi_input_started;
+    d->midi_input_owner=NULL;d->midi_input_suspended=false;
+    int e=-ENODEV;
+    if(d->kind==AUDIO_ES1370 || d->kind==AUDIO_ES1371) {
+        if(es137x_midi_input_open)e=es137x_midi_input_open(d,owner);
+    } else if(audiomore_midi_input_open)e=audiomore_midi_input_open(d,owner);
+    if(e){d->midi_input_owner=owner;d->midi_input_suspended=true;}
+    d->midi_input_started=started;
+    return e;
+}
 static void playback_aux_shutdown(void);
 static int playback_aux_suspend(void);
 static int playback_aux_resume(void);
@@ -290,16 +329,15 @@ static bool backend_irq(unsigned irq, const char *owner)
     for(unsigned i=0;!d && i<auxiliary_count;i++)if(auxiliary[i].device.ops && auxiliary[i].device.state.irq==irq && !strncmp(backend_owner(&auxiliary[i].device),owner,64))d=&auxiliary[i].device;
     if(!d)return false;
     uint64_t begin = ktime_cycles();
-    /* DS-XG may finish its last bank while shutdown sleeps for busy-clear.
-     * Its callback owns the mapped device until detach and must acknowledge
-     * that source even after READY is revoked, without rearming MODE. */
-    bool stopping_ymf = (d->kind == AUDIO_YMFPCI || crystal_kind(d->kind) || audiomore_kind(d->kind) || d->kind == AUDIO_MAESTRO3 || d->audioroute || d->kind==AUDIO_SIS7018 || d->kind==AUDIO_TRIDENT_DX || d->kind==AUDIO_TRIDENT_NX || d->kind==AUDIO_ES1370 || d->kind==AUDIO_ES1371) && d->irq_attached;
-    if ((!d->state.ready && !d->proving && !stopping_ymf) || !d->ops->ack(d)) return false;
+    /* READY gates playback, not source acknowledgement. Every attached
+     * member retains its registers/context until detach, including shutdown,
+     * suspend/resume and quarantine (docs/design/fx-irqack.md). */
+    if ((!d->state.ready && !d->proving && !d->irq_attached) || !d->ops->ack(d)) return false;
     if((d->kind==AUDIO_ES1370 || d->kind==AUDIO_ES1371) && d->midi_irq_only)return true;
     d->state.irqs++;
     /* IRQ cannot sleep. An exhausted cyclic buffer is inhibited using only
      * the immediate register operations in ack(); service then proves stop. */
-    if (!d->proving && d->state.running && d->kind != AUDIO_CS46XX) {
+    if (d->state.ready && !d->proving && d->state.running && d->kind != AUDIO_CS46XX) {
         int e=audio_dma_progress(d);
         if (e && e!=-EAGAIN) { d->inhibited = true; d->ops->inhibit(d); }
     }
@@ -385,6 +423,7 @@ void audio_backend_shutdown(void)
 static void backend_dma_shutdown(struct audio_dma_device *d)
 {
     if(d->midi_owner)es137x_midi_close(d,d->midi_owner);
+    backend_midi_input_quiesce(d,false);
     d->state.ready = false;
     bool unsafe = d->state.quarantine;
     uint64_t previous_deadline=d->activation_deadline;
@@ -713,6 +752,7 @@ int audio_backend_suspend(void)
             const void *owner=d->midi_owner;
             es137x_midi_close(d,owner);d->midi_owner=owner;
         }
+        backend_midi_input_quiesce(d,true);
         sleep_dma = *d;
         if (maestro_kind(d->kind)) { e=maestro_power_save(d); if (e) { (void)playback_aux_resume(); return e; } }
         if (!e && d->capture.running && d->capture_ops) {
@@ -776,6 +816,7 @@ int audio_backend_resume(void)
         if(!e && d->midi_owner) {
             const void *owner=d->midi_owner;d->midi_owner=0;e=es137x_midi_open(d,owner);
         }
+        if(!e)e=backend_midi_input_restore(d);
         if (!e && maestro_kind(d->kind)) e=maestro_power_resume(d);
         if (!e && sleep_dma.capture.running && d->capture_ops) {
             kmutex_lock(&d->register_lock);

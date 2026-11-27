@@ -10,6 +10,7 @@
  * pointer (mouse); input for another process is dropped, as the desktop owns
  * the other processes' input. SPDX-License-Identifier: LGPL-2.1-or-later */
 #include "internal.h"
+#include <ciuki/mouse_motion.h>
 
 #define KEYEVENTF_EXTENDEDKEY 1u
 #define KEYEVENTF_KEYUP 2u
@@ -61,7 +62,7 @@ static BOOL key(UINT vk, UINT scan, DWORD flags) {
     struct u32_thread *t = u32_thread();
     if (!t) return 0;
     BOOL down = !(flags & KEYEVENTF_KEYUP);
-    HWND h = t->focus && u32_root(u32_window(t->focus)) == root ? t->focus : root->handle;
+    HWND h = t->input->focus && u32_root(u32_window(t->input->focus)) == root ? t->input->focus : root->handle;
     DWORD time = u32_ticks();
     LPARAM lp = u32_key_lparam(scan & 255, down, !down, 0);
     /* fx-cxkeys: accepted VK_PACKET downs must retain their character.
@@ -106,8 +107,15 @@ static BOOL mouse(int dx, int dy, DWORD data, DWORD flags) {
       p.x = (int)(((int64_t)dx * w) / 65536);
       p.y = (int)(((int64_t)dy * h) / 65536);
     } else {
-      p.x += dx;
-      p.y += dy;
+      int params[3], speed;
+      if(!SystemParametersInfoA(3,0,params,0) || !SystemParametersInfoA(112,0,&speed,0)) return 0;
+      static int32_t rx,ry;
+      uint32_t num=ciuki_mouse_numerator((unsigned)speed);
+      int32_t x=ciuki_mouse_motion(dx,(uint32_t)params[0],(uint32_t)params[1],(uint32_t)params[2],num,&rx);
+      int32_t y=ciuki_mouse_motion(dy,(uint32_t)params[0],(uint32_t)params[1],(uint32_t)params[2],num,&ry);
+      int64_t nx=(int64_t)p.x+x,ny=(int64_t)p.y+y;
+      p.x=nx<0 ? 0 : nx>=GetSystemMetrics(0) ? GetSystemMetrics(0)-1 : (int)nx;
+      p.y=ny<0 ? 0 : ny>=GetSystemMetrics(1) ? GetSystemMetrics(1)-1 : (int)ny;
     }
   }
   HWND under = WindowFromPoint(p);

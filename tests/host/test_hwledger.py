@@ -120,12 +120,18 @@ class LedgerTests(unittest.TestCase):
                 self.assertEqual(fams[fid]["functions"][name]["tier"], "not-applicable")
         fid = "display.3dfx.voodoo-graphics"   # one row for both 3D-only add-in boards (fx-tdfxold)
         fam = fams[fid]
-        self.assertFalse(fam["owner"]["driver"])
+        # fx-voodoo12 round 2: the kernel binding owns both IDs (voodoo/driver.c
+        # matches, Linux sstfb_id_tbl). Round 3: the Mesa 6.2.1 fxMesa modules
+        # and Direct3D's second adapter are staged. fx-gpugates: complete GL
+        # is implemented without a board-report hold; reduced Direct3D stays partial.
+        self.assertEqual(fam["owner"]["driver"], "voodoo")
         self.assertEqual(fam["ids"], [hw.I("121a", "0001", "Voodoo Graphics"), hw.I("121a", "0002", "Voodoo2")])
         self.assertEqual([fam["functions"][n]["tier"] for n in ("2d", "opengl", "direct3d")],
-                         ["not-applicable", "absent", "absent"])
+                         ["not-applicable", "implemented", "partial"])
         bad = copy.deepcopy(ledger)
-        next(f for f in bad["families"] if f["id"] == fid)["functions"]["opengl"]["tier"] = "implemented"
+        row = next(f for f in bad["families"] if f["id"] == fid)
+        row["functions"]["opengl"]["tier"] = "implemented"
+        row["owner"]["driver"] = None
         self.assertTrue(any("owning driver" in e for e in self.errors(bad)))
         banshee = fams["display.3dfx.banshee"]
         self.assertEqual(banshee["functions"]["opengl"]["tier"], "implemented")   # fx-tdfxold
@@ -133,6 +139,26 @@ class LedgerTests(unittest.TestCase):
         sb = fams["audio.creative.sb16"]
         self.assertEqual(sb["functions"]["audio_capture"]["tier"], "implemented")
         self.assertEqual(hw.entry_status(sb, hw.entry_key(sb["ids"][0]), [])[0], "untested")
+
+    def test_display_admission_is_not_field_status(self):
+        ledger = hw.load()
+        families = {f["id"]: f for f in ledger["families"]}
+        for fid in ("display.ati.radeon-r300", "display.ati.radeon-r4xx"):
+            fam = families[fid]
+            self.assertEqual(fam["functions"]["opengl"]["tier"], "partial")
+            self.assertIn("fx-gpugates", fam["notes"])
+            # No field report does not change the implementation tier.
+            self.assertEqual(hw.entry_status(fam, hw.entry_key(fam["ids"][0]), [])[0], "untested")
+        self.assertIn("diagnostic statuses never gate a feature", hw.report(ledger))
+
+    def test_nv30_accelerated_ddx_link(self):
+        families = {f["id"]: f for f in hw.load()["families"]}
+        for fid in ("display.nvidia.nv3x-nv4x", "display.nvidia.g7x"):
+            for function in ("opengl", "direct3d"):
+                row = families[fid]["functions"][function]
+                self.assertEqual(row["tier"], "partial")
+                for reason in ("NOUVEAU61_LINK=True", "Gallium nv30"):
+                    self.assertIn(reason, row["basis"])
 
     def test_round2_runtime_and_scope(self):
         ledger = hw.load()
@@ -142,7 +168,8 @@ class LedgerTests(unittest.TestCase):
             func = pcx["functions"][name]
             self.assertEqual(func["tier"], "runtime")
             self.assertEqual(fams[func["runtime_families"]["NV1x-NV2x"]]["functions"][name]["tier"], "partial")
-            self.assertEqual(fams[func["runtime_families"]["NV3x-NV4x"]]["functions"][name]["tier"], "absent")
+            self.assertEqual(fams[func["runtime_families"]["NV3x-NV4x"]]["functions"][name]["tier"],
+                             "partial")
         bad = copy.deepcopy(ledger)
         f = next(f for f in bad["families"] if f["id"] == pcx["id"])
         del f["functions"]["opengl"]["runtime_families"]
@@ -214,14 +241,16 @@ class LedgerTests(unittest.TestCase):
         self.assertIn("audio.sis.7018: 1039:7018 is not matched", "\n".join(macro_errors))
         shutil.copy(ROOT / dependency, dst)
         cirrus = root / "src/kernel/drivers/video/cirrus/driver.c"
-        cirrus.write_text(cirrus.read_text().replace("{0x1013,0x00b8,3,255}", "{0x1013,0x00b8,3,255},{0x1013,0x00bc,3,255}"))
+        # GD5480 (00bc) is now covered by the merged DDX. Inject a still
+        # unlisted synthetic ID so this continues to test added-ID drift.
+        cirrus.write_text(cirrus.read_text().replace("{0x1013,0x00b8,3,255}", "{0x1013,0x00b8,3,255},{0x1013,0x00bd,3,255}"))
         ids = root / "src/kernel/drivers/video/s3savage/savage_ids.h"
         ids.write_text(ids.read_text().replace("SAVAGE_DEVICE(0x8a22, SAVAGE_4)\n", ""))
         xl = root / "src/kernel/drivers/net_3c90x.c"
         xl.write_text(xl.read_text().replace("p->device == 0x9055 || ", ""))
         families, errors = hw.build_families(root)
         text = "\n".join(errors)
-        self.assertIn("1013:00bc", text)                                  # a new driver ID in no family
+        self.assertIn("1013:00bd", text)                                  # a new driver ID in no family
         self.assertIn("net.3com.3c90x: 10b7:9055 is not matched", text)   # a hand-listed ID the driver dropped
         savage = next(f for f in families if f["id"] == "display.s3.savage")
         self.assertNotIn("8a22", json.dumps(savage))                      # selected IDs follow the driver

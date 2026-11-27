@@ -73,3 +73,26 @@ of a vendored file changes):
   members it reads, and `sdk/gallium/i915.c` answers them as a system
   without PCI access (`pci_system_init` fails, so upstream reports no
   mappable aperture and the helper uses its 64 MiB minimum, 373-374).
+
+fx-viadrm Round 2 adds xf86drmMode.h unchanged from the same pinned archive for OpenChrome via_dri.c declarations.
+
+## Nouveau DDX KMS source prerequisites (fx-ddxnouveau)
+
+Added pristine `xf86drmMode.c` and `xf86drmMode.h` from the same pinned
+2.4.110 archive, with hashes in `SHA256SUMS` and paths in `UPSTREAM.json`.
+Their per-file MIT notices are retained. No upstream byte changes. The
+header is consumed by the complete DDX source-compilation gate; the C unit
+is retained for the pending owner-backed native KMS transport, not added to
+Gallium or the current kernel. There is no second active libdrm core.
+
+Round 2 also imports pristine `include/drm/drm_fourcc.h` from that exact
+archive. The DDX now compiles all four nouveau units and `xf86drmMode.c`
+through its `ciuki/libdrm_*.c` include wrappers. `native_libc.h` binds only
+those compilation units to native allocation/errno/mmap/logging and the
+serialized display-owner mutex personality. `libdrm_mode.c` parses platform
+headers first, then disables the Linux sysfs branch and renames
+`drmCheckModesettingSupported`/`drmHandleEvent` to private unused names;
+the active implementations are checked native functions in `xddx/drm.c`.
+Nothing changes in the Gallium build or the original libdrm source bytes.
+The DDX target test links all definitions before localization and runs nm
+to detect duplicate globals, including these included-C units.

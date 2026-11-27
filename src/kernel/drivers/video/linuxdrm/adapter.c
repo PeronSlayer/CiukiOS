@@ -54,15 +54,80 @@ static struct linuxdrm_ciuki_map_stats map_stats;
 
 void linuxdrm_ciuki_map_stats(struct linuxdrm_ciuki_map_stats *out) { *out = map_stats; }
 
-uint32_t linuxdrm_ciuki_map_frame(const struct linuxdrm_ciuki_map *m, uint32_t index)
+/* ---- fx-kmod K2: the adapter's retained pointers ---------------------------
+ * docs/design/kernel-modules.md KM10.7 (rule 2), KM10.7.1. Round 3 of the
+ * contract let each module link this file privately ("Moves"); the K2
+ * directive keeps the layer's CiukiOS side in the kernel once and exports it
+ * to the family modules, so the adapter's slots are retained pointers into
+ * a module and get the treatment of every other registration export
+ * (CKM_EXPORT_RETAINS(linuxdrm, linuxdrm_ciuki_unregister) on
+ * linuxdrm_ciuki_register), as Linux pairs drm_dev_register with
+ * drm_dev_unregister before a driver module's text goes
+ * (drivers/gpu/drm/drm_drv.c v6.12):
+ *   registered            the owner record (the module's storage, with the
+ *                         module's hooks);
+ *   an open client        its `owner` (freed with the client by ld_close,
+ *                         which the service's unbind runs);
+ *   a client mapping      the owner's cookie and the object space while a
+ *                         process still maps the object: such a mapping is
+ *                         an application using the module's 3D, and the
+ *                         unbind query refuses (linuxdrm_ciuki_maps_live).
+ * The route records of kernel.c and irq_kernel.c have their own scanners and
+ * clear (linuxdrm_kernel_references, linuxdrm_kernel_irq_references,
+ * linuxdrm_kernel_unbind_clear), which the display class calls beside these
+ * (drivers/fbdev.c display_ops_slots, display_slots_clear): this file stays
+ * free of references to the kernel platform (tests/host/test_linuxdrm.py
+ * links it with the layer library alone). */
+static unsigned ld_in(const void *p, uint32_t lo, uint32_t hi)
 {
-    return m && m->frames && index < m->pages ? m->frames[index] : 0;
+    uint32_t a = (uint32_t)(uintptr_t)p;   /* kernel addresses are 32 bit (sync.h ksync_addr_in) */
+    return p && a >= lo && a < hi;
 }
+/* The scanner of the unload scan: every slot above that points into
+ * [lo, hi). Only addresses are compared; no record of a module is read. */
+unsigned linuxdrm_references(uint32_t lo, uint32_t hi)
+{
+    unsigned n = ld_in(registered, lo, hi) + linuxdrm_layer_references(lo,hi);
+    for (const struct linuxdrm_ciuki_map *m = maps; m; m = m->next)
+        n += ld_in(m->cookie, lo, hi) + ld_in(m->space, lo, hi) + (m->client ? ld_in(m->client->owner, lo, hi) : 0);
+    return n;
+}
+/* Client mappings a process still holds (the query's busy_3d). */
+uint32_t linuxdrm_ciuki_maps_live(void) { return map_stats.live; }
+/* KM10.4 step 5, the display binding's end. One display owner registers per
+ * boot and the service that carried its clients has been closed and freed
+ * (the owner's detach unregistered it): whatever is still recorded is a
+ * leftover of the ended binding and is forgotten, so a later owner (the
+ * module loaded again, at any address) can register. A record that cannot
+ * be forgotten (a mapping a process holds) stays and stays counted. */
+void linuxdrm_ciuki_unbind_clear(void) { registered = NULL; }
+
 
 static uint32_t frame_value(const struct linuxdrm_map_page *p)
 {
     return ((uint32_t)p->frame & ~0xFFFu) | ((uint32_t)p->caching & LINUXDRM_CIUKI_FRAME_CACHING) |
            LINUXDRM_CIUKI_FRAME_VALID;
+}
+
+static int map_frame(const struct linuxdrm_ciuki_map *m,uint32_t index,uint32_t *frame)
+{
+    *frame=0;
+    if (!m || !m->linked || !m->client || !m->mapping || index>=m->pages || registered!=m->client->owner)
+        return -EFAULT;
+    /* Cached frames never bypass hold/quarantine or the module's fault
+     * handler: firmware may have replaced the aperture's translations. */
+    struct linuxdrm_map_page pg;
+    int e=linuxdrm_map_pages(m->mapping,index,1,&pg);
+    if (e) { map_stats.refused++; return e==-EOPNOTSUPP ? -EFAULT : e; }
+    *frame=frame_value(&pg);
+    return 0;
+}
+
+uint32_t linuxdrm_ciuki_map_frame(const struct linuxdrm_ciuki_map *m,uint32_t index)
+{
+    if (!m || !m->frames || index>=m->pages || !m->frames[index]) return 0;
+    uint32_t frame;
+    return map_frame(m,index,&frame) ? 0 : frame;
 }
 
 static void map_free(struct linuxdrm_ciuki_map *m)
@@ -121,17 +186,10 @@ void linuxdrm_ciuki_revoke(const void *space, uint64_t offset, uint64_t bytes)
 
 int linuxdrm_ciuki_fault(struct linuxdrm_ciuki_map *m, uint32_t index, uint32_t *frame)
 {
-    *frame = 0;
-    if (!m || !m->linked || !m->client || !m->mapping || index >= m->pages || registered != m->client->owner)
-        return -EFAULT;
-    if (!m->frames[index]) {
-        struct linuxdrm_map_page pg;
-        int e = linuxdrm_map_pages(m->mapping, index, 1, &pg);
-        if (e) { map_stats.refused++; return e == -EOPNOTSUPP ? -EFAULT : e; }
-        m->frames[index] = frame_value(&pg);
-    }
+    int e=map_frame(m,index,frame);
+    if (e) return e;
+    m->frames[index]=*frame;
     map_stats.faults++;
-    *frame = m->frames[index];
     return 0;
 }
 
@@ -221,15 +279,15 @@ int linuxdrm_ciuki_present_view(struct linuxdrm_file *f, const struct ciuki_drm_
     if (e) return e;
     uint64_t last = (uint64_t)r->offset + (uint64_t)(r->height - 1) * r->pitch + (uint64_t)r->width * r->cpp;
     if (last > view->bytes) {
-        linuxdrm_bo_vunmap(f, view);
-        return -EINVAL;
+        e = linuxdrm_bo_vunmap(f, view);
+        return e ? e : -EINVAL;
     }
     return 0;
 }
 
-void linuxdrm_ciuki_present_view_end(struct linuxdrm_file *f, struct linuxdrm_bo_view *view)
+int linuxdrm_ciuki_present_view_end(struct linuxdrm_file *f, struct linuxdrm_bo_view *view)
 {
-    linuxdrm_bo_vunmap(f, view);
+    return linuxdrm_bo_vunmap(f, view);
 }
 
 static int ld_private(struct ldrm_client *c, uint32_t request, void *argument, uint32_t bytes)
@@ -266,7 +324,9 @@ static int ld_open(struct render3d_service *s, const struct ciuki_w32_render3d_a
     c->owner = o;
     c->service = s;
     c->lease = *info;
-    e = linuxdrm_open(o->device, 0, 0, &c->file);
+    /* Render clients are authenticated by the render node. linuxdrm_open
+     * falls back to primary only for drivers without DRIVER_RENDER. */
+    e = linuxdrm_open(o->device, 0, 1, &c->file);
     if (e) { s->host.free(s->host.ctx, c); return e; }
     *priv = c;
     return 0;
@@ -280,6 +340,7 @@ static int ld_open(struct render3d_service *s, const struct ciuki_w32_render3d_a
 static int ld_close(void *priv)
 {
     struct ldrm_client *c = priv;
+    if (linuxdrm_device_held(c->owner->device)) return -EBUSY;
     for (struct linuxdrm_ciuki_map *m = maps, *next; m; m = next) {
         next = m->next;
         if (m->client != c) continue;

@@ -26,6 +26,7 @@
 #define CIUKI_POINTER_TRACK_CORE_H
 #include <stdbool.h>
 #include <stdint.h>
+#include <ciuki/mouse_motion.h>
 
 /* fx-t31-ui review: 512 axis events, about 2 s of a 125 Hz mouse: the trial's
  * desktop stalls lasted 0.6-1.8 s (64 entries covered ~0.25 s). */
@@ -34,6 +35,7 @@ struct ptrack_entry { uint32_t sequence; int32_t delta; uint8_t axis; };
 struct ptrack {
     bool armed, clip;
     uint32_t generation, num, published, lost, serial;
+    uint32_t threshold1, threshold2, acceleration;
     int32_t x, y, rx, ry, width, height, hot_x, hot_y;
     int32_t clip_x, clip_y, clip_w, clip_h;
     unsigned head, count;
@@ -47,6 +49,7 @@ struct ptrack {
 struct ptrack_publish {
     bool armed, clip;
     uint32_t generation, sequence, num;
+    uint32_t threshold1, threshold2, acceleration;
     int32_t x, y, rx, ry, hot_x, hot_y, width, height;
     int32_t clip_x, clip_y, clip_w, clip_h;
     bool map;   /* fx-gamecursor2 */
@@ -75,12 +78,8 @@ static inline void ptrack_apply(struct ptrack *t, unsigned axis, int32_t delta)
         }
         return;
     }
-    int32_t d = delta;
-    if (t->num != 8) {
-        int32_t *r = axis ? &t->ry : &t->rx;
-        int32_t a = d * (int32_t)t->num + *r;
-        d = a / 8; *r = a - d * 8;
-    }
+    int32_t d = ciuki_mouse_motion(delta,t->threshold1,t->threshold2,t->acceleration,
+                                  t->num,axis ? &t->ry : &t->rx);
     if (axis) t->y = ptrack_clamp((int64_t)t->y + d, 0, t->height - 1);
     else t->x = ptrack_clamp((int64_t)t->x + d, 0, t->width - 1);
     t->x = ptrack_clamp(t->x, 0, t->width - 1);
@@ -128,6 +127,7 @@ static inline void ptrack_set(struct ptrack *t, const struct ptrack_publish *p)
                 t->width == p->width && t->height == p->height;
     t->armed = p->armed; t->clip = p->clip && p->clip_w > 0 && p->clip_h > 0;
     t->generation = p->generation; t->num = p->num; t->published = p->sequence;
+    t->threshold1=p->threshold1; t->threshold2=p->threshold2; t->acceleration=p->acceleration;
     t->hot_x = p->hot_x; t->hot_y = p->hot_y; t->width = p->width; t->height = p->height;
     t->clip_x = p->clip_x; t->clip_y = p->clip_y; t->clip_w = p->clip_w; t->clip_h = p->clip_h;
     t->map = p->map; t->map_x = p->map_x; t->map_y = p->map_y; t->origin_x = p->origin_x; t->origin_y = p->origin_y;

@@ -16,10 +16,15 @@
 #include <ciuki/timing.h>
 #include <ciuki/setup_mode.h>
 #include <ciuki/hid_linux.h>
+#include <ciuki/vbe_firmware.h>
 #include "loader_progress.inc"
 #pragma weak ciuki_hid_platform_reserve
 
 struct ciuki_boot_info g_boot;
+/* The validated boot record, read-only (kernel.h; the module-facing accessor). */
+#if !__STDC_HOSTED__
+const struct ciuki_boot_info *bootinfo_get(void) { return &g_boot; }
+#endif
 
 #ifndef CIUKI_BUILD_ID
 #define CIUKI_BUILD_ID "unknown"
@@ -63,6 +68,15 @@ void kmain(uint32_t magic, uint32_t bi_phys)
     if (g_boot.loader_start>=0x500 && g_boot.loader_start<=0x100000u-24576 &&
         g_boot.loader_end>=g_boot.loader_start+24576)
         loader_progress_report(P2V(g_boot.loader_start+24544),32);
+    /* fx-vbefull: the loader's copy of the firmware's VBE mode information
+     * lies in its scratch after the last segment (ciuki/vbe_firmware.h).
+     * Copy it before pmm_init: the loader extent is reserved only until
+     * then. bootinfo_validate bounded the extent to the first MiB. */
+    if (g_boot.loader_start>=0x500 && g_boot.loader_end-g_boot.loader_start>=VBE_CAPTURE_OFFSET+VBE_CAPTURE_BYTES) {
+        unsigned blocks=vbe_firmware_capture(&g_boot,P2V(g_boot.loader_start+VBE_CAPTURE_OFFSET),VBE_CAPTURE_BYTES);
+        klog("[display] vbe_firmware_capture blocks=%u modes=%u vbe=%x",blocks,g_boot.display.mode_count,
+             g_boot.display.vbe_version);
+    }
 
     cpu_detect();
     gdt_init();
@@ -80,6 +94,16 @@ void kmain(uint32_t magic, uint32_t bi_phys)
      * are zeroed and published. Active backing precedes diagnostic workspaces;
      * failed subsystems keep their unavailable state. */
     static const struct {int (*reserve)(void);const char *name;} residents[] = {
+        {hungtask_buffers_reserve, "hungtask"},
+        {at_buffers_reserve, "audiotrident"},
+        {lwip_buffers_reserve, "lwip"},
+        {fbdev_buffers_reserve, "fbdev_buffers"},
+        {i8042_buffers_reserve, "i8042"},
+        {process_snapshot_buffers_reserve, "process_snapshot_buffers"},
+        {dos_image_buffers_reserve, "dos_image_buffers"},
+        {audio_aux_buffers_reserve, "audio_aux_buffers"},
+        {socket_buffers_reserve, "socket_buffers"},
+        {bootinfo_probe_buffers_reserve, "bootinfo_probe"},
         {bootlog_reserve, "bootlog"},
         {blackbox_reserve, "blackbox"},
         {serial_reserve, "serial"},

@@ -60,13 +60,19 @@ static void fixture_klog(const char *fmt, ...)
     if (getenv("MACH64_VERBOSE")) fprintf(stderr, "  klog: %s\n", lines[(line_count - 1) % 64]);
 }
 #define klog fixture_klog
+/* fx-kmod K1 gave registry.c a file-scope `recorded` too (KM10.7 rule 3): the
+ * driver's own record cache is renamed in this single translation unit. */
+#define recorded mach64_recorded
 #include "../../src/kernel/drivers/video/mach64/driver.c"
+#undef recorded
 #undef klog
 #undef inb
 #undef outb
 #undef inl
 #undef outl
 #include "../../src/kernel/drivers/video/registry.c"
+#include "../../src/kernel/drivers/video/mach64/module.c"
+#include "kmod_family_fixture.h"
 #include "folder_fixture.h" /* fx-folderids: layout fact + expected folder paths, both layouts */
 const struct display_driver s3savage_driver = {0};
 
@@ -133,6 +139,17 @@ static unsigned windows_reserved;
 static bool mapping_failed;
 static uint8_t window_pool[8][0x10000];
 static uint32_t fixture_window_phys[8];
+/* fx-kmod K2: MACH64.CKM's exit gives the windows back; the 3D owner and the Mesa platform are not
+ * linked here, their release hooks are counted (their own tests cover them). */
+static unsigned window_releases, owner3d_releases, mesa_releases;
+static uint32_t window_released_bytes;
+void vmm_release_mmio(void *window, uint32_t capacity)
+{ CHECK(window && (capacity == PAGE_SIZE || capacity == 0x10000u || capacity == DOS_VBE_LEGACY_BYTES)); window_releases++; window_released_bytes += capacity; }
+void mach64_3d_module_release(void) { owner3d_releases++; }
+/* fx-kmod K2: the exit joins the 3D owner's qualification worker first, unconditionally (lane unbind). */
+static unsigned joins3d;
+int mach64_3d_probe_join(void) { joins3d++; return 0; }
+void mach64_mesa_module_release(void) { mesa_releases++; }
 void *vmm_reserve_mmio(uint32_t capacity)
 {
     CHECK(!locks && (capacity <= 0x10000u || capacity == DOS_VBE_LEGACY_BYTES));
@@ -238,7 +255,7 @@ static void setup_chip(uint16_t id, bool panel, unsigned bpp, uint8_t rev, unsig
     for (unsigned i = 0; i < NCLAIMS; i++) { claims[i] = -1; mapped[i] = 0; windows[i] = 0; }
     windows_reserved = 0;
     strikes = 0; mode_pci = 0; linear = 0; linear_mode = 0; published = restore_failed = false;
-    recorded = false; last_reason = 0;
+    mach64_recorded = false; last_reason = 0;
     /* fbdev: an initialised presenter about to try the native engine */
     initialized = true; changing = false; acceleration = 0; adapter = &mach64_driver;
     accel_initializing = true; accel_blocked = accel_inflight = false; drawing = console_rows = 0;
@@ -505,15 +522,64 @@ static void provider(void)
     puts("provider: legacy modes, panel stretch, set_mode, LFB, restore of the firmware mode, refusals PASS");
 }
 
+/* fx-kmod K2: MACH64.CKM. The stub is nominated from the manifest alone; the fake load binds the real
+ * provider; start works on the fake chip; the unload query refuses during a DOS full screen; stop leaves
+ * no claim or alias; exit returns the windows (registers, VGA, cursor; later the DOS full-screen window)
+ * once; a reload works. */
+static const struct kfam_meta metas[] = {KFAM_META(mach64_driver)};
+static void module_lifecycle(void)
+{
+    display_driver_unbind(); setup(); linear_window = 0;   /* a fresh load */
+    window_releases = owner3d_releases = mesa_releases = 0; window_released_bytes = 0; kfam_enters = kfam_leaves = 0;
+    kfam_declarations(&ckm_module, 0, &metas[0]);
+    const struct display_driver *stub = kfam_nominate(&device);
+    CHECK(stub && display_driver_is_stub(stub) && !stub->probe && !stub->start && stub->match_count == 34);
+    CHECK(!strcmp(stub->id, "mach64") && !kfam_enters && !claimed && !windows_reserved && !fx_scanout_events());
+    const struct accel_ops *ops = activate();
+    CHECK(ops == &engine.ops && engine.active && claimed >= 4 && windows_reserved == 3);
+    unsigned joins_before = joins3d;
+    mach64_module_exit();
+    CHECK(!window_releases && owner3d_releases == 1 && mesa_releases == 1);   /* a live binding: no window released */
+    CHECK(joins3d == joins_before + 1);   /* the 3D worker joined first, even with the binding live */
+    stop_engine();
+    CHECK(leases_released() && released == claimed && !acquired);
+    mach64_module_exit();
+    CHECK(window_releases == 3 && window_released_bytes == 2 * PAGE_SIZE + 0x10000u);
+    for (unsigned i = 0; i < NCLAIMS; i++) CHECK(!windows[i]);
+    mach64_module_exit(); CHECK(window_releases == 3);                         /* nothing left to give back */
+    line_count = 0; marker_writes = 0; accel_initializing = true; windows_reserved = 0;   /* reload */
+    ops = activate();
+    CHECK(ops == &engine.ops && windows_reserved == 3 && fx_picture_kept() && !fx_scanout_events());
+    stop_engine(); CHECK(leases_released());
+    mach64_module_exit(); CHECK(window_releases == 6);
+    /* a DOS full screen: the query refuses; its window goes back with the module */
+    device.size = 8u << 20; resources[0].end = device.phys + device.size; reservation = resources[0];
+    CHECK(display_driver_bind(&device) == &mach64_driver && mode_adapter(&pci));
+    CHECK(!prepare(&device, 0x111)); resources[0].state = RS_QUIESCING;
+    CHECK(!provider_begin(0x111));
+    kfam_fullscreen = 1; CHECK(!strcmp(kfam_query(), "busy_fullscreen"));
+    mach64_module_exit(); CHECK(window_releases == 6);                         /* the full screen keeps its window */
+    CHECK(!provider_end()); kfam_fullscreen = 0; CHECK(!kfam_query() && leases_released());
+    provider_complete(true);
+    mach64_module_exit();
+    /* the mode session reserved the VGA window and the register page of its own start besides the full-screen window */
+    CHECK(window_releases == 9 && window_released_bytes == 2 * (2 * PAGE_SIZE + 0x10000u) + PAGE_SIZE + 0x10000u + DOS_VBE_LEGACY_BYTES);
+    display_driver_unbind(); CHECK(!display_driver_bound());
+    resources[0].state = RS_ACTIVE; device.size = 2048 * 768; resources[0].end = device.phys + device.size; reservation = resources[0];
+    CHECK(display_driver_bind(&device) == &mach64_driver && kfam_enters == kfam_leaves);
+    puts("module: stub nomination, bind, start, busy_fullscreen, stop, exit windows, reload PASS");
+}
 int main(void)
 {
     setvbuf(stdout, NULL, _IONBF, 0);
+    kfam_load(&ckm_module, metas, 1, NULL, 0);
     selection();
     lifecycle();
     if (getenv("MACH64_ONLY_LIFECYCLE")) return failures != 0;
     fallbacks();
     variants();
     provider();
+    module_lifecycle();
     if (ddx.port) m64ddx_close(&ddx);
     const char *what = "";
     CHECK(!fx_bad(&what));

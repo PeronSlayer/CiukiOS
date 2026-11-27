@@ -528,20 +528,19 @@ static void logfont(uint8_t *out, BOOL bold) {
  * convention Microsoft documents for its action (uiParam value, pvParam
  * value, or pvParam structure). Windows 98 SE defaults. */
 static struct {
-  int mouse[3];
   UINT mouse_speed, icon_x, icon_y, title_wrap, menu_drop, click_w, click_h,
       swap, beep, keyboard_pref, show_sounds, min_animate;
   RECT work;
   BOOL work_set, ncm_set, font_set, minimized_set, icons_set;
   uint8_t ncm[340], icon_font[60], minimized[20], icon_metrics[76];
-} spi = {.mouse = {6, 10, 1}, .mouse_speed = 10, .icon_x = 75, .icon_y = 75,
+} spi = {.mouse_speed = 10, .icon_x = 75, .icon_y = 75,
          .title_wrap = 1, .click_w = 4, .click_h = 4, .beep = 1,
          .min_animate = 1};
 #ifdef W32_HOST_MODEL
 /* fx-wormsplay host tests: forget a program-set work area (SPI_SETWORKAREA). */
 void u32_host_work_area_reset(void) { spi.work_set = 0; }
 #endif
-static UINT input_values[DESK_INPUT_VALUES]={0,1,31,530,0,0,3,0,10,500,1,3,0,1,0,2,0,2,2,1,300,0x1fe,0x7e,1000,1000,500,0,0x3e,0x7e,80,3000,8,0,300000};
+static UINT input_values[DESK_INPUT_VALUES]={0,1,31,530,0,0,3,0,10,500,1,3,0,1,0,2,0,2,2,1,300,0x1fe,0x7e,1000,1000,500,0,0x3e,0x7e,80,3000,8,0,300000,6,10,1};
 void u32_input_snapshot(const uint32_t *values)
 {
   UINT old_layouts[U32_WINDOWS];
@@ -567,7 +566,7 @@ UINT u32_input_value(UINT key) {return key && key<=DESK_INPUT_VALUES ? input_val
 BOOL u32_input_setting(UINT key, UINT value, UINT flags)
 {
   uint8_t data[12];desk_put32(data,key);desk_put32(data+4,value);
-  desk_put32(data+8,flags&(key ? 3u : 3u|DESK_INPUT_APPEARANCE|DESK_INPUT_ACCESS));
+  desk_put32(data+8,flags&(key ? 3u : 3u|DESK_INPUT_APPEARANCE|DESK_INPUT_ACCESS|DESK_INPUT_MOUSE));
   /* struct u32_window exceeds the 4 KiB PE stack-frame limit once inlined into
    * SystemParametersInfo: use one zeroed static context (USER calls are serialized
    * under the process USER lock). */
@@ -697,7 +696,7 @@ void u32_input_refresh(void)
   DWORD now=u32_ticks();
   if(busy || u32_input_depth || (read && now-last<1000))return;   /* no wire round trip inside an input event */
   busy=1;read=1;last=now;
-  DWORD error=GetLastError();(void)u32_input_setting(0,0,DESK_INPUT_APPEARANCE|DESK_INPUT_ACCESS);SetLastError(error);busy=0;
+  DWORD error=GetLastError();(void)u32_input_setting(0,0,DESK_INPUT_APPEARANCE|DESK_INPUT_ACCESS|DESK_INPUT_MOUSE);SetLastError(error);busy=0;
 }
 static void appearance_reset_metrics(void) {
     /* fx-sshchk round 8: the SetSysColors overlay is the desktop's (DESK_SYSCOLORS ends it). */
@@ -894,11 +893,6 @@ static BOOL spi_get(UINT action, UINT param, void *out) {
   switch (action) {
   case 1: /* SPI_GETBEEP */
     return put_bool(out, spi.beep);
-  case 3: /* SPI_GETMOUSE */
-    if (!out)
-      return u32_fail(87);
-    w32_copy(out, spi.mouse, sizeof(spi.mouse));
-    return 1;
   case 13: /* SPI_ICONHORIZONTALSPACING / 24 VERTICAL: get when pvParam */
   case 24:
     if (!out)
@@ -1019,11 +1013,6 @@ static BOOL spi_set(UINT action, UINT param, void *in) {
   switch (action) {
   case 2: /* SPI_SETBEEP: uiParam */
     spi.beep = !!param;
-    return 1;
-  case 4: /* SPI_SETMOUSE: pvParam int[3] */
-    if (!in)
-      return u32_fail(87);
-    w32_copy(spi.mouse, in, sizeof(spi.mouse));
     return 1;
   case 13: /* pvParam NULL: uiParam is the new spacing */
   case 24:
@@ -1220,6 +1209,21 @@ BOOL W32API SystemParametersInfoA(UINT action, UINT param, void *out,
                                   UINT flags) {
   U32_GUARD;
   u32_input_refresh();
+  if(action==3 || action==4) {
+    if(!out) return u32_fail(87);
+    if(action==3) {
+      for(UINT k=0;k<3;k++) ((int *)out)[k]=(int)u32_input_value(DESK_INPUT_MOUSE_THRESHOLD1+k);
+      return 1;
+    }
+    const int *m=out;
+    if(m[0]<0 || m[1]<0 || m[2]<0 || m[2]>2) return u32_fail(87);
+    uint8_t data[20]; desk_put32(data,DESK_INPUT_MOUSE_THRESHOLD1);
+    desk_put32(data+4,(UINT)m[0]); desk_put32(data+8,flags&3);
+    desk_put32(data+12,(UINT)m[1]); desk_put32(data+16,(UINT)m[2]);
+    static struct u32_window context;
+    w32_fill(&context,0,sizeof(context));
+    return u32_wire(&context,DESK_INPUT_SETTINGS,data,sizeof(data),-1);
+  }
   UINT key=action==10 || action==11 ? DESK_INPUT_SPEED : action==22 || action==23 ? DESK_INPUT_DELAY :
       action==94 || action==93 ? DESK_INPUT_TRAILS : action==104 || action==105 ? DESK_INPUT_WHEEL :
       action==112 || action==113 ? DESK_INPUT_MOUSE_SPEED : action==33 ? DESK_INPUT_SWAP :
@@ -1333,7 +1337,7 @@ BOOL W32API MessageBeep(UINT type) {
                : type == 0x20               ? SOUND_QUESTION
                                             : SOUND_INFORMATION;
   struct u32_thread *t=u32_thread();
-  struct u32_window *active=t ? u32_window(t->active) : 0;
+  struct u32_window *active=t ? u32_window(t->input->active) : 0;
   for (UINT i = 0; i <= U32_WINDOWS; i++) {
     struct u32_window *w = i ? &u32_windows[i-1] : active;
     if (!w || !w->handle || !w->wire)

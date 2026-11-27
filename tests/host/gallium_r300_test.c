@@ -1115,7 +1115,19 @@ int main(void) {
            sizeof(families) / sizeof(families[0]));
 
     refused(0x4E44, 11, 1, "DRM 2.11 (radeon_drm_winsys.c needs 2.12)");
-    refused(0x4E44, 50, 0, "acceleration withdrawn (ACCEL_WORKING2 0)");
+    /* D-G3: upstream Mesa never gates R300 on ACCEL_WORKING2. The DDX
+     * owns that check; the client must also work when the query is zero. */
+    {
+        struct fake f;
+        fake_init(&f, 0x4E44);
+        f.accel = 0;
+        struct cm_display d = display(&f, 1, NULL, 0);
+        struct cm_context *c = cm_create(&d, NULL);
+        assert(c);
+        cm_destroy(c);
+        assert(f.live == 0);
+        fake_fini(&f);
+    }
     refused(0x7100, 50, 1, "R520 (R5xx, outside the lane)");
     refused(0x9400, 50, 1, "R600 (winsys DRV_R600; r300_parse_chipset would abort)");
     refused(0x5954, 50, 1, "RS480 IGP (outside the lane)");
@@ -1126,7 +1138,7 @@ int main(void) {
         d.ioctl = NULL;
         assert(!cm_create(&d, NULL));
     }
-    printf("PASS refusals: old DRM, acceleration off, R5xx/R6xx/IGP/unknown IDs and a display without a "
+    printf("PASS refusals: old DRM, R5xx/R6xx/IGP/unknown IDs and a display without a "
            "device are refused before any buffer object, without abort\n");
 
     /* A visible display (round 4): glClear, then SwapBuffers. The family

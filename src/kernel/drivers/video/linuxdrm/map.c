@@ -41,11 +41,35 @@
 #include "drm_internal.h"   /* drm_gem_vmap/drm_gem_vunmap (drm_internal.h:178-179) */
 
 struct linuxdrm_mapping {
+    struct linuxdrm_mapping *next;
     struct linuxdrm_file *file;
     struct vm_area_struct vma;
     uint32_t pages;
     int writable;
 };
+static struct linuxdrm_mapping *mappings;
+
+/* The service reservation and hold admission exclude changes to this list.
+ * Keep the VMAs and object references; only installed CPU PTEs go away. */
+int ldrm_revoke_mappings(struct linuxdrm_device *dev)
+{
+    for (struct linuxdrm_mapping *m=mappings; m; m=m->next) {
+        if (m->file->device!=dev) continue;
+        if (!ldrm.platform->unmap) return -EOPNOTSUPP;
+        ldrm.platform->unmap(ldrm.platform->ctx,m->vma.vm_file->f_mapping,
+            (linuxdrm_u64)m->vma.vm_pgoff<<PAGE_SHIFT,(linuxdrm_u64)m->pages<<PAGE_SHIFT);
+    }
+    /* Drain stores before firmware writes the GGTT. The layer's wmb is
+     * a compiler barrier; mb supplies the hardware ordering required here. */
+    mb();
+    return 0;
+}
+
+static void mapping_unlink(struct linuxdrm_mapping *m)
+{
+    for (struct linuxdrm_mapping **at=&mappings; *at; at=&(*at)->next)
+        if (*at==m) { *at=m->next; break; }
+}
 
 /* The fake addresses of the vma: the layer never dereferences them; they
  * only name the pages the collector reports (index = (addr - start) >> 12). */
@@ -125,6 +149,7 @@ int linuxdrm_map(struct linuxdrm_file *file, linuxdrm_u64 offset, linuxdrm_u64 b
     linuxdrm_u64 pgoff = offset >> PAGE_SHIFT;
     if (pgoff + (rounded >> PAGE_SHIFT) < pgoff || pgoff > ULONG_MAX - (rounded >> PAGE_SHIFT)) return -EOVERFLOW;
     struct linuxdrm_device *dev = file->device;
+    if (dev->held) return -EBUSY;
     if (dev->owner_lost) { ldrm.stats.owner_lost_refusals++; return -EIO; }   /* round 6, D20 */
     int ret = ldrm_enter(&f, dev);
     if (ret) return ret;
@@ -159,6 +184,8 @@ int linuxdrm_map(struct linuxdrm_file *file, linuxdrm_u64 offset, linuxdrm_u64 b
     }
     if (ret) { fput(vma->vm_file); ldrm_kfree(m); ldrm_leave(&f); return ret; }
     file->mappings++;
+    m->next=mappings;
+    mappings=m;
     *out = m;
     /* vma_link: the vma joins its file's address space (i_mmap), the one
      * unmap_mapping_range revokes (round 8: the vm_file the driver set). */
@@ -172,6 +199,7 @@ int linuxdrm_map_pages(struct linuxdrm_mapping *m, uint32_t first, uint32_t coun
     struct ldrm_frame f;
     if (!m || !out || !count || first >= m->pages || count > m->pages - first) return -EINVAL;
     struct linuxdrm_file *file = m->file;
+    if (file->device->held) return -EBUSY;
     if (file->device->owner_lost) { ldrm.stats.owner_lost_refusals++; return -EIO; }   /* round 6, D20 */
     int ret = ldrm_enter(&f, file->device);
     if (ret) return ret;
@@ -211,12 +239,14 @@ int linuxdrm_unmap(struct linuxdrm_mapping *m)
     struct ldrm_frame f;
     if (!m) return 0;
     struct linuxdrm_file *file = m->file;
+    if (file->device->held) return -EBUSY;
     int ret = ldrm_enter(&f, file->device);
     if (ret == -EIO) {
         /* A quarantined device: the module is not entered again; the
          * mapping is forgotten (its object reference stays with the
          * quarantined module, as every other retained resource). */
         file->mappings--;
+        mapping_unlink(m);
         ldrm_kfree(m);
         return 0;
     }
@@ -226,6 +256,7 @@ int linuxdrm_unmap(struct linuxdrm_mapping *m)
     if (m->vma.vm_ops && m->vma.vm_ops->close) m->vma.vm_ops->close(&m->vma);
     fput(m->vma.vm_file);                       /* remove_vma (round 8) */
     file->mappings--;
+    mapping_unlink(m);
     ldrm_kfree(m);
     ldrm_leave(&f);
     return 0;
@@ -244,6 +275,7 @@ int linuxdrm_bo_vmap(struct linuxdrm_file *file, uint32_t handle, struct linuxdr
 {
     struct ldrm_frame f;
     if (!file || !view) return -EINVAL;
+    if (file->device->held) return -EBUSY;
     memset(view, 0, sizeof(*view));
     if (file->device->owner_lost) { ldrm.stats.owner_lost_refusals++; return -EIO; }   /* round 6, D20 */
     int ret = ldrm_enter(&f, file->device);
@@ -268,20 +300,30 @@ int linuxdrm_bo_vmap(struct linuxdrm_file *file, uint32_t handle, struct linuxdr
     view->pixels = v->map.is_iomem ? (const void *)v->map.vaddr_iomem : v->map.vaddr;
     view->bytes = obj->size;
     view->iomem = v->map.is_iomem;
+    file->device->views++;
     ldrm_leave(&f);
     return 0;
 }
 
-void linuxdrm_bo_vunmap(struct linuxdrm_file *file, struct linuxdrm_bo_view *view)
+int linuxdrm_bo_vunmap_checked(struct linuxdrm_file *file, struct linuxdrm_bo_view *view)
 {
     struct ldrm_frame f;
     struct ldrm_view *v = view ? (struct ldrm_view *)view->priv : NULL;
-    if (!file || !v || !v->obj) return;
-    if (ldrm_enter(&f, file->device)) { memset(view, 0, sizeof(*view)); return; }
-    if (__builtin_setjmp(f.jmp)) { (void)ldrm_unwound(&f); memset(view, 0, sizeof(*view)); return; }
+    if (!file || !v || !v->obj) return -EINVAL;
+    if (file->device->held) return -EBUSY;
+    int ret = ldrm_enter(&f, file->device);
+    if (ret) return ret;
+    if (__builtin_setjmp(f.jmp)) return ldrm_unwound(&f);
     ldrm_set_pid(file->pid);
     drm_gem_vunmap(v->obj, &v->map);   /* amendment request 20: drm_client.c:369, the helper locks */
     drm_gem_object_put(v->obj);
+    file->device->views--;
     memset(view, 0, sizeof(*view));
     ldrm_leave(&f);
+    return 0;
+}
+
+int linuxdrm_bo_vunmap(struct linuxdrm_file *file, struct linuxdrm_bo_view *view)
+{
+    return linuxdrm_bo_vunmap_checked(file, view);
 }

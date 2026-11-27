@@ -1,3 +1,4 @@
+#include "../boot_buffers_fixture.h"
 /* Sparse 58.6 GiB FAT32 data volume; production storage worker, no image. */
 #define main budget_fixture_main
 #include "test_mount_budget.c"

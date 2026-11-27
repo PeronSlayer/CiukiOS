@@ -558,6 +558,7 @@
     "evidence_kind": "acceptance"
    },
    "id": "acc-quake3",
+   "private_payloads": ["/Programs/Quake III Arena Demo/Q3ADemo.exe"],
    "play_gate": {
     "manifest": "legacy/local/win32-play/workloads.json",
     "record": "play-11",
@@ -599,14 +600,14 @@
       "timeout": 30,
       "small_px": 16384
      },
-     "note": "Win+R opens Run; the installer is the protected installer store copy that the desktop folder's Install shortcut targets (scripts/q3a_demo.py, sec-user-02 A1-5; the desktop folder holds shortcuts only)"
+     "note": "Win+R opens Run; the installer comes only from an owner-local private payload at /Programs/Quake III Arena Demo/Q3ADemo.exe. Build with that payload via CIUKI_PRIVATE_PAYLOADS (docs/design/private-payloads.md); none disables discovery. No installer is bundled in the public disk or Setup CD."
     },
     {
      "name": "run-installer",
      "check": "install",
      "actions": [
       {
-       "text": "\"C:\\Programs\\Installers\\Quake III Arena Demo\\Q3ADemo.exe\""
+       "text": "\"C:\\Programs\\Quake III Arena Demo\\Q3ADemo.exe\""
       },
       {
        "keys": "ret"
@@ -3280,6 +3281,22 @@
       "^\\[user \\d+\\] \\[desktop\\] window pid=<<is5_helper>> window=\\d+ owner=\\d+ modal=\\d state=shown "
      ],
      "note": "the bootstrap waits for its engine, returns the engine's status and removes its temporary files"
+    },
+    {
+     "name": "is5-leftovers",
+     "check": "shutdown",
+     "timeout": 240,
+     "required": false,
+     "close_programs": {
+      "keys": [
+       "alt+f4"
+      ],
+      "idle": 3,
+      "max": 8,
+      "quiet": 3,
+      "grace": 20
+     },
+     "note": "fx-endsession round 2 (lead decision 2026-11-26): before Shut Down the case closes the Win32 programs still open, as a user does (runner step close_programs: brought forward, Alt+F4 until the process exits; a process that never shows a window is left to the end of session). Windows 98 cancels the shutdown when a program answers FALSE to WM_QUERYENDSESSION; the shutdown steps that follow are unchanged. Not required: what the system does with a program that could not be closed is judged by those steps"
     },
     {
      "name": "is5-shutdown",
@@ -7529,7 +7546,7 @@
      "settle": 5,
      "actions": [
       {
-       "sleep": 60
+       "sleep": 30
       },
       {
        "keys": [
@@ -7714,66 +7731,6 @@
       },
       {
        "sleep": 5
-      },
-      {
-       "keys": [
-        "q"
-       ],
-       "pause": 1,
-       "hold": 0.2
-      },
-      {
-       "sleep": 3
-      },
-      {
-       "keys": [
-        "y"
-       ],
-       "pause": 1,
-       "hold": 0.2
-      },
-      {
-       "sleep": 8
-      },
-      {
-       "keys": [
-        "esc"
-       ],
-       "pause": 1,
-       "hold": 0.2
-      },
-      {
-       "sleep": 4
-      },
-      {
-       "keys": [
-        "q"
-       ],
-       "pause": 1,
-       "hold": 0.2
-      },
-      {
-       "sleep": 3
-      },
-      {
-       "keys": [
-        "y"
-       ],
-       "pause": 1,
-       "hold": 0.2
-      },
-      {
-       "sleep": 8
-      },
-      {
-       "keys": [
-        "esc"
-       ],
-       "pause": 1,
-       "hold": 0.2
-      },
-      {
-       "sleep": 4
       },
       {
        "keys": [
@@ -8430,7 +8387,18 @@
        "hold": 0.2
       },
       {
-       "sleep": 20
+       "wait_screen": {
+        "region": [
+         104,
+         100,
+         420,
+         118
+        ],
+        "sha256": "b940492f058897c5e4db455e1717337325d96581c5b978aab01ea1902aa65a91",
+        "timeout": 120,
+        "stable": 0,
+        "checkpoint": true
+       }
       }
      ]
     },
@@ -8484,7 +8452,7 @@
         "esc"
        ],
        "pause": 1,
-       "hold": 0.2
+       "hold": 0.7
       },
       {
        "sleep": 4
@@ -8494,7 +8462,7 @@
         "q"
        ],
        "pause": 1,
-       "hold": 0.2
+       "hold": 0.7
       },
       {
        "sleep": 2
@@ -8504,7 +8472,7 @@
         "ret"
        ],
        "pause": 1,
-       "hold": 0.2
+       "hold": 0.7
       },
       {
        "sleep": 4
@@ -8514,7 +8482,7 @@
         "y"
        ],
        "pause": 1,
-       "hold": 0.2
+       "hold": 0.7
       },
       {
        "sleep": 10
@@ -8524,7 +8492,7 @@
         "q"
        ],
        "pause": 1,
-       "hold": 0.2
+       "hold": 0.7
       },
       {
        "sleep": 3
@@ -8534,7 +8502,7 @@
         "ret"
        ],
        "pause": 1,
-       "hold": 0.2
+       "hold": 0.7
       },
       {
        "sleep": 4
@@ -8544,7 +8512,7 @@
         "y"
        ],
        "pause": 1,
-       "hold": 0.2
+       "hold": 0.7
       },
       {
        "sleep": 6
@@ -9057,50 +9025,23 @@
       },
       {
        "keys": [
-        "ctrl+up"
+        "ctrl"
        ],
        "pause": 1,
-       "hold": 2
+       "hold": 1
       },
       {
-       "sleep": 3
+       "sleep": 2
       },
       {
        "keys": [
-        "ctrl+up"
+        "ctrl"
        ],
        "pause": 1,
-       "hold": 2
+       "hold": 1
       },
       {
-       "sleep": 3
-      },
-      {
-       "keys": [
-        "ctrl+up"
-       ],
-       "pause": 1,
-       "hold": 2
-      },
-      {
-       "sleep": 3
-      },
-      {
-       "keys": [
-        "ctrl+up"
-       ],
-       "pause": 1,
-       "hold": 2
-      },
-      {
-       "sleep": 3
-      },
-      {
-       "keys": [
-        "ctrl+up"
-       ],
-       "pause": 1,
-       "hold": 2
+       "sleep": 2
       },
       {
        "mouse": {
@@ -9128,23 +9069,13 @@
      "actions": [
       {
        "keys": [
-        "esc"
+        "f10"
        ],
        "pause": 1,
        "hold": 0.2
       },
       {
        "sleep": 4
-      },
-      {
-       "keys": [
-        "esc"
-       ],
-       "pause": 1,
-       "hold": 0.2
-      },
-      {
-       "sleep": 3
       },
       {
        "keys": [
@@ -17752,11 +17683,11 @@
    ],
    "dos_install": {
     "title": "quake",
-    "image_sha256": "bfb587cd5f2baa5790cd45e42e544c4c8e5ac399b7a55c919f2449ead0944b0a",
+    "image_sha256": "e7c7f2c2243cee70b464065e6c33af1665f6d78b64e4ce80dee486dbf3a48264",
     "profile": "qemu-t23",
-    "run_id": "2bfa9e97",
-    "steps_identity": "bf2bbdfa4fcbbb633fb5f9289c26e287142cbb8da4f26739762a846b40ef74de",
-    "measured_seconds": 894,
+    "run_id": "f937b73a",
+    "steps_identity": "e9fe4f4e8b7064d10484d9f2b2e8fc0f6400d984baf24c8ba8705ee7bab99fbf",
+    "measured_seconds": 940,
     "steps": [
      {
       "name": "desktop-dosvm-1",
@@ -17935,7 +17866,7 @@
       ],
       "settle": {
        "kind": "idle",
-       "seconds": 3,
+       "seconds": 20,
        "timeout": 1200,
        "changed": true
       },
@@ -19915,11 +19846,11 @@
    ],
    "dos_install": {
     "title": "keen4",
-    "image_sha256": "bfb587cd5f2baa5790cd45e42e544c4c8e5ac399b7a55c919f2449ead0944b0a",
+    "image_sha256": "e7c7f2c2243cee70b464065e6c33af1665f6d78b64e4ce80dee486dbf3a48264",
     "profile": "qemu-t23",
-    "run_id": "0082e099",
-    "steps_identity": "20a1dde32b7f01fc02778ed6346bc2f6aafad161eaeb0675fcbc7d1f49d2966d",
-    "measured_seconds": 389,
+    "run_id": "b4e7e69b",
+    "steps_identity": "8824e8086bb30bc21788fc02c70a5eabc01dee065653664acf2f05af2e95d68b",
+    "measured_seconds": 407,
     "steps": [
      {
       "name": "desktop-dosvm-1",
@@ -20217,10 +20148,10 @@
        }
       ],
       "settle": {
-       "kind": "quiet",
-       "seconds": 5,
-       "timeout": 120,
-       "changed": true
+       "kind": "timeout",
+       "seconds": 20,
+       "timeout": 20,
+       "changed": false
       },
       "expectation": null,
       "group": "sound-setup"
@@ -28267,6 +28198,22 @@
       "max": 3
      },
      "note": "Close on the uninstaller's completed page when it stays (since: boot, it may already have closed)"
+    },
+    {
+     "name": "sd-leftovers",
+     "check": "shutdown",
+     "timeout": 240,
+     "required": false,
+     "close_programs": {
+      "keys": [
+       "alt+f4"
+      ],
+      "idle": 3,
+      "max": 8,
+      "quiet": 3,
+      "grace": 20
+     },
+     "note": "fx-endsession round 2 (lead decision 2026-11-26): before Shut Down the case closes the Win32 programs still open, as a user does (runner step close_programs: brought forward, Alt+F4 until the process exits; a process that never shows a window is left to the end of session). Windows 98 cancels the shutdown when a program answers FALSE to WM_QUERYENDSESSION; the shutdown steps that follow are unchanged. Not required: what the system does with a program that could not be closed is judged by those steps"
     },
     {
      "name": "sd-shutdown",

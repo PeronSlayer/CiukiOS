@@ -45,19 +45,24 @@
  *   write-combined; a fence steal or an eviction revokes them and the next
  *   access faults again (gem/i915_gem_mman.c, i915_vma_revoke_mmap).
  *   Round 7's private GTT_COPY request is gone (no new ABI).
- * - Admission: a DRM-only render3d backend (no native features), qualified
- *   only after this boot's hardware probe passed: the self-test check (3d,
- *   display_driver.qualify_3d) hands the engine over, binds the module,
- *   runs i915_port_selftest (two COLOR_BLT batches through the verifier,
- *   read back), unbinds and takes the engine back. Without that proof every
- *   OpenGL client keeps the software provider (Windows 98 model: the DIB
- *   engine draws what the adapter does not accelerate, RSKT wrkc24_3.htm
- *   208, 214).
+ * - Admission (fx-gpugates): the ordinary desktop queues an idle worker;
+ *   the first OPEN can run bring-up if it arrives first. The generation
+ *   pin protects hand-over, two GEM batches, their fence/readback and
+ *   take-back. QUERY never starts work. Colour comparisons are diagnostic;
+ *   command, guard, wait and restoration failures still refuse the path.
+ *   The hardware-check page observes the same admission, without being
+ *   a prerequisite. The DIB fallback follows actual unsupported operations
+ *   and faults (RSKT wrkc24_3.htm 208, 214).
  * Kernel log records: "[3d] i915 begin|end|probe|declined|load|unload". */
 #include <ciuki/kernel.h>
 #include <ciuki/mm.h>
 #include <ciuki/fbdev.h>
 #include <ciuki/display_driver.h>
+#include <ciuki/display.h>
+#include <ciuki/display_kms.h>
+#include <ciuki/biosvm.h>
+#include "../attempt_session.h"
+#include <ciuki/task.h>
 #include "intel2d.h"
 #include "i915_platform.h"
 #include "i915/i915_port.h"
@@ -81,10 +86,28 @@ static struct {
     struct render3d_service *service;
     struct linuxdrm_ciuki_owner owner;
     struct i915_port *port;
-    uint32_t generation, qualified_generation;
+    uint32_t generation, qualified_generation, attempted_generation;
+    int probe_error;
+    bool probing;
     bool loaded, lost, probed, qualified, registered;
+    bool persistent, stopping, firmware, bind_attempted;
+    int console_error;
+    const struct pci_func *pci;
+    uint16_t firmware_mode, mode_id;
+    uint32_t refresh;
+    const void *rom;
+    uint32_t rom_bytes;
     uint32_t loads, load_failures, unloads, presents, present_failures, layouts;
+    /* fx-i915 round 10 (contract 21.2): the scanout's GTT entries leased to
+     * the module with the stolen range (from 0: the plane's page-rounded
+     * rows), the first one's value; the rest follow it page by page
+     * (driver.c scanout_valid's contiguous stolen scanout). */
+    uint32_t lease_pages, lease_pte0;
 } platform;
+
+static struct task *probe_task;
+static uint32_t queued_generation;
+static bool probe_finished;
 
 static bool valid(void *ctx)
 {
@@ -114,14 +137,28 @@ static uint32_t pte_read(void *ctx, unsigned index)
     (void)ctx;
     return valid(NULL) ? intel2d_i915_pte_read(index) : 0;
 }
+/* Round 10: the value the owner leased an entry of the scanout lease with. */
+static bool lease_value(unsigned index, uint32_t pte)
+{
+    return index < platform.lease_pages && pte == platform.lease_pte0 + index * PAGE_SIZE;
+}
 static void pte_write(void *ctx, unsigned index, uint32_t pte)
 {
     (void)ctx;
-    /* The module confines its writes to the window (glue.c GTT gate); this
-     * is the owner's own bound. */
-    if (!valid(NULL) || index < platform.handed.window_first ||
-        index - platform.handed.window_first >= platform.handed.window_pages) { platform.lost = true; return; }
+    /* The module confines its writes to the window and (round 10) the
+     * scanout lease with its leased values (glue.c GTT gate); this is the
+     * owner's own bound. */
+    bool window = platform.persistent || (index >= platform.handed.window_first &&
+        index - platform.handed.window_first < platform.handed.window_pages);
+    if (!valid(NULL) || (!window && !lease_value(index, pte))) { platform.lost = true; return; }
     intel2d_i915_pte_write(index, pte);
+}
+/* Round 10: every entry of the scanout lease holds its leased value. */
+static bool lease_intact(void)
+{
+    for (uint32_t i = 0; i < platform.lease_pages; i++)
+        if (!lease_value(i, intel2d_i915_pte_read(i))) return false;
+    return true;
 }
 static void do_wbinvd(void *ctx) { (void)ctx; intel2d_i915_wbinvd(); }
 static void do_clflush(void *ctx, void *address, unsigned long bytes) { (void)ctx; intel2d_i915_clflush(address, bytes); }
@@ -137,7 +174,7 @@ static void ifp_write(void *ctx, uint32_t offset, uint32_t value)
 static int pci_write(void *ctx, unsigned function, unsigned where, uint32_t value, unsigned bytes)
 {
     (void)ctx;
-    if (!valid(NULL) || !platform.view.gen3) return -EPERM;
+    if (!valid(NULL) || (!platform.view.gen3 && !platform.persistent)) return -EPERM;
     return intel2d_i915_config_write(function, where, value, bytes);
 }
 /* Round 8: the present's view of the window (i915_port_present_gtt): the
@@ -174,12 +211,30 @@ static uint32_t i915_ram_budget(uint32_t aperture_bytes)
     return aperture_bytes / PAGE_SIZE;
 }
 
-/* Round 9 (contract 20.2): the stolen pages the scanout occupies (its
- * page-rounded rows from the decoded base), none when they do not fit. */
+/* Round 10 (contract 21.1; round 9 lent the scanout's pages only): the
+ * whole stolen range the owner decoded (driver.c stolen_valid, the
+ * early-quirks.c rule), as Linux's i915 uses it: the initial plane object,
+ * the ring and the scratch (i915_adjust_stolen keeps the GTT out when it
+ * lies inside). The owner itself holds nothing in stolen memory but the
+ * scanout (its ring, status page and DMA pages are a PMM run). */
 static uint32_t i915_stolen_lent(const struct intel2d_i915_view *v)
 {
-    uint64_t bytes = ((uint64_t)v->fb.pitch * v->fb.height + PAGE_SIZE - 1) & ~(uint64_t)(PAGE_SIZE - 1);
-    return v->stolen_bus && bytes && bytes <= v->stolen_bytes ? (uint32_t)bytes : 0;
+    return v->stolen_bus && (uint64_t)v->stolen_bus + v->stolen_bytes <= 0x100000000ull ? v->stolen_bytes : 0;
+}
+/* Round 10 (contract 21.2): the scanout's entries leased to the module
+ * (the plane at GGTT 0, driver.c scanout_valid), when they still map the
+ * contiguous stolen pages the owner admitted at its start; 0: no lease (no
+ * takeover: PRESENT reads through the GTT). */
+static uint32_t i915_scan_lease(const struct intel2d_i915_view *v)
+{
+    uint64_t bytes = (uint64_t)v->fb.pitch * v->fb.height;
+    uint32_t pages = (uint32_t)((bytes + PAGE_SIZE - 1) / PAGE_SIZE);
+    if (!bytes || !v->stolen_bus || bytes > v->stolen_bytes || pages >= intel2d_i915_pte_count()) return 0;
+    uint32_t pte0 = intel2d_i915_pte_read(0);
+    platform.lease_pte0 = pte0;
+    platform.lease_pages = pages;
+    if (!(pte0 & 1u) || (pte0 & 0xffeu) || !lease_intact()) { platform.lease_pages = 0; return 0; }
+    return pages;
 }
 
 /* ---- the owner: hand-over and take-back ------------------------------------ */
@@ -194,6 +249,7 @@ static int begin(struct i915_port_config *cfg)
         return e;
     }
     platform.loaded = true;
+    bool leased = i915_scan_lease(&platform.view) != 0;
     /* Gen3: the GTTADR BAR and the flush page the owner leases (the module
      * finds I915_IFPADDR enabled with it; cfg.ifp_bus names the same page
      * should it ever take intel-gtt.c's allocation branch). */
@@ -207,27 +263,29 @@ static int begin(struct i915_port_config *cfg)
         .hws_pga = platform.handed.hws, .hwstam = platform.handed.hwstam, .ifp_bus = platform.view.ifp_bus,
         /* Round 9 (port plan P4; contract 20.2): the module takes the
          * firmware scanout over as the initial plane object (the plane
-         * driver.c's scanout_valid admitted: plane A, linear, base 0). This
-         * round the owner lends it the part of stolen memory the scanout
-         * occupies (from the decoded base: the scanout starts at GGTT 0,
-         * 1:1 in stolen); the rest of stolen stays the owner's (decision:
-         * stolen rings need a CPU path to stolen pages, contract 20.2). */
+         * driver.c's scanout_valid admitted: plane A, linear, base 0).
+         * Round 10 (contract 21): the whole stolen range, and the scanout's
+         * entries leased so the object keeps its fixed GGTT address. */
         .stolen_bus = platform.view.stolen_bus,
         .stolen_bytes = i915_stolen_lent(&platform.view),
-        .scan_gtt = 0, .scan_pitch = platform.view.fb.pitch, .scan_width = platform.view.fb.width,
+        .scan_gtt = 0, .scan_pitch = leased ? platform.view.fb.pitch : 0, .scan_width = platform.view.fb.width,
         .scan_height = platform.view.fb.height, .scan_cpp = platform.view.fb.bpp / 8u,
         .scan_pipe = platform.view.plane_pipe};
     klog("[3d] i915 begin pci=8086:%04x gen=%u result=0 window_first=%u window_pages=%u ram_pages=%u "
-         "ram_total_pages=%u ifp=%x", platform.view.device, platform.view.gen3 ? 3u : 2u, cfg->gtt_first,
-         cfg->gtt_count, cfg->ram_pages, pmm_total_usable(), cfg->ifp_bus);
+         "ram_total_pages=%u ifp=%x stolen_pages=%u lease_pages=%u", platform.view.device,
+         platform.view.gen3 ? 3u : 2u, cfg->gtt_first, cfg->gtt_count, cfg->ram_pages, pmm_total_usable(),
+         cfg->ifp_bus, cfg->stolen_bytes / PAGE_SIZE, platform.lease_pages);
     return 0;
 }
 static int end(int lost)
 {
     if (!platform.loaded) return 0;
     int e = lost || platform.lost ? -EIO : 0;
-    if (!e) e = intel2d_i915_takeback();
+    /* Round 10: the module put the scanout lease back as leased. */
+    if (!e && !lease_intact()) { e = -EBUSY; intel2d_i915_quarantine("i915_lease_not_restored"); }
+    else if (!e) e = intel2d_i915_takeback();
     else intel2d_i915_quarantine("i915_port_lost");   /* the layer keeps the module's pages retained */
+    platform.lease_pages = 0;
     klog("[3d] i915 end result=%d lost=%d", e, lost || platform.lost);
     if (e) platform.lost = true;
     platform.loaded = false;
@@ -396,11 +454,22 @@ static void leave(void *dev) { (void)dev; }
 static int no_execute(void *dev, const struct render3d_request *q, struct render3d_resource *const r[R3D_REFS])
 { (void)dev; (void)q; (void)r; return -EOPNOTSUPP; }
 static void caps(void *dev, struct ciuki_r3d_caps *out) { (void)dev; *out = (struct ciuki_r3d_caps){0}; }
+/* OPEN may run before the desktop's idle worker. QUERY never starts work. */
+static int prepare(uint32_t generation)
+{
+    if (qualified(NULL, generation)) return 0;
+    return intel_i915_probe(generation);
+}
+static bool admission_pending(uint32_t generation)
+{
+    return generation && !platform.lost && !qualified(NULL, generation) &&
+        platform.attempted_generation != generation && !fbdev_render3d_mode_refused(generation);
+}
 static int attach(struct render3d_service *s, const struct render3d_host *host, uint32_t generation)
 {
     if (!platform.qualified || platform.lost || platform.qualified_generation != generation) {
         klog("[3d] i915 declined reason=%s", platform.lost ? "lost" : platform.probed ? "probe_failed" :
-             "hardware_probe_required");
+             "functional_bringup_pending");
         return -ENODEV;
     }
     if (platform.service) return -EBUSY;
@@ -421,7 +490,7 @@ static int attach(struct render3d_service *s, const struct render3d_host *host, 
 static void detach(struct render3d_service *s, void *dev)
 {
     (void)dev;
-    if (platform.service != s || platform.port) return;
+    if (platform.service != s || (platform.port && !platform.persistent)) return;
     if (platform.registered) linuxdrm_ciuki_unregister(&platform.owner);
     platform.registered = false;
     platform.service = NULL;
@@ -431,7 +500,11 @@ static int reserve(void *dev)
 {
     (void)dev;
     if (!platform.qualified || platform.lost) return -ENODEV;
-    if (platform.port) return -EBUSY;
+    if (platform.port) {
+        if (!platform.persistent) return -EBUSY;
+        platform.owner.device=i915_port_device(platform.port);
+        return 0;
+    }
     int e = module_load();
     if (!e) platform.owner.device = i915_port_device(platform.port);
     return e;
@@ -440,13 +513,14 @@ static void unreserve(void *dev)
 {
     (void)dev;
     platform.owner.device = NULL;
+    if (platform.persistent) return;
     if (module_unload() == -EBUSY && platform.port) platform.owner.device = i915_port_device(platform.port);
 }
 static const struct render3d_backend backend = {
     .drm = &linuxdrm_ciuki_driver, .features = 0, .qualified = qualified, .layout = no_layout,
     .validate = no_validate, .enter = unavailable, .leave = leave, .execute = no_execute, .idle = unavailable,
     .quarantine = quarantine, .attach = attach, .detach = detach, .query_caps = caps,
-    .reserve = reserve, .unreserve = unreserve,
+    .prepare = prepare, .admission_pending = admission_pending, .reserve = reserve, .unreserve = unreserve,
 };
 const struct render3d_backend *render3d_intel_i915_backend(void) { return &backend; }
 
@@ -457,12 +531,41 @@ int intel_i915_stats(struct i915_port_stats *out)
     return 0;
 }
 
-/* ---- hardware probe (self-test check 3d) ----------------------------------- */
+#include "i915_kms.inc"
+
+/* ---- functional bring-up (desktop, first OPEN and self-test) ----------------------------------- */
 int intel_i915_probe(uint32_t generation)
 {
-    if (platform.port || platform.service) return -EBUSY;   /* a client holds the module */
+    if (!generation || platform.lost) return -ENODEV;
+    if (qualified(NULL, generation)) return 0;
+    if (platform.attempted_generation == generation)
+        return platform.probe_error ? platform.probe_error : -ENODEV;
+    if (__atomic_exchange_n(&platform.probing, true, __ATOMIC_ACQ_REL)) return -EBUSY;
+    /* Another caller may have settled admission before we took the claim. */
+    if (platform.lost || qualified(NULL, generation) || platform.attempted_generation == generation) {
+        int settled = platform.lost ? -ENODEV : qualified(NULL, generation) ? 0 :
+            platform.probe_error ? platform.probe_error : -ENODEV;
+        __atomic_store_n(&platform.probing, false, __ATOMIC_RELEASE);
+        return settled;
+    }
+    int e;
+    bool prepared = false;
+    if (platform.persistent && platform.port) {
+        e = w32_render3d_locked(kms_probe_locked, NULL);
+        goto settled;
+    }
+    if (platform.port || platform.service) {
+        __atomic_store_n(&platform.probing, false, __ATOMIC_RELEASE);
+        return -EBUSY;   /* a client holds the module */
+    }
+    e = fbdev_render3d_prepare(generation);
+    if (e) {
+        __atomic_store_n(&platform.probing, false, __ATOMIC_RELEASE);
+        return e; /* a busy or stale presenter touched nothing; retry later */
+    }
+    prepared = true;
     platform.generation = generation;
-    int e = module_load();
+    e = module_load();
     if (!e) {
         e = i915_port_selftest(platform.port, 0, 0x00c0ffeeu);
         struct i915_port_stats st;
@@ -472,10 +575,45 @@ int intel_i915_probe(uint32_t generation)
              st.pages_peak, st.verified_batches, st.refused_batches, st.layer_bugs, e);
         int d = module_unload();
         if (!e) e = d;
+        if (d && platform.port) lose("probe_stop_unproved");
     }
+settled:
     platform.probed = true;
     platform.qualified = !e && !platform.lost;
     platform.qualified_generation = generation;
-    klog("[3d] i915 probe result=%d qualified=%d", e, platform.qualified);
+    /* Transient ownership contention is not a failed functional attempt. */
+    if (e != -EBUSY && e != -EINTR && e != -EACCES) {
+        platform.attempted_generation = generation;
+        platform.probe_error = e;
+    }
+    klog("[3d] i915 probe generation=%u result=%d qualified=%d lost=%d", generation, e,
+         platform.qualified, platform.lost);
+    if (prepared) fbdev_render3d_prepared();
+    __atomic_store_n(&platform.probing, false, __ATOMIC_RELEASE);
     return e;
+}
+
+static void probe_worker(void *arg)
+{
+    uint32_t generation = (uint32_t)(uintptr_t)arg;
+    (void)intel_i915_probe(generation);
+    __atomic_store_n(&probe_finished, true, __ATOMIC_RELEASE);
+}
+/* Called after a frame, outside the presenter. Never programs hardware here. */
+void intel_i915_desktop_presented(uint32_t generation)
+{
+    if (probe_task && __atomic_load_n(&probe_finished, __ATOMIC_ACQUIRE) && probe_task->state == T_ZOMBIE) {
+        task_reap(probe_task);
+        probe_task = NULL;
+    }
+    if (probe_task || !admission_pending(generation)) return;
+    queued_generation = generation;
+    probe_finished = false;
+    probe_task = task_create_kernel("i915-probe", probe_worker, (void *)(uintptr_t)generation, P_IDLE);
+    if (!probe_task) {
+        klog("[3d] i915 probe deferred generation=%u reason=worker_memory", generation);
+        return; /* the first OPEN can still run the functional bring-up */
+    }
+    klog("[3d] i915 probe queued generation=%u after=desktop_frame", queued_generation);
+    task_start(probe_task);
 }

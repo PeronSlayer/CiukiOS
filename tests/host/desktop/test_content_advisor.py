@@ -6,6 +6,9 @@ import subprocess
 import tempfile
 import unittest
 ROOT=Path(__file__).resolve().parents[3]
+
+import runpy
+CONTROL_INCLUDES = runpy.run_path(str(ROOT / "tests/host/control_host.py"))["INCLUDES"]
 BASE=ROOT/'build/external/netsurf-host'
 
 def setUpModule():
@@ -81,7 +84,7 @@ class AdvisorTests(unittest.TestCase):
                      '-fsanitize=address,undefined','-fno-sanitize-recover=all','-include',str(ROOT/'tests/host/desktop/replay_base.h'),
                      f'-DCP_ROOT="{work / "spool"}"','-DPICS_SERVICE_DIRECTORY=CP_ROOT "/settings"',*icons.defines(),
                      '-I'+str(ROOT/'apps/control'),'-I'+str(ROOT/'tests/host/desktop'),'-I'+str(ROOT/'src/kernel/include'),
-                     '-idirafter',str(ROOT/'sdk/sysroot-overlay/include'),*ft.includes(),
+                     '-idirafter',str(ROOT/'sdk/sysroot-overlay/include'),*CONTROL_INCLUDES, *ft.includes(),
                      *(str(ROOT/p) for p in sources),str(library),'-pthread','-lm','-o',str(binary)]
             subprocess.run(command,check=True)
             result=subprocess.run([binary,frames],capture_output=True,text=True,env=os.environ)

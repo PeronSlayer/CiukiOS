@@ -7,11 +7,24 @@
 #include <w32/pixelformat.h>
 #include <assert.h>
 #include <pthread.h>
+#include <sched.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
 #include "../../../win32/ddraw/scene.h"
+/* Raw COM ABI, intentionally independent of com.c's private factory type. */
+extern DDRESULT API DllGetClassObject(const DDGUID *, const DDGUID *, void **);
+extern DDRESULT API DllCanUnloadNow(void);
+static const DDGUID com_factory = {1,0,0,{0xc0,0,0,0,0,0,0,0x46}};
+static const DDGUID com_classes[] = {
+  {0xd7b70ee0,0x4340,0x11cf,{0xb0,0x63,0,0x20,0xaf,0xc2,0xcd,0x35}},
+  {0x3c305196,0x50db,0x11d3,{0x9c,0xfe,0,0xc0,0x4f,0xd9,0x30,0xc5}},
+  {0x593817a0,0x7db3,0x11cf,{0xa2,0xde,0,0xaa,0,0xb9,0x33,0x56}}};
+#define COM_SLOT(p,n) ((*(void *const *const *)(p))[n])
+#define COM_RELEASE(p) ((DWORD(API *)(void *))COM_SLOT(p,2))(p)
+#define COM_CREATE(f,o,id,out) ((DDRESULT(API *)(void *,void *,const DDGUID *,void **))COM_SLOT(f,3))(f,o,id,(void **)(out))
+#define COM_INIT(d,g) METHOD(d,18,DDRESULT(API *)(DD *,const DDGUID *))(d,g)
 extern long host_allocations, host_bytes, host_fail_after;
 extern unsigned host_play_frames;
 void host_canaries(void);
@@ -886,15 +899,17 @@ static void caps_class(void) {
                       .width = 8,
                       .height = 8};
   DD *refused = (DD *)1;
-  const DWORD bad[] = {DDSCAPS_OFFSCREENPLAIN | DDSCAPS_TEXTURE,
-                       DDSCAPS_TEXTURE | DDSCAPS_3DDEVICE,
-                       DDSCAPS_ZBUFFER, DDSCAPS_SYSTEMMEMORY,
-                       DDSCAPS_3DDEVICE | DDSCAPS_SYSTEMMEMORY |
-                           DDSCAPS_VIDEOMEMORY};
-  for (unsigned i = 0; i < 5; i++) {
+  const DWORD bad[] = {DDSCAPS_SYSTEMMEMORY,
+      DDSCAPS_3DDEVICE | DDSCAPS_SYSTEMMEMORY | DDSCAPS_VIDEOMEMORY};
+  for (unsigned i = 0; i < 2; i++) {
     desc.old.caps = bad[i];
-    refused = (DD *)1;
     assert(CREATE(d, &desc.old, &refused) == DDERR_INVALIDCAPS && !refused);
+  }
+  desc.old.caps = DDSCAPS_ZBUFFER;
+  assert(CREATE(d,&desc.old,&refused) == DDERR_INVALIDPIXELFORMAT && !refused);
+  for (unsigned i = 0; i < 2; i++) {
+    desc.old.caps = DDSCAPS_TEXTURE | (i ? DDSCAPS_3DDEVICE : DDSCAPS_OFFSCREENPLAIN);
+    assert(CREATE(d,&desc.old,&refused) == 0 && refused); RELEASE(refused);
   }
   static const DDGUID d3d_texture = {
       0x2cdcd9e0, 0x25a0, 0x11cf, {0xa3, 0x1a, 0x00, 0xaa, 0x00, 0xb9, 0x33, 0x56}};
@@ -931,25 +946,34 @@ static DDRESULT API no_hal_enum(void *guid, char *desc, char *name, void *d1, vo
 }
 static void direct3d_no_hal(void) {
   DD *d = device();
+  DD *legacy_first = 0, *legacy = 0;
+  assert(DirectDrawCreate(0, &legacy_first, 0) == 0);
+  assert(Q(legacy_first, &dd_iids[3], &legacy) == 0);
+  RELEASE(legacy_first);
   assert(COOP(d, 1, DDSCL_NORMAL) == 0);
   DD *d3d = (DD *)1;
   /* A DirectDraw-only process: Direct3D stays refused (fx-wormsrun). */
-  assert(Q(d, &dd_direct3d_iids[3], &d3d) == (DDRESULT)0x80004002u && !d3d);
+  assert(Q(d, &dd_direct3d_iids[3], &d3d) == 0 && RELEASE(d3d));
   w32_ddraw_direct3d_no_hal(1);
   struct dd_object *o = d->owner;
   DWORD refs = o->refs;
   for (unsigned i = 0; i < 4; i++) {
+    DD *root = i == 3 ? d : legacy;
+    struct dd_object *owner = root->owner;
+    DWORD root_refs = owner->refs;
     DD *v = 0;
-    assert(Q(d, &dd_direct3d_iids[i], &v) == 0 && v == &o->interfaces[7 + i] && o->refs == refs + 1);
-    /* One COM identity: back to IDirectDraw7 and between Direct3D versions. */
+    assert(Q(root, &dd_direct3d_iids[i], &v) == 0 && v == &owner->interfaces[7 + i] &&
+           owner->refs == root_refs + 1);
+    /* The factory family survives QI to another DD generation. */
     DD *back = 0, *other = 0;
-    assert(Q(v, &dd_iids[3], &back) == 0 && back == d);
-    assert(Q(v, &dd_direct3d_iids[(i + 1) % 4], &other) == 0 && other == &o->interfaces[7 + (i + 1) % 4]);
-    assert(RELEASE(other) && RELEASE(back) && RELEASE(v) == refs);
+    unsigned next = i == 3 ? 3 : (i + 1) % 3;
+    assert(Q(v, &dd_iids[3], &back) == 0 && back == root);
+    assert(Q(v, &dd_direct3d_iids[next], &other) == 0 && other == &owner->interfaces[7 + next]);
+    assert(RELEASE(other) && RELEASE(back) && RELEASE(v) == root_refs);
   }
   DD *d7 = 0, *d3 = 0, *d1 = 0;
-  assert(Q(d, &dd_direct3d_iids[3], &d7) == 0 && Q(d, &dd_direct3d_iids[2], &d3) == 0 &&
-         Q(d, &dd_direct3d_iids[0], &d1) == 0);
+  assert(Q(d, &dd_direct3d_iids[3], &d7) == 0 && Q(legacy, &dd_direct3d_iids[2], &d3) == 0 &&
+         Q(legacy, &dd_direct3d_iids[0], &d1) == 0);
   static const DDGUID hal = {0x84e63de0, 0x46aa, 0x11cf, {0x81, 0x6f, 0x00, 0x00, 0xc0, 0x20, 0x15, 0x6e}};
   no_hal_devices = 0;
   assert(METHOD(d7, 3, DDRESULT (*)(DD *, void *, void *))(d7, (void *)no_hal_enum, 0) == 0 && !no_hal_devices);
@@ -975,9 +999,10 @@ static void direct3d_no_hal(void) {
   RELEASE(target);
   assert(RELEASE(d1) && RELEASE(d3) && RELEASE(d7) == refs);
   w32_ddraw_direct3d_no_hal(0);
-  assert(Q(d, &dd_direct3d_iids[3], &d3d) == (DDRESULT)0x80004002u && !d3d);
+  assert(Q(d, &dd_direct3d_iids[3], &d3d) == 0 && RELEASE(d3d));
+  RELEASE(legacy);
   clean(d);
-  puts("PASS fx-d3dsav Direct3D without a HAL: four interfaces, one identity, no device, "
+  puts("PASS fx-d3dsav Direct3D without a HAL: factory families, root identities, no device, "
        "CreateDevice DDERR_OUTOFMEMORY, FindDevice DDERR_NOTFOUND");
 }
 /* fx-d3dsav round 14 (lead decision 1 on round 13): a DirectDraw-first
@@ -1149,24 +1174,21 @@ struct fake_iface {
 };
 struct fake_wine {
   struct fake_iface dd[4], d3d[4];
-  int refs, ex, destroyed, old_mode, d3dversion;
+  int refs, ex, destroyed, old_mode, d3dversion, pending;
   uintptr_t driver, hwnd;
   DWORD coop, width, height, bpp, surfaces, clippers;
 };
 static struct fake_wine fakes[8];
 static unsigned fake_count, fake_lookups, fake_clippers;
-static BOOL fake_refused, fake_fail_coop, fake_fail_mode, fake_fail_d3d;
+static BOOL fake_refused, fake_fail_coop, fake_fail_mode, fake_fail_d3d, fake_fail_dd;
 static DD fake_surface_marker, fake_clipper_marker;
 /* The last Direct3D method of Wine's that a forwarder reached: 1
  * EnumDevices, 2 CreateDevice, 3 EvictManagedTextures. */
-static void *fake_last_this;
-static const void *fake_last_arg;
-static unsigned fake_last_method;
-static int fake_callback_marker;
 static struct fake_wine *fake_of(void *i) { return ((struct fake_iface *)i)->owner; }
 static DDRESULT API fw_query(void *i, const DDGUID *id, void **out) {
   struct fake_wine *w = fake_of(i);
   *out = 0;
+  if (fake_fail_dd && dd_equal(id, &dd_iids[1])) return (DDRESULT)0x80004002u;
   for (unsigned k = 0; k < 4; k++) {
     if (dd_equal(id, &dd_iids[k]))
       *out = &w->dd[k];
@@ -1188,7 +1210,13 @@ static DWORD API fw_release(void *i) {
     w->destroyed = 1;
   return (DWORD)w->refs;
 }
+static DDRESULT API fw_initialize(void *i, const DDGUID *guid) {
+  struct fake_wine *w = fake_of(i);
+  if (!w->pending) return DDERR(5);
+  w->pending = 0; w->driver = (uintptr_t)guid; return 0;
+}
 static DDRESULT API fw_coop(void *i, uintptr_t hwnd, DWORD flags) {
+  if (fake_of(i)->pending) return DDERR(228);
   if (fake_fail_coop)
     return DDERR_INVALIDPARAMS;
   fake_of(i)->hwnd = hwnd;
@@ -1224,30 +1252,24 @@ static DDRESULT API fw_create_clipper(void *i, DWORD flags, DD **out, void *oute
 #define FW_COMMON                                                              \
   [0] = (const void *)fw_query, [1] = (const void *)fw_add,                    \
   [2] = (const void *)fw_release, [4] = (const void *)fw_create_clipper,       \
-  [6] = (const void *)fw_create_surface, [20] = (const void *)fw_coop
+  [6] = (const void *)fw_create_surface, [18] = (const void *)fw_initialize, [20] = (const void *)fw_coop
 static const void *const fw_dd_vt[4][30] = {{FW_COMMON, [21] = (const void *)fw_mode_old},
                                             {FW_COMMON, [21] = (const void *)fw_mode},
                                             {FW_COMMON, [21] = (const void *)fw_mode},
                                             {FW_COMMON, [21] = (const void *)fw_mode}};
 static DDRESULT API fw3d_enum(void *i, void *callback, void *context) {
+  (void)i; (void)callback;
   assert(!context);
-  fake_last_this = i;
-  fake_last_arg = callback;
-  fake_last_method = 1;
   return 0;
 }
 static DDRESULT API fw3d_create_device(void *i, const DDGUID *id, DD *surface, void **out) {
+  (void)i; (void)surface;
   assert(id && out);
-  fake_last_this = i;
-  fake_last_arg = surface;
-  fake_last_method = 2;
   *out = 0;
   return 0;
 }
 static DDRESULT API fw3d_evict(void *i) {
-  fake_last_this = i;
-  fake_last_arg = 0;
-  fake_last_method = 3;
+  (void)i;
   return 0;
 }
 /* IDirect3D: EnumDevices is slot 4 (after Initialize); IDirect3D2, 3 and 7:
@@ -1301,8 +1323,32 @@ static DDRESULT API fake_create_clipper(DWORD flags, DD **out, void *outer) {
   *out = &fake_clipper_marker;
   return 0;
 }
+static unsigned fake_factory_refs;
+static const void *const fake_factory_vt[];
+static const void *const *fake_factory_object = fake_factory_vt;
+static DWORD API fake_factory_release(void *f) {
+  assert(f == &fake_factory_object && fake_factory_refs);
+  return --fake_factory_refs;
+}
+static DDRESULT API fake_factory_create(void *f, void *outer, const DDGUID *id, void **out) {
+  assert(f == &fake_factory_object && !outer && dd_equal(id, &dd_iids[3]));
+  struct fake_wine *w = fake_new(0,2);
+  w->pending = 1;
+  *out = &w->dd[3];
+  return 0;
+}
+static const void *const fake_factory_vt[] = {
+  0, 0, (const void *)fake_factory_release, (const void *)fake_factory_create, 0};
+static DDRESULT API fake_get_class(const DDGUID *clsid, const DDGUID *iid, void **out) {
+  assert(dd_equal(clsid, &com_classes[1]) && dd_equal(iid, &com_factory));
+  fake_factory_refs++;
+  *out = &fake_factory_object;
+  return 0;
+}
 static void *fake_proc(const char *name) {
   fake_lookups++;
+  if (!strcmp(name, "DllGetClassObject"))
+    return (void *)fake_get_class;
   if (!strcmp(name, "DirectDrawCreate"))
     return (void *)fake_create;
   if (!strcmp(name, "DirectDrawCreateEx"))
@@ -1319,16 +1365,12 @@ static void *absent_proc(const char *name) {
 static void fake_reset(void) {
   memset(fakes, 0, sizeof(fakes));
   fake_count = fake_lookups = fake_clippers = 0;
-  fake_refused = fake_fail_coop = fake_fail_mode = fake_fail_d3d = 0;
-  fake_last_this = 0;
-  fake_last_arg = 0;
-  fake_last_method = 0;
+  fake_refused = fake_fail_coop = fake_fail_mode = fake_fail_d3d = fake_fail_dd = 0;
   host_load_records[0] = 0;
   dd_direct3d_proven = 0;
   dd_wine_proc = fake_proc;
   host_shim_mask(0);
 }
-static int load_record(const char *text) { return strstr(host_load_records, text) != 0; }
 static void exit_clean(void) {
   w32_ddraw_process_exit();
   w32_gdi_process_exit();
@@ -1338,371 +1380,88 @@ static void exit_clean(void) {
 #define D3D_REFUSED ((DDRESULT)0x80004002u)
 static void direct3d_handover(void) {
   void *(*saved)(const char *) = dd_wine_proc;
-  const DWORD full = DDSCL_EXCLUSIVE | DDSCL_FULLSCREEN;
-
-  /* 1. Worms Armageddon's DirectX2D.dll (fx-wormsrun sequence on IDirectDraw2,
-   * three OpenVideo/CloseVideo cycles, bitmaps, palettes, Flip): a
-   * DirectDraw-only program never reaches Wine's DirectDraw. */
-  fake_reset();
-  {
-    DD *first = 0, *dd = 0;
-    assert(DirectDrawCreate(0, &first, 0) == 0 && Q(first, &dd_iids[1], &dd) == 0);
-    RELEASE(first);
-    struct dx2d x = {.dd = dd};
-    DD *bitmap = 0;
-    assert(dx2d_bitmap(dd, 64, 64, &bitmap) == 0);
-    for (unsigned cycle = 0; cycle < 3; cycle++) {
-      assert(dx2d_open(&x, 1) == 0);
-      dx2d_close(&x);
+  fake_reset(); dd_wine_proc = absent_proc;
+  /* Every order queries with all authored objects alive, including another
+   * root and its standalone/cross-root objects; no module, replay or loss. */
+  for (DWORD family = 0; family < 4; family++)
+   for (DWORD exclusive = 0; exclusive < 2; exclusive++)
+    for (DWORD parent_first = 0; parent_first < 2; parent_first++)
+      for (DWORD creation = 0; creation < 7; creation++) {
+      DD *a = 0, *b = device(), *clip = 0, *palette = 0, *early = 0;
+      if (family == 3) a = device();
+      else {
+        DD *legacy = 0;
+        assert(DirectDrawCreate(0,&legacy,0)==0);
+        assert(Q(legacy,&dd_iids[2],&a)==0); RELEASE(legacy);
+      }
+      assert(COOP(a,1,exclusive ? DDSCL_EXCLUSIVE|DDSCL_FULLSCREEN : DDSCL_NORMAL) == 0);
+      if (exclusive) assert(SETMODE(a,320,200,32) == 0);
+      if (creation == 6) assert(Q(a,&dd_direct3d_iids[family],&early)==0);
+      DD *s=0,*other=0;
+      uint8_t client[13*9*4];memset(client,0x36,sizeof(client));
+      static const unsigned order[6][3]={{0,1,2},{0,2,1},{1,0,2},{1,2,0},{2,0,1},{2,1,0}};
+      for(unsigned step=0;step<3;step++) {
+        unsigned kind=order[creation%6][step];
+        if(kind==0) {
+          if(creation==6) {
+            DDDESC2 desc={.old={.size=sizeof(desc),.flags=DDSD_CAPS|DDSD_WIDTH|DDSD_HEIGHT|DDSD_PIXELFORMAT|DDSD_LPSURFACE|DDSD_PITCH,
+                .width=13,.height=9,.pitch=52,.pixels=client,.caps=DDSCAPS_SYSTEMMEMORY|DDSCAPS_OFFSCREENPLAIN,
+                .pixel={32,DDPF_RGB,0,32,0xff0000,0xff00,0xff,0}}};
+            assert(CREATE(a,&desc.old,&s)==0);
+          } else s=surface(a,13,9,32,DDSCAPS_SYSTEMMEMORY|DDSCAPS_OFFSCREENPLAIN);
+          other=surface(b,13,9,8,DDSCAPS_SYSTEMMEMORY|DDSCAPS_OFFSCREENPLAIN);
+        } else if(kind==1) {
+          if(creation&1) assert(METHOD(b,4,DDRESULT (*)(DD *,DWORD,DD **,void *))(b,0,&clip,0)==0);
+          else assert(DirectDrawCreateClipper(0,&clip,0)==0);
+        } else {
+          PALETTEENTRY colors[256]={{0}};
+          assert(METHOD(a,5,DDRESULT (*)(DD *,DWORD,PALETTEENTRY *,DD **,void *))(
+              a,DDPCAPS_8BIT|DDPCAPS_ALLOW256,colors,&palette,0)==0);
+        }
+      }
+      assert(METHOD(s,28,DDRESULT (*)(DD *,DD *))(s,clip)==0);
+      assert(SETPAL(other,palette) == 0);
+      if (creation == 5) {
+        RELEASE(clip); clip = 0; RELEASE(palette); palette = 0;
+        /* The surface attachments are the only remaining public references. */
+      }
+      struct dd_device *d = a->owner;
+      DWORD token = current.token, generation = d->generation;
+      struct dd_surface *ss = s->owner;
+      DDDESC2 locked = {.old.size=sizeof(locked)};
+      assert(LOCK(s,0,&locked.old,0) == 0);
+      void *pointer = locked.old.pixels;
+      DD *d3d = 0, *again = 0, *identity = 0;
+      host_fail_after = 0; /* QI must be allocation-free. */
+      assert(Q(a,&dd_direct3d_iids[family],&d3d) == 0);
+      assert(Q(d3d,&dd_unknown_iid,&identity) == 0 && identity == &d->base.interfaces[0]);
+      assert(Q(b,&dd_direct3d_iids[3],&again) == 0);
+      host_fail_after = -1;
+      assert(!fake_lookups && !fake_count && !d->provider_root && !d->provider_busy);
+      assert(a->vt == dd_device_vt[family == 3 ? 3 : 2] && d3d->vt == dd_bridge_root_vt[family]);
+      assert(!ss->lost && ss->locked && ss->lock_pointer == pointer && current.token == token && generation == d->generation);
+      assert(UNLOCK(s,0) == 0);
+      HDC dc = 0; assert(METHOD(s,17,DDRESULT (*)(DD *,HDC *))(s,&dc) == 0);
+      DD *repeated = 0; assert(Q(a,&dd_direct3d_iids[family],&repeated) == 0 && repeated == d3d);
+      assert(((struct dd_surface *)s->owner)->dc == dc && RELEASE(repeated));
+      assert(METHOD(s,26,DDRESULT (*)(DD *,HDC))(s,dc) == 0);
+      RELEASE(identity); RELEASE(again);
+      if(early) {assert(early==d3d && pointer==client);RELEASE(early);}
+      if(exclusive && creation==5) {
+        DD *video=surface(a,13,9,32,DDSCAPS_OFFSCREENPLAIN|DDSCAPS_VIDEOMEMORY),*lost_query=0;
+        current.active=0;assert(LOST(video)==DDERR_SURFACELOST);
+        assert(Q(a,&dd_direct3d_iids[family],&lost_query)==0 && lost_query==d3d);RELEASE(lost_query);RELEASE(video);
+      }
+      DD *later = device(), *later_clip = 0;
+      assert(DirectDrawCreateClipper(0,&later_clip,0) == 0 && later_clip->vt == dd_clipper_vt);
+      assert(later->vt == dd_device_vt[3]); RELEASE(later_clip); RELEASE(later);
+      if (parent_first) { RELEASE(a); RELEASE(b); }
+      if (clip) RELEASE(clip);
+      if (palette) RELEASE(palette);
+      RELEASE(other); RELEASE(s); RELEASE(d3d);
+      if (!parent_first) { RELEASE(a); RELEASE(b); }
+      exit_clean();
     }
-    assert(dd->vt == dd_device_vt[1] && !fake_lookups && !fake_count && !dd_direct3d_proven);
-    assert(!load_record("direct3d"));
-    RELEASE(bitmap);
-    RELEASE(dd);
-    exit_clean();
-  }
-
-  /* 2. d3dsav.exe 7 (tests/win32/d3d/d3dsav.c run7): DirectDrawCreateEx, then
-   * QueryInterface(IID_IDirect3D7) on the pristine object: handed over. */
-  fake_reset();
-  {
-    DD *d7 = device();
-    struct dd_device *dev = d7->owner;
-    assert(d7->vt == dd_device_vt[3] && !fake_lookups);
-    void *identity = 0;
-    assert(Q(d7, &dd_unknown_iid, &identity) == 0 && identity == &dev->base.interfaces[0] &&
-           RELEASE((DD *)identity) == 1);
-    DD *d3d7 = 0;
-    assert(Q(d7, &dd_direct3d_iids[3], &d3d7) == 0);
-    assert(fake_count == 1 && fakes[0].ex == 1 && fakes[0].driver == 0 && fakes[0].d3dversion == 7);
-    assert(d7->vt == dd_forward_vt[3] && d7->kind == DD_KIND_FORWARD && dev->base.kind == DD_KIND_FORWARD);
-    /* Round 2 (Codex review P2): the answer is the object's own IDirect3D7,
-     * which forwards to Wine's; Wine's four interfaces and its IDirect3D7
-     * are held once each; nothing to replay. */
-    assert(d3d7 == &dev->base.interfaces[10] && d3d7->vt == dd_forward_d3d_vt[3] &&
-           d3d7->kind == DD_KIND_FORWARD && dev->wine_d3d[3] == &fakes[0].d3d[3]);
-    assert(fakes[0].refs == 5 && dev->base.refs == 2 && !fakes[0].coop && !fakes[0].width);
-    assert(dd_direct3d_proven && load_record("ddraw.dll/direct3d:requested;") &&
-           load_record("ddraw.dll/direct3d:handover-wined3d;"));
-    assert(dd_devices == 0); /* off the authored device list (pacing, process exit) */
-    /* One COM identity across the hand-over (Microsoft, Rules for
-     * Implementing QueryInterface): IUnknown of the object and of its
-     * IDirect3D7 is the pointer the object answered before; IDirect3D7 and
-     * IDirectDraw7 reach each other; a repeated Direct3D request (through
-     * IDirectDraw2) runs Wine's QueryInterface again, which records the
-     * version, and keeps one reference; anything else is E_NOINTERFACE. */
-    void *after = 0, *from_d3d = 0, *back = 0, *dd2 = 0, *again = 0, *none = (void *)1;
-    assert(Q(d7, &dd_unknown_iid, &after) == 0 && after == identity);
-    assert(Q(d3d7, &dd_unknown_iid, &from_d3d) == 0 && from_d3d == identity);
-    assert(Q(d3d7, &dd_iids[3], &back) == 0 && back == d7);
-    assert(Q(d7, &dd_iids[1], &dd2) == 0 && dd2 == &dev->base.interfaces[1]);
-    fakes[0].d3dversion = 0;
-    assert(Q((DD *)dd2, &dd_direct3d_iids[3], &again) == 0 && again == d3d7 && fakes[0].d3dversion == 7 &&
-           fakes[0].refs == 5);
-    assert(Q(d7, &dd_surface_iids[0], &none) == D3D_REFUSED && !none);
-    assert(Q(d7, &dd_unknown_iid, (void **)0) == DDERR_INVALIDPARAMS && dev->base.refs == 7);
-    assert(RELEASE((DD *)after) == 6 && RELEASE((DD *)from_d3d) == 5 && RELEASE((DD *)back) == 4 &&
-           RELEASE((DD *)dd2) == 3 && RELEASE((DD *)again) == 2 && fakes[0].refs == 5);
-    /* IDirect3D7::EnumDevices reaches Wine's IDirect3D7 with its arguments. */
-    assert(METHOD(d3d7, 3, DDRESULT (*)(DD *, void *, void *))(d3d7, &fake_callback_marker, 0) == 0 &&
-           fake_last_this == &fakes[0].d3d[3] && fake_last_method == 1 && fake_last_arg == &fake_callback_marker);
-    /* Everything later reaches Wine's object; the authored lease is untouched. */
-    DWORD token = current.token;
-    assert(COOP(d7, 7, full) == 0 && fakes[0].coop == full && fakes[0].hwnd == 7);
-    assert(SETMODE(d7, 640, 480, 16) == 0 && fakes[0].width == 640 && fakes[0].bpp == 16);
-    DDDESC2 desc = {0};
-    desc.old = (DDDESC){.size = sizeof(desc), .flags = DDSD_CAPS, .caps = DDSCAPS_PRIMARYSURFACE};
-    DD *prim = 0;
-    assert(CREATE(d7, &desc.old, &prim) == 0 && prim == &fake_surface_marker && fakes[0].surfaces == 1);
-    assert(current.token == token);
-    /* IDirect3D7::CreateDevice on Wine's surface reaches Wine's IDirect3D7. */
-    void *device3d = (void *)1;
-    assert(METHOD(d3d7, 4, DDRESULT (*)(DD *, const DDGUID *, DD *, void **))(d3d7, &dd_iids[0], prim,
-                                                                                &device3d) == 0 &&
-           !device3d && fake_last_this == &fakes[0].d3d[3] && fake_last_method == 2 && fake_last_arg == prim);
-    /* AddRef/Release count on the authored object, which holds Wine's
-     * references until its last Release. */
-    assert(ADD(d7) == 3 && RELEASE(d7) == 2);
-    assert(RELEASE(d3d7) == 1 && fakes[0].refs == 5);
-    assert(RELEASE(d7) == 0 && fakes[0].destroyed && fakes[0].refs == 0);
-    /* 3. The process is proven: new objects and clippers are Wine's. */
-    DD *next = 0;
-    void *next7 = 0;
-    DD *clip = 0;
-    assert(DirectDrawCreate(0, &next, 0) == 0 && next == (DD *)&fakes[1].dd[0] && fakes[1].ex == 0);
-    assert(DirectDrawCreateEx((const DDGUID *)2, &next7, &dd_iids[3], 0) == 0 && next7 == &fakes[2].dd[3] &&
-           fakes[2].driver == 2 && fakes[2].ex == 1);
-    assert(DirectDrawCreateClipper(0, &clip, 0) == 0 && clip == &fake_clipper_marker && fake_clippers == 1);
-    assert(load_record("ddraw.dll/direct3d:proven-wineddraw;") && !dd_devices);
-    assert(FW_RELEASE(next) == 0 && FW_RELEASE(next7) == 0);
-    exit_clean();
-  }
-
-  /* 4. The level and mode set before the request are replayed on Wine's
-   * object, the authored lease is given back; IDirectDraw from
-   * DirectDrawCreate and IDirect3D2 asked through IDirectDraw2. */
-  fake_reset();
-  {
-    DD *d1 = 0, *d2 = 0;
-    assert(DirectDrawCreate(0, &d1, 0) == 0 && Q(d1, &dd_iids[1], &d2) == 0);
-    assert(COOP(d2, 9, full) == 0 && SETMODE(d2, 640, 480, 16) == 0 && current.active);
-    struct dd_object *o = d1->owner;
-    void *d3d2 = 0;
-    assert(Q(d2, &dd_direct3d_iids[1], &d3d2) == 0 && d3d2 == &o->interfaces[8] && fakes[0].ex == 0 &&
-           fakes[0].d3dversion == 2);
-    assert(!current.active); /* the authored lease went back (revoke) */
-    assert(fakes[0].coop == full && fakes[0].hwnd == 9 && fakes[0].width == 640 && fakes[0].height == 480 &&
-           fakes[0].bpp == 16);
-    assert(d1->vt == dd_forward_vt[0] && d2->vt == dd_forward_vt[1]);
-    /* IDirectDraw's three-argument SetDisplayMode reaches Wine's IDirectDraw. */
-    assert(METHOD(d1, 21, DDRESULT (*)(DD *, DWORD, DWORD, DWORD))(d1, 320, 200, 8) == 0 && fakes[0].old_mode &&
-           fakes[0].width == 320 && fakes[0].bpp == 8);
-    /* IDirect3D2::CreateDevice (slot 8) reaches Wine's IDirect3D2. */
-    void *device3d = (void *)1;
-    assert(METHOD((DD *)d3d2, 8, DDRESULT (*)(DD *, const DDGUID *, DD *, void **))(
-               (DD *)d3d2, &dd_iids[0], &fake_surface_marker, &device3d) == 0 &&
-           fake_last_this == &fakes[0].d3d[1] && fake_last_method == 2);
-    /* A second request through the forwarded IDirectDraw: the object's own
-     * IDirect3D, Wine's QueryInterface records version 1; its EnumDevices
-     * is slot 4 (after Initialize). IDirect3D3 through IDirectDraw2:
-     * EvictManagedTextures (slot 11) reaches Wine's IDirect3D3. */
-    void *again = 0, *d3d3 = 0;
-    assert(Q(d1, &dd_direct3d_iids[0], &again) == 0 && again == &o->interfaces[7] && fakes[0].d3dversion == 1 &&
-           fake_count == 1);
-    assert(METHOD((DD *)again, 4, DDRESULT (*)(DD *, void *, void *))((DD *)again, &fake_callback_marker, 0) == 0 &&
-           fake_last_this == &fakes[0].d3d[0] && fake_last_method == 1);
-    assert(Q(d2, &dd_direct3d_iids[2], &d3d3) == 0 && d3d3 == &o->interfaces[9] &&
-           METHOD((DD *)d3d3, 11, DDRESULT (*)(DD *))((DD *)d3d3) == 0 && fake_last_this == &fakes[0].d3d[2] &&
-           fake_last_method == 3 && fakes[0].refs == 7);
-    assert(RELEASE((DD *)d3d3) && RELEASE((DD *)again) && RELEASE((DD *)d3d2) && RELEASE(d2) == 1 &&
-           RELEASE(d1) == 0 && fakes[0].destroyed && fakes[0].refs == 0);
-    /* The process is proven: the next object is Wine's. */
-    DD *other = 0;
-    assert(DirectDrawCreate(0, &other, 0) == 0 && other == (DD *)&fakes[1].dd[0]);
-    assert(FW_RELEASE(other) == 0);
-    exit_clean();
-  }
-
-  /* 5. Not pristine: a DirectDrawCreateClipper clipper, a surface or a
-   * palette of the object is alive: E_NOINTERFACE, nothing is created,
-   * the process is proven; once they are released the object moves. */
-  fake_reset();
-  {
-    DD *clip = 0;
-    assert(DirectDrawCreateClipper(0, &clip, 0) == 0 && clip->vt == dd_clipper_vt); /* authored: not proven */
-    DD *d = device();
-    assert(COOP(d, 1, DDSCL_NORMAL) == 0);
-    void *v = (void *)1;
-    assert(Q(d, &dd_direct3d_iids[3], &v) == D3D_REFUSED && !v && !fake_count && d->vt == dd_device_vt[3]);
-    /* (direct3d:requested is recorded once per process: case 2.) */
-    assert(dd_direct3d_proven && load_record("ddraw.dll/direct3d:handover-refused-objects;"));
-    RELEASE(clip);
-    DD *s = surface(d, 16, 16, 16, DDSCAPS_OFFSCREENPLAIN | DDSCAPS_SYSTEMMEMORY);
-    v = (void *)1;
-    assert(Q(d, &dd_direct3d_iids[2], &v) == D3D_REFUSED && !v && !fake_count);
-    assert(s->vt == dd_surface_vt[4] && LOST(s) == 0); /* the authored object keeps working */
-    RELEASE(s);
-    PALETTEENTRY colors[256];
-    memset(colors, 0, sizeof(colors));
-    DD *palette = 0;
-    assert(METHOD(d, 5, DDRESULT (*)(DD *, DWORD, PALETTEENTRY *, DD **, void *))(
-               d, DDPCAPS_8BIT | DDPCAPS_ALLOW256, colors, &palette, 0) == 0);
-    assert(Q(d, &dd_direct3d_iids[1], &v) == D3D_REFUSED && !fake_count);
-    RELEASE(palette);
-    assert(Q(d, &dd_direct3d_iids[2], &v) == 0 && v == &((struct dd_object *)d->owner)->interfaces[9] &&
-           d->vt == dd_forward_vt[3]);
-    assert(RELEASE((DD *)v) == 1 && RELEASE(d) == 0 && fakes[0].destroyed);
-    exit_clean();
-  }
-
-  /* 5b. Round 2, Codex review P1: a clipper belongs to no DirectDraw object
-   * (Wine 9 ddraw7_CreateClipper is DirectDrawCreateClipper), so clipper C
-   * made through object A keeps the pristine object B from moving: C would
-   * otherwise reach the SetClipper of B's Wine surfaces, which asserts
-   * Wine's vtable. B stays authored and C attaches to B's authored surface.
-   * A palette that outlived its object and another DirectDraw object refuse
-   * the same way; a proven process keeps creating authored objects while
-   * authored objects live, so the two DirectDraws never meet. */
-  fake_reset();
-  {
-    DD *a = device(), *c = 0;
-    assert(METHOD(a, 4, DDRESULT (*)(DD *, DWORD, DD **, void *))(a, 0, &c, 0) == 0 && c->vt == dd_clipper_vt);
-    DD *b = device();
-    void *v = (void *)1;
-    assert(Q(b, &dd_direct3d_iids[3], &v) == D3D_REFUSED && !v && !fake_count && b->vt == dd_device_vt[3] &&
-           dd_direct3d_proven);
-    assert(COOP(b, 1, DDSCL_NORMAL) == 0);
-    DD *s = surface(b, 16, 16, 16, DDSCAPS_OFFSCREENPLAIN | DDSCAPS_SYSTEMMEMORY);
-    assert(s->vt == dd_surface_vt[4] && METHOD(s, 28, DDRESULT (*)(DD *, DD *))(s, c) == 0);
-    DD *later = 0, *clip = 0;
-    assert(DirectDrawCreate(0, &later, 0) == 0 && later->vt == dd_device_vt[0]);
-    assert(DirectDrawCreateClipper(0, &clip, 0) == 0 && clip->vt == dd_clipper_vt);
-    assert(!fake_count && !fake_clippers && load_record("ddraw.dll/direct3d:proven-authored-alive;"));
-    RELEASE(clip);
-    RELEASE(later);
-    RELEASE(s);
-    RELEASE(c);
-    PALETTEENTRY colors[256];
-    memset(colors, 0, sizeof(colors));
-    DD *palette = 0;
-    assert(METHOD(a, 5, DDRESULT (*)(DD *, DWORD, PALETTEENTRY *, DD **, void *))(
-               a, DDPCAPS_8BIT | DDPCAPS_ALLOW256, colors, &palette, 0) == 0);
-    assert(RELEASE(a) == 0);
-    v = (void *)1;
-    assert(Q(b, &dd_direct3d_iids[3], &v) == D3D_REFUSED && !v && !fake_count);
-    RELEASE(palette);
-    DD *other = device();
-    assert(Q(b, &dd_direct3d_iids[3], &v) == D3D_REFUSED && !v && !fake_count);
-    RELEASE(other);
-    /* B is the one authored object left: handed over with its level. */
-    assert(Q(b, &dd_direct3d_iids[3], &v) == 0 && v == &((struct dd_object *)b->owner)->interfaces[10] &&
-           b->vt == dd_forward_vt[3] && fakes[0].coop == DDSCL_NORMAL && fakes[0].hwnd == 1);
-    /* From now on every clipper is Wine's: through the object (Wine's
-     * CreateClipper) and through DirectDrawCreateClipper. */
-    DD *wine_clip = 0;
-    assert(METHOD(b, 4, DDRESULT (*)(DD *, DWORD, DD **, void *))(b, 0, &wine_clip, 0) == 0 &&
-           wine_clip == &fake_clipper_marker && fakes[0].clippers == 1);
-    wine_clip = 0;
-    assert(DirectDrawCreateClipper(0, &wine_clip, 0) == 0 && wine_clip == &fake_clipper_marker &&
-           fake_clippers == 1);
-    assert(RELEASE((DD *)v) == 1 && RELEASE(b) == 0 && fakes[0].destroyed);
-    exit_clean();
-  }
-
-  /* 5c. Round 2, Codex review P3: the hand-over is one transaction. Wine's
-   * object refuses the replayed mode: it is released (Wine 9 ddraw_destroy
-   * restores its own level and mode), the authored object takes the
-   * program's level and mode back through its own methods (a new lease of
-   * the same mode), stays authored and on the device list, and the request
-   * answers E_NOINTERFACE - never success over a lost display state. */
-  fake_reset();
-  fake_fail_mode = 1;
-  {
-    DD *d = device();
-    struct dd_device *dev = d->owner;
-    assert(COOP(d, 9, full) == 0 && SETMODE(d, 640, 480, 16) == 0 && current.active);
-    const DWORD token = current.token;
-    void *v = (void *)1;
-    assert(Q(d, &dd_direct3d_iids[3], &v) == D3D_REFUSED && !v);
-    assert(fake_count == 1 && fakes[0].destroyed && fakes[0].refs == 0 && fakes[0].coop == full &&
-           !fakes[0].width && !fakes[0].d3dversion);
-    assert(d->vt == dd_device_vt[3] && d->kind == 1 && dev->base.kind == 1 && dd_devices == dev &&
-           dev->base.refs == 1 && !dev->handover);
-    assert(dev->coop == full && dev->hwnd == 9 && dev->mode_set && dev->mode.width == 640 &&
-           dev->mode.height == 480 && dev->mode.bpp == 16);
-    assert(current.active && current.token == token + 1 && current.width == 640 && current.height == 480 &&
-           current.bpp == 16);
-    assert(load_record("ddraw.dll/direct3d:handover-replay-failed;") && !load_record("handover-wined3d") &&
-           dd_direct3d_proven);
-    /* The object the program keeps works: an exclusive primary on the lease. */
-    DDDESC2 desc = {0};
-    desc.old = (DDDESC){.size = sizeof(desc), .flags = DDSD_CAPS, .caps = DDSCAPS_PRIMARYSURFACE};
-    DD *prim = 0;
-    assert(CREATE(d, &desc.old, &prim) == 0 && prim->vt == dd_surface_vt[4] && LOST(prim) == 0);
-    RELEASE(prim);
-    clean(d);
-  }
-  /* The level is refused: no mode reaches Wine; the level and mode are back. */
-  fake_reset();
-  fake_fail_coop = 1;
-  {
-    DD *d = device();
-    struct dd_device *dev = d->owner;
-    assert(COOP(d, 9, full) == 0 && SETMODE(d, 800, 600, 32) == 0);
-    void *v = (void *)1;
-    assert(Q(d, &dd_direct3d_iids[2], &v) == D3D_REFUSED && !v && fakes[0].destroyed && !fakes[0].coop &&
-           !fakes[0].width && !fakes[0].d3dversion);
-    assert(d->vt == dd_device_vt[3] && dev->coop == full && dev->mode_set && dev->mode.width == 800 &&
-           current.active && current.width == 800 && current.bpp == 32);
-    clean(d);
-  }
-  /* Wine's object refuses the Direct3D interface itself: abandoned too. */
-  fake_reset();
-  fake_fail_d3d = 1;
-  {
-    DD *d = device();
-    struct dd_device *dev = d->owner;
-    assert(COOP(d, 3, DDSCL_NORMAL) == 0);
-    void *v = (void *)1;
-    assert(Q(d, &dd_direct3d_iids[3], &v) == D3D_REFUSED && !v && fakes[0].destroyed &&
-           fakes[0].coop == DDSCL_NORMAL);
-    assert(d->vt == dd_device_vt[3] && dev->coop == DDSCL_NORMAL && dev->hwnd == 3 && dd_devices == dev);
-    assert(load_record("ddraw.dll/direct3d:handover-query-failed;"));
-    clean(d);
-  }
-  /* The authored object cannot take the mode back (its lease is refused):
-   * recorded, the request still answers E_NOINTERFACE, and the object's own
-   * state says the mode is gone (its exclusive level is back, no mode is
-   * set), so its methods report the loss rather than a success. */
-  fake_reset();
-  fake_fail_mode = 1;
-  {
-    DD *d = device();
-    struct dd_device *dev = d->owner;
-    assert(COOP(d, 9, full) == 0 && SETMODE(d, 640, 480, 16) == 0);
-    mode_refused = 1;
-    void *v = (void *)1;
-    assert(Q(d, &dd_direct3d_iids[3], &v) == D3D_REFUSED && !v && fakes[0].destroyed);
-    assert(load_record("ddraw.dll/direct3d:handover-restore-failed;"));
-    assert(d->vt == dd_device_vt[3] && dev->coop == full && !dev->mode_set && !current.active);
-    mode_refused = 0;
-    clean(d);
-  }
-
-  /* 6. Wine's DirectDraw refuses the GL provider during the hand-over: the
-   * authored object it returned is released, the Direct3D object without a
-   * HAL answers, and later objects stay authored. */
-  fake_reset();
-  fake_refused = 1;
-  {
-    DD *d = device();
-    struct dd_object *o = d->owner;
-    void *n = 0;
-    assert(Q(d, &dd_direct3d_iids[3], &n) == 0 && n == &o->interfaces[10] && dd_direct3d_no_hal);
-    assert(d->vt == dd_device_vt[3] && !fake_count && o->refs == 2);
-    DD *later = 0;
-    dd_direct3d_proven = 1; /* even a proven process: no forwarding to a refused provider */
-    assert(DirectDrawCreate(0, &later, 0) == 0 && later->vt == dd_device_vt[0] && !fake_count);
-    RELEASE(later);
-    RELEASE((DD *)n);
-    w32_ddraw_direct3d_no_hal(0);
-    clean(d);
-  }
-
-  /* 7. An explicit ddraw-wined3d entry decides the DirectDraw itself:
-   * E_NOINTERFACE, as before fx-d3dsav, nothing looked up, not proven. */
-  fake_reset();
-  host_shim_mask(W32_SHIM_BIT(W32_SH_DDRAW_WINED3D));
-  {
-    DD *d = device();
-    void *v = (void *)1;
-    assert(Q(d, &dd_direct3d_iids[3], &v) == D3D_REFUSED && !v && !fake_lookups && !dd_direct3d_proven);
-    host_shim_mask(0);
-    clean(d);
-  }
-
-  /* 8. No wineddraw.dll in the image: E_NOINTERFACE, the object unchanged. */
-  fake_reset();
-  dd_wine_proc = absent_proc;
-  {
-    DD *d = device();
-    void *v = (void *)1;
-    assert(Q(d, &dd_direct3d_iids[3], &v) == D3D_REFUSED && !v && fake_lookups && d->vt == dd_device_vt[3]);
-    assert(load_record("ddraw.dll/direct3d:handover-unavailable;"));
-    clean(d);
-  }
-
-  /* 9. Process exit with a forwarder alive frees it without calling Wine
-   * (Wine's DirectDraw tears its own objects down). */
-  fake_reset();
-  {
-    DD *d = device();
-    void *n = 0;
-    assert(Q(d, &dd_direct3d_iids[3], &n) == 0 && fakes[0].refs == 5);
-    exit_clean();
-    assert(fakes[0].refs == 5 && !fakes[0].destroyed);
-  }
-
   /* 10. Round 2: the authored surface methods recognise their objects by
    * vtable (objects.c dd_interface_is). A foreign interface - Wine's, which
    * an explicit ddraw-wined3d process can hold beside authored objects -
@@ -1737,12 +1496,7 @@ static void direct3d_handover(void) {
     clean(d);
   }
   dd_wine_proc = saved;
-  dd_direct3d_proven = 0;
-  puts("PASS fx-wormsdd Direct3D at QueryInterface: DirectX2D 2D session never reaches Wine, "
-       "pristine object handed over with its level and mode, proven process creates Wine objects, "
-       "live objects refuse, GL refused answers without a HAL, explicit entry and missing module refuse; "
-       "round 2: one COM identity across the hand-over, clippers of any object keep it authored, "
-       "failed replay rolled back, foreign interfaces refused");
+  puts("PASS fx-d3dquery late public QI: live cross-root objects, held Lock/DC, static identity, no allocation/provider/display change, both release orders, foreign objects refused");
 }
 static void operations(void) {
   DD *d = device();
@@ -3114,6 +2868,627 @@ static void wormsflick(void) {
        "follows them (also the last change before a present), one frame per slot when the kernel holds "
        "frames for the retrace; lease-sync record");
 }
+static BOOL API com_board_query(DWORD *info) {
+  info[0] = 1; info[1] = 4; info[2] = 2; info[3] = 0; return 1;
+}
+static void *com_board_proc(const char *module, const char *name) {
+  assert(!strcmp(module,"opengl32.dll") && !strcmp(name,"gl_board_query"));
+  return (void *)com_board_query;
+}
+static void *com_board_load(const char *name, BOOL *loaded) {
+  assert(!strcmp(name,"opengl32.dll")); *loaded = 0; return (void *)1;
+}
+static void com_activation(void) {
+  void *(*saved)(const char *) = dd_wine_proc;
+  fake_reset();
+  assert(DllCanUnloadNow() == 1);
+  void *f = (void *)1;
+  assert(DllGetClassObject(&com_classes[0], &com_factory, 0) == (DDRESULT)0x80004003u);
+  assert(DllGetClassObject(0, &com_factory, &f) == (DDRESULT)0x80004003u && !f);
+  assert(DllGetClassObject(&dd_unknown_iid, &com_factory, &f) == (DDRESULT)0x80040111u && !f);
+  assert(DllGetClassObject(&com_classes[0], &dd_iids[0], &f) == D3D_REFUSED && !f);
+  host_fail_after = 0;
+  assert(DllGetClassObject(&com_classes[0], &com_factory, &f) == DDERR_OUTOFMEMORY && !f);
+  host_fail_after = -1;
+  for (unsigned cls = 0; cls < 3; cls++) {
+    assert(DllGetClassObject(&com_classes[cls], &dd_unknown_iid, &f) == 0 && f);
+    void *same = 0;
+    assert(((DDRESULT(API *)(void *,const DDGUID *,void **))COM_SLOT(f,0))(f,&com_factory,&same) == 0 && same == f);
+    assert(COM_RELEASE(same) == 1);
+    assert(((DDRESULT(API *)(void *,BOOL))COM_SLOT(f,4))(f,1) == 0);
+    assert(((DDRESULT(API *)(void *,BOOL))COM_SLOT(f,4))(f,0) == 0);
+    DD *o = (DD *)1;
+    assert(COM_CREATE(f,(void *)1,&dd_unknown_iid,&o) == (DDRESULT)0x80040110u && !o);
+    assert(COM_CREATE(f,0,&dd_unknown_iid,0) == (DDRESULT)0x80004003u);
+    host_fail_after = 0;
+    assert(COM_CREATE(f,0,cls == 2 ? &dd_clipper_iid : &dd_iids[0],&o) == DDERR_OUTOFMEMORY && !o);
+    host_fail_after = -1;
+    assert(COM_CREATE(f,0,&com_factory,&o) == D3D_REFUSED && !o);
+    if (cls == 2) {
+      assert(COM_CREATE(f,0,&dd_clipper_iid,&o) == 0);
+      DD *identity = 0;
+      assert(Q(o,&dd_unknown_iid,&identity) == 0 && identity == o);
+      RELEASE(identity);
+      assert(METHOD(o,5,DDRESULT(API *)(DD *,DD *,DWORD))(o,0,0) == DDERR(5));
+      assert(RELEASE(o) == 0);
+    } else for (unsigned gen = 0; gen < 4; gen++) {
+      DWORD saved_budget = budget;
+      budget = 0;
+      assert(COM_CREATE(f,0,&dd_iids[gen],&o) == 0);
+      assert(COM_INIT(o,0) == DDERR(563)); /* initialization can be retried */
+      budget = saved_budget;
+      assert(COOP(o,1,DDSCL_NORMAL) == DDERR(228));
+      DDDESC2 mode = {.old.size = gen >= 2 ? sizeof(mode) : sizeof(mode.old)};
+      assert(METHOD(o,12,DDRESULT(API *)(DD *,DDDESC *))(o,&mode.old) == DDERR(228));
+      DD *identity = 0, *again = 0;
+      assert(Q(o,&dd_unknown_iid,&identity) == 0);
+      assert(Q(identity,&dd_iids[gen],&again) == 0 && again == o);
+      RELEASE(again); RELEASE(identity);
+      DDGUID invalid = {0xdeadbeef,0,0,{0}};
+      assert(COM_INIT(o,&invalid) == DDERR(561));
+      assert(COM_INIT(o,(const DDGUID *)2) == 0);
+      assert(COM_INIT(o,0) == DDERR(5));
+      assert(COOP(o,1,DDSCL_NORMAL) == 0);
+      assert(METHOD(o,12,DDRESULT(API *)(DD *,DDDESC *))(o,&mode.old) == 0 && mode.old.width == 800);
+      DD *d7 = 0;
+      assert(Q(o,&dd_iids[3],&d7) == 0);
+      DD *s = surface(d7,8,8,32,DDSCAPS_OFFSCREENPLAIN|DDSCAPS_SYSTEMMEMORY);
+      RELEASE(s); RELEASE(d7);
+      assert(RELEASE(o) == 0);
+    }
+    assert(COM_RELEASE(f) == 0);
+    exit_clean();
+  }
+  /* Querying an uninitialized COM root neither opens Wine nor initializes it. */
+  for (unsigned initialized = 0; initialized < 2; initialized++) {
+    fake_reset();
+    DD *d = 0, *d3d = 0;
+    assert(DllGetClassObject(&com_classes[1],&com_factory,&f) == 0);
+    assert(COM_CREATE(f,0,&dd_iids[3],&d) == 0); COM_RELEASE(f);
+    if (initialized) assert(COM_INIT(d,(const DDGUID *)2) == 0);
+    assert(Q(d,&dd_direct3d_iids[3],&d3d) == 0 && !fake_count && !fake_lookups);
+    assert(((struct dd_device *)d->owner)->com_pending == !initialized);
+    if (!initialized) {
+      assert(COOP(d,1,DDSCL_NORMAL) == DDERR(228));
+      assert(COM_INIT(d,(const DDGUID *)2) == 0);
+    }
+    assert(COOP(d,1,DDSCL_NORMAL) == 0);
+    RELEASE(d3d); RELEASE(d);
+    assert(DllGetClassObject(&com_classes[1],&com_factory,&f) == 0 && f != &fake_factory_object);
+    assert(COM_RELEASE(f) == 0); exit_clean();
+  }
+  /* Selecting a non-display board via COM keeps this IUnknown and must
+   * unwind all Wine references on a partial interface acquisition failure. */
+  void *(*saved_gl_proc)(const char *,const char *) = dd_gl_proc;
+  void *(*saved_gl_load)(const char *,BOOL *) = dd_gl_load;
+  dd_gl_proc = com_board_proc; dd_gl_load = com_board_load;
+  for (unsigned fail = 0; fail < 2; fail++) {
+    fake_reset();
+    DD *d = 0, *identity = 0, *primary = device();
+    assert(DllGetClassObject(&com_classes[1],&com_factory,&f) == 0);
+    assert(COM_CREATE(f,0,&dd_iids[3],&d) == 0); COM_RELEASE(f);
+    fake_fail_dd = fail;
+    DDRESULT r = COM_INIT(d,&dd_voodoo_guids[0]);
+    if (fail) {
+      assert(r == D3D_REFUSED && fakes[0].destroyed && fakes[0].refs == 0);
+      assert(COOP(d,1,DDSCL_NORMAL) == DDERR(228));
+      assert(COM_INIT(d,0) == 0); /* failed bind leaves it retryable */
+    } else {
+      assert(r == 0 && fakes[0].driver == (uintptr_t)&dd_voodoo_guids[0]);
+      assert(Q(d,&dd_unknown_iid,&identity) == 0 && identity->owner == d->owner);
+      RELEASE(identity);
+      assert(COOP(d,1,DDSCL_NORMAL) == 0);
+      assert(COM_INIT(d,0) == DDERR(5));
+    }
+    RELEASE(d);
+    assert(fakes[0].destroyed);
+    RELEASE(primary);
+    exit_clean();
+  }
+  dd_gl_proc = saved_gl_proc; dd_gl_load = saved_gl_load;
+  dd_wine_proc = saved;
+  puts("PASS DirectDraw COM: all classes, generations, initialization, errors, lifetime and Direct3D handover");
+}
+
+static void check_d3d_family(DD *root, BOOL modern) {
+  struct dd_object *object = root->owner;
+  DWORD initial = object->refs;
+  for (unsigned gen = 0; gen < 4; gen++) {
+    DD *dd = 0;
+    assert(Q(root, &dd_iids[gen], &dd) == 0);
+    for (unsigned version = 0; version < 4; version++) {
+      DD *d3d = (void *)1, *identity = 0, *back = 0;
+      DWORD before = object->refs;
+      BOOL supported = modern ? version == 3 : version != 3;
+      DDRESULT result = Q(dd, &dd_direct3d_iids[version], &d3d);
+      if (!supported) {
+        assert(result == D3D_REFUSED && !d3d && object->refs == before);
+        continue;
+      }
+      assert(result == 0 && d3d == &object->interfaces[7 + version] && object->refs == before + 1);
+      assert(Q(d3d, &dd_unknown_iid, &identity) == 0 && identity == &object->interfaces[0]);
+      assert(Q(d3d, &dd_iids[gen], &back) == 0 && back == dd);
+      RELEASE(back);
+      RELEASE(identity);
+      assert(RELEASE(d3d) == before);
+    }
+    RELEASE(dd);
+  }
+  assert(object->refs == initial);
+}
+static void factory_families(void) {
+  void *(*saved)(const char *) = dd_wine_proc;
+  fake_reset();
+  w32_ddraw_direct3d_no_hal(1);
+  for (unsigned modern = 0; modern < 2; modern++) {
+    DD *d = 0;
+    if (modern)
+      assert(DirectDrawCreateEx(0, (void **)&d, &dd_iids[3], 0) == 0);
+    else
+      assert(DirectDrawCreate(0, &d, 0) == 0);
+    check_d3d_family(d, modern);
+    if (modern) {
+      DD *dd4=0,*child=0,*legacy_device=(void *)1;
+      assert(Q(d,&dd_iids[2],&dd4)==0);
+      child=surface(dd4,8,8,32,DDSCAPS_3DDEVICE|DDSCAPS_SYSTEMMEMORY);
+      const DDGUID hal={0x84e63de0,0x46aa,0x11cf,{0x81,0x6f,0,0,0xc0,0x20,0x15,0x6e}};
+      assert(Q(child,&hal,&legacy_device)==D3D_REFUSED && !legacy_device && !fake_lookups);
+      RELEASE(child); RELEASE(dd4);
+    }
+    assert(RELEASE(d) == 0);
+    void *factory = 0;
+    assert(DllGetClassObject(&com_classes[modern], &com_factory, &factory) == 0);
+    /* Asking either class for DD7 at activation must not select its D3D family. */
+    assert(COM_CREATE(factory, 0, &dd_iids[3], &d) == 0);
+    COM_RELEASE(factory);
+    assert(((struct dd_device *)d->owner)->com_pending);
+    check_d3d_family(d, modern);
+    assert(((struct dd_device *)d->owner)->com_pending);
+    assert(COM_INIT(d, 0) == 0);
+    check_d3d_family(d, modern);
+    assert(RELEASE(d) == 0);
+  }
+  assert(!fake_count && !fake_lookups && !dd_direct3d_proven);
+  w32_ddraw_direct3d_no_hal(0);
+  dd_wine_proc = saved;
+  exit_clean();
+  puts("PASS fx-d3dquery factory families: legacy and Ex, COM before/after Initialize, all DD aliases and identities");
+}
+static void surface_parents(void) {
+  for (unsigned gen = 0; gen < 4; gen++) {
+    for (unsigned parent_first = 0; parent_first < 2; parent_first++) {
+      DD *root = device(), *creator = 0, *s = 0, *alias = 0;
+      struct dd_device *d = root->owner;
+      assert(COOP(root, 1, DDSCL_NORMAL) == 0);
+      assert(Q(root, &dd_iids[gen], &creator) == 0);
+      DDDESC2 desc = {.old = {.size = gen >= 2 ? sizeof(desc) : sizeof(desc.old),
+          .flags = DDSD_CAPS | DDSD_WIDTH | DDSD_HEIGHT, .width = 8, .height = 8,
+          .caps = DDSCAPS_OFFSCREENPLAIN | DDSCAPS_SYSTEMMEMORY}};
+      BOOL retains = gen >= 2;
+      host_fail_after = 0;
+      assert(CREATE(creator, &desc.old, &s) == DDERR_OUTOFMEMORY && !s && d->base.refs == 2);
+      host_fail_after = 1;
+      assert(CREATE(creator, &desc.old, &s) == DDERR_OUTOFMEMORY && !s && d->base.refs == 2 &&
+             !d->legacy_surface_pins && !d->surfaces);
+      host_fail_after = -1;
+      assert(CREATE(creator, &desc.old, &s) == 0);
+      assert(d->base.refs == 2u + retains && d->legacy_surface_pins == (DWORD)!retains);
+      assert(((struct dd_surface *)s->owner)->parent == (retains ? creator : 0));
+      assert(Q(s, &dd_surface_iids[4], &alias) == 0);
+      RELEASE(creator);
+      if (parent_first)
+        assert(RELEASE(root) == (DWORD)retains);
+      /* Changing the surface interface does not change its creating parent.
+       * GetDDInterface acquires its own public reference, even when only the
+       * legacy surface's internal storage pin keeps the root allocated. */
+      DD *returned = 0;
+      assert(METHOD(alias, 36, DDRESULT (*)(DD *, void **))(alias, (void **)&returned) == 0);
+      assert(returned == &d->base.interfaces[3]);
+      RELEASE(returned);
+      DDDESC2 locked = {.old.size = sizeof(locked)};
+      assert(LOCK(alias, 0, &locked.old, DDLOCK_WAIT) == 0 && locked.old.pixels);
+      memset(locked.old.pixels, 0x5a, 8 * 8 * 4);
+      assert(UNLOCK(alias, 0) == 0);
+      RELEASE(alias);
+      assert(RELEASE(s) == 0);
+      if (!parent_first)
+        assert(RELEASE(root) == 0);
+      exit_clean();
+    }
+  }
+  puts("PASS fx-d3dquery surface parents: creating interface, private legacy pins, both release orders, GetDDInterface, lock and allocation rollback");
+}
+static void palette_parents(void) {
+  PALETTEENTRY colors[256] = {{0}};
+  const DWORD flags = DDPCAPS_8BIT | DDPCAPS_ALLOW256;
+  for (unsigned gen = 0; gen < 4; gen++) {
+    DD *root = device(), *creator = 0, *palette = 0;
+    struct dd_device *d = root->owner;
+    assert(COOP(root, 1, DDSCL_EXCLUSIVE | DDSCL_FULLSCREEN) == 0);
+    assert(SETMODE(root, 640, 480, 8) == 0);
+    assert(Q(root, &dd_iids[gen], &creator) == 0 && d->base.refs == 2);
+    host_fail_after = 0;
+    assert(METHOD(creator, 5, DDRESULT (*)(DD *, DWORD, PALETTEENTRY *, DD **, void *))(
+        creator, flags, colors, &palette, 0) == DDERR_OUTOFMEMORY && !palette && d->base.refs == 2);
+    host_fail_after = -1;
+    assert(METHOD(creator, 5, DDRESULT (*)(DD *, DWORD, PALETTEENTRY *, DD **, void *))(
+        creator, flags, colors, &palette, 0) == 0);
+    BOOL retains = gen >= 2;
+    assert(((struct dd_palette *)palette->owner)->parent == (retains ? creator : 0));
+    assert(d->base.refs == 2u + retains);
+    RELEASE(creator);
+    assert(RELEASE(root) == (DWORD)retains);
+    assert(current.active == (DWORD)retains);
+    assert(RELEASE(palette) == 0 && !current.active);
+    exit_clean();
+  }
+  /* The original parent survives cross-root use, even with attachment-only
+   * palette ownership and application references released first. */
+  DD *a = device(), *a4 = 0, *palette = 0;
+  assert(COOP(a, 1, DDSCL_EXCLUSIVE | DDSCL_FULLSCREEN) == 0);
+  assert(SETMODE(a, 640, 480, 8) == 0);
+  assert(Q(a, &dd_iids[2], &a4) == 0);
+  assert(METHOD(a4, 5, DDRESULT (*)(DD *, DWORD, PALETTEENTRY *, DD **, void *))(
+      a4, flags, colors, &palette, 0) == 0);
+  RELEASE(a4);
+  DD *b = device();
+  assert(COOP(b, 1, DDSCL_NORMAL) == 0);
+  DD *s = surface(b, 8, 8, 8, DDSCAPS_OFFSCREENPLAIN | DDSCAPS_SYSTEMMEMORY);
+  assert(SETPAL(s, palette) == 0);
+  assert(RELEASE(palette) == 1 && RELEASE(a) == 1 && current.active);
+  assert(RELEASE(b) == 1);
+  assert(RELEASE(s) == 0 && !current.active);
+  exit_clean();
+  /* A standalone clipper and a factory clipper have no such parent edge. */
+  for (unsigned standalone = 0; standalone < 2; standalone++) {
+    DD *root = device(), *clipper = 0;
+    assert(COOP(root, 1, DDSCL_EXCLUSIVE | DDSCL_FULLSCREEN) == 0);
+    assert(SETMODE(root, 640, 480, 8) == 0);
+    if (standalone)
+      assert(DirectDrawCreateClipper(0, &clipper, 0) == 0);
+    else
+      assert(METHOD(root, 4, DDRESULT (*)(DD *, DWORD, DD **, void *))(root, 0, &clipper, 0) == 0);
+    assert(RELEASE(root) == 0 && !current.active && !dd_devices);
+    assert(METHOD(clipper, 8, DDRESULT (*)(DD *, DWORD, uintptr_t))(clipper, 0, 1) == 0);
+    assert(RELEASE(clipper) == 0);
+    exit_clean();
+  }
+  /* FreeLibrary cleanup breaks creation-time edges before forcing root
+   * destruction, also when a palette lives on another root's surface. */
+  for (unsigned attached = 0; attached < 2; attached++) {
+    DD *parent = device(), *retained = 0;
+    assert(COOP(parent, 1, DDSCL_EXCLUSIVE | DDSCL_FULLSCREEN) == 0);
+    assert(SETMODE(parent, 640, 480, 8) == 0);
+    assert(METHOD(parent, 5, DDRESULT (*)(DD *, DWORD, PALETTEENTRY *, DD **, void *))(
+        parent, flags, colors, &retained, 0) == 0);
+    assert(RELEASE(parent) == 1);
+    if (attached) {
+      DD *other = device();
+      assert(COOP(other, 1, DDSCL_NORMAL) == 0);
+      DD *target = surface(other, 8, 8, 8, DDSCAPS_OFFSCREENPLAIN | DDSCAPS_SYSTEMMEMORY);
+      assert(SETPAL(target, retained) == 0 && RELEASE(retained) == 1);
+      assert(RELEASE(other) == 1);
+    }
+    exit_clean();
+    assert(!current.active && !dd_devices);
+  }
+  puts("PASS fx-d3dquery palette parents: DD1/2 versus DD4/7, allocation failure, last child, cross-root attachment, independent clippers");
+}
+
+/* fx-d3dquery: strict private provider, independent storage and failure points. */
+struct provider_fake {
+  const void *const *vt;
+  unsigned refs;
+  unsigned magic, kind;
+  unsigned width,height;
+  uint8_t pixels[320 * 240 * 4];
+  struct provider_fake *root;
+  struct dd_provider_budget budget;
+};
+static void pb_destroy(struct provider_fake *);
+static unsigned pv_bridge;
+static const void *const pb_root_vt[];
+static DDRESULT pb_query(void *,const void *,void **);
+static unsigned pv_live, pv_roots, pv_views, pv_uploads, pv_downloads, pv_fail, pv_get_version;
+static uint64_t pv_upload_bytes,pv_download_bytes;
+static DD *pv_surface;
+static struct dd_provider_ops pv_ops;
+static pthread_mutex_t pv_gate_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t pv_gate_changed = PTHREAD_COND_INITIALIZER;
+static int pv_gate, pv_entered;
+static void *pv_lock_thread(void *unused) {
+  (void)unused;
+  GUARD;
+  return 0;
+}
+static struct provider_fake *pv_checked(void *v, unsigned kind) {
+  struct provider_fake *p = v;
+  assert(p && p->magic == 0xc10c1u && p->kind == kind);
+  return p;
+}
+static DDRESULT API pv_open(uintptr_t driver, uint32_t modern, const struct dd_provider_budget *budget, void **out) {
+  assert(driver == 0 && modern <= 1);
+  assert(budget && budget->account && budget->context);
+  *out = 0;
+  if (pv_fail == 1) return DDERR_OUTOFMEMORY;
+  struct provider_fake *p = calloc(1, sizeof(*p)); assert(p);
+  p->vt = pb_root_vt; p->refs = 1; p->magic = 0xc10c1u; p->kind = 1; pv_live++; pv_roots++;
+  p->budget = *budget;
+  *out = p;
+  return 0;
+}
+static void API pv_release(void *v) {
+  struct provider_fake *p = v; assert(p && p->magic == 0xc10c1u);
+  assert(p->refs); if (--p->refs) return;
+  if (p->kind == 6) pb_destroy(p);
+  p->magic = 0; pv_live--; if (p->kind == 1) pv_roots--; else pv_views--;
+  free(p);
+}
+static DDRESULT API pv_display(void *v, const struct dd_provider_display *d) {
+  pv_checked(v, 1); assert(d->width && d->height && d->bits);
+  return pv_fail == 2 ? DDERR_OUTOFMEMORY : 0;
+}
+static DDRESULT pv_new(void *root, unsigned kind, void **out) {
+  pv_checked(root, 1); *out = 0;
+  if (pv_fail == 3) return DDERR_OUTOFMEMORY;
+  struct provider_fake *p = calloc(1, sizeof(*p)); assert(p);
+  p->refs = 1; p->magic = 0xc10c1u; p->kind = kind; p->root = root; pv_live++; pv_views++;
+  *out = p; return 0;
+}
+static DDRESULT API pv_create_surface(void *root, const struct dd_provider_surface *d, void **out) {
+  assert(d->bits == 32 && ((d->width == 13 && d->height == 9) || (pv_bridge && d->width == 320 && d->height == 200)));
+  assert(d->red == 0xff0000 && d->green == 0xff00 && d->blue == 0xff);
+  DDRESULT r = pv_new(root, 2, out);
+  if (r >= 0) { ((struct provider_fake *)*out)->width = d->width; ((struct provider_fake *)*out)->height = d->height; }
+  return r;
+}
+static DDRESULT API pv_create_palette(void *root, const struct dd_provider_palette *d, void **out) {
+  assert(d->flags & DDPCAPS_8BIT); return pv_new(root, 3, out);
+}
+static DDRESULT API pv_create_clipper(void *root, const struct dd_provider_clipper *d, void **out) {
+  assert(!d->count || d->rectangles); return pv_new(root, 4, out);
+}
+static DDRESULT API pv_transfer(void *v, uint32_t direction, void *pixels, int32_t pitch,
+                                uint32_t row, uint32_t height) {
+  struct provider_fake *p = pv_checked(v, 2);
+  assert(row == p->width * 4 && height == p->height && pitch >= (int32_t)row);
+  pthread_mutex_lock(&pv_gate_lock);
+  if (pv_gate) {
+    pv_entered = 1;
+    pthread_cond_broadcast(&pv_gate_changed);
+    while (pv_gate)
+      pthread_cond_wait(&pv_gate_changed,&pv_gate_lock);
+  }
+  pthread_mutex_unlock(&pv_gate_lock);
+  /* A real authored call from a different thread must finish while Wine is
+   * executing. This detects retaining the DD lock, even though it is recursive. */
+  if (pv_surface) {
+    assert(((struct dd_surface *)pv_surface->owner)->base.provider_busy);
+    assert(((struct dd_surface *)pv_surface->owner)->device->provider_busy);
+    pthread_t thread;
+    assert(pthread_create(&thread,0,pv_lock_thread,0) == 0);
+    assert(pthread_join(thread,0) == 0);
+  }
+  for (unsigned y = 0; y < height; y++) {
+    if (direction == DD_PROVIDER_UPLOAD)
+      memcpy(p->pixels + y * row, (uint8_t *)pixels + y * pitch, row);
+    else
+      memcpy((uint8_t *)pixels + y * pitch, p->pixels + y * row, row);
+  }
+  if (direction == DD_PROVIDER_UPLOAD) { pv_uploads++; pv_upload_bytes += (uint64_t)row*height; }
+  else { pv_downloads++; pv_download_bytes += (uint64_t)row*height; }
+  return pv_fail == (direction == DD_PROVIDER_UPLOAD ? 4u : 6u) ? DDERR_OUTOFMEMORY : 0;
+}
+static DDRESULT API pv_attach(void *v, void *other, uint32_t add) {
+  struct provider_fake *p = pv_checked(v, 2);
+  assert(add <= 1 && (!add || other));
+  if (other) assert(p->root == pv_checked(other,2)->root);
+  return pv_fail == 5 ? DDERR_OUTOFMEMORY : 0;
+}
+static DDRESULT API pv_bind(void *v, uint32_t kind, void *other) {
+  struct provider_fake *p = pv_checked(v, 2);
+  if (other) assert(pv_checked(other, kind)->root == p->root);
+  return pv_fail == 5 ? DDERR_OUTOFMEMORY : 0;
+}
+static DDRESULT API pv_query(void *v, const void *iid, void **out) {
+  assert(v && iid && out);
+  if (pv_bridge) return pb_query(v,iid,out);
+  *out = 0; return D3D_REFUSED;
+}
+static DDRESULT API pv_activate(void *root) { pv_checked(root,1); return 0; }
+static DDRESULT API pv_keys(void *view,uint32_t flags,const uint32_t *ranges) {
+  pv_checked(view,2); assert(ranges && !(flags & ~(DDCKEY_SRCBLT|DDCKEY_DESTBLT))); return 0;
+}
+static DDRESULT API pv_bound_texture(void *device,uint32_t generation,uint32_t stage,void **out) {
+  (void)device; (void)generation; (void)stage; *out=0; return 0;
+}
+static const struct dd_provider_ops *API pv_get(uint32_t version, uint32_t size) {
+  assert(version == DD_PROVIDER_VERSION && size == sizeof(pv_ops));
+  pv_get_version++;
+  return &pv_ops;
+}
+static int32_t API pv_drawable(void *root, void *front, void *back) {
+  (void)root; (void)front; (void)back; return 1;
+}
+static int32_t API pv_flip(void *root, void *front, void *back, uint32_t interval) {
+  (void)root; (void)front; (void)back; (void)interval; return 1;
+}
+static int32_t API pv_window(void *root, void *source, uintptr_t window, const int32_t *dest, const int32_t *src) {
+  (void)root; (void)source; (void)window; (void)dest; (void)src; return 1;
+}
+static void *pv_proc(const char *name) {
+  assert(!strcmp(name, "ciuki_ddraw_provider")); return pv_get;
+}
+static DDRESULT pv_view(DD *root, DD *source, void **out) {
+  GUARD; return dd_provider_view(root->owner, source, out);
+}
+static void pv_setup(void) {
+  pv_ops = (struct dd_provider_ops){DD_PROVIDER_VERSION, sizeof(pv_ops), pv_open, pv_release,
+      pv_display, pv_create_surface, pv_create_palette, pv_create_clipper, pv_transfer,
+      pv_attach, pv_bind, pv_query, pv_activate, pv_keys, pv_bound_texture, pv_drawable, pv_flip, pv_window};
+  dd_wine_proc = pv_proc;
+}
+static void provider_resources(void) {
+  void *(*saved)(const char *) = dd_wine_proc;
+  pv_setup();
+  /* Each allocation/creation/bind stage must fail without publishing a view,
+   * changing pixels, counts, outstanding Lock/DC, or the display state. */
+  for (pv_fail = 1; pv_fail <= 5; pv_fail++) {
+    DD *root = device(), *s = surface(root,13,9,32,DDSCAPS_SYSTEMMEMORY|DDSCAPS_OFFSCREENPLAIN);
+    struct dd_device *d = root->owner;
+    struct dd_surface *ss = s->owner;
+    DWORD refs = d->base.refs;
+    void *v = (void *)1;
+    assert(pv_view(root,s,&v) == DDERR_OUTOFMEMORY && !v);
+    assert(d->base.refs == refs && ss->base.refs == 1 && !ss->base.provider_busy && !d->provider_busy);
+    assert(!d->provider_views && !pv_views && !memcmp(ss->dib.bits,(uint8_t[13*9*4]){0},13*9*4));
+    assert(!d->mode_set && !d->coop);
+    RELEASE(s); RELEASE(root); assert(!pv_live && !pv_roots); exit_clean();
+  }
+  pv_fail = 0;
+  DD *a = device(), *b = device();
+  DD *s = surface(a,13,9,32,DDSCAPS_SYSTEMMEMORY|DDSCAPS_OFFSCREENPLAIN), *other = surface(b,13,9,32,DDSCAPS_SYSTEMMEMORY|DDSCAPS_OFFSCREENPLAIN);
+  struct dd_surface *ss = s->owner;
+  memset(ss->dib.bits,0x36,ss->dib.size);
+  void *v = 0, *again = 0, *wrong = (void *)1;
+  assert(pv_view(a,other,&wrong) == DDERR_INVALIDPARAMS && !wrong && !pv_live);
+  const void *foreign_vt[3] = {0}; const void *foreign = foreign_vt;
+  assert(pv_view(a,(DD *)&foreign,&wrong) == DDERR_INVALIDPARAMS && !wrong);
+  pv_surface = s;
+  host_fail_after = 0;
+  assert(pv_view(a,s,&v) == DDERR_OUTOFMEMORY && !v && pv_roots == 1 && !pv_views);
+  host_fail_after = -1;
+  assert(pv_view(a,s,&v) == 0 && v && pv_live == 2 && pv_roots == 1);
+  unsigned uploads = pv_uploads;
+  assert(pv_view(a,s,&again) == 0 && again == v && pv_uploads == uploads);
+  struct provider_fake *private = pv_checked(v,2);
+  assert(!memcmp(private->pixels,ss->dib.bits,13*9*4));
+  memset(private->pixels,0x74,sizeof(private->pixels));
+  { GUARD; dd_provider_written(ss); }
+  DDDESC2 locked = {.old.size=sizeof(locked)};
+  pv_fail = 6;
+  assert(LOCK(s,0,&locked.old,DDLOCK_READONLY) == DDERR_OUTOFMEMORY && !ss->locked);
+  assert(((uint8_t *)ss->dib.bits)[0] == 0x36); /* failed partial readback is not exposed */
+  pv_fail = 0;
+  assert(LOCK(s,0,&locked.old,DDLOCK_READONLY) == 0 && ((uint8_t *)locked.old.pixels)[0] == 0x74);
+  void *pointer = locked.old.pixels;
+  assert(pv_view(a,s,&again) == DDERR_SURFACEBUSY && !again && ss->lock_pointer == pointer);
+  assert(UNLOCK(s,0) == 0);
+  assert(pv_downloads == 2 && pv_get_version >= 6);
+  locked.old.size = sizeof(locked);
+  assert(LOCK(s,0,&locked.old,0) == 0); memset(locked.old.pixels,0x19,13*9*4); assert(UNLOCK(s,0) == 0);
+  assert(pv_view(a,s,&again) == 0 && again == v && private->pixels[0] == 0x19);
+  HDC dc = 0;
+  assert(METHOD(s,17,DDRESULT(API *)(DD *,HDC *))(s,&dc) == 0 && dc);
+  assert(pv_view(a,s,&again) == DDERR_SURFACEBUSY && !again && ss->dc == dc);
+  assert(METHOD(s,26,DDRESULT(API *)(DD *,HDC))(s,dc) == 0);
+  assert(COOP(a,1,DDSCL_NORMAL) == 0);
+  pv_fail = 2;
+  assert(pv_view(a,s,&again) == DDERR_OUTOFMEMORY && !again && pv_roots == 1 && pv_views == 1);
+  pv_fail = 0;
+  assert(pv_view(a,s,&again) == 0 && again == v && ss->device->hwnd == 1 && ss->device->coop == DDSCL_NORMAL);
+  DD *clip = 0; assert(DirectDrawCreateClipper(0,&clip,0) == 0);
+  void *ca = 0,*cb = 0;
+  assert(pv_view(a,clip,&ca) == 0 && pv_view(b,clip,&cb) == 0 && ca != cb);
+  assert(((struct dd_clipper *)clip->owner)->base.refs == 1);
+  RELEASE(clip); /* Both provider maps must drop this independent object. */
+  assert(pv_views == 1 && pv_roots == 2);
+  pv_surface = 0;
+  RELEASE(a); RELEASE(b); /* Existing surfaces keep both roots valid. */
+  RELEASE(other); RELEASE(s); assert(!pv_live && !pv_views && !pv_roots); exit_clean();
+  pv_ops.version++;
+  a = device(); s = surface(a,13,9,32,DDSCAPS_SYSTEMMEMORY|DDSCAPS_OFFSCREENPLAIN);
+  assert(pv_view(a,s,&v) == DDERR_UNSUPPORTED && !v && !pv_live);
+  RELEASE(s); RELEASE(a); exit_clean();
+  pv_ops.version--;
+  pv_ops.size--;
+  a = device(); s = surface(a,13,9,32,DDSCAPS_SYSTEMMEMORY|DDSCAPS_OFFSCREENPLAIN);
+  assert(pv_view(a,s,&v) == DDERR_UNSUPPORTED && !v && !pv_live);
+  RELEASE(s); RELEASE(a); exit_clean(); pv_ops.size++;
+  DD *legacy = 0, *modern = 0;
+  assert(DirectDrawCreate(0,&legacy,0) == 0 && Q(legacy,&dd_iids[3],&modern) == 0);
+  s = surface(modern,13,9,32,DDSCAPS_SYSTEMMEMORY|DDSCAPS_OFFSCREENPLAIN);
+  RELEASE(modern);
+  assert(pv_view(legacy,s,&v) == 0 && v);
+  RELEASE(legacy); RELEASE(s); assert(!pv_live); exit_clean();
+  /* Both public available-memory APIs share the private/staging budget.
+   * The strict provider supplies independent reservations, including values
+   * too large for DWORD, and cannot make the counters wrap. */
+  a = device(); s = surface(a,13,9,32,DDSCAPS_SYSTEMMEMORY|DDSCAPS_OFFSCREENPLAIN);
+  assert(pv_view(a,s,&v)==0);
+  struct provider_fake *root=((struct dd_device *)a->owner)->provider_root;
+  struct dd_provider_budget budget=root->budget;
+  assert(!budget.account(budget.context,DD_PROVIDER_VIDEO,4096,1));
+  assert(!budget.account(budget.context,DD_PROVIDER_SYSMEM,2048,1));
+  assert(dd_private_bytes==6144);
+  DWORD mc=DDSCAPS_TEXTURE,total=0,free_bytes=0;
+  assert(METHOD(a,23,DDRESULT (*)(DD *,const DWORD *,DWORD *,DWORD *))(a,&mc,&total,&free_bytes)==0);
+  assert(total==dd_budget && free_bytes==dd_budget-dd_bytes-6144);
+  assert(budget.account(budget.context,DD_PROVIDER_VIDEO,UINT64_MAX,1)==DDERR_OUTOFVIDEOMEMORY);
+  assert(budget.account(budget.context,DD_PROVIDER_VIDEO,4097,0)==DDERR_INVALIDPARAMS);
+  assert(dd_private_bytes==6144);
+  DWORD saved_budget=dd_budget;
+  dd_budget=dd_bytes+6144;
+  dd_provider_written(s->owner);
+  DDDESC2 lock={.old.size=sizeof(lock)};
+  unsigned downloads=pv_downloads;
+  assert(LOCK(s,0,&lock.old,DDLOCK_READONLY)==DDERR_OUTOFVIDEOMEMORY && pv_downloads==downloads);
+  assert(dd_storage_available()==0 && dd_private_bytes==6144);
+  dd_budget--; assert(dd_storage_available()==0); /* no unsigned wrap after a mode change */
+  dd_budget=saved_budget;
+  assert(LOCK(s,0,&lock.old,DDLOCK_READONLY)==0 && UNLOCK(s,0)==0);
+  assert(dd_private_bytes==6144);
+  assert(!budget.account(budget.context,DD_PROVIDER_VIDEO,4096,0));
+  assert(!budget.account(budget.context,DD_PROVIDER_SYSMEM,2048,0));
+  assert(!dd_private_bytes);
+  RELEASE(s); RELEASE(a); assert(!pv_live); exit_clean();
+  dd_wine_proc = saved;
+  puts("PASS private provider resources: rollback, formats, identity, cross-root clippers, busy and content synchronization");
+}
+struct pv_async {
+  DD *root, *source;
+  DDRESULT result;
+  void *view;
+  unsigned settled;
+};
+static void *pv_import_thread(void *context) {
+  struct pv_async *a = context;
+  a->result = pv_view(a->root,a->source,&a->view);
+  return 0;
+}
+static void *pv_settle_thread(void *context) {
+  struct pv_async *a = context;
+  GUARD;
+  dd_provider_settle(a->root->owner);
+  __atomic_store_n(&a->settled,1,__ATOMIC_SEQ_CST);
+  return 0;
+}
+static void provider_concurrency(void) {
+  void *(*saved)(const char *) = dd_wine_proc;
+  pv_setup();
+  DD *root = device(), *source = surface(root,13,9,32,DDSCAPS_SYSTEMMEMORY|DDSCAPS_OFFSCREENPLAIN);
+  struct dd_device *d = root->owner;
+  struct pv_async async = {root,source,DDERR_UNSUPPORTED,0,0};
+  pthread_t importer,settler;
+  pv_gate = 1;
+  assert(pthread_create(&importer,0,pv_import_thread,&async) == 0);
+  pthread_mutex_lock(&pv_gate_lock);
+  while (!pv_entered) pthread_cond_wait(&pv_gate_changed,&pv_gate_lock);
+  pthread_mutex_unlock(&pv_gate_lock);
+  assert(pthread_create(&settler,0,pv_settle_thread,&async) == 0);
+  while (!__atomic_load_n(&d->provider_waiters,__ATOMIC_SEQ_CST)) sched_yield();
+  assert(!__atomic_load_n(&async.settled,__ATOMIC_SEQ_CST));
+  assert(d->provider_busy && ((struct dd_surface *)source->owner)->base.provider_busy);
+  pthread_mutex_lock(&pv_gate_lock); pv_gate = 0;
+  pthread_cond_broadcast(&pv_gate_changed); pthread_mutex_unlock(&pv_gate_lock);
+  assert(pthread_join(importer,0) == 0 && pthread_join(settler,0) == 0);
+  assert(async.result == 0 && async.view && async.settled && !d->provider_busy && !d->provider_waiters);
+  assert(pv_live == 2 && pv_views == 1 && pv_roots == 1);
+  RELEASE(source); RELEASE(root); assert(!pv_live); exit_clean(); dd_wine_proc = saved;
+  puts("PASS provider concurrency: in-flight transfer pins storage; detach wait releases the authored lock");
+}
+
+#include "d3dbridge.inc"
 int main(int argc, char **argv) {
   assert(argc >= 2);
   if (!strcmp(argv[1], "damage")) {
@@ -3137,7 +3512,8 @@ int main(int argc, char **argv) {
     return 0;
   }
   w32_ddraw_set_backend(&backend);
-  if (!strcmp(argv[1], "convert555")) convert555_exhaustive();
+  if (!strcmp(argv[1], "com")) com_activation();
+  else if (!strcmp(argv[1], "convert555")) convert555_exhaustive();
   else if (!strcmp(argv[1], "indexed")) { assert(argc==4); indexed(argv[2],argv[3]); }
   else if (!strcmp(argv[1],"edid")) edid_modes();
   else if (!strcmp(argv[1],"failed-mode")) failed_mode();
@@ -3146,6 +3522,12 @@ int main(int argc, char **argv) {
   else if (!strcmp(argv[1],"caps-class")) caps_class();
   else if (!strcmp(argv[1],"direct3d-no-hal")) direct3d_no_hal();
   else if (!strcmp(argv[1],"direct3d-handover")) direct3d_handover();
+  else if (!strcmp(argv[1],"public-bridge")) public_bridge_fake();
+  else if (!strcmp(argv[1],"provider-resources")) provider_resources();
+  else if (!strcmp(argv[1],"provider-concurrency")) provider_concurrency();
+  else if (!strcmp(argv[1],"d3d-families")) factory_families();
+  else if (!strcmp(argv[1],"surface-parents")) surface_parents();
+  else if (!strcmp(argv[1],"palette-parents")) palette_parents();
   else if (!strcmp(argv[1],"window-caps")) window_caps();
   else if (!strcmp(argv[1], "clipboard")) clipboard_capture();
   else if (!strcmp(argv[1], "games")) {

@@ -7,9 +7,9 @@ Setup CD (`build/f0/ciukios-setup.iso` and `cd-manifest.json`); `make image` and
 run the two steps separately. The 0.8 image is built only on
 branch `legacy-0.8` (`docs/design/foundations-transition.md`).
 
-The Games release edition is a declared, owner-approved variant, separate from
-the canonical build and its acceptance image. After a clean Base build, the
-lead can prepare it sequentially under the normal memory cap:
+The Games release edition is an approved variant, separate from
+the canonical build and its acceptance image. After a clean Base build,
+prepare it sequentially under the normal memory cap:
 
 ```bash
 systemd-run --user --scope -p MemoryMax=3G -p MemorySwapMax=1G -- \
@@ -27,7 +27,7 @@ The builder refuses existing output or insufficient DOS/outer-disk space and
 never silently changes geometry.
 Tests and acceptance continue to use `build/f0/ciukios.img` exclusively.
 
-The canonical build also installs owner-local private payloads, but only when
+The canonical build also installs local private payloads, but only when
 a manifest is present under `legacy/local/payloads/*/payload.json`. Use
 `CIUKI_PRIVATE_PAYLOADS=<directory>` to read another directory, or
 `CIUKI_PRIVATE_PAYLOADS=none` to disable them. The Setup CD and update packages
@@ -73,7 +73,7 @@ Check available host memory with `free -h` first. Run full builds in a capped
 user scope, sequentially with QEMU jobs.
 
 ```bash
-systemd-run --user --scope -p MemoryMax=3G -p MemorySwapMax=1G -- make build-full # kernel (build/f0/VMM.ELF), apps, the cached upper Wine DLLs, then the image, with T1 checks and build-manifest.json
+systemd-run --user --scope -p MemoryMax=3G -p MemorySwapMax=1G -- make build-full # kernel (build/f0/VMM.ELF), driver modules, apps, Wine DLLs, disk image and Setup CD with manifests
 make upper             # only the reused Wine DLLs (cached; needs make apps first)
 make test-host         # T0: kernel library, loader statics, runner, fixtures, loader model
 python3 scripts/loader_budget.py   # loader bytes per section and free bytes in its fixed 48-sector extent
@@ -128,7 +128,25 @@ primary-interface IPv4 configuration, DNS resolution and the socket API.
 The public socket syscalls are implemented by CiukiOS; the [developer API
 reference](developer-api.md) lists their numbers, records and limits. lwIP's
 upstream BSD socket adapter is not used. The NetSurf browser fetches HTTP and
-HTTPS pages (BearSSL TLS 1.2) through that stack.
+HTTPS pages (BearSSL TLS 1.2) through that stack. Internet Options includes
+automatic proxy configuration from an explicit PAC URL, optional automatic
+Dial-Up Networking and persistent Temporary Internet Files for Work Offline.
+Client for Microsoft Networks implements Windows NT domain validation,
+NETLOGON scripts and remembered mappings, with local logon fallback unless
+policy requires validation. See the [browser and network design](design/network-gaps.md).
+
+Graphics-family drivers are built as loadable kernel modules, selected at
+boot for present hardware; Device Manager offers Disable per device. NVIDIA
+2D uses X.Org nouveau and Linux 6.1.100 nouveau in its family module. Intel
+i915 and VIA DRM/OpenChrome are packaged in theirs. These paths, Radeon
+R300/R400 and Direct3D are implemented with per-chip/function limits; consult the [support list](../config/hardware-support.json).
+Win16 is implemented for supported NE programs and installers. Direct3D
+queries preserve live DirectDraw surfaces, palettes and clippers.
+
+Shut Down, Restart and Log Off follow Windows 98 end-session behaviour;
+application refusals cancel the operation and unresponsive windows offer
+End Task. Close-on-exit DOS batches remain open through PAUSE and other key
+waits until the command finishes.
 
 The NetSurf 3.11, zlib 1.3.1 and libpng 1.6.59 archive SHA-256 pins are in
 [`config/netsurf.json`](../config/netsurf.json); the apps build verifies them
@@ -247,24 +265,19 @@ keeps the overlay, `screen.ppm` when taken and `screen-fail.ppm`. Because
 boot stops the campaign there. The case kind and its rules are in
 [test architecture](design/test-architecture.md#normal-boot-cases-amendment-2026-10-11).
 
-### Acceptance before a hardware image (acc-t23)
+### Acceptance before a hardware image
 
 `scripts/test/acceptance.sh` (`make qemu-acceptance`; `--case <id>` for one
-case) runs the owner's trial list on `qemu-t23` the way a user works: normal
-boot and desktop at 1024x768 with no error notice and generated CDs (items 1
-and 4), the Quake III Arena demo installer and game (2; the demo is no longer bundled in the image), the five DOS games
-of the Games menu with full screen and return (3), NetSurf on the local copies
-of the owner's two sites (5, snapshots in `build/downloads/ns-sites-2026-10-26`
-or `$CIUKI_NS_SITES`, never committed), Safe Mode, Restart and Shut Down (6, 7,
-8) and, once fx-is5boot is merged, an InstallShield 5 setup (9). The image must
-come from a tree that has the acceptance records (the desktop's diagnostic
-lines and `[dosvm-window] video`). The verdict and one line per item are in
-`build/test-runs/acc-t23/summary.txt`; ACCEPTED is the only passing exit
-status, a failing item blocks the image (known QEMU deviations are shown as
-PASS* with their directive). Rules and predicates:
+case) exercises normal boot, desktop, generated CDs, original installers,
+DOS and Windows 3D programs, browser fixtures, Safe Mode, Restart and Shut
+Down on the configured reference QEMU profile. Installer and site fixtures
+are local test inputs; they are not included in release media. The runner
+records a verdict and one line per item in its suite directory under
+`build/test-runs/`. ACCEPTED is the passing exit status; a failing item
+blocks the image. Rules and predicates:
 [test architecture](design/test-architecture.md#acceptance-cases-amendment-fx-accept-2026-10-27).
 
-## SSH access for trials (fx-ota)
+## SSH access for testing
 
 Trial images carry the SSH service (`/System/Services/sshd`, Dropbear 2026.94
 ported in `apps/sshd/`; design `docs/design/ciukios-update.md` 11-13). It is
@@ -320,7 +333,7 @@ ssh -i legacy/local/ssh/lead_ed25519 CiukiUser@192.168.1.23 'ciuki-screenshot /D
 scp -O -i legacy/local/ssh/lead_ed25519 CiukiUser@192.168.1.23:/Documents/shot.bmp .
 ```
 
-#### 3D hardware-path switches (fx-agpport)
+#### 3D hardware-path switches
 
 Three switches in `C:\SYSTEM\SETTINGS\display3d.cfg` (the SETTINGS folder,
 `C:\CiukiOS\System\Settings` on a native layout), read at boot
@@ -364,7 +377,7 @@ through the SYSTEM setting service. A key you do not name keeps its value.
 Changes take effect at the next boot.
 
 AGP fallback (fx-savageagp, `docs/validation/fx-savageagp.md`). Every
-`agp=1` Quake III/Mesa client runs under a durable attempt
+`agp=1` Mesa client runs under a durable attempt
 (`accel-agp-<vendor>-<device>.cfg` in the SETTINGS folder, `[agp] attempt
 begin|end`). It is cleared only by the client's clean close. If a freeze,
 an engine reset or a refused close leaves the attempt behind, the next agp=1
@@ -440,7 +453,7 @@ Bump the version by editing `config/version.json` and those three files, then
 `make build-full`. Publication of `main` prereleases stays governed by
 `config/release-policy.json`.
 
-## Update packages (fx-ota)
+## Update packages
 
 `docs/design/ciukios-update.md` is the contract. The signing key pair lives on
 the development PC: `legacy/local/update-key/update-private.pem` (untracked,
@@ -763,16 +776,18 @@ prompt once the window has keyboard focus. The same works from Run…: `dosbox \
 (`dosbox [--name=TITLE] [COMMAND...]`; letters, digits and `\ . - _ : / = ,`
 and spaces). Licence status and the recorded Wolfenstein 3-D bundling decision: `docs/design/f3-acceptance.md`, f3-06 amendment.
 
-Since 2026-10-25 the DOS shell of these windows is `CIUKISH.COM` (a
-non-permanent COMMAND.COM), so `exit` closes the window, XMS is visible and
-the prompt retains roughly 570 KiB of conventional memory (the exact amount
-depends on loaded devices); Wolfenstein 3-D needs 515 KB.
+The unified DOS image installs FreeCOM as `COMMAND.COM`, built from the
+pinned source with prompt notifications for close-on-exit windows. `exit`
+closes an interactive DOS Box. A batch stays open at PAUSE and other key
+waits until it finishes. Available conventional/XMS memory depends on loaded
+devices; use the guest's memory report for the current configuration.
 
 Quake's original `SLICNSE.TXT` and `LICINFO.TXT` also ship under
 `/system/licenses/quake-shareware-*`. The native DPMI server and existing
 24 MiB shared pool exceed the game's 8 MB minimum/16 MB recommendation.
-Use default VGA 320x200, INT 33h mouse and SB16 `A220 I7 D1 H5 T6`; higher
-VBE modes and CD audio remain unavailable to the guest. Research and
+The default is VGA 320x200, INT 33h mouse and SB16 `A220 I7 D1 H5 T6`.
+VBE discovery exposes the firmware mode list in windows and full screen;
+a VBE graphics mode set requests the full-screen display path. Research and
 requirements: [Quake shareware design](design/quake-shareware.md).
 
 The lead builds once and runs the T23 workload profile, including
@@ -795,7 +810,8 @@ The loader reads the QEMU fw_cfg item `opt/it.alcybercloud.ciukios/test`
 Grammar: `f0:<probe|all> run=<8 hex> [platform=e500]`; `platform=e500` is
 accepted only from fw_cfg and forces the firmware-first input policy. On a
 physical PC the loader menu (`P`) accepts the same request. Without a request
-the kernel boots to its scaffold prompt on COM1 (38400 8N1) and the screen.
+the kernel starts the normal desktop and writes enabled serial logging to
+COM1 (38400 8N1).
 
 ## Physical machines
 

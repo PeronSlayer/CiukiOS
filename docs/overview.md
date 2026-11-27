@@ -1,7 +1,7 @@
 # CiukiOS overview
 
 Longer background that used to live in the README: what the project wants to
-be, where the two code lines stand, the plan F0–F8, what the 1.0.0 beta implements
+be, where the two code lines stand, the development steps, what the 1.0.0 beta implements
 and the older screenshot sets. Status text below is dated; the current state
 is in the [README](../README.md), the [Changelog](../CHANGELOG.md) and the
 [development diary](../dev_diary/README.md).
@@ -46,19 +46,18 @@ There are two lines of code:
 | Line | Branch | What it is | State |
 | --- | --- | --- | --- |
 | **0.8** | [`legacy-0.8`](https://github.com/PeronSlayer/CiukiOS/tree/legacy-0.8) | The DOS-based system in the screenshots below: CiukiDOS kernel, graphical desktop, DOS games in windows, CiukWeb browser. | Frozen. Last release: prerelease **0.8.3 build 849** with a [Windows portable bundle](windows-portable-release.md). |
-| **Ciuki VMM** | `main` | **1.0.0-beta.1.** Protected-mode kernel, Windows 98-class resource management, native desktop, unified CiukiDOS, Win32 compatibility, TCP/IP, NetSurf and OpenGL. Kernel-enforced accounts and private profiles apply across native, DOS and Windows programs. | Unreleased pending release-image acceptance and self-test approval. Base supplies disk/Setup media, Games edition adds twenty DOS titles, and VM packages derive from Base. Host tests, runtime harnesses and image-specific acceptance evidence have different scopes; physical and VM-host qualification remain incomplete. See the [release notes](release-notes-1.0-beta.md). |
+| **Ciuki VMM** | `main` | **1.0.0-beta.1.** Protected-mode kernel, Windows 98-class resource management, native desktop, unified CiukiDOS, Win32 and Win16 compatibility, TCP/IP, NetSurf, OpenGL and Direct3D. Kernel-enforced accounts and private profiles apply across native, DOS and Windows programs. | Unreleased pending release-image acceptance and self-test approval. Base supplies disk/Setup media, Games edition adds twenty DOS titles, and VM packages derive from Base. Host tests, runtime harnesses and image-specific acceptance evidence have different scopes; physical and VM-host qualification remain incomplete. See the [release notes](release-notes-1.0-beta.md). |
 
 **Regressions of 20 October 2026, fixed.** The first QEMU boot of the
 integrated image found three regressions (application windows, wallpaper, DOS
 games stuck at "Preparing..."); all three were bisected and fixed the same
-day (see the [changelog](../CHANGELOG.md)). Since f3-51c a DOS game reaches its
+day (see the [changelog](../CHANGELOG.md)). A DOS game reaches its
 start-up screen within 15 s under QEMU TCG, and a relaunch skips the disk hash.
 
 The 0.8 line ran a real-mode DOS kernel under a third-party V86 monitor and
 a 16-bit desktop. It worked on emulators but not reliably on the real
-laptops it targets. On 9 October 2026 the owner decided to rebuild on a
-kernel that owns the machine, with DOS as a guest. The decision, the review
-by a second AI agent and the design contracts are in the
+laptops it targets. The 32-bit rebuild began on 9 October 2026, with a kernel
+that owns the machine and runs DOS as a guest. The design records are in the
 [development diary](../dev_diary/README.md) and in [`docs/design/`](README.md).
 
 ## The plan, one step at a time
@@ -78,7 +77,7 @@ network, 3D and DOS campaigns provide additional image-specific evidence.
 | F4 Sound and media | Native and DOS sound, CD, music, NTFS | Implemented paths and host evidence, including the PCI sound-card families of 1998–2004; physical sound/device qualification continues |
 | F5 Windows games | Win32, installers, DirectDraw, DirectSound and DirectInput | Original installers and the menu and first map of a commercial 3D game run in host harnesses; full release-image play qualification remains separate. Win16 programs run through a protected-mode Win16 subsystem, limited to tested installers and programs |
 | F6 Network | TCP/IP, DHCP, DNS, HTTPS, NetSurf, DOS/Windows IPX and DirectPlay | Implemented with host and focused runtime tests; LAN and live-site compatibility require their own evidence |
-| F7 3D | OpenGL with software fallback and guarded device backends; Direct3D through wined3d | Software OpenGL and the Mesa/DRM ports of the families listed in the hardware support list are implemented; adapter/state qualification governs acceleration, and Direct3D starts with the Savage family |
+| F7 3D | OpenGL with software fallback and guarded device backends; Direct3D through wined3d | Software OpenGL and the Mesa/DRM ports of the families listed in the hardware support list are implemented; functional bring-up and supported states determine acceleration, with configuration-specific qualification still required |
 | F8 Native ports (optional) | Native ports where useful | Optional later work |
 
 Details and gates: [Roadmap](../Roadmap.md).
@@ -88,8 +87,8 @@ Details and gates: [Roadmap](../Roadmap.md).
 - **Boot and hardware:** BIOS/E820, i686 with CMOV, VBE 2.0+ linear framebuffer,
   PS/2 and parallel ATA form the baseline for late-1990s/early-2000s PCs,
   with one image for every machine. Current acceptance requires at least
-  128 MiB RAM; VM packages use 512 MiB. Graphics, audio, network, IDE and USB
-  drivers cover the common chips of 1998–2004; the per-ID support tiers and
+  128 MiB RAM; VM packages use 512 MiB. Graphics, audio, network, IDE,
+  selected native SATA/AHCI and USB drivers cover the common chips of 1998–2004; the per-ID support tiers and
   evidence are in [`config/hardware-support.json`](../config/hardware-support.json)
   (see [the hardware baseline](design/hardware-baseline.md#hardware-evidence)).
   The original Ciuki photograph remains the splash; Safe Mode, diagnostics,
@@ -100,7 +99,9 @@ Details and gates: [Roadmap](../Roadmap.md).
   WordPad, CiukPaint, Music, Task Manager, Classic Games and CiukIDE.
   Launch feedback, wrapped icon labels and buffered menu input improve use
   during disk activity. Account settings and desktop preferences follow the
-  active profile.
+  active profile. Shut Down, Restart and Log Off notify Windows programs,
+  respect refusals and offer End Task for unresponsive windows, following
+  the Windows 98 end-session protocol.
 - **Resources and storage:** Windows 98/ME-class memory and scheduling,
   asynchronous disk queues, a dynamic cache, transactional FAT32, pagefile,
   USB sticks, CD-ROM, exFAT and NTFS (written only on clean volumes). Faster FAT chain walks and bounded
@@ -109,23 +110,35 @@ Details and gates: [Roadmap](../Roadmap.md).
   long-file-name calls, private persistent C: volumes, DPMI, XMS/EMS/UMB,
   Sound Blaster 16, OPL3, mouse and virtual networking. Graphics games start
   full screen by default; Alt+Enter returns to a window, with remembered
-  per-program choices. Base retains five DOS shareware/demo games; Games
+  per-program choices. Close-on-exit batch windows remain open for PAUSE
+  and other key waits until the command has finished. Base retains five DOS shareware/demo games; Games
   edition adds the twenty-title catalogue with its notices and shortcuts.
 - **Windows programs:** PE loader, Wine 10.0 components, dialogs, controls,
   registry and file APIs, shell integration, DirectDraw, DirectSound,
   DirectInput and OpenGL. Original installers and the menu and first map of
-  a commercial 3D game have host-harness evidence. Commercial game data is not included, and
+  a commercial 3D game have host-harness evidence. Win16 programs and
+  installers use the protected-mode Win16 subsystem. Win32 adds cross-process
+  input attachment, DDEML and raw DDE, MIDI input/thru and right-to-left GDI
+  layout. Direct3D queries preserve live DirectDraw surfaces and other objects. Commercial game data is not included, and
   a working harness is not release-image or hardware qualification.
 - **Network and browser:** lwIP TCP/IP, DHCP and DNS; NetSurf 3.11 with
   BearSSL TLS 1.2, Duktape JavaScript and improved modern CSS support.
   DOS and Windows IPX/SPX share the kernel hub; DirectPlay providers support
-  TCP/IP and IPX. Current websites and LAN games vary in compatibility.
-- **Graphics:** native 2D drivers and guarded OpenGL backends built on the
-  shared Linux DRM layer and upstream Mesa drivers, with software fallback
-  for unsupported devices or states. Software rendering can be slow; ATI
-  R300/R400, Intel gen3 and NVIDIA NV3x and later are not yet in the
-  supported 3D set. Direct3D through wined3d is part of the beta line,
-  starting with the Savage family.
+  TCP/IP and IPX. Internet Options supplies explicit PAC proxy configuration,
+  optional automatic dial-up and persistent Temporary Internet Files for
+  Work Offline. Client for Microsoft Networks supports Windows NT domain
+  validation, NETLOGON batch scripts and remembered drive mappings, with
+  local logon fallback unless policy requires validation. Current websites,
+  domain servers and LAN games need configuration-specific qualification.
+- **Graphics:** one loadable kernel module per graphics family, loaded for
+  detected hardware; Device Manager offers Disable per device. NVIDIA 2D
+  uses X.Org nouveau with Linux 6.1.100 nouveau; Intel i915 and VIA
+  DRM/OpenChrome run in their family modules. Upstream Mesa supplies OpenGL,
+  with Direct3D through wined3d. Radeon R300/R400, Intel gen3 and NVIDIA
+  GeForce FX/6/7 have linked implementations with partial support. Voodoo
+  Graphics/Voodoo2 add-in boards provide Glide, fxMesa OpenGL and a secondary
+  Direct3D adapter. Check the per-ID/function support list; software fallback
+  can be slow and merged code does not establish board qualification.
 - **Accounts and Setup:** Administrator, Standard and Guest roles, private
   profiles, ownership checks, logon/logoff and locks. Ready images start as
   password-less administrator CiukiUser; set a password in User Accounts.
@@ -179,12 +192,8 @@ Actual Linux QEMU captures of 0.8.3 ([capture details](screenshots/0.8.3/README.
 
 ## How it is made
 
-The project is developed by its owner with AI agents: Claude Code directs
-(plan, written directives, reviews, integration, evidence, commits) and
-OpenAI Codex writes the code from those directives and cross-reviews plans
-and diffs; Claude subagents took over tasks when Codex was out of credit.
-Disagreements are recorded and decided by the owner ([AGENTS.md](../AGENTS.md)).
-Nothing is claimed without a recorded test, and a QEMU result never
-qualifies a physical PC.
+The [contributor workflow](../AGENTS.md) describes implementation, review
+and validation responsibilities. Recorded tests distinguish host behaviour,
+QEMU results and real hardware; a QEMU result never qualifies a physical PC.
 
 The 1.0 beta captures are in [screenshots/1.0-beta](screenshots/1.0-beta/README.md); the 1.0.0 alpha screenshots taken on the 0.9.2 pre-alpha desktop are in [screenshots/0.9.2](screenshots/0.9.2/README.md).

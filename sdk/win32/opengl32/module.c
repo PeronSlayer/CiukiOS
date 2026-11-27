@@ -70,6 +70,16 @@ static const struct gl_module *selected;   /* NULL: nothing selected yet (classi
 static uint32_t selected_family;
 static struct gl_module loaded;             /* the Gallium DLL's table */
 static uint32_t refused_logged;
+/* fx-voodoo12 round 3: one module per adapter. The primary adapter's module
+ * (selected: classic or a Gallium DLL, one per process as before) and the
+ * 3D add-in board's module (board) live side by side; the boundary calls go
+ * to the active slot, which mesa.c sets for the context it serves
+ * (gl_module_use_board). The board's DLL stays loaded once a context of it
+ * was created: the dispatch caches its entry points (mesa_dispatch.inc). */
+static struct gl_module board;
+static void *board_handle;
+static uint32_t board_device;
+static unsigned board_active, board_created;
 
 const char *gl_module_dll(uint32_t family) {
     switch (family) {
@@ -91,10 +101,19 @@ extern void *gl_test_module_load(const char *name) __attribute__((weak));
 extern void *gl_test_module_symbol(void *module, const char *name) __attribute__((weak));
 extern void gl_test_module_free(void *module) __attribute__((weak));
 extern unsigned gl_test_module_option(char *value, unsigned bytes) __attribute__((weak));
+extern unsigned gl_test_module_env(const char *name, char *value, unsigned bytes) __attribute__((weak));
+extern unsigned gl_test_module_registry(const char *path, const char *name, char *value, unsigned bytes)
+    __attribute__((weak));
 static void *load(const char *name) { return gl_test_module_load ? gl_test_module_load(name) : 0; }
 static void *symbol(void *m, const char *name) { return gl_test_module_symbol ? gl_test_module_symbol(m, name) : 0; }
 static void unload(void *m) { if (gl_test_module_free) gl_test_module_free(m); }
 static unsigned option(char *value, unsigned bytes) { return gl_test_module_option ? gl_test_module_option(value, bytes) : 0; }
+static unsigned environment(const char *name, char *value, unsigned bytes) {
+    return gl_test_module_env ? gl_test_module_env(name, value, bytes) : 0;
+}
+static unsigned registry(const char *path, const char *name, char *value, unsigned bytes) {
+    return gl_test_module_registry ? gl_test_module_registry(path, name, value, bytes) : 0;
+}
 #else
 extern void *W32API GetModuleHandleA(const char *);
 extern void *W32API GetProcAddress(void *, const char *);
@@ -111,11 +130,64 @@ static void unload(void *m) {
     BOOL (W32API *f)(void *) = (BOOL (W32API *)(void *))kernel32("FreeLibrary");
     if (f) f(m);
 }
-static unsigned option(char *value, unsigned bytes) {
+static unsigned environment(const char *name, char *value, unsigned bytes) {
     DWORD (W32API *get)(const char *, char *, DWORD) =
         (DWORD (W32API *)(const char *, char *, DWORD))kernel32("GetEnvironmentVariableA");
-    DWORD n = get ? get("CIUKI_GL_SOFTWARE", value, bytes) : 0;
+    DWORD n = get ? get(name, value, bytes) : 0;
     return n && n < bytes ? (unsigned)n : 0;
+}
+static unsigned option(char *value, unsigned bytes) { return environment("CIUKI_GL_SOFTWARE", value, bytes); }
+/* A REG_SZ value (or a REG_DWORD, as its decimal string) of a key under
+ * HKEY_LOCAL_MACHINE, as Glide's sst1InitGetenv reads the 3dfx control
+ * panel's entries (Glide3x cvg/init/parse.c GetRegistryKey: RegOpenKey,
+ * RegQueryValueEx, REG_DWORD printed with "%lu"). advapi32.dll is reached
+ * through LoadLibraryA/GetProcAddress, as the module DLLs are. fx-voodoo12
+ * round 4: the board's module reads every Glide setting through this
+ * reader (gl_module_registry; Glide3x cvg's _GlideInitEnvironment alone
+ * asks for some thirty names, each in two keys), so advapi32 and its three
+ * entry points are resolved once and kept for the process, as the static
+ * advapi32 import of 3dfx's own Glide DLLs keeps it. */
+static unsigned registry(const char *path, const char *name, char *value, unsigned bytes) {
+    typedef int32_t (W32API *open_fn)(uint32_t, const char *, uint32_t, uint32_t, uint32_t *);
+    typedef int32_t (W32API *query_fn)(uint32_t, const char *, void *, uint32_t *, uint8_t *, uint32_t *);
+    typedef int32_t (W32API *close_fn)(uint32_t);
+    static open_fn reg_open;
+    static query_fn reg_query;
+    static close_fn reg_close;
+    static int resolved;
+    if (!resolved) {
+        void *advapi = load("advapi32.dll");
+        open_fn o = advapi ? (open_fn)symbol(advapi, "RegOpenKeyExA") : 0;
+        query_fn q = advapi ? (query_fn)symbol(advapi, "RegQueryValueExA") : 0;
+        close_fn c = advapi ? (close_fn)symbol(advapi, "RegCloseKey") : 0;
+        if (o && q && c) {
+            reg_open = o; reg_query = q; reg_close = c;
+        } else if (advapi) {
+            unload(advapi);
+        }
+        resolved = 1;              /* a missing advapi32 is not asked for again */
+    }
+    if (!reg_open || !path || !name || !value || bytes < 12)
+        return 0;
+    uint32_t key = 0, type = 0, size = bytes - 1;
+    unsigned n = 0;
+    if (!reg_open(0x80000002u /* HKEY_LOCAL_MACHINE */, path, 0, 0x20019u /* KEY_READ */, &key)) {
+        if (!reg_query(key, name, 0, &type, (uint8_t *)value, &size)) {
+            if (type == 1u /* REG_SZ */ && size) {
+                n = size < bytes ? (unsigned)size : bytes - 1;
+                value[n] = 0;
+                while (n && !value[n - 1]) n--;
+            } else if (type == 4u /* REG_DWORD */ && size == 4) {
+                uint32_t v; char digits[11]; unsigned count = 0;
+                __builtin_memcpy(&v, value, 4);
+                do { digits[count++] = (char)('0' + v % 10u); v /= 10u; } while (v);
+                while (count) value[n++] = digits[--count];
+                value[n] = 0;
+            }
+        }
+        reg_close(key);
+    }
+    return n;
 }
 #endif
 
@@ -133,10 +205,10 @@ static void refusal(uint32_t family, const char *dll, const char *why, const cha
     gl_debug_write(line, at);
 }
 
-int gl_module_select(uint32_t family) {
-    const char *dll = gl_module_dll(family);
+static int select_dll(uint32_t family, const char *dll) {
     if (selected)
-        return (dll ? selected == &loaded && selected_family == family : selected == &classic) ? 1 : -1;
+        return (dll ? selected == &loaded && selected_family == family && !__builtin_strcmp(loaded.name, dll)
+                    : selected == &classic) ? 1 : -1;
     if (!dll) {
         selected = &classic;
         selected_family = family;
@@ -163,6 +235,110 @@ int gl_module_select(uint32_t family) {
     loaded.platform_initialize();
     return 1;
 }
+/* The board's DLL into its own slot: the same all-or-nothing resolution. */
+static int load_board(const char *dll) {
+    void *m = load(dll);
+    if (!m) {
+        refusal(GL_MODULE_FAMILY_VOODOO, dll, "load", 0);
+        return 0;
+    }
+    struct gl_module table = {.name = dll};
+    void **slot = (void **)&table.platform_initialize;
+    for (unsigned i = 0; i < sizeof(exports) / sizeof(exports[0]); i++) {
+        slot[i] = symbol(m, exports[i]);
+        if (!slot[i]) {
+            refusal(GL_MODULE_FAMILY_VOODOO, dll, "export", exports[i]);
+            unload(m);
+            return 0;
+        }
+    }
+    board = table;
+    board_handle = m;
+    board.platform_initialize();
+    return 1;
+}
+
+int gl_module_select(uint32_t family) { return select_dll(family, gl_module_dll(family)); }
+
+/* fx-voodoo12 round 2 (docs/design/f7-family-3dfx-voodoo.md, fx-voodoo12
+ * sections 4-5): the 3D add-in board's modules, one per Glide build. Glide3x
+ * sst1 and cvg export the same names and fxMesa takes one Glide per process,
+ * so the PCI device of the board names the DLL. */
+const char *gl_module_voodoo_dll(uint32_t device) {
+    switch (device) {
+    case 0x0001u: return "ciukigl-voodoo1.dll";   /* Voodoo Graphics, Glide3x sst1 */
+    case 0x0002u: return "ciukigl-voodoo2.dll";   /* Voodoo2, Glide3x cvg */
+    default: return 0;
+    }
+}
+
+/* fx-voodoo12 round 3: the board's module has its own slot (one module per
+ * adapter), so it no longer takes the primary adapter's place: 1 loaded (or
+ * already), 0 refused (load/export, recorded once; or an unknown device). */
+int gl_module_select_voodoo(uint32_t device) {
+    const char *dll = gl_module_voodoo_dll(device);
+    if (!dll)
+        return 0;
+    if (board_handle)
+        return board_device == device ? 1 : 0;
+    if (!load_board(dll))
+        return 0;
+    board_device = device;
+    return 1;
+}
+
+/* A context of the board's module now exists: the DLL stays for the
+ * process (its entry points may be cached by the dispatch). */
+void gl_module_voodoo_created(void) { board_created = 1; }
+
+void gl_module_release_voodoo(void) {
+    if (!board_handle || board_created)
+        return;
+    board_active = 0;
+    board.platform_shutdown();
+    unload(board_handle);
+    board_handle = 0;
+    board_device = 0;
+}
+
+int gl_module_voodoo_loaded(void) { return board_handle != 0; }
+const char *gl_module_voodoo_name(void) { return board_handle ? board.name : 0; }
+void gl_module_use_board(int on) { board_active = on && board_handle; }
+int gl_module_board_active(void) { return board_active != 0; }
+
+/* The 3D add-in board setting (module.h gl_module_voodoo_mode): the
+ * environment first, then the 3dfx control panel's registry keys in Glide's
+ * order (Glide3x cvg/init/parse.c:35-36 REGSTR_PATH_GLIDE, then
+ * REGSTR_PATH_3DFXSW; sst1InitGetenv:1100-1125), then the default. Only the
+ * first character counts, as in Mesa 6.2.1 drivers/x11/xm_api.c:1808-1877
+ * ('d' disable, 'w'/'W' window) and drivers/glide/fxwgl.c:350. */
+int gl_module_voodoo_mode(void) {
+    static int answer;
+    if (!answer) {
+        char value[64] = {0};
+        unsigned n = environment("MESA_GLX_FX", value, sizeof(value));
+        if (!n) n = registry("Software\\3Dfx Interactive\\Voodoo2\\Glide", "MESA_GLX_FX", value, sizeof(value));
+        if (!n) n = registry("Software\\3Dfx Interactive\\Voodoo2", "MESA_GLX_FX", value, sizeof(value));
+        answer = !n ? GL_MODULE_VOODOO_FULLSCREEN :
+                 value[0] == 'd' ? GL_MODULE_VOODOO_DISABLE :
+                 value[0] == 'w' || value[0] == 'W' ? GL_MODULE_VOODOO_WINDOW : GL_MODULE_VOODOO_FULLSCREEN;
+    }
+    return answer;
+}
+
+/* fx-voodoo12 round 4 (module.h): the reader cm_display.registry carries
+ * to the board's module; the same reader gl_module_voodoo_mode uses. */
+unsigned gl_module_registry(const char *path, const char *name, char *value, unsigned bytes) {
+    if (!path || !name || !value || !bytes)
+        return 0;
+    value[0] = 0;
+    unsigned n = registry(path, name, value, bytes);
+    if (n >= bytes) {              /* a host hook that ignored the bound */
+        value[0] = 0;
+        return 0;
+    }
+    return n;
+}
 
 int gl_module_selected(void) { return selected != 0; }
 
@@ -184,9 +360,13 @@ int gl_module_software_softpipe(void) {
     return answer;
 }
 
-#define M (selected ? selected : &classic)
+#define M (board_active ? &board : selected ? selected : &classic)
 void gl_module_platform_initialize(void) { M->platform_initialize(); }
-void gl_module_platform_shutdown(void) { M->platform_shutdown(); }
+/* Process shutdown (gl_mesa_shutdown): both adapters' modules. */
+void gl_module_platform_shutdown(void) {
+    if (board_handle) board.platform_shutdown();
+    (selected ? selected : &classic)->platform_shutdown();
+}
 struct cm_context *gl_module_create(const struct cm_display *d, struct cm_context *s) { return M->create(d, s); }
 void gl_module_destroy(struct cm_context *c) { M->destroy(c); }
 int gl_module_make_current(struct cm_context *c) { return M->make_current(c); }

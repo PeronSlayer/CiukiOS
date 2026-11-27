@@ -2,6 +2,10 @@
 
 Implementation decision, 2026-10-23. Scope: f2-120; VBE retains scanout.
 
+The independent fragment implementation described below is superseded by
+the `fx-ddxriva` [complete DDX port contract](riva128-ddx-port.md). This
+document retains the earlier source research and ownership rationale.
+
 ## Primary-source comparison
 
 The donor is X.Org xf86-video-nv commit

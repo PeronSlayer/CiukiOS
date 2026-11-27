@@ -2547,11 +2547,18 @@ or CANCELLED / EXPIRED for the QUERY and CANCEL actions; -EINPROGRESS;
 -EBUSY (a conflicting request on the same target; request_id is the
 running one); -EAGAIN (all eight request slots busy, nothing persisted);
 -EPERM, -EINVAL, -ENOENT (unknown module or id), -ENODEV (device not
-found), -EALREADY (CANCEL_REQUEST once RUNNING). The record is copied out
+found), -EACCES (a listed device that stays with a boot-critical built-in
+driver: system and disk-class records, the firmware display, keyboard and
+mouse), -EALREADY (CANCEL_REQUEST once RUNNING). The record is copied out
 on every return that carries a request. UNBIND_DEVICE persists
 `disabled=1` for device_id before it queues, BIND_DEVICE persists
 `disabled=0` and, when name holds a provider ID ("-" for none), the driver
-override (KM10.2, "persist first").
+override (KM10.2, "persist first"). fx-kmod K2: device_id is any device
+the Device Manager query lists, on any bus. A device a module holds is
+unbound (and, for BIND, selected again) at once; CIUKI_DEVICE_ACCELERATOR_ID
+stands for every display binding; a device with a built-in driver
+completes DONE with result -ENODEV and reason "not_bound": the setting
+applies at the next start (Device Manager asks for a restart).
 
 ```c
 #define CIUKI_DRIVER_CONTROL_VERSION 1u
@@ -2850,6 +2857,14 @@ records keep the version 2 fields unchanged.
 #define CIUKI_NETWORK_LOGON_CLIENT 1u
 #define CIUKI_NETWORK_LOGON_DOMAIN 1u
 #define CIUKI_NETWORK_LOGON_RESTORE 2u
+```
+
+fx-netgaps: opt-in system policies; absent bits preserve local fallback
+and asynchronous NETLOGON scripts. Persisted with the v2 client options.
+
+```c
+#define CIUKI_NETWORK_LOGON_REQUIRE 4u
+#define CIUKI_NETWORK_LOGON_SYNC 8u
 struct ciuki_network_admin2 {
     struct ciuki_network_admin head;
     uint32_t sharing_bindings;
@@ -2921,6 +2936,51 @@ struct ciuki_network_mapping {
     char user[128];
     char domain[128];
     char password[128];
+};
+```
+
+ACCOUNT prepares only after local authentication, on its worker. LOGON
+binds that attempt to the verified new session before launching programs.
+Queries/reads/finish/prompt are confined to the caller's own live session.
+Secrets are input-only, never returned, persisted or placed in diagnostics.
+PREPARE returns validation state even on network failure; REQUIRE refuses
+the local outcome in ACCOUNT. BIND consumes one pending attempt. READ is
+bounded script data from the validating controller, never a client path.
+FINISH releases script bytes and the synchronous activation fence.
+
+```c
+#define NET_LOGON_CONTROL 0x4308u
+#define CIUKI_NETWORK_LOGON_PREPARE 1u
+#define CIUKI_NETWORK_LOGON_BIND 2u
+#define CIUKI_NETWORK_LOGON_QUERY 3u
+#define CIUKI_NETWORK_LOGON_READ 4u
+#define CIUKI_NETWORK_LOGON_FINISH 5u
+#define CIUKI_NETWORK_LOGON_CANCEL 6u
+#define CIUKI_NETWORK_LOGON_PROMPT 7u
+#define CIUKI_NETWORK_LOGON_NONE 0u
+#define CIUKI_NETWORK_LOGON_VALIDATED 1u
+#define CIUKI_NETWORK_LOGON_PASSWORD 2u
+#define CIUKI_NETWORK_LOGON_UNAVAILABLE 3u
+#define CIUKI_NETWORK_LOGON_SCRIPT_MAX 65536u
+struct ciuki_network_logon {
+    uint32_t version;
+    uint32_t size;
+    uint32_t operation;
+    uint32_t uid;
+    uint32_t session;
+    uint32_t attempt_lo;
+    uint32_t attempt_hi;
+    uint32_t flags;
+    uint32_t state;
+    int32_t error;
+    uint32_t offset;
+    uint32_t length;
+    uint32_t total;
+    char controller[256];
+    char user[128];
+    char password[512];
+    char script[260];
+    uint8_t data[1024];
 };
 #define CIUKI_DRIVER_PACK_VERSION 1u
 ```
@@ -4599,7 +4659,78 @@ retains its ownership across START/STOP until RELEASE or last close.
 ```c
 #define AUDIO_CAPTURE_ACQUIRE 0x410eu
 #define AUDIO_CAPTURE_RELEASE 0x410fu
+```
+
+Desktop-owned Win32 input queues; connection-scoped v3 payload.
+
+```c
+#define CIUKI_USER_INPUT_VERSION 1u
+#define CIUKI_USER_INPUT_REGISTER 1u
+#define CIUKI_USER_INPUT_GET 2u
+#define CIUKI_USER_INPUT_SET 3u
+#define CIUKI_USER_INPUT_ATTACH 4u
+#define CIUKI_USER_INPUT_DETACH 5u
+#define CIUKI_USER_INPUT_REMOVE 6u
+#define CIUKI_USER_INPUT_CHECK 7u
+#define CIUKI_USER_INPUT_FOCUS 1u
+#define CIUKI_USER_INPUT_ACTIVE 2u
+#define CIUKI_USER_INPUT_CAPTURE 4u
+#define CIUKI_USER_INPUT_KEYS 8u
+struct ciuki_user_input {
+    uint32_t version;
+    uint32_t size;
+    uint32_t action;
+    uint32_t tid;
+    uint32_t peer_tid;
+    uint32_t mask;
+    uint32_t group;
+    uint32_t focus;
+    uint32_t focus_tid;
+    uint32_t active;
+    uint32_t active_tid;
+    uint32_t capture;
+    uint32_t capture_tid;
+    uint32_t background;
+    uint8_t keys[64];
+```
+
+four keys/byte: toggle, down, then next key
+
+```c
+};
+
 #define AUDIO_MIDI_WRITE 0x4110u
+#define MIXER_MIDI_INPUT 0x4211u
+```
+
+/dev/mixer, ciuki_midi_input; independent RX ownership
+
+```c
+#define CIUKI_MIDI_INPUT_ENUM 1u
+#define CIUKI_MIDI_INPUT_OPEN 2u
+#define CIUKI_MIDI_INPUT_READ 3u
+#define CIUKI_MIDI_INPUT_CLOSE 4u
+#define CIUKI_MIDI_INPUT_START 5u
+#define CIUKI_MIDI_INPUT_STOP 6u
+struct ciuki_midi_input {
+    uint32_t version;
+    uint32_t size;
+    uint32_t action;
+    uint32_t device;
+```
+
+ENUM: zero-based ordinal in; physical slot+1 out
+
+```c
+uint32_t count;
+```
+
+READ: bytes returned, at most 128
+
+```c
+uint8_t data[128];
+    uint32_t reserved;
+};
 ```
 
 fx-midisf: one system MIDI synthesizer ("CiukiOS Wavetable Synth").
@@ -5758,8 +5889,42 @@ struct ciuki_proc_session_record {
     uint32_t session_kind;
     uint32_t reserved[2];
 };
+```
 
+fx-b2acc: call 70 with edx = CIUKI_PROC_LIST_CREATORS answers records of
+this third layout: the session record's 96 bytes (version 3, size 112),
+then the processes that created this one as they were when it was created,
+nearest first: creators[0] started it, creators[1] started creators[0],
+and so on; 0 ends the list and the supervisor is 1. Unlike ppid, which
+names the supervisor once the creator has ended, they never change:
+Windows decides what a process inherits from the one that started it when
+it is created (SetForegroundWindow: "The calling process was started by
+the foreground process"), and a setup program that starts its own copy and
+ends is the usual case. A PID is used once in a boot, so an ended creator
+is never mistaken for a later process. CIUKI_PROC_LIST_SESSIONS may be set
+with it and changes nothing; a kernel before fx-b2acc answers EINVAL.
 
+```c
+#define CIUKI_PROC_LIST_CREATORS 2u
+#define CIUKI_PROC_CREATOR_VERSION 3u
+#define CIUKI_PROC_CREATORS 4u
+struct ciuki_proc_creator_record {
+    uint32_t version;
+    uint32_t size;
+    uint32_t pid;
+    uint32_t ppid;
+    uint32_t pgid;
+    uint32_t state;
+    uint32_t threads;
+    uint32_t resident_pages;
+    uint64_t cpu_ticks;
+    uint64_t start_tick;
+    char name[32];
+    uint32_t session_id;
+    uint32_t session_kind;
+    uint32_t reserved[2];
+    uint32_t creators[CIUKI_PROC_CREATORS];
+};
 
 
 
@@ -9471,18 +9636,20 @@ fx-t31-ui review: 0x490a is INPUT_FORCE_CONTROL (above); 0x490b is free
 #define CIUKI_POINTER_TRACK_CLIP 2u
 ```
 
-fx-gamecursor2: the record's map fields are valid (size 92 only). With
+fx-gamecursor2: the record's map fields are valid (size 92 or later). With
 MAP the position, clip and absolute (tablet) scaling are in the desktop's
 coordinate space space_width x space_height (CLIP required), and the
 pointer's screen point on the leased mode is
 map_x + ((x - origin_x) / divisor) * scale (C integer division), likewise
 for y; its top-left is that point minus hot. A scaled or centred lease
 then moves at motion time too. Size 60 is the record before these fields
-(no map), still accepted.
+(no map), still accepted. Size 104 adds threshold1/2 and acceleration;
+sizes 60/92 retain linear cursor motion.
 
 ```c
 #define CIUKI_POINTER_TRACK_MAP 4u
 #define CIUKI_POINTER_TRACK_V1_SIZE 60u
+#define CIUKI_POINTER_TRACK_V2_SIZE 92u
 struct ciuki_pointer_track {
     uint32_t size;
     uint32_t generation;
@@ -9512,6 +9679,19 @@ int32_t map_y;
     uint32_t scale;
     uint32_t space_width;
     uint32_t space_height;
+    uint32_t threshold1;
+```
+
+fx-mouseaccel: original relative counts, strict >
+
+```c
+uint32_t threshold2;
+    uint32_t acceleration;
+```
+
+0, 1 (double), 2 (up to quadruple)
+
+```c
 };
 ```
 
@@ -9555,6 +9735,13 @@ capture never takes a captured route's records.
 #define CIUKI_INPUT_LEASE_CLIP 4u
 #define CIUKI_INPUT_LEASE_SWAP 8u
 #define CIUKI_INPUT_LEASE_COVER 16u
+#define CIUKI_INPUT_LEASE_V1_SIZE 84u
+```
+
+Size 96 adds threshold1/2 and acceleration for cursor positions only.
+Size 84 retains linear motion; raw code 1 events bypass ballistics.
+
+```c
 struct ciuki_input_lease {
     uint32_t size;
     uint32_t flags;
@@ -9577,6 +9764,9 @@ struct ciuki_input_lease {
     uint32_t delivered;
     uint32_t lost;
     uint32_t window;
+    uint32_t threshold1;
+    uint32_t threshold2;
+    uint32_t acceleration;
 };
 ```
 
@@ -9731,6 +9921,19 @@ uint8_t data[256];
 
 ```c
 };
+```
+
+Desktop-to-USER input for a focused member of an attachment group.
+
+```c
+struct ciuki_user_input_event {
+    uint32_t version;
+    uint32_t size;
+    uint32_t tid;
+    uint32_t focus;
+    struct ciuki_input_event event;
+};
+
 
 struct ciuki_pthread_mutex {
     uint32_t words[8];
@@ -11077,7 +11280,22 @@ struct ciuki_drm_ages {
     uint32_t count;
     uint32_t age[CIUKI_DRM_AGES_MAX];
 };
+```
 
+fx-voodoo12 round 2: the client of a 3D-only add-in board (3dfx Voodoo
+Graphics 121a:0001, Voodoo2 121a:0002; docs/design/f7-family-3dfx-
+voodoo.md "fx-voodoo12"). The board is not the display: the desktop stays
+on the primary adapter (Windows 98 Resource Kit, secondary displays) and
+the board shows its frames through the VGA pass-through relay. Its token
+is CIUKI_DRM_VOODOO_TOKEN, independent of any display lease or drawable
+(generation ignored); only kind CIUKI_DRM_CONTROL is accepted, resource is
+the board's private request and address/bytes name the request record,
+which the kernel copies in once and copies back after the request (also
+after an error). One session per board, owned by the opening process;
+ENODEV without a board, EBUSY while another process owns it.
+
+```c
+#define CIUKI_DRM_VOODOO_TOKEN 0x3DF00012u
 #define CIUKI_R3D_D16 1u
 #define CIUKI_R3D_D24S8 2u
 #define CIUKI_R3D_ARGB8888 1u
@@ -12426,11 +12644,18 @@ use request 0. Appended after main's existing clipboard and limits opcodes (80â€
 #define DESK_INPUT_SETTINGS 83u
 #define DESK_INPUT_STATE 84u
 #define DESK_INPUT_LEGACY_VALUES 21u
-#define DESK_INPUT_VALUES 34u
+#define DESK_INPUT_VALUES 37u
+#define DESK_INPUT_V2_VALUES 34u
 #define DESK_INPUT_ACCESS 8u
 ```
 
 query opt-in to accessibility values 22..34
+
+```c
+#define DESK_INPUT_MOUSE 64u
+```
+
+query opt-in to mouse ballistics values 35..37
 
 ```c
 #define DESK_INPUT_APPEARANCE 4u
@@ -12473,7 +12698,8 @@ Extended SET carries additional contiguous values after the 12-byte prefix.
 DESK_INPUT_STICKY, DESK_INPUT_FILTER, DESK_INPUT_FILTER_WAIT, DESK_INPUT_FILTER_DELAY,
     DESK_INPUT_FILTER_REPEAT, DESK_INPUT_FILTER_BOUNCE, DESK_INPUT_ACCESS_TOGGLE,
     DESK_INPUT_MOUSE_KEYS, DESK_INPUT_MOUSE_MAX, DESK_INPUT_MOUSE_TIME, DESK_INPUT_MOUSE_CTRL,
-    DESK_INPUT_TIMEOUT, DESK_INPUT_TIMEOUT_MS };
+    DESK_INPUT_TIMEOUT, DESK_INPUT_TIMEOUT_MS,
+    DESK_INPUT_MOUSE_THRESHOLD1, DESK_INPUT_MOUSE_THRESHOLD2, DESK_INPUT_MOUSE_ACCELERATION };
 ```
 
 Active Accessibility broker (v3 connection scope, no descriptors).
@@ -12518,7 +12744,8 @@ activation), otherwise the window's taskbar button flashes.
 fx-xprocwin round 3: 8 menu mode, value 1 when the program enters a menu
 loop (its menu bar, the system menu or TrackPopupMenu), 0 when it leaves
 it, hwnd = the menu's owner window: SetForegroundWindow's "No menus are
-active" covers programs' own menus. USER does not wait for this answer.
+active" covers programs' own menus. MENU alone may carry token zero,
+a one-way notice with no foreground snapshot or RESULT (du3_notify).
 RESULT 0, -EACCES (the caller may not set the foreground, or does not hold
 the lock it releases) or -EINVAL (no such process or window: Windows'
 ERROR_INVALID_PARAMETER). Before the
@@ -12528,6 +12755,18 @@ count, flags (bit 0: the lock is held).
 
 ```c
 #define DESK_V3_FOREGROUND 131u
+#define DESK_V3_THREAD_INPUT 135u
+```
+
+connection scope, ciuki_user_input, reply before RESULT
+
+```c
+#define DESK_V3_THREAD_EVENT 136u
+```
+
+server to queue, ciuki_user_input_event, in channel order
+
+```c
 #define DESK_FG_LOCK 1u
 #define DESK_FG_UNLOCK 2u
 #define DESK_FG_ALLOW 3u
@@ -13791,6 +14030,7 @@ uint32_t access_event[7];
 fx-deskaccel SCROLL: x, y, width, height carry its rectangle
 
 ```c
+struct ciuki_user_input thread_input;
 };
 int desk_utf8_valid(const uint8_t *, unsigned);
 ```
@@ -15189,6 +15429,17 @@ errno.
 
 ```c
 int ciuki_proc_list_sessions(void *buffer, uint32_t bytes);
+```
+
+fx-b2acc: the same list with the processes that created each process
+(struct ciuki_proc_creator_record, 112 bytes: the session fields, then
+creators[0] that started it, creators[1] that started creators[0], ...,
+fixed when the process was created; ppid names the supervisor once the
+creator has ended). A kernel before fx-b2acc answers -1 with EINVAL.
+Returns the records written, or -1 with errno.
+
+```c
+int ciuki_proc_list_creators(void *buffer, uint32_t bytes);
 ```
 
 SIGTERM or SIGKILL; authority_fd < 0 requests without the delegated
@@ -17417,6 +17668,9 @@ const uint32_t *const *previews;
 
 Lists and trees: type-ahead (Win98: a typed letter jumps to the next item starting with it, a quick
 run of letters to the item starting with the run). own_find leaves the keys to the application.
+fx-uninst32: the search goes on from the active item only when the list shows it selected
+(selection_active, or items[active].selected set by the owner); a list without a selection searches
+from its first item, which can itself match.
 
 ```c
 int own_find;
@@ -19481,6 +19735,15 @@ transport transfers a reference. Payload is the documented byte encoding.
 ```c
 uint32_t du3_request(struct du3_connection *, unsigned opcode, uint32_t window,
                      uint32_t generation, const void *payload, unsigned bytes, int fd);
+```
+
+One-way DAMAGE, SCROLL, TEXT_CARET, SOUND, ACCESS_PUBLISH or foreground
+MENU notice. Zero token, no RESULT, no fd; 0 sent, -1 errno. Does not
+retrieve input or acknowledge UI progress. Other operations are refused.
+
+```c
+int du3_notify(struct du3_connection *, unsigned opcode, uint32_t window,
+               uint32_t generation, const void *payload, unsigned bytes);
 ```
 
 1 event, 0 clean EOF, -1 errno (including EAGAIN); no implicit PONG.

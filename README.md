@@ -45,20 +45,24 @@ QEMU captures of the 1.0 beta line ([details](docs/screenshots/1.0-beta/README.m
 - One image for the PCs of roughly 1998–2004, detected at boot rather than
   built per machine. Drivers come from complete upstream ports (Linux, Mesa,
   X.Org): graphics and 3D for the S3, ATI, NVIDIA, Intel, Matrox, 3dfx, SiS and
-  VIA chips of the era, AC'97 and the classic PCI sound cards, Ethernet
-  adapters, IDE chipsets, USB and PS/2 input. The per-ID support list with
+  VIA chips of the era, AC'97 and classic PCI sound cards, Ethernet
+  adapters, IDE and selected SATA controllers, USB and PS/2 input. Graphics
+  drivers load as one kernel module per family for the hardware present;
+  Device Manager offers Disable for each device. The per-ID support list with
   evidence is [`config/hardware-support.json`](config/hardware-support.json).
-- TCP/IP, DHCP, DNS, HTTPS and the NetSurf browser; mail, SSH administration,
-  dial-up, SMB; DOS and Windows IPX LAN support.
+- TCP/IP, DHCP, DNS, HTTPS and NetSurf with automatic proxy configuration,
+  automatic dial-up and offline cached pages; mail, SSH administration, SMB
+  and Windows NT domain logon; DOS and Windows IPX LAN support.
 - FAT32, NTFS (clean volumes), exFAT sticks, USB storage and CD-ROM.
 - Setup CD with Rescue, and **Collect logs for CiukiOS**: one privacy-filtered
   `CIUKILOG.ZIP` with the hardware report and driver states, so a tester's
   machine can be added to the support list.
 
 Requirements: i686 CPU with CMOV, BIOS with an E820 map and VBE 2.0+, PS/2
-input (or USB with BIOS legacy emulation), parallel ATA (or SATA in IDE mode)
-and 128 MB of RAM. UEFI-only, AHCI-only, Pentium/K6 class machines are not
-supported. Hardware qualification continues: supported does not mean tested on
+input (or USB with BIOS legacy emulation), a supported disk controller
+and 128 MB of RAM. Parallel ATA, legacy IDE-mode SATA and selected native
+SATA/AHCI controllers are implemented; check the per-ID list before installing.
+UEFI-only and Pentium/K6 class machines are not supported. Hardware qualification continues: supported does not mean tested on
 your board, so please report what you try.
 
 ## Downloads — 1.0.0-beta.1
@@ -104,6 +108,6 @@ The frozen 0.8 line remains on
 - [Development diary](dev_diary/README.md) (Italian)
 - [Support the project](DONATIONS.md)
 
-Developed by its owner with AI agents; see [AGENTS.md](AGENTS.md).
+Contributor workflow: [AGENTS.md](AGENTS.md).
 
 Versions follow [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.html); see [the version mapping](CHANGELOG.md#versioning).

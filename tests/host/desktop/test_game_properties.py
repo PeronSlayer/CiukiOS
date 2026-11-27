@@ -11,6 +11,9 @@ import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[3]
+
+import runpy
+CONTROL_INCLUDES = runpy.run_path(str(ROOT / "tests/host/control_host.py"))["INCLUDES"]
 SANITIZER = "address,undefined"
 UPDATE = False
 
@@ -52,7 +55,7 @@ class GamePropertiesTests(unittest.TestCase):
                             f'-DDOSBOX_SETTINGS_DIR="{work / "settings"}"',
                             "-I", str(ROOT / "apps/control"), "-I", str(ROOT / "apps/libdeskui"),
                             "-I", str(ROOT / "src/kernel/include"), "-idirafter", str(ROOT / "sdk/sysroot-overlay/include"),
-                            *ft.includes(), *(str(ROOT / s) for s in sources), str(library), "-pthread", "-lm", "-o", str(binary)], check=True)
+                            *CONTROL_INCLUDES, *ft.includes(), *(str(ROOT / s) for s in sources), str(library), "-pthread", "-lm", "-o", str(binary)], check=True)
             frames = work / "frames"
             frames.mkdir()
             result = subprocess.run([binary, frames], text=True, capture_output=True)

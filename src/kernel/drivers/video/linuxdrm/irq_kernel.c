@@ -42,6 +42,8 @@
 #include <ciuki/kernel.h>
 #include <ciuki/abi.h>
 #include <ciuki/registry.h>
+#include <ciuki/work.h>
+#include "../render3d.h"
 #include "linuxdrm.h"
 #include "irq_kernel.h"
 #include "../drm/dri1_irq.h"
@@ -49,13 +51,56 @@
 
 static struct {
     const struct pci_func *func;
-    const char *owner;
+    /* fx-kmod K2 (docs/design/kernel-modules.md KM10.7 rule 1): the owner's
+     * registry name is a literal of the display module (struct
+     * linuxdrm_owner.name) and this record outlives the module, so the
+     * characters are copied when they are stored; `~` marks a truncation.
+     * The DRI1 core copies them again for its slot and the IRQ chain. */
+    char owner[24];
     struct dri1_device dev;
-    uint32_t irq;
+    uint32_t irq, thread_token, next_token;
+    bool thread_pending;
     bool attached, uninstalled;
     uint32_t polled;
     uint32_t defaults, no_function;     /* round 6: default routes made, refused (no matching function) */
 } lk;
+
+static int lk_thread_locked(void *arg)
+{
+    uint32_t token = (uint32_t)(uintptr_t)arg;
+    if (!lk.attached || !lk.thread_pending || lk.thread_token != token) return 0;
+    struct linuxdrm_device *d = linuxdrm_active();
+    return d ? linuxdrm_irq_thread(d) : 0;
+}
+static void lk_thread_worker(void *arg)
+{
+    (void)w32_render3d_locked(lk_thread_locked, arg);
+}
+static int lk_thread_queue(void *ctx, uint32_t irq)
+{
+    (void)ctx;
+    if (!lk.attached || lk.irq != irq || lk.uninstalled) return -ENODEV;
+    if (lk.thread_pending) return 0;
+    uint32_t token = ++lk.next_token;
+    if (!token) token = ++lk.next_token;
+    if (!irq_chain_thread_hold(irq, lk.owner, token)) return -EIO;
+    lk.thread_pending = true;
+    lk.thread_token = token;
+    if (!kwork_queue(lk_thread_worker, (void *)(uintptr_t)token)) {
+        /* Retain the masked line on overflow. Free/teardown ends the
+         * hold; no unqualified rearm of an asserted level source. */
+        return -ENOMEM;
+    }
+    return 0;
+}
+static void lk_thread_complete(void *ctx, uint32_t irq, int recognized)
+{
+    (void)ctx;
+    if (!lk.thread_pending || irq != lk.irq) return;
+    (void)kwork_cancel_matching(lk_thread_worker, (void *)(uintptr_t)lk.thread_token);
+    (void)irq_chain_thread_complete(irq, lk.owner, lk.thread_token, recognized != 0);
+    lk.thread_pending = false;
+}
 
 static bool lk_handler(void *ctx)
 {
@@ -73,7 +118,7 @@ static void lk_disable_vblank(void *ctx, unsigned pipe) { (void)ctx; (void)pipe;
 static int lk_attach(void *ctx, uint32_t irq)
 {
     (void)ctx;
-    if (!lk.func || !lk.owner) return -ENODEV;
+    if (!lk.func || !lk.owner[0]) return -ENODEV;
     if (lk.attached) return -EBUSY;                 /* a refused removal still holds the slot */
     int line = dri1_kernel_claim(DRI1_DISPLAY_SLOT, lk.func, lk.owner);
     if (line == -ENODEV || line == -EIO) { lk.polled++; return -ENODEV; }
@@ -88,8 +133,14 @@ static int lk_attach(void *ctx, uint32_t irq)
     };
     int e = dri1_init(&lk.dev, &driver, &dri1_kernel_platform, DRI1_DISPLAY_SLOT, 1);
     if (!e) e = dri1_kernel_bind(DRI1_DISPLAY_SLOT, &lk.dev);
-    if (!e) e = dri1_irq_install(&lk.dev, (unsigned)line);
+    if (!e) {
+        lk.irq = (uint32_t)line;
+        lk.attached = true;
+        lk.uninstalled = false;
+        e = dri1_irq_install(&lk.dev, (unsigned)line);
+    }
     if (e) {
+        lk.attached = false;
         (void)dri1_kernel_bind(DRI1_DISPLAY_SLOT, NULL);
         (void)dri1_kernel_release(DRI1_DISPLAY_SLOT);
         return e;
@@ -104,6 +155,7 @@ static int lk_detach(void *ctx, uint32_t irq)
 {
     (void)ctx;
     if (!lk.attached || irq != lk.irq) return -EINVAL;
+    lk_thread_complete(NULL, irq, 0);
     if (!lk.uninstalled) {
         lk.uninstalled = true;                      /* from here the member no longer enters the layer */
         if (dri1_irq_uninstall(&lk.dev)) return -EBUSY;
@@ -130,13 +182,27 @@ static void lk_restore(void *ctx, unsigned long flags)
 void linuxdrm_kernel_irq_hooks(struct linuxdrm_platform *p, const struct pci_func *func, const char *owner)
 {
     lk.func = func;
-    lk.owner = owner;
+    size_t n = 0;
+    for (; owner && owner[n] && n + 1 < sizeof(lk.owner); n++) lk.owner[n] = owner[n];
+    if (owner && owner[n] && n) lk.owner[n - 1] = '~';
+    lk.owner[n] = 0;
     p->irq_attach = lk_attach;
     p->irq_detach = lk_detach;
     p->irq_save = lk_save;
     p->irq_restore = lk_restore;
+    p->irq_thread_queue = lk_thread_queue;
+    p->irq_thread_complete = lk_thread_complete;
 }
 
+/* fx-kmod K2 (KM10.7 rule 2): this file's slots that can name a display
+ * module, counted when they lie in [lo, hi): the DRI1 device's driver
+ * context (the handler and vblank hooks are this file's, the name is the
+ * copy above). The device record itself is built in. */
+unsigned linuxdrm_kernel_irq_references(uint32_t lo, uint32_t hi)
+{
+    uint32_t ctx = (uint32_t)(uintptr_t)lk.dev.driver.ctx, name = (uint32_t)(uintptr_t)lk.dev.driver.name;
+    return (unsigned)(ctx && ctx >= lo && ctx < hi) + (unsigned)(name && name >= lo && name < hi);
+}
 void linuxdrm_kernel_irq_state(struct linuxdrm_kernel_irq_state *s)
 {
     s->irq = lk.irq;

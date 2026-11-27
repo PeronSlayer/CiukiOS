@@ -100,13 +100,17 @@ static void realtek_tests(unsigned xid)
     for(unsigned i=0;i<NLC_ALLOCATIONS;i++)T(!context.allocations[i]);
     nlc_linux_leave(&context);
 }
+static u32 (*additional_narrow_read)(const volatile void *,unsigned,unsigned);
+static void (*additional_narrow_write)(volatile void *,unsigned,u32,unsigned);
 u32 netlinux_host_mmio_narrow_read(const volatile void *mapping,unsigned reg,unsigned width)
 {
     if(mapping==rt_regs)return rt_read(0,reg,width);
+    if(additional_narrow_read)return additional_narrow_read(mapping,reg,width);
     T(width==1 || width==2);return get((const u8 *)mapping+reg,width);
 }
 void netlinux_host_mmio_narrow_write(volatile void *mapping,unsigned reg,u32 value,unsigned width)
 {
     if(mapping==rt_regs) {rt_write(0,reg,value,width);return;}
+    if(additional_narrow_write) {additional_narrow_write(mapping,reg,value,width);return;}
     T(width==1 || width==2);put((u8 *)mapping+reg,value,width);
 }

@@ -129,6 +129,23 @@ int dos_video_hardware_available(uint16_t number)
 static int simulated_file_cleanup,simulated_file_error;
 int dosvm_file_destroy(struct dosvm *v) { v->info.cleanup_error=simulated_file_cleanup; return simulated_file_error; }
 #include "dosvm_fullscreen_seams.inc"
+/* fx-vbefull: the loader's boot capture of the firmware's mode information
+ * (core/vbe_firmware.c in the kernel): the fake firmware's own block of each
+ * table entry, and its product revision string. Off for a loader without it. */
+static bool fs_capture;
+static const char *fs_capture_revision="";
+const uint8_t *dos_video_firmware_info(uint16_t number)
+{
+    static uint8_t block[CBI_DISPLAY_MAX][256];
+    if (!fs_capture || !edid_inventory || !(g_boot.flags&CBI_F_VBE_CTRL_VALID)) return NULL;
+    for (unsigned i=0;i<g_boot.display.mode_count && i<CBI_DISPLAY_MAX;i++) {
+        if (g_boot.display.modes[i].id!=number) continue;
+        fs_bios_mode_info(dos_video_firmware_mode(number),block[i]);
+        return block[i];
+    }
+    return NULL;
+}
+const char *dos_video_firmware_revision(void) { return fs_capture ? fs_capture_revision : NULL; }
 static bool allocation_fails(void) { return ++allocation_calls == fail_at; }
 /* Deterministic work accounting, enabled only for the F0-41 replay. */
 static bool creation_cost_enabled, creation_cost_points;
@@ -293,9 +310,18 @@ void klog_wire(const char *fmt, ...)
 
 static unsigned boot_cancel_logs; /* fx-sessionr3 A: "[dosvm] boot cancelled" */
 static char area_runtime_log[256], area_proof_log[256];
+/* fx-vbefull: the two records acc-dos-extenders waits for at gw-vesa and
+ * pmw-vesa (scripts/test/dos_extender_matrix.py), in order of emission. */
+static char fs_mode_records[8][96];
+static unsigned fs_mode_record_count;
 void klog(const char *fmt, ...)
 {
     log_sequence++;
+    if (!strncmp(fmt,"[dosvm] fullscreen=1 vm=",24) || !strncmp(fmt,"[dosvm] fullscreen_mode vm=",27)) {
+        va_list ap;va_start(ap,fmt);
+        int n=vsnprintf(fs_mode_records[fs_mode_record_count++%ARRAY_SIZE(fs_mode_records)],96,fmt,ap);va_end(ap);
+        CHECK(n>0 && n<96); /* and the common "[dosvm]" bookkeeping below */
+    }
     if(!strncmp(fmt,"[dosarea] ",10) || !strncmp(fmt,"[dosproof] ",11)) {
         char *out=!strncmp(fmt,"[dosarea] ",10) ? area_runtime_log:area_proof_log;
         va_list ap;va_start(ap,fmt);int n=vsnprintf(out,256,fmt,ap);va_end(ap);
@@ -1467,6 +1493,7 @@ static void test_memory_services(bool locked)
 #include "dosvm_perfdos_test.inc"
 #include "dosvm_dosarea_test.inc" /* fx-dosarea: client-hooked PM INT at trap entry */
 #include "dosvm_idle_test.inc"
+#include "dosvm_typeahead_test.inc" /* fx-b2acc: keys typed while DOS boots */
 #include "dosvm_fullscreen_test.inc"
 #include "dosvm_clipboard_test.inc"
 #include "dosvm_quake_start_test.inc"
@@ -1558,7 +1585,10 @@ static void test_t23dosperf(void) {}
 #include "dosvm_duke3daudio_test.inc"
 #include "dosvm_descent2_test.inc"  /* fx-descent2 r2: MPU lean reads, HMI SB16 exit, abnormal-end reset */
 #include "dosvm_doswinlag_test.inc"
+#include "dosvm_pmwvesa_test.inc" /* fx-pmwvesa: the shell's input wait is DOS's INT 28h, not the keyboard-peek count */
+#include "dosvm_batchpause_test.inc" /* fx-batchpause: a launched command ends at the prompt the shell announces */
 #include "dosvm_dosvideo_test.inc"
+#include "dosvm_vbefull_test.inc" /* fx-vbefull: discovery answered from the firmware's boot capture */
 #ifndef OPLPOLL_HEAD_BASELINE
 #include "dosvm_dosvideo2_test.inc" /* fx-dosvideo r2: trap-entry PIT runs, stutter records */
 #else
@@ -1574,12 +1604,14 @@ int main(void)
         test_duke_audio_startup();test_duke_audio_dpmi_irq();test_duke_audio_exec_chain();
         printf("fx-duke3daudio checks=%u PASS\n",checks);free(ram);fflush(stdout);return 0;
     }
+    if (getenv("CIUKI_VM_PMWVESA")) { test_pmwvesa_batch(); printf("fx-pmwvesa checks=%u PASS\n", checks); free(ram); fflush(stdout); return 0; }
+    if (getenv("CIUKI_VM_BATCHPAUSE")) { test_batchpause(); printf("fx-batchpause checks=%u PASS\n", checks); free(ram); fflush(stdout); return 0; }
     if (getenv("CIUKI_VM_DOSWINLAG")) {
-        test_doswinlag(); test_idle(); test_video_presenter();
+        test_doswinlag(); test_pmwvesa_batch(); test_batchpause(); test_idle(); test_video_presenter();
         free(ram); fflush(stdout); return 0;
     }
     if (getenv("CIUKI_VM_DOSVIDEO")) {
-        test_dosvideo();test_dosvideo_r2();test_dosarea_hooked();printf("fx-dosvideo checks=%u PASS\n",checks);free(ram);fflush(stdout);return 0;
+        test_dosvideo();test_vbefull();test_dosvideo_r2();test_dosarea_hooked();printf("fx-dosvideo checks=%u PASS\n",checks);free(ram);fflush(stdout);return 0;
     }
     if (getenv("CIUKI_VM_DUKE3DSVGA")) {
         test_duke_svga_mapping();test_duke_svga_lease();test_duke_audio_lifetime();
@@ -1601,7 +1633,7 @@ int main(void)
     }
     if (getenv("CIUKI_VM_KEYBOARD")) {
         test_dukekeys(); test_dukekeys_boundaries(); test_dukekeys_fullscreen(); test_dukekeys_overflow();
-        test_device_input(); test_italian_keyboard(); test_device_irq_delivery(); test_kbdloss();
+        test_device_input(); test_italian_keyboard(); test_device_irq_delivery(); test_kbdloss(); test_typeahead();
         test_keyhold(); test_livekey(); test_keycollapse(); test_keycollapse_live(); test_keycollapse_worker(); test_keycollapse_returns(); test_key_exposure(); test_acc19_idle_keyboard(); test_wackyesc(); test_raptorkbd();
         printf("DOS VM keyboard checks=%u PASS\n", checks); free(ram); fflush(stdout); return 0;
     }
@@ -1796,6 +1828,7 @@ int main(void)
     test_duke_t23();
     test_irq0int();
     test_kbdloss();
+    test_typeahead();
     test_keyhold();
     test_dukekeys(); test_dukekeys_boundaries(); test_dukekeys_fullscreen(); test_dukekeys_overflow();
     test_livekey();
@@ -1833,6 +1866,8 @@ int main(void)
     test_dospm();
     test_idle();
     test_doswinlag();
+    test_pmwvesa_batch();
+    test_batchpause();
     test_fullscreen_transport();
     test_fullscreen_service();
     test_fullscreen_dpmi_refusal();

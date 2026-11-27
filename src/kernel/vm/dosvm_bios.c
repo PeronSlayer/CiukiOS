@@ -563,6 +563,7 @@ static bool ready_record(struct dosvm *v)
     v->info.free_paragraphs = paragraphs; v->info.drive = v->line[25] - 'A';
     v->info.dos_ready = true;
     v->info.state = DOSVM_RUNNABLE;
+    dosvm_kbd_ahead_open(v);   /* fx-b2acc: what was typed while DOS booted reaches the prompt */
     dosvm_present_notify(v);
     return true;
 }
@@ -658,7 +659,8 @@ int dosvm_record_byte(struct dosvm *v, uint8_t byte)
         /* Independent acceptance fixtures: expose a short every-boot result
          * without requiring verbose CIUKI_TEST guest envelopes. Guest text
          * remains data; the runner separately pins/stages the executable. */
-        static const char *const proof_names[] = {"GWPROOF", "PMWPROOF", "AREAMEM", "AREAIN", "AREALFN", "AREAIDLE"};
+        static const char *const proof_names[] = {"GWPROOF", "PMWPROOF", "AREAMEM", "AREAIN", "AREALFN", "AREAIDLE",
+                                                  "BPAUSE", "BPCHOICE", "BPANSWER"};
         for (unsigned i = 0; i < ARRAY_SIZE(proof_names); i++) {
             unsigned n = (unsigned)strlen(proof_names[i]);
             if (v->line_length == n + 5 && !memcmp(v->line, proof_names[i], n) &&

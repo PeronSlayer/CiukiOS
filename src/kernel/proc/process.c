@@ -97,6 +97,9 @@ int proc_prepare(struct process *parent, struct process **out)
     p->pid = next_pid++;
     p->ppid = parent->pid;
     p->pgid = parent->pgid;
+    /* fx-b2acc: the creation-time ancestry, kept when the creator ends. */
+    p->creators[0] = parent->pid;
+    for (unsigned i = 1; i < CIUKI_PROC_CREATORS; i++) p->creators[i] = parent->creators[i - 1];
     p->state = PROC_PREPARING;
     /* fx-threadprio: a child starts at a lowered parent's nice (Unix
      * inherits nice; CreateProcess inherits an idle parent class), never
@@ -435,11 +438,15 @@ void usb_force_process_exit(struct process *) __attribute__((weak));
 void display_present_process_exit(struct process *) __attribute__((weak));
 void disk_process_exit(struct process *) __attribute__((weak));
 void net_resolve_process_exit(struct process *) __attribute__((weak));
+void display_addin_process_exit(struct process *) __attribute__((weak));  /* fx-voodoo12, fx-integfix6: ciuki/display_addin.h */
 static void close_resources(struct process *p)
 {
     /* Display ownership is process scoped for native and Win32 clients.
      * Keep this before fd teardown while the desktop grant can restore. */
     if (display_present_process_exit) display_present_process_exit(p);
+    /* fx-voodoo12: a 3D add-in board session ends with its process (exit or
+     * crash): the pass-through relay goes back to the VGA, then shutdown. */
+    if (display_addin_process_exit) display_addin_process_exit(p);
     if (channel_process_abort) channel_process_abort(p);
     if(w32_process_cleanup)w32_process_cleanup(p);
     while(p->update_images) { struct proc_update_image *im=p->update_images; p->update_images=im->next; kfree(im); }

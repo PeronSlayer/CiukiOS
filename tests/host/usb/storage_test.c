@@ -1,3 +1,4 @@
+#include "../boot_buffers_fixture.h"
 /* Production BOT/block/mount/cache/VFS over private mkfs FAT mappings.
  * No copied image, QEMU or controller substitute in usb_storage.c.
  * SPDX-License-Identifier: GPL-2.0-only */

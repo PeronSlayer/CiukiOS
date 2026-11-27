@@ -391,7 +391,27 @@ static void flush_all(void)
 static void event(unsigned type,int code,int value,int value2)
 { struct ciuki_input_event e={.type=type,.code=code,.value=value,.value2=value2}; desk_input(&d,&e); }
 static void pointer(int x,int y)
-{ event(CIUKI_INPUT_MOTION,0,x-d.mouse_x,y-d.mouse_y); }
+{
+    /* Screen-pixel destinations, using the same unscaled motion as MouseKeys.
+     * Relative hardware counts instead undergo Windows pointer acceleration. */
+    struct ciuki_input_event e={.type=CIUKI_INPUT_MOTION,.source=DESK_ACCESS_SOURCE,
+                               .value=x-d.mouse_x,.value2=y-d.mouse_y};
+    desk_input(&d,&e);
+}
+static void test_motion_profiles(void)
+{
+    for (int gate=0;gate<=1;gate++) {
+        setup(640,480); d.sh.gate=gate; desk_shell_enable(&d);
+        assert(d.sh.cfg.mouse_threshold1==6 && d.sh.cfg.mouse_threshold2==10 &&
+               d.sh.cfg.mouse_spi_speed==10 && d.sh.cfg.mouse_acceleration==!gate);
+        int x=d.mouse_x,y=d.mouse_y;
+        event(CIUKI_INPUT_MOTION,0,13,-13);
+        assert(d.mouse_x==x+(gate ? 13 : 26) && d.mouse_y==y-(gate ? 13 : 26));
+        pointer(123,145); assert(d.mouse_x==123 && d.mouse_y==145);
+        cleanup(); free(d.sh.autoplay.workspace); d.sh.autoplay.workspace=NULL;
+    }
+    puts("PASS pointer profiles: normal sessions accelerate hardware counts, runtime gate is linear, pixel helpers land exactly");
+}
 static void test_resize_title_buttons(void)
 {
     setup(800,600);desk_shell_enable(&d);
@@ -615,6 +635,31 @@ static void test_input(void)
     event(CIUKI_INPUT_RESYNC,0,0,0); pointer(5,5); event(CIUKI_INPUT_BUTTON,1,1,0);
     puts("PASS focus/input: set-1 A/E0/Pause, TEXT, routing, RESYNC releases, drag/close, empty desktop");
 }
+static void test_modkeys(void)
+{
+    setup(640,480);
+    int a=client(10,11,100,80,0x112233), b=client(12,13,100,80,0x445566);
+    static const unsigned modifiers[]={0x1d,0x11d,0x2a,0x36,0x38,0x138};
+    for(unsigned k=0;k<sizeof(modifiers)/sizeof(*modifiers);k++) {
+        desk_focus(&d,b);
+        event(CIUKI_INPUT_KEY,modifiers[k],1,0); flush_all(); fake_sent=0;
+        desk_focus(&d,a);
+        assert(d.keys[modifiers[k]]); /* the next A still belongs to the chord */
+        event(CIUKI_INPUT_KEY,0x1e,1,0);event(CIUKI_INPUT_TEXT,'a',0,0);
+        event(CIUKI_INPUT_KEY,0x1e,0,0);event(CIUKI_INPUT_KEY,modifiers[k],0,0);
+        flush_all();
+        unsigned held=0,letter=0,released=0;
+        for(unsigned n=0;n<fake_sent;n++) {
+            struct desk_packet p;assert(desk_parse(&fake_messages[n],0,NULL,&p));
+            if(fake_destinations[n]!=10 || p.opcode!=DESK_KEY || p.event.type!=CIUKI_INPUT_KEY)continue;
+            if((unsigned)p.event.code==modifiers[k]) { if(p.event.value)held++;else released++; }
+            if(p.event.code==0x1e && p.event.value) { assert(held==1);letter++; }
+        }
+        assert(held==1 && letter==1 && released==1 && !d.keys[modifiers[k]]);
+    }
+    cleanup();
+    puts("PASS fx-modkeys desktop: held modifiers precede the next window's chord and receive their release");
+}
 static struct ciuki_message drain_backlog[17];
 static unsigned drain_at, drain_count;
 static int drain_fd, drain_interrupt;
@@ -817,6 +862,33 @@ static void test_icon_full_label(void)
     ext=desk_shell_icon_extent(&d,0); assert(ext.h==cell.h);
     free(out); d.pixels=NULL; cleanup();
     puts("PASS desktop icon labels: unselected two lines, selected full label, hit and repaint of the tail");
+}
+/* fx-uninst32: desktop type-ahead with two icons that share a prefix (the installer fixture's link beside the
+ * CiukiGram one). Windows list view (Wine comctl32/listview.c LISTVIEW_ProcessLetterKeys): the first letter
+ * selects the first matching icon, the rest of the run keeps it while it matches, one repeated letter cycles.
+ * The run used to hop to the other icon at every letter. */
+static void test_icon_typeahead_run(void)
+{
+    setup(1024,768); desk_shell_enable(&d);
+    assert(d.sh.icon_count>3 && d.sh.cfg.desktop_icons);
+    for (int k=0;k<d.sh.icon_count;k++) { char name[24]; snprintf(name,sizeof(name),"Zz item %d",k); sh_icon_text(&d.sh.icons[k].label,name); }
+    sh_icon_text(&d.sh.icons[1].label,"Ciuki Installer Fixture");
+    sh_icon_text(&d.sh.icons[3].label,"CiukiGram Messaging");
+    #define TYPE(code,after_ms) do { d.now_ns+=(uint64_t)(after_ms)*1000000ull; event(CIUKI_INPUT_KEY,(code),1,0); event(CIUKI_INPUT_KEY,(code),0,0); } while(0)
+    d.now_ns=10000000000ull; d.sh.icon_selected=-1; d.sh.icon_typeahead_length=0;
+    TYPE(0x2e,3000); assert(d.sh.icon_selected==1);    /* c: the first icon starting with it, no icon focused */
+    TYPE(0x17,150);  assert(d.sh.icon_selected==1);    /* ci: it still matches and stays */
+    TYPE(0x16,150);  assert(d.sh.icon_selected==1);    /* ciu */
+    TYPE(0x25,150);  assert(d.sh.icon_selected==1);    /* ciuk */
+    TYPE(0x17,150);  assert(d.sh.icon_selected==1);    /* ciuki */
+    TYPE(0x22,150);  assert(d.sh.icon_selected==3);    /* ciukig: only CiukiGram Messaging */
+    TYPE(0x2e,3000); assert(d.sh.icon_selected==1);    /* c again after the pause: the next icon starting with c */
+    TYPE(0x2e,150);  assert(d.sh.icon_selected==3);    /* cc: one repeated letter cycles */
+    TYPE(0x2e,150);  assert(d.sh.icon_selected==1);
+    TYPE(0x2d,3000); assert(d.sh.icon_selected==1);    /* x: nothing starts with it */
+    #undef TYPE
+    cleanup();
+    puts("PASS fx-uninst32 desktop type-ahead: a run keeps the focused icon while it matches, a repeated letter cycles");
 }
 static unsigned term_calls, term_pid;
 static int terminate(uint32_t pid, int signo)
@@ -2565,7 +2637,9 @@ int main(void)
 {
     /* fx-powerdisp: DESKTOP_TEST_ONLY=power runs the power tests alone. */
     const char *only=getenv("DESKTOP_TEST_ONLY");
+    if (only && !strcmp(only,"modkeys")) { test_modkeys(); fake_reset(); return 0; }
     if (only && !strcmp(only,"rclick")) { test_rclick(); fake_reset(); return 0; }
+    if (only && !strcmp(only,"typeahead")) { test_icon_typeahead_run(); fake_reset(); return 0; }   /* fx-uninst32 */
     if (only && !strcmp(only,"power")) {
         test_power_status(); test_power_policy(); test_system_power(); test_native_power(); test_powerdisp(); test_scheme_monitor();
         fake_reset(); puts("PASS desktop power tests"); return 0;
@@ -2575,9 +2649,9 @@ int main(void)
     test_web_desktop_layer();
     test_creation_typeahead();
     test_joystick_broker();
-    test_protocol(); test_titles(); test_folder_windows(); test_cursor_requests(); test_resize_protocol(); test_damage();
-    test_resize(); test_resize_title_buttons(); test_input(); test_console_typing(); test_lifecycle(); test_ping_receive_budget();
-    test_compositor(); test_icon_full_label(); test_shell(); test_rclick(); test_media_shell(); test_graphics_menu();
+    test_protocol(); test_motion_profiles(); test_titles(); test_folder_windows(); test_cursor_requests(); test_resize_protocol(); test_damage();
+    test_resize(); test_resize_title_buttons(); test_input(); test_modkeys(); test_console_typing(); test_lifecycle(); test_ping_receive_budget();
+    test_compositor(); test_icon_full_label(); test_icon_typeahead_run(); test_shell(); test_rclick(); test_media_shell(); test_graphics_menu();
     test_graphics_service(); test_native_lease(); test_menu(); test_ide_launch(); test_note_wordpad(); test_mail_send(); test_mail_url_open(); test_wordpad_media_launch(); test_sharing_launch(); test_terminal(); test_dos_pipe(); test_dos_run();
     test_volume_steps(); test_hid_consumer(); test_dos_fullscreen_menu(); test_dos_fullscreen_restore_frame();
     test_game_data_properties();

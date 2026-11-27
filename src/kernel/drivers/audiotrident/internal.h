@@ -24,11 +24,15 @@ struct at_context {
     void *irq_cookie;
     struct snd_rawmidi_substream midi_storage,*midi;
     const struct snd_rawmidi_ops *midi_ops;
+    struct snd_rawmidi_substream midi_input;
+    const struct snd_rawmidi_ops *midi_input_ops;
+    unsigned midi_rx_budget;
+    bool midi_rx_poll;
     int (*position)(struct at_context *,unsigned,unsigned *);
     int (*idle)(struct at_context *,unsigned);
     int (*quiesce)(struct at_context *);
 };
-extern struct at_context at_contexts[AT_CONTEXTS];
+extern struct at_context *at_contexts;
 struct at_context *at_active_context(void);
 void at_set_active(struct at_context *);
 #define at_active at_active_context()

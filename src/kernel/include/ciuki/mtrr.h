@@ -21,7 +21,7 @@ bool mtrr_framebuffer_covers(uint32_t phys, uint32_t bytes);
  * [phys, phys + bytes) with the frame's aliases still mapped; refused, with
  * nothing changed, unless the new plan covers all of it. True when the range
  * is write-combined afterwards. Thread context, UP. */
-bool mtrr_framebuffer_extend(uint32_t phys, uint32_t bytes);
+CKM_EXPORT bool mtrr_framebuffer_extend(uint32_t phys, uint32_t bytes);
 /* fx-tlb: true when one memory type covers [base, base + size): size is a
  * power of two of at least 4 KiB, base is size-aligned, every enabled
  * variable range holds all or none of its 4 KiB granules and no fixed range
@@ -32,7 +32,15 @@ bool mtrr_range_uniform(uint32_t base, uint32_t size);
  * a PWT-only entry is WC; false keeps the power-on PAT (no WC for RAM
  * pages: callers fall back to UC-, PCD alone, as Linux without PAT). Thread
  * context, UP; interrupts are off while it programs. */
-bool mtrr_pat_write_combining(void);
+CKM_EXPORT bool mtrr_pat_write_combining(void);
+/* fx-voodoo12 round 3: the variable pairs Glide programs for a 3dfx
+ * Voodoo add-in board on a CPU whose PAT gives no WC (mtrr.c): WC over
+ * [phys, phys + wc_bytes) and, when uc_bytes is nonzero, UC over
+ * [phys, phys + uc_bytes); both or nothing. Powers of two, phys aligned.
+ * True when the range is write-combined (pairs programmed or already
+ * present); a UC- PTE (PCD) under it is then WC (SDM Table 12-7). Once per
+ * boot; later calls answer the first result. Thread context, UP. */
+CKM_EXPORT bool mtrr_device_write_combining(uint32_t phys, uint32_t wc_bytes, uint32_t uc_bytes);
 CKM_EXPORT void framebuffer_write_drain(void);
 uint64_t framebuffer_cycles(void); /* caller checks TSC support/calibration */
 #endif

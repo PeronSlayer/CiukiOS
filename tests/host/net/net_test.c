@@ -28,9 +28,10 @@ static unsigned mmio_token;
 static uint64_t cycles;
 static void (*sleep_hook)(void);
 static bool sleep_hook_active;
-static uint8_t memory[128 * PAGE_SIZE] __attribute__((aligned(PAGE_SIZE)));
+#define HOST_DMA_PAGES 256u
+static uint8_t memory[HOST_DMA_PAGES * PAGE_SIZE] __attribute__((aligned(PAGE_SIZE)));
 static uint8_t route_bios[0x10000];
-static bool allocated[128];
+static bool allocated[HOST_DMA_PAGES];
 #define HOST_PHYS 0x1000000u
 #define V2P(p) ((uint32_t)((uint8_t *)(p) - memory) + HOST_PHYS)
 #define P2V(p) ((void *)((p) == 0xf0000 ? route_bios : memory + ((p) - HOST_PHYS)))
@@ -98,7 +99,7 @@ __attribute__((noreturn)) void task_exit(int status) { exit(status); }
 uint32_t pmm_alloc_contig(uint32_t pages)
 {
     if (allocation_fail) return 0;
-    for (unsigned i = 0; i + pages <= 128; i++) {
+    for (unsigned i = 0; i + pages <= HOST_DMA_PAGES; i++) {
         bool free = true; for (unsigned j = 0; j < pages; j++) if (allocated[i + j]) free = false;
         if (!free) continue;
         for (unsigned j = 0; j < pages; j++) allocated[i + j] = true;
@@ -108,7 +109,7 @@ uint32_t pmm_alloc_contig(uint32_t pages)
 }
 void pmm_free(uint32_t phys)
 {
-    unsigned i = (phys - HOST_PHYS) / PAGE_SIZE; CHECK(i < 128 && allocated[i]);
+    unsigned i = (phys - HOST_PHYS) / PAGE_SIZE; CHECK(i < HOST_DMA_PAGES && allocated[i]);
     allocated[i] = false; page_count--; memset(P2V(phys), 0xcc, PAGE_SIZE);
 }
 void *vmm_map_mmio(uint32_t phys, uint32_t bytes, bool uncached)
@@ -533,6 +534,26 @@ static void test_paths(enum model_kind kind)
     CHECK(d.queue_count == NET_QUEUE_MAX && d.stats.rx_dropped == 3 && d.stats.queue_peak == NET_QUEUE_MAX);
     struct net_stats stats; netif_snapshot(&d, &stats); CHECK(stats.queued == NET_QUEUE_MAX);
     for (unsigned i = 0; i < NET_QUEUE_MAX; i++) { struct net_packet packet; CHECK(netif_pop(&d, &packet) && packet.data[0] == i); }
+    /* Test each service gate independently, so READY cannot hide a missing
+     * running/stop/suspend/quarantine gate. An attached source still drains.
+     * Acknowledge without queuing packet service or touching DMA in the ISR. */
+    bool saved_worker_wait_ready=worker_wait_ready;
+    worker_wait_init();
+    for(unsigned state=0;state<5;state++) {
+        model_receive(&h,frame,60,false);
+        d.ready=state!=0;d.running=state!=1;d.stopping=state==2;
+        d.suspended=state==3;d.quarantined=state==4;d.irq_pending=false;
+        unsigned packet_io=h.packet_io,slept=sleeps,wakes=wake_irqs;
+        uint32_t flags=irq_save();
+        d.irq_attached=false;
+        CHECK(!netif_irq(&d));
+        d.irq_attached=true;
+        CHECK(netif_irq(&d) && !netif_irq(&d));irq_restore(flags);
+        CHECK(!d.irq_pending && h.packet_io==packet_io && sleeps==slept && wake_irqs==wakes);
+        d.ready=d.running=true;d.stopping=d.suspended=d.quarantined=false;
+        netif_poll(&d);struct net_packet packet;CHECK(netif_pop(&d,&packet));
+    }
+    worker_wait_ready=saved_worker_wait_ready;
     CHECK(!netif_stop(&d) && !page_count && !d.irq_attached && !d.running && releases == (kind == M_NE ? 2u : 3u));
     CHECK(model_get(h.pci + 4, 2) == 1 && irq_removes == 1);
     CHECK(netif_transmit(&d, d.generation, frame, 60) == -19);
@@ -683,12 +704,12 @@ static void test_worker_events(void)
     uint64_t woke = g_ticks; CHECK(kwait_wait_until(&worker_wait, worker_wanted, 0, g_ticks + NET_WORKER_IDLE_MS) && g_ticks == woke);
     CHECK(net_worker_step() == 0 && worker_frames == 1 && !d->irq_pending && !worker_wanted(0));
     CHECK(net_worker_step() == NET_WORKER_IDLE_MS && worker_frames == 1);
-    /* A full e100 receive ring (8 frames, one interrupt): back-to-back passes
+    /* A full e100 receive ring (Linux's default, one interrupt): back-to-back passes
      * until it is empty, none of them counted as a missed interrupt. */
-    for (unsigned i = 0; i < 8; i++) { frame[14] = (uint8_t)i; model_receive(&h, frame, 60, false); }
+    for (unsigned i = 0; i < E100_RX; i++) { frame[14] = (uint8_t)i; model_receive(&h, frame, 60, false); }
     flags = irq_save(); CHECK(netif_irq(d)); irq_restore(flags);
-    for (unsigned i = 0; i < 8; i++) CHECK(net_worker_step() == 0);
-    CHECK(net_worker_step() == NET_WORKER_IDLE_MS && worker_frames == 9 && !d->irq_fallback && !d->irq_missed);
+    for (unsigned i = 0; i < E100_RX; i++) CHECK(net_worker_step() == 0);
+    CHECK(net_worker_step() == NET_WORKER_IDLE_MS && worker_frames == E100_RX + 1 && !d->irq_fallback && !d->irq_missed);
     /* 3. A transmit wakes the worker; a ring that refuses frames retries
      * after 1 ms instead of spinning; shutdown wakes it too. */
     net_worker_kick(); CHECK(wake_alls == 1 && worker_wanted(0));
@@ -700,9 +721,9 @@ static void test_worker_events(void)
         CHECK(net_worker_step() == 0 && d->irq_fallback == (i == 2));
         CHECK(net_worker_step() == (i < 2 ? NET_WORKER_IDLE_MS : NET_FALLBACK_ACTIVE_MS));
     }
-    CHECK(d->irq_fallback && worker_frames == 12);
+    CHECK(d->irq_fallback && worker_frames == E100_RX + 4);
     struct net_worker_stats stats; net_worker_snapshot(&stats);
-    CHECK(stats.fallbacks == start.fallbacks + 1 && stats.frames == start.frames + 12 && stats.kicks == start.kicks + 1);
+    CHECK(stats.fallbacks == start.fallbacks + 1 && stats.frames == start.frames + E100_RX + 4 && stats.kicks == start.kicks + 1);
     g_ticks += NET_FALLBACK_WINDOW_MS;
     passes = idle_passes(10000, NET_FALLBACK_IDLE_MS, &yielded);
     CHECK(passes == 500);

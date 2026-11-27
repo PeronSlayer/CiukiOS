@@ -10,6 +10,11 @@
 #define FAT_ATTR_VOLUME 8u
 #define FAT_ATTR_DIR 16u
 #define FAT_ATTR_ARCHIVE 32u
+/* fx-instwin32: numeric alias tails (~1..~999999) examined per directory
+ * pass: one pass whenever fewer than 1,024 names of the directory share the
+ * basis, one more for every further 1,024. The bitmap is part of every
+ * transaction's view of the volume (one page with its head): 128 bytes. */
+#define FAT_ALIAS_WINDOW 1024u
 enum fat_ro_reason { FAT_RO_REQUEST=1, FAT_RO_DURABILITY=2, FAT_RO_DIRTY=4,
     FAT_RO_IO_FLAG=8, FAT_RO_COPIES=16, FAT_RO_CORRUPT=32, FAT_RO_LOST=64, FAT_RO_WRITE_ERROR=128,
     FAT_RO_ACTIVE_ONLY=256, FAT_RO_DMF=512, FAT_RO_WRITE_PROTECTED=1024 };
@@ -185,6 +190,9 @@ struct fat_volume {
     bool (*pinned_dir)(void *, const struct fat_volume *, uint32_t first);
     void *pinned_ctx;
     struct fat_entry alias_scratch; /* serialized alias collision walk; saves kernel stack */
+    /* fx-instwin32: the numeric tails one pass of that walk found in use,
+     * one bit per tail of the window being searched. */
+    uint8_t alias_tails[FAT_ALIAS_WINDOW/8];
     uint64_t mutation_sequence;
     /* f1-89 Amendment 1 item 5: set only around a guarded lookup on the
      * source volume (exclusive under the guard). Reads come from resident

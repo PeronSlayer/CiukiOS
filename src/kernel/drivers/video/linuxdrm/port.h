@@ -15,7 +15,10 @@
  * on its stack and calls __builtin_setjmp(frame.jmp) right after
  * ldrm_enter; BUG() and a hung untimed wait unwind to the innermost frame,
  * which then returns ldrm_unwound(). */
+struct ldrm_callback { struct ldrm_callback *outer; const void *object; uintptr_t function; };
 struct ldrm_frame {
+    struct ldrm_callback *callbacks;
+    struct work_struct *running_work;
     void *jmp[5];
     struct ldrm_frame *outer;
     struct linuxdrm_device *device;
@@ -30,19 +33,24 @@ struct ldrm_frame {
      * items or RCU callbacks, and its unwind keeps the thread's state. */
     int irq;
     int saved_running_deferred, saved_running_irq_work;
+    void (*operation_end)(void *, int);
+    void *operation_ctx;
 };
 
 struct linuxdrm_device {
+    struct list_head retained_ciuki;    /* includes unpublished, quarantined probes */
     const struct linuxdrm_module *module;
     struct linuxdrm_owner owner;
     struct device parent;               /* the owner's function as Linux's device */
     struct drm_device *drm;             /* registered by the probe (drm_dev_register) */
     unsigned files;
+    unsigned views;
     int quarantined;
     /* Round 6 (fx-r300 D20, linuxdrm_quarantine_by_owner): taken out of
      * service by its owner (lost hardware): no dispatch of its interrupt
      * action, client requests refused; the owner's own calls still run. */
     int owner_lost;
+    int held;                          /* reversible firmware hand-over; retain client resources */
     /* The bytes of the last ioctl's argument written back into the call
      * window (upstream drm_ioctl's copy_to_user of out_size bytes), for
      * linuxdrm_ioctl_out; valid for reply_cmd until consumed. */
@@ -54,6 +62,7 @@ struct linuxdrm_device {
     struct linuxdrm_kms *kms_client;
     uint32_t kms_policy;                /* the effective LINUXDRM_KMS_* (ldrm_kms_policy) */
     uint32_t kms_refused, kms_hotplugs, kms_commits, kms_restores;
+    struct linuxdrm_file *display_file; /* trusted DDX master; never a client */
 };
 /* kms.c (round 4): the D3 policy before the probe (the effective policy or
  * -EINVAL), at bind, ioctl and unbind; hotplug. */
@@ -96,13 +105,17 @@ struct ldrm_state {
     struct list_head timers, works, irq_works;
     int running_deferred;
     int running_irq_work;               /* inside an irq work (no nesting) */
+    struct ldrm_callback *callbacks;
     int initialised;
+    int owner_operation;
     struct linuxdrm_stats stats;
     /* Round 3 (irq.c): interrupt context and masking. */
     int in_irq;                         /* inside linuxdrm_irq or a polled handler run */
     unsigned int irq_saved;             /* ldrm_irq_save depth (irqs_disabled) */
     unsigned int irq_disable_depth;     /* spin_lock_irq nesting */
     unsigned long irq_disable_flags;
+    struct list_head devices;           /* initialized devices until final put */
+    struct list_head native_devices;    /* full owner/module records until release */
     struct list_head kworkers;          /* kthread workers with queued work */
 };
 extern struct ldrm_state ldrm;
@@ -111,6 +124,9 @@ extern struct ldrm_state ldrm;
  * a quarantined device and -ENODEV before linuxdrm_init. */
 int ldrm_enter(struct ldrm_frame *, struct linuxdrm_device *);
 void ldrm_leave(struct ldrm_frame *);
+void ldrm_leave_quiet(struct ldrm_frame *);
+bool ldrm_callbacks_pending(void);
+bool ldrm_memory_callbacks_pending(void);
 int ldrm_unwound(struct ldrm_frame *);
 void ldrm_set_window(const struct linuxdrm_user *, uintptr_t arg_user, void *arg_kernel, uint32_t arg_bytes);
 void ldrm_set_pid(uint32_t pid);
@@ -147,6 +163,8 @@ int ldrm_pfn_caching(unsigned long pfn, int *caching);
 int ldrm_pfn_request_caching(unsigned long pfn, int caching, int *applied);
 uint32_t ldrm_mem_converted(void);
 void ldrm_mem_unbind_check(void);
+int ldrm_revoke_mappings(struct linuxdrm_device *);
+int ldrm_agp_aperture(u64 address, size_t bytes);
 /* irq.c, firmware.c: statistics. */
 void ldrm_irq_stats(const struct linuxdrm_device *, struct linuxdrm_stats *);
 void ldrm_firmware_stats(struct linuxdrm_stats *);
@@ -158,4 +176,17 @@ void ldrm_agp_unbind(void);
 int ldrm_mem_kept_wb(void);
 void ldrm_agp_coherence(void);
 uint32_t ldrm_agp_coherence_flushes(void);
+
+/* Module lifetime: every queued and executing callback remains visible to
+ * the shared layer's unload scan, including nested callbacks. */
+void ldrm_callback_begin(struct ldrm_callback *, const void *, uintptr_t);
+void ldrm_callback_end(struct ldrm_callback *);
+void ldrm_callback_wait(const void *);
+unsigned linuxdrm_deferred_references(uint32_t, uint32_t);
+unsigned linuxdrm_memory_references(uint32_t, uint32_t);
+unsigned linuxdrm_device_references(uint32_t, uint32_t);
+unsigned linuxdrm_irq_references(uint32_t, uint32_t);
+static inline unsigned ldrm_reference(const void *p, uint32_t lo, uint32_t hi)
+{ uint32_t v=(uint32_t)(uintptr_t)p; return p && v>=lo && v<hi; }
+
 #endif

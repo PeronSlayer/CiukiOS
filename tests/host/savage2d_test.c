@@ -50,6 +50,13 @@ static void test_outb(uint16_t,uint8_t);
 static bool binding_wc;   /* fx-animfluid round 4: the framebuffer MTRR covers the off-screen rows */
 static __attribute__((unused)) void *binding_reserve(uint32_t capacity)
 { CHECK(capacity==SAVAGE_MMIO_BYTES || capacity==PAGE_SIZE || binding_wc); return (void *)(uintptr_t)0x1000; }
+/* fx-kmod K2 (KM10.5): SAVAGE.CKM's exit gives each window of this load back (owner.c
+ * savage2d_module_release): the fixture's windows all start at 0x1000 (binding_reserve). */
+static __attribute__((unused)) unsigned window_releases;
+/* engine_ddx.c (linked by test_savage_owner.py; weak for the fixtures that link fewer sources) */
+extern void savage_engine_ddx_module_release(void) __attribute__((weak));
+void vmm_release_mmio(void *window,uint32_t capacity)
+{ CHECK(window==(void *)(uintptr_t)0x1000 && capacity); window_releases++; }   /* registers, cursor, sweep, WC alias */
 #define registry_claim binding_claim
 #define registry_get binding_get
 #define registry_activate binding_activate
@@ -1280,5 +1287,44 @@ int main(void)
     CHECK(!log_matches("savage quarantined reason=framebuffer_absent") && !log_matches("reason=framebuffer_absent used"));
     finish();
     puts("Savage owner: a framebuffer absent during a mode transaction defers without quarantine or summary change PASS");
+
+    /* fx-kmod K2: SAVAGE.CKM. The fixture's provider stands for register.c's (the same savage2d
+     * hooks; module.c's records against register.c are the build's check_descriptor and the real
+     * loader over the built module). The stub is nominated from the manifest alone (no Savage code
+     * runs), fbdev's marker worker loads it (the fake kmod_bind) and activates it, the production
+     * unload query (fbdev display_ops_query) refuses while a 3D claim is parked (busy_3d) or a mode
+     * change is in flight (busy_change), the stop releases every claim and withdraws the lockup
+     * reporter, the 2D exit gives the windows back once, and a reload loads and activates again. */
+    boot_fixture_accel(false); display_driver_unbind();
+    unsigned binds_before=legacy_binds, commits_before=legacy_commits;
+    const struct display_driver *stub=display_driver_bind(&device);
+    CHECK(stub && display_driver_is_stub(stub) && !stub->probe && !stub->start && !stub->eligible);
+    CHECK(!strcmp(stub->id,"s3savage") && !binding_claims && !m.packets);
+    fbdev_accel_schedule(&settings_vfs); run_accel_init();
+    CHECK(acceleration==&engine.ops && legacy_binds==binds_before+1 && legacy_commits==commits_before+1);
+    CHECK(display_driver_bound()==&s3savage_driver && reg_claim>=0 && registers);
+    struct kmod_binding bound_module={LEGACY_BINDING_INDEX,LEGACY_BINDING_GENERATION};
+    const char *why=NULL;
+    CHECK(!display_ops_query(bound_module,&why) && !why);
+    render3d_pin_acceleration=acceleration;
+    CHECK(display_ops_query(bound_module,&why)==1 && !strcmp(why,"busy_3d"));
+    render3d_pin_acceleration=NULL; changing=true;
+    CHECK(display_ops_query(bound_module,&why)==1 && !strcmp(why,"busy_change"));
+    changing=false; window_releases=0;
+    savage2d_module_release(); CHECK(!window_releases && register_window);         /* live: the windows stay */
+    CHECK(!acceleration->stop(acceleration->ctx)); acceleration=NULL;
+    CHECK(reg_claim<0 && cursor_claim<0 && port_claim<0 && offscreen_claim<0 && cob_claim<0 && !registers && !cursor_mapping);
+    savage2d_module_release();
+    CHECK(window_releases>=1 && !register_window && !cursor_window && !mmio_window && !scratch_window && !offscreen_window);
+    unsigned released_once=window_releases;
+    savage2d_module_release(); CHECK(window_releases==released_once);           /* nothing left to give back */
+    if (savage_engine_ddx_module_release) savage_engine_ddx_module_release();      /* the engine DDX's VGA snapshot run */
+    display_driver_unbind(); CHECK(!display_driver_bound());
+    finish(); boot_fixture_accel(false); fbdev_accel_schedule(&settings_vfs); run_accel_init();     /* reload */
+    CHECK(acceleration==&engine.ops && legacy_binds==binds_before+2 && reg_claim>=0);
+    CHECK(!acceleration->stop(acceleration->ctx)); acceleration=NULL; savage2d_module_release();
+    CHECK(window_releases>released_once && !register_window);
+    finish();
+    puts("Savage owner: SAVAGE.CKM stub nomination, worker load, busy_3d/busy_change query, stop, exit, reload PASS");
     return failures?1:0;
 }

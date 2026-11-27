@@ -496,7 +496,8 @@ whose undefined symbols include a symbol that is not exported, such as
   - `.data`, `.data.*`: `WA`.
   - `.bss`, `.bss.*`: `WA` `NOBITS`.
 - **Non-allocated sections allowed.** `.symtab`, `.strtab`, `.shstrtab`,
-  `.rel<allocated section>`, `.ckm.meta` and `.ckm.versions`.
+  `.rel<allocated section>`, `.ckm.meta`, `.ckm.versions` and
+  `.ckm.versions_ext`.
 - **Refused at build and at load.** Any other section, and specifically:
   - `SHT_RELA`.
   - Any section with `SHF_WRITE|SHF_EXECINSTR`.
@@ -531,10 +532,34 @@ whose undefined symbols include a symbol that is not exported, such as
   The build copies them into the manifest (KM7). The loader never parses
   them. It compares the relocated descriptor with the manifest's copy
   instead (KM9 step 11).
-- **`.ckm.versions` (non-allocated).** One record per import,
+- **`.ckm.versions` (non-allocated).** One record per import whose name is
+  fewer than 60 bytes (excluding NUL),
   `struct { uint32_t version; char name[60]; }`, the analogue of Linux
-  `__versions`. The build stamps it from the export table (KM4) and refuses a
-  name of 60 bytes or more.
+  `__versions`. The build stamps it from the export table (KM4); its existing
+  64-byte records are unchanged.
+- **`.ckm.versions_ext` (non-allocated, optional).** Imports with names of
+  60 bytes or more use a second section: a sequence of a little-endian u32
+  version followed immediately by the full NUL-terminated name, without
+  padding or a fixed name limit. Records are sorted strictly by name; empty,
+  short, repeated or out-of-order names and incomplete records are refused.
+  At most one section of each version format is allowed. The loader checks
+  the entire extended section before resolving imports, reads unaligned
+  CRCs byte-wise and compares full names through their terminating NUL.
+  Only the diagnostic record's copy is bounded (`kmod_error.symbol`).
+
+  **fx-kmodext source check.** Linux's extended modversions separate the
+  u32 CRC array (`__version_ext_crcs`) from concatenated NUL-terminated names
+  (`__version_ext_names`): [upstream modpost, `add_extended_versions`](https://kernel.googlesource.com/pub/scm/linux/kernel/git/torvalds/linux.git/+/85cdaca6970028bf6f544c355c90035586836ddf/scripts/mod/modpost.c),
+  [Linux v6.14 `version.c`, `check_version` and the extended iterator](https://github.com/torvalds/linux/blob/v6.14/kernel/module/version.c), and
+  [kbuild's version information formats](https://docs.kernel.org/kbuild/modules.html#version-information-formats).
+  The directive cites v6.13, but that tag's
+  [modpost](https://github.com/torvalds/linux/blob/v6.13/scripts/mod/modpost.c)
+  and [Kconfig](https://github.com/torvalds/linux/blob/v6.13/kernel/module/Kconfig)
+  have no extended modversions. CKM adopts the full-name/CRC mechanism,
+  packing each CRC beside its name to meet the directive's single additional
+  section requirement. Short imports stay in the fixed table; unlike Linux's
+  extended-table preference, both tables are checked and a missing version
+  always refuses the load. No descriptor or user ABI record changes.
 
 ### KM3 Descriptor (the one entry)
 
@@ -679,7 +704,7 @@ carry one of three markers, each of which expands to nothing in C:
      schema), and the kinds are code, data, string, or array with its count
      member. KM9 step 11 walks this table.
 4. **Writes** `build/f0/modules/exports.tsv`, the analogue of
-   `Module.symvers`. It is used to stamp `.ckm.versions` and to check every
+   `Module.symvers`. It is used to stamp both version sections (KM2) and to check every
    module.
 
 **What modules can see.** Only marked symbols resolve. Every other kernel
@@ -702,8 +727,8 @@ gates serve out-of-tree modules, which CiukiOS does not load.
 
 - The descriptor's `exports_version` must equal `kmod_exports_version`, and
   its `layout_version` must equal `kmod_layout_version`.
-- Every import needs a `.ckm.versions` record whose version equals the
-  kernel's.
+- Every import needs a `.ckm.versions` or `.ckm.versions_ext` record whose
+  full name and version equal the kernel's.
 - A mismatch refuses the load: `reason=exports_version`,
   `reason=layout_version`, or `reason=import_version symbol=<name>`.
 - A missing record also refuses it. That is stricter than Linux's warn-once
@@ -2517,7 +2542,8 @@ There is still one canonical build per source state, with no variants
    1. links it with `ld.lld -m elf_i386 -r`;
    2. drops `.modinfo`, debug, `.comment`, `.note*` and `.llvm_addrsig`;
    3. keeps only `ckm_module` global;
-   4. adds `.ckm.versions` from `exports.tsv` (`llvm-objcopy --add-section`);
+   4. adds `.ckm.versions` and, when needed, `.ckm.versions_ext` from
+      `exports.tsv` (`llvm-objcopy --add-section`);
    5. writes `build/f0/modules/<NAME>.CKM` and the unstripped
       `<NAME>.dbg`.
 4. **Check each module.** Any failure stops the build:
@@ -3141,3 +3167,399 @@ by KM10.1's mapping: "continue as before" applies only to the reversible
 steps, and `CONFIG_REMOVE` to the point of no return.
 
 The owner's decisions of 15:10 are recorded in section 7.2.
+
+## 11. Amendment: `CIRRUS.CKM` is the X.Org Cirrus DDX (fx-xddxinteg round 4, 2026-11-25)
+
+The lead's round-4 directive applies KM1 ("the 2D driver, DDX port, 3D owner
+... one module per family") and KM17 (DDX ports grow their module, not the
+image) to the family K1 moved first. Round 1 of fx-xddxinteg had replaced the
+native `cirrus/engine.c` with the xf86-video-cirrus 1.5.3 DDX on the shared
+xddx server (`docs/design/cirrus-ddx-port.md`). `CIRRUS.CKM` is therefore that
+DDX. No decision of sections 4-10 changes; the points below are what the
+DDX inside the module needed. Validation: `docs/validation/fx-xddxinteg.md`,
+"Round 4".
+
+- **Build (KM14).** A module record may name DDX port `recipes`
+  (`scripts/build_kernel.py` `MODULES`, `MODULE_RECIPES`,
+  `module_port_object`). Each recipe is compiled exactly as the kernel loop
+  compiles a built-in family's port: the kernel `CFLAGS`, the recipe's flags
+  at the 4 KiB frame limit, its includes, and the xddx combine that keeps
+  only `<family>_port_*` global. The combined object joins the module's
+  `ld -r` link, whose objcopy then localizes every global but `ckm_module`
+  (KM2). The kernel's DDX recipe loop skips a module recipe, so the port, its
+  private xddx server and soft-float runtime leave `VMM.ELF`. `CIRRUS.CKM` =
+  `cirrus/driver.c` + `cirrus/ddx.c` + `cirrus/module.c` + `cirrus_ddxport.o`.
+  Every KM2/KM14 check applies unchanged and passes: the section whitelist,
+  `R_386_32`/`PC32` only, every import exported and versioned, the FPU/SIMD
+  audit, the descriptor and the band guard.
+- **A display PCI record's own framebuffer BAR (KM3, KM7, KM8, KM9).** The
+  DDX provider answers `framebuffer_bar_for`: upstream `lg_driver.c` 492-499
+  decodes the frame of the Laguna GD5462, GD5464 and GD5464BD in BAR 1 and of
+  the GD5465 in BAR 0, and the Alpine chips use BAR 0. A stub has no code, so
+  KM8's `owns()` before the load needs it as data. `struct ckm_meta_device`
+  and `struct kmod_manifest_device` name the first of their reserved bytes
+  `framebuffer_bar`: `CKM_FB_BAR_PROVIDER` (0) keeps the provider's BAR, and
+  `CKM_FB_BAR(n)` (n + 1) names BAR n. `CKM_PCI_ID_BAR` declares it. Record
+  sizes, offsets and the manifest version are unchanged, and a zero byte
+  means what the reserved byte meant before. The build accepts it on display
+  PCI records only, at most `CKM_FB_BAR(5)`. The registry's stub resolves
+  each match's BAR from its record (`stub_bars`, first matching record as
+  `match()`). The display class `verify` (KM9 step 15.1, the first module
+  code of a load) compares the loaded driver's `framebuffer_bar_for` (or
+  `framebuffer_bar`) for the bound function with that record, so nomination
+  before the load and selection after it read the same BAR. A disagreement
+  refuses the load with `meta field=framebuffer_bar`. This is the Linux
+  `pci_device_id.driver_data` role (KM3) for this one display field.
+- **Exports (KM4).** The module imports 53 symbols: 17 the native provider
+  did not import, and none of its 3 `crit_*`. The new `CKM_EXPORT` markers are
+  `pci_count`, `pci_get` (`registry.h`), `udelay` (`sync.h`),
+  `kpreempt_point` (`task.h`, through `hw_delay.h`), `vmm_reserve_mmio`,
+  `vmm_replace_mmio`, `vmm_replace_framebuffer`, `vmm_revoke_mmio`,
+  `vmm_cache_alias_ok`, the new `vmm_release_mmio` (`mm.h`),
+  `dos_video_hardware_mode` and `dos_video_firmware_mode`
+  (`dos_video_modes.h`, defined by `core/display.c`). `memcmp`, `memmove`,
+  `strlen` and `__divdi3` were already in the libc set. `g_boot` is mutable
+  data and joins the reviewed list (`kmod_exports.py` `REVIEWED_DATA`): the
+  glue reads the kernel image range, the E820 map and the VRAM size, as the
+  built-in registry's `owns()` does, and never writes it. No kernel accessor
+  exists for these fields.
+- **Unload returns the MMIO windows (KM10.5).** The DDX provider reserves
+  three kernel MMIO windows once per load (frame buffer, registers, VGA
+  window) and reuses them across starts. `vmm_reserve_mmio` was a bump
+  allocator, so every reload of the module would have consumed about 4.1 MiB
+  of the 120 MiB MMIO region. `vmm_release_mmio(window, capacity)` revokes
+  the window's pages and gives it back: the window at the top returns to the
+  bump pointer, others go to a 32-entry table that a later reservation of the
+  same span reuses (a full table keeps the window reserved, the behaviour
+  before). Invalid and repeated releases are ignored. `CIRRUS.CKM`'s `exit`
+  (`cirrus_module_exit`, no `init`, which KM3 allows) releases its windows
+  when no alias is live; the provider's settled stop has already revoked the
+  aliases and released the claims and the pool. A stop that did not settle
+  keeps the binding `QUARANTINED` (KM10.4), so `exit` never runs with a live
+  alias.
+- **Hand-back (KM10.6) and the provider contract (KM10.4 step 3).** The
+  ladder sets desktop modes only through the video BIOS (`display.c`
+  `apply`); the DDX's mode provider serves DOS full screens, which the query
+  refuses as `busy_fullscreen`. The DDX `stop` ends with upstream LeaveVT,
+  which restores the saved firmware state, then revokes its aliases and
+  releases its claims. It returns 0, `-EIO` or `-ETIMEDOUT` and never a
+  transient code (`tests/host/cirrus_driver_test.c` `hang`). The DDX has no
+  `display_reset`, like the native provider, so an unsafe stop ends the
+  hand-back `BLOCKED` as KM10.6 step 4 states.
+- **Sizes (KM17).** `CIRRUS.CKM` on this source state: 324,800 bytes, RO run
+  252,056 bytes (62 pages), RW run 7,808 bytes (2 pages), 53 imports, 6,103
+  relocations, band guard 62 of 1,024 pages. The native module was 3 + 1
+  pages. The 1998 desktop twin's resident module memory becomes 262,144
+  bytes instead of 16,384; the DDX's 2 MiB NORMAL pool is reserved at start
+  and returned at stop, as when it was built in. The kernel image loses the
+  Cirrus port, its private xddx server and soft-float copy.
+
+## 12. Amendment: the boot record accessor and the shared X server objects (fx-xddxinteg round 5, 2026-11-25)
+
+The lead accepted section 11's contract additions (the per-device
+framebuffer BAR, `vmm_release_mmio`) and ruled on `g_boot`: KM4 prefers a
+read-only accessor to a mutable data export.
+
+- **`bootinfo_get` (KM4).** `kernel.h` declares
+  `CKM_EXPORT const struct ciuki_boot_info *bootinfo_get(void);`, defined in
+  `core/main.c` beside `g_boot`. `g_boot` loses its `CKM_EXPORT` marker and
+  leaves `kmod_exports.py` `REVIEWED_DATA`, which is back to the four names
+  of the first list. `cirrus/driver.c` reads the kernel image range, the
+  E820 map and the VRAM size through the accessor. `CIRRUS.CKM` still has 53
+  imports: `bootinfo_get` replaces `g_boot`.
+- **The DDX port links the shared server objects (KM1, "Shared layers").**
+  The kernel now links one X server for its native DDX ports
+  ([xddx.md](xddx.md), "One X server for every native port"). A module does
+  not import it: the contract has no module-to-module imports, the server's
+  names are not kernel exports (they are declared in the pristine X headers,
+  which cannot carry `CKM_EXPORT`, and the soft-float names must stay
+  private), and KM1 links a shared layer privately into each module that
+  uses it. `module_port_object` links the same server objects the kernel
+  uses (compiled once per output directory) with the Cirrus port through
+  `xddx/build.py` `link_ports`: only `cirrus_port_*` stays global, the
+  sections no export reaches are dropped (`-r --gc-sections` rooted at the
+  exports), and the rest is merged into `.text`, `.rodata`, `.data` and
+  `.bss`, far inside `KMOD_ELF_SECTIONS_MAX` (256).
+- **Sizes (KM17), this source state.** `CIRRUS.CKM` 244,508 bytes (was
+  324,800); RO run 183,364 bytes, 45 pages (was 62); RW run 7,513 bytes,
+  2 pages; 53 imports; 4,913 relocations (was 6,103); band guard 45 of
+  1,024 pages.
+- **Importing the kernel's server instead** would save the private copy in
+  every display module once more families become modules. It needs a KM4
+  extension: an exported X server ABI versioned over the pristine headers'
+  type graph, and the soft-float runtime visible to modules. It is a
+  decision for the lead, not part of this contract.
+
+## 13. Amendment: implementation K2, every graphics family a module (fx-kmod K2, 2026-11-26)
+
+Directive section "Implementation K2" (2026-11-25 22:58). This section records
+what K2 decided where the contract left a choice, and the one place where it
+departs from section 12. The implementation record, with the host evidence and
+the sizes, is `docs/validation/fx-kmod-k2.md`.
+
+### 13.1 The module boundary (KM1)
+
+One module per family; each provider is the family's existing
+`struct display_driver`, and its `module.c` declares it (KM3):
+
+| Module | Providers (display ID) | Family objects besides its C files |
+| --- | --- | --- |
+| `CIRRUS.CKM` | `cirrus` | the Cirrus DDX port |
+| `TRIDENT.CKM` | `trident` | the Trident DDX port |
+| `CHIPSHQV.CKM` | `chipshiqv` | — |
+| `NEOMAGIC.CKM` | `neomagic` | — |
+| `RIVA128.CKM` | `riva128` | the riva128 DDX port |
+| `S3.CKM` | `s3trio64`, `s3virge` | the ViRGE DDX port |
+| `SAVAGE.CKM` | `s3savage` | its firmware-profile DDX port (its own server view) |
+| `MATROX.CKM` | `matrox` | the mga DDX port |
+| `MACH64.CKM` | `mach64` | the mach64 DDX port, the DRI1 `mach64_dri1.o` |
+| `RAGE128.CKM` | `rage128` | the r128 DDX port |
+| `RADEON.CKM` | `radeon2d` | the DRI1 `radeon_dri1.o`, the R300/R4xx KMS staged object |
+| `NVIDIA.CKM` | `nv2d` | the nouveau v3.3 `nouveau_drm.o`; the 6.1.100 port only with `NOUVEAU61_LINK` |
+| `SIS.CKM` | `sis300`, `sis315` | the SiS DDX port |
+| `UNICHROM.CKM` | `unichrome` | — |
+| `TDFX.CKM` | `tdfx` | the tdfx DDX port, the Linux `tdfx_linux.o` |
+| `INTEL.CKM` | `i740`, `i810`, `intel2d` (gen2), `intel2d` (gen3) | the i915 staged object (`I915_LINK`) |
+| `VMSVGA.CKM` | `vmwaresvga` | the VMware DDX port, the vmwgfx whole module |
+
+- **The display table is all stubs.** `registry.c` keeps only the stable IDs
+  in the old nomination order; no built-in code names a family driver, and
+  DM12 ("generic code never names a driver") is now enforced by the link.
+  An ID names every provider with that ID, in manifest order.
+- **One module may repeat a display ID.** `INTEL.CKM`'s gen2 and gen3
+  providers are both `intel2d`, as they were before K2, so logs, attempt keys
+  and `driver=` overrides keep their meaning. Bindings and catalogue rows are
+  per provider index, so the loader never looks a provider up by ID. The two
+  providers may not claim one device; across modules an ID stays unique
+  (`kmod_build.py parse_meta`, `check_cross_module`).
+- **`RADEON_KMS_LINK` is retired** (KM14 step 3). The R300/R4xx KMS staged
+  object is always in `RADEON.CKM`; on R300/R4xx boards the KMS path is
+  present for the first time. `I915_LINK` (True) and `NOUVEAU61_LINK`
+  (False) now say whether `INTEL.CKM` and `NVIDIA.CKM` carry their staged
+  object; neither is ever in `VMM.ELF`.
+- **An optional part is reached through one operations pointer.** A module
+  may not carry a weak undefined reference (KM2), so nv2d's weak references
+  to the nouveau 6.1.100 port became one `const struct
+  nv2d_nv61_operations *const nv2d_nv61_port`: `nouveau61_platform.c`
+  defines it when the port is linked, `nv61_absent.c` defines it as NULL
+  otherwise, as a Linux driver reaches an optional part through an ops
+  pointer that is NULL when it is not built. radeon2d's `radeon_kms_backend*`
+  references became the same kind of provider operation (section 5 K2).
+- **Declared attempt leaves are up to 35 characters**
+  (`CKM_ATTEMPT_FILE_BYTES` 36, was 32). The DM8 keyed-leaf grammar
+  `accel-<id, 1-15>-<vvvv>-<dddd>.cfg` reaches 35 characters, and three 3D
+  owners write keys longer than 31 (`accel-3d-vmwaresvga-15ad-%04x.cfg` is
+  33). Renaming the keys would orphan markers already on disk. The meta
+  provider record stays 192 bytes (its three reserved words became leaf
+  bytes); the manifest provider record grows from 180 to 192 bytes.
+- **The registry's stub tables are sized for the manifest, checked by the
+  build.** `DISPLAY_STUB_MAX` 32 providers and `DISPLAY_STUB_MATCH_MAX` 1,024
+  PCI records (K2: 22 and 509); `build_kernel.py
+  check_display_stub_capacity` refuses a manifest that does not fit, and an
+  overflow at run time is logged instead of silently dropping a family.
+
+### 13.2 The shared layers are exported once (replaces section 12's private copy)
+
+The directive asks for the shared X server and the Linux DRM layer to be
+exported to modules once, extending the export contract instead of linking a
+copy into each module. Section 12's last bullet named the two things that
+needed: an exported ABI of names declared in pristine upstream headers, and
+the soft-float runtime visible to modules.
+
+- **Library exports (KM4 extension).** The kernel links each layer once: the
+  X server through `xddx/build.py link_server`, the Linux DRM layer as
+  `linuxdrm.o`. A *library export* is a name that a module imports, that the
+  library object defines and that no marked kernel header exports. The
+  kernel's own marked export always wins a name (the libc names stay the
+  kernel's), and the first library that defines a name takes it.
+  `link_server` keeps global exactly the module imports plus the server names
+  the kernel's own objects reference (the unload scan's `xddx_references`),
+  and `--gc-sections` drops what nothing reaches.
+- **Versioning by interface content.** The pristine X and Linux headers
+  cannot carry `CKM_EXPORT`, and the per-symbol type graph of KM4 does not
+  scale to them: the clang JSON AST of one Linux DRM layer unit
+  (`drm_gem.c`) is 53 MB, and one scan unit over the headers the four whole
+  modules include would exceed the canonical build's 3 GiB memory cap when
+  parsed. Each library therefore has an *interface basis*: the SHA-256 of its
+  name, its compile flags and every header (relative path and bytes) under
+  its include directories. A library export's version is a hash of the
+  library name, the basis, its kind, its mutability and its name. Any change
+  of a library header or flag re-versions every name of that library, so a
+  module built against other headers is refused (`import_version`). This is
+  never weaker than the type graph, only coarser.
+- **Mutable data by upstream design, reviewed by name** (KM4).
+  `kmod_exports.py LIBRARY_REVIEWED_DATA`: the X server's per-process
+  globals a DDX reads and writes directly (`xf86Screens`, `screenInfo`,
+  `serverGeneration`, `miEmptyBox`, `miEmptyData`, `noPanoramiXExtension`,
+  `xf86CrtcConfigPrivateIndex`, `xf86ScreenKey`, `ConfiguredMonitor`,
+  `inputInfo`) and the server's current run `xddx_current`; the Linux
+  layer's `EXPORT_SYMBOL` data (`system_wq`, `system_highpri_wq`,
+  `system_unbound_wq`, `__drm_debug`, `reservation_ww_class`, `ttm_glob`,
+  `agp_find_bridge`). Anything else mutable fails the build.
+- **The soft-float runtime** (`__adddf3`, `__fixdfsi`, ...) is exported from
+  the server library. These are integer-only compiler-rt routines without
+  state; the FPU/SIMD audit is unchanged.
+- **Retained pointers (KM10.7, the K2 rows of 10.7.1).** The services now
+  shared by every display module keep pointers into the module that
+  registered with them. Each registration is a RETAINS export, so a module
+  that imports it must import its release (KM14 step 4), and each table has
+  a scanner that the display class's slot scan calls:
+
+  | Registration | Table | Release | Scanner |
+  | --- | --- | --- | --- |
+  | `render3d_init` (`render3d.h`) | `render3d` | `none`: the display unbind closes the service (`w32_render3d_unbind`) | `render3d_references` (`core/render3d_transport.c`) |
+  | `dri1_kernel_bind` (`drm/dri1_irq_kernel.h`) | `dri1` | `dri1_kernel_bind(slot, NULL)` | `dri1_references` (K1) |
+  | `dri1_irq_install` (`drm/dri1_irq.h`) | `irq_chain` | `dri1_irq_uninstall` | `irq_chain_references` (K1) |
+  | `linuxdrm_ciuki_register` (`linuxdrm/adapter.h`) | `linuxdrm` | `linuxdrm_ciuki_unregister` | `linuxdrm_references` (`linuxdrm/adapter.c`), plus the route records' `linuxdrm_kernel_references` and `linuxdrm_kernel_irq_references` |
+  | `xddx_open` (library `xserver`, `xddx_port.h`; `kmod_exports.py LIBRARY_RETAINS`) | `xddx` | `xddx_destroy` | `xddx_references` (`xddx/xserver.c`) |
+  | `hangdiag_display_reporter` (K1) | `hangdiag` | the same call with NULL | `hangdiag_references` (K1) |
+
+  The X server's ScrnInfo private slots that a module allocated are dropped
+  at release (`xddx_forget`, beside `ksync_order_forget`), and Savage's
+  `render3d_qualification_report` became the provider operation
+  `qualification_report` (the last member of `struct display_driver`,
+  bounded copies, called inside a binding entry).
+- **Firmware-profile ports stay private.** The VESA DDX (DM6, the universal
+  mode setter) is built in with its own server view, and Savage's
+  firmware-profile port links its own view inside `SAVAGE.CKM`.
+
+### 13.3 Accessors instead of 64-bit data exports (KM4)
+
+`g_ticks`, `g_tsc_per_ms` and `g_cpu_tsc` left `REVIEWED_DATA`: a module that
+reads a 64-bit word as two loads can see it torn across a tick. Modules call
+`ktime_ticks()`, `ktime_tsc_per_ms()` and `cpu_tsc_available()`
+(`kernel.h`, `timing.h`). Hosted builds keep reading the data inline, so host
+tests still define `g_ticks`.
+
+### 13.4 Disable and driver override on every bus (KM10.2, KM13)
+
+The control request (call 106) accepted only PCI functions in K1. Windows 98
+offers "Disable in this hardware profile" for every device listed under its
+hardware type (Resource Kit `wrkc24_3.htm`, "To enable or disable hardware
+in a hardware profile": "click the plus sign next to the hardware type, and
+then double-click the hardware ... If you see a message prompting you to
+restart your computer, click Yes"), and `CM_Disable_DevNode` acts on any
+devnode whatever enumerator created it. K2 therefore accepts any device the
+Device Manager query lists:
+
+- **The rule is the boot admission's own** (`devices.c profile_governed`):
+  every record of every bus (PCI, legacy ports, USB devices, the SB16, ATAPI
+  units, the loader's accelerator record), except the system and disk-class
+  records and the loader's firmware display, timer, keyboard and mouse
+  (`0x30000`-`0x30003`), which stay with their boot-critical built-in
+  drivers and are refused with `-EACCES`. An unlisted ID is `-ENODEV`.
+- **Persist first** (KM10.2): the `HWPROF.CFG` line is written before the
+  request queues, as for PCI.
+- **What happens at once.** A device a module holds is unbound (and, for a
+  Bind, selected again) at once. `CIUKI_DEVICE_ACCELERATOR_ID` stands for
+  every display binding (KM10.2, "a policy that excludes a class or device"):
+  Disable ends each of them (trigger `policy`), Enable or a class-wide
+  override ends them (trigger `override`) and runs the selection again; the
+  first refusal stops the walk and is reported (KM10.8). Any other device has
+  a built-in driver: the request completes `DONE` with `result=-ENODEV`,
+  `reason=not_bound`, and the setting applies at the next start (Device
+  Manager asks for a restart). No class code runs for it.
+- **ISA PnP devices** get the same path when the ISA PnP bus service and its
+  audio modules arrive (K3).
+
+## 14. Amendment: integration after K2
+
+The final integration section of `fx-kmod.md` supersedes the earlier
+boot-critical Device Manager exclusion and admits the i740 glue and the
+narrow historical ViRGE verifier to their modules. Research and decisions
+are in `docs/validation/fx-kmod-integration.md`.
+
+- `VOODOO.CKM` contains the Voodoo Graphics/Voodoo2 hardware owner, verifier
+  and binding. Add-in boards use the kernel-private `CKM_ADDIN` class:
+  they do not nominate a desktop display provider. The add-in table holds
+  stable provider IDs and private protocol tokens only. The generated
+  schema validates every callback and the same manifest identity/PCI
+  metadata as desktop display providers before any callback runs.
+- A matching PCI function loads the family through `kmod_bind`, with the
+  normal policy, Safe Mode, protected relocation, checkpoint and durable
+  CKA1 keyed attempt. The family keeps its existing single-board selection
+  (Voodoo2 preferred), rejects other candidates, and allocates its owner at
+  module init. Commit pins the descriptor; successful binding clears the
+  attempt. The selected board's bring-up still happens at the first query
+  or program session, as before this integration.
+- All routes and lifecycle broadcasts use `kmod_enter/leave`. Query refuses
+  an open session or a busy request, without changing state. After the core
+  fences and drains entries, the reversible class fence rechecks the session
+  (an older entry could have opened it after query). Stop returns the relay
+  to the primary display, proves shutdown, releases both mapping windows and
+  the registry claim, then clears the descriptor; exit frees owner storage.
+  A failed stop retains the binding in quarantine. No display VBE mode is
+  changed: this board never owns the primary desktop. The accelerator's
+  class-wide policy applies to both desktop and add-in bindings.
+- `INTEL.CKM` includes the i740 DDX recipe, `ddx.c`, `platform.c` and the
+  replacement `owner.c`. The donor `driver.c` remains host-test/historical
+  source, excluded from production. Its module exit frees the owner's
+  retained windows and allocation after a settled stop. `S3.CKM` includes
+  `historical/s3v_verify.c`; historical client admission remains governed by
+  its separate D5 contract.
+- Every listed device, including boot-critical ones, accepts Disable/driver
+  override requests. The existing Windows 98 confirmation and restart
+  path apply to built-in drivers. Safe Mode remains profile-free recovery.
+- The module-band estimate includes the largest add-in module alongside
+  the largest display, audio and two NIC modules. Export versions remain
+  based on the complete interface content as accepted by the lead. The
+  new class changes generated versions and schemas; the public SDK ABI
+  has no new record or constant.
+- `f6-kmod` registers the existing `f6:kmod-cycle` probe on the GD5446
+  profile, with separate unload/reload predicates. Guest evidence belongs
+  to the lead. `host_kmod_tests.sh --skip-h1` explicitly reports omitted
+  sandbox-incompatible upstream adapter gates; its default remains full.
+
+The post-K2 Codex review is also closed by this integration:
+
+- Native 3D prepare/pending/init/refresh acquire a display binding entry
+  before looking up the provider, and release it on every return. A fenced
+  binding is answered without reading the old provider.
+- `linuxdrm_references` includes the shared layer's timers (including a
+  delayed work item's hidden work callback), regular/IRQ/kthread work, RCU,
+  nested active callbacks, shrinkers, interval notifiers and initialized
+  devices retained until final put, with their release/devres callbacks.
+  Synchronous cancellation waits for active completion; final timer
+  shutdown prevents rearming. An unsuccessful device teardown keeps the
+  device quarantined if callbacks or a platform IRQ remain. A scan never
+  calls optional code. The layer's normal service serialization and UP
+  interrupt exclusion still apply. Unpublished, failed probes stay in the
+  retained owner/module list too, and prevent a replacement bind.
+- Class-wide Disable/rebind preflights every member, including add-ins.
+  Pending, stopping and quarantined states refuse the request before any
+  other member is ended or any class rebind clears its blocked state.
+- Voodoo's sleeping mutex imports retain live lock/wait storage. The
+  `ksync_references` scanner covers held locks, waiting predicates and
+  arguments, owned queue callbacks and dependency objects. Historical
+  lock-order records remain copies forgotten at module release.
+
+### NVIDIA DDX integration (fx-ddxnouveau Round 4)
+
+NVIDIA.CKM now includes `nv2d/ddx/build.py` when `NOUVEAU61_LINK=True`,
+alongside the staged nouveau 6.1.100 and existing v3.3 service. The DDX's
+private libdrm instance exports only `nouveau_ddx_*`; the module imports
+the kernel's one X server and Linux DRM layer. `module_port_object` honors
+each recipe's explicit additional import allowlist; the final module must
+still resolve those imports through its family objects or reviewed exports.
+The host `nvidia_family_object` gate uses the production packaging routine
+for both DRM generations and the DDX, including duplicate-symbol checks
+before localization, loader metadata/layout rules and the common band guard.
+
+The `xddx` retained root covers the DDX descriptor, service table, DRM ops
+and context, event registrations and DRI2 callbacks/records until checked
+destruction. `xddx_references` also checks DRM ops/context independently
+when a kernel-owned service record references module-owned transport.
+Normal display stop withdraws fbdev's borrowed BO before destroying this
+root and unbinding the device. A refused close/unmap/fence keeps it, so
+the existing unbind scanner blocks unloading. No new RETAINS table or
+user/SDK ABI is introduced; the added `fbdev_accel_scanout` export borrows
+a mapping, restores the original framebuffer on NULL, and retains no
+callback or pointer to module code.
+
+The new `AddCallback`, `RegisterBlockAndWakeupHandlers`, `DRI2ScreenInit`
+and `xf86XVScreenInit` imports carry RETAINS annotations for that same
+`xddx` table and `xddx_destroy` release. `FlushCallback` and `serverClient`
+are reviewed by name as upstream server globals: the former holds the
+DDX flush registration until NVCloseScreen/generation cleanup removes it;
+the latter is the server-owned DRI2 client identity. The callback manager
+and per-run registrations are reset before the root disappears.

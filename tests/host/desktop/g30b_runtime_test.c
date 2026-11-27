@@ -234,4 +234,19 @@ static void manual_message(void)
     assert(sysreq_task_message(&m, 0, "conditional") == -EINVAL && sysreq_task_message(&m, 1, "bad\nname") == -EINVAL);
     puts("PASS G30B manual Run production message codec and parser");
 }
-int main(void) { manual_message(); setvbuf(stdout, NULL, _IONBF, 0); boot_settings(); settings_io(); early_handoff(); scheduler(); deadline_manual(); network(); return 0; }
+static void safe_profile_recovery(void)
+{
+    const char profile[]="0:device=30002 disabled=1 removed=0 driver=-\n"
+        "0:device=40000 disabled=1 removed=0 driver=-\n"
+        "0:device=30001 disabled=1 removed=0 driver=-\n";
+    const uint32_t ids[]={0x30002,0x40000,0x30001};
+    system_hw_parse(profile,sizeof(profile)-1,0);
+    for(unsigned i=0;i<3;i++)assert(!system_device_allowed(ids[i],NULL));
+    g_boot.flags|=CBI_F_SAFE_MODE;
+    for(unsigned i=0;i<3;i++)assert(system_device_allowed(ids[i],NULL));
+    g_boot.flags&=~CBI_F_SAFE_MODE;
+    for(unsigned i=0;i<3;i++)assert(!system_device_allowed(ids[i],NULL));
+    system_hw_parse("",0,0);
+    puts("PASS disabled boot-critical devices: Safe Mode bypasses the profile without altering it");
+}
+int main(void) { manual_message(); setvbuf(stdout, NULL, _IONBF, 0); boot_settings(); settings_io(); early_handoff(); scheduler(); deadline_manual(); network(); safe_profile_recovery(); return 0; }

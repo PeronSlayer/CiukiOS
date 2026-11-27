@@ -62,7 +62,7 @@ static int start_ddx(struct sis_engine *s)
     struct xddx_pci pci={.vendor=p->vendor,.device=p->device,.revision=p->revision,
         .bar0=p->bar[0]&~15u,.primary=true};
     pci.bar[0]=pci.bar0; pci.bar[1]=p->bar[1]&~15u; pci.bar[2]=p->bar[2]&~3u;
-    pci.bar_bytes[0]=g_boot.display.vram_bytes; pci.bar_bytes[1]=SIS_MMIO_BYTES; pci.bar_bytes[2]=128;
+    pci.bar_bytes[0]=bootinfo_get()->display.vram_bytes; pci.bar_bytes[1]=SIS_MMIO_BYTES; pci.bar_bytes[2]=128;
     struct xddx_layout layout={s->fb.bpp,s->fb.bpp==32 ? 24u : s->fb.bpp,s->fb.pitch/(s->fb.bpp/8)};
     struct xddx_mode mode={s->fb.width,s->fb.height,0};
     s->access_failed=false;
@@ -73,7 +73,7 @@ static int start_ddx(struct sis_engine *s)
     e=service_result(s,sis_port_enter(s->ddx,&layout,&mode));
     struct sis_info info;
     sis_port_info(s->ddx,&info);
-    if (!e && (!info.accel || info.vram_bytes!=g_boot.display.vram_bytes ||
+    if (!e && (!info.accel || info.vram_bytes!=bootinfo_get()->display.vram_bytes ||
         info.scratch_first<s->cursor_offset || info.pitch_bytes!=s->fb.pitch)) e=-EOPNOTSUPP;
     if (!e) e=service_result(s,sis_port_sync(s->ddx));
     if (e) {

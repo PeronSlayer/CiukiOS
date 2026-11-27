@@ -4,6 +4,16 @@
 # Each lane owns one section; groups run one at a time.
 set -euo pipefail
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+# Sandboxed implementers cannot execute i386 host binaries or LeakSanitizer.
+# Keep the default complete; explicitly report the omitted upstream adapter
+# gates when the lead requests the sandbox subset. Never change sanitizer
+# defaults in the tests themselves.
+skip_h1=false
+if [[ ${1:-} == --skip-h1 ]]; then
+    skip_h1=true; shift
+    export CIUKI_SKIP_H1=1 CIUKI_SKIP_I386=1
+fi
+if (($#)); then printf 'usage: %s [--skip-h1]\n' "$0" >&2; exit 2; fi
 out="$root/build/host/kmod"
 mkdir -p "$out"
 export TMPDIR="$out" PYTHONDONTWRITEBYTECODE=1
@@ -164,6 +174,11 @@ host_run_group kmod-build-module build_module
 host_run_group kmod-build-folder build_folder
 host_run_group kmod-build-kernel-compile-inputs build_kernel_compile_inputs
 host_run_group kmod-build-kernel-compile build_kernel_compile
+# fx-kmod K2: every module of the last kernel build (KMOD_BUILD_OUT, default build/f0) through the
+# real loader core: size and SHA-256, steps 6-11, and the meta agreement under 6 mutations per provider.
+# Skips when no build output exists (run it after make build-full).
+build_built_modules() { nice -n 19 python3 -B "$root/tests/host/test_kmod_built_modules.py"; }
+host_run_group kmod-build-built-modules build_built_modules
 # ---- END lane build ----
 
 # ---- BEGIN lane devmgr (catalogue, control requests, call 106) ----
@@ -220,5 +235,125 @@ display_registry() {
 }
 host_run_group kmod-display-registry display_registry
 # ---- END lane display ----
+
+# ---- BEGIN lane k2-families (every graphics family as a module: module.c, exit, lifecycle) ----
+# Each family's own host suite on the stub table (fx-kmod K2): the module's records against the
+# driver (tests/host/kmod_family_fixture.h kfam_declarations), nomination from the manifest alone,
+# the fake load and commit, start on the family's fake hardware, the unload query, stop, exit (what
+# the load reserved given back once) and a reload; the family 3D owners' exit releases; the
+# stub-table harnesses (display_driver_test.c, display_driver_legacy_fixture.h, vesa_handoff_test.c).
+k2_family_suite() { nice -n 19 python3 -B "$root/tests/host/$1.py"; }
+for suite in test_chipshiqv test_neomagic test_riva128 test_trident_ddx test_s3legacy \
+             test_savage_owner test_savage_shadow test_matrox test_matrox3d test_mach64_ddx test_mach64_3d \
+             test_rage128 test_mesa_r128 test_radeon2d test_radeon3d test_nv2d test_sis_ddx test_sis_display \
+             test_sis3d test_unichrome test_unichrome3d test_tdfx test_tdfx3d test_intel_legacy_video \
+             test_intel2d test_i8103d test_vmwaresvga test_vmwaresvga3d test_mesa_lock test_vesa_ddx \
+             test_display_driver_model test_display_driver_names test_splash_progress; do
+    host_run_group "k2-families-${suite#test_}" k2_family_suite "$suite"
+done
+# ---- END lane k2-families ----
+
+# ---- BEGIN lane k2-unbind (3D service, probe workers, shared layers, report3d, reporter, links) ----
+# KM10.4/KM10.7/KM10.7.1 at a display module's unbind (docs/validation/fx-kmod-k2-unbind.md).
+mkdir -p "$out/k2-unbind"
+SRC_VIDEO="$root/src/kernel/drivers/video"
+k2u_native_entries() {
+    "${CC[@]}" "$root/tests/host/kmod_native_entry_test.c" "$SRC_VIDEO/render3d_native.c" \
+        -o "$out/k2-unbind/native_entries_test"
+    "$out/k2-unbind/native_entries_test"
+}
+host_run_group k2-unbind-native-entries k2u_native_entries
+# The real render3d service and DRM client: busy_3d, close and free, retained on failure, the scanner.
+k2u_render3d() {
+    (cd "$root" && "${CC[@]}" -ffunction-sections -fdata-sections -Wl,--gc-sections -I tests/host \
+        tests/host/kmod_unbind_render3d_test.c tests/host/render3d_no_drm_lease.c "$SRC_VIDEO/render3d.c" \
+        "$SRC_VIDEO/render3d_scalar.c" "$SRC_VIDEO/render3d_transport.c" -lm -o "$out/k2-unbind/render3d_test" &&
+        ASAN_OPTIONS=detect_leaks=0 "$out/k2-unbind/render3d_test")
+}
+host_run_group k2-unbind-render3d k2u_render3d
+# The probe worker's exit request (stop path), withdrawal by the next frame, bounded join (render3d_probe_worker.h).
+k2u_probe_worker() {
+    "${CC[@]}" "$root/tests/host/kmod_probe_worker_test.c" -o "$out/k2-unbind/probe_worker_test"
+    ASAN_OPTIONS=detect_leaks=0 "$out/k2-unbind/probe_worker_test"
+}
+host_run_group k2-unbind-probe-worker k2u_probe_worker
+# The display class at unbind with the 3D service, the shared layers' scanners and the worker join
+# (the hand-back test's 3D cases; production fbdev.c and display.c).
+k2u_handback() {
+    "${CC[@]}" "$root/tests/host/kmod_display_handback_test.c" -o "$out/k2-unbind/handback_test"
+    ASAN_OPTIONS=detect_leaks=0 "$out/k2-unbind/handback_test"
+}
+host_run_group k2-unbind-handback k2u_handback
+# The registry's keyed BEGIN adopted by the loaded driver's own attempt_begin (attempt.c).
+k2u_attempt_adopt() {
+    "${CC[@]}" -DDISPLAY_ATTEMPT_HOST -ffunction-sections -fdata-sections -Wl,--gc-sections \
+        "$root/tests/host/kmod_attempt_adopt_test.c" "$SRC_VIDEO/attempt.c" "$root/src/kernel/lib/fmt.c" \
+        -o "$out/k2-unbind/attempt_adopt_test"
+    "$out/k2-unbind/attempt_adopt_test"
+}
+host_run_group k2-unbind-attempt-adopt k2u_attempt_adopt
+# Savage's lockup reporter withdrawn by the provider's own settled stop (s3savage/owner.c).
+k2u_savage_reporter() {
+    (cd "$root" && "${CC[@]}" -Wno-unused-function -Wno-unused-parameter -ffunction-sections -fdata-sections \
+        -Wl,--gc-sections -I . tests/host/kmod_savage_reporter_test.c "$SRC_VIDEO/s3savage/ddx.c" \
+        "$SRC_VIDEO/s3savage/engine_ddx.c" "$SRC_VIDEO/xddx/services.c" "$SRC_VIDEO/xddx/vga_mode.c" \
+        "$SRC_VIDEO/xddx/vgahw.c" "$SRC_VIDEO/xddx/dri1.c" src/kernel/vm/vga_hardware.c src/kernel/vm/virtual_vga.c \
+        src/kernel/lib/fmt.c -o "$out/k2-unbind/savage_reporter_test" &&
+        ASAN_OPTIONS=detect_leaks=0 "$out/k2-unbind/savage_reporter_test")
+}
+host_run_group k2-unbind-savage-reporter k2u_savage_reporter
+# report3d as a provider operation under a binding entry (selftest_checks.c), the H item's entry
+# (hardware_check.c), the shared X server's scanner and private slots, the linuxdrm adapter and
+# route records, radeon2d's KMS operation table.
+k2u_selftest() { nice -n 19 python3 -B "$root/tests/host/test_selftest.py"; }
+host_run_group k2-unbind-selftest k2u_selftest
+k2u_hardware_check() { (cd "$root/tests/host" && nice -n 19 python3 -B test_hardware_check.py); }
+host_run_group k2-unbind-hardware-check k2u_hardware_check
+k2u_xddx() { (cd "$root/tests/host" && nice -n 19 python3 -B test_xddx.py SharedServerTests.test_unbind_references_and_private_slots); }
+host_run_group k2-unbind-xddx k2u_xddx
+k2u_linuxdrm() {
+    if $skip_h1; then
+        nice -n 19 python3 -B "$root/tests/host/test_linuxdrm.py" --no-personality
+    else
+        nice -n 19 python3 -B "$root/tests/host/test_linuxdrm.py"
+    fi
+    nice -n 19 python3 -B "$root/tests/host/test_linuxdrm_kernel.py"
+}
+host_run_group k2-unbind-linuxdrm k2u_linuxdrm
+k2u_radeon_kms() {
+    if $skip_h1; then
+        nice -n 19 python3 -B "$root/tests/host/test_radeon_kms.py" --skip-h1
+    else
+        nice -n 19 python3 -B "$root/tests/host/test_radeon_kms.py"
+    fi
+}
+host_run_group k2-unbind-radeon-kms k2u_radeon_kms
+# No weak or link-time reference to an optional module part; NVIDIA.CKM links with NOUVEAU61_LINK
+# on and off when a kernel build output exists (KMOD_BUILD_OUT, default build/f0; skipped otherwise).
+k2u_links() { nice -n 19 python3 -B "$root/tests/host/test_kmod_unbind_links.py"; }
+host_run_group k2-unbind-links k2u_links
+# Every kernel unit this lane touched, with the canonical kernel flags.
+k2u_kernel_compile() {
+    nice -n 19 python3 -B "$root/scripts/test/kernel_unit_cc.py" "$root/src/kernel/core/render3d_transport.c" \
+        "$root/src/kernel/core/selftest_checks.c" "$root/src/kernel/core/hardware_check.c" \
+        "$SRC_VIDEO/attempt.c" "$root/src/kernel/drivers/fbdev.c" "$SRC_VIDEO/drm/drm.c" \
+        "$SRC_VIDEO/linuxdrm/adapter.c" "$SRC_VIDEO/linuxdrm/kernel.c" "$SRC_VIDEO/linuxdrm/irq_kernel.c" \
+        "$SRC_VIDEO/render3d.c" "$SRC_VIDEO/s3savage/owner.c" "$SRC_VIDEO/s3savage/savage3d_owner.c" \
+        "$SRC_VIDEO/s3savage/savage3d.c" "$SRC_VIDEO/s3savage/register.c" "$SRC_VIDEO/radeon2d/kms_host.c" \
+        "$SRC_VIDEO/radeon2d/kms_owner.c" "$SRC_VIDEO/nv2d/adapter.c" "$SRC_VIDEO/nv2d/nv61_absent.c" \
+        "$SRC_VIDEO/nv2d/nouveau61_platform.c" "$SRC_VIDEO/i810/i8103d_owner.c" \
+        "$SRC_VIDEO/mach64/mach64_3d_owner.c" "$SRC_VIDEO/matrox/matrox3d_owner.c" \
+        "$SRC_VIDEO/radeon2d/radeon3d_owner.c" "$SRC_VIDEO/sis/sis3d_owner.c" "$SRC_VIDEO/tdfx/tdfx3d_owner.c" \
+        "$SRC_VIDEO/unichrome/unichrome3d_owner.c" "$SRC_VIDEO/vmwaresvga/vmwaresvga3d_owner.c"
+}
+host_run_group k2-unbind-kernel-compile k2u_kernel_compile
+# ---- END lane k2-unbind ----
+
+# fx-kmod integration: the real add-in dispatcher and family binding, on
+# the native host model (the ILP32 gate remains test_voodoo.py test_binding).
+k2_addin() {
+    nice -n 19 python3 -B "$root/tests/host/test_voodoo.py" VoodooOwner.test_binding_native
+}
+host_run_group k2-addin-lifecycle k2_addin
 
 host_summary kmod

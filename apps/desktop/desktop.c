@@ -5,6 +5,7 @@
 #include "precise_clock.h"
 #include "desktop.h"
 #include "fd_guard.h"
+#include "launch_fds.h"   /* fx-instexit: DOS_PIPE/DOS_RUN descriptors for the spawn */
 #include "pointer_position.h"
 #include "../files/link_recovery.h"
 #include "../dosbox/realmode.h"
@@ -112,40 +113,37 @@ static uint64_t coarse_monotonic(void)
     if (clock_gettime(CLOCK_MONOTONIC,&t)) return 0;
     return (uint64_t)t.tv_sec*1000000000ull+(uint32_t)t.tv_nsec;
 }
-/* fx-xprocwin round 2: the parent chain of PID from one kernel snapshot
- * (SetForegroundWindow: "The calling process was started by the foreground
- * process"). A process whose creator has ended belongs to the supervisor
- * (pid 1): the chain ends there and its age is reported (struct
- * desk_fg_chain); so is whether INPUT_PID still runs. */
-static const struct ciuki_proc_record *proc_find_record(const struct ciuki_proc_record *r, unsigned n, uint32_t pid)
-{
-    for (unsigned k=0;k<n;k++) if (r[k].pid==pid && r[k].state!=CIUKI_PROC_ZOMBIE) return &r[k];
-    return NULL;
-}
+/* fx-xprocwin round 2, fx-b2acc: the "started by" chain of PID from one
+ * kernel snapshot (fg_chain.h). The creator list is asked for first; a
+ * kernel before fx-b2acc answers EINVAL and the plain list is used from then
+ * on (the chain of an orphan is then empty, as before). */
+#include "fg_chain.h"
+#ifdef __i386__
+#define FG_CREATORS_LISTED 1   /* libciuki has it: a missing symbol must fail the link */
+#else
+#pragma weak ciuki_proc_list_creators   /* host harnesses stub ciuki_proc_list only */
+#define FG_CREATORS_LISTED (ciuki_proc_list_creators!=NULL)
+#endif
 static int process_chain(struct desktop *d, uint32_t pid, uint32_t input_pid, struct desk_fg_chain *out)
 {
     (void)d;
-    static struct { struct ciuki_proc_system system; struct ciuki_proc_record records[CIUKI_PROCESS_MAX]; } list;
-    int count=ciuki_proc_list(&list,sizeof(list));
+    static struct { struct ciuki_proc_system system; struct ciuki_proc_creator_record records[CIUKI_PROCESS_MAX]; } list;
+    static int plain;
+    int count=-1;
+    if (!plain && FG_CREATORS_LISTED) {
+        count=ciuki_proc_list_creators(&list,sizeof(list));
+        if (count<0 && errno==EINVAL) plain=1;
+    } else plain=1;
+    if (plain) count=ciuki_proc_list(&list,sizeof(list));
     if (count<0 || (unsigned)count!=list.system.records || list.system.records>CIUKI_PROCESS_MAX ||
         list.system.version!=CIUKI_PROC_VERSION || list.system.size!=sizeof(list.system)) return -EIO;
-    unsigned n=list.system.records;
-    const struct ciuki_proc_record *at=proc_find_record(list.records,n,pid);
-    if (!at) return -ESRCH;
-    out->count=0; out->orphan_age_ns=UINT64_MAX;
-    out->input_alive=input_pid && proc_find_record(list.records,n,input_pid)!=NULL;
-    while (out->count<DESK_FG_ANCESTORS) {
-        if (at->ppid==1 && at->pid!=1) {   /* its creator has ended */
-            if (list.system.tick_hz && list.system.total_ticks>=at->start_tick)
-                out->orphan_age_ns=(list.system.total_ticks-at->start_tick)*(1000000000ull/list.system.tick_hz);
-            break;
-        }
-        if (!at->ppid || at->ppid==at->pid) break;
-        out->up[out->count++]=at->ppid;
-        at=proc_find_record(list.records,n,at->ppid);
-        if (!at) break;
+    unsigned stride=sizeof(struct ciuki_proc_record); int creators=0;
+    if (count>0) {
+        const struct ciuki_proc_record *first=(const void *)list.records;
+        if (first->version==CIUKI_PROC_CREATOR_VERSION && first->size==sizeof(struct ciuki_proc_creator_record)) { stride=first->size; creators=1; }
+        else if (first->version!=CIUKI_PROC_VERSION || first->size!=sizeof(*first)) return -EIO;
     }
-    return 0;
+    return desk_fg_chain_build(&list.system,list.records,stride,creators,pid,input_pid,out);
 }
 static uint64_t monotonic(void);
 /* fx-animsmooth: the compositor thread's frame boost while a window
@@ -298,6 +296,9 @@ static int links_starting;   /* the shell thread's desk_launch_starting, read by
 #pragma weak desk_launch_starting   /* input.c; harnesses without it never hold */
 #define LINKS_WATCH_MAX 8u          /* fx-idlework2: shortcut roots with a directory watch */
 static uint64_t input_settings_retry_ns;
+static uint64_t mouse_registry_deadline(const struct desktop *d);
+static uint64_t endtask_registry_deadline(const struct desktop *d);   /* fx-endsession round 2 */
+static uint64_t icon_retry_deadline(void);   /* fx-b2acc */
 static void loop_deadline_for(uint64_t now,uint64_t deadline,uint64_t *wait,unsigned reason)
 {
     if (deadline==UINT64_MAX) return;
@@ -344,6 +345,9 @@ static uint64_t desktop_pause_ns(const struct desktop *d,uint64_t now,int input_
     reason=PAUSE_TIMER;
     if (d->shell && !d->sh.gate && !d->power.state && input_settings_retry_ns)
         loop_deadline(now,input_settings_retry_ns,&wait);
+    loop_deadline(now,mouse_registry_deadline(d),&wait);
+    loop_deadline(now,endtask_registry_deadline(d),&wait);
+    loop_deadline(now,icon_retry_deadline(),&wait);   /* fx-b2acc */
     if (desk_clip_wake) loop_deadline(now,desk_clip_wake(d,now),&wait);
     if(!d->v3_lease_state && d->shell && d->shell_caret_next)loop_deadline(now,d->shell_caret_next,&wait);
     loop_deadline(now,timer,&wait);
@@ -879,8 +883,12 @@ static int launch_prepare(struct desktop *d, const struct desk_program *program,
     if (d->launch_pipe_on) {
         /* fx-bc-dospipe: the DOS program's standard input and output become
          * the DOS Box's 0 and 1 (the VM binds them at CREATE); the error
-         * stream is its DESK_DOS_PIPE_FD. The job owns them from here. */
+         * stream is its DESK_DOS_PIPE_FD. The job owns them from here.
+         * fx-instexit: received attachments are close-on-exec and the spawn
+         * refuses such a source; a failure leaves them with the request. */
         static const int32_t targets[3]={0,1,DESK_DOS_PIPE_FD};
+        int inheritable=desk_launch_pipe_inheritable(d->launch_pipe);
+        if (inheritable) return inheritable;
         for (unsigned k=0;k<3;k++) {
             job->mapping[job->mappings++]=(struct ciuki_spawn_fd){d->launch_pipe[k],targets[k]};
             job->pipe_fds[k]=d->launch_pipe[k];
@@ -1252,6 +1260,83 @@ static struct desk_wall_worker wallpaper_worker;
 static int wallpaper_worker_started, wallpaper_worker_failed;
 static struct desk_wall_request wallpaper_request;
 static unsigned wallpaper_serial;
+/* fx-b2acc: an icon lookup the UI was refused (the cache's lock was held)
+ * is owed one repaint with the icons read again. acc-t23 run f5f4d70d
+ * (acc-dos-rott, image fa01b1c5): the debt was paid on the very next turn,
+ * by dropping the render cache and damaging the whole screen. The lock's
+ * owner was the shortcut worker in an idle-priority rescan (fx-deskspin),
+ * preempted inside the file icon cache; the idle class has no share of the
+ * kernel's 100 ms starvation dispatch (task.c starvation_eligible), so it
+ * could run only while nothing else was ready. The repaint read every icon
+ * again, was refused again and owed again: 12 whole-screen frames per 2 s
+ * (scene_px 9437184), the frame thread at 884-892 per mille of the CPU, the
+ * shortcut worker's third scan never reported (no links-scan n=3, the
+ * worker in no [cpu] task list of the run) and the DOS image check
+ * (dos-image) still reading when the DOS Box's step gave up after 240 s.
+ *
+ * Windows does not let a waiter starve the owner it waits for: "if a
+ * low-priority thread acquires a critical section and a higher-priority
+ * thread is blocked waiting for the critical section, the priority of the
+ * owner is raised to the maximum priority of the waiter until it releases
+ * the resource" (Microsoft Learn, Priority Inversion,
+ * learn.microsoft.com/windows/win32/procthread/priority-inversion, read
+ * 2026-11-27; the page no longer carries its Windows 95/98/Me wording, which
+ * is therefore not quoted). Here:
+ *  - the repaint waits until both caches can be had (du_*_lock_free): while
+ *    an owner holds one, a repaint could only be refused again, and the
+ *    items keep the icon they drew (fileicon.c FI_KEEP);
+ *  - while it waits the shortcut worker runs at the normal step (the boost
+ *    above; its scan gives the step back, links_priority);
+ *  - the wait is asked again at the mailbox cadence for the first
+ *    ICON_RETRY_FAST turns (a preempted owner of a few microseconds), then
+ *    at a doubling interval up to ICON_RETRY_MAX_NS, and two repaints are
+ *    never closer than that interval, so icon debt cannot make the frame
+ *    thread busy whatever holds the lock. */
+#define ICON_RETRY_FAST 8u
+#define ICON_RETRY_MIN_NS 20000000ull
+#define ICON_RETRY_MAX_NS 1000000000ull
+#define ICON_RETRY_QUIET_NS 4000000000ull
+static struct {
+    unsigned owed;              /* a lookup was refused since the last repaint */
+    unsigned waits, repaints;   /* probes that found a cache held; repaints made (host tests) */
+    unsigned streak;            /* waits of this debt */
+    uint64_t interval_ns;       /* 0: the mailbox cadence */
+    uint64_t next_ns;           /* the next probe or repaint, with interval_ns */
+    uint64_t repaint_ns;        /* the last repaint */
+} icon_retry;
+static void links_priority_lend(void);
+static uint64_t icon_retry_deadline(void)
+{ return icon_retry.owed && icon_retry.interval_ns ? icon_retry.next_ns : UINT64_MAX; }
+static void icon_retry_turn(struct desktop *d)
+{
+    uint64_t now=d->now_ns;
+    if (du_icons_take_retry() | du_file_icons_take_retry()) icon_retry.owed=1;
+    if (!icon_retry.owed) {
+        /* A quiet spell forgets the interval: the next contention starts fast again. */
+        if (icon_retry.interval_ns && now>=icon_retry.repaint_ns && now-icon_retry.repaint_ns>=ICON_RETRY_QUIET_NS) icon_retry.interval_ns=0;
+        return;
+    }
+    if (icon_retry.interval_ns && now<icon_retry.next_ns) return;   /* icon_retry_deadline wakes the loop */
+    if (!du_icons_lock_free() || !du_file_icons_lock_free()) {
+        icon_retry.waits++;
+        links_priority_lend();
+        if (++icon_retry.streak<=ICON_RETRY_FAST && !icon_retry.interval_ns) { d->mailbox_retry=1; return; }
+        icon_retry.interval_ns=!icon_retry.interval_ns ? ICON_RETRY_MIN_NS :
+            icon_retry.interval_ns*2<ICON_RETRY_MAX_NS ? icon_retry.interval_ns*2 : ICON_RETRY_MAX_NS;
+        icon_retry.next_ns=now+icon_retry.interval_ns;
+        return;
+    }
+    icon_retry.owed=0; icon_retry.streak=0; icon_retry.repaints++;
+    /* A repaint refused again comes back here: the next one is an interval away. */
+    if (icon_retry.repaint_ns && now>=icon_retry.repaint_ns && now-icon_retry.repaint_ns<ICON_RETRY_QUIET_NS)
+        icon_retry.interval_ns=!icon_retry.interval_ns ? ICON_RETRY_MIN_NS :
+            icon_retry.interval_ns*2<ICON_RETRY_MAX_NS ? icon_retry.interval_ns*2 : ICON_RETRY_MAX_NS;
+    icon_retry.repaint_ns=now ? now : 1; icon_retry.next_ns=now+icon_retry.interval_ns;
+    d->mailbox_retry=1;
+    d->sh.icon_generation=UINT32_MAX;
+    desk_render_release(d);
+    desk_damage_add(&d->damage,(struct desk_box){0,0,(int)d->width,(int)d->height},d->width,d->height);
+}
 /* Completion tokens can be consumed before the worker releases its mailbox.
  * Retain explicit retry debt for that case and for contended submissions. */
 static void desktop_mailbox_retries(struct desktop *d)
@@ -1259,13 +1344,7 @@ static void desktop_mailbox_retries(struct desktop *d)
     d->mailbox_retry|=du_mailbox_take_retry(&launcher.ui_retry);
     d->mailbox_retry|=du_mailbox_take_retry(&settings_writer.ui_retry);
     d->mailbox_retry|=du_mailbox_take_retry(&wallpaper_worker.ui_retry);
-    unsigned icons=du_icons_take_retry() | du_file_icons_take_retry();
-    if (icons) {
-        d->mailbox_retry=1;
-        d->sh.icon_generation=UINT32_MAX;
-        desk_render_release(d);
-        desk_damage_add(&d->damage,(struct desk_box){0,0,(int)d->width,(int)d->height},d->width,d->height);
-    }
+    icon_retry_turn(d);
 }
 enum desktop_stage { STALL_IDLE, STALL_INPUT, STALL_IPC, STALL_DISPLAY,
     STALL_THEME, STALL_LAUNCH, STALL_SHELL, STALL_RENDER, STALL_REPORT,
@@ -1857,6 +1936,8 @@ static void fg_registry_service(struct desktop *d)
     if (cp_job_start(&fg_registry.job,fg_registry_work,NULL,d->wake,d->wake_ctx)) { fg_registry.retry_ns=d->now_ns+2000000000ull; return; }
     f->registry_dirty&=~fg_registry.mask;
 }
+#include "mouse_registry.inc"
+#include "endtask_registry.inc"   /* fx-endsession round 2: AutoEndTasks, HungAppTimeout, WaitToKillAppTimeout */
 static void settings_save_failed(struct desktop *d,int error);
 static void settings_load(struct desktop *d)
 {
@@ -1868,16 +1949,21 @@ static void settings_load(struct desktop *d)
         settings_snapshot_error=error;
         snprintf(d->notice,sizeof(d->notice),"%s",_("Settings could not be read; saved preferences have been kept."));
         if (error==EISDIR) settings_save_failed(d,error);
+        mouse_registry_logon(d); /* HKCU remains authoritative when desktop.cfg cannot be read. */
+        endtask_registry_logon(d);
         return;
     }
     settings_snapshot_error=0;
     if (user_worker.settings_present) settings_snapshot_loaded=1;
     d->sh.cfg=user_worker.settings;
+    d->input_volatile_mask=0; /* a new session replaces the input configuration */
     desk_spi_durable_end(d);   /* fx-xprocwin round 5: a new session has no session-only SPI write */
     /* fx-xprocwin round 2: the saved foreground lock settings, else the Windows defaults. */
     d->fg.timeout_ms=d->sh.cfg.foreground_lock_set ? (uint32_t)d->sh.cfg.foreground_lock_timeout : DESK_FG_LOCK_TIMEOUT_MS;
     d->fg.flash_count=d->sh.cfg.foreground_flash_set ? (uint32_t)d->sh.cfg.foreground_flash_count : DESK_NOTICE_FLASH_COUNT;
     /* fx-xprocwin round 3: the user's HKCU\Control Panel\Desktop values follow (fg_registry_service). */
+    mouse_registry_logon(d);
+    endtask_registry_logon(d);   /* fx-endsession round 2 */
     d->fg.registry_logon=1; d->fg.registry_dirty=0; fg_registry.attempts=0; fg_registry.retry_ns=0;
     desk_syscolors_end(d);   /* fx-sshchk round 8: SetSysColors lasts one session (Microsoft Learn) */
     int rejected=user_worker.settings_rejected;
@@ -1967,9 +2053,12 @@ static int custom_busy(void);
 static void custom_stop(void);
 static int shutdown_wait(struct desktop *d)
 {
+    mouse_registry_service(d); /* reap an already completed job during power handling */
     master_candidate_latest(d); /* fx-9b: a press after the last mixer poll too */
     if (d->mixer_reply_active || master_candidate_save(d->mixer_fd)) return 0; /* fx-9b: the last key change first */
-    if (custom_busy() || media_busy() || media_remove_busy() || observer_repair_busy() || shell_reads.job.started || fg_registry.job.started) return 0;
+    if (custom_busy() || media_busy() || media_remove_busy() || observer_repair_busy() || shell_reads.job.started || fg_registry.job.started || mouse_registry.job.started) return 0;
+    endtask_registry_reap(d);   /* fx-endsession round 2 */
+    if (endtask_registry.job.started) return 0;
     if (desk_autoplay_busy(d)) return 0;
     if (desk_folder_busy(d)) return 0;
     if (wallpaper_worker_started && desk_wall_worker_busy(&wallpaper_worker)) return 0;
@@ -3336,6 +3425,7 @@ __attribute__((weak)) int desk_logon_detect(int *display, int *input) { (void)di
 __attribute__((weak)) void desk_logon_profile(struct desktop *d) { users_profile(&d->sh.profile,"",0,0); }
 __attribute__((weak)) void desk_logon_ready(struct desktop *d) { (void)d; }
 __attribute__((weak)) int desk_logon_ready_sent(void) { return 1; }
+__attribute__((weak)) int desk_logon_programs_ready(void) { return 1; }
 __attribute__((weak)) void desk_logon_poll(struct desktop *d) { (void)d; }
 __attribute__((weak)) int desk_logon_lock(struct desktop *d) { (void)d; return -ENOSYS; }
 __attribute__((weak)) void desk_logon_end(struct desktop *d, unsigned notice) { (void)d; (void)notice; exit(0); }
@@ -3611,6 +3701,7 @@ static void *session_flush_worker(void *arg)
  * alive; client.c bounds retries and offers Cancel or an explicit Force. */
 static int session_flush(struct desktop *d)
 {
+    if (mouse_registry_drain(d)) return -EAGAIN;
     if (!run_history_drain(d)) return -EAGAIN;
     if (!d->logon_session && !SESSION_UNDO_END) return 0;
     if (d->logon_session && settings_writer_started && cfg_writer_busy(&settings_writer)) return -EAGAIN;
@@ -3704,6 +3795,7 @@ static void user_service(struct desktop *d)
         user_switch_saving=1;
     }
     if (launcher_inflight() || (settings_writer_started && cfg_writer_busy(&settings_writer)) || desk_folder_busy(d)) return;
+    if (mouse_registry_drain(d)) return; /* the old user's HKCU before changing profiles */
     /* The shortcut worker retains a complete snapshot until its current scan
      * is over; update its profile only at the next worker boundary. */
     struct user_profile old=s->profile;
@@ -3721,6 +3813,7 @@ static void user_service(struct desktop *d)
     desk_folder_destroy(d);
     settings_reload_pending=settings_reload_request=settings_reload_wallpaper=theme_read_pending=0;
     s->cfg=user_worker.settings;
+    d->input_volatile_mask=0;
     s->cfg.keyboard=s->cfg.keyboard_default;
     d->layout_shell=0;
     for(int i=0;i<DESK_CLIENTS;i++)d->clients[i].input_layout=0;
@@ -3741,6 +3834,8 @@ static void user_service(struct desktop *d)
         }
     }
     s->icon_count=0; desk_shell_apply(d);
+    mouse_registry_logon(d); /* import this profile's hive before mirroring its settings */
+    endtask_registry_logon(d);
     int error=d->autoplay_fs ? desk_folder_init_async(d,d->autoplay_fs) : -ENOSYS;
     settings_writer_started=!cfg_writer_start(&settings_writer,s->profile.settings,s->profile.temporary);
     wallpaper_load(d); wallpaper_update(d);
@@ -3776,7 +3871,7 @@ static void system_end_service(struct desktop *d)
     if (system_end_requested==1 && !d->power.state && !d->session.state) {
         system_end_requested=2;
         fprintf(stderr,"[desktop] end of session requested by the system: logging off\n");
-        d->sh.want_power=3;
+        d->sh.want_power=3; d->sh.want_power_unattended=1;   /* fx-endsession: nobody is here to answer End Task */
     }
 }
 static void shell_service(struct desktop *d)
@@ -3877,8 +3972,9 @@ static void shell_service(struct desktop *d)
             desk_damage_add(&d->damage,(struct desk_box){0,0,(int)d->width,(int)d->height},d->width,d->height);
         }
     }
-    if (sh->gate) { sh->want_save=sh->want_mixer=sh->want_power=sh->want_power_force=sh->want_standby=0; sh->want_reload&=~1; sh->want_run[0]=0; }
+    if (sh->gate) { sh->want_save=sh->want_mixer=sh->want_power=sh->want_power_force=sh->want_power_unattended=sh->want_standby=0; sh->want_reload&=~1; sh->want_run[0]=0; }
     if (d->power.state) {
+        mouse_registry_service(d); /* normal shell service below is suspended */
         links_service(d);
         custom_service(d);
         if (sh->want_save && !custom_busy()) {
@@ -3898,12 +3994,18 @@ static void shell_service(struct desktop *d)
     desktop_wait("folder-service"); desk_folder_service(d);
     custom_service(d);
     desk_shell_menu_keys_service(d);   /* fx-verifyinput: type-ahead waiting for the snapshot */
-    if (sh->want_power) {
-        int action=sh->want_power, force=sh->want_power_force; sh->want_power=sh->want_power_force=0;
+    /* fx-endsession round 2: the user's AutoEndTasks, HungAppTimeout and
+     * WaitToKillAppTimeout are read before the programs are asked (Windows
+     * reads them when the end of session begins); the request waits one
+     * registry read, at most ENDTASK_READ_NS. */
+    if (sh->want_power && (d->session.state || endtask_registry_gate(d))) {
+        int action=sh->want_power, force=sh->want_power_force, unattended=sh->want_power_unattended;
+        sh->want_power=sh->want_power_force=sh->want_power_unattended=0;
         if (d->session.state) return;   /* G3: the programs are being asked already */
         if (settings_save(d)) settings_save_failed(d,errno);
         desk_session_begin(d,action);   /* G3: ask every program; power only when all agreed */
         if (force && d->session.state) d->session.force=1;   /* G11 alarm "Force" */
+        if (unattended && d->session.state) d->session.unattended=1;
         return;
     }
     if (sh->want_programs) {
@@ -3956,6 +4058,7 @@ static void shell_service(struct desktop *d)
             int previous_default=sh->cfg.keyboard_default;
             cfg_defaults(&sh->cfg);
             int rejected=reload_error ? 0 : cfg_parse(&sh->cfg,reload_text,reload_size);
+            d->input_volatile_mask=0; /* the file supplies the complete input configuration */
             desk_spi_durable_end(d);   /* fx-xprocwin round 5: the file's appearance is the session's again */
             desk_layout_reload(d,previous_default);
             if (keep) desk_shell_positions_keep(d,&unsaved);
@@ -4066,7 +4169,9 @@ static void shell_service(struct desktop *d)
     }
     if (!sh->gate) links_service(d); /* submit new Run/Browse work before sleeping */
     shell_reads_service(d);
+    mouse_registry_service(d);
     fg_registry_service(d);   /* fx-xprocwin round 3 */
+    endtask_registry_service(d);   /* fx-endsession round 2 */
     desktop_wait("shell-done");
 }
 __attribute__((weak)) int desk_startup_begin(int skip, int logon) { (void)skip; (void)logon; return -ENOSYS; }
@@ -4406,11 +4511,16 @@ static int run_history_drain(struct desktop *d)
     return (expired && run_idle) || run_history_idle();
 }
 /* fx-deskspin: a rescan runs at THREAD_PRIORITY_IDLE (<ciuki/priority.h>:
- * level 1, below every normal thread; the kernel's 100 ms starvation
- * dispatch still lets it finish on a busy machine), as Windows queues its
- * background shell work below the user's (IShellTaskScheduler
- * ITSAT_MIN_PRIORITY). Launches, edits, Run and the session's first scan
- * (the desktop's shortcuts at logon) keep the normal step. */
+ * level 1, below every normal thread), as Windows queues its background
+ * shell work below the user's (IShellTaskScheduler ITSAT_MIN_PRIORITY).
+ * Launches, edits, Run and the session's first scan (the desktop's
+ * shortcuts at logon) keep the normal step.
+ * fx-b2acc: that step is the kernel's idle class (proc_priority_kind), which
+ * the 100 ms starvation dispatch does not serve (task.c
+ * starvation_eligible): the rescan runs only while nothing else is ready.
+ * It takes the file icon cache's lock (desk_shortcut_icon_load), which the
+ * frame thread asks for without waiting, so the frame thread lends it the
+ * normal step while an icon is owed (links_priority_lend). */
 static int links_priority_step;   /* the step last asked for (host tests read it) */
 static void links_priority(int step)
 {
@@ -4418,6 +4528,26 @@ static void links_priority(int step)
     links_priority_step=step;
 #ifdef __i386__
     (void)pthread_setschedprio(pthread_self(),step);
+#endif
+}
+/* fx-b2acc: the frame thread waits for an icon cache (icon_retry_turn): the
+ * shortcut worker, the one thread of the desktop that may hold it at the
+ * idle step, runs at the normal step until its scan sets its own again. The
+ * worker's cached step is not touched: its next links_priority call differs
+ * from what it last asked for only when the scan state changed, and then it
+ * sets the step itself. Asked again at every wait, so a step the worker set
+ * between two waits is raised again. */
+#ifndef __i386__
+static unsigned links_lend_calls;   /* the boosts asked for (host tests count them) */
+#endif
+static void links_priority_lend(void)
+{
+    struct links_worker *w=links_worker;
+    if (!w) return;
+#ifdef __i386__
+    (void)pthread_setschedprio(w->thread,CIUKI_THREAD_PRIORITY_NORMAL);
+#else
+    links_lend_calls++;
 #endif
 }
 /* fx-deskspin: one record per scan, so the next slow scan explains itself:
@@ -5305,7 +5435,8 @@ static void shell_setup(struct desktop *d, int gate)
 #endif
     }
     scan_programs(d);
-    /* Runtime gate scenarios keep the built-in defaults and never touch desktop.cfg. */
+    /* Runtime gate scenarios use built-in settings, with the linear pointer
+     * profile set by desk_shell_enable, and never touch desktop.cfg. */
     d->sh.gate=gate;
     if (d->logon_session) desk_logon_profile(d);   /* sec-user-03: the session's committed profile */
     else users_profile(&d->sh.profile,"",0,0);
@@ -5425,6 +5556,7 @@ static void desktop_turn_reap(struct desktop *d)
     launch_service(d);
     while ((pid=waitpid(-1,&status,WNOHANG))>0) {
         launch_note_exit(d,(uint32_t)pid,status);
+        if(desk_logon_exited)desk_logon_exited(d,(uint32_t)pid,status);
         desk_w32_child_exited(d,(uint32_t)pid,status); desk_child_exited(d,(uint32_t)pid,status);
     }
 }
@@ -5826,6 +5958,7 @@ int main(int argc, char **argv)
         desktop_watchdog_work(d); desktop_stage(STALL_LAUNCH);
         /* fx-instacc round 2: Run/StartUp after the logon replay of the restart queues */
         if ((!desk_w32_restart_settled || desk_w32_restart_settled(now/1000000ull)) &&
+            (!d->logon_session || desk_logon_programs_ready()) &&
             desk_startup_due(&d->startup,d->presents!=0,!fifo_count,now)) {
             /* fx-desk-threads: a refused worker thread retries, never a notice. */
             /* fx-instacc round 3: a logon session leaves HKLM RunServicesOnce/RunOnce to the restart journals */
@@ -5909,7 +6042,7 @@ int main(int argc, char **argv)
          * concealed): the session's readiness; then LOGON's menu choices. */
         if (d->logon_session && render_ready && !desk_logon_ready_sent()) { startup_stage("session_ready"); desk_logon_ready(d); }
         if (d->logon_session) desk_logon_poll(d);
-        int firstboot_pages=firstboot_turn(d,&firstboot_pending,desk_logon_ready_sent());
+        int firstboot_pages=firstboot_turn(d,&firstboot_pending,desk_logon_ready_sent() && desk_logon_programs_ready());
         if(firstboot_pages&(1u<<FB_DISPLAY))desk_task_launch_args(d,"control",(const char *const[]){"--panel=display"},1);
         if(firstboot_pages&(1u<<FB_CHANGE_CLOCK))desk_task_launch_args(d,"control",(const char *const[]){"--panel=datetime"},1);
         desktop_stage(STALL_REPORT); startup_flush();

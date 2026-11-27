@@ -177,6 +177,10 @@ static void setup(void)
     fake_reset(); desk_init(&d,&fake_ops,800,600); d.portrait=portrait;
     fake_surface(1,800,600,0); d.output=1; d.pixels=fake_ops.map(1,PROT_READ); assert(d.pixels);
     desk_shell_enable(&d); token=0;
+    /* Geometry fixtures supply pixel distances. Exercise their linear input
+     * mode explicitly; mouse_ballistics below covers the accelerated mode. */
+    assert(d.sh.cfg.mouse_acceleration==1);
+    d.sh.cfg.mouse_acceleration=0;
 }
 static void cleanup(void)
 {
@@ -185,6 +189,103 @@ static void cleanup(void)
     sh_icons_free(&d); free(d.sh.wall); free(d.sh.background); free(d.v3_links);   /* fx-bigfolders: the icons own their strings */
     free(d.sh.autoplay.workspace); d.sh.autoplay.workspace=NULL; /* desk_shell_enable allocates it for the process lifetime */
     assert(!fake_live());
+}
+static void mouse_ballistics(void)
+{
+    setup(); int root=peer(10,42); struct ciuki_message m;
+    msg(&m,DESK_INPUT_SETTINGS,20,0,0);
+    desk_put32(m.data+16,DESK_INPUT_MOUSE_THRESHOLD1); desk_put32(m.data+20,6);
+    desk_put32(m.data+24,3); desk_put32(m.data+28,10); desk_put32(m.data+32,2);
+    assert(!desk_v3_receive(&d,root,&m));
+    assert(d.sh.cfg.mouse_threshold1==6 && d.sh.cfg.mouse_threshold2==10 && d.sh.cfg.mouse_acceleration==2);
+    assert(d.sh.want_save && (d.mouse_registry_dirty&7)==7 && !d.input_volatile_mask);
+    desk_put32(m.data+20,4); desk_put32(m.data+28,UINT32_MAX); desk_put32(m.data+32,0);
+    assert(desk_v3_receive(&d,root,&m)==-EINVAL);
+    assert(d.sh.cfg.mouse_threshold1==6 && d.sh.cfg.mouse_threshold2==10 && d.sh.cfg.mouse_acceleration==2);
+    d.mouse_x=300; d.mouse_y=300;
+    struct ciuki_input_event e={.type=CIUKI_INPUT_MOTION,.value=7,.value2=11};
+    desk_input(&d,&e);assert(d.mouse_x==314 && d.mouse_y==344);
+    cleanup();
+    puts("PASS fx-mouseaccel desktop: atomic three-value settings, invalid tuple rollback, accelerated relative cursor");
+}
+static void mouse_volatile_repaint(void)
+{
+    setup(); d.sh.cfg.mouse_acceleration=1;
+    int root=peer(10,42); struct ciuki_message m;
+    msg(&m,DESK_INPUT_SETTINGS,20,0,0);
+    desk_put32(m.data+16,DESK_INPUT_MOUSE_THRESHOLD1); desk_put32(m.data+20,4);
+    desk_put32(m.data+24,0); desk_put32(m.data+28,9); desk_put32(m.data+32,2);
+    assert(!desk_v3_receive(&d,root,&m));
+    msg(&m,DESK_INPUT_SETTINGS,12,0,0);
+    desk_put32(m.data+16,DESK_INPUT_MOUSE_SPEED); desk_put32(m.data+20,3);
+    assert(!desk_v3_receive(&d,root,&m));
+    uint64_t mask=d.input_volatile_mask; assert(mask && !d.mouse_registry_dirty);
+    strcpy(d.sh.cfg.theme,"platinum"); desk_shell_apply(&d);
+    assert(d.input_volatile_mask==mask);
+    desk_display_relayout(&d,800,600);
+    assert(d.input_volatile_mask==mask);
+    static struct ciuki_settings durable;
+    desk_preferences_persistent(&d,&durable);
+    assert(d.sh.cfg.mouse_threshold1==4 && d.sh.cfg.mouse_threshold2==9 &&
+           d.sh.cfg.mouse_acceleration==2 && d.sh.cfg.mouse_spi_speed==3);
+    assert(durable.mouse_threshold1==6 && durable.mouse_threshold2==10 &&
+           durable.mouse_acceleration==1 && durable.mouse_spi_speed==10);
+    /* Persist only acceleration: the other three values remain volatile. */
+    msg(&m,DESK_INPUT_SETTINGS,12,0,0);
+    desk_put32(m.data+16,DESK_INPUT_MOUSE_ACCELERATION); desk_put32(m.data+20,0); desk_put32(m.data+24,1);
+    assert(!desk_v3_receive(&d,root,&m));
+    desk_shell_apply(&d); desk_preferences_persistent(&d,&durable);
+    assert(durable.mouse_acceleration==0 && durable.mouse_threshold1==6 &&
+           durable.mouse_threshold2==10 && durable.mouse_spi_speed==10);
+    cleanup();
+    puts("PASS fx-mouseaccel volatile mouse tuple/speed survive theme and display relayout, selective persistence keeps other fields volatile");
+}
+static void mouse_motion_sources(void)
+{
+    setup(); d.sh.cfg.mouse_acceleration=2;
+    for(unsigned power=0;power<2;power++) {
+        d.power.state=power;
+        d.mouse_x=300; d.mouse_y=300;
+        struct ciuki_input_event e={.type=CIUKI_INPUT_MOTION,.value=7,.value2=-11};
+        desk_input(&d,&e); assert(d.mouse_x==314 && d.mouse_y==256);
+        d.mouse_x=300; d.mouse_y=300;
+        d.sh.cfg.mouse_spi_speed=3; d.sh.motion_rx=3; d.sh.motion_ry=-2;
+        e.source=DESK_ACCESS_SOURCE;
+        desk_input(&d,&e); assert(d.mouse_x==307 && d.mouse_y==289);
+        assert(d.sh.motion_rx==3 && d.sh.motion_ry==-2);
+        e.source=3; e.type=CIUKI_INPUT_ABSOLUTE; e.value=65535; e.value2=0;
+        desk_input(&d,&e); assert(d.mouse_x==799 && d.mouse_y==0);
+        assert(d.sh.motion_rx==3 && d.sh.motion_ry==-2);
+        d.sh.cfg.mouse_spi_speed=10; d.sh.motion_rx=d.sh.motion_ry=0;
+    }
+    d.power.state=0; cleanup();
+    puts("PASS fx-mouseaccel normal/shutdown motion: hardware accelerates, MouseKeys pixels and absolute tablets bypass ballistics and preserve fractions");
+}
+static void mouse_gate_motion(void)
+{
+    setup();
+    static const int x[]={307,314,314}, y[]={289,278,256};
+    for(int gate=1;gate<=2;gate++) for(unsigned acceleration=0;acceleration<3;acceleration++) {
+        d.sh.user_gate=gate; d.sh.cfg.mouse_acceleration=(int)acceleration;
+        d.sh.cfg.mouse_spi_speed=10; d.sh.motion_rx=d.sh.motion_ry=0;
+        d.mouse_x=d.mouse_y=300;
+        struct ciuki_input_event e={.type=CIUKI_INPUT_MOTION,.value=7,.value2=-11};
+        desk_input(&d,&e); assert(d.mouse_x==x[acceleration] && d.mouse_y==y[acceleration]);
+        d.mouse_x=d.mouse_y=300; d.sh.cfg.mouse_spi_speed=3;
+        d.sh.motion_rx=3; d.sh.motion_ry=-2; e.source=DESK_ACCESS_SOURCE;
+        desk_input(&d,&e); assert(d.mouse_x==307 && d.mouse_y==289);
+        assert(d.sh.motion_rx==3 && d.sh.motion_ry==-2);
+        e.source=3; e.type=CIUKI_INPUT_ABSOLUTE; e.value=65535; e.value2=0;
+        desk_input(&d,&e); assert(d.mouse_x==799 && !d.mouse_y);
+        assert(d.sh.motion_rx==3 && d.sh.motion_ry==-2);
+    }
+    /* A suspended gate discards motion without advancing fractional carry. */
+    d.sh.user_gate=-1; d.mouse_x=d.mouse_y=300;
+    struct ciuki_input_event e={.type=CIUKI_INPUT_MOTION,.value=7,.value2=-11};
+    desk_input(&d,&e); assert(d.mouse_x==300 && d.mouse_y==300);
+    assert(d.sh.motion_rx==3 && d.sh.motion_ry==-2);
+    d.sh.user_gate=0; cleanup();
+    puts("PASS fx-mouseaccel desktop logon/lock gate: hardware levels 0/1/2, MouseKeys pixels and absolute tablets, suspended input preserves fractions");
 }
 static void web_admission(void)
 {
@@ -347,7 +448,7 @@ static void appearance_snapshots(void)
         assert(fake_messages[k].length==16+DESK_INPUT_LEGACY_VALUES*4+8 && desk_parse(&fake_messages[k],0,NULL,&p) && !p.appearance_serial);states++;
     }
     assert(states==1 && !d.clients[root].v3_appearance); /* existing V3 clients */
-    before=fake_sent;msg(&m,DESK_INPUT_SETTINGS,12,0,0);desk_put32(m.data+24,DESK_INPUT_APPEARANCE|DESK_INPUT_ACCESS);
+    before=fake_sent;msg(&m,DESK_INPUT_SETTINGS,12,0,0);desk_put32(m.data+24,DESK_INPUT_APPEARANCE|DESK_INPUT_ACCESS|DESK_INPUT_MOUSE);
     assert(desk_parse(&m,1,NULL,&p));
     struct ciuki_message bad=m;desk_put32(bad.data+16,1);assert(!desk_parse(&bad,1,NULL,&p));
     bad=m;desk_put32(bad.data+24,16);assert(!desk_parse(&bad,1,NULL,&p));
@@ -368,7 +469,11 @@ static void appearance_snapshots(void)
     assert(sent.dpi==144 && sent.item[AP_ACTIVE_TITLE].size==20 && sent.item[AP_INACTIVE_TITLE].size==20);
     states=0;uint32_t serial=0;char encoded[AP_HEX_BYTES+1];ap_encode(&sent,encoded);
     for(unsigned k=before;k<fake_sent;k++)if(fake_messages[k].data[1]==DESK_INPUT_STATE) {
-        assert(fake_messages[k].length==16+DESK_INPUT_VALUES*4+16+DESK_APPEARANCE_PART_BYTES && desk_parse(&fake_messages[k],0,NULL,&p));
+        if(fake_messages[k].length==16+DESK_INPUT_VALUES*4+8) {
+            assert(desk_parse(&fake_messages[k],0,NULL,&p) && p.count==DESK_INPUT_VALUES && !p.appearance_serial);
+            assert(p.input_settings[DESK_INPUT_MOUSE_THRESHOLD1-1]==6); continue;
+        }
+        assert(fake_messages[k].length==16+DESK_INPUT_V2_VALUES*4+16+DESK_APPEARANCE_PART_BYTES && desk_parse(&fake_messages[k],0,NULL,&p));
         assert(p.appearance_part==states && p.appearance_serial && (!serial || serial==p.appearance_serial));serial=p.appearance_serial;
         for(unsigned b=0;b<DESK_APPEARANCE_PART_BYTES;b++) {
             uint32_t byte;assert(ap_unhex(encoded+2*(states*DESK_APPEARANCE_PART_BYTES+b),2,&byte));assert(p.appearance[b]==byte);
@@ -378,7 +483,11 @@ static void appearance_snapshots(void)
     assert(states==DESK_APPEARANCE_PARTS && d.clients[root].v3_appearance);
     create(root,20,1,1,0,0);flush();before=fake_sent;desk_preferences_changed(&d);flush();states=0;
     for(unsigned k=before;k<fake_sent;k++)if(fake_messages[k].data[1]==DESK_INPUT_STATE) {
-        assert(fake_messages[k].length==16+DESK_INPUT_VALUES*4+16+DESK_APPEARANCE_PART_BYTES && desk_parse(&fake_messages[k],0,NULL,&p));states++;
+        if(fake_messages[k].length==16+DESK_INPUT_VALUES*4+8) {
+            assert(desk_parse(&fake_messages[k],0,NULL,&p) && p.count==DESK_INPUT_VALUES && !p.appearance_serial);
+            assert(p.input_settings[DESK_INPUT_MOUSE_THRESHOLD1-1]==6); continue;
+        }
+        assert(fake_messages[k].length==16+DESK_INPUT_V2_VALUES*4+16+DESK_APPEARANCE_PART_BYTES && desk_parse(&fake_messages[k],0,NULL,&p));states++;
     }
     assert(states==DESK_APPEARANCE_PARTS); /* window inherits its transport's negotiation */
     before=fake_sent;msg(&m,DESK_INPUT_SETTINGS,12,0,0);assert(!desk_v3_receive(&d,root,&m));flush();states=0;
@@ -389,7 +498,7 @@ static void appearance_snapshots(void)
     /* fx-syscolor: a fresh profile (no saved appearance) sends the skin's own scheme, never an empty record
      * (USER answered Windows Standard's colours from one). */
     d.sh.cfg.appearance_set=0;ap_default(&d.sh.cfg.appearance,0);
-    before=fake_sent;msg(&m,DESK_INPUT_SETTINGS,12,0,0);desk_put32(m.data+24,DESK_INPUT_APPEARANCE|DESK_INPUT_ACCESS);
+    before=fake_sent;msg(&m,DESK_INPUT_SETTINGS,12,0,0);desk_put32(m.data+24,DESK_INPUT_APPEARANCE|DESK_INPUT_ACCESS|DESK_INPUT_MOUSE);
     assert(!desk_v3_receive(&d,root,&m));flush();
     desk_win32_appearance(&sent,d.sh.cfg.theme,&d.sh.cfg.appearance,0,NULL);ap_encode(&sent,encoded);
     const struct desk_theme *skin=desk_theme_named(d.sh.cfg.theme);
@@ -399,7 +508,9 @@ static void appearance_snapshots(void)
     assert(sent.item[AP_ACTIVE_TITLE].size==20 && sent.item[AP_INACTIVE_TITLE].size==20);
     states=0;
     for(unsigned k=before;k<fake_sent;k++)if(fake_messages[k].data[1]==DESK_INPUT_STATE) {
-        assert(desk_parse(&fake_messages[k],0,NULL,&p) && p.appearance_part==states);
+        assert(desk_parse(&fake_messages[k],0,NULL,&p));
+        if(!p.appearance_serial) {assert(p.count==DESK_INPUT_VALUES);continue;}
+        assert(p.appearance_part==states);
         int any=0;
         for(unsigned b=0;b<DESK_APPEARANCE_PART_BYTES;b++) {
             uint32_t byte;assert(ap_unhex(encoded+2*(states*DESK_APPEARANCE_PART_BYTES+b),2,&byte));assert(p.appearance[b]==byte);any|=byte!=0;
@@ -1412,6 +1523,35 @@ static void slow_client_storm(void)
     puts("PASS v3 slow client: merged motion, ordered keys/buttons, busy mark, a busy client is never dropped, control-only overflow dropped after the deadline");
 }
 
+/* A busy unpacker can paint progress without reading its message queue.
+ * Its one-way DAMAGE packets must not build an unread RESULT backlog. */
+static void progress_notifications(void)
+{
+    setup(); int root=peer(10,42), a=create(root,20,1,1,0,0); flush();
+    struct ciuki_message m;
+    struct desk_client *r=&d.clients[root];
+    unsigned before=fake_sent;
+    fake_block=1;
+    for(unsigned k=0;k<1024;k++) {
+        desk_v3_message(&m,DESK_DAMAGE,16,0,1,1); m.sender_pid=42;
+        desk_put32(m.data+24,1); desk_put32(m.data+28,1);
+        assert(!desk_v3_receive(&d,root,&m));
+        d.now_ns+=10000000ull;
+        assert(!r->tx_count && !r->v3_over_count && !r->v3_failed);
+    }
+    assert(d.clients[a].window && fake_sent==before);
+    /* Ordinary requests still get exactly their matching RESULT. */
+    msg(&m,DESK_SET_TITLE,5,1,1); desk_put32(m.data+16,1); m.data[20]='P';
+    assert(!desk_v3_receive(&d,root,&m));
+    fake_block=0; flush();
+    assert(fake_sent==before+1);
+    struct desk_packet p;
+    assert(desk_parse(&fake_messages[before],0,NULL,&p) && p.opcode==DESK_V3_RESULT &&
+           p.request==desk_get32(m.data+4) && !p.result);
+    cleanup();
+    puts("PASS fx-instmore progress notifications: 1024 paints without reads, no RESULT backlog, synchronous reply preserved");
+}
+
 /* fx-phantomclick: a slow client (Quake III on the trial laptop stalls for
  * hundreds of milliseconds at a time) must neither miss a button edge nor see
  * its raw mouse deltas pile up in the transport. */
@@ -2174,6 +2314,44 @@ static void lease_route_tick_test(void)
     assert(!strcmp(desk_lease_route_state(&d),"refused:-1"));          /* -EPERM */
     route_error=0; cleanup();
     puts("PASS fx-dinputdirect desktop: route armed for the captured lease holder only, once; revoke takes the kernel's pointer back; refusals not retried");
+}
+static void mouse_route_settings(void)
+{
+    setup(); int root=peer(10,42), a=create(root,20,1,1,0,0); desk_focus(&d,a); flush();
+    d.lease_route=fake_lease_route; route_count=0; route_error=0;
+    d.v3_lease=lease; request_lease(root,1);
+    struct ciuki_message m; msg(&m,DESK_V3_POINTER,20,1,1);
+    desk_put32(m.data+16,DESK_V3_CAPTURE|DESK_V3_RELATIVE);
+    assert(!desk_v3_receive(&d,root,&m));
+    desk_lease_route_tick(&d); assert(route_count==1);
+    assert(route_calls[0].threshold1==6 && route_calls[0].threshold2==10 && !route_calls[0].acceleration);
+    /* Each field alone renews the active route, without waiting for a new
+     * lease, geometry, speed or pointer flag. Unchanged turns remain idle. */
+    const unsigned values[]={4,12,2};
+    for(unsigned k=0;k<3;k++) {
+        msg(&m,DESK_INPUT_SETTINGS,12,0,0);
+        desk_put32(m.data+16,DESK_INPUT_MOUSE_THRESHOLD1+k);
+        desk_put32(m.data+20,values[k]); desk_put32(m.data+24,0);
+        assert(!desk_v3_receive(&d,root,&m));
+        desk_lease_route_tick(&d); assert(route_count==k+2);
+        const struct ciuki_input_lease *s=&route_calls[k+1];
+        assert(s->threshold1==4 && s->threshold2==(k ? 12u : 10u) && s->acceleration==(k==2 ? 2u : 0u));
+        assert(s->holder==42 && s->speed==route_calls[0].speed && s->flags==route_calls[0].flags);
+        desk_lease_route_tick(&d); assert(route_count==k+2);
+        flush();
+    }
+    /* SPI_SETMOUSE commits one complete tuple and needs one renewal. */
+    msg(&m,DESK_INPUT_SETTINGS,20,0,0);
+    desk_put32(m.data+16,DESK_INPUT_MOUSE_THRESHOLD1); desk_put32(m.data+20,6);
+    desk_put32(m.data+24,1); desk_put32(m.data+28,10); desk_put32(m.data+32,1);
+    assert(!desk_v3_receive(&d,root,&m)); desk_lease_route_tick(&d);
+    assert(route_count==5 && route_calls[4].threshold1==6 && route_calls[4].threshold2==10 && route_calls[4].acceleration==1);
+    desk_lease_route_tick(&d); assert(route_count==5);
+    /* An invalid tuple rolls back and never renews the route. */
+    desk_put32(m.data+20,3); desk_put32(m.data+32,3);
+    assert(desk_v3_receive(&d,root,&m)==-EINVAL); desk_lease_route_tick(&d); assert(route_count==5);
+    cleanup();
+    puts("PASS fx-mouseaccel live lease settings: each threshold/level and atomic SPI tuple renew once; unchanged and rejected tuples do not renew");
 }
 /* q3vid (T23 a92b2aa0): Quake III's vid_restart to 512x384 left the pointer
  * at the desktop's centre, outside the leased screen, where a click activated
@@ -3003,6 +3181,18 @@ static void bridge(void)
     assert(!du3_connect(&c,10,&ops)); assert(bridge_sends==1 && bridge_wire.data[1]==DESK_HELLO);
     uint8_t title[8]={0}; desk_put32(title,4); memcpy(title+4,"Test",4);
     assert(du3_request(&c,DESK_SET_TITLE,1,1,title,8,-1)==1);
+    uint8_t damage[16]={0}; desk_put32(damage+8,1); desk_put32(damage+12,1);
+    assert(!du3_notify(&c,DESK_DAMAGE,1,1,damage,sizeof(damage)) && !desk_get32(bridge_wire.data+4) && c.request==1);
+    unsigned sent=bridge_sends;
+    assert(du3_notify(&c,DESK_CREATE_WINDOW,1,1,NULL,0)<0 && errno==EINVAL && bridge_sends==sent);
+    assert(du3_notify(&c,DESK_DAMAGE,0,0,damage,sizeof(damage))<0 && errno==EINVAL && bridge_sends==sent);
+    bridge_block=1;
+    assert(du3_notify(&c,DESK_DAMAGE,1,1,damage,sizeof(damage))<0 && errno==EAGAIN && c.request==1);
+    bridge_block=0;
+    uint8_t menu[16]={0}; desk_put32(menu,DESK_FG_MENU); desk_put32(menu+4,1);
+    assert(!du3_notify(&c,DESK_V3_FOREGROUND,0,0,menu,sizeof(menu)) && c.request==1);
+    desk_put32(menu,DESK_FG_QUERY); sent=bridge_sends;
+    assert(du3_notify(&c,DESK_V3_FOREGROUND,0,0,menu,sizeof(menu))<0 && errno==EINVAL && bridge_sends==sent);
     bridge_block=1; assert(!du3_request(&c,DESK_CLOSE,1,1,NULL,0,-1) && errno==EAGAIN && c.request==1); bridge_block=0;
     unsigned before=bridge_sends;
     desk_v3_message(&bridge_wire,DESK_PING,4,0,1,1); desk_put32(bridge_wire.data+16,99);
@@ -3590,6 +3780,32 @@ static int fg_chain(struct desktop *dd, uint32_t pid, uint32_t input_pid, struct
     if (pid==72) { c->up[0]=70; c->count=1; }                    /* started by the process of the last press */
     return pid==99 ? -ESRCH : 0;
 }
+/* fx-b2acc: the production chain (fg_chain.h) over a process list shaped as
+ * acc-t23 run 4588e9d9 (acc-uninstall-win32) left it: the foreground program
+ * (Control Panel there, pid 42 here) ran an uninstaller through its launch
+ * helper (84); the uninstaller (85, NSIS) started its copy (86) and ended,
+ * and the helper with it. creators: the kernel lists who created each
+ * process (call 70, CIUKI_PROC_LIST_CREATORS); 0: the list of a kernel
+ * before the fix, where the copy's ppid only names the supervisor. */
+#include "fg_chain.h"
+static int fg_table_creators;
+static int fg_chain_table(struct desktop *dd, uint32_t pid, uint32_t input_pid, struct desk_fg_chain *c)
+{
+    (void)dd;
+    static const struct ciuki_proc_creator_record table[]={
+#define FG_ROW(PID,PPID,START,...) {.version=CIUKI_PROC_CREATOR_VERSION,.size=sizeof(struct ciuki_proc_creator_record),.pid=PID,.ppid=PPID,.state=CIUKI_PROC_LIVE,.threads=1,.start_tick=START,.creators={__VA_ARGS__}}
+        FG_ROW(1,0,0,0), FG_ROW(7,1,20000,1), FG_ROW(42,7,40000,7,1), FG_ROW(43,7,41000,7,1),
+        FG_ROW(86,1,66582,85,84,42,7),   /* the uninstaller's copy: its creator and the helper have ended */
+        FG_ROW(88,1,66590,87,1),         /* another orphan: a service's child, nobody of the foreground started it */
+#undef FG_ROW
+    };
+    enum { rows=sizeof(table)/sizeof(table[0]) };
+    struct ciuki_proc_system system={.version=CIUKI_PROC_VERSION,.size=sizeof(system),.tick_hz=1000,.records=rows,.total_ticks=70000};
+    if (fg_table_creators) return desk_fg_chain_build(&system,table,sizeof(table[0]),1,pid,input_pid,c);
+    struct ciuki_proc_record plain[rows];
+    for (unsigned k=0;k<rows;k++) { memcpy(&plain[k],&table[k],sizeof(plain[k])); plain[k].version=CIUKI_PROC_VERSION; plain[k].size=sizeof(plain[k]); }
+    return desk_fg_chain_build(&system,plain,sizeof(plain[0]),0,pid,input_pid,c);
+}
 static uint32_t fg_launch_pid;
 static int fg_launch(struct desktop *dd, const struct desk_program *program) { (void)dd; (void)program; return (int)fg_launch_pid; }
 static int fg_result(uint32_t request)
@@ -3750,6 +3966,37 @@ static void xprocwin_foreground_lock(void)
     assert(fg_activate(r71,1)==-EACCES);
     fg_input_alive=1; fg_orphan_age=500000; assert(fg_activate(r71,1)==-EACCES);   /* its presser still runs */
     fg_orphan_age=UINT64_MAX; desk_focus(&d,a); d.now_ns+=1000; fg_key(0x1e,1);
+    /* fx-b2acc: started by a process the foreground process started, which has
+     * ended since (an NSIS uninstaller's copy, a setup program's second
+     * stage). Windows decided its right when it was created; here the kernel
+     * keeps who created it. Before: "[desktop] foreground refused pid=16
+     * window=6 why=activate foreground=13 input=13", the confirmation stayed
+     * behind Control Panel and the removal ended with -EAGAIN. */
+    {
+        d.process_chain=fg_chain_table;
+        struct desk_fg_chain chain; assert(d.fg.input_pid==42 && d.focus==a);
+        fg_table_creators=0;
+        assert(!fg_chain_table(&d,86,42,&chain) && !chain.count && chain.input_alive && chain.orphan_age_ns==3418000000ull);
+        unsigned refused=d.fg.refused;
+        int r86=peer(56,86), w86=create(r86,57,1,1,0,0);
+        assert(d.focus==a && d.fg.refused>refused && fg_activate(r86,1)==-EACCES);   /* the list of a kernel before the fix */
+        fg_table_creators=1;
+        assert(!fg_chain_table(&d,86,42,&chain) && chain.count==4 && chain.up[0]==85 && chain.up[1]==84 && chain.up[2]==42 && chain.up[3]==7 &&
+               chain.orphan_age_ns==3418000000ull);
+        assert(!fg_activate(r86,1) && d.focus==w86);
+        /* Nobody of the foreground started the other orphan. */
+        desk_focus(&d,a); d.now_ns+=1000; fg_key(0x1e,1);
+        assert(!fg_chain_table(&d,88,42,&chain) && chain.count==1 && chain.up[0]==87);
+        int r88=peer(58,88), w88=create(r88,59,1,1,0,0);
+        assert(d.focus==a && fg_activate(r88,1)==-EACCES); (void)w88;
+        /* The right ends with the user's next input aimed at another program. */
+        desk_focus(&d,w70); d.now_ns+=1000; fg_key(0x1e,1); assert(d.fg.input_pid==70);
+        assert(fg_activate(r86,1)==-EACCES && d.focus==w70);
+        assert(fg_chain_table(&d,99,42,&chain)==-ESRCH);
+        d.process_chain=fg_chain;
+        desk_focus(&d,a); d.now_ns+=1000; fg_key(0x1e,1);
+        puts("PASS fx-b2acc foreground: a process whose creator ended keeps the right of the foreground process that started the chain (creation-time ancestry); an unrelated orphan and input elsewhere are refused");
+    }
     /* No menus active: the Start menu blocks everyone but the desktop and a program just launched. */
     d.menu_open=1; assert(!desk_fg_allowed(&d,42) && desk_fg_allowed(&d,0));
     /* ... but a program the user has just started ends menu mode (fx-t31-ui). */
@@ -4003,11 +4250,13 @@ static int r4_input_flags(int root)
 {
     flush(); unsigned before=fake_sent; struct ciuki_message m; struct desk_packet p;
     msg(&m,DESK_INPUT_SETTINGS,12,0,0); m.sender_pid=d.clients[root].pid;
-    desk_put32(m.data+24,DESK_INPUT_APPEARANCE|DESK_INPUT_ACCESS);
+    desk_put32(m.data+24,DESK_INPUT_APPEARANCE|DESK_INPUT_ACCESS|DESK_INPUT_MOUSE);
     assert(!desk_v3_receive(&d,root,&m)); flush();
     unsigned parts=0; int skin=-1;
     for (unsigned k=before;k<fake_sent;k++) if (fake_messages[k].data[1]==DESK_INPUT_STATE) {
-        assert(desk_parse(&fake_messages[k],0,NULL,&p) && p.appearance_part==parts);
+        assert(desk_parse(&fake_messages[k],0,NULL,&p));
+        if(!p.appearance_serial) {assert(p.count==DESK_INPUT_VALUES);continue;}
+        assert(p.appearance_part==parts);
         int bit=!!(p.flags&DESK_INPUT_SKIN_CAPTION); assert(skin<0 || skin==bit); skin=bit; parts++;
     }
     assert(parts==DESK_APPEARANCE_PARTS); return skin;
@@ -4572,13 +4821,14 @@ static void zero_token_requests(void)
 {
     setup(); int root=peer(10,42), w=create_size(root,20,1,1,0,0,200,100);
     flush();
-    const unsigned ops[]={DESK_POWER_REPLY,DESK_DAMAGE,DESK_V3_LIMITS,DESK_V3_PLACE,DESK_V3_ACTIVATE,DESK_SET_CURSOR};
-    const unsigned sizes[]={8,16,16,28,8,12};
+    /* DAMAGE is a notification (progress_notifications); these actions
+     * still require a definitive acknowledgement. */
+    const unsigned ops[]={DESK_POWER_REPLY,DESK_V3_LIMITS,DESK_V3_PLACE,DESK_V3_ACTIVATE,DESK_SET_CURSOR};
+    const unsigned sizes[]={8,16,28,8,12};
     for (unsigned k=0;k<sizeof(ops)/sizeof(*ops);k++) {
         fake_sent=0;
         struct ciuki_message m; desk_v3_message(&m,ops[k],sizes[k],0,1,1); m.sender_pid=42;
         if (ops[k]==DESK_POWER_REPLY) desk_put32(m.data+20,1);
-        if (ops[k]==DESK_DAMAGE) { desk_put32(m.data+24,200); desk_put32(m.data+28,100); }
         if (ops[k]==DESK_V3_PLACE) {
             desk_put32(m.data+16,100); desk_put32(m.data+20,100);
             desk_put32(m.data+24,200); desk_put32(m.data+28,100); desk_put32(m.data+32,1);
@@ -4761,6 +5011,10 @@ int main(int argc,char **argv)
 #endif
     if(argc==2 && !strcmp(argv[1],"--tray-session-only")){native_session();return 0;}
     assert(argc==3); FILE *f=fopen(argv[1],"rb"); assert(f && fread(portrait,4,256*256,f)==256*256); fclose(f);
+    mouse_ballistics();
+    mouse_volatile_repaint();
+    mouse_motion_sources();
+    mouse_gate_motion();
     tracking_outline();
     display_recovery_ui();
 #ifdef DESKTOP_ADAPTER_FIXTURE
@@ -4773,6 +5027,6 @@ int main(int argc,char **argv)
     xprocwin_round6();
     wormsmouse_round6();
     wormsmouse_round7();
-    win32_tooltip_fade(); shell_window_band(); native_session(); userr7_protocol(); many_windows(); web_admission(); creation_typeahead(); protocol(); appearance_snapshots(); regional_request(); setting_changed(); syscolors_session(); hotkey_request(); high_contrast_snapshot(); ownership(); captionless_popups(); modal_page_shown(); owned_dialog_sheets(); stale_updates(); window_order(); about_closed(); help_broker(); context_help(); input_and_lease(); lease_cost_trace(); lease_route_tick_test(); lease_route_race_test(); q3vid_lease_screen_test(); hl_application_lease(); alt_tab_leaves_lease_holder(); alttab_minimises_full_screen(); q3tab_hidden_console(); resize_and_cursor(); bridge(); native_power(); links(); shell_links(); q3_personal_menu(); close_and_native_tasks(); slow_client_storm(); phantom_slow_client(); gamekeys_slow_client(); bksp_text_routing(); ghl_busy_program(); exclusive_liveness_test(); ping_receive_budget(); frames(argv[2]); q3keys_stale_alt(); scperf_cover_route_test(); scperf_receive_skip_test();
+    win32_tooltip_fade(); shell_window_band(); native_session(); userr7_protocol(); many_windows(); web_admission(); creation_typeahead(); protocol(); appearance_snapshots(); regional_request(); setting_changed(); syscolors_session(); hotkey_request(); high_contrast_snapshot(); ownership(); captionless_popups(); modal_page_shown(); owned_dialog_sheets(); stale_updates(); window_order(); about_closed(); help_broker(); context_help(); input_and_lease(); lease_cost_trace(); lease_route_tick_test(); mouse_route_settings(); lease_route_race_test(); q3vid_lease_screen_test(); hl_application_lease(); alt_tab_leaves_lease_holder(); alttab_minimises_full_screen(); q3tab_hidden_console(); resize_and_cursor(); bridge(); native_power(); links(); shell_links(); q3_personal_menu(); close_and_native_tasks(); slow_client_storm(); progress_notifications(); phantom_slow_client(); gamekeys_slow_client(); bksp_text_routing(); ghl_busy_program(); exclusive_liveness_test(); ping_receive_budget(); frames(argv[2]); q3keys_stale_alt(); scperf_cover_route_test(); scperf_receive_skip_test();
     puts("PASS desktop v3 integration (host only)"); return 0;
 }

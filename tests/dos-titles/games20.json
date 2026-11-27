@@ -2681,7 +2681,7 @@
       "audio": "both",
       "enter": [
         {
-          "wait": 60
+          "wait": 30
         },
         "x",
         {
@@ -2764,44 +2764,20 @@
         "y",
         {
           "wait": 8
-        },
-        "esc",
-        {
-          "wait": 4
-        },
-        "q",
-        {
-          "wait": 3
-        },
-        "y",
-        {
-          "wait": 8
-        },
-        "esc",
-        {
-          "wait": 4
-        },
-        "q",
-        {
-          "wait": 3
-        },
-        "y",
-        {
-          "wait": 8
         }
       ],
       "lan": null,
       "calibration": {
-        "image_sha256": "753d8c8cfe0a68c1784c9cebb281bf00062a3dc3266b52c7276984962022b74d",
+        "image_sha256": "e7c7f2c2243cee70b464065e6c33af1665f6d78b64e4ce80dee486dbf3a48264",
         "profile": "qemu-t23",
         "reviewer": "Lead",
-        "when": "2026-11-08T05:20:43Z",
-        "run_id": "f74b6279",
-        "steps_identity": "8dce6b7e1f4ead5234ad78df27ffb6a89ee1d149d539768f1e613f47990c1b38",
+        "when": "2026-11-26T16:10:02Z",
+        "run_id": "f2cc56af",
+        "steps_identity": "b03bfdc2d595e354f636b11bfef885b12b2cb3ad3f34c04d0a6e7ce2a39e5e10",
         "captures": {
-          "checkpoint.log": "ae9b6cb4f2cb3aa00ca86191994b2c5fb58d490c6a97311d83f9de2c4d95b402",
-          "checkpoint.png": "504c45ce6132cb382176403dfb7f486ff9e69d663e8af6dfef89c92cb8b3ce7f",
-          "checkpoint.ppm": "0f68e2fc04fd78c27925c93dfc5cbe789e8937dd40791b371e6365d7acd9bc53"
+          "checkpoint.log": "9f5f1b1482f05dabc26aade42eb4c0480f69497365f28512a473ba4bfe95bf0b",
+          "checkpoint.png": "8478d6fd7a956f1e002c87ecfcf82f2ad67ce210c36eb5da5bb51e017d77f35f",
+          "checkpoint.ppm": "6bb10802ba353c4b74f5f4dbd0f087b653ade16071241823f4f48d7c973d8cb3"
         },
         "single": {
           "region": [
@@ -2881,7 +2857,8 @@
         ]
       },
       "terms_reviewed": true,
-      "music": "opl"
+      "music": "opl",
+      "gameplay_note": "fx-dosreg: the first skip key must land inside the intro movie. On image 5cfff0de (run ba3e9d77) the movie ran from 9.1 to 36.4 kernel seconds after full screen and the old 60 s wait put the key 65 host seconds after full screen, the instant the movie ended (kernel/host rate 0.56): the keys then paged the Story instead of reaching the menu. 30 s puts it near the middle of the movie for rates 0.32 to 0.98. Everything after the first key is unchanged. Lead must explore and review before promotion."
     },
     {
       "id": "raptor",
@@ -3192,7 +3169,18 @@
         },
         "ret",
         {
-          "wait": 20
+          "wait_screen": {
+            "region": [
+              104,
+              100,
+              420,
+              118
+            ],
+            "sha256": "b940492f058897c5e4db455e1717337325d96581c5b978aab01ea1902aa65a91",
+            "timeout": 120,
+            "stable": 0,
+            "checkpoint": true
+          }
         }
       ],
       "play": [
@@ -3200,47 +3188,68 @@
         "ctrl"
       ],
       "quit": [
-        "esc",
+        {
+          "key": "esc",
+          "hold": 0.7
+        },
         {
           "wait": 4
         },
-        "q",
+        {
+          "key": "q",
+          "hold": 0.7
+        },
         {
           "wait": 2
         },
-        "ret",
+        {
+          "key": "ret",
+          "hold": 0.7
+        },
         {
           "wait": 4
         },
-        "y",
+        {
+          "key": "y",
+          "hold": 0.7
+        },
         {
           "wait": 10
         },
-        "q",
+        {
+          "key": "q",
+          "hold": 0.7
+        },
         {
           "wait": 3
         },
-        "ret",
+        {
+          "key": "ret",
+          "hold": 0.7
+        },
         {
           "wait": 4
         },
-        "y",
+        {
+          "key": "y",
+          "hold": 0.7
+        },
         {
           "wait": 6
         }
       ],
       "lan": null,
       "calibration": {
-        "image_sha256": "4e5fd44314f6b205663cb3d23e48569f6bb7202dc2a26ff36a4cb17a64f4b35b",
+        "image_sha256": "e7c7f2c2243cee70b464065e6c33af1665f6d78b64e4ce80dee486dbf3a48264",
         "profile": "qemu-t23",
         "reviewer": "Lead",
-        "when": "2026-11-12T10:59:06Z",
-        "run_id": "7e359001",
-        "steps_identity": "cdfd654c587a82a96dfb5c6572e1b4f69a15befca4992f7ca33e806f7efcc583",
+        "when": "2026-11-26T16:10:02Z",
+        "run_id": "18ae1cb3",
+        "steps_identity": "8dd4a250a11e43e66f06a2d6f121d2cb4a6155672adf205d8612f43a086cd917",
         "captures": {
-          "checkpoint.log": "046567b6f2e5571267352e2e6997f4efa4c83cb74f6d3ba6541159001284c391",
-          "checkpoint.png": "94b1d4ff160559d4ce4d61b037047df38ecf4046e1db4194429e9455f9583028",
-          "checkpoint.ppm": "77f745acf82a30bd8b29e945720f64851666c28a8fd0ab34c8b07fff75bf5d2b"
+          "checkpoint.log": "f2dda39b81e0b045e38066a83b34ab134e6bd19236d130ec48e2142d02828ec9",
+          "checkpoint.png": "54848c9d327e94f8277580e543e44ec0fae03ccb6d80e7bbc23acd6dbcc46067",
+          "checkpoint.ppm": "989eb35f3f8228184d0a534b100d5d8a8d556b59a55e05dd51464c1fac20cbbd"
         },
         "single": {
           "region": [
@@ -3316,7 +3325,7 @@
       },
       "terms_reviewed": true,
       "music": "opl",
-      "gameplay_note": "img28b (27a7f6b6): the unchanged recipe stopped at the skill-level menu (Moderate preselected); one more Enter confirms Moderate. Lead must verify live gameplay, audio and clean return before promotion."
+      "gameplay_note": "fx-accdos53L: wait for the unchanged complete reviewed tutorial-panel hash and retain that exact PPM. The original region includes the animated crystal; a second screenshot after a fixed delay samples a different animation phase. stable=0 retains the original one-frame exact comparison, with no mask, tolerance or failure-hash replacement. fx-dosreg: quit keys are held 0.7 s. The game cannot take IRQ 1 for up to 206 kernel ms (run b76dcfb3), longer than a 0.2 s host hold lasts in the guest, so the confirming Y reached it as make and break together (exposure 109 us) and was not sampled. Lead must compare the archived reviewed frame, explore and review the synchronized route, the held quit keys, audio and natural return before promotion."
     },
     {
       "id": "biomenace",
@@ -3578,46 +3587,24 @@
       "play": [
         "up",
         {
-          "key": "ctrl+up",
-          "hold": 2
+          "key": "ctrl",
+          "hold": 1
         },
         {
-          "wait": 3
+          "wait": 2
         },
         {
-          "key": "ctrl+up",
-          "hold": 2
+          "key": "ctrl",
+          "hold": 1
         },
         {
-          "wait": 3
-        },
-        {
-          "key": "ctrl+up",
-          "hold": 2
-        },
-        {
-          "wait": 3
-        },
-        {
-          "key": "ctrl+up",
-          "hold": 2
-        },
-        {
-          "wait": 3
-        },
-        {
-          "key": "ctrl+up",
-          "hold": 2
+          "wait": 2
         }
       ],
       "quit": [
-        "esc",
+        "f10",
         {
           "wait": 4
-        },
-        "esc",
-        {
-          "wait": 3
         },
         "y",
         {
@@ -3631,16 +3618,16 @@
       ],
       "lan": null,
       "calibration": {
-        "image_sha256": "753d8c8cfe0a68c1784c9cebb281bf00062a3dc3266b52c7276984962022b74d",
+        "image_sha256": "e7c7f2c2243cee70b464065e6c33af1665f6d78b64e4ce80dee486dbf3a48264",
         "profile": "qemu-t23",
         "reviewer": "Lead",
-        "when": "2026-11-08T05:20:43Z",
-        "run_id": "72d12b4e",
-        "steps_identity": "6e4ebdbf562a09bad2e1a1ee3ed274a737c4e2491b8619380ba9ff679f19ff4e",
+        "when": "2026-11-26T16:19:05Z",
+        "run_id": "6be0aa3f",
+        "steps_identity": "7c40ff88446b39212c4273bbbd902ab5ca617342f869523cd45843c21784b735",
         "captures": {
-          "checkpoint.log": "12ac3ffd3418b3f58e9c341b50f6cc569e42d0907fc0bd38d405ab678582b97d",
-          "checkpoint.png": "798f3b63bad3e1bc9d4e0a72ba51c906ba509a62b81e1d8fd77159f2b1fcc44f",
-          "checkpoint.ppm": "260b1e41ac8ebfa47f42a9a10f2503c5075b477670cb4efa9d814837670cf96b"
+          "checkpoint.log": "5608354b0a0f914593cd13dc007935fb3e4324dd11ee09235c1d00d81034a37b",
+          "checkpoint.png": "ffc9eb8ecf02e332cdf0e0d609b516a10f8f55f74ede10e741c032b9b7685a7d",
+          "checkpoint.ppm": "10c7f59ca67f405d22328ffc8fdda045f285cc579bca127f151998a7479a962f"
         },
         "single": {
           "region": [
@@ -3755,7 +3742,8 @@
         ]
       },
       "terms_reviewed": true,
-      "music": "opl"
+      "music": "opl",
+      "gameplay_note": "fx-accdos53L: img53L delivered ESC/ESC/Y but ended in live gameplay. Use the explicit F10 Quit to DOS command instead of ESC menu cancellation, then Y and the existing outro acknowledgements. The primary BStone CP_CheckQuick(sc_f10) calls Confirm(QuitToDosStr); confirm this route against the pinned AOG shareware edition. The confirmation/outro pacing still needs lead observation and exact visual anchors; do not promote on host evidence. Lead 2026-11-26: the forward-firing play walked into a guard that killed the agent while F10 was pressed (exploration b6506e78, lives 3 -> 2); play now fires in place so the F10 Quit to DOS confirmation is reached."
     },
     {
       "id": "terminal",

@@ -37,7 +37,7 @@ void ledger_page_activity(uint32_t phys, bool hot) __attribute__((weak));
 void pmm_init(void);
 uint32_t pmm_alloc(void);                  /* NORMAL then DMA; returns phys or 0 */
 uint32_t pmm_alloc_zone(int zone);
-uint32_t pmm_alloc_contig(uint32_t pages); /* contiguous run, NORMAL then DMA; phys or 0; free with pmm_free per page */
+CKM_EXPORT uint32_t pmm_alloc_contig(uint32_t pages); /* contiguous run, NORMAL then DMA; phys or 0; free with pmm_free per page */
 /* Permanent boot-time workspaces: NORMAL only, never consume ISA DMA RAM. */
 CKM_EXPORT uint32_t pmm_alloc_normal_run(uint32_t pages);
 /* Constrained, aligned DMA run; alignment is a power of two in pages.
@@ -55,16 +55,16 @@ static inline void mm_free(uint32_t phys, enum mm_owner owner)
     if (pmm_free_owned) pmm_free_owned(phys, owner);
     else pmm_free(phys); /* fake-PMM host fixtures */
 }
-uint32_t pmm_free_count(void);
+CKM_EXPORT uint32_t pmm_free_count(void);
 uint32_t pmm_refusals(void);           /* fx-selftest: public allocations that returned 0 */
 uint32_t pmm_zone_free(int zone);
 uint32_t pmm_zone_total(int zone);
-uint32_t pmm_total_usable(void);
+CKM_EXPORT uint32_t pmm_total_usable(void);
 bool pmm_is_reserved(uint32_t phys);       /* true for any page never usable */
 bool pmm_page_free(uint32_t pfn);
 extern uint32_t g_user_mappings;          /* user PTEs currently present */
 struct pmm_reservation { uint32_t start, end; const char *why; };
-unsigned pmm_reservations(const struct pmm_reservation **out);
+CKM_EXPORT unsigned pmm_reservations(const struct pmm_reservation **out);
 
 /* page table flags */
 #define PTE_P    0x001u
@@ -83,26 +83,31 @@ unsigned pmm_reservations(const struct pmm_reservation **out);
 /* kernel virtual memory */
 void vmm_init(void);
 uint32_t vmm_kernel_pd(void);              /* physical address */
-void *vmm_map_mmio(uint32_t phys, uint32_t bytes, bool uncached);
+CKM_EXPORT void *vmm_map_mmio(uint32_t phys, uint32_t bytes, bool uncached);
 /* Borrow firmware bytes through a supervisor read-only window. The caller
  * validates physical ownership and revokes with vmm_revoke_mmio afterward. */
 const void *vmm_map_physical_ro(uint32_t phys, uint32_t bytes);
 /* A reusable, private MMIO window; reserve once, revoke before firmware,
  * then replace only after validating device ownership and metadata. */
-void *vmm_reserve_mmio(uint32_t capacity);
-void vmm_revoke_mmio(void *mapped, uint32_t bytes);
-void *vmm_replace_mmio(void *window, uint32_t capacity, uint32_t phys, uint32_t bytes);
+CKM_EXPORT void *vmm_reserve_mmio(uint32_t capacity);
+CKM_EXPORT void vmm_revoke_mmio(void *mapped, uint32_t bytes);
+CKM_EXPORT void *vmm_replace_mmio(void *window, uint32_t capacity, uint32_t phys, uint32_t bytes);
+/* fx-xddxinteg round 4 (kernel-modules.md KM10.5): give a reserved window
+ * back (its pages are revoked first). A module that reserved windows for its
+ * load releases them in its exit; a later reservation of the same capacity
+ * reuses one. Invalid or repeated releases are ignored. */
+CKM_EXPORT void vmm_release_mmio(void *window, uint32_t capacity);
 
 /* Initial boot LFB aliases: configure MTRR before its first mapping, then
  * give console and presenter identical page attributes (WC or UC fallback). */
 void *vmm_map_framebuffer(uint32_t phys, uint32_t bytes);
 /* All console/presenter aliases must be revoked before runtime replacement. */
-void *vmm_replace_framebuffer(void *window, uint32_t capacity, uint32_t phys, uint32_t bytes);
+CKM_EXPORT void *vmm_replace_framebuffer(void *window, uint32_t capacity, uint32_t phys, uint32_t bytes);
 /* fx-animfluid round 4: a kernel-only alias of page-aligned video memory
  * inside the current framebuffer WC range, or 0 (nothing mapped) when the
  * range is not wholly write-combined. Revoke with vmm_revoke_mmio. */
-void *vmm_alias_write_combined(void *window, uint32_t capacity, uint32_t phys, uint32_t bytes);
-uint32_t vmm_kernel_pte(uint32_t va);      /* raw PTE or 0; a 4 MiB page as its 4 KiB view */
+CKM_EXPORT void *vmm_alias_write_combined(void *window, uint32_t capacity, uint32_t phys, uint32_t bytes);
+CKM_EXPORT uint32_t vmm_kernel_pte(uint32_t va);      /* raw PTE or 0; a 4 MiB page as its 4 KiB view */
 /* fx-kmod KM6: change the write permission of kernel 4 KiB direct-map
  * leaves of module-band frames, with one INVLPG per page (CR0.WP makes a
  * ring-0 write to a read-only leaf fault). Panics outside the band or on a
@@ -117,7 +122,7 @@ struct vmm_tlb { bool pse, pge; uint32_t large, large_ro, tables; };
 void vmm_tlb_state(struct vmm_tlb *out);
 /* Thread context, before publishing a device view. Refuse mixed PCD/PWT
  * aliases, including the permanent direct map. No mapping is changed. */
-bool vmm_cache_alias_ok(uint32_t physical,uint32_t bytes,uint32_t flags);
+CKM_EXPORT bool vmm_cache_alias_ok(uint32_t physical,uint32_t bytes,uint32_t flags);
 /* fx-gpuplat round 4 (core/vmm.c; docs/design/gpu-platform-complete.md
  * 13.1): memory types of RAM pages. vmm_cache_pte gives the PTE bits of a
  * type (WC: PWT once PAT index 1 is write-combining, mtrr.c; else PCD,
@@ -138,8 +143,8 @@ void vmm_vunmap(void *mapping, uint32_t count);
  * VMM_CACHE_UC, the PTE type the one every existing kernel alias of the
  * frames has (Linux's memtype rule), *applied the effective type (WC or UC).
  * NULL when refused. vmm_iounmap takes the address and bytes given/asked. */
-void *vmm_ioremap(uint32_t phys, uint32_t bytes, int mode, int *applied);
-void vmm_iounmap(void *mapping, uint32_t bytes);
+CKM_EXPORT void *vmm_ioremap(uint32_t phys, uint32_t bytes, int mode, int *applied);
+CKM_EXPORT void vmm_iounmap(void *mapping, uint32_t bytes);
 struct vmm_cache_stats { uint32_t splits, changed_pages, vmap_pages, vmap_refused, ioremap_pages, ioremap_refused; };
 void vmm_cache_state(struct vmm_cache_stats *out);
 /* Stopped, exclusively owned DMA RAM only; no user aliases. Atomic refusal,
@@ -189,7 +194,7 @@ bool as_range_ok(const struct aspace *as, uint32_t va, uint32_t len, bool write)
 
 /* kernel heap */
 void kheap_init(void);
-void *kmalloc(size_t size);
+CKM_EXPORT void *kmalloc(size_t size);
 void *kzalloc(size_t size);
 /* Keep the real symbols for allocator definitions and runtime boundary tests.
  * sizeof never evaluates size: even a side-effecting argument runs only once.

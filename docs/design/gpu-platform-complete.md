@@ -2518,6 +2518,22 @@ configuration the upstream way (14.1), unchanged.
 | Owner quarantine (D20) | host model | fx-r300's LOST path adopting it |
 | fx-nv30 PCI vocabulary | steps in 16.6 | its merge |
 
+### 16.12 fx-r300 Round 9 amendments (2026-11-26)
+
+Listed layer glue changes, pending integration with the newer layer:
+`linuxdrm_owner.step/step_ctx` carry per-device progress (the platform step
+is the compatibility fallback). The common adapter requests a render minor
+for DRIVER_RENDER drivers and keeps primary for other drivers. Queued IRQ
+thread work checks owner loss, quarantine and disable/free before dispatch.
+The R300 LOST path now calls `linuxdrm_quarantine_by_owner` (D20).
+
+The kernel AGP seam now reports x86's `cant_use_aperture=0`. Only an
+acquired bridge's reported aperture is admitted by `ldrm_agp_aperture`;
+`ldrm_ioremap` maps it through the platform's freeable ioremap (not a BAR
+owner's callback), rejecting cached requests and crossing ranges. Existing
+map records retain the platform provenance for iounmap. The family contract
+section 17 records research and the remaining full IRQ-thread service,
+USERPTR and unified DDX presentation dependencies. No upstream byte changed.
 ## 17. Amendment requests from fx-nv30 round 2 (2026-11-25; pending this lane and the lead)
 
 Renumbered 16-19 at fx-nv30 round 7 (2026-11-25), when the merge of the
@@ -2742,13 +2758,13 @@ index f4ae90ab0..7d1b9c0e3 100644
  LIB_UNITS = ("idr.c", "radix-tree.c", "xarray.c", "rbtree.c")
  GLUE = ("port.c", "device.c", "excluded.c", "mem.c", "irq.c", "firmware.c", "agp.c")
 @@ -55,6 +61,7 @@ SEAM = ("linuxdrm_*",)
- 
+
  def upstream():
      return ([DRM / n for n in CORE_UNITS] + [DRM / "ttm" / n for n in TTM_UNITS] +
 +            [DRM / n for n in TTM_HELPER_UNITS] +
              [DMABUF / n for n in FENCE_UNITS] + [LINUX / "lib" / n for n in LIB_UNITS])
- 
- 
+
+
 diff --git a/src/kernel/drivers/video/linuxdrm/device.c b/src/kernel/drivers/video/linuxdrm/device.c
 index 408b05309..e27a39f0d 100644
 --- a/src/kernel/drivers/video/linuxdrm/device.c
@@ -2800,7 +2816,7 @@ index f05278fed..2d8d160df 100644
  static inline unsigned long hweight_long(unsigned long w) { return (unsigned long)__builtin_popcountl(w); }
 @@ -1447,11 +1451,12 @@ static inline void memset_io(volatile void __iomem *d, int c, size_t n) { memset
  enum dma_data_direction { DMA_BIDIRECTIONAL = 0, DMA_TO_DEVICE = 1, DMA_FROM_DEVICE = 2, DMA_NONE = 3 };
- 
+
  /* ---- mm: VMAs, pages, shmem (doc 4.3: mappings and pages are round 3) ----
 - * Declarations the GEM core compiles against. The page and shmem services
 - * (drm_gem_object_init's shmem backing, drm_gem_get_pages) arrive with the
@@ -2833,7 +2849,7 @@ index 90310babd..0150d71f2 100644
 +++ b/src/kernel/drivers/video/linuxdrm/port.c
 @@ -567,9 +567,10 @@ void ldrm_bitmap_clear(unsigned long *map, unsigned int start, unsigned int len)
  }
- 
+
  /* ---- locks: ownership checks on the one layer thread --------------------- */
 -static void push_lock(struct spinlock *l)
 +static void push_lock(struct spinlock *l, int sleeping)
@@ -2842,7 +2858,7 @@ index 90310babd..0150d71f2 100644
 +    ldrm.lock_sleeping[ldrm.nlocks] = (unsigned char)sleeping;
      ldrm.locks[ldrm.nlocks++] = l;
  }
- 
+
 @@ -577,7 +578,10 @@ static void pop_lock(struct spinlock *l)
  {
      for (unsigned i = ldrm.nlocks; i-- > 0;) {
@@ -2858,7 +2874,7 @@ index 90310babd..0150d71f2 100644
 @@ -585,11 +589,30 @@ static void pop_lock(struct spinlock *l)
      BUG();    /* released a lock this thread does not hold */
  }
- 
+
 -void ldrm_lock_acquire(struct spinlock *l)
 +static void acquire(struct spinlock *l, int sleeping)
  {
@@ -2887,7 +2903,7 @@ index 90310babd..0150d71f2 100644
 +{
 +    acquire(l, 0);
  }
- 
+
  static void run_irq_works(void);
 @@ -612,8 +635,17 @@ bool ldrm_lock_try(struct spinlock *l)
  void ldrm_mutex_lock(struct mutex *m)
@@ -2907,7 +2923,7 @@ index 90310babd..0150d71f2 100644
 +    acquire((struct spinlock *)m, 1);
 +    return true;
  }
- 
+
  void ldrm_mutex_unlock(struct mutex *m)
 @@ -644,7 +676,7 @@ int ldrm_ww_mutex_lock(struct ww_mutex *l, struct ww_acquire_ctx *ctx)
          if (ctx && l->ctx && ctx->stamp > l->ctx->stamp) return -EDEADLK;
@@ -2921,7 +2937,7 @@ index 90310babd..0150d71f2 100644
 @@ -787,14 +819,17 @@ void ldrm_set_pid(uint32_t pid)
      t->thread_pid = p;
  }
- 
+
 +static void run_deferred(int at_wait);
 +
  /* One wait step: the owner's interrupt service; deferred work only while
@@ -2936,10 +2952,10 @@ index 90310babd..0150d71f2 100644
 -    if (!ldrm.nlocks && !ldrm.rcu_nesting) ldrm_run_deferred();
 +    if (!ldrm.rcu_nesting && only_sleeping_locks()) run_deferred(1);
  }
- 
+
  bool ldrm_wake_up_process(struct task_struct *t, unsigned int state)
 @@ -1060,7 +1095,12 @@ static struct kthread_work *take_kthread_work(void);
- 
+
  void ldrm_run_deferred(void)
  {
 -    if (ldrm.running_deferred || ldrm.nlocks || ldrm.in_irq) return;
@@ -2955,7 +2971,7 @@ index 90310babd..0150d71f2 100644
 @@ -1261,12 +1301,39 @@ void ldrm_unmap_mapping_range(struct address_space *m, loff_t begin, loff_t len,
          ldrm.platform->unmap(ldrm.platform->ctx, m, (uint64_t)begin, (uint64_t)len);
  }
- 
+
 -/* ---- refusals until the page service (round 3), files ------------------- */
 +/* ---- shmem backing files ---------------------------------------------------
 + * fx-nv30 round 4 (amendment 14 of gpu-platform-complete.md): TTM modules
@@ -2994,12 +3010,12 @@ index 90310babd..0150d71f2 100644
 +    s->file.f_mode = FMODE_READ | FMODE_WRITE;
 +    return &s->file;
  }
- 
+
  struct page *ldrm_shmem_read_mapping_page(struct address_space *m, pgoff_t i)
 @@ -1278,9 +1345,17 @@ struct page *ldrm_shmem_read_mapping_page(struct address_space *m, pgoff_t i)
  void ldrm_pagevec_release(struct pagevec *pv) { WARN_ON(pv->nr); pv->nr = 0; }
  void ldrm_put_page(struct page *p) { WARN_ON(p); }
- 
+
 -/* fput: the layer's own struct file objects (the GEM shmem file, a refused
 - * path) are never created; a file reaching here is a module bug. */
 -void ldrm_fput(struct file *f) { WARN_ON(f); }
@@ -3014,7 +3030,7 @@ index 90310babd..0150d71f2 100644
 +    s->magic = 0;
 +    ldrm_kfree(s);
 +}
- 
+
  struct file *ldrm_anon_inode_getfile(const char *name, const struct file_operations *fops, void *priv, int flags)
  {
 diff --git a/src/kernel/drivers/video/linuxdrm/port.h b/src/kernel/drivers/video/linuxdrm/port.h
@@ -3154,7 +3170,7 @@ index 372c8a520..113a97f05 100644
 +     * BAR frames stay refused (the RAM-shadow rule of D2). */
 +    uint32_t client_bars;
  };
- 
+
  /* Services a module needs (struct linuxdrm_module.services). Round 2
 @@ -370,7 +377,8 @@ int linuxdrm_map_pages(struct linuxdrm_mapping *, uint32_t first, uint32_t count
  int linuxdrm_unmap(struct linuxdrm_mapping *);
@@ -3191,7 +3207,7 @@ index e4dcc2224..fd4015f6f 100644
 @@ -126,6 +129,31 @@ int linuxdrm_map(struct linuxdrm_file *file, linuxdrm_u64 offset, linuxdrm_u64 b
      return 0;
  }
- 
+
 +/* Lead decision of 2026-11-25 (fx-gpuplat round 6 decision 5, the D2
 + * amendment; fx-nv30 amendment 15(a), implemented as fx-nv30 amendment
 + * request 19, doc section 21): a VRAM object may be mapped by its client
@@ -3358,7 +3374,7 @@ index 290197a6a..70ffa3207 100644
 +     * the NV40 RAMIN BAR) names its aperture only. */
 +    uint32_t client_bars;
  };
- 
+
  /* Services a module needs (struct linuxdrm_module.services). Round 2
 @@ -402,7 +423,8 @@ int linuxdrm_map_pages(struct linuxdrm_mapping *, uint32_t first, uint32_t count
  int linuxdrm_unmap(struct linuxdrm_mapping *);
@@ -3621,3 +3637,72 @@ units, staged since round 9), runs their `module_init` from the module's
 init (the layer's `ldrm_init_<unit>` names), and adds model slaves at 0x75
 (CH7006) and 0x38/0x39 (SiI 164 and its dual-link slave) to the module
 test's DDC bus with a DCB TV and TMDS entry.
+
+
+## 24. fx-r300 Round 10 listed layer amendments (2026-11-26)
+
+The merge retains both owner.step/step_ctx and client_bars. The IRQ platform
+adds irq_thread_queue/irq_thread_complete; linuxdrm_irq_thread is the real
+kernel worker entry under the render3d reservation. The shared IRQ chain
+holds the level line per member token until all thread actions complete;
+removal drops only its own hold. Deferred client wait steps can help drain
+that work under the same reservation (otherwise a fence waiter would block
+the worker whose interrupt completes its fence). Tests exercise real worker
+queue/completion/stale wakes and two peers through the actual registry.
+
+The process-mm service adds temporary get/put references for modules which
+capture current->mm before registering their interval notifier (Radeon;
+i915 inserts first). The memory service provides SG-to-page DMA address
+conversion for USERPTR. put_page releases a user pin when its page is a
+user-memory record; the ordinary allocated-page refusal is unchanged. No
+upstream layer byte changes. See f7-family-radeon-r300.md section 18 for
+sources, the family-specific GUP adapters and the listed Radeon error patch.
+
+
+## 25. fx-i915 Round 12 layer integration
+
+The reversible `linuxdrm_device_hold` retains files and VMAs and returns
+`-EBUSY` before open, ioctl (including GEM_CLOSE), close, mmap, VMA close
+or a mapping fault can enter the module. An outstanding kernel BO view
+refuses the hold; shrinking retains the device's resources while held.
+The owner's `linuxdrm_call` can suspend/resume it. Permanent quarantine
+supersedes the hold and preserves the layer's containment/teardown policy.
+The hold does not mask the owner's interrupts: upstream resume needs them
+before modesetting. The family suppresses them during firmware ownership.
+
+An optional pair of `linuxdrm_owner.operation_begin/operation_end` hooks
+excludes CPU console drawing around an outer thread operation, its queued
+work and RCU completions; interrupt frames do not call these hooks. i915
+uses this for hotplug, lastclose and explicit mode changes. The registered
+console provider is a retained module pointer (`display_slot`); its callers
+pin the display binding. Provider work takes the existing DRM reservation;
+a stop holding the presenter uses `w32_render3d_try_locked` and refuses
+rather than waiting for another reservation holder.
+
+The built-in system, unbound, long and high-priority queues have distinct
+identities. Flush takes the queue's enqueue sequence at entry, so work
+requeued afterwards waits for the next flush. Destroy drains chained work;
+a queue that fails to drain within the existing bound is retained. A work
+item marked `ldrm_work_after_locks` defers before callback entry. No mutex
+acquisition restarts a callback or discards a nested flush. The adapter's
+render-node selection for DRIVER_RENDER was already present in the merged
+integration; the primary path remains for other drivers.
+
+References: [Linux workqueues](https://docs.kernel.org/6.1/core-api/workqueue.html),
+[render nodes](https://docs.kernel.org/6.1/gpu/drm-uapi.html#render-nodes),
+[DRM kernel clients](https://www.kernel.org/doc/html/v6.1/gpu/drm-client.html).
+The i915 owner contract and test evidence are in section 23 of
+[f7-family-intel-gen2-gen3.md](f7-family-intel-gen2-gen3.md).
+
+### 25.1 Round 13 hold correction
+
+Taking the hold also synchronously revokes the device's installed client
+PTEs through the existing platform `unmap` callback, while retaining VMAs
+and files. The hold is visible before revocation, so neither cached-frame
+accessor may repopulate a PTE: both resolve through `linuxdrm_map_pages`.
+The mapping list is protected by the existing service reservation; interrupts
+remain excluded during hold admission and revocation. Without `unmap`, a
+device with live mappings refuses the hold with `-EOPNOTSUPP`. Release only
+reopens the fault path. This follows the CPU-PTE revocation and refault
+semantics in Linux 6.1.100 `i915_gem_object_release_mmap_gtt` and its
+[GEM documentation](https://docs.kernel.org/6.1/gpu/drm-mm.html).

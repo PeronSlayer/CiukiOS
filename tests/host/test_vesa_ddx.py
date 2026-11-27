@@ -53,10 +53,16 @@ class VesaDdxTests(unittest.TestCase):
                 applied |= {token.split('(')[0] for token in head.split('Patches applied: ')[1].split('.')[0].split()}
         documented = set()
         for name in ('xf86-video-vesa-2.3.0', 'xorg-server-headers'):
-            documented |= set(re.findall(r'^\| ([A-Z]\d) \|', (ROOT / 'third_party' / name / 'PATCHES.md').read_text(), re.M))
+            documented |= set(re.findall(r'^\| ([A-Z]\d+) \|', (ROOT / 'third_party' / name / 'PATCHES.md').read_text(), re.M))
         applied.discard('none')
         self.assertEqual(applied, documented)
-        self.assertEqual(applied, {'I1', 'V1', 'V2', 'V3', 'B1', 'B2', 'B3', 'B4', 'B5', 'B6', 'M1', 'M2'})
+        self.assertEqual(applied, {'B1', 'B2', 'B3', 'B4', 'B5', 'B6', 'D1', 'D2', 'D3', 'D4', 'D5', 'D6', 'D7', 'E1', 'E10', 'E11', 'E2',
+                          'E3', 'E4', 'E5', 'E6', 'E7', 'E8', 'E9', 'H1', 'H10', 'H11', 'H12', 'H13', 'H14', 'H15', 'H16',
+                          'H24', 'H25', 'H17', 'H18', 'H19', 'H2', 'H20', 'H22', 'H23', 'H3', 'H4', 'H5', 'H6', 'H7', 'H8', 'H9', 'I1',
+                          'I2', 'I3', 'I4', 'I5', 'I6', 'L1', 'L2', 'M1', 'M2', 'O1', 'O3', 'O4', 'O5', 'O6', 'O7', 'O8',
+                          'P1', 'Q1', 'Q10', 'Q11', 'Q12', 'Q13', 'Q14', 'Q15', 'Q16', 'Q17', 'Q18', 'Q19', 'Q2', 'Q20',
+                          'Q21', 'Q22', 'Q23', 'Q24', 'Q25', 'Q26', 'Q27', 'Q28', 'Q3', 'Q4', 'Q5', 'Q6', 'Q7', 'Q8', 'Q9',
+                          'T1', 'T2', 'T3', 'T4', 'T5', 'T6', 'T7', 'T8', 'U0', 'V1', 'V2', 'V3', 'W3', 'W4', 'W5', 'W6'})
 
     def test_driver_model(self):
         with self.folder() as temp:

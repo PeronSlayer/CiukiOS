@@ -18,6 +18,13 @@ int ciuki_proc_list(void *buffer, uint32_t bytes);
  * first record's version and size. Returns the records written, or -1 with
  * errno. */
 int ciuki_proc_list_sessions(void *buffer, uint32_t bytes);
+/* fx-b2acc: the same list with the processes that created each process
+ * (struct ciuki_proc_creator_record, 112 bytes: the session fields, then
+ * creators[0] that started it, creators[1] that started creators[0], ...,
+ * fixed when the process was created; ppid names the supervisor once the
+ * creator has ended). A kernel before fx-b2acc answers -1 with EINVAL.
+ * Returns the records written, or -1 with errno. */
+int ciuki_proc_list_creators(void *buffer, uint32_t bytes);
 /* SIGTERM or SIGKILL; authority_fd < 0 requests without the delegated
  * authority (descendants only). Returns 0 or -1 with errno. */
 int ciuki_proc_terminate(ciuki_pid_t pid, int signo, int authority_fd);

@@ -4,6 +4,7 @@
 #include <ciuki/abi.h>
 #include <w32/shims.h>
 static struct dd_device *exclusive;
+static DDRESULT dd_com_board_initialize(struct dd_device *, const DDGUID *);
 /* fx-hlplay round 5: the 16-bit layout a lease of WxH gets. The ranks are
  * those of present_abi.h ciuki_present_choose_mode, the chooser the desktop
  * runs for the lease (apps/desktop/desktop.c win32_lease): a linear
@@ -87,7 +88,7 @@ void dd_lose(struct dd_device *d) {
   d->damage_whole = 1; /* fx-scperf: the next lease's first frame is whole */
   for (struct dd_surface *s = d->surfaces; s; s = s->next)
     if (!((s->caps & DDSCAPS_SYSTEMMEMORY) &&
-          (s->caps & (DDSCAPS_OFFSCREENPLAIN | DDSCAPS_3DDEVICE)) &&
+          (s->caps & (DDSCAPS_OFFSCREENPLAIN | DDSCAPS_3DDEVICE | DDSCAPS_TEXTURE | DDSCAPS_ZBUFFER)) &&
           !(s->caps & DDSCAPS_PRIMARYSURFACE) && !s->implicit))
       s->lost = 1;
 }
@@ -119,26 +120,36 @@ void dd_sync(struct dd_device *d) {
       d->gamma_pending = dd_backend->gamma(&d->lease, &s->gamma) != 0;
   }
 }
+#define DEVICE_READY(c) do { \
+  if (((struct dd_device *)(c)->owner)->com_pending) return DDERR(228); \
+  if (((struct dd_device *)(c)->owner)->provider_busy) return DDERR_SURFACEBUSY; \
+} while (0)
 static DDRESULT API compact(DD *c) {
+  GUARD;
+  DEVICE_READY(c);
   (void)c;
   return 0;
 }
 static DDRESULT API create_surface(DD *c, const DDDESC *desc, DD **out,
                                    void *outer) {
   GUARD;
+  DEVICE_READY(c);
   return dd_create_surface(c, desc, out, outer);
 }
 static DDRESULT API create_palette(DD *c, DWORD flags, PALETTEENTRY *entries,
                                    DD **out, void *outer) {
   GUARD;
+  DEVICE_READY(c);
   return dd_create_palette(c, flags, entries, out, outer);
 }
 static DDRESULT API create_clipper(DD *c, DWORD flags, DD **out, void *outer) {
   GUARD;
+  DEVICE_READY(c);
   return dd_create_clipper(c, flags, out, outer);
 }
 static DDRESULT API duplicate(DD *c, DD *source, DD **out) {
   GUARD;
+  DEVICE_READY(c);
   (void)c;
   (void)source;
   if (out)
@@ -149,6 +160,7 @@ static DDRESULT API enum_modes(DD *c, DWORD flags, const DDDESC *filter,
                                void *context,
                                DDRESULT(API *callback)(DDDESC *, void *)) {
   GUARD;
+  DEVICE_READY(c);
   struct dd_device *d = c->owner;
   if (!callback || (flags & ~3u))
     return DDERR_INVALIDPARAMS;
@@ -211,6 +223,7 @@ static DDRESULT API enum_surfaces(DD *c, DWORD flags, const DDDESC *filter,
                                   DDRESULT(API *callback)(DD *, DDDESC *,
                                                           void *)) {
   GUARD;
+  DEVICE_READY(c);
   struct dd_device *d = c->owner;
   if (!callback || !(flags & 0x10u) || (flags & ~0x1fu))
     return DDERR_INVALIDPARAMS;
@@ -258,6 +271,7 @@ static DDRESULT API enum_surfaces(DD *c, DWORD flags, const DDDESC *filter,
 }
 static DDRESULT API get_caps(DD *c, void *hardware, void *software) {
   GUARD;
+  DEVICE_READY(c);
   if (!hardware && !software)
     return DDERR_INVALIDPARAMS;
   void *targets[2] = {hardware, software};
@@ -296,7 +310,7 @@ static DDRESULT API get_caps(DD *c, void *hardware, void *software) {
              0x00010000u | 0x00020000u;
       p[6] = 0x00000004u | 0x00000010u | 0x00000040u;
       p[15] = dd_budget;
-      p[16] = dd_budget - dd_bytes;
+      p[16] = dd_storage_available();
       const unsigned rops[] = {0x00, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77,
                                0x88, 0x99, 0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff};
       for (unsigned k = 0; k < 16; k++)
@@ -319,6 +333,7 @@ static DDRESULT API get_caps(DD *c, void *hardware, void *software) {
 }
 static DDRESULT API get_mode(DD *c, DDDESC *out) {
   GUARD;
+  DEVICE_READY(c);
   if (!out ||
       out->size != (c->generation >= 4 ? sizeof(DDDESC2) : sizeof(DDDESC)))
     return DDERR_INVALIDPARAMS;
@@ -331,6 +346,8 @@ static DDRESULT API get_mode(DD *c, DDDESC *out) {
   return 0;
 }
 static DDRESULT API get_fourcc(DD *c, DWORD *count, DWORD *codes) {
+  GUARD;
+  DEVICE_READY(c);
   (void)c;
   (void)codes;
   if (!count)
@@ -340,6 +357,7 @@ static DDRESULT API get_fourcc(DD *c, DWORD *count, DWORD *codes) {
 }
 static DDRESULT API get_gdi(DD *c, DD **out) {
   GUARD;
+  DEVICE_READY(c);
   if (!out)
     return DDERR_INVALIDPARAMS;
   *out = 0;
@@ -354,12 +372,15 @@ static DDRESULT API get_gdi(DD *c, DD **out) {
 }
 static DDRESULT API flip_gdi(DD *c) {
   GUARD;
+  DEVICE_READY(c);
   struct dd_surface *s = ((struct dd_device *)c->owner)->primary;
   if (s)
     dd_damage(s, 0); /* fx-scperf: the GDI surface, whole */
   return s ? dd_present(s, 1, 1) : DDERR_NOTFOUND;
 }
 static DDRESULT API get_frequency(DD *c, DWORD *out) {
+  GUARD;
+  DEVICE_READY(c);
   (void)c;
   if (!out)
     return DDERR_INVALIDPARAMS;
@@ -368,6 +389,7 @@ static DDRESULT API get_frequency(DD *c, DWORD *out) {
 }
 static DDRESULT API get_scanline(DD *c, DWORD *out) {
   GUARD;
+  DEVICE_READY(c);
   if (!out)
     return DDERR_INVALIDPARAMS;
   *out = (DWORD)((dd_backend->clock_ns() % DD_SLOT_NS) *
@@ -375,6 +397,8 @@ static DDRESULT API get_scanline(DD *c, DWORD *out) {
   return 0;
 }
 static DDRESULT API get_vblank(DD *c, BOOL *out) {
+  GUARD;
+  DEVICE_READY(c);
   (void)c;
   if (!out)
     return DDERR_INVALIDPARAMS;
@@ -382,12 +406,30 @@ static DDRESULT API get_vblank(DD *c, BOOL *out) {
   return 0;
 }
 static DDRESULT API initialize(DD *c, const DDGUID *guid) {
-  (void)c;
-  (void)guid;
-  return DDERR(5);
+  GUARD;
+  struct dd_device *d = c->owner;
+  if (!d->com_pending)
+    return DDERR(5);
+  if (d->handover)
+    return DDERR(600);
+  if ((uintptr_t)guid > 2)
+    return dd_com_board_initialize(d, guid);
+  struct dd_display display = {0};
+  if (!dd_backend->display || !dd_backend->display(&display) ||
+      !display.vram || display.count > DD_DISPLAY_MAX_MODES)
+    return DDERR(563);
+  d->display = display;
+  d->mode = (struct dd_mode){display.width, display.height, display.bpp};
+  d->driver = (uintptr_t)guid;
+  d->com_pending = 0;
+  dd_budget = display.vram;
+  if (dd_backend == &dd_native_backend)
+    dd_native_start();
+  return DD_OK;
 }
 static DDRESULT API restore_mode(DD *c) {
   GUARD;
+  DEVICE_READY(c);
   struct dd_device *d = c->owner;
   if (!(d->coop & DDSCL_EXCLUSIVE))
     return DDERR_NOEXCLUSIVEMODE;
@@ -401,6 +443,7 @@ static DDRESULT API restore_mode(DD *c) {
 }
 static DDRESULT API set_cooperative(DD *c, uintptr_t hwnd, DWORD flags) {
   GUARD;
+  DEVICE_READY(c);
   struct dd_device *d = c->owner;
   const DWORD allowed = DDSCL_FULLSCREEN | DDSCL_EXCLUSIVE | DDSCL_NORMAL |
                         DDSCL_ALLOWREBOOT | DDSCL_NOWINDOWCHANGES |
@@ -449,6 +492,7 @@ static DDRESULT API set_cooperative(DD *c, uintptr_t hwnd, DWORD flags) {
 static DDRESULT API set_mode(DD *c, DWORD w, DWORD h, DWORD bpp, DWORD refresh,
                              DWORD flags) {
   GUARD;
+  DEVICE_READY(c);
   struct dd_device *d = c->owner;
   if (!(d->coop & DDSCL_EXCLUSIVE))
     return DDERR_NOEXCLUSIVEMODE;
@@ -486,10 +530,13 @@ static DDRESULT API set_mode(DD *c, DWORD w, DWORD h, DWORD bpp, DWORD refresh,
   return 0;
 }
 static DDRESULT API set_mode_old(DD *c, DWORD w, DWORD h, DWORD bpp) {
+  GUARD;
+  DEVICE_READY(c);
   return set_mode(c, w, h, bpp, 0, 0);
 }
 static DDRESULT API wait_vblank(DD *c, DWORD flags, void *event) {
   GUARD;
+  DEVICE_READY(c);
   (void)c;
   if (event || (flags != 1 && flags != 4))
     return DDERR_INVALIDPARAMS;
@@ -500,17 +547,19 @@ static DDRESULT API wait_vblank(DD *c, DWORD flags, void *event) {
 static DDRESULT API available(DD *c, const DWORD *caps, DWORD *total,
                               DWORD *free_bytes) {
   GUARD;
+  DEVICE_READY(c);
   (void)c;
   if (!caps || (!total && !free_bytes))
     return DDERR_INVALIDPARAMS;
   if (total)
     *total = dd_budget;
   if (free_bytes)
-    *free_bytes = dd_budget - dd_bytes;
+    *free_bytes = dd_storage_available();
   return 0;
 }
 static DDRESULT API from_dc(DD *c, HDC dc, DD **out) {
   GUARD;
+  DEVICE_READY(c);
   if (!out)
     return DDERR_INVALIDPARAMS;
   *out = 0;
@@ -525,6 +574,7 @@ static DDRESULT API from_dc(DD *c, HDC dc, DD **out) {
 }
 static DDRESULT API restore_all(DD *c) {
   GUARD;
+  DEVICE_READY(c);
   struct dd_device *d = c->owner;
   dd_sync(d);
   for (struct dd_surface *s = d->surfaces; s; s = s->next)
@@ -539,6 +589,7 @@ static DDRESULT API restore_all(DD *c) {
 }
 static DDRESULT API test_cooperative(DD *c) {
   GUARD;
+  DEVICE_READY(c);
   struct dd_device *d = c->owner;
   dd_sync(d);
   if (d->mode_set && d->lease.active &&
@@ -551,6 +602,7 @@ static DDRESULT API test_cooperative(DD *c) {
 }
 static DDRESULT API identifier(DD *c, void *out, DWORD flags) {
   GUARD;
+  DEVICE_READY(c);
   if (!out || (flags & ~1u))
     return DDERR_INVALIDPARAMS;
   DDIDENT2 id = {0};
@@ -563,6 +615,8 @@ static DDRESULT API identifier(DD *c, void *out, DWORD flags) {
 }
 static DDRESULT API start_mode_test(DD *c, const SIZE *sizes, DWORD count,
                                     DWORD flags) {
+  GUARD;
+  DEVICE_READY(c);
   (void)c;
   (void)sizes;
   (void)count;
@@ -570,6 +624,8 @@ static DDRESULT API start_mode_test(DD *c, const SIZE *sizes, DWORD count,
   return DDERR_UNSUPPORTED;
 }
 static DDRESULT API evaluate_mode(DD *c, DWORD flags, DWORD *timeout) {
+  GUARD;
+  DEVICE_READY(c);
   (void)c;
   (void)flags;
   if (timeout)
@@ -604,8 +660,8 @@ static DDRESULT create_device(const DDGUID *guid, DD **out, void *outer,
   struct dd_device *d = dd_alloc(sizeof(*d));
   if (!d)
     return DDERR_OUTOFMEMORY;
-  if (!dd_backend->display || !dd_backend->display(&d->display) ||
-      !d->display.vram || d->display.count > DD_DISPLAY_MAX_MODES) {
+  if (ex != 2 && (!dd_backend->display || !dd_backend->display(&d->display) ||
+      !d->display.vram || d->display.count > DD_DISPLAY_MAX_MODES)) {
     dd_free(d);
     return DDERR(563);
   }
@@ -613,45 +669,171 @@ static DDRESULT create_device(const DDGUID *guid, DD **out, void *outer,
   const void *const *tables[] = {dd_device_vt[0], dd_device_vt[1],
                                  dd_device_vt[2], dd_device_vt[3]};
   dd_init(&d->base, 1, sizeof(*d), generations, tables, 4);
-  /* fx-d3dsav round 2: the Direct3D interfaces of this object (direct3d.c),
-   * answered by QueryInterface only while dd_direct3d_no_hal is set. */
+  /* Stable public Direct3D slots, independent of provider availability. */
   static const DWORD d3d_generations[] = {1, 2, 3, 7};
   for (unsigned i = 0; i < 4; i++)
-    d->base.interfaces[7 + i] = (DD){dd_direct3d_vt[i], &d->base, d3d_generations[i], 1};
+    d->base.interfaces[7 + i] = (DD){dd_bridge_root_vt[i], &d->base, d3d_generations[i], 1};
   d->mode =
       (struct dd_mode){d->display.width, d->display.height, d->display.bpp};
   d->created_ex = ex;
+  d->d3d_mask = ex == 1 ? 8u : 7u;
+  d->com_pending = ex == 2;
   d->driver = (uintptr_t)guid;
   const struct ciuki_w32_compat *compat = w32_shim_current();
   if (compat)
     d->windowed_shim = !!(compat->mask & W32_SHIM_BIT(W32_SH_DDRAW_WINDOWED));
-  dd_budget = d->display.vram;
+  if (!d->com_pending)
+    dd_budget = d->display.vram;
   d->next = dd_devices;
   dd_devices = d;
   *out = &d->base.interfaces[0];
-  if (dd_backend == &dd_native_backend)
+  if (!d->com_pending && dd_backend == &dd_native_backend)
     dd_native_start();
   return 0;
 }
-/* fx-wormsdd: once a real Direct3D request proved the process a Direct3D
- * client (direct3d.c), new DirectDraw objects are Wine's, so a program that
- * creates its surfaces before asking for Direct3D (the DirectX 7 SDK
- * framework after its device enumeration) gets them from Wine's DirectDraw.
- * Wine's DirectDraw itself calls back here when its GL provider refuses
- * WineD3D; dd_direct3d_forward answers NULL then (dd_direct3d_no_hal). */
+/* Wine main.c CF_CreateDirectDraw uses DDRAW_Create without Initialize. */
+DDRESULT dd_com_create(const DDGUID *iid, void **out, BOOL modern) {
+  GUARD;
+  DD *device;
+  DDRESULT r = create_device(0, &device, 0, 2);
+  if (r)
+    return r;
+  ((struct dd_device *)device->owner)->d3d_mask = modern ? 8u : 7u;
+  r = dd_query(device, iid, out);
+  dd_release(device);
+  return r;
+}
+/* fx-voodoo12 round 3 (docs/design/f7-family-3dfx-voodoo.md, "Direct3D: the
+ * board as a secondary adapter"): the 3dfx Voodoo Graphics / Voodoo2 add-in
+ * board is DirectDraw's non-display device, as Windows 9x lists the Voodoo
+ * DirectDraw driver of the 3dfx kits (MM3DFX.DRV, 3dfxV2.DRV) beside the
+ * primary display. DirectX 6 SDK: DirectDrawEnumerate "enumerates the primary
+ * DirectDraw display device and a non-display device (such as a 3-D
+ * accelerator that has no 2-D capabilities) if one is installed";
+ * DirectDrawEnumerateEx with dwFlags 0 "will enumerate only the primary
+ * display device and a non-display device if one is installed",
+ * DDENUM_NONDISPLAYDEVICES "will enumerate non-display devices, such as 3-D
+ * accelerators that have no 2-D capabilities"; the DDEnumCallbackEx monitor
+ * "is NULL when the enumerated DirectDraw object is for ... a nondisplay
+ * device". fx-voodoo12 round 4: the GUID, description and name are what the
+ * 3dfx kit INFs register under HKLM\hardware\DirectDrawDrivers\<GUID>
+ * ("Description", "DriverName"), the values DirectDrawEnumerate reports for
+ * a non-display driver: Voodoo Graphics kit 3.01.00 (voodoo.inf
+ * [Voodoo.AddReg], SHA-256 b56ea522...b272): {3A0CFD01-9320-11cf-ACA1-
+ * 00A02413C2E2}, "3dfx DirectX Driver", "mm3dfx"; Voodoo2 kit 3.02.02
+ * (voodoo2.inf [Voodoo2.AddReg], SHA-256 6aa9a699...3407): {472BEA00-40DF-
+ * 11D1-A9DF-006097C2EDB2}, "Voodoo2 DirectX 7 Driver", "3dfxV2". Only the
+ * present board's GUID is a driver here; the other chip's GUID is refused as
+ * Windows refuses the GUID of a driver that is not installed. Creating the
+ * device gives the program
+ * Wine's DirectDraw on WineD3D's second adapter, the board's GL (Wine 9
+ * platform patch, dlls/ddraw/main.c): the board has no 2D surface of the
+ * desktop, so the authored DirectDraw keeps no object for it. */
+const DDGUID dd_voodoo_guids[2] = {
+    {0x3a0cfd01u, 0x9320, 0x11cf, {0xac, 0xa1, 0x00, 0xa0, 0x24, 0x13, 0xc2, 0xe2}},
+    {0x472bea00u, 0x40df, 0x11d1, {0xa9, 0xdf, 0x00, 0x60, 0x97, 0xc2, 0xed, 0xb2}}};
+static unsigned board_index(DWORD device) { return device == 1 ? 0u : 1u; }
+/* 1: the present board's GUID; -1: a 3dfx kit GUID without that board (one
+ * opengl32 QUERY, answered from the kept detection); 0: another GUID. */
+static int board_guid(const DDGUID *guid) {
+  if ((uintptr_t)guid <= 2 || (!dd_equal(guid, &dd_voodoo_guids[0]) && !dd_equal(guid, &dd_voodoo_guids[1])))
+    return 0;
+  DWORD info[4];
+  return dd_gl_board(info) && dd_equal(guid, &dd_voodoo_guids[board_index(info[0])]) ? 1 : -1;
+}
+static const char *board_description(DWORD device) {
+  return device == 1 ? "3dfx DirectX Driver" : "Voodoo2 DirectX 7 Driver";
+}
+static const char *board_name(DWORD device) { return device == 1 ? "mm3dfx" : "3dfxV2"; }
+static void text_copy(char *out, const char *in, unsigned size) {
+  unsigned i = 0;
+  for (; in[i] && i + 1 < size; i++)
+    out[i] = in[i];
+  out[i] = 0;
+}
+static void widen(WCHAR *out, const char *in, unsigned size) {
+  unsigned i = 0;
+  for (; in[i] && i + 1 < size; i++)
+    out[i] = (WCHAR)(unsigned char)in[i];
+  out[i] = 0;
+}
+static void *board_create(const char *export_name) {
+  void *wine = dd_wine_proc(export_name);
+  if (wine && !__atomic_exchange_n(&dd_direct3d_proven, 1, __ATOMIC_SEQ_CST))
+    w32_diag("load", "ddraw.dll", "direct3d:board-wineddraw");
+  return wine;
+}
+/* A COM client's Initialize can select the same non-display board as
+ * DirectDrawCreateEx. Keep this object's IUnknown identity across the bind. */
+static DDRESULT dd_com_board_initialize(struct dd_device *d, const DDGUID *guid) {
+  if (board_guid(guid) != 1)
+    return DDERR(561);
+  DDRESULT(API *create)(const DDGUID *, void **, const DDGUID *, void *) =
+      board_create("DirectDrawCreateEx");
+  if (!create)
+    return DDERR(561);
+  d->handover = 1;
+  d->base.refs++;
+  void *object = 0, *wine[4] = {0};
+  DWORD depth = dd_suspend();
+  DDRESULT r = create(guid, &object, &dd_iids[3], 0);
+  if (!r && !object)
+    r = (DDRESULT)0x80004002u;
+  for (unsigned i = 0; i < 4 && !r; i++) {
+    r = ((DDRESULT(API *)(void *, const DDGUID *, void **))(*(void ***)object)[0])(
+        object, &dd_iids[i], &wine[i]);
+    if (!r && !wine[i])
+      r = (DDRESULT)0x80004002u;
+  }
+  if (object)
+    ((DWORD(API *)(void *))(*(void ***)object)[2])(object);
+  dd_resume(depth);
+  if (r) {
+    depth = dd_suspend();
+    for (unsigned i = 0; i < 4; i++)
+      if (wine[i])
+        ((DWORD(API *)(void *))(*(void ***)wine[i])[2])(wine[i]);
+    dd_resume(depth);
+  } else {
+    struct dd_device **p = &dd_devices;
+    while (*p && *p != d)
+      p = &(*p)->next;
+    if (*p)
+      *p = d->next;
+    w32_copy(d->wine, wine, sizeof(wine));
+    d->base.kind = DD_KIND_FORWARD;
+    d->com_pending = 0;
+    for (unsigned i = 0; i < 4; i++) {
+      d->base.interfaces[i].vt = dd_forward_vt[i];
+      d->base.interfaces[i].kind = DD_KIND_FORWARD;
+      d->base.interfaces[7 + i].vt = dd_forward_d3d_vt[i];
+      d->base.interfaces[7 + i].kind = DD_KIND_FORWARD;
+    }
+  }
+  d->handover = 0;
+  dd_release(&d->base.interfaces[0]);
+  return r;
+}
 DDRESULT API DirectDrawCreate(const DDGUID *guid, DD **out, void *outer) {
-  DDRESULT(API * wine)(const DDGUID *, DD **, void *) =
-      dd_direct3d_forward("DirectDrawCreate");
-  if (wine)
-    return wine(guid, out, outer);
+  int listed = board_guid(guid);
+  if (listed) {
+    DDRESULT(API * board)(const DDGUID *, DD **, void *) = listed > 0 ? board_create("DirectDrawCreate") : 0;
+    if (!board && out)
+      *out = 0;
+    return board ? board(guid, out, outer) : DDERR(561);
+  }
   return create_device(guid, out, outer, 0);
 }
 DDRESULT API DirectDrawCreateEx(const DDGUID *guid, void **out,
                                 const DDGUID *iid, void *outer) {
-  DDRESULT(API * wine)(const DDGUID *, void **, const DDGUID *, void *) =
-      dd_direct3d_forward("DirectDrawCreateEx");
-  if (wine)
-    return wine(guid, out, iid, outer);
+  int listed = board_guid(guid);
+  if (listed) {
+    DDRESULT(API * board)(const DDGUID *, void **, const DDGUID *, void *) =
+        listed > 0 ? board_create("DirectDrawCreateEx") : 0;
+    if (!board && out)
+      *out = 0;
+    return board ? board(guid, out, iid, outer) : DDERR(561);
+  }
   GUARD;
   if (!out)
     return DDERR_INVALIDPARAMS;
@@ -666,11 +848,24 @@ DDRESULT API DirectDrawCreateEx(const DDGUID *guid, void **out,
   dd_release(d);
   return r;
 }
+/* The non-display device follows the primary unless the callback stopped
+ * the enumeration; DirectDrawEnumerateEx lists it for dwFlags 0 and with
+ * DDENUM_NONDISPLAYDEVICES (4), never as an attached or detached display. */
+#define DD_ENUM_NONDISPLAY 4u
+static BOOL board_listed(DWORD flags, DWORD info[4]) {
+  return (!flags || (flags & DD_ENUM_NONDISPLAY)) && dd_gl_board(info);
+}
 DDRESULT API DirectDrawEnumerateA(dd_enum_a callback, void *context) {
   if (!callback)
     return DDERR_INVALIDPARAMS;
   char desc[] = "CiukiOS DirectDraw", name[] = "display";
-  callback(0, desc, name, context);
+  DWORD info[4];
+  if (callback(0, desc, name, context) && board_listed(0, info)) {
+    char board_desc[48], board_driver[16];
+    text_copy(board_desc, board_description(info[0]), sizeof(board_desc));
+    text_copy(board_driver, board_name(info[0]), sizeof(board_driver));
+    callback((DDGUID *)&dd_voodoo_guids[board_index(info[0])], board_desc, board_driver, context);
+  }
   return 0;
 }
 DDRESULT API DirectDrawEnumerateW(dd_enum_w callback, void *context) {
@@ -679,7 +874,13 @@ DDRESULT API DirectDrawEnumerateW(dd_enum_w callback, void *context) {
   WCHAR desc[] = {'C', 'i', 'u', 'k', 'i', 'O', 'S', ' ', 'D', 'i',
                   'r', 'e', 'c', 't', 'D', 'r', 'a', 'w', 0},
         name[] = {'d', 'i', 's', 'p', 'l', 'a', 'y', 0};
-  callback(0, desc, name, context);
+  DWORD info[4];
+  if (callback(0, desc, name, context) && board_listed(0, info)) {
+    WCHAR board_desc[48], board_driver[16];
+    widen(board_desc, board_description(info[0]), 48);
+    widen(board_driver, board_name(info[0]), 16);
+    callback((DDGUID *)&dd_voodoo_guids[board_index(info[0])], board_desc, board_driver, context);
+  }
   return 0;
 }
 DDRESULT API DirectDrawEnumerateExA(dd_enum_exa callback, void *context,
@@ -687,7 +888,13 @@ DDRESULT API DirectDrawEnumerateExA(dd_enum_exa callback, void *context,
   if (!callback || (flags & ~7u))
     return DDERR_INVALIDPARAMS;
   char desc[] = "CiukiOS DirectDraw", name[] = "display";
-  callback(0, desc, name, context, 0);
+  DWORD info[4];
+  if (callback(0, desc, name, context, 0) && board_listed(flags, info)) {
+    char board_desc[48], board_driver[16];
+    text_copy(board_desc, board_description(info[0]), sizeof(board_desc));
+    text_copy(board_driver, board_name(info[0]), sizeof(board_driver));
+    callback((DDGUID *)&dd_voodoo_guids[board_index(info[0])], board_desc, board_driver, context, 0);
+  }
   return 0;
 }
 DDRESULT API DirectDrawEnumerateExW(dd_enum_exw callback, void *context,
@@ -697,36 +904,16 @@ DDRESULT API DirectDrawEnumerateExW(dd_enum_exw callback, void *context,
   WCHAR desc[] = {'C', 'i', 'u', 'k', 'i', 'O', 'S', ' ', 'D', 'i',
                   'r', 'e', 'c', 't', 'D', 'r', 'a', 'w', 0},
         name[] = {'d', 'i', 's', 'p', 'l', 'a', 'y', 0};
-  callback(0, desc, name, context, 0);
+  DWORD info[4];
+  if (callback(0, desc, name, context, 0) && board_listed(flags, info)) {
+    WCHAR board_desc[48], board_driver[16];
+    widen(board_desc, board_description(info[0]), 48);
+    widen(board_driver, board_name(info[0]), 16);
+    callback((DDGUID *)&dd_voodoo_guids[board_index(info[0])], board_desc, board_driver, context, 0);
+  }
   return 0;
 }
 void dd_device_finalized(struct dd_device *d) {
   if (exclusive == d)
     exclusive = 0;
-}
-/* fx-wormsdd round 2 (direct3d.c; Codex review P3). The hand-over gives the
- * display back exactly as set_cooperative's DDSCL_NORMAL path, before
- * Wine's object takes the program's level and mode. When that replay fails
- * (or the hand-over is abandoned) Wine's object is released first - Wine 9
- * ddraw_destroy sets DDSCL_NORMAL and restores the display mode
- * (dlls/ddraw/ddraw.c 421-424) - and the program's level and mode are set
- * again here through the methods the program called, so the object it keeps
- * holds the state it established or reports through its methods that it
- * lost it. Called with the DirectDraw lock held. */
-void dd_device_give_back(struct dd_device *d) {
-  if ((d->mode_set || (d->coop & DDSCL_EXCLUSIVE)) && dd_backend->release)
-    dd_backend->release(d->hwnd);
-  dd_lose(d);
-  d->mode_set = 0;
-  d->coop = 0;
-  d->mode = (struct dd_mode){d->display.width, d->display.height, d->display.bpp};
-  dd_device_finalized(d);
-}
-DDRESULT dd_device_restore(struct dd_device *d, uintptr_t hwnd, DWORD coop, DWORD mode_set,
-                           struct dd_mode mode) {
-  DD *c = &d->base.interfaces[3];
-  DDRESULT r = coop ? set_cooperative(c, hwnd, coop) : 0;
-  if (!r && mode_set)
-    r = set_mode(c, mode.width, mode.height, mode.bpp, 0, 0);
-  return r;
 }

@@ -67,6 +67,8 @@ int AT_JOIN(at_create_,AT_CHIP)(struct at_context *c)
     c->midi=&c->midi_storage;
     *c->midi=(struct snd_rawmidi_substream){.rmidi=e->rmidi};
     c->midi_ops=&snd_ensoniq_midi_output;
+    c->midi_input=(struct snd_rawmidi_substream){.rmidi=e->rmidi};
+    c->midi_input_ops=&snd_ensoniq_midi_input;
     (void)snd_ensoniq_create_gameport(e,0);
     return 0;
 }

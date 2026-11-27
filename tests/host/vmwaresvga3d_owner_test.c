@@ -113,7 +113,11 @@ int registry_quiesce(int h,gen_t generation,registry_idle_proof_fn proof)
 int registry_release(int h,gen_t generation)
 { assert(!h && generation==claim3.generation && (claim3.state==RS_QUIESCING || claim3.state==RS_CLAIMED)); claim3.state=RS_RELEASED; released3++; return 0; }
 int registry_quarantine(int h,gen_t generation) { assert(!h && generation==claim3.generation); claim3.state=RS_QUARANTINED; quarantined3++; offered3=0; return 0; }
-void *vmm_reserve_mmio(uint32_t bytes) { assert(!M.locks && bytes==M.device.heap.bytes); return M.vram; }
+static unsigned window_reserves3, window_releases3;
+void vmsvga3d_module_release(void);   /* vmwaresvga3d_owner.c: VMSVGA.CKM's exit (driver.c) calls it */
+void *vmm_reserve_mmio(uint32_t bytes) { assert(!M.locks && bytes==M.device.heap.bytes); window_reserves3++; return M.vram; }
+/* fx-kmod K2 (KM10.5): VMSVGA.CKM's exit gives the 3D owner's heap window back (vmsvga3d_module_release). */
+void vmm_release_mmio(void *p,uint32_t bytes) { assert(p==M.vram && bytes && !M.locks); window_releases3++; }
 void *vmm_replace_mmio(void *p,uint32_t cap,uint32_t phys,uint32_t bytes)
 {
     assert(p && cap>=bytes && phys==claim3.start);
@@ -273,6 +277,10 @@ int main(int argc,char **argv)
         assert(!display_attempt_prepare(&storage,&declaration,&pci3,false,&retained));
         assert(!retained && !size_of(THREE_KEY));
     }
+    /* fx-kmod K2 (KM10.5): VMSVGA.CKM's exit gives the heap window and the device record back once
+     * after a settled stop; an owner whose claim is still held (quarantined) keeps both. */
+    vmsvga3d_module_release(); vmsvga3d_module_release();
+    assert(window_releases3==(released3 && window_reserves3 ? 1u : 0u));
     if (!M.engine.quarantined) assert(!page_bytes3);
     free(consumer);
     for (unsigned i=0;i<allocation_count3;i++) free(allocations3[i]);

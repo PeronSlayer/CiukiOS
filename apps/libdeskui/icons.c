@@ -504,6 +504,11 @@ unsigned du_icons_async_generation(void)
 { return __atomic_load_n(&A.generation,__ATOMIC_ACQUIRE); }
 unsigned du_icons_take_retry(void)
 { return du_mailbox_take_retry(&A.retry); }
+int du_icons_lock_free(void)
+{
+    if (pthread_mutex_trylock(&A.lock)) return 0;
+    pthread_mutex_unlock(&A.lock); return 1;
+}
 void du_icon_snapshot(struct du_icon_stats *out)
 {
     if (!out) return;

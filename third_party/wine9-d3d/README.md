@@ -968,3 +968,218 @@ Patch `f5a3ca9789b01cf367f26cc937893ca28c5ccd634a3c25a800574ff148cc1058` ->
 `d3d9.dll` `2bfa35ac0cb4c3abc8cabdd0a084a11cb8bcf5c2e77e8db7e2acbe23ee936420`
 unchanged since B6/B3; bases unchanged; recipe
 `4617ffea71bc5f13d21722213922fb999c390b73661022bdcd0d72853a95da78`).
+
+## fx-voodoo12 round 3 changes (2026-11-26): the 3dfx board as a secondary adapter
+
+Directive `docs/directives/fx-voodoo12.md` round 3 ("the board appears to
+Direct3D as a secondary adapter as Windows 9x enumerates a Voodoo add-in");
+design record `docs/design/f7-family-3dfx-voodoo.md`, "Direct3D: the board as
+a secondary adapter". Same zero-fuzz patch; eleven sections regenerated, no
+new file. Windows 9x behaviour reproduced: DirectX 6 SDK `DirectDrawEnumerate`
+"enumerates the primary DirectDraw display device and a non-display device
+(such as a 3-D accelerator that has no 2-D capabilities) if one is
+installed"; `DirectDrawEnumerateEx` with `dwFlags` 0 "only the primary display
+device and a non-display device if one is installed",
+`DDENUM_NONDISPLAYDEVICES` "non-display devices, such as 3-D accelerators that
+have no 2-D capabilities"; the `DDEnumCallbackEx` monitor is NULL for such a
+device (Microsoft Learn `nc-ddraw-lpddenumcallbackexa`); Direct3D 8 on
+Windows 98 numbers the Voodoo2 adapter 1 beside the primary adapter 0.
+
+- `wined3d/directx.c` `wined3d_init`: when opengl32's private
+  `gl_board_query` reports a Voodoo Graphics (121a:0001) or Voodoo2
+  (121a:0002) board and the flags allow 3D (`WINED3D_NO3D` and the new
+  `WINED3D_CIUKI_NO_BOARD` clear, not the Vulkan renderer), a second GL
+  adapter (ordinal `WINED3D_CIUKI_BOARD_ORDINAL`, 1) is created after the
+  primary. Without GL on the primary display the primary becomes the no3d
+  adapter beside the board's (without the board the upstream `E_FAIL` stays,
+  so the callers' `WINED3D_NO3D` retry and the authored-DirectDraw fallback
+  are unchanged). The board's GL caps may lower the process-wide offscreen
+  rendering mode (no FBO: `ORM_BACKBUFFER`); the primary keeps its mode and
+  the board's applies when a device is created on the board
+  (`adapter_gl_create_device`, `wined3d_adapter.ciuki_board_orm`).
+  `wined3d_adapter_init` accepts ordinal 1 with private identifier 2 and the
+  display's outputs (the board drives the same monitor through its
+  pass-through cable). New `wined3d_adapter_is_no3d`.
+- `wined3d/directx.c` (`wined3d_check_device_format`), `surface.c`,
+  `swapchain.c` (`swapchain_is_no3d`): the three `wined3d->flags &
+  WINED3D_NO3D` tests become per adapter (`wined3d_adapter_is_no3d`); with
+  every adapter no3d (the upstream `WINED3D_NO3D` case) the answers are the
+  same.
+- `wined3d/wined3d_main.c`, `wined3d_private.h`: `struct wined3d` holds two
+  adapters; `wined3d_adapter.ciuki_board`, `ciuki_board_orm`.
+- `wined3d/adapter_gl.c`: the board's adapter takes its capability context
+  from `gl_caps_context_board` and its pixel formats from
+  `gl_caps_format_board` (16-bit depth, no stencil, no alpha); its identity is
+  the board's (PCI 121a:0001/0002; fx-voodoo12 round 4: "3dfx DirectX
+  Driver" / "Voodoo2 DirectX 7 Driver", the DirectDraw driver descriptions the
+  3dfx kit INFs register, Voodoo Graphics kit 3.01.00 and Voodoo2 kit 3.02.02;
+  frame-buffer plus TMU 0 memory) instead of a card guessed from fxMesa's
+  strings.
+- `wined3d/context_gl.c`: the board's devices take their contexts from
+  `gl_board_context` and their formats from `gl_caps_format_board`.
+- `include/wine/wined3d.h`: `WINED3D_CIUKI_NO_BOARD` (0x8000).
+- `ddraw/main.c`, `ddraw_private.h`, `ddraw.c`: `CIUKI_VOODOO_DEVICE_GUID`
+  (round 4: the two GUIDs the 3dfx kit INFs register under
+  `HKLM\hardware\DirectDrawDrivers`, {3A0CFD01-9320-11cf-ACA1-00A02413C2E2}
+  for the Voodoo Graphics driver `mm3dfx`, {472BEA00-40DF-11D1-A9DF-
+  006097C2EDB2} for the Voodoo2 driver `3dfxV2`; the same bytes as the
+  authored DirectDraw's `dd_voodoo_guids`, which refuses the GUID of the chip
+  that is not present) names the board's adapter in `DDRAW_Create`/`ddraw_init`
+  (no board: `DDERR_INVALIDDIRECTDRAWGUID`); `DirectDrawEnumerateExA` lists the
+  board after the primary for `dwFlags` 0 and `DDENUM_NONDISPLAYDEVICES`
+  (NULL monitor) and no longer lists its adapter as an attached display;
+  `DirectDrawCreate`/`Ex` with the board's GUID never forward to the authored
+  DirectDraw; `ddraw_ciuki_authored` asks about the primary display alone
+  (`WINED3D_CIUKI_NO_BOARD`).
+
+Evidence: two identical builds (`wine9_d3d.py`, then `--output` a second
+folder), `--record`; `tests/host/win32/d3d9` recipe/integration tests; the
+native fixture's Savage acceptance (D3D7/8/9) and GL-refused fallback without
+a board; `tests/host/test_voodoo_d3d.py` (opengl32 second adapter, authored
+DirectDraw enumeration/creation, the patch's private entries and GUID).
+
+Patch `a001f74adb111837a2893ca32cab376ad35c2ef06d4736502abeb4c44e670b86` ->
+`a2529ad5c0ac717eee188416db30f471979223d659722b712fa3808214eb774c`;
+`wined3d.dll` -> `f38dd3d00e2ad3053356c1733471c3ce08805b36848c3d946bd5ec6a22633a6b`
+(size of image 2293760 -> 2297856, so the following bases move by 64 KiB),
+`ddraw.dll` -> `44cf0ac41bddecfdea99562570b5d70e2e717e6fd60203f0f466c4cea6be8999`,
+`d3d8.dll` -> `d8d5ac8dafa80e02c664a2841a259ab5e3269111a803648ff9d8484d60c3b89d`,
+`d3d9.dll` -> `f1edcc918da57bd6c255cfbde13c59ab5049f1efb7866469c318f86fc8ad4bae`
+(both rebased only); recipe
+`20dcf48bd13d33415629cc3d9c064b7d2e80e2ecf046eae5402215256ba2c9c0`.
+
+## fx-voodoo12 round 5 changes (2026-11-26): the DirectDraw driver GUID
+
+Directive `docs/directives/fx-voodoo12.md` round 5 item 2 ("make the
+ddraw-wined3d shim honour the GUID a program passes as Windows DirectDraw does:
+the primary's GUID or NULL gives the primary adapter, the 3dfx GUID gives the
+board"). Upstream `DDRAW_Create` ignores every GUID but the two `DDCREATE_`
+values (and `ddraw7_Initialize` has a FIXME for the GUID).
+
+Sources: DirectX 7 SDK, `DirectDrawCreate` and `DirectDrawCreateEx`: `lpGUID`
+"can be NULL to indicate the active display driver", or
+`DDCREATE_EMULATIONONLY` / `DDCREATE_HARDWAREONLY`; otherwise a GUID that
+`DirectDrawEnumerate(Ex)` reported; `DDERR_INVALIDDIRECTDRAWGUID` "The globally
+unique identifier (GUID) passed to the DirectDrawCreate function is not a valid
+DirectDraw driver identifier". Wine 9.0: `dlls/ddraw/main.c`
+`ddraw_enumerate_secondary_devices` lists the primary display with its adapter
+identifier's `device_identifier` for `DDENUM_ATTACHEDSECONDARYDEVICES`;
+`dlls/wined3d/directx.c:57,1774` sets that to `IID_D3DDEVICE_D3DUID`
+{aeb2cdd4-6e41-43ea-941c-8361cc760781} for every adapter.
+
+- `ddraw/main.c`: new `ddraw_ciuki_driver_adapter(wined3d, driver_guid,
+  &adapter)`: NULL and the two `DDCREATE_` values give the primary display;
+  the GUID the enumeration lists for the primary display (its identifier's
+  `device_identifier`) too; the present board's 3dfx kit GUID gives the board's
+  adapter (`DDRAW_CIUKI_BOARD_ADAPTER`) when that adapter's identity is PCI
+  121a:0001 with {3A0CFD01-...} or 121a:0002 with {472BEA00-...}; any other
+  GUID, the other chip's kit GUID (a driver that is not installed) included,
+  is `DDERR_INVALIDDIRECTDRAWGUID`, as the authored DirectDraw answers.
+  `DDRAW_Create` passes the GUID to `ddraw_init` (the round 3 `adapter_idx`
+  is gone).
+- `ddraw/ddraw.c`: `ddraw_init(..., const GUID *driver_guid)` takes its
+  adapter (or the refusal) from `ddraw_ciuki_driver_adapter` before the
+  wined3d device is created, so a refused GUID opens nothing on the board.
+- `ddraw/ddraw_private.h`: the two prototypes.
+- `ddraw/ddraw.c` `ddraw7_Initialize` (IDirectDraw4/2/1 forward to it), the
+  COM path: `CoCreateInstance(CLSID_DirectDraw)` gives an object the class
+  factory made with `DDRAW_Create(NULL)`, and the DirectX SDK ("Creating
+  DirectDraw Objects by Using CoCreateInstance") says Initialize "takes the
+  driver GUID parameter that the DirectDrawCreate function typically uses";
+  `IDirectDraw7::Initialize`: a `DirectDrawCreate` object answers
+  `DDERR_ALREADYINITIALIZED`, and "If you do not call IDirectDraw7::Initialize
+  when you use CoCreateInstance ... any method that you call afterward returns
+  DDERR_NOTINITIALIZED". Upstream ignored the GUID (FIXME). Now, before the
+  object is initialised, `ddraw_ciuki_driver_adapter` on the object's own
+  wined3d decides: a refused GUID returns its error and leaves the object
+  uninitialised; the adapter the object already has (NULL, `DDCREATE_`, the
+  primary's GUID; and every `DirectDrawCreate`/`Ex` object, which upstream
+  initialises with its own GUID) just initialises it; the present board's GUID
+  on an object of the class factory runs `ddraw_ciuki_rebind`: the device (same
+  type, ddraw_init's parameters) and the primary stateblock are created on the
+  board first, then the primary's are released, the adapter, output,
+  immediate context, stateblock state and `DDRAW_NO3D` follow; the wined3d
+  object (its flags and adapters), interfaces, references and list entry stay.
+  A failure leaves the object unchanged. Upstream Wine lets such an object be
+  used before Initialize (it never answers `DDERR_NOTINITIALIZED`; kept), so
+  the move is refused with `DDERR_GENERIC` when anything already lives on its
+  device or changed its output (`ddraw_ciuki_pristine`: cooperative level,
+  display mode, swapchain, surfaces, Direct3D device, vertex declarations,
+  windows).
+- Unchanged: `DirectDrawCreate`/`Ex` still send the board's GUIDs to Wine's
+  DirectDraw in every process and other GUIDs to the authored DirectDraw when
+  the GL provider refuses WineD3D (it refuses unknown GUIDs itself and has no
+  class factory).
+
+Evidence: two identical builds (`--output build/host/v12r5-d3d/wine9-a`,
+`-b`), `--record`, `--cached` current; `tests/host/test_voodoo_d3d.py`
+`test_4_wine_guid` (the GUID decision) and `test_5_wine_initialize` (the ddraw
+sections applied with `--fuzz=0` to the vendored files, Initialize and the move
+against a stub wined3d that counts devices and stateblocks).
+
+Patch `20f38829f4c81b7384bdf672fcb59db443aaebc622745f4d33311bfea4f38eb1` ->
+`f12f8fc9f4833286caa42f4ab929bd4dd53575b07b855b55eb955ca83a2a175b`;
+`ddraw.dll` (staged `wineddraw.dll`) `cd4c66dcb7f088e751963c93fa7c452fb840cb506a9cc5653a52701b3d001ccd` ->
+`8ea0371b7f85e1c40483089b35a25ca1b234c9775a687d301784df6d2c4b0c41`;
+`wined3d.dll`, `d3d8.dll`, `d3d9.dll` and the bases unchanged; recipe
+`2eb267c1f036bfbaceada33c81007b51b3e8e570593d62c7ce944d889dffebb5` ->
+`e597d30153e6b246b098bb79b760951db6f9cae5dd721a3cac1fb21984110f7b`.
+
+## fx-d3dquery Round 2 continuation (2026-11-27): private resource protocol
+
+`ciuki-platform.patch` adds the versioned `ciuki_ddraw_provider` export and
+its private operations table to `ddraw.c`, `ddraw_private.h` and `ddraw.spec`.
+The table matches `sdk/win32/ddraw/provider.h` byte for byte apart from the
+calling-convention macro. It opens private roots directly, creates private
+surface/palette/clipper views, borrows display snapshots without setting a
+mode/level, and uses Wine's surface Lock/Unlock path for row transfers.
+Private surfaces retain their private parent exactly as DD7 CreateSurface
+would. Borrowed roots are absent from the public global enumeration list;
+the authored owner closes them. Their teardown skips application mode/level
+restoration, and borrowed swapchains suppress mode switching and window changes.
+
+The clipper SetClipList call supplies the actual RGNDATA byte size to
+ExtCreateRegion instead of relying on Wine GDI accepting zero. CiukiOS's
+GDI length validation remains intact. Primary specifications, decisions,
+limitations and test evidence are in section 19 of
+`docs/design/direct3d-savage-qualification.md` and the worktree continuation
+report. The subsequent public-bridge continuation implements typed public D3D
+wrappers and state-block identity retention, and removes the old handover.
+All pristine upstream files and their manifest hashes remain unchanged.
+
+The private protocol is now version 3. It includes the actual lease tuple,
+surface creation generation, explicit drawable activation, color-key binding
+and an owned bound-texture getter. `device.c` supplies the internal target/depth
+rebind operation. Display transitions preserve resources/state without public
+SetCooperativeLevel/SetDisplayMode calls; borrowed teardown does not destroy
+the application window. A private surface's initial generation-specific
+reference is converted to the DD7 reference held by the resource registry.
+The D3D3 texture getter uses an owned DD7 result so its reference is released
+through the same interface counter used to acquire it.
+
+Borrowed roots intersect texture enumeration with the exact authored
+RGB/palettized single-level builder and remove unsupported mip, cube, bump
+and nonlocal-memory capabilities. Raw Wine roots keep their previous policy.
+The shared private format predicate lives only in the internal protocol.
+`resource.c` / `wined3d_private.h` and the private
+`wined3d_device_ciuki_accounting` export admit logical GPU resource
+reservations and actual padded sysmem allocations against the authored
+budget. Failed allocations return their reservations; destruction returns
+outstanding payload charges. The device callback is installed before its
+first resource. Public CPU buffers and transient download staging share
+that admission counter. These are payload/storage reservations, not a
+measurement of every driver or allocator metadata byte; DRM still admits
+physical GPU allocations. No memory limit or hardware reservation changed.
+
+The table also binds the private textures of an authored two-buffer chain
+to the existing drawable, exchanges their backing through Wine's texture
+rename operation, and presents the selected plane. Rejected presents reverse
+the exchange. Eligible public window Blts use the existing full-client GPU
+window present. Public identities, metadata and display ownership stay with
+the authored objects. Window-target teardown retains the existing upstream
+content-preservation readback, measured separately from frame costs.
+
+See design section 19.10 and the continuation report for source comparison,
+native-host admission/failure/concurrency and presentation evidence.
+`runtime_qualified` remains false; host tests and reproducible PE builds are
+separate from the lead's external sanitizer/loader and exact-image gates.

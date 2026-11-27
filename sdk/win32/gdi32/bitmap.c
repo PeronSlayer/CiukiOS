@@ -598,6 +598,10 @@ static BOOL blt_covered(struct dc *d, int x, int y, int w, int height,
   p[1] = (POINT){x + w, y + height};
   if (!gdi_transform(d, p, 2, 0))
     return 0;
+  if (d->s.layout & 1) {
+    p[0].x++; p[1].x++;
+    if (d->s.layout & 8) { LONG temp=p[0].x; p[0].x=p[1].x; p[1].x=temp; }
+  }
   int dw = p[1].x - p[0].x, dh = p[1].y - p[0].y;
   unsigned r = (rop >> 16) & 255;
   /* USER's background erases use solid PATCOPY via PatBlt. Share the
@@ -717,6 +721,10 @@ BOOL W32API StretchBlt(HDC dst, int x, int y, int w, int height, HDC source,
   POINT p[2] = {{sx, sy}, {sx + sw, sy + sh}};
   if (!gdi_transform(s, p, 2, 0))
     return 0;
+  if (s->s.layout & 1) {
+    p[0].x++; p[1].x++;
+    if (s->s.layout & 8) { LONG temp=p[0].x; p[0].x=p[1].x; p[1].x=temp; }
+  }
   struct w32_dib src = *gdi_target(s);
   struct object *b = gdi_object(s->s.bitmap, GDI_BITMAP);
   if (s->memory && b && b->u.bitmap.mono) {

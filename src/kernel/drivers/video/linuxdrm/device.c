@@ -124,6 +124,8 @@ int linuxdrm_bind(const struct linuxdrm_module *m, const struct linuxdrm_owner *
     *out = NULL;
     if (!ldrm.initialised) return -ENODEV;
     if (ldrm.bound || ldrm.binding) return -EBUSY;
+    if (!ldrm.native_devices.next) INIT_LIST_HEAD(&ldrm.native_devices);
+    if (!list_empty(&ldrm.native_devices)) return -EBUSY;
     /* Round 4: every service (the KMS object core with the module's D3
      * policy, doc 13.2); AGP and firmware only with the platform's seam for
      * them (doc 4.1). */
@@ -152,6 +154,7 @@ int linuxdrm_bind(const struct linuxdrm_module *m, const struct linuxdrm_owner *
     }
     dev = ldrm_kmalloc(sizeof(*dev), GFP_KERNEL | __GFP_ZERO);
     if (!dev) { ldrm_leave(&f); return -ENOMEM; }
+    list_add_tail(&dev->retained_ciuki, &ldrm.native_devices);
     f.device = dev;
     dev->module = m;
     dev->kms_policy = (uint32_t)policy;
@@ -180,9 +183,18 @@ int linuxdrm_bind(const struct linuxdrm_module *m, const struct linuxdrm_owner *
     }
     if (ret) {
         ldrm_devres_release_all(&dev->parent);
-        (void)ldrm_irq_unbind(dev);
+        int detached = ldrm_irq_unbind(dev);
         ldrm_agp_unbind();
         ldrm_kms_unbind(dev);
+        ldrm_synchronize_rcu();
+        if (detached || ldrm_callbacks_pending() || dev->parent.refs_ciuki > 1) {
+            dev->quarantined = 1;
+            ldrm_record("[linuxdrm] failed probe retained: callbacks, device or interrupt");
+            ldrm_leave_quiet(&f);
+            return ret;
+        }
+        ldrm_put_device(&dev->parent);
+        list_del_init(&dev->retained_ciuki);
         ldrm_kfree(dev);
         ldrm_leave(&f);
         return ret;
@@ -197,20 +209,30 @@ int linuxdrm_unbind(struct linuxdrm_device *dev)
 {
     struct ldrm_frame f;
     if (!dev || dev != ldrm.bound) return -EINVAL;
-    if (dev->files || dev->kms_client) return -EBUSY;   /* round 4: the owner's KMS client too */
+    if (dev->held || dev->files || dev->kms_client) return -EBUSY;
     int ret = ldrm_enter(&f, dev);
     if (ret) return ret;        /* quarantined: everything is retained */
     if (__builtin_setjmp(f.jmp)) return ldrm_unwound(&f);
     if (dev->module->remove) dev->module->remove(dev); else generic_remove(dev);
     ldrm_devres_release_all(&dev->parent);
-    ldrm_put_device(&dev->parent);
     ldrm_kms_unbind(dev);      /* the OBJECTS guard's funcs copies, after the objects' teardown */
     /* Round 3: what the module left behind is released with a record (an
      * interrupt handler, the AGP bridge); pages still allocated stay and
-     * are recorded (doc section 6). A refused interrupt detach is retried
-     * at the next bind. */
-    (void)ldrm_irq_unbind(dev);
+     * are recorded (doc section 6). A refused final interrupt detach keeps
+     * the device quarantined and blocks replacement until restart. */
+    int detached=ldrm_irq_unbind(dev);
     ldrm_agp_unbind();
+    ldrm_synchronize_rcu();
+    if (detached || ldrm_callbacks_pending() || dev->parent.refs_ciuki>1) {
+        /* Removal has crossed its commit point. Retain the device/module
+         * and block all future dispatch rather than freeing callback data. */
+        dev->quarantined=1;
+        ldrm_record("[linuxdrm] unbind refused: retained callbacks, device or interrupt");
+        ldrm_leave_quiet(&f);
+        return -EBUSY;
+    }
+    ldrm_put_device(&dev->parent);
+    list_del_init(&dev->retained_ciuki);
     ldrm.bound = NULL;
     ldrm_kfree(dev);
     ldrm_leave(&f);
@@ -225,6 +247,31 @@ struct drm_device *linuxdrm_drm_device(const struct linuxdrm_device *dev) { retu
 const struct linuxdrm_owner *linuxdrm_owner_of(const struct linuxdrm_device *dev) { return dev ? &dev->owner : NULL; }
 int linuxdrm_quarantined(const struct linuxdrm_device *dev) { return dev ? dev->quarantined : 0; }
 
+int linuxdrm_device_hold(struct linuxdrm_device *dev)
+{
+    if (!dev || dev != ldrm.bound) return -EINVAL;
+    unsigned long flags = ldrm_irq_save();
+    int ret = dev->owner_lost || dev->quarantined ? -EIO : dev->held || dev->views || ldrm.frame ||
+        ldrm.owner_operation || ldrm.running_deferred ? -EBUSY : 0;
+    if (!ret) {
+        dev->held = 1; /* close the fault gate before revoking installed PTEs */
+        ret = ldrm_revoke_mappings(dev);
+        if (ret) dev->held = 0;
+    }
+    ldrm_irq_restore(flags);
+    return ret;
+}
+int linuxdrm_device_release(struct linuxdrm_device *dev)
+{
+    if (!dev || dev != ldrm.bound) return -EINVAL;
+    unsigned long flags = ldrm_irq_save();
+    int ret = dev->owner_lost || dev->quarantined ? -EIO : !dev->held ? -EINVAL : 0;
+    if (!ret) dev->held = 0;
+    ldrm_irq_restore(flags);
+    return ret;
+}
+int linuxdrm_device_held(const struct linuxdrm_device *dev) { return dev && dev->held; }
+
 /* Round 6 (fx-r300 D20): linuxdrm.h. Flags only (any context). */
 int linuxdrm_quarantine_by_owner(struct linuxdrm_device *dev, const char *reason)
 {
@@ -232,6 +279,7 @@ int linuxdrm_quarantine_by_owner(struct linuxdrm_device *dev, const char *reason
     unsigned long flags = ldrm_irq_save();
     int first = !dev->owner_lost;
     dev->owner_lost = 1;
+    dev->held = 0; /* permanent containment permits the existing teardown paths */
     if (first) ldrm.stats.owner_lost++;
     ldrm_irq_restore(flags);
     if (first) ldrm_record("[linuxdrm] device taken out of service by its owner: %.40s", reason ? reason : "lost");
@@ -253,12 +301,14 @@ int linuxdrm_open(struct linuxdrm_device *dev, uint32_t pid, int render, struct 
     struct linuxdrm_file *file;
     if (!dev || !out || dev != ldrm.bound) return -EINVAL;
     *out = NULL;
+    if (dev->held) return -EBUSY;
     if (owner_lost_refusal(dev)) return -EIO;   /* round 6, D20 */
     int ret = ldrm_enter(&f, dev);
     if (ret) return ret;
     if (__builtin_setjmp(f.jmp)) return ldrm_unwound(&f);
     ldrm_set_pid(pid);
-    struct drm_minor *minor = render ? dev->drm->render : dev->drm->primary;
+    struct drm_minor *minor = render && drm_core_check_feature(dev->drm, DRIVER_RENDER)
+                            ? dev->drm->render : dev->drm->primary;
     if (!minor) { ldrm_leave(&f); return -ENODEV; }
     file = ldrm_kmalloc(sizeof(*file), GFP_KERNEL | __GFP_ZERO);
     if (!file) { ldrm_leave(&f); return -ENOMEM; }
@@ -291,6 +341,50 @@ fail:
     return ret;
 }
 
+int linuxdrm_open_display(struct linuxdrm_device *dev, uint32_t pid, struct linuxdrm_file **out)
+{
+    if (!out) return -EINVAL;
+    *out = NULL;
+    if (!dev || dev != ldrm.bound || dev->kms_policy != LINUXDRM_KMS_PROVIDER) return -EACCES;
+    if (dev->display_file) return -EBUSY;
+    struct linuxdrm_file *file = NULL;
+    int ret = linuxdrm_open(dev, pid, 0, &file);
+    if (ret) return ret;
+    /* drm_open makes the first primary file master. Never steal an
+     * existing master's display or grant a render file this capability. */
+    if (!drm_is_current_master(linuxdrm_drm_file(file))) {
+        ret = linuxdrm_close(file);
+        return ret ? ret : -EACCES;
+    }
+    dev->display_file = file;
+    *out = file;
+    return 0;
+}
+
+long linuxdrm_read(struct linuxdrm_file *file, linuxdrm_u64 address, uint32_t bytes,
+                   const struct linuxdrm_user *user)
+{
+    struct ldrm_frame f;
+    if (!file || !user || !user->write || !address || address != (unsigned long)address ||
+        !bytes || bytes > 65536u) return -EINVAL;
+    struct linuxdrm_device *dev = file->device;
+    if (dev->held) return -EBUSY;
+    if (owner_lost_refusal(dev)) return -EIO;
+    int ret = ldrm_enter(&f, dev);
+    if (ret) return ret;
+    if (__builtin_setjmp(f.jmp)) return ldrm_unwound(&f);
+    ldrm_set_pid(file->pid);
+    ldrm_set_window(user, 0, NULL, 0);
+    unsigned saved_flags = file->file.f_flags;
+    file->file.f_flags |= O_NONBLOCK;
+    loff_t pos = 0;
+    long got = file->file.f_op && file->file.f_op->read ?
+        file->file.f_op->read(&file->file, (char *)(uintptr_t)address, bytes, &pos) : -EOPNOTSUPP;
+    file->file.f_flags = saved_flags;
+    ldrm_leave(&f);
+    return got;
+}
+
 int linuxdrm_close(struct linuxdrm_file *file)
 {
     struct ldrm_frame f;
@@ -299,12 +393,14 @@ int linuxdrm_close(struct linuxdrm_file *file)
      * the release runs only after every linuxdrm_unmap (doc 13.1). */
     if (file->mappings) return -EBUSY;
     struct linuxdrm_device *dev = file->device;
+    if (dev->held) return -EBUSY;
     int ret = ldrm_enter(&f, dev);
     if (ret) return ret;
     if (__builtin_setjmp(f.jmp)) return ldrm_unwound(&f);
     ldrm_set_pid(file->pid);
     /* close(2) ignores the release's result (fs/file_table.c __fput). */
     if (file->file.f_op && file->file.f_op->release) file->file.f_op->release(&file->inode, &file->file);
+    if (dev->display_file == file) dev->display_file = NULL;
     dev->files--;
     dev->closes++;
     ldrm_kfree(file);
@@ -330,6 +426,7 @@ int linuxdrm_ioctl(struct linuxdrm_file *file, uint32_t cmd, void *argument, uin
     struct ldrm_frame f;
     if (!file) return -EINVAL;
     struct linuxdrm_device *dev = file->device;
+    if (dev->held) return -EBUSY;
     dev->reply_valid = 0;
     if (argument_bytes != _IOC_SIZE(cmd) || (argument_bytes && (!argument || !argument_address))) return -EINVAL;
     /* drm_ioctl takes the argument as unsigned long (u64_to_user_ptr). */
@@ -352,11 +449,18 @@ int linuxdrm_ioctl(struct linuxdrm_file *file, uint32_t cmd, void *argument, uin
     dev->ioctls++;
     ldrm_agp_coherence();             /* round 6, N7: no PAT, write-back pages bound in the aperture */
     long r;
-    if (cmd == DRM_IOCTL_GEM_FLINK || (cmd == DRM_IOCTL_GEM_OPEN && !dev->module->name_open)) {
+    struct drm_file *display = dev->display_file ? linuxdrm_drm_file(dev->display_file) : NULL;
+    struct drm_file *caller = linuxdrm_drm_file(file);
+    bool display_master = display && drm_is_current_master(display);
+    bool display_import = display_master && caller && caller->authenticated &&
+                          caller->master == display->master;
+    if ((cmd == DRM_IOCTL_GEM_FLINK && !(display_master && file == dev->display_file)) ||
+        (cmd == DRM_IOCTL_GEM_OPEN && !display_import && !dev->module->name_open)) {
         /* Global GEM names share buffers across files and processes: no
          * cross-process sharing (doc section 3). Nothing is copied back. */
         r = -EOPNOTSUPP;
-    } else if (cmd == DRM_IOCTL_GEM_OPEN && (r = dev->module->name_open(file, ((const struct drm_gem_open *)argument)->name))) {
+    } else if (cmd == DRM_IOCTL_GEM_OPEN && !display_import &&
+               (r = dev->module->name_open(file, ((const struct drm_gem_open *)argument)->name))) {
         /* fx-r300 round 7 (linuxdrm.h name_open): only a name the module
          * made and admits for this file; nothing is copied back. */
     } else if (ldrm_kms_ioctl_refused(dev, cmd, argument)) {
@@ -394,11 +498,25 @@ int linuxdrm_call(int (*fn)(void *), void *arg)
     return ret;
 }
 
+int linuxdrm_call_user(int (*fn)(void *), void *arg, const struct linuxdrm_user *user)
+{
+    struct ldrm_frame f;
+    if (!fn || !user) return -EINVAL;
+    int ret = ldrm_enter(&f, NULL);
+    if (ret) return ret;
+    if (__builtin_setjmp(f.jmp)) return ldrm_unwound(&f);
+    ldrm_set_window(user, 0, NULL, 0);          /* restored by ldrm_leave (the frame's saved window) */
+    ret = fn(arg);
+    ldrm_leave(&f);
+    return ret;
+}
+
 /* ---- polled progress, statistics ------------------------------------------ */
 int linuxdrm_poll(struct linuxdrm_device *dev)
 {
     struct ldrm_frame f;
     if (!dev) return -EINVAL;
+    if (dev->held) return -EBUSY;
     int ret = ldrm_enter(&f, dev);
     if (ret) return ret;
     if (__builtin_setjmp(f.jmp)) return ldrm_unwound(&f);

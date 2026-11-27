@@ -55,6 +55,7 @@ struct nv40gm {
     uint32_t nlog, jumps, calls, binds, fifo_methods, errors;
     uint32_t reads, writes;
     int lost;                  /* device gone: every read returns ~0 */
+    int stalled;               /* fault injection: PFIFO makes no progress */
     int nv3x;                  /* chipset 0x30-0x3f: NV17-class FIFO, NV04 instance memory */
     int current;               /* channel loaded in CACHE1, -1 none */
     char error[160];
@@ -86,6 +87,7 @@ struct nv40gm {
      * the context DMA objects nvkm wrote (nv40gm_gr3d_dma). */
     struct gr3d *gr3d;
     int gr3d_chid;
+    int ddx_auto3d; /* select the DDX's channel at its first 3D bind */
     /* Round 4: system memory behind PCI bus addresses (linear PCI ctxdmas
      * and the PCI GART page table): a host pointer to `bytes` contiguous
      * bytes at bus address `bus`, NULL outside the test's pages. */
@@ -116,6 +118,13 @@ struct nv40gm {
      * channel (instance addresses resolved through RAMHT). */
     uint32_t fence_dma[NV40GM_CHANNELS], fence_offset[NV40GM_CHANNELS];
     uint32_t fences, last_fence;
+    /* fx-ddxnouveau: independent per-channel graphics context registers. */
+    struct nv40gm_ddx_state {
+        uint32_t inst, r[0x500 / 4];
+        uint32_t flip_read, flip_write, flip_max, flip_head;
+        int flip_pending;
+    } ddx[NV40GM_CHANNELS][11];
+    uint32_t ddx_solids, ddx_copies, ddx_uploads, ddx_scaled, ddx_notifies;
 };
 
 static inline uint32_t nv40gm_ri32(struct nv40gm *g, uint32_t at)
@@ -528,6 +537,14 @@ static void nv40gm_m2mf(struct nv40gm *g, int chid, uint32_t mthd, uint32_t data
 {
     struct nv40gm_m2mf *m = &g->m2mf[chid];
     switch (mthd) {
+    case 0x0100: return;
+    case 0x0104: {
+        if (!m->notify) return;
+        uint8_t *n = nv40gm_ctxdma(g, m->notify, 0, 16);
+        if (!n) { nv40gm_fail(g, "M2MF NOTIFY outside its notifier", m->notify, 0); return; }
+        uint32_t w[4] = {(uint32_t)g->now_ns, (uint32_t)(g->now_ns >> 32), 0, 0};
+        memcpy(n, w, 16); return;
+    }
     case 0x0180: m->notify = nv40gm_handle_inst(g, chid, data); return;
     case 0x0184: m->in = nv40gm_handle_inst(g, chid, data); return;
     case 0x0188: m->out = nv40gm_handle_inst(g, chid, data); return;
@@ -539,21 +556,23 @@ static void nv40gm_m2mf(struct nv40gm *g, int chid, uint32_t mthd, uint32_t data
     case 0x0320: m->line_count = data; return;
     case 0x0324: m->format = data; return;
     case 0x0328: break;
-    default: return;              /* NOP 0x0100 and the rest: no effect modelled */
+    default: nv40gm_fail(g, "M2MF undefined method", mthd, data); return;
     }
-    if ((m->format & 0x707) != 0x101 || !m->in || !m->out) {
+    uint32_t in = m->format & 7, out = (m->format >> 8) & 7;
+    if ((m->format & ~0x707u) || (in != 1 && in != 2 && in != 4) ||
+        (out != 1 && out != 2 && out != 4) || !m->in || !m->out) {
         nv40gm_fail(g, "M2MF: unmodelled format or unbound buffers", m->format, 0);
         return;
     }
     for (uint32_t l = 0; l < m->line_count; l++) {
         int64_t si = (int64_t)m->offset_in + (int64_t)l * m->pitch_in, so = (int64_t)m->offset_out + (int64_t)l * m->pitch_out;
-        uint8_t *src = si < 0 ? NULL : nv40gm_ctxdma(g, m->in, (uint64_t)si, m->line_length);
-        uint8_t *dst = so < 0 ? NULL : nv40gm_ctxdma(g, m->out, (uint64_t)so, m->line_length);
-        if (m->line_length && (!src || !dst)) {
+        uint8_t *src = si < 0 ? NULL : nv40gm_ctxdma(g, m->in, (uint64_t)si, (uint64_t)m->line_length * in);
+        uint8_t *dst = so < 0 ? NULL : nv40gm_ctxdma(g, m->out, (uint64_t)so, (uint64_t)m->line_length * out);
+        if (m->line_length && (!src || !dst || in != 1 || out != 1)) {
             /* a copy spanning non-consecutive GART pages: byte by byte */
             for (uint32_t b = 0; b < m->line_length; b++) {
-                uint8_t *s1 = si < 0 ? NULL : nv40gm_ctxdma(g, m->in, (uint64_t)si + b, 1);
-                uint8_t *d1 = so < 0 ? NULL : nv40gm_ctxdma(g, m->out, (uint64_t)so + b, 1);
+                uint8_t *s1 = si < 0 ? NULL : nv40gm_ctxdma(g, m->in, (uint64_t)si + (uint64_t)b * in, 1);
+                uint8_t *d1 = so < 0 ? NULL : nv40gm_ctxdma(g, m->out, (uint64_t)so + (uint64_t)b * out, 1);
                 if (!s1 || !d1) {
                     nv40gm_fail(g, "M2MF: copy outside its DMA objects", (uint32_t)si, (uint32_t)so);
                     return;
@@ -562,7 +581,7 @@ static void nv40gm_m2mf(struct nv40gm *g, int chid, uint32_t mthd, uint32_t data
             }
             continue;
         }
-        memmove(dst, src, m->line_length);
+        if (m->line_length) memmove(dst, src, m->line_length);
     }
     g->m2mf_copies++;
     g->m2mf_bytes += (uint64_t)m->line_length * m->line_count;
@@ -574,6 +593,8 @@ static void nv40gm_m2mf(struct nv40gm *g, int chid, uint32_t mthd, uint32_t data
         }
     }
 }
+
+#include "nv30_ddx_model.h"
 
 static void nv40gm_method(struct nv40gm *g, int chid, uint32_t subc, uint32_t mthd, uint32_t data)
 {
@@ -591,6 +612,15 @@ static void nv40gm_method(struct nv40gm *g, int chid, uint32_t subc, uint32_t mt
             /* gr/nv40.c nv40_gr_object_bind: word 0 is the class */
             g->subc_class[chid][subc] = nv40gm_ri32(g, inst) & 0xffff;
             g->subc_inst[chid][subc] = inst;
+            int dg = nv40gm_ddx_group(g->subc_class[chid][subc]);
+            if (dg >= 0)
+                g->ddx[chid][dg].inst = inst;
+            uint32_t cl = g->subc_class[chid][subc];
+            if (g->ddx_auto3d && g->gr3d && g->gr3d_chid < 0 &&
+                (cl == 0x397 || cl == 0x497 || cl == 0x697 || cl == 0x4097 || cl == 0x4497)) {
+                g->gr3d_chid = chid;
+                ((struct nv40gm_gr3d_ctx *)g->gr3d->ctx)->chid = chid;
+            }
             if (!nv40gm_grctx(g, chid))
                 nv40gm_fail(g, "PGRAPH: object bound on a channel without a graphics context", (uint32_t)chid, 0);
         } else {
@@ -615,6 +645,10 @@ static void nv40gm_method(struct nv40gm *g, int chid, uint32_t subc, uint32_t mt
         m->chid = (uint32_t)chid; m->subc = subc; m->grclass = g->subc_class[chid][subc]; m->mthd = mthd; m->data = data;
     }
     uint32_t c = g->subc_class[chid][subc];
+    if (nv40gm_ddx_group(c) >= 0) {
+        nv40gm_ddx_method(g, chid, c, mthd, data);
+        return;
+    }
     if (c == 0x0039) {
         nv40gm_m2mf(g, chid, mthd, data);
         return;
@@ -645,6 +679,7 @@ static void nv40gm_method(struct nv40gm *g, int chid, uint32_t subc, uint32_t mt
  * the current channel until GET == PUT or an error. */
 static void nv40gm_run(struct nv40gm *g)
 {
+    if (g->stalled) return;
     int chid = g->current, guard = 1 << 22;
     uint32_t inst = g->regs[0x322c / 4] << 4;
     if (chid < 0 || chid >= NV40GM_CHANNELS - 1)

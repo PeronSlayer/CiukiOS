@@ -104,6 +104,7 @@ static void fresh(void)
 {
     memset(&g_boot, 0, sizeof(g_boot)); memset(msrs, 0, sizeof(msrs));
     memset(revoked_aliases, 0, sizeof(revoked_aliases)); memset(&state, 0, sizeof(state)); memset(&owned, 0, sizeof(owned)); memset(original, 0, sizeof(original)); attempted = enabled = false;
+    memset(&device, 0, sizeof(device)); memset(&device_state, 0, sizeof(device_state));
     host_cr0 = CR0_PE | CR0_PG | CR0_WP; host_cr3 = 0x1000; host_cr4 = CR4_PGE | CR4_PSE;
     host_flags = 0x202; leaf_max = 1; leaf_features = (1u << 5) | (1u << 12) | (1u << 16);
     leaf_ecx = 0; extended_max = 0x80000008; physical_bits = 36; tcg = ignored_writes = false;
@@ -120,6 +121,7 @@ static void fresh(void)
     g_boot.e820[0] = (struct ciuki_e820){.base = 0, .length = 128u << 20, .type = 1};
     g_boot.e820[1] = (struct ciuki_e820){.base = 0xE0000000, .length = 256u << 20, .type = 2};
     memset(ram, 0, sizeof(ram)); kpd_phys = 0x1000; kpd = P2V(kpd_phys); mmio_next = MMIO_REGION;
+    mmio_released_count = 0;
     for (unsigned i = 768; i < 1023; i++) kpd[i] = (0x10000u + (i - 768) * PAGE_SIZE) | PTE_P | PTE_W;
 }
 static struct mtrr_state snapshot(void)
@@ -596,8 +598,124 @@ static void pat_tests(void)
     pat_state = 0;
 }
 
+/* fx-voodoo12 round 3: Glide's pairs for a Voodoo add-in board on a CPU
+ * without PAT WC (mtrr_device_write_combining). */
+static void device_tests(void)
+{
+    const uint64_t board = 0xD8000000ull;
+    /* Voodoo2, cvg sst1InitCaching: WC 8 MiB + UC 4 KiB, SDM 12.11.8 order */
+    fresh(); leaf_features &= ~(1u << 16);
+    uint32_t cr0 = host_cr0, cr4 = host_cr4, flags = host_flags;
+    uint64_t def = msrs[MTRR_DEF], bios_base = msrs[0x200], bios_mask = msrs[0x201];
+    CHECK(mtrr_device_write_combining((uint32_t)board, 8u << 20, 4096));
+    unsigned at = 0;
+    expect_event(&at, 'I', 0, flags);
+    expect_event(&at, '0', 0, cr0 | CR0_CD);
+    expect_event(&at, 'B', 0, 0);
+    expect_event(&at, '4', 0, cr4 & ~CR4_PGE);
+    expect_event(&at, 'M', MTRR_DEF, def & ~MTRR_ENABLE);
+    expect_event(&at, 'M', 0x203, 0);
+    expect_event(&at, 'M', 0x202, board | TYPE_WC);
+    expect_event(&at, 'M', 0x203, 0xFFF800800ull);
+    expect_event(&at, 'M', 0x205, 0);
+    expect_event(&at, 'M', 0x204, board | TYPE_UC);
+    expect_event(&at, 'M', 0x205, 0xFFFFFF800ull);
+    expect_event(&at, 'M', MTRR_DEF, def);
+    expect_event(&at, 'B', 0, 0);
+    expect_event(&at, '3', 0, 0x1000);
+    expect_event(&at, '0', 0, cr0);
+    expect_event(&at, '4', 0, cr4);
+    expect_event(&at, 'i', 0, flags); CHECK(at == event_count);
+    CHECK(host_cr0 == cr0 && host_cr4 == cr4 && host_flags == flags);
+    CHECK(msrs[0x200] == bios_base && msrs[0x201] == bios_mask && msrs[0x259] == 0 && msr_writes == 8);
+    CHECK(strstr(log_line, "[mm] mtrr device wc base=d8000000 size=8388608 uc=4096 result=ok programmed=2 reused=0"));
+    unsigned writes = msr_writes, reads = msr_reads;
+    CHECK(mtrr_device_write_combining((uint32_t)board, 8u << 20, 4096) && msr_writes == writes && msr_reads == reads);
+    CHECK(!mtrr_device_write_combining(0xD9000000u, 16u << 20, 0) && msr_writes == writes);      /* one device */
+    /* Voodoo Graphics, sst1InitCachingOn: one WC pair over 16 MiB */
+    fresh(); leaf_features &= ~(1u << 16);
+    CHECK(mtrr_device_write_combining((uint32_t)board, 16u << 20, 0) && msr_writes == 5);
+    CHECK(msrs[0x202] == (board | TYPE_WC) && msrs[0x203] == 0xFFF000800ull && !(msrs[0x205] & MTRR_VALID));
+    /* an exact pair already there is reused (pciFindMTRRMatch) */
+    fresh(); bios_range(4, board, 16u << 20, TYPE_WC);
+    CHECK(mtrr_device_write_combining((uint32_t)board, 16u << 20, 0) && !msr_writes && strstr(log_line, "programmed=0 reused=1"));
+    fresh(); bios_range(4, board, 8u << 20, TYPE_WC);
+    CHECK(mtrr_device_write_combining((uint32_t)board, 8u << 20, 4096) && strstr(log_line, "programmed=1 reused=1"));
+    CHECK(msrs[0x202] == (board | TYPE_UC) && msrs[0x203] == 0xFFFFFF800ull && msrs[0x208] == (board | TYPE_WC));
+    /* refusals, nothing written */
+    for (unsigned n = 0; n < 8; n++) {
+        fresh(); leaf_features &= ~(1u << 16);
+        const char *reason;
+        uint32_t base = (uint32_t)board, wc = 8u << 20, uc = 4096;
+        switch (n) {
+        case 0: bios_range(4, 0xC0000000, 1u << 30, TYPE_UC); reason = "range-in-use"; break;   /* BIOS UC over the hole */
+        case 1: bios_range(4, board, 8u << 20, TYPE_WB); reason = "range-in-use"; break;
+        case 2: g_boot.e820[0] = (struct ciuki_e820){.base = board + (1u << 20), .length = 1u << 20, .type = 1};
+                reason = "unsafe-range"; break;
+        case 3: for (unsigned i = 1; i < 7; i++) bios_range(i, (uint64_t)(i + 1) << 32, 1u << 20, TYPE_WB);
+                reason = "no-free-range"; break;                       /* both or none, as Glide */
+        case 4: leaf_features &= ~(1u << 12); reason = "no-mtrr"; break;
+        case 5: msrs[MTRR_CAP] &= ~MTRR_CAP_WC; reason = "no-wc"; break;
+        case 6: host_cr0 |= CR0_CD; reason = "caches-disabled"; break;
+        default: base = 0xD8100000u; reason = "invalid-range"; break;
+        }
+        CHECK(!mtrr_device_write_combining(base, wc, uc) && !msr_writes && strstr(log_line, reason));
+        CHECK(host_flags == 0x202);
+        if (n == 7) CHECK(!device.tried && !cpuid_reads);     /* a bad request leaves the device untried */
+    }
+    /* one free pair still serves a Voodoo Graphics */
+    fresh(); leaf_features &= ~(1u << 16);
+    for (unsigned i = 1; i < 7; i++) bios_range(i, (uint64_t)(i + 1) << 32, 1u << 20, TYPE_WB);
+    CHECK(mtrr_device_write_combining((uint32_t)board, 16u << 20, 0) && msrs[0x20E] == (board | TYPE_WC));
+    /* beside the framebuffer's pairs: other free slots, and the frame's
+     * later extension leaves the device pairs alone */
+    fresh(); leaf_features &= ~(1u << 16);
+    CHECK(mtrr_framebuffer_enable(g_boot.fb_phys, 3u << 20) && owned.range[0].slot == 1);
+    CHECK(mtrr_device_write_combining((uint32_t)board, 8u << 20, 4096));
+    CHECK(msrs[0x204] == (board | TYPE_WC) && msrs[0x206] == (board | TYPE_UC));
+    uint64_t pairs[4] = {msrs[0x204], msrs[0x205], msrs[0x206], msrs[0x207]};
+    CHECK(mtrr_framebuffer_extend(g_boot.fb_phys, 6u << 20));
+    CHECK(msrs[0x204] == pairs[0] && msrs[0x205] == pairs[1] && msrs[0x206] == pairs[2] && msrs[0x207] == pairs[3]);
+    CHECK(owned.count == 1 && owned.range[0].slot == 1 && owned.covered >= (6u << 20));
+}
+
+/* fx-xddxinteg round 4 (kernel-modules.md KM10.5): a loadable module gives
+ * the windows of its load back (CIRRUS.CKM's exit); a reload reuses them, so
+ * load/unload cycles do not grow the MMIO region. */
+static void window_release_tests(void)
+{
+    fresh();
+    void *a = vmm_reserve_mmio(4u << 20), *b = vmm_reserve_mmio(0x1000), *c = vmm_reserve_mmio(0x10000);
+    uint32_t next = mmio_next;
+    CHECK(a && b && c && next == MMIO_REGION + (4u << 20) + 0x1000 + 0x10000 + 3 * PAGE_SIZE);
+    CHECK(vmm_replace_mmio(b, 0x1000, 0xE1000000, 0x1000) == b && vmm_kernel_pte((uint32_t)(uintptr_t)b));
+    vmm_release_mmio(b, 0x1000);
+    CHECK(!vmm_kernel_pte((uint32_t)(uintptr_t)b) && mmio_released_count == 1 && mmio_next == next);
+    vmm_release_mmio(b, 0x1000);                                   /* twice: ignored */
+    CHECK(mmio_released_count == 1);
+    vmm_release_mmio(c, 0x10000);                                  /* the top window returns to the bump pointer */
+    CHECK(mmio_next == (uint32_t)(uintptr_t)c && mmio_released_count == 1);
+    CHECK(vmm_reserve_mmio(0x1000) == b && !mmio_released_count);   /* same span: reused */
+    CHECK(vmm_reserve_mmio(0x10000) == c && mmio_next == next);
+    vmm_release_mmio(0, 0x1000); vmm_release_mmio((char *)a + 1, 4u << 20);
+    vmm_release_mmio((void *)(uintptr_t)(MMIO_REGION - PAGE_SIZE), PAGE_SIZE);
+    vmm_release_mmio((void *)(uintptr_t)next, PAGE_SIZE);          /* never reserved */
+    vmm_release_mmio(a, 0);
+    CHECK(!mmio_released_count && mmio_next == next);
+    /* Thirty-two unload/reload cycles of a three-window module: the region does not grow. */
+    vmm_release_mmio(a, 4u << 20); vmm_release_mmio(b, 0x1000); vmm_release_mmio(c, 0x10000);
+    uint32_t settled = mmio_next;
+    for (unsigned i = 0; i < 32; i++) {
+        void *x = vmm_reserve_mmio(4u << 20), *y = vmm_reserve_mmio(0x1000), *z = vmm_reserve_mmio(0x10000);
+        CHECK(x && y && z && mmio_next <= next);
+        vmm_release_mmio(x, 4u << 20); vmm_release_mmio(y, 0x1000); vmm_release_mmio(z, 0x10000);
+    }
+    CHECK(mmio_next == settled && mmio_next <= next);
+}
+
 int main(void)
 {
+    window_release_tests();
     pat_tests();
     arithmetic_tests();
     for (unsigned g = 0; g < 2; g++) for (unsigned i = 0; i < 2; i++) for (unsigned s = 0; s < 2; s++)
@@ -605,6 +723,7 @@ int main(void)
     gating_tests(); mapping_tests(); runtime_mapping_tests(); firmware_mapping_tests(); uniform_tests();
     odd_aperture_tests();
     offscreen_extend_tests();
+    device_tests();
     printf("MTRR host tests: %s (%u checks, %u failures)\n", failures ? "FAIL" : "PASS", checks, failures);
     return failures ? 1 : 0;
 }

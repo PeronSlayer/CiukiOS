@@ -115,6 +115,9 @@ def check_link_records(link):
 
 def check_link_switch_records():
     bk = load('bk_records', ROOT / 'scripts/build_kernel.py')
+    # Owner decision 2026-11-25: lift only when X.Org nouveau DDX
+    # accelerated 2D lands alongside NV30/NV40/G7x 3D, not on field evidence.
+    assert bk.NOUVEAU61_LINK is True, 'accelerated nouveau DDX is integrated in NVIDIA.CKM'
     problems = check_link_records(bk.NOUVEAU61_LINK)
     assert not problems, problems
     # the switch flipped without its About rows: each row is reported (the
@@ -198,6 +201,32 @@ def kernel_object():
           f'the layer library, exports {st["exported"]}, imports {len(kernel_names)} listed kernel names, '
           f'text/data/bss {st["sizes"]}, large statics {st["large"]}, no FPU/SIMD; NOUVEAU61_LINK={bk.NOUVEAU61_LINK} '
           f'PASS', flush=True)
+    nvidia_family_object(out, lib, symbols, st['staged'])
+
+
+def nvidia_family_object(out, lib, symbols, staged):
+    """Production NVIDIA.CKM, including both DRM generations and the DDX.
+
+    This is a host link/loader gate; it builds neither VMM nor an image.
+    The common linker checks duplicate globals before localization, imports,
+    relocations, per-module sizes, FPU/SIMD and the kernel module band.
+    """
+    bk=load('bk_nvidia_family',ROOT/'scripts/build_kernel.py')
+    recipe=load('nv33_family_recipe',PORT.parent/'mesa/build.py')
+    folder=out/'nvidia-family'; folder.mkdir(parents=True,exist_ok=True)
+    objects=[]
+    for source in recipe.sources():
+        obj=folder/('nv33_'+source.stem+'.o'); objects.append(obj)
+        subprocess.run(['clang',*bk.CFLAGS,*recipe.flags(source),*recipe.includes(),'-c',source,'-o',obj],check=True)
+    nv33=recipe.combine(lambda cmd:subprocess.run(cmd,check=True),objects,folder/'nouveau33.o')
+    spec=next(m for m in bk.MODULES if m['name']=='NVIDIA.CKM')
+    ident={'id':'host-gate','hex':'00000000','version':'host','full':'host',
+           'epoch':0,'number':0,'dirty':0}
+    result=bk.build_modules(folder,folder/'obj',ident,modules=[spec],
+        prebuilt={'nouveau_drm':nv33,'nouveau61':staged},linuxdrm=(lib,symbols))
+    print('NVIDIA.CKM production family: both DRM generations + complete DDX, '
+          'one imported server/layer, canonical linker/metadata/band/no-FPU gates PASS',flush=True)
+    return result
 
 
 # Round 9 (design 21.5): the references of the display units (build.py
@@ -309,21 +338,21 @@ def link_flags(common):
     return out
 
 
-def host_build(san, out):
-    """-m32 (the kernel's ILP32 layout, 32-bit user addresses): the layer,
+def host_build(san, out, ddx=False, ddx_lp64=False):
+    """Canonical -m32 (ILP32) or explicit supplemental DDX LP64 model: the layer,
     the whole module plus the test's Linux-side helpers (one combine_module
     object exporting nv61_* and nv30t_*), and the host test."""
     recipe = load('nv61_recipe', PORT / 'build.py')
     layer = load('linuxdrm_recipe', LAYER / 'build.py')
     combine = load('linuxdrm_combine', ROOT / 'scripts/linuxdrm_combine.py')
     out.mkdir(parents=True, exist_ok=True)
-    common = ['-m32', '-O1', '-g', '-fsanitize=' + san, '-fno-sanitize-recover=undefined', '-fno-omit-frame-pointer']
+    common = ['-m64' if ddx_lp64 else '-m32', '-O1', '-g', '-fsanitize=' + san, '-fno-sanitize-recover=undefined', '-fno-omit-frame-pointer']
     if 'address' in san:
         # ld -r + objcopy (the namespace link) drop ASan's section-based
         # global registration (test_linuxdrm.py host_build).
         common += ['-mllvm', '-asan-globals-live-support=0']
     linux_side = ['-ffreestanding', '-Wall', '-Werror', '-Wno-unused-parameter']
-    linker = ('ld.lld', '-m', 'elf_i386')
+    linker = ('ld.lld', '-m', 'elf_x86_64' if ddx_lp64 else 'elf_i386')
     lobjs = [out / ('layer_' + layer.unit_name(c) + '.o') for c in layer.sources()]
     compile_all([['clang', *common, *linux_side, *layer.flags(c), *upstream_san(c), *layer.includes(),
                   '-c', str(c), '-o', str(o)] for c, o in zip(layer.sources(), lobjs)])
@@ -368,6 +397,21 @@ def host_build(san, out):
     subprocess.run(['clang', *common, *lfs, '-std=gnu11', '-D_GNU_SOURCE', '-Wall', '-Wextra', '-Werror',
                     *personality_inc, '-c', str(ROOT / 'sdk/gallium/libdrm.c'), '-o', str(obj)], check=True)
     user.append(obj)
+    if ddx:
+        ddx_recipe=load('nouveau_ddx_recipe',ROOT/'src/kernel/drivers/video/nv2d/ddx/build.py')
+        ddx_objects=[]
+        for i,source in enumerate([*ddx_recipe.sources(), ROOT/'tests/host/nv30_ddx_client.c']):
+            obj=out/f'ddx_{i}.o';ddx_objects.append(obj)
+            subprocess.run(['clang',*common,'-ffp-contract=off',*lfs,
+                            '-fno-sanitize=function,shift,pointer-overflow,nonnull-attribute',
+                            *ddx_recipe.flags(32768),*ddx_recipe.includes(False),
+                            '-I',str(PORT),'-I',str(LAYER),'-I',str(ROOT/'tests/host'),
+                            '-c',str(source),'-o',str(obj)],check=True)
+        # Link every definition before localization, then keep only the
+        # native port interface. Its libdrm stays private beside Gallium's.
+        obj=out/'nouveau_ddx.o'
+        ddx_recipe.XDDX['combine'](lambda cmd:subprocess.run(cmd,check=True),ddx_objects,obj,'nouveau_ddx_*',linker=linker)
+        user.append(obj)
     obj = out / 'nv30_libdrm_client.o'
     subprocess.run(['clang', *common, *lfs, '-std=gnu11', '-D_GNU_SOURCE', '-Wall', '-Wextra', '-Werror',
                     *personality_inc, '-I', str(gallium.LIBDRM_NV / 'nouveau'), '-I', str(gallium.LIBDRM_NV / 'include/drm'),
@@ -375,7 +419,7 @@ def host_build(san, out):
                     '-o', str(obj)], check=True)
     user.append(obj)
     test = out / 'nv30_port_test.o'
-    subprocess.run(['clang', *common, '-std=gnu11', '-D__user=', '-Wall', '-Wextra', '-Werror', '-I', str(PORT),
+    subprocess.run(['clang', *common, *(['-DNV30_DDX_LP64_MODEL'] if ddx_lp64 else []), '-std=gnu11', '-D__user=', '-Wall', '-Wextra', '-Werror', '-I', str(PORT),
                     '-I', str(LAYER), '-I', str(ROOT / 'tests/host'),
                     '-I', str(ROOT / 'third_party/libdrm-2.4.110/include/drm'),
                     '-I', str(ROOT / 'third_party/libdrm-headers'),
@@ -383,6 +427,8 @@ def host_build(san, out):
     binary = out / 'nv30_port_test'
     subprocess.run(['clang', *link_flags(common), str(test), *map(str, user), str(module), str(lib), '-lm',
                     '-pthread', '-o', str(binary)], check=True)
+    # LP64 DDX mode exercises the real GPU model without claiming ILP32 ABI
+    # evidence. The canonical personality, Mesa and H1 gates remain i386.
     # what module_mutants needs to relink the module with one glue unit changed
     link = dict(recipe=recipe, combine=combine, common=common, linux_side=linux_side, linker=linker, units=units,
                 objs=objs, lib=lib, symbols=symbols, test=test, user=user)
@@ -636,16 +682,26 @@ def main():
     verifier_mutants(san, out)
     if not ubsan and '--no-kernel' not in sys.argv:
         kernel_object()
-    binary, link = host_build(san, out)
-    subprocess.run([str(binary)], check=True, cwd=ROOT, env=ENV)
+    ddx_lp64='--ddx-lp64' in sys.argv
+    ddx=ddx_lp64 or '--ddx' in sys.argv or '--ddx-compile-only' in sys.argv
+    if ddx_lp64: out=ROOT/'build/host/nv30-ddx-lp64'
+    binary, link = host_build(san, out, ddx=ddx, ddx_lp64=ddx_lp64)
+    if '--ddx-compile-only' in sys.argv:
+        print('whole Nouveau DDX i386 model executable compiled and linked (not executed)',flush=True)
+        return
+    env=dict(ENV, NV30_DDX_MODEL='1') if ddx else ENV
+    subprocess.run([str(binary)], check=True, cwd=ROOT, env=env)
     # Round 6: the GeForce 7 / NV44A models in a second process, i.e. a
     # second boot: the layer's per-boot record budget (linuxdrm port.h
     # LDRM_RECORDS, 512) is the production rate limit and is not reset.
-    subprocess.run([str(binary)], check=True, cwd=ROOT, env=dict(ENV, NV30_CHIP_SET='g7x'))
-    if '--no-mutants' not in sys.argv:
+    subprocess.run([str(binary)], check=True, cwd=ROOT, env=dict(env, NV30_CHIP_SET='g7x'))
+    if ddx:
+        subprocess.run([str(binary)], check=True, cwd=ROOT, env=dict(env,NV30_DDX_FAULT='1'),timeout=90)
+    if not ddx and '--no-mutants' not in sys.argv:
         module_mutants(link, out)
     if '--mesa' in sys.argv and not ubsan:
         mesa_tier(link, out)
 
 
-main()
+if __name__ == '__main__':
+    main()

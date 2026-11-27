@@ -10,6 +10,9 @@ import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[3]
+
+import runpy
+CONTROL_INCLUDES = runpy.run_path(str(ROOT / "tests/host/control_host.py"))["INCLUDES"]
 LIBREG = ["sdk/libreg/registry.c", "sdk/libreg/storage.c", "sdk/libreg/hardware.c", "sdk/libreg/transport.c"]
 
 
@@ -58,7 +61,7 @@ class SettingsSaveTests(unittest.TestCase):
                    "apps/desktop/wallpaper.c", "apps/desktop/image.c", "apps/control/fonts.c",
                    "sdk/libfont/font.c", "apps/libdeskui/text_ttf.c", *LIBREG, *desktop.TOOLKIT]
         ft = module("settings_save_freetype", ROOT / "sdk/freetype/build.py")
-        out = self.harness("theme-apply", sources, extra=ft.includes(), libraries=[str(ft.host())])
+        out = self.harness("theme-apply", sources, extra=[*CONTROL_INCLUDES, *ft.includes()], libraries=[str(ft.host())])
         self.assertIn("fx-settings-save theme Apply:", out)
 
     def test_static_class_audit(self):

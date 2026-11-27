@@ -1765,6 +1765,7 @@ __attribute__((noinline)) static void test_launch_timing(void)
 #include "dosmode_session_test.h"
 #include "dos_placement_test.h"
 #include "hang_close_test.h"
+#include "fx_endsession_test.h"   /* fx-endsession */
 static pthread_mutex_t wallpaper_test_lock=PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t wallpaper_test_changed=PTHREAD_COND_INITIALIZER;
 static int wallpaper_test_entered, wallpaper_test_release;
@@ -2703,6 +2704,8 @@ int main(int argc,char **argv)
     setvbuf(stdout,NULL,_IONBF,0);
     ciuki_intl_set_language("en");
     if (argc==2 && !strcmp(argv[1],"--power-capacity")) { test_power_capacity(); return 0; }
+    /* fx-endsession: the end-of-session state machine alone (G3, the T23 rounds and fx-endsession). */
+    if (argc==2 && !strcmp(argv[1],"--end-session")) { test_end_session(); test_t23_hang_close(); test_fx_endsession(); return 0; }
     if (argc==2 && !strcmp(argv[1],"--program-icons")) { test_program_sidecar_icons(); return 0; }
 #ifdef DESK_MAILBOX_TEST
     if (argc==3 && !strcmp(argv[1],"--mailbox-latency")) { test_mailbox_latency(argv[2]); return 0; }
@@ -2825,9 +2828,10 @@ int main(int argc,char **argv)
     assert(!d.menu_open && d.focus==0);
     struct ciuki_input_event e={.type=CIUKI_INPUT_BUTTON,.code=1,.value=1};
     d.mouse_x=70; d.mouse_y=60; desk_input(&d,&e); assert(d.drag==0);   /* G4: x 40 would be the caption icon, whose click opens the window menu */
-    e.type=CIUKI_INPUT_MOTION; e.code=0; e.value=60; e.value2=60; desk_input(&d,&e);
+    /* The gate geometry below specifies pixels, not accelerated mouse counts. */
+    e.type=CIUKI_INPUT_MOTION; e.source=DESK_ACCESS_SOURCE; e.code=0; e.value=60; e.value2=60; desk_input(&d,&e);
     assert(d.shell_stage==4 && d.clients[0].frame.x==80 && d.clients[0].frame.y==DESK_TOPBAR+20+60);
-    e.type=CIUKI_INPUT_BUTTON; e.code=1; e.value=e.value2=0; desk_input(&d,&e);
+    e.type=CIUKI_INPUT_BUTTON; e.source=0; e.code=1; e.value=e.value2=0; desk_input(&d,&e);
     struct desk_box close=desk_close_box(&d.clients[0]);
     d.mouse_x=close.x+4; d.mouse_y=close.y+4; e.value=1; desk_input(&d,&e);
     assert(d.shell_stage==5 && !d.children[0].close_ns && d.clients[0].closing && d.clients[0].window); /* G3: no deadline for v2 */
@@ -2913,6 +2917,7 @@ int main(int argc,char **argv)
     test_dos_mode_session();
     test_dos_placement();
     test_t23_hang_close();
+    test_fx_endsession();   /* fx-endsession */
     test_end_task_modal_owner();
     test_close_run_focus();
     test_endtask_lifetime();   /* fx-endtask */

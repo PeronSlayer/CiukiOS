@@ -5,6 +5,9 @@
 #include <ciuki/present_abi.h>
 int w32_record_validate(const void *record, uint32_t bytes, _Bool win32); /* records.c */
 #include "../../../../apps/desktop/keymap.h"
+#include "../../../../apps/desktop/thread_input.h"
+static struct desk_thread_inputs *wg_input_server;
+static int wg_input_error;
 #include <w32/controls.h>
 #include <w32/input_bridge.h>
 #include "../../../../sdk/win32/user32/unicode.h"
@@ -30,6 +33,8 @@ int w32_record_validate(const void *record, uint32_t bytes, _Bool win32); /* rec
 #include "session.h"
 #include <unistd.h>
 extern pid_t waitpid(pid_t, int *, int);
+void W32API mouse_event(DWORD,DWORD,DWORD,DWORD,uintptr_t);
+UINT W32API SendInput(UINT,const void *,int);
 #include <pthread.h>
 #include <sched.h>
 #include <sys/syscall.h>
@@ -626,8 +631,8 @@ static void lease_event(DWORD id, DWORD generation, DWORD state, DWORD w,
   for (UINT i = 0; i < 18; i++)
     desk_put32(b + i * 4, words[i]);
 }
-static UINT shared_input[DESK_INPUT_VALUES]={0,1,31,530,0,0,3,0,10,500,1,3,0,1,0,2,0,2,2,1,300,0x1fe,0x7e,1000,1000,500,0,0x3e,0x7e,80,3000,8,0,300000};
-static UINT saved_input[DESK_INPUT_VALUES]={0,1,31,530,0,0,3,0,10,500,1,3,0,1,0,2,0,2,2,1,300,0x1fe,0x7e,1000,1000,500,0,0x3e,0x7e,80,3000,8,0,300000};
+static UINT shared_input[DESK_INPUT_VALUES]={0,1,31,530,0,0,3,0,10,500,1,3,0,1,0,2,0,2,2,1,300,0x1fe,0x7e,1000,1000,500,0,0x3e,0x7e,80,3000,8,0,300000,6,10,1};
+static UINT saved_input[DESK_INPUT_VALUES]={0,1,31,530,0,0,3,0,10,500,1,3,0,1,0,2,0,2,2,1,300,0x1fe,0x7e,1000,1000,500,0,0x3e,0x7e,80,3000,8,0,300000,6,10,1};
 static struct ciuki_screen_control saver_policy={.version=1,.size=sizeof(saver_policy),.timeout=600,.saver=1};
 #include "g5_clipboard_fixture.h"
 /* fx-dinputdirect: the kernel's routed mouse records (CIUKI_INPUT_LEASE_FD). */
@@ -857,13 +862,14 @@ static DWORD desk_gate(DWORD call, DWORD a, DWORD b, DWORD c) {
       for(UINT part=0;part<(use_appearance_snapshot ? DESK_APPEARANCE_PARTS : 1u);part++) {
         CHECK(in_tail-in_head<256);
         struct ciuki_message *state=&incoming[in_tail++%256];
-        desk_v3_message(state,DESK_INPUT_STATE,DESK_INPUT_VALUES*4+8+(use_appearance_snapshot ? 8+DESK_APPEARANCE_PART_BYTES : 0),desk_get32(sent->data+4),desk_get32(sent->data+8),desk_get32(sent->data+12));
-        for(UINT k=0;k<DESK_INPUT_VALUES;k++)desk_put32(state->data+16+k*4,shared_input[k]);
+        UINT snapshot_values=use_appearance_snapshot ? DESK_INPUT_V2_VALUES : DESK_INPUT_VALUES;
+        desk_v3_message(state,DESK_INPUT_STATE,snapshot_values*4+8+(use_appearance_snapshot ? 8+DESK_APPEARANCE_PART_BYTES : 0),desk_get32(sent->data+4),desk_get32(sent->data+8),desk_get32(sent->data+12));
+        for(UINT k=0;k<snapshot_values;k++)desk_put32(state->data+16+k*4,shared_input[k]);
         if(flags&DESK_INPUT_THREAD_LAYOUT)desk_put32(state->data+16,value);
-        desk_put32(state->data+16+DESK_INPUT_VALUES*4,key);
-        desk_put32(state->data+20+DESK_INPUT_VALUES*4,flags|(use_appearance_snapshot && snapshot_skin_caption ? DESK_INPUT_SKIN_CAPTION : 0));
+        desk_put32(state->data+16+snapshot_values*4,key);
+        desk_put32(state->data+20+snapshot_values*4,flags|(use_appearance_snapshot && snapshot_skin_caption ? DESK_INPUT_SKIN_CAPTION : 0));
         if(use_appearance_snapshot) {
-          UINT at=24+DESK_INPUT_VALUES*4;
+          UINT at=24+snapshot_values*4;
           desk_put32(state->data+at,appearance_fixture_serial);desk_put32(state->data+at+4,part);
           for(UINT k=0;k<DESK_APPEARANCE_PART_BYTES;k++) {
             uint32_t byte=0;CHECK(ap_unhex(snapshot_appearance+2*(part*DESK_APPEARANCE_PART_BYTES+k),2,&byte));
@@ -881,10 +887,28 @@ static DWORD desk_gate(DWORD call, DWORD a, DWORD b, DWORD c) {
         if (fg_fixture_last[1]) fg_fixture_menu_enters++, fg_fixture_menu_hwnd=fg_fixture_last[3];
         else fg_fixture_menu_leaves++;
       }
-      CHECK(in_tail-in_head<256);
-      struct ciuki_message *state=&incoming[in_tail++%256];
-      desk_v3_message(state,DESK_V3_FOREGROUND,12,desk_get32(sent->data+4),0,0);
-      desk_put32(state->data+16,fg_fixture_timeout); desk_put32(state->data+20,fg_fixture_flash); desk_put32(state->data+24,0);
+      if (desk_get32(sent->data+4)) {
+        CHECK(in_tail-in_head<256);
+        struct ciuki_message *state=&incoming[in_tail++%256];
+        desk_v3_message(state,DESK_V3_FOREGROUND,12,desk_get32(sent->data+4),0,0);
+        desk_put32(state->data+16,fg_fixture_timeout); desk_put32(state->data+20,fg_fixture_flash); desk_put32(state->data+24,0);
+      }
+    }
+    if (sent->data[1]==DESK_V3_THREAD_INPUT && wg_input_server) {
+      struct ciuki_user_input q;memcpy(&q,sent->data+16,sizeof(q));
+      wg_input_error=desk_ti_request(wg_input_server,ui_kernel_pid(),ui_kernel_tid(),ui_kernel_pid(),&q);
+      if(!wg_input_error && q.action!=CIUKI_USER_INPUT_REMOVE) {
+        CHECK(in_tail-in_head<256);struct ciuki_message *state=&incoming[in_tail++%256];
+        desk_v3_message(state,DESK_V3_THREAD_INPUT,sizeof(q),desk_get32(sent->data+4),0,0);
+        memcpy(state->data+16,&q,sizeof(q));
+      }
+      if(!wg_input_error && (q.action==CIUKI_USER_INPUT_SET || q.action==CIUKI_USER_INPUT_ATTACH || q.action==CIUKI_USER_INPUT_DETACH || q.action==CIUKI_USER_INPUT_REMOVE))for(UINT k=0;k<CIUKI_THREAD_MAX;k++)if(wg_input_server->queue[k].state.tid) {
+        struct ciuki_user_input state=wg_input_server->queue[k].state;
+        state.action=CIUKI_USER_INPUT_GET;state.mask=state.peer_tid=0;
+        CHECK(in_tail-in_head<256);struct ciuki_message *notification=&incoming[in_tail++%256];
+        desk_v3_message(notification,DESK_V3_THREAD_INPUT,sizeof(state),0,0,0);
+        memcpy(notification->data+16,&state,sizeof(state));
+      }
     }
     if (sent->data[1]==DESK_APPEARANCE_SPI) {
       struct desk_packet parsed; struct ap_spi q;
@@ -900,10 +924,10 @@ static DWORD desk_gate(DWORD call, DWORD a, DWORD b, DWORD c) {
           for(UINT part=0;part<DESK_APPEARANCE_PARTS;part++) {
             CHECK(in_tail-in_head<256);
             struct ciuki_message *state=&incoming[in_tail++%256];
-            desk_v3_message(state,DESK_INPUT_STATE,DESK_INPUT_VALUES*4+8+8+DESK_APPEARANCE_PART_BYTES,0,0,0);
-            for(UINT k=0;k<DESK_INPUT_VALUES;k++)desk_put32(state->data+16+k*4,shared_input[k]);
-            desk_put32(state->data+20+DESK_INPUT_VALUES*4,snapshot_skin_caption ? DESK_INPUT_SKIN_CAPTION : 0);
-            UINT at=24+DESK_INPUT_VALUES*4;
+            desk_v3_message(state,DESK_INPUT_STATE,DESK_INPUT_V2_VALUES*4+8+8+DESK_APPEARANCE_PART_BYTES,0,0,0);
+            for(UINT k=0;k<DESK_INPUT_V2_VALUES;k++)desk_put32(state->data+16+k*4,shared_input[k]);
+            desk_put32(state->data+20+DESK_INPUT_V2_VALUES*4,snapshot_skin_caption ? DESK_INPUT_SKIN_CAPTION : 0);
+            UINT at=24+DESK_INPUT_V2_VALUES*4;
             desk_put32(state->data+at,appearance_fixture_serial);desk_put32(state->data+at+4,part);
             for(UINT k=0;k<DESK_APPEARANCE_PART_BYTES;k++) {
               uint32_t byte=0;CHECK(ap_unhex(snapshot_appearance+2*(part*DESK_APPEARANCE_PART_BYTES+k),2,&byte));
@@ -993,6 +1017,7 @@ static DWORD desk_gate(DWORD call, DWORD a, DWORD b, DWORD c) {
       desk_put32(reply->data + 16, sent->data[1]);
       desk_put32(reply->data + 20,
                  carrier_invalid ? (DWORD)-22 :
+                 sent->data[1] == DESK_V3_THREAD_INPUT && wg_input_server ? (DWORD)wg_input_error :
                  sent->data[1] == DESK_V3_LEASE && lease_error ? (DWORD)lease_error :
                  sent->data[1] == DESK_V3_FOREGROUND && fg_fixture_error ? (DWORD)fg_fixture_error :
                  sent->data[1] == DESK_APPEARANCE_SPI && spi_fixture_error ? (DWORD)spi_fixture_error :
@@ -2073,8 +2098,8 @@ static void settings_allocation_failure(void)
  * The file adapters reject any admission; resident desktop settings and
  * owner-thread PONG must still complete, including a due settings refresh. */
 static struct desk_packet appearance_half(const struct appearance *value,UINT serial,UINT part) {
-  struct ciuki_message m;UINT at=24+DESK_INPUT_VALUES*4;
-  desk_v3_message(&m,DESK_INPUT_STATE,DESK_INPUT_VALUES*4+16+DESK_APPEARANCE_PART_BYTES,0,0,0);
+  struct ciuki_message m;UINT at=24+DESK_INPUT_V2_VALUES*4;
+  desk_v3_message(&m,DESK_INPUT_STATE,DESK_INPUT_V2_VALUES*4+16+DESK_APPEARANCE_PART_BYTES,0,0,0);
   CHECK(m.length<=CIUKI_MESSAGE_PAYLOAD_MAX);
   desk_put32(m.data+at,serial);desk_put32(m.data+at+4,part);
   if(value) {
@@ -2376,6 +2401,27 @@ static void test_input(void) {
   CHECK(SetCursorPos(50, 60));
   POINT p;
   CHECK(GetCursorPos(&p) && p.x == 50 && p.y == 60);
+  mouse_event(1,7,(DWORD)-11,0,0);
+  CHECK(GetCursorPos(&p) && p.x==64 && p.y==38);
+  mouse_event(0x8001,32768,32768,0,0);
+  CHECK(GetCursorPos(&p) && p.x==GetSystemMetrics(0)/2 && p.y==GetSystemMetrics(1)/2);
+  /* Exercise the PE32 INPUT packet entry point too, including level 2's
+   * second threshold on the original distance (7 stays doubled). */
+  DWORD packet[7]={0,7,(DWORD)-11,0,1,0,0};
+  static const POINT expected[3]={{57,49},{64,38},{64,16}};
+  for(int level=0;level<3;level++) {
+    int params[3]={6,10,level};
+    CHECK(SystemParametersInfoA(4,0,params,0) && SetCursorPos(50,60));
+    CHECK(SendInput(1,packet,sizeof(packet))==1);
+    CHECK(GetCursorPos(&p) && p.x==expected[level].x && p.y==expected[level].y);
+  }
+  packet[1]=packet[2]=32768;packet[4]=0x8001;
+  CHECK(SendInput(1,packet,sizeof(packet))==1);
+  CHECK(GetCursorPos(&p) && p.x==GetSystemMetrics(0)/2 && p.y==GetSystemMetrics(1)/2);
+  int restored_mouse[3]={6,10,1};
+  CHECK(SystemParametersInfoA(4,0,restored_mouse,0));
+  CHECK(SetCursorPos(50,60));
+  puts("PASS fx-mouseaccel mouse_event/SendInput: relative levels 0/1/2, original-distance second threshold, absolute coordinates unchanged");
   HCURSOR cursor = LoadCursorA(0, (char *)(uintptr_t)32512);
   CHECK(cursor);
   SetCursor(cursor);
@@ -6191,6 +6237,18 @@ static void test_spi(void) {
   int faster[3] = {4, 12, 2};
   CHECK(SystemParametersInfoA(4, 0, faster, 0) &&
         SystemParametersInfoA(3, 0, mouse, 0) && mouse[1] == 12);
+  CHECK(shared_input[DESK_INPUT_MOUSE_THRESHOLD1-1]==4 && shared_input[DESK_INPUT_MOUSE_THRESHOLD2-1]==12 && shared_input[DESK_INPUT_MOUSE_ACCELERATION-1]==2);
+  CHECK(saved_input[DESK_INPUT_MOUSE_THRESHOLD1-1]==6); /* no SPIF_UPDATEINIFILE */
+  int invalid_mouse[3]={2,3,3};
+  CHECK(!SystemParametersInfoA(4,0,invalid_mouse,1) && GetLastError()==87);
+  CHECK(shared_input[DESK_INPUT_MOUSE_THRESHOLD2-1]==12);
+  int defaults_mouse[3]={6,10,1};
+  CHECK(SystemParametersInfoW(4,0,defaults_mouse,3) && SystemParametersInfoW(3,0,mouse,0));
+  CHECK(!memcmp(mouse,defaults_mouse,sizeof(mouse)) && saved_input[DESK_INPUT_MOUSE_THRESHOLD2-1]==10);
+  CHECK(SystemParametersInfoA(113,0,(void *)11,1) && SystemParametersInfoA(112,0,&value,0) && value==11);
+  CHECK(saved_input[DESK_INPUT_MOUSE_SPEED-1]==11);
+  CHECK(SystemParametersInfoA(113,0,(void *)10,1));
+  puts("PASS fx-mouseaccel SPI shared atomic roundtrip, A/W, invalid input, persistence flags, independent speed");
   BOOL beep = 0;
   CHECK(SystemParametersInfoA(1, 0, &beep, 0) && beep);
   {
@@ -7087,6 +7145,7 @@ static void test_production_gdi(void) {
 #include "deactivate_test.inc"
 #include "instfocus_test.inc"
 #include "bksp_test.inc" /* fx-bksp */
+#include "modkeys_test.inc"
 #include "xprocwin_test.inc" /* fx-xprocwin */
 #include "wormsmouse_foreign_test.inc" /* fx-wormsmouse round 3 */
 #include "hlnew_test.inc" /* fx-hlnew */
@@ -8072,6 +8131,7 @@ static void test_association_dde(void) {
 extern ATOM W32API RegisterClassW(const WNDCLASSW *);
 extern LPARAM W32API PackDDElParam(UINT,uintptr_t,uintptr_t);
 extern DWORD W32API GlobalSize(HANDLE);
+#include "w32gaps_test.inc"
 extern UINT W32API DdeGetLastError(DWORD);
 static unsigned fm2_raw_executes,fm2_raw_closes;
 static BOOL fm2_raw_refuse,fm2_raw_drop;
@@ -8093,12 +8153,12 @@ static LRESULT W32API fm2_raw_server(HWND h,UINT m,WPARAM wp,LPARAM lp) {
   if(m==0x3e8u) {
     DWORD target_pid=0,client_pid=0;GetWindowThreadProcessId(h,&target_pid);GetWindowThreadProcessId((HWND)wp,&client_pid);
     DWORD origin_pid=0;GetWindowThreadProcessId(windows[0],&origin_pid);
-    CHECK(target_pid==client_pid && target_pid!=origin_pid); /* surrogate and HGLOBAL are server-local */
+    CHECK(target_pid!=client_pid && client_pid==origin_pid); /* actual raw client identity; copied server-local HGLOBAL */
     fm2_raw_executes++;fm2_raw_block=(HANDLE)lp;
     const void *text=GlobalLock((HANDLE)lp);CHECK(text);
     if(IsWindowUnicode(h)) {
       WCHAR expected[]={'[','O','p','e','n','(',0xe9,')',']',0};
-      CHECK(IsWindowUnicode((HWND)wp) && GlobalSize((HANDLE)lp)==sizeof(expected) && !memcmp(text,expected,sizeof(expected)));
+      CHECK(!IsWindowUnicode((HWND)wp) && GlobalSize((HANDLE)lp)==sizeof(expected) && !memcmp(text,expected,sizeof(expected)));
     } else CHECK(!IsWindowUnicode((HWND)wp) && GlobalSize((HANDLE)lp)==10 && !memcmp(text,"[Open(\xe9)]",10));
     GlobalUnlock((HANDLE)lp);
     if(!fm2_raw_drop) {
@@ -8123,7 +8183,7 @@ static void test_raw_association_dde(void) {
     }
     CHECK(target);ui_kernel_switch(0);DWORD client=0;CHECK(!DdeInitializeA(&client,fm2_dde_client,0x10,0));
     uintptr_t app=DdeCreateStringHandleA(client,"FM2RAW",1004),topic=DdeCreateStringHandleA(client,"System",1004);
-    peer=2;ui_kernel_schedule(schedule_peer);uintptr_t conversation=DdeConnect(client,app,topic,0);CHECK(conversation);
+    peer=2;ui_kernel_schedule(wg2_schedule);uintptr_t conversation=DdeConnect(client,app,topic,0);CHECK(conversation);
     char command[]="[Open(\xe9)]";DWORD result=0;
     CHECK(DdeClientTransaction(command,sizeof(command),conversation,0,0,0x4050u,100,&result) && result==0x8000u);
     fm2_raw_refuse=1;CHECK(!DdeClientTransaction(command,sizeof(command),conversation,0,0,0x4050u,100,&result));fm2_raw_refuse=0;
@@ -8343,6 +8403,23 @@ static intptr_t W32API w32first_proc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
   }
   return 0;
 }
+static void test_progress_notifications(void) {
+  WNDCLASSA cls={.lpfnWndProc=DefWindowProcA,.lpszClassName="Progress notification fixture"};
+  CHECK(RegisterClassA(&cls));
+  HWND h=CreateWindowExA(0,cls.lpszClassName,"Progress",WS_CAPTION,10,10,80,80,0,0,0,0);
+  CHECK(h);u32_pump();
+  struct u32_window *w=u32_window(h);
+  unsigned from=outgoing_count;
+  uint8_t damage[16]={0};desk_put32(damage+8,1);desk_put32(damage+12,1);
+  for(unsigned i=0;i<512;i++) {
+    CHECK(u32_wire(w,DESK_DAMAGE,damage,sizeof(damage),-1));
+    CHECK(!desk_get32(outgoing[outgoing_count-1].data+4));
+  }
+  CHECK(outgoing_count==from+512 && in_head==in_tail);
+  CHECK(SetWindowTextA(h,"Progress complete"));
+  CHECK(DestroyWindow(h));discard();CHECK(UnregisterClassA(cls.lpszClassName,0));
+  puts("PASS fx-instmore USER progress: 512 paints without pumping, zero notification tokens, subsequent request works");
+}
 static void test_creation_round_trips(void) {
   enum { CONTROLS = 12 };
   static uint16_t words[1024];
@@ -8523,6 +8600,7 @@ static void run(void) {
 #ifndef U32_TEST_EXTERNAL_MODULES
   test_g18_shell();
   test_shell_folder();
+  test_w32gaps();
   test_shell_about();
 #endif
   test_association_dde();
@@ -8611,6 +8689,7 @@ static void run(void) {
   test_modal_prompt_wire();
   test_instfocus();
   test_bksp(); /* fx-bksp */
+  test_modkeys();
   test_lifecycle();
   test_victim_send_frame();
   test_clip_wait_terminated();
@@ -8623,6 +8702,7 @@ static void run(void) {
   HANDLE process_imm = ImmCreateContext();
   CHECK(process_imm);
   test_creation_round_trips();
+  test_progress_notifications();
   test_process_exit_detach(); /* process teardown precedes broker teardown */
   CHECK(!ImmSetOpenStatus(process_imm,0));
   clip_destroy(&fixture_clip_store);

@@ -1902,7 +1902,7 @@ msgstr "Cambia driver della scheda..."
 msgid "Adapter default"
 msgstr "Predefinita della scheda"
 
-#: apps/control/app.c
+#: apps/control/app.c apps/control/voodoo_page.inc
 msgid "Refresh rate:"
 msgstr "Frequenza di aggiornamento:"
 
@@ -3208,6 +3208,18 @@ msgstr "Usa predefinito"
 #: apps/control/app.c
 msgid "Default cursor from this scheme."
 msgstr "Cursore predefinito di questa combinazione."
+
+#: apps/control/app.c apps/control/internet.inc
+msgid "Low"
+msgstr "Bassa"
+
+#: apps/control/app.c apps/control/internet.inc
+msgid "High"
+msgstr "Alta"
+
+#: apps/control/app.c
+msgid "Pointer &acceleration:"
+msgstr "&Accelerazione puntatore:"
 
 #: apps/control/app.c
 msgctxt "dialog:control mouse"
@@ -4628,13 +4640,13 @@ msgid "3D / OpenGL: hardware acceleration available"
 msgstr "3D / OpenGL: accelerazione hardware disponibile"
 
 #: apps/control/display.c
+msgid "3D / OpenGL: software rendering; hardware has not passed qualification"
+msgstr "3D / OpenGL: rendering software; hardware non qualificato"
+
+#: apps/control/display.c
 #, c-format
 msgid "3D / OpenGL: software rendering: %s"
 msgstr "3D / OpenGL: rendering software: %s"
-
-#: apps/control/display.c
-msgid "3D / OpenGL: software rendering; hardware has not passed qualification"
-msgstr "3D / OpenGL: rendering software; hardware non qualificato"
 
 #: apps/control/display.c
 msgid " (native)"
@@ -6366,6 +6378,46 @@ msgid "<local> bypasses the proxy for names without a dot."
 msgstr "<local> esclude dal proxy i nomi senza punto."
 
 #: apps/control/internet.inc
+msgid "Enter a cache folder and a disk allowance from 0 to 16 MB."
+msgstr "Immettere una cartella per la cache e un limite di spazio su disco da 0 a 16 MB."
+
+#: apps/control/internet.inc
+msgid "Choose an absolute local folder path."
+msgstr "Scegliere un percorso assoluto per una cartella locale."
+
+#: apps/control/internet.inc
+msgid "Every visit to the page"
+msgstr "A ogni visita alla pagina"
+
+#: apps/control/internet.inc
+msgid "Every time the browser starts"
+msgstr "A ogni avvio del browser"
+
+#: apps/control/internet.inc
+msgid "Automatically"
+msgstr "Automaticamente"
+
+#: apps/control/internet.inc
+msgid "Never"
+msgstr "Mai"
+
+#: apps/control/internet.inc
+msgid "Temporary Internet Files"
+msgstr "File temporanei Internet"
+
+#: apps/control/internet.inc
+msgid "Check for newer versions of stored pages:"
+msgstr "Cerca versioni più recenti delle pagine memorizzate:"
+
+#: apps/control/internet.inc
+msgid "Folder (blank uses your browser profile):"
+msgstr "Cartella (vuota per usare il profilo del browser):"
+
+#: apps/control/internet.inc
+msgid "Disk space to use (0 to 16 MB):"
+msgstr "Spazio su disco da usare (da 0 a 16 MB):"
+
+#: apps/control/internet.inc
 msgid "Security changes are pending. Choose Apply to save."
 msgstr "Modifiche di protezione in sospeso. Scegliere Applica per salvarle."
 
@@ -6422,16 +6474,8 @@ msgid "Prompt"
 msgstr "Chiedi"
 
 #: apps/control/internet.inc
-msgid "High"
-msgstr "Alta"
-
-#: apps/control/internet.inc
 msgid "Medium-low"
 msgstr "Medio-bassa"
-
-#: apps/control/internet.inc
-msgid "Low"
-msgstr "Bassa"
 
 #: apps/control/internet.inc
 msgid "Reset zone:"
@@ -6530,8 +6574,8 @@ msgid "Proxy host (blank connects directly), port"
 msgstr "Host proxy (vuoto per la connessione diretta), porta"
 
 #: apps/control/internet.inc
-msgid "Memory cache (0 to 16 MB)"
-msgstr "Cache in memoria (da 0 a 16 MB)"
+msgid "Temporary Internet Files (0 to 16 MB)"
+msgstr "File temporanei Internet (da 0 a 16 MB)"
 
 #: apps/control/internet.inc
 msgid "C&olors..."
@@ -6556,6 +6600,10 @@ msgstr "Pagina di ricerca predefinita (http o https)"
 #: apps/control/internet.inc
 msgid "Desktop Web..."
 msgstr "Web sul desktop..."
+
+#: apps/control/internet.inc
+msgid "Cache Settings..."
+msgstr "Impostazioni cache..."
 
 #: apps/control/internet.inc
 msgid "Days to keep pages in history (0 to 999)"
@@ -6598,20 +6646,32 @@ msgid "Custom Level..."
 msgstr "Livello personalizzato..."
 
 #: apps/control/internet.inc
-msgid "LAN connection uses the proxy configured on General."
-msgstr "La connessione LAN usa il proxy configurato in Generale."
+msgid "Automatic proxy configuration URL:"
+msgstr "URL di configurazione automatica del proxy:"
 
 #: apps/control/internet.inc
-msgid "Proxy user name (Basic authentication)"
-msgstr "Nome utente proxy (autenticazione di base)"
+msgid "Proxy user name"
+msgstr "Nome utente del proxy"
 
 #: apps/control/internet.inc
-msgid "Proxy password (leave unchanged to keep the saved password)"
-msgstr "Password proxy (lasciare invariata per mantenere la password salvata)"
+msgid "Proxy password"
+msgstr "Password del proxy"
 
 #: apps/control/internet.inc
 msgid "Bypass proxy for local intranet addresses"
 msgstr "Ignora il proxy per gli indirizzi della intranet locale"
+
+#: apps/control/internet.inc
+msgid "Dial when a network connection is not present"
+msgstr "Connetti se non è presente una connessione di rete"
+
+#: apps/control/internet.inc
+msgid "Dial-Up connection name:"
+msgstr "Nome della connessione di accesso remoto:"
+
+#: apps/control/internet.inc
+msgid "Work Offline"
+msgstr "Non in linea"
 
 #: apps/control/internet.inc
 msgid "Dial-Up Networking..."
@@ -6684,10 +6744,6 @@ msgstr "&Sottolinea collegamenti:"
 #: apps/control/internet.inc
 msgid "Always"
 msgstr "Sempre"
-
-#: apps/control/internet.inc
-msgid "Never"
-msgstr "Mai"
 
 #: apps/control/internet.inc
 msgid "Hover"
@@ -9047,3 +9103,80 @@ msgstr "Elimina utente"
 #: apps/control/users.inc
 msgid "Remove this user from the logon list?\nThe profile's files will be kept."
 msgstr "Rimuovere l'utente dall'elenco di accesso?\nI file del profilo verranno conservati."
+
+#: apps/control/voodoo_page.inc
+msgid "The 3D board settings could not be read; the defaults are shown."
+msgstr "Impossibile leggere le impostazioni della scheda 3D; vengono mostrati i valori predefiniti."
+
+#: apps/control/voodoo_page.inc
+msgid "OpenGL"
+msgstr "OpenGL"
+
+#: apps/control/voodoo_page.inc
+msgid "Use the 3D board for:"
+msgstr "Usa la scheda 3D per:"
+
+#: apps/control/voodoo_page.inc
+msgid "Full-screen programs"
+msgstr "Programmi a schermo intero"
+
+#: apps/control/voodoo_page.inc
+msgid "Full-screen and windowed programs"
+msgstr "Programmi a schermo intero e in finestra"
+
+#: apps/control/voodoo_page.inc
+msgid "No programs"
+msgstr "Nessun programma"
+
+#: apps/control/voodoo_page.inc
+msgid "Refresh rate"
+msgstr "Frequenza di aggiornamento"
+
+#: apps/control/voodoo_page.inc
+msgid "All resolutions:"
+msgstr "Tutte le risoluzioni:"
+
+#: apps/control/voodoo_page.inc
+msgid "Program default"
+msgstr "Predefinita del programma"
+
+#: apps/control/voodoo_page.inc
+#, c-format
+msgid "%u Hz"
+msgstr "%u Hz"
+
+#: apps/control/voodoo_page.inc
+msgid "Resolution:"
+msgstr "Risoluzione:"
+
+#: apps/control/voodoo_page.inc
+msgid "Gamma correction"
+msgstr "Correzione gamma"
+
+#: apps/control/voodoo_page.inc
+msgid "Wait for vertical sync in Glide, OpenGL and Direct3D programs"
+msgstr "Attendi la sincronizzazione verticale nei programmi Glide, OpenGL e Direct3D"
+
+#: apps/control/voodoo_page.inc
+msgid "Wait for vertical sync in Glide programs"
+msgstr "Attendi la sincronizzazione verticale nei programmi Glide"
+
+#: apps/control/voodoo_page.inc
+msgid "Wait for vertical sync in Direct3D programs"
+msgstr "Attendi la sincronizzazione verticale nei programmi Direct3D"
+
+#: apps/control/voodoo_page.inc
+msgid "The 3D board shows full-screen 3D through its pass-through cable. Changes apply to programs started afterwards."
+msgstr "La scheda 3D mostra il 3D a schermo intero attraverso il cavo pass-through. Le modifiche valgono per i programmi avviati in seguito."
+
+#: apps/control/voodoo_page.inc
+msgid "Only administrators can change the 3D board settings."
+msgstr "Solo gli amministratori possono modificare le impostazioni della scheda 3D."
+
+#: apps/control/voodoo_page.inc
+msgid "The 3D board settings could not be saved."
+msgstr "Impossibile salvare le impostazioni della scheda 3D."
+
+#: apps/control/voodoo_page.inc
+msgid "3D board settings saved."
+msgstr "Impostazioni della scheda 3D salvate."

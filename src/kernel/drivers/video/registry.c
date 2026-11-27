@@ -1,7 +1,7 @@
 #include <ciuki/system_settings.h>
 /* Read-only PCI nomination, lifecycle metadata and policy.
- * fx-kmod K1 (docs/design/kernel-modules.md KM8, KM10.6, KM10.7.1): entries of
- * the table are built in or stubs; a stub is built from the kernel's manifest
+ * fx-kmod K1/K2 (docs/design/kernel-modules.md KM8, KM10.6, KM10.7.1): every
+ * entry of the table is a stub; a stub is built from the kernel's manifest
  * and nominated from declarative data alone, the module's own code runs only
  * after fbdev's marker worker began the keyed attempt and kmod_bind returned.
  * SPDX-License-Identifier: GPL-2.0-only */
@@ -14,59 +14,28 @@
 #pragma weak kmod_enter
 #pragma weak kmod_leave
 extern void console_splash_accel(bool,bool,const char *) __attribute__((weak));
-extern const struct display_driver mach64_driver; /* declarative registration */
-extern const struct display_driver rage128_driver; /* declarative registration */
-extern const struct display_driver radeon2d_driver; /* declarative registration */
-extern const struct display_driver sis300_driver; /* declarative registration */
-extern const struct display_driver sis315_driver; /* declarative registration */
-extern const struct display_driver trident_blade_driver; /* declarative registration */
-extern const struct display_driver chipshiqv_driver; /* declarative registration */
-extern const struct display_driver matrox_driver; /* declarative registration */
-extern const struct display_driver nv2d_driver; /* declarative registration */
-extern const struct display_driver riva128_driver; /* declarative registration */
-extern const struct display_driver neomagic_driver; /* declarative registration */
-extern const struct display_driver unichrome_driver; /* declarative registration */
-extern const struct display_driver tdfx_driver; /* declarative registration */
-extern const struct display_driver vmwaresvga_driver; /* declarative registration */
-extern const struct display_driver s3savage_driver; /* declarative registration */
-extern const struct display_driver s3trio64_driver; /* declarative registration */
-extern const struct display_driver s3virge_driver; /* declarative registration */
-extern const struct display_driver i740_driver; /* declarative registration */
-extern const struct display_driver i810_driver; /* declarative registration */
-extern const struct display_driver intel2d_gen2_driver; /* declarative registration */
-extern const struct display_driver intel2d_gen3_driver; /* declarative registration */
 /* Exact native matches have equal specificity; ties use PCI vendor/family order.
- * An entry is a built-in driver, or the id of a manifest provider (a stub,
- * KM8): K1 moves one family, K2 the rest. Manifest display providers that no
- * entry names are appended in manifest order. */
-struct entry { const struct display_driver *builtin; const char *stub_id; };
+ * fx-kmod K2 (docs/design/kernel-modules.md KM1, KM8): every accelerated
+ * family is a loadable module, so every entry is the stable ID of a manifest
+ * display provider (a stub, KM8) and the display table names no driver: DM12
+ * ("generic code never names a driver") is enforced by the linker. The order
+ * below is the nomination order of the built-in table it replaces. An ID
+ * names every provider of that ID in manifest order (intel2d: the gen2 and
+ * gen3 providers of INTEL.CKM). Manifest display providers that no entry
+ * names are appended in manifest order. */
+struct entry { const char *stub_id; };
 static const struct entry entries[] = {
-    {.builtin=&mach64_driver},
-    {.builtin=&rage128_driver},
-    {.builtin=&radeon2d_driver},
-    {.stub_id="cirrus"},
-    {.builtin=&trident_blade_driver},
-    {.builtin=&matrox_driver},
-    {.builtin=&chipshiqv_driver},
-    {.builtin=&sis300_driver},
-    {.builtin=&sis315_driver},
-    {.builtin=&neomagic_driver},
-    {.builtin=&nv2d_driver},
-    {.builtin=&unichrome_driver},
-    {.builtin=&tdfx_driver},
-    {.builtin=&riva128_driver},
-    {.builtin=&vmwaresvga_driver},
-    {.builtin=&s3savage_driver},
-    {.builtin=&s3trio64_driver},
-    {.builtin=&s3virge_driver},
-    {.builtin=&i740_driver},
-    {.builtin=&i810_driver},
-    {.builtin=&intel2d_gen2_driver},
-    {.builtin=&intel2d_gen3_driver},
+    {"mach64"}, {"rage128"}, {"radeon2d"}, {"cirrus"}, {"trident"}, {"matrox"}, {"chipshiqv"},
+    {"sis300"}, {"sis315"}, {"neomagic"}, {"nv2d"}, {"unichrome"}, {"tdfx"}, {"riva128"},
+    {"vmwaresvga"}, {"s3savage"}, {"s3trio64"}, {"s3virge"}, {"i740"}, {"i810"}, {"intel2d"},
 };
-#define DISPLAY_STUB_MAX 24u
-#define DISPLAY_STUB_MATCH_MAX 192u
-#define DISPLAY_TABLE_MAX (ARRAY_SIZE(entries)+DISPLAY_STUB_MAX)
+/* Capacity for every manifest display provider and its PCI records. The
+ * kernel build refuses a manifest that exceeds either (build_kernel.py
+ * check_display_stub_capacity); K2's 17 modules declare 22 providers and
+ * 509 PCI records. */
+#define DISPLAY_STUB_MAX 32u
+#define DISPLAY_STUB_MATCH_MAX 1024u
+#define DISPLAY_TABLE_MAX DISPLAY_STUB_MAX
 /* One stub per manifest display provider. `real` is the loaded module's
  * provider while its binding is committed (a retained slot, KM10.7.1: cleared
  * by display_driver_unbind); the table then names `real` instead of `driver`. */
@@ -80,6 +49,9 @@ struct stub {
 static struct stub stubs[DISPLAY_STUB_MAX];
 static unsigned stub_count, table_count, stub_match_used;
 static struct display_match stub_matches[DISPLAY_STUB_MATCH_MAX];
+/* fx-xddxinteg round 4: the framebuffer BAR of each stub match, resolved
+ * from the manifest record (its own CKM_FB_BAR, else the provider's). */
+static uint8_t stub_bars[DISPLAY_STUB_MATCH_MAX];
 static const struct display_driver *drivers[DISPLAY_TABLE_MAX];
 static const struct kmod_manifest_header *table_for;
 static bool table_built;
@@ -92,13 +64,23 @@ static struct stub *stub_of(const struct display_driver *d)
 static const char *manifest_text(const char *text) { return text && *text ? text : 0; }
 static bool make_stub(const struct kmod_manifest *m, unsigned pidx)
 {
-    if (stub_count==DISPLAY_STUB_MAX) return false;
+    if (stub_count==DISPLAY_STUB_MAX) {
+        klog("[kmod] display stub table full: provider %.15s not nominated (max %u)", m->providers[pidx].id,
+             (unsigned)DISPLAY_STUB_MAX);
+        return false;
+    }
     const struct kmod_manifest_provider *pr=&m->providers[pidx];
     unsigned first=stub_match_used;
     for (unsigned i=0;i<m->header->device_count;i++) {
         const struct kmod_manifest_device *dv=&m->devices[i];
         if (dv->provider!=pidx || dv->kind!=CKM_META_PCI) continue;
-        if (stub_match_used==DISPLAY_STUB_MATCH_MAX) { stub_match_used=first; return false; }
+        if (stub_match_used==DISPLAY_STUB_MATCH_MAX) {
+            klog("[kmod] display stub table full: provider %.15s not nominated (max %u PCI records)",
+                 m->providers[pidx].id, (unsigned)DISPLAY_STUB_MATCH_MAX);
+            stub_match_used=first;
+            return false;
+        }
+        stub_bars[stub_match_used]=(uint8_t)(dv->framebuffer_bar ? dv->framebuffer_bar-1u : pr->framebuffer_bar);
         stub_matches[stub_match_used++]=(struct display_match){dv->vendor,dv->device,dv->class_code,dv->class_mask};
     }
     struct stub *s=&stubs[stub_count++];
@@ -120,16 +102,12 @@ static void ensure_table(void)
     if (table_built && h==table_for) return;
     table_built=true; table_for=h; stub_count=table_count=stub_match_used=0;
     memset(stubs,0,sizeof(stubs));
-    for (unsigned i=0;i<ARRAY_SIZE(entries);i++) {
-        if (entries[i].builtin) { drivers[table_count++]=entries[i].builtin; continue; }
-        if (!h) continue;
+    for (unsigned i=0;h && i<ARRAY_SIZE(entries);i++)
         for (unsigned p=0;p<h->provider_count;p++) {
             const struct kmod_manifest_provider *pr=&m->providers[p];
             if (pr->class_id!=CKM_DISPLAY || strncmp(pr->id,entries[i].stub_id,sizeof(pr->id))) continue;
             if (make_stub(m,p)) drivers[table_count++]=&stubs[stub_count-1].driver;
-            break;
         }
-    }
     for (unsigned p=0;h && p<h->provider_count;p++) {
         const struct kmod_manifest_provider *pr=&m->providers[p];
         bool named=false;
@@ -214,18 +192,30 @@ bool display_accel_disabled(const char **reason)
     }
     return false;
 }
+static bool match_one(const struct display_match *m, const struct pci_func *p)
+{ return p->vendor == m->vendor && p->device == m->device && (p->class_code & m->class_mask) == m->class_code; }
 static bool match(const struct display_driver *d, const struct pci_func *p)
 {
-    for (unsigned i = 0; i < d->match_count; i++) {
-        const struct display_match *m = &d->matches[i];
-        if (p->vendor == m->vendor && p->device == m->device &&
-            (p->class_code & m->class_mask) == m->class_code) return true;
-    }
+    for (unsigned i = 0; i < d->match_count; i++)
+        if (match_one(&d->matches[i], p)) return true;
     return false;
+}
+/* The framebuffer BAR of `p` for `d`: a stub answers from the manifest (no
+ * module code exists yet), a driver from its framebuffer_bar_for or its one
+ * BAR. The first matching record decides, as match() does. */
+static unsigned framebuffer_bar(const struct display_driver *d, const struct pci_func *p)
+{
+    const struct stub *s = stub_of(d);
+    if (s && &s->driver == d) {
+        for (unsigned i = 0; i < d->match_count; i++)
+            if (match_one(&d->matches[i], p)) return stub_bars[(unsigned)(d->matches - stub_matches) + i];
+        return d->framebuffer_bar;
+    }
+    return d->framebuffer_bar_for ? d->framebuffer_bar_for(p) : d->framebuffer_bar;
 }
 static bool owns(const struct display_driver *d, const struct pci_func *p, const struct fb_device *fb)
 {
-    unsigned bar = d->framebuffer_bar_for ? d->framebuffer_bar_for(p) : d->framebuffer_bar;
+    unsigned bar = framebuffer_bar(d, p);
     /* Firmware-configured 32-bit memory BAR plus the validated VBE extent.
      * No destructive PCI BAR sizing, decode changes or resource claims.
      * A BAR base alone is insufficient: reject RAM aliases, overflow,
@@ -318,6 +308,32 @@ int display_driver_verify_companion(uint32_t provider, const void *ops, const st
             bool mine=real->companion && real->companion(master,f);
             if (mine!=manifest_companion((int)provider,master,f)) return -1;
         }
+    }
+    return 0;
+}
+/* KM9 step 15.1, fx-xddxinteg round 4: the loaded driver's framebuffer BAR
+ * for the bound function (framebuffer_bar_for, else framebuffer_bar) equals
+ * the manifest record the stub owned it through, so nomination before the
+ * load and selection after it read the same BAR. 0, or -1: refuse the load
+ * with meta field=framebuffer_bar. */
+int display_driver_verify_bar(uint32_t provider, const void *ops, const struct kmod_device *dev)
+{
+    const struct display_driver *real=ops;
+    const struct kmod_manifest *m=kmod_manifest ? kmod_manifest() : 0;
+    if (!real || !dev || !m || !m->header || provider>=m->header->provider_count) return -1;
+    const struct kmod_manifest_provider *pr=&m->providers[provider];
+    for (unsigned i=0;i<pci_count();i++) {
+        const struct pci_func *f=pci_get(i);
+        if (!f || f->bus!=dev->bus || f->dev!=dev->dev || f->fn!=dev->fn) continue;
+        for (unsigned d=0;d<m->header->device_count;d++) {
+            const struct kmod_manifest_device *dv=&m->devices[d];
+            if (dv->provider!=provider || dv->kind!=CKM_META_PCI ||
+                !match_one(&(struct display_match){dv->vendor,dv->device,dv->class_code,dv->class_mask},f)) continue;
+            unsigned declared=dv->framebuffer_bar ? dv->framebuffer_bar-1u : pr->framebuffer_bar;
+            unsigned actual=real->framebuffer_bar_for ? real->framebuffer_bar_for(f) : real->framebuffer_bar;
+            return declared==actual ? 0 : -1;
+        }
+        return 0;   /* not a device of this provider's records: nothing to compare */
     }
     return 0;
 }

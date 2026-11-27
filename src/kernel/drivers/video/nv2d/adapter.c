@@ -25,19 +25,37 @@ const struct render3d_backend *render3d_nouveau_backend(void);
  * (nouveau61_platform.c, linked with scripts/build_kernel.py NOUVEAU61_LINK;
  * weak: without it those boards keep the software provider), every other
  * board the v3.3 port's. */
-const struct render3d_backend *nv2d_nv61_backend(void) __attribute__((weak));
 /* fx-nv30 round 10 (design 22.1): the Linux 6.1.100 port binds once per
- * mode at this owner's device binding (start: nv2d_nv61_detected), after
+ * mode at this owner's device binding (start: its `detected`), after
  * the desktop's first frame (desktop_presented), under a session marker on
- * the store attempt_begin names. Weak as the backend: absent without
- * NOUVEAU61_LINK. */
+ * the store attempt_begin names.
+ * fx-kmod K2: the port is reached through its operation table only
+ * (nv2d.h nv2d_nv61_port: the port's table, or NULL from nv61_absent.c when
+ * NOUVEAU61_LINK is off); no weak symbol is left in the module. A hosted
+ * fixture that includes this file supplies single entry points as
+ * functions, so there the table is assembled from them (weak, as before). */
+#if __STDC_HOSTED__
+const struct render3d_backend *nv2d_nv61_backend(void) __attribute__((weak));
 void nv2d_nv61_detected(uint32_t, uint64_t (*)(void *), void *) __attribute__((weak));
 void nv2d_nv61_desktop_presented(uint32_t) __attribute__((weak));
 void nv2d_nv61_bind_vfs(struct vfs *) __attribute__((weak));
+int nv2d_nv61_probe(uint32_t generation) __attribute__((weak));
+void nv2d_nv61_module_release(void) __attribute__((weak));
+const struct accel_ops *nv2d_nv61_start(const struct fb_device *) __attribute__((weak));
+const struct accel_ops *nv2d_nv61_fallback(void) __attribute__((weak));
+static const struct nv2d_nv61_operations nv61_hosted = {
+    .backend = nv2d_nv61_backend, .detected = nv2d_nv61_detected, .desktop_presented = nv2d_nv61_desktop_presented,
+    .bind_vfs = nv2d_nv61_bind_vfs, .probe = nv2d_nv61_probe, .module_release = nv2d_nv61_module_release,
+    .start = nv2d_nv61_start, .fallback = nv2d_nv61_fallback,
+};
+#define NV61 (&nv61_hosted)
+#else
+#define NV61 nv2d_nv61_port
+#endif
 static int board_port;
 static const struct render3d_backend *family_backend(void)
 {
-    if (board_port==NV2D_3D_NV61) return nv2d_nv61_backend ? nv2d_nv61_backend() : 0;
+    if (board_port==NV2D_3D_NV61) return NV61 && NV61->backend ? NV61->backend() : 0;
     return render3d_nouveau_backend();
 }
 static const struct render3d_family render_family = {
@@ -53,6 +71,7 @@ static const bool ring_transport_reviewed=true;
 static struct nv2d engine;
 static volatile uint8_t *registers, *tail_mapping;
 static void *register_window, *tail_window;
+static uint32_t register_capacity, tail_capacity;   /* bytes the windows were reserved with */
 static int register_claim=-1, tail_claim=-1;
 static gen_t register_generation, tail_generation;
 static uint32_t register_phys, tail_phys, tail_bytes, active_vram;
@@ -62,6 +81,7 @@ static struct vfs *diagnostic_vfs;
 static struct vfs_table *marker_table; /* lowmem2: NORMAL pages while open (vfs_table_pages.h) */
 static const char *declined="pending";
 static bool report_pending;
+static const struct accel_ops *ddx_ops;
 
 static bool probe(const struct pci_func *p)
 {
@@ -78,9 +98,9 @@ static bool safe_extent(uint32_t start, uint32_t bytes)
 {
     uint64_t end=(uint64_t)start+bytes;
     if (start<0x100000 || !bytes || end>UINT32_MAX ||
-        (start<g_boot.kernel_end && end>g_boot.kernel_start)) return false;
-    for (unsigned i=0;i<g_boot.e820_count;i++) {
-        const struct ciuki_e820 *e=&g_boot.e820[i];
+        (start<bootinfo_get()->kernel_end && end>bootinfo_get()->kernel_start)) return false;
+    for (unsigned i=0;i<bootinfo_get()->e820_count;i++) {
+        const struct ciuki_e820 *e=&bootinfo_get()->e820[i];
         uint64_t limit=e->base+e->length;
         if (limit<e->base) return false;
         if (e->type==CBI_E820_RAM && start<limit && end>e->base) return false;
@@ -101,7 +121,7 @@ static bool safe_extent(uint32_t start, uint32_t bytes)
  * 0 when neither figure is known. */
 static uint32_t aperture(const struct pci_func *p)
 {
-    uint32_t bytes=g_boot.display.vram_bytes, bar=p ? pci_bar_bytes(p,1) : 0;
+    uint32_t bytes=bootinfo_get()->display.vram_bytes, bar=p ? pci_bar_bytes(p,1) : 0;
     return bar && bar<bytes ? bar : bytes;
 }
 static bool owns(const struct fb_device *f)
@@ -155,7 +175,7 @@ static bool io_valid(void *ctx)
     return registers && tail_mapping && r && t &&
         r->start==register_phys && r->end==(uint64_t)register_phys+NV2D_MMIO_BYTES &&
         t->start==tail_phys && t->end==(uint64_t)tail_phys+tail_bytes &&
-        f->present && f->phys==activation_fb.phys &&
+        f->present && (engine.lent || f->phys==activation_fb.phys) &&
         f->generation==activation_fb.generation &&
         registry_valid(activation_fb.handle,activation_fb.generation) &&
         registry_valid(register_claim,register_generation) &&
@@ -172,9 +192,9 @@ static void write8(void *ctx, uint32_t reg, uint8_t value)
 static uint64_t now_us(void *ctx)
 {
     (void)ctx;
-    if (!g_cpu_tsc || !g_tsc_per_ms) return g_ticks*1000;
+    if (!cpu_tsc_available() || !ktime_tsc_per_ms()) return ktime_ticks()*1000;
     uint64_t cycles=ktime_cycles();
-    return cycles/g_tsc_per_ms*1000+(cycles%g_tsc_per_ms)*1000/g_tsc_per_ms;
+    return cycles/ktime_tsc_per_ms()*1000+(cycles%ktime_tsc_per_ms())*1000/ktime_tsc_per_ms();
 }
 static void delay_us(void *ctx, unsigned us)
 {
@@ -192,7 +212,7 @@ static const struct nv2d_io io={
  * BAR0 and tail only after stop proves idle. Never release an unsafe writer
  * or create a new reservation per activation. */
 static int map_claim(uint32_t phys, uint32_t bytes, const char *name,
-                     int *claim, gen_t *generation, void **window,
+                     int *claim, gen_t *generation, void **window, uint32_t *capacity,
                      volatile uint8_t **mapping)
 {
     if (*claim>=0) {
@@ -203,7 +223,7 @@ static int map_claim(uint32_t phys, uint32_t bytes, const char *name,
     *claim=registry_claim(RES_MMIO,phys,phys+bytes,name,false);
     if (*claim<0) return -EBUSY;
     *generation=registry_get((unsigned)*claim)->generation;
-    if (!*window) *window=vmm_reserve_mmio(bytes);
+    if (!*window) { *window=vmm_reserve_mmio(bytes); *capacity=*window ? bytes : 0; }
     *mapping=*window ? vmm_replace_mmio(*window,bytes,phys,bytes) : NULL;
     if (!*mapping || registry_activate(*claim,*generation)) {
         registry_quarantine(*claim,*generation); *mapping=NULL; return -EIO;
@@ -217,6 +237,21 @@ static int activate_probe(void *ctx)
     if (e) return e;
     return nv2d_compare(&engine);
 }
+static int activate_owner(void *ctx)
+{
+    int e=activate_probe(ctx);
+    if (!e && board_port==NV2D_3D_NV61 && NV61 && NV61->start) {
+        ddx_ops=NV61->start(fbdev_get());
+        if (!ddx_ops) {
+            declined="nouveau_ddx_start_failed";
+            const struct accel_ops *guard=NV61->fallback ? NV61->fallback() : NULL;
+            if (!guard && !engine.lent && !engine.quarantined && engine.cpu_safe)
+                e=engine.active ? 0 : activate_probe(ctx);
+            else e=-EIO;
+        }
+    }
+    return e;
+}
 static const struct accel_ops *start(const struct fb_device *f, struct vfs *vfs)
 {
     (void)vfs;
@@ -226,7 +261,7 @@ static const struct accel_ops *start(const struct fb_device *f, struct vfs *vfs)
     activation_fb=*f;
     register_phys=display_driver_owner()->bar[0]&~15u;
     if (map_claim(register_phys,NV2D_MMIO_BYTES,"nv2d-registers",&register_claim,
-                  &register_generation,&register_window,&registers)) { declined="register_claim_failed"; return NULL; }
+                  &register_generation,&register_window,&register_capacity,&registers)) { declined="register_claim_failed"; return NULL; }
     uint16_t chip=nv2d_chipset(&io,display_driver_owner()->device);
     board_port=nv2d_3d_port(read32(NULL,0));   /* round 8: the render3d family's port */
     unsigned arch=nv2d_architecture(chip);
@@ -256,14 +291,21 @@ static const struct accel_ops *start(const struct fb_device *f, struct vfs *vfs)
     tail_phys=f->phys+vram-tail_bytes;
     if (!safe_extent(tail_phys,tail_bytes) ||
         map_claim(tail_phys,tail_bytes,"nv2d-vram",&tail_claim,
-                  &tail_generation,&tail_window,&tail_mapping)) { declined="vram_claim_failed"; return NULL; }
+                  &tail_generation,&tail_window,&tail_capacity,&tail_mapping)) { declined="vram_claim_failed"; return NULL; }
     active_vram=vram;
-    int e=fbdev_accel_probe(f,activate_probe,&vram);
+    ddx_ops=NULL;
+    /* One presenter claim covers setup, KMS publication and clean rollback. */
+    int e=fbdev_accel_probe(f,activate_owner,&vram);
     report_pending=true;
     if (e) { declined=engine.reason ? engine.reason : "activation_failed"; return NULL; }
+    /* The same owner lends its stopped engines to KMS before publishing
+     * acceleration. The fallback adapter is used only after a real failure. */
+    if (board_port==NV2D_3D_NV61 && NV61 && NV61->start) {
+        return ddx_ops ? ddx_ops : &engine.ops;
+    }
     /* Round 10: the device binding of an NV30-NV4x/NV6x board (queues the
      * module's bind; nothing more runs here). */
-    if (board_port==NV2D_3D_NV61 && nv2d_nv61_detected) nv2d_nv61_detected(f->generation,io.now,io.ctx);
+    if (board_port==NV2D_3D_NV61 && NV61 && NV61->detected) NV61->detected(f->generation,io.now,io.ctx);
     return &engine.ops;
 }
 static void quarantine(const char *reason);
@@ -308,7 +350,7 @@ int nv2d_mesa_restart(void)
     engine.lent=false; engine.port_stop=NULL; engine.port_ctx=NULL;
     if (engine.active || !engine.cpu_safe || !io_valid(NULL)) return -EBUSY;
     uint32_t vram=active_vram;
-    int e=fbdev_accel_probe(&activation_fb,activate_probe,&vram);
+    int e=fbdev_accel_probe(fbdev_get(),activate_probe,&vram);
     report_pending=true;
     if (e) quarantine("nouveau_takeback_failed");
     return e;
@@ -413,6 +455,10 @@ int nv2d_mesa_heap_release(void)
 
 static const struct accel_ops *fallback(void)
 {
+    if (board_port==NV2D_3D_NV61 && NV61 && NV61->fallback) {
+        const struct accel_ops *guard=NV61->fallback();
+        if (guard) return guard;
+    }
     if (!engine.touched) return NULL;
     /* Failure retains this nonwaiting guard. No reset is an idle proof. */
     if (nv2d_idle(&engine)) engine.cpu_safe=false;
@@ -422,6 +468,11 @@ static void quarantine(const char *reason)
 { blocked=true; report_pending=true; nv2d_quarantine(&engine,reason); }
 static bool summary(bool *ready, bool *used, const char **reason)
 {
+    if (ddx_ops) {
+        *ready=ddx_ops->capabilities(ddx_ops->ctx)!=0; *used=engine.operations!=0;
+        *reason=*ready ? "nouveau_ddx" : "nouveau_ddx_fault";
+        return true;
+    }
     *ready=engine.active && !engine.quarantined; *used=false;
     /* fx-nv30 round 10: engines lent to a bound 3D port (the desktop draws
      * on the CPU meanwhile) are named, not reported with a stale reason. */
@@ -434,11 +485,22 @@ static void snapshot(struct ciuki_accel_info *out)
         .capabilities=engine.ops.capabilities ? engine.ops.capabilities(&engine) : 0,
         .quarantined=engine.quarantined,.generation=activation_fb.generation,
         .operations=engine.operations,.idle_waits=engine.waits};
+    if (ddx_ops) {
+        out->capabilities=ddx_ops->capabilities(ddx_ops->ctx);
+        out->quarantined=!out->capabilities;
+    }
 }
 static void record(void)
 {
     if (!report_pending && !engine.quarantined) return;
     report_pending=false;
+    if (ddx_ops) {
+        bool ready,used; const char *reason;
+        summary(&ready,&used,&reason);
+        bool safe=ddx_ops->cpu_ready(ddx_ops->ctx);
+        klog("[accel] driver=nv2d ready=%u quarantined=%u cpu_ready=%u reason=%s",ready,!ready,safe,reason);
+        return;
+    }
     klog("[accel] driver=nv2d ready=%u quarantined=%u cpu_ready=%u reason=%s",
         engine.active,engine.quarantined,engine.cpu_safe,
         engine.quarantined ? engine.reason : engine.active ? "none" : declined);
@@ -480,7 +542,7 @@ done:
 }
 static int attempt_begin(struct vfs *vfs)
 {
-    if (nv2d_nv61_bind_vfs) nv2d_nv61_bind_vfs(vfs);   /* round 10: the 3D bind's session marker store */
+    if (NV61 && NV61->bind_vfs) NV61->bind_vfs(vfs);   /* round 10: the 3D bind's session marker store */
     if (!eligible(fbdev_get())) return -EOPNOTSUPP;
     bool previous=false;
     int e=marker(vfs,false,false,&previous);
@@ -510,7 +572,7 @@ static int cursor_test(const struct accel_ops *ops, uint64_t deadline,
     struct accel_cursor cursor={0};
     int e=0;
     for (unsigned step=0;step<4 && !e;step++) {
-        if (g_ticks>=deadline || (cancel && cancel(ctx))) { e=g_ticks>=deadline ? -ETIMEDOUT : -EINTR; break; }
+        if (ktime_ticks()>=deadline || (cancel && cancel(ctx))) { e=ktime_ticks()>=deadline ? -ETIMEDOUT : -EINTR; break; }
         if (!step) e=ops->cursor_show(ops->ctx,false);
         else if (step==1) e=ops->cursor_set(ops->ctx,&cursor);
         else if (step==2) e=ops->cursor_move(ops->ctx,-1,-1);
@@ -521,7 +583,7 @@ static int cursor_test(const struct accel_ops *ops, uint64_t deadline,
 }
 static int check_begin(struct vfs *vfs, bool *retained)
 {
-    if (!retained || !(g_boot.flags&CBI_F_HW_CHECK)) return -EPERM;
+    if (!retained || !(bootinfo_get()->flags&CBI_F_HW_CHECK)) return -EPERM;
     *retained=false;
     if (!eligible(fbdev_get())) return -EOPNOTSUPP;
     int e=marker(vfs,false,true,retained);
@@ -551,11 +613,10 @@ static int selftest(uint64_t deadline, void (*line)(void *, const char *), void 
  * (nouveau61_platform.c), never to the v3.3 one. Both probes are weak: a
  * kernel built without a port reports -ENOSYS for its boards. */
 int nv2d_mesa_probe(uint32_t generation) __attribute__((weak)); /* absent from host fixtures */
-int nv2d_nv61_probe(uint32_t generation) __attribute__((weak));
 static int qualify_3d(const struct pci_func *p,const struct fb_device *fb)
 {
     int port=io_valid(NULL) ? nv2d_3d_port(read32(NULL,0)) : NV2D_3D_NONE;
-    if (port==NV2D_3D_NV61) return nv2d_nv61_probe ? nv2d_nv61_probe(fb->generation) : -ENOSYS;
+    if (port==NV2D_3D_NV61) return NV61 && NV61->probe ? NV61->probe(fb->generation) : -ENOSYS;
     if(port!=NV2D_3D_V33||!nv2d_mesa_probe||p->device<0x0020||p->device>=0x0300) return -ENOSYS;
     return nv2d_mesa_probe(fb->generation);
 }
@@ -563,7 +624,42 @@ static int qualify_3d(const struct pci_func *p,const struct fb_device *fb)
  * frame (display_driver.h): round 10, the module's bind worker waits for it. */
 static void desktop_presented(uint32_t generation)
 {
-    if (nv2d_nv61_desktop_presented) nv2d_nv61_desktop_presented(generation);
+    if (NV61 && NV61->desktop_presented) NV61->desktop_presented(generation);
+}
+/* fx-kmod K2 (KM3, KM10.5, section 11). The 2D owner keeps its register and VRAM-tail claims and
+ * mappings pinned across stop (map_claim: "claims stay pinned for the boot": a mode change reuses
+ * them), so NVIDIA.CKM's exit is what returns them: with the engine stopped and idle it revokes
+ * the two mappings, quiesces and releases the two claims, and gives the MMIO windows (registers,
+ * tail, the 3D heap's, the Mesa cookie range, the nouveau61 port's) back to the kernel. A stop
+ * that could not prove the engine idle keeps the binding QUARANTINED (KM10.4) and never reaches
+ * exit; the guard below keeps everything then. */
+static bool pinned_idle(int handle, gen_t generation)
+{ (void)handle; (void)generation; return !engine.active && engine.cpu_safe; }
+static int drop_pinned(int *claim, gen_t generation, volatile uint8_t **mapping, uint32_t bytes)
+{
+    if (*claim<0) return 0;
+    if (*mapping) { vmm_revoke_mmio((void *)*mapping,bytes); *mapping=NULL; }
+    int e=registry_quiesce(*claim,generation,pinned_idle);
+    if (!e) e=registry_release(*claim,generation);
+    if (e) { registry_quarantine(*claim,generation); return e; }
+    *claim=-1;
+    return 0;
+}
+extern void nv2d_mesa_module_release(void);
+void nv2d_module_exit(void)
+{
+    /* The nouveau61 port's release first: it joins the port's bind worker unconditionally
+     * (bg_join, lane unbind) and keeps its windows behind its own guard. */
+    if (NV61 && NV61->module_release) NV61->module_release();
+    if (engine.active || engine.lent || !engine.cpu_safe || nv2d_mesa_heap_release()) return;
+    if (drop_pinned(&register_claim,register_generation,&registers,NV2D_MMIO_BYTES) ||
+        drop_pinned(&tail_claim,tail_generation,&tail_mapping,tail_bytes)) return;
+    if (register_window) vmm_release_mmio(register_window,register_capacity);
+    if (tail_window) vmm_release_mmio(tail_window,tail_capacity);
+    if (heap_window) vmm_release_mmio(heap_window,heap_window_bytes);
+    register_window=tail_window=heap_window=NULL;
+    register_capacity=tail_capacity=heap_window_bytes=0;
+    nv2d_mesa_module_release();
 }
 const struct display_driver nv2d_driver={
     .render3d=&render_family,

@@ -45,9 +45,9 @@ static void cr_write(void *ctx,uint8_t index,uint8_t v)
 static uint64_t now(void *ctx)
 {
     (void)ctx;
-    if (!g_cpu_tsc || !g_tsc_per_ms) return g_ticks*1000;
+    if (!cpu_tsc_available() || !ktime_tsc_per_ms()) return ktime_ticks()*1000;
     uint64_t t=ktime_cycles();
-    return t/g_tsc_per_ms*1000+t%g_tsc_per_ms*1000/g_tsc_per_ms;
+    return t/ktime_tsc_per_ms()*1000+t%ktime_tsc_per_ms()*1000/ktime_tsc_per_ms();
 }
 static int delay(void *ctx,unsigned us) { (void)ctx; return udelay(us); }
 static void drain(void *ctx) { (void)ctx; framebuffer_write_drain(); }
@@ -55,9 +55,9 @@ static bool extent(uint32_t base,uint32_t bytes)
 {
     if (base<0x100000 || !bytes || bytes>UINT32_MAX-base) return false;
     uint64_t end=(uint64_t)base+bytes;
-    if (base<g_boot.kernel_end && end>g_boot.kernel_start) return false;
-    for (unsigned n=0;n<g_boot.e820_count;n++) {
-        const struct ciuki_e820 *e=&g_boot.e820[n];
+    if (base<bootinfo_get()->kernel_end && end>bootinfo_get()->kernel_start) return false;
+    for (unsigned n=0;n<bootinfo_get()->e820_count;n++) {
+        const struct ciuki_e820 *e=&bootinfo_get()->e820[n];
         if (e->type==CBI_E820_RAM && base<e->base+e->length && end>e->base) return false;
     }
     return true;
@@ -75,7 +75,7 @@ static int claim(enum res_type type,uint32_t base,uint32_t bytes,const char *nam
 int s3_access_begin(struct s3_device *s)
 {
     const struct fb_device *f=&s->fb;
-    uint32_t vram=g_boot.display.vram_bytes;
+    uint32_t vram=bootinfo_get()->display.vram_bytes;
     /* No PCI writes or destructive BAR sizing. Legacy VGA ports must
      * already be decoded; monochrome VGA and disabled engines punt. */
     if ((s->pci.command&3)!=3 || f->phys>UINT32_MAX-0x1010000 ||
@@ -121,6 +121,15 @@ static bool release_proof(int h,gen_t g)
         vmm_revoke_mmio((void *)s->registers,0x10000); s->registers=0;
     }
     return true;
+}
+/* fx-kmod K2 (KM10.5): returns the register and cursor windows of one adapter once its
+ * access was ended (no mapping, no claim); S3.CKM's exit calls it for the Trio64. */
+void s3_module_release(struct s3_device *s)
+{
+    if (s->registers || s->cursor || s->reg_claim>=0 || s->port_claim>=0 || s->cursor_claim>=0) return;
+    if (s->reg_window) vmm_release_mmio(s->reg_window,0x10000);
+    if (s->cursor_window) vmm_release_mmio(s->cursor_window,PAGE_SIZE);
+    s->reg_window=s->cursor_window=0;
 }
 int s3_access_end(struct s3_device *s)
 {

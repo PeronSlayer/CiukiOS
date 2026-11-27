@@ -847,6 +847,9 @@ static void test_settings(void)
     CHECK(!setting(&admin,CIUKI_SYSTEM_SETTING_DISPLAY3D,"agp=1\npresent_overlap=1\nshadow=0\n",33));
     CHECK(!kernel_read("C:/System/Settings/display3d.cfg",text,sizeof(text),&n) && n==33 && !memcmp(text+24,"shadow=0\n",9));
     CHECK(!setting(&admin,CIUKI_SYSTEM_SETTING_DISPLAY3D,"agp=1\npresent_overlap=1\nshadow=auto\n",36));
+    CHECK(!setting(&admin,CIUKI_SYSTEM_SETTING_DISPLAY3D,"agp=auto\npresent_overlap=1\n",27));
+    CHECK(!kernel_read("C:/System/Settings/display3d.cfg",text,sizeof(text),&n) && n==27 &&
+          !memcmp(text,"agp=auto\npresent_overlap=1\n",27));
     CHECK(!setting(&admin,CIUKI_SYSTEM_SETTING_DISPLAY3D,"agp=1\npresent_overlap=1\n",24));
     /* fx-hangdiag2: the hang detectors' switches, administrators only,
      * validated as the boot reader parses them. */
@@ -1198,7 +1201,8 @@ static void h13_native(void)
     /* Unknown selectors of the native dispatchers deny with no side effect:
      * numbers outside every table reach proc_syscall's default (core/syscall.c
      * routes the default case file -> desktop fd -> process). */
-    static const uint32_t unknown_nr[] = {6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 92, 93, 94, 95, 106, 107, 255, 0x7fffffffu, 0xffffffffu};
+    /* fx-hostfix: 106 is DRIVER_CONTROL; probe unassigned selectors. */
+    static const uint32_t unknown_nr[] = {6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 92, 93, 94, 95, 107, 108, 255, 0x7fffffffu, 0xffffffffu};
     for (unsigned i = 0; i < sizeof(unknown_nr) / sizeof(*unknown_nr); i++)
         H13_REFUSED(&alice, "unknown syscall", h13_proc(&alice, unknown_nr[i], USER, 64, 0), -ENOSYS, -ENOSYS);
     /* fx-census: probes stay unassigned (15 is SERVICE_LISTEN, call 99 op 13

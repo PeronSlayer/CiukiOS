@@ -26,7 +26,8 @@
 5. The R300 3D engine model alone (tests/host/radeon_kms_r300_model_test.c):
    the three recorded r300 streams relocated as r300_cs_parse does and
    rendered, pixels checked against the GL scenes and the decoded clear.
---ubsan selects the UBSan-only tier; --compile-only stops after step 2."""
+--ubsan selects the UBSan-only tier; --compile-only stops after step 2;
+--skip-h1 runs every tier except the i386 host adapter (step 3)."""
 from pathlib import Path
 import hashlib
 import os
@@ -46,7 +47,7 @@ san = "undefined" if ubsan else "address,undefined"
 out = ROOT / "build/host" / ("radeon-kms-ubsan" if ubsan else "radeon-kms-sanitize")
 out.mkdir(parents=True, exist_ok=True)
 gen = recipe["generate"](ROOT / "build/host/radeon-kms-gen")
-ENV = dict(os.environ, ASAN_OPTIONS="detect_leaks=1", UBSAN_OPTIONS="print_stacktrace=1")
+ENV = dict(os.environ, ASAN_OPTIONS=os.environ.get("ASAN_OPTIONS", "detect_leaks=1"), UBSAN_OPTIONS="print_stacktrace=1")
 
 FIRMWARE = {"R300_cp.bin": "c3e2184fe221a1ee872075fef7e4a1e71860a7f87823801339d5be010d524fe5",
             "R420_cp.bin": "76ca2621fe624524e4c09f4b1e7f71ae84bce435abcb50cc8e52814f7b54ca14"}
@@ -182,15 +183,20 @@ def kernel_tier():
     combine_module with the trap bindings, the staged relocatable object
     with the owner), then the lane's structural checks on its results."""
     kdir = out / "kernel"
+    kdir.mkdir(parents=True, exist_ok=True)
+    build = runpy.run_path(str(ROOT / "scripts/build_kernel.py"))
+    run(["clang", *build["CFLAGS"], *unit_flags(PORT / "port.c"), *recipe["includes"](gen), "-c",
+         ROOT / "tests/host/radeon_kms_userptr_compile_test.c", "-o", kdir / "userptr-width.o"])
+    print("i686 USERPTR address width: above-4-GiB values preserved until validation PASS", flush=True)
     import contextlib
     import io
     log = io.StringIO()
     with contextlib.redirect_stdout(log):   # the build script echoes every command
-        st = runpy.run_path(str(ROOT / "scripts/build_kernel.py"))["stage_radeon_kms"](kdir)
+        st = build["stage_radeon_kms"](kdir)
     # Round 5: main()'s path, against the layer library built once for every
     # whole module (no second copy of the layer in the staged object).
     with contextlib.redirect_stdout(log):
-        shared = runpy.run_path(str(ROOT / "scripts/build_kernel.py"))["stage_radeon_kms"](
+        shared = build["stage_radeon_kms"](
             kdir / "on-library", (kdir / "linuxdrm.o", st["library"]))
     assert not shared["layer_objects"]
     on_library = {l.split()[-1] for l in nm(shared["staged"], "-u")}
@@ -275,7 +281,7 @@ def kernel_tier():
     for line in nm(shared["staged"], "-g", "--defined-only"):
         f = line.split()
         staged_defs[f[-1]] = f[1]
-    clash, weak_refs, peer_defs = [], set(), set()
+    clash, weak_refs, peer_defs, host_refs = [], set(), set(), {}
     for o in peers:
         for line in nm(o):
             f = line.split()
@@ -285,17 +291,30 @@ def kernel_tier():
                     clash.append(f"{o.name}:{f[2]}")
             if len(f) == 2 and f[0] in "wv" and f[1].startswith("radeon_kms_"):
                 weak_refs.add(f[1])
+            if len(f) == 2 and "kms_host.c" in o.name and f[1].startswith("radeon_kms_backend"):
+                host_refs[f[1]] = f[0]
     assert not clash, clash
-    weak_refs -= peer_defs   # radeon2d's own (kms_host.c) resolve inside VMM.ELF already
+    weak_refs -= peer_defs   # radeon2d's own (kms_host.c) resolve inside the module already
     unresolved = sorted(n for n in weak_refs if n not in staged_defs)
     assert weak_refs and not unresolved, unresolved
-    # gpuplat round 6: the firmware hook (N6) is in the kernel platform; the
-    # switch itself and the boot-memory audit stay the lead's.
-    assert build["RADEON_KMS_LINK"] is False, "the link switch is the lead's"
+    # fx-kmod K2 (docs/design/kernel-modules.md KM2, section 5 K2): kms_host.c
+    # reaches the backend through its one operation table, an ordinary
+    # (strong) reference that the staged object defines; no weak
+    # radeon_kms_backend* reference is left (a module may not carry a weak
+    # undefined import, KM2).
+    assert host_refs == {"radeon_kms_backend_operations": "U"}, host_refs
+    assert staged_defs.get("radeon_kms_backend_operations") in ("R", "D"), staged_defs.get("radeon_kms_backend_operations")
+    # fx-kmod K2 (KM14 step 3): RADEON_KMS_LINK is retired; RADEON.CKM always
+    # links the staged KMS object.
+    assert "RADEON_KMS_LINK" not in build, "RADEON_KMS_LINK is retired (K2)"
+    radeon = [m for m in build["MODULES"] if m["name"] == "RADEON.CKM"]
+    assert len(radeon) == 1 and "radeon_kms" in radeon[0].get("prebuilt", ()), radeon
+    assert "drivers/video/radeon2d/kms_host.c" in radeon[0]["sources"], radeon
     print(f"link dry run: staged object (text/data/bss {'/'.join(map(str, shared['sizes']))}, large statics "
           f"{shared['large']}) against {len(peers)} kernel files of radeon2d and the layer: no name defined twice; "
           f"{len(weak_refs)} weak references of radeon2d into the module all defined by it "
-          f"({', '.join(sorted(weak_refs))}) PASS", flush=True)
+          f"({', '.join(sorted(weak_refs))}); kms_host.c reaches the backend through radeon_kms_backend_operations "
+          f"(strong, defined by the staged object); RADEON.CKM links it (no RADEON_KMS_LINK) PASS", flush=True)
     print(f"kernel tier (scripts/build_kernel.py stage_radeon_kms): layer {len(st['layer_objects'])} units combined "
           f"({len(library)} names in its namespace); radeon {len(st['objects'])} units with the kernel CFLAGS, undefined "
           f"{count} (all classified: {len(st['traps'])} bound to the traps, {count['shared']} from the layer); staged "
@@ -446,6 +465,15 @@ def model_tier():
     run([binary], cwd=ROOT, env=ENV)
 
 
+def display3d_tier():
+    binary = out / "display3d_test"
+    run(["clang", "-std=c17", "-O1", "-g", "-Wall", "-Wextra", "-Werror", "-Wno-macro-redefined",
+         "-fsanitize=" + san, "-fno-sanitize-recover=all", "-ffunction-sections", "-fdata-sections",
+         "-Wl,--gc-sections", "-I", ROOT, "-I", ROOT / "src/kernel/include", "-idirafter",
+         ROOT / "sdk/sysroot-overlay/include", ROOT / "tests/host/radeon_kms_display3d_test.c", "-o", binary])
+    run([binary], cwd=ROOT, env=ENV)
+
+
 pins()
 r4xx_ids()
 kernel_tier()
@@ -453,5 +481,9 @@ if "--compile-only" in sys.argv:
     sys.exit(0)
 vram_tier()
 model_tier()
-host_tier()
+display3d_tier()
+if "--skip-h1" in sys.argv:
+    print("SKIP Radeon i386 host adapter: lead reruns outside sandbox", flush=True)
+else:
+    host_tier()
 print("test_radeon_kms: PASS")

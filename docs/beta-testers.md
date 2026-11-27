@@ -21,7 +21,7 @@ detected at startup.
 | Memory | 128 MB RAM (Setup refuses less) | 256 MB or more |
 | Firmware | PC BIOS with an E820 memory map and INT 13h extensions; UEFI-only systems are not supported | |
 | Display | VBE 2.0 video BIOS with a linear framebuffer, 640×480 or better | 800×600 or 1024×768 |
-| Disk | Parallel ATA (IDE) disk, or SATA set to legacy IDE mode in the BIOS; AHCI-only and RAID-only controllers are not supported | 2 GB or more for a Setup installation |
+| Disk | Parallel ATA (IDE), legacy IDE-mode SATA, or a selected native SATA/AHCI controller in the [per-ID support list](https://github.com/PeronSlayer/CiukiOS/blob/main/config/hardware-support.json); the BIOS must be able to boot the system disk | 2 GB or more for a Setup installation |
 | Input | PS/2 keyboard and mouse (or USB with working BIOS legacy emulation) | |
 | CD-ROM | IDE CD-ROM drive that the BIOS can boot from (for the Setup CD) | |
 
@@ -139,8 +139,10 @@ an administrator account.
 
 ## Send the logs
 
-Send **CIUKILOG.ZIP** to **[REPORT-DESTINATION: the CiukiOS team fills this in]**
-with a short description:
+Open [ciukios.com][report-destination]; the report page is linked from there.
+Upload **CIUKILOG.ZIP** by hand through the form, with a description of the
+problem. You can use another computer with Internet access. CiukiOS never
+sends the file automatically. Include:
 
 - which download you used (the file name) and how you installed it;
 - the computer: make and model or motherboard, processor, memory, video card,
@@ -166,3 +168,6 @@ and vendored code) and `UNIDOS.TXZ` (unified CiukiDOS and its build inputs) are
 tar.xz archives, compressed with XZ preset 9 extreme. Extract them with 7-Zip
 on Windows, or `tar -xJf CIUKIOS.TXZ` / `tar -xJf UNIDOS.TXZ` on Linux/macOS.
 Other source archives retain their original upstream formats and bytes.
+
+<!-- Generated from apps/hwreport/report_destination.h; scripts/report_destination.py --update -->
+[report-destination]: https://ciukios.com/

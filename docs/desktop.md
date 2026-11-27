@@ -11,8 +11,10 @@ Ready Base, Games edition and VM images automatically log on as **CiukiUser**,
 an administrator without a password. Set a password in Control Panel > User
 Accounts; Guest starts disabled. Setup instead creates your named first
 administrator and requires a password for the hidden **CiukiAdministrator**
-recovery account. Log Off changes sessions; Ctrl+Alt+Del opens the trusted
-security screen. Files, logs, settings and desktop contents follow the active
+recovery account. Shut Down, Restart and Log Off notify Windows programs,
+respect application refusals and offer End Task for unresponsive windows,
+following the Windows 98 end-session protocol. Log Off changes sessions;
+Ctrl+Alt+Del opens the trusted security screen. Files, logs, settings and desktop contents follow the active
 profile; historical `/Documents` and system-settings examples below describe
 the earlier single-user layout or fallback paths.
 
@@ -20,7 +22,12 @@ Use the Start menu for applications, Run for a command, Files for folders and
 Task Manager for running programs. Start-menu type-ahead is retained while
 Programs refreshes. Desktop labels wrap, and selecting an icon shows its full
 name. User Accounts, Display, Add/Remove Programs and device settings are in
-Control Panel; privileged operations require the appropriate account role.
+Control Panel. Graphics-family drivers load as kernel modules for the
+hardware present; Device Manager offers Disable per device. Internet Options
+provides automatic proxy configuration from a PAC URL, automatic dial-up and
+Temporary Internet Files for Work Offline. Client for Microsoft Networks
+supports Windows NT domain logon and NETLOGON scripts. Privileged operations
+require the appropriate account role.
 Administrators can open **Disk Management** from Programs > Accessories >
 System Tools to use space that is not part of an existing partition. Create a
 partition, format it as FAT32 with a label, or delete a data partition. The
@@ -42,7 +49,8 @@ DOS Box opens a windowed prompt on the unified CiukiDOS kernel. DOS graphics
 games start full screen by default. Alt+Enter switches between full screen
 and a window, with per-program choices remembered. Set game sound from the
 VM's BLASTER values (normally A220 I7 D1 H5 T6). Type `exit` to close the
-prompt; an early-ending program may leave a Finished window so its output
+prompt. Close-on-exit batch windows stay open at PAUSE and other key waits
+until the command finishes; an early-ending program may leave a Finished window so its output
 can be read. Game inclusion does not guarantee every sound, gameplay or LAN
 path. Win32/OpenGL, NetSurf and hardware compatibility remain incomplete.
 
@@ -339,7 +347,7 @@ and the libdeskui programs, which reuse compositor.c, link without it.
   remain unimplemented.
 - **Built-in windows** (internal clients, framed by the compositor): About
   CiukiOS (540 x 420; tabs General, System from call 70's system record and `uname`,
-  Credits, see [About credits](#about-ciukios-credits-f2-97)), Run (a `/Programs` program and up to six arguments, double quotes
+  Credits, see [About credits](#about-ciukios-and-credits)), Run (a `/Programs` program and up to six arguments, double quotes
   group), Shut Down CiukiOS (radio-button choices for Restart and Shut Down since 2026-10-25, with OK and Cancel) and message boxes.
 - **Shortcuts:** Win (tap) or Ctrl+Esc opens the Start menu; Alt+Tab and
   Shift+Alt+Tab switch windows with an overlay; Alt+F4 sends the v2
@@ -677,7 +685,7 @@ from its 32 px artwork; the Vista desktop list view draws its labels as
 ([`LVS_EX_TRANSPARENTSHADOWTEXT`](https://learn.microsoft.com/en-us/windows/win32/controls/extended-list-view-styles)),
 the model of the halo above.
 
-## About CiukiOS (fx-aboutui, 2026-11-18; the credits list is f2-97)
+## About CiukiOS and credits
 
 One window, `apps/desktop/about_ui.inc` (included by `shell.c`), in the CiukiOS design language
 ([section 16](design/ciukios-design-language.md)), for the whole system and for every program, as in Windows 98
@@ -1165,7 +1173,7 @@ docs/design/f2-acceptance.md, section F2-33. Details: docs/design/f3-acceptance.
 
 Programs > Games lists the Base shareware/demo installations of DOOM,
 Wolfenstein 3D, Quake, Warcraft II and Duke Nukem 3D, plus native Classic Games.
-The Quake III Arena demo installer is no longer bundled. Games edition adds the
+The larger Windows 3D demo installer is no longer bundled. Games edition adds the
 twenty-title set listed in the [release notes](release-notes-1.0-beta.md).
 
 DOS shortcuts start `/Programs/dosbox` with the game's name and command.
@@ -1643,7 +1651,11 @@ Win32 programs can load `opengl32.dll`. WGL contexts use the Mesa driver of
 the detected graphics family when its 3D path is admitted and otherwise the
 implemented OpenGL 1.1 software subset, which is CPU rendering. The advertised
 extension list contains only implemented extensions. Direct3D through wined3d
-is part of the 1.0 beta line, starting with the Savage family.
+is part of the 1.0 beta line. Querying Direct3D with existing DirectDraw
+surfaces, palettes and clippers preserves those objects. NVIDIA 2D uses
+X.Org nouveau with Linux 6.1 nouveau; Intel i915 and VIA DRM/OpenChrome
+are carried in their family modules. Check the per-ID hardware support list
+for implemented paths and remaining limits.
 
 Run benchmark briefly fills the display, restores it after each sample, and
 compares screen-size fills, 256×256 copies and 8×8 pattern fills per column.

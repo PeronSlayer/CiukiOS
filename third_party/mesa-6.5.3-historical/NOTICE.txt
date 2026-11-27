@@ -1,0 +1,18 @@
+Mesa 6.5.3 historical rendering sources
+
+Original archive: https://archive.mesa3d.org/older-versions/6.x/MesaLib-6.5.3.tar.gz
+SHA-256: 4818e4bad10155dcf0507c5290aec38e21aa029a260fd272754baddf23a06caf
+
+The archive is unmodified and retains all original notices. upstream/ exposes
+the complete s3v and trident driver directories and docs/license.html byte for
+byte for inspection. The matching core remains in the original archive.
+
+Read upstream/docs/license.html: the core/default licence is Brian Paul's MIT
+licence, while device drivers have their own authors and notices. The s3v files
+retain Max Lingua's author-only comments; no new SPDX licence assignment is
+made for those files. The Trident files retain Alan Hourihane's permissive
+licence, including its attribution and no-publicity conditions. Do not treat
+Trident's notice as a licence grant for s3v or for a separate DRM snapshot.
+
+These are unfinished historical drivers, not a hardware support or OpenGL
+conformance declaration. See docs/design/gpu-historical-ports.md.

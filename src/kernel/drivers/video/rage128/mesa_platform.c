@@ -267,12 +267,15 @@ static void shown_wait(void) {
     shown_settle();
 }
 /* A2: the module's flush, idle and stop, the 2D owner's registers back, its
- * engine idle. Presenter held (the client's section). */
+ * engine idle. Presenter held (the client's section). fx-xddxinteg round 2:
+ * with the CCE stopped and the register set restored, the DDX owner's
+ * reclaim (docs/design/r128-ddx-port.md), as after a synchronous submit. */
 static int release(void) {
     if(!platform.retained)return 0;
     if(!platform.cce || !valid() || platform.lost)return -EACCES;
     int e=r128_cce_release(platform.cce);
     for(unsigned i=0;!e && i<ARRAY_SIZE(shared_registers);i++)e=write_register(NULL,shared_registers[i],platform.retained_saved[i]);
+    if(!e && platform.engine->ddx_reclaim)e=platform.engine->ddx_reclaim(platform.engine);
     if(!e)e=engine_idle(NULL);
     if(e){lost();return e;}
     platform.retained=false;
@@ -292,6 +295,7 @@ static int submit(void *ctx,const uint32_t *words,unsigned n,const void *vertice
     int e=r128_cce_submit_private(platform.cce,words,n,vertices,bytes);
     if(e){lost();return e;}
     for(unsigned i=0;i<ARRAY_SIZE(shared_registers);i++)if((e=write_register(NULL,shared_registers[i],saved[i])))break;
+    if(!e && platform.engine->ddx_reclaim)e=platform.engine->ddx_reclaim(platform.engine);
     if(!e)e=engine_idle(NULL);
     if(e)lost();return e;
 }
@@ -335,6 +339,7 @@ static int initialize(void *ctx,const struct r128_mesa_config *c) {
     if(!e)for(unsigned j=0;j<ARRAY_SIZE(shared_registers);j++) {
         e=write_register(NULL,shared_registers[j],saved[j]);if(e)break;
     }
+    if(!e && platform.engine->ddx_reclaim)e=platform.engine->ddx_reclaim(platform.engine);
     if(e){lost();return e;}
     irq_install();
     platform.flip_open=c->flip!=0;
@@ -476,6 +481,8 @@ int r128_mesa_owner_power(bool resume) {
         if(!e) {
             platform.suspended=false;
             for(unsigned i=0;i<ARRAY_SIZE(shared_registers) && !e;i++)e=write_register(NULL,shared_registers[i],platform.power_saved[i]);
+            /* fx-xddxinteg round 2: the DDX owner's reclaim, as after release */
+            if(!e && platform.engine->ddx_reclaim)e=platform.engine->ddx_reclaim(platform.engine);
             if(!e)e=engine_idle(NULL);
         }
     }
@@ -615,4 +622,11 @@ int r128_mesa_display_master(int enabled)
 
 void r128_mesa_owner_detach(struct render3d_service *s,void *ctx) {
     (void)ctx;if(platform.service==s && !platform.reserved && !platform.cce)platform.service=NULL;
+}
+/* fx-kmod K2 (KM10.5): RAGE128.CKM's exit returns the Mesa platform's aperture window once the heap is released. */
+void rage128_mesa_module_release(void)
+{
+    if (platform.linear || platform.claim>=0) return;
+    if (platform.window) vmm_release_mmio(platform.window,platform.capacity);
+    platform.window=NULL; platform.capacity=0;
 }

@@ -68,6 +68,7 @@ struct radeon_kms_vram_grant {
     void (*io_unmap)(void *ctx, void *address, unsigned int bytes);
 };
 struct radeon_kms_backend_host {
+    int (*firmware_restore)(void *ctx, const unsigned int scratch[8]);
     void *ctx;
     struct radeon_engine *engine;          /* radeon2d's active engine (registers, scanout, quarantine) */
     uint32_t generation;                   /* the scanout generation the 2D owner serves */
@@ -100,18 +101,19 @@ struct radeon_kms_backend_host {
      * (the round-5 host tests). */
     int (*vram_hold)(void *ctx, struct radeon_kms_vram_grant *out);
     void (*vram_release)(void *ctx);
-    /* Round 7 (lead decision D23): the crash-safe attempt marker of the
-     * module's first lifetime per boot (attempt.c display_attempt_session,
-     * key "3d-r300kms": fx-glacc's ASD record and two-failure rule, as
-     * fx-savagefam's 3D session marker). BEGIN (clear false) before the
-     * first load: 0 and *previous (an unfinished earlier attempt: 3D stays
-     * off for this boot), or -errno (storage: fail closed, 3D off); END
-     * (clear true) after the clean unload or a bounded refusal. NULL: no
-     * marker (the host tests of earlier rounds). */
+    /* Attempt history of the module's first lifetime (key "3d-r300kms").
+     * BEGIN before the first load, END after clean unload/bounded refusal.
+     * Previous attempts and store errors are diagnostic only (fx-gpugates);
+     * shutdown cancellation still stops new work. NULL: no marker. */
     int (*marker)(void *ctx, bool clear, bool *previous);
     /* Round 8 (appended): the function's subsystem IDs (pci_func sub_vendor,
      * sub_device), for upstream's AGP-mode quirk list (radeon_agp.c 275-286). */
     unsigned int subsystem_vendor, subsystem_device;
+    /* D27: SYSTEM_AGP_* policy; separate durable bring-up attempt. NULL
+     * marker is for model callers predating this interface. */
+    unsigned int agp_mode;
+    int (*agp_marker)(void *ctx, bool clear, bool *previous);
+    int (*agp_fallback)(void *ctx);
 };
 
 /* After radeon2d's activation of a start: replaces the previous start's
@@ -139,4 +141,25 @@ void radeon_kms_backend_get_stats(struct radeon_kms_backend_stats *);
 /* Round 7 (D23): an earlier boot's unfinished attempt keeps 3D off for this
  * boot (radeon2d's summary then reports DISPLAY_ATTEMPT_RETAINED). */
 bool radeon_kms_backend_attempt_retained(void);
+/* fx-kmod K2 (docs/design/kernel-modules.md KM2, KM14 step 4, section 5 K2
+ * "radeon2d's weak radeon_kms_backend* references become provider
+ * operations"): the 2D owner's side of this backend as one operation table.
+ * radeon2d's kms_host.c used to name each entry point as a weak symbol,
+ * NULL until the staged KMS object was linked; a module may not carry a
+ * weak undefined reference (every undefined symbol of a .CKM is an import
+ * the kernel must export, KM2), and RADEON.CKM always links the KMS object.
+ * kms_host.c therefore reaches the backend through this table only, an
+ * ordinary reference inside the module, as a Linux driver reaches an
+ * optional part through an ops structure the part defines rather than
+ * through weak symbols (for example struct drm_driver's hooks,
+ * include/drm/drm_drv.h v6.12). Defined by kms_owner.c. */
+struct radeon_kms_backend_operations {
+    void (*configure)(const struct radeon_kms_backend_host *);
+    bool (*selected)(void);
+    const struct render3d_backend *(*backend)(void);
+    int (*stop)(void);
+    void (*forget)(void);
+    bool (*attempt_retained)(void);
+};
+extern const struct radeon_kms_backend_operations radeon_kms_backend_operations;
 #endif

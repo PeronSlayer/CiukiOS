@@ -1,7 +1,5 @@
 /* Windows 98 IFS redirector / MPR ownership model. SPDX-License-Identifier: MIT */
-#ifndef FS_HOST
 #include <ciuki/abi.h>
-#endif
 #include "network_provider.h"
 #ifdef FS_HOST
 #include <errno.h>
@@ -19,7 +17,7 @@ struct np_connection {
     unsigned refs;
     uint32_t epoch;
     bool detached, inactive;
-    char password[128];
+    char password[512];
 };
 struct np_handle {
     struct np_connection *connection;
@@ -50,6 +48,9 @@ static void release(struct np_connection *c)
     wipe(c,sizeof(*c)); fs_contig_free(c,sizeof(*c));
 }
 static void cache_drop(struct np_router *,unsigned);
+static void logon_drop(struct np_router *,unsigned);
+static void default_password(struct np_router *,struct np_connection *);
+static bool np_logon_identity_locked(struct np_router *,unsigned,struct np_identity);
 void np_init(struct np_router *r,struct np_host host)
 { memset(r,0,sizeof(*r)); fs_lock_init(&r->lock); r->host=host;r->installed=3;r->bindings=3;r->configuration_generation=1;
   r->sharing=3;r->primary_logon=NP_LOGON_CLIENT; }
@@ -64,6 +65,7 @@ void np_destroy(struct np_router *r)
     }
     for(unsigned i=0;i<NP_CONNECTIONS;i++) if(r->connections[i]) release(r->connections[i]);
     for(unsigned i=0;i<NP_CACHE;i++) if(r->cache[i]) cache_drop(r,i);
+    for(unsigned i=0;i<NP_LOGONS;i++) if(r->logons[i]) logon_drop(r,i);
     fs_lock_destroy(&r->lock); memset(r,0,sizeof(*r));
 }
 int np_register(struct np_router *r,const struct np_ops *ops,void *ctx)
@@ -216,7 +218,7 @@ static void cache_password(struct np_router *r,struct np_connection *c)
     if(!c->mapping.user[0] && !c->mapping.domain[0]) {
         memcpy(c->mapping.user,e->user,sizeof(e->user)); memcpy(c->mapping.domain,e->domain,sizeof(e->domain));
     } else if(strcmp(c->mapping.user,e->user) || strcmp(c->mapping.domain,e->domain)) return;
-    memcpy(c->password,e->password,sizeof(c->password));
+    memcpy(c->password,e->password,sizeof(e->password));
 }
 int np_cache_unlock(struct np_router *r,struct np_identity who,const struct np_cached *list,unsigned count)
 {
@@ -281,9 +283,43 @@ static int ready(struct np_router *r,struct np_connection *c)
         }
     }
     if(!c->password[0]) cache_password(r,c);
+    if(!c->password[0]) default_password(r,c);
     if(r->epoch==UINT32_MAX) return -EOVERFLOW;
     c->epoch=++r->epoch;
-    return c->ops->connect(c->provider,&c->mapping,c->password,&c->context);
+    int e=c->ops->connect(c->provider,&c->mapping,c->password,&c->context);
+    if(e==-EACCES) np_auth_refused_locked(r,c->identity,c->mapping.target);
+    if(!e) for(unsigned i=0;i<NP_PROVIDERS;i++)
+        if(r->providers[i]==c->ops && r->identity_callbacks[i])
+            r->identity_callbacks[i](c->context,r,c->identity);
+    return e;
+}
+int np_target_credentials_locked(struct np_router *r,struct np_identity who,const char *target,struct np_credentials *out)
+{
+    memset(out,0,sizeof(*out));
+    for(unsigned i=0;i<NP_CONNECTIONS;i++) {
+        struct np_connection *c=r->connections[i];
+        if(c && c->context && !c->inactive && !c->detached && same(c->identity,who) && equal_server(c->mapping.target,target)) {
+            memcpy(out->user,c->mapping.user,sizeof(out->user));memcpy(out->domain,c->mapping.domain,sizeof(out->domain));
+            memcpy(out->password,c->password,sizeof(out->password));return 0;
+        }
+    }
+    unsigned n=root_length(target);char root[260];
+    if(!n || n>=sizeof(root)) return -EINVAL;
+    memcpy(root,target,n);root[n]=0;
+    struct np_cached *entry=cache_find(r,who,root,NP_CACHE_NETWORK);
+    if(!entry) {
+        /* The interactive logon's account is a session default, independent
+         * of the explicit namespace connection's account. */
+        struct np_connection temporary={.identity=who};
+        default_password(r,&temporary);
+        if(!temporary.mapping.user[0]) { np_auth_refused_locked(r,who,target); return -EACCES; }
+        memcpy(out->user,temporary.mapping.user,sizeof(out->user));
+        memcpy(out->domain,temporary.mapping.domain,sizeof(out->domain));
+        memcpy(out->password,temporary.password,sizeof(out->password));
+        wipe(&temporary,sizeof(temporary));return 0;
+    }
+    memcpy(out->user,entry->user,sizeof(entry->user));memcpy(out->domain,entry->domain,sizeof(entry->domain));
+    memcpy(out->password,entry->password,sizeof(entry->password));return 0;
 }
 static int result(struct np_router *r,struct np_connection *c,int e)
 {
@@ -461,14 +497,20 @@ unsigned np_verify(struct np_router *r,struct np_identity who)
     }
     fs_lock_drop(&r->lock); return connected;
 }
-void np_logoff(struct np_router *r,struct np_identity who)
+static void logoff(struct np_router *r,struct np_identity who,bool defaults)
 {
     fs_lock_take(&r->lock);
     for(unsigned i=0;i<NP_CONNECTIONS;i++) if(r->connections[i] && same(r->connections[i]->identity,who)) detach(r,i);
     /* The password list is locked again: its copy leaves memory. */
     for(unsigned i=0;i<NP_CACHE;i++) if(r->cache[i] && r->cache[i]->uid==who.uid && r->cache[i]->session==who.session) cache_drop(r,i);
+    for(unsigned i=0;defaults && i<NP_LOGONS;i++) if(r->logons[i]) {
+        /* Implemented below, after the private logon record definition. */
+        if(np_logon_identity_locked(r,i,who)) logon_drop(r,i);
+    }
     fs_lock_drop(&r->lock);
 }
+void np_logoff(struct np_router *r,struct np_identity who) {logoff(r,who,true);}
+void np_restore_reset(struct np_router *r,struct np_identity who) {logoff(r,who,false);}
 static int query(struct np_router *r,struct np_identity who,unsigned index,struct np_mapping *m,bool *connected,bool all)
 {
     if(!m || !connected) return -EINVAL; fs_lock_take(&r->lock); int e=-ENOENT;
@@ -716,6 +758,12 @@ int np_password_register(struct np_router *r,const char *name,int (*callback)(vo
     for(unsigned i=0;i<NP_PROVIDERS;i++)if(r->providers[i] && !strcmp(r->providers[i]->name,name)) {r->password_callbacks[i]=callback;e=0;break;}
     fs_lock_drop(&r->lock);return e;
 }
+int np_identity_register(struct np_router *r,const char *name,void (*callback)(void *,struct np_router *,struct np_identity))
+{
+    fs_lock_take(&r->lock);int e=-ENOENT;
+    for(unsigned i=0;i<NP_PROVIDERS;i++)if(r->providers[i] && !strcmp(r->providers[i]->name,name)) {r->identity_callbacks[i]=callback;e=0;break;}
+    fs_lock_drop(&r->lock);return e;
+}
 int np_logon_register(struct np_router *r,const char *name,int (*callback)(void *,const struct np_domain_logon *))
 {
     fs_lock_take(&r->lock);int e=-ENOENT;
@@ -768,3 +816,5 @@ int np_configure(struct np_router *r,uint32_t installed,uint32_t bindings,uint32
     if(!e) {r->installed=installed;r->bindings=bindings;r->configuration_generation=next;}
     fs_lock_drop(&r->lock);return e;
 }
+
+#include "network_logon.inc"

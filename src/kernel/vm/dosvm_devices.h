@@ -5,6 +5,7 @@
 #define DOSVM_KBD_BYTES 1152u /* legacy cvgp capacity: all held-key releases fit */
 /* Bounded observational make-to-break exposure records (dosvm_kbd.c). */
 #define DOSVM_KBD_DOWN 8u
+#define DOSVM_KBD_AHEAD 256u /* fx-b2acc: key events typed before the guest's DOS can read (half kept for breaks) */
 #define DOSVM_KBD_EXPOSURES 8u
 enum dosvm_key_reason { DOSVM_KEY_BIOS, DOSVM_KEY_UNCALIBRATED, DOSVM_KEY_QUEUED,
     DOSVM_KEY_NO_FOREGROUND, DOSVM_KEY_LIVE };
@@ -48,6 +49,18 @@ struct dosvm_pit {
 struct dosvm_kbd {
     uint8_t bytes[DOSVM_KBD_BYTES], held[64];
     unsigned head, count;
+    /* fx-b2acc: type-ahead (dosvm_kbd.c kbd_emit). Host key events wait here,
+     * in order, from the VM's creation until its DOS reports ready or
+     * something blocks for keyboard input; then they load into the 8042 as
+     * if typed at that moment. Entry: scan code | 0x8000 for a make.
+     * ahead_open: the wait is over (events pass once the queue is empty);
+     * ahead_events/ahead_dropped/ahead_tick feed the one [dosvm] type-ahead
+     * record of a VM that held any. */
+    uint16_t ahead[DOSVM_KBD_AHEAD];
+    uint16_t ahead_head, ahead_count;
+    bool ahead_open;
+    uint32_t ahead_events, ahead_dropped;
+    uint64_t ahead_tick;
     uint8_t command, output, controller_pending, keyboard_pending, scan_set, leds, last;
     bool scanning, enabled;
     uint8_t bios_prefix, shift;
@@ -124,6 +137,7 @@ uint64_t dosvm_foreground_clock(struct dosvm *);
 void dosvm_kbd_init(struct dosvm *);
 int dosvm_kbd_port(struct dosvm *, uint16_t, unsigned, bool, uint32_t *, void *);
 bool dosvm_kbd_event(struct dosvm *, unsigned code, int value);
+void dosvm_kbd_ahead_open(struct dosvm *);   /* fx-b2acc: the guest can read its keyboard now */
 void dosvm_kbd_release(struct dosvm *);
 void dosvm_kbd_settle(struct dosvm *);
 void dosvm_kbd_report(struct dosvm *);

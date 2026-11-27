@@ -1567,6 +1567,41 @@ have a nonzero TID matching their payload, preventing forged thread filters.
 Rebuild the native consumers together with this kernel. The independent oracle
 checks offset 28 under its new name. See [the validation](../validation/fx-rfix-gaps.md).
 
+**fx-instexit amendment (2026-11-27, pending the lead's contract review):** an
+attachment MAY also be an end of an anonymous pipe (`CIUKI_CHANNEL_PIPE`),
+besides a surface. Windows 98 hands a Win32 parent's redirected standard
+handles to the MS-DOS program it starts (Microsoft KB Q150956); here the DOS
+window is started by the session desktop, so the ends travel in the request
+(`DESK_DOS_RUN` with `DESK_DOS_RUN_STDIO` from the DOS agent, `DESK_DOS_PIPE`
+from the Terminal) and reach `/Programs/dosbox` by ordinary inheritance.
+Rules: the sender MUST be able to use the end itself (bound credential, not
+revoked; else EACCES); the receiving endpoint MUST be bound to the same
+credential as the end (else EPERM), which keeps the attachment row of
+`user-security-kernel.md` ("Rights may only be reduced. Cross-session/
+credential descriptor transfer is refused"); the open description itself
+travels (same end, same access, no new right) and arrives as a fresh CLOEXEC
+fd; while queued it holds its pipe side, so its creator's close does not
+revoke the side. A named pipe, a mailslot, a message endpoint, a display or
+input grant and every role, readiness or service description remain invalid
+attachment kinds (EBADF, EPERM for grants, as before). Surfaces are unchanged
+(read-only reference). Host test: `tests/host/proc/pipe_test.c`
+`pipe_attachments`; see [the validation](../validation/fx-instexit.md).
+
+**fx-instexit round 3 (2026-11-27, design review findings P2-1 and P2-2):**
+the retention rule of the next paragraph ("closing the sender's fd MUST NOT
+invalidate them") holds for a pipe end from the moment the send retains it,
+not only once the message is queued: a send that waits for queue space MUST
+hold its attached ends against a close of the sender's descriptors until it
+queues the message or is given up; when it is given up, an end its process
+no longer holds through a descriptor MUST be treated as closed by that
+process then. A side of an anonymous pipe that a live process of the same
+credential still holds (a descriptor, an end queued for it, such a waiting
+send) MUST survive the exit of the process that created the pipe and stays
+usable by that credential only; a side nobody of that credential holds is
+revoked at that exit as before. The rule and its limits are in
+`user-security-kernel.md` ("fx-instexit round 3 amendment"). Host tests:
+`tests/host/proc/pipe_test.c` `pipe_attachment_waits`, `pipe_creator_exit`.
+
 **[F2]** Send MUST copy/pin the entire message before waiting and MUST retain
 attachment references while queued; closing the sender's fd MUST NOT invalidate
 them. O_NONBLOCK or DONTWAIT MUST select EAGAIN on full/empty queues. Closing
@@ -1855,6 +1890,21 @@ Records follow in ascending PID order and include zombies.
 | --- | --- | --- |
 | `ciuki_proc_system` | 64 | 0:u32 version=1, 4:u32 size=64, 8:u32 tick_hz=1000, 12:u32 records (written), 16:u64 total_ticks, 24:u64 idle_ticks (timer ticks taken by the idle task), 32:u32 usable_pages, 36:u32 free_pages, 40:u32 kheap_pages, 44:u32 kheap_bytes (in use), 48:u32 kheap_high_water (bytes), 52:u32 processes (published, may exceed records), 56:u32 reserved[2]=0 |
 | `ciuki_proc_record` | 80 | 0:u32 version=1, 4:u32 size=80, 8:u32 pid, 12:u32 ppid (0 for PID 1), 16:u32 pgid, 20:u32 state (1 live, 2 stopping, 3 zombie), 24:u32 threads (live threads; PID 1 reports its one reaper task), 28:u32 resident_pages (owned backing pages incl. mapped shared surfaces), 32:u64 cpu_ticks (ticks charged while a thread of the process ran), 40:u64 start_tick (g_ticks at publication), 48:char name[32] (image basename, printable ASCII, NUL-terminated, zero-filled; empty for kernel controller owners) |
+
+**Call 70, creators (fx-b2acc, 2026-11-27).** `edx` carries flags: 1
+(`CIUKI_PROC_LIST_SESSIONS`, fx-sshfix, `docs/design/ssh-admin.md` M2) and 2
+(`CIUKI_PROC_LIST_CREATORS`); any other bit is EINVAL. With bit 1 set the
+records are `struct ciuki_proc_creator_record`: 112 bytes, version 3, the
+96-byte session record followed by 96:u32 `creators[4]`, the processes that
+created this one as they were at its creation, nearest first (0 ends the
+list, the supervisor is 1). They are set once in `proc_prepare` (the
+creator's PID, then the creator's own list shifted by one) and never change;
+`ppid` still names the supervisor once the creator has ended. A PID is used
+once in a boot (`next_pid` only grows), so an ended creator is never taken
+for a later process. The values are as public as `ppid`. A kernel before
+fx-b2acc answers EINVAL: callers fall back to the plain list. SDK:
+`ciuki_proc_list_creators`. Use: the desktop's foreground rule
+(`apps/desktop/fg_chain.h`, `docs/validation/fx-b2acc.md`).
 
 **Call 71.** Validation order: signal must be SIGTERM or SIGKILL and pid > 0
 and not the caller (EINVAL); a D other than 0xffffffff must name an open
@@ -2965,6 +3015,72 @@ A bounded VFS counter watch prevents unrelated change-ledger eviction from
 forcing another hash. STATUS adds `CIUKI_DOSVM_SHELL_READY` (32), an output flag
 for the blocked shell with empty key queues; the native typist uses it before
 each command line.
+
+fx-pmwvesa (2026-11-27) defines "blocked": the shell (no EXEC record
+outstanding, no DPMI client) waits for keyboard input when DOS announces it
+with INT 28h, or when it blocks in the BIOS keyboard read (INT 16h 00h/10h).
+RBIL 61, INT 28h (https://fd.lod.bz/rbil/interrup/dos_kernel/28.html): "This
+interrupt is invoked each time one of the DOS character input functions loops
+while waiting for input"; the FreeDOS kernel issues it only for functions
+01h-0Ch (`kernel/chario.c` `read_char_sft_dev`), and FreeCOM reads its prompt
+with INT 21h AX=0700h (`lib/cgetch.c`). The announced wait ends at the next
+INT 21h call above 0Ch and at an EXEC boundary. HLT, INT 2Fh/1680h and the
+monitor's count of empty INT 16h 01h/11h peeks are scheduling hints (Windows
+98's idle sensitivity is a scheduling setting too, Resource Kit chapter 27):
+they neither start nor end the wait. The peek count in particular is reached
+between two lines of a batch, because with BREAK ON the FreeDOS kernel peeks
+the console at the entry of every INT 21h call (`kernel/inthndlr.c`,
+`kernel/break.c`). `CIUKI_DOSVM_PROGRAM_RETURNED` with `SHELL_READY` therefore
+means that the armed command, a batch included, has finished: Windows 98
+closes the window "after the batch file has finished" (Resource Kit chapter
+25, Close on exit). Record: `docs/validation/fx-pmwvesa.md`.
+
+fx-batchpause (2026-11-27) narrows "blocked" for a shell that announces its
+state. DOS's announcement cannot tell the shell's prompt from a key wait
+inside the command it runs: PAUSE, a (Y/N) question and the prompt are the
+same character input call (FreeCOM `lib/cgetch.c` `cgetchar`: INT 21h
+AX=0700h for all three) with the same INT 28h, so the armed command of a
+batch "finished" at its first PAUSE after a program. The session shell, the
+CiukiDOS FreeCOM fork (`third_party/freedos/unified/ciuki/patches/0003-freecom-shell-state.patch`,
+`shell/batch.c` `ciukiShellState`), calls the monitor at three points:
+
+| Register | Value |
+| --- | --- |
+| INT 2Fh AX, BX, CX | C149h, 4853h ("SH"), 0002h (the CIUKISH startup query is CX=0001h) |
+| DH | 00h a command line was taken and runs; 01h the shell waits for an interactive command line; 02h a batch file started or ended |
+| DL | batch files in progress (CALL nesting), 255 at most |
+| Return | AX=0000h, nothing else changes; no guest memory is read or written |
+
+The prompt announcement brackets the interactive read
+(`shell/command.c` `process_input`, around `readcommand`); the batch
+announcement follows `batch()` and the removal of a batch file's context in
+`exit_batch()` (a FOR context is not a batch file). The monitor keeps the
+announcements of the session shell only: with an EXEC record or a DPMI
+client outstanding the caller is somebody's child and describes itself
+(`dosvm.c` `dosvm_shell_state`). From the first announcement on
+(`shell.aware`):
+
+- `CIUKI_DOSVM_SHELL_READY`, the close of a window without the "still
+  running" request and the retirement of the audio devices require the
+  announced prompt as the wait in progress. A key wait of the shell inside a
+  batch, or of one of its own commands, is a running command.
+- `CIUKI_DOSVM_LAUNCH_FAILED` is decided at the prompt after the armed command
+  line: no batch file, no EXEC and no frame. A key wait before that (PAUSE
+  before the batch's first program, a program that reads before it draws)
+  sets `CIUKI_DOSVM_VIDEO_READY` instead: the DOS Box must show the screen
+  that asks.
+- A batch file that ran no program reports `CIUKI_DOSVM_PROGRAM_RETURNED` at
+  that prompt (no EXEC record exists to return; `exit_status` is not valid).
+
+A shell that never announces (the pinned FreeCOM release binary of the
+conformance reference, any other COMMAND.COM) keeps the fx-pmwvesa rule
+unchanged. No flag, record layout or syscall number changes. Windows 98's own
+shell announcement, the close-awareness calls of INT 2Fh AX=168Fh (RBIL 61,
+https://fd.lod.bz/rbil/interrup/windows/2f168fdh00.html: "enable or disable
+the system menu Close command for an application"), answers a different
+question (may the window be closed without a warning) and is not implemented:
+no program is told that it runs under Windows by this call.
+Record: `docs/validation/fx-batchpause.md`.
 
 CLOSE requests ordinary guest keyboard quit input while a program is running
 and returns EBUSY, retaining the VM. The client declines the desktop close

@@ -8,18 +8,37 @@
  * server role in server.c calls back. None of them programs the chip.
  * Functions that follow an X server routine name it. */
 #include "xddx.h"
+#include "xddx_drm.h"
+#include <string.h>
+#include "xddx_objects.h"
+#include "xddx_fb.h"
 #include "xf86i2c.h"
 #include "xf86DDC.h"
 #include "vbe.h"
 #include "shadowfb.h"
 #include "xf86fbman.h"
 #include "extnsionst.h"
+#include "xddx_modes.h"
 #include <sys/time.h>
-#include <string.h>
 #include <stdio.h>
-#include "xddx_objects.h"
+/* Firmware-profile fixtures do not link the optional native stream unit.
+ * The native server inventory always includes it. */
+extern void xddx_io_release(unsigned long) __attribute__((weak));
+extern void xddx_timer_release(unsigned long) __attribute__((weak));
+extern void xddx_cursors_release(unsigned long) __attribute__((weak));
+extern void xddx_randr_release(unsigned long) __attribute__((weak));
+extern void xddx_shadow_release(unsigned long) __attribute__((weak));
+extern void xddx_damage_release(unsigned long) __attribute__((weak));
+/* The protocol/extension/cursor-record vocabulary of fx-svga round 2
+ * (xf86-video-vmware); reached by ports through the extnsionst.h,
+ * cursorstr.h, randrstr.h, damage.h and panoramiXproto.h wrappers. */
+#include "xddx_protocol.h"
 
 struct xddx *xddx_current;
+/* common/xf86Globals.c: the private key of the ScrnInfoRec behind each
+ * ScreenRec (XF86SCRNINFO); server.c sets it before ScreenInit. */
+static int xf86ScreenKeyIndex;
+DevPrivateKey xf86ScreenKey = &xf86ScreenKeyIndex;
 static ScrnInfoPtr screens[MAXSCREENS];
 ScrnInfoPtr *xf86Screens = screens;
 ScreenInfo screenInfo;
@@ -32,6 +51,7 @@ Bool noXvExtension, noPanoramiXExtension = TRUE, noRenderExtension;
 int monitorResolution;
 
 #define P xddx_current
+static int entity_private_count; /* xf86AllocateEntityPrivateIndex */
 
 struct xddx_screen *xddx_screen(ScrnInfoPtr scrn)
 {
@@ -40,11 +60,18 @@ struct xddx_screen *xddx_screen(ScrnInfoPtr scrn)
 }
 void xddx_forget_screen(int index)
 {
+    xddx_properties_forget_screen(index);
     if (index >= 0 && index < MAXSCREENS) { screens[index] = NULL; screenInfo.screens[index] = NULL; }
 }
 void xddx_reset_server(void)
 {
-    for (unsigned i = 0; i < MAXSCREENS; i++) screens[i] = NULL;
+    /* The next server generation never walks an old I2C bus list. */
+    xddx_i2c_forget(-1);
+    entity_private_count = 0;
+    /* fx-kmod K2: the screen table of the ended run goes too (it named
+     * records of the port's arena), so nothing of a destroyed run survives
+     * in the kernel-resident server (xddx_references below). */
+    for (unsigned i = 0; i < MAXSCREENS; i++) { screens[i] = NULL; screenInfo.screens[i] = NULL; }
     screenInfo.numScreens = 0;
     ConfiguredMonitor = NULL;
 }
@@ -60,9 +87,10 @@ static void bytes_copy(void *d, const void *s, unsigned long n)
 struct block { struct block *next, *prev; unsigned long bytes, owner; };
 void *xddx_alloc(unsigned long bytes, int zero)
 {
-    if (!P || !bytes || bytes > 0x1000000ul) return NULL;
+    if (!P || !bytes) return NULL;
+    if (bytes > 0x1000000ul) { P->alloc_failures++; return NULL; }
     struct block *b = P->sv->alloc(P->sv->ctx, bytes + sizeof(*b));
-    if (!b) return NULL;
+    if (!b) { P->alloc_failures++; return NULL; }
     b->bytes = bytes; b->owner = P->alloc_owner; b->prev = NULL;
     b->next = P->blocks;
     if (b->next) ((struct block *)b->next)->prev = b;
@@ -80,13 +108,56 @@ void xddx_free(void *p)
 }
 void xddx_free_all(void)
 {
+    if (P && P->damage_dispatch) { P->fault = "cleanup_during_damage"; return; }
+    if (xddx_shadow_release) xddx_shadow_release(~0ul);
+    if (xddx_damage_release) xddx_damage_release(~0ul);
+    if (xddx_io_release) xddx_io_release(~0ul);
+    if (xddx_timer_release) xddx_timer_release(~0ul);
+    if (xddx_cursors_release) xddx_cursors_release(~0ul);
+    if (xddx_randr_release) xddx_randr_release(~0ul);
+    xddx_i2c_forget(-1);
+    if (P) {
+        P->atoms = NULL;
+        P->atom_count = 0;
+        for (unsigned i = 0; i < XDDX_MAX_SCREENS; i++) P->properties[i] = NULL;
+    }
     while (P && P->blocks) xddx_free((struct block *)P->blocks + 1);
     if (P) P->pci_devices = NULL;
 }
 /* Everything one discarded screen configuration (ScrnInfoRec, its driver
  * and vgaHW records, its mode list) still holds. */
+bool xddx_allocation_owned_by(const void *p, unsigned long owner)
+{
+    /* Records may be static: never inspect a presumed allocation header. */
+    for (struct block *b = P ? P->blocks : NULL; b; b = b->next)
+        if (b + 1 == p) return b->owner == owner;
+    return false;
+}
+unsigned long xddx_allocation_bytes(const void *p)
+{
+    for (struct block *b = P ? P->blocks : NULL; b; b = b->next)
+        if (b + 1 == p) return b->bytes;
+    return 0;
+}
+bool xddx_allocation_set_owner(const void *p, unsigned long owner)
+{
+    for (struct block *b = P ? P->blocks : NULL; b; b = b->next)
+        if (b + 1 == p) { b->owner = owner; return true; }
+    return false;
+}
 void xddx_free_owner(unsigned long owner)
 {
+    if (P && P->damage_dispatch) { P->fault = "cleanup_during_damage"; return; }
+    if (xddx_shadow_release) xddx_shadow_release(owner);
+    if (xddx_damage_release) xddx_damage_release(owner);
+    if (xddx_io_release) xddx_io_release(owner);
+    if (xddx_timer_release) xddx_timer_release(owner);
+    if (xddx_cursors_release) xddx_cursors_release(owner);
+    if (xddx_randr_release) xddx_randr_release(owner);
+    if (P && owner && owner <= XDDX_MAX_SCREENS) {
+        xddx_i2c_forget((int)owner - 1);
+        xddx_properties_forget_screen((int)owner - 1);
+    }
     for (struct block *b = P ? P->blocks : NULL, *next; b; b = next) {
         next = b->next;
         if (b->owner == owner) xddx_free(b + 1);
@@ -95,7 +166,7 @@ void xddx_free_owner(unsigned long owner)
 void *xddx_malloc(size_t bytes) { return xddx_alloc((unsigned long)bytes, 0); }
 void *xddx_calloc(size_t count, size_t bytes)
 {
-    if (bytes && count > (size_t)-1 / bytes) return NULL;
+    if (bytes && count > (size_t)-1 / bytes) { if (P) P->alloc_failures++; return NULL; }
     return xddx_alloc((unsigned long)(count * bytes), 1);
 }
 void *xddx_realloc_c(void *old, size_t bytes) { return xddx_realloc(old, (unsigned long)bytes); }
@@ -206,6 +277,11 @@ int strcasecmp(const char *a, const char *b)
         if (x != y || !x) return x - y;
     }
 }
+int strcmp(const char *a, const char *b)
+{
+    for (; *a && *a == *b; a++, b++) {}
+    return (unsigned char)*a - (unsigned char)*b;
+}
 int strncasecmp(const char *a, const char *b, size_t n)
 {
     for (; n; n--, a++, b++) {
@@ -214,9 +290,19 @@ int strncasecmp(const char *a, const char *b, size_t n)
     }
     return 0;
 }
+char *strstr(const char *haystack, const char *needle)
+{
+    if (!*needle) return (char *)haystack;
+    for (; *haystack; haystack++) {
+        const char *h = haystack, *n = needle;
+        while (*h && *h == *n) { h++; n++; }
+        if (!*n) return (char *)haystack;
+    }
+    return NULL;
+}
 char *strerror(int error) { (void)error; return (char *)"platform error"; }
 /* fx-svga round 2: xf86-video-vmware VMWAREAddDisplayMode (strcpy),
- * VMWAREParseTopologyElement (strncpy, atoi). */
+ * VMWAREParseTopologyElement (strncpy, atoi); strcmp is defined above. */
 char *strcpy(char *d, const char *s) { char *r = d; while ((*d++ = *s++)) {} return r; }
 char *strncpy(char *d, const char *s, size_t n)
 {
@@ -224,11 +310,6 @@ char *strncpy(char *d, const char *s, size_t n)
     for (; i < n && s[i]; i++) d[i] = s[i];
     for (; i < n; i++) d[i] = 0;
     return d;
-}
-int strcmp(const char *a, const char *b)
-{
-    while (*a && *a == *b) { a++; b++; }
-    return (unsigned char)*a - (unsigned char)*b;
 }
 int atoi(const char *s)
 {
@@ -283,20 +364,81 @@ void FatalError(const char *format, ...)
 }
 int xf86GetVerbosity(void) { return 0; }
 void xf86PrintChipsets(const char *drvname, const char *drvmsg, SymTabPtr chips) {}
+/* X protocol GC dispatch is absent in the native server: no X client creates
+ * a GC, so these registrations (XAA ValidatePolyArc/PolyPoint of fx-ddxriva
+ * and fx-ddxmga) cannot be reached through xddx_port. Latch a fault instead
+ * of fabricating pixels if an integration error ever calls them. */
+static void absent_gc(void) { if (P && !P->fault) P->fault = "x_gc_dispatch_absent"; }
+void miPolyArc(DrawablePtr d, GCPtr gc, int n, xArc *a) { (void)d; (void)gc; (void)n; (void)a; absent_gc(); }
+void miZeroPolyArc(DrawablePtr d, GCPtr gc, int n, xArc *a) { miPolyArc(d, gc, n, a); }
+void miPolyPoint(DrawablePtr d, GCPtr gc, int mode, int n, DDXPointPtr a)
+{ (void)d; (void)gc; (void)mode; (void)n; (void)a; absent_gc(); }
+GCOps *XAAGetFallbackOps(void) { static GCOps ops = {.PolyArc = miPolyArc, .PolyPoint = miPolyPoint}; return &ops; }
 void xf86PrintDepthBpp(ScrnInfoPtr scrp) {}
 void xf86PrintModes(ScrnInfoPtr scrp) {}
+char *XNFprintf(const char *format, ...)
+{
+    va_list args; va_start(args, format);
+    va_list copy; va_copy(copy, args);
+    int n = vsnprintf(NULL, 0, format, copy);
+    va_end(copy);
+    char *text = n >= 0 ? xalloc((unsigned long)n + 1) : NULL;
+    if (text) vsnprintf(text, (size_t)n + 1, format, args);
+    va_end(args);
+    return text;
+}
+/* xnfstrdup (fx-ddxintel) is os.h's macro over xddx_strdup (xddx_dix.h,
+ * fx-svga round 2): one copy routine, the same semantics. */
 void xf86ShowUnusedOptions(int scrnIndex, pointer options) {}
+
+/* xf86Option.c: option token lookup, including options not present in the
+ * user configuration (their table default still has a value). */
+OptionInfoPtr xf86TokenToOptinfo(const OptionInfoRec *table, int token)
+{
+    if (table) for (; table->name; table++) if (table->token == token) return (OptionInfoPtr)table;
+    return NULL;
+}
 
 /* ---- device access (compiler.h, os-support) ---- */
 static void poll_reset(void) { P->poll = NULL; P->polls = 0; P->poll_expired = false; }
 void xddx_wait_begin(void) { if (P) poll_reset(); }
-/* Weak defaults of the port link-time hooks (xddx.h). */
-__attribute__((weak)) uint32_t xddx_wait_answer(const struct xddx_wait *w) { return w->done; }
-__attribute__((weak)) const char *const *xddx_driver_modules(void) { return NULL; }
-__attribute__((weak)) const struct xddx_wait *xddx_wait_port(unsigned long port, unsigned width) { return NULL; }
-__attribute__((weak)) bool xddx_wait_keep(unsigned long port, unsigned width, uint32_t value) { return false; }
-__attribute__((weak)) char **xddx_display_modes(const struct xddx_layout *l, const struct xddx_mode *m) { return NULL; }
-__attribute__((weak)) bool xddx_individual_modes(void) { return false; }
+/* The port hooks (xddx.h struct xddx_hooks): the running port's hook, else
+ * the default. Weak only for host harnesses without a port descriptor. */
+__attribute__((weak)) int xddx_mapping_kind(uint64_t base, unsigned flags)
+{ int (*h)(uint64_t, unsigned) = XDDX_HOOK(mapping_kind); return h ? h(base, flags) : -1; }
+__attribute__((weak)) unsigned xddx_driver_vram_kb(void)
+{ unsigned (*h)(void) = XDDX_HOOK(driver_vram_kb); return h ? h() : 0; }
+__attribute__((weak)) void xddx_screen_dispose(ScrnInfoPtr s)
+{ void (*h)(ScrnInfoPtr) = XDDX_HOOK(screen_dispose); if (h) h(s); }
+__attribute__((weak)) uint32_t xddx_wait_answer(const struct xddx_wait *w)
+{ uint32_t (*h)(const struct xddx_wait *) = XDDX_HOOK(wait_answer); return h ? h(w) : w->done; }
+__attribute__((weak)) const char *const *xddx_driver_modules(void)
+{ const char *const *(*h)(void) = XDDX_HOOK(driver_modules); return h ? h() : NULL; }
+__attribute__((weak)) const struct xddx_wait *xddx_wait_port(unsigned long port, unsigned width)
+{ const struct xddx_wait *(*h)(unsigned long, unsigned) = XDDX_HOOK(wait_port); return h ? h(port, width) : NULL; }
+__attribute__((weak)) bool xddx_wait_keep(unsigned long port, unsigned width, uint32_t value)
+{ bool (*h)(unsigned long, unsigned, uint32_t) = XDDX_HOOK(wait_keep); return h ? h(port, width, value) : false; }
+__attribute__((weak)) char **xddx_display_modes(const struct xddx_layout *l, const struct xddx_mode *m)
+{ char **(*h)(const struct xddx_layout *, const struct xddx_mode *) = XDDX_HOOK(display_modes); return h ? h(l, m) : NULL; }
+__attribute__((weak)) bool xddx_individual_modes(void)
+{ bool (*h)(void) = XDDX_HOOK(individual_modes); return h ? h() : false; }
+__attribute__((weak)) const struct xddx_wait *xddx_indexed_wait(unsigned long port, unsigned width)
+{ const struct xddx_wait *(*h)(unsigned long, unsigned) = XDDX_HOOK(indexed_wait); return h ? h(port, width) : NULL; }
+__attribute__((weak)) bool xddx_writes_allowed(void)
+{ bool (*h)(void) = XDDX_HOOK(writes_allowed); return h ? h() : true; }
+struct xddx_input_info inputInfo;
+void miPointerGetPosition(void *device, int *x, int *y)
+{ if (x) *x = P ? P->cursor_x : 0; if (y) *y = P ? P->cursor_y : 0; }
+__attribute__((weak)) int xddx_driver_abort_start(ScrnInfoPtr scrn)
+{ int (*h)(ScrnInfoPtr) = XDDX_HOOK(driver_abort_start); return h ? h(scrn) : -95; }
+__attribute__((weak)) bool xddx_3d_supported(void)
+{ bool (*h)(void) = XDDX_HOOK(supported_3d); return h ? h() : false; }
+__attribute__((weak)) int xddx_resume_2d(ScrnInfoPtr scrn)
+{ int (*h)(ScrnInfoPtr) = XDDX_HOOK(resume_2d); return h ? h(scrn) : -95; }
+__attribute__((weak)) int xddx_idle_2d(ScrnInfoPtr scrn)
+{ int (*h)(ScrnInfoPtr) = XDDX_HOOK(idle_2d); return h ? h(scrn) : -95; }
+__attribute__((weak)) bool xddx_driver_offscreen(void)
+{ bool (*h)(void) = XDDX_HOOK(driver_offscreen); return h ? h() : false; }
 /* Drivers wait on status registers in loops; some are unbounded and retrace
  * waits may spin a million reads. A run of reads of one listed register with
  * no other access in between is one wait. Past its time budget the wait is
@@ -305,13 +447,17 @@ __attribute__((weak)) bool xddx_individual_modes(void) { return false; }
  * driver does after its own timeout. */
 static int poll_supervise(const struct xddx_wait *w, CARD32 *value)
 {
+    /* A request already failed; unwind further upstream sync loops without
+     * spending another budget. result() still returns the latched failure,
+     * so this answer never grants an idle proof to the platform. */
+    if (w->engine && P->fault) { *value = xddx_wait_answer(w); return 1; }
     if (P->poll != w && !(P->poll && w->group && P->poll->group == w->group)) {
         P->poll = w; P->polls = 0; P->poll_expired = false;
         P->poll_start = P->sv->now_us(P->sv->ctx);
     }
     if (!P->poll_expired && (++P->polls & 63u) == 0) {
         uint64_t budget = w->engine ? XDDX_ENGINE_BUDGET_US : XDDX_RETRACE_BUDGET_US;
-        if (P->sv->now_us(P->sv->ctx) - P->poll_start > budget) {
+        if (P->sv->now_us(P->sv->ctx) - P->poll_start > budget || P->polls >= 1000000u) {
             P->poll_expired = true;
             if (w->engine) { P->engine_timeouts++; if (!P->fault) P->fault = "engine_timeout"; }
             else P->retrace_timeouts++;
@@ -323,8 +469,38 @@ static int poll_supervise(const struct xddx_wait *w, CARD32 *value)
     *value = xddx_wait_answer(w) ^ (P->toggle ? w->toggle : 0);
     return 1;
 }
+__attribute__((weak)) bool xddx_driver_halt_on_fault(void)
+{ bool (*h)(void) = XDDX_HOOK(driver_halt_on_fault); return h ? h() : false; }
+__attribute__((weak)) bool xddx_wait_preserve_write(unsigned long at,unsigned width)
+{ bool (*h)(unsigned long, unsigned) = XDDX_HOOK(wait_preserve_write); return h ? h(at, width) : false; }
 CARD32 xddx_mmio_read(const void *base, unsigned long offset, unsigned width)
 {
+    if (P && P->sv->physical_read) {
+        uintptr_t address = (uintptr_t)base;
+        if ((width != 8 && width != 16 && width != 32) || offset > UINTPTR_MAX - address) goto bad_read;
+        address += offset;
+        for (unsigned i = 0; i < 32; i++) {
+            uintptr_t start = (uintptr_t)P->maps[i].address;
+            uint32_t bytes = P->maps[i].bytes;
+            if (!start || address < start || width / 8 > bytes || address - start > bytes - width / 8) continue;
+            uint64_t physical = P->maps[i].physical + address - start;
+            const struct xddx_wait *(*resolve)(uint64_t, unsigned) = XDDX_HOOK(physical_wait);
+            const struct xddx_wait *w = resolve ? resolve(physical, width) : NULL;
+            for (unsigned j = 0; !w && j < P->driver->wait_count; j++)
+                if (physical >= P->pci.bar0 && physical - P->pci.bar0 == P->driver->waits[j].offset &&
+                    width == P->driver->waits[j].width) w = &P->driver->waits[j];
+            CARD32 value = 0xffffffffu;
+            if (P->fault) return w ? xddx_wait_answer(w) : value;
+            if (!w) poll_reset();
+            else if (poll_supervise(w, &value)) return value;
+            if (!P->sv->physical_read(P->sv->ctx, physical, width, &value)) return value;
+            if (!P->fault) P->fault = "mmio_read_failed";
+            return w ? xddx_wait_answer(w) : 0xffffffffu;
+        }
+bad_read:
+        if (!P->fault) P->fault = "mmio_read_bounds";
+        return 0xffffffffu;
+    }
     const unsigned char *b = base;
     if (!P || !P->reg_map || b < P->reg_map || (unsigned long)(b - P->reg_map) + offset + width / 8 > P->reg_bytes)
         return 0xffffffffu;
@@ -333,22 +509,47 @@ CARD32 xddx_mmio_read(const void *base, unsigned long offset, unsigned width)
     for (unsigned i = 0; i < P->driver->wait_count; i++)
         if (P->driver->waits[i].offset == at && P->driver->waits[i].width == width) w = &P->driver->waits[i];
     CARD32 value;
+    if (P->fault && xddx_driver_halt_on_fault()) return w ? xddx_wait_answer(w) : 0;
     if (!w) poll_reset();
     else if (poll_supervise(w, &value)) return value;
     return P->sv->reg_read(P->sv->ctx, (uint32_t)at, width);
 }
 void xddx_mmio_write(void *base, unsigned long offset, unsigned width, CARD32 value)
 {
+    if (!xddx_writes_allowed()) return;
+    if (P && P->sv->physical_write) {
+        uintptr_t address = (uintptr_t)base;
+        if (P->fault) return;
+        if ((width != 8 && width != 16 && width != 32) || offset > UINTPTR_MAX - address) goto bad_write;
+        address += offset;
+        for (unsigned i = 0; i < 32; i++) {
+            uintptr_t start = (uintptr_t)P->maps[i].address;
+            uint32_t bytes = P->maps[i].bytes;
+            if (!start || address < start || width / 8 > bytes || address - start > bytes - width / 8) continue;
+            poll_reset();
+            if (P->sv->physical_write(P->sv->ctx, P->maps[i].physical + address - start, width, value) && !P->fault)
+                P->fault = "mmio_write_failed";
+            return;
+        }
+bad_write:
+        if (!P->fault) P->fault = "mmio_write_bounds";
+        return;
+    }
     unsigned char *b = base;
     if (!P || !P->reg_map || b < P->reg_map || (unsigned long)(b - P->reg_map) + offset + width / 8 > P->reg_bytes)
         return;
-    poll_reset();
+    if (P->fault && xddx_driver_halt_on_fault()) return;
+    if (!xddx_wait_preserve_write((unsigned long)(b-P->reg_map)+offset,width)) poll_reset();
+    /* fx-ddxmga: a failed checked configuration update stops register writes. */
+    if (P->fault && !strcmp(P->fault, "config_write_failed")) return;
     P->sv->reg_write(P->sv->ctx, (uint32_t)((unsigned long)(b - P->reg_map) + offset), width, value);
 }
 /* A listed port-decoded status register (XDDX_WAIT_PORT) is supervised like
  * an MMIO one; any other access ends the current wait. */
 static const struct xddx_wait *port_wait(unsigned long port, unsigned width)
 {
+    const struct xddx_wait *indexed = xddx_indexed_wait(port, width);
+    if (indexed) return indexed;
     for (unsigned i = 0; i < P->driver->wait_count; i++) {
         const struct xddx_wait *w = &P->driver->waits[i];
         if ((w->offset & XDDX_WAIT_PORT) && (w->offset & 0xffffu) == port && w->width == width) return w;
@@ -360,17 +561,19 @@ unsigned xddx_inb(unsigned long port)
     if (!P) return 0xff;
     const struct xddx_wait *w = port_wait(port, 8);
     CARD32 value;
+    if (P->fault && xddx_driver_halt_on_fault()) return w ? xddx_wait_answer(w) : 0;
     if (!w) poll_reset();
     else if (poll_supervise(w, &value)) return value & 0xff;
     return P->sv->port_in(P->sv->ctx, (uint16_t)port);
 }
 void xddx_outb(unsigned long port, unsigned value)
-{ if (P) { poll_reset(); P->sv->port_out(P->sv->ctx, (uint16_t)port, (uint8_t)value); } }
+{ if (P && !(P->fault && xddx_driver_halt_on_fault()) && xddx_writes_allowed()) { poll_reset(); P->sv->port_out(P->sv->ctx, (uint16_t)port, (uint8_t)value); } }
 unsigned xddx_inl(unsigned long port)
 {
     if (!P) return 0xffffffffu;
     const struct xddx_wait *w = port_wait(port, 32);
     CARD32 value;
+    if (P->fault && xddx_driver_halt_on_fault()) return w ? xddx_wait_answer(w) : 0;
     if (!w) poll_reset();
     else if (poll_supervise(w, &value)) return value;
     if (P->sv->port_in32) return P->sv->port_in32(P->sv->ctx, (uint16_t)port);
@@ -380,8 +583,9 @@ unsigned xddx_inl(unsigned long port)
 }
 void xddx_outl(unsigned long port, unsigned value)
 {
-    if (!P) return;
-    /* The index select of a wait in progress is part of that wait. */
+    if (!P || (P->fault && xddx_driver_halt_on_fault()) || !xddx_writes_allowed()) return;
+    /* The index select of a wait in progress is part of that wait
+     * (fx-svga round 2, xddx_wait_keep). */
     if (!xddx_wait_keep(port, 32, value)) poll_reset();
     if (P->sv->port_out32) { P->sv->port_out32(P->sv->ctx, (uint16_t)port, value); return; }
     for (unsigned b = 0; b < 4; b++) P->sv->port_out(P->sv->ctx, (uint16_t)(port + b), (uint8_t)(value >> (8 * b)));
@@ -412,17 +616,47 @@ static int map(enum xddx_map_kind kind, uint64_t phys, unsigned long bytes, unsi
 int pci_device_map_range(struct pci_device *dev, pciaddr_t base, pciaddr_t size, unsigned flags, void **addr)
 {
     if (!P || dev != &P->dev || !addr) return 22;
+    *addr = NULL;
+    if (P->sv->physical_read && P->sv->physical_write) {
+        if (!size || size > UINT32_MAX || base > UINT64_MAX - size) return 22;
+        bool inside = false;
+        for (unsigned i = 0; i < 6; i++) {
+            const struct pci_mem_region *r = &dev->regions[i];
+            if (!r->is_IO && r->size >= size && base >= r->base_addr && base - r->base_addr <= r->size - size)
+                inside = true;
+        }
+        if (!inside || P->fault) return 22;
+        for (unsigned i = 0; i < 32; i++) if (!P->maps[i].address) {
+            enum xddx_map_kind kind = flags & PCI_DEV_MAP_FLAG_WRITE_COMBINE ? XDDX_MAP_FRAMEBUFFER : XDDX_MAP_REGISTERS;
+            void *mapping = NULL;
+            if (P->sv->map(P->sv->ctx, kind, base, (uint32_t)size, &mapping) || !mapping) {
+                P->fault = "mmio_map_failed";
+                return 12;
+            }
+            P->maps[i].address = *addr = mapping;
+            P->maps[i].physical = base;
+            P->maps[i].bytes = (uint32_t)size;
+            P->maps[i].kind = kind;
+            return 0;
+        }
+        P->fault = "mmio_map_limit";
+        return 12;
+    }
     /* Video memory is what drivers map write-combined; otherwise the first
      * mapping is the register aperture and a further one video memory
      * (xf86-video-tdfx TDFXMapMem maps BAR0 then BAR1, both only
      * PCI_DEV_MAP_FLAG_WRITABLE; fx-gap61 tdfxddx). The platform validates
      * the physical range. */
-    bool frame = (flags & PCI_DEV_MAP_FLAG_WRITE_COMBINE) || P->reg_map;
+    int kind = xddx_mapping_kind(base, flags);
+    bool frame = kind < 0 ? (bool)((flags & PCI_DEV_MAP_FLAG_WRITE_COMBINE) || P->reg_map) :
+                           kind == XDDX_MAP_FRAMEBUFFER;
     if (frame ? map(XDDX_MAP_FRAMEBUFFER, base, (unsigned long)size, &P->fb_map, &P->fb_bytes)
               : map(XDDX_MAP_REGISTERS, base, (unsigned long)size, &P->reg_map, &P->reg_bytes)) return 12;
     *addr = frame ? P->fb_map : P->reg_map;
     return 0;
 }
+/* The platform leases this function before the native DDX is opened. */
+int pci_device_has_kernel_driver(struct pci_device *dev) { return !P || dev != &P->dev; }
 /* pciaccess 0.12 pci_device_map_legacy: only the 64 KiB VGA window (A0000h)
  * that drivers map for planar font and bank access. */
 int pci_device_map_legacy(struct pci_device *dev, pciaddr_t base, pciaddr_t size, unsigned flags, void **addr)
@@ -444,6 +678,14 @@ int pci_device_unmap_legacy(struct pci_device *dev, void *memory, pciaddr_t size
 int pci_device_unmap_range(struct pci_device *dev, void *memory, pciaddr_t size)
 {
     if (!P || !memory) return 0; /* upstream unmaps a framebuffer PreInit never mapped */
+    if (P->sv->physical_read) {
+        for (unsigned i = 0; i < 32; i++) if (P->maps[i].address == memory && P->maps[i].bytes == size) {
+            P->sv->unmap(P->sv->ctx, P->maps[i].kind, memory, (uint32_t)size);
+            P->maps[i].address = NULL;
+            return 0;
+        }
+        return 22;
+    }
     if (memory == P->reg_map) {
         P->sv->unmap(P->sv->ctx, XDDX_MAP_REGISTERS, memory, (uint32_t)P->reg_bytes);
         P->reg_map = NULL; P->reg_bytes = 0;
@@ -500,14 +742,34 @@ int pci_device_cfg_read_u32(struct pci_device *dev, uint32_t *v, pciaddr_t o)
 {
     if (v) *v = 0;
     if (!P || !v || (o & 3) || o > 252) return 22;
-    if (dev == &P->dev && P->sv->config_read)
-        return P->sv->config_read(P->sv->ctx, (unsigned)o, v) ? 5 : 0;
+    uint32_t value = 0;
+    /* fx-ddxintel: the host bridge (bus 0, device 0) through host_config_read. */
+    if (dev == &P->host_bridge && P->sv->host_config_read) {
+        if (P->sv->host_config_read(P->sv->ctx, (unsigned)o, &value)) return 5;
+        *v = value; return 0;
+    }
+    if (dev == &P->dev && P->sv->config_read) {
+        if (P->sv->config_read(P->sv->ctx, (unsigned)o, &value)) return 5;
+        *v = value; return 0;
+    }
     for (struct pci_catalogue *c=P->pci_devices; c; c=c->next) if (dev == &c->dev) {
-        int e=P->sv->pci_read ? P->sv->pci_read(P->sv->ctx, dev->bus, dev->dev, dev->func, (unsigned)o, v) : -19;
+        int e=P->sv->pci_read ? P->sv->pci_read(P->sv->ctx, dev->bus, dev->dev, dev->func, (unsigned)o, &value) : -19;
         if (e && !P->fault) P->fault="pci_read_failed";
+        if (!e) *v = value;
         return e ? 5 : 0;
     }
     return 19;
+}
+struct pci_device *xddx_host_bridge(void)
+{
+    uint32_t id = 0, cls = 0;
+    if (!P || !P->sv->host_config_read || P->sv->host_config_read(P->sv->ctx, 0, &id) ||
+        P->sv->host_config_read(P->sv->ctx, 8, &cls) || (id & 0xffff) == 0xffff ||
+        (cls >> 16) != 0x0600) return NULL;
+    P->host_bridge.vendor_id = (uint16_t)id;
+    P->host_bridge.device_id = (uint16_t)(id >> 16);
+    P->host_bridge.device_class = cls >> 8;
+    return &P->host_bridge;
 }
 int pci_device_cfg_read_u8(struct pci_device *dev, uint8_t *v, pciaddr_t o)
 {
@@ -518,21 +780,39 @@ int pci_device_cfg_read_u8(struct pci_device *dev, uint8_t *v, pciaddr_t o)
     if (!e) *v = (uint8_t)(dword >> (8 * (o & 3)));
     return e;
 }
-/* Configuration writes are the platform's (BIOS assignment): refused and
- * counted. xf86-video-tdfx TDFXInitChips rewrites BAR0/BAR1 with the values
+/* Configuration writes belong to the platform: counted, and refused when
+ * it supplies no checked masked-update callback. xf86-video-tdfx TDFXInitChips rewrites BAR0/BAR1 with the values
  * it read and the decode/snoop register; for one chip the refusal leaves the
  * BIOS assignment, which those writes would reproduce. */
-int pci_device_cfg_write_u32(struct pci_device *dev, uint32_t v, pciaddr_t o)
+int pci_device_cfg_write_bits(struct pci_device *dev, uint32_t mask, uint32_t value, pciaddr_t offset)
 {
-    if (!P || o>252 || (o&3)) return 22;
+    if (!P) return 19;
+    if (dev == &P->dev) {
+        /* fx-ddxmga: the bound function, through the provider's optional
+         * checked masked update (offsets/masks restricted, serialized). */
+        P->config_writes++;
+        if ((offset & 3) || offset > 252 || !P->sv->config_write) return 19;
+        if (P->sv->config_write(P->sv->ctx, (unsigned)offset, mask, value)) {
+            if (!P->fault) P->fault = "config_write_failed";
+            return 5;
+        }
+        return 0;
+    }
+    /* fx-ddxsis: a discovered catalogue function (host-bridge quirks),
+     * whole dwords through the platform's checked pci_write. */
+    if (offset > 252 || (offset & 3)) return 22;
     P->config_writes++;
+    if (mask != 0xffffffffu) return 19;
     for (struct pci_catalogue *c=P->pci_devices;c;c=c->next) if (dev==&c->dev) {
-        int e=P->sv->pci_write ? P->sv->pci_write(P->sv->ctx,dev->bus,dev->dev,dev->func,(unsigned)o,32,v) : -19;
+        int e=P->sv->pci_write ? P->sv->pci_write(P->sv->ctx,dev->bus,dev->dev,dev->func,(unsigned)offset,32,value) : -19;
         if(e && !P->fault) P->fault="pci_write_refused";
         return e ? 19 : 0;
     }
     return 19;
 }
+int pci_device_cfg_write_u32(struct pci_device *dev, uint32_t value, pciaddr_t offset)
+{ return pci_device_cfg_write_bits(dev, 0xffffffffu, value, offset); }
+
 pointer xf86MapDomainMemory(int ScreenNum, int Flags, struct pci_device *dev, ADDRESS Base, unsigned long Size)
 {
     if (!P || Base != 0xA0000 || map(XDDX_MAP_VGA, Base, Size, &P->vga_map, &P->vga_bytes)) return NULL;
@@ -610,6 +890,9 @@ void xf86EnableDisableFBAccess(int scrnIndex, Bool enable) {}
 ScrnInfoPtr xf86ConfigPciEntity(ScrnInfoPtr pScrn, int scrnFlag, int entityIndex, PciChipsets *p_chip,
                                 void *dummy, EntityProc init, EntityProc enter, EntityProc leave, pointer private)
 {
+    if (P && p_chip) for (PciChipsets *m = p_chip; m->numChipset >= 0; m++)
+        if ((unsigned)m->PCIid == P->pci.device) { P->entity_chipset = m->numChipset; break; }
+
     /* One ScrnInfoRec per screen configuration the port prepared. */
     if (!P) return NULL;
     for (unsigned i = 0; i < XDDX_MAX_SCREENS; i++) {
@@ -653,37 +936,208 @@ EntityInfoPtr xf86GetEntityInfo(int entityIndex)
     e->index = entityIndex;
     e->location.type = BUS_PCI;
     e->location.id.pci = &P->dev;
-    e->chipset = P->pci.device;
+    e->chipset = P->entity_chipset;
     e->active = TRUE;
-    e->device = &P->screens[0].device;
+    e->device = &P->screens[P->alloc_owner ? P->alloc_owner - 1 : 0].device;
     return e;
 }
 struct pci_device *xf86GetPciInfoForEntity(int entityIndex) { return P ? &P->dev : NULL; }
+Bool xf86CheckPciMemBase(struct pci_device *dev, memType base)
+{
+    if (!P || dev != &P->dev || !base) return FALSE;
+    for (unsigned i = 0; i < 6; i++) if (dev->regions[i].base_addr == base) return TRUE;
+    return FALSE;
+}
+void xf86UnclaimPciSlot(struct pci_device *dev) {}
+pointer xf86LoadDrvSubModule(DriverPtr driver, const char *name)
+{ return xf86LoadSubModule(NULL, name); }
 Bool xf86IsPrimaryPci(struct pci_device *pPci) { return P && P->pci.primary; }
-int xf86AllocateScrnInfoPrivateIndex(void) { return P ? P->private_indexes++ : 0; }
+/* common/xf86Helper.c: xf86ScrnInfoPrivateCount lives as long as the X
+ * server process, like the static indexes drivers and vgaHW cache from it
+ * (vgaHWPrivateIndex, xf86CrtcConfigPrivateIndex). Here that is the life of
+ * the combined port object: a destroyed and re-probed port keeps those
+ * statics, so a slot is never reset while its allocator is loaded. Eight
+ * slots (xf86AllocateScreen). */
+/* fx-kmod K2 (docs/design/kernel-modules.md KM10.7 rule 3, KM10.9): the
+ * server is now kernel resident and shared, and a port in a display module
+ * is unloaded and loaded again with fresh statics. A reloaded driver that
+ * allocates its own index (xf86-video-mga, -nv, -s3virge, -sis call
+ * xf86AllocateScrnInfoPrivateIndex in their PreInit) would take a new slot
+ * at every load and exhaust the eight after a few reloads, while the
+ * server's own modules (vgaHW's vgaHWPrivateIndex, crtc.c's
+ * xf86CrtcConfigPrivateIndex) keep theirs for the life of the kernel. Each
+ * slot therefore records who allocated it (the caller's return address:
+ * kernel text for the server's modules, module text for a port), and the
+ * module release gives back the slots allocated from the module's text
+ * (xddx_forget). A number only: it is never dereferenced. Xorg's count
+ * lives and dies with the server process (common/xf86Helper.c
+ * xf86ScrnInfoPrivateCount, xorg-server 1.7.7); a module's load is that
+ * process for its port. */
+#define XDDX_SCRN_PRIVATES 8
+static unsigned long scrn_private_site[XDDX_SCRN_PRIVATES];
+__attribute__((noinline)) int xf86AllocateScrnInfoPrivateIndex(void)
+{
+    unsigned long site = (unsigned long)__builtin_return_address(0);
+    for (int i = 0; i < XDDX_SCRN_PRIVATES; i++)
+        if (!scrn_private_site[i]) { scrn_private_site[i] = site ? site : 1; return i; }
+    return -1;
+}
+/* The module release (KM10.5 step 11): the ScrnInfo private slots a port in
+ * [lo, hi) allocated are free again. Only with no server run open. */
+void xddx_forget(uint32_t lo, uint32_t hi)
+{
+    if (xddx_current) return;
+    for (int i = 0; i < XDDX_SCRN_PRIVATES; i++)
+        if ((uint32_t)scrn_private_site[i] >= lo && (uint32_t)scrn_private_site[i] < hi) scrn_private_site[i] = 0;
+}
+/* fx-kmod K2 (KM10.7 rule 2, section 12 last bullet; directive K2: one X
+ * server in the kernel, exported to the modules' ports). What the server
+ * keeps of the port that runs it, audited over every file-scope object of
+ * the server sources:
+ *   xddx_current        the run: its record (the port's allocator gave it),
+ *                       the port's descriptor and hooks, its services table,
+ *                       its option list, the wait in progress and a latched
+ *                       fault label (a literal of the port or the server);
+ *   xf86Screens[],      ScrnInfoRec/ScreenRec of the run, holding the
+ *   screenInfo.screens  driver's entry points and private records;
+ *   ConfiguredMonitor   the run's DDC record;
+ *   the I2C bus list, the DIX privates registry (key addresses are driver
+ *   statics), the callback manager, atoms, properties, pixmaps, extensions:
+ *                       all inside the run and released by xddx_destroy
+ *                       (xddx_i2c_forget, xddx_objects_reset ->
+ *                       dixResetPrivates and InitCallbackManager,
+ *                       xddx_free_all, xddx_reset_server).
+ * After a successful xddx_destroy none of these is set, so the scanner's
+ * rule is simple: a server run that is still open and belongs to the module
+ * (any of its pointers in [lo, hi)) is retained, once per pointer, and so is
+ * a table entry left non-NULL. A port's stop that only leaves the VT
+ * (xddx_leave) keeps its run for the next start: the module's exit must
+ * destroy it (<family>_port_destroy) before the scan can pass, as an X
+ * server unloads a driver module only after its screens are closed
+ * (hw/xfree86/loader/loadmod.c UnloadModule, xorg-server 1.7.7). Only
+ * addresses are compared: no record of the module is read. */
+static unsigned xddx_in(const void *p, uint32_t lo, uint32_t hi)
+{
+    uint32_t a = (uint32_t)(unsigned long)p;   /* kernel addresses are 32 bit (sync.h ksync_addr_in) */
+    return p && a >= lo && a < hi;
+}
+unsigned xddx_references(uint32_t lo, uint32_t hi)
+{
+    unsigned n = 0;
+    const struct xddx *p = xddx_current;
+    if (p) {
+        n += xddx_in(p, lo, hi) + xddx_in(p->driver, lo, hi) + xddx_in(p->sv, lo, hi) + xddx_in(p->options, lo, hi);
+        n += xddx_in(p->poll, lo, hi) + xddx_in(p->fault, lo, hi) + xddx_in(p->blocks, lo, hi);
+        /* Services may be kernel-owned while their DRM provider/context is
+         * in a family module. Inspect the independent retained roots too. */
+        if (p->sv && !xddx_in(p->sv, lo, hi))
+            n += xddx_in(p->sv->drm, lo, hi) + xddx_in(p->sv->drm_ctx, lo, hi);
+    }
+    for (unsigned i = 0; i < MAXSCREENS; i++)
+        n += xddx_in(screens[i], lo, hi) + xddx_in(screenInfo.screens[i], lo, hi);
+    /* Exported mutable data a driver may store into (kmod_exports.py
+     * LIBRARY_REVIEWED_DATA "xserver"): the monitor record and the input
+     * pointer handle. */
+    n += xddx_in(ConfiguredMonitor, lo, hi) + xddx_in(inputInfo.pointer, lo, hi);
+    return n;
+}
+/* fx-kmod K2 (KM10.4 step 4, KM10.5 step 6): the display binding's end,
+ * with the module still loaded. Several ports keep their run open across
+ * stops (their stop is LeaveVT, xddx_leave, and the next start EnterVT), so
+ * after the hand-back the run of a port in the unbinding module would still
+ * name the module and the unload's dry-run scan would refuse it for ever:
+ * the module's exit runs only after that scan. The display class therefore
+ * destroys a run whose port descriptor lies in the module's read-only run
+ * [lo, hi), as an X server closes every screen before it unloads a driver
+ * module (hw/xfree86/loader/loadmod.c UnloadModule, xorg-server 1.7.7). The
+ * port has left the VT and the display is on its firmware mode, so the
+ * driver's CloseScreen finds vtSema clear and restores nothing (the X.Org
+ * CloseScreen convention). 0 (also with no run, or another port's run), or
+ * xddx_destroy's error with the run kept (the binding then stays
+ * QUARANTINED). The module's own pointer to the run is never used again: no
+ * start follows the binding's end, and a reload has fresh statics. */
+int xddx_unbind(uint32_t lo, uint32_t hi)
+{
+    struct xddx *p = xddx_current;
+    if (!p || !xddx_in(p->driver, lo, hi)) return 0;
+    return xddx_destroy(p);
+}
+/* Entity privates (common/xf86Bus.c): indexes are handed out in order and
+ * kept across server generations of one server lifetime, as
+ * xf86EntityPrivateCount is; a destroyed port is a new X server process
+ * (xddx_reset_server). The slots live with each screen configuration
+ * (fx-ddxmga, 16 slots). */
+int xf86AllocateEntityPrivateIndex(void) { return entity_private_count < 16 ? entity_private_count++ : -1; }
+DevUnion *xf86GetEntityPrivate(int entity, int index)
+{
+    (void)entity;
+    return P && P->alloc_owner && index >= 0 && index < 16 ? &P->screens[P->alloc_owner-1].entity_private[index] : NULL;
+}
+Bool xf86IsEntityShared(int entity) { return FALSE; }
+int xf86GetNumEntityInstances(int entity) { return 1; }
+void xf86SetEntitySharable(int entity) {}
+void xf86SetEntityInstanceForScreen(ScrnInfoPtr s, int entity, int instance)
+{
+    (void)entity; if (!s) return;
+    if (!s->entityInstanceList) s->entityInstanceList = xddx_calloc(1, sizeof(int));
+    if (s->entityInstanceList) s->entityInstanceList[0] = instance;
+}
 pointer xf86LoadSubModule(ScrnInfoPtr pScrn, const char *name)
 {
-    /* Built into the port: vgahw, fb, xaa, ramdac, shadowfb, i2c. The video
-     * BIOS (vbe, int10) and DDC probing belong to the CiukiOS firmware broker
-     * and monitor service; like a server without those modules, the driver
-     * then skips them. */
-    static const char *const present[] = {"vgahw", "fb", "xaa", "ramdac", "shadowfb", "i2c"};
+    /* Built into the port: vgahw, fb, xaa, ramdac, shadowfb, i2c (native I2C
+     * registration is an explicit capability, xddx_driver_i2c). Native DDC
+     * is present only after the port qualifies pin resources and bounded
+     * retrace (xddx_driver_ddc), or as a registration-only name of
+     * xddx_driver_modules. The vbe/int10 modules are offered only to a port
+     * opted into the DDC-only VBE broker with its complete transport
+     * (xddx_driver_vbe_ddc, fx-ddxintel); the firmware profile owns every
+     * other VBE operation. */
+    if (!xf86NameCmp(name, "ddc") && xddx_driver_ddc()) return (pointer)1;
+    static const char *const present[] = {"vgahw", "fb", "xaa", "exa", "ramdac", "shadowfb", "i2c"};
     for (unsigned i = 0; i < sizeof(present) / sizeof(*present); i++)
         if (!xf86NameCmp(name, present[i])) return (pointer)1;
+    if (xddx_vbe_ddc_available() && (!xf86NameCmp(name, "vbe") || !xf86NameCmp(name, "int10") || !xf86NameCmp(name, "ddc")))
+        return (pointer)1;
     /* Further registration-only modules the driver descriptor names. */
     for (const char *const *m = xddx_driver_modules(); m && *m; m++)
         if (!xf86NameCmp(name, *m)) return (pointer)1;
     return NULL;
 }
-void xf86CollectOptions(ScrnInfoPtr pScrn, pointer extraOpts) { pScrn->options = P; }
+#include "xf86Optrec.h"
+pointer xf86NewOption(char *name, char *value)
+{
+    if(!name || strlen(name)>255 || (value && strlen(value)>4095))return NULL;
+    size_t names=strlen(name)+1, values=value?strlen(value)+1:0;
+    XF86OptionPtr o=xcalloc(1,sizeof(*o)+names+values);
+    if(!o)return NULL;
+    o->opt_name=(char *)(o+1);memcpy(o->opt_name,name,names);
+    if(value){o->opt_val=o->opt_name+names;memcpy(o->opt_val,value,values);}
+    return o;
+}
+void xf86CollectOptions(ScrnInfoPtr pScrn, pointer extraOpts)
+{
+    struct xddx_screen *s=xddx_screen(pScrn);
+    if(!s)return;
+    s->extra_options=extraOpts;
+    pScrn->options=P;
+}
 pointer xf86FindOption(pointer options, const char *name) { return NULL; }
 void xf86MarkOptionUsedByName(pointer options, const char *name) {}
 /* ValueUnion's Bool member is named `bool`; all members share offset 0. */
 static Bool *option_bool(OptionInfoPtr o) { return (Bool *)&o->value; }
+Bool xf86GetOptValULong(const OptionInfoRec *table, int token, unsigned long *value)
+{
+    for (const OptionInfoRec *o = table; o && o->name; o++)
+        if (o->token == token && o->found) { *value = o->value.num; return TRUE; }
+    return FALSE;
+}
 static const char *option_value(const char *name)
 {
     for (unsigned i = 0; P && i < P->option_count; i++)
         if (!xf86NameCmp(P->options[i].name, name)) return P->options[i].value ? P->options[i].value : "";
+    if(P && P->alloc_owner && P->alloc_owner<=XDDX_MAX_SCREENS)
+        for(XF86OptionPtr o=P->screens[P->alloc_owner-1].extra_options;o;o=o->list.next)
+            if(!xf86NameCmp(o->opt_name,name))return o->opt_val?o->opt_val:"";
     return NULL;
 }
 static int number(const char *s, int *out)
@@ -692,6 +1146,27 @@ static int number(const char *s, int *out)
     for (; *s >= '0' && *s <= '9'; s++) { v = v * 10 + (*s - '0'); any = 1; }
     *out = v;
     return any && !*s;
+}
+/* xf86Option.c's OPTV_INTEGER uses strtoul(..., 0), including hexadecimal
+ * MemCFG options. Do not overflow the signed decimal frequency parser. */
+static bool option_ulong(const char *s, unsigned long *out)
+{
+    while (*s==' ' || *s=='\t') s++;
+    bool minus=*s=='-';
+    if (*s=='+' || *s=='-') s++;
+    unsigned base=10;
+    if (s[0]=='0' && (s[1]=='x' || s[1]=='X')) { base=16;s+=2; }
+    else if (s[0]=='0') base=8;
+    unsigned long value=0;bool any=false;
+    for (;*s;s++) {
+        unsigned digit=*s>='0' && *s<='9' ? (unsigned)(*s-'0') :
+            *s>='a' && *s<='f' ? (unsigned)(*s-'a')+10 :
+            *s>='A' && *s<='F' ? (unsigned)(*s-'A')+10 : 255;
+        if (digit>=base || value>(~0ul-digit)/base) return false;
+        value=value*base+digit;any=true;
+    }
+    if(any)*out=minus?0ul-value:value;
+    return any;
 }
 void xf86ProcessOptions(int scrnIndex, pointer options, OptionInfoPtr optinfo) /* common/xf86Option.c ParseOptionValue */
 {
@@ -702,7 +1177,7 @@ void xf86ProcessOptions(int scrnIndex, pointer options, OptionInfoPtr optinfo) /
         int n = 0;
         switch (o->type) {
         case OPTV_INTEGER:
-            if (number(v, &n)) { o->value.num = n; o->found = TRUE; }
+            if (option_ulong(v, &o->value.num)) o->found = TRUE;
             break;
         /* String values: in the X server they are the screen's option list
          * strings on the server heap (xf86Option.c:515-528 of 1.7.7, the list
@@ -883,22 +1358,10 @@ void xf86PruneDriverModes(ScrnInfoPtr scrp) {}
  * driver sees: CRTC timings derived with INTERLACE_HALVE_V, SynthClock =
  * Clock, then the driver's ValidMode(MODECHECK_INITIAL). A driver may adapt
  * the Crtc* timings, SynthClock and Clock here (panel stretching). */
-/* Monitor checks follow xorg-server 1.7.7 common/xf86Mode.c and
+/* xf86ModeHSync, xf86ModeVRefresh, xf86DeleteMode: monitor.c upstream selections.
+ * Monitor checks follow xorg-server 1.7.7 common/xf86Mode.c and
  * modes/xf86Modes.c. Preserve float rounding at the original boundaries. */
-double xf86ModeHSync(const DisplayModeRec *m)
-{
-    return m->HSync > 0 ? m->HSync : m->HTotal > 0 ? (float)m->Clock/(float)m->HTotal : 0;
-}
-double xf86ModeVRefresh(const DisplayModeRec *m)
-{
-    if(m->VRefresh>0) return m->VRefresh;
-    if(m->HTotal<=0 || m->VTotal<=0) return 0;
-    double hz=m->Clock*1000.0/m->HTotal/m->VTotal;
-    if(m->Flags & V_INTERLACE) hz*=2;
-    if(m->Flags & V_DBLSCAN) hz/=2;
-    if(m->VScan>1) hz/=(float)m->VScan;
-    return hz;
-}
+/* xf86ModeVRefresh: crtc.c, statement for statement modes/xf86Modes.c. */
 ModeStatus xf86CheckModeForMonitor(DisplayModePtr m,MonPtr monitor)
 {
     if(!m || !monitor) return MODE_ERROR;
@@ -938,16 +1401,27 @@ int xf86ValidateModes(ScrnInfoPtr scrp, DisplayModePtr availModes, char **modeNa
                       int pitchInc, int minHeight, int maxHeight, int virtualX, int virtualY,
                       int apertureSize, LookupModeFlags strategy)
 {
-    if (!scrp || !availModes || !clockRanges || pitchInc <= 0 || pitchInc % scrp->bitsPerPixel) return -1;
+    /* xf86Mode.c: pitchInc is in bits, not a count of whole pixels. The
+     * i740 passes 8 at every framebuffer depth. Validate the resulting
+     * pitch below rather than rejecting a subpixel increment. */
+    if (!scrp || !availModes || !clockRanges || pitchInc <= 0 || scrp->bitsPerPixel <= 0) return -1;
     int pitch = virtualX > minPitch ? virtualX : minPitch;
-    if (virtualX <= 0 || pitch > maxPitch) return -1;
+    if (virtualX <= 0 || (maxPitch > 0 && pitch > maxPitch)) return -1;
+    /* xf86ValidateModes accepts a driver-supplied discrete pitch list
+     * instead of min/max. CiukiOS's frame already has its pitch: accept an
+     * exact list member, rather than silently rounding to another frame. */
+    if (linePitches) {
+        int i;
+        for (i = 0; linePitches[i] && linePitches[i] != pitch; i++) {}
+        if (!linePitches[i]) return -1;
+    } else if (((long)pitch * scrp->bitsPerPixel) % pitchInc) return -1;
     int bytes = (scrp->bitsPerPixel + 7) / 8, count = 0, height = 0;
     DisplayModePtr first = NULL, last = NULL;
     for (DisplayModePtr m = availModes; m; m = m->next) {
         m->status = MODE_OK;
         if (m->HDisplay > virtualX) m->status = MODE_VIRTUAL_X;
         else if (virtualY > 0 && m->VDisplay > virtualY) m->status = MODE_VIRTUAL_Y;
-        else if (m->VDisplay > maxHeight) m->status = MODE_VIRTUAL_Y;
+        else if (maxHeight > 0 && m->VDisplay > maxHeight) m->status = MODE_VIRTUAL_Y;
         else if ((m->Flags & V_INTERLACE) && !clockRanges->interlaceAllowed) m->status = MODE_NO_INTERLACE;
         else if ((m->Flags & V_DBLSCAN) && !clockRanges->doubleScanAllowed) m->status = MODE_NO_DBLESCAN;
         else if (m->Clock < clockRanges->minClock) m->status = MODE_CLOCK_LOW;
@@ -960,6 +1434,10 @@ int xf86ValidateModes(ScrnInfoPtr scrp, DisplayModePtr availModes, char **modeNa
                  (unsigned)m->HTotal,(unsigned)m->VTotal)) m->status=MODE_BAD;
         else if (scrp->maxHValue > 0 && m->HTotal > scrp->maxHValue) m->status = MODE_BAD_HVALUE;
         else if (scrp->maxVValue > 0 && m->VTotal > scrp->maxVValue) m->status = MODE_BAD_VVALUE;
+        /* EDID sync/clock limits reach the monitor through xf86EdidMonitorSet and
+         * are checked by xf86CheckModeForMonitor above, as 1.7.7 xf86Mode.c's
+         * xf86ValidateModes does (fx-xddxinteg: the fx-ddxcirrus extra
+         * xf86ValidateModesSync pass rejected every mode of a range-less EDID). */
         /* xf86InitialCheckModeForDriver's xf86CheckModeSize: the frame must fit
          * in videoRam. The aperture limit applies when the driver gives one;
          * xf86-video-tdfx passes a negative availableMem, which the real
@@ -967,8 +1445,20 @@ int xf86ValidateModes(ScrnInfoPtr scrp, DisplayModePtr availModes, char **modeNa
         else if (scrp->videoRam > 0 && (long)pitch * (m->VDisplay - 1) * bytes + (long)m->HDisplay * bytes >
                  (long)scrp->videoRam * 1024) m->status = MODE_MEM;
         else if (apertureSize > 0 && (long)pitch * m->VDisplay * bytes > (long)apertureSize) m->status = MODE_MEM;
+        else if (P->sv->mode_allowed && !P->sv->mode_allowed(P->sv->ctx, (unsigned)m->HDisplay, (unsigned)m->VDisplay)) m->status = MODE_BAD;
+        else if (P->sv->timing_allowed && !P->sv->timing_allowed(P->sv->ctx, (uint32_t)m->Clock * 1000, (unsigned)m->HTotal, (unsigned)m->VTotal)) m->status = MODE_BAD;
         else if (scrp->ValidMode) m->status = scrp->ValidMode(scrp->scrnIndex, m, FALSE, MODECHECK_FINAL);
         if (m->status != MODE_OK) continue;
+        if (scrp->monitor && scrp->monitor->DDC &&
+            scrp->monitor->nHsync && scrp->monitor->nVrefresh) {
+            DisplayModePtr next = m->next;
+            m->next = NULL;
+            xf86ValidateModesSync(scrp, m, scrp->monitor);
+            m->next = next;
+            if (m->status != MODE_OK) continue;
+        }
+        if (scrp->monitor && scrp->monitor->DDC && scrp->monitor->maxPixClock > 0 &&
+            m->Clock > scrp->monitor->maxPixClock) { m->status = MODE_CLOCK_HIGH; continue; }
         if (m->VDisplay > height) height = m->VDisplay;
         m->prev = last;
         if (last) last->next = m; else first = m;
@@ -1012,7 +1502,7 @@ int xf86ValidateModes(ScrnInfoPtr scrp, DisplayModePtr availModes, char **modeNa
     return count;
 }
 
-/* ---- screen objects (dix, mi, fb): registrations only ---- */
+/* ---- screen services: visual registrations and real CPU pixmap lifetime ---- */
 void miClearVisualTypes(void) {}
 Bool miSetVisualTypes(int depth, int visuals, int bitsPerRGB, int preferredVis) { return TRUE; }
 Bool miSetPixmapDepths(void) { return TRUE; }
@@ -1028,7 +1518,8 @@ void miSetZeroLineBias(ScreenPtr pScreen, unsigned int bias) {}
 void SetTimeSinceLastInputEvent(void) {}
 int xddx_pixmap_byte_pad(int width, int depth)
 {
-    int bpp = depth == 1 ? 1 : depth <= 8 ? 8 : depth <= 16 ? 16 : 32;
+    int bpp = xddx_bits_per_pixel(depth);
+    if (!bpp || width < 0 || width > (0x7fffffff - 31) / bpp) return 0;
     return ((width * bpp + 31) >> 5) << 2;
 }
 /* common/xf86Init.c: CiukiOS never ends the server process under a driver. */
@@ -1040,7 +1531,9 @@ void xf86AddDriver(DriverPtr driver, pointer module, int flags) {}
  * loader; the built-in server modules' entry points a driver asks for are. */
 Bool xf86LoaderCheckSymbol(const char *name)
 {
-    static const char *const built_in[] = {"vgaHWFreeHWRec", "vgaHWGetHWRec", "vgaHWSetStdFuncs"};
+    if (name && !xf86NameCmp(name, "drmGetLibVersion") && xddx_drm_available()) return TRUE;
+    static const char *const built_in[] = {"vgaHWFreeHWRec", "vgaHWGetHWRec", "vgaHWSetStdFuncs",
+        "DRIQueryVersion", "DRICreatePCIBusID"}; /* record utilities, never drmAvailable/GLX */
     for (unsigned i = 0; name && i < sizeof(built_in) / sizeof(*built_in); i++) {
         const char *a = name, *b = built_in[i];
         while (*a && *a == *b) { a++; b++; }
@@ -1051,25 +1544,20 @@ Bool xf86LoaderCheckSymbol(const char *name)
 /* dix/events.c UpdateCurrentTime: currentTime is read from the platform
  * clock whenever it is used (xddx_timestamp). */
 void UpdateCurrentTime(void) {}
-/* fb/fbscreen.c fbGetScreenPixmap and mi/miscrinit.c miModifyPixmapHeader:
- * the screen pixmap only records the frame the driver gives it. */
+/* fb/fbscreen.c fbGetScreenPixmap: the screen header borrows the frame
+ * the driver gives it. CPU pixmaps use the pinned DIX/FB routines. */
 static PixmapPtr get_screen_pixmap(ScreenPtr pScreen) { return &pScreen->pixmap; }
 static void block_handler(int index, pointer data, pointer timeout, pointer mask) {}
 static void wakeup_handler(int index, pointer data, unsigned long result, pointer mask) {}
-static Bool modify_pixmap_header(PixmapPtr pixmap, int width, int height, int depth, int bpp, int devKind, pointer bits)
-{
-    if (!pixmap) return FALSE;
-    if (devKind > 0) pixmap->devKind = devKind;
-    if (bits) pixmap->devPrivate.ptr = bits;
-    return TRUE;
-}
+/* miScreenInit: CreateScreenResources; the screen pixmap header exists. */
+static Bool create_screen_resources(ScreenPtr pScreen) { return TRUE; }
 /* fbGetImage, fbCopyWindow: registrations a driver may wrap (fx-svga round
  * 2). fbScreenInit assigns them. */
 static void get_image(DrawablePtr d, int sx, int sy, int w, int h, unsigned int format, unsigned long planes, char *out) {}
 static void copy_window(WindowPtr w, DDXPointRec old, RegionPtr source) {}
 Bool fbScreenInit(ScreenPtr pScreen, pointer bits, int xsize, int ysize, int dpix, int dpiy, int width, int bpp)
 {
-    /* fb's one effect the driver depends on: the screen's visual list. */
+    /* Native visual setup, borrowed screen header and CPU pixmap hooks. */
     ScrnInfoPtr scrn = xf86Screens[pScreen->myNum];
     struct xddx_screen *s = xddx_screen(scrn);
     if (!s) return FALSE;
@@ -1079,10 +1567,21 @@ Bool fbScreenInit(ScreenPtr pScreen, pointer bits, int xsize, int ysize, int dpi
     pScreen->CloseScreen = close_screen;
     pScreen->BlockHandler = block_handler; /* miScreenInit: NoopDDA */
     pScreen->WakeupHandler = wakeup_handler;
+    pScreen->CreateScreenResources = create_screen_resources;
     pScreen->GetScreenPixmap = get_screen_pixmap;
+    /* Pinned mi/miscrinit.c and fb/fbpixmap.c routines (fx-ddxintel). */
+    pScreen->ModifyPixmapHeader = miModifyPixmapHeader;
+    pScreen->CreatePixmap = fbCreatePixmap;
+    pScreen->BitmapToRegion = fbPixmapToRegion;
+    pScreen->DestroyPixmap = fbDestroyPixmap;
+    pScreen->totalPixmapSize = sizeof(PixmapRec);
+    pScreen->pixmap.drawable = (DrawableRec){.type = DRAWABLE_PIXMAP,
+        .depth = (unsigned char)scrn->depth, .bitsPerPixel = (unsigned char)bpp,
+        .width = (unsigned short)xsize, .height = (unsigned short)ysize,
+        .pScreen = pScreen, .serialNumber = NEXT_SERIAL_NUMBER};
+    pScreen->pixmap.refcnt = 1;
     pScreen->GetImage = get_image;
     pScreen->CopyWindow = copy_window;
-    pScreen->ModifyPixmapHeader = modify_pixmap_header;
     pScreen->pixmap.devKind = width * bpp / 8;
     pScreen->pixmap.devPrivate.ptr = bits;
     s->visual.class = (short)scrn->defaultVisual;
@@ -1104,32 +1603,8 @@ PictureScreenPtr xddx_picture_screen(ScreenPtr pScreen) { return NULL; }
 int xf86BlockSIGIO(void) { return 0; }
 void xf86UnblockSIGIO(int wasset) {}
 
-/* ---- modes/xf86Modes.c (fx-svga round 2), as xorg-server 1.7.7 ---- */
-DisplayModePtr xf86DuplicateMode(const DisplayModeRec *pMode) /* :203-218 */
-{
-    DisplayModePtr pNew = xnfalloc(sizeof(DisplayModeRec));
-    if (!pNew) return NULL;
-    *pNew = *pMode;
-    pNew->next = NULL;
-    pNew->prev = NULL;
-    if (pMode->name == NULL) { /* xf86SetModeDefaultName :137-143 */
-        char name[24];
-        snprintf(name, sizeof(name), "%dx%d", pNew->HDisplay, pNew->VDisplay);
-        pNew->name = xnfstrdup(name);
-    } else pNew->name = xnfstrdup(pMode->name);
-    return pNew;
-}
-DisplayModePtr xf86ModesAdd(DisplayModePtr modes, DisplayModePtr new) /* :580-596 */
-{
-    if (modes == NULL) return new;
-    if (new) {
-        DisplayModePtr mode = modes;
-        while (mode->next) mode = mode->next;
-        mode->next = new;
-        new->prev = mode;
-    }
-    return modes;
-}
+/* xf86DuplicateMode and xf86ModesAdd, which fx-svga round 2 added here,
+ * are the pinned xf86Modes.c of monitor.c (gen/mode_helpers.c.inc). */
 
 /* ---- protocol extensions (dix/extension.c): registrations only ----
  * A driver's AddExtension is recorded so that CheckExtension finds it and
@@ -1182,7 +1657,6 @@ void SwapShorts(short *list, unsigned long count) /* dix/swaprep.c */
     while (count--) { swaps(list, n); list++; }
 }
 void RRSendConfigNotify(ScreenPtr pScreen) {}
-void DamageDamageRegion(DrawablePtr pDrawable, RegionPtr pRegion) {}
 int FreeCursor(pointer value, XID cid) /* dix/cursor.c: the record is the server role's */
 {
     CursorPtr c = value;
@@ -1193,17 +1667,7 @@ void xf86SetBlackWhitePixels(ScreenPtr pScreen) {}
 void xf86SetBackingStore(ScreenPtr pScreen) {}
 void xf86SetSilkenMouse(ScreenPtr pScreen) {}
 void *xf86GetPointerScreenFuncs(void) { return NULL; }
-int xddx_region_equal(RegionPtr a, RegionPtr b)
-{
-    return a->extents.x1 == b->extents.x1 && a->extents.y1 == b->extents.y1 &&
-           a->extents.x2 == b->extents.x2 && a->extents.y2 == b->extents.y2 && !a->data && !b->data;
-}
-Atom MakeAtom(const char *string, unsigned length, Bool makeit)
-{
-    Atom a = 5381;
-    for (unsigned i = 0; i < length; i++) a = a * 33 + (unsigned char)string[i];
-    return a | 0x10000u;
-}
+/* MakeAtom: properties.c interns names (dix/atom.c); regions: native_regions.c. */
 
 /* ---- acceleration (xaa/xaaInit.c, common/xf86fbman.c) ---- */
 XAAInfoRecPtr XAACreateInfoRec(void)
@@ -1248,14 +1712,8 @@ Bool xf86InitFBManager(ScreenPtr pScreen, BoxPtr FullBox)
     s->offscreen = *FullBox;
     return TRUE;
 }
-/* No offscreen pixmap manager: nothing in CiukiOS allocates X pixmaps. */
-FBAreaPtr xf86AllocateOffscreenArea(ScreenPtr pScreen, int w, int h, int granularity,
-                                    MoveAreaCallbackProcPtr moveCB, RemoveAreaCallbackProcPtr removeCB, pointer privData)
-{ return NULL; }
-void xf86FreeOffscreenArea(FBAreaPtr area) {}
-Bool xf86ResizeOffscreenArea(FBAreaPtr resize, int w, int h) { return FALSE; }
-Bool xf86QueryLargestOffscreenArea(ScreenPtr pScreen, int *width, int *height, int granularity, int preferences, int priority)
-{ if (width) *width = 0; if (height) *height = 0; return FALSE; }
+/* Qualified pinned offscreen areas: fbman.c. Existing ports keep their
+ * previous refusal until their descriptor opts in. */
 Bool xf86PurgeUnlockedOffscreenAreas(ScreenPtr pScreen) { return TRUE; }
 /* xf86fbman.c xf86InitFBManagerArea: the same single region as
  * xf86InitFBManager, PixelArea pixels from the top-left at the screen pitch. */
@@ -1268,14 +1726,6 @@ Bool xf86InitFBManagerArea(ScreenPtr pScreen, int PixelArea, int Verbosity)
     s->offscreen = (BoxRec){0, 0, (short)scrn->displayWidth, (short)(rows > 32767 ? 32767 : rows)};
     return TRUE;
 }
-FBLinearPtr xf86AllocateOffscreenLinear(ScreenPtr pScreen, int length, int granularity, MoveLinearCallbackProcPtr moveCB,
-                                        RemoveLinearCallbackProcPtr removeCB, pointer privData)
-{ return NULL; }
-void xf86FreeOffscreenLinear(FBLinearPtr area) {}
-Bool xf86ResizeOffscreenLinear(FBLinearPtr resize, int size) { return FALSE; }
-Bool xf86QueryLargestOffscreenLinear(ScreenPtr pScreen, int *size, int granularity, int priority)
-{ if (size) *size = 0; return FALSE; }
-
 /* ---- cursor, DPMS, colormap, DGA, shadow, Xv registrations ---- */
 xf86CursorInfoPtr xf86CreateCursorInfoRec(void) { return xcalloc(1, sizeof(xf86CursorInfoRec)); }
 /* The core cursor the server role shows a driver's UseHWCursor (fx-svga
@@ -1321,7 +1771,7 @@ int xddx_cursor_load_argb(struct xddx_screen *s, unsigned width, unsigned height
 {
 #ifdef ARGB_CURSOR
     xf86CursorInfoPtr info = s->cursor;
-    if (!info->UseHWCursorARGB || !info->LoadCursorARGB) return -2;
+    if (!info->LoadCursorARGB) return -2;
     struct cursor_record *r = cursor_record(s);
     if (!r) return -1;
     r->bits.width = (unsigned short)width;
@@ -1330,7 +1780,7 @@ int xddx_cursor_load_argb(struct xddx_screen *s, unsigned width, unsigned height
     r->bits.yhot = (unsigned short)hot_y;
     r->bits.argb = (CARD32 *)argb;
     int e = 0;
-    if (!info->UseHWCursorARGB(&s->screen, &r->cursor)) e = -1;
+    if (info->UseHWCursorARGB && !info->UseHWCursorARGB(&s->screen, &r->cursor)) e = -1;
     else {
         if (!(info->Flags & HARDWARE_CURSOR_UPDATE_UNHIDDEN)) info->HideCursor(s->scrn);
         info->LoadCursorARGB(s->scrn, &r->cursor);
@@ -1343,10 +1793,10 @@ int xddx_cursor_load_argb(struct xddx_screen *s, unsigned width, unsigned height
 }
 void xf86DestroyCursorInfoRec(xf86CursorInfoPtr info)
 {
-    /* A driver that destroys its record in its own CloseScreen
-     * (xf86-video-vmware vmwareCursorCloseScreen, fx-svga round 2): the
-     * server role, which destroys a record left to it at the end of the
-     * generation, no longer holds it. */
+    /* A DDX may free its cursor record in its own CloseScreen before the
+     * server's generation cleanup (Cirrus; xf86-video-vmware
+     * vmwareCursorCloseScreen, fx-svga round 2): remove the registration
+     * first, so the server role no longer holds it. */
     for (unsigned i = 0; P && info && i < XDDX_MAX_SCREENS; i++)
         if (P->screens[i].cursor == info) P->screens[i].cursor = NULL;
     xfree(info);
@@ -1397,13 +1847,23 @@ Bool ShadowFBInit2(ScreenPtr pScreen, RefreshAreaFuncPtr preRefreshArea, Refresh
     s->shadow_post = postRefreshArea;
     return TRUE;
 }
-int xf86XVListGenericAdaptors(ScrnInfoPtr pScrn, XF86VideoAdaptorPtr **Adaptors) { return 0; }
+int xf86XVListGenericAdaptors(ScrnInfoPtr pScrn, XF86VideoAdaptorPtr **Adaptors)
+{
+    /* Original xf86xv.c initializes the result even for an empty list. */
+    if (Adaptors) *Adaptors = NULL;
+    return 0;
+}
 Bool xf86XVScreenInit(ScreenPtr pScreen, XF86VideoAdaptorPtr *Adaptors, int num)
 {
     struct xddx_screen *s = xddx_screen(xf86Screens[pScreen->myNum]);
-    if (!s) return FALSE;
-    /* xf86XVScreenInit copies what the driver passes (here the address of a
-     * local variable); only the count is kept. */
+    if (!s || num < 0 || num > 64 || (num && !Adaptors)) return FALSE;
+    XF86VideoAdaptorPtr *copy = num ? xcalloc(num, sizeof(*copy)) : NULL;
+    if (num && !copy) return FALSE;
+    for (int i = 0; i < num; i++) {
+        if (!Adaptors[i]) { xfree(copy); return FALSE; }
+        copy[i] = Adaptors[i];
+    }
+    xfree(s->adaptors); s->adaptors = copy;
     s->adaptor_count = num;
     return TRUE;
 }
@@ -1412,52 +1872,40 @@ Bool xf86XVScreenInit(ScreenPtr pScreen, XF86VideoAdaptorPtr *Adaptors, int num)
 int xf86XVRegisterGenericAdaptorDriver(xf86XVInitGenericAdaptorPtr InitFunc) { return 1; }
 Bool xf86XVRegisterOffscreenImages(ScreenPtr pScreen, XF86OffscreenImagePtr images, int num) { return TRUE; }
 XF86VideoAdaptorPtr xf86XVAllocateVideoAdaptorRec(ScrnInfoPtr pScrn) { return xcalloc(1, sizeof(XF86VideoAdaptorRec)); }
-void xf86XVFreeVideoAdaptorRec(XF86VideoAdaptorPtr ptr) { xfree(ptr); }
-void xf86XVFillKeyHelperDrawable(DrawablePtr pDraw, CARD32 key, RegionPtr clipboxes) {}
-/* The X video extension has no CiukiOS client: PutImage is never dispatched. */
-Bool xf86XVClipVideoHelper(BoxPtr dst, INT32 *xa, INT32 *xb, INT32 *ya, INT32 *yb, RegionPtr reg, INT32 width, INT32 height)
-{ return FALSE; }
-void xf86XVFillKeyHelper(ScreenPtr pScreen, CARD32 key, RegionPtr clipboxes) {}
+/* Color-key painting on native pixmaps: shared fb.c. XVideo clients and
+ * window GC dispatch remain outside this native interface. */
 void xf86XVCopyPacked(const void *src, void *dst, int srcPitch, int dstPitch, int h, int w)
 {
     const unsigned char *s = src; unsigned char *d = dst;
     for (; h > 0; h--, s += srcPitch, d += dstPitch) bytes_copy(d, s, (unsigned long)w * 2);
 }
 void xf86XVCopyYUV12ToPacked(const void *srcy, const void *srcv, const void *srcu, void *dst,
-                             int srcPitchy, int srcPitchuv, int dstPitch, int h, int w) {}
-
-/* ---- DDC, I2C, VBE: not loaded (see xf86LoadSubModule) ---- */
-I2CBusPtr xf86CreateI2CBusRec(void) { return xcalloc(1, sizeof(I2CBusRec)); }
-Bool xf86I2CBusInit(I2CBusPtr pI2CBus) { return FALSE; }
-void xf86DestroyI2CBusRec(I2CBusPtr pI2CBus, Bool unalloc, Bool devs_too) { if (unalloc) xfree(pI2CBus); }
-Bool xf86I2CDevInit(I2CDevPtr pI2CDev) { return FALSE; }
-I2CDevPtr xf86I2CFindDev(I2CBusPtr bus, I2CSlaveAddr address) { return NULL; }
-int xf86I2CGetScreenBuses(int scrnIndex, I2CBusPtr **pppI2CBus) { if (pppI2CBus) *pppI2CBus = NULL; return 0; }
-xf86MonPtr xf86DoEDID_DDC1(int scrnIndex, DDC1SetSpeedProc DDC1SetSpeed, unsigned int (*DDC1Read)(ScrnInfoPtr)) { return NULL; }
-xf86MonPtr xf86DoEDID_DDC2(int scrnIndex, I2CBusPtr pBus) { return NULL; }
-xf86MonPtr xf86PrintEDID(xf86MonPtr monPtr) { return monPtr; }
-Bool xf86SetDDCproperties(ScrnInfoPtr scrn, xf86MonPtr ddc)
+                             int srcPitchy, int srcPitchuv, int dstPitch, int h, int w)
 {
-    if (!scrn || !scrn->monitor || !ddc) return FALSE;
-    scrn->monitor->DDC = ddc;
-    return TRUE;
+    /* xf86xv.c 1.7.7: little-endian Y0 U Y1 V, chroma shared by two
+     * consecutive rows. Byte stores also admit unaligned native buffers. */
+    const uint8_t *y = srcy, *u = srcu, *v = srcv; uint8_t *out = dst;
+    if (!y || !u || !v || !out || w < 0 || h < 0 || (w & 1) ||
+        srcPitchy < w || srcPitchuv < w / 2 || (int64_t)dstPitch < (int64_t)w * 2) return;
+    for (int row = 0; row < h; row++) {
+        for (int x = 0; x < w; x += 2) {
+            out[x * 2] = y[x]; out[x * 2 + 1] = u[x / 2];
+            out[x * 2 + 2] = y[x + 1]; out[x * 2 + 3] = v[x / 2];
+        }
+        y += srcPitchy; out += dstPitch;
+        if (row & 1) { u += srcPitchuv; v += srcPitchuv; }
+    }
 }
-vbeInfoPtr VBEInit(xf86Int10InfoPtr pInt, int entityIndex) { return NULL; }
-xf86MonPtr vbeDoEDID(vbeInfoPtr pVbe, pointer pDDCModule) { return NULL; }
-void vbeFree(vbeInfoPtr pVbe) {}
-/* The vbe and int10 modules are absent in the native profile (VBEInit
- * returns NULL), so no driver holds a vbeInfoRec or an xf86Int10InfoRec to
- * pass these. They latch a fault if reached anyway. */
+
+/* ---- Native VBE: DDC only. VBEInit/VBEExtendedInit/vbeDoEDID/vbeFree are
+ * the pinned vbe.c view (native_vbe.c) over the int10 broker in
+ * native_ddc.c, offered only to a port opted into xddx_driver_vbe_ddc
+ * (fx-ddxintel). Mode queries/changes stay with the firmware profile and
+ * latch a fault if reached. Opt-in I2C DDC and monitor policy live in
+ * ddc.c/monitor.c. ---- */
 static void unreachable_firmware(void) { if (P && !P->fault) P->fault = "firmware_module_absent"; }
 Bool VBEGetVBEMode(vbeInfoPtr pVbe, int *mode) { unreachable_firmware(); return FALSE; }
 Bool VBESetVBEMode(vbeInfoPtr pVbe, int mode, VbeCRTCInfoBlock *crtc) { unreachable_firmware(); return FALSE; }
-void xf86ExecX86int10(xf86Int10InfoPtr pInt) { unreachable_firmware(); }
-/* xf86InitInt10: the int10 module is absent in the native profile
- * (xf86LoadSubModule), so a driver that checks the load never calls it;
- * otherwise it answers as a failed soft boot does. */
-xf86Int10InfoPtr xf86InitInt10(int entityIndex) { return NULL; }
-void xf86FreeInt10(xf86Int10InfoPtr pInt) {}
-pointer xf86int10Addr(xf86Int10InfoPtr pInt, CARD32 addr) { unreachable_firmware(); return NULL; }
 
 /* Read-only libpciaccess catalogue; records survive iterator destruction,
  * as upstream callers retain the returned host bridge pointer. */
@@ -1488,6 +1936,10 @@ struct pci_device *pci_device_next(struct pci_device_iterator *i)
     while (i->index < 512) {
         int e=P->sv->pci_at(P->sv->ctx,i->index++,&f);
         if (e) { if (e != -2 && !P->fault) P->fault="pci_catalogue_failed"; return NULL; }
+        if (f.device > 31 || f.function > 7 || f.vendor_id == 0xffff) {
+            if (!P->fault) P->fault="pci_catalogue_invalid";
+            return NULL;
+        }
         if (i->slot) {
             struct pci_slot_match *m=&i->by_slot;
             if ((m->domain != PCI_MATCH_ANY && m->domain != 0) ||
@@ -1518,6 +1970,37 @@ struct pci_device *pci_device_next(struct pci_device_iterator *i)
     return NULL;
 }
 void pci_iterator_destroy(struct pci_device_iterator *i) { xfree(i); }
+/* libpciaccess common_iterator.c: exact-slot lookup is a slot iterator;
+ * returned devices outlive it. The shared catalogue owns their allocation. */
+struct pci_device *pci_device_find_by_slot(uint32_t domain, uint32_t bus, uint32_t dev, uint32_t func)
+{
+    if (!P || !P->sv->pci_at || domain || bus > 255 || dev > 31 || func > 7) return NULL;
+    struct pci_device_iterator i = {.slot = true, .by_slot = {.domain=domain, .bus=bus, .dev=dev, .func=func}};
+    return pci_device_next(&i);
+}
+struct pci_device *pci_device_get_parent_bridge(struct pci_device *dev)
+{
+    if (!P || !dev || dev->domain || !dev->bus || !P->sv->pci_at || !P->sv->pci_read) return NULL;
+    bool known = dev == &P->dev;
+    for (struct pci_catalogue *c=P->pci_devices; c; c=c->next) if (dev == &c->dev) known = true;
+    if (!known) return NULL;
+    struct pci_device_iterator i = {.by_id = {.vendor_id=PCI_MATCH_ANY, .device_id=PCI_MATCH_ANY,
+        .subvendor_id=PCI_MATCH_ANY, .subdevice_id=PCI_MATCH_ANY, .device_class=0x060400, .device_class_mask=0xffff00}};
+    struct pci_device *bridge, *parent = NULL;
+    while ((bridge = pci_device_next(&i))) {
+        uint32_t buses = 0;
+        if (pci_device_cfg_read_u32(bridge, &buses, 0x18)) return NULL;
+        unsigned primary = buses & 255, secondary = buses >> 8 & 255, subordinate = buses >> 16 & 255;
+        if (primary != bridge->bus || secondary <= primary || subordinate < secondary) {
+            if (!P->fault) P->fault = "pci_bridge_invalid";
+            return NULL;
+        }
+        if (secondary != dev->bus) continue;
+        if (parent) { if (!P->fault) P->fault = "pci_parent_ambiguous"; return NULL; }
+        parent = bridge;
+    }
+    return P->fault ? NULL : parent;
+}
 int pci_device_cfg_write_u8(struct pci_device *dev, uint8_t v, pciaddr_t o)
 {
     if(!P || o>255) return 22;
@@ -1537,22 +2020,17 @@ int xddx_no_file_open(const char *path, int flags, ...) { return -1; }
 int xddx_no_file_close(int fd) { return -1; }
 int xddx_no_file_ioctl(int fd, unsigned long request, ...) { return -1; }
 
+/* The device section of the configuration being probed (fx-ddxmga: it carries
+ * the measured videoRam); one native head serves every instance. */
 GDevPtr xf86GetDevFromEntity(int entityIndex, int instance)
-{ return P && entityIndex==0 && instance==0 ? &P->screens[0].device : NULL; }
+{ (void)instance; return P && entityIndex==0 ? &P->screens[P->alloc_owner ? P->alloc_owner-1 : 0].device : NULL; }
 void xf86DisableRandR(void) { }
 void xf86VDrvMsgVerb(int index, MessageType type, int verb, const char *fmt, va_list ap) { emit(type,fmt,ap); }
-static void free_allocation(void *p)
+/* Free p only if it is a live tracked block: default modes may live in one
+ * compact pool and carry static names (gen/mode_helpers.c.inc E6). */
+void xddx_free_tracked(void *p)
 {
     for (struct block *b=P ? P->blocks : NULL; b; b=b->next) if ((void *)(b+1)==p) { xfree(p); return; }
-}
-void xf86DeleteMode(DisplayModePtr *list, DisplayModePtr mode)
-{
-    if (!list || !mode) return;
-    if (mode->prev && mode->prev != mode) mode->prev->next=mode->next;
-    if (mode->next && mode->next != mode) mode->next->prev=mode->prev;
-    if (*list == mode) *list = mode->next == mode ? NULL : mode->next;
-    free_allocation(mode->name);
-    free_allocation(mode);
 }
 int xf86GetGammaRampSize(ScreenPtr screen)
 { struct xddx_screen *s=xddx_screen(xf86Screens[screen->myNum]); return s ? 1 << s->palette_bits : 0; }
@@ -1568,7 +2046,6 @@ int xf86ChangeGammaRamp(ScreenPtr screen, int count, unsigned short *r, unsigned
     return Success;
 }
 
-vbeInfoPtr VBEExtendedInit(xf86Int10InfoPtr i, int e, int flags) { return NULL; }
 VbeInfoBlock *VBEGetVBEInfo(vbeInfoPtr i) { unreachable_firmware(); return NULL; }
 void VBEFreeVBEInfo(VbeInfoBlock *i) { }
 VbeModeInfoBlock *VBEGetModeInfo(vbeInfoPtr i, int mode) { unreachable_firmware(); return NULL; }
@@ -1607,3 +2084,63 @@ int xddx_sscanf(const char *in,const char *fmt,...)
  done:
     va_end(ap); return count;
 }
+void xf86XVFreeVideoAdaptorRec(XF86VideoAdaptorPtr a) { xfree(a); }
+/* EXA screen-pixmap services; unsupported optional modules are refused. */
+#include "exa.h"
+#include "shadow.h" /* the pristine 1.7.7 header (fx-xddxinteg) */
+#include "damagestr.h"
+pointer LoadSubModule(pointer mod, const char *name, const char **paths, const char **subdirs,
+    pointer options, const XF86ModReqInfo *req, int *major, int *minor)
+{
+    if (!xf86NameCmp(name, "exa") && (!req || req->majorversion == 2)) return (pointer)1;
+    if (!xf86NameCmp(name, "dri") && xddx_drm_available()) return (pointer)1;
+    if (major) *major = 1; if (minor) *minor = 0; return NULL;
+}
+void LoaderErrorMsg(const char *name, const char *sub, int major, int minor) {}
+/* EXA registration, sync markers and pixmap offsets: exa.c; the linear
+ * offscreen manager: fbman.c (fx-ddxchrome, shared since fx-xddxinteg). */
+int *xddx_errno_location(void);
+/* Native DRM mappings: drm.c. Hosted libc mappings are never interposed. */
+Bool xf86IsPc98(void) { return FALSE; }
+void xf86ShowClocks(ScrnInfoPtr scrn, MessageType from) {}
+void xf86GetClocks(ScrnInfoPtr scrn, int num, Bool (*clock)(ScrnInfoPtr,int),
+    void (*protect)(ScrnInfoPtr,Bool), void (*blank)(ScrnInfoPtr,Bool), IOADDRESS reg,
+    int mask, int known_index, int known_value)
+{ /* Only fixed-clock, pre-Blade chips call this unavailable probe. */
+    if (P && !P->fault) P->fault = "fixed_clock_probe_absent";
+}
+/* The only scanf format used by the native DDX inventory: GammaBrightness.
+ * Decimal gamma and a decimal signed integer; strict bounded input. */
+int xddx_scan_gamma(const char *text, double *real, int *integer)
+{
+    if (!text || !real || !integer) return 0;
+    unsigned pos = 0, digits = 0; double value = 0, place = 1; int sign = 1;
+    while (text[pos] == ' ' || text[pos] == '\t') pos++;
+    if (text[pos] == '-' || text[pos] == '+') { if (text[pos] == '-') sign = -1; pos++; }
+    while (pos < 40 && text[pos] >= '0' && text[pos] <= '9') { value = value * 10 + text[pos++] - '0'; digits++; }
+    if (text[pos] == '.') { pos++; while (pos < 40 && text[pos] >= '0' && text[pos] <= '9') {
+        place *= 10; value += (text[pos++] - '0') / place; digits++; } }
+    if (!digits || pos >= 40) return 0;
+    *real = value * sign;
+    while (text[pos] == ' ' || text[pos] == '\t') pos++;
+    sign = 1; if (text[pos] == '-' || text[pos] == '+') { if (text[pos] == '-') sign = -1; pos++; }
+    unsigned v = 0; digits = 0;
+    while (pos < 60 && text[pos] >= '0' && text[pos] <= '9') {
+        if (v > 214748363u) return 1;
+        v = v * 10 + (unsigned)(text[pos++] - '0'); digits++;
+    }
+    if (!digits || v > 2147483647u) return 1;
+    *integer = (int)v * sign; return 2;
+}
+
+/* fabs: the exact sign-bit builtin of libc/math.h and xddx_dix.h. */
+int xddx_gettimeofday(struct timeval *tv)
+{
+    uint64_t us=P ? P->sv->now_us(P->sv->ctx) : 0;
+    tv->tv_sec=(long)(us/1000000); tv->tv_usec=(long)(us%1000000); return 0;
+}
+
+/* fx-ddxintel: release after an engine timeout or a 3D borrow needs the
+ * port's owner proof; every other port releases at once. */
+__attribute__((weak)) bool xddx_release_ready(ScrnInfoPtr scrn)
+{ bool (*h)(ScrnInfoPtr) = XDDX_HOOK(release_ready); return h ? h(scrn) : true; }

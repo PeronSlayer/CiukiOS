@@ -114,7 +114,7 @@ static bool eligible(const struct fb_device *fb)
     struct xddx_layout l;
     struct xddx_mode m;
     if (blocked || owner_quarantined() || display_accel_disabled(&why)) return false;
-    if (!owner(fb) || !fb->mapped || !vmsvga_ddx_describe(fb,g_boot.display.vram_bytes,&l,&m)) {
+    if (!owner(fb) || !fb->mapped || !vmsvga_ddx_describe(fb,bootinfo_get()->display.vram_bytes,&l,&m)) {
         own.reason="unsupported_framebuffer"; return false;
     }
     return true;
@@ -123,10 +123,10 @@ static bool safe_extent(uint32_t base,uint32_t bytes,const struct fb_device *fb)
 {
     if (base<0x100000 || !bytes || bytes>UINT32_MAX-base || (base&4095u)) return false;
     uint64_t end=(uint64_t)base+bytes;
-    if (base<g_boot.kernel_end && end>g_boot.kernel_start) return false;
-    if (base<(uint64_t)fb->phys+g_boot.display.vram_bytes && end>fb->phys) return false;
-    for (unsigned i=0;i<g_boot.e820_count;i++) {
-        const struct ciuki_e820 *e=&g_boot.e820[i];
+    if (base<bootinfo_get()->kernel_end && end>bootinfo_get()->kernel_start) return false;
+    if (base<(uint64_t)fb->phys+bootinfo_get()->display.vram_bytes && end>fb->phys) return false;
+    for (unsigned i=0;i<bootinfo_get()->e820_count;i++) {
+        const struct ciuki_e820 *e=&bootinfo_get()->e820[i];
         if (e->type==CBI_E820_RAM && base<e->base+e->length && end>e->base) return false;
     }
     return true;
@@ -222,7 +222,7 @@ static uint32_t sv_in32(void *ctx,uint16_t port)
 static void sv_out32(void *ctx,uint16_t port,uint32_t value)
 { (void)ctx; if (svga_owned(port)) vmsvga_io_out32(port,value); else own.dropped_ports++; }
 static void sv_delay(void *ctx,unsigned us) { (void)ctx; if (io.delay) (void)io.delay(io.ctx,us); }
-static uint64_t sv_now(void *ctx) { (void)ctx; return io.now ? io.now(io.ctx) : g_ticks*1000; }
+static uint64_t sv_now(void *ctx) { (void)ctx; return io.now ? io.now(io.ctx) : ktime_ticks()*1000; }
 static void *sv_alloc(void *ctx,size_t bytes) { (void)ctx; return vmsvga_ddx_arena_alloc(&arena,bytes); }
 static void sv_free(void *ctx,void *p,size_t bytes) { (void)ctx; (void)bytes; vmsvga_ddx_arena_free(&arena,p); }
 static int sv_rom(void *ctx,uint8_t *out,unsigned bytes) { (void)ctx; (void)out; (void)bytes; return -ENODEV; }
@@ -253,7 +253,7 @@ static int fifo_returned(void *ctx)
 static struct vmw_port_config vmwgfx_config(const struct pci_func *p,const struct fb_device *fb)
 {
     return (struct vmw_port_config){.pci_device=p->device,.subsystem_vendor=p->sub_vendor,.subsystem_device=p->sub_device,
-        .io_base=ports.base,.vram_base=p->bar[1]&~15u,.vram_bytes=g_boot.display.vram_bytes,.fifo_base=fifo_phys,
+        .io_base=ports.base,.vram_base=p->bar[1]&~15u,.vram_bytes=bootinfo_get()->display.vram_bytes,.fifo_base=fifo_phys,
         .fifo_bytes=fifo_bytes,.fifo=ports.fifo,.irq=p->irq_line,.ram_budget=0,.scanout_in_vram=true,
         .scanout_bytes=fb ? render3d_scanout_bytes(fb) : 0,.bus=p->bus,.slot=p->dev,.function=p->fn,.revision=p->revision};
 }
@@ -318,7 +318,13 @@ static int gallium_begin(void *ctx,struct vmw_port_config *cfg)
         if (!r || registry_activate(vram_claim,vram_claim_generation)) { (void)vram_release(); return -EIO; }
     }
     if (mtrr_framebuffer_extend && vmm_alias_write_combined && mtrr_framebuffer_extend(base,bytes)) {
-        if (vram_capacity<bytes) { vram_window=vmm_reserve_mmio(bytes); vram_capacity=vram_window ? bytes : 0; }
+        /* fx-kmod K2 (KM10.5): a larger VRAM range gives the smaller window back first (its alias
+         * was revoked by the last session's end, vram_release), so VMSVGA.CKM's exit returns the
+         * only one; before, each growth kept the previous window for the boot. */
+        if (vram_capacity<bytes) {
+            if (vram_window && !vram_alias) vmm_release_mmio(vram_window,vram_capacity);
+            vram_window=vmm_reserve_mmio(bytes); vram_capacity=vram_window ? bytes : 0;
+        }
         if (vram_window) vram_alias=vmm_alias_write_combined(vram_window,vram_capacity,base,bytes);
     }
     if (!vram_alias) { (void)vram_release(); return -EOPNOTSUPP; }
@@ -581,11 +587,11 @@ static const struct accel_ops *start(const struct fb_device *fb,struct vfs *vfs)
     if (vmsvga_ddx_arena_reserve(&arena)) { own.reason="arena_no_memory"; goto failure; }
     pci_id=(struct xddx_pci){.vendor=p->vendor,.device=p->device,.revision=p->revision,.bar0=ports.base,.primary=true};
     pci_id.bar[0]=ports.base; pci_id.bar_bytes[0]=16;
-    pci_id.bar[1]=p->bar[1]&~15u; pci_id.bar_bytes[1]=g_boot.display.vram_bytes;
+    pci_id.bar[1]=p->bar[1]&~15u; pci_id.bar_bytes[1]=bootinfo_get()->display.vram_bytes;
     pci_id.bar[2]=fifo_phys; pci_id.bar_bytes[2]=fifo_bytes;
     ddx.services=&services; ddx.fifo_returned=fifo_returned; ddx.fifo_ctx=&engine;
     engine.initialized=engine.active=false;
-    int e=vmsvga_ddx_start(&ddx,&pci_id,fb,g_boot.display.vram_bytes);
+    int e=vmsvga_ddx_start(&ddx,&pci_id,fb,bootinfo_get()->display.vram_bytes);
     struct vmware_info info;
     vmware_port_info(ddx.port,&info);
     klog("[vmwaresvga] ddx start result=%d reason=%s mode=%ux%ux%u pitch=%u kept=%u caps=%08x hw_cursor=%u alpha=%u "
@@ -690,7 +696,7 @@ static int cursor_test(const struct accel_ops *ops,uint64_t until,bool (*cancel)
     struct accel_cursor empty={0};
     int e=0;
     for (unsigned i=0;i<4 && !e;i++) {
-        if (g_ticks>=until || (cancel && cancel(ctx))) { e=g_ticks>=until ? -ETIMEDOUT : -EINTR; break; }
+        if (ktime_ticks()>=until || (cancel && cancel(ctx))) { e=ktime_ticks()>=until ? -ETIMEDOUT : -EINTR; break; }
         if (!i) e=op_cursor_show(0,false);
         else if (i==1) e=op_cursor_set(0,&empty);
         else if (i==2) e=op_cursor_move(0,-1,1);
@@ -698,6 +704,24 @@ static int cursor_test(const struct accel_ops *ops,uint64_t until,bool (*cancel)
     }
     int hidden=op_cursor_show(0,false);
     return e ? e : hidden;
+}
+/* fx-kmod K2 (KM3, KM10.5, section 11): VMSVGA.CKM's exit returns the kernel MMIO windows this
+ * load reserved once and kept across stops: the FIFO window, the write-combined VRAM alias window
+ * and the 3D owner's heap window. The settled stop revoked the aliases and released the claims;
+ * an unsettled stop is QUARANTINED and never reaches exit (the guard keeps them). */
+extern void vmsvga3d_module_release(void);
+/* KM10.4 step 4.3, KM10.5 step 9: the 3D qualification worker has left and is reaped before
+ * anything else (lane unbind's join; never under a guard, so no unload leaves a zombie task). */
+extern int vmsvga3d_probe_join(void);
+void vmwaresvga_module_exit(void)
+{
+    (void)vmsvga3d_probe_join();
+    if (!ports.fifo && !vram_alias && vram_claim<0 && !claimed()) {
+        if (fifo_window) vmm_release_mmio(fifo_window,fifo_capacity);
+        if (vram_window) vmm_release_mmio(vram_window,vram_capacity);
+        fifo_window=vram_window=0; fifo_capacity=vram_capacity=0;
+    }
+    vmsvga3d_module_release();
 }
 const struct display_driver vmwaresvga_driver={
     .render3d=&render_family,

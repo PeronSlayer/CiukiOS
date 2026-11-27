@@ -318,6 +318,11 @@ class TesterReadmeTests(unittest.TestCase):
     def readme(self):
         return (ROOT / release.TESTER_README).read_text(encoding="utf-8")
 
+    def test_report_destination_links(self):
+        self.assertEqual(release.report_destination.check_links(), [])
+        for name in release.report_destination.DOCUMENTS:
+            self.assertFalse(release.REPORT_PLACEHOLDER.search((ROOT / name).read_text()))
+
     def test_repository_readme_passes(self):
         self.assertEqual(release.check_tester_readme(self.readme(), self.INFO), [])
         for suffix in release.media_suffixes(self.INFO):
@@ -326,9 +331,11 @@ class TesterReadmeTests(unittest.TestCase):
     def test_refusals(self):
         text = self.readme()
         cases = {
-            "placeholder": (text.replace("[REPORT-DESTINATION: the CiukiOS team fills this in]", "the team"),
-                            "[REPORT-DESTINATION] placeholder"),
-            "e-mail": (text.replace("[REPORT-DESTINATION: the CiukiOS team fills this in]", "tester@example.org"),
+            "placeholder": (text + "\n[REPORT-DESTINATION: pending]", "unresolved report destination placeholder"),
+            "destination": (text.replace(release.report_destination.report_url(), "https://invalid.test/"), "manual report destination"),
+            "manual": (text.replace("by hand", ""), "manual report destination"),
+            "form": (text.replace("through the form", ""), "manual report destination"),
+            "e-mail": (text + "\ntester@example.org",
                        "e-mail address"),
             "pc model": (text + "\nTested on a ThinkPad.\n", "specific PC model"),
             "section": (text.replace("## Collect logs", "## Logs"), "section 'Collect logs'"),
@@ -372,7 +379,20 @@ class RepositoryInventoryTests(unittest.TestCase):
             self.assertIn("6.1.100", vendored[name]["licence"])
             self.assertEqual(vendored[name]["source"], "CIUKIOS.TXZ")
         for name in [n for n in vendored if n.startswith("xf86-video-")] + ["xorg-server-headers"]:
+            if name in ("xf86-video-intel-2.21.15", "xf86-video-ati-6.14.6"):
+                self.assertEqual(vendored[name]["shipped"], "no")
+                self.assertIn("admission", vendored[name]["reason"])
+                continue
             self.assertEqual((vendored[name]["shipped"], vendored[name]["source"]), ("binary", "CIUKIOS.TXZ"))
+
+    def test_intel_sources_and_installed_notices(self):
+        import build_image
+        installed = set(build_image.desktop_license_payloads().values())
+        for name in ("libdrm-intel", "linux-i915-6.1.100"):
+            row = self.inventory["vendored"][name]
+            self.assertEqual((row["shipped"], row["source"]), ("binary", "CIUKIOS.TXZ"))
+            for notice in row["notices"]:
+                self.assertIn(ROOT / notice, installed)
 
     def test_binary_imports_are_carried_by_the_cd_catalogue(self):
         includes = self.config["source_tree"]["include"]

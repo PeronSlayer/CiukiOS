@@ -41,6 +41,10 @@ int ciuki_run_xarray(void);
 int ciuki_run_dmabuf(unsigned *refused);
 const char *ciuki_dmabuf_filter(void);
 int ciuki_adapter_tests(struct linuxdrm_device *);
+int ciuki_workqueue_tests(void);
+int ciuki_test_kmod_callbacks(void);
+int ciuki_test_current_pid_is(void *);
+int ciuki_test_same_pid(void *);
 
 #define CHECK(c) do { if (!(c)) { fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #c); exit(1); } } while (0)
 
@@ -49,11 +53,15 @@ static uint64_t clock_ns = 1000000000ull;
 static uint64_t steps;
 static char last_log[256];
 static unsigned logs;
-static void *p_alloc(void *c, size_t n) { (void)c; return malloc(n); }
+static unsigned fail_alloc;
+static void *p_alloc(void *c, size_t n)
+{ (void)c; if (fail_alloc) { fail_alloc--; return NULL; } return malloc(n); }
 static void p_free(void *c, void *p) { (void)c; free(p); }
 static linuxdrm_u64 p_now(void *c) { (void)c; return clock_ns; }
 static void p_delay(void *c, unsigned us) { (void)c; clock_ns += us * 1000ull; }
 static void p_step(void *c) { (void)c; clock_ns += 50000; steps++; ciuki_test_gpu_step(); }
+static unsigned owner_steps;
+static void owner_step(void *c) { CHECK(c == &owner_steps); owner_steps++; p_step(NULL); }
 static void p_log(void *c, const char *line)
 {
     (void)c;
@@ -145,6 +153,8 @@ static struct drm_ciukitest_info info(struct linuxdrm_file *f)
 static void upstream_suites(void)
 {
     unsigned passed, failed, refused;
+    CHECK(!ciuki_workqueue_tests());
+    printf("workqueues: distinct identities, queue-local flush, explicit pre-entry deferral, nested flush once PASS\n");
     int e = ciuki_run_kunit(&passed, &failed);
     printf("KUnit drm_mm (drivers/gpu/drm/tests/drm_mm_test.c, unchanged): %u passed, %u failed %s\n",
            passed, failed, !e && passed == 19 ? "PASS" : "FAIL");
@@ -177,15 +187,25 @@ static void bind_refusals(void)
 static void generic_device(void)
 {
     struct linuxdrm_owner owner = { .size = sizeof(owner), .name = "0000:01:00.0", .vendor = 0x1234, .device = 0x5678,
-                                    .vram_first = 1u << 20, .vram_bytes = 8u << 20 };
+                                    .vram_first = 1u << 20, .vram_bytes = 8u << 20,
+                                    .step = owner_step, .step_ctx = &owner_steps };
     uint64_t live0 = stats().allocations_live;
     CHECK(!linuxdrm_bind(&ciuki_test_module, &owner, &dev) && dev && linuxdrm_bound() == dev);
+    unsigned before_steps = owner_steps;
+    CHECK(!linuxdrm_poll(dev) && owner_steps > before_steps);
     struct linuxdrm_device *other;
     CHECK(linuxdrm_bind(&ciuki_test_module, &owner, &other) == -16);
     CHECK(linuxdrm_owner_of(dev)->vram_bytes == 8u << 20 && linuxdrm_drm_device(dev));
 
     struct linuxdrm_file *primary, *second, *render;
     CHECK(!linuxdrm_open(dev, 41, 0, &primary));
+    CHECK(!linuxdrm_call(ciuki_test_current_pid_is, primary));
+    struct linuxdrm_file *refused = (void *)1;
+    struct linuxdrm_stats before_oom = stats();
+    fail_alloc = 1;
+    CHECK(linuxdrm_open(dev, 4242, 0, &refused) == -12 && !refused && !fail_alloc);
+    CHECK(!linuxdrm_call(ciuki_test_current_pid_is, primary));
+    CHECK(!linuxdrm_quarantined(dev) && stats().allocations_live == before_oom.allocations_live);
     CHECK(!linuxdrm_open(dev, 42, 0, &second));
     CHECK(!linuxdrm_open(dev, 43, 1, &render));
     CHECK(linuxdrm_unbind(dev) == -16);
@@ -195,6 +215,15 @@ static void generic_device(void)
     CHECK(!i.is_master && !i.authenticated && !i.render);
     i = info(render);
     CHECK(!i.is_master && i.render);
+    struct linuxdrm_file *same_pid;
+    CHECK(!linuxdrm_open(dev, 41, 0, &same_pid));
+    CHECK(!linuxdrm_call(ciuki_test_same_pid, (struct linuxdrm_file *[]){ primary, same_pid }));
+    CHECK(!linuxdrm_close(same_pid));
+    CHECK(!XIOCTL(primary, DRM_IOCTL_DROP_MASTER, 0));
+    (void)info(second);                    /* another process used the layer */
+    CHECK(!XIOCTL(primary, DRM_IOCTL_SET_MASTER, 0));
+    CHECK(!linuxdrm_call(ciuki_test_current_pid_is, primary));
+    puts("PID identity: shared live object, former master after another client, OOM refuses without identity change PASS");
     printf("files: first primary open is master and authenticated, second is neither, render node is a render client PASS\n");
 
     /* Flag checks of drm_ioctl_permit. */
@@ -235,7 +264,9 @@ static void generic_device(void)
     ((struct drm_set_client_cap *)uptr(sa))->capability = DRM_CLIENT_CAP_UNIVERSAL_PLANES;
     ((struct drm_set_client_cap *)uptr(sa))->value = 1;
     CHECK(XIOCTL(primary, DRM_IOCTL_SET_CLIENT_CAP, sa) == -95 && last_out == 0);
-    printf("GET_CAP/SET_CLIENT_CAP: monotonic 1, PRIME 0, syncobj 0, KMS caps -EOPNOTSUPP (reply copied after the error) PASS\n");
+    CHECK(XIOCTL(render, DRM_IOCTL_SET_CLIENT_CAP, sa) == -13 && last_out == 0);
+    printf("GET_CAP/SET_CLIENT_CAP: monotonic 1, PRIME 0, syncobj 0, primary KMS caps -EOPNOTSUPP, "
+           "render SET_CLIENT_CAP -EACCES (reply copied after the error) PASS\n");
 
     /* GEM objects, handles, mmap offsets. */
     uint32_t h1 = create(primary, 4096), h2 = create(primary, 5000);
@@ -418,6 +449,7 @@ static void hang_path(void)
     uint64_t t0 = clock_ns;
     CHECK(XIOCTL(f, DRM_IOCTL_CIUKITEST_HANG, wa) == -110);
     uint64_t waited = clock_ns - t0;
+    if (!(waited >= 10000000000ull && waited < 11000000000ull)) fprintf(stderr,"hung fence wait: actual=%llu ns\n",(unsigned long long)waited);
     CHECK(waited >= 10000000000ull && waited < 11000000000ull);
     struct linuxdrm_stats st = stats();
     CHECK(st.hangs == 1 && linuxdrm_quarantined(dev) && strstr(last_log, "hung wait"));
@@ -433,6 +465,13 @@ int main(int argc, char **argv)
     CHECK(linuxdrm_bind(&ciuki_test_module, &(struct linuxdrm_owner){ .size = sizeof(struct linuxdrm_owner) }, &dev) == -19);
     CHECK(!linuxdrm_init(&platform));
     CHECK(linuxdrm_init(&platform) == -16);
+    int callback_result=ciuki_test_kmod_callbacks();
+    if(callback_result)fprintf(stderr,"callback scan failed at line %d\n",-callback_result);
+    CHECK(!callback_result);
+    /* The new completion tests advance two 50 us steps. Align this fake
+     * clock to a jiffy before the existing exact 10 s hang measurement. */
+    clock_ns=(clock_ns+999999)/1000000*1000000;
+    puts("layer callbacks: queued/active scans, sync cancellation, no-rearm shutdown, device lifetime PASS");
     if (!strcmp(mode, "main")) {
         upstream_suites();
         bind_refusals();

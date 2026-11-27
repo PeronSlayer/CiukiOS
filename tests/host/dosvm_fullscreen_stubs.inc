@@ -12,6 +12,7 @@ void dosvm_fullscreen_model_end(struct dosvm *v) { (void)v; }
 int dosvm_fullscreen_mode_begin(struct dosvm *v) { (void)v;return 0; }
 /* dosvm_vga_vbe.c re-enters a retained full screen after 4F02h; no owner here. */
 int dosvm_fullscreen_enter(struct dosvm_key k) { (void)k;return -EOPNOTSUPP; }
+bool dosvm_fullscreen_admissible(struct dosvm_key k) { (void)k;return false; } /* fx-accfail: no display to take */
 void dosvm_fullscreen_mode_changed(struct dosvm *v) { (void)v; }
 void dosvm_fullscreen_view_changed(struct dosvm *v) { (void)v; }
 int dosvm_fullscreen_vbe_begin(struct dosvm *v) { (void)v;return 0; }

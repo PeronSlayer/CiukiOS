@@ -187,6 +187,7 @@ bool kwait_wait_until(struct kwait *q, kwait_cond_fn condition, void *arg, uint6
 static struct resource audio_resources[64];
 static unsigned resource_releases, resource_quarantines, irq_removals;
 const struct resource *registry_get(unsigned i) { CHECK(i<64);return &audio_resources[i]; }
+unsigned registry_count(void) {return ARRAY_SIZE(audio_resources);}
 bool registry_valid(int h,gen_t generation)
 {return h>=0 && h<64 && audio_resources[h].generation==generation && audio_resources[h].state!=RS_RELEASED && audio_resources[h].state!=RS_QUARANTINED;}
 int registry_activate(int h,gen_t generation)
@@ -2127,7 +2128,7 @@ int CIUKI_AUDIO_FIXTURE_MAIN(int argc,char **argv)
     setvbuf(stdout,NULL,_IOLBF,0);
     CHECK(argc==3);ram=aligned_alloc(16384,HOST_PAGES*PAGE_SIZE);CHECK(ram);memset(ram,0,HOST_PAGES*PAGE_SIZE);
     controller.state=T_RUNNING;g_current=&controller;proc_init();
-    if(getenv("CIUKI_AUDIOROUTE_ONLY")) {test_audioroute_backend();test_audioroute_ich_backend();printf("Audioroute backend: %u checks PASS\n",checks);free(ram);return 0;}
+    if(getenv("CIUKI_AUDIOROUTE_ONLY")) {test_audioroute_backend();test_audioroute_ich_backend();test_audioroute_ich_irq();printf("Audioroute backend: %u checks PASS\n",checks);free(ram);return 0;}
     if(getenv("CIUKI_AC97_ONLY")) { test_ac97_qualification(); printf("AC97 qualification: %u checks PASS\n",checks); free(ram);return 0; }
     if(getenv("CIUKI_AUDIO_COST")) { test_service_budget();test_cost_breakdown();test_cubic_cost();free(ram);return 0; }
     CHECK(!fake_open(&disk[0],argv[1])&&!fake_open(&disk[1],argv[2]));
@@ -2137,6 +2138,17 @@ int CIUKI_AUDIO_FIXTURE_MAIN(int argc,char **argv)
     client->cwd=space->root;px_retain(client->cwd);client->cwd_retain=px_retain;client->cwd_release=px_release;
     if(getenv("CIUKI_AUDIO_SECURITY")) { test_security_mixer(); goto security_done; }
     if(getenv("CIUKI_AUDIO_DOSPROOF")) { test_publication_retry(); goto security_done; }
+    const char *irqack=getenv("CIUKI_IRQACK_ONLY");
+    if(irqack) {
+        if(!strcmp(irqack,"cmipci"))test_cmipci();
+        else if(!strcmp(irqack,"maestro"))test_maestro();
+        else if(!strcmp(irqack,"ali5451"))test_voice_engines();
+        else if(!strcmp(irqack,"emu10k1"))emu10k1_model_test();
+        else if(!strcmp(irqack,"crystal"))crystal_model_test();
+        else if(!strcmp(irqack,"ac97"))test_ac97_layout_matrix();
+        else CHECK(false);
+        goto security_done;
+    }
     if(getenv("CIUKI_AUDIOMORE_ONLY")) { audiomore_model_test(); audiomore_awe_model_test(); goto security_done; }
     if(getenv("CIUKI_CRYSTAL_ONLY")) { crystal_model_test(); goto security_done; }
     if(getenv("CIUKI_AUDIOTRIDENT_ONLY")) { audiotrident_model_test(); goto security_done; }
@@ -2156,7 +2168,7 @@ int CIUKI_AUDIO_FIXTURE_MAIN(int argc,char **argv)
     test_refill_demand();
     test_producer_lead();
     test_ac97_qualification();
-    test_audioroute_backend();test_audioroute_ich_backend();
+    test_audioroute_backend();test_audioroute_ich_backend();test_audioroute_ich_irq();
     emu10k1_model_test();
     test_multiple_audio_devices();
     crystal_model_test();

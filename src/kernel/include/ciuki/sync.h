@@ -105,14 +105,14 @@ struct kmutex {
  * task state or freeing its stack. It cancels waits and retires held locks.
  * task.c is outside f1-00's allowed files; its lead must install that hook. */
 typedef bool (*kwait_cond_fn)(void *arg);
-void kwait_init(struct kwait *q);
+CKM_EXPORT void kwait_init(struct kwait *q);
 /* UINT64_MAX waits for the predicate without a deadline timer. */
-bool kwait_wait_until(struct kwait *q, kwait_cond_fn cond, void *arg, uint64_t deadline_ticks);
+CKM_EXPORT bool kwait_wait_until(struct kwait *q, kwait_cond_fn cond, void *arg, uint64_t deadline_ticks);
 /* FIFO tickets stay reserved across safety timeouts. Task cancellation closes
  * the abandoned ticket and shifts later live tickets, preserving their order. */
 bool kwait_wait_ticket_until(struct kwait *q, kwait_cond_fn cond, void *arg,
                              uint64_t deadline_ticks, uint32_t *ticket);
-void kwait_wake_all(struct kwait *q);
+CKM_EXPORT void kwait_wake_all(struct kwait *q);
 /* Producer notification: wake satisfied predicates without an I/O boost. */
 void kwait_wake_ready(struct kwait *q);
 /* Completion-only wake; false predicates and already-ready tasks earn nothing. */
@@ -146,7 +146,7 @@ void ksync_depend_revoke(struct task *owner, const void *object) __attribute__((
  * handler. A NULL replacement revokes them; cycle-closing edges are dropped. */
 void ksync_depend_retarget(struct task *owner, struct task *replacement,
                            const void *object) __attribute__((weak));
-void kmutex_init(struct kmutex *m);
+CKM_EXPORT void kmutex_init(struct kmutex *m);
 /* A named class for lock-order records; same mutex semantics. */
 static inline void kmutex_init_named(struct kmutex *m, const char *name)
 { kmutex_init(m); m->name = name; }
@@ -182,22 +182,22 @@ static inline bool kmutex_order_conflict(const struct kmutex *held, const struct
 struct ksync_order_stats { uint32_t violations, pairs, dropped; };
 extern bool ksync_order_fatal;
 void ksync_order_snapshot(struct ksync_order_stats *out);
-void kmutex_lock(struct kmutex *m);
-bool kmutex_lock_until(struct kmutex *m, uint64_t deadline_ticks);
-void kmutex_unlock(struct kmutex *m);
+CKM_EXPORT_RETAINS(ksync, kmutex_unlock) void kmutex_lock(struct kmutex *m);
+CKM_EXPORT_RETAINS(ksync, kmutex_unlock) bool kmutex_lock_until(struct kmutex *m, uint64_t deadline_ticks);
+CKM_EXPORT void kmutex_unlock(struct kmutex *m);
 void ksync_task_exit(struct task *t);
 
 /* Deadlines are modulo 2^64, less than 2^63 ticks into the future; zero is
  * a real deadline. PIT ticks are nominal milliseconds, as in task_sleep_ms.
  * The queue's explicit state also permits expiry exactly at tick zero. */
-uint64_t deadline_after_ms(uint32_t ms);
-bool deadline_passed(uint64_t deadline_ticks);
+CKM_EXPORT uint64_t deadline_after_ms(uint32_t ms);
+CKM_EXPORT bool deadline_passed(uint64_t deadline_ticks);
 CKM_EXPORT uint64_t ktime_cycles(void);
 bool ktime_elapsed_us(uint64_t start, uint32_t us);
 /* 0..1000 us, at most 50 us with IF=0. Returns -EINVAL for an invalid
  * bound, -ENOSYS before TSC calibration, -EFAULT for a stalled TSC. Does
  * not change IF. Callers must include pacing in their total IRQ budget. */
-int udelay(uint32_t us);
+CKM_EXPORT int udelay(uint32_t us);
 
 /* fx-kmod (KM10.7 scanners and KM10.7.1 copy on retain), shared by the
  * services that keep text or addresses a module supplied. */

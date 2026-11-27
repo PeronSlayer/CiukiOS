@@ -88,14 +88,25 @@ class SvgaTests(unittest.TestCase):
             self.assertIn('"vmwaresvga/' + name + '"', builder)
         # fx-svga round 3: the DDX port object and the vmwgfx port object are
         # linked (decision S11.8), the latter with its caller (driver.c).
-        self.assertIn('objs.append(vmware_ddx_recipe["combine"]', builder)
-        self.assertIn('objs.append(vmwgfx_recipe["combine"]', builder)
+        # fx-xddxinteg round 5: the VMware DDX is one of the native ports of
+        # the kernel's one X server object (xddx_ports.o, link_ports).
+        self.assertIn('"drivers/video/vmwaresvga/ddx/build.py"', builder)
+        # fx-kmod K2 (docs/design/kernel-modules.md KM1, section 5 K2): the family is VMSVGA.CKM:
+        # its sources, the VMware DDX port recipe and the staged vmwgfx object are the module's
+        # (scripts/build_kernel.py MODULES), and the kernel builds no native DDX port any more.
+        vmsvga = next(m for m in module.MODULES if m['name'] == 'VMSVGA.CKM')
+        for name in ('engine.c', 'driver.c', 'io.c', 'ddx.c', 'vmwaresvga3d.c', 'vmwaresvga3d_owner.c',
+                     'vmwgfx_owner.c', 'module.c'):
+            self.assertIn('drivers/video/vmwaresvga/' + name, vmsvga['sources'])
+        self.assertEqual(vmsvga['recipes'], ['drivers/video/vmwaresvga/ddx/build.py'])
+        self.assertEqual(vmsvga['prebuilt'], ['vmwgfx'])
+        self.assertIn('a native DDX port is built in: fx-kmod K2 puts every native port in its family\'s module', builder)
+        self.assertIn('out["vmwgfx"] = vmwgfx["combine"](run, vmwgfx_objs, obj / "vmwgfx_port.o", linuxdrm[1])', builder)
         self.assertIn('vmw_port_preflight(', (DRIVER / 'driver.c').read_text())
         # fx-svga round 4: the shared layer's build step, vmwgfx combined
         # against its library symbols, the layer's kernel files and the 3D
         # owner in the direct list.
         self.assertIn('"drivers/video/linuxdrm/build.py"', builder)
-        self.assertIn('vmwgfx_recipe["combine"](run, vmwgfx_objs, OBJ / "vmwgfx_port.o", linuxdrm_symbols)', builder)
         self.assertIn('"vmwaresvga/vmwgfx_owner.c"', builder)
         # fx-gpuplat round 6: the kernel firmware hook (N6) beside them.
         self.assertIn('("adapter.c", "kernel.c", "irq_kernel.c", "firmware_kernel.c", "agp_kernel.c")', builder)

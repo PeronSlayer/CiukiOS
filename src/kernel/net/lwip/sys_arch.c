@@ -3,10 +3,13 @@
  * SPDX-License-Identifier: GPL-2.0-only */
 #define _POSIX_C_SOURCE 200809L
 #include "lwip/sys.h"
+#include <lwip/memp.h>
+#include <ciuki/boot_buffers.h>
 #include <stdbool.h>
 #include <string.h>
 #ifdef LWIP_HOST
 #include <pthread.h>
+#include <errno.h>
 #include <time.h>
 #include <stdlib.h>
 #include <stdio.h>
@@ -37,14 +40,76 @@ struct cu_mutex {
     bool used;
 };
 struct cu_mbox { struct event event; void *data[MBOX_CAPACITY]; unsigned head, count, size, waiters; bool used; };
-static struct cu_sem sems[SEMS];
-static struct cu_mutex mutexes[MUTEXES];
+static struct cu_sync_backing {
+    struct cu_sem sems[SEMS];
+    struct cu_mutex mutexes[MUTEXES];
+} *sync_backing;
+#define sems (sync_backing->sems)
+#define mutexes (sync_backing->mutexes)
+/* PPP uses private pools outside memp_pools. They use the same port
+ * declaration seam and are fully backed before any upstream pool init. */
+extern struct memp_desc memp_PPP_PCB, memp_PPPOS_PCB;
+#if LWIP_MPU_COMPATIBLE
+extern struct memp_desc memp_PPPAPI_MSG;
+#define CU_PRIVATE_POOLS 3u
+#else
+#define CU_PRIVATE_POOLS 2u
+#endif
+static void *pool_backing;
+static unsigned pool_bytes;
+static struct memp_desc *pool_at(unsigned i)
+{
+    if (i<MEMP_MAX) return (struct memp_desc *)memp_pools[i];
+    if (i==MEMP_MAX) return &memp_PPP_PCB;
+#if LWIP_MPU_COMPATIBLE
+    if (i==MEMP_MAX+2u) return &memp_PPPAPI_MSG;
+#endif
+    return &memp_PPPOS_PCB;
+}
+static unsigned pool_size(const struct memp_desc *d)
+{
+    return LWIP_MEM_ALIGN_SIZE(LWIP_MEM_ALIGN_BUFFER(d->num*(MEMP_SIZE+MEMP_ALIGN_SIZE(d->size))));
+}
+int lwip_buffers_reserve(void)
+{
+    if (!sync_backing) sync_backing=kpages_alloc(sizeof(*sync_backing));
+    if (!sync_backing) return -ENOMEM;
+    if (pool_backing) return 0;
+    unsigned bytes=0;
+    for (unsigned i=0;i<MEMP_MAX+CU_PRIVATE_POOLS;i++) bytes+=pool_size(pool_at(i));
+    void *p=kpages_alloc(bytes);
+    if (!p) return -ENOMEM;
+    unsigned at=0;
+    for (unsigned i=0;i<MEMP_MAX+CU_PRIVATE_POOLS;i++) {
+        struct memp_desc *d=pool_at(i);
+        d->base=(uint8_t *)p+at;
+        at+=pool_size(d);
+    }
+    pool_bytes=bytes;
+    pool_backing=p;
+    return 0;
+}
+int cu_boot_ready(void) { return pool_backing!=NULL; }
+unsigned cu_boot_pages(void)
+{
+    return (pool_bytes+4095u)/4096u+(sizeof(*sync_backing)+4095u)/4096u;
+}
+void cu_boot_account(void)
+{
+#ifndef LWIP_HOST
+    /* Move the pre-map-image equivalent into the unchanged network promise
+     * once, at net_stack_init admission. No allocation or IRQ work here. */
+    ledger_move(V2P(pool_backing),(pool_bytes+4095u)/4096u,MM_KERNEL,MM_NET);
+    ledger_move(V2P(sync_backing),(sizeof(*sync_backing)+4095u)/4096u,MM_KERNEL,MM_NET);
+#endif
+}
 /* fx-bootmap: the mailbox pool (about 42 KB) is a NORMAL page run taken by
  * cu_workspace_init (cu_arch_init) before tcpip_init, charged to MM_NET as
  * the image's net BSS region was, and kept for the boot. */
 static struct cu_mbox *mboxes;
 int cu_arch_init(void)
 {
+    if (!pool_backing) return -1;
     if (!mboxes) mboxes = kpages_alloc_owner(MBOXES * sizeof(*mboxes), MM_NET);
     return mboxes ? 0 : -1;
 }
@@ -180,7 +245,7 @@ uintptr_t cu_identity(void)
 void sys_init(void) { core = cu_identity(); core_batch = 0; }
 err_t sys_sem_new(sys_sem_t *out, u8_t count)
 {
-    *out = NULL; if (count > 1) return ERR_VAL;
+    *out = NULL; if (!sync_backing) return ERR_MEM; if (count > 1) return ERR_VAL;
     sys_prot_t f = sys_arch_protect();
     for (unsigned i = 0; i < SEMS; i++) if (!sems[i].used) {
         struct cu_sem *s = &sems[i]; s->used = true; s->signalled = count != 0; s->waiters = 0;
@@ -210,7 +275,7 @@ void sys_sem_free(sys_sem_t *s)
 err_t sys_mutex_new(sys_mutex_t *out)
 {
     *out = NULL; sys_prot_t f = sys_arch_protect();
-    for (unsigned i = 0; i < MUTEXES; i++) if (!mutexes[i].used) {
+    for (unsigned i = 0; sync_backing && i < MUTEXES; i++) if (!mutexes[i].used) {
         struct cu_mutex *m = &mutexes[i]; m->used = true;
 #ifdef LWIP_HOST
         pthread_mutex_init(&m->lock, NULL);

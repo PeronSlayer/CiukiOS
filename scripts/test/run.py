@@ -2233,6 +2233,9 @@ def _run_boot(root,suite,case,profile,image,executable,firmware,host=None,keep=F
         result['overlay_path']=str(overlay)
         if '_dos_calibrate' in case or '_dos_gameplay' in case or 'dos_install' in case:
             result['dos_calibration_fixture']=accept_session.stage(overlay)
+        if case.get('dos_batchpause'):
+            import dos_batchpause
+            result['dos_batchpause_fixture'] = dos_batchpause.stage(host,image,overlay,directory,root)
         if case.get('dos_extenders'):
             import dos_extender_matrix
             result['dos_extender_fixture']=dos_extender_matrix.stage(host,image,overlay,directory,root)
@@ -2466,7 +2469,8 @@ def _run_boot(root,suite,case,profile,image,executable,firmware,host=None,keep=F
                 elif qmp:
                     accept_session.tick(now,qmp)
                     if accept_session.failed:
-                        if any(s.get('failure_kind')=='timeout' for s in accept_session.state):
+                        # DOS InstallSession has no per-step state list (as with timeout_dump)
+                        if any(s.get('failure_kind')=='timeout' for s in (getattr(accept_session,'state',None) or [])):
                             result['timeout']['occurred']=True
                         raise EvidenceError('acceptance: '+accept_session.failed)
                     if accept_session.done:
@@ -3240,7 +3244,10 @@ def main(argv=None):
             if accept_suite:
                 # fx-accept: one suite run keeps every case directory (retention
                 # still deletes passing overlays) and older runs are pruned.
-                cases=[{**c,'_prune_keep':len(cases)+1} for c in cases]
+                # Lead 2026-11-26: parallel shards of one suite share this directory;
+                # keeping only the shard's own count pruned the other shards' failure
+                # evidence, so an acceptance run keeps at least 300 run directories.
+                cases=[{**c,'_prune_keep':max(len(cases)+1,300)} for c in cases]
             for index,case in enumerate(cases):
                 name=options.profile or case['profile']
                 if not all(c.isalnum() or c in '-_' for c in name):raise res.Refusal('invalid profile name')

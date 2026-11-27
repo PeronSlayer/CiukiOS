@@ -1617,6 +1617,257 @@ class SessionTests(Base):
         self.assertGreater(s.state[1]['wizard_wait']['blocked']['screen not still'], 100)
         self.assertEqual(s.state[1]['wizard_wait']['still_max_s'], 0.0)
 
+    @staticmethod
+    def progress_frame(filled, width=320, height=320, colour=(200, 200, 200)):
+        """fx-b2acc: a still dialog whose progress bar (at most 240x16 px, a
+        small change) is `filled` pixels long."""
+        pixels = bytearray(bytes(colour) * (width * height))
+        for y in range(100, 116):
+            start = (y * width + 40) * 3
+            pixels[start:start + 3 * filled] = b'\0\0\x80' * filled
+        return b'P6\n%d %d\n255\n' % (width, height) + bytes(pixels)
+
+    def test_wizard_does_not_press_while_a_progress_bar_grows(self):
+        """fx-b2acc (acc-installer-vendor-jazz2, run 2f22281a): the installer's
+        extraction dialog kept the focus for focus_stable seconds while only
+        its progress bar changed; rule small pressed Enter on its Cancel
+        button and the installation was cancelled (exit code 8). A bar that
+        grows shows a new picture at every poll: nothing is pressed until
+        the work ends and the screen is still (rule still)."""
+        lines = [(0.0, '[win32] start pid=12 exe=C:\\SETUP.EXE pe=1:2 shims='), (0.5, D + ' focus pid=12 window=9 titled=1 internal=0 app=Extracting')]
+        growing = [self.progress_frame(k) for k in range(1, 241)]
+        for extra in ({}, {'small_backoff': 16}):
+            with self.subTest(extra=extra):
+                s, qmp = self.session(self.caret_case(**extra), frames=growing, on_key={'ret': ['done']})
+                drive(s, qmp, until=100, lines=lines)
+                self.assertEqual(qmp.pressed(), [], s.state[1].get('wizard'))      # before the fix: ['ret'] after 12 s, rule small
+                self.assertFalse(s.done)
+                wait = s.state[1]['wizard_wait']
+                self.assertGreater(wait['small_changes'], 60)
+                self.assertEqual(wait['large_changes'], 0)
+                self.assertEqual(wait['last_block']['reason'], 'screen not still')
+        # The work ends after 30 polls: the still page is answered by rule still.
+        s, qmp = self.session(self.caret_case(), frames=growing[:30], on_key={'ret': ['done']})
+        drive(s, qmp, until=100, lines=lines)
+        self.assertTrue(s.done, s.state)
+        self.assertEqual(qmp.pressed(), ['ret'])
+        press = s.state[1]['wizard'][0]
+        self.assertEqual(press['rule'], 'still')
+        self.assertGreaterEqual(press['t'], 30)
+        # A caret that starts to blink after the bar has ended is still answered by rule small.
+        frames = growing[:20] + [self.progress_frame(20) if k % 2 else self.caret_over(self.progress_frame(20)) for k in range(300)]
+        s, qmp = self.session(self.caret_case(), frames=frames, on_key={'ret': ['done']})
+        drive(s, qmp, until=120, lines=lines)
+        self.assertTrue(s.done, s.state)
+        press = s.state[1]['wizard'][0]
+        self.assertEqual(press['rule'], 'small')
+        self.assertGreaterEqual(press['t'], 20 + 12)
+
+    @staticmethod
+    def caret_over(frame, width=320):
+        """The same picture with a 2x16 caret drawn at (200, 200)."""
+        header, pixels = frame[:frame.index(b'255\n') + 4], bytearray(frame[frame.index(b'255\n') + 4:])
+        for y in range(200, 216):
+            for x in (200, 201):
+                pixels[(y * width + x) * 3:(y * width + x) * 3 + 3] = b'\0\0\0'
+        return header + bytes(pixels)
+    def test_ta_keyboard_run_requires_its_windows98_exit_code(self):
+        """Round 2: dialog MFC returns the final Enter's wParam, VK_RETURN.
+        Only this case expects 13; a different code or a crash still fails."""
+        import installer_cases
+        suite = {c['id']: c for c in installer_cases.build()['cases']}
+        ta = suite['acc-installer-vendor-ta']
+        start = next(s for s in ta['steps'] if s.get('name') == 'installer-start')
+        finish = next(s for s in ta['steps'] if s.get('name') == 'installer-exit')
+        self.assertTrue(finish.get('required', True))
+        self.assertNotIn('known_failure', finish)
+        self.assertIn('CWinApp::ExitInstance', finish['note'])
+        self.assertIn('https://', finish['note'])
+        for record, passed in (
+                ('exit pid=12 code=0000000d reason=normal ', True),
+                ('exit pid=12 code=00000000 reason=normal ', False),
+                ('exit pid=12 code=00000001 reason=normal ', False),
+                ('exit pid=12 code=0000000e reason=normal ', False),
+                ('crash pid=12 code=0000000d ', False)):
+            with self.subTest(record=record):
+                s, qmp = self.session(case(steps=[start, {k: v for k, v in finish.items() if k != 'wizard'}]))
+                drive(s, qmp, until=10, lines=[
+                    (0.0, r'[win32] start pid=12 exe=D:\Total_Annihilation.exe pe=3468ec9a:01493000 shims= tick_ms=1'),
+                    (1.0, '[win32] ' + record)])
+                self.assertEqual(s.done, passed, s.state)
+                self.assertEqual(bool(s.failed), not passed, s.state)
+        wise = next(s for s in suite['acc-installer-wise32']['steps'] if s.get('name') == 'installer-exit')
+        self.assertEqual(wise['wait'], r'^\[win32\] exit pid=<<inst>> code=00000000 reason=normal ')
+
+    PROGRESS_START = '[win32] start pid=12 exe=D:\\Python-2.2.exe pe=3905ad98:00007000 shims= tick_ms=45077'
+    PROGRESS_EXIT = '[win32] exit pid=12 code=00000000 reason=normal peak_commit=1 peak_handles=1 threads=1'
+
+    def progress_run(self, wizard, copy_seconds, answer_press=None, repaint_every=None):
+        """fx-instwin32: the Wise run of acc-installer-wise32. One wizard page,
+        then the "Installing" window for copy_seconds (its bar is a small
+        change every poll, as a caret is), then the final page: a larger
+        change and a new focus record. Enter ends the installer only on the
+        final page, as its Finish button does. answer_press: the press on
+        the progress window that it answers with its next page (a change
+        larger than small_px at the next poll). repaint_every: the window
+        repaints more than its bar every so many polls, unasked."""
+        import installer_cases
+        steps = [{'name': 'installer-start', 'wait': r'^\[win32\] start pid=(?P<inst>\d+) '},
+                 {**installer_cases.completed_step('completed', []), 'wizard': wizard}]
+        final_at = copy_seconds + wizard.get('start_after', 0) + 1
+        shades = [(200, 200, 200), (150, 150, 200), (200, 150, 150), (150, 200, 150)]
+
+        def progress(k, shade):
+            if repaint_every:
+                shade = k // repaint_every
+            return self.caret_frame(k % 2 == 0, colour=shades[shade % len(shades)])
+        frames = [progress(k, 0) for k in range(copy_seconds)] + [ppm((90, 90, 90))]
+        s, qmp = self.session(case(timeout=3000, steps=steps), frames=frames)
+        focus = D + ' focus pid=12 window=%d titled=1 internal=0 app=%s'
+        pending = [(0.0, self.PROGRESS_START), (0.5, focus % (8, 'Installing')), (final_at, focus % (9, 'Python_2.2_Installation'))]
+        s.parser.clock = None
+        now = 0.0
+        while now < copy_seconds + 200 and not s.done and not s.failed:
+            while pending and pending[0][0] <= now:
+                s.parser.feed(pending.pop(0)[1].encode() + b'\n')
+            before = len(qmp.pressed())
+            s.tick(now, qmp)
+            if len(qmp.pressed()) > before:
+                if now >= final_at:
+                    s.parser.feed(self.PROGRESS_EXIT.encode() + b'\n')
+                elif len(qmp.pressed()) == answer_press:
+                    for k in range(qmp.shots, copy_seconds):
+                        qmp.frames[k] = progress(k, 1)
+            now += 0.25
+        return s, qmp, final_at
+
+    def test_wizard_keeps_presses_for_the_page_after_a_long_progress_window(self):
+        """fx-instwin32 (acc-installer-wise32, image 97a4e40b2c9a5805): the
+        copy phase of Python 2.2 lasted 874 guest seconds; the wizard pressed
+        Enter on "Installing" every 12 s (rule small: only the bar changed),
+        32 of its 40 presses were gone 390 s into it and "Installation
+        Completed!" waited for Finish until the step's 1200 s ran out. With
+        small_backoff the unanswered presses are spaced out and the final
+        page is confirmed; the budget and the awaited record are the same."""
+        import installer_cases
+        suite = {c['id']: c for c in installer_cases.build()['cases']}
+        step = next(x for x in suite['acc-installer-wise32']['steps'] if x.get('name') == 'installer-exit')
+        wizard = step['wizard']
+        self.assertEqual((wizard['max'], wizard['idle'], step['timeout']), (40, 4, 1200))       # nothing loosened
+        self.assertEqual(step['wait'], r'^\[win32\] exit pid=<<inst>> code=00000000 reason=normal ')
+        self.assertEqual(step['fail'], [r'^\[win32\] exit pid=<<inst>> code=(?!00000000 )', r'^\[win32\] crash pid=<<inst>> '])
+        self.assertTrue(step.get('required', True))
+        s, qmp, final_at = self.progress_run(wizard, 700)
+        self.assertTrue(s.done, s.state[1].get('wizard_wait'))
+        log = s.state[1]['wizard']
+        on_progress = [e for e in log if 'app=Installing' in e['focus']]
+        self.assertTrue(all(e['rule'] == 'small' for e in on_progress))
+        gaps = [round(b['t'] - a['t']) for a, b in zip(on_progress, on_progress[1:])]
+        # focus_stable (12 s) three times, then 2, 4, 8 and at most 16 times it; a poll is 1 s.
+        self.assertEqual(wizard['small_backoff'], 16)
+        self.assertEqual(gaps[:6], [12, 12, 24, 48, 96, 192])
+        self.assertTrue(all(g == 192 for g in gaps[6:]), gaps)
+        self.assertEqual([e.get('backoff') for e in on_progress[:7]], [None, None, None, 2, 4, 8, 16])
+        self.assertLess(len(on_progress), 10)
+        last = log[-1]
+        self.assertIn('window=9', last['focus'])
+        self.assertLess(last['t'] - final_at, 8)             # the new page is not held back by the old window's spacing
+        self.assertEqual(len(qmp.pressed()), len(on_progress) + 1)
+        self.assertGreater(s.state[1]['wizard_wait']['blocked']['unanswered presses back off'], 400)
+        # The same run without it: the presses are used up on the progress
+        # window and Finish is never pressed (the failure of the directive).
+        plain = {k: v for k, v in wizard.items() if k != 'small_backoff'}
+        s, qmp, final_at = self.progress_run(plain, 700)
+        self.assertFalse(s.done)
+        self.assertEqual(len(qmp.pressed()), 40)
+        self.assertTrue(all('app=Installing' in e['focus'] for e in s.state[1]['wizard']))
+        self.assertEqual(s.state[1]['wizard_wait']['last_block']['reason'], 'presses used up')
+        self.assertIn('window=9', s.state[1]['wizard_wait']['last_focus'])
+
+    def test_wizard_backoff_starts_again_when_the_window_answers(self):
+        """A change larger than small_px right after a press (the next page
+        of the same window) is an answer: the small rule is back at
+        focus_stable, so pages with a caret are pressed as before
+        fx-instwin32. A larger change nobody asked for (the progress window
+        repainting more than its bar) is not: it does not buy three more
+        presses 12 s apart, or a long copy would use the presses up again."""
+        import installer_cases
+        wizard = installer_cases.wizard()
+        s, qmp, final_at = self.progress_run(wizard, 400, answer_press=5)
+        self.assertTrue(s.done, s.state[1].get('wizard_wait'))
+        on_progress = [e for e in s.state[1]['wizard'] if 'app=Installing' in e['focus']]
+        gaps = [round(b['t'] - a['t']) for a, b in zip(on_progress, on_progress[1:])]
+        self.assertEqual(gaps[:4], [12, 12, 24, 48])              # presses 1..5, the fifth is answered
+        # focus_stable again after the answer (one poll later), three times, before it doubles.
+        # The first caret picture on the new page is also new, so this
+        # lane's new-picture rule adds one poll after staging's page change.
+        self.assertEqual(gaps[4:8], [14, 12, 12, 24])
+        self.assertEqual([e.get('backoff') for e in on_progress[3:9]], [2, 4, None, None, None, 2])
+        # Unasked repaints every 90 s for 900 s: five presses in all on the
+        # progress window (12, 24, 36, 60 s and one more 48 s after a
+        # repaint), then none while the window never stays 96 s without
+        # one; the final page is confirmed at once all the same.
+        s, qmp, final_at = self.progress_run(wizard, 900, repaint_every=90)
+        self.assertTrue(s.done, s.state[1].get('wizard_wait'))
+        on_progress = [e for e in s.state[1]['wizard'] if 'app=Installing' in e['focus']]
+        self.assertEqual(len(on_progress), 5)
+        self.assertEqual([e.get('backoff') for e in on_progress], [None, None, None, 2, 4])
+        self.assertLess(s.state[1]['wizard'][-1]['t'] - final_at, 8)
+        self.assertGreaterEqual(s.state[1]['wizard_wait']['large_changes'], 9)
+        for value in (1, 65, 2.0, True):
+            with self.subTest(small_backoff=value), self.assertRaises(res.Refusal):
+                acceptance.validate_case(self.caret_case(small_backoff=value))
+        with self.assertRaises(res.Refusal) as caught:
+            acceptance.validate_case(self.page_case({**self.quake3_wizard(), 'small_backoff': 8}))
+        self.assertIn('without pages', str(caught.exception))
+
+    def test_wizard_refuses_enter_on_a_cancel_only_dialog(self):
+        """A quiet extraction dialog is still work, even if its bar stalls.
+        Match the process and caption: Win32 HWNDs are not desktop IDs."""
+        ui = '[win32] ui pid=%d hwnd=0000004a api=CreateDialog title="%s" text="Extracting" buttons=%08x result=%s'
+        for pid, title, buttons, result, blocked in (
+                (12, 'Extracting', 4, 'pending', True),
+                (13, 'Extracting', 4, 'pending', False),
+                (12, 'Other dialog', 4, 'pending', False),
+                (12, 'Extracting', 6, 'pending', False),
+                (12, 'Extracting', 4, '0', False)):
+            with self.subTest(pid=pid, title=title, buttons=buttons, result=result):
+                s, qmp = self.session(self.caret_case(), frames=[ppm((10, 10, 10))], on_key={'ret': ['done']})
+                lines = [(0.0, self.PROGRESS_START), (0.2, ui % (pid, title, buttons, result)),
+                         (0.5, D + ' focus pid=12 window=9 titled=1 internal=0 app=Extracting')]
+                drive(s, qmp, until=30, lines=lines)
+                self.assertEqual(qmp.pressed(), [] if blocked else ['ret'], s.state)
+                if blocked:
+                    self.assertEqual(s.state[1]['wizard_wait']['last_block']['reason'], 'only Cancel button')
+                    self.assertEqual(s.ctx['wizard']['presses'], 0)
+        # The actual Jazz2 records: a 32-byte UI title, a 24-byte focus token,
+        # and HWND 0x4a versus desktop window 9.
+        s, qmp = self.session(self.caret_case(), frames=[ppm((10, 10, 10))])
+        drive(s, qmp, until=30, lines=[(0.0, self.PROGRESS_START),
+              (0.2, ui % (12, 'Estrazione di Jazz Jackrabbit 2 ', 4, 'pending')),
+              (0.5, D + ' focus pid=12 window=9 titled=1 internal=0 app=Estrazione_di_Jazz_Jackr')])
+        self.assertEqual(qmp.pressed(), [], s.state)
+        self.assertEqual(s.state[1]['wizard_wait']['last_block']['reason'], 'only Cancel button')
+        # A later result retires the guard, including when HWND is reused.
+        s, qmp = self.session(self.caret_case(), frames=[ppm((10, 10, 10))], on_key={'ret': ['done']})
+        drive(s, qmp, until=30, lines=[(0.0, self.PROGRESS_START),
+              (0.2, ui % (12, 'Extracting', 4, 'pending')),
+              (0.5, D + ' focus pid=12 window=9 titled=1 internal=0 app=Extracting'),
+              (15.0, ui % (12, 'Extracting', 4, '0')),
+              (15.1, ui % (12, 'Extracting', 2, 'pending'))])
+        self.assertTrue(s.done, s.state)
+        self.assertGreaterEqual(s.state[1]['wizard'][0]['t'], 15)
+
+    def test_page_wizard_refuses_enter_on_a_cancel_only_dialog(self):
+        wizard = self.quake3_wizard()
+        s, qmp = self.session(self.page_case(wizard), frames=[ppm((10, 10, 10))])
+        drive(s, qmp, until=30, lines=[(0.0, self.PROGRESS_START),
+              (0.2, '[win32] ui pid=12 hwnd=0000004a api=CreateDialog title="Welcome" text="" buttons=00000004 result=pending'),
+              (0.4, D + ' window pid=12 window=9 owner=1 modal=1 state=shown title=Welcome'),
+              (0.5, D + ' focus pid=12 window=9 titled=1 internal=0 app=Welcome')])
+        self.assertEqual(qmp.pressed(), [], s.state)
+        self.assertEqual(s.state[1]['wizard_wait']['last_block']['reason'], 'only Cancel button')
+
     def test_wizard_records_why_it_did_not_press(self):
         """fx-idlework (acc-installers inno2, 2026-11-20): the step timed out
         with no wizard entry at all; result.json now says whether the screen
@@ -2132,6 +2383,49 @@ class D3dsavSuiteTests(Base):
         # The same records pass the full-screen case's device step (no switch there: no "w").
         self.assertIsNone(re.search(next(st for st in self.cases['acc-d3dsav-d3d8']['steps']
                                          if st.get('name') == 'device-or-no-hal')['wait'], program[2]))
+
+
+class PrivatePayloadTests(Base):
+    PATH = '/Programs/Example Installer/setup.exe'
+
+    def make_payload(self, folder):
+        folder.mkdir(parents=True)
+        (folder / 'setup.exe').write_bytes(b'authored installer fixture')
+        (folder / 'payload.json').write_text(json.dumps({
+            'schema_version': 1, 'name': 'example-installer',
+            'files': [{'source': 'setup.exe', 'path': self.PATH}]}))
+
+    def precheck(self):
+        c = case(private_payloads=[self.PATH], steps=[{'name': 'launch', 'wait': '^done$'}])
+        acceptance.validate_case(c)
+        acceptance.Session(c, '00000000', self.dir, root=self.dir).precheck()
+
+    def test_default_discovery_and_missing_file(self):
+        with patch.dict(os.environ, {}, clear=True):
+            with self.assertRaisesRegex(EvidenceNotRun, 'required private payload absent'):
+                self.precheck()
+            folder = self.dir / 'legacy/local/payloads/example'
+            self.make_payload(folder)
+            self.precheck()
+            (folder / 'setup.exe').unlink()
+            with self.assertRaisesRegex(EvidenceNotRun, 'manifests unavailable or invalid'):
+                self.precheck()
+
+    def test_override_relative_absolute_and_none(self):
+        self.make_payload(self.dir / 'local-payloads/example')
+        for value in ('local-payloads', str(self.dir / 'local-payloads')):
+            with patch.dict(os.environ, CIUKI_PRIVATE_PAYLOADS=value):
+                self.precheck()
+        with patch.dict(os.environ, CIUKI_PRIVATE_PAYLOADS='none'):
+            with self.assertRaisesRegex(EvidenceNotRun, 'required private payload absent'):
+                self.precheck()
+
+    def test_requirement_validation(self):
+        for paths in (None, [], 'bad', ['/system/setup.exe'], ['/Programs/../setup.exe'],
+                      ['/Programs/Installers/setup.exe'], ['/Programs/a' + 'b' * 300],
+                      ['/Programs//setup.exe'], ['/Programs/x/'], ['/Programs/a\\b']):
+            with self.subTest(paths=paths), self.assertRaises(res.Refusal):
+                acceptance.validate_case(case(private_payloads=paths, steps=[{'name': 'launch', 'wait': '^done$'}]))
 
 
 class PrivateInputTests(Base):
@@ -3383,13 +3677,12 @@ class SuiteTests(unittest.TestCase):
             source = q3.read_text()
             self.assertIn(exe['sha256'], source)
             self.assertIn(str(next(f for f in quake['disk']['files'] if f['path'].endswith('pak0.pk3'))['size']), source)
-        # sec-user-02 (A1-5): the installer lives in the protected installer
-        # store; the desktop folder holds only shortcuts to it (sec-user-06).
-        bundled = (ROOT / 'scripts/q3a_demo.py').read_text()
-        self.assertIn('STORE_WINDOWS = "C:\\\\Programs\\\\Installers\\\\Quake III Arena Demo"', bundled)
-        self.assertIn('"Install Quake III Arena Demo.lnk": ("Install Quake III Arena Demo", "Q3ADemo.exe")', bundled)
+        # The public image and Setup CD no longer bundle the demo installer.
+        path = '/Programs/Quake III Arena Demo/Q3ADemo.exe'
+        self.assertEqual(quake['private_payloads'], [path])
         typed = next(a['text'] for s in quake['steps'] if s.get('name') == 'run-installer' for a in s['actions'] if 'text' in a)
-        self.assertEqual(typed, '"C:\\Programs\\Installers\\Quake III Arena Demo\\Q3ADemo.exe"')
+        self.assertEqual(typed, '"C:' + path.replace('/', '\\') + '"')
+        self.assertNotIn('pending', quake)  # all original steps and evidence still run
 
     def test_games_follow_the_catalogue(self):
         catalog = (ROOT / 'apps/desktop/catalog.h').read_text()
@@ -4113,6 +4406,14 @@ class RunnerIntegrationTests(unittest.TestCase):
         loader.assert_called_once()
         self.assertEqual(result['outcome'], 'not_run')
         self.assertIn('workload missing in this checkout: legacy/local/win32-play/workloads.json', result['reason'])
+        self.assertFalse((directory / 'run.qcow2').exists())
+
+    def test_missing_private_payload_stops_before_overlay_or_boot(self):
+        with patch.dict(os.environ, CIUKI_PRIVATE_PAYLOADS='none'):
+            result, directory = self.run_case(case(private_payloads=['/Programs/Example/setup.exe'],
+                                                  steps=[{'name': 'unreached', 'wait': '^NEVER$'}]))
+        self.assertEqual(result['outcome'], 'not_run')
+        self.assertIn('required private payload absent', result['reason'])
         self.assertFalse((directory / 'run.qcow2').exists())
 
     def restart_case(self):

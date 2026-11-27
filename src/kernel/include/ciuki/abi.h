@@ -1778,11 +1778,18 @@ _Static_assert(sizeof(struct ciuki_driver_catalog) == 21536, "driver catalogue A
  * -EBUSY (a conflicting request on the same target; request_id is the
  * running one); -EAGAIN (all eight request slots busy, nothing persisted);
  * -EPERM, -EINVAL, -ENOENT (unknown module or id), -ENODEV (device not
- * found), -EALREADY (CANCEL_REQUEST once RUNNING). The record is copied out
+ * found), -EACCES (a listed device that stays with a boot-critical built-in
+ * driver: system and disk-class records, the firmware display, keyboard and
+ * mouse), -EALREADY (CANCEL_REQUEST once RUNNING). The record is copied out
  * on every return that carries a request. UNBIND_DEVICE persists
  * `disabled=1` for device_id before it queues, BIND_DEVICE persists
  * `disabled=0` and, when name holds a provider ID ("-" for none), the driver
- * override (KM10.2, "persist first"). */
+ * override (KM10.2, "persist first"). fx-kmod K2: device_id is any device
+ * the Device Manager query lists, on any bus. A device a module holds is
+ * unbound (and, for BIND, selected again) at once; CIUKI_DEVICE_ACCELERATOR_ID
+ * stands for every display binding; a device with a built-in driver
+ * completes DONE with result -ENODEV and reason "not_bound": the setting
+ * applies at the next start (Device Manager asks for a restart). */
 #define CIUKI_DRIVER_CONTROL_VERSION 1u
 #define CIUKI_DRIVER_UNLOAD_MODULE   1u
 #define CIUKI_DRIVER_LOAD_MODULE     2u
@@ -1976,6 +1983,10 @@ struct ciuki_network_admin {
 #define CIUKI_NETWORK_LOGON_CLIENT 1u
 #define CIUKI_NETWORK_LOGON_DOMAIN 1u
 #define CIUKI_NETWORK_LOGON_RESTORE 2u
+/* fx-netgaps: opt-in system policies; absent bits preserve local fallback
+ * and asynchronous NETLOGON scripts. Persisted with the v2 client options. */
+#define CIUKI_NETWORK_LOGON_REQUIRE 4u
+#define CIUKI_NETWORK_LOGON_SYNC 8u
 struct ciuki_network_admin2 {
     struct ciuki_network_admin head;
     uint32_t sharing_bindings;
@@ -2035,6 +2046,47 @@ struct ciuki_network_mapping {
     char user[128];
     char domain[128];
     char password[128];
+};
+/* ACCOUNT prepares only after local authentication, on its worker. LOGON
+ * binds that attempt to the verified new session before launching programs.
+ * Queries/reads/finish/prompt are confined to the caller's own live session.
+ * Secrets are input-only, never returned, persisted or placed in diagnostics.
+ * PREPARE returns validation state even on network failure; REQUIRE refuses
+ * the local outcome in ACCOUNT. BIND consumes one pending attempt. READ is
+ * bounded script data from the validating controller, never a client path.
+ * FINISH releases script bytes and the synchronous activation fence. */
+#define NET_LOGON_CONTROL 0x4308u
+#define CIUKI_NETWORK_LOGON_PREPARE 1u
+#define CIUKI_NETWORK_LOGON_BIND 2u
+#define CIUKI_NETWORK_LOGON_QUERY 3u
+#define CIUKI_NETWORK_LOGON_READ 4u
+#define CIUKI_NETWORK_LOGON_FINISH 5u
+#define CIUKI_NETWORK_LOGON_CANCEL 6u
+#define CIUKI_NETWORK_LOGON_PROMPT 7u
+#define CIUKI_NETWORK_LOGON_NONE 0u
+#define CIUKI_NETWORK_LOGON_VALIDATED 1u
+#define CIUKI_NETWORK_LOGON_PASSWORD 2u
+#define CIUKI_NETWORK_LOGON_UNAVAILABLE 3u
+#define CIUKI_NETWORK_LOGON_SCRIPT_MAX 65536u
+struct ciuki_network_logon {
+    uint32_t version;
+    uint32_t size;
+    uint32_t operation;
+    uint32_t uid;
+    uint32_t session;
+    uint32_t attempt_lo;
+    uint32_t attempt_hi;
+    uint32_t flags;
+    uint32_t state;
+    int32_t error;
+    uint32_t offset;
+    uint32_t length;
+    uint32_t total;
+    char controller[256];
+    char user[128];
+    char password[512];
+    char script[260];
+    uint8_t data[1024];
 };
 #define CIUKI_DRIVER_PACK_VERSION 1u
 /* Read-only compiled qualification and retained-host observation. No enable
@@ -3080,7 +3132,55 @@ _Static_assert(sizeof(struct ciuki_audio_capture_data)==536,"audio capture data"
  * retains its ownership across START/STOP until RELEASE or last close. */
 #define AUDIO_CAPTURE_ACQUIRE 0x410eu
 #define AUDIO_CAPTURE_RELEASE 0x410fu
+/* Desktop-owned Win32 input queues; connection-scoped v3 payload. */
+#define CIUKI_USER_INPUT_VERSION 1u
+#define CIUKI_USER_INPUT_REGISTER 1u
+#define CIUKI_USER_INPUT_GET 2u
+#define CIUKI_USER_INPUT_SET 3u
+#define CIUKI_USER_INPUT_ATTACH 4u
+#define CIUKI_USER_INPUT_DETACH 5u
+#define CIUKI_USER_INPUT_REMOVE 6u
+#define CIUKI_USER_INPUT_CHECK 7u
+#define CIUKI_USER_INPUT_FOCUS 1u
+#define CIUKI_USER_INPUT_ACTIVE 2u
+#define CIUKI_USER_INPUT_CAPTURE 4u
+#define CIUKI_USER_INPUT_KEYS 8u
+struct ciuki_user_input {
+    uint32_t version;
+    uint32_t size;
+    uint32_t action;
+    uint32_t tid;
+    uint32_t peer_tid;
+    uint32_t mask;
+    uint32_t group;
+    uint32_t focus;
+    uint32_t focus_tid;
+    uint32_t active;
+    uint32_t active_tid;
+    uint32_t capture;
+    uint32_t capture_tid;
+    uint32_t background;
+    uint8_t keys[64]; /* four keys/byte: toggle, down, then next key */
+};
+_Static_assert(sizeof(struct ciuki_user_input)==120,"USER input record");
 #define AUDIO_MIDI_WRITE 0x4110u
+#define MIXER_MIDI_INPUT 0x4211u /* /dev/mixer, ciuki_midi_input; independent RX ownership */
+#define CIUKI_MIDI_INPUT_ENUM 1u
+#define CIUKI_MIDI_INPUT_OPEN 2u
+#define CIUKI_MIDI_INPUT_READ 3u
+#define CIUKI_MIDI_INPUT_CLOSE 4u
+#define CIUKI_MIDI_INPUT_START 5u
+#define CIUKI_MIDI_INPUT_STOP 6u
+struct ciuki_midi_input {
+    uint32_t version;
+    uint32_t size;
+    uint32_t action;
+    uint32_t device; /* ENUM: zero-based ordinal in; physical slot+1 out */
+    uint32_t count; /* READ: bytes returned, at most 128 */
+    uint8_t data[128];
+    uint32_t reserved;
+};
+_Static_assert(sizeof(struct ciuki_midi_input)==152,"MIDI input record");
 /* fx-midisf: one system MIDI synthesizer ("CiukiOS Wavetable Synth").
  * The desktop's MIDI worker (desktop/system identity only) claims it on its
  * /dev/mixer handle; native MIDI streams (Win32 midiOut/midiStream/MCI and
@@ -3789,6 +3889,41 @@ _Static_assert(sizeof(struct ciuki_proc_session_record) == 96, "proc session rec
 _Static_assert(__builtin_offsetof(struct ciuki_proc_session_record, session_id) == 80, "proc session record session");
 _Static_assert(__builtin_offsetof(struct ciuki_proc_record, cpu_ticks) == 32, "proc record ticks");
 _Static_assert(__builtin_offsetof(struct ciuki_proc_record, name) == 48, "proc record name");
+/* fx-b2acc: call 70 with edx = CIUKI_PROC_LIST_CREATORS answers records of
+ * this third layout: the session record's 96 bytes (version 3, size 112),
+ * then the processes that created this one as they were when it was created,
+ * nearest first: creators[0] started it, creators[1] started creators[0],
+ * and so on; 0 ends the list and the supervisor is 1. Unlike ppid, which
+ * names the supervisor once the creator has ended, they never change:
+ * Windows decides what a process inherits from the one that started it when
+ * it is created (SetForegroundWindow: "The calling process was started by
+ * the foreground process"), and a setup program that starts its own copy and
+ * ends is the usual case. A PID is used once in a boot, so an ended creator
+ * is never mistaken for a later process. CIUKI_PROC_LIST_SESSIONS may be set
+ * with it and changes nothing; a kernel before fx-b2acc answers EINVAL. */
+#define CIUKI_PROC_LIST_CREATORS 2u
+#define CIUKI_PROC_CREATOR_VERSION 3u
+#define CIUKI_PROC_CREATORS 4u
+struct ciuki_proc_creator_record {
+    uint32_t version;
+    uint32_t size;
+    uint32_t pid;
+    uint32_t ppid;
+    uint32_t pgid;
+    uint32_t state;
+    uint32_t threads;
+    uint32_t resident_pages;
+    uint64_t cpu_ticks;
+    uint64_t start_tick;
+    char name[32];
+    uint32_t session_id;
+    uint32_t session_kind;
+    uint32_t reserved[2];
+    uint32_t creators[CIUKI_PROC_CREATORS];
+};
+_Static_assert(sizeof(struct ciuki_proc_creator_record) == 112, "proc creator record");
+_Static_assert(__builtin_offsetof(struct ciuki_proc_creator_record, session_id) == 80, "proc creator record session");
+_Static_assert(__builtin_offsetof(struct ciuki_proc_creator_record, creators) == 96, "proc creator record creators");
 
 struct ciuki_timespec {
     int64_t tv_sec; /* 0 */
@@ -5212,16 +5347,18 @@ _Static_assert(sizeof(struct ciuki_pointer_position)==16,"pointer position size"
 #define INPUT_POINTER_TRACK 0x490Bu
 #define CIUKI_POINTER_TRACK_ARMED 1u
 #define CIUKI_POINTER_TRACK_CLIP 2u
-/* fx-gamecursor2: the record's map fields are valid (size 92 only). With
+/* fx-gamecursor2: the record's map fields are valid (size 92 or later). With
  * MAP the position, clip and absolute (tablet) scaling are in the desktop's
  * coordinate space space_width x space_height (CLIP required), and the
  * pointer's screen point on the leased mode is
  * map_x + ((x - origin_x) / divisor) * scale (C integer division), likewise
  * for y; its top-left is that point minus hot. A scaled or centred lease
  * then moves at motion time too. Size 60 is the record before these fields
- * (no map), still accepted. */
+ * (no map), still accepted. Size 104 adds threshold1/2 and acceleration;
+ * sizes 60/92 retain linear cursor motion. */
 #define CIUKI_POINTER_TRACK_MAP 4u
 #define CIUKI_POINTER_TRACK_V1_SIZE 60u
+#define CIUKI_POINTER_TRACK_V2_SIZE 92u
 struct ciuki_pointer_track {
     uint32_t size;
     uint32_t generation;
@@ -5246,8 +5383,11 @@ struct ciuki_pointer_track {
     uint32_t scale;
     uint32_t space_width;
     uint32_t space_height;
+    uint32_t threshold1; /* fx-mouseaccel: original relative counts, strict > */
+    uint32_t threshold2;
+    uint32_t acceleration; /* 0, 1 (double), 2 (up to quadruple) */
 };
-_Static_assert(sizeof(struct ciuki_pointer_track)==92,"pointer track size");
+_Static_assert(sizeof(struct ciuki_pointer_track)==104,"pointer track size");
 /* fx-dinputdirect: mouse input straight to the full-screen game. While a
  * Win32 process holds the display present lease with the pointer captured,
  * the session desktop may route the merged queue's mouse events (relative
@@ -5286,6 +5426,9 @@ _Static_assert(sizeof(struct ciuki_pointer_track)==92,"pointer track size");
 #define CIUKI_INPUT_LEASE_CLIP 4u
 #define CIUKI_INPUT_LEASE_SWAP 8u
 #define CIUKI_INPUT_LEASE_COVER 16u
+#define CIUKI_INPUT_LEASE_V1_SIZE 84u
+/* Size 96 adds threshold1/2 and acceleration for cursor positions only.
+ * Size 84 retains linear motion; raw code 1 events bypass ballistics. */
 struct ciuki_input_lease {
     uint32_t size;
     uint32_t flags;
@@ -5308,8 +5451,11 @@ struct ciuki_input_lease {
     uint32_t delivered;
     uint32_t lost;
     uint32_t window;
+    uint32_t threshold1;
+    uint32_t threshold2;
+    uint32_t acceleration;
 };
-_Static_assert(sizeof(struct ciuki_input_lease)==84,"input lease size");
+_Static_assert(sizeof(struct ciuki_input_lease)==96,"input lease size");
 /* fx-wormsmouse: the routed pointer's position for USER's GetCursorPos and
  * SetCursorPos while INPUT_LEASE_ROUTE carries the holder's mouse (Windows
  * 98 keeps one system cursor position that the mouse moves at interrupt
@@ -5379,6 +5525,15 @@ struct ciuki_message {
     uint32_t sender_tid; /* 28: kernel supplied; zero on send */
     uint8_t data[256]; /* 32 */
 };
+/* Desktop-to-USER input for a focused member of an attachment group. */
+struct ciuki_user_input_event {
+    uint32_t version;
+    uint32_t size;
+    uint32_t tid;
+    uint32_t focus;
+    struct ciuki_input_event event;
+};
+_Static_assert(sizeof(struct ciuki_user_input_event)==56,"attached input event");
 
 struct ciuki_pthread_mutex {
     uint32_t words[8]; /* 0 */
@@ -6499,6 +6654,18 @@ struct ciuki_drm_ages {
     uint32_t age[CIUKI_DRM_AGES_MAX];
 };
 _Static_assert(sizeof(struct ciuki_drm_ages) == 32, "ciuki_drm_ages frozen size");
+/* fx-voodoo12 round 2: the client of a 3D-only add-in board (3dfx Voodoo
+ * Graphics 121a:0001, Voodoo2 121a:0002; docs/design/f7-family-3dfx-
+ * voodoo.md "fx-voodoo12"). The board is not the display: the desktop stays
+ * on the primary adapter (Windows 98 Resource Kit, secondary displays) and
+ * the board shows its frames through the VGA pass-through relay. Its token
+ * is CIUKI_DRM_VOODOO_TOKEN, independent of any display lease or drawable
+ * (generation ignored); only kind CIUKI_DRM_CONTROL is accepted, resource is
+ * the board's private request and address/bytes name the request record,
+ * which the kernel copies in once and copies back after the request (also
+ * after an error). One session per board, owned by the opening process;
+ * ENODEV without a board, EBUSY while another process owns it. */
+#define CIUKI_DRM_VOODOO_TOKEN 0x3DF00012u
 #define CIUKI_R3D_D16 1u
 #define CIUKI_R3D_D24S8 2u
 #define CIUKI_R3D_ARGB8888 1u

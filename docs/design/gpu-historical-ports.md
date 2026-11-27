@@ -1,0 +1,633 @@
+# Historical GPU ports (fx-gpuhist)
+
+Research clock: `date --iso-8601=seconds` → `2026-11-25T20:12:56+01:00`.
+This implements the partial-source recovery authorized by `fx-gpuhist.md`.
+It supersedes the *method restriction* of the source archaeology record;
+it does not turn unfinished upstream code into qualified hardware support.
+
+## Sources and platform contract
+
+The [Mesa 6.5.3 release](https://archive.mesa3d.org/older-versions/6.x/MesaLib-6.5.3.tar.gz)
+contains the complete `s3v` and `trident` drivers and their matching Mesa core.
+[Official release notes](https://docs.mesa3d.org/relnotes/6.5.3.html) date it
+April 27, 2007, and publish MD5 `39f33ea64e34e2d5b20640b008b57649`.
+Keep its original archive, distribution licence and per-file notices. A driver
+directory from this release cannot use Mesa 7's private context ABI. Build it
+with its own core and isolate its external symbols before linking other Mesa
+libraries. No original source is rewritten in the vendor directory.
+
+The [DRI branch record](https://dri.freedesktop.org/wiki/CvsBranches/) names
+the unfinished side branches. The drm.git conversion survives in a
+[read-only mirror](https://github.com/freedesktop-unofficial-mirror/mesa__drm).
+Recovered files are checked against the pinned Git blob IDs, then SHA-256
+manifested. A locally packed source snapshot is labelled as such; it is not
+the lost original CVS release tarball. Its byte content, commit and retrieval
+URL are recorded separately from Mesa's original release archive.
+
+The shared GPU platform's D5 requires a kernel command verifier. Client MMIO
+and executable DMA mappings are not admissible. Copy the entire submission
+before validation; validate every opcode/register, target surface, stride,
+clip, texture/depth range and ownership generation before the first hardware
+write. Execute from kernel-owned memory only, with bounded FIFO/idle waits.
+On timeout retain the allocation and quarantine ownership until the device
+is idle; never free memory that a bus master can still read. Close, revoke,
+allocation failure and 2D handback require separate tests. Reuse the shared
+DRI1 ownership/interrupt services; do not introduce a second Linux platform.
+No new panic paths or public ABI numbers are needed for source recovery.
+
+## ViRGE / Trio3D
+
+[Upstream status](https://dri.freedesktop.org/wiki/S3Virge/) identifies a
+partial fixed-function renderer, missing features and 2D/3D locking defects.
+The Mesa Makefile selects all fourteen translation units; preserve them all.
+The DRM branch is `s3virge-0-0-1-branch`, commit
+`b41983cae938f50772f2aabed6a3502101505b96` (upstream commit date
+`2002-07-03T17:53:27Z`). It contains the six `s3v*` kernel files and its
+templated DRM core. The branch entry reports DRM 2.0.0. SAREA/ioctl constants
+must be compared with the Mesa client before connecting the transport.
+Its DMA dispatcher trusts client commands and has unbounded waits; recovering
+it is not a verifier implementation. Several driver files retain author-only
+Max Lingua notices: preserve them without inventing an SPDX identifier or
+claiming that another driver's licence applies to them.
+
+The first model must consume the actual upstream triangle command stream,
+then independently rasterize the chip's fixed-point setup registers and
+compare pixels. A CPU triangle drawn by a replacement renderer is not that
+test. Trio3D `5333:8904` and Trio3D/2X `5333:8a13` require exact-engine
+evidence; the ViRGE support statement and current 2D DDX are insufficient.
+Fog, texture corner cases, lighting/clipping and locking remain explicitly
+partial. Current runtime admission stays closed until the verifier and owner
+are connected and tested.
+
+The host oracle compares **original**, unpatched client/module records:
+`drmS3VInit` and `drm_s3v_init_t` have matching sizes and every field offset,
+but the SAREA records disagree. Mesa's `S3VSAREARec` omits the module's initial
+`dirty` word and trailing `vertex_prim`. Consequently `nbox` is at 0 versus 4,
+and every following shared field is shifted. The recovered DMA file assigns
+the private SAREA pointer but does not dereference these fields, so this oracle
+does not establish a currently observed corruption. It establishes that the
+declared shared records cannot be assumed compatible. The oracle reports this compatibility
+gate open; it does not patch an unreviewed shared-memory ABI into agreement.
+
+The private `sdk/mesa-historical` probes compile all fourteen upstream units;
+their colour-only primitive uses the original emitter and vertex translator.
+The new kernel-side helper validates exactly an 18-word `0xb53c..0xb57c`
+colour/geometry packet, every edge row and reserved field. It admits no state,
+addresses, texture, depth, DMA controls or kernel ioctl. It is a D5 building
+block, **not a complete family verifier**. It is packaged inside S3.CKM by the fx-kmod integration directive; no
+historical 3D client is registered by this change. The independent setup-register model uses the S3
+[databook](https://vgamuseum.info/images/doc/s3/virge.pdf), sections 15.4.5.2
+and 19.4 (read-only cached PDF, SHA-256 recorded in the report); it exercises
+300 colour pixels, vertex permutations, negative colour deltas and malformed
+packets. It does not qualify exact subpixel edge rules or other 3D states.
+
+## Riva 128 / NV03
+
+[Utah upstream](https://utah-glx.sourceforge.net/) distinguishes its XFree3
+and XFree4 modules and names Mesa 3.2 as its dependency. Its
+[FAQ](https://utah-glx.sourceforge.net/faq.html) describes Riva PIO without
+DMA/AGP. The original source release candidates are
+[`utah-glx-src-levent-20030220.tar.gz`](https://sourceforge.net/projects/utah-glx/files/Utah-GLX/levent-20030220/)
+(listed upload `2003-02-28T03:18:38Z`) and
+[`utah-glx-nvworks-src.tar.gz`](https://sourceforge.net/projects/utah-glx/files/Utah-GLX/snapshot%20of%20nv-works/).
+Project-level MIT metadata does not replace inspecting NVIDIA and per-file
+notices. Neither client bytes nor a source hash can be inferred from a release
+listing. The recovered backend must have an actual NV03 triangle path; Mesa
+nouveau's commented-out NV03 initializer and its NV04 path are not substitutes.
+An eventual PIO verifier must restrict object classes and methods, patch all
+surface/texture offsets from owned allocations and bound FIFO waits. It must
+not expose the old X server's privileged mappings to applications.
+
+## Trident Blade / CyberBlade
+
+[Upstream status](https://dri.freedesktop.org/wiki/Trident/) identifies the
+unfinished `trident-0-0-2` experiment. DRM commit
+`774076fdf65587255ff17e9fcd53b842775eadbf` (upstream commit date
+`2003-04-03T15:55:44Z`) contains `linux/trident.h`, `trident_drv.c` and the
+templated core. The entry identifies Alan Hourihane and retains its original
+permissive grant with the VA Linux warranty notice; it
+reports DRM 1.0.0. Mesa selects five translation units and explicitly calls
+this a CyberBladeXP driver. Its loader expects DDX 4.0.0 / DRI 3.1.0 /
+DRM 1.0.0. Disabled texture initialization/state is an upstream limitation,
+not completed by this port. Preserve the full attributed/no-publicity notice.
+
+Its original direct MMIO helpers must become a copied register stream. The
+verifier must restrict setup/state/vertex methods, require complete vertex
+records, validate drawable dimensions/pitches and owned colour/depth ranges,
+and prohibit arbitrary engine resets or global display programming. The chip
+model must decode the emitted vertex FIFO and verify triangle pixels. Exact
+Blade3D/i1/Ai1 coverage cannot be inferred from CyberBladeXP.
+
+The recovered source has an additional limitation: `trident_draw_triangle`
+in `trident_tris.c` has an **empty body**. A separate `DrawTriangle` routine
+programs hardcoded coordinates. The private capture shim records its FIFO
+without exposing MMIO, and the host decoder samples 115045 interior pixels
+from the first hardcoded triangle. The normal callback emits zero writes.
+This is evidence of the preserved experiment, not application rendering.
+All five original driver units compile. Round 2 adds the matching whole
+core/client host link and context lifetime tests described below; no kernel
+owner, complete Trident verifier or runtime backend is supplied by the probe.
+
+## Intel i740
+
+[DRI Intel](https://dri.freedesktop.org/wiki/Intel/) explicitly excludes i740.
+[XFree86 4.3 driver status](https://www.xfree86.org/4.3.0/Status17.html) and
+the [vendor-authorized release announcement](https://www.redhat.com/en/about/press-releases/press-i740)
+describe display acceleration, not a released OpenGL client. Utah's own list
+names i810, not i740. No i740 GL client was established in the inspected Mesa
+6.5.3/7.11.2 inventories. The bounded search result is **no open renderer
+located**, not proof that no source exists anywhere. Keep the existing i740
+2D path and software GL. There is no recovered command grammar on which to
+base a renderer/verifier or first hardware triangle; do not relabel i810.
+
+## SiS 315 / 330
+
+[DRI SiS](https://dri.freedesktop.org/wiki/SiS/) excludes 315 and Xabre.
+The [DDX author's documentation](https://xorg.freedesktop.org/archive/X11R7.5/doc/SiS.html)
+and the existing byte-inspected `xf86-video-sis-0.12.0` distinguish the 300
+renderer from preliminary `sis315` screen/SAREA/queue glue. Utah names 6326,
+not a 315/330 renderer. No separately licensed vendor GL source payload was
+located. This is **partial infrastructure, no open renderer located**; SiS300,
+fbdev, DirectFB 2D and XGI branding cannot fill the missing client. Keep the
+315/330 software descriptor. A verifier requires the missing exact command
+definitions, not the SiS300 grammar.
+
+## Completion ledger
+
+| Family | Recovered / verified here | Still partial or absent |
+| --- | --- | --- |
+| ViRGE | Original Mesa release; historical DRM and complete DDX directory; all 14 client units plus complete matching core link; bounded staging/error rollback; explicit original SAREA field conversion; shared DRI screen/context lifetimes; colour primitive model and narrow packet validator | SAREA synchronization/owner policy and incompatible-layout admission; historical 3D licence closure; target/WGL packaging, old xddx/DRM bridge, full D5 verifier and owner/revoke/hang integration; textures/depth/other states; board evidence |
+| Trio3D/2X | Existing 2D path and bounded source search | Exact 3D engine/source coverage; no model triangle or runtime admission |
+| NV03 Riva 128 | Utah release names, upload date, primary architecture/status records; exact Debian 0.0-cvs-20010702-3 inventory/path | Archive/CVS bytes, SHA-256, file licences, matching Mesa core, renderer and entire platform port |
+| Trident | Original Mesa release; historical DRM skeleton and complete DDX directory; all five client units plus complete matching core link; shared DRI screen/context lifetimes; byte/dword capture and hardcoded debug trace/model | Ordinary triangle callback empty; texture setup disabled; target/WGL packaging, old xddx/DRM bridge, full verifier/owner/revoke/hang integration and exact-chip evidence |
+| i740 | Primary Intel/DRI/XFree86/Utah search; Mesa inventories | No open GL renderer located; no source hash or first 3D triangle can be claimed |
+| SiS 315/330 | Primary DRI/Utah/DDX search and existing SiS DDX bytes | Preliminary DDX infrastructure only; no open `sis315` GL renderer located |
+
+Source recovery, compilation, verified model rendering, kernel-owner wiring,
+target-module/ABI checks and real-board qualification are separate gates.
+The report records the actual results per family. An absent first triangle
+or missing upstream source remains open; neither compilation nor a capability
+string closes it. The lane may say `LANE COMPLETE` only after all required
+family work is done.
+
+The Windows 98 Resource Kit was consulted read-only: `wrkc12_1.htm` separates
+the 2D and 3D interfaces; `wrkc24_3.htm` describes incremental acceleration,
+the shared DIB engine and display fallback. It supplies historical context,
+not open driver code, chip command definitions or redistribution rights.
+No book text or proprietary Windows payload is imported.
+
+## Round 2: matching whole-client closure and lifetime
+
+Research clock: `date -Is` → `2026-11-25T20:58:16+01:00`.
+
+Recovered preserved CVS conversions of both original DDX branches:
+
+| Family | Immutable upstream directory / date | Locally packed snapshot SHA-256 |
+| --- | --- | --- |
+| ViRGE | [s3virge](https://github.com/hatarch/dri-xc/tree/a592905214636cc30f941a0f9b921c5f4a4a5e6f/xc/programs/Xserver/hw/xfree86/drivers/s3virge), commit `a592905214636cc30f941a0f9b921c5f4a4a5e6f`, `2002-07-03T17:53:27Z` | `aaaf92479a231cc82e9b95e2f11655b9a78483949618aec0a79755cba37e419e` |
+| Trident | [trident](https://github.com/hatarch/dri-xc/tree/5311402930543531922c1dc7517f59086236178d/xc/programs/Xserver/hw/xfree86/drivers/trident), commit `5311402930543531922c1dc7517f59086236178d`, `2003-05-09T09:02:51Z` | `593935c991fceadbe2cb345fad2576ec425f5fe62c362d4a9056b629bc4b218d` |
+
+`third_party/historical-dri1-ddx` retains every file in each family directory,
+their original notices, exact blob IDs and their matching `xf86drm.h`.
+ViRGE also supplies the complete original hash/PRNG helper units to both
+clients: 24 recovered files for ViRGE, 23 for Trident. These are locally
+packed source subsets, not recovered original upstream release archives.
+The file-content oracle checks every exposed byte against its immutable Git
+blob and the snapshot. Several ViRGE 3D files still have only author comments;
+the DDX's permissive 2D notice does not settle their redistribution licence.
+
+The original [xf86drm.h](https://github.com/hatarch/dri-xc/blob/a592905214636cc30f941a0f9b921c5f4a4a5e6f/xc/programs/Xserver/hw/xfree86/os-support/xf86drm.h)
+defines `drmHandle` as unsigned long. Mesa 6 uses the fixed-width Linux
+`drm_handle_t`. The record oracle therefore uses each original header rather
+than redefining the old handle as the new type. Every screen-record field
+matches on i386 (assembly constants, no target execution); native LP64
+layouts disagree and cannot be used as a wire ABI. ViRGE's original DDX
+SAREA agrees with its client, confirming that the module, rather than the
+DDX, has the two extra words. The original module mismatch remains open.
+
+Build all 180 matching Mesa core C units and seven common DRI units, plus
+the complete original hash/PRNG helpers. The private loader shims expose
+the original static driver tables without replacing any renderer logic.
+ViRGE's obsolete exported screen bootstrap was disabled upstream; simply
+compiling that unit let its unused callbacks disappear. Both whole host
+modules now retain every compiled section and resolve every Mesa/DRI/libdrm
+private symbol without host libGL or libdrm. Expat and the ordinary host C
+and math libraries remain host dependencies. Per-family symbol maps isolate
+all driver/core/utility/platform definitions, checked with `nm`.
+
+Reuse the existing `sdk/mesa/dri_platform.c` device/libdrm personality. Its
+`CIUKI_MESA_DRI6` compilation excludes only the Mesa 7 drawable wrappers;
+its fake descriptors, RAM maps, command callbacks and vblank service are the
+same implementation. No second kernel platform or device owner is created.
+Trident's byte and dword MMIO helpers both use opaque copied captures;
+ordinary RAM apertures in the screen test do not grant GPU access.
+
+The matching core's texture callback contract (`main/texobj.c`) requires the
+driver's DeleteTexture to destroy the core object as well as driver data.
+ViRGE omitted this, retaining ten default/proxy texture objects per context.
+The build copy now calls `_mesa_delete_texture_object`. It also releases the
+texture heap and screen descriptors and initializes vertex stride on every
+context. Trident now invokes its existing `tridentFreeVB`. Upstream bytes
+remain unchanged, and every adaptation is listed in `PATCHES.md`.
+The original [libdrm utilities](https://github.com/hatarch/dri-xc/tree/a592905214636cc30f941a0f9b921c5f4a4a5e6f/xc/programs/Xserver/hw/xfree86/os-support/linux/drm)
+keep their algorithms; their build copy checks PRNG initialization, frees
+the temporary state and bounds the final iterator increment.
+
+Host tests cover 32 repeated screen lifecycles, each screen allocation
+failure, the first two context allocation failures, 16 repeated original
+context constructors/destructors with zero tracked retained allocations,
+descriptor close refusal, and the full hash utility API with 1024 full-width
+keys. The hash tests include table/PRNG/bucket allocation rollback, collisions,
+lookup/delete/iteration and teardown. These explicit counters complement
+ASan/UBSan; they are not a LeakSanitizer pass or exhaustive context OOM proof.
+
+The context test intercepts ViRGE's raw `ioctl(fd, 0x41)` reset and refuses
+it. Upstream ignores that error; its DMA-get loop also lacks an error bound.
+Neither path is ready for runtime admission. The host models have no hardware
+execution authority, and these context tests do not invoke GL drawing.
+
+### Required shared-service integration
+
+The old DDX and templated kernel units are recovered but are **not yet built
+or bound**. The current xddx headers/services do not supply the historical
+server DRI ABI. Required contracts, with the original source definitions
+retained in the recovered files:
+
+- xddx: `DRICreateInfoRec`/`DRIDestroyInfoRec`, `DRIScreenInit`/
+  `DRIFinishScreenInit`/`DRICloseScreen`, `DRIGetSAREAPrivate`,
+  `DRIQueryVersion`, `GlxSetVisualConfigs` and the context/swap/init/move-buffer
+  callbacks in `s3v_dri.c` and `trident_dri.c`. They must borrow the existing
+  display owner's lease and publish copied screen/layout/clip records, with
+  no new physical maps or parallel display owner. Trident also calls
+  `DRIMoveBuffersHelper`.
+- DRI1/linuxdrm: the old module's INIT/CLEANUP, MAP/BUF allocation and
+  `drmDMAReq` request/send services need a binding to the shared DRI1 pool,
+  copied commands and bounded waits. ViRGE's `s3v_dma`, `s3v_dma_init`,
+  `s3v_dma_dispatch`, `s3v_do_cleanup_dma`, reset/status/lock helpers currently
+  refer to the old templated `drm_device_t`/`drm_buf_t`/`drm_device_dma_t`,
+  inode/file and wait/timer vocabulary. Importing its entire old DRM core as
+  a parallel kernel platform is disallowed. IRQ/vblank must reuse
+  `dri1_kernel_claim`/bind/release and the existing `dri1_driver` hooks.
+- The module record bridge must represent all 72 INIT bytes, the validated
+  i386 screen records and the SAREA revision conversion explicitly; copying
+  the client record directly into the incompatible module layout is invalid.
+- D5 remains family work: full state/texture/depth/resource grammar,
+  kernel-owned command memory, lease-generation validation, idle-proved
+  release, timeout retention/quarantine, revoke and 2D handback. The narrow
+  colour packet helper cannot admit the rest of the recovered DMA stream.
+
+The private `cm_dri_device` and `__DriverAPIRec` seams allow host work to
+continue without inventing that server ABI. Native/PE target packaging and
+WGL module selection follow the shared platform's D1 contract only after
+those transport/verifier gates close. No runtime family is nominated here.
+
+For NV03 the [Utah release listing](https://sourceforge.net/projects/utah-glx/files/Utah-GLX/levent-20030220/)
+is still readable but did not yield source bytes. An additional historical
+[maintainer manifest](https://github.com/pld-linux/glx/blob/8549b70b378d56d6b8697d4114b1a717f353a76c/glx.spec)
+identifies `glx-20000407.tar.bz2`, Mesa 3.1 and NV03 support, with recorded
+MD5 `e822567d4f92a5f864b736f92df35d48`. The distfile endpoint failed DNS
+from the sandbox; that MD5 is maintainer metadata, not a verified payload
+hash or individual NVIDIA licence. No NV03 code or first triangle is claimed.
+i740/SiS315/330 retain the bounded negative primary-source findings above;
+no renderer is inferred from 2D sources or from another engine's client.
+
+## Round 3: bounded ViRGE client transport
+
+Research clock: `date -Is` → `2026-11-25T21:09:45+01:00`.
+
+Rechecked the [original module command definitions](https://github.com/freedesktop-unofficial-mirror/mesa__drm/blob/b41983cae938f50772f2aabed6a3502101505b96/linux/s3v_drm.h),
+the actual Mesa archive's `s3v_macros.h`, `s3v_context.c`, `s3v_inithw.c`
+and `s3v_lock.h`, and the [unfinished upstream status](https://dri.freedesktop.org/wiki/S3Virge/).
+The original constructor ignored reset failure; its DMA-get macro retried
+without a bound, inspected an uninitialized granted count on failure, and
+indexed the RAM map without validating the returned record. Send errors
+were ignored and the staging buffer was immediately rotated.
+
+Keep the whole renderer and change only build-copy transport glue:
+
+- Acquire each of the two original 64 KiB RAM buffers with **one** shared
+  `drmDMA` request. A successful zero grant is `-EBUSY`, never a retry loop.
+  Validate count, index, exact size, map descriptor, alignment and distinct
+  buffers before using either. No MMIO or physical DMA mapping is obtained.
+- Send/reset/lock/flush/unlock use the existing `cm_dri_device.command`
+  personality. Original ioctl numbers 0x41/0x4a/0x4b/0x4c become driver
+  indices 1/10/11/12 with no payload, following `drmCommandNone`. The client
+  header's stale CLEANUP index 1 is **not** used as a reset definition:
+  cleanup is the module INIT command 0 with a typed `func` payload. The
+  shared owner must distinguish the payload and command, and refuse all
+  controls until its ownership/verifier gates are satisfied.
+- Latch the first transport error and expose it on the private context;
+  signal `GL_INVALID_OPERATION` through the matching Mesa core. Constructor
+  failure invokes the original complete destructor. After a runtime error,
+  emit/reserve/flush/control/acquire cannot write staging memory or invoke
+  the transport again. Failed sends preserve the active buffer and count.
+- Bound every packet reservation and emission; reject oversized, nested,
+  unreserved or incomplete packets. Preserve the original register packing
+  and triangle arithmetic. The primitive capture uses this same transport
+  and the actual matching error service, with no empty core replacement.
+
+The command callback must finish consuming/copying client staging bytes
+before returning success and must itself have bounded owner waits. These
+are requirements on the missing kernel bridge, **not** properties proved
+by the host copy callback. Client checks do not verify untrusted GPU
+commands, establish a lease, release DMA allocations or prove engine idle.
+Spans/texture uploads and original driver locking still need the full
+owner/error audit; no runtime driver nomination follows from these tests.
+
+The current `xddx/include/dri1.h` only supplies the four generic lifecycle
+hooks; it still has none of the historical `DRICreateInfoRec`,
+`DRIScreenInit` or original `DRIInfoRec`/GLX services listed above. Retain
+that exact dependency rather than binding historical DDX units to empty
+callbacks. The original 2.4 DRM templates also remain outside the shared
+6.1 linuxdrm vocabulary; no parallel legacy DRM core is imported.
+
+Rechecked [Utah's FAQ](https://utah-glx.sourceforge.net/faq.html), source
+listing, [DRI Intel](https://dri.freedesktop.org/wiki/Intel/),
+[DRI SiS](https://dri.freedesktop.org/wiki/SiS/), the
+[i740 release](https://www.redhat.com/en/about/press-releases/press-i740)
+and [DDX author documentation](https://xorg.freedesktop.org/archive/X11R7.5/doc/SiS.html).
+Utah source-byte acquisition and the bounded i740/SiS315/330 negative
+renderer findings remain unchanged. The read-only Resource Kit display
+fallback context was consulted again; no proprietary material is imported.
+
+The private `s3v_records.c` converter now represents every common field in
+the two **original** SAREA types explicitly, including all clip rectangles
+and the texture-list sentinel. It initializes padding to zero and takes
+module-only `dirty`/`vertex_prim` as explicit trusted caller inputs. The
+roundtrip test poisons source/destination padding, checks signed/large values
+and every field, and compiles the converter for i386 without execution.
+This removes the mechanical record-conversion task from the dependency
+list; the lead still needs to review where/when the owner uses it and what
+trusted policy supplies the two module-only values. It does not validate
+the contents, authorize a command, synchronize SAREA access or alias the
+client and module records. The incompatible-layout oracle stays intact.
+
+An additional concrete NV03 recovery lead is the preserved
+[Debian Utah snapshot 0.0-cvs-20010702-3](https://sources.debian.org/src/utah-glx/0.0-cvs-20010702-3/)
+with its [hardware directory inventory](https://sources.debian.org/src/utah-glx/0.0-cvs-20010702-3/servGL/hwglx/).
+That inventory includes `nv`, `s3virge`, `i810` and `sis6326`, and bundles
+a `mesa` directory. It does not list an i740/SiS315 renderer. Fetching the
+`nv` directory, licence and original archive did not succeed in this run;
+no file bytes, hash or NV03 licence is inferred from the inventory. Record
+the exact version/path for subsequent acquisition rather than relying only
+on the SourceForge release names.
+
+## Round 4: CPU access and partial-constructor failures
+
+Research clock: `date -Is` → `2026-11-25T21:22:46+01:00`.
+
+Rechecked the [original Mesa release](https://docs.mesa3d.org/relnotes/6.5.3.html),
+[DRI ViRGE status](https://dri.freedesktop.org/wiki/S3Virge/) and
+[Trident status](https://dri.freedesktop.org/wiki/Trident/), then compared the
+pinned archive's `s3v_span.c`, `s3v_texmem.c`, both context constructors and
+the matching core's helper creation/destruction routines. The span templates
+perform CPU framebuffer access after `HW_LOCK`, even when flush/lock failed.
+Texture upload likewise ignores the lock error and clears dirty state.
+Both constructors ignore all four helper-creation results; the matching
+VBO helper also dereferences its first allocation without checking it.
+
+Decision: retain the original templates/rendering and adapt their CPU-access
+boundary to return before touching framebuffer/readback data on flush or
+lock failure. Preserve dirty texture state on transport/unlock error.
+Check helper, texture-heap and driver vertex-store allocation; unwind only
+created helpers in reverse order. Restore the VBO helper's allocation-failure
+return and rollback. These are private build-copy lifetime/error adaptations,
+not a new renderer, public ABI or runtime admission. Host tests must exercise
+the original callbacks and actual allocator failures, with every created
+allocation returned to the screen baseline. This does not establish complete
+OOM safety of the historical core's nested pipeline/attribute allocations.
+
+The same audit found unchecked framebuffer/front/back/depth allocations in
+both drawable factories and an omitted copy of Trident's existing `cpp`
+screen field. Restore that record copy and release partially attached
+framebuffers on allocation failure; do not supply Trident's absent span
+callbacks. Tests cover each actual allocation for single/double buffering
+and 16/24-bit depth, plus ViRGE's texture-bind OOM and six original CPU
+texel conversions. The tests preserve original conversion results; they
+do not establish GL texture-format conformance (for example, the original
+luminance conversion uses its luminance value as alpha). No general texture
+address/size verifier or kernel lease is supplied by these client fixes.
+
+[Utah's FAQ](https://utah-glx.sourceforge.net/faq.html) was rechecked for its
+different GLX/core model. The pinned Debian `nv` directory and archive index
+were retried through the web tool and remain inaccessible. No source bytes,
+licence or hash are inferred from those failed fetches. The Resource Kit's
+`wrkc24_3.htm` display-driver/fallback section remains context, not a source
+of renderer code; no proprietary content is imported.
+
+## Round 5: drawable failure and current-context boundaries
+
+Research clock: `date -Is` → `2026-11-25T21:43:11+01:00`.
+Rechecked the [matching Mesa release](https://docs.mesa3d.org/relnotes/6.5.3.html)
+and the pinned archive's `main/renderbuffer.c`, `main/context.c`, and both
+original drawable factories/current-context callbacks. The software attachment
+helpers return allocation failure, but `_mesa_add_soft_renderbuffers` discards
+it. These clients request only stencil/accumulation from that wrapper; call
+those existing helpers directly and unwind the partial framebuffer on failure.
+Preserve the original software renderbuffer storage and rendering functions.
+
+The matching core explicitly accepts a null context in `_mesa_make_current`.
+ViRGE's callback dereferences its drawable before reaching that branch; move
+the null handling before any drawable access. This version of the core's
+binding service returns void; no boolean result is inferred from later Mesa.
+These are private build-copy adaptations, not a new renderer or public ABI.
+The upstream [ViRGE](https://dri.freedesktop.org/wiki/S3Virge/) and
+[Trident](https://dri.freedesktop.org/wiki/Trident/) limitations remain.
+
+The same original core's `_vbo_CreateContext` ignores allocation failure in
+`vbo_exec_vtx_init`; test its third allocation and call its existing destructor
+if `buffer_map` is absent. After successful attribute initialization,
+`_mesa_initialize_context` frees the shared group on dispatch allocation OOM
+and continues into table initialization. Instead call its complete original
+`_mesa_free_context_data` and return failure. That destructor also decrements
+the shared group's reference count, preserving an existing sharing context.
+These tests cover the two dispatch allocations and the VBO allocation
+boundary; they are not an exhaustive core-initialization OOM qualification.
+
+## Round 6: shared-state and texture-initialization rollback
+
+Research clock: `date -Is` → `2026-11-25T21:55:21+01:00`.
+Rechecked the [Mesa 6.5.3 release/checksum](https://docs.mesa3d.org/relnotes/6.5.3.html)
+and its exact `main/context.c`, `texstate.c`, `texenvprogram.c` and `texobj.c`
+bytes. Several shared hash-table allocations are unchecked; their cleanup
+also omits the ATI shader table. Check every table immediately and use the
+existing partial shared-state cleanup before any attributes acquire references.
+Test every allocation from the real core constructor through entry to attribute
+initialization, without replacing any helper with a successful stub.
+The original texture-object factory also initializes an unchecked malloc
+result; return NULL before that initialization so its existing callers can
+take their checked failure paths.
+
+Texture initialization creates the texenv cache and five proxy objects. Check
+the cache allocation, clear proxy pointers after its existing partial cleanup,
+and guard absent proxies/cache storage during destruction. At the existing
+attribute-init failure boundary all preceding attribute initializers have run;
+use the full original context-data destructor instead of freeing an existing
+sharing group's storage. Balance each context's actual texture-unit bindings
+when destroying it, so failed and successful shared construction preserve the
+surviving context's texture references. This does not qualify shared resident
+ViRGE textures, command verification, or earlier attribute initialization OOM.
+All adaptations remain exact-match checked build-copy glue; no archive or
+installed public SDK header changes. Shared-platform D5 and section 6 still
+require complete kernel verification and real owner/quarantine services before
+runtime admission. The unfinished [ViRGE](https://dri.freedesktop.org/wiki/S3Virge/)
+and [Trident](https://dri.freedesktop.org/wiki/Trident/) paths remain explicit.
+
+The bounded application-path probe uses Khronos's original
+[glVertexPointer](https://raw.githubusercontent.com/KhronosGroup/OpenGL-Refpages/main/gl2.1/glVertexPointer.xml)
+and [glDrawArrays](https://raw.githubusercontent.com/KhronosGroup/OpenGL-Refpages/main/gl2.1/glDrawArrays.xml)
+contracts: enable a tightly packed three-component float array and draw three
+vertices as `GL_TRIANGLES` with constant colour. Use the real current-context
+and namespaced dispatcher, ordinary RAM staging and the existing transport
+callback. It must not call the primitive probe directly or substitute a
+renderer. Inspect the original pipeline failure before any adaptation; this
+experiment alone does not admit hardware or a complete command stream.
+
+The first real `glDrawArrays` attempt stops in matching-core
+`vbo_exec_array.c:115`: `bind_array_obj` writes `VERT_ATTRIB_MAX` (32) pointers
+into its 16-element `generic_array`, then corrupts the following array state.
+The original `vbo_exec.h` defines separate 16-element legacy/generic mirrors;
+bound the copy by the actual generic mirror's element count. Preserve the
+original per-attribute mapping, API and renderer; keep nonrecovering UBSan on.
+
+With that original-array bound restored, the ordinary and fault-instrumented
+whole ViRGE modules execute the API draw with no GL error or software fallback.
+Retain this as a permanent regression, decoding the copied triangle packet with
+the same independent S3 setup-register model used by the primitive probe. Share
+that test-only decoder and test all six vertex permutations through the actual
+GL dispatcher. Require bounded, recognized model packet headers and actual
+copied transport, 300 covered pixels and the expected constant colour. This is
+a host GL colour-triangle gate, not a complete state/resource/texture verifier,
+kernel execution, WGL packaging or exact-chip qualification. No renderer code
+or private core ABI is replaced.
+
+## Round 7: earlier attribute initialization failures
+
+Research clock: `date -Is` → `2026-11-25T22:13:16+01:00`.
+Rechecked the [original Mesa release/checksum](https://docs.mesa3d.org/relnotes/6.5.3.html)
+and inspected the pinned `context.c`, `bufferobj.c`, `eval.c`, `light.c`,
+`matrix.c`, `queryobj.c`, `program.c` and their private declarations. The
+context's original attribute initializer ignores evaluator storage failure,
+dereferences unchecked buffer/lighting/matrix allocations, and accepts missing
+program error-string, query-table and default-array storage. A successful
+context must have all of its original required attribute storage.
+
+Use checked boolean results for the three private evaluator/lighting/matrix
+initializers, and check the other original attribute allocations at their
+context call sites. Their matching declarations change only in extracted
+build copies. On failure use the existing full context-data cleanup, guarding
+absent lighting lists, matrix stacks, buffer objects and query tables. Preserve
+every original allocation and rendering operation on success. Fail every real
+constructor allocation, including shared construction, with a surviving
+context's reference counts and allocation balance checked independently.
+These are original lifetime/error adaptations, not replacement renderers.
+They do not supply missing shared-server services, resident-texture ownership,
+kernel verification or admission; the platform D5 and section 6 still apply.
+
+The same pinned `t_pipeline.c` discards every stage's existing boolean create
+result. Several stage constructors also ignore failed vector/temp storage.
+Propagate the original stage results, include the failed stage in partial
+destruction, and propagate pipeline failure through the original TNL and
+Trident constructors. Check all original vertex/normal/light/fog/texgen/
+texmat/point/program-stage allocations without changing successful rendering.
+Sweep every allocation in the complete driver constructor, including Trident's
+second pipeline installation, in ordinary and instrumented modules and both
+shared-context modes. This tests the actual default driver configuration;
+alternate program-cache configurations and later GL-call allocation paths
+remain separate gates.
+
+The complete-constructor sweep reaches the original `imports.c` aligned-free
+implementation with NULL after a failed vertex-stage vector allocation. Its
+fallback implementation subtracts an address-header size and dereferences that
+invalid address. Return immediately for NULL before this arithmetic, preserving
+all non-NULL allocation/free behavior and the original stage destructors.
+
+The software-setup constructor also ignores its nested TNL clipspace buffer
+allocation. Check that original buffer after `_tnl_init_vertices` and return
+failure to the driver's existing subset destructor. No alternate storage or
+success stub is supplied; this check covers the default constructor path.
+
+ViRGE's original texture-function initialization binds the two default texture
+objects through a void callback. Its already-checked driver-private allocation
+reports Mesa OOM, but construction ignores that error and continues to DMA.
+Check the real context error immediately after texture-function initialization
+and use the original destructor before transport on failure. Keep the original
+callback and successful texture-object initialization unchanged.
+
+The final host gate passes every one of 554 unshared / 534 shared complete
+ViRGE constructor allocations and 585 / 567 complete Trident allocations in
+both ordinary and fault-instrumented whole modules (4480 injected failures).
+Each failure returns no published context, retains no tracked allocation and
+preserves the surviving group's five default-texture and three default-program
+reference counts. Separate matching-core sweeps cover 473 / 455 allocations
+per family plus cache/proxy failures. Both ViRGE whole modules still perform
+six real GL colour draws each into the independent 300-pixel register model.
+This qualifies the tested 16-bit default visual/configuration, not every GL
+allocation path, shared resident textures, resource extents or runtime binding.
+
+## Round 8: preflight original ViRGE texture and span extents
+
+Research clock: `date -Is` → `2026-11-25T22:33:55+01:00`.
+Rechecked the [original Mesa release/checksum](https://docs.mesa3d.org/relnotes/6.5.3.html)
+and its pinned `s3v_texstate.c`, `s3v_texmem.c`, `s3v_context.h` and matching
+`dri_util.h`. The original uploader computes a rounded eight-byte destination,
+then writes packed pairs of 16-bit texels without checking the framebuffer,
+heap or allocation end. It validates neither the level count nor every level
+before starting writes. Its colour-index case constructs an absolute CPU
+pointer from a GPU offset. The [upstream status](https://dri.freedesktop.org/wiki/S3Virge/)
+already describes an unfinished driver; source recovery does not authorize
+these accesses.
+
+Decision: add private client-side preflight to the existing upload boundary,
+before allocation/LRU work and again after the existing allocator selects a
+block. Validate the declared RAM mapping, heap, block, total size, level range,
+all selected image dimensions/formats and every rounded destination before
+the first lock or texel write. Preserve the original six packed converters.
+Reject the unsafe colour-index path and odd texel counts (the original loop
+silently drops the final texel), rather than inventing an upload algorithm.
+On refusal keep dirty images and destinations intact and use the existing
+sticky GL/transport error. Validate all selected levels as one operation.
+
+This is a memory-bound client guard over trusted matching-core image storage,
+not a kernel resource/lease verifier. The declared image pointer/size cannot
+prove that application-supplied storage is owned; matching Mesa owns that
+storage. Shared resident-texture heaps, padded mipmap layout correctness,
+texture hardware state and original DDX/kernel ownership remain separate.
+
+The same source audit found that original span callbacks form framebuffer
+pointers before validating their drawable/clip/offset/pitch extents. The
+matching `spantmp_common.h` subtracts the drawable origin from absolute clip
+rectangles; colour-front, colour-back and depth callbacks use three different
+row-stride formulas. Add a private span-entry guard using those exact formulas
+and contained clip rectangles, before the original pointer arithmetic and
+CPU-lock request. Preserve every original callback and pixel conversion.
+Declared screen/drawable/clip arrays come from the trusted loader; this does
+not validate arbitrary GL pointer/count arguments or replace copied kernel
+resources. Refuse malformed metadata with the same sticky error, preserving
+readback output and framebuffer bytes.
+
+The complete ordinary and instrumented ViRGE modules each exercise 37 bad
+existing-block records, 31 refusals before allocation, and the real original
+allocator/LRU/destructor with both a valid block and a deliberately
+out-of-heap selection. Exact-end and rounded destinations have positive
+tests. Every existing packed-format gate remains. Each module independently
+refuses 1254 span callbacks across front/back colour and depth; positive
+cases cover nonzero origins, padded back pitch, empty clips and exact mapping
+ends. The i386 gate compiles the private guards without executing an adapter.
+
+The pre-allocation refusals make no allocation, LRU change, lock or write.
+If the original allocator selects an invalid block, it has already linked its
+owned texture before the second guard runs: no CPU lock or texel write occurs,
+dirty images remain set, and the original texture destructor releases the
+block and list entry. The host test proves allocation balance through that
+cleanup; it does not claim automatic rollback of every field on refusal.
+
+## fx-integfix6: the held verifier in the nomination test (2026-11-26)
+
+`tests/host/test_display_driver_model.py` (`test_integrated_nomination_tables`)
+previously held `historical/s3v_verify.c` out of production. The fx-kmod
+integration directive supersedes the packaging hold: this narrow verifier
+joins S3.CKM. This does not admit the unfinished historical 3D client or
+replace the full D5 verifier and owner gates. The nomination inventory now
+requires this source in the actual module list; `test_gpuhist.py` still
+checks its behavior. See `docs/validation/fx-kmod-integration.md`.

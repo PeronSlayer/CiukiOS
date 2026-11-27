@@ -537,6 +537,7 @@ int main(int argc, char **argv)
     }
     int channel = 3, find_target = 0, test = 0, bin_properties = 0, find = 0, people=0, computer=0, dialup=0, shell_action=0, folder_options=0, documents_properties=0, cleanup_drive=-1, presentation=0, network_drive=0;
     int disk_tool=FM_TOOL_NONE, disk_tool_drive=-1;
+    const char *network_password=NULL;
     const char *shell_path=NULL,*open_document=NULL,*select_target=NULL; char shell_parent[FM_PATH];
     char **shell_paths=NULL; unsigned shell_count=0;
     const char *builtin_program=NULL,*builtin_argument="",*builtin_label=NULL; int builtin=0;
@@ -564,6 +565,11 @@ int main(int argc, char **argv)
          * shortcut or shell verb does. The process's operations go to a private Undo context (operations.h). */
         else if (!strcmp(argv[i],"--areatest-undo")) {fm_undo_private=1;if(setenv("CIUKI_AREATEST_OBSERVE","1",1))return 2;}
         else if (!strcmp(argv[i],"--documents-properties")) documents_properties=1;
+        else if (!strncmp(argv[i],"--network-password=",19)) {
+            network_password=argv[i]+19;
+            if(strlen(network_password)>=sizeof(((struct files_app *)0)->network.unc) || network_password[0]!='\\' || network_password[1]!='\\')return 2;
+            network_drive=3;
+        }
         else if (!strcmp(argv[i],"--map-drive")) network_drive=1;          /* fx-bc-ux1: My Computer / Network Neighborhood menus */
         else if (!strcmp(argv[i],"--disconnect-drive")) network_drive=2;
         else if (!strncmp(argv[i],"--select=",9)) {
@@ -654,6 +660,10 @@ int main(int argc, char **argv)
     a->show_bin_properties = bin_properties; a->find_initial = find; a->find_window=find;
     a->show_folder_options=folder_options;
     a->show_network_drive=network_drive;
+    if(network_password) {
+        snprintf(a->network.unc,sizeof(a->network.unc),"%s",network_password);
+        a->network.device_less=1;a->network.remember=1;a->network.save_password=1;
+    }
     const struct fm_vfs *browser_fs=fm_native_vfs();
     if (fm_dos_path(path)) {
         fm_dos_init(&m->dos,native_private_entry); browser_fs=&m->dos.fs;

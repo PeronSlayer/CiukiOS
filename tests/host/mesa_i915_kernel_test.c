@@ -47,6 +47,7 @@
 #include "src/kernel/drivers/video/intel2d/i915_platform.h"
 #include "i915_aperture_host.h"   /* round 8: the client's GTT maps over the model's aperture */
 #include <stdarg.h>
+static uint32_t fixture_generation=42;
 
 /* The SDK's private copies of the adapter's PRESENT, MAP and UNMAP requests (wire.h). */
 _Static_assert(CM_I915_PRESENT == CIUKI_DRM_IOCTL_PRESENT, "wire.h CM_I915_PRESENT");
@@ -271,8 +272,10 @@ static void run(uint16_t device, uint16_t bridge, const char *name, uint32_t sca
      * self-check (no window at boot since round 3: decision 2). */
     M.regs[R_HWS_PGA / 4] = OWNER_HWS;
     own.fb = (struct fb_device){.width = 64, .height = 48, .pitch = scan_pitch, .size = scan_pitch * 48u, .phys = GMADR_BUS,
-        .mapped = M.scan, .bpp = 32, .present = true, .handle = 1, .generation = 42, .red_size = 8, .red_pos = 16,
+        .mapped = M.scan, .bpp = 32, .present = true, .handle = 1, .generation = ++fixture_generation, .red_size = 8, .red_pos = 16,
         .green_size = 8, .green_pos = 8, .blue_size = 8};
+    /* Round 10: the scanout entries the platform leases to the module. */
+    M.lease_pages = (own.fb.pitch * own.fb.height + 4095u) / 4096u;
     owner_io = (struct intel_io){0, o_read, o_write, o_pte, o_set_pte, gen3 ? o_publish3 : o_publish, o_status, o_now,
                                  o_relax, o_valid};
     CHECK(!intel_reserve(&own.engine, &own.fb, &owner_io, (uint32_t *)(M.window + RAM_PAGES * 4096u),
@@ -282,10 +285,10 @@ static void run(uint16_t device, uint16_t bridge, const char *name, uint32_t sca
     /* The self-test check's hardware probe qualifies the backend for this
      * display generation (i915_platform.c intel_i915_probe): hand-over,
      * bind, two verified COLOR_BLT batches read back, unbind, take-back. */
-    int e = intel_i915_probe(own.fb.generation);
+    const struct render3d_backend *backend = render3d_intel_i915_backend();
+    int e = backend->prepare(own.fb.generation);
     if (e) { fprintf(stderr, "%s: probe %d %s / %s\n", name, e, own.lastklog, M.lastlog); exit(1); }
     CHECK(own.engine.active && !own.engine.handed && own.takebacks == 1);
-    const struct render3d_backend *backend = render3d_intel_i915_backend();
     CHECK(backend->drm == &linuxdrm_ciuki_driver && backend->qualified(NULL, own.fb.generation));
     struct render3d_service *svc = calloc(1, sizeof(*svc));
     CHECK(svc);
@@ -425,6 +428,17 @@ static void run(uint16_t device, uint16_t bridge, const char *name, uint32_t sca
     /* Round 9 (contract 20.3): the module took the firmware scanout over and
      * every present was the X server's blitter copy (scan-line wait). */
     CHECK(st.front && st.blt_presents && st.scanline_waits == st.blt_presents && !st.gtt_presents);
+    /* Round 10 (contract 21): the production platform lent the whole stolen
+     * range and leased the scanout's entries: the plane object at its
+     * fixed GGTT address 0, bound with the leased values; the ring and the
+     * scratch in stolen memory, the ring's CPU path the owner's view. */
+    if (!st.front_fixed || st.front_gtt || st.stolen_pages != SCAN_BYTES / 4096u || !st.ring_stolen ||
+        !st.scratch_stolen || st.stolen_views_live != 1 || st.lease_writes != M.lease_pages) {
+        fprintf(stderr, "%s: front_fixed %d gtt %x stolen %u ring %d scratch %d views %u lease %u/%u\n",
+                name, st.front_fixed, st.front_gtt, st.stolen_pages, st.ring_stolen, st.scratch_stolen,
+                st.stolen_views_live, st.lease_writes, M.lease_pages);
+        exit(1);
+    }
     /* Owner decision 2026-11-25 14:35: the chip's whole GTT aperture, no
      * bound below it (the round-4 quarter of RAM would be 1024 pages here). */
     CHECK(st.ram_pages == APERTURE / 4096u);

@@ -72,3 +72,15 @@ mode 13h and VBE 101h after a GL program, on hardware.
 4. KMS display units with the display-owner switch; then xf86-video-nouveau
    2D replaces nv2d on NV04-NV2x; DOS hand-off on KMS.
 5. Power management last (laptops).
+
+## NV30/NV40/G7x production DDX integration
+
+fx-ddxnouveau Round 4 completes the NV30/NV40/G7x production DDX path:
+nouveau 1.0.1 on the unified server, KMS PROVIDER on the existing owner's
+Linux 6.1.100 device, EXA rectangle operations and a pinned front BO lent
+to fbdev until checked owner stop. `NOUVEAU61_LINK=True` packages this
+stack in NVIDIA.CKM; it imports the one kernel server and DRM layer.
+See [nouveau-ddx-port.md](nouveau-ddx-port.md#round-4-production-integration)
+for the primary sources, host evidence boundary and mode/restore contract.
+The NV04–NV2x continuation above remains separate; its services share the
+same family module without changing this NV30 owner.

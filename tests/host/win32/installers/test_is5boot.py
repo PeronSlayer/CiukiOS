@@ -180,9 +180,13 @@ def native_environment(root=NATIVE_ROOT, user=NATIVE_USER):
     (src/kernel/proc/spawn.c credential_environment: USERPROFILE, TEMP/TMP
     = <profile>/AppData/Local/Temp, APPDATA, LOCALAPPDATA, ALLUSERSPROFILE =
     /CiukiOS/Shared, HOMEDRIVE, windir), DOS-spelled as KERNEL32 hands it to a
-    Win32 program (sdk/win32/services/start.c)."""
+    Win32 program (sdk/win32/services/start.c). fx-instexit round 2 (lead
+    decision 1, 2026-11-27): TEMP and TMP are Windows 98's C:\\WINDOWS\\TEMP,
+    the name at which the kernel's session view shows the private Temp
+    (native_session installs that view; tests/host/win32/native_session_test.c
+    pins the production conversion)."""
     dos = 'C:' + root.replace('/', '\\')
-    temp = dos + '\\AppData\\Local\\Temp'
+    temp = 'C:\\WINDOWS\\TEMP'
     entries = ['USER=' + user, 'USERPROFILE=' + dos, 'TEMP=' + temp, 'TMP=' + temp,
                'APPDATA=' + dos + '\\AppData\\Roaming', 'LOCALAPPDATA=' + dos + '\\AppData\\Local',
                'ALLUSERSPROFILE=C:\\CiukiOS\\Shared', 'HOMEDRIVE=C:', 'windir=C:\\WINDOWS',
@@ -205,6 +209,10 @@ def native_session(service, root=NATIVE_ROOT, user=NATIVE_USER):
     if error:
         raise RuntimeError('profile selection failed: %d' % error)
     service.environment = native_environment(root, user)
+    # fx-instexit round 2: the session view of the logged-on user (src/kernel/fs/native_namespace.inc
+    # "/Windows/TEMP" -> "{profile}/AppData/Local/Temp"): the files a program writes below
+    # C:\WINDOWS\TEMP are the user's private Temp, as on the image.
+    service.views = (('C:\\WINDOWS\\TEMP', 'C:' + root.replace('/', '\\') + '\\AppData\\Local\\Temp'),)
     return folder
 
 

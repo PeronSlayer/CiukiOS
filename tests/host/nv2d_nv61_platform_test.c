@@ -204,6 +204,67 @@ void fbdev_render3d_leave(void) { assert(presenter_depth == 1); presenter_depth-
 static int unbind_result, smoke_result, bind_result;
 static unsigned binds, unbinds, smokes;
 static struct nv61 *const port_cookie = (struct nv61 *)&port_cookie;
+static unsigned display_binds, ddx_opens, ddx_enters, ddx_destroys;
+static int ddx_error;
+static uint8_t ddx_pixels[4096*768];
+static struct xddx *const ddx_cookie=(struct xddx *)&ddx_cookie;
+const struct xddx_drm_ops nouveau_ddx_drm_ops={0};
+void *(kmalloc)(size_t bytes) { return calloc(1,bytes); }
+void kfree(void *p) { free(p); }
+int nouveau_ddx_open(const struct xddx_pci *p,const struct xddx_services *s,
+                     const struct xddx_option *o,unsigned n,struct xddx **out)
+{
+    assert(p->device==function.device && s->drm==&nouveau_ddx_drm_ops && s->drm_ctx==&nv.drm && o && n);
+    assert(port_bound && engine.lent && presenter_depth==1);
+    ddx_opens++; *out=ddx_cookie; return 0;
+}
+int nouveau_ddx_enter(struct xddx *p,const struct xddx_layout *l,const struct xddx_mode *m)
+{
+    assert(p==ddx_cookie && l->bpp==engine.fb.bpp && m->width==1024 && m->height==768);
+    assert(l->depth==(unsigned)(engine.fb.red_size+engine.fb.green_size+engine.fb.blue_size));
+    ddx_enters++; return l->depth==15 ? -EOPNOTSUPP : 0; /* upstream NVPreInit refuses depth 15 */
+}
+int nouveau_ddx_surface(struct xddx *p,struct nouveau_ddx_surface *out)
+{
+    assert(p==ddx_cookie);
+    *out=(struct nouveau_ddx_surface){.pixels=ddx_pixels,.offset=nv.heap_first,.bytes=sizeof(ddx_pixels),
+        .pitch=4096,.width=1024,.height=768,.bpp=engine.fb.bpp,
+        .depth=engine.fb.red_size+engine.fb.green_size+engine.fb.blue_size}; return 0;
+}
+int nouveau_ddx_start(const struct xddx_pci *pci,const struct xddx_services *sv,
+                      const struct xddx_layout *l,const struct xddx_mode *m,
+                      struct xddx **out,struct nouveau_ddx_surface *front)
+{
+    const struct xddx_option option={"PageFlip","false"};
+    int e=nouveau_ddx_open(pci,sv,&option,1,out);
+    if (!e) e=nouveau_ddx_enter(*out,l,m);
+    if (!e) e=nouveau_ddx_surface(*out,front);
+    return e;
+}
+int nouveau_ddx_sync(struct xddx *p) { assert(p==ddx_cookie && !nv.ddx_idle); return ddx_error; }
+int nouveau_ddx_destroy(struct xddx *p)
+{ assert(p==ddx_cookie && !nv.published); if (ddx_error) return ddx_error; ddx_destroys++; return 0; }
+int nouveau_ddx_fill(struct xddx *p,int x,int y,int w,int h,uint32_t pixel)
+{
+    assert(p==ddx_cookie && nv.published && !ddx_cpu(NULL));
+    if (ddx_error) return ddx_error;
+    for(int j=0;j<h;j++)for(int i=0;i<w;i++)memcpy(ddx_pixels+(y+j)*4096+(x+i)*4,&pixel,4);
+    return 0;
+}
+int nouveau_ddx_copy(struct xddx *p,int sx,int sy,int dx,int dy,int w,int h)
+{
+    assert(p==ddx_cookie && nv.published && !ddx_cpu(NULL));
+    if (ddx_error) return ddx_error;
+    for(int j=0;j<h;j++)memmove(ddx_pixels+(dy+j)*4096+dx*4,ddx_pixels+(sy+j)*4096+sx*4,w*4);
+    return 0;
+}
+int fbdev_accel_scanout(uint32_t generation,const struct fb_device *view)
+{
+    assert(generation==7 && presenter_depth==1 && port_bound);
+    if(view) assert(view->mapped==ddx_pixels && view->phys==BAR1+nv.heap_first);
+    else assert(nv.published && nv.ddx && !ddx_destroys);
+    return 0;
+}
 static struct linuxdrm_owner bound_owner;     /* the layer's view of the last bind */
 int nv61_bind(const struct nv61_io *io, const struct nv61_config *c, const struct linuxdrm_owner *o, struct nv61 **out)
 {
@@ -229,6 +290,9 @@ int nv61_unbind(struct nv61 *n)
     if (!unbind_result) { port_bound = false; unbinds++; }
     return unbind_result;
 }
+int nv61_bind_display(const struct nv61_io *io,const struct nv61_config *cfg,
+                      const struct linuxdrm_owner *o,struct nv61 **out)
+{ display_binds++; return nv61_bind(io,cfg,o,out); }
 int nv61_smoke(struct nv61 *n) { assert(n == port_cookie && presenter_depth == 1); smokes++; return smoke_result; }
 void nv61_get_stats(const struct nv61 *n, struct nv61_stats *s) { (void)n; memset(s, 0, sizeof(*s)); s->chipset = 0x40; }
 struct linuxdrm_device *nv61_device(struct nv61 *n) { (void)n; return (struct linuxdrm_device *)&engine; }
@@ -239,6 +303,7 @@ int linuxdrm_kernel_init(void) { kernel_inits++; return 0; }   /* round 7: befor
 static struct render3d_service service;
 static bool client_open;
 static unsigned closes, lost_services, registers, unregisters, hooks, cpu_preps, presents_seen;
+static int view_end_error, pin_end_error;
 void render3d_init(struct render3d_service *s, const struct render3d_host *h, uint32_t generation,
                    const struct render3d_backend *b, void *owner, struct render3d_extent heap)
 {
@@ -296,10 +361,13 @@ int linuxdrm_ciuki_present_view(struct linuxdrm_file *f, const struct ciuki_drm_
     *v = (struct linuxdrm_bo_view){.pixels = client_pixels, .bytes = sizeof(client_pixels), .iomem = 1};
     return 0;
 }
-void linuxdrm_ciuki_present_view_end(struct linuxdrm_file *f, struct linuxdrm_bo_view *v)
+int linuxdrm_ciuki_present_view_end(struct linuxdrm_file *f, struct linuxdrm_bo_view *v)
 {
     assert(f == client_file && v->pixels == client_pixels);
+    if (view_end_error) return view_end_error;
     presents_seen++;
+    memset(v, 0, sizeof(*v));
+    return 0;
 }
 
 /* ---- round 10: PRESENT's pin (nv61_cpu_reach), the worker, the mode pin,
@@ -321,6 +389,13 @@ void nv61_cpu_release(struct nv61 *n, void *pin)
     assert(n == port_cookie && pin == &pin_token && !presenter_depth);
     pin_releases++;
 }
+int nv61_cpu_release_checked(struct nv61 *n, void *pin)
+{
+    if (pin_end_error) return pin_end_error;
+    nv61_cpu_release(n, pin);
+    return 0;
+}
+
 struct task *g_current;
 static struct task worker_task;
 static void (*worker_fn)(void *);
@@ -405,6 +480,9 @@ void *vmm_replace_mmio(void *window, uint32_t capacity, uint32_t phys, uint32_t 
     return (char *)window + (phys & 4095u);
 }
 void vmm_revoke_mmio(void *p, uint32_t bytes) { assert(p && bytes && mapped); revokes++; mapped--; }
+/* fx-kmod K2 (KM10.5): NVIDIA.CKM's exit gives the port's windows back (nv2d_nv61_module_release). */
+static unsigned window_releases;
+void vmm_release_mmio(void *p, uint32_t bytes) { assert(p && bytes); window_releases++; }
 bool vmm_cache_alias_ok(uint32_t physical, uint32_t bytes, uint32_t flags)
 {
     (void)flags;
@@ -462,6 +540,7 @@ static void board(void)
     engine.io = (struct nv2d_io){.read = engine_read, .valid = engine_valid};
     static uint8_t scanout[4096 * 768];
     engine.fb = (struct fb_device){.generation = 7, .width = 1024, .height = 768, .bpp = 32, .pitch = 4096,
+                                   .red_size=8,.red_pos=16,.green_size=8,.green_pos=8,.blue_size=8,
                                    .size = 4096 * 768, .phys = BAR1, .mapped = scanout};
 }
 
@@ -662,6 +741,20 @@ static void test_backend(void)
     assert(presents_seen == 1 && pin_releases == 1 && !nv.lost && nv.r3.present_failures == 1);
     reach_result = 0;
     presents_seen = cpu_preps;   /* keep the stubs' pairing (the refused PRESENT had no view) */
+    if (getenv("NV61_PRESENT_RELEASE")) {
+        bool view_failure = !strcmp(getenv("NV61_PRESENT_RELEASE"), "view");
+        view_end_error = view_failure ? -EBUSY : 0;
+        pin_end_error = view_failure ? 0 : -EIO;
+        unsigned completed = nv.r3.presents;
+        int error = view_failure ? -EBUSY : -EIO;
+        assert(registered.present_bo(NULL, client_file, &pr, &lease) == error);
+        assert(nv.lost && nv.r3.last_error == error && nv.r3.presents == completed);
+        assert(nv.present_pin == &pin_token && pin_releases == 1);
+        assert(!!nv.present_view.pixels == view_failure);
+        assert(registered.present_bo(NULL, client_file, &pr, &lease) == -ENODEV);
+        puts("PRESENT release: error propagated, no success, view/pin retained, later calls refused PASS");
+        return;
+    }
     /* the owner stop (DOS hand-off, a mode change) with the client open:
      * the client closed, the module unbound, the claims and the heap
      * released, the engines back to the 2D owner's stop */
@@ -752,22 +845,24 @@ static void retained_and_failed(void)
     mode(11);
     log_text[0] = 0;
     marker_file = true;                 /* the previous boot hung inside the bind */
-    unsigned sections_before = sections, lends_before = lends, begins = marker_begins, binds_start = binds;
+    unsigned begins = marker_begins, binds_start = binds;
     nv2d_nv61_detected(11, now_us, NULL);
     nv2d_nv61_desktop_presented(11);
     run_worker();
-    assert(!nv.loaded && nv.retained && binds == binds_start && sections == sections_before && lends == lends_before);
-    assert(marker_file && marker_begins == begins && engine.active && !engine.lent);
-    assert(strstr(log_text, "3D off for this boot") && !b->admission_pending(11) && b->prepare(11) == -ENODEV);
-    memset(&service, 0, sizeof(service));
-    assert(b->attach(&service, NULL, 11) == -ENODEV && strstr(log_text, "reason=attempt_retained"));
-    /* a store that fails: the same */
-    nv.retained = false; marker_file = false; marker_error = -EIO;
+    assert(nv.loaded && !nv.lost && binds == binds_start + 1 && engine.lent);
+    assert(!marker_file && marker_begins == begins);
+    assert(strstr(log_text, "admission=unchanged") && !b->admission_pending(11) && !b->prepare(11));
+    assert(!nv2d_nv61_owner_stop());
+    /* A failed store is diagnostic too; the real fence must still complete. */
+    marker_file = false; marker_error = -EIO;
+    board();
     mode(12);
     nv2d_nv61_detected(12, now_us, NULL);
-    assert(b->prepare(12) == -EOPNOTSUPP && nv.retained && !nv.loaded && binds == binds_start);
-    assert(!strcmp(nv.r3.reason, "marker_store"));
-    nv.retained = false; marker_error = 0;
+    assert(!b->prepare(12) && nv.loaded && !nv.lost && binds == binds_start + 2);
+    assert(nv.retained && !strcmp(nv.r3.reason, "bound"));
+    assert(!nv2d_nv61_owner_stop());
+    marker_error = 0;
+    board();
     /* a failed bind (nouveau's probe refused): the engines back, the claims
      * released, the attempt ended, no retry in this mode */
     mode(13);
@@ -784,8 +879,8 @@ static void retained_and_failed(void)
     assert(binds == binds_before);
     bind_result = 0;
     mode(7);
-    printf("PASS nouveau61 session marker: an earlier boot's marker or a failed store keeps 3D off for the boot "
-           "with nothing touched (declined attempt_retained); a failed bind takes the 2D engine back, releases "
+    printf("PASS nouveau61 session marker: earlier attempts and store failures are diagnostic; functional bring-up admits; "
+           "a failed bind takes the 2D engine back, releases "
            "the claims, ends the attempt and is not retried in its mode\n");
 }
 
@@ -879,17 +974,69 @@ static void heap_layout(void)
            "memory) or at the 2D window's tail of a 512 MiB board behind a 256 MiB BAR1\n");
 }
 
+static void production_ddx(void)
+{
+    board(); mode(7);
+    bool color555=getenv("NV61_DDX_555") && *getenv("NV61_DDX_555");
+    if(color555) {
+        engine.fb.bpp=16; engine.fb.red_size=engine.fb.green_size=engine.fb.blue_size=5;
+        engine.fb.red_pos=10; engine.fb.green_pos=5;
+    }
+    assert(!fbdev_render3d_enter(7));
+    const struct accel_ops *ops=nv2d_nv61_port->start(&engine.fb);
+    if(color555) {
+        assert(!ops && display_binds==1 && ddx_opens==1 && ddx_enters==1 && ddx_destroys==1);
+        assert(!nv.published && !nv.ddx && !port_bound && !nv.port && !engine.lent && engine.cpu_safe);
+        assert(!r3_qualified(7) && !nv2d_nv61_port->fallback());
+        puts("nv2d production DDX: RGB555 requests depth 15, upstream refusal unwinds without publication or 3D admission PASS");
+        fbdev_render3d_leave(); return;
+    }
+    assert(ops && display_binds==1 && ddx_opens==1 && ddx_enters==1 && nv.published && nv.qualified);
+    assert(ops->capabilities(NULL)==1 && ops->cpu_ready(NULL));
+    struct fb_rect rect={2,3,8,8};
+    engine.quarantined=true;
+    assert(!ops->cpu_ready(NULL) && !ops->capabilities(NULL) && ops->fill_rect(NULL,&rect,0)<0);
+    engine.quarantined=false;
+    assert(!ops->fill_rect(NULL,&rect,0x12345678) && !ops->copy_rect(NULL,&rect,20,20));
+    uint32_t pixel;memcpy(&pixel,ddx_pixels+20*4096+20*4,4);assert(pixel==0x12345678);
+    if(getenv("NV61_DDX_FAULT") && *getenv("NV61_DDX_FAULT")) {
+        ddx_error=-ETIMEDOUT;
+        assert(ops->fill_rect(NULL,&rect,0)<0 && nv.lost && !ops->cpu_ready(NULL));
+        assert(ops->stop(NULL)<0 && port_bound && nv.ddx && nv.published && !ddx_destroys);
+        assert(nv2d_nv61_port->fallback()==ops && ops->copy_rect(NULL,&rect,20,20)<0);
+        puts("nv2d production DDX: fault retains scanout/device/files, CPU and submissions refused PASS");
+    } else {
+        assert(!ops->stop(NULL) && !port_bound && !nv.ddx && !nv.published && !engine.lent && ddx_destroys==1);
+        memcpy(&pixel,engine.fb.mapped+20*4096+20*4,4);assert(pixel==0x12345678);
+        assert(!nv2d_nv61_port->fallback());
+        puts("nv2d production DDX: KMS bind, borrowed front, 2D ops, stop withdraws before destroy/unbind PASS");
+    }
+    fbdev_render3d_leave();
+}
+
 int main(void)
 {
+    /* fx-bootmap2 moved the registry's resource, PCI and IRQ tables into one
+     * kpages_alloc buffer (core/registry.c registry_buffers_reserve, hosted
+     * kpages_alloc = calloc); board() fills pci[] directly. */
+    assert(registry_buffers_reserve() == 0);
+    if(getenv("NV61_DDX_OWNER")) { production_ddx(); return 0; }
     heap_layout();
     bind_at_detection();
     test_backend();
+    if (getenv("NV61_PRESENT_RELEASE")) return 0;
     prepare_first();
     test_owner_stop();
     test_io_map();
     va_budget();
     retained_and_failed();
     lost_unbind();
+    /* fx-kmod K2 (KM10.5): NVIDIA.CKM's exit gives the port's windows back once, only with the port down. */
+    nv2d_nv61_module_release();
+    unsigned released = window_releases;
+    nv2d_nv61_module_release(); assert(window_releases == released);   /* nothing left to give back */
+    if (!nv.port && !nv.loaded && !nv.heap && !nv.io.live)
+        assert(!nv.cookie && !nv.io.window && !nv.bar0_tail.window && !nv.ramin.window && released);
     printf("nv2d nouveau61 platform: all checks PASS\n");
     return 0;
 }

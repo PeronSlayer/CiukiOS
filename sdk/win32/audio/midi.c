@@ -47,6 +47,7 @@ struct midi {
   uint32_t pulses;
 };
 static struct midi *device;
+static void mi_disconnect_output(uintptr_t);
 static uint32_t midi_volume = 0xffffffffu;
 #ifdef W32_HOST_MODEL
 static const void *bank;
@@ -380,6 +381,7 @@ uint32_t W32API midiOutClose(uintptr_t h) {
   if (!r) {
     r = callback(d, 0x3c8, 0);
     if (!r) {
+      mi_disconnect_output(h);
       synth_reset();
       fm_close();
       midi_engine()->synth=NULL;wa_free(d);
@@ -856,4 +858,36 @@ void wa_midi_tick(void) {
     if (event & 0x80000000)
       d->offset += ((event & 0xffffff) + 3) & ~3u;
   }
+}
+
+#include "midi_input.inc"
+/* Windows permits one output for an input. Output-only devices do not
+ * become thru sources merely because they use a UART. */
+uint32_t W32API midiConnect(uintptr_t from, uintptr_t to, void *reserved) {
+  CiukiAudioLock();
+  struct midi_input *in=mi_get(from);
+  uint32_t error=(!in && !get(from)) || !get(to) ? 5 : reserved ? 11 : !in ? 8 : in->output ? 67 : 0;
+  if(!error)in->output=to;
+  CiukiAudioUnlock();
+  return error;
+}
+uint32_t W32API midiDisconnect(uintptr_t from, uintptr_t to, void *reserved) {
+  CiukiAudioLock();struct midi_input *in=mi_get(from);
+  uint32_t error=(!in && !get(from)) || !get(to) ? 5 : reserved ? 11 : !in ? 8 : 0;
+  if(!error && in->output==to)in->output=0;
+  CiukiAudioUnlock();return error;
+}
+static uint32_t cache_patches(uintptr_t h, uint16_t *patches, uint32_t flags) {
+  CiukiAudioLock();
+  uint32_t error=!get(h) ? 5 : !patches ? 11 : flags<1 || flags>4 ? 10 : 8;
+  CiukiAudioUnlock();
+  return error;
+}
+uint32_t W32API midiOutCachePatches(uintptr_t h, uint32_t bank_id, uint16_t *patches, uint32_t flags) {
+  (void)bank_id;
+  return cache_patches(h,patches,flags);
+}
+uint32_t W32API midiOutCacheDrumPatches(uintptr_t h, uint32_t patch, uint16_t *keys, uint32_t flags) {
+  (void)patch;
+  return cache_patches(h,keys,flags);
 }

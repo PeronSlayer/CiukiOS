@@ -121,7 +121,7 @@ static void test_e100_rfd_flags(void)
             CHECK(d.quarantined == !valid && d.stats.rx_packets == (unsigned)valid);
             CHECK(d.stats.rx_errors == (unsigned)!valid);
             if (valid) { CHECK(!netif_stop(&d) && !page_count); }
-            else CHECK(!strcmp(d.reason, "receive_fault") && !d.queue_count && !releases && page_count == 6);
+            else CHECK(!strcmp(d.reason, "receive_fault") && !d.queue_count && !releases && page_count == d.driver->dma_pages);
         }
     for (unsigned qemu = 0; qemu < 2; qemu++) {
         struct model h; struct netif d; model_setup(&h, &d, M_E100);
@@ -221,7 +221,7 @@ static void test_e100_tx_timing(void)
         if (!scenario) {
             CHECK(d.stats.tx_completed == 1 && !d.tx_used[0] && !d.quarantined);
             h.trace_scb = false; CHECK(!netif_stop(&d) && !page_count);
-        } else CHECK(d.quarantined && d.stats.tx_errors == 1 && !releases && page_count == 6);
+        } else CHECK(d.quarantined && d.stats.tx_errors == 1 && !releases && page_count == d.driver->dma_pages);
     }
     struct model h; struct netif d; model_setup(&h, &d, M_E100);
     CHECK(!model_attach(&h, &d)); h.reg[0] = h.reg[1] = 0xff;
@@ -253,8 +253,43 @@ static void test_e100_scb_bytes(void)
     h.reg[2] = 0; CHECK(!netif_stop(&d) && !page_count);
     puts("PASS e100 SCB: byte-3 mask preserves busy byte-2 command, repeated W1C safe, deferred RNR, bounded timeout");
 }
+static void test_e100_linux_receive_ring(void)
+{
+    /* Linux e100_get_defaults: rfds { min=16, max=256, count=256 }.
+     * A burst must fit before the worker runs, without touching either CU
+     * block. Drain and refill across wrap, with TX outstanding as well. */
+    CHECK(E100_RX == 256);
+    struct netif d; struct model h;
+    model_setup(&h, &d, M_E100); CHECK(!model_attach(&h, &d));
+    CHECK(d.driver->dma_pages == 130 && page_count == 130);
+    CHECK(E100_SETUP == 256 * 2048 && E100_TX == E100_SETUP + PAGE_SIZE);
+    uint8_t frame[60] = {0}, out[NET_FRAME_MAX];
+    for (unsigned cycle = 0; cycle < 3; cycle++) {
+        for (unsigned i = 0; i < 256; i++) {
+            frame[14] = (uint8_t)i; frame[15] = (uint8_t)cycle;
+            model_receive(&h, frame, sizeof(frame), false);
+        }
+        CHECK(!e100_transmit(&d, frame, sizeof(frame)));
+        e100_test_interrupt(&h);
+        h.trace_scb = false;  /* byte-order assertions above, not a 256-poll trace */
+        for (unsigned i = 0; i < 256; i++) {
+            CHECK(e100_poll(&d, out) == sizeof(frame));
+            CHECK(out[14] == (uint8_t)i && out[15] == cycle);
+        }
+        CHECK(!e100_poll(&d, out) && !d.rx_head && d.rx_tail == 255);
+        for (unsigned i = 0; i < 256; i++) {
+            struct e100_block *rfd = e100_rfd(&d, i);
+            CHECK(rfd->link == d.dma_phys + ((i + 1) % 256) * 2048);
+            CHECK(!rfd->status && !rfd->count && rfd->size == NET_FRAME_MAX);
+            CHECK(rfd->command == (i == 255 ? 0x8000 : 0));
+        }
+    }
+    CHECK(!netif_stop(&d) && !page_count);
+    puts("PASS fx-b2acc e100: Linux 256 RFDs, 130 DMA pages, 3 full bursts and wrap with TX, all pages released");
+}
 static void test_e100_irq(void)
 {
+    test_e100_linux_receive_ring();
     test_e100_arp_modes();
     test_e100_rfd_flags();
     test_e100_rfd_status();

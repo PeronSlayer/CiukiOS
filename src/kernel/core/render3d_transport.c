@@ -141,6 +141,19 @@ int w32_render3d_locked(int (*fn)(void *), void *arg)
     service_leave();
     return e;
 }
+int w32_render3d_try_locked(int (*fn)(void *), void *arg)
+{
+    uint32_t flags=irq_save();
+    if (service_holder==g_current) { irq_restore(flags); return fn(arg); }
+    if (service_holder) { irq_restore(flags); return -EBUSY; }
+    service_holder=g_current;
+    service_waiters.owner_preemptible=true; service_waiters.owner_died=service_owner_died;
+    kwait_set_owner(&service_waiters,g_current);
+    irq_restore(flags);
+    int e=fn(arg);
+    service_leave();
+    return e;
+}
 static struct wire_job *pending, *staging;
 static struct wire_job *idle_job; /* one charged arena, a live DRM lease or render3d client */
 /* Static queue outlives a killed caller's stack waiter and cleanup hook. */
@@ -388,7 +401,12 @@ static int service_open(void)
     if (service && service->generation!=fbdev_get()->generation) {
         int e=render3d_close(service);
         if (e) return e;
-        rfree(0,service); service=0;
+        /* fx-kmod K2: unpublished before it is freed, so the interrupt-off
+         * reader below (render3d_references) never follows the pointer
+         * into memory being returned. */
+        struct render3d_service *closed=service;
+        uint32_t flags=irq_save(); service=0; irq_restore(flags);
+        rfree(0,closed);
     }
     if (service) return 0;
     service=ralloc(0,sizeof(*service));
@@ -397,6 +415,105 @@ static int service_open(void)
     int e=render3d_native_init(service,&h);
     if (e) { rfree(0,service); service=0; }
     return e;
+}
+/* ---- fx-kmod K2: the display module's unbind (docs/design/kernel-modules.md
+ * KM10.4 steps 1, 4 and 5; KM10.7.1 rows "render3d service" and "DRM
+ * client") ----
+ * The service of the current mode generation keeps three pointers into the
+ * bound display module while a family backend is attached: its `backend`
+ * operations, the owner's `device` state and the owner's
+ * `allocation_checkpoint` code; its DRM client keeps the module's
+ * `drm_driver` and the private state the driver's open returned. The query
+ * and the unbind take the service reservation, as every user of the service
+ * does (the worker's poll, a CONTROL_REF in the caller's thread), and never
+ * the presenter (a poll takes the presenter inside the reservation).
+ *
+ * Linux refuses rmmod of a DRM driver while a file is open on it: drm_open
+ * runs through fops_get of the driver's file_operations, whose owner is the
+ * module, so every open file holds a module reference (drivers/gpu/drm/
+ * drm_file.c drm_open, include/linux/fs.h fops_get; v6.12), and
+ * delete_module answers EWOULDBLOCK while the count is non-zero
+ * (kernel/module/main.c try_stop_module). Windows 98 asks a device's
+ * users before removing it and continues as before when one refuses
+ * (CONFIG_TEST, KM10.1). The query below is that test. */
+/* KM10.4 step 1, no side effect: true while an application uses the bound
+ * module's 3D: a context of the service the module's backend is attached
+ * to, a job queued or executing, a wire job on
+ * its way to the worker, or a DRM client that is not the desktop's own
+ * animation client (that one yields to anything, drm_yield_desktop, and the
+ * unbind closes it). A software-only service (no backend) never names the
+ * module and is neither asked nor closed. */
+extern uint32_t linuxdrm_ciuki_maps_live(void) __attribute__((weak));
+bool w32_render3d_unbind_busy(void)
+{
+    service_enter();
+    bool busy=false;
+    if (service && service->backend) {
+        busy=service->busy || service->queued || drm_client_foreign(service);
+        for (unsigned i=0;!busy && i<R3D_CONTEXTS;i++) {
+            const struct render3d_context *c=&service->contexts[i];
+            busy=c->live && !c->dying;   /* the close would end it, hardware or not */
+        }
+    }
+    /* A buffer object a process still maps (linuxdrm/adapter.c) outlives its
+     * client's close: that process is using the module's 3D. */
+    if (linuxdrm_ciuki_maps_live && linuxdrm_ciuki_maps_live()) busy=true;
+    uint32_t flags=irq_save();
+    if (service && service->backend && (pending || staging)) busy=true;
+    irq_restore(flags);
+    service_leave();
+    return busy;
+}
+/* KM10.4 step 4, after the accelerator's settled stop (whose owner already
+ * closed its consumer when it could): the service closes and is freed, so
+ * nothing built in names the module's backend, device, checkpoint or DRM
+ * driver any more. 0 (also with no service, or a software-only one, which
+ * holds no module pointer and stays for its clients), or the close's error
+ * with the service kept: -EBUSY for something still at work, -EIO for a
+ * service quarantined for the boot (render3d.c close_excluded: "an unproven
+ * writer is never freed"). The display class then keeps the binding
+ * QUARANTINED and the module loaded (KM10.7.1). */
+int w32_render3d_unbind(void)
+{
+    service_enter();
+    int e=0;
+    if (service && (service->backend || service->drm)) {
+        e=render3d_close(service);
+        if (!e) {
+            struct render3d_service *closed=service;
+            uint32_t flags=irq_save();
+            service=0; caps_snapshot=(struct ciuki_r3d_caps){0};
+            irq_restore(flags);
+            rfree(0,closed);
+        }
+    }
+    service_leave();
+    if (e) klog("[3d] unbind service result=%d retained=1",e);
+    return e;
+}
+/* KM10.7 rule 2: the slots above that point into [lo, hi) (0-5). Kernel
+ * addresses are 32 bit; the comparison is on 32 bits, as every scanner's
+ * (sync.h ksync_addr_in), so a host test can run it with 64-bit pointers. */
+static bool unbind_slot_in(const void *p,uint32_t lo,uint32_t hi)
+{
+    uint32_t a=(uint32_t)(uintptr_t)p;
+    return p && a>=lo && a<hi;
+}
+/* Never waits (the unload scan and a refused query both call it): one
+ * interrupts-off read on the uniprocessor kernel. The service is unpublished
+ * before it is freed and a DRM client likewise (drm.c drm_close_excluded),
+ * so every pointer followed here is live. */
+unsigned render3d_references(uint32_t lo,uint32_t hi)
+{
+    uint32_t flags=irq_save();
+    unsigned n=0;
+    if (service) {
+        n+=unbind_slot_in(service->backend,lo,hi)+unbind_slot_in(service->device,lo,hi);
+        n+=unbind_slot_in((const void *)(uintptr_t)service->allocation_checkpoint,lo,hi);
+        n+=drm_client_references(service,lo,hi);
+    }
+    irq_restore(flags);
+    return n;
 }
 /* fx-selftest (docs/design/self-test.md): one 64x64 triangle through the
  * production service with a hardware-required context, on this worker like
@@ -697,9 +814,17 @@ static uint32_t direct_ages(struct proc_thread *t,struct ciuki_w32_render3d_args
     return 0;
 }
 extern void hangdiag_note_3d(void) __attribute__((weak)); /* fx-hangdiag phase stamp */
+/* fx-voodoo12 round 2, fx-integfix6 (DM12): a 3D add-in board's client
+ * (its token, ciuki/display_addin.h) is not the display service: it runs in
+ * the calling thread under the board's own lock, never on the display
+ * worker. Weak for the harnesses without drivers/video/addin.c. */
+#include <ciuki/display_addin.h>
+#pragma weak display_addin_route
 uint32_t w32_render3d_call(struct proc_thread *t,struct ciuki_w32_render3d_args *a)
 {
     if (hangdiag_note_3d) hangdiag_note_3d(); /* fx-hangdiag: phase stamp only, before the timed section */
+    uint32_t routed;
+    if (display_addin_route && display_addin_route(t,a,&routed)) return routed;
     uint64_t t_entry=submit_tsc();
     if (!render3d_wire_valid(a) || (a->action!=CIUKI_R3D_PRESENT && a->bytes &&
         (!a->address || (uint64_t)a->address+a->bytes>UINT32_MAX))) { a->error=EINVAL; return 0; }

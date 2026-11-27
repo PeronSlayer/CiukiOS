@@ -98,6 +98,19 @@ static void quarantine_family(unsigned f,const char *why)
 static unsigned hardware_changes;
 static void ddx_hardware_changed(void) { hardware_changes++; } /* fx-vesaddx: the reset reprogrammed the adapter behind the VESA driver */
 #include "biosvm_video_reset.inc"
+static unsigned fullscreen_ends;
+int biosvm_video_fullscreen_end(uint16_t mode, uint8_t info[256])
+{
+    assert(!locked && fullscreen_video && mode==0x114);
+    fullscreen_ends++;
+    memset(info,0,256);
+    fullscreen_video=false;
+    kmutex_lock(&request_mutex);
+    int e=release_video();
+    kmutex_unlock(&request_mutex);
+    return e;
+}
+#include "biosvm_video_handoff.inc"
 static int reset_device(void)
 {
     assert(!locked && video_resetting && video_reset_idle(0,0));reset_calls++;
@@ -132,6 +145,22 @@ static void fixture(bool disabled)
 }
 int main(void)
 {
+    fixture(false);
+    assert(!biosvm_video_handoff_finish(0x114) && !locked && !video_claimed && !video_lease_count);
+    for(unsigned i=0;i<3;i++)assert(resources[i].state==RS_RELEASED);
+    assert(!biosvm_video_handoff_finish(0x114)); /* aborted entry with no broker claims */
+    for(unsigned fault=0;fault<4;fault++) {
+        fixture(false);
+        if(fault==0)video_active=true;
+        if(fault==1)request_pending=true;
+        if(fault==2)firmware.io=(void *)1;
+        if(fault==3)family_quarantined[BIOS_VIDEO]=true;
+        assert(biosvm_video_handoff_finish(0x114)==-V86_EIO && !locked && video_lease_count==3);
+        for(unsigned i=0;i<3;i++)assert(resources[i].state==RS_ACTIVE);
+    }
+    fixture(false);fullscreen_video=true;fullscreen_ends=0;
+    assert(!biosvm_video_handoff_finish(0x114) && fullscreen_ends==1 && !fullscreen_video && !video_claimed);
+    puts("PASS KMS broker handoff: aborted entry releases VGA claims; live/disabled broker retains them; active session ends before return");
     fixture(true);gen_t old=video_leases[1].generation;
     hardware_changes=0;
     assert(!biosvm_video_reset("savage-vga",reset_device,NULL));
