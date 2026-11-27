@@ -147,7 +147,7 @@ int gpuhist_s3v_dma_server_command(drm_device_t *d, unsigned op, const void *rec
     if (memcmp(&copy, &cleanup, sizeof(copy))) return -EINVAL;
     /* Original state remains pinned by the shared server. Its owner closes
      * the original module only after DDX/server unbind. */
-    int e = d->platform->idle(d->platform->ctx);
+    int e = dri1_dma_idle(d);
     if (e) d->quarantined = true;
     return e > 0 ? -EIO : e;
 }
@@ -295,7 +295,7 @@ int gpuhist_s3v_dma_command(drm_device_t *d, unsigned owner, unsigned op, void *
     switch (op) {
     case 1: /* Never reset a still-running engine on a client's request. */
         if (!s3v_buf_sem.count) return -EBUSY;
-        e = d->platform->idle(d->platform->ctx);
+        e = dri1_dma_idle(d);
         if (e) { d->quarantined = true; return dri1_dma_fault(d, e); }
         d->task.routine = NULL;
         dri1_dma_complete(d);

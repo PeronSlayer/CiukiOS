@@ -106,11 +106,30 @@ int dri1_dma_open(drm_device_t *d, const struct dri1_dma_platform *p, const stru
     return 0;
 }
 
+static int idle_callback(drm_device_t *d)
+{
+    if (!d || !d->platform) return -EINVAL;
+    if (d->resource_callback) return -EBUSY;
+    d->resource_callback = true;
+    int e = d->platform->idle(d->platform->ctx);
+    d->resource_callback = false;
+    if (e) { d->quarantined = true; return e < 0 ? e : -EIO; }
+    return 0;
+}
+
+int dri1_dma_idle(drm_device_t *d)
+{
+    if (d && d->preparing) return -EBUSY;
+    return idle_callback(d);
+}
+
 int dri1_dma_revoke(drm_device_t *d, unsigned owner)
 {
     if (!d || !d->platform) return -EINVAL;
     if (d->resource_callback || d->preparing) return -EBUSY;
+    d->resource_callback = true;
     int e = d->platform->revoke(d->platform->ctx, owner);
+    d->resource_callback = false;
     if (e) { d->quarantined = true; return e < 0 ? e : -EIO; }
     return 0;
 }
@@ -145,8 +164,8 @@ int dri1_dma_quiesce(drm_device_t *d)
     if (d->server) return -EBUSY;
     d->closing = true;
     if (d->drained) return 0;
-    int e = d->platform->idle(d->platform->ctx);
-    if (e) { d->quarantined = true; return e < 0 ? e : -EIO; }
+    int e = dri1_dma_idle(d);
+    if (e) return e;
     e = dri1_dma_revoke(d, 0);
     if (!e) e = unpin_owner(d, 0);
     if (!e) d->drained = true;
@@ -221,8 +240,8 @@ int dri1_dma_reclaim(drm_device_t *d, unsigned owner)
 {
     if (!d || !d->platform || !owner) return -EINVAL;
     if (d->submitting || d->resource_callback || d->preparing) return -EBUSY;
-    int e = d->platform->idle(d->platform->ctx);
-    if (e) { d->quarantined = true; return e < 0 ? e : -EIO; }
+    int e = dri1_dma_idle(d);
+    if (e) return e;
     e = dri1_dma_revoke(d, owner);
     if (e) return e;
     e = unpin_owner(d, owner);
@@ -290,10 +309,8 @@ static int prepare_owned(drm_device_t *d, unsigned index, unsigned bytes,
     if (b->resource_pin) {
         /* Original command-buffer completion is not full engine idle.
          * Reusing this slot may drop its old pins only after that proof. */
-        d->resource_callback = true;
-        e = p->idle(p->ctx);
-        d->resource_callback = false;
-        if (e) { d->quarantined = true; return e < 0 ? e : -EIO; }
+        e = idle_callback(d); /* internal reuse phase of this preparation */
+        if (e) return e;
         e = dri1_dma_live(d);
         if (!e) e = owner_live(d);
         if (!e) e = unpin(d, b);

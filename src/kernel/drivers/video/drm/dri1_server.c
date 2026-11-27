@@ -36,7 +36,7 @@ static int active(struct dri1_server *s)
 }
 static int idle(struct dri1_server *s)
 {
-    int e = s->device->platform->idle(s->device->platform->ctx);
+    int e = dri1_dma_idle(s->device);
     if (e) {
         s->closing = true;
         s->device->quarantined = true;
@@ -145,7 +145,11 @@ int dri1_server_preclose(struct dri1_server *s)
     s->closing = true; /* No new work, even if idle or revoke fails. */
     s->dispatch = true; /* callbacks cannot erase/rebind the retained owner */
     e = idle(s);
-    if (!e) e = s->config.revoke(s->config.ctx);
+    if (!e) {
+        s->device->resource_callback = true;
+        e = s->config.revoke(s->config.ctx);
+        s->device->resource_callback = false;
+    }
     s->dispatch = false;
     if (e) { s->device->quarantined = true; return e < 0 ? e : -EIO; }
     /* Cleanup authority now proves DMA idle AND all client aliases gone.

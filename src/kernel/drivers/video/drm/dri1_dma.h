@@ -128,7 +128,7 @@ typedef struct drm_device {
     bool quarantined, touched, closing, drained;
     bool resource_guard; /* native DIX deletion owns a scoped idle proof */
     bool submitting; /* one copied submission; no provider lifetime reentry */
-    bool resource_callback; /* pin/unpin/old-pin idle callback owns the core */
+    bool resource_callback; /* idle/revoke/pin/unpin provider owns the core */
     bool preparing; /* immutable-copy/pin/verify/publish transaction cannot nest */
     int submission_context;
     uint64_t start_us;
@@ -154,6 +154,10 @@ int dri1_dma_close(drm_device_t *);
  * every allocation for retry; success is stable because admission is shut.
  * Families call this BEFORE destroying original dev_private. */
 int dri1_dma_quiesce(drm_device_t *);
+/* Retained cleanup authority, also used by native/family idle proofs.
+ * Excludes provider reentry into core lifetime/preparation operations;
+ * works after generation loss. Failure quarantines without releasing. */
+int dri1_dma_idle(drm_device_t *);
 int dri1_dma_revoke(drm_device_t *, unsigned owner);
 int dri1_dma_reclaim(drm_device_t *, unsigned owner);
 int dri1_dma_begin(drm_device_t *, unsigned owner);

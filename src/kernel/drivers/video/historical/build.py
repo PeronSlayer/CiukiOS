@@ -118,7 +118,7 @@ def build(out, cflags, *, target=False, include_core=True):
                             'dri1_dma_grant', 'dri1_dma_prepare', 'dri1_dma_prepare_sarea',
                             'dri1_dma_complete', 'dri1_dma_fifo', 'dri1_dma_delay',
                             'dri1_dma_read', 'dri1_dma_write', 'dri1_dma_sleep',
-                            'dri1_dma_revoke', 'dri1_dma_reclaim'}
+                            'dri1_dma_idle', 'dri1_dma_revoke', 'dri1_dma_reclaim'}
             if undefined - allowed:
                 raise ValueError(('unexpected canonical DMA import', obj, undefined - allowed))
     return (objects[0], local) if include_core else (local,)

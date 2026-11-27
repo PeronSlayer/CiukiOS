@@ -17,12 +17,32 @@ static int ready(drm_device_t *d)
 
 static int drain(drm_device_t *d)
 {
-    int e = d->platform->idle(d->platform->ctx);
+    int e = dri1_dma_idle(d);
     if (e) {
         d->quarantined = true;
         return dri1_dma_fault(d, e);
     }
     return ready(d);
+}
+
+static int write_ready(drm_device_t *d, unsigned device)
+{
+    /* VT8601A rev.1.82 p.113: command buffer full and PCI write buffer
+     * nonempty. These are i1 bits, never XP's completion vocabulary.
+     * Do not wait for setup-engine idle inside a partial vertex stream. */
+    if (device != 0x8500) return ready(d);
+    for (;;) {
+        int e = ready(d);
+        if (e) return e;
+        uint32_t status = dri1_dma_read(d, (uintptr_t)d->maps[1].handle + 0x2120);
+        e = ready(d); /* read/provider may lose authority or use the deadline */
+        if (e) return e;
+        if (!(status & 0x02800000u)) return 0;
+        /* Shared request budget, including when the clock stops. No
+         * per-word restart and no hardware wait-mask/reset writes. */
+        dri1_dma_delay(d, 1);
+        if (d->error) return d->error;
+    }
 }
 
 static int execute(drm_device_t *d, const struct gpuhist_trident_binding *binding,
@@ -49,15 +69,15 @@ static int execute(drm_device_t *d, const struct gpuhist_trident_binding *bindin
     for (unsigned at = 0; at < r.pairs; at += stride) {
         e = drain(d);
         if (e) return e;
-        if (!at) {
-            b->used = (int)bytes;
-            b->pending = 1;
-            d->dma->this_buffer = b;
-        }
         for (unsigned i = 0; i < stride; ++i) {
             const struct gpuhist_trident_pair *p = &copy[at + i];
-            e = ready(d);
+            e = write_ready(d, target.device);
             if (e) return e;
+            if (!at && !i) {
+                b->used = (int)bytes;
+                b->pending = 1;
+                d->dma->this_buffer = b;
+            }
             dri1_dma_write(d, (uintptr_t)d->maps[1].handle + p->reg, p->value);
             if (d->error) return d->error;
         }

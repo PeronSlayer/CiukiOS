@@ -53,7 +53,12 @@ static int copy_to(void *ctx, void *to, const void *from, size_t bytes)
 static uint64_t now(void *ctx) { (void)ctx; return 0; }
 static int delay(void *ctx, unsigned us) { (void)ctx; (void)us; return 0; }
 static int read32(void *ctx, unsigned off, uint32_t *v)
-{ (void)ctx; (void)off; (void)v; assert(!"physical idle belongs to the modeled owner"); return -EIO; }
+{
+    (void)ctx;
+    assert(off == 0x2120 && device.submitting && m.verifies == 1);
+    *v = 0; /* i1 command/PCI buffers accept a word; full idle is separate */
+    return 0;
+}
 static int write32(void *ctx, unsigned off, uint32_t value)
 {
     (void)ctx;
@@ -75,6 +80,14 @@ static void retirement_probe(void)
     assert(gpuhist_dri_transport_enter_server(&transport) < 0);
     assert(dri1_server_preclose(&server) < 0 && dri1_server_close(&server) < 0);
     assert(dri1_server_unbind(&server) < 0 && dri1_dma_close(&device) < 0);
+    assert(device.resource_callback);
+    void *pin = device.buffers[0].resource_pin;
+    unsigned allocations = m.allocations;
+    assert(dri1_dma_idle(&device) == -EBUSY);
+    assert(dri1_dma_reclaim(&device, m.owners[0]) == -EBUSY);
+    assert(dri1_dma_revoke(&device, m.owners[0]) == -EBUSY);
+    assert(dri1_dma_begin(&device, m.owners[0]) == -EBUSY);
+    assert(device.buffers[0].resource_pin == pin && m.allocations == allocations);
     assert(!gpuhist_dri_transport_caller(&transport));
 }
 static int idle(void *ctx)

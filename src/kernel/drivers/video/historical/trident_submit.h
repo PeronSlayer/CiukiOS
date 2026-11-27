@@ -18,8 +18,10 @@ struct gpuhist_trident_submission {
  * generation pinned through execution and failed-drain cleanup. Never pass
  * a client-derived binding. The mandatory platform verifier remains the
  * full family/resource gate; the local decoder adds the colour grammar.
- * idle must prove all engines/command/write buffers drained; write32 must
- * implement bounded ordered exact-chip flow control. No success defaults.
+ * idle must prove all engines/command/write buffers drained. The executor
+ * polls i1 CPU buffer admission through read32 before every ordered write;
+ * XP still requires bounded exact-chip flow control in write32. No success
+ * defaults, and no i1 status bit is used on XP.
  * A bound shared server requires its kernel-tracked context lock and the
  * matching SHM word throughout the scope; grants/uploads need no such lock.
  * Success has no fallible client output. Failure after the first attempted

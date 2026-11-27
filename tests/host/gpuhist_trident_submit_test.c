@@ -34,6 +34,11 @@ static struct model {
     struct gpuhist_trident_binding pinned_target;
     bool resources_pinned;
     unsigned resource_pins, resource_unpins;
+    unsigned status_reads, delays, busy_at_write, busy_reads, busy_each_word;
+    unsigned read_fault, delay_fault, lose_at_read, lose_lock_at_read;
+    unsigned lose_at_delay, lose_lock_at_delay, clock_at_read;
+    uint32_t buffer_status, observed_status;
+    bool frozen_clock, rewind_at_read, reenter_read;
 } m;
 
 static int live(void *ctx, unsigned generation)
@@ -67,9 +72,46 @@ static int copy_from(void *ctx, void *out, const void *in, size_t bytes)
 static int copy_to(void *ctx, void *out, const void *in, size_t bytes)
 { (void)ctx; (void)out; (void)in; (void)bytes; ++m.outputs; assert(!"no client output on submit"); return -EFAULT; }
 static uint64_t now(void *ctx) { (void)ctx; return m.clock; }
-static int delay(void *ctx, unsigned us) { (void)ctx; (void)us; return 0; }
+static int delay(void *ctx, unsigned us)
+{
+    (void)ctx;
+    ++m.delays;
+    assert(us == 1 && device.submitting && m.resources_pinned);
+    if (!m.frozen_clock) m.clock += us;
+    if (m.lose_at_delay == m.delays) m.alive = false;
+    if (m.lose_lock_at_delay == m.delays)
+        ((dri1_hw_lock *)device.maps[0].handle)->lock = 0;
+    return m.delay_fault == m.delays ? -EIO : 0;
+}
 static int read32(void *ctx, unsigned off, uint32_t *value)
-{ (void)ctx; (void)off; (void)value; assert(!"exact-chip idle belongs to the existing provider"); return -EIO; }
+{
+    (void)ctx;
+    assert(m.target.device == 0x8500 || m.mutate);
+    assert(off == 0x2120 && device.submitting && m.resources_pinned);
+    ++m.status_reads;
+    if (m.reenter_read) {
+        assert(dri1_dma_close(&device) == -EBUSY);
+        assert(dri1_dma_reclaim(&device, 17) == -EBUSY);
+        assert(dri1_server_preclose(&server) == -EBUSY && !server.closing);
+        assert(dri1_server_context_destroy(&server, m.context) == -EBUSY);
+        assert(dri1_dma_submission_begin(&device, 17, (int)m.context) == -EBUSY);
+    }
+    *value = 0;
+    if (m.busy_at_write == m.nwrites + 1u && m.busy_reads) {
+        --m.busy_reads;
+        *value = m.buffer_status;
+    }
+    if (m.busy_each_word &&
+        (m.status_reads - 1u) % (m.busy_each_word + 1u) < m.busy_each_word)
+        *value = m.buffer_status;
+    m.observed_status = *value;
+    if (m.lose_at_read == m.status_reads) m.alive = false;
+    if (m.lose_lock_at_read == m.status_reads)
+        ((dri1_hw_lock *)device.maps[0].handle)->lock = 0;
+    if (m.clock_at_read == m.status_reads) m.clock += DRI1_DMA_WAIT_US;
+    if (m.rewind_at_read) m.clock = 0;
+    return m.read_fault == m.status_reads ? -EIO : 0;
+}
 static int write32(void *ctx, unsigned off, uint32_t value)
 {
     (void)ctx;
@@ -77,6 +119,11 @@ static int write32(void *ctx, unsigned off, uint32_t value)
     assert(m.resources_pinned && device.buffers[0].resource_pin == &m.pinned_target);
     assert(device.dma->this_buffer == &device.buffers[0] && device.buffers[0].pending);
     assert(m.nwrites < m.pairs);
+    if (m.pinned_target.device == 0x8500) {
+        assert(m.status_reads && !(m.observed_status & 0x02800000u));
+        assert(!m.busy_reads || m.busy_at_write != m.nwrites + 1u ||
+               !(m.buffer_status & 0x02800000u));
+    }
     const struct gpuhist_trident_pair *p = &m.expected[m.nwrites];
     assert(off == p->reg && value == p->value);
     m.writes[m.nwrites++] = (struct gpuhist_trident_pair){off, value, 32};
@@ -513,6 +560,92 @@ static void blocked_io(void)
         finish();
     }
 }
+static void cpu_buffer_flow(void)
+{
+    /* The model independently exposes each documented blocking condition
+     * before EVERY word, including partial-vertex writes and triangle 2.
+     * A write while either condition remains set is a fixture failure. */
+    const uint32_t masks[] = {0x02000000u, 0x00800000u, 0x02800000u};
+    for (unsigned k = 0; k < 3; ++k) {
+        for (unsigned at = 1; at <= 30; ++at) {
+            start(0x8500);
+            m.pairs *= 2; m.request.pairs = m.pairs;
+            m.busy_at_write = at; m.busy_reads = 3; m.buffer_status = masks[k];
+            m.reenter_read = true;
+            assert(!submit() && m.nwrites == 30 && m.status_reads == 33 && m.delays == 3);
+            assert(m.idles == 3 && !device.buffers[0].pending && m.resources_pinned);
+            finish();
+        }
+    }
+    start(0x8500);
+    m.busy_at_write = 7; m.busy_reads = 1; m.buffer_status = 0xfd7fffffu;
+    assert(!submit() && m.status_reads == 15 && !m.delays);
+    /* Setup-engine busy while receiving vertices must NOT deadlock them. */
+    assert(m.nwrites == 15);
+    finish();
+
+    for (unsigned at = 1; at <= 15; ++at) {
+        for (unsigned kind = 0; kind < 5; ++kind) {
+            start(0x8500);
+            if (kind == 0) m.read_fault = at;
+            else if (kind == 1) m.lose_at_read = at;
+            else if (kind == 2) m.lose_lock_at_read = at;
+            else if (kind == 3) m.clock_at_read = at;
+            else { m.clock = 1; m.rewind_at_read = true; }
+            int expected = kind == 0 ? -EIO : kind == 1 || kind == 2 ? -EACCES : -EBUSY;
+            assert(submit() == expected && m.nwrites == (kind == 4 ? 0 : at - 1));
+            assert(!!device.buffers[0].pending == !!m.nwrites && m.resources_pinned);
+            if (m.nwrites) assert(device.quarantined);
+            unsigned retained = m.allocations;
+            m.idle_fault = m.idles + 1;
+            assert(dri1_dma_reclaim(&device, 17) == -EBUSY);
+            assert(m.resources_pinned && m.allocations == retained && !m.resource_unpins);
+            finish();
+        }
+    }
+    for (unsigned at = 1; at <= 15; ++at) {
+        for (unsigned kind = 0; kind < 3; ++kind) {
+            start(0x8500);
+            m.busy_at_write = at; m.busy_reads = 3; m.buffer_status = 0x02800000;
+            if (kind == 0) m.delay_fault = 1;
+            else if (kind == 1) m.lose_at_delay = 1;
+            else m.lose_lock_at_delay = 1;
+            assert(submit() == (kind ? -EACCES : -EIO) && m.nwrites == at - 1 && m.delays == 1);
+            assert(!!device.buffers[0].pending == !!m.nwrites && m.resources_pinned);
+            finish();
+        }
+    }
+    for (unsigned k = 0; k < 3; ++k) {
+        for (unsigned wrote = 0; wrote < 2; ++wrote) {
+            start(0x8500);
+            m.busy_at_write = wrote ? 7 : 1;
+            m.busy_reads = UINT32_MAX; m.buffer_status = masks[k]; m.frozen_clock = true;
+            assert(submit() == -EBUSY && m.nwrites == (wrote ? 6 : 0));
+            assert(m.delays == DRI1_DMA_MAX_POLLS && device.polls == DRI1_DMA_MAX_POLLS + 1);
+            assert(!!device.buffers[0].pending == !!wrote && m.resources_pinned);
+            finish();
+        }
+    }
+    /* Last permitted unsuccessful poll can still be followed by success. */
+    start(0x8500);
+    m.busy_at_write = 1; m.busy_reads = DRI1_DMA_MAX_POLLS - 1;
+    m.buffer_status = 0x02000000; m.frozen_clock = true;
+    assert(!submit() && m.delays == DRI1_DMA_MAX_POLLS - 1);
+    finish();
+    /* The budget is shared across separate words and separate primitives;
+     * 25 writes consume it, the 26th cannot restart a fresh poll budget. */
+    start(0x8500);
+    m.pairs *= 2; m.request.pairs = m.pairs;
+    m.busy_each_word = 4000; m.buffer_status = 0x02800000; m.frozen_clock = true;
+    assert(submit() == -EBUSY && m.nwrites == 25 && m.idles == 2);
+    assert(m.delays == DRI1_DMA_MAX_POLLS && device.polls == DRI1_DMA_MAX_POLLS + 1);
+    assert(device.buffers[0].pending && device.quarantined && m.resources_pinned);
+    finish();
+    start(0x9910);
+    assert(!submit() && !m.status_reads && !m.delays);
+    finish();
+    puts("Trident i1 CPU flow: every word/second triangle stalls, real core read/delay/loss/deadline/poll budget, retained pins, XP isolation PASS");
+}
 int main(void)
 {
     for (unsigned i = 0; i < 2; ++i) {
@@ -521,6 +654,7 @@ int main(void)
     }
     file_capacity();
     blocked_io();
+    cpu_buffer_flow();
     puts("Trident shared-core submission: actual encoder/context ownership, copied inputs, whole-stream refusal, ordered MMIO/pixels, every write failure/revoke, retained idle/revoke cleanup PASS");
     return 0;
 }

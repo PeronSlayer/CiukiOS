@@ -51,9 +51,11 @@ static int read32(void *ctx, unsigned off, uint32_t *out)
 { assert(ctx == &m && off < sizeof(registers)); *out = 0; return 0; }
 static int write32(void *ctx, unsigned off, uint32_t value)
 { assert(ctx == &m && off < sizeof(registers)); (void)value; return 0; }
+static void reentry(void);
 static int idle(void *ctx)
 {
     assert(ctx == &m); ++m.idles; m.idle_sequence = ++m.sequence;
+    reentry();
     if (m.lose_idle) m.alive = false;
     return m.idle_error;
 }
@@ -61,6 +63,7 @@ static int revoke(void *ctx, unsigned owner)
 {
     assert(ctx == &m && (owner == 0 || owner == 9 || owner == 10));
     assert(m.idle_sequence && !m.idle_error);
+    reentry();
     ++m.revokes; m.revoke_sequence = ++m.sequence;
     return m.revoke_error;
 }
@@ -81,6 +84,7 @@ static void reentry(void)
     assert(dri1_dma_quiesce(&device) == -EBUSY);
     assert(dri1_dma_reclaim(&device, 9) == -EBUSY);
     assert(dri1_dma_revoke(&device, 9) == -EBUSY);
+    assert(dri1_dma_idle(&device) == -EBUSY);
     assert(dri1_dma_begin(&device, 10) == -EBUSY);
     assert(dri1_dma_prepare(&device, 0, 4) == -EBUSY);
     assert(dri1_dma_submission_end(&device, 0) < 0);
@@ -136,6 +140,7 @@ static int verify(void *ctx, unsigned owner, unsigned generation, const uint32_t
     assert(dri1_dma_reclaim(&device, owner) == -EBUSY);
     assert(dri1_dma_close(&device) == -EBUSY);
     assert(dri1_dma_revoke(&device, owner) == -EBUSY);
+    assert(dri1_dma_idle(&device) == -EBUSY);
     assert(dri1_dma_begin(&device, owner) == -EBUSY);
     assert(dri1_dma_submission_end(&device, 0) < 0);
     assert(device.buffers[owner - 9].resource_pin == pin);
@@ -285,6 +290,7 @@ static void failures(void)
 }
 int main(void)
 {
+    assert(dri1_dma_idle(NULL) == -EINVAL && dri1_dma_idle(&device) == -EINVAL);
     struct dri1_dma_platform bad = platform;
     bad.pin_resources = NULL;
     assert(dri1_dma_open(&device, &bad, &config) == -EINVAL);

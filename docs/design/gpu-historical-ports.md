@@ -1,5 +1,56 @@
 # Historical GPU ports (fx-gpuhist)
 
+## Trident i1 CPU submission flow control (Round 13 continuation)
+
+Research clock (`date -Is`): `2026-11-27T13:32:34+01:00`.
+Compared the actual `historical/trident_submit.c` executor and retained
+original `blade_accel.c`/`trident_regs.h` with VIA's original
+[VT8601A rev.1.82 manual](https://device.report/m/d3fa37cfc12b4eea6a4ad0b70eec9e76c7680b123496f8cabcf911099bc34730),
+pp.113, 116–118. GE status at 0x2120 distinguishes command-buffer-full
+(bit 25) from outstanding PCI writes (bit 23). Sequential vertex loading
+can keep the setup engine busy until all three vertices arrive; waiting
+for full engine idle between these words would stop forward progress.
+The existing whole-primitive idle proofs remain necessary but do not
+replace individual write admission.
+
+Decision: the existing copied executor polls those two buffer status bits
+before each i1 register write, through the SAME core's checked read/delay
+services. Check the request deadline again after the status read. Use the
+shared per-request poll budget so a stalled clock cannot allow unbounded
+polling across words/primitives. Do not poll setup/raster busy bits inside
+the vertex stream, reset an engine or program the hardware Wait Mask.
+One complete, last-flagged triangle is submitted between full idle proofs;
+the documented vertex/attribute capacity therefore suffices without another
+queued triangle. A same-device read orders each preceding posted write,
+as required by Linux's [device-I/O guide](https://docs.kernel.org/6.1/driver-api/device-io.html).
+Do not apply these i1 bits to XP; its exact-chip write provider remains
+required. Keep all pins and failed-write state for the existing cleanup.
+
+This completes this CPU colour executor's buffer-admission step, not its
+actual allocation/clip/alias providers, full family D5 or runtime admission.
+No hardware-memory limit changes; Resource Kit `wrkc30_3.htm:426–436`
+continues to assign graphics heap/mapping management to system/driver code.
+
+### Cleanup callback exclusion
+
+Research clock (`date -Is`): `2026-11-27T13:36:56+01:00`.
+Compared the same core's cleanup paths against Linux's
+[DMA lifetime guide](https://docs.kernel.org/6.1/core-api/dma-api-howto.html)
+and [object lifetime/reservation rules](https://docs.kernel.org/6.1/gpu/drm-mm.html#gem-objects-lifetime).
+The retained pin/unpin callbacks exclude core reentry, but the preceding
+idle/revoke callbacks still allowed a direct recursive core reclaim. That
+could release tokens or erase pending state while the outer cleanup still
+borrowed it. Native-server dispatch guards alone do not protect direct
+core entry.
+
+Decision: reuse the existing core callback exclusion around full-idle and
+alias-revoke providers, including the server's global revoke callback.
+Route core reuse/reclaim/close, native-server idle and both historical
+family idle calls through one shared `dri1_dma_idle` helper. Keep cleanup
+authority after generation loss; do not require live client admission for
+idle/revoke. Refusal and positive provider errors keep the existing retry
+semantics. No new lock, heap, owner, provider callback or public ABI.
+
 ## Physical completion polling (Round 13 continuation)
 
 Research clock (`date -Is`): `2026-11-27T11:12:28+01:00`.
