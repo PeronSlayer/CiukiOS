@@ -151,6 +151,32 @@ static void quarantine(struct com_port *p, const char *reason)
     kwait_wake_irq(&p->wait,false);
 }
 static void service_deferred(void *arg);
+/* fx-w32wake round 3: the continuation of a serviced interrupt is a latch of
+ * the device work queue (work.h kwork_latch_raise), one per port, not a ring
+ * entry. service() masks the UART (IER=0) and leaves the drain and the
+ * re-arm to the thread; kwork_queue refused that entry when its 64-slot ring
+ * was full or the worker did not exist yet, and the only safe answer to a
+ * UART that would stay masked was to quarantine the port: a serial mouse or
+ * a modem was lost until the next boot for a full ring at one interrupt. A
+ * raise cannot be refused, so that failure is gone. p->deferred stays the
+ * driver's own state (set here, cleared when service_deferred starts): the
+ * worker clears the raised bit before the callback, so service_deferred's
+ * raise of its own latch for a longer drain is a new turn. Linux 8250
+ * drains in the interrupt and defers the rest through the port's own work
+ * item (drivers/tty/serial/8250/8250_port.c v6.12 serial8250_handle_irq ->
+ * serial8250_rx_chars -> tty_flip_buffer_push -> queue_work, "%false if
+ * @work was already on a queue"); Microsoft's serial driver queues the
+ * device's own DPC objects from SerialISR (Windows-driver-samples serial/
+ * serial isr.c, utils.c SerialInsertQueueDpc -> WdfDpcEnqueue, FALSE only
+ * for an object already queued). Neither can run out of room for the
+ * continuation. ports[] is static kernel storage, as a latch requires (no
+ * cancel). */
+#define PORT_LATCH(i) KWORK_LATCH(service_deferred, &ports[i])
+static struct kwork_latch continuation[CIUKI_COM_MAX] = {
+    PORT_LATCH(0), PORT_LATCH(1), PORT_LATCH(2), PORT_LATCH(3),
+    PORT_LATCH(4), PORT_LATCH(5), PORT_LATCH(6), PORT_LATCH(7),
+};
+_Static_assert(CIUKI_COM_MAX == 8, "one continuation latch per COM port");
 static void mouse_packet(struct com_port *p, const struct serial_mouse_packet *packet)
 {
     if (packet->dx) input_serial_event(INPUT_REL,INPUT_X,packet->dx,p->status.generation,g_ticks);
@@ -253,7 +279,7 @@ static bool service(struct com_port *p)
      * asserted. Mask this UART and finish in a bounded worker, then rearm. */
     if (p->status.flags&CIUKI_COM_READY) {
         wr(p,1,0); p->deferred=true; p->deferred_generation=p->status.generation;
-        if (!kwork_queue(service_deferred,p)) { p->deferred=false; quarantine(p,"IRQ continuation unavailable; resources retained."); }
+        kwork_latch_raise(&continuation[p-ports]);   /* never refused: the masked UART is always re-armed */
     }
     kwait_wake_irq(&p->wait,true);
     return true;
@@ -278,7 +304,7 @@ static void service_deferred(void *arg)
         if ((p->status.flags&CIUKI_COM_READY) && p->status.tx_queued && (rd(p,5)&0x20)) transmit(p);
         if (n==16) {
             p->deferred=true;
-            if (!kwork_queue(service_deferred,p)) { p->deferred=false; quarantine(p,"RX continuation unavailable; resources retained."); }
+            kwork_latch_raise(&continuation[p-ports]);   /* a new turn: the bit was cleared before this callback */
         } else if (p->status.flags&CIUKI_COM_READY) {
             output_flow(p);
             wr(p,1,p->ier);

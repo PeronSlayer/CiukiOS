@@ -9,6 +9,8 @@ extern uint32_t net_socket_count(void) __attribute__((weak));
 struct process;
 extern void net_fd_changed(struct process *, unsigned) __attribute__((weak));
 extern void w32_changed_wake(void) __attribute__((weak));
+/* fx-w32wake: proc/win32/service.c; harnesses without the Win32 personality */
+extern void w32_endpoint_changed(void *watch, unsigned kind) __attribute__((weak));
 #pragma weak w32_service_listen_ready /* fx-acceptwake: harnesses without the Win32 personality */
 #include <ciuki/desktop.h>
 #include <ciuki/signal.h>
@@ -56,6 +58,10 @@ struct channel {
      * link closes; their O_ACCMODE. */
     struct proc_object *files[CIUKI_SECURITY_FILE_SLOTS];
     uint32_t file_access[CIUKI_SECURITY_FILE_SLOTS];
+    /* fx-w32wake: the Win32 service link whose waiters read this side's
+     * readiness (channel_w32_watch); NULL on every other channel. */
+    void *w32_watch[2];
+    uint8_t w32_kind[2];
 };
 
 static void channel_security_discard(struct channel *c);
@@ -180,6 +186,34 @@ static void channel_wake(struct channel *c, unsigned side)
         c->revoked[0] || c->revoked[1] || !c->open[side ^ 1])
         kwait_wake_all(&c->receive[side]);
 }
+/* fx-w32wake (docs/design/win32-personality-contract.md, amendment
+ * fx-w32wake): the readiness of `side` changed (a message was queued for it,
+ * its peer closed or an end was revoked). Only a side that Win32 waiters
+ * read is watched: the ends of a Win32 service link (proc/win32/service.c).
+ * Every other channel (native programs and the desktop, framed security
+ * services, kernel notifications, pipes) runs no Win32 code here: its own
+ * waiters sleep on c->changed/c->receive and on poll (net_fd_changed).
+ * Before, every send and close in the system called w32_changed_wake(),
+ * which made each Win32 service wait runnable (T23 boot 086: w32srv's 5 s
+ * W32_SVC_WAIT with 0.5-2.5 s not blocked). The state is published before
+ * this call, as for channel_wake. Thread context, no lock, no allocation. */
+static void channel_w32_changed(struct channel *c, unsigned side)
+{
+    if (c->w32_watch[side] && w32_endpoint_changed) w32_endpoint_changed(c->w32_watch[side], c->w32_kind[side]);
+}
+/* The link sets its watch while it retains `end` and clears it (watch NULL)
+ * before it drops that reference, so a watch never outlives its link. */
+void channel_w32_watch(struct proc_object *end, void *watch, unsigned kind)
+{
+    if (!desktop_object_is_channel(end)) return;
+    struct desktop_description *d = (struct desktop_description *)end;
+    struct channel *c = d->u.endpoint.channel;
+    if (!c || c->pipe_buffer || c->npipe || c->mailslot) return;
+    uint32_t f = irq_save();
+    c->w32_watch[d->u.endpoint.side] = watch;
+    c->w32_kind[d->u.endpoint.side] = watch ? (uint8_t)kind : 0;
+    irq_restore(f);
+}
 static bool channel_ui_authority(struct process *p)
 {
     for (unsigned i = 0; i < CIUKI_OPEN_MAX; i++) {
@@ -285,7 +319,11 @@ void channel_release(struct desktop_description *d)
     channel_wake(c, 0);
     channel_wake(c, 1);
     if (net_fd_changed) net_fd_changed(0, 0);
-    if (w32_changed_wake) w32_changed_wake();
+    /* fx-w32wake: the hang-up. A service link retains both of its ends
+     * while it watches them, so a watched channel is not released here
+     * today; the calls keep the hang-up published if that ever changes. */
+    channel_w32_changed(c, 0);
+    channel_w32_changed(c, 1);
     if (c->service) channel_security_discard(c);
     if (!c->open[side ^ 1]) {
         struct channel **at=&security_channels;
@@ -641,7 +679,7 @@ int channel_send(struct process *p, int32_t fd, uint32_t message, uint32_t flags
             if (!err) {
                 channel_wake(c, peer);
                 if (net_fd_changed) net_fd_changed(0,0);
-                if (w32_changed_wake) w32_changed_wake();
+                channel_w32_changed(c, peer); /* fx-w32wake: a framed service is never watched */
                 /* sec-own: PID 1 serves OWNER in its maintenance turn; wake
                  * it for a complete request instead of the 100-tick poll. */
                 if (c->service==CIUKI_SECURITY_SERVICE_OWNER && !d->u.endpoint.side && c->complete[0] && proc_notify) proc_notify();
@@ -669,7 +707,7 @@ int channel_send(struct process *p, int32_t fd, uint32_t message, uint32_t flags
             irq_restore(f);
             channel_wake(c, peer);
             if (net_fd_changed) net_fd_changed(0, 0);
-            if (w32_changed_wake) w32_changed_wake();
+            channel_w32_changed(c, peer); /* fx-w32wake: only the waiters of this end */
             op->message = 0;
             return channel_end(op, 0);
         }
@@ -985,6 +1023,10 @@ static void channel_end_closed(struct process *p, struct desktop_description *d)
         if (c->service) channel_security_discard(c);
         channel_receive_owners(c);
         channel_wake(c, 0); channel_wake(c, 1);
+        /* fx-w32wake: a revoked end is the peer's hang-up (channel_poll_events
+         * POLLHUP). No Win32 wake was published here before: the server's
+         * service wait saw it at the next send anywhere in the system. */
+        channel_w32_changed(c, 0); channel_w32_changed(c, 1);
         channel_security_reclaim(c);
     }
 }
@@ -1196,7 +1238,7 @@ int channel_kernel_notify(struct proc_object *end, const void *data, uint32_t le
     desktop_objects.messages++;
     channel_wake(c, peer);
     if (net_fd_changed) net_fd_changed(0,0);
-    if (w32_changed_wake) w32_changed_wake();
+    channel_w32_changed(c, peer); /* fx-w32wake: a kernel endpoint is never watched */
     return 1;
 }
 /* --- sec-k07 (end) --- */
@@ -1314,6 +1356,7 @@ void channel_security_revoke(struct process *p)
             if (c->service) channel_security_discard(c);
             channel_receive_owners(c);
             channel_wake(c, 0); channel_wake(c, 1);
+            channel_w32_changed(c, 0); channel_w32_changed(c, 1); /* fx-w32wake: the peer's hang-up */
         }
         if (c->revoked[0] || c->revoked[1]) channel_security_reclaim(c);
     }

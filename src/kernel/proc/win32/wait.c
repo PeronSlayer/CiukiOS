@@ -102,6 +102,15 @@ uint32_t w32_changed_generation(void)
 }
 #pragma weak w32_status_refresh
 #pragma weak w32_status_process
+#pragma weak w32_service_wake /* fx-w32wake: service.c */
+/* The publication point of every Win32 state change (object, message, APC,
+ * timer, session latch, lease input, service link). fx-w32wake: each of the
+ * three wait queues is woken through its predicates, so a thread becomes
+ * runnable only when its own wait can end; kwait_wait_until re-tests the
+ * predicate before it blocks again, so no caller ever saw the difference
+ * except as non-blocked time. Channel traffic does not come here any more:
+ * a watched endpoint's change goes to w32_wait_endpoint or w32_service_wake
+ * (proc/channel.c channel_w32_changed), every other channel wakes nothing. */
 void w32_changed_wake(void)
 {
     w32_change_generation++;
@@ -111,7 +120,28 @@ void w32_changed_wake(void)
      * any waiter runs. */
     if (w32_status_refresh) w32_status_refresh();
     kwait_wake_ready(&object_waits);
-    kwait_wake_all(&w32_changed);
+    kwait_wake_ready(&w32_changed);
+    if (w32_service_wake) w32_service_wake();
+}
+/* fx-w32wake: the readiness of process p's desktop endpoint changed (a
+ * desktop message was queued for it, the desktop closed or was revoked).
+ * Of everything an enrolled wait tests, only w32_service_ready of a
+ * W32_WAIT_SERVICES wait of p reads that endpoint, and only p's queue status
+ * page shows it: those waits are evaluated, that page is rewritten and a
+ * waiter is woken only if one of them ended. Same publication order as
+ * w32_changed_wake: wait blocks, status page, then the wake. */
+void w32_wait_endpoint(struct process *p)
+{
+    bool ended = false;
+    uint32_t f = irq_save();
+    for (struct w32_wait *w = waiters; w; w = w->next)
+        if (w->result == W32_WAIT_PENDING && w->desktop && w->thread->process == p) {
+            w->result = acquire(w);
+            ended |= w->result != W32_WAIT_PENDING;
+        }
+    irq_restore(f);
+    if (w32_status_process) w32_status_process(p);
+    if (ended) kwait_wake_ready(&object_waits);
 }
 void w32_timer_changed(void)
 {

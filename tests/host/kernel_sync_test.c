@@ -663,6 +663,28 @@ static void count_work(void *arg)
 }
 static void tick_work(void *arg) { (void)arg; g_ticks++; }
 
+/* fx-w32wake round 2: latches (work.h kwork_latch_raise), the deferred work
+ * that a full ring cannot drop. */
+static unsigned early_seen, early_ring_seen;
+static void early_latch_work(void *arg) { CHECK(!arg && (flags & 0x200)); early_seen++; early_ring_seen = work_seen; }
+static struct kwork_latch early_latch = KWORK_LATCH(early_latch_work, 0);
+/* Before kwork_init there is no worker and kwork_queue refuses (test_work);
+ * a raise stays pending and the worker's first turn runs it. */
+static void test_work_latch_before_init(void)
+{
+    current(0);
+    unsigned before = starts;
+    flags = 0;                           /* raised in an IRQ */
+    kwork_latch_raise(&early_latch);
+    kwork_latch_raise(&early_latch);
+    CHECK(!flags);
+    flags = 0x200;
+    struct kwork_stats s;
+    kwork_snapshot(&s);
+    CHECK(s.latched == 1 && s.latch_coalesced == 1 && s.latch_pending == 1 && !s.latch_completed);
+    CHECK(early_latch.raised && starts == before && !early_seen && !s.lost);
+}
+
 static void test_work(void)
 {
     current(0);
@@ -691,6 +713,166 @@ static void test_work(void)
     kwork_snapshot(&s);
     CHECK(!s.pending && s.completed == 3 * KWORK_CAPACITY + 1 && s.queued == s.completed);
     printf("kernel services work: PASS (IRQ enqueue, FIFO wrap, counted overflow, yield)\n");
+}
+
+static unsigned latch_seen, latch_level, latch_level_seen, latch_again, latch_order[8], latch_order_n;
+static unsigned fill_seen, fill_raise_at;
+static struct kwork_latch level_latch, second_latch;
+static void level_latch_work(void *arg)
+{
+    CHECK(arg == &latch_level && (flags & 0x200) && kwork_current() && kwork_notifications() == 1);
+    CHECK(!level_latch.raised);          /* cleared before the callback */
+    latch_seen++;
+    latch_level_seen = latch_level;
+    if (latch_order_n < ARRAY_SIZE(latch_order)) latch_order[latch_order_n++] = 1;
+    if (latch_again) { latch_again--; kwork_latch_raise(&level_latch); CHECK(level_latch.raised); }
+}
+static void second_latch_work(void *arg)
+{
+    (void)arg;
+    if (latch_order_n < ARRAY_SIZE(latch_order)) latch_order[latch_order_n++] = 2;
+}
+static void fill_work(void *arg)
+{
+    (void)arg;
+    fill_seen++;
+    if (latch_order_n < ARRAY_SIZE(latch_order)) latch_order[latch_order_n++] = 0;
+    if (fill_raise_at && fill_seen == fill_raise_at) { flags = 0; kwork_latch_raise(&level_latch); flags = 0x200; }
+}
+static bool work_turn(void)
+{
+    struct task *old = g_current;
+    current(3);
+    bool ran = kwork_run_one();
+    g_current = old;
+    return ran;
+}
+static void fill_ring(void)
+{
+    struct kwork_stats s;
+    kwork_snapshot(&s);
+    uint64_t lost = s.lost;
+    flags = 0;
+    for (unsigned i = 0; i < KWORK_CAPACITY; i++) CHECK(kwork_queue(fill_work, (void *)(uintptr_t)(i + 1)));
+    CHECK(!kwork_queue(fill_work, 0));   /* the ring is full: an entry is refused and counted */
+    flags = 0x200;
+    kwork_snapshot(&s);
+    CHECK(s.pending == KWORK_CAPACITY && s.lost == lost + 1);
+}
+static void test_work_latch(void)
+{
+    current(0);
+    struct kwork_stats s, t;
+    /* The raise made before kwork_init ran once, at the worker's first turn,
+     * before any ring entry (test_work's first drain). */
+    kwork_snapshot(&s);
+    CHECK(early_seen == 1 && !early_ring_seen && !early_latch.raised && s.latch_completed == 1 && !s.latch_pending);
+
+    /* A blocked worker (worker_main's wait: queue `available`, predicate
+     * has_work) is made runnable by a raise from an IRQ, once. */
+    level_latch = (struct kwork_latch)KWORK_LATCH(level_latch_work, &latch_level);
+    second_latch = (struct kwork_latch)KWORK_LATCH(second_latch_work, 0);
+    CHECK(!has_work(0));
+    struct kwaiter idle = { .task = &tasks[3], .queue = &available, .cond = has_work };
+    available.head = waiters = &idle;
+    tasks[3].sync_waiter = &idle;
+    tasks[3].state = T_BLOCKED;
+    unsigned before = starts;
+    latch_level = 7;                     /* the state is published before the raise */
+    flags = 0;
+    kwork_latch_raise(&level_latch);
+    CHECK(!flags && starts == before + 1 && tasks[3].state == T_READY && has_work(0));
+    for (unsigned i = 0; i < 1000; i++) kwork_latch_raise(&level_latch);
+    flags = 0x200;
+    wait_unlink(&idle);
+    CHECK(starts == before + 1 && !waiters && !available.head);
+    kwork_snapshot(&t);
+    CHECK(t.latched == s.latched + 1 && t.latch_coalesced == s.latch_coalesced + 1000 && t.latch_pending == 1 &&
+          t.queued == s.queued && t.pending == 0 && t.lost == s.lost);
+    CHECK(kwork_references((uint32_t)(uintptr_t)&level_latch, (uint32_t)(uintptr_t)(&level_latch + 1)) == 1);
+    CHECK(work_turn() && latch_seen == 1 && latch_level_seen == 7 && !level_latch.raised && !has_work(0));
+    CHECK(!work_turn() && latch_seen == 1);          /* 1001 raises: one turn */
+    CHECK(!kwork_references((uint32_t)(uintptr_t)&level_latch, (uint32_t)(uintptr_t)(&level_latch + 1)));
+    kwork_snapshot(&t);
+    CHECK(t.latch_completed == s.latch_completed + 1 && !t.latch_pending && t.completed == s.completed);
+
+    /* The work ring forced full. kwork_queue refuses the 65th entry; the
+     * latch is raised all the same and runs at the worker's next turn,
+     * before the 64 entries queued ahead of it. */
+    fill_seen = 0; latch_order_n = 0;
+    fill_ring();
+    kwork_snapshot(&s);
+    latch_level = 8;
+    flags = 0;
+    kwork_latch_raise(&level_latch);
+    flags = 0x200;
+    kwork_snapshot(&t);
+    CHECK(level_latch.raised && t.latch_pending == 1 && t.pending == KWORK_CAPACITY && t.lost == s.lost);
+    CHECK(work_turn() && latch_seen == 2 && latch_level_seen == 8 && !fill_seen);
+    kwork_snapshot(&t);
+    CHECK(t.pending == KWORK_CAPACITY && !t.latch_pending);
+    drain_work();
+    CHECK(fill_seen == KWORK_CAPACITY && latch_seen == 2);
+
+    /* A record queued while the callback runs raises the latch again: the
+     * callback's own raise is a new turn, never lost and never inline. With
+     * the ring full the two alternate: latch, entry, latch, entry. */
+    fill_seen = 0; latch_order_n = 0; latch_seen = 0;
+    fill_ring();
+    latch_again = 3;
+    flags = 0;
+    kwork_latch_raise(&level_latch);
+    flags = 0x200;
+    for (unsigned i = 0; i < 8; i++) CHECK(work_turn());
+    CHECK(latch_seen == 4 && fill_seen == 4 && !latch_again);
+    static const unsigned alternate[8] = { 1, 0, 1, 0, 1, 0, 1, 0 };
+    CHECK(latch_order_n == 8 && !memcmp(latch_order, alternate, sizeof(alternate)));
+    /* A latch that raises itself at every turn does not keep the ring off
+     * the worker: its 60 remaining entries finish within 120 turns. */
+    latch_again = 1000;
+    kwork_latch_raise(&level_latch);
+    for (unsigned i = 0; i < 2 * (KWORK_CAPACITY - 4); i++) CHECK(work_turn());
+    CHECK(fill_seen == KWORK_CAPACITY && latch_seen == 4 + KWORK_CAPACITY - 4);
+    latch_again = 0;
+    drain_work();
+    CHECK(!has_work(0) && !level_latch.raised);
+
+    /* Raised from a ring callback (the input queue's work raises the lease
+     * wake this way): it runs at the next turn, before the entries behind. */
+    fill_seen = 0; latch_order_n = 0; latch_seen = 0;
+    fill_ring();
+    fill_raise_at = 2;
+    CHECK(work_turn() && work_turn() && fill_seen == 2 && level_latch.raised && !latch_seen);
+    CHECK(work_turn() && latch_seen == 1 && fill_seen == 2);
+    fill_raise_at = 0;
+    drain_work();
+    CHECK(fill_seen == KWORK_CAPACITY && latch_seen == 1);
+
+    /* Two latches run in the order they were raised; a raise of the first
+     * while it waits does not move it. */
+    latch_order_n = 0;
+    flags = 0;
+    kwork_latch_raise(&second_latch);
+    kwork_latch_raise(&level_latch);
+    kwork_latch_raise(&second_latch);
+    flags = 0x200;
+    kwork_snapshot(&t);
+    CHECK(t.latch_pending == 2);
+    drain_work();
+    CHECK(latch_order_n == 2 && latch_order[0] == 2 && latch_order[1] == 1);
+    kwork_snapshot(&t);
+    CHECK(!t.latch_pending && !t.pending && t.latched == t.latch_completed);
+
+    /* A latch without a callback is a programming error, refused loudly. */
+    static struct kwork_latch empty;
+    expect_panic = true;
+    if (!setjmp(panic_env)) { kwork_latch_raise(&empty); CHECK(false); }
+    expect_panic = false;
+    CHECK(strstr(last_log, "latch without a callback") && !empty.raised && !has_work(0));
+    flags = 0x200;
+    printf("kernel services work latch: PASS (raise before init, blocked worker woken once, ring full: 65th entry refused "
+           "and the latch still runs at the next turn, 1001 raises one turn, self-raise is a new turn, "
+           "latch/ring alternation, FIFO, no starvation)\n");
 }
 
 
@@ -1425,7 +1607,9 @@ int main(void)
     test_sync();
     test_lock_order_records();
     test_lock_order_policy();
+    test_work_latch_before_init();
     test_work();
+    test_work_latch();
     test_timer_queue();
     test_coalesced_work();
     test_irq_notification();

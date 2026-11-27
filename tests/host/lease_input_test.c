@@ -5,9 +5,35 @@
  * (tests/host/i8042_test.c, adapted as host_kernel_tests.sh does) supplies
  * the controller fakes; this file adds the process/user-copy stubs.
  * SPDX-License-Identifier: GPL-2.0-only */
+/* fx-w32wake round 2: the route's Win32 wake is a latch of the production
+ * device work queue (core/work.c), so this test runs that queue too: the
+ * real ring, forced full, and the real worker turn. The i8042 fixture's own
+ * kwork ring fakes keep serving the fixture and core/sync.c; they are renamed
+ * for that include only.
+ * Round 3: the PS/2 hand-off of drivers/i8042.c (input_irq -> input_work) is
+ * a latch too, and here it is the production one: the fixture leaves
+ * kwork_latch_raise to core/work.c, so a captured byte is decoded at a
+ * worker turn of this test (work_turn), not when interrupts return. */
+#define I8042_TEST_PRODUCTION_LATCH
+#define kwork_init fixture_kwork_init
+#define kwork_queue fixture_kwork_queue
+#define kwork_yield fixture_kwork_yield
 #define main i8042_fixture_main
 #include "fwqueue_i8042_test.c"
 #undef main
+#undef kwork_init
+#undef kwork_queue
+#undef kwork_yield
+static struct task work_task;
+static struct task *work_task_create(const char *name, void (*fn)(void *), void *arg, enum task_prio prio)
+{
+    CHECK(!strcmp(name, "device-work") && fn && !arg && prio == P_DEVICE);
+    work_task = (struct task){ .state = T_BLOCKED };
+    return &work_task;
+}
+#define task_create_kernel work_task_create
+#include "src/kernel/core/work.c"
+#undef task_create_kernel
 #include "src/kernel/proc/lease_input.c"
 
 /* fx-scperf round 3: every kernel record (the fixture's klog keeps the last). */
@@ -39,7 +65,29 @@ static const char *test_log_next(const char *prefix)
 static struct process desktop_proc, game_proc, other_proc;
 static bool lease_held = true;
 static unsigned delivered_tasks, w32_wakes;
-void w32_changed_wake(void) { w32_wakes++; }
+static void (*wake_during)(void);   /* fx-w32wake round 2: runs once inside the next Win32 wake */
+void w32_changed_wake(void)
+{
+    w32_wakes++;
+    if (wake_during) { void (*fn)(void) = wake_during; wake_during = 0; fn(); }
+}
+/* fx-w32wake round 2: the device worker (core/work.c worker_main), one turn
+ * at a time or until it has nothing left. */
+static bool work_turn(void)
+{
+    struct task *old = g_current;
+    CHECK(!kwork_init());
+    g_current = &work_task; work_task.state = T_RUNNING;
+    bool ran = kwork_run_one();
+    g_current = old;
+    return ran;
+}
+static unsigned work_turns(void)
+{
+    unsigned n = 0;
+    while (work_turn()) { n++; CHECK(n < 4096); if (n >= 4096) break; }
+    return n;
+}
 /* fx-gamecursor: the hardware pointer's tracker (drivers/pointer_track.c)
  * takes the route's position, in the desktop's coordinates. */
 static unsigned route_moves; static int32_t route_x = -1, route_y = -1;
@@ -100,7 +148,7 @@ static struct ciuki_input_lease arm_state(uint32_t flags)
 static void packet(int dx, int dy, bool left)
 {
     uint8_t b0 = 8 | (left ? 1 : 0) | (dx < 0 ? 0x10 : 0) | (dy < 0 ? 0x20 : 0);
-    mouse_byte(&native, b0, 1); mouse_byte(&native, (uint8_t)dx, 1); mouse_byte(&native, (uint8_t)dy, 1);
+    mouse_byte(native_storage, b0, 1); mouse_byte(native_storage, (uint8_t)dx, 1); mouse_byte(native_storage, (uint8_t)dy, 1);
 }
 
 static void test_lease_routing(void)
@@ -130,8 +178,9 @@ static void test_lease_routing(void)
     for (unsigned i = 0; i < 100; i++) packet(3, -2, false);
     CHECK(native_pending() == before && !before);
     CHECK(lease_input_pending(&game_proc) && !lease_input_pending(&other_proc));
-    if (input_deferred == wake_work) { input_deferred = 0; wake_work(0); }
-    CHECK(w32_wakes >= 1 && !lease.wake_queued);   /* the Win32 wait is woken through device work */
+    CHECK(!w32_wakes && wake_latch.raised);        /* queued with interrupts off: raised, nothing ran */
+    CHECK(work_turns() == 1);
+    CHECK(w32_wakes == 1 && !wake_latch.raised);   /* the Win32 wait is woken through device work, once for 400 records */
     int32_t raw_x = 0, raw_y = 0, last_x = 0, last_y = 0; unsigned relative = 0, absolute = 0;
     for (;;) {
         int n = read_lease(&game_proc);
@@ -417,28 +466,28 @@ static void test_merge(void)
     for (unsigned i = 0; i < 50; i++) packet(i & 3, -(int)(i & 1), false);   /* the stick moves, no button */
     unsigned buttons = 0;
     while (input_read(&e)) if (e.type == INPUT_BTN) buttons++;
-    CHECK(!buttons && native.queue.stats.buttons == 1);
+    CHECK(!buttons && native_storage->queue.stats.buttons == 1);
     input_usb_event(INPUT_BTN, INPUT_LEFT, 0, 73, 11);
     CHECK(input_read(&e) && e.type == INPUT_BTN && e.code == INPUT_LEFT && !e.value && !input_read(&e));
     for (unsigned i = 0; i < 8; i++) packet(1, 1, false);
     buttons = 0;
     while (input_read(&e)) if (e.type == INPUT_BTN) buttons++;
-    CHECK(!buttons && !native.queue.stats.buttons);
+    CHECK(!buttons && !native_storage->queue.stats.buttons);
 
     /* The stick presses the button the USB mouse holds (the newest transition
      * owns it), then its stream loses sync: the USB mouse's hold stays. */
     input_usb_event(INPUT_BTN, INPUT_LEFT, 1, 73, 12);
     packet(0, 0, true);
     CHECK(input_read(&e) && e.value == 1 && input_read(&e) && !e.value && input_read(&e) && e.value == 1 && !input_read(&e));
-    mouse_byte(&native, 0x00, 13);             /* a header without the always-one bit */
-    CHECK(!input_read(&e) && native.queue.stats.buttons == 1 && !native.queue.native_buttons);
+    mouse_byte(native_storage, 0x00, 13);             /* a header without the always-one bit */
+    CHECK(!input_read(&e) && native_storage->queue.stats.buttons == 1 && !native_storage->queue.native_buttons);
     input_usb_event(INPUT_BTN, INPUT_LEFT, 0, 73, 14);
     CHECK(input_read(&e) && e.type == INPUT_BTN && e.code == INPUT_LEFT && !e.value && !input_read(&e));
-    CHECK(!native.queue.stats.buttons && !native.queue.usb_buttons[INPUT_LEFT]);
+    CHECK(!native_storage->queue.stats.buttons && !native_storage->queue.usb_buttons[INPUT_LEFT]);
     /* Without a USB holder the loss of sync still ends the stick's own hold. */
     packet(0, 0, true);
     CHECK(input_read(&e) && e.value == 1 && !input_read(&e));
-    mouse_byte(&native, 0x00, 15);
+    mouse_byte(native_storage, 0x00, 15);
     CHECK(input_read(&e) && e.type == INPUT_BTN && e.code == INPUT_LEFT && !e.value && !input_read(&e));
     printf("lease input: PASS fx-phantomclick merge (USB release with a quiet stick, sync loss under a USB hold)\n");
 }
@@ -483,10 +532,10 @@ static void test_gamekeys_lease(void)
     CHECK(!lease_input_route(&desktop_proc, &s) && (s.flags & CIUKI_INPUT_LEASE_ARM));
     CHECK(strstr(last_log, "lease route=armed holder=90"));
     /* W held through the revoke; the desktop reads nothing meanwhile. */
-    key_transition(&native, 0x11, true, 1);
-    for (unsigned i = 0; i < 10; i++) key_transition(&native, 0x11, true, 2 + i);
-    keyboard_byte(&native, 0x00, 20);   /* set-2 overrun: W forgotten, RESYNC queued */
-    key_transition(&native, 0x11, true, 21);   /* still held: a fresh press */
+    key_transition(native_storage, 0x11, true, 1);
+    for (unsigned i = 0; i < 10; i++) key_transition(native_storage, 0x11, true, 2 + i);
+    keyboard_byte(native_storage, 0x00, 20);   /* set-2 overrun: W forgotten, RESYNC queued */
+    key_transition(native_storage, 0x11, true, 21);   /* still held: a fresh press */
     lease_input_disarm("revoke");
     struct ciuki_input_lease off = { .size = sizeof(off), .width = 800, .height = 600 };
     CHECK(!lease_input_route(&desktop_proc, &off) && !(off.flags & CIUKI_INPUT_LEASE_ARM));
@@ -499,12 +548,12 @@ static void test_gamekeys_lease(void)
         if (e.type == INPUT_KEY) { keys++; if (e.value == 2) folded = e.repeats; }
     }
     CHECK(keys == 3 && resyncs == 1 && folded == 9);
-    key_transition(&native, 0x11, false, 30); drain_native();
+    key_transition(native_storage, 0x11, false, 30); drain_native();
     /* A second lease ended by the desktop, one balanced tap: no record due
      * twice, nothing held. */
     s = arm_state(CIUKI_INPUT_LEASE_RELATIVE);
     CHECK(!lease_input_route(&desktop_proc, &s));
-    key_transition(&native, 0x1E, true, 40); key_transition(&native, 0x1E, false, 41);
+    key_transition(native_storage, 0x1E, true, 40); key_transition(native_storage, 0x1E, false, 41);
     CHECK(!lease_input_route(&desktop_proc, &off));
     CHECK(strstr(last_log, "[input] lease keys holder=90 presses=1 releases=1 repeats=0 coalesced=0 held=0 "
                            "overruns=0 resyncs=0 overflow=0 forgotten=0"));
@@ -536,7 +585,7 @@ static void test_cover_route(void)
     unsigned wakes = w32_wakes;
     s = arm_state(CIUKI_INPUT_LEASE_COVER); s.window = 77;
     CHECK(!lease_input_route(&desktop_proc, &s) && (s.flags & CIUKI_INPUT_LEASE_COVER) && s.window == 77);
-    if (input_deferred == wake_work) { input_deferred = 0; wake_work(0); }
+    work_turns();
     CHECK(w32_wakes > wakes);                                         /* the status pages learn the kind */
     CHECK(lease_input_cover(&game_proc) && !lease_input_cover(&other_proc) && !lease_input_cover(&desktop_proc));
     CHECK(strstr(test_log_find("[input] lease route=armed"), " cover=1 window=77"));
@@ -562,7 +611,7 @@ static void test_cover_route(void)
     wakes = w32_wakes;
     s = arm_state(0); s.window = 77;
     CHECK(!lease_input_route(&desktop_proc, &s) && !(s.flags & CIUKI_INPUT_LEASE_COVER) && s.x == 402);
-    if (input_deferred == wake_work) { input_deferred = 0; wake_work(0); }
+    work_turns();
     CHECK(w32_wakes > wakes && !lease_input_cover(&game_proc) && lat_total.renews == 1);
     packet(0, 0, true);
     CHECK(lease_input_read_cover(&game_proc, USER_BASE, CIUKI_INPUT_READ_MAX) == -ENODEV && lease.count == 1);
@@ -645,7 +694,7 @@ static void test_sclat_split(void)
     struct ciuki_input_lease s = arm_state(CIUKI_INPUT_LEASE_COVER); s.window = 1;
     s.holder = game_proc.pid;
     CHECK(!lease_input_route(&desktop_proc, &s) && lease_input_cover(&game_proc));
-    if (input_deferred == wake_work) { input_deferred = 0; wake_work(0); }
+    work_turns();
     const uint32_t main_tid = 74;
     /* A: in its message loop. Every 10 ms a packet (two records); the game
      * peeks every millisecond (pump, then the empty PeekMessage's yield),
@@ -1069,6 +1118,7 @@ static void test_wormsmouse_sclat(void)
     unsigned wakes = w32_wakes;
     uint64_t t2 = g_ticks + 10; g_ticks = t2;
     CHECK(!cursor_call(CIUKI_INPUT_LEASE_CURSOR_WARP, 200, 150, 5));
+    CHECK(work_turns() == 1);
     CHECK(lease.count == 1 && lease.asked == 1 && lease_buffers->queued_at[lease.head] == t2 &&
           lease_buffers->asked_at[lease.head] == t2 && w32_wakes == wakes + 1);
     g_ticks = t2 + 1; packet(2, 0, false);                     /* raw, position: asked at once */
@@ -1174,10 +1224,291 @@ static void test_mouse_acceleration(void)
     s=desktop_disarm(); CHECK(s.x==x && s.y==y); drain_native();
     puts("lease input: PASS fx-mouseaccel all levels, live renewal preserves cursor/carry, unchanged DirectInput raw counts");
 }
+/* fx-w32wake round 2: the route's Win32 wake cannot be dropped. Before, it
+ * was a ring entry (kwork_queue(wake_work, 0)); with the device work ring
+ * full the entry was refused and nothing asked again while the route's ring
+ * stayed non-empty. Every channel send in the system used to repair that
+ * within milliseconds (w32_changed_wake from proc/channel.c); fx-w32wake
+ * removed that herd, so the delivery itself has to be certain. Here the
+ * production ring (core/work.c) is filled to KWORK_CAPACITY and every
+ * publication of the route is checked: it runs at the worker's next turn. */
+static unsigned ring_seen;
+static void ring_work(void *arg) { (void)arg; ring_seen++; }
+static void fill_work_ring(void)
+{
+    struct kwork_stats before, after;
+    work_turns();
+    kwork_snapshot(&before);
+    uint32_t f = irq_save();
+    for (unsigned i = 0; i < KWORK_CAPACITY; i++) CHECK(kwork_queue(ring_work, (void *)(uintptr_t)(i + 1)));
+    /* Full: the entry the route's wake used to be is refused and counted. */
+    CHECK(!kwork_queue(wake_work, 0));
+    irq_restore(f);
+    kwork_snapshot(&after);
+    CHECK(after.pending == KWORK_CAPACITY && after.lost == before.lost + 1 && !after.latch_pending);
+    ring_seen = 0;
+}
+static void read_then_packet(void)
+{
+    /* Inside the Win32 wake: the game (woken) reads the ring empty and the
+     * next mouse packet arrives before the wake's callback has returned. */
+    CHECK(read_lease(&game_proc) > 0 && !lease.count && !wake_latch.raised);
+    packet(1, 0, false);
+    CHECK(lease.count && wake_latch.raised);
+}
+static void test_wake_ring_full(void)
+{
+    reset_native(); lease_input_disarm("reset"); drain_native(); work_turns();
+    lease_held = true; copy_fail = false; g_ticks = 90000;
+    desktop_proc = (struct process){ .pid = 7, .state = PROC_LIVE, .personality = PROC_NATIVE };
+    game_proc = (struct process){ .pid = 52, .state = PROC_LIVE, .personality = PROC_WIN32 };
+    other_proc = (struct process){ .pid = 30, .state = PROC_LIVE, .personality = PROC_WIN32 };
+    struct kwork_stats st;
+
+    /* 1. Arming with the ring full: the status pages still learn the route. */
+    fill_work_ring();
+    unsigned wakes = w32_wakes;
+    struct ciuki_input_lease s = arm_state(CIUKI_INPUT_LEASE_RELATIVE); s.holder = game_proc.pid;
+    CHECK(!lease_input_route(&desktop_proc, &s) && wake_latch.raised && w32_wakes == wakes);
+    CHECK(work_turn() && w32_wakes == wakes + 1 && !ring_seen);        /* the next turn, ahead of the 64 entries */
+    CHECK(work_turns() == KWORK_CAPACITY && ring_seen == KWORK_CAPACITY && w32_wakes == wakes + 1);
+
+    /* 2. The first routed record with the ring full (a PS/2 packet through
+     * the production queue, interrupts off). The latch is raised once; the
+     * records that follow add nothing; the worker's next turn publishes. */
+    fill_work_ring();
+    wakes = w32_wakes;
+    packet(3, -2, false);
+    kwork_snapshot(&st);
+    CHECK(lease_input_pending(&game_proc) && wake_latch.raised && st.latch_pending == 1 &&
+          st.pending == KWORK_CAPACITY && w32_wakes == wakes);
+    uint64_t latched = st.latched, lost = st.lost;
+    for (unsigned i = 0; i < 50; i++) packet(1, 1, false);
+    kwork_snapshot(&st);
+    CHECK(st.latched == latched && st.latch_pending == 1 && st.lost == lost);   /* no ring entry was asked for */
+    CHECK(work_turn() && w32_wakes == wakes + 1 && !ring_seen && !wake_latch.raised);
+    CHECK(lease_input_pending(&game_proc));           /* the level the woken waiter and the status page read */
+    /* The ring is still full of the 64 entries; the game reads, the mouse
+     * moves again: a second wake, again not behind the ring's backlog (one
+     * entry that waited through the latch's turn goes first). */
+    int n; unsigned records = 0;
+    while ((n = read_lease(&game_proc)) > 0) records += (unsigned)n;
+    CHECK(records == 4 * 51 && !lease_input_pending(&game_proc));
+    packet(2, 0, false);
+    CHECK(wake_latch.raised && w32_wakes == wakes + 1);
+    CHECK(work_turn() && ring_seen == 1 && w32_wakes == wakes + 1);
+    CHECK(work_turn() && ring_seen == 1 && w32_wakes == wakes + 2);
+    CHECK(work_turns() == KWORK_CAPACITY - 1 && ring_seen == KWORK_CAPACITY && w32_wakes == wakes + 2);
+
+    /* 3. A record queued while the wake's callback runs is a new turn: the
+     * worker cleared the bit before the callback. */
+    fill_work_ring();
+    wakes = w32_wakes;
+    CHECK(lease.count && !wake_latch.raised);          /* step 2's last packet, published and unread */
+    CHECK(read_lease(&game_proc) > 0 && !lease.count);
+    packet(1, 0, false);
+    wake_during = read_then_packet;
+    CHECK(work_turn() && w32_wakes == wakes + 1 && !wake_during && wake_latch.raised);
+    CHECK(work_turn() && ring_seen == 1 && work_turn() && w32_wakes == wakes + 2 && !wake_latch.raised);
+    CHECK(work_turns() == KWORK_CAPACITY - 1);
+
+    /* 4. SetCursorPos on an empty route ring (fx-wormsmouse), ring full. */
+    CHECK(read_lease(&game_proc) > 0 && !lease.count);
+    fill_work_ring();
+    wakes = w32_wakes;
+    user_cursor = (struct ciuki_input_lease_cursor){ .size = sizeof(user_cursor), .flags = CIUKI_INPUT_LEASE_CURSOR_WARP,
+                                                     .x = 100, .y = 100, .window = lease.window };
+    CHECK(!lease_input_cursor(&game_proc, CURSOR_BASE, sizeof(user_cursor)) && lease.count == 1 && wake_latch.raised);
+    CHECK(work_turn() && w32_wakes == wakes + 1 && !ring_seen);
+    CHECK(work_turns() == KWORK_CAPACITY);
+
+    /* 5. The route's kind (fx-scperf, CIUKI_W32_QUEUE_LEASE_COVER): a
+     * renewal as a COVER route and the desktop's disarm of it, ring full. */
+    fill_work_ring();
+    wakes = w32_wakes;
+    s = arm_state(CIUKI_INPUT_LEASE_COVER); s.holder = game_proc.pid; s.window = 9;
+    CHECK(!lease_input_route(&desktop_proc, &s) && lease_input_cover(&game_proc) && wake_latch.raised);
+    CHECK(work_turn() && w32_wakes == wakes + 1 && !ring_seen);
+    struct ciuki_input_lease off = { .size = sizeof(off) };
+    CHECK(!lease_input_route(&desktop_proc, &off) && !lease_input_cover(&game_proc) && wake_latch.raised);
+    CHECK(work_turn() && ring_seen == 1 && work_turn() && w32_wakes == wakes + 2);
+    CHECK(work_turns() == KWORK_CAPACITY - 1 && ring_seen == KWORK_CAPACITY);
+    kwork_snapshot(&st);
+    CHECK(!st.pending && !st.latch_pending && st.latched == st.latch_completed);
+    drain_native();
+    printf("lease input: PASS fx-w32wake round 2 (work ring full: arm, first record, record during the wake, "
+           "SetCursorPos, route kind and disarm all published at the worker's next turn; "
+           "the ring entry they used to be is refused)\n");
+}
+
+/* fx-w32wake round 3: the PS/2 interrupt's hand-off to the thread cannot be
+ * refused. input_irq captured the byte into raw_input and asked for
+ * input_work with kwork_queue, ignoring the result; so did input_work for
+ * the bytes behind the one it took, and input_retry. With the device work
+ * ring full the byte stayed in raw_input until the next byte's interrupt or
+ * the next input_read asked again: the last byte of a key release, of a
+ * mouse packet or of a button release waited for unrelated input. Here the
+ * production ring (core/work.c) is full at every step and nothing follows
+ * the bytes: no further interrupt, no input_read before the checks. */
+static void ps2_irq(bool aux, uint8_t byte)
+{
+    unsigned irq = aux ? 12 : 1;
+    fake_push(&hw, aux, byte, 0);
+    CHECK(host_handlers[irq] != 0);
+    if (!host_handlers[irq]) return;
+    uint32_t f = irq_save();
+    struct trap_frame tf = { .vector = 0x20 + irq };
+    host_in_irq = true;
+    host_handlers[irq](&tf);
+    host_in_irq = false;
+    irq_restore(f);
+}
+/* The level and its latch: while the raw FIFO holds a byte or a loss the
+ * latch is raised (input_work, when it is the one running, raises it again
+ * before it returns). Checked after every interrupt and every worker turn. */
+static bool ps2_level_latched(void) { return !(raw_count || raw_lost) || input_latch.raised; }
+static void fill_ps2_ring(void)
+{
+    fill_work_ring();
+    struct kwork_stats before, after;
+    kwork_snapshot(&before);
+    uint32_t f = irq_save();
+    CHECK(!kwork_queue(input_work, 0));     /* the entry the hand-off used to be: refused, counted */
+    irq_restore(f);
+    kwork_snapshot(&after);
+    CHECK(after.pending == KWORK_CAPACITY && after.lost == before.lost + 1 && !after.latch_pending);
+}
+/* Runs once inside the next merged-queue event (drivers/i8042.c enqueue ->
+ * task_input_raw): input_work is decoding, with its byte already taken. */
+static void (*queued_during)(void);
+void task_input_raw(void)
+{
+    if (queued_during) { void (*fn)(void) = queued_during; queued_during = 0; fn(); }
+}
+static void late_key(void) { ps2_irq(false, 0x32); }    /* set 2 make of B, captured during the decode of A */
+static void test_ps2_ring_full(void)
+{
+    reset_native(); lease_input_disarm("reset"); work_turns();
+    CHECK(i8042_init() == 0 && host_handlers[1] && host_handlers[12]);
+    drain_native(); work_turns();
+    CHECK(!raw_count && !raw_lost && !input_latch.raised && !native_pending());
+    struct kwork_stats st, st0; struct input_event e;
+
+    /* 1. A key press: one byte, one interrupt, ring full. */
+    fill_ps2_ring();
+    kwork_snapshot(&st0);
+    ps2_irq(false, 0x1C);                                   /* set 2 make of A */
+    kwork_snapshot(&st);
+    CHECK(input_latch.raised && raw_count == 1 && !native_pending());      /* captured, nothing decoded in the interrupt */
+    CHECK(st.latched == st0.latched + 1 && st.latch_pending == 1 && st.pending == KWORK_CAPACITY && st.lost == st0.lost);
+    CHECK(work_turn() && !ring_seen);                       /* the worker's next turn, ahead of the 64 entries */
+    CHECK(!raw_count && !input_latch.raised && native_pending() == 2);
+    CHECK(input_read(&e) && e.type == INPUT_KEY && e.code == INPUT_KEY_A && e.value == 1);
+    CHECK(input_read(&e) && e.type == INPUT_TEXT && e.code == 'a' && !input_read(&e));
+
+    /* 2. Its release, F0 1C: two interrupts fold into one raise; input_work
+     * takes one byte a turn and raises the latch itself for the second. The
+     * ring is still full: each latch turn lets one waiting entry go first,
+     * no more. Before, input_work's own request for the second byte was the
+     * refused one and the break code stayed in raw_input. */
+    kwork_snapshot(&st0);
+    ps2_irq(false, 0xF0); CHECK(ps2_level_latched());
+    ps2_irq(false, 0x1C);
+    kwork_snapshot(&st);
+    CHECK(input_latch.raised && raw_count == 2 && st.latched == st0.latched + 1 &&
+          st.latch_coalesced == st0.latch_coalesced + 1 && st.latch_pending == 1 && st.lost == st0.lost);
+    CHECK(work_turn() && ring_seen == 1 && raw_count == 2 && ps2_level_latched());   /* the entry that waited through step 1's turn */
+    CHECK(work_turn() && ring_seen == 1 && raw_count == 1 && input_latch.raised);    /* F0 taken; raised again for 1C */
+    CHECK(!native_pending());
+    CHECK(work_turn() && ring_seen == 2 && raw_count == 1 && ps2_level_latched());
+    CHECK(work_turn() && ring_seen == 2 && !raw_count && !input_latch.raised);
+    CHECK(native_pending() == 1 && input_read(&e) && e.type == INPUT_KEY && e.code == INPUT_KEY_A && e.value == 0);
+    CHECK(!input_read(&e));
+    CHECK(work_turns() == KWORK_CAPACITY - 2 && ring_seen == KWORK_CAPACITY);
+
+    /* 3. A mouse packet (left button down, 3 right): three interrupts on
+     * IRQ 12, then nothing. Its last byte completes the packet. */
+    fill_ps2_ring();
+    kwork_snapshot(&st0);
+    ps2_irq(true, 0x09); ps2_irq(true, 3); ps2_irq(true, 0);
+    kwork_snapshot(&st);
+    CHECK(input_latch.raised && raw_count == 3 && st.latched == st0.latched + 1 && st.lost == st0.lost && !native_pending());
+    CHECK(work_turn() && !ring_seen && raw_count == 2 && input_latch.raised);
+    CHECK(work_turn() && ring_seen == 1 && work_turn() && raw_count == 1 && input_latch.raised && !native_pending());
+    CHECK(work_turn() && ring_seen == 2 && work_turn() && !raw_count && !input_latch.raised);
+    CHECK(native_pending() == 2);
+    CHECK(input_read(&e) && e.type == INPUT_REL && e.code == INPUT_X && e.value == 3);   /* the packet's motion, then its button */
+    CHECK(input_read(&e) && e.type == INPUT_BTN && e.code == INPUT_LEFT && e.value == 1 && !input_read(&e));
+    /* The button release, the last input of the gesture. */
+    ps2_irq(true, 0x08); ps2_irq(true, 0); ps2_irq(true, 0);
+    CHECK(input_latch.raised && raw_count == 3 && !native_pending());
+    unsigned turns = 0, entries = ring_seen;
+    while (raw_count || input_latch.raised) {
+        CHECK(work_turn() && ps2_level_latched());
+        if (++turns > 8) break;
+    }
+    CHECK(turns == 6 && ring_seen == entries + 3);          /* three latch turns, one waiting entry before each */
+    CHECK(native_pending() == 1 && input_read(&e) && e.type == INPUT_BTN && e.code == INPUT_LEFT && e.value == 0);
+    CHECK(!input_read(&e));
+    work_turns();
+
+    /* 4. A byte captured while input_work is decoding (interrupts are on
+     * there, and it has already found the FIFO empty behind its byte): the
+     * worker cleared the bit before the callback, so the interrupt's raise
+     * is a new turn. */
+    fill_ps2_ring();
+    kwork_snapshot(&st0);
+    ps2_irq(false, 0x1C);
+    queued_during = late_key;
+    CHECK(work_turn() && !ring_seen && !queued_during);
+    kwork_snapshot(&st);
+    CHECK(raw_count == 1 && input_latch.raised && st.latched == st0.latched + 2 && st.latch_pending == 1 && st.lost == st0.lost);
+    CHECK(native_pending() == 2);                           /* A and its text; B is still raw */
+    CHECK(work_turn() && ring_seen == 1 && raw_count == 1 && ps2_level_latched());
+    CHECK(work_turn() && ring_seen == 1 && !raw_count && !input_latch.raised && native_pending() == 4);
+    CHECK(input_read(&e) && e.code == INPUT_KEY_A && e.value == 1 && input_read(&e) && e.type == INPUT_TEXT);
+    CHECK(input_read(&e) && e.type == INPUT_KEY && e.code == 0x30 && e.value == 1);   /* set 1 position of B */
+    CHECK(input_read(&e) && e.type == INPUT_TEXT && e.code == 'b' && !input_read(&e));
+    work_turns();
+
+    /* 5. The raw FIFO's own overflow is a level of the same latch: 70 bytes
+     * with no worker turn keep 64 and count 6 lost; the next turn reports
+     * the loss to the consumers (RESYNC) with the ring full. */
+    fill_ps2_ring();
+    kwork_snapshot(&st0);
+    for (unsigned i = 0; i < ARRAY_SIZE(raw_input) + 6; i++) { ps2_irq(false, 0x1C); CHECK(ps2_level_latched()); }
+    kwork_snapshot(&st);
+    CHECK(raw_count == ARRAY_SIZE(raw_input) && raw_lost == 6 && st.latched == st0.latched + 1 &&
+          st.latch_coalesced == st0.latch_coalesced + ARRAY_SIZE(raw_input) + 5 && st.lost == st0.lost);
+    CHECK(work_turn() && !ring_seen && !raw_count && !raw_lost && !input_latch.raised);
+    CHECK(input_read(&e) && e.type == INPUT_RESYNC && (e.flags & INPUT_F_RESYNC) && e.lost_count == ARRAY_SIZE(raw_input) + 6);
+    drain_native();
+
+    /* 6. The reader's observation (input_read -> input_retry) of a byte the
+     * interrupt has already latched folds into the raised bit: one turn. */
+    kwork_snapshot(&st0);
+    ps2_irq(false, 0x1C);
+    CHECK(!input_read(&e));                                 /* still raw: the worker has not run */
+    kwork_snapshot(&st);
+    CHECK(st.latched == st0.latched + 1 && st.latch_coalesced == st0.latch_coalesced + 1 && st.latch_pending == 1);
+    CHECK(work_turn() && ring_seen == 1 && work_turn() && !raw_count && native_pending() == 2);
+    drain_native();
+    CHECK(work_turns() == KWORK_CAPACITY - 1 && ring_seen == KWORK_CAPACITY);
+    kwork_snapshot(&st);
+    CHECK(!st.pending && !st.latch_pending && st.latched == st.latch_completed && !raw_count && !raw_lost);
+    struct i8042_stats is; i8042_snapshot(&is);
+    CHECK(i8042_stop(is.generation) == 0);
+    printf("lease input: PASS fx-w32wake round 3 (PS/2 hand-off with the work ring full: key press, key release, "
+           "mouse packet, button release, a byte captured during the decode and a raw FIFO loss all reach the "
+           "merged queue at the worker's turns with no further input; the ring entry they used to be is refused)\n");
+}
+
 int main(void)
 {
     setvbuf(stdout, NULL, _IONBF, 0);
     test_lease_routing();
+    test_wake_ring_full();
+    test_ps2_ring_full();
     test_mouse_acceleration();
     test_cover_route();
     test_sclat_split();

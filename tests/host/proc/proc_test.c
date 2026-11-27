@@ -95,10 +95,14 @@ void ktimer_wait_task(struct task *t, uint64_t d) { t->wake_tick=d; }
 #endif
 void kwait_init(struct kwait *q) { memset(q,0,sizeof(*q)); }
 void kwait_set_owner(struct kwait *q, struct task *owner) { q->owner=owner; }
-/* fx-vcachefix: a waker's waiters may run from here (kernel_core_test's exit watch). */
+/* fx-w32wake: a harness that models the wait queues supplies both wakes
+ * (tests/host/win32/kernel_core_test.c). fx-vcachefix: otherwise a waker's
+ * waiters may run from here (close_save_backend's exit watch). */
+#ifndef PROC_TEST_KWAIT_WAKES
 static void (*on_kwait_wake)(void);
 void kwait_wake_all(struct kwait *q) { (void)q; if (on_kwait_wake) on_kwait_wake(); }
 void kwait_wake_ready(struct kwait *q) { (void)q; if (on_kwait_wake) on_kwait_wake(); }
+#endif
 void kwait_wake_io(struct kwait *q) { (void)q; }
 void kwait_wake_irq(struct kwait *q, bool io) { if(io) kwait_wake_io(q); else kwait_wake_all(q); }
 void task_device_deadline(struct task *t,uint64_t d) { t->service_deadline=d; }

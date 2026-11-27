@@ -107,6 +107,27 @@ class KernelCoreTests(unittest.TestCase):
             self.assertIn(line,result.stdout)
         print(result.stdout,end='')
 
+    def test_w32wake_targeted_wakes(self):
+        # fx-w32wake: which sleeper each kernel event makes runnable (every waiter class
+        # parked through its production call) and the wakes per channel send of a
+        # desktop + Win32 message storm (docs/validation/fx-w32wake.md).
+        expected = {
+            '--w32wake': ('PASS fx-w32wake endpoints:', 'PASS fx-w32wake service wait:',
+                          'PASS fx-w32wake USER wait:', 'PASS fx-w32wake object, session, SendMessage,',
+                          'PASS fx-w32wake lease input:'),
+            '--w32wake-storm': ('fx-w32wake storm after: per channel send: general_passes=0.000 '
+                                'threads_made_runnable=0.429 spurious=0.000',
+                                'service-wait (w32srv) made runnable per round: 1.000, needed 1.000',
+                                'PASS fx-w32wake storm:'),
+        }
+        for mode, lines in expected.items():
+            result = subprocess.run([str(self.program), mode], capture_output=True,
+                                    text=True, env=self.env, timeout=60)
+            self.assertEqual(result.returncode, 0, result.stdout+result.stderr)
+            for line in lines:
+                self.assertIn(line, result.stdout)
+            print(result.stdout, end='')
+
     def test_tray_session_services(self):
         for mode in ('--service-records', '--session-services'):
             result = subprocess.run([str(self.program), mode], capture_output=True,

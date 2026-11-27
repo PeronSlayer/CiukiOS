@@ -4040,3 +4040,622 @@ R6. **Error mode in the kernel.** `SetErrorMode`/`GetErrorMode` use
   removable FAT fixture in the host harness).
 
 Host evidence: `docs/validation/fx-peimage.md`, section "Round 2".
+
+## Amendment fx-w32wake (2026-11-27): channel traffic wakes only the waiters that read it
+
+Scope: the three kernel wait queues of the Win32 personality
+(`proc/win32/wait.c`, `service.c`, `message.c`, `system.c`,
+`diagnostics.c`) and the points of `proc/channel.c` that used to wake them.
+No record, syscall, message or ABI field changes; no user-mode change.
+
+### Evidence
+
+Trial machine, boot 086 of upd12v (`build/codex/evidence/boot-086-upd12v.log`),
+recorded by fx-w32resize (`docs/validation/fx-w32resize.md`, item 9):
+
+- 41 `[win32] syscall-slow pid=7 ... name=Service op=512 action=7` records
+  of w32srv between 5.9 s and 394.5 s of the boot. They are its
+  `W32_SVC_WAIT` idle wait (5 s timeout, `apps/w32srv/main.c` `wait_work`).
+  Together they cover 128,177 ms inside the wait, of which 33,948 ms (26.5 %)
+  were not blocked; single waits show 2,550 of 6,079 ms (start 9,067 ms),
+  2,312 of 4,047 ms and 1,860 of 5,038 ms (358-363 s, the WinRAR resize) not
+  blocked. 19 of the records, 20,087 ms not blocked of 81,020 ms, end before
+  the first Win32 program starts (`[win32] start pid=30`, 257.8 s): the
+  traffic that woke w32srv then was native programs and the desktop.
+- The wait itself returned nothing in those intervals: its predicate was
+  false. The non-blocked time is w32srv being made runnable, waiting for the
+  CPU, evaluating `service_work_ready` and blocking again.
+
+Cause in the code before this amendment:
+
+1. `proc/channel.c` called `w32_changed_wake()` after every queued message
+   (`channel_send`, both the ordinary and the framed-service branch), every
+   released end (`channel_release`, pipes included) and every kernel
+   notification (`channel_kernel_notify`), whatever the channel was.
+2. `w32_changed_wake()` evaluated every enrolled Win32 wait
+   (`w32_wait_pump`), rewrote the flags of every queue status page
+   (`w32_status_refresh`) and then called `kwait_wake_all(&w32_changed)`.
+   `kwait_wake_all` (`core/sync.c` `wait_wake`) makes every thread of the
+   queue runnable without looking at its predicate; the thread tests it only
+   after it has been scheduled, and blocks again when it is false.
+3. `w32_changed` was the queue of the service wait, of the reconnect wait
+   (`W32_SVC_RECONNECT`), of the SendMessage reply wait, of the ExitProcess
+   thread drain and of the hard-error and crash-dialog waits.
+
+So one message between a native program and the desktop made w32srv and
+every other sleeper of `w32_changed` runnable. fx-syswait had already moved
+the object waits to their own queue (`object_waits`, woken through the
+predicate); the other queue and the channel side were left.
+
+Two wake-ups that the predicates need were, on the other hand, published by
+nobody and happened only because of that traffic: a revoked end
+(`channel_end_closed` at the close of a descriptor, `channel_security_revoke`
+at the stop of a process) is the peer's hang-up (`channel_poll_events`
+POLLHUP), which both `service_work_ready` and `w32_service_ready` read, and
+neither function told the Win32 queues.
+
+### Sources
+
+- Wine 10.0 `server/thread.c`
+  (https://gitlab.winehq.org/wine/wine/-/blob/wine-10.0/server/thread.c;
+  read through raw.githubusercontent.com/wine-mirror/wine/wine-10.0):
+  `wake_up( struct object *obj, int max )` walks only `obj->wait_queue`, the
+  threads waiting on that object, and calls `wake_thread`, whose comment is
+  "return >0 if OK, 0 if the wait condition is still not satisfied and -1 on
+  error": it calls `check_wait( thread )` first and ends the wait
+  (`end_wait`, `send_thread_wakeup`) only when the condition holds. A change
+  to one object never makes the waiters of another object runnable, and a
+  waiter is never woken with an unsatisfied wait.
+- Wine 10.0 `server/queue.c`
+  (https://gitlab.winehq.org/wine/wine/-/blob/wine-10.0/server/queue.c):
+  `set_queue_bits` ends with `if (is_signaled( queue )) wake_up( &queue->obj, 0 );`
+  and `is_signaled` is `(wake_bits & wake_mask) || (changed_bits &
+  changed_mask)`: a new message wakes the queue's own thread, and only when
+  it is waiting for that class of message.
+- Linux v6.12 `kernel/sched/wait.c`
+  (https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/kernel/sched/wait.c?h=v6.12):
+  `__wake_up_common` calls each entry's wake function with the waker's
+  `key` (`ret = curr->func(curr, mode, wake_flags, key);`); the kernel-doc
+  of `__wake_up` says "@key: is directly passed to the wakeup function".
+  `fs/select.c` `pollwake`
+  (https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/fs/select.c?h=v6.12):
+  `if (key && !(key_to_poll(key) & entry->key)) return 0;` before the task is
+  woken. The waker says what changed and a waiter that did not ask for it
+  stays asleep.
+- Microsoft, MsgWaitForMultipleObjects
+  (https://learn.microsoft.com/windows/win32/api/winuser/nf-winuser-msgwaitformultipleobjects):
+  "Waits until one or all of the specified objects are in the signaled state
+  or the time-out interval elapses"; the objects can include input of the
+  requested type in the calling thread's queue, and the Remarks say a later
+  call "will not return until new input of the specified type arrives". It
+  is the wait of the calling thread's own handles and queue; nothing in it
+  depends on other threads' queues.
+- Microsoft Windows 98 Resource Kit, chapter 25 (`wrkc25_5.htm`): "each
+  Win32-based application has its own message queue and, consequently, is
+  not affected by how other tasks access message queues"; chapter 28
+  (`wrkc28_8.htm`): the raw input thread "passes each message to the
+  appropriate message queue" and "each Win32-based thread can have its own
+  message queue". The Resource Kit does not describe the scheduler's wait
+  lists; Wine and Linux are the implementation references.
+
+### Which waiter reads what
+
+Every sleeper of the Win32 queues, the state its predicate reads and where
+that state is published. "General" is `w32_changed_wake()`.
+
+| Sleeper (queue) | Predicate reads | Published by |
+| --- | --- | --- |
+| `W32_SVC_WAIT` of a registered server: w32srv (`service_waits`) | a message or hang-up on the server end of one of its accepted links; a pending link; `service_pending`; a pending call-101 link for service W32SRV | the channel, for that end only (below); `connect_service` and call-101 CONNECT through `channel_service_offered` (general); `w32_services_cleanup` (general) |
+| USER's wait: GetMessage, MsgWaitForMultipleObjects, WaitMessage (`W32_WAIT_SERVICES`, `object_waits`) | the thread's queue bits; the session, font and shell latches; routed lease input; a message or hang-up on the process's desktop endpoint; the handles it names | `message.c`, `service.c`, `lease_input.c`, `objects.c` (general); the channel, for that end only |
+| session-only wait (`W32_WAIT_SESSION`, `object_waits`) | the three latches | `service.c` (general) |
+| WaitForSingleObject/MultipleObjects (`object_waits`) | process, thread, event, mutex, semaphore, timer, file and change objects; the thread's APCs | `objects.c`, `apc.c`, `files.c`, `wait.c` timer poll (general) |
+| SendMessage reply wait (`w32_changed`, 1 ms poll) | the reply; the sender's own sent-message bit | `message.c` (general) |
+| `W32_SVC_RECONNECT` (`w32_changed`) | the session desktop registered | `desktop_registered` (general) |
+| ExitProcess thread drain (`w32_changed`) | the change generation | every general wake |
+| hard-error and crash-dialog waits (`w32_changed`, 1 s loop) | the desktop's answer; the desktop gone | `diagnostics.c` (general) |
+
+No Win32 predicate reads any other channel: a native program's channel to
+the desktop, a framed security service (call 101), a kernel notification
+endpoint, an anonymous pipe, or the client end of a w32srv link (its client
+reads it with blocking channel calls, on the channel's own queues). The
+state of the waiting process itself (stop, kill, caught signal) reaches a
+blocked thread through `task_start` in `proc_stop` and `proc_interrupt`, not
+through a queue.
+
+### Decisions
+
+1. **Watched ends.** A channel side carries a watch (`w32_watch[side]`,
+   `w32_kind[side]`, `channel_w32_watch`): the Win32 service link whose
+   waiters read that side's readiness. `connect_service` watches the server
+   end of every link (kind server) and the client end of a desktop link
+   (kind client); `w32_services_cleanup` clears both when it removes the
+   link, before it drops the references that keep the ends alive, so a watch
+   never outlives its link.
+2. **The channel tells only the watched end.** Where the readiness of a
+   side changes (a message queued for it in `channel_send`, a kernel
+   notification, a release, and now also `channel_end_closed` and
+   `channel_security_revoke`), `channel_w32_changed(c, side)` calls
+   `w32_endpoint_changed(watch, kind)` when that side is watched and nothing
+   otherwise. The state is written before the call, as for `channel_wake`.
+   A channel without a watch runs no Win32 code.
+3. **Server end: the service wait's own queue.** `W32_SVC_WAIT` sleeps on
+   `service_waits`. A watched server end wakes it with
+   `kwait_wake_ready`: `service_work_ready` is evaluated in the waker's
+   context and the server becomes runnable only when it has work. Nothing
+   else is evaluated and the change generation is not advanced.
+4. **Client end of a desktop link: that process only.**
+   `w32_wait_endpoint(process)` evaluates the enrolled
+   `W32_WAIT_SERVICES` waits of that process (the only waits whose
+   `acquire` reads the endpoint), rewrites that process's queue status page
+   and wakes `object_waits` only if one of those waits ended. Same order as
+   the general wake: wait blocks, status page, wake. This replaces, for
+   channel traffic, the fx-q3msg rule "the process flags at every
+   `w32_changed_wake`": the flags still follow every general wake, and the
+   DESKTOP flag additionally follows every change of the process's own
+   desktop endpoint.
+5. **The general wake uses the predicates on all three queues.**
+   `w32_changed_wake()` keeps its publication order (generation, wait
+   blocks, status pages) and then wakes `object_waits`, `w32_changed` and
+   `service_waits` with `kwait_wake_ready`. `kwait_wait_until` re-tests its
+   predicate in a loop before every block (`core/sync.c` `wait_until`), so a
+   caller never observed a wake with a false predicate except as time; with
+   `kwait_wake_ready` that wake does not happen. The service queue stays in
+   the general wake because pending links, `service_pending` and the
+   call-101 link are published there.
+6. **Kept as general wakes**: `channel_service_offered` (a link was
+   published: rare), the named-pipe and mailslot changes
+   (`channel_npipe.inc`, `channel_mailslot.inc`: Win32 objects, rare), and
+   every wake inside `proc/win32/` and `proc/lease_input.c` (whose delivery
+   round 2 makes certain).
+7. **New publication, not only removal.** With decision 2 a client's
+   closed descriptor and a stopped process's revoked ends wake the server's
+   service wait and the client's USER wait at once (the hang-up). Before,
+   they waited for the next unrelated send or for the process's cleanup.
+
+No lost wake-up, by construction: every state a predicate reads is written
+before the wake that covers it; a wait enrols on its kwait queue and tests
+its predicate in one interrupts-off section; an enrolled Win32 wait keeps
+its result in its wait block, which the publication pass writes whether or
+not the thread has reached `kwait_wait_until` yet.
+
+The watch is read and used without a lock. Kernel code is rescheduled only
+at its own blocking and `kpreempt_point` calls (an interrupt taken in kernel
+mode returns to the interrupted code: `arch/trap.c` reschedules only on a
+return to user mode), and nothing between the read of `w32_watch[side]` and
+the end of `w32_endpoint_changed` reaches such a call: predicates, the
+acquisition pass and the status page write neither block, allocate nor log.
+`w32_services_cleanup` clears both watches right after it unlinks the link
+and before any call that can yield.
+
+### Dependencies that the old herd covered and this change does not add
+
+Found while tracing every predicate; none is a channel event. They were
+bounded before only because any channel send re-evaluated everything.
+
+- `lease_input.c` published routed input through device work
+  (`kwork_queue(wake_work)`); when the work ring was full the wake was
+  counted as lost (`[work] lost=`) and not retried. USER still makes every
+  call at least every 3 s (fx-q3msg decision 3), and the next general wake
+  or desktop message for that process evaluates the wait. Closed by round 2
+  (below): the route's wake is a latch that cannot be dropped.
+- Without session roles (before LOGON exists) `reconnect_desktop` also reads
+  the display grant, which no Win32 wake publishes. With roles (every normal
+  boot) it reads only the registration.
+- The hard-error and crash-dialog waits notice a vanished desktop through
+  `proc_find`; their own 1 s loop bounds it.
+
+### Round 2 (2026-11-27): the lease input wake cannot be dropped
+
+Scope: `core/work.c`, `include/ciuki/work.h`, `proc/lease_input.c`. No ABI,
+record, syscall, message number, log line or user-mode change.
+
+#### The defect
+
+`lease_input_divert` queues the routed mouse records with interrupts off
+(the merged input queue's exclusion: PS/2 bytes decoded by the input work,
+USB reports by `usb_hid.c`), so the Win32 publication cannot run there:
+`w32_changed_wake()` evaluates every enrolled wait and rewrites every queue
+status page. It was deferred as a ring entry,
+`if (!lease.wake_queued && kwork_queue(wake_work, 0)) lease.wake_queued = true;`,
+asked for only when the route's ring went from empty to non-empty
+(`was_empty`). `kwork_queue` returns false when the 64 slots of the work
+ring hold 64 distinct entries (`KWORK_CAPACITY`, `core/work.c`), counts the
+loss and nothing asks again: the route's ring is non-empty from then on, so
+`was_empty` is never true again until the program has read, and the program
+does not read, because both of its ways to learn of the records were that
+wake:
+
+- a thread blocked in GetMessage / MsgWaitForMultipleObjects / WaitMessage
+  (`W32_WAIT_SERVICES`) is ended by `acquire` -> `w32_service_ready` ->
+  `lease_input_pending`, which only a publication pass evaluates;
+- a program that polls PeekMessage reads the route only when its queue
+  status page shows `CIUKI_W32_QUEUE_LEASE`
+  (`sdk/win32/user32/desktop.c` `lease_input_drain`), which
+  `w32_status_process` writes in the same pass.
+
+The input then waited for the next Win32 change of any kind, a desktop
+message for that program, or USER's full call every 3 s
+(`sdk/win32/user32/messages.c`, `queue_bypass`). Before round 1 every
+channel send in the system repaired it within milliseconds; round 1 removed
+exactly that.
+
+Trial boot 086 (`build/codex/evidence/boot-086-upd12v.log`): one
+`[work] lost=4 pending=1` record at tick 103, before the worker existed
+(`kwork_queue` before `kwork_init` also counts a loss); the largest
+`pending` of any `[work]` record of that boot is 3 of 64. The ring was not
+seen full there. The change removes the failure, it does not answer a
+measured loss.
+
+#### Sources
+
+- Linux v6.12 `kernel/irq_work.c`
+  (https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/kernel/irq_work.c?h=v6.12;
+  read through raw.githubusercontent.com/torvalds/linux/v6.12): work queued
+  from interrupt context is the caller's own `struct irq_work` with a
+  PENDING flag. `irq_work_claim`: "If the work is already pending, no need
+  to raise the IPI"; `irq_work_queue`: "Only queue if not already pending";
+  `irq_work_single`: "Clear the PENDING bit, after this point the @work can
+  be re-used", before `work->func(work)`; `irq_work_queue_on`: "Can be
+  re-enqueued while the callback is still in progress." There is no queue
+  that can be full.
+- Linux v6.12 `include/linux/interrupt.h`
+  (https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/include/linux/interrupt.h?h=v6.12),
+  tasklets: "If tasklet_schedule() is called, then tasklet is guaranteed to
+  be executed on some cpu at least once after this. If the tasklet is
+  already scheduled, but its execution is still not started, it will be
+  executed only once."; `tasklet_schedule` is
+  `if (!test_and_set_bit(TASKLET_STATE_SCHED, &t->state)) __tasklet_schedule(t);`
+  and `kernel/softirq.c` `tasklet_action_common` clears the bit
+  (`tasklet_clear_sched`) before it calls the function.
+- Microsoft, KeInsertQueueDpc
+  (https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/wdm/nf-wdm-keinsertqueuedpc):
+  "If the specified DPC object is not currently in a DPC queue,
+  KeInsertQueueDpc queues the DPC and returns TRUE." The DPC object is the
+  driver's storage; the call has no out-of-resources result.
+- Microsoft Windows 98 Resource Kit, chapter 28 (`wrkc28_8.htm`): "As the
+  various input devices generate interrupts, the interrupt handler converts
+  these interrupts to messages and sends the messages to a raw input thread
+  area, which in turn passes each message to the appropriate message
+  queue." Input taken at interrupt time always reaches the queue of the
+  program it is for; the Resource Kit does not describe the deferral
+  mechanism, for which Linux and the NT DPC are the references.
+
+#### Decisions
+
+R2-1. **Latched work in the work queue** (`ciuki/work.h`
+   `struct kwork_latch`, `kwork_latch_raise`). A latch is the caller's
+   static storage: callback, argument, a raised bit and a link. Raising
+   sets the bit, appends the latch to the worker's raised list and wakes the
+   worker (the wake `kwork_queue` makes, under the same interrupt
+   exclusion). It needs no ring slot, allocates and logs nothing and has no
+   failure result; it is callable in any context, interrupts off included,
+   and before `kwork_init` (the worker's first turn finds the list). Raises
+   while the bit is set fold into it.
+R2-2. **The worker observes it at its next turn.** `kwork_run_one` takes a
+   raised latch before the ring's head. Only a ring entry that waited
+   through a latch's turn goes first, so the two alternate while both have
+   work and a latch that raises itself at every turn cannot keep the ring
+   waiting; the oldest raised latch therefore waits for at most one ring
+   callback (1 ms budget), whatever the ring holds (latches raised before it
+   take their turns first, in the order raised; the route's is the only
+   latch today). `has_work`, the predicate of the worker's own wait, is true
+   while a latch is raised.
+R2-3. **The bit is cleared before the callback.** A raise from then on,
+   also from the callback itself, is a new turn. State written before a
+   raise is therefore always seen by a callback that starts after it: the
+   level (here `lease.count`, `lease.cover`) is read by the publication,
+   the latch only says "look again".
+R2-4. **The route's wake is a latch.** `lease_input.c` `wake_locked()` is
+   `kwork_latch_raise(&wake_latch)`; `wake_work` calls `w32_changed_wake()`.
+   `lease.wake_queued` is gone (the raised bit is that state). All four
+   publications of the route use it: the first record of an empty ring
+   (`lease_input_divert`, `warp_locked`), the arm and a change of the
+   route's kind, the desktop's disarm of a COVER route.
+R2-5. **Kernel-internal.** `kwork_latch_raise` is not exported to modules
+   (no `CKM_EXPORT`): a latch has no cancel, so its storage must have kernel
+   lifetime. `kwork_references` counts raised latches all the same.
+   `struct kwork_stats` gains `latched`, `latch_coalesced`,
+   `latch_completed`, `latch_pending`; no log record prints them.
+R2-6. **The general wake stays the publication.** The route's kind and the
+   LEASE flag are process flags of the status page and the wait is ended by
+   the acquisition pass; a wake targeted at the holder alone would be a
+   further saving, not part of making the delivery certain. Not changed.
+
+No lost wake-up. The route's ring becomes non-empty only where the latch
+is raised in the same interrupts-off section (`lease_input_divert`,
+`warp_locked`). The raise finds the bit clear, and the worker is woken and
+starts a callback later, or set, and then no callback has started since it
+was set, because the worker clears it before it starts one. Either way a
+callback starts after the ring became non-empty, and it reads the level
+(`lease.count`), not the event, so it publishes the records unless the
+program has already read them. The ring becomes empty only by the holder's
+read, whose syscall exit rewrites its own status page, or by a disarm; the
+next record is then a new transition and a new raise. The worker itself
+cannot miss the raise: its wait enrols and tests `has_work` in one
+interrupts-off section (`core/sync.c` `wait_until`), and the raise sets the
+bit and wakes under the same exclusion.
+
+#### The other publishers
+
+Every publisher of the table above, checked for a deferred item that can be
+dropped or a wake that is only attempted.
+
+| Publisher | Context of the wake | Delivery | Can fail |
+| --- | --- | --- | --- |
+| `channel.c` watched end: send, close, revoke, release | the sender's or closer's thread, synchronous | `w32_endpoint_changed` -> `kwait_wake_ready` | no |
+| `channel_service_offered` (`connect_service`, call-101 CONNECT), named pipes, mailslots | calling thread, synchronous | `w32_changed_wake()` | no |
+| `service.c`: `w32_services_cleanup`, `desktop_registered`, `w32_fonts_changed`, `W32_SVC_NOTIFY` | calling thread (exit path, syscall), synchronous | `w32_changed_wake()` | no |
+| `message.c`: post, send, reply, quit, synthetic bits | the sender's syscall, synchronous | `w32_changed_wake()` | no |
+| `objects.c`: event, mutex, semaphore, timer set; thread and process end | syscall or the dying thread / PID 1, synchronous | `w32_changed_wake()` | no |
+| `apc.c`: QueueUserAPC, suspend/resume | syscall, synchronous | `w32_changed_wake()` | no |
+| `files.c` `change_signal` (directory watch) | the mutating task, synchronous | `w32_changed_wake()` | no |
+| `system.c`: ExitProcess admission, TerminateThread | syscall, synchronous | `w32_changed_wake()` | no |
+| `diagnostics.c` hard-error answer | the desktop's syscall, synchronous | `w32_changed_wake()` | no |
+| waitable timers (`wait.c` `w32_timer_poll`) | the waiting thread itself: its sleep ends at the earliest timer it reads | the waiter | no |
+| `lease_input.c` | interrupts off, deferred to the device worker | was a ring entry; now a latch | was yes; no |
+
+Nothing but the lease route published through a deferred item. No Win32
+queue is woken with `kwait_wake_irq`, and no other unit of the kernel calls
+`w32_changed_wake` from an interrupt or from device work. `pic_pit.c`
+queues `shared_tick_work` every 100 ticks as a ring entry and ignores a
+refusal: it runs `security_tick` and republishes the shared time page
+(which the tick itself publishes every millisecond); no Win32 wait depends
+on it and the next period asks again.
+
+The state the status page shows also falls without a wake, and the reader
+itself observes it: `win32/syscall.c` rewrites the calling process's flags
+at the exit of every `CIUKI_SYS_CHANNEL_RECV` and `CIUKI_SYS_INPUT_READ`,
+so `CIUKI_W32_QUEUE_LEASE` is cleared by the read that emptied the route's
+ring or found the route disarmed (`-ENODEV`). After a kernel-side disarm
+(secure attention, lease revoke) `CIUKI_W32_QUEUE_LEASE_COVER` can stay set
+until the next general wake; USER tests LEASE after it and makes no call on
+COVER alone, and the next route's arm publishes.
+
+Two waits of the table keep a bound of their own instead of a publisher
+(round 1, unchanged): the hard-error and crash-dialog waits look again
+every second for a vanished desktop, and `W32_SVC_RECONNECT` without
+session roles reads the display grant.
+
+### Round 3 (2026-11-27): the PS/2 and serial hand-offs cannot be dropped; the other input sources
+
+Scope: `drivers/i8042.c`, `drivers/com.c`. No ABI, record, syscall, message
+number, log line or user-mode change. Two quarantine reasons of a COM port
+("IRQ continuation unavailable; resources retained.", "RX continuation
+unavailable; resources retained.") no longer exist, because their cause
+cannot occur.
+
+#### The defect
+
+PS/2. `input_irq` only captures the byte: status, data, generation and tick
+go into `raw_input` (64 entries) with interrupts off, and the decoding
+(`capture_at`: set-2 scan codes, mouse and touchpad packets, command
+replies) is thread work, `input_work`, one byte a turn. The hand-off was a
+ring entry in three places, each with its result ignored:
+
+- `input_irq`: `kwork_queue(input_work, 0); /* coalesced; dispatcher owns EOI */`;
+- `input_work`, for the bytes behind the one it took: `if (more) kwork_queue(input_work, 0);`;
+- `input_retry` (called by `input_read` and `input_read_domain`):
+  `if (pending) kwork_queue(input_work, 0);`.
+
+`kwork_queue` returns false when the 64 slots of the work ring hold 64
+distinct entries and before the worker exists (`core/work.c`). After a
+refusal the byte stayed in `raw_input` until the next byte's interrupt
+asked again or until a reader called `input_read`. The readiness a reader
+polls counts decoded events only (`grant_input_readable` and the lwIP poll
+read `input_snapshot`'s `pending`), so a byte that is still raw makes
+nothing readable. The byte that ends an input had nothing behind it to
+repair the loss: the second byte of a key release (F0 xx), the third byte
+of a mouse packet, a button release.
+
+Serial. `com.c` `service()` reads and decodes up to 8 bytes in the
+interrupt (`receive_byte` -> `serial_mouse_byte` -> `input_serial_event`
+for a serial mouse), then masks the UART (IER = 0: an ISA line is
+edge-triggered and other causes may already hold it asserted) and leaves
+the rest of the drain and the re-arm to `service_deferred`. That
+continuation was a ring entry too, in two places, and here the refusal was
+handled, by the only safe answer to a UART that would stay masked:
+
+- `service()`: `if (!kwork_queue(service_deferred,p)) { p->deferred=false; quarantine(p,"IRQ continuation unavailable; resources retained."); }`;
+- `service_deferred`, for a drain longer than 16 bytes: the same with
+  "RX continuation unavailable; resources retained.".
+
+`quarantine` releases the held buttons of a serial mouse, clears
+`CIUKI_COM_READY`, sets `CIUKI_COM_QUARANTINED` and quarantines the port's
+registry claim; nothing brings the port back before the next boot. A full
+work ring at one serial interrupt cost the serial mouse, or the modem, for
+the session.
+
+As in round 2, the trial log does not show a full ring (boot 086: at most
+3 of 64 slots pending). The change removes two failures; it does not
+answer a measured loss.
+
+#### Sources
+
+- Linux v6.12 `drivers/input/serio/i8042.c` `i8042_interrupt`
+  (https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/input/serio/i8042.c?h=v6.12;
+  read through raw.githubusercontent.com/torvalds/linux/v6.12): the handler
+  reads status and data under `i8042_lock` and ends with
+  `if (likely(serio && !filtered)) serio_interrupt(serio, data, dfl);`.
+  `drivers/input/serio/serio.c` `serio_interrupt`:
+  `ret = serio->drv->interrupt(serio, data, dfl);` under `serio->lock`. The
+  byte reaches the keyboard or mouse driver inside the interrupt; there is
+  no hand-off to refuse.
+- ReactOS `drivers/input/i8042prt/keyboard.c`
+  (https://github.com/reactos/reactos/blob/master/drivers/input/i8042prt/keyboard.c;
+  an open implementation of the NT i8042prt driver model):
+  `i8042KbdInterruptService` reads the byte (`i8042ReadKeyboardData`) and
+  `i8042KbdQueuePacket` ends with
+  `KeInsertQueueDpc(&DeviceExtension->DpcKeyboard, NULL, NULL);`, the
+  device's own DPC object. Microsoft documents KeInsertQueueDpc as queueing
+  the object unless it is already queued (round 2). Microsoft's page for
+  the i8042prt ISR callback (learn.microsoft.com previous-versions
+  ff543289) answered 404; not cited.
+- Linux v6.12 `drivers/tty/serial/8250/8250_port.c`
+  (https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/tty/serial/8250/8250_port.c?h=v6.12):
+  `serial8250_handle_irq` calls `serial8250_rx_chars`, which reads up to
+  256 characters in the interrupt (`int max_count = 256;`) and then
+  `tty_flip_buffer_push(&port->state->port);`. `drivers/tty/tty_buffer.c`:
+  "Queue a push of the terminal flip buffers to the line discipline. Can be
+  called from IRQ/atomic context.", implemented as
+  `queue_work(system_unbound_wq, &buf->work);` on the port's own work item
+  (`INIT_WORK(&buf->work, flush_to_ldisc)`). `kernel/workqueue.c`
+  `queue_work_on`: "Return: %false if @work was already on a queue, %true
+  otherwise.", by
+  `test_and_set_bit(WORK_STRUCT_PENDING_BIT, work_data_bits(work))`. The
+  continuation is the port's storage with a pending bit; no ring to fill.
+- Microsoft, Windows-driver-samples `serial/serial/isr.c` and `utils.c`
+  (https://github.com/microsoft/Windows-driver-samples/tree/main/serial/serial):
+  `SerialISR` takes the byte in the ISR
+  (`ReceivedChar = READ_RECEIVE_BUFFER(Extension, Extension->Controller);`)
+  and queues the device's DPC objects (`SerialInsertQueueDpc(Extension->CommWaitDpc)`,
+  `SerialInsertQueueDpc(Extension->CompleteReadDpc)` in `SerialPutChar`).
+  `SerialInsertQueueDpc`: "If the specified DPC object is not currently in
+  the queue, WdfDpcEnqueue queues the DPC and returns TRUE.";
+  `return WdfDpcEnqueue(PDpc);`.
+- Microsoft, WdfDpcEnqueue
+  (https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/wdfdpc/nf-wdfdpc-wdfdpcenqueue):
+  "The WdfDpcEnqueue method adds the specified DPC object to the system's
+  DPC queue, if it is not already in the queue."
+- Microsoft Windows 98 Resource Kit, chapter 24 (`wrkc24_3.htm`): the
+  protected-mode mouse drivers support "multiple simultaneous devices, for
+  example, when using PS/2 and serial devices at the same time"; "Serial
+  ports designed for Windows 98 use the 16550A buffered UART, which has a
+  16-byte FIFO that gives the CPU more time to serve other processes and
+  that can serve multiple characters in a single interrupt routine."
+  Chapter 28 (`wrkc28_3.htm`), table 28.2: HID keyboards, mice and
+  joysticks feed the same core drivers as the legacy devices (Kbdhid.vxd ->
+  Vkd.vxd, Mouhid.vxd -> Vmouse.vxd, Joyhid.vxd -> Vjoyd.vxd). The Resource
+  Kit does not describe how those drivers defer work.
+
+#### Decisions
+
+R3-1. **The PS/2 hand-off is a latch** (`i8042.c`
+   `input_latch = KWORK_LATCH(input_work, 0)`). The three requests are
+   `kwork_latch_raise(&input_latch)`. The raised bit is the pending state:
+   while `raw_input` holds a byte or a counted loss (`raw_lost`), the latch
+   is raised or `input_work` is running and raises it before it returns.
+R3-2. **One byte a turn stays.** `input_work` takes one byte and raises the
+   latch for the rest; with the ring busy its turns alternate with ring
+   entries (R2-2), so n bytes are decoded within n latch turns and at most
+   n ring callbacks.
+R3-3. **`input_retry` stays** as the reader's own observation of the same
+   level. The interrupt's raise can no longer be refused, so it finds the
+   bit set and folds into it.
+R3-4. **The COM continuation is a latch, one per port** (`com.c`
+   `continuation[CIUKI_COM_MAX]`, `KWORK_LATCH(service_deferred, &ports[i])`;
+   `ports[]` is static kernel storage, as a latch without a cancel
+   requires). `service()` and `service_deferred` raise it; the two
+   quarantine branches are removed with their cause. `p->deferred` and
+   `p->deferred_generation` keep their meaning: set when the continuation
+   is asked for, cleared when it starts; open, close and re-admission still
+   refuse a port whose continuation is outstanding.
+R3-5. **USB HID, the gameport and the other producers are not changed**
+   (table below): none hands input over through an item whose refusal is
+   ignored.
+R3-6. **Two refusals outside the input sources are reported, not changed**:
+   the shared interrupt chain's continuation and the timer service's
+   request (below).
+
+No lost input, PS/2. `raw_input` becomes non-empty only in `input_irq`,
+interrupts off, and the raise is in the same section. It finds the bit
+clear, and the worker is woken and starts a callback later, or set, and
+then no callback has started since it was set (the worker clears it before
+it starts one). Either way a callback starts after the byte was stored and
+reads the level (`raw_count`, `raw_lost`), not the event. A callback takes
+one byte under the same exclusion and notes whether more remain; a byte
+captured after that is its own interrupt's raise, which finds the bit clear
+(a new turn), and bytes that were already behind it are the callback's own
+raise before it returns. The FIFO's overflow is the same level: `raw_lost`
+is reported to the consumers (RESYNC) by the next callback. A stop or
+restart of the controller is unchanged: the first interrupt of a new
+generation resets the FIFO and a callback drops bytes of another
+generation.
+
+No lost continuation, serial. `p->deferred` is set and the latch raised in
+one interrupts-off section (`service()` runs in the interrupt;
+`service_deferred` holds the exclusion for its whole body). The callback
+clears `p->deferred`, drains from LSR, and either re-arms IER or, after 16
+bytes, sets `p->deferred` and raises its own latch, which is a new turn
+because the bit was cleared before the callback. While `p->deferred` is set
+`service()` returns at once, so a second raise of a raised latch does not
+occur; if it did it would fold.
+
+#### The input sources
+
+Every producer of the merged input queue and of the joystick state,
+checked for a hand-off that can be refused.
+
+| Source | In the interrupt | Hand-off to the thread | A refused ring entry | Round 3 |
+| --- | --- | --- | --- | --- |
+| PS/2 keyboard, mouse, TrackPoint, touchpad (`drivers/i8042.c`) | byte captured in `raw_input` | `input_work`: was a ring entry, three callers, result ignored | the byte waited for the next byte or the next read | latch |
+| Serial mouse, and every other use of a COM port (`drivers/com.c`) | up to 8 bytes read and decoded, UART masked | `service_deferred`: was a ring entry, two callers | the port was quarantined until the next boot | latch per port |
+| USB HID keyboard, mouse, tablet, gamepad (`usb/usb_core.c` `usb_host_irq`, thread "usb-hid", `usb/usb_hid.c`) | controller status acknowledged; levels `h->irq_pending`, `input_pending` set | `kwait_wake_irq(&input_changed)`, `kwait_wake_irq(&h->changed)`; the thread tests `hid_pending` under interrupt exclusion before it blocks | handled inside `kwait_wake_irq`: the queue's own timer is armed for the current tick and `ktimer_tick` asks for the timer service again at every tick while a timer is due | none |
+| Gameport joystick (`drivers/gameport.c`) | no interrupt | thread "gameport" samples every 20 ms and publishes with `input_hid_event` | no deferred item | none |
+| Firmware (BIOS) keyboard and mouse (`drivers/fwinput_adapter.c`) | BIOS VM reflection | thread "firmware-queue", woken by the reflection count, with a 10 ms poll bound | no deferred item | none |
+| Merged queue to its pollers (`i8042.c` `queue_event` -> `net_input_changed` -> `cu_changed_irq`) | `changes.sequence++` (the level a poller compares) | `kwait_wake_irq(&changes.queue)` | as USB HID | none |
+| Hardware pointer tracker (`drivers/pointer_track.c`) | `track.serial` (level) | `kwait_wake_irq(&changed)` | as USB HID | none |
+| Raw-input reader boost (`core/task.c` `task_input_raw`) | priority raised directly, bounded by the task's own timer | none | none | none |
+| Full-screen lease route (`proc/lease_input.c`) | records queued | latch (round 2) | none | none |
+| DOS full-screen input (`vm/dosvm_fullscreen.c` `dosvm_fullscreen_input`) | VM device state written under the queue's exclusion | none | none | none |
+| ThinkPad EC keys and volume (`drivers/thinkpad_ec.c`) | no interrupt | thread "thinkpad-volume", `kwait_wake_all` from thread context | no deferred item | none |
+
+USB HID is therefore bounded differently from PS/2 and serial: with the
+ring full its wake waits for the first tick (1 ms period) at which
+`kwork_queue(timer_work, 0)` finds a free slot, not for the worker's next
+turn. No input is left waiting for other input; the request is repeated by
+the tick while the timer is due.
+
+The other callers of `kwork_queue`, for the same question (none is an
+input source):
+
+| Caller | A refused ring entry |
+| --- | --- |
+| `core/registry.c` `chain_irq` -> `chain_resume` (a shared PCI line whose pass could not finish in the interrupt: line masked, continuation deferred) | `chain_quarantine(irq)` ("no unsafe unmask when the ring is full"): the line stays masked and every member's lease is quarantined, the USB controllers on that line with it (`usb_leases_valid` -> `usb_host_quarantine`) |
+| `core/registry.c` `chain_detached_report` | flag `detach_queued` is the result; the next pass asks again |
+| `core/sync.c` `ktimer_tick` -> `timer_work` | the next tick asks again while a timer is due |
+| `core/sync.c` `kwait_wake_irq`, `wait_irq_work` | the queue's `notification` timer |
+| `core/sync.c` `timer_rearm_refused` -> `timer_refused_work` | a diagnostic record; kept in its own ring until the next refusal asks again |
+| `arch/pic_pit.c` `shared_tick_work` | periodic, the next period asks again (round 2) |
+| `audio/vm_source.c` `output_log` | result checked, retried the next tick |
+| `drivers/emu10k1/port.c` `work_run` | result checked, the submit fails with `-EIO` |
+| `drivers/video/linuxdrm/irq_kernel.c` `lk_thread_worker` | result checked, `-ENOMEM`, the line stays held |
+
+`chain_resume` is the one that has the shape `com.c` had: a continuation
+that must run for a masked interrupt source, carried by an item the ring
+can refuse, with quarantine as the answer. A latch per interrupt line
+(16 static latches) would remove it the same way. It is the interrupt core
+of every PCI device, its boot probe (`probes/registry_probe.c` substitutes
+`kwork_queue`) can only be validated in QEMU, and it is not an input
+source: not changed in this lane. `timer_work` as a latch would make every
+`kwait_wake_irq` fallback independent of the ring; the timer service's
+full-ring behaviour is a contract of its own (f0-46) with its own tests:
+not changed either.
+
+### Host evidence and measurement
+
+`docs/validation/fx-w32wake.md`: the sleeper model, the event list per
+waiter class, the mutation checks and the wakes per channel send before and
+after on a desktop + Win32 message storm; round 2: the latch with the work
+ring forced full (`tests/host/kernel_sync_test.c`), the route's
+publications through the production work queue with the ring full
+(`tests/host/lease_input_test.c`), the lease wake reason in the waiter
+class test; round 3: the PS/2 interrupt path through the production work
+queue with the ring full (`tests/host/lease_input_test.c`
+`test_ps2_ring_full`) and the COM continuation on the harness's model and
+on the production queue (`tests/host/com_test.c`
+`continuation_ring_full`, `tests/host/com_work_test.c`).
+
+### Expected trial-machine records
+
+- `[win32] syscall-slow pid=<w32srv> ... name=Service op=512 action=7`:
+  `ms - blocked_ms` falls from 0.5-2.5 s per 5 s wait to the scheduling
+  latency of the requests w32srv really serves; with no Win32 program
+  running the record disappears (a 5 s wait that is blocked for 5 s is not
+  slow).
+- cpustat context switches a second during a window drag or a message storm
+  fall by the wakes that had no work: two per channel send (w32srv in and
+  out) plus two for every other `w32_changed` sleeper.
+- Round 3: no new record. The COM status reasons "IRQ continuation
+  unavailable; resources retained." and "RX continuation unavailable;
+  resources retained." can no longer appear. `[work] lost=` still counts
+  refused ring entries of the remaining `kwork_queue` callers.

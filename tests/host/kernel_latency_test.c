@@ -51,6 +51,8 @@ static kwork_fn deferred_fn;
 static void *deferred_arg;
 #ifndef HOST_REAL_WORK
 bool kwork_queue(kwork_fn fn, void *arg) { deferred_fn=fn; deferred_arg=arg; return true; }
+/* fx-w32wake round 3: a latch (work.h) is the same one deferred callback here. */
+void kwork_latch_raise(struct kwork_latch *latch) { deferred_fn=latch->fn; deferred_arg=latch->arg; }
 #endif
 #ifndef HOST_SYNC_TIMERS
 uint64_t deadline_after_ms(uint32_t ms) { return g_ticks+ms; }
