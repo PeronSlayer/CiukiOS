@@ -604,3 +604,10 @@ bool radeon_kms_backend_attempt_retained(void)
 {
     return false; /* attempt history is diagnostic; live faults use g.lost */
 }
+
+/* fx-kmod K2: the one name radeon2d's kms_host.c links against (kms_owner.h). */
+const struct radeon_kms_backend_operations radeon_kms_backend_operations = {
+    .configure = radeon_kms_backend_configure, .selected = radeon_kms_backend_selected,
+    .backend = radeon_kms_backend, .stop = radeon_kms_backend_stop, .forget = radeon_kms_backend_forget,
+    .attempt_retained = radeon_kms_backend_attempt_retained,
+};

@@ -94,9 +94,9 @@ static bool safe_extent(uint32_t base,uint32_t size)
 {
     if (base<0x100000 || !size || size>UINT32_MAX-base) return false;
     uint64_t end=(uint64_t)base+size;
-    if (base<g_boot.kernel_end && end>g_boot.kernel_start) return false;
-    for (unsigned i=0;i<g_boot.e820_count;i++) {
-        const struct ciuki_e820 *e=&g_boot.e820[i];
+    if (base<bootinfo_get()->kernel_end && end>bootinfo_get()->kernel_start) return false;
+    for (unsigned i=0;i<bootinfo_get()->e820_count;i++) {
+        const struct ciuki_e820 *e=&bootinfo_get()->e820[i];
         if (e->length>UINT64_MAX-e->base) return false;
         if (e->type==CBI_E820_RAM && base<e->base+e->length && end>e->base) return false;
     }
@@ -113,7 +113,7 @@ static bool eligible(const struct fb_device *d)
     if (!driver || !sis_mode_supported(d) || d->width<16 || d->height<16) {
         engine.reason="unsupported_mode_or_owner"; return false;
     }
-    uint32_t mmio=p->bar[1]&~15u, vram=g_boot.display.vram_bytes;
+    uint32_t mmio=p->bar[1]&~15u, vram=bootinfo_get()->display.vram_bytes;
     if (!safe_extent(mmio,SIS_MMIO_BYTES) ||
         ((uint64_t)mmio< (uint64_t)d->phys+vram && (uint64_t)mmio+SIS_MMIO_BYTES>d->phys) ||
         !safe_extent(d->phys,vram)) {
@@ -187,9 +187,9 @@ static uint64_t hw_now(void *ctx)
 #ifdef CIUKI_SIS_HOST
     return sis_host_now();
 #else
-    if (!g_cpu_tsc || !g_tsc_per_ms) return g_ticks*1000;
+    if (!cpu_tsc_available() || !ktime_tsc_per_ms()) return ktime_ticks()*1000;
     uint64_t c=ktime_cycles();
-    return c/g_tsc_per_ms*1000+c%g_tsc_per_ms*1000/g_tsc_per_ms;
+    return c/ktime_tsc_per_ms()*1000+c%ktime_tsc_per_ms()*1000/ktime_tsc_per_ms();
 #endif
 }
 static void hw_drain(void *ctx) { (void)ctx; framebuffer_write_drain(); }
@@ -334,10 +334,10 @@ static bool map_resources(void)
         engine.reason="resource_conflict"; cleanup(); return false;
     }
     if (!reg_window) reg_window=vmm_reserve_mmio(SIS_MMIO_BYTES);
-    if (!cursor_window) { frame_capacity=g_boot.display.vram_bytes; cursor_window=vmm_reserve_mmio(frame_capacity); }
+    if (!cursor_window) { frame_capacity=bootinfo_get()->display.vram_bytes; cursor_window=vmm_reserve_mmio(frame_capacity); }
     if (!vga_window) vga_window=vmm_reserve_mmio(65536);
     registers=reg_window ? vmm_replace_mmio(reg_window,SIS_MMIO_BYTES,gpu->bar[1]&~15u,SIS_MMIO_BYTES) : 0;
-    cursor_mapping=cursor_window && frame_capacity==g_boot.display.vram_bytes ?
+    cursor_mapping=cursor_window && frame_capacity==bootinfo_get()->display.vram_bytes ?
         vmm_replace_framebuffer(cursor_window,frame_capacity,gpu->bar[0]&~15u,frame_capacity) : 0;
     vga_mapping=vga_window ? vmm_replace_mmio(vga_window,65536,0xa0000,65536) : 0;
     if (!registers || !cursor_mapping || !vga_mapping || !map_mio()) {
@@ -599,7 +599,7 @@ static void record(void)
     if (engine.generation==SIS_300 && engine.active && !engine.quarantined)
         sis3d_boot_diagnostic(&engine,fbdev_get());
     if (!record_seen || record_active!=engine.active || record_quarantined!=engine.quarantined ||
-        record_reason!=engine.reason || (record_operations!=engine.operations && g_ticks-record_tick>=1000)) {
+        record_reason!=engine.reason || (record_operations!=engine.operations && ktime_ticks()-record_tick>=1000)) {
         struct sis_info info; sis_port_info(engine.ddx,&info);
         klog("[sis] ddx=0.12.0 vram=%u scratch=%u queue=%u:%u cursor=%u bridge=%08x:%08x timeouts=%u/%u",
             info.vram_bytes,info.scratch_first,info.queue_offset,info.queue_bytes,info.cursor_offset,
@@ -607,7 +607,7 @@ static void record(void)
         klog("[accel] driver=sis%u ready=%u quarantined=%u cpu_ready=%u operations=%llu reason=%s",
             engine.generation==SIS_300 ? 300u : 315u,engine.active,engine.quarantined,engine.cpu_safe,engine.operations,engine.reason);
         record_seen=true; record_active=engine.active; record_quarantined=engine.quarantined;
-        record_reason=engine.reason; record_tick=g_ticks; record_operations=engine.operations;
+        record_reason=engine.reason; record_tick=ktime_ticks(); record_operations=engine.operations;
     }
     cleanup();
     /* A 3D charge retains the 2D access leases for a later idle-proven
@@ -628,7 +628,7 @@ static int cursor_test(const struct accel_ops *a,uint64_t deadline,bool (*cancel
     struct accel_cursor transparent={0};
     int e=0;
     for (unsigned i=0;i<4 && !e;i++) {
-        if (g_ticks>=deadline || (cancel && cancel(ctx))) { e=g_ticks>=deadline ? -ETIMEDOUT : -EINTR; break; }
+        if (ktime_ticks()>=deadline || (cancel && cancel(ctx))) { e=ktime_ticks()>=deadline ? -ETIMEDOUT : -EINTR; break; }
         if (!i) e=sis_cursor_show(&engine,false);
         else if (i==1) e=sis_cursor_set(&engine,&transparent);
         else if (i==2) e=sis_cursor_move(&engine,0,0);
@@ -643,5 +643,26 @@ static int cursor_test(const struct accel_ops *a,uint64_t deadline,bool (*cancel
     .probe=probe_,.eligible=eligible,.start=start,.fallback=fallback, \
     .attempt_begin=attempt_begin,.attempt_end=attempt_end,.attempt_failed=attempt_failed, \
     .desktop_presented=sis3d_desktop_presented,.record=record,.quarantine=quarantine,.recoverable=recoverable,.recover=recover,.summary=summary,.snapshot=snapshot,.cursor_test=cursor_test }
+/* fx-kmod K2 (KM3, KM10.5, section 11): SIS.CKM's exit (both providers share this engine state)
+ * returns the kernel MMIO windows this load reserved once and kept across stops: registers, the
+ * frame-buffer window (named cursor_window: cursor and frame mapping) and the VGA window of
+ * start(), and the 3D owner's heap window. The settled stop revoked the aliases and released
+ * the claims; an unsettled stop is QUARANTINED and never reaches exit (the guard keeps them). */
+extern void sis3d_module_release(void);
+/* KM10.4 step 4.3, KM10.5 step 9: the 3D qualification worker has left and is reaped before
+ * anything else (lane unbind's join; never under a guard, so no unload leaves a zombie task). */
+extern int sis3d_probe_join(void);
+void sis_module_exit(void)
+{
+    (void)sis3d_probe_join();
+    if (!registers && !cursor_mapping && !vga_mapping && reg_claim<0 && port_claim<0 && scratch_claim<0 &&
+        color_claim<0 && mono_claim<0 && vga_claim<0 && mio_claim<0) {
+        if (reg_window) vmm_release_mmio(reg_window,SIS_MMIO_BYTES);
+        if (cursor_window) vmm_release_mmio(cursor_window,frame_capacity);
+        if (vga_window) vmm_release_mmio(vga_window,65536);
+        reg_window=cursor_window=vga_window=0; frame_capacity=0;
+    }
+    sis3d_module_release();
+}
 const struct display_driver sis300_driver=SIS_DRIVER("sis300","SiS 300 / 540 / 630",matches300,probe300,"sis300.cfg",&render_family,"accel-3d-sis300-1039-%04x.cfg",1u<<2);
 const struct display_driver sis315_driver=SIS_DRIVER("sis315","SiS 315 / 330",matches315,probe315,"sis315.cfg",&software_family,0,0);

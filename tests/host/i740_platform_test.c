@@ -13,6 +13,13 @@ static struct resource resources[256];
 #include <ciuki/dos_video_modes.h>
 #include "../../src/kernel/fs/vfs.h"
 extern const struct display_driver i740_driver;
+extern void i740_module_release(void);
+void i810_module_release(void) {}
+int i8103d_probe_join(void) {return 0;}
+#include "../../src/kernel/drivers/video/intel2d/module.c"
+#include "kmod_family_fixture.h"
+static const struct kfam_meta module_metas[]={KFAM_META(i740_driver),KFAM_META(i810_driver),
+    KFAM_META(intel2d_gen2_driver),KFAM_META(intel2d_gen3_driver)};
 static struct fb_device live_frame;
 static struct pci_func live_gpu;
 static struct vfs volume_vfs;
@@ -55,6 +62,7 @@ static unsigned used, claims, releases, revokes, io_reads, io_writes, maps;
 static int claim_cut, map_cut, activate_cut, release_cut;
 static bool wc, alias_refused;
 static unsigned checks;
+unsigned windows_returned;
 #define CHECK(x) do {checks++;if(!(x)){fprintf(stderr,"platform line %d: %s\n",__LINE__,#x);abort();}}while(0)
 const struct resource *registry_get(unsigned i) {return i<used?&resources[i]:NULL;}
 uint32_t pci_bar_bytes(const struct pci_func *p, unsigned bar)
@@ -91,6 +99,12 @@ void *vmm_reserve_mmio(uint32_t capacity)
 {
     return capacity==I740_REGISTER_BYTES?model.reg:capacity==I740_FONT_BYTES?model.vga:
         capacity==16u*1024u*1024u?model.frame:NULL;
+}
+void vmm_release_mmio(void *window,uint32_t bytes)
+{
+    CHECK((window==model.reg && bytes==I740_REGISTER_BYTES) ||
+          (window==model.frame && bytes==(16u*1024u*1024u)) || (window==model.vga && bytes==I740_FONT_BYTES));
+    windows_returned++;
 }
 static void *map_window(void *window,uint32_t capacity,uint32_t physical,uint32_t bytes)
 {
@@ -278,6 +292,7 @@ static int owner_healthy(void)
     const struct accel_ops *ops=d->start(&live_frame,&volume_vfs);
     CHECK(ops && (ops->capabilities(ops->ctx)&1) && ops->cpu_ready(ops->ctx));
     CHECK(!memcmp(saved,model.frame,sizeof(saved)));CHECK(!d->attempt_end(&volume_vfs) && !marker_size && commits==2);
+    i740_module_release();CHECK(!windows_returned); /* still bound/active */
     CHECK(!ops->fill_rect(ops->ctx,&(struct fb_rect){40,40,8,8},0x1234));CHECK(model_pixel(&model,43,43)==0x1234);
     CHECK(!ops->stop(ops->ctx) && !d->fallback());
     const struct display_mode_provider *m=d->modes;
@@ -302,7 +317,12 @@ static int owner_healthy(void)
     model.hang=false;CHECK(!ops->stop(ops->ctx));CHECK(!d->eligible(&live_frame));
     for(unsigned i=1;i<used;i++)CHECK(resources[i].state==RS_RELEASED);
     model_fini(&model);
-    puts("i740 candidate owner: real registry/markers/activation, drawing, DOS modes, reacquire and guarded fallback PASS");
+    i740_module_release();CHECK(windows_returned==3);
+    i740_module_release();CHECK(windows_returned==3);
+    display_driver_unbind();
+    CHECK(display_driver_bind(&live_frame)==&i740_driver && i740_driver.eligible(&live_frame));
+    i740_module_release();CHECK(windows_returned==3);
+    puts("i740 module owner: stub, metadata, markers, start, refused release, stop, exit and reload PASS");
     return 0;
 }
 static int owner_publication(unsigned scenario)
@@ -427,6 +447,10 @@ restored:
 #endif
 int main(int argc,char **argv)
 {
+#ifdef I740_OWNER_HOST_TEST
+    kfam_load(&ckm_module,module_metas,4,NULL,0);
+    kfam_declarations(&ckm_module,0,&module_metas[0]);
+#endif
 #ifdef I740_OWNER_HOST_TEST
     if(argc==3 && !strcmp(argv[1],"--owner-publish"))return owner_publication((unsigned)strtoul(argv[2],NULL,10));
     if(argc==2 && !strcmp(argv[1],"--owner-marker"))return owner_fixture();

@@ -189,7 +189,8 @@ void video_release(struct video_native *s)
         int e=registry_quiesce(a->handle,a->generation,access_idle);
         if (!e) e=registry_release(a->handle,a->generation);
         if (e) (void)registry_quarantine(a->handle,a->generation);
-        a->mapped=0;
+        else if (a->window) vmm_release_mmio(a->window,a->bytes);   /* fx-kmod K2 (KM10.5): the window goes back with its lease */
+        a->mapped=0; a->window=0;
     }
 }
 

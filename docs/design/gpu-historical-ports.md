@@ -74,8 +74,8 @@ their colour-only primitive uses the original emitter and vertex translator.
 The new kernel-side helper validates exactly an 18-word `0xb53c..0xb57c`
 colour/geometry packet, every edge row and reserved field. It admits no state,
 addresses, texture, depth, DMA controls or kernel ioctl. It is a D5 building
-block, **not a complete family verifier**. It is not linked or registered by
-the production build. The independent setup-register model uses the S3
+block, **not a complete family verifier**. It is packaged inside S3.CKM by the fx-kmod integration directive; no
+historical 3D client is registered by this change. The independent setup-register model uses the S3
 [databook](https://vgamuseum.info/images/doc/s3/virge.pdf), sections 15.4.5.2
 and 19.4 (read-only cached PDF, SHA-256 recorded in the report); it exercises
 300 colour pixels, vertex permutations, negative colour deltas and malformed
@@ -625,8 +625,9 @@ cleanup; it does not claim automatic rollback of every field on refusal.
 ## fx-integfix6: the held verifier in the nomination test (2026-11-26)
 
 `tests/host/test_display_driver_model.py` (`test_integrated_nomination_tables`)
-lists `historical/s3v_verify.c` as an admission hold: it must stay out of every
-production object, be compiled by `tests/host/test_gpuhist.py`, and this
-document must keep stating that it is not linked or registered by the
-production build. The family's admission removes the entry when the complete
-D5 verifier and its owner are built.
+previously held `historical/s3v_verify.c` out of production. The fx-kmod
+integration directive supersedes the packaging hold: this narrow verifier
+joins S3.CKM. This does not admit the unfinished historical 3D client or
+replace the full D5 verifier and owner gates. The nomination inventory now
+requires this source in the actual module list; `test_gpuhist.py` still
+checks its behavior. See `docs/validation/fx-kmod-integration.md`.

@@ -104,7 +104,12 @@ int registry_release(int h,gen_t g)
     claim3.state=RS_RELEASED; released3++; return 0;
 }
 int registry_quarantine(int h,gen_t g) { assert(!h && g==claim3.generation); claim3.state=RS_QUARANTINED; quarantined3++; offered3=0; return 0; }
-void *vmm_reserve_mmio(uint32_t bytes) { assert(!m64m.locks && bytes<=0x7ff000u); return m64m.vram; }
+static uint32_t reserved_bytes3;
+void *vmm_reserve_mmio(uint32_t bytes) { assert(!m64m.locks && bytes<=0x7ff000u); reserved_bytes3=bytes; return m64m.vram; }
+void mach64_3d_module_release(void);
+/* fx-kmod K2: MACH64.CKM's exit returns the heap window once, after the claim is released. */
+static unsigned window_releases3; static uint32_t window_bytes3;
+void vmm_release_mmio(void *p,uint32_t capacity) { assert(p==m64m.vram && capacity); window_releases3++; window_bytes3+=capacity; }
 void *vmm_replace_mmio(void *p,uint32_t capacity,uint32_t phys,uint32_t bytes)
 {
     assert(p==m64m.vram && capacity>=bytes && phys==claim3.start && bytes==claim3.end-claim3.start);
@@ -185,9 +190,12 @@ int main(int argc,char **argv)
             struct ciuki_r3d_caps caps; render3d_backend_caps(consumer,&caps);
             assert(caps.max_width==320 && caps.max_height==240 && caps.max_pixel_work==2*320*240);
         }
+        mach64_3d_module_release(); assert(!window_releases3);          /* the claim is live: nothing released */
         /* Revocation: close admission, then release the heap claim. */
         assert(!mach64_3d_owner_stop(&m64m.engine) && released3==1 && !m64m.engine.render3d_qualified);
         assert(!mach64_3d_owner_stop(&m64m.engine));
+        mach64_3d_module_release(); assert(window_releases3==1 && window_bytes3==reserved_bytes3);
+        mach64_3d_module_release(); assert(window_releases3==1);        /* nothing left to give back */
         free(consumer); consumer=calloc(1,sizeof(*consumer)); assert(consumer);
         assert(mach64_3d_owner_attach(consumer,&host,42)==-ENODEV);
         break;

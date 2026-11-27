@@ -2,6 +2,7 @@
 #ifndef CIUKI_KERNEL_DISPLAY_H
 #define CIUKI_KERNEL_DISPLAY_H
 #include <ciuki/desktop.h>
+#include "ckm_export.h"   /* fx-kmod K2: CKM_EXPORT, any include path */
 int32_t display_syscall(struct trap_frame *);
 int display_monitor_query(struct ciuki_monitor_info *);
 void display_detect_panel(void);
@@ -39,6 +40,8 @@ void display_present_attention(void);
 /* fx-ddraw8: a Win32 process faulted (crash dialog queued); if it holds the
  * full-screen present lease, the display worker revokes it at once. */
 void display_present_holder_fault(uint32_t pid);
+/* An add-in board may borrow the monitor only for its own lease holder. */
+CKM_EXPORT bool display_present_holder(uint32_t pid);
 /* fx-ddraw8b: load B,G,R,0 entries into the DAC of an indexed present lease:
  * the native provider's registers when it set the lease ("native-dac"),
  * otherwise VBE 4F09h ("vbe-4f09"). *path names the route taken. */
@@ -57,7 +60,7 @@ bool display_present_firmware_flip(void);
 int display_recovery_query(struct ciuki_display_recovery *);
 struct ciuki_w32_display_args;
 uint32_t w32_display_call(struct proc_thread *, struct ciuki_w32_display_args *);
-bool display_present_active(void);
+CKM_EXPORT bool display_present_active(void);
 /* fx-gamecursor: the desktop that granted the active present lease, naming
  * the lease's framebuffer generation (proc/grants.c cursor requests). */
 bool display_present_cursor_admit(uint32_t desktop, uint32_t generation);
@@ -124,7 +127,7 @@ const char *display_fullscreen_driver_id(void);
 bool display_fullscreen_active(void);
 /* q3vid: only the DOS full screen (VM-owned scanout), never a present lease
  * whose mode a native driver set (display_fullscreen_active() is true then). */
-bool display_dos_fullscreen_active(void);
+CKM_EXPORT bool display_dos_fullscreen_active(void);
 /* IRQ safe, records the hotkey/fault time without doing any I/O. */
 void display_fullscreen_return_request(void);
 /* Thread context: a new entry transaction; its first step's step_ms then
@@ -141,7 +144,7 @@ int display_check_sweep_begin(void);
 void display_check_sweep_end(bool restored);
 /* Thread context; entry commits the preceding records on hardware. Return
  * queues the watermark for the storage worker without waiting for device I/O. */
-int display_fullscreen_checkpoint(const char *step, int result);
+CKM_EXPORT int display_fullscreen_checkpoint(const char *step, int result);
 /* A step record while the full screen runs (first guest frame): queued and
  * its commit requested, never waited for. The display worker is the scanout
  * transport of a VBE full screen. Always returns 0. */

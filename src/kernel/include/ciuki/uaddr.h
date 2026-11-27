@@ -4,6 +4,7 @@
 #define CIUKI_UADDR_H
 #include <ciuki/abi.h>
 #include <ciuki/mm.h>
+#include <ciuki/ckm_export.h>
 
 enum ua_kind { UA_ANON, UA_IMAGE, UA_HEAP, UA_STACK, UA_GUARD, UA_TLS, UA_SHARED, UA_W32 };
 /* Shared backing callbacks never block; every split extent owns one ref.
@@ -163,8 +164,8 @@ struct ua_user_stats {
 };
 void ua_user_get_stats(struct ua_user_stats *out);
 /* Supervisor transfer via direct-map backing, including original RX loads. */
-int ua_read(const struct uaddr *u, void *dst, uint32_t src, uint32_t bytes);
-int ua_write(const struct uaddr *u, uint32_t dst, const void *src, uint32_t bytes);
+CKM_EXPORT int ua_read(const struct uaddr *u, void *dst, uint32_t src, uint32_t bytes);
+CKM_EXPORT int ua_write(const struct uaddr *u, uint32_t dst, const void *src, uint32_t bytes);
 /* Permission-checked transfers. Reserve only for the copy, without a separate
  * residency pin walk; no reservation survives the return to the caller. */
 int ua_user_read(const struct uaddr *u, void *dst, uint32_t src, uint32_t bytes);
