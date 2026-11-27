@@ -14,7 +14,11 @@
 #define DP_ROWS 8192
 #define DP_LINE 4096
 struct row { char *section,*text; };
-struct document { char name[64]; char *text; struct row rows[DP_ROWS]; unsigned count; int wide; int *oom,*encoding; };
+struct document {
+    char name[64]; char *text; struct row rows[DP_ROWS]; unsigned count;
+    int wide; int *oom,*encoding;
+    uint32_t language; const char *strings; unsigned strings_rank;
+};
 struct parser {
     struct document docs[DP_DOCS]; unsigned count;
     struct dp_plan *plan; dp_fetch fetch; void *ctx; char *reason;
@@ -131,6 +135,24 @@ static int value(const struct document *d,const char *section,const char *key,ch
 { return lookup(d,section,key,out,cap,1); }
 static int string_value(const struct document *d,const char *section,const char *key,char *out,size_t cap)
 { return lookup(d,section,key,out,cap,0); }
+static void select_strings(struct document *d,const char *section)
+{
+    if(!d->language) return; /* historical v1/v2/v3 policy */
+    unsigned rank=equal(section,"Strings")?1u:0u; /* l10n-ignore: INF keywords */
+    if(prefix(section,"Strings.") && strlen(section)==12) { /* l10n-ignore: INF keywords */
+        uint32_t id=0;
+        for(unsigned i=8;i<12;i++) {
+            int c=lower((unsigned char)section[i]);
+            if(!((c>='0' && c<='9') || (c>='a' && c<='f'))) return;
+            id=id*16u+(unsigned)(c<='9'?c-'0':c-'a'+10);
+        }
+        if(id==d->language) rank=4;
+        else if((id&0x3ffu)==(d->language&0x3ffu)) rank=id<0x400u?3u:2u;
+    }
+    /* The NT reference leaves same-family sublanguage ties unspecified.
+     * Preserve the first section, independently of tokens and row contents. */
+    if(rank>d->strings_rank) { d->strings_rank=rank;d->strings=section; }
+}
 static int expand(const struct document *d,const char *in,char *out,size_t cap)
 {
     INF_SCRATCH();if(!scratch) return -1;
@@ -153,16 +175,18 @@ static int expand(const struct document *d,const char *in,char *out,size_t cap)
                 if(at+(size_t)(end-in+1)>=cap) return -1;
                 memcpy(out+at,in,(size_t)(end-in+1)); at+=(size_t)(end-in+1);
             } else {
-                int result=string_value(d,"Strings",key,raw,DP_LINE); /* l10n-ignore: INF keywords */
-                if(result) {
+                int result=d->language ? (!d->strings || string_value(d,d->strings,key,raw,DP_LINE)) :
+                                          string_value(d,"Strings",key,raw,DP_LINE); /* l10n-ignore: INF keywords */
+                if(result && !d->language) {
                     const char *best=NULL;
                     for(unsigned i=0;i<d->count;i++) if(prefix(d->rows[i].section,"strings.") &&
                         (!best || strcmp(d->rows[i].section,best)<0) &&
                         !string_value(d,d->rows[i].section,key,raw,DP_LINE)) best=d->rows[i].section;
-                    if(!best || string_value(d,best,key,raw,DP_LINE)) {
-                        size_t n=(size_t)(end-in+1);if(n>=cap-at) return -1;
-                        memcpy(out+at,in,n);at+=n;in=end+1;continue;
-                    }
+                    result=!best || string_value(d,best,key,raw,DP_LINE);
+                }
+                if(result) {
+                    size_t n=(size_t)(end-in+1);if(n>=cap-at) return -1;
+                    memcpy(out+at,in,n);at+=n;in=end+1;continue;
                 }
                 unquote(raw);
                 /* Setup substitutes once. Replacement text, including percent
@@ -226,7 +250,8 @@ static struct document *load(struct parser *p,const char *name)
     uint8_t *bytes=NULL; size_t size=0;
     if(p->fetch(p->ctx,name,&bytes,&size) || !bytes || !size || size>DP_INF_LIMIT) { free(bytes); fail(p,_("Missing or oversized INF dependency.")); return NULL; }
     uint8_t source_hash[32]; sha256(bytes,size,source_hash);
-    struct document *d=&p->docs[p->count++];d->oom=&p->oom;d->encoding=&p->encoding;copy(d->name,sizeof(d->name),name);
+    struct document *d=&p->docs[p->count++];d->oom=&p->oom;d->encoding=&p->encoding;
+    d->language=p->plan->manifest.language;copy(d->name,sizeof(d->name),name);
     size_t n=0,start=0; int wide=0,be=0;
     if(size>=2 && ((bytes[0]==255 && bytes[1]==254)||(bytes[0]==254 && bytes[1]==255))) { wide=1; be=bytes[0]==254; start=2; }
     else {
@@ -279,6 +304,7 @@ static struct document *load(struct parser *p,const char *name)
             *end=0; section=trim(s+1);
             if(wide && ansi_text(d,section,section,strlen(section)+1)) { fail(p,_("INF section is not lossless in the system ANSI code page."));return NULL; }
             for(char *c=section;*c;c++) *c=(char)lower(*c);
+            select_strings(d,section);
         } else if(*s && section) {
             if(d->count==DP_ROWS) { fail(p,_("Too many INF entries.")); return NULL; }
             d->rows[d->count++]=(struct row){section,s};
@@ -723,13 +749,14 @@ static int defaults(struct parser *p)
     }
     return 0;
 }
-int dp_parse(struct dp_plan *plan,const char *inf,const struct ndp_device *device,unsigned minor,dp_fetch fetch,void *ctx,char reason[160])
+static int parse_language(struct dp_plan *plan,const char *inf,const struct ndp_device *device,unsigned minor,
+                          uint32_t language,dp_fetch fetch,void *ctx,char reason[160])
 {
     if(!plan || !device || !fetch || !reason || minor>2) return -EINVAL;
     memset(plan,0,sizeof(*plan)); reason[0]=0;
     struct parser *p=calloc(1,sizeof(*p)); if(!p) { snprintf(reason,160,"%s",_("Not enough memory for INF parser.")); return -ENOMEM; }
     p->plan=plan; p->fetch=fetch; p->ctx=ctx; p->reason=reason;
-    struct ndp_manifest *m=&plan->manifest; m->version=NDP_VERSION; m->size=sizeof(*m); m->device=*device;
+    struct ndp_manifest *m=&plan->manifest; m->version=NDP_VERSION; m->size=sizeof(*m); m->device=*device;m->language=language;
     int result=-EINVAL; struct document *d=load(p,inf); if(!d) goto done;
     char class_name[64],signature[64];
     if(expanded_value(d,"Version","Class",class_name,sizeof(class_name)) || !equal(class_name,"Net") || /* l10n-ignore: INF keywords */
@@ -754,6 +781,17 @@ int dp_parse(struct dp_plan *plan,const char *inf,const struct ndp_device *devic
     for(unsigned i=0;i<p->count;i++) free(p->docs[i].text);
     free(p); return result;
 }
+int dp_parse_language(struct dp_plan *plan,const char *inf,const struct ndp_device *device,unsigned minor,
+                      uint32_t language,dp_fetch fetch,void *ctx,char reason[160])
+{
+    if(!ciuki_ansi_locale_page(language)) {
+        if(reason) snprintf(reason,160,"%s",_("Unsupported system locale for INF installation."));
+        return -EINVAL;
+    }
+    return parse_language(plan,inf,device,minor,language,fetch,ctx,reason);
+}
+int dp_parse(struct dp_plan *plan,const char *inf,const struct ndp_device *device,unsigned minor,dp_fetch fetch,void *ctx,char reason[160])
+{ return dp_parse_language(plan,inf,device,minor,0x0409u,fetch,ctx,reason); }
 
 struct staged_inf {
     const struct ndp_manifest *manifest;
@@ -791,7 +829,7 @@ int dp_verify_staged(const struct ndp_manifest *m,ndp_reader read,void *ctx,char
     if(strcmp(m->reason,m->enabled?NDP_QUALIFIED:NDP_DISABLED)) return -EINVAL;
     struct dp_plan *parsed=malloc(sizeof(*parsed));if(!parsed) return -ENOMEM;
     struct staged_inf source={m,read,ctx};
-    int e=dp_parse(parsed,m->inf,&m->device,2,fetch_staged_inf,&source,reason);
+    int e=parse_language(parsed,m->inf,&m->device,2,m->version>=4?m->language:0,fetch_staged_inf,&source,reason);
     if(e) goto done;
     struct ndp_manifest *expected=&parsed->manifest;
     if(expected->file_count!=m->file_count) { e=-EILSEQ;goto mismatch; }

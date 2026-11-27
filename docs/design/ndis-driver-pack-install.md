@@ -1,7 +1,7 @@
 # f6-07 local driver package import
 
-Current Round 9 continuation: NDP v3 extends private configuration to 192
-records while retaining the exact v1/v2 prefixes, readers and seals. Global
+Current Round 9 continuation: NDP v4 captures the NT installation language;
+NDP v3's 192 private records and exact v1/v2/v3 readers and seals remain. Global
 registry declarations and the ownership-ledger digest retain their v2 layout.
 The live broker participant now drives the private SYSTEM store journal through
 ownership publication, exact hive flushes, COMMIT and retirement. Device Manager
@@ -1000,3 +1000,35 @@ describe ordinary installed files; trusted staged-INF reparse, BEGIN, COMMIT,
 rollback and recovery need no new format or compression authority. CAB, KWAJ
 and Win9x selection remain separate work. Decoder storage is bounded installer
 scratch, allocated off the kernel stack, and freed on every staging exit.
+
+## Round 9 continuation: locale-bound NT Strings selection
+
+Research compared Resource Kit Appendix C `wrkappc_8.htm` (Strings), the
+machine `regional_locale` setting in the existing regional model, and
+Microsoft's retained [Strings reference](https://learn.microsoft.com/en-us/windows-hardware/drivers/install/inf-strings-section)
+and [international INF guidance](https://learn.microsoft.com/en-us/windows-hardware/drivers/install/creating-international-inf-files).
+The retained NT reference selects one section for the entire INF: exact
+LANGID, primary language with neutral sublanguage, another sublanguage in that
+family, then undecorated Strings. It requires complete token sets in each
+localized section. The current per-token neutral-first/arbitrary-language
+fallback can consume unrelated localized data, including otherwise unused
+Unicode. Replace it for new NT imports. Do not infer Win9x decorated-Strings
+or Unicode support from these retained NT references. The original Windows 98
+DDK download remains inaccessible through the web tool.
+
+Each document, including an included INF, chooses independently before any
+substitution. Use the first matching family section in document order where
+the reference leaves the sublanguage tie unspecified. Empty selected sections
+remain selected. Missing tokens remain literal and never fall through to
+another language. Only consumed values cross the lossless ACP boundary.
+Selection uses the machine's `regional_locale` in `/system/settings/desktop.cfg`,
+independent of profile, process, UI language and environment. English and Italian
+are the supported machine locales and share CP1252; absent machine settings
+retain the existing English default. I/O failure refuses preview.
+
+NDP v4 appends the installation LANGID to the exact v3 prefix. Hash, bound,
+checkpoint, staged verification and recovery include it. Retain v1/v2/v3
+readers and their old substitution policy when verifying those historical
+inventories. A staged v4 reparse uses the captured LANGID, so changing system
+settings cannot reinterpret an already staged transaction. No driver-loader,
+network-memory, execution or hardware qualification boundary changes.

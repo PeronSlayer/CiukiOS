@@ -4,9 +4,10 @@
 #define CIUKI_NDIS_PACKAGE_H
 #include <stdint.h>
 #include <stddef.h>
-#define NDP_VERSION 3u
+#define NDP_VERSION 4u
 #define NDP_V1_BYTES 48088u
 #define NDP_V2_BYTES 108796u
+#define NDP_V3_BYTES 152572u
 #define NDP_EFFECTS 96u
 #define NDP_FILES 32u
 #define NDP_LEGACY_PARAMS 96u
@@ -76,6 +77,9 @@ struct ndp_manifest {
     /* v3 extends the immutable v2 prefix. Use the logical accessors below;
      * registry.ndp contains the records without the intervening extension. */
     struct ndp_parameter extra_parameters[NDP_PARAMS-NDP_LEGACY_PARAMS];
+    /* v4 freezes NT Strings selection across staging, locale changes and
+     * recovery. Old versions retain their historical substitution policy. */
+    uint32_t language;
 };
 _Static_assert(sizeof(struct ndp_device)==32,"package device layout");
 _Static_assert(sizeof(struct ndp_file)==100,"package file layout");
@@ -84,9 +88,10 @@ _Static_assert(offsetof(struct ndp_manifest,seal)==48056,"package seal offset");
 _Static_assert(sizeof(struct ndp_reg_effect)==632,"package effect layout");
 _Static_assert(offsetof(struct ndp_manifest,effect_count)==NDP_V1_BYTES,"v1 prefix layout");
 _Static_assert(offsetof(struct ndp_manifest,extra_parameters)==NDP_V2_BYTES,"v2 prefix layout");
-_Static_assert(sizeof(struct ndp_manifest)==152572,"package manifest layout");
+_Static_assert(offsetof(struct ndp_manifest,language)==NDP_V3_BYTES,"v3 prefix layout");
+_Static_assert(sizeof(struct ndp_manifest)==152576,"package manifest layout");
 static inline unsigned ndp_parameter_limit(uint32_t version)
-{ return version==1 || version==2?NDP_LEGACY_PARAMS:version==NDP_VERSION?NDP_PARAMS:0; }
+{ return version==1 || version==2?NDP_LEGACY_PARAMS:version==3 || version==NDP_VERSION?NDP_PARAMS:0; }
 static inline const struct ndp_parameter *ndp_parameter_at(const struct ndp_manifest *m,unsigned i)
 {
     if(!m || i>=NDP_PARAMS) return NULL;
@@ -98,7 +103,7 @@ static inline struct ndp_parameter *ndp_parameter_mut(struct ndp_manifest *m,uns
     return i<NDP_LEGACY_PARAMS?&m->parameters[i]:&m->extra_parameters[i-NDP_LEGACY_PARAMS];
 }
 static inline int ndp_manifest_extent(size_t bytes)
-{ return bytes==NDP_V1_BYTES || bytes==NDP_V2_BYTES || bytes==sizeof(struct ndp_manifest); }
+{ return bytes==NDP_V1_BYTES || bytes==NDP_V2_BYTES || bytes==NDP_V3_BYTES || bytes==sizeof(struct ndp_manifest); }
 static inline size_t ndp_registry_head_bytes(const struct ndp_manifest *m)
 { return (m->parameter_count<NDP_LEGACY_PARAMS?m->parameter_count:NDP_LEGACY_PARAMS)*sizeof(struct ndp_parameter); }
 /* Copy an exact logical registry-file range. No allocation or partial output

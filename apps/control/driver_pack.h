@@ -11,6 +11,13 @@ struct dp_plan {
 /* Fetch relative INF bytes from the selected directory. Caller frees output. */
 typedef int (*dp_fetch)(void *,const char *,uint8_t **,size_t *);
 int dp_parse(struct dp_plan *,const char *inf,const struct ndp_device *,unsigned nt_minor,dp_fetch,void *,char reason[160]);
+/* NT installation language, not the process/UI language. Supported machine
+ * locales share CP1252. dp_parse supplies the default English locale. */
+int dp_parse_language(struct dp_plan *,const char *,const struct ndp_device *,unsigned nt_minor,
+                      uint32_t language,dp_fetch,void *,char reason[160]);
+/* Machine settings only. Missing file uses English; other I/O errors refuse.
+ * The explicit path also permits host fixtures without touching host settings. */
+int dp_machine_language(const char *path,uint32_t *language);
 /* Trusted installer participant: read only an immutable, completely staged
  * package by installed basename. Reparse its actual INFs at the installer's
  * NT 5.2 target and compare every declaration/selection/private value, not

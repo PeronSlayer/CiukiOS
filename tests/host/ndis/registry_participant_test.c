@@ -150,7 +150,7 @@ static void legacy_manifest(struct ndp_manifest *m)
     for(unsigned i=0;i<old;i++) if(m->parameters[i].type!=NDP_PRIVATE_KEY && m->parameters[i].type!=NDP_NONE &&
                                    m->parameters[i].type!=NDP_EXPAND_STRING) m->parameters[kept++]=m->parameters[i];
     memset(m->parameters+kept,0,(old-kept)*sizeof(m->parameters[0]));m->parameter_count=kept;
-    m->version=1;m->size=NDP_V1_BYTES;m->effect_count=0;
+    m->version=1;m->size=NDP_V1_BYTES;m->effect_count=0;m->language=0;
     memset(m->effects,0,sizeof(m->effects));memset(m->ownership_hash,0,32);ndp_seal(m);
 }
 static int staged_bytes(const char *name,const uint8_t **data,size_t *n)

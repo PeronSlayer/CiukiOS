@@ -9,6 +9,18 @@ ROOT = Path(__file__).resolve().parents[3]
 OUT = ROOT / 'build/host/ndis/package'
 
 class PackageTests(unittest.TestCase):
+    def test_machine_locale_strings_and_staged_identity(self):
+        OUT.mkdir(parents=True, exist_ok=True)
+        binary = OUT/'inf-locales'
+        subprocess.run(['clang', '-std=c17', '-O1', '-g', '-Wall', '-Wextra', '-Werror',
+                        '-fsanitize=address,undefined', '-fno-sanitize-recover=all',
+                        '-I.', '-Isrc/kernel/include', 'apps/control/driver_pack.c',
+                        'apps/control/driver_pack_io.c', 'src/kernel/ndis/package.c',
+                        'src/kernel/lib/sha256.c', 'tests/host/ndis/inf_locale_test.c',
+                        '-o', str(binary)], cwd=ROOT, check=True)
+        with tempfile.TemporaryDirectory(dir=OUT) as temp:
+            subprocess.run([binary, temp], cwd=ROOT, check=True, env=dict(os.environ), timeout=60)
+
     def test_bounded_source_streams(self):
         OUT.mkdir(parents=True, exist_ok=True)
         binary = OUT/'source-streams'

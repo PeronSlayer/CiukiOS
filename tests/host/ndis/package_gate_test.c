@@ -102,7 +102,7 @@ static int admit(const struct pci_func *p,const uint8_t *seal)
 int main(void)
 {
     storage.ready=true; native.pci=pci;
-    manifest.version=NDP_VERSION; manifest.size=sizeof(manifest); manifest.enabled=1; manifest.file_count=2; manifest.binary=0;
+    manifest.version=NDP_VERSION; manifest.size=sizeof(manifest); manifest.language=0x0409;manifest.enabled=1; manifest.file_count=2; manifest.binary=0;
     manifest.device=(struct ndp_device){0,3,0,0x1234,0x5678,0x1111,0x2222,7};
     strcpy(manifest.package,"synthetic-00-03-0"); strcpy(manifest.inf,"synthetic.inf"); strcpy(manifest.service,"Synthetic");
     strcpy(manifest.files[0].name,"mini.sys"); manifest.files[0].bytes=sizeof(binary); sha256(binary,sizeof(binary),manifest.files[0].hash);

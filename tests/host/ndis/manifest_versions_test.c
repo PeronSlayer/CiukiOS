@@ -54,10 +54,23 @@ int main(void)
     uint8_t old_seal[32];memcpy(old_seal,m->seal,32);ndp_seal(m);assert(!memcmp(old_seal,m->seal,32));
     m->extra_parameters[0].data[0]=1;assert(!ndp_manifest_valid(m));m->extra_parameters[0].data[0]=0;
     m->parameter_count=NDP_LEGACY_PARAMS+1;ndp_seal(m);assert(!ndp_manifest_valid(m));m->parameter_count=1;
+    /* Historical v3 hashes its complete 192-record prefix, without language. */
+    m->version=3;m->size=NDP_V3_BYTES;
+    sha256_init(&hash);sha256_update(&hash,m,48056);
+    sha256_update(&hash,(const uint8_t *)m+48088,152572-48088);sha256_final(&hash,m->seal);
+    in.bytes=NDP_V3_BYTES;assert(ndp_read_manifest(read,"manifest.ndp",read_bytes,&in) && !memcmp(m,read,sizeof(*m)));
+    memcpy(old_seal,m->seal,32);ndp_seal(m);assert(!memcmp(old_seal,m->seal,32));
+    m->language=0x409;assert(!ndp_manifest_valid(m));m->language=0;
     /* Updating an old private package changes the schema without inventing
      * claims over same-spelling global keys, service entries or files. */
-    m->version=NDP_VERSION;m->size=sizeof(*m);ndp_seal(m);in.bytes=sizeof(*m);
+    m->version=NDP_VERSION;m->size=sizeof(*m);m->language=0x410;ndp_seal(m);in.bytes=sizeof(*m);
     assert(ndp_read_manifest(read,"manifest.ndp",read_bytes,&in));
+    m->language=0x409;assert(!ndp_manifest_valid(m));m->language=0x410;
+    const uint32_t bad_languages[]={0,0x4090409,0x407,0xffff};
+    for(unsigned i=0;i<sizeof(bad_languages)/sizeof(bad_languages[0]);i++) {
+        m->language=bad_languages[i];ndp_seal(m);assert(!ndp_read_manifest(read,"manifest.ndp",read_bytes,&in));
+    }
+    m->language=0x410;ndp_seal(m);
     assert(ndp_reg_migrate_v1(read,123,owner,l));
     m->parameter_count=NDP_PARAMS;
     for(unsigned i=1;i<NDP_PARAMS;i++) {
@@ -108,5 +121,5 @@ int main(void)
     m->parameter_count=1;memset(m->extra_parameters,0,sizeof(m->extra_parameters));
     m->version=1;m->size=NDP_V1_BYTES;sha256(m,48056,m->seal);assert(!ndp_manifest_valid(m));
     in.bytes=NDP_V1_BYTES;assert(ndp_read_manifest(read,"manifest.ndp",read_bytes,&in));assert(!read->effect_count);
-    free(registry);free(extra);free(l);free(read);free(m);puts("PASS NDP versions: historical v1/v2 seals, v3 192 records, split registry slices, duplicate/tail corruption, bounded migration and truncated/oversized reads");return 0;
+    free(registry);free(extra);free(l);free(read);free(m);puts("PASS NDP versions: independent historical v1/v2/v3 seals, v4 captured locale, 192 records, split slices, duplicate/tail/locale corruption, migration and bounded reads");return 0;
 }

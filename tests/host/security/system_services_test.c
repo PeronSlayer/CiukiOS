@@ -69,7 +69,7 @@ static struct actor alice, bob, admin, guest, interim, systemp;
 static void identity(struct actor *a,const char *name,uint32_t uid,unsigned count,uint32_t g0,uint32_t g1)
 {
     a->t=make_process(proc_supervisor(),&a->p); a->name=name;
-    /* 256 KiB of anonymous memory for service data (NDP v3 is 152572 bytes). */
+    /* 256 KiB of anonymous memory for service data (NDP v4 is 152576 bytes). */
     struct ciuki_mmap_args mapping={.size=sizeof(mapping),.length=256*1024,.prot=PROT_READ|PROT_WRITE,.flags=MAP_PRIVATE|MAP_ANONYMOUS,.fd=-1};
     a->data=(uint32_t)ua_mmap(a->p->memory,&mapping); CHECK(a->data>=CIUKI_MMAP_BASE && a->data<CIUKI_MMAP_LIMIT);
     struct ciuki_credential *c=&a->p->subject->credential;
@@ -401,7 +401,7 @@ static const char inf_bytes[]="[Version]\nSignature=\"$Windows NT$\"\nClass=Net\
 static void make_manifest(int enabled)
 {
     memset(manifest,0,sizeof(*manifest)); memset(sources,0,sizeof(sources));
-    manifest->version=NDP_VERSION; manifest->size=sizeof(*manifest); manifest->enabled=(uint32_t)enabled; manifest->file_count=2; manifest->binary=0;
+    manifest->version=NDP_VERSION; manifest->size=sizeof(*manifest);manifest->language=0x0409; manifest->enabled=(uint32_t)enabled; manifest->file_count=2; manifest->binary=0;
     manifest->parameter_count=1;
     manifest->device=(struct ndp_device){0,3,0,0x10ec,0x8139,0x10ec,0x8139,0x10};
     strcpy(manifest->package,"netpkg"); strcpy(manifest->inf,"netdrv.inf"); strcpy(manifest->service,"netdrv");
@@ -538,7 +538,7 @@ static void test_driver_packs(void)
     as(&admin); CHECK(!ua_write(admin.p->memory,admin.data,manifest,sizeof(*manifest)) && !ua_write(admin.p->memory,admin.data+sizeof(*manifest),sources,2*192));
     memset(job.reason,0,sizeof(job.reason));
     CHECK(service(&admin,CIUKI_RECOVERY_DRIVER_PACK,&job,sizeof(job))==-EBUSY && strstr(job.reason,"Device changed"));
-    manifest->version=1;manifest->size=NDP_V1_BYTES;ndp_seal(manifest);
+    manifest->version=1;manifest->size=NDP_V1_BYTES;manifest->language=0;ndp_seal(manifest);
     CHECK(!ua_write(admin.p->memory,admin.data,manifest,NDP_V1_BYTES));job.manifest_bytes=NDP_V1_BYTES;
     CHECK(service(&admin,CIUKI_RECOVERY_DRIVER_PACK,&job,sizeof(job))==-EBUSY && strstr(job.reason,"Device changed"));
     /* The transport extent must agree with the sealed format, even when
@@ -674,7 +674,7 @@ static void test_driver_packs(void)
     /* The historical v1 layout is still readable inside the real publication
      * journal. A v2 replacement rolled back after BEGIN restores that exact
      * short manifest; a committed replacement then advances the schema. */
-    make_manifest(0);manifest->version=1;manifest->size=NDP_V1_BYTES;ndp_seal(manifest);
+    make_manifest(0);manifest->version=1;manifest->size=NDP_V1_BYTES;manifest->language=0;ndp_seal(manifest);
     CHECK(!install(&admin,"/Program Files/pack",reason));
     CHECK(!kernel_read("C:/System/drivers/netpkg/manifest.ndp",observed,sizeof(*observed),&n) && n==NDP_V1_BYTES);
     make_manifest(0);strcpy(manifest->name,"V2 replacement");ndp_seal(manifest);

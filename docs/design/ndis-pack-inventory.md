@@ -53,6 +53,12 @@ characteristics. Legacy Send/TransferData and attribute services are model-teste
 original registration and lifecycle remain unexecuted. Win9x VxD loading and
 NDIS6 are not implemented.
 
+The Round 9 locale continuation changes new NT imports to select a single
+Strings section from the machine locale, with that LANGID retained in NDP v4.
+Existing v1/v2/v3 inventories remain readable and retain their historical
+trusted-reparse policy. Authored host fixtures exercise locale-bound staging
+and recovery; this does not qualify an original image, Win9x package or NIC.
+
 Importer dry-runs on representative original packages exposed real limitations.
 After accepting the standard physical/UI characteristic 0x84, optional event-log
 metadata and CopyFiles NOSKIP/WARN_IF_SKIP flags, `UIU/NET100VT.INF` previews

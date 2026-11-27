@@ -74,6 +74,7 @@ size_t ndp_manifest_bytes(uint32_t version,uint32_t size)
 {
     if(version==1 && size==NDP_V1_BYTES) return NDP_V1_BYTES;
     if(version==2 && size==NDP_V2_BYTES) return NDP_V2_BYTES;
+    if(version==3 && size==NDP_V3_BYTES) return NDP_V3_BYTES;
     return version==NDP_VERSION && size==sizeof(struct ndp_manifest)?size:0;
 }
 int ndp_registry_copy(const struct ndp_manifest *m,size_t offset,void *out,size_t bytes)
@@ -172,6 +173,7 @@ int ndp_manifest_valid(const struct ndp_manifest *m)
     if (!m || !ndp_manifest_bytes(m->version,m->size) || m->enabled>1 ||
         !m->file_count || m->file_count>NDP_FILES || m->parameter_count>ndp_parameter_limit(m->version) || m->binary>=m->file_count) return 0;
     if(m->effect_count>NDP_EFFECTS || (m->version==1 && m->effect_count)) return 0;
+    if(m->version>=4 && !ciuki_ansi_locale_page(m->language)) return 0;
     const uint8_t *extension=(const uint8_t *)m+m->size;
     for(size_t i=0;i<sizeof(*m)-m->size;i++) if(extension[i]) return 0;
     for(unsigned i=0;i<m->effect_count;i++) if(!ndp_effect_valid(&m->effects[i])) return 0;

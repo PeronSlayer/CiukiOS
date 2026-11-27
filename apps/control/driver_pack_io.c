@@ -5,6 +5,7 @@
 #include "driver_pack.h"
 #include "../../sdk/private/system_ansi.h"
 #include "../../sdk/private/pack_stream.h"
+#include "../../sdk/libciuki/regional_model.h"
 #include "../../src/kernel/include/ciuki/sha256.h"
 #include <dirent.h>
 #include <errno.h>
@@ -48,7 +49,8 @@ static int root_ok(const char *root)
 }
 static int source_open(const char *root,const char *relative)
 {
-    if(!ndp_relative(relative) || root_ok(root)) { errno=EINVAL; return -1; }
+    if(!ndp_relative(relative)) { errno=EINVAL; return -1; }
+    if(root_ok(root)) return -1;
 #ifndef DP_NATIVE_VFS
     /* Pin every component, including root's ancestors, against symlink swaps. */
     int fd=open("/",O_RDONLY|O_DIRECTORY|O_CLOEXEC); if(fd<0) return -1;
@@ -157,6 +159,38 @@ static int hash_file(const char *root,const char *name,uint32_t *size,uint8_t ha
     }
     *size=h.at;sha256_final(&h.hash,hash);return media_close(m,e);
 }
+int dp_machine_language(const char *path,uint32_t *language)
+{
+    if(!path || !language || path[0]!='/' || strlen(path)>=DP_PATH) return -EINVAL;
+    char folder[DP_PATH];strcpy(folder,path);char *name=strrchr(folder,'/');
+    if(!name || !name[1]) return -EINVAL;
+    char leaf[64];if(strlen(name+1)>=sizeof(leaf)) return -ENAMETOOLONG;
+    strcpy(leaf,name+1);if(name==folder) name[1]=0;else *name=0;
+    int fd=source_open(folder,leaf);
+    if(fd<0) { if(errno!=ENOENT) return -errno;*language=0x0409u;return 0; }
+    struct regional region;reg_defaults(&region,0);
+    struct stat st;int error=0;
+    if(fstat(fd,&st)) error=-errno;
+    else if(st.st_size<0 || (uint64_t)st.st_size>REG_FILE_MAX) error=-EFBIG;
+    char bytes[512],line[160];size_t used=0,total=0;int long_line=0;
+    while(!error) {
+        if(fault("locale-read")) { error=-EIO;break; }
+        ssize_t n=read(fd,bytes,sizeof(bytes));if(n<0) { error=-errno;break; }
+        if(!n) { if(total!=(uint64_t)st.st_size) error=-EIO;break; }
+        total+=(size_t)n;if(total>REG_FILE_MAX) { error=-EFBIG;break; }
+        for(ssize_t i=0;i<n;i++) {
+            if(!bytes[i]) { error=-EILSEQ;break; }
+            if(bytes[i]=='\n') {
+                if(!long_line) { line[used]=0;reg_line(&region,line); }
+                used=0;long_line=0;
+            } else if(used+1<sizeof(line)) line[used++]=bytes[i];else long_line=1;
+        }
+    }
+    if(!error && used && !long_line) { line[used]=0;reg_line(&region,line); }
+    if(close(fd) && !error) error=-errno;
+    if(!error) *language=region.italian?0x0410u:0x0409u;
+    return error;
+}
 int dp_preview(struct dp_plan *plan,const char *root,const char *inf,const struct ndp_device *dev,char reason[160])
 {
     if(root_ok(root) || !ndp_relative(inf)) { snprintf(reason,160,_("Select a local folder or mounted CD with safe INF paths.")); return -EINVAL; }
@@ -164,7 +198,9 @@ int dp_preview(struct dp_plan *plan,const char *root,const char *inf,const struc
     const char *name=strrchr(inf,'/'); char prefix[192]="";
     if(name) { size_t n=(size_t)(name-inf); if(n>=sizeof(prefix)) return -ENAMETOOLONG; memcpy(prefix,inf,n); prefix[n]=0; if(join(folder,root,prefix)) return -errno; name++; }
     else name=inf;
-    int r=dp_parse(plan,name,dev,2,fetch,folder,reason); if(r) return r;
+    uint32_t language;int r=dp_machine_language(REG_FILE,&language);
+    if(r) { snprintf(reason,160,_("Cannot read the system locale for INF installation."));return r; }
+    r=dp_parse_language(plan,name,dev,2,language,fetch,folder,reason); if(r) return r;
     for(unsigned i=0;i<plan->manifest.file_count;i++) {
         struct ndp_file *file=&plan->manifest.files[i];
         uint32_t bytes; uint8_t hash[32];

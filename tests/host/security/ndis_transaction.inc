@@ -115,7 +115,8 @@ static void ndtx_build_inf(void)
             snprintf(ndtx_inf+at,sizeof(ndtx_inf)-at,"HKR,,P0,0,%%literal%%\n");
         CHECK(n>0 && (size_t)n<sizeof(ndtx_inf)-at);at+=(size_t)n;
     }
-    const char strings[]="[Strings]\nliteral=%unexpanded%\n[Strings.0404]\nliteral=\"";
+    const char strings[]="[Strings]\nliteral=wrong-neutral\n[Strings.0410]\nliteral=%unexpanded%\n"
+        "[Strings.0404]\nliteral=\"";
     CHECK(at+sizeof(strings)<sizeof(ndtx_inf));memcpy(ndtx_inf+at,strings,sizeof(strings));at+=sizeof(strings)-1;
     ndtx_inf_source[0]=255;ndtx_inf_source[1]=254;ndtx_inf_bytes=2;
     for(size_t i=0;i<at;i++) { ndtx_inf_source[ndtx_inf_bytes++]=(uint8_t)ndtx_inf[i];ndtx_inf_source[ndtx_inf_bytes++]=0; }
@@ -213,9 +214,9 @@ static void test_joined_ndis_transaction(struct snapshot_link *link)
     for(unsigned i=0;i<sizeof(dirs)/sizeof(dirs[0]);i++) { int e=vfs_mkdir(t,dirs[i],0);CHECK(!e || e==-FS_EEXIST); }
     vfs_table_destroy(t);free(t);
     struct dp_plan *parsed=malloc(sizeof(*parsed));CHECK(parsed);make_manifest(0);char reason[160];
-    CHECK(!dp_parse(parsed,"netdrv.inf",&manifest->device,2,ndtx_fetch,NULL,reason));
+    CHECK(!dp_parse_language(parsed,"netdrv.inf",&manifest->device,2,0x410,ndtx_fetch,NULL,reason));
     *manifest=parsed->manifest;manifest->enabled=0;strcpy(manifest->reason,NDP_DISABLED);
-    CHECK(manifest->parameter_count==NDP_PARAMS);
+    CHECK(manifest->parameter_count==NDP_PARAMS && manifest->language==0x410);
     CHECK(!strcmp((const char *)ndp_parameter_at(manifest,0)->data,"%unexpanded%"));
     CHECK(manifest->effects[2].value.type==NDP_EXPAND_STRING &&
           !strcmp((const char *)manifest->effects[2].value.data,"%SystemRoot%\\fixture.dll"));
@@ -272,14 +273,14 @@ static void test_joined_ndis_transaction(struct snapshot_link *link)
     unsigned replacement_cases=0;
     struct ndp_manifest *original=malloc(sizeof(*original)),*prior=malloc(sizeof(*prior)),*observed=malloc(sizeof(*observed));
     CHECK(original && prior && observed);*original=*manifest;
-    for(unsigned mode=0;mode<4;mode++) for(unsigned cut=0;cut<6;cut++) {
+    for(unsigned mode=0;mode<5;mode++) for(unsigned cut=0;cut<6;cut++) {
         if(mode==1 && cut==1) continue;
         ndtx_clear_hives();ndtx_step=ndtx_fail=ndtx_apply_fail=0;ndtx_start();ndtx_preference();
         unsigned slot;CHECK(!rb_connect(&ndtx_broker,1,&slot));
         if(mode>=2) {
-            *manifest=*original;manifest->version=mode==2?1:2;
-            manifest->size=mode==2?NDP_V1_BYTES:NDP_V2_BYTES;manifest->effect_count=0;
-            manifest->parameter_count=NDP_LEGACY_PARAMS;memset(manifest->extra_parameters,0,sizeof(manifest->extra_parameters));
+            *manifest=*original;manifest->version=mode-1;
+            manifest->size=mode==2?NDP_V1_BYTES:mode==3?NDP_V2_BYTES:NDP_V3_BYTES;manifest->effect_count=0;manifest->language=0;
+            if(mode<4) { manifest->parameter_count=NDP_LEGACY_PARAMS;memset(manifest->extra_parameters,0,sizeof(manifest->extra_parameters)); }
             memset(manifest->effects,0,sizeof(manifest->effects));ndp_seal(manifest);
             CHECK(!install(&admin,root,reason));*manifest=*original;
         } else CHECK(!ndtx_execute(slot,input,bytes));
@@ -309,5 +310,5 @@ static void test_joined_ndis_transaction(struct snapshot_link *link)
      * Recreate the original source's warmed identity after replacing it. */
     struct ciuki_file restored;CHECK(!file_image_open_as(admin.p->cwd,admin.p->subject,
         "/Program Files/pack/bin/netdrv.sys",true,&restored));restored.close(restored.cookie);
-    printf("PASS joined NDIS transaction: real broker/INF/call-99/FAT/CRG, Unicode source, literal strings, compressed driver, 192 private records, 9 outer cuts, 8 first-profile hive cuts, %u update/removal/v1-v2 migration cases, both decisions, repeated restart, foreign preferences\n",replacement_cases);
+    printf("PASS joined NDIS transaction: real broker/INF/call-99/FAT/CRG, Unicode source, captured Italian Strings, compressed driver, 192 private records, 9 outer cuts, 8 first-profile hive cuts, %u update/removal/v1-v2-v3 migration cases, both decisions, repeated restart, foreign preferences\n",replacement_cases);
 }

@@ -31,7 +31,7 @@ static const char inf[]=
 "HKR,Ndi\\Params\\Mode,type,0,enum\nHKR,Ndi\\Params\\Mode,default,0,auto\nHKR,Ndi\\Params\\Mode\\enum,auto,0,Automatic\n"
 "HKR,Empty,ignored,16,ignored,data\n"
 "[service.params]\nHKR,Parameters,Owner,0,service-view\n"
-"[Strings.0409]\nvendor=Incorrect localized vendor\n[Strings]\nvendor=\"Synthetic Provider\"\nlabel=\"Synthetic Adapter\"\nvalue=\"quoted; token, two\"\n";
+"[Strings.0407]\nvendor=Unrelated localized vendor\n[Strings]\nvendor=\"Synthetic Provider\"\nlabel=\"Synthetic Adapter\"\nvalue=\"quoted; token, two\"\n";
 static const char common[]="[shared.defaults]\nAddReg=shared.params\n[shared.params]\nHKR,,Shared,0x10001,7\n";
 static void path(char out[512],const char *a,const char *b) { assert(snprintf(out,512,"%s/%s",a,b)<512); }
 static void put(const char *root,const char *name,const void *bytes,size_t n)

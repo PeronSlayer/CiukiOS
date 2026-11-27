@@ -226,3 +226,12 @@ Named destination/service/helper effects, other compression formats, Win9x
 loading and all original runtime observations remain work. No hardware-family
 status changes follow from these host checks. See
 [source decisions](ndis-driver-pack-install.md#round-9-continuation-literal-tokens-and-deferred-text-conversion).
+
+The locale continuation selects one NT Strings section independently for each
+INF, using the machine regional locale. NDP v4 records that selection input
+for trusted staging and recovery; v1/v2/v3 keep their historical reparse policy.
+Missing tokens cannot acquire values from an unrelated language. The host
+fixtures cover empty/exact/neutral/family/default sections, unused Unicode,
+locale tampering and old-version compatibility. This supplies no Win9x decorated
+Strings semantics or new original-driver/hardware success; see
+[locale decisions](ndis-driver-pack-install.md#round-9-continuation-locale-bound-nt-strings-selection).
