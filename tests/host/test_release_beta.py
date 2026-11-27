@@ -383,11 +383,17 @@ class RepositoryInventoryTests(unittest.TestCase):
                 self.assertEqual(vendored[name]["shipped"], "no")
                 self.assertIn("NOUVEAU61_LINK", vendored[name]["reason"])
                 continue
-            if name in ("xf86-video-intel-2.21.15", "xf86-video-i740-1.3.6", "xf86-video-ati-6.14.6"):
+            if name in ("xf86-video-intel-2.21.15", "xf86-video-ati-6.14.6"):
                 self.assertEqual(vendored[name]["shipped"], "no")
                 self.assertIn("admission", vendored[name]["reason"])
                 continue
             self.assertEqual((vendored[name]["shipped"], vendored[name]["source"]), ("binary", "CIUKIOS.TXZ"))
+        for name in ("historical-dri1-ddx", "historical-dri1-drm", "mesa-6.5.3-historical"):
+            self.assertEqual((vendored[name]["shipped"], vendored[name]["source"]), ("binary", "CIUKIOS.TXZ"))
+        # Protocol headers ship; the matching Mesa client/core still does
+        # not. Do not turn kernel-family packaging into a GL client claim.
+        self.assertIn("protocol headers only", " ".join(vendored["mesa-6.5.3-historical"]["in"]))
+        self.assertIn("host modules", vendored["mesa-6.5.3-historical"]["reason"])
 
     def test_intel_sources_and_installed_notices(self):
         import build_image

@@ -284,6 +284,39 @@ int main(void)
     assert(!InitClientResources(&client) && !InitClientResources(&invalid));
     XID id = FakeClientID(7), other_id = FakeClientID(255);
     assert(CLIENT_ID(id) == 7 && CLIENT_ID(other_id) == 255 && id != other_id);
+    /* Creation tickets pin their owner even across OOM/client death.
+     * They cannot be looked up/deleted, forged, or committed cross-server.
+     * Commit has no allocation and never invokes a destructor on failure. */
+    assert(!xddx_resource_commit((pointer)1, (pointer)1) && !xddx_resource_cancel((pointer)1));
+    fail=attempts+1;
+    assert(!xddx_resource_reserve(id, type_a) && !count);
+    fail=0;
+    port.alloc_owner=1;
+    pointer ticket=xddx_resource_reserve(id, type_a);
+    assert(ticket && xddx_resources_busy() && xddx_resources_pending(1));
+    assert(!xddx_resource_reserve(id, type_a) && !AddResource(id, type_a, (pointer)1));
+    assert(!LookupIDByType(id, type_a));
+    FreeResourceByType(id, type_a, TRUE); FreeResource(id, RT_NONE); xddx_resources_release(1);
+    assert(xddx_resources_busy() && !count);
+    xddx_current=&other;
+    assert(!xddx_resource_commit(ticket, (pointer)1) && !xddx_resource_cancel(ticket));
+    xddx_current=&port;
+    unsigned allocations=attempts;
+    assert(!xddx_resource_commit(ticket, NULL));
+    assert(xddx_resource_commit(ticket, (pointer)1) && attempts == allocations);
+    assert(!xddx_resource_commit(ticket, (pointer)2) && !xddx_resource_cancel(ticket));
+    assert(LookupIDByType(id, type_a) == (pointer)1 && !xddx_resources_busy());
+    FreeResourceByType(id, type_a, TRUE);
+    ticket=xddx_resource_reserve(id, type_a);
+    assert(ticket && xddx_resource_cancel(ticket) && !xddx_resources_busy());
+    ticket=xddx_resource_reserve(id, type_a);
+    FreeClientResources(&client);
+    assert(xddx_client_active(&client) && !xddx_client_closing(&client) && xddx_resources_pending(1) && !count);
+    assert(xddx_resource_cancel(ticket));
+    FreeClientResources(&client);
+    assert(!xddx_client_active(&client) && !xddx_resources_pending(1));
+    assert(InitClientResources(&client));
+    port.alloc_owner=0;
     assert(AddResource(id, type_a, (pointer)1) && AddResource(id, type_b, (pointer)2));
     assert(!AddResource(id, type_a, (pointer)3));
     assert(LookupIDByType(id, type_a) == (pointer)1 && LookupIDByType(id, type_b) == (pointer)2);

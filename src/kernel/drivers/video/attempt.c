@@ -83,6 +83,33 @@ static int key_path(char path[80], const char *id, uint16_t vendor, uint16_t dev
     return settings_file(path,leaf);
 }
 
+/* fx-kmod K2 (docs/design/kernel-modules.md KM8 "Where and when the module
+ * loads", KM11; the K1 display lane's "changes needed"). The display marker
+ * worker begins the keyed attempt of a stub BEFORE the module loads, so that
+ * the load and init are inside the attempt (Windows 98 Automatic Skip Driver
+ * marks a device before its driver is started: Resource Kit chapter 5,
+ * build/rskt wrkc05_8.htm; "the display BEGIN precedes the load", section 6).
+ * The loaded driver's own attempt_begin then BEGINs the same key and would
+ * read the worker's marker as a retained attempt of an earlier boot. The
+ * worker therefore names the key it holds open (display_attempt_adopt): the
+ * next BEGIN of exactly that key, while the marker is still one this boot
+ * began and has not cleared (open_paths), takes it over as its own fresh
+ * BEGIN: previous stays false and nothing is written. The offer is for one
+ * BEGIN and ends with the worker's attempt (adopt off); a marker left by an
+ * earlier boot, by a failed start of this boot after the worker's attempt
+ * ended, or under any other key is retained exactly as before. */
+static char adopt_path[80];
+static bool path_open(const char *path)
+{
+    for (unsigned i=0; i<open_count; i++) if (!strncmp(open_paths[i],path,sizeof(open_paths[i]))) return true;
+    return false;
+}
+void display_attempt_adopt(const char *id, uint16_t vendor, uint16_t device, bool on)
+{
+    char path[80];
+    if (!on || key_path(path,id,vendor,device) || !path_open(path)) { adopt_path[0]=0; return; }
+    ksnprintf(adopt_path,sizeof(adopt_path),"%s",path);
+}
 static void asd_activated(const char *key);
 int display_attempt_marker(struct vfs *vfs, const char *id, uint16_t vendor,
     uint16_t device, const char *legacy_leaf, bool clear, bool *previous,
@@ -93,8 +120,16 @@ int display_attempt_marker(struct vfs *vfs, const char *id, uint16_t vendor,
     char path[80], legacy_path[80];
     if (key_path(path,id,vendor,device)) return -EINVAL;
     if (legacy_leaf && settings_file(legacy_path,legacy_leaf)) return -EINVAL;
+    if (attempt_shutdown && !clear && !diagnostic) return -ECANCELED;
     if (!vfs || !vfs->volumes[2] || !vfs->volumes[2]->mounted) return -FS_ENOENT;
     if (attempt_busy) return -EBUSY;
+    if (!clear && !diagnostic && adopt_path[0] && !strncmp(adopt_path,path,sizeof(adopt_path))) {
+        /* The registry's BEGIN of this boot is the driver's (above). */
+        bool held=path_open(path);
+        adopt_path[0]=0;
+        if (held) return attempt_shutdown ? -ECANCELED : 0;
+    }
+    if (clear && !strncmp(adopt_path,path,sizeof(adopt_path))) adopt_path[0]=0;
     attempt_busy=true;
     int err=vfs_table_open(vfs,&attempt_table,2);
     if (err) goto done;
@@ -338,6 +373,7 @@ static struct asd_record asd_watch;
 void display_attempt_host_boot(void)
 {
     attempt_shutdown=false; open_count=open_lost=0; memset(open_paths,0,sizeof(open_paths));
+    adopt_path[0]=0;
     asd_boot=0; memset(asd_key,0,sizeof(asd_key));
     memset(asd_watch_key,0,sizeof(asd_watch_key)); memset(asd_watch_path,0,sizeof(asd_watch_path));
     asd_watch=(struct asd_record){0};
@@ -575,10 +611,10 @@ done:
     return err;
 }
 
-/* Session variant of the same ASD policy. The software-only boot is named
- * by the record's boot number, so a restart of the client cannot retry it.
- * No worker-stack panic exemption: a session runs on the application's stack.
- * END is durable success only after the owner proved idle and cleared BEGIN. */
+/* Session history uses the same ASD record format. Callers log previous
+ * attempts diagnostically (fx-gpugates); functional bring-up admits hardware.
+ * Shutdown cancellation precedes all history/storage shortcuts, so a retained
+ * record cannot authorize work after shutdown. END follows proved idle/close. */
 int display_attempt_session(struct vfs *vfs, const char *id, const struct pci_func *p,
     bool clear, bool *previous)
 {
@@ -586,6 +622,7 @@ int display_attempt_session(struct vfs *vfs, const char *id, const struct pci_fu
     char paths[1][80], record[80];
     if (!p || (!clear && !previous) || key_path(paths[0],id,p->vendor,p->device) ||
         asd_path(record,id,p->vendor,p->device)) return -EINVAL;
+    if (attempt_shutdown && !clear) return -ECANCELED;
     if (!vfs || !vfs->volumes[2] || !vfs->volumes[2]->mounted) return -FS_ENOENT;
     if (attempt_busy) return -EBUSY;
     struct bootstat_record boot={0};

@@ -18,6 +18,9 @@ import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[3]
+
+import runpy
+CONTROL_INCLUDES = runpy.run_path(str(ROOT / "tests/host/control_host.py"))["INCLUDES"]
 BASELINE = RECORD = False
 REVISION = os.environ.get('CIUKI_CPAUDIT_BASELINE', 'ca6d8ef06')
 
@@ -155,7 +158,7 @@ class ControlAuditTests(unittest.TestCase):
                             f'-DCP_ROOT="{work / "spool"}"', *icons.defines(), *flags,
                             '-I', str(ROOT / 'apps/control'), '-I', str(ROOT / 'tests/host/desktop'),
                             '-I', str(ROOT / 'src/kernel/include'),
-                            '-idirafter', str(ROOT / 'sdk/sysroot-overlay/include'), *ft.includes(),
+                            '-idirafter', str(ROOT / 'sdk/sysroot-overlay/include'), *CONTROL_INCLUDES, *ft.includes(),
                             *(str(p) for p in paths), str(library), '-pthread', '-lm', '-o', str(binary)], check=True)
             frames = work / 'frames'
             (frames / 'applets').mkdir(parents=True)

@@ -238,6 +238,7 @@ static void software_corpus(uint16_t device)
 }
 int main(void)
 {
+    kfam_load(&ckm_module,metas,1,NULL,0);   /* fx-kmod K2: NVIDIA.CKM's stub, as nv2d_adapter_test.c's main */
     all_candidates();
     const uint16_t devices[]={0x0020,0x0110,0x0170,0x0200,0x0250};
     for (unsigned i=0;i<ARRAY_SIZE(devices);i++) software_corpus(devices[i]);

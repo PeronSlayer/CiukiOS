@@ -35,6 +35,14 @@ Bool xddx_client_closing(ClientPtr);
 Bool LegalNewID(XID, ClientPtr);
 uint64_t xddx_client_generation(unsigned index);
 Bool AddResource(XID, RESTYPE, pointer);
+/* Native GPU creation transaction. Reserve BEFORE creating GPU state;
+ * commit cannot allocate. An uncommitted ticket pins the owner/database
+ * and refuses deletion; cancel releases only an uncommitted ticket.
+ * Opaque tickets are validated against this database before dereferencing.
+ * No callback may keep a ticket after commit/cancel. */
+pointer xddx_resource_reserve(XID, RESTYPE);
+Bool xddx_resource_commit(pointer ticket, pointer value);
+Bool xddx_resource_cancel(pointer ticket);
 pointer LookupIDByType(XID, RESTYPE);
 void FreeResourceByType(XID, RESTYPE, Bool);
 void FreeResource(XID, RESTYPE);

@@ -48,6 +48,7 @@ static struct gpuhist_dri_backend backend;
 static struct dri1_server server;
 static unsigned native_allocations, caller_id = 91, context_destroys, swaps, ddx_swaps;
 static unsigned attempts, fail_at;
+static bool busy_on_allocation_failure;
 static bool scoped_context;
 static unsigned fb_access_changes;
 static void fb_access(int screen, Bool enabled)
@@ -66,7 +67,16 @@ static gpuhist_DRIDrawablePrivPtr drawable_private(WindowPtr window)
     return result;
 }
 static void *allocate(void *ctx, unsigned long bytes)
-{ (void)ctx; if (++attempts == fail_at) return NULL; void *p = calloc(1, bytes); if (p) native_allocations++; return p; }
+{
+    (void)ctx;
+    if (++attempts == fail_at) {
+        if (busy_on_allocation_failure) backend_busy(true);
+        return NULL;
+    }
+    void *p = calloc(1, bytes);
+    if (p) native_allocations++;
+    return p;
+}
 static void release(void *ctx, void *p, unsigned long bytes)
 { (void)ctx; (void)bytes; assert(native_allocations && p); native_allocations--; free(p); }
 static uint64_t now(void *ctx) { (void)ctx; return 1234; }
@@ -109,8 +119,6 @@ static void ddx_swap(ScreenPtr screen, gpuhist_DRISyncType sync, gpuhist_DRICont
     assert(old_type >= 0 && next_type >= 0 && (old || next));
     ddx_swaps++;
 }
-Bool xf86EnableVTSwitch(Bool enable) { return enable; }
-void miPointerPosition(int *x, int *y) { *x = port.cursor_x; *y = port.cursor_y; }
 
 static int native_context(ClientPtr client, unsigned owner, XID xid, drmContext *hardware)
 {
@@ -247,6 +255,48 @@ static void imports(void)
     caller_id = 91;
     puts("Native DRI imports: all 22, SAME kernel SAREA/DMA device, context/file identity, maps, bounded locks, synchronous swap, idle/revoke retention PASS");
 }
+static void creation_oom(ScreenPtr screen, VisualPtr visual)
+{
+    /* Fail each reservation/private allocation with teardown now busy.
+     * No GPU state may have been created, no idle/rollback may be needed,
+     * and retry must have no stale XID, tag or resource reservation. */
+    for (unsigned failure=1; failure<=2; ++failure) {
+        XID xid=FakeClientID(7);
+        unsigned before=native_allocations, next=server.next_context, idle=backend_idle_calls();
+        drmContext context=0xdead;
+        fail_at=attempts+failure; busy_on_allocation_failure=true;
+        assert(!gpuhist_DRICreateContext(screen, visual, xid, &context) && !context);
+        fail_at=0; busy_on_allocation_failure=false; backend_busy(false);
+        assert(native_allocations == before && server.next_context == next && backend_idle_calls() == idle);
+        assert(!xddx_resources_busy());
+    }
+    struct _WindowStub window={.drawable={.id=FakeClientID(7), .pScreen=screen,
+        .width=64, .height=64}, .viewable=TRUE};
+    window.clipList.extents=(BoxRec){0,0,64,64};
+    assert(xddx_legacy_window_init(&window));
+    for (unsigned failure=1; failure<=2; ++failure) {
+        unsigned before=native_allocations, next=server.next_drawable, idle=backend_idle_calls();
+        drmDrawable drawable=0xdead;
+        fail_at=attempts+failure; busy_on_allocation_failure=true;
+        assert(!gpuhist_DRICreateDrawable(screen, window.drawable.id, &window.drawable, &drawable) && !drawable);
+        fail_at=0; busy_on_allocation_failure=false; backend_busy(false);
+        assert(native_allocations == before && server.next_drawable == next && backend_idle_calls() == idle);
+        assert(!drawable_private(&window) && !xddx_resources_busy());
+    }
+    xddx_legacy_window_fini(&window);
+    puts("Native DRI creation: all context/drawable tracking allocations precede GPU state, busy-on-OOM PASS");
+}
+
+static Bool create_context_oom(ScreenPtr screen, VisualPtr visual, drmContext hw, void *config,
+                               gpuhist_DRIContextType store)
+{
+    (void)screen; (void)visual; (void)hw; (void)config; (void)store;
+    fail_at=attempts+1; busy_on_allocation_failure=true;
+    assert(!xalloc(64));
+    fail_at=0; busy_on_allocation_failure=false;
+    return FALSE;
+}
+
 static void whole(const char *name, gpuhist_DRISwapMethod method, unsigned fail_finish)
 {
     port=(struct xddx){.sv=&services}; xddx_current=&port;
@@ -284,10 +334,10 @@ static void whole(const char *name, gpuhist_DRISwapMethod method, unsigned fail_
     assert(gpuhist_DRIScreenInit(screen, info, &fd));
     assert(gpuhist_driModuleData.setup(NULL, NULL, &major, &minor));
     assert(gpuhist_dri_extension_start());
-    if (fail_finish) fail_at=attempts + fail_finish;
+    if (fail_finish && fail_finish <= 3) fail_at=attempts + fail_finish;
     Bool finished=gpuhist_DRIFinishScreenInit(screen);
     fail_at=0;
-    if (fail_finish) {
+    if (fail_finish && fail_finish <= 3) {
         assert(!finished);
         gpuhist_DRICloseScreen(screen);
         xddx_extensions_close();
@@ -298,6 +348,30 @@ static void whole(const char *name, gpuhist_DRISwapMethod method, unsigned fail_
         return;
     }
     assert(finished);
+    if (fail_finish == 4) {
+        /* A constructor's tag rollback can fail independently of OOM.
+         * Its private stays discoverable without a recovery allocation. */
+        drmContext orphan=0;
+        assert(!gpuhist_drmCreateContext(fd, &orphan));
+        assert(!gpuhist_drmAddContextTag(fd, orphan, (void *)0x1234));
+        unsigned before=native_allocations;
+        backend_busy(true);
+        assert(!gpuhist_DRICreateContextPrivFromHandle(screen, orphan, 0));
+        assert(native_allocations == before + 1 && gpuhist_drmGetContextTag(fd, orphan) == (void *)0x1234);
+        gpuhist_DRICloseScreen(screen);
+        gpuhist_DRICloseScreen(screen);
+        assert(server.open && native_allocations == before + 1);
+        backend_busy(false); backend_revoked(true);
+        gpuhist_DRICloseScreen(screen);
+        assert(!server.open && !server.maps && !gpuhist_drmGetContextTag(fd, orphan));
+        xddx_extensions_close();
+        assert(gpuhist_dri_backend_unbind(&backend) && !dri1_server_unbind(&server));
+        assert(!backend_device_close() && !backend_allocations());
+        gpuhist_DRIDestroyInfoRec(info); xddx_free_all();
+        assert(!native_allocations);
+        puts("Native DRI constructor rollback: busy tag failure retained without allocation, generation-loss close retries PASS");
+        return;
+    }
     assert(ddx_swaps == (method == gpuhist_DRI_HIDE_X_CONTEXT ? 1u : 0u));
     assert(gpuhist_DRIGetSAREAPrivate(screen) == (char *)backend_sarea() + sizeof(XF86DRISAREARec));
     assert(server.contexts[0].tag); /* REAL reserved kernel context */
@@ -308,6 +382,30 @@ static void whole(const char *name, gpuhist_DRISwapMethod method, unsigned fail_
     VisualID visual_id=9;
     assert(xddx_glx_bind(screen, &visual_id, 1));
     ClientRec client={.index=7}; assert(InitClientResources(&client));
+    creation_oom(screen, &visual);
+    if (fail_finish == 5) {
+        unsigned before=native_allocations, destroys=context_destroys;
+        info->CreateContext=create_context_oom;
+        XID failed_id=FakeClientID(7); drmContext hw=0xdead;
+        assert(!gpuhist_DRICreateContext(screen, &visual, failed_id, &hw) && !hw);
+        assert(native_allocations == before + 2 && xddx_resources_pending(1));
+        assert(gpuhist_drmGetContextTag(fd, server.next_context));
+        assert(!gpuhist_DRIDestroyContext(screen, failed_id) && context_destroys == destroys);
+        assert(native_allocations == before + 2); /* BOTH private and DIX record retained */
+        backend_busy(false); backend_revoked(true);
+        assert(gpuhist_DRIDestroyContext(screen, failed_id));
+        assert(native_allocations == before && context_destroys == destroys);
+        FreeClientResources(&client); xddx_resources_reset();
+        gpuhist_DRICloseScreen(screen);
+        assert(!server.open && !server.maps);
+        xddx_extensions_close();
+        assert(gpuhist_dri_backend_unbind(&backend) && !dri1_server_unbind(&server));
+        assert(!backend_device_close() && !backend_allocations());
+        gpuhist_DRIDestroyInfoRec(info); xddx_glx_release(~0ul); xddx_free_all();
+        assert(!native_allocations);
+        puts("Native DRI callback OOM: precommitted client registration retained across busy rollback, no duplicate DDX destruction PASS");
+        return;
+    }
     XID xid=FakeClientID(7); drmContext hwcontext;
     assert(gpuhist_DRICreateContext(screen, &visual, xid, &hwcontext));
     assert(!backend_context(&server, caller_id, (int)hwcontext));
@@ -348,12 +446,20 @@ static void whole(const char *name, gpuhist_DRISwapMethod method, unsigned fail_
     assert(gpuhist_DRICreateDrawable(screen, a.drawable.id, &a.drawable, &drawable_a));
     scrn.frameX1=scrn.frameY1=63; scrn.vtSema=TRUE; scrn.EnableDisableFBAccess=fb_access;
     unsigned accesses=fb_access_changes;
+    unsigned before_fullscreen=native_allocations;
+    fail_at=attempts+1; busy_on_allocation_failure=true;
+    assert(!gpuhist_DRIOpenFullScreen(screen, &a.drawable));
+    fail_at=0; busy_on_allocation_failure=false; backend_busy(false);
+    assert(native_allocations == before_fullscreen && scrn.vtSema && !port.vt_switch_disabled);
+    assert(!((XF86DRISAREAPtr)backend_sarea())->frame.fullscreen && fb_access_changes == accesses);
     assert(gpuhist_DRIOpenFullScreen(screen, &a.drawable));
-    assert(!scrn.vtSema && ((XF86DRISAREAPtr)backend_sarea())->frame.fullscreen);
+    assert(!scrn.vtSema && port.vt_switch_disabled && ((XF86DRISAREAPtr)backend_sarea())->frame.fullscreen);
+    assert(xddx_leave(&port) == -16);
+    assert(xddx_enter(&port, &port.screens[0].layout, &port.mode) == -16);
     backend_idle_limit(true, 1); backend_guard_probe(true);
     assert(gpuhist_DRICloseFullScreen(screen, &a.drawable));
     backend_idle_limit(false, 0); backend_guard_probe(false);
-    assert(scrn.vtSema && !((XF86DRISAREAPtr)backend_sarea())->frame.fullscreen && fb_access_changes == accesses + 2);
+    assert(scrn.vtSema && !port.vt_switch_disabled && !((XF86DRISAREAPtr)backend_sarea())->frame.fullscreen && fb_access_changes == accesses + 2);
     assert(gpuhist_DRIOpenFullScreen(screen, &a.drawable));
     drmContext second, peer, empty;
     XID second_id=(7u << CLIENTOFFSET) | 0x1001;
@@ -734,6 +840,10 @@ int main(void)
         serverGeneration++;
         whole("trident_dri", gpuhist_DRI_HIDE_X_CONTEXT, failure);
     }
+    serverGeneration++;
+    whole("trident_dri", gpuhist_DRI_HIDE_X_CONTEXT, 4);
+    serverGeneration++;
+    whole("trident_dri", gpuhist_DRI_HIDE_X_CONTEXT, 5);
     puts("Original Trident HIDE_X_CONTEXT: actual synchronous DRI/DDX swaps, three FinishScreenInit OOM rollbacks and exact allocation ledgers PASS");
     unsigned stages=original_trident(0, false);
     for (unsigned i=1; i<=stages; ++i) original_trident(i, false);

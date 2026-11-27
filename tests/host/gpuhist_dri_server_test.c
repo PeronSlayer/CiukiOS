@@ -18,7 +18,6 @@ static unsigned context_next, drawable_next;
 static void *tags[64];
 static void *sarea;
 static unsigned long sarea_size;
-static Bool vt_enabled = TRUE;
 static int tick;
 static unsigned clock_calls;
 static Bool clock_stopped, lock_failure, unlock_failure;
@@ -80,8 +79,6 @@ int drmUnlock(int fd, drm_context_t context) { assert(fd == 17 && context); retu
 /* The model has no asynchronous SIGIO transport: this mode refuses. */
 int drmInstallSIGIOHandler(int fd, void (*handler)(int, void *, void *)) { (void)fd; (void)handler; return -95; }
 int drmRemoveSIGIOHandler(int fd) { (void)fd; return -95; }
-Bool xf86EnableVTSwitch(Bool enable) { Bool old = vt_enabled; vt_enabled = enable; return old; }
-void miPointerPosition(int *x, int *y) { *x = port.cursor_x; *y = port.cursor_y; }
 static Bool create_context(ScreenPtr screen, VisualPtr visual, drmContext context, void *config, gpuhist_DRIContextType store)
 { assert(screen == &port.screens[0].screen && visual->vid == 9 && context && config == (void *)0x1234 && store); created++; return TRUE; }
 static void destroy_context(ScreenPtr screen, drmContext context, gpuhist_DRIContextType store)

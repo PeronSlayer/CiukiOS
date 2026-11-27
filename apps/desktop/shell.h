@@ -400,6 +400,7 @@ struct desk_shell {
     int want_save, want_wallpaper, want_mixer, want_power, want_reload, want_programs;
     /* G11: force ends programs that stop responding; standby: 1 user, 2 automatic. */
     int want_power_force, want_standby;
+    int want_power_unattended;   /* fx-endsession: the system's own end of session (struct desk_session.unattended) */
     char want_run[DESK_RUN_MAX];
     /* Wallpaper cache: full screen, rebuilt when settings or size change. */
     uint32_t *wall; uint32_t wall_w, wall_h; int wall_valid;

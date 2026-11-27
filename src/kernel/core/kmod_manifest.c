@@ -48,7 +48,7 @@ bool kmod_manifest_parse(const void *blob, size_t bytes, struct kmod_manifest *o
     for (uint32_t i = 0; i < h->module_count; i++) {
         const struct kmod_manifest_module *mod = &m.modules[i];
         if (!cstr(mod->name, sizeof(mod->name), true) || mod->name[CKM_NAME_BYTES - 1] ||
-            mod->class_id < CKM_DISPLAY || mod->class_id > CKM_NET || !mod->file_size ||
+            mod->class_id < CKM_DISPLAY || mod->class_id >= CKM_CLASSES || !mod->file_size ||
             !mod->ro_pages || !mod->provider_count || mod->provider_count > CKM_PROVIDERS_MAX ||
             !range(mod->first_provider, mod->provider_count, h->provider_count) ||
             !range(mod->first_device, mod->device_count, h->device_count) ||

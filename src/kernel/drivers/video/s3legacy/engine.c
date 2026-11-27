@@ -223,7 +223,7 @@ int s3_cursor_test(const struct accel_ops *ops,uint64_t deadline,bool (*cancel)(
     struct accel_cursor transparent={0};
     int e=0;
     for (unsigned n=0;n<4 && !e;n++) {
-        if (g_ticks>=deadline || (cancel && cancel(ctx))) { e=g_ticks>=deadline ? -ETIMEDOUT : -EINTR; break; }
+        if (ktime_ticks()>=deadline || (cancel && cancel(ctx))) { e=ktime_ticks()>=deadline ? -ETIMEDOUT : -EINTR; break; }
         e=n==0 ? ops->cursor_show(ops->ctx,false) : n==1 ? ops->cursor_set(ops->ctx,&transparent) :
             n==2 ? ops->cursor_move(ops->ctx,0,0) : ops->cursor_show(ops->ctx,true);
     }

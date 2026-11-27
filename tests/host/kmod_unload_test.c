@@ -731,6 +731,63 @@ static void requests(void)
     idle_checks();
 }
 
+/* fx-kmod K2 (directive "Disable/driver override for every bus"): the
+ * accelerator record stands for every display binding (KM10.2), a device of
+ * another bus is never bound (its built-in driver reads the setting at the
+ * next start) and runs no class code. */
+static void requests_every_bus(void)
+{
+    fresh(true);
+    pci_devices[0] = dev_a; pci_devices[1] = dev_b; pci_device_count = 2;
+    const struct kmod_device accel = { KMOD_DEVICE_CLASS, CKM_DISPLAY, 0, 0, 0, 0, 0 };
+    const struct kmod_device com1 = { KMOD_DEVICE_OTHER, 0, 0, 0, 0, 0, 0 };
+    const struct kmod_device bad = { KMOD_DEVICE_CLASS, CKM_CLASSES, 0, 0, 0, 0, 0 };
+    struct kmod_error e;
+    rebinds = 0; stops = 0;
+    CHECK(kmod_request_execute(3, &accel, "", &e) == -ENODEV && e.reason == KMOD_R_NOT_BOUND);   /* nothing bound */
+    CHECK(kmod_request_execute(3, &bad, "", &e) == -EINVAL && kmod_request_execute(4, &bad, "", &e) == -ENODEV);
+    struct kmod_binding a, b;
+    CHECK(!bind_display(&dev_a, &a, &e)); kmod_binding_commit(a);
+    CHECK(!bind_display(&dev_b, &b, &e)); kmod_binding_commit(b);
+    CHECK(modules[0].bindings == 2);
+    const enum kmod_binding_state unresolved[]={KMOD_B_PENDING,KMOD_B_STOPPING,KMOD_B_QUARANTINED};
+    for(unsigned i=0;i<sizeof(unresolved)/sizeof(unresolved[0]);i++) {
+        bindings[b.index].state=unresolved[i];
+        CHECK(kmod_request_execute(3,&accel,"",&e)==-EBUSY && e.reason==KMOD_R_BUSY);
+        CHECK(kmod_request_execute(4,&accel,"",&e)==-EBUSY && !rebinds && !stops);
+        CHECK(bindings[a.index].state==KMOD_B_BOUND && bindings[b.index].state==unresolved[i]);
+    }
+    bindings[b.index].state=KMOD_B_BOUND;
+    /* another bus: not_bound, no stop, no class rebind, the module stays */
+    CHECK(kmod_request_execute(3, &com1, "", &e) == -ENODEV && e.reason == KMOD_R_NOT_BOUND && stops == 0);
+    CHECK(kmod_request_execute(4, &com1, "", &e) == -ENODEV && e.reason == KMOD_R_NOT_BOUND && rebinds == 0);
+    CHECK(modules[0].state == KMOD_LIVE && modules[0].bindings == 2);
+    /* a refusal stops the walk; both bindings stay bound and the refusal is reported */
+    query_result = 1; log_reset();
+    CHECK(kmod_request_execute(3, &accel, "", &e) == -EBUSY && e.reason == KMOD_R_BUSY && stops == 0);
+    CHECK(!strcmp(e.symbol, "busy_fullscreen") && logged("unload_refused"));
+    CHECK(bindings[a.index].state == KMOD_B_BOUND && bindings[b.index].state == KMOD_B_BOUND);
+    query_result = 0;
+    /* Disable of the accelerator: every display binding ends (trigger=policy), the module is released */
+    log_reset();
+    CHECK(!kmod_request_execute(3, &accel, "", &e) && stops == 2 && logged("trigger=policy"));
+    CHECK(modules[0].state == KMOD_RELEASED && !modules[0].bindings);
+    /* Enable with nothing bound: selection runs again, nothing to end */
+    CHECK(!kmod_request_execute(4, &accel, "", &e) && rebinds == 1 && stops == 2);
+    /* a class-wide override with a live binding: it ends (trigger=override), then selection runs */
+    CHECK(!bind_display(&dev_a, &a, &e)); kmod_binding_commit(a);
+    log_reset();
+    CHECK(!kmod_request_execute(4, &accel, "", &e) && stops == 3 && rebinds == 2 && logged("trigger=override"));
+    /* a refusal of the override: the binding stays and selection does not run */
+    CHECK(!bind_display(&dev_a, &a, &e)); kmod_binding_commit(a);
+    query_result = 1;
+    CHECK(kmod_request_execute(4, &accel, "", &e) == -EBUSY && rebinds == 2 && bindings[a.index].state == KMOD_B_BOUND);
+    query_result = 0;
+    CHECK(!kmod_unbind(a, KMOD_TRIGGER_OWNER, &e));
+    while (kmod_reclaim_step()) {}
+    idle_checks();
+}
+
 int main(int argc, char **argv)
 {
     if (argc != 2) { fprintf(stderr, "usage: %s FIXTURE.CKM\n", argv[0]); return 2; }
@@ -757,6 +814,7 @@ int main(int argc, char **argv)
     retired_watermark();
     nmi_records();
     requests();
+    requests_every_bus();
     CHECK(frees_ro_refused == 0 && band_allocs > 10 && attempt_begins == attempt_clears && page_frees_owned == 0);
     (void)emit_out;
     printf("kmod_unload: %u checks, %u failures\n", checks, failures);

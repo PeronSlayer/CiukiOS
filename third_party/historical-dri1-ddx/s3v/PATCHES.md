@@ -121,3 +121,13 @@ client SAREA synchronization, real aliases/revoke and 2D hand-back are still
 required. Original rendering callbacks and disabled hardware paths retain
 their upstream limitations; no runtime hardware 3D or image inclusion is
 claimed.
+
+Round 13 supersedes the packaging hold above: the complete generated original
+ViRGE DRI DDX and record adapter join S3.CKM, together with the original DMA
+unit and narrow verifier. The kernel carries one matching historical DRI
+server/DMA core, imported through K2's versioned X server library. No second
+DDX server or included-.c copy is linked; nm checks both family and shared
+objects. Native creation uses the preallocated DIX tickets, context-first
+private allocation and retained rollback list documented in the matching
+Trident PATCHES.md. Original source bytes remain unchanged. Packaging does
+not grant physical 3D admission; full D5/client/SAREA/2D integration remains.

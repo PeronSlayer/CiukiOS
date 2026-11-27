@@ -77,10 +77,11 @@ Status: **image** is installed in the image, **build only** is used to build or 
 | libdrm_nouveau | 2.4.33 | MIT | `third_party/libdrm-nouveau/NOTICE.txt` | image |
 | Mesa DRI drivers and headers | 7.11.2 | MIT; GPL-3.0+ exception | `third_party/mesa-7.11.2/NOTICE.txt` | image |
 | Mesa historical DRI clients | 6.5.3 | MIT; per-driver notices | `third_party/mesa-6.5.3-historical/NOTICE.txt` | build only |
-| Historical S3 ViRGE DRM | b41983cae938 | Author-only; core MIT | `third_party/historical-dri1-drm/s3v/NOTICE.txt` | build only |
+| Historical DRI protocol headers | 6.5.3 | MIT; per-file notices | `third_party/mesa-6.5.3-historical/NOTICE.txt` | image |
+| Historical S3 ViRGE DRM | b41983cae938 | Author-only; core MIT | `third_party/historical-dri1-drm/s3v/NOTICE.txt` | image |
 | Historical Trident DRM | 774076fdf655 | MIT-style | `third_party/historical-dri1-drm/trident/NOTICE.txt` | source only |
-| Historical S3 ViRGE DDX | a59290521463 | MIT; author-only 3D | `third_party/historical-dri1-ddx/s3v/NOTICE.txt` | build only |
-| Historical Trident DDX | 531140293054 | MIT-style | `third_party/historical-dri1-ddx/trident/NOTICE.txt` | build only |
+| Historical S3 ViRGE DDX | a59290521463 | MIT; author-only 3D | `third_party/historical-dri1-ddx/s3v/NOTICE.txt` | image |
+| Historical Trident DDX | 531140293054 | MIT-style | `third_party/historical-dri1-ddx/trident/NOTICE.txt` | image |
 | libtxc_dxtn S3TC/DXTn library | 1.0 (Mesa 21.3.9 copy) | MIT | `third_party/libtxc_dxtn/texcompress_s3tc_tmp.h` | image |
 | 3dfx Glide 3 library (glide3x h5) | sezero 2f226f0f | 3dfx Glide Source Code GPL | `third_party/glide3x/NOTICE.txt` | image |
 | 3dfx Glide 2 and 3 (Voodoo, Voodoo2) | sezero 2f226f0f | 3dfx Glide Source Code GPL | `third_party/glide3x/NOTICE.txt` | image |
@@ -104,10 +105,10 @@ Status: **image** is installed in the image, **build only** is used to build or 
 | X.Org Trident DDX | 1.4.0 | MIT/X11 | `third_party/xf86-video-trident-1.4.0/NOTICE.txt` | image |
 | newlib shared DDX math | 4.5.0.20241231 | Sun fdlibm / per-file grants | `third_party/newlib-xddx-math/upstream/COPYING.NEWLIB` | image |
 | Historical Mesa S3V and Trident | 6.5.3 | MIT / per-file grants | `third_party/mesa-6.5.3-historical/NOTICE.txt` | build only |
-| Historical Trident DRI DDX | 53114029 | Permissive / no-publicity | `third_party/historical-dri1-ddx/trident/NOTICE.txt` | build only |
-| Historical S3 ViRGE DRI DDX | a5929052 | Per-file; author-only S3V | `third_party/historical-dri1-ddx/s3v/NOTICE.txt` | build only |
+| Historical Trident DRI DDX | 53114029 | Permissive / no-publicity | `third_party/historical-dri1-ddx/trident/NOTICE.txt` | image |
+| Historical S3 ViRGE DRI DDX | a5929052 | Per-file; author-only S3V | `third_party/historical-dri1-ddx/s3v/NOTICE.txt` | image |
 | Trident DRM original branch | 774076fd | Permissive / per-file grants | `third_party/historical-dri1-drm/trident/NOTICE.txt` | source only |
-| S3 ViRGE DRM original branch | b41983ca | Per-file; author-only S3V | `third_party/historical-dri1-drm/s3v/NOTICE.txt` | build only |
+| S3 ViRGE DRM original branch | b41983ca | Per-file; author-only S3V | `third_party/historical-dri1-drm/s3v/NOTICE.txt` | image |
 
 ACPICA's audited sources are retained under `third_party/acpica/`; the serial
 mouse adaptation's exact upstream file and authors are in its notice above.
@@ -266,8 +267,8 @@ The retained source inventory also includes `third_party/linux-crystal`,
 `third_party/xf86-video-ati-6.14.6` (host-tested Radeon DDX, not yet in the image),
 `third_party/linux-sis900`, `third_party/mesa-21.3.9`,
 `third_party/python-mako` and `third_party/xf86-video-sis-0.12.0`; the
-GeForce FX to 7 stack, not in the image until its kernel switch
-(`NOUVEAU61_LINK`), keeps `third_party/linux-nouveau-6.1.100` and
+GeForce FX to 7 stack, retained while `NOUVEAU61_LINK` is False pending accelerated
+X.Org nouveau DDX 2D (owner decision 2026-11-25), keeps `third_party/linux-nouveau-6.1.100` and
 `third_party/xf86-video-nouveau-1.0.1`, and its libdrm_nouveau subset is in
 `third_party/libdrm-2.4.110` beside the Radeon surface allocator. Its About
 row and image notices come with that switch (`scripts/build_kernel.py`

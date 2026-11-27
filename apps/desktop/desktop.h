@@ -598,6 +598,7 @@ struct desk_power_sequence {
     /* Force already ended the programs once (SIGKILL); the next Force is the
      * forced restart or power off (CIUKI_POWER_FORCE_*). */
     int forced, force_power;
+    int auto_ended;   /* fx-endsession round 2: AutoEndTasks ended the Win32 programs at WaitToKillAppTimeout, once */
     int stopped;                /* fx-sessionend: DONE with devices stopped ("safe to turn off") */
     char text[400];
 };
@@ -630,6 +631,15 @@ struct desk_arrange_undo {
  * Cancel ends the session with every program still running; only when all
  * agreed does desk_power_begin run the fx-5 power sequence. */
 #define DESK_HUNG_NS 5000000000ull
+/* fx-endsession round 2: HKCU\Control Panel\Desktop AutoEndTasks,
+ * HungAppTimeout and WaitToKillAppTimeout as last read from the user's hive
+ * (desktop.c endtask_registry.inc: at logon and when an end of session
+ * begins); until then the Windows defaults (AutoEndTasks 0, DESK_HUNG_NS,
+ * DESK_WAIT_TO_KILL_NS). */
+#include "endtask_values.h"
+_Static_assert(DESK_HUNG_NS==(uint64_t)DESK_ENDTASK_HUNG_DEFAULT_MS*1000000ull &&
+               DESK_WAIT_TO_KILL_NS==(uint64_t)DESK_ENDTASK_WAIT_DEFAULT_MS*1000000ull,
+               "one default per timeout");   /* l10n-ignore: build check */
 /* fx-endtask: while a dialog opened on behalf of a process is shown (not
  * responding, MS-DOS warning, Win32 crash), how often the desktop checks that
  * the process still exists and still has a visible window. */
@@ -666,7 +676,16 @@ struct desk_session_part {
 #define DESK_EWX_SHUTDOWN 1u
 #define DESK_EWX_REBOOT 2u
 #define DESK_EWX_POWEROFF 8u
-enum { DESK_W32_PENDING, DESK_W32_ENDED, DESK_W32_VETOED, DESK_W32_HELD };
+/* fx-endsession: REFUSING is a refusal known at once (WM_ENDSESSION(FALSE)
+ * still in delivery; VETOED once that is done); with either, pid/hwnd name
+ * the window that answered FALSE (0: none known). While a query runs,
+ * delivered is a bit mask: DESK_W32_FETCHED once the window's thread took
+ * the message, DESK_W32_UNREACHABLE while that thread cannot be notified at
+ * all. Neither an unfetched nor an unreachable window is ever an answer: it
+ * is not responding after DESK_HUNG_NS. */
+enum { DESK_W32_PENDING, DESK_W32_ENDED, DESK_W32_VETOED, DESK_W32_HELD, DESK_W32_REFUSING };
+#define DESK_W32_FETCHED 1u
+#define DESK_W32_UNREACHABLE 2u
 struct desk_w32_status { uint32_t state, pid, hwnd, delivered; };
 /* G11 (docs/design/power-policy.md): WM_POWERBROADCAST through the same
  * broker (W32R_ENDSESSION indices W32R_POWER_*). STATUS state: 0 running,
@@ -732,6 +751,15 @@ struct desk_session {
     uint64_t w32_killed_ns;
     int escalated;              /* review 3, finding 6: the user asked for the End Task dialog; it stays until answered */
     int force;   /* G11 alarm "Force": a program that stops responding is ended */
+    /* fx-endsession: nobody is at the machine to answer (the system's own
+     * end of session, desktop.c system_end_service; kernel proc/power_end.c
+     * ends what is left after its grace). A program that is not responding
+     * is ended without the End Task dialog waiting, and one still holding
+     * its query DESK_WAIT_TO_KILL_NS after it took it is ended too, prompt
+     * or not (Windows AutoEndTasks = 1 / EWX_FORCEIFHUNG: "forces hung
+     * applications to close and does not display the dialog box"). */
+    int unattended;
+    uint32_t w32_unreachable;   /* the window in turn cannot be notified (recorded once per turn) */
 };
 /* The "This program is not responding" (End Task, Cancel) and DOS warning
  * (Yes, No) dialogs: one at a time, for a window close, End Task or the session. */
@@ -1351,6 +1379,7 @@ struct desktop {
     uint64_t (*launch_pid_granted)(struct desktop *, uint32_t pid);
     int (*process_chain)(struct desktop *, uint32_t pid, uint32_t input_pid, struct desk_fg_chain *);
     struct desk_fg fg;
+    struct desk_endtask endtask;   /* fx-endsession round 2 */
     int (*launch_mark)(uint32_t event, ciuki_pid_t pid, uint64_t click_us);
     /* fx-15: a launched program's first frame reached the screen (quiet
      * boots too): click, process, window, first frame and present times. */
@@ -1732,6 +1761,15 @@ int desk_power_cancelable(const struct desktop *);   /* 0 while call 73 runs: it
 void desk_close_timeouts(struct desktop *);
 void desk_child_exited(struct desktop *, uint32_t pid, int status);
 void desk_client_invalid(struct desktop *, int slot);   /* POLLNVAL on a client channel */
+/* fx-endsession round 2: the user's HungAppTimeout, WaitToKillAppTimeout and
+ * AutoEndTasks (struct desk_endtask), the Windows defaults until read. They
+ * bound the end of session, End Task and a window's close; the 5 s after
+ * which a program that takes no message is marked "not responding"
+ * (desk_busy_deadline, the PING rule) is Windows' fixed five seconds
+ * (IsHungAppWindow) and does not follow the registry. */
+static inline uint64_t desk_hung_ns(const struct desktop *d) { return desk_endtask_hung_ns(&d->endtask); }
+static inline uint64_t desk_wait_to_kill_ns(const struct desktop *d) { return desk_endtask_wait_ns(&d->endtask); }
+static inline int desk_auto_end(const struct desktop *d) { return desk_endtask_auto(&d->endtask); }
 void desk_session_begin(struct desktop *, int action);   /* 1 restart, 2 shut down, 3 log off, 4 MS-DOS mode (fx-dosmode) */
 /* fx-dosmode: command empty for Restart in MS-DOS mode, else a DOS Box
  * command; warn: "Warn before entering MS-DOS mode". 0, -EACCES (restricted,

@@ -1673,3 +1673,24 @@ The USERPTR patch also rejects page zero, an address above 32 bits or a
 range crossing 4 GiB before the 64-bit ioctl address reaches unsigned-long
 GUP/notifier arguments. These cannot be CiukiOS process pages; the check
 prevents truncation into an unrelated valid range on the i686 target.
+
+## fx-gpugates: functional admission supersedes evidence holds
+
+The owner's driver rule 1 and fx-gpugates supersede historical requirements in
+this record to wait for a board, tester, qualified profile or pixel-reference
+result. Implemented paths attempt bring-up on the running machine. Successful
+command completion and safe ownership/restoration authorize use; bounded hangs,
+bus faults and memory-containment failures quarantine the affected path for this
+boot and keep unproved writers' resources retained. Attempts and fallback causes
+are recorded. Comparisons and field reports remain diagnostics.
+
+This amendment does not complete an absent port or invent a hardware capability.
+Upstream chip tables describe programming differences, not tested-board lists;
+explicit user settings and live resource/protocol checks still apply. See the
+[source/decision record](../validation/fx-gpugates.md) and the family ledger in
+`config/hardware-support.json` (implementation tiers are independent of report
+status).
+
+`RADEON_KMS_LINK` is restored to the integration baseline (False in this
+worktree). fx-kmod K2 moves the staged object into `RADEON.CKM` and owns that
+switch; fx-gpugates does not decide the module packaging/link step. KMS attempts and AGP attempts are diagnostic: a previous record or store failure neither disables 3D nor persists an AGP-off setting. Explicit AGP-off and real module bring-up failures retain their meaning. Shutdown cancellation still wins. Missing DDX GPU presentation/USERPTR integration remains incomplete; the existing synchronous CPU presentation path remains available. The ledger now records the implemented Gallium/KMS path and its real exclusions.

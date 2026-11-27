@@ -83,3 +83,11 @@ compare all private-client fields against both original headers. Host tests
 cover post-copy mutation, all common fields/padding/sentinel, refusal/fault
 paths and original register order. This is a private held service, not a
 public client ABI or evidence of physical-owner/full-D5 runtime admission.
+
+Round 13: `historical/build.py` has an `include_core=False` K2 mode. It builds
+only the original included DMA unit and private family adapter for S3.CKM;
+the common `dri1_dma.c` object is compiled once with the shared native server
+in the kernel. The mode checks its exact shared-core imports, localizes all
+original globals, and checks duplicate external definitions with nm. This
+changes only the build recipe, not the retained original module bytes or
+runtime physical admission.

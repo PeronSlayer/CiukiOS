@@ -108,7 +108,7 @@ int savage_engine_ddx_start(struct savage2d *s)
     }
     /* fx-savagecob: the memory the owner's upstream layout used; above the
      * firmware total only when the COB lies there. */
-    uint32_t vram=s->vram_bytes ? s->vram_bytes : g_boot.display.vram_bytes;
+    uint32_t vram=s->vram_bytes ? s->vram_bytes : bootinfo_get()->display.vram_bytes;
     if (!vram) vram=s->fb->size+PAGE_SIZE;
     struct savage_ddx_layout layout;
     int layout_error=savage_ddx_layout(device,vram,!s->cob_offset,&layout);
@@ -132,7 +132,7 @@ int savage_engine_ddx_start(struct savage2d *s)
     struct savage_ddx_services svc={.ctx=s,.checked_map=map,.checked_unmap=unmap,.read=read,.write=write,
         .checked_delay_us=delay,.vga_init=init,.vga_save=save,.vga_restore=restore,.vga_protect=protect,
         .fb_write=fb_write,.status_read=status_read};
-    struct xddx_crtc_mode m;int e=xddx_resolve_mode(s->fb->width,s->fb->height,g_boot.edid,&m);
+    struct xddx_crtc_mode m;int e=xddx_resolve_mode(s->fb->width,s->fb->height,bootinfo_get()->edid,&m);
     if (e) {
         /* Attach never programs a clock; resolved timing is needed only by
          * ModeInit. Tiny diagnostic surfaces retain their actual geometry. */
@@ -144,4 +144,10 @@ int savage_engine_ddx_start(struct savage2d *s)
      * describes memory; a refusal keeps the XAA entry points. */
     if (!e) (void)savage_ddx_exa_init(s->ddx,usable);
     return e;
+}
+/* fx-kmod K2 (KM10.5): SAVAGE.CKM's exit returns the permanent VGA snapshot run of the engine DDX. */
+void savage_engine_ddx_module_release(void)
+{
+    if (engine_vga) savage_permanent_free(engine_vga, sizeof(*engine_vga));
+    engine_vga = NULL;
 }

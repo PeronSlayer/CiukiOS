@@ -15,9 +15,178 @@ VENDOR = ROOT / 'third_party/historical-dri1-ddx/trident'
 DIRECTORY = 'xc/programs/Xserver/GL/dri/'
 
 
+def creation_retention(source):
+    """Native-only lifetime adaptations; original bytes stay in the vendor.
+
+    Reserve DIX storage before GPU creation; allocate context privates first.
+    Constructor rollbacks can fail after generation loss, so their private
+    records stay on an intrusive screen list until a proved close drains it.
+    No allocation is needed to retain or retry an unsuccessful rollback.
+    """
+    def replace(old, new):
+        nonlocal source
+        if source.count(old) != 1:
+            raise ValueError(('historical creation view drift', old, source.count(old)))
+        source = source.replace(old, new)
+
+    start = source.index('DRIContextPrivPtr\nDRICreateContextPriv(')
+    middle = source.index('DRIContextPrivPtr\nDRICreateContextPrivFromHandle(', start)
+    end = source.index('Bool\nDRIDestroyContextPriv(', middle)
+    init = source[middle:end]
+    body = init[init.index('{'):]
+    body = body[body.index('    pDRIContextPriv->pContextStore'):]
+    tag_start = body.index('    if (drmAddContextTag(')
+    tag_end = body.index('    pDRIContextPriv->hwContext', tag_start)
+    body = body[:tag_start] + body[tag_end:]
+    flags = body.index('    if (flags & DRI_CONTEXT_2DONLY)')
+    body = body[:flags] + '''    if (drmAddContextTag(pDRIPriv->drmFD, hHWContext, pDRIContextPriv)) {
+        DRIDestroyContextPriv(pDRIContextPriv);
+        return NULL;
+    }
+
+''' + body[flags:]
+    source = source[:start] + '''static DRIContextPrivPtr
+gpuhist_InitContextPriv(ScreenPtr pScreen, drmContext hHWContext,
+    DRIContextFlags flags, DRIContextPrivPtr pDRIContextPriv);
+
+DRIContextPrivPtr
+DRICreateContextPriv(ScreenPtr pScreen, drmContextPtr pHWContext, DRIContextFlags flags)
+{
+    DRIScreenPrivPtr pDRIPriv = DRI_SCREEN_PRIV(pScreen);
+    DRIContextPrivPtr priv = xcalloc(1, sizeof(*priv) + pDRIPriv->pDriverInfo->contextSize);
+    if (!priv) return NULL;
+    if (drmCreateContext(pDRIPriv->drmFD, pHWContext)) { xfree(priv); return NULL; }
+    return gpuhist_InitContextPriv(pScreen, *pHWContext, flags, priv);
+}
+
+DRIContextPrivPtr
+DRICreateContextPrivFromHandle(ScreenPtr pScreen, drmContext hHWContext, DRIContextFlags flags)
+{
+    DRIScreenPrivPtr pDRIPriv = DRI_SCREEN_PRIV(pScreen);
+    DRIContextPrivPtr priv = xcalloc(1, sizeof(*priv) + pDRIPriv->pDriverInfo->contextSize);
+    return priv ? gpuhist_InitContextPriv(pScreen, hHWContext, flags, priv) : NULL;
+}
+
+static DRIContextPrivPtr
+gpuhist_InitContextPriv(ScreenPtr pScreen, drmContext hHWContext,
+    DRIContextFlags flags, DRIContextPrivPtr pDRIContextPriv)
+{
+    DRIScreenPrivPtr pDRIPriv = DRI_SCREEN_PRIV(pScreen);
+''' + body + source[end:]
+    replace('''	if (drmDestroyContext(pDRIPriv->drmFD, pDRIContextPriv->hwContext))
+	    return FALSE;''', '''        if (drmDestroyContext(pDRIPriv->drmFD, pDRIContextPriv->hwContext)) {
+            DRIContextPrivPtr c;
+            for (c = pDRIPriv->nativeOrphans; c; c = c->nativeNext)
+                if (c == pDRIContextPriv) return FALSE;
+            pDRIContextPriv->nativeNext = pDRIPriv->nativeOrphans;
+            pDRIPriv->nativeOrphans = pDRIContextPriv;
+            return FALSE;
+        }''')
+    replace('''    drmDelContextTag(pDRIPriv->drmFD, pDRIContextPriv->hwContext);
+    xfree(pDRIContextPriv);''', '''    DRIContextPrivPtr *link = &pDRIPriv->nativeOrphans;
+    while (*link && *link != pDRIContextPriv) link = &(*link)->nativeNext;
+    if (*link) *link = pDRIContextPriv->nativeNext;
+    drmDelContextTag(pDRIPriv->drmFD, pDRIContextPriv->hwContext);
+    xfree(pDRIContextPriv);''')
+    replace('''        if (!gpuhist_dri_backend_preclose(pDRIPriv->drmFD)) return;''',
+            '''        if (!gpuhist_dri_backend_preclose(pDRIPriv->drmFD)) return;
+        while (pDRIPriv->nativeOrphans) {
+            DRIContextPrivPtr c = pDRIPriv->nativeOrphans;
+            Bool mine = pDRIPriv->myContextPriv == c, dummy = pDRIPriv->dummyCtxPriv == c;
+            if (!DRIDestroyContextPriv(c)) return;
+            if (mine) pDRIPriv->myContextPriv = NULL;
+            if (dummy) pDRIPriv->dummyCtxPriv = NULL;
+        }''')
+
+    start = source.index('Bool\nDRICreateContext(ScreenPtr')
+    end = source.index('Bool\nDRIDestroyContext(', start)
+    body = source[start:end]
+    body = body.replace('Bool\nDRICreateContext(', 'static Bool\ngpuhist_CreateContextReserved(', 1)
+    body = body.replace('XID context, drmContextPtr pHWContext)',
+                        'XID context, drmContextPtr pHWContext, pointer *reservation)', 1)
+    registration = '    if (!AddResource(context, DRIContextPrivResType, (pointer)pDRIContextPriv)) return FALSE;'
+    if body.count(registration) != 1:
+        raise ValueError('historical context registration drift')
+    body = body.replace(registration, '')
+    body = body.replace('    contextStore = DRIGetContextStore(pDRIContextPriv);', '''    if (!xddx_resource_commit(*reservation, pDRIContextPriv)) {
+        /* A reserved record cannot disappear during serialized creation. */
+        gpuhist_dri_lock_fault();
+        return FALSE;
+    }
+    *reservation = NULL; /* the ticket is consumed; callbacks may recycle storage */
+    contextStore = DRIGetContextStore(pDRIContextPriv);''', 1)
+    body = body.replace('DRIDestroyContextPriv(pDRIContextPriv);',
+                        'FreeResourceByType(context, DRIContextPrivResType, FALSE);')
+    body = body.replace('    /* track this in case the client dies before cleanup */',
+                        '    pDRIContextPriv->nativeDriverContext = TRUE;')
+    body += '''Bool
+DRICreateContext(ScreenPtr pScreen, VisualPtr visual, XID context, drmContextPtr pHWContext)
+{
+    if (!pScreen || !visual || !pHWContext) return FALSE;
+    *pHWContext = 0;
+    pointer reservation = xddx_resource_reserve(context, DRIContextPrivResType);
+    if (!reservation) return FALSE;
+    Bool result = gpuhist_CreateContextReserved(pScreen, visual, context, pHWContext, &reservation);
+    if (reservation) xddx_resource_cancel(reservation);
+    if (!result) *pHWContext = 0;
+    return result;
+}
+
+'''
+    source = source[:start] + body + source[end:]
+    start = source.index('Bool\nDRIContextPrivDelete(')
+    end = source.index('/* This walks the drawable', start)
+    body = source[start:end].replace('if (pDRIPriv->pDriverInfo->DestroyContext)',
+        'if (pDRIContextPriv->nativeDriverContext && pDRIPriv->pDriverInfo->DestroyContext)')
+    source = source[:start] + body + source[end:]
+
+    start = source.index('Bool\nDRICreateDrawable(ScreenPtr')
+    end = source.index('Bool\nDRIDestroyDrawable(', start)
+    body = source[start:end].replace('Bool\nDRICreateDrawable(', 'static Bool\ngpuhist_CreateDrawableReserved(', 1)
+    body = body.replace('DrawablePtr pDrawable, drmDrawablePtr hHWDrawable)',
+                        'DrawablePtr pDrawable, drmDrawablePtr hHWDrawable, pointer *reservation)', 1)
+    registration = '    if (!AddResource(id, DRIDrawablePrivResType, (pointer)pWin)) return FALSE;'
+    if body.count(registration) != 1:
+        raise ValueError('historical drawable registration drift')
+    body = body.replace(registration, '')
+    body = body.replace('\t    switch (++pDRIPriv->nrWindows)', '''            if (!xddx_resource_commit(*reservation, pWin)) {
+                gpuhist_dri_lock_fault(); return FALSE;
+            }
+            *reservation = NULL;
+
+	    switch (++pDRIPriv->nrWindows)''', 1)
+    body += '''Bool
+DRICreateDrawable(ScreenPtr pScreen, Drawable id, DrawablePtr pDrawable, drmDrawablePtr hHWDrawable)
+{
+    if (!pScreen || !pDrawable || pDrawable->pScreen != pScreen ||
+        pDrawable->type != DRAWABLE_WINDOW || !hHWDrawable) return FALSE;
+    *hHWDrawable = 0;
+    pointer reservation = NULL;
+    if (!DRI_DRAWABLE_PRIV_FROM_WINDOW((WindowPtr)pDrawable)) {
+        reservation = xddx_resource_reserve(id, DRIDrawablePrivResType);
+        if (!reservation) return FALSE;
+    }
+    Bool result = gpuhist_CreateDrawableReserved(pScreen, id, pDrawable, hHWDrawable, &reservation);
+    if (reservation) xddx_resource_cancel(reservation);
+    if (!result) *hHWDrawable = 0;
+    return result;
+}
+
+'''
+    source = source[:start] + body + source[end:]
+    replace('''    AddResource(pDrawable->id, DRIFullScreenResType, (pointer)pWin);''',
+            '''    pointer reservation = xddx_resource_reserve(pDrawable->id, DRIFullScreenResType);
+    if (!reservation) return FALSE;
+    if (!xddx_resource_commit(reservation, pWin)) {
+        xddx_resource_cancel(reservation);
+        return FALSE;
+    }''')
+    return source
+
+
 def generate(out, native_backend=False):
     view = out / 'historical-dri-server'
-    view.mkdir()
+    view.mkdir(exist_ok=True)
     archive = ROOT / 'third_party/mesa-6.5.3-historical/MesaLib-6.5.3.tar.gz'
     if hashlib.sha256(archive.read_bytes()).hexdigest() != '4818e4bad10155dcf0507c5290aec38e21aa029a260fd272754baddf23a06caf':
         raise ValueError('historical DRI protocol archive drift')
@@ -43,6 +212,14 @@ def generate(out, native_backend=False):
             # Identical on i386; preserve callback context-store pointers on
             # the 64-bit host oracle instead of truncating them to int.
             replace('typedef int DRIContextType;', 'typedef intptr_t DRIContextType;')
+        if native_backend and name == 'dristruct.h':
+            replace('struct _DRIContextPrivRec\n{', '''struct _DRIContextPrivRec
+{
+    struct _DRIContextPrivRec *nativeNext;
+    Bool nativeDriverContext;''')
+            replace('typedef struct _DRIScreenPrivRec\n{', '''typedef struct _DRIScreenPrivRec
+{
+    DRIContextPrivPtr nativeOrphans;''')
         if name == 'dri.c':
             source += '''
 Bool gpuhist_dri_screens_ready(void)
@@ -404,6 +581,8 @@ gpuhist_DrawableGuard(pointer value, XID id)
 
     return TRUE;''', '''    FreeResourceByType(context, DRIContextPrivResType, FALSE);
     return LookupIDByType(context, DRIContextPrivResType) == NULL;''')
+            if name == 'dri.c':
+                source = creation_retention(source)
             source = re.sub(r'\bdrm[A-Z]\w*(?=\s*\()', lambda m: 'gpuhist_' + m[0], source)
         # Native vocabulary/OS services replace the old monolithic includes.
         # All definitions, including fullscreen, tree wrappers and buffer

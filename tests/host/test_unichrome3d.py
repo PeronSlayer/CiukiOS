@@ -62,6 +62,7 @@ class PacketTests(unittest.TestCase):
             self.assertEqual(len(exports), len(set(exports)))
             subprocess.run([str(binary)], check=True, timeout=180)
 
+    @unittest.skipIf(os.environ.get("CIUKI_SKIP_H1") == "1", "i386 H1: lead reruns outside sandbox")
     def test_h1_gl_replay(self):
         # The unified family harness (KERNEL_FAMILIES['unichrome']): the same
         # build, linked-symbol audit and H1 check as the GL suite's family

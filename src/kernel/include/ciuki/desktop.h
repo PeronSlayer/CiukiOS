@@ -4,6 +4,7 @@
 #ifndef CIUKI_DESKTOP_H
 #define CIUKI_DESKTOP_H
 #include <ciuki/process.h>
+#include "ckm_export.h"   /* fx-kmod K2: CKM_EXPORT, any include path */
 #include <ciuki/fbdev.h>
 #include <ciuki/input.h>
 
@@ -66,8 +67,8 @@ void grant_batch_close(struct desktop_description *);
 int grant_batch_authorized(struct process *, struct desktop_description *);
 void grant_batch_busy(bool);
 bool grant_batch_ram(const struct process *, uint32_t, uint32_t);
-void *desktop_buffer_alloc(uint32_t bytes, enum mm_owner);
-void desktop_buffer_free(void *, uint32_t bytes, enum mm_owner);
+CKM_EXPORT void *desktop_buffer_alloc(uint32_t bytes, enum mm_owner);
+CKM_EXPORT void desktop_buffer_free(void *, uint32_t bytes, enum mm_owner);
 
 int channel_pair(struct process *p, int32_t fds[2]);
 int channel_pipe_pair(struct process *p, int32_t fds[2]);

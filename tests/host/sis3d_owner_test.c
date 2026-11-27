@@ -104,11 +104,15 @@ int registry_quiesce(int h,gen_t generation,registry_idle_proof_fn proof) {
 }
 int registry_release(int h,gen_t generation) {assert(!h && generation==claim3.generation && (claim3.state==RS_QUIESCING || claim3.state==RS_CLAIMED));claim3.state=RS_RELEASED;released3++;return 0;}
 int registry_quarantine(int h,gen_t generation) {assert(!h && generation==claim3.generation);claim3.state=RS_QUARANTINED;quarantined3++;offered3=0;return 0;}
-void *vmm_reserve_mmio(uint32_t bytes) {assert(!sis_model.locks && bytes<=sis_model.device.heap.bytes);return sis_model.vram;}
+static unsigned window_reserves3,window_releases3;
+void *vmm_reserve_mmio(uint32_t bytes) {assert(!sis_model.locks && bytes<=sis_model.device.heap.bytes);window_reserves3++;return sis_model.vram;}
 void *vmm_replace_mmio(void *p,uint32_t cap,uint32_t phys,uint32_t bytes) {
     assert(p && cap>=bytes && phys==claim3.start);return variant3==4 ? 0 : sis_model.vram+phys-(0xe0000000+sis_model.device.heap.first);
 }
 void vmm_revoke_mmio(void *p,uint32_t bytes) {assert(p && bytes && !sis_model.locks);}
+/* fx-kmod K2 (KM10.5): SIS.CKM's exit gives the 3D owner's heap window back (sis3d_module_release). */
+void sis3d_module_release(void);
+void vmm_release_mmio(void *p,uint32_t bytes) {assert(p==sis_model.vram && bytes && !sis_model.locks);window_releases3++;}
 int fbdev_render3d_prepare(uint32_t generation) {assert(generation==42 && !prepared3);prepared3=true;return 0;}
 void fbdev_render3d_prepared(void) {assert(prepared3 && !sis_model.locks);prepared3=false;}
 int fbdev_render3d_enter(uint32_t generation) {
@@ -154,8 +158,13 @@ int main(int argc,char **argv) {
     }
     if(variant3==2 || variant3==5 || variant3==12 || variant3==14 || variant3==11) {
         assert(!attached && !size_of(THREE_KEY) && sis_model.draws && claimed3==1 && !released3 && !quarantined3);
+        /* fx-kmod K2 (KM10.5): the real SIS.CKM exit release. While the owner holds its heap claim
+         * and alias nothing goes back; after the settled stop the window goes back once. */
+        sis3d_module_release();assert(!window_releases3);
         assert(!sis3d_owner_stop(&sis_model.engine) && !consumer->admission && !size_of(THREE_KEY));assert(released3==1);
         assert(!sis3d_owner_stop(&sis_model.engine));
+        sis3d_module_release();assert(window_reserves3==1 && window_releases3==1);
+        sis3d_module_release();assert(window_releases3==window_reserves3);   /* nothing left to give back */
     } else {
         assert(attached==-ENODEV);
         if(variant3==7) assert(sis_model.engine.quarantined && quarantined3 && !released3 && size_of(THREE_KEY)==14);

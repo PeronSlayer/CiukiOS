@@ -23,6 +23,70 @@ DDX = ROOT / 'third_party/historical-dri1-ddx'
 
 
 class HistoricalGPU(unittest.TestCase):
+    def test_family_module_composition(self):
+        """Actual K2 recipe/exports/CKM checks for both recovered families.
+
+        No kernel or image build, no i386 execution. Original included .c
+        and both original DDXes survive without section GC. The other three
+        families carry their recovered DDX; absent renderers are not invented.
+        """
+        kernel = runpy.run_path(str(ROOT / 'scripts/build_kernel.py'))
+        recipe = runpy.run_path(str(ROOT / 'src/kernel/drivers/video/historical/module_build.py'))
+        modules = {m['name']: m for m in kernel['MODULES']}
+        for name, family in (('S3.CKM', 's3virge'), ('TRIDENT.CKM', 'trident'),
+                             ('RIVA128.CKM', 'riva128'), ('INTEL.CKM', 'i740'), ('SIS.CKM', 'sis')):
+            self.assertIn(f'drivers/video/{family}/build.py', modules[name]['recipes'])
+        parent = ROOT / 'build/host'
+        parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix='gpuhist-k2-', dir=parent) as temp:
+            out = Path(temp)
+            shared = kernel['xddx_server_objects'](out)
+            symbols = set()
+            for obj in shared:
+                strong = RECIPE['strong_symbols'](obj)
+                self.assertFalse(symbols & strong, ('shared duplicate', symbols & strong))
+                symbols |= strong
+            self.assertIn('gpuhist_DRICreateContext', symbols)
+            self.assertIn('dri1_dma_open', symbols)
+            prebuilt = {}
+            for family in ('s3v', 'trident'):
+                obj = recipe['build'](out / family, kernel['CFLAGS'], family=family)
+                before = obj.read_bytes()
+                self.assertEqual(recipe['build'](out / family, kernel['CFLAGS'], family=family).read_bytes(),
+                                 before, 'rebuilding an existing output must be deterministic')
+                names = RECIPE['strong_symbols'](obj)
+                self.assertFalse(names & symbols, ('family/shared duplicate', names & symbols))
+                symbols |= names
+                self.assertFalse(any(n.startswith('dri1_dma_') for n in names))
+                assembly = subprocess.check_output(['objdump', '-d', '--no-show-raw-insn', str(obj)], text=True)
+                self.assertEqual(kernel['audit_disassembly'](assembly, {}), [])
+                self.assertIn(f'gpuhist_{family.upper() if family == "trident" else "S3V"}DRIScreenInit', names)
+                if family == 's3v':
+                    self.assertTrue({'gpuhist_s3v_dma_open', 'gpuhist_s3v_dma_submit',
+                                     'gpuhist_s3v_dma_reclaim'} <= names)
+                prebuilt['historical_' + family] = obj
+            identity = dict(id='gpuhist-host', hex='00000000', version='test', full='test',
+                            epoch=0, number=0, dirty=True)
+            result = kernel['build_modules'](out, out, identity,
+                modules=[modules[n] for n in ('S3.CKM', 'TRIDENT.CKM')], prebuilt=prebuilt)
+            self.assertEqual(len(result['modules']), 2)
+            xddx = runpy.run_path(str(ROOT / 'src/kernel/drivers/video/xddx/build.py'))
+            xddx['link_server'](kernel['run'], shared, result['libraries']['xserver'], out / 'server.o',
+                allowed=xddx['ALLOWED_UNDEFINED'] | {'dri1_queue_seen', 'dri1_queue_sleep'})
+            # Run the actual C module loader as well as the packager; no
+            # execution of module/i386 code and no sanitizer override here.
+            fixture = runpy.run_path(str(ROOT / 'tests/host/test_kmod_built_modules.py'))
+            (out / 'modules_exports.h').write_text(fixture['exports_header'](out / 'modules/exports.tsv'))
+            binary = out / 'loader'
+            subprocess.run(['clang', '-std=c17', '-O1', '-g', '-Wall', '-Wextra', '-Werror',
+                            '-fsanitize=address,undefined', '-fno-sanitize-recover=all',
+                            '-I', str(ROOT / 'src/kernel/include'), '-I', str(out),
+                            str(ROOT / 'tests/host/kmod_modules_test.c'), str(ROOT / 'src/kernel/lib/sha256.c'),
+                            str(out / 'kmod-generated/kmod_schemas.c'), '-o', str(binary)], check=True)
+            subprocess.run([str(binary), str(out)], check=True, timeout=60)
+            print('Historical K2: actual S3/TRIDENT CKM packaging, versioned imports, '
+                  'one shared server/core, nm no duplicates, i686/no-FPU PASS', flush=True)
+
     def test_trident_shared_submission(self):
         """Real context ownership and shared DMA core, modeled outer owner.
 

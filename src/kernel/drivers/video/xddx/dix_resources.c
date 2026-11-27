@@ -15,13 +15,14 @@ struct resource_entry {
     RESTYPE type;
     pointer value;
     unsigned long owner;
+    Bool pending;
 };
 struct xddx_resource_db {
     struct resource_entry *head;
     DeleteType destructors[NATIVE_TYPES];
     Bool (*guards[NATIVE_TYPES])(pointer, XID);
     void (*finishes[NATIVE_TYPES])(void);
-    unsigned types, count, draining, dispatch;
+    unsigned types, count, draining, dispatch, reservations;
     Bool guard;
     struct { Bool live, closing; XID serial; ClientPtr identity; uint64_t generation; } clients[NATIVE_CLIENTS];
 };
@@ -122,17 +123,63 @@ Bool AddResource(XID id, RESTYPE type, pointer value)
         if (r->id == id && r->type == type) return FALSE;
     struct resource_entry *r = db->count < NATIVE_RESOURCES ? xddx_global_alloc(sizeof(*r), 0) : NULL;
     if (!r) { db->dispatch++; destructor(value, id); db->dispatch--; return FALSE; }
-    *r = (struct resource_entry){db->head, id, type, value, xddx_current->alloc_owner};
+    *r = (struct resource_entry){.next=db->head, .id=id, .type=type, .value=value,
+                                 .owner=xddx_current->alloc_owner};
     db->head = r;
     db->count++;
     return TRUE;
+}
+pointer xddx_resource_reserve(XID id, RESTYPE type)
+{
+    struct xddx_resource_db *db = database(FALSE);
+    if (!db || db->draining || db->guard || !valid_id(id) || !destructor_for(db, type) ||
+        (type & ~(TypeMask | RC_DRAWABLE | RC_NEVERRETAIN)) ||
+        !db->clients[CLIENT_ID(id)].live || db->clients[CLIENT_ID(id)].closing ||
+        db->count >= NATIVE_RESOURCES) return NULL;
+    for (struct resource_entry *r = db->head; r; r = r->next)
+        if (r->id == id && r->type == type) return NULL;
+    struct resource_entry *r = xddx_global_alloc(sizeof(*r), 0);
+    if (!r) return NULL;
+    *r = (struct resource_entry){.next=db->head, .id=id, .type=type,
+                                 .owner=xddx_current->alloc_owner, .pending=TRUE};
+    db->head = r;
+    db->count++;
+    db->reservations++;
+    return r;
+}
+Bool xddx_resource_commit(pointer ticket, pointer value)
+{
+    struct xddx_resource_db *db = database(FALSE);
+    if (!db || db->guard || !ticket || !value) return FALSE;
+    for (struct resource_entry *r = db->head; r; r = r->next) if (r == ticket && r->pending) {
+        r->value = value;
+        r->pending = FALSE;
+        db->reservations--;
+        return TRUE;
+    }
+    return FALSE;
+}
+Bool xddx_resource_cancel(pointer ticket)
+{
+    struct xddx_resource_db *db = database(FALSE);
+    if (!db || db->guard || !ticket) return FALSE;
+    for (struct resource_entry **link = &db->head; *link; link = &(*link)->next) {
+        struct resource_entry *r = *link;
+        if (r != ticket || !r->pending) continue;
+        *link = r->next;
+        db->count--;
+        db->reservations--;
+        xfree(r);
+        return TRUE;
+    }
+    return FALSE;
 }
 pointer LookupIDByType(XID id, RESTYPE type)
 {
     struct xddx_resource_db *db = database(FALSE);
     if (!db || !valid_id(id) || !db->clients[CLIENT_ID(id)].live) return NULL;
     for (struct resource_entry *r = db->head; r; r = r->next)
-        if (r->id == id && r->type == type) return r->value;
+        if (r->id == id && r->type == type && !r->pending) return r->value;
     return NULL;
 }
 /* Unlink before invoking arbitrary extension code. A callback can delete
@@ -141,6 +188,7 @@ pointer LookupIDByType(XID id, RESTYPE type)
 static Bool remove_entry(struct xddx_resource_db *db, struct resource_entry **link, Bool skip)
 {
     struct resource_entry *r = *link;
+    if (r->pending) return FALSE; /* creation owns the preallocated ticket */
     Bool (*guard)(pointer, XID) = db->guards[r->type & TypeMask];
     void (*finish)(void) = db->finishes[r->type & TypeMask];
     if (!skip && guard) {
@@ -186,7 +234,8 @@ void FreeResource(XID id, RESTYPE skip_type)
 void FreeClientResources(ClientPtr client)
 {
     struct xddx_resource_db *db = database(FALSE);
-    if (!db || db->guard || db->dispatch || (!xddx_client_active(client) && !xddx_client_closing(client))) return;
+    if (!db || db->guard || db->dispatch || db->reservations ||
+        (!xddx_client_active(client) && !xddx_client_closing(client))) return;
     /* Refuse new resources for this client before invoking any destructor. */
     db->clients[client->index].closing = TRUE;
     if (xddx_current->historical_dri_client_drain) {
@@ -222,7 +271,7 @@ XID FakeClientID(int client)
 void xddx_resources_release(unsigned long owner)
 {
     struct xddx_resource_db *db = database(FALSE);
-    if (!db || db->dispatch || db->guard) return;
+    if (!db || db->dispatch || db->guard || db->reservations) return;
     db->draining++;
     for (;;) {
         struct resource_entry **link = &db->head;
@@ -245,7 +294,7 @@ void xddx_resources_reset(void)
 Bool xddx_resources_busy(void)
 {
     struct xddx_resource_db *db = database(FALSE);
-    return db && (db->dispatch || db->draining || db->guard);
+    return db && (db->dispatch || db->draining || db->guard || db->reservations);
 }
 Bool xddx_resources_pending(unsigned long owner)
 {

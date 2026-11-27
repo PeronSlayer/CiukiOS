@@ -1,5 +1,4 @@
-/* Candidate replacement for driver.c, held outside canonical registration
- * until the provenance/admission gates in i740-ddx-port.md are closed.
+/* INTEL.CKM i740 DDX owner (fx-kmod integration), replacing driver.c.
  * Platform glue only; SPDX-License-Identifier: GPL-2.0-only */
 #include "ddx.h"
 #include "../native.h"
@@ -109,7 +108,7 @@ static bool eligible(const struct fb_device *f)
     if(display_accel_disabled(&why)) {o->native.reason=why;return false;}
     struct xddx_layout l;struct xddx_mode m;const struct pci_func *p=display_driver_owner();
     return !o->native.attempted && !o->native.quarantined && (!o->provider || o->published) && probe(p) && f && f->mapped &&
-        i740_ddx_describe(p->device,f,g_boot.display.vram_bytes,&l,&m);
+        i740_ddx_describe(p->device,f,bootinfo_get()->display.vram_bytes,&l,&m);
 }
 static void setup_ops(struct i740_owner *o)
 {
@@ -128,7 +127,7 @@ static const struct accel_ops *start(const struct fb_device *f,struct vfs *vfs)
     if(display_accel_disabled(&why) || !s->armed || s->quarantined || (o->provider && !o->published) || f!=fbdev_get() || !f || !f->mapped ||
         !probe(p) || display_driver_select(f,table,1,&proved)!=&i740_driver || proved!=p)return NULL;
     s->fb=*f;s->reason="transport_refused";s->pending_record=true;
-    int e=o->published?i740_ddx_reacquire(&o->ddx,p,f,false):i740_ddx_start(&o->ddx,p,f,g_boot.display.vram_bytes,false);
+    int e=o->published?i740_ddx_reacquire(&o->ddx,p,f,false):i740_ddx_start(&o->ddx,p,f,bootinfo_get()->display.vram_bytes,false);
     if(e) {
         s->touched=o->ddx.port!=NULL || o->ddx.platform.acquired;
         s->reason=o->ddx.reason;
@@ -169,8 +168,8 @@ static bool supported(const struct fb_device *f,uint16_t mode)
         f->size>=DOS_VBE_LEGACY_BYTES && (!owner || (!owner->native.quarantined && owner->strikes<3 &&
             (!owner->native.attempted || owner->native.ready))) &&
         !i740_port_mode_valid(p->device,&(struct xddx_layout){m->bpp,m->bpp,m->pitch/(m->bpp/8)},
-            &(struct xddx_mode){m->width,m->height,0},g_boot.display.vram_bytes/1024) &&
-        i740_ddx_describe(p->device,f,g_boot.display.vram_bytes,&l,&want);
+            &(struct xddx_mode){m->width,m->height,0},bootinfo_get()->display.vram_bytes/1024) &&
+        i740_ddx_describe(p->device,f,bootinfo_get()->display.vram_bytes,&l,&want);
 }
 static int prepare(const struct fb_device *f,uint16_t mode)
 {
@@ -203,7 +202,7 @@ static int provider_begin(uint16_t mode)
     if(!m || !dos_video_native_legacy(mode))return -EOPNOTSUPP;
     int e=display_fullscreen_checkpoint("native-claim",0);if(e)return e;
     struct fb_device f=app_frame(m);owner->provider=true;owner->mode=0;
-    e=i740_ddx_start(&owner->ddx,&owner->adapter,&f,g_boot.display.vram_bytes,true);
+    e=i740_ddx_start(&owner->ddx,&owner->adapter,&f,bootinfo_get()->display.vram_bytes,true);
     if(e) {owner->strikes++;return e;}
     owner->mode=mode;return 0;
 }
@@ -275,3 +274,20 @@ const struct display_driver i740_driver={.id="i740",.name="Intel i740",.attempt_
     .matches=matches,.match_count=ARRAY_SIZE(matches),.framebuffer_bar=0,.probe=probe,.eligible=eligible,.start=start,.fallback=fallback,
     .attempt_begin=begin,.attempt_end=end,.attempt_failed=failed,.record=record,.quarantine=quarantine,.summary=summary,.snapshot=snapshot,
     .modes=&modes,.mode_adapter=probe,.cursor_test=video_cursor_test,.render3d=&render_family};
+
+/* The display class has stopped the engine, destroyed its X server run and
+ * returned the firmware display before module exit. Retain all state if any
+ * claim, borrowed frame or port remains; core's retained-reference scan then
+ * quarantines the module instead of freeing live resources. */
+void i740_module_release(void)
+{
+    if (!owner || owner->native.touched || owner->provider || owner->published ||
+        owner->ddx.port || owner->ddx.platform.acquired) return;
+    struct i740_platform *p=&owner->ddx.platform;
+    for (unsigned i=0;i<I740_LEASES;i++) if (p->initialized && p->handle[i]>=0) return;
+    if (p->register_window) vmm_release_mmio(p->register_window,I740_REGISTER_BYTES);
+    if (p->frame_window) vmm_release_mmio(p->frame_window,16u*1024u*1024u);
+    if (p->font_window) vmm_release_mmio(p->font_window,I740_FONT_BYTES);
+    xddx_pool_trim(&p->pool);
+    kpages_free(owner,sizeof(*owner)); owner=NULL;
+}

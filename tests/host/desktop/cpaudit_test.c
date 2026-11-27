@@ -257,6 +257,7 @@ int main(int argc,char **argv)
     AUDIT(list->count==(unsigned)inventory_count,"AR","Add/Remove lists %u of %d programs",list->count,inventory_count);
     for(unsigned i=0;i<list->count;i++)AUDIT(app.uninstall_items[i].icon16 && app.uninstall_items[i].icon32,"AR","row %u has no icon",i);
     AUDIT(!du_get(&ui,984)->disabled,"AR","Refresh disabled with the list shown");
+    AUDIT(app.uninstall_selected>=app.uninstall_count && !list->selection_active && du_get(&ui,983)->disabled,"AR","Remove enabled without a selected program");
     post(DU_EV_SELECT,982,1);AUDIT(!du_get(&ui,983)->disabled,"AR","Remove disabled for %s",app.uninstall[1].name);
     frame("cpaudit-addremove");
     post(DU_EV_SELECT,982,14);AUDIT(du_get(&ui,983)->disabled,"AR","Remove enabled for a protected component");
@@ -269,6 +270,7 @@ int main(int argc,char **argv)
     unsigned calls=list_calls;at_click_widget(&ui,984);
     AUDIT(refresh_calls==1 && du_get(&ui,984)->disabled && list_calls==calls+1,"AR","Refresh did not ask for a new inventory");
     AUDIT(du_get(&ui,982)->count==(unsigned)inventory_count,"AR","Refresh emptied the shown list");
+    AUDIT(app.uninstall_selected==1 && du_get(&ui,982)->selection_active && du_get(&ui,982)->active==1,"AR","Refresh lost the selected program highlight");
     scanning=0;
     puts("PASS cpaudit Add/Remove: loading state off the UI thread, 17 real entries with icons, Remove confirms and starts the worker, Refresh re-reads");
 #endif

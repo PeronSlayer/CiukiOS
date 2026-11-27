@@ -117,7 +117,10 @@ int registry_quiesce(int h,gen_t gen,registry_idle_proof_fn proof) {
     assert(h==1 && gen==11);if(!proof(h,gen))return -EIO;resource_model.state=RS_QUIESCING;return 0;
 }
 int registry_release(int h,gen_t gen) { assert(h==1 && gen==11);resource_model.state=RS_RELEASED;return 0; }
-void *vmm_reserve_mmio(uint32_t bytes) { (void)bytes;return vram; }
+static unsigned window_reserves,window_releases;
+void *vmm_reserve_mmio(uint32_t bytes) { (void)bytes;window_reserves++;return vram; }
+/* fx-kmod K2 (KM10.5): the family module's exit gives the platform window back (*_mesa_module_release). */
+void vmm_release_mmio(void *window,uint32_t bytes) { assert(window==vram && bytes);window_releases++; }
 void *vmm_replace_mmio(void *window,uint32_t capacity,uint32_t phys,uint32_t bytes) {
     (void)capacity;(void)bytes;return (uint8_t *)window+(phys-engine_model.fb.phys);
 }
@@ -328,12 +331,19 @@ static void setup(void) {
 }
 static void teardown(void) {
     me=9;
+    /* fx-kmod K2 (KM10.5): MACH64.CKM's real exit release. While the client holds the heap claim
+     * and alias nothing goes back; after the close and the owner's stop the window goes back once. */
+    bool live=platform.linear || platform.claim>=0;
+    mach64_mesa_module_release();assert(live ? !window_releases : window_releases==window_reserves);
     assert(!drm_close_service(service) && !service->drm && !platform.reserved && !unlocked && presenter_free());
     /* fx-legacydrm round 6: no run, no parked claim, no pinned page and no
      * bus mastering after the close. */
     assert(!platform.retained && !platform.parked && !claim_held && !claim_parked && !held_pins &&
            !platform.master && !(pci_command&4u));
     holder=me;assert(!mach64_mesa_owner_stop(&engine_model));holder=0;
+    assert(!platform.linear && platform.claim<0 && window_reserves<=1);
+    mach64_mesa_module_release();assert(window_releases==window_reserves && !platform.window);
+    mach64_mesa_module_release();assert(window_releases==window_reserves);   /* nothing left to give back */
     free(service);free(vram);
 }
 static void concurrent(void) {

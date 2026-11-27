@@ -21,7 +21,7 @@
 #define INTEL_WAIT_US 50000u
 #define INTEL_POLL_LIMIT 100000u
 
-/* Per-chip evidence gate; see intel-ring-gtt-reservation.md, Amendments 1 and 2. */
+/* Upstream chip programming data; admission uses this boot's functional checks. */
 struct intel_chip {
     uint16_t device, bridge;
     bool gen2;

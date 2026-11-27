@@ -199,6 +199,11 @@ struct wr_server {
     uint32_t live[WR_LIVE];
     unsigned live_count;
     void (*session_notify)(uint32_t pid, uint32_t tid);
+    /* fx-endsession: the same notification for an end-of-session turn, with
+     * the kernel's answer: 0 the thread's latch is set, otherwise the Win32
+     * error (5: PID/TID is not a reachable USER thread of a live client).
+     * NULL: session_notify is used and taken as delivered. */
+    int (*session_reach)(uint32_t pid, uint32_t tid);
     struct wr_end *ending;
     struct wr_power *power_query;
     struct wr_power *power;   /* G11: the WM_POWERBROADCAST in progress */

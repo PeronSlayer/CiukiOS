@@ -6,6 +6,10 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <ciuki/ckm_export.h>
+
+/* A driver reports its terminal shutdown step before storage is fenced. */
+CKM_EXPORT void power_shutdown_stage(const char *name);
 
 /* Every stage past the storage stop writes "[power] shutdown stage=<name>
  * kind=<reboot|off>" to the black box before it runs (the raw sectors stay

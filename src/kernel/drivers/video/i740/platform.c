@@ -34,9 +34,9 @@ static void i740_host_write(volatile uint8_t *p, unsigned width, uint32_t value)
 static bool span(uint32_t base, uint32_t bytes)
 {
     uint64_t end=(uint64_t)base+bytes;
-    if(!bytes || end>UINT32_MAX || (base<g_boot.kernel_end && end>g_boot.kernel_start))return false;
-    for(unsigned i=0;i<g_boot.e820_count;i++) {
-        const struct ciuki_e820 *e=&g_boot.e820[i];
+    if(!bytes || end>UINT32_MAX || (base<bootinfo_get()->kernel_end && end>bootinfo_get()->kernel_start))return false;
+    for(unsigned i=0;i<bootinfo_get()->e820_count;i++) {
+        const struct ciuki_e820 *e=&bootinfo_get()->e820[i];
         if(e->type==CBI_E820_RAM && base<e->base+e->length && end>e->base)return false;
     }
     return true;
@@ -148,8 +148,9 @@ static void sv_out(void *ctx, uint16_t at, uint8_t value) {if(port(ctx,at))i740_
 static uint64_t sv_now(void *ctx)
 {
     (void)ctx;
-    if(!g_cpu_tsc || !g_tsc_per_ms)return g_ticks*1000;
-    uint64_t c=ktime_cycles();return c/g_tsc_per_ms*1000+c%g_tsc_per_ms*1000/g_tsc_per_ms;
+    uint64_t per_ms=ktime_tsc_per_ms();
+    if(!cpu_tsc_available() || !per_ms)return ktime_ticks()*1000;
+    uint64_t c=ktime_cycles();return c/per_ms*1000+c%per_ms*1000/per_ms;
 }
 static void sv_delay(void *ctx, unsigned us) {(void)ctx;(void)hw_delay_us(us,HW_DELAY_STEP_US,0);}
 static void *sv_alloc(void *ctx, size_t bytes)

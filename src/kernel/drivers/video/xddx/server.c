@@ -418,6 +418,7 @@ int xddx_close(struct xddx *p)
 int xddx_enter(struct xddx *p, const struct xddx_layout *l, const struct xddx_mode *want)
 {
     if (!p || p != xddx_current || !l || !want) return -EINVAL_;
+    if (p->vt_switch_disabled) return -EBUSY_;
     if (p->state == XDDX_BORROWED_3D) return -EBUSY_;
     if (p->driver->mode_valid(p->pci.device, l, want, 0)) return -EINVAL_;
     xddx_wait_begin();
@@ -555,6 +556,7 @@ int xddx_enter(struct xddx *p, const struct xddx_layout *l, const struct xddx_mo
 int xddx_leave(struct xddx *p)
 {
     if (!p || p != xddx_current) return -EINVAL_;
+    if (p->vt_switch_disabled) return -EBUSY_;
     xddx_wait_begin();
     if (p->state != XDDX_ACTIVE || !p->current) return p->state == XDDX_AWAY ? 0 : -EINVAL_;
     struct xddx_screen *s = p->current;

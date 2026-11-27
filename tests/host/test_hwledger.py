@@ -122,12 +122,12 @@ class LedgerTests(unittest.TestCase):
         fam = fams[fid]
         # fx-voodoo12 round 2: the kernel binding owns both IDs (voodoo/driver.c
         # matches, Linux sstfb_id_tbl). Round 3: the Mesa 6.2.1 fxMesa modules
-        # and Direct3D's second adapter exist, host-tested, not yet staged in
-        # the image and without board evidence: partial.
+        # and Direct3D's second adapter are staged. fx-gpugates: complete GL
+        # is implemented without a board-report hold; reduced Direct3D stays partial.
         self.assertEqual(fam["owner"]["driver"], "voodoo")
         self.assertEqual(fam["ids"], [hw.I("121a", "0001", "Voodoo Graphics"), hw.I("121a", "0002", "Voodoo2")])
         self.assertEqual([fam["functions"][n]["tier"] for n in ("2d", "opengl", "direct3d")],
-                         ["not-applicable", "partial", "partial"])
+                         ["not-applicable", "implemented", "partial"])
         bad = copy.deepcopy(ledger)
         row = next(f for f in bad["families"] if f["id"] == fid)
         row["functions"]["opengl"]["tier"] = "implemented"
@@ -139,6 +139,27 @@ class LedgerTests(unittest.TestCase):
         sb = fams["audio.creative.sb16"]
         self.assertEqual(sb["functions"]["audio_capture"]["tier"], "implemented")
         self.assertEqual(hw.entry_status(sb, hw.entry_key(sb["ids"][0]), [])[0], "untested")
+
+    def test_display_admission_is_not_field_status(self):
+        ledger = hw.load()
+        families = {f["id"]: f for f in ledger["families"]}
+        for fid in ("display.ati.radeon-r300", "display.ati.radeon-r4xx"):
+            fam = families[fid]
+            self.assertEqual(fam["functions"]["opengl"]["tier"], "partial")
+            self.assertIn("fx-gpugates", fam["notes"])
+            # No field report does not change the implementation tier.
+            self.assertEqual(hw.entry_status(fam, hw.entry_key(fam["ids"][0]), [])[0], "untested")
+        self.assertIn("diagnostic statuses never gate a feature", hw.report(ledger))
+
+    def test_nv30_owner_ddx_link_hold(self):
+        families = {f["id"]: f for f in hw.load()["families"]}
+        for fid in ("display.nvidia.nv3x-nv4x", "display.nvidia.g7x"):
+            for function in ("opengl", "direct3d"):
+                row = families[fid]["functions"][function]
+                self.assertEqual(row["tier"], "absent")
+                for reason in ("owner decision 2026-11-25", "NOUVEAU61_LINK=False",
+                               "X.Org nouveau DDX gives accelerated 2D", "lifted when that DDX lands"):
+                    self.assertIn(reason, row["basis"])
 
     def test_round2_runtime_and_scope(self):
         ledger = hw.load()

@@ -316,6 +316,22 @@
      "wait": "^\\[win32\\] exit pid=<<engine>> code=(?P<engine_code>[0-9a-f]{8}) "
     },
     {
+     "name": "w-leftovers",
+     "check": "shutdown",
+     "timeout": 240,
+     "required": false,
+     "close_programs": {
+      "keys": [
+       "alt+f4"
+      ],
+      "idle": 3,
+      "max": 8,
+      "quiet": 3,
+      "grace": 20
+     },
+     "note": "fx-endsession round 2 (lead decision 2026-11-26): before Shut Down the case closes the Win32 programs still open, as a user does (runner step close_programs: brought forward, Alt+F4 until the process exits; a process that never shows a window is left to the end of session). Windows 98 cancels the shutdown when a program answers FALSE to WM_QUERYENDSESSION; the shutdown steps that follow are unchanged. Not required: what the system does with a program that could not be closed is judged by those steps"
+    },
+    {
      "name": "w-shutdown",
      "check": "shutdown",
      "arm": "shutdown",
@@ -753,6 +769,22 @@
      "timeout": 300,
      "required": false,
      "wait": "^\\[win32\\] exit pid=<<engine>> code=(?P<engine_code>[0-9a-f]{8}) "
+    },
+    {
+     "name": "w-leftovers",
+     "check": "shutdown",
+     "timeout": 240,
+     "required": false,
+     "close_programs": {
+      "keys": [
+       "alt+f4"
+      ],
+      "idle": 3,
+      "max": 8,
+      "quiet": 3,
+      "grace": 20
+     },
+     "note": "fx-endsession round 2 (lead decision 2026-11-26): before Shut Down the case closes the Win32 programs still open, as a user does (runner step close_programs: brought forward, Alt+F4 until the process exits; a process that never shows a window is left to the end of session). Windows 98 cancels the shutdown when a program answers FALSE to WM_QUERYENDSESSION; the shutdown steps that follow are unchanged. Not required: what the system does with a program that could not be closed is judged by those steps"
     },
     {
      "name": "w-shutdown",

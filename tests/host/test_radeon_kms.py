@@ -275,7 +275,7 @@ def kernel_tier():
     for line in nm(shared["staged"], "-g", "--defined-only"):
         f = line.split()
         staged_defs[f[-1]] = f[1]
-    clash, weak_refs, peer_defs = [], set(), set()
+    clash, weak_refs, peer_defs, host_refs = [], set(), set(), {}
     for o in peers:
         for line in nm(o):
             f = line.split()
@@ -285,17 +285,30 @@ def kernel_tier():
                     clash.append(f"{o.name}:{f[2]}")
             if len(f) == 2 and f[0] in "wv" and f[1].startswith("radeon_kms_"):
                 weak_refs.add(f[1])
+            if len(f) == 2 and "kms_host.c" in o.name and f[1].startswith("radeon_kms_backend"):
+                host_refs[f[1]] = f[0]
     assert not clash, clash
-    weak_refs -= peer_defs   # radeon2d's own (kms_host.c) resolve inside VMM.ELF already
+    weak_refs -= peer_defs   # radeon2d's own (kms_host.c) resolve inside the module already
     unresolved = sorted(n for n in weak_refs if n not in staged_defs)
     assert weak_refs and not unresolved, unresolved
-    # gpuplat round 6: the firmware hook (N6) is in the kernel platform; the
-    # switch itself and the boot-memory audit stay the lead's.
-    assert build["RADEON_KMS_LINK"] is False, "the link switch is the lead's"
+    # fx-kmod K2 (docs/design/kernel-modules.md KM2, section 5 K2): kms_host.c
+    # reaches the backend through its one operation table, an ordinary
+    # (strong) reference that the staged object defines; no weak
+    # radeon_kms_backend* reference is left (a module may not carry a weak
+    # undefined import, KM2).
+    assert host_refs == {"radeon_kms_backend_operations": "U"}, host_refs
+    assert staged_defs.get("radeon_kms_backend_operations") in ("R", "D"), staged_defs.get("radeon_kms_backend_operations")
+    # fx-kmod K2 (KM14 step 3): RADEON_KMS_LINK is retired; RADEON.CKM always
+    # links the staged KMS object.
+    assert "RADEON_KMS_LINK" not in build, "RADEON_KMS_LINK is retired (K2)"
+    radeon = [m for m in build["MODULES"] if m["name"] == "RADEON.CKM"]
+    assert len(radeon) == 1 and "radeon_kms" in radeon[0].get("prebuilt", ()), radeon
+    assert "drivers/video/radeon2d/kms_host.c" in radeon[0]["sources"], radeon
     print(f"link dry run: staged object (text/data/bss {'/'.join(map(str, shared['sizes']))}, large statics "
           f"{shared['large']}) against {len(peers)} kernel files of radeon2d and the layer: no name defined twice; "
           f"{len(weak_refs)} weak references of radeon2d into the module all defined by it "
-          f"({', '.join(sorted(weak_refs))}) PASS", flush=True)
+          f"({', '.join(sorted(weak_refs))}); kms_host.c reaches the backend through radeon_kms_backend_operations "
+          f"(strong, defined by the staged object); RADEON.CKM links it (no RADEON_KMS_LINK) PASS", flush=True)
     print(f"kernel tier (scripts/build_kernel.py stage_radeon_kms): layer {len(st['layer_objects'])} units combined "
           f"({len(library)} names in its namespace); radeon {len(st['objects'])} units with the kernel CFLAGS, undefined "
           f"{count} (all classified: {len(st['traps'])} bound to the traps, {count['shared']} from the layer); staged "

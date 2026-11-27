@@ -95,6 +95,31 @@ struct vfs;
 void nv2d_nv61_bind_vfs(struct vfs *);
 const struct render3d_backend *nv2d_nv61_backend(void);
 void nv2d_nv61_get_backend_stats(struct nv2d_nv61_backend_stats *);
+/* fx-kmod K2 (docs/design/kernel-modules.md KM2, KM14 step 4, section 5
+ * K2): the Linux 6.1.100 port (nouveau61_platform.c) is an optional part of
+ * NVIDIA.CKM, linked with scripts/build_kernel.py NOUVEAU61_LINK. adapter.c
+ * used to name its entry points as weak symbols, NULL without the port; a
+ * module may not carry a weak undefined reference (every undefined symbol
+ * of a .CKM is an import the kernel must export, KM2). The 2D owner now
+ * reaches the port through one pointer to its operation table:
+ *   - with the port linked, nouveau61_platform.c defines nv2d_nv61_port as
+ *     the address of its table;
+ *   - without it, nv61_absent.c defines nv2d_nv61_port as NULL, and those
+ *     boards keep the software provider and report -ENOSYS, as before.
+ * Exactly one of the two files is in the module (the build names
+ * nv61_absent.c when the switch is off). Either way the reference is an
+ * ordinary one inside the module, as a Linux driver reaches an optional
+ * part through an ops pointer that is NULL when the part is not built
+ * (include/drm/drm_drv.h v6.12, the optional hooks of struct drm_driver). */
+struct nv2d_nv61_operations {
+    const struct render3d_backend *(*backend)(void);
+    void (*detected)(uint32_t generation, uint64_t (*now)(void *), void *ctx);
+    void (*desktop_presented)(uint32_t generation);
+    void (*bind_vfs)(struct vfs *);
+    int (*probe)(uint32_t generation);
+    void (*module_release)(void);
+};
+extern const struct nv2d_nv61_operations *const nv2d_nv61_port;
 uint16_t nv2d_chipset(const struct nv2d_io *, uint16_t);
 bool nv2d_uma(uint16_t device);
 uint32_t nv2d_tail_bytes(unsigned architecture);

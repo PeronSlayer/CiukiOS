@@ -1778,11 +1778,18 @@ _Static_assert(sizeof(struct ciuki_driver_catalog) == 21536, "driver catalogue A
  * -EBUSY (a conflicting request on the same target; request_id is the
  * running one); -EAGAIN (all eight request slots busy, nothing persisted);
  * -EPERM, -EINVAL, -ENOENT (unknown module or id), -ENODEV (device not
- * found), -EALREADY (CANCEL_REQUEST once RUNNING). The record is copied out
+ * found), -EACCES (a listed device that stays with a boot-critical built-in
+ * driver: system and disk-class records, the firmware display, keyboard and
+ * mouse), -EALREADY (CANCEL_REQUEST once RUNNING). The record is copied out
  * on every return that carries a request. UNBIND_DEVICE persists
  * `disabled=1` for device_id before it queues, BIND_DEVICE persists
  * `disabled=0` and, when name holds a provider ID ("-" for none), the driver
- * override (KM10.2, "persist first"). */
+ * override (KM10.2, "persist first"). fx-kmod K2: device_id is any device
+ * the Device Manager query lists, on any bus. A device a module holds is
+ * unbound (and, for BIND, selected again) at once; CIUKI_DEVICE_ACCELERATOR_ID
+ * stands for every display binding; a device with a built-in driver
+ * completes DONE with result -ENODEV and reason "not_bound": the setting
+ * applies at the next start (Device Manager asks for a restart). */
 #define CIUKI_DRIVER_CONTROL_VERSION 1u
 #define CIUKI_DRIVER_UNLOAD_MODULE   1u
 #define CIUKI_DRIVER_LOAD_MODULE     2u

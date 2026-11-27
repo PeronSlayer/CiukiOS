@@ -213,3 +213,26 @@ rather than returning unconditional success. Raw DMA admission is also closed
 for the scope. No original byte or manifest changes. The original unguarded
 AddResource OOM path remains a separate creation-time lifetime requirement.
 These changes supply no physical provider, full D5 or runtime admission.
+
+Round 13 supersedes the creation-time and packaging holds above. Native-only
+build-view changes in `historical/dri_server.py` reserve DIX entries before
+context/drawable construction; commit is allocation-free. Context private
+storage is allocated before drmCreateContext. A client context is registered
+before its original driver callback; a failed callback uses guarded DIX
+cleanup, retaining the registration if idle refuses. The private record tracks
+whether the driver callback succeeded so cleanup never destroys a failed
+construction twice. Server/dummy/context-tag/flag rollback failures remain on
+an intrusive screen-private orphan list, unlinked only after successful DRM
+context destruction; CloseScreen retries it after full idle/revoke. No
+recovery allocation or panic is needed. Native tickets pin client/screen/
+allocator teardown during creation. Original sources and manifests do not
+change; the nonnative historical oracle keeps its original record layout.
+
+`historical/module_build.py` packages the entire generated original Trident
+DRI DDX plus its record adapter into TRIDENT.CKM, beside the private colour
+verifier/submission units. The three complete original server units, frontend,
+backend and shared DMA/server services are built once as the kernel's shared
+X server library. Exact module imports use K2 versions. Original Mesa clients
+remain host libraries. Native pointer position and fullscreen VT-switch
+services are real shared-server services, not test definitions. Physical 3D
+admission, full D5 and native/PE/WGL transport remain incomplete.

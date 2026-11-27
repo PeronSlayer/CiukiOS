@@ -41,6 +41,22 @@ static const struct display_match blade_ids[] = {{0x1023, 0x9880, 3, 0xff}};
 const struct display_driver trident_blade_driver = {.id = "trident", .name = "Trident Blade", .matches = blade_ids,
     .match_count = 1};
 #include "../../src/kernel/drivers/video/registry.c"
+/* fx-kmod K2 (docs/design/kernel-modules.md KM8): every family is a manifest stub until its module is
+ * loaded. The two fixture families are one fixture module here, declared with the same records a
+ * family's module.c carries; the fake loader (kmod_family_fixture.h) commits the provider a stub
+ * nominates, as fbdev's marker worker does after kmod_bind. Before the load a stub has no mode
+ * provider, so its adapter's modes are the VESA driver's. */
+#include <ciuki/kmod.h>
+CKM_PROVIDER(s3savage_driver, .index = 0, .class_id = CKM_DISPLAY, .id = "s3savage", .name = "S3 Savage");
+CKM_PCI_IDS(s3savage_driver, CKM_PCI_ID(0, 0x5333, 0x8c2e, 3, 0xff), CKM_PCI_ID(0, 0x5333, 0x8a22, 3, 0xff));
+CKM_PROVIDER(trident_blade_driver, .index = 1, .class_id = CKM_DISPLAY, .id = "trident", .name = "Trident Blade");
+CKM_PCI_IDS(trident_blade_driver, CKM_PCI_ID(1, 0x1023, 0x9880, 3, 0xff));
+static const struct ckm_provider fixture_providers[] = {
+    {.class = CKM_DISPLAY, .meta = 0, .ops = &s3savage_driver}, {.class = CKM_DISPLAY, .meta = 1, .ops = &trident_blade_driver}};
+static const struct ckm_module_info fixture_module = {.magic = CKM_MAGIC, .size = sizeof(struct ckm_module_info),
+    .contract = CKM_CONTRACT, .name = "FIXTURE.CKM", .provider_count = 2, .providers = fixture_providers};
+#include "kmod_family_fixture.h"
+static const struct kfam_meta metas[] = {KFAM_META(s3savage_driver), KFAM_META(trident_blade_driver)};
 
 static void adapter(uint16_t vendor, uint16_t device, uint8_t subclass)
 {
@@ -57,6 +73,7 @@ static const char *owner_of(void) { return display_driver_mode_owner(&fb); }
 
 int main(void)
 {
+    kfam_load(&fixture_module, metas, 2, NULL, 0);
     /* Families of the 1998-2004 baseline without a qualified native mode
      * driver, and unknown identifiers: all go to the VESA driver. */
     static const struct { uint16_t vendor, device; const char *what; } generic[] = {
@@ -75,10 +92,13 @@ int main(void)
      * are the VESA driver's. */
     adapter(0x1023, 0x9880, 0);
     assert(!strcmp(owner_of(), "vesa") && display_driver_bind(&fb) == &trident_blade_driver);
+    assert(!strcmp(owner_of(), "vesa"));   /* loaded: its modes are still the VESA driver's */
     assert(strstr(last_record, "mode_driver=vesa engine_driver=trident"));
     /* A qualified native mode provider owns its adapter's modes. */
     adapter(0x5333, 0x8c2e, 0);
-    assert(!strcmp(owner_of(), "s3savage") && display_driver_bind(&fb) == &s3savage_driver);
+    const struct display_driver *stub = kfam_nominate(&fb);
+    assert(stub && display_driver_is_stub(stub) && !stub->modes && !strcmp(owner_of(), "vesa"));   /* not loaded yet */
+    assert(display_driver_bind(&fb) == &s3savage_driver && !strcmp(owner_of(), "s3savage"));       /* loaded */
     assert(strstr(last_record, "mode_driver=s3savage engine_driver=s3savage"));
     /* The same family on a chip or head its provider does not take. */
     adapter(0x5333, 0x8a22, 0);

@@ -271,3 +271,22 @@ results. A short Q1 recheck cannot establish an unmeasured full-size target.
 The host owner fixtures cover deferred execution, stale queued work and
 restored budget refusal; backend models remain host evidence, not silicon
 qualification. See [research and validation](../validation/f7-bgqual.md).
+
+## fx-gpugates: functional admission supersedes evidence holds
+
+The owner's driver rule 1 and fx-gpugates supersede historical requirements in
+this record to wait for a board, tester, qualified profile or pixel-reference
+result. Implemented paths attempt bring-up on the running machine. Successful
+command completion and safe ownership/restoration authorize use; bounded hangs,
+bus faults and memory-containment failures quarantine the affected path for this
+boot and keep unproved writers' resources retained. Attempts and fallback causes
+are recorded. Comparisons and field reports remain diagnostics.
+
+This amendment does not complete an absent port or invent a hardware capability.
+Upstream chip tables describe programming differences, not tested-board lists;
+explicit user settings and live resource/protocol checks still apply. See the
+[source/decision record](../validation/fx-gpugates.md) and the family ledger in
+`config/hardware-support.json` (implementation tiers are independent of report
+status).
+
+SiS 300 uses live 2D/3D bring-up, memory guards and timeout quarantine; precision comparisons are diagnostic. SiS 315 remains software-only for 3D because that port is incomplete. This amendment does not turn its potential descriptor into a hardware provider.

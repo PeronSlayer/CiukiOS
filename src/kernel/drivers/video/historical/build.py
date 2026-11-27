@@ -19,7 +19,7 @@ def sources():
 
 def generate(out):
     view = out / 's3v-kernel-view'
-    view.mkdir()
+    view.mkdir(exist_ok=True)
     manifest = json.loads((VENDOR / 'UPSTREAM.json').read_text())
     for name in ('s3v_dma.c', 's3v_drv.h', 's3v.h', 's3v_drm.h'):
         entry, = (e for e in manifest['files'] if e['path'] == 'linux/' + name)
@@ -68,10 +68,12 @@ def generate(out):
     return view
 
 
-def build(out, cflags, *, target=False):
+def build(out, cflags, *, target=False, include_core=True):
     view = generate(out)
     objects = []
     for name, source in zip(('core', 'module'), sources(), strict=True):
+        if name == 'core' and not include_core:
+            continue
         obj = out / ('s3v-kernel-' + name + '.o')
         subprocess.run(['clang', *cflags, '-I', str(view), '-I', str(HERE),
                         '-I', str(ROOT / 'src/kernel/include'),
@@ -79,7 +81,7 @@ def build(out, cflags, *, target=False):
         objects.append(obj)
     # One original .c inclusion, no separately compiled copy or template
     # core. Keep all sections and make original globals/module helpers local.
-    before = subprocess.check_output(['nm', '-g', '--defined-only', str(objects[1])], text=True)
+    before = subprocess.check_output(['nm', '-g', '--defined-only', str(objects[-1])], text=True)
     original = {line.split()[-1] for line in before.splitlines() if line.split()}
     if not {'s3v_dma', 's3v_dma_init', 's3v_do_cleanup_dma', 's3v_dma_check',
             's3v_reset', 's3v_status', 's3v_simple_lock', 's3v_simple_flush_lock',
@@ -88,17 +90,19 @@ def build(out, cflags, *, target=False):
     local = out / 's3v-kernel-local.o'
     subprocess.run(['objcopy', *('--keep-global-symbol=' + s for s in sorted(EXPORTS)),
                     '--keep-global-symbol=___asan_globals_registered',
-                    str(objects[1]), str(local)], check=True)
+                    str(objects[-1]), str(local)], check=True)
     symbols = subprocess.check_output(['nm', '-g', '--defined-only', str(local)], text=True)
     names = {line.split()[-1] for line in symbols.splitlines() if line.split()}
     names.discard('___asan_globals_registered')
     if names != EXPORTS:
         raise ValueError(('unexpected s3v kernel exports', names))
-    core_symbols = subprocess.check_output(['nm', '-g', '--defined-only', str(objects[0])], text=True)
+    # A family CKM imports the one kernel-resident core. Compile no second
+    # copy even temporarily in this mode; validate imports against its API.
+    core_symbols = subprocess.check_output(['nm', '-g', '--defined-only', str(objects[0])], text=True) if include_core else ''
     core_names = {line.split()[-1] for line in core_symbols.splitlines() if line.split()}
     if names & core_names:
         raise ValueError(('duplicate core/module definitions', names & core_names))
-    for obj in (objects[0], local):
+    for obj in ([objects[0], local] if include_core else [local]):
         undefined = {line.split()[-1] for line in subprocess.check_output(
             ['nm', '-u', str(obj)], text=True).splitlines() if line.split()}
         if any(name.startswith('s3v_') for name in undefined):
@@ -106,6 +110,14 @@ def build(out, cflags, *, target=False):
         if target:
             allowed = core_names | {'memcpy', 'memset', 'memcmp', '__stack_chk_guard', '__stack_chk_fail',
                                     'dri1_queue_seen', 'dri1_queue_sleep'}
+            if not include_core:
+                # Explicit core entry names, not arbitrary prefix imports.
+                allowed |= {'dri1_dma_live', 'dri1_dma_fault', 'dri1_dma_open',
+                            'dri1_dma_begin', 'dri1_dma_close', 'dri1_dma_quiesce',
+                            'dri1_dma_grant', 'dri1_dma_prepare', 'dri1_dma_prepare_sarea',
+                            'dri1_dma_complete', 'dri1_dma_fifo', 'dri1_dma_delay',
+                            'dri1_dma_read', 'dri1_dma_write', 'dri1_dma_sleep',
+                            'dri1_dma_revoke', 'dri1_dma_reclaim'}
             if undefined - allowed:
                 raise ValueError(('unexpected canonical DMA import', obj, undefined - allowed))
-    return objects[0], local
+    return (objects[0], local) if include_core else (local,)

@@ -12,6 +12,7 @@
 extern void ciuki_chrome_launch_result(const struct desk_packet *) __attribute__((weak));
 extern void ciuki_chrome_notify_event(const struct desk_packet *) __attribute__((weak));   /* fx-notify */
 #include "apps/libdeskui/keymap.h"
+#include "apps/desktop/input_text.h"
 #include "third_party/pixman/pixman-region32.c"
 static void lag_presented(struct ciuki_browser_surface *s);   /* browser area round 4 */
 
@@ -513,13 +514,20 @@ void ciuki_browser_input(struct ciuki_browser_surface *s,const struct ciuki_inpu
     switch(in->type) {
     case CIUKI_INPUT_RESYNC: ciuki_browser_release(s);return;
     case CIUKI_INPUT_TEXT:
+        /* Hardware TEXT follows every make, including command chords.
+         * Ctrl commands are already delivered as keys to fbtk. AltGr and
+         * committed Unicode (no key edge) still own printable input. */
+        if(!ciuki_input_committed(in->source,in->sequence,in->generation) && !s->keys[0x138] &&
+           (s->keys[0x1d] || s->keys[0x11d] || s->keys[0x38]))return;
         if(in->code<32 || in->code>0x10ffff || (in->code>=0xd800 && in->code<=0xdfff))return;
         e.type=NSFB_EVENT_TEXT; e.value.keycode=in->code; push_at(s,e,in->monotonic_ns);return;
     case CIUKI_INPUT_KEY: {
         if(in->code<0 || in->code>0x200)return;
         unsigned code=key(in->code);
-        /* Ctrl shortcuts have no desktop TEXT event. */
-        if(!code && (s->keys[0x1d] || s->keys[0x11d])) code=du_keymap(DU_LAYOUT_US,in->code,0);
+        /* Only genuine Ctrl commands need printable key codes; AltGr
+         * supplies its layout character exclusively through TEXT. */
+        if(!code && !s->keys[0x138] && !s->keys[0x38] &&
+           (s->keys[0x1d] || s->keys[0x11d])) code=du_keymap(DU_LAYOUT_US,in->code,0);
         if(!in->value)code=s->keys[in->code];
         s->keys[in->code]=in->value?code:0;
         if(!code)return;
@@ -590,7 +598,11 @@ int ciuki_browser_packet(struct ciuki_browser_surface *s,const struct desk_packe
     else if(p->opcode==DESK_PING) s->ping=p->serial;
     else if(p->opcode==DESK_CLOSE_REQUEST)ciuki_browser_mark_closed(s,"desktop-close-request",0);
     else if(p->opcode==DESK_CLOSED)ciuki_browser_mark_closed(s,"desktop-closed",0);
-    else if((p->opcode==DESK_V3_ACTIVATE && !p->focused) ||
-            (p->opcode==DESK_V3_POINTER_STATE && !(p->flags&DESK_V3_CAPTURE)))ciuki_browser_release(s);
+    else if(p->opcode==DESK_V3_ACTIVATE && !p->focused)ciuki_browser_release(s);
+    else if(p->opcode==DESK_V3_POINTER_STATE && !(p->flags&DESK_V3_CAPTURE)) {
+        /* Losing pointer capture is not a keyboard stream cut. */
+        push(s,(nsfb_event_t){.type=NSFB_EVENT_CONTROL,.value.controlcode=NSFB_CONTROL_CANCEL});
+        s->buttons=0;
+    }
     resize_request(s);return 0;
 }

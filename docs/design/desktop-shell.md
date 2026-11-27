@@ -460,6 +460,75 @@ Both use the G3 engine as a fourth action, `DESK_ACTION_DOSMODE`:
    interim desktop opens its lock gate if locking is on, and the Startup
    programs run again.
 
+### Refusals, unreachable windows and unattended sessions (fx-endsession, 2026-11-26)
+
+Research, evidence and tests: `docs/validation/fx-endsession.md`.
+
+- **A refusal is known at once and is named.** The broker's STATUS answers
+  key 4 (`W32R_SESSION_REFUSING`, `DESK_W32_REFUSING`) as soon as a window
+  answers FALSE, with that window's PID and HWND; key 2 follows when
+  WM_ENDSESSION(FALSE) has reached the windows already asked. The desktop
+  cancels on either. A window that does not take its WM_ENDSESSION(FALSE)
+  within 5 s is passed over.
+- **Records.** `[desktop] end-session win32 turn ... delivered=` is the first
+  poll's view of a turn; `end-session win32 fetched` says the message reached
+  the window's thread; `end-session win32 refused pid= hwnd=` names a
+  refusal; `end-session win32 unreachable` a window whose thread cannot be
+  notified. w32srv and USER32 record the refusal too (`[win32] end-session
+  refused`, `[user32] end-session refused ... class=`).
+- **A window that is not fetched or cannot be reached is never an answer.**
+  STATUS's `delivered` is a bit mask (`DESK_W32_FETCHED`,
+  `DESK_W32_UNREACHABLE`); after `DESK_HUNG_NS` either case is "not
+  responding" (rule 3 above). w32srv tries a refused notification again
+  every 250 ms.
+- **Unattended sessions** (`struct desk_session.unattended`): the system's
+  own end of session (SIGTERM, `desktop.c` `system_end_service`). A program
+  that is not responding is ended without the End Task dialog; a program
+  that still holds its query `DESK_WAIT_TO_KILL_NS` after it took it is
+  ended, its own prompt included; the DOS warning is answered Yes at that
+  time. A session the user starts is never unattended: rules 2 to 4 apply.
+
+### AutoEndTasks, HungAppTimeout, WaitToKillAppTimeout (fx-endsession round 2, 2026-11-26)
+
+Sources and tests: `docs/validation/fx-endsession.md`, "Round 2".
+
+- **Where the values live.** `HKCU\Control Panel\Desktop`, as on Windows:
+  `AutoEndTasks` (REG_SZ `0`/`1`, default 0), `HungAppTimeout` (REG_SZ,
+  milliseconds, default 5000), `WaitToKillAppTimeout` (REG_SZ, milliseconds,
+  default 20000). A REG_DWORD of the same name is read too. A missing key or
+  value, text that is not a number, or a registry that cannot be reached
+  leaves the default. Nothing is clamped. The desktop only reads them
+  (`apps/desktop/endtask_settings.h`); REGEDIT, a `.reg` file or a program
+  writes them.
+- **When they are read** (`apps/desktop/endtask_registry.inc`, a worker,
+  never the frame thread): at logon; before every end of session the shell
+  begins (Shut Down, Restart, Log Off, the system's own end of session): the
+  request waits for one fresh read, at most 2 s, then goes on with the values
+  last read; and once more when a program began the session itself
+  (ExitWindowsEx, the restart an installer asks for), applied when it
+  arrives. Record: `[desktop] end-session settings AutoEndTasks= HungAppTimeout=
+  WaitToKillAppTimeout= registry=<mask of the values found>`.
+- **What they change.** `desk_hung_ns` and `desk_wait_to_kill_ns` replace
+  `DESK_HUNG_NS` and `DESK_WAIT_TO_KILL_NS` in the end of session, End Task
+  and a window's close; the constants remain the defaults. The 5 s after
+  which a program that takes no message is marked "not responding" stays
+  fixed (Windows' five seconds, IsHungAppWindow).
+- **AutoEndTasks = 1** behaves as an unattended session does for programs:
+  End Task is chosen without the dialog when a program is not responding at
+  HungAppTimeout, and a program still holding its query at
+  WaitToKillAppTimeout is ended, its own prompt included
+  (`[desktop] end-session AutoEndTasks: pid= not responding, ended`). After
+  WM_ENDSESSION(TRUE), Win32 programs not finished at WaitToKillAppTimeout
+  are ended once without "Some programs are still running" waiting for Force
+  (`[desktop] power win32 end-session not finished after <ms> ms:
+  AutoEndTasks, programs ended`); what survives that is the user's decision
+  again. Three things it never does: override an answer (a FALSE still
+  cancels the session), answer the DOS warning for a user who is there, or
+  close a dialog the user asked for.
+- **Not wired.** w32srv's bound for a window that does not take its
+  WM_ENDSESSION(FALSE) stays 5 s whatever HungAppTimeout says (nothing is
+  ended by it).
+
 ### Not covered (gaps, owned elsewhere)
 
 - Stand by hardware qualification (PW-6, G11). Restart in MS-DOS mode is

@@ -38,7 +38,7 @@ struct registry_inventory_copy {
     bool truncated;
     uint32_t generation;
 };
-void registry_inventory(struct registry_inventory_copy *out);
+CKM_EXPORT void registry_inventory(struct registry_inventory_copy *out);
 uint32_t registry_generation(void);
 void registry_init(void);
 CKM_EXPORT int registry_claim(enum res_type type, uint32_t start, uint32_t end, const char *owner, bool share);
@@ -47,7 +47,7 @@ CKM_EXPORT int registry_claim(enum res_type type, uint32_t start, uint32_t end, 
 CKM_EXPORT int registry_release(int handle, uint32_t generation);
 /* Diagnose live claims of an explicitly finished owner; does not reclaim. */
 unsigned registry_check_leaks(const char *finished_owner);
-unsigned registry_count(void);
+CKM_EXPORT unsigned registry_count(void);
 CKM_EXPORT const struct resource *registry_get(unsigned i);
 CKM_EXPORT unsigned pci_count(void);
 CKM_EXPORT const struct pci_func *pci_get(unsigned i);
@@ -62,7 +62,7 @@ CKM_EXPORT const struct pci_func *pci_get(unsigned i);
  * stay those of normal-header functions. */
 #define PCI_BAR_ROM 6u
 #define PCI_BAR_SLOTS 7u
-uint32_t pci_bar_bytes(const struct pci_func *f, unsigned bar);
+CKM_EXPORT uint32_t pci_bar_bytes(const struct pci_func *f, unsigned bar);
 /* Round 6: the resource flags __pci_read_base leaves for that BAR, with the
  * values of Linux include/linux/ioport.h (so the shared DRM layer's struct
  * resource takes them unchanged): 0 when it could not be sized. */
@@ -116,7 +116,7 @@ CKM_EXPORT int registry_quarantine(int handle, gen_t generation);
  * context, IF=1, after quarantine. Only an exact PORT/MMIO claim by the named
  * successor may consume the offer, with a fresh generation. Ordinary
  * quarantine never permits takeover; the successor name must remain pinned. */
-int registry_offer_takeover(int handle, gen_t generation, const char *successor,
+CKM_EXPORT int registry_offer_takeover(int handle, gen_t generation, const char *successor,
                             registry_idle_proof_fn proof);
 void registry_snapshot(struct registry_stats *out);
 

@@ -186,8 +186,8 @@ their colour-only primitive uses the original emitter and vertex translator.
 The new kernel-side helper validates exactly an 18-word `0xb53c..0xb57c`
 colour/geometry packet, every edge row and reserved field. It admits no state,
 addresses, texture, depth, DMA controls or kernel ioctl. It is a D5 building
-block, **not a complete family verifier**. It is not linked or registered by
-the production build. The independent setup-register model uses the S3
+block, **not a complete family verifier**. It is packaged inside S3.CKM by the fx-kmod integration directive; no
+historical 3D client is registered by this change. The independent setup-register model uses the S3
 [databook](https://vgamuseum.info/images/doc/s3/virge.pdf), sections 15.4.5.2
 and 19.4 (read-only cached PDF, SHA-256 recorded in the report); it exercises
 300 colour pixels, vertex permutations, negative colour deltas and malformed
@@ -1028,11 +1028,12 @@ checks that ordering without granting runtime hardware admission.
 ## fx-integfix6: the held verifier in the nomination test (2026-11-26)
 
 `tests/host/test_display_driver_model.py` (`test_integrated_nomination_tables`)
-lists `historical/s3v_verify.c` as an admission hold: it must stay out of every
-production object, be compiled by `tests/host/test_gpuhist.py`, and this
-document must keep stating that it is not linked or registered by the
-production build. The family's admission removes the entry when the complete
-D5 verifier and its owner are built.
+previously held `historical/s3v_verify.c` out of production. The fx-kmod
+integration directive supersedes the packaging hold: this narrow verifier
+joins S3.CKM. This does not admit the unfinished historical 3D client or
+replace the full D5 verifier and owner gates. The nomination inventory now
+requires this source in the actual module list; `test_gpuhist.py` still
+checks its behavior. See `docs/validation/fx-kmod-integration.md`.
 
 ## Round 12 continuation: DMA publication and alias lifetime
 
@@ -1632,6 +1633,87 @@ is readable. The [correct Debian NV directory](https://sources.debian.org/src/ut
 and [Mesa 3.2 archive](https://archive.mesa3d.org/older-versions/3.x/MesaLib-3.2.tar.gz)
 failed browser retrieval; actual SourceForge and Debian archive GETs both
 returned curl exit 6 (DNS failure), with no payload. No new upstream bytes,
-SHA-256 or per-file licence inventory is claimed. K2's current MODULES table
-still contains Cirrus alone. Physical admission and family descriptors remain
-prerequisites to historical module/image packaging.
+SHA-256 or per-file licence inventory is claimed. The integration now provides all family descriptors. Round 13 packages the
+retained historical units in those modules; physical admission remains separate.
+
+## Round 13: K2 packaging and creation-time retention (2026-11-27)
+
+Research before implementation: the [Linux module build contract](https://www.kernel.org/doc/html/v6.12/kbuild/modules.html)
+requires modules to use the kernel's build interfaces. CiukiOS K2 section 13.1
+assigns ViRGE/Trio3D to S3.CKM, Trident to TRIDENT.CKM, NV03 to RIVA128.CKM,
+i740 to INTEL.CKM and SiS to SIS.CKM. Package the retained original ViRGE
+DMA/DDX and Trident DDX/submission units in their respective family modules.
+The whole original DRI server and common DRI1 DMA/server services belong to
+the kernel's one shared X server library, with versioned imports from the
+family modules. Do not compile a second X server, DMA core, or included .c
+copy into a family. Check the actual relocatable objects with nm, preserve
+all historical source sections, and use canonical i686/no-FPU flags.
+RIVA128/INTEL/SIS already carry their available DDX ports in the correct K2
+modules; absent NV03 and i740/315/330 rendering bytes cannot be packaged.
+Packaging does not grant physical 3D admission or set an attempt capability.
+
+The [DMA guide](https://docs.kernel.org/6.1/core-api/dma-api-howto.html)
+requires allocation lifetime through device completion, separately from CPU
+visibility. The pinned original DRI server allocates context private storage
+after creating the DRM context; native AddResource invokes its destructor on
+allocation failure. A failed idle can therefore leave live unregistered GPU
+state. Reserve native resource storage and context/private allocations before
+creating GPU state, and retain any fallible rollback in the normal cleanup
+inventory. Allocation failure must never require allocating its own recovery
+record. Retain the original sources unchanged and list adaptations in the
+build view. The [Trident project record](https://dri.freedesktop.org/wiki/Trident/)
+still identifies the upstream driver as unfinished. The [Utah architecture](https://utah-glx.sourceforge.net/docs/overview.txt)
+requires the matching Mesa 3.2 core, server infrastructure and complete driver;
+no unrelated NV generation or listing constitutes a recovered NV03 port.
+
+Round 13 implementation: `historical/module_build.py` now produces separate
+shared and family relocatable objects. The canonical builder places the
+complete original ViRGE DRI DDX/DMA in S3.CKM and the complete original
+Trident DRI DDX in TRIDENT.CKM, beside its colour verifier/submission adapter.
+The kernel builds one original DRI server and common DMA/server core through
+its existing shared X server library. It imports the existing DRI1 queue
+services from the IRQ core. Generated historical/private DRM headers enter
+the K2 interface hash. Repeated builds of the same output are supported;
+no included .c or common core is compiled twice into a module. The host gate
+runs the actual packager and C ELF/manifest loader; it never executes CKM code.
+RIVA128/INTEL(i740)/SIS keep their existing DDX module membership. Runtime
+Mesa clients remain host libraries; absent renderers are not packaged.
+
+Native creation now reserves a DIX resource ticket before context/drawable
+creation and commits it without allocation. Context private storage precedes
+DRM context creation. A driver CreateContext callback runs only after its
+registration is committed; callback OOM plus busy rollback retains both the
+DIX entry and private for guarded retry. The driver-destruction flag prevents
+destroying an unsuccessful driver construction. Failed server/dummy/tag/flag
+rollbacks retain their private on a screen-owned intrusive list; successful
+DRM destruction unlinks it, and CloseScreen retries after idle/revoke, even
+after generation loss. Fullscreen allocation failure returns before VT or FB
+access changes. Tickets pin client, screen and allocator teardown until they
+are consumed or cancelled; consumed pointers are cleared before callbacks.
+
+The whole-server link exposed two previously fixture-only helpers. Native
+`miPointerPosition` reads the existing server cursor; `xf86EnableVTSwitch`
+updates the same server's fullscreen VT bit. Native mode entry and VT leave
+refuse while the bit is set, and guarded fullscreen cleanup releases it.
+The [X server porting specification](https://xorg.freedesktop.org/archive/X11R7.7/doc/xorg-server/Xserver-spec.html)
+describes the resource/callback ownership model; the retained original DRI
+fullscreen implementation supplies the disable/enable calls. Exact online
+1.7.7 xf86Events.c requests failed; no claim of retrieving that source online
+is made. Host fixtures now use the real services rather than defining them.
+
+Source recovery remains incomplete. Intel's readable [290618-002 datasheet](https://www.vgamuseum.info/images/doc/intel/i740.pdf),
+3-1 and 4.1–4.2, describes FIFO/batch architecture while expressly leaving
+register/instruction details outside its scope. The [290617-003 attachment](https://bugs.freedesktop.org/attachment.cgi?id=143001)
+returned HTTP 403. The [Intel DRI record](https://dri.freedesktop.org/wiki/Intel/)
+and [original open-source DDX announcement](https://www.redhat.com/en/about/press-releases/press-i740)
+do not supply a triangle command grammar. The [SiS DRI record](https://dri.freedesktop.org/wiki/SiS/)
+and [DDX author's manual](https://www.x.org/archive/X11R7.0/doc/PDF/SiS.pdf)
+still distinguish supported 300 DRI from 315/330 display support. Utah's
+[architecture](https://utah-glx.sourceforge.net/docs/overview.txt),
+[FAQ](https://utah-glx.sourceforge.net/faq.html), and [nv-works source listing](https://sourceforge.net/projects/utah-glx/files/Utah-GLX/snapshot%20of%20nv-works/)
+remain readable. The correct Debian `servGL/hwglx/nv` source/data requests
+failed browser retrieval; actual Debian and SourceForge archive GETs failed
+DNS (curl exit 6), so no new payload/hash/licence audit is claimed. This is a
+recovery limit, not evidence that no archive anywhere contains the sources.
+The lane remains partial; physical owner/full D5/SAREA/2D/client transport,
+i740/SiS renderers and the full NV03/Mesa 3.2 port remain required.

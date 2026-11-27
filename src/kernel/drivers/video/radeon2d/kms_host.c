@@ -8,8 +8,12 @@
  * resource registry; round 7: the module's on-demand aperture mappings;
  * round 8 (D24): each one the kernel's freeable ioremap (core/vmm.c). No
  * register is programmed here. The backend lives in the staged
- * radeon_kms_staged.o (scripts/build_kernel.py stage_radeon_kms): until it
- * is linked every reference below is a weak NULL and start does nothing. */
+ * radeon_kms_staged.o (scripts/build_kernel.py stage_radeon_kms), which
+ * RADEON.CKM links (fx-kmod K2): this file reaches it through its one
+ * operation table (kms_owner.h radeon_kms_backend_operations), an ordinary
+ * reference inside the module. Before K2 each entry point was a weak symbol
+ * that stayed NULL until the object was linked; a module cannot carry a weak
+ * undefined reference (docs/design/kernel-modules.md KM2). */
 #include <ciuki/kernel.h>
 #include <ciuki/cpu.h>
 #include <ciuki/mm.h>
@@ -27,13 +31,8 @@
 #include "kms_vram.h"
 #include "kms_host.h"
 
-extern void radeon_kms_backend_configure(const struct radeon_kms_backend_host *) __attribute__((weak));
-extern bool radeon_kms_backend_selected(void) __attribute__((weak));
-extern const struct render3d_backend *radeon_kms_backend(void) __attribute__((weak));
-extern int radeon_kms_backend_stop(void) __attribute__((weak));
-extern void radeon_kms_backend_forget(void) __attribute__((weak));
-extern bool radeon_kms_backend_attempt_retained(void) __attribute__((weak));
-extern int radeon_kms_owner_stop(void) __attribute__((weak));
+/* The KMS backend's entry points (kms_owner.c). */
+static const struct radeon_kms_backend_operations *const kms = &radeon_kms_backend_operations;
 /* fx-animfluid round 4 (savage3d_owner.c, vmwaresvga/driver.c use it so);
  * round 8: mtrr.c's PAT state (fx-gpuplat round 4). */
 extern bool mtrr_framebuffer_extend(uint32_t, uint32_t) __attribute__((weak));
@@ -324,7 +323,7 @@ static int agp_fallback(void *ctx)
 void radeon_kms_host_start(struct radeon_engine *engine, const struct fb_device *fb, const struct pci_func *pci,
                            void *registers, uint32_t register_bytes, uint32_t vram)
 {
-    if (!radeon_kms_backend_configure || !engine || !fb || !pci || !registers) return;
+    if (!kms->configure || !engine || !fb || !pci || !registers) return;
     if (engine->group_id != RADEON_R300 && engine->group_id != RADEON_R4XX) return;
     if (k.hold.held) { k.reason = "vram_still_held"; return; }   /* the previous start's module retained it */
     uint32_t bar0 = pci->bar[0] & ~15u;
@@ -356,25 +355,24 @@ void radeon_kms_host_start(struct radeon_engine *engine, const struct fb_device 
         .vram_hold = vram_hold, .vram_release = vram_release, .marker = marker,
         .subsystem_vendor = pci->sub_vendor, .subsystem_device = pci->sub_device,
         .agp_mode = system_agp_mode(), .agp_marker = agp_marker, .agp_fallback = agp_fallback};
-    radeon_kms_backend_configure(&host);
+    kms->configure(&host);
 }
 
 bool radeon_kms_host_attempt_retained(void)
 {
-    return k.started && radeon_kms_backend_attempt_retained && radeon_kms_backend_attempt_retained();
+    return k.started && kms->attempt_retained && kms->attempt_retained();
 }
 
 const struct render3d_backend *radeon_kms_host_backend(void)
 {
-    if (!k.started || !radeon_kms_backend_selected || !radeon_kms_backend || !radeon_kms_backend_selected()) return 0;
-    return radeon_kms_backend();
+    if (!k.started || !kms->selected || !kms->backend || !kms->selected()) return 0;
+    return kms->backend();
 }
 
 int radeon_kms_host_stop(void)
 {
     int e = 0;
-    if (radeon_kms_backend_stop) e = radeon_kms_backend_stop();
-    else if (radeon_kms_owner_stop) e = radeon_kms_owner_stop();
+    if (kms->stop) e = kms->stop();
     if (e) return e == -EBUSY ? -EBUSY : -EIO;
     /* The backend gave the VRAM back with the module; a hold left here
      * belongs to a module that never loaded. */
@@ -384,7 +382,7 @@ int radeon_kms_host_stop(void)
 
 void radeon_kms_host_forget(void)
 {
-    if (radeon_kms_backend_forget) radeon_kms_backend_forget();
+    if (kms->forget) kms->forget();
     if (k.hold.held) return;
     k.started = false;
     k.engine = 0;

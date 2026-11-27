@@ -778,3 +778,22 @@ Decisions (the DM12 test enforces them):
 
 The DM12 test still scans `.c` and `.h` files only; `.inc` files (including
 board pages and some unrelated generic `.inc` files) are outside its scan.
+
+## fx-gpugates: functional admission supersedes evidence holds
+
+The owner's driver rule 1 and fx-gpugates supersede historical requirements in
+this record to wait for a board, tester, qualified profile or pixel-reference
+result. Implemented paths attempt bring-up on the running machine. Successful
+command completion and safe ownership/restoration authorize use; bounded hangs,
+bus faults and memory-containment failures quarantine the affected path for this
+boot and keep unproved writers' resources retained. Attempts and fallback causes
+are recorded. Comparisons and field reports remain diagnostics.
+
+This amendment does not complete an absent port or invent a hardware capability.
+Upstream chip tables describe programming differences, not tested-board lists;
+explicit user settings and live resource/protocol checks still apply. See the
+[source/decision record](../validation/fx-gpugates.md) and the family ledger in
+`config/hardware-support.json` (implementation tiers are independent of report
+status).
+
+The registry nominates by chip programming support and live resources, then the owner tests the machine. Hardware profiles and accel=0 are explicit user controls, not tested-board allowlists. Driver attempt records diagnose crashes and live failure containment; 3D history/store errors do not veto an otherwise functional GPU. Driver pixel-difference counters are drained as diagnostics outside the presenter. Existing fallback still requires a proved-safe CPU domain.

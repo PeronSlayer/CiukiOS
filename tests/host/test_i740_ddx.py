@@ -212,6 +212,15 @@ class I740Ddx(unittest.TestCase):
         out.mkdir(exist_ok=True)
         quiet = lambda a: run(a, capture_output=True, text=True)
         server = build['xddx_server_objects'](out, quiet)
+        # The canonical server now includes the historical DMA services.
+        # Its queue waits import the kernel's one DRI1 IRQ core. In the
+        # no-driver baseline link all server globals are retained, so link
+        # that actual core here as well; do not weaken undefined checks or
+        # replace its queue operations with fixture stubs.
+        irq = out / 'dri1-irq.o'
+        run(['clang', *build['CFLAGS'], '-I', ROOT / 'src/kernel/include',
+             '-c', VIDEO / 'drm/dri1_irq.c', '-o', irq])
+        server = [*server, irq]
         objects, exports, native = build['ddx_port_objects']('drivers/video/i740/build.py', out, quiet)
         self.assertTrue(native)
         glue = []

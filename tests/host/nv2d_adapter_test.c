@@ -29,6 +29,8 @@ const struct render3d_backend *render3d_nouveau_backend(void) { return &nouveau_
 #define NV2D_ADAPTER_FIXTURE
 #include "nv2d_fixture.h"
 #include "folder_fixture.h" /* fx-folderids: layout fact + expected folder paths, both layouts */
+#include "../../src/kernel/drivers/video/nv2d/module.c"   /* fx-kmod K2: NVIDIA.CKM's records */
+#include "kmod_family_fixture.h"
 int nv2d_fixture_init(struct nv2d *s,const struct nv2d_io *io_arg,const struct fb_device *f,
                      uint16_t id,uint32_t vram,volatile uint8_t *tail_arg)
 {
@@ -100,6 +102,11 @@ int registry_release(int h,uint32_t gen)
     extra[h-1].state=RS_RELEASED;releases++;return 0;
 }
 void vmm_revoke_mmio(void *p,uint32_t n) { (void)p;(void)n;revokes++; }
+/* fx-kmod K2 (KM10.5): NVIDIA.CKM's exit gives the windows of this load back once. */
+static unsigned window_releases, mesa_module_releases;
+void vmm_release_mmio(void *p,uint32_t n) { assert(p && n); window_releases++; }
+/* mesa_platform.c's own release (its ioremap cookie range) is test_nv2d.py's Mesa platform case. */
+void nv2d_mesa_module_release(void) { mesa_module_releases++; }
 void *vmm_reserve_mmio(uint32_t n)
 {
     maps++;
@@ -443,8 +450,43 @@ static void markers(void)
     assert(marker(&filesystem,true,false,&previous)==-FS_EIO);
     assert(destroys && closes && !strcmp(last_path,fixture_settings("nv2d0250.cfg")));
 }
+/* fx-kmod K2: NVIDIA.CKM. The stub is nominated from the manifest alone (no module code), the fake load
+ * commits the real provider, start works on the NV25 model, the unload query refuses while a DOS full
+ * screen is up, stop keeps only the two claims pinned for the next start (map_claim), exit returns them
+ * with the register and tail windows (and the Mesa platform its own), and a reload claims and starts. */
+static const struct kfam_meta metas[]={KFAM_META(nv2d_driver)};
+static void module_lifecycle(void)
+{
+    kfam_declarations(&ckm_module,0,&metas[0]);
+    assert(ckm_module.exit==nv2d_module_exit && !ckm_module.init);
+    device_baseline(0x0250);                                   /* binds: the fake load commits */
+    display_driver_unbind(); kfam_enters=kfam_leaves=0;
+    const struct display_driver *stub=kfam_nominate(&fb);
+    assert(stub && display_driver_is_stub(stub) && !stub->probe && !stub->start && !stub->eligible);
+    assert(!strcmp(stub->id,"nv2d") && stub->match_count==nv2d_driver.match_count && !claims && !maps);
+    assert(display_driver_bind(&fb)==&nv2d_driver && display_driver_bound()==&nv2d_driver);
+    allow_maps=true; exists=false; file_size=0; window_releases=mesa_module_releases=0;
+    assert(!attempt_begin(&filesystem));
+    const struct accel_ops *ops=start(&fb,&filesystem);
+    assert(ops==&engine.ops && engine.active && claims==2 && maps==4);
+    kfam_fullscreen=1; assert(!strcmp(kfam_query(),"busy_fullscreen")); kfam_fullscreen=0; assert(!kfam_query());
+    nv2d_module_exit(); assert(!window_releases && !mesa_module_releases && register_claim>=0);   /* live */
+    assert(!attempt_end(&filesystem) && !ops->stop(ops->ctx) && !engine.active);
+    assert(register_claim>=0 && tail_claim>=0 && heap_claim<0);   /* pinned for the next start, no heap */
+    nv2d_module_exit();
+    assert(register_claim<0 && tail_claim<0 && !registers && !tail_mapping && releases==2);
+    assert(window_releases==2 && mesa_module_releases==1 && !register_window && !tail_window && !heap_window);
+    nv2d_module_exit(); assert(window_releases==2 && releases==2);             /* nothing left to give back */
+    display_driver_unbind(); assert(!display_driver_bound());
+    device_baseline(0x0250); allow_maps=true; exists=false; file_size=0;     /* reload */
+    assert(!attempt_begin(&filesystem) && start(&fb,&filesystem)==&engine.ops && claims==2 && maps==4);
+    assert(!attempt_end(&filesystem) && !engine.ops.stop(&engine)); nv2d_module_exit();
+    assert(register_claim<0 && tail_claim<0 && window_releases==4 && kfam_enters==kfam_leaves);
+    puts("nv2d adapter: NVIDIA.CKM stub nomination, bind, start, query, stop, exit (pinned claims and windows), reload PASS");
+}
 int main(void)
 {
+    kfam_load(&ckm_module,metas,1,NULL,0);
     selection();policy_and_records();
     const uint16_t devices[]={0x0250,0x0322,0x0040,0x00f1,0x0091,0x01d1,0x0291,0x0391,0x02e0};
     for (unsigned i=0;i<ARRAY_SIZE(devices);i++) {
@@ -454,6 +496,7 @@ int main(void)
     lend_and_heap(0x0250);   /* NV25: the Linux v3.3 port */
     lend_and_heap(0x0040);   /* NV40: the Linux 6.1.100 port */
     markers();
+    module_lifecycle();
     puts("nv2d adapter: exact PCI table, registry ownership/refusal, approved PIO/NV30/NV40/bridge DM9 pass/mismatch, independent refusals, generic display identity and durable marker failure paths, lend with owner stops and the per-load 3D heap claim, a 512 MiB board in its 256 MiB BAR1 window (round 9) PASS");
     return 0;
 }

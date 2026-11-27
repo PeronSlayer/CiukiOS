@@ -9,6 +9,9 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[3]
 
+import runpy
+CONTROL_INCLUDES = runpy.run_path(str(ROOT / "tests/host/control_host.py"))["INCLUDES"]
+
 def module(name, path):
     spec = importlib.util.spec_from_file_location(name, path)
     value = importlib.util.module_from_spec(spec)
@@ -49,7 +52,7 @@ class ControlJobsTests(unittest.TestCase):
                             "-include", str(ROOT / "tests/host/desktop/replay_base.h"),
                             f'-DDOSBOX_SETTINGS_DIR="{work / "settings"}"',
                             *icons.defines(), "-I", str(work / "include"), "-I", str(ROOT / "src/kernel/include"),
-                            "-I", str(ROOT / "sdk/win32/include"),
+                            *CONTROL_INCLUDES,
                             "-idirafter", str(ROOT / "sdk/sysroot-overlay/include"),
                             "-I"+str(ROOT / "third_party/bearssl/inc"), "-I"+str(ROOT / "third_party/bearssl/src"),
                             *ft.includes(), *(str(ROOT / s) for s in sources), str(library),
