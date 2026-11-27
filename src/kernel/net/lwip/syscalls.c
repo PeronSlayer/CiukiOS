@@ -53,25 +53,35 @@ static int address_input(uint32_t pointer, uint32_t length, struct ciuki_sockadd
     if (!pointer) return -EFAULT;
     return copy_from_user(a, pointer, sizeof(*a));
 }
+/* fx-pollherd: the capture (also the call's poll entries, table and wait,
+ * about 3.3 KiB) has its own frame beside the copied descriptors, each
+ * below the 4 KiB kernel frame limit (scripts/build_kernel.py). */
+static __attribute__((noinline)) int poll_captured(struct process *p, struct trap_frame *tf, struct ciuki_pollfd *fds,
+                                                   unsigned bytes, struct user_operation *output)
+{
+    struct poll_operation capture;
+    int e = net_poll_capture(p, fds, tf->ecx, &capture);
+    if (!e) output->poll = &capture;
+    /* Retain descriptor identity before a writable pin can sleep or a
+     * concurrent close/reuse can replace the user's descriptor. */
+    if (!e) e = pin(output, tf->ebx, bytes);
+    if (!e) e = net_poll(p, fds, tf->ecx, (int32_t)tf->edx, &capture);
+    if (e >= 0 && bytes) { int c = copy_to_user(tf->ebx, fds, bytes); if (c) e = c; }
+    /* The capture dies with this frame: release it here, not in user_free.
+     * A teardown while net_poll sleeps runs user_free on this live frame. */
+    if (output->poll) { output->poll = NULL; net_poll_drop(&capture); }
+    return e;
+}
 static int poll_call(struct process *p, struct trap_frame *tf)
 {
     if (tf->esi || tf->edi || tf->ebp || tf->ecx > CIUKI_OPEN_MAX || (int32_t)tf->edx < -1) return -EINVAL;
     struct ciuki_pollfd fds[CIUKI_OPEN_MAX];
-    struct poll_operation capture;
     struct user_operation output = { .process = p };
     struct proc_thread *t = proc_thread_for(g_current);
     if (t) { t->cleanup = user_free; t->operation = &output; }
     unsigned bytes = tf->ecx * sizeof(*fds);
     int e = bytes ? copy_from_user(fds, tf->ebx, bytes) : 0;
-    if (!e) {
-        e = net_poll_capture(p, fds, tf->ecx, &capture);
-        if (!e) output.poll = &capture;
-    }
-    /* Retain descriptor identity before a writable pin can sleep or a
-     * concurrent close/reuse can replace the user's descriptor. */
-    if (!e) e = pin(&output, tf->ebx, bytes);
-    if (!e) e = net_poll(p, fds, tf->ecx, (int32_t)tf->edx, &capture);
-    if (e >= 0 && bytes) { int c = copy_to_user(tf->ebx, fds, bytes); if (c) e = c; }
+    if (!e) e = poll_captured(p, tf, fds, bytes, &output);
     if (t) { t->cleanup = NULL; t->operation = NULL; }
     user_free(&output);
     return e;

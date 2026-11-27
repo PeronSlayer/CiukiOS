@@ -18,7 +18,7 @@ extern void w32_process_died(struct process *) __attribute__((weak));
 extern void w32_process_ended(struct process *) __attribute__((weak));
 extern void w32_thread_died(struct proc_thread *) __attribute__((weak));
 extern void w32_process_stopping(struct process *, uint32_t) __attribute__((weak));
-extern void net_fd_changed(struct process *, unsigned) __attribute__((weak));
+#include <ciuki/pollwait.h> /* fx-pollherd: net_poll_interrupt (weak) */
 extern void channel_fd_closed(struct process *, struct proc_object *) __attribute__((weak));
 extern int channel_process_prepare(struct process *) __attribute__((weak));
 extern void channel_process_publish(struct process *) __attribute__((weak));
@@ -339,9 +339,10 @@ void proc_interrupt(struct proc_thread *t)
     uint32_t flags = irq_save();
     t->interrupted = true;
     ww_interrupt(&t->word_wait, -EINTR);
-    /* A native poll waiter tests the shared sequence inside kwait. Merely
-     * making it runnable would leave that predicate false on resumption. */
-    if (net_fd_changed) net_fd_changed(0, 0);
+    /* A native poll waiter tests its own table inside kwait. Merely making
+     * it runnable would leave that predicate false on resumption: trigger
+     * this thread's polls (fx-pollherd: only them, not every poller). */
+    if (net_poll_interrupt && t->task) net_poll_interrupt(t->process, t->task);
     if (t->task && t->task->state == T_BLOCKED) {
         t->task->wake_tick = 0;
         task_start(t->task);
@@ -382,7 +383,9 @@ void proc_stop(struct process *p, int raw_code, uint32_t signal)
     p->raw_exit = raw_code;
     p->status = signal ? (int32_t)(signal & 0x7f) : (raw_code & 0xff) << 8;
     security_process_stopping(p);
-    if (net_fd_changed) net_fd_changed(0, 0);
+    /* fx-pollherd: every poll of this process scans again and sees
+     * PROC_STOPPING (its revoked channels already told their peers). */
+    if (net_poll_interrupt) net_poll_interrupt(p, 0);
     if (play_runtime_stopping) play_runtime_stopping(p);
     stop_threads(p, raw_code);
     proc_notify();
