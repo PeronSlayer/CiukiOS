@@ -226,12 +226,13 @@ static int prepare(drm_device_t *d, unsigned index, unsigned bytes,
     void *copy = p->alloc(p->ctx, bytes + d->sarea_bytes, 4, false, &ignored);
     if (!copy) return -ENOMEM;
     unsigned char *sarea = (unsigned char *)copy + bytes;
-    e = p->copy_from(p->ctx, copy, d->buffers[index].staging, bytes);
-    if (!e) {
-        if (kernel_sarea) memcpy(sarea, kernel_sarea, d->sarea_bytes);
-        else e = p->copy_from(p->ctx, sarea,
-                             (unsigned char *)d->maps[0].handle + d->sarea_offset, d->sarea_bytes);
-    }
+    /* These are OUR retained CPU allocations, not user pointers. The
+     * platform copy service must remain a pure bounded copy_from_user;
+     * forwarding kernel aliases to it would require a privileged fallback.
+     * Client aliases may mutate the source, so verify only this snapshot. */
+    memcpy(copy, d->buffers[index].staging, bytes);
+    memcpy(sarea, kernel_sarea ? kernel_sarea :
+           (unsigned char *)d->maps[0].handle + d->sarea_offset, d->sarea_bytes);
     if (!e) e = p->verify(p->ctx, d->owner, d->generation, copy, bytes / 4, sarea, d->sarea_bytes);
     if (!e) e = dri1_dma_live(d); /* verification may sleep/revoke */
     if (!e) e = owner_live(d);

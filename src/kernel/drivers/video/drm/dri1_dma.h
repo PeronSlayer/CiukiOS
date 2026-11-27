@@ -64,6 +64,8 @@ struct dri1_dma_platform {
      * return NULL, with no retained allocation. */
     void *(*alloc)(void *, size_t bytes, unsigned alignment, bool dma, uint32_t *bus);
     void (*free)(void *, void *, size_t bytes, bool dma);
+    /* Actual client addresses only. The core snapshots its own retained
+     * staging/SHM with memcpy; no user-copy callback sees a kernel alias. */
     int (*copy_from)(void *, void *kernel, const void *client, size_t bytes);
     int (*copy_to)(void *, void *client, const void *kernel, size_t bytes);
     uint64_t (*now_us)(void *);

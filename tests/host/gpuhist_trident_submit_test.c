@@ -207,7 +207,7 @@ static void success(unsigned chip)
     start(chip);
     m.mutate = true;
     assert(!submit());
-    assert(m.copies == 3 && m.verifies == 1 && m.publications == 1 && m.idles == 2);
+    assert(m.copies == 1 && m.verifies == 1 && m.publications == 1 && m.idles == 2);
     assert(m.nwrites == m.pairs && !device.buffers[0].pending && !device.dma->this_buffer);
     assert(!memcmp(m.writes, m.expected, m.pairs * sizeof(*m.expected)));
     pixels(chip);
@@ -256,22 +256,18 @@ static void refusal(unsigned chip)
 }
 static void failures(unsigned chip)
 {
-    for (unsigned kind = 0; kind < 12; ++kind) {
+    for (unsigned kind = 0; kind < 8; ++kind) {
         start(chip);
         unsigned allocations = m.allocations;
         switch (kind) {
         case 0: m.copy_fault = 1; break;
-        case 1: m.copy_fault = 2; break;
-        case 2: m.copy_fault = 3; break;
-        case 3: m.alloc_fault = m.alloc_calls + 1; break;
-        case 4: m.verify_revoke = 1; break;
-        case 5: m.publish_revoke = 1; break;
-        case 6: m.publish_error = 1; break;
-        case 7: m.idle_fault = 1; break;
-        case 8: m.revoke_at_idle = 1; break;
-        case 9: m.copy_revoke = 1; break;
-        case 10: m.copy_revoke = 2; break;
-        case 11: m.copy_revoke = 3; break;
+        case 1: m.alloc_fault = m.alloc_calls + 1; break;
+        case 2: m.verify_revoke = 1; break;
+        case 3: m.publish_revoke = 1; break;
+        case 4: m.publish_error = 1; break;
+        case 5: m.idle_fault = 1; break;
+        case 6: m.revoke_at_idle = 1; break;
+        case 7: m.copy_revoke = 1; break;
         }
         assert(submit() < 0 && !m.nwrites && m.allocations == allocations);
         assert(!device.buffers[0].pending && !device.dma->this_buffer);

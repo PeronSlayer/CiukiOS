@@ -70,7 +70,7 @@ int dri1_server_bind(struct dri1_server *s, struct drm_device *d, const struct d
 int dri1_server_unbind(struct dri1_server *s)
 {
     if (retained(s)) return -EINVAL;
-    if (s->resource_depth) return -EBUSY;
+    if (s->resource_depth || s->file_transport) return -EBUSY;
     if (s->open || s->maps || s->buffers_mapped || s->swap || s->locked) return -EBUSY;
     for (unsigned i = 0; i < DRI1_SERVER_CONTEXTS; ++i)
         if (s->contexts[i].tag || (i && s->contexts[i].live)) return -EBUSY;
@@ -163,6 +163,9 @@ int dri1_server_close(struct dri1_server *s)
     if (!s->open) return -EINVAL;
     e = dri1_server_preclose(s);
     if (e) return e;
+    /* Preclose can drain all files first. Their transport must retire its
+     * retained identities before close erases the global drain proof. */
+    if (s->file_transport) return -EBUSY;
     if (s->maps || s->buffers_mapped || s->locked || s->swap) return -EBUSY;
     for (unsigned i = 0; i < DRI1_SERVER_CONTEXTS; ++i)
         if (s->contexts[i].tag || (i && s->contexts[i].live)) return -EBUSY;

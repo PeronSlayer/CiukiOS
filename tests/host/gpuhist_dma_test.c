@@ -343,7 +343,7 @@ static void copied_client_submission(void)
     m.mutate_request = &r;
     unsigned copies = m.copies, outputs = m.outputs;
     assert(!gpuhist_s3v_dma_submit(&device, 9, &r));
-    assert(m.copies == copies + 2); /* One outer snapshot, one staging copy. */
+    assert(m.copies == copies + 1); /* Only the outer CLIENT snapshot is user-copy. */
     assert(m.outputs == outputs); /* Successful hardware submit has no client output. */
     assert(m.verifies == 1 && m.publications == 1 && m.writes == 6);
     assert(!memcmp(device.buffers[0].address, packet, sizeof(packet)));
@@ -387,7 +387,7 @@ static void copied_client_submission(void)
         assert(!m.writes && !m.publications && !device.buffers[0].pending);
     }
     m.check_sarea = true;
-    for (unsigned fault = 1; fault <= 2; ++fault) {
+    for (unsigned fault = 1; fault <= 1; ++fault) {
         m.copy_fault = m.copies + fault;
         assert(gpuhist_s3v_dma_submit(&device, 9, &r) == -EFAULT);
         assert(!m.writes && !m.publications);
@@ -458,7 +458,7 @@ static void refusals(void)
     s->dirty = 4; s->vertex_prim = -1;
     assert(send(9, 0, sizeof(packet)) == -EINVAL && !m.writes);
     s->vertex_prim = 7;
-    for (unsigned fault = 1; fault <= 5; ++fault) {
+    for (unsigned fault = 1; fault <= 3; ++fault) {
         m.copy_fault = m.copies + fault;
         assert(send(9, 0, sizeof(packet)) == -EFAULT && !m.writes);
     }

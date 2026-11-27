@@ -8,6 +8,8 @@
 #include <stdio.h>
 #include <string.h>
 #include "dri_backend.h"
+#include "dri_transport.h"
+#include "xddx_legacy.h"
 #include "dri.h"
 #include "sarea.h"
 #include "dristruct.h"
@@ -46,6 +48,8 @@ extern unsigned backend_last_revoke_owner(void);
 static struct xddx port;
 static struct gpuhist_dri_backend backend;
 static struct dri1_server server;
+static struct gpuhist_dri_transport native_transport;
+static bool transport_mode;
 static unsigned native_allocations, caller_id = 91, context_destroys, swaps, ddx_swaps;
 static unsigned attempts, fail_at;
 static bool busy_on_allocation_failure;
@@ -84,8 +88,16 @@ static void diagnostic(void *ctx, const char *fmt, va_list ap) { (void)ctx; vfpr
 static const struct xddx_services services = {.alloc=allocate, .free=release, .now_us=now, .log=diagnostic};
 static ClientPtr expected_client;
 static uint32_t caller(void *ctx)
-{ assert(ctx == &port && xddx_extension_client() == expected_client); return caller_id; }
-static int auth(void *ctx, uint32_t magic) { assert(ctx == &port); return magic == 817 ? 0 : -13; }
+{
+    assert(ctx == &port && xddx_extension_client() == expected_client);
+    return native_transport.server ? gpuhist_dri_transport_caller(&native_transport) : caller_id;
+}
+static int auth(void *ctx, uint32_t magic)
+{
+    assert(ctx == &port);
+    return native_transport.server ? gpuhist_dri_transport_auth(&native_transport, magic) :
+        magic == 817 ? 0 : -13;
+}
 extern int backend_revoke(void *);
 extern int backend_reclaim(void *, unsigned);
 static void swap(int fd, void *old, void *next)
@@ -297,6 +309,51 @@ static Bool create_context_oom(ScreenPtr screen, VisualPtr visual, drmContext hw
     return FALSE;
 }
 
+static int unexpected_user_read(void *ctx, void *out, uint32_t address, uint32_t bytes)
+{ (void)ctx; (void)out; (void)address; (void)bytes; assert(!"native protocol is already copied"); return -14; }
+static int unexpected_user_write(void *ctx, uint32_t address, const void *in, uint32_t bytes)
+{ (void)ctx; (void)in; (void)address; (void)bytes; assert(!"native protocol is already copied"); return -14; }
+static void copied_native_roundtrip(ScreenPtr screen, gpuhist_DRIInfoPtr info)
+{
+    assert(!gpuhist_dri_transport_leave(&native_transport)); /* ScreenInit server scope */
+    int identity=0;
+    uint32_t owner=0, magic=0;
+    assert(!gpuhist_dri_file_open(&native_transport, &identity, 202, &owner));
+    assert(owner != 7 && owner != server.config.owner); /* X index and server differ */
+    assert(!gpuhist_dri_file_magic(&native_transport, &identity, 202, &magic));
+    const struct drm_user_copy u={.read=unexpected_user_read, .write=unexpected_user_write};
+    ClientRec client={.index=7}; assert(InitClientResources(&client));
+    assert(!gpuhist_dri_transport_enter(&native_transport, &identity, 202, &u));
+    drmContext hardware=0;
+    assert(!native_auth(&client, owner, magic + 1));
+    assert(native_auth(&client, owner, magic)); /* original XF86DRI dispatch */
+    assert(!native_auth(&client, owner, magic)); /* consumed original magic */
+    assert(!native_context(&client, owner, (7u << CLIENTOFFSET) | 1u, &hardware));
+    assert(hardware && !backend_context(&server, owner, (int)hardware));
+    assert(backend_context(&server, client.index, (int)hardware) == -13);
+    assert(!gpuhist_dri_transport_leave(&native_transport));
+    unsigned retained=native_allocations, dma_retained=backend_allocations();
+    backend_busy(true);
+    FreeClientResources(&client);
+    assert(xddx_client_closing(&client) && !xddx_client_active(&client) &&
+        native_allocations == retained);
+    assert(gpuhist_dri_file_close(&native_transport, &identity, 202) == -16);
+    assert(!gpuhist_dri_transport_caller(&native_transport) && backend_allocations() == dma_retained);
+    backend_busy(false); backend_revoked(true);
+    assert(!gpuhist_dri_file_close(&native_transport, &identity, 202));
+    FreeClientResources(&client);
+    assert(!xddx_client_active(&client));
+    assert(!gpuhist_dri_transport_unbind(&native_transport));
+    gpuhist_DRICloseScreen(screen);
+    assert(!server.open && !server.maps);
+    xddx_extensions_close();
+    assert(gpuhist_dri_backend_unbind(&backend));
+    assert(!dri1_server_unbind(&server) && !backend_device_close());
+    gpuhist_DRIDestroyInfoRec(info); xddx_glx_release(~0ul); xddx_free_all();
+    assert(!native_allocations && !backend_allocations());
+    puts("Original native DRI auth/context -> actual file transport: magic replay refusal, XID/file separation and retained client death after generation loss PASS");
+}
+
 static void whole(const char *name, gpuhist_DRISwapMethod method, unsigned fail_finish)
 {
     port=(struct xddx){.sv=&services}; xddx_current=&port;
@@ -307,6 +364,10 @@ static void whole(const char *name, gpuhist_DRISwapMethod method, unsigned fail_
         .framebuffer=0xe0000000u, .framebuffer_bytes=4*1024*1024,
         .driver=name, .busid="pci:0000:01:00.0", .ctx=&port, .auth=auth, .revoke=backend_revoke, .reclaim=backend_reclaim};
     assert(!dri1_server_bind(&server, device, &config));
+    if (transport_mode) {
+        assert(!gpuhist_dri_transport_bind(&native_transport, &server));
+        assert(!gpuhist_dri_transport_enter_server(&native_transport));
+    }
     assert(gpuhist_dri_backend_bind(&backend, &server, caller, &port));
     assert(gpuhist_dri_backend_sarea_layout(sizeof(XF86DRISAREARec)));
     assert(!gpuhist_dri_backend_sarea_layout(sizeof(XF86DRISAREARec) + 4));
@@ -326,11 +387,39 @@ static void whole(const char *name, gpuhist_DRISwapMethod method, unsigned fail_
     info->SwapContext=ddx_swap;
     info->DestroyContext=destroy_context;
     int fd=-1, major=0, minor=0;
+    if (transport_mode && fail_finish == 6) assert(AllocateScreenPrivateIndex() >= 0);
     unsigned before_init=native_allocations;
-    backend_sarea_offset(sizeof(XF86DRISAREARec) + 4);
-    assert(!gpuhist_DRIScreenInit(screen, info, &fd) && fd == -1 && !server.open);
-    assert(native_allocations == before_init);
-    backend_sarea_offset(sizeof(XF86DRISAREARec));
+    if (transport_mode && fail_finish == 6) {
+        /* First allocation is the original native screen private, AFTER
+         * drmOpen. Refuse both its allocation and the rollback's idle. */
+        fail_at=attempts + 1; busy_on_allocation_failure=true;
+        assert(!gpuhist_DRIScreenInit(screen, info, &fd));
+        fail_at=0; busy_on_allocation_failure=false;
+        /* Failed native initialization cannot erase a still-bound file
+         * transport. The owner's teardown retires that pin explicitly. */
+        assert(server.open && native_transport.server == &server && fd == -1 &&
+            native_allocations == before_init);
+        unsigned retained=native_allocations, dma_retained=backend_allocations();
+        assert(gpuhist_drmClose((int)server.fd) == -16);
+        assert(server.open && native_allocations == retained && backend_allocations() == dma_retained);
+        backend_busy(false);
+        assert(!gpuhist_dri_transport_leave(&native_transport));
+        assert(!gpuhist_dri_transport_unbind(&native_transport));
+        assert(!gpuhist_drmClose((int)server.fd));
+        assert(!server.open);
+        assert(gpuhist_dri_backend_unbind(&backend));
+        assert(!dri1_server_unbind(&server) && !backend_device_close());
+        gpuhist_DRIDestroyInfoRec(info); xddx_free_all();
+        assert(!native_allocations && !backend_allocations());
+        puts("Native DRI failed ScreenInit: bound transport/idle refusal retains all records, explicit owner detach and close retry PASS");
+        return;
+    }
+    if (!transport_mode) {
+        backend_sarea_offset(sizeof(XF86DRISAREARec) + 4);
+        assert(!gpuhist_DRIScreenInit(screen, info, &fd) && fd == -1 && !server.open);
+        assert(native_allocations == before_init);
+        backend_sarea_offset(sizeof(XF86DRISAREARec));
+    }
     assert(gpuhist_DRIScreenInit(screen, info, &fd));
     assert(gpuhist_driModuleData.setup(NULL, NULL, &major, &minor));
     assert(gpuhist_dri_extension_start());
@@ -339,6 +428,10 @@ static void whole(const char *name, gpuhist_DRISwapMethod method, unsigned fail_
     fail_at=0;
     if (fail_finish && fail_finish <= 3) {
         assert(!finished);
+        if (transport_mode) {
+            assert(!gpuhist_dri_transport_leave(&native_transport));
+            assert(!gpuhist_dri_transport_unbind(&native_transport));
+        }
         gpuhist_DRICloseScreen(screen);
         xddx_extensions_close();
         assert(gpuhist_dri_backend_unbind(&backend));
@@ -381,6 +474,7 @@ static void whole(const char *name, gpuhist_DRISwapMethod method, unsigned fail_
     GlxSetVisualConfigs(1, &glx_config, &private_config);
     VisualID visual_id=9;
     assert(xddx_glx_bind(screen, &visual_id, 1));
+    if (transport_mode) { copied_native_roundtrip(screen, info); return; }
     ClientRec client={.index=7}; assert(InitClientResources(&client));
     creation_oom(screen, &visual);
     if (fail_finish == 5) {
@@ -853,5 +947,14 @@ int main(void)
     for (unsigned i=1; i<=stages; ++i) original_s3v(i, 0);
     for (unsigned fault=1; fault<=3; ++fault) original_s3v(0, fault);
     printf("Whole ORIGINAL ViRGE DDX -> original DMA -> shared device: %u allocation failures, INIT/PCI/version failures, staging-only maps, retained revoke/close PASS\n", stages);
+    serverGeneration++;
+    transport_mode=true;
+    whole("trident_dri", gpuhist_DRI_HIDE_X_CONTEXT, 0);
+    for (unsigned failure=1; failure<=3; ++failure) {
+        serverGeneration++;
+        whole("trident_dri", gpuhist_DRI_HIDE_X_CONTEXT, failure);
+    }
+    serverGeneration++;
+    whole("trident_dri", gpuhist_DRI_HIDE_X_CONTEXT, 6);
     return 0;
 }

@@ -45,6 +45,7 @@ struct dri1_server_config {
 };
 struct dri1_server {
     struct drm_device *device;
+    void *file_transport; /* one private copied transport pins close/unbind */
     struct dri1_server_config config;
     struct dri1_server_context contexts[DRI1_SERVER_CONTEXTS];
     struct dri1_server_drawable drawables[DRI1_SERVER_DRAWABLES];

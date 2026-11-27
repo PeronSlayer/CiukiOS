@@ -126,6 +126,51 @@ class HistoricalGPU(unittest.TestCase):
             print('Historical DMA pool: real core rollback/retention, aligned shared pinned runs, '
                   'bounded publication, ASan/UBSan and i686/no-FPU PASS', flush=True)
 
+    def test_copied_file_transport(self):
+        """Real file/magic/server/core/Trident path, modeled user address space.
+
+        The copy callback refuses every kernel alias; this gate exercises
+        the boundary that a production drm_user_copy actually implements.
+        No public ABI, physical I/O or i386 execution.
+        """
+        parent = ROOT / 'build/host'
+        parent.mkdir(parents=True, exist_ok=True)
+        historical = ROOT / 'src/kernel/drivers/video/historical'
+        sources = [historical / 'dri_transport.c', historical / 'trident_submit.c',
+                   historical / 'trident_verify.c', historical.parent / 'drm/dri1_dma.c',
+                   historical.parent / 'drm/dri1_server.c', historical.parent / 'drm/dri1_irq.c']
+        kernel = runpy.run_path(str(ROOT / 'scripts/build_kernel.py'))
+        with tempfile.TemporaryDirectory(prefix='gpuhist-file-transport-', dir=parent) as temp:
+            out = Path(temp)
+            flags = ['-std=c17', '-O1', '-g', '-Wall', '-Wextra', '-Werror',
+                     '-fsanitize=address,undefined', '-fno-sanitize-recover=all',
+                     '-fno-omit-frame-pointer', '-I', str(ROOT / 'src/kernel/include')]
+            binary = out / 'transport'
+            subprocess.run(['clang', *flags, *map(str, sources),
+                            str(ROOT / 'sdk/mesa-historical/trident_render.c'),
+                            str(ROOT / 'tests/host/gpuhist_dri_transport_test.c'),
+                            '-lm', '-o', str(binary)], check=True)
+            subprocess.run([str(binary)], check=True, timeout=60)
+            symbols, imports = set(), set()
+            for index, source in enumerate(sources):
+                obj = out / f'target-{index}.o'
+                subprocess.run(['clang', *kernel['CFLAGS'],
+                                '-I', str(historical.parent / 'xddx/include/libc'),
+                                '-I', str(ROOT / 'src/kernel/include'),
+                                '-c', str(source), '-o', str(obj)], check=True)
+                exports = RECIPE['strong_symbols'](obj)
+                self.assertFalse(symbols & exports, ('transport/core duplicate', symbols & exports))
+                symbols |= exports
+                imports |= {line.split()[-1] for line in subprocess.check_output(
+                    ['nm', '-u', str(obj)], text=True).splitlines() if line.split()}
+                assembly = subprocess.check_output(['objdump', '-d', '--no-show-raw-insn', str(obj)], text=True)
+                self.assertEqual(kernel['audit_disassembly'](assembly, {}), [])
+            self.assertIn('gpuhist_dri_transport_upload', symbols)
+            self.assertLessEqual(imports - symbols, {'memcpy', 'memset', 'memcmp', 'strcmp', 'strlen',
+                                                    '__stack_chk_guard', '__stack_chk_fail'})
+            print('Historical copied transport: ASan/UBSan, real server/DMA/Trident, '
+                  'nm closure and canonical i686/no-FPU PASS', flush=True)
+
     def test_trident_shared_submission(self):
         """Real context ownership and shared DMA core, modeled outer owner.
 
@@ -194,7 +239,8 @@ class HistoricalGPU(unittest.TestCase):
                      '-I', str(view), '-I', str(historical),
                      '-I', str(ROOT / 'src/kernel/include'), *xddx['includes']([], False)]
             sources = [view / name for name in ('dri.c', 'xf86dri.c', 'drimodule.c')]
-            sources += [historical / 'dri_frontend.c', ROOT / 'src/kernel/drivers/video/historical/dri_backend.c',
+            sources += [historical / 'dri_frontend.c', historical / 'dri_transport.c',
+                        ROOT / 'src/kernel/drivers/video/historical/dri_backend.c',
                         ROOT / 'src/kernel/drivers/video/drm/dri1_server.c', historical.parent / 'drm/dri1_dma.c',
                         historical.parent / 'drm/dri1_irq.c', trident_ddx,
                         ROOT / 'src/kernel/drivers/video/historical/trident_ddx.c',

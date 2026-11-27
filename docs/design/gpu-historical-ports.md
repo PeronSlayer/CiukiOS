@@ -1848,3 +1848,69 @@ package metadata; exact code searches for `servGL/hwglx/nv`, Riva with
 `GLXProcs`, and the nvworks archive filename return no result. Neither a
 payload SHA-256 nor a per-file licence audit is newly established. These
 checks do not establish that recoverable source is absent elsewhere.
+
+## Round 13 continuation: authenticated copied file transport
+
+Research before implementation: Linux's original
+[drm_auth.c](https://github.com/torvalds/linux/blob/v2.6.12/drivers/char/drm/drm_auth.c)
+associates a pending, nonzero magic with a particular open file, consumes the
+lookup on authentication, and does not authenticate a PID or a context ID.
+[drm_fops.c](https://github.com/torvalds/linux/blob/v2.6.12/drivers/char/drm/drm_fops.c)
+keeps per-open private state and reclaims buffers before releasing it. The
+[DMA guide](https://docs.kernel.org/6.1/core-api/dma-api-howto.html) requires
+storage lifetime to extend through completion. The historical
+[ViRGE](https://dri.freedesktop.org/wiki/S3Virge/) and
+[Trident](https://dri.freedesktop.org/wiki/Trident/) records still describe
+unfinished drivers; this transport cannot establish their hardware safety.
+
+Repository comparison: `dri_backend.c` already takes an authenticated caller
+callback, `dri1_server.c` already retains closed-file tombstones and reclaims
+on the same DMA device, and `drm.h` supplies the real kernel transport's
+bounded `drm_user_copy`. However, `dri1_dma.c:prepare` passes its OWN staging
+and SHM addresses through `copy_from`, mixing kernel snapshots with user
+addresses. Such a callback cannot safely become a pure copy_from_user.
+
+Decision: snapshot the core-owned staging/SHM with memcpy under the existing
+display reservation; reserve the platform copy callbacks for actual client
+addresses. Keep the copied private SAREA path unchanged. Add one private
+file-transport binding on the SAME shared server. Kernel-only open takes a
+retained per-open identity and authenticated process ID, assigns a bounded
+non-reusable file token, and records a separate one-shot magic. Neither an
+XID, PID alone, hardware context nor client argument can nominate a file.
+The owner enters an explicit per-request scope carrying `drm_user_copy`;
+there is no default caller and no kernel-pointer copy fallback. A separate
+explicit trusted-server scope supplies the reserved server owner. Pending
+magic authentication from a client scope must name that same file; trusted
+server scope may authenticate a pending file. The native backend remains
+the only authorized route to that kernel callback; no user ioctl is added.
+
+The transport checks immutable server/device generation and current file
+admission before and after every fallible user copy. Upload checks the
+hardware context, exact granted staging buffer, offset/length, pending state
+and the 32-bit user range; it reads into temporary kernel storage and commits
+only after another ownership/generation check. No raw staging, SHM, MMIO,
+framebuffer or DMA address is returned or mapped. Each file close stops its
+admission before the shared idle/revoke/reclaim callback and retains its
+identity/token on refusal, including after generation loss. A bound transport
+pins server close/unbind. Global preclose may prove idle/revoke first; file
+closes then reuse the existing proof, followed by transport unbind and server
+close. Exhaustion refuses; no tombstone or file token is recycled in a bind.
+
+This is an internal transport service, not production admission. The physical
+owners still must install the same retained display/PCI/registry generation,
+full verifiers, ordered chip access, idle/2D restoration and alias revoke.
+Native/PE/WGL frontends must enter these scopes from their actual kernel
+file/process records and supply the existing kernel user-copy service. They
+must not pass a client-derived identity, token or copy callback. No public ABI,
+new allocator, second DRM device or capability promotion is authorized here.
+
+Implementation validation uses the actual shared server/core and original
+native DRI protocol. The new transport pins server close even when a native
+constructor cannot allocate its screen private after opening the fd: retain
+the raw server owner, leave/unbind the empty transport and explicitly close
+that retained server fd before server/DMA unbind. FinishScreenInit OOM and
+client death retain/retry through the same service. A target-style 32-bit
+kernel address still goes through the scoped user-copy service and receives
+EFAULT; no privileged memcpy fallback exists. GETMAGIC's kernel scalar goes
+to the outer copied metadata reply, not a general unauthenticated DMA copy.
+The real kernel file/process frontend and physical provider remain unbound.
