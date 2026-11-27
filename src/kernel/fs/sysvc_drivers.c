@@ -574,16 +574,18 @@ static int pack_write(void *ctx,const void *data,uint32_t bytes)
     if(!e) sha256_update(&s->hash,data,bytes);else s->error=e;
     return e;
 }
-/* The caller's ordinary/SZDD/KWAJ file into the stage, hashed as written. */
+/* The caller's ordinary/SZDD/KWAJ/CAB source into the stage, hashed as written. */
 static int copy_in(struct store *st, const struct sysvc_pack_ops *ops, const char *source, const struct ndp_file *file)
 {
     struct ciuki_file in;
-    int e = ops->open(ops->ctx, source, &in);
+    char archive[192];const char *member;
+    if(ciuki_pack_source_path(source,archive,&member)<0) return -EINVAL;
+    int e = ops->open(ops->ctx, archive, &in);
     if (e) return e < 0 ? e : -EIO;
     struct ciuki_pack_stream *stream=fs_contig_alloc(sizeof(*stream));
     if(!stream) { if(in.close) in.close(in.cookie);return -ENOMEM; }
     struct pack_source input={.file=&in};
-    if(ciuki_pack_stream_init(stream,in.bytes,pack_read,&input) || stream->bytes!=file->bytes) {
+    if(ciuki_pack_stream_init_named(stream,in.bytes,pack_read,&input,member) || stream->bytes!=file->bytes) {
         fs_contig_free(stream,sizeof(*stream));if(in.close) in.close(in.cookie);return input.error?input.error:-EINVAL;
     }
     e = entry_path(st, st->stage, file->name, st->path);

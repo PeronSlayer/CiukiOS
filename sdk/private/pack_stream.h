@@ -1,4 +1,4 @@
-/* Authored bounded ordinary/SZDD/KWAJ source stream. No upstream implementation
+/* Authored bounded ordinary/SZDD/KWAJ/CAB source stream. No upstream implementation
  * copied. Format/selection research: docs/design/ndis-driver-pack-install.md.
  * Private installer mechanism, not an SDK ABI. SPDX-License-Identifier: GPL-2.0-only */
 #ifndef CIUKI_PRIVATE_PACK_STREAM_H
@@ -21,7 +21,9 @@ struct ciuki_pack_stream {
     unsigned bit_byte,bit_count;
     struct { uint16_t counts[16],symbols[288]; } trees[5];
     uint8_t lengths[320];
-    int compressed; /* 0 ordinary, 1 LZSS, 2 KWAJ stored, 3 XOR, 4 LZH, 5 MSZIP */
+    struct { uint32_t at,end,bytes;uint16_t blocks,codec; } folders[32];
+    uint32_t cab_folder,cab_skip,cab_bytes,cab_reserve;
+    int compressed; /* 0 ordinary, 1 LZSS, 2 KWAJ stored, 3 XOR, 4 LZH, 5 MSZIP, 6 CAB */
     ciuki_pack_read read;
     void *reader;
 };
@@ -38,7 +40,7 @@ static inline int ciuki_pack_byte(struct ciuki_pack_stream *s,uint8_t *out)
 static inline int ciuki_pack_emit(struct ciuki_pack_stream *s,uint8_t byte,ciuki_pack_write write,void *ctx)
 {
     if(s->produced>=s->bytes) return -1;
-    s->window[s->window_at]=byte;s->window_at=(s->window_at+1)&(s->compressed==5?32767:4095);
+    s->window[s->window_at]=byte;s->window_at=(s->window_at+1)&(s->compressed>=5?32767:4095);
     s->output[s->used++]=byte;s->produced++;
     if(s->used==sizeof(s->output)) { if(write(ctx,s->output,s->used)) return -1;s->used=0; }
     return 0;
@@ -78,12 +80,15 @@ static inline int ciuki_pack_header(struct ciuki_pack_stream *s,uint32_t *at,uin
 }
 static inline int ciuki_pack_count(void *ctx,const void *data,uint32_t bytes)
 { (void)ctx;(void)data;(void)bytes;return 0; }
-static inline int ciuki_pack_stream_init(struct ciuki_pack_stream *s,uint32_t bytes,ciuki_pack_read read,void *ctx)
+#include "pack_cab.h"
+static inline int ciuki_pack_stream_init_named(struct ciuki_pack_stream *s,uint32_t bytes,ciuki_pack_read read,void *ctx,const char *member)
 {
     if(!s || !read || !bytes || bytes>CIUKI_PACK_FILE_LIMIT) return -1;
     memset(s,0,sizeof(*s));s->source_bytes=s->end=bytes;s->bytes=bytes;s->read=read;s->reader=ctx;
     uint8_t header[14];uint32_t n=bytes<sizeof(header)?bytes:(uint32_t)sizeof(header);
     if(read(ctx,0,header,n)) return -1;
+    if(n>=4 && !memcmp(header,"MSCF",4)) return ciuki_pack_cab_init(s,member);
+    if(member) return -1;
     int szdd=n>=4 && !memcmp(header,"SZDD",4),kwaj=n>=4 && !memcmp(header,"KWAJ",4);
     if(!szdd && !kwaj) return 0;
     static const uint8_t szdd_sig[8]={'S','Z','D','D',0x88,0xf0,0x27,0x33};
@@ -145,9 +150,12 @@ static inline int ciuki_pack_stream_init(struct ciuki_pack_stream *s,uint32_t by
     }
     return !s->bytes || s->bytes>CIUKI_PACK_FILE_LIMIT?-1:0;
 }
+static inline int ciuki_pack_stream_init(struct ciuki_pack_stream *s,uint32_t bytes,ciuki_pack_read read,void *ctx)
+{ return ciuki_pack_stream_init_named(s,bytes,read,ctx,NULL); }
 static inline int ciuki_pack_stream_copy(struct ciuki_pack_stream *s,ciuki_pack_write write,void *ctx)
 {
     if(!s || !write || !s->read || s->produced || !s->bytes) return -1;
+    if(s->compressed==6) return ciuki_pack_cab_copy(s,write,ctx);
     if(s->compressed==1) return ciuki_pack_lzss(s,write,ctx,1);
     if(s->compressed>=4) return ciuki_pack_huffman(s,write,ctx) || s->produced!=s->bytes?-1:0;
     if(s->at>s->source_bytes || s->bytes!=s->source_bytes-s->at) return -1;

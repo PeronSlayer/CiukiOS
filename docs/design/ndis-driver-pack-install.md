@@ -1180,3 +1180,60 @@ before COMMIT, replay after COMMIT, repeated reopen and exact owned removal.
 Completed traces are reused without raising trace, pending-write, undo-sector
 or production resource limits. Host tests establish no original DriverEntry,
 Win9x VxD, IRQ/DMA, packet or hardware-family result.
+
+## Round 9 continuation: cabinet source selection
+
+Research compares the read-only Resource Kit Appendix C `wrkappc_6.htm`
+File-List/SourceDisksFiles/SourceDisksNames sections with Microsoft's retained
+[SourceDisksNames](https://learn.microsoft.com/en-us/windows-hardware/drivers/install/inf-sourcedisksnames-section)
+and [SourceDisksFiles](https://learn.microsoft.com/en-us/windows-hardware/drivers/install/inf-sourcedisksfiles-section)
+references. The existing importer ignores cabinet names and source flags.
+Honor the declared cabinet as fallback after missing loose/compressed files;
+0x10 explicitly selects cabinet-only media (an XP extension, not a Win9x rule).
+Resolve source subdirectories relative to the distribution root, including its
+documented leading backslash. Search the declared disk path and distribution
+root for the named cabinet. Respect the source's optional decoded size during
+preview and trusted staged-INF reparse. Reject unknown flags and unsafe paths.
+Keep the resolved media selection in the existing private source list; it grants no
+destination authority and adds no public ABI or manifest version.
+
+Microsoft's [CAB specification](https://download.microsoft.com/download/4/D/A/4DA14F27-B4EF-4170-A6E6-5B1EF85B1BAA/%5BMS-CAB%5D.pdf)
+is identified but the web tool cannot read its octet-stream response. Upstream
+libmspack's [CAB reader](https://raw.githubusercontent.com/kyz/libmspack/master/libmspack/mspack/cabd.c)
+and [format constants](https://raw.githubusercontent.com/kyz/libmspack/master/libmspack/mspack/cab.h)
+provide the inspected primary implementation for header, folder, file, block
+and checksum rules. The authored shared reader handles stored/MSZIP cabinets,
+selects one exact case-insensitive relative member, validates metadata extents
+and the selected folder's checksums, and decodes it before allocation. Filter
+its output by the member's counted interval while retaining MSZIP history across blocks. Embedded
+names never become destination paths. Keep the 4 MiB source/decoded-folder
+bound and off-stack workspace. Limit cabinets to 32 folders/4096 files,
+CFDATA to 38912 compressed/32768 decoded bytes, and member identities to the
+existing 191-byte relative ASCII source syntax. Refuse cabinet sets,
+split blocks, unsupported codecs and ambiguous matches. LZX/Quantum and Win9x
+loader/installer semantics remain work; the original Windows 98 DDK download
+still cannot be retrieved. No upstream implementation is copied or linked.
+Wine's upstream [file-queue implementation](https://raw.githubusercontent.com/wine-mirror/wine/master/dlls/setupapi/queue.c)
+separates source-media selection from the final destination. It matches a CAB
+member's basename. This bounded reader requires the exact relative member
+instead; directory-bearing members therefore require that exact private
+source selection and ambiguous copies never choose a file by traversal order.
+This compatibility limit remains explicit.
+
+No public ABI or SDK record changes. The private preview plan retains bounded
+cabinet alternatives until one source is frozen; native SYSTEM staging splits
+`archive.cab/member` before opening the archive as the initiating caller.
+Only ordinary decoded/hash-verified files enter the existing package inventory.
+All BEGIN/apply/COMMIT, ownership and recovery ordering remains in force.
+
+The authored ASan/UBSan source fixture covers checksums (including short tails),
+reserve fields, multiple folders/members, exact selection, cross-block history,
+the 32-folder/4096-file bounds, malformed tables/blocks, read/write failures,
+exact 4 MiB output and overflow refusal. An independent comparison matches
+504 selected outputs with installed upstream libmspack byte for byte. Local
+fixtures cover source flags/precedence, root fallback, renaming, unchanged
+destinations, trusted reparse and resealed size discrepancies. The joined
+SYSTEM fixture keeps its earlier full SZDD cut/migration matrix and adds four
+CAB encodings (stored/MSZIP, direct single-member/named multi-member), each
+with staging refusal before BEGIN, publication, undo, durable replay, repeated
+reopen and exact owned removal. No original-driver/hardware result follows.

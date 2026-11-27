@@ -302,6 +302,97 @@ static void direct_dwords(struct dp_plan *plan,char reason[160])
     }
     printf("PASS %zu direct signed/unsigned AddReg DWORD cases\n",sizeof(cases)/sizeof(cases[0]));
 }
+static void cabinet_cases(struct dp_plan *plan,const char *media,const char *store,const uint8_t *pe,size_t bytes)
+{
+    char reason[160],file[512],installed[512];uint8_t packed[4096],decoded[256];
+    path(file,media,"mini.sy_");assert(!unlink(file));
+    path(file,media,"common.in_");assert(!unlink(file));
+    size_t n=pack_media_cab(packed,sizeof(packed),"common.inf",(const uint8_t *)common,strlen(common),1,0);
+    assert(n);put(media,"common.in_",packed,n);
+    for(unsigned codec=0;codec<2;codec++) for(unsigned forced=0;forced<2;forced++) {
+        char metadata[512];snprintf(metadata,sizeof(metadata),
+            "\n[SourceDisksFiles.x86]\nmini.sys=1,,%zu\n[SourceDisksNames.x86]\n1=%%Disk%%,files.cab,,,%u\n[Strings.0409]\nDisk=Media\n",bytes,forced?16:0);
+        char *text=malloc(strlen(inf)+strlen(metadata)+1);assert(text);strcpy(text,inf);strcat(text,metadata);
+        put(media,"synthetic.inf",text,strlen(text));free(text);
+        n=pack_media_cab(packed,sizeof(packed),"MINI.SYS",pe,bytes,codec,1);assert(n);put(media,"files.cab",packed,n);
+        assert(!dp_preview(plan,media,"synthetic.inf",&device,reason));
+        assert(!strcmp(plan->source[plan->manifest.binary],"files.cab/mini.sys"));
+        assert(!dp_install(plan,media,store,reason));path(installed,store,plan->manifest.package);
+        assert(!dp_verify_staged(&plan->manifest,read_package,installed,reason));size_t got=0;
+        assert(!read_package(installed,"mini.sys",0,decoded,sizeof(decoded),&got) && got==bytes && !memcmp(decoded,pe,got));
+        assert(!dp_uninstall(&device,store,reason) && !count(store));
+        packed[n-1]^=1;put(media,"files.cab",packed,n);
+        assert(dp_install(plan,media,store,reason) && !count(store));
+        put(media,"files.cab",packed,n-1);assert(dp_preview(plan,media,"synthetic.inf",&device,reason));
+        packed[n-1]^=1;put(media,"files.cab",packed,n);
+        /* Loose bytes win only in fallback mode. A corrupt present loose
+         * file, denied path, collision or symlink cannot request fallback. */
+        put(media,"mini.sys","invalid",7);
+        assert((dp_preview(plan,media,"synthetic.inf",&device,reason)==0)==(forced!=0));
+        put(media,"mini.sys",pe,bytes);assert(!dp_preview(plan,media,"synthetic.inf",&device,reason));
+        assert(!strcmp(plan->source[plan->manifest.binary],forced?"files.cab/mini.sys":"mini.sys"));
+        path(file,media,"mini.sys");assert(!unlink(file));
+        path(file,media,"files.cab");assert(!unlink(file) && !symlink("common.in_",file));
+        assert(dp_preview(plan,media,"synthetic.inf",&device,reason));assert(!unlink(file));
+        put(media,"files.cab",packed,n);put(media,"FILES.CAB",packed,n);
+        assert(dp_preview(plan,media,"synthetic.inf",&device,reason));
+        path(file,media,"FILES.CAB");assert(!unlink(file));
+    }
+    /* A direct one-member CAB retains the ordinary compressed-source seam. */
+    n=pack_media_cab(packed,sizeof(packed),"mini.sys",pe,bytes,1,0);assert(n);put(media,"mini.sy_",packed,n);
+    put(media,"synthetic.inf",inf,strlen(inf));assert(!dp_preview(plan,media,"synthetic.inf",&device,reason));
+    assert(!dp_install(plan,media,store,reason));assert(!dp_uninstall(&device,store,reason));
+    /* Leading backslash means relative to this distribution root. Source
+     * flags, paths and declared decoded sizes must survive staged reparse. */
+    const char *metadata="\n[SourceDisksFiles]\nmini.sys=1,\\files\n[SourceDisksNames]\n1=Media,,,\\media\n";
+    char *text=malloc(strlen(inf)+strlen(metadata)+1);assert(text);strcpy(text,inf);strcat(text,metadata);
+    changed=text;assert(!dp_parse(plan,"synthetic.inf",&device,2,fetch_changed,NULL,reason));
+    assert(!strcmp(plan->source[plan->manifest.binary],"media/files/mini.sys"));free(text);
+    /* Declared disk path first, cabinet at the distribution root second;
+     * the selected member retains the source spelling across a rename. */
+    metadata="\n[SourceDisksFiles]\nmini.sys=1,files\n[SourceDisksNames]\n1=Media,files.cab,,\\media,16\n";
+    text=malloc(strlen(inf)+strlen(metadata)+1);assert(text);strcpy(text,inf);strcat(text,metadata);
+    put(media,"synthetic.inf",text,strlen(text));free(text);
+    path(file,media,"media");assert(!mkdir(file,0700));
+    assert(!dp_preview(plan,media,"synthetic.inf",&device,reason));
+    assert(!strcmp(plan->source[plan->manifest.binary],"files.cab/mini.sys"));
+    char *renamed=replace(inf,"mini.sys\nsupport.dat","mini.sys,source.sys\nsupport.dat");
+    char renamed_media[256];snprintf(renamed_media,sizeof(renamed_media),
+        "\n[SourceDisksFiles]\nsource.sys=1,,%zu\n[SourceDisksNames]\n1=Media,files.cab,,,16\n",bytes);
+    text=malloc(strlen(renamed)+strlen(renamed_media)+1);assert(text);strcpy(text,renamed);strcat(text,renamed_media);free(renamed);
+    put(media,"synthetic.inf",text,strlen(text));
+    n=pack_media_cab(packed,sizeof(packed),"source.sys",pe,bytes,1,1);assert(n);put(media,"files.cab",packed,n);
+    assert(!dp_preview(plan,media,"synthetic.inf",&device,reason));
+    assert(!strcmp(plan->source[plan->manifest.binary],"files.cab/source.sys"));
+    assert(!dp_install(plan,media,store,reason));path(installed,store,plan->manifest.package);
+    assert(!dp_verify_staged(&plan->manifest,read_package,installed,reason));
+    /* A resealed manifest with matching staged bytes is still not permission
+     * to ignore the INF's own declared decoded source size. */
+    char correct_size[48],wrong_size[48];snprintf(correct_size,sizeof(correct_size),"source.sys=1,,%zu",bytes);
+    snprintf(wrong_size,sizeof(wrong_size),"source.sys=1,,%zu",bytes-1);
+    renamed=replace(text,correct_size,wrong_size);put(installed,"synthetic.inf",renamed,strlen(renamed));
+    for(unsigned i=0;i<plan->manifest.file_count;i++) if(!strcmp(plan->manifest.files[i].name,"synthetic.inf")) {
+        plan->manifest.files[i].bytes=(uint32_t)strlen(renamed);sha256(renamed,strlen(renamed),plan->manifest.files[i].hash);
+    }
+    ndp_seal(&plan->manifest);assert(ndp_verify(&plan->manifest,&device,read_package,installed));
+    assert(dp_verify_staged(&plan->manifest,read_package,installed,reason));
+    put(installed,"synthetic.inf",text,strlen(text));put(media,"synthetic.inf",renamed,strlen(renamed));
+    assert(dp_preview(plan,media,"synthetic.inf",&device,reason));free(text);free(renamed);
+    assert(!dp_uninstall(&device,store,reason));
+    put(media,"synthetic.inf",inf,strlen(inf));
+    const char *bad_media[]={"\n[SourceDisksNames]\n1=Media,files.cab,,,32\n",
+        "\n[SourceDisksNames]\n1=Media,file.tag,,,16\n", "\n[SourceDisksNames]\n1=Media,../files.cab\n",
+        "\n[SourceDisksNames]\n1=Media,files.cab,,\\..\\outside\n",
+        "\n[SourceDisksNames]\n1=Media,files.cab,,,0,tag.dat\n"};
+    for(unsigned i=0;i<sizeof(bad_media)/sizeof(bad_media[0]);i++) {
+        const char *files="\n[SourceDisksFiles]\nmini.sys=1\n";
+        text=malloc(strlen(inf)+strlen(files)+strlen(bad_media[i])+1);assert(text);
+        strcpy(text,inf);strcat(text,files);strcat(text,bad_media[i]);changed=text;
+        assert(dp_parse(plan,"synthetic.inf",&device,2,fetch_changed,NULL,reason));free(text);
+    }
+    assert(!dp_preview(plan,media,"synthetic.inf",&device,reason));
+    puts("PASS cabinet packages: source precedence/flags, exact members, trusted reparse, ordinary installed bytes, removal and changed-source refusal");
+}
 int main(int argc,char **argv)
 {
     assert(argc==2); struct dp_plan *plan=calloc(1,sizeof(*plan)),*other=calloc(1,sizeof(*other)); assert(plan && other); char reason[160];
@@ -457,6 +548,7 @@ int main(int argc,char **argv)
         kwaj(media,"mini.sy_",pe,sizeof(pe)-1,method,length);
         assert(dp_install(other,media,store,reason) && !count(store));
     }
+    cabinet_cases(other,media,store,pe,sizeof(pe));
     /* A lengthless compressed file changed after preview is measured again;
      * different decoded bytes/extent cannot publish under the original hash. */
     uint8_t changed_pe[sizeof(pe)];memcpy(changed_pe,pe,sizeof(pe));changed_pe[sizeof(pe)-1]^=1;

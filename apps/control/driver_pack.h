@@ -7,6 +7,10 @@
 struct dp_plan {
     struct ndp_manifest manifest;
     char source[NDP_FILES][192];
+    /* Preview-only media alternatives. Not part of the installed manifest or
+     * any public ABI. Preview freezes the chosen source before staging. */
+    char cabinet[NDP_FILES][192];
+    uint32_t cabinet_only[NDP_FILES],source_size[NDP_FILES];
 };
 /* Fetch relative INF bytes from the selected directory. Caller frees output. */
 typedef int (*dp_fetch)(void *,const char *,uint8_t **,size_t *);

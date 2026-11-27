@@ -42,4 +42,35 @@ static inline size_t pack_media_body(uint8_t *out,size_t capacity,const uint8_t 
     }
     return 0;
 }
+static inline void pack_media_u32(uint8_t *out,uint32_t n)
+{ for(unsigned i=0;i<4;i++) out[i]=(uint8_t)(n>>(8*i)); }
+/* One folder/block; optional unrelated prefix/member forces exact selection
+ * and filtering in the real installer/recovery fixture. */
+static inline size_t pack_media_cab(uint8_t *out,size_t capacity,const char *name,const uint8_t *data,size_t bytes,unsigned codec,int multiple)
+{
+    size_t prefix=multiple?5:0,plain=bytes+prefix,files=44;
+    size_t entry=16+strlen(name)+1,table=entry+(multiple?sizeof("unrelated.dat")+16:0);
+    size_t block=files+table,payload=codec?7:0,total=block+8+payload+plain;
+    if(codec>1 || !plain || plain>32768 || total>capacity) return 0;
+    memset(out,0,total);memcpy(out,"MSCF",4);pack_media_u32(out+8,(uint32_t)total);
+    pack_media_u32(out+16,(uint32_t)files);out[24]=3;out[25]=1;out[26]=1;out[28]=multiple?2:1;
+    pack_media_u32(out+36,(uint32_t)block);out[40]=1;out[42]=(uint8_t)codec;
+    if(multiple) {
+        pack_media_u32(out+files,5);memcpy(out+files+16,"unrelated.dat",sizeof("unrelated.dat"));
+        files+=sizeof("unrelated.dat")+16;
+    }
+    pack_media_u32(out+files,(uint32_t)bytes);pack_media_u32(out+files+4,(uint32_t)prefix);
+    memcpy(out+files+16,name,strlen(name)+1);
+    size_t packed=plain+payload;
+    out[block+4]=(uint8_t)packed;out[block+5]=(uint8_t)(packed>>8);
+    out[block+6]=(uint8_t)plain;out[block+7]=(uint8_t)(plain>>8);
+    size_t at=block+8;
+    if(codec) {
+        out[at++]='C';out[at++]='K';out[at++]=1;
+        out[at++]=(uint8_t)plain;out[at++]=(uint8_t)(plain>>8);
+        out[at++]=(uint8_t)~plain;out[at++]=(uint8_t)(~plain>>8);
+    }
+    if(multiple) { memcpy(out+at,"guard",5);at+=5; }
+    memcpy(out+at,data,bytes);return total;
+}
 #endif

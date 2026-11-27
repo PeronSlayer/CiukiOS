@@ -233,29 +233,41 @@ static void test_joined_ndis_transaction_codec(struct snapshot_link *link,unsign
     }
     ndp_seal(manifest);free(parsed);
     kernel_file("C:/Program Files/pack/netdrv.inf",ndtx_inf_source,ndtx_inf_bytes);
-    uint8_t compressed_driver[128]={'S','Z','D','D',0x88,0xf0,0x27,0x33,'A','s'};
+    uint8_t compressed_driver[512]={'S','Z','D','D',0x88,0xf0,0x27,0x33,'A','s'};
     size_t driver_size=sizeof(driver_bytes)-1,compressed_size=14;
     unsigned method=2;
     if(!codec) {
         for(unsigned i=0;i<4;i++) compressed_driver[10+i]=(uint8_t)(driver_size>>(8*i));
-    } else {
+    } else if(codec<11) {
         method=(codec-1)/2;unsigned length=(codec-1)%2;
         const uint8_t h[14]={'K','W','A','J',0x88,0xf0,0x27,0xd1};memcpy(compressed_driver,h,14);
         compressed_size=length?18:14;compressed_driver[8]=(uint8_t)method;
         compressed_driver[10]=(uint8_t)compressed_size;compressed_driver[12]=(uint8_t)length;
         if(length) for(unsigned i=0;i<4;i++) compressed_driver[14+i]=(uint8_t)(driver_size>>(8*i));
     }
-    for(size_t i=0;i<driver_size && method<3;) {
+    for(size_t i=0;i<driver_size && method<3 && codec<11;) {
         if(method==2) compressed_driver[compressed_size++]=255;
         for(unsigned j=0;j<(method==2?8u:1u) && i<driver_size;j++,i++)
             compressed_driver[compressed_size++]=(uint8_t)driver_bytes[i]^(method==1?255:0);
     }
-    if(method>=3) {
+    if(method>=3 && codec<11) {
         size_t body=pack_media_body(compressed_driver+compressed_size,sizeof(compressed_driver)-compressed_size,
                                     (const uint8_t *)driver_bytes,driver_size,method);
         CHECK(body);compressed_size+=body;
     }
-    kernel_file("C:/Program Files/pack/bin/netdrv.sy_",compressed_driver,compressed_size);
+    const char *media_path="C:/Program Files/pack/bin/netdrv.sy_";
+    if(codec>=11) {
+        int multiple=codec>=13;
+        compressed_size=pack_media_cab(compressed_driver,sizeof(compressed_driver),"netdrv.sys",
+                                       (const uint8_t *)driver_bytes,driver_size,(codec-11)%2,multiple);
+        CHECK(compressed_size);
+        if(multiple) {
+            media_path="C:/Program Files/pack/bin/files.cab";
+            for(unsigned i=0;i<manifest->file_count;i++) if(!strcmp(manifest->files[i].name,"netdrv.sys"))
+                strcpy(sources[i],"bin/files.cab/netdrv.sys");
+        }
+    }
+    kernel_file(media_path,compressed_driver,compressed_size);
     CHECK(!sys_unlink_as(&admin,"/Program Files/pack/bin/netdrv.sys"));
     const char root[]="/Program Files/pack";
     size_t bytes=32+manifest->size+manifest->file_count*192+sizeof(root);
@@ -264,11 +276,11 @@ static void test_joined_ndis_transaction_codec(struct snapshot_link *link,unsign
     memcpy(input+32+manifest->size,sources,manifest->file_count*192);memcpy(input+bytes-sizeof(root),root,sizeof(root));
     /* A truncated media stream fails staging before BEGIN or any live hive
      * change. Restoring that source permits the normal cut/recovery matrix. */
-    kernel_file("C:/Program Files/pack/bin/netdrv.sy_",compressed_driver,compressed_size-1);
+    kernel_file(media_path,compressed_driver,compressed_size-1);
     ndtx_clear_hives();ndtx_step=ndtx_fail=ndtx_apply_fail=0;ndtx_start();ndtx_preference();
     unsigned bad_slot;CHECK(!rb_connect(&ndtx_broker,1,&bad_slot));
     CHECK(ndtx_execute(bad_slot,input,bytes)<0);ndtx_state(0);ndtx_stop();
-    kernel_file("C:/Program Files/pack/bin/netdrv.sy_",compressed_driver,compressed_size);
+    kernel_file(media_path,compressed_driver,compressed_size);
     const char *cuts[]={NULL,"ownership-prepared","ownership-unlinked","ownership-published","next-published",
         "apply-durable","commit-durable","recovered-commit","journal-retired","journal-cleared"};
     for(unsigned trial=0;trial<18;trial++) {
@@ -331,7 +343,7 @@ static void test_joined_ndis_transaction_codec(struct snapshot_link *link,unsign
     free(input);ndtx_clear_hives();make_manifest(0);
     kernel_file("C:/Program Files/pack/netdrv.inf",inf_bytes,sizeof(inf_bytes)-1);
     kernel_file("C:/Program Files/pack/bin/netdrv.sys",driver_bytes,sizeof(driver_bytes)-1);
-    CHECK(!sys_unlink_as(&admin,"/Program Files/pack/bin/netdrv.sy_"));
+    CHECK(!sys_unlink_as(&admin,media_path+2));
     /* The namespace deliberately retains named identities until teardown.
      * Recreate the original source's warmed identity after replacing it. */
     struct ciuki_file restored;CHECK(!file_image_open_as(admin.p->cwd,admin.p->subject,
@@ -340,7 +352,7 @@ static void test_joined_ndis_transaction_codec(struct snapshot_link *link,unsign
 }
 static void test_joined_ndis_transaction(struct snapshot_link *link)
 {
-    for(unsigned codec=0;codec<11;codec++) {
+    for(unsigned codec=0;codec<15;codec++) {
         /* Each completed codec fixture has consumed its trace assertions.
          * Reuse that bounded trace without changing pending writes, undo
          * sectors or fault-injection limits for the next independent case. */

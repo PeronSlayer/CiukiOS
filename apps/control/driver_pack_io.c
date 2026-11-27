@@ -88,8 +88,11 @@ static int media_read(void *ctx,uint32_t at,void *out,uint32_t bytes)
 }
 static struct media_stream *media_open(const char *root,const char *name)
 {
-    int fd=source_open(root,name);
-    if(fd<0 && errno==ENOENT) {
+    char archive[192];const char *member;
+    int selection=ciuki_pack_source_path(name,archive,&member);
+    if(selection<0) { errno=EINVAL;return NULL; }
+    int fd=source_open(root,archive);
+    if(fd<0 && errno==ENOENT && !selection) {
         char compressed[192];size_t n=strlen(name);
         if(!n || n>=sizeof(compressed)) { errno=EINVAL;return NULL; }
         memcpy(compressed,name,n+1);compressed[n-1]='_';fd=source_open(root,compressed);
@@ -98,7 +101,7 @@ static struct media_stream *media_open(const char *root,const char *name)
     struct media_stream *m=malloc(sizeof(*m));if(!m) { close(fd);errno=ENOMEM;return NULL; }
     m->fd=fd;struct stat st;
     if(fstat(fd,&st) || st.st_size<=0 || (uint64_t)st.st_size>CIUKI_PACK_FILE_LIMIT ||
-       ciuki_pack_stream_init(&m->stream,(uint32_t)st.st_size,media_read,m)) {
+       ciuki_pack_stream_init_named(&m->stream,(uint32_t)st.st_size,media_read,m,member)) {
         close(fd);free(m);errno=EINVAL;return NULL;
     }
     return m;
@@ -204,7 +207,24 @@ int dp_preview(struct dp_plan *plan,const char *root,const char *inf,const struc
     for(unsigned i=0;i<plan->manifest.file_count;i++) {
         struct ndp_file *file=&plan->manifest.files[i];
         uint32_t bytes; uint8_t hash[32];
-        if(hash_file(folder,plan->source[i],&bytes,hash,i==plan->manifest.binary)) { snprintf(reason,160,_("Invalid, unsafe or oversized dependency: %.64s"),plan->source[i]); return -EINVAL; }
+        int e=plan->cabinet_only[i]?-ENOENT:hash_file(folder,plan->source[i],&bytes,hash,i==plan->manifest.binary);
+        if(e==-ENOENT && plan->cabinet[i][0]) {
+            e=hash_file(folder,plan->cabinet[i],&bytes,hash,i==plan->manifest.binary);
+            if(!e) strcpy(plan->source[i],plan->cabinet[i]);
+            else if(e==-ENOENT) {
+                /* The declared cabinet may be in the disk path or at the
+                 * distribution root. Resolve only these two named places. */
+                char archive[192],candidate[192];const char *member;
+                if(ciuki_pack_source_path(plan->cabinet[i],archive,&member)==1) {
+                    const char *base=strrchr(archive,'/');
+                    if(base && snprintf(candidate,sizeof(candidate),"%s/%s",base+1,member)<(int)sizeof(candidate)) {
+                        e=hash_file(folder,candidate,&bytes,hash,i==plan->manifest.binary);
+                        if(!e) strcpy(plan->source[i],candidate);
+                    }
+                }
+            }
+        }
+        if(e || (plan->source_size[i] && plan->source_size[i]!=bytes)) { snprintf(reason,160,_("Invalid, unsafe or oversized dependency: %.64s"),plan->source[i]); return -EINVAL; }
         if(file->bytes && (file->bytes!=bytes || memcmp(file->hash,hash,32))) { snprintf(reason,160,_("Source INF changed during selection; select the package again.")); return -EINVAL; }
         file->bytes=bytes; memcpy(file->hash,hash,32);
         if(*prefix) { char source[192]; if(snprintf(source,sizeof(source),"%s/%s",prefix,plan->source[i])>=(int)sizeof(source)) return -ENAMETOOLONG; strcpy(plan->source[i],source); }

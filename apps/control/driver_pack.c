@@ -249,7 +249,7 @@ static int add_file(struct parser *p,const char *source,const char *dest)
         return fail(p,_("Unsupported dependency type; helper installation is not implemented."));
     const char *source_ext=strrchr(source,'.');
     if(!source_ext || !(equal(source_ext,".inf") || equal(source_ext,".sys") || equal(source_ext,".bin") || equal(source_ext,".dat") || equal(source_ext,".fw") ||
-        equal(source_ext,".in_") || equal(source_ext,".sy_") || equal(source_ext,".bi_") || equal(source_ext,".da_") || equal(source_ext,".f_")))
+        equal(source_ext,".in_") || equal(source_ext,".sy_") || equal(source_ext,".bi_") || equal(source_ext,".da_") || equal(source_ext,".f_") || equal(source_ext,".cab")))
         return fail(p,_("Unsupported source dependency type."));
     if(equal(dest,"manifest.ndp") || equal(dest,"registry.ndp") || equal(dest,"transaction.ndp")) return fail(p,_("Reserved package filename."));
     for(unsigned i=0;i<m->file_count;i++) if(equal(m->files[i].name,dest)) {
@@ -636,17 +636,44 @@ static int copyfile(struct parser *p,struct document *d,const char *dest,const c
     INF_SCRATCH();if(!scratch) return fail(p,_("Not enough memory for INF parser."));
 
     if(!ndp_component(source)) return fail(p,_("Unsafe source file name."));
-    char *raw=scratch->a,path[192]; copy(path,sizeof(path),source);
+    char *raw=scratch->a,path[192],cabinet[192]="";uint32_t source_size=0,flags=0;
+    copy(path,sizeof(path),source);
     if(!value(d,"SourceDisksFiles.x86",source,raw,DP_LINE) || !value(d,"SourceDisksFiles",source,raw,DP_LINE)) {
-        char *v[8]; int n=csv(raw,v,8); if(n<1) return fail(p,_("Malformed SourceDisksFiles."));
-        char *disk=scratch->b,subdir[128]="";
+        char *v[8]; int n=fields(d,raw,raw,v,8);
+        uint32_t diskid;
+        if(n<1 || n>3 || !*v[0] || number(v[0],&diskid) ||
+           (n>2 && number(v[2],&source_size))) return fail(p,_("Malformed SourceDisksFiles."));
+        char *disk=scratch->b,subdir[128]="",cab[64]="";
         if(!value(d,"SourceDisksNames.x86",v[0],disk,DP_LINE) || !value(d,"SourceDisksNames",v[0],disk,DP_LINE)) {
-            char *parts[8]; int count=csv(disk,parts,8); if(count<1) return fail(p,_("Malformed SourceDisksNames."));
-            if(count>3 && *parts[3] && copy(subdir,sizeof(subdir),parts[3])) return fail(p,_("Source path too long."));
+            char *parts[8];int count=fields(d,disk,disk,parts,8);
+            if(count<1 || count>6 || (count>4 && number(parts[4],&flags)) || (flags&~16u))
+                return fail(p,_("Unsupported SourceDisksNames flags or fields."));
+            if(count>3 && *parts[3]) {
+                const char *dir=parts[3];if(*dir=='\\') dir++;
+                if(*dir && (!ndp_relative(dir) || copy(subdir,sizeof(subdir),dir))) return fail(p,_("Unsafe source directory."));
+            }
+            if(count>1 && *parts[1]) {
+                if(!ndp_component(parts[1])) return fail(p,_("Unsafe source tag or cabinet name."));
+                const char *ext=strrchr(parts[1],'.');
+                if(ext && equal(ext,".cab")) copy(cab,sizeof(cab),parts[1]);
+            }
+            if((flags&16u) && !*cab) return fail(p,_("Cabinet-only source needs a cabinet name."));
+            if(count>5 && *parts[5] && (!(flags&16u) || !ndp_component(parts[5])))
+                return fail(p,_("Unsupported source tag file."));
         }
-        if(snprintf(path,sizeof(path),"%s%s%s%s%s",subdir,*subdir?"/":"",n>1?v[1]:"",n>1&&*v[1]?"/":"",source)>=(int)sizeof(path)) return fail(p,_("Source path too long."));
+        const char *relative=n>1?v[1]:"";if(*relative=='\\') relative++;
+        if(*relative && !ndp_relative(relative)) return fail(p,_("Unsafe source subdirectory."));
+        if(snprintf(path,sizeof(path),"%s%s%s%s%s",subdir,*subdir?"/":"",relative,*relative?"/":"",source)>=(int)sizeof(path) ||
+           (*cab && snprintf(cabinet,sizeof(cabinet),"%s%s%s/%s",subdir,*subdir?"/":"",cab,source)>=(int)sizeof(cabinet)))
+            return fail(p,_("Source path too long."));
     }
-    return add_file(p,path,dest)<0 ? -EINVAL : 0;
+    int index=add_file(p,path,dest);if(index<0) return -EINVAL;
+    struct dp_plan *plan=p->plan;
+    if((plan->cabinet[index][0] && !equal(plan->cabinet[index],cabinet)) ||
+       (plan->source_size[index] && plan->source_size[index]!=source_size)) return fail(p,_("Conflicting source media declarations."));
+    copy(plan->cabinet[index],sizeof(plan->cabinet[index]),cabinet);
+    for(char *c=plan->cabinet[index];*c;c++) if(*c=='\\') *c='/';
+    plan->cabinet_only[index]=flags&16u;plan->source_size[index]=source_size;return 0;
 }
 static int copyfiles(struct parser *p,struct document *d,const char *section)
 {
@@ -880,7 +907,7 @@ int dp_verify_staged(const struct ndp_manifest *m,ndp_reader read,void *ctx,char
     if(expected->file_count!=m->file_count) { e=-EILSEQ;goto mismatch; }
     for(unsigned i=0;i<m->file_count;i++) {
         struct ndp_file *f=&expected->files[i];const struct ndp_file *actual=&m->files[i];
-        if(strcmp(f->name,actual->name) || (f->bytes &&
+        if(strcmp(f->name,actual->name) || (parsed->source_size[i] && parsed->source_size[i]!=actual->bytes) || (f->bytes &&
            (f->bytes!=actual->bytes || memcmp(f->hash,actual->hash,32)))) { e=-EILSEQ;goto mismatch; }
         /* Non-INF bytes were streamed and verified above. Their source-media
          * paths are no longer filesystem authority inside the staged store. */

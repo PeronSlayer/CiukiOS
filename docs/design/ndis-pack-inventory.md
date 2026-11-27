@@ -267,3 +267,10 @@ covering all five KWAJ methods through local and SYSTEM staging. The comparison
 uses authored streams and the installed upstream libmspack; no owner miniport
 is invoked, installed or newly qualified. CAB, remaining registry/INF forms,
 named destination/service/helper effects, Win9x and instruction work remain.
+
+The cabinet-source continuation adds authored stored/MSZIP CAB decoding and
+declared source-media selection, with exact selected members and ordinary
+installed files through the local/SYSTEM transaction. Authored and independent
+host fixtures establish source and recovery behavior only. No original package
+or hardware-family status changes. LZX/Quantum, cabinet sets, other INF effects,
+Win9x loading, instruction refusals and original runtime tests remain work.

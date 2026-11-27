@@ -260,3 +260,10 @@ hash-verified bytes. CAB, remaining registry/INF forms, named destinations,
 services/helpers, Win9x and original runtime observations remain work. No
 hardware qualification follows from the source models; see
 [Huffman media](ndis-driver-pack-install.md#round-9-continuation-huffman-kwaj-media).
+
+The cabinet continuation admits stored/MSZIP source members through that same
+decoded, hash-verified transaction, with bounded preflight and declared
+source-media selection. Installed INF matching and functional bring-up remain
+the admission criteria. Unsupported CAB codecs/sets, other INF effects,
+Win9x loading and original runtime observations remain work. See
+[cabinet sources](ndis-driver-pack-install.md#round-9-continuation-cabinet-source-selection).
