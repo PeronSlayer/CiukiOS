@@ -1,5 +1,13 @@
 # Browser networking and Microsoft Networks completion (fx-netgaps)
 
+## Point and Print follow-up
+
+The owner's separate fx-pointprint directive has an accepted
+[design](printing-point-and-print.md) and Round 2 private discovery/copy
+components for the held-out network-printer item. Its installation, driver
+execution, NetWare and end-to-end acceptance remain open; the compatibility
+item is not complete or qualified.
+
 ## Interactive domain logon: accepted Round 2 plan
 
 The last section of `docs/directives/fx-netgaps.md` accepts this plan and

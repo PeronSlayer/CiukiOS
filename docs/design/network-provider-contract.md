@@ -1,5 +1,14 @@
 # Network filesystem providers
 
+## Point and Print implementation status
+
+The accepted [fx-pointprint design](printing-point-and-print.md#network-metadata-and-source-selection)
+defines NT/Windows 95/98/NetWare discovery, session ownership and separate driver
+disk shares. Private fixed spoolss and RAP operations are implemented on an
+already authenticated SMB IPC$ client, with component host evidence. Router
+bindings, NetWare, installation and the runtime controller remain open. The
+existing printer byte transport does not install downloaded drivers.
+
 Round 4 adds the public MPR DLL over the same `/dev/net` session controls,
 including device-less connections, remembered/connected enumeration, and live
 RAP share enumeration through IPC$. The DLL owns bounded enumeration snapshots;

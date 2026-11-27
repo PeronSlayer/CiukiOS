@@ -796,6 +796,32 @@ Personal versus machine restart journals, v1 quarantine and authenticated replay
 are specified in main section 6.2; SYSTEM never executes queued caller commands. The main contract section 6.2 specifies the same split. Running
 the entire desktop/Win32 shell as SYSTEM to make old files writable is forbidden.
 
+### Point and Print broker exception (fx-pointprint, Round 2)
+
+The approved XP-class role rule permits a live Standard user or Administrator
+to install a server's Windows 95/98 printer package after explicit consent.
+Guest is refused. This is a narrow installer-broker operation, not permission
+for Standard clients to write protected files or arbitrary HKLM keys. The
+broker retains the authenticated channel subject and session, binds consent
+to one queue and metadata generation, revalidates installer-owned bytes and
+the signature policy, and rechecks session liveness at the commit fence.
+Neither forwarded uid bytes nor a user-writable staging manifest authorizes
+publication. A logoff, revoked subject, stale consent or generation mismatch
+aborts before publication.
+
+Only the broker writes package-owned files in the protected printer store and
+the Windows 4.0 driver registration under Control\\Print. It may not replace
+builtin DLLs, install arbitrary services/monitors, run INF commands, or grant
+device access. Printer associations, defaults and DOS captures remain scoped
+to the initiating profile. Download, driver initialization, configuration and
+rendering execute as the initiating user in the ordinary Win16/PE hosts;
+SYSTEM never executes a vendor callback or inherits a network password for it.
+Ordinary registry/file routes retain their existing administrator checks.
+
+This amendment specifies the authorized path; the Point and Print report
+must distinguish its tested private components from a connected production
+broker and from end-to-end acceptance.
+
 ## Devices, administration and authority migration
 
 No identity gains direct port I/O, MMIO, physical memory mapping, arbitrary

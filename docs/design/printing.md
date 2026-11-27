@@ -1,5 +1,13 @@
 # Native printing and shared spool queue (G31)
 
+## Point and Print implementation status
+
+[fx-pointprint](printing-point-and-print.md) is accepted with the Round 2
+amendments. Private NT spoolss/Windows 98 RAP discovery, copy staging and
+signing-policy components have host coverage. Installation, driver hosting,
+NetWare and the UI/controller integration remain open; the runtime exclusions
+below still apply. Component tests do not establish P1-P8 acceptance.
+
 ## fx-bc review fixes
 
 Before the first delivery attempt the worker durably records the selected

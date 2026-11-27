@@ -1,0 +1,464 @@
+"""fx-pointprint components. These are not the complete P1-P8 acceptance suite.
+
+Independently authored DRIVER_INFO_3/RAP bytes and filesystem copy failures.
+No H1 adapter, vendor execution, QEMU, or whole-image build.
+"""
+# SPDX-License-Identifier: MIT
+import errno
+import hashlib
+import os
+import select
+from pathlib import Path
+import struct
+import subprocess
+import tempfile
+import unittest
+
+ROOT = Path(__file__).resolve().parents[3]
+OUT = ROOT / 'build/host/pointprint'
+
+
+def driver3(*, environment='Windows 4.0', dependencies=None, driver='UNIDRV.DLL'):
+    """Period DWORD + nine relative pointers, Unicode strings, revision 0."""
+    if dependencies is None:
+        dependencies = ['UNIDRV.DLL', 'MODEL.DRV', 'UNIHELP.HLP', 'EXTRA.DAT']
+    result = bytearray(40)
+    values = ['Authored Laser Printer', environment, driver, 'MODEL.DRV', 'UNIDRV.DLL',
+              'UNIHELP.HLP', '\0'.join(dependencies) + '\0\0', '', 'RAW']
+    for index, text in enumerate(values):
+        struct.pack_into('<I', result, 4 + 4 * index, len(result))
+        result.extend((text if index == 6 else text + '\0').encode('utf-16le'))
+    return result
+
+
+def rap52(*, source=r'\\win98\PRINTER$', dependencies=None):
+    if dependencies is None:
+        dependencies = ['UNIDRV.DLL', 'MODEL.DRV', 'UNIHELP.HLP', 'EXTRA.DAT']
+    converter = 0x300
+    result = bytearray(36 + len(dependencies) * 4)
+    struct.pack_into('<H', result, 0, 0x400)
+    struct.pack_into('<H', result, 34, len(dependencies))
+    strings = ['Authored Laser Printer', 'UNIDRV.DLL', 'MODEL.DRV', '', source, 'RAW', 'UNIHELP.HLP', 'UNIDRV.DLL']
+    fields = list(zip(range(2, 34, 4), strings))
+    fields += [(36 + 4 * index, text) for index, text in enumerate(dependencies)]
+    for offset, text in fields:
+        struct.pack_into('<I', result, offset, len(result) + converter)
+        result.extend(text.encode('ascii') + b'\0')
+    return bytearray(struct.pack('<HHH', 0, converter, len(result))) + result
+
+
+class PointPrintTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        OUT.mkdir(parents=True, exist_ok=True)
+        cls.binary = OUT / 'pointprint-test'
+        sources = ['tests/host/net/pointprint_test.c', 'apps/libprint/pointprint.c',
+                   'apps/libprint/pointprint_copy.c', 'apps/libprint/pointprint_stage.c',
+                   'src/kernel/lib/sha256.c']
+        cls.flags = ['-std=c17', '-D_POSIX_C_SOURCE=200809L', '-O1', '-g', '-Wall', '-Wextra', '-Werror',
+                     '-fsanitize=address,undefined', '-fno-sanitize-recover=all',
+                     '-I' + str(ROOT / 'src/kernel/include')]
+        command = ['clang', *cls.flags, *(str(ROOT / source) for source in sources), '-o', str(cls.binary)]
+        print('COMMAND:', ' '.join(command), flush=True)
+        subprocess.run(command, check=True)
+        cls.smb_binary = OUT / 'pointprint-smb-test'
+        sources = ['tests/host/net/pointprint_smb_test.c', 'apps/files/smb_client.c',
+                   'apps/libprint/pointprint.c', 'apps/libprint/pointprint_smb.c',
+                   'apps/libprint/pointprint_rpc.c', 'src/kernel/lib/sha256.c']
+        command = ['clang', *cls.flags, *(str(ROOT / source) for source in sources), '-o', str(cls.smb_binary)]
+        print('COMMAND:', ' '.join(command), flush=True)
+        subprocess.run(command, check=True)
+        cls.nt_binary = OUT / 'pointprint-nt-test'
+        sources[0] = 'tests/host/net/pointprint_nt_test.c'
+        command = ['clang', *cls.flags, *(str(ROOT / source) for source in sources), '-o', str(cls.nt_binary)]
+        print('COMMAND:', ' '.join(command), flush=True)
+        subprocess.run(command, check=True)
+
+    def nt_peer(self, fault='ok', expected=0, cancel=0):
+        """Independent byte peer: validates SMB, RPC context, NDR parameters.
+
+        No helper from the production encoder is used for expected bytes.
+        The selected printer and driver share remain distinct throughout.
+        """
+        process = subprocess.Popen([self.nt_binary, str(-expected), str(cancel)], stdin=subprocess.PIPE,
+                                   stdout=subprocess.PIPE, stderr=subprocess.PIPE, bufsize=0)
+        def exact(n):
+            result = b''
+            while len(result) < n:
+                self.assertTrue(select.select([process.stdout], [], [], 10)[0], 'peer timeout')
+                part = os.read(process.stdout.fileno(), n - len(result))
+                if not part:
+                    self.assertFalse(result, 'partial SMB request')
+                    return None
+                result += part
+            return result
+        pending = bytearray()
+        request_stub = bytearray()
+        methods = []
+        opened = pipe_closed = printer_closed = False
+        ndr = bytes.fromhex('045d888aeb1cc9119fe808002b10486002000000')
+        handle = struct.pack('<I', 0) + bytes(range(1, 17))
+        query = model_query = 0
+        request_fragments = 0
+        def rpc_response(call_id, body, *, bind=False):
+            nonlocal pending
+            if not bind and call_id == 4 and fault == 'rpc-fault':
+                pending.extend(struct.pack('<BBBB4sHHI', 5, 0, 3, 3, b'\x10\0\0\0', 32, 0, call_id) +
+                               struct.pack('<IHBBII', 0, 0, 0, 0, 5, 0))
+                return
+            if bind:
+                bodies = [body]
+            else:
+                # Deliberately split inside DWORDs/UTF-16 strings.
+                bodies = ([body[:3], body[3:19]] + [body[at:at+4096] for at in range(19, len(body), 4096)]
+                          if len(body) > 19 else [body])
+            for index, part in enumerate(bodies):
+                flags = (1 if index == 0 else 0) | (2 if index + 1 == len(bodies) else 0)
+                extra = b'' if bind else struct.pack('<IHBB', 0, 0, 0, 0)  # hint is advisory
+                msg = bytearray(struct.pack('<BBBB4sHHI', 5, 0, 12 if bind else 2, flags,
+                                            b'\x10\0\0\0', 16 + len(extra) + len(part), 0, call_id) + extra + part)
+                if not bind and call_id == 4 and index == 0:
+                    if fault == 'rpc-call': struct.pack_into('<I', msg, 12, 999)
+                    if fault == 'rpc-context': struct.pack_into('<H', msg, 20, 1)
+                    if fault == 'rpc-endian': msg[4] = 0
+                    if fault == 'rpc-auth': struct.pack_into('<H', msg, 10, 8)
+                    if fault == 'rpc-length': struct.pack_into('<H', msg, 8, 65535)
+                    if fault == 'rpc-first': msg[3] &= ~1
+                if not bind and call_id == 4 and index == 1 and fault == 'rpc-repeat-first': msg[3] |= 1
+                if not bind and call_id == 4 and fault == 'rpc-truncated' and index + 1 == len(bodies): msg = msg[:-2]
+                if not bind and call_id == 4 and fault == 'rpc-no-last': msg[3] &= ~2
+                pending.extend(msg)
+        def ndr_string(s):
+            n = len(s) + 1
+            value = struct.pack('<IIII', 0x20000, n, 0, n) + (s + '\0').encode('utf-16le')
+            return value + bytes(-len(value) % 4)
+        try:
+            while True:
+                hdr = exact(4)
+                if hdr is None: break
+                self.assertEqual(hdr[:2], b'\0\0')
+                q = exact(int.from_bytes(hdr[1:], 'big'))
+                self.assertEqual(q[:4], b'\xffSMB')
+                self.assertEqual(struct.unpack_from('<HHH', q, 24), (77, 1, 33))
+                command = q[4]
+                reply = bytearray(q[:32]); reply[9] |= 0x80
+                if command == 0xa2:
+                    self.assertFalse(opened)
+                    self.assertIn(b'\\spoolss\0', q)
+                    self.assertEqual(struct.unpack_from('<I', q, 33 + 35)[0], 1)  # FILE_OPEN
+                    opened = True
+                    reply += bytes([34]) + bytes(70)
+                    struct.pack_into('<H', reply, 38, 91)
+                    if fault == 'pipe-denied': struct.pack_into('<I', reply, 5, 0x00050001)
+                elif command == 0x25:
+                    self.assertEqual(q[32], 16)
+                    self.assertEqual(q[59:65], b'\x02\0\x01\0[\0')
+                    at = struct.unpack_from('<H', q, 53)[0]
+                    self.assertEqual(q[at:at+2], b'\0\0')
+                    self.assertIn(b'\\PIPE\\\0', q)
+                    reply += bytes([10]) + bytes(22)
+                    if fault == 'pipe-state': struct.pack_into('<I', reply, 5, 0x00050001)
+                elif command == 0x2f:
+                    self.assertEqual(struct.unpack_from('<H', q, 37)[0], 91)
+                    n, at = struct.unpack_from('<HH', q, 53)
+                    pdu = q[at:at+n]
+                    self.assertEqual(len(pdu), n)
+                    self.assertEqual(struct.unpack_from('<H', pdu, 8)[0], n)
+                    call_id = struct.unpack_from('<I', pdu, 12)[0]
+                    if pdu[2] == 11:
+                        self.assertEqual(pdu[32:52], bytes.fromhex('785634123412cdabef000123456789ab01000000'))
+                        self.assertEqual(pdu[52:72], ndr)
+                        body = struct.pack('<HHIH', 4280, 128 if fault == 'small-fragments' else 4280, 0, 6) + b'13579\0'
+                        body += bytes(-len(body) % 4)
+                        body += struct.pack('<IHH', 1, 2 if fault == 'bind-reject' else 0, 0) + ndr
+                        if fault == 'bind-syntax': body = body[:-1] + b'\1'
+                        rpc_response(call_id, body, bind=True)
+                    else:
+                        self.assertEqual(pdu[2], 0)
+                        op = struct.unpack_from('<H', pdu, 22)[0]
+                        request_fragments += 1
+                        self.assertLessEqual(n, 128 if fault == 'small-fragments' else 4280)
+                        self.assertEqual(pdu[20:22], b'\0\0')
+                        if pdu[3] & 1: self.assertFalse(request_stub)
+                        request_stub.extend(pdu[24:])
+                        if pdu[3] & 2:
+                            stub = bytes(request_stub); request_stub.clear(); methods.append(op)
+                            if op == 1:
+                                self.assertEqual(stub, ndr_string(r'\\ntpeer\LASER') + struct.pack('<IIII', 0, 0, 0, 8))
+                                rpc_response(call_id, handle + struct.pack('<I', 5 if fault == 'printer-denied' else 0))
+                            elif op == 11:
+                                query += 1
+                                prefix = handle + ndr_string('Windows 4.0') + struct.pack('<I', 3)
+                                self.assertEqual(stub[:len(prefix)], prefix)
+                                info = driver3(environment='Windows NT x86' if fault == 'nt-driver' else 'Windows 4.0')
+                                if fault == 'max-buffer': info.extend(bytes(65536 - len(info)))
+                                if query == 1:
+                                    self.assertEqual(stub[len(prefix):], bytes(8))
+                                    needed = 65537 if fault == 'oversize' else len(info)
+                                    code = 1797 if fault == 'no-win9x' else 122
+                                    rpc_response(call_id, struct.pack('<III', 0, needed, code))
+                                else:
+                                    offered = (len(info) + 3) & ~3
+                                    self.assertEqual(stub[len(prefix):], struct.pack('<II', 0x20004, offered) + bytes(offered) + struct.pack('<I', offered))
+                                    info += bytes(offered - len(info))
+                                    if fault == 'ndr-count': offered += 4
+                                    body = struct.pack('<II', 0x20004, offered) + info + struct.pack('<II', len(info), 122 if fault == 'changed-size' else 0)
+                                    rpc_response(call_id, body)
+                            elif op == 8:
+                                model_query += 1
+                                self.assertEqual(fault, 'no-win9x')
+                                prefix = handle + struct.pack('<I', 2)
+                                self.assertEqual(stub[:24], prefix)
+                                model = 'Authored Laser Printer\0'.encode('utf-16le')
+                                info = bytearray(84)
+                                struct.pack_into('<I', info, 16, 84)
+                                # NT-only defaults follow the model; the result
+                                # must contain no defaults or downloadable files.
+                                info += model
+                                struct.pack_into('<I', info, 28, len(info))
+                                info += b'NT SETTINGS MUST NOT BE IMPORTED\0'
+                                offered = (len(info) + 3) & ~3
+                                if model_query == 1:
+                                    self.assertEqual(stub[24:], bytes(8))
+                                    rpc_response(call_id, struct.pack('<III', 0, len(info), 122))
+                                else:
+                                    self.assertEqual(stub[24:], struct.pack('<II', 0x20004, offered) + bytes(offered) + struct.pack('<I', offered))
+                                    info += bytes(offered - len(info))
+                                    rpc_response(call_id, struct.pack('<II', 0x20004, offered) + info + struct.pack('<II', len(info), 0))
+                            elif op == 29:
+                                self.assertEqual(stub, handle); printer_closed = True
+                                rpc_response(call_id, bytes(20) + struct.pack('<I', 5 if fault == 'printer-close' else 0))
+                            else: self.fail(f'unexpected spoolss method {op}')
+                    reply += bytes([6]) + bytes(14)
+                    struct.pack_into('<H', reply, 37, n)
+                elif command == 0x2e:
+                    self.assertEqual(struct.unpack_from('<H', q, 37)[0], 91)
+                    count = min(struct.unpack_from('<H', q, 43)[0], len(pending), 11)
+                    data = pending[:count]; del pending[:count]
+                    reply += bytes([12]) + bytes(26)
+                    struct.pack_into('<HH', reply, 43, count, 59)
+                    struct.pack_into('<H', reply, 57, count)
+                    reply += data
+                elif command == 4:
+                    self.assertEqual(struct.unpack_from('<H', q, 33)[0], 91)
+                    self.assertFalse(pipe_closed); pipe_closed = True
+                    reply += bytes(3)
+                    if fault == 'pipe-close': struct.pack_into('<I', reply, 5, 0x00050001)
+                else: self.fail(f'unexpected SMB command {command:#x}')
+                process.stdin.write(len(reply).to_bytes(4, 'big') + reply)
+            process.stdin.close()
+            status = process.wait(timeout=10)
+            stderr = process.stderr.read().decode()
+            self.assertEqual(status, 0, stderr)
+            self.assertIn('PASS NT discovery', stderr)
+            if opened and fault != 'pipe-denied': self.assertTrue(pipe_closed)
+            if not expected:
+                self.assertEqual(methods, [1, 11, 11, 29]); self.assertTrue(printer_closed)
+                if fault in ('max-buffer', 'small-fragments'): self.assertGreater(request_fragments, 4)
+            elif expected == -1:
+                self.assertEqual(methods, [1, 11, 8, 8, 29]); self.assertTrue(printer_closed)
+            elif fault in ('oversize', 'no-win9x', 'nt-driver', 'changed-size', 'printer-close'):
+                self.assertTrue(printer_closed)
+        finally:
+            if process.poll() is None: process.kill(); process.wait()
+            for pipe in (process.stdin, process.stdout, process.stderr):
+                if not pipe.closed: pipe.close()
+
+    def test_nt_spoolss_transport(self):
+        for fault, error in {'ok': 0, 'small-fragments': 0, 'max-buffer': 0, 'pipe-denied': errno.EACCES,
+                             'pipe-state': errno.EACCES, 'printer-denied': errno.EACCES,
+                             'bind-reject': errno.EOPNOTSUPP, 'bind-syntax': errno.EPROTO,
+                             'no-win9x': -1, 'oversize': errno.EOVERFLOW,
+                             'nt-driver': errno.EOPNOTSUPP, 'ndr-count': errno.EPROTO,
+                             'changed-size': errno.ESTALE, 'printer-close': errno.EACCES,
+                             'pipe-close': errno.EACCES, 'rpc-call': errno.EPROTO,
+                             'rpc-context': errno.EPROTO, 'rpc-endian': errno.EPROTO,
+                             'rpc-auth': errno.EPROTO, 'rpc-length': errno.EPROTO,
+                             'rpc-first': errno.EPROTO, 'rpc-repeat-first': errno.EPROTO,
+                             'rpc-fault': errno.EACCES, 'rpc-truncated': errno.ECONNRESET,
+                             'rpc-no-last': errno.ECONNRESET}.items():
+            with self.subTest(fault=fault): self.nt_peer(fault, error)
+        for count in (1, 3, 8, 30):
+            with self.subTest(cancel=count): self.nt_peer(expected=errno.ECANCELED, cancel=count)
+
+    def run_binary(self, *args):
+        result = subprocess.run([str(self.binary), *map(str, args)], text=True,
+                                capture_output=True, timeout=60)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        return result.stdout
+
+    def metadata(self, kind, data, error=0):
+        with tempfile.TemporaryDirectory(dir=OUT) as directory:
+            path = Path(directory) / 'response'
+            path.write_bytes(data)
+            return self.run_binary(kind, path, -error)
+
+    def test_nt_metadata(self):
+        output = self.metadata('nt', driver3())
+        self.assertIn('COUNT 4\n', output)
+        self.assertIn('SOURCE \\\\ntpeer\\print$\\win40\\0\n', output)
+        self.assertIn('DRIVER unidrv.dll\n', output)
+        self.assertNotIn('Windows NT', output)
+        self.metadata('nt', driver3(driver=r'C:\WINDOWS\SYSTEM\UNIDRV.DLL'))
+        for environment in ('Windows NT x86', 'Windows x64', 'windows 4.0'):
+            with self.subTest(environment=environment):
+                self.metadata('nt', driver3(environment=environment), errno.EOPNOTSUPP)
+        for size in range(40):
+            self.metadata('nt', driver3()[:size], errno.EINVAL)
+        good = driver3()
+        for offset in (4, 8, 12, 16, 20, 24, 28, 32, 36):
+            for pointer in (1, 38, 41, len(good), 0xfffffff0):
+                data = good.copy()
+                struct.pack_into('<I', data, offset, pointer)
+                self.metadata('nt', data, errno.EPROTO)
+        self.metadata('nt', good + bytes(65537), errno.EINVAL)
+        data = good.copy()
+        # No terminator inside the dependent-file allocation.
+        at = struct.unpack_from('<I', data, 28)[0]
+        self.metadata('nt', data[:at] + b'X\0', errno.EPROTO)
+        self.metadata('nt', driver3(dependencies=[]))
+        data = driver3(dependencies=[])
+        at = struct.unpack_from('<I', data, 28)[0]
+        self.metadata('nt', data[:at] + b'\0\0', errno.EPROTO)
+        # A missing final empty entry must not use the next scalar field's
+        # terminator (the monitor is intentionally an empty string here).
+        data = driver3()
+        end = struct.unpack_from('<I', data, 32)[0]
+        struct.pack_into('<H', data, end - 2, ord('x'))
+        self.metadata('nt', data, errno.EPROTO)
+        self.metadata('nt', driver3(dependencies=['a.dat'] * 129), errno.E2BIG)
+        self.metadata('nt', driver3(dependencies=[f'f{i}.dat' for i in range(129)]), errno.E2BIG)
+        self.assertIn('COUNT 128\n', self.metadata('nt', driver3(dependencies=[f'f{i}.dat' for i in range(125)])))
+        self.metadata('nt', driver3(dependencies=[f'f{i}.dat' for i in range(126)]), errno.E2BIG)
+        for name in ('..\\bad.dll', 'NUL.dll', 'gdi32.dll', 'a~1.drv', 'x:ads'):
+            self.metadata('nt', driver3(driver=name), errno.EACCES if name == 'gdi32.dll' else errno.EINVAL)
+
+    def test_win98_rap_metadata(self):
+        output = self.metadata('rap', rap52())
+        self.assertIn('SOURCE \\\\win98\\PRINTER$\n', output)
+        self.assertIn('COUNT 4\n', output)
+        self.metadata('rap', rap52(source=r'\\samba\print$\WIN40\0'))
+        for source in (r'\\peer\C$', r'\\peer\PRINTER$\..\secret', r'C:\SYSTEM', r'\\peer\printer$\x'):
+            self.metadata('rap', rap52(source=source), errno.EINVAL)
+        good = rap52()
+        for status, error in ((5, errno.EACCES), (86, errno.EACCES), (50, errno.EOPNOTSUPP),
+                              (124, errno.EOPNOTSUPP), (234, errno.EOVERFLOW), (2152, errno.ENOENT)):
+            data = good.copy(); struct.pack_into('<H', data, 0, status)
+            self.metadata('rap', data, error)
+        for offset in (2, 6, 10, 14, 18, 22, 26, 30, 36):
+            data = good.copy(); struct.pack_into('<I', data, 6 + offset, 1)
+            self.metadata('rap', data, errno.EPROTO)
+        # A missing model terminator may not borrow the driver's NUL.
+        data = good.copy()
+        model_end = struct.unpack_from('<I', data, 6 + 6)[0] - 0x300
+        data[6 + model_end - 1] = ord('X')
+        self.metadata('rap', data, errno.EPROTO)
+        data = good.copy(); struct.pack_into('<H', data, 6 + 34, 129)
+        self.metadata('rap', data, errno.E2BIG)
+        for size in range(6, 42):
+            self.metadata('rap', good[:size], errno.EPROTO)
+
+    def test_filenames_and_signing_policy(self):
+        self.run_binary('policy')
+
+    def test_smb_rap_fragments(self):
+        with tempfile.TemporaryDirectory(dir=OUT) as directory:
+            path = Path(directory) / 'response'
+            for fault, error in {'ok': 0, 'overlap': errno.EPROTO, 'hole': errno.EPROTO, 'total': errno.EPROTO,
+                                 'offset': errno.EPROTO, 'param-size': errno.EPROTO, 'truncated': errno.ECONNRESET}.items():
+                with self.subTest(fault=fault):
+                    path.write_bytes(rap52())
+                    result = subprocess.run([self.smb_binary, path, fault, str(-error)], capture_output=True, text=True, timeout=30)
+                    self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            for status, error in ((5, errno.EACCES), (50, errno.EOPNOTSUPP), (2152, errno.ENOENT)):
+                data = rap52(); struct.pack_into('<H', data, 0, status); path.write_bytes(data)
+                result = subprocess.run([self.smb_binary, path, 'ok', str(-error)], capture_output=True, text=True, timeout=30)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def copy_case(self, fault, error, *, oversized=False, total=False, missing=False):
+        with tempfile.TemporaryDirectory(dir=OUT) as directory:
+            root = Path(directory); source = root / 'source'; source.mkdir()
+            metadata = root / 'metadata'
+            metadata.write_bytes(driver3(dependencies=['UNIDRV.DLL', 'MODEL.DRV', 'UNIHELP.HLP', 'EXTRA.DAT', 'FIFTH.DAT']) if total else driver3())
+            contents = {'unidrv.dll': b'Authored copy fixture, not an executable.\n' * 1100,
+                        'model.drv': bytes(range(256)) * 35, 'unihelp.hlp': b'Authored help\0', 'extra.dat': b''}
+            if total:
+                contents['fifth.dat'] = b''
+            for name, data in contents.items():
+                path = source / name; path.write_bytes(data)
+                if total:
+                    with path.open('r+b') as file:
+                        file.truncate(8 * 1024 * 1024)
+            if oversized:
+                with (source / 'unidrv.dll').open('r+b') as file:
+                    file.truncate(8 * 1024 * 1024 + 1)
+            if missing:
+                (source / 'extra.dat').unlink()
+            output = self.run_binary('copy', metadata, source, root, fault, -error)
+            if not error:
+                stage = Path(next(line.removeprefix('STAGED ') for line in output.splitlines() if line.startswith('STAGED ')))
+                for name, data in contents.items():
+                    self.assertEqual((stage / name).read_bytes(), data)
+                record = (stage / 'manifest.pp').read_bytes()
+                self.assertEqual(record[:8], b'PPST\x01\0\0\0')
+                count, size = struct.unpack_from('<II', record, 8)
+                self.assertEqual((count, size), (4, sum(map(len, contents.values()))))
+                self.assertEqual(len(record), 80 + count * 100)
+                digests = []
+                for offset in range(80, len(record), 100):
+                    name = record[offset:offset + 64].split(b'\0', 1)[0].decode()
+                    size = struct.unpack_from('<I', record, offset + 64)[0]
+                    digest = record[offset + 68:offset + 100]
+                    self.assertEqual(size, len(contents[name]))
+                    self.assertEqual(digest, hashlib.sha256(contents[name]).digest())
+                    digests.append(struct.pack('<I', size) + digest)
+                package = b'CiukiOS Point and Print package 1' + record[16:48] + record[8:16] + b''.join(digests)
+                self.assertEqual(hashlib.sha256(package).digest(), record[48:80])
+
+    def test_staging_actual_bytes(self):
+        self.copy_case('ok', 0)
+        self.copy_case('short-positive', 0)
+
+    def test_copy_failure_cleanup(self):
+        faults = {'initial-stale': errno.ESTALE, 'stale': errno.ESTALE, 'snapshot': errno.EACCES,
+                  'cancel': errno.ECANCELED, 'cancel-sealed': errno.ECANCELED, 'logoff': errno.EACCES,
+                  'open': errno.EACCES, 'read': errno.EIO, 'short': errno.EIO, 'overread': errno.EPROTO,
+                  'mutate': errno.ESTALE, 'append': errno.ESTALE, 'generation': errno.ESTALE,
+                  'size': errno.ESTALE, 'inspect': errno.EIO, 'close': errno.EIO, 'begin': errno.ENOSPC,
+                  'sink-open': errno.ENOSPC, 'disk-full': errno.ENOSPC, 'fsync': errno.EIO,
+                  'seal': errno.EIO, 'oversize': errno.EFBIG, 'snapshot-timeout': errno.ETIMEDOUT,
+                  'open-timeout': errno.ETIMEDOUT, 'read-timeout': errno.ETIMEDOUT,
+                  'budget': errno.ETIMEDOUT, 'clock-back': errno.ETIMEDOUT, 'collision': errno.EEXIST}
+        for fault, error in faults.items():
+            with self.subTest(fault=fault):
+                self.copy_case(fault, error)
+        self.copy_case('ok', errno.EFBIG, oversized=True)
+        self.copy_case('ok', errno.EFBIG, total=True)
+        self.copy_case('ok', errno.ENOENT, missing=True)
+
+    def test_target_compile(self):
+        candidates = [ROOT / 'build/tools/ciuki-sdk/sysroot/include']
+        common = ROOT / '.git'
+        if common.is_file():
+            main = Path(common.read_text().split(':', 1)[1].strip()).parents[2]
+            candidates.append(main / 'build/tools/ciuki-sdk/sysroot/include')
+        if os.environ.get('CIUKI_POINTPRINT_SYSROOT'):
+            candidates.insert(0, Path(os.environ['CIUKI_POINTPRINT_SYSROOT']))
+        sysroot = next((p for p in candidates if (p / 'reent.h').is_file()), None)
+        self.assertIsNotNone(sysroot, 'prepared native SDK headers required; no SDK/image build in this suite')
+        resource = Path(subprocess.check_output(['clang', '-print-resource-dir'], text=True).strip()) / 'include'
+        flags = ['--target=i686-unknown-elf', '-march=pentiumpro', '-mno-sse', '-mno-sse2', '-mno-mmx',
+                 '-std=c17', '-O2', '-Wframe-larger-than=4096', '-ffreestanding', '-Wall', '-Wextra', '-Werror',
+                 '-D__CIUKIOS__=1', '-D_DEFAULT_SOURCE=1', '-D__DYNAMIC_REENT__', '-nostdinc',
+                 '-isystem', str(resource), '-I' + str(ROOT / 'sdk/sysroot-overlay/include'),
+                 '-I' + str(ROOT / 'src/kernel/include'), '-isystem', str(sysroot)]
+        for source in ('apps/libprint/pointprint.c', 'apps/libprint/pointprint_copy.c',
+                       'apps/libprint/pointprint_stage.c', 'apps/libprint/pointprint_rpc.c',
+                       'apps/libprint/pointprint_smb.c', 'apps/files/smb_client.c'):
+            command = ['clang', *flags, '-c', str(ROOT / source), '-o', str(OUT / (Path(source).stem + '.o'))]
+            print('COMMAND:', ' '.join(command), flush=True)
+            subprocess.run(command, check=True)
+
+
+if __name__ == '__main__':
+    unittest.main()

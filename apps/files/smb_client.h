@@ -107,6 +107,16 @@ int smb_truncate(struct smb_client *, uint16_t, uint64_t);
 int smb_stat(struct smb_client *, const char *, struct smb_info *);
 int smb_list(struct smb_client *, const char *, smb_emit, void *);
 int smb_shares(struct smb_client *,smb_emit,void *);
+/* fx-pointprint: typed RAP DosPrintQGetInfo level 52 on an existing IPC$
+ * session. No tree change, password or arbitrary RAP opcode. Response status
+ * remains in the six RAP parameter bytes for the print metadata decoder.
+ * *bytes is capacity (1..65535) on entry and actual data size on success;
+ * both outputs are cleared on transport/framing failure. */
+int smb_print_driver52(struct smb_client *, const char *queue, unsigned char reply[6], void *data, unsigned *bytes);
+/* Open only \\spoolss on IPC$, then explicitly select byte read mode and
+ * blocking operation (MS-CIFS TRANS_SET_NMPIPE_STATE). Caller owns *fid on
+ * success. Uses the same session/signature checks; no tree/credential change. */
+int smb_spoolss_open(struct smb_client *, uint16_t *fid);
 int smb_mkdir(struct smb_client *, const char *);
 int smb_unlink(struct smb_client *, const char *);
 int smb_rmdir(struct smb_client *, const char *);

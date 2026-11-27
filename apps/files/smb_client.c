@@ -597,6 +597,52 @@ int smb_shares(struct smb_client *c,smb_emit emit,void *ctx)
         }
     }free(data);return r;
 }
+/* MS-RAP 2.5.4 opcode 70; Samba check_printq_info/fill_printq_info_52
+ * documents the Win9x level-52 extension, WzzzzzzzzN with z subrecords.
+ * Keep this typed operation on the initiating authenticated IPC$ tree. */
+int smb_print_driver52(struct smb_client *c,const char *queue,unsigned char reply[6],void *data,unsigned *bytes)
+{
+    if(!bytes)return -EINVAL;
+    unsigned cap=*bytes;*bytes=0;
+    if(reply)memset(reply,0,6);
+    if(!c||!queue||!reply||!data||!cap||cap>65535)return -EINVAL;
+    if(!c->ipc||c->printer)return -EINVAL;
+    size_t n=strlen(queue);if(!n||n>127)return -EINVAL;
+    for(size_t i=0;i<n;i++)if((unsigned char)queue[i]<33||(unsigned char)queue[i]>=127||strchr("\\/:*?\"<>|%",queue[i]))return -EINVAL;
+    unsigned char params[160]={0};put16(params,70);
+    memcpy(params+2,"zWrLh",6);memcpy(params+8,"WzzzzzzzzN",11);
+    memcpy(params+19,queue,n+1);unsigned at=20+(unsigned)n;
+    put16(params+at,52);put16(params+at+2,(uint16_t)cap);memcpy(params+at+4,"z",2);
+    unsigned pn=6,dn=cap;
+    int e=transaction(c,0,1,params,at+6,0,0,reply,&pn,data,&dn);
+    if(!e && pn!=6)e=poison(c,-EPROTO);
+    if(e) { memset(reply,0,6);memset(data,0,cap);return e; }
+    *bytes=dn;return 0;
+}
+int smb_spoolss_open(struct smb_client *c,uint16_t *fid)
+{
+    if(!c||!fid||!c->ipc||c->printer)return -EINVAL;
+    *fid=0;
+    uint16_t opened=0;struct smb_info info;
+    int r=smb_open(c,"\\spoolss",O_RDWR,&opened,&info);
+    if(r)return r;
+    /* TRANS_SET_NMPIPE_STATE: two setup words, two parameter bytes (0:
+     * byte read mode, blocking). Keep the pipe distinct from driver files. */
+    begin(c,0x25,16);unsigned char *p=c->wire+33;
+    put16(p,2);p[26]=2;put16(p+28,1);put16(p+30,opened);
+    r=string(c,"\\PIPE\\",0);
+    while(!r&&(c->length&3))r=append(c,"",1);
+    put16(p+18,2);put16(p+20,(uint16_t)c->length);
+    if(!r)r=append(c,"\0",2);
+    if(!r)r=request(c);
+    if(!r)r=words(c,10);
+    if(!r) {
+        p=c->wire+33;
+        if(get16(p)||get16(p+2)||get16(p+6)||get16(p+12)||p[18])r=poison(c,-EPROTO);
+    }
+    if(r) { if(!c->dead)(void)smb_close(c,opened);return r; }
+    *fid=opened;return 0;
+}
 /* ---- RAP NetWkstaUserLogon (fx-gap61 round 3, NW-12) ---- */
 static const unsigned char *find_nul(const unsigned char *p,size_t n) { for(size_t i=0;i<n;i++)if(!p[i])return p+i;return NULL; }
 static int rap_string(const unsigned char *data,unsigned dn,unsigned converter,uint32_t pointer,char *out,size_t cap)

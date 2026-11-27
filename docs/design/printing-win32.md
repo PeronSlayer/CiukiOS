@@ -1,5 +1,13 @@
 # Win32 printing (G31)
 
+## Point and Print implementation status
+
+The accepted [fx-pointprint design](printing-point-and-print.md) covers
+downloaded Windows 95/98 printer packages. Round 2 has private discovery/copy
+components; the printer DDI, registry installation and Win32/native dispatch
+through an installed vendor driver remain open. The native-driver boundary
+below still describes the connected runtime.
+
 ## fx-bc review fixes
 
 Raster and text EMFs share physical-page header generation. The selected
