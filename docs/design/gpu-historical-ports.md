@@ -2641,3 +2641,106 @@ bounds. Read-only Resource Kit `wrkc30_3.htm:426–437` describes graphics-drive
 heap ownership. These checks add no resource/clip/LRU or process-alias provider
 and do not resolve XP completion/write flow or its conservative address
 restrictions. Existing partial capability and admission records remain valid.
+
+## Round 13 continuation: cursor exclusion during CPU framebuffer access
+
+Research before implementation: re-read the pinned original [ViRGE memory
+layout](https://github.com/hatarch/dri-xc/blob/a592905214636cc30f941a0f9b921c5f4a4a5e6f/xc/programs/Xserver/hw/xfree86/drivers/s3virge/s3v_driver.c#L1666)
+and [Trident DRI layout](https://github.com/hatarch/dri-xc/blob/5311402930543531922c1dc7517f59086236178d/xc/programs/Xserver/hw/xfree86/drivers/trident/trident_dri.c#L471).
+Their cursor reservations also apply to CPU texture uploads and software
+fallback reads/writes. Compared these with `s3v_transport.c`'s texture/span
+preflights and `trident_span.c`'s shared span/swap view builder: they bound
+access by the entire framebuffer mapping, admitting reserved cursor bytes.
+Existing GPU command guards do not cover those CPU paths.
+
+Decision: require a framebuffer larger than the reserved tail before
+subtracting it, and bound the entire declared ViRGE texture heap and every
+selected CPU drawable view before that tail (1024 bytes for ViRGE, 4096 for
+Trident). Keep all original pitch/origin/clip rules and sticky error/lease
+cleanup. Refuse before texture allocation/LRU movement, lock or texel writes;
+Trident still obtains and releases its mandatory CPU lease before building
+the view. Swap validates both views before copying any pixel. Exact usable
+ends remain valid; a one-byte crossing is refused even with empty clips.
+Keep cursor bytes reserved when the cursor is hidden or software-rendered.
+
+The old [XP accelerator setup](https://github.com/hatarch/dri-xc/blob/5311402930543531922c1dc7517f59086236178d/xc/programs/Xserver/hw/xfree86/drivers/trident/xp_accel.c#L114)
+also programs a 1 MiB command list, but the active vendored 1.4.0
+`xp_xaa.c:XPInitializeAccelerator` no longer does. Do not infer a new physical
+reservation or XP completion/queue protocol from that obsolete setup.
+
+Linux's [DMA lifetime guide](https://docs.kernel.org/6.1/core-api/dma-api-howto.html)
+and [GEM lifetime rules](https://docs.kernel.org/6.1/gpu/drm-mm.html#gem-objects-lifetime)
+continue to require retained backing and device completion independently of
+these bounds. Read-only Resource Kit `wrkc30_3.htm:426–437` assigns graphics
+heap/mapping management to the system/driver. This change supplies no actual
+allocation, clip/LRU or process-alias provider and grants no runtime admission.
+
+Source-recovery follow-up: Debian's browsable
+[`utah-glx/0.0-cvs-20010702-3`](https://sources.debian.org/src/utah-glx/0.0-cvs-20010702-3/)
+lists `mesa`, `servGL`, `libGL`, `include` and `xc-headers`; its
+[`servGL/hwglx` inventory](https://sources.debian.org/src/utah-glx/0.0-cvs-20010702-3/servGL/hwglx/)
+lists `nv`, `i810` and `sis6326`, rather than i740 or SiS315/330. The online
+NV directory, LICENSE and serverglx fetches failed with cache misses here;
+both exact archive downloads failed shell DNS. This inventory confirms a
+source-recovery route, not compatible NV03 code, a complete notice audit or
+acquired archive bytes/hash. The existing missing-renderer/runtime status
+therefore remains unchanged.
+
+## Round 13 continuation: Utah-GLX NV03 sources acquired (2026-11-27)
+
+Research before implementation. The shell had no network in earlier rounds;
+on 2026-11-27 it did, so the exact archive routes were retried. Sources read:
+the Debian archive [pool directory](https://archive.debian.org/debian/pool/main/u/utah-glx/)
+and its [`.dsc`](https://archive.debian.org/debian/pool/main/u/utah-glx/utah-glx_0.0-cvs-20010702-3.dsc)
+(clear-signed MD5 values of the orig tarball and the Debian diff), the project's
+[SourceForge file area](https://sourceforge.net/projects/utah-glx/files/Utah-GLX/)
+(`levent-20030220`, `snapshot of nv-works`, `xf420-compat snapshot`,
+`not-so-latest stuff`), the Utah-GLX [architecture overview](https://utah-glx.sourceforge.net/docs/overview.txt)
+and, inside the archives, `README`, `LICENSE`, `servGL/README.servgl`,
+`servGL/hwglx/nv/README.nv`, `mesa/docs/COPYRIGHT` and each file header.
+
+Findings, all measured on the downloaded bytes (hashes in
+`third_party/utah-glx-historical/UPSTREAM.json`):
+
+- `utah-glx_0.0-cvs-20010702.orig.tar.gz` (Debian orig tarball of an upstream
+  CVS snapshot, 2001-07-02, MD5 verified against the signed `.dsc`) is the
+  complete compatible set: `servGL/hwglx/nv` (the Riva 128/TNT driver),
+  `servGL/hwglx/common`, `servGL/serverglx` (the server GLX layer and XSMesa),
+  the **matching Mesa 3.2 core** (`mesa/`) and the XFree86 3.3.x header subset
+  `xc-headers`. `README` line 107 lists "Riva 128, Riva TNT and Riva TNT2 and
+  GeForce" support; `riva_glx.c`, `riva_ctx.c` and `riva_tex.c` branch on
+  `Architecture == NV_ARCH_03` and `riva_prim.c` has separate NV03 entry points
+  (`RivaTriangle3D03`, `RivaLine3D03`, `RivaPoints3D03`, `Riva2Pass*3D03`).
+- `utah-glx-src-levent-20030220.tar.gz` (SourceForge, project release) is the
+  last upstream snapshot, the project's XFree86 4.x fork (`glx-xf4`). Its nv
+  files differ (per-screen `riva_sinfo[]`, `riva_tex.h`) and keep the NV03
+  paths, but the archive carries no Mesa core (the overview, by John Carmack with
+  Philip Brown's 2002 update, states that a separate Mesa 3.2 codebase is linked
+  into `servGL/mesaglx/` by configure): the Debian tree is the matching core for
+  porting. It is vendored too, because the owner's X server is
+  XFree86-4-class; the choice of generation is a port decision, not an
+  acquisition one.
+- The 2002 `nv-works` snapshot (SHA-256 recorded in `UPSTREAM.json`) is an
+  intermediate state of the same files and is not vendored.
+- The upstream Makefile builds five nv units. Compiled i386 against the tree's
+  own Mesa 3.2 headers (without `-DXFree86Server`, whose header
+  `GL/glx_ansic.h` is in no archive here), they leave exactly 24 external
+  symbols, all defined in `mesa/src`, `servGL/serverglx` or
+  `servGL/hwglx/common` of the same archive or in libc/libm/libdl. Hardware
+  access is via the `glxsym` table and the mapped register block, so a port has
+  to supply that table from the shared platform and put the D5 verifier in
+  front of the command stream; nothing in the original is a kernel boundary.
+- Licences (full audit in `NOTICE.txt`): NVIDIA's royalty-free copyright grant
+  for `riva_*.c`/`riva_hw.h` with a user-documentation notice condition (now in
+  `docs/credits.md`), MIT-style Utah/SGI/Whitwell/Paul grants, one LGPL-2 header
+  (`glxcmds.h`) and Mesa 3.2's XFree86-copyright core with LGPL only in device
+  layers that the recipe does not use. The owner accepts every licence.
+
+Decision: vendor both archives unchanged under `third_party/utah-glx-historical`
+with the exposed nv/common/serverglx members for inspection, record the
+dependency census as a host test (`test_utah_glx_sources`), and classify the
+directory "shipped: no" until the port links. No NV03 source is adapted in this
+step: the existing gpuplat D5 contract and ViRGE/Trident precedents (copied
+capture model, verifier before hardware writes) apply unchanged. The port
+itself, the exact Riva 128 command-stream grammar for the verifier and the
+registry/packaging remain open.

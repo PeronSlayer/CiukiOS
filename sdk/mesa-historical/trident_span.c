@@ -62,7 +62,7 @@ static int make_view(GLcontext *ctx, struct gl_renderbuffer *rb, struct view *v)
     tridentScreenPtr screen = t->tridentScreen;
     driRenderbuffer *drb = (driRenderbuffer *)rb;
     __DRIdrawablePrivate *d = drb->dPriv;
-    if (!s || !screen || !s->pFB || s->fbSize <= 0 || !d ||
+    if (!s || !screen || !s->pFB || s->fbSize <= 4096 || !d ||
         s->private != screen || d->driScreenPriv != s || !d->driverPrivate ||
         !screen->width || !screen->height || screen->width > 4095 ||
         screen->height > 4095 || d->w <= 0 || d->h <= 0 ||
@@ -106,7 +106,9 @@ static int make_view(GLcontext *ctx, struct gl_renderbuffer *rb, struct view *v)
             return -EINVAL;
     uint64_t last = (uint64_t)offset +
         ((uint64_t)(v->y + d->h - 1) * pitch + v->x + d->w) * cpp;
-    if (last > (unsigned)s->fbSize) return -EINVAL;
+    /* Same reserved cursor page as the original DDX and command decoder.
+     * Both span access and swap use this guard before computing a pointer. */
+    if (last > (unsigned)s->fbSize - 4096u) return -EINVAL;
     v->base = (unsigned char *)s->pFB + offset;
     v->pitch = pitch * cpp; v->cpp = cpp;
     v->width = d->w; v->height = d->h;

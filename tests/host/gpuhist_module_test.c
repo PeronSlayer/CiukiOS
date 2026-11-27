@@ -257,7 +257,7 @@ static void cpu_access_test(s3vContextPtr ctx, unsigned scenario, unsigned forma
 {
     /* Real original span/texture functions, ordinary RAM and clip records.
      * On sticky refusal even the drawable/framebuffer are deliberately absent. */
-    _Alignas(16) unsigned char pixels[32 * 32 * 4];
+    _Alignas(16) unsigned char pixels[32 * 32 * 4 + 1024];
     unsigned char snapshot[sizeof(pixels)], before_output[8];
     _Alignas(16) unsigned char output[8];
     memset(pixels, 0xa5, sizeof(pixels));
@@ -281,7 +281,7 @@ static void cpu_access_test(s3vContextPtr ctx, unsigned scenario, unsigned forma
     int saved_offset = ctx->s3vScreen->texOffset;
     int saved_size = ctx->s3vScreen->textureSize;
     ctx->s3vScreen->texOffset = 0;
-    ctx->s3vScreen->textureSize = sizeof(pixels);
+    ctx->s3vScreen->textureSize = sizeof(pixels) - 1024;
     struct mem_block block = {0};
     block.size = 4;
     struct gl_texture_image image = {0};
@@ -386,7 +386,7 @@ static void cpu_access_test(s3vContextPtr ctx, unsigned scenario, unsigned forma
 
 static void texture_extent_test(s3vContextPtr ctx, unsigned scenario, int unallocated)
 {
-    _Alignas(16) unsigned char pixels[256], snapshot[256];
+    _Alignas(16) unsigned char pixels[256 + 1024], snapshot[sizeof(pixels)];
     memset(pixels, 0xa5, sizeof(pixels));
     memcpy(snapshot, pixels, sizeof(pixels));
     __DRIscreenPrivate *screen = ctx->driScreen;
@@ -417,7 +417,7 @@ static void texture_extent_test(s3vContextPtr ctx, unsigned scenario, int unallo
     case 0: break;
     case 1: screen->pFB = NULL; break;
     case 2: screen->fbSize = 0; break;
-    case 3: screen->fbSize = 159; break;
+    case 3: screen->fbSize = 159 + 1024; break;
     case 4: gpu->texOffset = -1; break;
     case 5: gpu->textureSize = 0; break;
     case 6: gpu->textureSize = -1; break;
@@ -458,6 +458,11 @@ static void texture_extent_test(s3vContextPtr ctx, unsigned scenario, int unallo
         second.Width = 4; tex.image[1].offset = 56;
         break; /* Exact heap/block end: [152,160). */
     case 40: gpu->texOffset = 33; block.ofs = 7; break;
+    case 41: screen->fbSize = 160 + 1024; break; /* Exact usable heap end. */
+    case 42: screen->fbSize = 160 + 1023; break; /* Only cursor exclusion rejects. */
+    case 43: screen->fbSize = 1024; break;
+    case 44: screen->fbSize = 1023; break;
+    case 45: screen->fbSize = 1; break;
     default: abort();
     }
     unsigned before_controls = controls, before_sends = sends, before_attempts = attempts;
@@ -465,7 +470,7 @@ static void texture_extent_test(s3vContextPtr ctx, unsigned scenario, int unallo
     memcpy(addresses, tex.TextureBaseAddr, sizeof(addresses));
     s3vUploadTexImages(ctx, &tex);
     assert(attempts == before_attempts);
-    if (!scenario || scenario >= 38) {
+    if (!scenario || (scenario >= 38 && scenario <= 41)) {
         assert(!unallocated && !ctx->transport_error && !ctx->glCtx->ErrorValue);
         assert(!tex.dirty_images && controls == before_controls + 2);
         unsigned first = scenario == 39 ? 96 : 40;
@@ -495,7 +500,7 @@ static void texture_extent_test(s3vContextPtr ctx, unsigned scenario, int unallo
 
 static void span_extent_test(s3vContextPtr ctx, unsigned scenario, unsigned format, int back)
 {
-    _Alignas(16) unsigned char pixels[4096], snapshot[4096], output[8];
+    _Alignas(16) unsigned char pixels[4096 + 1024], snapshot[sizeof(pixels)], output[8];
     memset(pixels, 0xa5, sizeof(pixels));
     memcpy(snapshot, pixels, sizeof(pixels));
     memset(output, 0x5a, sizeof(output));
@@ -521,7 +526,7 @@ static void span_extent_test(s3vContextPtr ctx, unsigned scenario, unsigned form
     case 0: break;
     case 1: screen->pFB = NULL; break;
     case 2: screen->fbSize = 0; break;
-    case 3: screen->fbSize = 32 * 32 * rb.cpp - 1; break;
+    case 3: screen->fbSize = 32 * 32 * rb.cpp + 1024 - 1; break;
     case 4: rb.offset = -1; break;
     case 5: rb.offset = 1; break;
     case 6: rb.offset = INT_MAX; break;
@@ -561,16 +566,28 @@ static void span_extent_test(s3vContextPtr ctx, unsigned scenario, unsigned form
         clips[0] = (drm_clip_rect_t){0, 0, 33, 2};
         break;
     case 36: draw.numClipRects = 0; draw.pClipRects = NULL; break;
+    case 37: screen->fbSize = 1024; break;
+    case 38: screen->fbSize = 1023; break;
+    case 39: screen->fbSize = 1; break;
+    case 40: screen->fbSize = -1; break;
+    case 41: /* Refuse a cursor crossing even with no visible pixels. */
+        screen->fbSize = 32 * 32 * rb.cpp + 1024 - 1;
+        draw.numClipRects = 0; draw.pClipRects = NULL;
+        break;
+    case 42: /* Nonzero base crosses by one byte, not an alignment failure. */
+        rb.offset = 64;
+        screen->fbSize = 64 + 32 * 32 * rb.cpp + 1024 - 1;
+        break;
     default: abort();
     }
     unsigned before_controls = controls, before_sends = sends;
-    if (!scenario || scenario >= 34) {
+    if (!scenario || (scenario >= 34 && scenario <= 36)) {
         /* The three original formulas determine where y=0 lands after flip. */
         unsigned pitch = depth ? draw.w * 2u :
             (back ? ((draw.w + 31u) & ~31u) : (unsigned)screen->fbWidth) * rb.cpp;
         unsigned first = rb.offset + (draw.h - 1u) * pitch;
         if (!depth && !back) first += draw.x * rb.cpp + draw.y * pitch;
-        screen->fbSize = rb.offset + (draw.h - 1u) * pitch + draw.w * rb.cpp;
+        screen->fbSize = rb.offset + (draw.h - 1u) * pitch + draw.w * rb.cpp + 1024;
         if (!depth && !back) screen->fbSize += draw.x * rb.cpp + draw.y * pitch;
         span_call(ctx->glCtx, &rb.Base, 0, depth, output);
         span_call(ctx->glCtx, &rb.Base, 4, depth, output);
@@ -619,7 +636,7 @@ static void span_extent_test(s3vContextPtr ctx, unsigned scenario, unsigned form
 static void allocated_texture_extent_test(s3vContextPtr ctx, int outside_heap)
 {
     unsigned baseline = live;
-    _Alignas(16) unsigned char pixels[256], snapshot[256];
+    _Alignas(16) unsigned char pixels[256 + 1024], snapshot[sizeof(pixels)];
     memset(pixels, 0xa5, sizeof(pixels));
     memcpy(snapshot, pixels, sizeof(pixels));
     __DRIscreenPrivate *screen = ctx->driScreen;
@@ -1473,9 +1490,9 @@ int main(int argc, char **argv)
         }
     }
     puts("Original 16/32-bit colour/depth callbacks and texture upload: RAM values, flush/lock/unlock/sticky failures, untouched refused readbacks PASS");
-    for (unsigned scenario = 0; scenario < 41; ++scenario) {
+    for (unsigned scenario = 0; scenario < 46; ++scenario) {
         for (int unallocated = 0; unallocated < 2; ++unallocated) {
-            if (unallocated && (!scenario || scenario >= 38 ||
+            if (unallocated && (!scenario || (scenario >= 38 && scenario <= 41) ||
                                 (scenario >= 16 && scenario <= 21))) continue;
             dma_next = 0;
             assert(api->CreateContext(&visual, &context, NULL));
@@ -1484,8 +1501,8 @@ int main(int argc, char **argv)
             assert(!context.driverPrivate && live == screen_live);
         }
     }
-    puts("ViRGE all-level texture preflight: 37 resident-block and 31 before-allocation refusals, exact-end/rounded extents, unsafe formats, no partial texel/metadata writes or locks PASS");
-    for (unsigned scenario = 0; scenario < 37; ++scenario) {
+    puts("ViRGE all-level texture preflight: 41 resident-block and 35 before-allocation refusals, exact-end/rounded extents, unsafe formats, no partial texel/metadata writes or locks PASS");
+    for (unsigned scenario = 0; scenario < 43; ++scenario) {
         for (unsigned format = 0; format < 3; ++format) for (int back = 0; back < 2; ++back) {
             dma_next = 0;
             assert(api->CreateContext(&visual, &context, NULL));
@@ -1494,7 +1511,7 @@ int main(int argc, char **argv)
             assert(!context.driverPrivate && live == screen_live);
         }
     }
-    puts("ViRGE span preflight: 1254 independently refused callbacks; front/back/depth extents, clips, origins, padded back pitch, exact mapping ends and empty clips preserve pixels/readbacks PASS");
+    puts("ViRGE span preflight: 1482 independently refused callbacks; front/back/depth extents, clips, origins, padded back pitch, exact usable ends, cursor tails and empty clips preserve pixels/readbacks PASS");
     for (int outside_heap = 0; outside_heap < 2; ++outside_heap) {
         dma_next = 0;
         assert(api->CreateContext(&visual, &context, NULL));

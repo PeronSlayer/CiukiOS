@@ -20,6 +20,13 @@ RECIPE = runpy.run_path(str(ROOT / 'sdk/mesa-historical/build.py'))
 MESA = ROOT / 'third_party/mesa-6.5.3-historical'
 DRM = ROOT / 'third_party/historical-dri1-drm'
 DDX = ROOT / 'third_party/historical-dri1-ddx'
+UTAH = ROOT / 'third_party/utah-glx-historical'
+# External symbols of the five upstream-built nv units (nv/Makefile.in SRCS),
+# measured against the matching Mesa 3.2 / serverglx tree of the same archive.
+UTAH_EXTERNALS = sorted((
+    'GLXCreateImage GLXProcs XSMesa XSMesaDestroyBuffer XSMesaInitVisuals __vislist calloc cos dlerror '
+    'dlsym exp fputs free frexp gl_Viewport gl_create_context gl_destroy_context gl_make_current glxsym '
+    'sprintf sqrt stderr xsmesa_color_to_pixel xsmesa_setup_DD_pointers').split())
 
 
 class HistoricalGPU(unittest.TestCase):
@@ -477,6 +484,81 @@ class HistoricalGPU(unittest.TestCase):
                     self.assertEqual(len(data), entry['size'])
                     self.assertEqual(data, archive.extractfile(entry['path']).read())
         print('Original Mesa archive, complete exposed drivers, DRM Git blobs and snapshots PASS', flush=True)
+
+    def test_utah_glx_sources(self):
+        manifest = json.loads((UTAH / 'UPSTREAM.json').read_text())
+        for line in (UTAH / 'SHA256SUMS').read_text().splitlines():
+            digest, name = line.split('  ', 1)
+            self.assertEqual(hashlib.sha256((UTAH / name).read_bytes()).hexdigest(), digest, name)
+        archives = {a['id']: a for a in manifest['archives']}
+        for entry in archives.values():
+            data = (UTAH / entry['file']).read_bytes()
+            self.assertEqual(len(data), entry['size'])
+            self.assertEqual(hashlib.sha256(data).hexdigest(), entry['sha256'])
+            self.assertEqual(hashlib.md5(data).hexdigest(), entry['md5'])
+        # The Debian source control file is the independent origin of the two Debian MD5 values.
+        dsc = (UTAH / archives['debian-dsc']['file']).read_text()
+        for key, name in (('debian-cvs-20010702', 'debian-cvs-20010702'), ('debian-diff', 'debian-diff')):
+            self.assertIn(archives[key]['md5'] + ' ' + str(archives[key]['size']) + ' ' + archives[key]['file'], dsc)
+        roots = {'debian-cvs-20010702': 'utah-glx-0.0-cvs-20010702/', 'levent-20030220': 'glx-xf4/'}
+        for key, prefix in roots.items():
+            self.assertEqual(archives[key]['root'], prefix)
+            with tarfile.open(UTAH / archives[key]['file']) as archive:
+                exposed = list((UTAH / 'upstream' / key).rglob('*'))
+                self.assertGreater(len(exposed), 40)
+                for path in exposed:
+                    if path.is_file():
+                        name = prefix + path.relative_to(UTAH / 'upstream' / key).as_posix()
+                        self.assertEqual(path.read_bytes(), archive.extractfile(name).read(), name)
+            nv = UTAH / 'upstream' / key / 'servGL/hwglx/nv'
+            for unit in ('riva_ctx.c', 'riva_glx.c', 'riva_tex.c'):
+                text = (nv / unit).read_text(errors='replace')
+                # The NV03 (Riva 128) branches live next to the NV04/NV05 ones in both generations.
+                self.assertIn('NV_ARCH_03', text, key + '/' + unit)
+            # riva_prim.c has separate NV03 entry points instead of branches.
+            prim = (nv / 'riva_prim.c').read_text(errors='replace')
+            for entry in ('RivaTriangle3D03', 'RivaLine3D03', 'RivaPoints3D03'):
+                self.assertIn(entry, prim, key)
+        notice = (UTAH / 'NOTICE.txt').read_text()
+        for header in (UTAH / 'upstream').rglob('riva_*'):
+            if header.suffix in ('.c', '.h') and header.name not in ('riva_symbols.c', 'riva_symbols.h', 'riva_tex.h'):
+                self.assertIn('Copyright 1993-1999 NVIDIA, Corporation.  All rights reserved.',
+                              header.read_text(errors='replace'), str(header))
+        self.assertIn('Copyright 1993-1999 NVIDIA, Corporation. All rights reserved.', notice)
+        parent = ROOT / 'build/host'
+        parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix='utah-glx-', dir=parent) as temp:
+            out = Path(temp)
+            with tarfile.open(UTAH / archives['debian-cvs-20010702']['file']) as archive:
+                archive.extractall(out / 'src', filter='data')
+            tree = out / 'src/utah-glx-0.0-cvs-20010702'
+            (out / 'shim').mkdir()
+            (out / 'shim/mesaglx').symlink_to(tree / 'mesa/src')
+            xs = tree / 'xc-headers/programs/Xserver'
+            xf = xs / 'hw/xfree86'
+            includes = [tree / 'servGL/hwglx', tree / 'servGL/serverglx', tree / 'include', tree / 'mesa/include',
+                        xf / 'vga256/drivers/nv', xf / 'common_hw', xf / 'common', xf / 'os-support',
+                        xf / 'vga256/vga', xf / 'xaa', xf, xs / 'include', tree / 'xc-headers/include/fonts',
+                        tree / 'xc-headers/include', tree / 'servGL/hwglx/common', tree / 'mesa/src', out / 'shim']
+            flags = ['-m32', '-O2', '-fno-pic', '-fno-stack-protector', '-std=gnu89', '-w', '-DMESA_PATCH',
+                     '-DMESA31', '-DGLXEXT', '-D__i386__']
+            for directory in includes:
+                flags += ['-I', str(directory)]
+            makefile = (tree / 'servGL/hwglx/nv/Makefile.in').read_text()
+            units = re.search(r'^SRCS = (.*)$', makefile, re.M).group(1).split()
+            self.assertEqual(units, ['riva_glx.c', 'riva_ctx.c', 'riva_tex.c', 'riva_prim.c', 'riva_symbols.c'])
+            objects = []
+            for unit in units:
+                obj = out / (unit + '.o')
+                subprocess.run(['clang', *flags, '-c', str(tree / 'servGL/hwglx/nv' / unit), '-o', str(obj)],
+                               check=True)
+                objects.append(str(obj))
+            symbols = subprocess.check_output(['nm', *objects], text=True).splitlines()
+            defined = {line.split()[2] for line in symbols if len(line.split()) == 3 and line.split()[1] in 'TDBCRtdbr'}
+            undefined = {line.split()[1] for line in symbols if len(line.split()) == 2 and line.split()[0] == 'U'}
+            self.assertEqual(sorted(undefined - defined), UTAH_EXTERNALS)
+        print('Utah-GLX archives, exposed members, NVIDIA notices, NV_ARCH_03 branches and the five nv units '
+              'compiled i386 against their matching Mesa 3.2 tree with 24 pinned externals PASS', flush=True)
 
     def test_whole_driver_compile_and_primitives(self):
         parent = ROOT / 'build/host'

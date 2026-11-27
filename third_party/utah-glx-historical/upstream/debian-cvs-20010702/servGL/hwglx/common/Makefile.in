@@ -1,0 +1,97 @@
+# Include the basic Makefile definitions
+# --------------------------------------
+include ../../../Make.options
+
+
+
+# Source and Object definitions
+# -----------------------------
+SRCS =  mm.c hwlog.c glx_symbols.c x11_symbols.c hw_misc.c hw_mtrr.c \
+	hw_buffer.c hw_agp.c
+
+GENERATED_HEADERS = 
+
+OBJS = ${SRCS:.c=.o}
+
+# Additional compiler definitions
+# -------------------------------
+INCLUDES = -I../.. -I../../serverglx -I../../../include \
+	-I${MESATOP}/include \
+	-I../../../xc-headers/programs/Xserver/hw/xfree86/common_hw \
+	-I../../../xc-headers/programs/Xserver/hw/xfree86/common \
+	-I../../../xc-headers/programs/Xserver/hw/xfree86/vga256/vga \
+	-I../../../xc-headers/programs/Xserver/hw/xfree86/os-support \
+	-I../../../xc-headers/programs/Xserver/hw/xfree86 \
+	-I../../../xc-headers/programs/Xserver/include \
+	-I../../../xc-headers/include/fonts \
+	-I../../../xc-headers/include \
+	-I../../../xc-headers/lib \
+	-I${MESATOP}/src
+
+ifeq "${USE_LOCAL_LINUX_AGPGART}" "yes"
+  INCLUDES += -I../../../agpgart
+endif
+
+
+ALL_CFLAGS = ${CFLAGS} ${X_DEFINES} ${MESACFLAGS} -DMESA_PATCH \
+	${GLX_CFLAGS} ${INCLUDES} ${X_CFLAGS} ${XSERVER_FLAGS}
+
+# Default build rules
+# -------------------
+.SUFFIXES :
+.SUFFIXES : .c .o .i
+
+.c.o:
+ifeq "${USE_DYNAMIC_MODULE}" "yes"
+	${RM} $@
+	${CC} ${ALL_CFLAGS} ${SHARED_CFLAGS} -c $*.c
+else
+	${RM} $@ unshared/$@
+	${CC} ${ALL_CFLAGS} -c $*.c -o unshared/$@
+endif
+
+.c.i :
+	${RM} $@
+	${CC} ${ALL_CFLAGS} -E $*.c > $@
+
+# Main Targets
+# ------------
+
+ifeq "${USE_DYNAMIC_MODULE}" "yes"
+all : ${GENERATED_HEADERS} ${OBJS}
+else
+all : unshared-subdir libCommonGlx.a
+endif
+
+clean :
+	-@if [ -d unshared ]; then \
+	set -x; ${RM} -r unshared; else exit 0; fi
+	${RM} *.CKP *.ln *.BAK *.bak *.o core errs ,* *~ *.a .emacs_* tags TAGS make.log MakeOut  "#"*
+	${RM} ${GENERATED_HEADERS}
+
+real-clean : clean
+	${RM} libCommonGlx.a
+	${RM} .deps*
+
+depend : ${GENERATED_HEADERS}
+	${DEPEND} -f .deps -- ${ALL_CFLAGS} -- ${SRCS}
+
+tags :
+	${TAGS} -w *.[ch]
+	${TAGS} -xw *.[ch] > TAGS
+
+install :
+
+# Other targets
+# -------------
+
+unshared-subdir :
+	@if [ ! -d ./unshared ]; then set -x; ${MKDIR} ./unshared; fi
+
+libCommonGlx.a: ${GENERATED_HEADERS} ${OBJS}
+	${RM} $@
+	( cd unshared && ${AR} ../$@ ${OBJS} ) || exit 1
+
+# Include the dependencies here
+# -----------------------------
+include .deps

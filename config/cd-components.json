@@ -39,6 +39,7 @@
       "third_party/DOSNavigator/, third_party/ctmouse/, third_party/jemm/, third_party/audio/ (except gsm/), third_party/doomgeneric/, third_party/wolf4sdl/, third_party/freedos/": "0.8-line or optional inputs not shipped in the F0 payload; the FreeDOS reference ships its own pinned packages below, the unified DOS sources are UNIDOS.TXZ",
       "third_party/mesa-21.3.9/, third_party/python-mako/, third_party/nsis/": "host-only Gallium oracle and host installer fixtures; no image payload links them (config/release-sources.json)",
       "third_party/firmware/, third_party/linux-firmware/, third_party/dosfsck/": "firmware data with its notices; dosfsck ships in UNIDOS.TXZ",
+      "third_party/utah-glx-historical/": "Riva 128 (NV03) GLX source acquired for the port and built only by host tests; no shipped binary links it (config/release-sources.json)",
       "third_party/xf86-video-intel-2.21.15/": "host research and unadmitted DDX candidates; no shipped binary (config/release-sources.json)",
       "tests/, docs/ (except docs/licenses/), dev_diary/, legacy/": "not needed to rebuild the shipped binaries"
     }

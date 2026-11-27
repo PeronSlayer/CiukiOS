@@ -1,0 +1,15 @@
+The reason this xc-headers tree exists, is so that the utah-glx module
+can be built without having to download and extract the entire
+xfree4.1.0 tree
+
+In theory, you could replace the xc-headers directory with a link to the top
+of the xfree tree (the 'xc' directory) and utah-glx would build exactly the
+same.
+
+This means that we want to maintain all files under this directory as exact
+copies of what is in the xfree4.1.0 distribution.
+
+The downside to this technique, is that we are bound explicitly to this
+one release of xfree, until such time as we decide to re-standardize on
+another release. But the idea is that xfree4.x modules should be forward
+compatible with other xfree4.x releases anyway. So this should not be an issue.

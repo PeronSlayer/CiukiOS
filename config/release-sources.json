@@ -122,6 +122,7 @@
                    "notices": ["third_party/mesa-6.2.1/NOTICE.txt", "third_party/mesa-6.2.1/docs/COPYING"]},
     "mesa-7.11.2": {"licence": "MIT (Mesa 7.11.2; bison output GPL-3.0 with exception)", "shipped": "binary", "in": ["opengl32.dll", "desktop OpenGL drivers"], "source": "CIUKIOS.TXZ",
                     "notices": ["third_party/mesa-7.11.2/NOTICE.txt", "third_party/mesa-7.11.2/docs/COPYING.GPL-3"]},
+    "utah-glx-historical": {"licence": "NVIDIA, Corporation royalty-free copyright grant (riva_*.c, riva_hw.h); MIT-style Utah GLX, SGI, Keith Whitwell and Brian Paul grants; one LGPL-2 header; Mesa 3.2 core XFree86 copyright (NOTICE.txt)", "shipped": "no", "reason": "Round 13 acquisition and notice audit of the Riva 128 (NV03) GLX driver with its matching Mesa 3.2/serverglx tree; only host tests build it (five nv units, i386). The port onto the shared platform is not started, so no image or CKM links it."},
     "minimp3": {"licence": "CC0-1.0", "shipped": "binary", "in": ["Music", "Win32 ActiveMovie"], "source": "CIUKIOS.TXZ",
                 "notices": ["third_party/minimp3/LICENSE"]},
     "nsis": {"licence": "zlib/libpng", "shipped": "no", "reason": "host installer fixtures (scripts/win32/installer_fixture.py); not a guest payload"},

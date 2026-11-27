@@ -82,6 +82,7 @@ Status: **image** is installed in the image, **build only** is used to build or 
 | Historical Trident DRM | 774076fdf655 | MIT-style | `third_party/historical-dri1-drm/trident/NOTICE.txt` | source only |
 | Historical S3 ViRGE DDX | a59290521463 | MIT; author-only 3D | `third_party/historical-dri1-ddx/s3v/NOTICE.txt` | image |
 | Historical Trident DDX | 531140293054 | MIT-style | `third_party/historical-dri1-ddx/trident/NOTICE.txt` | image |
+| Utah-GLX Riva 128 GLX driver | cvs-20010702 | NVIDIA grant; MIT/XFree86 | `third_party/utah-glx-historical/NOTICE.txt` | source only |
 | libtxc_dxtn S3TC/DXTn library | 1.0 (Mesa 21.3.9 copy) | MIT | `third_party/libtxc_dxtn/texcompress_s3tc_tmp.h` | image |
 | 3dfx Glide 3 library (glide3x h5) | sezero 2f226f0f | 3dfx Glide Source Code GPL | `third_party/glide3x/NOTICE.txt` | image |
 | 3dfx Glide 2 and 3 (Voodoo, Voodoo2) | sezero 2f226f0f | 3dfx Glide Source Code GPL | `third_party/glide3x/NOTICE.txt` | image |
@@ -109,6 +110,9 @@ Status: **image** is installed in the image, **build only** is used to build or 
 | Historical S3 ViRGE DRI DDX | a5929052 | Per-file; author-only S3V | `third_party/historical-dri1-ddx/s3v/NOTICE.txt` | image |
 | Trident DRM original branch | 774076fd | Permissive / per-file grants | `third_party/historical-dri1-drm/trident/NOTICE.txt` | source only |
 | S3 ViRGE DRM original branch | b41983ca | Per-file; author-only S3V | `third_party/historical-dri1-drm/s3v/NOTICE.txt` | image |
+
+Utah-GLX Riva 128 driver notice (required by its NVIDIA grant): Copyright 1993-1999 NVIDIA,
+Corporation. All rights reserved.
 
 ACPICA's audited sources are retained under `third_party/acpica/`; the serial
 mouse adaptation's exact upstream file and authors are in its notice above.

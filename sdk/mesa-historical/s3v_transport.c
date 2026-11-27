@@ -29,11 +29,13 @@ int gpuhist_s3v_texture_check(s3vContextPtr ctx, s3vTextureObjectPtr t)
     if (ctx->transport_error) return ctx->transport_error;
     __DRIscreenPrivate *screen = ctx->driScreen;
     s3vScreenPtr gpu = ctx->s3vScreen;
-    if (!screen || !gpu || !t || !screen->pFB || screen->fbSize <= 0 ||
+    if (!screen || !gpu || !t || !screen->pFB || screen->fbSize <= 1024 ||
         ((uintptr_t)screen->pFB & 3u) ||
         (uintptr_t)screen->pFB > UINTPTR_MAX - (unsigned)screen->fbSize ||
         gpu->texOffset < 0 || gpu->textureSize <= 0 ||
-        (uint64_t)gpu->texOffset + (unsigned)gpu->textureSize > (unsigned)screen->fbSize ||
+        /* The original DDX keeps the final 1 KiB for the hardware cursor.
+         * A CPU mapping or a small dirty level cannot release that storage. */
+        (uint64_t)gpu->texOffset + (unsigned)gpu->textureSize > (unsigned)screen->fbSize - 1024u ||
         t->totalSize <= 0 || t->totalSize > gpu->textureSize ||
         t->texelBytes != 2 || t->firstLevel < 0 ||
         t->lastLevel < t->firstLevel || t->lastLevel >= S3V_TEX_MAXLEVELS)
@@ -96,7 +98,7 @@ int gpuhist_s3v_span_begin(s3vContextPtr ctx, struct gl_renderbuffer *rb)
     __DRIscreenPrivate *screen = ctx->driScreen;
     __DRIdrawablePrivate *draw = ctx->driDrawable;
     driRenderbuffer *buffer = (driRenderbuffer *)rb;
-    if (!screen || !draw || !buffer || !screen->pFB || screen->fbSize <= 0 ||
+    if (!screen || !draw || !buffer || !screen->pFB || screen->fbSize <= 1024 ||
         screen->fbWidth <= 0 || screen->fbHeight <= 0 ||
         (uintptr_t)screen->pFB > UINTPTR_MAX - (unsigned)screen->fbSize ||
         draw->x < 0 || draw->y < 0 || draw->w <= 0 || draw->h <= 0 ||
@@ -126,7 +128,7 @@ int gpuhist_s3v_span_begin(s3vContextPtr ctx, struct gl_renderbuffer *rb)
         }
     } else return fail(ctx, -EINVAL);
     if (pitch > INT_MAX || start + ((unsigned)draw->h - 1u) * pitch + row >
-        (unsigned)screen->fbSize)
+        (unsigned)screen->fbSize - 1024u)
         return fail(ctx, -EINVAL);
     /* Templates turn absolute clips into drawable-local coordinates. Reject
      * an overbroad clip before it can admit an out-of-surface read/write. The

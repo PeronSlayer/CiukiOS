@@ -1,0 +1,52 @@
+Utah-GLX historical sources (NVIDIA Riva 128 / NV03 GLX driver)
+
+Acquired 2026-11-27 from the Debian archive and from the project's SourceForge
+file area; hashes, URLs and roles are in UPSTREAM.json and SHA256SUMS. The
+archives are unmodified. upstream/<id>/ exposes selected members byte for byte
+(test: tests/host/test_gpuhist.py, test_utah_glx_sources).
+
+Notice audit of the exposed files (headers read 2026-11-27; the owner accepts
+every licence, 2026-11-26, so this is a record and not a gate):
+
+1. NVIDIA, Corporation grant. servGL/hwglx/nv/riva_{ctx,glx,prim,tex,vb}.c,
+   riva_glx.h and riva_hw.h (xc-headers vga256/drivers/nv in the Debian tree;
+   drivers/nv in the levent tree) carry "Copyright 1993-1999 NVIDIA,
+   Corporation. All rights reserved." with a nonexclusive, royalty-free
+   copyright licence to use the code in individual and commercial software.
+   Condition: any use must include, in the user documentation and the internal
+   comments of the code, the notice
+       Copyright 1993-1999 NVIDIA, Corporation. All rights reserved.
+   The comments stay intact in the vendored files; docs/credits.md and the
+   About credits carry the notice for users. "AS IS" warranty disclaimer and a
+   U.S. Government commercial-item clause follow in the files. The grant is a
+   copyright licence only; it is not an NVIDIA hardware-documentation licence.
+2. The Utah GLX project licence (LICENSE, MIT-style; Copyright (C) 1999-2000
+   The Utah GLX project; names Wittawat Yamwong in the warranty clause) covers
+   files without their own attribution and the collection.
+3. MIT-style per-file grants in servGL/hwglx/common and servGL/serverglx:
+   Terence Ripperda (SGI), Steven G. Parker (University of Utah), Andreas
+   Ehliar, Keith Whitwell (mm.c, mm.h), The Utah-GLX Project (hw_misc.c), Brian
+   Paul (xsmesa*.c/h, xsmdither.h), and a Wittawat Yamwong based notice in
+   hwlog.c/h. hw_agp.c, hw_buffer.c/h, hw_mtrr.c/h, glx_symbols.c/h,
+   x11_symbols.c/h, hw_misc.h, hwtypes.h, riva_symbols.c/h have no header
+   notice and fall under item 2. mmx.h is a GCC MMX interface header (its
+   change log credits R. Fisher) without a grant text; no NV03 unit includes it.
+4. servGL/serverglx/glxcmds.h states the GNU Library General Public License
+   (LGPL-2) in its header; it is a header of the server GLX layer, not of the
+   NV driver, and stays under that notice.
+5. Mesa 3.2 core inside the Debian archive (mesa/): mesa/docs/COPYRIGHT says the
+   core library uses the XFree86 copyright from Mesa 3.1 on; only parts so
+   marked (for example mesa/src/SVGA, S3, MGL, Windows device layers and some
+   Makefiles) are LGPL-2 (mesa/docs/COPYING). None of those parts are part of
+   the server build recipe. mesa/docs/COPYRIGHT and COPYING are exposed.
+6. xc-headers are exact copies of XFree86 headers (README.utah-glx in the levent
+   tree); their MIT/X11-style notices remain in the archive members.
+7. The levent tree adds riva_tex.h and README.nv (no notices) and nv_type.h
+   (no header notice).
+
+Not examined as part of the port set: libGL, libGLU, libglut, Mesa demos, docs
+and the Debian packaging; they are retained only inside the archives.
+The Debian diff changes only packaging, build files and mesa/include/GL/gl.h.
+
+These are unfinished historical drivers, not a hardware support or OpenGL
+conformance declaration. See docs/design/gpu-historical-ports.md.

@@ -95,7 +95,7 @@ static void trident_span_faults(tridentContextPtr t, struct trident_cpu_model *o
     struct gl_framebuffer *fb = draw->driverPrivate;
     struct gl_renderbuffer *rb = fb->Attachment[BUFFER_BACK_LEFT].Renderbuffer;
     driRenderbuffer *drb = (void *)rb;
-    unsigned char before[24576];
+    unsigned char before[28672];
     assert(bytes == sizeof(before));
     /* Pixel-pitch units, independent back origin, Y inversion, clip holes,
      * zeroed obscured readback and the exact last byte of a mapped view. */
@@ -106,7 +106,7 @@ static void trident_span_faults(tridentContextPtr t, struct trident_cpu_model *o
     draw->w = draw->h = 16; draw->backX = 4; draw->backY = 6;
     draw->pBackClipRects = &region;
     rb->Width = rb->Height = 16;
-    screen->fbSize = drb->offset + ((6 + 16 - 1) * drb->pitch + 4 + 16) * drb->cpp;
+    screen->fbSize = drb->offset + ((6 + 16 - 1) * drb->pitch + 4 + 16) * drb->cpp + 4096;
     const GLubyte colour[4] = {255, 127, 31, 255};
     rb->PutMonoRow(ctx, rb, 16, 0, 10, colour, NULL);
     GLubyte readback[16][4]; memset(readback, 0xa5, sizeof(readback));
@@ -147,7 +147,7 @@ static void trident_span_faults(tridentContextPtr t, struct trident_cpu_model *o
         case 14: drb->flippedPitch++; break;
         case 15: screen->pFB = (void *)(UINTPTR_MAX - 15); break;
         case 16: screen->pFB = memory + 1; break;
-        case 17: screen->fbSize = drb->offset + 31 * drb->pitch * drb->cpp + 32 * drb->cpp - 1; break;
+        case 17: screen->fbSize = drb->offset + 31 * drb->pitch * drb->cpp + 32 * drb->cpp + 4096 - 1; break;
         case 18: owner->error = -ETIMEDOUT; break;
         case 19: t->gpuhist_cpu.begin = NULL; break;
         case 20: t->gpuhist_cpu.end = NULL; break;
@@ -177,6 +177,71 @@ static void trident_span_faults(tridentContextPtr t, struct trident_cpu_model *o
     t->gpuhist_cpu.error = 0;
     puts("Trident spans: 175 malformed/lease-failure cases, seven callback shapes, unchanged pixels/readbacks, sticky refusal PASS");
 }
+static void trident_cursor_tests(tridentContextPtr t, struct trident_cpu_model *owner,
+                                  unsigned char *memory, unsigned bytes,
+                                  const struct __DriverAPIRec *api)
+{
+    GLcontext *ctx = t->glCtx;
+    __DRIscreenPrivate *screen = t->driScreen;
+    __DRIdrawablePrivate *draw = t->driDrawable;
+    struct gl_framebuffer *fb = draw->driverPrivate;
+    const unsigned attachments[] = {BUFFER_FRONT_LEFT, BUFFER_BACK_LEFT, BUFFER_DEPTH};
+    unsigned char before[28672];
+    assert(bytes == sizeof(before));
+    int saved_bytes = screen->fbSize;
+    for (unsigned a = 0; a < 3; ++a) {
+        driRenderbuffer *rb = (void *)fb->Attachment[attachments[a]].Renderbuffer;
+        assert(rb);
+        unsigned x = a == 1 ? draw->backX : draw->x;
+        unsigned y = a == 1 ? draw->backY : draw->y;
+        unsigned last = rb->offset + ((y + draw->h - 1) * rb->pitch + x + draw->w) * rb->cpp;
+        assert(last + 4096 <= bytes);
+        for (unsigned op = 0; op < 7; ++op) {
+            if (a == 2 && op == 1) continue; /* Depth has no RGB-only callback. */
+            for (unsigned fault = 0; fault < 7; ++fault) {
+                const int sizes[] = {(int)last + 4096, (int)last + 4095,
+                                     4096, 4095, 1, 0, -1};
+                screen->fbSize = sizes[fault];
+                GLubyte output[8], untouched[8];
+                memset(output, 0xc3, sizeof(output)); memcpy(untouched, output, sizeof(output));
+                memcpy(before, memory, bytes);
+                unsigned begins = owner->begins, ends = owner->ends;
+                trident_span_invoke(ctx, &rb->Base, op, output);
+                assert(owner->begins == begins + 1 && owner->ends == ends + 1 && !owner->held);
+                if (!fault) {
+                    assert(!t->gpuhist_cpu.error && glGetError() == GL_NO_ERROR);
+                    assert(!memcmp(memory + last, before + last, bytes - last));
+                } else {
+                    assert(t->gpuhist_cpu.error == -EINVAL && glGetError() == GL_INVALID_OPERATION);
+                    assert(!memcmp(memory, before, bytes) && !memcmp(output, untouched, sizeof(output)));
+                    trident_span_invoke(ctx, &rb->Base, op, output);
+                    assert(glGetError() == GL_INVALID_OPERATION && owner->begins == begins + 1);
+                    t->gpuhist_cpu.error = 0;
+                }
+            }
+        }
+    }
+    /* A bad back view must refuse the whole swap before a front-row copy.
+     * Empty clip lists still cannot grant access to reserved storage. */
+    driRenderbuffer *back = (void *)fb->Attachment[BUFFER_BACK_LEFT].Renderbuffer;
+    unsigned last = back->offset + ((draw->backY + draw->h - 1) * back->pitch +
+                                   draw->backX + draw->w) * back->cpp;
+    int clips = draw->numBackClipRects;
+    for (unsigned hidden = 0; hidden < 2; ++hidden) {
+        screen->fbSize = last + 4095;
+        if (hidden) draw->numBackClipRects = 0;
+        memcpy(before, memory, bytes);
+        unsigned begins = owner->begins, ends = owner->ends;
+        api->SwapBuffers(draw);
+        assert(t->gpuhist_cpu.error == -EINVAL && glGetError() == GL_INVALID_OPERATION);
+        assert(owner->begins == begins + 1 && owner->ends == ends + 1 && !owner->held);
+        assert(!memcmp(memory, before, bytes));
+        t->gpuhist_cpu.error = 0;
+    }
+    draw->numBackClipRects = clips;
+    screen->fbSize = saved_bytes;
+    puts("Trident cursor tails: front/back/Z16/Z24 callbacks, exact usable ends, one-byte crossings, tiny mappings and swap refusal preserve pixels/readbacks and release leases PASS");
+}
 static void trident_fallback_tests(const struct __DriverAPIRec *api,
                                    __DRIscreenPrivate *screen, const __GLcontextModes *input)
 {
@@ -196,7 +261,7 @@ static void trident_fallback_tests(const struct __DriverAPIRec *api,
         s->cpp = cpp; s->frontPitch = s->backPitch = s->depthPitch = 48;
         s->frontOffset = 128; s->backOffset = 8192; s->depthOffset = 16384;
         record->deviceID = 0x8500;
-        uint32_t memory[6144]; memset(memory, 0x5a, sizeof(memory));
+        uint32_t memory[7168]; memset(memory, 0x5a, sizeof(memory));
         screen->pFB = (void *)memory; screen->fbSize = sizeof(memory);
         struct gpuhist_pair pairs[46];
         struct gpuhist_trident_capture sink = {pairs, 0, 46, 0};
@@ -312,6 +377,7 @@ static void trident_fallback_tests(const struct __DriverAPIRec *api,
             t->gpuhist_cpu.error = 0;
         }
         trident_span_faults(t, &owner, (void *)memory, sizeof(memory));
+        trident_cursor_tests(t, &owner, (void *)memory, sizeof(memory), api);
         assert(api->MakeCurrent(NULL, NULL, NULL));
         api->DestroyBuffer(&draw); api->DestroyContext(&context);
         assert(live == baseline);
