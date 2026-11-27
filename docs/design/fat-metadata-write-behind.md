@@ -405,3 +405,19 @@ MS1/MS3/MS4/MS7/MS8/MS9. Role ages remain the accepted existing CiukiOS policy;
 modern NT cache-manager timing and NTVDM are not used as Windows 98 evidence.
 Exact host commands, before/after Wise measurements, outcomes and sandbox-only
 lead reruns are recorded in `build/codex/vcache-report.md`.
+
+## Drained record for observers of a power cut (fx-quiesce)
+
+Amendment of 2026-11-27, [fx-quiesce](../directives/fx-quiesce.md); record and
+evidence in [fx-quiesce](../validation/fx-quiesce.md). Ordinary completion keeps
+the contract above: nothing becomes synchronous. The storage writer adds one
+observable fact: `[storage] writeback drained seq= state=idle|stopped errors=
+accepted= tick_ms=`, published on the serial wire only, under the cache lock,
+when no device holds write-behind debt (dirty data or metadata, phase images,
+a checkpoint captured or owed, an ordered tail). It follows the writer seeing
+the debt reach zero or any other serial line, at most once a second (the
+desktop age); Shut Down adds a final `state=stopped` record once every volume
+is committed and detached. The QEMU runner waits for it before the hard quit
+of a case whose verdict reads the disk, as a user waits for the lazy writer
+(RK10b) or shuts down before switching off; a case that powers off is
+unchanged and a deliberate power cut is never quiesced.

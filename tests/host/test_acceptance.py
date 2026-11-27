@@ -32,7 +32,7 @@ import win32_inventory  # noqa: E402
 import qmp as qmp_client  # noqa: E402
 from evidence import EvidenceNotRun  # noqa: E402
 from test_normal_boot import frame as desktop_frame  # noqa: E402
-from test_runner import FakeHost  # noqa: E402
+from test_runner import FakeHost, DRAINED  # noqa: E402
 
 D = '[user 7] [desktop]'
 SCRATCH = ROOT / 'build/host/acceptance'
@@ -4533,12 +4533,12 @@ class RunnerIntegrationTests(unittest.TestCase):
                 'links': [{'path': 'C:\\WINDOWS\\Start Menu\\Programs\\Q\\quake3.lnk', 'target': '<foreign>'}],
                 'menu_links': ['C:\\WINDOWS\\Start Menu\\Programs\\Q\\quake3.lnk']}
         with patch.object(runner.win32_inventory, 'overlay_delta', return_value=good) as delta:
-            result, _ = self.run_case(c, records=['L:CPU signature=1'])
+            result, _ = self.run_case(c, records=['L:CPU signature=1', DRAINED])
         self.assertEqual(result['outcome'], 'pass', result['reason'])
         self.assertEqual(delta.call_count, 1)
         self.assertEqual(result['acceptance']['disk']['status'], 'pass')
         with patch.object(runner.win32_inventory, 'overlay_delta', return_value={**good, 'menu_links': []}):
-            result, _ = self.run_case(c, records=['L:CPU signature=1'])
+            result, _ = self.run_case(c, records=['L:CPU signature=1', DRAINED])
         self.assertEqual((result['outcome'], result['reason']), ('fail', 'acceptance checks failed: disk'))
 
     def test_large_installer_diagnostics_keep_complete_lines_and_a_bound(self):
@@ -4564,14 +4564,62 @@ class RunnerIntegrationTests(unittest.TestCase):
         clean = {'added': [], 'changed': [], 'links': [], 'menu_links': [],
                  'probe': {'absent': [{'pattern': spec['absent'][0], 'count': 0, 'present': []}]}}
         with patch.object(runner.win32_inventory, 'overlay_delta', return_value=clean) as delta:
-            result, _ = self.run_case(c, records=['L:CPU signature=1'])
+            result, _ = self.run_case(c, records=['L:CPU signature=1', DRAINED])
         self.assertEqual(result['outcome'], 'pass', result['reason'])
         self.assertEqual(delta.call_args.args[4], {'absent': spec['absent']})
         self.assertEqual(result['acceptance']['disk']['absence']['absent'][0]['count'], 0)
         left = {**clean, 'probe': {'absent': [{'pattern': spec['absent'][0], 'count': 1, 'present': [r'C:\Program Files\Gone']}]}}
         with patch.object(runner.win32_inventory, 'overlay_delta', return_value=left):
-            result, _ = self.run_case(c, records=['L:CPU signature=1'])
+            result, _ = self.run_case(c, records=['L:CPU signature=1', DRAINED])
         self.assertEqual((result['outcome'], result['reason']), ('fail', 'acceptance checks failed: disk'))
+
+    def test_quiesce_disk_check_follows_the_drained_record(self):
+        # fx-quiesce, acc-t23 B6 2bcc4822 beta-download-cancel: the last step
+        # matched the cancel record; QMP quit followed at once and the overlay
+        # still held the staging file NetSurf had unlinked into the cache.
+        spec = {'menu_links': False, 'absent': [r'^C:\\Documents\\\.netsurf-']}
+        c = case(id='cancel', timeout=60, disk=spec,
+                 steps=[{'name': 'cancel-progress', 'wait': r'^(?:\[console\] )?\[netsurf\] download event=cancel phase=progress$'}])
+        clean = {'added': [], 'changed': [], 'links': [], 'menu_links': [],
+                 'probe': {'absent': [{'pattern': spec['absent'][0], 'count': 0, 'present': []}]}}
+        seen = []
+        def delta(host, image, overlay, directory, probe):
+            seen.append((directory / 'fake-stopped').exists())
+            lines = (directory / 'serial.log').read_text().splitlines()
+            seen.append(lines.index(DRAINED) > lines.index('[console] [netsurf] download event=cancel phase=progress'))
+            return clean
+        with patch.object(runner.win32_inventory, 'overlay_delta', side_effect=delta):
+            result, directory = self.run_case(c, records=['[console] [netsurf] download event=cancel phase=progress'],
+                                              delayed_records=['[console] [netsurf] input target=chrome widget=dialog type=1 code=339 value=0 last=0',
+                                                               DRAINED], delay=.5)
+        self.assertEqual(result['outcome'], 'pass', result['reason'])
+        self.assertEqual(seen, [True, True])
+        q = result['quiesce']
+        self.assertEqual((q['status'], q['consumers']), ('drained', ['disk']))
+        self.assertEqual(q['record_line'], 3)
+        # No record: the case fails closed and its disk verdict is still recorded.
+        with patch.object(runner.win32_inventory, 'overlay_delta', return_value=clean), \
+             patch.object(runner.quiesce, 'QUIESCE_SECONDS', 1.0):
+            result, directory = self.run_case(c, records=['[console] [netsurf] download event=cancel phase=progress'])
+        self.assertEqual(result['outcome'], 'fail')
+        self.assertIn('write-behind not drained', result['reason'])
+        self.assertEqual(result['acceptance']['steps'][0]['status'], 'pass')
+        self.assertEqual(result['quiesce']['status'], 'timeout')
+        self.assertTrue((directory / 'screen-fail.ppm').is_file())
+
+    def test_quiesce_shut_down_cases_are_unchanged(self):
+        # The guest's own Shut Down drained storage; QEMU is stopped (-no-shutdown).
+        spec = {'menu_links': False, 'absent': [r'^C:\\Program Files\\Gone(?:\\|$)']}
+        off = {'qmp_event': {'event': 'SHUTDOWN', 'data': {'guest': True, 'reason': 'guest-shutdown'}}}
+        c = case(id='off', timeout=60, disk=spec,
+                 steps=[{'name': 'go', 'wait': '^L:CPU signature=', 'arm': 'shutdown', 'actions': [{'keys': 's'}]},
+                        {'name': 'off', 'wait_event': 'SHUTDOWN', 'timeout': 20}])
+        clean = {'added': [], 'changed': [], 'links': [], 'menu_links': [],
+                 'probe': {'absent': [{'pattern': spec['absent'][0], 'count': 0, 'present': []}]}}
+        with patch.object(runner.win32_inventory, 'overlay_delta', return_value=clean):
+            result, _ = self.run_case(c, records=['L:CPU signature=1'], on_key={'s': ['[power] power off requested by pid 3', off]})
+        self.assertEqual(result['outcome'], 'pass', result['reason'])
+        self.assertEqual(result['quiesce'], {'status': 'guest_shutdown', 'consumers': ['disk']})
 
     def test_selftest_offline_evidence_through_runner(self):
         from contextlib import contextmanager
@@ -4581,7 +4629,7 @@ class RunnerIntegrationTests(unittest.TestCase):
         c = SelftestAcceptanceTests.definition()
         c['timeout'] = 30  # scripted host boundary; never wait the TCG ceiling
         records = ['L:CPU signature=00000673', 'SELECT_READY']
-        after_t = ['L:SELFTEST=1', *boot_lines()[:2], *serial.decode('ascii').splitlines()]
+        after_t = ['L:SELFTEST=1', *boot_lines()[:2], *serial.decode('ascii').splitlines(), DRAINED]
         exports = []
         @contextmanager
         def exported(host, overlay, directory, offset, size):

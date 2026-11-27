@@ -1342,6 +1342,20 @@ clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
     "$root/tests/host/fs/test_storage_power_flush.c" \
     -o "$out/fs/test_storage_power_flush"
 "$out/fs/test_storage_power_flush"
+# fx-quiesce: the storage writer's "[storage] writeback drained" record on the
+# same sparse model, checked at publication against the media behind the cache.
+clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
+    -ffunction-sections -fdata-sections -Wl,--gc-sections \
+    -DFS_HOST -D_POSIX_C_SOURCE=200809L -pthread \
+    -I "$root/src/kernel/include" -I "$root/src/kernel/fs" \
+    "$root/src/kernel/fs/fs_port.c" "$root/src/kernel/fs/blkreq.c" "$root/src/kernel/fs/cache.c" \
+    "$root/src/kernel/fs/partition.c" "$root/src/kernel/fs/path.c" "$root/src/kernel/fs/fat.c" \
+    "$root/src/kernel/fs/vfs.c" "$root/src/kernel/fs/fs_ro.c" "$root/src/kernel/fs/iso9660.c" \
+    "$root/src/kernel/fs/ntfs_fs.c" "$root/src/kernel/fs/ntfs_ro.c" "$root/src/kernel/fs/mount.c" \
+    "$root/src/kernel/drivers/blkpart.c" "$root/src/kernel/lib/fmt.c" \
+    "$root/tests/host/fs/test_writeback_drained.c" \
+    -o "$out/fs/test_writeback_drained"
+"$out/fs/test_writeback_drained"
 # fx-ota: the update agent over interrupted media (staging, apply, rollback).
 # fx-reboot-busy: the reboot's end stage (proc/power_end.c) over the production
 # storage, namespace, credentials and update staging (a remote shell's reboot).
