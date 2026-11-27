@@ -53,6 +53,7 @@
 #include "ciuki_radeon_kms.h"
 #include "linuxdrm.h"
 #include "owner.h"
+#include "ddx_transport.h"
 #include "radeon_kms_harness.h"
 #include "radeon_kms_r300_model.h"
 #include "radeon_kms_backend_glue.h"
@@ -952,6 +953,7 @@ static void test_gem(const struct board *b)
     int major, minor, patch, pinned;
     char name[16];
     CHECK(load(b->device, b->bus, b->atom) == 0);
+    CHECK(radeon_kms_ddx_open(1001, 17) == -13); /* no native DDX on the UMS subheap */
     CHECK(radeon_kms_open(CLIENT_A, &f) == 0 && f);
     CHECK(rk_version(f, &major, &minor, &patch, name, sizeof(name)) == 0 && major == 2 && minor == 50 && !strcmp(name, "radeon"));
     CHECK(rk_info(f, INFO_DEVICE_ID, &v) == 0 && v == b->device);
@@ -3236,6 +3238,23 @@ static void test_display_provider(void)
         if (result) continue;
         CHECK(rk_display_counts(&crtcs, &encoders, &connectors) == 0);
         CHECK(crtcs == 2);
+        if (!i) {
+            capture_alloc_bytes = true;
+            CHECK(!rk_pid_probe_alloc());
+            capture_alloc_bytes = false;
+            fail_alloc_bytes = captured_alloc_bytes;
+            fail_alloc_match = 1;
+            fail_alloc_seen = 0;
+            CHECK(radeon_kms_ddx_open(424242, 17) == -12);
+            fail_alloc_bytes = 0;
+            CHECK(fail_alloc_seen == 1);
+        }
+        int transport = rk_ddx_transport();
+        if (transport) fprintf(stderr, "native DDX transport failed at harness line %d\n", transport);
+        CHECK(!transport);
+        int native = rk_ddx_libdrm();
+        if (native) fprintf(stderr, "native libdrm failed at fixture line %d\n", native);
+        CHECK(!native);
         /* The synthetic ATOM ROM has no connector table. COMBIOS uses
          * upstream's generic connector table; no fabricated EDID/outputs. */
         if (!board->atom) CHECK(encoders && connectors);
@@ -3244,6 +3263,7 @@ static void test_display_provider(void)
         CHECK(rk_display_resources(primary, &a, &b, &c) == 0);
         CHECK(a == crtcs && b == encoders && c == connectors);
         CHECK(rk_display_resources(render, &a, &b, &c) == -13);
+        CHECK(rk_gem_flink(render, 1) == -13); /* render-node names remain forbidden */
         struct radeon_kms_file *other = NULL;
         CHECK(radeon_kms_open_primary(CLIENT_B, &other) == 0);
         CHECK(rk_display_disable(other) == -13);

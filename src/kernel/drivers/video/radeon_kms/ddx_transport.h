@@ -1,0 +1,18 @@
+/* Private native DDX transport; no userspace ABI. SPDX-License-Identifier: MIT */
+#ifndef CIUKI_RADEON_DDX_TRANSPORT_H
+#define CIUKI_RADEON_DDX_TRANSPORT_H
+#include <stddef.h>
+/* Every call requires the existing serialized display/DRM reservation.
+ * Only a full KMS provider can open. Tokens are never host descriptors.
+ * Entries return negative errno; map returns NULL and sets *error. */
+int radeon_kms_ddx_open(unsigned int pid, unsigned int generation);
+int radeon_kms_ddx_close(int fd);
+int radeon_kms_ddx_ioctl(int fd, unsigned long command, void *argument);
+int radeon_kms_ddx_master(int fd);
+int radeon_kms_ddx_read(int fd, void *buffer, unsigned int bytes);
+void *radeon_kms_ddx_map(int fd, unsigned long long offset, size_t bytes, int *error);
+int radeon_kms_ddx_unmap(void *address, size_t bytes);
+/* Refuses while any file or BO view remains. Call before losing a display
+ * generation; never clears a still-live descriptor or mapping. */
+int radeon_kms_ddx_end(unsigned int generation);
+#endif

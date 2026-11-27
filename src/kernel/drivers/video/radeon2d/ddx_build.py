@@ -51,6 +51,8 @@ def sources(dri1=False, exa=False, kms=False):
     if kms:
         drivers += [DDX / 'ciuki/radeon_present.c', DDX / 'ciuki/gen/radeon_kms.c',
                     DDX / 'ciuki/gen/drmmode_display.c', DDX / 'upstream/src/radeon_vbo.c']
+        drivers += [DDX / 'ciuki/radeon_drm.c', DDX / 'ciuki/gen/libdrm_mode.c']
+        drivers += [ROOT / 'third_party/libdrm-2.4.110/radeon' / n for n in LIBDRM_KMS]
     drivers += [DDX / 'ciuki' / n for n in ('theatre_dispatch.c', 'radeon_inventory.c', 'radeon_wait.c')]
     return XDDX['sources'](drivers, XDDX['server_sources']())
 
@@ -71,7 +73,9 @@ def flags(frame_limit, dri1=False, exa=False, kms=False):
     dri1 = dri1 or exa
     features = (['-DCIUKI_DDX_EXA'] if exa else [])
     features += (['-DCIUKI_DDX_DRI1', '-D__CIUKIOS__'] if dri1 else [])
-    features += (['-DCIUKI_DDX_KMS', '-Dradeon_ddx_cs_start=ciuki_radeon_cs_start'] if kms else [])
+    features += (['-DCIUKI_DDX_KMS', '-Dradeon_ddx_cs_start=ciuki_radeon_cs_start',
+                  '-DHAVE_LIBDRM_ATOMIC_PRIMITIVES=1', '-D_FILE_OFFSET_BITS=64', '-include',
+                  str(DDX / 'ciuki/radeon_drm_platform.h')] if kms else [])
     return [*features, *XDDX['flags'](frame_limit), *XDDX['SERVER_DEFINES'],
             *XDDX['SECTION_FLAGS'], '-Werror=implicit-function-declaration',
             '-DDISABLE_EASF', '-DENABLE_ALL_SERVICE_FUNCTIONS',

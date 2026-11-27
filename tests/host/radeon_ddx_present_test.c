@@ -6,6 +6,7 @@
 #undef calloc
 #undef realloc
 #undef free
+#undef fprintf
 #include <assert.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -91,7 +92,8 @@ int drmCommandWriteRead(int fd, unsigned long request, void *data, unsigned long
 }
 /* Unreached MMIO/UMS, rendering, vblank and VBO branches must fail loudly. */
 __attribute__((noreturn)) void forbidden(void) { abort(); }
-#define FORBID(name) __asm__(".globl " #name "\n.set " #name ", forbidden\n")
+#define FORBID_SYMBOL(name) __asm__(".globl " #name "\n.set " #name ", forbidden\n")
+#define FORBID(name) FORBID_SYMBOL(name)
 FORBID(radeon_pick_best_crtc); FORBID(PictureTransformPoint);
 FORBID(drmDMA); FORBID(drmCommandNone);
 

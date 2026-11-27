@@ -3657,3 +3657,43 @@ conversion for USERPTR. put_page releases a user pin when its page is a
 user-memory record; the ordinary allocated-page refusal is unchanged. No
 upstream layer byte changes. See f7-family-radeon-r300.md section 18 for
 sources, the family-specific GUP adapters and the listed Radeon error patch.
+
+## 25. fx-r300 Round 13 continuation: native DDX files and GEM names
+
+Listed shared-layer changes for integration review:
+
+- `linuxdrm_module.gem_names`, default zero, permits Linux GEM_FLINK and
+  GEM_OPEN only for an explicit KMS PROVIDER with KMS services and an actual
+  MODESET device. Both still run through the original DRM ioctl dispatcher:
+  authentication and render-node refusals are unchanged. OBJECTS/default
+  modules retain the restricted `name_open` policy and FLINK refusal.
+- `linuxdrm_file_is_master` queries the real file's current-master state.
+  `linuxdrm_read_events` invokes its original read operation with temporary
+  O_NONBLOCK and a bounded trusted kernel buffer. It restores the flags on
+  normal and unwound exits; no process copy hook is granted to the caller.
+- Referenced PID records persist across alternating file operations, as
+  Linux's `struct pid` identity must for `drm_master_check_perm`. The list
+  removes a record at its final put. Allocation failure at a new process
+  open returns ENOMEM before file creation; user-memory invalidation also
+  propagates that failure instead of running with stale credentials.
+
+The family-private transport above these services admits only a bound
+provider, checks the display generation, and uses monotonically allocated
+private descriptor tokens. It holds referenced
+BO views only for its own successful GEM_MMAP offsets; live views prevent
+file close and generation end. A closed/reused GEM handle cannot retarget
+a cached mapping. These are private kernel interfaces; no public SDK or
+userspace wire record changes.
+If two GEM views return the same kernel address, the private transport
+refuses the second with EBUSY rather than allowing fd-less munmap to
+release the wrong file's view. The EXA/mapping lifecycle must resolve any
+required aliases before runtime admission.
+
+Research: [Linux DRM userspace/master rules](https://docs.kernel.org/6.1/gpu/drm-uapi.html),
+[KMS](https://docs.kernel.org/6.1/gpu/drm-kms.html),
+[reservations and sharing](https://docs.kernel.org/6.1/driver-api/dma-buf.html),
+and the pinned `drm_auth.c:236-287`, `drm_file.c:552-630,686-743,850-869`,
+`drm_gem.c` and libdrm 2.4.110. See the family contract section 21.2 and
+the Round 13 continuation report for exact host commands and outstanding
+native display/EXA/PRESENT work. No KMS DDX admission follows from these
+transport services alone.

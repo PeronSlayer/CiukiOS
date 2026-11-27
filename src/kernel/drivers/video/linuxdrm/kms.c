@@ -251,6 +251,7 @@ static void *guard_dup(struct kms_guard *g, const void *src, size_t bytes)
  * DRIVER_MODESET, or an unknown value, is a declaration error (-EINVAL). */
 int ldrm_kms_policy(const struct linuxdrm_module *m)
 {
+    if (m->gem_names && m->kms != LINUXDRM_KMS_PROVIDER) return -EINVAL;
     const char *name = m->name ? m->name : "module";
     /* fx-nv30 amendment request 18 (doc section 21): a module whose own
      * probe allocates and registers its drm_device (amendment 11, 14.11:
@@ -284,6 +285,7 @@ int ldrm_kms_bind(struct linuxdrm_device *ld)
     /* A driver may clear DRIVER_MODESET per device (drm_device.
      * driver_features): then it has no mode objects to guard. */
     if (!drm_core_check_feature(dev, DRIVER_MODESET)) ld->kms_policy = LINUXDRM_KMS_NONE;
+    if (ld->module->gem_names && ld->kms_policy != LINUXDRM_KMS_PROVIDER) return -EINVAL;
     if (ld->kms_policy != LINUXDRM_KMS_OBJECTS) return 0;
     struct kms_guard *g = ldrm_kmalloc(sizeof(*g), GFP_KERNEL | __GFP_ZERO);
     if (!g) return -ENOMEM;

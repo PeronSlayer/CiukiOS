@@ -210,11 +210,14 @@ class RadeonDdxTests(unittest.TestCase):
 
     def test_kms_present(self):
         drm = ROOT / 'third_party/libdrm-2.4.110'
+        symbols = (drm / 'radeon/radeon-symbols.txt').read_text().split() + (drm / 'core-symbols.txt').read_text().split()
+        namespace = [f'-D{n}=ciuki_ddx_libdrm_{n}' for n in symbols]
         objects = []
         for name in RECIPE['LIBDRM_KMS']:
             obj = self.out / (name + '.o')
             run(['clang', '-std=gnu99', '-O1', '-g', '-ffunction-sections', '-fdata-sections',
                  '-fsanitize=address', '-fno-omit-frame-pointer', '-DHAVE_LIBDRM_ATOMIC_PRIMITIVES=1',
+                 *namespace,
                  '-I', drm, '-I', drm / 'include/drm', '-I', drm / 'radeon',
                  '-c', drm / 'radeon' / name, '-o', obj], capture_output=True, text=True)
             objects.append(obj)
@@ -398,28 +401,14 @@ class RadeonDdxTests(unittest.TestCase):
             # Explicit source-stage imports, NOT a production allowlist.
             expected = set("""AddGeneralSocket DRI2CloseScreen DRI2ScreenInit DRICloseScreen DRIFinishScreenInit DRIGetContext
                 DRIGetDeviceInfo DRIGetSAREAPrivate DRILock DRIUnlock ExaOffscreenMarkUsed FlushCallback
-                GlxSetVisualConfigs PictureTransformPoint RegisterBlockAndWakeupHandlers drmAddBufs drmAddMap
-                drmAgpAcquire drmAgpAlloc drmAgpBase drmAgpBind drmAgpDeviceId drmAgpEnable drmAgpFree drmAgpGetMode
-                drmAgpRelease drmAgpUnbind drmAgpVendorId drmCheckModesettingSupported drmClose drmCommandNone
-                drmCommandWrite drmCommandWriteRead drmCtlInstHandler drmCtlUninstHandler drmDMA drmDropMaster
-                drmFree drmFreeVersion drmGetDeviceNameFromFd drmGetInterruptFromBusID drmGetLibVersion drmGetVersion
-                drmHandleEvent drmIoctl drmIsMaster drmMap drmMapBufs drmModeAddFB drmModeConnectorSetProperty
-                drmModeCrtcSetGamma drmModeFreeConnector drmModeFreeEncoder drmModeFreeFB drmModeFreeProperty
-                drmModeFreePropertyBlob drmModeGetConnector drmModeGetCrtc drmModeGetEncoder drmModeGetFB
-                drmModeGetProperty drmModeGetPropertyBlob drmModeGetResources drmModeMoveCursor drmModePageFlip
-                drmModeRmFB drmModeSetCrtc drmModeSetCursor drmOpen drmScatterGatherAlloc drmScatterGatherFree
-                drmSetInterfaceVersion drmSetMaster drmUnmap drmUnmapBufs exaDrawableIsOffscreen exaMoveInPixmap
-                radeon_bo_get_src_domain radeon_bo_get_tiling radeon_bo_is_busy radeon_bo_is_referenced_by_cs
-                radeon_bo_manager_gem_ctor radeon_bo_map radeon_bo_open radeon_bo_ref radeon_bo_set_tiling
-                radeon_bo_unmap radeon_bo_unref radeon_bo_wait radeon_cs_begin radeon_cs_create radeon_cs_emit
-                radeon_cs_end radeon_cs_erase radeon_cs_manager_gem_ctor radeon_cs_set_limit
-                radeon_cs_space_add_persistent_bo radeon_cs_space_check radeon_cs_space_check_with_bo
-                radeon_cs_space_reset_bos radeon_cs_space_set_flush radeon_cs_write_reloc
-                radeon_dri2_flip_event_handler radeon_dri2_frame_event_handler radeon_gem_get_kernel_name
-                radeon_surface_best radeon_surface_init radeon_surface_manager_new xf86CrtcRotate
-                xf86CrtcSetScreenSubpixelOrder xf86ForceHWCursor xf86OutputFindClosestMode
-                xf86_crtc_clip_video_helper xorgGetVersion
-                """.split())
+                GlxSetVisualConfigs PictureTransformPoint RegisterBlockAndWakeupHandlers ciuki_ddx_libdrm_drmAddBufs ciuki_ddx_libdrm_drmAddMap ciuki_ddx_libdrm_drmAgpAcquire
+                ciuki_ddx_libdrm_drmAgpAlloc ciuki_ddx_libdrm_drmAgpBase ciuki_ddx_libdrm_drmAgpBind ciuki_ddx_libdrm_drmAgpDeviceId ciuki_ddx_libdrm_drmAgpEnable ciuki_ddx_libdrm_drmAgpFree
+                ciuki_ddx_libdrm_drmAgpGetMode ciuki_ddx_libdrm_drmAgpRelease ciuki_ddx_libdrm_drmAgpUnbind ciuki_ddx_libdrm_drmAgpVendorId ciuki_ddx_libdrm_drmCtlInstHandler ciuki_ddx_libdrm_drmCtlUninstHandler
+                ciuki_ddx_libdrm_drmDMA ciuki_ddx_libdrm_drmGetInterruptFromBusID ciuki_ddx_libdrm_drmMap ciuki_ddx_libdrm_drmMapBufs ciuki_ddx_libdrm_drmScatterGatherAlloc ciuki_ddx_libdrm_drmScatterGatherFree
+                ciuki_ddx_libdrm_drmUnmap ciuki_ddx_libdrm_drmUnmapBufs exaDrawableIsOffscreen exaMoveInPixmap radeon_dri2_flip_event_handler radeon_dri2_frame_event_handler
+                radeon_kms_ddx_close radeon_kms_ddx_end radeon_kms_ddx_ioctl radeon_kms_ddx_map radeon_kms_ddx_master radeon_kms_ddx_open
+                radeon_kms_ddx_read radeon_kms_ddx_unmap xf86CrtcRotate xf86CrtcSetScreenSubpixelOrder xf86ForceHWCursor xf86OutputFindClosestMode
+                xf86_crtc_clip_video_helper xorgGetVersion""".split())
             self.assertEqual(missing, expected)
         else:
             self.assertEqual(missing, unified_missing | (conditional if dri1 else set()))

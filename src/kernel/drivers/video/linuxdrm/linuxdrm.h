@@ -350,6 +350,10 @@ struct linuxdrm_module {
      * its -errno, nothing copied back). NULL: GEM_OPEN -EOPNOTSUPP as
      * before. Called inside the ioctl's layer operation. */
     int (*name_open)(struct linuxdrm_file *, uint32_t name);
+    /* Explicit Linux DRI2 sharing for a full KMS provider. The upstream
+     * ioctl still enforces DRM_AUTH and denies render-node FLINK/OPEN.
+     * Zero keeps the existing name_open/FLINK-refusal policy. */
+    int gem_names;
 };
 
 /* Once, before the first bind: installs the platform and runs the core's
@@ -410,6 +414,10 @@ int linuxdrm_open(struct linuxdrm_device *, uint32_t pid, int render, struct lin
 /* The file's release (fops->release, i.e. drm_release: postclose, GEM
  * handles, master). A failure (an unwound release) keeps the file. */
 int linuxdrm_close(struct linuxdrm_file *);
+/* Native, serialized display clients: query actual current-master state
+ * and consume complete DRM events without blocking the display worker. */
+int linuxdrm_file_is_master(struct linuxdrm_file *);
+int linuxdrm_read_events(struct linuxdrm_file *, void *buffer, uint32_t bytes);
 /* One ioctl on the file through the driver's file_operations
  * (unlocked_ioctl, i.e. drm_ioctl or the driver's wrapper of it), with
  * Linux v6.1.100 semantics. argument is the kernel's copy of the caller's
@@ -418,8 +426,9 @@ int linuxdrm_close(struct linuxdrm_file *);
  * the argument use that copy, every other user pointer goes through user.
  * argument_address is a user address as struct linuxdrm_user names it
  * (64-bit, zero-extended for CiukiOS clients); one the layer's unsigned long
- * cannot hold is -EFAULT. 0 or -errno (upstream's). GEM_FLINK and GEM_OPEN (global buffer names)
- * are refused with -EOPNOTSUPP before dispatch, and GET_CAP answers 0 for
+ * cannot hold is -EFAULT. 0 or -errno (upstream's). Global GEM names
+ * require the provider's gem_names policy or the restricted name_open
+ * grant described above. GET_CAP answers 0 for
  * PRIME and syncobj, which the layer refuses (doc 4.2, section 3). */
 int linuxdrm_ioctl(struct linuxdrm_file *, uint32_t cmd, void *argument, uint32_t argument_bytes,
                    linuxdrm_u64 argument_address, const struct linuxdrm_user *user);

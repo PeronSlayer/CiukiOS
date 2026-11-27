@@ -86,3 +86,26 @@ unchanged. Every selected file is checked against that archive. There is
 still one libdrm 2.4.110 tree. The DDX host composition runs the real BO/CS
 code on a modeled transport, with host pthreads/atomics and unchanged
 upstream bytes; native target transport and locking are not fabricated.
+
+## fx-r300 Round 13 continuation
+
+Added exact archive members `xf86drmMode.c`, `include/drm/drm_fourcc.h`
+and `core-symbols.txt`; archive pin and all existing upstream bytes remain
+unchanged. The ATI generator compiles a view of xf86drmMode.c which replaces
+only the sysfs device lookup and POSIX event reader with native services,
+omitting their unused dirent/unistd includes. All mode ioctl bodies are
+original. The six Radeon library units now also compile in the KMS DDX
+target composition. No second libdrm tree is introduced.
+
+The ATI platform header supplies the existing xddx allocation/log/errno
+services, native GEM mapping and 4 KiB page-size query, a nonallocating
+property-vector sort, and an atomic mutex for the CS ID bitmap under the
+existing serialized display reservation (hosted tests use host pthreads).
+It forces the modern radeon_drm.h before ATI's older bundled header.
+The generated symbol map namespaces every core and Radeon library export
+into `ciuki_ddx_libdrm_`, preventing kernel Radeon/other DDX library
+collisions before localization. Raw nm checks include the real module and
+shared DRM objects in the integrated host fixture. No upstream file is
+edited and no native display ownership is inferred from this composition.
+The KMS recipe selects `_FILE_OFFSET_BITS=64`, as required by the original
+libdrm mapping ABI/static assertion on hosted ILP32 as well as the target.

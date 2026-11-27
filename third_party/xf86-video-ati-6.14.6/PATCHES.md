@@ -259,3 +259,29 @@ abort in the fixture. Raw nm and relocatable links check included-C
 collisions before localization. Mode/DRI2/EXA/DRM lifecycle imports remain
 explicit source-stage dependencies, never a widened kernel allowlist.
 This source composition is not a running KMS display provider yet.
+
+## fx-r300 Round 13 continuation
+
+`ciuki/radeon_drm.c` implements the native libdrm OS bindings for an
+explicitly leased KMS-provider generation: actual primary files, checked
+bus lookup, version/master/command/PRIME ioctl wrappers, referenced BO
+mapping and validated nonblocking event dispatch. PRIME keeps the kernel's
+current refusal. Native activation/end refuse an absent provider or live
+files/views. These bindings replace OS transport only; they grant no
+authentication and emit no chip commands.
+`drmGetLibVersion` retains xf86drm.c's interface version 1.3.0, which is
+deliberately distinct from the 2.4.110 package version.
+
+`ciuki/generate.py` adds two deterministic views over the single pinned
+libdrm tree: the mode ioctl compilation view (all original ioctl bodies,
+native sysfs/event replacements) and the complete core/Radeon symbol
+namespace. `radeon_drm_platform.h` supplies allocation/logging/errno/mapping
+and the native mutex/sort bindings listed in libdrm's PATCHES.md. Target
+raw nm audits and actual one-server/sibling links still run before
+localization. Original included-C source composition remains unchanged.
+
+Native display handover, complete DRI2/EXA mixed-pixmap lifecycle and ATI
+frame/flip scheduling callbacks remain prerequisites for live PRESENT.
+The transport fixture uses actual kernel files, permissions, mode queries,
+GEM storage and DRM event queues, with a manually constructed server
+context; it is not DDX PreInit/ScreenInit or a physical scanout proof.

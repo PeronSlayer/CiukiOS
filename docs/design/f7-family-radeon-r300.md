@@ -1906,3 +1906,62 @@ VRAM back-buffer PRESENT through the DDX, and the fully connected
 CPU/2D/3D, VT, reset/loss/quarantine and teardown proof. The previous
 client direct-scanout fence wait remains until that complete path replaces
 it. None of these remaining implementation items requires a policy choice.
+
+### 21.2 Round 13 continuation: native DDX file and sharing contract
+
+The native DDX transport uses actual primary files of a bound KMS PROVIDER,
+never the transitional UMS heap. Its caller holds the existing display/DRM
+reservation for every entry. Descriptors are private monotonically allocated
+tokens, not pointers or host file descriptors. The transport preserves
+upstream DRM authentication/master checks, ioctl sizes and negative errno.
+Closing a file with live kernel BO views refuses with EBUSY; a generation
+cannot end while files or views remain. Loss rejects new work but still
+permits GEM_CLOSE, view release and file release. No successful modeset or
+presentation is inferred from opening this transport.
+
+KMS providers may explicitly opt into global GEM names, as Linux DRI2 does.
+The shared layer still sends GEM_FLINK/OPEN through upstream DRM_AUTH and
+render-node restrictions. The Radeon provider opts in only when it owns all
+VRAM; the old OBJECTS owner keeps its scanout-only name grant. Other modules
+retain their current refusal. This is a private kernel service extension,
+not a new userspace ABI or a permission exception.
+
+The transport maps only offsets returned by a successful GEM_MMAP on that
+same file, using a referenced GEM kernel view, and retains that view until
+munmap. It never maps arbitrary aperture addresses. Version, master and
+event operations run through real DRM files. Event reads are nonblocking
+and retain the pinned kernel's event framing; DDX callback dispatch belongs
+to the server lifecycle. Complete native display/EXA activation remains a
+separate prerequisite for publishing the live PRESENT provider.
+
+The private transport currently has eight file slots and 128 mapping
+records. A GEM view that aliases another live mapping at the same kernel
+address returns EBUSY: munmap carries no fd and must never release another
+file's view. Distinct-address mappings remain valid. This bounded kernel
+view service is not a complete replacement for process mmap; the native
+EXA lifecycle must account for its alias behavior before admission.
+
+Sources checked for this continuation: [Linux DRM userspace and master
+rules](https://docs.kernel.org/6.1/gpu/drm-uapi.html),
+[KMS ownership](https://docs.kernel.org/6.1/gpu/drm-kms.html),
+[reservation and sharing](https://docs.kernel.org/6.1/driver-api/dma-buf.html), the pinned
+`drm_auth.c`, `drm_file.c`, `drm_gem.c`, `radeon_bo_gem.c:138-185`, and
+ATI `radeon_dri2.c:438-499`. The native transport replaces OS file/mapping
+services only; original BO/CS encoding and previous-front throttling stay
+upstream's. The read-only Resource Kit `wrkc24_3.htm:202-212` retains the
+fallback rule after failed driver initialization.
+
+Native libdrm wrappers retain the two libdrm return conventions (`drmIoctl`
+returns -1 and sets the instance errno; `drmCommand*` returns negative
+errno). The six pinned libdrm_radeon BO/CS/surface units compile once in
+the KMS composition, with allocator and mmap names bound to platform glue.
+The event dispatcher validates complete records before invoking the DDX's
+callbacks. No syscall, forged master flag or unconditional successful
+event callback replaces a missing service.
+
+The real transport test exposed a shared PID identity defect: alternating
+client operations recreated `struct pid`, so Linux's pointer comparison in
+`drm_master_check_perm` refused a former master. Live PID records must be
+reused until their final get_pid reference is put, matching that upstream
+identity rule. The correction applies to the shared layer, with the
+alternating authenticated-primary/master test as its regression oracle.

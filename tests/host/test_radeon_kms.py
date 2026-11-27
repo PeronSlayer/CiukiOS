@@ -367,6 +367,52 @@ def radeon_host_objects(hdir, common):
     return objects, linux
 
 
+def native_ddx_objects(hdir, common, peers):
+    """Real native libdrm transport, linked with the actual module below.
+    One shared X server; no duplicated included-C or driver library.
+    Only the same upstream sanitizer exceptions as test_radeon_ddx.py.
+    """
+    ddx = runpy.run_path(str(ROOT / "src/kernel/drivers/video/radeon2d/ddx_build.py"))
+    shared = ddx["XDDX"]
+    vendor = ddx["DDX"]
+    libdrm = ROOT / "third_party/libdrm-2.4.110"
+    sources = [*shared["server_sources"](), vendor / "ciuki/radeon_drm.c",
+               vendor / "ciuki/gen/libdrm_mode.c",
+               *[libdrm / "radeon" / n for n in ddx["LIBDRM_KMS"]],
+               ROOT / "tests/host/radeon_kms_ddx_libdrm_test.c"]
+    objects = []
+    definitions = {}
+    for peer in peers:
+        for line in nm(peer, '-g', '--defined-only'):
+            fields = line.split()
+            if len(fields) == 3 and fields[1].upper() not in {'W', 'V', 'C'}:
+                definitions[fields[2]] = str(peer)
+    server_sources = set(shared["server_sources"]())
+    for index, source in enumerate(sources):
+        obj = hdir / f"ddx-native-{index}.o"
+        is_server = source in server_sources
+        upstream = bool({"gen", "upstream", "xorg-server-headers", "libdrm-2.4.110"} & set(source.parts))
+        exempt = ["-fno-sanitize=undefined"] if upstream and source.name not in (
+            "native_regions.c", "native_region16.c", "native_xvclip.c") else []
+        flags = shared["server_flags"](32768) if is_server else ddx["flags"](32768, kms=True)
+        includes = shared["server_includes"](False) if is_server else ddx["includes"](False, kms=True)
+        try:
+            run(["clang", *common, *exempt, "-ffp-contract=off", "-ffunction-sections", "-fdata-sections",
+                 *flags, *includes, "-c", source, "-o", obj], capture_output=True, text=True)
+        except subprocess.CalledProcessError as error:
+            print(error.stderr, file=sys.stderr)
+            raise
+        for line in nm(obj, "-g", "--defined-only"):
+            fields = line.split()
+            if len(fields) != 3 or fields[1].upper() in {"W", "V", "C"} or fields[2].startswith("__asan_"):
+                continue
+            assert fields[2] not in definitions, (fields[2], definitions.get(fields[2]), str(source))
+            definitions[fields[2]] = str(source)
+        objects.append(obj)
+    print(f"native DDX libdrm: {len(objects)} objects, raw nm has no duplicate strong definitions", flush=True)
+    return objects
+
+
 def host_tier():
     common = host_common()
     hdir = out / "host"
@@ -405,7 +451,7 @@ def host_tier():
     run(["clang", *kernel_host, "-std=c17", "-c", ROOT / "src/kernel/drivers/video/radeon2d/kms_vram.c", "-o", vram])
     # Linked into the binary, outside the module's symbol classification
     # (the glue uses the host C library).
-    backend_objects = [backend, glue, vram]
+    backend_objects = [backend, glue, vram, *native_ddx_objects(hdir, common, objects + lobjs)]
     defined, undefined = set(), set()
     for o in objects + lobjs:
         for line in nm(o):
@@ -430,7 +476,7 @@ def host_tier():
     stubs.write_text("\n".join(lines) + "\n")
     binary = hdir / "radeon_kms_cp_test"
     run(["clang", *link_flags(common), "-Wno-incompatible-library-redeclaration", "-fno-builtin", test, model, stubs,
-         *objects, *backend_objects, *lobjs, "-lm", "-o", binary])
+         *objects, *backend_objects, *lobjs, "-Wl,--gc-sections", "-lm", "-o", binary])
     run([binary, *[a for a in sys.argv[1:] if a.startswith("-t")]], cwd=ROOT, env=ENV)
     print(f"host tier (-m32, {san}): layer {len(lobjs)} + radeon {len(objects)} objects, {len(traps)} symbols bound "
           f"to the two traps PASS", flush=True)

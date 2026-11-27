@@ -65,7 +65,7 @@ DISPLAY_UNITS = ("radeon_display.c", "radeon_connectors.c", "radeon_encoders.c",
 # shared layer compiles it once for every TTM module (its TTM_HELPER_UNITS).
 HELPER_UNITS = ()
 BASE_HELPER_UNITS = ("lib/math/gcd.c",)
-GLUE_UNITS = ("port.c", "excluded.c", "device.c")
+GLUE_UNITS = ("port.c", "excluded.c", "device.c", "ddx_transport.c")
 # Glue that includes an upstream unit (device.c: radeon_drv.c) compiles with
 # the upstream warning set of flags().
 GLUE_WITH_UPSTREAM = ("device.c",)

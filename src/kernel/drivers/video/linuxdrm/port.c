@@ -836,6 +836,9 @@ void ldrm_udelay(unsigned long us)
 }
 
 struct task_struct *ldrm_current(void) { return &ldrm.task; }
+/* Linux compares struct pid identity in drm_master_check_perm. A file's
+ * get_pid reference must keep that identity across other clients' calls. */
+static struct pid *pid_records;
 
 struct pid *ldrm_get_pid(struct pid *p)
 {
@@ -845,23 +848,39 @@ struct pid *ldrm_get_pid(struct pid *p)
 
 void ldrm_put_pid(struct pid *p)
 {
-    if (p && refcount_dec_and_test(&p->count)) ldrm_kfree(p);
+    if (p && refcount_dec_and_test(&p->count)) {
+        struct pid **link = &pid_records;
+        while (*link && *link != p) link = &(*link)->next_ciuki;
+        if (*link) *link = p->next_ciuki;
+        ldrm_kfree(p);
+    }
 }
 
 /* The calling client's pid for this operation (drm_file.pid takes a
  * reference on it, as get_pid(task_tgid(current)) does in Linux). */
-void ldrm_set_pid(uint32_t pid)
+int ldrm_set_pid(uint32_t pid)
 {
     struct task_struct *t = &ldrm.task;
-    t->pid = t->tgid = (int)pid;
-    t->mm = ldrm_mm_of(pid);             /* fx-i915 round 8: current->mm (mem.c) */
-    if (t->thread_pid && t->thread_pid->nr == (int)pid) return;
+    if (t->thread_pid && t->thread_pid->nr == (int)pid) goto ready;
+    for (struct pid *existing = pid_records; existing; existing = existing->next_ciuki) {
+        if (existing->nr != (int)pid) continue;
+        ldrm_get_pid(existing);
+        ldrm_put_pid(t->thread_pid);
+        t->thread_pid = existing;
+        goto ready;
+    }
     struct pid *p = ldrm_kmalloc(sizeof(*p), GFP_KERNEL);
-    if (!p) return;              /* keeps the previous pid object */
+    if (!p) return -ENOMEM;      /* no request may run under a stale identity */
     refcount_set(&p->count, 1);
     p->nr = (int)pid;
+    p->next_ciuki = pid_records;
+    pid_records = p;
     ldrm_put_pid(t->thread_pid);
     t->thread_pid = p;
+ready:
+    t->pid = t->tgid = (int)pid;
+    t->mm = ldrm_mm_of(pid);
+    return 0;
 }
 
 static void run_deferred(int at_wait);

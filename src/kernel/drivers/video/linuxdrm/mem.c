@@ -759,7 +759,8 @@ static int user_invalidate(void *arg)
     struct mm_struct *mm = NULL, *it;
     list_for_each_entry(it, &user_mms, link_ciuki) if (it->pid_ciuki == a->pid) mm = it;
     if (!mm || list_empty(&mm->notifiers_ciuki)) return 0;
-    ldrm_set_pid(a->pid);
+    int ret = ldrm_set_pid(a->pid);
+    if (ret) return ret;
     /* fx-i915 round 9: exit_mmap runs in the exiting task (do_exit sets
      * PF_EXITING before exit_mm): a module does not wait for GPU work then. */
     unsigned int flags = ldrm.task.flags;

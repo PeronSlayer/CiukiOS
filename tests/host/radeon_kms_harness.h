@@ -32,6 +32,10 @@ struct rk_reloc { unsigned int handle, read_domains, write_domain, flags; };
 
 /* Real upstream display objects and GETRESOURCES through the primary. */
 int rk_display_master(struct radeon_kms_file *f, int set);
+int rk_ddx_transport(void);
+int rk_ddx_libdrm(void);
+int rk_ddx_queue_event(unsigned int type);
+int rk_pid_probe_alloc(void);
 int rk_display_disable(struct radeon_kms_file *f);
 int rk_display_probe_crtc_alloc(int gamma);
 int rk_display_counts(unsigned *crtcs, unsigned *encoders, unsigned *connectors);

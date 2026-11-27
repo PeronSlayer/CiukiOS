@@ -21,6 +21,7 @@
 #include <drm/drm_device.h>
 #include <drm/drm_drv.h>
 #include <drm/drm_file.h>
+#include <drm/drm_auth.h>
 #include <drm/drm_ioctl.h>
 #include <drm/drm_print.h>
 #include "drm_internal.h"
@@ -279,7 +280,8 @@ int linuxdrm_open(struct linuxdrm_device *dev, uint32_t pid, int render, struct 
     int ret = ldrm_enter(&f, dev);
     if (ret) return ret;
     if (__builtin_setjmp(f.jmp)) return ldrm_unwound(&f);
-    ldrm_set_pid(pid);
+    ret = ldrm_set_pid(pid);
+    if (ret) { ldrm_leave(&f); return ret; }
     struct drm_minor *minor = render && drm_core_check_feature(dev->drm, DRIVER_RENDER)
                             ? dev->drm->render : dev->drm->primary;
     if (!minor) { ldrm_leave(&f); return -ENODEV; }
@@ -335,6 +337,44 @@ int linuxdrm_close(struct linuxdrm_file *file)
     return 0;
 }
 
+int linuxdrm_file_is_master(struct linuxdrm_file *file)
+{
+    if (!file || owner_lost_refusal(file->device)) return 0;
+    struct ldrm_frame f;
+    int ret = ldrm_enter(&f, file->device);
+    if (ret) return ret;
+    if (__builtin_setjmp(f.jmp)) return ldrm_unwound(&f);
+    struct drm_file *priv = file->file.private_data;
+    ret = priv && drm_is_current_master(priv);
+    ldrm_leave(&f);
+    return ret;
+}
+
+int linuxdrm_read_events(struct linuxdrm_file *file, void *buffer, uint32_t bytes)
+{
+    struct ldrm_frame f;
+    if (!file || !buffer || !bytes || bytes > INT_MAX) return -EINVAL;
+    if (owner_lost_refusal(file->device)) return -EIO;
+    if (!file->file.f_op || !file->file.f_op->read) return -EOPNOTSUPP;
+    unsigned int flags = file->file.f_flags;
+    int ret = ldrm_enter(&f, file->device);
+    if (ret) return ret;
+    if (__builtin_setjmp(f.jmp)) {
+        file->file.f_flags = flags;
+        return ldrm_unwound(&f);
+    }
+    ldrm_set_pid(file->pid);
+    /* drm_read copies only complete events into this trusted kernel
+     * buffer. No process pointer or arbitrary user copy is admitted. */
+    ldrm_set_window(NULL, (uintptr_t)buffer, buffer, bytes);
+    file->file.f_flags = flags | O_NONBLOCK;
+    loff_t offset = 0;
+    ret = (int)file->file.f_op->read(&file->file, buffer, bytes, &offset);
+    file->file.f_flags = flags;
+    ldrm_leave(&f);
+    return ret;
+}
+
 /* ---- ioctls ---------------------------------------------------------------- */
 /* PRIME and syncobj are refused (excluded.c); upstream drm_getcap answers
  * from the driver's features, so the answer is made truthful here, the
@@ -375,11 +415,13 @@ int linuxdrm_ioctl(struct linuxdrm_file *file, uint32_t cmd, void *argument, uin
     dev->ioctls++;
     ldrm_agp_coherence();             /* round 6, N7: no PAT, write-back pages bound in the aperture */
     long r;
-    if (cmd == DRM_IOCTL_GEM_FLINK || (cmd == DRM_IOCTL_GEM_OPEN && !dev->module->name_open)) {
+    if (!dev->module->gem_names &&
+        (cmd == DRM_IOCTL_GEM_FLINK || (cmd == DRM_IOCTL_GEM_OPEN && !dev->module->name_open))) {
         /* Global GEM names share buffers across files and processes: no
          * cross-process sharing (doc section 3). Nothing is copied back. */
         r = -EOPNOTSUPP;
-    } else if (cmd == DRM_IOCTL_GEM_OPEN && (r = dev->module->name_open(file, ((const struct drm_gem_open *)argument)->name))) {
+    } else if (!dev->module->gem_names && cmd == DRM_IOCTL_GEM_OPEN &&
+               (r = dev->module->name_open(file, ((const struct drm_gem_open *)argument)->name))) {
         /* fx-r300 round 7 (linuxdrm.h name_open): only a name the module
          * made and admits for this file; nothing is copied back. */
     } else if (ldrm_kms_ioctl_refused(dev, cmd, argument)) {

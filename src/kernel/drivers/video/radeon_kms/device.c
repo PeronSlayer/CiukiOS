@@ -898,6 +898,7 @@ int radeon_kms_load(const struct radeon_kms_identity *id, const struct radeon_km
         .probe = radeon_kms_probe, .remove = radeon_kms_remove,
         .kms = dev.params.kms_provider ? LINUXDRM_KMS_PROVIDER : LINUXDRM_KMS_OBJECTS,
         .name_open = radeon_kms_name_open,   /* round 7: the scanout object's name only (design 15.5) */
+        .gem_names = !!dev.params.kms_provider,
     };
     aperture = ciuki_radeon_kms_platform_windows(&aper_base, &aper_bytes, &reg_window, &reg_base);
     struct linuxdrm_owner o = {
