@@ -109,9 +109,17 @@ struct nv_mesa_stats {
     uint64_t write_bytes, read_bytes, wait_steps, works;
     uint32_t chipset, vram_bytes, fb_available, gart_bytes, channels;
     uint32_t boot_core_khz, boot_memory_khz, performance_levels;
+    uint32_t kms_crtcs, kms_connectors, kms_encoders;
 };
 
 struct nv_mesa;
+struct linuxdrm_kms_output;
+struct linuxdrm_kms_mode;
+/* Read-only copied KMS records, using the shared platform's record format.
+ * The matching v3.3 helpers perform detection/EDID; no Linux object pointer
+ * or mode-setting ownership crosses this boundary. Presenter serialized. */
+int nv_mesa_kms_output(struct nv_mesa *, uint32_t index, struct linuxdrm_kms_output *,
+                      struct linuxdrm_kms_mode *, uint32_t max);
 /* A failed create with -EIO ends hardware use for this boot. The owner
  * must retain its DMA reservation/heap and refuse module unload: the port
  * may retain backing while the original Linux initializer unwinds. */

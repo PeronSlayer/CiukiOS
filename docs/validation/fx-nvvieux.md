@@ -2,7 +2,8 @@
 
 Date: 2026-11-27. Directive: [fx-nvvieux](../directives/fx-nvvieux.md).
 Status: **partial port; K2, AGP, shared ROM/aperture and private IRQ services
-implemented; pre-scanout lifecycle, v3.3 KMS/output/console and PM publication remain**.
+implemented; original v3.3 KMS/output units built, with pre-scanout lifecycle,
+native output/console ownership and PM publication remaining**.
 
 ## Round 10 research decision (2026-11-27)
 
@@ -56,6 +57,103 @@ extent separately from nv2d's CPU window clamped to installed VRAM. A larger
 decoding aperture does not change the VRAM heap or RAM budget.
 
 ## Round 10 implementation
+
+### KMS continuation research
+
+Rechecked the upstream [KMS core](https://docs.kernel.org/gpu/drm-kms.html)
+and [legacy helper documentation](https://www.kernel.org/doc/html/latest/gpu/drm-kms-helpers.html)
+online before changing the personality. Objects, properties and mode helpers
+belong to the matching DRM version; the shared platform may transport copied
+records but must never reinterpret a v3.3 object as a v6.1 object. The online
+v3.3 raw display requests failed (cache miss). The local original archive
+`linux-3.3.tar.xz` was checked against UPSTREAM.json's SHA-256
+`355df2085626cdf0083c4bc0fe3017419034b6db5cce6f437ae8234a5e90b40c`.
+Its `nv04_display.c:86-115,128-185,188-277`, `nouveau_display.c:263-341`
+and DRM Makefile establish the original early VGA unlock, BIOS-before-TTM,
+save/restore, object creation, vblank source registration and destruction
+order. Resource Kit `wrkc30_3.htm:230-244` describes firmware primary VGA
+selection and multiple-display ownership; it does not justify treating a
+boot framebuffer as an unowned scratch aperture.
+
+Decision: compile the original v3.3 KMS core/helpers with the v3.3 personality
+and keep its symbols private to NVIDIA.CKM, replacing exclusions only when
+their real implementation is built. Preserve original source bytes and
+record every platform adaptation separately. Console and POST handoff must
+retain explicit ownership and failure restoration; compilation alone is
+not output, console or PM evidence.
+
+
+KMS continuation (2026-11-27): the recipe now builds 75 units (67 original
+Linux units plus eight adapters), with all twelve original NV04-NV2x
+output/display units named in Round 10. Original DRM CRTC/property/framebuffer,
+mode, EDID, legacy-helper, encoder-slave, DP-I2C and list-sort units replace
+the corresponding local exclusions. All 126 pinned files keep their archive
+bytes and notices. The original sources remain private to NVIDIA.CKM.
+
+Online retrieval of the [v3.3 CRTC core](https://raw.githubusercontent.com/torvalds/linux/v3.3/drivers/gpu/drm/drm_crtc.c)
+succeeded in this continuation. The raw display/IRQ requests still failed;
+read the same-version originals from the SHA-verified local archive.
+Compared drm_crtc.c:441-445,504-524,3143-3220 and drm_irq.c:488-527,880-1017
+with the private adapter. Decisions and narrow source-specific renames:
+
+- `drm_connector_cleanup=ciuki_nv_linux_connector_cleanup` in drm_crtc.c:
+  retire modes through original drm_mode_destroy before the original
+  cleanup, and delete EDID blobs. v3.3 drm_mode_remove frees mode records
+  without deleting their IDR entries; the focused EDID teardown exposed
+  stale pointers and a remaining IDR allocation.
+- `drm_mode_page_flip_ioctl=ciuki_nv_linux_mode_page_flip_ioctl` in that
+  unit: the event path stays original. Handle no-event flips with the same
+  object/flag/callback rules, because the original error path dereferences
+  its absent event. The regression forces a no-event callback error.
+- The original event destructor casts kfree into an incompatible callback
+  type. The event adapter recognizes this destructor and calls the actual
+  allocator type, retaining typed callbacks for other destructors. UBSan
+  exposed this during the first original flip-completion/read fixture.
+- Vblank counters advance only from the original acknowledged CRTC handlers;
+  reference acquisition uses the original driver's enable/disable hooks.
+  The adapter uses Linux's offdelay=0 semantics (continuous software
+  counting after first use until cleanup). Mode-transition references
+  are balanced, with failed enable, duplicate pre/post and wrap coverage.
+  Timestamps use the owner's monotonic clock; no wall-clock claim is made.
+- Connector publication is a bounded private v3.3 registry and hotplug
+  generation. nv_mesa_kms_output performs original detection/EDID mode
+  probing and copies fields into the unchanged shared linuxdrm_kms_output
+  and linuxdrm_kms_mode formats, with count-only and bounded-array queries.
+  This is not Linux sysfs, a native mode provider, or console ownership. Event reads are nonblocking, copy-checked, quota-accounted;
+  file close cancels pending kernel-channel notifications without dropping
+  the actual queued scanout update. Original framebuffer release runs
+  before GEM/file storage is freed.
+- Added kernel-private realloc ownership/length bookkeeping (including
+  failure preserving the old allocation), Linux diagnostic/I2C constants,
+  and a non-libgcc 64-bit divider. Actual private IDR allocation failure
+  returns -ENOMEM: Linux-style -EAGAIN would retry forever with this
+  serialized allocator rather than allocate through idr_pre_get. A failed
+  insertion followed by a successful retry and empty-IDR cleanup is tested.
+  The nv50_crtc.c:173-189 connector lookup
+  is adapted into kms.c for nv04_dfp, without importing NV50 engines.
+  NV50/NVD0 flip-next calls still explicitly refuse outside this family.
+
+The focused production-object fixture covers original objects/properties,
+EDID through I2C, vblank, original flip completion and event faults/lifetimes.
+All ten full-driver models now assert the expected original CRTC count.
+Native output selection, KMS scanout/console leases, off-chip encoder drivers,
+pre-TTM whole-BAR POST, PM publication and broader KMS allocation-failure
+containment remain necessary before the whole-port acceptance claim.
+
+Final continuation evidence: K2 passes all 72 host groups with zero failures,
+including nv2d/shared linuxdrm and fresh production module linkage.
+NVIDIA.CKM is 704,868 bytes (122 RO pages, two RW pages), with one provider,
+232 IDs and 91 versioned imports; nm finds no external duplicate against
+the family or shared DRM. The C loader passes 24 checks and rejects six
+metadata mutations. Both original-port/Mesa and WGL compositions pass
+ASan+UBSan and independent UBSan, including the KMS fixture with the
+mandatory mode_valid callback and pinned 25.2 MHz established timing.
+The 69 ROM/aperture scenarios and 16 ledger tests also pass. A direct
+archive comparison confirms all 126 vendored files byte for byte. Public
+ABI/SDK and sanitizer defaults are unchanged; LSan/H1/i386 and canonical
+integration remain lead reruns. Full commands and limits are in the report.
+
+No compatibility cast, generated ROM, new panic path or public ABI change.
 
 The family now imports shared `pci_rom_*` and `pci_bios_aperture_*` services.
 ROM assignment is temporary within existing parent windows; bridge MEMORY

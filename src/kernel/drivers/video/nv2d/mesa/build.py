@@ -7,8 +7,10 @@ service headers of include/ (ciuki_nouveau_linux.h, ciuki_nouveau_drm.h).
 fx-nvvieux includes the original VBIOS, clock, GPIO, I2C and NV04-NV2x PM units.
 The original TTM AGP unit is included once by agp_ttm.c, with listed lifetime
 wrappers; agp.c binds its services to the shared requester-owned OS GART.
-port.c implements those services and the DRM core entry points, excluded.c
-the remaining exclusions (modesetting and NV30+), and device.c the seam (nv_mesa.h). Everything is linked
+port.c and kms.c implement the matching v3.3 services and lifecycle adapters.
+The original KMS object/mode/EDID helpers and NV04-NV2x output units build
+whole. excluded.c retains console/PM publication and NV30+ gaps; device.c
+implements the seam (nv_mesa.h). Everything is linked
 into one relocatable object that exports only nv_mesa_*."""
 # SPDX-License-Identifier: GPL-2.0-only
 from pathlib import Path
@@ -25,16 +27,21 @@ NOUVEAU_UNITS = (
     "nv10_fifo.c", "nv04_graph.c", "nv10_graph.c", "nv20_graph.c", "nv04_instmem.c",
     "nouveau_bios.c", "nouveau_hw.c", "nouveau_calc.c", "nouveau_gpio.c", "nv10_gpio.c", "nouveau_i2c.c",
     "nouveau_pm.c", "nouveau_volt.c", "nouveau_perf.c", "nouveau_temp.c", "nv04_pm.c",
+    "nouveau_display.c", "nouveau_connector.c", "nouveau_dp.c", "nouveau_hdmi.c",
+    "nv04_display.c", "nv04_crtc.c", "nv04_dac.c", "nv04_dfp.c", "nv04_tv.c",
+    "nv17_tv.c", "nv17_tv_modes.c", "nv04_cursor.c",
 )
 TTM_UNITS = ("ttm_bo.c", "ttm_bo_util.c", "ttm_bo_manager.c", "ttm_tt.c", "ttm_memory.c",
              "ttm_page_alloc.c", "ttm_module.c")
-CORE_UNITS = ("drm_gem.c", "drm_mm.c", "drm_hashtab.c", "drm_global.c")
-GLUE = ("port.c", "excluded.c", "device.c", "fence.c", "bios_platform.c", "agp.c", "agp_ttm.c")
+CORE_UNITS = ("drm_gem.c", "drm_mm.c", "drm_hashtab.c", "drm_global.c",
+              "drm_crtc.c", "drm_modes.c", "drm_edid.c", "drm_crtc_helper.c",
+              "drm_encoder_slave.c", "drm_dp_i2c_helper.c")
+GLUE = ("port.c", "excluded.c", "device.c", "fence.c", "bios_platform.c", "agp.c", "agp_ttm.c", "kms.c")
 
 
 def upstream():
     return ([DRM / "nouveau" / n for n in NOUVEAU_UNITS] + [DRM / "ttm" / n for n in TTM_UNITS] +
-            [DRM / n for n in CORE_UNITS] + [LINUX / "lib/rbtree.c"])
+            [DRM / n for n in CORE_UNITS] + [LINUX / "lib/rbtree.c", LINUX / "lib/list_sort.c"])
 
 
 def sources():
@@ -76,6 +83,9 @@ def flags(source=None):
         out.append("-Dttm_bo_init_mm=ciuki_nv_ttm_bo_init_mm")
     if source is not None and Path(source).name == "nouveau_bios.c":
         out.append("-Dnouveau_bios_init=ciuki_nv_linux_bios_init")
+    if source is not None and Path(source).name == "drm_crtc.c":
+        out += ["-Ddrm_connector_cleanup=ciuki_nv_linux_connector_cleanup",
+                "-Ddrm_mode_page_flip_ioctl=ciuki_nv_linux_mode_page_flip_ioctl"]
     return out
 
 

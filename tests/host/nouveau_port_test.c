@@ -360,6 +360,9 @@ static void run(const struct chip *chip)
     assert(gpu.regs[0x1100 / 4] == (unposted ? 0x1badb002u : 0));
     struct nv_mesa_stats st;
     nv_mesa_get_stats(nv, &st);
+    const unsigned heads = chip->chipset == 0x11 || chip->chipset == 0x17 || chip->chipset == 0x18 ||
+                           chip->chipset == 0x25 || chip->chipset == 0x28 ? 2u : 1u;
+    assert(st.kms_crtcs == heads);
     assert(st.boot_core_khz > 0 && st.boot_memory_khz > 0); /* original PM boot profile */
     assert(st.chipset == chip->chipset && st.vram_bytes == vram && st.fb_available == vram - (512u << 10));
     assert(bus_master == 1 && st.channels == 2); /* the kernel's and the server's */

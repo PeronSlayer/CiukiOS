@@ -169,6 +169,8 @@ static void file_close(struct drm_device *dev, struct drm_file *priv)
 {
     if (!priv) return;
     if (dev->driver->preclose) dev->driver->preclose(dev, priv);
+    drm_fb_release(priv);
+    ciuki_nv_events_release(priv);
     if (dev->driver->driver_features & DRIVER_GEM) drm_gem_release(dev, priv);
     list_del(&priv->lhead);
     if (dev->driver->postclose) dev->driver->postclose(dev, priv);
@@ -849,6 +851,9 @@ void nv_mesa_get_stats(const struct nv_mesa *nv, struct nv_mesa_stats *out)
     *out = nv->port.stats;
     struct drm_nouveau_private *dev_priv = nv->port.dev ? nv->port.dev->dev_private : NULL;
     if (dev_priv) {
+        out->kms_crtcs = nv->port.dev->mode_config.num_crtc;
+        out->kms_connectors = nv->port.dev->mode_config.num_connector;
+        out->kms_encoders = nv->port.dev->mode_config.num_encoder;
         out->boot_core_khz = dev_priv->engine.pm.boot.core;
         out->boot_memory_khz = dev_priv->engine.pm.boot.memory;
         out->performance_levels = dev_priv->engine.pm.nr_perflvl;
@@ -856,4 +861,16 @@ void nv_mesa_get_stats(const struct nv_mesa *nv, struct nv_mesa_stats *out)
         for (int i = 0; i < dev_priv->engine.fifo.channels; i++) live += dev_priv->channels.ptr[i] != NULL;
         out->channels = live;
     }
+}
+
+int nv_mesa_kms_output(struct nv_mesa *nv, uint32_t index, struct linuxdrm_kms_output *out,
+                      struct linuxdrm_kms_mode *modes, uint32_t max)
+{
+    if (!nv || !nv->loaded || !nv->port.dev) return -ENODEV;
+    if (nv->port.lost) return -EIO;
+    ciuki_nv_enter(&nv->port);
+    int ret = ciuki_nv_kms_output(nv->port.dev, index, out, modes, max);
+    ciuki_nv_wait_step();
+    ciuki_nv_leave();
+    return nv->port.lost ? -EIO : ret;
 }

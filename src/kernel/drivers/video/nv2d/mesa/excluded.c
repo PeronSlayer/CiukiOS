@@ -1,8 +1,10 @@
 /* SPDX-License-Identifier: GPL-2.0-only
- * Remaining Linux v3.3 units outside this port: KMS/output, fbcon and
+ * Remaining Linux v3.3 units outside this port: fbcon/console services and
  * later engines. fx-nvvieux now builds nouveau_bios.c,
  * nouveau_hw.c, nouveau_calc.c, nouveau_gpio.c, nv10_gpio.c and
- * nouveau_i2c.c and the five NV04-NV2x PM units unchanged. The display remains owned by nv2d/VBE.
+ * nouveau_i2c.c, the five NV04-NV2x PM units, KMS core/helpers and the
+ * original NV04-NV2x display/output units unchanged. Production scanout
+ * ownership and console handoff remain with nv2d/VBE until integrated.
  * These exclusions are implementation gaps, not hardware limitations or
  * prerequisites for a physical tester; see docs/validation/fx-nvvieux.md. */
 #include "drmP.h"
@@ -15,36 +17,6 @@
 #include "nouveau_mm.h"
 #include "nv50_display.h"
 
-/* modesetting (nouveau_display.c): no CRTC is created, mode_config.num_crtc stays 0. */
-int nouveau_display_create(struct drm_device *dev)
-{
-    return 0;
-}
-/* modesetting. */
-void nouveau_display_destroy(struct drm_device *dev)
-{
-    return;
-}
-int nouveau_display_dumb_create(struct drm_file * a0, struct drm_device * a1, struct drm_mode_create_dumb *args)
-{
-    return -ENODEV;
-}
-int nouveau_display_dumb_destroy(struct drm_file * a0, struct drm_device * a1, uint32_t handle)
-{
-    return -ENODEV;
-}
-int nouveau_display_dumb_map_offset(struct drm_file * a0, struct drm_device * a1, uint32_t handle, uint64_t *offset)
-{
-    return -ENODEV;
-}
-void nouveau_display_fini(struct drm_device *dev)
-{
-    return;
-}
-int nouveau_display_init(struct drm_device *dev)
-{
-    return -ENODEV;
-}
 void nouveau_fbcon_fini(struct drm_device *dev)
 {
     return;
@@ -60,21 +32,6 @@ void nouveau_fbcon_set_suspend(struct drm_device *dev, int state)
 void nouveau_fbcon_zfill_all(struct drm_device *dev)
 {
     return;
-}
-/* modesetting: no page flip is queued (NvSw method 0x0500). */
-int nouveau_finish_page_flip(struct nouveau_channel * a0, struct nouveau_page_flip_state * a1)
-{
-    return -EINVAL;
-}
-/* power management. */
-/* power management (nouveau_pm.c). */
-void nouveau_vblank_disable(struct drm_device *dev, int crtc)
-{
-    return;
-}
-int nouveau_vblank_enable(struct drm_device *dev, int crtc)
-{
-    return -ENODEV;
 }
 int nouveau_vm_get(struct nouveau_vm * a0, u64 size, u32 page_shift, u32 access, struct nouveau_vma * a4)
 {
@@ -101,32 +58,6 @@ int nouveau_vm_ref(struct nouveau_vm * a0, struct nouveau_vm ** a1, struct nouve
     return -ENODEV;
 }
 void nouveau_vm_unmap(struct nouveau_vma * a0)
-{
-    return;
-}
-int nv04_display_create(struct drm_device * a0)
-{
-    return -ENODEV;
-}
-void nv04_display_destroy(struct drm_device * a0)
-{
-    return;
-}
-/* modesetting (nv04_display.c): the CRTCs stay with the VBE/nv2d owner. */
-int nv04_display_early_init(struct drm_device * a0)
-{
-    return 0;
-}
-void nv04_display_fini(struct drm_device * a0)
-{
-    return;
-}
-int nv04_display_init(struct drm_device * a0)
-{
-    return -ENODEV;
-}
-/* modesetting. */
-void nv04_display_late_takedown(struct drm_device * a0)
 {
     return;
 }
@@ -555,24 +486,10 @@ int nvd0_gpio_sense(struct drm_device *dev, int line)
     return -ENODEV;
 }
 
-/* DisplayPort/MXM are later than this port's NV04-NV2x family. */
-int nouveau_dp_auxch(struct nouveau_i2c_chan *c, int cmd, int addr, uint8_t *data, int count)
-{
-    return -ENODEV;
-}
-u8 *nouveau_dp_bios_data(struct drm_device *dev, struct dcb_entry *entry, u8 **out)
-{
-    *out = NULL;
-    return NULL;
-}
-const struct i2c_algorithm nouveau_dp_i2c_algo = {0};
+/* MXM belongs to later chipsets. */
 int nouveau_mxm_init(struct drm_device *dev) { return 0; }
 void nouveau_mxm_fini(struct drm_device *dev) { }
-/* Outputs remain with the nv2d/VBE owner; no TV encoder is registered. */
-int nv04_tv_identify(struct drm_device *dev, int index) { return -ENODEV; }
-void nv04_dfp_bind_head(struct drm_device *dev, struct dcb_entry *entry, int head, bool dl) { }
-void drm_mode_set_name(struct drm_display_mode *mode)
-{
-    snprintf(mode->name, sizeof(mode->name), "%dx%d%s", mode->hdisplay, mode->vdisplay,
-             mode->flags & DRM_MODE_FLAG_INTERLACE ? "i" : "");
-}
+int nv50_display_flip_next(struct drm_crtc *crtc, struct drm_framebuffer *fb,
+                          struct nouveau_channel *chan) { return -ENODEV; }
+int nvd0_display_flip_next(struct drm_crtc *crtc, struct drm_framebuffer *fb,
+                          struct nouveau_channel *chan, u32 interval) { return -ENODEV; }

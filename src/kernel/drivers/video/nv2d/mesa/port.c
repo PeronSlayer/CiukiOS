@@ -305,8 +305,8 @@ u64 ciuki_nv_div64(u64 n, u32 d, u32 *rem)
  * handler unwinds. After a fault kfree/page-free retain their backing, even
  * if upstream drops the last pointer before returning to the seam. */
 union ciuki_nv_allocation {
-    struct { union ciuki_nv_allocation *prev, *next; } link;
-    u64 alignment[2]; /* 16-byte prefix on host and i686 */
+    struct { union ciuki_nv_allocation *prev, *next; size_t bytes; } link;
+    u64 alignment[4]; /* 32-byte prefix on host and i686 */
 };
 void *ciuki_nv_kmalloc(size_t n, gfp_t flags)
 {
@@ -316,10 +316,22 @@ void *ciuki_nv_kmalloc(size_t n, gfp_t flags)
     union ciuki_nv_allocation *a = p->io->alloc(p->io->ctx, n + sizeof(*a));
     if (!a) return NULL;
     a->link.prev = NULL; a->link.next = p->allocations;
+    a->link.bytes = n;
     if (p->allocations) p->allocations->link.prev = a;
     p->allocations = a;
     void *out = a + 1;
     if (flags & __GFP_ZERO) memset(out, 0, n);
+    return out;
+}
+
+void *ciuki_nv_krealloc(const void *ptr, size_t bytes)
+{
+    if (!bytes) { ciuki_nv_kfree(ptr); return CIUKI_NV_ZERO_SIZE_PTR; }
+    if ((uintptr_t)ptr <= (uintptr_t)CIUKI_NV_ZERO_SIZE_PTR) return ciuki_nv_kmalloc(bytes, GFP_KERNEL);
+    const union ciuki_nv_allocation *a = (const union ciuki_nv_allocation *)ptr - 1;
+    if (bytes <= a->link.bytes) return (void *)ptr;
+    void *out = ciuki_nv_kmalloc(bytes, GFP_KERNEL);
+    if (out) { memcpy(out, ptr, a->link.bytes); ciuki_nv_kfree(ptr); }
     return out;
 }
 
@@ -756,7 +768,10 @@ int ciuki_nv_idr_get_new_above(struct idr *idr, void *ptr, int start, int *id)
         int size = idr->size ? idr->size * 2 : 64;
         while (size <= i) size *= 2;
         void **slot = ciuki_nv_kmalloc((size_t)size * sizeof(void *), __GFP_ZERO);
-        if (!slot) return -EAGAIN;
+        /* Linux's -EAGAIN requests another idr_pre_get allocation. This
+         * private serialized allocator allocates here instead: an actual
+         * allocation refusal is -ENOMEM, never an endless retry. */
+        if (!slot) return -ENOMEM;
         if (idr->slot) { memcpy(slot, idr->slot, (size_t)idr->size * sizeof(void *)); ciuki_nv_kfree(idr->slot); }
         idr->slot = slot;
         idr->size = size;
@@ -949,19 +964,36 @@ int drm_irq_uninstall(struct drm_device *dev)
 int drm_open(struct inode *inode, struct file *filp) { (void)inode; (void)filp; return -ENODEV; }
 int drm_release(struct inode *inode, struct file *filp) { (void)inode; (void)filp; return 0; }
 long drm_ioctl(struct file *filp, unsigned int cmd, unsigned long arg) { (void)filp; (void)cmd; (void)arg; return -EINVAL; }
-unsigned int drm_poll(struct file *filp, struct poll_table_struct *wait) { (void)filp; (void)wait; return 0; }
+unsigned int drm_poll(struct file *filp, struct poll_table_struct *wait)
+{ struct drm_file *file = filp ? filp->private_data : NULL; (void)wait;
+  return file && !list_empty(&file->event_list) ? 0x41u /* POLLIN | POLLRDNORM */ : 0; }
 int drm_fasync(int fd, struct file *filp, int on) { (void)fd; (void)filp; (void)on; return 0; }
 ssize_t drm_read(struct file *filp, char __user *buf, size_t n, loff_t *off)
-{ (void)filp; (void)buf; (void)n; (void)off; return 0; }
+{
+    struct drm_file *file = filp ? filp->private_data : NULL;
+    size_t copied = 0;
+    (void)off;
+    if (!file) return -EINVAL;
+    while (!list_empty(&file->event_list)) {
+        struct drm_pending_event *event = list_first_entry(&file->event_list, struct drm_pending_event, link);
+        size_t bytes = event->event->length;
+        if (bytes > n - copied) break;
+        if (copy_to_user(buf + copied, event->event, bytes)) return copied ? (ssize_t)copied : -EFAULT;
+        file->event_space += bytes;
+        copied += bytes;
+        list_del(&event->link);
+        ciuki_nv_event_destroy(event);
+    }
+    /* The private dispatcher is nonblocking; wait points service IRQs under
+     * its reservation, never sleep while holding a KMS record lock. */
+    return copied ? (ssize_t)copied : -EAGAIN;
+}
 int drm_mmap(struct file *filp, struct vm_area_struct *vma) { (void)filp; (void)vma; return -ENODEV; }
 int ttm_bo_mmap(struct file *filp, struct vm_area_struct *vma, struct ttm_bo_device *bdev)
 { (void)filp; (void)vma; (void)bdev; return -ENODEV; }
 void drm_vm_open_locked(struct vm_area_struct *vma) { (void)vma; }
 void drm_vm_close_locked(struct vm_area_struct *vma) { (void)vma; }
-/* No vblank: the display stays with the VBE/nv2d owner. */
-u32 drm_vblank_count(struct drm_device *dev, int crtc) { (void)dev; (void)crtc; return 0; }
 void drm_core_reclaim_buffers(struct drm_device *dev, struct drm_file *file) { (void)dev; (void)file; }
-void drm_helper_resume_force_mode(struct drm_device *dev) { (void)dev; }
 
 /* drm_bufs.c drm_order. */
 int drm_order(unsigned long size)

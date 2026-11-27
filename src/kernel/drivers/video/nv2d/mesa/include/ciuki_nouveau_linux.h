@@ -96,6 +96,8 @@ typedef unsigned long cycles_t;
 #define offsetofend(T, m) (offsetof(T, m) + sizeof(((T *)0)->m))
 #define container_of(ptr, type, member) ((type *)((char *)(ptr) - offsetof(type, member)))
 #define typeof __typeof__
+#define uninitialized_var(x) x = x
+#define KHZ2PICOS(a) (1000000000UL / (a))
 
 /* ---- errno --------------------------------------------------------------- */
 #define EPERM 1
@@ -126,6 +128,7 @@ typedef unsigned long cycles_t;
 #define EOVERFLOW 75
 #define EOPNOTSUPP 95
 #define ETIMEDOUT 110
+#define EREMOTEIO 121
 #define ERESTARTSYS 512
 #define MAX_ERRNO 4095
 #define IS_ERR_VALUE(x) unlikely((unsigned long)(x) >= (unsigned long)-MAX_ERRNO)
@@ -178,6 +181,17 @@ static inline unsigned long order_base_2(unsigned long n) { unsigned long b = 0;
 u64 ciuki_nv_div64(u64 n, u32 d, u32 *rem);
 #define do_div(n, base) ({ u32 _rem; (n) = ciuki_nv_div64((n), (base), &_rem); _rem; })
 static inline u64 div_u64(u64 n, u32 d) { u32 r; return ciuki_nv_div64(n, d, &r); }
+static inline u64 div64_u64(u64 n, u64 d)
+{
+    u64 q = 0, r = 0;
+    if (!d) return 0;
+    for (int i = 63; i >= 0; i--) {
+        bool carry = (r >> 63) != 0;
+        r = (r << 1) | ((n >> i) & 1);
+        if (carry || r >= d) { r -= d; q |= (u64)1 << i; }
+    }
+    return q;
+}
 static inline u64 div_u64_rem(u64 n, u32 d, u32 *r) { return ciuki_nv_div64(n, d, r); }
 static inline u16 swab16(u16 v) { return (u16)(v << 8 | v >> 8); }
 static inline u32 swab32(u32 v) { return __builtin_bswap32(v); }
@@ -214,7 +228,11 @@ static inline u32 swab32(u32 v) { return __builtin_bswap32(v); }
 #define CIUKI_NV_CAT(a, b) CIUKI_NV_CAT2(a, b)
 #define module_init(fn) int CIUKI_NV_CAT(ciuki_nv_init_, CIUKI_NV_MODULE)(void) { return fn(); }
 #define module_exit(fn) void CIUKI_NV_CAT(ciuki_nv_exit_, CIUKI_NV_MODULE)(void) { fn(); }
-struct module;
+/* All v3.3 units are one K2 module. Non-NULL private modules keep their
+ * logical references; the outer bound-device lifetime pins NVIDIA.CKM. */
+struct module { unsigned int refs; };
+static inline int try_module_get(struct module *m) { if (m) m->refs++; return 1; }
+static inline void module_put(struct module *m) { if (m && m->refs) m->refs--; }
 /* printk: forwarded to the owner's log callback (nv_mesa_io.log). */
 __printf(1, 2) int printk(const char *, ...);
 #define KERN_EMERG "<0>"
@@ -227,7 +245,18 @@ __printf(1, 2) int printk(const char *, ...);
 #define pr_warn(...) printk(KERN_WARNING __VA_ARGS__)
 #define pr_info(...) printk(KERN_INFO __VA_ARGS__)
 #define pr_debug(...) ((void)0)
+#define DUMP_PREFIX_NONE 0
+static inline void print_hex_dump(const char *level, const char *prefix, int type,
+                                  int rows, int groups, const void *buf, size_t len, bool ascii)
+{
+    const u8 *p = buf;
+    (void)level; (void)type; (void)rows; (void)groups; (void)ascii;
+    printk("%s", prefix);
+    for (size_t i = 0; i < len; i++) printk("%02x%s", p[i], (i % 16 == 15) ? "\n" : " ");
+    printk("\n");
+}
 #define printk_ratelimit() 1
+#define printk_once(...) do { static bool printed; if (!printed) { printed = true; printk(__VA_ARGS__); } } while (0)
 int ciuki_nv_snprintf(char *, size_t, const char *, ...) __printf(3, 4);
 /* sysfs store handlers (never called: no sysfs) parse nothing. */
 int ciuki_nv_sscanf(const char *, const char *, ...);
@@ -279,6 +308,8 @@ static inline ktime_t ktime_set(long s, unsigned long ns) { ktime_t t = { (s64)s
 static inline s64 ktime_to_ns(ktime_t t) { return t.tv64; }
 struct timespec { long tv_sec; long tv_nsec; };
 struct timeval { long tv_sec; long tv_usec; };
+static inline void do_gettimeofday(struct timeval *t)
+{ u64 ns = ciuki_nv_now_ns(); t->tv_sec = ns / 1000000000u; t->tv_usec = (ns % 1000000000u) / 1000u; }
 enum hrtimer_mode { HRTIMER_MODE_ABS, HRTIMER_MODE_REL };
 /* nouveau_fence_wait's lazy sleep: schedule_hrtimeout returns at once after
  * one wait step (the fence is then polled again). */
@@ -534,7 +565,7 @@ void ciuki_nv_kfree(const void *);
 #define kmalloc(n, f) ciuki_nv_kmalloc((n), (f))
 #define kzalloc(n, f) ciuki_nv_kmalloc((n), (f) | __GFP_ZERO)
 #define kcalloc(n, s, f) ciuki_nv_kmalloc((size_t)(n) * (s), (f) | __GFP_ZERO)
-#define kfree(p) ciuki_nv_kfree(p)
+#define kfree ciuki_nv_kfree
 #define vmalloc(n) ciuki_nv_kmalloc((n), GFP_KERNEL)
 #define vzalloc(n) ciuki_nv_kmalloc((n), GFP_KERNEL | __GFP_ZERO)
 #define __vmalloc(n, f, p) ciuki_nv_kmalloc((n), (f))
@@ -675,6 +706,7 @@ unsigned long ciuki_nv_copy_to_user(void __user *, const void *, unsigned long);
 #define VERIFY_READ 0
 #define VERIFY_WRITE 1
 #define put_user(v, p) (copy_to_user((p), &(__typeof__(*(p))){ (v) }, sizeof(*(p))) ? -EFAULT : 0)
+#define get_user(v, p) (copy_from_user(&(v), (p), sizeof(*(p))) ? -EFAULT : 0)
 
 /* ---- wait queues and scheduling -------------------------------------------- */
 typedef struct { int unused; } wait_queue_head_t;
@@ -982,11 +1014,14 @@ struct i2c_board_info { char type[20]; unsigned short flags, addr; void *platfor
 struct i2c_device_id { char name[20]; unsigned long driver_data; };
 struct i2c_driver { unsigned int class; int (*probe)(struct i2c_client *, const struct i2c_device_id *);
     int (*remove)(struct i2c_client *); int (*detect)(struct i2c_client *, struct i2c_board_info *);
-    const struct i2c_device_id *id_table; };
+    const struct i2c_device_id *id_table; struct { struct module *owner; const char *name; } driver; };
 struct i2c_client { unsigned short flags, addr; char name[20]; struct i2c_adapter *adapter; struct device dev; struct i2c_driver *driver; };
 #define I2C_NAME_SIZE 20
 #define I2C_M_RD 0x0001
 #define I2C_FUNC_I2C 0x00000001
+#define I2C_FUNC_10BIT_ADDR 0x00000002
+#define I2C_FUNC_SMBUS_BLOCK_PROC_CALL 0x00008000
+#define I2C_FUNC_SMBUS_READ_BLOCK_DATA 0x01000000
 #define I2C_FUNC_SMBUS_EMUL 0x0eff0008
 #define I2C_SMBUS_READ 1
 #define I2C_SMBUS_WRITE 0

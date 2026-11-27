@@ -27,6 +27,7 @@ extern unsigned int drm_debug;
 #define DRM_DEBUG(fmt, ...) do { if (drm_debug & DRM_UT_CORE) printk(KERN_DEBUG "[" DRM_NAME "] " fmt, ##__VA_ARGS__); } while (0)
 #define DRM_DEBUG_DRIVER(fmt, ...) do { if (drm_debug & DRM_UT_DRIVER) printk(KERN_DEBUG "[" DRM_NAME "] " fmt, ##__VA_ARGS__); } while (0)
 #define DRM_DEBUG_KMS(fmt, ...) do { if (drm_debug & DRM_UT_KMS) printk(KERN_DEBUG "[" DRM_NAME "] " fmt, ##__VA_ARGS__); } while (0)
+#define DRM_LOG_KMS DRM_DEBUG_KMS
 #define DRM_CURRENTPID 0
 #define DRM_UDELAY(d) udelay(d)
 #define DRM_IRQ_ARGS int irq, void *arg
@@ -102,7 +103,10 @@ struct drm_gem_object {
     uint32_t pending_write_domain;
     void *driver_private;
 };
-struct drm_minor { int index; int type; struct drm_device *dev; struct drm_master *master; };
+#include "drm_crtc.h"
+#define DRM_MINOR_CONTROL 2
+struct drm_minor { int index; int type; struct drm_device *dev; struct drm_master *master;
+    struct drm_mode_group mode_group; };
 struct drm_master { struct kref refcount; struct drm_minor *minor; void *driver_priv; };
 struct drm_file {
     int authenticated;
@@ -121,6 +125,19 @@ struct drm_file {
     wait_queue_head_t event_wait;
     struct list_head event_list;
     int event_space;
+};
+/* Original v3.3 drmP.h event records; lists belong to their DRM file. */
+struct drm_pending_event {
+    struct drm_event *event;
+    struct list_head link;
+    struct drm_file *file_priv;
+    pid_t pid;
+    void (*destroy)(struct drm_pending_event *event);
+};
+struct drm_pending_vblank_event {
+    struct drm_pending_event base;
+    int pipe;
+    struct drm_event_vblank event;
 };
 struct drm_mode_create_dumb;
 struct drm_driver {
@@ -188,6 +205,13 @@ struct drm_device {
     struct list_head maplist;
     struct drm_open_hash map_hash;
     int vblank_enabled[2];
+    int num_crtcs;
+    unsigned vblank_refs[2], vblank_inmodeset[2];
+    u32 vblank_sequence[2];
+    struct drm_connector *published_connectors[16];
+    u32 hotplug_generation;
+    unsigned console_accel_blocked;
+    spinlock_t event_lock;
     int irq_enabled;
     struct device *dev;
     struct ciuki_nv_agp_head *agp;
@@ -230,8 +254,15 @@ u32 drm_vblank_count(struct drm_device *, int);
 int drm_vblank_init(struct drm_device *, int);
 void drm_vblank_cleanup(struct drm_device *);
 bool drm_handle_vblank(struct drm_device *, int);
+void drm_calc_timestamping_constants(struct drm_crtc *);
+void drm_sysfs_hotplug_event(struct drm_device *);
+void drm_vblank_pre_modeset(struct drm_device *, int);
+void drm_vblank_post_modeset(struct drm_device *, int);
+int drm_vblank_get(struct drm_device *, int);
+void drm_vblank_put(struct drm_device *, int);
 void drm_core_reclaim_buffers(struct drm_device *, struct drm_file *);
-#define drm_sysfs_connector_add(c) 0
+int drm_sysfs_connector_add(struct drm_connector *);
+void drm_sysfs_connector_remove(struct drm_connector *);
 /* DRM core functions the unmodified units name (port.c: drm_mmap refuses,
  * no mapping exists; drm_order is drm_bufs.c's; the class device is the
  * sysfs node of drm_sysfs.c, which the port does not create). */

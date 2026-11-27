@@ -5,7 +5,7 @@ the CiukiOS glue, run on the NV04-NV2x model of tests/host/nouveau_gpu_model.h
 (nouveau_port_test.c). Also verifies the vendored upstream bytes against
 their recorded hashes and that the i686 kernel object exports only nv_mesa_*.
 Default ASan/UBSan with leak detection; --ubsan for the independent tier.
---mesa adds the end-to-end run: the complete Mesa 7.11.2 nouveau_vieux driver
+--kms-only runs the focused KMS fixture; --mesa adds the end-to-end run: the complete Mesa 7.11.2 nouveau_vieux driver
 through the wire to the port (mesa_nouveau_kernel_test.c)."""
 from pathlib import Path
 import hashlib
@@ -119,6 +119,13 @@ def main():
     # full GPU runs; no shared object localization hides the private APIs here.
     recipe = load('nv_agp_port', PORT / 'build.py')
     objects = [out / (c.parent.name + '_' + c.stem + '.o') for c in recipe.sources()]
+    kms_test = out / 'nouveau_kms_test'
+    subprocess.run(['clang', *common, '-ffreestanding', '-std=gnu11', '-Wall', '-Wextra', '-Werror',
+                    *recipe.flags(), *recipe.includes(),
+                    str(ROOT / 'tests/host/nouveau_kms_test.c'), *map(str, objects), '-o', str(kms_test)], check=True)
+    subprocess.run([str(kms_test)], check=True, cwd=ROOT, env=ENV)
+    if '--kms-only' in sys.argv:
+        return
     agp_test = out / 'nouveau_agp_test'
     subprocess.run(['clang', *common, '-ffreestanding', '-std=gnu11', '-Wall', '-Wextra', '-Werror',
                     *recipe.flags(), *recipe.includes(),

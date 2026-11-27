@@ -141,6 +141,23 @@ drm_device by a cast. The full port remains incomplete; host chip models
 are not physical-output evidence. See the Round 9 report and validation.
 
 
+Round 10 KMS continuation (2026-11-27) builds the original NV04-NV2x
+output/display units with their matching v3.3 KMS core/helpers. The combined
+port is now 75 units (67 original plus eight adapters), with 126 pinned
+upstream files. The private personality supplies connector generations,
+reference-counted actual-IRQ vblank, mode timing and copy-checked events.
+The output-query seam probes original connectors and copies their mode fields
+into the existing shared platform record formats; it transfers no Linux object.
+Narrow core adapters repair stale mode IDs at EDID teardown and the
+no-event page-flip failure dereference while keeping upstream bytes unchanged;
+the event destructor is called with its actual type. The production-object
+fixture covers these lifetimes and failures; the existing ten GPU models run
+with original CRTCs and display save/restore. This does not complete native
+mode-provider/console ownership, the pre-scanout POST transaction or PM
+publication. External I2C encoder drivers also remain absent. Exact changes,
+sources and verification limits are in docs/validation/fx-nvvieux.md and the
+Round 10 continuation report. No board/tester gate is introduced.
+
 ---
 
 ## Round 10: shared ROM, aperture and private IRQ services (2026-11-27)

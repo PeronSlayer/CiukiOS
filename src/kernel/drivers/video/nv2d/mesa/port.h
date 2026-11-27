@@ -72,4 +72,8 @@ void ciuki_nv_windows_clear(void);
 void ciuki_nv_user_window(uint64_t, uint32_t, int);
 /* Runs every due work item once (ttm delayed destroy and friends). */
 void ciuki_nv_run_work(int force);
+void ciuki_nv_events_release(struct drm_file *);
+void ciuki_nv_event_destroy(struct drm_pending_event *);
+int ciuki_nv_kms_output(struct drm_device *, uint32_t, struct linuxdrm_kms_output *,
+                       struct linuxdrm_kms_mode *, uint32_t);
 #endif
