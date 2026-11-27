@@ -168,13 +168,43 @@ class ModuleLink(unittest.TestCase):
             link("R8169.CKM", "display", [obj], where="nic")
         self.assertIn("nlc_sis900_port", str(c.exception))
 
-    def test_a_name_of_60_bytes_cannot_be_versioned(self):
-        long = "x" * 60
-        obj = module_object("LONG.CKM", extra=f"extern int {long};", tail=f"int peek(void) {{ return {long}; }}", tag="long")
-        ex = exports_table("imported_one", "__stack_chk_guard", long)
+    def test_full_names_at_and_beyond_the_fixed_boundary(self):
+        names = ["x" * n for n in (59, 60, 61, 200)]
+        obj = module_object("LONG.CKM", extra="\n".join(f"extern int {n};" for n in names),
+                            tail="int peek(void) { return " + " + ".join(names) + "; }", tag="long")
+        ex = exports_table("imported_one", *names)
+        mb = link("LONG.CKM", "display", [obj], ex, where="long")
+        elf = B.Elf(mb.path.read_bytes())
+        fixed = elf.content(elf.find(".ckm.versions")[0])
+        self.assertEqual(fixed, b"".join(struct.pack("<I60s", ex[n]["version"], n.encode())
+                                        for n in ("imported_one", names[0])))
+        ext = elf.find(".ckm.versions_ext")[0]
+        self.assertEqual((ext.type, ext.flags), (B.SHT_PROGBITS, 0))
+        self.assertEqual(elf.content(ext), b"".join(struct.pack("<I", ex[n]["version"]) + n.encode() + b"\0"
+                                                   for n in names[1:]))
+        self.assertEqual(B.module_versions(elf), {n: ex[n]["version"] for n in ("imported_one", *names)})
+        again = link("LONG.CKM", "display", [obj], ex, where="long_again")
+        self.assertEqual(again.sha256, mb.sha256)
         with self.assertRaises(B.ModuleError) as c:
-            link("LONG.CKM", "display", [obj], ex, where="long")
-        self.assertIn("60", str(c.exception))
+            link("LONG.CKM", "display", [obj], exports_table("imported_one", *names[:-1]), where="long_missing")
+        self.assertIn(names[-1], str(c.exception))
+
+    def test_extended_section_validation(self):
+        name = "x" * 61
+        obj = module_object("EXT.CKM", extra=f"extern int {name};", tail=f"int peek(void) {{ return {name}; }}", tag="ext")
+        mb = link("EXT.CKM", "display", [obj], exports_table("imported_one", name), where="ext")
+        data = mb.path.read_bytes()
+        ext = B.Elf(data).find(".ckm.versions_ext")[0]
+        for fields in ({"flags": B.SHF_ALLOC}, {"type": B.SHT_NOBITS}, {"size": 3}, {"size": 65}):
+            with self.subTest(fields=fields), self.assertRaises(B.ModuleError):
+                B.module_layout(B.Elf(patch(data, ext.name, **fields)))
+        good = struct.pack("<I", 123) + b"x" * 60 + b"\0"
+        bad_records = (good[:-1], good + b"\x01", struct.pack("<I", 123) + b"x" * 59 + b"\0",
+                       good + good, good + good.replace(b"x", b"w"))
+        for blob in bad_records:
+            with self.subTest(blob=blob), self.assertRaises(B.ModuleError):
+                B.extended_versions(blob)
+        self.assertEqual(B.extended_versions(good), {"x" * 60: 123})
 
     def test_a_stale_descriptor_version_is_refused(self):
         obj = module_object(ev=0xDEAD0001, tag="stale")
