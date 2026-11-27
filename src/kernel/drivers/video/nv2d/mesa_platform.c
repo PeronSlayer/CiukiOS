@@ -37,6 +37,7 @@
 #include "nv2d.h"
 #include "mesa_owner.h"
 #include "mesa_native.h"
+#include "mesa_pci.h"
 #include "rom.h"
 #include "../linuxdrm/agp_kernel.h"
 #include "../linuxdrm/irq_kernel.h"
@@ -257,14 +258,8 @@ static void dma_page_free(void *ctx, void *pointer, uint32_t bus)
 static int bus_master(void *ctx, int enabled)
 {
     (void)ctx;
-    const struct pci_func *p = display_driver_owner();
-    if (!p) return -ENODEV;
-    uint32_t f = irq_save();
-    outl(0xcf8, 0x80000004u | (uint32_t)p->bus << 16 | (uint32_t)p->dev << 11 | (uint32_t)p->fn << 8);
-    uint16_t old = cpu_inw(0xcfc), next = enabled ? (old | 4u) : (old & ~4u);
-    int e = old == 0xffffu || !(old & 2u) ? -EIO : 0;
-    if (!e) { cpu_outw(0xcfc, next); if (cpu_inw(0xcfc) != next) e = -EIO; }
-    irq_restore(f);
+    if (enabled && platform.lost) return -EIO;
+    int e = nv2d_pci_master_command(enabled);
     /* A failed write/read-back proves neither state. Keep possible DMA
      * ownership until a successful disable; the owner must retain pages. */
     if (!e) platform.master = enabled;
@@ -275,6 +270,16 @@ static void log_line(void *ctx, const char *line)
 {
     (void)ctx;
     if (line && line[0] == '<' && line[1] <= '4') klog("[3d] nouveau-mesa linux %s", line + 3);
+}
+static int config_read(void *ctx, uint16_t bdf, unsigned offset, unsigned width, uint32_t *value)
+{
+    (void)ctx;
+    return nv2d_pci_read(platform.lost,bdf,offset,width,value);
+}
+static int config_write(void *ctx, uint16_t bdf, unsigned offset, unsigned width, uint32_t value)
+{
+    (void)ctx;
+    return nv2d_pci_write(platform.lost,bdf,offset,width,value);
 }
 static int agp_status(void *ctx) { (void)ctx; return platform.agp.error; }
 static int heap_acquire(void *ctx, uint32_t first, uint32_t bytes, volatile uint8_t **out)
@@ -419,7 +424,8 @@ static const struct nv_mesa_io io = {.alloc = allocate, .free = deallocate, .rea
     .dma_free = dma_page_free, .bus_master = bus_master, .log = log_line, .rom_copy = rom_copy,
     .agp = &platform.agp.ops, .agp_status = agp_status, .agp_map = agp_map, .agp_unmap = agp_unmap,
     .bios_fb_map = bios_fb_map, .bios_fb_unmap = bios_fb_unmap, .bios_fb_status = bios_fb_status,
-    .irq_attach = irq_attach, .irq_detach = irq_detach, .irq_status = irq_status, .heap_acquire = heap_acquire};
+    .irq_attach = irq_attach, .irq_detach = irq_detach, .irq_status = irq_status, .heap_acquire = heap_acquire,
+    .pci_read = config_read, .pci_write = config_write};
 
 static void release_pages(void)
 {
@@ -461,6 +467,11 @@ static int reserve_pages(void)
  * current mode, and released by end after a clean unload (round 6). */
 static int layout(struct nv_mesa_config *c)
 {
+    const struct pci_func *pci=display_driver_owner();
+    if (!pci) return -ENODEV;
+    c->pci_bdf=(unsigned)pci->bus<<8 | (unsigned)pci->dev<<3 | pci->fn;
+    c->pci_subsystem_vendor=pci->sub_vendor;
+    c->pci_subsystem_device=pci->sub_device;
     uint32_t first = (platform.view.fb.size + 0xfffffu) & ~0xfffffu;
     uint32_t end = platform.view.vram_bytes - (1u << 20);
     if (end <= first || end - first < (4u << 20)) return -ENOSPC;

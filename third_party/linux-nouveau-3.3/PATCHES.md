@@ -8,6 +8,7 @@ The `.c` files in this directory remain byte-identical to the release.
 
 | Original unit | Patch in `src/kernel/drivers/video/nv2d/mesa/patches/` | Adaptation |
 | --- | --- | --- |
+| nouveau_state.c | nouveau_state.c.patch | Refuse all three register/callback waits before timer access and on each iteration when D3 or a configuration fault prohibits GPU access. Original timeout semantics remain on accessible devices. Prevent inaccessible PTIMER from causing an endless wait. |
 | drm_encoder_slave.c | drm_encoder_slave.c.patch | Clear slave/client pointers after failed initialization before client removal. |
 | drm_crtc.c | drm_crtc.c.patch | Return IDR errors, release failed mode/blob IDs and refuse EDID-blob allocation failure; retain errors of void object constructors in the private device; check standard, DVI, TV, scaling, dithering and dirty-property allocations and enum insertions; free a property when its ID allocation fails. The containing failed KMS initialization destroys the whole property list. |
 | nouveau_display.c | nouveau_display.c.patch | Check standard/scaling/DVI and mandatory underscan properties and enum insertions; unwind polling and mode objects when display/vblank construction fails; debug traces bracket KMS initialization. On failed flip submission, unreserve both BOs and unpin the new BO, preserving the old active scanout pin. |
@@ -75,3 +76,27 @@ points register and remove the actual original drivers around nouveau's
 device lifetime. `request_module` resolves those built-in drivers by name;
 unlinked sensor drivers still return `-ENODEV`. This is synchronous under
 the owner's serialization, not an asynchronous Linux module loader.
+
+The bound configuration continuation adds `mesa/pci.c` and the private
+`mesa_pci.h` backend. These implement the v3.3 conventional PCI services:
+enumerated peer reads for original nForce detection, bound-function writes,
+bounded capability traversal, header/PCIe/PCI-X save/restore, decode/master
+disable/enable and native D0/D3hot transitions. Header restoration skips
+read-only/W1C fields and restores BARs before command; PCIe/PCI-X controls
+are restored before command/decode to keep DMA disabled throughout replay.
+AGP negotiation remains with the existing requester-bound agpgart owner.
+Failed config access/write/readback quarantines without MMIO and retains
+saved authority/backing. D3 blocks register/VRAM I/O, work and IRQ dispatch;
+entering D3 requires a saved header, disabled decode/master and detached
+routed IRQ. These services do not expose original retained-device PM before
+its BO/scanout/POST ownership transaction is complete. No upstream bytes, public SDK headers or original PM callbacks were changed.
+The wait-cancellation patch above is the sole new source patch.
+
+`nv04_timer.c` additionally renames its read definition to
+`ciuki_nv_linux_timer_read`. The port's wrapper always uses that original
+reader on accessible devices. After I/O revocation it supplies monotonic
+cancellation ticks to the original DMA/display loops that call timer.read
+directly, allowing their deadlines to expire without GPU access. Those
+ticks are never hardware-time/qualification evidence. Original fence waits
+refuse immediately while I/O is revoked. This closes the same fault class
+as the explicit wait-cancellation patch; no new upstream byte change.

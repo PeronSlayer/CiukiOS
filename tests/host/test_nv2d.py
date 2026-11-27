@@ -11,6 +11,21 @@ ROOT = Path(__file__).resolve().parents[2]
 DRIVER = ROOT / "src/kernel/drivers/video/nv2d"
 
 class NativeTests(unittest.TestCase):
+    def test_bound_pci_services(self):
+        folder = ROOT / 'build/host'
+        folder.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix='nvvieux-pci-', dir=folder) as tmp:
+            binary = Path(tmp) / 'pci'
+            sanitizer = 'address,undefined' if os.environ.get('CIUKI_DISPLAY_ASAN') else 'undefined'
+            subprocess.run(['clang', '-std=gnu11', '-O1', '-g', '-Wall', '-Wextra', '-Werror',
+                '-fsanitize=' + sanitizer, '-fno-sanitize-recover=undefined',
+                '-I', str(ROOT/'src/kernel/include'), str(ROOT/'tests/host/nouveau_pci_platform_test.c'),
+                '-o', str(binary)], check=True)
+            symbols = subprocess.check_output(['nm', '-g', '--defined-only', str(binary)], text=True)
+            names = [line.split()[-1] for line in symbols.splitlines() if len(line.split()) == 3]
+            self.assertEqual(len(names), len(set(names)))
+            subprocess.run([str(binary)], check=True)
+
     def test_native_display_transaction(self):
         folder = ROOT / 'build/host'
         folder.mkdir(parents=True, exist_ok=True)

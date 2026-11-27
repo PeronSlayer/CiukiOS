@@ -7,9 +7,10 @@ service headers of include/ (ciuki_nouveau_linux.h, ciuki_nouveau_drm.h).
 fx-nvvieux includes the original VBIOS, clock, GPIO, I2C and NV04-NV2x PM units.
 The original TTM AGP unit is included once by agp_ttm.c, with listed lifetime
 wrappers; agp.c binds its services to the shared requester-owned OS GART.
-port.c and kms.c implement the matching v3.3 services and lifecycle adapters.
+port.c, pci.c and kms.c implement the matching v3.3 services and lifecycle adapters.
 The original KMS object/mode/EDID helpers and NV04-NV2x output units build
-whole, with the nine listed KMS allocation/unwind patches applied to
+whole, with the nine listed KMS allocation/unwind patches and the
+inaccessible-device wait-cancellation patch applied to
 derived copies (third_party/linux-nouveau-3.3/PATCHES.md). excluded.c retains
 console/PM publication and NV30+ gaps; device.c
 implements the seam (nv_mesa.h). Everything is linked
@@ -38,10 +39,11 @@ TTM_UNITS = ("ttm_bo.c", "ttm_bo_util.c", "ttm_bo_manager.c", "ttm_tt.c", "ttm_m
 CORE_UNITS = ("drm_gem.c", "drm_mm.c", "drm_hashtab.c", "drm_global.c",
               "drm_crtc.c", "drm_modes.c", "drm_edid.c", "drm_crtc_helper.c",
               "drm_encoder_slave.c", "drm_dp_i2c_helper.c")
-GLUE = ("port.c", "excluded.c", "device.c", "fence.c", "bios_platform.c", "agp.c", "agp_ttm.c", "kms.c", "i2c.c", "scanout.c")
+GLUE = ("port.c", "excluded.c", "device.c", "fence.c", "bios_platform.c", "agp.c", "agp_ttm.c", "kms.c", "i2c.c", "scanout.c", "pci.c")
 
 
 PATCHES = {
+    "drivers/gpu/drm/nouveau/nouveau_state.c": ("nouveau_state.c.patch",),
     "drivers/gpu/drm/drm_crtc_helper.c": ("drm_crtc_helper.c.patch",),
     "drivers/gpu/drm/drm_encoder_slave.c": ("drm_encoder_slave.c.patch",),
     'drivers/gpu/drm/i2c/ch7006_drv.c': ('ch7006_drv.c.patch',),
@@ -132,6 +134,8 @@ def flags(source=None):
                 "-Dnouveau_mem_vram_fini=ciuki_nv_linux_mem_vram_fini"]
     if source is not None and Path(source).name == "nouveau_bios.c":
         out.append("-Dnouveau_bios_init=ciuki_nv_linux_bios_init")
+    if source is not None and Path(source).name == "nv04_timer.c":
+        out.append("-Dnv04_timer_read=ciuki_nv_linux_timer_read")
     if source is not None and Path(source).name == "drm_crtc.c":
         out += ["-Ddrm_connector_cleanup=ciuki_nv_linux_connector_cleanup",
                 "-Ddrm_mode_page_flip_ioctl=ciuki_nv_linux_mode_page_flip_ioctl"]

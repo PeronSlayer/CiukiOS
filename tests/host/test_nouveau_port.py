@@ -120,6 +120,11 @@ def main():
     # full GPU runs; no shared object localization hides the private APIs here.
     recipe = load('nv_agp_port', PORT / 'build.py')
     objects = [out / (c.parent.name + '_' + c.stem + '.o') for c in recipe.sources()]
+    pci_test = out / 'nouveau_pci_test'
+    subprocess.run(['clang', *common, '-ffreestanding', '-std=gnu11', '-Wall', '-Wextra', '-Werror',
+                    *recipe.flags(), *recipe.includes(),
+                    str(ROOT / 'tests/host/nouveau_pci_test.c'), *map(str, objects), '-o', str(pci_test)], check=True)
+    subprocess.run([str(pci_test)], check=True, cwd=ROOT, env=ENV)
     kms_test = out / 'nouveau_kms_test'
     subprocess.run(['clang', *common, '-ffreestanding', '-std=gnu11', '-Wall', '-Wextra', '-Werror',
                     *recipe.flags(), *recipe.includes(),

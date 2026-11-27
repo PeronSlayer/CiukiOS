@@ -89,6 +89,12 @@ struct nv_mesa_io {
      * whole-BAR BIOS borrow and must return exactly the configured heap.
      * Refusal aborts load; -EIO retains uncertain platform backing. */
     int (*heap_acquire)(void *, uint32_t first, uint32_t bytes, volatile uint8_t **);
+    /* Conventional PCI config, serialized by the owner. Peer functions may
+     * be read for original nForce detection; writes are bound-function only.
+     * Width is 1, 2 or 4, naturally aligned. Errors never return invented data.
+     * Both callbacks are required together; PM refuses when absent. */
+    int (*pci_read)(void *, uint16_t bdf, unsigned offset, unsigned width, uint32_t *);
+    int (*pci_write)(void *, uint16_t bdf, unsigned offset, unsigned width, uint32_t);
 };
 
 /* The adapter as the owner found it. bar0/bar1 are bus addresses; irq is
@@ -100,6 +106,7 @@ struct nv_mesa_io {
  * moment TTM's VRAM manager exists. width/height/cpp/zcpp describe the DRI2
  * buffers; scanout_offset/scanout_pitch the leased scanout. */
 struct nv_mesa_config {
+    uint16_t pci_bdf;
     uint16_t pci_device, pci_subsystem_vendor, pci_subsystem_device;
     uint32_t bar0, bar1, bar1_bytes, irq;
     uint32_t vram_bytes;   /* the owner's sizing (nv2d_vram); Linux's own detection must agree */

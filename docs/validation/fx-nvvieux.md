@@ -1,5 +1,10 @@
 # fx-nvvieux: NV04-NV2x port continuation
 
+Latest continuation: [bound configuration and PM services](#round-10-continuation-bound-configuration-and-pm-services).
+The port remains partial. Actual PCI configuration/capability/header-control
+save/verified restore and D0/D3hot services are implemented; original
+retained-device PM and sensor/ACPI/backlight publication remain incomplete.
+
 ## Round 10 continuation: render console ownership research (2026-11-27)
 
 Rechecked the upstream [KMS helper documentation](https://docs.kernel.org/gpu/drm-kms-helpers.html),
@@ -1396,3 +1401,70 @@ ACPI video/console lifetimes remain. Original nouveau_backlight.c:214-257
 only selects native NV40/NV50 backends, so no NV40 backlight register backend
 should be invented for NV04-NV2x. These are implementation tasks in this
 lane, not closed-lane dependencies or owner approval/tester prerequisites.
+
+## Round 10 continuation: bound configuration and PM services
+
+Research before implementation (date checked: 2026-11-27): the original
+Linux v3.3 `drivers/pci/pci.c:549-641,936-997` in the pinned release
+requires BAR restoration before command/decode restoration, native PMCSR
+transitions with the mandatory D3 delay, and capability-aware save/restore.
+The [PCI PM contract](https://www.kernel.org/doc/html/latest/power/pci.html)
+and [PCI driver API](https://docs.kernel.org/PCI/pci.html) were checked
+online. Configuration writes must reach only the bound display function;
+enumerated peer reads are needed by original nForce clock/memory detection.
+Reads and subword writes must preserve PCI status W1C bits. Missing PM
+capabilities are explicit refusals, never successful no-ops. A failed write
+or restore must prevent subsequent device access and retain uncertain DMA
+backing. This supplies real services; exposing retained-device PM also
+requires a separate scanout, reservation, AGP and exclusive-POST transaction.
+
+The [I2C device lifecycle](https://docs.kernel.org/i2c/instantiating-devices.html)
+and [hwmon sysfs contract](https://docs.kernel.org/hwmon/sysfs-interface.html)
+were checked online. Monitoring clients must bind the original detector and
+driver and leave with their adapter. Attribute callbacks require a live,
+serialized owner; a registry of names alone is not sensor publication.
+Resource Kit `wrkc30_3.htm:230-240` was read from the supplied read-only
+tree: primary VGA ownership is a firmware/platform choice. NV04-NV2x must
+reuse platform ACPI/backlight ownership rather than the NV40/NV50 backend.
+
+Implemented the first remaining item: owner-bound conventional config
+services in `mesa_pci.h` and the private v3.3 `mesa/pci.c`. Header/control
+save/restore verifies BARs before command/decode and never replays status
+W1C. PCIe/PCI-X control replay precedes decode; AGP negotiation stays with
+the requester-bound shared bridge. Only the normal GPU header and D0/D3hot
+transitions used by original nouveau are admitted. Missing PM refuses.
+Peer identities are port-owned read-only cache entries, supporting original
+nForce config reads without exposing arbitrary writes. Linux's reserved
+capability-pointer masking and bounded malformed-list behavior are kept;
+an absent/broken capability list is not a new 3D admission gate.
+
+Configuration errors and D3 prohibit scalar/block GPU access, work dispatch
+and routed IRQ service. D3 entry additionally requires saved state, disabled
+decode/master and a detached routed IRQ. The containment audit found that
+returning a constant inaccessible PTIMER value can trap original waits.
+The explicit `nouveau_state.c` patch refuses its three waits before timer
+access; fence waits also refuse. A definition-only timer rename supplies
+monotonic cancellation ticks to remaining original DMA/display loops after
+I/O revocation. Healthy devices always use the original PTIMER. Cancellation
+ticks are not hardware-time or qualification evidence. The focused fixture
+calls all blocked waits with an empty timer engine to prove that no callback
+or register access occurs. Original vendor bytes are unchanged; the tenth
+source patch and every adapter change are listed in `PATCHES.md`.
+
+The original retained-device nouveau PM transaction and external monitoring/
+ACPI/backlight publication remain incomplete. Native console sleep still
+uses the previously documented cold stop/recreate path. No retained-device
+PM, nForce chipset execution, sensor, hardware or guest evidence is claimed.
+
+Final continuation checks pass: complete ten-chip port/Mesa ASan+UBSan and
+independent UBSan tiers, both WGL compositions, all 72 K2 groups with zero
+failures (including eight nv2d and all 18 display-driver model tests), shared
+DRM, canonical i686 compilation, 5,092 ABI checks, current API reference and
+all 16 ledger tests. Fresh NVIDIA.CKM is 772,048 bytes, 132 RO/four RW pages,
+one provider, 232 IDs and 98 versioned imports. nm finds no duplicate external
+definitions/private weak imports; the real C loader passes 24 checks and
+refuses six metadata mutations. All 130 original pins and three adapted-source
+hashes match the archive. Ledger generation is byte-idempotent and preserves
+every evidence/unknown record. Exact commands, interrupted development runs
+and required outside-sandbox LSan/H1/i386 reruns are in the report's bound-PCI
+continuation. No owner decision is requested; the lane remains incomplete.

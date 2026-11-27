@@ -5,6 +5,17 @@ Admission must be automatic after a functional channel/fence/triangle check on
 this machine; a tester or physical board is not an approval prerequisite.
 An incomplete functional check must not be represented as completed admission.
 
+The bound-PCI continuation supplies actual configuration access, capability
+traversal, header/PCIe/PCI-X save and verified restore, decode/master control
+and native D0/D3hot transitions. BARs precede command/decode on restore;
+status W1C bits are never replayed as part of command writes. Peer handles
+are read-only and scoped to the port lifetime. D3 and failed configuration
+block register/VRAM I/O and work/IRQ dispatch. Research and exclusions are in
+[the validation record](../validation/fx-nvvieux.md#round-10-continuation-bound-configuration-and-pm-services).
+These are services for the still-required original retained-device
+suspend/resume transaction; they do not claim that path or the remaining
+sensor/ACPI/backlight publication is complete.
+
 Primary sources checked before implementation:
 
 - [Linux v3.3 nouveau](https://github.com/torvalds/linux/tree/v3.3/drivers/gpu/drm/nouveau),

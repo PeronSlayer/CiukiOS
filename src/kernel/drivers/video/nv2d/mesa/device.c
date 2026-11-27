@@ -552,6 +552,7 @@ int nv_mesa_create(const struct nv_mesa_io *io, const struct nv_mesa_config *cfg
         return -EINVAL;
     if ((io->irq_attach || io->irq_detach || io->irq_status) &&
         (!io->irq_attach || !io->irq_detach || !io->irq_status)) return -EINVAL;
+    if (!!io->pci_read != !!io->pci_write) return -EINVAL;
     /* nouveau_mem_vram_init does not release its TTM global references when
      * it fails, so nouveau_card_init's unwind leaves them taken (upstream
      * defect): an impossible heap is refused before the load instead. NV04-
@@ -569,7 +570,7 @@ int nv_mesa_create(const struct nv_mesa_io *io, const struct nv_mesa_config *cfg
     INIT_LIST_HEAD(&p->works);
     ciuki_nv_enter(p);
     p->start_ns = io->now_ns(io->ctx);
-    p->pdev = (struct pci_dev){.vendor = PCI_VENDOR_ID_NVIDIA, .device = cfg->pci_device,
+    p->pdev = (struct pci_dev){.bdf = cfg->pci_bdf, .vendor = PCI_VENDOR_ID_NVIDIA, .device = cfg->pci_device,
         .subsystem_vendor = cfg->pci_subsystem_vendor, .subsystem_device = cfg->pci_subsystem_device,
         .class = PCI_BASE_CLASS_DISPLAY << 16, .irq = (int)cfg->irq};
     p->pdev.resource[0] = (struct resource){cfg->bar0, (u64)cfg->bar0 + CIUKI_NV_BAR0_BYTES - 1, 0};

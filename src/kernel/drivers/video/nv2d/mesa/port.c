@@ -80,6 +80,8 @@ int nouveau_bios_init(struct drm_device *dev)
 int ciuki_nv_linux_fence_wait(void *, void *, bool, bool);
 int __nouveau_fence_wait(void *sync, void *arg, bool lazy, bool intr)
 {
+    if (ciuki_nv_current && ciuki_nv_current->lost) return -EIO;
+    if (ciuki_nv_current && ciuki_nv_current->pci_d3) return -EBUSY;
     int ret = ciuki_nv_linux_fence_wait(sync, arg, lazy, intr);
     if (ret == -EBUSY) ciuki_nv_fail(ciuki_nv_current, "fence_timeout");
     return ciuki_nv_current && ciuki_nv_current->lost ? -EIO : ret;
@@ -515,8 +517,25 @@ void ciuki_nv_iounmap(void __iomem *a)
  * must never assert INTA; NV03_PMC_INTR_0 still latches the sources the
  * port polls. */
 #define CIUKI_NV_PMC_INTR_EN_0 0x00000140u
+bool ciuki_nv_io_blocked(void)
+{
+    return ciuki_nv_current && (ciuki_nv_current->lost || ciuki_nv_current->pci_d3);
+}
+u64 ciuki_nv_linux_timer_read(struct drm_device *);
+u64 nv04_timer_read(struct drm_device *dev)
+{
+    struct ciuki_nv_port *p = ciuki_nv_current;
+    if (!ciuki_nv_io_blocked()) return ciuki_nv_linux_timer_read(dev);
+    /* Some original DMA/display loops use timer.read directly rather than
+     * nouveau_wait_*. Once I/O is revoked, a fixed all-ones PTIMER would
+     * never reach their deadline. These are cancellation ticks, not GPU
+     * time or qualification evidence. No device access/delay is allowed. */
+    p->cancellation_time += 1000000u;
+    return p->cancellation_time;
+}
 u32 ciuki_nv_ioread32(const void __iomem *a)
 {
+    if (ciuki_nv_current && (ciuki_nv_current->lost || ciuki_nv_current->pci_d3)) return ~0u;
     u32 off;
     if (bar0_cookie(a, &off)) return ciuki_nv_current->io->read(ciuki_nv_current->io->ctx, off);
     return *(const volatile u32 *)a;
@@ -524,6 +543,7 @@ u32 ciuki_nv_ioread32(const void __iomem *a)
 
 void ciuki_nv_iowrite32(u32 v, void __iomem *a)
 {
+    if (ciuki_nv_current && (ciuki_nv_current->lost || ciuki_nv_current->pci_d3)) return;
     u32 off;
     if (bar0_cookie(a, &off)) {
         if (ciuki_nv_current->lost) return;
@@ -536,6 +556,7 @@ void ciuki_nv_iowrite32(u32 v, void __iomem *a)
 
 u16 ciuki_nv_ioread16(const void __iomem *a)
 {
+    if (ciuki_nv_current && (ciuki_nv_current->lost || ciuki_nv_current->pci_d3)) return 0xffffu;
     u32 off;
     if (bar0_cookie(a, &off)) return (u16)(ciuki_nv_ioread32((const char __iomem *)a - (off & 3)) >> ((off & 2) * 8));
     return *(const volatile u16 *)a;
@@ -543,6 +564,7 @@ u16 ciuki_nv_ioread16(const void __iomem *a)
 
 void ciuki_nv_iowrite16(u16 v, void __iomem *a)
 {
+    if (ciuki_nv_current && (ciuki_nv_current->lost || ciuki_nv_current->pci_d3)) return;
     u32 off;
     if (bar0_cookie(a, &off)) {
         if (ciuki_nv_current->lost) return;
@@ -555,6 +577,7 @@ void ciuki_nv_iowrite16(u16 v, void __iomem *a)
 
 u8 ciuki_nv_ioread8(const void __iomem *a)
 {
+    if (ciuki_nv_current && (ciuki_nv_current->lost || ciuki_nv_current->pci_d3)) return 0xffu;
     u32 off;
     if (bar0_cookie(a, &off)) return ciuki_nv_current->io->read8(ciuki_nv_current->io->ctx, off);
     return *(const volatile u8 *)a;
@@ -562,6 +585,7 @@ u8 ciuki_nv_ioread8(const void __iomem *a)
 
 void ciuki_nv_iowrite8(u8 v, void __iomem *a)
 {
+    if (ciuki_nv_current && (ciuki_nv_current->lost || ciuki_nv_current->pci_d3)) return;
     u32 off;
     if (bar0_cookie(a, &off)) {
         if (!ciuki_nv_current->lost) ciuki_nv_current->io->write8(ciuki_nv_current->io->ctx, off, v);
@@ -572,6 +596,7 @@ void ciuki_nv_iowrite8(u8 v, void __iomem *a)
 
 void ciuki_nv_memcpy_fromio(void *d, const void __iomem *s, size_t n)
 {
+    if (ciuki_nv_current && (ciuki_nv_current->lost || ciuki_nv_current->pci_d3)) { memset(d, 0xff, n); return; }
     u32 off;
     if (bar0_cookie(s, &off)) {
         for (size_t i = 0; i < n; i++) ((u8 *)d)[i] = ciuki_nv_ioread8((const char __iomem *)s + i);
@@ -582,6 +607,7 @@ void ciuki_nv_memcpy_fromio(void *d, const void __iomem *s, size_t n)
 
 void ciuki_nv_memcpy_toio(void __iomem *d, const void *s, size_t n)
 {
+    if (ciuki_nv_current && (ciuki_nv_current->lost || ciuki_nv_current->pci_d3)) return;
     u32 off;
     if (bar0_cookie(d, &off)) {
         for (size_t i = 0; i < n; i++) ciuki_nv_iowrite8(((const u8 *)s)[i], (char __iomem *)d + i);
@@ -592,6 +618,7 @@ void ciuki_nv_memcpy_toio(void __iomem *d, const void *s, size_t n)
 
 void ciuki_nv_memset_io(void __iomem *d, int v, size_t n)
 {
+    if (ciuki_nv_current && (ciuki_nv_current->lost || ciuki_nv_current->pci_d3)) return;
     u32 off;
     if (bar0_cookie(d, &off)) {
         for (size_t i = 0; i < n; i++) ciuki_nv_iowrite8((u8)v, (char __iomem *)d + i);
@@ -604,23 +631,9 @@ void ciuki_nv_memset_io(void __iomem *d, int v, size_t n)
 void ciuki_nv_pci_set_master(struct pci_dev *pdev)
 {
     struct ciuki_nv_port *p = ciuki_nv_current;
-    (void)pdev;
+    if (!p || pdev != &p->pdev || p->pci_d3) return;
     if (p && !p->lost && p->io->bus_master && p->io->bus_master(p->io->ctx, 1))
         ciuki_nv_fail(p, "pci_master");
-}
-
-/* The port reads no configuration space (AGP and nForce paths are off). */
-int ciuki_nv_pci_read_config_dword(struct pci_dev *pdev, int where, u32 *value)
-{
-    (void)pdev; (void)where;
-    *value = 0;
-    return -ENODEV;
-}
-
-int ciuki_nv_pci_write_config_dword(struct pci_dev *pdev, int where, u32 value)
-{
-    (void)pdev; (void)where; (void)value;
-    return -ENODEV;
 }
 
 /* ---- time, waits, interrupts, work --------------------------------------------- */
@@ -650,6 +663,7 @@ static int service_irq(struct ciuki_nv_port *p)
 {
     int handled = 0;
     if (p->lost) return -EIO;
+    if (p->pci_d3) return 0;
     if (p->irq_installed && p->dev && p->driver->irq_handler && !p->in_irq) {
         u32 stat = p->io->read(p->io->ctx, NV03_PMC_INTR_0);
         if (stat == ~0u) ciuki_nv_fail(p, "bus_fault");
@@ -667,6 +681,7 @@ static int service_irq(struct ciuki_nv_port *p)
 static int routed_irq(void *ctx)
 {
     struct ciuki_nv_port *p = ctx;
+    if (p->pci_d3) return -EBUSY;
     ciuki_nv_enter(p);
     if (!p->lost && p->irq_routed) {
         u32 stat = p->io->read(p->io->ctx, NV03_PMC_INTR_0), registered = 0;
@@ -691,6 +706,13 @@ void ciuki_nv_wait_step(void)
 {
     struct ciuki_nv_port *p = ciuki_nv_current;
     if (!p) return;
+    if (p->lost || p->pci_d3) {
+        /* An original fence wait may have entered before a wait-point
+         * discovers the fault. Its jiffies deadline still needs a running
+         * CPU clock. Delay advances no GPU/work/IRQ and never calls step. */
+        if (p->io->delay_us) p->io->delay_us(p->io->ctx, 1000);
+        return;
+    }
     p->stats.wait_steps++;
     if (p->io->step) p->io->step(p->io->ctx);
     if (p->lost || p->in_step) return;

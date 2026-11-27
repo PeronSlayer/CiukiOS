@@ -55,6 +55,8 @@ void klog(const char *fmt,...) { (void)fmt; }
 static uint32_t irq_save(void) { return 0; }
 static void irq_restore(uint32_t flags) { (void)flags; }
 static void outl(uint16_t port,uint32_t value) { (void)port;(void)value; }
+static uint32_t inl(uint16_t port) { return port==0xcfc ? 0x011010deu : 0; }
+static void outb(uint16_t port,uint8_t value) { (void)port;(void)value; }
 static uint16_t cpu_inw(uint16_t port) { (void)port;return pci_command; }
 static void cpu_outw(uint16_t port,uint16_t value) { (void)port;if (!fail_disable || (value&4u)) pci_command=value; }
 /* round 6: test_mesa_lock.py's mutants compile a changed scratch copy */
@@ -636,6 +638,8 @@ static void probe_cleanup_fault(int dma)
     assert(platform.lost && !platform.qualified && !platform.loaded && !engine_model.lent);
     assert(live_pages && held_pins && heap_live && !heap_releases && !restarts);
     assert(dma ? (platform.master && (pci_command&4u) && !port_live) : (!platform.master && port_live));
+    bool master_before=platform.master;uint16_t command_before=pci_command;
+    assert(bus_master(NULL,1)==-EIO && platform.master==master_before && pci_command==command_before);
     assert(!unlocked && presenter_free());
     assert(nv2d_mesa_probe(GEN)==-EACCES);
     assert(nv2d_mesa_unload_ready()==-EBUSY && nv2d_mesa_fini()==-EBUSY && !cookie_releases);

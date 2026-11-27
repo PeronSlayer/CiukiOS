@@ -11,6 +11,8 @@ static uint16_t command=2;
 static uint32_t irq_save(void) { return 0; }
 static void irq_restore(uint32_t f) { (void)f; }
 static void outl(uint16_t port,uint32_t v) { (void)port;(void)v; }
+static uint32_t inl(uint16_t port) { return port==0xcfc ? 0x011010deu : 0; }
+static void outb(uint16_t port,uint8_t v) { (void)port;(void)v; }
 static uint16_t cpu_inw(uint16_t port) { (void)port;return command; }
 static void cpu_outw(uint16_t port,uint16_t v) { (void)port;command=v; }
 _Alignas(4096) static uint8_t ram[8u<<20];

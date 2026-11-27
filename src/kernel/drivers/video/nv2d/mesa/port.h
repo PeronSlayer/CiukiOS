@@ -17,6 +17,12 @@ struct ciuki_nv_port {
     const struct nv_mesa_io *io;
     struct nv_mesa_config cfg;
     struct pci_dev pdev;
+    /* Cached immutable identities of enumerated peers. Original nForce
+     * callers do not put every reference; cache dies with the port. */
+    struct pci_dev pci_peers[32];
+    unsigned pci_peer_count;
+    bool pci_d3; /* config accessible; no MMIO, work or IRQ dispatch */
+    u64 cancellation_time; /* terminates raw PTIMER waits after I/O revocation */
     struct drm_driver *driver;          /* registered by drm_pci_init (nouveau_drv.c) */
     struct pci_driver *pci_driver;
     struct drm_device *dev;             /* drm_get_pci_dev */

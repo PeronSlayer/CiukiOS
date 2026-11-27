@@ -15,6 +15,13 @@ FILL, overlapping COPY, SYNC, 8x8 PATTERN, scratch-row WRITE and the legacy
 32x32 cursor are provided through part A. Part C commands have no hook/ABI allocation on this branch. The semantic
 contract in the lead checkout remains input to that later integration. These 2D transport units add no public packet interface. The NV04-NV2x
 nouveau platform separately supplies native modes, DMA, AGP and routed IRQs.
+Its private PCI backend now supplies bound configuration, bounded capability
+traversal, header/control save and verified restore, decode/master management
+and D0/D3hot services. Peer reads support original nForce detection; peer
+writes refuse. Failed configuration and D3 prohibit subsequent MMIO/VRAM
+access and work dispatch. Retained-device nouveau suspend/resume still needs
+its BO/scanout and exclusive resume-POST transaction; these service additions
+do not replace that transaction or claim sensor/ACPI/backlight publication.
 
 Exact donor chipset IDs nominate candidates. Explicit 00f bridge aliases
 require read-only BAR0+1800 identification; Mac-only and GeForce7 IDs refuse.

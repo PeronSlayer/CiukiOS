@@ -876,6 +876,7 @@ void ciuki_nv_fput(struct file *);
 #define PCI_DMA_FROMDEVICE 2
 #define PCI_D0 0
 #define PCI_D3hot 3
+bool ciuki_nv_io_blocked(void);
 struct pci_device_id { u32 vendor, device, subvendor, subdevice, class, class_mask; unsigned long driver_data; };
 struct resource { resource_size_t start, end; unsigned long flags; };
 /* resource[] is filled from the owner's BARs; nothing is discovered here. */
@@ -887,6 +888,11 @@ struct pci_dev {
     struct device dev;
     void *drvdata;
     bool msi_enabled;
+    u16 bdf;
+    u32 saved_config[16];
+    bool state_saved;
+    struct { u16 offset, control; } saved_caps[16];
+    unsigned saved_cap_count;
 };
 #define to_pci_dev(d) container_of(d, struct pci_dev, dev)
 struct pci_driver;
@@ -908,18 +914,20 @@ struct pci_driver {
 #define pci_set_dma_mask(p, m) ((m) < DMA_BIT_MASK(32) ? -EIO : 0)
 #define pci_set_consistent_dma_mask(p, m) ((m) < DMA_BIT_MASK(32) ? -EIO : 0)
 #define pci_dma_supported(p, m) ((m) <= DMA_BIT_MASK(32))
-#define pci_is_pcie(p) ((void)(p), 0)
-#define pci_find_capability(p, c) 0
+int pci_find_capability(struct pci_dev *, int);
+#define pci_is_pcie(p) (pci_find_capability((p), 0x10) != 0)
 #define pci_map_page(p, page, off, n, dir) ((page)->bus + (off))
 #define pci_unmap_page(p, a, n, dir) ((void)(a))
 #define pci_dma_mapping_error(p, a) (!(a))
 #define dma_map_page(d, page, off, n, dir) ((page)->bus + (off))
 #define dma_unmap_page(d, a, n, dir) ((void)(a))
-#define pci_save_state(p) ((void)(p))
-#define pci_restore_state(p) ((void)(p))
-#define pci_disable_device(p) ((void)(p))
-#define pci_enable_device(p) 0
-#define pci_set_power_state(p, s) ((void)(p))
+int pci_save_state(struct pci_dev *);
+void pci_restore_state(struct pci_dev *);
+void pci_disable_device(struct pci_dev *);
+int pci_enable_device(struct pci_dev *);
+int pci_set_power_state(struct pci_dev *, int);
+int pci_read_config_word(struct pci_dev *, int, u16 *);
+int pci_write_config_word(struct pci_dev *, int, u16);
 /* PCI bus mastering (Linux pci_set_master) is the owner's, enabled while a
  * client is open (the NV04 push buffer and every GART object need it). */
 void ciuki_nv_pci_set_master(struct pci_dev *);
@@ -930,9 +938,8 @@ int ciuki_nv_pci_write_config_dword(struct pci_dev *, int, u32);
 #define pci_write_config_dword(p, o, v) ciuki_nv_pci_write_config_dword((p), (o), (v))
 #define swiotlb_nr_tbl() 0
 #define PCI_DEVFN(slot, func) ((((slot) & 0x1f) << 3) | ((func) & 0x07))
-/* nForce IGP memory sizing (nouveau_mem_detect_nforce): not admitted. */
-#define pci_get_bus_and_slot(b, d) ((struct pci_dev *)NULL)
-#define pci_dev_put(p) ((void)(p))
+struct pci_dev *pci_get_bus_and_slot(unsigned, unsigned);
+void pci_dev_put(struct pci_dev *);
 #define pci_enable_msi(p) (-EINVAL)
 #define pci_disable_msi(p) ((void)(p))
 #define vga_client_register(p, c, a, d) ((void)(p), 0)
