@@ -75,6 +75,9 @@ static int operation_open(struct files_app *a,const char *path)
     if (e==1) {
         char *arg[2]; int n=fm_launch_arguments(r->arguments,arg,1);
         e=n==1 ? files_navigate(a,arg[0]) : -EINVAL;
+    } else if (!e && !strcmp(r->target,"/Programs/files") && a->zip_list && !strncmp(r->arguments,"\"zip:/",6)) {
+        char *arg[2]; int n=fm_launch_arguments(r->arguments,arg,1);
+        e=n==1 ? files_navigate(a,arg[0]) : -EINVAL;
     } else if (!e) e=operation_spawn_record(a,r);
     free(r); return e;
 }
@@ -195,6 +198,12 @@ static int with_accept(struct du_ui *u,int button,void *ctx)
     if (strlen(u->dialog.items[3].text)>=sizeof(o->program)) return 1;
     strcpy(o->program,u->dialog.items[3].text);
     if (button==2) { o->browse_with=1; return 0; }
+    if (a->zip_list && zip_file(o->selected) && !strcmp(o->program,_("Compressed (zipped) Folders"))) {
+        int error=0;
+        if (u->dialog.items[4].value) error=fm_registry_set(".zip","","CompressedFolder");
+        if (error<0) return du_dialog_problem(u,DU_DLG_ICON_ERROR,_("Cannot open the file or save the association: %s (%d)"),ciuki_strerror(-error),-error);
+        zip_open_folder(a,o->selected); return 0;
+    }
     char *native=malloc(FM_PATH); if (!native) return 1;
     int e=fm_posix_path(native,o->program); struct fm_meta meta;
     if (!e) e=a->model.fs.stat_path(a->model.fs.ctx,native,&meta);
@@ -235,6 +244,11 @@ static void with_changed(struct du_ui *u,const struct du_event *e,void *ctx)
 static void with_programs(struct files_app *a)
 {
     struct files_operations *o=a->operations; o->with_count=0;
+    if (a->zip_list && zip_file(o->selected)) {
+        snprintf(o->with_targets[0],FM_PATH,"%s",_("Compressed (zipped) Folders"));
+        snprintf(o->with_labels[0],sizeof(o->with_labels[0]),"%s",_("Compressed (zipped) Folders"));
+        o->with_rows[0]=(struct du_item){.text={o->with_labels[0]}}; o->with_count=1;
+    }
     (void)a->model.fs.list(a->model.fs.ctx,"/Programs",FM_LIST_NAMES_ONLY,with_program_emit,o);
     for (unsigned i=0;i<4096 && o->with_count<128;i++) {
         char name[260],key[340],command[FM_PATH];
@@ -728,12 +742,6 @@ void files_shell_action(struct files_app *a,int action,const char *path)
 }
 void files_open_document(struct files_app *a,const char *path)
 {
-    if (a->zip_list && zip_file(path)) {
-        char location[FM_PATH]; int error=zip_location(location,path);
-        if (!error) error=files_navigate(a,location);
-        if (error) zip_error_box(a,error);
-        return;
-    }
     int e=operation_open(a,path);
     if(e<0)error_box(a,_("Open"),_("Cannot open the saved document:"),e);
 }

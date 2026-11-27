@@ -9,7 +9,15 @@
 static ciukizip_limits lim;
 static size_t bufcap = (size_t)1 << 20;
 static const char *password;
-static int use_cb;
+static int use_cb, stream_output;
+static uint64_t sink_bytes;
+static int sink_fail;
+static int sink_write(void *ctx, const void *buf, size_t len)
+{
+    (void)ctx; (void)buf;
+    if (sink_fail) return -1;
+    sink_bytes += len; return 0;
+}
 static long fail_after = -1;
 static const char *outdir;
 
@@ -105,9 +113,14 @@ static int dump(const char *path)
                e.crc32, e.is_dir, e.name_safe, e.encrypted, e.year, e.mon, e.mday, e.hour,
                e.min, e.sec, e.external_attr);
         if (rc != CIUKIZIP_E_LIMIT) {
-            xr = ciukizip_extract(z, password, buf, bufcap, &len);
+            if (stream_output) {
+                uint64_t got = 0; sink_bytes = 0;
+                xr = ciukizip_extract_stream(z, password, sink_write, NULL, &got);
+                if (xr == CIUKIZIP_OK && got != sink_bytes) abort();
+                len = (size_t)got;
+            } else xr = ciukizip_extract(z, password, buf, bufcap, &len);
             printf("EXT %d %d %zu\n", idx, xr, len);
-            if (xr == CIUKIZIP_OK && outdir) {
+            if (xr == CIUKIZIP_OK && outdir && !stream_output) {
                 char p[1024];
                 FILE *o;
                 snprintf(p, sizeof(p), "%s/%d.bin", outdir, idx);
@@ -226,6 +239,8 @@ int main(int argc, char **argv)
     int i = 1;
     while (i < argc && argv[i][0] == '-' && argv[i][1]) {
         char o = argv[i][1];
+        if (o == 'S') { stream_output = 1; i++; continue; }
+        if (o == 'W') { stream_output = 1; sink_fail = 1; i++; continue; }
         if (o == 'u') { lim.allow_unsafe_names = 1; i++; continue; }
         if (o == 'c') { use_cb = 1; i++; continue; }
         if (i + 1 >= argc) break;

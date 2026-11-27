@@ -71,6 +71,14 @@ static int function(struct wr_server *s) \
 }
 #define COMPONENT_INSTALL(function, marker_path, table, table_version) \
     COMPONENT_INSTALL_AT(function, marker_path, table, "Software\\Classes\\", table_version)
+/* fx-zipopen: seed on existing hives too, without overwriting an installer or
+ * recreating a registration the user subsequently removed. */
+static const struct { const char *key, *name, *value; } zip_defaults[] = {
+    {".zip", "", "CompressedFolder"},
+    {"CompressedFolder", "", "Compressed (zipped) Folder"},
+    {"CompressedFolder\\shell", "", "open"},
+    {"CompressedFolder\\shell\\open\\command", "", "\"/Programs/files\" \"zip:%1|\""}};
+COMPONENT_INSTALL(zip_install,"Software\\CiukiOS\\Components\\CompressedFolder",zip_defaults,1)
 /* Version 2 (fx-bc-net7): adds the .wsh/WSHFile settings-file rows.
  * Version 3 (fx-bc-net7 round 4): adds the .wsf/WSFFile Windows Script File rows. */
 COMPONENT_INSTALL(wsh_install,"Software\\CiukiOS\\Components\\WSH",wsh_defaults,3)
@@ -318,7 +326,7 @@ int wr_defaults(struct wr_server *s,unsigned width,unsigned height,unsigned bpp)
     for(unsigned i=0;i<sizeof(classes)/sizeof(*classes);i++){
         char path[512];snprintf(path,sizeof(path),"Software\\Classes\\%s",classes[i][0]);if(!string(s,ensure(s,0,path),"",classes[i][1],0))return 0;
     }
-    if(!wsh_install(s)||!ole_install(s)||!shell_install(s)||!wab_install(s)||!help_install(s)||!regfile_install(s)||!ie_install(s)||!facts_install(s)||!msi_install(s)||!crypto_install(s))return 0;
+    if(!zip_install(s)||!wsh_install(s)||!ole_install(s)||!shell_install(s)||!wab_install(s)||!help_install(s)||!regfile_install(s)||!ie_install(s)||!facts_install(s)||!msi_install(s)||!crypto_install(s))return 0;
     static const char *const both_classes[]={
         "Software\\Classes\\CLSID\\{D7B70EE0-4340-11CF-B063-0020AFC2CD35}\\InprocServer32",
         "Software\\Classes\\CLSID\\{3C305196-50DB-11D3-9CFE-00C04FD930C5}\\InprocServer32",

@@ -4952,12 +4952,6 @@ static void open_item(struct files_app *a, unsigned index, int with_note)
     if (!a->model.path[0] && with_note) return;
     if (e->bin) { bin_item_properties(a, index); return; }   /* G2: an item in the bin opens its properties */
     if (fm_entry_path(&a->model, index, path)) return;
-    if (!with_note && a->zip_list && e->meta.type==FM_FILE && zip_file(e->name)) {
-        char location[FM_PATH]; int error=zip_location(location,path);
-        if (!error) error=files_navigate(a,location);
-        if (error) zip_error_box(a,error);
-        return;
-    }
     if (e->meta.type == FM_DIR && !with_note) { files_navigate(a, path); return; }
     snprintf(a->open_path, sizeof(a->open_path), "%s", path);   /* filesperf2: a launch that finds it gone says so (missing_item) */
     if(!with_note && soundfont_file(e->name)){install_soundfont(a,index);return;}
@@ -6301,7 +6295,10 @@ static void context(struct files_app *a, const struct du_event *e)
             for (unsigned k=0;k<a->verb_menu_count;k++) merge|=!strcasecmp(a->verb_menu[k].name,"open") && !strcmp(a->verb_menu[k].label,"Mer&ge");
         }
         popup_add(a, merge ? C_("files popup item", "Mer&ge") : C_("files popup item", "&Open"), C_OPEN, autoplay >= 0 ? 0 : DU_ITEM_DEFAULT);
-        if(n==1 && a->zip_extract && it->meta.type==FM_FILE && zip_file(it->name)) popup_add(a,_("Extract All..."),C_ZIP_EXTRACT,0);
+        if(n==1 && it->meta.type==FM_FILE && zip_file(it->name)) {
+            if (a->zip_list) popup_add(a,_("Compressed (zipped) Folders"),C_ZIP_OPEN,0);
+            if (a->zip_extract) popup_add(a,_("Extract All..."),C_ZIP_EXTRACT,0);
+        }
         if(n==1 && it->meta.type==FM_FILE && soundfont_file(it->name))popup_add(a,_("Install SoundFont"),C_INSTALL_SF,0);
         if (it->meta.type==FM_DIR) popup_add(a,C_("files popup item", "E&xplore"),C_EXPLORE_SELECTION,0);
         if (a->verb_menu_count) {
@@ -6858,6 +6855,12 @@ static void command(struct files_app *a, int id)
         if (r) error_box(a, _("Files"), _("Cannot refresh the folder:"), r);
         break;
     }
+    case C_ZIP_OPEN:
+        if (a->zip_list && m->active<m->count) {
+            char path[FM_PATH];
+            if (!fm_entry_path(m,m->active,path) && zip_file(path)) zip_open_folder(a,path);
+        }
+        break;
     case C_ZIP_EXTRACT: zip_extract_dialog(a); break;
     case C_INSTALL_SF:
         if (fm_selected(m,NULL)==1) {

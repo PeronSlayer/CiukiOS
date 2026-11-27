@@ -107,6 +107,8 @@ static void model_tests(void)
     fm_address_visit(n,"/FOLDER10"); assert(n->count==25 && !strcmp(n->addresses[0],"/FOLDER10"));
     struct fm_folder_view *v=fm_folder_view(n,"/Documents",0); v->auto_arrange=0; v->widths[0]=287;
     fm_folder_view(n,"/Documents",1)->widths[0]=129;
+    fm_address_visit(n,"zip:/Documents/archive.zip|folder/");
+    fm_folder_view(n,"zip:/Documents/archive.zip|folder/",0);
     fake_short_io=1; assert(!fm_navigation_save(&fake_vfs,n)); assert(!fm_navigation_load(&fake_vfs,loaded));
     assert(!memcmp(n,loaded,sizeof(*n))); fake_short_io=0;
     int record=fake_lookup("/system/settings/files.navigation"); assert(record>=0);

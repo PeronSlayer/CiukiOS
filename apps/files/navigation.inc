@@ -93,7 +93,8 @@ int fm_navigation_infotips(const struct fm_vfs *fs)
     return !(nav_get(header+16)&FM_HIDE_INFOTIPS);
 }
 static int nav_string(const unsigned char *p)
-{ return memchr(p,0,FM_PATH) && (!p[0] || p[0]=='/' || !strcmp((const char *)p,FM_RECYCLE)); }
+{ return memchr(p,0,FM_PATH) && (!p[0] || p[0]=='/' || !strcmp((const char *)p,FM_RECYCLE) ||
+    (!strncmp((const char *)p,"zip:/",5) && strchr((const char *)p+4,'|'))); }
 int fm_navigation_load(const struct fm_vfs *f,struct fm_navigation *n)
 {
     char path[FM_PATH]; int r=nav_path(path,sizeof(path));

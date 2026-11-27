@@ -41,7 +41,12 @@ class SDKZip(unittest.TestCase):
             subprocess.run([manifest['tools']['llvm-ar']['path'], 'rcsD', str(lib / 'libzip.a'), *map(str, objects)], check=True)
             for unit in ('zip.c', 'app.c', 'files.c'):
                 subprocess.run(['nice', '-n', '19', clang, *manifest['flags'], '-Werror', '-nostdinc',
-                                '-isystem', resource, '-I', str(inc), '-c', str(ROOT / 'apps/files' / unit),
+                                '-isystem', resource,
+                                # Compile the integration head against its current ABI/overlay;
+                                # the read-only installed SDK can predate desktop records.
+                                '-I', str(ROOT / 'sdk/sysroot-overlay/include'),
+                                '-I', str(ROOT / 'src/kernel/include'),
+                                '-I', str(inc), '-c', str(ROOT / 'apps/files' / unit),
                                 '-o', str(out / ('files-' + unit + '.o'))], check=True)
             # Inspect every external strong definition, including the FreeType
             # archive whose gzip unit includes .c files. Weak symbols may co-exist.

@@ -21,14 +21,14 @@ class Consumers(unittest.TestCase):
         cls.tmp = tempfile.TemporaryDirectory(prefix='xf6-', dir=ROOT / 'build/host')
         cls.folder = Path(cls.tmp.name)
         cls.tool = cls.folder / 'consumer'
-        cls.env = {**os.environ, 'ASAN_OPTIONS': 'detect_leaks=1'}
+        cls.env = {**os.environ, 'ASAN_OPTIONS': os.environ.get('ASAN_OPTIONS', 'detect_leaks=1')}
         sources = [HERE / 'consumer_tool.c', ROOT / 'apps/files/zip.c', ROOT / 'apps/files/model.c',
                    ROOT / 'tests/host/desktop/fake_vfs.c', *sorted((ROOT / 'sdk/libzip').glob('*.c'))]
         mode = os.environ.get('ZIP_SANITIZE', '')
         sanitize = ['-fsanitize=' + ('address,undefined' if mode=='1' else mode), '-fno-sanitize-recover=undefined'] if mode else []
         subprocess.run(['nice', '-n', '19', 'clang', '-std=c17', '-O1', '-g', '-Wall', '-Wextra', '-Werror',
                         '-I', str(ROOT / 'src/kernel/include'), '-DUSE_FILE32API', '-D_POSIX_C_SOURCE=200809L', '-ffunction-sections', '-fdata-sections',
-                        *sanitize, '-Wl,--gc-sections', *map(str, sources), '-o', str(cls.tool)], check=True)
+                        *sanitize, '-Wl,--gc-sections', '-Wl,--wrap=malloc', *map(str, sources), '-o', str(cls.tool)], check=True)
 
     @classmethod
     def tearDownClass(cls):
@@ -90,6 +90,7 @@ class Consumers(unittest.TestCase):
         for name in ('../escape', '/absolute', 'C:/escape', 'folder/../../escape', 'a./b', 'a /b', 'a//b', './b'):
             with self.subTest(name=name): self.refused(self.archive(zf.Entry(name, b'x')), errno.EPERM)
         self.refused(self.archive(zf.Entry('link', b'elsewhere', attr=0o120777 << 16)), errno.EPERM)
+        self.refused(self.archive(zf.Entry('L' * 2000, b'x')), errno.ENAMETOOLONG)
 
     def test_encrypted_refused(self):
         self.refused(self.archive(zf.Entry('secret', b'x', password=b'password')), errno.EACCES)
@@ -103,9 +104,33 @@ class Consumers(unittest.TestCase):
         for names in (('a', 'A'), ('a', 'a-b', 'a/b'), ('a\\b', 'a/b')):
             self.refused(self.archive(*(zf.Entry(n, b'x') for n in names)), errno.EPERM)
 
-    def test_unsupported_and_bounds(self):
+    def test_unsupported_and_short_stream(self):
         self.refused(self.archive(zf.Entry('old', b'x', method=6)), errno.ENOTSUP)
-        self.refused(self.archive(zf.Entry('huge', b'x', usize=256 * 1024 * 1024 + 1)), errno.EFBIG)
+        self.refused(self.archive(zf.Entry('huge', b'x', usize=256 * 1024 * 1024 + 1)), errno.EILSEQ)
+
+    def test_listing_uses_metadata_not_expansion(self):
+        for size in ((1 << 32) + 1, (1 << 64) - 1):
+            text = self.run_zip(self.archive(zf.Entry('huge', b'x', usize=size, zip64=True)), 'list=')
+            self.assertIn('LIST 0', text)
+            self.assertIn('ITEM 0 huge', text)
+
+    def test_real_resource_errors_rollback(self):
+        data = self.archive(zf.Entry('dir/file', b'bytes'))
+        for mode, error in (('memfail', errno.ENOMEM), ('nospace', errno.ENOSPC), ('filebig', errno.EFBIG)):
+            text = self.run_zip(data, mode)
+            self.assertIn(f'EXTRACT {-error}', text)
+            self.assertNotIn('/stage', text)
+
+    def test_large_expansion_streamed(self):
+        path = self.folder / 'large.zip'
+        sizes = zf.write_large(path)
+        p = subprocess.run([str(self.tool), str(path), 'large'], env=self.env,
+                           capture_output=True, text=True, timeout=300)
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertIn('LIST 0', p.stdout)
+        self.assertEqual(p.stdout.count('ITEM 0 large'), 4)
+        self.assertIn('EXTRACT 0', p.stdout)
+        self.assertIn(f'STREAMED {sum(sizes)}', p.stdout)
 
     def test_existing_destination_untouched(self):
         text = self.run_zip(self.archive(zf.Entry('first', b'x')), 'exists')

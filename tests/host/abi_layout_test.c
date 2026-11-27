@@ -8459,6 +8459,10 @@ _Static_assert(CIUKI_POWER_CAN_HIBERNATE == 32u, "hibernate capability");
 _Static_assert(CIUKI_DISPLAY_SET_REFRESH == 6u, "set refresh operation");
 
 /* XF-6: installed ZIP header. Literal i686 oracle; no wire pointers. */
+/* fx-zipopen adds a function only; no records or numeric constants. */
+_Static_assert(__builtin_types_compatible_p(__typeof__(&ciukizip_extract_stream),
+               int (*)(ciukizip *, const char *, int (*)(void *, const void *, size_t), void *, uint64_t *)),
+               "ZIP streaming extraction signature");
 _Static_assert(CIUKIZIP_NAME_MAX==1024,"ZIP name bound");
 _Static_assert(CIUKIZIP_OK==0,"ZIP OK");
 _Static_assert(CIUKIZIP_E_PARAM==-1,"ZIP E_PARAM");

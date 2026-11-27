@@ -787,6 +787,26 @@ static __attribute__((noinline)) void association_tests(const char *directory)
     puts("PASS AX-14 native script associations: WScript, CScript, Edit and quoted paths");fflush(stdout);
     assert(!fm_association("/work/picture.bmp",NULL,&builtin) && !strcmp(builtin.target,"/Programs/viewer"));
     assert(!fm_association("/work/sound.wav",NULL,&builtin) && !strcmp(builtin.target,"/Programs/music"));
+    /* fx-zipopen: default CompressedFolder and a normal WinRAR installer takeover
+     * feed the same resolver used by desktop shortcuts and Run. */
+    fake_file("/work/a file.zip",1,0);
+    assert(!fm_registry_get(".zip","",(char[64]){0},64));
+    assert(!fm_launch_resolve(&fake_vfs,"/work/a file.zip",NULL,&builtin));
+    assert(!strcmp(builtin.target,"/Programs/files") && !strcmp(builtin.arguments,"\"zip:/work/a file.zip|\""));
+    assert(!desk_run_resolve(&fake_vfs,"\"C:\\work\\a file.zip\"",run_env,NULL,&builtin));
+    assert(!strcmp(builtin.target,"/Programs/files") && !strcmp(builtin.arguments,"\"zip:/work/a file.zip|\""));
+    assert(!fm_registry_set(".zip","","WinRAR.ZIP"));
+    assert(!fm_registry_set("WinRAR.ZIP","","Archivio WinRAR ZIP"));
+    assert(!fm_registry_set("WinRAR.ZIP\\shell\\open\\command","","\"C:\\Program Files\\WinRAR\\WinRAR.exe\" \"%1\""));
+    assert(!fm_launch_resolve(&fake_vfs,"/work/a file.zip",NULL,&builtin));
+    assert(!strcmp(builtin.target,"/Program Files/WinRAR/WinRAR.exe") && !strcmp(builtin.arguments,"\"/work/a file.zip\""));
+    assert(!desk_run_resolve(&fake_vfs,"\"C:\\work\\a file.zip\"",run_env,NULL,&builtin));
+    assert(!strcmp(builtin.target,"/Program Files/WinRAR/WinRAR.exe"));
+    assert(!fm_registry_set("WinRAR.ZIP\\shell","","extract"));
+    assert(!fm_registry_set("WinRAR.ZIP\\shell\\extract\\command","","\"C:\\Program Files\\WinRAR\\WinRAR.exe\" x \"%1\""));
+    assert(!fm_launch_resolve(&fake_vfs,"/work/a file.zip",NULL,&builtin));
+    assert(!strcmp(builtin.arguments,"x \"/work/a file.zip\""));
+    puts("PASS fx-zipopen default CompressedFolder, WinRAR HKCR layout, desktop resolver and Run default verb");
     /* fx-rtfm round 4: a registration file merges through the Registry Editor (its default verb, shown Mer&ge, which
      * asks first: apps/regedit/cmdline.c), and Edit opens it as text. */
     assert(!fm_association("/work/merge.reg",NULL,&builtin) && !strcmp(builtin.target,"/Programs/regedit") &&
@@ -926,6 +946,7 @@ static __attribute__((noinline)) void association_tests(const char *directory)
     run_history_tests();
     assert(!registry.handles); assert(calls>40);
     assert(!wr_flush(&registry)); wr_destroy(&registry); assert(wr_init(&registry,&io,0));
+    char zip_class[64]; assert(!fm_registry_get(".zip","",zip_class,sizeof(zip_class)) && !strcmp(zip_class,"WinRAR.ZIP"));
     char persisted[32]; assert(!fm_registry_root_get(W32R_HKCU,DESK_RUN_KEY,"MRUList",persisted,sizeof(persisted)) && !strcmp(persisted,"aab!z"));
     fm_destroy(m); free(m); free(t); free(r); wr_destroy(&registry); fm_registry_exchange=NULL; fake_assert_clean();
     puts("PASS G8 HKCR: production service, shared native/Win32 data, Always use, verbs/default/icon/description/EditFlags, ShellNew templates and NullFile");

@@ -1,6 +1,7 @@
 /* ciukizip.c -- CiukiOS glue over zlib 1.3.1 inflate and minizip unzip.c.
- * See ciukizip.h and UPSTREAM.md.  Freestanding-friendly: only malloc/free/
- * memcpy/strlen from the C library, no FILE. */
+ * See ciukizip.h and UPSTREAM.md. Uses libc allocation, strings and errno;
+ * no FILE. */
+#include <errno.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -8,11 +9,7 @@
 #include "unzip.h"
 #include "ciukizip.h"
 
-#define DEF_MAX_ENTRIES   65536u
-#define DEF_MAX_ENTRY     ((uint64_t)256u << 20)
-#define DEF_MAX_TOTAL     ((uint64_t)1u << 30)
-#define DEF_MAX_RATIO     1100u
-#define READ_CHUNK        ((uint64_t)1u << 20)
+#define READ_CHUNK        65536u
 
 struct ciukizip {
     unzFile uf;
@@ -24,6 +21,7 @@ struct ciukizip {
     uint64_t comment_len;
     uint64_t total;
     int io_err;
+    int range_err;
     int have_cur;
 };
 
@@ -46,11 +44,15 @@ static uLong zread(voidpf opaque, voidpf stream, void *buf, uLong size)
     ciukizip *z = (ciukizip *)opaque;
     uint64_t n;
     (void)stream;
-    if (z->pos >= lsize(z))
+    if (z->pos >= lsize(z)) {
+        if (size) z->range_err = 1;
         return 0;
+    }
     n = lsize(z) - z->pos;
     if (n > (uint64_t)size)
         n = size;
+    else if (n < (uint64_t)size)
+        z->range_err = 1;
     if (n == 0)
         return 0;
     if (z->src.read(z->src.ctx, z->base + z->pos, buf, (size_t)n) != 0) {
@@ -76,7 +78,7 @@ static ZPOS64_T ztell(voidpf opaque, voidpf stream)
 static long zseek(voidpf opaque, voidpf stream, ZPOS64_T offset, int origin)
 {
     ciukizip *z = (ciukizip *)opaque;
-    int64_t base, delta = (int64_t)offset, np;
+    int64_t base, delta = (int64_t)offset;
     (void)stream;
     switch (origin) {
     case ZLIB_FILEFUNC_SEEK_SET: base = 0; break;
@@ -84,12 +86,12 @@ static long zseek(voidpf opaque, voidpf stream, ZPOS64_T offset, int origin)
     case ZLIB_FILEFUNC_SEEK_END: base = (int64_t)lsize(z); break;
     default: return -1;
     }
-    if (z->src.size > (uint64_t)INT64_MAX)
+    /* Validate before adding: ZIP64 offsets must not overflow signed seeks. */
+    if (delta < -base || (delta >= 0 && (uint64_t)delta > lsize(z) - (uint64_t)base)) {
+        z->range_err = 1;
         return -1;
-    np = base + delta;
-    if (np < 0 || (uint64_t)np > lsize(z))
-        return -1;
-    z->pos = (uint64_t)np;
+    }
+    z->pos = (uint64_t)(base + delta);
     return 0;
 }
 
@@ -185,7 +187,7 @@ int ciukizip_open(ciukizip **out, const ciukizip_source *src, const ciukizip_lim
     if (!out)
         return CIUKIZIP_E_PARAM;
     *out = NULL;
-    if (!src || !src->read || src->size == 0 || src->size > (uint64_t)INT64_MAX / 2)
+    if (!src || !src->read || src->size == 0 || src->size > (uint64_t)INT64_MAX)
         return src && src->read && src->size == 0 ? CIUKIZIP_E_FORMAT : CIUKIZIP_E_PARAM;
     z = (ciukizip *)calloc(1, sizeof(*z));
     if (!z)
@@ -193,10 +195,6 @@ int ciukizip_open(ciukizip **out, const ciukizip_source *src, const ciukizip_lim
     z->src = *src;
     if (limits)
         z->lim = *limits;
-    if (!z->lim.max_entries) z->lim.max_entries = DEF_MAX_ENTRIES;
-    if (!z->lim.max_entry_size) z->lim.max_entry_size = DEF_MAX_ENTRY;
-    if (!z->lim.max_total_size) z->lim.max_total_size = DEF_MAX_TOTAL;
-    if (!z->lim.max_ratio) z->lim.max_ratio = DEF_MAX_RATIO;
 
     rc = check_eocd(z);
     if (rc != CIUKIZIP_OK) {
@@ -214,9 +212,10 @@ int ciukizip_open(ciukizip **out, const ciukizip_source *src, const ciukizip_lim
     ff.zerror_file = zerror;
     ff.opaque = z;
 
+    errno = 0;
     z->uf = unzOpen2_64("", &ff);
     if (!z->uf) {
-        int e = z->io_err ? CIUKIZIP_E_IO : CIUKIZIP_E_FORMAT;
+        int e = z->io_err ? CIUKIZIP_E_IO : errno == ENOMEM ? CIUKIZIP_E_NOMEM : CIUKIZIP_E_FORMAT;
         free(z);
         return e;
     }
@@ -224,7 +223,7 @@ int ciukizip_open(ciukizip **out, const ciukizip_source *src, const ciukizip_lim
         ciukizip_close(z);
         return CIUKIZIP_E_FORMAT;
     }
-    if (gi.number_entry > z->lim.max_entries) {
+    if (z->lim.max_entries && gi.number_entry > z->lim.max_entries) {
         ciukizip_close(z);
         return CIUKIZIP_E_LIMIT;
     }
@@ -356,6 +355,8 @@ static int map_unz(ciukizip *z, int rc)
         return CIUKIZIP_OK;
     if (z->io_err)
         return CIUKIZIP_E_IO;
+    if (rc == Z_MEM_ERROR || (rc == UNZ_INTERNALERROR && !z->range_err))
+        return CIUKIZIP_E_NOMEM;
     if (rc == UNZ_END_OF_LIST_OF_FILE)
         return CIUKIZIP_E_END;
     if (rc == UNZ_CRCERROR)
@@ -493,17 +494,18 @@ int ciukizip_locate(ciukizip *z, const char *name, int case_sensitive, ciukizip_
 
 /* ---- extraction ----------------------------------------------------------- */
 
-int ciukizip_extract(ciukizip *z, const char *password, void *buf, size_t cap, size_t *out_len)
+static int extract(ciukizip *z, const char *password, void *buf, size_t cap,
+                   int (*write)(void *, const void *, size_t), void *ctx, uint64_t *out_len)
 {
     ciukizip_entry e;
     unsigned char *dst = (unsigned char *)buf;
     uint64_t us, cs, off = 0;
     int rc, method = 0, err = CIUKIZIP_OK, enc;
-    uLong crc;
+    uLong crc = crc32(0L, Z_NULL, 0);
 
     if (out_len)
         *out_len = 0;
-    if (!z || !z->have_cur || (!buf && cap))
+    if (!z || !z->have_cur || (!write && !buf && cap))
         return CIUKIZIP_E_PARAM;
 
     rc = describe(z, &e);
@@ -522,43 +524,73 @@ int ciukizip_extract(ciukizip *z, const char *password, void *buf, size_t cap, s
     cs = e.compressed_size;
     if (cs > z->src.size)
         return CIUKIZIP_E_FORMAT;
-    if (us > z->lim.max_entry_size || us > (uint64_t)cap)
+    if ((z->lim.max_entry_size && us > z->lim.max_entry_size) || (!write && us > (uint64_t)cap))
         return CIUKIZIP_E_TOOBIG;
-    if (us > z->lim.max_total_size - z->total)
+    if (z->lim.max_total_size && us > z->lim.max_total_size - z->total)
         return CIUKIZIP_E_TOOBIG;
-    if (e.method == 8 && us > 0 && us / z->lim.max_ratio > cs)
+    if (z->lim.max_ratio && e.method == 8 && us > 0 && (us - 1) / z->lim.max_ratio >= cs)
         return CIUKIZIP_E_BOMB;
 
+    if (write) {
+        dst = malloc(READ_CHUNK);
+        if (!dst) return CIUKIZIP_E_NOMEM;
+    }
+    z->range_err = 0;
     rc = unzOpenCurrentFile3(z->uf, &method, NULL, 0, enc ? password : NULL);
-    if (rc != UNZ_OK)
+    if (rc != UNZ_OK) {
+        if (write) free(dst);
         return map_unz(z, rc);
+    }
 
     while (off < us) {
         uint64_t chunk = us - off;
         int n;
         if (chunk > READ_CHUNK)
             chunk = READ_CHUNK;
-        n = unzReadCurrentFile(z->uf, dst + off, (unsigned)chunk);
+        unsigned char *bytes = write ? dst : dst + (size_t)off;
+        n = unzReadCurrentFile(z->uf, bytes, (unsigned)chunk);
         if (n < 0) {
-            err = z->io_err ? CIUKIZIP_E_IO : (enc ? CIUKIZIP_E_BADPASSWORD : CIUKIZIP_E_FORMAT);
+            err = z->io_err ? CIUKIZIP_E_IO : n == Z_MEM_ERROR ? CIUKIZIP_E_NOMEM :
+                  (enc ? CIUKIZIP_E_BADPASSWORD : CIUKIZIP_E_FORMAT);
             break;
         }
         if (n == 0) {
             err = enc ? CIUKIZIP_E_BADPASSWORD : CIUKIZIP_E_FORMAT;  /* short stream */
             break;
         }
+        crc = crc32_z(crc, bytes, (z_size_t)n);
+        if (write && write(ctx, bytes, (size_t)n)) {
+            err = CIUKIZIP_E_IO;
+            break;
+        }
         off += (uint64_t)n;
     }
     rc = unzCloseCurrentFile(z->uf);
+    if (write) free(dst);
     if (err != CIUKIZIP_OK)
         return err;
-    crc = crc32_z(0L, us ? dst : Z_NULL, (z_size_t)us);
     if ((uint32_t)crc != e.crc32 || rc == UNZ_CRCERROR)
         return enc ? CIUKIZIP_E_BADPASSWORD : CIUKIZIP_E_CRC;
-    z->total += us;
+    if (z->lim.max_total_size) z->total += us;
     if (out_len)
-        *out_len = (size_t)us;
+        *out_len = us;
     return CIUKIZIP_OK;
+}
+
+int ciukizip_extract(ciukizip *z, const char *password, void *buf, size_t cap, size_t *out_len)
+{
+    uint64_t size = 0;
+    int rc = extract(z, password, buf, cap, NULL, NULL, &size);
+    if (out_len) *out_len = (size_t)size;
+    return rc;
+}
+
+int ciukizip_extract_stream(ciukizip *z, const char *password,
+                           int (*write)(void *, const void *, size_t), void *ctx, uint64_t *out_len)
+{
+    if (out_len) *out_len = 0;
+    if (!write) return CIUKIZIP_E_PARAM;
+    return extract(z, password, NULL, 0, write, ctx, out_len);
 }
 
 const char *ciukizip_strerror(int code)
@@ -566,7 +598,7 @@ const char *ciukizip_strerror(int code)
     switch (code) {
     case CIUKIZIP_OK: return "ok";
     case CIUKIZIP_E_PARAM: return "bad argument or state";
-    case CIUKIZIP_E_IO: return "read error";
+    case CIUKIZIP_E_IO: return "read or write error";
     case CIUKIZIP_E_FORMAT: return "not a valid zip archive";
     case CIUKIZIP_E_NOTFOUND: return "entry not found";
     case CIUKIZIP_E_END: return "end of entries";

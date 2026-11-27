@@ -91,7 +91,7 @@ class ZipTests(unittest.TestCase):
         return p
 
     def run_tool(self, args, timeout=300):
-        env = dict(os.environ, ASAN_OPTIONS="detect_leaks=1")
+        env = dict(os.environ, ASAN_OPTIONS=os.environ.get("ASAN_OPTIONS", "detect_leaks=1"))
         p = subprocess.run(["nice", "-n", "19", self.tool] + args, capture_output=True, text=True,
                            timeout=timeout, env=env)
         self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
@@ -220,9 +220,10 @@ class ZipTests(unittest.TestCase):
         self.assertEqual(len(res["ents"]), 65540)
         self.assertEqual(res["ents"][65539]["name"], b"e/65539")
         self.assertTrue(all(res["ext"][i][0] == OK for i in (0, 65539)))
-        # default entry limit (65536) refuses it
+        # No implicit 65536-entry cap, including ZIP64.
         res = self.dump(raw, outdir=False)
-        self.assertEqual(res["open"], E_LIMIT)
+        self.assertEqual(res["open"], OK)
+        self.assertEqual(res["count"], 65540)
 
     # -- hand-built archives ---------------------------------------------------
     def test_zip64_central_and_eocd(self):
@@ -415,7 +416,7 @@ class ZipTests(unittest.TestCase):
         # forged header claiming a huge size with a tiny body
         forged = zf.build([zf.Entry("bomb", b"x", 8, usize=200 * 1024 * 1024)])
         res = self.dump(forged, "-s", str(1 << 40), "-b", str(300 * 1024 * 1024), outdir=False)
-        self.assertEqual(res["ext"][0][0], E_BOMB)
+        self.assertEqual(res["ext"][0][0], E_FORMAT)
         # entry count limit
         res = self.dump(raw, "-e", "2", outdir=False)
         self.assertEqual(res["open"], E_LIMIT)
@@ -424,6 +425,32 @@ class ZipTests(unittest.TestCase):
         res = self.dump(zf.build([zf.Entry(longname, b"a", 0), zf.Entry("after.txt", b"b", 0)]), outdir=False)
         self.assertEqual([e["rc"] for e in res["ents"]], [E_LIMIT, OK])
         self.assertEqual(res["ents"][1]["name"], b"after.txt")
+
+    def test_streamed_large_default_budgets(self):
+        path = os.path.join(self.tmp, "large.zip")
+        sizes = zf.write_large(path)
+        res = parse(self.run_tool(["-c", "-S", "dump", path]))
+        self.assertEqual(res["open"], OK)
+        self.assertEqual(res["count"], 4)
+        self.assertEqual([e["usize"] for e in res["ents"]], sizes)
+        self.assertEqual([res["ext"][i] for i in range(4)], [(OK, n) for n in sizes])
+
+    def test_streamed_errors_and_password(self):
+        for entry, opts, expected in (
+            (zf.Entry("empty", b""), [], OK),
+            (zf.Entry("secret", b"secret", password=b"pw"), ["-p", "pw"], OK),
+            (zf.Entry("secret", b"secret", password=b"pw"), ["-p", "wrong"], E_BADPASSWORD),
+            (zf.Entry("secret", b"secret", password=b"pw"), [], E_ENCRYPTED),
+            (zf.Entry("badcrc", b"abc", crc=0), [], E_CRC),
+            (zf.Entry("short", b"abc", usize=100), [], E_FORMAT),
+            (zf.Entry("../unsafe", b"abc"), [], E_UNSAFE),
+            (zf.Entry("old", b"abc", method=6), [], E_LEGACY),
+        ):
+            with self.subTest(name=entry.name, opts=opts):
+                res = self.dump(zf.build([entry]), "-S", *opts, outdir=False)
+                self.assertEqual(res["ext"][0], (expected, 0 if expected else len(entry.data)))
+        res = self.dump(zf.build([zf.Entry("file", b"abc")]), "-W", outdir=False)
+        self.assertEqual(res["ext"][0], (E_IO, 0))
 
     def test_locate(self):
         P = self.pay
@@ -453,13 +480,14 @@ class ZipTests(unittest.TestCase):
         # failing read callback: the very first read fails at open, later ones at extraction
         res = parse(self.run_tool(["-c", "-f", "0", "dump", path]))
         self.assertEqual(res["open"], E_IO)
-        seen = set()
-        for n in (0, 1, 2, 5, 10, 30, 60, 100, 150, 200, 300, 500, 1000, 2000, 3000, 6000, 10000, 50000):
-            r = parse(self.run_tool(["-c", "-f", str(n), "dump", path]))
-            seen.add(r["open"])
-            for rc, _ in r["ext"].values():
-                self.assertIn(rc, (OK, E_IO), n)
-        self.assertIn(E_IO, seen)
+        for options in ([], ["-S"]):
+            seen = set()
+            for n in (0, 1, 2, 5, 10, 30, 60, 100, 150, 200, 300, 500, 1000, 2000, 3000, 6000, 10000, 50000):
+                r = parse(self.run_tool(["-c", *options, "-f", str(n), "dump", path]))
+                seen.add(r["open"])
+                for rc, _ in r["ext"].values():
+                    self.assertIn(rc, (OK, E_IO), n)
+            self.assertIn(E_IO, seen)
         self.assertIn(OK, seen)
 
     def test_extract_matches_python_for_whole_archive(self):
