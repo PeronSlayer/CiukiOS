@@ -32,7 +32,9 @@ class HistoricalGPU(unittest.TestCase):
         parent = ROOT / 'build/host'
         parent.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(prefix='gpuhist-physical-', dir=parent) as temp:
-            for family, defines in (('s3v', ['-DGPUHIST_PHYSICAL_S3V']), ('trident', [])):
+            for family, defines in (('s3v', ['-DGPUHIST_PHYSICAL_S3V']),
+                                    ('s3v-no-master', ['-DGPUHIST_PHYSICAL_S3V', '-DGPUHIST_PHYSICAL_NO_MASTER']),
+                                    ('trident', [])):
                 binary = Path(temp) / family
                 subprocess.run(['clang', '-std=c17', '-O1', '-g', '-Wall', '-Wextra', '-Werror',
                                 '-Wno-unused-parameter', '-fsanitize=address,undefined',

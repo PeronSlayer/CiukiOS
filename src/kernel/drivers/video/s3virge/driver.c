@@ -24,10 +24,12 @@
 #include <ciuki/hw_delay.h>
 #include <ciuki/timing.h>
 #include <ciuki/vga_ports.h>
+#include <ciuki/agp.h>
 #include "../native.h"
 #include "ddx.h"
 #include "../pixel_diagnostic.h"
 #include "../historical/dri_owner.h"
+#include "../historical/dri_io.h"
 #include "dri.h"
 #include "../historical/s3v_dma.h"
 
@@ -55,7 +57,8 @@ static struct virge {
 extern const struct display_driver s3virge_driver;
 
 /* Private DRI entry under the existing display reservation. The frontend
- * still supplies measured budget, full D5/alias/idle/restore providers. */
+ * supplies measured budget and full D5/alias/idle/restore providers; the
+ * physical driver binds the existing clock, delay, MMIO and VGA services. */
 int s3virge_dri_live(void *ctx, unsigned generation)
 {
     (void)ctx;
@@ -96,6 +99,86 @@ int s3virge_dri_describe(struct gpuhist_dri_physical *out)
         .device = p->device, .bus = p->bus, .slot = p->dev, .function = p->fn};
     return 0;
 }
+/* Original module access uses the SAME retained physical mapping. During
+ * cleanup admission is closed, but the outer owner still retains its UC map
+ * and leases even after registry generation loss. No new work is admitted
+ * by this cleanup authority. These callbacks never call outer stop/close. */
+static uint64_t sv_now(void *ctx);
+static void sv_log(void *ctx, const char *format, va_list args);
+static int dri_io_ready(void)
+{
+    if (!state.dri.generation || !state.acquired || !state.mapped[C_REGISTERS] ||
+        state.dri.generation != state.generations[C_REGISTERS]) return -EACCES;
+    return state.dri.closing ? 0 : s3virge_dri_live(NULL, state.dri.generation);
+}
+static int dri_delay(void *ctx, unsigned us)
+{
+    (void)ctx;
+    if (us > DRI1_DMA_WAIT_US) return -EINVAL;
+    return hw_delay_us(us, HW_DELAY_STEP_US, dri_io_ready);
+}
+static bool dri_register(unsigned offset, bool write)
+{
+    /* The original 5631 DRM unit uses only subsystem/command-DMA controls.
+     * Client triangle/state packets go through verified DMA, never this
+     * CPU register entry. No GX2/MX/Trio3D grammar is implied. */
+    if (state.pci.device != 0x5631) return false;
+    switch (offset) {
+    case 0x8504: case 0x850c: case 0x8590: case 0x8594: case 0x8598: case 0x859c:
+        return true;
+    default: (void)write; return false;
+    }
+}
+static int dri_read32(void *ctx, unsigned offset, uint32_t *value)
+{
+    (void)ctx;
+    if (!value || !dri_register(offset, false)) return -EINVAL;
+    int e = dri_io_ready();
+    return e ? e : gpuhist_dri_io_read32(state.mapped[C_REGISTERS], REGISTER_BYTES, offset, value);
+}
+static int dri_write32(void *ctx, unsigned offset, uint32_t value)
+{
+    (void)ctx;
+    if (!dri_register(offset, true)) return -EINVAL;
+    int e = dri_io_ready();
+    return e ? e : gpuhist_dri_io_write32(state.mapped[C_REGISTERS], REGISTER_BYTES, offset, value);
+}
+static int dri_port_read8(void *ctx, uint16_t port, uint8_t *value)
+{
+    (void)ctx;
+    if (!value || state.pci.device != 0x5631 || (port != 0x3d4 && port != 0x3d5)) return -EINVAL;
+    int e = dri_io_ready();
+    if (e) return e;
+    *value = inb(port);
+    return 0;
+}
+static int dri_port_write8(void *ctx, uint16_t port, uint8_t value)
+{
+    (void)ctx;
+    if (state.pci.device != 0x5631 || (port != 0x3d4 && port != 0x3d5) ||
+        (port == 0x3d4 && value != 0x66)) return -EINVAL;
+    int e = dri_io_ready();
+    if (e) return e;
+    outb(port, value);
+    return 0;
+}
+static int dri_bus_master(void *ctx)
+{
+    (void)ctx;
+    if (state.dri.closing) return -EACCES;
+    int e = dri_io_ready();
+    if (e) return e;
+    if (!ciuki_agp_pci_master) return -ENODEV;
+    const struct pci_func *p = state.dri_adapter;
+    struct ciuki_agp_pci requester = {.bus=p->bus, .dev=p->dev, .fn=p->fn,
+        .header_type=p->header_type, .vendor=p->vendor, .device=p->device,
+        .sub_vendor=p->sub_vendor, .sub_device=p->sub_device, .class_code=p->class_code,
+        .subclass=p->subclass, .prog_if=p->prog_if, .revision=p->revision};
+    for (unsigned i = 0; i < 6; ++i) requester.bar[i] = p->bar[i];
+    e = ciuki_agp_pci_master(&requester);
+    return e ? (e < 0 ? e : -EIO) : dri_io_ready();
+}
+
 int s3virge_dri_open(const struct gpuhist_dri_owner_config *input)
 {
     if (!input) return -EINVAL;
@@ -104,6 +187,7 @@ int s3virge_dri_open(const struct gpuhist_dri_owner_config *input)
     int e = s3virge_dri_live(NULL, c.dma.generation);
     if (e) return e;
     const struct pci_func *p = state.dri_adapter;
+    if (p->device != 0x5631) return -EOPNOTSUPP;
     if (!state.native.cpu_safe || c.storage || !c.budget ||
         c.hardware.live != s3virge_dri_live || c.server.generation != c.dma.generation ||
         c.dma.register_token != (void *)state.mapped[C_REGISTERS] ||
@@ -113,6 +197,16 @@ int s3virge_dri_open(const struct gpuhist_dri_owner_config *input)
         c.native.attach != gpuhist_s3v_native_attach || c.native.detach != gpuhist_s3v_native_detach ||
         !gpuhist_s3v_native_matches(c.native.ctx, state.ddx.port, p->device, p->bus, p->dev, p->fn))
         return -EINVAL;
+    /* Trusted resource/idle/revoke callbacks retain their original ctx;
+     * physical I/O/time/logging always use this driver's retained services. */
+    c.hardware.now_us = sv_now;
+    c.hardware.delay_us = dri_delay;
+    c.hardware.read32 = dri_read32;
+    c.hardware.write32 = dri_write32;
+    c.hardware.log = sv_log;
+    c.hardware.port_read8 = dri_port_read8;
+    c.hardware.port_write8 = dri_port_write8;
+    c.server.bus_master = dri_bus_master;
     c.family = gpuhist_s3v_owner_family; /* no caller-selected DMA implementation */
     state.native.cpu_safe = false; /* before the first provider/hardware entry */
     e = gpuhist_dri_owner_open(&state.dri, &c);

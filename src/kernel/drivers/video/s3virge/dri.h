@@ -12,7 +12,10 @@ int gpuhist_s3v_native_attach(void *, struct dri1_server *, struct gpuhist_dri_t
 int gpuhist_s3v_native_detach(void *);
 /* Existing display reservation held. Use this live predicate in
  * config.hardware.live; storage must be NULL (shared kernel provider),
- * budget measured by the caller. All other physical providers are mandatory.
+ * budget measured by the caller. Open binds clock/delay/ordered exact-chip
+ * MMIO/VGA/logging and the shared PCI-master service itself; hardware.ctx
+ * remains the verifier/idle/revoke provider's context. Those providers and
+ * native.restore2d remain mandatory, with no defaults. Only 5631 is admitted.
  * Failed open can retain the SAME embedded owner. Always call close before
  * releasing native/provider/resources, including after an open error.
  * current() is borrowed within this reservation, never a process handle. */

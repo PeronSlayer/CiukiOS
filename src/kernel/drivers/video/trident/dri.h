@@ -12,7 +12,10 @@ int gpuhist_trident_native_attach(void *, struct dri1_server *, struct gpuhist_d
 int gpuhist_trident_native_detach(void *);
 /* Existing display reservation held. Use this live predicate in
  * config.hardware.live; storage must be NULL (shared kernel provider),
- * budget measured by the caller. All other physical providers are mandatory.
+ * budget measured by the caller. Open binds clock/delay/ordered exact-chip
+ * MMIO/logging itself, with no VGA or bus-master callbacks; hardware.ctx
+ * remains the verifier/idle/revoke provider's context. Those providers and
+ * native.restore2d remain mandatory, with no defaults. Only 8500/9910 admit.
  * Failed open can retain the SAME embedded owner. Always call close before
  * releasing native/provider/resources, including after an open error.
  * current() is borrowed within this reservation, never a process handle. */

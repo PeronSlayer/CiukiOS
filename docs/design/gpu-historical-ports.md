@@ -1,5 +1,66 @@
 # Historical GPU ports (fx-gpuhist)
 
+## Physical I/O binding (Round 13 continuation)
+
+Research clock (`date -Is`): `2026-11-27T10:03:50+01:00`.
+The Linux [device-I/O contract](https://docs.kernel.org/6.1/driver-api/device-io.html)
+requires ordered register accesses and a device read for posted-write
+completion. The [DMA guide](https://docs.kernel.org/6.1/core-api/dma-api-howto.html)
+separates coherent store publication from completion; the
+[PCI driver guide](https://docs.kernel.org/6.1/PCI/pci.html) requires enabling
+the device, its resources and bus mastering through the PCI service.
+Compared with the retained physical drivers, their DRI open entries still
+accepted separate clock/MMIO/port callbacks despite owning those services.
+
+Bind clock, bounded delay, ordered aligned 32-bit MMIO and logging directly
+in each physical driver. Preserve the resource provider context for the
+mandatory verifier, idle and revoke callbacks. Validate normal work against
+the exact active registry/screen generation. During closing, use the same
+retained mapping/lease authority even after registry generation loss; stop,
+release and remapping remain blocked by the embedded transaction. This
+cleanup authority does not reopen submission admission. No cleanup callback
+calls the outer driver's stop/close recursively.
+
+The exact CPU register set comes from retained original
+`s3v/upstream/linux/s3v_dma.c` (subsystem and command-DMA controls only), and
+from the independent Trident i1/XP colour decoders and their cited original
+register documentation. The
+[pinned ViRGE DRM tree](https://github.com/freedesktop-unofficial-mirror/mesa__drm/tree/b41983cae938f50772f2aabed6a3502101505b96/linux)
+and original DDX web fetches were unavailable; retained original bytes were
+inspected. ViRGE client state/geometry still goes through copied, verified
+DMA. Trident status is read-only and i1/XP write sets are separate. Restrict
+DRI open to the implemented exact-chip paths (5631, 8500, 9910); this does
+not restrict the existing whole 2D drivers. VGA access exists only for
+ViRGE's original CR66 reset path. Delays use the existing `hw_delay_us`
+safe points, check generation before each step and after the final step,
+propagate delay failures, and reject intervals beyond the DMA wait bound.
+
+ViRGE's native DDX bus-master callback uses the existing
+`ciuki_agp_pci_master` service with the retained display owner's exact PCI
+record. That service enables upstream bridges and the requester via the
+ported PCI core; no new config-cycle writer, AGP bring-up, GART or PCI scan
+is introduced here. Missing service and every service failure refuse.
+Trident's current CPU-register renderer has no bus-master request.
+
+The shared PCI regression exposed a stale host fixture: `agp_test.c` still
+stored expected AGP policy as a Boolean and expected the old off default.
+The existing `system_settings.h` contract and R300 family contract already
+use `agp=auto|0|1`. Correct only the fixture to retain the unsigned auto
+state, test the documented default/override rules and round-trip all three
+AGP states with every shadow/overlap state, comments and LF/CRLF. Production
+settings and their public header stay unchanged.
+
+The owner's read-only Windows 98 Resource Kit chapter 30, `wrkc30_3.htm`,
+"Supporting Accelerated Graphics Port", assigns device initialization and
+system-to-video mappings to the system. It is context for shared ownership,
+not a register or completion specification, and is not copied into the tree.
+
+Neither a memory fence nor existing 2D sync proves full 3D/DMA idle. Full
+engine/queue idle, trusted surfaces/clips/LRU, alias revocation, direct
+upstream 2D restoration and the production native/process frontend remain
+mandatory prerequisites. No permissive provider, runtime/image admission or
+hardware result follows from this binding.
+
 ## Physical display transaction boundary (Round 13 continuation)
 
 Research before implementation: the [Linux DMA guide](https://docs.kernel.org/6.1/core-api/dma-api-howto.html)
@@ -16,7 +77,8 @@ screen, exact framebuffer/register extents and registry generation, the
 family's original-native adapter on that same screen/PCI identity, the
 existing shared kernel storage provider and the family's fixed DMA table.
 The caller supplies a measured storage budget and the still-mandatory full
-verifier, bounded exact-chip I/O/idle, alias revoke and 2D restore providers.
+verifier, bounded exact-chip full idle, alias revoke and 2D restore providers;
+the physical driver binds its own clock, delay and ordered I/O as above.
 No default provider or automatic open at 2D start is appropriate. The real
 registry-backed liveness predicate must be used by the DRI transaction;
 client metadata and a provider's claimed generation are insufficient.

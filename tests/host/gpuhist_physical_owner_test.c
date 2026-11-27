@@ -46,7 +46,7 @@
 #define INFO_RECORD struct trident_info
 #define ARENA struct trident_arena
 #define ARENA_FN(name) trident_arena_##name
-#define DEVICE 0x9880u
+#define DEVICE 0x8500u
 #define VENDOR 0x1023u
 #endif
 
@@ -59,6 +59,27 @@ static const char *fault;
 static bool dos, match = true, retain_open;
 static unsigned opens, closes, touches, revokes, remaps, releases, native_record;
 static int open_error, close_error;
+static int delay_error;
+static unsigned delays, safe_points, delay_total, delay_limit = 1000;
+static bool lose_generation;
+static _Alignas(4096) uint8_t mmio[REGISTER_BYTES];
+#if defined(GPUHIST_PHYSICAL_S3V) && !defined(GPUHIST_PHYSICAL_NO_MASTER)
+static unsigned masters;
+static int master_error;
+static bool master_lost;
+int ciuki_agp_pci_master(const struct ciuki_agp_pci *p)
+{
+    assert(p && p->bus == gpu.bus && p->dev == gpu.dev && p->fn == gpu.fn &&
+           p->vendor == gpu.vendor && p->device == gpu.device && p->header_type == gpu.header_type &&
+           p->sub_vendor == gpu.sub_vendor && p->sub_device == gpu.sub_device &&
+           p->class_code == gpu.class_code && p->subclass == gpu.subclass &&
+           p->prog_if == gpu.prog_if && p->revision == gpu.revision);
+    for (unsigned i = 0; i < 6; ++i) assert(p->bar[i] == gpu.bar[i]);
+    ++masters;
+    if (master_lost) ++resources[C_REGISTERS].generation;
+    return master_error;
+}
+#endif
 static struct gpuhist_dri_owner_config captured;
 const struct gpuhist_dri_family FAMILY = {0};
 
@@ -69,8 +90,20 @@ volatile uint64_t g_ticks;
 bool g_cpu_tsc;
 uint64_t g_tsc_per_ms;
 uint64_t ktime_cycles(void) { unexpected(); }
-int udelay(uint32_t us) { unexpected(); }
-void kpreempt_point(void) { unexpected(); }
+int udelay(uint32_t us)
+{
+    assert(us && us <= 1000);
+    ++delays;
+    if (delay_error) return delay_error;
+    if (us > delay_limit) return -EINVAL;
+    delay_total += us;
+    return 0;
+}
+void kpreempt_point(void)
+{
+    ++safe_points;
+    if (lose_generation) ++resources[C_REGISTERS].generation;
+}
 void klog(const char *fmt, ...) { unexpected(); }
 int kvsnprintf(char *buf, size_t size, const char *fmt, va_list args) { unexpected(); }
 unsigned pci_count(void) { unexpected(); }
@@ -198,8 +231,9 @@ static void reset(void)
     for (unsigned i = 0; i < NCLAIMS; ++i) {
         state.claims[i] = (int)i; state.generations[i] = resources[i].generation;
     }
-    state.mapped[C_REGISTERS] = (volatile uint8_t *)0x100000u;
-    state.windows[C_REGISTERS] = (void *)0x100000u;
+    memset(mmio, 0, sizeof(mmio));
+    state.mapped[C_REGISTERS] = mmio;
+    state.windows[C_REGISTERS] = mmio;
     state.acquired = true; state.vram = 8u << 20;
     gpu = (struct pci_func){.vendor = VENDOR, .device = DEVICE, .command = 3,
                             .bus = 2, .dev = 3, .fn = 1, .bar = {0xe0000000, 0xf0000000}};
@@ -213,6 +247,8 @@ static void reset(void)
     state.ddx.port = (struct xddx *)0x300000u; state.ddx.screen = true;
     open_error = close_error = 0; retain_open = false; match = true; dos = false; fault = NULL;
     touches = opens = closes = revokes = remaps = releases = 0;
+    delays = safe_points = delay_total = 0;
+    delay_error = 0; delay_limit = 1000; lose_generation = false;
 }
 static struct gpuhist_dri_owner_config config(void)
 {
@@ -288,12 +324,115 @@ static void admission(void)
         assert(OPEN(&bad) == -EINVAL && !opens && !state.dri.generation);
     }
     match = false; assert(OPEN(&c) == -EINVAL && !opens); match = true;
+    gpu.device = state.pci.device = 0xffff;
+    assert(OPEN(&c) == -EOPNOTSUPP && !opens && state.native.cpu_safe);
+    gpu.device = state.pci.device = DEVICE;
     state.native.cpu_safe = false; assert(OPEN(&c) == -EINVAL && !opens); state.native.cpu_safe = true;
     assert(!OPEN(&c) && opens == 1 && CURRENT() == &state.dri && !cpu_ready(&state.native));
     assert(DESCRIBE(&physical) == -EBUSY && !physical.port && !physical.generation);
     assert(OPEN(&c) == -EBUSY && opens == 1);
     c.budget = 0; assert(captured.budget == 1024u * 1024);
     assert(!CLOSE() && !CURRENT() && cpu_ready(&state.native));
+}
+static void physical_io(void)
+{
+    reset();
+    struct gpuhist_dri_owner_config c = config();
+    c.hardware.ctx = &native_record; /* resources keep their own context */
+    assert(!OPEN(&c) && captured.hardware.ctx == &native_record);
+    const struct dri1_dma_platform *p = &captured.hardware;
+    assert(p->now_us == sv_now && p->delay_us == dri_delay && p->read32 == dri_read32 &&
+           p->write32 == dri_write32 && p->log == sv_log);
+    assert(!p->idle && !p->verify && !p->revoke && !captured.native.restore2d);
+    /* The modeled transaction deliberately accepts an incomplete config;
+     * physical binding must not synthesize these missing proofs. */
+    uint32_t value = 0xdeadbeefu;
+#ifdef GPUHIST_PHYSICAL_S3V
+    const unsigned reg = 0x8594, status = 0x8504;
+    assert(captured.server.bus_master == dri_bus_master);
+#ifdef GPUHIST_PHYSICAL_NO_MASTER
+    assert(captured.server.bus_master(captured.server.ctx) == -ENODEV);
+#else
+    masters = 0; master_error = 0; master_lost = false;
+    assert(!captured.server.bus_master(captured.server.ctx) && masters == 1);
+    master_error = -EIO;
+    assert(captured.server.bus_master(captured.server.ctx) == -EIO && masters == 2);
+    master_error = 1;
+    assert(captured.server.bus_master(captured.server.ctx) == -EIO && masters == 3);
+    master_error = 0; master_lost = true;
+    assert(captured.server.bus_master(captured.server.ctx) == -EACCES && masters == 4);
+    master_lost = false; --resources[C_REGISTERS].generation;
+    state.dri.closing = true;
+    assert(captured.server.bus_master(captured.server.ctx) == -EACCES && masters == 4);
+    state.dri.closing = false;
+#endif
+    assert(p->port_read8 == dri_port_read8 && p->port_write8 == dri_port_write8);
+    uint8_t byte = 42;
+    assert(p->port_read8(p->ctx, 0x80, &byte) == -EINVAL && byte == 42);
+    assert(p->port_read8(p->ctx, 0x3d4, NULL) == -EINVAL);
+    assert(p->port_write8(p->ctx, 0x3d4, 0x67) == -EINVAL);
+    assert(p->port_write8(p->ctx, 0x80, 0) == -EINVAL);
+#else
+    const unsigned reg = 0x21b8, status = 0x2120;
+    assert(!captured.server.bus_master);
+    assert(!p->port_read8 && !p->port_write8);
+    assert(p->write32(p->ctx, status, 0) == -EINVAL);
+    assert(p->write32(p->ctx, 0x2c00, 0) == -EINVAL); /* XP-only register */
+#endif
+    assert(p->read32(p->ctx, status, NULL) == -EINVAL);
+    assert(p->read32(p->ctx, 0, &value) == -EINVAL && value == 0xdeadbeefu);
+    assert(p->write32(p->ctx, reg + 1, 1) == -EINVAL);
+    assert(p->write32(p->ctx, REGISTER_BYTES, 1) == -EINVAL);
+    assert(!p->write32(p->ctx, reg, 0x12345678));
+    assert(*(uint32_t *)(mmio + reg) == 0x12345678);
+    *(uint32_t *)(mmio + status) = 0xa5a51234;
+    assert(!p->read32(p->ctx, status, &value) && value == 0xa5a51234);
+    g_ticks = 7;
+    assert(p->now_us(p->ctx) == 7000);
+    g_ticks = 8;
+    assert(p->now_us(p->ctx) == 8000);
+    assert(!p->delay_us(p->ctx, 2501) && delay_total == 2501 && delays == 3 && safe_points == 3);
+    delay_limit = 50; delays = safe_points = delay_total = 0;
+    assert(!p->delay_us(p->ctx, 101) && delay_total == 101 && delays == 5 && safe_points == 3);
+    delay_error = -EIO;
+    assert(p->delay_us(p->ctx, 1) == -EIO);
+    delay_error = 0;
+    unsigned before = delays;
+    assert(p->delay_us(p->ctx, DRI1_DMA_WAIT_US + 1) == -EINVAL && delays == before);
+    lose_generation = true;
+    assert(p->delay_us(p->ctx, 1) == -EACCES); /* final safe-point check */
+    assert(p->write32(p->ctx, reg, 0) == -EACCES);
+    assert(*(uint32_t *)(mmio + reg) == 0x12345678);
+#ifdef GPUHIST_PHYSICAL_S3V
+    assert(p->port_read8(p->ctx, 0x3d4, &byte) == -EACCES && byte == 42);
+    assert(p->port_write8(p->ctx, 0x3d5, 0) == -EACCES);
+#endif
+    state.dri.closing = true; /* same retained map, no new submission */
+    assert(!p->read32(p->ctx, status, &value) && value == 0xa5a51234);
+    assert(!p->write32(p->ctx, reg, 0xabcdef01));
+    assert(*(uint32_t *)(mmio + reg) == 0xabcdef01);
+    state.acquired = false;
+    assert(p->write32(p->ctx, reg, 0) == -EACCES);
+    state.acquired = true;
+    assert(!CLOSE());
+    assert(p->write32(p->ctx, reg, 0) == -EACCES);
+    assert(*(uint32_t *)(mmio + reg) == 0xabcdef01);
+    /* Integer overflow/unaligned/missing maps refuse before touching MMIO. */
+    assert(gpuhist_dri_io_write32(mmio, 3, 0, 1) == -EINVAL);
+    assert(gpuhist_dri_io_write32(mmio + 1, REGISTER_BYTES - 1, 0, 1) == -EINVAL);
+    assert(gpuhist_dri_io_write32(mmio, REGISTER_BYTES, UINT32_MAX, 1) == -EINVAL);
+    assert(gpuhist_dri_io_read32(NULL, REGISTER_BYTES, 0, &value) == -EINVAL);
+    assert(gpuhist_dri_io_read32(mmio, REGISTER_BYTES, REGISTER_BYTES, &value) == -EINVAL);
+    assert(!gpuhist_dri_io_write32(mmio, REGISTER_BYTES, REGISTER_BYTES - 4, 0xface));
+    assert(!gpuhist_dri_io_read32(mmio, REGISTER_BYTES, REGISTER_BYTES - 4, &value) && value == 0xface);
+#ifndef GPUHIST_PHYSICAL_S3V
+    reset(); gpu.device = state.pci.device = 0x9910;
+    c = config(); assert(!OPEN(&c)); p = &captured.hardware;
+    assert(!p->write32(p->ctx, 0x2c50, 0x1234));
+    assert(*(uint32_t *)(mmio + 0x2c50) == 0x1234);
+    assert(p->write32(p->ctx, 0x21b8, 0) == -EINVAL); /* i1-only register */
+    assert(!CLOSE());
+#endif
 }
 static void retention(void)
 {
@@ -325,7 +464,7 @@ static void retention(void)
 }
 int main(void)
 {
-    admission(); retention();
-    puts("Historical physical owner: exact registry/screen admission, same-owner OOM/reentry/retirement, 2D/mode/MMIO guards PASS");
+    admission(); physical_io(); retention();
+    puts("Historical physical owner: exact registry/screen admission, bounded ordered MMIO/time, retained cleanup, same-owner OOM/reentry/retirement, 2D/mode guards PASS");
     return 0;
 }

@@ -18,6 +18,7 @@
 #include "ddx.h"
 #include "../pixel_diagnostic.h"
 #include "../historical/dri_owner.h"
+#include "../historical/dri_io.h"
 #include "dri.h"
 #include "../historical/trident_submit.h"
 
@@ -45,7 +46,8 @@ static struct trident {
 extern const struct display_driver trident_blade_driver;
 
 /* Private DRI entry under the existing display reservation. The frontend
- * still supplies measured budget, full D5/alias/idle/restore providers. */
+ * supplies measured budget and full D5/alias/idle/restore providers; the
+ * physical driver binds the existing clock, delay and MMIO services. */
 int trident_dri_live(void *ctx, unsigned generation)
 {
     (void)ctx;
@@ -86,6 +88,57 @@ int trident_dri_describe(struct gpuhist_dri_physical *out)
         .device = p->device, .bus = p->bus, .slot = p->dev, .function = p->fn};
     return 0;
 }
+/* Original module access uses the SAME retained physical mapping. During
+ * cleanup admission is closed, but the outer owner still retains its UC map
+ * and leases even after registry generation loss. No new work is admitted
+ * by this cleanup authority. These callbacks never call outer stop/close. */
+static uint64_t sv_now(void *ctx);
+static void sv_log(void *ctx, const char *format, va_list args);
+static int dri_io_ready(void)
+{
+    if (!state.dri.generation || !state.acquired || !state.mapped[C_REGISTERS] ||
+        state.dri.generation != state.generations[C_REGISTERS]) return -EACCES;
+    return state.dri.closing ? 0 : trident_dri_live(NULL, state.dri.generation);
+}
+static int dri_delay(void *ctx, unsigned us)
+{
+    (void)ctx;
+    if (us > DRI1_DMA_WAIT_US) return -EINVAL;
+    return hw_delay_us(us, HW_DELAY_STEP_US, dri_io_ready);
+}
+static bool dri_register(unsigned offset, bool write)
+{
+    /* Exact colour packet registers from the independent D5 decoders;
+     * status is read-only. Other 2D-supported IDs have no admitted grammar. */
+    if (state.pci.device != 0x8500 && state.pci.device != 0x9910) return false;
+    if (!write) return offset == 0x2120;
+    if (state.pci.device == 0x8500) {
+        if (offset >= 0x2140 && offset <= 0x2160 && !(offset & 3u)) return true;
+        return offset == 0x21b8 || offset == 0x2130 || offset == 0x213c;
+    }
+    switch (offset) {
+    case 0x2c00: case 0x2c04: case 0x2c24: case 0x2c28:
+    case 0x2c50: case 0x2c54: case 0x2c80: case 0x2c84: case 0x2c94:
+    case 0x2818: case 0x281c: case 0x2820: case 0x2824: case 0x2828: case 0x282c:
+        return true;
+    default: return false;
+    }
+}
+static int dri_read32(void *ctx, unsigned offset, uint32_t *value)
+{
+    (void)ctx;
+    if (!value || !dri_register(offset, false)) return -EINVAL;
+    int e = dri_io_ready();
+    return e ? e : gpuhist_dri_io_read32(state.mapped[C_REGISTERS], REGISTER_BYTES, offset, value);
+}
+static int dri_write32(void *ctx, unsigned offset, uint32_t value)
+{
+    (void)ctx;
+    if (!dri_register(offset, true)) return -EINVAL;
+    int e = dri_io_ready();
+    return e ? e : gpuhist_dri_io_write32(state.mapped[C_REGISTERS], REGISTER_BYTES, offset, value);
+}
+
 int trident_dri_open(const struct gpuhist_dri_owner_config *input)
 {
     if (!input) return -EINVAL;
@@ -94,6 +147,7 @@ int trident_dri_open(const struct gpuhist_dri_owner_config *input)
     int e = trident_dri_live(NULL, c.dma.generation);
     if (e) return e;
     const struct pci_func *p = state.dri_adapter;
+    if (p->device != 0x8500 && p->device != 0x9910) return -EOPNOTSUPP;
     if (!state.native.cpu_safe || c.storage || !c.budget ||
         c.hardware.live != trident_dri_live || c.server.generation != c.dma.generation ||
         c.dma.register_token != (void *)state.mapped[C_REGISTERS] ||
@@ -103,6 +157,16 @@ int trident_dri_open(const struct gpuhist_dri_owner_config *input)
         c.native.attach != gpuhist_trident_native_attach || c.native.detach != gpuhist_trident_native_detach ||
         !gpuhist_trident_native_matches(c.native.ctx, state.ddx.port, p->device, p->bus, p->dev, p->fn))
         return -EINVAL;
+    /* Trusted resource/idle/revoke callbacks retain their original ctx;
+     * physical I/O/time/logging always use this driver's retained services. */
+    c.hardware.now_us = sv_now;
+    c.hardware.delay_us = dri_delay;
+    c.hardware.read32 = dri_read32;
+    c.hardware.write32 = dri_write32;
+    c.hardware.log = sv_log;
+    c.hardware.port_read8 = NULL;
+    c.hardware.port_write8 = NULL;
+    c.server.bus_master = NULL; /* current CPU-register renderer needs no DMA master */
     c.family = gpuhist_trident_owner_family; /* no caller-selected DMA implementation */
     state.native.cpu_safe = false; /* before the first provider/hardware entry */
     e = gpuhist_dri_owner_open(&state.dri, &c);
