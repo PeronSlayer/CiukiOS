@@ -86,6 +86,10 @@ void biosvm_last_failure(struct biosvm_failure *out);
 /* Initialize VM dependencies before LFB revocation; switch claims video
  * resources after acceleration stops, then releases on completed calls. */
 CKM_EXPORT int biosvm_video_prepare(void);
+/* Immutable copy of the shadowed video ROM for the bound KMS provider. */
+CKM_EXPORT const void *biosvm_video_rom(uint32_t *bytes);
+/* Complete/abort a DOS broker session, releasing all its video claims. */
+int biosvm_video_handoff_finish(uint16_t firmware_mode);
 /* Display recovery only. Serialize stopped firmware access handoff to the
  * qualified reset owner; reset must establish hardware idle and release its
  * claims. Success arms one full readback transaction before lease release.
@@ -93,7 +97,7 @@ CKM_EXPORT int biosvm_video_prepare(void);
  * reset_done, when supplied, reports callback success even if subsequent
  * lease handback failed, so the caller can finish its admitted transaction. */
 int biosvm_video_reset(const char *successor, int (*reset)(void), bool *reset_done);
-int biosvm_video_switch(uint16_t mode, uint8_t info[256]);
+CKM_EXPORT int biosvm_video_switch(uint16_t mode, uint8_t info[256]);
 int biosvm_video_text(void); /* qualified VGA mode 3, with readback */
 /* fx-panelbios: inside a fbdev change transaction, tell the video BIOS that
  * the Savage flat panel is on (INT 10h 4F14h 0103h/0003h, SavageSetPanelEnabled;

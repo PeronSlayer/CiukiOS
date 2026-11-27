@@ -166,6 +166,11 @@ class NativeTests(unittest.TestCase):
             done = subprocess.run([str(binary)], capture_output=True, text=True, env=env, timeout=300)
             self.assertEqual(done.returncode, 0, done.stdout[-2000:] + done.stderr[-2000:])
             self.assertIn("nv2d nouveau61 platform: all checks PASS", done.stdout)
+            for failure in ('view', 'pin'):
+                done = subprocess.run([str(binary)], capture_output=True, text=True,
+                                      env=dict(env, NV61_PRESENT_RELEASE=failure), timeout=300)
+                self.assertEqual(done.returncode, 0, done.stdout[-2000:] + done.stderr[-2000:])
+                self.assertIn("PRESENT release: error propagated", done.stdout)
             for case in ('normal', 'fault', '555'):
                 done = subprocess.run([str(binary)], capture_output=True, text=True,
                     env=dict(env, NV61_DDX_OWNER='1', NV61_DDX_FAULT='1' if case=='fault' else '',

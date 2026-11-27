@@ -187,6 +187,8 @@ static struct {
     struct nouveau_ddx_drm drm;
     struct xddx_services services;
     struct fb_device front;
+    struct linuxdrm_bo_view present_view;
+    void *present_pin;                 /* retained with the view on release failure */
 } nv;
 
 static bool owner_valid(void)
@@ -1245,28 +1247,42 @@ static int present_bo(void *ctx, struct linuxdrm_file *file, const struct ciuki_
         return -EINVAL;
     struct { uint32_t handle, flags; } prep = { r->handle, 0 };
     int e = linuxdrm_ioctl(file, NV61_GEM_CPU_PREP, &prep, sizeof(prep), (uintptr_t)&prep, NULL);
+    struct linuxdrm_bo_view local_view = {0}, *view = &local_view;
     void *pin = NULL;
     if (!e) e = nv61_cpu_reach(nv.port, file, r->handle, &pin);
-    struct linuxdrm_bo_view view;
-    if (!e) e = linuxdrm_ciuki_present_view(file, r, &view);
-    if (e) {
-        if (pin) nv61_cpu_release(nv.port, pin);
-        nv.r3.present_failures++;
-        if (e == -EIO || e == -ETIMEDOUT) { nv.r3.last_error = e; lose(); }
-        return e;
-    }
-    e = fbdev_render3d_enter(lease->generation);
+    if (!e) e = linuxdrm_ciuki_present_view(file, r, view);
+    int view_error = e;
     if (!e) {
-        if (nv.ddx) e=ddx_sync(NULL);
-        uint32_t rows = r->height < fb->height ? r->height : fb->height;
-        uint32_t bytes = (r->width < fb->width ? r->width : fb->width) * r->cpp;
-        const uint8_t *src = (const uint8_t *)view.pixels + r->offset;
-        for (uint32_t y = 0; !e && y < rows; y++)
-            memcpy(fb->mapped + (size_t)y * fb->pitch, src + (size_t)y * r->pitch, bytes);
-        fbdev_render3d_leave();
+        e = fbdev_render3d_enter(lease->generation);
+        if (!e) {
+            if (nv.ddx) e = ddx_sync(NULL);
+            uint32_t rows = r->height < fb->height ? r->height : fb->height;
+            uint32_t bytes = (r->width < fb->width ? r->width : fb->width) * r->cpp;
+            const uint8_t *src = (const uint8_t *)view->pixels + r->offset;
+            for (uint32_t y = 0; !e && y < rows; y++)
+                memcpy(fb->mapped + (size_t)y * fb->pitch, src + (size_t)y * r->pitch, bytes);
+            fbdev_render3d_leave();
+        }
     }
-    linuxdrm_ciuki_present_view_end(file, &view);
-    nv61_cpu_release(nv.port, pin);
+    int release_error = 0;
+    if (view_error && (view->pixels || view->priv[0])) release_error = view_error;
+    else if (view->pixels) release_error = linuxdrm_ciuki_present_view_end(file, view);
+    else if (view->priv[0]) release_error = -EIO;
+    if (!release_error && pin) {
+        release_error = nv61_cpu_release_checked(nv.port, pin);
+        if (!release_error) pin = NULL;
+    }
+    if (release_error) {
+        /* An uncompleted release keeps the record and backing for containment. */
+        nv.present_view = *view;
+        nv.present_pin = pin;
+        e = release_error;
+        nv.r3.last_error = e;
+        lose();
+    } else if (e == -EIO || e == -ETIMEDOUT) {
+        nv.r3.last_error = e;
+        lose();
+    }
     if (e) nv.r3.present_failures++;
     else nv.r3.presents++;
     return e;

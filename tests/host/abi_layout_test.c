@@ -10,6 +10,11 @@ _Static_assert(CIUKI_MIXER_TREBLE==8u,"hardware treble line");
 #include "../../apps/desktop/protocol.h"
 #include "../../apps/libdeskui/emoji.h"
 #include "../../apps/libdeskui/deskui.h"
+#include "../../apps/libdeskui/v3.h"
+/* fx-instmore adds one function, no records or numeric ABI constants. */
+_Static_assert(__builtin_types_compatible_p(__typeof__(&du3_notify),
+               int (*)(struct du3_connection *, unsigned, uint32_t, uint32_t, const void *, unsigned)),
+               "deskui notification signature");
 #include "../../apps/desktop/settings_catalog.h"   /* fx-sshchk round 5: DESK_SETTINGS_SHELLSTATE */
 /* fx-w98func2: appended edit state, independent per control and copied with dialogs. */
 _Static_assert(DESK_V3_SYSTEM_MENU==116u,"application-owned task-button system menu opcode");
@@ -5340,6 +5345,41 @@ static const struct expectation expectations[] = {
     {"constant.CIUKI_NETWORK_CACHE_REMOVE", CIUKI_NETWORK_CACHE_REMOVE, 11u},
     {"constant.CIUKI_NETWORK_CACHE_ENUM", CIUKI_NETWORK_CACHE_ENUM, 12u},
     {"constant.CIUKI_NETWORK_DOMAIN_LOGON", CIUKI_NETWORK_DOMAIN_LOGON, 13u},
+    {"constant.NET_LOGON_CONTROL", NET_LOGON_CONTROL, 17160u},
+    {"constant.CIUKI_NETWORK_LOGON_REQUIRE", CIUKI_NETWORK_LOGON_REQUIRE, 4u},
+    {"constant.CIUKI_NETWORK_LOGON_SYNC", CIUKI_NETWORK_LOGON_SYNC, 8u},
+    {"constant.CIUKI_NETWORK_LOGON_PREPARE", CIUKI_NETWORK_LOGON_PREPARE, 1u},
+    {"constant.CIUKI_NETWORK_LOGON_BIND", CIUKI_NETWORK_LOGON_BIND, 2u},
+    {"constant.CIUKI_NETWORK_LOGON_QUERY", CIUKI_NETWORK_LOGON_QUERY, 3u},
+    {"constant.CIUKI_NETWORK_LOGON_READ", CIUKI_NETWORK_LOGON_READ, 4u},
+    {"constant.CIUKI_NETWORK_LOGON_FINISH", CIUKI_NETWORK_LOGON_FINISH, 5u},
+    {"constant.CIUKI_NETWORK_LOGON_CANCEL", CIUKI_NETWORK_LOGON_CANCEL, 6u},
+    {"constant.CIUKI_NETWORK_LOGON_PROMPT", CIUKI_NETWORK_LOGON_PROMPT, 7u},
+    {"constant.CIUKI_NETWORK_LOGON_NONE", CIUKI_NETWORK_LOGON_NONE, 0u},
+    {"constant.CIUKI_NETWORK_LOGON_VALIDATED", CIUKI_NETWORK_LOGON_VALIDATED, 1u},
+    {"constant.CIUKI_NETWORK_LOGON_PASSWORD", CIUKI_NETWORK_LOGON_PASSWORD, 2u},
+    {"constant.CIUKI_NETWORK_LOGON_UNAVAILABLE", CIUKI_NETWORK_LOGON_UNAVAILABLE, 3u},
+    {"constant.CIUKI_NETWORK_LOGON_SCRIPT_MAX", CIUKI_NETWORK_LOGON_SCRIPT_MAX, 65536u},
+    {"sizeof.ciuki_network_logon", sizeof(struct ciuki_network_logon), 2232u},
+    {"alignof.ciuki_network_logon", _Alignof(struct ciuki_network_logon), 4u},
+    {"offsetof.ciuki_network_logon.version", __builtin_offsetof(struct ciuki_network_logon, version), 0u},
+    {"offsetof.ciuki_network_logon.size", __builtin_offsetof(struct ciuki_network_logon, size), 4u},
+    {"offsetof.ciuki_network_logon.operation", __builtin_offsetof(struct ciuki_network_logon, operation), 8u},
+    {"offsetof.ciuki_network_logon.uid", __builtin_offsetof(struct ciuki_network_logon, uid), 12u},
+    {"offsetof.ciuki_network_logon.session", __builtin_offsetof(struct ciuki_network_logon, session), 16u},
+    {"offsetof.ciuki_network_logon.attempt_lo", __builtin_offsetof(struct ciuki_network_logon, attempt_lo), 20u},
+    {"offsetof.ciuki_network_logon.attempt_hi", __builtin_offsetof(struct ciuki_network_logon, attempt_hi), 24u},
+    {"offsetof.ciuki_network_logon.flags", __builtin_offsetof(struct ciuki_network_logon, flags), 28u},
+    {"offsetof.ciuki_network_logon.state", __builtin_offsetof(struct ciuki_network_logon, state), 32u},
+    {"offsetof.ciuki_network_logon.error", __builtin_offsetof(struct ciuki_network_logon, error), 36u},
+    {"offsetof.ciuki_network_logon.offset", __builtin_offsetof(struct ciuki_network_logon, offset), 40u},
+    {"offsetof.ciuki_network_logon.length", __builtin_offsetof(struct ciuki_network_logon, length), 44u},
+    {"offsetof.ciuki_network_logon.total", __builtin_offsetof(struct ciuki_network_logon, total), 48u},
+    {"offsetof.ciuki_network_logon.controller", __builtin_offsetof(struct ciuki_network_logon, controller), 52u},
+    {"offsetof.ciuki_network_logon.user", __builtin_offsetof(struct ciuki_network_logon, user), 308u},
+    {"offsetof.ciuki_network_logon.password", __builtin_offsetof(struct ciuki_network_logon, password), 436u},
+    {"offsetof.ciuki_network_logon.script", __builtin_offsetof(struct ciuki_network_logon, script), 948u},
+    {"offsetof.ciuki_network_logon.data", __builtin_offsetof(struct ciuki_network_logon, data), 1208u},
     {"constant.CIUKI_NETWORK_CACHE_SHARE", CIUKI_NETWORK_CACHE_SHARE, 6u},
     {"constant.CIUKI_NETWORK_CACHE_ANY", CIUKI_NETWORK_CACHE_ANY, 256u},
     {"sizeof.ciuki_network_mapping", sizeof(struct ciuki_network_mapping), 1452u},

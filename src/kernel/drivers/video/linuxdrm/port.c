@@ -16,6 +16,14 @@ int ldrm_enter(struct ldrm_frame *f, struct linuxdrm_device *dev)
     if (!ldrm.initialised) return -ENODEV;
     if (dev && dev->quarantined) return -EIO;
     memset(f, 0, sizeof(*f));
+    struct linuxdrm_device *owner = dev ? dev : ldrm.bound;
+    if (!ldrm.frame && !ldrm.owner_operation && !ldrm.in_irq && owner && owner->owner.operation_begin) {
+        ldrm.owner_operation = 1;
+        int e = owner->owner.operation_begin(owner->owner.operation_ctx);
+        if (e) { ldrm.owner_operation = 0; return e; }
+        f->operation_end = owner->owner.operation_end;
+        f->operation_ctx = owner->owner.operation_ctx;
+    }
     f->outer = ldrm.frame;
     f->callbacks = ldrm.callbacks;
     f->running_work = running_work;
@@ -58,8 +66,12 @@ void ldrm_leave(struct ldrm_frame *f)
     ldrm.frame = f->outer;
     if (!ldrm.frame) {
         /* The operation is over: a grace period, and no lock is held. */
-        ldrm_run_deferred();
+        if (!ldrm.bound || (!ldrm.bound->quarantined && !ldrm.bound->owner_lost)) ldrm_run_deferred();
         run_rcu_callbacks();
+    }
+    if (f->operation_end) {
+        f->operation_end(f->operation_ctx, 0);
+        ldrm.owner_operation = 0;
     }
 }
 
@@ -87,6 +99,10 @@ int ldrm_unwound(struct ldrm_frame *f)
     ldrm.running_deferred = 0;
     ldrm.running_irq_work = 0;
     if (!ldrm.frame) run_rcu_callbacks();
+    if (f->operation_end) {
+        f->operation_end(f->operation_ctx, reason);
+        ldrm.owner_operation = 0;
+    }
     return reason;
 }
 
@@ -94,6 +110,7 @@ static void quarantine(int reason, const char *file, int line, const char *what)
 {
     struct ldrm_frame *f = ldrm.frame;
     struct linuxdrm_device *dev = f && f->device ? f->device : ldrm.bound;
+    if (dev) dev->held=0; /* permanent quarantine supersedes reversible exclusion */
     if (dev && !dev->quarantined) { dev->quarantined = 1; ldrm.stats.quarantined++; }
     const char *base = file;
     for (const char *p = file; *p; p++) if (*p == '/') base = p + 1;
@@ -678,10 +695,6 @@ bool ldrm_lock_try(struct spinlock *l)
 
 void ldrm_mutex_lock(struct mutex *m)
 {
-    /* A held mutex can only be the caller's own: sleeping on it would
-     * never end. (With amendment 13 it can also be the lock of a waiter
-     * whose wait step runs this work item: the deadlock Linux would have
-     * when the waiter waits without a timeout.) */
     acquire((struct spinlock *)m, 1);
 }
 
@@ -862,9 +875,10 @@ void ldrm_put_pid(struct pid *p)
 void ldrm_set_pid(uint32_t pid)
 {
     struct task_struct *t = &ldrm.task;
-    t->pid = t->tgid = (int)pid;
-    t->mm = ldrm_mm_of(pid);             /* fx-i915 round 8: current->mm (mem.c) */
-    if (t->thread_pid && t->thread_pid->nr == (int)pid) return;
+    if (t->thread_pid && t->thread_pid->nr == (int)pid) {
+        t->mm = ldrm_mm_of(pid);
+        return;
+    }
     struct pid *p;
     for (p = pid_identities; p && p->nr != (int)pid; p = p->next_ciuki) {}
     if (p) ldrm_get_pid(p);
@@ -880,6 +894,8 @@ void ldrm_set_pid(uint32_t pid)
     }
     ldrm_put_pid(t->thread_pid);
     t->thread_pid = p;
+    t->pid = t->tgid = (int)pid;
+    t->mm = ldrm_mm_of(pid);             /* fx-i915: current->mm (mem.c) */
 }
 
 static void run_deferred(int at_wait);
@@ -1031,16 +1047,22 @@ int ldrm_del_timer(struct timer_list *t)
 }
 
 static struct workqueue_struct system_wq_storage = { "events" };
+static struct workqueue_struct system_unbound_storage = { "events_unbound" };
+static struct workqueue_struct system_long_storage = { "events_long" };
+static struct workqueue_struct system_highpri_storage = { "events_highpri" };
+static unsigned long work_sequence;
 struct workqueue_struct *system_wq = &system_wq_storage;
-struct workqueue_struct *system_unbound_wq = &system_wq_storage;
-struct workqueue_struct *system_long_wq = &system_wq_storage;
-struct workqueue_struct *system_highpri_wq = &system_wq_storage;
+struct workqueue_struct *system_unbound_wq = &system_unbound_storage;
+struct workqueue_struct *system_long_wq = &system_long_storage;
+struct workqueue_struct *system_highpri_wq = &system_highpri_storage;
 
 void ldrm_init_work(struct work_struct *w, work_func_t fn)
 {
     INIT_LIST_HEAD(&w->entry);
     w->func = fn;
     w->pending = 0;
+    w->wq_ciuki = NULL;
+    w->after_locks_ciuki = 0;
 }
 
 static void delayed_work_timer(struct timer_list *t)
@@ -1058,11 +1080,12 @@ void ldrm_init_delayed_work(struct delayed_work *dw, work_func_t fn)
 
 bool ldrm_queue_work(struct workqueue_struct *wq, struct work_struct *w)
 {
-    (void)wq;
     unsigned long fl = ldrm_irq_save();
     bool queued = !w->pending;
     if (queued) {
         lists_ready();
+        w->wq_ciuki = wq;
+        w->sequence_ciuki = ++work_sequence;
         w->pending = 1;
         list_add_tail(&w->entry, &ldrm.works);
     }
@@ -1106,7 +1129,6 @@ static void run_work(struct work_struct *w)
     ldrm_callback_end(&cb);
     running_work = outer;
 }
-
 /* flush_work: a queued item runs now, in the caller's thread. */
 bool ldrm_flush_work(struct work_struct *w)
 {
@@ -1115,13 +1137,24 @@ bool ldrm_flush_work(struct work_struct *w)
     return true;
 }
 
+/* kernel/workqueue.c flush_workqueue: the items of this queue, not every
+ * pending item of the layer (fx-i915 round 11, listed for fx-gpuplat: a
+ * blocking atomic commit flushes its driver's modeset queue under the
+ * mode-setting locks, intel_display.c intel_atomic_commit 7799; a hotplug
+ * work pending on system_wq, which takes those locks itself, is not that
+ * queue's and must not run there). */
 void ldrm_flush_workqueue(struct workqueue_struct *wq)
 {
-    (void)wq;
     lists_ready();
-    for (unsigned n = 0; n < 4096 && !list_empty(&ldrm.works); n++) {
-        struct work_struct *w = list_first_entry(&ldrm.works, struct work_struct, entry);
-        ldrm_flush_work(w);
+    unsigned long before=work_sequence;
+    for (unsigned n = 0; n < 4096; n++) {
+        struct work_struct *w, *found = NULL;
+        unsigned long fl = ldrm_irq_save();
+        list_for_each_entry(w, &ldrm.works, entry)
+            if (w->wq_ciuki == wq && (long)(w->sequence_ciuki-before)<=0) { found = w; break; }
+        ldrm_irq_restore(fl);
+        if (!found) break;
+        ldrm_flush_work(found);
     }
 }
 
@@ -1134,8 +1167,15 @@ struct workqueue_struct *ldrm_alloc_workqueue(const char *name)
 
 void ldrm_destroy_workqueue(struct workqueue_struct *wq)
 {
-    ldrm_flush_workqueue(wq);
-    if (wq != &system_wq_storage) ldrm_kfree(wq);
+    for (unsigned n=0;n<4096;n++) {
+        bool pending=false;
+        struct work_struct *w;
+        list_for_each_entry(w,&ldrm.works,entry) if (w->wq_ciuki==wq) { pending=true;break; }
+        if (!pending) break;
+        if (n==4095) { ldrm_record("[linuxdrm] workqueue still pending at destroy: retained");return; }
+        ldrm_flush_workqueue(wq);
+    }
+    if (wq != system_wq && wq != system_unbound_wq && wq != system_long_wq && wq != system_highpri_wq) ldrm_kfree(wq);
 }
 
 void ldrm_init_irq_work(struct irq_work *w, void (*fn)(struct irq_work *))
@@ -1243,15 +1283,24 @@ static void run_deferred(int at_wait)
         struct irq_work *iw = take_irq_work();
         if (iw) { struct ldrm_callback cb; ldrm_callback_begin(&cb,iw,(uintptr_t)iw->func);
             iw->func(iw); ldrm_callback_end(&cb); continue; }
-        struct work_struct *w = NULL;
+        struct work_struct *w = NULL, *q;
         fl = ldrm_irq_save();
-        if (!list_empty(&ldrm.works)) {
-            w = list_first_entry(&ldrm.works, struct work_struct, entry);
+        list_for_each_entry(q, &ldrm.works, entry) {
+            /* Round 11: an item marked ldrm_work_after_locks waits for a
+             * step without the waiter's mutexes (ciuki_linuxdrm.h). */
+            if (at_wait && ldrm.nlocks && q->after_locks_ciuki) continue;
+            w = q;
+            break;
+        }
+        if (w) {
             list_del_init(&w->entry);
             w->pending = 0;
         }
         ldrm_irq_restore(fl);
-        if (w) { run_work(w); continue; }
+        if (w) {
+            run_work(w);
+            continue;
+        }
         struct kthread_work *kw = take_kthread_work();
         if (kw) {
             struct kthread_worker *worker = kw->worker;

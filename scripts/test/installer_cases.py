@@ -117,7 +117,9 @@ def run_steps(command):
 
 
 def start_step(entry, since=None):
-    name = re.escape(entry)
+    # diagnostics.c:diag_path makes exe= one safe token. This affects only
+    # serial matching; Run still receives the original Joliet long name.
+    name = re.escape(re.sub(r'[^a-zA-Z0-9._/\\:-]', '_', entry))
     return {'name': 'installer-start', 'check': 'started', 'timeout': 300,
             'wait': r'^\[win32\] start pid=(?P<inst>\d+) exe=[^\n]*?(?i:%s) ' % name,
             'fail': [r'^\[user \d+\] \[desktop\] message icon=error ', r'^\[user \d+\] \[launch\] name='],
@@ -195,7 +197,16 @@ def local_case(name, family):
                           ('ASYCFILT.DLL', 'COMCAT.DLL', 'MSVBVM60.DLL', 'OLEAUT32.DLL', 'OLEPRO32.DLL')],
                 'registry_present': [r'^HKLM\\Software\\Classes\\CLSID\\\{D5DE8D20-5BB8-11D1-A1E3-00A0C90F2731\}$']}
     license_steps = []
-    if name in ('inno-2', 'inno-3', 'inno-4', 'inno-5'):
+    if name == 'gentee':
+        license_steps = [
+            {'name': 'installer-license', 'check': 'ui', 'timeout': 180,
+             'wait': r'^\[user \d+\] \[desktop\] window pid=<<inst>> window=\d+ owner=[1-9]\d* modal=1 state=shown title=Installing_Setup_Generator$',
+             'note': 'the licence page, after the nonmodal installer background'},
+            {'name': 'installer-license-accept', 'check': 'ui', 'settle': 2,
+             'actions': [{'sleep': 2}, {'keys': 'spc'}],
+             'note': 'the focused I agree checkbox (candidate-B screen); Space enables Next'},
+        ]
+    elif name in ('inno-2', 'inno-3', 'inno-4', 'inno-5'):
         old = name == 'inno-2'
         license_steps = [
             {'name': 'installer-license', 'check': 'ui', 'timeout': 180,
@@ -206,6 +217,13 @@ def local_case(name, family):
              'actions': [{'sleep': 2}, {'keys': 'alt+y' if old else 'alt+a'}],
              'note': 'choose Yes (Inno 2) or I accept the agreement (Inno 3/4/5), as shown by the saved screen'},
         ]
+    completed = completed_step(floor, lanes)
+    if name == 'ghost-studio':
+        # The existing H1 fixture (census.ANSWERS): language, welcome,
+        # readme, Tab to Yes I agree, Space, then ordinary Next/Finish.
+        # Splash/unpacking windows cannot consume these page answers.
+        completed['wizard']['press_when'] = PRESS.replace('(?!files$)', '(?!files$|GISplashWindow$|GIPresetupWindow$)')
+        completed['wizard']['keys'] = ['ret', 'ret', 'ret', 'tab', 'spc']
     return {
         'kind': 'acceptance', 'probe': 'acceptance', 'profile': 'qemu-t23', 'expected': {'evidence_kind': 'acceptance'},
         'id': family['case'], 'item': 9, 'timeout': 3000, 'blocking': True,
@@ -219,7 +237,7 @@ def local_case(name, family):
                     'reason': 'local-only installer media absent: %s/%s (lawful download or owner media, never tracked)' % (source, entry)},
         'steps': [*boot_steps(), *insert_steps('orig'), *run_steps('D:\\' + entry),
                   start_step('msiexec.exe' if entry.lower().endswith('.msi') else entry), *([ui] if has_ui else []),
-                  *license_steps, completed_step(floor, lanes), *shutdown_steps()],
+                  *license_steps, completed, *shutdown_steps()],
         'assertions': [refusal],
         'disk': disk,
         **({'serial_log_bytes': 16 * 1024**2} if name == 'wise-32' else {}),

@@ -3350,6 +3350,7 @@ __attribute__((weak)) int desk_logon_detect(int *display, int *input) { (void)di
 __attribute__((weak)) void desk_logon_profile(struct desktop *d) { users_profile(&d->sh.profile,"",0,0); }
 __attribute__((weak)) void desk_logon_ready(struct desktop *d) { (void)d; }
 __attribute__((weak)) int desk_logon_ready_sent(void) { return 1; }
+__attribute__((weak)) int desk_logon_programs_ready(void) { return 1; }
 __attribute__((weak)) void desk_logon_poll(struct desktop *d) { (void)d; }
 __attribute__((weak)) int desk_logon_lock(struct desktop *d) { (void)d; return -ENOSYS; }
 __attribute__((weak)) void desk_logon_end(struct desktop *d, unsigned notice) { (void)d; (void)notice; exit(0); }
@@ -5454,6 +5455,7 @@ static void desktop_turn_reap(struct desktop *d)
     launch_service(d);
     while ((pid=waitpid(-1,&status,WNOHANG))>0) {
         launch_note_exit(d,(uint32_t)pid,status);
+        if(desk_logon_exited)desk_logon_exited(d,(uint32_t)pid,status);
         desk_w32_child_exited(d,(uint32_t)pid,status); desk_child_exited(d,(uint32_t)pid,status);
     }
 }
@@ -5855,6 +5857,7 @@ int main(int argc, char **argv)
         desktop_watchdog_work(d); desktop_stage(STALL_LAUNCH);
         /* fx-instacc round 2: Run/StartUp after the logon replay of the restart queues */
         if ((!desk_w32_restart_settled || desk_w32_restart_settled(now/1000000ull)) &&
+            (!d->logon_session || desk_logon_programs_ready()) &&
             desk_startup_due(&d->startup,d->presents!=0,!fifo_count,now)) {
             /* fx-desk-threads: a refused worker thread retries, never a notice. */
             /* fx-instacc round 3: a logon session leaves HKLM RunServicesOnce/RunOnce to the restart journals */
@@ -5938,7 +5941,7 @@ int main(int argc, char **argv)
          * concealed): the session's readiness; then LOGON's menu choices. */
         if (d->logon_session && render_ready && !desk_logon_ready_sent()) { startup_stage("session_ready"); desk_logon_ready(d); }
         if (d->logon_session) desk_logon_poll(d);
-        int firstboot_pages=firstboot_turn(d,&firstboot_pending,desk_logon_ready_sent());
+        int firstboot_pages=firstboot_turn(d,&firstboot_pending,desk_logon_ready_sent() && desk_logon_programs_ready());
         if(firstboot_pages&(1u<<FB_DISPLAY))desk_task_launch_args(d,"control",(const char *const[]){"--panel=display"},1);
         if(firstboot_pages&(1u<<FB_CHANGE_CLOCK))desk_task_launch_args(d,"control",(const char *const[]){"--panel=datetime"},1);
         desktop_stage(STALL_REPORT); startup_flush();

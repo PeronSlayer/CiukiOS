@@ -286,6 +286,26 @@ must be reconciled by the lead after merging the shared-server/DRM changes.
 The production nv2d owner and SDK primary-file DRI2 path are still the
 remaining integration items listed above; model admission does not wire them.
 
+## Round 5 shared-layer reconciliation
+
+The staging merge retains one weak registry of referenced PID identities.
+Linux [drm_auth.c](https://raw.githubusercontent.com/torvalds/linux/v6.1/drivers/gpu/drm/drm_auth.c)
+compares `drm_file.pid` with `task_pid(current)` when a former master returns;
+the [PID reference contract](https://github.com/torvalds/linux/blob/v6.1/include/linux/pid.h)
+keeps an identity alive while referenced. Switching clients therefore reuses
+the same live object, and the last reference removes it. Allocation failure
+unwinds the operation with `-ENOMEM` before changing any current-task identity.
+It neither borrows the preceding client's permissions nor quarantines hardware.
+
+Linux [drm_client.c](https://raw.githubusercontent.com/torvalds/linux/v6.1/drivers/gpu/drm/drm_client.c)
+pairs GEM vmap/vunmap while retaining the GEM object. Both shared-layer release
+entry points return errors and preserve the view on refusal, including
+`-EBUSY` during i915's reversible device hold. The DDX event-read entry also
+refuses the hold before entering module code. PRESENT propagates release
+errors; NVIDIA retains its view and CPU pin and contains the owner if release
+cannot complete. The DDX already retains failed mappings through its checked
+release entry. No donor source or public userspace ABI changes are needed.
+
 ## Round 4 production integration
 
 This section supersedes the production/K2 integration holds above.

@@ -171,7 +171,16 @@ BOOL u32_wire_token(struct u32_window *w, UINT op, const void *data, UINT n, int
    * cleanup finds only the records still linked. */
   struct request *request = 0;
 retry:
-  if (!nowait && !(request = u32_alloc(sizeof(*request))))
+  if (nowait) {
+    /* fx-instmore: a progress renderer can stay outside GetMessage while
+     * unpacking. It has no RESULT waiter, so request no acknowledgement;
+     * never pump window procedures merely to drain internal paint replies. */
+    if (du3_notify(&u32_desktop, op, w ? w->wire : 0, w ? w->generation : 0, data, n)<0)
+      return u32_fail(1062);
+    if (out_token) *out_token=0;
+    return 1;
+  }
+  if (!(request = u32_alloc(sizeof(*request))))
     return u32_fail(8);
   DWORD token =
       du3_request(&u32_desktop, op, w ? w->wire : 0, w ? w->generation : 0, data, n, fd);
@@ -181,8 +190,6 @@ retry:
   }
   if (out_token)
     *out_token = token;
-  if (nowait)
-    return 1;
   *request = (struct request){requests, token, w ? w->wire : 0, w ? w->generation : 0, u32_tid(), 0, 0};
   requests = request;
   DWORD start = u32_ticks();

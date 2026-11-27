@@ -181,6 +181,8 @@ int main(void)
     own.fb = (struct fb_device){.width = 640, .height = 480, .pitch = 2560, .size = 2560u * 480u, .phys = GMADR_BUS,
         .mapped = M.scan, .bpp = 32, .present = true, .handle = 1, .generation = model.generation, .red_size = 8,
         .red_pos = 16, .green_size = 8, .green_pos = 8, .blue_size = 8};
+    /* Round 10: the scanout entries the platform leases to the module. */
+    M.lease_pages = (own.fb.pitch * own.fb.height + 4095u) / 4096u;
     memset(M.scan, 0x11, own.fb.size);
     owner_io = (struct intel_io){0, o_read, o_write, o_pte, o_set_pte, o_publish, o_status, o_now, o_relax, o_valid};
     assert(!intel_reserve(&own.engine, &own.fb, &owner_io, (uint32_t *)(M.window + RAM_PAGES * 4096u),
@@ -275,6 +277,10 @@ int main(void)
     w32_glDeleteTextures(2, textures);
     struct i915_port_stats st;
     assert(!intel_i915_stats(&st) && st.verified_batches && !st.refused_batches && !st.faults);
+    /* Round 10 (contract 21): the whole stolen range, the plane object at
+     * its fixed GGTT address, the ring and the scratch in stolen memory. */
+    assert(st.front_fixed && !st.front_gtt && st.stolen_pages == SCAN_BYTES / 4096u && st.ring_stolen &&
+           st.scratch_stolen && st.lease_writes == M.lease_pages);
     unsigned verified = st.verified_batches;
     assert(wglMakeCurrent(0, 0) && wglDeleteContext(rc));
     /* drm.c's unreserve after the last close: unbind, take-back. */

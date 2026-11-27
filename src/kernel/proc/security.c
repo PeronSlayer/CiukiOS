@@ -1389,11 +1389,12 @@ static int console_enter(struct process *logon, uint32_t id, const struct ciuki_
                     required,physical ? " physical=1" : "");
     return err;
 }
+extern bool network_logon_ready(uint32_t) __attribute__((weak));
 static bool launch_pair_ready(struct security_session *s)
 { return s->launches[0].state>=2 && s->launches[0].state<=3 && s->launches[1].state>=2 && s->launches[1].state<=3; }
 static int console_activate(struct security_session *s)
 {
-    if (!launch_pair_ready(s)) return -EBUSY;
+    if (!launch_pair_ready(s) || (network_logon_ready && !network_logon_ready(s->credential.session_id))) return -EBUSY;
     if (s->fencing || s->fence_pending || s->attention_reason || physical_attention_waiting()) return -EBUSY;
     if (s->generation==UINT32_MAX || s->console.console_epoch==UINT32_MAX ||
         s->console.console_generation==UINT32_MAX || s->console.grant_generation==UINT32_MAX) return -EAGAIN;
@@ -1680,6 +1681,7 @@ static int session_launch(struct process *parent, const struct ciuki_security_la
         }
         uint32_t flags=irq_save();
         if (which==0 && launch_pair_ready(s) && s->initial_activation && !s->console.authentication_required &&
+            (!network_logon_ready || network_logon_ready(s->credential.session_id)) &&
             l->activation_console_epoch==s->console.console_epoch &&
             l->activation_authentication_epoch==s->console.authentication_epoch) {
             int err=console_activate(s);

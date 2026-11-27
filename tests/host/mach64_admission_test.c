@@ -4,10 +4,10 @@
 #include <errno.h>
 #include <string.h>
 #include <stdio.h>
+#include <ciuki/kernel.h>
 #include "../../src/kernel/drivers/video/mach64/engine.h"
 #include "../../src/kernel/drivers/video/pixel_diagnostic.h"
 volatile uint64_t g_ticks;
-static uint64_t ktime_ticks(void) { return g_ticks; }
 static unsigned mismatches, syncs, fail_sync, drains, cursor_calls;
 static int command_error, cursor_error;
 static int op_sync(void *ctx)

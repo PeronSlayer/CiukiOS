@@ -303,6 +303,7 @@ int linuxdrm_kernel_init(void) { kernel_inits++; return 0; }   /* round 7: befor
 static struct render3d_service service;
 static bool client_open;
 static unsigned closes, lost_services, registers, unregisters, hooks, cpu_preps, presents_seen;
+static int view_end_error, pin_end_error;
 void render3d_init(struct render3d_service *s, const struct render3d_host *h, uint32_t generation,
                    const struct render3d_backend *b, void *owner, struct render3d_extent heap)
 {
@@ -360,10 +361,13 @@ int linuxdrm_ciuki_present_view(struct linuxdrm_file *f, const struct ciuki_drm_
     *v = (struct linuxdrm_bo_view){.pixels = client_pixels, .bytes = sizeof(client_pixels), .iomem = 1};
     return 0;
 }
-void linuxdrm_ciuki_present_view_end(struct linuxdrm_file *f, struct linuxdrm_bo_view *v)
+int linuxdrm_ciuki_present_view_end(struct linuxdrm_file *f, struct linuxdrm_bo_view *v)
 {
     assert(f == client_file && v->pixels == client_pixels);
+    if (view_end_error) return view_end_error;
     presents_seen++;
+    memset(v, 0, sizeof(*v));
+    return 0;
 }
 
 /* ---- round 10: PRESENT's pin (nv61_cpu_reach), the worker, the mode pin,
@@ -385,6 +389,13 @@ void nv61_cpu_release(struct nv61 *n, void *pin)
     assert(n == port_cookie && pin == &pin_token && !presenter_depth);
     pin_releases++;
 }
+int nv61_cpu_release_checked(struct nv61 *n, void *pin)
+{
+    if (pin_end_error) return pin_end_error;
+    nv61_cpu_release(n, pin);
+    return 0;
+}
+
 struct task *g_current;
 static struct task worker_task;
 static void (*worker_fn)(void *);
@@ -730,6 +741,20 @@ static void test_backend(void)
     assert(presents_seen == 1 && pin_releases == 1 && !nv.lost && nv.r3.present_failures == 1);
     reach_result = 0;
     presents_seen = cpu_preps;   /* keep the stubs' pairing (the refused PRESENT had no view) */
+    if (getenv("NV61_PRESENT_RELEASE")) {
+        bool view_failure = !strcmp(getenv("NV61_PRESENT_RELEASE"), "view");
+        view_end_error = view_failure ? -EBUSY : 0;
+        pin_end_error = view_failure ? 0 : -EIO;
+        unsigned completed = nv.r3.presents;
+        int error = view_failure ? -EBUSY : -EIO;
+        assert(registered.present_bo(NULL, client_file, &pr, &lease) == error);
+        assert(nv.lost && nv.r3.last_error == error && nv.r3.presents == completed);
+        assert(nv.present_pin == &pin_token && pin_releases == 1);
+        assert(!!nv.present_view.pixels == view_failure);
+        assert(registered.present_bo(NULL, client_file, &pr, &lease) == -ENODEV);
+        puts("PRESENT release: error propagated, no success, view/pin retained, later calls refused PASS");
+        return;
+    }
     /* the owner stop (DOS hand-off, a mode change) with the client open:
      * the client closed, the module unbound, the claims and the heap
      * released, the engines back to the 2D owner's stop */
@@ -999,6 +1024,7 @@ int main(void)
     heap_layout();
     bind_at_detection();
     test_backend();
+    if (getenv("NV61_PRESENT_RELEASE")) return 0;
     prepare_first();
     test_owner_stop();
     test_io_map();

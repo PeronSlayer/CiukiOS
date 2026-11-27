@@ -1,0 +1,196 @@
+{
+  "schema_version": 1,
+  "image": "full",
+  "host_tests": true,
+  "cases": [
+    {
+      "id": "candidate-dos-batchpause",
+      "kind": "acceptance",
+      "probe": "acceptance",
+      "profile": "qemu-t23",
+      "item": 3,
+      "title": "Close on exit waits for PAUSE and the final program key wait",
+      "timeout": 600,
+      "expected": {
+        "evidence_kind": "acceptance"
+      },
+      "dos_batchpause": true,
+      "note": "Candidate only. Lead runs this separate suite before considering promotion to acc-t23. Default DOS Box properties select Close on exit.",
+      "forbid": [
+        "^\\[launch\\] name=dosbox pid=\\d+ error=",
+        "^\\[dosvm\\] lifecycle stage=stop vm=\\d+ generation=\\d+ reason=[234] "
+      ],
+      "steps": [
+        {
+          "template": "boot",
+          "prefix": "b1",
+          "check": "boot",
+          "settle": 15
+        },
+        {
+          "name": "launch",
+          "check": "batchpause",
+          "actions": [
+            {
+              "keys": [
+                "ctrl+esc",
+                "p",
+                "g",
+                "ret",
+                "t",
+                "ret"
+              ],
+              "pause": 1
+            }
+          ]
+        },
+        {
+          "name": "vm",
+          "check": "batchpause",
+          "timeout": 180,
+          "wait": "^\\[launch-stage\\] name=dosbox pid=\\d+ stage=vm-create window=Batch Pause Proof$"
+        },
+        {
+          "name": "pause",
+          "check": "batchpause",
+          "timeout": 120,
+          "wait": "^\\[dosproof\\] vm=(?P<bp_vm>\\d+) gen=(?P<bp_gen>\\d+) fixture=BPAUSE result=pass$",
+          "settle": 5,
+          "screen": {
+            "desktop": false
+          }
+        },
+        {
+          "name": "pause-key",
+          "check": "batchpause",
+          "actions": [
+            {
+              "keys": "spc",
+              "hold": 0.2
+            }
+          ]
+        },
+        {
+          "name": "choice",
+          "check": "batchpause",
+          "timeout": 120,
+          "wait": "^\\[dosproof\\] vm=<<bp_vm>> gen=<<bp_gen>> fixture=BPCHOICE result=pass$",
+          "settle": 5,
+          "screen": {
+            "desktop": false
+          }
+        },
+        {
+          "name": "invalid-key",
+          "check": "batchpause",
+          "actions": [
+            {
+              "keys": "x",
+              "hold": 0.2
+            },
+            {
+              "sleep": 5
+            }
+          ],
+          "screen": {
+            "desktop": false
+          }
+        },
+        {
+          "name": "choice-key",
+          "check": "batchpause",
+          "actions": [
+            {
+              "keys": "y",
+              "hold": 0.2
+            }
+          ]
+        },
+        {
+          "name": "answer",
+          "check": "batchpause",
+          "timeout": 120,
+          "wait": "^\\[dosproof\\] vm=<<bp_vm>> gen=<<bp_gen>> fixture=BPANSWER result=pass$"
+        },
+        {
+          "name": "returned",
+          "check": "batchpause",
+          "timeout": 120,
+          "wait": "^\\[console\\] dosbox: program returned vm=<<bp_vm>> generation=<<bp_gen>> early=0$"
+        },
+        {
+          "name": "cleanup",
+          "check": "batchpause",
+          "timeout": 120,
+          "wait": "^\\[dosvm\\] lifecycle stage=cleanup vm=<<bp_vm>> generation=<<bp_gen>> result=0 data_loss=0 retained=0$"
+        },
+        {
+          "name": "desktop",
+          "check": "batchpause",
+          "settle": 3,
+          "dismiss_low_resources": "cleanup",
+          "screen": {
+            "geometry": [
+              1024,
+              768
+            ],
+            "desktop": true
+          }
+        }
+      ],
+      "assertions": [
+        {
+          "name": "no-early-return",
+          "check": "batchpause",
+          "from": "launch",
+          "to": "choice-key",
+          "pattern": "^\\[console\\] dosbox: program returned vm=\\d+ generation=\\d+ early=\\d+$",
+          "max": 0
+        },
+        {
+          "name": "no-early-cleanup",
+          "check": "batchpause",
+          "from": "launch",
+          "to": "choice-key",
+          "pattern": "^\\[dosvm\\] lifecycle stage=cleanup vm=\\d+ generation=\\d+ .*",
+          "max": 0
+        },
+        {
+          "name": "no-early-answer",
+          "check": "batchpause",
+          "from": "launch",
+          "to": "choice-key",
+          "pattern": "^\\[dosproof\\] vm=<<bp_vm>> gen=<<bp_gen>> fixture=BPANSWER result=pass$",
+          "max": 0
+        },
+        {
+          "name": "one-return",
+          "check": "batchpause",
+          "from": "launch",
+          "to": "desktop",
+          "pattern": "^\\[console\\] dosbox: program returned vm=<<bp_vm>> generation=<<bp_gen>> early=0$",
+          "min": 1,
+          "max": 1
+        },
+        {
+          "name": "one-answer",
+          "check": "batchpause",
+          "from": "launch",
+          "to": "desktop",
+          "pattern": "^\\[dosproof\\] vm=<<bp_vm>> gen=<<bp_gen>> fixture=BPANSWER result=pass$",
+          "min": 1,
+          "max": 1
+        },
+        {
+          "name": "one-cleanup",
+          "check": "batchpause",
+          "from": "launch",
+          "to": "desktop",
+          "pattern": "^\\[dosvm\\] lifecycle stage=cleanup vm=<<bp_vm>> generation=<<bp_gen>> result=0 data_loss=0 retained=0$",
+          "min": 1,
+          "max": 1
+        }
+      ]
+    }
+  ]
+}

@@ -233,6 +233,23 @@ static void provider(void)
      * atomic helpers' legacy entry, a test-only atomic commit, a flip, RMFB. */
     uint32_t h1, h2;
     uint32_t fb1 = dumb_fb(f, 1024, 768, &h1), fb2 = dumb_fb(f, 1024, 768, &h2);
+    /* A live kernel view excludes an i915 hold. While held, even a retained
+     * view record must be refused without entering GEM or being cleared. */
+    struct linuxdrm_bo_view view, saved;
+    CHECK(!linuxdrm_bo_vmap(f, h1, &view) && view.pixels && view.bytes >= 1024u * 768u * 4u);
+    CHECK(linuxdrm_device_hold(dev) == -EBUSY);
+    saved = view;
+    CHECK(!linuxdrm_bo_vunmap(f, &view) && !view.pixels && !view.priv[0]);
+    CHECK(!linuxdrm_device_hold(dev));
+    CHECK(linuxdrm_read(f, ualloc(64), 64, &user) == -EBUSY);
+    CHECK(linuxdrm_bo_vmap(f, h1, &saved) == -EBUSY);
+    CHECK(saved.pixels && saved.priv[0]);
+    view = saved;
+    CHECK(linuxdrm_bo_vunmap_checked(f, &saved) == -EBUSY && !memcmp(&saved, &view, sizeof(view)));
+    CHECK(linuxdrm_bo_vunmap(f, &saved) == -EBUSY && !memcmp(&saved, &view, sizeof(view)));
+    CHECK(!linuxdrm_device_release(dev));
+    CHECK(!linuxdrm_bo_vmap(f, h1, &view) && !linuxdrm_bo_vunmap_checked(f, &view));
+    puts("kernel views: live view excludes hold, held vmap/vunmap retain record and return EBUSY, release/retry PASS");
     /* Real DRM GEM names and authentication, not a test name registry.
      * Only the trusted current display master may create names. */
     struct linuxdrm_file *client;

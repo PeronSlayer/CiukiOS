@@ -1449,13 +1449,14 @@ static int m_ioctl(void *ctx, unsigned request, void *arg, size_t size)
             return e;
         }
         if ((uint64_t)q->offset + (uint64_t)(q->height - 1) * q->pitch + q->width * 4u > view.bytes) {
-            linuxdrm_bo_vunmap(h->f, &view);
+            e = linuxdrm_bo_vunmap(h->f, &view);
             h->present_errors++;
-            return -EINVAL;
+            return e ? e : -EINVAL;
         }
         for (uint32_t y = 0; y < q->height; y++)
             memcpy(&h->image[y * 64], (const uint8_t *)view.pixels + q->offset + y * q->pitch, q->width * 4u);
-        linuxdrm_bo_vunmap(h->f, &view);
+        e = linuxdrm_bo_vunmap(h->f, &view);
+        if (e) { h->present_errors++; return e; }
         h->presents++;
         h->width = q->width;
         h->height = q->height;
@@ -2123,9 +2124,11 @@ static void test_above_bar1(const struct chip *c)
             memcpy(&v, (const uint8_t *)view.pixels + i, 4);
             CHECK(v == 0xcd200000u + i / 4096, "%s above BAR1: view page %u %08x", c->name, i / 4096, v);
         }
-        if (!ret)
-            linuxdrm_bo_vunmap(cl.f, &view);
-        nv61_cpu_release(nv, pin);
+        if (!ret) {
+            ret = linuxdrm_bo_vunmap(cl.f, &view);
+            CHECK(!ret, "%s above BAR1: release view %d", c->name, ret);
+        }
+        if (!ret) nv61_cpu_release(nv, pin);
         nv61_get_stats(nv, &st);
         CHECK(st.cpu_pins == 0 && !st.cpu_pin_leaks && iom.live == live, "%s above BAR1: pins %u leaks %u io maps %u",
               c->name, st.cpu_pins, st.cpu_pin_leaks, iom.live - live);

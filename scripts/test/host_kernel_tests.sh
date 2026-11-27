@@ -168,6 +168,9 @@ bash "$root/scripts/test/host_floppy_tests.sh"
 # f3-49: standalone production DOS bridge/FAT/VFS harness, no guest image.
 bash "$root/tests/host/dos/run_file_api.sh"
 python3 -B "$root/tests/host/dos/test_cp850.py"
+# fx-batchpause: the CiukiDOS shell fork's pins, patch 0003 and what it announces.
+python3 -B "$root/tests/host/dos/test_unified_shell.py"
+nice -n 19 python3 -B "$root/tests/host/test_batchpause_acceptance.py"
 bash "$root/tests/host/dos/run_persistent_saves.sh"
 python3 "$root/tests/host/entropy/run.py"
 python3 "$root/tests/host/entropy/run.py" --kernel
@@ -1494,6 +1497,10 @@ bash "$root/tests/host/dos/run_dos_memory.sh"
 # Professional 1.97 (selector 40h, nested saved flags images), with and
 # without the EMMXXXX0 device (needs Open Watcom; uses the H57 qualification).
 bash "$root/tests/host/dos/run_dos_extenders.sh"
+# fx-batchpause: batches that wait for a key (PAUSE, CHOICE, a CALLed batch, a
+# program reading the keyboard) keep their "close on exit" DOS Box until the
+# shell's announced prompt (the CiukiDOS shell fork; uses the H57 qualification).
+bash "$root/tests/host/dos/run_batchpause.sh"
 # fx-beta-dosproof: exact supplemental clients; no QEMU or canonical build.
 bash "$root/tests/host/dos/run_dosproof_serial.sh"
 python3 -B "$root/tests/host/dos/dosproof.py"

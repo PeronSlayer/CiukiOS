@@ -95,6 +95,8 @@ struct lgn_sys {
      * RECOVERY_SET request bits, selective-startup classes kept): 0 or
      * -errno. NULL: "Restart and repair" is not offered. */
     int (*scan_schedule)(void *);
+    /* Nonblocking bind/poll of ACCOUNT's authenticated network attempt. */
+    int (*network_bind)(void *,uint32_t uid,uint32_t session,uint64_t attempt);
 };
 
 /* Accepted LOGON endpoint (service 5), one exchange at a time. */
@@ -130,7 +132,7 @@ struct lgn_auth {
     int32_t status;
 };
 
-enum lgn_phase { LGN_NONE = 0, LGN_CREATE, LGN_LAUNCH_W32, LGN_LAUNCH_DESKTOP, LGN_POLL, LGN_ACTIVE, LGN_ENDING };
+enum lgn_phase { LGN_NONE = 0, LGN_CREATE, LGN_NETWORK, LGN_LAUNCH_W32, LGN_LAUNCH_DESKTOP, LGN_POLL, LGN_ACTIVE, LGN_ENDING };
 enum lgn_end { LGN_END_CRASH = 0, LGN_END_LOGOFF, LGN_END_SHUTDOWN, LGN_END_RESTART, LGN_END_FAILED, LGN_END_FORCED };
 struct lgn_session {
     uint32_t phase, id, generation, uid, end, pending_action;
@@ -140,7 +142,7 @@ struct lgn_session {
     struct ciuki_security_launch launch[2];   /* index = purpose - 1: desktop, w32srv */
     struct ciuki_security_console console;
     int console_valid;
-    uint64_t started, next_poll, create_until;
+    uint64_t started, next_poll, create_until, network_attempt;
     uint64_t notice_at, ending_at;   /* fx-shutdownfix: the desktop's end notice, SESSION_END BEGIN (0: none) */
 };
 /* Pending verification from a UI link (or the internal autologon, link=~0). */
