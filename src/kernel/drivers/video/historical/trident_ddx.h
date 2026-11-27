@@ -45,4 +45,18 @@ Bool gpuhist_trident_ddx_visuals_valid(TRIDENTPtr);
 Bool gpuhist_TRIDENTDRIScreenInit(ScreenPtr);
 Bool gpuhist_TRIDENTDRIFinishScreenInit(ScreenPtr);
 void gpuhist_TRIDENTDRICloseScreen(ScreenPtr);
+/* Immovable native half of gpuhist_dri_owner. Set config before attach;
+ * keep the borrowed screen/module
+ * alive until detach succeeds. No physical admission or 2D restore here. */
+struct gpuhist_trident_native {
+    struct gpuhist_dri_screen_config config;
+    struct gpuhist_dri_backend backend;
+    struct gpuhist_trident_ddx ddx;
+    struct xddx *port;
+    ScrnInfoPtr scrn;
+    unsigned long generation;
+    Bool operating;
+};
+int gpuhist_trident_native_attach(void *, struct dri1_server *, struct gpuhist_dri_transport *);
+int gpuhist_trident_native_detach(void *);
 #endif

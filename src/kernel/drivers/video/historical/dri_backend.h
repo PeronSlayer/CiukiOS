@@ -27,6 +27,14 @@ struct gpuhist_dri_backend {
         uint32_t owner; /* real kernel transport file token */
     } clients[DRI1_SERVER_CONTEXTS];
 };
+/* Trusted physical-owner input. The existing native screen and modern
+ * driverPrivate are borrowed, never created or replaced by historical DRI. */
+struct gpuhist_dri_screen_config {
+    struct xddx *port;
+    ScrnInfoPtr scrn;
+    unsigned device, bus, slot, function;
+};
+struct gpuhist_dri_transport;
 Bool gpuhist_dri_backend_bind(struct gpuhist_dri_backend *, struct dri1_server *, uint32_t (*)(void *), void *);
 Bool gpuhist_dri_backend_unbind(struct gpuhist_dri_backend *);
 Bool gpuhist_dri_backend_preclose(int);

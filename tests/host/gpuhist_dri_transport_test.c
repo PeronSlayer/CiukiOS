@@ -268,7 +268,9 @@ static void identity_and_auth(void)
     assert(gpuhist_dri_transport_enter(&transport, &identities[1], 101, &user) == -EACCES);
     assert(gpuhist_dri_transport_enter(&transport, &identities[0], 101, NULL) == -EINVAL);
     assert(gpuhist_dri_transport_auth(&transport, m.magic[0]) == -EACCES);
+    assert(gpuhist_dri_transport_server_scope(&transport) == -EACCES);
     enter(0);
+    assert(gpuhist_dri_transport_server_scope(&transport) == -EACCES);
     assert(gpuhist_dri_transport_enter_server(&transport) == -EBUSY);
     assert(gpuhist_dri_transport_auth(&transport, m.magic[1]) == -EACCES);
     assert(gpuhist_dri_file_magic(&transport, &identities[1], 102, &out) == -EACCES);
@@ -284,6 +286,7 @@ static void identity_and_auth(void)
     assert(gpuhist_dri_file_close(&transport, &identities[0], 101) == -EBUSY);
     leave();
     assert(!gpuhist_dri_transport_enter_server(&transport));
+    assert(!gpuhist_dri_transport_server_scope(&transport));
     assert(gpuhist_dri_transport_caller(&transport) == server.config.owner);
     assert(!dri1_server_auth(&server, m.magic[1]));
     assert(copy_from(NULL, &byte, (void *)(uintptr_t)USER_BASE, 1) == -EACCES);

@@ -49,7 +49,18 @@ class HistoricalGPU(unittest.TestCase):
             self.assertIn('gpuhist_DRICreateContext', symbols)
             self.assertIn('dri1_dma_open', symbols)
             self.assertIn('gpuhist_dma_pool_alloc', symbols)
-            self.assertTrue({'gpuhist_dri_owner_open', 'gpuhist_dri_owner_close'} <= symbols)
+            self.assertTrue({'gpuhist_dri_owner_open', 'gpuhist_dri_owner_close',
+                             'gpuhist_dri_owner_references'} <= symbols)
+            exports_recipe = runpy.run_path(str(ROOT / 'scripts/kmod_exports.py'))
+            retained = exports_recipe['library_exports'](kernel['library_specs'](out, None),
+                {'gpuhist_dri_owner_open', 'gpuhist_dri_owner_close'})
+            self.assertEqual(retained[0]['exports']['gpuhist_dri_owner_open']['retains'],
+                             ('gpuhist_dri_owner', 'gpuhist_dri_owner_close'))
+            retained_out = out / 'retained-exports'
+            marked = exports_recipe['generate'](retained_out, retained_out / 'exports.tsv',
+                kernel['CFLAGS'], ['-I', str(ROOT / 'src/kernel/include')], kernel['KERNEL_LIBC'],
+                libraries=retained)
+            self.assertIn('gpuhist_dri_owner_references', marked['scanners'])
             prebuilt = {}
             for family in ('s3v', 'trident'):
                 obj = recipe['build'](out / family, kernel['CFLAGS'], family=family)
@@ -63,6 +74,8 @@ class HistoricalGPU(unittest.TestCase):
                 assembly = subprocess.check_output(['objdump', '-d', '--no-show-raw-insn', str(obj)], text=True)
                 self.assertEqual(kernel['audit_disassembly'](assembly, {}), [])
                 self.assertIn(f'gpuhist_{family.upper() if family == "trident" else "S3V"}DRIScreenInit', names)
+                self.assertTrue({f'gpuhist_{family}_native_attach',
+                                 f'gpuhist_{family}_native_detach'} <= names)
                 if family == 's3v':
                     self.assertTrue({'gpuhist_s3v_dma_open', 'gpuhist_s3v_dma_submit',
                                      'gpuhist_s3v_dma_reclaim', 'gpuhist_s3v_owner_family'} <= names)

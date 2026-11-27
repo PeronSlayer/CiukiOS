@@ -54,4 +54,19 @@ int gpuhist_S3VDRIFinishScreenInit(ScreenPtr);
 void gpuhist_S3VDRICloseScreen(ScreenPtr);
 int gpuhist_S3VInitDma(ScrnInfoPtr);
 int gpuhist_S3VCleanupDma(ScrnInfoPtr);
+/* Immovable native half of gpuhist_dri_owner. Set config (and the
+ * trusted ViRGE layout) before attach; keep the borrowed screen/module
+ * alive until detach succeeds. No physical admission or 2D restore here. */
+struct gpuhist_s3v_native {
+    struct gpuhist_dri_screen_config config;
+    struct gpuhist_s3v_layout layout;
+    struct gpuhist_dri_backend backend;
+    struct gpuhist_s3v_ddx ddx;
+    struct xddx *port;
+    ScrnInfoPtr scrn;
+    unsigned long generation;
+    Bool operating;
+};
+int gpuhist_s3v_native_attach(void *, struct dri1_server *, struct gpuhist_dri_transport *);
+int gpuhist_s3v_native_detach(void *);
 #endif

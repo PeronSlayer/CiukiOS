@@ -12,16 +12,23 @@
 #include "dri_protocol.h"
 static struct xddx port;
 static struct xddx *saved;
-static struct gpuhist_dri_backend backend;
-static struct gpuhist_s3v_ddx s3v;
-static struct gpuhist_trident_ddx trident;
+static struct gpuhist_s3v_native s3v;
+static struct gpuhist_trident_native trident;
+static unsigned char *borrowed;
+static unsigned baseline, extension_closes;
 static ScrnInfoRec scrn;
 static unsigned attempts, allocations, fail_at;
-static bool s3, attached;
+static bool s3, attached, mutate;
 extern void gpuhist_owner_native_oom(void);
 static void *allocate(void *ctx, unsigned long bytes)
 {
     (void)ctx;
+    if (mutate) {
+        mutate=false;
+        if (s3) { memset(&s3v.config,0,sizeof(s3v.config)); memset(&s3v.layout,0,sizeof(s3v.layout)); }
+        else memset(&trident.config,0,sizeof(trident.config));
+        assert((s3 ? gpuhist_s3v_native_detach(&s3v) : gpuhist_trident_native_detach(&trident)) == -16);
+    }
     if (++attempts == fail_at) { gpuhist_owner_native_oom(); return NULL; }
     void *p = calloc(1, bytes);
     if (p) ++allocations;
@@ -35,47 +42,79 @@ unsigned gpuhist_owner_private_offset(void) { return sizeof(XF86DRISAREARec); }
 void gpuhist_owner_native_failure(unsigned index) { fail_at=index; }
 unsigned gpuhist_owner_native_attempts(void) { return attempts; }
 unsigned gpuhist_owner_native_allocations(void) { return allocations; }
+static int extension_request(ClientPtr client) { (void)client; return Success; }
+static void extension_close(ExtensionEntry *entry) { (void)entry; ++extension_closes; }
 int gpuhist_owner_native_attach(struct dri1_server *server, struct gpuhist_dri_transport *transport)
 {
-    assert(!attached && !allocations && !backend.server);
-    attached=true; attempts=0;
+    assert(!attached && !allocations && !s3v.port && !trident.port);
+    attached=true;
     saved=xddx_current;
-    port=(struct xddx){.sv=&services}; xddx_current=&port; serverGeneration++;
+    port=(struct xddx){.sv=&services, .state=XDDX_ACTIVE, .alloc_owner=2};
+    xddx_current=&port; serverGeneration++;
     s3=!strcmp(server->config.driver, "s3v");
-    if (!gpuhist_dri_backend_bind(&backend, server, gpuhist_dri_transport_caller, transport)) return -13;
     ScreenPtr screen=&port.screens[0].screen;
     screen->myNum=0; screen->width=screen->height=64;
     scrn=(ScrnInfoRec){.scrnIndex=0, .pScreen=screen, .depth=16, .bitsPerPixel=16,
         .virtualX=64, .virtualY=64, .displayWidth=64, .videoRam=4096};
+    port.current=&port.screens[0]; port.current->open=true; port.current->scrn=&scrn;
     xf86Screens[0]=&scrn; screenInfo.screens[0]=screen; screenInfo.numScreens=1;
+    unsigned failure=fail_at; fail_at=0;
+    borrowed=xddx_alloc(64,0); assert(borrowed); memset(borrowed,0xd9,64);
+    assert(AddExtension("Retained-owner-fixture",0,0,extension_request,extension_request,
+        extension_close,StandardMinorOpcode));
+    scrn.driverPrivate=borrowed;
+    baseline=allocations; extension_closes=0; fail_at=failure; attempts=0;
+    struct gpuhist_dri_screen_config config={.port=&port, .scrn=&scrn,
+        .device=s3 ? 0x5631 : 0x9910, .bus=1};
     if (s3) {
-        const struct gpuhist_s3v_layout layout={8192, 16384, 24576, 1024*1024};
-        if (!gpuhist_s3v_ddx_bind(&s3v, &backend, &scrn, 0x5631, 1, 0, 0, &layout)) return -13;
-    } else if (!gpuhist_trident_ddx_bind(&trident, &backend, &scrn, 0x9910, 1, 0, 0)) return -13;
-    int major=0, minor=0;
-    if (!gpuhist_driModuleData.setup(NULL, NULL, &major, &minor)) return -13;
-    port.alloc_owner=1;
-    Bool initialized=s3 ? gpuhist_S3VDRIScreenInit(screen) : gpuhist_TRIDENTDRIScreenInit(screen);
-    Bool finished=initialized && (s3 ? gpuhist_S3VDRIFinishScreenInit(screen) :
-        gpuhist_TRIDENTDRIFinishScreenInit(screen));
-    return finished ? 0 : -12;
+        s3v.config=config;
+        s3v.layout=(struct gpuhist_s3v_layout){8192,16384,24576,1024*1024};
+    } else trident.config=config;
+    /* Wrong scope, screen, existing GLX records and recursive attach refuse
+     * before any original native allocation or replacement. */
+    struct gpuhist_dri_screen_config *input=s3 ? &s3v.config : &trident.config;
+    input->scrn=NULL;
+    assert((s3 ? gpuhist_s3v_native_attach(&s3v,server,transport) :
+        gpuhist_trident_native_attach(&trident,server,transport)) == -13);
+    input->scrn=&scrn;
+    port.glx[0].pending=1;
+    assert((s3 ? gpuhist_s3v_native_attach(&s3v,server,transport) :
+        gpuhist_trident_native_attach(&trident,server,transport)) < 0);
+    port.glx[0].pending=0;
+    port.historical_dri_backend=&port; /* foreign owner: no dereference or replacement */
+    assert((s3 ? gpuhist_s3v_native_attach(&s3v,server,transport) :
+        gpuhist_trident_native_attach(&trident,server,transport)) == -16);
+    port.historical_dri_backend=NULL;
+    assert(allocations == baseline && !attempts && port.alloc_owner == 2);
+    mutate=true;
+    int e=s3 ? gpuhist_s3v_native_attach(&s3v,server,transport) :
+        gpuhist_trident_native_attach(&trident,server,transport);
+    mutate=false;
+    assert(port.alloc_owner == 2 && !extension_closes && CheckExtension("Retained-owner-fixture"));
+    assert((s3 ? gpuhist_s3v_native_attach(&s3v,server,transport) :
+        gpuhist_trident_native_attach(&trident,server,transport)) < 0);
+    return e;
 }
 int gpuhist_owner_native_detach(void)
 {
     assert(attached && xddx_current == &port);
-    ScreenPtr screen=&port.screens[0].screen;
-    if (s3 && s3v.backend) {
-        gpuhist_S3VDRICloseScreen(screen);
-        if (s3v.pDRIInfo || !gpuhist_s3v_ddx_unbind(&s3v)) return -16;
-    } else if (!s3 && trident.backend) {
-        gpuhist_TRIDENTDRICloseScreen(screen);
-        if (trident.pDRIInfo || !gpuhist_trident_ddx_unbind(&trident)) return -16;
+    unsigned long generation=serverGeneration;
+    if (s3 ? s3v.port != NULL : trident.port != NULL) {
+        ++serverGeneration;
+        assert((s3 ? gpuhist_s3v_native_detach(&s3v) : gpuhist_trident_native_detach(&trident)) == -13);
+        serverGeneration=generation;
     }
-    xddx_extensions_close();
-    if (backend.server && !gpuhist_dri_backend_unbind(&backend)) return -16;
+    int e=s3 ? gpuhist_s3v_native_detach(&s3v) : gpuhist_trident_native_detach(&trident);
+    if (e) return e;
+    assert(port.alloc_owner == 2 && port.current == &port.screens[0] && port.current->open);
+    assert(!extension_closes && CheckExtension("Retained-owner-fixture") && scrn.driverPrivate == borrowed);
+    for (unsigned i=0; i<64; ++i) assert(borrowed[i] == 0xd9);
+    xddx_extensions_close(); assert(extension_closes == 1);
+    xfree(borrowed); borrowed=NULL;
     xddx_free_all();
     assert(!allocations);
     xf86Screens[0]=NULL; screenInfo.screens[0]=NULL; screenInfo.numScreens=0;
     xddx_current=saved; saved=NULL; attached=false;
+    assert(!(s3 ? gpuhist_s3v_native_detach(&s3v) : gpuhist_trident_native_detach(&trident)));
     return 0;
 }

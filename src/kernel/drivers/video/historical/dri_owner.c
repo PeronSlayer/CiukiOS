@@ -4,6 +4,41 @@
 #include "dri_owner.h"
 #include <ciuki/abi.h>
 #include <ciuki/kernel.h>
+#include "../linuxdrm/linuxdrm.h"
+
+static struct gpuhist_dri_owner *owners;
+static unsigned in_range(const void *p, uint32_t lo, uint32_t hi)
+{
+    uint32_t a = (uint32_t)(uintptr_t)p; /* K2 target address vocabulary */
+    return p && a >= lo && a < hi;
+}
+unsigned gpuhist_dri_owner_references(uint32_t lo, uint32_t hi)
+{
+    unsigned count = 0;
+    if (lo >= hi) return 0;
+    for (const struct gpuhist_dri_owner *o = owners; o; o = o->next) {
+#define REF(p) (count += in_range((const void *)(p), lo, hi))
+        REF(o); REF(o->hardware.ctx); REF(o->native.ctx); REF(o->master_ctx);
+        REF(o->bus_master);
+        REF(o->family.open); REF(o->family.close); REF(o->family.reclaim); REF(o->family.command);
+        REF(o->native.attach); REF(o->native.detach); REF(o->native.restore2d);
+#define HW(member) REF(o->hardware.member)
+        HW(live); HW(context); HW(alloc); HW(free); HW(copy_from); HW(copy_to);
+        HW(now_us); HW(delay_us); HW(read32); HW(write32); HW(port_read8); HW(port_write8);
+        HW(log); HW(idle); HW(verify); HW(publish); HW(revoke);
+#undef HW
+        const struct linuxdrm_platform *p = o->pool.platform;
+        REF(p);
+        if (p) {
+            REF(p->ctx); REF(p->alloc); REF(p->free); REF(p->dma_alloc_run); REF(p->dma_free_run);
+        }
+        REF(o->transport.user.ctx); REF(o->transport.user.read); REF(o->transport.user.write);
+        for (unsigned i = 0; i < o->transport.used; ++i) REF(o->transport.files[i].identity);
+        REF(o->device.maps[1].handle);
+#undef REF
+    }
+    return count;
+}
 
 static int result(int e) { return e > 0 ? -EIO : e; }
 static int text_copy(char *out, size_t cap, const char *in)
@@ -160,6 +195,10 @@ static int close_owned(struct gpuhist_dri_owner *o)
         e = gpuhist_dma_pool_unbind(&o->pool);
         if (e) return e;
     }
+    struct gpuhist_dri_owner **link = &owners;
+    while (*link && *link != o) link = &(*link)->next;
+    if (!*link) return -EIO; /* retain a broken transaction, never retire silently */
+    *link = o->next;
     memset(o, 0, sizeof(*o));
     return 0;
 }
@@ -209,6 +248,8 @@ int gpuhist_dri_owner_open(struct gpuhist_dri_owner *o, const struct gpuhist_dri
         .port_write8=h->port_write8 ? port_write8 : NULL, .log=h->log ? log_message : NULL,
         .idle=idle, .verify=verify, .revoke=revoke};
     o->operating = true;
+    o->next = owners;
+    owners = o; /* before storage/liveness/provider entry, including failed open */
     e = c->storage ? gpuhist_dma_pool_bind_platform(&o->pool, c->storage, c->budget) :
         gpuhist_dma_pool_bind(&o->pool, c->budget);
     if (!e) {

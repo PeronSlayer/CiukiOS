@@ -1,6 +1,10 @@
 /* SPDX-License-Identifier: MIT */
+#define _XF86DRI_SERVER_
 #include "trident_ddx.h"
 #include <string.h>
+#include "dri_transport.h"
+#include "dri_protocol.h"
+#include "xddx_legacy.h"
 TRIDENTPtr gpuhist_trident_ddx_record(ScrnInfoPtr scrn)
 {
     struct gpuhist_dri_backend *b = xddx_current ? xddx_current->historical_dri_backend : NULL;
@@ -70,4 +74,74 @@ Bool gpuhist_trident_ddx_symbol(const char *name)
 {
     if (!gpuhist_dri_loader_loaded() || !name) return FALSE;
     return gpuhist_dri_loader_symbol(name) != NULL;
+}
+
+/* Original Trident native lifecycle on the physical owner's retained server.
+ * Deliberately does not manufacture a ScrnInfo, server generation or caller. */
+int gpuhist_trident_native_attach(void *ctx, struct dri1_server *server,
+                                   struct gpuhist_dri_transport *transport)
+{
+    struct gpuhist_trident_native *n = ctx;
+    if (!n) return -22;
+    if (n->operating || n->port || n->backend.server || n->ddx.backend) return -16;
+    const struct gpuhist_dri_screen_config c = n->config;
+    if (!server || !transport || transport->server != server ||
+        !c.port || xddx_current != c.port || c.port->fault ||
+        c.port->state != XDDX_ACTIVE || !c.port->current || !c.port->current->open ||
+        !c.scrn || c.port->current->scrn != c.scrn || c.scrn->scrnIndex < 0 ||
+        c.scrn->scrnIndex >= (int)XDDX_MAX_SCREENS ||
+        c.port->current != &c.port->screens[c.scrn->scrnIndex] ||
+        c.scrn->pScreen != &c.port->current->screen ||
+        xf86Screens[c.scrn->scrnIndex] != c.scrn) return -13;
+    const xddx_glx_screen *g = &c.port->glx[c.scrn->scrnIndex];
+    if (g->pGlxVisual || g->pVisualPriv || g->numVisuals || g->pending ||
+        c.port->historical_dri_backend || c.port->historical_dri_loader ||
+        c.port->historical_dri_extension || CheckExtension(XF86DRINAME)) return -16;
+    n->operating = TRUE;
+    int scope = gpuhist_dri_transport_server_scope(transport);
+    if (scope) { n->operating = FALSE; return scope; }
+    n->port = c.port;
+    n->scrn = c.scrn;
+    n->generation = serverGeneration;
+    unsigned long saved_owner = c.port->alloc_owner;
+    c.port->alloc_owner = (unsigned)c.scrn->scrnIndex + 1;
+    int e = -13;
+    if (gpuhist_dri_backend_bind(&n->backend, server, gpuhist_dri_transport_caller, transport) &&
+        gpuhist_trident_ddx_bind(&n->ddx, &n->backend, c.scrn, c.device,
+                                 c.bus, c.slot, c.function)) {
+        e = -12;
+        if (gpuhist_dri_module_start() &&
+            gpuhist_TRIDENTDRIScreenInit(c.scrn->pScreen) &&
+            gpuhist_TRIDENTDRIFinishScreenInit(c.scrn->pScreen)) e = 0;
+    }
+    c.port->alloc_owner = saved_owner;
+    n->operating = FALSE;
+    /* No local rollback: attach runs inside the transaction's server scope.
+     * The owner leaves it and retries this SAME native record on failure. */
+    return e;
+}
+int gpuhist_trident_native_detach(void *ctx)
+{
+    struct gpuhist_trident_native *n = ctx;
+    if (!n) return -22;
+    if (n->operating) return -16;
+    if (!n->port) return n->backend.server || n->ddx.backend ? -16 : 0;
+    if (xddx_current != n->port || serverGeneration != n->generation || !n->scrn ||
+        n->scrn->scrnIndex < 0 || n->scrn->scrnIndex >= (int)XDDX_MAX_SCREENS ||
+        xf86Screens[n->scrn->scrnIndex] != n->scrn ||
+        n->scrn->pScreen != &n->port->screens[n->scrn->scrnIndex].screen) return -13;
+    /* Published extension/resource types must be closed by the normal server
+     * before backend retirement. Never close unrelated extensions here. */
+    if (CheckExtension(XF86DRINAME) || xddx_extensions_busy() || xddx_resources_busy() ||
+        xddx_legacy_busy()) return -16;
+    n->operating = TRUE;
+    int e = 0;
+    if (n->ddx.backend) {
+        gpuhist_TRIDENTDRICloseScreen(n->scrn->pScreen);
+        if (!gpuhist_trident_ddx_unbind(&n->ddx)) e = -16;
+    }
+    if (!e && n->backend.server && !gpuhist_dri_backend_unbind(&n->backend)) e = -16;
+    if (!e) { n->port = NULL; n->scrn = NULL; n->generation = 0; }
+    n->operating = FALSE;
+    return e;
 }

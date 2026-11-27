@@ -64,6 +64,8 @@ int gpuhist_dri_transport_auth(void *, uint32_t magic);
 int gpuhist_dri_transport_enter(struct gpuhist_dri_transport *, const void *identity,
                                uint32_t process, const struct drm_user_copy *);
 int gpuhist_dri_transport_enter_server(struct gpuhist_dri_transport *);
+/* Validate the existing trusted scope during native ScreenInit, before fd open. */
+int gpuhist_dri_transport_server_scope(struct gpuhist_dri_transport *);
 /* Refuses during user copying OR a copied DMA submission. Keep the real
  * caller/user-copy context pinned until the family's submission returns. */
 int gpuhist_dri_transport_leave(struct gpuhist_dri_transport *);

@@ -2063,3 +2063,66 @@ does not itself pin its module. The production tables are
 `gpuhist_s3v_owner_family` in S3.CKM (original INIT/CLEANUP/reclaim) and
 `gpuhist_trident_owner_family` in TRIDENT.CKM (the same shared DMA core,
 with no original family INIT record or second DRM template).
+
+### Round 13 continuation: native attachment on the retained screen
+
+Research before implementation: the X.Org [driver interface](https://www.x.org/archive/X11R6.8.2/PDF/DESIGN.pdf)
+ties ScreenInit and CloseScreen to the server generation. The retained
+original ViRGE `s3v_dri.c` and Trident `trident_dri.c` initialise DRI beside
+their screen and free its records through their original CloseScreen paths.
+The [ViRGE status](https://dri.freedesktop.org/wiki/S3Virge/) specifically
+warns about unfinished 2D/3D coexistence. The Linux [DMA lifetime guide](https://docs.kernel.org/6.1/core-api/dma-api-howto.html)
+and [posted I/O rules](https://docs.kernel.org/6.1/driver-api/device-io.html)
+still require independent physical completion before releasing resources.
+Fresh opens of the pinned historical GitHub source URLs failed; compare
+the already hashed, unmodified retained files and generated port views,
+without claiming a new download.
+
+The owner transaction's native provider has so far existed only in its host
+fixture. Put the actual attach/detach adapters in their family CKMs, using
+the SAME backend, original DDX, retained X server, Screen and ScrnInfo.
+Never create a server, replace driverPrivate, change serverGeneration or
+destroy the borrowed screen. Snapshot the attachment inputs before any
+provider entry; retain the exact port/screen/generation separately through
+failed setup. Restore alloc_owner on every path. Refuse existing GLX visual
+state, another backend, the wrong screen/server scope and recursive entry.
+Failed setup keeps partial original state until the owner calls detach.
+
+Detach runs the original family CloseScreen and checked DDX/backend unbind,
+including after hardware-generation loss, but refuses another native server
+generation or live original records. It must not call xddx_free_all,
+xddx_extensions_close or free unrelated screen allocations. If the deferred
+DRI extension has actually been published, the normal server's existing
+CloseDownExtensions must run before detach: do not leave its resource types
+registered after backend retirement. Keep unrelated extensions intact when
+the DRI extension was never published. These callbacks do not implement the
+physical restore2d service or grant runtime/image admission. The physical
+owner still supplies the trusted layout, full D5, storage budget, exclusion
+and completion proofs before invoking them.
+
+K2 comparison: the existing X server scanner only sees an opened port;
+owner setup can retain family/native/physical callbacks before native attach
+or after that port has detached. Therefore the shared transaction must keep
+an allocation-free intrusive list from before its first provider entry until
+its last successful close. Its scanner counts the retained owner, service
+contexts, callbacks and storage provider without invoking them. Include that
+scanner in the existing display class's reference check and mark shared
+owner open as a RETAINS entry, paired with close. A failed open with a
+nonzero generation remains visible; every failed cleanup step remains
+visible. The scan performs no cleanup or admission, and does not replace
+the physical owner's stop/unbind policy. All operations still require the
+same display reservation; no second allocator or global GPU owner is added.
+
+Source-access follow-up: the GitHub connector successfully read the original
+[ViRGE destructor at the pinned commit](https://github.com/hatarch/dri-xc/blob/a592905214636cc30f941a0f9b921c5f4a4a5e6f/xc/programs/Xserver/hw/xfree86/drivers/s3virge/s3v_dri.c#L628)
+and [Trident destructor at its pinned commit](https://github.com/hatarch/dri-xc/blob/5311402930543531922c1dc7517f59086236178d/xc/programs/Xserver/hw/xfree86/drivers/trident/trident_dri.c#L483),
+with blob IDs matching the retained UPSTREAM records. This confirms the
+original close ordering; it does not supply physical completion. The
+[Intel manual index](https://www.datasheetarchive.com/?q=INTEL740) is now
+readable and identifies Intel's 290617-001/-002/-003 manuals, but the linked
+manual/performance PDFs failed retrieval; the
+[290617 attachment](https://bugs.freedesktop.org/attachment.cgi?id=143001)
+returned 403. No packet grammar was recovered. The exact Utah nv-works
+archive GET still failed DNS and produced no archive. The already recorded
+SiS DRI/DirectFB distinctions remain: a 2D queue or fill-triangle operation
+does not describe the 315/330 textured/depth 3D pipeline.

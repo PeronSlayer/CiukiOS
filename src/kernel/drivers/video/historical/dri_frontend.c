@@ -20,6 +20,15 @@ static const struct gpuhist_dri_loader *live(void)
     const struct gpuhist_dri_loader *l = p ? p->historical_dri_loader : NULL;
     return l && !p->fault && p->historical_dri_generation == serverGeneration && !l->live(l->ctx) ? l : NULL;
 }
+Bool gpuhist_dri_module_start(void)
+{
+    extern XF86ModuleData gpuhist_driModuleData;
+    int major = 0, minor = 0;
+    /* Keep the original mutable loader record in the shared server. Family
+     * modules call a service, never import writable server data as authority. */
+    return live() && gpuhist_driModuleData.setup &&
+        gpuhist_driModuleData.setup(NULL, NULL, &major, &minor) != NULL;
+}
 Bool gpuhist_dri_loader_loaded(void)
 { return live() && xddx_current->historical_dri_loaded; }
 Bool gpuhist_dri_loader_imports(const char *const *names)

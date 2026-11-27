@@ -199,6 +199,14 @@ int gpuhist_dri_transport_enter_server(struct gpuhist_dri_transport *t)
     t->current = SERVER_SCOPE;
     return 0;
 }
+int gpuhist_dri_transport_server_scope(struct gpuhist_dri_transport *t)
+{
+    /* ScreenInit has not opened the server yet, so caller() deliberately
+     * returns zero. Validate the real kernel scope without fabricating an
+     * authenticated client or accepting a caller-supplied owner token. */
+    int e = live(t);
+    return e ? e : t->current != SERVER_SCOPE || busy(t) ? -EACCES : 0;
+}
 int gpuhist_dri_transport_leave(struct gpuhist_dri_transport *t)
 {
     int e = retained(t);

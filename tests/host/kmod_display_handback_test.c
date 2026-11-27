@@ -276,7 +276,7 @@ static uint32_t mod_lo, mod_hi;
 static bool r3d_busy;
 static int r3d_close_result;
 static unsigned r3d_slots, xddx_slots, ld_slots, r3d_unbinds, ld_clears, tasks_left, task_polls, join_done_at, unbind_at;
-static unsigned xddx_unbinds, xddx_unbind_at;
+static unsigned xddx_unbinds, xddx_unbind_at, historical_slots;
 static int xddx_unbind_result;
 static unsigned trace_clock;
 static bool in_module(uint32_t lo, uint32_t hi) { return lo == mod_lo && hi == mod_hi; }
@@ -295,6 +295,7 @@ int w32_render3d_unbind(void)
 }
 unsigned render3d_references(uint32_t lo, uint32_t hi) { return in_module(lo, hi) ? r3d_slots : 0; }
 unsigned xddx_references(uint32_t lo, uint32_t hi) { return in_module(lo, hi) ? xddx_slots : 0; }
+unsigned gpuhist_dri_owner_references(uint32_t lo, uint32_t hi) { return in_module(lo, hi) ? historical_slots : 0; }
 /* The X server's run of the module's DDX port, destroyed at the binding's end. */
 int xddx_unbind(uint32_t lo, uint32_t hi)
 {
@@ -347,6 +348,9 @@ static void render3d_unbind_test(void)
     /* adapter, recovered_2d, the service's backend/device/checkpoint, the
      * X server run's descriptor and services, the adapter's owner record. */
     CHECK(ops()->slot_references(mod_lo, mod_hi) == 2 + 3 + 2 + 1);
+    historical_slots=4;
+    CHECK(ops()->slot_references(mod_lo, mod_hi) == 2 + 3 + 2 + 1 + 4);
+    historical_slots=0;
     /* The context closes: the unbind proceeds. The worker that the settled stop
      * asked to leave is joined first (three polls), then the service closes
      * and is freed, then every slot is cleared: nothing in the fake module's

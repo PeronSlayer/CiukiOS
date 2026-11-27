@@ -12,6 +12,7 @@ struct gpuhist_dri_loader {
 };
 Bool gpuhist_dri_loader_bind(const struct gpuhist_dri_loader *);
 Bool gpuhist_dri_loader_loaded(void);
+Bool gpuhist_dri_module_start(void); /* invoke the original shared module's setup */
 Bool gpuhist_dri_loader_imports(const char *const *);
 Bool gpuhist_dri_load_extension(ExtensionModule *);
 Bool gpuhist_dri_screens_ready(void); /* original generation/screen records */

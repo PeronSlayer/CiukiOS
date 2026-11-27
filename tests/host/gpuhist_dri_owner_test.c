@@ -28,9 +28,17 @@ extern unsigned gpuhist_owner_native_allocations(void);
 extern int gpuhist_owner_native_attach(struct dri1_server *, struct gpuhist_dri_transport *);
 extern int gpuhist_owner_native_detach(void);
 void gpuhist_owner_native_oom(void) { if (model.retain_oom) model.idle_error=-16; }
+static unsigned references(const void *p)
+{
+    uint32_t lo=(uint32_t)(uintptr_t)p;
+    assert(lo && lo != UINT32_MAX);
+    return gpuhist_dri_owner_references(lo,lo+1);
+}
 static void probe(void)
 {
-    if (!model.probe || !owner.generation) return;
+    if (!owner.generation) return;
+    assert(references(&owner) && references(&model) && references((const void *)probe) == 0);
+    if (!model.probe) return;
     assert(gpuhist_dri_owner_close(&owner) == -16);
     assert(gpuhist_dri_owner_open(&owner, &(struct gpuhist_dri_owner_config){0}) == -16);
 }
@@ -175,10 +183,15 @@ static void closed(void)
         !owner.server.device && !owner.transport.server && !model.heap && !model.runs &&
         !gpuhist_owner_native_allocations());
     assert(!gpuhist_dri_owner_close(&owner));
+    assert(!references(&owner) && !references(&model) && !references((const void *)family_open));
+    assert(!gpuhist_dri_owner_references(1,1) && !gpuhist_dri_owner_references(2,1));
 }
 static void retained(unsigned heap, unsigned runs)
 {
     assert(owner.generation == 7 && owner.closing && model.heap == heap && model.runs == runs);
+    assert(references(&owner) && references(&model) && references((const void *)family_open) &&
+        references((const void *)restore) && references((const void *)verify) &&
+        references((const void *)attach) && references((const void *)pages));
     assert(gpuhist_dri_owner_open(&owner,&(struct gpuhist_dri_owner_config){0}) == -16);
     assert(dri1_dma_begin(&owner.device,91) < 0);
 }
@@ -246,8 +259,34 @@ static void lifecycle(bool s3)
     assert(model.closes == closes && model.detaches == detaches && model.restores == 2);
     assert(model.allocations+1 == model.fail_alloc); /* no cleanup allocation */
 }
+static int fail_open(drm_device_t *d, const struct dri1_dma_platform *p,
+                     const struct dri1_dma_config *c, const void *init)
+{ (void)d; (void)p; (void)c; (void)init; return -EIO; }
+static bool second_busy;
+static int second_restore(void *ctx) { assert(ctx == &second_busy); return second_busy ? -EBUSY : 0; }
+static void multiple_retained(void)
+{
+    static struct gpuhist_dri_owner second;
+    struct gpuhist_dri_owner_config c=config(false);
+    assert(!gpuhist_dri_owner_open(&owner,&c));
+    c.family.open=fail_open;
+    c.native.ctx=&second_busy;
+    c.native.restore2d=second_restore;
+    second_busy=true;
+    assert(gpuhist_dri_owner_open(&second,&c) == -EIO);
+    assert(second.generation && second.restore_pending && second.pool.platform && !second.device.platform);
+    assert(references(&owner) && references(&second) && references(&second_busy));
+    assert(references((const void *)fail_open) && references((const void *)second_restore));
+    assert(!gpuhist_dri_owner_close(&owner));
+    assert(!references(&owner) && references(&second) && references((const void *)fail_open));
+    second_busy=false;
+    assert(!gpuhist_dri_owner_close(&second));
+    assert(!references(&second) && !references((const void *)second_restore));
+    closed();
+}
 void gpuhist_owner_tests(void)
 {
+    multiple_retained();
     struct gpuhist_dri_owner_config bad=config(false);
     bad.hardware.verify=NULL;
     assert(gpuhist_dri_owner_open(&owner,&bad) == -22); closed();
@@ -304,5 +343,5 @@ void gpuhist_owner_tests(void)
         printf("Retained %s owner: %u lower OOM, %u original-native OOM and %u generation-loss boundaries PASS\n",
             s3 ? "ViRGE" : "Trident", allocations,native_stages,lives);
     }
-    puts("Owner transaction: real original DDX/DMA/shared server/pool/transport, idle/revoke/native/family/2D retry, allocation-free cleanup PASS");
+    puts("Owner transaction: real original DDX/DMA/shared server/pool/transport, idle/revoke/native/family/2D retry, allocation-free cleanup and K2 retained callback/list scans PASS");
 }

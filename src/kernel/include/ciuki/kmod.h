@@ -515,6 +515,8 @@ unsigned ksync_order_references(uint32_t lo, uint32_t hi) __attribute__((weak));
 unsigned render3d_references(uint32_t lo, uint32_t hi) __attribute__((weak));
 unsigned linuxdrm_references(uint32_t lo, uint32_t hi) __attribute__((weak));
 unsigned xddx_references(uint32_t lo, uint32_t hi) __attribute__((weak));
+/* Historical transaction providers can outlive native X attachment. */
+unsigned gpuhist_dri_owner_references(uint32_t lo, uint32_t hi) __attribute__((weak));
 /* Drop lock-order records whose init site lies in [lo, hi) (KM10.7.1). */
 void ksync_order_forget(uint32_t lo, uint32_t hi) __attribute__((weak));
 /* fx-kmod K2: drop the X server's ScrnInfo private slots that a module in

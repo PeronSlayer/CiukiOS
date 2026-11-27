@@ -52,6 +52,7 @@ struct gpuhist_dri_owner {
     char driver[64], busid[64], date[32], description[128];
     void *master_ctx;
     int (*bus_master)(void *);
+    struct gpuhist_dri_owner *next; /* shared K2 retention list, not caller storage */
     unsigned generation, callbacks;
     bool operating, closing, native_pending, restore_pending;
 };
@@ -65,4 +66,7 @@ int gpuhist_dri_owner_open(struct gpuhist_dri_owner *, const struct gpuhist_dri_
  * Returns busy before mutation for an active scope/copy/submission/provider.
  * generation != 0 means the entire outer owner still needs retention. */
 int gpuhist_dri_owner_close(struct gpuhist_dri_owner *);
+/* Display-class K2 scan, under the same reservation. No provider calls,
+ * allocation or mutation; failed setup/cleanup still pins every binding. */
+unsigned gpuhist_dri_owner_references(uint32_t lo, uint32_t hi);
 #endif
