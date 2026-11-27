@@ -309,3 +309,126 @@ check (sources restored and verified by SHA-256).
   `lease split` keep reporting `ours_max_us` (from the program's first
   message call to its read); a wake delayed by the work queue would show
   there.
+
+## Round 3 (2026-11-27): the PS/2 and serial hand-offs cannot be dropped
+
+Design: `docs/design/win32-personality-contract.md`, "Round 3" of the
+amendment (the defect, sources, decisions R3-1 to R3-6, the table of every
+input source). The PS/2 interrupt handed its byte to the thread with
+`kwork_queue(input_work, 0)` and ignored a refusal; the COM driver handed
+over the continuation of a serviced interrupt the same way and quarantined
+the port on a refusal. Both are latches now (`ciuki/work.h`
+`kwork_latch_raise`).
+
+The ring was not seen full on the trial machine (round 2). The tests below
+force it full.
+
+### What changed
+
+- `drivers/i8042.c`: `input_latch`; `input_irq`, `input_work` (for the
+  bytes behind the one it took) and `input_retry` raise it.
+- `drivers/com.c`: `continuation[CIUKI_COM_MAX]`, one latch per port;
+  `service()` and `service_deferred` raise it; the two quarantine branches
+  ("IRQ continuation unavailable", "RX continuation unavailable") are gone.
+- Fixtures that include `drivers/i8042.c` with their own work-queue fakes
+  gained the latch beside the ring entry: `tests/host/i8042_test.c` (one
+  deferred callback, run when interrupts return, as its ring fake),
+  `tests/host/kernel_latency_test.c` (the same), `tests/host/usb/input_queue.c`
+  and `tests/host/security/secure_input_queue.c` (unexpected there, as the
+  ring entry was).
+- `tests/host/serial_input_test.c` (the serial/USB/PS/2 pointer merge) did
+  not build on this head: 15 references to the fixture's former `native`
+  renamed to `native_storage`, and `boot_buffers_fixture.h` included for
+  the controller's backing. It passes again.
+
+### The PS/2 interrupt path through the production work queue (`tests/host/lease_input_test.c`)
+
+The harness compiles the i8042 fixture with `I8042_TEST_PRODUCTION_LATCH`:
+`drivers/i8042.c`'s raise is `core/work.c`'s, so a captured byte is decoded
+only at a worker turn of the test. Bytes enter as on hardware: the fixture's
+port model holds the byte and the test calls the registered IRQ 1 / IRQ 12
+handler (`input_irq`) with interrupts off. `fill_ps2_ring` queues 64
+distinct entries and checks that a 65th, `kwork_queue(input_work, 0)`, the
+old hand-off, is refused and counted. `ps2_level_latched` is checked after
+every interrupt and worker turn: while `raw_input` holds a byte or a loss
+the latch is raised. `test_ps2_ring_full`, the ring full throughout, no
+further interrupt and no `input_read` before the checks:
+
+| Input | Checked |
+| --- | --- |
+| key press, one byte (1C) | latch raised, byte raw, nothing decoded in the interrupt, no ring entry asked for (`lost` unchanged); the next worker turn decodes it ahead of the 64 entries: KEY A down and TEXT 'a' in the merged queue |
+| key release, two bytes (F0 1C) | two interrupts, one raise and one fold; `input_work` takes F0 and raises the latch itself for 1C; the release is in the queue after four turns, two of them ring entries |
+| mouse packet, three bytes on IRQ 12 (left down, 3 right) | one raise; the third byte completes the packet after three latch turns with one ring entry between them: REL X 3, BTN left down |
+| button release packet, the last input | BTN left up in the queue after six turns (three latch turns, one waiting entry before each) |
+| a byte captured while `input_work` decodes (injected from `task_input_raw`, inside `enqueue`) | the interrupt's raise is a new turn (two raises counted, one pending); the second key follows after one ring entry |
+| raw FIFO overflow, 70 bytes with no worker turn | 64 kept, 6 counted lost, one raise and 69 folds; the next turn reports RESYNC with `lost_count` 70 |
+| `input_read` while a byte is latched (`input_retry`) | folds into the raised bit (one raise, one fold); one callback |
+| end | ring and latches empty, `latched == latch_completed`, controller stopped cleanly |
+
+The existing i8042 fixture (1,392,581 checks, both modes) runs its
+interrupt-path cases through the latch fake unchanged.
+
+### The COM continuation (`tests/host/com_test.c`, `tests/host/com_work_test.c`)
+
+`com_test.c` keeps its model of the queue (one FIFO; `fail_work` refuses
+every ring entry, nothing refuses a latch, the raised bit is cleared before
+the callback). `com_work_test.c` builds the same file with
+`COM_PRODUCTION_WORK`: the whole COM suite then runs on `core/work.c`, and
+`ring_fill` puts 64 distinct entries in its ring and checks that a 65th is
+refused and counted. The case that used to assert the quarantine
+(`faults_and_abi`: refused work at one interrupt) now asserts the port
+READY, the byte received and the UART re-armed. `continuation_ring_full`,
+the ring refusing every entry throughout:
+
+| Case | Checked |
+| --- | --- |
+| Microsoft serial mouse on COM1, one packet (left down, motion) | decoded in the interrupt (button and two REL events); port READY, not quarantined; `deferred`, latch raised, IER 0 |
+| the release packet arrives while the UART is masked | the interrupt path does nothing; the worker's next turn drains it (button up), clears `deferred` and writes IER back |
+| the next packet | served by its interrupt as before; on the production queue its continuation runs after exactly one ring entry (the one that waited through the first latch turn) |
+| 32-byte burst on an open 16650 port | 8 bytes in the interrupt, 16 in the continuation, which raises its own latch for the last 8 (a new turn, after one ring entry on the production queue); all 32 read back in order; never quarantined |
+| close while the continuation is latched | open refused (`-EBUSY`) until the worker has run it; then a new generation and an empty queue |
+| end (production queue) | all 64 ring entries ran, nothing pending, `latched == latch_completed` |
+
+### Mutation checks (round 3)
+
+`build/codex/w32wake-r3-mutants.py`: each line applied to the kernel source
+alone, the named harness rebuilt and run; every mutant fails at a test
+check (sources restored and verified by SHA-256).
+
+| Mutant | Harness | Fails at |
+| --- | --- | --- |
+| PS/2 interrupt hand-off back on a ring entry (the code before round 3) | lease | key press: latch raised, byte still raw |
+| PS/2 interrupt does not raise | lease | the same check |
+| `input_work`'s request for the next byte back on a ring entry (the code before round 3) | lease | key release: latch raised again after F0 |
+| `input_work` does not ask for the next byte | lease | the same check |
+| `input_retry` does not raise | lease | fold counted for the reader's observation |
+| COM continuation back on a ring entry with quarantine (the code before round 3) | COM model; COM production | `faults_and_abi`: port READY with the ring refusing entries |
+| COM interrupt does not raise the continuation | COM model; COM production | first transfer of the suite (`generations`) |
+| the continuation's own request back on a ring entry with quarantine (the code before round 3) | COM model; COM production | 32-byte burst: 24 bytes queued, port READY |
+| the continuation does not raise itself for a longer drain | COM production | a transfer longer than one drain (`generations`) |
+| latch waits behind the whole ring (`core/work.c`) | lease; COM production | "next turn" with the ring full (lease route and PS/2; `continuation_turn`) |
+| raised bit not cleared before the callback (`core/work.c`) | COM production | the continuation's own re-raise (`generations`) |
+
+In the lease harness the fixture's ring fake accepts the mutants' ring
+entry and runs it when interrupts return, so the two "back on a ring entry"
+PS/2 mutants fail because the latch is not raised, not because the
+production ring refused them; that the production ring refuses exactly that
+entry when full is `fill_ps2_ring`'s own check.
+
+### Not covered on the host (round 3)
+
+- The real interrupt and the real scheduler: the tests call the registered
+  handler with interrupts off and run `kwork_run_one` as the worker.
+- A full work ring is produced by the tests, not observed on the trial
+  machine.
+- USB HID with the ring full: its wake goes through `kwait_wake_irq`'s
+  timer fallback (design table); not changed and not exercised here beyond
+  the existing timer tests (f0-46: 1000 due timers with a full 64-entry
+  ring).
+- The shared interrupt chain's continuation (`core/registry.c`
+  `chain_resume`), whose refusal quarantines the line and its members: not
+  changed (design, R3-6).
+- Trial-machine expectation: no new record. A COM port can no longer show
+  the reasons "IRQ continuation unavailable" / "RX continuation
+  unavailable".
+

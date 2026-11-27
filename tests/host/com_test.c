@@ -150,19 +150,81 @@ void irq_set_handler(unsigned irq,irq_handler_t h) { assert(irq<16); handlers[ir
 void pic_unmask(unsigned irq) { assert(irq<16); }
 void kwait_init(struct kwait *w) { memset(w,0,sizeof(*w)); }
 void kwait_wake_irq(struct kwait *w,bool io_wake) { (void)w; (void)io_wake; }
-static kwork_fn work[256]; static void *args[256]; static unsigned work_head, work_used;
 static void (*wait_hook)(void);
-bool kwork_queue(kwork_fn fn,void *arg) {
-    if (fail_work) return false;
-    assert(work_used<256); unsigned i=(work_head+work_used++)%256; work[i]=fn; args[i]=arg; return true;
-}
-static void drain_work(void) {
-    unsigned passes=0;
-    while (work_used) { assert(++passes<1000); unsigned i=work_head; work_head=(work_head+1)%256; work_used--; work[i](args[i]); }
-}
 uint64_t deadline_after_ms(uint32_t ms) { return ms; }
 bool kwait_wait_until(struct kwait *w,kwait_cond_fn cond,void *arg,uint64_t deadline)
 { (void)w; assert(deadline); if (wait_hook) wait_hook(); return cond(arg); }
+/* fx-w32wake round 3: the UART continuation is a latch of the device work
+ * queue (ciuki/work.h kwork_latch_raise). ring_ran counts the ring entries
+ * the ring-full cases queue themselves (ring_fill). */
+static unsigned ring_ran;
+static void ring_entry(void *arg) { (void)arg; ring_ran++; }
+#ifndef COM_PRODUCTION_WORK
+/* The harness's model of the queue: one FIFO, ring entries that fail_work
+ * refuses and latches that nothing refuses (their raised bit is cleared
+ * before the callback, as core/work.c does). com_work_test.c builds this
+ * file on the production queue instead. */
+static kwork_fn work[256]; static void *args[256]; static struct kwork_latch *latched[256];
+static unsigned work_head, work_used;
+bool kwork_queue(kwork_fn fn,void *arg) {
+    if (fail_work) return false;
+    assert(work_used<256); unsigned i=(work_head+work_used++)%256; work[i]=fn; args[i]=arg; latched[i]=0; return true;
+}
+void kwork_latch_raise(struct kwork_latch *l) {
+    assert(l && l->fn);
+    if (l->raised) return;
+    assert(work_used<256); l->raised=true;
+    unsigned i=(work_head+work_used++)%256; work[i]=l->fn; args[i]=l->arg; latched[i]=l;
+}
+static bool work_turn(void) {
+    if (!work_used) return false;
+    unsigned i=work_head; work_head=(work_head+1)%256; work_used--;
+    if (latched[i]) latched[i]->raised=false;
+    work[i](args[i]); return true;
+}
+static void ring_fill(void) { while (work_turn()) {} ring_ran=0; fail_work=true; assert(!kwork_queue(ring_entry,0)); }
+static void ring_release(void) { fail_work=false; while (work_turn()) {} }
+#else
+/* The production queue (core/work.c): its 64-slot ring, its raised list and
+ * its worker turn; only the scheduler boundary is the harness's. */
+static uint32_t read_eflags(void) { return flags; }
+static struct task work_task, work_boot_task;
+struct task *task_create_kernel(const char *name,void (*fn)(void *),void *arg,enum task_prio prio)
+{ assert(!strcmp(name,"device-work") && fn && !arg && prio==P_DEVICE); work_task.state=T_BLOCKED; return &work_task; }
+void task_start(struct task *t) { assert(t==&work_task); }
+void task_yield(void) {}
+void kwait_wake_all(struct kwait *w) { (void)w; }
+_Noreturn void panic(const char *fmt,...) { printf("panic: %s\n",fmt); abort(); }
+uint64_t ktime_cycles(void) { return 0; }
+#include <ciuki/timing.h>
+bool g_cpu_tsc; uint64_t g_tsc_per_ms;
+#include "../../src/kernel/core/work.c"
+static bool work_turn(void) {
+    struct task *old=g_current;
+    if (!g_current) g_current=&work_boot_task;
+    assert(!kwork_init());
+    g_current=&work_task; work_task.state=T_RUNNING;
+    bool ran=kwork_run_one();
+    g_current=old; return ran;
+}
+static void ring_fill(void) {
+    while (work_turn()) {}
+    ring_ran=0;
+    struct kwork_stats before,after; kwork_snapshot(&before);
+    uint32_t f=irq_save();
+    for (unsigned i=0;i<KWORK_CAPACITY;i++) assert(kwork_queue(ring_entry,(void *)(uintptr_t)(i+1)));
+    assert(!kwork_queue(ring_entry,0));              /* full: one more entry is refused and counted */
+    irq_restore(f);
+    kwork_snapshot(&after);
+    assert(after.pending==KWORK_CAPACITY && after.lost==before.lost+1 && !after.latch_pending);
+}
+static void ring_release(void) {
+    while (work_turn()) {}
+    struct kwork_stats st; kwork_snapshot(&st);
+    assert(ring_ran==KWORK_CAPACITY && !st.pending && !st.latch_pending && st.latched==st.latch_completed);
+}
+#endif
+static void drain_work(void) { unsigned passes=0; while (work_turn()) assert(++passes<1000); }
 static struct resource claims[64]; static unsigned claim_count;
 static irq_chain_handler_t chain[8]; static const char *chain_names[8]; static unsigned chain_count;
 unsigned registry_count(void) { return claim_count; }
@@ -445,7 +507,12 @@ static void faults_and_abi(void)
     assert(admit(0,2,3,CIUKI_COM_BDA)==1 && models[0].efr==0xd0 && !com_open(1,&g) && !models[0].efr);
     com_close(1,g);
     reset(); make_model(0,0x2f8,CIUKI_COM_16550A); assert(admit(0,2,3,CIUKI_COM_BDA)==1 && !com_open(1,&g));
-    fail_work=true; receive(&models[0],1); interrupt(3); assert(ports[1].status.flags&CIUKI_COM_QUARANTINED); fail_work=false;
+    /* fx-w32wake round 3: a work ring that refuses every entry no longer
+     * costs the port (before: "IRQ continuation unavailable", quarantine). */
+    ring_fill(); receive(&models[0],1); interrupt(3);
+    assert((ports[1].status.flags&(CIUKI_COM_READY|CIUKI_COM_QUARANTINED))==CIUKI_COM_READY);
+    assert(ports[1].status.rx_queued==1 && !ports[1].deferred && models[0].regs[1]==ports[1].ier);
+    ring_release();
     com_close(1,g);
     reset(); make_model(0,0x2f8,CIUKI_COM_16550A); assert(admit(0,2,3,CIUKI_COM_BDA)==1 && !com_open(1,&g));
     registry_quarantine(ports[1].claim,ports[1].claim_generation);
@@ -516,6 +583,90 @@ static void aggregate_budget(void)
     uint32_t next; assert(com_open(0,&next)==-EBUSY); drain_work();
     assert(!com_open(0,&next) && next!=generations[0] && !ports[0].status.rx_queued);
     puts("PASS COM eight-port aggregate <=170 register accesses per hard IRQ, full-duplex progress and stale deferred-close isolation");
+}
+/* fx-w32wake round 3: the continuation of a serviced interrupt cannot be
+ * refused. service() masks the UART (IER=0) and leaves the drain and the
+ * re-arm to service_deferred; that was a ring entry (kwork_queue), and a
+ * full device work ring at one interrupt quarantined the port: a serial
+ * mouse's held buttons were released and the mouse was gone until the next
+ * boot. Every step below runs with the ring refusing further entries; on
+ * the production queue (com_work_test.c) that is its 64 slots really full. */
+static unsigned continuation_turn(void)
+{
+    /* Worker turns until the port's continuation has run once; returns the
+     * ring entries that went before it (never more than one: work.h). */
+    unsigned before=ring_ran;
+    for (unsigned n=0;n<3;n++) { unsigned seen=ring_ran; assert(work_turn()); if (ring_ran==seen) return seen-before; }
+    assert(!"the continuation waited behind more than one ring entry"); return 0;
+}
+static void continuation_ring_full(void)
+{
+    struct trap_frame tf={.vector=0x24}; const char *why=0;
+    /* 1. A Microsoft serial mouse on COM1. The packet is decoded in the
+     * interrupt; the port stays READY with its re-arm latched. */
+    reset(); make_model(0,0x3f8,CIUKI_COM_16550A); assert(admit(0,1,4,CIUKI_COM_BDA)==0);
+    assert(!com_mouse_attach(0,CIUKI_SERIAL_MOUSE_MICROSOFT,&why));
+    serial_buttons=serial_packets=0;
+    ring_fill();
+    receive(&models[0],0x60); receive(&models[0],1); receive(&models[0],2);      /* left button down, 1 right, 2 down */
+    models[0].timed_out=true; handlers[4](&tf);
+    assert(serial_buttons==1 && serial_packets==2);
+    assert((ports[0].status.flags&(CIUKI_COM_READY|CIUKI_COM_QUARANTINED))==CIUKI_COM_READY);
+    assert(ports[0].deferred && continuation[0].raised && !models[0].regs[1]);   /* masked until the thread re-arms it */
+    /* The release arrives while the UART is masked: no interrupt serves it,
+     * the continuation drains it. It is the last packet of the gesture. */
+    receive(&models[0],0x40); receive(&models[0],0); receive(&models[0],0);
+    handlers[4](&tf); assert(serial_buttons==1);                                 /* deferred: the interrupt path does nothing */
+    assert(continuation_turn()==0);                                              /* the worker's next turn, ring still full */
+    assert(!serial_buttons && !ports[0].deferred && !continuation[0].raised);
+    assert(ports[0].ier && models[0].regs[1]==ports[0].ier);                     /* re-armed */
+    /* The port lives on: the next packet's interrupt is served as before. */
+    receive(&models[0],0x60); receive(&models[0],3); receive(&models[0],0);
+    handlers[4](&tf);
+    assert(serial_buttons==1 && serial_packets==3 && ports[0].deferred && continuation[0].raised);
+#ifdef COM_PRODUCTION_WORK
+    assert(continuation_turn()==1);          /* one entry that waited through the first latch turn goes first */
+#else
+    assert(continuation_turn()==0);
+#endif
+    assert(!ports[0].deferred && models[0].regs[1]==ports[0].ier);
+    ring_release();
+    com_mouse_detach(0); assert(!serial_buttons);
+    serial_packets=0;                        /* the harness's counters, as the later cases expect them */
+
+    /* 2. A 32-byte burst on an open port: 8 in the interrupt, 16 in the
+     * continuation, which raises its own latch for the rest (a new turn:
+     * the bit was cleared before the callback). That second request was a
+     * ring entry too ("RX continuation unavailable"). */
+    uint32_t g;
+    reset(); make_model(0,0x3f8,CIUKI_COM_16650); assert(admit(0,1,4,CIUKI_COM_BDA)==0 && !com_open(0,&g));
+    ring_fill();
+    for (unsigned k=0;k<32;k++) receive(&models[0],(uint8_t)(0x80+k));
+    models[0].timed_out=true; handlers[4](&tf);
+    assert(ports[0].status.rx_queued==8 && ports[0].deferred && continuation[0].raised && !models[0].regs[1]);
+    assert(continuation_turn()==0);
+    assert(ports[0].status.rx_queued==24 && ports[0].deferred && continuation[0].raised && !models[0].regs[1]);
+    assert((ports[0].status.flags&(CIUKI_COM_READY|CIUKI_COM_QUARANTINED))==CIUKI_COM_READY);
+#ifdef COM_PRODUCTION_WORK
+    assert(continuation_turn()==1);
+#else
+    assert(continuation_turn()==0);
+#endif
+    assert(ports[0].status.rx_queued==32 && !ports[0].deferred && !continuation[0].raised && models[0].regs[1]==ports[0].ier);
+    uint8_t burst[32]; assert(com_transfer(0,g,burst,sizeof(burst),false)==32);
+    for (unsigned k=0;k<32;k++) assert(burst[k]==0x80+k);
+    /* 3. A close while the continuation is latched: the port is busy until
+     * the worker has run it, then opens with a new generation and no data. */
+    receive(&models[0],0x44); models[0].timed_out=true; handlers[4](&tf);
+    assert(ports[0].deferred && continuation[0].raised);
+    com_close(0,g);
+    uint32_t next; assert(com_open(0,&next)==-EBUSY);
+    (void)continuation_turn();
+    assert(!ports[0].deferred && !com_open(0,&next) && next!=g && !ports[0].status.rx_queued);
+    com_close(0,next);
+    ring_release();
+    puts("PASS COM fx-w32wake round 3 continuation latch (work ring refusing every entry: serial mouse packet and "
+         "release, 32-byte burst with the continuation's own re-raise, close while latched; no port quarantined)");
 }
 static void discovery(void)
 {
@@ -993,4 +1144,4 @@ static void win32_comm_transfer(void)
     com_device_close(&d);
     puts("PASS COM_TRANSFER bounded steps (poll, arrival, expiry, abort/cancel epochs, writes) and COM_CANCEL of transfer and event waits");
 }
-int main(void) { security_fixture_identity(&user_process,1000,1,true,0); setvbuf(stdout,0,_IONBF,0); generations(); arbitration(); faults_and_abi(); aggregate_budget(); flow_control(); discovery(); native(); ppp_native(); peripheral_leases(); win32_comm_events(); win32_comm_transfer(); reset(); return 0; }
+int main(void) { security_fixture_identity(&user_process,1000,1,true,0); setvbuf(stdout,0,_IONBF,0); generations(); arbitration(); faults_and_abi(); aggregate_budget(); continuation_ring_full(); flow_control(); discovery(); native(); ppp_native(); peripheral_leases(); win32_comm_events(); win32_comm_transfer(); reset(); return 0; }

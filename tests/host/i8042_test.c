@@ -531,6 +531,14 @@ static kwork_fn input_deferred;
 static bool defer_input_delivery;
 static void *input_deferred_arg;
 bool kwork_queue(kwork_fn fn, void *arg) { input_deferred=fn;input_deferred_arg=arg;return true; }
+/* fx-w32wake round 3: input_irq, input_work and input_retry raise a latch
+ * (ciuki/work.h kwork_latch_raise), not a ring entry. Same model as above:
+ * one deferred callback, run when interrupts return. A harness that runs the
+ * production work queue (lease_input_test.c) supplies the real raise. */
+#ifndef I8042_TEST_PRODUCTION_LATCH
+void kwork_latch_raise(struct kwork_latch *latch)
+{ CHECK(latch && latch->fn); input_deferred=latch->fn;input_deferred_arg=latch->arg; }
+#endif
 static void drain_input_deferred(void)
 {
     static bool draining;

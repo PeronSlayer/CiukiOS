@@ -8,8 +8,13 @@
 /* fx-w32wake round 2: the route's Win32 wake is a latch of the production
  * device work queue (core/work.c), so this test runs that queue too: the
  * real ring, forced full, and the real worker turn. The i8042 fixture's own
- * kwork fakes keep serving the fixture and the production units it includes
- * (drivers/i8042.c, core/sync.c); they are renamed for that include only. */
+ * kwork ring fakes keep serving the fixture and core/sync.c; they are renamed
+ * for that include only.
+ * Round 3: the PS/2 hand-off of drivers/i8042.c (input_irq -> input_work) is
+ * a latch too, and here it is the production one: the fixture leaves
+ * kwork_latch_raise to core/work.c, so a captured byte is decoded at a
+ * worker turn of this test (work_turn), not when interrupts return. */
+#define I8042_TEST_PRODUCTION_LATCH
 #define kwork_init fixture_kwork_init
 #define kwork_queue fixture_kwork_queue
 #define kwork_yield fixture_kwork_yield
@@ -1336,11 +1341,174 @@ static void test_wake_ring_full(void)
            "the ring entry they used to be is refused)\n");
 }
 
+/* fx-w32wake round 3: the PS/2 interrupt's hand-off to the thread cannot be
+ * refused. input_irq captured the byte into raw_input and asked for
+ * input_work with kwork_queue, ignoring the result; so did input_work for
+ * the bytes behind the one it took, and input_retry. With the device work
+ * ring full the byte stayed in raw_input until the next byte's interrupt or
+ * the next input_read asked again: the last byte of a key release, of a
+ * mouse packet or of a button release waited for unrelated input. Here the
+ * production ring (core/work.c) is full at every step and nothing follows
+ * the bytes: no further interrupt, no input_read before the checks. */
+static void ps2_irq(bool aux, uint8_t byte)
+{
+    unsigned irq = aux ? 12 : 1;
+    fake_push(&hw, aux, byte, 0);
+    CHECK(host_handlers[irq] != 0);
+    if (!host_handlers[irq]) return;
+    uint32_t f = irq_save();
+    struct trap_frame tf = { .vector = 0x20 + irq };
+    host_in_irq = true;
+    host_handlers[irq](&tf);
+    host_in_irq = false;
+    irq_restore(f);
+}
+/* The level and its latch: while the raw FIFO holds a byte or a loss the
+ * latch is raised (input_work, when it is the one running, raises it again
+ * before it returns). Checked after every interrupt and every worker turn. */
+static bool ps2_level_latched(void) { return !(raw_count || raw_lost) || input_latch.raised; }
+static void fill_ps2_ring(void)
+{
+    fill_work_ring();
+    struct kwork_stats before, after;
+    kwork_snapshot(&before);
+    uint32_t f = irq_save();
+    CHECK(!kwork_queue(input_work, 0));     /* the entry the hand-off used to be: refused, counted */
+    irq_restore(f);
+    kwork_snapshot(&after);
+    CHECK(after.pending == KWORK_CAPACITY && after.lost == before.lost + 1 && !after.latch_pending);
+}
+/* Runs once inside the next merged-queue event (drivers/i8042.c enqueue ->
+ * task_input_raw): input_work is decoding, with its byte already taken. */
+static void (*queued_during)(void);
+void task_input_raw(void)
+{
+    if (queued_during) { void (*fn)(void) = queued_during; queued_during = 0; fn(); }
+}
+static void late_key(void) { ps2_irq(false, 0x32); }    /* set 2 make of B, captured during the decode of A */
+static void test_ps2_ring_full(void)
+{
+    reset_native(); lease_input_disarm("reset"); work_turns();
+    CHECK(i8042_init() == 0 && host_handlers[1] && host_handlers[12]);
+    drain_native(); work_turns();
+    CHECK(!raw_count && !raw_lost && !input_latch.raised && !native_pending());
+    struct kwork_stats st, st0; struct input_event e;
+
+    /* 1. A key press: one byte, one interrupt, ring full. */
+    fill_ps2_ring();
+    kwork_snapshot(&st0);
+    ps2_irq(false, 0x1C);                                   /* set 2 make of A */
+    kwork_snapshot(&st);
+    CHECK(input_latch.raised && raw_count == 1 && !native_pending());      /* captured, nothing decoded in the interrupt */
+    CHECK(st.latched == st0.latched + 1 && st.latch_pending == 1 && st.pending == KWORK_CAPACITY && st.lost == st0.lost);
+    CHECK(work_turn() && !ring_seen);                       /* the worker's next turn, ahead of the 64 entries */
+    CHECK(!raw_count && !input_latch.raised && native_pending() == 2);
+    CHECK(input_read(&e) && e.type == INPUT_KEY && e.code == INPUT_KEY_A && e.value == 1);
+    CHECK(input_read(&e) && e.type == INPUT_TEXT && e.code == 'a' && !input_read(&e));
+
+    /* 2. Its release, F0 1C: two interrupts fold into one raise; input_work
+     * takes one byte a turn and raises the latch itself for the second. The
+     * ring is still full: each latch turn lets one waiting entry go first,
+     * no more. Before, input_work's own request for the second byte was the
+     * refused one and the break code stayed in raw_input. */
+    kwork_snapshot(&st0);
+    ps2_irq(false, 0xF0); CHECK(ps2_level_latched());
+    ps2_irq(false, 0x1C);
+    kwork_snapshot(&st);
+    CHECK(input_latch.raised && raw_count == 2 && st.latched == st0.latched + 1 &&
+          st.latch_coalesced == st0.latch_coalesced + 1 && st.latch_pending == 1 && st.lost == st0.lost);
+    CHECK(work_turn() && ring_seen == 1 && raw_count == 2 && ps2_level_latched());   /* the entry that waited through step 1's turn */
+    CHECK(work_turn() && ring_seen == 1 && raw_count == 1 && input_latch.raised);    /* F0 taken; raised again for 1C */
+    CHECK(!native_pending());
+    CHECK(work_turn() && ring_seen == 2 && raw_count == 1 && ps2_level_latched());
+    CHECK(work_turn() && ring_seen == 2 && !raw_count && !input_latch.raised);
+    CHECK(native_pending() == 1 && input_read(&e) && e.type == INPUT_KEY && e.code == INPUT_KEY_A && e.value == 0);
+    CHECK(!input_read(&e));
+    CHECK(work_turns() == KWORK_CAPACITY - 2 && ring_seen == KWORK_CAPACITY);
+
+    /* 3. A mouse packet (left button down, 3 right): three interrupts on
+     * IRQ 12, then nothing. Its last byte completes the packet. */
+    fill_ps2_ring();
+    kwork_snapshot(&st0);
+    ps2_irq(true, 0x09); ps2_irq(true, 3); ps2_irq(true, 0);
+    kwork_snapshot(&st);
+    CHECK(input_latch.raised && raw_count == 3 && st.latched == st0.latched + 1 && st.lost == st0.lost && !native_pending());
+    CHECK(work_turn() && !ring_seen && raw_count == 2 && input_latch.raised);
+    CHECK(work_turn() && ring_seen == 1 && work_turn() && raw_count == 1 && input_latch.raised && !native_pending());
+    CHECK(work_turn() && ring_seen == 2 && work_turn() && !raw_count && !input_latch.raised);
+    CHECK(native_pending() == 2);
+    CHECK(input_read(&e) && e.type == INPUT_REL && e.code == INPUT_X && e.value == 3);   /* the packet's motion, then its button */
+    CHECK(input_read(&e) && e.type == INPUT_BTN && e.code == INPUT_LEFT && e.value == 1 && !input_read(&e));
+    /* The button release, the last input of the gesture. */
+    ps2_irq(true, 0x08); ps2_irq(true, 0); ps2_irq(true, 0);
+    CHECK(input_latch.raised && raw_count == 3 && !native_pending());
+    unsigned turns = 0, entries = ring_seen;
+    while (raw_count || input_latch.raised) {
+        CHECK(work_turn() && ps2_level_latched());
+        if (++turns > 8) break;
+    }
+    CHECK(turns == 6 && ring_seen == entries + 3);          /* three latch turns, one waiting entry before each */
+    CHECK(native_pending() == 1 && input_read(&e) && e.type == INPUT_BTN && e.code == INPUT_LEFT && e.value == 0);
+    CHECK(!input_read(&e));
+    work_turns();
+
+    /* 4. A byte captured while input_work is decoding (interrupts are on
+     * there, and it has already found the FIFO empty behind its byte): the
+     * worker cleared the bit before the callback, so the interrupt's raise
+     * is a new turn. */
+    fill_ps2_ring();
+    kwork_snapshot(&st0);
+    ps2_irq(false, 0x1C);
+    queued_during = late_key;
+    CHECK(work_turn() && !ring_seen && !queued_during);
+    kwork_snapshot(&st);
+    CHECK(raw_count == 1 && input_latch.raised && st.latched == st0.latched + 2 && st.latch_pending == 1 && st.lost == st0.lost);
+    CHECK(native_pending() == 2);                           /* A and its text; B is still raw */
+    CHECK(work_turn() && ring_seen == 1 && raw_count == 1 && ps2_level_latched());
+    CHECK(work_turn() && ring_seen == 1 && !raw_count && !input_latch.raised && native_pending() == 4);
+    CHECK(input_read(&e) && e.code == INPUT_KEY_A && e.value == 1 && input_read(&e) && e.type == INPUT_TEXT);
+    CHECK(input_read(&e) && e.type == INPUT_KEY && e.code == 0x30 && e.value == 1);   /* set 1 position of B */
+    CHECK(input_read(&e) && e.type == INPUT_TEXT && e.code == 'b' && !input_read(&e));
+    work_turns();
+
+    /* 5. The raw FIFO's own overflow is a level of the same latch: 70 bytes
+     * with no worker turn keep 64 and count 6 lost; the next turn reports
+     * the loss to the consumers (RESYNC) with the ring full. */
+    fill_ps2_ring();
+    kwork_snapshot(&st0);
+    for (unsigned i = 0; i < ARRAY_SIZE(raw_input) + 6; i++) { ps2_irq(false, 0x1C); CHECK(ps2_level_latched()); }
+    kwork_snapshot(&st);
+    CHECK(raw_count == ARRAY_SIZE(raw_input) && raw_lost == 6 && st.latched == st0.latched + 1 &&
+          st.latch_coalesced == st0.latch_coalesced + ARRAY_SIZE(raw_input) + 5 && st.lost == st0.lost);
+    CHECK(work_turn() && !ring_seen && !raw_count && !raw_lost && !input_latch.raised);
+    CHECK(input_read(&e) && e.type == INPUT_RESYNC && (e.flags & INPUT_F_RESYNC) && e.lost_count == ARRAY_SIZE(raw_input) + 6);
+    drain_native();
+
+    /* 6. The reader's observation (input_read -> input_retry) of a byte the
+     * interrupt has already latched folds into the raised bit: one turn. */
+    kwork_snapshot(&st0);
+    ps2_irq(false, 0x1C);
+    CHECK(!input_read(&e));                                 /* still raw: the worker has not run */
+    kwork_snapshot(&st);
+    CHECK(st.latched == st0.latched + 1 && st.latch_coalesced == st0.latch_coalesced + 1 && st.latch_pending == 1);
+    CHECK(work_turn() && ring_seen == 1 && work_turn() && !raw_count && native_pending() == 2);
+    drain_native();
+    CHECK(work_turns() == KWORK_CAPACITY - 1 && ring_seen == KWORK_CAPACITY);
+    kwork_snapshot(&st);
+    CHECK(!st.pending && !st.latch_pending && st.latched == st.latch_completed && !raw_count && !raw_lost);
+    struct i8042_stats is; i8042_snapshot(&is);
+    CHECK(i8042_stop(is.generation) == 0);
+    printf("lease input: PASS fx-w32wake round 3 (PS/2 hand-off with the work ring full: key press, key release, "
+           "mouse packet, button release, a byte captured during the decode and a raw FIFO loss all reach the "
+           "merged queue at the worker's turns with no further input; the ring entry they used to be is refused)\n");
+}
+
 int main(void)
 {
     setvbuf(stdout, NULL, _IONBF, 0);
     test_lease_routing();
     test_wake_ring_full();
+    test_ps2_ring_full();
     test_mouse_acceleration();
     test_cover_route();
     test_sclat_split();

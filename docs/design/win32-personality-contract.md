@@ -4409,6 +4409,221 @@ Two waits of the table keep a bound of their own instead of a publisher
 every second for a vanished desktop, and `W32_SVC_RECONNECT` without
 session roles reads the display grant.
 
+### Round 3 (2026-11-27): the PS/2 and serial hand-offs cannot be dropped; the other input sources
+
+Scope: `drivers/i8042.c`, `drivers/com.c`. No ABI, record, syscall, message
+number, log line or user-mode change. Two quarantine reasons of a COM port
+("IRQ continuation unavailable; resources retained.", "RX continuation
+unavailable; resources retained.") no longer exist, because their cause
+cannot occur.
+
+#### The defect
+
+PS/2. `input_irq` only captures the byte: status, data, generation and tick
+go into `raw_input` (64 entries) with interrupts off, and the decoding
+(`capture_at`: set-2 scan codes, mouse and touchpad packets, command
+replies) is thread work, `input_work`, one byte a turn. The hand-off was a
+ring entry in three places, each with its result ignored:
+
+- `input_irq`: `kwork_queue(input_work, 0); /* coalesced; dispatcher owns EOI */`;
+- `input_work`, for the bytes behind the one it took: `if (more) kwork_queue(input_work, 0);`;
+- `input_retry` (called by `input_read` and `input_read_domain`):
+  `if (pending) kwork_queue(input_work, 0);`.
+
+`kwork_queue` returns false when the 64 slots of the work ring hold 64
+distinct entries and before the worker exists (`core/work.c`). After a
+refusal the byte stayed in `raw_input` until the next byte's interrupt
+asked again or until a reader called `input_read`. The readiness a reader
+polls counts decoded events only (`grant_input_readable` and the lwIP poll
+read `input_snapshot`'s `pending`), so a byte that is still raw makes
+nothing readable. The byte that ends an input had nothing behind it to
+repair the loss: the second byte of a key release (F0 xx), the third byte
+of a mouse packet, a button release.
+
+Serial. `com.c` `service()` reads and decodes up to 8 bytes in the
+interrupt (`receive_byte` -> `serial_mouse_byte` -> `input_serial_event`
+for a serial mouse), then masks the UART (IER = 0: an ISA line is
+edge-triggered and other causes may already hold it asserted) and leaves
+the rest of the drain and the re-arm to `service_deferred`. That
+continuation was a ring entry too, in two places, and here the refusal was
+handled, by the only safe answer to a UART that would stay masked:
+
+- `service()`: `if (!kwork_queue(service_deferred,p)) { p->deferred=false; quarantine(p,"IRQ continuation unavailable; resources retained."); }`;
+- `service_deferred`, for a drain longer than 16 bytes: the same with
+  "RX continuation unavailable; resources retained.".
+
+`quarantine` releases the held buttons of a serial mouse, clears
+`CIUKI_COM_READY`, sets `CIUKI_COM_QUARANTINED` and quarantines the port's
+registry claim; nothing brings the port back before the next boot. A full
+work ring at one serial interrupt cost the serial mouse, or the modem, for
+the session.
+
+As in round 2, the trial log does not show a full ring (boot 086: at most
+3 of 64 slots pending). The change removes two failures; it does not
+answer a measured loss.
+
+#### Sources
+
+- Linux v6.12 `drivers/input/serio/i8042.c` `i8042_interrupt`
+  (https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/input/serio/i8042.c?h=v6.12;
+  read through raw.githubusercontent.com/torvalds/linux/v6.12): the handler
+  reads status and data under `i8042_lock` and ends with
+  `if (likely(serio && !filtered)) serio_interrupt(serio, data, dfl);`.
+  `drivers/input/serio/serio.c` `serio_interrupt`:
+  `ret = serio->drv->interrupt(serio, data, dfl);` under `serio->lock`. The
+  byte reaches the keyboard or mouse driver inside the interrupt; there is
+  no hand-off to refuse.
+- ReactOS `drivers/input/i8042prt/keyboard.c`
+  (https://github.com/reactos/reactos/blob/master/drivers/input/i8042prt/keyboard.c;
+  an open implementation of the NT i8042prt driver model):
+  `i8042KbdInterruptService` reads the byte (`i8042ReadKeyboardData`) and
+  `i8042KbdQueuePacket` ends with
+  `KeInsertQueueDpc(&DeviceExtension->DpcKeyboard, NULL, NULL);`, the
+  device's own DPC object. Microsoft documents KeInsertQueueDpc as queueing
+  the object unless it is already queued (round 2). Microsoft's page for
+  the i8042prt ISR callback (learn.microsoft.com previous-versions
+  ff543289) answered 404; not cited.
+- Linux v6.12 `drivers/tty/serial/8250/8250_port.c`
+  (https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/tty/serial/8250/8250_port.c?h=v6.12):
+  `serial8250_handle_irq` calls `serial8250_rx_chars`, which reads up to
+  256 characters in the interrupt (`int max_count = 256;`) and then
+  `tty_flip_buffer_push(&port->state->port);`. `drivers/tty/tty_buffer.c`:
+  "Queue a push of the terminal flip buffers to the line discipline. Can be
+  called from IRQ/atomic context.", implemented as
+  `queue_work(system_unbound_wq, &buf->work);` on the port's own work item
+  (`INIT_WORK(&buf->work, flush_to_ldisc)`). `kernel/workqueue.c`
+  `queue_work_on`: "Return: %false if @work was already on a queue, %true
+  otherwise.", by
+  `test_and_set_bit(WORK_STRUCT_PENDING_BIT, work_data_bits(work))`. The
+  continuation is the port's storage with a pending bit; no ring to fill.
+- Microsoft, Windows-driver-samples `serial/serial/isr.c` and `utils.c`
+  (https://github.com/microsoft/Windows-driver-samples/tree/main/serial/serial):
+  `SerialISR` takes the byte in the ISR
+  (`ReceivedChar = READ_RECEIVE_BUFFER(Extension, Extension->Controller);`)
+  and queues the device's DPC objects (`SerialInsertQueueDpc(Extension->CommWaitDpc)`,
+  `SerialInsertQueueDpc(Extension->CompleteReadDpc)` in `SerialPutChar`).
+  `SerialInsertQueueDpc`: "If the specified DPC object is not currently in
+  the queue, WdfDpcEnqueue queues the DPC and returns TRUE.";
+  `return WdfDpcEnqueue(PDpc);`.
+- Microsoft, WdfDpcEnqueue
+  (https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/wdfdpc/nf-wdfdpc-wdfdpcenqueue):
+  "The WdfDpcEnqueue method adds the specified DPC object to the system's
+  DPC queue, if it is not already in the queue."
+- Microsoft Windows 98 Resource Kit, chapter 24 (`wrkc24_3.htm`): the
+  protected-mode mouse drivers support "multiple simultaneous devices, for
+  example, when using PS/2 and serial devices at the same time"; "Serial
+  ports designed for Windows 98 use the 16550A buffered UART, which has a
+  16-byte FIFO that gives the CPU more time to serve other processes and
+  that can serve multiple characters in a single interrupt routine."
+  Chapter 28 (`wrkc28_3.htm`), table 28.2: HID keyboards, mice and
+  joysticks feed the same core drivers as the legacy devices (Kbdhid.vxd ->
+  Vkd.vxd, Mouhid.vxd -> Vmouse.vxd, Joyhid.vxd -> Vjoyd.vxd). The Resource
+  Kit does not describe how those drivers defer work.
+
+#### Decisions
+
+R3-1. **The PS/2 hand-off is a latch** (`i8042.c`
+   `input_latch = KWORK_LATCH(input_work, 0)`). The three requests are
+   `kwork_latch_raise(&input_latch)`. The raised bit is the pending state:
+   while `raw_input` holds a byte or a counted loss (`raw_lost`), the latch
+   is raised or `input_work` is running and raises it before it returns.
+R3-2. **One byte a turn stays.** `input_work` takes one byte and raises the
+   latch for the rest; with the ring busy its turns alternate with ring
+   entries (R2-2), so n bytes are decoded within n latch turns and at most
+   n ring callbacks.
+R3-3. **`input_retry` stays** as the reader's own observation of the same
+   level. The interrupt's raise can no longer be refused, so it finds the
+   bit set and folds into it.
+R3-4. **The COM continuation is a latch, one per port** (`com.c`
+   `continuation[CIUKI_COM_MAX]`, `KWORK_LATCH(service_deferred, &ports[i])`;
+   `ports[]` is static kernel storage, as a latch without a cancel
+   requires). `service()` and `service_deferred` raise it; the two
+   quarantine branches are removed with their cause. `p->deferred` and
+   `p->deferred_generation` keep their meaning: set when the continuation
+   is asked for, cleared when it starts; open, close and re-admission still
+   refuse a port whose continuation is outstanding.
+R3-5. **USB HID, the gameport and the other producers are not changed**
+   (table below): none hands input over through an item whose refusal is
+   ignored.
+R3-6. **Two refusals outside the input sources are reported, not changed**:
+   the shared interrupt chain's continuation and the timer service's
+   request (below).
+
+No lost input, PS/2. `raw_input` becomes non-empty only in `input_irq`,
+interrupts off, and the raise is in the same section. It finds the bit
+clear, and the worker is woken and starts a callback later, or set, and
+then no callback has started since it was set (the worker clears it before
+it starts one). Either way a callback starts after the byte was stored and
+reads the level (`raw_count`, `raw_lost`), not the event. A callback takes
+one byte under the same exclusion and notes whether more remain; a byte
+captured after that is its own interrupt's raise, which finds the bit clear
+(a new turn), and bytes that were already behind it are the callback's own
+raise before it returns. The FIFO's overflow is the same level: `raw_lost`
+is reported to the consumers (RESYNC) by the next callback. A stop or
+restart of the controller is unchanged: the first interrupt of a new
+generation resets the FIFO and a callback drops bytes of another
+generation.
+
+No lost continuation, serial. `p->deferred` is set and the latch raised in
+one interrupts-off section (`service()` runs in the interrupt;
+`service_deferred` holds the exclusion for its whole body). The callback
+clears `p->deferred`, drains from LSR, and either re-arms IER or, after 16
+bytes, sets `p->deferred` and raises its own latch, which is a new turn
+because the bit was cleared before the callback. While `p->deferred` is set
+`service()` returns at once, so a second raise of a raised latch does not
+occur; if it did it would fold.
+
+#### The input sources
+
+Every producer of the merged input queue and of the joystick state,
+checked for a hand-off that can be refused.
+
+| Source | In the interrupt | Hand-off to the thread | A refused ring entry | Round 3 |
+| --- | --- | --- | --- | --- |
+| PS/2 keyboard, mouse, TrackPoint, touchpad (`drivers/i8042.c`) | byte captured in `raw_input` | `input_work`: was a ring entry, three callers, result ignored | the byte waited for the next byte or the next read | latch |
+| Serial mouse, and every other use of a COM port (`drivers/com.c`) | up to 8 bytes read and decoded, UART masked | `service_deferred`: was a ring entry, two callers | the port was quarantined until the next boot | latch per port |
+| USB HID keyboard, mouse, tablet, gamepad (`usb/usb_core.c` `usb_host_irq`, thread "usb-hid", `usb/usb_hid.c`) | controller status acknowledged; levels `h->irq_pending`, `input_pending` set | `kwait_wake_irq(&input_changed)`, `kwait_wake_irq(&h->changed)`; the thread tests `hid_pending` under interrupt exclusion before it blocks | handled inside `kwait_wake_irq`: the queue's own timer is armed for the current tick and `ktimer_tick` asks for the timer service again at every tick while a timer is due | none |
+| Gameport joystick (`drivers/gameport.c`) | no interrupt | thread "gameport" samples every 20 ms and publishes with `input_hid_event` | no deferred item | none |
+| Firmware (BIOS) keyboard and mouse (`drivers/fwinput_adapter.c`) | BIOS VM reflection | thread "firmware-queue", woken by the reflection count, with a 10 ms poll bound | no deferred item | none |
+| Merged queue to its pollers (`i8042.c` `queue_event` -> `net_input_changed` -> `cu_changed_irq`) | `changes.sequence++` (the level a poller compares) | `kwait_wake_irq(&changes.queue)` | as USB HID | none |
+| Hardware pointer tracker (`drivers/pointer_track.c`) | `track.serial` (level) | `kwait_wake_irq(&changed)` | as USB HID | none |
+| Raw-input reader boost (`core/task.c` `task_input_raw`) | priority raised directly, bounded by the task's own timer | none | none | none |
+| Full-screen lease route (`proc/lease_input.c`) | records queued | latch (round 2) | none | none |
+| DOS full-screen input (`vm/dosvm_fullscreen.c` `dosvm_fullscreen_input`) | VM device state written under the queue's exclusion | none | none | none |
+| ThinkPad EC keys and volume (`drivers/thinkpad_ec.c`) | no interrupt | thread "thinkpad-volume", `kwait_wake_all` from thread context | no deferred item | none |
+
+USB HID is therefore bounded differently from PS/2 and serial: with the
+ring full its wake waits for the first tick (1 ms period) at which
+`kwork_queue(timer_work, 0)` finds a free slot, not for the worker's next
+turn. No input is left waiting for other input; the request is repeated by
+the tick while the timer is due.
+
+The other callers of `kwork_queue`, for the same question (none is an
+input source):
+
+| Caller | A refused ring entry |
+| --- | --- |
+| `core/registry.c` `chain_irq` -> `chain_resume` (a shared PCI line whose pass could not finish in the interrupt: line masked, continuation deferred) | `chain_quarantine(irq)` ("no unsafe unmask when the ring is full"): the line stays masked and every member's lease is quarantined, the USB controllers on that line with it (`usb_leases_valid` -> `usb_host_quarantine`) |
+| `core/registry.c` `chain_detached_report` | flag `detach_queued` is the result; the next pass asks again |
+| `core/sync.c` `ktimer_tick` -> `timer_work` | the next tick asks again while a timer is due |
+| `core/sync.c` `kwait_wake_irq`, `wait_irq_work` | the queue's `notification` timer |
+| `core/sync.c` `timer_rearm_refused` -> `timer_refused_work` | a diagnostic record; kept in its own ring until the next refusal asks again |
+| `arch/pic_pit.c` `shared_tick_work` | periodic, the next period asks again (round 2) |
+| `audio/vm_source.c` `output_log` | result checked, retried the next tick |
+| `drivers/emu10k1/port.c` `work_run` | result checked, the submit fails with `-EIO` |
+| `drivers/video/linuxdrm/irq_kernel.c` `lk_thread_worker` | result checked, `-ENOMEM`, the line stays held |
+
+`chain_resume` is the one that has the shape `com.c` had: a continuation
+that must run for a masked interrupt source, carried by an item the ring
+can refuse, with quarantine as the answer. A latch per interrupt line
+(16 static latches) would remove it the same way. It is the interrupt core
+of every PCI device, its boot probe (`probes/registry_probe.c` substitutes
+`kwork_queue`) can only be validated in QEMU, and it is not an input
+source: not changed in this lane. `timer_work` as a latch would make every
+`kwait_wake_irq` fallback independent of the ring; the timer service's
+full-ring behaviour is a contract of its own (f0-46) with its own tests:
+not changed either.
+
 ### Host evidence and measurement
 
 `docs/validation/fx-w32wake.md`: the sleeper model, the event list per
@@ -4417,7 +4632,11 @@ after on a desktop + Win32 message storm; round 2: the latch with the work
 ring forced full (`tests/host/kernel_sync_test.c`), the route's
 publications through the production work queue with the ring full
 (`tests/host/lease_input_test.c`), the lease wake reason in the waiter
-class test.
+class test; round 3: the PS/2 interrupt path through the production work
+queue with the ring full (`tests/host/lease_input_test.c`
+`test_ps2_ring_full`) and the COM continuation on the harness's model and
+on the production queue (`tests/host/com_test.c`
+`continuation_ring_full`, `tests/host/com_work_test.c`).
 
 ### Expected trial-machine records
 
@@ -4429,3 +4648,7 @@ class test.
 - cpustat context switches a second during a window drag or a message storm
   fall by the wakes that had no work: two per channel send (w32srv in and
   out) plus two for every other `w32_changed` sleeper.
+- Round 3: no new record. The COM status reasons "IRQ continuation
+  unavailable; resources retained." and "RX continuation unavailable;
+  resources retained." can no longer appear. `[work] lost=` still counts
+  refused ring entries of the remaining `kwork_queue` callers.
