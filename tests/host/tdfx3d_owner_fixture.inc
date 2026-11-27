@@ -60,8 +60,13 @@ int registry_release(int h,gen_t g)
 { assert(owner_claims[h].generation==g && (owner_claims[h].state==RS_QUIESCING || owner_claims[h].state==RS_CLAIMED)); owner_claims[h].state=RS_RELEASED; return 0; }
 int registry_quarantine(int h,gen_t g)
 { assert(owner_claims[h].generation==g); owner_claims[h].state=RS_QUARANTINED; owner_offered[h]=0; return 0; }
+/* fx-kmod K2 (KM10.5): TDFX.CKM's exit gives the owner's heap windows back (tdfx3d_module_release). */
+void tdfx3d_module_release(void);
+static unsigned window_reserves,window_releases;
 void *vmm_reserve_mmio(uint32_t cap)
-{ return cap==4096 ? extra_page : m.ram; }
+{ window_reserves++; return cap==4096 ? extra_page : m.ram; }
+void vmm_release_mmio(void *v,uint32_t cap)
+{ assert(v==(cap==4096 ? (void *)extra_page : (void *)m.ram) && m.locks==m.unlocks); window_releases++; }
 void *vmm_replace_mmio(void *v,uint32_t cap,uint32_t phys,uint32_t bytes)
 {
     assert(bytes<=cap && !m.locks);
@@ -204,6 +209,8 @@ int main(int argc,char **argv)
              * revokes the snapshot. Restore the fake idle owner for teardown. */
             owner_engine.active=true; owner_engine.quarantined=false;
         }
+        /* fx-kmod K2: the real exit release keeps the windows while the owner holds its claims and aliases. */
+        tdfx3d_module_release(); assert(!window_releases);
         if (forced) {
             assert(!tdfx3d_owner_stop(&owner_engine) && !s->admission && owner_marker && marker_clears==1);
             assert(!tdfx3d_owner_retire_marker(&vfs) && !owner_marker && marker_clears==2);
@@ -214,6 +221,10 @@ int main(int argc,char **argv)
         assert(!tdfx3d_owner_stop(&owner_engine) && revokes==want_claims);
         owner_engine.fb.generation++;
         assert(!tdfx3d_owner_stop(&owner_engine) && revokes==want_claims); /* new 2D owner */
+        /* After the settled stop every window goes back once (two with the H5 extra page), then nothing. */
+        assert(window_reserves==want_claims);
+        tdfx3d_module_release(); assert(window_releases==window_reserves);
+        tdfx3d_module_release(); assert(window_releases==window_reserves);
     } else {
         assert(result==-ENODEV);
         if (previous_marker || fail_marker || fail_map || fail_activation || deny_pin || truncate_inventory ||

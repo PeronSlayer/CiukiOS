@@ -62,14 +62,23 @@ int nouveau_ddx_model_run(struct nv61 *device,uint16_t pci_device,void (*stall)(
     fixture->services=(struct xddx_services){.ctx=device,.map=map_absent,.unmap=unmap_absent,.reg_read=read_absent,
         .reg_write=write_absent,.port_in=in_absent,.port_out=out_absent,.delay_us=delay,.now_us=clock_us,
         .alloc=allocate,.free=release,.log=message,.gpu_quiesce=stopped,.drm=&nouveau_ddx_drm_ops,.drm_ctx=drm};
-    const struct xddx_option options[]={{"GLXVBlank","false"},{"PageFlip","false"},{"HWCursor","false"}};
     const struct xddx_layout layout={.bpp=32,.depth=24,.pitch_pixels=640};
     const struct xddx_mode mode={.width=640,.height=480,.refresh=60};
-    CHECK(!nouveau_ddx_open(&drm->pci,&fixture->services,options,sizeof(options)/sizeof(*options),&port));
-    CHECK(!nouveau_ddx_enter(port,&layout,&mode));
+    struct xddx_layout unsupported={.bpp=16,.depth=15,.pitch_pixels=640};
+    struct nouveau_ddx_surface refused;
+    CHECK(nouveau_ddx_start(&drm->pci,&fixture->services,&unsupported,&mode,&port,&refused)<0);
+    CHECK(port && !nouveau_ddx_destroy(port)); port=NULL;
+    CHECK(!drm->files && !drm->mappings && !drm->master);
+    struct nouveau_ddx_surface published;
+    CHECK(!nouveau_ddx_start(&drm->pci,&fixture->services,&layout,&mode,&port,&published));
+    CHECK(published.pixels && published.width==640 && published.height==480 &&
+          published.bpp==32 && published.depth==24 && published.pitch>=640*4 && published.bytes>=published.pitch*480);
     CHECK(port->current && port->current->exa && port->current->dri2);
     PixmapPtr screen=&port->current->screen.pixmap;
     CHECK(!nouveau_ddx_fill(port,3,5,32,16,0x00123456));
+    uint32_t front_pixel=0;
+    memcpy(&front_pixel,(char *)published.pixels+6*published.pitch+4*4,4);
+    CHECK((front_pixel&0xffffff)==0x123456);
     CHECK(!verify_pixel(screen,4,6,0x00123456));
     if(stall) {
         void *files=drm->files,*maps=drm->mappings;

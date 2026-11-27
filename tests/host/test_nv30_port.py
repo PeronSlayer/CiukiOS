@@ -115,6 +115,9 @@ def check_link_records(link):
 
 def check_link_switch_records():
     bk = load('bk_records', ROOT / 'scripts/build_kernel.py')
+    # Owner decision 2026-11-25: lift only when X.Org nouveau DDX
+    # accelerated 2D lands alongside NV30/NV40/G7x 3D, not on field evidence.
+    assert bk.NOUVEAU61_LINK is True, 'accelerated nouveau DDX is integrated in NVIDIA.CKM'
     problems = check_link_records(bk.NOUVEAU61_LINK)
     assert not problems, problems
     # the switch flipped without its About rows: each row is reported (the
@@ -198,6 +201,32 @@ def kernel_object():
           f'the layer library, exports {st["exported"]}, imports {len(kernel_names)} listed kernel names, '
           f'text/data/bss {st["sizes"]}, large statics {st["large"]}, no FPU/SIMD; NOUVEAU61_LINK={bk.NOUVEAU61_LINK} '
           f'PASS', flush=True)
+    nvidia_family_object(out, lib, symbols, st['staged'])
+
+
+def nvidia_family_object(out, lib, symbols, staged):
+    """Production NVIDIA.CKM, including both DRM generations and the DDX.
+
+    This is a host link/loader gate; it builds neither VMM nor an image.
+    The common linker checks duplicate globals before localization, imports,
+    relocations, per-module sizes, FPU/SIMD and the kernel module band.
+    """
+    bk=load('bk_nvidia_family',ROOT/'scripts/build_kernel.py')
+    recipe=load('nv33_family_recipe',PORT.parent/'mesa/build.py')
+    folder=out/'nvidia-family'; folder.mkdir(parents=True,exist_ok=True)
+    objects=[]
+    for source in recipe.sources():
+        obj=folder/('nv33_'+source.stem+'.o'); objects.append(obj)
+        subprocess.run(['clang',*bk.CFLAGS,*recipe.flags(source),*recipe.includes(),'-c',source,'-o',obj],check=True)
+    nv33=recipe.combine(lambda cmd:subprocess.run(cmd,check=True),objects,folder/'nouveau33.o')
+    spec=next(m for m in bk.MODULES if m['name']=='NVIDIA.CKM')
+    ident={'id':'host-gate','hex':'00000000','version':'host','full':'host',
+           'epoch':0,'number':0,'dirty':0}
+    result=bk.build_modules(folder,folder/'obj',ident,modules=[spec],
+        prebuilt={'nouveau_drm':nv33,'nouveau61':staged},linuxdrm=(lib,symbols))
+    print('NVIDIA.CKM production family: both DRM generations + complete DDX, '
+          'one imported server/layer, canonical linker/metadata/band/no-FPU gates PASS',flush=True)
+    return result
 
 
 # Round 9 (design 21.5): the references of the display units (build.py
@@ -674,4 +703,5 @@ def main():
         mesa_tier(link, out)
 
 
-main()
+if __name__ == '__main__':
+    main()

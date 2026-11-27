@@ -150,6 +150,7 @@ static void kb_setup(unsigned profile)
     display_driver_unbind(); display_driver_exclusions_clear();
     recorded_once = false;
     bound = 0; owner = 0;
+    load_only_released = 0; accel_load_only = false; accel_load_only_reason = 0;
 }
 static void run_worker(void)
 {
@@ -174,9 +175,10 @@ static void stub_table_test(void)
     CHECK(!module_probes && !binds && owner == &gpu && bound == d);
     /* A stub has no mode provider: modes go to the generic VESA path. */
     CHECK(!display_driver_modes(&device));   /* the stub sets no modes; the fixture's built-in would, so the mode owner fails closed */
-    /* Without a manifest the same table holds only the built-in entries. */
+    /* Without a manifest the table is empty (K2: every family is a module,
+     * the registry has no built-in entry): VESA and the software engine. */
     kb_setup(1); manifest_absent = true; table_built = false;
-    CHECK(!display_attempt_file("accel.cfg") && display_driver_bind(&device) == &s3savage_driver);
+    CHECK(!display_attempt_file("accel.cfg") && !display_driver_bind(&device));
     puts("PASS kmod display: a manifest provider is a stub (declarative match, BAR, attempt files); nominated with no module code; no manifest, no stub; attempt files include stubs");
 }
 static void policy_test(void)
@@ -185,9 +187,9 @@ static void policy_test(void)
     kb_setup(1); deny_device = true;
     CHECK(!display_driver_bind(&device)); fbdev_accel_schedule(NULL);
     CHECK(!binds && accel_marker_request == ACCEL_MARKER_IDLE);
-    /* driver=<other id>: the fake built-in is admitted, the stub is not. */
+    /* driver=<other id>: the stub is not admitted, and nothing else matches. */
     kb_setup(1); allow_driver = "fake";
-    CHECK(display_driver_bind(&device) == &s3savage_driver);
+    CHECK(!display_driver_bind(&device));
     /* A module with two providers under a profile that chooses one provider: that provider only. */
     kb_setup(2); allow_driver = "other";
     const struct display_driver *d = display_driver_bind(&device);
@@ -195,11 +197,32 @@ static void policy_test(void)
     kb_setup(2); allow_driver = "cirrus";
     d = display_driver_bind(&device);
     CHECK(display_driver_is_stub(d) && !strcmp(d->id, "cirrus") && display_driver_stub_provider(d) == 0);
-    /* Safe Mode and accel=0 keep the module unloaded (the class's own policy). */
-    kb_setup(1); g_boot.flags = CBI_F_SAFE_MODE; fbdev_accel_schedule(NULL); CHECK(!binds && !trace_count);
-    kb_setup(1); strcpy(g_boot.options, "accel=0"); fbdev_accel_schedule(NULL); CHECK(!binds && !trace_count);
+    /* Safe Mode and a class skipped by step-by-step or selective startup
+     * load no module (KM11), even for modes. */
+    kb_setup(1); g_boot.flags = CBI_F_SAFE_MODE; fbdev_accel_schedule(NULL); run_worker(); CHECK(!binds && !trace_count);
+    kb_setup(1); g_boot.flags = 1u << CBI_F_SKIP_SHIFT; fbdev_accel_schedule(NULL); run_worker(); CHECK(!binds && !trace_count);
+    /* fx-kmod K2: accel=0 switches only the class activation off. The stub
+     * still loads for its modes, as a load-only attempt (KM8): inside the
+     * keyed attempt, probe and commit, never eligible() or start, the
+     * attempt cleared after probe, the provider kept for the modes it sets. */
+    kb_setup(1); strcpy(g_boot.options, "accel=0"); module_modes = true;
+    fbdev_accel_schedule(NULL); CHECK(!binds && accel_marker_request == ACCEL_MARKER_BEGIN);
+    run_worker();
+    CHECK(binds == 1 && commits == 1 && module_probes == 1 && !module_eligibles && !acceleration && !accel_queued);
+    CHECK(keyed_begins == 1 && keyed_clears == 1 && !keyed_open && !queued && adapter == module_ptr);
+    CHECK(display_driver_modes(&device) == &fake_modes && traced_before("keyed_begin", "bind"));
+    fbdev_accel_schedule(NULL); run_worker(); CHECK(binds == 1);   /* the loaded provider: nothing more */
+    /* A provider that sets no modes is released, and the same refusal does
+     * not load it again this boot. */
+    kb_setup(1); strcpy(g_boot.options, "accel=0");
+    fbdev_accel_schedule(NULL); run_worker();
+    CHECK(binds == 1 && !module_eligibles && queued == 1 && keyed_clears == 1 && load_only_released);
+    display_driver_unbind(); adapter = 0;   /* the queued unbind ran: the stub is nominated again */
+    fbdev_accel_schedule(NULL); CHECK(accel_marker_request == ACCEL_MARKER_IDLE); run_worker(); CHECK(binds == 1);
     memset(&g_boot, 0, sizeof(g_boot)); g_boot.display.vram_bytes = 8 * 1024 * 1024;
-    puts("PASS kmod display policy: driver=-/disabled=1, driver=<other>, a profile choosing one of two providers, Safe Mode and accel=0 keep the module unloaded");
+    puts("PASS kmod display policy: driver=-/disabled=1, driver=<other>, a profile choosing one of two providers; Safe "
+         "Mode and a skipped class load nothing; accel=0 loads the module load-only (no eligible/start, modes kept, "
+         "a provider without modes released and not reloaded)");
 }
 static void topology_test(void)
 {
@@ -303,7 +326,7 @@ static void refusals_test(void)
     kb_setup(1); module_probe_refuse = true;
     fbdev_accel_schedule(NULL); run_worker();
     CHECK(binds == 1 && rejects == 1 && !commits && keyed_begins == 1 && keyed_clears == 1 && !keyed_open);
-    CHECK(adapter == &s3savage_driver && acceleration == &fake_ops && bound == &s3savage_driver);   /* the next entry, as the table's order says */
+    CHECK(!adapter && !acceleration && !bound);   /* K2: no built-in entry follows; VESA and the software engine */
     /* kmod_bind refuses with a reason and no other driver matches: VESA and software, the reason shown. */
     kb_setup(1); bind_error = -ENOENT; bind_reason = KMOD_R_FILE_OPEN; allow_driver = "cirrus";
     fbdev_accel_schedule(NULL); run_worker();

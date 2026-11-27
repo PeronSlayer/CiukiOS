@@ -655,7 +655,7 @@ int kmod_elf_validate(const struct kmod_elf *e, const struct kmod_validate_ctx *
             return fail(err, KMOD_R_PROVIDER, "provider");
         info->provider_ops[i] = ops;
         if (walk_record(&w, ops, schema, 0)) return -1;
-        if (mod->class_id == CKM_DISPLAY &&
+        if ((mod->class_id == CKM_DISPLAY || mod->class_id == CKM_ADDIN) &&
             display_meta(&w, ops, s, &m->providers[mod->first_provider + i], i)) return -1;
     }
     return 0;

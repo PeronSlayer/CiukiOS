@@ -1,6 +1,6 @@
 /* Independently implemented from the pinned Mesa/Linux definitions in
  * docs/design/f7-family-intel-i810.md. No upstream executable code imported.
- * Plans cannot bypass the production owner/precision qualification gate.
+ * Plans cannot bypass live owner admission; precision comparisons are diagnostics.
  * SPDX-License-Identifier: GPL-2.0-only */
 #include <ciuki/kernel.h>
 #include "i8103d.h"

@@ -25,6 +25,7 @@ import hashlib
 import importlib.util
 import json
 import re
+import runpy
 import subprocess
 import tempfile
 import unittest
@@ -250,24 +251,28 @@ class VoodooOwner(unittest.TestCase):
         self.assertIn('retl', mnemonics)
         fpu = {m for m in mnemonics if m.startswith('f') or m.endswith(('ps', 'pd')) or m in ('emms', 'movd', 'movq')}
         self.assertEqual(fpu, set(), 'kernel code must not use the FPU')
-        # Round 2: the owner and its binding are built into VMM.ELF (not a
-        # kmod module); fx-integfix6: generic callers reach the binding only
-        # through drivers/video/addin.c (ciuki/display_addin.h).
-        build = (ROOT / 'scripts/build_kernel.py').read_text()
-        self.assertIn('[SRC / "drivers/video/voodoo" / name for name in ("voodoo_hw.c", "voodoo_verify.c", '
-                      '"voodoo_owner.c", "driver.c")]', build)
-        self.assertNotIn('voodoo', ''.join(re.findall(r'MODULES\s*=\s*\[.*?\]', build, re.S)))
+        modules = runpy.run_path(str(ROOT / 'scripts/build_kernel.py'))['MODULES']
+        spec = next(m for m in modules if m['name'] == 'VOODOO.CKM')
+        self.assertEqual(spec['class'], 'addin')
+        self.assertEqual(set(spec['sources']), {f'drivers/video/voodoo/{s}.c'
+                         for s in ('driver', 'module') + SOURCES})
 
     def test_binding(self):
+        self.binding_model(32)
+
+    def test_binding_native(self):
+        self.binding_model(64)
+
+    def binding_model(self, bits):
         """driver.c itself (VOODOO_BINDING_HOST: configuration and BAR0 reach
         the chip model) with the kernel services stubbed: boot identity, the
         token route, banded READ, presenter revocations, exit."""
         binary = Path(self.temp.name) / 'binding'
-        run(['clang', '-m32', '-std=c17', '-D_DEFAULT_SOURCE', '-DVOODOO_BINDING_HOST', '-O1', '-g', '-Wall', '-Wextra',
+        run(['clang', *(['-m32'] if bits == 32 else []), '-std=c17', '-D_DEFAULT_SOURCE', '-DVOODOO_BINDING_HOST', '-O1', '-g', '-Wall', '-Wextra',
              '-Werror', '-Wno-unused-parameter', '-fsanitize=address,undefined', '-fno-sanitize-recover=all',
              '-fno-omit-frame-pointer', '-I', ROOT, '-I', ROOT / 'src/kernel/include',
              ROOT / 'tests/host/voodoo_binding_test.c', *[VOODOO / (s + '.c') for s in ('driver',) + SOURCES],
-             VOODOO.parent / 'addin.c',   # fx-integfix6: the generic table and dispatchers
+             VOODOO.parent / 'addin.c', VOODOO / 'module.c',
              '-lm', '-o', binary])
         done = subprocess.run([str(binary)], capture_output=True, text=True, timeout=600)
         self.assertEqual(done.returncode, 0, done.stderr[-3000:])
@@ -290,14 +295,16 @@ class VoodooOwner(unittest.TestCase):
         driver = (VOODOO / 'driver.c').read_text()
         descriptor = driver[driver.index('const struct display_addin voodoo_addin = {'):]
         descriptor = descriptor[:descriptor.index('};')]
-        for field in ('.token = CIUKI_DRM_VOODOO_TOKEN', '.boot = voodoo_boot', '.call = voodoo_render3d_call',
+        for field in ('.token = CIUKI_DRM_VOODOO_TOKEN', '.bind = voodoo_bind', '.query = voodoo_query',
+                      '.stop = voodoo_stop', '.call = voodoo_render3d_call',
                       '.process_exit = voodoo_process_exit', '.display_event = voodoo_display_event',
                       '.power_down = voodoo_power_down'):
             self.assertIn(field, descriptor)
         table = (kernel / 'drivers/video/addin.c').read_text()
-        self.assertIn('{.builtin=&voodoo_addin},', table)
+        self.assertIn('{.stub_id="voodoo", .token=CIUKI_DRM_VOODOO_TOKEN, .binding=KMOD_BINDING_NONE},', table)
+        self.assertNotIn('extern const struct display_addin voodoo_addin', table)
         route = table[table.index('bool display_addin_route('):]
-        self.assertLess(route.index('a->token!=d->token'), route.index('*result=d->call(t,a);'))
+        self.assertLess(route.index('a->token!=e->token'), route.index('*result=d->call(t,a);'))
         self.assertLess(route.index('a->error=EINVAL'), route.index('*result=d->call(t,a);'))
         init = (kernel / 'core/init.c').read_text()
         self.assertIn('if (display_addin_boot && !safe) display_addin_boot();', init)

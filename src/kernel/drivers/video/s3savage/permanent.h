@@ -29,8 +29,18 @@ static inline void *savage_permanent(size_t bytes)
     memset(p,0,(size_t)pages*PAGE_SIZE);
     return p;
 }
+/* fx-kmod K2 (KM10.5): SAVAGE.CKM's exit returns the run savage_permanent took once per
+ * load (a reload starts with a fresh .bss and would otherwise take a second run). */
+static inline void savage_permanent_free(void *p,size_t bytes)
+{
+    uint32_t pages=(uint32_t)((bytes+PAGE_SIZE-1)/PAGE_SIZE),phys=V2P(p);
+    if (!p) return;
+    for (uint32_t i=0;i<pages;i++) mm_free(phys+i*PAGE_SIZE,MM_KERNEL);
+}
 #else
 void *calloc(size_t,size_t);
+void free(void *);
 static inline void *savage_permanent(size_t bytes) { return calloc(1,bytes); }
+static inline void savage_permanent_free(void *p,size_t bytes) { (void)bytes; free(p); }
 #endif
 #endif

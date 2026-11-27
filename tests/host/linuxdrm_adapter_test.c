@@ -87,6 +87,11 @@ int ciuki_adapter_tests(struct linuxdrm_device *dev)
     CHECK(!linuxdrm_ciuki_register(&owner));
     struct linuxdrm_ciuki_owner other = owner;
     CHECK(linuxdrm_ciuki_register(&other) == -EBUSY);
+    /* fx-kmod K2 (docs/design/kernel-modules.md KM10.7 rule 2, KM10.7.1): the
+     * owner record is the display module's storage; the scanner counts it in
+     * the module's range only. */
+    uint32_t olo = (uint32_t)(uintptr_t)&owner, ohi = olo + (uint32_t)sizeof(owner);
+    CHECK(linuxdrm_references(olo, ohi) == 1 && !linuxdrm_references(ohi, ohi + 64));
     struct fb_device fb = { .width = 640, .height = 480, .generation = 7 };
     struct ciuki_drm_info info;
     struct ciuki_w32_render3d_args q = { .action = CIUKI_R3D_DRM, .kind = CIUKI_DRM_QUERY, .width = 640, .height = 480,
@@ -193,7 +198,17 @@ int ciuki_adapter_tests(struct linuxdrm_device *dev)
     CHECK(drm_dispatch(s, 10, &a, &info, sizeof(info), &fb, true) == -ENODEV && !s->drm);
     linuxdrm_get_stats(dev, &st0);
     CHECK(st0.files_open == 0);
+    /* fx-kmod K2: the display binding's end forgets a record left registered,
+     * so nothing points into the unloaded module and the module loaded again
+     * (at any address) registers. */
+    uint32_t elo = (uint32_t)(uintptr_t)&early, ehi = elo + (uint32_t)sizeof(early);
+    CHECK(linuxdrm_references(elo, ehi) == 1 && !linuxdrm_ciuki_maps_live());
+    linuxdrm_ciuki_unbind_clear();
+    CHECK(!linuxdrm_references(elo, ehi));
+    CHECK(!linuxdrm_ciuki_register(&early) && linuxdrm_references(elo, ehi) == 1);
     linuxdrm_ciuki_unregister(&early);
+    CHECK(!linuxdrm_references(elo, ehi));
+    puts("PASS fx-kmod K2 adapter: the owner record counted in the module range, forgotten at the binding end, registered again");
     free(s);
     printf("adapter: linuxdrm_ciuki_driver behind V/drm/drm.c: QUERY/OPEN/CONTROL_REF/control_out/refusals/poll/CLOSE/reap, "
            "PRESENT to the owner with its lease (ENOTTY without), owner before its module PASS\n");

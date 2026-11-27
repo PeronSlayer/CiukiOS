@@ -2750,33 +2750,22 @@ static void test_backend_marker(void)
     rkb_unreserve();
     CHECK(mk.ends == 1 && rkb_stop() == 0);
     rkb_forget();
-    /* 2. an earlier boot left the attempt unfinished: 3D off, nothing touched */
-    memset(&mk, 0, sizeof(mk));
-    mk.previous = 1;
-    rkb_reset_boot();
-    owner_board(0x4150, RK_BUS_AGP);
-    rkb_configure(&env);
-    CHECK(rkb_attach() == 0 && rkb_reserve() == -95 && !radeon_kms_layer_device() && m.me_words == 0 &&
-          radeon_kms_owner_state() == RADEON_KMS_IDLE);
-    rkb_stats(&bs);
-    CHECK(!bs.selected && rkb_attempt_retained() && !strcmp(bs.marker, "retained") &&
-          !strcmp(bs.reason, "attempt_retained") && mk.ends == 0);
-    CHECK(rkb_reserve() == -19 && mk.begins == 1);   /* off for the boot */
-    rkb_configure(&env);
-    CHECK(!rkb_selected());                          /* a new start of radeon2d in the same boot too */
-    CHECK(rkb_stop() == 0);
-    rkb_forget();
-    /* 3. the store fails: fail closed */
-    memset(&mk, 0, sizeof(mk));
-    mk.error = -5;
-    rkb_reset_boot();
-    owner_board(0x4150, RK_BUS_AGP);
-    rkb_configure(&env);
-    CHECK(rkb_attach() == 0 && rkb_reserve() == -95 && !radeon_kms_layer_device() && m.me_words == 0);
-    rkb_stats(&bs);
-    CHECK(rkb_attempt_retained() && !strcmp(bs.marker, "failed") && !strcmp(bs.reason, "marker_store"));
-    CHECK(rkb_stop() == 0);
-    rkb_forget();
+    /* 2/3. History and store errors never substitute for this boot's bring-up. */
+    for (unsigned failure = 0; failure < 2; failure++) {
+        memset(&mk, 0, sizeof(mk));
+        mk.previous = !failure;
+        mk.error = failure ? -5 : 0;
+        rkb_reset_boot();
+        owner_board(0x4150, RK_BUS_AGP);
+        rkb_configure(&env);
+        CHECK(!rkb_attach() && !rkb_reserve() && radeon_kms_layer_device());
+        rkb_stats(&bs);
+        CHECK(bs.selected && bs.loaded && !bs.lost && !rkb_attempt_retained());
+        CHECK(!strcmp(bs.marker, failure ? "failed" : "armed") && !strcmp(bs.reason, "loaded"));
+        rkb_unreserve();
+        CHECK(!rkb_stop());
+        rkb_forget();
+    }
     /* 4. the module lost during its first lifetime: the marker stays */
     memset(&mk, 0, sizeof(mk));
     rkb_reset_boot();
@@ -2814,8 +2803,8 @@ static void test_backend_marker(void)
     radeon_kms_owner_reset_for_test();
     CHECK(radeon_kms_bind(&platform) == 0);
     printf("attempt marker (D23, display_attempt_session through kms_owner.c): BEGIN before the first load per boot, "
-           "END after the clean unload (later loads unmarked); an earlier unfinished attempt or a store failure keeps "
-           "3D off for the boot without touching the device; a lost module keeps the marker; a bounded load refusal "
+           "END after the clean unload (later loads unmarked); earlier attempts and store failures are diagnostic; "
+           "functional bring-up admits; a lost module keeps the marker; a bounded load refusal "
            "ends it PASS\n");
 }
 
@@ -2899,10 +2888,10 @@ static void test_agp_durable(void)
         CHECK(!rkb_attach() && !rkb_reserve());
         radeon_kms_status(&st);
         CHECK(st.loaded && st.accel_working && !st.quarantined);
-        CHECK(st.gart == (variant < 2 ? RADEON_KMS_GART_AGP : RADEON_KMS_GART_PCI));
+        CHECK(st.gart == (variant == 2 ? RADEON_KMS_GART_PCI : RADEON_KMS_GART_AGP));
         CHECK(agp_mk.begins == (variant == 2 ? 0u : 1u));
-        CHECK(agp_mk.fallbacks == (variant == 3 || variant == 5 ? 1u : 0u));
-        CHECK(agp_mk.ends == (variant < 2 || variant == 3 ? 1u : 0u));
+        CHECK(agp_mk.fallbacks == 0);
+        CHECK(agp_mk.ends == (variant == 2 || variant == 4 ? 0u : 1u));
         rkb_unreserve();
         CHECK(!rkb_stop());
         for (unsigned i = 0; i < 8; i++)
@@ -2912,8 +2901,8 @@ static void test_agp_durable(void)
     }
     rkb_reset_boot();
     CHECK(!radeon_kms_bind(&platform));
-    printf("round 9: AGP auto/on/off, durable unfinished-attempt and store-failure PCI GART fallback, "
-           "persist-before-clear, firmware scratch restored on every stop PASS\n");
+    printf("round 9: AGP auto/on/off; history and store errors diagnostic, no persisted fallback; "
+           "firmware scratch restored on every stop PASS\n");
 }
 
 /* Round 6, directive item 3 (R4xx): the module's r420 units on the model.

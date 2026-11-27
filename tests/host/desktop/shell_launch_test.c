@@ -1765,6 +1765,7 @@ __attribute__((noinline)) static void test_launch_timing(void)
 #include "dosmode_session_test.h"
 #include "dos_placement_test.h"
 #include "hang_close_test.h"
+#include "fx_endsession_test.h"   /* fx-endsession */
 static pthread_mutex_t wallpaper_test_lock=PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t wallpaper_test_changed=PTHREAD_COND_INITIALIZER;
 static int wallpaper_test_entered, wallpaper_test_release;
@@ -2703,6 +2704,8 @@ int main(int argc,char **argv)
     setvbuf(stdout,NULL,_IONBF,0);
     ciuki_intl_set_language("en");
     if (argc==2 && !strcmp(argv[1],"--power-capacity")) { test_power_capacity(); return 0; }
+    /* fx-endsession: the end-of-session state machine alone (G3, the T23 rounds and fx-endsession). */
+    if (argc==2 && !strcmp(argv[1],"--end-session")) { test_end_session(); test_t23_hang_close(); test_fx_endsession(); return 0; }
     if (argc==2 && !strcmp(argv[1],"--program-icons")) { test_program_sidecar_icons(); return 0; }
 #ifdef DESK_MAILBOX_TEST
     if (argc==3 && !strcmp(argv[1],"--mailbox-latency")) { test_mailbox_latency(argv[2]); return 0; }
@@ -2913,6 +2916,7 @@ int main(int argc,char **argv)
     test_dos_mode_session();
     test_dos_placement();
     test_t23_hang_close();
+    test_fx_endsession();   /* fx-endsession */
     test_end_task_modal_owner();
     test_close_run_focus();
     test_endtask_lifetime();   /* fx-endtask */

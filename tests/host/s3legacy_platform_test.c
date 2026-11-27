@@ -62,6 +62,9 @@ void *vmm_replace_mmio(void *window,uint32_t capacity,uint32_t phys,uint32_t byt
     CHECK(phys==(window==regs ? 0xe1000000u : 0xe03ff000u));
     return maps==fail_map ? 0 : window;
 }
+static unsigned window_releases; static uint32_t window_released_bytes;
+void vmm_release_mmio(void *p,uint32_t bytes)
+{ CHECK(p && ((p==regs && bytes==65536) || (p==cursor && bytes==4096))); window_releases++; window_released_bytes+=bytes; }
 void vmm_revoke_mmio(void *p,uint32_t bytes)
 { CHECK(s.cpu_safe && s.cursor_hidden && !s.active && ((p==regs && bytes==65536) || (p==cursor && bytes==4096))); revokes++; }
 static void setup(void)
@@ -104,6 +107,17 @@ int main(void)
     CHECK(s3_access_begin(&s)==-ENODEV && !claims);
     setup(); s.fb.size=4*1024*1024; CHECK(!s3_access_begin(&s) && claims==2 && !s.cursor);
     CHECK(!s3_access_end(&s) && releases==2);
+    /* fx-kmod K2: S3.CKM's exit (s3_module_release) gives the Trio64's two windows back only after
+     * the access ended, once; the next access reserves them again. */
+    setup(); window_releases=0; window_released_bytes=0;
+    CHECK(!s3_access_begin(&s) && s.reg_window && s.cursor_window);
+    s3_module_release(&s); CHECK(!window_releases);                     /* live: kept */
+    CHECK(!s3_access_end(&s) && s.reg_claim<0 && s.port_claim<0 && s.cursor_claim<0 && !s.registers && !s.cursor);
+    CHECK(!window_releases);
+    s3_module_release(&s); CHECK(window_releases==2 && window_released_bytes==65536+4096 && !s.reg_window && !s.cursor_window);
+    s3_module_release(&s); CHECK(window_releases==2);
+    CHECK(!s3_access_begin(&s) && s.reg_window && s.cursor_window);    /* reload */
+    CHECK(!s3_access_end(&s)); s3_module_release(&s); CHECK(window_releases==4);
     puts("PASS f2-118 production resource glue: extents, claims, ports, mappings, failure cleanup, unsafe retention");
     return 0;
 }

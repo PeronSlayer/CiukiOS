@@ -1,6 +1,7 @@
 /* Literal Part C goldens plus the production registry/presenter fake adapter.
  * SPDX-License-Identifier: GPL-2.0-only */
 #define DISPLAY_DRIVER_NO_MAIN
+#define DISPLAY_DRIVER_FAKE_LOADER 1   /* fx-kmod K2: the adapter is a manifest stub reached through the fake loader */
 #include "display_driver_test.c"
 #undef main
 #include <assert.h>
@@ -387,8 +388,33 @@ static void edge_sampling(unsigned bpp)
     free(input); free(output);
     printf("DOS edge sampling %u bpp: Fit/100/125, original phase, clipped and unclipped scalar oracle PASS\n",bpp);
 }
+static void borrowed_scanout(void)
+{
+    setup();
+    struct fb_device old=device, view=device;
+    uint8_t alternate[sizeof(pixels)];
+    view.mapped=alternate; view.phys+=0x100000;
+    CHECK(fbdev_accel_scanout(42,&view)==-EBUSY);
+    drawing=PRESENT_BUSY; accel_initializing=true;
+    CHECK(fbdev_accel_scanout(43,&view)==-EBUSY);
+    view.width++;
+    CHECK(fbdev_accel_scanout(42,&view)==-EINVAL);
+    view.width=old.width;
+    changing=true; /* a request waiting behind the initialization's mode pin */
+    CHECK(!fbdev_accel_scanout(42,&view));
+    CHECK(device.mapped==alternate && device.phys==view.phys &&
+          device.handle==old.handle && device.generation==old.generation);
+    CHECK(fbdev_accel_scanout(42,&view)==-EINVAL);
+    drawing=0; changing=true; accel_initializing=false;
+    CHECK(!fbdev_accel_scanout(42,NULL));
+    CHECK(device.mapped==old.mapped && device.phys==old.phys && device.pitch==old.pitch && device.size==old.size &&
+          device.width==old.width && device.height==old.height && device.bpp==old.bpp &&
+          device.handle==old.handle && device.generation==old.generation && !accel_borrowed);
+    changing=false;
+}
 int main(void)
 {
+    borrowed_scanout();
     edge_sampling(16); edge_sampling(24); edge_sampling(32);
     goldens(16); goldens(24); goldens(32); batch_tests();
     printf("display commands: %u literal pixel checks, %u failures\n",vectors,failures);

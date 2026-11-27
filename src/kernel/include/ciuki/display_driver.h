@@ -99,6 +99,32 @@ struct display_driver_evidence {
     uint32_t stop_resets, recoveries;
     int stop_reset_error;
 };
+/* fx-kmod K2 (docs/design/kernel-modules.md KM10.7 rule 1, KM10.7.1
+ * "Convert"): a driver's background 3D qualification as the self-test reads
+ * it. Every string is a bounded copy made by the provider inside the call
+ * (display_report_text: the last kept character of a longer string is `~`),
+ * so the reader never keeps a pointer into a module. present: the bound
+ * adapter has a hardware 3D backend that can be qualified. */
+#define DISPLAY_3D_REPORT_PHASES 16u
+struct display_3d_report {
+    bool present, scheduled, active, finished, qualified, fullsize, perspective, depth24, color565, lost;
+    int error;
+    char result[16], reason[32], marker[16];
+    uint64_t elapsed_us, packets, triangles, copies;
+    uint32_t heap_bytes, texture_bytes, required, free_vram, largest_vram, failed_phase;
+    uint32_t expected, actual;  /* the failed phase's register/value or pixel */
+    unsigned phase_count;
+    struct { char name[24]; uint32_t us; int error; } phases[DISPLAY_3D_REPORT_PHASES];
+};
+/* The bounded copy of rule 1: dst[cap] always ends in NUL; NULL reads "". */
+static inline void display_report_text(char *dst, size_t cap, const char *src)
+{
+    size_t i = 0;
+    if (!cap) return;
+    for (; src && src[i] && i + 1 < cap; i++) dst[i] = src[i];
+    if (src && src[i] && i) dst[i - 1] = '~';
+    dst[i] = 0;
+}
 /* fx-kmod KM3/KM4: the display class schema of a loadable module. The
  * provider's `ops` is a `struct display_driver` in the module's read-only run
  * (tables of code pointers stay const; KM9 step 11 walks every pointer
@@ -214,6 +240,14 @@ struct CKM_SCHEMA(CKM_DISPLAY) display_driver {
      * function 0 is master (a Voodoo5's slave VSA-100), so that selection
      * counts one display, not two? Grants nothing: probe still decides. */
     bool (*companion)(const struct pci_func *master, const struct pci_func *f);
+    /* fx-kmod K2 (KM10.7.1 "Convert"; last member: the schema root's layout
+     * version changes with it), optional, outside presenter, cached state
+     * only, no wait and no file I/O: the driver's background 3D
+     * qualification, written as copies into *out (zeroed by the caller).
+     * An unlocked reader (the self-test) calls it between
+     * display_driver_enter and display_driver_leave; NULL means the adapter
+     * has no qualified-3D owner to report. */
+    void (*qualification_report)(struct display_3d_report *out);
 };
 #define DISPLAY_CHECK_CURSOR (1u << 4)
 /* Selection is read-only, before any activation. Ambiguous PCI ownership
@@ -221,8 +255,8 @@ struct CKM_SCHEMA(CKM_DISPLAY) display_driver {
 CKM_EXPORT const struct display_driver *display_driver_select(const struct fb_device *,
     const struct display_driver *const *, unsigned, const struct pci_func **);
 const struct display_driver *display_driver_bind(const struct fb_device *);
-const struct display_driver *display_driver_bound(void);
-const struct pci_func *display_driver_owner(void);
+CKM_EXPORT const struct display_driver *display_driver_bound(void);
+CKM_EXPORT const struct pci_func *display_driver_owner(void);
 const struct display_mode_provider *display_driver_modes(const struct fb_device *);
 /* The driver that sets this adapter's modes: a family driver's id when its
  * native mode provider is admitted, DISPLAY_DRIVER_GENERIC_ID for every
@@ -255,9 +289,16 @@ bool display_driver_summary(bool *, bool *, const char **);
  * and commits the old bytes before truncating the legacy file. Errors never
  * authorize hardware. clear/diagnostic require a successful fresh BEGIN;
  * adapters must never clear or annotate a retained diagnostic attempt. */
-int display_attempt_marker(struct vfs *, const char *id, uint16_t vendor,
+CKM_EXPORT int display_attempt_marker(struct vfs *, const char *id, uint16_t vendor,
     uint16_t device, const char *legacy_leaf, bool clear, bool *previous,
     const char *diagnostic);
+/* fx-kmod K2 (KM8, KM11): the display marker worker holds the keyed marker
+ * of a stub open across the module's load. on: the next BEGIN of exactly
+ * this key, while the marker is still the one this boot began, is the
+ * loaded driver's own fresh BEGIN (previous=false, nothing written); one
+ * BEGIN only. off: the worker's attempt ended, the offer with it. Worker
+ * context, like display_attempt_marker. */
+void display_attempt_adopt(const char *id, uint16_t vendor, uint16_t device, bool on);
 /* Registry status before every activation attempt (DM8), worker context only.
  * The attempt files of a bound driver are its keyed marker plus its declared
  * attempt_files. A user retry request (DISPLAY_RETRY_LEAF, exactly

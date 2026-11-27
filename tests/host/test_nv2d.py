@@ -76,6 +76,18 @@ class NativeTests(unittest.TestCase):
                 str(ROOT / "src/kernel/drivers/video/swdib.c"), str(ROOT/'tests/host/display_driver_stubs.c'), "-o", str(binary)], check=True)
             subprocess.run([str(binary)], check=True)
 
+    def test_ddx_adapter(self):
+        folder=ROOT/'build/host'; folder.mkdir(parents=True,exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix='nv2d-ddx-adapter-',dir=folder) as tmp:
+            binary=Path(tmp)/'test'
+            subprocess.run(['clang','-std=c17','-O1','-g','-Wall','-Wextra','-Werror',
+                '-fsanitize=address,undefined','-fno-sanitize-recover=all',
+                '-I',ROOT/'src/kernel/include',ROOT/'tests/host/nv2d_ddx_adapter_test.c',
+                ROOT/'src/kernel/drivers/video/registry.c',DRIVER/'engine.c',DRIVER/'hardware.c',
+                DRIVER/'dma_hw.c',ROOT/'src/kernel/drivers/video/swdib.c',ROOT/'src/kernel/lib/fmt.c',
+                ROOT/'tests/host/display_driver_stubs.c','-o',binary],check=True)
+            subprocess.run([binary],check=True)
+
     def test_software_3d(self):
         folder = ROOT / "build/host"
         folder.mkdir(parents=True, exist_ok=True)
@@ -127,8 +139,8 @@ class NativeTests(unittest.TestCase):
         ("the bind without the session marker's BEGIN",
          "    int e = marker(false, &previous);", "    int e = 0;"),
         ("a lost bind's marker ended (the next boot would not count it)",
-         "    if (!nv.lost && marker(true, NULL)) nv.retained = true;",
-         "    if (marker(true, NULL)) nv.retained = true;"),
+         "    if (!nv.lost) {\n        int c = marker(true, NULL);",
+         "    if (true) {\n        int c = marker(true, NULL);"),
         ("a failed bind retried in its mode", "        nv.failed = generation;\n", ""),
         ("no 2D take-back after a failed bind", "        if (!nv.lost) (void)nv2d_mesa_restart();",
          "        if (0) (void)nv2d_mesa_restart();"),
@@ -154,6 +166,12 @@ class NativeTests(unittest.TestCase):
             done = subprocess.run([str(binary)], capture_output=True, text=True, env=env, timeout=300)
             self.assertEqual(done.returncode, 0, done.stdout[-2000:] + done.stderr[-2000:])
             self.assertIn("nv2d nouveau61 platform: all checks PASS", done.stdout)
+            for case in ('normal', 'fault', '555'):
+                done = subprocess.run([str(binary)], capture_output=True, text=True,
+                    env=dict(env, NV61_DDX_OWNER='1', NV61_DDX_FAULT='1' if case=='fault' else '',
+                             NV61_DDX_555='1' if case=='555' else ''), timeout=90)
+                self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+                self.assertIn('nv2d production DDX:', done.stdout)
             text = (DRIVER / "nouveau61_platform.c").read_text()
             for n, (what, old, new) in enumerate(self.NV61_MUTANTS):
                 with self.subTest(mutant=what):

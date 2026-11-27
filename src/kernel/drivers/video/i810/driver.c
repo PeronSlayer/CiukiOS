@@ -85,6 +85,19 @@ static struct i810_engine *engine_bind(void)
     }
     return engine;
 }
+/* fx-kmod K2 (docs/design/kernel-modules.md KM3, KM10.5): INTEL.CKM's exit gives back the 3D
+ * owner's state (i8103d_module_release) and the engine record engine_bind took for this load (kept
+ * while the driver is bound; a reload starts with a fresh .bss and would take another). The settled
+ * stop released every access and the private DMA run (free_owned); a record that still holds either
+ * is kept. */
+extern void i8103d_module_release(void) __attribute__((weak));
+void i810_module_release(void)
+{
+    if (i8103d_module_release) i8103d_module_release();
+    if (!engine || engine->native.access_count || engine->native.touched || engine->dma_phys) return;
+    kpages_free(engine,sizeof(*engine));
+    engine=0;
+}
 static uint8_t idx(struct video_native *s, uint8_t reg)
 { return s->io.indexed_read(s->io.ctx,0x3d4,reg); }
 static bool owned_live(struct i810_engine *e)
@@ -447,7 +460,7 @@ static const struct accel_ops *start(const struct fb_device *fb, struct vfs *vfs
         fb!=fbdev_get() || display_driver_select(fb,table,1,&proved)!=&i810_driver || p!=proved || !(p->command&4)) return 0;
     s->fb=*fb; s->cpu_safe=true; s->reason="transport_refused"; s->pending_record=true;
     uint32_t base=p->bar[1]&~15u;
-    if ((base&0x7ffff) || !video_disjoint(base,0x80000,fb->phys,g_boot.display.vram_bytes)) return 0;
+    if ((base&0x7ffff) || !video_disjoint(base,0x80000,fb->phys,bootinfo_get()->display.vram_bytes)) return 0;
     void *mmio=video_map(s,RES_MMIO,base,0x80000);
     if (!mmio || !video_claim_vga_ports(s)) goto fail;
     video_hardware_io(s,mmio);

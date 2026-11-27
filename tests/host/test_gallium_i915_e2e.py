@@ -62,7 +62,7 @@ def main():
     # Round 5: and the production gen3 platform (intel2d/i915_platform.c)
     # the shim's GALLIUM_I915_KERNEL_PLATFORM scenes bind the module through.
     for src in (ROOT / 'tests/host/gallium_i915_port_kernel.c', ROOT / 'src/kernel/drivers/video/intel2d/engine.c',
-                ROOT / 'src/kernel/drivers/video/intel2d/i915_platform.c', ROOT / 'tests/host/display_driver_stubs.c'):
+                ROOT / 'src/kernel/drivers/video/intel2d/i915_platform.c', ROOT / 'tests/host/i915_admission_stubs.c', ROOT / 'tests/host/display_driver_stubs.c'):
         o = pout / (src.stem + '.e2e.o')
         subprocess.run(['clang', *common, '-std=gnu11', '-Wall', '-Wextra', '-Werror', '-Wno-unused-parameter',
                         '-Wno-unused-function', '-D__user=', '-I', str(ROOT), '-I', str(ROOT / 'src/kernel/include'),

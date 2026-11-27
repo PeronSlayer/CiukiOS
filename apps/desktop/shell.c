@@ -8725,8 +8725,15 @@ int desk_shell_key(struct desktop *d, int code, int value)
                 memcpy(d->sh.icon_typeahead+d->sh.icon_typeahead_length,text,bytes);d->sh.icon_typeahead_length+=bytes;
                 d->sh.icon_typeahead[d->sh.icon_typeahead_length]=0; d->sh.icon_typeahead_ns=d->now_ns;
                 size_t need=ciuki_match_repeated(d->sh.icon_typeahead,d->sh.icon_typeahead_length);
-                for (int off=1;off<=d->sh.icon_count;off++) {
-                    int k=(s+off+d->sh.icon_count)%d->sh.icon_count;
+                /* fx-uninst32: a run of different letters goes on from the focused icon, which stays while it
+                 * still matches (Wine comctl32/listview.c LISTVIEW_ProcessLetterKeys: "with some accumulated
+                 * search data available start with current focus"); every letter of a prefix two icons share
+                 * used to hop to the other one. One letter, new or repeated, starts after the focused icon;
+                 * without a focused icon the search starts at the first one. */
+                int run=need>bytes;
+                int from=s<0 ? 0 : s+(run ? 0 : 1);
+                for (int off=0;off<d->sh.icon_count;off++) {
+                    int k=(from+off)%d->sh.icon_count;
                     if(d->sh.icons[k].hidden) continue;
                     char shown[FM_NAME];
                     if (ciuki_match_prefix(icon_shown(&d->sh.icons[k],shown,sizeof(shown)),d->sh.icon_typeahead,need)) { select_only(d,k); break; }

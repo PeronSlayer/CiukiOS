@@ -285,3 +285,78 @@ worktree's build table: its NVIDIA.CKM recipe and new retained-pointer rows
 must be reconciled by the lead after merging the shared-server/DRM changes.
 The production nv2d owner and SDK primary-file DRI2 path are still the
 remaining integration items listed above; model admission does not wire them.
+
+## Round 4 production integration
+
+This section supersedes the production/K2 integration holds above.
+`NOUVEAU61_LINK=True` selects the complete DDX recipe and the staged Linux
+6.1.100 object in NVIDIA.CKM. The NV04–NV2x v3.3 port stays in that same
+family module; neither port contributes another Linux DRM layer or X server.
+The canonical module linker checks their combined symbols, imports, layouts,
+relocations and module-band limits before packaging. Original donor files
+and their hashes are unchanged.
+
+The existing nv2d resource owner still validates the PCI function, register
+window, framebuffer and reserved VRAM tail. After its idle/DM9 setup,
+`nv2d_nv61_start` runs inside `fbdev_accel_probe`, lends the engines once,
+binds `nv61_bind_display` (KMS PROVIDER), and calls the DDX's own Probe,
+PreInit and ScreenInit through `nouveau_ddx_start`. The full GPU model calls
+that same startup helper. DDX DRM files borrow that same device. fbdev receives
+the pinned front BO's actual BAR1 address, CPU view and driver-selected pitch;
+it keeps the original framebuffer claim as the mode-generation pin and
+retains its original mapping. The independently claimed nouveau heap owns
+the new BO's physical extent. No alias or GEM object is released while fbdev
+uses it. Large X-server allocations use NORMAL pages instead of the small
+kernel heap, with exact-size release.
+
+One presenter/drawing claim covers the native idle/DM9 setup, DDX start,
+front publication and clean-failure restart. A mode request waiting for the
+presenter cannot commit while `accel_initializing` pins this generation;
+its pending `changing` flag does not invalidate the borrowed view.
+The DDX colour depth follows the framebuffer's channel sizes (RGB555 is
+depth 15 with 16-bit storage). Upstream `nv_driver.c:NVPreInit` explicitly
+refuses depth 15; that real refusal unwinds and selects the native 2D
+adapter, without 3D admission. Its returned front depth is checked before
+publication. The existing Gallium transport's 16-bit colour format is
+RGB565; RGB555 GL leases are unsupported, so RGB565 pixels are never copied
+into a differently packed scanout. The GPU model exercises the real depth-15
+PreInit refusal and subsequent successful 24/32 startup.
+
+The family returns DDX solid/copy/sync operations to the normal presenter.
+Its cached CPU-access guard is cleared before entering a DDX request and
+restored after the fence; console readers cannot race an in-flight writer.
+Software drawing uses the same pinned front buffer after the DDX fence wait.
+Gallium PRESENT also synchronizes that front before copying client pixels.
+Unsupported primitives retain ordinary software dispatch. A real clean
+startup failure permits the old 2D adapter to restart; a channel/fence or
+teardown fault retains the DDX, mappings, claims and device with a rejecting
+guard. No failure grants CPU access or a second owner.
+
+For a mode change, DOS handoff or module unload, the existing owner stop
+closes render clients, synchronizes the DDX, copies the desktop back to the
+retained firmware view, withdraws the borrowed front, destroys the DDX and
+unbinds nouveau. `dispnv04/disp.c:nv04_display_destroy` restores the saved
+encoder/CRTC state. The ordinary firmware mode-provider transaction then
+sets DOS/Win32 modes; the next desktop activation creates fresh DRM/DDX
+objects and sets its KMS mode again. The DDX is the desktop KMS owner; this
+change does not invent an additional DOS mode-provider implementation.
+Upstream `NVLeaveVT` alone only drops master, so it is insufficient to
+withdraw this owner's backing.
+
+Research checked the [X.Org lifecycle](https://www.x.org/releases/X11R7.6/doc/xorg-server/DESIGN.txt),
+[DRM primary/master/render-node rules](https://dri.freedesktop.org/docs/drm/gpu/drm-uapi.html),
+[DRM authentication](https://raw.githubusercontent.com/torvalds/linux/v6.1/drivers/gpu/drm/drm_auth.c)
+and [GEM handle/name lifetime](https://raw.githubusercontent.com/torvalds/linux/v6.1/drivers/gpu/drm/drm_gem.c).
+The pinned [DDX 1.0.1 release](https://xorg.freedesktop.org/archive/individual/driver/xf86-video-nouveau-1.0.1.tar.bz2)
+`nv_driver.c`, `nv_accel_common.c`, and the pinned [Linux v6.1.100 display source](https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/tree/drivers/gpu/drm/nouveau/dispnv04/disp.c?h=v6.1.100)
+were compared locally; direct online source fetches unavailable through the
+research tool are not claimed as successful online reads. Resource Kit
+`wrkc24_3.htm` (read-only extracted media, Display Driver Overview) confirms
+common software drawing/fallback outside the minidriver; it supplies no
+NVIDIA programming contract.
+
+Host evidence and exact lead reruns are in `build/codex/ddxnouveau-report.md`.
+LP64 GPU models supplement the kernel i686 compile/link gates; they do not
+replace the i386 H1 adapter or hardware evidence. The existing primary-file
+authenticated DRI2 model remains separate from the SDK's render-file
+personality; this round makes no new userspace ABI.

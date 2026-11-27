@@ -115,9 +115,9 @@ static void port_write(uint16_t port, unsigned width, uint32_t value)
 { if (width == 32) outl(port, value); else outb(port, (uint8_t)value); }
 static uint64_t clock_us(void)
 {
-    if (!g_cpu_tsc || !g_tsc_per_ms) return g_ticks * 1000;
+    if (!cpu_tsc_available() || !ktime_tsc_per_ms()) return ktime_ticks() * 1000;
     uint64_t c = ktime_cycles();
-    return c / g_tsc_per_ms * 1000 + c % g_tsc_per_ms * 1000 / g_tsc_per_ms;
+    return c / ktime_tsc_per_ms() * 1000 + c % ktime_tsc_per_ms() * 1000 / ktime_tsc_per_ms();
 }
 static void wait_us(unsigned us) { (void)hw_delay_us(us, HW_DELAY_STEP_US, 0); }
 #define VIDEO_BIOS ((const volatile uint8_t *)P2V(0xC0000u))
@@ -127,9 +127,9 @@ static void wait_us(unsigned us) { (void)hw_delay_us(us, HW_DELAY_STEP_US, 0); }
 static bool extent(uint32_t base, uint32_t bytes)
 {
     uint64_t end = (uint64_t)base + bytes;
-    if (base < 0x100000u || !bytes || end > UINT32_MAX || (base < g_boot.kernel_end && end > g_boot.kernel_start)) return false;
-    for (unsigned n = 0; n < g_boot.e820_count; n++) {
-        const struct ciuki_e820 *e = &g_boot.e820[n];
+    if (base < 0x100000u || !bytes || end > UINT32_MAX || (base < bootinfo_get()->kernel_end && end > bootinfo_get()->kernel_start)) return false;
+    for (unsigned n = 0; n < bootinfo_get()->e820_count; n++) {
+        const struct ciuki_e820 *e = &bootinfo_get()->e820[n];
         if (e->type == CBI_E820_RAM && base < e->base + e->length && end > e->base) return false;
     }
     return true;
@@ -463,7 +463,7 @@ static bool probe(const struct pci_func *p)
 }
 static bool adopt(const struct pci_func *p, const struct fb_device *f)
 {
-    uint32_t v = g_boot.display.vram_bytes;
+    uint32_t v = bootinfo_get()->display.vram_bytes;
     if (!probe(p) || (f && (p->bar[1] & ~15u) != f->phys) || !v || v > 0x4000000u || (v & (PAGE_SIZE - 1))) return false;
     /* The subsystem ids select the board's maximum pixel clock in upstream
      * tdfx_device_match (Voodoo3 2000 300 MHz, 3000 350 MHz). */
@@ -489,7 +489,7 @@ static const struct pci_func *qualified(const struct fb_device *f)
     const struct display_driver *table[] = {&tdfx_driver};
     const struct pci_func *p = 0;
     if (display_driver_select(f, table, 1, &p) != &tdfx_driver || !probe(p)) return 0;
-    if (!tdfx_ddx_describe(p->device, f, g_boot.display.vram_bytes, &l, &m)) { engine.reason = "unsupported_format"; return 0; }
+    if (!tdfx_ddx_describe(p->device, f, bootinfo_get()->display.vram_bytes, &l, &m)) { engine.reason = "unsupported_format"; return 0; }
     return p;
 }
 static bool eligible(const struct fb_device *f) { return qualified(f) != 0; }
@@ -627,7 +627,7 @@ static int activation_probe(void *arg)
         if (!e) for (unsigned y = 0; y < 16; y++)
             if (memcmp(reference + y * pitch, f->mapped + y * f->pitch, pitch)) { video_pixel_mismatch(); break; }
     }
-    if (!e && (op_capabilities(0) & 2)) e = tdfx_cursor_check(&engine.ops, g_ticks + 100, 0, 0);
+    if (!e && (op_capabilities(0) & 2)) e = tdfx_cursor_check(&engine.ops, ktime_ticks() + 100, 0, 0);
     int quiet = op_sync(0);
     if (!quiet && engine.cpu_safe) {
         for (unsigned y = 0; y < 16; y++) memcpy(f->mapped + y * f->pitch, saved + y * pitch, pitch);
@@ -828,7 +828,7 @@ int tdfx_cursor_check(const struct accel_ops *ops, uint64_t deadline, bool (*can
     c.mask[0] = 0x80000000u; c.image[0] = 0x80000000u;
     int err = 0;
     for (unsigned step = 0; step < 4 && !err; step++) {
-        if (g_ticks >= deadline || (cancel && cancel(ctx))) { err = g_ticks >= deadline ? -ETIMEDOUT : -EINTR; break; }
+        if (ktime_ticks() >= deadline || (cancel && cancel(ctx))) { err = ktime_ticks() >= deadline ? -ETIMEDOUT : -EINTR; break; }
         if (!step) err = ops->cursor_show(ops->ctx, false);
         else if (step == 1) err = ops->cursor_set(ops->ctx, &c);
         else if (step == 2) err = ops->cursor_move(ops->ctx, 0, 0);
@@ -881,7 +881,7 @@ static bool supported(const struct fb_device *f, uint16_t mode)
     const struct pci_func *p = single_adapter();
     struct xddx_layout l;
     struct xddx_mode want;
-    uint32_t v = g_boot.display.vram_bytes;
+    uint32_t v = bootinfo_get()->display.vram_bytes;
     return strikes < NATIVE_STRIKES && !engine.quarantined && !blocked && dos_video_native_legacy(mode) && m && p &&
         f && f->present && (p->bar[1] & ~15u) == f->phys && f->size >= DOS_VBE_LEGACY_BYTES && v && v <= 0x4000000u &&
         !(v & (PAGE_SIZE - 1)) && tdfx_ddx_app_mode(p->device, m->width, m->height, m->bpp, m->pitch, v, &l, &want);
@@ -1017,6 +1017,29 @@ static const struct display_mode_provider modes = {
     .set_mode = provider_set_mode
 };
 
+/* fx-kmod K2 (KM3, KM10.5, section 11): TDFX.CKM's exit returns the kernel MMIO windows this load
+ * reserved once and kept across stops: the register, FIFO-top and VGA windows of window(), the DOS
+ * full-screen window (prepare) and the 3D owner's heap windows. The settled stop revoked the
+ * aliases and released the claims; an unsettled stop is QUARANTINED and never reaches exit. */
+extern void tdfx3d_module_release(void);
+/* KM10.4 step 4.3, KM10.5 step 9: the 3D qualification worker has left and is reaped before
+ * anything else (lane unbind's join; never under a guard, so no unload leaves a zombie task). */
+extern int tdfx3d_probe_join(void);
+void tdfx_module_exit(void)
+{
+    (void)tdfx3d_probe_join();
+    bool live = acquired || ddx.lease || ddx.screen || linear;
+    for (unsigned i = 0; i < NCLAIMS && !live; i++) live = mapped[i] || claims[i] >= 0;
+    if (!live) {
+        for (unsigned i = 0; i < NCLAIMS; i++) {
+            if (windows[i]) vmm_release_mmio(windows[i], window_bytes[i]);
+            windows[i] = 0;
+        }
+        if (linear_window) vmm_release_mmio(linear_window, DOS_VBE_LEGACY_BYTES);
+        linear_window = 0;
+    }
+    tdfx3d_module_release();
+}
 const struct display_driver tdfx_driver = {
     .render3d = &render_family,
     .id = "tdfx", .attempt_files = {"tdfx%04x.cfg", "accel-3d-tdfx-121a-%04x.cfg"},

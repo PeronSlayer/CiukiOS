@@ -981,7 +981,7 @@ static void tool_message(struct du_window *w, struct du_owned *o, struct desk_pa
         break;
     case DESK_FOCUS:
         if (!t) break;
-        if (!p->focused) { du_release(t); du_popups_close(t); }
+        if (!p->focused) du_popups_close(t);
         du_window_focus(t, p->focused != 0);
         break;
     case DESK_CLOSE_REQUEST:
@@ -1065,7 +1065,7 @@ static void owned_message(struct du_window *w, struct desk_packet *p)
     case DESK_FOCUS: {
         int entered = du_view_enter(u);
         if (!p->focused) {
-            du_release(u);
+            du_pointer_release(u);
             /* fx-owned-dialogs-2: its menus and lists end with its activation (WM_CANCELMODE). */
             if (u->popup && u->popup_in_dialog) du_menu_close(u);
             /* A pop-up (WinHelp context pop-up) closes when it is deactivated. */

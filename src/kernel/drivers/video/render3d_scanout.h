@@ -6,12 +6,20 @@
 #include <ciuki/kernel.h>
 #include <ciuki/fbdev.h>
 
+/* fx-kmod K2: the owners that include this are module code, and a module
+ * reads the boot record through the read-only accessor (KM4, kernel.h
+ * bootinfo_get). Hosted fixtures define g_boot and read it directly. */
 static inline uint32_t render3d_scanout_bytes(const struct fb_device *fb)
 {
-    if (!fb || g_boot.display.mode_count>CBI_DISPLAY_MAX) return UINT32_MAX;
+#if __STDC_HOSTED__
+    const struct ciuki_boot_info *boot=&g_boot;
+#else
+    const struct ciuki_boot_info *boot=bootinfo_get();
+#endif
+    if (!fb || !boot || boot->display.mode_count>CBI_DISPLAY_MAX) return UINT32_MAX;
     uint32_t bytes=fb->size;
-    for (unsigned i=0;i<g_boot.display.mode_count;i++) {
-        const struct ciuki_boot_display_mode *m=&g_boot.display.modes[i];
+    for (unsigned i=0;i<boot->display.mode_count;i++) {
+        const struct ciuki_boot_display_mode *m=&boot->display.modes[i];
         if (!m->linear) continue;
         if (!m->width || !m->height || !m->bpp ||
             (uint32_t)m->pitch < (uint32_t)m->width*((m->bpp+7u)/8u)) return UINT32_MAX;

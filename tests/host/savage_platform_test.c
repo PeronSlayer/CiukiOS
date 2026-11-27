@@ -43,6 +43,15 @@ void *vmm_reserve_mmio(uint32_t bytes)
 {
     assert(allocation_count<64);void *p=calloc(1,bytes);assert(p);allocations[allocation_count++]=p;return p;
 }
+/* fx-kmod K2 (KM10.5): a larger lease gives the smaller window back (platform_alias) and
+ * SAVAGE.CKM's exit (savage_platform_module_release) the last one. The windows stay in
+ * allocations[] (reset_platform frees them); the count is checked. */
+static unsigned window_releases;
+void vmm_release_mmio(void *w,uint32_t cap)
+{
+    bool known=false;for(unsigned i=0;i<allocation_count;i++)known|=allocations[i]==w;
+    assert(known && cap);window_releases++;
+}
 void *vmm_replace_mmio(void *w,uint32_t cap,uint32_t physical,uint32_t bytes)
 {
     assert(bytes<=cap);if(++map_calls==fail_map)return NULL;
@@ -222,6 +231,7 @@ static void lease8_cases(void);
 static void lease_gamma_cases(void); /* fx-d3dsav round 2 */
 static void all_released(void)
 {for(unsigned i=1;i<ledger_count;i++)assert(ledger[i].state==RS_RELEASED);}
+static void exit_release_cases(void);
 int main(void)
 {
     setvbuf(stdout,NULL,_IONBF,0);reset_platform();struct fb_device f=initial();
@@ -271,7 +281,28 @@ int main(void)
     savagecob_cases();
     lease8_cases();
     lease_gamma_cases();
+    exit_release_cases();
     reset_platform();for(unsigned i=0;i<allocation_count;i++)free(allocations[i]);return 0;
+}
+/* fx-kmod K2 (KM10.5, section 11 "Unload returns the MMIO windows"): before K2 a larger lease
+ * reserved a new window and kept the smaller one for the boot, so an unload returned only the
+ * last window and every reload repeated the loss. */
+static void exit_release_cases(void)
+{
+    reset_platform();window_releases=0;struct fb_device f=initial();
+    assert(!savage_display_prepare(&f,0x111) && !savage_display_begin(0x111));      /* 640x480x16 */
+    void *small=linear_window;unsigned small_capacity=linear_capacity;
+    assert(small && linear_mapping && store);
+    savage_platform_module_release();                                                /* in use: kept */
+    assert(linear_window==small && store && !window_releases);
+    assert(!savage_display_set_mode(0x105));                                         /* 800x600x32 grows */
+    assert(linear_capacity>small_capacity && linear_window!=small && window_releases==1);
+    assert(!savage_display_end());savage_display_complete(true);all_released();
+    assert(!ddx && !linear_mapping);
+    savage_platform_module_release();
+    assert(!linear_window && !linear_capacity && !store && window_releases==2);       /* the last window and the store */
+    savage_platform_module_release();assert(window_releases==2);                     /* nothing left to give back */
+    puts("Runtime Savage DDX: a growing lease returns the smaller window; the module exit returns the last one and the store PASS");
 }
 
 static void panel_lease(void)

@@ -2,8 +2,8 @@
  * family. Never binds hardware itself. SPDX-License-Identifier: MIT */
 #ifndef CIUKI_NOUVEAU_DRM_LINUX_H
 #define CIUKI_NOUVEAU_DRM_LINUX_H
-#include "xddx_drm.h"
-#include "xddx_port.h"
+#include "../../xddx/include/xddx_drm.h"
+#include "../../xddx/include/xddx_port.h"
 struct nv61;
 struct nouveau_ddx_drm {
     struct nv61 *device;

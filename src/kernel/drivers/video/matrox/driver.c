@@ -49,17 +49,17 @@ static void write8(void *ctx,unsigned reg,uint8_t value)
 static uint64_t now_us(void *ctx)
 {
     (void)ctx;
-    if (!g_cpu_tsc || !g_tsc_per_ms) return g_ticks*1000;
-    return read_tsc_serialized()/(g_tsc_per_ms/1000 ? g_tsc_per_ms/1000 : 1);
+    if (!cpu_tsc_available() || !ktime_tsc_per_ms()) return ktime_ticks()*1000;
+    return read_tsc_serialized()/(ktime_tsc_per_ms()/1000 ? ktime_tsc_per_ms()/1000 : 1);
 }
 static void drain(void *ctx) { (void)ctx; framebuffer_write_drain(); }
 static bool extent(uint32_t start,uint32_t bytes)
 {
     if (start<0x100000 || !bytes || bytes>UINT32_MAX-start) return false;
     uint64_t end=(uint64_t)start+bytes;
-    if (start<g_boot.kernel_end && end>g_boot.kernel_start) return false;
-    for (unsigned i=0;i<g_boot.e820_count;i++) {
-        const struct ciuki_e820 *e=&g_boot.e820[i];
+    if (start<bootinfo_get()->kernel_end && end>bootinfo_get()->kernel_start) return false;
+    for (unsigned i=0;i<bootinfo_get()->e820_count;i++) {
+        const struct ciuki_e820 *e=&bootinfo_get()->e820[i];
         if (e->type==CBI_E820_RAM && start<e->base+e->length && end>e->base) return false;
     }
     return true;
@@ -73,9 +73,9 @@ static const struct pci_func *qualified(const struct fb_device *fb)
         !p->bar[0] || !p->bar[1] || (p->bar[0]&7u) || (p->bar[1]&7u) ||
         (p->bar[0]&~15u)!=fb->phys || ((p->bar[1]&~15u)&(MATROX_MMIO_BYTES-1)) ||
         !extent(p->bar[1]&~15u,MATROX_MMIO_BYTES) ||
-        !g_boot.display.vram_bytes || fb->size>g_boot.display.vram_bytes ||
-        !extent(fb->phys,g_boot.display.vram_bytes) ||
-        overlap(fb->phys,g_boot.display.vram_bytes,p->bar[1]&~15u,MATROX_MMIO_BYTES)) return 0;
+        !bootinfo_get()->display.vram_bytes || fb->size>bootinfo_get()->display.vram_bytes ||
+        !extent(fb->phys,bootinfo_get()->display.vram_bytes) ||
+        overlap(fb->phys,bootinfo_get()->display.vram_bytes,p->bar[1]&~15u,MATROX_MMIO_BYTES)) return 0;
     /* Recheck the exact active LFB lease even though registry selection
      * already established it; activation must not accept a stale mode. */
     const struct resource *r=fb->handle>=0 ? registry_get((unsigned)fb->handle) : 0;
@@ -232,7 +232,7 @@ static int activate(void *ctx)
     const struct fb_device *fb=ctx;
     volatile uint8_t *cursor=engine.cursor;
     const struct pci_func *p=display_driver_owner();
-    uint32_t ram=g_boot.display.vram_bytes;
+    uint32_t ram=bootinfo_get()->display.vram_bytes;
     if(ram>16u*1024*1024)ram=16u*1024*1024;
     int e=matrox_ddx_start(&engine,fb,&activation_io,registers,cursor,engine.cursor_offset,p,ram);
     runtime_ops=engine.ops; runtime_ops.stop=runtime_stop; runtime_ops.sync=runtime_sync;
@@ -276,7 +276,7 @@ static const struct accel_ops *start_with_io(const struct fb_device *fb,struct v
     }
     /* Reserve a full page disjoint from the exact active fbdev lease; never
      * steal visible pixels or guess VRAM by probing. DAC base is 24 bits. */
-    uint32_t usable=g_boot.display.vram_bytes;
+    uint32_t usable=bootinfo_get()->display.vram_bytes;
     if (usable>16u*1024*1024) usable=16u*1024*1024;
     bool second_head=(p->device==0x0525 || p->device==0x2527) &&
         (activation_io.read32(activation_io.ctx,M_C2CTL)&1u);
@@ -356,7 +356,7 @@ static int cursor_test(const struct accel_ops *ops,uint64_t deadline,bool (*canc
     struct accel_cursor transparent={0};
     int e=0;
     for (unsigned i=0;i<4 && !e;i++) {
-        if (g_ticks>=deadline || (cancel && cancel(ctx))) { e=g_ticks>=deadline ? -ETIMEDOUT : -EINTR; break; }
+        if (ktime_ticks()>=deadline || (cancel && cancel(ctx))) { e=ktime_ticks()>=deadline ? -ETIMEDOUT : -EINTR; break; }
         if (!i) e=ops->cursor_show(ops->ctx,false);
         else if (i==1) e=ops->cursor_set(ops->ctx,&transparent);
         else if (i==2) e=ops->cursor_move(ops->ctx,0,0);
@@ -370,6 +370,25 @@ static const struct display_match matches[]={
     {0x102b,0x0520,3,255},{0x102b,0x0521,3,255},
     {0x102b,0x0525,3,255},{0x102b,0x2527,3,255}
 };
+/* fx-kmod K2 (KM3, KM10.5, section 11): MATROX.CKM's exit returns the kernel MMIO windows this
+ * load reserved once and kept across stops: the register and cursor windows of start(), the DDX
+ * glue's and the 3D owner's (their release functions). The settled stop already revoked the
+ * aliases and released the claims; an unsettled stop never reaches exit (QUARANTINED). */
+extern void matrox_ddx_module_release(void), matrox3d_module_release(void);
+/* KM10.4 step 4.3, KM10.5 step 9: the 3D qualification worker has left and is reaped before
+ * anything else (lane unbind's join; never under a guard, so no unload leaves a zombie task). */
+extern int matrox3d_probe_join(void);
+void matrox_module_exit(void)
+{
+    (void)matrox3d_probe_join();
+    if (!registers && !engine.cursor && reg_claim<0 && cursor_claim<0) {
+        if (register_window) vmm_release_mmio(register_window,MATROX_MMIO_BYTES);
+        if (cursor_window) vmm_release_mmio(cursor_window,PAGE_SIZE);
+        register_window=cursor_window=0;
+    }
+    matrox_ddx_module_release();
+    matrox3d_module_release();
+}
 const struct display_driver matrox_driver={
     .render3d=&render_family,.modes=&matrox_ddx_modes,.mode_adapter=matrox_probe,
     .id="matrox",.attempt_files={LEGACY_LEAF,MARKER_LEAF,"accel-3d-matrox-102b-%04x.cfg"},.attempt_3d_mask=1u<<2,.name="Matrox G200/G400/G450/G550",.matches=matches,

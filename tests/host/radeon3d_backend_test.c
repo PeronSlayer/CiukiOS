@@ -344,3 +344,7 @@ int main(int argc,char **argv)
     else { for(unsigned r=0;r<2;r++) for(unsigned f=0;f<11;f++) minimum3d(r,f);watchdog3d();fuzz3d();service3d();differential3d(false);differential3d(true);formats_blends3d(false);formats_blends3d(true); }
     return 0;
 }
+
+/* Isolated native-hook fixture: no module is being removed here. */
+bool display_driver_enter(struct display_binding_ref *ref) { *ref=(struct display_binding_ref){0}; return true; }
+void display_driver_leave(const struct display_binding_ref *ref) { (void)ref; }

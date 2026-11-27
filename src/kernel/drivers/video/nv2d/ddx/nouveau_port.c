@@ -109,3 +109,33 @@ int nouveau_ddx_fill(struct xddx *p, int x, int y, int w, int h, uint32_t pixel)
 int nouveau_ddx_copy(struct xddx *p, int sx, int sy, int dx, int dy, int w, int h)
 { return xddx_copy(p, sx, sy, dx, dy, w, h); }
 const char *nouveau_ddx_fault(const struct xddx *p) { return xddx_fault(p); }
+int nouveau_ddx_surface(struct xddx *p, struct nouveau_ddx_surface *out)
+{
+    if (!p || !out || p->state != XDDX_ACTIVE || !p->current || p->fault) return -5;
+    ScrnInfoPtr scrn = p->current->scrn;
+    NVPtr n = NVPTR(scrn);
+    if (!n || n->NoAccel || n->ShadowFB || n->wfb_enabled || !n->scanout ||
+        !n->scanout->map || n->Architecture >= NV_ARCH_50) return -95;
+    /* Pre-Tesla allocate_surface uses a linear pitch even with the DDX's
+     * tiled_scanout preference. The persistent libdrm map pins this BO. */
+    unsigned pitch = (unsigned)scrn->displayWidth * (unsigned)scrn->bitsPerPixel / 8;
+    if (!pitch || (uint64_t)pitch * scrn->virtualY > n->scanout->size) return -22;
+    int e = nouveau_ddx_sync(p);
+    if (e) return e;
+    *out = (struct nouveau_ddx_surface){.pixels = n->scanout->map, .offset = n->scanout->offset,
+        .bytes = n->scanout->size, .pitch = pitch, .width = scrn->virtualX,
+        .height = scrn->virtualY, .bpp = scrn->bitsPerPixel, .depth = scrn->depth};
+    return 0;
+}
+int nouveau_ddx_start(const struct xddx_pci *pci, const struct xddx_services *services,
+                      const struct xddx_layout *layout, const struct xddx_mode *mode,
+                      struct xddx **out, struct nouveau_ddx_surface *surface)
+{
+    if (!out || !surface) return -22;
+    *out=NULL;
+    static const struct xddx_option options[]={{"GLXVBlank","false"},{"PageFlip","false"},{"HWCursor","false"}};
+    int e=nouveau_ddx_open(pci,services,options,sizeof(options)/sizeof(*options),out);
+    if (!e) e=nouveau_ddx_enter(*out,layout,mode);
+    if (!e) e=nouveau_ddx_surface(*out,surface);
+    return e;
+}

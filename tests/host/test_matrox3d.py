@@ -72,6 +72,7 @@ class Matrox3DTests(unittest.TestCase):
         self.assertEqual(len(symbols), len(set(symbols)), result)
         print('PASS Matrox four i686 objects: frame <=4096, no FP/SIMD, unique external symbols')
 
+    @unittest.skipIf(os.environ.get("CIUKI_SKIP_H1") == "1", "i386 H1: lead reruns outside sandbox")
     def test_h1(self):
         # Reuse the exact H1 workload, production GL/GDI/provider/wire and
         # measurement hooks; replace only the family backend and fake silicon.

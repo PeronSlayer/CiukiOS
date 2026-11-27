@@ -132,6 +132,31 @@ bool drm_client_desktop(struct render3d_service *s) {
     const struct drm_client *c=s->drm; bool desktop=c && c->desktop;
     drm_unuse(s); return desktop;
 }
+/* fx-kmod K2 (docs/design/kernel-modules.md KM10.4 step 1, KM10.7.1 "DRM
+ * client"): the client a display module's unbind may not close: an
+ * application's (a game's lease, a windowed GL client). The desktop's own
+ * animation client is not one: it yields to anything (drm_yield_desktop) and
+ * the unbind closes it. true also while the lifetime exclusion is held (an
+ * OPEN, a CLOSE or a teardown at work: the query answers busy_3d and the
+ * request is retried). No side effect. */
+bool drm_client_foreign(struct render3d_service *s) {
+    if(!s) return false;
+    if(!drm_use(s)) return true;
+    const struct drm_client *c=s->drm; bool foreign=c && !c->desktop;
+    drm_unuse(s); return foreign;
+}
+/* fx-kmod KM10.7 rule 2: the client's driver table and private state are
+ * the module's (drm_open_excluded stores what the backend's drm names and
+ * what its open returned). Counts the two when they lie in [lo, hi). The
+ * caller keeps the client from being freed under the read (the service
+ * reservation, or interrupts off: the client is unpublished before its
+ * free, drm_close_excluded). */
+unsigned drm_client_references(const struct render3d_service *s,uint32_t lo,uint32_t hi) {
+    const struct drm_client *c=s ? s->drm : 0;
+    if(!c) return 0;
+    uint32_t d=(uint32_t)(uintptr_t)c->driver,p=(uint32_t)(uintptr_t)c->private;   /* kernel addresses: 32 bit */
+    return (unsigned)(d && d>=lo && d<hi)+(unsigned)(p && p>=lo && p<hi);
+}
 /* fx-anim3d: another process opens the device (a game's lease, a windowed GL
  * client) or a hardware render3d context starts: the desktop's animation
  * client is closed first, as an X server's own 3D use never keeps a DRI

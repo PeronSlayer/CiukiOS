@@ -1971,3 +1971,22 @@ with a real client (libdrm 2.4.110 `has_userptr`).
    for gen2/gen3: i9xx planes, pipes, CRT/LVDS/DVO/TV encoders, the VBT, GMBUS,
    watermarks, DOS/VGA restore) is a multi-round port; ordering and the
    owner hand-over of the display (fbdev and DOS sessions) need a plan review.
+
+## fx-gpugates: functional admission supersedes evidence holds
+
+The owner's driver rule 1 and fx-gpugates supersede historical requirements in
+this record to wait for a board, tester, qualified profile or pixel-reference
+result. Implemented paths attempt bring-up on the running machine. Successful
+command completion and safe ownership/restoration authorize use; bounded hangs,
+bus faults and memory-containment failures quarantine the affected path for this
+boot and keep unproved writers' resources retained. Attempts and fallback causes
+are recorded. Comparisons and field reports remain diagnostics.
+
+This amendment does not complete an absent port or invent a hardware capability.
+Upstream chip tables describe programming differences, not tested-board lists;
+explicit user settings and live resource/protocol checks still apply. See the
+[source/decision record](../validation/fx-gpugates.md) and the family ledger in
+`config/hardware-support.json` (implementation tiers are independent of report
+status).
+
+An ordinary desktop frame now queues an idle i915 bring-up worker; the first OPEN can run the same probe if it arrives first. QUERY is read-only and reports pending admission. Generation pins protect the module hand-over and take-back. A functional refusal is cached for that generation; an unproved stop loses the path for the boot. GEM submission/wait/readback failures and guard corruption still fail; colour values are logged diagnostics. Both Intel families retain the upstream device tables, with no board confirmation requirement.
