@@ -3889,6 +3889,41 @@ _Static_assert(sizeof(struct ciuki_proc_session_record) == 96, "proc session rec
 _Static_assert(__builtin_offsetof(struct ciuki_proc_session_record, session_id) == 80, "proc session record session");
 _Static_assert(__builtin_offsetof(struct ciuki_proc_record, cpu_ticks) == 32, "proc record ticks");
 _Static_assert(__builtin_offsetof(struct ciuki_proc_record, name) == 48, "proc record name");
+/* fx-b2acc: call 70 with edx = CIUKI_PROC_LIST_CREATORS answers records of
+ * this third layout: the session record's 96 bytes (version 3, size 112),
+ * then the processes that created this one as they were when it was created,
+ * nearest first: creators[0] started it, creators[1] started creators[0],
+ * and so on; 0 ends the list and the supervisor is 1. Unlike ppid, which
+ * names the supervisor once the creator has ended, they never change:
+ * Windows decides what a process inherits from the one that started it when
+ * it is created (SetForegroundWindow: "The calling process was started by
+ * the foreground process"), and a setup program that starts its own copy and
+ * ends is the usual case. A PID is used once in a boot, so an ended creator
+ * is never mistaken for a later process. CIUKI_PROC_LIST_SESSIONS may be set
+ * with it and changes nothing; a kernel before fx-b2acc answers EINVAL. */
+#define CIUKI_PROC_LIST_CREATORS 2u
+#define CIUKI_PROC_CREATOR_VERSION 3u
+#define CIUKI_PROC_CREATORS 4u
+struct ciuki_proc_creator_record {
+    uint32_t version;
+    uint32_t size;
+    uint32_t pid;
+    uint32_t ppid;
+    uint32_t pgid;
+    uint32_t state;
+    uint32_t threads;
+    uint32_t resident_pages;
+    uint64_t cpu_ticks;
+    uint64_t start_tick;
+    char name[32];
+    uint32_t session_id;
+    uint32_t session_kind;
+    uint32_t reserved[2];
+    uint32_t creators[CIUKI_PROC_CREATORS];
+};
+_Static_assert(sizeof(struct ciuki_proc_creator_record) == 112, "proc creator record");
+_Static_assert(__builtin_offsetof(struct ciuki_proc_creator_record, session_id) == 80, "proc creator record session");
+_Static_assert(__builtin_offsetof(struct ciuki_proc_creator_record, creators) == 96, "proc creator record creators");
 
 struct ciuki_timespec {
     int64_t tv_sec; /* 0 */

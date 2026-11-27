@@ -1617,6 +1617,60 @@ class SessionTests(Base):
         self.assertGreater(s.state[1]['wizard_wait']['blocked']['screen not still'], 100)
         self.assertEqual(s.state[1]['wizard_wait']['still_max_s'], 0.0)
 
+    @staticmethod
+    def progress_frame(filled, width=320, height=320, colour=(200, 200, 200)):
+        """fx-b2acc: a still dialog whose progress bar (at most 240x16 px, a
+        small change) is `filled` pixels long."""
+        pixels = bytearray(bytes(colour) * (width * height))
+        for y in range(100, 116):
+            start = (y * width + 40) * 3
+            pixels[start:start + 3 * filled] = b'\0\0\x80' * filled
+        return b'P6\n%d %d\n255\n' % (width, height) + bytes(pixels)
+
+    def test_wizard_does_not_press_while_a_progress_bar_grows(self):
+        """fx-b2acc (acc-installer-vendor-jazz2, run 2f22281a): the installer's
+        extraction dialog kept the focus for focus_stable seconds while only
+        its progress bar changed; rule small pressed Enter on its Cancel
+        button and the installation was cancelled (exit code 8). A bar that
+        grows shows a new picture at every poll: nothing is pressed until
+        the work ends and the screen is still (rule still)."""
+        lines = [(0.0, '[win32] start pid=12 exe=C:\\SETUP.EXE pe=1:2 shims='), (0.5, D + ' focus pid=12 window=9 titled=1 internal=0 app=Extracting')]
+        growing = [self.progress_frame(k) for k in range(1, 241)]
+        for extra in ({}, {'small_backoff': 16}):
+            with self.subTest(extra=extra):
+                s, qmp = self.session(self.caret_case(**extra), frames=growing, on_key={'ret': ['done']})
+                drive(s, qmp, until=100, lines=lines)
+                self.assertEqual(qmp.pressed(), [], s.state[1].get('wizard'))      # before the fix: ['ret'] after 12 s, rule small
+                self.assertFalse(s.done)
+                wait = s.state[1]['wizard_wait']
+                self.assertGreater(wait['small_changes'], 60)
+                self.assertEqual(wait['large_changes'], 0)
+                self.assertEqual(wait['last_block']['reason'], 'screen not still')
+        # The work ends after 30 polls: the still page is answered by rule still.
+        s, qmp = self.session(self.caret_case(), frames=growing[:30], on_key={'ret': ['done']})
+        drive(s, qmp, until=100, lines=lines)
+        self.assertTrue(s.done, s.state)
+        self.assertEqual(qmp.pressed(), ['ret'])
+        press = s.state[1]['wizard'][0]
+        self.assertEqual(press['rule'], 'still')
+        self.assertGreaterEqual(press['t'], 30)
+        # A caret that starts to blink after the bar has ended is still answered by rule small.
+        frames = growing[:20] + [self.progress_frame(20) if k % 2 else self.caret_over(self.progress_frame(20)) for k in range(300)]
+        s, qmp = self.session(self.caret_case(), frames=frames, on_key={'ret': ['done']})
+        drive(s, qmp, until=120, lines=lines)
+        self.assertTrue(s.done, s.state)
+        press = s.state[1]['wizard'][0]
+        self.assertEqual(press['rule'], 'small')
+        self.assertGreaterEqual(press['t'], 20 + 12)
+
+    @staticmethod
+    def caret_over(frame, width=320):
+        """The same picture with a 2x16 caret drawn at (200, 200)."""
+        header, pixels = frame[:frame.index(b'255\n') + 4], bytearray(frame[frame.index(b'255\n') + 4:])
+        for y in range(200, 216):
+            for x in (200, 201):
+                pixels[(y * width + x) * 3:(y * width + x) * 3 + 3] = b'\0\0\0'
+        return header + bytes(pixels)
     def test_ta_keyboard_run_requires_its_windows98_exit_code(self):
         """Round 2: dialog MFC returns the final Enter's wParam, VK_RETURN.
         Only this case expects 13; a different code or a crash still fails."""
@@ -1745,7 +1799,9 @@ class SessionTests(Base):
         gaps = [round(b['t'] - a['t']) for a, b in zip(on_progress, on_progress[1:])]
         self.assertEqual(gaps[:4], [12, 12, 24, 48])              # presses 1..5, the fifth is answered
         # focus_stable again after the answer (one poll later), three times, before it doubles.
-        self.assertEqual(gaps[4:8], [13, 12, 12, 24])
+        # The first caret picture on the new page is also new, so this
+        # lane's new-picture rule adds one poll after staging's page change.
+        self.assertEqual(gaps[4:8], [14, 12, 12, 24])
         self.assertEqual([e.get('backoff') for e in on_progress[3:9]], [2, 4, None, None, None, 2])
         # Unasked repaints every 90 s for 900 s: five presses in all on the
         # progress window (12, 24, 36, 60 s and one more 48 s after a
@@ -1764,6 +1820,53 @@ class SessionTests(Base):
         with self.assertRaises(res.Refusal) as caught:
             acceptance.validate_case(self.page_case({**self.quake3_wizard(), 'small_backoff': 8}))
         self.assertIn('without pages', str(caught.exception))
+
+    def test_wizard_refuses_enter_on_a_cancel_only_dialog(self):
+        """A quiet extraction dialog is still work, even if its bar stalls.
+        Match the process and caption: Win32 HWNDs are not desktop IDs."""
+        ui = '[win32] ui pid=%d hwnd=0000004a api=CreateDialog title="%s" text="Extracting" buttons=%08x result=%s'
+        for pid, title, buttons, result, blocked in (
+                (12, 'Extracting', 4, 'pending', True),
+                (13, 'Extracting', 4, 'pending', False),
+                (12, 'Other dialog', 4, 'pending', False),
+                (12, 'Extracting', 6, 'pending', False),
+                (12, 'Extracting', 4, '0', False)):
+            with self.subTest(pid=pid, title=title, buttons=buttons, result=result):
+                s, qmp = self.session(self.caret_case(), frames=[ppm((10, 10, 10))], on_key={'ret': ['done']})
+                lines = [(0.0, self.PROGRESS_START), (0.2, ui % (pid, title, buttons, result)),
+                         (0.5, D + ' focus pid=12 window=9 titled=1 internal=0 app=Extracting')]
+                drive(s, qmp, until=30, lines=lines)
+                self.assertEqual(qmp.pressed(), [] if blocked else ['ret'], s.state)
+                if blocked:
+                    self.assertEqual(s.state[1]['wizard_wait']['last_block']['reason'], 'only Cancel button')
+                    self.assertEqual(s.ctx['wizard']['presses'], 0)
+        # The actual Jazz2 records: a 32-byte UI title, a 24-byte focus token,
+        # and HWND 0x4a versus desktop window 9.
+        s, qmp = self.session(self.caret_case(), frames=[ppm((10, 10, 10))])
+        drive(s, qmp, until=30, lines=[(0.0, self.PROGRESS_START),
+              (0.2, ui % (12, 'Estrazione di Jazz Jackrabbit 2 ', 4, 'pending')),
+              (0.5, D + ' focus pid=12 window=9 titled=1 internal=0 app=Estrazione_di_Jazz_Jackr')])
+        self.assertEqual(qmp.pressed(), [], s.state)
+        self.assertEqual(s.state[1]['wizard_wait']['last_block']['reason'], 'only Cancel button')
+        # A later result retires the guard, including when HWND is reused.
+        s, qmp = self.session(self.caret_case(), frames=[ppm((10, 10, 10))], on_key={'ret': ['done']})
+        drive(s, qmp, until=30, lines=[(0.0, self.PROGRESS_START),
+              (0.2, ui % (12, 'Extracting', 4, 'pending')),
+              (0.5, D + ' focus pid=12 window=9 titled=1 internal=0 app=Extracting'),
+              (15.0, ui % (12, 'Extracting', 4, '0')),
+              (15.1, ui % (12, 'Extracting', 2, 'pending'))])
+        self.assertTrue(s.done, s.state)
+        self.assertGreaterEqual(s.state[1]['wizard'][0]['t'], 15)
+
+    def test_page_wizard_refuses_enter_on_a_cancel_only_dialog(self):
+        wizard = self.quake3_wizard()
+        s, qmp = self.session(self.page_case(wizard), frames=[ppm((10, 10, 10))])
+        drive(s, qmp, until=30, lines=[(0.0, self.PROGRESS_START),
+              (0.2, '[win32] ui pid=12 hwnd=0000004a api=CreateDialog title="Welcome" text="" buttons=00000004 result=pending'),
+              (0.4, D + ' window pid=12 window=9 owner=1 modal=1 state=shown title=Welcome'),
+              (0.5, D + ' focus pid=12 window=9 titled=1 internal=0 app=Welcome')])
+        self.assertEqual(qmp.pressed(), [], s.state)
+        self.assertEqual(s.state[1]['wizard_wait']['last_block']['reason'], 'only Cancel button')
 
     def test_wizard_records_why_it_did_not_press(self):
         """fx-idlework (acc-installers inno2, 2026-11-20): the step timed out

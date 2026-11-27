@@ -113,40 +113,37 @@ static uint64_t coarse_monotonic(void)
     if (clock_gettime(CLOCK_MONOTONIC,&t)) return 0;
     return (uint64_t)t.tv_sec*1000000000ull+(uint32_t)t.tv_nsec;
 }
-/* fx-xprocwin round 2: the parent chain of PID from one kernel snapshot
- * (SetForegroundWindow: "The calling process was started by the foreground
- * process"). A process whose creator has ended belongs to the supervisor
- * (pid 1): the chain ends there and its age is reported (struct
- * desk_fg_chain); so is whether INPUT_PID still runs. */
-static const struct ciuki_proc_record *proc_find_record(const struct ciuki_proc_record *r, unsigned n, uint32_t pid)
-{
-    for (unsigned k=0;k<n;k++) if (r[k].pid==pid && r[k].state!=CIUKI_PROC_ZOMBIE) return &r[k];
-    return NULL;
-}
+/* fx-xprocwin round 2, fx-b2acc: the "started by" chain of PID from one
+ * kernel snapshot (fg_chain.h). The creator list is asked for first; a
+ * kernel before fx-b2acc answers EINVAL and the plain list is used from then
+ * on (the chain of an orphan is then empty, as before). */
+#include "fg_chain.h"
+#ifdef __i386__
+#define FG_CREATORS_LISTED 1   /* libciuki has it: a missing symbol must fail the link */
+#else
+#pragma weak ciuki_proc_list_creators   /* host harnesses stub ciuki_proc_list only */
+#define FG_CREATORS_LISTED (ciuki_proc_list_creators!=NULL)
+#endif
 static int process_chain(struct desktop *d, uint32_t pid, uint32_t input_pid, struct desk_fg_chain *out)
 {
     (void)d;
-    static struct { struct ciuki_proc_system system; struct ciuki_proc_record records[CIUKI_PROCESS_MAX]; } list;
-    int count=ciuki_proc_list(&list,sizeof(list));
+    static struct { struct ciuki_proc_system system; struct ciuki_proc_creator_record records[CIUKI_PROCESS_MAX]; } list;
+    static int plain;
+    int count=-1;
+    if (!plain && FG_CREATORS_LISTED) {
+        count=ciuki_proc_list_creators(&list,sizeof(list));
+        if (count<0 && errno==EINVAL) plain=1;
+    } else plain=1;
+    if (plain) count=ciuki_proc_list(&list,sizeof(list));
     if (count<0 || (unsigned)count!=list.system.records || list.system.records>CIUKI_PROCESS_MAX ||
         list.system.version!=CIUKI_PROC_VERSION || list.system.size!=sizeof(list.system)) return -EIO;
-    unsigned n=list.system.records;
-    const struct ciuki_proc_record *at=proc_find_record(list.records,n,pid);
-    if (!at) return -ESRCH;
-    out->count=0; out->orphan_age_ns=UINT64_MAX;
-    out->input_alive=input_pid && proc_find_record(list.records,n,input_pid)!=NULL;
-    while (out->count<DESK_FG_ANCESTORS) {
-        if (at->ppid==1 && at->pid!=1) {   /* its creator has ended */
-            if (list.system.tick_hz && list.system.total_ticks>=at->start_tick)
-                out->orphan_age_ns=(list.system.total_ticks-at->start_tick)*(1000000000ull/list.system.tick_hz);
-            break;
-        }
-        if (!at->ppid || at->ppid==at->pid) break;
-        out->up[out->count++]=at->ppid;
-        at=proc_find_record(list.records,n,at->ppid);
-        if (!at) break;
+    unsigned stride=sizeof(struct ciuki_proc_record); int creators=0;
+    if (count>0) {
+        const struct ciuki_proc_record *first=(const void *)list.records;
+        if (first->version==CIUKI_PROC_CREATOR_VERSION && first->size==sizeof(struct ciuki_proc_creator_record)) { stride=first->size; creators=1; }
+        else if (first->version!=CIUKI_PROC_VERSION || first->size!=sizeof(*first)) return -EIO;
     }
-    return 0;
+    return desk_fg_chain_build(&list.system,list.records,stride,creators,pid,input_pid,out);
 }
 static uint64_t monotonic(void);
 /* fx-animsmooth: the compositor thread's frame boost while a window
@@ -301,6 +298,7 @@ static int links_starting;   /* the shell thread's desk_launch_starting, read by
 static uint64_t input_settings_retry_ns;
 static uint64_t mouse_registry_deadline(const struct desktop *d);
 static uint64_t endtask_registry_deadline(const struct desktop *d);   /* fx-endsession round 2 */
+static uint64_t icon_retry_deadline(void);   /* fx-b2acc */
 static void loop_deadline_for(uint64_t now,uint64_t deadline,uint64_t *wait,unsigned reason)
 {
     if (deadline==UINT64_MAX) return;
@@ -349,6 +347,7 @@ static uint64_t desktop_pause_ns(const struct desktop *d,uint64_t now,int input_
         loop_deadline(now,input_settings_retry_ns,&wait);
     loop_deadline(now,mouse_registry_deadline(d),&wait);
     loop_deadline(now,endtask_registry_deadline(d),&wait);
+    loop_deadline(now,icon_retry_deadline(),&wait);   /* fx-b2acc */
     if (desk_clip_wake) loop_deadline(now,desk_clip_wake(d,now),&wait);
     if(!d->v3_lease_state && d->shell && d->shell_caret_next)loop_deadline(now,d->shell_caret_next,&wait);
     loop_deadline(now,timer,&wait);
@@ -1261,6 +1260,83 @@ static struct desk_wall_worker wallpaper_worker;
 static int wallpaper_worker_started, wallpaper_worker_failed;
 static struct desk_wall_request wallpaper_request;
 static unsigned wallpaper_serial;
+/* fx-b2acc: an icon lookup the UI was refused (the cache's lock was held)
+ * is owed one repaint with the icons read again. acc-t23 run f5f4d70d
+ * (acc-dos-rott, image fa01b1c5): the debt was paid on the very next turn,
+ * by dropping the render cache and damaging the whole screen. The lock's
+ * owner was the shortcut worker in an idle-priority rescan (fx-deskspin),
+ * preempted inside the file icon cache; the idle class has no share of the
+ * kernel's 100 ms starvation dispatch (task.c starvation_eligible), so it
+ * could run only while nothing else was ready. The repaint read every icon
+ * again, was refused again and owed again: 12 whole-screen frames per 2 s
+ * (scene_px 9437184), the frame thread at 884-892 per mille of the CPU, the
+ * shortcut worker's third scan never reported (no links-scan n=3, the
+ * worker in no [cpu] task list of the run) and the DOS image check
+ * (dos-image) still reading when the DOS Box's step gave up after 240 s.
+ *
+ * Windows does not let a waiter starve the owner it waits for: "if a
+ * low-priority thread acquires a critical section and a higher-priority
+ * thread is blocked waiting for the critical section, the priority of the
+ * owner is raised to the maximum priority of the waiter until it releases
+ * the resource" (Microsoft Learn, Priority Inversion,
+ * learn.microsoft.com/windows/win32/procthread/priority-inversion, read
+ * 2026-11-27; the page no longer carries its Windows 95/98/Me wording, which
+ * is therefore not quoted). Here:
+ *  - the repaint waits until both caches can be had (du_*_lock_free): while
+ *    an owner holds one, a repaint could only be refused again, and the
+ *    items keep the icon they drew (fileicon.c FI_KEEP);
+ *  - while it waits the shortcut worker runs at the normal step (the boost
+ *    above; its scan gives the step back, links_priority);
+ *  - the wait is asked again at the mailbox cadence for the first
+ *    ICON_RETRY_FAST turns (a preempted owner of a few microseconds), then
+ *    at a doubling interval up to ICON_RETRY_MAX_NS, and two repaints are
+ *    never closer than that interval, so icon debt cannot make the frame
+ *    thread busy whatever holds the lock. */
+#define ICON_RETRY_FAST 8u
+#define ICON_RETRY_MIN_NS 20000000ull
+#define ICON_RETRY_MAX_NS 1000000000ull
+#define ICON_RETRY_QUIET_NS 4000000000ull
+static struct {
+    unsigned owed;              /* a lookup was refused since the last repaint */
+    unsigned waits, repaints;   /* probes that found a cache held; repaints made (host tests) */
+    unsigned streak;            /* waits of this debt */
+    uint64_t interval_ns;       /* 0: the mailbox cadence */
+    uint64_t next_ns;           /* the next probe or repaint, with interval_ns */
+    uint64_t repaint_ns;        /* the last repaint */
+} icon_retry;
+static void links_priority_lend(void);
+static uint64_t icon_retry_deadline(void)
+{ return icon_retry.owed && icon_retry.interval_ns ? icon_retry.next_ns : UINT64_MAX; }
+static void icon_retry_turn(struct desktop *d)
+{
+    uint64_t now=d->now_ns;
+    if (du_icons_take_retry() | du_file_icons_take_retry()) icon_retry.owed=1;
+    if (!icon_retry.owed) {
+        /* A quiet spell forgets the interval: the next contention starts fast again. */
+        if (icon_retry.interval_ns && now>=icon_retry.repaint_ns && now-icon_retry.repaint_ns>=ICON_RETRY_QUIET_NS) icon_retry.interval_ns=0;
+        return;
+    }
+    if (icon_retry.interval_ns && now<icon_retry.next_ns) return;   /* icon_retry_deadline wakes the loop */
+    if (!du_icons_lock_free() || !du_file_icons_lock_free()) {
+        icon_retry.waits++;
+        links_priority_lend();
+        if (++icon_retry.streak<=ICON_RETRY_FAST && !icon_retry.interval_ns) { d->mailbox_retry=1; return; }
+        icon_retry.interval_ns=!icon_retry.interval_ns ? ICON_RETRY_MIN_NS :
+            icon_retry.interval_ns*2<ICON_RETRY_MAX_NS ? icon_retry.interval_ns*2 : ICON_RETRY_MAX_NS;
+        icon_retry.next_ns=now+icon_retry.interval_ns;
+        return;
+    }
+    icon_retry.owed=0; icon_retry.streak=0; icon_retry.repaints++;
+    /* A repaint refused again comes back here: the next one is an interval away. */
+    if (icon_retry.repaint_ns && now>=icon_retry.repaint_ns && now-icon_retry.repaint_ns<ICON_RETRY_QUIET_NS)
+        icon_retry.interval_ns=!icon_retry.interval_ns ? ICON_RETRY_MIN_NS :
+            icon_retry.interval_ns*2<ICON_RETRY_MAX_NS ? icon_retry.interval_ns*2 : ICON_RETRY_MAX_NS;
+    icon_retry.repaint_ns=now ? now : 1; icon_retry.next_ns=now+icon_retry.interval_ns;
+    d->mailbox_retry=1;
+    d->sh.icon_generation=UINT32_MAX;
+    desk_render_release(d);
+    desk_damage_add(&d->damage,(struct desk_box){0,0,(int)d->width,(int)d->height},d->width,d->height);
+}
 /* Completion tokens can be consumed before the worker releases its mailbox.
  * Retain explicit retry debt for that case and for contended submissions. */
 static void desktop_mailbox_retries(struct desktop *d)
@@ -1268,13 +1344,7 @@ static void desktop_mailbox_retries(struct desktop *d)
     d->mailbox_retry|=du_mailbox_take_retry(&launcher.ui_retry);
     d->mailbox_retry|=du_mailbox_take_retry(&settings_writer.ui_retry);
     d->mailbox_retry|=du_mailbox_take_retry(&wallpaper_worker.ui_retry);
-    unsigned icons=du_icons_take_retry() | du_file_icons_take_retry();
-    if (icons) {
-        d->mailbox_retry=1;
-        d->sh.icon_generation=UINT32_MAX;
-        desk_render_release(d);
-        desk_damage_add(&d->damage,(struct desk_box){0,0,(int)d->width,(int)d->height},d->width,d->height);
-    }
+    icon_retry_turn(d);
 }
 enum desktop_stage { STALL_IDLE, STALL_INPUT, STALL_IPC, STALL_DISPLAY,
     STALL_THEME, STALL_LAUNCH, STALL_SHELL, STALL_RENDER, STALL_REPORT,
@@ -4441,11 +4511,16 @@ static int run_history_drain(struct desktop *d)
     return (expired && run_idle) || run_history_idle();
 }
 /* fx-deskspin: a rescan runs at THREAD_PRIORITY_IDLE (<ciuki/priority.h>:
- * level 1, below every normal thread; the kernel's 100 ms starvation
- * dispatch still lets it finish on a busy machine), as Windows queues its
- * background shell work below the user's (IShellTaskScheduler
- * ITSAT_MIN_PRIORITY). Launches, edits, Run and the session's first scan
- * (the desktop's shortcuts at logon) keep the normal step. */
+ * level 1, below every normal thread), as Windows queues its background
+ * shell work below the user's (IShellTaskScheduler ITSAT_MIN_PRIORITY).
+ * Launches, edits, Run and the session's first scan (the desktop's
+ * shortcuts at logon) keep the normal step.
+ * fx-b2acc: that step is the kernel's idle class (proc_priority_kind), which
+ * the 100 ms starvation dispatch does not serve (task.c
+ * starvation_eligible): the rescan runs only while nothing else is ready.
+ * It takes the file icon cache's lock (desk_shortcut_icon_load), which the
+ * frame thread asks for without waiting, so the frame thread lends it the
+ * normal step while an icon is owed (links_priority_lend). */
 static int links_priority_step;   /* the step last asked for (host tests read it) */
 static void links_priority(int step)
 {
@@ -4453,6 +4528,26 @@ static void links_priority(int step)
     links_priority_step=step;
 #ifdef __i386__
     (void)pthread_setschedprio(pthread_self(),step);
+#endif
+}
+/* fx-b2acc: the frame thread waits for an icon cache (icon_retry_turn): the
+ * shortcut worker, the one thread of the desktop that may hold it at the
+ * idle step, runs at the normal step until its scan sets its own again. The
+ * worker's cached step is not touched: its next links_priority call differs
+ * from what it last asked for only when the scan state changed, and then it
+ * sets the step itself. Asked again at every wait, so a step the worker set
+ * between two waits is raised again. */
+#ifndef __i386__
+static unsigned links_lend_calls;   /* the boosts asked for (host tests count them) */
+#endif
+static void links_priority_lend(void)
+{
+    struct links_worker *w=links_worker;
+    if (!w) return;
+#ifdef __i386__
+    (void)pthread_setschedprio(w->thread,CIUKI_THREAD_PRIORITY_NORMAL);
+#else
+    links_lend_calls++;
 #endif
 }
 /* fx-deskspin: one record per scan, so the next slow scan explains itself:

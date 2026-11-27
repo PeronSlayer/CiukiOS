@@ -66,6 +66,10 @@ rule off) and every screen change in that time stayed inside a box of at most
 why it has not pressed (screen never still, focus not matched, presses used
 up), its poll count and its longest still interval, so a step timeout tells
 an unsettled screen from an input failure.
+fx-b2acc: a small change to a previously unseen frame resets that waiting
+interval, including the small_backoff scale. Enter is withheld while the
+matching pending Win32 UI record reports only IDCANCEL, even on a still
+extraction dialog; withholding a key consumes no press or retry budget.
 fx-instwin32: `small_backoff` (2..64, off when absent) is for a progress
 window that lasts: a press under the small rule that the window does not
 answer is repeated after `focus_stable` twice more and then after 2, 4, 8...
@@ -185,6 +189,7 @@ MAX_LINES = 200000
 SCREEN_POLL = 0.5
 WIZARD_POLL = 1.0   # a 1024x768 screendump is 2.3 MB: one per second while an installer runs
 WIZARD_SMALL_PX = 16384   # fx-idlework: a caret (1-2 x 16 px) or a progress bar (about 400 x 20 px)
+WIZARD_SEEN = 8          # fx-b2acc: pictures remembered since the last large change (a caret has two)
 PACE_FILE = 'pace.ppm'
 PLACEHOLDER = re.compile(r'<<([a-z][a-z0-9_]{0,31})>>')
 GROUP = re.compile(r'\(\?P<([a-z][a-z0-9_]{0,31})>')
@@ -205,6 +210,9 @@ DESKTOP = r'\[user \d+\] \[desktop\]'
 WINDOW_RECORD = re.compile(r'^\[user \d+\] \[desktop\] window pid=(?P<pid>\d+) window=(?P<window>\d+) owner=(?P<owner>\d+) '
                            r'modal=(?P<modal>[01]) state=(?P<state>[a-z]+) title=(?P<title>\S+)$')
 FOCUS_RECORD = re.compile(r'^\[user \d+\] \[desktop\] focus pid=(?P<pid>\d+) window=(?P<window>\d+) ')
+UI_RECORD = re.compile(r'^\[win32\] ui pid=(?P<pid>\d+) hwnd=(?P<hwnd>[0-9a-fA-F]+) '
+                       r'api=(?:MessageBox|DialogBox|CreateDialog) title="(?P<title>[^"]*)" text="[^"]*" '
+                       r'buttons=(?P<buttons>[0-9a-fA-F]{8}) result=(?P<result>pending|-?\d+)$')
 NOTICE_RECORD = re.compile(r'^\[user (?P<source>\d+)\] \[desktop\] (?P<kind>message|notify)(?P<closed>-closed)? icon=(?P<icon>\w+) '
                            r'title="(?P<title>[^"]*)" text="(?P<text>[^"]*)"$')
 # fx-endsession round 2: the kernel's process records (src/kernel/proc/win32/
@@ -2172,7 +2180,10 @@ class Session:
     def _wizard_observe(self, w, spec, now, qmp):
         """One pacing poll a second (False between polls). Tracks the last
         change of the screen, the last change larger than `small_px` (a caret
-        or a progress bar is small) and the diagnostics of `wizard_wait`."""
+        or a progress bar is small) and the diagnostics of `wizard_wait`.
+        fx-b2acc: also the last small change that showed a picture not seen
+        since the last large one (`last_new`): a caret returns to a picture
+        already shown, a progress bar that grows never does."""
         if now < w['next']:
             return False
         w['next'] = now + WIZARD_POLL
@@ -2195,11 +2206,15 @@ class Session:
             if w['hash'] is not None:
                 if box is not None and box[2] * box[3] <= small:
                     diag['small_changes'] += 1
+                    shown = w.setdefault('pictures', [w['hash']])
+                    if current not in shown:
+                        w['last_new'] = now
+                        shown.append(current); del shown[:-WIZARD_SEEN]
                 else:
-                    diag['large_changes'] += 1; w['last_large'] = now
+                    diag['large_changes'] += 1; w['last_large'] = now; w['pictures'] = [current]
                 diag['last_change_box'] = list(box) if box else None
             else:
-                w['last_large'] = now
+                w['last_large'] = now; w['pictures'] = [current]
             w['hash'] = current; w['last_change'] = now
         diag['still_max_s'] = max(diag['still_max_s'], round(now - w['last_change'], 1))
         return True
@@ -2215,14 +2230,16 @@ class Session:
         """'still' once the screen has not changed for `idle` seconds since
         its last change and the wizard's last action; 'small' once the focus
         has stayed on the same record for `focus_stable` seconds and only
-        small regions changed meanwhile (`scale` times that long since the
-        last action or larger change: small_backoff); None otherwise."""
+        small regions changed meanwhile, each to a picture already shown (a
+        blinking caret). Wait `scale` times focus_stable since the last
+        action, large change or new picture (small_backoff). Work in
+        progress is not a page waiting for a key; None otherwise."""
         idle = spec.get('idle', 6)
         if now - max(w['last_change'], w['last_action']) >= idle:
             return 'still'
         stable = self._focus_stable(spec)
         if stable and focused and w.get('focus_since') is not None and now - w['focus_since'] >= stable and \
-                now - max(w.get('last_large', now), w['last_action']) >= stable * scale:
+                now - max(w.get('last_large', now), w.get('last_new', float('-inf')), w['last_action']) >= stable * scale:
             return 'small'
         return None
 
@@ -2242,6 +2259,44 @@ class Session:
         elif w['last_action'] < w.get('last_large', 0) <= w['last_action'] + self._focus_stable(spec):
             w['unanswered'] = 0
         return min(1 << max(0, w.get('unanswered', 0) - 2), limit)
+
+    def _wizard_cancel_only(self, w, text, keys):
+        """Enter invokes a dialog's default button, which may be Cancel.
+        Track pending UI records through results, destruction, process exit
+        and boot. HWNDs differ from desktop IDs: match PID and the caption's
+        24-byte focus token (diag_record.h), taking the newest matching UI.
+        Missing diagnostics leave the ordinary pacing rules in charge."""
+        dialogs = w.setdefault('dialogs', {})
+        lines = self.parser.lines
+        for row in lines[w.get('ui_scanned', 0):]:
+            if row['boot'] != w.get('ui_boot'):
+                dialogs.clear(); w['ui_boot'] = row['boot']
+            record = row['text']
+            match = UI_RECORD.match(record)
+            if match:
+                key = (match['pid'], match['hwnd'].lower())
+                dialogs.pop(key, None)
+                if match['result'] == 'pending':
+                    token = re.sub(r'[^A-Za-z0-9._-]', '_', match['title'].encode('utf-8')[:24].decode('latin1')) or '-'
+                    dialogs[key] = (token, int(match['buttons'], 16))
+                continue
+            match = re.match(r'^\[win32\] window pid=(\d+) hwnd=([0-9a-fA-F]+) event=destroy ', record)
+            if match:
+                dialogs.pop((match[1], match[2].lower()), None)
+                continue
+            match = PROGRAM_START.match(record) or PROGRAM_EXIT.match(record)
+            if match:
+                for key in [key for key in dialogs if key[0] == match['pid']]:
+                    del dialogs[key]
+        w['ui_scanned'] = len(lines)
+        focus = FOCUS_RECORD.match(text)
+        app = re.search(r' app=(\S+)', text)
+        if not focus or not app or not any('ret' in chord(key) for key in keys):
+            return False
+        for (pid, _), (title, buttons) in reversed(dialogs.items()):
+            if pid == focus['pid'] and title == app[1]:
+                return buttons == 1 << 2     # IDCANCEL, not the translated label
+        return False
 
     @staticmethod
     def _page_spec(spec, window):
@@ -2319,15 +2374,20 @@ class Session:
             return
         if closing and w['closes'] < spec.get('max_closes', 8):
             keys, kind = spec.get('close_keys', ['alt+f4']), 'close'
-            w['closes'] += 1
         elif page and page.get('keys') and w['focus_pid'] == pid and \
                 (w['presses'] == 0 or (w['presses'] <= spec.get('max_retries', 2) and now - w['last_press'] >= spec.get('retry', 45))):
             keys, kind = page['keys'], 'press'
-            w['presses'] += 1; w['last_press'] = now
         else:
             self._wizard_block('no page' if not window else 'page without keys' if not (page and page.get('keys')) else
                                'focus not matched' if w['focus_pid'] != pid else 'retry not due', w, now, text)
             return
+        if self._wizard_cancel_only(w, text, keys):
+            self._wizard_block('only Cancel button', w, now, text)
+            return
+        if kind == 'close':
+            w['closes'] += 1
+        else:
+            w['presses'] += 1; w['last_press'] = now
         for k in keys:
             self._press(chord(k), qmp)
         w['last_action'] = now
@@ -2377,15 +2437,18 @@ class Session:
             return
         if closing and w['closes'] < spec.get('max_closes', 8):
             keys, kind = spec.get('close_keys', ['alt+f4']), 'close'
-            w['closes'] += 1
         elif (not selective or matched) and w['presses'] < spec.get('max', 12):
             keys = [spec['keys'][w['presses']] if w['presses'] < len(spec.get('keys', [])) else spec.get('then', 'ret')]
-            kind = 'press'; w['presses'] += 1
+            kind = 'press'
         else:
             self._wizard_block('presses used up' if w['presses'] >= spec.get('max', 12) else
                                'focus on another program' if text and not own else
                                'focus not matched' if text else 'no focus record', w, now, text)
             return
+        if self._wizard_cancel_only(w, text, keys):
+            self._wizard_block('only Cancel button', w, now, text)
+            return
+        w['closes' if kind == 'close' else 'presses'] += 1
         for k in keys:
             self._press(chord(k), qmp)
         w['last_action'] = now

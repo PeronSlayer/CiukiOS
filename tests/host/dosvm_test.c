@@ -1493,6 +1493,7 @@ static void test_memory_services(bool locked)
 #include "dosvm_perfdos_test.inc"
 #include "dosvm_dosarea_test.inc" /* fx-dosarea: client-hooked PM INT at trap entry */
 #include "dosvm_idle_test.inc"
+#include "dosvm_typeahead_test.inc" /* fx-b2acc: keys typed while DOS boots */
 #include "dosvm_fullscreen_test.inc"
 #include "dosvm_clipboard_test.inc"
 #include "dosvm_quake_start_test.inc"
@@ -1632,7 +1633,7 @@ int main(void)
     }
     if (getenv("CIUKI_VM_KEYBOARD")) {
         test_dukekeys(); test_dukekeys_boundaries(); test_dukekeys_fullscreen(); test_dukekeys_overflow();
-        test_device_input(); test_italian_keyboard(); test_device_irq_delivery(); test_kbdloss();
+        test_device_input(); test_italian_keyboard(); test_device_irq_delivery(); test_kbdloss(); test_typeahead();
         test_keyhold(); test_livekey(); test_keycollapse(); test_keycollapse_live(); test_keycollapse_worker(); test_keycollapse_returns(); test_key_exposure(); test_acc19_idle_keyboard(); test_wackyesc(); test_raptorkbd();
         printf("DOS VM keyboard checks=%u PASS\n", checks); free(ram); fflush(stdout); return 0;
     }
@@ -1827,6 +1828,7 @@ int main(void)
     test_duke_t23();
     test_irq0int();
     test_kbdloss();
+    test_typeahead();
     test_keyhold();
     test_dukekeys(); test_dukekeys_boundaries(); test_dukekeys_fullscreen(); test_dukekeys_overflow();
     test_livekey();

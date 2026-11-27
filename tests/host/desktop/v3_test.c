@@ -3780,6 +3780,32 @@ static int fg_chain(struct desktop *dd, uint32_t pid, uint32_t input_pid, struct
     if (pid==72) { c->up[0]=70; c->count=1; }                    /* started by the process of the last press */
     return pid==99 ? -ESRCH : 0;
 }
+/* fx-b2acc: the production chain (fg_chain.h) over a process list shaped as
+ * acc-t23 run 4588e9d9 (acc-uninstall-win32) left it: the foreground program
+ * (Control Panel there, pid 42 here) ran an uninstaller through its launch
+ * helper (84); the uninstaller (85, NSIS) started its copy (86) and ended,
+ * and the helper with it. creators: the kernel lists who created each
+ * process (call 70, CIUKI_PROC_LIST_CREATORS); 0: the list of a kernel
+ * before the fix, where the copy's ppid only names the supervisor. */
+#include "fg_chain.h"
+static int fg_table_creators;
+static int fg_chain_table(struct desktop *dd, uint32_t pid, uint32_t input_pid, struct desk_fg_chain *c)
+{
+    (void)dd;
+    static const struct ciuki_proc_creator_record table[]={
+#define FG_ROW(PID,PPID,START,...) {.version=CIUKI_PROC_CREATOR_VERSION,.size=sizeof(struct ciuki_proc_creator_record),.pid=PID,.ppid=PPID,.state=CIUKI_PROC_LIVE,.threads=1,.start_tick=START,.creators={__VA_ARGS__}}
+        FG_ROW(1,0,0,0), FG_ROW(7,1,20000,1), FG_ROW(42,7,40000,7,1), FG_ROW(43,7,41000,7,1),
+        FG_ROW(86,1,66582,85,84,42,7),   /* the uninstaller's copy: its creator and the helper have ended */
+        FG_ROW(88,1,66590,87,1),         /* another orphan: a service's child, nobody of the foreground started it */
+#undef FG_ROW
+    };
+    enum { rows=sizeof(table)/sizeof(table[0]) };
+    struct ciuki_proc_system system={.version=CIUKI_PROC_VERSION,.size=sizeof(system),.tick_hz=1000,.records=rows,.total_ticks=70000};
+    if (fg_table_creators) return desk_fg_chain_build(&system,table,sizeof(table[0]),1,pid,input_pid,c);
+    struct ciuki_proc_record plain[rows];
+    for (unsigned k=0;k<rows;k++) { memcpy(&plain[k],&table[k],sizeof(plain[k])); plain[k].version=CIUKI_PROC_VERSION; plain[k].size=sizeof(plain[k]); }
+    return desk_fg_chain_build(&system,plain,sizeof(plain[0]),0,pid,input_pid,c);
+}
 static uint32_t fg_launch_pid;
 static int fg_launch(struct desktop *dd, const struct desk_program *program) { (void)dd; (void)program; return (int)fg_launch_pid; }
 static int fg_result(uint32_t request)
@@ -3940,6 +3966,37 @@ static void xprocwin_foreground_lock(void)
     assert(fg_activate(r71,1)==-EACCES);
     fg_input_alive=1; fg_orphan_age=500000; assert(fg_activate(r71,1)==-EACCES);   /* its presser still runs */
     fg_orphan_age=UINT64_MAX; desk_focus(&d,a); d.now_ns+=1000; fg_key(0x1e,1);
+    /* fx-b2acc: started by a process the foreground process started, which has
+     * ended since (an NSIS uninstaller's copy, a setup program's second
+     * stage). Windows decided its right when it was created; here the kernel
+     * keeps who created it. Before: "[desktop] foreground refused pid=16
+     * window=6 why=activate foreground=13 input=13", the confirmation stayed
+     * behind Control Panel and the removal ended with -EAGAIN. */
+    {
+        d.process_chain=fg_chain_table;
+        struct desk_fg_chain chain; assert(d.fg.input_pid==42 && d.focus==a);
+        fg_table_creators=0;
+        assert(!fg_chain_table(&d,86,42,&chain) && !chain.count && chain.input_alive && chain.orphan_age_ns==3418000000ull);
+        unsigned refused=d.fg.refused;
+        int r86=peer(56,86), w86=create(r86,57,1,1,0,0);
+        assert(d.focus==a && d.fg.refused>refused && fg_activate(r86,1)==-EACCES);   /* the list of a kernel before the fix */
+        fg_table_creators=1;
+        assert(!fg_chain_table(&d,86,42,&chain) && chain.count==4 && chain.up[0]==85 && chain.up[1]==84 && chain.up[2]==42 && chain.up[3]==7 &&
+               chain.orphan_age_ns==3418000000ull);
+        assert(!fg_activate(r86,1) && d.focus==w86);
+        /* Nobody of the foreground started the other orphan. */
+        desk_focus(&d,a); d.now_ns+=1000; fg_key(0x1e,1);
+        assert(!fg_chain_table(&d,88,42,&chain) && chain.count==1 && chain.up[0]==87);
+        int r88=peer(58,88), w88=create(r88,59,1,1,0,0);
+        assert(d.focus==a && fg_activate(r88,1)==-EACCES); (void)w88;
+        /* The right ends with the user's next input aimed at another program. */
+        desk_focus(&d,w70); d.now_ns+=1000; fg_key(0x1e,1); assert(d.fg.input_pid==70);
+        assert(fg_activate(r86,1)==-EACCES && d.focus==w70);
+        assert(fg_chain_table(&d,99,42,&chain)==-ESRCH);
+        d.process_chain=fg_chain;
+        desk_focus(&d,a); d.now_ns+=1000; fg_key(0x1e,1);
+        puts("PASS fx-b2acc foreground: a process whose creator ended keeps the right of the foreground process that started the chain (creation-time ancestry); an unrelated orphan and input elsewhere are refused");
+    }
     /* No menus active: the Start menu blocks everyone but the desktop and a program just launched. */
     d.menu_open=1; assert(!desk_fg_allowed(&d,42) && desk_fg_allowed(&d,0));
     /* ... but a program the user has just started ends menu mode (fx-t31-ui). */

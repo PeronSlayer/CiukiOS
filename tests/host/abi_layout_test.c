@@ -565,6 +565,9 @@ _Static_assert(sizeof(((struct ciuki_security_remote *)0)->peer)==48,"ciuki_secu
 _Static_assert(sizeof(((struct ciuki_security_remote *)0)->reserved)==28,"ciuki_security_remote reserved extent");
 _Static_assert(sizeof(((struct ciuki_proc_session_record *)0)->name)==32,"ciuki_proc_session_record name extent");
 _Static_assert(sizeof(((struct ciuki_proc_session_record *)0)->reserved)==8,"ciuki_proc_session_record reserved extent");
+_Static_assert(sizeof(((struct ciuki_proc_creator_record *)0)->name)==32,"ciuki_proc_creator_record name extent");
+_Static_assert(sizeof(((struct ciuki_proc_creator_record *)0)->reserved)==8,"ciuki_proc_creator_record reserved extent");
+_Static_assert(sizeof(((struct ciuki_proc_creator_record *)0)->creators)==16,"ciuki_proc_creator_record creators extent");
 _Static_assert(sizeof(((struct ciuki_power_system *)0)->reserved)==8,"ciuki_power_system reserved extent");
 _Static_assert(sizeof(((struct ciuki_system_font *)0)->source)==260,"ciuki_system_font source extent");
 _Static_assert(sizeof(((struct ciuki_system_font *)0)->leaf)==128,"ciuki_system_font leaf extent");
@@ -6386,6 +6389,9 @@ static const struct expectation expectations[] = {
     {"constant.CIUKI_PROC_NO_AUTHORITY", (uint32_t)(CIUKI_PROC_NO_AUTHORITY), 4294967295u},
     {"constant.CIUKI_PROC_LIST_SESSIONS", (uint32_t)(CIUKI_PROC_LIST_SESSIONS), 1u},
     {"constant.CIUKI_PROC_SESSION_VERSION", (uint32_t)(CIUKI_PROC_SESSION_VERSION), 2u},
+    {"constant.CIUKI_PROC_LIST_CREATORS", (uint32_t)(CIUKI_PROC_LIST_CREATORS), 2u},
+    {"constant.CIUKI_PROC_CREATOR_VERSION", (uint32_t)(CIUKI_PROC_CREATOR_VERSION), 3u},
+    {"constant.CIUKI_PROC_CREATORS", (uint32_t)(CIUKI_PROC_CREATORS), 4u},
     {"sizeof.ciuki_proc_system", sizeof(struct ciuki_proc_system), 64u},
     {"alignof.ciuki_proc_system", _Alignof(struct ciuki_proc_system), 4u},
     {"offsetof.ciuki_proc_system.version", __builtin_offsetof(struct ciuki_proc_system, version), 0u},
@@ -6431,6 +6437,23 @@ static const struct expectation expectations[] = {
     {"offsetof.ciuki_proc_session_record.session_id", __builtin_offsetof(struct ciuki_proc_session_record, session_id), 80u},
     {"offsetof.ciuki_proc_session_record.session_kind", __builtin_offsetof(struct ciuki_proc_session_record, session_kind), 84u},
     {"offsetof.ciuki_proc_session_record.reserved", __builtin_offsetof(struct ciuki_proc_session_record, reserved), 88u},
+    {"sizeof.ciuki_proc_creator_record", sizeof(struct ciuki_proc_creator_record), 112u},
+    {"alignof.ciuki_proc_creator_record", _Alignof(struct ciuki_proc_creator_record), 4u},
+    {"offsetof.ciuki_proc_creator_record.version", __builtin_offsetof(struct ciuki_proc_creator_record, version), 0u},
+    {"offsetof.ciuki_proc_creator_record.size", __builtin_offsetof(struct ciuki_proc_creator_record, size), 4u},
+    {"offsetof.ciuki_proc_creator_record.pid", __builtin_offsetof(struct ciuki_proc_creator_record, pid), 8u},
+    {"offsetof.ciuki_proc_creator_record.ppid", __builtin_offsetof(struct ciuki_proc_creator_record, ppid), 12u},
+    {"offsetof.ciuki_proc_creator_record.pgid", __builtin_offsetof(struct ciuki_proc_creator_record, pgid), 16u},
+    {"offsetof.ciuki_proc_creator_record.state", __builtin_offsetof(struct ciuki_proc_creator_record, state), 20u},
+    {"offsetof.ciuki_proc_creator_record.threads", __builtin_offsetof(struct ciuki_proc_creator_record, threads), 24u},
+    {"offsetof.ciuki_proc_creator_record.resident_pages", __builtin_offsetof(struct ciuki_proc_creator_record, resident_pages), 28u},
+    {"offsetof.ciuki_proc_creator_record.cpu_ticks", __builtin_offsetof(struct ciuki_proc_creator_record, cpu_ticks), 32u},
+    {"offsetof.ciuki_proc_creator_record.start_tick", __builtin_offsetof(struct ciuki_proc_creator_record, start_tick), 40u},
+    {"offsetof.ciuki_proc_creator_record.name", __builtin_offsetof(struct ciuki_proc_creator_record, name), 48u},
+    {"offsetof.ciuki_proc_creator_record.session_id", __builtin_offsetof(struct ciuki_proc_creator_record, session_id), 80u},
+    {"offsetof.ciuki_proc_creator_record.session_kind", __builtin_offsetof(struct ciuki_proc_creator_record, session_kind), 84u},
+    {"offsetof.ciuki_proc_creator_record.reserved", __builtin_offsetof(struct ciuki_proc_creator_record, reserved), 88u},
+    {"offsetof.ciuki_proc_creator_record.creators", __builtin_offsetof(struct ciuki_proc_creator_record, creators), 96u},
     {"target.sizeof.char", sizeof(char), 1u},
     {"target.sizeof.short", sizeof(short), 2u},
     {"target.sizeof.int", sizeof(int), 4u},

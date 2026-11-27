@@ -1891,6 +1891,21 @@ Records follow in ascending PID order and include zombies.
 | `ciuki_proc_system` | 64 | 0:u32 version=1, 4:u32 size=64, 8:u32 tick_hz=1000, 12:u32 records (written), 16:u64 total_ticks, 24:u64 idle_ticks (timer ticks taken by the idle task), 32:u32 usable_pages, 36:u32 free_pages, 40:u32 kheap_pages, 44:u32 kheap_bytes (in use), 48:u32 kheap_high_water (bytes), 52:u32 processes (published, may exceed records), 56:u32 reserved[2]=0 |
 | `ciuki_proc_record` | 80 | 0:u32 version=1, 4:u32 size=80, 8:u32 pid, 12:u32 ppid (0 for PID 1), 16:u32 pgid, 20:u32 state (1 live, 2 stopping, 3 zombie), 24:u32 threads (live threads; PID 1 reports its one reaper task), 28:u32 resident_pages (owned backing pages incl. mapped shared surfaces), 32:u64 cpu_ticks (ticks charged while a thread of the process ran), 40:u64 start_tick (g_ticks at publication), 48:char name[32] (image basename, printable ASCII, NUL-terminated, zero-filled; empty for kernel controller owners) |
 
+**Call 70, creators (fx-b2acc, 2026-11-27).** `edx` carries flags: 1
+(`CIUKI_PROC_LIST_SESSIONS`, fx-sshfix, `docs/design/ssh-admin.md` M2) and 2
+(`CIUKI_PROC_LIST_CREATORS`); any other bit is EINVAL. With bit 1 set the
+records are `struct ciuki_proc_creator_record`: 112 bytes, version 3, the
+96-byte session record followed by 96:u32 `creators[4]`, the processes that
+created this one as they were at its creation, nearest first (0 ends the
+list, the supervisor is 1). They are set once in `proc_prepare` (the
+creator's PID, then the creator's own list shifted by one) and never change;
+`ppid` still names the supervisor once the creator has ended. A PID is used
+once in a boot (`next_pid` only grows), so an ended creator is never taken
+for a later process. The values are as public as `ppid`. A kernel before
+fx-b2acc answers EINVAL: callers fall back to the plain list. SDK:
+`ciuki_proc_list_creators`. Use: the desktop's foreground rule
+(`apps/desktop/fg_chain.h`, `docs/validation/fx-b2acc.md`).
+
 **Call 71.** Validation order: signal must be SIGTERM or SIGKILL and pid > 0
 and not the caller (EINVAL); a D other than 0xffffffff must name an open
 authority descriptor of the caller (EBADF, also for any other descriptor

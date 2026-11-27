@@ -1888,6 +1888,10 @@ static void idle_wait_since(struct dosvm *v, enum dosvm_idle_reason reason, cons
      * a6d9e315: that sleep after GWPROOF.EXE was reported as SHELL_READY and
      * the "close on exit" DOS Box closed before PMWPROOF.EXE started. */
     bool input = reason == DOSVM_IDLE_28 || (reason == DOSVM_IDLE_16 && !peeks);
+    /* fx-b2acc: something waits for the keyboard before the guest's DOS
+     * reported ready (a question its boot asks): the keys typed so far are
+     * its answer. After DOSREADY the type-ahead is open already. */
+    if (input) dosvm_kbd_ahead_open(v);
     /* fx-duke3daudio: an observed EXEC return may still be an extender's
      * termination handler or an intermediate batch/launcher return. Only
      * the final shell input boundary retires the devices. HLT/1680h and the
@@ -3307,6 +3311,7 @@ int dosvm_boot(struct dosvm *v)
     v->ticks = g_ticks;
     v->input_since = g_ticks;
     v->info.state = DOSVM_BOOTING;
+    v->kbd.ahead_open = false;   /* fx-b2acc: keys typed while this DOS boots wait for it (dosvm_kbd.c) */
     v->save_lazy_next = g_ticks + DOSVM_SAVE_INTERVAL_MS;
     v->started = true;
     if (!dosvm_valid(input_focus)) input_focus = v->info.key;

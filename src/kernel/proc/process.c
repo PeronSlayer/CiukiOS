@@ -97,6 +97,9 @@ int proc_prepare(struct process *parent, struct process **out)
     p->pid = next_pid++;
     p->ppid = parent->pid;
     p->pgid = parent->pgid;
+    /* fx-b2acc: the creation-time ancestry, kept when the creator ends. */
+    p->creators[0] = parent->pid;
+    for (unsigned i = 1; i < CIUKI_PROC_CREATORS; i++) p->creators[i] = parent->creators[i - 1];
     p->state = PROC_PREPARING;
     /* fx-threadprio: a child starts at a lowered parent's nice (Unix
      * inherits nice; CreateProcess inherits an idle parent class), never
