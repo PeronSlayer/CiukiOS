@@ -63,6 +63,21 @@ static void names(void)
     assert(card.native.ndis.parameter[0].name[5]==0x20ac && card.native.ndis.parameter[0].name_bytes==12);
     assert(card.native.ndis.parameter[0].value_bytes==6 && pe_u16(card.native.ndis.parameter[0].value)==0x20ac &&
            pe_u16(card.native.ndis.parameter[0].value+2)==0x201c && pe_u16(card.native.ndis.parameter[0].value+4)==0xe8);
+    static const uint8_t multi[]={0xe9,0,0xff,0,0};
+    card.native.ndis.parameter_count=0;p->type=NDP_MULTI_STRING;p->bytes=sizeof(multi);memcpy(p->data,multi,sizeof(multi));
+    assert(parameters(&card) && card.native.ndis.parameter[0].type==3 && card.native.ndis.parameter[0].value_bytes==10);
+    const uint16_t expected[]={0xe9,0,0xff,0,0};
+    assert(!memcmp(card.native.ndis.parameter[0].value,expected,sizeof(expected)));
+    /* The existing runtime buffer holds 128 counted UTF-16 units. */
+    for(unsigned bytes=127;bytes<=129;bytes++) {
+        card.native.ndis.parameter_count=0;memset(p->data,'x',bytes);p->bytes=bytes;p->data[bytes-1]=p->data[bytes-2]=0;
+        assert(parameters(&card)==(bytes<=128));
+        if(bytes<=128) assert(card.native.ndis.parameter[0].value_bytes==bytes*2);
+    }
+    card.native.ndis.parameter_count=0;p->type=NDP_BINARY;p->bytes=0;
+    assert(parameters(&card) && card.native.ndis.parameter[0].type==4 && !card.native.ndis.parameter[0].value_bytes);
+    card.native.ndis.parameter_count=0;p->type=NDP_EXPAND_STRING;p->bytes=1;p->data[0]=0;
+    assert(!parameters(&card));
 }
 static void persistence(void)
 {

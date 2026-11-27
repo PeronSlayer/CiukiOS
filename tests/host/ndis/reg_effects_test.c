@@ -166,6 +166,33 @@ int main(void)
     struct slot *shared_slot=slot(h,&shared_object);shared_slot->state.present=1;memcpy(shared_slot->state.owner,other_owner,32);
     assert(!ndp_reg_prepare(&io,100,owner,NULL,&shared_key,1,q) && !q->owned.count);
     assert(!ndp_reg_replay(&io,q,1) && !memcmp(shared_slot->state.owner,other_owner,32));
+    /* MULTI_SZ_DELSTRING changes current package claims only. Preserve every
+     * original byte for uninstall and both crash decisions. */
+    struct ndp_reg_effect lists[2]={effect(NDP_HKLM,"Software\\Model","List",""),
+        effect(NDP_HKLM,"Software\\Model","List","CAF\311")};
+    static const char incoming[]="Caf\351\0CAF\311\0keep\0\337\0SS\0",remaining[]="keep\0\337\0SS\0";
+    lists[0].value.type=NDP_MULTI_STRING;lists[0].value.bytes=sizeof(incoming);memcpy(lists[0].value.data,incoming,sizeof(incoming));
+    lists[1].operation=NDP_REG_REMOVE_STRING;assert(ndp_effect_valid(&lists[1]));
+    struct ndp_reg_object target=object(&lists[0],0);
+    for(unsigned foreign=0;foreign<2;foreign++) {
+        *h=*original;seed(h,&lists[0],0,foreign?other_owner:NULL);
+        assert(!ndp_reg_prepare(&io,100,owner,NULL,lists+1,1,p) && !p->owned.count);
+        assert(!ndp_reg_replay(&io,p,1));struct ndp_reg_state state;
+        assert(!read_state(h,&target,&state) && state.bytes==sizeof(incoming) && !memcmp(state.data,incoming,sizeof(incoming)));
+    }
+    *h=*original;seed(h,&system,0,NULL); /* retain unrelated system value */
+    struct ndp_reg_effect before=effect(NDP_HKLM,"Software\\Model","List","system-before");seed(h,&before,0,NULL);
+    struct hive baseline=*h;assert(!ndp_reg_prepare(&io,100,owner,NULL,lists,2,p));
+    for(unsigned cut=0;cut<=p->count;cut++) for(int forward=0;forward<2;forward++) {
+        *h=baseline;h->cut=(int)cut;(void)ndp_reg_replay(&io,p,1);h->cut=-1;
+        assert(!ndp_reg_replay(&io,p,forward) && !ndp_reg_replay(&io,p,forward));struct ndp_reg_state state;
+        assert(!read_state(h,&target,&state));
+        if(forward) assert(state.type==NDP_MULTI_STRING && state.bytes==sizeof(remaining) && !memcmp(state.data,remaining,sizeof(remaining)));
+        else assert(state.type==NDP_STRING && state.bytes==before.value.bytes && !memcmp(state.data,before.value.data,state.bytes));
+    }
+    *h=baseline;assert(!ndp_reg_replay(&io,p,1));
+    assert(!ndp_reg_prepare(&io,100,next_owner,&p->owned,NULL,0,q) && !ndp_reg_replay(&io,q,1));
+    value(h,&before,0,"system-before",NULL);
     free(old);free(q);free(p);free(original);free(h);
     puts("PASS registry effect ownership: cut/replay, update/removal, retained HKCU, conflicts, bounds and corruption");return 0;
 }

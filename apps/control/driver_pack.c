@@ -7,6 +7,7 @@
 #include <string.h>
 #include <errno.h>
 #include "../../sdk/private/system_ansi.h"
+#include "../../sdk/private/ndis_names.h"
 #include "l10n.h"
 #define DP_DOCS 8
 #define DP_ROWS 8192
@@ -315,10 +316,15 @@ static int declared_effect(struct parser *p,struct document *d,const char *secti
 static int parameter_value(struct parser *p,struct ndp_parameter *item,char **v,int n,uint32_t flags)
 {
     if(flags==0x10001) {
-        int64_t parsed;
-        if(n!=5 || ndi_number(v[4],*v[4]=='-',&parsed)) return fail(p,_("Invalid DWORD parameter."));
-        uint32_t value=(uint32_t)parsed;
-        item->type=NDP_DWORD; item->bytes=4; for(unsigned i=0;i<4;i++) item->data[i]=(uint8_t)(value>>(8*i));
+        item->type=NDP_DWORD;item->bytes=4;
+        if(n==8) {
+            for(unsigned i=0;i<4;i++) if(hexbyte(v[i+4],&item->data[i])) return fail(p,_("Invalid DWORD bytes."));
+        } else {
+            int64_t parsed;
+            if(n!=5 || ndi_number(v[4],*v[4]=='-',&parsed)) return fail(p,_("Invalid DWORD parameter."));
+            uint32_t value=(uint32_t)parsed;
+            for(unsigned i=0;i<4;i++) item->data[i]=(uint8_t)(value>>(8*i));
+        }
     } else if(flags==1 || flags==0x20001) {
         item->type=flags==1?NDP_BINARY:NDP_NONE; if(n<4 || (unsigned)(n-4)>NDP_DATA) return fail(p,_("Invalid binary parameter length."));
         item->bytes=(unsigned)(n-4); for(unsigned i=0;i<item->bytes;i++) if(hexbyte(v[i+4],&item->data[i])) return fail(p,_("Invalid binary parameter."));
@@ -339,19 +345,38 @@ static int parameter_value(struct parser *p,struct ndp_parameter *item,char **v,
 static int global_addreg(struct parser *p,struct document *d,const char *section,unsigned row,char **v,int n)
 {
     uint32_t flags=0,root=global_root(v[0]);struct ndp_parameter item={0};
-    if(!root || n<4 || number(v[3],&flags) || copy(item.key,sizeof(item.key),v[1]) ||
-       copy(item.name,sizeof(item.name),v[2])) return fail(p,_("Invalid global registry root, flags or path."));
+    if(!root || n<4 || number(v[3],&flags) || copy(item.key,sizeof(item.key),v[1]))
+        return fail(p,_("Invalid global registry root, flags or path."));
+    flags&=~0x4000u; /* this importer has one native 32-bit registry view */
     unsigned op=NDP_REG_SET,options=flags&(NDP_REG_NOCLOBBER|NDP_REG_APPEND|NDP_REG_OVERWRITE);
     flags&=~(NDP_REG_NOCLOBBER|NDP_REG_APPEND|NDP_REG_OVERWRITE);
-    if(flags==4 || flags==16) {
-        if(n!=4 || options) return fail(p,_("Unsupported global AddReg key or deletion operation."));
-        op=flags==4?NDP_REG_DELETE:NDP_REG_KEY;
+    int keyonly=flags && !(flags&~0x2010u);
+    if(!keyonly && copy(item.name,sizeof(item.name),v[2])) return fail(p,_("Registry value name too long."));
+    if(flags==4 || keyonly) {
+        if(options) return fail(p,_("Unsupported global AddReg key or deletion operation."));
+        if(flags==4) op=*item.name?NDP_REG_DELETE:NDP_REG_TREE;
+        else op=NDP_REG_KEY;
+        if(op!=NDP_REG_DELETE) memset(item.name,0,sizeof(item.name));
     } else {
         if(flags!=0 && flags!=1 && flags!=0x10001 && flags!=0x10000 && flags!=0x20000 && flags!=0x20001)
             return fail(p,_("Unsupported global AddReg type or operation."));
         if(parameter_value(p,&item,v,n,flags)) return -EINVAL;
     }
     return declared_effect(p,d,section,row,root,op,options,&item);
+}
+static void private_delete(struct ndp_manifest *m,const char *key,const char *name,int subtree)
+{
+    unsigned kept=0,old=m->parameter_count;size_t len=strlen(key);
+    for(unsigned i=0;i<old;i++) {
+        const struct ndp_parameter *item=&m->parameters[i];
+        int match=ciuki_ndis_ansi_compare(item->key,key,subtree);
+        /* The private view root ends in '/', before its registry path. */
+        if(subtree && len && key[len-1]=='/' && !strncmp(item->key,key,len)) match=1;
+        if(!match || (!subtree && !ciuki_ndis_ansi_compare(item->name,name,0))) {
+            if(kept!=i) m->parameters[kept]=*item;kept++;
+        }
+    }
+    memset(m->parameters+kept,0,(old-kept)*sizeof(m->parameters[0]));m->parameter_count=kept;
 }
 static int parameter(struct parser *p,const char *view,char **v,int n)
 {
@@ -361,14 +386,34 @@ static int parameter(struct parser *p,const char *view,char **v,int n)
     /* EventMessageFile is retained as descriptive text. Native event logging
      * does not expand an NT environment or load a message DLL. */
     if(equal(view,"eventlog/") && flags==0x20000) flags=0;
-    if(flags!=0 && flags!=0x10001 && flags!=1) return fail(p,_("Unsupported AddReg type or operation."));
-    if(strstr(v[1],"..") || strchr(v[1],':') || *v[1]=='\\' || *v[1]=='/' ||
+    flags&=~0x4000u;
+    unsigned options=flags&(NDP_REG_NOCLOBBER|NDP_REG_APPEND|NDP_REG_OVERWRITE);
+    flags&=~(NDP_REG_NOCLOBBER|NDP_REG_APPEND|NDP_REG_OVERWRITE);
+    if((options&(NDP_REG_NOCLOBBER|NDP_REG_OVERWRITE))==(NDP_REG_NOCLOBBER|NDP_REG_OVERWRITE) ||
+       (flags!=0 && flags!=0x10001 && flags!=1 && flags!=0x10000 && flags!=4) ||
+       ((options&NDP_REG_APPEND) && flags!=0x10000) || (flags==4 && options))
+        return fail(p,_("Unsupported AddReg type or operation."));
+    if(strstr(v[1],"..") || (*v[1] && !ndp_registry_path(v[1])) ||
        equal(v[2],"UpperFilters") || equal(v[2],"LowerFilters") || equal(v[2],"CoInstallers32")) return fail(p,_("Unsafe registry key or helper registration."));
     struct ndp_parameter item; memset(&item,0,sizeof(item));
     if(snprintf(item.key,sizeof(item.key),"%s%s",view,v[1])>=(int)sizeof(item.key) || copy(item.name,sizeof(item.name),v[2])) return fail(p,_("Registry key too long."));
+    if(flags==4) { private_delete(m,item.key,item.name,!*item.name);return 0; }
     if(parameter_value(p,&item,v,n,flags)) return -EINVAL;
-    if(!item.bytes) return fail(p,_("Empty private registry parameter."));
-    for(unsigned i=0;i<m->parameter_count;i++) if(equal(m->parameters[i].key,item.key) && equal(m->parameters[i].name,item.name)) { m->parameters[i]=item; return 0; }
+    unsigned index=0;
+    while(index<m->parameter_count && !(ciuki_ndis_ansi_compare(m->parameters[index].key,item.key,0) &&
+          ciuki_ndis_ansi_compare(m->parameters[index].name,item.name,0))) index++;
+    if((options&NDP_REG_NOCLOBBER) && index<m->parameter_count) return 0;
+    if((options&NDP_REG_OVERWRITE) && index==m->parameter_count) return 0;
+    if(options&NDP_REG_APPEND) {
+        static const uint8_t empty[2]={0,0};const struct ndp_parameter *before=index<m->parameter_count?&m->parameters[index]:NULL;
+        if(!item.data[0]) return 0;
+        if(before && before->type!=NDP_MULTI_STRING) return fail(p,_("Append target is not a multi-string."));
+        uint8_t combined[NDP_DATA];uint32_t bytes;
+        if(!ndp_multi_append(before?before->data:empty,before?before->bytes:2,item.data,item.bytes,combined,&bytes))
+            return fail(p,_("Multi-string parameter too long."));
+        memcpy(item.data,combined,sizeof(item.data));item.bytes=bytes;
+    }
+    if(index<m->parameter_count) { m->parameters[index]=item;return 0; }
     if(m->parameter_count==NDP_PARAMS) return fail(p,_("Too many registry parameters."));
     m->parameters[m->parameter_count++]=item; return 0;
 }
@@ -381,6 +426,9 @@ static int addreg(struct parser *p,struct document *d,const char *section,const 
         char *expanded=scratch->a; char *v[260];
         int n=fields(d,d->rows[i].text,expanded,v,260);
         if(n<0) return fail(p,_("Unresolved or malformed AddReg string."));
+        /* Missing optional subkey/name/flags fields have their empty defaults.
+         * Data parsing still distinguishes omitted data from malformed data. */
+        while(n<4) v[n++]="";
         if(n>0 && !equal(v[0],"HKR")) {
             if(global_addreg(p,d,section,i,v,n)) return -EINVAL;
         } else if(parameter(p,view,v,n)) return -EINVAL;
@@ -393,16 +441,24 @@ static int delreg(struct parser *p,struct document *d,const char *section,const 
     if(!has_section(d,section)) return fail(p,_("Missing DelReg section."));
     struct ndp_manifest *m=&p->plan->manifest;
     for(unsigned row=0;row<d->count;row++) if(equal(d->rows[row].section,section)) {
-        char *v[5];int n=fields(d,d->rows[row].text,scratch->a,v,5);
+        char *v[6];int n=fields(d,d->rows[row].text,scratch->a,v,6);
         uint32_t flags=0;
-        if(n<2 || n>4) return fail(p,_("Malformed registry deletion."));
-        if((n==4 && number(v[3],&flags)) || (flags&~0x6000u)) return fail(p,_("Unsupported DelReg flags or operation."));
+        if(n<2 || n>5) return fail(p,_("Malformed registry deletion."));
+        if(n>=4 && number(v[3],&flags)) return fail(p,_("Unsupported DelReg flags or operation."));
+        int remove_string=(flags&~0x4000u)==0x18002u;
+        if((remove_string && n!=5) || (!remove_string && (n>4 || (flags&~0x6000u))))
+            return fail(p,_("Unsupported DelReg flags or operation."));
         if(!equal(v[0],"HKR")) {
             struct ndp_parameter item={0};
             unsigned root=global_root(v[0]);
             if(!root || copy(item.key,sizeof(item.key),v[1]) || (n>2 && copy(item.name,sizeof(item.name),v[2])))
                 return fail(p,_("Invalid global registry deletion root or path."));
-            unsigned op=n==2 || (flags&0x2000u)?NDP_REG_TREE:NDP_REG_DELETE;
+            unsigned op=remove_string?NDP_REG_REMOVE_STRING:n==2 || (flags&0x2000u)?NDP_REG_TREE:NDP_REG_DELETE;
+            if(remove_string) {
+                item.type=NDP_STRING;
+                if(copy((char *)item.data,sizeof(item.data),v[4])) return fail(p,_("Registry deletion string too long."));
+                item.bytes=(uint32_t)strlen(v[4])+1;
+            }
             if(op==NDP_REG_TREE) item.name[0]=0;
             if(declared_effect(p,d,section,row,root,op,0,&item)) return -EINVAL;
             continue;
@@ -413,20 +469,19 @@ static int delreg(struct parser *p,struct document *d,const char *section,const 
         char key[128];
         if(snprintf(key,sizeof(key),"%s%s",view,v[1])>=(int)sizeof(key) ||
            (n>2 && strlen(v[2])>=sizeof(m->parameters[0].name))) return fail(p,_("Registry key too long."));
-        int subtree=n==2 || !*v[2] || (flags&0x2000u);
-        size_t bytes=strlen(key);unsigned kept=0,old=m->parameter_count;
-        for(unsigned i=0;i<old;i++) {
-            const struct ndp_parameter *item=&m->parameters[i];
-            int match=equal(item->key,key);
-            if(subtree && prefix(item->key,key) && (!len || item->key[bytes]=='\\')) match=1;
-            if(!match || (!subtree && !equal(item->name,v[2]))) {
-                if(kept!=i) m->parameters[kept]=*item;
-                kept++;
+        int subtree=n==2 || (flags&0x2000u);
+        if(remove_string) {
+            if(strlen(v[4])>=NDP_DATA) return fail(p,_("Registry deletion string too long."));
+            for(unsigned i=0;i<m->parameter_count;i++) {
+                struct ndp_parameter *item=&m->parameters[i];
+                if(item->type==NDP_MULTI_STRING && ciuki_ndis_ansi_compare(item->key,key,0) &&
+                   ciuki_ndis_ansi_compare(item->name,v[2],0)) {
+                    uint8_t result[NDP_DATA];uint32_t bytes;
+                    if(!ndp_multi_remove(item->data,item->bytes,v[4],result,&bytes)) return fail(p,_("Invalid multi-string deletion target."));
+                    memcpy(item->data,result,sizeof(result));item->bytes=bytes;
+                }
             }
-        }
-        /* Clear removed slots as well: the seal covers the whole fixed record. */
-        memset(m->parameters+kept,0,(old-kept)*sizeof(m->parameters[0]));
-        m->parameter_count=kept;
+        } else private_delete(m,key,n>2?v[2]:"",subtree);
     }
     return 0;
 }
@@ -539,7 +594,7 @@ static int walk(struct parser *p,struct document *d,const char *section,const ch
     p->depth--; return 0;
 }
 static struct ndp_parameter *find_param(struct ndp_manifest *m,const char *key,const char *name)
-{ for(unsigned i=0;i<m->parameter_count;i++) if(equal(m->parameters[i].key,key) && equal(m->parameters[i].name,name)) return &m->parameters[i]; return NULL; }
+{ for(unsigned i=0;i<m->parameter_count;i++) if(ciuki_ndis_ansi_compare(m->parameters[i].key,key,0) && ciuki_ndis_ansi_compare(m->parameters[i].name,name,0)) return &m->parameters[i]; return NULL; }
 static int valid_label(const char *s)
 {
     /* Selection already bounded the full model/provider fields. Preserve

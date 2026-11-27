@@ -1,7 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
 #include "reg_effects.h"
 #include "../../../sdk/private/registry_names.h"
-#include "../../shared/unicode_upper.inc"
 #include <ciuki/sha256.h>
 #if __STDC_HOSTED__ || defined(__CIUKIOS__)
 #include <string.h>
@@ -198,35 +197,13 @@ static void sort_changes(struct ndp_reg_plan *p)
         p->changes[j]=c;
     }
 }
-/* MULTI_SZ data comparison follows the existing NT simple-uppercase seam,
- * not the registry namespace's full (potentially expanding) name folding. */
-static int multi_equal(const uint8_t *a,const uint8_t *b)
-{
-    while(*a && *b) {
-        uint16_t x=*a<128?*a:ciuki_ansi_1252[*a-128],y=*b<128?*b:ciuki_ansi_1252[*b-128];
-        if(cu_unicode_upper(x)!=cu_unicode_upper(y)) return 0;a++;b++;
-    }
-    return !*a && !*b;
-}
 static int append_multi(const struct ndp_reg_state *before,const struct ndp_parameter *value,
                         uint8_t out[NDP_DATA],uint32_t *bytes)
 {
-    size_t end=0;memset(out,0,NDP_DATA);
-    if(before->present) {
-        if(before->type!=NDP_MULTI_STRING) return -EOPNOTSUPP;
-        memcpy(out,before->data,before->bytes);if(out[0]) end=before->bytes-1;
-    }
-    for(size_t at=0;value->data[at];) {
-        size_t n=strlen((const char *)value->data+at)+1;int found=0;
-        for(size_t i=0;i<end;i+=strlen((const char *)out+i)+1)
-            if(multi_equal(out+i,value->data+at)) { found=1;break; }
-        if(!found) {
-            if(n+1>NDP_DATA-end) return -E2BIG;
-            memcpy(out+end,value->data+at,n);end+=n;out[end]=0;
-        }
-        at+=n;
-    }
-    *bytes=(uint32_t)(end?end+1:2);return 0;
+    static const uint8_t empty[2]={0,0};
+    if(before->present && before->type!=NDP_MULTI_STRING) return -EOPNOTSUPP;
+    return ndp_multi_append(before->present?before->data:empty,before->present?before->bytes:2,
+                            value->data,value->bytes,out,bytes)?0:-E2BIG;
 }
 static int apply_effect(const struct ndp_reg_io *io,struct ndp_reg_plan *p,const struct ndp_reg_ledger *old,const struct ndp_reg_effect *e)
 {
@@ -247,6 +224,15 @@ static int apply_effect(const struct ndp_reg_io *io,struct ndp_reg_plan *p,const
     struct ndp_reg_change *c;int r=snapshot(io,p,&o,&c);if(r) return r;
     if(e->operation==NDP_REG_DELETE) return erase(p,c);
     struct ndp_reg_change *owned=lookup(p->owned.records,p->owned.count,&o);
+    if(e->operation==NDP_REG_REMOVE_STRING) {
+        /* Deletion has no authority over system or competing package values.
+         * Old-package claims are already undone before new declarations. */
+        if(!owned || !ndp_reg_state_equal(&c->after,&owned->after)) return 0;
+        if(c->after.type!=NDP_MULTI_STRING) return 0;
+        uint8_t result[NDP_DATA];uint32_t bytes;
+        if(!ndp_multi_remove(c->after.data,c->after.bytes,(const char *)e->value.data,result,&bytes)) return -EINVAL;
+        memcpy(c->after.data,result,sizeof(result));c->after.bytes=bytes;owned->after=c->after;return 0;
+    }
     const struct ndp_reg_change *previous=0;
     if(old) for(unsigned i=0;i<old->count;i++) if(ndp_reg_object_equal(&old->records[i].object,&o)) previous=&old->records[i];
     int retired=previous && !owned && ndp_reg_state_equal(&c->before,&previous->after) && ndp_reg_state_equal(&c->after,&previous->before);

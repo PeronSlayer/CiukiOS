@@ -70,7 +70,7 @@ static void deletion_cases(struct dp_plan *plan,char reason[160])
         "HKR,Legacy,Old,0,remove\nHKR,Legacy\\Child,Old,0,remove\n"
         "HKR,LegacySibling,Old,0,keep\nHKR,Ordinary\\Child,Old,0,remove\n"
         "HKR,Empty\\Child,Old,0,remove\n"
-        "[delete.legacy]\nHKR,lEgAcY,ignored,0x6000\nHKR,Ordinary\nHKR,Empty,,0\n"
+        "[delete.legacy]\nHKR,lEgAcY,ignored,0x6000\nHKR,Ordinary\nHKR,Empty\n"
         "HKR,,gOnE,0x4000\nHKR,,Count\nHKR,absent\n"
         "[service.seed]\nAddReg=service.old\n[service.old]\nHKR,,Gone,0,remove\n"
         "[service.delete]\nHKR,\n";
@@ -96,7 +96,7 @@ static void deletion_cases(struct dp_plan *plan,char reason[160])
     /* Global roots are declarations; malformed paths and Services-root HKR
      * operations still cannot alias the private adapter view. */
     const char *unsupported[]={"HKU,Legacy", "HKR,../Legacy", "HKR,Legacy/Child", "HKR,\\Legacy",
-        "HKR,\"Legacy\\\"", "HKR,Legacy\\\\Child", "HKR,Legacy,,0x1000", "HKR,Legacy,Old,0x18002,value",
+        "HKR,\"Legacy\\\"", "HKR,Legacy\\\\Child", "HKR,Legacy,,0x1000", "HKR,Legacy,Old,0x18002",
         "HKR,Legacy,Old,0x8000", "HKR,Legacy,Old,-1", "HKR", "HKR,Legacy,Old,,extra"};
     for(unsigned i=0;i<sizeof(unsupported)/sizeof(unsupported[0]);i++) {
         char *invalid=replace(text,"HKR,lEgAcY,ignored,0x6000",unsupported[i]);changed=invalid;
@@ -144,8 +144,7 @@ static void global_registry_cases(struct dp_plan *plan,char reason[160])
     const char *bad_paths[]={"HKU,Software\\Model,Count,0x10001,-1", "HKLM,\\Software,Count,0x10001,1",
         "HKLM,Software\\\\Model,Count,0x10001,1", "HKLM,Software/Model,Count,0x10001,1",
         "HKLM,Software\\..\\Model,Count,0x10001,1", "HKLM,Software\\Model,Count,0x10005,1",
-        "HKLM,Software\\Model,Count,0x10023,1", "HKLM,Software\\Model,Count,16",
-        "HKLM,Software\\Model,Count,4,data"};
+        "HKLM,Software\\Model,Count,0x10023,1"};
     for(unsigned i=0;i<sizeof(bad_paths)/sizeof(bad_paths[0]);i++) {
         char *bad_text=replace(text,"HKLM,Software\\Model,Count,0x10001,-1",bad_paths[i]);changed=bad_text;
         assert(dp_parse(plan,"synthetic.inf",&device,2,fetch_changed,NULL,reason));free(bad_text);
@@ -346,7 +345,7 @@ int main(int argc,char **argv)
     bad(other,reason,"HKR,,Count","HKLM,,Count");
     bad(other,reason,"Count,0x10001,42","Count,0x10001,4294967296");
     bad(other,reason,"Count,0x10001,42","Count,0x10001,2,3");
-    bad(other,reason,"Count,0x10001,42","Count,0x10003,42");
+    bad(other,reason,"Count,0x10001,42","Count,0x10023,42");
     bad(other,reason,"Bytes,1,01,ff,7f","Bytes,1,zz");
     bad(other,reason,"default,0,10","default,0,101");
     bad(other,reason,"default,0,auto","default,0,missing");

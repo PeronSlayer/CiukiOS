@@ -2,6 +2,7 @@
 #include "package.h"
 #include "reg_effects.h"
 #include "../../../sdk/private/registry_names.h"
+#include "../../../sdk/private/ndis_names.h"
 #include "../include/ciuki/sha256.h"
 #if __STDC_HOSTED__ || defined(__CIUKIOS__)
 #include <string.h>
@@ -92,7 +93,7 @@ int ndp_registry_path(const char *s)
 int ndp_effect_valid(const struct ndp_reg_effect *e)
 {
     if(!e || e->root<NDP_HKLM || e->root>NDP_HKCR ||
-       e->operation<NDP_REG_SET || e->operation>NDP_REG_KEY ||
+       e->operation<NDP_REG_SET || e->operation>NDP_REG_REMOVE_STRING ||
        (e->flags&~(NDP_REG_NOCLOBBER|NDP_REG_APPEND|NDP_REG_OVERWRITE)) ||
        (e->flags&(NDP_REG_NOCLOBBER|NDP_REG_OVERWRITE))==(NDP_REG_NOCLOBBER|NDP_REG_OVERWRITE) ||
        !terminated(e->value.key,sizeof(e->value.key)) || !ndp_registry_path(e->value.key) ||
@@ -100,12 +101,45 @@ int ndp_effect_valid(const struct ndp_reg_effect *e)
        !terminated(e->inf,sizeof(e->inf)) || !ndp_component(e->inf) ||
        !terminated(e->section,sizeof(e->section)) || !e->section[0] || !e->line) return 0;
     if(!ciuki_reg_ansi_name(e->value.name,sizeof(e->value.name))) return 0;
+    if(e->operation==NDP_REG_REMOVE_STRING)
+        return !e->flags && e->value.type==NDP_STRING && ndp_data_valid(NDP_STRING,e->value.data,e->value.bytes) &&
+               strlen((const char *)e->value.data)+1==e->value.bytes;
     if(e->operation!=NDP_REG_SET)
         return !e->flags && !e->value.type && !e->value.bytes &&
                (e->operation==NDP_REG_DELETE || !e->value.name[0]);
     const struct ndp_parameter *p=&e->value;
     if((e->flags&NDP_REG_APPEND) && p->type!=NDP_MULTI_STRING) return 0;
     return ndp_data_valid(p->type,p->data,p->bytes);
+}
+int ndp_multi_append(const uint8_t *base,uint32_t base_bytes,const uint8_t *value,uint32_t value_bytes,
+                     uint8_t out[NDP_DATA],uint32_t *bytes)
+{
+    if(!base || !value || !out || !bytes || !ndp_data_valid(NDP_MULTI_STRING,base,base_bytes) ||
+       !ndp_data_valid(NDP_MULTI_STRING,value,value_bytes)) return 0;
+    uint8_t work[NDP_DATA]={0};memcpy(work,base,base_bytes);
+    size_t end=base[0]?base_bytes-1:0;
+    for(size_t at=0;value[at];) {
+        size_t n=strlen((const char *)value+at)+1;int found=0;
+        for(size_t i=0;i<end;i+=strlen((const char *)work+i)+1)
+            if(ciuki_ndis_ansi_compare((const char *)work+i,(const char *)value+at,0)) { found=1;break; }
+        if(!found) {
+            if(n+1>NDP_DATA-end) return 0;
+            memcpy(work+end,value+at,n);end+=n;work[end]=0;
+        }
+        at+=n;
+    }
+    *bytes=(uint32_t)(end?end+1:2);memcpy(out,work,NDP_DATA);return 1;
+}
+int ndp_multi_remove(const uint8_t *base,uint32_t base_bytes,const char *remove,uint8_t out[NDP_DATA],uint32_t *bytes)
+{
+    if(!base || !remove || !out || !bytes || !ndp_data_valid(NDP_MULTI_STRING,base,base_bytes)) return 0;
+    uint8_t work[NDP_DATA]={0};size_t end=0;
+    for(size_t at=0;base[at];) {
+        size_t n=strlen((const char *)base+at)+1;
+        if(!ciuki_ndis_ansi_compare((const char *)base+at,remove,0)) { memcpy(work+end,base+at,n);end+=n; }
+        at+=n;
+    }
+    *bytes=(uint32_t)(end?end+1:2);memcpy(out,work,NDP_DATA);return 1;
 }
 static void manifest_hash(const struct ndp_manifest *m,uint8_t hash[32])
 {
@@ -145,10 +179,10 @@ int ndp_manifest_valid(const struct ndp_manifest *m)
     for(unsigned i=0;i<m->parameter_count;i++) {
         const struct ndp_parameter *p=&m->parameters[i];
         if(!terminated(p->key,sizeof(p->key)) || !terminated(p->name,sizeof(p->name)) ||
-           !p->bytes || p->bytes>NDP_DATA ||
-           (p->type!=NDP_STRING && p->type!=NDP_BINARY && p->type!=NDP_DWORD) ||
-           (p->type==NDP_DWORD && p->bytes!=4) ||
-           (p->type==NDP_STRING && p->data[p->bytes-1])) return 0;
+           (p->type!=NDP_STRING && p->type!=NDP_BINARY && p->type!=NDP_DWORD && p->type!=NDP_MULTI_STRING) ||
+           !ndp_data_valid(p->type,p->data,p->bytes)) return 0;
+        for(unsigned j=0;j<i;j++) if(ciuki_ndis_ansi_compare(p->key,m->parameters[j].key,0) &&
+            ciuki_ndis_ansi_compare(p->name,m->parameters[j].name,0)) return 0;
     }
     manifest_hash(m,hash);
     return !memcmp(hash,m->seal,32);

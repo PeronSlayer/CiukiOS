@@ -221,6 +221,47 @@ static void instance_names(void)
     name.maximum=255;assert(wr(0,name_at,&name,8));
     assert(svc(NDIS_OP_NdisMQueryAdapterInstanceName,args,2)==NDIS_FAILURE);
 }
+static unsigned live_allocations(void)
+{ unsigned count=0;for(unsigned i=0;i<NDIS_NT_ALLOCS;i++) count+=r.allocation[i].live;return count; }
+static void configuration_values(void)
+{
+    mp_setup(false);uint32_t buf=ndis_nt_pool(&r,0,256,1);assert(buf);
+    unsigned baseline=live_allocations();uint32_t open[3]={buf,buf+4,mp.config},handle;
+    assert(!svc(NDIS_OP_NdisOpenConfiguration,open,3) && rd(0,buf+4,&handle,4) && handle);
+    ns.parameter_count=1;ns.parameter[0].name[0]='v';ns.parameter[0].name[1]=0xe9;ns.parameter[0].name_bytes=4;
+    const uint16_t keyword[2]={'V',0xc9};struct ndis_nt_string name={4,4,buf+24};
+    assert(wr(0,buf+16,&name,8) && wr(0,name.buffer,keyword,sizeof(keyword)));
+    uint32_t args[5]={buf,buf+4,handle,buf+16,UINT32_MAX};
+    uint32_t returned[5];unsigned index=0;
+    for(unsigned type=0;type<=4;type++) {
+        ns.parameter[0].type=type;
+        const uint8_t data[]={0xe9,0,0,0,'x',0,0,0,0,0};
+        unsigned bytes=type<=1?4:type==2?2:type==3?sizeof(data):0;
+        ns.parameter[0].value_bytes=(uint16_t)bytes;memcpy(ns.parameter[0].value,data,bytes);
+        assert(!svc(NDIS_OP_NdisReadConfiguration,args,5));uint32_t status,value[3];
+        assert(rd(0,buf,&status,4) && status==NDIS_SUCCESS && rd(0,buf+4,&returned[index],4));
+        assert(rd(0,returned[index],value,sizeof(value)) && value[0]==type);
+        if(type<=1) assert(value[1]==0xe9 && !value[2]);
+        else {
+            assert(value[1]==(type==4?bytes:bytes|(bytes<<16)) && value[2]==returned[index]+16);
+            uint8_t copied[16];assert(rd(0,value[2],copied,bytes) && !memcmp(copied,data,bytes));
+        }
+        index++;
+    }
+    assert(live_allocations()==baseline+6); /* handle plus five retained values */
+    /* Missing names do not overwrite an output pointer or allocate. */
+    const uint16_t absent[2]={'V',0xc8};uint32_t sentinel=0x12345678;
+    assert(wr(0,name.buffer,absent,4) && wr(0,buf+4,&sentinel,4));
+    assert(!svc(NDIS_OP_NdisReadConfiguration,args,5));uint32_t status,untouched;
+    assert(rd(0,buf,&status,4) && status==NDIS_FAILURE && rd(0,buf+4,&untouched,4) && untouched==sentinel);
+    assert(live_allocations()==baseline+6);
+    assert(!svc(NDIS_OP_NdisCloseConfiguration,&handle,1) && live_allocations()==baseline);
+    for(unsigned i=0;i<32;i++) assert(!ns.config_value[i].address && !ns.config_value[i].handle);
+    for(unsigned i=0;i<index;i++) for(unsigned j=0;j<NDIS_NT_ALLOCS;j++)
+        assert(!r.allocation[j].live || r.allocation[j].address!=returned[i]);
+    assert(ndis_nt_free(&r,buf));
+    puts("PASS NT configuration: accented counted names, actual type, integer/string/MULTI_SZ/empty binary, retained lifetime and exact close cleanup");
+}
 static void original_package_services(void)
 {
     for(unsigned fault=0;fault<8;fault++) {
@@ -424,7 +465,7 @@ static void legacy_registration(void)
 int main(void)
 {
     legacy_registration();
-    functional_admission();power_sleep_test(); census_resolution();refusal_paths();instance_names();original_package_services();
+    functional_admission();power_sleep_test(); census_resolution();refusal_paths();instance_names();configuration_values();original_package_services();
     mp_setup(false);uint8_t frame[60]={0};frame[12]=8;uint32_t token;
     assert(ndis_channel_send(&channel,frame,14,&token)==1);send_status=NDIS_RESOURCES;tick();assert(mp.tx_blocked && completed==0);
     uint32_t token2;assert(ndis_channel_send(&channel,frame,60,&token2)==1);tick();assert(mp.tx_consumed==1);

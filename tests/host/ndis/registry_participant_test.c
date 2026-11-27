@@ -779,6 +779,20 @@ static void names_and_types(void)
     assert(!p.io.read(p.io.ctx,&list,&current) && current.bytes==sizeof(final_list) && !memcmp(current.data,final_list,sizeof(final_list)));
     assert(!ndp_reg_prepare(&p.io,100,owner,&plan->owned,NULL,0,next));assert(!rb_ndp_apply(&p,next,1));
     assert(!p.io.read(p.io.ctx,&list,&current) && current.bytes==sizeof(prior_list) && !memcmp(current.data,prior_list,sizeof(prior_list)));
+    struct ndp_reg_effect edits[2]={append,effect(NDP_HKLM,"Software\\NdpAppend","List","CAF\311")};
+    static const char duplicate_list[]="Caf\351\0CAF\311\0keep\0",filtered[]="keep\0";
+    edits[0].flags=0;edits[0].value.bytes=sizeof(duplicate_list);memset(edits[0].value.data,0,NDP_DATA);
+    memcpy(edits[0].value.data,duplicate_list,sizeof(duplicate_list));edits[1].operation=NDP_REG_REMOVE_STRING;
+    /* A deletion declaration alone preserves the unowned system value. */
+    assert(!ndp_reg_prepare(&p.io,100,owner,NULL,edits+1,1,plan) && !plan->owned.count);
+    assert(!rb_ndp_apply(&p,plan,1));assert(!p.io.read(p.io.ctx,&list,&current) && current.bytes==sizeof(prior_list));
+    assert(!ndp_reg_prepare(&p.io,100,owner,NULL,edits,2,plan) && !rb_ndp_apply(&p,plan,1));
+    rb_ndp_close(&p);stop();start();assert(!rb_ndp_open(&broker,slots[0],0,&p));
+    assert(!p.io.read(p.io.ctx,&list,&current) && current.type==NDP_MULTI_STRING && current.bytes==sizeof(filtered) &&
+           !memcmp(current.data,filtered,sizeof(filtered)) && !memcmp(current.owner,owner,32));
+    assert(!ndp_reg_prepare(&p.io,100,owner,&plan->owned,NULL,0,next) && !rb_ndp_apply(&p,next,1));
+    assert(!p.io.read(p.io.ctx,&list,&current) && current.bytes==sizeof(prior_list) && !memcmp(current.data,prior_list,sizeof(prior_list)));
+    key=wr_walk(&server,0,"Software\\NdpAppend");assert(key);
     /* Exact capacity succeeds; one more byte refuses during preparation,
      * before either value or ownership changes. */
     memset(append.value.data,0,sizeof(append.value.data));memcpy(append.value.data,"x\0",3);append.value.bytes=3;

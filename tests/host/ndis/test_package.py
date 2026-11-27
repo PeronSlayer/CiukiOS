@@ -9,6 +9,16 @@ ROOT = Path(__file__).resolve().parents[3]
 OUT = ROOT / 'build/host/ndis/package'
 
 class PackageTests(unittest.TestCase):
+    def test_inf_operations(self):
+        OUT.mkdir(parents=True, exist_ok=True)
+        binary = OUT/'inf-operations'
+        subprocess.run(['clang', '-std=c17', '-O1', '-g', '-Wall', '-Wextra', '-Werror',
+                        '-fsanitize=address,undefined', '-fno-sanitize-recover=all',
+                        '-I.', '-Isrc/kernel/include', 'apps/control/driver_pack.c',
+                        'tests/host/ndis/inf_operations_test.c', 'src/kernel/ndis/package.c',
+                        'src/kernel/lib/sha256.c', '-o', str(binary)], cwd=ROOT, check=True)
+        subprocess.run([binary], cwd=ROOT, check=True, env=dict(os.environ), timeout=60)
+
     def test_lossless_inf_encodings(self):
         OUT.mkdir(parents=True, exist_ok=True)
         binary = OUT/'inf-encodings'

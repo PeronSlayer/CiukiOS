@@ -198,3 +198,13 @@ multi-character folding or UI-language dependence. The table's Unicode 16 data
 is not claimed byte-identical to an NT4/Windows 2000 NLS table for characters
 assigned in later Unicode versions. Strings above the existing 4096-byte NT
 string bound, bad extents/odd counts and wrong IRQL fault this adapter.
+
+Round 9 private configuration uses that same NT simple-uppercase table for
+ACP importer identities and counted UTF-16 NdisReadConfiguration keywords.
+The retained [NDIS reference](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/ndis/nf-ndis-ndisreadconfiguration)
+specifies that NT ignores the requested ParameterType. Return the actual
+stored integer/string/multistring/binary type, preserving counted data and
+CloseConfiguration ownership. MULTI_SZ retains every embedded terminator;
+conversion refuses data exceeding the existing 256-byte UTF-16 buffer, and
+empty binary data is valid. This changes no runtime slot count, memory budget,
+Win9x ABI or original-driver execution evidence.

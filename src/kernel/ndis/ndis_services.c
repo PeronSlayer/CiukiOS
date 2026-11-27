@@ -5,6 +5,7 @@
 #include <ciuki/kernel.h>
 #include <stddef.h>
 #include "../../../sdk/private/system_ansi.h"
+#include "../../../sdk/private/ndis_names.h"
 #ifndef CIUKI_NDIS_HOST_MODEL
 #include "native.h"
 static bool dma_enable(struct ndis_services *s)
@@ -135,25 +136,26 @@ static uint32_t read_configuration(struct ndis_services *s,const uint32_t *a)
     for(unsigned i=0;i<s->parameter_count;i++) if(s->parameter[i].name_bytes==name.length) {
         bool same=true;
         for(unsigned j=0;j<name.length/2;j++) {
-            unsigned l=key[j],r=s->parameter[i].name[j];
-            if(l>='a' && l<='z') l-=32;if(r>='a' && r<='z') r-=32;
-            if(l!=r) same=false;
+            if(cu_unicode_upper(key[j])!=cu_unicode_upper(s->parameter[i].name[j])) same=false;
         }
         if(same) { found=i;break; }
     }
-    if(found==32 || (a[4]!=s->parameter[found].type && !(a[4]<=1 && s->parameter[found].type<=1))) { output(s,a[0],NDIS_FAILURE);return 0; }
+    if(found==32) { output(s,a[0],NDIS_FAILURE);return 0; }
     unsigned slot=0;while(slot<32 && s->config_value[slot].address) slot++;
     uint32_t at=slot<32?pool_alloc(s,16+s->parameter[found].value_bytes):0;
     if(!at) { output(s,a[0],NDIS_RESOURCES);return 0; }
-    uint32_t value[3]={a[4],0,0};
-    if(a[4]<=1) {
+    /* The NT NDIS contract returns the stored type and ignores ParameterType.
+     * The separate Win9x entry ABI must not inherit this NT-specific rule. */
+    unsigned type=s->parameter[found].type;
+    uint32_t value[3]={type,0,0};
+    if(type<=1) {
         if(s->parameter[found].value_bytes!=4) return fault(s,"ndis-configuration-integer");
         value[1]=pe_u32(s->parameter[found].value);
-    } else if(a[4]==2 || a[4]==3) {
+    } else if(type==2 || type==3) {
         unsigned bytes=s->parameter[found].value_bytes;
         if(bytes&1) return fault(s,"ndis-configuration-string");
         value[1]=bytes|(bytes<<16);value[2]=at+16;
-    } else if(a[4]==4) { value[1]=s->parameter[found].value_bytes;value[2]=at+16; }
+    } else if(type==4) { value[1]=s->parameter[found].value_bytes;value[2]=at+16; }
     else return fault(s,"ndis-configuration-type");
     if(!wr(s,at,value,12) || !wr(s,at+16,s->parameter[found].value,s->parameter[found].value_bytes)) return NDIS_FAILURE;
     s->config_value[slot].address=at;s->config_value[slot].handle=a[2];

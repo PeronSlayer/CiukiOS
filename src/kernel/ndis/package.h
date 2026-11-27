@@ -44,7 +44,7 @@ struct ndp_parameter {
 /* Declared operations, never evidence that an effect has been applied. The
  * SYSTEM participant supplies ownership/before-images separately. */
 enum ndp_root { NDP_HKLM=1, NDP_HKCU=2, NDP_HKCR=3 };
-enum ndp_reg_op { NDP_REG_SET=1, NDP_REG_DELETE=2, NDP_REG_TREE=3, NDP_REG_KEY=4 };
+enum ndp_reg_op { NDP_REG_SET=1, NDP_REG_DELETE=2, NDP_REG_TREE=3, NDP_REG_KEY=4, NDP_REG_REMOVE_STRING=5 };
 #define NDP_REG_NOCLOBBER 2u
 #define NDP_REG_APPEND 8u
 #define NDP_REG_OVERWRITE 32u
@@ -83,6 +83,10 @@ int ndp_manifest_valid(const struct ndp_manifest *);
 int ndp_manifest_local_only(const struct ndp_manifest *);
 int ndp_registry_path(const char *);
 int ndp_effect_valid(const struct ndp_reg_effect *);
+/* Bounded MULTI_SZ append, using NT simple-uppercase data comparison. Inputs
+ * and output retain ACP bytes/terminators. No output is written on refusal. */
+int ndp_multi_append(const uint8_t *,uint32_t,const uint8_t *,uint32_t,uint8_t [NDP_DATA],uint32_t *);
+int ndp_multi_remove(const uint8_t *,uint32_t,const char *,uint8_t [NDP_DATA],uint32_t *);
 /* Size is validated independently before any untrusted record is read. */
 size_t ndp_manifest_bytes(uint32_t version, uint32_t size);
 /* Larger ranks win. Zero is no match. A model's trailing compatible IDs

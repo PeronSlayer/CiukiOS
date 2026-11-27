@@ -175,3 +175,13 @@ durable transaction. Non-ACP input, private configuration limits, other INF
 effects and all previously listed loader/runtime work remain. This changes
 neither device selection nor hardware qualification; see
 [identity and typed data](ndis-driver-pack-install.md#round-9-continuation-registry-identity-and-typed-data).
+
+The next continuation accepts optional AddReg fields, the native 32-bit view,
+raw four-byte DWORD data and KEYONLY's ignored global fields. Private values
+gain NT Unicode simple-uppercase identity comparison, clobber/delete/append
+operations, MULTI_SZ and empty binary data. NT configuration reads return the
+stored type and retain their buffers until CloseConfiguration. DelReg
+MULTI_SZ_DELSTRING preserves system/competing-package values and restores the
+exact before-image on removal. Existing manifest extents, counts and runtime
+memory bounds remain. This supplies no new original-package or device runtime
+result; see [private configuration](ndis-driver-pack-install.md#round-9-continuation-optional-fields-and-private-configuration).

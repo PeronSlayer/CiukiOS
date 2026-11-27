@@ -173,3 +173,13 @@ and effect bounds. No original package has been re-previewed or executed by
 this continuation; the historical refusal table above is unchanged evidence.
 Remaining INF flags/capacities, named files/services/helpers, Win9x/LE and the
 three original 3Com structural positions still need implementation.
+
+The following continuation implements optional AddReg fields, explicit native
+32-bit view flags, four-byte DWORD fields, global KEYONLY's ignored fields,
+private clobber/delete/append operations, Unicode simple-uppercase identities,
+MULTI_SZ/empty binary configuration and owned MULTI_SZ_DELSTRING. Synthetic
+checks cover the unchanged 96-value and 256-byte bounds; they do not make the
+measured larger original packages fit. The earlier original-input dry-runs
+remain unchanged evidence. Named destinations/services/helpers, private
+key-only representation, other INF limits, Win9x/LE, 3Com structural refusals
+and original-driver runtime validation still remain.

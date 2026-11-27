@@ -763,3 +763,40 @@ removal restores its exact typed before-image rather than deleting foreign
 entries from a shared value.
 No layout, memory ceiling, destination/service/helper authority or Win9x ABI
 is changed by these extensions.
+
+## Round 9 continuation: optional fields and private configuration
+
+The read-only Resource Kit Appendix C `wrkappc_6.htm` marks AddReg's subkey,
+value name, flags and data as optional. Microsoft's retained
+[AddReg reference](https://learn.microsoft.com/en-us/windows-hardware/drivers/install/inf-addreg-directive)
+also defines KEYONLY's ignored value fields and the native/32-bit view flags.
+The parser currently requires four fields and handles operation flags only
+for global values. Normalize omitted fields before typed parsing, preserve
+explicit default-value names for DelReg, and apply NOCLOBBER/OVERWRITEONLY and
+DELVAL to the newly staged private tree. KEYONLY cannot be represented by that
+value-only private format and must still refuse. Global KEYONLY records can
+ignore the supplied name/data without granting extra authority. The original
+Windows 98 DDK archive remains inaccessible; these NT flags do not establish
+Win9x flag semantics.
+
+Microsoft's [NdisReadConfiguration](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/ndis/nf-ndis-ndisreadconfiguration)
+defines counted names and returned storage lasting until CloseConfiguration;
+the requested type is ignored on NT. Compare private names using the same
+existing NT simple-uppercase table as the counted-string services, at both
+ACP materialization and UTF-16 lookup. Keep broker global identities on their
+separate existing full-fold namespace. Preserve MULTI_SZ's counted embedded
+terminators when converting to NDIS parameter type 3; retain empty binary data.
+No environment expansion is supplied for private EXPAND_SZ, so that type stays
+an explicit refusal outside the existing descriptive eventlog exception.
+Check the existing 256-byte runtime value buffer before conversion, without
+raising any manifest, runtime parameter or network-memory ceiling.
+
+The retained [DelReg reference](https://learn.microsoft.com/en-us/windows-hardware/drivers/install/inf-delreg-directive)
+defines MULTI_SZ_DELSTRING (an XP extension) as removing every case-insensitive
+match. Preserve that operation as an explicit declaration and use the same NT
+simple-uppercase comparison as append. A private tree has only this package's
+new values. For global effects, the owner contract additionally requires a
+current package claim: deletion cannot modify a system or competing package's
+value. Keep the exact original before-image when a current owned list changes,
+including an empty resulting list, and use the existing replay/ownership path.
+No new record extent or executable helper authority is needed.

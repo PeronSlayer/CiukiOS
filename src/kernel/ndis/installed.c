@@ -95,13 +95,16 @@ static int parameters(struct installed *s)
         if(ciuki_ansi_to_utf16(ciuki_system_ansi_page(),p->name,strlen(p->name),
             out->parameter[j].name,sizeof(out->parameter[j].name),&produced,&required)!=CIUKI_ANSI_OK) return 0;
         out->parameter[j].name_bytes=(uint16_t)produced;
-        if(p->type==NDP_STRING) {
-            if(p->bytes>128) return 0;
-            out->parameter[j].type=2;
-            if(ciuki_ansi_to_utf16(ciuki_system_ansi_page(),p->data,p->bytes-1,
+        if(p->type==NDP_STRING || p->type==NDP_MULTI_STRING) {
+            if(!ndp_data_valid(p->type,p->data,p->bytes)) return 0;
+            unsigned count=p->bytes-(p->type==NDP_STRING?1u:0u);
+            if(count>sizeof(out->parameter[j].value)/2) return 0;
+            out->parameter[j].type=p->type==NDP_STRING?2:3;
+            if(ciuki_ansi_to_utf16(ciuki_system_ansi_page(),p->data,count,
                 out->parameter[j].value,sizeof(out->parameter[j].value),&produced,&required)!=CIUKI_ANSI_OK) return 0;
             out->parameter[j].value_bytes=(uint16_t)produced;
         } else {
+            if((p->type!=NDP_DWORD && p->type!=NDP_BINARY) || !ndp_data_valid(p->type,p->data,p->bytes)) return 0;
             out->parameter[j].type=p->type==NDP_DWORD?0:4;
             out->parameter[j].value_bytes=(uint16_t)p->bytes;memcpy(out->parameter[j].value,p->data,p->bytes);
         }
