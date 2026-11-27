@@ -454,6 +454,78 @@ static void test_triangle(const char *path)
     free(f.s.mem);
 }
 
+/* An independently populated coordinate ramp, not a Mesa-produced image.
+ * The clear fixture supplies the existing point/PVS/ALU pipeline. Replace
+ * only its RS texture input and documented sampler state. */
+static void test_texture(void)
+{
+    int before = failures;
+    static struct fixture f;
+    memset(&f, 0, sizeof(f));
+    struct r3d *m = r3d_create();
+    struct run run = {0};
+    CHECK(m && !run_fixture("tests/host/radeon_kms_r300_glclear.cs", &f, m, &run));
+    if (!m || failures != before) { r3d_destroy(m); free(f.s.mem); return; }
+    const uint32_t *point = find_draw(&f.cs[0], 0x35, 1, 0);
+    struct bo *target = find_bo(&f.s, f.cs[0].rel[0].handle);
+    CHECK(point && target);
+    if (!point || !target) { r3d_destroy(m); free(f.s.mem); return; }
+    unsigned w = (unsigned)(2 * f32(point[1])), h = (unsigned)(2 * f32(point[2]));
+    CHECK(w == 64 && h == 32);
+    uint64_t base = f.s.bytes;
+    uint8_t *grown = realloc(f.s.mem, (size_t)(base + 64 * 32 * 4));
+    CHECK(grown);
+    if (!grown) { r3d_destroy(m); free(f.s.mem); return; }
+    f.s.mem = grown; f.s.bytes += 64 * 32 * 4;
+    for (unsigned y = 0; y < 32; y++) for (unsigned x = 0; x < 64; x++) {
+        uint32_t value = 0xff000000u | (y << 16) | (x << 8) | (x ^ y);
+        memcpy(f.s.mem + base + (y * 64 + x) * 4, &value, 4);
+    }
+    struct r3d_mem mem = {&f.s, gpu_ptr};
+    r3d_write(m, 0x4008, 0x00020001); /* point stuffing, STR for TEX0 */
+    r3d_write(m, 0x4200, 0); r3d_write(m, 0x4204, 0x3f800000);
+    r3d_write(m, 0x4208, 0x3f800000); r3d_write(m, 0x420c, 0);
+    r3d_write(m, 0x4104, 1);
+    const uint32_t filter = 2 | (2 << 3) | (1 << 9) | (1 << 11);
+    r3d_write(m, 0x4400, filter);
+    r3d_write(m, 0x4480, 63 | (31 << 11));
+    const uint32_t format = 12 | (3 << 9) | (2 << 12) | (1 << 15);
+    r3d_write(m, 0x44c0, format);
+    r3d_write(m, 0x4540, (uint32_t)(GPU_BASE + base));
+    r3d_write(m, 0x4310, (r3d_reg(m, 0x4310) & 0x1fff) | (1 << 16) | (4 << 19) | (5 << 22));
+    r3d_write(m, 0x4330, r3d_reg(m, 0x4330) | (1 << 3) | (1 << 6)); /* TEX0 -> temp1 */
+    r3d_write(m, 0x4600, 8); /* a single level, texture then ALU */
+    r3d_write(m, 0x4620, 1 | (1 << 15)); /* LD temp0, temp1, texture0 */
+    CHECK(r3d_packet3(m, 0x35, point, 9, &mem) == 1);
+    unsigned mismatches = 0;
+    for (unsigned y = 0; y < 32; y++) for (unsigned x = 0; x < 64; x++) {
+        uint32_t pixel;
+        long long offset = r3d_color_offset(r3d_reg(m, 0x4e38), x, y);
+        if (offset < 0 || (uint64_t)offset + 4 > target->size) { mismatches++; continue; }
+        memcpy(&pixel, f.s.mem + target->gpu - GPU_BASE + (uint64_t)offset, 4);
+        if (pixel != (0xff000000u | (y << 16) | (x << 8) | (x ^ y))) mismatches++;
+    }
+    CHECK(!mismatches);
+    struct r3d_stats a, b;
+    r3d_get_stats(m, &a);
+    CHECK(!a.unsupported);
+    /* Deliberately unsupported state must fail before writing any pixel. */
+    r3d_write(m, 0x4400, (filter & ~(3 << 11)) | (2 << 11));
+    CHECK(r3d_packet3(m, 0x35, point, 9, &mem) == -1);
+    r3d_get_stats(m, &b);
+    CHECK(b.pixels == a.pixels && b.unsupported == a.unsupported + 1 && strstr(b.last_unsupported, "nearest/clamp"));
+    r3d_write(m, 0x4400, filter); r3d_write(m, 0x44c0, (format & ~31u) | 6); /* RGB565 */
+    CHECK(r3d_packet3(m, 0x35, point, 9, &mem) == -1);
+    r3d_get_stats(m, &b);
+    CHECK(b.pixels == a.pixels && b.unsupported == a.unsupported + 2);
+    r3d_write(m, 0x44c0, format); r3d_write(m, 0x4620, 1 | (3 << 15)); /* PROJ */
+    CHECK(r3d_packet3(m, 0x35, point, 9, &mem) == -1);
+    r3d_get_stats(m, &b);
+    CHECK(b.pixels == a.pixels && b.unsupported == a.unsupported + 3);
+    printf("texture model: 2048 independent ramp pixels, linear-filter/RGB565/PROJ refusals %s\n", failures == before ? "PASS" : "FAIL");
+    r3d_destroy(m); free(f.s.mem);
+}
+
 int main(int argc, char **argv)
 {
     const char *clear = "tests/host/radeon_kms_r300_glclear.cs";
@@ -472,6 +544,7 @@ int main(int argc, char **argv)
             test_triangle(tri[i]);
         }
     }
+    test_texture();
     printf("%s (%d failures)\n", failures ? "FAIL" : "PASS", failures);
     return failures ? 1 : 0;
 }

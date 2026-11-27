@@ -112,6 +112,9 @@ CONFIGURATION_DEPENDENT = {'XAACreateInfoRec', 'xf86CreateCursorInfoRec', 'xddx_
                            'xddx_cursor_decide', 'cursor_record', 'xddx_xf86_cursors_init_core',
                            'xf86_crtc_convert_cursor_to_argb', 'xf86_load_cursor_argb',
                            'xf86_load_cursor_image', 'xf86_reload_cursors',
+                           # The pinned helper's whole body is under RENDER;
+                           # it reads only CRTC/output records, whose layout is invariant.
+                           'xf86CrtcSetScreenSubpixelOrder',
                            # Native ARGB preflight is referenced only by the Render cursor core.
                            'xddx_crtc_use_argb'}
 
@@ -271,6 +274,31 @@ class SharedServerTests(unittest.TestCase):
         self.assertEqual(set(xddx['SERVER_DEFINES']), {'-DRENDER=1', '-DPANORAMIX=1'})
         with tempfile.TemporaryDirectory(prefix='xddx-config-', dir=self.folder) as temp:
             out = Path(temp)
+            # RENDER controls the new helper's presence, rather than the
+            # layout of the records it reads. Check that separately so its
+            # configuration exemption cannot hide a moved field.
+            probe = out / 'crtc-layout.c'
+            probe.write_text('''#include "xddx.h"
+#include "xf86Crtc.h"
+const unsigned crtc_layout[] __attribute__((section(".xddx_crtc_layout"))) = {
+    sizeof(struct xddx), offsetof(struct xddx, screens),
+    sizeof(struct xddx_screen), offsetof(struct xddx_screen, screen),
+    sizeof(ScreenRec), offsetof(ScreenRec, myNum), offsetof(ScreenRec, subpixel_order),
+    sizeof(ScrnInfoRec), offsetof(ScrnInfoRec, privates),
+    sizeof(xf86CrtcConfigRec), offsetof(xf86CrtcConfigRec, num_crtc),
+    offsetof(xf86CrtcConfigRec, crtc), offsetof(xf86CrtcConfigRec, num_output),
+    offsetof(xf86CrtcConfigRec, output), sizeof(xf86CrtcRec),
+    offsetof(xf86CrtcRec, rotation), sizeof(xf86OutputRec),
+    offsetof(xf86OutputRec, crtc), offsetof(xf86OutputRec, subpixel_order)
+};
+''')
+            layouts = []
+            for tag, flags in (('plain', plain_flags), ('render', render_flags)):
+                obj, data = out / (tag + '-layout.o'), out / (tag + '-layout.bin')
+                quiet(['clang', *build['CFLAGS'], *flags, *xddx['server_includes'](), '-c', probe, '-o', obj])
+                quiet(['llvm-objcopy', '--dump-section=.xddx_crtc_layout=' + str(data), obj])
+                layouts.append(data.read_bytes())
+            self.assertEqual(layouts[0], layouts[1])
             differing = set()
             for index, source in enumerate(xddx['server_sources']()):
                 code = []

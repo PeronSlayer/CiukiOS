@@ -28,12 +28,13 @@
  * What returns -1 (unsupported, named in stats.last_unsupported): lines,
  * line loops and type-2 triangles; PVS_BYPASS; relative addressing, A0,
  * alternate temporaries, predication, dual math ops, flow control in the
- * PVS; US texture instructions, W output; blending, ROPs other than copy,
+ * PVS; texture instructions other than single-level 2D nearest/clamp LD,
+ * W output; blending, ROPs other than copy,
  * dithering, fog, alpha test/alpha-to-mask, multiwrite, AA; stencil, HiZ,
  * Z compression/fast fill, 13E3 Z, CMASK/ZMASK/HIZ clear packets; colour
  * formats other than ARGB8888, square microtiles, colour endian swaps;
  * user clip planes and vertices with w <= 0 that would need homogeneous
- * clipping; point sprites with per-vertex size or texture stuffing;
+ * clipping; point sprites with per-vertex size or non-ST/STR stuffing;
  * polygon offset; the legacy 3D_DRAW_VBUF/IMMD/INDX and 3D_DRAW_128
  * packets. */
 #include "radeon_kms_r300_model.h"
@@ -54,13 +55,16 @@ enum {
     VAP_CLIP_CNTL = 0x221c, VAP_PVS_CODE_CNTL_0 = 0x22d0, VAP_PVS_CONST_CNTL = 0x22d4,
     VAP_PVS_FLOW_CNTL_OPC = 0x22dc,
     GB_ENABLE = 0x4008, GB_MSPOS0 = 0x4010, GB_TILE_CONFIG = 0x4018, GB_AA_CONFIG = 0x4020,
+    GA_POINT_S0 = 0x4200, GA_POINT_T0 = 0x4204, GA_POINT_S1 = 0x4208, GA_POINT_T1 = 0x420c,
     GA_POINT_SIZE = 0x421c, GA_COLOR_CONTROL = 0x4278, GA_SOLID_RG = 0x427c, GA_SOLID_BA = 0x4280,
     GA_POLY_MODE = 0x4288, GA_ROUND_MODE = 0x428c, GA_OFFSET = 0x4290,
     SU_POLY_OFFSET_ENABLE = 0x42b4, SU_CULL_MODE = 0x42b8, SU_DEPTH_SCALE = 0x42c0, SU_DEPTH_OFFSET = 0x42c4,
     RS_COUNT = 0x4300, RS_INST_COUNT = 0x4304, RS_IP_0 = 0x4310, RS_INST_0 = 0x4330,
     SC_HYPERZ_EN = 0x43a4, SC_CLIP_0_A = 0x43b0, SC_CLIP_RULE = 0x43d0, SC_SCISSOR0 = 0x43e0, SC_SCISSOR1 = 0x43e4,
     SC_EDGERULE = 0x43a8,
-    US_CONFIG = 0x4600, US_CODE_OFFSET = 0x4608, US_CODE_ADDR_0 = 0x4610, US_OUT_FMT_0 = 0x46a4,
+    TX_ENABLE = 0x4104, TX_FILTER0 = 0x4400, TX_FORMAT0 = 0x4480, TX_FORMAT1 = 0x44c0,
+    TX_FORMAT2 = 0x4500, TX_OFFSET = 0x4540,
+    US_CONFIG = 0x4600, US_CODE_OFFSET = 0x4608, US_CODE_ADDR_0 = 0x4610, US_TEX_INST = 0x4620, US_OUT_FMT_0 = 0x46a4,
     R400_US_CODE_BANK = 0x46b8, R400_US_CODE_EXT = 0x46bc,
     US_ALU_RGB_ADDR_0 = 0x46c0, US_ALU_ALPHA_ADDR_0 = 0x47c0, US_ALU_RGB_INST_0 = 0x48c0,
     US_ALU_ALPHA_INST_0 = 0x49c0, FG_FOG_BLEND = 0x4bc0, FG_ALPHA_FUNC = 0x4bd4, FG_DEPTH_SRC = 0x4bd8,
@@ -282,7 +286,7 @@ static int check_state(struct r3d *m)
     if (R(m, VAP_CLIP_CNTL) & 0x3fu) unsupported(m, "user clip planes (VAP_CLIP_CNTL.UCP_ENA)");     /* [R3XX] 3718 */
     if (R(m, VAP_PVS_FLOW_CNTL_OPC)) unsupported(m, "PVS flow control (VAP_PVS_FLOW_CNTL_OPC)");
     if (R(m, GB_AA_CONFIG) & 1u) unsupported(m, "antialiasing (GB_AA_CONFIG.AA_ENABLE)");          /* [R3XX] 1224 */
-    if (R(m, GB_ENABLE) & 7u) unsupported(m, "texture stuffing (GB_ENABLE)");                       /* [R3XX] 1243 */
+    if (R(m, GB_ENABLE) & 6u) unsupported(m, "line/triangle texture stuffing (GB_ENABLE)");       /* [R3XX] 1243 */
     if (R(m, GA_POLY_MODE) & 3u) unsupported(m, "GA_POLY_MODE");
     if (R(m, SU_POLY_OFFSET_ENABLE) & 7u) unsupported(m, "polygon offset");
     if (R(m, SC_HYPERZ_EN) & 1u) unsupported(m, "SC_HYPERZ_EN.HZ_EN");
@@ -312,7 +316,6 @@ static int check_state(struct r3d *m)
         if (r3d_depth_offset(format, R(m, ZB_DEPTHPITCH), 0, 0) < 0) unsupported(m, "depth pitch/tiling");
     }
     /* US: [R3XX] US_CONFIG (3516): NLEVEL 2:0, FIRST_TEX 3. */
-    if (R(m, US_CONFIG) & 8u) unsupported(m, "US texture instructions (US_CONFIG.FIRST_TEX)");
     if (R(m, US_CONFIG) & 7u) unsupported(m, "US indirection levels (US_CONFIG.NLEVEL %u)", R(m, US_CONFIG) & 7u);
     /* fx-r300 round 6, R4xx: the extended fragment shader registers Mesa
      * 21.3.9 writes on is_r400 chips (r300_fs.c 331-336, 347-349, 388-391;
@@ -665,6 +668,52 @@ static int us_run(struct r3d *m, float t[32][4], float color[4], int *written)
     uint32_t addr = R(m, US_CODE_ADDR_0 + 4 * 3), offset = R(m, US_CODE_OFFSET);
     unsigned start = (addr & 0x3f) + (offset & 0x3f), size = ((addr >> 6) & 0x3f) + 1;
     if ((addr >> 23) & 1) { unsupported(m, "US W output (US_CODE_ADDR.W_OUT)"); return -1; }
+    if (R(m, US_CONFIG) & 8u) {
+        /* [R3XX] 3480-3515,3625-3650: this node's texture instructions
+         * execute before its ALU pairs; all LD coordinates are read before
+         * writing that instruction's destination temporary. */
+        unsigned first = ((addr >> 12) & 31) + ((offset >> 13) & 31);
+        unsigned count = ((addr >> 17) & 31) + 1;
+        for (unsigned n = 0; n < count; n++) {
+            uint32_t ins = R(m, US_TEX_INST + 4 * ((first + n) & 31));
+            unsigned src = ins & 31, dst = (ins >> 6) & 31, unit = (ins >> 11) & 15;
+            unsigned op = (ins >> 15) & 7;
+            if (!op) continue;
+            uint32_t fmt0 = R(m, TX_FORMAT0 + 4 * unit), fmt1 = R(m, TX_FORMAT1 + 4 * unit);
+            uint32_t filter = R(m, TX_FILTER0 + 4 * unit), texoff = R(m, TX_OFFSET + 4 * unit);
+            if (op != 1 || !(R(m, TX_ENABLE) & (1u << unit)) ||
+                (fmt1 & 31) != 12 || (fmt1 & 0x07e001e0u) || (fmt0 & 0x7fc00000u) ||
+                (texoff & 3) || ((texoff >> 3) & 3) > 1 ||
+                (filter & 63) != (2u | (2u << 3)) ||
+                ((filter >> 9) & 3) != 1 || ((filter >> 11) & 3) != 1 ||
+                ((filter >> 13) & 3) > 1 || (filter & 0x001f8000u)) {
+                unsupported(m, "2D nearest/clamp LD state: op=%u fmt=%08x/%08x filter=%08x offset=%08x",
+                            op, fmt0, fmt1, filter, texoff); return -1;
+            }
+            unsigned width = (fmt0 & 2047) + 1, height = ((fmt0 >> 11) & 2047) + 1;
+            unsigned pitch = fmt0 >> 31 ? (R(m, TX_FORMAT2 + 4 * unit) & 0x3fff) + 1 : width;
+            double s = t[src][0], v = t[src][1];
+            if (!isfinite(s) || !isfinite(v) || pitch < width) {
+                unsupported(m, "invalid texture coordinate/pitch"); return -1;
+            }
+            unsigned x = s <= 0 ? 0 : s >= 1 ? width - 1 : (unsigned)(s * width);
+            unsigned y = v <= 0 ? 0 : v >= 1 ? height - 1 : (unsigned)(v * height);
+            long long at = surface_offset(4, pitch, (texoff >> 2) & 1, (texoff >> 3) & 3, x, y);
+            if (at < 0) { unsupported(m, "unsupported texture pitch/tiling"); return -1; }
+            const unsigned char *p = mem_at(m, m->mem, (uint64_t)(texoff & ~31u) + (uint64_t)at, 4);
+            if (!p) { unsupported(m, "texture storage unmapped"); return -1; }
+            /* [R3XX] TX_FORMAT1 SEL_ALPHA/RED/GREEN/BLUE select raw
+             * components 0..3 or constants 0/1 before the shader. */
+            const unsigned shift[] = {12, 15, 18, 9};
+            float result[4];
+            for (unsigned c = 0; c < 4; c++) {
+                unsigned sel = (fmt1 >> shift[c]) & 7;
+                if (sel > 5) { unsupported(m, "texture swizzle %u", sel); return -1; }
+                result[c] = sel < 4 ? p[sel] / 255.0f : sel == 5 ? 1.0f : 0.0f;
+            }
+            memcpy(t[dst], result, sizeof(result));
+        }
+    }
     *written = 0;
     for (unsigned n = 0; n < size; n++) {
         unsigned i = (start + n) & 63;
@@ -813,6 +862,7 @@ static int zfunc(unsigned f, uint32_t z, uint32_t old)
     }
 }
 
+static void sample_pos(const struct r3d *, int, int, long long *, long long *);
 static void fragment(struct r3d *m, const struct prim *p, int px, int py, const double b[3])
 {
     const struct r3d_mem *mem = m->mem;
@@ -858,12 +908,30 @@ static void fragment(struct r3d *m, const struct prim *p, int px, int py, const 
     for (unsigned i = 0; i < ninst; i++) {
         uint32_t inst = R(m, RS_INST_0 + 4 * i);
         if ((inst >> 3) & 7) {                                         /* TEX_CN */
-            uint32_t ip = R(m, RS_IP_0 + 4 * (inst & 7));
+            unsigned tex = inst & 7;
+            uint32_t ip = R(m, RS_IP_0 + 4 * tex);
             unsigned ptr = ip & 0x3f, addr = (inst >> 6) & 0x1f;
+            unsigned stuff = !p->v[1] && (R(m, GB_ENABLE) & 1) ? (R(m, GB_ENABLE) >> (16 + 2 * tex)) & 3 : 0;
+            if (stuff == 3) { unsupported(m, "reserved point stuffing source"); return; }
             for (int c = 0; c < 4; c++) {
                 unsigned sel = (ip >> (13 + 3 * c)) & 7;
                 float v;
-                if (sel < 4) {
+                if (stuff && sel < 2) {
+                    long long sx, sy;
+                    sample_pos(m, px, py, &sx, &sy);
+                    uint32_t size = R(m, GA_POINT_SIZE);
+                    double half = sel ? size & 0xffff : size >> 16;
+                    if (!half) { unsupported(m, "zero point texture dimension"); return; }
+                    double pos = sel ? p->v[0]->ys - sy : sx - p->v[0]->xs;
+                    double f = (pos + half) / (2 * half);
+                    float a = F(m, sel ? GA_POINT_T0 : GA_POINT_S0);
+                    float b = F(m, sel ? GA_POINT_T1 : GA_POINT_S1);
+                    v = (float)(a + f * (b - a));
+                } else if (stuff && sel < 4) {
+                    /* STR stuffing propagates the point's R; Q remains 1.
+                     * ST stuffing's absent components are 0/1. */
+                    v = sel == 2 && stuff == 2 && ptr + 2 < 32 ? p->v[0]->tex[ptr + 2] : sel == 3 ? 1.0f : 0.0f;
+                } else if (sel < 4) {
                     unsigned k = ptr + sel;
                     v = k < it_count && k < 32
                             ? lerp_attr(p, b, p->v[0]->tex[k], p->v[1] ? p->v[1]->tex[k] : 0, p->v[2] ? p->v[2]->tex[k] : 0)

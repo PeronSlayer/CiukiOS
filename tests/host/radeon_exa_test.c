@@ -54,7 +54,7 @@ void RADEONEngineInit(ScrnInfoPtr scrn) { assert(scrn); engine_inits++; }
 FORBID(RADEONCPFlushIndirect); FORBID(RADEONWaitForIdleMMIO); FORBID(RADEONWaitForFifoFunction);
 FORBID(RADEONInit3DEngine); FORBID(__wrap_exaMarkSync); FORBID(__wrap_exaWaitSync);
 
-FORBID(PictureTransformPoint); FORBID(radeonGetPixmapOffset);
+FORBID(radeonGetPixmapOffset);
 FORBID(radeon_pick_best_crtc); FORBID(RADEONWaitForVLineMMIO);
 static void predicates(ScreenPtr screen, RADEONInfoPtr info)
 {

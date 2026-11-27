@@ -31,6 +31,8 @@
 #include "xf86Crtc.h"
 #include "xf86RandR12.h"
 #include "fbdevhw.h"
+#include "picturestr.h"
+#include "xddx_objects.h"
 #include <string.h>
 
 #define LIMIT 32
@@ -76,6 +78,8 @@ xf86CrtcPtr xf86CrtcCreate(ScrnInfoPtr s, const xf86CrtcFuncsRec *f)
         crtc->gamma_red[i] = crtc->gamma_green[i] = crtc->gamma_blue[i] = (CARD16)(i * 257);
     crtc->version = XF86_CRTC_VERSION; crtc->scrn = s; crtc->funcs = f;
     crtc->rotation = crtc->desiredRotation = RR_Rotate_0;
+    RRTransformInit(&crtc->transform);
+    RRTransformInit(&crtc->desiredTransform);
     for (int i = 0; i < 3; i++) {
         crtc->crtc_to_framebuffer.matrix[i][i] = 1 << 16;
         crtc->f_crtc_to_framebuffer.m[i][i] = 1;
@@ -104,6 +108,8 @@ void xf86CrtcDestroy(xf86CrtcPtr crtc)
         CARD32 low = index ? ((1u << index) - 1u) : 0;
         c->output[o]->possible_crtcs = (m & low) | (index == 31 ? 0 : (m >> (index + 1)) << index);
     }
+    RRTransformFini(&crtc->transform);
+    RRTransformFini(&crtc->desiredTransform);
     xfree(crtc->params); xfree(crtc->gamma_red); xfree(crtc);
 }
 Bool xf86CrtcInUse(xf86CrtcPtr crtc)
@@ -154,6 +160,41 @@ void xf86OutputDestroy(xf86OutputPtr o)
     xfree(o);
 }
 static Bool healthy(void) { return xddx_current && !xddx_current->fault; }
+/* xf86Rotate.c 1.7.7 identity branch. The native server admits no RandR
+ * rotation/shadow compositor; refuse those requests without changing them.
+ * Translation still needs both transforms: cursor/video clipping consume
+ * them even for the ordinary unrotated KMS desktop. */
+Bool xf86CrtcRotate(xf86CrtcPtr crtc)
+{
+    xf86CrtcConfigPtr c = crtc ? config_for(crtc->scrn) : NULL;
+    if (!c || !healthy() || crtc->rotation != RR_Rotate_0 || crtc->transformPresent ||
+        crtc->x < 0 || crtc->y < 0 || crtc->x > 32767 || crtc->y > 32767 ||
+        crtc->mode.HDisplay <= 0 || crtc->mode.VDisplay <= 0 ||
+        crtc->mode.HDisplay > 32767 - crtc->x || crtc->mode.VDisplay > 32767 - crtc->y ||
+        crtc->x + crtc->mode.HDisplay > crtc->scrn->virtualX ||
+        crtc->y + crtc->mode.VDisplay > crtc->scrn->virtualY ||
+        ((crtc->rotatedPixmap || crtc->rotatedData) && (!crtc->funcs || !crtc->funcs->shadow_destroy)))
+        return FALSE;
+    PictTransform fixed;
+    struct pict_f_transform forward, inverse;
+    Bool needed;
+    if (!xddx_transform_compute(crtc->x, crtc->y, crtc->mode.HDisplay, crtc->mode.VDisplay,
+        crtc->rotation, NULL, &fixed, &forward, &inverse, &needed) || needed) return FALSE;
+    if (crtc->rotatedPixmap || crtc->rotatedData) {
+        crtc->funcs->shadow_destroy(crtc, crtc->rotatedPixmap, crtc->rotatedData);
+        if (!healthy()) return FALSE;
+        crtc->rotatedPixmap = NULL; crtc->rotatedData = NULL;
+    }
+    crtc->crtc_to_framebuffer = fixed;
+    crtc->f_crtc_to_framebuffer = forward;
+    crtc->f_framebuffer_to_crtc = inverse;
+    crtc->transform_in_use = FALSE;
+    xfree(crtc->params); crtc->params = NULL; crtc->nparams = 0;
+    crtc->filter = NULL; crtc->filter_width = crtc->filter_height = 0;
+    crtc->bounds = (BoxRec){crtc->x, crtc->y, crtc->x + crtc->mode.HDisplay,
+                          crtc->y + crtc->mode.VDisplay};
+    return TRUE;
+}
 /* xf86Crtc.c 1.7.7: outputs without a CRTC and disabled CRTCs are turned off
  * (DPMS Off), the disabled CRTCs forget their mode and become inactive. No
  * rotation shadow or RandR notification exists here; missing hooks are skipped. */
@@ -174,7 +215,7 @@ void xf86DisableUnusedFunctions(ScrnInfoPtr s)
 Bool xf86CrtcSetMode(xf86CrtcPtr crtc, DisplayModePtr mode, Rotation rotation, int x, int y)
 {
     xf86CrtcConfigPtr c = crtc ? config_for(crtc->scrn) : NULL;
-    if (!c || !healthy()) return FALSE;
+    if (!c || !healthy() || xddx_exa_access_active(crtc->scrn->pScreen)) return FALSE;
     /* fx-ddxr128: a driver attached to the firmware scanout keeps it; the
      * request is only recorded (no CRTC or output callback runs). */
     if (xddx_current->driver && xddx_current->driver->scanout_kept && xddx_current->driver->scanout_kept()) {
@@ -186,6 +227,7 @@ Bool xf86CrtcSetMode(xf86CrtcPtr crtc, DisplayModePtr mode, Rotation rotation, i
      * modeset; everything unused is switched off and the request succeeds. */
     crtc->enabled = xf86CrtcInUse(crtc);
     if (!crtc->enabled) {
+        xddx_dri2_invalidate(crtc->scrn->pScreen);
         xf86DisableUnusedFunctions(crtc->scrn);
         return healthy();
     }
@@ -205,6 +247,7 @@ Bool xf86CrtcSetMode(xf86CrtcPtr crtc, DisplayModePtr mode, Rotation rotation, i
     }
     DisplayModePtr adjusted = xf86DuplicateMode(mode);
     if (!adjusted) return FALSE;
+    xddx_dri2_invalidate(crtc->scrn->pScreen);
     DisplayModeRec saved = crtc->mode;
     int sx = crtc->x, sy = crtc->y;
     Rotation sr = crtc->rotation;
@@ -257,8 +300,10 @@ done:
 }
 void xf86CrtcSetOrigin(xf86CrtcPtr crtc, int x, int y)
 {
-    if (!crtc || !healthy() || x < 0 || y < 0 || crtc->rotation != RR_Rotate_0) return;
+    if (!crtc || !healthy() || x < 0 || y < 0 || crtc->rotation != RR_Rotate_0 ||
+        xddx_exa_access_active(crtc->scrn->pScreen)) return;
     if (crtc->funcs->set_origin) {
+        xddx_dri2_invalidate(crtc->scrn->pScreen);
         int sx = crtc->x, sy = crtc->y;
         crtc->x = x; crtc->y = y; crtc->funcs->set_origin(crtc, x, y);
         if (!healthy()) { crtc->x = sx; crtc->y = sy; }
@@ -413,3 +458,6 @@ xf86LeaveVTProc *fbdevHWLeaveVTWeak(void){return NULL;}
 
 /* GetScratchPixmapHeader/FreeScratchPixmapHeader: the pinned dix/pixmap.c
  * (native_pixmap.c, fx-ddxintel) replaces the fx-ddxr128 stand-ins. */
+
+/* Whole definitions from the pinned server, once for all DDX ports. */
+#include "gen/xf86Crtc.c.inc"

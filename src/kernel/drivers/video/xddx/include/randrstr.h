@@ -68,9 +68,32 @@ RRPropertyPtr RRQueryOutputProperty(RROutputPtr, Atom);
 RRPropertyValuePtr RRGetOutputProperty(RROutputPtr, Atom, Bool);
 Bool RRPostPendingProperties(RROutputPtr);
 
-typedef struct { double matrix[3][3]; } pixman_f_transform;
-typedef struct { int matrix[3][3]; } pixman_transform_t;
-typedef struct { PictTransform transform; pixman_f_transform f_transform, f_inverse; } RRTransformRec, *RRTransformPtr;
+typedef struct pict_f_transform pixman_f_transform;
+typedef PictTransform pixman_transform_t;
+/* Complete consumed rrtransform.h record, from the same 1.7.7 server. */
+typedef struct _rrTransform {
+    PictTransform transform;
+    struct pict_f_transform f_transform;
+    struct pict_f_transform f_inverse;
+    PictFilterPtr filter;
+    xFixed *params;
+    int nparams;
+    int width;
+    int height;
+} RRTransformRec, *RRTransformPtr;
+void RRTransformInit(RRTransformPtr);
+void RRTransformFini(RRTransformPtr);
+Bool RRTransformEqual(RRTransformPtr, RRTransformPtr);
+Bool RRTransformSetFilter(RRTransformPtr, PictFilterPtr, xFixed *, int, int, int);
+Bool RRTransformCopy(RRTransformPtr, RRTransformPtr);
+Bool RRTransformCompute(int, int, int, int, Rotation, RRTransformPtr,
+                        PictTransformPtr, struct pict_f_transform *, struct pict_f_transform *);
+/* Private checked native boundary: FALSE leaves every output unchanged.
+ * Matrix coefficients in rr->transform are authoritative; cached floats
+ * are reconstructed. `needed` is upstream's nontranslation classification. */
+Bool xddx_transform_compute(int, int, int, int, Rotation, RRTransformPtr,
+                           PictTransformPtr, struct pict_f_transform *,
+                           struct pict_f_transform *, Bool *needed);
 Bool RRCrtcGammaSet(RRCrtcPtr, CARD16 *, CARD16 *, CARD16 *);
 /* randr/rrscreen.c (fx-svga round 2: xf86-video-vmware VMwareCtrl after a
  * topology change); no RandR client is notified in the native profile. */

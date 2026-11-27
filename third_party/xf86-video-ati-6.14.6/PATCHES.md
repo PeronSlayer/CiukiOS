@@ -307,6 +307,23 @@ collisions before localization. Mode/DRI2/EXA/DRM lifecycle imports remain
 explicit source-stage dependencies, never a widened kernel allowlist.
 This source composition is not a running KMS display provider yet.
 
+### Continuation round 3: retained native back-buffer attachments
+
+The same private `ciuki/radeon_present.c` now exposes acquire/submit/release
+entries over the shared native DRI2 registry. Acquisition exports copied
+token/name/pitch/format/geometry after validating actual KMS/VT/primary
+master, EXA/CS/BO-manager identity, distinct front/back BOs and the back's
+VRAM allocation domain. It lends no BO or pixmap pointer. Submission checks
+the current screen pixmap and front BO again, validates the retained token,
+executes the original DRI2 CopyRegion, and flushes the DDX CS. The original
+previous-front wait remains intact. Cancellation drops the DDX attachment
+references; separately imported GEM handles retain their own kernel lifetime.
+This is platform glue, with no alteration to original DRI2 copy/create/destroy
+algorithms, admission flags, public SDK ABI or upstream archived bytes.
+Full native ownership/lifecycle and DRI2 scheduling remain prerequisites
+for connecting this component to live Gallium PRESENT. Raw nm audits cover
+the included DRI2 C unit against libdrm, the shared server and the module.
+
 ## fx-r300 Round 13 continuation
 
 `ciuki/radeon_drm.c` implements the native libdrm OS bindings for an
@@ -353,3 +370,92 @@ file/handle/offset/size at map time and lease/address/size at release, so
 several views may share an address safely. Final unmap still clears the
 cached pointer; no placement pin or process-fault emulator is introduced.
 The Gallium personality and all original release bytes are unchanged.
+
+## Round 13 continuation: transient cursor views and legacy transport
+
+Original release files remain unchanged. Exact-match generated adaptations:
+
+- radeon_kms.c no longer keeps each cursor BO mapped from allocation to
+  destruction. drmmode_display.c maps only during the serialized 64x64 ARGB
+  upload, checks BO capacity/map failure, and unmaps before a KMS cursor pin
+  or migration. Existing faults refuse uploads. Failure latches the existing
+  recoverable server fault. This replaces a faultable Linux process mmap with
+  a placement-limited native kernel view; it adds no permanent pins.
+- The shared server's ARGB dispatch reports a new upload fault before calling
+  ShowCursor, including host fixtures without physical_read.
+- libdrm_legacy.c selects 23 complete ioctl/map/DMA/AGP routines from the one
+  pinned libdrm 2.4.110 xf86drm.c. It preserves notices and original line
+  references. DMA calls the private drmIoctl transport; drmMap uses native
+  4096-byte pages, checks NULL/zero/wrapping lengths, and retains native GEM
+  offset/handle authorisation. No host ioctl/mmap or second DRM owner exists.
+  drmMapBufs checks count/multiplication, both result allocations and a growing
+  second response; failed allocations release their own records. drmUnmapBufs
+  retains its records on a refused unmap and marks successful releases for a
+  safe retry. DMA/AGP/SG NULL output arguments are rejected. The KMS module
+  supplies the actual legacy ioctl errors; no successful DRI1 substitute is
+  introduced. Gallium's separate libdrm personality remains unchanged.
+
+Raw nm duplicate-definition checks cover the included-C native fixtures, the
+shared server, libdrm and actual Radeon module before localisation, as well
+as the target DDX beside sibling ports. The cursor fixture invokes the
+original static upload callback and real KMS SetCursor on every existing
+family fixture. This is component evidence, not PreInit/ScreenInit or scanout.
+
+Additional VT compatibility/error propagation: radeon_kms.c returns failed
+SetMaster before vtSema or mode work. LeaveVT hides cursors before DropMaster
+(Linux 6.1 MODE_CURSOR requires DRM_MASTER) and faults on failed release.
+The former post-release hide is removed. drmmode cursor hide/show/move check
+the real ioctl result. The shared server retains ACTIVE/vtSema after a
+LeaveVT fault, including native transport fixtures without physical_read.
+No replacement encoder or synthetic master is introduced.
+
+The generated drmDMA request is also zero-initialised before its fields are
+assigned, so native ioctl padding never carries uninitialised stack bytes.
+
+The original DRM wakeup callback now checks drmHandleEvent's result and
+latches a recoverable server fault on read/framing failure. The connected
+fixture uses that original callback on the real queue/readiness/libdrm path;
+it no longer substitutes its own native wakeup callback. This does not
+provide the unfinished frame scheduler or claim an active-display lifecycle.
+
+Nonblocking EAGAIN and interrupted EINTR reads remain transient: the next
+worker turn can retry. A drained readiness hint is tested explicitly, so a
+second observer cannot turn normal nonblocking behavior into a display fault.
+
+## Continuation round 2: native modeset and shadow view lifetimes
+
+No upstream file is modified. The generated drmmode_display.c view changes
+only error propagation and temporary storage around the existing encoder:
+
+- Initialize mode success to FALSE; convert failed drmModeSetCrtc to FALSE
+  instead of returning a negative errno as a true Bool. Do not run output
+  DPMS after failed SetCrtc. Gamma and connector DPMS errors latch the existing
+  recoverable server fault; mode setup stops on that fault. Free the temporary
+  output-ID vector at the common exit, preserving the existing CRTC rollback.
+- Front-clear map/unmap failure latches a recoverable fault. Desired-mode
+  setup checks it before modesetting; disabling an unused CRTC propagates the
+  actual SetCrtc result. No successful dummy mode or new register write exists.
+- Remove the persistent shadow-front BO mapping from initial allocation and
+  resize. Initial front allocation failure returns FALSE before dereferencing
+  it. The software framebuffer remains ordinary system memory. Shadow upload
+  registers the native radeon_shadow.c access pair around the shared packed
+  copy: real libdrm/TTM map before upload, real unmap afterwards, including a
+  copy failure. Failed access retains damage for retry.
+- Expose the original radeonShadowWindow as the private
+  radeon_ddx_shadow_window for the native upload and its connected tests. Check
+  mapped storage/row/offset/span and report only the bytes left in that row.
+  The original addressing and packed-copy algorithms are retained.
+
+radeon_shadow.[ch] is platform glue, not an upstream file. It adds no permanent
+BO pin, second display owner, userspace/SDK ABI or host mmap call. Raw nm
+checks before localisation cover this glue beside the included-C fixtures,
+all native library/server objects and the actual Radeon module/shared DRM.
+
+The model's released DDC GPIO lines now sample pulled-high pins (no monitor,
+therefore NACK), using radeon_reg.h A/Y/EN masks and NXP UM10204 3.1.1/3.1.6.
+This is host-model behavior only; it does not fabricate EDID or a connected
+monitor. The existing synthetic ATOM ROMs still have no connector table.
+The new connected component tests exercise original ATI modeset/VT callbacks,
+real CRTC/gamma/DPMS ioctls, active-front EXA GPU copy and scoped shadow views.
+They still construct server records manually; complete native ownership
+transfer and PreInit/ScreenInit/CreateScreenResources are not claimed.

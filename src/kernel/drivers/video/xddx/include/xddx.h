@@ -54,6 +54,7 @@ struct xddx_screen {
     XAAInfoRecPtr xaa;
     ExaDriverPtr exa;
     bool exa_sync_failed; /* retained until proven owner recovery/new generation */
+    unsigned exa_offscreen_counter; /* exa_offscreen.c: ExaOffscreenMarkUsed */
     CreatePixmapProcPtr exa_create_pixmap;
     DestroyPixmapProcPtr exa_destroy_pixmap;
     ModifyPixmapHeaderProcPtr exa_modify_pixmap;
@@ -378,6 +379,9 @@ void xddx_extensions_close(void);
 /* The cursor record of xddx_cursor_use: shown to the driver's UseHWCursor
  * (0, or -1: declined), and released when its screen closes. */
 int xddx_cursor_decide(struct xddx_screen *, unsigned hot_x, unsigned hot_y);
+/* Shared pixman homogeneous transform and upstream cursor pixel rounding.
+ * No output mutation on a singular/nonfinite/out-of-integer-range result. */
+Bool xddx_transform_position(const struct pict_f_transform *, int x, int y, int *out_x, int *out_y);
 void xddx_cursor_record_free(struct xddx_screen *);
 /* An ARGB cursor through UseHWCursorARGB/LoadCursorARGB (fx-svga round 2):
  * 0, -1 declined or no memory, -2 no ARGB cursors in this server or driver. */

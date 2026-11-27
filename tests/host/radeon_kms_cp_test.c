@@ -102,6 +102,8 @@ enum {
 #define REG_BYTES 0x10000u
 #define DMA_SLOTS 4096
 #define GATT_PAGES 16384 /* a 64 MiB AGP aperture */
+static int dma_fd = -1;
+static struct { void *address; uint32_t pages; } dma_views[128];
 static struct {
     uint32_t reg[REG_BYTES / 4];
     uint32_t pcie[256], pll[64];
@@ -253,6 +255,13 @@ void rk_ddx_model_2d_state(void)
     m.reg[DP_WRITE_MASK/4] = 0xffffffffu;
     m.reg[DEFAULT_SC_BOTTOM_RIGHT/4] = 0x1fff1fffu;
 }
+unsigned rk_ddx_model_3d_errors(void)
+{
+    struct r3d_stats st;
+    r3d_get_stats(r3d, &st);
+    if (st.unsupported) fprintf(stderr, "live Gallium model: %s\n", st.last_unsupported);
+    return st.unsupported + m.r3d_unsupported;
+}
 
 /* A register write the CP performs (from the ring or an IB). */
 static void cp_write(uint32_t reg, uint32_t value, bool from_ib)
@@ -367,6 +376,18 @@ static unsigned reg_read(void *ctx, unsigned reg)
 {
     (void)ctx;
     switch (reg) {
+    case 0x60: case 0x64: case 0x68: case 0x6c: {
+        /* Radeon GPIO_DDC Y bits sample open-drain pins, not the output
+         * latch. No monitor is attached: released SDA/SCL are pulled high
+         * (NXP UM10204 3.1.1/3.1.6), so a probe receives NACK. A driven
+         * low pin remains low. Masks: Linux radeon_reg.h GPIO_A/Y/EN_0/1.
+         * A zero register array falsely holds SCL low forever in a model
+         * whose clock advances only on delay, unlike the real timer. */
+        unsigned value = m.reg[reg / 4] & ~0x300u;
+        for (unsigned bit = 0; bit < 2; bit++)
+            if (!(value & (1u << (16 + bit))) || (value & (1u << bit))) value |= 1u << (8 + bit);
+        return value;
+    }
     case RBBM_STATUS:                          /* 64 free FIFO entries; GUI idle unless hung */
         return 0x40 | (m.cp_hung ? GUI_ACTIVE : 0) | (m.reset_fails ? GA_BUSY | GUI_ACTIVE : 0);
     case MC_STATUS: return 1u << 4;            /* R300_MC_IDLE */
@@ -452,8 +473,9 @@ static void *dma_take(size_t bytes, uint32_t limit, uint32_t *bus)
         if (!m.dma[i].cpu) {
             size_t rounded = (bytes + 4095) & ~(size_t)4095;
             if (m.next_bus + rounded - 1 > limit) return NULL;
-            void *p = aligned_alloc(4096, rounded);
-            if (!p) return NULL;
+            if (ftruncate(dma_fd, (off_t)(m.next_bus + rounded))) return NULL;
+            void *p = mmap(NULL, rounded, PROT_READ | PROT_WRITE, MAP_SHARED, dma_fd, (off_t)m.next_bus);
+            if (p == MAP_FAILED) return NULL;
             memset(p, 0, rounded);
             m.dma[i].cpu = p; m.dma[i].bus = m.next_bus; m.dma[i].bytes = rounded;
             m.next_bus += rounded + 4096;
@@ -467,7 +489,9 @@ static void dma_give(void *cpu, uint64_t bus)
     /* Round 5 (review finding 3): a page the CP may still fetch from. */
     if ((m.reg[CP_CSQ_CNTL / 4] >> 28) && (m.config[4] & 4)) m.freed_live++;
     for (unsigned i = 0; i < DMA_SLOTS; i++)
-        if (m.dma[i].cpu == cpu && m.dma[i].bus == bus) { free(cpu); memset(&m.dma[i], 0, sizeof(m.dma[i])); return; }
+        if (m.dma[i].cpu == cpu && m.dma[i].bus == bus) {
+            CHECK(!munmap(cpu, m.dma[i].bytes)); memset(&m.dma[i], 0, sizeof(m.dma[i])); return;
+        }
     fprintf(stderr, "dma_free of an unknown block\n");
     failures++;
 }
@@ -477,6 +501,67 @@ static void *p_dma_alloc_run(void *ctx, uint32_t pages, uint32_t limit, uint32_t
 { (void)ctx; return dma_take((size_t)pages << 12, limit, bus); }
 static void p_dma_free_run(void *ctx, void *virt, uint32_t bus, uint32_t pages) { (void)ctx; (void)pages; dma_give(virt, bus); }
 static unsigned dma_live(void) { unsigned n = 0; for (unsigned i = 0; i < DMA_SLOTS; i++) n += m.dma[i].cpu != NULL; return n; }
+/* Real virtual aliases of discontiguous DMA pages. Unlike a gather/copyback
+ * model this preserves immediately visible writes and independent views. */
+static void *p_vmap(void *ctx, void *const *pages, const uint32_t *bus, uint32_t count, int caching)
+{
+    (void)ctx; (void)caching;
+    if (!count || !pages || !bus || count > UINT32_MAX / 4096u) return NULL;
+    unsigned slot;
+    for (slot = 0; slot < 128 && dma_views[slot].address; slot++) {}
+    if (slot == 128) return NULL;
+    size_t bytes = (size_t)count * 4096;
+    void *view = mmap(NULL, bytes, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (view == MAP_FAILED) return NULL;
+    for (uint32_t i = 0; i < count; i++) {
+        bool valid = false;
+        for (unsigned j = 0; j < DMA_SLOTS; j++) {
+            if (!m.dma[j].cpu || bus[i] < m.dma[j].bus || (bus[i] & 4095)) continue;
+            uint64_t off = bus[i] - m.dma[j].bus;
+            if (off + 4096 <= m.dma[j].bytes && (char *)pages[i] == (char *)m.dma[j].cpu + off) {
+                valid = true; break;
+            }
+        }
+        if (!valid || mmap((char *)view + (size_t)i * 4096, 4096, PROT_READ | PROT_WRITE,
+                           MAP_SHARED | MAP_FIXED, dma_fd, (off_t)bus[i]) == MAP_FAILED) {
+            CHECK(!munmap(view, bytes)); return NULL;
+        }
+    }
+    dma_views[slot].address = view; dma_views[slot].pages = count;
+    return view;
+}
+static void p_vunmap(void *ctx, void *view, uint32_t count)
+{
+    (void)ctx;
+    for (unsigned i = 0; i < 128; i++) if (dma_views[i].address == view && dma_views[i].pages == count) {
+        CHECK(!munmap(view, (size_t)count * 4096));
+        dma_views[i].address = NULL; dma_views[i].pages = 0;
+        return;
+    }
+    CHECK(false);
+}
+static void test_dma_views(void)
+{
+    uint32_t bus[2];
+    void *pages[2] = {p_dma_alloc(NULL, &bus[0]), p_dma_alloc(NULL, &bus[1])};
+    CHECK(pages[0] && pages[1] && bus[1] != bus[0] + 4096);
+    unsigned char *a = p_vmap(NULL, pages, bus, 2, 0), *b = p_vmap(NULL, pages, bus, 2, 0);
+    CHECK(a && b && a != b);
+    if (a && b) {
+        ((unsigned char *)pages[0])[31] = 0x71;
+        CHECK(a[31] == 0x71 && b[31] == 0x71);
+        a[4096 + 42] = 0x82;
+        CHECK(b[4096 + 42] == 0x82 && ((unsigned char *)pages[1])[42] == 0x82);
+        p_vunmap(NULL, a, 2);
+        CHECK(b[4096 + 42] == 0x82);
+        p_vunmap(NULL, b, 2);
+    }
+    uint32_t wrong[2] = {bus[0], bus[1] + 4096};
+    CHECK(!p_vmap(NULL, pages, wrong, 2, 0)); /* partial alias is rolled back */
+    for (unsigned i = 0; i < 128; i++) CHECK(!dma_views[i].address);
+    p_dma_free(NULL, pages[0], bus[0]); p_dma_free(NULL, pages[1], bus[1]);
+    puts("DMA vmap model: two discontiguous page aliases, immediate coherence, independent unmap and refusal PASS");
+}
 static linuxdrm_u64 p_ram_bytes(void *ctx) { (void)ctx; return 256ull << 20; }
 
 /* ---- decision D5: the PCI line (linuxdrm.h irq_attach, 12.5) ---------------
@@ -725,13 +810,17 @@ static void model_reset(unsigned device, unsigned bus, unsigned family)
  * PLL information table at header +0x30 (combios_get_table_offset,
  * radeon_combios_get_clock_info offsets). ATOM (atom.c atom_parse,
  * atom.h): " 761295520" at 0x30, the ROM header at 0x48 with "ATOM" at +4,
- * the command and data master tables (all entries 0) and an empty IIO
- * program, so radeon_atombios_init succeeds and every table lookup falls
- * back as upstream does on a BIOS without that table. */
+ * the command/data master tables and an empty IIO program. Version-1.1
+ * SupportedDevicesInfo and FirmwareInfo metadata follow atombios.h's
+ * packed layout; all other entries remain absent. These are synthetic
+ * test connectors/clocks, never copied board firmware or monitor evidence. */
 static void put16(unsigned off, unsigned v) { rom_image[off] = (uint8_t)v; rom_image[off + 1] = (uint8_t)(v >> 8); }
 static void put32(unsigned off, unsigned v) { put16(off, v & 0xffff); put16(off + 2, v >> 16); }
 #define COMBIOS_SCLK 32500u /* 325 MHz in 10 kHz units */
 #define COMBIOS_MCLK 31000u
+#define ATOM_SCLK 50000u
+#define ATOM_MCLK 50000u
+static bool atom_display_tables = true;
 static void make_rom(int atom)
 {
     memset(rom_image, 0, sizeof(rom_image));
@@ -757,6 +846,28 @@ static void make_rom(int atom)
         put16(0x300, 4 + 2 * 81); put16(0x400, 4 + 2 * 34);
         put16(0x400 + 0x32, 0x500);                  /* IndirectIOAccess: empty program */
         rom_image[0x500] = 0;
+        /* ATOM_MASTER_LIST_OF_DATA_TABLES: FirmwareInfo is entry 4,
+         * SupportedDevicesInfo entry 9 (the common header is four bytes).
+         * ATOM_FIRMWARE_INFO 1.1, original atombios.h:2506-2538. */
+        put16(0x400 + 4 + 2 * 4, 0x600);
+        put16(0x600, 89); rom_image[0x602] = rom_image[0x603] = 1;
+        put32(0x600 + 8, ATOM_SCLK); put32(0x600 + 12, ATOM_MCLK);
+        put32(0x600 + 24, 55000); put32(0x600 + 28, 55000); put32(0x600 + 32, 35000);
+        put16(0x600 + 60, 100); put16(0x600 + 62, 3000); put16(0x600 + 64, 20000);
+        put16(0x600 + 66, 100); put16(0x600 + 68, 3000); put16(0x600 + 70, 20000);
+        put16(0x600 + 72, 35000); put16(0x600 + 74, 100); put16(0x600 + 76, 3000);
+        put16(0x600 + 78, 20000); put16(0x600 + 82, 2700);
+        if (atom_display_tables) {
+            /* ATOM_SUPPORTED_DEVICES_INFO 1.1: ten connector pairs,
+             * CRT1 (bit 0) and DFP1 (bit 3), original header:7448-7501.
+             * Connector high nibble/type, low nibble/DAC; distinct muxes
+             * prevent the parser from combining VGA and DVI into DVI-I. */
+            put16(0x400 + 4 + 2 * 9, 0x700);
+            put16(0x700, 26); rom_image[0x702] = rom_image[0x703] = 1;
+            put16(0x704, 0x9);
+            rom_image[0x706] = 0x11; rom_image[0x707] = 0x90;
+            rom_image[0x70c] = 0x30; rom_image[0x70d] = 0x91;
+        }
     }
 }
 
@@ -787,6 +898,7 @@ static struct linuxdrm_platform services = {
     .irq_save = p_irq_save, .irq_restore = p_irq_restore, .wake = p_wake, .firmware = p_firmware,
     .firmware_release = p_firmware_release, .agp = &agp_seam,
     .user_pin = p_user_pin, .user_unpin = p_user_unpin, .user_plain = p_user_plain,
+    .vmap = p_vmap, .vunmap = p_vunmap,
 };
 
 /* PRESENT (gpu-platform-complete.md 4.8): the owner's scanout copy. */
@@ -966,6 +1078,7 @@ static void test_bringup(const struct board *b)
     /* Decision D4: the BIOS-table units ran on the ROM the platform served. */
     CHECK(rom_maps >= 1 && s.have_bios && s.is_atom_bios == b->atom);
     if (!b->atom) CHECK(s.default_sclk == COMBIOS_SCLK && s.default_mclk == COMBIOS_MCLK); /* COMBIOS PLL table */
+    else CHECK(s.default_sclk == ATOM_SCLK && s.default_mclk == ATOM_MCLK);
     CHECK(m.reg[BIOS_7_SCRATCH / 4] != 0 || b->atom); /* COMBIOS: RADEON_DRV_LOADED */
     /* Decision D6: 64 MiB of GART by default (radeon.gartsize). */
     CHECK(s.gtt_size == 64ull << 20 && st.gtt_bytes == 64ull << 20 && s.gtt_end - s.gtt_start + 1 == 64ull << 20);
@@ -1653,7 +1766,7 @@ static void test_present(void)
     CHECK(shown.calls == 3);
     /* the Gallium present stream (sdk/gallium/r300.c, recorded by
      * gallium_r300_test.c): the triangle, the util_blitter copy into the
-     * linear GTT object (a textured point the model does not sample), then
+     * linear GTT object (a nearest-sampled textured point), then
      * the PRESENT of that object */
     radeon_kms_close(f);
     unload_and_check();
@@ -1664,6 +1777,15 @@ static void test_present(void)
     if (r) fprintf(stderr, "  present stream: %d after %u CS (%s)\n", r, n, m.last_fault);
     CHECK(r == 0 && n >= 2 && shown.calls == 4 && shown.width == 64 && shown.height == 32 && shown.cpp == 4 &&
           shown.pitch == 256);
+    CHECK(!rk_ddx_model_3d_errors());
+    unsigned red = 0, black = 0;
+    for (unsigned y = 0; y < 32; y++) for (unsigned x = 0; x < 64; x++) {
+        uint32_t pixel;
+        memcpy(&pixel, shown.rows + y * 256 + x * 4, sizeof(pixel));
+        if ((pixel & 0xffffff) == 0xff0000) red++;
+        if ((pixel & 0xffffff) == 0) black++;
+    }
+    CHECK(red == 256 && black == 1792);
     radeon_kms_status(&st);
     CHECK(st.presents == 1 && !st.quarantined);
     radeon_kms_close(f);
@@ -3288,6 +3410,14 @@ static void test_display_provider(void)
             CHECK(!m.faults && live_allocs == before);
         }
     }
+    /* Missing ATOM display metadata remains a real empty graph; this
+     * negative case must not be hidden by the positive fixture below. */
+    atom_display_tables = false;
+    CHECK(!load_with(0x5549, RK_BUS_PCIE, 1, &p));
+    CHECK(!rk_display_counts(&crtcs, &encoders, &connectors));
+    CHECK(crtcs == 2 && !encoders && !connectors);
+    CHECK(!radeon_kms_unload());
+    atom_display_tables = true;
     for (unsigned i = 0; i < sizeof(boards)/sizeof(boards[0]); i++) {
         const struct board *board = &boards[i];
         int result = load_with(board->device, board->bus, board->atom, &p);
@@ -3312,9 +3442,10 @@ static void test_display_provider(void)
         int native = rk_ddx_libdrm();
         if (native) fprintf(stderr, "native libdrm failed at fixture line %d\n", native);
         CHECK(!native);
-        /* The synthetic ATOM ROM has no connector table. COMBIOS uses
-         * upstream's generic connector table; no fabricated EDID/outputs. */
-        if (!board->atom) CHECK(encoders && connectors);
+        /* COMBIOS uses the generic table; ATOM parses the synthetic 1.1
+         * metadata above. No fake connector/encoder provider is installed. */
+        CHECK(encoders && connectors);
+        if (board->atom) CHECK(encoders == 2 && connectors == 2);
         CHECK(radeon_kms_open_primary(CLIENT_A, &primary) == 0);
         CHECK(radeon_kms_open(CLIENT_B, &render) == 0);
         CHECK(rk_display_resources(primary, &a, &b, &c) == 0);
@@ -3354,6 +3485,8 @@ int main(int argc, char **argv)
      * pages (vram_io_map below). */
     vram_fd = memfd_create("radeon-kms-vram", 0);
     if (vram_fd < 0 || ftruncate(vram_fd, VRAM_BYTES)) return 2;
+    dma_fd = memfd_create("radeon-kms-dma", 0);
+    if (dma_fd < 0) return 2;
     m.vram = mmap(NULL, VRAM_BYTES, PROT_READ | PROT_WRITE, MAP_SHARED, vram_fd, 0);
     if (m.vram == MAP_FAILED) m.vram = NULL;
     if (!m.vram) return 2;
@@ -3376,6 +3509,7 @@ int main(int argc, char **argv)
         unload_and_check();
     }
     const unsigned long long layer_allocs = live_allocs;
+    test_dma_views();
     test_identity();
     for (unsigned i = 0; i < sizeof(boards) / sizeof(boards[0]); i++) test_bringup(&boards[i]);
     test_gem(&boards[3]); /* RV380, PCIE GART */
@@ -3413,6 +3547,8 @@ int main(int argc, char **argv)
         fprintf(stderr, "  %llu allocations still live (layer boot state %llu)\n", live_allocs, layer_allocs);
     munmap(m.vram, VRAM_BYTES);
     close(vram_fd);
+    for (unsigned i = 0; i < 128; i++) CHECK(!dma_views[i].address);
+    close(dma_fd);
     r3d_destroy(r3d);
     if (failures) { fprintf(stderr, "radeon_kms_cp_test: %d failure(s)\n", failures); return 1; }
     printf("radeon_kms_cp_test: PASS\n");

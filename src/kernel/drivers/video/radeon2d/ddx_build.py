@@ -3,8 +3,10 @@
 Not registered in the canonical build: the full server lifecycle and the R300
 KMS service contract must pass before replacing the existing display owner.
 The host gate builds every UMS source plus opt-in DRI1/EXA compositions,
-including included C translation views. KMS has a private BO-copy endpoint;
-mode objects, master/transport and full server lifecycle remain prerequisites.
+including included C translation views. KMS has private BO-copy and scoped
+shadow endpoints; native ownership and the full server lifecycle remain
+prerequisites for admission.
+Retained DRI2 attachment endpoints are private platform glue, not admission.
 """
 from pathlib import Path
 import runpy
@@ -54,9 +56,10 @@ def sources(dri1=False, exa=False, kms=False):
     if exa:
         drivers += [DDX / ('ciuki/gen' if n in EXA_GENERATED else 'upstream/src') / n for n in EXA]
     if kms:
-        drivers += [DDX / 'ciuki/radeon_present.c', DDX / 'ciuki/gen/radeon_kms.c',
+        drivers += [DDX / 'ciuki/radeon_present.c', DDX / 'ciuki/radeon_shadow.c', DDX / 'ciuki/gen/radeon_kms.c',
                     DDX / 'ciuki/gen/drmmode_display.c', DDX / 'upstream/src/radeon_vbo.c']
-        drivers += [DDX / 'ciuki/radeon_drm.c', DDX / 'ciuki/gen/libdrm_mode.c']
+        drivers += [DDX / 'ciuki/radeon_drm.c', DDX / 'ciuki/gen/libdrm_mode.c',
+                    DDX / 'ciuki/gen/libdrm_legacy.c']
         drivers += libdrm_kms_sources()
     drivers += [DDX / 'ciuki' / n for n in ('theatre_dispatch.c', 'radeon_inventory.c', 'radeon_wait.c')]
     return XDDX['sources'](drivers, XDDX['server_sources']())

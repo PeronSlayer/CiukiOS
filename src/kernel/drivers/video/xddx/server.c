@@ -307,6 +307,7 @@ static int close_screen(struct xddx *p, struct xddx_screen *s)
          * (fx-svga round 2). Drivers restore the saved mode only while the
          * screen still owns the VT (vtSema). */
         xddx_extensions_close();
+        xddx_dri2_invalidate(&s->screen);
         s->screen.CloseScreen(s->scrn->scrnIndex, &s->screen);
         if (p->sv->physical_read && p->fault) return result(p);
     }
@@ -533,6 +534,7 @@ int xddx_enter(struct xddx *p, const struct xddx_layout *l, const struct xddx_mo
         /* xf86SwitchMode. */
         quiesce(p, s);
         if (p->sv->physical_read && p->fault) return result(p);
+        xddx_dri2_invalidate(&s->screen);
         if (!scrn->SwitchMode(index, m, 0)) return p->fault ? result(p) : -EIO_;
         scrn->currentMode = m;
         scrn->frameX0 = scrn->frameY0 = 0;
@@ -558,8 +560,9 @@ int xddx_leave(struct xddx *p)
     if (!xddx_release_ready(s->scrn)) return -EBUSY_;
     /* xf86VTSwitch, leaving. As in the X server the mappings stay: the driver
      * touches none of them until the next EnterVT. */
+    xddx_dri2_invalidate(&s->screen);
     s->scrn->LeaveVT(s->scrn->scrnIndex, 0);
-    if (p->sv->physical_read && p->fault) return result(p);
+    if (p->fault) return result(p);
     s->scrn->vtSema = FALSE;
     p->state = XDDX_AWAY;
     return result(p);
@@ -615,6 +618,7 @@ int xddx_handoff_3d(struct xddx *p)
     if (p->engine_timeouts) return -EIO_;
     int e = xddx_sync(p);
     if (e) return e;
+    xddx_dri2_invalidate(&s->screen);
     if (s->exa) {
         /* A completed fence may precede later work on another GPU engine.
          * Keep ACTIVE until the port proves the full idle postcondition. */
@@ -1060,9 +1064,11 @@ int xddx_cursor_argb(struct xddx *p, unsigned width, unsigned height, unsigned h
     if (!s) return e;
     if (!argb || !width || !height || width > 0x7fff || height > 0x7fff || hot_x >= width || hot_y >= height)
         return -EINVAL_;
+    const char *prior_fault = p->fault;
     bool shown = p->cursor_shown;
     e = xddx_cursor_load_argb(s, width, height, hot_x, hot_y, argb);
     if (e) return -EOPNOTSUPP_; /* declined (software cursor) or no ARGB cursors */
+    if (p->fault && !prior_fault) return result(p);
     /* xf86SetCursor then shows it; here visibility stays the caller's. */
     if (shown) s->cursor->ShowCursor(s->scrn);
     else if (s->cursor->Flags & HARDWARE_CURSOR_UPDATE_UNHIDDEN) s->cursor->HideCursor(s->scrn);

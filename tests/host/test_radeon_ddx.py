@@ -246,14 +246,26 @@ class RadeonDdxTests(unittest.TestCase):
     def test_crtc_cursors(self):
         self._fixture('cursors', 'xddx_cursors_test.c')
 
+    def test_crtc_cursor_transforms(self):
+        self._fixture('cursor-transforms', 'xddx_cursor_transform_test.c')
+
     def test_native_randr_screen(self):
         self._fixture('randr', 'xddx_randr_test.c')
 
     def test_native_damage_shadow(self):
         self._fixture('shadow', 'xddx_shadow_test.c')
 
+    def test_native_rotated_shadow(self):
+        self._fixture('rotated-shadow', 'xddx_shadow_rotate_test.c')
+
     def test_native_helpers(self):
         self._fixture('native-helpers', 'xddx_native_helpers_test.c')
+
+    def test_render_transform(self):
+        self._fixture('render-transform', 'xddx_transform_test.c')
+
+    def test_randr_transform_composition(self):
+        self._fixture('randr-transform', 'xddx_randr_transform_test.c')
 
     def test_unified_exa(self):
         self._fixture('exa', 'xddx_exa_test.c')
@@ -266,6 +278,9 @@ class RadeonDdxTests(unittest.TestCase):
 
     def test_native_events(self):
         self._fixture('events', 'xddx_events_test.c')
+
+    def test_native_legacy_drm(self):
+        self._fixture('legacy-drm', 'radeon_ddx_legacy_drm_test.c', kms=True)
 
     def test_shared_io(self):
         self._fixture('io', 'xddx_io_test.c')
@@ -343,7 +358,9 @@ class RadeonDdxTests(unittest.TestCase):
             strong |= symbols
         listing = run(['llvm-nm', '--defined-only', '--extern-only', combined], capture_output=True, text=True).stdout
         names = {line.split()[-1] for line in listing.splitlines()}
-        self.assertEqual(names, {'radeon_ddx_card_info'} | ({'radeon_ddx_present_pixmaps'} if kms else set()))
+        self.assertEqual(names, {'radeon_ddx_card_info'} | ({'radeon_ddx_present_pixmaps',
+            'radeon_ddx_present_acquire', 'radeon_ddx_present_submit', 'radeon_ddx_present_release',
+            'radeon_ddx_shadow_access', 'radeon_ddx_shadow_window'} if kms else set()))
         dis = run(['llvm-objdump', '-d', '--no-show-raw-insn', combined], capture_output=True, text=True).stdout
         self.assertEqual(build['audit_disassembly'](dis, {}), [])
         undefined = run(['llvm-nm', '-u', combined], capture_output=True, text=True).stdout
@@ -407,6 +424,7 @@ class RadeonDdxTests(unittest.TestCase):
             # and DRM providers remain explicit source-stage dependencies.
             conditional -= set("exaDriverAlloc exaDriverInit exaDriverFini exaGetPixmapOffset exaMarkSync exaWaitSync exaOffscreenAlloc exaOffscreenFree".split())
             conditional -= {'exaDrawableIsOffscreen', 'exaMoveInPixmap'}
+            conditional -= {'ExaOffscreenMarkUsed', 'PictureTransformPoint'}
         if kms:
             # Explicit source-stage imports, NOT a production allowlist.
             expected = set("""AddGeneralSocket DRI2CloseScreen DRI2ScreenInit DRICloseScreen DRIFinishScreenInit DRIGetContext
@@ -423,6 +441,11 @@ class RadeonDdxTests(unittest.TestCase):
                          'AddGeneralSocket', 'RegisterBlockAndWakeupHandlers'}
             expected.add('radeon_kms_ddx_ready')
             expected |= {'radeon_kms_ddx_map_bo', 'radeon_kms_ddx_unmap_bo'}
+            expected -= {'ciuki_ddx_libdrm_' + n for n in runpy.run_path(str(DDX / 'ciuki/generate.py'))['LEGACY_DRM']}
+            expected -= {'xf86OutputFindClosestMode', 'xf86CrtcSetScreenSubpixelOrder', 'xf86_crtc_clip_video_helper'}
+            expected.discard('xorgGetVersion')
+            expected.discard('xf86CrtcRotate')
+            expected -= {'ExaOffscreenMarkUsed', 'PictureTransformPoint'}
             self.assertEqual(missing, expected)
         else:
             self.assertEqual(missing, unified_missing | (conditional if dri1 else set()))

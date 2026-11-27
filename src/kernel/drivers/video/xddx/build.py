@@ -46,7 +46,7 @@ SHARED = (HERE / "xserver.c", HERE / "server.c", HERE / "softfloat.c", HERE / "c
                            ("fbsolid", "fbblt", "fbbltone", "fbtile", "fbstipple", "fbutil", "fbfillrect", "fbfillsp")],
           XSERVER / "ciuki/native_vbe.c",
           XSERVER / "ciuki/gen/vgaHW.c", XSERVER / "src/xaaROP.c",
-          HERE / "math/rint.c", HERE / "dri.c", HERE / "dri2.c", HERE / "cursors.c", HERE / "randr.c", HERE / "randr_core.c",
+          HERE / "math/rint.c", HERE / "dri.c", HERE / "dri2.c", HERE / "cursors.c", HERE / "transform.c", HERE / "randr.c", HERE / "randr_core.c",
           HERE / "regions.c", HERE / "damage.c", HERE / "shadow.c", HERE / "io.c", HERE / "timers.c", HERE / "events.c")
 # What a driver's combined object may leave undefined: the kernel's C
 # library subset, 64-bit division and the stack protector.

@@ -70,3 +70,72 @@ int radeon_ddx_present_pixmaps(PixmapPtr source, PixmapPtr front)
     radeon_bo_unref(dst->bo);
     return result;
 }
+
+/* Same native authority as the pixmap endpoint, checked on every call.
+ * This never authenticates the renderer or substitutes a render minor for
+ * the DDX primary. DRM owns the name/handle and reservation lifetimes. */
+static RADEONInfoPtr present_screen(ScreenPtr screen)
+{
+    if (!xddx_current || xddx_current->fault || !screen || screen->myNum < 0 ||
+        screen->myNum >= (int)XDDX_MAX_SCREENS || xddx_current->state != XDDX_ACTIVE) return NULL;
+    struct xddx_screen *s = &xddx_current->screens[screen->myNum];
+    if (&s->screen != screen || !s->open || !s->scrn || !s->scrn->vtSema ||
+        !s->exa || xddx_exa_access_active(screen)) return NULL;
+    RADEONInfoPtr info = RADEONPTR(s->scrn);
+    if (!info || !info->kms_enabled || !info->dri2.enabled || !info->useEXA ||
+        !info->cs || !info->cp || !info->accel_state || info->accel_state->exa != s->exa ||
+        !info->bufmgr || !info->csm || ((struct radeon_cs_int *)info->cs)->csm != info->csm ||
+        info->csm->fd != info->dri2.drm_fd || info->bufmgr->fd != info->dri2.drm_fd ||
+        info->drmmode.fd != info->dri2.drm_fd || drmIsMaster(info->dri2.drm_fd) <= 0) return NULL;
+    return info;
+}
+static int present_error(int error)
+{
+    if (!error) return 0;
+    return error == BadAccess ? -13 : error == BadAlloc ? -12 : error == BadImplementation ? -5 : -22;
+}
+int radeon_ddx_present_acquire(ScreenPtr screen, struct xddx_dri2_present *out)
+{
+    RADEONInfoPtr info = present_screen(screen);
+    if (!info) return -13;
+    if (!out || !screen->GetScreenPixmap) return -22;
+    PixmapPtr front = screen->GetScreenPixmap(screen);
+    if (!image_valid(front, screen, info->bufmgr)) return -22;
+    struct xddx_dri2_present image;
+    int error = xddx_dri2_present_acquire(&front->drawable, front->drawable.depth, &image);
+    if (error) return present_error(error);
+    unsigned attachments[] = {DRI2BufferBackLeft, front->drawable.depth};
+    int width, height, count;
+    DRI2BufferPtr *buffers = DRI2GetBuffersWithFormat(&front->drawable, &width, &height,
+                                                     attachments, 1, &count);
+    struct dri2_buffer_priv *back = buffers && count == 2 ? buffers[0]->driverPrivate : NULL;
+    struct dri2_buffer_priv *scanout = buffers && count == 2 ? buffers[1]->driverPrivate : NULL;
+    struct radeon_exa_pixmap_priv *src = back ? exaGetPixmapDriverPrivate(back->pixmap) : NULL;
+    struct radeon_exa_pixmap_priv *dst = scanout ? exaGetPixmapDriverPrivate(scanout->pixmap) : NULL;
+    if (!back || !scanout || !image_valid(back->pixmap, screen, info->bufmgr) ||
+        !image_valid(scanout->pixmap, screen, info->bufmgr) || !src || !dst ||
+        !( ((struct radeon_bo_int *)src->bo)->domains & RADEON_GEM_DOMAIN_VRAM) ||
+        dst->bo != info->front_bo || src->bo == dst->bo || src->bo->handle == dst->bo->handle) {
+        (void)xddx_dri2_present_release(screen, image.token);
+        return -22;
+    }
+    *out = image;
+    return 0;
+}
+int radeon_ddx_present_submit(ScreenPtr screen, unsigned token)
+{
+    RADEONInfoPtr info = present_screen(screen);
+    if (!info) return -13;
+    PixmapPtr front = screen->GetScreenPixmap ? screen->GetScreenPixmap(screen) : NULL;
+    if (!image_valid(front, screen, info->bufmgr)) return -22;
+    struct radeon_exa_pixmap_priv *priv = exaGetPixmapDriverPrivate(front);
+    if (priv->bo != info->front_bo) return -22;
+    int error = xddx_dri2_present_copy(&front->drawable, token);
+    if (error) return present_error(error);
+    radeon_cs_flush_indirect(xf86Screens[screen->myNum]);
+    return xddx_current->fault ? -5 : 0;
+}
+int radeon_ddx_present_release(ScreenPtr screen, unsigned token)
+{
+    return present_error(xddx_dri2_present_release(screen, token));
+}

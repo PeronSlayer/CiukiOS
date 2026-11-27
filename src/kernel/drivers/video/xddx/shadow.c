@@ -10,10 +10,18 @@ typedef CARD32 FbBits;
 typedef int FbStride;
 #define FB_SHIFT 5
 #define FB_MASK 31
+#define FB_UNIT 32
+/* fb.h's LSBFirst screen bit order, without importing its other services. */
+#define FbScrLeft(x,n) ((x) >> (n))
+#define FbScrRight(x,n) ((x) << (n))
+#define FbBitsMask(x,w) ((UINT32_MAX << ((x) & FB_MASK)) & \
+                         (UINT32_MAX >> ((FB_UNIT - ((x) + (w))) & FB_MASK)))
 static void xddx_shadow_update_core(ScreenPtr, shadowBufPtr);
+static void xddx_shadow_rotate_core(ScreenPtr, shadowBufPtr);
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wunused-but-set-variable"
 #include "gen/shpacked.c.inc"
+#include "gen/shrotate.c.inc"
 #pragma clang diagnostic pop
 
 struct xddx_shadow {
@@ -24,6 +32,8 @@ struct xddx_shadow {
     unsigned long owner;
     ScreenBlockHandlerProcPtr block;
     Bool updating;
+    Bool (*begin)(ScreenPtr);
+    void (*end)(ScreenPtr);
 };
 static void shadow_block(int, pointer, pointer, pointer);
 static Bool shadow_close(int, ScreenPtr);
@@ -52,11 +62,20 @@ static Bool pixmap_valid(ScreenPtr screen, PixmapPtr pixmap)
         pixmap->devKind % sizeof(FbBits) == 0 &&
         pixmap->devKind <= INT_MAX / pixmap->drawable.height;
 }
-void shadowUpdatePacked(ScreenPtr screen, shadowBufPtr buf)
+static Bool copy_valid(ShadowUpdateProc update, int rotation, unsigned bpp)
+{
+    if (update == shadowUpdatePacked) return rotation == SHADOW_ROTATE_0;
+    unsigned turn = rotation & SHADOW_ROTATE_ALL;
+    return update == shadowUpdateRotatePacked && bpp != 24 &&
+        !(rotation & ~(SHADOW_ROTATE_ALL | SHADOW_REFLECT_ALL)) &&
+        turn && !(turn & (turn - 1));
+}
+static void update(ScreenPtr screen, shadowBufPtr buf, ShadowUpdateProc call)
 {
     struct xddx_shadow *state = state_for(screen);
     if (!xddx_current || xddx_current->fault || !state || buf != &state->buf ||
-        !pixmap_valid(screen, buf->pPixmap) || buf->randr != SHADOW_ROTATE_0 || !buf->window ||
+        !pixmap_valid(screen, buf->pPixmap) || buf->update != call ||
+        !copy_valid(call, buf->randr, buf->pPixmap->drawable.bitsPerPixel) || !buf->window ||
         screen->myNum < 0 || screen->myNum >= MAXSCREENS) return;
     ScrnInfoPtr scrn = xf86Screens[screen->myNum];
     if (!scrn || scrn->pScreen != screen || !scrn->vtSema) return;
@@ -72,11 +91,20 @@ void shadowUpdatePacked(ScreenPtr screen, shadowBufPtr buf)
     xddx_current->alloc_owner = state->owner;
     state->updating = TRUE;
     xddx_current->damage_dispatch++;
-    xddx_shadow_update_core(screen, buf);
+    Bool accessed = !state->begin || state->begin(screen);
+    if (accessed) {
+        if (!xddx_current->fault) {
+            if (call == shadowUpdatePacked) xddx_shadow_update_core(screen, buf);
+            else xddx_shadow_rotate_core(screen, buf);
+        }
+        if (state->end) state->end(screen);
+    } else if (!xddx_current->fault) xddx_current->fault = "shadow_access_failed";
     xddx_current->damage_dispatch--;
     state->updating = FALSE;
     xddx_current->alloc_owner = owner;
 }
+void shadowUpdatePacked(ScreenPtr screen, shadowBufPtr buf) { update(screen, buf, shadowUpdatePacked); }
+void shadowUpdateRotatePacked(ScreenPtr screen, shadowBufPtr buf) { update(screen, buf, shadowUpdateRotatePacked); }
 Bool shadowSetup(ScreenPtr screen)
 {
     if (!mutable() || xddx_current->fault || !screen || screen->shadow_private ||
@@ -96,13 +124,28 @@ Bool shadowAdd(ScreenPtr screen, PixmapPtr pixmap, ShadowUpdateProc update,
                ShadowWindowProc window, int rotation, void *closure)
 {
     struct xddx_shadow *state = state_for(screen);
+    /* shadow.c:190-203 accepts legacy degrees as well as RandR flags. */
+    switch (rotation) {
+    case 0: rotation = SHADOW_ROTATE_0; break;
+    case 90: rotation = SHADOW_ROTATE_90; break;
+    case 180: rotation = SHADOW_ROTATE_180; break;
+    case 270: rotation = SHADOW_ROTATE_270; break;
+    }
     if (!mutable() || xddx_current->fault || !state || state->buf.pPixmap ||
-        !pixmap_valid(screen, pixmap) || update != shadowUpdatePacked || !window ||
-        (rotation != 0 && rotation != SHADOW_ROTATE_0)) return FALSE;
+        !pixmap_valid(screen, pixmap) || !window ||
+        !copy_valid(update, rotation, pixmap->drawable.bitsPerPixel)) return FALSE;
     DamageRegister(&pixmap->drawable, state->buf.pDamage);
     if (xddx_current->fault) return FALSE;
     state->buf.pPixmap = pixmap; state->buf.update = update; state->buf.window = window;
-    state->buf.randr = SHADOW_ROTATE_0; state->buf.closure = closure;
+    state->buf.randr = rotation; state->buf.closure = closure;
+    return TRUE;
+}
+Bool xddx_shadow_set_access(ScreenPtr screen, Bool (*begin)(ScreenPtr), void (*end)(ScreenPtr))
+{
+    struct xddx_shadow *state = state_for(screen);
+    if (!mutable() || xddx_current->fault || !state || !state->buf.pPixmap ||
+        state->updating || !begin || !end || state->begin || state->end) return FALSE;
+    state->begin = begin; state->end = end;
     return TRUE;
 }
 void shadowRemove(ScreenPtr screen, PixmapPtr pixmap)
@@ -112,6 +155,7 @@ void shadowRemove(ScreenPtr screen, PixmapPtr pixmap)
     DamageUnregister(&state->buf.pPixmap->drawable, state->buf.pDamage);
     state->buf.pPixmap = NULL; state->buf.update = NULL; state->buf.window = NULL;
     state->buf.closure = NULL; state->buf.randr = 0;
+    state->begin = NULL; state->end = NULL;
     REGION_EMPTY(screen, &state->buf.damage);
 }
 void xddx_shadow_detach(ScreenPtr screen)
@@ -150,7 +194,8 @@ Bool xddx_shadow_flush(ScreenPtr screen)
     struct xddx_shadow *state = state_for(screen);
     if (!xddx_current || xddx_current->fault || xddx_current->damage_dispatch || !state ||
         !state->buf.pPixmap || !pixmap_valid(screen, state->buf.pPixmap) ||
-        state->buf.randr != SHADOW_ROTATE_0 || screen->myNum < 0 || screen->myNum >= MAXSCREENS) return FALSE;
+        !copy_valid(state->buf.update, state->buf.randr, state->buf.pPixmap->drawable.bitsPerPixel) ||
+        screen->myNum < 0 || screen->myNum >= MAXSCREENS) return FALSE;
     ScrnInfoPtr scrn = xf86Screens[screen->myNum];
     if (!scrn || scrn->pScreen != screen || !scrn->vtSema) return FALSE;
     RegionPtr dirty = DamageRegion(state->buf.pDamage);

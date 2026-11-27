@@ -41,7 +41,7 @@ int main(void)
 {
     instance.sv = &services; instance.driver = &driver; instance.state = XDDX_ACTIVE; xddx_current = &instance;
     struct xddx_screen *s = &instance.screens[0];
-    ScrnInfoRec scrn = {.vtSema = TRUE}; s->scrn = &scrn;
+    ScrnInfoRec scrn = {.vtSema = TRUE}; s->scrn = &scrn; s->open = true;
     ExaDriverRec exa = {0}; s->exa = &exa;
     ScreenPtr screen = &s->screen;
     screen->totalPixmapSize = sizeof(PixmapRec); screen->DestroyPixmap = fbDestroyPixmap;
@@ -56,7 +56,15 @@ int main(void)
         fail_at = attempts + cut; assert(!DRI2ScreenInit(screen, &info)); fail_at = 0;
         assert(!live && !s->dri2);
     }
+    /* ATI registers DRI2 before its EXA initialization in ScreenInit. No
+     * operation may use the registered callbacks until EXA is ready. */
+    s->exa = NULL;
     assert(DRI2ScreenInit(screen, &info) && !DRI2ScreenInit(screen, &info));
+    int refused_fd = -1; const char *refused_driver = NULL, *refused_device = NULL;
+    assert(!DRI2Connect(screen, DRI2DriverDRI, &refused_fd, &refused_driver, &refused_device));
+    assert(!DRI2Authenticate(screen, 31) && !auths && !created);
+    assert(DRI2CreateDrawable(&screen->pixmap.drawable) == BadAccess);
+    s->exa = &exa;
     driver_name[0] = device_name[0] = '!';
     int fd = -1; const char *dn = NULL, *dev = NULL;
     assert(DRI2Connect(screen, DRI2DriverDRI, &fd, &dn, &dev));
@@ -90,16 +98,82 @@ int main(void)
     unsigned formatted[] = {DRI2BufferBackLeft, 16};
     b = DRI2GetBuffersWithFormat(draw, &w, &h, formatted, 1, &count);
     assert(b && count == 2 && b[0]->format == 16 && b[1]->format == 16);
+    /* A retained native attachment owns a drawable reference and never
+     * exposes driver pointers. Every failed allocation leaves the caller's
+     * output unchanged and unwinds only the reference it acquired. */
+    struct xddx_dri2_present image = {.token = 0xabcdef};
+    for (unsigned cut = 1; cut <= 4; cut++) {
+        fail_at = attempts + cut;
+        assert(xddx_dri2_present_acquire(draw, 24, &image) == BadAlloc);
+        fail_at = 0;
+        assert(image.token == 0xabcdef && live == baseline);
+    }
+    assert(xddx_dri2_present_acquire(NULL, 24, &image) == BadAccess);
+    s->open = false;
+    assert(xddx_dri2_present_acquire(draw, 24, &image) == BadAccess);
+    s->open = true;
+    assert(!xddx_dri2_present_acquire(draw, 24, &image));
+    assert(image.token && image.name && image.pitch == 256 && image.cpp == 4 &&
+           image.format == 24 && image.width == 64 && image.height == 32);
+    unsigned token = image.token;
+    assert(xddx_dri2_present_acquire(draw, 24, &image) == BadAccess && image.token == token);
+    unsigned same[] = {DRI2BufferBackLeft, 24};
+    b = DRI2GetBuffersWithFormat(draw, &w, &h, same, 1, &count);
+    assert(b && count == 2 && b[0]->name == image.name);
+    assert(!DRI2GetBuffersWithFormat(draw, &w, &h, formatted, 1, &count));
+    assert(!DRI2GetBuffers(draw, &w, &h, a, 1, &count));
+    assert(!xddx_dri2_present_copy(draw, token));
+    DrawableRec replacement = *draw;
+    assert(xddx_dri2_present_copy(&replacement, token) == BadMatch);
+    assert(xddx_dri2_present_copy(NULL, token) == BadValue);
+    draw->width++;
+    assert(xddx_dri2_present_copy(draw, token) == BadMatch);
+    assert(!DRI2GetBuffersWithFormat(draw, &w, &h, same, 1, &count));
+    draw->width--;
+    draw->depth = 16;
+    assert(xddx_dri2_present_copy(draw, token) == BadMatch);
+    assert(!DRI2GetBuffersWithFormat(draw, &w, &h, same, 1, &count));
+    draw->depth = 24; draw->bitsPerPixel = 16;
+    assert(xddx_dri2_present_copy(draw, token) == BadMatch);
+    assert(!DRI2GetBuffersWithFormat(draw, &w, &h, same, 1, &count));
+    draw->bitsPerPixel = 32;
+    master = 0;
+    assert(xddx_dri2_present_copy(draw, token) == BadAccess);
+    master = 1; scrn.vtSema = FALSE;
+    assert(xddx_dri2_present_copy(draw, token) == BadAccess);
+    scrn.vtSema = TRUE; instance.state = XDDX_BORROWED_3D;
+    assert(xddx_dri2_present_copy(draw, token) == BadAccess);
+    instance.state = XDDX_ACTIVE;
+    DRI2DestroyDrawable(draw); /* only the presenter's reference remains */
+    assert(screen->pixmap.refcnt > 1 && !xddx_dri2_present_copy(draw, token));
+    assert(!xddx_dri2_present_release(screen, token));
+    assert(xddx_dri2_present_release(screen, token) == BadValue && screen->pixmap.refcnt == 1);
+    assert(xddx_dri2_present_copy(draw, token) == BadValue);
+    assert(!xddx_dri2_present_acquire(draw, 24, &image) && image.token > token);
+    token = image.token;
+    instance.fault = "lost";
+    assert(xddx_dri2_present_copy(draw, token) == BadAccess);
+    xddx_dri2_invalidate(screen); /* cancellation remains possible after loss */
+    assert(xddx_dri2_present_release(screen, token) == BadValue && screen->pixmap.refcnt == 1);
+    instance.fault = NULL;
+    assert(!DRI2CreateDrawable(draw));
+    assert(DRI2GetBuffers(draw, &w, &h, a, 1, &count));
     assert(DRI2CopyRegion(draw, &region, DRI2BufferFrontLeft, DRI2BufferDepth) == BadMatch);
     master = 0; unsigned before = copied;
     assert(!DRI2GetBuffers(draw, &w, &h, a, 1, &count));
     assert(DRI2CopyRegion(draw, &region, DRI2BufferFrontLeft, DRI2BufferBackLeft) == BadAccess && copied == before);
     master = 1; scrn.vtSema = FALSE; assert(!DRI2Authenticate(screen, 31)); scrn.vtSema = TRUE;
     instance.state = XDDX_AWAY; assert(!DRI2GetBuffers(draw, &w, &h, a, 1, &count)); instance.state = XDDX_ACTIVE;
+    assert(!xddx_dri2_present_acquire(draw, 24, &image) && image.token > token);
+    token = image.token;
     instance.fault = "lost"; DRI2CloseScreen(screen); assert(!s->dri2 && created == destroyed);
     assert(screen->pixmap.refcnt == 1); instance.fault = NULL;
+    assert(DRI2ScreenInit(screen, &info));
+    assert(!xddx_dri2_present_acquire(draw, 24, &image) && image.token > token);
+    assert(xddx_dri2_present_copy(draw, token) == BadValue);
+    DRI2CloseScreen(screen); assert(created == destroyed && screen->pixmap.refcnt == 1);
     REGION_UNINIT(screen, &region);
     xddx_objects_screen_fini(screen); xddx_objects_reset(); xddx_free_all(); assert(!live);
-    puts("DRI2 native storage: metadata, references, atomic OOM/reuse, master/VT/loss and teardown PASS");
+    puts("DRI2 native storage: metadata, references, OOM/reuse, retained attachments, stale tokens, master/VT/loss and teardown PASS");
     return 0;
 }

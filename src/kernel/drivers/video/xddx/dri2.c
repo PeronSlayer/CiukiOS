@@ -10,13 +10,23 @@ struct native_drawable {
     struct native_drawable *next;
     DrawablePtr drawable;
     unsigned refs;
-    int width, height, count;
+    int width, height, depth, bpp, count;
     DRI2BufferPtr *buffers;
+    unsigned presenter;
+};
+struct native_present {
+    struct native_present *next;
+    struct native_drawable *drawable;
+    struct xddx_dri2_present image;
 };
 struct xddx_dri2 {
     DRI2InfoRec info;
     struct native_drawable *drawables;
+    struct native_present *presents;
 };
+/* Never reset at screen teardown: a stale token cannot alias a later
+ * generation, even if the allocator reuses all the same record addresses. */
+static unsigned present_serial;
 static struct xddx_screen *screen_state(ScreenPtr screen)
 {
     if (!xddx_current || !screen || screen->myNum < 0 || screen->myNum >= (int)XDDX_MAX_SCREENS)
@@ -26,14 +36,14 @@ static struct xddx_screen *screen_state(ScreenPtr screen)
 }
 static Bool ready(struct xddx_screen *s)
 {
-    return s && s->dri2 && !xddx_current->fault && !xddx_current->damage_dispatch &&
+    return s && s->dri2 && s->exa && !xddx_current->fault && !xddx_current->damage_dispatch &&
         xddx_current->state == XDDX_ACTIVE && s->scrn->vtSema &&
         XDDX_HOOK(dri2_master) && XDDX_HOOK(dri2_master)(s->dri2->info.fd) > 0;
 }
 Bool DRI2ScreenInit(ScreenPtr screen, DRI2InfoPtr info)
 {
     struct xddx_screen *s = screen_state(screen);
-    if (!s || s->dri2 || !s->exa || !info || info->version < 2 || info->version > DRI2INFOREC_VERSION ||
+    if (!s || s->dri2 || !info || info->version < 2 || info->version > DRI2INFOREC_VERSION ||
         !info->driverName || !info->deviceName || !info->CreateBuffer || !info->DestroyBuffer ||
         !info->CopyRegion || !XDDX_HOOK(dri2_auth) || !XDDX_HOOK(dri2_master) ||
         XDDX_HOOK(dri2_master)(info->fd) <= 0 || xddx_current->fault) return FALSE;
@@ -105,6 +115,7 @@ void DRI2CloseScreen(ScreenPtr screen)
     struct xddx_screen *s = screen_state(screen);
     if (!s || !s->dri2) return;
     if (xddx_exa_access_active(screen)) return;
+    xddx_dri2_invalidate(screen);
     while (s->dri2->drawables) destroy_drawable(s, s->dri2->drawables);
     xfree((void *)s->dri2->info.driverName); xfree((void *)s->dri2->info.deviceName);
     xfree(s->dri2); s->dri2 = NULL;
@@ -127,10 +138,22 @@ static DRI2BufferPtr *get_buffers(DrawablePtr draw, int *w, int *h, unsigned *at
         if (names[i] == DRI2BufferBackLeft) front_format = fmt[i];
     }
     if (back && !front) { names[count] = DRI2BufferFrontLeft; fmt[count] = front_format; count++; }
+    /* A presenter can retain exported names across asynchronous rendering.
+     * Repeating the identical query is safe; changing/reallocating its
+     * attachments first requires release or owner invalidation. */
+    if (n->presenter) {
+        if (n->width != draw->width || n->height != draw->height || n->depth != draw->depth ||
+            n->bpp != draw->bitsPerPixel || n->count != count) return NULL;
+        for (int i = 0; i < count; i++)
+            if (n->buffers[i]->attachment != names[i] || n->buffers[i]->format != fmt[i]) return NULL;
+        *w = n->width; *h = n->height; *out_count = n->count;
+        return n->buffers;
+    }
     DRI2BufferPtr *buffers = xcalloc(count ? count : 1, sizeof(*buffers));
     if (!buffers) return NULL;
     for (int i = 0; i < count; i++) {
-        if (n->width == draw->width && n->height == draw->height)
+        if (n->width == draw->width && n->height == draw->height && n->depth == draw->depth &&
+            n->bpp == draw->bitsPerPixel)
             for (int j = 0; j < n->count; j++)
                 if (n->buffers[j]->attachment == names[i] && n->buffers[j]->format == fmt[i]) {
                     buffers[i] = n->buffers[j]; reused[j] = TRUE; break;
@@ -147,6 +170,7 @@ static DRI2BufferPtr *get_buffers(DrawablePtr draw, int *w, int *h, unsigned *at
     }
     for (int j = 0; j < n->count; j++) if (!reused[j]) s->dri2->info.DestroyBuffer(draw, n->buffers[j]);
     xfree(n->buffers); n->buffers = buffers; n->count = count; n->width = draw->width; n->height = draw->height;
+    n->depth = draw->depth; n->bpp = draw->bitsPerPixel;
     *w = n->width; *h = n->height; *out_count = n->count;
     return buffers;
 }
@@ -159,7 +183,8 @@ int DRI2CopyRegion(DrawablePtr draw, RegionPtr region, unsigned dest, unsigned s
     struct xddx_screen *s = draw ? screen_state(draw->pScreen) : NULL;
     struct native_drawable *n = find_drawable(s, draw);
     if (!ready(s) || !n || xddx_exa_access_active(draw->pScreen)) return BadAccess;
-    if (n->width != draw->width || n->height != draw->height) return BadMatch;
+    if (n->width != draw->width || n->height != draw->height || n->depth != draw->depth ||
+        n->bpp != draw->bitsPerPixel) return BadMatch;
     if (!region || REGION_NAR(region)) return BadValue;
     DRI2BufferPtr from = NULL, to = NULL;
     for (int i = 0; i < n->count; i++) {
@@ -172,3 +197,80 @@ int DRI2CopyRegion(DrawablePtr draw, RegionPtr region, unsigned dest, unsigned s
 }
 void DRI2Version(int *major, int *minor)
 { if (major) *major = 1; if (minor) *minor = 1; /* buffers/formats, no scheduling */ }
+
+static struct native_present **present_slot(struct xddx_screen *s, unsigned token)
+{
+    if (!s || !s->dri2 || !token) return NULL;
+    struct native_present **p = &s->dri2->presents;
+    while (*p && (*p)->image.token != token) p = &(*p)->next;
+    return *p ? p : NULL;
+}
+int xddx_dri2_present_acquire(DrawablePtr draw, unsigned format, struct xddx_dri2_present *out)
+{
+    struct xddx_screen *s = draw ? screen_state(draw->pScreen) : NULL;
+    if (!out || !ready(s) || !s->open || xddx_exa_access_active(draw->pScreen)) return BadAccess;
+    struct native_drawable *n = find_drawable(s, draw);
+    if (n && n->presenter) return BadAccess;
+    if (present_serial == UINT_MAX) return BadAlloc;
+    struct native_present *p = xcalloc(1, sizeof(*p));
+    if (!p) return BadAlloc;
+    int error = DRI2CreateDrawable(draw);
+    if (error) { xfree(p); return error; }
+    n = find_drawable(s, draw);
+    unsigned attachments[] = {DRI2BufferBackLeft, format};
+    int width, height, count;
+    DRI2BufferPtr *buffers = DRI2GetBuffersWithFormat(draw, &width, &height, attachments, 1, &count);
+    if (!buffers || count != 2 || !buffers[0]->name || !buffers[1]->name ||
+        buffers[0]->name == buffers[1]->name || !buffers[0]->cpp ||
+        (uint64_t)width * buffers[0]->cpp > buffers[0]->pitch) {
+        DRI2DestroyDrawable(draw); xfree(p); return BadAlloc;
+    }
+    p->drawable = n;
+    p->image = (struct xddx_dri2_present){.token = ++present_serial,
+        .name = buffers[0]->name, .pitch = buffers[0]->pitch, .cpp = buffers[0]->cpp,
+        .format = buffers[0]->format, .width = (unsigned)width, .height = (unsigned)height};
+    n->presenter = p->image.token;
+    p->next = s->dri2->presents; s->dri2->presents = p;
+    *out = p->image;
+    return Success;
+}
+int xddx_dri2_present_copy(DrawablePtr draw, unsigned token)
+{
+    ScreenPtr screen = draw ? draw->pScreen : NULL;
+    struct xddx_screen *s = screen_state(screen);
+    struct native_present **slot = present_slot(s, token);
+    if (!slot) return BadValue;
+    if (!ready(s) || !s->open || xddx_exa_access_active(screen)) return BadAccess;
+    struct native_present *p = *slot;
+    if (draw != p->drawable->drawable || draw->width != p->image.width ||
+        draw->height != p->image.height) return BadMatch;
+    BoxRec box = {0, 0, draw->width, draw->height};
+    RegionRec region;
+    REGION_INIT(screen, &region, &box, 1);
+    int error = DRI2CopyRegion(draw, &region, DRI2BufferFrontLeft, DRI2BufferBackLeft);
+    REGION_UNINIT(screen, &region);
+    return error;
+}
+int xddx_dri2_present_release(ScreenPtr screen, unsigned token)
+{
+    struct xddx_screen *s = screen_state(screen);
+    struct native_present **slot = present_slot(s, token);
+    if (!slot) return BadValue;
+    /* Destruction callbacks may unmap BOs; defer them until the CPU access
+     * which borrowed those records has ended, including after loss. */
+    if (xddx_exa_access_active(screen)) return BadAccess;
+    struct native_present *p = *slot;
+    *slot = p->next;
+    DrawablePtr draw = p->drawable->drawable;
+    p->drawable->presenter = 0;
+    xfree(p);
+    DRI2DestroyDrawable(draw);
+    return Success;
+}
+void xddx_dri2_invalidate(ScreenPtr screen)
+{
+    struct xddx_screen *s = screen_state(screen);
+    if (!s || !s->dri2 || xddx_exa_access_active(screen)) return;
+    while (s->dri2->presents)
+        (void)xddx_dri2_present_release(screen, s->dri2->presents->image.token);
+}

@@ -305,11 +305,11 @@ void drmmode_copy_fb(ScrnInfoPtr pScrn, drmmode_ptr drmmode)
 
 fallback:
 	/* map and memset the bo */
-	if (radeon_bo_map(info->front_bo, 1))
-		return;
-
+        if (radeon_bo_map(info->front_bo, 1)) {
+            FatalError("Front clear map failed\n"); return;
+        }
 	memset(info->front_bo->ptr, 0x00, info->front_bo->size);
-	radeon_bo_unmap(info->front_bo);
+        if (radeon_bo_unmap(info->front_bo)) FatalError("Front clear unmap failed\n");
 }
 
 static Bool
@@ -324,9 +324,9 @@ drmmode_set_mode_major(xf86CrtcPtr crtc, DisplayModePtr mode,
 	int saved_x, saved_y;
 	Rotation saved_rotation;
 	DisplayModeRec saved_mode;
-	uint32_t *output_ids;
+	uint32_t *output_ids = NULL;
 	int output_count = 0;
-	Bool ret = TRUE;
+	Bool ret = FALSE;
 	int i;
 	int fb_id;
 	drmModeModeInfo kmode;
@@ -401,6 +401,7 @@ drmmode_set_mode_major(xf86CrtcPtr crtc, DisplayModePtr mode,
 #if XORG_VERSION_CURRENT >= XORG_VERSION_NUMERIC(1,7,0,0,0)
 		crtc->funcs->gamma_set(crtc, crtc->gamma_red, crtc->gamma_green,
 				       crtc->gamma_blue, crtc->gamma_size);
+                if (ciuki_radeon_faulted()) goto done;
 #endif
 		
 		drmmode_ConvertToKMode(crtc->scrn, &kmode, mode);
@@ -410,13 +411,13 @@ drmmode_set_mode_major(xf86CrtcPtr crtc, DisplayModePtr mode,
 			fb_id = drmmode_crtc->rotate_fb_id;
 			x = y = 0;
 		}
-		ret = drmModeSetCrtc(drmmode->fd, drmmode_crtc->mode_crtc->crtc_id,
-				     fb_id, x, y, output_ids, output_count, &kmode);
-		if (ret)
-			xf86DrvMsg(crtc->scrn->scrnIndex, X_ERROR,
-				   "failed to set mode: %s", strerror(-ret));
-		else
-			ret = TRUE;
+                if (drmModeSetCrtc(drmmode->fd, drmmode_crtc->mode_crtc->crtc_id,
+                                     fb_id, x, y, output_ids, output_count, &kmode)) {
+                    xf86DrvMsg(crtc->scrn->scrnIndex, X_ERROR,
+                               "failed to set mode: %s", strerror(errno));
+                    goto done;
+                }
+                ret = TRUE;
 
 		if (crtc->scrn->pScreen)
 			xf86CrtcSetScreenSubpixelOrder(crtc->scrn->pScreen);
@@ -428,6 +429,7 @@ drmmode_set_mode_major(xf86CrtcPtr crtc, DisplayModePtr mode,
 				continue;
 
 			output->funcs->dpms(output, DPMSModeOn);
+                        if (ciuki_radeon_faulted()) { ret = FALSE; goto done; }
 		}
 	}
 
@@ -436,6 +438,8 @@ drmmode_set_mode_major(xf86CrtcPtr crtc, DisplayModePtr mode,
 		xf86_reload_cursors(pScrn->pScreen);
 
 done:
+        free(output_ids);
+        if (ciuki_radeon_faulted()) ret = FALSE;
 	if (!ret) {
 		crtc->x = saved_x;
 		crtc->y = saved_y;
@@ -462,7 +466,9 @@ drmmode_set_cursor_position (xf86CrtcPtr crtc, int x, int y)
 	drmmode_crtc_private_ptr drmmode_crtc = crtc->driver_private;
 	drmmode_ptr drmmode = drmmode_crtc->drmmode;
 
-	drmModeMoveCursor(drmmode->fd, drmmode_crtc->mode_crtc->crtc_id, x, y);
+        if (!ciuki_radeon_faulted() &&
+            drmModeMoveCursor(drmmode->fd, drmmode_crtc->mode_crtc->crtc_id, x, y))
+            FatalError("Cursor move failed\n");
 }
 
 static void
@@ -472,11 +478,18 @@ drmmode_load_cursor_argb (xf86CrtcPtr crtc, CARD32 *image)
 	int i;
 	uint32_t *ptr;
 
-	/* cursor should be mapped already */
+	/* A native kernel view is valid only for this serialized upload. */
+        if (ciuki_radeon_faulted()) return;
+        if (!drmmode_crtc->cursor_bo || drmmode_crtc->cursor_bo->size < 64 * 64 * 4 || !image ||
+            radeon_bo_map(drmmode_crtc->cursor_bo, 1)) {
+            FatalError("Cursor upload map failed\n"); return;
+        }
 	ptr = (uint32_t *)(drmmode_crtc->cursor_bo->ptr);
 
 	for (i = 0; i < 64 * 64; i++)
 		ptr[i] = cpu_to_le32(image[i]);
+        if (radeon_bo_unmap(drmmode_crtc->cursor_bo))
+            FatalError("Cursor upload unmap failed\n");
 }
 
 
@@ -486,7 +499,9 @@ drmmode_hide_cursor (xf86CrtcPtr crtc)
 	drmmode_crtc_private_ptr drmmode_crtc = crtc->driver_private;
 	drmmode_ptr drmmode = drmmode_crtc->drmmode;
 
-	drmModeSetCursor(drmmode->fd, drmmode_crtc->mode_crtc->crtc_id, 0, 64, 64);
+        if (!ciuki_radeon_faulted() &&
+            drmModeSetCursor(drmmode->fd, drmmode_crtc->mode_crtc->crtc_id, 0, 64, 64))
+            FatalError("Cursor hide failed\n");
 
 }
 
@@ -497,7 +512,9 @@ drmmode_show_cursor (xf86CrtcPtr crtc)
 	drmmode_ptr drmmode = drmmode_crtc->drmmode;
 	uint32_t handle = drmmode_crtc->cursor_bo->handle;
 
-	drmModeSetCursor(drmmode->fd, drmmode_crtc->mode_crtc->crtc_id, handle, 64, 64);
+        if (!ciuki_radeon_faulted() &&
+            drmModeSetCursor(drmmode->fd, drmmode_crtc->mode_crtc->crtc_id, handle, 64, 64))
+            FatalError("Cursor show failed\n");
 }
 
 static void *
@@ -598,8 +615,9 @@ drmmode_crtc_gamma_set(xf86CrtcPtr crtc, uint16_t *red, uint16_t *green,
 	drmmode_crtc_private_ptr drmmode_crtc = crtc->driver_private;
 	drmmode_ptr drmmode = drmmode_crtc->drmmode;
 
-	drmModeCrtcSetGamma(drmmode->fd, drmmode_crtc->mode_crtc->crtc_id,
-			    size, red, green, blue);
+        if (!ciuki_radeon_faulted() &&
+            drmModeCrtcSetGamma(drmmode->fd, drmmode_crtc->mode_crtc->crtc_id, size, red, green, blue))
+            FatalError("CRTC gamma update failed\n");
 }
 
 static const xf86CrtcFuncsRec drmmode_crtc_funcs = {
@@ -768,8 +786,10 @@ drmmode_output_dpms(xf86OutputPtr output, int mode)
 	drmModeConnectorPtr koutput = drmmode_output->mode_output;
 	drmmode_ptr drmmode = drmmode_output->drmmode;
 
-	drmModeConnectorSetProperty(drmmode->fd, koutput->connector_id,
-				    drmmode_output->dpms_enum_id, mode);
+        if (!ciuki_radeon_faulted() &&
+            drmModeConnectorSetProperty(drmmode->fd, koutput->connector_id,
+                                       drmmode_output->dpms_enum_id, mode))
+            FatalError("Connector DPMS update failed\n");
 	return;
 }
 
@@ -1386,8 +1406,7 @@ drmmode_xf86crtc_resize (ScrnInfoPtr scrn, int width, int height)
 		screen->ModifyPixmapHeader(ppix,
 					   width, height, -1, -1, pitch, NULL);
 	} else {
-		if (radeon_bo_map(info->front_bo, 1))
-			goto fail;
+                /* The registered shadow access pair maps per upload. */
 		fb_shadow = calloc(1, screen_size);
 		if (fb_shadow == NULL)
 			goto fail;
@@ -1485,7 +1504,9 @@ drm_wakeup_handler(pointer data, int err, pointer p)
 	struct xddx_fd_set *read_mask = p;
 
 	if (err >= 0 && xddx_fd_isset(drmmode->fd, read_mask)) {
-		drmHandleEvent(drmmode->fd, &drmmode->event_context);
+        if (drmHandleEvent(drmmode->fd, &drmmode->event_context) &&
+            errno != EAGAIN && errno != EINTR)
+            FatalError("DRM event dispatch failed\n");
 	}
 }
 
@@ -1575,6 +1596,7 @@ Bool drmmode_set_desired_modes(ScrnInfoPtr pScrn, drmmode_ptr drmmode)
 	int c;
 
 	drmmode_copy_fb(pScrn, drmmode);
+        if (ciuki_radeon_faulted()) return FALSE;
 
 	for (c = 0; c < config->num_crtc; c++) {
 		xf86CrtcPtr	crtc = config->crtc[c];
@@ -1584,8 +1606,8 @@ Bool drmmode_set_desired_modes(ScrnInfoPtr pScrn, drmmode_ptr drmmode)
 
 		/* Skip disabled CRTCs */
 		if (!crtc->enabled) {
-			drmModeSetCrtc(drmmode->fd, drmmode_crtc->mode_crtc->crtc_id,
-				       0, 0, 0, NULL, 0, NULL);
+                        if (drmModeSetCrtc(drmmode->fd, drmmode_crtc->mode_crtc->crtc_id,
+                                           0, 0, 0, NULL, 0, NULL)) return FALSE;
 			continue;
 		}
 

@@ -119,7 +119,8 @@
     "src/fbfillrect.c": "fb/fbfillrect.c",
     "src/fbfillsp.c": "fb/fbfillsp.c",
     "src/migc.c": "mi/migc.c",
-    "include/dri2.h": "hw/xfree86/dri2/dri2.h"
+    "include/dri2.h": "hw/xfree86/dri2/dri2.h",
+    "src/shrotate.c": "miext/shadow/shrotate.c"
   },
   "users": [
     "third_party/xf86-video-vesa-2.3.0 (fx-vesaddx)",
@@ -250,7 +251,8 @@
     "src/fbfillrect.c": "eb14b47b0166cf0f5b5315cd44f57a76d644b1d24e1154cf2d7cea312af7deb3",
     "src/fbfillsp.c": "2fb2964942dd865dc9bb770c85d5f4dfe895dba10395f2a2ff997a3d488420d6",
     "src/migc.c": "92a31d23eaf6422021ed100672b0f80dbd531707563a1d4ade7e980539e90615",
-    "include/dri2.h": "90ea6ae98be50121c482a9edb2318b901a6b3efbf91bd1286669def579d21d9f"
+    "include/dri2.h": "90ea6ae98be50121c482a9edb2318b901a6b3efbf91bd1286669def579d21d9f",
+    "src/shrotate.c": "8e57c06d7c3dbdf70ba4461c904304ef36923c421fc7bf098e8d52922352a748"
   },
   "archive": "xorg-server-1.7.7.tar.bz2"
 }

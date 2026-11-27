@@ -1,5 +1,6 @@
 /* The native libdrm personality on the real KMS module's transport.
- * This fixture does not run DDX PreInit/ScreenInit or claim a scanout.
+ * It programs the modeled CRTC/front through real KMS ioctls; it does not
+ * run full DDX PreInit/ScreenInit or the native fbdev ownership transfer.
  * SPDX-License-Identifier: MIT */
 #include "radeon_drm_platform.h"
 #include "radeon_drm_native.h"
@@ -7,9 +8,12 @@
 #include "radeon_bo_gem.h"
 #include "radeon_cs_gem.h"
 #include "gen/radeon_exa.c" /* once; raw nm audited against every module/library */
+#include "gen/drmmode_display.c" /* once; original static cursor/VT callbacks */
 #include "radeon_present.h"
+#include "radeon_shadow.h"
 #include "xddx_dri2.h"
 #include "xddx_events.h"
+#include "radeon_chipinfo_gen.h"
 #undef malloc
 #undef calloc
 #undef realloc
@@ -25,10 +29,10 @@
 __attribute__((noreturn)) void rk_ddx_unreached(void) { abort(); }
 #define FORBID_SYMBOL(name) __asm__(".globl " #name "\n.set " #name ", rk_ddx_unreached\n")
 #define FORBID(name) FORBID_SYMBOL(name)
-FORBID(xf86CrtcRotate); FORBID(xf86CrtcSetScreenSubpixelOrder);
 FORBID(eg_tile_split); FORBID(RADEONPllErrataAfterIndex);
-FORBID(RADEONINPLL); FORBID(RADEONOUTPLL); FORBID(drmDMA);
+FORBID(RADEONINPLL); FORBID(RADEONOUTPLL);
 FORBID(radeon_pick_best_crtc);
+FORBID(RADEONResetVideo); /* this fixture registers no XVideo adaptor */
 #undef FORBID
 #undef FORBID_SYMBOL
 
@@ -54,16 +58,17 @@ static const struct xddx_services services = {.alloc = allocate, .free = release
 static const struct xddx_hooks native_hooks = {.dri2_master = drmIsMaster, .dri2_auth = drmAuthMagic,
     .event_ready = ciuki_radeon_drm_event_ready};
 static const struct xddx_driver native_driver = {.hooks = &native_hooks};
-struct event_data { int fd, calls, error; drmEventContext *context; };
-static void event_wakeup(void *data, int result, pointer mask)
+static int native_chip_family(int fd)
 {
-    struct event_data *e = data;
-    if (result >= 0 && xddx_fd_isset(e->fd, mask)) {
-        e->calls++;
-        e->error = drmHandleEvent(e->fd, e->context);
-    }
+    uint32_t device = 0;
+    struct drm_radeon_info query = {.request = RADEON_INFO_DEVICE_ID, .value = (uintptr_t)&device};
+    if (drmCommandWriteRead(fd, DRM_RADEON_INFO, &query, sizeof(query))) return -1;
+    for (unsigned i = 0; i < sizeof(RADEONCards)/sizeof(RADEONCards[0]); i++)
+        if (RADEONCards[i].pci_device_id == device) return RADEONCards[i].chip_family;
+    return -1;
 }
-
+int rk_gallium_render_back(int, unsigned, unsigned, unsigned, unsigned, unsigned);
+unsigned rk_ddx_model_3d_errors(void);
 static PixmapPtr front_pixmap(ScreenPtr screen) { return &screen->pixmap; }
 static void image_pattern(void *pixels, unsigned pitch, unsigned seed)
 {
@@ -76,6 +81,304 @@ static int image_matches(const void *pixels, unsigned pitch, unsigned seed)
         if (((const unsigned *)((const char *)pixels + y * pitch))[x] != (seed ^ (y << 16) ^ (x << 1)))
             return 0;
     return 1;
+}
+static void shadow_parent(int index, pointer data, pointer timeout, pointer mask)
+{ (void)index; (void)data; (void)timeout; (void)mask; }
+static Bool shadow_close_parent(int index, ScreenPtr screen)
+{ (void)index; (void)screen; return TRUE; }
+static int native_retained_present(ScreenPtr screen, RADEONInfoPtr info)
+{
+#define LEASE_CHECK(c) do { if (!(c)) { fprintf(stderr, "attachment check line %d: %s errno=%d fault=%s\n", \
+    __LINE__, #c, *xddx_errno_location(), instance.fault ? instance.fault : "none"); return __LINE__; } } while (0)
+    LEASE_CHECK(radeon_dri2_screen_init(screen));
+    struct xddx_dri2_present image = {0};
+    LEASE_CHECK(!radeon_ddx_present_acquire(screen, &image));
+    LEASE_CHECK(image.token && image.name && image.width == screen->pixmap.drawable.width &&
+        image.height == screen->pixmap.drawable.height && image.cpp == 4 && image.format == 24);
+    unsigned token = image.token;
+    LEASE_CHECK(radeon_ddx_present_acquire(screen, &image) == -13 && image.token == token);
+    int peer_fd = drmOpen("radeon", "pci:0000:00:00.0");
+    LEASE_CHECK(peer_fd > 0 && peer_fd != info->dri2.drm_fd && !drmIsMaster(peer_fd));
+    struct radeon_bo_manager *manager = radeon_bo_manager_gem_ctor(peer_fd); LEASE_CHECK(manager);
+    unsigned size = image.pitch * image.height;
+    /* GEM_OPEN on a primary is authenticated; render nodes do not get a
+     * special exception to Linux's name-sharing boundary. */
+    LEASE_CHECK(!radeon_bo_open(manager, image.name, size, 4096, RADEON_GEM_DOMAIN_VRAM, 0));
+    LEASE_CHECK(*xddx_errno_location() == 13);
+    drm_magic_t magic = 0;
+    LEASE_CHECK(!drmGetMagic(peer_fd, &magic) && DRI2Authenticate(screen, magic));
+    struct radeon_bo *shared = radeon_bo_open(manager, image.name, size, 4096, RADEON_GEM_DOMAIN_VRAM, 0);
+    LEASE_CHECK(shared && !radeon_bo_map(shared, 1));
+    image_pattern(shared->ptr, image.pitch, 0x10293847);
+    LEASE_CHECK(!radeon_bo_unmap(shared));
+    LEASE_CHECK(!radeon_ddx_present_submit(screen, token) && !instance.fault);
+    LEASE_CHECK(!radeon_bo_map(info->front_bo, 0));
+    LEASE_CHECK(image_matches(info->front_bo->ptr, screen->pixmap.devKind, 0x10293847));
+    LEASE_CHECK(!radeon_bo_unmap(info->front_bo));
+    if (getenv("CIUKI_R300_GALLIUM_DDX_MODULE")) {
+        for (unsigned frame = 0; frame < 2; frame++) {
+            LEASE_CHECK(!rk_gallium_render_back(peer_fd, image.name, image.pitch,
+                                               image.width, image.height, frame));
+            LEASE_CHECK(!rk_ddx_model_3d_errors());
+            LEASE_CHECK(!radeon_ddx_present_submit(screen, token) && !instance.fault);
+            LEASE_CHECK(!radeon_bo_map(info->front_bo, 0));
+            const unsigned *pixels = info->front_bo->ptr;
+            unsigned stride = (unsigned)screen->pixmap.devKind / 4;
+            unsigned checked = 0;
+            for (unsigned y = 0; y < image.height; y++) for (unsigned x = 0; x < image.width; x++) {
+                /* Analytic GL triangle. Exclude its one-pixel edge band:
+                 * the model is not a silicon subpixel-precision oracle. */
+                double dy = y + 0.5 - image.height * 0.125;
+                double dx = x + 0.5 - image.width * 0.5;
+                if (dx < 0) dx = -dx;
+                double side = dy * image.width / (2 * image.height) - dx;
+                double bottom = image.height * 0.875 - y - 0.5;
+                if ((side > -1 && side < 1) || (bottom > -1 && bottom < 1)) continue;
+                unsigned ink = side > 0 && bottom > 0 ? (frame ? 0x0000ffU : 0xff0000U) :
+                                                                     (frame ? 0x00ff00U : 0x0000ffU);
+                LEASE_CHECK((pixels[y * stride + x] & 0xffffff) == ink);
+                checked++;
+            }
+            LEASE_CHECK(checked > image.width * image.height * 9 / 10);
+            printf("live Gallium/DDX front: frame %u, %u independent pixel checks PASS\n", frame, checked);
+            LEASE_CHECK(!radeon_bo_unmap(info->front_bo));
+        }
+        /* Restore the lifetime oracle's independent source pattern. */
+        LEASE_CHECK(!radeon_bo_map(shared, 1));
+        image_pattern(shared->ptr, image.pitch, 0x10293847);
+        LEASE_CHECK(!radeon_bo_unmap(shared));
+    }
+    struct radeon_bo *saved_front = info->front_bo;
+    info->front_bo = NULL;
+    LEASE_CHECK(radeon_ddx_present_submit(screen, token) == -22);
+    info->front_bo = saved_front;
+    xf86CrtcConfigPtr config = XF86_CRTC_CONFIG_PTR(xf86Screens[screen->myNum]);
+    LEASE_CHECK(config && config->num_crtc == 1);
+    xf86CrtcPtr crtc = config->crtc[0];
+    DisplayModeRec mode = crtc->mode;
+    LEASE_CHECK(xddx_exa_prepare_access(&screen->pixmap, EXA_PREPARE_SRC));
+    LEASE_CHECK(radeon_ddx_present_submit(screen, token) == -13);
+    LEASE_CHECK(radeon_ddx_present_release(screen, token) == -13);
+    LEASE_CHECK(xddx_leave(&instance) == -16 && instance.state == XDDX_ACTIVE);
+    LEASE_CHECK(!xf86CrtcSetMode(crtc, &mode, RR_Rotate_0, 0, 0));
+    exaFinishAccess(&screen->pixmap.drawable, EXA_PREPARE_SRC);
+    LEASE_CHECK(!drmDropMaster(info->dri2.drm_fd));
+    LEASE_CHECK(radeon_ddx_present_submit(screen, token) == -13);
+    LEASE_CHECK(!drmSetMaster(info->dri2.drm_fd));
+    LEASE_CHECK(!radeon_ddx_present_submit(screen, token));
+    xddx_dri2_invalidate(screen);
+    LEASE_CHECK(radeon_ddx_present_submit(screen, token) == -22);
+    LEASE_CHECK(radeon_ddx_present_release(screen, token) == -22);
+    radeon_dri2_close_screen(screen);
+    radeon_cs_space_reset_bos(info->cs);
+    /* The DDX's buffers and name references are gone. A separately opened
+     * GEM handle still owns exactly the same storage until its final close. */
+    LEASE_CHECK(!radeon_bo_map(shared, 0) && image_matches(shared->ptr, image.pitch, 0x10293847));
+    LEASE_CHECK(!radeon_bo_unmap(shared));
+    LEASE_CHECK(radeon_dri2_screen_init(screen));
+    LEASE_CHECK(!radeon_ddx_present_acquire(screen, &image) && image.token > token);
+    LEASE_CHECK(radeon_ddx_present_submit(screen, token) == -22);
+    token = image.token;
+    /* Direct desired-mode calls bypass xddx_enter's SwitchMode wrapper.
+     * They must still cancel the attachment before changing hardware. */
+    LEASE_CHECK(xf86CrtcSetMode(crtc, &mode, RR_Rotate_0, 0, 0));
+    LEASE_CHECK(radeon_ddx_present_submit(screen, token) == -22);
+    LEASE_CHECK(!radeon_ddx_present_acquire(screen, &image) && image.token > token);
+    token = image.token;
+    LEASE_CHECK(!xddx_leave(&instance) && !drmIsMaster(info->dri2.drm_fd));
+    LEASE_CHECK(radeon_ddx_present_submit(screen, token) == -13);
+    LEASE_CHECK(RADEONEnterVT_KMS(screen->myNum, 0)); instance.state = XDDX_ACTIVE;
+    LEASE_CHECK(radeon_ddx_present_submit(screen, token) == -22);
+    radeon_dri2_close_screen(screen);
+    radeon_bo_unref(shared); radeon_bo_manager_gem_dtor(manager);
+    LEASE_CHECK(!drmClose(peer_fd));
+    puts("native retained attachment: real primary auth/GEM sharing, GPU copy, CPU exclusion, cancellation and independent lifetime PASS");
+    return 0;
+#undef LEASE_CHECK
+}
+static int native_active_copy(ScreenPtr screen, RADEONInfoPtr info)
+{
+#define COPY_CHECK(c) do { if (!(c)) { fprintf(stderr, "active copy check line %d: %s\n", __LINE__, #c); \
+    return __LINE__; } } while (0)
+    struct radeon_cp cp = {0};
+    ExaDriverRec exa = {.exa_major = EXA_VERSION_MAJOR, .exa_minor = EXA_VERSION_MINOR,
+        .flags = EXA_OFFSCREEN_PIXMAPS | EXA_HANDLES_PIXMAPS | EXA_MIXED_PIXMAPS | EXA_SUPPORTS_PREPARE_AUX,
+        .pixmapOffsetAlign = 4096, .pixmapPitchAlign = 64, .maxX = 8192, .maxY = 8192,
+        .PrepareSolid = RADEONPrepareSolidCP, .Solid = RADEONSolidCP, .DoneSolid = RADEONDone2DCP,
+        .PrepareCopy = RADEONPrepareCopyCP, .Copy = RADEONCopyCP, .DoneCopy = RADEONDone2DCP,
+        .MarkSync = RADEONMarkSyncCP, .WaitMarker = RADEONSyncCP,
+        .CreatePixmap = RADEONEXACreatePixmap, .CreatePixmap2 = RADEONEXACreatePixmap2,
+        .DestroyPixmap = RADEONEXADestroyPixmap, .PixmapIsOffscreen = RADEONEXAPixmapIsOffscreen,
+        .PrepareAccess = RADEONPrepareAccess_CS, .FinishAccess = RADEONFinishAccess_CS,
+        .UploadToScreen = RADEONUploadToScreenCS, .DownloadFromScreen = RADEONDownloadFromScreenCS};
+    info->accel_state->exa = &exa; info->accel_state->engineMode = EXA_ENGINEMODE_2D;
+    info->useEXA = TRUE; info->dri2.enabled = TRUE; info->dri2.drm_fd = info->drmmode.fd; info->cp = &cp;
+    info->csm = radeon_cs_manager_gem_ctor(info->drmmode.fd); COPY_CHECK(info->csm);
+    info->cs = radeon_cs_create(info->csm, 1024); COPY_CHECK(info->cs);
+    radeon_cs_set_limit(info->cs, RADEON_GEM_DOMAIN_VRAM, 16u << 20);
+    radeon_cs_set_limit(info->cs, RADEON_GEM_DOMAIN_GTT, 16u << 20);
+    screen->totalPixmapSize = sizeof(PixmapRec);
+    screen->CreatePixmap = fbCreatePixmap; screen->DestroyPixmap = fbDestroyPixmap;
+    screen->ModifyPixmapHeader = miModifyPixmapHeader; screen->GetScreenPixmap = front_pixmap;
+    screen->pixmap.drawable = (DrawableRec){.type = DRAWABLE_PIXMAP, .pScreen = screen,
+        .width = 640, .height = 480, .depth = 24, .bitsPerPixel = 32};
+    screen->pixmap.devKind = 2560; screen->pixmap.refcnt = 1;
+    rk_ddx_model_2d_state();
+    COPY_CHECK(exaDriverInit(screen, &exa));
+    radeon_set_pixmap_bo(&screen->pixmap, info->front_bo);
+    info->exa_force_create = TRUE;
+    PixmapPtr back = screen->CreatePixmap(screen, 640, 480, 24, 0); COPY_CHECK(back);
+    exaMoveInPixmap(back); info->exa_force_create = FALSE;
+    COPY_CHECK(exaPixmapIsOffscreen(back) && xddx_exa_prepare_access(back, EXA_PREPARE_DEST));
+    image_pattern(back->devPrivate.ptr, back->devKind, 0x76543210);
+    COPY_CHECK(radeon_ddx_present_pixmaps(back, &screen->pixmap) == -22);
+    exaFinishAccess(&back->drawable, EXA_PREPARE_DEST);
+    COPY_CHECK(!radeon_ddx_present_pixmaps(back, &screen->pixmap) && !instance.fault);
+    COPY_CHECK(!radeon_bo_map(info->front_bo, 0) && image_matches(info->front_bo->ptr, 2560, 0x76543210));
+    COPY_CHECK(!radeon_bo_unmap(info->front_bo) && !info->front_bo->ptr);
+    int retained = native_retained_present(screen, info);
+    COPY_CHECK(!retained);
+    radeon_cs_space_reset_bos(info->cs);
+    COPY_CHECK(screen->DestroyPixmap(back));
+    exaDriverFini(screen); COPY_CHECK(!instance.screens[0].exa);
+    xddx_exa_screen_private_fini(screen); xddx_objects_screen_fini(screen);
+    COPY_CHECK(!radeon_cs_destroy(info->cs)); radeon_cs_manager_gem_dtor(info->csm);
+    info->cs = NULL; info->csm = NULL; info->cp = NULL;
+    info->accel_state->exa = NULL; info->dri2.enabled = FALSE;
+    return 0;
+#undef COPY_CHECK
+}
+static int native_shadow(ScreenPtr screen, RADEONInfoPtr info)
+{
+#define SHADOW_CHECK(c) do { if (!(c)) return __LINE__; } while (0)
+    info->r600_shadow_fb = TRUE;
+    screen->BlockHandler = shadow_parent; screen->CloseScreen = shadow_close_parent;
+    PixmapRec shadow = {.drawable = {.type = DRAWABLE_PIXMAP, .pScreen = screen,
+        .width = 640, .height = 480, .depth = 24, .bitsPerPixel = 32}, .devKind = 2560};
+    shadow.devPrivate.ptr = xcalloc(480, 2560); SHADOW_CHECK(shadow.devPrivate.ptr);
+    SHADOW_CHECK(shadowSetup(screen));
+    SHADOW_CHECK(shadowAdd(screen, &shadow, shadowUpdatePackedWeak(), radeon_ddx_shadow_window, 0, NULL));
+    SHADOW_CHECK(radeon_ddx_shadow_access(screen));
+    SHADOW_CHECK(!radeon_ddx_shadow_access(screen) && !info->front_bo->ptr);
+    BoxRec box = {0, 0, 64, 32}; RegionRec dirty;
+    REGION_INIT(screen, &dirty, &box, 1);
+    for (unsigned seed = 1; seed <= 2; seed++) {
+        image_pattern(shadow.devPrivate.ptr, 2560, seed);
+        DamageDamageRegion(&shadow.drawable, &dirty);
+        SHADOW_CHECK(xddx_shadow_flush(screen) && !instance.fault && !info->front_bo->ptr);
+        SHADOW_CHECK(!radeon_bo_map(info->front_bo, 0) && image_matches(info->front_bo->ptr, 2560, seed));
+        SHADOW_CHECK(!radeon_bo_unmap(info->front_bo) && !info->front_bo->ptr);
+    }
+    unsigned handle = info->front_bo->handle;
+    info->front_bo->handle = 0xffffffffU;
+    DamageDamageRegion(&shadow.drawable, &dirty);
+    SHADOW_CHECK(!xddx_shadow_flush(screen) && instance.fault && !info->front_bo->ptr);
+    instance.fault = NULL; info->front_bo->handle = handle;
+    SHADOW_CHECK(REGION_NOTEMPTY(screen, DamageRegion(shadowGetBuf(screen)->pDamage)));
+    SHADOW_CHECK(xddx_shadow_flush(screen) && !info->front_bo->ptr);
+    CARD32 bytes = 99;
+    SHADOW_CHECK(!radeon_ddx_shadow_window(screen, 0, 0, 0, &bytes, NULL) && !bytes && instance.fault);
+    instance.fault = NULL;
+    REGION_UNINIT(screen, &dirty);
+    xddx_shadow_detach(screen); xfree(shadow.devPrivate.ptr);
+    info->r600_shadow_fb = FALSE;
+    return 0;
+#undef SHADOW_CHECK
+}
+/* This advances the real CRTC ioctls and ATI VT callbacks. It deliberately
+ * does not represent a complete PreInit/ScreenInit or native fbdev takeover. */
+static int native_modeset(int fd, struct radeon_bo_manager *manager)
+{
+#define MODE_CHECK(c) do { if (!(c)) { fprintf(stderr, "mode check: %s errno=%d fault=%s\n", #c, \
+    *xddx_errno_location(), instance.fault ? instance.fault : "none"); return __LINE__; } } while (0)
+    unsigned baseline = live;
+    drmModeResPtr resources = drmModeGetResources(fd);
+    MODE_CHECK(resources && resources->count_crtcs);
+    MODE_CHECK(resources->count_connectors > 0);
+    drmModeConnectorPtr connector = drmModeGetConnector(fd, resources->connectors[0]);
+    drmModeCrtcPtr kernel_crtc = drmModeGetCrtc(fd, resources->crtcs[0]);
+    MODE_CHECK(connector && kernel_crtc);
+    drmModeFreeResources(resources);
+    struct xddx_screen *s = &instance.screens[0];
+    struct radeon_accel_state accel = {0};
+    struct radeon_dri dri = {.drmFD = fd};
+    RADEONInfoRec info = {.ChipFamily = CHIP_FAMILY_RV350, .kms_enabled = TRUE,
+        .accel_state = &accel, .bufmgr = manager, .dri = &dri, .CurrentLayout = {.pixel_bytes = 4},
+        .drmmode = {.fd = fd, .cpp = 4}};
+    int family = native_chip_family(fd);
+    MODE_CHECK(family >= CHIP_FAMILY_R300 && family <= CHIP_FAMILY_RV410);
+    info.ChipFamily = family;
+    DevUnion privates[XDDX_SCRN_PRIVATES] = {0};
+    ScrnInfoRec scrn = {.pScreen = &s->screen, .driverPrivate = &info, .privates = privates,
+        .vtSema = TRUE, .depth = 24, .bitsPerPixel = 32, .virtualX = 640, .virtualY = 480,
+        .displayWidth = 640, .EnterVT = RADEONEnterVT_KMS, .LeaveVT = RADEONLeaveVT_KMS};
+    s->scrn = &scrn; s->open = true; instance.current = s; instance.alloc_owner = 1;
+    xf86Screens[0] = &scrn;
+    const xf86CrtcConfigFuncsRec config_funcs = {0};
+    xf86CrtcConfigInit(&scrn, &config_funcs);
+    xf86CrtcConfigPtr config = XF86_CRTC_CONFIG_PTR(&scrn); MODE_CHECK(config);
+    const xf86CrtcFuncsRec crtc_funcs = {.set_mode_major = drmmode_set_mode_major,
+        .gamma_set = drmmode_crtc_gamma_set};
+    const xf86OutputFuncsRec output_funcs = {.dpms = drmmode_output_dpms};
+    xf86CrtcPtr crtc = xf86CrtcCreate(&scrn, &crtc_funcs); MODE_CHECK(crtc);
+    xf86OutputPtr output = xf86OutputCreate(&scrn, &output_funcs, "model-connector"); MODE_CHECK(output);
+    drmmode_crtc_private_rec cp = {.drmmode = &info.drmmode, .mode_crtc = kernel_crtc};
+    drmmode_output_private_rec op = {.drmmode = &info.drmmode, .mode_output = connector};
+    for (int i = 0; i < connector->count_props; i++) {
+        drmModePropertyPtr property = drmModeGetProperty(fd, connector->props[i]); MODE_CHECK(property);
+        if (!strcmp(property->name, "DPMS")) op.dpms_enum_id = property->prop_id;
+        drmModeFreeProperty(property);
+    }
+    MODE_CHECK(op.dpms_enum_id);
+    crtc->driver_private = &cp; output->driver_private = &op; output->crtc = crtc;
+    output->possible_crtcs = 1; crtc->enabled = TRUE;
+    DisplayModeRec mode = {.name = "640x480", .Clock = 25175, .HDisplay = 640,
+        .HSyncStart = 656, .HSyncEnd = 752, .HTotal = 800, .VDisplay = 480,
+        .VSyncStart = 490, .VSyncEnd = 492, .VTotal = 525,
+        .CrtcHDisplay = 640, .CrtcHSyncStart = 656, .CrtcHSyncEnd = 752, .CrtcHTotal = 800,
+        .CrtcVDisplay = 480, .CrtcVSyncStart = 490, .CrtcVSyncEnd = 492, .CrtcVTotal = 525};
+    info.front_bo = radeon_bo_open(manager, 0, 640 * 480 * 4, 4096, RADEON_GEM_DOMAIN_VRAM, 0);
+    MODE_CHECK(info.front_bo && !info.front_bo->ptr);
+    MODE_CHECK(drmmode_set_mode_major(crtc, &mode, RR_Rotate_0, 0, 0) == TRUE && !instance.fault);
+    drmModeCrtcPtr observed = drmModeGetCrtc(fd, kernel_crtc->crtc_id);
+    MODE_CHECK(observed && observed->mode_valid && observed->buffer_id == info.drmmode.fb_id &&
+        observed->mode.hdisplay == 640 && observed->mode.vdisplay == 480);
+    drmModeFreeCrtc(observed);
+    int copy = native_active_copy(&s->screen, &info);
+    MODE_CHECK(!copy);
+    int shadow = native_shadow(&s->screen, &info);
+    MODE_CHECK(!shadow);
+    observed = drmModeGetCrtc(fd, kernel_crtc->crtc_id);
+    MODE_CHECK(observed && observed->mode_valid && observed->buffer_id == info.drmmode.fb_id);
+    drmModeFreeCrtc(observed);
+    /* A negative libdrm error is FALSE, retains the old CRTC record, and
+     * must not reach SetCrtc after a failed gamma operation. */
+    uint32_t id = kernel_crtc->crtc_id;
+    kernel_crtc->crtc_id = 0xffffffffU;
+    MODE_CHECK(drmmode_set_mode_major(crtc, &mode, RR_Rotate_0, 0, 0) == FALSE && instance.fault);
+    instance.fault = NULL; kernel_crtc->crtc_id = id;
+    uint32_t connector_id = connector->connector_id;
+    connector->connector_id = 0xffffffffU;
+    MODE_CHECK(drmmode_set_mode_major(crtc, &mode, RR_Rotate_0, 0, 0) == FALSE && !instance.fault);
+    connector->connector_id = connector_id;
+    MODE_CHECK(crtc->mode.HDisplay == 640 && crtc->rotation == RR_Rotate_0 && !info.front_bo->ptr);
+    crtc->desiredMode = mode; crtc->desiredRotation = RR_Rotate_0;
+    MODE_CHECK(!xddx_leave(&instance) && !drmIsMaster(fd) && !scrn.vtSema && instance.state == XDDX_AWAY);
+    MODE_CHECK(RADEONEnterVT_KMS(0, 0) == TRUE && scrn.vtSema && drmIsMaster(fd) && !instance.fault);
+    instance.state = XDDX_ACTIVE;
+    MODE_CHECK(!drmModeSetCrtc(fd, id, 0, 0, 0, NULL, 0, NULL));
+    MODE_CHECK(!drmModeRmFB(fd, info.drmmode.fb_id));
+    radeon_bo_unref(info.front_bo);
+    xf86OutputDestroy(output); xf86CrtcDestroy(crtc);
+    xfree(config->output); xfree(config->crtc); xfree(config);
+    scrn.privates[xf86CrtcConfigPrivateIndex].ptr = NULL;
+    drmModeFreeConnector(connector); drmModeFreeCrtc(kernel_crtc);
+    s->scrn = NULL; s->open = false; instance.current = NULL; xf86Screens[0] = NULL;
+    xddx_objects_reset();
+    MODE_CHECK(live == baseline);
+    puts("native modeset: ATI CRTC/gamma/DPMS + real module, active-front GPU copy/scoped shadow, VT/master, refusal and teardown PASS");
+    return 0;
+#undef MODE_CHECK
 }
 static int native_storage(int fd, struct radeon_bo_manager *manager)
 {
@@ -96,9 +399,57 @@ static int native_storage(int fd, struct radeon_bo_manager *manager)
     RADEONInfoRec info = {.ChipFamily = CHIP_FAMILY_RV350, .kms_enabled = TRUE,
         .useEXA = TRUE, .accel_state = &accel, .cp = &cp, .drmmode = {.fd = fd},
         .dri2 = {.enabled = TRUE, .drm_fd = fd}, .bufmgr = manager};
+    int family = native_chip_family(fd);
+    REQUIRE(family >= CHIP_FAMILY_R300 && family <= CHIP_FAMILY_RV410);
+    info.ChipFamily = family;
     ScrnInfoRec scrn = {.pScreen = &s->screen, .driverPrivate = &info, .vtSema = TRUE, .depth = 24,
         .virtualX = 64, .virtualY = 32, .displayWidth = 64};
     s->scrn = &scrn; s->open = true; instance.current = s; xf86Screens[0] = &scrn;
+    struct radeon_dri dri = {.drmFD = -1}; info.dri = &dri;
+    scrn.vtSema = FALSE;
+    REQUIRE(!RADEONEnterVT_KMS(0, 0) && !scrn.vtSema && !instance.fault);
+    scrn.vtSema = TRUE; scrn.LeaveVT = RADEONLeaveVT_KMS;
+    REQUIRE(xddx_leave(&instance) < 0 && instance.fault && scrn.vtSema && instance.state == XDDX_ACTIVE);
+    REQUIRE(drmIsMaster(fd)); /* failed release did not give away the display */
+    instance.fault = NULL; dri.drmFD = fd;
+    REQUIRE(!xddx_leave(&instance) && !scrn.vtSema && instance.state == XDDX_AWAY && !drmIsMaster(fd));
+    REQUIRE(!drmSetMaster(fd)); scrn.vtSema = TRUE; instance.state = XDDX_ACTIVE;
+    /* The original static ATI callback, with its listed native-view
+     * adaptation, allows KMS migration between uploads without a stale pointer. */
+    drmModeResPtr resources = drmModeGetResources(fd);
+    REQUIRE(resources && resources->count_crtcs > 0);
+    drmModeCrtc mode_crtc = {.crtc_id = resources->crtcs[0]};
+    drmModeFreeResources(resources);
+    struct radeon_bo *cursor = radeon_bo_open(manager, 0, 16384, 4096, RADEON_GEM_DOMAIN_VRAM, 0);
+    REQUIRE(cursor && !cursor->ptr);
+    drmmode_crtc_private_rec cursor_private = {.cursor_bo = cursor, .drmmode = &info.drmmode,
+        .mode_crtc = &mode_crtc};
+    xf86CrtcRec cursor_crtc = {.scrn = &scrn, .driver_private = &cursor_private};
+    CARD32 cursor_image[64 * 64];
+    for (unsigned i = 0; i < 64 * 64; i++) cursor_image[i] = 0xff000000 | i * 771u;
+    drmmode_load_cursor_argb(&cursor_crtc, cursor_image);
+    REQUIRE(!instance.fault && !cursor->ptr);
+    REQUIRE(!drmModeSetCursor(fd, mode_crtc.crtc_id, cursor->handle, 64, 64));
+    for (unsigned i = 0; i < 64 * 64; i++) cursor_image[i] ^= 0x005a7e33;
+    drmmode_load_cursor_argb(&cursor_crtc, cursor_image);
+    REQUIRE(!instance.fault && !cursor->ptr && !radeon_bo_map(cursor, 0));
+    REQUIRE(!memcmp(cursor->ptr, cursor_image, sizeof(cursor_image)));
+    REQUIRE(!radeon_bo_unmap(cursor) && !cursor->ptr);
+    REQUIRE(!drmModeSetCursor(fd, mode_crtc.crtc_id, 0, 64, 64));
+    info.drmmode.fd = -1;
+    drmmode_show_cursor(&cursor_crtc); REQUIRE(instance.fault && drmIsMaster(fd));
+    instance.fault = NULL; drmmode_hide_cursor(&cursor_crtc); REQUIRE(instance.fault && drmIsMaster(fd));
+    instance.fault = NULL; drmmode_set_cursor_position(&cursor_crtc, 12, 34); REQUIRE(instance.fault && drmIsMaster(fd));
+    instance.fault = NULL; info.drmmode.fd = fd;
+    /* A failed map faults before any upload and balances its map count. */
+    unsigned cursor_handle = cursor->handle;
+    cursor->handle = 0xffffffffU;
+    drmmode_load_cursor_argb(&cursor_crtc, cursor_image);
+    REQUIRE(instance.fault && !cursor->ptr);
+    instance.fault = NULL; cursor->handle = cursor_handle;
+    drmmode_load_cursor_argb(&cursor_crtc, cursor_image);
+    REQUIRE(!instance.fault && !cursor->ptr);
+    radeon_bo_unref(cursor);
     s->screen.myNum = 0; s->screen.totalPixmapSize = sizeof(PixmapRec);
     s->screen.CreatePixmap = fbCreatePixmap; s->screen.DestroyPixmap = fbDestroyPixmap;
     s->screen.ModifyPixmapHeader = miModifyPixmapHeader; s->screen.GetScreenPixmap = front_pixmap;
@@ -205,6 +556,23 @@ int rk_ddx_libdrm(void)
     REQUIRE(!drmCheckModesettingSupported("pci:0000:00:00.0"));
     int fd = drmOpen("radeon", "pci:0000:00:00.0");
     REQUIRE(fd > 0 && drmIsMaster(fd) == 1);
+    /* The legacy DDX composition resolves to real libdrm wrappers. The
+     * modern KMS module refuses DRI1 maps/DMA/AGP instead of publishing
+     * pretend buffers or installing a second IRQ owner. */
+    drm_handle_t legacy_handle = 99;
+    REQUIRE(drmAddBufs(fd, 16, 4096, DRM_AGP_BUFFER, 0) < 0);
+    REQUIRE(drmAddMap(fd, 0, 4096, DRM_REGISTERS, DRM_READ_ONLY, &legacy_handle) < 0);
+    REQUIRE(legacy_handle == 99);
+    REQUIRE(drmAgpAcquire(fd) < 0 && drmAgpRelease(fd) < 0 && drmAgpEnable(fd, 0) < 0);
+    REQUIRE(drmAgpAlloc(fd, 8192, 0, NULL, &legacy_handle) < 0 && legacy_handle == DRM_AGP_NO_HANDLE);
+    REQUIRE(drmAgpFree(fd, 1) < 0 && drmAgpBind(fd, 1, 0) < 0 && drmAgpUnbind(fd, 1) < 0);
+    REQUIRE(!drmAgpGetMode(fd) && !drmAgpBase(fd) && !drmAgpVendorId(fd) && !drmAgpDeviceId(fd));
+    REQUIRE(drmScatterGatherAlloc(fd, 8192, &legacy_handle) < 0 && !legacy_handle);
+    REQUIRE(drmScatterGatherFree(fd, 1) < 0 && !drmMapBufs(fd));
+    drmDMAReq legacy_dma = {0}; REQUIRE(drmDMA(fd, &legacy_dma) < 0 && !legacy_dma.granted_count);
+    REQUIRE(drmGetInterruptFromBusID(fd, 0, 0, 0) < 0);
+    void *legacy_address = NULL;
+    REQUIRE(drmMap(fd, 0x1234000, 4096, &legacy_address) < 0 && legacy_address == MAP_FAILED);
     char *device_name = drmGetDeviceNameFromFd(fd);
     REQUIRE(device_name && !strcmp(device_name, "/dev/dri/card0"));
     drmFree(device_name);
@@ -220,6 +588,8 @@ int rk_ddx_libdrm(void)
     drmModeFreeResources(modes);
     struct radeon_bo_manager *manager = radeon_bo_manager_gem_ctor(fd);
     REQUIRE(manager);
+    int modeset = native_modeset(fd, manager);
+    if (modeset) return modeset;
     struct radeon_bo *bo = radeon_bo_open(manager, 0, 8192, 4096, RADEON_GEM_DOMAIN_VRAM, 0);
     REQUIRE(bo && bo->handle && bo->size == 8192);
     /* Both ioctl and view-map failures must undo the libdrm nesting count:
@@ -283,23 +653,30 @@ int rk_ddx_libdrm(void)
     ScrnInfoRec event_scrn = {.vtSema = TRUE};
     instance.current = &instance.screens[0]; instance.current->scrn = &event_scrn;
     instance.alloc_owner = 1;
-    struct event_data event = {.fd = fd, .context = &events};
+    drmmode_rec event = {.fd = fd, .event_context = events};
     AddGeneralSocket(fd); REQUIRE(!instance.fault);
-    REQUIRE(RegisterBlockAndWakeupHandlers(xddx_noop_block, event_wakeup, &event));
-    REQUIRE(xddx_dispatch(&instance) == 1 && !event.error && event.calls == 1 && delivered == 2);
-    REQUIRE(ciuki_radeon_drm_event_ready(fd) == 0 && xddx_dispatch(&instance) == 0 && event.calls == 1);
+    REQUIRE(RegisterBlockAndWakeupHandlers(xddx_noop_block, drm_wakeup_handler, &event));
+    REQUIRE(xddx_dispatch(&instance) == 1 && !instance.fault && delivered == 2);
+    REQUIRE(ciuki_radeon_drm_event_ready(fd) == 0 && xddx_dispatch(&instance) == 0 && delivered == 2);
+    struct xddx_fd_set ready_hint = {.count = 1, .fd = {fd}};
+    drm_wakeup_handler(&event, 1, &ready_hint); /* already-drained nonblocking readiness hint */
+    REQUIRE(!instance.fault && delivered == 2 && *xddx_errno_location() == EAGAIN);
     events.version = 3;
     events.page_flip_handler2 = flip_handler2;
     REQUIRE(!rk_ddx_queue_event(DRM_EVENT_FLIP_COMPLETE));
     REQUIRE(!drmHandleEvent(fd, &events) && delivered == 3);
     events.version = 4;
     events.sequence_handler = sequence_handler;
+    event.event_context = events;
     REQUIRE(!rk_ddx_queue_event(DRM_EVENT_CRTC_SEQUENCE));
-    REQUIRE(xddx_dispatch(&instance) == 1 && !event.error && delivered == 4);
+    REQUIRE(xddx_dispatch(&instance) == 1 && !instance.fault && delivered == 4);
     REQUIRE(!rk_ddx_queue_event(99));
     REQUIRE(!drmHandleEvent(fd, &events) && delivered == 4);
     REQUIRE(!rk_ddx_queue_event(DRM_EVENT_VBLANK | 0x80000000U));
     REQUIRE(drmHandleEvent(fd, &events) == -1 && *xddx_errno_location() == 22 && delivered == 4);
+    REQUIRE(!rk_ddx_queue_event(DRM_EVENT_VBLANK | 0x80000000U));
+    REQUIRE(xddx_dispatch(&instance) == -5 && instance.fault && delivered == 4);
+    instance.fault = NULL; /* isolated fixture recovery, never a production reset */
     REQUIRE(!drmDropMaster(fd) && !drmIsMaster(fd));
     REQUIRE(!drmSetMaster(fd) && drmIsMaster(fd) == 1);
     xddx_events_release(1);

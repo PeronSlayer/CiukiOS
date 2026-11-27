@@ -132,3 +132,14 @@ imports while preserving independent lifetimes. Final destruction releases
 a live lease; a refused release retains the BO and faults the native server.
 It does not pin placement or emulate process faults. The original mmap
 cache remains unchanged in the Gallium library personality.
+
+## ATI native legacy ioctl personality (Round 13 continuation)
+
+xf86drm.c is an additional unchanged member of the retained 2.4.110 archive,
+listed in UPSTREAM.json and SHA256SUMS. ATI's ciuki/generate.py selects 23
+whole legacy routines into its namespaced libdrm_legacy.c; see the ATI
+PATCHES.md for every native-page, transport and checked-allocation adaptation.
+The actual KMS module decides ioctl support. No legacy GART/DMA/IRQ state or
+map is synthesised. Both the original wire contract in a transport fixture
+and real KMS refusal/cleanup paths are tested; raw nm and actual links prove
+that the selected routines do not duplicate another library's externals.

@@ -2093,3 +2093,381 @@ hardware timing, tiling or active scanout. References: AMD R5xx Acceleration
 v1.5 (https://r500.idk.st/doc/R5xx_Acceleration_v1.5.pdf), ATI's original
 radeon_exa_funcs.c and radeon_reg.h, and the existing independent native
 2D model. This changes only host tests, never the production encoder.
+
+### 21.6 Native KMS activation prerequisites: cursor views and server helpers
+
+The native transport returns a direct kernel TTM view rather than a faultable
+Linux process mmap. Cursor BOs therefore map only during the serialized upload
+callback and unmap before KMS SetCursor can pin/migrate them to VRAM. Allocation
+registers the BO with drmmode without retaining a view. A failed map or unmap
+latches the existing recoverable display fault; no pixel write or subsequent
+show is admitted after failure. Shadow/software scanout mappings still need
+their own placement-safe lifecycle before the complete native display owner
+is activated. This change does not add permanent BO pins.
+
+Missing shared X server helpers use the retained 1.7.7 algorithms, with
+instance/record validation at the native entry boundary. Closest-mode selection,
+subpixel order, video clipping, Render projective transforms and EXA usage
+accounting are device-independent services shared by all ports. Any rotation
+or client service that remains unavailable must still refuse truthfully.
+Legacy libdrm ioctl wrappers use the single 2.4.110 source archive and the
+actual primary-file transport: the KMS module, not a successful substitute,
+decides whether a legacy ioctl is supported. Legacy mmap must never bypass
+the native transport's GEM offset/handle authorisation. Every generated view
+retains upstream notices and receives the raw external-symbol duplicate audit.
+
+Research: [Linux KMS](https://docs.kernel.org/6.1/gpu/drm-kms.html),
+[DRM file/master rules](https://docs.kernel.org/6.1/gpu/drm-uapi.html),
+[TTM/sharing](https://docs.kernel.org/6.1/driver-api/dma-buf.html),
+[X.Org lifecycle](https://www.x.org/releases/X11R7.6/doc/xorg-server/DESIGN.txt),
+the retained ATI drmmode_display.c cursor upload and radeon_kms.c BO allocation,
+and the original X server/libdrm archives. No public userspace ABI changes.
+
+KMS VT transitions must propagate the real primary-file master result.
+Failed SetMaster returns before vtSema or mode work. Cursor hide happens
+before DropMaster, because Linux 6.1 cursor ioctls require the current
+master. Hide/move/show ioctl failures latch the recoverable display fault;
+failed DropMaster retains the active server/VT record for a retry. This
+does not grant a new master or complete the native framebuffer transition.
+
+The connected event fixture must execute ATI's original DRM wakeup callback
+over the native sparse mask and the real readiness/queue/libdrm reader, not
+only a fixture callback. A refused or malformed read latches the recoverable
+server fault and the native worker returns failure. Successful event framing
+still uses the original libdrm callbacks; this does not implement ATI's
+version-4 scheduling or a synthetic event/completion queue.
+
+### 21.7 Continuation round 2: native modeset transaction
+
+The native server's existing single-desktop boundary accepts only
+RR_Rotate_0 without a client transform. Its xf86CrtcRotate service must
+implement the identity/translation branch of X server 1.7.7 xf86Rotate.c:
+retire an old rotation shadow through the driver's destroy callback,
+publish mutually inverse fixed/floating transforms and bounds, and release
+old filter parameters. Rotation/Render shadow composition still requires
+the shared server's complete rotation services and must refuse before
+changing retained state. This does not add a second modesetter.
+
+ATI's drmmode_set_mode_major remains the encoder of the mode request.
+Native libdrm failures must become FALSE, never a negative errno interpreted
+as TRUE. Gamma/connector DPMS failures and a latched server fault stop the
+transaction; temporary connector arrays are released on every exit. The
+retained CRTC state is rolled back on a refusal. A failed gamma operation
+precedes SetCrtc; a failed SetCrtc must not turn on connector DPMS or mark
+the CRTC active. Kernel ownership/master and reservation checks remain in
+the real DRM ioctls. Native views must not survive a placement-changing
+SetCrtc: the accelerated front already has no persistent view, while the
+shadow path needs upload-scoped views before production activation.
+
+The actual-module fixture shall run the original ATI mode callback and
+VT callbacks over real framebuffer/CRTC ioctls, with errors and retained
+resource lifetimes observed. It is component evidence until the complete
+native scanout/cursor/cache retirement, whole-VRAM transfer and server
+PreInit/ScreenInit/CreateScreenResources integration are connected.
+
+Sources: [Linux KMS](https://docs.kernel.org/6.1/gpu/drm-kms.html),
+[DRM master rules](https://docs.kernel.org/6.1/gpu/drm-uapi.html),
+[X.Org lifecycle](https://www.x.org/releases/X11R7.6/doc/xorg-server/DESIGN.txt),
+the exact retained X server 1.7.7 xf86Rotate.c:373-529 and ATI 6.14.6
+drmmode_display.c:317-450. Every upstream view change is recorded in
+PATCHES.md; original archived files stay byte-exact.
+
+Shadow fallback uses the same upload-scoped lease policy as the cursor:
+the shared shadow service may register a paired begin/end access callback
+around its pinned packed-copy algorithm. It calls end exactly once after
+a successful begin, including copy failure, and retains damage on any
+failure. The Radeon begin callback maps the current front BO through real
+libdrm/TTM; end unmaps it before the serialized update returns. Neither
+initial BO allocation nor resize retains a front view. The native shadow
+window validates the mapped size, pitch, row and offset. This preserves
+the upstream software fallback without a stale view across KMS pinning.
+
+DRI2 registration must precede EXA initialization, as ATI's original
+RADEONScreenInit_KMS does. Registration stores callbacks/metadata after
+the real primary-master check; it grants no drawable or BO access. DRI2
+operations require a ready EXA screen. This ordering prevents a valid KMS
+ScreenInit from silently disabling DRI2 merely because EXA initializes
+later in that same upstream function.
+
+The connected model's ordinary DMA page runs use a shared memfd backing,
+so its vmap service can construct real contiguous virtual aliases of
+several noncontiguous runs. Every page is checked against its DMA record;
+partial mapping failure releases the alias. Writes through either alias
+are immediately visible, and unmap releases only the view. No production
+allocation limit, TTM policy or copy-back simulation is introduced.
+
+### 21.8 Continuation round 3: retained native DRI2 attachments
+
+The native renderer needs a retained DDX back-buffer attachment before the
+live PRESENT chain can replace the legacy direct-scanout path. Add a private
+server lease over the existing DRI2 drawable/buffer registry. Acquisition
+returns only a monotonically allocated token and copied name/pitch/format/
+geometry, never a borrowed DDX or BO pointer. It retains one drawable
+reference and permits one presenter per drawable. Buffer replacement is
+refused while the lease exists; a copy validates the current drawable,
+master, VT, EXA CPU access and geometry again. Release drops that reference.
+
+Mode changes, VT leave, 3D borrowing and stopped screen teardown invalidate
+leases before the DDX changes ownership or frees its buffers. Invalidation
+does not touch imported client GEM handles: upstream GEM retains those BOs
+until their own last handle closes. Tokens never wrap or become valid in
+another screen generation. No successful completion event is synthesized.
+The existing serialized display/DRM reservation is required around every
+entry, including cancellation; this service is not a new scheduler.
+The copy call also names its expected drawable: a token for an old screen
+pixmap cannot copy into a replacement front. ATI revalidates that front
+against its current front BO on every submit. The shared CRTC mode/origin
+entry points refuse live EXA CPU access and invalidate attachments before
+invoking a hardware-changing callback, including direct desired-mode calls
+which do not pass through the native server's SwitchMode wrapper.
+
+ATI's private endpoint validates its real KMS/EXA primary/master state and
+uses this lease to expose the actual DRI2 VRAM back buffer. Submission
+executes the original DRI2 CopyRegion and flushes ATI's indirect CS. Keep
+the pinned previous-front radeon_bo_wait; the source writer is ordered by
+the actual kernel reservation fences. A submitted copy is not evidence
+of a vblank, a displayed frame or full server activation. The host proof
+must open the name on a separate primary, observe authentication refusal,
+authenticate via the master's real magic ioctl and verify independent
+handle lifetime after the DDX lease and buffer are destroyed.
+
+This component remains usable only after the shared whole-VRAM takeover
+transaction and full DDX lifecycle exist. Neither native admission nor the
+Gallium wire/API is changed by adding it. The missing version-4 DRI2
+client/resource scheduler remains a separate dependency. References:
+[DRM file/master and GEM sharing](https://docs.kernel.org/6.1/gpu/drm-uapi.html),
+[reservation synchronization](https://docs.kernel.org/6.1/driver-api/dma-buf.html),
+[X.Org lifecycle](https://www.x.org/releases/X11R7.6/doc/xorg-server/DESIGN.txt),
+and the retained ATI 6.14.6 radeon_dri2.c create/destroy/copy callbacks
+(especially the full-front throttle at lines 472-487).
+
+### 21.9 Continuation round 4: connected Gallium/DDX component proof
+
+Before native takeover can be admitted, test the retained attachment with a
+real Mesa 21.3.9 r300 context rather than only a CPU-written source pattern.
+The supplemental host adapter opens a separate real primary, authenticates
+its magic through the DDX master, and forwards the Gallium personality's
+ioctls to that file. Its MAP/UNMAP bridge borrows the existing native kernel
+BO views; it is explicitly not the ILP32 process mapping/wire oracle. Linux
+GEM permissions, command validation, reservations, TTM placement, CP/IB and
+fence delivery remain the actual module's. Private PRESENT fallback must
+fail, so a successful frame proves import of the offered DDX back name.
+The official `--gallium-ddx` test option preserves its ordinary ILP32 tier
+and adds an LP64 executable for the existing LP64 Gallium host library;
+never load that library into the i386 executable. The sandbox-only runner
+executes just the supplemental LP64 tier, leaving ILP32/H1 to the lead.
+
+Render a clear and a triangle, let Gallium's current presentation blit write
+that imported VRAM back, then call the retained DDX submit endpoint. Check
+the actual front's independently predicted pixel values after the original
+DDX CopyRegion/CS path. Reject a wrong sharing name and the unauthenticated
+file, check CPU exclusion, and destroy the context before closing its file
+or releasing the attachment. Audit the dynamic module's external boundary
+against the executable's definitions before loading it. Keep library code
+in its existing shared object, with its hidden internal libdrm symbols;
+do not include or duplicate another libdrm C composition in the executable.
+
+This proves connected rendering/storage/copy components. The current
+Gallium direct-target fence wait remains observable and is not removed by
+test glue. Complete fbdev takeover, native Probe/PreInit/ScreenInit and the
+shared client/event scheduler are still necessary before changing the
+production PRESENT transport or its protection. The existing pinned DDX
+previous-front wait remains unchanged. No displayed-frame or hardware
+result follows from the host raster/CP model.
+
+Sources: [Linux GEM/master rules](https://docs.kernel.org/6.1/gpu/drm-uapi.html),
+[reservation synchronization](https://docs.kernel.org/6.1/driver-api/dma-buf.html),
+the retained Mesa r300/radeon winsys resource_from_handle/flush paths,
+ATI 6.14.6 radeon_dri2.c:438-499 and the existing private Gallium frontend.
+
+The host 3D model must execute, rather than silently ignore, the GPU blit's
+textured point sprite. Extend only the documented single-indirection
+2D nearest/clamp sampler for unsigned 8:8:8:8 surfaces, with channel swizzle,
+pitched linear/macro/micro storage and GA point-coordinate stuffing. Reject
+other filters, formats, levels, coordinate sources and shader operations.
+The new connected fixture checks the model's unsupported-operation count
+as well as front pixels. Reference the retained AMD R3xx register manual:
+GA_POINT_S/T0/1 and GA_POINT_SIZE (lines 1070-1110), GB_ENABLE
+(1243-1320), TX_FILTER0/FORMAT0/1/2/OFFSET (2581-2990), US_CODE_ADDR/OFFSET
+(3480-3515) and US_TEX_INST (3625-3650). The AMD PDF endpoints were checked
+online but returned HTTP 403; use the already retained text and hashes,
+cross-checked with the pinned Mesa r300_render.c:1197-1204 encoder. This
+model is a test oracle, not a replacement driver or silicon qualification.
+
+### 21.10 Native EXA offscreen use accounting
+
+Implement the remaining shared ExaOffscreenMarkUsed import over native
+resident locked areas. X server 1.7.7 exa_offscreen.c:471-481 updates an
+associated area's last_use from a screen counter; driver-managed pixmaps
+have no such EXA area and are unchanged. The native screen owns the
+counter. Resolve a resident pixmap to an allocated area only when its
+entire addressed image lies inside that area's usable interval. A front,
+foreign/invalid pixmap, gap, overlapping span, inactive/faulted screen or
+EXA_HANDLES_PIXMAPS BO must not acquire area ownership or update another
+allocation. This does not add eviction or make an unimplemented migration
+path succeed. Preserve unsigned counter wrap as upstream. Test against
+distinct area records and explicit invalid/driver-managed cases.
+
+### 21.11 Continuation round 5: shared fixed-point Render transforms
+
+Complete PictureTransformPoint through pixman 0.46.4, the release already
+retained for native regions. The primary X server 1.7.7 render/matrix.c:76-81
+delegates directly to pixman_transform_point. Retain the original matrix
+source and its notice, pin its file/blob hashes, and generate only that
+function and its complete integer helper closure. Retain upstream affine
+rounding, signed projective division, zero-divisor refusal, 48.16 saturation
+and final 16.16 range checks, including upstream's output-on-failure
+semantics. Native glue supplies matching integer records with explicit
+copies; no incompatible pointer alias or floating-point approximation.
+
+The public entry refuses NULL records before entering upstream arithmetic.
+Every non-NULL 16.16 vector fits the imported 31.16 precondition, so no
+assertion can add a production abort/panic path. Give selected helpers
+internal linkage. Test affine and projective cases against independent
+integer/rational expectations, negative ties, zero divisors and overflow;
+audit the raw server, sibling libraries and Radeon module for duplicate
+definitions before localization. This resolves one server service only;
+it neither changes display ownership nor admits rotation/compositing or
+the unfinished native KMS lifecycle.
+
+Research: [X.Org lifecycle](https://www.x.org/releases/X11R7.6/doc/xorg-server/DESIGN.txt),
+[pixman upstream release announcement](https://www.mail-archive.com/pixman%40lists.freedesktop.org/msg04824.html),
+and [exact tagged source mirror](https://github.com/X11Libre/mirror.fdo.pixman/blob/pixman-0.46.4/pixman/pixman-matrix.c).
+The release tag resolves to 9cc163c9da0fb4da430641715313d95a6ec466d9;
+its region32 file is byte-identical to this repository's retained input.
+
+### 21.12 ATOM display component evidence
+
+Replace the two ATOM fixtures' absent display metadata with synthetic,
+explicitly versioned ATOM_SUPPORTED_DEVICES_INFO 1.1 and ATOM_FIRMWARE_INFO
+1.1 tables as defined in Linux v6.1.100's original atombios.h. Provide a
+DACA/VGA and internal-TMDS/DVI-D connector with distinct mux identifiers,
+and explicit reference/input/output clock limits. The real Radeon parser
+must construct the connector/encoder graph, the real KMS ioctls and ATI
+mode/VT/cursor/EXA/DRI2 callbacks must run, and the connected Gallium tier
+must verify rendered front pixels for R423 and RV410 as for COMBIOS.
+Retain an explicit absent-table negative case; no fabricated DRM object
+or success callback replaces parsing. These synthetic metadata/clock
+values are test inputs, not a board-ROM or monitor/panel qualification.
+The native DDX fixture must derive ChipFamily from the actual device ID,
+using the original ATI table, instead of calling every board RV350.
+
+Sources: [Linux v6.1.100 ATOM layout](https://github.com/gregkh/linux/blob/v6.1.100/drivers/gpu/drm/radeon/atombios.h),
+radeon_atombios.c:880-1078 and radeon_display.c:843-855 in the same pin,
+and the [KMS object model](https://docs.kernel.org/6.1/gpu/drm-kms.html).
+
+### 21.13 Continuation round 6: shared rotated packed shadow service
+
+Retain `miext/shadow/shrotate.c` byte for byte from the already hash-checked
+X server 1.7.7 archive, and build its general rotation/reflection algorithm
+once in the shared shadow translation unit. This supplies the existing
+`shadowUpdateRotatePacked`/Weak ABI for 1/4/8/16/32-bit packed pixels; the
+original word-based routine does not implement 24-bit rotation. Existing
+unrotated 24-bit packed uploads stay supported. Accept exactly one RandR
+rotation and optional X/Y reflection, with zero normalized as upstream's
+shadowAdd does. Do not enable CRTC rotation or claim a Render compositor:
+their scratch/transform/damage lifetimes are still separate missing work.
+
+Reuse the existing screen/VT/instance/damage and paired-access transaction.
+Validate the selected copy function and geometry before registering damage;
+reject inconsistent function/format/rotation combinations without publishing
+state. Window callbacks must return aligned, nonempty word ranges and any
+fault must stop the copy, retain damage and unwind a successful view begin.
+Recursive mutations remain rejected. The rotated output geometry is derived
+from the source and quarter-turn; window providers own placement bounds.
+
+List deterministic safety adaptations separately from the pristine source:
+native pixmap access and private core name; checked bank callback with its
+output size initialized on every call; signed 64-bit source-word indices
+instead of pointers that can walk outside the allocation or 32-bit indices
+that overflow at an extreme padded pitch;
+zero padding only beyond the rotated logical width, avoiding the original
+rounded-edge reads beyond the first/last row; a defined zero result for the
+32-bit word shift. Valid pixel traversal, rotation/reflection directions and
+word expansion remain upstream's. Test all 16 rotation/reflection choices,
+five source formats, odd/tiny dimensions and padded pitches against an
+independent per-pixel coordinate oracle, plus callback/VT/access/teardown
+failures and raw nm/sibling/module duplicate-definition checks.
+
+Primary research: [exact tagged X server source](https://github.com/XQuartz/xorg-server/blob/xorg-server-1.7.7/miext/shadow/shrotate.c)
+(read online and compared with the retained archive),
+[X.Org lifecycle](https://www.x.org/releases/X11R7.6/doc/xorg-server/DESIGN.txt)
+and [Linux KMS ownership](https://docs.kernel.org/6.1/gpu/drm-kms.html).
+The read-only Resource Kit `wrkc24_3.htm:202-212` retains the established
+in-memory fallback model; no private material is imported.
+
+### 21.14 Continuation round 7: native CRTC cursor transforms
+
+Restore the pinned `xf86Cursors.c` rotation/reflection image algorithms and
+its transformed-position branch in the shared server. Retain the hotspot
+from a successful native mono/ARGB cursor selection, and use the CRTC's
+actual `f_framebuffer_to_crtc` matrix, then the original inverse cursor
+rotation for hotspot subtraction. Select the original
+`pixman_f_transform_point` from the already pinned pixman-matrix.c alongside
+the integer helper closure. Kernel execution uses the existing private
+software floating-point runtime, with the ordinary instruction/import and
+raw-symbol audits; no second pixman library or hardware algorithm is added.
+
+Before any floating-to-integer conversion, check finite values, homogeneous
+division failure and the rounded integer range. Preserve upstream's
+`floor(value + 0.5)` rounding for negative values as well. An unrepresentable
+position hides that head rather than programming an invalid position. Faults
+stop dispatch before a later head; hidden/away cursors stay hidden. Validate
+one RandR rotation and optional reflections before registration or upload.
+Do not infer transforms from the mode or alter the CRTC matrix here.
+
+Support the native Interleave0 whole-plane bitmap layout for both reads and
+writes in the rotated mono path, in addition to the pinned interleaved
+layouts. Keep retained images independent of caller memory, including
+overlapping reloads; geometry/type/VT/fault preflight precedes selection.
+Test 32/64 mono and mono-to-ARGB images, nonsquare ARGB images, all sixteen
+rotation/reflection combinations, transformed hotspots, clipping, fractional
+rounding, singular/nonfinite/extreme matrices, OOM, reload and teardown
+against an independent coordinate and packing oracle.
+
+This is a cursor service prerequisite, not a CRTC shadow compositor or the
+missing `xf86ForceHWCursor` software-sprite selection/lifetime service.
+The shared whole-VRAM transfer, production activation and PRESENT chain
+remain subject to 21.7 and the outstanding shared-service interfaces.
+
+Primary research: the [exact tagged server cursor source](https://github.com/XQuartz/xorg-server/blob/xorg-server-1.7.7/hw/xfree86/modes/xf86Cursors.c)
+(read online and compared with the retained file), pinned pixman
+`pixman-matrix.c:825-849`, [X.Org lifecycle](https://www.x.org/releases/X11R7.6/doc/xorg-server/DESIGN.txt)
+and [Linux KMS ownership](https://docs.kernel.org/6.1/gpu/drm-kms.html).
+
+### 21.15 Continuation round 8: shared RandR transform records and composition
+
+Implement the pinned server 1.7.7 `randr/rrtransform.c` lifecycle and complete
+rotation/reflection/client-matrix/viewport composition in the shared transform
+unit. Use the existing pixman 0.46.4 matrix source and private software floating
+point runtime; compile each helper once, with no external pixman definitions.
+Restore RRTransformRec's filter/parameter/geometry members and matching floating
+matrix records. Init/copy/fini must own filter parameters independently; failed
+allocations preserve the old record and finalization is repeatable. Filters are
+borrowed, pinned server records, as upstream.
+
+A checked native entry point builds all matrices in local records, validates
+one rotation plus optional reflections, viewport coordinates in -32767..32767
+and positive signed 16-bit dimensions, checks finite/invertible client matrices,
+and publishes all three matrices and the nontranslation classification together.
+Derive the client's floating matrix/inverse from its authoritative fixed matrix,
+as RandR's SetCrtcTransform path does, rather than trusting inconsistent cached
+floating values. Preserve the pinned transform order and homogeneous rescaling
+on fixed multiplication overflow. Use floating absolute value in that rescale
+(the old source uses integer abs on a double); reject nonfinite/zero divisors
+and unrepresentable conversion before a C integer cast. Widen pixman's identity
+comparison subtraction so full-range 16.16 matrices cannot overflow it.
+
+The identity CRTC path must consume this same checked computation. CRTC creation
+initializes both owned transform records and destruction frees both. Continue
+to refuse shadow-dependent mode changes until the CRTC/Render compositor and
+placement/view lifetimes exist: correct matrices alone do not authorize them.
+
+Primary research: [RandR 1.3.1 specification](https://www.x.org/releases/X11R7.6/doc/randrproto/randrproto.txt)
+(rotation/reflection and projective transforms), [X.Org server lifecycle](https://www.x.org/releases/X11R7.6/doc/xorg-server/DESIGN.txt),
+the [pinned rrtransform source](https://gitlab.freedesktop.org/xorg/xserver/-/blob/xorg-server-1.7.7/randr/rrtransform.c)
+and the retained server archive (SHA-256 in UPSTREAM.json), and
+[pixman matrix source](https://raw.githubusercontent.com/servo/pixman/master/pixman/pixman-matrix.c)
+compared with the already retained exact 0.46.4 source. The web reader could
+retrieve the specification, design and pixman mirror; exact server/tag readers
+failed, so the retained archive is the version authority. No repin is made.

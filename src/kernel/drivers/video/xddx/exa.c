@@ -38,6 +38,7 @@ Bool exaDriverInit(ScreenPtr pScreen, ExaDriverPtr info)
     if (!info->maxPitchPixels && !info->maxPitchBytes) info->maxPitchPixels = info->maxX;
     s->exa = info;
     s->exa_sync_failed = false;
+    s->exa_offscreen_counter = 0;
     info->needsSync = FALSE;
     info->lastMarker = 0;
     if ((info->flags & EXA_HANDLES_PIXMAPS) && !xddx_exa_storage_init(pScreen)) {
@@ -101,6 +102,27 @@ ExaOffscreenArea *exaOffscreenFree(ScreenPtr pScreen, ExaOffscreenArea *area)
         xfree(n); return NULL; /* upstream: callers must not rely on the return */
     }
     return NULL;
+}
+void ExaOffscreenMarkUsed(PixmapPtr pixmap)
+{
+    struct xddx_screen *s = pixmap ? screen(pixmap->drawable.pScreen) : NULL;
+    /* Upstream driver pixmaps have no ExaPixmapPriv.area. Their BO
+     * migration/usage belongs to the DDX, not EXA's resident allocator. */
+    if (!usable(s) || (s->exa->flags & EXA_HANDLES_PIXMAPS) || !xddx_exa_pixmap_valid(pixmap)) return;
+    unsigned long offset = exaGetPixmapOffset(pixmap);
+    uint64_t span = (uint64_t)(pixmap->drawable.height - 1) * (unsigned)pixmap->devKind +
+                   ((uint64_t)pixmap->drawable.width * pixmap->drawable.bitsPerPixel + 7) / 8;
+    for (ExaOffscreenArea *area = s->exa->offScreenAreas; area; area = area->next) {
+        /* Native areas are locked allocations, with base_offset=offset.
+         * Use the usable offset explicitly, as upstream ExaPixmapPriv.area. */
+        if (area->state == ExaOffscreenAvail || area->offset < 0 || area->size <= 0 ||
+            offset < (unsigned)area->offset) continue;
+        uint64_t end = (uint64_t)(unsigned)area->base_offset + (unsigned)area->size;
+        if (offset <= end && span <= end - offset) {
+            area->last_use = s->exa_offscreen_counter++;
+            return;
+        }
+    }
 }
 Bool xddx_exa_pixmap_valid(PixmapPtr pixmap)
 {

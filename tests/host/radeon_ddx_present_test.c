@@ -94,7 +94,7 @@ int drmCommandWriteRead(int fd, unsigned long request, void *data, unsigned long
 __attribute__((noreturn)) void forbidden(void) { abort(); }
 #define FORBID_SYMBOL(name) __asm__(".globl " #name "\n.set " #name ", forbidden\n")
 #define FORBID(name) FORBID_SYMBOL(name)
-FORBID(radeon_pick_best_crtc); FORBID(PictureTransformPoint);
+FORBID(radeon_pick_best_crtc);
 FORBID(drmDMA); FORBID(drmCommandNone);
 
 int main(void)

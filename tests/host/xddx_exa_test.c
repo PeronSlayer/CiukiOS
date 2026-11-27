@@ -314,6 +314,35 @@ int main(void)
     ExaOffscreenArea *ea=exaOffscreenAlloc(&s->screen,100,192,TRUE,save_area,(void *)73);
     ExaOffscreenArea *eb=exaOffscreenAlloc(&s->screen,100,64,TRUE,NULL,NULL);
     assert(ea && eb && ea->offset==192 && eb->offset==320 && ea->next==eb && eb->prev==ea);
+    PixmapRec resident = s->screen.pixmap;
+    resident.drawable.width = 4; resident.drawable.height = 2; resident.devKind = 16;
+    resident.devPrivate.ptr = framebuffer + ea->offset;
+    ea->last_use = 999; eb->last_use = 998;
+    ExaOffscreenMarkUsed(NULL);
+    ExaOffscreenMarkUsed(&s->screen.pixmap); /* front does not fit an allocation */
+    assert(ea->last_use == 999 && eb->last_use == 998 && !s->exa_offscreen_counter);
+    ExaOffscreenMarkUsed(&resident);
+    assert(ea->last_use == 0 && eb->last_use == 998 && s->exa_offscreen_counter == 1);
+    resident.devPrivate.ptr = framebuffer + eb->offset;
+    ExaOffscreenMarkUsed(&resident);
+    assert(eb->last_use == 1 && s->exa_offscreen_counter == 2);
+    resident.devPrivate.ptr = framebuffer + ea->offset + ea->size - 16; /* crosses its end */
+    ExaOffscreenMarkUsed(&resident);
+    assert(ea->last_use == 0 && s->exa_offscreen_counter == 2);
+    resident.devPrivate.ptr = framebuffer + ea->offset;
+    ScreenRec other_screen = s->screen;
+    resident.drawable.pScreen = &other_screen; ExaOffscreenMarkUsed(&resident);
+    resident.drawable.pScreen = &s->screen;
+    port.state = XDDX_AWAY; ExaOffscreenMarkUsed(&resident);
+    port.state = XDDX_BORROWED_3D; ExaOffscreenMarkUsed(&resident);
+    port.state = XDDX_ACTIVE; port.fault = "lost"; ExaOffscreenMarkUsed(&resident); port.fault = NULL;
+    exa->flags |= EXA_HANDLES_PIXMAPS; ExaOffscreenMarkUsed(&resident); exa->flags &= ~EXA_HANDLES_PIXMAPS;
+    assert(ea->last_use == 0 && eb->last_use == 1 && s->exa_offscreen_counter == 2);
+    s->exa_offscreen_counter = UINT_MAX;
+    ExaOffscreenMarkUsed(&resident);
+    assert(ea->last_use == UINT_MAX && !s->exa_offscreen_counter);
+    ExaOffscreenMarkUsed(&resident);
+    assert(!ea->last_use && s->exa_offscreen_counter == 1);
     assert(!exaOffscreenAlloc(&s->screen,4097,1,TRUE,NULL,NULL));
     assert(!exaOffscreenAlloc(&s->screen,1,INT_MAX,TRUE,NULL,NULL));
     ExaOffscreenArea foreign={0};exaOffscreenFree(&s->screen,&foreign);

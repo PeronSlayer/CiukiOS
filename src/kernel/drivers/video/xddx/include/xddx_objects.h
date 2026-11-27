@@ -51,4 +51,5 @@ Bool xddx_exa_gpu_ready(PixmapPtr);
 Bool xddx_exa_access_active(ScreenPtr);
 Bool xddx_exa_managed_pixmap(PixmapPtr);
 void DRI2CloseScreen(ScreenPtr);
+void xddx_dri2_invalidate(ScreenPtr);
 #endif

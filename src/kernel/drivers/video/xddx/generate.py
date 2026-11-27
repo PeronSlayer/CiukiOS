@@ -467,6 +467,7 @@ SELECT['xf86Cursors.c'] = ('static int\ncursor_bitpos',
  'static CARD8\nget_bit',
  'static void\nset_bit',
  'static void\nxf86_crtc_rotate_coord',
+ 'static void\nxf86_crtc_rotate_coord_back',
  'static void\nxf86_crtc_convert_cursor_to_argb',
  'static void\nxf86_set_cursor_colors',
  'static void\nxf86_crtc_hide_cursor',
@@ -522,7 +523,12 @@ PATCHES += [('H1',
   '\tx -= crtc->x;\n'
   '\ty -= crtc->y;\n'
   '    }\n',
-  '    /* Native preflight rejects transforms/rotation. */\n    x -= crtc->x;\n    y -= crtc->y;\n'),
+  '    /* Pinned position transform with native retained hotspot. */\n'
+  '    if (!xddx_crtc_position(crtc, &x, &y)) {\n'
+  '        crtc->cursor_in_range = FALSE;\n'
+  '        xf86_crtc_hide_cursor(crtc);\n'
+  '        return;\n'
+  '    }\n'),
  ('H3', 'xf86Cursors.c', '    int\t\t\tdx, dy;', ''),
  ('H4', 'xf86Cursors.c', '\nxf86_set_cursor_colors (', '\nxddx_xf86_set_cursor_colors_core ('),
  ('H5', 'xf86Cursors.c', '\nxf86_hide_cursors (', '\nxddx_xf86_hide_cursors_core ('),
@@ -605,6 +611,26 @@ SELECT['rrproperty.c'] = ('static void\nRRInitOutputPropertyValue',
  'Bool\nRRPostPendingProperties')
 SOURCES['xf86RandR12.c'] = (HEADERS / 'src' / 'xf86RandR12.c', 'xorg-server-1.7.7/hw/xfree86/modes/xf86RandR12.c')
 SELECT['xf86RandR12.c'] = ('static Bool\nxf86RandR12CrtcSetGamma',)
+SOURCES['xf86Crtc.c'] = (HEADERS / 'src/xf86Crtc.c', 'xorg-server-1.7.7/hw/xfree86/modes/xf86Crtc.c')
+SELECT['xf86Crtc.c'] = ('void\nxf86CrtcSetScreenSubpixelOrder',
+                      'DisplayModePtr\nxf86OutputFindClosestMode',
+                      'static void\nx86_crtc_box_intersect', 'static void\nx86_crtc_box',
+                      'static int\nxf86_crtc_box_area', 'static xf86CrtcPtr\nxf86_covering_crtc',
+                      'Bool\nxf86_crtc_clip_video_helper')
+PATCHES += [('C1', 'xf86Crtc.c', '    for (scan = output->probed_modes;',
+             '    if (!output || !desired || !config_for(output->scrn)) return NULL;\n    for (scan = output->probed_modes;'),
+            ('C2', 'xf86Crtc.c', '    Bool\tret;\n    RegionRec',
+             '    if (!config_for(pScrn) || !dst || !xa || !xb || !ya || !yb || !reg ||\n'
+             '        width <= 0 || height <= 0) return FALSE;\n    Bool\tret;\n    RegionRec'),
+            ('C3', 'xf86Crtc.c', '\t    REGION_INTERSECT (pScreen, crtc_region, crtc_region, reg);',
+             '        if (!REGION_INTERSECT(pScreen, crtc_region, crtc_region, reg)) {\n'
+             '            REGION_UNINIT(pScreen, &crtc_region_local); return FALSE;\n        }'),
+            ('C4', 'xf86Crtc.c', '    int\t\t\tsubpixel_order = SubPixelUnknown;',
+             '    if (!xddx_current || !pScreen || pScreen->myNum < 0 ||\n'
+             '        pScreen->myNum >= (int)XDDX_MAX_SCREENS ||\n'
+             '        &xddx_current->screens[pScreen->myNum].screen != pScreen ||\n'
+             '        !config_for(xf86Screens[pScreen->myNum])) return;\n'
+             '    int\t\t\tsubpixel_order = SubPixelUnknown;')]
 PATCHES += [('Q21',
   'randr.c',
   '    rrScrPriv(pScreen);',
@@ -782,6 +808,36 @@ SELECT['damage.c'] = ('static void\ndamageReportDamage',
  'void\nDamageDamageRegion',
  'void\nDamageSetReportAfterOp')
 SOURCES['shpacked.c'] = (HEADERS / 'src' / 'shpacked.c', 'xorg-server-1.7.7/miext/shadow/shpacked.c')
+SOURCES['shrotate.c'] = (HEADERS / 'src' / 'shrotate.c', 'xorg-server-1.7.7/miext/shadow/shrotate.c')
+PATCHES += [
+ ('W7', 'shrotate.c',
+  '    fbGetDrawable (&pShadow->drawable, shaBits, shaStride, shaBpp, shaXoff, shaYoff);',
+  '    shaBits = pShadow->devPrivate.ptr; shaStride = pShadow->devKind / sizeof(FbBits);\n'
+  '    shaBpp = pShadow->drawable.bitsPerPixel; shaXoff = shaYoff = 0;'),
+ ('W8', 'shrotate.c', 'shadowUpdateRotatePacked (ScreenPtr', 'xddx_shadow_rotate_core (ScreenPtr'),
+ ('W9', 'shrotate.c', '    FbBits\t*shaLine, *sha;', '    int64_t shaLine, sha; /* signed word indices, including padding */'),
+ ('W10', 'shrotate.c',
+  '\tshaLine = (shaBits + \n\t\t   sha_y1 * shaStride + \n\t\t   ((sha_x1 * shaBpp) >> FB_SHIFT));',
+  '\tshaLine = sha_y1 * shaStride + ((sha_x1 * shaBpp) >> FB_SHIFT);'),
+ ('W11', 'shrotate.c', '\t\ti = (winSize >> 2);',
+  '\t\tif (!win || xddx_current->fault || winSize < sizeof(FbBits) ||\n'
+  '                    winSize % sizeof(FbBits) || (uintptr_t)win % sizeof(FbBits)) {\n'
+  '                    if (!xddx_current->fault) xddx_current->fault = "shadow_window_failed";\n'
+  '                    return;\n'
+  '                }\n'
+  '\t\ti = (winSize >> 2);'),
+ ('W12', 'shrotate.c', '\t\twhile (i--)\n',
+  '                int output_x = (scr_x - i) * pixelsPerBits;\n\t\twhile (i--)\n'),
+ ('W13', 'shrotate.c',
+  '\t\t\tbits = FbScrLeft(bits, shaBpp);\n\t\t\tbits |= FbScrRight (*sha, shaShift) & shaMask;',
+  '\t\t\tbits = shaBpp == FB_UNIT ? 0 : FbScrLeft(bits, shaBpp);\n'
+  '                        /* Word-rounded output padding has no source pixel. */\n'
+  '                        if (output_x < ((x_dir == LEFT_TO_RIGHT || x_dir == RIGHT_TO_LEFT) ? shaWidth : shaHeight))\n'
+  '\t\t\t    bits |= FbScrRight (shaBits[sha], shaShift) & shaMask;\n'
+  '                        output_x++;'),
+ ('W14', 'shrotate.c', '\t\twin = (FbBits *) (*pBuf->window)',
+  '\t\twinSize = 0; /* A callback must publish its range on every call. */\n'
+  '\t\twin = (FbBits *) (*pBuf->window)')]
 PATCHES += [('W3',
   'shpacked.c',
   '    fbGetDrawable (&pShadow->drawable, shaBase, shaStride, shaBpp, shaXoff, shaYoff);',
@@ -810,6 +866,15 @@ PATCHES += [('H24', 'xf86Cursors.c',
 PATCHES += [('H25', 'xf86Cursors.c',
     'get_bit (src, stride, flags, xin, yin, ',
     'xddx_cursor_get_bit (src, stride, flags, cursor_info->MaxHeight, xin, yin, ', 2)]
+
+PATCHES += [('H26', 'xf86Cursors.c',
+    'get_bit(src, stride, flags, xin, yin, ',
+    'xddx_cursor_get_bit(src, stride, flags, cursor_info->MaxHeight, xin, yin, ', 2),
+    ('H27', 'xf86Cursors.c',
+    'set_bit(cursor_image, stride, flags, x, y, ',
+    'xddx_cursor_set_bit(cursor_image, stride, flags, cursor_info->MaxHeight, x, y, ', 2),
+    ('H28', 'xf86Cursors.c', '    int t;\n    \n    if (rotation & RR_Reflect_X)',
+     '    int t;\n\n    if (rotation & RR_Reflect_X)')]
 
 SKIP = {'SHA256SUMS', 'UPSTREAM.json', 'PATCHES.md', 'NOTICE.txt', 'README.md'}
 FLAGS = {
@@ -913,6 +978,11 @@ def render(sources, patches):
         text, includes = INCLUDE.subn(lambda m: '/* CiukiOS I1: ' + m.group(1).strip() + ' */', text)
         if includes:
             applied.insert(0, 'I1(%d)' % includes)
+        if name in ('xf86Crtc.c', 'rrtransform.c'):
+            text = '\n'.join(line.rstrip() for line in text.splitlines()).rstrip() + '\n'
+            if name == 'rrtransform.c':
+                applied.append('T4(trailing-whitespace)')
+            applied.append('C5(trailing-whitespace)')
         head = ('/* Generated by generate.py from %s (sha256 %s).\n'
                 ' * Patches applied: %s. See PATCHES.md. Do not edit. */\n#line 1 "%s"\n'
                 % (label, digest(path), ' '.join(applied) or 'none', label))
@@ -968,6 +1038,79 @@ def mode_helpers():
     return ''.join(parts).encode('latin-1')
 
 
+SOURCES['rrtransform.c'] = (HEADERS / 'src/rrtransform.c', 'xorg-server-1.7.7/randr/rrtransform.c')
+PATCHES += [
+    ('T1', 'rrtransform.c', 'struct pixman_f_transform', 'struct pict_f_transform', 5),
+    ('T2', 'rrtransform.c', 'abs (f_transform->m[j][i])', 'fabs (f_transform->m[j][i])'),
+    # All exported upstream entries get checked wrappers in transform.c.
+    *[('T3', 'rrtransform.c', '\n' + name + ' (', '\nxddx_' + name + '_core (')
+      for name in ('RRTransformInit', 'RRTransformFini', 'RRTransformEqual',
+                   'RRTransformSetFilter', 'RRTransformCopy', 'RRTransformCompute')],
+    ('T3', 'rrtransform.c', 'void\nxddx_', 'static void\nxddx_', 2),
+    ('T3', 'rrtransform.c', 'Bool\nxddx_', 'static Bool\nxddx_', 4),
+    ('T3', 'rrtransform.c', 'RRTransformSetFilter (dst', 'xddx_RRTransformSetFilter_core (dst', 2),
+]
+
+def transform_helpers():
+    """M1: selected point/composition helpers from pinned pixman 0.46.4.
+
+    M1 supplies private linkage; M3 uses the native record vocabulary.
+    M2/M4/M5 add finite row-sum, identity and conversion guards.
+    The cursor uses the existing private soft-float runtime. No image or
+    compositing implementation is compiled.
+    """
+    path = ROOT / 'third_party/pixman/pixman-matrix.c'
+    if digest(path) != '3b15051488f396aa7c327b80eb60c119f78819582e0592820d329c80e2cf855f':
+        raise ValueError('pinned pixman-matrix.c changed')
+    text = path.read_text()
+    names = ('count_leading_zeros', 'rounded_udiv_128_by_48',
+             'rounded_sdiv_128_by_49', 'fixed_64_16_to_int128',
+             'fixed_112_16_to_fixed_48_16', 'pixman_transform_point_31_16',
+             'pixman_transform_point', 'pixman_f_transform_point',
+             'pixman_transform_init_identity', 'pixman_transform_multiply',
+             'pixman_transform_init_scale', 'fixed_inverse', 'pixman_transform_scale',
+             'pixman_transform_init_rotate', 'pixman_transform_rotate',
+             'pixman_transform_init_translate', 'pixman_transform_translate',
+             'within_epsilon', 'pixman_transform_is_identity',
+             'pixman_f_transform_from_pixman_transform', 'pixman_transform_from_pixman_f_transform',
+             'pixman_f_transform_invert', 'pixman_f_transform_multiply',
+             'pixman_f_transform_init_scale', 'pixman_f_transform_scale',
+             'pixman_f_transform_init_rotate', 'pixman_f_transform_rotate',
+             'pixman_f_transform_init_translate', 'pixman_f_transform_translate',
+             'pixman_f_transform_init_identity')
+    parts = ['/* Generated by xddx/generate.py, M1-M5; see pixman/PATCHES.md.\n'
+             ' * Source sha256 ' + digest(path) + '. Do not edit. */\n',
+             text[:text.index('*/') + 2] + '\n',
+             '#define F(x) ((pixman_fixed_t)((x) * 65536))\n'
+             '#define IS_SAME(a,b) within_epsilon(a,b,2)\n'
+             '#define IS_ZERO(a) within_epsilon(a,0,2)\n']
+    for name in names:
+        pattern = (r'(?m)^(?:static (?:force_inline |inline )?(?:int|uint64_t|int64_t|void|pixman_fixed_48_16_t|pixman_fixed_t|pixman_bool_t)'
+                   r'|PIXMAN_EXPORT (?:pixman_bool_t|void))\n' + name + r' \(.*?^}')
+        matches = list(re.finditer(pattern, text, re.S))
+        if len(matches) != 1:
+            raise ValueError('M1 selection changed: ' + name)
+        match = matches[0]
+        body = match.group()
+        # M3: one native record type at every call boundary; no alias casts.
+        body = body.replace('struct pixman_transform', 'PictTransform')
+        body = body.replace('struct pixman_f_transform', 'struct pict_f_transform')
+        if name == 'within_epsilon':
+            body = body.replace('    pixman_fixed_t t = a - b;', '    int64_t t = (int64_t)a - b; /* M4 */')
+        if name == 'pixman_transform_from_pixman_f_transform':
+            body = body.replace('if (d < -32767.0 || d > 32767.0)',
+                                'if (!xddx_double_finite(d) || d < -32767.0 || d > 32767.0) /* M5 */')
+        if name == 'pixman_f_transform_point':
+            old = '    if (!result.v[2])'
+            assert body.count(old) == 1
+            body = body.replace(old, '    if (!result.v[2] || !xddx_double_finite(result.v[0]) ||\n'
+                '        !xddx_double_finite(result.v[1]) || !xddx_double_finite(result.v[2]))')
+        parts.append('#line %d "pixman-0.46.4/pixman/pixman-matrix.c"\n%s\n' %
+                     (text.count('\n', 0, match.start()) + 1, body))
+    parts.append('#undef F\n#undef IS_SAME\n#undef IS_ZERO\n')
+    return ''.join(parts).encode()
+
+
 def write(folder, views, check):
     for name, content in views.items():
         path = folder / (name + '.inc')  # .inc: never picked up as a kernel source
@@ -1016,6 +1159,7 @@ def main():
     counted = [(t.name, verify(t, '--sums' in sys.argv)) for t in trees]
     views = render(SOURCES, PATCHES)
     views['mode_helpers.c'] = mode_helpers()
+    views['pixman-matrix.c'] = transform_helpers()
     write(HERE / 'gen', views, '--check' in sys.argv)
     target = HERE / 'defmodes.inc'
     text = defmodes()

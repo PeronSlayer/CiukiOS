@@ -4,6 +4,8 @@
 #include <string.h>
 #include "picturestr.h"
 
+CARD32 xorgGetVersion(void) { return XORG_VERSION_CURRENT; }
+
 Bool PictureSetSubpixelOrder(ScreenPtr screen, int order)
 {
     if (!xddx_current || !screen || order < 0 || order > SubPixelNone ||

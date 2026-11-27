@@ -38,6 +38,7 @@
 #include "micmap.h"
 
 #include "shadow.h"
+#include "radeon_shadow.h"
 
 #include "atipciids.h"
 
@@ -143,8 +144,8 @@ static int getRADEONEntityIndex(void)
     return gRADEONEntityIndex;
 }
 
-static void *
-radeonShadowWindow(ScreenPtr screen, CARD32 row, CARD32 offset, int mode,
+void *
+radeon_ddx_shadow_window(ScreenPtr screen, CARD32 row, CARD32 offset, int mode,
 		   CARD32 *size, void *closure)
 {
     ScrnInfoPtr pScrn = xf86ScreenToScrn(screen);
@@ -154,6 +155,11 @@ radeonShadowWindow(ScreenPtr screen, CARD32 row, CARD32 offset, int mode,
     stride = (pScrn->displayWidth * pScrn->bitsPerPixel) / 8;
     *size = stride;
 
+    if (!info->front_bo || !info->front_bo->ptr || stride <= 0 || row >= (CARD32)pScrn->virtualY ||
+        offset >= (CARD32)stride || (uint64_t)row * stride + stride > info->front_bo->size) {
+        *size = 0; FatalError("Shadow window out of bounds\n"); return NULL;
+    }
+    *size = (CARD32)stride - offset;
     return ((uint8_t *)info->front_bo->ptr + row * stride + offset);
 }
 
@@ -178,8 +184,9 @@ static Bool RADEONCreateScreenResources_KMS(ScreenPtr pScreen)
 	pixmap = pScreen->GetScreenPixmap(pScreen);
 
 	if (!shadowAdd(pScreen, pixmap, shadowUpdatePackedWeak(),
-		       radeonShadowWindow, 0, NULL))
+		       radeon_ddx_shadow_window, 0, NULL))
 	    return FALSE;
+        if (!radeon_ddx_shadow_access(pScreen)) return FALSE;
     }
 
     if (info->dri2.enabled) {
@@ -1162,8 +1169,9 @@ Bool RADEONEnterVT_KMS(VT_FUNC_ARGS_DECL)
 
 
     ret = drmSetMaster(info->dri->drmFD);
-    if (ret)
-	ErrorF("Unable to retrieve master\n");
+    if (ret) {
+        ErrorF("Unable to retrieve master\n"); return FALSE;
+    }
     info->accel_state->XInited3D = FALSE;
     info->accel_state->engineMode = EXA_ENGINEMODE_UNKNOWN;
 
@@ -1187,13 +1195,18 @@ void RADEONLeaveVT_KMS(VT_FUNC_ARGS_DECL)
     xf86DrvMsgVerb(pScrn->scrnIndex, X_INFO, RADEON_LOGLEVEL_DEBUG,
 		   "RADEONLeaveVT_KMS\n");
 
-    drmDropMaster(info->dri->drmFD);
+    /* Cursor ioctls require master on Linux 6.1. Hide before dropping it. */
+    xf86_hide_cursors(pScrn);
+    if (ciuki_radeon_faulted()) return;
+    if (drmDropMaster(info->dri->drmFD)) {
+        FatalError("DRM master release failed\n"); return;
+    }
 
 #ifdef HAVE_FREE_SHADOW
     xf86RotateFreeShadow(pScrn);
 #endif
 
-    xf86_hide_cursors (pScrn);
+    /* Cursors were hidden while this file still held master. */
     info->accel_state->XInited3D = FALSE;
     info->accel_state->engineMode = EXA_ENGINEMODE_UNKNOWN;
 
@@ -1330,10 +1343,8 @@ static Bool radeon_setup_kernel_mem(ScreenPtr pScreen)
                     return FALSE;
                 }
 
-                if (radeon_bo_map(info->cursor_bo[c], 1)) {
-                    ErrorF("Failed to map cursor buffer memory\n");
-                }
-
+                /* Native TTM views cannot follow a later KMS migration.
+                 * Map only inside drmmode_load_cursor_argb's upload. */
                 drmmode_set_cursor(pScrn, &info->drmmode, c, info->cursor_bo[c]);
                 total_size_bytes += cursor_size;
             }
@@ -1349,11 +1360,10 @@ static Bool radeon_setup_kernel_mem(ScreenPtr pScreen)
     if (info->front_bo == NULL) {
         info->front_bo = radeon_bo_open(info->bufmgr, 0, screen_size,
                                         base_align, RADEON_GEM_DOMAIN_VRAM, 0);
-        if (info->r600_shadow_fb == TRUE) {
-            if (radeon_bo_map(info->front_bo, 1)) {
-                ErrorF("Failed to map cursor buffer memory\n");
-            }
+        if (!info->front_bo) {
+            ErrorF("Failed to allocate front buffer memory\n"); return FALSE;
         }
+        /* Shadow views exist only during each packed upload. */
 #if X_BYTE_ORDER == X_BIG_ENDIAN
 	switch (cpp) {
 	case 4:

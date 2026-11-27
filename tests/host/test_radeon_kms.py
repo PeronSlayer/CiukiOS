@@ -26,7 +26,10 @@
 5. The R300 3D engine model alone (tests/host/radeon_kms_r300_model_test.c):
    the three recorded r300 streams relocated as r300_cs_parse does and
    rendered, pixels checked against the GL scenes and the decoded clear.
---ubsan selects the UBSan-only tier; --compile-only stops after step 2."""
+--ubsan selects the UBSan-only tier; --compile-only stops after step 2.
+--gallium-ddx additionally builds/loads the real LP64 Gallium host module
+into a separate LP64 instance of the module/DDX model. It preserves the
+official ILP32 tier and does not replace its process-mapping/H1 oracle."""
 from pathlib import Path
 import hashlib
 import os
@@ -378,8 +381,10 @@ def native_ddx_objects(hdir, common, peers):
     libdrm = ROOT / "third_party/libdrm-2.4.110"
     sources = [*shared["server_sources"](), vendor / "ciuki/radeon_drm.c",
                vendor / "ciuki/gen/libdrm_mode.c",
-               vendor / "ciuki/radeon_present.c", vendor / "ciuki/gen/radeon_kms.c",
-               vendor / "ciuki/gen/drmmode_display.c", vendor / "ciuki/gen/radeon_accel.c",
+               vendor / "ciuki/gen/libdrm_legacy.c",
+               vendor / "ciuki/radeon_wait.c",
+               vendor / "ciuki/radeon_present.c", vendor / "ciuki/radeon_shadow.c", vendor / "ciuki/gen/radeon_kms.c",
+               vendor / "ciuki/gen/radeon_accel.c",
                vendor / "upstream/src/radeon_vbo.c",
                *ddx["libdrm_kms_sources"](),
                ROOT / "tests/host/radeon_kms_ddx_libdrm_test.c"]
@@ -416,9 +421,10 @@ def native_ddx_objects(hdir, common, peers):
     return objects
 
 
-def host_tier():
-    common = host_common()
-    hdir = out / "host"
+def host_tier(common=None):
+    common = host_common() if common is None else common
+    connected = "--gallium-ddx" in sys.argv and "-m32" not in common
+    hdir = out / ("host64-ddx" if connected else "host")
     hdir.mkdir(exist_ok=True)
     lobjs = layer_host_objects(hdir, common)
     objects, linux = radeon_host_objects(hdir, common)
@@ -432,6 +438,10 @@ def host_tier():
     run(["clang", *plain, "-I", LAYER, "-c", ROOT / "tests/host/radeon_kms_cp_test.c", "-o", test])
     model = hdir / "radeon_kms_r300_model.o"
     run(["clang", *plain, "-c", ROOT / "tests/host/radeon_kms_r300_model.c", "-o", model])
+    gallium_bridge = hdir / "radeon_kms_gallium_ddx_test.o"
+    run(["clang", *plain, "-I", ROOT / "sdk/mesa", "-I", ROOT / "sdk/gallium",
+         "-isystem", ROOT / "third_party/libdrm-2.4.110/include/drm", "-c",
+         ROOT / "tests/host/radeon_kms_gallium_ddx_test.c", "-o", gallium_bridge])
     # Round 4: the radeon2d handover owner runs the real module on the model
     # (owner tests of radeon_kms_cp_test.c, which replace round 1's
     # radeon_kms_owner_test.c fake).
@@ -479,10 +489,34 @@ def host_tier():
     stubs.write_text("\n".join(lines) + "\n")
     binary = hdir / "radeon_kms_cp_test"
     run(["clang", *link_flags(common), "-Wno-incompatible-library-redeclaration", "-fno-builtin", test, model, stubs,
-         *objects, *backend_objects, *lobjs, "-Wl,--gc-sections", "-lm", "-o", binary])
-    run([binary, *[a for a in sys.argv[1:] if a.startswith("-t")]], cwd=ROOT, env=ENV)
-    print(f"host tier (-m32, {san}): layer {len(lobjs)} + radeon {len(objects)} objects, {len(traps)} symbols bound "
+         *objects, *backend_objects, *lobjs, gallium_bridge, "-Wl,--gc-sections", "-lm", "-ldl", "-pthread", "-o", binary])
+    runtime_env = dict(ENV)
+    runtime_env.pop("CIUKI_R300_GALLIUM_DDX_MODULE", None)
+    if connected:
+        gallium = runpy.run_path(str(ROOT / "sdk/gallium/build.py"))
+        module = gallium["build"](ROOT / "build/host" / ("gallium-r300" if ubsan else "gallium-r300-sanitize"), sanitize=not ubsan,
+                                  jobs=int(os.environ.get("GALLIUM_JOBS", "2")))
+        # The actual dynamic loader sees only the public cm boundary. The
+        # upstream libdrm/driver internals are hidden in the existing module.
+        exports = {line.split()[-1] for line in nm(module, "-D", "--defined-only") if line.split()}
+        executable = {line.split()[-1] for line in nm(binary, "-g", "--defined-only") if line.split()}
+        assert exports and all(s.startswith("cm_") for s in exports), sorted(exports)
+        assert not exports & executable, sorted(exports & executable)
+        print(f"live Gallium: nm dynamic boundary {len(exports)} cm_* exports, no duplicate executable definition PASS",
+              flush=True)
+        runtime_env["CIUKI_R300_GALLIUM_DDX_MODULE"] = str(module)
+        suppression = hdir / "gallium-r300-lsan.supp"
+        suppression.write_text("leak:r300_plug_in_stencil_ref_fallback\n")
+        runtime_env["LSAN_OPTIONS"] = "suppressions=" + str(suppression) + ":print_suppressions=1"
+    run([binary, *[a for a in sys.argv[1:] if a.startswith("-t")]], cwd=ROOT, env=runtime_env)
+    bits = "LP64 Gallium/DDX" if connected else "-m32"
+    print(f"host tier ({bits}, {san}): layer {len(lobjs)} + radeon {len(objects)} objects, {len(traps)} symbols bound "
           f"to the two traps PASS", flush=True)
+    if "--gallium-ddx" in sys.argv and "-m32" in common:
+        # The official ILP32 tier above is unchanged. The Gallium host
+        # profile is LP64: load it only into an additional LP64 executable,
+        # never attempt dlopen of that module from the i386/H1 oracle.
+        host_tier([f for f in common if f != "-m32"] + ["-DCONFIG_COMPILE_TEST"])
 
 
 def vram_tier():
