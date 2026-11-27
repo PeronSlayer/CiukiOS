@@ -137,7 +137,90 @@ static void deletion_cases(struct dp_plan *plan,char reason[160])
     free(text);
     bad(plan,reason,"AddService=Synthetic,2,service","DelReg=adapter.params\nAddService=Synthetic,2,service");
     bad(plan,reason,"AddService=Synthetic,2,service","AddReg=adapter.params\nAddService=Synthetic,2,service");
-    bad(plan,reason,"AddService=Synthetic,2,service","DelService=old,0x204\nAddService=Synthetic,2,service");
+}
+/* DelService declarations: accepted syntax adds no effect and no manifest
+ * byte (Round 9 contract 4: only owned services are deleted or stopped).
+ * The selected INF's own extent/hash legitimately follows its text. */
+static int same_except_inf(const struct dp_plan *plan,const struct dp_plan *baseline)
+{
+    struct dp_plan *copy=malloc(sizeof(*copy));assert(copy);memcpy(copy,plan,sizeof(*copy));
+    unsigned found=0;
+    for(unsigned i=0;i<copy->manifest.file_count && i<baseline->manifest.file_count;i++)
+        if(!strcmp(copy->manifest.files[i].name,"synthetic.inf") && !strcmp(baseline->manifest.files[i].name,"synthetic.inf")) {
+            copy->manifest.files[i]=baseline->manifest.files[i];found++;
+        }
+    int same=found==1 && !memcmp(copy,baseline,sizeof(*copy));free(copy);return same;
+}
+static void good_same(struct dp_plan *plan,const struct dp_plan *baseline,char reason[160],const char *needle,const char *replacement)
+{
+    char *s=replace(inf,needle,replacement);changed=s;
+    int result=dp_parse(plan,"synthetic.inf",&device,2,fetch_changed,NULL,reason);
+    if(result) fprintf(stderr,"Unexpected refusal (%s): %s\n",replacement,reason);
+    assert(!result && same_except_inf(plan,baseline));free(s);
+}
+static unsigned delservice_cases(struct dp_plan *plan,const struct dp_plan *baseline,char reason[160])
+{
+    static const char *const accepted[]={
+        "DelService=old,0x204\nAddService=Synthetic,2,service",
+        "AddService=Synthetic,2,service\nDelService=yukon,204\nDelService=sk98wxp,204",
+        "AddService=Synthetic,2,service\nDelService=old",
+        "AddService=Synthetic,2,service\nDelService=old,",
+        "AddService=Synthetic,2,service\nDelService=old,0x200,Application,Old.Log",
+        "AddService=Synthetic,2,service\nDelService=old,,system",
+        "AddService=Synthetic,2,service\nDelService=old,4,Security,",
+        "AddService=Synthetic,2,service\nDelService=old,0xffffffff",
+        "AddService=Synthetic,2,service\nDelService=old\nDelService=OLD,0x204",
+        "AddService=Synthetic,2,service\nNeeds=legacy.services",
+    };
+    static const char *const refused[]={
+        "AddService=Synthetic,2,service\nDelService=",
+        "AddService=Synthetic,2,service\nDelService=bad/name",
+        "AddService=Synthetic,2,service\nDelService=.hidden",
+        "AddService=Synthetic,2,service\nDelService=old,-1",
+        "AddService=Synthetic,2,service\nDelService=old,0x100000000",
+        "AddService=Synthetic,2,service\nDelService=old,flags",
+        "AddService=Synthetic,2,service\nDelService=old,0x204,Other",
+        "AddService=Synthetic,2,service\nDelService=old,0x204,System,bad/name",
+        "AddService=Synthetic,2,service\nDelService=old,1,System,Name,extra",
+        /* AddService runs first; deleting the new service leaves no driver. */
+        "AddService=Synthetic,2,service\nDelService=synthetic,0x204",
+        "DelService=SYNTHETIC\nAddService=Synthetic,2,service",
+        "AddService=Synthetic,2,service\nNeeds=own.services",
+    };
+    unsigned checked=0;
+    const char sections[]="\n[legacy.services]\nDelService=legacy,0x204\n[own.services]\nDelService=Synthetic\n";
+    for(unsigned pass=0;pass<2;pass++) {
+        const char *const *list=pass?refused:accepted;
+        unsigned count=pass?sizeof(refused)/sizeof(refused[0]):sizeof(accepted)/sizeof(accepted[0]);
+        for(unsigned i=0;i<count;i++,checked++) {
+            char *directive=replace(inf,"AddService=Synthetic,2,service",list[i]);
+            char *text=malloc(strlen(directive)+sizeof(sections));assert(text);
+            strcpy(text,directive);strcat(text,sections);free(directive);changed=text;
+            int result=dp_parse(plan,"synthetic.inf",&device,2,fetch_changed,NULL,reason);
+            if(!result==!!pass) fprintf(stderr,"Unexpected DelService result %d: %s (%s)\n",result,list[i],reason);
+            if(pass) {
+                /* The last three delete the package's own service; the rest are malformed. */
+                const char *expected=i+3>=count?"own miniport service":"Malformed DelService";
+                if(!strstr(reason,expected)) fprintf(stderr,"Unexpected DelService reason: %s (%s)\n",list[i],reason);
+                assert(result && strstr(reason,expected));
+            }
+            else assert(!result && same_except_inf(plan,baseline));
+            free(text);
+        }
+    }
+    good_same(plan,baseline,reason,"AddService=Synthetic,2,service","AddService=Synthetic,2,service\nDelService=old,0x204");
+    /* Sixteen distinct names are the bound; a duplicate does not consume it. */
+    char list[2048]="AddService=Synthetic,2,service";
+    for(unsigned i=0;i<16;i++) { char line[48];snprintf(line,sizeof(line),"\nDelService=old%u\nDelService=OLD%u,0x200",i,i);strcat(list,line); }
+    good_same(plan,baseline,reason,"AddService=Synthetic,2,service",list);
+    strcat(list,"\nDelService=old16");
+    bad(plan,reason,"AddService=Synthetic,2,service",list);assert(strstr(reason,"Too many DelService"));
+    /* DelService is a Services-section directive only. */
+    bad(plan,reason,"CopyFiles=driver.files","CopyFiles=driver.files\nDelService=old");
+    assert(strstr(reason,"Unsupported install directive"));
+    bad(plan,reason,"StartType=3","StartType=3\nDelService=old");
+    assert(strstr(reason,"Unsupported install directive"));
+    return checked+5; /* two accepted, three refused after the matrix */
 }
 static void global_registry_cases(struct dp_plan *plan,char reason[160])
 {
@@ -309,7 +392,7 @@ static void cabinet_cases(struct dp_plan *plan,const char *media,const char *sto
     path(file,media,"common.in_");assert(!unlink(file));
     size_t n=pack_media_cab(packed,sizeof(packed),"common.inf",(const uint8_t *)common,strlen(common),1,0);
     assert(n);put(media,"common.in_",packed,n);
-    for(unsigned codec=0;codec<2;codec++) for(unsigned forced=0;forced<2;forced++) {
+    for(unsigned codec=0;codec<4;codec++) for(unsigned forced=0;forced<2;forced++) {
         char metadata[512];snprintf(metadata,sizeof(metadata),
             "\n[SourceDisksFiles.x86]\nmini.sys=1,,%zu\n[SourceDisksNames.x86]\n1=%%Disk%%,files.cab,,,%u\n[Strings.0409]\nDisk=Media\n",bytes,forced?16:0);
         char *text=malloc(strlen(inf)+strlen(metadata)+1);assert(text);strcpy(text,inf);strcat(text,metadata);
@@ -328,10 +411,11 @@ static void cabinet_cases(struct dp_plan *plan,const char *media,const char *sto
         assert(dp_preview(plan,media,"synthetic.inf",&device,reason));
         memcpy(packed+44+16,"unrelated.dat",sizeof("unrelated.dat"));put(media,"files.cab",packed,n);
         assert(!dp_preview(plan,media,"synthetic.inf",&device,reason));
-        packed[n-1]^=1;put(media,"files.cab",packed,n);
+        /* Change driver data rather than a codec's optional final pad. */
+        packed[n-4]^=1;put(media,"files.cab",packed,n);
         assert(dp_install(plan,media,store,reason) && !count(store));
         put(media,"files.cab",packed,n-1);assert(dp_preview(plan,media,"synthetic.inf",&device,reason));
-        packed[n-1]^=1;put(media,"files.cab",packed,n);
+        packed[n-4]^=1;put(media,"files.cab",packed,n);
         /* Loose bytes win only in fallback mode. A corrupt present loose
          * file, denied path, collision or symlink cannot request fallback. */
         put(media,"mini.sys","invalid",7);
@@ -347,7 +431,7 @@ static void cabinet_cases(struct dp_plan *plan,const char *media,const char *sto
     }
     const char *member_names[]={"schede di rete (98)/MINI.SYS","r\xc3\xa9seau/\xe4\xb8\xad\xe6\x96\x87/MINI.SYS",
         "\xf0\x9f\x90\x95\\MINI.SYS","drivers/mini.\xc5\xbfys"};
-    for(unsigned codec=0;codec<2;codec++) for(unsigned member=0;member<sizeof(member_names)/sizeof(*member_names);member++) {
+    for(unsigned codec=0;codec<4;codec++) for(unsigned member=0;member<sizeof(member_names)/sizeof(*member_names);member++) {
         n=pack_media_cab(packed,sizeof(packed),member_names[member],pe,bytes,codec,1);assert(n);put(media,"files.cab",packed,n);
         assert(!dp_preview(plan,media,"synthetic.inf",&device,reason));
         assert(!dp_install(plan,media,store,reason));path(installed,store,plan->manifest.package);
@@ -422,6 +506,8 @@ int main(int argc,char **argv)
     assert(argc==2); struct dp_plan *plan=calloc(1,sizeof(*plan)),*other=calloc(1,sizeof(*other)); assert(plan && other); char reason[160];
     assert(!dp_parse(plan,"synthetic.inf",&device,2,fetch,NULL,reason));
     deletion_cases(other,reason);
+    printf("PASS %u DelService declarations: syntax, ordering, own-service refusal, bound, no owned effect\n",
+           delservice_cases(other,plan,reason));
     global_registry_cases(other,reason);
     numeric_defaults(other,reason);
     direct_dwords(other,reason);

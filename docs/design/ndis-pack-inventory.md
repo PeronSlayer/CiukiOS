@@ -79,7 +79,7 @@ Representative dry-runs recorded before global-effect planning (unmodified owner
 | `Driver/D/EL99x_NT.inf` | Refused: global registry values outside HKR |
 | `Driver/D/b57win32.inf` | Preview passes; 84 private values, associated b57w2k service selects b57xp32.sys |
 | `Driver/D/e1000325.inf` | Private DelReg accepted; refused at global AddReg after 73 private values; helper dependencies also remain |
-| `Driver/D/yk51x86.inf` | Private DelReg accepted; refused at DelService after 88 private values |
+| `Driver/D/yk51x86.inf` | Private DelReg accepted; refused at DelService after 88 private values (superseded below: the DelService continuation previews it with 102 private values) |
 | `UIU/NET100VT.INF` | Preview passes; 59 private values |
 | `Driver/D/A1600/SISGBE.INF` | Refused: more than 96 private values |
 
@@ -311,3 +311,36 @@ extracted production-adapter checks establish no original miniport or actual
 device I/O result; the i386 fixture is compiled without execution here. Existing
 original-package previews, ledger rows and all remaining installer/Win9x work
 retain their previous status.
+
+The LZX continuation adds authored decoding of standard verbatim, aligned and
+raw LZX blocks with 32 KiB–2 MiB history windows. Authored source and transaction
+fixtures, and byte comparisons with upstream libmspack, establish installer
+behavior only. No owner binary is executed or newly qualified. Package-preview
+facts and partial hardware-ledger rows retain their previous status. Quantum,
+cabinet sets, named destination/service/helper effects, Win9x loading and
+remaining original-driver/runtime observations remain work.
+
+The DelService continuation accepts Services-section DelService declarations
+under the Round 9 ownership rule: only the package's own service may be
+deleted or stopped, which its disabled-first replacement already does; other
+names are never touched and an absent service is success, as in SetupAPI.
+The read-only preview of `Driver/D/yk51x86.inf` for 1148:4320 (subsystem
+1148:0121) now passes: install `SLYukCopGig.ndi`, associated service
+`yukonwxp` selecting `yk51x86.sys`, 102 private values; its `yukon`/`sk98wxp`
+DelService lines (flags `204`, decimal) are not applied. Static import
+comparison of `Driver/D/yk51x86.sys` (SHA-256
+`26dd216a1433d760f42b33e2e7f45b6a0d50a9067f74abbc5af490d98686c373`) finds 76
+named imports (62 NDIS.SYS, 14 NTOSKRNL.EXE) and no delay imports; 19 are not
+implemented by the host: NDIS `NdisCloseFile`, `NdisGetCurrentSystemTime`,
+`NdisIMGetCurrentPacketStack`, `NdisInterlockedInsertHeadList`,
+`NdisInterlockedRemoveHeadList`, `NdisMapFile`, `NdisOpenFile`,
+`NdisScheduleWorkItem`, `NdisUnmapFile`; NTOSKRNL `ExCreateCallback`,
+`ExRegisterCallback`, `ExUnregisterCallback`, `ObfDereferenceObject`,
+`ZwMapViewOfSection`, `ZwOpenSection`, `ZwPowerInformation`,
+`ZwUnmapViewOfSection`, `strncmp`, `wcslen`. Structural loading refuses an
+unresolved import before any original entry, so an installed package stays
+contained until those services exist. This is parsing/hash/import-table
+evidence only; the hardware-ledger rows keep their partial status. The
+3Com Typhoon and Intel PRO/1000 representatives still stop at non-driver
+CopyFiles payloads (`EL99XRUN.OUT` to DIRID 12; `Prounstl.exe`/`.din` to
+DIRID 11), which need the named-destination file effects.

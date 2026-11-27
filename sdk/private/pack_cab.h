@@ -124,8 +124,10 @@ static inline int ciuki_pack_cab_write(void *ctx,const void *data,uint32_t bytes
     }
     o->at+=bytes;return 0;
 }
+#include "pack_lzx.h"
 static inline int ciuki_pack_cab_copy(struct ciuki_pack_stream *s,ciuki_pack_write write,void *ctx)
 {
+    if((s->folders[s->cab_folder].codec&15u)==3) return ciuki_pack_cab_lzx(s,write,ctx);
     unsigned f=s->cab_folder;uint32_t at=s->folders[f].at,selected=s->bytes;
     struct ciuki_pack_cab_output out={write,ctx,0,s->cab_skip,selected,0};
     s->bytes=s->folders[f].bytes;s->window_at=s->used=s->produced=0;
@@ -179,7 +181,9 @@ static inline int ciuki_pack_cab_init(struct ciuki_pack_stream *s,const char *me
     for(unsigned i=0;i<folders;i++,at+=8+folder_reserve) {
         if(ciuki_pack_cab_read(s,at,h,8)) return -1;
         uint32_t pos=ciuki_pack_u32(h);unsigned blocks=ciuki_pack_u16(h+4),codec=ciuki_pack_u16(h+6);
-        if(pos<files_at || pos>=s->source_bytes || !blocks || codec>1) return -1;
+        unsigned method=codec&15u,window_bits=codec>>8;
+        if(pos<files_at || pos>=s->source_bytes || !blocks ||
+           (method==3?(codec&0xe0f0u) || window_bits<15 || window_bits>21:codec>1)) return -1;
         s->folders[i].at=pos;s->folders[i].blocks=(uint16_t)blocks;s->folders[i].codec=(uint16_t)codec;
         if(pos<data_start) data_start=pos;
         uint32_t decoded=0;
@@ -187,7 +191,7 @@ static inline int ciuki_pack_cab_init(struct ciuki_pack_stream *s,const char *me
             if(ciuki_pack_cab_read(s,pos,h,8)) return -1;
             unsigned size=ciuki_pack_u16(h+4),plain=ciuki_pack_u16(h+6);
             if(!size || size>38912 || !plain || plain>32768 || (codec==0 && size!=plain) ||
-               decoded>CIUKI_PACK_FILE_LIMIT-plain) return -1;
+               decoded>CIUKI_PACK_FILE_LIMIT-plain || (method==3 && block+1<blocks && plain!=32768)) return -1;
             decoded+=plain;
             pos+=8;
             if(pos>s->source_bytes || s->cab_reserve>s->source_bytes-pos) return -1;

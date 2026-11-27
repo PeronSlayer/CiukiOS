@@ -560,6 +560,10 @@ static int verify_directory(struct store *st, const char *directory, const struc
     return e;
 }
 struct pack_source { struct ciuki_file *file;int error; };
+static void *pack_alloc(void *ctx,uint32_t bytes)
+{ (void)ctx;return fs_contig_alloc(bytes); }
+static void pack_release(void *ctx,void *memory,uint32_t bytes)
+{ (void)ctx;fs_contig_free(memory,bytes); }
 static int pack_read(void *ctx,uint32_t offset,void *data,uint32_t bytes)
 {
     struct pack_source *s=ctx;int e=s->file->read?s->file->read(s->file->cookie,offset,data,bytes):-EIO;
@@ -585,7 +589,7 @@ static int copy_in(struct store *st, const struct sysvc_pack_ops *ops, const cha
     struct ciuki_pack_stream *stream=fs_contig_alloc(sizeof(*stream));
     if(!stream) { if(in.close) in.close(in.cookie);return -ENOMEM; }
     struct pack_source input={.file=&in};
-    if(ciuki_pack_stream_init_named(stream,in.bytes,pack_read,&input,member) || stream->bytes!=file->bytes) {
+    if(ciuki_pack_stream_init_alloc(stream,in.bytes,pack_read,&input,member,pack_alloc,pack_release,NULL) || stream->bytes!=file->bytes) {
         fs_contig_free(stream,sizeof(*stream));if(in.close) in.close(in.cookie);return input.error?input.error:-EINVAL;
     }
     e = entry_path(st, st->stage, file->name, st->path);

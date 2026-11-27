@@ -266,11 +266,12 @@ static void test_joined_ndis_transaction_codec(struct snapshot_link *link,unsign
     }
     const char *media_path="C:/Program Files/pack/bin/netdrv.sy_";
     if(codec>=11) {
-        int multiple=codec>=13;
-        const char *member=codec>=19?"schede di rete (98)/NETDRV.SYS":codec>=17?"r\xc3\xa9seau/\xe4\xb8\xad\xe6\x96\x87/NETDRV.SYS":
+        int multiple=codec>=23 || (codec>=13 && codec<21);
+        const char *member=codec>=21?(multiple?"schede di rete (98)/NETDRV.SYS":"netdrv.sys"):
+                           codec>=19?"schede di rete (98)/NETDRV.SYS":codec>=17?"r\xc3\xa9seau/\xe4\xb8\xad\xe6\x96\x87/NETDRV.SYS":
                            codec>=15?"drivers/NETDRV.SYS":"netdrv.sys";
         compressed_size=pack_media_cab(compressed_driver,sizeof(compressed_driver),member,
-                                       (const uint8_t *)driver_bytes,driver_size,(codec-11)%2,multiple);
+                                       (const uint8_t *)driver_bytes,driver_size,codec>=21?2+(codec-21)%2:(codec-11)%2,multiple);
         CHECK(compressed_size);
         if(multiple) {
             media_path="C:/Program Files/pack/bin/files.cab";
@@ -363,7 +364,7 @@ static void test_joined_ndis_transaction_codec(struct snapshot_link *link,unsign
 }
 static void test_joined_ndis_transaction(struct snapshot_link *link)
 {
-    for(unsigned codec=0;codec<21;codec++) {
+    for(unsigned codec=0;codec<25;codec++) {
         /* Each completed codec fixture has consumed its trace assertions.
          * Reuse that bounded trace without changing pending writes, undo
          * sectors or fault-injection limits for the next independent case. */

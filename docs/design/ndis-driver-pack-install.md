@@ -1312,3 +1312,92 @@ Validate every entry before decoding. Names never authorize a filesystem open
 or destination. Keep stored/MSZIP codecs, workspace, manifest and transaction
 bounds unchanged. Other codecs, cabinet sets and non-ASCII source selectors
 remain separate implementation work. No upstream implementation is copied.
+
+## Round 9 continuation: bounded LZX cabinet folders
+
+Research (after `date -Is` returned `2026-11-27T15:15:55+01:00`) compares the
+read-only Resource Kit Appendix C `wrkappc_6.htm` File-List/SourceDisks sections
+with the shared reader and upstream libmspack's
+[CAB controller](https://raw.githubusercontent.com/kyz/libmspack/master/libmspack/mspack/cabd.c)
+and pinned [LZX decoder](https://raw.githubusercontent.com/kyz/libmspack/55d501976171397ccd5d5a7a1ca7da065b1d9a06/libmspack/mspack/lzxd.c).
+Microsoft's CAB specification still returns an unreadable octet-stream response
+through the web tool, and the original Windows 98 DDK download is inaccessible.
+These codec sources establish no Win9x INF/loader semantics.
+
+Implement standard CAB LZX, including verbatim/aligned/uncompressed blocks,
+delta-coded Huffman lengths, repeated offsets, cross-frame history and Intel
+E8 output translation. Keep CAB framing distinct from the LZX block stream:
+require 32768 decoded bytes for every nonfinal CFDATA frame, validate checksums
+before decoding each frame, and retain all metadata/member/source bounds.
+Reject invalid window flags, malformed trees/runs/offsets, frame/block overruns
+and truncated input. Quantum, cabinet sets and split blocks remain unsupported.
+
+The decoder is authored here, with no upstream source inclusion or linkage.
+Supply explicit private allocation/release callbacks for its off-stack state
+and 32 KiB–2 MiB window. Allocate only for a selected LZX folder, release on
+every outcome, and leave older callback-free stream callers refusing LZX.
+The local importer uses its existing heap; SYSTEM uses its existing checked
+filesystem allocator. No allocation ceiling, network budget, manifest/public
+ABI, destination authority or transaction ordering changes. Decode the complete
+selected folder during preflight, before destination creation, then decode it
+again through the existing counted member filter and hash-verified stage.
+
+Host evidence: 108 authored selected outputs match installed upstream
+libmspack byte for byte, including either placement of an odd raw block's
+alignment byte at a CFDATA boundary. The independent i686 size object measures
+39132 bytes of state and a 71900–2136284-byte temporary allocation; the source
+workspace is 38772 bytes (12 more than before for the callback/context fields).
+The ASan/UBSan stream fixture checks allocation/read/write failures and exact
+release counts. The joined broker/INF/call-99/FAT/CRG fixture now covers 25 media
+encodings, retaining both durable decisions, repeated restart and owned removal.
+Repository sanitizer defaults are unchanged; these sandbox runs use the owner's
+`ASAN_OPTIONS=detect_leaks=0` exception and establish no LeakSanitizer, original
+miniport, Win9x, canonical-image or hardware result.
+
+## Round 9 continuation: DelService under package ownership
+
+Research (after `date -Is` returned `2026-11-27T22:38:10+01:00`): Microsoft's
+[DelService directive](https://learn.microsoft.com/en-us/windows-hardware/drivers/install/inf-delservice-directive)
+defines `DelService=ServiceName[,[flags][,[EventLogType][,EventName]]]` and
+documents only 0x4 (delete the event-log entry) and 0x200 (stop before
+deleting). It does not state the order relative to AddService or the result
+for an absent service. Wine's upstream
+[SetupAPI install implementation](https://raw.githubusercontent.com/wine-mirror/wine/master/dlls/setupapi/install.c)
+processes every AddService line of a Services section before its DelService
+lines, returns success when the named service does not exist, and acts only
+on the stop flag. Its [INF parser](https://raw.githubusercontent.com/wine-mirror/wine/master/dlls/setupapi/parser.c)
+reads the flags with base-0 `strtol`, so the Marvell/SysKonnect `204` is
+decimal 0xCC (event-log bit set, stop bit clear). The original Windows 98 DDK
+remains inaccessible; Resource Kit Appendix C `wrkappc_6.htm` has no DelService
+entry, so these NT sources do not establish Win9x semantics.
+
+Decision, from the lead's Round 9 contract (4): a package deletes or stops
+only a service it owns. In this per-adapter installer the only owned service
+is the associated miniport service of the package. A DelService naming the
+previous package's service for the same adapter is already satisfied by the
+replacement, which requires the adapter to be disabled first and removes the
+old service and event-log views with the old package. A name owned by another
+adapter's package, or by the system, is never deleted or stopped; an absent
+service is success, as in SetupAPI. Accepted declarations therefore add no
+mutation, manifest field, ownership record or public ABI. A DelService naming
+the package's own new AddService service would leave nothing to start (AddService
+runs first), so the INF is refused. Flag bits other than 0x4/0x200 have no
+documented DelService meaning and are not refused; the stop/event-log bits
+reduce to the replacement rule above. The optional event-log type must be
+System, Security or Application and the event name a bounded component. At
+most 16 distinct names are accepted per installation; DelService outside a
+Services section still refuses as an unsupported install directive.
+
+Host evidence: `tests/host/ndis/package_test.c` checks 27 DelService cases
+(ordering on both sides of AddService, Needs-reached Services sections,
+case-insensitive own-service refusal, malformed fields and flags, the 16-name
+bound, install/service-install section refusal, and byte-identical plans for
+every accepted form apart from the selected INF's own extent/hash). The
+read-only original preview of `Driver/D/yk51x86.inf` (1148:4320, subsystem
+1148:0121) now passes with 102 private values and the associated `yukonwxp`
+service selecting `yk51x86.sys`; its `yukon`/`sk98wxp` DelService lines are
+not applied. That is a parsing/hash result only: the miniport's static
+imports still include 19 unimplemented NDIS/NT services (see
+[the pack inventory](ndis-pack-inventory.md)), so admission refuses it before
+any original entry runs. No host, broker, SYSTEM transaction, F6 memory or
+evidence-gate behavior changes.

@@ -13,6 +13,8 @@
 #define DP_DOCS 8
 #define DP_ROWS 8192
 #define DP_LINE 4096
+/* Bound on distinct DelService names one installation may declare. */
+#define DP_DELETED_SERVICES 16u
 struct row { char *section,*text; };
 struct document {
     char name[64]; char *text; struct row rows[DP_ROWS]; unsigned count;
@@ -23,6 +25,8 @@ struct parser {
     struct document docs[DP_DOCS]; unsigned count;
     struct dp_plan *plan; dp_fetch fetch; void *ctx; char *reason;
     char stack[16][128]; unsigned depth; int oom,encoding;
+    /* Declared DelService names; checked against the package's own service. */
+    char deleted[DP_DELETED_SERVICES][64]; unsigned deleted_count;
 };
 /* Automatic cleanup also covers early parser refusals and allocation failure.
  * The supported Clang target implements cleanup for ordinary C scope exits. */
@@ -726,6 +730,30 @@ static int bitreg(struct parser *p,struct document *d,const char *section,const 
     }
     return 0;
 }
+/* DelService=ServiceName[,[flags][,[EventLogType][,EventName]]] (Microsoft
+ * INF DelService directive). Wine's SetupInstallServicesFromInfSectionExW runs
+ * every AddService line of a Services section before its DelService lines,
+ * reads flags with base-0 SetupGetIntField, treats an absent service as
+ * success and acts only on SPSVCINST_STOPSERVICE; Microsoft documents only
+ * 0x4 (DELETEEVENTLOGENTRY) and 0x200 (STOPSERVICE). Round 9 contract (4): a
+ * package deletes or stops only a service it owns. The only owned service is
+ * the package's associated miniport service. Its previous version for this
+ * adapter is retired by the (disabled-first) replacement itself, together with
+ * its private service/eventlog views. A name owned by another package or by the
+ * system is never deleted or stopped, so these declarations add no mutation.
+ * Deleting this package's own new service would leave nothing to start, so
+ * parse_language refuses that combination. */
+static int delservice(struct parser *p,char **v,int n)
+{
+    uint32_t flags=0;
+    if(n<1 || n>4 || !ndp_component(v[0]) || (n>1 && number(v[1],&flags)) ||
+       (n>2 && *v[2] && !equal(v[2],"System") && !equal(v[2],"Security") && !equal(v[2],"Application")) || /* l10n-ignore: INF keywords */
+       (n>3 && *v[3] && !ndp_component(v[3]))) return fail(p,_("Malformed DelService directive."));
+    for(unsigned i=0;i<p->deleted_count;i++) if(equal(p->deleted[i],v[0])) return 0;
+    if(p->deleted_count==DP_DELETED_SERVICES) return fail(p,_("Too many DelService directives."));
+    copy(p->deleted[p->deleted_count++],sizeof(p->deleted[0]),v[0]);
+    return 0;
+}
 static int walk(struct parser *,struct document *,const char *,const char *,int);
 static int service(struct parser *p,struct document *d,char **v,int n)
 {
@@ -766,14 +794,16 @@ static int walk(struct parser *p,struct document *d,const char *section,const ch
         }
     }
     /* SetupAPI applies dependencies, deletions, additions, then BitReg. A DelReg
-     * appearing after AddReg in the INF must not erase the new defaults. */
-    for(unsigned phase=0;phase<4;phase++)
+     * appearing after AddReg in the INF must not erase the new defaults. A
+     * Services section's DelService lines follow all of its AddService lines. */
+    for(unsigned phase=0;phase<5;phase++)
     for(unsigned i=0;i<d->count;i++) if(equal(d->rows[i].section,section)) {
         char *line=scratch->a,*text=scratch->b; if(row_text(d,i,line)) return -EINVAL;
         char *eq=strchr(line,'='); if(!eq) return fail(p,_("Malformed install directive.")); *eq++=0;
         char *key=trim(line);
         if(equal(key,"Include")) continue; /* l10n-ignore: INF keywords */
-        unsigned operation=equal(key,"Needs")?0u:equal(key,"DelReg")?1u:equal(key,"BitReg")?3u:2u; /* l10n-ignore: INF keywords */
+        unsigned operation=equal(key,"Needs")?0u:equal(key,"DelReg")?1u:equal(key,"BitReg")?3u: /* l10n-ignore: INF keywords */
+                           equal(key,"DelService")?4u:2u; /* l10n-ignore: INF keywords */
         if(operation!=phase) continue;
         char *v[32]; int n=fields(d,trim(eq),text,v,32); if(n<1) return fail(p,_("Malformed directive list."));
         if(equal(key,"Needs")) { /* l10n-ignore: INF keywords */
@@ -794,6 +824,8 @@ static int walk(struct parser *p,struct document *d,const char *section,const ch
             for(int j=0;j<n;j++) if(bitreg(p,d,v[j],view)) return -EINVAL;
         } else if(equal(key,"AddService") && mode==1) {
             if(service(p,d,v,n)) return -EINVAL;
+        } else if(equal(key,"DelService") && mode==1) { /* l10n-ignore: INF keywords */
+            if(delservice(p,v,n)) return -EINVAL;
         } else if(mode==2 && (equal(key,"ServiceBinary") || equal(key,"ServiceType") || equal(key,"StartType") || equal(key,"ErrorControl") || equal(key,"DisplayName") || equal(key,"LoadOrderGroup"))) {
             /* Metadata only; it never controls the host's lifecycle. */
         } else if(mode==0 && (equal(key,"Characteristics") || equal(key,"BusType"))) { /* l10n-ignore: INF keywords */
@@ -871,6 +903,9 @@ static int parse_language(struct dp_plan *plan,const char *inf,const struct ndp_
     if(copy(m->inf,sizeof(m->inf),inf) || expanded_value(d,"Version","Provider",m->provider,sizeof(m->provider)) || /* l10n-ignore: INF keywords */
        expanded_value(d,"Version","DriverVer",m->driver_version,sizeof(m->driver_version))) { fail(p,_("Missing or oversized driver metadata.")); goto done; } /* l10n-ignore: INF keywords */
     if(select_model(p,d,minor) || walk(p,d,m->install,"adapter/",0) || walk(p,d,m->services,"service/",1) || !m->service[0] || defaults(p)) goto done;
+    for(unsigned i=0;i<p->deleted_count;i++) if(equal(p->deleted[i],m->service)) {
+        fail(p,_("DelService would delete the package's own miniport service."));goto done;
+    }
     if(!valid_label(m->name) || !valid_label(m->provider)) { fail(p,_("Invalid display name or provider.")); goto done; }
     for(unsigned i=0;i<m->file_count;i++) {
         const char *ext=strrchr(m->files[i].name,'.');

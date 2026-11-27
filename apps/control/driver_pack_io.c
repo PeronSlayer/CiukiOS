@@ -79,6 +79,10 @@ static int source_open(const char *root,const char *relative)
     struct stat st; if(fstat(fd,&st) || !S_ISREG(st.st_mode)) { close(fd); errno=EINVAL; return -1; } return fd;
 }
 struct media_stream { int fd;struct ciuki_pack_stream stream; };
+static void *media_alloc(void *ctx,uint32_t bytes)
+{ (void)ctx;return malloc(bytes); }
+static void media_release(void *ctx,void *memory,uint32_t bytes)
+{ (void)ctx;(void)bytes;free(memory); }
 static int media_read(void *ctx,uint32_t at,void *out,uint32_t bytes)
 {
     struct media_stream *m=ctx;
@@ -101,7 +105,7 @@ static struct media_stream *media_open(const char *root,const char *name)
     struct media_stream *m=malloc(sizeof(*m));if(!m) { close(fd);errno=ENOMEM;return NULL; }
     m->fd=fd;struct stat st;
     if(fstat(fd,&st) || st.st_size<=0 || (uint64_t)st.st_size>CIUKI_PACK_FILE_LIMIT ||
-       ciuki_pack_stream_init_named(&m->stream,(uint32_t)st.st_size,media_read,m,member)) {
+       ciuki_pack_stream_init_alloc(&m->stream,(uint32_t)st.st_size,media_read,m,member,media_alloc,media_release,NULL)) {
         close(fd);free(m);errno=EINVAL;return NULL;
     }
     return m;

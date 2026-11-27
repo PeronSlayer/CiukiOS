@@ -295,3 +295,12 @@ without I/O. See [the INS decision](ndis-user-host.md). No additional admission
 oracle, port grant, writable executable mapping or hardware claim follows.
 The i386 executable fixture is compile-only in the sandbox; original miniport,
 Win9x and remaining installer work keep this lane incomplete.
+
+The LZX continuation extends source decoding through the same complete
+preflight, selected-member filter and ordinary hash-verified staging. Its
+explicit, bounded off-stack allocation is temporary installer scratch, outside
+resident miniport accounting; all failure paths release it. No installed
+selection, functional check, callback authority or hardware status changes.
+See [LZX source decisions](ndis-driver-pack-install.md#round-9-continuation-bounded-lzx-cabinet-folders).
+Quantum, cabinet sets, named destination/service/helper effects, Win9x and
+the remaining runtime observations still keep the lane incomplete.

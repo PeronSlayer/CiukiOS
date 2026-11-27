@@ -13,6 +13,8 @@
 #define CIUKI_PACK_FILE_LIMIT (4u*1024u*1024u)
 typedef int (*ciuki_pack_read)(void *,uint32_t,void *,uint32_t);
 typedef int (*ciuki_pack_write)(void *,const void *,uint32_t);
+typedef void *(*ciuki_pack_alloc)(void *,uint32_t);
+typedef void (*ciuki_pack_release)(void *,void *,uint32_t);
 /* Caller allocates this workspace off the kernel/native application's stack. */
 struct ciuki_pack_stream {
     uint8_t window[32768],input[1024],output[1024];
@@ -26,6 +28,9 @@ struct ciuki_pack_stream {
     int compressed; /* 0 ordinary, 1 LZSS, 2 KWAJ stored, 3 XOR, 4 LZH, 5 MSZIP, 6 CAB */
     ciuki_pack_read read;
     void *reader;
+    ciuki_pack_alloc alloc;
+    ciuki_pack_release release;
+    void *allocator;
 };
 static inline int ciuki_pack_byte(struct ciuki_pack_stream *s,uint8_t *out)
 {
@@ -81,10 +86,12 @@ static inline int ciuki_pack_header(struct ciuki_pack_stream *s,uint32_t *at,uin
 static inline int ciuki_pack_count(void *ctx,const void *data,uint32_t bytes)
 { (void)ctx;(void)data;(void)bytes;return 0; }
 #include "pack_cab.h"
-static inline int ciuki_pack_stream_init_named(struct ciuki_pack_stream *s,uint32_t bytes,ciuki_pack_read read,void *ctx,const char *member)
+static inline int ciuki_pack_stream_init_alloc(struct ciuki_pack_stream *s,uint32_t bytes,ciuki_pack_read read,void *ctx,
+                                              const char *member,ciuki_pack_alloc alloc,ciuki_pack_release release,void *allocator)
 {
-    if(!s || !read || !bytes || bytes>CIUKI_PACK_FILE_LIMIT) return -1;
+    if(!s || !read || !bytes || bytes>CIUKI_PACK_FILE_LIMIT || !!alloc!=!!release) return -1;
     memset(s,0,sizeof(*s));s->source_bytes=s->end=bytes;s->bytes=bytes;s->read=read;s->reader=ctx;
+    s->alloc=alloc;s->release=release;s->allocator=allocator;
     uint8_t header[14];uint32_t n=bytes<sizeof(header)?bytes:(uint32_t)sizeof(header);
     if(read(ctx,0,header,n)) return -1;
     if(n>=4 && !memcmp(header,"MSCF",4)) return ciuki_pack_cab_init(s,member);
@@ -150,6 +157,8 @@ static inline int ciuki_pack_stream_init_named(struct ciuki_pack_stream *s,uint3
     }
     return !s->bytes || s->bytes>CIUKI_PACK_FILE_LIMIT?-1:0;
 }
+static inline int ciuki_pack_stream_init_named(struct ciuki_pack_stream *s,uint32_t bytes,ciuki_pack_read read,void *ctx,const char *member)
+{ return ciuki_pack_stream_init_alloc(s,bytes,read,ctx,member,NULL,NULL,NULL); }
 static inline int ciuki_pack_stream_init(struct ciuki_pack_stream *s,uint32_t bytes,ciuki_pack_read read,void *ctx)
 { return ciuki_pack_stream_init_named(s,bytes,read,ctx,NULL); }
 static inline int ciuki_pack_stream_copy(struct ciuki_pack_stream *s,ciuki_pack_write write,void *ctx)
