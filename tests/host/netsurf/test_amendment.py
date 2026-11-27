@@ -79,6 +79,12 @@ class SanitizerTests(unittest.TestCase):
                          ["-Wl,--wrap=clock_gettime,--wrap=write"])
 
     def test_real_frontend_input(self):
+        self.frontend_input()
+
+    def test_modifier_editing(self):
+        self.frontend_input(modkeys=True)
+
+    def frontend_input(self, modkeys=False):
         objects=self.source / "build/Linux-framebuffer"
         excluded={"frontends_framebuffer_gui.o","frontends_framebuffer_ciuki_chrome.o","frontends_framebuffer_fbtk_event.o","content_handlers_html_layout.o","content_handlers_text_textplain.o","frontends_framebuffer_bitmap.o"}
         linked=[p for p in sorted(objects.glob("*.o")) if p.name not in excluded]
@@ -92,7 +98,8 @@ class SanitizerTests(unittest.TestCase):
             page.write_text('<!doctype html><title>Input</title><a href="data:text/plain,clicked">link</a><div style="height:2400px">scroll</div>')
             self.compile_run("frontend-input",[HERE / "frontend_test.c",HERE / "layout_deadline_test.c",ROOT / "tests/host/desktop/fake_vfs.c",self.source / "frontends/framebuffer/bitmap.c",*linked],libraries,
                 ["-w","640","-h","480","--ciuki-resources="+str(self.base / "stage/system/netsurf"),
-                 "--ciuki-profile="+directory,page.as_uri()])
+                 "--ciuki-profile="+directory,page.as_uri()],
+                env={"CIUKI_MODKEYS_ONLY":"1"} if modkeys else None)
 
     def test_window_features(self):
         """fx-browser2-ui round 3: window.open() features decide between a tab and a pop-up window (HTML window

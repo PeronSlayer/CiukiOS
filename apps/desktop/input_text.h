@@ -4,6 +4,11 @@
 #define CIUKI_INPUT_TEXT_H
 #include "keymap.h"
 #include "layout_tables.h"
+/* The desktop's numeric-Alt/Unicode commits have no hardware identity.
+ * Firmware hardware events also use source 2, but retain the controller's
+ * sequence/generation: their TEXT still belongs to the preceding make. */
+static inline int ciuki_input_committed(unsigned source, unsigned sequence, unsigned generation)
+{ return source==2 && !sequence && !generation; }
 /* Index = scan code 0x00..0x39; 0 = no character. */
 static const unsigned short ciuki_us_plain[0x3a] = {
     0, 0, '1', '2', '3', '4', '5', '6', '7', '8', '9', '0', '-', '=', 0, 0,
