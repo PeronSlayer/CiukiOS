@@ -182,6 +182,94 @@ same directory.
 | `tests/host/desktop/launch_fds_test.c` (`test_dos_launch_descriptors`) | the desktop's helper on real descriptors: the flag is cleared on the three handed ends only, a stale descriptor fails with EBADF, nothing is closed | no helper |
 | `tests/host/test_win32_native_evidence.py` `test_restart_probes_follow_the_initiating_users_session_views` | the restart case's own spec on an authored native-layout volume with a committed allocation table: log found, Windows 98 facts pass, the run's `temp=` answer fails with its two lines, `OLD.TMP`/`NEW.TMP` in the user's Temp fail, another account's Temp is not this session's, no profile is a probe error, a spec without `profile_uid` is unchanged | `exists: false` for every row (asserted in the test against the old probe arguments) |
 
+## Round 2 (2026-11-27): TMP, TEMP and GetTempPath of a logon session
+
+Lead decision 1 of the directive's Round 2: a Win32 program of a logon session reads Windows 98's
+`C:\WINDOWS\TEMP` (the compatibility view the kernel maps to the user's own Temp); native programs keep
+their native path. Decisions 2, 3 and 4 of round 1 were accepted as written (the attachment rule has
+a separate design review queued); nothing of round 1 changed.
+
+Sources read for this round:
+
+- Resource Kit chapter 5 (`build/rskt/wrkc05_4.htm`): "Windows 98 passes the initial environment to
+  Command.com with the correct Windows and Windows Command directories already in the path and with
+  the environment variables PROMPT, TMP, and TEMP already set. (TEMP= and TMP= indicate locations for
+  temporary directories; both are specified for compatibility reasons.)"; "The default Windows 98
+  environment includes the following: tmp=c:\windows\temp temp=c:\windows\temp ...".
+- Resource Kit chapter 7 (`build/rskt/wrkc07_3.htm`): "In the \Profiles subdirectory of the \Windows
+  directory, a folder is created for each user who has a profile on that computer. Each of these
+  folders contains the following:" User.dat, Application Data, Cookies, Desktop, Favorites, History,
+  My Documents, NetHood, Recent, Start Menu, Temporary Internet Files. No temporary folder: with user
+  profiles on, every user of a Windows 98 computer still has the one `C:\WINDOWS\TEMP`.
+- Microsoft Learn, GetTempPathA
+  (https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-gettemppatha, read
+  2026-11-27): "The returned string ends with a backslash, for example, `"C:\TEMP\"`."; the return
+  value is "the length, in TCHARs, of the string copied to lpBuffer, not including the terminating null
+  character"; the Windows NT order (TMP, TEMP, USERPROFILE, the Windows directory). The Windows 95/98
+  order (Platform SDK page above, read again 2026-11-27): "The path specified by the TMP environment
+  variable." / "The path specified by the TEMP environment variable, if TMP is not defined or if TMP
+  specifies a directory that does not exist." / "The current directory, if both TMP and TEMP are not
+  defined or specify nonexistent directories." `sdk/win32/kernel32/dirs.c` already follows it
+  (fx-inst-shellreboot) and is unchanged.
+- Microsoft Learn, CreateProcessA, lpEnvironment (read 2026-11-27): "A pointer to the environment
+  block for the new process. If this parameter is NULL, the new process uses the environment of the
+  calling process." A block a Win32 parent hands over is therefore the child's block as it is.
+- Wine 10.0 `dlls/kernelbase/file.c` `GetTempPathW` (line 2438): TMP, TEMP, USERPROFILE, the Windows
+  directory, a backslash appended; the value comes from the process environment, as here.
+- Repository: `src/kernel/fs/native_namespace.inc` (`/Windows/TEMP` -> `{profile}/AppData/Local/Temp`,
+  session scope) and `native_namespace.c` `native_layout_map` (the view applies when the caller's
+  credential is the session profile's account); `docs/design/user-security-kernel.md` ("children
+  inherit it; only SYSTEM (the logon service) can create a process with a different credential"): every
+  process of a logon session resolves `C:\WINDOWS\TEMP` to the same private Temp.
+
+Where the old answer came from. The kernel launch gives a session `TEMP`/`TMP`/`TMPDIR` =
+`/CiukiOS/Users/<name>/AppData/Local/Temp` (`src/kernel/proc/spawn.c` `credential_environment`).
+`sdk/win32/services/start.c` builds the Win32 environment block from that native block and DOS-spelled
+the three values, and derived the same long path when TMP/TEMP were absent. `GetTempPath` then
+returned the 46-character `C:\CiukiOS\Users\CiukiUser\AppData\Local\Temp\`.
+
+Change:
+
+- `src/shared/native_locations.h` `nl_location_private_temp(value, root)` (new, syntax only): VALUE is
+  the native spelling of the private Temp of the native-layout profile ROOT, compared without case,
+  with or without a final slash.
+- `sdk/win32/services/start.c`: in a native-layout session (USERPROFILE is `/CiukiOS/Users/<name>` in
+  either spelling) a `TMP` or `TEMP` entry whose value is that private Temp is emitted as
+  `C:\WINDOWS\TEMP` (the key as inherited), and an absent `TMP`/`TEMP` gets the IO.SYS default
+  `C:\WINDOWS\TEMP` that a profile-less process already got. Everything else is as before: another
+  inherited value is DOS-spelled and wins (a directory of the user's choice, a folder below the private
+  Temp, another account's Temp), a Win32 parent's own block passes unchanged, `TMPDIR` keeps the
+  DOS-spelled private path, a layout-0 profile session keeps `<profile>\Local Settings\Temp` (that
+  layout has no session view; its shared `C:\WINDOWS\TEMP` is writable by administrators only).
+- `apps/desktop/win32_registry.c` `expand`: `%TEMP%`/`%TMP%` in a REG_EXPAND_SZ `UninstallString`
+  follow the same rule, so the command line Add/Remove Programs starts carries the path the program
+  itself reads. The REGISTRY service's and w32srv's own expansions (`apps/registry/restart_work.c`,
+  `apps/w32srv/restart.c`) already used `C:\WINDOWS\TEMP`.
+- Unchanged: the kernel launch block and `TMPDIR` (native programs: `apps/desktop/profile.h`
+  `profile_temp`, `sdk/libciuki/posix.c`), `GetTempPath` itself, the DOS Box (its working directory is
+  the caller's resolved native directory; CiukiDOS mode already sets `TEMP=C:\WINDOWS\TEMP`), where
+  files land (the view names the same directory), the disk probes of the suites.
+
+Effects worth knowing before the QEMU pass: every installer's temporary path is now 16 characters in
+8.3 names, whatever the login (a login with a space no longer puts one into TEMP, the case
+`sdk/win32/is5boot/main.c` `short_spelling` exists for; a Win16 `GetTempFileName` name is
+`C:\WINDOWS\TEMP\~PREuuuu.TMP`), and all of it goes through the session view instead of the long
+physical spelling.
+
+Tests updated because they pinned the long spelling for Win32 programs:
+
+| Test | Now |
+| --- | --- |
+| `tests/host/win32/native_session_test.c` (production `start.c`, `environment.c`, `dirs.c`) | `%TEMP%`, `%TMP%` = `C:\WINDOWS\TEMP`, `GetTempPathA/W` = `C:\WINDOWS\TEMP\` (16) for the kernel launch block and for a USERPROFILE-only block; new section 2b: key and path case, final slash, TMP and TEMP independently, TMPDIR unchanged, other values / a subfolder / another account's Temp / a look-alike name unchanged, a Win32 parent's long spelling unchanged with the default for the absent name; layout 0 unchanged also with the kernel's TMP/TEMP |
+| `tests/host/security/identity_win32_test.c` | the two native-layout blocks carry `TMP=C:\WINDOWS\TEMP`, `TEMP=C:\WINDOWS\TEMP` |
+| `tests/host/desktop/win32_adapter_test.c` | new rows: `%TEMP%|%tmp%|%USERPROFILE%` of an `UninstallString` without a profile, in a native session (exact, other case with a final slash, other directories, another account, a Win32-spelled value) and in a layout-0 session |
+| `tests/host/win16/ui_services_test.c` | KERNEL.92/97 with the session's `C:\WINDOWS\TEMP\`; the long spelling kept as an inherited TEMP within the 144-byte buffer |
+| `tests/host/win32/installers/test_is5boot.py` `native_environment`, `native_session`; `host_services.py` `Session.path` | the H1 native session hands `TEMP=TMP=C:\WINDOWS\TEMP` and resolves that name to the profile's Temp as the kernel's view does (`Services.views`); `test_host_services.SessionViewTests` checks the resolution without a PE |
+
+Not changed: `tests/host/test_win32_native_evidence.py` uses the long spelling as the answer of run
+`b934bd87` that the case must reject, and as the place where the files are; `tests/suites/*.json` and
+`scripts/test/installer_cases.py` name files on the disk, not the program's answer.
+
 ## Owed QEMU runs (lead)
 
 1. `acc-installer-dos-from-win32`, `acc-installer-win16-winexec-bat`: expected
@@ -196,5 +284,11 @@ same directory.
    `--waited --pipe`, `dosbox: pipe command ended ...`, `dosbox: pipe ended status=5`, `COMPAT.LOG`
    with `OK dos-pipe-stdout` and `OK dos-pipe-exit-code`. The Terminal's DOS pipeline
    (fx-bc-dospipe section 6) depends on the same two fixes.
-3. `acc-installer-restart`: with the probe fixed the case reports `temp_length=`, `temp=` until
-   decision 1 is taken; every other row passes on run `b934bd87`'s own disk.
+3. `acc-installer-restart`: with the probe fixed (round 1) and decision 1 implemented (round 2) the
+   log must say `temp_length=16`, `temp=C:\WINDOWS\TEMP\`, `temp_exists=1`; every other row passed on
+   run `b934bd87`'s own disk.
+4. Round 2 changes the temporary path of every Win32 program of a session, so after the four cases the
+   whole suite: `python3 scripts/test/run.py acc-installers` (each case under the usual scope), on an
+   image built from this tree. What to look at first when a case that passed on 97a4e40b fails: a
+   `[win32]` file record with a path below `C:\WINDOWS\TEMP` and an error (the view: 3 or 5), and the
+   engine's own temporary names (`_ISTMP*.DIR`, `~nsu.tmp`, `is-*.tmp`, `IXP000.TMP`).

@@ -186,7 +186,9 @@ class NativeEvidence(unittest.TestCase):
         old = {k: v for k, v in acceptance.disk_probe(spec).items() if k != 'profile_uid'}
         before = inventory.probe(TreeVolume(1, tree), TreeVolume(1, tree).walk(), {}, old)
         self.assertEqual({r['exists'] for r in before['text_absent']}, {False})
-        # The run's own answer is a divergence the case reports with its lines, never a missing file.
+        # The run's own answer (build 785bdf3ce; since round 2 a session's GetTempPath is the Windows 98
+        # value, tests/host/win32/native_session_test.c) is a divergence the case reports with its
+        # lines, never a missing file.
         run = dict(tree)
         run[temp + 'SHELLAUD.LOG'] = facts.replace(b'temp_length=16', b'temp_length=46').replace(
             b'temp=C:\\WINDOWS\\TEMP\\', b'temp=C:\\CiukiOS\\Users\\CiukiUser\\AppData\\Local\\Temp\\')
