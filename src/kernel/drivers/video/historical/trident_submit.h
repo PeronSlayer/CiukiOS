@@ -1,0 +1,26 @@
+/* SPDX-License-Identifier: MIT
+ * Private Trident transport on the existing DRI1 DMA device. No public ABI,
+ * user mapping, PCI owner or production registration. */
+#ifndef CIUKI_HISTORICAL_TRIDENT_SUBMIT_H
+#define CIUKI_HISTORICAL_TRIDENT_SUBMIT_H
+#include "../drm/dri1_dma.h"
+#include "trident_verify.h"
+
+struct gpuhist_trident_submission {
+    int32_t context;
+    uint32_t index;
+    uint32_t pairs;
+};
+/* The existing display reservation covers context lookup, prepare, all
+ * writes and completion. binding is KERNEL-owned, with its BO/MMIO/clip
+ * generation pinned through execution and failed-drain cleanup. Never pass
+ * a client-derived binding. The mandatory platform verifier remains the
+ * full family/resource gate; the local decoder adds the colour grammar.
+ * idle must prove all engines/command/write buffers drained; write32 must
+ * implement bounded ordered exact-chip flow control. No success defaults.
+ * Success has no fallible client output. Failure after the first attempted
+ * write retains this_buffer/pending for shared reclaim or close. */
+int gpuhist_trident_dma_submit(drm_device_t *, unsigned owner,
+                              const struct gpuhist_trident_binding *binding,
+                              const struct gpuhist_trident_submission *client);
+#endif

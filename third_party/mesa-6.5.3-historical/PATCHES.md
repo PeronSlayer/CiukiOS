@@ -314,3 +314,18 @@ The new `gpuhist_s3v_verify_stream` in the existing kernel verifier is also a
 CiukiOS addition. It validates original-format colour state plus primitive
 records, not the complete texture/depth/state grammar. See the Round 12
 design section for register sources and exact limits.
+
+## Round 12 shared-core Trident execution addition
+
+Upstream bytes and the client encoder are unchanged. Every function of the
+new private `src/kernel/drivers/video/historical/trident_submit.c` is a
+CiukiOS addition: `ready`, `drain`, `gpuhist_trident_dma_submit`. It executes
+only the already defined i1/XP colour packets after the existing shared
+DMA platform's mandatory verification/publication and the independent
+colour decoder. The caller pins kernel target resources and holds the
+existing display reservation; the existing provider supplies bounded
+exact-chip writes and full engine/command/write-buffer idle proof. Failed
+execution retains pending storage for the existing idle/revoke cleanup.
+There is no second DMA core, new rendering encoding, production registration
+or claim of complete D5/hardware/transport qualification. See the design
+record and `test_gpuhist.py` for independent host execution/fault evidence.

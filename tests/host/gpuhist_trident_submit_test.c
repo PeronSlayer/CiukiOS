@@ -1,0 +1,322 @@
+/* SPDX-License-Identifier: MIT
+ * Actual encoder -> copied shared-core preparation -> independent decoder
+ * -> modeled MMIO and pixel check. Real shared-server file/context lookup;
+ * no physical owner, public transport, silicon or H1 evidence. */
+#define _POSIX_C_SOURCE 200112L
+#include <assert.h>
+#include <errno.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include "../../src/kernel/drivers/video/historical/trident_submit.h"
+#include "../../src/kernel/drivers/video/drm/dri1_server.h"
+#include "../../sdk/mesa-historical/trident_render.h"
+#include "gpuhist_trident_model.h"
+
+static drm_device_t device;
+static struct dri1_server server;
+static unsigned char registers[0x20000];
+static struct model {
+    struct gpuhist_trident_binding target;
+    struct gpuhist_trident_submission request;
+    struct gpuhist_trident_pair expected[46], writes[46];
+    unsigned pairs, allocations, bus_next, copies, verifies, publications, idles, nwrites;
+    unsigned copy_fault, alloc_fault, alloc_calls, write_fault, idle_fault, revoke_at_write;
+    unsigned revoke_at_idle, copy_revoke, verify_revoke, publish_revoke;
+    unsigned clock_at_write, clock_at_idle;
+    uint64_t clock;
+    unsigned revokes, outputs;
+    int publish_error, verify_error, context_error, revoke_error;
+    bool alive, mutate;
+    uint32_t context, other_context;
+} m;
+
+static int live(void *ctx, unsigned generation)
+{ (void)ctx; return m.alive && generation == 7 ? 0 : -EACCES; }
+static int context(void *ctx, unsigned owner, int id)
+{ (void)ctx; return m.context_error ? m.context_error : dri1_server_context_owned(&server, owner, id); }
+static void *allocate(void *ctx, size_t bytes, unsigned alignment, bool dma, uint32_t *bus)
+{
+    (void)ctx;
+    if (++m.alloc_calls == m.alloc_fault) return NULL;
+    void *p = NULL;
+    if (alignment < sizeof(void *)) alignment = sizeof(void *);
+    if (posix_memalign(&p, alignment, bytes)) return NULL;
+    memset(p, 0, bytes);
+    ++m.allocations;
+    if (dma) { *bus = m.bus_next; m.bus_next += 65536; }
+    return p;
+}
+static void release(void *ctx, void *p, size_t bytes, bool dma)
+{ (void)ctx; (void)bytes; (void)dma; assert(p && m.allocations); --m.allocations; free(p); }
+static int copy_from(void *ctx, void *out, const void *in, size_t bytes)
+{
+    (void)ctx;
+    if (++m.copies == m.copy_fault) return -EFAULT;
+    assert(in);
+    memcpy(out, in, bytes);
+    if (m.mutate && in == &m.request) memset(&m.request, 0xff, sizeof(m.request));
+    if (m.copy_revoke == m.copies) m.alive = false;
+    return 0;
+}
+static int copy_to(void *ctx, void *out, const void *in, size_t bytes)
+{ (void)ctx; (void)out; (void)in; (void)bytes; ++m.outputs; assert(!"no client output on submit"); return -EFAULT; }
+static uint64_t now(void *ctx) { (void)ctx; return m.clock; }
+static int delay(void *ctx, unsigned us) { (void)ctx; (void)us; return 0; }
+static int read32(void *ctx, unsigned off, uint32_t *value)
+{ (void)ctx; (void)off; (void)value; assert(!"exact-chip idle belongs to the existing provider"); return -EIO; }
+static int write32(void *ctx, unsigned off, uint32_t value)
+{
+    (void)ctx;
+    assert(m.alive && m.verifies == 1 && m.publications == 1);
+    assert(device.dma->this_buffer == &device.buffers[0] && device.buffers[0].pending);
+    assert(m.nwrites < m.pairs);
+    const struct gpuhist_trident_pair *p = &m.expected[m.nwrites];
+    assert(off == p->reg && value == p->value);
+    m.writes[m.nwrites++] = (struct gpuhist_trident_pair){off, value, 32};
+    if (m.clock_at_write == m.nwrites) m.clock = DRI1_DMA_WAIT_US;
+    if (m.revoke_at_write == m.nwrites) m.alive = false;
+    return m.write_fault == m.nwrites ? -EIO : 0;
+}
+static int idle(void *ctx)
+{
+    (void)ctx;
+    ++m.idles;
+    if (m.clock_at_idle == m.idles) m.clock = DRI1_DMA_WAIT_US;
+    if (m.revoke_at_idle == m.idles) m.alive = false;
+    return m.idle_fault == m.idles ? -EBUSY : 0;
+}
+static int revoke(void *ctx, unsigned owner)
+{ (void)ctx; (void)owner; ++m.revokes; return m.revoke_error; }
+static int server_revoke(void *ctx) { return revoke(ctx, 0); }
+static int auth(void *ctx, uint32_t magic) { (void)ctx; (void)magic; return -EACCES; }
+static int verify(void *ctx, unsigned owner, unsigned generation, const uint32_t *words,
+                  unsigned count, const void *sarea, unsigned bytes)
+{
+    (void)ctx;
+    ++m.verifies;
+    assert(!m.nwrites && owner == 17 && generation == 7);
+    assert(words != device.buffers[0].staging && words != device.buffers[0].address);
+    assert(sarea != (unsigned char *)device.maps[0].handle + device.sarea_offset && bytes == 616);
+    assert(count * 4 == m.pairs * sizeof(struct gpuhist_trident_pair));
+    int e = gpuhist_trident_verify(&m.target, (const void *)words, m.pairs);
+    if (m.mutate) {
+        memset(device.buffers[0].staging, 0xff, m.pairs * sizeof(struct gpuhist_trident_pair));
+        memset(device.maps[0].handle, 0xff, DRI1_DMA_MAX_SAREA);
+        memset(&m.target, 0xff, sizeof(m.target));
+    }
+    if (m.verify_revoke) m.alive = false;
+    return m.verify_error ? m.verify_error : e;
+}
+static int publish(void *ctx, const void *ptr, uint32_t bus, unsigned bytes)
+{
+    (void)ctx;
+    ++m.publications;
+    assert(!m.nwrites && ptr == device.buffers[0].address && bus == device.buffers[0].bus_address);
+    assert(bytes == m.pairs * sizeof(struct gpuhist_trident_pair));
+    assert(!memcmp(ptr, m.expected, bytes));
+    if (m.publish_revoke) m.alive = false;
+    return m.publish_error;
+}
+static struct dri1_dma_platform platform = {
+    .live=live, .context=context, .alloc=allocate, .free=release, .copy_from=copy_from,
+    .copy_to=copy_to, .now_us=now, .delay_us=delay, .read32=read32, .write32=write32,
+    .idle=idle, .verify=verify, .publish=publish, .revoke=revoke
+};
+
+static void start(unsigned chip)
+{
+    assert(!device.platform && !server.device);
+    memset(&m, 0, sizeof(m));
+    m.alive = true; m.bus_next = 0x100000;
+    m.target = (struct gpuhist_trident_binding){.owner=17, .generation=7, .device=chip,
+        .width=32, .height=32, .framebuffer_bytes=8192, .x2=32, .y2=32,
+        .colour={.owner=17, .generation=7, .bytes=4096, .pitch=128, .cpp=4},
+        .depth={.owner=17, .generation=7, .offset=4096, .bytes=4096, .pitch=128, .cpp=4}};
+    struct dri1_dma_config c = {.generation=7, .buffers=2, .bytes=65536,
+        .sarea_offset=4096, .sarea_bytes=616, .register_token=registers,
+        .register_bytes=sizeof(registers), .register_handle=0x1000};
+    assert(!dri1_dma_open(&device, &platform, &c));
+    struct dri1_server_config s = {.generation=7, .owner=1, .framebuffer=0x1000000,
+        .framebuffer_bytes=8192, .driver="trident_dri", .busid="PCI:0:1:0",
+        .auth=auth, .revoke=server_revoke};
+    assert(!dri1_server_bind(&server, &device, &s));
+    assert(dri1_server_open(&server, "trident_dri", NULL) > 0);
+    assert(!dri1_server_busid(&server, "PCI:0:1:0"));
+    assert(!dri1_server_context_create(&server, 17, &m.context));
+    assert(!dri1_server_context_create(&server, 18, &m.other_context));
+    int index = -1, bytes = -1;
+    drm_dma_t grant = {.request_count=1, .request_size=65536,
+        .request_indices=&index, .request_sizes=&bytes};
+    assert(!dri1_dma_begin(&device, 17));
+    assert(!dri1_dma_grant(&device, &grant) && grant.granted_count == 1 && index == 0);
+    struct gpuhist_trident_target t = {.device=chip, .width=32, .height=32,
+        .pitch_pixels=32, .cpp=4, .depth_offset=4096, .depth_pitch_pixels=32,
+        .framebuffer_bytes=8192, .x2=32, .y2=32};
+    const struct gpuhist_trident_vertex v[3] = {
+        {4, 4, .25f, 0xff804040}, {28, 4, .5f, 0xff406040}, {4, 28, .75f, 0xff404080}};
+    struct gpuhist_pair pairs[23];
+    int n = chip == 0x8500 ? gpuhist_trident_i1_packet(&t, v, pairs, 23) :
+                            gpuhist_trident_xp_packet(&t, v, pairs, 23);
+    assert(n == (chip == 0x8500 ? 15 : 23));
+    m.pairs = (unsigned)n;
+    for (unsigned i = 0; i < m.pairs; ++i)
+        m.expected[i] = (struct gpuhist_trident_pair){pairs[i].reg, pairs[i].value, pairs[i].width};
+    memcpy(m.expected + m.pairs, m.expected, m.pairs * sizeof(*m.expected));
+    memcpy(device.buffers[0].staging, m.expected, sizeof(m.expected));
+    m.request = (struct gpuhist_trident_submission){.context=(int)m.context, .pairs=m.pairs};
+    m.idles = m.copies = 0;
+}
+static int submit(void)
+{ return gpuhist_trident_dma_submit(&device, 17, &m.target, &m.request); }
+static void finish(void)
+{
+    m.idle_fault = m.revoke_at_idle = 0; m.revoke_error = 0;
+    assert(!dri1_server_preclose(&server)); /* works after generation loss */
+    assert(!dri1_server_context_destroy(&server, m.context));
+    assert(!dri1_server_context_destroy(&server, m.other_context));
+    assert(!dri1_server_close(&server));
+    assert(!dri1_server_unbind(&server));
+    assert(!dri1_dma_close(&device));
+    assert(!m.allocations && !m.outputs);
+}
+static float number(uint32_t bits) { float f; memcpy(&f, &bits, 4); return f; }
+static void pixels(unsigned chip)
+{
+    struct gpuhist_trident_model_vertex v[3];
+    for (unsigned i = 0; i < 3; ++i) {
+        const struct gpuhist_trident_pair *p = m.writes + (chip == 0x8500 ? 6 + 3*i : 11 + 4*i);
+        v[i] = (struct gpuhist_trident_model_vertex){
+            .x=number(p[chip == 0x8500 ? 1 : 0].value),
+            .y=number(p[chip == 0x8500 ? 2 : 1].value), .colour=p[chip == 0x8500 ? 0 : 3].value};
+    }
+    uint32_t image[32][32] = {{0}};
+    assert(gpuhist_trident_raster(v, image) == 276);
+    assert(image[5][5] == 0xff784244 && !image[0][0] && !image[31][31]);
+}
+static void success(unsigned chip)
+{
+    start(chip);
+    m.mutate = true;
+    assert(!submit());
+    assert(m.copies == 3 && m.verifies == 1 && m.publications == 1 && m.idles == 2);
+    assert(m.nwrites == m.pairs && !device.buffers[0].pending && !device.dma->this_buffer);
+    assert(!memcmp(m.writes, m.expected, m.pairs * sizeof(*m.expected)));
+    pixels(chip);
+    finish();
+    start(chip);
+    m.pairs *= 2; m.request.pairs = m.pairs;
+    assert(!submit() && m.idles == 3 && m.nwrites == m.pairs);
+    finish();
+}
+static void refusal(unsigned chip)
+{
+    for (unsigned kind = 0; kind < 22; ++kind) {
+        start(chip);
+        switch (kind) {
+        case 0: m.request.context = 0; break;
+        case 1: m.request.context = (int)m.other_context; break;
+        case 2: m.request.context = 17; break; /* file token is not HW context */
+        case 3: m.request.context = -1; break;
+        case 4: m.request.index = device.buffer_count; break;
+        case 5: m.request.pairs = 0; break;
+        case 6: m.request.pairs = GPUHIST_TRIDENT_MAX_PAIRS + 1; break;
+        case 7: m.pairs = m.request.pairs = 14; break;
+        case 8: device.buffer_bytes = 4096; m.request.pairs = 4096; break;
+        case 9: device.buffers[0].owner = 18; break;
+        case 10: device.buffers[0].pending = 1; break;
+        case 11: m.target.owner = 18; break;
+        case 12: m.target.generation = 8; break;
+        case 13: m.verify_error = -EOPNOTSUPP; break;
+        case 14: m.context_error = 1; break;
+        case 15: device.dma->this_buffer = &device.buffers[1]; break;
+        case 16: device.dma->next_buffer = &device.buffers[1]; break;
+        case 17: device.maps[1].size = 4096; break;
+        case 18: m.target.device = 0x9880; break;
+        case 19: m.target.colour.owner = 18; break;
+        case 20:
+            m.pairs *= 2; m.request.pairs = m.pairs;
+            ((struct gpuhist_trident_pair *)device.buffers[0].staging)[m.pairs-1].reg = 0x23b0;
+            break;
+        case 21: m.verify_error = 1; break;
+        }
+        assert(submit() < 0 && !m.nwrites);
+        /* Restore sizes changed solely for input-bound probes. */
+        device.buffer_bytes = 65536;
+        finish();
+    }
+}
+static void failures(unsigned chip)
+{
+    for (unsigned kind = 0; kind < 12; ++kind) {
+        start(chip);
+        unsigned allocations = m.allocations;
+        switch (kind) {
+        case 0: m.copy_fault = 1; break;
+        case 1: m.copy_fault = 2; break;
+        case 2: m.copy_fault = 3; break;
+        case 3: m.alloc_fault = m.alloc_calls + 1; break;
+        case 4: m.verify_revoke = 1; break;
+        case 5: m.publish_revoke = 1; break;
+        case 6: m.publish_error = 1; break;
+        case 7: m.idle_fault = 1; break;
+        case 8: m.revoke_at_idle = 1; break;
+        case 9: m.copy_revoke = 1; break;
+        case 10: m.copy_revoke = 2; break;
+        case 11: m.copy_revoke = 3; break;
+        }
+        assert(submit() < 0 && !m.nwrites && m.allocations == allocations);
+        assert(!device.buffers[0].pending && !device.dma->this_buffer);
+        finish();
+    }
+    for (unsigned at = 1; at <= (chip == 0x8500 ? 15u : 23u); ++at) {
+        for (unsigned revoked = 0; revoked < 2; ++revoked) {
+            start(chip);
+            if (revoked) m.revoke_at_write = at; else m.write_fault = at;
+            assert(submit() < 0 && m.nwrites == at && device.quarantined);
+            assert(device.buffers[0].pending && device.dma->this_buffer == &device.buffers[0]);
+            unsigned allocations = m.allocations;
+            assert(submit() < 0 && m.allocations == allocations && m.nwrites == at);
+            m.idle_fault = m.idles + 1;
+            assert(dri1_dma_reclaim(&device, 17) == -EBUSY);
+            assert(m.allocations == allocations && device.buffers[0].pending);
+            m.idle_fault = 0; m.revoke_error = -EIO;
+            assert(dri1_dma_reclaim(&device, 17) == -EIO);
+            assert(m.allocations == allocations && device.buffers[0].pending);
+            m.revoke_error = 0;
+            assert(!dri1_dma_reclaim(&device, 17));
+            assert(!device.buffers[0].pending && !device.dma->this_buffer && !device.buffers[0].owner);
+            finish();
+        }
+    }
+    for (unsigned kind = 0; kind < 3; ++kind) {
+        start(chip);
+        m.pairs *= 2; m.request.pairs = m.pairs;
+        if (kind < 2) m.idle_fault = kind + 2;
+        else m.revoke_at_idle = 3;
+        assert(submit() < 0 && device.quarantined);
+        assert(device.buffers[0].pending && device.dma->this_buffer == &device.buffers[0]);
+        assert(m.nwrites == (kind == 0 ? m.pairs / 2 : m.pairs));
+        finish();
+    }
+    for (unsigned kind = 0; kind < 4; ++kind) {
+        start(chip);
+        if (kind == 0) m.clock_at_idle = 1;
+        else if (kind == 1) m.clock_at_write = 1;
+        else if (kind == 2) m.clock_at_idle = 2;
+        else { m.clock = UINT64_MAX; m.clock_at_idle = 1; }
+        assert(submit() == -EBUSY);
+        assert(m.nwrites == (kind == 0 || kind == 3 ? 0 : kind == 1 ? 1 : m.pairs));
+        assert(!!device.buffers[0].pending == !!m.nwrites);
+        finish();
+    }
+}
+int main(void)
+{
+    for (unsigned i = 0; i < 2; ++i) {
+        unsigned chip = i ? 0x9910 : 0x8500;
+        success(chip); refusal(chip); failures(chip);
+    }
+    puts("Trident shared-core submission: actual encoder/context ownership, copied inputs, whole-stream refusal, ordered MMIO/pixels, every write failure/revoke, retained idle/revoke cleanup PASS");
+    return 0;
+}

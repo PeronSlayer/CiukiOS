@@ -23,6 +23,50 @@ DDX = ROOT / 'third_party/historical-dri1-ddx'
 
 
 class HistoricalGPU(unittest.TestCase):
+    def test_trident_shared_submission(self):
+        """Real context ownership and shared DMA core, modeled outer owner.
+
+        Every original client packet is copied/verified before the modeled
+        register writes. No H1, image or physical device is executed.
+        """
+        parent = ROOT / 'build/host'
+        parent.mkdir(parents=True, exist_ok=True)
+        historical = ROOT / 'src/kernel/drivers/video/historical'
+        sources = [ROOT / 'src/kernel/drivers/video/historical/trident_submit.c', historical / 'trident_verify.c',
+                   historical.parent / 'drm/dri1_dma.c', historical.parent / 'drm/dri1_server.c',
+                   historical.parent / 'drm/dri1_irq.c']
+        kernel = runpy.run_path(str(ROOT / 'scripts/build_kernel.py'))
+        with tempfile.TemporaryDirectory(prefix='gpuhist-trident-submit-', dir=parent) as temp:
+            out = Path(temp)
+            flags = ['-std=c17', '-O1', '-g', '-Wall', '-Wextra', '-Werror',
+                     '-fsanitize=address,undefined', '-fno-sanitize-recover=all',
+                     '-fno-omit-frame-pointer', '-I', str(ROOT / 'src/kernel/include')]
+            binary = out / 'submit'
+            subprocess.run(['clang', *flags, *map(str, sources),
+                            str(ROOT / 'sdk/mesa-historical/trident_render.c'),
+                            str(ROOT / 'tests/host/gpuhist_trident_submit_test.c'),
+                            '-lm', '-o', str(binary)], check=True)
+            subprocess.run([str(binary)], check=True, timeout=60)
+            symbols, imports = set(), set()
+            for index, source in enumerate(sources):
+                obj = out / f'target-{index}.o'
+                subprocess.run(['clang', *kernel['CFLAGS'],
+                                '-I', str(historical.parent / 'xddx/include/libc'),
+                                '-I', str(ROOT / 'src/kernel/include'),
+                                '-c', str(source), '-o', str(obj)], check=True)
+                exports = RECIPE['strong_symbols'](obj)
+                self.assertFalse(symbols & exports, ('Trident/core duplicate', symbols & exports))
+                symbols |= exports
+                imports |= {line.split()[-1] for line in subprocess.check_output(
+                    ['nm', '-u', str(obj)], text=True).splitlines() if line.split()}
+                assembly = subprocess.check_output(['objdump', '-d', '--no-show-raw-insn', str(obj)], text=True)
+                self.assertEqual(kernel['audit_disassembly'](assembly, {}), [])
+            self.assertIn('gpuhist_trident_dma_submit', symbols)
+            self.assertLessEqual(imports - symbols, {'memcpy', 'memset', 'memcmp', 'strcmp', 'strlen',
+                                                    '__stack_chk_guard', '__stack_chk_fail'})
+            print('Trident submission: shared DMA/context core, ASan/UBSan, '
+                  'nm closure and canonical i686/no-FPU PASS', flush=True)
+
     def test_native_dri_device_binding(self):
         """Original server -> all actual imports -> shared DMA/SAREA core.
 

@@ -136,6 +136,7 @@ class DisplayDriverTests(unittest.TestCase):
             'drivers/video/i740/owner.c': ('docs/design/i740-ddx-port.md', 'tests/host/test_i740_ddx.py'),
             'drivers/video/historical/s3v_verify.c': ('docs/design/gpu-historical-ports.md', 'tests/host/test_gpuhist.py'),
             'drivers/video/historical/trident_verify.c': ('docs/design/gpu-historical-ports.md', 'tests/host/test_gpuhist.py'),
+            'drivers/video/historical/trident_submit.c': ('docs/design/gpu-historical-ports.md', 'tests/host/test_gpuhist.py'),
             'drivers/video/historical/s3v_dma.c': ('docs/design/gpu-historical-ports.md', 'tests/host/test_gpuhist.py'),
             'drivers/video/historical/dri_frontend.c': ('docs/design/gpu-historical-ports.md', 'tests/host/test_gpuhist.py'),
             'drivers/video/historical/trident_ddx.c': ('docs/design/gpu-historical-ports.md', 'tests/host/test_gpuhist.py'),

@@ -271,7 +271,7 @@ definitions, not the SiS300 grammar.
 | ViRGE | Original Mesa release; historical DRM and complete DDX directory; all 14 client units plus complete matching core link; bounded staging/error rollback; explicit original SAREA field conversion; whole three-unit DRI host provider and shared native GLX/window/protocol services; actual 28-import shared DMA/SAREA adapter and kernel context/file ownership; whole original DRI DDX host/target binding with eight GLX templates, all 17 setup allocation failures, exact retained DMA INIT, staging-only buffer views, PCI-owner error handling and busy/revoke/lower-cleanup retention; mandatory verified-DMA publication, idle-before-alias-revoke reclaim, retained grant rollback and one stable final drain with retryable rejected-INIT cleanup; serialized copied 608-to-616 client-state submission with original client/DDX/kernel host and i386 layout oracles; colour primitive model and copied colour-state stream validator bound to the original DMA host gate; author-only notices accepted by the owner in Round 9 | Production client/server SAREA lifetime and transport admission; target/WGL packaging, production DDX and physical BO/MMIO/registry owner binding, full D5 state/resource verifier and owner/revoke/hang integration; textures/depth/other states; board evidence |
 | Trio3D/2X | Existing 2D path and bounded source search | Exact 3D engine/source coverage; no model triangle or runtime admission |
 | NV03 Riva 128 | Utah release names, upload date, primary architecture/status records; exact Debian 0.0-cvs-20010702-3 inventory/path | Archive/CVS bytes, SHA-256, file licences, matching Mesa core, renderer and entire platform port |
-| Trident | Original Mesa release, historical DRM skeleton and whole DDX/server source; all five client units and matching core link; the same complete DRI host provider, actual 28-import DMA/SAREA device adapter and guarded native teardown as ViRGE; original HIDE_X_CONTEXT swaps and three setup OOM rollbacks; complete original DRI DDX host/target-object binding with immutable version/exact register descriptors, native deferred loader startup, all fifteen setup OOM paths and retained DDX visual/info lifetime; i1/XP application colour triangles/quads; bounded Mesa CPU fallback for primitive/state/texture/depth paths; independent kernel decoder of both copied colour grammars with owned-surface/clip/vertex checks | Hardware texture/depth, other Blade encodings, target/WGL packaging, production DDX and physical BO/MMIO/registry owner binding, full verifier/owner/revoke/hang integration and exact-chip evidence |
+| Trident | Original Mesa release, historical DRM skeleton and whole DDX/server source; all five client units and matching core link; the same complete DRI host provider, actual 28-import DMA/SAREA device adapter and guarded native teardown as ViRGE; original HIDE_X_CONTEXT swaps and three setup OOM rollbacks; complete original DRI DDX host/target-object binding with immutable version/exact register descriptors, native deferred loader startup, all fifteen setup OOM paths and retained DDX visual/info lifetime; i1/XP application colour triangles/quads; bounded Mesa CPU fallback for primitive/state/texture/depth paths; independent kernel decoder of both copied colour grammars with owned-surface/clip/vertex checks; copied submission and ordered colour execution on the existing shared DMA core, real context/file checks, bounded drain/deadline, retained write/revoke/idle failures and host pixel model | Hardware texture/depth, other Blade encodings, target/WGL packaging, production DDX and physical BO/MMIO/registry owner binding, full verifier/owner/revoke/hang integration and exact-chip evidence |
 | i740 | Primary Intel/DRI/XFree86/Utah search; Mesa inventories | No open GL renderer located; no source hash or first 3D triangle can be claimed |
 | SiS 315/330 | Primary DRI/Utah/DDX search and existing SiS DDX bytes | Preliminary DDX infrastructure only; no open `sis315` GL renderer located |
 
@@ -1414,3 +1414,81 @@ the [Debian NV source directory](https://sources.debian.org/src/utah-glx/0.0-cvs
 is inaccessible. No bytes, hashes, per-file licence audit or renderer are
 claimed from metadata. K2's current MODULES table still lists Cirrus alone;
 all historical source inventory entries remain unshipped.
+
+## Round 12 continuation: Trident execution on the existing DMA device
+
+Research clock: `date -Is` returned `2026-11-27T01:23:24+01:00`.
+Rechecked the [Linux DMA guide](https://docs.kernel.org/6.1/core-api/dma-api-howto.html),
+[buffer synchronization contract](https://www.kernel.org/doc/html/v6.1/driver-api/dma-buf.html),
+and [Trident project status](https://dri.freedesktop.org/wiki/Trident/).
+The [VIA VT8601A rev.1.82 manual](https://device.report/m/d3fa37cfc12b4eea6a4ad0b70eec9e76c7680b123496f8cabcf911099bc34730)
+pp.64, 113–115 distinguishes buffered register writes, engine completion and
+PCI write-buffer state. An idle proof must include every relevant engine and
+pending command/write buffer. The manual applies to i1, not XP. Pinned online
+[Blade](https://github.com/hatarch/dri-xc/blob/5311402930543531922c1dc7517f59086236178d/xc/programs/Xserver/hw/xfree86/drivers/trident/blade_accel.c)
+and [XP](https://github.com/hatarch/dri-xc/blob/5311402930543531922c1dc7517f59086236178d/xc/programs/Xserver/hw/xfree86/drivers/trident/xp_accel.c)
+fetches failed; inspected the retained originals' sync paths and the existing
+Mesa-derived XP and documented i1 packet encodings. The Resource Kit's
+`wrkc27_2.htm` Hardware Resources/Display sections describe resource diagnostics,
+not a command protocol.
+
+Decision before code: add a private Trident submission operation on the SAME
+`drm_device_t`/`dri1_dma_platform`, using its mandatory context, copy, verifier,
+publication, bounded write and idle services. The caller supplies a pinned
+kernel target binding separately from the copied, untrusted context/index/count
+record. The independent colour decoder checks the entire prepared kernel
+stream and all register extents before any hardware write. No client pointer,
+SAREA value or copied target grants resource authority. Preserve packet order;
+require the existing owner's bounded full idle proof before each primitive and
+after the final primitive. Check monotonic time against the existing shared
+500 ms transaction budget after each drain and before each write. The provider must support bounded ordered writes
+for the exact chip, including command-buffer flow control; no i1 status mask
+is assumed for XP. A write/idle/generation fault retains the pending buffer
+until the existing reclaim/close drain and alias-revocation path succeeds.
+There is no new platform, DMA allocator, PCI discovery, public ABI or renderer.
+
+`src/kernel/drivers/video/historical/trident_submit.c` closes the private
+execution gap for the already supported colour packet grammars; production
+nomination remains held. Physical BO/MMIO/registry pins,
+the complete D5 verifier, actual native/PE/WGL transport, full SAREA lifetime,
+and real 2D restoration still need the existing display owner. Host execution
+is not a physical-runtime result or permission to package an admitted module.
+
+`HistoricalGPU.test_trident_shared_submission` links the actual encoder,
+independent verifier, new execution operation, and existing DMA/server/IRQ
+core without section removal. It checks real shared-server file/context
+ownership, both packet orders and decoded interior pixels, input/target
+mutation after copying, whole-stream and MMIO-extent refusal, allocation and
+every input-copy failure, verifier/publication failure, deadline/clock rollback,
+every write failure/revocation, and pending-buffer retention across failed idle
+and alias revocation. All five kernel units receive canonical i686 compilation,
+cross-object nm duplicate/import closure and no-FPU audits. No target process
+or physical GPU runs in this gate.
+
+Source-recovery continuation: followed Debian's actual package breadcrumbs,
+which remove the CVS `glx/` prefix. The readable
+[package root](https://sources.debian.org/src/utah-glx/0.0-cvs-20010702-3),
+[servGL](https://sources.debian.org/src/utah-glx/0.0-cvs-20010702-3/servGL) and
+[hwglx listing](https://sources.debian.org/src/utah-glx/0.0-cvs-20010702-3/servGL/hwglx)
+confirm an `nv` directory alongside i810, mach64, mga, s3savage, s3virge and
+sis6326. The actual
+[NV directory](https://sources.debian.org/src/utah-glx/0.0-cvs-20010702-3/servGL/hwglx/nv)
+and package LICENSE/core requests still failed through the browser; both
+original-archive shell GETs failed DNS. The earlier `glx/servGL/hwgl/nv/`
+URL is not this Debian package's path. This corrects the retrieval lead,
+not the unavailable payload/hash/notice status. Utah's own
+[architecture record](https://utah-glx.sourceforge.net/docs/overview.txt)
+requires the matching Mesa 3.2 core; its archive GET also failed in the browser.
+No complete archive or per-file payload was recovered or reconstructed.
+
+The [Intel DRI status](https://dri.freedesktop.org/wiki/Intel/) and
+[original i740 release announcement](https://www.redhat.com/en/about/press-releases/press-i740)
+do not establish a released i740 renderer. The exact Intel 290617-003
+[attachment](https://bugs.freedesktop.org/attachment.cgi?id=143001) remains
+HTTP 403. The retained i740 DDX register header supplies no triangle encoding.
+The [SiS DRI status](https://dri.freedesktop.org/wiki/SiS/) and
+[DDX author's manual](https://www.x.org/archive/X11R7.0/doc/PDF/SiS.pdf)
+still separate 300-series DRI from 315/330 RENDER acceleration. Rechecked
+retained `sis310_accel.h`: queue/engine-idle flags and an explicitly uncertain
+`A3D_FUNCTION` constant do not define triangle vertices/state. No i810 or
+SiS300 instruction format is substituted for these engines.

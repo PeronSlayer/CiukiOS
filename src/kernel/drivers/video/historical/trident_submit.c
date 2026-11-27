@@ -1,0 +1,83 @@
+/* SPDX-License-Identifier: MIT
+ * Execute the existing CiukiOS colour additions, never the original empty
+ * DRM skeleton. See gpu-historical-ports.md, Round 12 execution contract. */
+#include "trident_submit.h"
+#include <ciuki/abi.h>
+
+static int ready(drm_device_t *d)
+{
+    int e = dri1_dma_live(d);
+    if (e) return e;
+    uint64_t now = d->platform->now_us(d->platform->ctx);
+    if (now < d->start_us || now - d->start_us >= DRI1_DMA_WAIT_US)
+        return dri1_dma_fault(d, -EBUSY);
+    return 0;
+}
+
+static int drain(drm_device_t *d)
+{
+    int e = d->platform->idle(d->platform->ctx);
+    if (e) {
+        d->quarantined = true;
+        return dri1_dma_fault(d, e);
+    }
+    return ready(d);
+}
+
+int gpuhist_trident_dma_submit(drm_device_t *d, unsigned owner,
+                              const struct gpuhist_trident_binding *binding,
+                              const struct gpuhist_trident_submission *client)
+{
+    if (!d || !d->platform || !binding || !client || !d->platform->context ||
+        d->dev_private) return -EINVAL;
+    int e = dri1_dma_begin(d, owner);
+    if (e) return e;
+    if (d->dma->this_buffer || d->dma->next_buffer || d->task.routine)
+        return -EBUSY;
+    /* Kernel pins are not borrowed across a sleeping callback as mutable
+     * verification state. This copy authenticates nothing by itself. */
+    const struct gpuhist_trident_binding target = *binding;
+    if (target.owner != owner || target.generation != d->generation)
+        return -EACCES;
+    struct gpuhist_trident_submission r;
+    e = d->platform->copy_from(d->platform->ctx, &r, client, sizeof(r));
+    if (e) return e < 0 ? e : -EFAULT;
+    if (r.context < 0 || r.index >= d->buffer_count || !r.pairs ||
+        r.pairs > GPUHIST_TRIDENT_MAX_PAIRS ||
+        r.pairs > d->buffer_bytes / sizeof(struct gpuhist_trident_pair))
+        return -EINVAL;
+    e = d->platform->context(d->platform->ctx, owner, r.context);
+    if (e) return e < 0 ? e : -EACCES;
+    const unsigned bytes = r.pairs * sizeof(struct gpuhist_trident_pair);
+    e = dri1_dma_prepare(d, r.index, bytes);
+    if (e) return e < 0 ? e : -EIO;
+    drm_buf_t *b = &d->buffers[r.index];
+    const struct gpuhist_trident_pair *copy = b->address;
+    e = gpuhist_trident_verify(&target, copy, r.pairs);
+    if (e) return e;
+    /* Check the WHOLE stream against the actual retained MMIO mapping,
+     * including a hostile suffix, before entering the first write. */
+    for (unsigned i = 0; i < r.pairs; ++i)
+        if (copy[i].reg > d->maps[1].size - 4) return -EINVAL;
+    unsigned stride = target.device == 0x8500 ? 15u : 23u;
+    for (unsigned at = 0; at < r.pairs; at += stride) {
+        e = drain(d);
+        if (e) return e;
+        if (!at) {
+            b->used = (int)bytes;
+            b->pending = 1;
+            d->dma->this_buffer = b;
+        }
+        for (unsigned i = 0; i < stride; ++i) {
+            const struct gpuhist_trident_pair *p = &copy[at + i];
+            e = ready(d);
+            if (e) return e;
+            dri1_dma_write(d, (uintptr_t)d->maps[1].handle + p->reg, p->value);
+            if (d->error) return d->error;
+        }
+    }
+    e = drain(d);
+    if (e) return e;
+    dri1_dma_complete(d);
+    return 0;
+}
