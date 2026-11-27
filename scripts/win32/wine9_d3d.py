@@ -121,11 +121,10 @@ def build(archive=ARCHIVE, output=OUTPUT, prepared=False):
 # only in processes whose shim set has ddraw-wined3d@1
 # (sdk/win32/ldr/loader.c w32_ldr_store_name); with an importer list only
 # those modules' static ddraw.dll imports bind to wineddraw.dll. Without the
-# shim every module keeps the authored DirectDraw, which hands a pristine
-# object to Wine's DirectDraw at the program's QueryInterface(IID_IDirect3D*)
-# (fx-wormsdd, sdk/win32/ddraw/direct3d.c); Wine's DirectDraw hands the
-# process back when the GL provider refuses WineD3D (platform patch,
-# dlls/ddraw/main.c). fx-d3dsav round 14: the record's selection text says so.
+# shim every module keeps the authored public DirectDraw/Direct3D objects.
+# Their operations use per-root private Wine resources (fx-d3dquery), while
+# the authored root retains display ownership. Explicit shim-selected Wine
+# factories keep their existing fallback when the GL provider refuses WineD3D.
 RECORD = ROOT / 'config/wine9-d3d.json'
 STAGED_NAMES = {'wined3d.dll': 'wined3d.dll', 'd3d8.dll': 'd3d8.dll',
                 'd3d9.dll': 'd3d9.dll', 'ddraw.dll': 'wineddraw.dll'}
@@ -165,13 +164,14 @@ def record(output=OUTPUT):
             'dlls': {name: {'sha256': r['sha256'], 'base': r['base'], 'size_of_image': r['size_of_image'],
                             'staged_name': STAGED_NAMES[name], 'license': r['license']}
                      for name, r in sorted(built['dlls'].items())},
-            'selection': 'Direct3D processes: the authored ddraw.dll hands a pristine DirectDraw object to '
-                         'wineddraw.dll (Wine\'s DirectDraw) at the program\'s first QueryInterface(IID_IDirect3D, '
-                         'IID_IDirect3D2, IID_IDirect3D3 or IID_IDirect3D7), and later DirectDraw objects of that '
-                         'process are Wine\'s (fx-wormsdd); d3d8.dll and d3d9.dll are Wine\'s; ddraw-wined3d@1 '
-                         '(SHIMS.INI or the AppCompat override) binds the named importers to wineddraw.dll; default: '
-                         'the authored ddraw.dll. When the GL provider refuses WineD3D: the authored ddraw.dll with its '
-                         'Direct3D object without a HAL, and Direct3D 8/9 objects over the NO3D adapter (device '
+            'selection': 'The authored ddraw.dll keeps public DirectDraw/Direct3D identities, '
+                         'surfaces, palettes, clippers and display ownership. Supported root QI is static; '
+                         'operations lazily use per-root private Wine views through ciuki_ddraw_provider '
+                         '(fx-d3dquery). Later primary-display factories remain authored. '
+                         'd3d8.dll and d3d9.dll are Wine\'s; ddraw-wined3d@1 (SHIMS.INI or the AppCompat '
+                         'override) keeps its explicit Wine entry policy. Without a GL adapter, Direct3D '
+                         'root interfaces remain available, with no HAL devices; Direct3D 8/9 use the '
+                         'NO3D adapter (device '
                          'creation D3DERR_NOTAVAILABLE). With a 3dfx Voodoo Graphics or Voodoo2 add-in board '
                          '(opengl32 gl_board_query, fx-voodoo12): a second adapter whose GL is the board\'s module, '
                          'DirectDraw\'s non-display device, also beside a primary adapter without 3D',

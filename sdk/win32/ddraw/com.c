@@ -20,7 +20,7 @@ struct factory_vtable {
 };
 struct factory {
   const struct factory_vtable *vt;
-  DWORD refs, clipper;
+  DWORD refs, clipper, modern;
 };
 static DWORD API factory_add(void *iface) {
   struct factory *f = iface;
@@ -57,7 +57,7 @@ static DDRESULT API factory_create(void *iface, void *outer,
   if (!iid)
     return (DDRESULT)0x80004003u;
   if (!f->clipper)
-    return dd_com_create(iid, out);
+    return dd_com_create(iid, out, f->modern);
   DD *clipper = 0;
   DDRESULT r = DirectDrawCreateClipper(0, &clipper, 0);
   if (r)
@@ -89,15 +89,11 @@ DDRESULT API DllGetClassObject(const DDGUID *clsid, const DDGUID *iid, void **ou
   for (i = 0; i < 3 && !dd_equal(clsid, &classes[i]); i++) {}
   if (i == 3)
     return (DDRESULT)0x80040111u;
-  DDRESULT(API *wine)(const DDGUID *, const DDGUID *, void **) =
-      dd_direct3d_forward("DllGetClassObject");
-  if (wine)
-    return wine(clsid, iid, out);
   GUARD;
   struct factory *f = dd_alloc(sizeof(*f));
   if (!f)
     return DDERR_OUTOFMEMORY;
-  *f = (struct factory){&factory_vt, 1, i == 2};
+  *f = (struct factory){&factory_vt, 1, i == 2, i == 1};
   *out = f;
   return DD_OK;
 }
