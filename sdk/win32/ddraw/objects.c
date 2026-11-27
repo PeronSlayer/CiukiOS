@@ -226,12 +226,14 @@ DWORD API dd_release(DD *c) {
    * freed authored device. Public AddRef/Release counts exclude these pins. */
   if (o->kind == 1 && ((struct dd_device *)o)->legacy_surface_pins)
     return 0;
+  dd_provider_forget(o);
   dd_unlink(o);
   /* fx-wormsdd: a DD_KIND_FORWARD device reaches here only from process
    * exit (its own Release is direct3d.c's): Wine's DirectDraw tears its
    * objects down itself, so its interfaces are not called during detach. */
   if (o->kind == 1) {
     struct dd_device *d = (void *)o;
+    dd_provider_close(d);
     if ((d->mode_set || (d->coop & DDSCL_EXCLUSIVE)) && dd_backend->release)
       dd_backend->release(d->hwnd);
     struct dd_device **p = &dd_devices;
@@ -405,6 +407,14 @@ void API w32_ddraw_process_exit(void) {
       break;
     dd_present_settle(d); /* the list may change meanwhile: scan again */
   }
+  while (!w32_exit_takeover()) {
+    struct dd_device *d = dd_devices;
+    while (d && !d->provider_busy)
+      d = d->next;
+    if (!d)
+      break;
+    dd_provider_settle(d);
+  }
   /* fx-wormsrun: orphaned implicit surfaces (their complex root is gone,
    * surface.c orphan_implicit) are on no device list but still hold their
    * device; they go first, while that device is alive. */
@@ -497,6 +507,9 @@ static DDRESULT API palette_set(DD *c, DWORD flags, DWORD first, DWORD count,
   if (flags || !in || first > 256 || count > 256 - first)
     return DDERR_INVALIDPARAMS;
   struct dd_palette *p = c->owner;
+  if (p->base.provider_busy)
+    return DDERR_SURFACEBUSY;
+  dd_provider_forget(&p->base);
   w32_copy(p->colors + first, in, count * 4);
   dd_palette_update(p, first, count);
   return 0;
@@ -635,6 +648,8 @@ static DDRESULT API clip_changed(DD *c, BOOL *out) {
 static DDRESULT API clip_set(DD *c, RGNDATA *in, DWORD flags) {
   GUARD;
   struct dd_clipper *p = c->owner;
+  if (p->base.provider_busy)
+    return DDERR_SURFACEBUSY;
   if (flags)
     return DDERR_INVALIDPARAMS;
   if (p->hwnd)
@@ -657,6 +672,7 @@ static DDRESULT API clip_set(DD *c, RGNDATA *in, DWORD flags) {
         return DDERR_INVALIDRECT;
       }
   }
+  dd_provider_forget(&p->base);
   dd_free(p->rects);
   p->rects = replacement;
   p->count = n;
@@ -668,6 +684,8 @@ static DDRESULT API clip_set_hwnd(DD *c, DWORD flags, uintptr_t hwnd) {
   if (flags)
     return DDERR_INVALIDPARAMS;
   struct dd_clipper *p = c->owner;
+  if (p->base.provider_busy)
+    return DDERR_SURFACEBUSY;
   if (hwnd) {
     DWORD count = 0;
     DDRESULT r =
@@ -675,6 +693,7 @@ static DDRESULT API clip_set_hwnd(DD *c, DWORD flags, uintptr_t hwnd) {
     if (r)
       return r;
   }
+  dd_provider_forget(&p->base);
   p->hwnd = hwnd;
   p->changed = 1;
   return 0;

@@ -1124,3 +1124,25 @@ Patch `20f38829f4c81b7384bdf672fcb59db443aaebc622745f4d33311bfea4f38eb1` ->
 `wined3d.dll`, `d3d8.dll`, `d3d9.dll` and the bases unchanged; recipe
 `2eb267c1f036bfbaceada33c81007b51b3e8e570593d62c7ce944d889dffebb5` ->
 `e597d30153e6b246b098bb79b760951db6f9cae5dd721a3cac1fb21984110f7b`.
+
+## fx-d3dquery Round 2 continuation (2026-11-27): private resource protocol
+
+`ciuki-platform.patch` adds the versioned `ciuki_ddraw_provider` export and
+its private operations table to `ddraw.c`, `ddraw_private.h` and `ddraw.spec`.
+The table matches `sdk/win32/ddraw/provider.h` byte for byte apart from the
+calling-convention macro. It opens private roots directly, creates private
+surface/palette/clipper views, borrows display snapshots without setting a
+mode/level, and uses Wine's surface Lock/Unlock path for row transfers.
+Private surfaces retain their private parent exactly as DD7 CreateSurface
+would. Borrowed roots are absent from the public global enumeration list;
+the authored owner closes them. Their teardown skips application mode/level
+restoration, and borrowed swapchains suppress mode switching and window changes.
+
+The clipper SetClipList call supplies the actual RGNDATA byte size to
+ExtCreateRegion instead of relying on Wine GDI accepting zero. CiukiOS's
+GDI length validation remains intact. Primary specifications, decisions,
+limitations and test evidence are in section 19 of
+`docs/design/direct3d-savage-qualification.md` and the worktree continuation
+report. These changes prepare the resource boundary; public D3D wrappers,
+state-block identity retention and removal of the old handover are outstanding.
+All pristine upstream files and their manifest hashes remain unchanged.

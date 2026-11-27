@@ -105,7 +105,7 @@ def build_runner(sanitize=False, mga=False, driver=None, color=None):
     subprocess.run(['clang',*flags,'-I'+str(SOURCE/'dlls/wined3d'),'-c',str(HERE/'backport_wined3d.c'),'-o',str(obj)],check=True)
     objects.append(obj)
     # fx-d3dhl: the Half-Life-class DirectX 6 sequence (IDirectDraw4/IDirect3D3).
-    for name in ('scene6','scene5'): # 5: its software renderer on the same DirectDraw
+    for name in ('scene6','scene5','provider'): # 5: its software renderer on the same DirectDraw
         obj=out/(name+'.o')
         subprocess.run(['clang',*flags,'-c',str(HERE/(name+'.c')),'-o',str(obj)],check=True)
         objects.append(obj)

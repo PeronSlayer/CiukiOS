@@ -8,7 +8,7 @@ import subprocess
 from scripts.win32 import stubs, gdi32
 from scripts import build_kernel
 ROOT=Path(__file__).resolve().parents[2]
-SOURCES=('objects.c','com.c','device.c','surface.c','blit.c','native.c','hal98.c','direct3d.c','glcaps.c')
+SOURCES=('objects.c','com.c','device.c','surface.c','blit.c','native.c','hal98.c','direct3d.c','glcaps.c','provider.c')
 PUBLIC={'DllGetClassObject','DllCanUnloadNow','DirectDrawCreate','DirectDrawCreateEx','DirectDrawCreateClipper','DirectDrawEnumerateA',
         'DirectDrawEnumerateW','DirectDrawEnumerateExA','DirectDrawEnumerateExW'}
 

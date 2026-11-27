@@ -120,7 +120,10 @@ void dd_sync(struct dd_device *d) {
       d->gamma_pending = dd_backend->gamma(&d->lease, &s->gamma) != 0;
   }
 }
-#define DEVICE_READY(c) do { if (((struct dd_device *)(c)->owner)->com_pending) return DDERR(228); } while (0)
+#define DEVICE_READY(c) do { \
+  if (((struct dd_device *)(c)->owner)->com_pending) return DDERR(228); \
+  if (((struct dd_device *)(c)->owner)->provider_busy) return DDERR_SURFACEBUSY; \
+} while (0)
 static DDRESULT API compact(DD *c) {
   GUARD;
   DEVICE_READY(c);

@@ -202,8 +202,9 @@ BOOL WINAPI EnumDisplaySettingsExW(const WCHAR *name, DWORD index, DEVMODEW *m, 
     memset(m,0,sizeof(*m)); m->dmSize=sizeof(*m); m->dmPelsWidth=d3d_mode_w; m->dmPelsHeight=d3d_mode_h;
     m->dmBitsPerPel=d3d_native_color_bits(); m->dmDisplayFrequency=60; m->dmFields=DM_PELSWIDTH|DM_PELSHEIGHT|DM_BITSPERPEL|DM_DISPLAYFREQUENCY;
     return TRUE; }
+unsigned d3d_display_changes;
 LONG WINAPI ChangeDisplaySettingsExW(const WCHAR *n, DEVMODEW *m, HWND w, DWORD f, void *p)
-{ (void)n; (void)m; (void)w; (void)f; (void)p; return DISP_CHANGE_SUCCESSFUL; }
+{ (void)n; (void)m; (void)w; (void)f; (void)p; d3d_display_changes++; return DISP_CHANGE_SUCCESSFUL; }
 HMONITOR WINAPI MonitorFromPoint(POINT p, DWORD flags) { (void)p; (void)flags; return (HMONITOR)1; }
 HMONITOR WINAPI MonitorFromWindow(HWND w, DWORD flags) { (void)w; (void)flags; return (HMONITOR)1; }
 BOOL WINAPI GetMonitorInfoW(HMONITOR h, MONITORINFO *m)
@@ -385,6 +386,8 @@ static void gl_refused_check(void) {
 }
 /* fx-d3dsav round 14 (scene.c, D3D7): a DirectDraw-first program's caps. */
 extern void ddraw_first(void);
+extern void provider_resources(void);
+int d3d_provider_resources;
 int d3d_ddraw_first;
 /* fx-d3dsav round 14: the upstream backport regressions (backport.c). */
 extern void backport7(void),backport8(void),backport9(void);
@@ -426,6 +429,7 @@ int main(int argc,char **argv) {
         else if(!strcmp(argv[i],"--windowed"))d3d_windowed=1;
         else if(!strcmp(argv[i],"--no-window-present"))d3d_no_window_present=1;
         else if(!strcmp(argv[i],"--ddraw-first"))d3d_ddraw_first=1; /* fx-d3dsav round 14 */
+        else if(!strcmp(argv[i],"--provider-resources"))d3d_provider_resources=1;
         else if(!strcmp(argv[i],"--backport"))d3d_backport_mode=1; /* fx-d3dsav round 14 */
         else if(!strncmp(argv[i],"--texture=",10))d3d_texture_format=strtoul(argv[i]+10,NULL,0);
         else if(!strncmp(argv[i],"--depth=",8))d3d_depth_format=strtoul(argv[i]+8,NULL,0);
@@ -447,7 +451,8 @@ int main(int argc,char **argv) {
     d3d_native_surface_open(1);
     /* Only the Savage boundary models other modes (its kernel layout rule). */
     assert((d3d_mode_w==320 && d3d_mode_h==240) || d3d_native_driver()==1);
-    if(gl_refused)gl_refused_check();
+    if(d3d_provider_resources)provider_resources();
+    else if(gl_refused)gl_refused_check();
     else if(d3d_ddraw_first) { assert(version==7);ddraw_first(); }
     else if(d3d_backport_mode) { if(version==7)backport7();else if(version==8)backport8();else {assert(version==9);backport9();} }
     else if(version==5)scene5();else if(version==6)scene6();else if(version==7)scene7();else if(version==8)scene8();else {assert(version==9);scene9();}

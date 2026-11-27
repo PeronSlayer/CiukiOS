@@ -243,6 +243,7 @@ static void unlink_surface(struct dd_surface *s) {
  * Release so a stale pointer never reaches freed memory. A surface still
  * locked or holding a DC keeps its storage until then. */
 static void orphan_implicit(struct dd_surface *b) {
+  dd_provider_forget(&b->base);
   unlink_surface(b);
   b->orphan = 1;
   b->lost = 1;
@@ -337,14 +338,14 @@ DDRESULT dd_surface_ready(struct dd_surface *s, DWORD flags, DWORD wait_flag) {
   dd_sync(s->device);
   if (s->lost)
     return DDERR_SURFACELOST;
-  if (s->locked || s->dc)
+  if (s->locked || s->dc || s->base.provider_busy || s->device->provider_busy)
     return DDERR_SURFACEBUSY;
   if (s->busy) {
     if (!(flags & wait_flag))
       return DDERR_WASSTILLDRAWING;
     return DDERR_SURFACEBUSY;
   }
-  return 0;
+  return dd_provider_read(s);
 }
 /* fx-scperf round 2: one exclusive frame of D, its FRAME call from START to
  * DONE (CLOCK_MONOTONIC ns), R its result; BY_TICK: the pacing worker sent
@@ -429,6 +430,7 @@ DWORD dd_cadence_line(struct dd_device *d, uint64_t now, char *line, DWORD size)
  * front-buffer update of Unlock and hands the Blt rectangles to
  * ddraw_surface_update_frontbuffer (dlls/ddraw/surface.c). */
 void dd_damage(struct dd_surface *s, const RECT *area) {
+  dd_provider_modified(s);
   struct dd_device *d = s->device;
   if (!d || d->primary != s)
     return;
@@ -632,6 +634,11 @@ DDRESULT dd_present(struct dd_surface *s, BOOL wait, DWORD interval) {
   if (s->locked || s->dc) {
     d->dirty = 1;
     return 0;
+  }
+  DDRESULT synchronized = dd_provider_read(s);
+  if (synchronized < 0) {
+    d->dirty = 1;
+    return synchronized;
   }
   /* fx-scperf: a frame of this device is in the kernel (another thread's
    * present, the lock released): this change goes with the next slot. */
@@ -876,7 +883,7 @@ static DDRESULT API restore(DD *c) {
     return 0;
   if (s->implicit)
     return DDERR_IMPLICITLYCREATED;
-  if (s->locked || s->dc || s->busy)
+  if (s->locked || s->dc || s->busy || s->base.provider_busy || d->provider_busy)
     return DDERR_SURFACEBUSY;
   if (d->mode_set && d->lease.active &&
       (d->lease.width != d->mode.width || d->lease.height != d->mode.height ||
@@ -915,6 +922,7 @@ static DDRESULT API restore(DD *c) {
       b->uniqueness++;
       if (b->allocation)
         w32_fill(b->allocation, 0, b->allocation_bytes);
+      dd_provider_modified(b);
     }
   return 0;
 }
@@ -1020,6 +1028,8 @@ static DDRESULT API release_dc(DD *c, HDC dc) {
 }
 static DDRESULT API set_palette(DD *c, DD *palette) {
   GUARD;
+  if (((struct dd_surface *)c->owner)->base.provider_busy)
+    return DDERR_SURFACEBUSY;
   struct dd_surface *s = c->owner;
   if (s->dib.bpp != 8)
     return DDERR(320);
@@ -1050,6 +1060,8 @@ static DDRESULT API get_palette(DD *c, DD **out) {
 }
 static DDRESULT API set_clipper(DD *c, DD *clipper) {
   GUARD;
+  if (((struct dd_surface *)c->owner)->base.provider_busy)
+    return DDERR_SURFACEBUSY;
   if (clipper && !dd_interface_is(clipper, 4))
     return DDERR_INVALIDPARAMS;
   struct dd_surface *s = c->owner;
@@ -1106,6 +1118,8 @@ static DDRESULT API get_key(DD *c, DWORD flags, DDKEY *out) {
 }
 static DDRESULT API add_attached(DD *c, DD *other) {
   GUARD;
+  if (((struct dd_surface *)c->owner)->base.provider_busy)
+    return DDERR_SURFACEBUSY;
   if (!dd_interface_is(other, 2))
     return DDERR_INVALIDPARAMS;
   struct dd_surface *s = c->owner, *b = other->owner;
@@ -1125,6 +1139,8 @@ static DDRESULT API add_attached(DD *c, DD *other) {
 }
 static DDRESULT API delete_attached(DD *c, DWORD flags, DD *other) {
   GUARD;
+  if (((struct dd_surface *)c->owner)->base.provider_busy)
+    return DDERR_SURFACEBUSY;
   if (flags || !other)
     return DDERR_INVALIDPARAMS;
   struct dd_surface *s = c->owner;
@@ -1277,6 +1293,7 @@ static DDRESULT API flip(DD *c, DD *target, DWORD flags) {
     t->dib.bits = bits;
     s->uniqueness++;
     t->uniqueness++;
+    dd_provider_modified(t);
   } else {
     void *allocation = s->allocation;
     DWORD bytes = s->allocation_bytes;
@@ -1288,12 +1305,14 @@ static DDRESULT API flip(DD *c, DD *target, DWORD flags) {
       previous->allocation_bytes = b->allocation_bytes;
       previous->dib.bits = b->dib.bits;
       previous->uniqueness++;
+      dd_provider_modified(previous);
       previous = b;
     }
     previous->allocation = allocation;
     previous->allocation_bytes = bytes;
     previous->dib.bits = bits;
     previous->uniqueness++;
+    dd_provider_modified(previous);
   }
   dd_damage(s, 0); /* fx-scperf: a flip shows another whole buffer */
   return dd_present(s, wait, interval);

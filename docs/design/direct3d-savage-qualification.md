@@ -2509,8 +2509,9 @@ edges before forcing roots to their final counts. Dedicated host engine
 cases exercise these changes, including allocation rollback and release
 orders.
 
-The shared private resource bridge, borrowed-display integration and
-state-block/public-identity retention specified above remain unimplemented.
+The continuation in section 19.7 adds the private resource protocol, staged
+view registry and borrowed-root teardown. The public D3D interface/device
+bridge and state-block/public-identity retention remain unimplemented.
 The old global handover exclusion, raw Wine factory switch and QI-triggered
 display handover remain in the runtime. Its cases 5/5b still test the old
 refusal. The existing no-HAL switch also still changes successful QI
@@ -2519,3 +2520,62 @@ interface support. Later raw Wine factory objects retain Wine's broader
 generation policy. Consequently MM-10 remains open and the complete matrix
 in section 19.5 has not passed. See the Round 2 report for exact host
 evidence and outstanding work.
+
+
+### 19.7 Round 2 continuation: private resource protocol (2026-11-27)
+
+The internal boundary is `sdk/win32/ddraw/provider.h`, version 1, with an
+exact-size handshake. It uses fixed-width scalar fields and opaque private
+COM pointers; it is neither a public SDK extension nor a kernel ABI. Its
+operations open a private root, borrow a display snapshot, create surface,
+palette and clipper views, transfer rows, attach depth views, bind metadata,
+query private aliases and release private references. A missing export or
+mismatched table is an operation failure; it cannot change public QI support.
+Every output is staged and cleared on failure. Public interfaces never cross
+this table. Private views are keyed by public identity and provider root.
+
+The Wine implementation initializes its own root directly, bypassing the
+public factories and their authored fallback. Borrowed roots skip ordinary
+cooperative-level/display restoration at destruction. Borrowed display updates
+store state without SetCooperativeLevel or SetDisplayMode. Resource views use
+ordinary Wine surfaces and its Lock/Unlock transfer path, preserving its
+completion, format and pitch rules. A public primary is represented by an
+explicit private renderable surface, not another application primary.
+The display owner and presenter remain authored. This follows the SDK's
+existing-target CreateDevice model and COM's static interface set; it does
+not claim an internal Windows implementation.
+
+The authored resource registry holds private references and weak public
+identities. Staging pins public storage, marks participating resources busy,
+and releases the authored mutex for all provider calls. It publishes only
+complete views. Failed creation, upload, metadata binding or depth attachment
+releases staged references, leaving CPU contents and public attachments intact.
+A palette/clipper view belongs to its consuming root, independently of its
+creation-time parent. Resource destruction removes all its cached views before
+public storage can be reused. A provider root closes after its final view.
+
+This continuation must separately verify the protocol against a strict fake
+provider and the actual patched Wine sources. These checks alone do not
+establish the D3D child-wrapper, state-block, content-generation or presentation
+parts of section 19. Runtime integration and remaining gates are recorded in
+the continuation report; no acceptance claim follows from this protocol alone.
+
+The native fixture initially failed before reaching the provider: its capability
+context required `glDrawElementsBaseVertex` even when Savage did not advertise
+`GL_ARB_draw_elements_base_vertex`. The [ARB specification](https://registry.khronos.org/OpenGL/extensions/ARB/ARB_draw_elements_base_vertex.txt)
+defines that entry under its extension. The repository's
+`context.c:wglGetProcAddress` now filters Mesa procedure lookup by advertised
+support. The fixture must check both outcomes and exercise a resolved OpenGL
+1.2 `glDrawRangeElements` drawing entry for its capability-context refusal
+assertion; the [EXT predecessor specification](https://registry.khronos.org/OpenGL/extensions/EXT/EXT_draw_range_elements.txt)
+defines its indexed-draw arguments. This repairs the fixture's capability
+assumption without changing runtime GL exports or rendering policy.
+
+The actual clipper view also exposed Wine 9's `ExtCreateRegion(NULL, 0,
+region)` assumption. CiukiOS's existing GDI implementation validates the
+buffer length. Microsoft documents [ExtCreateRegion's byte-count argument](https://learn.microsoft.com/en-us/windows/win32/api/wingdi/nf-wingdi-extcreateregion)
+as the size of the region data. The platform patch supplies the actual header
+and rectangle bytes at that Wine call site; no GDI validation is relaxed.
+An unconfigured public clipper (no HWND and no region buffer) imports as an
+unconfigured private clipper, preserving the distinction from an explicit
+empty clip list.

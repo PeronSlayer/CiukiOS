@@ -19,7 +19,7 @@
     "ddraw.dll": {
       "base": 1965621248,
       "license": "LGPL-2.1-or-later",
-      "sha256": "8ea0371b7f85e1c40483089b35a25ca1b234c9775a687d301784df6d2c4b0c41",
+      "sha256": "46cfbb527ba4db064815af9c53b5e2383567689fa89b6e3663d8e8cf3b5cf718",
       "size_of_image": 356352,
       "staged_name": "wineddraw.dll"
     },
@@ -33,8 +33,8 @@
   },
   "image_staged": true,
   "ldflags": "--no-default-config -Wl,-timestamp:0",
-  "platform_patch_sha256": "f12f8fc9f4833286caa42f4ab929bd4dd53575b07b855b55eb955ca83a2a175b",
-  "recipe_sha256": "e597d30153e6b246b098bb79b760951db6f9cae5dd721a3cac1fb21984110f7b",
+  "platform_patch_sha256": "4f760ca88ebea6320ab7af006e97a6a6b55639c2218030a5df7fcb61a4b888ce",
+  "recipe_sha256": "7281538b532e447a876a87fe15277f5529b2495bbed21c113cc66636a4cabac4",
   "runtime_qualified": false,
   "schema": 1,
   "selection": "Direct3D processes: the authored ddraw.dll hands a pristine DirectDraw object to wineddraw.dll (Wine's DirectDraw) at the program's first QueryInterface(IID_IDirect3D, IID_IDirect3D2, IID_IDirect3D3 or IID_IDirect3D7), and later DirectDraw objects of that process are Wine's (fx-wormsdd); d3d8.dll and d3d9.dll are Wine's; ddraw-wined3d@1 (SHIMS.INI or the AppCompat override) binds the named importers to wineddraw.dll; default: the authored ddraw.dll. When the GL provider refuses WineD3D: the authored ddraw.dll with its Direct3D object without a HAL, and Direct3D 8/9 objects over the NO3D adapter (device creation D3DERR_NOTAVAILABLE). With a 3dfx Voodoo Graphics or Voodoo2 add-in board (opengl32 gl_board_query, fx-voodoo12): a second adapter whose GL is the board's module, DirectDraw's non-display device, also beside a primary adapter without 3D",

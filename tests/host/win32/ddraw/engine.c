@@ -7,6 +7,7 @@
 #include <w32/pixelformat.h>
 #include <assert.h>
 #include <pthread.h>
+#include <sched.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -3476,6 +3477,254 @@ static void palette_parents(void) {
   puts("PASS fx-d3dquery palette parents: DD1/2 versus DD4/7, allocation failure, last child, cross-root attachment, independent clippers");
 }
 
+/* fx-d3dquery: strict private provider, independent storage and failure points. */
+struct provider_fake {
+  unsigned magic, kind;
+  uint8_t pixels[13 * 9 * 4];
+  struct provider_fake *root;
+};
+static unsigned pv_live, pv_roots, pv_views, pv_uploads, pv_downloads, pv_fail, pv_get_version;
+static DD *pv_surface;
+static struct dd_provider_ops pv_ops;
+static pthread_mutex_t pv_gate_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t pv_gate_changed = PTHREAD_COND_INITIALIZER;
+static int pv_gate, pv_entered;
+static void *pv_lock_thread(void *unused) {
+  (void)unused;
+  GUARD;
+  return 0;
+}
+static struct provider_fake *pv_checked(void *v, unsigned kind) {
+  struct provider_fake *p = v;
+  assert(p && p->magic == 0xc10c1u && p->kind == kind);
+  return p;
+}
+static DDRESULT API pv_open(uintptr_t driver, uint32_t modern, void **out) {
+  assert(driver == 0 && modern <= 1);
+  *out = 0;
+  if (pv_fail == 1) return DDERR_OUTOFMEMORY;
+  struct provider_fake *p = calloc(1, sizeof(*p)); assert(p);
+  p->magic = 0xc10c1u; p->kind = 1; pv_live++; pv_roots++;
+  *out = p;
+  return 0;
+}
+static void API pv_release(void *v) {
+  struct provider_fake *p = v; assert(p && p->magic == 0xc10c1u);
+  p->magic = 0; pv_live--; if (p->kind == 1) pv_roots--; else pv_views--;
+  free(p);
+}
+static DDRESULT API pv_display(void *v, const struct dd_provider_display *d) {
+  pv_checked(v, 1); assert(d->width && d->height && d->bits);
+  return pv_fail == 2 ? DDERR_OUTOFMEMORY : 0;
+}
+static DDRESULT pv_new(void *root, unsigned kind, void **out) {
+  pv_checked(root, 1); *out = 0;
+  if (pv_fail == 3) return DDERR_OUTOFMEMORY;
+  struct provider_fake *p = calloc(1, sizeof(*p)); assert(p);
+  p->magic = 0xc10c1u; p->kind = kind; p->root = root; pv_live++; pv_views++;
+  *out = p; return 0;
+}
+static DDRESULT API pv_create_surface(void *root, const struct dd_provider_surface *d, void **out) {
+  assert(d->width == 13 && d->height == 9 && d->bits == 32);
+  assert(d->red == 0xff0000 && d->green == 0xff00 && d->blue == 0xff);
+  return pv_new(root, 2, out);
+}
+static DDRESULT API pv_create_palette(void *root, const struct dd_provider_palette *d, void **out) {
+  assert(d->flags & DDPCAPS_8BIT); return pv_new(root, 3, out);
+}
+static DDRESULT API pv_create_clipper(void *root, const struct dd_provider_clipper *d, void **out) {
+  assert(!d->count || d->rectangles); return pv_new(root, 4, out);
+}
+static DDRESULT API pv_transfer(void *v, uint32_t direction, void *pixels, int32_t pitch,
+                                uint32_t row, uint32_t height) {
+  struct provider_fake *p = pv_checked(v, 2);
+  assert(row == 52 && height == 9 && pitch >= 52);
+  pthread_mutex_lock(&pv_gate_lock);
+  if (pv_gate) {
+    pv_entered = 1;
+    pthread_cond_broadcast(&pv_gate_changed);
+    while (pv_gate)
+      pthread_cond_wait(&pv_gate_changed,&pv_gate_lock);
+  }
+  pthread_mutex_unlock(&pv_gate_lock);
+  /* A real authored call from a different thread must finish while Wine is
+   * executing. This detects retaining the DD lock, even though it is recursive. */
+  if (pv_surface) {
+    assert(((struct dd_surface *)pv_surface->owner)->base.provider_busy);
+    assert(((struct dd_surface *)pv_surface->owner)->device->provider_busy);
+    pthread_t thread;
+    assert(pthread_create(&thread,0,pv_lock_thread,0) == 0);
+    assert(pthread_join(thread,0) == 0);
+  }
+  for (unsigned y = 0; y < height; y++) {
+    if (direction == DD_PROVIDER_UPLOAD)
+      memcpy(p->pixels + y * row, (uint8_t *)pixels + y * pitch, row);
+    else
+      memcpy((uint8_t *)pixels + y * pitch, p->pixels + y * row, row);
+  }
+  if (direction == DD_PROVIDER_UPLOAD) pv_uploads++; else pv_downloads++;
+  return pv_fail == (direction == DD_PROVIDER_UPLOAD ? 4u : 6u) ? DDERR_OUTOFMEMORY : 0;
+}
+static DDRESULT API pv_attach(void *v, void *other, uint32_t add) {
+  struct provider_fake *p = pv_checked(v, 2);
+  assert(add <= 1 && (!add || other));
+  if (other) assert(p->root == pv_checked(other,2)->root);
+  return pv_fail == 5 ? DDERR_OUTOFMEMORY : 0;
+}
+static DDRESULT API pv_bind(void *v, uint32_t kind, void *other) {
+  struct provider_fake *p = pv_checked(v, 2);
+  if (other) assert(pv_checked(other, kind)->root == p->root);
+  return pv_fail == 5 ? DDERR_OUTOFMEMORY : 0;
+}
+static DDRESULT API pv_query(void *v, const void *iid, void **out) {
+  assert(v && iid && out); *out = 0; return D3D_REFUSED;
+}
+static const struct dd_provider_ops *API pv_get(uint32_t version, uint32_t size) {
+  assert(version == DD_PROVIDER_VERSION && size == sizeof(pv_ops));
+  pv_get_version++;
+  return &pv_ops;
+}
+static void *pv_proc(const char *name) {
+  assert(!strcmp(name, "ciuki_ddraw_provider")); return pv_get;
+}
+static DDRESULT pv_view(DD *root, DD *source, void **out) {
+  GUARD; return dd_provider_view(root->owner, source, out);
+}
+static void pv_setup(void) {
+  pv_ops = (struct dd_provider_ops){DD_PROVIDER_VERSION, sizeof(pv_ops), pv_open, pv_release,
+      pv_display, pv_create_surface, pv_create_palette, pv_create_clipper, pv_transfer,
+      pv_attach, pv_bind, pv_query};
+  dd_wine_proc = pv_proc;
+}
+static void provider_resources(void) {
+  void *(*saved)(const char *) = dd_wine_proc;
+  pv_setup();
+  /* Each allocation/creation/bind stage must fail without publishing a view,
+   * changing pixels, counts, outstanding Lock/DC, or the display state. */
+  for (pv_fail = 1; pv_fail <= 5; pv_fail++) {
+    DD *root = device(), *s = surface(root,13,9,32,DDSCAPS_SYSTEMMEMORY|DDSCAPS_OFFSCREENPLAIN);
+    struct dd_device *d = root->owner;
+    struct dd_surface *ss = s->owner;
+    DWORD refs = d->base.refs;
+    void *v = (void *)1;
+    assert(pv_view(root,s,&v) == DDERR_OUTOFMEMORY && !v);
+    assert(d->base.refs == refs && ss->base.refs == 1 && !ss->base.provider_busy && !d->provider_busy);
+    assert(!d->provider_views && !pv_views && !memcmp(ss->dib.bits,(uint8_t[13*9*4]){0},13*9*4));
+    assert(!d->mode_set && !d->coop);
+    RELEASE(s); RELEASE(root); assert(!pv_live && !pv_roots); exit_clean();
+  }
+  pv_fail = 0;
+  DD *a = device(), *b = device();
+  DD *s = surface(a,13,9,32,DDSCAPS_SYSTEMMEMORY|DDSCAPS_OFFSCREENPLAIN), *other = surface(b,13,9,32,DDSCAPS_SYSTEMMEMORY|DDSCAPS_OFFSCREENPLAIN);
+  struct dd_surface *ss = s->owner;
+  memset(ss->dib.bits,0x36,ss->dib.size);
+  void *v = 0, *again = 0, *wrong = (void *)1;
+  assert(pv_view(a,other,&wrong) == DDERR_INVALIDPARAMS && !wrong && !pv_live);
+  const void *foreign_vt[3] = {0}; const void *foreign = foreign_vt;
+  assert(pv_view(a,(DD *)&foreign,&wrong) == DDERR_INVALIDPARAMS && !wrong);
+  pv_surface = s;
+  host_fail_after = 0;
+  assert(pv_view(a,s,&v) == DDERR_OUTOFMEMORY && !v && pv_roots == 1 && !pv_views);
+  host_fail_after = -1;
+  assert(pv_view(a,s,&v) == 0 && v && pv_live == 2 && pv_roots == 1);
+  unsigned uploads = pv_uploads;
+  assert(pv_view(a,s,&again) == 0 && again == v && pv_uploads == uploads);
+  struct provider_fake *private = pv_checked(v,2);
+  assert(!memcmp(private->pixels,ss->dib.bits,13*9*4));
+  memset(private->pixels,0x74,sizeof(private->pixels));
+  { GUARD; dd_provider_written(ss); }
+  DDDESC2 locked = {.old.size=sizeof(locked)};
+  pv_fail = 6;
+  assert(LOCK(s,0,&locked.old,DDLOCK_READONLY) == DDERR_OUTOFMEMORY && !ss->locked);
+  assert(((uint8_t *)ss->dib.bits)[0] == 0x36); /* failed partial readback is not exposed */
+  pv_fail = 0;
+  assert(LOCK(s,0,&locked.old,DDLOCK_READONLY) == 0 && ((uint8_t *)locked.old.pixels)[0] == 0x74);
+  void *pointer = locked.old.pixels;
+  assert(pv_view(a,s,&again) == DDERR_SURFACEBUSY && !again && ss->lock_pointer == pointer);
+  assert(UNLOCK(s,0) == 0);
+  assert(pv_downloads == 2 && pv_get_version >= 6);
+  locked.old.size = sizeof(locked);
+  assert(LOCK(s,0,&locked.old,0) == 0); memset(locked.old.pixels,0x19,13*9*4); assert(UNLOCK(s,0) == 0);
+  assert(pv_view(a,s,&again) == 0 && again == v && private->pixels[0] == 0x19);
+  HDC dc = 0;
+  assert(METHOD(s,17,DDRESULT(API *)(DD *,HDC *))(s,&dc) == 0 && dc);
+  assert(pv_view(a,s,&again) == DDERR_SURFACEBUSY && !again && ss->dc == dc);
+  assert(METHOD(s,26,DDRESULT(API *)(DD *,HDC))(s,dc) == 0);
+  assert(COOP(a,1,DDSCL_NORMAL) == 0);
+  pv_fail = 2;
+  assert(pv_view(a,s,&again) == DDERR_OUTOFMEMORY && !again && pv_roots == 1 && pv_views == 1);
+  pv_fail = 0;
+  assert(pv_view(a,s,&again) == 0 && again == v && ss->device->hwnd == 1 && ss->device->coop == DDSCL_NORMAL);
+  DD *clip = 0; assert(DirectDrawCreateClipper(0,&clip,0) == 0);
+  void *ca = 0,*cb = 0;
+  assert(pv_view(a,clip,&ca) == 0 && pv_view(b,clip,&cb) == 0 && ca != cb);
+  assert(((struct dd_clipper *)clip->owner)->base.refs == 1);
+  RELEASE(clip); /* Both provider maps must drop this independent object. */
+  assert(pv_views == 1 && pv_roots == 2);
+  pv_surface = 0;
+  RELEASE(a); RELEASE(b); /* Existing surfaces keep both roots valid. */
+  RELEASE(other); RELEASE(s); assert(!pv_live && !pv_views && !pv_roots); exit_clean();
+  pv_ops.version++;
+  a = device(); s = surface(a,13,9,32,DDSCAPS_SYSTEMMEMORY|DDSCAPS_OFFSCREENPLAIN);
+  assert(pv_view(a,s,&v) == DDERR_UNSUPPORTED && !v && !pv_live);
+  RELEASE(s); RELEASE(a); exit_clean();
+  pv_ops.version--;
+  pv_ops.size--;
+  a = device(); s = surface(a,13,9,32,DDSCAPS_SYSTEMMEMORY|DDSCAPS_OFFSCREENPLAIN);
+  assert(pv_view(a,s,&v) == DDERR_UNSUPPORTED && !v && !pv_live);
+  RELEASE(s); RELEASE(a); exit_clean(); pv_ops.size++;
+  DD *legacy = 0, *modern = 0;
+  assert(DirectDrawCreate(0,&legacy,0) == 0 && Q(legacy,&dd_iids[3],&modern) == 0);
+  s = surface(modern,13,9,32,DDSCAPS_SYSTEMMEMORY|DDSCAPS_OFFSCREENPLAIN);
+  RELEASE(modern);
+  assert(pv_view(legacy,s,&v) == 0 && v);
+  RELEASE(legacy); RELEASE(s); assert(!pv_live); exit_clean();
+  dd_wine_proc = saved;
+  puts("PASS private provider resources: rollback, formats, identity, cross-root clippers, busy and content synchronization");
+}
+struct pv_async {
+  DD *root, *source;
+  DDRESULT result;
+  void *view;
+  unsigned settled;
+};
+static void *pv_import_thread(void *context) {
+  struct pv_async *a = context;
+  a->result = pv_view(a->root,a->source,&a->view);
+  return 0;
+}
+static void *pv_settle_thread(void *context) {
+  struct pv_async *a = context;
+  GUARD;
+  dd_provider_settle(a->root->owner);
+  __atomic_store_n(&a->settled,1,__ATOMIC_SEQ_CST);
+  return 0;
+}
+static void provider_concurrency(void) {
+  void *(*saved)(const char *) = dd_wine_proc;
+  pv_setup();
+  DD *root = device(), *source = surface(root,13,9,32,DDSCAPS_SYSTEMMEMORY|DDSCAPS_OFFSCREENPLAIN);
+  struct dd_device *d = root->owner;
+  struct pv_async async = {root,source,DDERR_UNSUPPORTED,0,0};
+  pthread_t importer,settler;
+  pv_gate = 1;
+  assert(pthread_create(&importer,0,pv_import_thread,&async) == 0);
+  pthread_mutex_lock(&pv_gate_lock);
+  while (!pv_entered) pthread_cond_wait(&pv_gate_changed,&pv_gate_lock);
+  pthread_mutex_unlock(&pv_gate_lock);
+  assert(pthread_create(&settler,0,pv_settle_thread,&async) == 0);
+  while (!__atomic_load_n(&d->provider_waiters,__ATOMIC_SEQ_CST)) sched_yield();
+  assert(!__atomic_load_n(&async.settled,__ATOMIC_SEQ_CST));
+  assert(d->provider_busy && ((struct dd_surface *)source->owner)->base.provider_busy);
+  pthread_mutex_lock(&pv_gate_lock); pv_gate = 0;
+  pthread_cond_broadcast(&pv_gate_changed); pthread_mutex_unlock(&pv_gate_lock);
+  assert(pthread_join(importer,0) == 0 && pthread_join(settler,0) == 0);
+  assert(async.result == 0 && async.view && async.settled && !d->provider_busy && !d->provider_waiters);
+  assert(pv_live == 2 && pv_views == 1 && pv_roots == 1);
+  RELEASE(source); RELEASE(root); assert(!pv_live); exit_clean(); dd_wine_proc = saved;
+  puts("PASS provider concurrency: in-flight transfer pins storage; detach wait releases the authored lock");
+}
+
 int main(int argc, char **argv) {
   assert(argc >= 2);
   if (!strcmp(argv[1], "damage")) {
@@ -3509,6 +3758,8 @@ int main(int argc, char **argv) {
   else if (!strcmp(argv[1],"caps-class")) caps_class();
   else if (!strcmp(argv[1],"direct3d-no-hal")) direct3d_no_hal();
   else if (!strcmp(argv[1],"direct3d-handover")) direct3d_handover();
+  else if (!strcmp(argv[1],"provider-resources")) provider_resources();
+  else if (!strcmp(argv[1],"provider-concurrency")) provider_concurrency();
   else if (!strcmp(argv[1],"d3d-families")) factory_families();
   else if (!strcmp(argv[1],"surface-parents")) surface_parents();
   else if (!strcmp(argv[1],"palette-parents")) palette_parents();

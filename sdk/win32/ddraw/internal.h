@@ -3,6 +3,7 @@
 #define CIUKI_DD_INTERNAL_H
 #include <w32/ddraw.h>
 #include <w32/services.h>
+#include "provider.h"
 #define DD_SLOT_NS 16666667ull
 #define DD_MAX_RECTS 1024u
 /* fx-scperf: an exclusive primary goes out whole at least once a second,
@@ -38,6 +39,7 @@ struct dd_cadence {
 struct dd_object {
   struct dd_object *next;
   DWORD kind, refs, bytes;
+  DWORD provider_busy;
   /* fx-d3dsav round 2: a device's IDirect3D, 2, 3, 7 are entries 7-10. */
   DD interfaces[11];
 };
@@ -170,6 +172,13 @@ struct dd_device {
   DWORD com_pending; /* COM activation requires Initialize before device methods. */
   uintptr_t driver;
   void *wine[4], *wine_d3d[4];
+  const struct dd_provider_ops *provider_ops;
+  void *provider_root;
+  struct dd_provider_view *provider_views;
+  DWORD provider_busy;
+  volatile uint32_t provider_waiters;
+  uint64_t provider_serial;
+  struct dd_provider_display provider_display;
   /* fx-d3dsav round 14 (glcaps.c): DDCAPS2_CANRENDERWINDOWED, asked of
    * opengl32 at the first GetCaps for the creation-time display depth. */
   DWORD window_caps_asked, window_caps;
@@ -194,6 +203,23 @@ DDRESULT dd_direct3d_query(DD *, unsigned index, const DDGUID *, void **);
 extern DWORD dd_direct3d_proven;
 void *dd_direct3d_forward(const char *export_name);
 extern void *(*dd_wine_proc)(const char *);
+/* provider.c: internal resource operations, called with the DD lock held.
+ * Every call into Wine drops that lock. Views contain only private pointers. */
+struct dd_provider_view {
+  struct dd_provider_view *next;
+  struct dd_object *object;
+  void *private;
+  DWORD cpu_newer, provider_newer;
+  uint64_t serial;
+};
+DDRESULT dd_provider_open(struct dd_device *);
+DDRESULT dd_provider_view(struct dd_device *, DD *, void **);
+DDRESULT dd_provider_read(struct dd_surface *);
+void dd_provider_written(struct dd_surface *);
+void dd_provider_modified(struct dd_surface *);
+void dd_provider_forget(struct dd_object *);
+void dd_provider_close(struct dd_device *);
+void dd_provider_settle(struct dd_device *);
 BOOL dd_unlink(struct dd_object *); /* objects.c: off the object list */
 /* fx-d3dsav round 14 (glcaps.c): Wine's per-family/depth windowed rendering
  * question (opengl32 gl_caps_window over a capability context of a hidden
