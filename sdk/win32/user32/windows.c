@@ -1751,7 +1751,7 @@ static UINT min_maximize(HWND h, int cmd, RECT *rect) {
 static BOOL unchanged(struct u32_window *w, int cmd, BOOL old) {
   struct u32_thread *t = u32_thread();
   if (old && !w->parent && (cmd == 1 || cmd == 3 || cmd == 5 || cmd == 9 || cmd == 10) && t &&
-      t->active != w->handle)
+      t->input->active != w->handle)
     u32_set_active(w->handle, 1); /* fx-xprocwin round 4: ShowWindow's activation flashes when refused */
   return old;
 }
@@ -1774,6 +1774,14 @@ static BOOL unchanged(struct u32_window *w, int cmd, BOOL old) {
 BOOL W32API ShowWindow(HWND h, int cmd) {
   U32_GUARD;
   return u32_show_window(h, cmd, 1);
+}
+BOOL W32API ShowWindowAsync(HWND h, int cmd) {
+  U32_GUARD;
+  if (!IsWindow(h) || cmd < 0 || cmd > 11) return u32_fail(87);
+  if (GetWindowThreadProcessId(h, 0) != u32_tid())
+    return PostMessageA(h, U32_SHOWWINDOW, (WPARAM)cmd, 0);
+  u32_show_window(h, cmd, 1);
+  return 1;
 }
 BOOL u32_show_window(HWND h, int cmd, BOOL startup) {
   struct u32_window *w = u32_window(h);
@@ -2034,8 +2042,8 @@ HWND W32API SetParent(HWND h, HWND parent) {
   if (was_top && parent) {
     /* The old activation cannot survive removal from the desktop. */
     struct u32_thread *t = u32_thread();
-    if (t && t->focus && u32_root(u32_window(t->focus)) == w) SetFocus(0);
-    if (t && t->active == h) SetActiveWindow(0);
+    if (t && t->input->focus && u32_root(u32_window(t->input->focus)) == w) SetFocus(0);
+    if (t && t->input->active == h) SetActiveWindow(0);
     if (u32_window(h) != w) return old; /* a focus callback may destroy it */
     u32_destroy_paint(w);
     /* q3exec3: as in u32_destroy, nothing names the old wire id after its

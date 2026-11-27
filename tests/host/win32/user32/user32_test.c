@@ -8108,6 +8108,7 @@ static void test_association_dde(void) {
 extern ATOM W32API RegisterClassW(const WNDCLASSW *);
 extern LPARAM W32API PackDDElParam(UINT,uintptr_t,uintptr_t);
 extern DWORD W32API GlobalSize(HANDLE);
+#include "w32gaps_test.inc"
 extern UINT W32API DdeGetLastError(DWORD);
 static unsigned fm2_raw_executes,fm2_raw_closes;
 static BOOL fm2_raw_refuse,fm2_raw_drop;
@@ -8559,6 +8560,7 @@ static void run(void) {
 #ifndef U32_TEST_EXTERNAL_MODULES
   test_g18_shell();
   test_shell_folder();
+  test_w32gaps();
   test_shell_about();
 #endif
   test_association_dde();
