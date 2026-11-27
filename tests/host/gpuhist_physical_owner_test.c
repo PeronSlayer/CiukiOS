@@ -1,0 +1,331 @@
+/* SPDX-License-Identifier: MIT
+ * Execute the actual physical owner entry/retirement boundaries. The shared
+ * transaction/native providers and PCI/MMIO are models in this fixture;
+ * their actual implementations have separate whole-server/OOM gates. No
+ * unresolved symbols, privileged I/O or GPU code is executed. */
+#include <assert.h>
+#include <stdio.h>
+#include <stdlib.h>
+#ifdef GPUHIST_PHYSICAL_S3V
+#include "../../src/kernel/drivers/video/s3virge/driver.c"
+#define OPEN s3virge_dri_open
+#define CLOSE s3virge_dri_close
+#define LIVE s3virge_dri_live
+#define DESCRIBE s3virge_dri_describe
+#define CURRENT s3virge_dri_current
+#define EXIT s3virge_module_release
+#define FAMILY gpuhist_s3v_owner_family
+#define ATTACH gpuhist_s3v_native_attach
+#define DETACH gpuhist_s3v_native_detach
+#define MATCH gpuhist_s3v_native_matches
+#define DDX(name) virge_ddx_##name
+#define RECORD struct virge_ddx
+#define FAULT s3v_port_fault
+#define INFO s3v_port_info
+#define INFO_RECORD struct s3v_info
+#define ARENA struct virge_arena
+#define ARENA_FN(name) virge_arena_##name
+#define DEVICE 0x5631u
+#define VENDOR 0x5333u
+#else
+#include "../../src/kernel/drivers/video/trident/driver.c"
+#define OPEN trident_dri_open
+#define CLOSE trident_dri_close
+#define LIVE trident_dri_live
+#define DESCRIBE trident_dri_describe
+#define CURRENT trident_dri_current
+#define EXIT trident_module_exit
+#define FAMILY gpuhist_trident_owner_family
+#define ATTACH gpuhist_trident_native_attach
+#define DETACH gpuhist_trident_native_detach
+#define MATCH gpuhist_trident_native_matches
+#define DDX(name) trident_ddx_##name
+#define RECORD struct trident_ddx
+#define FAULT trident_port_fault
+#define INFO trident_port_info
+#define INFO_RECORD struct trident_info
+#define ARENA struct trident_arena
+#define ARENA_FN(name) trident_arena_##name
+#define DEVICE 0x9880u
+#define VENDOR 0x1023u
+#endif
+
+struct ciuki_boot_info g_boot;
+static struct pci_func gpu, foreign_gpu;
+static struct fb_device frame;
+static struct resource resources[NCLAIMS + 1];
+static const struct pci_func *current_gpu;
+static const char *fault;
+static bool dos, match = true, retain_open;
+static unsigned opens, closes, touches, revokes, remaps, releases, native_record;
+static int open_error, close_error;
+static struct gpuhist_dri_owner_config captured;
+const struct gpuhist_dri_family FAMILY = {0};
+
+/* Unrelated activation/provider services are linked explicitly. Reaching
+ * one means the guard failed; no unresolved-symbol or success stubs hide it. */
+static _Noreturn void unexpected(void) { fputs("Unexpected physical owner service\n", stderr); abort(); }
+volatile uint64_t g_ticks;
+bool g_cpu_tsc;
+uint64_t g_tsc_per_ms;
+uint64_t ktime_cycles(void) { unexpected(); }
+int udelay(uint32_t us) { unexpected(); }
+void kpreempt_point(void) { unexpected(); }
+void klog(const char *fmt, ...) { unexpected(); }
+int kvsnprintf(char *buf, size_t size, const char *fmt, va_list args) { unexpected(); }
+unsigned pci_count(void) { unexpected(); }
+const struct pci_func *pci_get(unsigned i) { unexpected(); }
+const struct resource *registry_get(unsigned i) { unexpected(); }
+int registry_claim(enum res_type t, uint32_t first, uint32_t end, const char *owner, bool shared) { unexpected(); }
+int registry_activate(int h, gen_t g) { unexpected(); }
+void *vmm_replace_framebuffer(void *w, uint32_t cap, uint32_t phys, uint32_t bytes) { unexpected(); }
+bool vmm_cache_alias_ok(uint32_t phys, uint32_t bytes, uint32_t flags) { unexpected(); }
+int display_fullscreen_checkpoint(const char *step, int result) { unexpected(); }
+bool display_accel_disabled(const char **why) { unexpected(); }
+const struct display_driver *display_driver_select(const struct fb_device *f,
+    const struct display_driver *const *drivers, unsigned count, const struct pci_func **owner) { unexpected(); }
+int fbdev_accel_probe(const struct fb_device *f, int (*probe)(void *), void *ctx) { unexpected(); }
+int video_cursor_test(const struct accel_ops *ops, uint64_t time, bool (*cb)(void *), void *ctx) { unexpected(); }
+void video_hardware_io(struct video_native *s, void *mmio) { unexpected(); }
+void video_pause(void *ctx, int (*cb)(void *), void *arg) { unexpected(); }
+int video_marker_begin(struct video_native *s, struct vfs *v) { unexpected(); }
+int video_marker_end(struct video_native *s, struct vfs *v) { unexpected(); }
+int video_marker_failed(struct video_native *s, struct vfs *v) { unexpected(); }
+void video_snapshot(struct video_native *s, struct ciuki_accel_info *out) { unexpected(); }
+bool video_summary(struct video_native *s, bool *r, bool *u, const char **why) { unexpected(); }
+uint32_t swdib_pack(const struct fb_device *f, uint32_t c) { unexpected(); }
+void swdib_fill(const struct fb_device *f, const struct fb_rect *r, uint32_t c) { unexpected(); }
+void swdib_copy(const struct fb_device *f, const struct fb_rect *r, int32_t x, int32_t y) { unexpected(); }
+void swdib_pattern(const struct fb_device *f, const struct fb_rect *r, const uint8_t b[8], uint32_t fg, uint32_t bg) { unexpected(); }
+void INFO(const struct xddx *p, INFO_RECORD *info) { unexpected(); }
+void *ARENA_FN(alloc)(ARENA *a, size_t bytes) { unexpected(); }
+void ARENA_FN(free)(ARENA *a, void *p) { unexpected(); }
+int ARENA_FN(reserve)(ARENA *a) { unexpected(); }
+void ARENA_FN(trim)(ARENA *a) { unexpected(); }
+bool DDX(device)(uint16_t vendor, uint16_t device) { unexpected(); }
+bool DDX(describe)(uint16_t device, const struct fb_device *f, uint32_t bytes,
+                   struct xddx_layout *l, struct xddx_mode *m) { unexpected(); }
+bool DDX(app_mode)(uint16_t device, unsigned w, unsigned h, unsigned bpp, unsigned pitch,
+                   uint32_t bytes, struct xddx_layout *l, struct xddx_mode *m) { unexpected(); }
+int DDX(start)(RECORD *d, const struct xddx_pci *p, const struct fb_device *f, uint32_t bytes, bool cursor) { unexpected(); }
+unsigned DDX(capabilities)(const RECORD *d) { unexpected(); }
+int DDX(lease_begin)(RECORD *d, const struct xddx_pci *p, unsigned w, unsigned h,
+                      unsigned bpp, unsigned pitch, uint32_t bytes, bool cursor) { unexpected(); }
+int DDX(lease_end)(RECORD *d) { unexpected(); }
+
+const struct pci_func *display_driver_owner(void) { return current_gpu; }
+const struct fb_device *fbdev_get(void) { return &frame; }
+bool display_dos_fullscreen_active(void) { return dos; }
+bool registry_valid(int h, gen_t g)
+{ return h >= 0 && h <= NCLAIMS && resources[h].generation == g && resources[h].state == RS_ACTIVE; }
+int registry_quiesce(int h, gen_t g, registry_idle_proof_fn proof)
+{
+    assert(!state.dri.generation && !state.dri.operating && registry_valid(h, g));
+    assert(proof(h, g)); resources[h].state = RS_QUIESCING; return 0;
+}
+int registry_release(int h, gen_t g)
+{ assert(resources[h].generation == g && resources[h].state == RS_QUIESCING); resources[h].state = RS_RELEASED; return 0; }
+int registry_quarantine(int h, gen_t g) { (void)h; (void)g; assert(false); return -EIO; }
+void *vmm_reserve_mmio(uint32_t bytes) { assert(bytes); ++remaps; return (void *)0x100000u; }
+void *vmm_replace_mmio(void *w, uint32_t cap, uint32_t phys, uint32_t bytes)
+{ (void)phys; assert(w && cap == bytes); ++remaps; return w; }
+void vmm_revoke_mmio(void *w, uint32_t bytes)
+{ assert(w && bytes && !state.dri.generation && !state.dri.operating); ++revokes; }
+void vmm_release_mmio(void *w, uint32_t bytes) { assert(w && bytes); ++releases; }
+bool video_cpu_ready(void *ctx) { return ((struct video_native *)ctx)->cpu_safe; }
+int video_sync(void *ctx) { (void)ctx; ++touches; return 0; }
+int video_stop(void *ctx) { (void)ctx; ++touches; return 0; }
+int video_fault(struct video_native *s, const char *why, int e) { (void)s; (void)why; ++touches; return e; }
+const char *FAULT(const struct xddx *p) { assert(p); return fault; }
+void DDX(close)(RECORD *d) { (void)d; ++touches; }
+int DDX(sync)(RECORD *d) { (void)d; ++touches; return 0; }
+int DDX(stop)(RECORD *d) { (void)d; ++touches; return 0; }
+bool DDX(quiet)(const RECORD *d) { (void)d; ++touches; return true; }
+int DDX(fill)(RECORD *d, const struct fb_rect *r, uint32_t c)
+{ (void)d; (void)r; (void)c; ++touches; return 0; }
+int DDX(copy)(RECORD *d, const struct fb_rect *r, int32_t x, int32_t y)
+{ (void)d; (void)r; (void)x; (void)y; ++touches; return 0; }
+int DDX(pattern)(RECORD *d, const struct fb_rect *r, const uint8_t b[8], uint32_t f, uint32_t c)
+{ (void)d; (void)r; (void)b; (void)f; (void)c; ++touches; return 0; }
+int DDX(cursor_set)(RECORD *d, const struct accel_cursor *c) { (void)d; (void)c; ++touches; return 0; }
+int DDX(cursor_move)(RECORD *d, int32_t x, int32_t y) { (void)d; (void)x; (void)y; ++touches; return 0; }
+int DDX(cursor_show)(RECORD *d, bool show) { (void)d; (void)show; ++touches; return 0; }
+int DDX(dpms)(RECORD *d, int m) { (void)d; (void)m; ++touches; return 0; }
+
+bool MATCH(void *ctx, struct xddx *p, unsigned device, unsigned bus, unsigned slot, unsigned function)
+{
+    assert(ctx == &native_record && p == state.ddx.port && device == gpu.device &&
+           bus == gpu.bus && slot == gpu.dev && function == gpu.fn);
+    return match;
+}
+int ATTACH(void *ctx, struct dri1_server *s, struct gpuhist_dri_transport *t)
+{ (void)ctx; (void)s; (void)t; assert(false); return -EIO; }
+int DETACH(void *ctx) { (void)ctx; assert(false); return -EIO; }
+int gpuhist_dri_owner_open(struct gpuhist_dri_owner *o, const struct gpuhist_dri_owner_config *c)
+{
+    assert(o == &state.dri && !o->generation && !state.native.cpu_safe &&
+           !memcmp(&c->family, &FAMILY, sizeof(FAMILY)));
+    ++opens; captured = *c;
+    o->generation = c->dma.generation; o->operating = true;
+    unsigned before = touches + revokes + remaps + releases;
+    assert(CLOSE() == -EBUSY && release() == -EBUSY && stop(&state.native) == -EBUSY);
+    assert(window(C_REGISTERS, c->server.registers, REGISTER_BYTES) == -EBUSY);
+    assert(!lease_idle(0, 0) && !cpu_ready(&state.native) && !CURRENT());
+    EXIT();
+    assert(touches + revokes + remaps + releases == before);
+    o->operating = false;
+    if (open_error && !retain_open) memset(o, 0, sizeof(*o));
+    if (open_error && retain_open) o->closing = true;
+    return open_error;
+}
+int gpuhist_dri_owner_close(struct gpuhist_dri_owner *o)
+{
+    assert(o == &state.dri);
+    ++closes;
+    if (o->operating) return -EBUSY;
+    if (!o->generation) return 0;
+    assert(state.acquired && state.mapped[C_REGISTERS] && state.ddx.screen);
+    if (close_error) { o->closing = true; return close_error; }
+    memset(o, 0, sizeof(*o)); return 0;
+}
+
+static void reset(void)
+{
+    memset(&state, 0, sizeof(state));
+    memset(resources, 0, sizeof(resources));
+    for (unsigned i = 0; i <= NCLAIMS; ++i)
+        resources[i] = (struct resource){.generation = 100u + i, .state = RS_ACTIVE};
+    for (unsigned i = 0; i < NCLAIMS; ++i) {
+        state.claims[i] = (int)i; state.generations[i] = resources[i].generation;
+    }
+    state.mapped[C_REGISTERS] = (volatile uint8_t *)0x100000u;
+    state.windows[C_REGISTERS] = (void *)0x100000u;
+    state.acquired = true; state.vram = 8u << 20;
+    gpu = (struct pci_func){.vendor = VENDOR, .device = DEVICE, .command = 3,
+                            .bus = 2, .dev = 3, .fn = 1, .bar = {0xe0000000, 0xf0000000}};
+    current_gpu = state.dri_adapter = &gpu;
+    state.pci = (struct xddx_pci){.vendor = VENDOR, .device = DEVICE, .bar0 = gpu.bar[0],
+                                .bar = {gpu.bar[0], gpu.bar[1]}};
+    frame = (struct fb_device){.handle = NCLAIMS, .generation = resources[NCLAIMS].generation,
+                              .phys = gpu.bar[0], .mapped = (uint8_t *)0x200000u};
+    state.native.fb = frame; state.native.ready = state.native.touched = true;
+    state.native.cpu_safe = true; state.native.cursor_available = true;
+    state.ddx.port = (struct xddx *)0x300000u; state.ddx.screen = true;
+    open_error = close_error = 0; retain_open = false; match = true; dos = false; fault = NULL;
+    touches = opens = closes = revokes = remaps = releases = 0;
+}
+static struct gpuhist_dri_owner_config config(void)
+{
+    return (struct gpuhist_dri_owner_config){.budget = 1024u * 1024,
+        .hardware = {.live = LIVE},
+        .dma = {.generation = state.generations[C_REGISTERS], .register_token = (void *)state.mapped[C_REGISTERS],
+                .register_bytes = REGISTER_BYTES},
+        .server = {.generation = state.generations[C_REGISTERS], .framebuffer = gpu.bar[0],
+                   .framebuffer_bytes = state.vram, .register_bytes = REGISTER_BYTES,
+#ifdef GPUHIST_PHYSICAL_S3V
+                   .registers = gpu.bar[0] + 0x1000000u},
+#else
+                   .registers = gpu.bar[1]},
+#endif
+        .native = {.ctx = &native_record, .attach = ATTACH, .detach = DETACH}};
+}
+static void refusal(void)
+{
+    assert(LIVE(NULL, state.generations[C_REGISTERS]) == -EACCES);
+    struct gpuhist_dri_physical physical;
+    memset(&physical, 0x55, sizeof(physical));
+    assert(DESCRIBE(&physical) == -EACCES && !physical.port && !physical.generation);
+    struct gpuhist_dri_owner_config c = config();
+    assert(OPEN(&c) == -EACCES && !opens && !state.dri.generation);
+}
+static void admission(void)
+{
+    reset(); struct gpuhist_dri_owner_config c = config();
+    assert(OPEN(NULL) == -EINVAL && !opens);
+    struct gpuhist_dri_physical physical;
+    assert(DESCRIBE(NULL) == -EINVAL && !DESCRIBE(&physical));
+    assert(physical.port == state.ddx.port && physical.register_token == c.dma.register_token &&
+           physical.generation == c.dma.generation && physical.registers == c.server.registers &&
+           physical.register_bytes == REGISTER_BYTES && physical.framebuffer == gpu.bar[0] &&
+           physical.framebuffer_bytes == state.vram && physical.device == gpu.device &&
+           physical.bus == gpu.bus && physical.slot == gpu.dev && physical.function == gpu.fn);
+    assert(!LIVE(NULL, c.dma.generation) && LIVE(NULL, 0) == -EACCES);
+    for (unsigned i = 0; i <= NCLAIMS; ++i) {
+        resources[i].generation++; refusal(); resources[i].generation--;
+        resources[i].state = RS_QUIESCING; refusal(); resources[i].state = RS_ACTIVE;
+    }
+    dos = true; refusal(); dos = false;
+    state.native.quarantined = true; refusal(); state.native.quarantined = false;
+    state.native.ready = false; refusal(); state.native.ready = true;
+    state.native.pause = video_sync; refusal(); state.native.pause = NULL;
+    state.ddx.screen = false; refusal(); state.ddx.screen = true;
+    state.ddx.lease = true; refusal(); state.ddx.lease = false;
+    fault = "lost_engine"; refusal(); fault = NULL;
+    foreign_gpu = gpu; current_gpu = &foreign_gpu; refusal(); current_gpu = &gpu;
+    gpu.command = 0; refusal(); gpu.command = 3;
+    gpu.bar[0] += 4096; refusal(); gpu.bar[0] -= 4096;
+    frame.generation++; refusal(); frame.generation--;
+    state.acquired = false; refusal(); state.acquired = true;
+    for (unsigned i = 0; i < 3; ++i) {
+        int claim = state.claims[i]; state.claims[i] = -1; refusal(); state.claims[i] = claim;
+    }
+    frame.pitch++; refusal(); frame.pitch--;
+    frame.width++; refusal(); frame.width--;
+    for (unsigned i = 0; i < 10; ++i) {
+        struct gpuhist_dri_owner_config bad = c;
+        switch (i) {
+        case 0: bad.budget = 0; break;
+        case 1: bad.storage = (const struct linuxdrm_platform *)1; break;
+        case 2: bad.hardware.live = NULL; break;
+        case 3: bad.server.generation++; break;
+        case 4: bad.dma.register_token = NULL; break;
+        case 5: bad.dma.register_bytes--; break;
+        case 6: bad.server.registers += 4096; break;
+        case 7: bad.server.framebuffer_bytes--; break;
+        case 8: bad.native.attach = NULL; break;
+        case 9: bad.native.detach = NULL; break;
+        }
+        assert(OPEN(&bad) == -EINVAL && !opens && !state.dri.generation);
+    }
+    match = false; assert(OPEN(&c) == -EINVAL && !opens); match = true;
+    state.native.cpu_safe = false; assert(OPEN(&c) == -EINVAL && !opens); state.native.cpu_safe = true;
+    assert(!OPEN(&c) && opens == 1 && CURRENT() == &state.dri && !cpu_ready(&state.native));
+    assert(DESCRIBE(&physical) == -EBUSY && !physical.port && !physical.generation);
+    assert(OPEN(&c) == -EBUSY && opens == 1);
+    c.budget = 0; assert(captured.budget == 1024u * 1024);
+    assert(!CLOSE() && !CURRENT() && cpu_ready(&state.native));
+}
+static void retention(void)
+{
+    reset(); struct gpuhist_dri_owner_config c = config();
+    open_error = -ENOMEM; retain_open = true;
+    assert(OPEN(&c) == -ENOMEM && state.dri.generation == c.dma.generation && !CURRENT());
+    close_error = -ETIMEDOUT;
+    unsigned before = touches + revokes + remaps + releases;
+    assert(release() == -ETIMEDOUT && stop(&state.native) == -ETIMEDOUT);
+    assert(sync_2d(&state.native) == -ETIMEDOUT && idle(&state.native) == -ETIMEDOUT);
+    assert(hide(&state.native) == -ETIMEDOUT && restore(&state.native) == -ETIMEDOUT);
+    assert(fill(&state.native, NULL, 0) == -ETIMEDOUT);
+    assert(copy(&state.native, NULL, 0, 0) == -ETIMEDOUT);
+    assert(pattern(&state.native, NULL, NULL, 0, 0) == -ETIMEDOUT);
+    assert(cursor_set(&state.native, NULL) == -ETIMEDOUT);
+    assert(cursor_move(&state.native, 0, 0) == -ETIMEDOUT);
+    assert(cursor_show(&state.native, false) == -ETIMEDOUT && dpms(&state.native, 0) == -ETIMEDOUT);
+    assert(provider_begin(0) == -ETIMEDOUT && provider_end() == -ETIMEDOUT);
+    assert(provider_publish(NULL) == -ETIMEDOUT && prepare(NULL, 0) == -ETIMEDOUT && enter(0) == -ETIMEDOUT);
+    assert(window(C_REGISTERS, c.server.registers, REGISTER_BYTES) == -EBUSY);
+    assert(!lease_idle(0, 0) && !cpu_ready(&state.native)); EXIT();
+    assert(touches + revokes + remaps + releases == before && state.acquired && state.ddx.screen);
+    close_error = 0; assert(!CLOSE() && !state.dri.generation && cpu_ready(&state.native));
+    assert(!release() && !state.acquired && revokes == 1);
+    state.ddx.screen = false; EXIT(); assert(releases == 1);
+    reset(); c = config(); open_error = -ENOMEM;
+    assert(OPEN(&c) == -ENOMEM && !state.dri.generation && cpu_ready(&state.native));
+    assert(!release() && revokes == 1);
+}
+int main(void)
+{
+    admission(); retention();
+    puts("Historical physical owner: exact registry/screen admission, same-owner OOM/reentry/retirement, 2D/mode/MMIO guards PASS");
+    return 0;
+}

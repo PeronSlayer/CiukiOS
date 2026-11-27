@@ -1,0 +1,24 @@
+/* SPDX-License-Identifier: MIT
+ * Family-private entry to the embedded physical DRI transaction. No SDK ABI. */
+#ifndef CIUKI_S3VIRGE_DRI_H
+#define CIUKI_S3VIRGE_DRI_H
+#include <stdbool.h>
+#include "../historical/dri_physical.h"
+/* Native records are already configured for the current modern screen.
+ * Preflight does not enter providers or change the borrowed screen. */
+bool gpuhist_s3v_native_matches(void *, struct xddx *, unsigned device,
+                                   unsigned bus, unsigned slot, unsigned function);
+int gpuhist_s3v_native_attach(void *, struct dri1_server *, struct gpuhist_dri_transport *);
+int gpuhist_s3v_native_detach(void *);
+/* Existing display reservation held. Use this live predicate in
+ * config.hardware.live; storage must be NULL (shared kernel provider),
+ * budget measured by the caller. All other physical providers are mandatory.
+ * Failed open can retain the SAME embedded owner. Always call close before
+ * releasing native/provider/resources, including after an open error.
+ * current() is borrowed within this reservation, never a process handle. */
+int s3virge_dri_live(void *, unsigned generation);
+int s3virge_dri_describe(struct gpuhist_dri_physical *);
+int s3virge_dri_open(const struct gpuhist_dri_owner_config *);
+int s3virge_dri_close(void);
+struct gpuhist_dri_owner *s3virge_dri_current(void);
+#endif

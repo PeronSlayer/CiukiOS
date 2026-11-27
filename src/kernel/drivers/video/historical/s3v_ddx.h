@@ -4,6 +4,7 @@
 #ifndef CIUKI_HISTORICAL_S3V_DDX_H
 #define CIUKI_HISTORICAL_S3V_DDX_H
 #include "dri_backend.h"
+#include "../s3virge/dri.h"
 #include "dri.h"
 #include "sarea.h"
 #include "s3v_common.h"

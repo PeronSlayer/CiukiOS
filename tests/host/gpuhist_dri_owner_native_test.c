@@ -10,6 +10,7 @@
 #include "dristruct.h"
 #include "dri_transport.h"
 #include "dri_protocol.h"
+#include "dri_physical.h"
 static struct xddx port;
 static struct xddx *saved;
 static struct gpuhist_s3v_native s3v;
@@ -73,7 +74,24 @@ int gpuhist_owner_native_attach(struct dri1_server *server, struct gpuhist_dri_t
     /* Wrong scope, screen, existing GLX records and recursive attach refuse
      * before any original native allocation or replacement. */
     struct gpuhist_dri_screen_config *input=s3 ? &s3v.config : &trident.config;
+    bool (*matches)(void *, struct xddx *, unsigned, unsigned, unsigned, unsigned) =
+        s3 ? gpuhist_s3v_native_matches : gpuhist_trident_native_matches;
+    void *native=s3 ? (void *)&s3v : (void *)&trident;
+    assert(matches(native,&port,config.device,1,0,0));
+    assert(!matches(NULL,&port,config.device,1,0,0));
+    assert(!matches(native,NULL,config.device,1,0,0));
+    assert(!matches(native,&port,config.device+1,1,0,0));
+    assert(!matches(native,&port,config.device,2,0,0));
+    assert(!matches(native,&port,config.device,1,1,0));
+    assert(!matches(native,&port,config.device,1,0,1));
+    port.current->open=false;
+    assert(!matches(native,&port,config.device,1,0,0));
+    port.current->open=true;
+    port.fault="physical-preflight";
+    assert(!matches(native,&port,config.device,1,0,0));
+    port.fault=NULL;
     input->scrn=NULL;
+    assert(!matches(native,&port,config.device,1,0,0));
     assert((s3 ? gpuhist_s3v_native_attach(&s3v,server,transport) :
         gpuhist_trident_native_attach(&trident,server,transport)) == -13);
     input->scrn=&scrn;
@@ -89,6 +107,8 @@ int gpuhist_owner_native_attach(struct dri1_server *server, struct gpuhist_dri_t
     mutate=true;
     int e=s3 ? gpuhist_s3v_native_attach(&s3v,server,transport) :
         gpuhist_trident_native_attach(&trident,server,transport);
+    if (s3 ? s3v.port != NULL : trident.port != NULL)
+        assert(!matches(native,&port,config.device,1,0,0));
     mutate=false;
     assert(port.alloc_owner == 2 && !extension_closes && CheckExtension("Retained-owner-fixture"));
     assert((s3 ? gpuhist_s3v_native_attach(&s3v,server,transport) :

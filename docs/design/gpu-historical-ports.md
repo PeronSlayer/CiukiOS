@@ -1,5 +1,45 @@
 # Historical GPU ports (fx-gpuhist)
 
+## Physical display transaction boundary (Round 13 continuation)
+
+Research before implementation: the [Linux DMA guide](https://docs.kernel.org/6.1/core-api/dma-api-howto.html)
+requires allocations to outlive device access, while the [device-I/O guide](https://docs.kernel.org/6.1/driver-api/device-io.html)
+requires a device read to complete posted writes. The [XFree86 driver interface](https://www.x.org/archive/X11R6.8.2/PDF/DESIGN.pdf)
+retains the driver's screen through CloseScreen. Comparing those requirements
+with `s3virge/driver.c` and `trident/driver.c` exposes an outer-lifetime gap:
+the shared DRI transaction can refuse retirement, but the physical owners
+previously did not consult it before LeaveVT, remapping or releasing leases.
+
+Embed one immovable `gpuhist_dri_owner` in each existing physical owner.
+Its private open entry accepts only the current active, unpaused modern
+screen, exact framebuffer/register extents and registry generation, the
+family's original-native adapter on that same screen/PCI identity, the
+existing shared kernel storage provider and the family's fixed DMA table.
+The caller supplies a measured storage budget and the still-mandatory full
+verifier, bounded exact-chip I/O/idle, alias revoke and 2D restore providers.
+No default provider or automatic open at 2D start is appropriate. The real
+registry-backed liveness predicate must be used by the DRI transaction;
+client metadata and a provider's claimed generation are insufficient.
+The private `*_dri_describe` entry returns the current borrowed X port,
+registry generation, register token and measured display extents, so the
+trusted native frontend can configure its record without guessing hidden
+physical state. This snapshot holds no independent lease; failure clears
+it and open rechecks it under the same reservation.
+
+Close this SAME transaction before CPU/2D hand-back, LeaveVT, release or
+application-mode entry. A failed close, including after failed open, retains
+all outer mappings, windows, leases and the native screen. An in-flight open
+also blocks those operations. K2 scans the embedded owner through the
+existing shared retained-owner list; no extra allocator, server, DRM core
+or public ABI is introduced. Normal server extension shutdown must still
+precede published DRI detach. Restoration callbacks must use their retained
+native/physical authority directly, not recursively call the outer driver's
+stop or CPU hand-back operation.
+
+This closes the physical lifetime boundary, not the remaining full grammar,
+trusted surfaces/LRU/clips, measured production storage policy, process/file
+and native/PE/WGL frontend. It does not promote runtime/image admission.
+
 Research clock: `date --iso-8601=seconds` → `2026-11-25T20:12:56+01:00`.
 This implements the partial-source recovery authorized by `fx-gpuhist.md`.
 It supersedes the *method restriction* of the source archaeology record;

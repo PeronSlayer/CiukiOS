@@ -4,6 +4,7 @@
 #ifndef CIUKI_HISTORICAL_TRIDENT_DDX_H
 #define CIUKI_HISTORICAL_TRIDENT_DDX_H
 #include "dri_backend.h"
+#include "../trident/dri.h"
 #include "dri.h"
 #include "sarea.h"
 #include "trident_dri.h"

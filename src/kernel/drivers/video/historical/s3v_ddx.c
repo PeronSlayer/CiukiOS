@@ -5,6 +5,22 @@
 #include "dri_transport.h"
 #include "dri_protocol.h"
 #include "xddx_legacy.h"
+#include "dri_physical.h"
+bool gpuhist_s3v_native_matches(void *ctx, struct xddx *port, unsigned device,
+                               unsigned bus, unsigned slot, unsigned function)
+{
+    const struct gpuhist_s3v_native *n = ctx;
+    if (!n || n->operating || n->port || n->backend.server || n->ddx.backend ||
+        !port || xddx_current != port || port->state != XDDX_ACTIVE || port->fault ||
+        !port->current || !port->current->open) return false;
+    const struct gpuhist_dri_screen_config *c = &n->config;
+    return c->port == port && c->scrn && c->scrn == port->current->scrn &&
+        c->scrn->pScreen == &port->current->screen && c->scrn->scrnIndex >= 0 &&
+        c->scrn->scrnIndex < (int)XDDX_MAX_SCREENS &&
+        port->current == &port->screens[c->scrn->scrnIndex] &&
+        xf86Screens[c->scrn->scrnIndex] == c->scrn && c->device == device &&
+        c->bus == bus && c->slot == slot && c->function == function;
+}
 Bool gpuhist_s3v_ddx_symbol(const char *name)
 { return name && gpuhist_dri_loader_loaded() && gpuhist_dri_loader_symbol(name) != NULL; }
 S3VPtr gpuhist_s3v_ddx_record(ScrnInfoPtr scrn)

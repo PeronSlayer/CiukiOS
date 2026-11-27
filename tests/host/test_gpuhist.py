@@ -23,6 +23,25 @@ DDX = ROOT / 'third_party/historical-dri1-ddx'
 
 
 class HistoricalGPU(unittest.TestCase):
+    def test_physical_display_owner(self):
+        """Actual driver boundary; modeled transaction/native/PCI providers.
+
+        No unresolved imports are hidden. The actual shared transaction's
+        original-native and exhaustive rollback tests run independently.
+        """
+        parent = ROOT / 'build/host'
+        parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix='gpuhist-physical-', dir=parent) as temp:
+            for family, defines in (('s3v', ['-DGPUHIST_PHYSICAL_S3V']), ('trident', [])):
+                binary = Path(temp) / family
+                subprocess.run(['clang', '-std=c17', '-O1', '-g', '-Wall', '-Wextra', '-Werror',
+                                '-Wno-unused-parameter', '-fsanitize=address,undefined',
+                                '-fno-sanitize-recover=all', '-ffunction-sections', '-fdata-sections',
+                                '-Wl,--gc-sections', '-I', str(ROOT / 'src/kernel/include'), *defines,
+                                str(ROOT / 'tests/host/gpuhist_physical_owner_test.c'),
+                                '-o', str(binary)], check=True)
+                subprocess.run([str(binary)], check=True, timeout=60)
+
     def test_family_module_composition(self):
         """Actual K2 recipe/exports/CKM checks for both recovered families.
 
@@ -75,7 +94,8 @@ class HistoricalGPU(unittest.TestCase):
                 self.assertEqual(kernel['audit_disassembly'](assembly, {}), [])
                 self.assertIn(f'gpuhist_{family.upper() if family == "trident" else "S3V"}DRIScreenInit', names)
                 self.assertTrue({f'gpuhist_{family}_native_attach',
-                                 f'gpuhist_{family}_native_detach'} <= names)
+                                 f'gpuhist_{family}_native_detach',
+                                 f'gpuhist_{family}_native_matches'} <= names)
                 if family == 's3v':
                     self.assertTrue({'gpuhist_s3v_dma_open', 'gpuhist_s3v_dma_submit',
                                      'gpuhist_s3v_dma_reclaim', 'gpuhist_s3v_owner_family'} <= names)
@@ -85,6 +105,15 @@ class HistoricalGPU(unittest.TestCase):
             result = kernel['build_modules'](out, out, identity,
                 modules=[modules[n] for n in ('S3.CKM', 'TRIDENT.CKM')], prebuilt=prebuilt)
             self.assertEqual(len(result['modules']), 2)
+            for module, family, prefix in (('S3', 's3virge', 's3virge'), ('TRIDENT', 'trident', 'trident')):
+                physical = out / 'kmod' / module / (family + '_driver.o')
+                names = RECIPE['strong_symbols'](physical)
+                self.assertTrue({prefix + '_dri_' + n for n in ('describe', 'open', 'close', 'live', 'current')} <= names)
+                undefined = {line.split()[-1] for line in subprocess.check_output(
+                    ['nm', '-u', str(physical)], text=True).splitlines() if line.split()}
+                self.assertTrue({'gpuhist_dri_owner_open', 'gpuhist_dri_owner_close'} <= undefined)
+                assembly = subprocess.check_output(['objdump', '-d', '--no-show-raw-insn', str(physical)], text=True)
+                self.assertEqual(kernel['audit_disassembly'](assembly, {}), [])
             xddx = runpy.run_path(str(ROOT / 'src/kernel/drivers/video/xddx/build.py'))
             xddx['link_server'](kernel['run'], shared, result['libraries']['xserver'], out / 'server.o',
                 allowed=xddx['ALLOWED_UNDEFINED'] | {'dri1_queue_seen', 'dri1_queue_sleep',
