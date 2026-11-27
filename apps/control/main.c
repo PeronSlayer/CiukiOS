@@ -528,8 +528,9 @@ static int perf_save(void *ctx, const struct system_perf *p)
         if((uint64_t)space.total_clusters*space.cluster_bytes<((uint64_t)p->min_kib<<10))return -ENOSPC;
     }
     char text[256];
-    int n = snprintf(text, sizeof(text), "version=1\nrole=%u\nread_ahead=%u\ngraphics=%u\nvm=%u\nmin_kib=%u\nmax_kib=%u\nswap_drive=%u\n",
-        p->role, p->read_ahead, p->graphics, p->vm, p->min_kib, p->max_kib, p->swap_drive);
+    int n = snprintf(text, sizeof(text), "version=1\nrole=%u\nread_ahead=%u\ngraphics=%u\nvm=%u\nmin_kib=%u\nmax_kib=%u\nswap_drive=%u\ndisable_write_behind=%u\nremovable_write_behind=%u\n",
+        p->role, p->read_ahead, p->graphics, p->vm, p->min_kib, p->max_kib, p->swap_drive,
+        p->disable_write_behind, p->removable_write_behind);
     int e;
     if (!setting_service(CIUKI_SYSTEM_SETTING_PERFORMANCE, text, (size_t)n, &e)) return e; /* sec-sysvc2 */
     char target[96], temporary[96]; /* fx-folderids */

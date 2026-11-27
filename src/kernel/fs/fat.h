@@ -24,7 +24,7 @@ struct fat_times { uint16_t create_date, create_time, access_date, write_date, w
 int fat_alias_basis(const uint16_t *,unsigned,uint8_t out[11]);
 int fat_alias_basis_oem(const uint16_t *,unsigned,uint8_t out[11],unsigned page);
 enum fat_publication_stage { FAT_P_DATA, FAT_P_CHAIN, FAT_P_LINK, FAT_P_DIRECTORY,
-    FAT_P_FSINFO, FAT_P_DELETE, FAT_P_RENAME, FAT_P_RECLAIM, FAT_P_FLAGS, FAT_P_STAGES };
+    FAT_P_FSINFO, FAT_P_DELETE, FAT_P_RENAME, FAT_P_RECLAIM, FAT_P_FLAGS, FAT_P_INIT, FAT_P_PREPARE, FAT_P_NAMES, FAT_P_STAGES };
 /* FAT_ID_CREATE (fx-gap61 w32r3): a new entry, `before` the published entry.
  * FAT_ID_ATTR: attributes or timestamps of an entry changed, before -> after. */
 enum fat_identity_change { FAT_ID_WRITE, FAT_ID_TRUNCATE, FAT_ID_RENAME, FAT_ID_UNLINK, FAT_ID_REPAIR,
@@ -116,7 +116,7 @@ struct fat_volume {
     uint32_t layout_cluster, layout_sector, layout_clusters;
     bool strict_names; /* managed policy: malformed LFN must not alias-fallback */
     bool preparing; /* unpublished mount: complete direct I/O, no cache mutex */
-    bool write_behind; /* ordinary physical file writes, C2 cache stages */
+    bool write_behind; /* ordinary transaction view; control/maintenance paths stay explicit */
     bool scan_complete, scan_fast, scan_deferred;
     bool mount_pending; /* fixed-volume read gate being proved by the worker */
     /* fx-17: removable media made writable without an ownership scan

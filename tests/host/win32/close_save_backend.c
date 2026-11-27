@@ -5,6 +5,7 @@
 #include "../proc/files_test.c"
 #include <ciuki/w32_objects.h>
 #include <ciuki/w32_core.h>
+#include <ciuki/system_settings.h>
 #include "../../../src/kernel/proc/win32/objects.c"
 #include "../../../src/kernel/proc/win32/records.c"
 /* f5-19b: this backend runs no NE launch; the Win16 group ledger has its
@@ -26,6 +27,8 @@ void w32_wait_pump(void) { CHECK(false); }
 uint64_t w32_system_time(void) { CHECK(false);return 0; }
 static bool inject_close;
 static uint32_t saved_handle;
+static struct system_perf close_policy;
+const struct system_perf *system_performance(void) { return &close_policy; }
 uint32_t close_save_open(void)
 {
     int fd=file_open(client,"/shortcut.lnk",O_CREAT|O_TRUNC|O_RDWR,0666); CHECK(fd>=0);
@@ -74,11 +77,32 @@ static void duplicate_retirement(void)
     CHECK(w32_handle_close(client,second)==1117 && disk[0].flush_calls>flushes);
     CHECK(!w32_lookup(client_thread,second,W32_OBJ_FILE) && w32_handle_close(client,second)==6);
 }
+static void delayed_retirement(void)
+{
+    uint32_t win=close_save_open();
+    CHECK(close_save_write(win,"CIUKLNK3........................................",48)==48);
+    int fd=file_open(client,"/native-cached.bin",O_CREAT|O_RDWR,0600); CHECK(fd>=0);
+    char body[]="cached native bytes"; size_t done;
+    vfs_lock(&vfs,0);
+    int e=file_io_locked(file_fd(client,fd),body,sizeof(body),true,false,0,&done);
+    vfs_unlock(&vfs);CHECK(!e && done==sizeof(body));
+    struct cache_completion state;CHECK(!cache_completion(&cache,&disk[0].dev,&state) && state.incomplete);
+    disk[0].fail_flush=true;
+    CHECK(cache_writeback_tick(&cache,fs_now_ms()+2000)==-FS_EIO);
+    unsigned before=disk[0].flush_calls;
+    CHECK(file_close(client,fd)==-EIO && !file_fd(client,fd));
+    CHECK(w32_handle_close(client,win)==1117 && !w32_lookup(client_thread,win,W32_OBJ_FILE));
+    CHECK(disk[0].flush_calls==before);
+    CHECK(!cache_completion(&cache,&disk[0].dev,&state) && state.error==-FS_EIO && state.incomplete);
+    puts("PASS VCACHE native/Win32 delayed close errors: no flush, consumed handles, sticky debt");
+}
 int main(int argc,char **argv)
 {
     CHECK(argc==2); ram=calloc(HOST_PAGES,PAGE_SIZE); CHECK(ram);
     controller.state=T_RUNNING;g_current=&controller;proc_init();
-    for (unsigned which=0;which<3;which++) {
+    for (unsigned which=0;which<4;which++) {
+        close_policy=system_perf_default();
+        close_policy.disable_write_behind=which<3; /* retain write-through final-publication fault cases */
         CHECK(!fake_open(&disk[0],argv[1]));disk[0].undo_enabled=true;
         CHECK(!cache_init(&cache,0));vfs_init(&vfs);
         CHECK(!fat_mount(&volumes[0],&cache,&disk[0].dev,0,disk[0].dev.capacity,true));
@@ -88,11 +112,13 @@ int main(int argc,char **argv)
         CHECK(!w32_process_init(client));
         inject_close=which==1;
         unsigned descriptions=file_description_count(),flushes=disk[0].flush_calls;
-        if (which<2) close_save_shell(inject_close?1117:0); else duplicate_retirement();
+        if (which<2) close_save_shell(inject_close?1117:0);
+        else if (which==2) duplicate_retirement();
+        else delayed_retirement();
         CHECK(!w32_lookup(client_thread,saved_handle,W32_OBJ_FILE));
         CHECK(w32_handle_close(client,saved_handle)==6);
         CHECK(file_description_count()==descriptions && !client->w32->handles);
-        if (which) CHECK(volumes[0].readonly && disk[0].flush_calls>flushes);
+        if (which && which<3) CHECK(volumes[0].readonly && disk[0].flush_calls>flushes);
         w32_process_cleanup(client);stop_collect(client);
         CHECK(!w32_accounts.objects && !w32_accounts.handles && !w32_accounts.metadata_bytes);
         vfs_destroy(&vfs);cache_destroy(&cache);fake_reset(&disk[0]);fake_close(&disk[0]);

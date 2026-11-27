@@ -268,6 +268,9 @@ static int install_file(struct work *w, const char *target, const char *source, 
         if (!e) e = err(vfs_rename(w->t, temp, target));
     }
     if (e) TRACE("install rename %s -> %s error=%d\n", temp, target, e);
+    /* Maintenance publication is durable before its retained source can
+     * be reclaimed; ordinary rename now only accepts shared cache state. */
+    if (!e) e=err(vfs_flush_drive(w->t,w->drive));
     return e;
 }
 /* Delete a whole tree below `root` (a full "C:/..." path) and the root
@@ -311,6 +314,7 @@ static int purge_tree(struct work *w, const char *root, const char *keep_last)
             continue;
         }
         if (n <= rn && keep_last) {                             /* the root: the kept file last */
+            r=vfs_flush_drive(w->t,w->drive); if (r) return err(r);
             size_t k = update_slen(keep_last);
             if (n + 1 + k + 1 > FS_PATH_BYTES) return -FS_ENAMETOOLONG;
             w->c[n] = '/'; __builtin_memcpy(w->c + n + 1, keep_last, k + 1);
@@ -531,11 +535,13 @@ int update_cancel(struct vfs_table *t, unsigned drive)
     if (!w) return -FS_ENOMEM;
     int e = join(w->a, drive, UPDATE_PENDING, 0);
     if (!e) { e = vfs_delete(w->t, w->a); if (e == -FS_ENOENT) e = 0; else e = err(e); }
+    /* Retire the arm marker before reclaiming any staged source it names. */
+    if (!e) e=err(vfs_flush_drive(w->t,drive));
     if (!e) e = join(w->a, drive, UPDATE_MANIFEST, 0);
     if (!e) { int d = vfs_delete(w->t, w->a); if (d && d != -FS_ENOENT) e = err(d); }
     if (!e) e = join(w->a, drive, UPDATE_STAGE_DIR, 0);
     if (!e) e = purge_dir(w, w->a);
-    if (!e) (void)vfs_flush_drive(w->t, drive);
+    if (!e) e=err(vfs_flush_drive(w->t, drive));
     work_free(w);
     return e;
 }
@@ -666,7 +672,7 @@ int update_stage(struct vfs_table *t, unsigned drive, const struct update_source
         if (e) say(reason, "cannot write the staged manifest");
     }
     if (!e) { e = write_text(w, UPDATE_PENDING, "staged\n", 7); if (e) say(reason, "cannot arm the pending update"); }
-    if (!e) (void)vfs_flush_drive(w->t, drive);
+    if (!e) e=err(vfs_flush_drive(w->t, drive));
     if (e) {
         if (staging_started) (void)update_cancel(t, drive);
     } else say(reason, "staged; the update is applied at the next start");
@@ -814,6 +820,9 @@ int update_boot_apply(struct vfs_table *t, unsigned drive, struct update_result 
             }
             if (e) { TRACE("rollback record %s -> %s error=%d\n", w->a, w->c, e); break; }
         }
+        /* Includes a record accepted by a previous interrupted attempt.
+         * The rollback name and bytes must survive before the original changes. */
+        e=err(vfs_flush_drive(w->t,drive)); if (e) break;
         if (w->entry.action == UPDATE_REMOVE) {
             int d = vfs_delete(w->t, w->a);
             if (d && d != -FS_ENOENT) { e = err(d); break; }
@@ -908,14 +917,15 @@ int update_boot_rollback(struct vfs_table *t, unsigned drive, struct update_resu
     if (!e) {
         out->target[0] = 0;
         (void)update_identity(t, drive, out->target);
-        e = join(w->a, drive, UPDATE_ROLLBACK_DIR, 0);
+        e=err(vfs_flush_drive(w->t,drive)); /* restored targets precede rollback-set reclamation */
+        if (!e) e = join(w->a, drive, UPDATE_ROLLBACK_DIR, 0);
         if (!e) e = purge_tree(w, w->a, "MANIFEST.CUP");
         if (!e) {
             static const char text[] = "rolled_back=1\n";
             e = write_text(w, UPDATE_APPLIED, text, sizeof(text) - 1);
         }
         if (!e) e=update_recovery_finish(t,drive);
-        if (!e) (void)vfs_flush_drive(w->t, drive);
+        if (!e) e=err(vfs_flush_drive(w->t, drive));
     }
     work_free(w);
     return e;

@@ -525,7 +525,9 @@ static void mount_probe_tests(void) {
         cut_probe_after_arm=!!fail;
         CHECK(probe_mount_crash()!=0 && media[0].cut==!!fail);
         exercise_cut_log=cut_probe_after_arm=false;
-        CHECK(cut_log_armed && cut_log_turns>2);
+        /* With cached metadata the first transport can be one DATA batch:
+         * a cut inside it emits ARM and one failed request record. */
+        CHECK(cut_log_armed && cut_log_turns>=2 && (fail || cut_log_turns>2));
         OK(bootlog_pause_drain(100));bootlog_resume_drain(); /* resumed on return */
         if (!fail) {
             CHECK(bootlog_try_sync()==-FS_EAGAIN && bootlog_due(fs_now_ms()));

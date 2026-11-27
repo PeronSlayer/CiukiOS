@@ -164,7 +164,8 @@ static __attribute__((noinline)) int fcb_service(struct dos_file *d,struct dos_f
         if (s->kind==DOS_FILE_REGULAR) {
             struct dos_storage_scope scope; dos_storage_table_enter(&scope,s->table,&d->request);
             e=vfs_handle_times(s->table,s->handle,fs_rd16(b+20),fs_rd16(b+22));
-            if (!e) e=vfs_commit(s->table,s->handle);
+            if (!e) e=((s->mode&0x4000) || dos_storage_private_close(s->table,s->handle)) ?
+                vfs_commit(s->table,s->handle) : dos_storage_close_status(s->table,s->handle);
             if (!e) e=fcb_release(d,m);
             dos_storage_leave(&scope); if (e) goto fail; goto done;
         }

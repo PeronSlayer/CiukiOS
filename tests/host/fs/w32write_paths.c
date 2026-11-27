@@ -80,8 +80,8 @@ static void report(const char *name,const struct cost *c) {
         (double)c->steps/n,c->max_steps,(double)c->clusters/n,(double)c->sectors[K_DATA]/n,(double)c->sectors[K_FAT]/n,
         (double)c->sectors[K_DIR]/n,(double)c->sectors[K_FSINFO]/n);
 }
-/* A write of at most 128 KiB is one FAT write transaction: five barriers
- * (data, detached chain, EOF link, directory entry, FSInfo). */
+/* Ordinary writes accept cache state; age/pressure can service one finite
+ * preceding batch. The per-call bound includes that checkpoint. */
 static bool baseline;
 static void bounds(const char *name,const struct cost *c) {
     if (baseline) return;
@@ -201,7 +201,8 @@ static void mixed_pattern(uint32_t user) {
     close_handle(h); close_handle(r);
     report("pattern=interleaved call=write",&writes); report("pattern=interleaved call=flush",&flushes);
     bounds("interleaved",&writes);
-    CHECK(flushes.max_barriers<=1 && flushes.max_flushes<=3); /* partial C2 pair plus completion */
+    /* DATA/allocation/live link/LFNs/owning entry; final hints share its flush. */
+    CHECK(flushes.max_barriers<=1 && flushes.max_flushes<=5);
     verify("C:\\Q3ADEMO\\MIXED.PK3",0x71,MIXED_BYTES,user);
 }
 int main(int argc,char **argv) {
@@ -232,5 +233,5 @@ int main(int argc,char **argv) {
     CHECK(!ua_munmap(client->memory,user,131072));
     client->w32=0; CHECK(!core_allocations); all_closed(); stop_collect(client);
     CHECK(!vfs_detach(&vfs,2)); vfs_destroy(&vfs); cache_destroy(&cache); fake_close(&disk[0]);
-    CHECK(!pages_used); free(ram); puts("PASS fx-w32write Win32 WriteFile cost per call, durable on return, exact bytes"); return 0;
+    CHECK(!pages_used); free(ram); puts("PASS fx-w32write Win32 WriteFile cost per call, explicit flush durability, exact bytes"); return 0;
 }

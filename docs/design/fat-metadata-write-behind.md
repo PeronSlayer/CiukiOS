@@ -1,0 +1,407 @@
+# FAT metadata write-behind (fx-vcache)
+
+Design accepted by the lead for round 2, 2026-11-27. Author: Codex.
+The final section of [fx-vcache](../directives/fx-vcache.md) approves all five choices.
+
+Authority: [fx-vcache](../directives/fx-vcache.md), rounds 1 and 2. This amends
+the [storage contract](vfs-storage-contract.md), including
+its FAT driver/publication rules, and [resource management C1/C2/C4](win98-class-resource-management.md#target-storage-and-cache-contract).
+It replaces ordinary-operation durability with cache acceptance for FAT
+metadata as well as file data. Explicit durability, recovery formats and
+security transaction commits retain their meaning. The final section records
+the implementation of the accepted design.
+
+## Evidence and source limits
+
+The Resource Kit was read in the owner's read-only extraction at
+`/home/peronslayer/Desktop/CiukiOS/build/rskt`. No licensed text or media is
+copied into the repository. These are the sections used:
+
+| ID | Primary source | Established behavior and consequence |
+| --- | --- | --- |
+| RK10a | Windows 98 Resource Kit, chapter 10, `wrkc10_6.htm`, “VCACHE and CDFS Supplemental Cache” | VFAT and VCACHE cache disk reads and writes; cache memory grows and shrinks with available memory. CDFS has a separate cache. Use the shared cache, with pressure feedback. |
+| RK10b | Chapter 10, `wrkc10_7.htm`, “File System Management”, table 10.8 and following VFAT paragraph | VFAT accepts writes into cache and writes them to disk later. Returning success from an ordinary mutation need not imply stable storage. |
+| RK10c | Chapter 10, `wrkc10_9.htm`, “Troubleshooting Disks and File Systems”, table 10.10 | Disabling write-behind leaves read caching and makes successful saves reach disk; disabling synchronous commits is a separate reliability-reducing setting. |
+| RK28 | Chapter 28, `wrkc28_5.htm`, “Installable File Systems” / “VFAT File System” | The cache pool adapts to application/network demand and shares memory with the memory manager; cache mapping avoids duplicate copies. A fixed allocation of all spare RAM is not the model. |
+| RK26 | Chapter 26, `wrkc26_4.htm`, “Optimizing File System Performance” | Names `BufferIdleTimeout`, `BufferAgeTimeout`, `VolumeIdleTimeout`; mobile profiles flush more frequently. Also describes optional removable-disk write-behind and the normal synchronous Commit File API. No numeric timeout defaults are supplied here. |
+
+Online primary sources checked before drafting this proposal (retired KB
+articles below are Microsoft's text preserved by third-party archives):
+
+| ID | Source | Use and limit |
+| --- | --- | --- |
+| MS1 | [Microsoft KB247485, File System troubleshooting settings](https://ftp.zx.net.nz/pub/archive/ftp.microsoft.com/MISC/KB/en-us/247/485.HTM) | Applies to 98/98 SE/ME: synchronous commits are the default; global write-behind can be disabled. |
+| MS2 | [Microsoft KB165503, troubleshooting options](https://jeffpar.github.io/kbarchive/kb/165/Q165503/) | Documents `DriveWriteBehind=0` and the registry path for Windows 95. The spelling corroborates the setting; this article alone does not establish 98 defaults. |
+| MS3 | [Microsoft, FlushFileBuffers](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-flushfilebuffers) and [flushing buffered I/O](https://learn.microsoft.com/en-us/windows/win32/fileio/flushing-system-buffered-i-o-data-to-disk) | Explicit file flush writes pending information; ordinary close is distinct. Modern API documentation corroborates the interface, not historical VFAT scheduling. |
+| MS4 | [Microsoft, File Caching](https://learn.microsoft.com/en-us/windows/win32/fileio/file-caching) | Data and metadata caching, explicit flush and write-through. Its one-second/one-eighth lazy-writer description is not evidence for Windows 98 VCACHE timers. |
+| MS5 | [Microsoft KB273017, ScanDisk after apparently correct shutdown](https://www.betaarchive.com/wiki/index.php/Microsoft_KB_Archive/273017) | 98 SE/ME could lose data remaining in IDE device caches after the OS cache was drained. Keep qualified hardware flushes; a delay alone is not a durability proof. |
+| MS6 | [Microsoft KB253912, large-RAM Vcache failures](https://www.betaarchive.com/wiki/index.php?title=Microsoft_KB_Archive/253912) and [KB108079, cache bounds](https://jeffpar.github.io/kbarchive/kb/108/Q108079/) | 98's maximum depends on boot RAM and consumes system-arena addresses. `MaxFileCache` can bound it; Min/MaxFileCache units are KiB (108079 addresses WfW/95). The 512 MiB workaround is not a cache-size recommendation for CiukiOS. |
+| MS7 | [Microsoft FAT specification 1.03](https://www.pcjs.org/documents/papers/microsoft/MS_FAT_OVERVIEW_103-2000-12-06.pdf), FAT[1], FSInfo, directory/LFN structures | Defines clean/error bits, ownership and advisory hints. Supplies no lazy-writer schedule or crash transaction protocol. |
+| MS8 | [Microsoft MS-DOS 4.0 Programmer's Reference, Function 68h](https://www.pcjs.org/documents/books/mspl13/msdos/dosref40/) | Commit updates the disk image without closing the handle. The directive and existing DF5 contract also require 6C00h auto-commit. |
+| MS9 | [Microsoft, FSCTL_LOCK_VOLUME](https://learn.microsoft.com/en-us/windows/win32/api/winioctl/ni-winioctl-fsctl_lock_volume) and [PBT_APMSUSPEND](https://learn.microsoft.com/en-us/windows/win32/power/pbt-apmsuspend) | Corroborate flushing before exclusive access and saving before suspend. Their modern NT implementation/timing is not transplanted into the 98 model. |
+
+The cited Kit sections do **not** establish a universal numeric VCACHE lazy
+delay, a periodic full-flush interval, a dirty percentage, exact FAT write
+ordering, or the installed default of the removable option. This design
+adopts the documented behavior and labels its scheduling/ordering choices
+as CiukiOS policy. It does not claim to reproduce undocumented 98 constants.
+
+## Round 1 implementation baseline and gap
+
+* `fat.c:publication_stage`, `writesec`, `barrier` and
+  `transaction_durable` connect metadata steps to stable cache barriers.
+  `write_range` temporarily enables `write_behind` for ordinary physical
+  initialized data; it is not a mount-wide metadata policy.
+* `fat_transaction` retires operations with a durability request except
+  WRITE/EXTEND and explicitly buffered log writes. Create, rename, remove,
+  truncate, time/attribute and label changes consequently drain small work.
+* `cache.c:ordered_accept`, `stage_ready`, `barrier` already distinguish
+  acceptance from durability. DATA can be written early; CHAIN and DIRECTORY
+  are held for a finite checkpoint. Only three stages exist. Mapping DELETE,
+  RECLAIM and RENAME indiscriminately to DIRECTORY cannot safely generalize it.
+* `cache_dirty_age()` uses 1000 ms for desktop, 500 ms for mobile and 2000 ms
+  for server. Ordered FAT batches currently use a separate fixed 1000 ms
+  age and 1 MiB initialized-data threshold. These are CiukiOS choices.
+* `vfs_commit`/`vfs_flush_drive` request FAT_TX_COMMIT. Native close is not
+  fsync. The DOS unified IFS additionally commits dirty closes; its O_SYNC
+  writes explicitly commit. Audit these callers rather than treating a
+  source-level call to `barrier` as proof that durability was requested by
+  the application.
+* `owner_store.c:owner_persist` flushes a snapshot before its commit marker;
+  `owner_vfs.c` supplies real VFS commits and drive barriers. Accounts and
+  resize have separate durable protocols, not incidental FAT stage fences.
+
+[fx-instwin32](../validation/fx-instwin32.md) records 22,424 barriers taking
+215 s of the Wise copy phase. That is prior integration evidence, not a new
+measurement in this worktree. The existing 631-file Wise-pattern host test
+passes unchanged; round 2 must add actual barrier/transport measurements.
+
+## Completion and explicit flush contract
+
+One mounted-volume view remains authoritative for native, Win32 and DOS
+clients, including their reads, enumeration, free-space accounting, open
+nodes, mapped aliases and pending rename/delete identities. Cache ownership
+outlives handle close and transaction retirement. No private metadata cache
+or persistent journal is introduced for ordinary files.
+
+| Operation | Required successful completion |
+| --- | --- |
+| Ordinary create/mkdir, data write/append, truncate, delete/rmdir, rename/replace, attributes/times, volume label | All accepted changes and dependency state are owned by the cache; live readers see the completed operation. No per-operation stable-media checkpoint. Validation, sharing, permissions and ENOSPC still precede visible success. |
+| Ordinary native/Win32 close | Publish final metadata and release the handle. Do not force a volume sync merely because a handle closes. Report known errors; retain delayed errors after the handle disappears. |
+| Ordinary DOS close on a shared physical FAT volume | Publish SFT times/size and retire references without an unconditional VFS commit. Preserve DOS errors and critical-error retry state. Existing explicit provider seal/commit requirements for a private logical DOS disk are separate and remain durable. |
+| Win32 FlushFileBuffers, native fsync/explicit sync, DOS INT 21h AH=68h and Reset Disk | Capture a finite accepted frontier, drain its data and metadata dependencies, flush qualified device caches, and return errors. A file flush may conservatively drain its device, as today. |
+| DOS 6C00h BX bit 14 (0x4000) auto-commit, Win32 FILE_FLAG_WRITE_THROUGH | Each completed modifying call must include its metadata in a successful durable frontier. Preserve short-write/error and DOS retry semantics. NO_BUFFERING alone does not imply a metadata flush. |
+| Volume lock / raw-write lease | Quiesce filesystem writers, drain and invalidate coherent aliases before granting exclusive access. Unlock does not certify future writes. Preserve blockers and managed-system-disk policy. |
+| Dismount, Safely Remove/eject | Exclude new mutations, drain every partition of the device, then perform the existing clean-flag/detach sequence. Failed flush refuses successful removal/dismount. |
+| Shut Down / Restart | Keep existing application/service save ordering; stop admission, join active transactions and writer, drain all volumes and durable stores, then clean flags and power transition. No reboot on a refused drain. |
+| Suspend | Finish notifications/saves, stop new mutations during capture and drain with the existing bounded power request. Keep mounts and in-use flags; resume admission on resume or refused suspend. A timeout leaves retryable debt and refuses a successful normal suspend. Critical power loss remains an unclean interruption. |
+
+Durability includes metadata needed to find the file again (including parent
+directory growth and rename), not just its data sectors. A later overwrite
+need not survive an earlier flush, but cannot erase its dependency evidence
+while that flush is running. Later producers cannot extend the captured
+frontier indefinitely. Device/media generation and cache epoch fencing remain.
+
+Explicit commit semantics stay synchronous. Implementing the independent
+Windows troubleshooting option that disables synchronous commits is outside
+this change; it must not be silently enabled to improve installer timing.
+
+## Lazy writer scheduling and pressure
+
+Proposed policy for review: use the **existing** role-dependent age for all
+ordinary physical FAT debt: desktop 1000 ms, mobile 500 ms, server 2000 ms.
+This unifies metadata and DATA scheduling and removes the fixed ordered-age
+exception. A first dirty timestamp is not reset by hot rewrites, rename,
+close, or a file receiving another write. RK26's three timeout names describe
+idle/age roles; these numbers are not attributed to Windows.
+
+The writer must wake at the earliest age deadline, existing dirty-budget
+threshold, initialized-data 1 MiB boundary, explicit flush, or pressure
+request. Metadata-only work participates even if there are no new file-data
+bytes. After each bounded slice it reschedules unfinished work; there is no
+additional mandatory quiet interval. A healthy frozen batch includes its
+final device flush on that service pass, rather than leaving the current C2
+directory tail for another second. Completion latency still includes actual
+device service, scheduling and named blockers; age is a dispatch deadline,
+not a guarantee that arbitrarily slow hardware becomes durable in 1 s.
+
+Retain the current C1 thresholds, writer wakeups, bounded 64-sector/32 KiB
+transport batches, 1 ms bookkeeping yields and finite admission reservations.
+There is no fixed “flush every N closes” rule. No work runs in an IRQ or a
+memory allocator. Readers never synchronously evict dependent dirty metadata.
+Pressure requests an early checkpoint, then producers wait without retaining
+namespace/volume locks needed by the worker; failure to reserve memory is a
+bounded admission error before mutation, not a new panic path.
+
+All cache data, base/phase images, dependency descriptors, held reclamation
+state and writeback workspace count in the existing ledger and dirty-credit
+budget. Reuse the existing 2 MiB floor, 8 MiB initial target and
+`min(32 MiB, usable_NORMAL/8)` ceiling, with reserve/hysteresis precedence.
+No memory limit is raised. Current `cache_init`/adaptive recalculation derive
+the dirty budget from total allocated cache pages, while C1 describes data
+bytes: round 2 must report both quantities and preserve the installed budget
+unless a separate measured change is reviewed. Do not obtain more metadata
+memory by excluding it from the limit.
+
+RK10/RK28 and MS6 establish dynamic sizing and address-space constraints,
+not a recommended percentage of RAM. MinFileCache/MaxFileCache are distinct
+from the current `system_perf.min_kib/max_kib`, which bound the **pagefile**.
+Do not repurpose those fields or introduce a fixed-RAM cache in this lane.
+
+## FAT driver ordering without foreground stage commits
+
+Retain the repairability goal under atomic complete sector writes and
+truthful device flushes: uncommitted operations may disappear, leave orphan
+chains/LFNs or divergent FAT copies, but must not create crosslinks or publish
+new bytes before their initialization. Existing in-place overwrites can be
+partial after a crash. This is a CiukiOS ordering guarantee, not a claim
+about undocumented VFAT internals or transactional FAT on Windows 98.
+
+`publication_stage` boundaries in ordinary operations become **dependency
+fences in memory**. They must not call `cache_barrier_record` as an automatic
+side effect. The background worker batches independent operations, retaining
+stable-media ordering only at shared dependency boundaries. Explicit commits
+use the same dependency engine synchronously. Simply returning success from
+every existing `barrier()` call would discard required ownership ordering
+and is not this design.
+
+The worker freezes a finite device frontier using existing C2 admission
+fencing. Proposed ordered classes, skipping empty classes and already-stable
+predecessors, are:
+
+1. Retire old owning entries or shorten old visible extents that must precede
+   a rename ownership transfer or reclamation. Make these retirements stable.
+2. Initialize new file/directory data and zero gaps. Make initialized data
+   stable before any owning chain/entry can expose it.
+3. Publish detached allocations and live chain extensions in every FAT copy.
+   Make required chain state stable before new directory ownership/length.
+4. Publish final short entries, lengths, names, attributes and timestamps,
+   with valid LFN construction and directory-parent dependencies. Make changed
+   ownership stable before releasing the replaced/truncated chains.
+5. Reclaim detached chains; update FSInfo from the resulting authoritative
+   state, then complete the final qualified flush. Only now release reusable
+   cluster credits and advertise the captured frontier as durable.
+
+A new-file copy batch normally needs DATA, FAT and DIRECTORY flushes shared
+across all files, not one flush per file or metadata step. A metadata-only
+batch needs only its relevant classes. Destructive dependencies can require
+more classes; no one-pair bound is claimed for arbitrary delete/rename/COW.
+This specifically supersedes the old C2 restriction that only WRITE/EXTEND
+are buffered. The 1 MiB threshold bounds accumulated work, not file count.
+
+Operation rules for the next implementation:
+
+* Preserve every FAT copy, FAT12 split-entry protection and nibble/high-bit
+  handling. Dirty/error flag writes are a separate synchronous control path;
+  they must never be accidentally buffered by a mount-wide policy flag.
+* Keep allocation claims reserved before acceptance. Freed/truncated/replaced
+  clusters remain unavailable for reuse until old ownership is durably gone
+  and their reclaim frontier completes. A stale on-disk pointer must never
+  acquire another file's freshly reused cluster. Count pending-free capacity
+  separately from available space; if necessary request an early checkpoint.
+* A cross-directory rename, or same-directory rename using a new owning slot,
+  retires the old owning short entry before publishing its new owner. A cut
+  can orphan the chain. An in-place same-slot rename can use one sector image.
+  Directory moves also retain `..` and ancestry validation dependencies.
+* Retain existing explicit-truncate COW semantics: prepare the replacement,
+  publish new ownership, then reclaim the old chain. Do not turn a small
+  truncation into a foreground flush or change ordinary overwrite into COW.
+* Coalesce compatible sector versions and intermediate names (for example a
+  new temporary file renamed before any checkpoint) only when no required
+  stable predecessor is lost. A FAT sector can contain both new allocations
+  and pending frees; a directory sector can contain both old tombstones and
+  new owners. One mutable image with the maximum stage tag is insufficient.
+* Preserve a bounded pre-change/phase image where one sector spans conflicting
+  ordering classes. The early retirement image must not contain a later
+  owning entry from that same sector. Merge unrelated field changes through
+  existing guarded transaction rebasing. Snapshot storage and dependencies
+  must be reserved before visibility, coalesced by compatible phase rather
+  than kept as an unbounded history of syscalls. If a safe coalesce cannot
+  fit, checkpoint the preceding finite batch before admitting the operation.
+* FSInfo is advisory and written behind after the FAT effects it describes.
+  Dirty-volume recovery recomputes/validates hints; clean trusted mounts keep
+  their existing fast path. Never replace ownership checks with an FSInfo
+  count or claim an unknown hint is an allocation proof.
+
+Keep source bytes immutable while issued I/O owns them. Preserve redirtied
+versions and dependencies when an older snapshot completes. Cancel/timeout
+may interrupt a drain without discarding accepted data, pending frees or
+final device-flush debt. Report stable completion only after all applicable
+classes and final flush succeed. Physical errors stay sticky and revoke only
+the affected writable volume/device. No new panic or silent rollback promise.
+
+## Dirty volumes, recovery and removable media
+
+Before the first accepted writable mutation, preserve the existing durable
+per-copy in-use transition in FAT[1]. A lazy flush leaves an active volume
+dirty. Only the existing quiesced clean-unmount path can clear it, after all
+debt and qualified flushes succeed. FAT12 has no equivalent FAT[1] clean bit;
+do not invent one. I/O-error indications and deliberately preserved dirty
+state remain distinct from a clean flag.
+
+An unclean boot still invokes the current ScanDisk/read-only integrity gate;
+dirty-only consistent media can recover by existing policy. Lost chains,
+copy disagreements and other damage retain their present proof/repair or
+refusal rules. ScanDisk cannot restore data never made durable. Do not mark
+a dirty volume clean to shorten boot or silently choose a divergent FAT copy.
+Torn sectors and lying hardware remain outside the atomic-sector guarantee.
+
+RK26 documents removable write-behind as optional without proving its default.
+Propose retaining C2's conservative **default off** for removable write-behind,
+with an explicit “Enable write-behind caching on all removable disk drives”
+option. This needs lead approval: newer publication-group prose and the actual
+`write_range` path currently also buffer ordinary removable DATA, contrary
+to older C2 write-through prose. Neither of these contradictory statements
+should silently become the default. With the option off, an ordinary
+removable mutation completes through the same full durable drain; with it on,
+metadata and data both follow this lazy policy. Both modes require Safely
+Remove, media-generation fencing and qualified transport durability. Confirmed
+write-through USB devices need no unsupported device flush command; the
+software cache still must drain. A global disable overrides the removable
+option. Surprise removal reports lost/incomplete debt, never success.
+
+## Global troubleshooting setting
+
+Provide the English checkbox “Disable write-behind caching for all drives”
+under System Properties > Performance > File System > Troubleshooting.
+Unchecked is the proposed ordinary fixed-drive default. Checked retains
+read caching and causes successful ordinary data **and metadata** mutations
+to include stable completion; it does not just run the lazy timer sooner.
+This matches RK10c/MS1. It does not disable the device cache or alter the
+independent Commit File semantics.
+
+Proposed integration: persist a distinct machine performance setting through
+the existing authorized machine-setting path, defaulting compatibly when an
+old file omits it. Report that a restart is required and apply the saved
+policy at next boot; the current boot keeps its old policy until the normal
+shutdown drain completes. This avoids a half-applied mode while dirty writes
+are pending. A failed save or refused restart must not claim activation.
+Extend parsing/serialization and UI together; do not reuse pagefile bounds.
+No public ABI/SDK addition is expected. Any necessary one must have the ABI
+oracle, ABI host section and generated API-reference update required by the
+integration instructions.
+
+## Durability tests and acceptance changes for round 2
+
+| Area | Required assertion / change |
+| --- | --- |
+| Ordinary metadata/data | With ample credits and a parked worker, mutations and close return, other clients read the new state, and no operation-induced durability barrier occurs. Metadata-only debt wakes the writer. Run FAT12/16/32, all mutation types and directory growth. |
+| Timing / pressure | Fake-clock desktop/mobile/server deadlines, continuous redirty, idle final flush, 1 MiB boundary, all-dirty pressure, bounded admission/OOM, cross-volume readers and worker progress. No new limits or unbounded phase-image history. |
+| Shared sectors | Adversarial allocation/free in one FAT sector, rename/delete/new-owner in one directory sector, slot reuse, rename chains and cross-directory moves. Cut every allowed write and flush, including between FAT copies and within transport batches. |
+| Power-cut oracle | Tests that inferred durability from ordinary success must use explicit commit for persistence assertions. Separately test a pre-commit cut allowing lost recent work under the repairability rules above. Do not weaken crosslink, initialized-byte, dirty-flag or committed-frontier checks. |
+| Explicit APIs | FlushFileBuffers/fsync/68h/6Ch auto-commit/Reset Disk, write-through, full drive sync, lock, dismount, safe removal. Verify disk/remount bytes and parent metadata, not just cache hits; inject final-flush failure, timeout and cancellation. |
+| Safe restart / suspend | Keep `test_power_end.c`, `test_storage_power_flush.c`, storage and log recovery assertions. Start with dirty data **and** metadata; success survives a simulated reboot, failed drains retain in-use state and refuse transition. |
+| Resize / conversion / defrag | Keep their explicit lock/drain and existing redo commit/apply/clear barriers. No journal record, MBR/EBR publication or loader-replay boundary becomes lazy. Exercise pending ordinary metadata before lease acquisition. Existing old/new and replay assertions remain strict. |
+| Accounts / OWNER | Keep allocator high-water marks, account intent/database/checkpoint commits, OWNER snapshot-before-marker barriers, namespace bindings and fail-closed recovery. Audit rename-to-final callers for an explicit subsequent commit. Extend real VFS-backed power cuts, including resize-owner reopen. Account UI success still follows its service's durable receipt. |
+| Global disable / removable option | Read hits remain cached; ordinary writes and metadata are stable on success when disabled globally or on write-through removable media. Test old settings files, protected persistence, restart application, option precedence and missing/changed media. |
+| Wise measurement | Extend the existing production Win32/VFS/FAT/cache fixture with create/write/time/attribute/close/rename, the live worker and explicit final drain. Count foreground barriers, worker checkpoints, hardware flush commands, bytes, dirty/phase-image peak and wall time. Run enabled vs disabled with identical files and modeled device delays. Assert identical aliases/content/fsck and zero per-file barriers below budget, not merely faster host CPU time. |
+
+Use existing `test_cache_writeback`, `test_fat_transactions`, FAT concurrency,
+publication, write-in-place, ScanDisk, power-cut, storage power-flush,
+OWNER/account/resize host harnesses. Extend them only where the new behavior
+needs a real observation; do not delete durability cases just to get green.
+The 631-file fixture is host evidence for a Wise-like pattern; an original
+installer and acc-installers/acc-t23 remain later lead evidence. The historic
+215 s cannot be subtracted from a new installation without measuring it.
+
+Keep `acc-safe-restart-shutdown` and `acc-accounts` in `acc-t23`, and
+`acc-disk-resize` / `acc-disk-extend-big` in `acc-disk-resize`, as strict
+post-drain/reboot acceptance. Add pending metadata before their transitions
+and verify OWNER/account reopen after resize; retain the `no-owner-loss`
+assertion. A timer delay, a cached read or an ordinary close cannot replace
+the required durable save/transition. Unclean-cut cases use the separate
+recovery oracle; these successful-transition cases must not be relaxed.
+
+## Lead review items and next round
+
+1. Approve the all-metadata completion table, including ordinary DOS physical
+   close, while retaining private logical journal seals and explicit commits.
+2. Approve shared background dependency checkpoints and bounded phase images
+   instead of foreground stage barriers. This keeps the existing stronger
+   repairability guarantee without asserting that Windows had this algorithm.
+3. Approve unifying role deadlines at 500/1000/2000 ms and finishing the final
+   tail in the same drain. Exact Windows timeout defaults remain unverified.
+4. Resolve the existing removable-policy contradiction: proposed default off
+   with explicit opt-in and global-disable precedence.
+5. Approve restart-applied troubleshooting settings through the existing
+   protected performance configuration, without changing memory bounds.
+
+Round 1 stops here as fx-vcache requires. Round 2 implements the reviewed
+contract, adds the host/crash measurements above, and records exact results.
+
+
+## Round 2 implementation
+
+The accepted completion table is implemented on ordinary VFS FAT transactions;
+low-level maintenance, recovery and private logical-provider protocols retain
+explicit durability. Ordinary DOS handle/FCB/IFS close publishes times and
+retires references without committing shared physical FAT. Explicit commits,
+auto-commit writes and non-physical providers keep their commit paths.
+
+The shared worker refines the five conceptual ordering classes into eight
+physical phases: RETIRE, DATA/prepare, detached CHAIN, live LINK, LFN NAMES,
+DIRECTORY, RECLAIM and FSInfo HINT. A live link must not overtake its detached allocation
+in another FAT sector. Hints follow reclamation; when no reclamation exists,
+DIRECTORY and HINT share the final flush. Empty phases issue no flush.
+These are CiukiOS repairability rules derived from FAT ownership, not claimed
+Windows 98 internal algorithms (MS7).
+
+Each metadata sector owns at most seven cumulative prefix images, using
+exclusively pinned 512-byte slots from the existing cache data pages. Phase
+masks occupy descriptor padding; the image-chain pointer shares the ordinary
+group field while the block belongs to the frozen device batch. The i686
+minimum descriptor density remains eight page headers per metadata page.
+There is no allocation per syscall history, no new heap pool and no increase
+to the configured cache or dirty limits. Images count in dirty credits and
+remain owned through the final flush. Admission chunks account for this cost.
+
+Field patches propagate into the current phase and its successors, preserving
+independent FAT12 nibbles. Directory retirements/ownership use whole 32-byte
+records. Directory terminator preparation becomes stable before LFN NAMES, which
+in turn precedes owning short entries. Retiring a never-published entry keeps
+the old 00 terminator in early prefix images, so stale foreign entries beyond
+it cannot become owners before their initialization. The existing
+CDGROW1 growth intent uses a retained DATA prepare image; later initialization
+of that same sector is delayed to NAMES. Thus both FAT link copies become
+stable before the intent can be overwritten, including ordinary cached growth.
+Several extensions of one directory can share a batch. Recovery validates
+every consecutive empty prepare record through a common terminal EOC before
+accepting an interrupted link; a plausible successor FAT link alone is
+insufficient. The resumable census retains its header/FAT/zero-data turn
+budgets while walking this proof. The complete volume ownership proof still
+precedes repair, which finishes each link before clearing its target record.
+
+Reclaimed cluster entries remain held by their pre-reclaim image until the
+frontier's final flush. Allocation checks exact entry bits, including FAT12
+split entries; reported available space excludes held frees. Pressure drains
+a finite preceding frontier before reusing that capacity. A cancelled drain
+retains its phase cursor, snapshots and final-flush debt; later admission
+cannot pass it. Legacy/control publications first drain conflicting lazy
+images. No new panic path is introduced.
+
+`disable_write_behind` and `removable_write_behind` are optional version-1
+machine performance keys, both defaulting to zero. The existing protected
+setting service saves them, and only boot settings loading changes the kernel
+policy. Control Panel adds the Removable Disk and Troubleshooting pages with
+the accepted English labels and the existing restart-required notification.
+The pagefile bounds are unchanged. These fields are kernel/Control Panel
+configuration, not a public syscall/SDK ABI.
+
+OWNER publishes its staged namespace through `owner.c`'s explicit backend
+barrier before saving records; `owner_store.c` retains snapshot-before-marker
+flushes. Account database/blob rotation already places explicit flush/barrier
+calls after rename (`apps/accounts/store.c`, `persist.c`). They do not inherit
+ordinary rename durability. Resize/conversion/defrag keep their lease and redo
+protocols. Power tests now start with closed ordinary metadata/data still dirty.
+OTA explicitly drains published rollback records before changing originals,
+final install names before returning, restored targets before discarding the
+rollback set, PENDING removal before staged-source reclamation, and a purge
+before its retained manifest disappears. Final flush errors propagate. These
+are the update protocol's existing durable boundaries, no longer implicit in
+ordinary FAT rename/delete completion.
+
+The primary-source evidence above was rechecked for round 2: RK10/RK26/RK28,
+MS1/MS3/MS4/MS7/MS8/MS9. Role ages remain the accepted existing CiukiOS policy;
+modern NT cache-manager timing and NTVDM are not used as Windows 98 evidence.
+Exact host commands, before/after Wise measurements, outcomes and sandbox-only
+lead reruns are recorded in `build/codex/vcache-report.md`.

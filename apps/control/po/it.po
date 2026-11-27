@@ -5903,6 +5903,18 @@ msgid "Virtual Memory"
 msgstr "Memoria virtuale"
 
 #: apps/control/hardware.inc
+msgid "Hard Disk"
+msgstr "Disco rigido"
+
+#: apps/control/hardware.inc
+msgid "Removable Disk"
+msgstr "Disco rimovibile"
+
+#: apps/control/hardware.inc
+msgid "Troubleshooting"
+msgstr "Risoluzione dei problemi"
+
+#: apps/control/hardware.inc
 msgid "Typical role of this computer; read-ahead: None, 16, 32 or 64 KB."
 msgstr "Ruolo tipico del computer; lettura anticipata: Nessuna, 16, 32 o 64 KB."
 
@@ -5921,6 +5933,14 @@ msgstr "Server di rete"
 #: apps/control/hardware.inc
 msgid "Read-ahead"
 msgstr "Lettura anticipata"
+
+#: apps/control/hardware.inc
+msgid "Enable write-behind caching on all removable disk drives"
+msgstr "Attiva la cache write-behind su tutte le unità disco rimovibili"
+
+#: apps/control/hardware.inc
+msgid "Disable write-behind caching for all drives"
+msgstr "Disattiva la cache write-behind per tutte le unità"
 
 #: apps/control/hardware.inc
 msgid "Full; Most: software cursor; Basic: safe software blits; None: DIB.\nRestart the computer to apply the setting."

@@ -106,9 +106,13 @@ static void boot_settings(void)
     assert(system_perf_parse(&p,drive,sizeof(drive)-1) && p.swap_drive==3);
     const char kib[]="version=1\nvm=1\nmin_kib=0\nmax_kib=20005\ngraphics=2\n";
     assert(system_perf_parse(&p,kib,sizeof(kib)-1) && !p.min_kib && p.max_kib==20005 && p.graphics==2);
+    assert(!p.disable_write_behind && !p.removable_write_behind); /* old configuration */
+    const char cache_options[]="version=1\ndisable_write_behind=1\nremovable_write_behind=1\n";
+    assert(system_perf_parse(&p,cache_options,sizeof(cache_options)-1) && p.disable_write_behind && p.removable_write_behind);
     const char mixed[]="version=1\nmin_kib=4\nmin_mb=16\n"; assert(!system_perf_parse(&p,mixed,sizeof(mixed)-1));
     const char *bad[] = {"version=1\nmin_mb=33\n", "version=1\nvm=1\nmin_kib=128\nmax_kib=32\n", "version=1\nmax_kib=42949672960\n",
-        "version=1\nvm=-1\n", "version=1\nversion=1\n", "version=2\n", "role=1\n", "version=1\ngraphics=4\n",
+        "version=1\ndisable_write_behind=2\n", "version=1\nremovable_write_behind=2\n",
+        "version=1\ndisable_write_behind=1\ndisable_write_behind=0\n", "version=1\nvm=-1\n", "version=1\nversion=1\n", "version=2\n", "role=1\n", "version=1\ngraphics=4\n",
         "version=1\nswap_drive=1\n","version=1\nswap_drive=26\n","version=1\nswap_drive=3\nswap_drive=4\n"};
     for (unsigned i = 0; i < sizeof(bad) / sizeof(*bad); i++) { p = old; assert(!system_perf_parse(&p, bad[i], strlen(bad[i])) && !memcmp(&p, &old, sizeof(p))); }
     puts("PASS G30B boot profile selection, disable/driver/remove and performance validation");
@@ -118,15 +122,19 @@ static void settings_io(void)
     settings_volume.volumes[2] = (void *)1;
     for (settings_native=0;settings_native<2;settings_native++) {
         settings_legacy=settings_fail=0;
-        settings_perf = "version=1\nrole=2\nread_ahead=0\ngraphics=0\nvm=2\n";
+        settings_perf = "version=1\nrole=2\nread_ahead=0\ngraphics=0\nvm=2\ndisable_write_behind=1\nremovable_write_behind=1\n";
         hp_init(&profiles); assert(!hp_copy(&profiles, 0, "Docked"));
         struct ciuki_device_record nic = {.id=0x10058, .class_id=CIUKI_DEVICE_NETWORK, .state=CIUKI_DEVICE_READY};
         struct dc_result r; assert(!hp_apply(&profiles, 1, &nic, DC_DISABLE, NULL, &r));
         assert(hp_save(&profiles, text, sizeof(text)) > 0); settings_hw = text;
         system_profile_select(1); system_settings_load(&settings_volume);
         assert(system_performance()->role == 2 && !system_performance()->read_ahead && system_performance()->vm == 2);
+        assert(system_performance()->disable_write_behind && system_performance()->removable_write_behind);
+        settings_perf="version=1\nrole=2\n"; /* saving alone cannot apply a running policy */
+        assert(system_performance()->disable_write_behind && system_performance()->removable_write_behind);
         assert(!system_device_allowed(nic.id, "e100") && !settings_fd && !settings_tables);
         settings_legacy = 1; system_hw_parse("", 0, 0); system_settings_load(&settings_volume);
+        assert(!system_performance()->disable_write_behind && !system_performance()->removable_write_behind);
         assert(!system_device_allowed(nic.id, "e100") && !settings_fd && !settings_tables);
         system_boot_hw_copy(text, strlen(text), 1); settings_fail = 1;
         system_settings_load(&settings_volume); /* read error retains the loader's exact boot policy */

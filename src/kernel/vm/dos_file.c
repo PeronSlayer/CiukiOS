@@ -720,7 +720,8 @@ static __attribute__((noinline)) int handle_service(struct dos_file *d,struct do
         if (ah==0x3e) {
             if (s->kind!=DOS_FILE_REGULAR) return release_slot(d,p,f->bx);
             struct dos_storage_scope scope; dos_storage_table_enter(&scope,s->table,&d->request);
-            if (s->written) e=vfs_commit(s->table,s->handle);
+            if (s->written) e=((s->mode&0x4000) || dos_storage_private_close(s->table,s->handle)) ?
+                vfs_commit(s->table,s->handle) : dos_storage_close_status(s->table,s->handle);
             if (!e) e=release_slot(d,p,f->bx);
             dos_storage_leave(&scope); return e;
         }
