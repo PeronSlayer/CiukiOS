@@ -89,6 +89,14 @@ static int idle(void *ctx)
 static int revoke(void *ctx, unsigned owner)
 { (void)ctx; (void)owner; ++m.revokes; return m.revoke_error; }
 static int server_revoke(void *ctx) { return revoke(ctx, 0); }
+static int server_reclaim(void *ctx, unsigned owner)
+{
+    (void)ctx;
+    assert(dri1_server_owner_live(&server, owner) < 0);
+    assert(dri1_dma_begin(&device, owner) < 0); /* no admission during cleanup */
+    assert(!dri1_dma_staging(&device, owner, 0));
+    return dri1_dma_reclaim(&device, owner);
+}
 static int auth(void *ctx, uint32_t magic) { (void)ctx; (void)magic; return -EACCES; }
 static int verify(void *ctx, unsigned owner, unsigned generation, const uint32_t *words,
                   unsigned count, const void *sarea, unsigned bytes)
@@ -139,7 +147,7 @@ static void start(unsigned chip)
     assert(!dri1_dma_open(&device, &platform, &c));
     struct dri1_server_config s = {.generation=7, .owner=1, .framebuffer=0x1000000,
         .framebuffer_bytes=8192, .driver="trident_dri", .busid="PCI:0:1:0",
-        .auth=auth, .revoke=server_revoke};
+        .auth=auth, .revoke=server_revoke, .reclaim=server_reclaim};
     assert(!dri1_server_bind(&server, &device, &s));
     assert(dri1_server_open(&server, "trident_dri", NULL) > 0);
     assert(!dri1_server_busid(&server, "PCI:0:1:0"));
@@ -173,7 +181,7 @@ static void finish(void)
 {
     m.idle_fault = m.revoke_at_idle = 0; m.revoke_error = 0;
     assert(!dri1_server_preclose(&server)); /* works after generation loss */
-    assert(!dri1_server_context_destroy(&server, m.context));
+    if (m.context) assert(!dri1_server_context_destroy(&server, m.context));
     assert(!dri1_server_context_destroy(&server, m.other_context));
     assert(!dri1_server_close(&server));
     assert(!dri1_server_unbind(&server));
@@ -311,12 +319,107 @@ static void failures(unsigned chip)
         finish();
     }
 }
+static void client_files(unsigned chip)
+{
+    for (unsigned fault=0; fault<2; ++fault) {
+        start(chip);
+        int index=-1, bytes=-1;
+        drm_dma_t grant={.request_count=1, .request_size=65536,
+            .request_indices=&index, .request_sizes=&bytes};
+        assert(!dri1_dma_begin(&device, 18) && !dri1_dma_grant(&device, &grant));
+        assert(grant.granted_count == 1 && index == 1);
+        memset(device.buffers[0].address, 0x17, 65536);
+        memset(device.buffers[0].staging, 0x17, 65536);
+        memset(device.buffers[1].address, 0x18, 65536);
+        memset(device.buffers[1].staging, 0x18, 65536);
+        uint32_t drawable=0;
+        assert(!dri1_server_drawable_create(&server, 17, &drawable) && drawable);
+        /* A retained pending buffer need not be this_buffer. A full idle
+         * proof must clear this file's pending flag before its reuse. */
+        device.buffers[0].pending=1;
+        dri1_hw_lock *lock=device.maps[0].handle;
+        lock->lock=0xc0000000u | m.context; /* held + contended */
+        server.locked=server.current=m.context;
+        unsigned allocations=m.allocations;
+        if (fault) {
+            m.idle_fault=m.idles+1;
+            assert(dri1_server_client_close(&server, 17) == -EBUSY);
+            assert(device.buffers[0].owner == 17 && device.buffers[0].pending);
+            assert(lock->lock == (0xc0000000u | m.context) && m.allocations == allocations);
+            m.idle_fault=0; m.revoke_error=-EIO;
+            assert(dri1_server_client_close(&server, 17) == -EIO);
+            assert(device.buffers[0].owner == 17 && device.buffers[0].pending);
+            assert(lock->lock == (0xc0000000u | m.context) && m.allocations == allocations);
+            m.revoke_error=0; m.alive=false; /* cleanup authority survives revocation */
+        }
+        assert(!dri1_server_client_close(&server, 17));
+        assert(!device.buffers[0].owner && !device.buffers[0].pending && !lock->lock);
+        assert(!server.locked && !server.current && m.allocations == allocations);
+        for (unsigned i=0; i<65536; ++i) {
+            assert(!((unsigned char *)device.buffers[0].address)[i]);
+            assert(!((unsigned char *)device.buffers[0].staging)[i]);
+            assert(((unsigned char *)device.buffers[1].address)[i] == 0x18);
+            assert(((unsigned char *)device.buffers[1].staging)[i] == 0x18);
+        }
+        unsigned idles=m.idles, revokes=m.revokes;
+        assert(!dri1_server_client_close(&server, 17) && m.idles == idles && m.revokes == revokes);
+        if (!fault) {
+            assert(dri1_dma_begin(&device, 17) == -EACCES);
+            assert(dri1_server_context_owned(&server, 17, (int)m.context) == -EACCES);
+            assert(!dri1_server_context_owned(&server, 18, (int)m.other_context));
+            uint32_t out=0;
+            assert(dri1_server_context_create(&server, 17, &out) == -EACCES && !out);
+            assert(dri1_server_drawable_create(&server, 17, &out) == -EACCES && !out);
+            assert(dri1_server_lock(&server, m.context, 0) == -EACCES);
+            assert(!dri1_dma_begin(&device, 18));
+        }
+        /* DIX already proved this file idle/revoked before unlinking.
+         * A later fallible engine check must not break its destructor. */
+        idles=m.idles; m.idle_fault=idles+1;
+        assert(!dri1_server_context_destroy(&server, m.context)); m.context=0;
+        assert(!dri1_server_drawable_destroy(&server, drawable) && m.idles == idles);
+        finish();
+    }
+}
+static void file_capacity(void)
+{
+    start(0x8500);
+    for (unsigned i=0; i<DRI1_SERVER_CONTEXTS; ++i)
+        assert(!dri1_server_client_close(&server, i+1000));
+    unsigned revokes=m.revokes;
+    assert(dri1_server_client_close(&server, 17) == -ENOMEM);
+    assert(server.closing && device.quarantined && m.revokes == revokes);
+    assert(device.buffers[0].owner == 17); /* no unrecorded file reuse */
+    finish(); /* global idle/revoke still closes an exhausted table */
+}
+static void blocked_io(void)
+{
+    for (unsigned closing=0; closing<2; ++closing) {
+        start(0x8500);
+        device.closing=closing; device.quarantined=!closing;
+        assert(!device.error);
+        /* A lifecycle refusal can exist before an error is latched. No
+         * offset, MMIO read/write or FIFO loop may interpret it as success. */
+        assert(!dri1_dma_read(&device, (uintptr_t)registers));
+        assert(device.error == (closing ? -EACCES : -EIO));
+        dri1_dma_write(&device, (uintptr_t)registers, 1);
+        assert(dri1_dma_fifo(&device, 0, 1) == device.error && !m.nwrites);
+        finish();
+        start(0x8500);
+        device.closing=closing; device.quarantined=!closing;
+        dri1_dma_delay(&device, 1);
+        assert(device.error == (closing ? -EACCES : -EIO));
+        finish();
+    }
+}
 int main(void)
 {
     for (unsigned i = 0; i < 2; ++i) {
         unsigned chip = i ? 0x9910 : 0x8500;
-        success(chip); refusal(chip); failures(chip);
+        success(chip); refusal(chip); failures(chip); client_files(chip);
     }
+    file_capacity();
+    blocked_io();
     puts("Trident shared-core submission: actual encoder/context ownership, copied inputs, whole-stream refusal, ordered MMIO/pixels, every write failure/revoke, retained idle/revoke cleanup PASS");
     return 0;
 }

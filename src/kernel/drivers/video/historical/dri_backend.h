@@ -21,6 +21,11 @@ struct gpuhist_dri_backend {
     drmBufPtr buffer_list; /* owned independently of the returned record */
     drm_context_t *reserved;
     drm_context_t reserved_storage[1]; /* no allocation in teardown */
+    struct {
+        const void *client; /* authenticated native identity, never dereferenced */
+        uint64_t generation;
+        uint32_t owner; /* real kernel transport file token */
+    } clients[DRI1_SERVER_CONTEXTS];
 };
 Bool gpuhist_dri_backend_bind(struct gpuhist_dri_backend *, struct dri1_server *, uint32_t (*)(void *), void *);
 Bool gpuhist_dri_backend_unbind(struct gpuhist_dri_backend *);

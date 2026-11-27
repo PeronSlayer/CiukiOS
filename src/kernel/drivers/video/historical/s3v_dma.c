@@ -19,7 +19,8 @@ void gpuhist_s3v_printk(const char *format, ...)
 int gpuhist_s3v_sem_down(struct semaphore *s)
 {
     drm_device_t *d = gpuhist_s3v_active_dma;
-    if (dri1_dma_live(d)) return d->error;
+    int e = dri1_dma_live(d);
+    if (e) return dri1_dma_fault(d, e);
     /* Calls are serialized by the display lease. A held CPU lock cannot
      * make another caller spin indefinitely while holding that lease. */
     if (!s->count) return dri1_dma_fault(d, -EBUSY);

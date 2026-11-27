@@ -178,6 +178,16 @@ void FreeClientResources(ClientPtr client)
     if (!db || db->guard || db->dispatch || (!xddx_client_active(client) && !xddx_client_closing(client))) return;
     /* Refuse new resources for this client before invoking any destructor. */
     db->clients[client->index].closing = TRUE;
+    if (xddx_current->historical_dri_client_drain) {
+        /* File cleanup must precede even the FIRST destructor, and must
+         * still run when the client's last context was deleted earlier.
+         * No callback may recycle this client or mutate its resources. */
+        db->guard = TRUE;
+        int e = xddx_current->historical_dri_client_drain(
+            xddx_current->historical_dri_backend, client, db->clients[client->index].generation);
+        db->guard = FALSE;
+        if (e) return;
+    }
     for (;;) {
         struct resource_entry **link = &db->head;
         while (*link && CLIENT_ID((*link)->id) != (unsigned)client->index) link = &(*link)->next;

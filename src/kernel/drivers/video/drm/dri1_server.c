@@ -46,7 +46,7 @@ int dri1_server_quiescent(struct dri1_server *s)
 int dri1_server_bind(struct dri1_server *s, struct drm_device *d, const struct dri1_server_config *c)
 {
     if (!s || s->device || !d || !c || !c->generation || !c->owner ||
-        !c->driver || !*c->driver || !c->busid || !*c->busid || !c->auth || !c->revoke ||
+        !c->driver || !*c->driver || !c->busid || !*c->busid || !c->auth || !c->revoke || !c->reclaim ||
         !c->framebuffer_bytes || (c->framebuffer & 4095u) || (c->framebuffer_bytes & 4095u) ||
         c->framebuffer > UINT32_MAX - c->framebuffer_bytes ||
         c->generation != d->generation || d->server || dri1_dma_live(d)) return -EINVAL;
@@ -64,6 +64,7 @@ int dri1_server_bind(struct dri1_server *s, struct drm_device *d, const struct d
     /* Kernel context zero is reserved, as DRM_RESERVED_CONTEXTS == 1. */
     s->contexts[0] = (struct dri1_server_context){.owner = c->owner, .live = true};
     d->server = s;
+    d->owner_live = dri1_server_owner_live;
     return 0;
 }
 int dri1_server_unbind(struct dri1_server *s)
@@ -75,6 +76,7 @@ int dri1_server_unbind(struct dri1_server *s)
     for (unsigned i = 0; i < DRI1_SERVER_DRAWABLES; ++i)
         if (s->drawables[i].id) return -EBUSY;
     s->device->server = NULL;
+    s->device->owner_live = NULL;
     memset(s, 0, sizeof(*s));
     return 0;
 }
@@ -260,11 +262,76 @@ static struct dri1_server_context *context(struct dri1_server *s, uint32_t id)
         if (s->contexts[i].id == id && (s->contexts[i].live || s->contexts[i].tag)) return &s->contexts[i];
     return NULL;
 }
+int dri1_server_owner_live(void *server, unsigned owner)
+{
+    struct dri1_server *s = server;
+    int e = active(s);
+    if (e) return e;
+    if (!owner) return -EACCES;
+    for (unsigned i = 0; i < DRI1_SERVER_CONTEXTS; ++i)
+        if (s->closed_files[i].owner == owner) return -EACCES;
+    return 0;
+}
+static bool client_drained(struct dri1_server *s, uint32_t owner)
+{
+    if (s->drained) return true;
+    for (unsigned i = 0; i < DRI1_SERVER_CONTEXTS; ++i)
+        if (s->closed_files[i].owner == owner) return s->closed_files[i].drained;
+    return false;
+}
+int dri1_server_client_close(struct dri1_server *s, uint32_t owner)
+{
+    int e = retained(s);
+    if (e) return e;
+    if (!s->open || !owner) return -EINVAL;
+    /* Global preclose has already stopped admission and proved full
+     * idle/revocation. Do not repeat a fallible callback after that proof. */
+    if (s->drained) return 0;
+    unsigned slot = DRI1_SERVER_CONTEXTS;
+    for (unsigned i = 0; i < DRI1_SERVER_CONTEXTS; ++i) {
+        if (s->closed_files[i].owner == owner) { slot = i; break; }
+        if (!s->closed_files[i].owner && slot == DRI1_SERVER_CONTEXTS) slot = i;
+    }
+    if (slot == DRI1_SERVER_CONTEXTS) {
+        s->closing = true; /* cannot retain another file's admission tombstone */
+        s->device->quarantined = true;
+        return -ENOMEM;
+    }
+    if (s->closed_files[slot].drained) return 0;
+    s->closed_files[slot].owner = owner; /* stop admission BEFORE callbacks */
+    s->dispatch = true;
+    e = s->config.reclaim(s->config.ctx, owner);
+    s->dispatch = false;
+    if (e) {
+        s->device->quarantined = true;
+        return e < 0 ? e : -EIO;
+    }
+    /* The dead file can no longer write its SHM aliases. Only its own
+     * context's lock may be discarded; another file's lock is preserved. */
+    uint32_t *word = &((dri1_hw_lock *)s->device->maps[0].handle)->lock;
+    uint32_t value = __atomic_load_n(word, __ATOMIC_ACQUIRE);
+    struct dri1_server_context *c = context(s, value & 0x3fffffffu);
+    if ((value & 0x80000000u) && c && c->owner == owner &&
+        !__atomic_compare_exchange_n(word, &value, 0, false, __ATOMIC_RELEASE, __ATOMIC_RELAXED)) {
+        /* Other clients still have their OWN SHM aliases. Never overwrite
+         * a lock value changed after the ownership check. */
+        s->device->quarantined = true;
+        return -EBUSY;
+    }
+    c = context(s, s->locked);
+    if (c && c->owner == owner) s->locked = 0;
+    c = context(s, s->current);
+    if (c && c->owner == owner) s->current = 0;
+    s->closed_files[slot].drained = true;
+    return 0;
+}
 int dri1_server_context_create(struct dri1_server *s, uint32_t owner, uint32_t *id)
 {
     int e = active(s);
     if (e) return e;
     if (!owner || !id) return -EINVAL;
+    e = dri1_server_owner_live(s, owner);
+    if (e) return e;
     e = idle(s); /* a failed DIX allocation can unwind this new context */
     if (e) return e;
     if (s->next_context == 0x3fffffffu) return -EOVERFLOW; /* DRM_LOCK_CONTEXT mask */
@@ -277,7 +344,7 @@ int dri1_server_context_create(struct dri1_server *s, uint32_t owner, uint32_t *
 }
 int dri1_server_context_owned(struct dri1_server *s, uint32_t owner, int id)
 {
-    int e = active(s);
+    int e = dri1_server_owner_live(s, owner);
     if (e) return e;
     struct dri1_server_context *c = id > 0 ? context(s, (uint32_t)id) : NULL;
     return c && c->live && owner && c->owner == owner ? 0 : -EACCES;
@@ -288,7 +355,9 @@ int dri1_server_context_destroy(struct dri1_server *s, uint32_t id)
     if (e) return e;
     struct dri1_server_context *c = id ? context(s, id) : NULL;
     if (!s->open || !c || !c->live) return -EINVAL;
-    e = s->drained ? 0 : idle(s); /* context destruction cannot race DMA */
+    /* A closed file cannot submit again or retain aliases. Do not insert
+     * a second fallible idle inside an already guarded DIX destructor. */
+    e = client_drained(s, c->owner) ? 0 : idle(s);
     if (e) return e;
     if (s->locked == id) {
         e = dri1_server_unlock(s, id);
@@ -327,6 +396,8 @@ int dri1_server_drawable_create(struct dri1_server *s, uint32_t owner, uint32_t 
     int e = active(s);
     if (e) return e;
     if (!owner || !id) return -EINVAL;
+    e = dri1_server_owner_live(s, owner);
+    if (e) return e;
     e = idle(s);
     if (e) return e;
     if (s->next_drawable == UINT32_MAX) return -EOVERFLOW;
@@ -343,7 +414,7 @@ int dri1_server_drawable_destroy(struct dri1_server *s, uint32_t id)
     if (e) return e;
     if (!s->open || !id) return -EINVAL;
     for (unsigned i = 0; i < DRI1_SERVER_DRAWABLES; ++i) if (s->drawables[i].id == id) {
-        e = s->drained ? 0 : idle(s);
+        e = client_drained(s, s->drawables[i].owner) ? 0 : idle(s);
         if (e) return e;
         s->drawables[i] = (struct dri1_server_drawable){0};
         return 0;
@@ -356,6 +427,8 @@ int dri1_server_lock(struct dri1_server *s, uint32_t id, unsigned flags)
     if (e) return e;
     struct dri1_server_context *c = context(s, id);
     if (!c || !c->live || !id || flags & ~15u) return -EINVAL;
+    e = dri1_server_owner_live(s, c->owner);
+    if (e) return e;
     if (s->swap && !c->tag) return -EINVAL; /* original DRISwapContext needs a new-context tag */
     if (s->locked && s->locked != id) return -EBUSY;
     if (flags) { e = idle(s); if (e) return e; }

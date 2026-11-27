@@ -297,6 +297,7 @@ struct xddx {
     const void *historical_dri_loader; /* display-owner provider, borrowed */
     void *historical_dri_backend; /* DRI1 device adapter, owner-pinned */
     int (*historical_dri_drain)(void *); /* retained cleanup authority */
+    int (*historical_dri_client_drain)(void *, const void *, uint64_t);
     int (*historical_dri_detach)(void *); /* only after original CloseScreen */
     unsigned long historical_dri_generation;
     bool historical_dri_loaded;

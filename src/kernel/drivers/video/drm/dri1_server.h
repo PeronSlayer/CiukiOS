@@ -34,6 +34,10 @@ struct dri1_server_config {
     /* Revoke every CLIENT alias before any context/SHM teardown. Retried
      * after failure, including after generation loss; success is a proof. */
     int (*revoke)(void *);
+    /* Required per-file cleanup on THIS device: full idle, revoke aliases,
+     * reclaim grants and original family locks. No success default. Called
+     * after closing admission, including after owner generation loss. */
+    int (*reclaim)(void *, unsigned owner);
     /* Optional native-server family initialization and existing PCI-owner
      * bus-master service. Neither callback grants client submission access. */
     int (*command)(void *, unsigned, const void *, size_t);
@@ -44,6 +48,7 @@ struct dri1_server {
     struct dri1_server_config config;
     struct dri1_server_context contexts[DRI1_SERVER_CONTEXTS];
     struct dri1_server_drawable drawables[DRI1_SERVER_DRAWABLES];
+    struct { uint32_t owner; bool drained; } closed_files[DRI1_SERVER_CONTEXTS];
     uint32_t next_context, next_drawable, locked, current;
     uint32_t maps, fd;
     bool open, bus_set, shm_added, frame_added, closing, drained, dispatch;
@@ -71,6 +76,11 @@ int dri1_server_context_flags(struct dri1_server *, uint32_t, unsigned);
 int dri1_server_context_tag(struct dri1_server *, uint32_t, void *, bool remove);
 void *dri1_server_context_gettag(struct dri1_server *, uint32_t);
 int dri1_server_context_owned(struct dri1_server *, uint32_t owner, int hardware_context);
+/* Kernel file identity, never a native client index. Closed tokens cannot
+ * reopen within this binding. Cleanup retains resources on failure and is
+ * retryable independently of admission/liveness. */
+int dri1_server_owner_live(void *, unsigned owner);
+int dri1_server_client_close(struct dri1_server *, uint32_t owner);
 int dri1_server_drawable_create(struct dri1_server *, uint32_t owner, uint32_t *);
 int dri1_server_drawable_destroy(struct dri1_server *, uint32_t);
 int dri1_server_lock(struct dri1_server *, uint32_t, unsigned);

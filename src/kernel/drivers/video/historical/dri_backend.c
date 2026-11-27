@@ -2,6 +2,7 @@
 #include "dri_backend.h"
 #include "dri.h"
 #include "xddx_protocol.h"
+#include "resource.h"
 #include <string.h>
 struct gpuhist_dri_version {
     struct gpuhist_dri_version *next;
@@ -50,6 +51,40 @@ static int drain(void *ctx)
 }
 static int detach(void *ctx)
 { return gpuhist_dri_backend_unbind(ctx) ? 0 : -16; }
+static int client_drain(void *ctx, const void *client, uint64_t generation)
+{
+    struct gpuhist_dri_backend *b = ctx;
+    if (!b || bound() != b || !client || !generation) return -13;
+    for (unsigned i = 0; i < DRI1_SERVER_CONTEXTS; ++i) {
+        if (b->clients[i].client != client || b->clients[i].generation != generation) continue;
+        int e = dri1_server_client_close(b->server, b->clients[i].owner);
+        if (e) return e;
+        memset(&b->clients[i], 0, sizeof(b->clients[i]));
+    }
+    return 0;
+}
+static int caller_owner(struct gpuhist_dri_backend *b, uint32_t *owner)
+{
+    *owner = b->caller(b->ctx); /* the authenticated transport, exactly once */
+    int e = dri1_server_owner_live(b->server, *owner);
+    if (e) return e;
+    ClientPtr client = xddx_extension_client();
+    if (!client) return 0; /* trusted original DDX/server call */
+    if (!xddx_client_active(client) || *owner == b->server->config.owner) return -13;
+    uint64_t generation = xddx_client_generation((unsigned)client->index);
+    if (!generation) return -13;
+    unsigned empty = DRI1_SERVER_CONTEXTS;
+    for (unsigned i = 0; i < DRI1_SERVER_CONTEXTS; ++i) {
+        if (!b->clients[i].owner) { if (empty == DRI1_SERVER_CONTEXTS) empty = i; continue; }
+        if (b->clients[i].owner != *owner) continue;
+        return b->clients[i].client == client && b->clients[i].generation == generation ? 0 : -13;
+    }
+    if (empty == DRI1_SERVER_CONTEXTS) return -12;
+    b->clients[empty].client = client;
+    b->clients[empty].generation = generation;
+    b->clients[empty].owner = *owner;
+    return 0;
+}
 Bool gpuhist_dri_backend_bind(struct gpuhist_dri_backend *b, struct dri1_server *s,
                               uint32_t (*caller)(void *), void *ctx)
 {
@@ -61,10 +96,12 @@ Bool gpuhist_dri_backend_bind(struct gpuhist_dri_backend *b, struct dri1_server 
     b->loader = (struct gpuhist_dri_loader){.ctx=b, .live=live, .resolve=resolve, .defer_extension=TRUE};
     xddx_current->historical_dri_backend = b;
     xddx_current->historical_dri_drain = drain;
+    xddx_current->historical_dri_client_drain = client_drain;
     xddx_current->historical_dri_detach = detach;
     if (!gpuhist_dri_loader_bind(&b->loader)) {
         xddx_current->historical_dri_backend = NULL;
         xddx_current->historical_dri_drain = NULL;
+        xddx_current->historical_dri_client_drain = NULL;
         xddx_current->historical_dri_detach = NULL;
         memset(b, 0, sizeof(*b));
         return FALSE;
@@ -78,6 +115,7 @@ Bool gpuhist_dri_backend_unbind(struct gpuhist_dri_backend *b)
         b->server->swap || b->server->locked) return FALSE;
     xddx_current->historical_dri_backend = NULL;
     xddx_current->historical_dri_drain = NULL;
+    xddx_current->historical_dri_client_drain = NULL;
     xddx_current->historical_dri_detach = NULL;
     if (xddx_current->historical_dri_loader == &b->loader) {
         xddx_current->historical_dri_extension = NULL;
@@ -229,7 +267,10 @@ int gpuhist_drmCreateContext(int fd, drm_context_t *id)
 {
     struct dri1_server *s = device(fd, FALSE);
     struct gpuhist_dri_backend *b = bound();
-    return s ? dri1_server_context_create(s, b->caller(b->ctx), id) : -13;
+    if (!s) return -13;
+    uint32_t owner;
+    int e = caller_owner(b, &owner);
+    return e ? e : dri1_server_context_create(s, owner, id);
 }
 int gpuhist_drmDestroyContext(int fd, drm_context_t id)
 { struct dri1_server *s = device(fd, TRUE); return s ? dri1_server_context_destroy(s, id) : -13; }
@@ -245,12 +286,21 @@ int gpuhist_drmCreateDrawable(int fd, drm_drawable_t *id)
 {
     struct dri1_server *s = device(fd, FALSE);
     struct gpuhist_dri_backend *b = bound();
-    return s ? dri1_server_drawable_create(s, b->caller(b->ctx), id) : -13;
+    if (!s) return -13;
+    uint32_t owner;
+    int e = caller_owner(b, &owner);
+    return e ? e : dri1_server_drawable_create(s, owner, id);
 }
 int gpuhist_drmDestroyDrawable(int fd, drm_drawable_t id)
 { struct dri1_server *s = device(fd, TRUE); return s ? dri1_server_drawable_destroy(s, id) : -13; }
 int gpuhist_drmAuthMagic(int fd, drm_magic_t magic)
-{ struct dri1_server *s = device(fd, FALSE); return s ? dri1_server_auth(s, magic) : -13; }
+{
+    struct dri1_server *s = device(fd, FALSE);
+    if (!s) return -13;
+    int e = dri1_server_auth(s, magic);
+    uint32_t owner;
+    return e ? e : caller_owner(bound(), &owner);
+}
 int gpuhist_drmGetLock(int fd, drm_context_t id, drmLockFlags flags)
 { struct dri1_server *s = device(fd, FALSE); return s ? dri1_server_lock(s, id, flags) : -13; }
 int gpuhist_drmUnlock(int fd, drm_context_t id)

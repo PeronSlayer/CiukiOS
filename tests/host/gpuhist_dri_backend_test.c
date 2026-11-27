@@ -33,6 +33,11 @@ extern void backend_sarea_offset(unsigned);
 extern void backend_device_quarantined(bool);
 extern int backend_context(struct dri1_server *, unsigned, int);
 extern int backend_submit_probe(unsigned, int, unsigned);
+extern void backend_grant(unsigned, unsigned, unsigned char, bool);
+extern void backend_check_grant(unsigned, unsigned, unsigned char);
+extern int backend_begin(unsigned);
+extern unsigned backend_reclaims(void);
+extern unsigned backend_last_revoke_owner(void);
 
 static struct xddx port;
 static struct gpuhist_dri_backend backend;
@@ -51,6 +56,7 @@ static uint32_t caller(void *ctx)
 { assert(ctx == &port && xddx_extension_client() == expected_client); return caller_id; }
 static int auth(void *ctx, uint32_t magic) { assert(ctx == &port); return magic == 817 ? 0 : -13; }
 extern int backend_revoke(void *);
+extern int backend_reclaim(void *, unsigned);
 static void swap(int fd, void *old, void *next)
 {
     assert(fd > 0 && next == (void *)0x200);
@@ -74,13 +80,44 @@ static void ddx_swap(ScreenPtr screen, gpuhist_DRISyncType sync, gpuhist_DRICont
 Bool xf86EnableVTSwitch(Bool enable) { return enable; }
 void miPointerPosition(int *x, int *y) { *x = port.cursor_x; *y = port.cursor_y; }
 
+static int native_context(ClientPtr client, unsigned owner, XID xid, drmContext *hardware)
+{
+    xXF86DRICreateContextReq r={(CARD8)CheckExtension(XF86DRINAME)->base,
+        X_XF86DRICreateContext, sizeof(r)/4, 0,
+        (CARD32)screenInfo.screens[0]->visuals[0].vid, (CARD32)xid};
+    unsigned char reply[32]; unsigned written=0, saved_caller=caller_id;
+    assert(!expected_client);
+    expected_client=client; caller_id=owner;
+    int e=xddx_extension_dispatch(client, &r, sizeof(r), reply, sizeof(reply), &written);
+    expected_client=NULL; caller_id=saved_caller;
+    if (!e) {
+        xXF86DRICreateContextReply response; memcpy(&response, reply, sizeof(response));
+        assert(written == sizeof(response) && response.hHWContext);
+        *hardware=response.hHWContext;
+    } else assert(!written);
+    return e;
+}
+static bool native_auth(ClientPtr client, unsigned owner, unsigned magic)
+{
+    xXF86DRIAuthConnectionReq r={(CARD8)CheckExtension(XF86DRINAME)->base,
+        X_XF86DRIAuthConnection, sizeof(r)/4, 0, magic};
+    unsigned char reply[32]; unsigned written=0, saved_caller=caller_id;
+    assert(!expected_client);
+    expected_client=client; caller_id=owner;
+    assert(!xddx_extension_dispatch(client, &r, sizeof(r), reply, sizeof(reply), &written));
+    expected_client=NULL; caller_id=saved_caller;
+    xXF86DRIAuthConnectionReply response; memcpy(&response, reply, sizeof(response));
+    assert(written == sizeof(response));
+    return response.authenticated;
+}
+
 static void imports(void)
 {
     assert(!gpuhist_drmAvailable());
     struct drm_device *device = backend_device_open(4096);
     struct dri1_server_config config = {.generation=7, .owner=91,
         .framebuffer=0xe0000000u, .framebuffer_bytes=4*1024*1024,
-        .driver="s3v", .busid="pci:0000:01:00.0", .ctx=&port, .auth=auth, .revoke=backend_revoke};
+        .driver="s3v", .busid="pci:0000:01:00.0", .ctx=&port, .auth=auth, .revoke=backend_revoke, .reclaim=backend_reclaim};
     assert(!dri1_server_bind(&server, device, &config));
     assert(backend_dma_close_attempt() == -16); /* core cannot free its server's SHM */
     assert(gpuhist_dri_backend_bind(&backend, &server, caller, &port));
@@ -167,7 +204,7 @@ static void whole(const char *name, gpuhist_DRISwapMethod method, unsigned fail_
     struct drm_device *device = backend_device_open(sizeof(XF86DRISAREARec));
     struct dri1_server_config config = {.generation=7, .owner=91,
         .framebuffer=0xe0000000u, .framebuffer_bytes=4*1024*1024,
-        .driver=name, .busid="pci:0000:01:00.0", .ctx=&port, .auth=auth, .revoke=backend_revoke};
+        .driver=name, .busid="pci:0000:01:00.0", .ctx=&port, .auth=auth, .revoke=backend_revoke, .reclaim=backend_reclaim};
     assert(!dri1_server_bind(&server, device, &config));
     assert(gpuhist_dri_backend_bind(&backend, &server, caller, &port));
     assert(gpuhist_dri_backend_sarea_layout(sizeof(XF86DRISAREARec)));
@@ -239,11 +276,53 @@ static void whole(const char *name, gpuhist_DRISwapMethod method, unsigned fail_
     assert(!gpuhist_drmUnlock(fd, hwcontext));
     gpuhist_DRILock(screen, 0);
     assert(ddx_swaps == (method == gpuhist_DRI_HIDE_X_CONTEXT ? 3u : 0u));
+    drmContext second, peer, empty;
+    XID second_id=(7u << CLIENTOFFSET) | 0x1001;
+    assert(!native_context(&client, 93, second_id, &second));
+    ClientRec other={.index=8}, no_resources={.index=9};
+    assert(InitClientResources(&other) && InitClientResources(&no_resources));
+    XID peer_id=(8u << CLIENTOFFSET) | 0x1000;
+    assert(native_context(&other, 92, peer_id, &peer) == BadValue); /* cannot share another client's file */
+    assert(native_context(&other, 91, peer_id, &peer) == BadValue); /* cannot borrow the server's file */
+    assert(!native_context(&other, 94, peer_id, &peer));
+    XID empty_id=(9u << CLIENTOFFSET) | 0x1000;
+    assert(!native_context(&no_resources, 95, empty_id, &empty));
+    backend_grant(92, 0, 0x92, true);
+    backend_grant(93, 1, 0x93, false);
+    backend_grant(94, 2, 0x94, false);
+    backend_grant(95, 3, 0x95, false);
+    /* A closing native client may have already deleted its last context.
+     * Its file grants and aliases must STILL be reclaimed before reuse. */
+    assert(gpuhist_DRIDestroyContext(screen, empty_id));
+    assert(!backend_begin(95)); /* context deletion alone does not close its file */
+    volatile uint32_t *lock=backend_sarea(); uint32_t retained_lock=*lock;
+    unsigned reclaimed=backend_reclaims();
+    FreeClientResources(&no_resources);
+    assert(!xddx_client_active(&no_resources) && !xddx_client_closing(&no_resources));
+    assert(backend_reclaims() == reclaimed + 1 && backend_last_revoke_owner() == 95);
+    backend_check_grant(3, 0, 0); backend_check_grant(2, 94, 0x94);
+    assert(*lock == retained_lock && backend_begin(95) == -13 && !server.closing);
+    /* Same pointer/index, NEW native generation: old file token is refused,
+     * a new authenticated file is accepted and reclaimed independently. */
+    assert(InitClientResources(&no_resources));
+    assert(native_context(&no_resources, 95, empty_id, &empty) == BadValue);
+    assert(!native_auth(&no_resources, 95, 817)); /* old file cannot authenticate again */
+    assert(!native_auth(&no_resources, 96, 999)); /* failed magic creates no association */
+    assert(native_auth(&no_resources, 96, 817)); /* no context EVER needed for file cleanup */
+    backend_grant(96, 3, 0x96, false);
+    FreeClientResources(&no_resources);
+    assert(backend_reclaims() == reclaimed + 2 && backend_last_revoke_owner() == 96);
+    backend_check_grant(3, 0, 0);
+    gpuhist_DRIUnlock(screen);
+    assert(!gpuhist_drmGetLock(fd, response.hHWContext, 0));
+    retained_lock=*lock; assert(retained_lock == (0x80000000u | response.hHWContext));
+    unsigned destroys_before=context_destroys;
     unsigned client_retained=native_allocations;
     backend_busy(true);
     FreeClientResources(&client);
     assert(xddx_client_closing(&client) && !xddx_client_active(&client));
-    assert(!context_destroys && native_allocations == client_retained);
+    assert(context_destroys == destroys_before && native_allocations == client_retained && *lock == retained_lock);
+    backend_check_grant(0, 92, 0x92); backend_check_grant(1, 93, 0x93);
     assert(gpuhist_drmGetContextTag(fd, hwcontext));
     ClientRec forged={.index=7}; FreeClientResources(&forged);
     assert(xddx_client_closing(&client) && !InitClientResources(&forged));
@@ -252,8 +331,22 @@ static void whole(const char *name, gpuhist_DRISwapMethod method, unsigned fail_
     xddx_extensions_close();
     assert(CheckExtension(XF86DRINAME)); /* drain failed; callbacks stay installed */
     backend_busy(false);
+    backend_revoke_error(true);
     FreeClientResources(&client);
-    assert(!xddx_client_closing(&client) && !xddx_client_active(&client) && context_destroys == 2);
+    assert(xddx_client_closing(&client) && native_allocations == client_retained && *lock == retained_lock);
+    backend_check_grant(0, 92, 0x92); backend_check_grant(1, 93, 0x93);
+    backend_revoke_error(false); backend_revoked(true); /* retained cleanup outlives admission */
+    FreeClientResources(&client);
+    assert(!xddx_client_closing(&client) && !xddx_client_active(&client) && context_destroys == destroys_before + 3);
+    assert(!*lock && !server.locked);
+    backend_check_grant(0, 0, 0); backend_check_grant(1, 0, 0);
+    backend_check_grant(2, 94, 0x94); /* the OTHER native client's grants survive */
+    assert(gpuhist_drmGetContextTag(fd, peer));
+    reclaimed=backend_reclaims(); FreeClientResources(&client); /* idempotent dead-client retry */
+    assert(backend_reclaims() == reclaimed);
+    FreeClientResources(&other);
+    backend_check_grant(2, 0, 0);
+    assert(!gpuhist_drmGetContextTag(fd, peer));
     assert(!gpuhist_drmGetContextTag(fd, hwcontext));
     unsigned retained=backend_allocations(), native_retained=native_allocations;
     backend_busy(true);
@@ -272,7 +365,7 @@ static void whole(const char *name, gpuhist_DRISwapMethod method, unsigned fail_
     xddx_glx_release(~0ul);
     xddx_free_all();
     assert(!native_allocations);
-    puts("Whole historical DRI: REAL kernel-context list/tags, loader imports, FinishScreenInit, shared SAREA, failed CloseScreen pins all records then retries after revoke PASS");
+    puts("Whole historical DRI: authenticated per-file client death, contextless grants, native generation reuse, dead/foreign locks, idle/revoke retention after generation loss, original DRI cleanup PASS");
 }
 static unsigned original_trident(unsigned failure, bool mismatch)
 {
@@ -286,7 +379,7 @@ static unsigned original_trident(unsigned failure, bool mismatch)
         .framebuffer=0xe0000000u, .framebuffer_bytes=4*1024*1024,
         .registers=0xe1000000u, .register_bytes=0x20000,
         .version=mismatch ? &wrong_version : &version,
-        .driver="trident_dri", .busid="PCI:1:0:0", .ctx=&port, .auth=auth, .revoke=backend_revoke};
+        .driver="trident_dri", .busid="PCI:1:0:0", .ctx=&port, .auth=auth, .revoke=backend_revoke, .reclaim=backend_reclaim};
     assert(!dri1_server_bind(&server, device, &config));
     assert(gpuhist_dri_backend_bind(&backend, &server, caller, &port));
     ScreenPtr screen=&port.screens[0].screen;
@@ -355,6 +448,15 @@ static unsigned original_trident(unsigned failure, bool mismatch)
         XID xid=FakeClientID(3);
         assert(gpuhist_DRICreateContext(screen, &visuals[0], xid, &hw));
         assert(!backend_context(&server, caller_id, (int)hw));
+        ClientRec departed={.index=4}; assert(InitClientResources(&departed));
+        drmContext departed_hw;
+        assert(!native_context(&departed, 92, (4u << CLIENTOFFSET) | 1u, &departed_hw));
+        unsigned reclaimed=backend_reclaims();
+        backend_grant(92, 0, 0x92, true);
+        FreeClientResources(&departed);
+        assert(!xddx_client_active(&departed) && backend_reclaims() == reclaimed + 1);
+        assert(!gpuhist_drmGetContextTag(trident.drmSubFD, departed_hw));
+        backend_check_grant(0, 0, 0);
         unsigned retained=native_allocations, dma_retained=backend_allocations();
         backend_busy(true);
         gpuhist_TRIDENTDRICloseScreen(screen);
@@ -399,7 +501,7 @@ static unsigned original_s3v(unsigned failure, unsigned fault)
         .framebuffer=0xe0000000u, .framebuffer_bytes=4*1024*1024,
         .registers=0xe1000000u, .register_bytes=0x10000,
         .version=fault == 1 ? &wrong : &version, .driver="s3v", .busid="PCI:1:0:0",
-        .ctx=&port, .auth=auth, .revoke=backend_revoke, .command=backend_command, .bus_master=backend_master};
+        .ctx=&port, .auth=auth, .revoke=backend_revoke, .reclaim=backend_reclaim, .command=backend_command, .bus_master=backend_master};
     assert(!dri1_server_bind(&server, device, &config));
     assert(gpuhist_dri_backend_bind(&backend, &server, caller, &port));
     ScreenPtr screen=&port.screens[0].screen;
@@ -474,6 +576,15 @@ static unsigned original_s3v(unsigned failure, unsigned fault)
         assert(backend_submit_probe(client.index, (int)hw, caller_id) == -13);
         assert(backend_submit_probe(caller_id, 0, caller_id) == -13);
         assert(backend_submit_probe(caller_id, (int)hw, caller_id + 1) == -22);
+        ClientRec departed={.index=4}; assert(InitClientResources(&departed));
+        drmContext departed_hw;
+        assert(!native_context(&departed, 92, (4u << CLIENTOFFSET) | 1u, &departed_hw));
+        unsigned reclaimed=backend_reclaims();
+        backend_grant(92, 0, 0x92, true);
+        FreeClientResources(&departed); /* includes the ORIGINAL ViRGE semaphore reclaim */
+        assert(!xddx_client_active(&departed) && backend_reclaims() == reclaimed + 1);
+        assert(!gpuhist_drmGetContextTag(s3v.drmFD, departed_hw));
+        backend_check_grant(0, 0, 0);
         unsigned retained=native_allocations, dma_retained=backend_allocations();
         backend_busy(true);
         gpuhist_S3VDRICloseScreen(screen);

@@ -139,10 +139,20 @@ int dri1_dma_begin(drm_device_t *d, unsigned owner)
     if (!owner) return -EINVAL;
     int e = dri1_dma_live(d);
     if (e) return e;
+    if (d->server) {
+        if (!d->owner_live) return -EACCES;
+        e = d->owner_live(d->server, owner);
+        if (e) return e;
+    }
     d->owner = owner;
     d->start_us = d->platform->now_us(d->platform->ctx);
     d->polls = 0;
     return 0;
+}
+
+static int owner_live(drm_device_t *d)
+{
+    return !d->server ? 0 : !d->owner_live ? -EACCES : d->owner_live(d->server, d->owner);
 }
 
 int dri1_dma_reclaim(drm_device_t *d, unsigned owner)
@@ -154,6 +164,7 @@ int dri1_dma_reclaim(drm_device_t *d, unsigned owner)
     if (e) return e;
     dri1_dma_complete(d);
     d->task.routine = NULL;
+    d->task.data = NULL;
     for (unsigned i = 0; i < d->buffer_count; ++i) {
         drm_buf_t *b = &d->buffers[i];
         if (b->owner != owner) continue;
@@ -161,6 +172,7 @@ int dri1_dma_reclaim(drm_device_t *d, unsigned owner)
         memset(b->staging, 0, d->buffer_bytes);
         b->owner = 0;
         b->used = 0;
+        b->pending = 0;
     }
     return 0;
 }
@@ -174,6 +186,7 @@ void *dri1_dma_staging(drm_device_t *d, unsigned owner, unsigned index)
 {
     if (dri1_dma_live(d) || !owner || index >= d->buffer_count ||
         d->buffers[index].owner != owner) return NULL;
+    if (d->server && (!d->owner_live || d->owner_live(d->server, owner))) return NULL;
     return d->buffers[index].staging;
 }
 
@@ -182,6 +195,8 @@ int dri1_dma_grant(drm_device_t *d, drm_dma_t *r)
     int e = dri1_dma_live(d);
     if (e) return e;
     if (!r || !d->owner) return -EINVAL;
+    e = owner_live(d);
+    if (e) return e;
     if (r->request_count < 0 || (unsigned)r->request_count > d->buffer_count ||
         r->request_size != (int)d->buffer_bytes ||
         (r->request_count && (!r->request_indices || !r->request_sizes))) return -EINVAL;
@@ -203,6 +218,8 @@ static int prepare(drm_device_t *d, unsigned index, unsigned bytes,
     if (e) return e;
     if (!d->owner || index >= d->buffer_count || !bytes || (bytes & 3u) || bytes > d->buffer_bytes ||
         d->buffers[index].owner != d->owner || d->buffers[index].pending) return -EINVAL;
+    e = owner_live(d);
+    if (e) return e;
     const struct dri1_dma_platform *p = d->platform;
     uint32_t ignored = 0;
     void *copy = p->alloc(p->ctx, bytes + d->sarea_bytes, 4, false, &ignored);
@@ -216,12 +233,14 @@ static int prepare(drm_device_t *d, unsigned index, unsigned bytes,
     }
     if (!e) e = p->verify(p->ctx, d->owner, d->generation, copy, bytes / 4, sarea, d->sarea_bytes);
     if (!e) e = dri1_dma_live(d); /* verification may sleep/revoke */
+    if (!e) e = owner_live(d);
     if (!e) {
         drm_buf_t *b = &d->buffers[index];
         memcpy(b->address, copy, bytes);
         e = p->publish(p->ctx, b->address, b->bus_address, bytes);
         if (e) { d->quarantined = true; e = dri1_dma_fault(d, e); }
         if (!e) e = dri1_dma_live(d); /* publication may sleep/revoke too */
+        if (!e) e = owner_live(d);
     }
     p->free(p->ctx, copy, bytes + d->sarea_bytes, false);
     return e;
@@ -250,17 +269,19 @@ void dri1_dma_complete(drm_device_t *d)
 
 void dri1_dma_delay(drm_device_t *d, unsigned us)
 {
-    if (dri1_dma_live(d)) return;
+    int e = dri1_dma_live(d);
+    if (e) { dri1_dma_fault(d, e); return; }
     uint64_t now = d->platform->now_us(d->platform->ctx);
     if (++d->polls > DRI1_DMA_MAX_POLLS || now < d->start_us ||
         now - d->start_us >= DRI1_DMA_WAIT_US) { dri1_dma_fault(d, -EBUSY); return; }
-    int e = d->platform->delay_us(d->platform->ctx, us);
+    e = d->platform->delay_us(d->platform->ctx, us);
     if (e) dri1_dma_fault(d, e);
 }
 
 static int offset(drm_device_t *d, uintptr_t token, unsigned *out)
 {
-    if (dri1_dma_live(d)) return d->error;
+    int e = dri1_dma_live(d);
+    if (e) return dri1_dma_fault(d, e);
     uintptr_t base = (uintptr_t)d->maps[1].handle;
     if (token < base || (token - base) & 3u || token - base > d->maps[1].size - 4u)
         return dri1_dma_fault(d, -EINVAL);

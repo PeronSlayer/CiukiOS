@@ -8,7 +8,7 @@
 #include "../../src/kernel/drivers/video/historical/s3v_dma.h"
 #include "../../src/kernel/drivers/video/drm/dri1_server.h"
 static drm_device_t device;
-static unsigned allocations, revokes;
+static unsigned allocations, revokes, last_revoke_owner, reclaims;
 static bool busy, revoked, revoke_error;
 static bool family, master_error, command_error;
 static unsigned char registers[131072];
@@ -46,7 +46,7 @@ static int verify(void *ctx, unsigned owner, unsigned generation, const uint32_t
 static int publish(void *ctx, const void *kernel, uint32_t bus, unsigned bytes)
 { (void)ctx; (void)kernel; (void)bus; (void)bytes; assert(!"DDX setup must not publish DMA"); return -5; }
 static int revoke_dma(void *ctx, unsigned owner)
-{ (void)ctx; assert(!owner); revokes++; return revoke_error ? -5 : 0; }
+{ (void)ctx; last_revoke_owner=owner; revokes++; return revoke_error ? -5 : 0; }
 static const struct dri1_dma_platform platform = {.live=live, .alloc=allocate, .free=release,
     .context=context,
     .copy_from=copy, .copy_to=copy, .now_us=now, .delay_us=delay,
@@ -54,7 +54,7 @@ static const struct dri1_dma_platform platform = {.live=live, .alloc=allocate, .
     .port_read8=port_read, .port_write8=port_write, .log=log_message};
 struct drm_device *backend_device_open(unsigned private_offset)
 {
-    struct dri1_dma_config c={.generation=7, .buffers=1, .bytes=4096,
+    struct dri1_dma_config c={.generation=7, .buffers=4, .bytes=4096,
         .sarea_offset=private_offset, .sarea_bytes=616, .register_token=registers,
         .register_bytes=sizeof(registers), .register_handle=0x1000};
     assert(!dri1_dma_open(&device, &platform, &c));
@@ -91,6 +91,37 @@ void *backend_sarea(void) { return device.maps[0].handle; }
 void backend_sarea_offset(unsigned value) { device.sarea_offset=value; }
 void backend_device_quarantined(bool value) { device.quarantined=value; }
 int backend_revoke(void *ctx) { (void)ctx; revokes++; return revoke_error ? -5 : 0; }
+int backend_reclaim(void *ctx, unsigned owner)
+{
+    (void)ctx;
+    reclaims++;
+    assert(owner && device.server);
+    assert(dri1_server_owner_live(device.server, owner) < 0); /* admission closed first */
+    assert(dri1_dma_begin(&device, owner) < 0); /* callbacks cannot reenter */
+    return family ? gpuhist_s3v_dma_reclaim(&device, owner) : dri1_dma_reclaim(&device, owner);
+}
+unsigned backend_reclaims(void) { return reclaims; }
+unsigned backend_last_revoke_owner(void) { return last_revoke_owner; }
+int backend_begin(unsigned owner) { return dri1_dma_begin(&device, owner); }
+void backend_grant(unsigned owner, unsigned expected_index, unsigned char pattern, bool pending)
+{
+    int index=-1, bytes=-1;
+    drm_dma_t r={.request_count=1, .request_size=(int)device.buffer_bytes,
+        .request_indices=&index, .request_sizes=&bytes};
+    assert(!dri1_dma_begin(&device, owner) && !dri1_dma_grant(&device, &r));
+    assert(r.granted_count == 1 && index == (int)expected_index);
+    drm_buf_t *b=&device.buffers[index];
+    memset(b->address, pattern, device.buffer_bytes);
+    memset(b->staging, pattern, device.buffer_bytes);
+    b->used=16; b->pending=pending;
+    if (pending) { assert(!device.dma->this_buffer); device.dma->this_buffer=b; }
+}
+void backend_check_grant(unsigned index, unsigned owner, unsigned char pattern)
+{
+    assert(index < device.buffer_count && device.buffers[index].owner == owner);
+    const unsigned char *kernel=device.buffers[index].address, *staging=device.buffers[index].staging;
+    for (unsigned i=0; i<device.buffer_bytes; ++i) assert(kernel[i] == pattern && staging[i] == pattern);
+}
 int backend_context(struct dri1_server *s, unsigned owner, int id)
 { return dri1_server_context_owned(s, owner, id); }
 /* Real original-DDX context/file authentication, then the real submission
