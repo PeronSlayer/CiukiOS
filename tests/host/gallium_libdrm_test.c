@@ -110,8 +110,12 @@ static void device_paths(void)
     CHECK(drmGetCap(fd, DRM_CAP_SYNCOBJ, &value) == 0 && value == 0);
     value = 9;
     CHECK(drmGetCap(fd, DRM_CAP_DUMB_BUFFER, &value) == -1 && errno == EOPNOTSUPP && value == 9);
-    CHECK(drmSetClientCap(fd, DRM_CLIENT_CAP_UNIVERSAL_PLANES, 1) == -1 && errno == EOPNOTSUPP);
-    printf("libdrm: drmGetCap (monotonic 1, PRIME 0, syncobj 0, KMS -EOPNOTSUPP), drmSetClientCap refused PASS\n");
+    /* The adapter opens a render node. Linux rejects SET_CLIENT_CAP at
+     * drm_ioctl_permit (no DRM_RENDER_ALLOW), before drm_setclientcap's
+     * non-KMS EOPNOTSUPP answer for a primary node. */
+    CHECK(drmSetClientCap(fd, DRM_CLIENT_CAP_UNIVERSAL_PLANES, 1) == -1 && errno == EACCES);
+    printf("libdrm: drmGetCap (monotonic 1, PRIME 0, syncobj 0, KMS -EOPNOTSUPP), "
+           "render-node drmSetClientCap -EACCES PASS\n");
 
     /* The module's own ioctls through drmCommand*. */
     struct drm_ciukitest_create c = { .size = 5000 };
@@ -125,11 +129,11 @@ static void device_paths(void)
     struct drm_ciukitest_info info;
     memset(&info, 0xff, sizeof(info));
     CHECK(drmCommandRead(fd, DRM_CIUKITEST_INFO, &info, sizeof(info)) == 0);
-    CHECK(info.objects == 1 && info.is_master && info.authenticated && !info.render);
-    CHECK(drmCommandNone(fd, DRM_CIUKITEST_MASTER) == 0);
+    CHECK(info.objects == 1 && !info.is_master && !info.authenticated && info.render);
+    CHECK(drmCommandNone(fd, DRM_CIUKITEST_MASTER) == -EACCES && errno == EACCES);
     CHECK(drmCommandNone(fd, 0x30) == -EINVAL);           /* no such driver ioctl */
     printf("libdrm: drmCommand{WriteRead,Read,None} reach the module's drm_ioctl_desc table (GEM create, "
-           "mmap offset, master, -EINVAL replies copied back) PASS\n");
+           "mmap offset, render identity, master -EACCES, -EINVAL replies copied back) PASS\n");
 
     /* User pointers inside an argument: the module's copy_from_user and
      * copy_to_user read and write this process's memory. */

@@ -244,7 +244,9 @@ static void generic_device(void)
     ((struct drm_set_client_cap *)uptr(sa))->capability = DRM_CLIENT_CAP_UNIVERSAL_PLANES;
     ((struct drm_set_client_cap *)uptr(sa))->value = 1;
     CHECK(XIOCTL(primary, DRM_IOCTL_SET_CLIENT_CAP, sa) == -95 && last_out == 0);
-    printf("GET_CAP/SET_CLIENT_CAP: monotonic 1, PRIME 0, syncobj 0, KMS caps -EOPNOTSUPP (reply copied after the error) PASS\n");
+    CHECK(XIOCTL(render, DRM_IOCTL_SET_CLIENT_CAP, sa) == -13 && last_out == 0);
+    printf("GET_CAP/SET_CLIENT_CAP: monotonic 1, PRIME 0, syncobj 0, primary KMS caps -EOPNOTSUPP, "
+           "render SET_CLIENT_CAP -EACCES (reply copied after the error) PASS\n");
 
     /* GEM objects, handles, mmap offsets. */
     uint32_t h1 = create(primary, 4096), h2 = create(primary, 5000);

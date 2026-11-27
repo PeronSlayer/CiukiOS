@@ -71,7 +71,7 @@ static int refuse,stuck;
 /* fx-legacydrm round 6: fbdev's 3D claim (accel_inflight) and its park, the
  * service reservation, pinned pages, a pending mode change. */
 static int claim_held,claim_parked,bus_master_mode,change_model;
-static atomic_uint refused_2d,resumes,parks,released_runs,bm_requests;
+static atomic_uint refused_2d,resumes,parks,released_runs,bm_requests,coalesced_runs;
 static pthread_mutex_t reservation=PTHREAD_MUTEX_INITIALIZER;
 static unsigned next_pfn,held_pins;
 
@@ -204,7 +204,10 @@ static int ioctl_model(struct mach64_mesa *m,uint32_t word) {
     if(!e)e=m->h.write(m->h.ctx,DP_SRC,word^0xffu);
     if(!e && stuck) { m->st.faults++;return -EBUSY; } /* mach64_do_wait_for_idle */
     if(!e && m->h.read(m->h.ctx,0x738u)==UINT32_MAX)e=-EIO;
-    if(!e && m->bm) { e=m->h.write(m->h.ctx,0x518u /* DST_HEIGHT_WIDTH */,0);if(!e){m->running=1;bm_requests++;} }
+    if(!e && m->bm) { e=m->h.write(m->h.ctx,0x518u /* DST_HEIGHT_WIDTH */,0);if(!e){
+        if(m->running)coalesced_runs++;
+        m->running=1;bm_requests++;
+    } }
     else if(!e && m->h.restore)e=m->h.restore(m->h.ctx);
     if(e)m->st.faults++;
     return e;
@@ -399,15 +402,25 @@ static void busmaster(void) {
     assert(!pthread_create(&t[2],0,mesa,(void *)(intptr_t)3));
     assert(!pthread_create(&t[3],0,poller,0));
     for(unsigned i=0;i<4;i++)assert(!pthread_join(t[i],0));
-    fprintf(stderr,"busmaster: accesses=%u sections=%u unlocked=%u overlaps=%u requests=%u parks=%u resumes=%u releases=%u refused_2d=%u\n",
-        accesses,sections_entered,unlocked,overlaps,bm_requests,parks,resumes,released_runs,refused_2d);
+    fprintf(stderr,"busmaster: accesses=%u sections=%u unlocked=%u overlaps=%u requests=%u parks=%u resumes=%u releases=%u coalesced=%u refused_2d=%u\n",
+        accesses,sections_entered,unlocked,overlaps,bm_requests,parks,resumes,released_runs,coalesced_runs,refused_2d);
     /* The open's DMA test kicked once; every control parked once. */
     assert(!unlocked && !overlaps && bm_requests==2u*ITERATIONS+1u && parks==2u*ITERATIONS);
-    /* Every run ended inside a section before the next transfer or present
-     * (each iteration's upload releases the previous control's run). */
-    assert(released_runs>=2u*ITERATIONS-1u && !service->quarantined && platform.owner.ready && !engine_model.quarantined);
-    /* The last control's run: parked, then the poll's hold expires. */
+    /* Two threads share one client. Adjacent controls can append to one
+     * run; every run is drained before a transfer or present. The open's
+     * DMA test is the one request outside this run accounting. */
+    assert(released_runs+coalesced_runs+1u==bm_requests && !service->quarantined &&
+           platform.owner.ready && !engine_model.quarantined);
+    assert(!platform.retained && !claim_held && !claim_parked && presenter_free());
+    /* Exercise that legal interleaving deterministically as well. */
+    unsigned drained=released_runs,appends=coalesced_runs;
     me=2;uint32_t command=7;
+    assert(!dispatch(CIUKI_DRM_CONTROL,0,0,&command,4));
+    assert(!dispatch(CIUKI_DRM_CONTROL,0,0,&command,4));
+    assert(claim_parked && released_runs==drained && coalesced_runs==appends+1);
+    assert(!dispatch(CIUKI_DRM_PRESENT,0,0,NULL,0) && released_runs==drained+1 &&
+           !platform.retained && !claim_held && !claim_parked && presenter_free());
+    /* The last control's run: parked, then the poll's hold expires. */
     assert(!dispatch(CIUKI_DRM_CONTROL,0,0,&command,4) && claim_parked && platform.parked && platform.retained);
     /* The desktop's 2D request is refused while the run's claim is parked. */
     unsigned refused=refused_2d;me=1;desktop_request(9999u);assert(refused_2d==refused+1 && !overlaps);
