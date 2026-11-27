@@ -1,8 +1,111 @@
 # fx-nvvieux: NV04-NV2x port continuation
 
-Date: 2026-11-26. Directive: [fx-nvvieux](../directives/fx-nvvieux.md).
-Status: **partial port; automatic provisional admission/attempt policy implemented;
-shared platform/output/AGP and K2 integration remain**.
+Date: 2026-11-27. Directive: [fx-nvvieux](../directives/fx-nvvieux.md).
+Status: **partial port; K2, AGP, shared ROM/aperture and private IRQ services
+implemented; pre-scanout lifecycle, v3.3 KMS/output/console and PM publication remain**.
+
+## Round 10 research decision (2026-11-27)
+
+Before implementation, checked the [Linux PCI ROM API](https://docs.kernel.org/driver-api/pci/pci.html)
+and [PCI driver lifecycle](https://www.kernel.org/doc/html/latest/PCI/pci.html)
+online. The original v3.3 [ROM](https://github.com/torvalds/linux/blob/v3.3/drivers/pci/rom.c),
+[resource assignment](https://github.com/torvalds/linux/blob/v3.3/drivers/pci/setup-res.c),
+[nouveau display](https://github.com/torvalds/linux/blob/v3.3/drivers/gpu/drm/nouveau/nouveau_display.c)
+and [IRQ](https://github.com/torvalds/linux/blob/v3.3/drivers/gpu/drm/nouveau/nouveau_irq.c)
+requests failed with cache misses. The pinned local nouveau sources remain
+the version-specific reference. Read `nouveau_bios.c:159-179`, the private
+`bios_platform.c`, `port.c` IRQ/lifetime services, and shared DRI1 routing.
+Read Resource Kit `wrkc30_3.htm:230-236`: firmware selects the primary VGA;
+the address C0000h alone does not identify its owner.
+
+Decision: put PCI ROM ownership in the shared kernel layer, retaining the
+existing strict restoration and quarantine behavior. Assign an unassigned
+ROM only inside the parent bridge memory windows and an unused physical
+extent; never relocate a live framebuffer/BAR. Prove boot-shadow ownership
+against the bound function, boot framebuffer, unique VGA decode and parent
+VGA forwarding before mapping it. Preserve PCI W1C status when changing
+bridge commands. A failed restoration must retain ownership and prevent
+another consumer from treating an uncertain decoder as free.
+
+The VMM audit found that `vmm_init` maps the first MiB (VGA/ROM uncached),
+whereas `vmm_ioremap` deliberately refuses all direct-mapped frames. Thus
+the primary shadow uses an existing reusable MMIO window with UC aliases,
+after checking every legacy direct-map PTE for the expected frame and UC
+type. Revoke and return that window on all exits. Do not relax the general
+ioremap alias rule or add a conflicting cache type for C0000h.
+Rechecked the [Linux x86 PAT documentation](https://docs.kernel.org/arch/x86/pat.html)
+online: aliases must use compatible memory types; a WC request may fall back
+to UC. The legacy proof checks PCD/PWT and the 4 KiB PAT selector together.
+
+The v3.3 IRQ path must enter its private service context under the same
+presenter serialization as ioctl/wait work, through the existing routed
+DRI1 platform. Do not call the v3.3 handler concurrently or cast v6.1 mode
+objects to v3.3. Full-aperture POST requires a real whole-BAR owner before
+scanout/TTM; the current disjoint heap cannot be promoted to that ownership.
+The original `nouveau_irq_handler` logs unregistered PMC sources without
+acknowledging them (`nouveau_irq.c:86-109`). Before rearming a routed source,
+the deferred private entry must reject a PMC bit with no bound v3.3 engine
+handler, mask the master and stop DMA. Otherwise an omitted display source
+could cycle through the worker indefinitely. This is a contained port fault,
+not a substitute display handler. The check belongs in the deferred entry
+after presenter serialization, so it cannot reject transient engine setup
+inside the original initialization/poll path.
+The original BIOS uses `pci_resource_len(BAR1)` (`nouveau_bios.c:2129-2130,
+2230-2231,2308-2309`). Its v3.3 resource now carries the measured PCI BAR
+extent separately from nv2d's CPU window clamped to installed VRAM. A larger
+decoding aperture does not change the VRAM heap or RAM budget.
+
+## Round 10 implementation
+
+The family now imports shared `pci_rom_*` and `pci_bios_aperture_*` services.
+ROM assignment is temporary within existing parent windows; bridge MEMORY
+commands and ROM decode are restored exactly. Shadow copies require primary
+ownership and compatible legacy UC mappings. The whole-BAR borrower refuses
+overlapping firmware/live scanout, heap and instance-tail claims and retains
+uncertain cleanup. Its production callbacks are installed, but the existing
+nv2d scanout/tail lifecycle still precedes nouveau POST and must be replaced
+by the v3.3 KMS ownership sequence.
+
+The shared DRI1 route accepts a private IRQ personality with copied names
+and K2-scanned context/callbacks. A bounded masked hard half defers original
+v3.3 service under the presenter reservation. Clean destroy synchronously
+detaches before GEM/file backing goes; busy detach, service/queue failures
+retain backing and veto unload. Poll/wait progress remains available while
+an ioctl holds the reservation. There are no v6.1/v3.3 mode-object casts,
+upstream-byte changes, new panic paths or public ABI/SDK changes.
+
+The lane remains responsible for whole original KMS/output units, EDID,
+properties, vblank/page flips, console and PM/sensor/backlight publication.
+The former shared-service lanes have closed; their interfaces are no longer
+recorded as external blockers. Final sequential host evidence and exact
+outside-sandbox reruns are in `build/codex/nvvieux-report.md`, Round 10.
+
+Round 10 final host evidence: both ASan+UBSan and independent UBSan pass
+30 family ROM, 26 shared ROM assignment/bridge/shadow and 13 shared aperture
+cases, with canonical i686 compilation and eight unique external globals.
+The unchanged 103-file upstream hash set and 55-unit v3.3 object pass on ten
+chip models, including routed handling, 130 GPU/ROM/IRQ/aperture faults, and
+native Mesa PCI/AGP rendering/readback. Unregistered PMC sources are contained
+in the deferred entry on every model. Both WGL-to-original-port tiers pass.
+
+The initial K2 suite completed 72 groups with three failures from the new
+RETAINS annotation naming an absent scanner table; its other 69 groups,
+including nv2d, Mesa-owner and shared linuxdrm/IRQ, passed. After correcting
+the table to the existing linuxdrm scanner, all failed gates pass on focused
+reruns (42 export tests, 72 module-build tests, fresh generated inputs), and
+nine affected/generated kernel units compile with canonical flags. A final
+fresh NVIDIA.CKM (55 v3.3 + nine family units, 517,604 bytes, 85 RO pages,
+one RW page, 232 IDs, 90 imports) passes nm uniqueness and the real C loader
+with six metadata mutations refused / 24 checks / zero failures.
+
+All tests ran sequentially at niceness 19; LSan and H1/i386 are the requested
+sandbox exclusions, not implementation blockers. The exact full reruns are
+in the report. These models are not physical ROM/bridge/VMM-alias/KMS output
+evidence, and no current OS-image hash or hardware result is claimed.
+The generated ledger preserves all eight evidence records and the empty
+unknown-device array; only two OpenGL basis strings change, and all 16
+ledger tests pass. No canonical build, QEMU, public ABI/SDK change or
+NOUVEAU61_LINK/source-list change occurred in this round.
 
 Round 3 research (2026-11-26): the pinned Mesa 7.11.2
 `nv04_render.c`, `nv10_render.c`, `nv20_render.c`, `nouveau_render_t.c`,

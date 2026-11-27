@@ -143,6 +143,48 @@ are not physical-output evidence. See the Round 9 report and validation.
 
 ---
 
+## Round 10: shared ROM, aperture and private IRQ services (2026-11-27)
+
+The family ROM wrapper now imports `pci_rom_copy`/`pci_rom_idle`; the
+transaction lives in the kernel shared PCI owner. Unassigned ROM BARs use a
+hole inside all existing parent memory windows, excluding E820 regions,
+other PCI resources, sibling bridge windows and live registry claims. The
+owner temporarily enables parent MEMORY forwarding using 16-bit command
+writes, restores the exact ROM BAR and bridge commands, and quarantines a
+failed restoration. Closed/unassigned parent memory windows are refused;
+this borrower does not relocate another device's resources. A complete PCI
+census is required for allocation and unique-primary proofs.
+
+The C0000h shadow fallback requires the bound function, matching boot
+framebuffer BAR, one VGA IO decoder, VGA forwarding through each parent and
+matching PCIR vendor/device in every image. It is a bounded owned mapping,
+not a generic physical-memory fallback. The existing PRAMIN/PROM BIOS sources
+and original source-selection policy remain unchanged.
+
+`pci_bios_aperture_map`/`unmap` lend the complete measured BAR1 with every
+page mapped before returning; overlap with firmware/live scanout, heap or
+instance-tail claims refuses the borrow. Cleanup errors retain/quarantine
+the lease and prevent module unload. The production BIOS callbacks use this
+service, but nv2d still creates its scanout and tail before nouveau loads.
+The KMS lifecycle must move destructive POST before those claims; the
+shared service alone does not complete that integration.
+
+`linuxdrm_kernel_irq_personality_bind` uses the existing DRI1 display route
+and slot. The bounded hard half masks the device and defers the original
+v3.3 handler to the presenter reservation. Poll/wait progress remains
+available while that reservation is occupied. Removal masks the sources,
+cancels queued work, synchronously detaches/drains and only then clears the
+callbacks. Refused detach or failed service retains the callback/backing and
+vetoes unload; the existing K2 linuxdrm scanner counts the private callbacks
+and context. No v6.1 device pointer or mode object is cast into v3.3.
+
+The whole port remains incomplete: the original v3.3 display units, mode
+objects/EDID/properties/vblank/page-flip/console bridge and PM/sensor/backlight
+publication still have to be integrated. These are this lane's remaining
+work; the former shared-service lanes have closed. NOUVEAU61_LINK and the
+NV30+ DDX source lists are unchanged. Exact host evidence and limits are in
+the Round 10 report and `docs/validation/fx-nvvieux.md`.
+
 # F7 NVIDIA NV04–NV20: historical software-only admission (superseded)
 
 Date: 2026-10-28. Applies to f7-26, all its lead notes, D-F1–D-F7 and the

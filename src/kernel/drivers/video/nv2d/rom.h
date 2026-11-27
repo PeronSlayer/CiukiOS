@@ -4,8 +4,8 @@
 #include <ciuki/registry.h>
 
 /* Called under the display presenter with the 2D owner stopped and no 3D
- * engine running. The bound function must have an assigned, measured ROM
- * BAR. Returns complete PCI image-chain bytes (<= capacity <= 64 KiB) or
+ * engine running. Uses the shared PCI ROM assignment/shadow service.
+ * Returns complete PCI image-chain bytes (<= capacity <= 64 KiB) or
  * -errno. No pointer escapes. -EIO means uncertain hardware/claim cleanup:
  * disable DMA, quarantine the consumer, retain the module for this boot.
  * Other refusals leave decode, mappings and claims exactly as found. */

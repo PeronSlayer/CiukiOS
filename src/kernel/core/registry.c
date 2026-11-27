@@ -360,6 +360,8 @@ static int pci_index(const struct pci_func *f)
     return -1;
 }
 
+bool pci_inventory_complete(void) { return !inventory_truncated; }
+
 uint32_t pci_bar_bytes(const struct pci_func *f, unsigned bar)
 {
     int i = pci_index(f);

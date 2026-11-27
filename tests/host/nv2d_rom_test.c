@@ -7,16 +7,19 @@
 #include <string.h>
 #include <ciuki/kernel.h>
 #define CIUKI_CPU_H
+#define KERNEL_VBASE 0xc0000000u
 static uint32_t irq_save(void);
 static void irq_restore(uint32_t);
 static void outl(uint16_t, uint32_t);
+static void cpu_outw(uint16_t, uint16_t);
 static uint32_t inl(uint16_t);
+#include "src/kernel/core/pci_rom.c"
 #include "src/kernel/drivers/video/nv2d/rom.c"
 
 #define BASE 0xe0000000u
 #define BYTES 0x20000u
 struct ciuki_boot_info g_boot;
-static struct pci_func function = {.bus=1,.dev=2,.vendor=0x10de,.device=0x0110,.class_code=3,.command=2};
+static struct pci_func function = {.bus=0,.dev=2,.vendor=0x10de,.device=0x0110,.class_code=3,.command=2};
 static struct resource claim;
 static uint8_t image[BYTES];
 static uint32_t command=0xa5000002u, rom_bar=BASE, saved_bar=BASE, selector, window=BYTES;
@@ -26,14 +29,16 @@ static const char *mode;
 static bool held;
 static void *mapping;
 static int is(const char *s) { return !strcmp(mode,s); }
+static uint32_t expected_base(void) { return is("no-assignment") ? 0xfebe0000u : BASE; }
 static uint32_t irq_save(void) { assert(!locks++);return 0x200; }
 static void irq_restore(uint32_t f) { assert(f==0x200 && locks==1);locks--; }
+static void cpu_outw(uint16_t p,uint16_t v) { (void)p;(void)v;abort(); }
 static void outl(uint16_t port,uint32_t value)
 {
     assert(locks==1);
     if(port==0xcf8) { selector=value;return; }
     assert(port==0xcfc && (selector&255)==0x30); /* Never touch command/status or resize. */
-    assert((value&~1u)==(saved_bar&~1u));
+    assert(value==saved_bar || (value&~1u)==expected_base());
     writes++;
     if(is("enable") && writes==1)return;
     if(is("restore") && writes==2)return;
@@ -52,12 +57,14 @@ static uint32_t inl(uint16_t port)
     }
 }
 unsigned pci_count(void) { return 1; }
+bool pci_inventory_complete(void) { return true; }
 const struct pci_func *pci_get(unsigned i) { return i ? NULL : &function; }
-uint32_t pci_bar_bytes(const struct pci_func *p,unsigned bar) { assert(p==&function && bar==PCI_BAR_ROM);return window; }
-uint32_t pci_bar_flags(const struct pci_func *p,unsigned bar) { assert(p==&function && bar==PCI_BAR_ROM);return resource_flags; }
+uint32_t pci_bar_bytes(const struct pci_func *p,unsigned bar) { assert(p==&function);return bar==PCI_BAR_ROM ? window : 0; }
+uint32_t pci_bar_flags(const struct pci_func *p,unsigned bar) { assert(p==&function);return bar==PCI_BAR_ROM ? resource_flags : 0; }
+unsigned registry_count(void) { return held ? 1 : 0; }
 int registry_claim(enum res_type type,uint32_t base,uint32_t end,const char *owner,bool share)
 {
-    assert(!held && type==RES_MMIO && base==BASE && end==BASE+BYTES && !share && !strcmp(owner,"nvidia-rom"));
+    assert(!held && type==RES_MMIO && base==expected_base() && end==base+BYTES && !share && !strcmp(owner,"pci-rom"));
     claims++;
     if(is("conflict"))return -EBUSY;
     held=true;claim=(struct resource){.type=type,.start=base,.end=end,.owner=owner,.generation=7,.state=RS_CLAIMED};
@@ -90,7 +97,7 @@ int registry_quarantine(int h,gen_t g)
 }
 void *vmm_ioremap(uint32_t base,uint32_t bytes,int cache,int *applied)
 {
-    assert(base==BASE && bytes<=65536 && cache==VMM_CACHE_UC && held && !mapping && !writes);
+    assert(base==expected_base() && bytes<=65536 && cache==VMM_CACHE_UC && held && !mapping && !writes);
     assert(bytes<=window);maps++;*applied=VMM_CACHE_UC;
     assert(nv2d_rom_unload_ready()==-EBUSY);
     if(is("recursive")) {
@@ -104,6 +111,11 @@ void vmm_iounmap(void *p,uint32_t bytes)
 {
     assert(p==mapping && bytes<=65536 && held);unmaps++;free(mapping);mapping=NULL;
 }
+uint32_t vmm_kernel_pte(uint32_t va) { (void)va;abort(); }
+void *vmm_reserve_mmio(uint32_t bytes) { (void)bytes;abort(); }
+void *vmm_replace_mmio(void *p,uint32_t capacity,uint32_t base,uint32_t bytes)
+{ (void)p;(void)capacity;(void)base;(void)bytes;abort(); }
+void vmm_release_mmio(void *p,uint32_t bytes) { (void)p;(void)bytes;abort(); }
 static void one_image(unsigned at,unsigned bytes,bool last)
 {
     image[at]=0x55;image[at+1]=0xaa;image[at+0x18]=0x20;
@@ -134,11 +146,11 @@ int main(int argc,char **argv)
     if(is("enable")) expected=-ENODEV;
     bool unsafe=is("restore")||is("activate")||is("quiesce")||is("release");
     if(unsafe)expected=-EIO;
-    bool early=is("no-assignment")||is("no-size")||is("bad-flags")||is("unaligned")||is("ram")||
+    bool early=is("no-size")||is("bad-flags")||is("unaligned")||is("ram")||
         is("kernel")||is("overflow")||is("memory-off")||is("removed")||is("command-removed")||is("requester")||is("header");
     if(is("no-assignment")) saved_bar=rom_bar=0;
     if(is("no-size")) window=0;
-    if(is("bad-flags")) resource_flags|=PCI_RES_UNSET;
+    if(is("bad-flags")) resource_flags&=~PCI_RES_MEM;
     if(is("unaligned")) saved_bar=rom_bar=BASE+2048;
     if(is("ram")) g_boot.e820[0].base=BASE;
     if(is("kernel")) { g_boot.kernel_start=BASE;g_boot.kernel_end=BASE+BYTES; }

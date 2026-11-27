@@ -17,6 +17,7 @@
 #include <assert.h>
 #include <errno.h>
 #include <stdint.h>
+#include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -39,6 +40,29 @@ static uint32_t rom_bytes;
 static unsigned rom_copies, bios_maps, bios_unmaps;
 static int mismatch_hang;
 static int rom_owner_fault;
+static int aperture_fault, aperture_error;
+static int routed, detach_refused, route_error;
+static uint32_t extra_pmc;
+static int (*irq_callback)(void *);
+static void *irq_context;
+static unsigned irq_dispatches;
+static int t_irq_attach(void *ctx, int (*service)(void *), void *private_context)
+{
+    (void)ctx;
+    if (!routed) return -ENODEV;
+    assert(!irq_callback && service && private_context && !gpu.regs[NV03_PMC_INTR_EN_0 / 4]);
+    irq_callback = service; irq_context = private_context;
+    return 0;
+}
+static int t_irq_detach(void *ctx)
+{
+    (void)ctx;
+    assert(irq_callback && !gpu.regs[NV03_PMC_INTR_EN_0 / 4]);
+    if (detach_refused) return -EBUSY;
+    irq_callback = NULL; irq_context = NULL;
+    return 0;
+}
+static int t_irq_status(void *ctx) { (void)ctx; return route_error; }
 static int t_rom_copy(void *c, void *out, uint32_t capacity)
 {
     (void)c;
@@ -54,6 +78,7 @@ static void *t_bios_fb_map(void *c, uint32_t bytes)
     (void)c;
     assert(bytes == gpu.vram_bytes && !gpu.pages_live);
     bios_maps++;
+    if (aperture_fault == 1) { aperture_error = -EIO; return NULL; }
     return refuse_mem ? NULL : gpu.vram;
 }
 static void t_bios_fb_unmap(void *c, void *mapping, uint32_t bytes)
@@ -61,7 +86,9 @@ static void t_bios_fb_unmap(void *c, void *mapping, uint32_t bytes)
     (void)c;
     assert(mapping == gpu.vram && bytes == gpu.vram_bytes);
     bios_unmaps++;
+    if (aperture_fault == 2) aperture_error = -EIO;
 }
+static int t_bios_fb_status(void *c) { (void)c; return aperture_error; }
 static char fault_record[256];
 #define STAGE(s) do { if (verbose) fprintf(stderr, "== %s\n", s); } while (0)
 
@@ -106,7 +133,7 @@ static void report_live(void)
         tracked[i].p = NULL;
     }
 }
-static uint32_t t_read(void *c, uint32_t o) { (void)c; return nvgm_read(&gpu, o); }
+static uint32_t t_read(void *c, uint32_t o) { (void)c; return nvgm_read(&gpu, o) | (o==NV03_PMC_INTR_0 ? extra_pmc : 0); }
 static void t_write(void *c, uint32_t o, uint32_t v) { (void)c; nvgm_write(&gpu, o, v); }
 static uint8_t t_read8(void *c, uint32_t o) { (void)c; return nvgm_read8(&gpu, o); }
 static void t_write8(void *c, uint32_t o, uint8_t v) { (void)c; nvgm_write8(&gpu, o, v); }
@@ -127,6 +154,8 @@ static const struct nv_mesa_io io = {
     .now_ns = t_now, .delay_us = t_delay, .dma_alloc = t_dma_alloc, .dma_free = t_dma_free,
     .bus_master = t_bus_master, .step = t_step, .log = t_log,
     .rom_copy = t_rom_copy, .bios_fb_map = t_bios_fb_map, .bios_fb_unmap = t_bios_fb_unmap,
+    .bios_fb_status = t_bios_fb_status,
+    .irq_attach = t_irq_attach, .irq_detach = t_irq_detach, .irq_status = t_irq_status,
 };
 
 /* One wire request: header + record, as cm_nouveau_wire_control sends it. */
@@ -309,6 +338,17 @@ static void run(const struct chip *chip)
         return;
     }
     if (e) { fprintf(stderr, "%s: create %d\n", chip->name, e); abort(); }
+    if (routed) {
+        assert(irq_callback && gpu.regs[NV03_PMC_INTR_EN_0 / 4] == 1);
+        /* A pending FIFO status reaches the original handler from the
+         * deferred IRQ entry, outside all port operations. */
+        gpu.pfifo_intr |= 0x80000000u;
+        gpu.regs[NV03_PFIFO_INTR_EN_0 / 4] |= 0x80000000u;
+        nvgm_write(&gpu, NV03_PMC_INTR_EN_0, 0);
+        assert(irq_callback(irq_context) > 0 && !gpu.pfifo_intr);
+        nvgm_write(&gpu, NV03_PMC_INTR_EN_0, 1);
+        irq_dispatches++;
+    }
     assert(nv_mesa_unload_ready() == -EBUSY);
     long before_allocs = live_allocs;
     unsigned before_pages = gpu.pages_live;
@@ -529,6 +569,7 @@ static void run(const struct chip *chip)
     if (chip->chipset < 0x20) assert(gpu.ctx_switches >= 2);
     STAGE("destroy");
     assert(!nv_mesa_destroy(nv));
+    assert(!irq_callback && !irq_context);
     assert(!nv_mesa_unload_ready());
     assert(bus_master == 0);
     /* LeakSanitizer names any leftover at exit; the count fails the run. */
@@ -566,6 +607,8 @@ static void refusals(void)
  * its DMA backing, rooted by the port, and refuses all future use. */
 static void fault_case(const struct chip *chip, const char *kind)
 {
+    bool irq_fault = !strncmp(kind, "irq-", 4);
+    if (irq_fault) routed = 1;
     nvgm_init(&gpu, chip->chipset, chip->device, 32u << 20);
     void *cookie = mmap(NULL, 16u << 20, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     assert(cookie != MAP_FAILED);
@@ -575,6 +618,20 @@ static void fault_case(const struct chip *chip, const char *kind)
         .ram_budget = 64u << 20, .width = 64, .height = 64, .cpp = 4, .zcpp = 4, .scanout_pitch = 256};
     struct nv_mesa *nv = NULL, *next = NULL;
     int mismatch = !strcmp(kind, "mismatch");
+    if (!strncmp(kind, "aperture-", 9)) {
+        aperture_fault = !strcmp(kind, "aperture-map") ? 1 : 2;
+        memset(gpu.crtc,0,sizeof(gpu.crtc));
+        uint8_t *rom = (uint8_t *)gpu.regs + 0x300000;
+        memmove(rom+0x101,rom+0x100,10);rom[0x100]=0x63;
+        unsigned sum=0;for(unsigned i=0;i<511;i++)sum+=rom[i];rom[511]=(uint8_t)-sum;
+        assert(nv_mesa_create(&io,&cfg,&nv)==-EIO && !nv);
+        assert(strstr(fault_record,"bios_aperture") && !bus_master && live_allocs>0 && bios_maps==1);
+        assert(bios_unmaps==(aperture_fault==2 ? 1u : 0u) && nv_mesa_unload_ready()==-EBUSY);
+        long allocations=live_allocs;
+        assert(nv_mesa_create(&io,&cfg,&next)==-EIO && !next && live_allocs==allocations);
+        printf("%s %s: uncertain whole-aperture ownership stops BIOS/load, DMA off, backing/unload retained PASS\n",chip->name,kind);
+        return;
+    }
     if (!strcmp(kind, "rom")) {
         /* Force original PCIROM fallback, with an uncertain owner cleanup.
          * The original BIOS caller must not continue into usable 3D. */
@@ -602,6 +659,30 @@ static void fault_case(const struct chip *chip, const char *kind)
         return;
     }
     assert(!nv_mesa_create(&io, &cfg, &nv));
+    if (irq_fault) {
+        if (!strcmp(kind, "irq-detach")) {
+            detach_refused = 1;
+            assert(nv_mesa_destroy(nv) == -EIO && strstr(fault_record,"irq_detach"));
+        } else if (!strcmp(kind, "irq-queue")) {
+            route_error = -ENOMEM;
+            assert(nv_mesa_poll(nv) == -EIO && strstr(fault_record,"irq_route"));
+        } else if (!strcmp(kind, "irq-unhandled")) {
+            extra_pmc = 0x80000000u;
+            nvgm_write(&gpu, NV03_PMC_INTR_EN_0, 0);
+            assert(irq_callback(irq_context) == -EIO && strstr(fault_record,"irq_unhandled"));
+        } else {
+            assert(!strcmp(kind, "irq-bus"));
+            gpu.bus_fault = 1;
+            nvgm_write(&gpu, NV03_PMC_INTR_EN_0, 0);
+            assert(irq_callback(irq_context) == -EIO && strstr(fault_record,"bus_fault"));
+        }
+        long allocations = live_allocs; unsigned pages = gpu.pages_live;
+        assert(irq_callback && allocations > 0 && pages > 0 && !bus_master && nv_mesa_unload_ready() == -EBUSY);
+        assert(nv_mesa_destroy(nv) == -EIO && nv_mesa_create(&io,&cfg,&next) == -EIO && !next);
+        assert(live_allocs == allocations && gpu.pages_live == pages);
+        printf("%s %s: routed IRQ failure, DMA off, callback/backing retained, unload/reload refused PASS\n",chip->name,kind);
+        return;
+    }
     uint64_t started = gpu.now_ns;
     int closing = !strcmp(kind, "close");
     if (!strcmp(kind, "hang") || closing) {
@@ -654,6 +735,7 @@ int main(int argc, char **argv)
         return 0;
     }
     pci_rom = argc == 2 && !strcmp(argv[1], "--pci-rom");
+    routed = argc == 2 && !strcmp(argv[1], "--routed");
     refuse_mem = argc == 2 && !strcmp(argv[1], "--refuse-mem");
     compute_mem = refuse_mem || (argc == 2 && !strcmp(argv[1], "--compute-mem"));
     unposted = compute_mem || (argc == 2 && !strcmp(argv[1], "--unposted"));
@@ -661,6 +743,7 @@ int main(int argc, char **argv)
     setvbuf(stdout, NULL, _IOLBF, 0);
     for (unsigned i = 0; i < sizeof(chips) / sizeof(chips[0]); i++) run(&chips[i]);
     refusals();
+    if (routed) assert(irq_dispatches == sizeof(chips) / sizeof(chips[0]));
     if (failed) return 1;
     puts("nouveau port: Linux v3.3 nouveau DRM (NV04-NV2x 3D path, TTM, GEM) on the host model PASS");
     return 0;

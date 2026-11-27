@@ -66,7 +66,14 @@ struct io_mapping *io_mapping_create_wc(resource_size_t base, unsigned long byte
     m->base = base;
     m->size = bytes;
     m->mapping = p->io->bios_fb_map(p->io->ctx, (u32)bytes);
-    if (!m->mapping) { kfree(m); p->bios_error = -ENOMEM; return NULL; }
+    if (!m->mapping) {
+        kfree(m); p->bios_error = -ENOMEM;
+        if (p->io->bios_fb_status && p->io->bios_fb_status(p->io->ctx)) {
+            p->bios_error = -EIO;
+            ciuki_nv_fail(p, "bios_aperture");
+        }
+        return NULL;
+    }
     return m;
 }
 
@@ -75,6 +82,10 @@ void io_mapping_free(struct io_mapping *m)
     struct ciuki_nv_port *p = ciuki_nv_current;
     if (!m || !p) return;
     p->io->bios_fb_unmap(p->io->ctx, m->mapping, (u32)m->size);
+    if (p->io->bios_fb_status && p->io->bios_fb_status(p->io->ctx)) {
+        p->bios_error = -EIO;
+        ciuki_nv_fail(p, "bios_aperture");
+    }
     kfree(m);
 }
 

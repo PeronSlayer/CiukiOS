@@ -36,7 +36,7 @@ uint64_t g_tsc_per_ms = 1000;
 volatile uint64_t g_ticks;
 
 /* ---- registry model ------------------------------------------------------ */
-static struct resource res[8];
+static struct resource res[32];
 static unsigned nres;
 static bool routed = true;
 static int claim_error;
@@ -45,7 +45,7 @@ int registry_claim(enum res_type type, uint32_t start, uint32_t end, const char 
 {
     assert(type == RES_IRQ && end == start + 1 && share && owner);
     if (claim_error) return claim_error;
-    assert(nres < 8);
+    assert(nres < 32);
     res[nres] = (struct resource){RES_IRQ, start, end, owner, 40u + nres, RS_CLAIMED, true};
     return (int)nres++;
 }
@@ -90,8 +90,9 @@ static kwork_fn queued_fn;
 static void *queued_arg;
 static unsigned holds, completes, thread_runs, reservations;
 static uint32_t held_token;
+static bool queue_refused;
 int kwork_init(void) { return 0; }
-bool kwork_queue(kwork_fn fn, void *arg) { assert(!queued_fn); queued_fn=fn; queued_arg=arg; return true; }
+bool kwork_queue(kwork_fn fn, void *arg) { assert(!queued_fn);if(queue_refused)return false;queued_fn=fn; queued_arg=arg; return true; }
 unsigned kwork_cancel_matching(kwork_fn fn, void *arg)
 { if (queued_fn==fn && queued_arg==arg) { queued_fn=NULL; return 1; } return 0; }
 int w32_render3d_locked(int (*fn)(void *), void *arg)
@@ -135,6 +136,18 @@ int linuxdrm_irq(struct linuxdrm_device *d)
     assert(d == (struct linuxdrm_device *)&bound_device && irq_depth == 0);
     irq_calls++;
     return irq_answer;
+}
+
+static unsigned personality_polls, personality_runs;
+static int personality_answer = 1;
+static char private_context;
+static int personality_pending(void *ctx) { assert(ctx == &private_context); personality_polls++; return 1; }
+static int personality_service(void *ctx)
+{
+    assert(ctx == &private_context && reservations && held_token);
+    assert(linuxdrm_kernel_irq_personality_unbind(ctx) == -EBUSY);
+    personality_runs++;
+    return personality_answer;
 }
 
 int main(void)
@@ -260,6 +273,57 @@ int main(void)
     linuxdrm_kernel_irq_hooks(&p, &pci, "radeon_kms");
     printf("fx-kmod K2: the owner name is copied when stored (the module's poisoned literal never read; "
            "a longer name ends in ~) PASS\n");
+    /* v3.3 and other private personalities share the same route. Their
+     * hard half masks the device; service executes under the reservation.
+     * Retained callbacks are included in the K2 scanner until detach. */
+    const struct linuxdrm_irq_personality personality = {
+        .ctx = &private_context, .pending = personality_pending, .service = personality_service};
+    assert(linuxdrm_kernel_irq_personality_bind(&funcs[2], "nouveau-v3.3", &personality) == -EBUSY);
+    bound = NULL;
+    assert(!linuxdrm_kernel_irq_personality_bind(&funcs[2], "nouveau-v3.3", &personality));
+    assert(!linuxdrm_kernel_irq_default(11));
+    struct linuxdrm_platform occupied = {0};
+    linuxdrm_kernel_irq_hooks(&occupied, &pci, "other");
+    assert(!occupied.irq_attach); /* ordinary route cannot replace a private owner */
+    uint32_t pc = (uint32_t)(uintptr_t)&private_context;
+    uint32_t pp = (uint32_t)(uintptr_t)personality_pending, ps = (uint32_t)(uintptr_t)personality_service;
+    assert(linuxdrm_kernel_irq_references(pc,pc+1) == 1);
+    assert(linuxdrm_kernel_irq_references(pp,pp+1) == 1 && linuxdrm_kernel_irq_references(ps,ps+1) == 1);
+    assert(line() && queued_fn && held_token && !personality_runs);
+    assert(!line() && personality_polls == 1); /* coalesced while source masked */
+    fn = queued_fn; arg = queued_arg; queued_fn = NULL;
+    fn(arg);
+    assert(personality_runs == 1 && !held_token && !queued_fn && !linuxdrm_kernel_irq_personality_status(&private_context));
+    assert(linuxdrm_kernel_irq_personality_unbind(&bound_device) == -EINVAL);
+    assert(line() && queued_fn);
+    fn = queued_fn; arg = queued_arg;
+    remove_error = -EBUSY;
+    assert(linuxdrm_kernel_irq_personality_unbind(&private_context) == -EBUSY);
+    assert(!queued_fn && !held_token && !line() && linuxdrm_kernel_irq_references(pc,pc+1) == 1);
+    fn(arg); /* stale wake after cancellation: no callback */
+    assert(personality_runs == 1);
+    remove_error = 0;
+    assert(!linuxdrm_kernel_irq_personality_unbind(&private_context));
+    assert(!member && !linuxdrm_kernel_irq_references(pc,pc+1));
+    assert(!linuxdrm_kernel_irq_references(pp,pp+1) && !linuxdrm_kernel_irq_references(ps,ps+1));
+    assert(!linuxdrm_kernel_irq_personality_bind(&funcs[2], "nouveau-v3.3", &personality));
+    fn(arg); /* stale wake must not enter the new lifetime */
+    assert(personality_runs == 1);
+    personality_answer = -EIO;
+    assert(line() && queued_fn);
+    fn = queued_fn; arg = queued_arg; queued_fn = NULL; fn(arg);
+    assert(personality_runs == 2 && held_token && linuxdrm_kernel_irq_personality_status(&private_context) == -EIO);
+    assert(!line());
+    assert(!linuxdrm_kernel_irq_personality_unbind(&private_context) && !held_token);
+    assert(!linuxdrm_kernel_irq_personality_bind(&funcs[2], "nouveau-v3.3", &personality));
+    queue_refused = true;
+    assert(line() && held_token && !queued_fn);
+    assert(linuxdrm_kernel_irq_personality_status(&private_context) == -ENOMEM);
+    assert(!linuxdrm_kernel_irq_personality_unbind(&private_context) && !held_token);
+    queue_refused = false;
+    bound = (struct linuxdrm_device *)&bound_device;
+    printf("private DRM IRQ personality: serialized service, source coalescing, retained detach, stale wakes, fault/queue containment, K2 scanner PASS\n");
+    linuxdrm_kernel_irq_hooks(&p, &pci, "radeon_kms");
     /* Attach again, detach at once; then a quarantined line: polled. */
     unsigned again = nres;
     assert(!p.irq_attach(p.ctx, 11) && member && res[again].state == RS_ACTIVE);

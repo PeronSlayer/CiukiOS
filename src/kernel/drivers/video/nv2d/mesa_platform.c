@@ -32,10 +32,12 @@
 #include <ciuki/desktop.h>
 #include <ciuki/fbdev.h>
 #include <ciuki/display_driver.h>
+#include <ciuki/pci_aperture.h>
 #include "nv2d.h"
 #include "mesa_owner.h"
 #include "rom.h"
 #include "../linuxdrm/agp_kernel.h"
+#include "../linuxdrm/irq_kernel.h"
 #include "../render3d.h"
 #include "../drm/drm.h"
 #include "../attempt_session.h"
@@ -78,6 +80,9 @@ static struct {
     bool attempt, pending_end, failed;
     struct linuxdrm_kernel_agp_binding agp;
     unsigned agp_maps;
+    int (*irq_service)(void *);
+    void *irq_context;
+    bool irq_attached;
 } platform;
 
 /* The durable record covers initialization, provisional Mesa rendering and
@@ -251,6 +256,78 @@ static void log_line(void *ctx, const char *line)
     if (line && line[0] == '<' && line[1] <= '4') klog("[3d] nouveau-mesa linux %s", line + 3);
 }
 static int agp_status(void *ctx) { (void)ctx; return platform.agp.error; }
+static void *bios_fb_map(void *ctx, uint32_t bytes)
+{
+    (void)ctx;
+    if (!platform.loaded || !valid() || bytes != pci_bar_bytes(display_driver_owner(), 1)) return NULL;
+    return pci_bios_aperture_map(display_driver_owner(), 1, bytes);
+}
+static void bios_fb_unmap(void *ctx, void *mapping, uint32_t bytes)
+{
+    (void)ctx;
+    if (pci_bios_aperture_unmap(display_driver_owner(), mapping, bytes)) platform.lost = true;
+}
+static int bios_fb_status(void *ctx)
+{
+    (void)ctx;
+    int e = pci_bios_aperture_status(display_driver_owner());
+    if (platform.lost) e = -EIO;
+    if (e) { (void)bus_master(NULL, 0); platform.lost = true; }
+    return e;
+}
+static int irq_pending(void *ctx)
+{
+    (void)ctx;
+    if (!platform.loaded || !valid()) return 0;
+    uint32_t status = read32(NULL, 0x100);
+    if (!status) return 0;
+    /* Hard IRQ: no Linux private context, work list, allocator or presenter.
+     * Mask this device and flush before deferring the original handler. */
+    write32(NULL, 0x140, 0);
+    (void)read32(NULL, 0x140);
+    return 1; /* all-ones is also delivered, for the original fault checks */
+}
+static int irq_service(void *ctx)
+{
+    (void)ctx;
+    if (!platform.irq_attached || !platform.irq_service) return -ENODEV;
+    int e = platform.irq_service(platform.irq_context);
+    if (e >= 0 && valid() && platform.loaded) {
+        write32(NULL, 0x140, 1);
+        if (read32(NULL, 0x140) == 1) return e;
+    }
+    (void)bus_master(NULL, 0);
+    platform.lost = true;
+    return -EIO;
+}
+static int irq_attach(void *ctx, int (*service)(void *), void *private_context)
+{
+    (void)ctx;
+    if (!platform.loaded || platform.irq_attached || !service || !private_context) return -EINVAL;
+    platform.irq_service = service;
+    platform.irq_context = private_context;
+    const struct linuxdrm_irq_personality p = {.ctx = &platform, .pending = irq_pending, .service = irq_service};
+    int e = linuxdrm_kernel_irq_personality_bind(display_driver_owner(), "nouveau-v3.3", &p);
+    platform.irq_attached = !e;
+    if (e) { platform.irq_service = NULL; platform.irq_context = NULL; }
+    return e;
+}
+static int irq_detach(void *ctx)
+{
+    (void)ctx;
+    if (!platform.irq_attached) return 0;
+    int e = linuxdrm_kernel_irq_personality_unbind(&platform);
+    if (e) return e;
+    platform.irq_attached = false;
+    platform.irq_service = NULL;
+    platform.irq_context = NULL;
+    return 0;
+}
+static int irq_status(void *ctx)
+{
+    (void)ctx;
+    return platform.irq_attached ? linuxdrm_kernel_irq_personality_status(&platform) : 0;
+}
 static int rom_copy(void *ctx, void *buffer, uint32_t capacity)
 {
     (void)ctx;
@@ -289,7 +366,9 @@ static void agp_unmap(void *ctx, void *ptr, uint32_t bytes)
 static const struct nv_mesa_io io = {.alloc = allocate, .free = deallocate, .read = read32, .write = write32,
     .read8 = read8, .write8 = write8, .now_ns = now_ns, .delay_us = delay_us, .dma_alloc = dma_page,
     .dma_free = dma_page_free, .bus_master = bus_master, .log = log_line, .rom_copy = rom_copy,
-    .agp = &platform.agp.ops, .agp_status = agp_status, .agp_map = agp_map, .agp_unmap = agp_unmap};
+    .agp = &platform.agp.ops, .agp_status = agp_status, .agp_map = agp_map, .agp_unmap = agp_unmap,
+    .bios_fb_map = bios_fb_map, .bios_fb_unmap = bios_fb_unmap, .bios_fb_status = bios_fb_status,
+    .irq_attach = irq_attach, .irq_detach = irq_detach, .irq_status = irq_status};
 
 static void release_pages(void)
 {
@@ -344,7 +423,10 @@ static int layout(struct nv_mesa_config *c)
     if (!platform.cookie) return -ENOMEM;
     c->bar0 = platform.view.bar0;
     c->bar1 = platform.view.bar1;
-    c->bar1_bytes = platform.view.bar1_bytes;
+    /* The BIOS maps pci_resource_len(BAR1), not the 2D CPU window clamped
+     * to installed VRAM. A larger decoding aperture may alias that VRAM. */
+    c->bar1_bytes = pci_bar_bytes(display_driver_owner(), 1);
+    if (!c->bar1_bytes) return -ENODEV;
     c->vram_bytes = platform.view.vram_bytes;
     c->irq = display_driver_owner() ? display_driver_owner()->irq_line : 0;
     if (!c->irq) c->irq = 0xff; /* drm_irq_install needs a line number; none is requested */
@@ -401,7 +483,8 @@ static int end(void *ctx, int lost)
 {
     (void)ctx;
     if (!platform.loaded) return 0;
-    int e = lost || platform.lost || platform.agp.error || platform.agp.acquired || platform.agp_maps ? -EIO : 0;
+    int e = lost || platform.lost || platform.agp.error || platform.agp.acquired || platform.agp_maps ||
+        platform.irq_attached ? -EIO : 0;
     if (platform.master && bus_master(NULL, 0)) e = -EIO;
     if (!e) release_pages();
     bool clean = !e && !platform.lost;
@@ -671,7 +754,9 @@ int nv2d_mesa_unload_ready(void)
         platform.attempt || platform.pending_end || platform.agp.acquired || platform.agp.error || platform.agp_maps ||
         platform.master || platform.heap || platform.pages_count || platform.page_used || platform.pin.ticket)
         return -EBUSY;
+    if (platform.irq_attached || platform.irq_service || platform.irq_context) return -EBUSY;
     int e = nv2d_rom_unload_ready();
+    if (!e) e = pci_bios_aperture_idle();
     return e ? e : nv_mesa_unload_ready();
 }
 

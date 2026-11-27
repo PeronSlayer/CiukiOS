@@ -501,6 +501,8 @@ int nv_mesa_create(const struct nv_mesa_io *io, const struct nv_mesa_config *cfg
         (cfg->zcpp != 2 && cfg->zcpp != 4) || (cfg->scanout_pitch & 63) || (cfg->scanout_offset & 63) ||
         cfg->scanout_pitch > 0xffff || cfg->width > 2048 || cfg->height > 2048 || cfg->width * cfg->cpp > cfg->scanout_pitch)
         return -EINVAL;
+    if ((io->irq_attach || io->irq_detach || io->irq_status) &&
+        (!io->irq_attach || !io->irq_detach || !io->irq_status)) return -EINVAL;
     /* nouveau_mem_vram_init does not release its TTM global references when
      * it fails, so nouveau_card_init's unwind leaves them taken (upstream
      * defect): an impossible heap is refused before the load instead. NV04-
@@ -610,6 +612,7 @@ int nv_mesa_destroy(struct nv_mesa *nv)
         for (int i = 0; i < priv->engine.fifo.channels && !p->lost; i++)
             if (priv->channels.ptr[i]) nouveau_channel_idle(priv->channels.ptr[i]);
     }
+    if (!p->lost) (void)ciuki_nv_irq_detach(p);
     if (p->lost) {
         quarantined_nv = nv;
         ciuki_nv_leave();

@@ -12,9 +12,11 @@
  * service reservation (the display worker's poll, or since fx-q3cpu round 4
  * a CONTROL in the calling thread; or a host test), so spinlocks, mutexes
  * and RCU are bookkeeping only.
- * Interrupts are not wired: the port reads NV03_PMC_INTR_0 and calls the
- * original nouveau_irq_handler at every wait point (schedule, delays, wait
- * queues, timer polls) and after every ioctl. Register, VRAM and page access
+ * Routed interrupts mask the device in the hard half and defer the original
+ * nouveau_irq_handler to that same reservation. The port also services
+ * NV03_PMC_INTR_0 at wait points (schedule, delays, timer polls) and after
+ * ioctls, so waits progress while they hold the reservation. An absent route
+ * selects master-masked polling. Register, VRAM and page access
  * goes through the owner's callbacks in struct nv_mesa_io (nv_mesa.h).
  * Freestanding: only compiler headers, never the host or kernel libc. */
 #ifndef CIUKI_NOUVEAU_LINUX_H

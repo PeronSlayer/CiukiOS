@@ -482,7 +482,7 @@ void ciuki_nv_iounmap(void __iomem *a)
     ciuki_nv_agp_unmap(a);
 }
 
-/* NV03_PMC_INTR_EN_0 stays 0: no interrupt line is wired, so the adapter
+/* Without a routed IRQ, NV03_PMC_INTR_EN_0 stays 0, so the adapter
  * must never assert INTA; NV03_PMC_INTR_0 still latches the sources the
  * port polls. */
 #define CIUKI_NV_PMC_INTR_EN_0 0x00000140u
@@ -498,7 +498,7 @@ void ciuki_nv_iowrite32(u32 v, void __iomem *a)
     u32 off;
     if (bar0_cookie(a, &off)) {
         if (ciuki_nv_current->lost) return;
-        if (off == CIUKI_NV_PMC_INTR_EN_0) v = 0;
+        if (off == CIUKI_NV_PMC_INTR_EN_0 && !ciuki_nv_current->irq_routed) v = 0;
         ciuki_nv_current->io->write(ciuki_nv_current->io->ctx, off, v);
         return;
     }
@@ -617,14 +617,10 @@ unsigned long ciuki_nv_jiffies(void)
  * original nouveau_irq_handler (what the interrupt line would deliver), and
  * due work runs. Nested steps (from inside the handler or a work item) only
  * advance the owner. */
-void ciuki_nv_wait_step(void)
+static int service_irq(struct ciuki_nv_port *p)
 {
-    struct ciuki_nv_port *p = ciuki_nv_current;
-    if (!p) return;
-    p->stats.wait_steps++;
-    if (p->io->step) p->io->step(p->io->ctx);
-    if (p->lost || p->in_step) return;
-    p->in_step = 1;
+    int handled = 0;
+    if (p->lost) return -EIO;
     if (p->irq_installed && p->dev && p->driver->irq_handler && !p->in_irq) {
         u32 stat = p->io->read(p->io->ctx, NV03_PMC_INTR_0);
         if (stat == ~0u) ciuki_nv_fail(p, "bus_fault");
@@ -633,10 +629,45 @@ void ciuki_nv_wait_step(void)
         else if (stat) {
             p->in_irq = 1;
             p->stats.interrupts++;
-            p->driver->irq_handler(p->pdev.irq, p->dev);
+            handled = p->driver->irq_handler(p->pdev.irq, p->dev) == IRQ_HANDLED;
             p->in_irq = 0;
         }
     }
+    return p->lost ? -EIO : handled;
+}
+static int routed_irq(void *ctx)
+{
+    struct ciuki_nv_port *p = ctx;
+    ciuki_nv_enter(p);
+    if (!p->lost && p->irq_routed) {
+        u32 stat = p->io->read(p->io->ctx, NV03_PMC_INTR_0), registered = 0;
+        struct drm_nouveau_private *priv = p->dev ? p->dev->dev_private : NULL;
+        if (priv) for (unsigned i = 0; i < ARRAY_SIZE(priv->irq_handler); i++)
+            if (priv->irq_handler[i]) registered |= 1u << i;
+        /* Original nouveau logs an unregistered PMC bit without clearing
+         * it. Never rearm such a source into an endless deferred IRQ loop.
+         * This runs after initialization/operation serialization, not while
+         * the original engine setup is installing its handlers. */
+        if (stat != ~0u && (stat & ~registered)) ciuki_nv_fail(p, "irq_unhandled");
+    }
+    int was_step = p->in_step;
+    p->in_step = 1; /* nested IRQ delays advance hardware, never dispatch work inside its locks */
+    int e = service_irq(p);
+    p->in_step = was_step;
+    if (!p->lost) ciuki_nv_run_work(0);
+    ciuki_nv_leave();
+    return e;
+}
+void ciuki_nv_wait_step(void)
+{
+    struct ciuki_nv_port *p = ciuki_nv_current;
+    if (!p) return;
+    p->stats.wait_steps++;
+    if (p->io->step) p->io->step(p->io->ctx);
+    if (p->lost || p->in_step) return;
+    p->in_step = 1;
+    if (p->irq_routed && p->io->irq_status(p->io->ctx)) ciuki_nv_fail(p, "irq_route");
+    (void)service_irq(p); /* Linux busy waits still progress while the worker waits for this reservation. */
     if (!p->lost) ciuki_nv_run_work(0);
     p->in_step = 0;
 }
@@ -838,6 +869,7 @@ int drm_get_pci_dev(struct pci_dev *pdev, const struct pci_device_id *ent, struc
     list_add_tail(&dev->driver_item, &driver->device_list);
     return 0;
 out_gem:
+    (void)ciuki_nv_irq_detach(p);
     ciuki_nv_agp_fini(dev);
     p->dev = NULL;
     pci_set_drvdata(pdev, NULL);
@@ -854,6 +886,7 @@ void drm_put_dev(struct drm_device *dev)
 {
     struct ciuki_nv_port *p = ciuki_nv_current;
     if (!dev) return;
+    if (ciuki_nv_irq_detach(p)) return;
     if (dev->driver->unload) dev->driver->unload(dev);
     ciuki_nv_agp_fini(dev);
     drm_ht_remove(&dev->map_hash);
@@ -864,8 +897,18 @@ void drm_put_dev(struct drm_device *dev)
     kfree(dev);
 }
 
-/* drm_irq.c drm_irq_install/uninstall without request_irq: the handler is
- * called from the wait steps (port note at the top of the header). */
+int ciuki_nv_irq_detach(struct ciuki_nv_port *p)
+{
+    if (!p || !p->irq_routed) return 0;
+    p->io->write(p->io->ctx, NV03_PMC_INTR_EN_0, 0);
+    int e = p->io->irq_detach(p->io->ctx);
+    if (e) { ciuki_nv_fail(p, "irq_detach"); return e; }
+    p->irq_routed = 0;
+    return 0;
+}
+
+/* drm_irq.c ordering: preinstall masks sources, attach binds the requester,
+ * postinstall enables them. An absent route keeps master-masked polling. */
 int drm_irq_install(struct drm_device *dev)
 {
     struct ciuki_nv_port *p = ciuki_nv_current;
@@ -875,9 +918,19 @@ int drm_irq_install(struct drm_device *dev)
     if (dev->irq_enabled) return -EBUSY;
     dev->irq_enabled = 1;
     if (dev->driver->irq_preinstall) dev->driver->irq_preinstall(dev);
+    if (p->io->irq_attach && p->io->irq_detach && p->io->irq_status) {
+        ret = p->io->irq_attach(p->io->ctx, routed_irq, p);
+        if (ret && ret != -ENODEV) { dev->irq_enabled = 0; return ret; }
+        p->irq_routed = !ret;
+        ret = 0;
+    }
     p->irq_installed = 1;
     if (dev->driver->irq_postinstall) ret = dev->driver->irq_postinstall(dev);
-    if (ret < 0) { p->irq_installed = 0; dev->irq_enabled = 0; }
+    if (ret < 0) {
+        if (dev->driver->irq_uninstall) dev->driver->irq_uninstall(dev);
+        (void)ciuki_nv_irq_detach(p);
+        p->irq_installed = 0; dev->irq_enabled = 0;
+    }
     return ret;
 }
 
@@ -888,7 +941,7 @@ int drm_irq_uninstall(struct drm_device *dev)
     dev->irq_enabled = 0;
     if (dev->driver->irq_uninstall) dev->driver->irq_uninstall(dev);
     p->irq_installed = 0;
-    return 0;
+    return ciuki_nv_irq_detach(p);
 }
 
 /* Character-device entry points the fops record names; the CiukiOS DRM

@@ -24,7 +24,7 @@ struct ciuki_nv_port {
     struct ciuki_nv_window windows[CIUKI_NV_WINDOWS];
     unsigned nwindows;
     int fault;
-    int irq_installed, in_irq, in_step, in_work;
+    int irq_installed, irq_routed, in_irq, in_step, in_work;
     int lost;
     int in_bios, bios_error;
     void *rom_snapshot;
@@ -62,6 +62,7 @@ extern struct ciuki_nv_port *ciuki_nv_current;
 void ciuki_nv_fail(struct ciuki_nv_port *, const char *reason);
 void ciuki_nv_enter(struct ciuki_nv_port *);
 void ciuki_nv_leave(void);
+int ciuki_nv_irq_detach(struct ciuki_nv_port *);
 /* Copy windows: the copied wire payload and the glue's result records are
  * the only "user" memory an original handler may read or write. */
 void ciuki_nv_window(const void *, uint32_t, int);

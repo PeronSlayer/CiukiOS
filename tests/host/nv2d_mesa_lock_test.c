@@ -49,7 +49,7 @@ _Alignas(4096) static unsigned char physical_ram[10u*1024u*1024u];
 #define P2V(p) ((void *)(physical_ram+((p)-0x100000u)))
 static uint16_t pci_command=2;
 static int fail_disable, fail_create, fail_destroy, fail_swap, fail_heap, fail_unpin;
-static int rom_result, rom_retained;
+static int rom_result, rom_retained, aperture_retained;
 void klog(const char *fmt,...) { (void)fmt; }
 static uint32_t irq_save(void) { return 0; }
 static void irq_restore(uint32_t flags) { (void)flags; }
@@ -63,6 +63,19 @@ static void cpu_outw(uint16_t port,uint16_t value) { (void)port;if (!fail_disabl
 #include NV2D_MESA_PLATFORM_SOURCE
 #include <ciuki/agp.h>
 
+/* This fixture models the owner/serializer; the shared DRI1 route and
+ * original v3.3 IRQ dispatch have separate production-code fixtures. */
+int linuxdrm_kernel_irq_personality_bind(const struct pci_func *p, const char *name,
+    const struct linuxdrm_irq_personality *hooks) { (void)p;(void)name;(void)hooks;return -ENODEV; }
+int linuxdrm_kernel_irq_personality_unbind(void *ctx) { (void)ctx;return 0; }
+int linuxdrm_kernel_irq_personality_status(void *ctx) { (void)ctx;return 0; }
+void *pci_bios_aperture_map(const struct pci_func *p, unsigned bar, uint32_t bytes)
+{ (void)p;(void)bar;(void)bytes;return NULL; }
+int pci_bios_aperture_unmap(const struct pci_func *p, void *mapping, uint32_t bytes)
+{ (void)p;(void)mapping;(void)bytes;return -EINVAL; }
+int pci_bios_aperture_status(const struct pci_func *p) { (void)p;return 0; }
+int pci_bios_aperture_idle(void) { return aperture_retained ? -EBUSY : 0; }
+
 #define GEN 7u
 #define ITERATIONS 200u
 #define VRAM (32u*1024u*1024u)
@@ -71,6 +84,8 @@ static void cpu_outw(uint16_t port,uint16_t value) { (void)port;if (!fail_disabl
 #define PGRAPH_STATUS 0x400700u
 static struct nv2d engine_model;
 static struct pci_func pci_model={.vendor=0x10de,.device=0x0110,.irq_line=11};
+uint32_t pci_bar_bytes(const struct pci_func *p, unsigned bar)
+{ assert(p==&pci_model);return bar==1 ? VRAM*2 : 0; }
 static uint8_t *heap_model;
 static uint32_t registers_model[NV2D_MMIO_BYTES/4];
 static _Thread_local int me;
@@ -228,7 +243,8 @@ void fbdev_render3d_leave(void) { assert(holder==me);holder=0;pthread_mutex_unlo
 struct nv_mesa { const struct nv_mesa_io *io; uint32_t sequence; };
 int nv_mesa_create(const struct nv_mesa_io *io,const struct nv_mesa_config *c,struct nv_mesa **out) {
     assert(marker_live);
-    (void)c;struct nv_mesa *m=io->alloc(io->ctx,sizeof(*m));if(!m)return -ENOMEM;
+    assert(c->bar1_bytes==VRAM*2 && c->vram_bytes==VRAM); /* measured BAR, separately bounded VRAM */
+    struct nv_mesa *m=io->alloc(io->ctx,sizeof(*m));if(!m)return -ENOMEM;
     m->io=io;m->sequence=0;
     /* nouveau_load: PFIFO reinitialised with its own channels, PGRAPH reset. */
     io->write(io->ctx,PFIFO_CACHES,0x11);io->write(io->ctx,PFIFO_PUSH0,0x11);
@@ -359,7 +375,11 @@ static void teardown(void) {
     assert(nv2d_mesa_unload_ready()==-EBUSY); /* an attached provider still refers to module state */
     nv2d_mesa_module_release();assert(!cookie_releases && platform.consumer==service);
     assert(!render3d_close(service) && !platform.consumer);
-    assert(!nv2d_mesa_unload_ready());nv2d_mesa_module_release();
+    assert(!nv2d_mesa_unload_ready());
+    aperture_retained=1; /* a shared full-BAR lease must veto the private stop proof */
+    assert(nv2d_mesa_unload_ready()==-EBUSY && nv2d_mesa_fini()==-EBUSY && !cookie_releases);
+    aperture_retained=0;
+    nv2d_mesa_module_release();
     assert(cookie_releases==cookie_reserves && cookie_releases==1 && !platform.cookie && !platform.owner.ready);
     nv2d_mesa_module_release();assert(cookie_releases==1); /* no double release */
     free(service);free(heap_model);

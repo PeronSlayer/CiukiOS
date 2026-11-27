@@ -129,10 +129,11 @@ def main():
     subprocess.run(['clang', *common, '-std=gnu11', '-Wall', '-Wextra', '-Werror', '-Wno-unused-function', '-D__user=', *inc,
                     str(ROOT / 'tests/host/nouveau_port_test.c'), str(lib), f'-Wl,-rpath,{out}', '-o', str(binary)], check=True)
     subprocess.run([str(binary)], check=True, cwd=ROOT, env=ENV)
-    for mode in ('--unposted', '--pci-rom', '--compute-mem', '--refuse-mem'):
+    for mode in ('--unposted', '--pci-rom', '--compute-mem', '--refuse-mem', '--routed'):
         subprocess.run([str(binary), mode], check=True, cwd=ROOT, env=ENV)
     for chip in range(10):
-        for fault in ('init', 'hang', 'close', 'bus', 'dma', 'mismatch', 'rom'):
+        for fault in ('init', 'hang', 'close', 'bus', 'dma', 'mismatch', 'rom', 'irq-detach', 'irq-queue', 'irq-bus',
+                      'irq-unhandled', 'aperture-map', 'aperture-unmap'):
             subprocess.run([str(binary), '--fault', str(chip), fault], check=True, cwd=ROOT, env=ENV)
     if '--mesa' in sys.argv:
         mesa = load('mesa_build', ROOT / 'sdk/mesa/build.py')

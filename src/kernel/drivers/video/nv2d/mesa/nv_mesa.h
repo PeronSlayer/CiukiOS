@@ -57,8 +57,8 @@ struct nv_mesa_io {
      * every page up front; the v3.3 interpreter assumes page maps succeed.
      * A heap/scanout lease is insufficient. bios_fb_unmap returns the lease;
      * its mapping must remain CPU-valid until that call, including on fault.
-     * The existing nv2d owner cannot grant this lease; a KMS owner supplies
-     * it. Missing callbacks cause explicit initialization refusal. */
+     * The shared aperture owner refuses while scanout/heap/tail claims are
+     * live. Missing/refused callbacks cause explicit initialization refusal. */
     /* Requester-bound shared AGP operations, optional as a complete group.
      * The owner must bind these to this PCI function, never linuxdrm_active().
      * map/unmap borrow CPU mappings of the acquired AGP aperture only.
@@ -73,11 +73,19 @@ struct nv_mesa_io {
     int (*rom_copy)(void *, void *, uint32_t capacity);
     void *(*bios_fb_map)(void *, uint32_t bytes);
     void (*bios_fb_unmap)(void *, void *, uint32_t bytes);
+    int (*bios_fb_status)(void *);
+    /* Complete optional routed IRQ group. attach retains the supplied
+     * service/context until synchronous detach succeeds. The service runs
+     * under the presenter's reservation, never in hard IRQ context. -ENODEV
+     * from attach selects polling; other errors fail initialization. */
+    int (*irq_attach)(void *, int (*service)(void *), void *);
+    int (*irq_detach)(void *);
+    int (*irq_status)(void *);
 };
 
 /* The adapter as the owner found it. bar0/bar1 are bus addresses; irq is
- * the PCI line Linux would request (never armed: NV03_PMC_INTR_EN_0 stays 0
- * and the port polls NV03_PMC_INTR_0). mmio_cookie is the base of a
+ * the PCI line Linux would request (routed when the complete IRQ group
+ * attaches, otherwise master-masked polling). mmio_cookie is the base of a
  * reserved, never dereferenced 16 MiB virtual range used as the BAR0
  * ioremap cookie. Linux allocates objects only inside the heap: the port
  * reserves [0, heap_first) and everything above it as pinned objects the
