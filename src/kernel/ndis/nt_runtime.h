@@ -90,6 +90,7 @@ uint32_t ndis_nt_mdl(struct ndis_nt_runtime *,uint32_t buffer,uint32_t bytes);
 uint32_t ndis_nt_map_mdl(struct ndis_nt_runtime *,uint32_t mdl,uint32_t mode,uint32_t cache,uint32_t requested);
 int ndis_nt_free_mdl(struct ndis_nt_runtime *,uint32_t mdl);
 uint32_t ndis_nt_unicode_append(struct ndis_nt_runtime *,uint32_t destination,uint32_t source,bool append);
+int ndis_nt_unicode_equal(struct ndis_nt_runtime *,uint32_t first,uint32_t second,bool ignore_case,bool *equal);
 int ndis_nt_dma_reserve(struct ndis_nt_runtime *,unsigned base_count,uint32_t maximum_buffer);
 int ndis_nt_dma_start(struct ndis_nt_runtime *,unsigned index,uint32_t mdl,enum mm_direction,
                        uint32_t mask,uint32_t alignment,uint32_t boundary,uint32_t maximum_segment,

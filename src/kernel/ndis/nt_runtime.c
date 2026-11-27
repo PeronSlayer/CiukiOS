@@ -4,6 +4,7 @@
 #include "nt_runtime.h"
 #include <ciuki/kernel.h>
 #include <stddef.h>
+#include "../../shared/unicode_upper.inc"
 _Static_assert(sizeof(struct ndis_nt_string)==8,"NT32 UNICODE_STRING");
 _Static_assert(sizeof(struct ndis_nt_mdl32)==28,"NT32 MDL");
 _Static_assert(offsetof(struct ndis_nt_mdl32,offset)==24,"NT32 MDL ByteOffset");
@@ -396,6 +397,32 @@ int ndis_nt_free_mdl(struct ndis_nt_runtime *r,uint32_t address)
         r->mdl[i].live=false;return ndis_nt_free(r,address);
     }
     return bad(r,"nt-mdl-free");
+}
+int ndis_nt_unicode_equal(struct ndis_nt_runtime *r,uint32_t first,uint32_t second,bool ignore_case,bool *equal)
+{
+    struct ndis_nt_string a,b;
+    if(!equal) return bad(r,"nt-unicode-equal-output");
+    *equal=false;
+    if(!live(r) || r->host->irql || !read_mem(r,first,&a,8) || !read_mem(r,second,&b,8) ||
+       (a.length&1) || (b.length&1) || a.length>a.maximum || b.length>b.maximum ||
+       a.length>4096 || b.length>4096 ||
+       (a.length && (a.buffer<0x10000 || a.buffer>=0xc0000000 || a.length>0xc0000000-a.buffer)) ||
+       (b.length && (b.buffer<0x10000 || b.buffer>=0xc0000000 || b.length>0xc0000000-b.buffer)))
+        return bad(r,"nt-unicode-equal-descriptor");
+    if(a.length!=b.length) return 1;
+    uint8_t left[128],right[128];
+    for(unsigned done=0;done<a.length;) {
+        unsigned n=a.length-done;if(n>sizeof(left)) n=sizeof(left);
+        if(!read_mem(r,a.buffer+done,left,n) || !read_mem(r,b.buffer+done,right,n))
+            return bad(r,"nt-unicode-equal-buffer");
+        for(unsigned i=0;i<n;i+=2) {
+            uint16_t x=pe_u16(left+i),y=pe_u16(right+i);
+            if(ignore_case) { x=cu_unicode_upper(x);y=cu_unicode_upper(y); }
+            if(x!=y) return 1;
+        }
+        done+=n;
+    }
+    *equal=true;return 1;
 }
 uint32_t ndis_nt_unicode_append(struct ndis_nt_runtime *r,uint32_t destination,uint32_t source,bool append)
 {

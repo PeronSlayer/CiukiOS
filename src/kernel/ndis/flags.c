@@ -31,29 +31,83 @@ static int operands(struct pe_image *p,struct ndis_flag_workspace *w)
         w->operand[i-1].rva+w->operand[i-1].bytes) return 0;
     return 1;
 }
+static int patch_fail(struct ndis_flag_workspace *w,struct ndis_flag_table *t,
+                      uint32_t rva,const char *reason)
+{
+    if(w) { w->error_rva=rva;w->error_reason=reason;w->prepared_image=0; }
+    if(t && !t->sealed) t->count=0;
+    return 0;
+}
+static int data_range(void *ctx,uint32_t rva,uint32_t bytes)
+{
+    struct ndis_flag_workspace *w=ctx;
+    if(!bytes || bytes>UINT32_MAX-rva) return 0;
+    uint32_t end=rva+bytes;unsigned first=0;
+    while(first<w->count && w->operand[first].rva+w->operand[first].bytes<rva) first++;
+    unsigned last=first;
+    while(last<w->count && w->operand[last].rva<=end) {
+        if(w->operand[last].rva<rva) rva=w->operand[last].rva;
+        uint32_t next=w->operand[last].rva+w->operand[last].bytes;
+        if(next>end) end=next;
+        last++;
+    }
+    if(last==first) {
+        if(w->count==NDIS_RELOC_OPERANDS) return 0;
+        for(unsigned i=w->count;i>first;i--) w->operand[i]=w->operand[i-1];
+        w->count++;
+    } else {
+        unsigned drop=last-first-1;
+        for(unsigned i=last;i<w->count;i++) w->operand[i-drop]=w->operand[i];
+        w->count-=drop;
+    }
+    w->operand[first].rva=rva;w->operand[first].bytes=end-rva;return 1;
+}
+int ndis_flags_prepare(struct pe_image *p,struct ndis_flag_workspace *w)
+{
+    if(!p || !p->image || !w) return 0;
+    w->prepared_image=0;w->error_rva=0;w->error_reason=0;
+    if(!operands(p,w)) { w->error_rva=p->dirs[5].rva;w->error_reason="flag-relocation-operands-invalid";return 0; }
+    if(!pe_import_data(p,w,data_range)) { w->error_rva=p->dirs[1].rva;w->error_reason="flag-import-data-invalid";return 0; }
+    w->prepared_image=p->image;return 1;
+}
 int ndis_flags_patch(struct pe_image *p,struct ndis_flag_table *t,
                      struct ndis_flag_workspace *w,const uint8_t hash[32])
 {
-    if(!p || !p->image || !t || !w || !hash || t->sealed || !operands(p,w)) return 0;
+    if(w) { w->error_rva=0;w->error_reason=0; }
+    if(!p || !p->image || !t || !w || !hash || t->sealed)
+        return patch_fail(w,t,0,"flag-patch-arguments");
     t->count=0;t->base=p->base;t->size=p->size;memcpy(t->image_hash,hash,32);
+    if(w->prepared_image!=p->image && !ndis_flags_prepare(p,w))
+        return patch_fail(w,t,w->error_rva,w->error_reason);
+    w->prepared_image=0;
     for(unsigned i=0;i<p->section_count;i++) {
         const struct pe_section *s=&p->sections[i];
         if(!(s->flags&0x20000000)) continue;
-        if(s->rva>p->size || s->span>p->size-s->rva || (s->flags&0x80000000)) return 0;
+        if(s->rva>p->size || s->span>p->size-s->rva)
+            return patch_fail(w,t,s->rva,"flag-section-bounds");
         unsigned operand=0;
         for(uint32_t at=s->rva;at<s->rva+s->span;) {
             while(operand<w->count && w->operand[operand].rva+w->operand[operand].bytes<=at) operand++;
             if(operand<w->count && w->operand[operand].rva<=at) {
-                if(w->operand[operand].rva!=at || w->operand[operand].bytes>s->rva+s->span-at) return 0;
-                at+=w->operand[operand].bytes;continue;
+                uint32_t end=w->operand[operand].rva+w->operand[operand].bytes;
+                /* A checked metadata span may start before this section or
+                 * cross its end; only its intersection is excluded. */
+                at=end<s->rva+s->span?end:s->rva+s->span;continue;
             }
+            /* PE raw alignment can leave an odd zero suffix. The final 00
+             * at a sweep boundary cannot contain a flag opcode or prefix.
+             * Never extend this exception to a truncated instruction tail. */
+            if(s->rva+s->span-at==1 && p->image[at]==0) { at++;continue; }
             uint32_t length=0;const char *why;
-            if(!ndis_instruction_length(p->image+at,s->rva+s->span-at,&length,&why)) return 0;
+            if(!ndis_instruction_length(p->image+at,s->rva+s->span-at,&length,&why))
+                return patch_fail(w,t,at,why);
             unsigned prefix=p->image[at]==0x66?1:0;
             uint8_t op=p->image[at+prefix];
             if(op==0x9c || op==0x9d || op==0xcf) {
-                if(length!=prefix+1 || t->count==NDIS_FLAG_SITES ||
-                   (operand<w->count && w->operand[operand].rva<at+length)) return 0;
+                if(length!=prefix+1) return patch_fail(w,t,at,"flag-instruction-prefix");
+                if(t->count==NDIS_FLAG_SITES) return patch_fail(w,t,at,"flag-site-capacity");
+                if(operand<w->count && w->operand[operand].rva<at+length)
+                    return patch_fail(w,t,at,"flag-relocation-boundary");
                 t->site[t->count++]=(struct ndis_flag_site){at+prefix,op,prefix?2:4,prefix,0};
             } else {
                 /* Other prefix combinations around a flag instruction refuse:
@@ -63,7 +117,8 @@ int ndis_flags_patch(struct pe_image *p,struct ndis_flag_table *t,
                       p->image[at+k]==0xf0 || p->image[at+k]==0xf2 || p->image[at+k]==0xf3 ||
                       p->image[at+k]==0x26 || p->image[at+k]==0x2e || p->image[at+k]==0x36 ||
                       p->image[at+k]==0x3e || p->image[at+k]==0x64 || p->image[at+k]==0x65)) k++;
-                if(k<length && (p->image[at+k]==0x9c || p->image[at+k]==0x9d || p->image[at+k]==0xcf)) return 0;
+                if(k<length && (p->image[at+k]==0x9c || p->image[at+k]==0x9d || p->image[at+k]==0xcf))
+                    return patch_fail(w,t,at,"flag-instruction-prefix");
             }
             at+=length;
         }
@@ -113,4 +168,322 @@ int ndis_flags_breakpoint(struct ndis_user_host *h,struct trap_frame *tf,const s
     tf->eflags=((tf->eflags&~mask)|(saved&mask))&~(0x3000u|0x4000u|0x20000u);
     if(h->sti_shadow) h->shadow_tf=!!(saved&0x100u);
     tf->eflags|=0x202u;tf->eip=next;tf->user_esp+=bytes;ndis_host_retired(h,tf);return 1;
+}
+
+int ndis_flags_valid(const struct ntimage *d)
+{
+    if(!d || !d->pe.image) return 0;
+    const struct ndis_flag_table *t=d->platform.flag_table;
+    if(!t || !t->sealed || t->count>NDIS_FLAG_SITES || t->base!=d->pe.base ||
+       t->size!=d->pe.size || memcmp(t->image_hash,d->hash,32)) return 0;
+    for(unsigned i=0;i<t->count;i++) {
+        const struct ndis_flag_site *s=&t->site[i];
+        if(s->prefix>1 || (s->width!=2 && s->width!=4) ||
+           (s->opcode!=0x9c && s->opcode!=0x9d && s->opcode!=0xcf) ||
+           s->rva>=t->size || d->pe.image[s->rva]!=0xcc ||
+           (s->prefix && (!s->rva || d->pe.image[s->rva-1]!=0x66))) return 0;
+    }
+    return 1;
+}
+int ndis_flags_store(struct ndis_user_host *h,uint32_t address,const void *data,uint32_t bytes)
+{
+    if(!ndis_host_live(h) || !data || !bytes || !ndis_flags_valid(h->image)) return 0;
+    struct pe_image *p=&h->image->pe;
+    if(address<p->base || address-p->base>p->size || bytes>p->size-(address-p->base)) return 0;
+    uint32_t rva=address-p->base;
+    const uint8_t *in=data;const struct ndis_flag_table *t=h->image->platform.flag_table;
+    for(unsigned i=0;i<t->count;i++) {
+        const struct ndis_flag_site *s=&t->site[i];
+        for(unsigned k=0;k<=s->prefix;k++) {
+            uint32_t at=s->rva-k;
+            if(at>=rva && at-rva<bytes && in[at-rva]!=p->image[at]) return 0;
+        }
+    }
+    return pe_store(p,rva,data,bytes) && ndis_flags_valid(h->image);
+}
+static uint32_t reg_get(const struct trap_frame *t,unsigned r)
+{
+    switch(r) {
+    case 0:return t->eax;case 1:return t->ecx;case 2:return t->edx;case 3:return t->ebx;
+    case 4:return t->user_esp;case 5:return t->ebp;case 6:return t->esi;default:return t->edi;
+    }
+}
+static void reg_set(struct trap_frame *t,unsigned r,unsigned width,uint32_t v)
+{
+    uint32_t *p;
+    switch(r&7) {
+    case 0:p=&t->eax;break;case 1:p=&t->ecx;break;case 2:p=&t->edx;break;case 3:p=&t->ebx;break;
+    case 4:p=&t->user_esp;break;case 5:p=&t->ebp;break;case 6:p=&t->esi;break;default:p=&t->edi;break;
+    }
+    if(width==4) *p=v;
+    else if(width==2) *p=(*p&0xffff0000u)|(v&0xffff);
+    else if(r<4) *p=(*p&~255u)|(v&255);
+    else { /* AH, CH, DH, BH */
+        reg_set(t,r-4,4,(reg_get(t,r-4)&~0xff00u)|((v&255)<<8));
+    }
+}
+static uint32_t reg_value(const struct trap_frame *t,unsigned r,unsigned width)
+{ return width==1 && r>=4 ? (reg_get(t,r-4)>>8)&255 : reg_get(t,r); }
+/* Decoder inputs are already bounded to one architectural instruction. */
+static int effective(const uint8_t *c,unsigned length,unsigned *at,const struct trap_frame *t,
+                      bool address16,uint32_t *address,unsigned *reg)
+{
+    if(*at>=length) return 0;
+    unsigned m=c[(*at)++],mod=m>>6,rm=m&7;*reg=(m>>3)&7;
+    if(mod==3) return 0;
+    uint32_t base=0;unsigned disp=mod==1?1:mod==2?(address16?2:4):0;
+    if(address16) {
+        switch(rm) {
+        case 0:base=t->ebx+t->esi;break;case 1:base=t->ebx+t->edi;break;
+        case 2:base=t->ebp+t->esi;break;case 3:base=t->ebp+t->edi;break;
+        case 4:base=t->esi;break;case 5:base=t->edi;break;
+        case 6:if(!mod) disp=2;else base=t->ebp;break;default:base=t->ebx;break;
+        }
+    } else if(rm==4) {
+        if(*at>=length) return 0;
+        unsigned sib=c[(*at)++],index=(sib>>3)&7,b=sib&7;
+        if(index!=4) base=reg_get(t,index)<<(sib>>6);
+        if(!mod && b==5) disp=4;else base+=reg_get(t,b);
+    } else if(!mod && rm==5) disp=4;
+    else base=reg_get(t,rm);
+    if(disp>length-*at) return 0;
+    if(disp==1) base+=(int8_t)c[*at];
+    if(disp==2) base+=pe_u16(c+*at);
+    if(disp==4) base+=pe_u32(c+*at);
+    *at+=disp;*address=address16?base&0xffff:base;return 1;
+}
+static uint32_t alu(struct trap_frame *tf,unsigned op,uint32_t x,uint32_t y,unsigned width)
+{
+    uint32_t mask=width==4?UINT32_MAX:(1u<<(width*8))-1,sign=1u<<(width*8-1);
+    x&=mask;y&=mask;
+    unsigned carry=(op==2 || op==3)?tf->eflags&1:0;
+    uint64_t wide;uint32_t z,flags=0;
+    if(op==0 || op==2) {
+        wide=(uint64_t)x+y+carry;z=(uint32_t)wide&mask;
+        if(wide>mask) flags|=1;
+        if((~(x^y)&(x^z))&sign) flags|=0x800;
+        if((x^y^z)&16) flags|=16;
+    } else if(op==3 || op==5 || op==7) {
+        wide=(uint64_t)y+carry;z=(x-(uint32_t)wide)&mask;
+        if(x<wide) flags|=1;
+        if(((x^y)&(x^z))&sign) flags|=0x800;
+        if((x^y^z)&16) flags|=16;
+    } else { z=op==1?x|y:op==4?x&y:x^y; }
+    if(!z) flags|=0x40;
+    if(z&sign) flags|=0x80;
+    unsigned parity=z&255;parity^=parity>>4;parity^=parity>>2;parity^=parity>>1;
+    if(!(parity&1)) flags|=4;
+    tf->eflags=(tf->eflags&~0x8d5u)|flags;return z;
+}
+static bool condition(unsigned cc,uint32_t flags)
+{
+    bool value=false,cf=!!(flags&1),zf=!!(flags&0x40),sf=!!(flags&0x80),of=!!(flags&0x800);
+    switch(cc>>1) {
+    case 0:value=of;break;case 1:value=cf;break;case 2:value=zf;break;
+    case 3:value=cf||zf;break;case 4:value=sf;break;case 5:value=!!(flags&4);break;
+    case 6:value=sf!=of;break;case 7:value=zf||(sf!=of);break;
+    }
+    return value^!!(cc&1);
+}
+static uint32_t shift(struct trap_frame *tf,unsigned op,uint32_t value,unsigned count,unsigned width)
+{
+    unsigned bits=width*8,masked=count&31,n=masked;
+    uint32_t mask=width==4?UINT32_MAX:(1u<<bits)-1,sign=1u<<(bits-1);
+    value&=mask;uint32_t original=value;unsigned cf=tf->eflags&1;
+    if(op<2) n%=bits;
+    else if(op<4) n%=bits+1;
+    if(!n) {
+        if(masked && op<2) tf->eflags=(tf->eflags&~1u)|(op==0?value&1:!!(value&sign));
+        return value;
+    }
+    for(unsigned i=0;i<n;i++) {
+        unsigned bit;
+        if(op==0 || op==2 || op==4 || op==6) {
+            bit=!!(value&sign);value=(value<<1)&mask;
+            if(op==0) value|=bit;else if(op==2) value|=cf;
+        } else {
+            bit=value&1;value>>=1;
+            if(op==1) value|=bit?sign:0;else if(op==3) value|=cf?sign:0;
+            else if(op==7) value|=original&sign;
+        }
+        cf=bit;
+    }
+    tf->eflags=(tf->eflags&~1u)|cf;
+    if(op>=4) {
+        /* AF is undefined. Preserve it; publish the defined S/Z/P flags. */
+        unsigned parity=value&255;parity^=parity>>4;parity^=parity>>2;parity^=parity>>1;
+        tf->eflags=(tf->eflags&~0xc4u)|(!value?0x40u:0)|((value&sign)?0x80u:0)|(!(parity&1)?4u:0);
+    }
+    if(masked==1) {
+        bool of=op==5?!!(original&sign):op==7?false:
+            (op==1 || op==3)?!!(value&sign)^!!(value&(sign>>1)):!!(value&sign)^!!cf;
+        tf->eflags=(tf->eflags&~0x800u)|(of?0x800u:0);
+    }
+    return value;
+}
+static uint32_t double_shift(struct trap_frame *tf,bool right,uint32_t value,uint32_t source,
+                             unsigned count,unsigned width)
+{
+    unsigned bits=width*8,n=count&31;
+    uint32_t mask=width==4?UINT32_MAX:0xffffu,sign=1u<<(bits-1);
+    value&=mask;source&=mask;
+    if(!n) return value;
+    uint32_t original=value;unsigned cf=0;
+    /* Intel leaves 16-bit counts above 16 undefined. Continue these bounded
+     * steps there too, without relying on a host CPU's undefined result. */
+    for(unsigned i=0;i<n;i++) {
+        if(right) {
+            cf=value&1;value=(value>>1)|((source&1)?sign:0);source>>=1;
+        } else {
+            cf=!!(value&sign);value=((value<<1)|!!(source&sign))&mask;source=(source<<1)&mask;
+        }
+    }
+    unsigned parity=value&255;parity^=parity>>4;parity^=parity>>2;parity^=parity>>1;
+    tf->eflags=(tf->eflags&~0xc5u)|cf|(!value?0x40u:0)|((value&sign)?0x80u:0)|(!(parity&1)?4u:0);
+    if(n==1) tf->eflags=(tf->eflags&~0x800u)|(((original^value)&sign)?0x800u:0);
+    return value;
+}
+int ndis_flags_page_fault(struct ndis_user_host *h,struct trap_frame *tf,uint32_t fault,
+                          const struct ndis_flag_access *a)
+{
+    if(!ndis_host_live(h) || !tf || tf->vector!=14 || (tf->err&31)!=7 ||
+       (tf->cs&3)!=3 || (tf->eflags&0x20000) || !a || !a->read ||
+       !ndis_flags_valid(h->image)) return 0;
+    struct pe_image *p=&h->image->pe;
+    /* A formerly executable INIT boundary page can contain only live writable
+     * data after retirement. It stays protected, and still needs mediation.
+     * PF error bits prove protection; pe_store enforces current section writes. */
+    if(fault<p->base || fault-p->base>=p->size) return 0;
+    uint8_t c[15];unsigned length;
+    for(length=1;length<=15;length++) {
+        if(tf->eip>0xbfffffffu-(length-1) || !a->read(a->context,tf->eip+length-1,c+length-1,1)) return 0;
+        uint32_t n=0;const char *why=0;
+        if(ndis_instruction_length(c,length,&n,&why)) break;
+        if(!why || strncmp(why,"instruction-truncated",22)) return 0;
+    }
+    if(length>15) return 0;
+    struct trap_frame next=*tf;
+    unsigned at=0,width=4,rep=0;bool address16=false,lock=false;
+    for(;at<length;at++) {
+        uint8_t b=c[at];
+        if(b==0x66) width=2;else if(b==0x67) address16=true;
+        else if(b==0xf3 || b==0xf2) rep=b;else if(b==0xf0) lock=true;
+        else if(b==0x26 || b==0x2e || b==0x36 || b==0x3e) { /* flat user selectors */ }
+        else break; /* FS/GS need a segment-base service; never guess. */
+    }
+    if(at>=length) return 0;
+    unsigned op=c[at++],reg=0;uint32_t address=0,value=0,old=0,high=0;bool read_old=false;
+    bool string=op==0xa4 || op==0xa5 || op==0xaa || op==0xab;
+    if(rep && (!string || rep!=0xf3)) return 0;
+    if(string) {
+        if(lock || (rep && !(address16?tf->ecx&0xffff:tf->ecx))) return 0;
+        if(!(op&1)) width=1;
+        address=address16?tf->edi&0xffff:tf->edi;
+        value=reg_value(tf,0,width);
+        if(op==0xa4 || op==0xa5) {
+            uint8_t src[4]={0};uint32_t from=address16?tf->esi&0xffff:tf->esi;
+            if(!a->read(a->context,from,src,width)) return 0;
+            value=pe_u32(src);
+            reg_set(&next,6,address16?2:4,tf->esi+((tf->eflags&0x400)?0u-width:width));
+        }
+        reg_set(&next,7,address16?2:4,tf->edi+((tf->eflags&0x400)?0u-width:width));
+        if(rep) reg_set(&next,1,address16?2:4,tf->ecx-1);
+    } else if(op==0xa2 || op==0xa3) {
+        if(lock) return 0;
+        if(op==0xa2) width=1;
+        unsigned n=address16?2:4;if(n>length-at) return 0;
+        address=n==2?pe_u16(c+at):pe_u32(c+at);at+=n;value=reg_value(tf,0,width);
+    } else {
+        bool two=op==0x0f;
+        if(two) { if(at>=length) return 0;op=0x100+c[at++]; }
+        if(op==0x88 || op==0xc6 || op==0x86 || op==0x80 || op==0xf6 || op==0xfe ||
+           op==0x1b0 || op==0x1c0 || op==0xc0 || op==0xd0 || op==0xd2 ||
+           (op>=0x190 && op<=0x19f) || (op<0x40 && !(op&1))) width=1;
+        struct trap_frame ea=*tf;
+        /* POP r/m computes an ESP-based destination after popping. */
+        if(op==0x8f) ea.user_esp+=width;
+        if(!effective(c,length,&at,&ea,address16,&address,&reg)) return 0;
+        value=reg_value(tf,reg,width);
+        if(op==0x1ab || op==0x1b3 || op==0x1bb) {
+            int32_t bit=width==2?(int16_t)value:(int32_t)value;
+            /* Signed bit-string index uses floor division, including -1. */
+            int32_t word=bit/(int32_t)(width*8);
+            if(bit<0 && bit%(int32_t)(width*8)) word--;
+            address+=(uint32_t)word*width;
+        }
+        if(op==0xc6 || op==0xc7 || op==0x80 || op==0x81 || op==0x83) {
+            unsigned n=(op==0xc6 || op==0x80 || op==0x83)?1:width;
+            if(n>length-at) return 0;
+            value=n==1?c[at]:n==2?pe_u16(c+at):pe_u32(c+at);
+            if(op==0x83) value=(uint32_t)(int32_t)(int8_t)value;
+            at+=n;
+        }
+        if(op>=0x190 && op<=0x19f) {
+            if(lock) return 0;
+            value=condition(op&15,tf->eflags);
+        } else if(op==0x1c7) {
+            uint8_t src[8];
+            if(width!=4 || reg!=1 || !a->read(a->context,address,src,8)) return 0;
+            width=8;value=pe_u32(src);high=pe_u32(src+4);
+            bool equal=tf->eax==value && tf->edx==high;
+            next.eflags=(next.eflags&~0x40u)|(equal?0x40u:0);
+            if(equal) { value=tf->ebx;high=tf->ecx; }
+            else { next.eax=value;next.edx=high; }
+        } else if(op==0x88 || op==0x89 || op==0xc6 || op==0xc7) {
+            if(lock || ((op==0xc6 || op==0xc7) && reg)) return 0;
+        } else if(op==0x8f) {
+            uint8_t src[4]={0};
+            if(lock || reg || !a->read(a->context,tf->user_esp,src,width)) return 0;
+            value=pe_u32(src);next.user_esp+=width;
+        } else read_old=true;
+        if(read_old) {
+            uint8_t src[4]={0};if(!a->read(a->context,address,src,width)) return 0;
+            old=pe_u32(src);
+            if(op<0x38 && (op&7)<=1) value=alu(&next,op>>3,old,value,width);
+            else if(op==0x80 || op==0x81 || op==0x83) {
+                if(reg==7) return 0; /* CMP cannot have caused this write fault */
+                value=alu(&next,reg,old,value,width);
+            } else if(op==0x86 || op==0x87) reg_set(&next,reg,width,old);
+            else if(op==0xc0 || op==0xc1 || (op>=0xd0 && op<=0xd3)) {
+                if(lock) return 0;
+                unsigned count=op==0xc0 || op==0xc1 ? (at<length?c[at++]:256) :
+                    op==0xd0 || op==0xd1 ? 1 : tf->ecx&255;
+                if(count==256) return 0;
+                value=shift(&next,reg,old,count,width);
+            } else if(op==0x1a4 || op==0x1a5 || op==0x1ac || op==0x1ad) {
+                if(lock) return 0;
+                unsigned count=tf->ecx&255;
+                if(!(op&1)) { if(at>=length) return 0;count=c[at++]; }
+                value=double_shift(&next,!!(op&8),old,value,count,width);
+            } else if(op==0x1ab || op==0x1b3 || op==0x1bb || op==0x1ba) {
+                unsigned bit=value;
+                if(op==0x1ba) { if(reg<5 || at>=length) return 0;bit=c[at++]; }
+                uint32_t mask=1u<<(bit&(width*8-1));
+                next.eflags=(next.eflags&~1u)|!!(old&mask);
+                unsigned kind=op==0x1ba?reg:op==0x1ab?5:op==0x1b3?6:7;
+                value=kind==5?old|mask:kind==6?old&~mask:old^mask;
+            }
+            else if(op==0x1c0 || op==0x1c1) { value=alu(&next,0,old,value,width);reg_set(&next,reg,width,old); }
+            else if(op==0x1b0 || op==0x1b1) {
+                uint32_t mask=width==4?UINT32_MAX:(1u<<(width*8))-1;
+                alu(&next,5,reg_value(tf,0,width),old,width);
+                if((reg_value(tf,0,width)&mask)!=old) { reg_set(&next,0,width,old);value=old; }
+            } else if((op==0xfe || op==0xff) && reg<=1) {
+                value=alu(&next,reg?5:0,old,1,width);next.eflags=(next.eflags&~1u)|(tf->eflags&1);
+            } else if((op==0xf6 || op==0xf7) && (reg==2 || reg==3)) {
+                value=reg==2?~old:alu(&next,5,0,old,width);
+            } else return 0;
+        }
+    }
+    if(at!=length || fault<address || fault-address>=width || address<p->base ||
+       address-p->base>p->size || width>p->size-(address-p->base)) return 0;
+    uint8_t data[8];pe_put32(data,value);pe_put32(data+4,high);
+    /* No interrupt disable: one UP host and one element, no foreign callback
+     * can run until the trap returns. LOCK is atomic against this host's ISR. */
+    if(!ndis_flags_store(h,address,data,width)) return 0;
+    if(!rep || !(address16?next.ecx&0xffff:next.ecx)) {
+        next.eip+=length;ndis_host_retired(h,&next);
+    }
+    next.eflags=(next.eflags&~(0x3000u|0x20000u|0x4000u))|0x202u;
+    *tf=next;return 1;
 }

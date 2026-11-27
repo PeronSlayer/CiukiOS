@@ -1,5 +1,12 @@
 # F6 kernel PE loader and callback prerequisite
 
+**Current admission policy:** fx-ndis supersedes this document's historical
+per-image qualification/evidence gates. See [installed admission](ndis-admission.md)
+and the [local NIC inventory](ndis-pack-inventory.md). Installed INF selection
+and functional bring-up now admit the isolated NT5 host; all CPU/DMA ownership,
+deadlines and quarantine rules remain. The older gate descriptions below record
+the implementation's previous boundary, not an active evidence requirement.
+
 Implementation scope: f6-04, under ND3/ND6/ND12 of
 [the binding contract](ndis-miniport-host-contract.md). This document does not
 qualify a binary, PCI revision, budget profile, or foreign execution boundary.
@@ -36,6 +43,15 @@ Research and comparison
 - Local Windows 98 Resource Kit `build/rskt/wrkc16_1.htm` describes protected-mode
   NDIS3.1 network drivers. It does not supply an NT5 miniport ABI. NT5 PE policy
   follows the Microsoft NDIS5 pages above; Win9x support is not inferred.
+
+Round 6 adds shared runtime section-store permissions, page flag aggregation,
+validated pre-binding import-data ranges and discardable-span retirement in
+`sdk/pe/pe.c`. NDIS policy keeps executable pages protected and emulates scalar
+stores through its supervisor view; it never makes a patched page user-writable.
+The native completion seam holds foreign execution while releasing exclusive
+INIT pages after MiniportInitialize, retaining shared live backing. See
+[the current user-host decisions](ndis-user-host.md). These helpers add function
+declarations only; existing PE record layouts and F5 loader policy are unchanged.
 
 Mechanism and allocation
 

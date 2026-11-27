@@ -1,4 +1,4 @@
-/* NT5 i386 upper edge. All addresses below are process VAs, never C pointers.
+/* NT NDIS 3/4/5 i386 upper edge. All addresses below are process VAs, never C pointers.
  * Sources: docs/design/ndis-host-netif.md. SPDX-License-Identifier: GPL-2.0-only */
 #ifndef CIUKI_NDIS_MINIPORT_H
 #define CIUKI_NDIS_MINIPORT_H
@@ -94,6 +94,7 @@ struct ndis_miniport {
     uint32_t mtu,total,lookahead,filter,multicast_limit,link_speed,mac_options,max_sends;
     uint8_t address[6],permanent[6];
     bool attributes_set,serialized,tx_blocked,carrier,status_pending,status_carrier;
+    bool admin_disabled,admin_transition;
     bool reset_pending,reset_completed,addressing_reset,sg;
     uint32_t reset_result;
     uint64_t counter_due,counters[5];

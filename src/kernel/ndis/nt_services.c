@@ -45,7 +45,10 @@ static const struct spec specs[]={
     N("KeWaitForSingleObject",NDIS_ABI_STDCALL,20,5),
     N("KeWaitForMultipleObjects",NDIS_ABI_STDCALL,32,8),
     N("KeInitializeSemaphore",NDIS_ABI_STDCALL,12,3),
-    N("KeReleaseSemaphore",NDIS_ABI_STDCALL,16,4)
+    N("KeReleaseSemaphore",NDIS_ABI_STDCALL,16,4),
+    H("KfRaiseIrql",NDIS_ABI_FASTCALL,0,1),
+    H("KfLowerIrql",NDIS_ABI_FASTCALL,0,1),
+    N("RtlEqualUnicodeString",NDIS_ABI_STDCALL,12,3)
 };
 #undef N
 #undef H
@@ -233,6 +236,14 @@ uint64_t ndis_nt_service(struct ndis_nt_services *s,uint32_t op,uint32_t argumen
         int32_t previous;
         if(a[3] || !ndis_nt_event_set(r,a[0],(int32_t)a[2],&previous)) return fault(s,"nt-semaphore-release");
         return (uint32_t)previous;
+    }
+    case 38:
+        return ndis_nt_raise(r,(uint8_t)a[0],&old)?old:NDIS_NT_INVALID;
+    case 39:
+        return ndis_nt_lower(r,(uint8_t)a[0])?0:NDIS_NT_INVALID;
+    case 40: {
+        bool equal;
+        return ndis_nt_unicode_equal(r,a[0],a[1],(a[2]&255)!=0,&equal)?equal:fault(s,"nt-equal-unicode");
     }
     default: {
         unsigned width=(op==25 || op==28)?1:(op==26 || op==29)?4:2;bool ok=false;

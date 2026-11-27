@@ -62,10 +62,235 @@ static void bad(struct dp_plan *plan,char reason[160],const char *needle,const c
     char *s=replace(inf,needle,replacement); changed=s;
     assert(dp_parse(plan,"synthetic.inf",&device,2,fetch_changed,NULL,reason)); assert(*reason); free(s);
 }
+static void deletion_cases(struct dp_plan *plan,char reason[160])
+{
+    const char sections[]=
+        "\n[legacy.seed]\nAddReg=legacy.values\n[legacy.values]\n"
+        "HKR,,Count,0x10001,99\nHKR,,Gone,0,remove\nHKR,,Keep,0,keep\n"
+        "HKR,Legacy,Old,0,remove\nHKR,Legacy\\Child,Old,0,remove\n"
+        "HKR,LegacySibling,Old,0,keep\nHKR,Ordinary\\Child,Old,0,remove\n"
+        "HKR,Empty\\Child,Old,0,remove\n"
+        "[delete.legacy]\nHKR,lEgAcY,ignored,0x6000\nHKR,Ordinary\nHKR,Empty,,0\n"
+        "HKR,,gOnE,0x4000\nHKR,,Count\nHKR,absent\n"
+        "[service.seed]\nAddReg=service.old\n[service.old]\nHKR,,Gone,0,remove\n"
+        "[service.delete]\nHKR,\n";
+    /* Local additions deliberately precede Needs/DelReg in the source. */
+    char *base=replace(inf,"AddReg=adapter.params","AddReg=adapter.params\nDelReg=delete.legacy\nNeeds=legacy.seed");
+    char *with_service=replace(base,"AddReg=service.params","AddReg=service.params\nDelReg=service.delete\nNeeds=service.seed");free(base);
+    char *text=malloc(strlen(with_service)+sizeof(sections));assert(text);
+    strcpy(text,with_service);strcat(text,sections);free(with_service);changed=text;
+    assert(!dp_parse(plan,"synthetic.inf",&device,2,fetch_changed,NULL,reason));
+    assert(param(&plan->manifest,"adapter/","Count")->data[0]==42);
+    assert(param(&plan->manifest,"adapter/","Keep"));
+    assert(param(&plan->manifest,"adapter/LegacySibling","Old"));
+    assert(param(&plan->manifest,"service/Parameters","Owner"));
+    for(unsigned i=0;i<plan->manifest.parameter_count;i++) {
+        const struct ndp_parameter *p=&plan->manifest.parameters[i];
+        assert(strcmp(p->name,"Gone") && strcmp(p->key,"adapter/Legacy") &&
+               strcmp(p->key,"adapter/Legacy\\Child") && strcmp(p->key,"adapter/Ordinary\\Child") &&
+               strcmp(p->key,"adapter/Empty\\Child"));
+    }
+    struct ndp_parameter zero={0};
+    for(unsigned i=plan->manifest.parameter_count;i<NDP_PARAMS;i++)
+        assert(!memcmp(&plan->manifest.parameters[i],&zero,sizeof(zero)));
+    /* Global roots are declarations; malformed paths and Services-root HKR
+     * operations still cannot alias the private adapter view. */
+    const char *unsupported[]={"HKU,Legacy", "HKR,../Legacy", "HKR,Legacy/Child", "HKR,\\Legacy",
+        "HKR,\"Legacy\\\"", "HKR,Legacy\\\\Child", "HKR,Legacy,,0x1000", "HKR,Legacy,Old,0x18002,value",
+        "HKR,Legacy,Old,0x8000", "HKR,Legacy,Old,-1", "HKR", "HKR,Legacy,Old,,extra"};
+    for(unsigned i=0;i<sizeof(unsupported)/sizeof(unsupported[0]);i++) {
+        char *invalid=replace(text,"HKR,lEgAcY,ignored,0x6000",unsupported[i]);changed=invalid;
+        int result=dp_parse(plan,"synthetic.inf",&device,2,fetch_changed,NULL,reason);
+        if(!result) fprintf(stderr,"Unexpected accepted DelReg: %s\n",unsupported[i]);
+        assert(result && *reason);free(invalid);
+    }
+    char *missing=replace(text,"DelReg=delete.legacy","DelReg=absent.section");changed=missing;
+    assert(dp_parse(plan,"synthetic.inf",&device,2,fetch_changed,NULL,reason));free(missing);
+    free(text);
+    bad(plan,reason,"AddService=Synthetic,2,service","DelReg=adapter.params\nAddService=Synthetic,2,service");
+    bad(plan,reason,"AddService=Synthetic,2,service","AddReg=adapter.params\nAddService=Synthetic,2,service");
+    bad(plan,reason,"AddService=Synthetic,2,service","DelService=old,0x204\nAddService=Synthetic,2,service");
+}
+static void global_registry_cases(struct dp_plan *plan,char reason[160])
+{
+    const char operations[]= "AddReg=adapter.params,global.add\nDelReg=global.del";
+    const char sections[]= "\n[global.add]\n"
+        "HKLM,Software\\Model,Count,0x10001,-1\n"
+        "HKCU,Software\\Model,Personal,2,unchanged\n"
+        "HKCR,Model.File,,0,Association\n"
+        "HKLM,Software\\Model\\Empty,,16\n"
+        "HKLM,Software\\Model,Old,4\n"
+        "[global.del]\nHKLM,Software\\Model,\nHKCU,Software\\Model\\Old\n";
+    char *base=replace(inf,"AddReg=adapter.params",operations);
+    char *text=malloc(strlen(base)+sizeof(sections));assert(text);strcpy(text,base);strcat(text,sections);free(base);changed=text;
+    assert(!dp_parse(plan,"synthetic.inf",&device,2,fetch_changed,NULL,reason));
+    assert(plan->manifest.version==2 && plan->manifest.effect_count==7);
+    const struct ndp_reg_effect *e=plan->manifest.effects;
+    /* DelReg phase first, including a present-but-empty name: default value,
+     * distinct from omitting the third field (the complete subtree). */
+    assert(e[0].root==NDP_HKLM && e[0].operation==NDP_REG_DELETE && !e[0].value.name[0]);
+    assert(e[1].root==NDP_HKCU && e[1].operation==NDP_REG_TREE);
+    assert(e[2].root==NDP_HKLM && e[2].value.type==NDP_DWORD && e[2].value.data[3]==255);
+    assert(e[3].root==NDP_HKCU && e[3].flags==NDP_REG_NOCLOBBER);
+    assert(e[4].root==NDP_HKCR && !strcmp((const char *)e[4].value.data,"Association"));
+    assert(e[5].operation==NDP_REG_KEY && e[6].operation==NDP_REG_DELETE);
+    for(unsigned i=0;i<7;i++) assert(ndp_effect_valid(&e[i]) && !strcmp(e[i].inf,"synthetic.inf") && e[i].line);
+    /* parse has no media bytes yet; supply synthetic file extents for this
+     * record-integrity check (preview tests below hash actual fixture files). */
+    for(unsigned i=0;i<plan->manifest.file_count;i++) plan->manifest.files[i].bytes=1;
+    ndp_seal(&plan->manifest);assert(ndp_manifest_valid(&plan->manifest));
+    plan->manifest.effects[2].value.data[0]^=1;assert(!ndp_manifest_valid(&plan->manifest));
+    plan->manifest.effects[2].value.data[0]^=1;
+    const char *bad_paths[]={"HKU,Software\\Model,Count,0x10001,-1", "HKLM,\\Software,Count,0x10001,1",
+        "HKLM,Software\\\\Model,Count,0x10001,1", "HKLM,Software/Model,Count,0x10001,1",
+        "HKLM,Software\\..\\Model,Count,0x10001,1", "HKLM,Software\\Model,Count,0x10005,1",
+        "HKLM,Software\\Model,Count,0x10023,1", "HKLM,Software\\Model,Count,16",
+        "HKLM,Software\\Model,Count,4,data"};
+    for(unsigned i=0;i<sizeof(bad_paths)/sizeof(bad_paths[0]);i++) {
+        char *bad_text=replace(text,"HKLM,Software\\Model,Count,0x10001,-1",bad_paths[i]);changed=bad_text;
+        assert(dp_parse(plan,"synthetic.inf",&device,2,fetch_changed,NULL,reason));free(bad_text);
+    }
+    char *non_ascii=replace(text,"Association","Associ\xe9");changed=non_ascii;
+    assert(!dp_parse(plan,"synthetic.inf",&device,2,fetch_changed,NULL,reason));
+    assert(!strcmp((char *)plan->manifest.effects[4].value.data,"Associ\xe9"));free(non_ascii);
+    changed=text;free(text);
+    puts("PASS global INF registry declarations: roots, order, source identity, types, flags, paths and sealed v2 extension");
+}
+static void numeric_defaults(struct dp_plan *plan,char reason[160])
+{
+    static const struct { const char *type,*low,*high,*step,*value;uint32_t bits;int valid; } cases[]={
+        {"int","-10","10","3","-1",UINT32_MAX,1},
+        {"long","-10","10","3","-2",0,0},
+        {"int","-2147483648","2147483647","4294967295","2147483647",INT32_MAX,1},
+        {"long","-2147483648","2147483647","4294967295","-2147483648",0x80000000u,1},
+        {"int","-0x80000000","0x7fffffff",NULL,"0x80000000",0x80000000u,1},
+        {"long","-2","0",NULL,"0xFFFFFFFF",UINT32_MAX,1},
+        {"int",NULL,NULL,NULL,"-1",UINT32_MAX,1},
+        {"long","+0","+100","+5","+10",10,1},
+        {"int","0","100",NULL,"010",10,1},
+        {"word","0","65535","65535","65535",UINT16_MAX,1},
+        {"dword","0","4294967295","4294967295","4294967295",UINT32_MAX,1},
+        {"dword","0","0xFFFFFFFF",NULL,"+0XFFFFFFFF",UINT32_MAX,1},
+        {"word","0","65535",NULL,"-1",0,0},
+        {"dword","-1","10",NULL,"0",0,0},
+        {"word","0","65536",NULL,"10",0,0},
+        {"dword","0","4294967296",NULL,"10",0,0},
+        {"int",NULL,NULL,NULL,"2147483648",0,0},
+        {"long",NULL,NULL,NULL,"-2147483649",0,0},
+        {"int",NULL,NULL,NULL,"-0x80000001",0,0},
+        {"int","-2147483649","0",NULL,"-1",0,0},
+        {"long","0","2147483648",NULL,"1",0,0},
+        {"long","-1","-10",NULL,"-2",0,0},
+        {"int","-10","10","-1","-1",0,0},
+        {"int","-10","10","0","-1",0,0},
+        {"int",NULL,"10","2","0",0,0},
+        {"int","-10","10","4294967296","0",0,0},
+        {"int","-10","10","","0",0,0},
+        {"int","","10",NULL,"0",0,0},
+        {"int","0","",NULL,"0",0,0},
+        {"int",NULL,NULL,NULL,"",0,0},
+        {"int",NULL,NULL,NULL,"-",0,0},
+        {"int",NULL,NULL,NULL,"+",0,0},
+        {"int",NULL,NULL,NULL,"--1",0,0},
+        {"int",NULL,NULL,NULL,"- 1",0,0},
+        {"int",NULL,NULL,NULL,"1tail",0,0},
+        {"int",NULL,NULL,NULL,"0x100000000",0,0},
+        {"int",NULL,NULL,NULL,"18446744073709551616",0,0},
+    };
+    for(unsigned i=0;i<sizeof(cases)/sizeof(cases[0]);i++) {
+        char *text=strdup(inf);assert(text);
+        const char *names[]={"type","min","max","default"},*old[]={"int","1","100","10"};
+        const char *values[]={cases[i].type,cases[i].low,cases[i].high,cases[i].value};
+        for(unsigned j=0;j<4;j++) {
+            char needle[128],replacement[256];
+            snprintf(needle,sizeof(needle),"HKR,Ndi\\Params\\Speed,%s,0,%s\n",names[j],old[j]);
+            replacement[0]=0;
+            if(values[j]) snprintf(replacement,sizeof(replacement),"HKR,Ndi\\Params\\Speed,%s,0,%s\n",names[j],values[j]);
+            char *next=replace(text,needle,replacement);free(text);text=next;
+        }
+        if(cases[i].step) {
+            char line[128];snprintf(line,sizeof(line),"[adapter.params]\nHKR,Ndi\\Params\\Speed,step,0,%s",cases[i].step);
+            char *next=replace(text,"[adapter.params]",line);free(text);text=next;
+        }
+        changed=text;int result=dp_parse(plan,"synthetic.inf",&device,2,fetch_changed,NULL,reason);
+        if((!result)!=cases[i].valid) fprintf(stderr,"numeric default case %u: %s\n",i,reason);
+        assert((!result)==cases[i].valid);
+        if(!result) {
+            const struct ndp_parameter *p=param(&plan->manifest,"adapter/","Speed");
+            assert(p->type==NDP_DWORD && p->bytes==4);
+            for(unsigned j=0;j<4;j++) assert(p->data[j]==(uint8_t)(cases[i].bits>>(8*j)));
+            assert(!strcmp((const char *)param(&plan->manifest,"adapter/Ndi\\Params\\Speed","default")->data,cases[i].value));
+        } else assert(*reason);
+        free(text);
+    }
+    printf("PASS %zu signed/unsigned Ndi numeric default, bound and step cases\n",sizeof(cases)/sizeof(cases[0]));
+}
+static void direct_dwords(struct dp_plan *plan,char reason[160])
+{
+    static const struct { const char *text;uint32_t bits;int valid; } cases[]={
+        {"-1",UINT32_MAX,1},{"-2147483648",0x80000000u,1},{"-0x80000000",0x80000000u,1},
+        {"+4294967295",UINT32_MAX,1},{"+0Xffffffff",UINT32_MAX,1},{"4294967295",UINT32_MAX,1},
+        {"2147483648",0x80000000u,1},{"-0",0,1},{"010",10,1},{"+10",10,1},
+        {"-2147483649",0,0},{"-0x80000001",0,0},{"4294967296",0,0},{"0x100000000",0,0},
+        {"",0,0},{"+",0,0},{"-",0,0},{"--1",0,0},{"- 1",0,0},{"+ 1",0,0},{"1tail",0,0}
+    };
+    for(unsigned i=0;i<sizeof(cases)/sizeof(cases[0]);i++) {
+        char row[128];snprintf(row,sizeof(row),"HKR,,Count,0x10001,%s",cases[i].text);
+        char *text=replace(inf,"HKR,,Count,0x10001,42",row);changed=text;
+        int result=dp_parse(plan,"synthetic.inf",&device,2,fetch_changed,NULL,reason);
+        if((!result)!=cases[i].valid) fprintf(stderr,"direct DWORD case %u: %s\n",i,reason);
+        assert((!result)==cases[i].valid);
+        if(!result) {
+            const struct ndp_parameter *p=param(&plan->manifest,"adapter/","Count");
+            assert(p->type==NDP_DWORD && p->bytes==4);
+            for(unsigned j=0;j<4;j++) assert(p->data[j]==(uint8_t)(cases[i].bits>>(8*j)));
+        } else assert(*reason);
+        free(text);
+    }
+    printf("PASS %zu direct signed/unsigned AddReg DWORD cases\n",sizeof(cases)/sizeof(cases[0]));
+}
 int main(int argc,char **argv)
 {
     assert(argc==2); struct dp_plan *plan=calloc(1,sizeof(*plan)),*other=calloc(1,sizeof(*other)); assert(plan && other); char reason[160];
     assert(!dp_parse(plan,"synthetic.inf",&device,2,fetch,NULL,reason));
+    deletion_cases(other,reason);
+    global_registry_cases(other,reason);
+    numeric_defaults(other,reason);
+    direct_dwords(other,reason);
+    const char *numeric[]={"long","word","dword"};
+    for(unsigned i=0;i<3;i++) {
+        char type[96];snprintf(type,sizeof(type),"Ndi\\Params\\Speed,type,0,%s",numeric[i]);
+        char *text=replace(inf,"Ndi\\Params\\Speed,type,0,int",type);changed=text;
+        assert(!dp_parse(other,"synthetic.inf",&device,2,fetch_changed,NULL,reason));
+        assert(param(&other->manifest,"adapter/","Speed")->type==NDP_DWORD);
+        free(text);
+    }
+    char *step=replace(inf,"Ndi\\Params\\Speed,min,0,1","Ndi\\Params\\Speed,min,0,0\nHKR,Ndi\\Params\\Speed,step,0,5");changed=step;
+    assert(!dp_parse(other,"synthetic.inf",&device,2,fetch_changed,NULL,reason));free(step);
+    bad(other,reason,"Ndi\\Params\\Speed,min,0,1","Ndi\\Params\\Speed,min,0,1\nHKR,Ndi\\Params\\Speed,step,0,5");
+    bad(other,reason,"Ndi\\Params\\Speed,min,0,1","Ndi\\Params\\Speed,min,0,1\nHKR,Ndi\\Params\\Speed,step,0,0");
+    char *word=replace(inf,"Ndi\\Params\\Speed,type,0,int","Ndi\\Params\\Speed,type,0,word");
+    char *overflow=replace(word,"Ndi\\Params\\Speed,max,0,100","Ndi\\Params\\Speed,max,0,65536");changed=overflow;
+    assert(dp_parse(other,"synthetic.inf",&device,2,fetch_changed,NULL,reason));free(overflow);free(word);
+    const char optional[]="\n[optional.address]\nHKR,Ndi\\Params\\NetworkAddress,type,0,edit\nHKR,Ndi\\Params\\NetworkAddress,default,0,\"\"\nHKR,Ndi\\Params\\NetworkAddress,optional,0,1\n";
+    char *base=replace(inf,"AddReg=adapter.params","AddReg=adapter.params,optional.address");
+    char *text=malloc(strlen(base)+sizeof(optional));assert(text);strcpy(text,base);strcat(text,optional);free(base);changed=text;
+    assert(!dp_parse(other,"synthetic.inf",&device,2,fetch_changed,NULL,reason));
+    for(unsigned i=0;i<other->manifest.parameter_count;i++)
+        assert(strcmp(other->manifest.parameters[i].key,"adapter/") || strcmp(other->manifest.parameters[i].name,"NetworkAddress"));
+    char *required=replace(text,"NetworkAddress,optional,0,1","NetworkAddress,optional,0,0");changed=required;
+    assert(dp_parse(other,"synthetic.inf",&device,2,fetch_changed,NULL,reason));free(required);free(text);
+    char *no_skip=replace(inf,"mini.sys\nsupport.dat","mini.sys,,,2\nsupport.dat");changed=no_skip;
+    assert(!dp_parse(other,"synthetic.inf",&device,2,fetch_changed,NULL,reason));free(no_skip);
+    char *compatible=replace(inf,"%label%=Card,PCI\\VEN_1234&DEV_5678&SUBSYS_22221111&REV_07",
+        "%label%=Card,PCI\\VEN_FFFF&DEV_FFFF,PCI\\VEN_1234&DEV_5678&SUBSYS_22221111&REV_07");changed=compatible;
+    assert(!dp_parse(other,"synthetic.inf",&device,2,fetch_changed,NULL,reason));
+    assert(!strcmp(other->manifest.install,"Base.ntx86"));free(compatible);
+    char *event=replace(inf,"AddService=Synthetic,2,service","AddService=Synthetic,2,service,eventlog");
+    const char extra[]="\n[eventlog]\nAddReg=event.values\n[event.values]\nHKR,,EventMessageFile,0x20000,%%SystemRoot%%\\System32\\netevent.dll\n";
+    char *with_event=malloc(strlen(event)+sizeof(extra));assert(with_event);strcpy(with_event,event);strcat(with_event,extra);free(event);changed=with_event;
+    assert(!dp_parse(other,"synthetic.inf",&device,2,fetch_changed,NULL,reason));
+    assert(!strcmp((const char *)param(&other->manifest,"eventlog/","EventMessageFile")->data,"%SystemRoot%\\System32\\netevent.dll"));free(with_event);
     assert(!strcmp(plan->manifest.install,"Card.ntx86")); assert(!strcmp(plan->manifest.models,"Models.NTx86.5.2"));
     assert(!strcmp(plan->manifest.provider,"Synthetic Provider")); assert(!strcmp(plan->manifest.name,"Synthetic Adapter"));
     assert(!plan->manifest.enabled && !strcmp(plan->manifest.reason,NDP_DISABLED));

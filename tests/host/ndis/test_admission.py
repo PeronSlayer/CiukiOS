@@ -1,0 +1,45 @@
+"""fx-ndis functional admission. No vendor payload or H1 execution."""
+import os
+from pathlib import Path
+import subprocess
+import unittest
+ROOT = Path(__file__).resolve().parents[3]
+OUT = ROOT / 'build/host/ndis/admission'
+
+class AdmissionTests(unittest.TestCase):
+    def test_installed_lifecycle(self):
+        OUT.mkdir(parents=True, exist_ok=True)
+        binary = OUT / 'installed'
+        subprocess.run(['clang', '-std=c17', '-O1', '-g', '-Wall', '-Wextra', '-Werror',
+                        '-fsanitize=address,undefined', '-fno-sanitize-recover=all',
+                        '-ffunction-sections', '-fdata-sections', '-Wl,--gc-sections',
+                        '-I.', '-Isrc/kernel/include', 'tests/host/ndis/installed_test.c',
+                        '-o', str(binary)], cwd=ROOT, check=True)
+        subprocess.run([binary], cwd=ROOT, check=True)
+
+    def model(self, sanitizer):
+        OUT.mkdir(parents=True, exist_ok=True)
+        binary = OUT / ('activation-' + sanitizer.replace(',', '-'))
+        command = ['clang', '-std=c17', '-O1', '-g', '-Wall', '-Wextra', '-Werror',
+                   '-fsanitize=' + sanitizer, '-fno-sanitize-recover=all', '-I.', '-Isrc/kernel/include',
+                   'src/kernel/ndis/activation.c', 'src/kernel/ndis/package.c', 'src/kernel/ndis/probe.c',
+                   'src/kernel/lib/sha256.c', 'tests/host/ndis/activation_test.c', '-o', str(binary)]
+        subprocess.run(command, cwd=ROOT, check=True)
+        env = dict(os.environ)
+        env.setdefault('ASAN_OPTIONS', 'detect_leaks=1')
+        result = subprocess.run([binary], cwd=ROOT, env=env, capture_output=True, text=True, timeout=30)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        print(result.stdout.strip())
+
+    def test_runtime_hardware_description(self):
+        OUT.mkdir(parents=True, exist_ok=True)
+        binary = OUT/'hardware'
+        subprocess.run(['clang', '-std=c17', '-O1', '-g', '-Wall', '-Wextra', '-Werror',
+                        '-fsanitize=undefined', '-fno-sanitize-recover=all', '-I.', '-Isrc/kernel/include',
+                        'src/kernel/ndis/profiles.c', 'tests/host/ndis/hardware_test.c', '-o', str(binary)], cwd=ROOT, check=True)
+        subprocess.run([binary], cwd=ROOT, check=True)
+
+    def test_activation_undefined(self): self.model('undefined')
+    def test_activation_sanitizers(self): self.model('address,undefined')
+
+if __name__ == '__main__': unittest.main()

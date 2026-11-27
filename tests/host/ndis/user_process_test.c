@@ -32,7 +32,7 @@ static int flag_write(void *ctx,uint32_t address,const void *in,uint32_t bytes)
     if(address<(uintptr_t)flag_stack || address-(uintptr_t)flag_stack>=16384 || bytes>16384-(address-(uintptr_t)flag_stack)) return 0;
     memcpy((void *)(uintptr_t)address,in,bytes);return 1;
 }
-static volatile sig_atomic_t emulating,steps,fenced,retained,cancelled;
+static volatile sig_atomic_t emulating,steps,fenced,retained,cancelled,write_faults;
 static bool own(void *c,uint32_t g) { (void)c;return g==77; }
 static bool mapping(void *c,const struct ndis_host_map *m) { (void)c;(void)m;return true; }
 static int map(void *c,const struct ndis_host_map *m,bool i) { (void)c;(void)m;(void)i;return 0; }
@@ -46,13 +46,16 @@ static void cancel(void *c) { (void)c;cancelled=retained; }
 static void record(void *c,const char *s,uint32_t v,uint32_t o) { (void)c;(void)s;(void)v;(void)o; }
 static void handler(int signal,siginfo_t *info,void *context)
 {
-    (void)info;
     ucontext_t *uc=context;
     if(emulating && (signal==SIGSEGV || signal==SIGTRAP)) {
         struct trap_frame tf={.vector=(uint32_t)uc->uc_mcontext.gregs[REG_TRAPNO],
             .err=(uint32_t)uc->uc_mcontext.gregs[REG_ERR],
             .eip=(uint32_t)uc->uc_mcontext.gregs[REG_EIP],
             .cs=(uint32_t)uc->uc_mcontext.gregs[REG_CS],
+            .eax=(uint32_t)uc->uc_mcontext.gregs[REG_EAX],.ebx=(uint32_t)uc->uc_mcontext.gregs[REG_EBX],
+            .ecx=(uint32_t)uc->uc_mcontext.gregs[REG_ECX],.edx=(uint32_t)uc->uc_mcontext.gregs[REG_EDX],
+            .esi=(uint32_t)uc->uc_mcontext.gregs[REG_ESI],.edi=(uint32_t)uc->uc_mcontext.gregs[REG_EDI],
+            .ebp=(uint32_t)uc->uc_mcontext.gregs[REG_EBP],
             .eflags=(uint32_t)uc->uc_mcontext.gregs[REG_EFL],
             /* Linux i386 restores the user ESP from sigcontext.esp (REG_ESP,
              * index 7), not esp_at_signal (REG_UESP, index 17). Read and write
@@ -63,8 +66,19 @@ static void handler(int signal,siginfo_t *info,void *context)
         if(signal==SIGTRAP) {
             struct ndis_flag_access access={0,flag_read,flag_write};
             result=tf.vector==1?ndis_host_debug(&h,&tf):ndis_flags_breakpoint(&h,&tf,&access);
+        } else if(tf.vector==14) {
+            struct ndis_flag_access access={0,flag_read,flag_write};write_faults++;
+            result=ndis_flags_page_fault(&h,&tf,(uint32_t)(uintptr_t)info->si_addr,&access);
+            if(!result && emulating==3) {
+                ndis_host_stop(&h,"immutable-site-write",14,tf.eip,0);
+                _exit(h.state==NDIS_HOST_QUARANTINED && fenced && retained && cancelled?0:94);
+            }
         } else result=ndis_host_gp(&h,&tf,*(const uint8_t *)(uintptr_t)tf.eip);
         if(!result || !(tf.eflags&0x200)) _exit(91);
+        uc->uc_mcontext.gregs[REG_EAX]=(greg_t)tf.eax;uc->uc_mcontext.gregs[REG_EBX]=(greg_t)tf.ebx;
+        uc->uc_mcontext.gregs[REG_ECX]=(greg_t)tf.ecx;uc->uc_mcontext.gregs[REG_EDX]=(greg_t)tf.edx;
+        uc->uc_mcontext.gregs[REG_ESI]=(greg_t)tf.esi;uc->uc_mcontext.gregs[REG_EDI]=(greg_t)tf.edi;
+        uc->uc_mcontext.gregs[REG_EBP]=(greg_t)tf.ebp;
         uc->uc_mcontext.gregs[REG_ESP]=(greg_t)tf.user_esp;
         uc->uc_mcontext.gregs[REG_UESP]=(greg_t)tf.user_esp;
         steps++;uc->uc_mcontext.gregs[REG_EIP]=(greg_t)tf.eip;
@@ -140,6 +154,42 @@ static void binary_flags(void)
     }
     assert(!munmap(flag_code,4096) && !munmap(flag_stack,16384));
 }
+static void protected_stores(void)
+{
+    setup();
+    int fd=memfd_create("ciuki-ndis-store-fixture",MFD_CLOEXEC);assert(fd>=0 && !ftruncate(fd,4096));
+    uint8_t *alias=mmap(0,4096,PROT_READ|PROT_WRITE,MAP_SHARED,fd,0);assert(alias!=(void *)-1);
+    flag_code=mmap((void *)0x20000000,4096,PROT_READ|PROT_EXEC,MAP_SHARED|MAP_FIXED_NOREPLACE,fd,0);
+    flag_stack=mmap((void *)0x30000000,16384,PROT_READ|PROT_WRITE,MAP_PRIVATE|MAP_ANONYMOUS|MAP_FIXED_NOREPLACE,-1,0);
+    assert(flag_code!=(void *)-1 && flag_stack!=(void *)-1);assert(!close(fd));
+    memset(alias,0x90,4096);memset(&flag_table,0,sizeof(flag_table));
+    /* PUSHFD; save EDI; MOV/LOCK ADD in shared data; REP STOSD; SHLD/SHRD; restore. */
+    uint8_t code[]={0x9c,0x57,0xc7,0x05,0,0,0,0,7,0,0,0,
+        0xf0,0x83,0x05,0,0,0,0,5,0xb9,3,0,0,0,0xbf,0,0,0,0,
+        0xb8,9,0,0,0,0xf3,0xab,0x5f,0x9d,0xc3};
+    uint32_t data=(uint32_t)(uintptr_t)flag_code+256;
+    pe_put32(code+4,data);pe_put32(code+15,data);pe_put32(code+26,data);memcpy(alias,code,sizeof(code));
+    uint8_t double_shift[]={0x31,0xd2,0x0f,0xa4,0x15,0,0,0,0,1,
+        0xb9,1,0,0,0,0x0f,0xad,0x15,0,0,0,0,0x5f,0x9d,0xc3};
+    pe_put32(double_shift+5,data);pe_put32(double_shift+18,data);
+    memcpy(alias+sizeof(code)-3,double_shift,sizeof(double_shift));
+    image.pe=(struct pe_image){.image=alias,.base=(uint32_t)(uintptr_t)flag_code,.size=4096,.section_count=2,
+        .sections={{.rva=0,.span=128,.flags=0xe2000020},{.rva=128,.span=3968,.flags=0xc0000040}}};
+    image.platform.flag_table=&flag_table;
+    assert(ndis_flags_patch(&image.pe,&flag_table,&flag_workspace,image.hash));
+    emulating=2;write_faults=0;assert(execute_flag_code()==9);emulating=0;
+    assert(write_faults==7 && h.virtual_if && ndis_flags_valid(&image));
+    for(unsigned i=0;i<3;i++) assert(pe_u32(alias+256+i*4)==9);
+    memset(alias,0x90,128);memset(&flag_table,0,sizeof(flag_table));
+    uint8_t attack[]={0x9c,0xc6,0x05,0,0,0,0,0x9c,0x9d,0xc3};
+    pe_put32(attack+3,(uint32_t)(uintptr_t)flag_code);memcpy(alias,attack,sizeof(attack));
+    assert(ndis_flags_patch(&image.pe,&flag_table,&flag_workspace,image.hash));
+    pid_t pid=fork();assert(pid>=0);
+    if(!pid) { emulating=3;(void)execute_flag_code();_exit(95); }
+    int status;assert(waitpid(pid,&status,0)==pid && WIFEXITED(status) && !WEXITSTATUS(status));
+    assert(alias[0]==0xcc && ndis_flags_valid(&image));
+    assert(!munmap(alias,4096) && !munmap(flag_code,4096) && !munmap(flag_stack,16384));
+}
 int main(void)
 {
     setup();emulating=1;
@@ -175,7 +225,7 @@ int main(void)
         }
         int status;assert(waitpid(pid,&status,0)==pid && WIFEXITED(status) && !WEXITSTATUS(status));
     }
-    binary_flags();
-    puts("PASS i386 CPL3 CLI/STI/HLT traps, physical PUSHFD/POPFD, forbidden OUT, PF/DE/UD, nonreturn deadlines");
+    binary_flags();protected_stores();
+    puts("PASS i386 CPL3 CLI/STI/HLT traps, physical PUSHFD/POPFD, forbidden OUT, PF/DE/UD, nonreturn deadlines, protected shared-page scalar/REP stores and immutable-site refusal");
     return 0;
 }

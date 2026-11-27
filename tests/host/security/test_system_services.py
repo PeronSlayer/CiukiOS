@@ -38,6 +38,10 @@ class SystemServicesTests(unittest.TestCase):
         subprocess.run(['clang', '-std=c17', '-O1', '-g', '-Wall', '-Wextra', '-Werror', '-Wno-macro-redefined',
                         '-ffunction-sections', '-fdata-sections', '-Wl,--gc-sections',
                         '-fsanitize=address,undefined', '-fno-sanitize-recover=all',
+                        # The v2 inventories exhaust 32768 saved sectors during
+                        # the serial cut matrix. Retain every undo sector; keep
+                        # the fake device's pending-write limit unchanged.
+                        '-DFAKE_UNDO_LIMIT=131072u',
                         '-DFS_HOST', '-D_POSIX_C_SOURCE=200809L', '-pthread',
                         '-I', str(ROOT / 'src/kernel/include'), '-I', str(ROOT / 'src/kernel/fs'),
                         *[str(ROOT / s) for s in sources], '-o', str(program)], check=True, env=env)

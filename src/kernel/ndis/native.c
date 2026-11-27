@@ -12,12 +12,14 @@
 #include <ciuki/kernel.h>
 #include <ciuki/cpu.h>
 static struct ndis_native *adapters[NDIS_HOST_MAX];
+extern bool ndis_installed_replaceable(const struct pci_func *) __attribute__((weak));
 bool ndis_package_busy(const struct pci_func *p)
 {
     if(!p) return false;
     for(unsigned i=0;i<NDIS_HOST_MAX;i++) {
         const struct ndis_native *n=adapters[i];
-        if(n && n->pci.bus==p->bus && n->pci.dev==p->dev && n->pci.fn==p->fn) return true;
+        if(n && n->pci.bus==p->bus && n->pci.dev==p->dev && n->pci.fn==p->fn)
+            return !ndis_installed_replaceable || !ndis_installed_replaceable(p);
     }
     return false;
 }
@@ -28,7 +30,7 @@ static bool owned(void *ctx,uint32_t generation)
     struct ndis_native *n=ctx;
     bool valid=generation==n->memory.generation && !n->retained &&
         registry_valid(n->irq_claim,n->irq_generation) &&
-        ndis_qualified_profile(n->host.image,&n->pci)==n->qualification;
+        ndis_hardware_resources(n->host.image,&n->pci)==n->hardware;
     const struct resource *irq=registry_get((unsigned)n->irq_claim);
     valid=valid && irq && irq->state==RS_ACTIVE && irq->owner==n->owner;
     for(unsigned i=0;valid && i<n->host.port_count;i++) {
@@ -37,7 +39,7 @@ static bool owned(void *ctx,uint32_t generation)
     }
     for(unsigned i=0;valid && i<NDIS_HOST_MAPS;i++) if(n->memory.grant[i].admitted)
         valid=ndis_user_mapping_owned(&n->memory,&n->memory.grant[i].view);
-    if(valid && n->memory.image_pin.ticket) valid=mm_pin_valid && mm_pin_valid(&n->memory.image_pin,generation);
+    if(valid && n->memory.physical) valid=ndis_user_image_owned(&n->memory);
     if(valid && n->runtime_pin.ticket) valid=mm_pin_valid && mm_pin_valid(&n->runtime_pin,generation);
     return valid;
 }
@@ -46,9 +48,9 @@ static bool mapping(void *ctx,const struct ndis_host_map *m)
 static int map(void *ctx,const struct ndis_host_map *m,bool install)
 { return ndis_user_mapping_apply(&((struct ndis_native *)ctx)->memory,m,install); }
 static bool mask(void *ctx,bool on)
-{ struct ndis_native *n=ctx;return n->qualification->mask(n,on); }
+{ struct ndis_native *n=ctx;return n->hardware->mask(n,on); }
 static int cause(void *ctx)
-{ struct ndis_native *n=ctx;return n->qualification->cause(n); }
+{ struct ndis_native *n=ctx;return n->hardware->cause(n); }
 static void wake_host(void *ctx)
 { struct ndis_native *n=ctx;if(n->task && n->task->ndis_user_host==&n->host &&
     n->host.state==NDIS_HOST_LIVE) task_start(n->task); }
@@ -62,7 +64,7 @@ static bool fence(void *ctx)
     struct ndis_native *n=ctx;uint16_t before=0,after=0;
     /* An optional native engine stop must precede decode removal. Its return
      * cannot suppress the independent command fence or backing retention. */
-    bool idle=n->qualification->stop(n);
+    bool idle=n->hardware->stop(n);
     bool disabled=ndis_pci_disable(&n->pci,&before,&after);
     return disabled && idle;
 }
@@ -127,9 +129,9 @@ int ndis_native_bind(struct ndis_native *n,struct task *task,struct ntimage *ima
                       struct ndis_channel_shared *shared,bool sharing)
 {
     const struct pci_func *p=pci_get(index);
-    const struct ndis_qualification *q=ndis_qualified_profile(image,p);
+    const struct ndis_hardware *q=ndis_hardware_resources(image,p);
     if(!n || !task || !q || !owner || !generation || !shared || !n->wake_worker || !n->complete_tx ||
-       !ndis_package_admit(image->file,image->hash,p,q->package_seal) ||
+       !ndis_package_admit(image->file,image->hash,p,0) ||
        !q->shared_mask || !p->irq_pin || !pci_irq_routed(p) ||
        !registry_valid(claim,claim_gen) || stack_bytes<4096 || (stack_bytes&4095) ||
        stack_top<stack_bytes*NDIS_HOST_DEPTH || stack_top>=0xc0000000u) return 0;
@@ -138,7 +140,7 @@ int ndis_native_bind(struct ndis_native *n,struct task *task,struct ntimage *ima
        r->start!=p->irq_line || r->end!=p->irq_line+1u || r->owner!=owner) return 0;
     unsigned slot=0;while(slot<NDIS_HOST_MAX && adapters[slot]) slot++;
     if(slot==NDIS_HOST_MAX || n->host.state!=NDIS_HOST_NEW || n->memory.generation!=generation) return 0;
-    n->pci=*p;n->task=task;n->qualification=q;n->owner=owner;n->irq_claim=claim;n->irq_generation=claim_gen;
+    n->pci=*p;n->task=task;n->hardware=q;n->owner=owner;n->irq_claim=claim;n->irq_generation=claim_gen;
     if(n->host.port_count>6) return 0;
     n->port_count=n->host.port_count;
     for(unsigned i=0;i<n->host.port_count;i++) {
@@ -160,7 +162,7 @@ int ndis_native_bind(struct ndis_native *n,struct task *task,struct ntimage *ima
         const struct resource *res=registry_get((unsigned)grant->claim);
         if(!found || !res || res->owner!=owner || !ndis_user_mapping_owned(&n->memory,&grant->view)) return 0;
     }
-    n->host.image=image;n->host.qualified=true;n->host.native=n;
+    n->host.image=image;n->host.admitted=true;n->host.native=n;
     if(n->shared_address<0x10000 || n->shared_address>=0xc0000000 ||
        sizeof(*shared)>0xc0000000-n->shared_address || ((uintptr_t)shared&4095) ||
        (n->shared_address&4095)) return 0;
@@ -192,17 +194,17 @@ int ndis_native_bind(struct ndis_native *n,struct task *task,struct ntimage *ima
 }
 int ndis_native_irq_bind(struct ndis_native *n,uint32_t isr,uint32_t dpc)
 {
-    if(!n || !ndis_host_live(&n->host) || !n->qualification->shared_mask || n->irq_attached || !ntimage_executable(n->host.image,isr) ||
+    if(!n || !ndis_host_live(&n->host) || !n->hardware->shared_mask || n->irq_attached || !ntimage_executable(n->host.image,isr) ||
        !ntimage_executable(n->host.image,dpc)) return 0;
     n->isr=isr;n->dpc=dpc;
     if(irq_chain_add(n->pci.irq_line,interrupt,n->owner)) {
         ndis_host_stop(&n->host,"irq-registration-failed",0,0,ndis_execution_now());return 0;
     }
     n->irq_attached=true;
-    if(!n->qualification->mask(n,false)) {
+    if(!n->hardware->mask(n,false)) {
         ndis_host_stop(&n->host,"irq-initial-rearm-failed",0,0,ndis_execution_now());return 0;
     }
-    int pending=n->qualification->cause(n);
+    int pending=n->hardware->cause(n);
     if(pending<0) { ndis_host_stop(&n->host,"irq-initial-cause-failed",0,0,ndis_execution_now());return 0; }
     if(pending) {
         if(n->miniport.power_phase==4) return false;
@@ -223,7 +225,7 @@ int ndis_native_take_result(struct ndis_native *n,uint32_t generation,uint32_t t
 int ndis_native_irq_unbind(struct ndis_native *n)
 {
     if(!n || !ndis_host_live(&n->host) || !n->irq_attached || n->isr_callback || n->dpc_callback || n->host.irq_pending ||
-       !n->qualification->mask(n,true) || irq_chain_remove(n->pci.irq_line,interrupt,n->owner)) return 0;
+       !n->hardware->mask(n,true) || irq_chain_remove(n->pci.irq_line,interrupt,n->owner)) return 0;
     n->irq_attached=false;n->isr=n->dpc=0;return 1;
 }
 int ndis_native_enqueue(struct ndis_native *n,enum ndis_host_kind kind,uint32_t address,
@@ -310,6 +312,17 @@ static bool quiescent(void *ctx)
     struct ndis_native *n=ctx;
     return n->task && n->task->state==T_BLOCKED && !n->host.depth && !n->retained;
 }
+int ndis_native_init_hold(struct ndis_native *n,bool acquire)
+{
+    if(!n) return 0;
+    uint32_t flags=irq_save();
+    bool ok=!acquire || (ndis_host_live(&n->host) && !n->host.init_retiring &&
+        !n->host.depth && n->task && n->task->state==T_BLOCKED);
+    if(ok) n->host.init_retiring=acquire;
+    irq_restore(flags);
+    if(ok && !acquire && ndis_host_live(&n->host)) n->host.ops.notify(n->host.ops.context);
+    return ok;
+}
 int ndis_native_discard(struct ndis_native *n)
 {
     if(!n || n->retained || (n->host.image && (n->host.image->entered || n->host.image->quarantined))) return 0;
@@ -338,9 +351,9 @@ int ndis_native_prepare(struct ndis_native *n,struct ntimage *image,const void *
     const uint32_t stacks=NDIS_HOST_DEPTH*4096;
     const uint32_t runtime_bytes=12288+stacks+PAGE_ALIGN_UP(sizeof(struct ndis_channel_shared))+NT_POOL_BYTES;
     const uint32_t metadata_bytes=PAGE_ALIGN_UP(sizeof(*n)+sizeof(struct ndis_flag_table)+sizeof(struct ndis_flag_workspace));
-    /* No task or allocation before a reviewed profile exists. Reservation is
-     * supplied by the common F6 owner; this function never increases it. */
-    if(!n || !image || !file || !bytes || bytes>NDIS_IMAGE_LIMIT || !generation || !ndis_profiles_available() ||
+    /* Validate the installed package before task/image allocation. Reservation
+     * is supplied by the F6 owner; this function never increases it. */
+    if(!n || !image || !file || !bytes || bytes>NDIS_IMAGE_LIMIT || !generation ||
        n->task || n->runtime_physical || n->memory.physical || !mm_pin || !mm_unpin || !mm_pin_valid ||
        !reserved_bytes || reserved_bytes>NDIS_IMAGE_LIMIT || reserved_bytes<=runtime_bytes+metadata_bytes ||
        (runtime_base&4095) || runtime_base<0x10000 || runtime_base>=0xc0000000 ||
@@ -401,6 +414,10 @@ static int nt_read(void *ctx,uint32_t address,void *out,uint32_t bytes)
 static int nt_write(void *ctx,uint32_t address,const void *in,uint32_t bytes)
 {
     struct ndis_native *n=ctx;
+    if(n->task && ndis_host_live(&n->host) && address>=n->host.image->pe.base &&
+       address-n->host.image->pe.base<n->host.image->pe.size &&
+       as_range_ok(&n->task->as,address,bytes,false))
+        return ndis_flags_store(&n->host,address,in,bytes);
     if(!n->task || !as_range_ok(&n->task->as,address,bytes,true)) return 0;
     const uint8_t *p=in;
     while(bytes) {
@@ -525,7 +542,7 @@ unsigned ndis_native_pci_write(struct ndis_native *n,unsigned offset,const void 
     /* The driver cannot bypass the host's command/DMA lifecycle, size BARs,
      * acknowledge common PCI W1C status or change routing. */
     if(!n || !in || !bytes || bytes>32 || offset<0x40 || offset>=256 || bytes>256-offset || !ndis_host_live(&n->host)) return 0;
-    for(unsigned i=0;i<bytes;i++) if(!(n->qualification->config_write[(offset+i)/32]&(1u<<((offset+i)%32)))) return 0;
+    for(unsigned i=0;i<bytes;i++) if(!(n->hardware->config_write[(offset+i)/32]&(1u<<((offset+i)%32)))) return 0;
     unsigned done=0;const uint8_t *p=in;
     while(done<bytes) {
         uint32_t flags=irq_save();outl(0xcf8,config_address(&n->pci,0));
@@ -544,6 +561,16 @@ bool ndis_native_pci_intx_mask(struct ndis_native *n,bool masked)
     uint16_t next=masked?(uint16_t)(command|0x400u):(uint16_t)(command&~0x400u);
     cpu_outw(0xcfc,next);bool ok=cpu_inw(0xcfc)==next;irq_restore(flags);return ok;
 }
+bool ndis_native_pci_decode(struct ndis_native *n,bool master)
+{
+    if(!n || n->pci.dev>=32 || n->pci.fn>=8 || (master &&
+       (!ndis_host_live(&n->host) || !n->miniport.attributes_set || !n->nt.map_registers))) return false;
+    uint32_t flags=irq_save();outl(0xcf8,config_address(&n->pci,0));
+    if(inl(0xcfc)!=((uint32_t)n->pci.device<<16|n->pci.vendor)) { irq_restore(flags);return false; }
+    outl(0xcf8,config_address(&n->pci,4));uint16_t command=cpu_inw(0xcfc);
+    uint16_t next=(uint16_t)((command&~7u)|3u|(master?4u:0u));
+    cpu_outw(0xcfc,next);bool ok=cpu_inw(0xcfc)==next;irq_restore(flags);return ok;
+}
 int ndis_native_pci_intx_cause(struct ndis_native *n)
 {
     if(!n) return -1;
@@ -558,14 +585,14 @@ bool ndis_native_no_idle_proof(struct ndis_native *n)
  * command byte. Read causes without acknowledging them before the ISR. */
 static uint16_t e100_port(struct ndis_native *n)
 {
-    if(!n || !n->qualification || n->pci.vendor!=0x8086 || n->pci.device!=0x1229 ||
-       !(n->pci.bar[1]&1) || n->qualification->bar_bytes[1]<12) return 0;
+    if(!n || !n->hardware || n->pci.vendor!=0x8086 || n->pci.device!=0x1229 ||
+       !(n->pci.bar[1]&1) || n->hardware->bar_bytes[1]<12) return 0;
     uint32_t base=n->pci.bar[1]&~3u;
     if(!base || base>65524) return 0;
     for(unsigned i=0;i<n->port_count;i++) {
         const struct resource *r=registry_get((unsigned)n->port_claim[i]);
         if(r && r->type==RES_PORT && r->state==RS_ACTIVE && r->owner==n->owner &&
-           r->start==base && r->end-base==n->qualification->bar_bytes[1] &&
+           r->start==base && r->end-base==n->hardware->bar_bytes[1] &&
            registry_valid(n->port_claim[i],n->port_generation[i])) return (uint16_t)base;
     }
     return 0;

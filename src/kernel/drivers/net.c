@@ -131,6 +131,15 @@ static const struct netif_driver *find_driver(const struct pci_func *p)
         if (net_drivers[i]->match(p) && system_admit(system_pci_id(p->bus, p->dev, p->fn), net_drivers[i]->name)) return net_drivers[i];
     return 0;
 }
+/* The installed binary path cannot claim a device handled by native code,
+ * including a native owner disabled by the current hardware profile. */
+bool net_native_preferred(const struct pci_func *p)
+{
+    if(!p) return false;
+    if(nlc_extra_match && nlc_extra_match(p)) return true;
+    for(unsigned i=0;i<ARRAY_SIZE(net_drivers);i++) if(net_drivers[i]->match(p)) return true;
+    return false;
+}
 
 uint32_t net_read(struct netif *d, unsigned reg, unsigned width)
 {

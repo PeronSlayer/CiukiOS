@@ -24,6 +24,7 @@ def inputs():
               ROOT/'src/kernel/include/ciuki/abi.h',ROOT/'src/kernel/include/ciuki/w32_transport.h',
               ROOT/'apps/desktop/shell_link.h',ROOT/'apps/desktop/input_vk.h',ROOT/'apps/desktop/protocol.c',ROOT/'apps/desktop/protocol.h']
     paths += [ROOT/'src/shared/native_locations.h',ROOT/'src/shared/native_machine_locations.inc']
+    paths += [ROOT/'src/kernel/ndis/reg_effects.h',ROOT/'src/kernel/ndis/package.h',ROOT/'sdk/private/system_ansi.h']
     return {str(p.relative_to(ROOT)):hashlib.sha256(p.read_bytes()).hexdigest() for p in sorted(paths)}
 
 def validate_payloads():

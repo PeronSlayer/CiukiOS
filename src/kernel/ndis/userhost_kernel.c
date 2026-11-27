@@ -25,11 +25,11 @@ static bool user_resident(const struct task *t,uint32_t base,uint32_t bytes,bool
 }
 int ndis_user_attach(struct task *t,struct ndis_user_host *h)
 {
-    /* Availability comes only from compiled, exact per-profile qualifications. */
+    /* Only the private native binding can attach a checked raw user host. */
     if(!ndis_user_host_available() || !t || !h || !t->user || t->as.memory ||
        proc_thread_for(t) || t->state!=T_BLOCKED || t->ndis_user_host ||
        !ndis_host_live(h) || !user_resident(t,h->dispatcher,1,false) || !h->stack_bytes) return 0;
-    if(!h->native || &h->native->host!=h || h->native->qualification!=ndis_qualified_profile(h->image,&h->native->pci)) return 0;
+    if(!h->native || &h->native->host!=h || h->native->hardware!=ndis_hardware_resources(h->image,&h->native->pci)) return 0;
     uint32_t dispatcher_pte=0;
     if(!as_lookup(&t->as,h->dispatcher,&dispatcher_pte) || (dispatcher_pte&PTE_W)) return 0;
     for(unsigned i=0;i<NDIS_HOST_DEPTH;i++) {
@@ -90,6 +90,9 @@ void ndis_user_return(struct trap_frame *tf)
     struct ndis_user_host *h=g_current->ndis_user_host;
     for(;;) {
         ndis_host_watchdog(h,now_us());
+        if(h->init_retiring && ndis_host_live(h)) { g_current->state=T_BLOCKED;schedule();continue; }
+        if(ndis_host_live(h) && !ndis_flags_valid(h->image))
+            ndis_host_stop(h,"flag-site-changed",tf->vector,tf->eip,now_us());
         if(!ndis_host_live(h)) { arch_io_install(0,0); task_exit(-1); }
         if(h->nt) (void)ndis_nt_wait_resume(h->nt,tf);
         if(h->native) (void)ndis_mp_resume(&h->native->miniport,tf);
@@ -163,12 +166,15 @@ static void user_call(struct ndis_user_host *h,struct trap_frame *tf)
 static int flag_read(void *ctx,uint32_t address,void *out,uint32_t bytes)
 {
     struct task *t=ctx;
-    return as_range_ok(&t->as,address,bytes,false) && !copy_user(out,(const void *)(uintptr_t)address,bytes);
+    return user_resident(t,address,bytes,false) && !copy_user(out,(const void *)(uintptr_t)address,bytes);
 }
 static int flag_write(void *ctx,uint32_t address,const void *in,uint32_t bytes)
 {
     struct task *t=ctx;
-    return as_range_ok(&t->as,address,bytes,true) && !copy_user((void *)(uintptr_t)address,in,bytes);
+    struct ndis_user_host *h=t->ndis_user_host;
+    if(h && address>=h->image->pe.base && address-h->image->pe.base<h->image->pe.size)
+        return ndis_flags_store(h,address,in,bytes);
+    return user_resident(t,address,bytes,true) && !copy_user((void *)(uintptr_t)address,in,bytes);
 }
 bool ndis_user_trap(struct trap_frame *tf)
 {
@@ -182,6 +188,10 @@ bool ndis_user_trap(struct trap_frame *tf)
          * kernel copy fixup is the only allowed fault inside this read. */
         int emulated=0;
         if(tf->vector==1) emulated=ndis_host_debug(h,tf);
+        if(tf->vector==14) {
+            struct ndis_flag_access access={g_current,flag_read,flag_write};
+            emulated=ndis_flags_page_fault(h,tf,read_cr2(),&access);
+        }
         if(tf->vector==3) {
             struct ndis_flag_access access={g_current,flag_read,flag_write};
             emulated=ndis_flags_breakpoint(h,tf,&access);

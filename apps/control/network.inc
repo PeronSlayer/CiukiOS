@@ -118,7 +118,10 @@ static void network_build(struct cp_app *a)
     if (!a->network_loaded && !a->network_busy) network_begin(a,CIUKI_NETCTL_GET);
     for (unsigned i=0;i<a->network.count;i++) {
         struct ciuki_net_control *n=&a->network.adapters[i];
-        snprintf(a->network_names[i],sizeof(a->network_names[i]),"%s - %s%s",n->name,n->driver,n->config.enabled ? "" : _(" (disabled)"));
+        char description[128];const char *name=n->driver;
+        if(!strcmp(n->driver,"ndis") && a->host.network_adapter_name &&
+           !a->host.network_adapter_name(a->host.ctx,n,description,sizeof(description))) name=description;
+        snprintf(a->network_names[i],sizeof(a->network_names[i]),"%s - %s%s",n->name,name,n->config.enabled ? "" : _(" (disabled)"));
         a->network_items[i]=(struct du_item){.text={a->network_names[i]}};
     }
     /* fx-w98ui: the machine-wide buttons (clients and bindings, services) stand beside the adapter list;

@@ -324,6 +324,7 @@ static const char *legacy_name(const char *owner)
 }
 /* No driver callbacks or hardware access: only pinned boot NIC contexts.
  * IRQ quarantine updates status, so copy the fields under the same IRQ lock. */
+extern void ndis_installed_device(const struct pci_func *,struct ciuki_device_record *) __attribute__((weak));
 static void network_binding(struct ciuki_device_record *d, const struct pci_func *p)
 {
     uint32_t flags = irq_save();
@@ -340,6 +341,7 @@ static void network_binding(struct ciuki_device_record *d, const struct pci_func
         break;
     }
     irq_restore(flags);
+    if(ndis_installed_device) ndis_installed_device(p,d);
 }
 static void usb_binding(struct ciuki_device_record *d, const struct pci_func *p)
 {

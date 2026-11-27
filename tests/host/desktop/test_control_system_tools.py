@@ -44,6 +44,7 @@ class ControlSystemToolsTests(unittest.TestCase):
                             "-include", str(ROOT / "tests/host/desktop/replay_base.h"), *icons.defines(),
                             "-I", str(ROOT / "apps/control"), "-I", str(ROOT / "apps/libdeskui"),
                             "-I", str(ROOT / "src/kernel/include"), "-idirafter", str(ROOT / "sdk/sysroot-overlay/include"),
+                            "-I", str(ROOT / "sdk/win32/include"),
                             *ft.includes(), *(str(ROOT / s) for s in sources), str(library), "-pthread", "-lm", "-o", str(binary)], check=True)
             frames = work / "frames"
             frames.mkdir()

@@ -4,13 +4,15 @@
 #define CIUKI_NDIS_PACKAGE_H
 #include <stdint.h>
 #include <stddef.h>
-#define NDP_VERSION 1u
+#define NDP_VERSION 2u
+#define NDP_V1_BYTES 48088u
+#define NDP_EFFECTS 96u
 #define NDP_FILES 32u
 #define NDP_PARAMS 96u
 #define NDP_DATA 256u
 #define NDP_ROOT "/System/drivers"
-#define NDP_DISABLED "No lead qualification record; installed disabled."
-#define NDP_QUALIFIED "Lead qualified; native driver remains the default."
+#define NDP_DISABLED "Installed disabled. Enable in Device Manager to start."
+#define NDP_QUALIFIED "INF selected; functional bring-up required. Native driver keeps priority."
 struct ndp_device {
     uint32_t bus, slot, function, vendor, device, sub_vendor, sub_device, revision;
 };
@@ -25,6 +27,18 @@ struct ndp_parameter {
     uint32_t type, bytes;
     uint8_t data[NDP_DATA];
 };
+/* Declared operations, never evidence that an effect has been applied. The
+ * SYSTEM participant supplies ownership/before-images separately. */
+enum ndp_root { NDP_HKLM=1, NDP_HKCU=2, NDP_HKCR=3 };
+enum ndp_reg_op { NDP_REG_SET=1, NDP_REG_DELETE=2, NDP_REG_TREE=3, NDP_REG_KEY=4 };
+#define NDP_REG_NOCLOBBER 2u
+#define NDP_REG_OVERWRITE 32u
+struct ndp_reg_effect {
+    uint32_t root, operation, flags;
+    struct ndp_parameter value;
+    char inf[64], section[96];
+    uint32_t line;
+};
 struct ndp_manifest {
     uint32_t version, size, enabled, file_count, parameter_count, binary;
     struct ndp_device device;
@@ -34,20 +48,39 @@ struct ndp_manifest {
     struct ndp_file files[NDP_FILES];
     /* Relative HKR views: adapter/ and service/. */
     struct ndp_parameter parameters[NDP_PARAMS];
+    /* Keep the v1 prefix and seal in place: old on-disk records are read
+     * verbatim, with a zero extension. v2 hashes prefix AND extension. */
     uint8_t seal[32];
+    uint32_t effect_count;
+    struct ndp_reg_effect effects[NDP_EFFECTS];
+    uint8_t ownership_hash[32];
 };
 _Static_assert(sizeof(struct ndp_device)==32,"package device layout");
 _Static_assert(sizeof(struct ndp_file)==100,"package file layout");
 _Static_assert(sizeof(struct ndp_parameter)==456,"package parameter layout");
 _Static_assert(offsetof(struct ndp_manifest,seal)==48056,"package seal offset");
-_Static_assert(sizeof(struct ndp_manifest)==48088,"package manifest layout");
+_Static_assert(sizeof(struct ndp_reg_effect)==632,"package effect layout");
+_Static_assert(offsetof(struct ndp_manifest,effect_count)==NDP_V1_BYTES,"v1 prefix layout");
+_Static_assert(sizeof(struct ndp_manifest)==108796,"package manifest layout");
 int ndp_component(const char *);
 int ndp_relative(const char *);
 int ndp_manifest_valid(const struct ndp_manifest *);
+int ndp_manifest_local_only(const struct ndp_manifest *);
+int ndp_registry_path(const char *);
+int ndp_effect_valid(const struct ndp_reg_effect *);
+/* Size is validated independently before any untrusted record is read. */
+size_t ndp_manifest_bytes(uint32_t version, uint32_t size);
+/* Larger ranks win. Zero is no match. A model's trailing compatible IDs
+ * always rank below another model's primary hardware ID. */
+unsigned ndp_id_rank(const char *, const struct ndp_device *, unsigned compatible);
 void ndp_seal(struct ndp_manifest *);
 /* Reader is rooted in the installed package, not in the source media. */
 typedef int (*ndp_reader)(void *, const char *, uint32_t, void *, size_t, size_t *);
+int ndp_read_manifest(struct ndp_manifest *, const char *, ndp_reader, void *);
 int ndp_verify(const struct ndp_manifest *, const struct ndp_device *, ndp_reader, void *);
 struct pci_func;
 int ndis_package_admit(const char *path, const uint8_t hash[32], const struct pci_func *, const uint8_t qualified_seal[32]);
+/* Installed catalogue, with no native takeover. Caller owns manifest storage. */
+int ndis_package_find(const struct pci_func *,struct ndp_manifest *,char path[240]);
+int ndis_package_read_file(const struct ndp_manifest *,unsigned,void *,uint32_t);
 #endif

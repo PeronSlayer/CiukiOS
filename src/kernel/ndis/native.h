@@ -7,23 +7,19 @@
 #include "nt_services.h"
 #include "ndis_services.h"
 struct ndis_native;
-/* Only compiled, reviewed records can admit execution. No user enable switch.
- * Exact revision/subsystem and image hash; qualification is lead-owned. */
-struct ndis_qualification {
-    const char *name,*evidence;
-    uint8_t hash[32];
-    uint8_t package_seal[32]; /* exact INF selection, parameters, dependencies */
+/* Kernel-owned resources measured at enumeration, never binary evidence. */
+struct ndis_hardware {
+    const char *name;
     uint16_t vendor,device,sub_vendor,sub_device;
     uint8_t revision;
-    bool qualified,shared_mask,runtime_cpu,runtime_irq,runtime_fence;
-    uint32_t bar_bytes[6]; /* measured exact extents; never guessed by BAR sizing */
-    uint32_t config_write[8]; /* qualified device-specific config bytes only */
+    bool shared_mask;
+    uint32_t bar_bytes[6]; /* extents measured by the PCI registry */
+    uint32_t config_write[8]; /* owned device-specific config bytes only */
     bool (*mask)(struct ndis_native *,bool);
     int (*cause)(struct ndis_native *);
     bool (*stop)(struct ndis_native *);
 };
-const struct ndis_qualification *ndis_qualified_profile(const struct ntimage *,const struct pci_func *);
-bool ndis_profiles_available(void);
+const struct ndis_hardware *ndis_hardware_resources(const struct ntimage *,const struct pci_func *);
 bool ndis_qualified_package(const uint8_t hash[32],const struct pci_func *,const uint8_t seal[32]);
 bool ndis_package_busy(const struct pci_func *);
 struct ndis_native {
@@ -32,7 +28,7 @@ struct ndis_native {
     struct ndis_channel channel;
     struct task *task;
     struct pci_func pci;
-    const struct ndis_qualification *qualification;
+    const struct ndis_hardware *hardware;
     const char *owner;
     int irq_claim;
     int port_claim[6];gen_t port_generation[6];
@@ -42,6 +38,7 @@ struct ndis_native {
     uint32_t shared_address,adapter_context,callback_token[NDIS_RING_SLOTS];
     uint32_t result_token[NDIS_RING_SLOTS],result[NDIS_RING_SLOTS];
     bool irq_attached,detach_pending,retained,irq_accounted,dpc_phase;
+    bool bringup_passed;
     void *worker_context;
     void (*wake_worker)(void *);
     void (*complete_tx)(void *,uint32_t,int);
@@ -59,7 +56,7 @@ struct ndis_native {
 /* n and its metadata have boot-pinned lifetime (never stack storage). Caller
  * reserves all image, payload, stacks, rings and metadata in F6 budget,
  * installs typed grants and supplies a blocked raw user task. No native owner
- * may still be attached. Returns false before touching hardware if unqualified. */
+ * may still be attached. Validates the installed package before hardware access. */
 int ndis_native_bind(struct ndis_native *,struct task *,struct ntimage *,unsigned pci_index,
                       int irq_claim,gen_t,const char *owner,uint32_t generation,
                       uint32_t dispatcher,uint32_t stack_top,uint32_t stack_bytes,
@@ -75,8 +72,9 @@ int ndis_native_miniport_init(struct ndis_native *);
 int ndis_native_take_result(struct ndis_native *,uint32_t generation,uint32_t token,uint32_t *result);
 unsigned ndis_native_pci_read(struct ndis_native *,unsigned offset,void *,unsigned bytes);
 unsigned ndis_native_pci_write(struct ndis_native *,unsigned offset,const void *,unsigned bytes);
-/* Select only after exact-revision PCI INTx-disable/status qualification. */
+/* Function-local command/status operations with verified write readback. */
 bool ndis_native_pci_intx_mask(struct ndis_native *,bool masked);
+bool ndis_native_pci_decode(struct ndis_native *,bool master);
 int ndis_native_pci_intx_cause(struct ndis_native *);
 bool ndis_native_no_idle_proof(struct ndis_native *);
 bool ndis_native_e100_mask(struct ndis_native *,bool masked);
@@ -90,5 +88,6 @@ int ndis_native_prepare(struct ndis_native *,struct ntimage *,const void *file,u
                          uint32_t image_base,uint32_t runtime_base);
 /* Pre-entry rollback only; quarantined/entered memory is retained. */
 int ndis_native_discard(struct ndis_native *);
+int ndis_native_init_hold(struct ndis_native *,bool acquire);
 int ndis_native_miniport_start(struct ndis_native *,uint32_t driver,uint32_t path);
 #endif

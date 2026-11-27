@@ -484,6 +484,31 @@ static void reboot_state(void)
     assert(!hp_copy(&hp,0,"Docked")); n=hp_save(&hp,file,sizeof(file)); assert(n>0);
     strcpy(sample.boot_options,"hwprofile=1"); attach(CP_DEVICES); assert(app.hp.active==1);
 }
+static unsigned live_controls;
+static int live_control(void *ctx,const struct ciuki_device_record *d,int enabled)
+{ (void)ctx;assert(d->class_id==CIUKI_DEVICE_NETWORK);assert(enabled==(live_controls==1));live_controls++;return -EINPROGRESS; }
+static int installed_files(void *ctx,const struct ndp_device *d,struct ndp_manifest *m)
+{ (void)ctx;(void)d;memset(m,0,sizeof(*m));m->file_count=2;strcpy(m->files[0].name,"synthetic.inf");strcpy(m->files[1].name,"mini.sys");return 0; }
+static void ndis_controls(void)
+{
+    device_fixture(&sample);reset_file();attach(CP_DEVICES);
+    app.host.pack_control=live_control;app.host.pack_details=installed_files;live_controls=0;
+    select_device(7);click("Driver files...");assert(strstr(ui.dialog.text,"synthetic.inf") && strstr(ui.dialog.text,"mini.sys"));
+    at_tap(&ui,DU_KEY_ESC);assert(!du_dialog_id(&ui));
+    select_device(7);click("Disable");dialog_button(0);
+    assert(live_controls==1 && strstr(ui.dialog.text,"Driver change requested") && !strstr(ui.dialog.text,"Restart the computer"));
+    at_tap(&ui,DU_KEY_ESC);select_device(7);click("Enable");
+    assert(live_controls==2 && strstr(ui.dialog.text,"Driver change requested"));at_tap(&ui,DU_KEY_ESC);
+    /* A previous-boot skip has no disabled hardware-profile entry. The
+     * problem state must still offer the user's explicit retry. */
+    for(unsigned i=0;i<app.devices.count;i++) if(app.devices.devices[i].class_id==CIUKI_DEVICE_NETWORK)
+        app.devices.devices[i].state=CIUKI_DEVICE_QUARANTINED;
+    live_controls=1;select_device(7);click("Driver files...");
+    assert(strstr(ui.dialog.text,"mini.sys"));at_tap(&ui,DU_KEY_ESC);assert(!du_dialog_id(&ui));
+    select_device(7);click("Enable");
+    assert(live_controls==2 && strstr(ui.dialog.text,"Driver change requested"));at_tap(&ui,DU_KEY_ESC);
+    free(app.pack);app.pack=NULL;cp_detach(&app);
+}
 int main(int argc, char **argv)
 {
     assert(argc == 2); renders = argv[1];
@@ -491,7 +516,7 @@ int main(int argc, char **argv)
     device_actions(); update_driver(); add_hardware(); add_hardware_more(); performance(); profiles(); reboot_state(); display_acceleration(); web_properties(); hibernate_properties();
     device_fixture(&sample);reset_file();attach(CP_SYSTEM);
     render("g30-disk-management");click("Disk Management...");assert(disk_launches==1);
-    cp_detach(&app);
+    cp_detach(&app);ndis_controls();
     puts("PASS G30 control: device actions, update driver, Add New Hardware, Performance and Hardware Profiles");
     return 0;
 }

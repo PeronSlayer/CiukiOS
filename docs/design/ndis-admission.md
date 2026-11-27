@@ -1,0 +1,138 @@
+# Installed NDIS adapter admission (fx-ndis)
+
+fx-ndis supersedes the exact-hash/runtime-evidence admission requirements in
+ND1, ND11, ND13 and ND14.1 and the older implementation notes. Hashes and the
+manifest seal detect changed installed files; they are integrity checks, not
+an execution allowlist. Native drivers keep priority. An installed INF selects
+the device; actual initialization, OIDs and packet completion determine whether
+the adapter works. Ring-0 foreign execution remains prohibited.
+
+Research and comparison:
+
+* The owner's read-only Windows 98 Resource Kit, Appendix C,
+  `wrkappc_5.htm`, defines the model's hardware ID and following compatible IDs,
+  and stores the model description with the selected driver. Microsoft's
+  [PCI identifiers](https://learn.microsoft.com/en-us/windows-hardware/drivers/install/identifiers-for-pci-devices)
+  specify subsystem-device before subsystem-vendor and most-specific-first
+  IDs. [Models](https://learn.microsoft.com/en-us/windows-hardware/drivers/install/inf-models-section)
+  and [Manufacturer](https://learn.microsoft.com/en-us/windows-hardware/drivers/install/inf-manufacturer-section)
+  define the install chain and NT architecture/version decorations. Use the
+  fx-ndis order: subsystem/revision, subsystem, vendor/device, compatible IDs;
+  a compatible ID in a model cannot outrank another model's hardware ID.
+* [MiniportInitialize](https://learn.microsoft.com/en-us/previous-versions/windows/hardware/network/ff550472(v=vs.85))
+  succeeds synchronously before OID requests, selects the offered medium, and
+  establishes attributes before claiming DMA/interrupt resources.
+  [NdisMRegisterMiniport](https://learn.microsoft.com/en-us/previous-versions/windows/hardware/network/ff553602(v=vs.85))
+  registers versioned callbacks separately from initialization. A successful
+  registration or initialization alone does not establish packet delivery.
+* Linux [PCI services](https://raw.githubusercontent.com/torvalds/linux/v6.12/drivers/pci/pci.c)
+  use the PCI command's INTx-disable bit for per-function masking. CiukiOS
+  already measures BAR extents at enumeration (`pci_bar_bytes`); admission
+  must consume those extents instead of hard-coded per-image BAR sizes.
+  Clearing bus master/decode is a fence, never proof of idle DMA. Uncertain
+  backing stays pinned. No peer's shared interrupt line is masked.
+* Resource Kit `wrkc16_1.htm` describes Win9x NDIS 3.1. Those VxD/LE and
+  subsystem-8 binaries do not implement this host's NT DriverEntry ABI.
+  Inventory must distinguish them from NT5 PE32 miniports and from compressed,
+  unresolved or helper-dependent packages; possession implies no redistribution
+  rights and no runtime success.
+
+Before fx-ndis, the kernel had no caller of `ndis_native_prepare`. The installer
+and network lifecycle below now connect installed packages to that path.
+CPU isolation, deadlines, generation checks, owned mappings,
+bounded allocation and independent fencing remain functional requirements.
+There is no increase to the 4 MiB F6 budget.
+
+Implementation and limits:
+
+* `profiles.c` now describes enumerated hardware resources; it contains no
+  image hashes, package seals, runtime-evidence flags or accepted-binary list.
+  The legacy private package-query name reports eligibility to attempt a start.
+* `installed.c` connects boot and imported-package notification to raw user-host
+  preparation, bounded F6 accounting, resource claims, typed INF parameters and
+  DriverEntry. Source-file staging is charged to MM_NET too. The existing
+  4 MiB network ceiling and 128 KiB per-card DMA limit are not increased.
+* `activation.c` persists the attempt before entry, validates initialization
+  and OIDs, then waits for actual traffic. A copied, validated ARP proves RX;
+  final completion of the outgoing ARP probe proves TX. The
+  [RFC 5227 probe format](https://www.rfc-editor.org/rfc/rfc5227#section-2.1.1)
+  uses sender IP zero, so no local IPv4 address is invented. A silent LAN stays
+  pending without an open attempt or a timeout fault. It is not falsely reported
+  as a working interface. Matching replies are validated, but a peer declining
+  to answer is not treated as a NIC fault after RX and TX already succeeded.
+* Direct kernel faults/watchdog expiry still fence immediately. Persistent
+  runtime-fault recording is deferred to passive context; a system loss before
+  that deferred write can lose the new runtime-fault marker. Initialization
+  and active probe/control attempts already have their durable marker.
+* DMA idle is not inferred. The generic function mask is tested by command
+  readback before host entry. Devices without usable per-function masking,
+  unsafe BAR layouts, unsupported imports/parameters or other real host-service
+  requirements fail their start; no shared-line masking fallback is introduced.
+* Network shows the INF name by matching its device generation; Device Manager
+  exposes the INF name/service and installed file inventory. No public ABI or
+  SDK header is changed.
+
+The host fixtures cover ID ordering, exact installed hashes, native priority,
+real model DriverEntry/Initialize/OID/TX/RX, Disable/Enable OIDs, failure and
+watchdog/quarantine paths, and durable attempts across a simulated reboot.
+The source-compiled i686 checks contain no ring-0 foreign execution route.
+Original miniport execution, DMA, interrupts and quiet-LAN behavior still need
+lead runtime validation. Original-package parsing limits are recorded separately
+in the inventory; they are not hidden by a claimed generic compatibility result.
+
+Continuation lifecycle decisions: a deferred runtime-fault marker is retried
+in passive context until storage accepts it. A previous-boot skip is exposed
+as a problem in Device Manager, with Enable available for an explicit retry;
+a same-boot fault still cannot restart. Retry reloads the installed catalogue,
+so an updated package cannot accidentally use the skipped instance's old hash.
+The INF's selected description also supplies the process-local friendly name,
+following [NdisMQueryAdapterInstanceName](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/ndis/nf-ndis-ndismqueryadapterinstancename).
+These changes retain the same ring-3, ownership, DMA and memory boundaries.
+
+Round 4 adds private DelReg and SetupAPI dependency/delete/add ordering; see
+[install decisions](ndis-driver-pack-install.md). Round 6 replaces the previous
+writable-INIT/code-data-sharing refusal with mediated writes and post-initialize
+INIT retirement in the shared PE mechanism. Every executable user page remains
+read-only; protected scalar stores preserve PE RVAs and immutable flag sites,
+with revalidation before foreign return. Checked import metadata embedded in
+executable INIT is excluded as data before IAT binding. Both representative
+original images now pass structural preparation with model mapping/import
+callbacks. No original DriverEntry, actual PTE, DMA/IRQ or traffic result follows
+from that diagnostic. See [user-host details](ndis-user-host.md) and
+[the current inventory](ndis-pack-inventory.md). Unsupported store encodings and
+other actual compatibility limits still refuse; no evidence allowlist returns.
+No graphics-lane interface is involved.
+
+Round 8 connects kernel NDIS and kernel32 to the same system ANSI mechanism
+for the supported English/Italian CP1252 system locales, with explicit malformed/
+unrepresentable refusal. The NT host accepts 60/72-byte NDIS 3.0/4.0 records
+and the existing 96/124-byte NDIS 5.0/5.1 records. Synthetic lifecycle checks
+exercise legacy Send, lookahead/TransferData, exported receive aliases, reset and
+shutdown. Legacy pool/query/attribute and counted comparison services share the
+existing ownership/IRQL/deadline boundary. See [host decisions](ndis-host-netif.md)
+for exact limits. This does not implement the separate Win9x LE/VxD execution
+or the larger original packages' global registry/service transactions.
+
+Round 9 journals SYSTEM package publication and removal durably, restores an
+uncommitted replacement before loading it, and finishes committed cleanup on
+reopen. Boot/rescan runs recovery before a host can start; catalogue readers
+hold the store's shared read handle and refuse a pending transaction or busy
+writer. Corrupt recovery records retain both inventories and close admission.
+See [installer ordering and remaining effect support](ndis-driver-pack-install.md#round-9-system-publication-journal).
+The NDP v1 private schema and original-package effect refusals remain; this
+change supplies no Win9x execution or additional hardware success.
+
+The current Round 9 continuation retains v1 readers and adds v2 declarations,
+ownership planning and a prepared live SYSTEM registry participant. Its atomic
+memory publication, same-hive ownership and committed-slot recovery are
+host-tested. The outer store/broker transaction is unfinished; effect-bearing
+manifests still refuse installation/admission. See the
+[current installation boundary](ndis-driver-pack-install.md#round-9-prepared-live-registry-participant).
+
+The next Round 9 continuation adds actual staged-INF reparse/comparison before
+private live-participant preparation, reads the previous ownership file from
+its immutable snapshot, and revalidates both administrators' retained profile
+identities before publication. It also preserves ACP/UTF-16 INF values and uses
+the shared ACP table for NDIS strings and UTF-8 display names. This supplies no
+outer kernel/broker RPC or durable global-effect transaction; those installation/
+admission refusals remain. See [verification boundary](ndis-driver-pack-install.md#round-9-staged-inf-verification-before-registry-preparation).

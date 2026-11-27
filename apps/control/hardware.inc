@@ -261,7 +261,8 @@ static void dm_buttons(struct cp_app *a)
     const struct ciuki_device_record *d = dm_device(a, a->selected_device_id);
     enum dc_status s = d ? dc_status_of(hw_devices(a), d->id) : DC_ACTIVE;
     int absent = d && d->state == CIUKI_DEVICE_ABSENT;
-    int off[4] = { !d || absent || s != DC_ACTIVE, !d || s == DC_ACTIVE, !d || absent || s == DC_REMOVED, !d || absent || s == DC_REMOVED };
+    int retry = d && d->state == CIUKI_DEVICE_QUARANTINED;
+    int off[4] = { !d || absent || s != DC_ACTIVE, !d || (s == DC_ACTIVE && !retry), !d || absent || s == DC_REMOVED, !d || absent || s == DC_REMOVED };
     for (int k = 0; k < 4; k++) {
         struct du_widget *w = du_get(a->ui, ids[k]);
         if (w && w->disabled != off[k]) { w->disabled = (uint8_t)off[k]; du_invalidate_widget(a->ui, w->id); }
@@ -279,6 +280,15 @@ static void dm_run(struct cp_app *a, uint32_t id, int action, const char *arg)
         int w = hw_commit(a, snap);
         if (w) { r.error = w; hw_save_error(r.message, sizeof(r.message), w); r.needs_restart = 0; }
     } else free(snap);
+    if(!r.error && d->class_id==CIUKI_DEVICE_NETWORK && d->bus_type==CIUKI_BUS_PCI &&
+       (action==DC_DISABLE || action==DC_ENABLE) && a->host.pack_control) {
+        int live=a->host.pack_control(a->host.ctx,d,action==DC_ENABLE);
+        if(!live || live==-EINPROGRESS) {
+            r.needs_restart=0;snprintf(r.message,sizeof(r.message),"%s",_("Driver change requested. Refresh Device Manager to see its state."));
+        } else if(live!=-ENODEV) {
+            r.error=live;snprintf(r.message,sizeof(r.message),_("The driver change could not complete (%d). The saved hardware profile applies at restart."),live);
+        }
+    }
     char body[256];
     snprintf(body, sizeof(body), "%s%s", r.message, !r.error && r.needs_restart ? _("\n\nRestart the computer for the change to take effect.") : "");
     if (a->page == CP_DEVICES) { cp_tree_build(a); dm_buttons(a); }
@@ -298,6 +308,10 @@ static void dm_update_open(struct cp_app *a)
 {
     const struct ciuki_device_record *d = dm_device(a, a->selected_device_id);
     if (!d) return;
+    if(d->class_id==CIUKI_DEVICE_NETWORK && d->bus_type==CIUKI_BUS_PCI && a->host.pack_install) {
+        struct du_event event={.type=DU_EV_ACTIVATE,.id=CP_PACK_INSTALL};
+        (void)cp_pack_event(a,&event);return;
+    }
     dm_candidates(a, d);
     if (a->dm_candidate_count) { a->dm_updating = 1; build(a); }
     else du_input_box(a->ui, H_DM_NAME, _("Update Driver"), _("No driver list is available for this device. Driver name:"), dc_driver_override(hw_devices(a), d->id) ? dc_driver_override(hw_devices(a), d->id) : "");

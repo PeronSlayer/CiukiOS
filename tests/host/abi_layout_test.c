@@ -4,9 +4,23 @@
 #include <stdlib.h>
 #include <string.h>
 #include <ciuki/abi.h>
+#include "../../sdk/pe/pe.h"
+/* fx-ndis round 6 adds shared PE functions, no new public record/constant. */
+_Static_assert(sizeof(struct pe_section)==20,"shared PE section layout unchanged");
+_Static_assert(__builtin_offsetof(struct pe_section,rva)==0,"shared PE section RVA");
+_Static_assert(__builtin_offsetof(struct pe_section,span)==4,"shared PE section span");
+_Static_assert(__builtin_offsetof(struct pe_section,raw)==8,"shared PE raw size");
+_Static_assert(__builtin_offsetof(struct pe_section,offset)==12,"shared PE file offset");
+_Static_assert(__builtin_offsetof(struct pe_section,flags)==16,"shared PE section flags");
+_Static_assert(_Generic(&pe_store,int (*)(struct pe_image *,uint32_t,const void *,uint32_t):1,default:0),"shared PE store signature");
+_Static_assert(_Generic(&pe_page_flags,uint32_t (*)(const struct pe_image *,uint32_t):1,default:0),"shared PE page flags signature");
+_Static_assert(_Generic(&pe_discardable_page,int (*)(const struct pe_image *,uint32_t):1,default:0),"shared PE discardable page signature");
+_Static_assert(_Generic(&pe_discard,int (*)(struct pe_image *,void *,int (*)(void *,uint32_t)):1,default:0),"shared PE discard signature");
+_Static_assert(_Generic(&pe_import_data,int (*)(struct pe_image *,void *,int (*)(void *,uint32_t,uint32_t)):1,default:0),"shared PE import-data signature");
 _Static_assert(CIUKI_MIXER_BASS==7u,"hardware bass line");
 _Static_assert(CIUKI_MIXER_TREBLE==8u,"hardware treble line");
 #include "../../sdk/libzip/ciukizip.h"
+#include "../../sdk/private/ndis_store.h" /* private call-99 size/offset assertions on both targets */
 #include "../../apps/desktop/protocol.h"
 #include "../../apps/libdeskui/emoji.h"
 #include "../../apps/libdeskui/deskui.h"
@@ -3036,7 +3050,7 @@ static const struct expectation expectations[] = {
     {"constant.CIUKI_DRIVER_PACK_JOB_VERSION", CIUKI_DRIVER_PACK_JOB_VERSION, 1u},
     {"constant.CIUKI_DRIVER_PACK_INSTALL", CIUKI_DRIVER_PACK_INSTALL, 1u},
     {"constant.CIUKI_DRIVER_PACK_REMOVE", CIUKI_DRIVER_PACK_REMOVE, 2u},
-    {"constant.CIUKI_DRIVER_PACK_MANIFEST_BYTES", CIUKI_DRIVER_PACK_MANIFEST_BYTES, 48088u},
+    {"constant.CIUKI_DRIVER_PACK_MANIFEST_BYTES", CIUKI_DRIVER_PACK_MANIFEST_BYTES, 108796u},
     {"constant.CIUKI_DRIVER_PACK_SOURCE_BYTES", CIUKI_DRIVER_PACK_SOURCE_BYTES, 192u},
     {"constant.CIUKI_DRIVER_PACK_FILES", CIUKI_DRIVER_PACK_FILES, 32u},
     {"sizeof.ciuki_boot_config", sizeof(struct ciuki_boot_config), 144u},

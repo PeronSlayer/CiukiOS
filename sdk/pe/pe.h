@@ -60,6 +60,19 @@ const char *pe_string(struct pe_image *, uint32_t);
 int pe_relocate(struct pe_image *, uint32_t);
 int pe_validate_mechanism(struct pe_image *);
 int pe_write(struct pe_image *, uint32_t, uint32_t);
+/* Runtime image stores retain PE RVAs and declared section permissions.
+ * The consumer must mediate protected writes and authorize immutable sites
+ * before calling pe_store; these helpers never alter mapping permissions. */
+uint32_t pe_page_flags(const struct pe_image *, uint32_t page);
+int pe_store(struct pe_image *, uint32_t rva, const void *, uint32_t bytes);
+int pe_discardable_page(const struct pe_image *, uint32_t page);
+/* Called only after initialization has returned and foreign execution is
+ * stopped. Scrub discarded bytes, release exclusive pages, then retire spans.
+ * Failure requires containment; release_page must preserve shared backing. */
+int pe_discard(struct pe_image *, void *, int (*release_page)(void *, uint32_t));
+/* Enumerate checked normal-import metadata before binding changes the IAT.
+ * Ranges include terminating descriptors/thunks/strings, but no raw padding. */
+int pe_import_data(struct pe_image *, void *, int (*range)(void *, uint32_t, uint32_t));
 /* descriptor callback runs even for an empty thunk list, preserving DLL
  * dependencies. name==NULL denotes ordinal; all PE fields are 32-bit. */
 struct pe_import {

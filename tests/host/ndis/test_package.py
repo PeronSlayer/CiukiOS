@@ -9,10 +9,29 @@ ROOT = Path(__file__).resolve().parents[3]
 OUT = ROOT / 'build/host/ndis/package'
 
 class PackageTests(unittest.TestCase):
+    def test_lossless_inf_encodings(self):
+        OUT.mkdir(parents=True, exist_ok=True)
+        binary = OUT/'inf-encodings'
+        subprocess.run(['clang', '-std=c17', '-O1', '-g', '-Wall', '-Wextra', '-Werror',
+                        '-fsanitize=address,undefined', '-fno-sanitize-recover=all',
+                        '-I.', '-Isrc/kernel/include', 'apps/control/driver_pack.c',
+                        'tests/host/ndis/inf_encoding_test.c', 'src/kernel/ndis/package.c',
+                        'src/kernel/lib/sha256.c', '-o', str(binary)], cwd=ROOT, check=True)
+        subprocess.run([binary], cwd=ROOT, check=True, env=dict(os.environ), timeout=60)
+
+    def test_parser_allocation_failures(self):
+        OUT.mkdir(parents=True, exist_ok=True)
+        binary = OUT/'parser-allocations'
+        subprocess.run(['clang', '-std=c17', '-O1', '-g', '-Wall', '-Wextra', '-Werror',
+                        '-fsanitize=address,undefined', '-fno-sanitize-recover=all',
+                        '-I.', '-Isrc/kernel/include', 'tests/host/ndis/parser_allocation_test.c',
+                        'src/kernel/ndis/package.c', 'src/kernel/lib/sha256.c', '-o', str(binary)], cwd=ROOT, check=True)
+        subprocess.run([binary], cwd=ROOT, check=True)
+
     def test_installed_kernel_gate_undefined(self):
         OUT.mkdir(parents=True, exist_ok=True)
         subprocess.run(['clang', '-std=c17', '-O1', '-g', '-Wall', '-Wextra', '-Werror',
-                        '-fsanitize=undefined', '-fno-sanitize-recover=all', '-I.', '-Isrc/kernel/include',
+                        '-fsanitize=undefined', '-fno-sanitize-recover=all', '-ffunction-sections', '-fdata-sections', '-Wl,--gc-sections', '-I.', '-Isrc/kernel/include',
                         'src/kernel/ndis/package_kernel.c', 'src/kernel/ndis/package.c',
                         'src/kernel/lib/sha256.c', 'tests/host/ndis/package_gate_test.c',
                         '-o', str(OUT/'gate')], cwd=ROOT, check=True)
@@ -29,16 +48,26 @@ class PackageTests(unittest.TestCase):
         clang = manifest['tools']['clang']['path']
         resource = subprocess.check_output([clang, '-print-resource-dir'], text=True).strip()
         out = OUT/'target'; out.mkdir(parents=True, exist_ok=True)
+        current = out/'include/ciuki'; current.mkdir(parents=True, exist_ok=True)
+        (current/'abi.h').write_bytes((ROOT/'src/kernel/include/ciuki/abi.h').read_bytes())
         for source in ('apps/control/main.c', 'apps/control/app.c', 'apps/control/driver_pack_ui.c',
                        'apps/control/driver_pack.c', 'apps/control/driver_pack_io.c',
-                       'src/kernel/ndis/package.c', 'src/kernel/lib/sha256.c'):
+                       'src/kernel/ndis/package.c', 'src/kernel/lib/sha256.c',
+                       'apps/registry/driver_pack.c', 'apps/registry/kernel_adapter.c',
+                       'apps/registry/server.c', 'apps/accounts/kernel_sys_ciuki.c', 'apps/w32srv/registry.c',
+                       'apps/w32srv/storage.c', 'src/kernel/ndis/reg_effects.c'):
             subprocess.run([clang, *manifest['flags'], '--sysroot='+str(sdk/'sysroot'),
                             '-nostdinc', '-isystem', str(sdk/'sysroot/include'),
                             '-isystem', resource+'/include', '-DDP_NATIVE_VFS',
+                            # Compile this head's declarations with the local
+                            # read-only toolchain; its sysroot can be older.
+                            '-I', str(out/'include'),
+                            '-D_POSIX_C_SOURCE=200809L',
+                            '-I', str(ROOT/'sdk/sysroot-overlay/include'),
                             # as apps/desktop/build_desktop.py: kernel headers after the SDK's (G30b system_settings.h)
                             '-I', str(ROOT/'apps/desktop'), '-I', str(ROOT/'sdk/win32/include'),
                             '-idirafter', str(ROOT/'src/kernel/include'),
-                            '-c', source, '-o', str(out/(Path(source).stem+'.o'))],
+                            '-c', source, '-o', str(out/(source.replace('/', '_').replace('.c', '.o')))],
                            cwd=ROOT, check=True)
 
     def packages(self, sanitizer):

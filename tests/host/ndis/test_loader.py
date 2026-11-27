@@ -50,6 +50,8 @@ class LoaderTests(unittest.TestCase):
         sources = [*sorted((ROOT/'src/kernel/ndis').glob('*.c')),
                    *(ROOT/'src/kernel'/s for s in ('arch/trap.c', 'arch/desc.c',
                      'core/task.c', 'core/vmm.c', 'core/registry.c', 'core/ledger.c',
+                     'core/devices.c', 'core/init.c', 'core/kmod.c', 'drivers/net.c',
+                     'fs/sysvc_drivers.c', 'proc/syscalls_sysvc.c',
                      'proc/signal.c', 'probes/registry_probe.c'))]
         for source in sources:
             subprocess.run(['clang', '--target=i686-unknown-elf', '-march=pentiumpro',
@@ -70,9 +72,10 @@ class LoaderTests(unittest.TestCase):
         host = subprocess.check_output(['llvm-objdump', '-dr', str(out/'userhost.o')], text=True)
         init = host.split('<ndis_host_init>:', 1)[1].split('<ndis_host_stop>:', 1)[0]
         self.assertNotIn('NDIS_HOST_LIVE', init)
-        self.assertIn('ndis_profiles_available', init)
+        self.assertIn('ndis_hardware_resources', init)
         profiles = subprocess.check_output(['llvm-objdump', '-dr', str(out/'profiles.o')], text=True)
-        self.assertNotRegex(profiles, r'call[l]?\s+')
+        self.assertIn('pci_bar_bytes', profiles)
+        self.assertNotIn('ndis_qualified_package', init)
         subprocess.run(['nasm', '-f', 'elf32', 'src/kernel/arch/ndis_dispatch.asm',
                         '-o', str(out/'ndis_dispatch.o')], cwd=ROOT, check=True)
 

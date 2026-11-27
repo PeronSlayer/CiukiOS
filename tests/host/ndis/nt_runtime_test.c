@@ -80,10 +80,41 @@ static void setup(void)
     uint32_t token;struct ndis_host_event e;assert(ndis_host_enqueue(&h,NDIS_HOST_PASSIVE,0x100000,0,now/10,&token));
     assert(ndis_host_take(&h,now/10,&e));
 }
+static void equality_tests(void)
+{
+    bool equal;
+    /* Full bound, an unaligned buffer, embedded NUL, last-chunk mismatch,
+     * prefix lengths and empty counted strings. */
+    setup();
+    for(unsigned i=0;i<4096;i+=2) { pe_put16(memory+0x4001+i,'a');pe_put16(memory+0x6001+i,'A'); }
+    struct ndis_nt_string a={4096,4096,0x204001},b={4096,4096,0x206001};
+    memcpy(memory+0x3800,&a,8);memcpy(memory+0x3810,&b,8);
+    assert(ndis_nt_unicode_equal(&r,0x203800,0x203810,true,&equal) && equal);
+    assert(ndis_nt_unicode_equal(&r,0x203800,0x203810,false,&equal) && !equal);
+    memory[0x6fff]='B';assert(ndis_nt_unicode_equal(&r,0x203800,0x203810,true,&equal) && !equal);
+    b.length=4094;memcpy(memory+0x3810,&b,8);
+    assert(ndis_nt_unicode_equal(&r,0x203800,0x203810,true,&equal) && !equal);
+    a=(struct ndis_nt_string){0};b=a;memcpy(memory+0x3800,&a,8);memcpy(memory+0x3810,&b,8);
+    assert(ndis_nt_unicode_equal(&r,0x203800,0x203810,true,&equal) && equal);
+    for(unsigned bad=0;bad<8;bad++) {
+        setup();a=(struct ndis_nt_string){2,2,0x204000};b=a;
+        if(bad==0) a.length=1;
+        if(bad==1) a.maximum=0;
+        if(bad==2) a.length=a.maximum=4098;
+        if(bad==3) a.buffer=0;
+        if(bad==4) a.buffer=0xbfffffff;
+        if(bad==5) a.buffer=0x20ffff; /* mapped range ends midway through unit */
+        if(bad==6) h.irql=2;
+        memcpy(memory+0x3800,&a,8);memcpy(memory+0x3810,&b,8);
+        assert(!ndis_nt_unicode_equal(&r,bad==7?0x20ffff:0x203800,0x203810,true,&equal));
+        assert(!equal && h.state==NDIS_HOST_QUARANTINED);
+    }
+    puts("PASS counted Unicode equality: 4096-byte bound, case/NUL/prefix/chunks and eight contained descriptor/IRQL faults");
+}
 static void service_tests(void)
 {
     setup();services=(struct ndis_nt_services){.runtime=&r,.port=port,.mmio=mmio,.stall=stall};
-    assert(ndis_nt_veneers(veneer_page,sizeof(veneer_page),0x500000,0x501000,veneers,NDIS_NT_EXPORTS,&veneer_count) && veneer_count==39);
+    assert(ndis_nt_veneers(veneer_page,sizeof(veneer_page),0x500000,0x501000,veneers,NDIS_NT_EXPORTS,&veneer_count) && veneer_count==42);
     for(unsigned i=0;i<veneer_count;i++) {
         assert(veneers[i].address<0xc0000000 && veneers[i].symbol->implemented && !veneers[i].symbol->ordinal);
         if(veneers[i].symbol->kind==NDIS_DATA) assert(veneers[i].address==0x501000 && veneers[i].bytes==12);
@@ -91,6 +122,18 @@ static void service_tests(void)
         for(unsigned j=0;j<i;j++) assert(strcmp(veneers[i].symbol->name,veneers[j].symbol->name));
     }
     uint32_t args[6]={0};assert(call("KeQueryTimeIncrement",args,0)==10000 && call("KeGetCurrentIrql",args,0)==0);
+    struct ndis_nt_string left={8,8,0x203800},right={8,8,0x203810};
+    uint16_t lower[4]={'a',0,0xe9,0x3c3},upper[4]={'A',0,0xc9,0x3a3};
+    memcpy(memory+0x3800,lower,8);memcpy(memory+0x3810,upper,8);
+    memcpy(memory+0x3820,&left,8);memcpy(memory+0x3830,&right,8);
+    args[0]=0x203820;args[1]=0x203830;args[2]=0;
+    assert(call("RtlEqualUnicodeString",args,3)==0);
+    args[2]=1;assert(call("RtlEqualUnicodeString",args,3)==1);
+    args[2]=0x100;assert(call("RtlEqualUnicodeString",args,3)==0);
+    args[0]=0xaabbcc02;assert(call("KfRaiseIrql",args,1)==0 && h.irql==2); /* KIRQL lives in CL */
+    args[0]=5;assert(call("KfRaiseIrql",args,1)==2 && h.irql==5);
+    args[0]=2;assert(call("KfLowerIrql",args,1)==0 && h.irql==2);
+    args[0]=0;assert(call("KfLowerIrql",args,1)==0 && h.irql==0 && !r.irql_depth);
     args[0]=0x203000;assert(call("KeInitializeSpinLock",args,1)==0);
     assert(call("KfAcquireSpinLock",args,1)==0 && h.irql==2);args[1]=0;
     assert(call("KfReleaseSpinLock",args,2)==0 && h.irql==0);
@@ -156,6 +199,7 @@ static void continuation_wait_tests(void)
 }
 int main(int argc,char **argv)
 {
+    equality_tests();
     setup();uint8_t old;uint32_t a,b;
     assert(ndis_nt_lock_init(&r,0x200100));
     assert(ndis_nt_lock(&r,0x200100,false,&old) && old==0 && h.irql==2);

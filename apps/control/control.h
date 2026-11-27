@@ -55,6 +55,7 @@ enum { CP_SETUP_TABS=8100, CP_SETUP_APPLY, CP_SETUP_REFRESH, CP_SETUP_PREV, CP_S
 #define CP_PACK_PREVIEW 1453
 #define CP_PACK_CONFIRM_REMOVE 1454
 #define CP_PACK_FILES 1455
+#define CP_PACK_DETAILS 1456
 #define CP_STARTUP_LIST 1470
 #define CP_STARTUP_ENABLED 1471
 #define CP_STARTUP_REFRESH 1472
@@ -179,6 +180,9 @@ struct cp_host {
     int (*pack_preview)(void *, struct dp_plan *, const char *, const char *, const struct ndp_device *, char reason[160]);
     int (*pack_install)(void *, const struct dp_plan *, const char *, char reason[160]);
     int (*pack_remove)(void *, const struct ndp_device *, char reason[160]);
+    int (*pack_details)(void *,const struct ndp_device *,struct ndp_manifest *);
+    int (*network_adapter_name)(void *,const struct ciuki_net_control *,char *,size_t);
+    int (*pack_control)(void *,const struct ciuki_device_record *,int enabled);
     int (*load)(void *, char *text, size_t size, size_t *length); /* complete desktop.cfg; -1/errno on failure */
     int (*save)(void *, const char *text, size_t length);
     int save_async; /* save queued; main calls cp_settings_saved after durable completion */
@@ -469,13 +473,13 @@ struct cp_app {
     struct ciuki_net_config network_edit;
     struct du_menu_item saver_items[4];
     struct du_item network_items[2], network_tabs[4], network_frames[5];
-    char network_names[2][64], network_message[96], network_test_name[128];
+    char network_names[2][160], network_message[96], network_test_name[128];
     unsigned network_selected, network_tab, network_frame_type;
     int network_busy, network_loaded, building;
     int network_saving, network_accept, network_apply_next;
     struct dp_plan *pack;
     char pack_root[DP_PATH], pack_names[32][192], pack_reason[160];
-    int pack_count, pack_index, pack_valid;
+    int pack_count, pack_index, pack_valid, pack_show_installed;
     unsigned pack_file_page;
     struct ndp_device pack_device;
     struct desk_uninstall_entry uninstall[CP_PROGRAM_MAX];

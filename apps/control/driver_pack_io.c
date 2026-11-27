@@ -3,6 +3,7 @@
 #define _POSIX_C_SOURCE 200809L
 #include "../../sdk/private/namespace_walk.h"
 #include "driver_pack.h"
+#include "../../sdk/private/system_ansi.h"
 #include "../../src/kernel/include/ciuki/sha256.h"
 #include <dirent.h>
 #include <errno.h>
@@ -17,8 +18,9 @@ static dp_fault inject;
 static void *inject_ctx;
 void dp_test_fault(dp_fault fn,void *ctx) { inject=fn; inject_ctx=ctx; }
 static int fault(const char *op) { if(inject && inject(op,inject_ctx)) { errno=EIO; return 1; } return 0; }
+static unsigned lower(unsigned char c) { return c>='A' && c<='Z'?c+32u:c; }
 static int equal(const char *a,const char *b)
-{ while(*a && ((*a|32)==(*b|32))) { a++; b++; } return *a==*b; }
+{ while(*a && lower((unsigned char)*a)==lower((unsigned char)*b)) { a++; b++; } return *a==*b; }
 static int join(char out[DP_PATH],const char *a,const char *b)
 { if(snprintf(out,DP_PATH,"%s%s%s",a,strcmp(a,"/")?"/":"",b)>=(int)DP_PATH) { errno=ENAMETOOLONG; return -1; } return 0; }
 static int no_links(const char *path,int directory)
@@ -224,8 +226,12 @@ static int cleanup(const char *dir,const struct ndp_manifest *m)
 static int load_record(const char *dir,const char *name,struct ndp_manifest *m)
 {
     int fd=source_open(dir,name); if(fd<0) return -errno;
-    size_t at=0; int r=-EINVAL;
-    while(at<sizeof(*m)) { ssize_t n=read(fd,(uint8_t *)m+at,sizeof(*m)-at); if(n<=0) goto done; at+=(size_t)n; }
+    size_t at=0,bytes=8; int r=-EINVAL;
+    memset(m,0,sizeof(*m));
+    while(at<bytes) {
+        ssize_t n=read(fd,(uint8_t *)m+at,bytes-at); if(n<=0) goto done; at+=(size_t)n;
+        if(at==8) { bytes=ndp_manifest_bytes(m->version,m->size);if(!bytes) goto done; }
+    }
     uint8_t extra; if(read(fd,&extra,1) || !ndp_manifest_valid(m)) goto done;
     r=0;
  done: if(close(fd) && !r) r=-errno; return r;
@@ -260,7 +266,7 @@ int dp_catalog(const char *store,struct dp_entry *out,unsigned capacity)
         size_t len=strlen(de->d_name);
         if(!ndp_component(de->d_name) || strstr(de->d_name,".stage") || (len>7 && !strcmp(de->d_name+len-7,".remove"))) continue;
         if(join(candidate,store,de->d_name) || load_manifest(candidate,m)) continue;
-        struct dp_entry e; snprintf(e.name,sizeof(e.name),"%s",m->name); snprintf(e.service,sizeof(e.service),"%s",m->service);
+        struct dp_entry e; ciuki_ansi_label_utf8(m->name,sizeof(m->name),e.name,sizeof(e.name)); snprintf(e.service,sizeof(e.service),"%s",m->service);
         unsigned k=n++; while(k && strcmp(out[k-1].name,e.name)>0) { out[k]=out[k-1]; k--; }
         out[k]=e;
     }
@@ -273,11 +279,17 @@ int dp_installed(const struct ndp_device *dev,const char *store)
     struct ndp_manifest *m=malloc(sizeof(*m)); if(!m) return -ENOMEM;
     char path[DP_PATH]; int r=device_package(dev,store,path,m,0); free(m); return r;
 }
+int dp_details(const struct ndp_device *dev,const char *store,struct ndp_manifest *out)
+{
+    if(!dev || !out) return -EINVAL;
+    char path[DP_PATH];return device_package(dev,store,path,out,0);
+}
 int dp_install(const struct dp_plan *plan,const char *root,const char *store,char reason[160])
 {
     if(!plan) return -EINVAL;
     const struct ndp_manifest *m=&plan->manifest;
     if(!ndp_manifest_valid(m) || strcmp(m->reason,m->enabled?NDP_QUALIFIED:NDP_DISABLED) || root_ok(root) || root_ok(store)) { snprintf(reason,160,_("Invalid or unauthorized package plan.")); return -EINVAL; }
+    if(!ndp_manifest_local_only(m)) { snprintf(reason,160,_("Global registry effects require the SYSTEM registry transaction participant.")); return -EOPNOTSUPP; }
     for(unsigned i=0;i<m->file_count;i++) if(!memchr(plan->source[i],0,sizeof(plan->source[i])) || !ndp_relative(plan->source[i])) {
         snprintf(reason,160,_("Unsafe source path in package plan.")); return -EINVAL;
     }
@@ -296,10 +308,10 @@ int dp_install(const struct dp_plan *plan,const char *root,const char *store,cha
     }
     if(fault("mkdir") || mkdir(stage,0700)) { snprintf(reason,160,_("Staging directory is unavailable; no installed package changed.")); return -errno; }
     int r=-EIO;
-    if(write_file(stage,"transaction.ndp",m,sizeof(*m))) goto rollback;
+    if(write_file(stage,"transaction.ndp",m,m->size)) goto rollback;
     for(unsigned i=0;i<m->file_count;i++) if(copy_file(root,plan->source[i],stage,&m->files[i])) goto rollback;
     if(write_file(stage,"registry.ndp",m->parameters,m->parameter_count*sizeof(m->parameters[0])) ||
-       write_file(stage,"manifest.ndp",m,sizeof(*m))) goto rollback;
+       write_file(stage,"manifest.ndp",m,m->size)) goto rollback;
     struct read_context ctx={stage};
     if(fault("verify") || !ndp_verify(m,&m->device,reader,&ctx)) goto rollback;
     char transaction[DP_PATH];

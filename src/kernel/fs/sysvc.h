@@ -60,6 +60,17 @@ int sysvc_pack_install(struct security_subject *, const struct sysvc_pack_ops *,
                        const char (*sources)[192], char reason[SYSVC_REASON]);
 int sysvc_pack_remove(struct security_subject *, const struct sysvc_pack_ops *, const struct ndp_device *,
                       char reason[SYSVC_REASON]);
+/* Internal SYSTEM recovery, before installed miniports can be started. The
+ * store lock serializes it with install/remove. Failure keeps admission shut. */
+int sysvc_pack_recover(char reason[SYSVC_REASON]);
+/* Private REGISTRY binding: caller and initiator are retained kernel subjects.
+ * A token selects frozen inventories, never a path or a caller-owned plan. */
+struct nds_request;
+int sysvc_pack_snapshot_open(struct security_subject *service,struct security_subject *initiator,
+                             const struct sysvc_pack_ops *,const struct ndp_manifest *,
+                             const struct ndp_device *,const char (*)[192],struct nds_request *);
+int sysvc_pack_snapshot_read(struct security_subject *,struct security_subject *,struct nds_request *,void *);
+int sysvc_pack_snapshot_close(struct security_subject *,struct security_subject *,const struct nds_request *);
 
 /* ---- sec-sysvc2 (sysvc_jobs.c, abi.h "sec-sysvc2"): the SYSTEM jobs and
  * the sealed boot settings of call 99, and the sysvc.c pieces they share. */

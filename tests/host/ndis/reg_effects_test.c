@@ -1,0 +1,171 @@
+/* Synthetic broker state; no hive/driver payloads. SPDX-License-Identifier: GPL-2.0-only */
+#include "src/kernel/ndis/reg_effects.h"
+#include <assert.h>
+#include <errno.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+struct slot { struct ndp_reg_object object;struct ndp_reg_state state; };
+struct hive { struct slot slots[256];unsigned count,writes;int cut,read_error,escape,repeat; };
+static int eq(const char *a,const char *b)
+{ while(*a && *b) { unsigned x=(unsigned char)*a,y=(unsigned char)*b;if(x>='A' && x<='Z') x+=32;if(y>='A' && y<='Z') y+=32;if(x!=y) return 0;a++;b++; }return !*a && !*b; }
+static int same(const struct ndp_reg_object *a,const struct ndp_reg_object *b)
+{ return a->root==b->root && a->uid==b->uid && a->kind==b->kind && eq(a->key,b->key) && eq(a->name,b->name); }
+static struct slot *slot(struct hive *h,const struct ndp_reg_object *o)
+{
+    for(unsigned i=0;i<h->count;i++) if(same(&h->slots[i].object,o)) return &h->slots[i];
+    assert(h->count<256);struct slot *s=&h->slots[h->count++];s->object=*o;return s;
+}
+static int read_state(void *ctx,const struct ndp_reg_object *o,struct ndp_reg_state *out)
+{
+    struct hive *h=ctx;if(h->read_error) return -EIO;
+    for(unsigned i=0;i<h->count;i++) if(same(&h->slots[i].object,o)) { *out=h->slots[i].state;return 0; }
+    memset(out,0,sizeof(*out));return 0;
+}
+static int exchange(void *ctx,const struct ndp_reg_object *o,const struct ndp_reg_state *before,const struct ndp_reg_state *after)
+{
+    struct hive *h=ctx;struct slot *s=slot(h,o);
+    if(memcmp(&s->state,before,sizeof(*before))) return -ESTALE;
+    if(h->cut>=0 && (int)h->writes==h->cut) return -EIO;
+    s->state=*after;h->writes++;return 0;
+}
+static int enumerate(void *ctx,const struct ndp_reg_object *root,unsigned at,struct ndp_reg_object *out)
+{
+    struct hive *h=ctx;
+    if(h->escape) { *out=*root;strcpy(out->key,"Software\\Other");return 1; }
+    if(h->repeat) { *out=*root;strcpy(out->name,"repeat");return 1; }
+    unsigned n=0;size_t len=strlen(root->key);
+    for(unsigned i=0;i<h->count;i++) {
+        const struct slot *s=&h->slots[i];
+        if(!s->state.present || s->object.root!=root->root || s->object.uid!=root->uid ||
+           strncmp(s->object.key,root->key,len) || (s->object.key[len] && s->object.key[len]!='\\')) continue;
+        if(n++==at) { *out=s->object;return 1; }
+    }
+    return 0;
+}
+static const uint8_t owner[32]={1},next_owner[32]={2},other_owner[32]={3};
+static struct ndp_reg_effect effect(unsigned root,const char *key,const char *name,const char *data)
+{
+    struct ndp_reg_effect e={.root=root,.operation=NDP_REG_SET,.line=9};
+    strcpy(e.value.key,key);strcpy(e.value.name,name);strcpy(e.inf,"model.inf");strcpy(e.section,"Add.Values");
+    e.value.type=NDP_STRING;e.value.bytes=(uint32_t)strlen(data)+1;memcpy(e.value.data,data,e.value.bytes);assert(ndp_effect_valid(&e));return e;
+}
+static struct ndp_reg_object object(const struct ndp_reg_effect *e,unsigned uid)
+{
+    struct ndp_reg_object o={.root=e->root,.uid=e->root==NDP_HKCU?uid:0,.kind=NDP_OBJECT_VALUE};
+    if(e->root==NDP_HKCR) { o.root=NDP_HKLM;strcpy(o.key,"Software\\Classes\\");strcat(o.key,e->value.key); }
+    else strcpy(o.key,e->value.key);
+    strcpy(o.name,e->value.name);return o;
+}
+static void seed(struct hive *h,const struct ndp_reg_effect *e,unsigned uid,const uint8_t *who)
+{
+    struct ndp_reg_object o=object(e,uid);struct slot *s=slot(h,&o);memset(&s->state,0,sizeof(s->state));
+    s->state.present=1;s->state.type=e->value.type;s->state.bytes=e->value.bytes;
+    memcpy(s->state.data,e->value.data,e->value.bytes);if(who) memcpy(s->state.owner,who,32);
+    o.kind=NDP_OBJECT_KEY;memset(o.name,0,sizeof(o.name));size_t len=strlen(o.key);
+    for(size_t i=0;i<=len;i++) if(o.key[i]=='\\' || !o.key[i]) {
+        char save=o.key[i];o.key[i]=0;struct slot *parent=slot(h,&o);
+        if(!parent->state.present) parent->state.present=1;
+        o.key[i]=save;
+    }
+}
+static void value(struct hive *h,const struct ndp_reg_effect *e,unsigned uid,const char *text,const uint8_t *who)
+{
+    struct ndp_reg_object o=object(e,uid);struct ndp_reg_state s;assert(!read_state(h,&o,&s));
+    if(!text) { assert(!s.present);return; }
+    assert(s.present && !strcmp((const char *)s.data,text));uint8_t z[32]={0};assert(!memcmp(s.owner,who?who:z,32));
+}
+int main(void)
+{
+    struct hive *h=calloc(1,sizeof(*h)),*original=calloc(1,sizeof(*h));
+    struct ndp_reg_plan *p=calloc(1,sizeof(*p)),*q=calloc(1,sizeof(*q));
+    struct ndp_reg_ledger *old=calloc(1,sizeof(*old));assert(h && original && p && q && old);
+    h->cut=-1;struct ndp_reg_io io={h,read_state,enumerate,exchange};
+    struct ndp_reg_effect effects[]={effect(NDP_HKLM,"Software\\Model","New","new"),
+        effect(NDP_HKLM,"Software\\Model","Existing","replaced"),
+        effect(NDP_HKCU,"Software\\Model","Personal","personal"),
+        effect(NDP_HKCR,"Model.File","","association")};
+    struct ndp_reg_effect system=effect(NDP_HKLM,"Software\\Model","Existing","system");seed(h,&system,0,NULL);
+    *original=*h;
+    assert(!ndp_reg_prepare(&io,100,owner,NULL,effects,4,p));assert(!h->writes && p->owned.count==8);
+    assert(ndp_reg_plan_valid(p));*old=p->owned;
+    /* Abrupt loss after every effect: both uncommitted rollback and committed
+     * forward replay must converge without a progress counter. */
+    for(unsigned cut=0;cut<=p->count;cut++) for(int forward=0;forward<2;forward++) {
+        *h=*original;h->cut=(int)cut;(void)ndp_reg_replay(&io,p,1);h->cut=-1;
+        assert(!ndp_reg_replay(&io,p,forward));assert(!ndp_reg_replay(&io,p,forward));
+        value(h,&effects[0],100,forward?"new":NULL,forward?owner:NULL);
+        value(h,&effects[1],100,forward?"replaced":"system",forward?owner:NULL);
+        value(h,&effects[2],100,forward?"personal":NULL,forward?owner:NULL);
+        value(h,&effects[3],100,forward?"association":NULL,forward?owner:NULL);
+    }
+    *h=*original;assert(!ndp_reg_replay(&io,p,1));
+    /* Another administrator updates it: old HKCU is undone as uid 100, new
+     * HKCU binds uid 200. Other users' same-spelling values survive. */
+    seed(h,&effects[2],300,other_owner);effects[0].value.data[0]='N';
+    assert(!ndp_reg_prepare(&io,200,next_owner,old,effects,4,q));assert(!ndp_reg_replay(&io,q,1));
+    value(h,&effects[2],100,NULL,NULL);value(h,&effects[2],200,"personal",next_owner);value(h,&effects[2],300,"personal",other_owner);
+    assert(!ndp_reg_prepare(&io,999,owner,&q->owned,NULL,0,p));assert(!ndp_reg_replay(&io,p,1));
+    value(h,&effects[1],0,"system",NULL);value(h,&effects[0],0,NULL,NULL);
+    value(h,&effects[2],200,NULL,NULL);value(h,&effects[2],300,"personal",other_owner);
+    /* Ownership and exact current bytes both matter on uninstall. */
+    *h=*original;assert(!ndp_reg_prepare(&io,100,owner,NULL,effects,4,p));assert(!ndp_reg_replay(&io,p,1));
+    seed(h,&effects[0],0,other_owner);system.value.data[0]='S';seed(h,&system,0,NULL);
+    assert(!ndp_reg_prepare(&io,100,next_owner,&p->owned,NULL,0,q));assert(!ndp_reg_replay(&io,q,1));
+    value(h,&effects[0],0,"New",other_owner);value(h,&effects[1],0,"System",NULL);
+    /* Conflicting claims/refused reads cannot mutate or publish a plan. */
+    unsigned written=h->writes;assert(ndp_reg_prepare(&io,100,owner,NULL,effects,4,q)==-EBUSY);
+    assert(!ndp_reg_plan_valid(q) && written==h->writes);
+    h->read_error=1;assert(ndp_reg_prepare(&io,100,owner,NULL,effects,4,q)==-EIO);h->read_error=0;
+    assert(!ndp_reg_plan_valid(q));
+    /* Existing system/other-package values never become owned by NOCLOBBER. */
+    effects[0].flags=NDP_REG_NOCLOBBER;assert(!ndp_reg_prepare(&io,100,owner,NULL,effects,1,q));assert(!q->owned.count);
+    *h=*original;effects[0].flags=NDP_REG_OVERWRITE;
+    assert(!ndp_reg_prepare(&io,100,owner,NULL,effects,1,q));assert(!q->owned.count);effects[0].flags=0;
+    /* NOCLOBBER during replacement keeps the existing owned bytes and still
+     * retains the original system before-image for eventual uninstall. */
+    assert(!ndp_reg_prepare(&io,100,owner,NULL,&effects[1],1,p));assert(!ndp_reg_replay(&io,p,1));
+    struct ndp_reg_effect noclobber=effects[1];noclobber.flags=NDP_REG_NOCLOBBER;strcpy((char *)noclobber.value.data,"ignored");noclobber.value.bytes=8;
+    assert(!ndp_reg_prepare(&io,100,next_owner,&p->owned,&noclobber,1,q));assert(!ndp_reg_replay(&io,q,1));
+    value(h,&effects[1],0,"replaced",next_owner);
+    assert(!ndp_reg_prepare(&io,100,owner,&q->owned,NULL,0,p));assert(!ndp_reg_replay(&io,p,1));value(h,&effects[1],0,"system",NULL);
+    /* Ordered repeated additions/deletions preserve the baseline; subtree
+     * deletion cannot touch the adjacent prefix or system values. */
+    *h=*original;struct ndp_reg_effect sequence[4]={effects[0],effects[0],effects[0],effects[0]};
+    strcpy((char *)sequence[1].value.data,"last");sequence[1].value.bytes=5;
+    sequence[2].operation=NDP_REG_DELETE;sequence[2].value.type=sequence[2].value.bytes=0;
+    sequence[3].operation=NDP_REG_TREE;sequence[3].value.type=sequence[3].value.bytes=0;sequence[3].value.name[0]=0;
+    assert(!ndp_reg_prepare(&io,100,owner,NULL,sequence,4,p));assert(!p->owned.count);assert(!ndp_reg_replay(&io,p,1));value(h,&effects[0],0,NULL,NULL);
+    value(h,&effects[1],0,"system",NULL);
+    h->escape=1;assert(ndp_reg_prepare(&io,100,owner,NULL,&sequence[3],1,p)==-EINVAL);h->escape=0;
+    h->repeat=1;assert(ndp_reg_prepare(&io,100,owner,NULL,&sequence[3],1,p)==-E2BIG);h->repeat=0;
+    /* Replay refuses a corrupt record and forward conflicts before writes;
+     * rollback preserves an intervening new owner. */
+    *h=*original;assert(!ndp_reg_prepare(&io,100,owner,NULL,effects,4,p));
+    p->seal[0]^=1;assert(ndp_reg_replay(&io,p,1)==-EINVAL);p->seal[0]^=1;
+    seed(h,&effects[3],0,other_owner);written=h->writes;assert(ndp_reg_replay(&io,p,1)==-ESTALE);assert(h->writes==written);
+    *h=*original;assert(!ndp_reg_replay(&io,p,1));seed(h,&effects[0],0,other_owner);
+    assert(!ndp_reg_replay(&io,p,0));value(h,&effects[0],0,"New",other_owner);value(h,&effects[1],0,"system",NULL);
+    assert(ndp_reg_prepare(&io,0,owner,NULL,&effects[2],1,q)==-EINVAL);
+    assert(ndp_reg_prepare(&io,100,owner,NULL,effects,NDP_EFFECTS+1,q)==-EINVAL);
+    /* HKCR and its HKLM spelling share one object and one ownership claim. */
+    *h=*original;
+    struct ndp_reg_effect aliases[]={effect(NDP_HKCR,"Alias.File","","first"),
+        effect(NDP_HKLM,"Software\\Classes\\Alias.File","","last")};
+    assert(!ndp_reg_prepare(&io,100,owner,NULL,aliases,2,p));
+    assert(p->count==4 && p->owned.count==3 && !ndp_reg_replay(&io,p,1));
+    value(h,&aliases[0],0,"last",owner);value(h,&aliases[1],0,"last",owner);
+    /* Punctuation must not fold: OR 0x20 aliases @/`, [/\{ and \\/|. */
+    *h=*original;struct ndp_reg_effect distinct[]={effect(NDP_HKLM,"Software\\Ndp@","[value]","one"),
+        effect(NDP_HKLM,"Software\\Ndp`","{value}","two")};
+    assert(!ndp_reg_prepare(&io,100,owner,NULL,distinct,2,p));assert(!ndp_reg_replay(&io,p,1));
+    value(h,&distinct[0],0,"one",owner);value(h,&distinct[1],0,"two",owner);
+    struct ndp_reg_effect shared_key=effect(NDP_HKLM,"Software\\Shared","","unused");
+    shared_key.operation=NDP_REG_KEY;shared_key.value.type=shared_key.value.bytes=0;
+    struct ndp_reg_object shared_object=object(&shared_key,0);shared_object.kind=NDP_OBJECT_KEY;
+    struct slot *shared_slot=slot(h,&shared_object);shared_slot->state.present=1;memcpy(shared_slot->state.owner,other_owner,32);
+    assert(!ndp_reg_prepare(&io,100,owner,NULL,&shared_key,1,q) && !q->owned.count);
+    assert(!ndp_reg_replay(&io,q,1) && !memcmp(shared_slot->state.owner,other_owner,32));
+    free(old);free(q);free(p);free(original);free(h);
+    puts("PASS registry effect ownership: cut/replay, update/removal, retained HKCU, conflicts, bounds and corruption");return 0;
+}

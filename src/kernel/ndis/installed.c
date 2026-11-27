@@ -1,0 +1,337 @@
+/* fx-ndis: installed INF -> blocked ring-3 host -> functional admission.
+ * No vendor payload, evidence table or ring-0 foreign call.
+ * SPDX-License-Identifier: GPL-2.0-only */
+#include "installed.h"
+#include "native.h"
+#include "activation.h"
+#include "probe.h"
+#include "package.h"
+#include "netif.h"
+#include "fence.h"
+#include "execution.h"
+#include "../../../sdk/private/system_ansi.h"
+#include <ciuki/kernel.h>
+#include <ciuki/kpages.h>
+#include <ciuki/kmod.h>
+#include <ciuki/desktop.h>
+#include <ciuki/keyed_attempt.h>
+#include <ciuki/system_settings.h>
+#include <ciuki/net_control.h>
+#include <ciuki/cpu.h>
+/* The SYSTEM store is absent from small host lifecycle fixtures. */
+extern int sysvc_pack_recover(char reason[160]) __attribute__((weak));
+#define IMAGE_BASE 0x10000000u
+#define RUNTIME_BASE 0x20000000u
+struct installed {
+    struct ndis_native native;
+    struct ntimage image;
+    struct ndis_flag_table flags;
+    struct ndis_flag_workspace workspace;
+    struct ndp_manifest package;
+    struct ndis_activation activation;
+    struct kattempt_key attempt;
+    struct pci_func pci;
+    char path[240],owner[32],reason[80];
+    char display_name[384];
+    unsigned index;
+    int claims[7];gen_t generations[7];unsigned claim_count;
+    uint32_t probe_token;
+    uint64_t fault_retry;
+    uint8_t peer_mac[6],peer_ip[4],frame[NDIS_RING_FRAME];
+    bool prepared,claimed,control_busy,fault_marked;
+};
+static struct installed *installed[NDIS_HOST_MAX];
+static struct task *worker;
+static uint32_t generation=1;
+static bool same(const struct pci_func *a,const struct pci_func *b)
+{ return a && b && a->bus==b->bus && a->dev==b->dev && a->fn==b->fn; }
+static void reason(struct installed *s,const char *text)
+{ ksnprintf(s->reason,sizeof(s->reason),"%s",text); }
+static bool previous(void *ctx)
+{
+    struct installed *s=ctx;struct kattempt_status status;
+    /* A previous-boot open marker skips the very next boot, before CKA1's
+     * general two-failure policy. Explicit Enable may clear that history. */
+    return !kattempt_bound() || kattempt_status(&s->attempt,&status) || status.open || status.held || kattempt_held(&s->attempt);
+}
+static int begin(void *ctx)
+{ struct installed *s=ctx;return kattempt_begin(&s->attempt,g_current && !strncmp(g_current->name,"kmod",5)?KATTEMPT_CTX_WORKER:KATTEMPT_CTX_DRIVERS_INIT)==0; }
+static int clear(void *ctx)
+{ struct installed *s=ctx;return kattempt_clear(&s->attempt,false)==0; }
+static void stop(void *ctx,const char *why)
+{
+    struct installed *s=ctx;struct ndis_native *n=&s->native;reason(s,why);
+    if(n->host.state==NDIS_HOST_LIVE) ndis_host_stop(&n->host,why,0,0,ndis_execution_now());
+    else if(s->claimed) {
+        uint16_t before,after;(void)ndis_pci_disable(&s->pci,&before,&after);
+        for(unsigned i=0;i<s->claim_count;i++) (void)registry_quarantine(s->claims[i],s->generations[i]);
+        n->retained=n->memory.retained=true;
+    } else if(s->prepared) (void)ndis_native_discard(n);
+    if(n->netif) { n->netif->running=n->netif->ready=false;n->netif->quarantined=true;n->netif->reason=s->reason;net_state_changed(); }
+}
+static void wake(void *ctx) { (void)ctx; /* bounded worker polling; never starts a raw task */ }
+static void tx_done(void *ctx,uint32_t token,int status)
+{
+    struct installed *s=ctx;
+    if(token==s->probe_token) { s->probe_token=0;ndis_activation_packet(&s->activation,true,status==0); }
+}
+static int claim(struct installed *s,enum res_type type,uint32_t base,uint32_t bytes,bool shared)
+{
+    if(!bytes || bytes>UINT32_MAX-base || s->claim_count==7) return -1;
+    int c=registry_claim(type,base,base+bytes,s->owner,shared);if(c<0) return -1;
+    const struct resource *r=registry_get((unsigned)c);if(!r) return -1;
+    unsigned i=s->claim_count++;s->claims[i]=c;s->generations[i]=r->generation;
+    return registry_activate(c,r->generation)?-1:c;
+}
+static int parameters(struct installed *s)
+{
+    struct ndis_services *out=&s->native.ndis;
+    for(unsigned i=0;i<s->package.parameter_count;i++) {
+        const struct ndp_parameter *p=&s->package.parameters[i];
+        if(strncmp(p->key,"adapter/",sizeof(p->key))) continue; /* metadata is not an NDIS value */
+        if(out->parameter_count==32 || strlen(p->name)>63) return 0;
+        unsigned j=out->parameter_count++;
+        size_t produced,required;
+        if(ciuki_ansi_to_utf16(ciuki_system_ansi_page(),p->name,strlen(p->name),
+            out->parameter[j].name,sizeof(out->parameter[j].name),&produced,&required)!=CIUKI_ANSI_OK) return 0;
+        out->parameter[j].name_bytes=(uint16_t)produced;
+        if(p->type==NDP_STRING) {
+            if(p->bytes>128) return 0;
+            out->parameter[j].type=2;
+            if(ciuki_ansi_to_utf16(ciuki_system_ansi_page(),p->data,p->bytes-1,
+                out->parameter[j].value,sizeof(out->parameter[j].value),&produced,&required)!=CIUKI_ANSI_OK) return 0;
+            out->parameter[j].value_bytes=(uint16_t)produced;
+        } else {
+            out->parameter[j].type=p->type==NDP_DWORD?0:4;
+            out->parameter[j].value_bytes=(uint16_t)p->bytes;memcpy(out->parameter[j].value,p->data,p->bytes);
+        }
+    }
+    return 1;
+}
+static int instance_name(struct installed *s)
+{
+    struct ndis_native *n=&s->native;
+    unsigned length=(unsigned)strlen(s->package.name);
+    if(!length || length>=sizeof(s->package.name)) return 0;
+    uint8_t data[8+sizeof(s->package.name)*2]={0};
+    size_t produced,required;
+    if(ciuki_ansi_to_utf16(ciuki_system_ansi_page(),s->package.name,length+1,data+8,sizeof(data)-8,
+        &produced,&required)!=CIUKI_ANSI_OK) return 0;
+    uint32_t at=ndis_nt_pool(&n->nt,0,8+(length+1)*2,0x7369644e);
+    if(!at) return 0;
+    pe_put16(data,(uint16_t)(length*2));pe_put16(data+2,(uint16_t)((length+1)*2));pe_put32(data+4,at+8);
+    if(!n->nt.ops.write(n,at,data,8+(length+1)*2)) { (void)ndis_nt_free(&n->nt,at);return 0; }
+    if(n->ndis.instance_string && !ndis_nt_free(&n->nt,n->ndis.instance_string)) return 0;
+    n->ndis.instance_string=at;return 1;
+}
+static int start(void *ctx)
+{
+    struct installed *s=ctx;struct ndis_native *n=&s->native;
+    uint32_t bytes=s->package.files[s->package.binary].bytes;
+    void *file=desktop_buffer_alloc(bytes,MM_NET);if(!file) return 0;
+    struct mm_ledger ledger;ledger_snapshot(&ledger);uint32_t used=0;
+    for(unsigned z=0;z<3;z++) used+=ledger.zone[z].resident[MM_NET];
+    uint32_t remaining=used<1024?(1024-used)*4096u:0;
+    n->memory.flag_table=&s->flags;n->memory.flag_workspace=&s->workspace;
+    int ok=ndis_package_read_file(&s->package,s->package.binary,file,bytes) && generation!=UINT32_MAX &&
+        ndis_native_prepare(n,&s->image,file,bytes,s->path,generation++,remaining,IMAGE_BASE,RUNTIME_BASE);
+    desktop_buffer_free(file,bytes,MM_NET);if(!ok) return 0;
+    s->prepared=true;n->worker_context=s;n->wake_worker=wake;n->complete_tx=tx_done;
+    /* Claims become active before any decode/port grant. Hardware is still
+     * bus-master-disabled; no driver's code has executed. */
+    int irq=claim(s,RES_IRQ,s->pci.irq_line,1,true);if(irq<0) return 0;
+    s->claimed=true;
+    uint32_t va=0x80000000u;unsigned grant=0;
+    for(unsigned bar=0;bar<6;bar++) {
+        uint32_t extent=pci_bar_bytes(&s->pci,bar);if(!extent) continue;
+        bool io=!!(s->pci.bar[bar]&1);uint32_t base=s->pci.bar[bar]&(io?~3u:~15u);
+        if(!base || (io && (base>=65536 || extent>65536-base))) return 0;
+        int c=claim(s,io?RES_PORT:RES_MMIO,base,extent,false);if(c<0) return 0;
+        const struct resource *r=registry_get((unsigned)c);
+        if(io) {
+            unsigned j=n->host.port_count++;n->host.ports[j]=(struct arch_io_range){base,base+extent};
+            n->port_claim[j]=c;n->port_generation[j]=r->generation;
+        } else {
+            if((base&4095) || (extent&4095) || extent>0xb0000000u-va ||
+               !ndis_user_grant_bar(&n->memory,grant,c,r->generation,base,extent)) return 0;
+            n->memory.grant[grant++].view.va=va;va+=extent;
+        }
+    }
+    if(!ndis_native_pci_decode(n,false) || !ndis_native_pci_intx_mask(n,true)) return 0;
+    struct ndis_channel_shared *shared=P2V(n->runtime_physical+n->shared_address-n->runtime_base);
+    if(!ndis_native_bind(n,n->task,&s->image,s->index,irq,s->generations[0],s->owner,n->memory.generation,
+        n->host.dispatcher,n->host.dispatch_stack[NDIS_HOST_DEPTH-1],4096,shared,true) || !parameters(s) || !instance_name(s)) return 0;
+    uint32_t driver=ndis_nt_pool(&n->nt,0,168,0x7369644e),path=ndis_nt_pool(&n->nt,0,64,0x7369644e);
+    uint16_t text[]={'\\','R','e','g','i','s','t','r','y','\\','M','a','c','h','i','n','e',0};
+    struct ndis_nt_string string={sizeof(text)-2,sizeof(text),path+8};
+    uint8_t object[168]={0};pe_put16(object,4);pe_put16(object+2,sizeof(object));
+    pe_put32(object+12,s->image.pe.base);pe_put32(object+16,s->image.pe.size);pe_put32(object+44,s->image.pe.base+s->image.pe.entry);
+    if(!driver || !path || !n->nt.ops.write(n,driver,object,sizeof(object)) || !n->nt.ops.write(n,path,&string,8) ||
+       !n->nt.ops.write(n,path+8,text,sizeof(text))) return 0;
+    reason(s,"initializing");return ndis_native_miniport_start(n,driver,path);
+}
+static int initialized(void *ctx)
+{
+    struct installed *s=ctx;ndis_native_poll(&s->native);
+    if(!ndis_host_live(&s->native.host) || s->native.miniport.state==NDIS_MP_FAILED) return -1;
+    return s->native.miniport.state==NDIS_MP_RUNNING;
+}
+static int admin(void *ctx,bool enabled)
+{
+    struct installed *s=ctx;struct ndis_native *n=&s->native;
+    if(s->control_busy || !ndis_host_live(&n->host)) return 0;
+    s->control_busy=true;n->miniport.admin_transition=true;
+    if(n->netif) n->netif->stopping=true;
+    uint64_t end=ndis_execution_now()+2000000;bool pending=true;
+    while(pending && ndis_execution_now()<end && ndis_host_live(&n->host)) {
+        ndis_native_poll(n);pending=n->miniport.control.live;
+        for(unsigned i=0;i<NDIS_RING_SLOTS;i++) pending|=n->miniport.tx[i].live;
+        if(pending) task_sleep_ms(1);
+    }
+    uint32_t filter=enabled?9u:0u;
+    int ok=!pending && ndis_mp_oid(&n->miniport,true,0x1010e,&filter,4);
+    while(ok && n->miniport.control.live && ndis_execution_now()<end && ndis_host_live(&n->host)) { ndis_native_poll(n);task_sleep_ms(1); }
+    ok=ok && !n->miniport.control.live && n->miniport.control.status==NDIS_SUCCESS && ndis_host_live(&n->host);
+    n->miniport.admin_disabled=!enabled;n->miniport.admin_transition=false;s->control_busy=false;
+    if(ok && n->netif) { n->netif->running=enabled;n->netif->administratively_down=!enabled;n->netif->stopping=false;n->netif->reason=enabled?"ndis_running":"disabled";net_state_changed(); }
+    reason(s,ok?(enabled?"running":"disabled"):"admin_failed");return ok;
+}
+/* Learn a real ARP peer, then ask for its address with SPA=0 (no guessed local
+ * IPv4 address). Only the matching reply and final TX completion pass. */
+static void probe(struct installed *s)
+{
+    struct ndis_native *n=&s->native;unsigned length=0;
+    int r=ndis_channel_receive(&n->channel,s->frame,&length);if(r<0) { ndis_activation_fault(&s->activation,"ndis-ring-validation");return; }
+    if(!r) return;
+    if(s->activation.attempt) {
+        if(ndis_arp_checked(s->frame,length,n->miniport.address,s->peer_mac,s->peer_ip))
+            ndis_activation_packet(&s->activation,false,true);
+        return;
+    }
+    if(!ndis_arp_peer(s->frame,length,n->miniport.address,s->peer_mac,s->peer_ip) ||
+       !ndis_activation_probe(&s->activation,ndis_execution_now())) return;
+    /* The copied, validated ARP already proves this miniport's RX path.
+     * Admission still waits for final completion of the outgoing probe;
+     * a peer choosing not to reply is not a NIC fault. */
+    ndis_activation_packet(&s->activation,false,true);
+    ndis_arp_probe(s->frame,n->miniport.address,s->peer_ip);
+    if(ndis_channel_send(&n->channel,s->frame,60,&s->probe_token)!=1) ndis_activation_fault(&s->activation,"ndis-probe-submit");
+}
+static void persist_fault(struct installed *s,uint64_t now)
+{
+    if(s->activation.state!=NDIS_ACT_FAILED || s->activation.attempt || s->fault_marked || now<s->fault_retry) return;
+    /* A transient storage failure must not permanently lose the runtime
+     * marker. Retry at most once per second, only from passive context. */
+    s->fault_marked=begin(s);
+    s->fault_retry=now>UINT64_MAX-1000000?UINT64_MAX:now+1000000;
+}
+static void service(void *arg)
+{
+    (void)arg;
+    for(;;) {
+        for(unsigned i=0;i<NDIS_HOST_MAX;i++) {
+            struct installed *s=installed[i];if(!s) continue;
+            persist_fault(s,ndis_execution_now());
+            if(s->activation.state==NDIS_ACT_STARTING || s->activation.state==NDIS_ACT_TESTING ||
+               s->activation.state==NDIS_ACT_READY || s->activation.state==NDIS_ACT_DISABLED) {
+                ndis_native_poll(&s->native);
+                if(!ndis_host_live(&s->native.host)) { ndis_activation_fault(&s->activation,"ndis-host-quarantined");continue; }
+                if(s->activation.state==NDIS_ACT_TESTING) { reason(s,"waiting_for_arp_check");probe(s); }
+                ndis_activation_poll(&s->activation,ndis_execution_now());
+                if(s->activation.state==NDIS_ACT_READY && !s->native.netif) {
+                    s->native.bringup_passed=s->activation.tested;
+                    if(!ndis_netif_publish(&s->native)) ndis_activation_fault(&s->activation,"ndis-netif-publish");
+                    else reason(s,"running");
+                }
+                if(s->activation.state==NDIS_ACT_DISABLED) { unsigned bytes; (void)ndis_channel_receive(&s->native.channel,s->frame,&bytes); }
+            }
+        }
+        task_sleep_ms(2);
+    }
+}
+bool ndis_installed_replaceable(const struct pci_func *p)
+{
+    for(unsigned i=0;i<NDIS_HOST_MAX;i++) if(installed[i] && same(&installed[i]->pci,p)) {
+        struct installed *s=installed[i];struct ndis_native *n=&s->native;
+        if(s->activation.state!=NDIS_ACT_DISABLED || s->control_busy || !ndis_host_live(&n->host) ||
+           n->miniport.control.live || n->host.depth || n->host.count || n->host.irq_pending) return false;
+        for(unsigned j=0;j<NDIS_RING_SLOTS;j++) if(n->miniport.tx[j].live || n->miniport.returns[j].live) return false;
+        return true;
+    }
+    return false;
+}
+static void rescan(void *arg) { (void)arg;ndis_installed_start(); }
+void ndis_installed_schedule(void) { (void)kmod_worker_queue(rescan,0); }
+void ndis_installed_start(void)
+{
+    char recovery_reason[160];
+    if(sysvc_pack_recover && sysvc_pack_recover(recovery_reason)) {
+        klog("[ndis] %s",recovery_reason);return;
+    }
+    if(g_boot.flags&CBI_F_SAFE_MODE) return;
+    if(!worker) { worker=task_create_kernel("ndis-control",service,0,P_DEVICE);if(!worker) return;task_start(worker); }
+    for(unsigned p=0;p<pci_count();p++) {
+        const struct pci_func *pci=pci_get(p);bool present=false;unsigned slot=0;
+        for(unsigned i=0;i<NDIS_HOST_MAX;i++) if(installed[i] && same(&installed[i]->pci,pci)) present=true;
+        while(slot<NDIS_HOST_MAX && installed[slot]) slot++;
+        if(present || slot==NDIS_HOST_MAX || !pci || pci->class_code!=2 || pci->subclass || !pci_irq_routed(pci)) continue;
+        struct installed *s=kpages_alloc_owner(sizeof(*s),MM_NET);if(!s) return;
+        if(!ndis_package_find(pci,&s->package,s->path)) { kpages_free_owner(s,sizeof(*s),MM_NET);continue; }
+        s->pci=*pci;s->native.pci=*pci;s->index=p;ksnprintf(s->owner,sizeof(s->owner),"ndis-%u:%u.%u",pci->bus,pci->dev,pci->fn);
+        /* ID is BDF-specific, so identical NICs do not share failure history. */
+        char key[16];ksnprintf(key,sizeof(key),"ndis-%02x%02x%u",pci->bus,pci->dev,pci->fn);
+        if(!kattempt_key_make(&s->attempt,key,KATTEMPT_PCI,pci->vendor,pci->device)) { kpages_free_owner(s,sizeof(*s),MM_NET);continue; }
+        installed[slot]=s;
+        struct ndis_activation_ops ops={s,previous,begin,clear,start,initialized,admin,stop};
+        if(!ndis_activation_start(&s->activation,&ops,ndis_execution_now())) reason(s,s->activation.state==NDIS_ACT_SKIPPED?"previous_attempt_or_store_unavailable":"start_failed");
+    }
+}
+int ndis_installed_control(const struct pci_func *p,bool enabled)
+{
+    for(unsigned i=0;i<NDIS_HOST_MAX;i++) if(installed[i] && same(&installed[i]->pci,p)) {
+        struct installed *s=installed[i];
+        if(enabled && s->activation.state==NDIS_ACT_SKIPPED) {
+            /* No host has run for this skipped instance. An update may have
+             * replaced its manifest since boot; use the committed package. */
+            if(!ndis_package_find(p,&s->package,s->path)) return -ENODEV;
+            if(kattempt_retry(&s->attempt)) return -EIO;
+            s->activation.state=NDIS_ACT_NEW;struct ndis_activation_ops ops={s,previous,begin,clear,start,initialized,admin,stop};
+            return ndis_activation_start(&s->activation,&ops,ndis_execution_now())?0:-EIO;
+        }
+        return ndis_activation_enable(&s->activation,enabled)?0:-EBUSY;
+    }
+    if(enabled) { ndis_installed_start();for(unsigned i=0;i<NDIS_HOST_MAX;i++) if(installed[i] && same(&installed[i]->pci,p)) return installed[i]->activation.state==NDIS_ACT_STARTING?0:-EIO; }
+    return -ENODEV;
+}
+const char *ndis_installed_name(const struct pci_func *p)
+{
+    for(unsigned i=0;i<NDIS_HOST_MAX;i++) if(installed[i] && same(&installed[i]->pci,p)) {
+        struct installed *s=installed[i];
+        ciuki_ansi_label_utf8(s->package.name,sizeof(s->package.name),s->display_name,sizeof(s->display_name));
+        return s->display_name;
+    }
+    return 0;
+}
+void ndis_installed_device(const struct pci_func *p,struct ciuki_device_record *d)
+{
+    for(unsigned i=0;i<NDIS_HOST_MAX;i++) if(installed[i] && same(&installed[i]->pci,p)) {
+        struct installed *s=installed[i];ciuki_ansi_label_utf8(s->package.name,sizeof(s->package.name),d->name,sizeof(d->name));
+        ksnprintf(d->driver,sizeof(d->driver),"%s",s->package.service);
+        ciuki_ansi_label_utf8(s->package.name,sizeof(s->package.name),d->driver_display_name,sizeof(d->driver_display_name));
+        ksnprintf(d->reason,sizeof(d->reason),"%s",s->reason);
+        d->state=(s->activation.state==NDIS_ACT_FAILED || s->activation.state==NDIS_ACT_SKIPPED)?
+            CIUKI_DEVICE_QUARANTINED:CIUKI_DEVICE_READY;
+        return;
+    }
+}
+
+int ndis_installed_kmod(const struct kmod_device *d,bool enabled)
+{
+    if(!d || d->kind!=KMOD_DEVICE_PCI) return -ENODEV;
+    for(unsigned i=0;i<pci_count();i++) {
+        const struct pci_func *p=pci_get(i);
+        if(p && p->bus==d->bus && p->dev==d->dev && p->fn==d->fn && p->vendor==d->vendor && p->device==d->device)
+            return ndis_installed_control(p,enabled);
+    }
+    return -ENODEV;
+}

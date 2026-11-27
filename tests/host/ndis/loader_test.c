@@ -175,9 +175,37 @@ static int user_import(void *ctx,const struct ndis_export *e,uint32_t *address)
     *address=bad_user_import?e->address:0x500000+(e->address-0xc2000000);
     return 1;
 }
-static int seal_code(void *ctx,const struct pe_image *p) { (void)ctx;(void)p;return 1; }
+static bool seal_ok=true;
+static int seal_code(void *ctx,const struct pe_image *p) { (void)ctx;(void)p;return seal_ok; }
 static struct ndis_flag_table flag_table;
 static struct ndis_flag_workspace flag_workspace;
+static unsigned discarded_pages;
+static int release_init_page(void *ctx,uint32_t page)
+{ (void)ctx;assert(page==0x2000 || page==0x3000);discarded_pages++;return 1; }
+static int discard_init_model(void *ctx,struct pe_image *p)
+{ return pe_discard(p,ctx,release_init_page); }
+static void executable_import_data(void)
+{
+    for(unsigned fallback=0;fallback<2;fallback++) {
+        fixture();import("NDIS.SYS","FixtureFunction",0,fallback,false);
+        put(T+76,0xe2000040);raw[512]=0x9c;raw[at(0x2f00)]=0x9d;
+        pe_put16(raw+at(0x2140),0x9d9c); /* hint bytes are data even inside executable INIT */
+        dir(5,0x2700,12);put(at(0x2700),0x2000);put(at(0x2704),12);
+        pe_put16(raw+at(0x2708),0x3600);put(at(0x2600),BASE+0x1234);
+        struct ntimage d={0};struct ntimage_platform p=platform();
+        p.user_host=true;p.user_import=user_import;mapped_base=0x100000;
+        p.flag_table=&flag_table;p.flag_workspace=&flag_workspace;p.seal_code=seal_code;p.discard_init=discard_init_model;
+        assert(ntimage_load(&d,raw,sizeof(raw),"imports-in-init.sys",&p));
+        assert(d.flags_prepared && flag_table.count==2 && d.pe.image[0x1000]==0xcc && d.pe.image[0x2f00]==0xcc);
+        assert(pe_u16(d.pe.image+0x2140)==0x9d9c && pe_u32(d.pe.image+0x2120)==0x501000);
+        assert(!strcmp((char *)d.pe.image+0x2142,"FixtureFunction") && !flag_workspace.prepared_image);
+        discarded_pages=0;assert(ntimage_discard_init(&d));
+        assert(discarded_pages==2 && d.init_discarded && flag_table.count==1 && d.pe.image[0x1000]==0xcc);
+        assert(!ntimage_executable(&d,0x102f00) && ndis_flags_valid(&d));
+        assert(ntimage_discard_init(&d) && discarded_pages==2 && ntimage_unload(&d));
+    }
+    mapped_base=BASE;
+}
 static void user_policy(void)
 {
     struct ntimage d={0};struct ntimage_platform p=platform();
@@ -197,6 +225,27 @@ static void user_policy(void)
     bad_user_import=false;mapped_base=BASE;d=(struct ntimage){0};
     assert(!ntimage_load(&d,raw,sizeof(raw),"kernel-va.sys",&p));
     assert(!strcmp(d.error.reason,"image-not-user-pinned") && !live);
+    mapped_base=0x100000;fixture();dir(5,0x2700,12);
+    put(at(0x2700),0x2000);put(at(0x2704),12);pe_put16(raw+at(0x2708),0x3600);
+    put(at(0x2600),BASE+0x1234);
+    raw[512]=0x9c;raw[1023]=0x66;d=(struct ntimage){0};
+    assert(!ntimage_load(&d,raw,sizeof(raw),"truncated-flags.sys",&p));
+    assert(!strcmp(d.error.reason,"instruction-truncated") && d.scan_rva==0x11ff);
+    assert(!live && !d.flags_prepared && !flag_table.count && !flag_table.sealed);
+    raw[1023]=0;d=(struct ntimage){0};
+    assert(ntimage_load(&d,raw,sizeof(raw),"padded-flags.sys",&p));
+    assert(flag_table.count==1 && d.pe.image[0x1000]==0xcc && !d.pe.image[0x11ff]);
+    assert(ntimage_unload(&d) && !live && !flag_table.sealed && !flag_table.count);
+    seal_ok=false;d=(struct ntimage){0};
+    assert(!ntimage_load(&d,raw,sizeof(raw),"seal-failure.sys",&p));
+    assert(!strcmp(d.error.reason,"flag-code-seal-failed") && !live);
+    assert(!d.flags_prepared && !flag_table.count && !flag_table.sealed);
+    seal_ok=true;put(T+36,0xe0000020);d=(struct ntimage){0};
+    assert(ntimage_load(&d,raw,sizeof(raw),"writable-init.sys",&p));
+    assert(d.flags_prepared && flag_table.count==1 && d.pe.image[0x1000]==0xcc);
+    assert(ntimage_unload(&d) && !live);
+    executable_import_data();
+    mapped_base=BASE;
 }
 bool registry_valid(int handle,gen_t generation) { return claims_ok && handle==7 && generation==11; }
 int registry_quarantine(int handle,gen_t generation) { assert(handle==7 && generation==11);quarantines++;return 0; }

@@ -692,6 +692,15 @@ static uint32_t hive_replace(struct wr_server *s, uint32_t pid, const struct w32
 static uint32_t hive_reserved_fit(struct wr_server *s, struct wr_server *c, struct wr_key **live, struct wr_key **home)
 {
     *live = *home = NULL;
+    /* An ordinary whole-hive replacement relinquishes every machine driver
+     * claim, including identical-byte values. Never import forged ownership
+     * from the caller's image. The old claims go with the old machine tree. */
+    struct wr_key *claims=wr_walk(c,0,WR_RESERVED_DRIVER_PACKS);
+    if(claims) {
+        for(struct wr_key *x=c->keys;x;x=x->next) if(descendant(x,claims)) x->seen=2;
+        struct wr_key **at=&c->keys;
+        while(*at) { struct wr_key *x=*at;if(x->seen!=2) { at=&x->next;continue; }*at=x->next;free_values(x->values);free(x->name);free(x); }
+    }
     struct wr_key *fresh = wr_walk(c, 0, WR_RESERVED_RESTART);
     if (fresh && !fresh->deleted) {
         for (struct wr_key *x = c->keys; x; x = x->next) if (descendant(x, fresh)) x->seen = 2;   /* mark, then free */

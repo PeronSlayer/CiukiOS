@@ -11,11 +11,14 @@ OUT = ROOT / 'build/host/ndis/userhost'
 class UserHostTests(unittest.TestCase):
     def native(self, name, sources, sanitizer):
         OUT.mkdir(parents=True, exist_ok=True)
+        sources = list(sources)
+        for extra in ('src/kernel/ndis/flags.c', 'src/kernel/ndis/scan.c'):
+            if extra not in sources: sources.append(extra)
         subprocess.run(['clang', '-std=c17', '-O1', '-g', '-Wall', '-Wextra', '-Werror',
                         '-DCIUKI_NDIS_HOST_MODEL', '-fsanitize='+sanitizer,
                         '-fno-sanitize-recover=all', '-ffunction-sections', '-fdata-sections',
                         '-Wl,--gc-sections', '-I.', '-Isrc/kernel/include', '-I'+str(OUT),
-                        *sources, 'src/kernel/ndis/nt_runtime.c', '-o', str(OUT/name)], cwd=ROOT, check=True)
+                        *sources, 'sdk/pe/pe.c', 'src/kernel/ndis/nt_runtime.c', '-o', str(OUT/name)], cwd=ROOT, check=True)
         result = subprocess.run([OUT/name], cwd=ROOT, text=True, capture_output=True, timeout=30,
                                 env=dict(os.environ, ASAN_OPTIONS='detect_leaks=1'))
         self.assertEqual(result.returncode, 0, result.stdout+result.stderr)
@@ -76,6 +79,14 @@ class UserHostTests(unittest.TestCase):
     def test_flags_undefined(self): self.flags("undefined")
     def test_flags_sanitizers(self): self.flags("address,undefined")
 
+    def init_discard(self, sanitizer):
+        self.native('init-discard-'+sanitizer.replace(',', '-'),
+                    ['src/kernel/ndis/userhost.c', 'src/kernel/ndis/ntimage.c',
+                     'tests/host/ndis/init_discard_test.c'], sanitizer)
+
+    def test_init_discard_undefined(self): self.init_discard('undefined')
+    def test_init_discard_sanitizers(self): self.init_discard('address,undefined')
+
     def host(self, sanitizer):
         self.native('state-'+sanitizer.replace(',', '-'),
                     ['src/kernel/ndis/userhost.c', 'src/kernel/ndis/ntimage.c',
@@ -90,9 +101,17 @@ class UserHostTests(unittest.TestCase):
         # Extract production loops, following the existing bounded-memory
         # fixture pattern. Fake only the physical/CPU/registry backend.
         source = (ROOT/'src/kernel/core/vmm.c').read_text()
-        alias = source.split('bool vmm_cache_alias_ok(', 1)[1].split('\nvoid vmm_init(', 1)[0]
+        # Extract that function only. New cache-maintenance helpers between it
+        # and vmm_init must not enter this CPU-mapping fixture accidentally.
+        first = source.index('bool vmm_cache_alias_ok(')
+        brace = source.index('{', first)
+        depth, end = 1, brace + 1
+        while depth:
+            depth += (source[end] == '{') - (source[end] == '}')
+            end += 1
+        alias = source[first:end]
         address = source.split('/* ---- user address spaces ---- */', 1)[1]
-        (OUT/'vmm_user.inc').write_text('bool vmm_cache_alias_ok('+alias+'\n'+address)
+        (OUT/'vmm_user.inc').write_text(alias+'\n'+address)
         self.native('memory-'+sanitizer.replace(',', '-'), ['tests/host/ndis/user_memory_test.c'], sanitizer)
 
     def test_host_undefined(self): self.host('undefined')
@@ -123,7 +142,7 @@ class UserHostTests(unittest.TestCase):
                         '-ffunction-sections', '-fdata-sections', '-Wl,--gc-sections',
                         '-I.', '-Isrc/kernel/include', 'src/kernel/ndis/userhost.c',
                         'src/kernel/ndis/ntimage.c', 'src/kernel/ndis/nt_runtime.c',
-                        'src/kernel/ndis/flags.c', 'src/kernel/ndis/scan.c', 'tests/host/ndis/user_process_test.c',
+                        'src/kernel/ndis/flags.c', 'src/kernel/ndis/scan.c', 'sdk/pe/pe.c', 'tests/host/ndis/user_process_test.c',
                         '-o', str(OUT/'process-i386')], cwd=ROOT, check=True)
         result = subprocess.run([OUT/'process-i386'], cwd=ROOT, text=True,
                                 capture_output=True, timeout=15)

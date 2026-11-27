@@ -27,6 +27,65 @@ static int within(uint32_t start, uint32_t n, uint32_t limit) {
 static int power2(uint32_t n) {
     return n && !(n & (n - 1));
 }
+uint32_t pe_page_flags(const struct pe_image *p, uint32_t page) {
+    if (!p || (page & 4095) || page >= p->size) return 0;
+    uint32_t flags = 0;
+    for (unsigned i = 0; i < p->section_count; i++) {
+        const struct pe_section *s = &p->sections[i];
+        if (s->span && s->rva < (uint64_t)page + 4096 && page < (uint64_t)s->rva + s->span)
+            flags |= s->flags;
+    }
+    return flags;
+}
+int pe_store(struct pe_image *p, uint32_t rva, const void *data, uint32_t n) {
+    if (!p || !p->image || !data || !n || !within(rva,n,p->size)) return 0;
+    uint32_t at = rva, left = n;
+    while (left) {
+        uint32_t take = 0;
+        for (unsigned i = 0; i < p->section_count; i++) {
+            const struct pe_section *s = &p->sections[i];
+            if ((s->flags & 0x80000000u) && at >= s->rva && at-s->rva < s->span) {
+                take = s->span-(at-s->rva); break;
+            }
+        }
+        if (!take) return 0; /* preflight the complete store before mutation */
+        if (take > left) take = left;
+        at += take; left -= take;
+    }
+    uint8_t *destination=p->image+rva;
+    const uint8_t *source=data;
+    if ((uintptr_t)destination>(uintptr_t)source && (uintptr_t)destination-(uintptr_t)source<n)
+        for (uint32_t i=n;i;i--) destination[i-1]=source[i-1];
+    else pe_copy(destination,source,n);
+    return 1;
+}
+int pe_discardable_page(const struct pe_image *p, uint32_t page) {
+    if (!p || (page & 4095) || page >= p->size || page < p->headers) return 0;
+    int found = 0;
+    for (unsigned i = 0; i < p->section_count; i++) {
+        const struct pe_section *s = &p->sections[i];
+        if (!s->span || s->rva >= (uint64_t)page+4096 || page >= (uint64_t)s->rva+s->span) continue;
+        if (!(s->flags & 0x02000000u)) return 0;
+        found = 1;
+    }
+    return found;
+}
+int pe_discard(struct pe_image *p, void *context, int (*release_page)(void *, uint32_t)) {
+    if (!p || !p->image || !release_page) return 0;
+    for (unsigned i = 0; i < p->section_count; i++) {
+        const struct pe_section *s = &p->sections[i];
+        if (!within(s->rva,s->span,p->size)) return 0;
+    }
+    for (unsigned i = 0; i < p->section_count; i++) {
+        const struct pe_section *s = &p->sections[i];
+        if (s->flags & 0x02000000u) pe_fill(p->image+s->rva,0,s->span);
+    }
+    for (uint32_t page = 0; page < p->size; page += 4096)
+        if (pe_discardable_page(p,page) && !release_page(context,page)) return 0;
+    for (unsigned i = 0; i < p->section_count; i++)
+        if (p->sections[i].flags & 0x02000000u) p->sections[i].span = 0;
+    return 1;
+}
 #define CHECK(c, r)                                                                                \
     do {                                                                                           \
         if (!(c))                                                                                  \
@@ -268,6 +327,41 @@ static int imports(struct pe_image *p, int delay) {
             return 0;
     }
     return pe_fail(p, "import-descriptors-unterminated");
+}
+int pe_import_data(struct pe_image *p, void *context, int (*range)(void *, uint32_t, uint32_t)) {
+    if (!p || !p->image || !range) return 0;
+    struct pe_directory d=p->dirs[1];
+    if (!d.size) return 1;
+    for (uint32_t off=0; off<=d.size && d.size-off>=20 && off/20<65536; off+=20) {
+        const uint8_t *t=pe_span(p,d.rva+off,20);
+        if (!t || !range(context,d.rva+off,20)) return 0;
+        uint32_t any=0;
+        for (unsigned i=0;i<20;i++) any|=t[i];
+        if (!any) return 1;
+        uint32_t ilt=pe_u32(t),iat=pe_u32(t+16),name=pe_u32(t+12),count=0;
+        CHECK(iat,"import-iat-missing");
+        if (ilt) {
+            const uint8_t *first=pe_span(p,ilt,4);
+            if (!first) return 0;
+            if (!pe_u32(first)) ilt=0;
+        }
+        if (!ilt) ilt=iat;
+        if (!thunks(p,ilt,0,&count) || !pe_span(p,iat,(count+1)*4)) return 0;
+        const char *module=pe_string(p,name);
+        if (!module) return 0;
+        uint32_t n=0;while(module[n]) n++;
+        if (!range(context,name,n+1) || !range(context,ilt,(count+1)*4) ||
+            !range(context,iat,(count+1)*4)) return 0;
+        for (uint32_t i=0;i<count;i++) {
+            uint32_t hint=pe_u32(p->image+ilt+i*4);
+            if (hint&0x80000000u) continue;
+            const char *symbol=pe_string(p,hint+2);
+            if (!symbol) return 0;
+            n=0;while(symbol[n]) n++;
+            if (!range(context,hint,n+3)) return 0;
+        }
+    }
+    return pe_fail(p,"import-descriptors-unterminated");
 }
 static const char *bound_name(struct pe_image *p, struct pe_directory d, uint32_t off) {
     if (off >= d.size) {

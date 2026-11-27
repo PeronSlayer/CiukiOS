@@ -18,9 +18,11 @@
 #include "../fs/sysvc.h"
 #include <ciuki/folder_path.h>
 #include "../ndis/package.h"
+#include "../../../sdk/private/ndis_store.h"
 /* Weak: the NDIS gate is optional in host harnesses (no NIC: busy, unqualified). */
 extern bool ndis_qualified_package(const uint8_t hash[32], const struct pci_func *, const uint8_t seal[32]) __attribute__((weak));
 extern bool ndis_package_busy(const struct pci_func *) __attribute__((weak));
+extern void ndis_installed_schedule(void) __attribute__((weak));
 
 static void *buffer_alloc(size_t bytes) { return bytes <= 2040 ? kzalloc(bytes ? bytes : 1) : fs_contig_alloc(bytes); }
 static void buffer_free(void *p, size_t bytes) { if (!p) return; if (bytes <= 2040) kfree(p); else fs_contig_free(p, bytes); }
@@ -79,6 +81,7 @@ struct pack_caller {
     struct process *p;
     struct security_subject *s;
     const char *root;
+    void *cwd; /* retained namespace for an authenticated endpoint's initiator */
 };
 static const struct pci_func *adapter(const struct ndp_device *d)
 {
@@ -93,7 +96,8 @@ static const struct pci_func *adapter(const struct ndp_device *d)
 static int pack_open(void *ctx, const char *relative, struct ciuki_file *out)
 {
     struct pack_caller *c = ctx;
-    if (!c->p || !c->p->cwd) return -EACCES;
+    void *cwd=c->cwd?c->cwd:c->p?c->p->cwd:0;
+    if (!cwd) return -EACCES;
     char *path = kmalloc(CIUKI_DRIVER_PACK_SOURCE_BYTES + 260);
     if (!path) return -ENOMEM;
     size_t a = strlen(c->root), b = strlen(relative);
@@ -104,7 +108,7 @@ static int pack_open(void *ctx, const char *relative, struct ciuki_file *out)
         if (!a || path[a - 1] != '/') path[at++] = '/';
         for (size_t i = 0; i <= b; i++) path[at + i] = relative[i] == '\\' ? '/' : relative[i];
         /* Read as the caller: the same namespace, cwd and retained subject. */
-        e = file_image_open_as(c->p->cwd, c->s, path, true, out);
+        e = file_image_open_as(cwd, c->s, path, true, out);
     }
     kfree(path);
     return e;
@@ -121,24 +125,91 @@ static int pack_qualified(void *ctx, const struct ndp_device *d, const uint8_t h
     (void)ctx; const struct pci_func *f = adapter(d);
     return f && ndis_qualified_package && ndis_qualified_package(hash, f, seal) ? 1 : 0;
 }
+static int driver_snapshot(struct process *p,struct security_subject *service,struct trap_frame *tf)
+{
+    if(!security_system(p) || security_role(p)!=CIUKI_SECURITY_ROLE_REGISTRY) return -EPERM;
+    struct nds_request r;
+    int e=copy_from_user(&r,tf->ecx,sizeof(r));if(e) return e;
+    if(r.version!=1 || r.size!=sizeof(r) || r.reserved0 || r.uid || r.reserved[0] || r.reserved[1] ||
+       r.reserved[2] || r.reserved[3] || !r.generation) return -EINVAL;
+    struct security_subject *peer=0;
+    e=security_subject_acquire_endpoint(p,r.endpoint,r.generation,&peer);if(e) return e;
+    e=security_subject_check(peer,(CIUKI_SECURITY_SERVICE_REGISTRY<<16)|1,0);
+    if(!e && !sysvc_admin(peer)) e=-EPERM;
+    struct ndp_manifest *m=0;char (*sources)[192]=0;void *data=0;
+    uint32_t allocated=r.bytes;bool opened=false;
+    if(!e && r.action==NDS_OPEN) {
+        if(r.token_lo || r.token_hi || r.which || r.offset || r.buffer || r.bytes || r.name[0] ||
+           (r.flags!=0 && r.flags!=NDS_REMOVE)) e=-EINVAL;
+        char root[256];struct ndp_device device;
+        memset(root,0,sizeof(root));memset(&device,0,sizeof(device));
+        if(!e && r.flags==NDS_REMOVE) {
+            if(r.root || r.root_bytes || r.sources || r.source_bytes || r.manifest_bytes!=sizeof(device)) e=-EINVAL;
+            else e=copy_from_user(&device,r.manifest,sizeof(device));
+        } else if(!e) {
+            if((r.manifest_bytes!=sizeof(*m) && r.manifest_bytes!=NDP_V1_BYTES) ||
+               !r.source_bytes || r.source_bytes%192 || r.source_bytes>NDP_FILES*192 ||
+               r.root_bytes<2 || r.root_bytes>sizeof(root)) e=-EINVAL;
+            if(!e) { m=fs_contig_alloc(sizeof(*m));sources=fs_contig_alloc(r.source_bytes);if(!m || !sources) e=-ENOMEM; }
+            if(!e) { memset(m,0,sizeof(*m));e=copy_from_user(m,r.manifest,r.manifest_bytes); }
+            if(!e && (!ndp_manifest_valid(m) || m->size!=r.manifest_bytes || r.source_bytes!=m->file_count*192)) e=-EINVAL;
+            if(!e) e=copy_from_user(sources,r.sources,r.source_bytes);
+            if(!e) e=copy_from_user(root,r.root,r.root_bytes);
+            if(!e && (root[0]!='/' || root[r.root_bytes-1] || strlen(root)+1!=r.root_bytes)) e=-EINVAL;
+        }
+        /* Pin the initiating process's own namespace before any source read can
+         * sleep. Neither REGISTRY's cwd nor a caller-supplied uid is authority. */
+        void *cwd=0;void (*release)(void *)=0;
+        if(!e && m) {
+            struct process *origin=proc_find(security_subject_pid(peer));
+            if(!origin || !security_process_live(origin) || !security_subject_matches(peer,origin) ||
+               security_process_generation(origin)!=security_subject_process_generation(peer) ||
+               !origin->cwd || !origin->cwd_retain || !origin->cwd_release) e=-ESRCH;
+            else { cwd=origin->cwd;release=origin->cwd_release;origin->cwd_retain(cwd); }
+        }
+        struct pack_caller caller={.s=peer,.root=root,.cwd=cwd};
+        struct sysvc_pack_ops ops={&caller,pack_open,pack_present,pack_busy,pack_qualified};
+        if(!e) { e=sysvc_pack_snapshot_open(service,peer,&ops,m,m?0:&device,(const char (*)[192])sources,&r);opened=!e; }
+        if(cwd) release(cwd);
+    } else if(!e && (r.action==NDS_READ || r.action==NDS_CLOSE)) {
+        if(r.flags || r.manifest || r.manifest_bytes || r.sources || r.source_bytes || r.root || r.root_bytes ||
+           (r.action==NDS_CLOSE && (r.which || r.offset || r.buffer || r.bytes || r.name[0]))) e=-EINVAL;
+        if(!e && r.action==NDS_READ) {
+            if(!r.bytes || r.bytes>NDS_PAGE) e=-EINVAL;
+            if(!e) { data=buffer_alloc(r.bytes);if(!data) e=-ENOMEM; }
+            if(!e) e=sysvc_pack_snapshot_read(service,peer,&r,data);
+            if(!e && r.bytes) e=copy_to_user(r.buffer,data,r.bytes);
+        } else if(!e) e=sysvc_pack_snapshot_close(service,peer,&r);
+    } else if(!e) e=-EINVAL;
+    if(!e) e=copy_to_user(tf->ecx,&r,sizeof(r));
+    if(e && opened) (void)sysvc_pack_snapshot_close(service,peer,&r);
+    buffer_free(data,allocated);fs_contig_free(m,sizeof(*m));
+    if(sources) fs_contig_free(sources,r.source_bytes);
+    security_subject_put(peer);return e;
+}
 static int driver_pack(struct process *p, struct security_subject *s, struct trap_frame *tf)
 {
+    if(tf->edx==sizeof(struct nds_request)) return driver_snapshot(p,s,tf);
     struct ciuki_driver_pack_job *r = kzalloc(sizeof(*r));
     if (!r) return -ENOMEM;
     int e = tf->edx != sizeof(*r) ? -EINVAL : copy_from_user(r, tf->ecx, sizeof(*r));
     if (!e && (r->version != CIUKI_DRIVER_PACK_JOB_VERSION || r->size != sizeof(*r) || r->reserved)) e = -EINVAL;
     r->root[sizeof(r->root) - 1] = 0;
-    struct pack_caller caller = { p, s, r->root };
+    struct pack_caller caller = { .p=p, .s=s, .root=r->root };
     struct sysvc_pack_ops ops = { &caller, pack_open, pack_present, pack_busy, pack_qualified };
     struct ndp_manifest *m = 0; char (*sources)[192] = 0;
     if (!e && r->action == CIUKI_DRIVER_PACK_INSTALL) {
-        if (r->manifest_bytes != sizeof(*m) || !r->source_bytes || r->source_bytes % CIUKI_DRIVER_PACK_SOURCE_BYTES ||
+        if ((r->manifest_bytes != sizeof(*m) && r->manifest_bytes != NDP_V1_BYTES) || !r->source_bytes || r->source_bytes % CIUKI_DRIVER_PACK_SOURCE_BYTES ||
             r->source_bytes > CIUKI_DRIVER_PACK_FILES * CIUKI_DRIVER_PACK_SOURCE_BYTES || r->root[0] != '/') e = -EINVAL;
         if (!e) { m = fs_contig_alloc(sizeof(*m)); sources = fs_contig_alloc(r->source_bytes); if (!m || !sources) e = -ENOMEM; }
-        if (!e) e = copy_from_user(m, r->manifest, sizeof(*m));
+        if (!e) { memset(m, 0, sizeof(*m)); e = copy_from_user(m, r->manifest, r->manifest_bytes); }
+        if (!e && m->size != r->manifest_bytes) e = -EINVAL;
         if (!e) e = copy_from_user(sources, r->sources, r->source_bytes);
         if (!e && r->source_bytes != m->file_count * CIUKI_DRIVER_PACK_SOURCE_BYTES) e = -EINVAL;
-        if (!e) e = sysvc_pack_install(s, &ops, m, (const char (*)[192])sources, r->reason);
+        if (!e) {
+            e = sysvc_pack_install(s, &ops, m, (const char (*)[192])sources, r->reason);
+            if(!e && m->enabled && ndis_installed_schedule) ndis_installed_schedule();
+        }
         else memcpy(r->reason, "Invalid or unauthorized package plan.", 38);
     } else if (!e && r->action == CIUKI_DRIVER_PACK_REMOVE) {
         if (r->manifest || r->manifest_bytes || r->sources || r->source_bytes || r->root[0]) e = -EINVAL;

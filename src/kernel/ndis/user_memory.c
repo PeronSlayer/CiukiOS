@@ -75,22 +75,39 @@ int ndis_user_mapping_apply(void *ctx,const struct ndis_host_map *view,bool inst
     }
     return 0;
 }
+static struct mm_pin *part(struct ndis_user_memory *m,unsigned i)
+{ return i?&m->image_parts[i-1]:&m->image_pin; }
+static bool released(const struct ndis_user_memory *m,uint32_t at)
+{ unsigned page=at/4096;return !!(m->released[page/8]&(1u<<(page%8))); }
+bool ndis_user_image_owned(const struct ndis_user_memory *m)
+{
+    if(!m || m->retained || !m->physical || !m->image_part_count || !mm_pin_valid) return false;
+    for(unsigned i=0;i<m->image_part_count;i++) {
+        const struct mm_pin *pin=i?&m->image_parts[i-1]:&m->image_pin;
+        if(pin->ticket && !mm_pin_valid(pin,m->generation)) return false;
+    }
+    return true;
+}
 static void release(void *ctx,void *image,uint32_t bytes)
 {
     struct ndis_user_memory *m=ctx;
     if(m->retained || !m->physical || image!=P2V(m->physical) || bytes>m->bytes) return;
     while(m->mapped) {
         uint32_t at=m->mapped-4096;
+        if(released(m,at)) { m->mapped=at;continue; }
         if(as_revoke_borrowed(m->as,m->execution_base+at,m->physical+at)) {
             m->retained=true; return;
         }
         m->mapped=at;
     }
-    if(m->image_pin.ticket && (!mm_unpin || mm_unpin(&m->image_pin,m->generation))) {
-        m->retained=true; return;
+    for(unsigned i=0;i<m->image_part_count;i++) {
+        struct mm_pin *pin=part(m,i);
+        if(pin->ticket && (!mm_unpin || mm_unpin(pin,m->generation))) { m->retained=true;return; }
+        pin->ticket=0;
     }
-    for(uint32_t at=0;at<m->bytes;at+=4096) mm_free(m->physical+at,MM_NET);
+    for(uint32_t at=0;at<m->bytes;at+=4096) if(!released(m,at)) mm_free(m->physical+at,MM_NET);
     m->physical=m->bytes=0;
+    m->image_part_count=0;memset(m->released,0,sizeof(m->released));
 }
 static void *allocate(void *ctx,uint32_t preferred,uint32_t bytes,uint32_t *base)
 {
@@ -105,6 +122,7 @@ static void *allocate(void *ctx,uint32_t preferred,uint32_t bytes,uint32_t *base
     mm_claim(m->physical,m->bytes/4096,MM_NET);
     m->image_pin=(struct mm_pin){.first_pfn=m->physical/4096,.pages=m->bytes/4096,
         .generation=m->generation,.address_mask=UINT32_MAX,.alignment=4096,.direction=MM_PIN_CPU};
+    m->image_part_count=1;
     if(mm_pin(&m->image_pin)) { release(m,P2V(m->physical),bytes); return 0; }
     for(;m->mapped<m->bytes;m->mapped+=4096) {
         if(as_map_borrowed(m->as,m->execution_base+m->mapped,m->physical+m->mapped,PTE_U|PTE_W)) {
@@ -117,7 +135,7 @@ static int resident(void *ctx,void *image,uint32_t bytes,uint32_t base)
 {
     struct ndis_user_memory *m=ctx;
     if(!stopped(m) || !m->physical || !mm_pin_valid ||
-       !mm_pin_valid(&m->image_pin,m->generation) || image!=P2V(m->physical) ||
+       !ndis_user_image_owned(m) || image!=P2V(m->physical) ||
        bytes>m->bytes || base!=m->execution_base) return 0;
     for(uint32_t at=0;at<bytes;at+=4096) {
         uint32_t pte=0;
@@ -150,28 +168,62 @@ static int seal_code(void *ctx,const struct pe_image *p)
 {
     struct ndis_user_memory *m=ctx;
     if(!stopped(m) || !p || p->base!=m->execution_base || p->size>m->bytes) return 0;
-    /* Validate page sharing before changing anything. A writable section must
-     * not inhabit any executable page (i686 has no NX bit here). */
-    for(unsigned i=0;i<p->section_count;i++) {
-        const struct pe_section *s=&p->sections[i];
-        if(!(s->flags&0x20000000) || !s->span) continue;
-        uint32_t first=s->rva&~4095u,last=PAGE_ALIGN_UP(s->rva+s->span);
-        for(unsigned j=0;j<p->section_count;j++) {
-            const struct pe_section *d=&p->sections[j];
-            if((d->flags&0x80000000) && d->span && d->rva<last && first<d->rva+d->span) return 0;
+    for(unsigned i=0;i<p->section_count;i++)
+        if(p->sections[i].rva>p->size || p->sections[i].span>p->size-p->sections[i].rva) return 0;
+    unsigned runs=1;
+    for(uint32_t at=4096;at<m->bytes;at+=4096)
+        if(pe_discardable_page(p,at)!=pe_discardable_page(p,at-4096)) runs++;
+    if(runs>16 || m->image_part_count!=1 || !ndis_user_image_owned(m)) return 0;
+    if(runs>1) {
+        /* No foreign execution/DMA has started. Claimed backing remains owned
+         * across this bounded unpin/re-pin transaction. Failure rolls back the
+         * entire pre-entry image; no partially split object is published. */
+        if(mm_unpin(&m->image_pin,m->generation)) return 0;
+        m->image_pin.ticket=0;m->image_part_count=0;
+        for(uint32_t start=0;start<m->bytes;) {
+            uint32_t end=start+4096;
+            while(end<m->bytes && pe_discardable_page(p,end)==pe_discardable_page(p,start)) end+=4096;
+            struct mm_pin *pin=part(m,m->image_part_count++);
+            *pin=(struct mm_pin){.first_pfn=(m->physical+start)/4096,.pages=(end-start)/4096,
+                .generation=m->generation,.address_mask=UINT32_MAX,.alignment=4096,.direction=MM_PIN_CPU};
+            if(mm_pin(pin)) return 0;
+            start=end;
         }
     }
-    for(unsigned i=0;i<p->section_count;i++) {
-        const struct pe_section *s=&p->sections[i];
-        if(!(s->flags&0x20000000) || !s->span) continue;
-        for(uint32_t at=s->rva&~4095u;at<PAGE_ALIGN_UP(s->rva+s->span);at+=4096)
-            if(as_seal_borrowed(m->as,p->base+at,m->physical+at)) return 0;
-    }
+    for(uint32_t at=0;at<p->size;at+=4096)
+        if((pe_page_flags(p,at)&0x20000000u) && as_seal_borrowed(m->as,p->base+at,m->physical+at)) return 0;
     return 1;
+}
+static int discard_page(void *ctx,uint32_t page)
+{
+    struct ndis_user_memory *m=ctx;
+    if(released(m,page)) return 1;
+    for(unsigned i=0;i<m->image_part_count;i++) {
+        struct mm_pin *pin=part(m,i);
+        uint32_t start=pin->first_pfn*4096-m->physical,bytes=pin->pages*4096;
+        if(start!=page || !pin->ticket) continue;
+        for(uint32_t at=start;at<start+bytes;at+=4096)
+            if(as_revoke_borrowed(m->as,m->execution_base+at,m->physical+at)) { m->retained=true;return 0; }
+        struct mm_pin saved=*pin;pin->ticket=0;
+        if(mm_unpin(&saved,m->generation)) { m->retained=true;return 0; }
+        for(uint32_t at=start;at<start+bytes;at+=4096) {
+            unsigned n=at/4096;m->released[n/8]|=(uint8_t)(1u<<(n%8));
+            mm_free(m->physical+at,MM_NET);
+        }
+        return 1;
+    }
+    return 0;
+}
+static int discard_init(void *ctx,struct pe_image *p)
+{
+    struct ndis_user_memory *m=ctx;
+    if(!stopped(m) || !ndis_user_image_owned(m) || p->image!=P2V(m->physical) ||
+       p->base!=m->execution_base || p->size>m->bytes) return 0;
+    return pe_discard(p,m,discard_page);
 }
 void ntimage_user_platform(struct ntimage_platform *p,struct ndis_user_memory *m)
 {
     *p=(struct ntimage_platform){.memory={.context=m,.allocate=allocate,.release=release},
         .resident=resident,.image_budget=m->reserved_bytes,.user_host=true,.user_import=user_import,
-        .flag_table=m->flag_table,.flag_workspace=m->flag_workspace,.seal_code=seal_code};
+        .flag_table=m->flag_table,.flag_workspace=m->flag_workspace,.seal_code=seal_code,.discard_init=discard_init};
 }

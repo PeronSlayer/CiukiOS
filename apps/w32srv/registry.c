@@ -7,6 +7,8 @@
 #include <string.h>
 #include "../../sdk/libreg/casefold.h"
 #include "console_impl.h"
+static int driver_disown(struct wr_server *,struct wr_key *,const char *,int);
+static void changed(struct wr_server *s) { if(s->mutation!=UINT64_MAX) s->mutation++; }
 
 static uint32_t scalar(const char **p)
 {
@@ -128,7 +130,7 @@ struct wr_key *wr_add_key(struct wr_server *s, struct wr_key *parent, const char
     k->parent = parent; k->hive = h;
     struct wr_key **tail = &s->keys; while (*tail) tail = &(*tail)->next; *tail = k;
     if (state) state->text += cost;
-    dirty(s, h); return k;
+    dirty(s, h); changed(s); return k;
 }
 static struct wr_value *value(struct wr_key *k, const char *name)
 {
@@ -153,7 +155,11 @@ uint32_t wr_put(struct wr_server *s, struct wr_key *k, const char *name, uint32_
     if (state && state->text - old + cost > W32R_TEXT) return 8;
     /* fx-netshare-io: rewriting a value with the same type and data is not a
      * change; it must not mark the hive dirty (a 2 s commit with syncs). */
-    if (v && v->type == type && v->bytes == n && (!n || !memcmp(v->data, data, n))) return 0;
+    if (v && v->type == type && v->bytes == n && (!n || !memcmp(v->data, data, n))) {
+        int disowned=driver_disown(s,k,name,0);if(disowned<0) return 1016;
+        if(disowned) changed(s);
+        return 0;
+    }
     uint8_t *copy = malloc(n ? n : 1);
     if (!copy) return 8;
     if (n) memcpy(copy, data, n);
@@ -162,11 +168,13 @@ uint32_t wr_put(struct wr_server *s, struct wr_key *k, const char *name, uint32_
         if (!v) { free(copy); return 8; }
         v->name = strdup(name);
         if (!v->name) { free(v); free(copy); return 8; }
-        struct wr_value **tail = &k->values; while (*tail) tail = &(*tail)->next; *tail = v;
     }
+    int disowned=driver_disown(s,k,name,0);
+    if(disowned<0) { if(!value(k,name)) { free(v->name);free(v); }free(copy);return 1016; }
+    if(!value(k,name)) { struct wr_value **tail=&k->values;while(*tail) tail=&(*tail)->next;*tail=v; }
     free(v->data); v->data = copy; v->type = type; v->bytes = n;
     if (state) state->text = state->text - old + cost;
-    dirty(s, k->hive); return 0;
+    dirty(s, k->hive); changed(s); return 0;
 }
 static void free_values(struct wr_value *v)
 {
@@ -177,8 +185,9 @@ uint32_t wr_remove_value(struct wr_server *s, struct wr_key *k, const char *name
     if (!WR_PERSISTENT(k->hive)) return 5;
     struct wr_value **at = &k->values; while (*at && !wr_equal((*at)->name, name)) at = &(*at)->next;
     if (!*at) return 2;
+    if(driver_disown(s,k,name,0)<0) return 1016;
     struct wr_value *v = *at; *at = v->next; struct wr_hive *state = wr_hive_at(s, k->hive); if (state) state->text -= value_cost(v); v->next = NULL; free_values(v); dirty(s, k->hive);
-    return 0;
+    changed(s);return 0;
 }
 struct wr_key *wr_walk(struct wr_server *s, unsigned hive, const char *path)
 {
@@ -221,7 +230,7 @@ int wr_init(struct wr_server *s, const struct wr_io *io, uint64_t now)
 {
     memset(s, 0, sizeof(*s)); s->io = *io; s->now = now;
     if (!wr_load(s) || !wr_directory_init(s)) { wr_destroy(s); return 0; }
-    return 1;
+    s->ownership_active=1;return 1;
 }
 int wr_init_secure_at(struct wr_server *s,const struct wr_io *io,uint64_t now,uint32_t boot)
 {
@@ -229,7 +238,7 @@ int wr_init_secure_at(struct wr_server *s,const struct wr_io *io,uint64_t now,ui
     s->boot_epoch=boot;   /* fx-xf5 round 3: LOADED.CRG's boot check (wr_loaded_restore) */
     strcpy(s->user_branch,".DEFAULT"); /* SYSTEM logon/template context only */
     if(!wr_load(s)){wr_destroy(s);return 0;}
-    return 1;
+    s->ownership_active=1;return 1;
 }
 int wr_init_secure(struct wr_server *s,const struct wr_io *io,uint64_t now){return wr_init_secure_at(s,io,now,0);}
 /* fx-sshchk round 3: hive state by index; mounts keep theirs in the record. */
@@ -336,14 +345,15 @@ static int wr_administrator(const struct wr_server *s)
  * HKCU/HKLM keys and the deletion of their ancestors). */
 int wr_reserved_key(const struct wr_key *k)
 {
-    static const char *const parts[]={"Software","CiukiOS","Restart"};
+    static const char *const parts[]={"Software","CiukiOS"};
     if(!k||WR_FILE_HIVE(k->hive)||!WR_PERSISTENT(k->hive))return 0;
     const struct wr_key *top[4]={0};unsigned count=0;   /* top[i%4]: the i-th key from k upward, the last four kept */
     for(const struct wr_key *p=k;p&&p->parent;p=p->parent)top[count++%4]=p;
     unsigned skip=k->hive?1u:0u;   /* below HKEY_USERS: the user branch first */
     if(count<skip+3)return 0;
-    for(unsigned i=0;i<3;i++)if(!wr_equal(top[(count-1-skip-i)%4]->name,parts[i]))return 0;
-    return 1;
+    for(unsigned i=0;i<2;i++)if(!wr_equal(top[(count-1-skip-i)%4]->name,parts[i]))return 0;
+    const char *leaf=top[(count-3-skip)%4]->name;
+    return wr_equal(leaf,"Restart")||wr_equal(leaf,"DriverPacks");
 }
 static int descendant(struct wr_key *k, struct wr_key *root);
 /* DELETE_KEY of k would take a reserved key with it (k itself, or an
@@ -447,6 +457,7 @@ static void collect_deleted(struct wr_server *s)
         else { *at = k->next; free_values(k->values); free(k->name); free(k); }
     }
 }
+#include "driver_pack.inc"
 /* The keys the predefined handles name (HKLM, HKU, HKCU, HKCR, HKCC, HKDD). */
 static int predefined(struct wr_server *s, struct wr_key *k)
 {
@@ -684,6 +695,7 @@ uint32_t wr_dispatch(struct wr_server *s, uint32_t pid, const void *input, size_
          * handle held across a logon) takes its stash subkeys with it; they
          * stay there marked deleted (never written) until the hive unloads. */
         struct wr_key *stash = stash_of(s, k);
+        if(driver_disown(s,k,NULL,1)<0) { r.error=1016;goto done; }
         for (unsigned l = 0; l < 2; l++)
         for (struct wr_key *x = l ? stash : s->keys; x; x = x->next) if (!x->deleted && descendant(x, k)) {
             struct wr_hive *state = wr_hive_at(s, x->hive);
@@ -693,7 +705,7 @@ uint32_t wr_dispatch(struct wr_server *s, uint32_t pid, const void *input, size_
             }
             x->deleted = 1;
         }
-        dirty(s, k->hive); collect_deleted(s);
+        dirty(s, k->hive); changed(s); collect_deleted(s);
     } else if (a.op == W32R_ENUM_KEY) {
         struct wr_key *found = NULL; uint32_t i = 0;
         for (unsigned l = 0; l < 2 && !found; l++)

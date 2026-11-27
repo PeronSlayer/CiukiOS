@@ -6,6 +6,7 @@
 #define NDIS_FLAG_SITES 2048u
 #define NDIS_RELOC_OPERANDS 8192u
 struct pe_image;
+struct ntimage;
 struct ndis_user_host;
 struct trap_frame;
 struct ndis_flag_site { uint32_t rva; uint8_t opcode, width, prefix, reserved; };
@@ -16,7 +17,14 @@ struct ndis_flag_table {
     struct ndis_flag_site site[NDIS_FLAG_SITES];
 };
 /* Scratch is needed only before entry and is charged to the F6 reservation. */
-struct ndis_flag_workspace { struct { uint32_t rva, bytes; } operand[NDIS_RELOC_OPERANDS]; unsigned count; };
+struct ndis_flag_workspace {
+    struct { uint32_t rva, bytes; } operand[NDIS_RELOC_OPERANDS];
+    unsigned count;
+    uint32_t error_rva;
+    const char *error_reason;
+    const uint8_t *prepared_image; /* one load, consumed by patch */
+};
+int ndis_flags_prepare(struct pe_image *,struct ndis_flag_workspace *);
 int ndis_flags_patch(struct pe_image *,struct ndis_flag_table *,struct ndis_flag_workspace *,const uint8_t hash[32]);
 struct ndis_flag_access {
     void *context;
@@ -25,4 +33,9 @@ struct ndis_flag_access {
 };
 /* A failed emulation has no virtual-state change. Caller quarantines. */
 int ndis_flags_breakpoint(struct ndis_user_host *,struct trap_frame *,const struct ndis_flag_access *);
+int ndis_flags_valid(const struct ntimage *);
+int ndis_flags_store(struct ndis_user_host *,uint32_t,const void *,uint32_t);
+/* One bounded element of a restartable CPL3 protection-write fault. */
+int ndis_flags_page_fault(struct ndis_user_host *,struct trap_frame *,uint32_t,
+                          const struct ndis_flag_access *);
 #endif

@@ -18,12 +18,11 @@ static uint64_t budget(enum ndis_host_kind k)
 }
 static uint64_t deadline(uint64_t now,uint64_t us)
 { return now>UINT64_MAX-us?UINT64_MAX:now+us; }
-extern bool ndis_profiles_available(void);
 bool ndis_user_host_available(void) {
 #ifdef CIUKI_NDIS_HOST_MODEL
     return false;
 #else
-    return ndis_profiles_available();
+    return true;
 #endif
 }
 bool ndis_host_live(const struct ndis_user_host *h)
@@ -33,8 +32,8 @@ int ndis_host_init(struct ndis_user_host *h,struct ntimage *image,uint32_t gener
                     const struct ndis_host_ops *ops,bool shared,bool masker,uint8_t dirql)
 {
 #ifndef CIUKI_NDIS_HOST_MODEL
-    if(!ndis_user_host_available() || !h || !h->qualified || !h->native || &h->native->host!=h ||
-       h->native->qualification!=ndis_qualified_profile(image,&h->native->pci)) return 0;
+    if(!ndis_user_host_available() || !h || !h->admitted || !h->native || &h->native->host!=h ||
+       h->native->hardware!=ndis_hardware_resources(image,&h->native->pci)) return 0;
 #endif
     if(!h || h->state!=NDIS_HOST_NEW || !image || !image->loaded ||
        !image->platform.user_host || image->quarantined || !generation || !ops ||
@@ -128,7 +127,7 @@ int ndis_host_enqueue(struct ndis_user_host *h,enum ndis_host_kind kind,uint32_t
 int ndis_host_take(struct ndis_user_host *h,uint64_t now,struct ndis_host_event *event)
 {
     ndis_host_watchdog(h,now);
-    if(!ndis_host_live(h) || !event || !h->count || h->depth==NDIS_HOST_DEPTH || h->sti_shadow) return 0;
+    if(!ndis_host_live(h) || !event || !h->count || h->depth==NDIS_HOST_DEPTH || h->sti_shadow || h->init_retiring) return 0;
     unsigned pick=h->head;
     if(h->depth) {
         if((!h->virtual_if || h->synchronized || h->irql>=h->dirql) && !h->inline_token[h->depth-1]) return 0;
@@ -150,6 +149,9 @@ int ndis_host_take(struct ndis_user_host *h,uint64_t now,struct ndis_host_event 
         }
     }
     struct ndis_host_event e=h->queue[pick];
+    if(!ntimage_executable(h->image,e.address)) {
+        ndis_host_stop(h,"callback-retired",0,e.address,now);return 0;
+    }
     if(e.kind==NDIS_HOST_ISR && (!h->virtual_if || h->synchronized)) return 0;
     /* Compact the bounded queue; ordinary order and ISR order are preserved. */
     while(pick!=h->head) {

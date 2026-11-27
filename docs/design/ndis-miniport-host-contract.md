@@ -1,8 +1,23 @@
 # NT 5.x NDIS miniport host (F6)
 
+**Current admission policy:** fx-ndis supersedes this document's historical
+per-image qualification/evidence gates. See [installed admission](ndis-admission.md)
+and the [local NIC inventory](ndis-pack-inventory.md). Installed INF selection
+and functional bring-up now admit the isolated NT5 host; all CPU/DMA ownership,
+deadlines and quarantine rules remain. The older gate descriptions below record
+the implementation's previous boundary, not an active evidence requirement.
+
 Status: f6-03 research and implementation contract; host census only. No binary
 driver has been loaded or qualified by this step. The owner-pack binaries stay
 outside Git. The lead must review this contract before f6-04–f6-07 code.
+
+Round 8 amendment to the historical NT5 scope below: versioned NT NDIS
+3.0/4.0 registration and legacy services now share the isolated NT5-compatible
+upper edge; see [current host decisions](ndis-host-netif.md). The historical
+exclusion of NT3/4 no longer describes registration support. Win9x LE/VxD
+loading, its VMM service ABI and install semantics remain unimplemented; they
+are required continuation work under fx-ndis, not an owner scope exclusion.
+Original drivers remain unexecuted by the host fixtures.
 
 ## Research and repository comparison
 

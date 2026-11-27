@@ -57,6 +57,7 @@ struct ntimage_platform {
     struct ndis_flag_table *flag_table;
     struct ndis_flag_workspace *flag_workspace;
     int (*seal_code)(void *,const struct pe_image *);
+    int (*discard_init)(void *,struct pe_image *);
 };
 struct ntimage {
     struct pe_image pe;
@@ -64,12 +65,13 @@ struct ntimage {
     struct pe_ops ops;
     struct ntimage_platform platform;
     const char *file; /* pinned caller-owned name */
-    bool loaded, entered, quarantined, scanned, flags_prepared;
+    bool loaded, entered, quarantined, scanned, flags_prepared, init_discarded;
     uint32_t scan_rva;
     uint8_t hash[32];
 };
 int ntimage_load(struct ntimage *, const void *, uint32_t, const char *, const struct ntimage_platform *);
 int ntimage_unload(struct ntimage *);
+int ntimage_discard_init(struct ntimage *);
 bool ntimage_executable(const struct ntimage *, uint32_t address);
 /* Production gate is deliberately closed until ND12 independent exception,
  * nonreturn watchdog and per-profile fence evidence are cross-reviewed. */

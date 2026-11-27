@@ -570,6 +570,32 @@ static int devices(void *ctx, struct ciuki_devices_info *out) { (void)ctx; retur
 static int firmware(void *ctx, struct ciuki_firmware_page *out) { (void)ctx; return ciuki_firmware_inventory(out); }
 static int pack_scan(void *ctx,const char *root,char names[][192],unsigned capacity)
 { (void)ctx; return dp_scan(root,names,capacity); }
+static int pack_details(void *ctx,const struct ndp_device *d,struct ndp_manifest *out)
+{ (void)ctx;return dp_details(d,NDP_ROOT,out); }
+static int pack_control(void *ctx,const struct ciuki_device_record *d,int enabled)
+{
+    (void)ctx;struct ndp_manifest *m=calloc(1,sizeof(*m));if(!m) return -ENOMEM;
+    struct ndp_device device={d->bus,d->slot,d->function,d->vendor,d->device,d->sub_vendor,d->sub_device,d->revision};
+    int e=dp_details(&device,NDP_ROOT,m);
+    if(!e && strcmp(m->service,d->driver)) e=-ENODEV; /* native owner keeps its path */
+    free(m);if(e) return e==-ENOENT?-ENODEV:e;
+    struct ciuki_driver_control q={.version=CIUKI_DRIVER_CONTROL_VERSION,.size=sizeof(q),
+        .action=enabled?CIUKI_DRIVER_BIND_DEVICE:CIUKI_DRIVER_UNBIND_DEVICE,.device_id=d->id};
+    if(ciuki_driver_control(&q)) return -errno;
+    return q.status==CIUKI_DRIVER_REQ_DONE?q.result:-EINPROGRESS;
+}
+static int network_adapter_name(void *ctx,const struct ciuki_net_control *n,char *out,size_t cap)
+{
+    (void)ctx;struct ciuki_devices_info *info=calloc(1,sizeof(*info));if(!info) return -ENOMEM;
+    info->version=CIUKI_DEVICES_VERSION;info->size=sizeof(*info);int found=-ENOENT;
+    if(!ciuki_devices(info) && cp_snapshot_valid(info)) for(unsigned i=0;i<info->count;i++) {
+        const struct ciuki_device_record *d=&info->devices[i];
+        if(d->class_id==CIUKI_DEVICE_NETWORK && d->vendor==n->pci_vendor && d->device==n->pci_device && d->generation==n->generation) {
+            snprintf(out,cap,"%s",d->name);found=0;break;
+        }
+    }
+    free(info);return found;
+}
 static int pack_query(const struct ndp_device *d,const struct ndp_manifest *m,struct ciuki_driver_pack_query *q)
 {
     memset(q,0,sizeof(*q)); q->version=CIUKI_DRIVER_PACK_VERSION; q->size=sizeof(*q);
@@ -619,7 +645,7 @@ static int pack_install(void *ctx,const struct dp_plan *plan,const char *root,ch
     if(plan->manifest.enabled) {
         struct ciuki_driver_pack_query q;
         if(pack_query(&plan->manifest.device,&plan->manifest,&q) || !q.qualified || q.busy) {
-            snprintf(reason,160,_("Qualification changed or the driver host is busy. Select the package again.")); return -EBUSY;
+            snprintf(reason,160,_("Device eligibility changed or the driver host is busy. Select the package again.")); return -EBUSY;
         }
     }
     struct ciuki_driver_pack_job *job=calloc(1,sizeof(*job));
@@ -2072,7 +2098,7 @@ static int control_init(struct cp_main *m,int channel,int page,unsigned game,con
 #endif
     h->menu_begin=menu_begin_io;h->menu_poll=menu_poll_io;h->menu_explore=menu_explore;
     h->pack_scan=pack_scan; h->pack_preview=pack_preview;
-    h->pack_install=pack_install; h->pack_remove=pack_remove;
+    h->pack_install=pack_install; h->pack_remove=pack_remove; h->pack_details=pack_details; h->network_adapter_name=network_adapter_name; h->pack_control=pack_control;
     h->startup_list=startup_list; h->startup_enable=startup_enable;
     h->programs_page=programs_page; h->programs_refresh=programs_refresh; h->programs_scanning=programs_scanning; h->uninstall_list=win32_uninstall_list; h->program_remove=program_remove; h->log=program_log;
     h->dos_programs_state=dos_programs_state;h->windows_programs_state=windows_programs_state;

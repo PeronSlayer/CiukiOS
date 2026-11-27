@@ -8,7 +8,26 @@
 #include <ciuki/net.h>
 #include <ciuki/mm.h>
 #include <ciuki/desktop.h>
+#include <ciuki/sha256.h>
 struct package_reader { struct vfs_table table; char directory[160]; };
+extern bool net_native_preferred(const struct pci_func *) __attribute__((weak));
+/* A writer holds the SYSTEM store's deny-all handle through durable commit
+ * and recovery. Readers retain a deny-write handle until table destruction.
+ * Legacy stores without a lock remain readable, but an outstanding BEGIN
+ * always closes admission, including a failed recovery on this boot. */
+static int catalog_idle(struct package_reader *r,bool take_lock)
+{
+    char path[240];
+    if(take_lock) {
+        if(!folder_path(path,sizeof(path),"C:",FOLDER_ID_DRIVERS,"_ndp.lock")) return 0;
+        int lock=vfs_open(&r->table,path,VFS_READ,VFS_DENY_WRITE,0);
+        if(lock<0 && lock!=-FS_ENOENT && lock!=-FS_ENOTDIR) return 0;
+    }
+    if(!folder_path(path,sizeof(path),"C:",FOLDER_ID_DRIVERS,"_ndp.transaction/begin.ndp")) return 0;
+    int begin=vfs_open(&r->table,path,VFS_READ,VFS_DENY_WRITE,0);
+    if(begin>=0) { (void)vfs_close(&r->table,begin);return 0; }
+    return begin==-FS_ENOENT || begin==-FS_ENOTDIR;
+}
 static int read_package(void *arg,const char *name,uint32_t offset,void *out,size_t bytes,size_t *got)
 {
     struct package_reader *r=arg; char path[240]; size_t len=strlen(r->directory),n=strlen(name);
@@ -24,6 +43,7 @@ static int match_device(const struct ndp_device *d,const struct pci_func *p)
 {
     if(!p || p->class_code!=2 || p->subclass!=0 || d->bus!=p->bus || d->slot!=p->dev || d->function!=p->fn ||
        d->vendor!=p->vendor || d->device!=p->device || d->revision!=p->revision || d->sub_vendor!=p->sub_vendor || d->sub_device!=p->sub_device) return 0;
+    if(net_native_preferred && net_native_preferred(p)) return 0;
     /* An installed package never steals an active, stopped or quarantined
      * native adapter. The existing registry checks remain the final owner. */
     for(unsigned i=0;i<net_count();i++) {
@@ -42,29 +62,86 @@ int ndis_package_admit(const char *path,const uint8_t hash[32],const struct pci_
     if(!slash || slash-package>=64 || !ndp_component(slash+1)) return 0;
     char name[64]; memcpy(name,package,(size_t)(slash-package)); name[slash-package]=0;
     if(!ndp_component(name)) return 0;
+    size_t name_bytes=strlen(name);
+    if((name_bytes>=6 && !strncmp(name+name_bytes-6,".stage",7)) ||
+       (name_bytes>=7 && !strncmp(name+name_bytes-7,".remove",8))) return 0;
     struct storage *storage=storage_get();
     if(!storage || !storage->ready || storage->stopped) return 0;
     struct package_reader *r=desktop_buffer_alloc(sizeof(*r),MM_IO_REQUEST); struct ndp_manifest *m=desktop_buffer_alloc(sizeof(*m),MM_IO_REQUEST);
     if(!r || !m) { if(r) desktop_buffer_free(r,sizeof(*r),MM_IO_REQUEST); if(m) desktop_buffer_free(m,sizeof(*m),MM_IO_REQUEST); return 0; }
     int ok=0; memset(r,0,sizeof(*r));
     if(vfs_table_init(&storage->vfs,&r->table,2)) goto done;
+    if(!catalog_idle(r,true)) goto close;
     /* fx-folderids: the package folder is below the DRIVERS folder (ID 49). */
     if(!folder_path(r->directory,sizeof(r->directory),"C:",FOLDER_ID_DRIVERS,name)) goto close;
-    size_t got=0,at=0;
-    while(at<sizeof(*m)) {
-        if(read_package(r,"manifest.ndp",(uint32_t)at,(uint8_t *)m+at,sizeof(*m)-at,&got) || !got || got>sizeof(*m)-at) goto close;
-        at+=got;
-    }
+    uint8_t removed;size_t removed_bytes=0;
+    if(!read_package(r,"remove.ndp",0,&removed,1,&removed_bytes)) goto close;
+    if(!ndp_read_manifest(m,"manifest.ndp",read_package,r)) goto close;
     if(!ndp_manifest_valid(m) ||
-       !m->enabled || strncmp(m->package,name,sizeof(m->package)) || strncmp(m->files[m->binary].name,slash+1,64) || memcmp(m->files[m->binary].hash,hash,32) ||
+       !ndp_manifest_local_only(m) || !m->enabled || strncmp(m->package,name,sizeof(m->package)) || strncmp(m->files[m->binary].name,slash+1,64) || memcmp(m->files[m->binary].hash,hash,32) ||
        (qualified_seal && memcmp(m->seal,qualified_seal,32))) goto close;
-    uint8_t extra; if(read_package(r,"manifest.ndp",sizeof(*m),&extra,1,&got) || got) goto close;
-    int present=p ? system_admit(system_pci_id(p->bus,p->dev,p->fn),m->service) && match_device(&m->device,p) && ndis_qualified_package(hash,p,m->seal) : 0;
+    if(!ndp_id_rank(m->hardware_id,&m->device,0)) goto close;
+    int present=p ? system_admit(system_pci_id(p->bus,p->dev,p->fn),m->service) && match_device(&m->device,p) : 0;
     if(!p) for(unsigned i=0;i<pci_count();i++) {
         const struct pci_func *candidate=pci_get(i);
-        if(system_admit(system_pci_id(candidate->bus,candidate->dev,candidate->fn),m->service) && match_device(&m->device,candidate) && ndis_qualified_package(hash,candidate,m->seal)) { present=1; break; }
+        if(system_admit(system_pci_id(candidate->bus,candidate->dev,candidate->fn),m->service) && match_device(&m->device,candidate)) { present=1; break; }
     }
-    if(present && ndp_verify(m,&m->device,read_package,r)) ok=1;
+    if(present && ndp_verify(m,&m->device,read_package,r) && catalog_idle(r,false)) ok=1;
  close: vfs_table_destroy(&r->table);
  done: desktop_buffer_free(m,sizeof(*m),MM_IO_REQUEST); desktop_buffer_free(r,sizeof(*r),MM_IO_REQUEST); return ok;
+}
+int ndis_package_find(const struct pci_func *p,struct ndp_manifest *out,char path[240])
+{
+    struct storage *s=storage_get();
+    if(!p || !out || !path || !s || !s->ready || s->stopped) return 0;
+    struct search { struct package_reader reader;struct vfs_find find;struct fat_entry entry;struct ndp_manifest m; };
+    struct search *q=desktop_buffer_alloc(sizeof(*q),MM_IO_REQUEST);
+    if(!q) return 0;
+    memset(q,0,sizeof(*q));int found=0;
+    if(vfs_table_init(&s->vfs,&q->reader.table,2)) goto done;
+    if(!catalog_idle(&q->reader,true)) goto close;
+    char pattern[180];
+    if(!folder_path(pattern,sizeof(pattern),"C:",FOLDER_ID_DRIVERS,"*")) goto close;
+    int e=vfs_find_first(&q->reader.table,pattern,FAT_ATTR_DIR|FAT_ATTR_HIDDEN|FAT_ATTR_SYSTEM,&q->find,&q->entry);
+    unsigned scanned=0;
+    while(!e && scanned++<4096) {
+        const char *name=q->entry.name;size_t n=strlen(name);
+        if((q->entry.attr&FAT_ATTR_DIR) && ndp_component(name) && n<64 &&
+           !(n>=6 && !strncmp(name+n-6,".stage",7)) && !(n>=7 && !strncmp(name+n-7,".remove",8)) &&
+           folder_path(q->reader.directory,sizeof(q->reader.directory),"C:",FOLDER_ID_DRIVERS,name) &&
+           ndp_read_manifest(&q->m,"manifest.ndp",read_package,&q->reader) &&
+           ndp_manifest_valid(&q->m) && q->m.enabled && !strncmp(name,q->m.package,sizeof(q->m.package)) &&
+           match_device(&q->m.device,p) && ndp_id_rank(q->m.hardware_id,&q->m.device,0)) {
+            char candidate[240];
+            ksnprintf(candidate,sizeof(candidate),NDP_ROOT "/%s/%s",name,q->m.files[q->m.binary].name);
+            if(ndis_package_admit(candidate,q->m.files[q->m.binary].hash,p,q->m.seal)) {
+                if(found) { found=0;goto close; } /* contradictory installations */
+                *out=q->m;memcpy(path,candidate,strlen(candidate)+1);found=1;
+            }
+        }
+        e=vfs_find_next(&q->reader.table,&q->find,&q->entry);
+    }
+    if(!e || (e!=-FS_ENOENT && e!=-FS_ENOTDIR)) found=0;
+ close:vfs_table_destroy(&q->reader.table);
+ done:desktop_buffer_free(q,sizeof(*q),MM_IO_REQUEST);return found;
+}
+int ndis_package_read_file(const struct ndp_manifest *m,unsigned index,void *out,uint32_t bytes)
+{
+    struct storage *s=storage_get();
+    if(!m || !out || !ndp_manifest_valid(m) || index>=m->file_count || bytes!=m->files[index].bytes ||
+       !s || !s->ready || s->stopped) return 0;
+    struct package_reader *r=desktop_buffer_alloc(sizeof(*r),MM_IO_REQUEST);if(!r) return 0;
+    memset(r,0,sizeof(*r));int ok=0;
+    if(vfs_table_init(&s->vfs,&r->table,2)) goto done;
+    if(folder_path(r->directory,sizeof(r->directory),"C:",FOLDER_ID_DRIVERS,m->package)) {
+        size_t at=0,got=0;
+        while(at<bytes && !read_package(r,m->files[index].name,(uint32_t)at,(uint8_t *)out+at,bytes-at,&got) && got && got<=bytes-at) at+=got;
+        if(at==bytes) {
+            uint8_t digest[32],extra;sha256(out,bytes,digest);
+            ok=!memcmp(digest,m->files[index].hash,32) &&
+                !read_package(r,m->files[index].name,bytes,&extra,1,&got) && !got;
+        }
+    }
+    vfs_table_destroy(&r->table);
+ done:desktop_buffer_free(r,sizeof(*r),MM_IO_REQUEST);return ok;
 }

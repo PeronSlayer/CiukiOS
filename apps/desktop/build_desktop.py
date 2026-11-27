@@ -110,6 +110,7 @@ def inputs():
                                      ROOT / "third_party/linux-savage-drm", ROOT / "third_party/linux-dri1-drm")
                  for p in directory.rglob("*") if p.is_file() and "__pycache__" not in p.parts)
     files.append(ROOT / "sdk/private/machine_folders.h")  # fx-folderids: the user-mode folder-ID helper
+    files.append(ROOT / "sdk/private/system_ansi.h")  # NDIS INF values and UTF-8 driver labels
     files.extend(ROOT / p for p in ("src/shared/native_locations.h", "src/shared/native_machine_locations.inc",
                                     "src/shared/unicode_upper.inc"))  # fx-gap61: the SMB client's NTLMv2 account uppercasing
     files.append(ROOT / "src/kernel/fs/native_namespace.inc")  # real-mode DOS view projection

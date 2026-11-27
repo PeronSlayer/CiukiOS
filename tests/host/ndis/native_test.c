@@ -45,10 +45,9 @@ static irq_chain_handler_t irq_handler;
 static bool masker(struct ndis_native *p,bool on) { assert(p==&n || p==&n2);(void)on;masks++;return mask_success; }
 static int source(struct ndis_native *p) { assert(p==&n || p==&n2);return device_pending; }
 static bool stop(struct ndis_native *p) { assert(p==&n || p==&n2);fences++;return false; }
-static const struct ndis_qualification q={.name="synthetic",.evidence="host model only",.qualified=true,
-    .shared_mask=true,.runtime_cpu=true,.runtime_irq=true,.runtime_fence=true,.config_write={[2]=1},.bar_bytes={[1]=32},.mask=masker,.cause=source,.stop=stop};
-bool ndis_profiles_available(void) { return qualified; }
-const struct ndis_qualification *ndis_qualified_profile(const struct ntimage *i,const struct pci_func *p)
+static const struct ndis_hardware q={.name="synthetic",
+    .shared_mask=true,.config_write={[2]=1},.bar_bytes={[1]=32},.mask=masker,.cause=source,.stop=stop};
+const struct ndis_hardware *ndis_hardware_resources(const struct ntimage *i,const struct pci_func *p)
 { return qualified && i && p && !i->quarantined?&q:0; }
 const struct pci_func *pci_get(unsigned i) { assert(i==0);return &pci; }
 bool pci_irq_routed(const struct pci_func *p) { return p==&pci; }
@@ -63,6 +62,7 @@ bool irq_chain_resolve_pending(unsigned i,int h,gen_t g,uint32_t t,bool recogniz
 { assert(i==11 && h==2 && g==3 && t);(void)recognized;return true; }
 bool ndis_pci_disable(const struct pci_func *p,uint16_t *a,uint16_t *b)
 { assert(p==&n.pci || p==&n2.pci);*a=7;*b=0x400;return true; }
+bool ndis_user_image_owned(const struct ndis_user_memory *m) { return m && !m->retained; }
 bool ndis_user_mapping_owned(void *c,const struct ndis_host_map *m) { (void)c;(void)m;return true; }
 int ndis_user_mapping_apply(void *c,const struct ndis_host_map *m,bool on) { (void)c;(void)m;(void)on;return 0; }
 uint32_t as_lookup(const struct aspace *a,uint32_t va,uint32_t *pte)
@@ -102,6 +102,10 @@ int main(void)
     assert(!ndis_native_bind(&n,&task,&image,0,2,3,owner,7,0x200000,0x290000,4096,&shared,true) && !masks);
     installed=true;assert(ndis_native_bind(&n,&task,&image,0,2,3,owner,7,0x200000,0x290000,4096,&shared,true));
     assert(n.host.state==NDIS_HOST_LIVE && n.irq_attached && irq_handler && masks);
+    task.state=T_READY;assert(!ndis_native_init_hold(&n,true));
+    task.state=T_BLOCKED;assert(ndis_native_init_hold(&n,true) && n.host.init_retiring);
+    assert(!ndis_native_init_hold(&n,true));
+    assert(ndis_native_init_hold(&n,false) && !n.host.init_retiring && task.state==T_READY);
     uint8_t bytes[8];assert(ndis_native_pci_read(&n,1,bytes,7)==7 && !memcmp(bytes,config+1,7));
     assert(ndis_native_pci_intx_mask(&n,true) && (config[5]&4));
     config[6]=8;assert(ndis_native_pci_intx_cause(&n)==1 && config[6]==8);

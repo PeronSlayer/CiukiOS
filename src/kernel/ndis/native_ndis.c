@@ -7,12 +7,27 @@
 static int queue(void *ctx,enum ndis_host_kind kind,uint32_t fn,unsigned argc,const uint32_t *args,uint32_t *token)
 { return ndis_native_enqueue(ctx,kind,fn,argc,args,ndis_execution_now(),token); }
 static int result(void *ctx,uint32_t token,uint32_t *value)
-{ struct ndis_native *n=ctx;return ndis_native_take_result(n,n->host.generation,token,value); }
+{
+    struct ndis_native *n=ctx;
+    bool initializing=n->miniport.state==NDIS_MP_INITIALIZING && token==n->miniport.lifecycle;
+    if(initializing && !ndis_native_init_hold(n,true)) return 0;
+    if(!ndis_native_take_result(n,n->host.generation,token,value)) {
+        if(initializing) (void)ndis_native_init_hold(n,false);
+        return 0;
+    }
+    if(initializing) {
+        if(!ntimage_discard_init(n->host.image)) {
+            ndis_host_stop(&n->host,"ndis-init-discard",0,0,ndis_execution_now());*value=NDIS_FAILURE;
+        }
+        (void)ndis_native_init_hold(n,false);
+    }
+    return 1;
+}
 static int interrupt(void *ctx,bool install,uint32_t isr,uint32_t dpc)
 {
     struct ndis_native *n=ctx;
     if(install) { n->adapter_context=n->miniport.context;return ndis_native_irq_bind(n,isr,dpc); }
-    if(!n->qualification->mask(n,true) || n->isr_callback || n->dpc_callback || n->host.irq_pending) return 0;
+    if(!n->hardware->mask(n,true) || n->isr_callback || n->dpc_callback || n->host.irq_pending) return 0;
     /* The native registry owns synchronization and pending accounting. */
     return ndis_native_irq_unbind(n);
 }
@@ -56,7 +71,7 @@ static unsigned resources(void *ctx,void *out,unsigned capacity)
 {
     struct ndis_native *n=ctx;uint8_t list[128]={1,0,1,0};unsigned count=0;
     for(unsigned i=0;i<6;i++) {
-        uint32_t bytes=n->qualification->bar_bytes[i];if(!bytes) continue;
+        uint32_t bytes=n->hardware->bar_bytes[i];if(!bytes) continue;
         uint8_t *p=list+8+count*16;
         if(count==7) return 0;
         bool io=!!(n->pci.bar[i]&1);p[0]=io?1:3;p[1]=1;pe_put16(p+2,io?1:0);

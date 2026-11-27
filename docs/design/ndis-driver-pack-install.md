@@ -1,5 +1,12 @@
 # f6-07 local driver package import
 
+Current Round 9 continuation: NDP v2 carries global registry declarations and
+an ownership-ledger digest, with v1 readers and tested v1/v2 publication recovery.
+The live broker participant now has a prepared in-process binding; its outer
+driver-store protocol/journal connection is unfinished. Global effects still
+refuse at installation/admission. The final section records this boundary; earlier round
+notes describe their respective implementation states.
+
 The implementation follows [ND11](ndis-miniport-host-contract.md). Research
 compared `scripts/build_hwids.py` with Microsoft's
 [Manufacturer](https://learn.microsoft.com/en-us/windows-hardware/drivers/install/inf-manufacturer-section),
@@ -33,20 +40,28 @@ this does not claim power-loss atomicity beyond the native FAT rename/flush
 guarantees. The native filesystem has no symbolic links; host adapters reject
 links at every path component. All input and dependency sizes are bounded.
 
-The lead-owned production qualification table is empty. Imports therefore
-remain disabled with an explicit reason. An installed manifest cannot grant
-qualification or replace a native owner. Runtime activation still requires the
-existing exact compiled qualification, containment and ownership checks.
+fx-ndis replaces the compiled binary/profile oracle with the installed INF
+and actual functional bring-up; see [admission](ndis-admission.md) and
+[the current pack inventory](ndis-pack-inventory.md). The manifest seal and
+all dependency hashes remain integrity checks. Native source matches keep
+priority even when their owner is disabled or quarantined. The installer and
+boot path now start eligible installed packages through the isolated user host.
 
-The private `ndis_qualification.package_seal` pins the entire versioned
-manifest, including parameters and all dependency hashes. The gate checks this
-compiled authority before `ndis_native_prepare` allocates a task/image and
-again before `ndis_native_bind` changes ownership. It checks the present BDF,
-revision/subsystem, exact image hash, registry bytes and every dependency. A
-native adapter, including one retained after quarantine, takes precedence.
-Changing an enable flag or recomputing a manifest checksum never qualifies it.
+Disable/Enable use the existing kernel driver-request queue and persist the
+hardware profile first. Disabling drains TX and sets the packet filter to zero;
+it retains the host, IRQ ownership and pinned backing. Enabling restores the
+filter and preserves the functional-admission state. A faulted host cannot be
+restarted in the same boot. A previous open CKA1 attempt is skipped on the next
+boot; explicit Enable clears its failure history before a new attempt.
 
-Importer bounds are eight INFs, 128 KiB per INF, 1024 entries per INF, 511
+Driver update stages and verifies the entire new package before moving the
+previous package aside and publishing the new directory. A failed publication
+restores the old directory; uncertain rollback keeps it disabled for recovery.
+The old host's copied image, parameters and backing remain owned until reboot;
+replacement takes effect after restart. Active/quarantined hosts cannot be
+replaced. The driver-file sheet reads the committed manifest.
+
+Importer bounds are eight INFs, 512 KiB per INF, 8192 entries per INF, 4095
 characters per logical line, 16 dependency levels, 32 files (4 MiB each), and
 96 typed registry values (256 bytes each). Scans stop at 4096 directory entries,
 eight directory levels and 32 candidate INFs. Paths are at most 255 bytes and
@@ -60,3 +75,383 @@ bounded inventory. Failed cleanup retains a disabled tombstone with its
 manifest; retry finishes it. An empty tombstone left by a failed final rmdir
 can also be removed on retry. Staging recovery requires an exact matching
 transaction inventory. There is no append-only installation ledger.
+
+The larger bounded INF parser accommodates measured original Intel INFs (for
+example `UIU/e1000325.inf`, 329975 bytes) and Broadcom model tables. This is an
+installer input bound; the F6 runtime memory ceiling is unchanged. Microsoft
+[DDInstall](https://learn.microsoft.com/en-us/windows-hardware/drivers/install/inf-ddinstall-section)
+permits a plain installation section selected by an NT-decorated Models table.
+[Network characteristics](https://learn.microsoft.com/en-us/windows-hardware/drivers/network/ddinstall-section-in-a-network-inf-file)
+0x84 is physical plus optional UI metadata. [CopyFiles](https://learn.microsoft.com/en-us/windows-hardware/drivers/install/inf-copyfiles-directive)
+WARN_IF_SKIP/NOSKIP flags retain the all-files-required transaction. Optional
+[AddService event-log metadata](https://learn.microsoft.com/en-us/windows-hardware/drivers/install/inf-addservice-directive)
+stays in a private eventlog view. Its EventMessageFile is retained as literal
+text; native logging never expands an NT environment or loads a message DLL.
+Global AddReg and executable helpers still refuse with a concrete reason.
+
+The logical-line buffer follows the [4096-character INF field/string bound](https://learn.microsoft.com/en-us/windows-hardware/drivers/install/general-syntax-rules-for-inf-files#inf-size-limits), including the terminator. Destination names, selected section names and typed values keep their smaller format bounds.
+
+## Round 9: SYSTEM publication journal
+
+The lead's Round 9 contract supersedes the earlier authority exclusions as
+implementation requirements: preserve the selected INF's HKLM/HKCU/HKCR/HKR
+effects, named file destinations, owned services and registered helper DLLs;
+stage and verify everything before applying it; durably journal begin/apply/
+commit and reverse only the package's owned effects on removal. The current
+parser still refuses effects it cannot implement. Permission in the contract
+does not make a refused directive successfully installed.
+
+Research: the owner's read-only Resource Kit Appendix C, `wrkappc_6.htm`,
+defines Install, Add Registry, Delete Registry, DestinationDirs and File-List
+sections. Its LDID 12 means Windows\\Iosubsys; this differs from NT DIRID 12
+(drivers), so the NT importer must not apply its directory mapping to Win9x.
+Microsoft's retained [INF install example](https://learn.microsoft.com/en-us/windows/win32/setupapi/inf-install-section-example),
+[DestinationDirs](https://learn.microsoft.com/en-us/windows-hardware/drivers/install/inf-destinationdirs-section)
+and [file installation](https://learn.microsoft.com/en-us/windows/win32/setupapi/installing-from-an-inf-file)
+distinguish queued file copies from registry/service installation.
+[DelService](https://learn.microsoft.com/en-us/windows-hardware/drivers/install/inf-delservice-directive)
+can stop a service, while [RegisterDlls](https://learn.microsoft.com/en-us/windows-hardware/drivers/install/inf-registerdlls-directive)
+executes self-registration; neither can be represented by a successful no-op.
+The historical Windows 98 DDK download/reference could not be retrieved by the
+available network tools; no claim of reading that original DDK text is made.
+
+Comparison with `fs/update.c`: the existing update machinery keeps immutable
+verified source/rollback files until durable recovery retirement. The driver
+store previously renamed the old directory aside without a durable decision
+record. `fs/sysvc_drivers.c` now applies that same recoverable ordering to its
+currently supported package-local effects:
+
+* A SYSTEM-only `_ndp.lock` deny-all handle serializes install, removal and
+  recovery. Admission holds a deny-write reader handle while verifying the
+  catalogue. A pending BEGIN or unreadable lock refuses admission.
+* After complete staging/hash/registry verification and volume flush, immutable
+  copies of the next and previous sealed manifests go into `_ndp.transaction`.
+  Recheck device presence, host-busy state and eligibility after staging, under
+  the store lock, before publishing BEGIN; staging may have slept for disk I/O.
+  BEGIN includes their names, seals, action, version, size and SHA-256. It is
+  committed under a temporary name before durable publication.
+* Applying a replacement detaches the old directory, then publishes the
+  staged directory. An absent-target FAT rename that reserves LFN slots
+  handles longer tombstone names without relying on adjacent deleted slots.
+* A separately committed copy of BEGIN's digest selects roll-forward cleanup.
+  Before it exists, recovery removes the uncommitted new package and restores
+  the exact old directory. Removal uses the same protocol. No live package is
+  deleted during uncommitted removal.
+* Replay validates immutable inventories and identities, retains corrupt or
+  unreadable records, and is idempotent after partial cleanup. Retire BEGIN
+  durably before removing COMMIT; the opposite order could request rollback
+  after its old package was already deleted. The existing FAT/VFS durability
+  guarantees remain the underlying boundary.
+* Recovery runs before boot/rescan admission and before the next store request,
+  including safe-mode admission calls. A failure keeps new host starts closed.
+  Legacy interrupted-removal markers and NDP v1 packages remain readable.
+
+The host cut/reopen tests exercise the real SYSTEM service, FAT/VFS and sharing
+checks, not a parallel transaction simulator. They cover fresh installs,
+same-name/renamed updates, removals, both decision outcomes, repeated recovery,
+and corrupt/truncated decision records. They inject failures after durable
+boundaries; they do not claim arbitrary physical-sector power-loss coverage.
+
+This is the durable publication portion of Round 9. NDP v2 global effect and
+ownership records/migration, the SYSTEM registry-broker participant, destination
+file undo, owned service stop/removal and transactional helper execution remain
+implementation work. No new global mutation authority, manifest version, parser
+bound or F6 memory ceiling is introduced by the publication journal.
+
+Continuation comparison: Microsoft's [Advanced property parameter rules](https://learn.microsoft.com/en-us/windows-hardware/drivers/network/specifying-configuration-parameters-for-the-advanced-properties-page)
+define numeric `int`, `long`, `word` and `dword`, minimum/maximum/step constraints,
+and optional parameters that can be absent. The original Broadcom package uses
+`dword` for RxMtu and an optional empty NetworkAddress. Materialize bounded
+nonnegative numeric defaults as DWORDs, check the declared step from the minimum,
+and leave an optional empty edit default absent. Do not turn an empty optional
+address into an invalid override.
+Global registry changes, DelService, executable helpers and packages
+exceeding the private format's parameter count retain their specific refusals.
+
+Round 4 comparison: Microsoft's [DelReg directive](https://learn.microsoft.com/en-us/windows-hardware/drivers/install/inf-delreg-directive)
+defines HKR-relative key/value deletion and the KEYONLY_COMMON/32BITKEY flags.
+The upstream [ReactOS SetupAPI install implementation](https://doxygen.reactos.org/df/d7f/dll_2win32_2setupapi_2install_8c_source.html)
+processes Include/Needs first, then DelReg before AddReg, regardless of directive
+placement. Apply that order to each selected section. Deletions operate only on
+the new package's private adapter, associated-service or eventlog value tree;
+updates still construct a fresh tree and never edit the live old package.
+Delete named values or complete subtrees with case-insensitive component
+boundaries, preserving sibling prefixes and the other views. An absent key is
+already deleted. Empty value names select key deletion; 0x2000 forces key
+deletion and 0x4000 selects this host's sole 32-bit view. Multi-string deletion,
+64-bit flags, global roots and noncanonical paths refuse explicitly. Services
+sections themselves denote a global Services root, so HKR operations there
+remain refused; only the associated service's install section is private.
+Microsoft's [DelService directive](https://learn.microsoft.com/en-us/windows-hardware/drivers/install/inf-delservice-directive)
+removes installed services and may stop them; it cannot be treated as a harmless
+success in this per-adapter installer. No external implementation is copied.
+
+The installed SDK enforces a 4096-byte frame limit. The larger logical-line
+bound originally exceeded it in ten parser functions. Keep the documented INF
+limit, moving temporary line pairs to scoped heap storage, freed on every
+return. Each recursive expansion/install walk owns its own pair; depth bounds
+remain eight and sixteen respectively. Allocation failure refuses parsing;
+no stack limit, runtime network budget or compiler guard is relaxed.
+
+Round 7 removes the unsigned-only numeric-default restriction. Microsoft
+[SetupGetIntField](https://learn.microsoft.com/en-us/windows/win32/api/setupapi/nf-setupapi-setupgetintfield)
+accepts signs and decimal/hexadecimal fields. For this NT/i386 importer,
+[Windows types](https://learn.microsoft.com/en-us/windows/win32/winprog/windows-data-types)
+make int/long signed 32-bit, word unsigned 16-bit and dword unsigned 32-bit.
+Validate numeric defaults and bounds in that domain, including signed hex bit
+patterns. Validate positive steps from the declared minimum with 64-bit
+arithmetic, then materialize the same existing four-byte DWORD record. Preserve
+the original metadata strings. Malformed numbers, empty numeric fields,
+overflow, inverted ranges and off-step defaults refuse; neither the manifest
+version nor its 96-value limit changes. Direct AddReg fields keep their existing
+parser; this extension concerns Ndi defaults and their declared constraints.
+
+Round 8 extends direct AddReg DWORD data to the signed decimal/hex syntax of
+[SetupGetIntField](https://learn.microsoft.com/en-us/windows/win32/api/setupapi/nf-setupapi-setupgetintfield).
+Negative values must fit signed i386 LONG; nonnegative DWORDs retain the full
+32-bit range. Materialize their four-byte two's-complement bits. Empty fields,
+bare/repeated signs, suffixes and overflow refuse; type/operation flags retain
+their existing parser. This changes no private manifest layout or authority.
+
+## Round 9 continuation: declared effects and ownership mechanism
+
+The v2 manifest retains the exact 48088-byte v1 prefix and its seal offset,
+then adds at most 96 ordered global registry declarations and an ownership-file
+digest. Its total size is 108796 bytes. Version and size are checked before
+streaming the rest; truncated/oversized records and trailing bytes refuse.
+V1 reads zero the extension and preserve the original seal. The SYSTEM
+publication journal writes each inventory's own declared size, so rollback
+from a staged v2 update restores the original v1 record byte for byte.
+This does not assign a legacy package ownership of any global object.
+The call-99 adapter accepts both exact v1 and v2 transport extents, clears the
+unused v1 extension and checks the embedded size against the supplied length;
+an old client cannot accidentally turn trailing user memory into v2 authority.
+
+Research comparison: the local read-only Resource Kit `wrkappc_6.htm`,
+Add Registry and Delete Registry sections, distinguishes a named value from
+a complete subkey. Microsoft's [AddReg reference](https://learn.microsoft.com/en-us/windows-hardware/drivers/install/inf-addreg-directive)
+specifies NOCLOBBER, OVERWRITEONLY, KEYONLY and DELVAL; its
+[DelReg reference](https://learn.microsoft.com/en-us/windows-hardware/drivers/install/inf-delreg-directive)
+distinguishes an omitted value field from an explicitly empty default-value
+name. The extended parser records those operations in dependency/delete/add
+order with the originating INF, section and logical entry ordinal. String,
+binary and DWORD additions retain the existing NT data encoding; this is not
+Win9x's different flag interpretation. Global key/value identities currently
+require ASCII pending the broker's Windows Unicode name-folding interface.
+An INF whose text conversion replaced a non-ASCII character cannot declare
+global effects: refuse it explicitly, including substitutions in value data,
+instead of recording a different registry name or value. Lossless system-ACP
+and UTF-16 INF materialization remains part of the broker integration work.
+Unsupported types/flags and oversized identities refuse. These are declarations
+for a transaction, not successfully applied hive mutations. The original
+Windows 98 DDK INF help remains unavailable through the attempted primary
+download/reference URLs; no reading of it is claimed.
+
+`ndis/reg_effects.c` provides the bounded mechanism. Preparation snapshots
+exact object identity, prior value/type/bytes/owner, proposed state and resulting
+ownership without mutating a hive. HKCU uses the retained initiator's uid,
+including when another administrator updates/removes an old package. HKCR
+canonicalizes to the existing broker's HKLM Software\\Classes view, as
+`w32srv/registry.c:resolve` already does; it cannot acquire a second claim through
+an alias. The current Microsoft [HKCR page](https://learn.microsoft.com/en-us/windows/win32/sysinfo/hkey-classes-root-key)
+also documents a newer merged user/machine view; that is not silently imported
+as Windows 98 behavior or a change to this repository's existing view.
+
+A sealed plan and a sealed ownership ledger hold at most 192 distinct objects
+(the union of old/new 96-effect plans). Preparation handles replacement,
+NOCLOBBER and overwrite-only semantics, restores removed prior owned objects,
+refuses competing package claims and preserves system/other-package values.
+Removal restores a pre-existing system value instead of deleting it. Recovery
+compares both exact current state and owner, is idempotent after each applied
+record, refuses forward conflicts and preserves intervening ownership during
+undo. Enumeration is bounded and verifies subtree component boundaries.
+Binding the ledger to a manifest checks that every claimed object is declared;
+installed integrity checks hash the complete `ownership.ndp`, refusing a missing,
+changed, short or extended file. Empty v1 migration yields no global claims.
+This mechanism allocates nothing; its caller must use bounded heap storage
+for the plan/ledger, not a kernel stack. No network memory ceiling is raised.
+
+**Integration at this earlier continuation remained incomplete.** The live registry broker participant,
+ownership persistence/invalidation on other clients' writes, implicit parent-key
+ownership, prepared-plan publication and broker flush before outer COMMIT are
+not wired. Both install routes and runtime admission explicitly refuse an
+effect-bearing manifest or an attached ownership ledger. No hive file is written
+behind the broker cache; no HKLM/HKCU/HKCR declaration is reinterpreted as HKR.
+Destination files, extra owned services, helper execution and Win9x installation
+remain subsequent work. The standalone cut/replay fixture is mechanism evidence;
+the real FAT/VFS fixture proves package-local publication, v1-to-v2 update and
+rollback only. Neither proves a live global transaction or original driver start.
+
+## Round 9: prepared live registry participant
+
+Research compared the read-only Resource Kit Appendix C, `wrkappc_6.htm`, Add
+Registry/Delete Registry, with Microsoft's [AddReg reference](https://learn.microsoft.com/en-us/windows-hardware/drivers/install/inf-addreg-directive)
+and [DelReg reference](https://learn.microsoft.com/en-us/windows-hardware/drivers/install/inf-delreg-directive).
+The declarations create keys and typed values; ownership also has to include
+the missing parent keys needed to materialize them. Only parents of declared
+creations can bind to a package ledger. Creating parents precedes values;
+removal removes values before children and parents. Shared parents remain,
+and rollback relinquishes a parent claim if a foreign child appeared after
+BEGIN. No system/other-package child is recursively removed.
+
+Microsoft's [RegSetValueExW](https://learn.microsoft.com/en-us/windows/win32/api/winreg/nf-winreg-regsetvalueexw)
+documents counted string storage; [RegFlushKey](https://learn.microsoft.com/en-us/windows/win32/api/winreg/nf-winreg-regflushkey)
+distinguishes immediately visible changes from completed persistence. The
+existing broker's `rb_registry_step` already requires allocation failures to
+precede its memory change and retains dirty memory after a flush failure.
+The new participant uses that contract: clone the affected hives, replay the
+verified plan against detached trees, then publish without allocation, preserving
+pre-existing key pointers/open handles. The callback refuses stale state before
+mutation. A failed detached write poisons the batch so it cannot be published.
+Existing cache fences and the exact CRG slot commit path remain in use.
+Restart cut/replay coverage starts with an already committed machine/user hive.
+A previously unpersisted user profile has no valid old slot to fall back to
+after an interrupted first write. The outer BEGIN must also retain a complete
+baseline hive image and its retained profile identity, and restore/load that
+baseline through the broker before per-object recovery. This first-slot recovery
+is still part of the unfinished outer journal integration; it is not supplied
+by an in-memory retry or claimed by the committed-slot tests.
+Cloning is bounded by three affected hives and 12 MiB of copied node/value/map
+storage; declared replay additions remain bounded by 192 plan objects and three
+metadata paths. This is installer broker scratch, not a new F6 runtime allowance.
+Allocation/capacity failure refuses before live mutation.
+
+Ownership uses versioned private binary records under protected
+`Software\CiukiOS\DriverPacks\Ownership` in each object's own machine/user hive.
+The normal hive format and recovery tools see ordinary keys/values. Data and
+ownership therefore commit in one existing hive slot. Successful nonparticipant
+value writes/deletes relinquish claims; an identical-byte rewrite persists the
+ownership removal even though the value itself needs no rewrite. Ordinary key
+deletion relinquishes descendant claims. Whole-machine-hive replacement drops
+old claims and strips the replacement image's claims; it cannot forge ownership.
+Clients cannot mutate the protected metadata or delete an ancestor holding it.
+Registry identity comparisons fold ASCII letters only, preserving punctuation
+such as `@`/backtick and brackets/braces as distinct names. The same audit fixes
+the package/media comparison helpers: Microsoft's [PCI ID formats](https://learn.microsoft.com/en-us/windows-hardware/drivers/install/identifiers-for-pci-devices)
+require the actual separator characters, not a pipe in place of a backslash or
+DEL in place of an underscore. Selection still uses the owner's existing rank
+order. KEYONLY on an existing shared key keeps its current owner unchanged.
+
+The live adapter converts complete counted UTF-16 REG_SZ values to the shared
+system ACP with explicit malformed/unrepresentable/oversize errors; new values
+use the inverse of that same CP1252 table. Binary/DWORD retain exact bytes.
+Unsupported native types or non-ASCII identities refuse during preparation.
+Client-loaded hives attached below those roots remain separate participants
+and cannot be reached through the machine/user ownership view.
+No silent substitution or conversion into HKR occurs. These are the current
+manifest's limits, not claims of complete Unicode INF support.
+
+`rb_ndp_open` scopes HKCU to the authenticated initiating link and, for an update,
+the previous installed uid's committed profile through `rb_user_branch`.
+The disabled user's hive remains their own. Open/stage/publish/close is one
+serialized broker request; it must not yield to other RPC/profile maintenance.
+There is deliberately no new wire operation exposing an arbitrary sealed plan
+as registry authority. The original Windows 98 DDK download was unavailable
+through the network tool; original DDK INF-reference verification remains open.
+
+**The outer integration still remains:** authenticate and verify selected-INF
+effects in SYSTEM, persist initiating/previous account and profile identities,
+publish the immutable plan with its BEGIN digest, drive this participant through
+the existing store journal, flush all participants before COMMIT, recover before
+admission and bind the final ledger into the manifest. Global installation and
+admission refusals remain until that end-to-end path works. Named destination
+files, owned services/helpers, Win9x/LE and original-driver runtime evidence remain.
+
+## Round 9: staged-INF verification before registry preparation
+
+The read-only Resource Kit Appendix C `wrkappc_6.htm`, Add Registry/Delete
+Registry, requires those sections to be referenced by the selected Install
+section. Microsoft's [INF syntax reference](https://learn.microsoft.com/en-us/windows-hardware/drivers/install/general-syntax-rules-for-inf-files)
+describes selection through Manufacturer/Models/DDInstall; its
+[AddReg reference](https://learn.microsoft.com/en-us/windows-hardware/drivers/install/inf-addreg-directive)
+distinguishes the declaration's target, type and operation. A valid checksum
+of caller-provided declarations establishes none of that selection authority.
+The original [Windows 98 DDK download](https://download.microsoft.com/download/win98se/install/gold/w98/en-us/98ddk.exe)
+was retried but could not be retrieved. This continuation does not claim to
+have verified the original DDK INF reference or Win9x flag semantics.
+
+`dp_verify_staged` reuses the importer to parse the actual selected staged INF
+and its declared Include/Needs inputs. It reads only inventory basenames through
+a trusted immutable snapshot reader; it cannot fall back to original media or
+an undeclared file. After streaming the complete file/private-registry hashes
+and extents, it compares the full canonical selection, files, private parameters
+and ordered global declarations, including each originating INF/section/entry.
+The current installer target remains NT 5.2 x86. Enable/disabled intent and the
+separately bound ownership digest are not inferred from INF text. Reserved/
+unused record bytes cannot carry extra declarations. Re-sealing a changed
+effect, selection or private value therefore cannot authorize it.
+
+`rb_ndp_prepare` is a private in-process binding over that verifier and the real
+live hive participant. New package manifests cannot supply ownership. For an
+update/removal it reads the old immutable snapshot's `ownership.ndp` itself,
+validates its size, seal, manifest digest, declared claims and retained old uid,
+then feeds the ledger into the shared planner. A v1 package contributes no global
+claims. Preparation mutates no live registry object. A successful preparation
+binds that participant to the resulting plan digest; another plan cannot replace
+it at publication. The low-level replay interface remains private for recovery.
+
+Installer checks use full kernel/account inspection, including when ordinary
+registry requests use the optional cheap live-link check. The participant
+revalidates the retained endpoint, process/session/role, administrator authority,
+account generation, profile path, volume and machine SID before preparation and
+again before memory publication. An update also revalidates the previous user's
+profile identity; disabled users keep their own hive. Changed/recreated accounts
+refuse rather than redirecting HKCU. These identities must still be encoded into
+the durable outer BEGIN and checked when recovering after a restart.
+
+The shared [system ACP contract](ndis-host-netif.md) and Microsoft's
+[CP1252 mapping](https://www.unicode.org/Public/MAPPINGS/VENDORS/MICSFT/WINDOWS/CP1252.TXT)
+replace the parser's previous `?` substitution. ANSI input preserves its bytes;
+UTF-16 LE/BE, including the existing BOM-less detection, must map exactly into
+that page. Malformed/unrepresentable text and UTF-8 BOM input refuse explicitly.
+The original full bounded model/provider names retain accents and punctuation.
+Private configuration/instance names convert through the same table to NDIS
+UTF-16; UI labels convert to UTF-8 and clip only between complete code points.
+Global registry identities remain ASCII until Unicode folding is integrated;
+no identity is changed to make it fit. This does not complete all INF name,
+registry type/flag or private-capacity cases.
+
+**The outer transaction is still unconnected.** These snapshot readers are
+trusted private interfaces, not new caller-accessible RPC authority. The kernel
+must provide frozen SYSTEM staging/installed snapshots and authenticate their
+initiator; persist the complete plan, identities, ownership and first-profile
+baseline images; serialize the broker/filesystem decision; and recover before
+admission. Neither installation/admission refusal is removed. No first-profile
+crash recovery, original installer, LE/VxD or original-driver execution success
+follows from the preparation tests. The 384-byte UTF-8 display cache is included
+in the existing `sizeof(installed)` MM_NET allocation; no memory ceiling changes.
+
+## Round 9: authenticated store snapshots
+
+Research again compared the read-only Resource Kit Appendix C
+`wrkappc_6.htm` Add Registry/Delete Registry with Microsoft's
+[AddReg declaration](https://learn.microsoft.com/en-us/windows-hardware/drivers/install/inf-addreg-directive).
+The selected staged INF, rather than a caller's sealed effect array, supplies
+declaration authority. [RegFlushKey](https://learn.microsoft.com/en-us/windows/win32/api/winreg/nf-winreg-regflushkey)
+also keeps verification distinct from durable publication. The original
+[Windows 98 DDK archive](https://download.microsoft.com/download/win98se/install/gold/w98/en-us/98ddk.exe)
+was unavailable through the web tool; original DDK verification remains open.
+
+The private call-99 driver-pack snapshot record is restricted to the SYSTEM
+REGISTRY role and an accepted REGISTRY endpoint. The kernel acquires that
+endpoint's initiating subject, checks administrator rights, uses its retained
+namespace for source reads, checks the actual PCI identity, recovers the store,
+and stages/verifies the full inventory under the exclusive store lock. It
+selects the previous package itself. Each snapshot has a separate bounded VFS
+table, with deny-write handles pinned for every declared file and metadata
+record; callers can read only those basenames. File bytes are streamed, not
+copied into an unbounded memory snapshot. Reads revalidate the exact retained
+link and a nonreused token. Closing drops the handles before deleting only the
+new stage; installed files never change. Process exit invalidates the snapshot;
+the next store operation retires abandoned state before acquiring the lock.
+
+REGISTRY's private preparation request uploads bounded manifest/source/root
+bytes through its existing authenticated link. Those bytes select a candidate,
+never a registry plan. The production kernel adapter opens/reads/closes the
+snapshot, and the participant reconstructs the INF declarations and reads old
+ownership from it. The request returns a plan digest and counts only. It applies
+no hive change and retains no user-controlled plan for replay. The outer
+coordinator still has to persist the plan, frozen identities and full baseline
+hives before apply, flush all participants before COMMIT, bind ownership into
+the manifest, and recover on restart. Global-effect installation/admission
+refusals therefore remain until that transaction is complete.

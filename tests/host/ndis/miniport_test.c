@@ -4,6 +4,9 @@
 #undef main
 #include "src/kernel/ndis/ndis_services.h"
 #include <stddef.h>
+#include "src/kernel/ndis/activation.h"
+static struct ndis_activation *admission;
+static bool defer_start,fail_initialize,attempt_marker;
 #include "tests/host/ndis/census_imports.h"
 static struct ndis_miniport mp;
 static struct ndis_services ns;
@@ -11,6 +14,7 @@ static struct ndis_channel channel;
 static struct ndis_channel_shared shared;
 static struct { uint32_t token,fn,args[6],value;bool ready,live; } cq[32];
 static struct ndis_chars32 chars;
+static unsigned chars_bytes=sizeof(struct ndis_chars32);
 static unsigned completed,returned,records,irqs,transferred;
 static bool deserialize,pending_oid,reset_async,inline_complete,carrier;
 static uint32_t send_status,rx_packet;
@@ -38,7 +42,7 @@ static int mp_irq(void *ctx,bool install,uint32_t isr,uint32_t dpc)
 { (void)ctx;if(install) { assert(isr==0x100000+ISR && dpc==0x100000+DPC);irqs++; }else irqs--;return 1; }
 static void mp_link(void *ctx,bool on) { (void)ctx;carrier=on; }
 static void mp_record(void *ctx,const char *phase) { (void)ctx;assert(phase);records++; }
-static void done(void *ctx,uint32_t token,int status) { (void)ctx;assert(token);assert(status==0 || status==-1);completed++; }
+static void done(void *ctx,uint32_t token,int status) { (void)ctx;assert(token);assert(status==0 || status==-1);completed++;if(admission) ndis_activation_packet(admission,true,status==0); }
 static unsigned fake_pci(void *ctx,bool write,unsigned off,void *data,unsigned n)
 { (void)ctx;(void)write;(void)off;memset(data,0,n);return n; }
 static uint32_t fake_port(void *ctx,unsigned base,unsigned bytes,bool release)
@@ -81,14 +85,20 @@ static bool run_callback(void)
     case ENTRY: {
         uint32_t ca=ndis_nt_pool(&r,0,sizeof(chars),1);assert(ca && wr(0,ca,&chars,sizeof(chars)));
         uint32_t v[4]={mp.scratch+64,0x20d000,0x20d100,0};assert(!svc(NDIS_OP_NdisInitializeWrapper,v,4));
-        uint32_t reg[3]={mp.wrapper,ca,sizeof(chars)};assert(!svc(NDIS_OP_NdisMRegisterMiniport,reg,3));break;
+        uint32_t reg[3]={mp.wrapper,ca,chars_bytes};assert(!svc(NDIS_OP_NdisMRegisterMiniport,reg,3));break;
     }
     case INIT: {
+        if(fail_initialize) { result=NDIS_FAILURE;break; }
         uint32_t medium;assert(a[3]==1 && a[4]==mp.adapter && rd(0,a[2],&medium,4) && medium==0);
         uint32_t selected=0;assert(wr(0,a[1],&selected,4));
         uint32_t context=ndis_nt_pool(&r,0,64,1);
-        uint32_t v[5]={mp.adapter,context,3,NDIS_BUS_MASTER|(deserialize?NDIS_DESERIALIZE:0),5};
-        assert(!svc(NDIS_OP_NdisMSetAttributesEx,v,5) && mp.hang_seconds==2);
+        if(mp.chars.major==3) {
+            uint32_t v[4]={mp.adapter,context,0xaabbcc01,5}; /* BOOLEAN is the low byte */
+            assert(!svc(NDIS_OP_NdisMSetAttributes,v,4) && mp.hang_seconds==2 && mp.serialized);
+        } else {
+            uint32_t v[5]={mp.adapter,context,3,NDIS_BUS_MASTER|(deserialize?NDIS_DESERIALIZE:0),5};
+            assert(!svc(NDIS_OP_NdisMSetAttributesEx,v,5) && mp.hang_seconds==2);
+        }
         /* A miniport that treats its optional control device as optional continues initialization. */
         uint32_t dev[6]={mp.wrapper,0x20d000,0x20d100,0x20d200,0x20d300,0x20d400},unchanged=0xa5a5a5a5;
         assert(wr(0,0x20d400,&unchanged,4));
@@ -99,8 +109,11 @@ static bool run_callback(void)
     case QUERY:result=query_oid(a);break;
     case SET:assert(wr(0,a[4],a+3,4));break;
     case SEND: {
-        uint32_t packet;assert(a[2]==1 && rd(0,a[1],&packet,4));
-        assert(wr(0,packet+100,&send_status,4));
+        uint32_t packet=a[1];
+        if(mp.chars.send_packets) {
+            assert(a[2]==1 && rd(0,a[1],&packet,4));
+            assert(wr(0,packet+100,&send_status,4));
+        } else { assert(a[2]==0);result=send_status; }
         if(inline_complete) assert(ndis_mp_send_complete(&mp,packet,NDIS_SUCCESS));break;
     }
     case RETURN:assert(a[1]==rx_packet);returned++;break;
@@ -123,6 +136,7 @@ static void until_running(void)
 { for(unsigned i=0;i<200 && mp.state!=NDIS_MP_RUNNING;i++) tick();assert(mp.state==NDIS_MP_RUNNING && carrier); }
 static void mp_setup(bool deserialized)
 {
+    chars_bytes=sizeof(struct ndis_chars32);
     setup();h.depth=h.count=0;h.irql=0;
     memset(cq,0,sizeof(cq));memset(&ns,0,sizeof(ns));completed=returned=records=irqs=transferred=0;
     deserialize=deserialized;pending_oid=true;reset_async=inline_complete=false;send_status=NDIS_PENDING;
@@ -135,6 +149,7 @@ static void mp_setup(bool deserialized)
         .query=0x100000+QUERY,.set=0x100000+SET,.reset=0x100000+RESET,.send_packets=0x100000+SEND,
         .return_packet=0x100000+RETURN,.transfer=0x100000+TRANSFER,.isr=0x100000+ISR,.handle_irq=0x100000+DPC,
         .pnp=0x100000+PNP,.shutdown=0x100000+SHUTDOWN};
+    if(defer_start) return;
     assert(ndis_mp_start(&mp,0x20d000,0x20d100));until_running();assert(irqs==1 && records>=4);
     struct ndis_block32 block;assert(rd(0,mp.adapter,&block,sizeof(block)));
     assert(block.send_complete==0x500000+NDIS_OP_NdisMSendComplete*32 && block.adapter_context==mp.context);
@@ -148,6 +163,7 @@ static void rx(void)
     assert(wr(0,rx_packet,&p,sizeof(p)) && ndis_mp_receive(&mp,&rx_packet,1));
     uint8_t out[NDIS_RING_FRAME];unsigned length;
     assert(ndis_channel_receive(&channel,out,&length)==1 && length==60 && !memcmp(out,frame,60));
+    if(admission) ndis_activation_packet(admission,false,true);
     if(deserialize) { assert(!ndis_mp_receive(&mp,&rx_packet,1));tick();assert(returned==1); }
     else assert(returned==0);
     uint32_t resources=NDIS_RESOURCES;assert(wr(0,rx_packet+100,&resources,4));
@@ -189,6 +205,54 @@ static void refusal_paths(void)
     handle[0]=mp.adapter;assert(svc(NDIS_OP_NdisMPromoteMiniport,handle,1)==NDIS_NOT_SUPPORTED);
     assert(mp.state==NDIS_MP_RUNNING && device_refusals==1); /* refusals never fault or succeed */
 }
+static void instance_names(void)
+{
+    mp_setup(false);
+    uint16_t text[128];for(unsigned i=0;i<127;i++) text[i]=(uint16_t)('A'+i%26);text[127]=0;
+    uint32_t name_at=ndis_nt_pool(&r,0,8+sizeof(text),1),output_at=ndis_nt_pool(&r,0,8,1);
+    struct ndis_nt_string name={254,256,name_at+8};
+    assert(name_at && output_at && wr(0,name_at,&name,8) && wr(0,name_at+8,text,sizeof(text)));
+    ns.instance_string=name_at;uint32_t args[2]={output_at,mp.adapter};
+    assert(svc(NDIS_OP_NdisMQueryAdapterInstanceName,args,2)==NDIS_SUCCESS);
+    struct ndis_nt_string copy;uint16_t copied[128];
+    assert(rd(0,output_at,&copy,8) && copy.length==254 && copy.maximum==256 && copy.buffer!=name.buffer);
+    assert(rd(0,copy.buffer,copied,sizeof(copied)) && !memcmp(text,copied,sizeof(text)));
+    assert(ndis_nt_free(&r,copy.buffer));
+    name.maximum=255;assert(wr(0,name_at,&name,8));
+    assert(svc(NDIS_OP_NdisMQueryAdapterInstanceName,args,2)==NDIS_FAILURE);
+}
+static void original_package_services(void)
+{
+    for(unsigned fault=0;fault<8;fault++) {
+        mp_setup(false);
+        /* This query has no argument vector and describes CiukiOS's UP host. */
+        assert(ndis_service(&ns,NDIS_OP_NdisSystemProcessorCount,0)==1);
+        uint32_t source_at=ndis_nt_pool(&r,0,8,1),dest_at=ndis_nt_pool(&r,0,8,1);
+        uint32_t input_at=ndis_nt_pool(&r,0,8,1),output_at=ndis_nt_pool(&r,0,8,1);
+        uint16_t text[3]={'A',0,'B'};uint8_t canary[8];memset(canary,0xcc,sizeof(canary));
+        struct ndis_nt_string source={6,6,input_at},dest={0,8,output_at};
+        if(fault==1) dest.maximum=3; /* no space for data + terminator */
+        if(fault==2) source.length=5; /* malformed UTF-16 count */
+        if(fault==3) text[0]=0x100; /* valid but outside CP1252 */
+        if(fault==5) { text[0]=0x20ac;text[2]=0xe9; }
+        if(fault==6) text[0]=0xd800; /* unpaired high surrogate */
+        if(fault==7) text[0]=0xdc00; /* unpaired low surrogate */
+        if(fault==4) dest.buffer=input_at; /* caller buffers overlap */
+        assert(wr(0,source_at,&source,8) && wr(0,dest_at,&dest,8) &&
+               wr(0,input_at,text,sizeof(text)) && wr(0,output_at,canary,sizeof(canary)));
+        uint32_t args[2]={dest_at,source_at};
+        if(!fault || fault==5) {
+            assert(svc(NDIS_OP_NdisUnicodeStringToAnsiString,args,2)==0);
+            assert(rd(0,dest_at,&dest,8) && dest.length==3 && dest.maximum==8);
+            uint8_t converted[8];assert(rd(0,output_at,converted,sizeof(converted)));
+            const uint8_t expected[4]={fault==5?0x80:'A',0,fault==5?0xe9:'B',0};
+            assert(!memcmp(converted,expected,4) && converted[4]==0xcc);
+        } else {
+            assert(svc(NDIS_OP_NdisUnicodeStringToAnsiString,args,2)==NDIS_FAILURE && h.state==NDIS_HOST_QUARANTINED);
+            assert(!memcmp(memory+(output_at-0x200000),canary,sizeof(canary)));
+        }
+    }
+}
 static void power_sleep_test(void)
 {
     mp_setup(false);
@@ -207,9 +271,160 @@ static void power_sleep_test(void)
     }
     puts("PASS synthetic NDIS G11B: advertised power OIDs required, QUERY D3 then SET D3, asleep callback gate, D0 restart without Halt");
 }
+static bool activation_previous(void *ctx) { (void)ctx;return false; }
+static int activation_begin(void *ctx) { (void)ctx;attempt_marker=true;return 1; }
+static int activation_clear(void *ctx) { (void)ctx;attempt_marker=false;return 1; }
+static int activation_start(void *ctx) { (void)ctx;assert(attempt_marker);return ndis_mp_start(&mp,0x20d000,0x20d100); }
+static int activation_initialized(void *ctx) { (void)ctx;return mp.state==NDIS_MP_FAILED?-1:mp.state==NDIS_MP_RUNNING; }
+static void activation_stop(void *ctx,const char *why) { (void)ctx;ndis_mp_fault(&mp,why); }
+static int activation_admin(void *ctx,bool enabled)
+{
+    (void)ctx;assert(attempt_marker);uint32_t filter=enabled?9:0;
+    mp.admin_transition=true;
+    assert(ndis_mp_oid(&mp,true,0x1010e,&filter,4));
+    for(unsigned i=0;i<200 && mp.control.live;i++) tick();
+    mp.admin_transition=false;mp.admin_disabled=!enabled;
+    return !mp.control.live && mp.control.status==NDIS_SUCCESS;
+}
+static void functional_admission(void)
+{
+    struct ndis_activation a={0};
+    const struct ndis_activation_ops ops={0,activation_previous,activation_begin,activation_clear,activation_start,activation_initialized,activation_admin,activation_stop};
+    defer_start=true;mp_setup(false);defer_start=false;admission=&a;
+    assert(ndis_activation_start(&a,&ops,now/10));
+    for(unsigned i=0;i<200 && a.state==NDIS_ACT_STARTING;i++) { tick();ndis_activation_poll(&a,now/10); }
+    assert(a.state==NDIS_ACT_TESTING && mp.state==NDIS_MP_RUNNING && !attempt_marker);
+    assert(ndis_activation_probe(&a,now/10));
+    uint8_t frame[60]={0};uint32_t token;send_status=NDIS_SUCCESS;
+    assert(ndis_channel_send(&channel,frame,60,&token)==1);tick();assert(a.tx && !a.rx);
+    rx();ndis_activation_poll(&a,now/10);assert(a.state==NDIS_ACT_READY && !attempt_marker);
+    assert(ndis_activation_enable(&a,false) && mp.admin_disabled && !attempt_marker);
+    assert(ndis_activation_enable(&a,true) && !mp.admin_disabled && !attempt_marker);
+    admission=0;
+    defer_start=true;mp_setup(false);defer_start=false;fail_initialize=true;a=(struct ndis_activation){0};
+    assert(ndis_activation_start(&a,&ops,now/10));
+    for(unsigned i=0;i<200 && a.state==NDIS_ACT_STARTING;i++) { tick();ndis_activation_poll(&a,now/10); }
+    assert(a.state==NDIS_ACT_FAILED && attempt_marker && mp.state==NDIS_MP_FAILED && !ndis_host_live(&h));
+    fail_initialize=false;attempt_marker=false;
+    puts("PASS synthetic NDIS functional admission: real DriverEntry/Initialize/OIDs, completed TX and copied RX, Disable/Enable filter OIDs, failed initialize fenced");
+}
+static void legacy_registration(void)
+{
+    for(unsigned version=3;version<=5;version++) {
+        defer_start=true;mp_setup(false);defer_start=false;
+        chars.major=(uint8_t)version;chars.minor=0;chars.pnp=chars.shutdown=0;
+        chars_bytes=version==3?60:version==4?72:96;
+        if(version==3) { chars.send=chars.send_packets;chars.send_packets=chars.return_packet=0; }
+        /* Poison the absent suffix: the host must never read or publish it. */
+        memset((uint8_t *)&chars+chars_bytes,0xa5,sizeof(chars)-chars_bytes);
+        assert(ndis_mp_start(&mp,0x20d000,0x20d100));until_running();
+        assert(mp.chars.major==version && !mp.chars.minor && mp.attributes_set && mp.serialized);
+        for(unsigned i=chars_bytes;i<sizeof(mp.chars);i++) assert(!((uint8_t *)&mp.chars)[i]);
+        uint8_t frame[60]={2};frame[12]=8;uint32_t token;
+        send_status=NDIS_SUCCESS;
+        assert(ndis_channel_send(&channel,frame,sizeof(frame),&token)==1);tick();assert(completed==1);
+        send_status=NDIS_PENDING;
+        assert(ndis_channel_send(&channel,frame,sizeof(frame),&token)==1);tick();
+        assert(completed==1 && mp.tx[1].live);
+        assert(ndis_mp_send_complete(&mp,mp.tx[1].packet,NDIS_SUCCESS));tick();assert(completed==2);
+        if(version==3) {
+            uint32_t header=ndis_nt_pool(&r,0,14,1),look=ndis_nt_pool(&r,0,46,1);
+            assert(wr(0,header,frame,14) && wr(0,look,frame+14,46));
+            uint32_t indication[8]={mp.adapter,123,header,header,14,look,46,46};
+            assert(!svc(NDIS_OP_EthFilterDprIndicateReceive,indication,8));
+            assert(!svc(NDIS_OP_EthFilterDprIndicateReceiveComplete,indication,1));
+            uint8_t copied[NDIS_RING_FRAME];unsigned bytes;
+            assert(ndis_channel_receive(&channel,copied,&bytes)==1 && bytes==60 && !memcmp(copied,frame,60));
+            /* The exported alias must park and resume the same nested
+             * TransferData continuation as the macro-reached slot. */
+            uint32_t active;assert(mp_queue(0,NDIS_HOST_DPC,0x100000+DPC,0,0,&active));
+            struct ndis_host_event event;assert(ndis_host_take(&h,now/10,&event));
+            indication[6]=4;
+            assert(!svc(NDIS_OP_EthFilterDprIndicateReceive,indication,8));
+            struct trap_frame tf={.cs=0x1b,.eip=0x100050,.eflags=0x202,.user_esp=0x20c000};
+            assert(ndis_mp_park(&mp,&tf) && ndis_mp_resume(&mp,&tf)==-1);
+            assert(run_callback() && ndis_mp_resume(&mp,&tf)==1 && transferred==1);tick();
+            assert(!mp.transfer.live && ndis_host_complete(&h,7,active,now/10));
+            assert(ndis_channel_receive(&channel,copied,&bytes)==1 && bytes==60);
+            assert(!memcmp(copied,frame,14));
+            for(unsigned j=14;j<60;j++) assert(copied[j]==0x5a);
+        } else rx();
+        assert(ndis_mp_reset(&mp));tick();until_running();
+        uint32_t shutdown[3]={mp.adapter,mp.context,0x100000+SHUTDOWN};
+        assert(!svc(NDIS_OP_NdisMRegisterAdapterShutdownHandler,shutdown,3));
+        assert(ndis_mp_shutdown(&mp));tick();assert(mp.state==NDIS_MP_STOPPED);
+    }
+    /* Wrong versions, wrong record sizes and non-executable callback addresses
+     * never publish a registration. */
+    for(unsigned bad=0;bad<10;bad++) {
+        defer_start=true;mp_setup(false);defer_start=false;mp.state=NDIS_MP_ENTRY;
+        unsigned bytes=60;chars.major=3;chars.minor=0;chars.send=chars.send_packets;
+        if(bad==0) chars.major=2;
+        if(bad==1) chars.minor=1;
+        if(bad==2) bytes=59;
+        if(bad==3) bytes=sizeof(chars)+1;
+        if(bad==4) chars.initialize=0;
+        if(bad==5) chars.transfer=0;
+        if(bad==6) chars.send=0;
+        if(bad==7) chars.initialize=0x200000;
+        if(bad==8) { chars.major=4;bytes=72;chars.allocate_complete=0x200000; }
+        if(bad==9) chars.reserved=1;
+        uint32_t at=ndis_nt_pool(&r,0,sizeof(chars),1);assert(wr(0,at,&chars,sizeof(chars)));
+        assert(ndis_mp_register(&mp,at,bytes)!=NDIS_SUCCESS && mp.state==NDIS_MP_ENTRY);
+    }
+    /* Every callback slot in both historical layouts is checked. */
+    for(unsigned version=3;version<=4;version++) for(unsigned off=8;off<(version==3?60u:72u);off+=4) {
+        defer_start=true;mp_setup(false);defer_start=false;mp.state=NDIS_MP_ENTRY;
+        chars.major=(uint8_t)version;chars.minor=0;chars.send=0x100000+SEND;
+        pe_put32((uint8_t *)&chars+off,0x200000);
+        uint32_t at=ndis_nt_pool(&r,0,sizeof(chars),1);assert(wr(0,at,&chars,sizeof(chars)));
+        assert(ndis_mp_register(&mp,at,version==3?60:72)!=NDIS_SUCCESS && mp.state==NDIS_MP_ENTRY);
+    }
+    for(unsigned version=3;version<=4;version++) for(unsigned larger=0;larger<2;larger++) {
+        defer_start=true;mp_setup(false);defer_start=false;mp.state=NDIS_MP_ENTRY;
+        chars.major=(uint8_t)version;chars.minor=0;chars.send=0x100000+SEND;
+        unsigned minimum=version==3?60:72;
+        memset((uint8_t *)&chars+minimum,0xa5,sizeof(chars)-minimum);
+        uint32_t at=larger?0x20d000:0x210000-minimum;
+        assert(wr(0,at,&chars,larger?sizeof(chars):minimum));
+        assert(ndis_mp_register(&mp,at,larger?sizeof(chars):minimum)==NDIS_SUCCESS);
+        for(unsigned i=minimum;i<sizeof(mp.chars);i++) assert(!((uint8_t *)&mp.chars)[i]);
+    }
+    mp_setup(false);
+    const struct { const char *name;unsigned words; } old[]={
+        {"NdisMSetAttributes",4},{"NdisAllocateMemory",5},{"NdisQueryBuffer",3}};
+    size_t count;const struct ndis_export *exports=ndis_exports(&count);
+    for(unsigned i=0;i<3;i++) {
+        const struct ndis_export *e=ndis_export_find(exports,count,"ndis.sys",old[i].name,0);
+        assert(e && e->implemented && e->stack_bytes==old[i].words*4 && e->abi==NDIS_ABI_STDCALL);
+    }
+    uint32_t allocate[5]={mp.scratch,64,0,UINT32_MAX,UINT32_MAX},address;
+    assert(svc(NDIS_OP_NdisAllocateMemory,allocate,5)==NDIS_SUCCESS && rd(0,mp.scratch,&address,4) && address);
+    uint32_t mdl=ndis_nt_mdl(&r,address,64),query[3]={mdl,mp.scratch+4,mp.scratch+8},result[2];
+    assert(mdl && !svc(NDIS_OP_NdisQueryBuffer,query,3) && rd(0,mp.scratch+4,result,8));
+    assert(result[0]==address && result[1]==64);
+    assert(ndis_nt_free_mdl(&r,mdl));
+    uint32_t release[3]={address,64,0};assert(!svc(NDIS_OP_NdisFreeMemory,release,3));
+    for(unsigned flags=1;flags<=4;flags++) {
+        allocate[2]=flags;assert(svc(NDIS_OP_NdisAllocateMemory,allocate,5)==NDIS_FAILURE);
+        assert(rd(0,mp.scratch,&address,4) && !address && mp.state==NDIS_MP_RUNNING);
+    }
+    allocate[2]=0;allocate[3]=0xffffff;
+    assert(svc(NDIS_OP_NdisAllocateMemory,allocate,5)==NDIS_FAILURE && rd(0,mp.scratch,&address,4) && !address);
+    struct ndis_nt_string left={6,6,mp.scratch+32},right={6,6,mp.scratch+40};
+    const uint16_t lower[3]={'a',0,0xe9},upper[3]={'A',0,0xc9};
+    assert(wr(0,mp.scratch,&left,8) && wr(0,mp.scratch+8,&right,8) &&
+           wr(0,left.buffer,lower,6) && wr(0,right.buffer,upper,6));
+    uint32_t compare[3]={mp.scratch,mp.scratch+8,0};
+    assert(!svc(NDIS_OP_NdisEqualString,compare,3));
+    compare[2]=1;assert(svc(NDIS_OP_NdisEqualString,compare,3)==1);
+    compare[2]=0x100;assert(!svc(NDIS_OP_NdisEqualString,compare,3)); /* BOOLEAN is low byte */
+    puts("PASS synthetic NT NDIS 3/4/5 versioned registration, Send/TransferData/packet TX/RX, reset/shutdown, legacy services and hostile callbacks");
+}
 int main(void)
 {
-    power_sleep_test(); census_resolution();refusal_paths();
+    legacy_registration();
+    functional_admission();power_sleep_test(); census_resolution();refusal_paths();instance_names();original_package_services();
     mp_setup(false);uint8_t frame[60]={0};frame[12]=8;uint32_t token;
     assert(ndis_channel_send(&channel,frame,14,&token)==1);send_status=NDIS_RESOURCES;tick();assert(mp.tx_blocked && completed==0);
     uint32_t token2;assert(ndis_channel_send(&channel,frame,60,&token2)==1);tick();assert(mp.tx_consumed==1);

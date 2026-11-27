@@ -5,6 +5,8 @@
 #include <ciuki/abi.h>
 #include <stddef.h>
 _Static_assert(sizeof(struct ndis_chars32)==124,"NDIS51 characteristics");
+_Static_assert(offsetof(struct ndis_chars32,return_packet)==60,"NDIS30 characteristics");
+_Static_assert(offsetof(struct ndis_chars32,co)==72,"NDIS40 characteristics");
 _Static_assert(offsetof(struct ndis_chars32,cancel_send)==96,"NDIS50 characteristics");
 _Static_assert(offsetof(struct ndis_packet32,oob)==30,"NDIS packet OOB offset field");
 _Static_assert(offsetof(struct ndis_packet32,time_to_send)==72,"NDIS packet OOB");
@@ -103,16 +105,21 @@ int ndis_mp_start(struct ndis_miniport *m,uint32_t driver,uint32_t path)
 }
 uint32_t ndis_mp_register(struct ndis_miniport *m,uint32_t address,uint32_t bytes)
 {
-    if(!live(m) || m->state!=NDIS_MP_ENTRY || bytes<96 || bytes>sizeof(m->chars)) return NDIS_FAILURE;
+    if(!live(m) || m->state!=NDIS_MP_ENTRY || bytes<8 || bytes>sizeof(m->chars)) return NDIS_FAILURE;
     struct ndis_chars32 c={0};
-    if(!rd(m,address,&c,bytes)) return NDIS_FAILURE;
-    if(c.major!=5 || c.minor>1 || bytes!=(c.minor?124u:96u) || c.reserved || c.filler ||
+    if(!rd(m,address,&c,8)) return NDIS_FAILURE;
+    unsigned expected=c.major==3 && !c.minor?60u:c.major==4 && !c.minor?72u:
+        c.major==5 && c.minor<=1?(c.minor?124u:96u):0;
+    if(!expected || bytes<expected) return NDIS_NOT_SUPPORTED;
+    uint8_t major=c.major,minor=c.minor;
+    if(!rd(m,address,&c,expected)) return NDIS_FAILURE;
+    if(c.major!=major || c.minor!=minor || c.reserved || c.filler ||
        !c.initialize || !c.halt || !c.query || !c.set || !c.reset || (!c.send && !c.send_packets) ||
-       (!c.return_packet && !c.transfer) || (c.minor && (!c.pnp || !c.shutdown))) return NDIS_NOT_SUPPORTED;
+       (!c.return_packet && !c.transfer) || (c.major==5 && c.minor && (!c.pnp || !c.shutdown))) return NDIS_NOT_SUPPORTED;
     for(unsigned i=0;i<6;i++) if(c.co[i]) return NDIS_NOT_SUPPORTED;
     for(unsigned i=0;i<4;i++) if(c.reserved51[i]) return NDIS_NOT_SUPPORTED;
     const uint8_t *p=(const uint8_t *)&c;
-    for(unsigned off=8;off<(c.minor?108u:96u);off+=4) {
+    for(unsigned off=8;off<(expected==124u?108u:expected);off+=4) {
         uint32_t fn=pe_u32(p+off);
         if(fn && !ntimage_executable(m->nt->host->image,fn)) return NDIS_FAILURE;
     }
@@ -124,7 +131,7 @@ int ndis_mp_attributes(struct ndis_miniport *m,uint32_t context,uint32_t hang,ui
      * surprise-remove declaration and NOT_CO_NDIS; power stays host-disabled. */
     const uint32_t allowed=NDIS_BUS_MASTER|NDIS_DESERIALIZE|0x100u|0x200u|0x400u;
     if(!live(m) || m->state!=NDIS_MP_INITIALIZING || m->attributes_set || !context || bus!=5 ||
-       (flags&~allowed) || hang>3600) return 0;
+       (flags&~allowed) || (m->chars.major==3 && (flags&NDIS_DESERIALIZE)) || hang>3600) return 0;
     uint8_t probe;
     if(!rd(m,context,&probe,1)) return 0;
     m->context=context;m->attributes=flags;m->serialized=!(flags&NDIS_DESERIALIZE);
@@ -524,8 +531,9 @@ int ndis_mp_halt(struct ndis_miniport *m)
 int ndis_mp_shutdown(struct ndis_miniport *m)
 {
     if(!live(m) || m->state!=NDIS_MP_RUNNING || m->lifecycle || m->control.live) return 0;
-    uint32_t fn=m->chars.minor?m->chars.shutdown:m->shutdown;
-    uint32_t context=m->chars.minor?m->context:m->shutdown_context;
+    bool v51=m->chars.major==5 && m->chars.minor==1;
+    uint32_t fn=v51?m->chars.shutdown:m->shutdown;
+    uint32_t context=v51?m->context:m->shutdown_context;
     if(!fn || !enqueue(m,NDIS_HOST_LIFECYCLE,fn,1,&context,&m->lifecycle)) return 0;
     m->state=NDIS_MP_SHUTTING;return 1;
 }
@@ -636,6 +644,7 @@ void ndis_mp_poll(struct ndis_miniport *m)
         if(!enqueue(m,NDIS_HOST_DPC,m->chars.check_hang,1,a,&m->hang_token)) ndis_mp_fault(m,"ndis-hang-queue");
     }
     if(m->state==NDIS_MP_RUNNING) send_poll(m);
+    if(m->admin_disabled || m->admin_transition) return;
     if(live(m) && !m->control.live && !m->counter_request && now(m)>=m->counter_due) {
         unsigned i=m->counter_next;m->counter_next=(i+1)%5;m->counter_due=after(m,200000);
         uint32_t oid=0x00020101u+i;

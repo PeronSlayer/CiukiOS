@@ -24,12 +24,33 @@ uint32_t pmm_alloc_contig(uint32_t n) { uint32_t p=frame_next;frame_next+=n*4096
 void pmm_free(uint32_t p) { assert(p<sizeof(ram));freed++; }
 static struct mm_pin live_pin;
 static bool pin_live,quiescent=true;
-int mm_pin(struct mm_pin *p) { assert(!pin_live);p->ticket=123;live_pin=*p;pin_live=true;return 0; }
-int mm_unpin(struct mm_pin *p,uint32_t gen) { assert(mm_pin_valid(p,gen));pin_live=false;return 0; }
-bool mm_pin_valid(const struct mm_pin *p,uint32_t gen)
-{ return pin_live && p && p->generation==gen && !memcmp(p,&live_pin,sizeof(*p)); }
-bool ledger_page_pinned(uint32_t pfn)
-{ return pin_live && pfn>=live_pin.first_pfn && pfn-live_pin.first_pfn<live_pin.pages; }
+static struct mm_pin extra_pin[15];
+static bool extra_live[15];
+static unsigned next_ticket,pin_calls,fail_pin_call;
+int mm_pin(struct mm_pin *p) {
+    if(++pin_calls==fail_pin_call) return -ENOMEM;
+    p->ticket=++next_ticket;
+    if(!pin_live) { live_pin=*p;pin_live=true;return 0; }
+    for(unsigned i=0;i<15;i++) if(!extra_live[i]) { extra_pin[i]=*p;extra_live[i]=true;return 0; }
+    return -ENOSPC;
+}
+bool mm_pin_valid(const struct mm_pin *p,uint32_t gen) {
+    if(!p || p->generation!=gen) return false;
+    if(pin_live && !memcmp(p,&live_pin,sizeof(*p))) return true;
+    for(unsigned i=0;i<15;i++) if(extra_live[i] && !memcmp(p,&extra_pin[i],sizeof(*p))) return true;
+    return false;
+}
+int mm_unpin(struct mm_pin *p,uint32_t gen) {
+    assert(mm_pin_valid(p,gen));
+    if(pin_live && p->ticket==live_pin.ticket) pin_live=false;
+    else for(unsigned i=0;i<15;i++) if(extra_live[i] && p->ticket==extra_pin[i].ticket) extra_live[i]=false;
+    return 0;
+}
+bool ledger_page_pinned(uint32_t pfn) {
+    if(pin_live && pfn>=live_pin.first_pfn && pfn-live_pin.first_pfn<live_pin.pages) return true;
+    for(unsigned i=0;i<15;i++) if(extra_live[i] && pfn>=extra_pin[i].first_pfn && pfn-extra_pin[i].first_pfn<extra_pin[i].pages) return true;
+    return false;
+}
 static bool is_quiescent(void *c) { (void)c;return quiescent; }
 static struct resource bar={.start=0xf1000000,.end=0xf1002000,.type=RES_MMIO,.state=RS_ACTIVE};
 bool registry_valid(int claim,gen_t gen) { return claim==3 && gen==5 && bar.state==RS_ACTIVE; }
@@ -40,7 +61,7 @@ static struct aspace fresh(void)
 {
     memset(ram,0,sizeof(ram));memset(kpd,0,sizeof(kpd));
     tables_next=0x3000;frame_next=0x80000;freed=g_user_mappings=0;
-    pin_live=false;quiescent=true;bar.state=RS_ACTIVE;
+    pin_live=false;memset(extra_live,0,sizeof(extra_live));next_ticket=123;pin_calls=fail_pin_call=0;quiescent=true;bar.state=RS_ACTIVE;
     return (struct aspace){.pd_phys=4096,.owner=MM_NET};
 }
 int main(void)
@@ -78,9 +99,14 @@ int main(void)
     assert(p.resident(&m,image,8192,base));
     struct pe_image code={.base=base,.size=8192,.section_count=2,
         .sections={{.rva=0,.span=4096,.flags=0x60000000},{.rva=4096,.span=4096,.flags=0xc0000000}}};
-    assert(p.seal_code(&m,&code));
+    code.sections[1].rva=4000;code.sections[1].span=8192;
+    assert(!p.seal_code(&m,&code)); /* malformed before any mapping mutation */
+    assert(as_range_ok(&as,base,1,true) && as_range_ok(&as,base+4096,1,true));
+    code.sections[1].span=4192;code.sections[0].span=4000;
+    code.sections[0].flags|=0x80000000;
+    assert(p.seal_code(&m,&code)); /* writable code and shared data stay protected */
     assert(!as_range_ok(&as,base,1,true) && as_range_ok(&as,base+4096,1,true));
-    code.sections[1].rva=4000;assert(!p.seal_code(&m,&code));assert(!p.resident(&m,image,8192,base+4096));
+    assert(!p.resident(&m,image,8192,base+4096));
     quiescent=false;assert(!p.resident(&m,image,8192,base));quiescent=true;
     struct mm_pin original=m.image_pin;
     assert(ndis_user_grant_dma(&m,2,&original));
@@ -90,6 +116,40 @@ int main(void)
     assert(!ndis_user_mapping_apply(&m,&dma,true));
     unsigned before=freed;assert(!ndis_user_mapping_apply(&m,&dma,false));assert(freed==before && pin_live);
     p.memory.release(&m,image,8192);assert(!m.physical && !pin_live && freed==before+2);
+    /* INIT shares page zero with live data; only its exclusive pages are
+     * unpinned/freed, and repeated discard/release cannot double free. */
+    image=p.memory.allocate(&m,0,16384,&base);assert(image);
+    memset(image,0x55,16384);
+    code=(struct pe_image){.image=image,.base=base,.size=16384,.headers=512,.section_count=4,
+        .sections={{.rva=512,.span=2488,.flags=0x60000020},
+                   {.rva=3000,.span=500,.flags=0xc0000040},
+                   {.rva=3500,.span=8788,.flags=0xe2000020},
+                   {.rva=12288,.span=4096,.flags=0xc0000040}}};
+    assert(p.seal_code(&m,&code) && m.image_part_count==3 && ndis_user_image_owned(&m));
+    assert(!as_range_ok(&as,base,1,true) && !as_range_ok(&as,base+4096,1,true));
+    assert(as_range_ok(&as,base+12288,1,true));
+    quiescent=false;assert(!p.discard_init(&m,&code));quiescent=true;
+    before=freed;assert(p.discard_init(&m,&code));
+    assert(freed==before+2 && !code.sections[2].span && ndis_user_image_owned(&m));
+    assert(as_lookup(&as,base,0) && as_lookup(&as,base+12288,0));
+    assert(!as_lookup(&as,base+4096,0) && !as_lookup(&as,base+8192,0));
+    assert(!ledger_page_pinned(m.physical/4096+1));
+    for(unsigned i=0;i<3500;i++) assert(((uint8_t *)image)[i]==0x55);
+    for(unsigned i=3500;i<4096;i++) assert(!((uint8_t *)image)[i]);
+    assert(((uint8_t *)image)[12288]==0x55);
+    assert(p.discard_init(&m,&code) && freed==before+2);
+    p.memory.release(&m,image,16384);assert(!m.physical && freed==before+4);
+    /* Every split-pin acquisition failure rolls back the full pre-entry image. */
+    for(unsigned fail=1;fail<=3;fail++) {
+        image=p.memory.allocate(&m,0,16384,&base);assert(image);
+        code.image=image;code.sections[2].span=8788;
+        fail_pin_call=pin_calls+fail;
+        before=freed;assert(!p.seal_code(&m,&code));
+        p.memory.release(&m,image,16384);
+        assert(!m.physical && !pin_live && freed==before+4);
+        for(unsigned i=0;i<15;i++) assert(!extra_live[i]);
+        fail_pin_call=0;
+    }
     /* Reaping an uncertain alias never frees backing. */
     assert(!as_map_borrowed(&as,0x400000,0xf1000000,PTE_U|PTE_PCD|PTE_PWT));
     before=freed;unsigned tables=as.tables;as_destroy(&as);

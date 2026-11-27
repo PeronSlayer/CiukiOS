@@ -1,0 +1,60 @@
+/* Authored INF bytes, never a vendor package. SPDX-License-Identifier: GPL-2.0-only */
+#include "apps/control/driver_pack.h"
+#include "sdk/private/system_ansi.h"
+#include <assert.h>
+#include <errno.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+static const char prefix[]=
+    "[Version]\nSignature=\"$Windows NT$\"\nClass=Net\nProvider=\"Provider @ \200\"\nDriverVer=1,1\n"
+    "[Manufacturer]\nProvider=Models,NTx86\n[Models.NTx86]\n\"Adapter @ \351\"=Card,PCI\\VEN_1234&DEV_5678\n"
+    "[Card.NTx86]\nCopyFiles=@mini.sys\nAddReg=Values\n[Card.NTx86.Services]\nAddService=Model,2,Service\n"
+    "[Service]\nServiceType=1\nServiceBinary=%12%\\mini.sys\n[Values]\nHKLM,Software\\Encoding,Value,0,\"";
+static const char suffix[]="\"\nHKR,,Private,0,%text%\n[Strings]\ntext=\"\200\223\350\"\n";
+static uint8_t raw[8192];static size_t raw_size;
+static int fetch(void *ctx,const char *name,uint8_t **out,size_t *n)
+{
+    (void)ctx;if(strcmp(name,"model.inf")) return -ENOENT;
+    *n=raw_size;*out=malloc(*n);if(!*out) return -ENOMEM;memcpy(*out,raw,*n);return 0;
+}
+static void encode(unsigned byte,unsigned form)
+{
+    uint8_t ansi[4096];size_t n=sizeof(prefix)-1;memcpy(ansi,prefix,n);ansi[n++]=(uint8_t)byte;
+    memcpy(ansi+n,suffix,sizeof(suffix)-1);n+=sizeof(suffix)-1;
+    if(!form) { memcpy(raw,ansi,n);raw_size=n;return; }
+    unsigned be=form==2 || form==4;size_t at=form<=2?2:0;
+    if(at) { raw[0]=be?254:255;raw[1]=be?255:254; }
+    for(size_t i=0;i<n;i++) {
+        uint16_t u=ansi[i]<128?ansi[i]:ciuki_ansi_1252[ansi[i]-128];
+        raw[at++]=(uint8_t)(be?u>>8:u);raw[at++]=(uint8_t)(be?u:u>>8);
+    }
+    raw_size=at;
+}
+int main(void)
+{
+    struct dp_plan *p=malloc(sizeof(*p));assert(p);char reason[160];
+    const struct ndp_device d={.vendor=0x1234,.device=0x5678};
+    for(unsigned byte=128;byte<256;byte++) for(unsigned form=0;form<5;form++) {
+        encode(byte,form);assert(!dp_parse(p,"model.inf",&d,2,fetch,NULL,reason));
+        assert(p->manifest.effect_count==1 && p->manifest.effects[0].value.bytes==2 &&
+               p->manifest.effects[0].value.data[0]==byte && !p->manifest.effects[0].value.data[1]);
+        assert(p->manifest.parameter_count==1 && p->manifest.parameters[0].bytes==4 &&
+               !memcmp(p->manifest.parameters[0].data,"\200\223\350",4));
+        assert(!strcmp(p->manifest.name,"Adapter @ \351") && !strcmp(p->manifest.provider,"Provider @ \200"));
+    }
+    /* UTF-16 data must be representable; malformed input never becomes '?'. */
+    static const uint16_t invalid[]={0x0100,0xd800,0xdc00,0xdfff,0xfffd};
+    for(unsigned i=0;i<sizeof(invalid)/sizeof(invalid[0]);i++) for(unsigned form=1;form<=2;form++) {
+        encode(128,form);size_t at=2+(sizeof(prefix)-1)*2;unsigned be=form==2;
+        raw[at]=(uint8_t)(be?invalid[i]>>8:invalid[i]);raw[at+1]=(uint8_t)(be?invalid[i]:invalid[i]>>8);
+        assert(dp_parse(p,"model.inf",&d,2,fetch,NULL,reason) && strstr(reason,"lossless"));
+    }
+    encode(128,1);raw_size--;assert(dp_parse(p,"model.inf",&d,2,fetch,NULL,reason) && strstr(reason,"Truncated"));
+    encode(128,1);raw[2]=raw[3]=0;assert(dp_parse(p,"model.inf",&d,2,fetch,NULL,reason) && strstr(reason,"NUL"));
+    encode(128,0);memmove(raw+3,raw,raw_size);raw[0]=0xef;raw[1]=0xbb;raw[2]=0xbf;raw_size+=3;
+    assert(dp_parse(p,"model.inf",&d,2,fetch,NULL,reason) && strstr(reason,"UTF-8"));
+    encode(128,0);uint8_t *key=(uint8_t *)strstr((char *)raw,"Software\\Encoding");assert(key);*key=0xe9;
+    assert(dp_parse(p,"model.inf",&d,2,fetch,NULL,reason) && strstr(reason,"global registry"));
+    free(p);puts("PASS INF encodings: all 128 high bytes x 5 forms, shared substitutions, exact labels, malformed/unrepresentable/UTF-8/name refusals");
+}

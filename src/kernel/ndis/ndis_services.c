@@ -4,6 +4,14 @@
 #include "ndis_services.h"
 #include <ciuki/kernel.h>
 #include <stddef.h>
+#include "../../../sdk/private/system_ansi.h"
+#ifndef CIUKI_NDIS_HOST_MODEL
+#include "native.h"
+static bool dma_enable(struct ndis_services *s)
+{ return s->miniport->nt->host->native && ndis_native_pci_decode(s->miniport->nt->host->native,true); }
+#else
+static bool dma_enable(struct ndis_services *s) { (void)s;return true; }
+#endif
 static const struct { const char *name;unsigned argc,bytes;bool implemented; } specs[]={
 #define ND(name,args,bytes,implemented) {#name,args,bytes,implemented},
 #include "ndis_exports.def"
@@ -156,9 +164,33 @@ uint32_t ndis_service(struct ndis_services *s,uint32_t op,uint32_t arguments)
     if(!live(s)) return NDIS_FAILURE;
     if(op>=NDIS_SERVICE_COUNT || !specs[op].implemented) return fault(s,"ndis-unsupported-service");
     uint32_t a[8]={0};
-    if(!rd(s,arguments,a,specs[op].argc*4)) return NDIS_FAILURE;
+    if(specs[op].argc && !rd(s,arguments,a,specs[op].argc*4)) return NDIS_FAILURE;
     struct ndis_miniport *m=s->miniport;struct ndis_nt_runtime *r=m->nt;uint8_t old=0;
     switch(op) {
+    case NDIS_OP_NdisEqualString: {
+        bool equal;
+        return ndis_nt_unicode_equal(r,a[0],a[1],(a[2]&255)!=0,&equal)?equal:fault(s,"ndis-equal-string");
+    }
+    case NDIS_OP_NdisSystemProcessorCount:
+        if(r->host->irql) return fault(s,"ndis-processor-count-irql");
+        return 1; /* CiukiOS schedules only CPU 0; no SMP personality. */
+    case NDIS_OP_NdisUnicodeStringToAnsiString: {
+        struct ndis_nt_string source,dest;uint16_t unicode[256];uint8_t ansi[257];
+        if(r->host->irql || !rd(s,a[0],&dest,8) || !rd(s,a[1],&source,8) ||
+           (source.length&1) || source.length>source.maximum || source.length>sizeof(unicode) ||
+           dest.length>dest.maximum || dest.maximum<=source.length/2 ||
+           (source.length && !rd(s,source.buffer,unicode,source.length))) return fault(s,"ndis-ansi-string");
+        unsigned count=source.length/2;
+        if(count && (uint64_t)dest.buffer<(uint64_t)source.buffer+source.length &&
+           (uint64_t)source.buffer<(uint64_t)dest.buffer+count+1) return fault(s,"ndis-ansi-overlap");
+        size_t produced,required;
+        enum ciuki_ansi_result converted=ciuki_ansi_from_utf16(ciuki_system_ansi_page(),
+            unicode,count,ansi,sizeof(ansi)-1,&produced,&required);
+        if(converted!=CIUKI_ANSI_OK || produced!=count || required!=count)
+            return fault(s,converted==CIUKI_ANSI_INVALID?"ndis-ansi-invalid-utf16":"ndis-ansi-unrepresentable");
+        ansi[count]=0;dest.length=(uint16_t)count;
+        return wr(s,dest.buffer,ansi,count+1) && wr(s,a[0],&dest,8)?0:NDIS_FAILURE;
+    }
     case NDIS_OP_NdisInitializeWrapper:
         if(s->wrapper_open || m->state!=NDIS_MP_ENTRY || a[3]) return fault(s,"ndis-wrapper-init");
         s->wrapper_open=true;return output(s,a[0],m->wrapper);
@@ -174,6 +206,9 @@ uint32_t ndis_service(struct ndis_services *s,uint32_t op,uint32_t arguments)
     case NDIS_OP_NdisMSetMiniportSecondary:case NDIS_OP_NdisMPromoteMiniport:return NDIS_NOT_SUPPORTED;
     case NDIS_OP_NdisMRegisterMiniport:
         return s->wrapper_open && a[0]==m->wrapper?ndis_mp_register(m,a[1],a[2]):NDIS_FAILURE;
+    case NDIS_OP_NdisMSetAttributes:
+        return a[0]==m->adapter &&
+            ndis_mp_attributes(m,a[1],0,(a[2]&255)?NDIS_BUS_MASTER:0,a[3])?0:fault(s,"ndis-attributes");
     case NDIS_OP_NdisMSetAttributesEx:
         return a[0]==m->adapter && ndis_mp_attributes(m,a[1],a[2],a[3],a[4])?0:fault(s,"ndis-attributes");
     case NDIS_OP_NdisMRegisterInterrupt:
@@ -188,6 +223,16 @@ uint32_t ndis_service(struct ndis_services *s,uint32_t op,uint32_t arguments)
     case NDIS_OP_NdisAllocateMemoryWithTag: {
         uint32_t p=ndis_nt_pool(r,0,a[1],a[2]);output(s,a[0],p);return p?NDIS_SUCCESS:NDIS_RESOURCES;
     }
+    case NDIS_OP_NdisAllocateMemory: {
+        /* HighestAcceptableAddress is a by-value 64-bit PHYSICAL_ADDRESS.
+         * Contiguous/noncached requests must not become ordinary pool memory. */
+        if(a[2] || a[3]!=UINT32_MAX || a[4]!=UINT32_MAX) {
+            output(s,a[0],0);return NDIS_FAILURE;
+        }
+        uint32_t p=ndis_nt_pool(r,0,a[1],0x7369644e);
+        if(output(s,a[0],p)) return NDIS_FAILURE;
+        return p?NDIS_SUCCESS:NDIS_FAILURE;
+    }
     case NDIS_OP_NdisFreeMemory:return ndis_nt_free(r,a[0])?0:fault(s,"ndis-memory-free");
     case NDIS_OP_NdisAllocatePacketPool:return pool_create(s,a,true);
     case NDIS_OP_NdisAllocateBufferPool:return pool_create(s,a,false);
@@ -200,6 +245,7 @@ uint32_t ndis_service(struct ndis_services *s,uint32_t op,uint32_t arguments)
     case NDIS_OP_NdisAdjustBufferLength:
     case NDIS_OP_NdisQueryBufferOffset:
     case NDIS_OP_NdisQueryBufferSafe:
+    case NDIS_OP_NdisQueryBuffer:
     case NDIS_OP_NDIS_BUFFER_TO_SPAN_PAGES: {
         unsigned i=0;while(i<NDIS_NT_OBJECTS && (!r->mdl[i].live || r->mdl[i].address!=a[0])) i++;
         struct ndis_nt_mdl32 b;
@@ -293,6 +339,7 @@ uint32_t ndis_service(struct ndis_services *s,uint32_t op,uint32_t arguments)
         struct ndis_nt_segment segments[NDIS_NT_MAP_REGISTERS];unsigned count=NDIS_NT_MAP_REGISTERS;
         if(a[0]!=m->adapter || a[3]>1 || !ndis_nt_dma_start(r,a[2],a[1],a[3]?MM_PIN_TO_DEVICE:MM_PIN_FROM_DEVICE,
             UINT32_MAX,1,0,UINT32_MAX,segments,&count)) return fault(s,"ndis-dma-map");
+        if(!dma_enable(s)) return fault(s,"ndis-bus-master-enable");
         for(unsigned i=0;i<count;i++) { uint32_t unit[4]={segments[i].physical,0,segments[i].bytes,0};
             if(!wr(s,a[4]+i*16,unit,16)) return NDIS_FAILURE; }
         return output(s,a[5],count);
@@ -315,6 +362,7 @@ uint32_t ndis_service(struct ndis_services *s,uint32_t op,uint32_t arguments)
                     s->shared[i].cached=true;s->shared[i].pin=p;s->shared[i].live=true; }
             }
         }
+        if(at && !dma_enable(s)) return fault(s,"ndis-bus-master-enable");
         output(s,a[3],at);return wr(s,a[4],physical,8)?0:NDIS_FAILURE;
     }
     case NDIS_OP_NdisMFreeSharedMemory:
@@ -400,8 +448,9 @@ uint32_t ndis_service(struct ndis_services *s,uint32_t op,uint32_t arguments)
     }
     case NDIS_OP_NdisMQueryAdapterInstanceName:
         if(a[1]!=m->adapter || !s->instance_string) return NDIS_FAILURE;
-        { struct ndis_nt_string name;uint8_t text[128];
-          if(!rd(s,s->instance_string,&name,8) || name.maximum>sizeof(text) || name.length>name.maximum ||
+        { struct ndis_nt_string name;uint8_t text[256];
+          if(!rd(s,s->instance_string,&name,8) || !name.maximum || ((name.maximum|name.length)&1) ||
+             name.maximum>sizeof(text) || name.length>name.maximum ||
              !rd(s,name.buffer,text,name.maximum)) return NDIS_FAILURE;
           uint32_t at=pool_alloc(s,name.maximum);if(!at) return NDIS_RESOURCES;
           if(!wr(s,at,text,name.maximum)) return NDIS_FAILURE;name.buffer=at;
@@ -449,8 +498,10 @@ uint32_t ndis_service(struct ndis_services *s,uint32_t op,uint32_t arguments)
     case NDIS_OP_NdisMTransferDataComplete:
         return a[0]==m->adapter && ndis_mp_transfer_complete(m,a[1],a[2],a[3])?0:fault(s,"ndis-transfer-completion");
     case NDIS_OP_CiukiEthReceive:
+    case NDIS_OP_EthFilterDprIndicateReceive:
         return a[0]==m->adapter && ndis_mp_lookahead(m,a[1],a[3],a[4],a[5],a[6],a[7])?0:fault(s,"ndis-lookahead");
-    case NDIS_OP_CiukiEthReceiveComplete:return a[0]==m->adapter?0:fault(s,"ndis-lookahead-complete");
+    case NDIS_OP_CiukiEthReceiveComplete:
+    case NDIS_OP_EthFilterDprIndicateReceiveComplete:return a[0]==m->adapter?0:fault(s,"ndis-lookahead-complete");
     default:return fault(s,"ndis-unsupported-service");
     }
 }

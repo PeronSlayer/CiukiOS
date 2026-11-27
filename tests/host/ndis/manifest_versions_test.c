@@ -1,0 +1,80 @@
+/* Original v1 prefix, streamed reads, migration and v2 extensions.
+ * SPDX-License-Identifier: GPL-2.0-only */
+#include "src/kernel/ndis/reg_effects.h"
+#include <ciuki/sha256.h>
+#include <assert.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+struct input { const uint8_t *data;size_t bytes,chunk;int excess; };
+static int empty(void *ctx,const struct ndp_reg_object *o,struct ndp_reg_state *s)
+{ (void)ctx;(void)o;memset(s,0,sizeof(*s));return 0; }
+struct package { struct ndp_manifest *manifest;struct ndp_reg_ledger *ledger;int tamper,extra,missing; };
+static int package_read(void *ctx,const char *name,uint32_t off,void *out,size_t cap,size_t *got)
+{
+    struct package *p=ctx;*got=0;
+    if(!strcmp(name,"mini.sys")) { if(off<3) { size_t n=3-off;if(n>cap)n=cap;memcpy(out,&"MZ!"[off],n);*got=n; }return 0; }
+    if(!strcmp(name,"registry.ndp")) { size_t n=p->manifest->parameter_count*sizeof(p->manifest->parameters[0]);
+        if(off<n) { n-=off;if(n>cap)n=cap;memcpy(out,(const uint8_t *)p->manifest->parameters+off,n);*got=n; }return 0; }
+    if(!strcmp(name,"ownership.ndp") && !p->missing) {
+        if(off<sizeof(*p->ledger)) { size_t n=sizeof(*p->ledger)-off;if(n>cap)n=cap;
+            memcpy(out,(const uint8_t *)p->ledger+off,n);*got=n;if(!off && p->tamper) ((uint8_t *)out)[0]^=1; }
+        else if(off==sizeof(*p->ledger) && p->extra && cap) { *(uint8_t *)out=1;*got=1; }
+        return 0;
+    }
+    return -1;
+}
+static int read_bytes(void *ctx,const char *name,uint32_t off,void *out,size_t cap,size_t *got)
+{
+    struct input *s=ctx;assert(!strcmp(name,"manifest.ndp"));*got=0;
+    if(s->excess) { *got=cap+1;return 0; }
+    if(off<s->bytes) { size_t n=s->bytes-off;if(n>cap)n=cap;if(n>s->chunk)n=s->chunk;memcpy(out,s->data+off,n);*got=n; }
+    return 0;
+}
+int main(void)
+{
+    struct ndp_manifest *m=calloc(1,sizeof(*m)),*read=malloc(sizeof(*read));
+    struct ndp_reg_ledger *l=malloc(sizeof(*l));assert(m && read && l);
+    m->version=1;m->size=NDP_V1_BYTES;m->file_count=1;
+    strcpy(m->package,"old");strcpy(m->inf,"old.inf");strcpy(m->service,"mini");strcpy(m->files[0].name,"mini.sys");m->files[0].bytes=3;
+    m->parameter_count=1;strcpy(m->parameters[0].key,"adapter/");strcpy(m->parameters[0].name,"Count");
+    m->parameters[0].type=NDP_DWORD;m->parameters[0].bytes=4;m->parameters[0].data[0]=5;
+    sha256(m,48056,m->seal); /* historical independent v1 oracle */
+    struct input in={(const uint8_t *)m,NDP_V1_BYTES,17,0};
+    memset(read,0xa5,sizeof(*read));assert(ndp_read_manifest(read,"manifest.ndp",read_bytes,&in));
+    assert(read->version==1 && !read->effect_count && ndp_manifest_valid(read));
+    assert(!memcmp(m,read,sizeof(*m)));
+    uint8_t owner[32]={1};assert(!ndp_reg_migrate_v1(read,123,owner,l) && !l->count && ndp_reg_ledger_valid(l));
+    assert(read->parameter_count==1 && read->parameters[0].data[0]==5);
+    /* Updating an old private package changes the schema without inventing
+     * claims over same-spelling global keys, service entries or files. */
+    m->version=NDP_VERSION;m->size=sizeof(*m);ndp_seal(m);in.bytes=sizeof(*m);
+    assert(ndp_read_manifest(read,"manifest.ndp",read_bytes,&in));
+    assert(ndp_reg_migrate_v1(read,123,owner,l));
+    m->effect_count=1;struct ndp_reg_effect *e=&m->effects[0];
+    e->root=NDP_HKLM;e->operation=NDP_REG_SET;e->line=1;strcpy(e->inf,"old.inf");strcpy(e->section,"Global");
+    strcpy(e->value.key,"Software\\Model");strcpy(e->value.name,"Name");e->value.type=NDP_STRING;e->value.bytes=2;e->value.data[0]='x';
+    ndp_seal(m);assert(ndp_read_manifest(read,"manifest.ndp",read_bytes,&in));
+    struct ndp_reg_plan *plan=calloc(1,sizeof(*plan));assert(plan);
+    struct ndp_reg_io io={.read=empty};
+    assert(!ndp_reg_prepare(&io,123,owner,NULL,m->effects,m->effect_count,plan));
+    sha256("MZ!",3,m->files[0].hash);ndp_seal(m);
+    assert(!ndp_reg_bind(m,&plan->owned) && !ndp_manifest_local_only(m));
+    struct package pkg={m,&plan->owned,0,0,0};
+    assert(ndp_verify(m,&m->device,package_read,&pkg));
+    pkg.tamper=1;assert(!ndp_verify(m,&m->device,package_read,&pkg));pkg.tamper=0;
+    pkg.extra=1;assert(!ndp_verify(m,&m->device,package_read,&pkg));pkg.extra=0;
+    pkg.missing=1;assert(!ndp_verify(m,&m->device,package_read,&pkg));pkg.missing=0;
+    strcpy(m->effects[0].value.name,"Different");ndp_seal(m);assert(ndp_reg_bind(m,&plan->owned));
+    strcpy(m->effects[0].value.name,"Name");ndp_seal(m);free(plan);
+    m->effects[0].value.data[0]='y';assert(!ndp_read_manifest(read,"manifest.ndp",read_bytes,&in));m->effects[0].value.data[0]='x';
+    in.bytes--;assert(!ndp_read_manifest(read,"manifest.ndp",read_bytes,&in));in.bytes++;
+    uint8_t *extra=calloc(1,sizeof(*m)+1);assert(extra);memcpy(extra,m,sizeof(*m));in.data=extra;in.bytes++;
+    assert(!ndp_read_manifest(read,"manifest.ndp",read_bytes,&in));in.data=(const uint8_t *)m;in.bytes--;
+    in.excess=1;assert(!ndp_read_manifest(read,"manifest.ndp",read_bytes,&in));in.excess=0;
+    m->size=0xffffffff;assert(!ndp_read_manifest(read,"manifest.ndp",read_bytes,&in));
+    m->size=sizeof(*m);m->version=77;assert(!ndp_read_manifest(read,"manifest.ndp",read_bytes,&in));
+    m->version=1;m->size=NDP_V1_BYTES;sha256(m,48056,m->seal);assert(!ndp_manifest_valid(m));
+    in.bytes=NDP_V1_BYTES;assert(ndp_read_manifest(read,"manifest.ndp",read_bytes,&in));assert(!read->effect_count);
+    free(extra);free(l);free(read);free(m);puts("PASS NDP versions: historical v1, bounded migration, v2 seal, partial/truncated/oversized reads");return 0;
+}

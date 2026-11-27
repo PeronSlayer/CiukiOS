@@ -1,7 +1,15 @@
 # NDIS 5 host and network adapter
 
-This implements f6-06 on the ND14 user boundary. Exact-profile qualification
-remains in `src/kernel/ndis/profiles.c`; no acceptance record is added here.
+**Current admission policy:** fx-ndis supersedes this document's historical
+per-image qualification/evidence gates. See [installed admission](ndis-admission.md)
+and the [local NIC inventory](ndis-pack-inventory.md). Installed INF selection
+and functional bring-up now admit the isolated NT5 host; all CPU/DMA ownership,
+deadlines and quarantine rules remain. The older gate descriptions below record
+the implementation's previous boundary, not an active evidence requirement.
+
+This records f6-06 on the ND14 user boundary. `profiles.c` now describes
+enumerated hardware resources; `installed.c` and `activation.c` connect the
+installed INF to a functional start. No runtime success is inferred from imports.
 
 Primary sources and repository decisions
 
@@ -68,8 +76,8 @@ boundary contains CPU faults, not arbitrary device DMA.
     [NdisMSetMiniportSecondary](https://learn.microsoft.com/en-us/previous-versions/windows/hardware/network/ff553629(v=vs.85))
     and [NdisMPromoteMiniport](https://learn.microsoft.com/en-us/previous-versions/windows/hardware/network/ff553566(v=vs.85)).
 
-  Resolving imports remains necessary but not sufficient: execution stays closed
-  because `profiles.c` holds no qualification record (lead-owned).
+  Resolving imports remains necessary but not sufficient: the installed INF
+  permits an isolated functional attempt, and packet completion gates publication.
 - **STI one-instruction shadow.** An emulated STI that transitions virtual
   IF 0->1 arms `sti_shadow` and sets the architectural TF so the next
   instruction single-steps. `ndis_host_take` refuses every callback while the
@@ -108,3 +116,85 @@ boundary contains CPU faults, not arbitrary device DMA.
   PUSHF/POPF stack adjustment takes effect on `sigreturn`. This is a host
   ucontext portability fix in the fixture only; the production emulation is
   unchanged.
+
+fx-ndis continuation: the original Broadcom package's import set adds HAL
+`KfRaiseIrql`/`KfLowerIrql`, `NdisSystemProcessorCount` and
+`NdisUnicodeStringToAnsiString`. The HAL fastcall aliases use the existing
+callback-owned [raise](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/wdm/nf-wdm-keraiseirql)
+and [restore](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/wdm/nf-wdm-kelowerirql)
+records, with physical timer interrupts enabled. The [processor-count query](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/ndis/nf-ndis-ndissystemprocessorcount)
+returns the kernel's supported UP execution topology (one CPU).
+The [counted Unicode-to-ANSI conversion](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/ndis/nf-ndis-ndisunicodestringtoansistring)
+uses caller storage at passive level. Round 8 connects the shared system ANSI
+provider described below. Invalid extents, overlap and short output
+storage fault the adapter rather than continuing with a truncated name.
+These exports resolve imports, not package execution or traffic qualification.
+
+Round 8 system ANSI decision (lead amendment): Microsoft
+[GetACP](https://learn.microsoft.com/en-us/windows/win32/api/winnls/nf-winnls-getacp)
+queries the operating system ANSI page, and
+[NdisUnicodeStringToAnsiString](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/ndis/nf-ndis-ndisunicodestringtoansistring)
+uses the system locale at PASSIVE_LEVEL. Resource Kit appendix A
+`wrkappa_1.htm` describes one Windows code page per installation. Both supported
+system locales (0409 English and 0410 Italian) select 1252, independently of UI,
+profile, thread and regional-format choices. The shared private mechanism
+`sdk/private/system_ansi.h` exposes that closed locale selection and the one
+CP1252 table to kernel NDIS and kernel32 GetACP/text conversions. Because this
+entire supported set has the same ACP, no machine-settings read is necessary;
+adding a locale with another ACP requires a machine query before enabling it.
+Unknown locales/pages explicitly refuse. No locale is inferred from UI text.
+
+The table follows Microsoft's
+[CP1252 mapping](https://www.unicode.org/Public/MAPPINGS/VENDORS/MICSFT/WINDOWS/CP1252.TXT),
+retaining kernel32's established control-code round trips for the five undefined
+bytes (81/8D/8F/90/9D). Counted UTF-16 conversion is allocation-free, accepts
+embedded NULs, returns produced/required lengths, and distinguishes short
+storage, malformed UTF-16 and unrepresentable characters. It makes no writes on
+failure and never substitutes a character. Kernel32 retains its public Win32
+replacement/short-buffer semantics over the same mapping and byte encoder.
+The void NDIS export contains invalid/short/unrepresentable requests as faults
+instead of continuing with a truncated or substituted adapter name.
+
+Round 8 NT registration: Microsoft
+[NdisMRegisterMiniport](https://learn.microsoft.com/en-us/previous-versions/windows/hardware/network/ff553602(v=vs.85))
+explicitly retains NDIS 3.0/4.0 NICs. The upstream
+[DDK definitions](https://github.com/reactos/reactos/blob/master/sdk/include/ddk/ndis.h)
+give a 60-byte i386 NDIS30 prefix through TransferData, a 72-byte NDIS40 prefix
+through AllocateComplete, then the existing 96/124-byte NDIS50/51 records.
+Copy only the registered version's bytes, zero the absent suffix, and validate
+every supplied callback against executable image sections. Version 3 uses
+its 60-byte prefix even when a caller supplies a larger bounded record; do not
+interpret or validate absent-version fields in that suffix. Version 3 uses
+serialized Send/TransferData; version 4 adds the packet-array/return path.
+The legacy NdisMSetAttributes export translates its boolean bus-master argument
+to the existing owned Ex path with the default hang interval. Shutdown uses
+the separate registered handler before version 5.1. Existing callback deadlines,
+IRQ/DMA ownership, packet completion and hang/reset/Halt rules still apply.
+Unknown versions, CO registrations and unsupported service requests refuse.
+
+Microsoft
+[NdisAllocateMemory](https://learn.microsoft.com/en-us/previous-versions/windows/hardware/network/ff550762(v=vs.85))
+distinguishes ordinary nonpaged memory from contiguous/noncached DMA memory.
+The legacy five-stack-word export serves ordinary pool allocations; unsupported
+memory flags or address constraints return failure and a NULL output, never an
+ordinary-pool pointer presented as contiguous/noncached backing. NdisQueryBuffer
+uses the existing owned MDL query, with no new mapping or DMA authority.
+These are versioned NT PE services, not the Win9x VxD ABI described by Resource
+Kit `wrkc16_1.htm`. Original binaries still need the lead's runtime validation.
+
+Read-only SZDD inspection of EL90XBC3/4/5 in the owner's pack identifies native
+i386 PE32 images, not LE VxDs. Their import gaps add the eight-word
+EthFilterDprIndicateReceive and one-word completion exports, matching upstream
+[Ethernet filter declarations](https://github.com/reactos/reactos/blob/master/drivers/network/ndis/ndis/efilter.c).
+They use the same owned filter handle and copied lookahead/TransferData path
+already reached by the process-local macro slots. No second filter or IRQ owner
+is created. Three-word NdisEqualString uses counted UTF-16 for this NT host, as
+the upstream [export implementation](https://doxygen.reactos.org/d5/d85/drivers_2network_2ndis_2ndis_2string_8c_source.html)
+does (the modern header macro alone is ambiguous). It and
+[RtlEqualUnicodeString](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/wdm/nf-wdm-rtlequalunicodestring)
+share a bounded reader with optional simple uppercase comparison, using CiukiOS's
+existing kernel Unicode table. This is ordinal comparison, with no normalization,
+multi-character folding or UI-language dependence. The table's Unicode 16 data
+is not claimed byte-identical to an NT4/Windows 2000 NLS table for characters
+assigned in later Unicode versions. Strings above the existing 4096-byte NT
+string bound, bad extents/odd counts and wrong IRQL fault this adapter.

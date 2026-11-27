@@ -48,6 +48,7 @@ struct ndis_host_ops {
     void (*record)(void *,const char *,uint32_t vector,uint32_t offset);
 };
 struct ndis_user_host {
+    bool init_retiring; /* kernel-only: no foreign resume during INIT release */
     struct ntimage *image;
     struct ndis_host_ops ops;
     enum ndis_host_state state;
@@ -72,14 +73,14 @@ struct ndis_user_host {
     uint32_t fault_vector, fault_offset;
     struct ndis_native *native;
     struct ndis_channel *channel;
-    bool qualified;
+    bool admitted;
     struct ndis_nt_runtime *nt;
 };
-/* Production LIVE requires the native binding and a compiled exact profile
- * qualification. No profile is qualified by default. */
+/* Production LIVE requires the native binding and checked resource ownership.
+ * Installed packages require functional bring-up before netif publication. */
 bool ndis_user_host_available(void);
 int ndis_host_init(struct ndis_user_host *,struct ntimage *,uint32_t generation,
-                    const struct ndis_host_ops *,bool shared,bool qualified_masker,uint8_t dirql);
+                    const struct ndis_host_ops *,bool shared,bool functional_masker,uint8_t dirql);
 bool ndis_host_live(const struct ndis_user_host *);
 void ndis_host_stop(struct ndis_user_host *,const char *,uint32_t vector,uint32_t eip,uint64_t now);
 void ndis_host_watchdog(struct ndis_user_host *,uint64_t now);
@@ -105,7 +106,7 @@ int ndis_host_gp(struct ndis_user_host *,struct trap_frame *,uint8_t opcode);
 void ndis_host_retired(struct ndis_user_host *,struct trap_frame *);
 int ndis_host_debug(struct ndis_user_host *,struct trap_frame *);
 /* Explicit shim flag protocol, NOT transparent PUSHF/POPF virtualization.
- * Dependent raw flag patterns stay unqualified. Physical IF always stays 1. */
+ * Unsupported raw flag patterns fault the adapter. Physical IF always stays 1. */
 uint32_t ndis_host_flags(const struct ndis_user_host *,uint32_t physical);
 int ndis_host_restore_flags(struct ndis_user_host *,uint32_t saved);
 #endif

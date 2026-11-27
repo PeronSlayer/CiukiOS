@@ -29,8 +29,318 @@ static void setup(void)
 static void patch(void) { assert(ndis_flags_patch(&image.pe,&table,&workspace,image.hash)); }
 static void bp(struct trap_frame *tf,unsigned site)
 { tf->vector=3;tf->eip=0x100001+site;assert(ndis_flags_breakpoint(&host,tf,&access));assert(tf->eflags&0x200); }
+static void padding_and_rollback(void)
+{
+    /* Keep mapped padding, including nonzero flag opcodes, in the sweep. */
+    for(unsigned zeros=0;zeros<8;zeros++) {
+        setup();image.pe.sections[0].span=2+zeros;
+        memory[0]=0x9c;memory[1]=0x9d;memset(memory+2,0,zeros);
+        patch();assert(table.count==2 && memory[0]==0xcc && memory[1]==0xcc);
+        assert(!workspace.error_reason && !workspace.error_rva);
+        for(unsigned i=2;i<2+zeros;i++) assert(!memory[i]);
+    }
+    setup();image.pe.sections[0].span=1;memory[0]=0;
+    patch();assert(!table.count && !memory[0]);
+    /* A zero immediate/displacement is part of its instruction; only a lone
+     * zero at a completed instruction boundary is the padding exception. */
+    const uint8_t truncated[][5]={
+        {0x66}, {0x0f}, {0xb8,0,0,0}, {0x66,0}, {0x8b,0x05,0,0,0}, {0x00,0x9c}
+    };
+    const unsigned sizes[]={1,1,4,2,5,2};
+    for(unsigned i=0;i<sizeof(sizes)/sizeof(sizes[0]);i++) {
+        setup();memory[0]=0x9c;memcpy(memory+1,truncated[i],sizes[i]);
+        image.pe.sections[0].span=1+sizes[i];
+        assert(!ndis_flags_patch(&image.pe,&table,&workspace,image.hash));
+        assert(!table.sealed && !table.count && memory[0]==0x9c);
+        assert(workspace.error_rva==1 && !strcmp(workspace.error_reason,"instruction-truncated"));
+    }
+    /* A later section refusal must not publish or modify earlier sites. */
+    setup();memory[0]=0x9c;image.pe.sections[1].flags|=0x20000000;
+    memory[4096]=0xf3;memory[4097]=0x9c;
+    assert(!ndis_flags_patch(&image.pe,&table,&workspace,image.hash));
+    assert(!table.sealed && !table.count && memory[0]==0x9c);
+    assert(workspace.error_rva==4096 && !strcmp(workspace.error_reason,"flag-instruction-prefix"));
+    image.pe.sections[1].flags&=~0x20000000u;patch();
+    assert(table.count==1 && !workspace.error_reason);
+    assert(!ndis_flags_patch(&image.pe,&table,&workspace,image.hash));
+    assert(table.sealed && table.count==1 && memory[0]==0xcc); /* live table retained */
+    setup();memory[0]=0x9c;image.pe.dirs[5]=(struct pe_directory){8192,7};
+    table.count=5; /* a failed relocation pass also clears unpublished sites */
+    assert(!ndis_flags_patch(&image.pe,&table,&workspace,image.hash));
+    assert(!table.count && memory[0]==0x9c && !table.sealed);
+    assert(workspace.error_rva==8192 && !strcmp(workspace.error_reason,"flag-relocation-operands-invalid"));
+    setup();image.pe.sections[0].span=NDIS_FLAG_SITES+1;
+    memset(memory,0x9c,NDIS_FLAG_SITES+1);
+    assert(!ndis_flags_patch(&image.pe,&table,&workspace,image.hash));
+    assert(!table.count && !table.sealed && workspace.error_rva==NDIS_FLAG_SITES);
+    assert(!strcmp(workspace.error_reason,"flag-site-capacity"));
+    for(unsigned i=0;i<=NDIS_FLAG_SITES;i++) assert(memory[i]==0x9c);
+}
+static void store_setup(const uint8_t *code,unsigned bytes)
+{
+    setup();image.pe.sections[1].rva=128;image.pe.sections[1].span=8192;
+    memory[0]=0x9c;memory[4]=0x66;memory[5]=0x9d;
+    patch();memcpy(memory+32,code,bytes); /* decoder-only bytes, no flag sites here */
+}
+static struct trap_frame store_frame(void)
+{ return (struct trap_frame){.cs=0x1b,.vector=14,.err=7,.eflags=0x202,.eip=0x100020,.user_esp=0x103000}; }
+static int store(struct trap_frame *tf,uint32_t at)
+{ return ndis_flags_page_fault(&host,tf,at,&access); }
+static void mediated_stores(void)
+{
+    const uint8_t mov[]={0xc7,0x05,0x00,0x01,0x10,0x00,0x78,0x56,0x34,0x12};
+    store_setup(mov,sizeof(mov));struct trap_frame tf=store_frame();
+    assert(store(&tf,0x100100) && pe_u32(memory+256)==0x12345678 && tf.eip==0x10002a);
+    assert(ndis_flags_valid(&image) && memory[0]==0xcc && memory[5]==0xcc && host.virtual_if);
+    memcpy(memory+256,"abcdef",6);
+    assert(ndis_flags_store(&host,0x100101,memory+256,5) && !memcmp(memory+256,"aabcde",6));
+    /* INIT retirement may leave a protected page containing data only. The
+     * faulting store can execute in a separate resident dispatcher/code page. */
+    image.pe.sections[0].span=0;table.count=0;
+    memcpy(memory+0x3000,mov,sizeof(mov));tf=store_frame();tf.eip=0x103000;
+    assert(!(pe_page_flags(&image.pe,0)&0x20000000u));
+    assert(store(&tf,0x100100) && pe_u32(memory+256)==0x12345678);
+    store_setup(mov,sizeof(mov));
+    /* Whole-store preflight preserves code, registers and flags on refusal. */
+    uint8_t data[4]={0x9c,1,2,3};
+    image.pe.sections[0].flags|=0x80000000;
+    assert(!ndis_flags_store(&host,0x100000,data,4) && memory[0]==0xcc);
+    data[0]=0x9c;assert(!ndis_flags_store(&host,0x100000,data,1));
+    data[0]=0x67;assert(!ndis_flags_store(&host,0x100004,data,1));
+    data[0]=0x66;assert(ndis_flags_store(&host,0x100004,data,1));
+    assert(!ndis_flags_store(&host,0x103fff,data,4));
+    memory[5]=0x9d;assert(!ndis_flags_store(&host,0x100100,data,1));memory[5]=0xcc;
+    image.pe.sections[0].flags&=~0x80000000u;
+    assert(!ndis_flags_store(&host,0x100010,data,1)); /* real read-only section */
+    const uint8_t sib[]={0x88,0x64,0x8b,0xf0}; /* MOV [EBX+ECX*4-16],AH */
+    store_setup(sib,sizeof(sib));tf=store_frame();tf.ebx=0x100100;tf.ecx=8;tf.eax=0x7200;
+    assert(store(&tf,0x100110) && memory[272]==0x72 && tf.eip==0x100024);
+    const uint8_t mov16[]={0x66,0xa3,0xff,0x0f,0x10,0};
+    store_setup(mov16,sizeof(mov16));tf=store_frame();tf.eax=0x12345678;
+    assert(store(&tf,0x100fff) && pe_u16(memory+4095)==0x5678); /* crosses pages */
+    const uint8_t xchg[]={0x87,0x05,0,1,0x10,0};
+    store_setup(xchg,sizeof(xchg));tf=store_frame();tf.eax=11;pe_put32(memory+256,22);
+    assert(store(&tf,0x100100) && tf.eax==22 && pe_u32(memory+256)==11);
+    const uint8_t xadd[]={0xf0,0x0f,0xc1,0x0d,0,1,0x10,0};
+    store_setup(xadd,sizeof(xadd));tf=store_frame();tf.ecx=UINT32_MAX;pe_put32(memory+256,1);
+    assert(store(&tf,0x100100) && tf.ecx==1 && !pe_u32(memory+256) && (tf.eflags&0x41)==0x41);
+    const uint8_t cmpxchg[]={0xf0,0x0f,0xb1,0x0d,0,1,0x10,0};
+    for(unsigned match=0;match<2;match++) {
+        store_setup(cmpxchg,sizeof(cmpxchg));tf=store_frame();tf.eax=match?7:9;tf.ecx=11;pe_put32(memory+256,7);
+        assert(store(&tf,0x100100) && tf.eax==7 && !!(tf.eflags&0x40)==!!match);
+        assert(pe_u32(memory+256)==(match?11:7));
+    }
+    const uint8_t pop[]={0x8f,0x44,0x24,0xfc}; /* POP [ESP-4] uses incremented ESP */
+    store_setup(pop,sizeof(pop));tf=store_frame();tf.user_esp=0x100100;pe_put32(memory+256,42);
+    assert(store(&tf,0x100100) && tf.user_esp==0x100104 && pe_u32(memory+256)==42);
+    const uint8_t rep[]={0xf3,0xab};
+    store_setup(rep,sizeof(rep));tf=store_frame();tf.eax=0x01020304;tf.edi=0x100100;tf.ecx=3;
+    host.sti_shadow=true;tf.eflags|=0x100;
+    for(unsigned i=0;i<3;i++) {
+        assert(store(&tf,0x100100+4*i) && pe_u32(memory+256+4*i)==0x01020304);
+        assert(tf.ecx==2-i && tf.edi==0x100104+4*i);
+        assert(tf.eip==(i==2?0x100022:0x100020) && host.sti_shadow==(i!=2));
+    }
+    const uint8_t movs[]={0xf3,0xa4};
+    store_setup(movs,sizeof(movs));tf=store_frame();tf.edi=0x100102;tf.esi=0x103002;tf.ecx=3;tf.eflags|=0x400;
+    memcpy(memory+0x3000,"abc",3);
+    for(unsigned i=0;i<3;i++) assert(store(&tf,0x100102-i));
+    assert(!memcmp(memory+256,"abc",3) && tf.edi==0x1000ff && tf.esi==0x102fff && !tf.ecx);
+    /* Unknown encodings, invalid prefixes, unrelated faults, stale ownership,
+     * unmapped sources and immutable sites cannot advance or mutate state. */
+    const uint8_t bad[][10]={{0xf0,0x89,0x05,0,1,0x10,0},{0x64,0x89,0x05,0,1,0x10,0},
+        {0x0f,0x11,0x05,0,1,0x10,0},{0xc7,0x0d,0,1,0x10,0,1,0,0,0},
+        {0x39,0x05,0,1,0x10,0},{0xf2,0xab},{0xd9,0x1d,0,1,0x10,0}};
+    const unsigned sizes[]={7,7,7,10,6,2,6};
+    for(unsigned i=0;i<7;i++) {
+        store_setup(bad[i],sizes[i]);tf=store_frame();tf.edi=0x100100;tf.ecx=1;
+        struct trap_frame before=tf;uint8_t snapshot[sizeof(memory)];memcpy(snapshot,memory,sizeof(memory));
+        assert(!store(&tf,0x100100) && !memcmp(&tf,&before,sizeof(tf)) && !memcmp(snapshot,memory,sizeof(memory)));
+    }
+    store_setup(mov,sizeof(mov));tf=store_frame();
+    for(unsigned err=0;err<32;err++) if(err!=7) { tf.err=err;assert(!store(&tf,0x100100)); }
+    tf.err=7;assert(!store(&tf,0x101000) && !store(&tf,0xc0000000));
+    host.generation=8;assert(!store(&tf,0x100100));host.generation=7;
+    uint8_t attack[sizeof(mov)];memcpy(attack,mov,sizeof(mov));pe_put32(attack+2,0x100004);
+    store_setup(attack,sizeof(attack));image.pe.sections[0].flags|=0x80000000;tf=store_frame();
+    struct trap_frame before=tf;assert(!store(&tf,0x100004) && !memcmp(&before,&tf,sizeof(tf)));
+}
+static void arithmetic_stores(void)
+{
+    const uint32_t values[]={0,1,15,16,127,128,255,256,32767,32768,65535,0x7fffffff,0x80000000,UINT32_MAX};
+    for(unsigned width=1;width<=4;width*=2) for(unsigned op=0;op<7;op++)
+    for(unsigned carry=0;carry<2;carry++) for(unsigned i=0;i<14;i++) for(unsigned j=0;j<14;j++) {
+        uint8_t code[8]={0x66,0x81,0x05,0,1,0x10,0};unsigned n=width==2?1:0;
+        code[n]=width==1?0x80:0x81;code[n+1]=(uint8_t)(0x05|(op<<3));
+        pe_put32(code+n+2,0x100100);
+        uint8_t full[16];memcpy(full,code,n+6);pe_put32(full+n+6,values[j]);
+        store_setup(full,n+6+width);
+        struct trap_frame tf=store_frame();tf.eflags|=carry;pe_put32(memory+256,values[i]);
+        assert(store(&tf,0x100100));
+        uint64_t modulus=1ull<<(width*8),mask=modulus-1;uint32_t x=values[i]&mask,y=values[j]&mask;
+        uint32_t cin=(op==2 || op==3)?carry:0,z;bool cf=false,of=false,af=false;
+        int64_t sx=(x&(modulus>>1))?(int64_t)x-(int64_t)modulus:x;
+        int64_t sy=(y&(modulus>>1))?(int64_t)y-(int64_t)modulus:y,result=0;
+        if(op==0 || op==2) {
+            z=(x+y+cin)&mask;cf=(uint64_t)x+y+cin>mask;
+            af=(x&15)+(y&15)+cin>15;result=sx+sy+cin;
+        } else if(op==3 || op==5) {
+            z=(x-y-cin)&mask;cf=x<(uint64_t)y+cin;af=(x&15)<(y&15)+cin;result=sx-sy-cin;
+        } else z=op==1?x|y:op==4?x&y:x^y;
+        if(op==0 || op==2 || op==3 || op==5) of=result<-(int64_t)(modulus>>1) || result>=(int64_t)(modulus>>1);
+        unsigned bits=0;for(unsigned k=0;k<8;k++) bits+=(z>>k)&1;
+        uint32_t expected=cf|(of?0x800:0)|(af?16:0)|(!z?0x40:0)|((z&(modulus>>1))?0x80:0)|(!(bits&1)?4:0);
+        assert((pe_u32(memory+256)&mask)==z && (tf.eflags&0x8d5)==expected && (tf.eflags&0x200));
+    }
+}
+static void bit_and_conditional_stores(void)
+{
+    for(unsigned flags=0;flags<32;flags++) for(unsigned cc=0;cc<16;cc++) {
+        uint8_t code[]={0x0f,(uint8_t)(0x90+cc),0x05,0,1,0x10,0};store_setup(code,sizeof(code));
+        struct trap_frame tf=store_frame();
+        bool c=flags&1,z=flags&2,s=flags&4,o=flags&8,p=flags&16;
+        tf.eflags|=c|(z?0x40:0)|(s?0x80:0)|(o?0x800:0)|(p?4:0);
+        const bool expected[]={o,!o,c,!c,z,!z,c||z,!c&&!z,s,!s,p,!p,s!=o,s==o,z||(s!=o),!z&&(s==o)};
+        uint32_t before=tf.eflags;
+        assert(store(&tf,0x100100) && memory[256]==expected[cc] && tf.eflags==before);
+    }
+    for(unsigned kind=0;kind<3;kind++) for(unsigned negative=0;negative<2;negative++) {
+        uint8_t code[]={0xf0,0x0f,kind==0?0xab:kind==1?0xb3:0xbb,0x0d,0,1,0x10,0};
+        store_setup(code,sizeof(code));struct trap_frame tf=store_frame();tf.ecx=negative?UINT32_MAX:33;
+        unsigned offset=negative?252:260;uint32_t bit=negative?0x80000000u:2u;
+        pe_put32(memory+offset,kind==0?0:bit);
+        assert(store(&tf,0x100000+offset));
+        assert(pe_u32(memory+offset)==(kind==0?bit:0) && !!(tf.eflags&1)==(kind!=0));
+    }
+    const uint8_t immediate[]={0xf0,0x0f,0xba,0x2d,0,1,0x10,0,31};
+    store_setup(immediate,sizeof(immediate));struct trap_frame tf=store_frame();pe_put32(memory+256,0);
+    assert(store(&tf,0x100100) && pe_u32(memory+256)==0x80000000);
+    const uint8_t cmp8[]={0xf0,0x0f,0xc7,0x0d,0,1,0x10,0};
+    for(unsigned match=0;match<2;match++) {
+        store_setup(cmp8,sizeof(cmp8));tf=store_frame();tf.eflags|=0x895;tf.eax=7;tf.edx=match?9:11;tf.ebx=13;tf.ecx=17;
+        pe_put32(memory+256,7);pe_put32(memory+260,9);uint32_t before=tf.eflags;
+        assert(store(&tf,0x100104) && tf.eax==7 && tf.edx==9);
+        assert(pe_u32(memory+256)==(match?13:7) && pe_u32(memory+260)==(match?17:9));
+        assert(tf.eflags==((before&~0x40u)|(match?0x40u:0)));
+    }
+}
+#if defined(__x86_64__)
+static uint32_t actual_shift(unsigned op,unsigned width,unsigned count,unsigned carry,uint32_t value,uint32_t *eflags)
+{
+    unsigned long flags,initial=0x202|carry;
+#define SHIFT_ASM(name) do { \
+    if(width==1) __asm__ volatile("pushq %3; popfq; " name "b %%cl, %b0; pushfq; popq %1":"+a"(value),"=r"(flags):"c"(count),"r"(initial):"cc"); \
+    else if(width==2) __asm__ volatile("pushq %3; popfq; " name "w %%cl, %w0; pushfq; popq %1":"+a"(value),"=r"(flags):"c"(count),"r"(initial):"cc"); \
+    else __asm__ volatile("pushq %3; popfq; " name "l %%cl, %0; pushfq; popq %1":"+a"(value),"=r"(flags):"c"(count),"r"(initial):"cc"); \
+} while(0)
+    switch(op) {
+    case 0:SHIFT_ASM("rol");break;case 1:SHIFT_ASM("ror");break;
+    case 2:SHIFT_ASM("rcl");break;case 3:SHIFT_ASM("rcr");break;
+    case 4:case 6:SHIFT_ASM("shl");break;case 5:SHIFT_ASM("shr");break;default:SHIFT_ASM("sar");break;
+    }
+#undef SHIFT_ASM
+    *eflags=(uint32_t)flags;return value;
+}
+static void shift_stores(void)
+{
+    const uint32_t values[]={0,1,0x15,0x80,0x8000,0x80000000,0x7fffffff,UINT32_MAX};
+    for(unsigned width=1;width<=4;width*=2) for(unsigned op=0;op<8;op++)
+    for(unsigned count=0;count<=32;count++) for(unsigned carry=0;carry<2;carry++) for(unsigned i=0;i<8;i++) {
+        uint8_t code[8];unsigned n=width==2?1:0;code[0]=0x66;code[n]=width==1?0xc0:0xc1;
+        code[n+1]=(uint8_t)(0x05|(op<<3));pe_put32(code+n+2,0x100100);code[n+6]=(uint8_t)count;
+        store_setup(code,n+7);struct trap_frame tf=store_frame();tf.eflags|=carry;
+        pe_put32(memory+256,values[i]);assert(store(&tf,0x100100));
+        uint32_t flags,expected=actual_shift(op,width,count,carry,values[i],&flags);
+        uint32_t mask=width==4?UINT32_MAX:(1u<<(width*8))-1;
+        uint32_t defined=(count&31)?1:0x8d5;
+        if((count&31)==1) defined|=0x800;
+        if(op>=4 && (count&31)) {
+            defined|=0xc4;
+            if((count&31)>=width*8 && op!=7) defined&=~1u; /* architectural CF undefined */
+        }
+        if((pe_u32(memory+256)&mask)!=(expected&mask) || (tf.eflags&defined)!=(flags&defined))
+            fprintf(stderr,"shift width=%u op=%u count=%u carry=%u input=%x value=%x/%x flags=%x/%x mask=%x\n",width,op,count,carry,values[i],pe_u32(memory+256)&mask,expected&mask,tf.eflags,flags,defined);
+        assert((pe_u32(memory+256)&mask)==(expected&mask) && (tf.eflags&defined)==(flags&defined));
+    }
+}
+static uint32_t actual_double_shift(bool right,unsigned width,unsigned count,uint32_t value,
+                                    uint32_t source,uint32_t initial,uint32_t *eflags)
+{
+    unsigned long flags,start=initial;
+#define DOUBLE_SHIFT_ASM(name) do { \
+    if(width==2) __asm__ volatile("pushq %3; popfq; " name "w %%cl, %w4, %w0; pushfq; popq %1" \
+        :"+a"(value),"=r"(flags):"c"(count),"r"(start),"d"(source):"cc"); \
+    else __asm__ volatile("pushq %3; popfq; " name "l %%cl, %4, %0; pushfq; popq %1" \
+        :"+a"(value),"=r"(flags):"c"(count),"r"(start),"d"(source):"cc"); \
+} while(0)
+    if(right) DOUBLE_SHIFT_ASM("shrd");else DOUBLE_SHIFT_ASM("shld");
+#undef DOUBLE_SHIFT_ASM
+    *eflags=(uint32_t)flags;return value;
+}
+static void double_shift_stores(void)
+{
+    const uint32_t values[]={0,1,0x15,0x80,0x8000,0x80000000,0x7fffffff,UINT32_MAX};
+    const uint8_t counts[]={0,1,2,7,15,16,17,31,32,33,63,127,128,255};
+    unsigned checks=0;
+    for(unsigned width=2;width<=4;width*=2) for(unsigned right=0;right<2;right++)
+    for(unsigned cl=0;cl<2;cl++) for(unsigned k=0;k<sizeof(counts);k++)
+    for(unsigned flags=0;flags<2;flags++) for(unsigned i=0;i<8;i++) for(unsigned j=0;j<8;j++) {
+        uint8_t code[10]={0x66};unsigned n=width==2?1:0,count=counts[k];
+        code[n]=0x0f;code[n+1]=(uint8_t)((right?0xac:0xa4)+cl);code[n+2]=0x15; /* EDX */
+        pe_put32(code+n+3,0x100100);code[n+7]=(uint8_t)count;
+        unsigned bytes=n+7+!cl;store_setup(code,bytes);
+        struct trap_frame tf=store_frame();tf.eflags|=flags?0x8d5:0;
+        tf.ecx=0x12340000|count;tf.edx=values[j];pe_put32(memory+256,values[i]);
+        uint32_t initial=tf.eflags,actual,expected=actual_double_shift(right,width,count,values[i],values[j],initial,&actual);
+        assert(store(&tf,0x100100) && tf.eip==0x100020+bytes && tf.edx==values[j] && tf.ecx==(0x12340000|count));
+        uint32_t mask=width==4?UINT32_MAX:0xffffu,nshift=count&31;
+        if(nshift<=width*8) {
+            uint32_t defined=nshift?0xc5u:0x8d5u;if(nshift==1) defined|=0x800;
+            assert((pe_u32(memory+256)&mask)==(expected&mask));
+            assert((tf.eflags&defined)==(actual&defined));
+        } /* Larger 16-bit counts have architecturally undefined results/flags. */
+        if(width==2) assert((pe_u32(memory+256)&0xffff0000u)==(values[i]&0xffff0000u));
+        assert((tf.eflags&~0x8c5u)==(initial&~0x8c5u) && host.virtual_if && ndis_flags_valid(&image));
+        checks++;
+    }
+    /* Every source register, including ECX (also the count) and ESP. */
+    for(unsigned reg=0;reg<8;reg++) for(unsigned cl=0;cl<2;cl++) {
+        uint8_t code[]={0x0f,(uint8_t)(0xa4+cl),(uint8_t)(0x05|(reg<<3)),0,1,0x10,0,3};
+        store_setup(code,8-cl);struct trap_frame tf=store_frame();tf.ecx=3;
+        tf.eax=0x92345678;tf.edx=0x87654321;tf.ebx=0x23456789;tf.ebp=0x456789ab;tf.esi=0x56789abc;tf.edi=0x6789abcd;
+        uint32_t sources[]={tf.eax,tf.ecx,tf.edx,tf.ebx,tf.user_esp,tf.ebp,tf.esi,tf.edi};
+        struct trap_frame before=tf;pe_put32(memory+256,0x81234567);
+        uint32_t actual,expected=actual_double_shift(false,4,3,0x81234567,sources[reg],tf.eflags,&actual);
+        assert(store(&tf,0x100100) && pe_u32(memory+256)==expected);
+        before.eip+=8-cl;before.eflags=tf.eflags;assert(!memcmp(&before,&tf,sizeof(tf)));
+    }
+    /* Unaligned cross-page destination with SIB addressing, fault in last byte. */
+    const uint8_t cross[]={0x0f,0xad,0x54,0x73,0xf0}; /* SHRD [EBX+ESI*2-16],EDX,CL */
+    store_setup(cross,sizeof(cross));struct trap_frame tf=store_frame();tf.ebx=0x100fff;tf.esi=8;tf.ecx=1;tf.edx=1;
+    pe_put32(memory+4095,3);assert(store(&tf,0x101002) && pe_u32(memory+4095)==0x80000001);
+    /* Invalid LOCK/REP/FS, register destination, unmapped or immutable target. */
+    const uint8_t bad[][10]={{0xf0,0x0f,0xa4,0x15,0,1,0x10,0,1},
+        {0xf3,0x0f,0xad,0x15,0,1,0x10,0}, {0x64,0x0f,0xad,0x15,0,1,0x10,0},
+        {0x0f,0xa4,0xd0,1}, {0x0f,0xac,0x15,0xfe,0x3f,0x10,0,1},
+        {0x0f,0xa4,0x15,4,0,0x10,0,1}};
+    const unsigned sizes[]={9,8,8,4,8,8};
+    for(unsigned i=0;i<6;i++) {
+        store_setup(bad[i],sizes[i]);image.pe.sections[0].flags|=0x80000000;
+        tf=store_frame();tf.edx=UINT32_MAX;tf.ecx=1;tf.eflags|=0x100;host.sti_shadow=true;
+        uint8_t snapshot[sizeof(memory)];memcpy(snapshot,memory,sizeof(memory));struct trap_frame before=tf;
+        assert(!store(&tf,i==4?0x103ffe:i==5?0x100004:0x100100));
+        assert(!memcmp(&tf,&before,sizeof(tf)) && !memcmp(memory,snapshot,sizeof(memory)) && host.sti_shadow && host.virtual_if);
+    }
+    printf("PASS %u SHLD/SHRD mediated cases and native defined-result comparisons\n",checks);
+}
+#else
+static void shift_stores(void) { }
+static void double_shift_stores(void) { }
+#endif
 int main(void)
 {
+    padding_and_rollback();
+    mediated_stores();arithmetic_stores();bit_and_conditional_stores();shift_stores();double_shift_stores();
     setup();memory[0]=0x9c;memory[1]=0xfa;memory[2]=0x9c;memory[3]=0x9d;memory[4]=0x9d;
     memory[16]=0x9c; /* a separately called function saves the current virtual IF */
     memory[32]=0xcf;memory[40]=0x66;memory[41]=0x9c;memory[42]=0x66;memory[43]=0x9d;
@@ -56,7 +366,7 @@ int main(void)
     memory[36]=0x9c;patch();assert(table.count==1 && memory[32]==0x9c && memory[36]==0xcc);
     setup();memory[0]=0xf3;memory[1]=0x9c;assert(!ndis_flags_patch(&image.pe,&table,&workspace,image.hash));
     setup();memory[0]=0x9c;image.pe.sections[0].flags|=0x80000000;
-    assert(!ndis_flags_patch(&image.pe,&table,&workspace,image.hash) && memory[0]==0x9c);
+    patch();assert(memory[0]==0xcc);
     /* A pending ISR cannot pass STI until exactly one following instruction
      * retires, including a trapped HLT and an INT3-patched PUSHFD. */
     setup();host.dirql=5;memory[2]=0x9c;patch();
@@ -74,5 +384,5 @@ int main(void)
     /* Native RET retires on #DB at its target. */
     tf.eip=0x100040;tf.vector=1;assert(ndis_host_debug(&host,&tf) && !host.sti_shadow && !(tf.eflags&0x100));
     tf.vector=13;assert(ndis_host_gp(&host,&tf,0xfb) && !host.sti_shadow); /* already IF=1 */
-    puts("PASS binary flag sites, nesting, callee, operand16, IRET, operands and tamper");fflush(stdout);return 0;
+    puts("PASS binary flag sites, zero padding, atomic refusal/RVA, nesting, callee, operand16, IRET, operands and tamper");fflush(stdout);return 0;
 }

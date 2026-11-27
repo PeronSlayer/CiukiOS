@@ -1,6 +1,7 @@
 /* Same accepted-descriptor lease mechanism as sec-int-01 ACCOUNT, without
  * sharing its role registration, fd table or request state. SPDX-License-Identifier: MIT */
 #include "kernel_adapter.h"
+#include "driver_pack.h"
 #include "../accounts/kernel_sys.h"
 #include <errno.h>
 #include <stdio.h>
@@ -125,3 +126,17 @@ void rb_kernel_shutdown(struct rb_kernel *k){if(k->listener){acct_sys_close(k->l
 void rb_kernel_retire(struct rb_kernel *k,uintptr_t lease){struct rb_kernel_link *l=link(k,lease);if(l){l->retiring=1;release(k,lease);}}
 int rb_kernel_live(struct rb_kernel *k,uintptr_t lease){return live(k,lease);}
 uint32_t rb_kernel_peer_pid(struct rb_kernel *k,uintptr_t lease){struct rb_kernel_link *l=link(k,lease);return l?l->wire.peer_pid:0;}
+/* The kernel re-acquires this accepted endpoint itself. No caller-provided
+ * uid, source reader or installed path crosses the boundary. */
+extern int acct_sys_driver_store(struct nds_request *,const void *,const void *,const char *,void *) __attribute__((weak));
+static int pack_call(void *ctx,uintptr_t lease,struct nds_request *r,const void *manifest,
+                     const void *sources,const char *root,void *out)
+{
+    struct rb_kernel *k=ctx;struct rb_kernel_link *l=link(k,lease);struct ciuki_credential c;
+    int e=peer(k,l,&c);if(e) return e;
+    if(!acct_sys_driver_store) return -EOPNOTSUPP;
+    r->endpoint=l->wire.endpoint_fd;r->generation=l->wire.endpoint_generation;
+    return acct_sys_driver_store(r,manifest,sources,root,out);
+}
+void rb_kernel_ndp_init(struct rb_kernel *k,struct rb_ndp_store *store)
+{ *store=(struct rb_ndp_store){k,pack_call}; }

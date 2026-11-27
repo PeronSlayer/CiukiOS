@@ -307,6 +307,10 @@ python3 -B "$root/tests/host/test_gallium_svga_e2e.py"
 python3 -B "$root/tests/host/test_sis3d.py"
 python3 -B "$root/tests/host/test_sis3d_h1.py"
 python3 -B -m unittest discover -s "$root/tests/host/ndis" -p test_package.py
+nice -n 19 python3 -B -m unittest discover -s "$root/tests/host/ndis" -p test_admission.py
+nice -n 19 python3 -B -m unittest discover -s "$root/tests/host/ndis" -p test_reg_effects.py
+nice -n 19 python3 -B -m unittest discover -s "$root/tests/host/ndis" -p test_registry_participant.py
+nice -n 19 python3 -B -m unittest discover -s "$root/tests/host/ndis" -p test_ansi.py
 python3 -B "$root/tests/host/test_presenter_display.py"
 python3 -B "$root/tests/host/test_display_fallback.py"
 python3 -B "$root/tests/host/test_display_modes.py" DisplayTests.test_kernel_switch

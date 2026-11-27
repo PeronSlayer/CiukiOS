@@ -30,7 +30,7 @@ static const struct ndis_export exports[] = {
 
     {"NTOSKRNL.EXE","KeTickCount",NDIS_NO_ORDINAL,0,NDIS_ABI_DATA,NDIS_DATA,0,true},
     C("NTOSKRNL.EXE","memcpy"), C("NTOSKRNL.EXE","memset"),
-    F("HAL.DLL","KfRaiseIrql",0), F("HAL.DLL","KfLowerIrql",0),
+    U("HAL.DLL","KfRaiseIrql",0,NDIS_ABI_FASTCALL), U("HAL.DLL","KfLowerIrql",0,NDIS_ABI_FASTCALL),
 
     U("NTOSKRNL.EXE","InterlockedPopEntrySList",0,NDIS_ABI_FASTCALL),
     U("NTOSKRNL.EXE","InterlockedPushEntrySList",0,NDIS_ABI_FASTCALL),
@@ -45,6 +45,7 @@ static const struct ndis_export exports[] = {
     U("NTOSKRNL.EXE","RtlAppendUnicodeStringToString",8,NDIS_ABI_STDCALL),
     U("NTOSKRNL.EXE","RtlCopyUnicodeString",8,NDIS_ABI_STDCALL),
     U("NTOSKRNL.EXE","RtlInitUnicodeString",8,NDIS_ABI_STDCALL),
+    U("NTOSKRNL.EXE","RtlEqualUnicodeString",12,NDIS_ABI_STDCALL),
     U("NTOSKRNL.EXE","WRITE_REGISTER_UCHAR",8,NDIS_ABI_STDCALL),
     U("NTOSKRNL.EXE","WRITE_REGISTER_ULONG",8,NDIS_ABI_STDCALL),
     U("NTOSKRNL.EXE","WRITE_REGISTER_USHORT",8,NDIS_ABI_STDCALL),

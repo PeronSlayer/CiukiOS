@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
 #include "package.h"
+#include "reg_effects.h"
 #include "../include/ciuki/sha256.h"
 #if __STDC_HOSTED__ || defined(__CIUKIOS__)
 #include <string.h>
@@ -31,12 +32,103 @@ int ndp_relative(const char *p)
     }
 }
 static int terminated(const char *s,size_t n) { for(size_t i=0;i<n;i++) if(!s[i]) return 1; return 0; }
-void ndp_seal(struct ndp_manifest *m) { sha256(m,offsetof(struct ndp_manifest,seal),m->seal); }
+static unsigned lower(unsigned char c) { return c>='A' && c<='Z'?c+32u:c; }
+static int same_id(const char *a,const char *b)
+{
+    while(*a && *b && lower((unsigned char)*a)==lower((unsigned char)*b)) { a++;b++; }
+    return !*a && !*b;
+}
+static char *hex_id(char *p,uint32_t v,unsigned digits)
+{
+    static const char hex[]="0123456789ABCDEF";
+    while(digits) *p++=hex[(v>>(--digits*4))&15];
+    *p=0;return p;
+}
+unsigned ndp_id_rank(const char *id,const struct ndp_device *d,unsigned compatible)
+{
+    if(!id || !d || d->vendor>65535 || d->device>65535 || d->sub_vendor>65535 ||
+       d->sub_device>65535 || d->revision>255) return 0;
+    char s[96],*p=s;const char *prefix="PCI\\VEN_";
+    while(*prefix) *p++=*prefix++;
+    p=hex_id(p,d->vendor,4);memcpy(p,"&DEV_",5);p=hex_id(p+5,d->device,4);
+    unsigned rank=0;
+    if(same_id(id,s)) rank=5;
+    memcpy(p,"&REV_",5);hex_id(p+5,d->revision,2);
+    if(same_id(id,s)) rank=4;
+    memcpy(p,"&SUBSYS_",8);char *end=hex_id(p+8,d->sub_device,4);end=hex_id(end,d->sub_vendor,4);
+    if(same_id(id,s)) rank=6;
+    memcpy(end,"&REV_",5);hex_id(end+5,d->revision,2);
+    if(same_id(id,s)) rank=7;
+    /* Wired PCI Ethernet class-compatible IDs, after vendor/device IDs. */
+    if(!rank) {
+        p=s;memcpy(p,"PCI\\VEN_",8);p=hex_id(p+8,d->vendor,4);
+        if(same_id(id,s)) rank=1;
+        memcpy(p,"&CC_0200",9);if(same_id(id,s)) rank=2;
+        if(same_id(id,"PCI\\CC_0200")) rank=1;
+    }
+    return rank ? rank+(compatible?0u:16u) : 0;
+}
+size_t ndp_manifest_bytes(uint32_t version,uint32_t size)
+{
+    if(version==1 && size==NDP_V1_BYTES) return NDP_V1_BYTES;
+    return version==NDP_VERSION && size==sizeof(struct ndp_manifest)?size:0;
+}
+int ndp_registry_path(const char *s)
+{
+    size_t component=0;
+    if(!s) return 0;
+    for(;*s;s++) {
+        unsigned char c=(unsigned char)*s;
+        if(c=='\\') { if(!component) return 0; component=0; }
+        else {
+            if(c<32 || c>=127 || c=='/' || c==':' || c=='*' || c=='?' ||
+               (c=='.' && !component && (!s[1] || s[1]=='.' || s[1]=='\\'))) return 0;
+            component++;
+        }
+    }
+    return component!=0;
+}
+int ndp_effect_valid(const struct ndp_reg_effect *e)
+{
+    if(!e || e->root<NDP_HKLM || e->root>NDP_HKCR ||
+       e->operation<NDP_REG_SET || e->operation>NDP_REG_KEY ||
+       (e->flags&~(NDP_REG_NOCLOBBER|NDP_REG_OVERWRITE)) ||
+       e->flags==(NDP_REG_NOCLOBBER|NDP_REG_OVERWRITE) ||
+       !terminated(e->value.key,sizeof(e->value.key)) || !ndp_registry_path(e->value.key) ||
+       !terminated(e->value.name,sizeof(e->value.name)) ||
+       !terminated(e->inf,sizeof(e->inf)) || !ndp_component(e->inf) ||
+       !terminated(e->section,sizeof(e->section)) || !e->section[0] || !e->line) return 0;
+    /* Until the broker's Windows name-folding seam is bound, keep global
+     * identities ASCII. Never treat two non-ASCII aliases as separate owners. */
+    for(const unsigned char *p=(const unsigned char *)e->value.name;*p;p++) if(*p<32 || *p>=127) return 0;
+    if(e->operation!=NDP_REG_SET)
+        return !e->flags && !e->value.type && !e->value.bytes &&
+               (e->operation==NDP_REG_DELETE || !e->value.name[0]);
+    const struct ndp_parameter *p=&e->value;
+    return p->bytes<=NDP_DATA &&
+           ((p->type==NDP_STRING && p->bytes && !p->data[p->bytes-1]) ||
+            (p->type==NDP_BINARY) || (p->type==NDP_DWORD && p->bytes==4));
+}
+static void manifest_hash(const struct ndp_manifest *m,uint8_t hash[32])
+{
+    struct sha256_ctx ctx;sha256_init(&ctx);
+    sha256_update(&ctx,m,offsetof(struct ndp_manifest,seal));
+    if(m->version==NDP_VERSION)
+        sha256_update(&ctx,(const uint8_t *)m+NDP_V1_BYTES,sizeof(*m)-NDP_V1_BYTES);
+    sha256_final(&ctx,hash);
+}
+void ndp_seal(struct ndp_manifest *m) { manifest_hash(m,m->seal); }
 int ndp_manifest_valid(const struct ndp_manifest *m)
 {
     uint8_t hash[32];
-    if (!m || m->version!=NDP_VERSION || m->size!=sizeof(*m) || m->enabled>1 ||
+    if (!m || !ndp_manifest_bytes(m->version,m->size) || m->enabled>1 ||
         !m->file_count || m->file_count>NDP_FILES || m->parameter_count>NDP_PARAMS || m->binary>=m->file_count) return 0;
+    if(m->effect_count>NDP_EFFECTS || (m->version==1 && m->effect_count)) return 0;
+    if(m->version==1) {
+        const uint8_t *extension=(const uint8_t *)m+NDP_V1_BYTES;
+        for(size_t i=0;i<sizeof(*m)-NDP_V1_BYTES;i++) if(extension[i]) return 0;
+    }
+    for(unsigned i=0;i<m->effect_count;i++) if(!ndp_effect_valid(&m->effects[i])) return 0;
 #define CHECK(f) if(!terminated(m->f,sizeof(m->f))) return 0
     CHECK(package); CHECK(inf); CHECK(models); CHECK(install); CHECK(services); CHECK(service);
     CHECK(hardware_id); CHECK(name); CHECK(provider); CHECK(driver_version); CHECK(reason);
@@ -49,9 +141,7 @@ int ndp_manifest_valid(const struct ndp_manifest *m)
            !m->files[i].bytes || m->files[i].bytes>4u*1024*1024) return 0;
         for(unsigned j=0;j<i;j++) {
             const char *a=m->files[i].name,*b=m->files[j].name;
-            unsigned k=0;
-            while(a[k] && b[k] && (a[k]|32)==(b[k]|32)) k++;
-            if(!a[k] && !b[k]) return 0;
+            if(same_id(a,b)) return 0;
         }
     }
     for(unsigned i=0;i<m->parameter_count;i++) {
@@ -62,8 +152,27 @@ int ndp_manifest_valid(const struct ndp_manifest *m)
            (p->type==NDP_DWORD && p->bytes!=4) ||
            (p->type==NDP_STRING && p->data[p->bytes-1])) return 0;
     }
-    sha256(m,offsetof(struct ndp_manifest,seal),hash);
+    manifest_hash(m,hash);
     return !memcmp(hash,m->seal,32);
+}
+int ndp_read_manifest(struct ndp_manifest *m,const char *name,ndp_reader read,void *ctx)
+{
+    if(!m || !name || !read) return 0;
+    memset(m,0,sizeof(*m));size_t at=0,bytes=8;
+    while(at<bytes) {
+        size_t got=0;
+        if(read(ctx,name,(uint32_t)at,(uint8_t *)m+at,bytes-at,&got) || !got || got>bytes-at) return 0;
+        at+=got;
+        if(at==8) { bytes=ndp_manifest_bytes(m->version,m->size);if(!bytes) return 0; }
+    }
+    uint8_t extra;size_t got=0;
+    return !read(ctx,name,(uint32_t)bytes,&extra,1,&got) && !got && ndp_manifest_valid(m);
+}
+int ndp_manifest_local_only(const struct ndp_manifest *m)
+{
+    if(!m || m->effect_count) return 0;
+    for(unsigned i=0;i<sizeof(m->ownership_hash);i++) if(m->ownership_hash[i]) return 0;
+    return 1;
 }
 int ndp_verify(const struct ndp_manifest *m,const struct ndp_device *d,ndp_reader read,void *ctx)
 {
@@ -94,5 +203,18 @@ int ndp_verify(const struct ndp_manifest *m,const struct ndp_device *d,ndp_reade
     }
     size_t got=0;
     if(read(ctx,"registry.ndp",(uint32_t)at,block,1,&got) || got) return 0;
+    /* The ownership participant's immutable ledger is part of the installed
+     * package integrity, even before its records are used for undo. */
+    int owned=0;for(unsigned i=0;i<32;i++) owned|=m->ownership_hash[i];
+    if(owned) {
+        struct sha256_ctx hash;uint8_t digest[32];sha256_init(&hash);at=0;
+        while(at<sizeof(struct ndp_reg_ledger)) {
+            size_t want=sizeof(struct ndp_reg_ledger)-at;if(want>sizeof(block)) want=sizeof(block);got=0;
+            if(read(ctx,"ownership.ndp",(uint32_t)at,block,want,&got) || !got || got>want) return 0;
+            sha256_update(&hash,block,got);at+=got;
+        }
+        got=0;if(read(ctx,"ownership.ndp",(uint32_t)at,block,1,&got) || got) return 0;
+        sha256_final(&hash,digest);if(memcmp(digest,m->ownership_hash,32)) return 0;
+    }
     return 1;
 }

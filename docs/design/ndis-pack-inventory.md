@@ -1,0 +1,160 @@
+# Local NIC package inventory (fx-ndis)
+
+Read-only inventory of the owner's Ultimate Windows Driver Pack. No driver
+payload is copied into the repository or executed. Reproduce with
+`scripts/pe_import_census.py <local-pack> --output build/codex/ndis-census.json`.
+The scan found 909 INFs, 844 SYS paths and 14 VxD paths, with no parsing errors;
+124 compressed files were catalogued without extraction. The broad Net NT5
+candidate cohort has 77 content-distinct images, 76 importing miniport
+registration. That cohort includes excluded wireless and bus helpers.
+
+The table below groups the uncompressed wired PCI model/install associations
+whose vendor/device is outside the current native ledger. It contains 144
+identities, including later parts; an INF association is an opportunity, not a
+claim of initialization, supported NDIS version, pre-2005 silicon, or working
+hardware. Native source matching remains the final priority check, including
+revision and subsystem constraints. Duplicate basenames are separate files.
+Only local paths and identifiers are recorded, never payloads.
+
+| Family | Binary basenames | INF paths (examples) | IDs outside native rows |
+| --- | --- | --- | --- |
+| Intel PRO/100 beyond native IDs | `e100b325.sys`, `e100bnt5.sys` | `Driver/D/e100b325.inf`, `UIU/e100b325.inf` | `8086:103c`, `8086:103d`, `8086:103e`, `8086:1050`, `8086:1051`, `8086:1052`, `8086:1053`, `8086:1054`, `8086:1055`, `8086:1056`, `8086:1057`, `8086:1059`, `8086:1064`, `8086:1065`, `8086:1066`, `8086:1067`, `8086:1068`, `8086:1069`, `8086:106a`, `8086:106b`, `8086:1091`, `8086:1092`, `8086:1093`, `8086:1094`, `8086:1095`, `8086:2449`, `8086:2459`, `8086:245d`, `8086:27dc` |
+| Intel PRO/1000 beyond native IDs | `e1000325.sys`, `e1000nt5.sys` | `Driver/D/e1000325.inf`, `UIU/A1/e1000325.inf` | `8086:1000`, `8086:1001`, `8086:1004`, `8086:1008`, `8086:1009`, `8086:100c`, `8086:100d`, `8086:1010`, `8086:1011`, `8086:1012`, `8086:1013`, `8086:1018`, `8086:1019`, `8086:101d`, `8086:101e`, `8086:1027`, `8086:1028`, `8086:1075`, `8086:1076`, `8086:1077`, `8086:1079`, `8086:107a`, `8086:107b`, `8086:107c`, `8086:108a`, `8086:1099`, `8086:10b5` |
+| 3Com 3CR990 / Typhoon | `el99xn51.sys`, `el99xn5a.sys`, `el99xn5i.sys`, `el99xnd5.sys` | `Driver/D/EL99x_NT.inf`, `UIU/A1/EL99x_NT.inf` | `10b7:9902`, `10b7:9903`, `10b7:9904`, `10b7:9905`, `10b7:9908`, `10b7:9909` |
+| Broadcom NetXtreme | `b57xp32.sys`, `b57w2k.sys` | `Driver/D/b57win32.inf`, `UIU/A1/b57win32.inf` | `14e4:1600`, `14e4:1601`, `14e4:1644`, `14e4:1645`, `14e4:1646`, `14e4:1647`, `14e4:1648`, `14e4:1653`, `14e4:1654`, `14e4:1658`, `14e4:1659`, `14e4:165d`, `14e4:165e`, `14e4:1668`, `14e4:1669`, `14e4:166a`, `14e4:166b`, `14e4:166e`, `14e4:1672`, `14e4:1673`, `14e4:1676`, `14e4:1677`, `14e4:1678`, `14e4:1679`, `14e4:167a`, `14e4:167b`, `14e4:167c`, `14e4:167d`, `14e4:167e`, `14e4:167f`, `14e4:1693`, `14e4:1696`, `14e4:169a`, `14e4:169b`, `14e4:169c`, `14e4:169d`, `14e4:16a6`, `14e4:16a7`, `14e4:16a8`, `14e4:16c6`, `14e4:16c7`, `14e4:16dd`, `14e4:16f7`, `14e4:16fd`, `14e4:16ff`, `14e4:170d`, `14e4:170e` |
+| SysKonnect / other Marvell Yukon | `yk51x86.sys` | `Driver/D/yk51x86.inf`, `UIU/yk51x86.inf` | `1148:4300`, `1148:9000`, `1148:9e00`, `11ab:4340`, `11ab:4341`, `11ab:4342`, `11ab:4343`, `11ab:4344`, `11ab:4345`, `11ab:4346`, `11ab:4347`, `11ab:4350`, `11ab:4351`, `11ab:4352`, `11ab:4356`, `11ab:4360`, `11ab:4363` |
+| 3M VOL-N100VF+TX / Accton | `n100vtn5.sys` | `UIU/NET100VT.INF` | `1113:1216` |
+| Intel PRO/10GbE | `ixgb325.sys`, `ixgb3251.sys` | `Driver/D/ixgb325.inf`, `UIU/ixgb325.inf` | `8086:1048`, `8086:1a48`, `8086:1b48` |
+| Intel later PCIe (era needs review) | `e1e5032.sys`, `e1e5132.sys` | `Driver/D/e1e5132.inf`, `UIU/e1e5132.inf` | `8086:105e`, `8086:105f`, `8086:1060`, `8086:107d`, `8086:107e`, `8086:107f`, `8086:108b`, `8086:108c`, `8086:1096`, `8086:1098`, `8086:109a`, `8086:10b9` |
+| SiS190/191 (era needs review) | `sisgbe2k.sys`, `sisgbexp.sys` | `Driver/D/A1600/SISGBE.INF`, `UIU/SISGBE.INF` | `1039:0190`, `1039:0191` |
+
+The earlier six-family census is no longer the coverage delta: RTL8169, PCnet,
+Broadcom 4401 and many other families now have native source drivers. Their
+packages cannot take over even when a native device is disabled or quarantined.
+The ledger adds partial NDIS opportunity rows for baseline-era Intel IDs,
+3Com Typhoon, early NetXtreme, SysKonnect Genesis and Accton. It records no
+hardware success. Later Intel PCIe and SiS190/191 are inventory only.
+
+NDIS 3/4/5 distinctions: `Driver/D/W9X90XBC.INF` references compressed
+`EL90XBC3.SY_`, `EL90XBC4.SY_`, `EL90XBC5.SY_`; the initial census did not extract these and the
+basenames alone could not establish their ABI. Round 8 inspects their decoded
+bytes in memory using the installed libmspack SZDD reader: all three are i386
+PE32, native subsystem 1, with 54, 59 and 55 named imports respectively. No
+driver is invoked or decoded payload retained. The INFs still choose Win9x
+install/service semantics; a PE format alone is not proof that a package can
+be installed by this NT installer. `UIU/NET100VT.INF` has Win9x
+`MajorNdisVersion=04`, `MinorNdisVersion=00` and an `ndis3` upper edge, alongside
+an explicit NT/XP service with an `ndis5` upper edge, all referencing
+`N100VTN5.sys` (native i386 PE32). Its final registered version still needs to
+be checked by the running host. Net-class LE VxDs in this scan are the three
+Cisco `vxdX500.vxd` copies, associated with excluded wireless hardware.
+The executable host now accepts version-sized NT NDIS 3.0/4.0 and 5.0/5.1
+characteristics. Legacy Send/TransferData and attribute services are model-tested;
+original registration and lifecycle remain unexecuted. Win9x VxD loading and
+NDIS6 are not implemented.
+
+Importer dry-runs on representative original packages exposed real limitations.
+After accepting the standard physical/UI characteristic 0x84, optional event-log
+metadata and CopyFiles NOSKIP/WARN_IF_SKIP flags, `UIU/NET100VT.INF` previews
+successfully for `1113:1216`, subsystem `1113:9216`. The continuation also accepts
+`Driver/D/b57win32.inf` for `14e4:16a6`, subsystem `10b7:1100`: its documented
+numeric `dword` and optional empty NetworkAddress defaults are now handled.
+These are parsing and hashing results, not execution. The 3Com, Intel, Marvell
+and SiS representatives still hit global registry writes, DelService
+operations or the fixed private parameter count. They are refused with their actual
+reason; no package is silently rewritten and no helper is run. Exact dry-run
+results are in the lane report. Complete support for these original packages
+remains work, independent of the removed evidence-profile gate.
+
+Representative dry-runs recorded before global-effect planning (unmodified owner inputs):
+
+| INF | Result |
+| --- | --- |
+| `Driver/D/EL99x_NT.inf` | Refused: global registry values outside HKR |
+| `Driver/D/b57win32.inf` | Preview passes; 84 private values, associated b57w2k service selects b57xp32.sys |
+| `Driver/D/e1000325.inf` | Private DelReg accepted; refused at global AddReg after 73 private values; helper dependencies also remain |
+| `Driver/D/yk51x86.inf` | Private DelReg accepted; refused at DelService after 88 private values |
+| `UIU/NET100VT.INF` | Preview passes; 59 private values |
+| `Driver/D/A1600/SISGBE.INF` | Refused: more than 96 private values |
+
+Static import comparison of the two previewing images now finds no missing
+named imports: 55 for `Driver/D/b57xp32.sys` and 46 for `UIU/N100VTN5.sys`,
+with no delay-import table in either. Broadcom's four additional services use
+the existing IRQL runtime, the UP CPU topology and bounded counted-string
+conversion. Round 8 connects a shared kernel/kernel32 CP1252 table and bounded counted
+UTF-16 conversion; malformed or unrepresentable characters refuse explicitly.
+Resolved imports do not establish the registered NDIS version, successful
+flag patching, resource allocation or traffic; those are checked during start.
+
+Round 4/5 structural diagnostics exposed terminal zero padding, writable INIT
+and shared writable/code pages. Round 6 implements the lead's mediated-write
+policy, keeps those pages user read-only, and retires discardable INIT only
+after MiniportInitialize returns. The next diagnostic found import descriptors,
+lookup thunks and hint/name tables inside executable INIT. The shared PE loader
+now enumerates their validated data spans before binding; flag preparation
+skips only those spans and relocation operands, preserving all other bytes.
+
+Both unmodified originals now pass structural loading: b57xp32 resolves 55
+imports, N100VTN5 resolves 46; both prepare a sealed, empty flag-site table.
+The diagnostics use model mapping/import-address callbacks and immediately
+unload without calling any driver. They establish no real PTE, registered
+version, DriverEntry/Initialize, DMA, IRQ, packet or hardware result. Unsupported
+store encodings (including x87/SIMD and non-flat segment stores) still stop the
+host rather than grant writable code. The same read-only input hashes and
+exact commands are recorded in the lane report. Remaining installer/service
+and ABI-family limits above continue to apply.
+
+Round 7 adds bounded 16/32-bit SHLD/SHRD mediated stores and signed Ndi
+numeric defaults with typed range/step validation. Neither extension changes
+the package inventory, registered-version support, 96-value manifest bound or
+the original global-registry/DelService/helper refusals above. No new working
+family follows from these synthetic host checks.
+
+Use Device Manager > Install driver from pack (or Update Driver), choose the
+listed INF on the local media, review its matching ID, provider, version and
+files, and install. Eligible installed packages are attempted after import and
+at boot. Unsupported packages show the parser's reason. Disable an active NDIS
+adapter before replacing its package; the new package is staged and verified
+before replacement and takes effect after restart. Driver files lists the
+committed inventory. No vendor setup program runs.
+
+Round 8 adds the legacy NdisAllocateMemory/NdisQueryBuffer/NdisMSetAttributes
+exports, NdisEqualString/RtlEqualUnicodeString and exported Ethernet lookahead
+aliases needed by the decoded 3Com images. Ordinary pool allocation is supported;
+contiguous/noncached flags and constrained physical addresses honestly return
+failure. Comparison follows the existing CiukiOS kernel simple-uppercase table
+within the 4096-byte NT string bound. Direct signed AddReg DWORD fields are
+also parsed. These changes do not implement Win9x install semantics, SZDD
+installation, LE object/fixup/DDB loading, VMM services or their runtime lifecycle,
+and do not qualify a new adapter. Model checks retain containment and the same
+network memory ceiling.
+
+The decoded 3Com images now resolve all 54/59/55 named imports in the model
+export table, but structural flag preparation still refuses with
+`instruction-outside-i686-policy` in `.text` at RVA 3A74/533E/3D8C respectively.
+No DriverEntry runs. Zero model allocations remain after rollback. These sweep
+positions contain data-looking byte sequences; that observation alone does not
+establish a safe data span or a required SSE instruction. The loader does not
+skip them based on a filename, version or import success. Win9x package selection,
+compressed installation and LE/VMM execution remain separate work.
+
+Round 9 adds durable SYSTEM package-directory publication/removal and recovery
+before admission, with reader/writer exclusion. Its host checks include fresh
+installation, replacement under the same/different name, removal, corrupt
+decision records, file revalidation before rollback cleanup and preservation
+of an unlisted occupant. It retains the NDP v1 private schema and the original
+INF effect refusals above. No new original-package preview or execution result,
+Win9x support, 3Com structural success or working board is claimed.
+
+Round 9 continuation introduces v2 global registry declarations and a bounded
+ownership/replay mechanism, retaining v1 readers and SYSTEM publication recovery.
+The prepared live broker participant now uses actual hive/ownership commits;
+its outer store-journal connection is unfinished, so effect-bearing previews
+still refuse at installation/admission. The table above records earlier original-input dry-runs;
+no new original-package preview, Win9x/LE start or hardware result is inferred.
+
+The following continuation verifies declarations by reparsing trusted staged INF
+snapshots before private broker preparation and preserves representable system
+ACP/UTF-16 data. The original-package dry-run table remains historical: no new
+owner-payload inventory or preview was run. Outer global transactions, named
+destinations/services/helpers, Win9x selection/LE and 3Com decoding still remain.

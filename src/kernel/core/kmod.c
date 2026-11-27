@@ -952,11 +952,16 @@ int kmod_unload(const char *name, enum kmod_trigger trigger, struct kmod_error *
 }
 
 /* ---- Control requests (KM13) ---- */
+extern int ndis_installed_kmod(const struct kmod_device *,bool) __attribute__((weak));
 int kmod_request_execute(uint32_t action, const struct kmod_device *dev, const char *name, struct kmod_error *err)
 {
     struct kmod_error local;
     if (!err) err = &local;
     __builtin_memset(err, 0, sizeof(*err));
+    if(ndis_installed_kmod && dev && dev->kind==KMOD_DEVICE_PCI && (action==3 || action==4)) {
+        int e=ndis_installed_kmod(dev,action==4);
+        if(e!=-ENODEV) { if(e) { err->reason=KMOD_R_BUSY;err->error=e; }return e; }
+    }
     if (!manifest) { err->reason = KMOD_R_UNKNOWN_MODULE; err->error = -ENOENT; return -ENOENT; }
     switch (action) {
     case 1: /* CIUKI_DRIVER_UNLOAD_MODULE */

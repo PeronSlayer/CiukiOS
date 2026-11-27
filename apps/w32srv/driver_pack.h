@@ -1,0 +1,26 @@
+/* In-process SYSTEM registry participant. No public SDK or wire ABI.
+ * SPDX-License-Identifier: GPL-2.0-only */
+#ifndef W32SRV_DRIVER_PACK_H
+#define W32SRV_DRIVER_PACK_H
+#include "registry.h"
+#include "../../src/kernel/ndis/reg_effects.h"
+#define WR_NDP_ROOTS 3u /* machine, new initiating user, old initiating user */
+struct wr_ndp_root { uint32_t root,uid;struct wr_key *key; };
+struct wr_ndp_view {
+    struct wr_server *server;
+    struct wr_ndp_root roots[WR_NDP_ROOTS];
+    unsigned count;
+    int *failure; /* detached stage only: a failed write forbids publication */
+};
+struct wr_ndp_batch;
+/* Roots come from rb_user_branch on authenticated committed accounts, never
+ * RPC bytes. All calls belong to one serialized broker request. */
+int wr_ndp_io(struct wr_ndp_view *,struct ndp_reg_io *);
+/* Clone only the at-most-three affected hives. No live mutation. All replay
+ * allocations occur on this detached view, before rb_registry_step. */
+int wr_ndp_stage(const struct wr_ndp_view *,struct wr_ndp_batch **,struct ndp_reg_io *);
+/* rb_registry_step callback: no allocations; stale/error means no change.
+ * Consume immediately within the same request, before profile maintenance. */
+int wr_ndp_publish(void *,struct wr_server *);
+void wr_ndp_drop(struct wr_ndp_batch *);
+#endif

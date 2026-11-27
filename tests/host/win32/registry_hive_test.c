@@ -15,6 +15,7 @@
  * with independent parsers. */
 #define _POSIX_C_SOURCE 200809L
 #include "../../../apps/w32srv/registry.h"
+#include "../../../apps/w32srv/driver_pack.h"
 #include <w32/base.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -737,6 +738,17 @@ static void replace(void)
     start(at("store"), 0);
     uint32_t k = create(HKLM, "Software\\OldMarker"); set_text(k, "v", "old"); RegCloseKey(k);
     k = create(HKLM, "Software\\NewMarker"); set_text(k, "v", "new"); RegCloseKey(k);
+    /* Trusted broker metadata, saved into the caller's replacement too.
+     * Ordinary whole-hive replacement must relinquish the old claim and
+     * must not import the image's copy, even if its bytes are identical. */
+    struct wr_key *software=wr_walk(&server,0,"Software"),*ciukios=wr_child(&server,software,"CiukiOS");CHECK(software);
+    if(!ciukios) ciukios=wr_add_key(&server,software,"CiukiOS",0);CHECK(ciukios);
+    struct wr_key *packs=wr_add_key(&server,ciukios,"DriverPacks",0);CHECK(packs);
+    struct wr_key *metadata=wr_add_key(&server,packs,"Ownership",0);CHECK(metadata);
+    struct { uint32_t version,size;struct ndp_reg_object object;uint8_t owner[32]; } claim={.version=1,.owner={1}};
+    claim.size=sizeof(claim);claim.object.root=NDP_HKLM;claim.object.kind=NDP_OBJECT_VALUE;
+    strcpy(claim.object.key,"Software\\OldMarker");strcpy(claim.object.name,"v");
+    CODE(wr_put(&server,metadata,"00000000",3,&claim,sizeof(claim)),0);
     /* the new machine hive: the current one with OldMarker removed */
     CODE(RegSaveKeyA(HKLM, at("system.new"), NULL), 0);
     CODE(RegLoadKeyA(HKLM, "Edit", at("system.new")), 0);
@@ -759,6 +771,7 @@ static void replace(void)
     start(at("store"), 0);
     CHECK(!key_exists(HKLM, "Software\\OldMarker"));
     CHECK(text_is(HKLM, "Software\\NewMarker", "v", "new"));
+    CHECK(!key_exists(HKLM,WR_RESERVED_DRIVER_PACKS));
     CHECK(size_of(record) == 0);
     stop();
     /* the replacement persisted through the commit */

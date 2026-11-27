@@ -2742,8 +2742,9 @@ static void system_pages(struct cp_app *a)
         w->disabled = !a->devices_ok || !a->host.print_text; w->anchors = DU_ANCHOR_BOTTOM;   /* fx-areafix2: below the grown tree */
         cp_tree_build(a);
         add(a, DU_BUTTON, C_REFRESH, 366, 288, 110, 24, _("Refresh"))->anchors = DU_ANCHOR_RIGHT | DU_ANCHOR_BOTTOM;
-        add(a, DU_BUTTON, CP_PACK_INSTALL, 24, 320, 250, 24, _("Install driver from pack..."))->anchors = DU_ANCHOR_BOTTOM;
-        add(a, DU_BUTTON, CP_PACK_REMOVE, 282, 320, 194, 24, _("Remove driver package..."))->anchors = DU_ANCHOR_RIGHT | DU_ANCHOR_BOTTOM;
+        add(a, DU_BUTTON, CP_PACK_INSTALL, 24, 320, 218, 24, _("Install driver from pack..."))->anchors = DU_ANCHOR_BOTTOM;
+        add(a, DU_BUTTON, CP_PACK_REMOVE, 248, 320, 150, 24, _("Remove package..."))->anchors = DU_ANCHOR_BOTTOM;
+        add(a, DU_BUTTON, CP_PACK_DETAILS, 404, 320, 124, 24, _("Driver files..."))->anchors = DU_ANCHOR_RIGHT | DU_ANCHOR_BOTTOM;
         cp_pack_buttons(a);
         dm_buttons(a);
     } else if (a->page == CP_DRIVERS) {

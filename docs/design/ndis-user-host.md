@@ -1,6 +1,69 @@
 # ND14 user host implementation boundary
 
+**Current admission policy:** fx-ndis supersedes this document's historical
+per-image qualification/evidence gates. See [installed admission](ndis-admission.md)
+and the [local NIC inventory](ndis-pack-inventory.md). Installed INF selection
+and functional bring-up now admit the isolated NT5 host; all CPU/DMA ownership,
+deadlines and quarantine rules remain. The older gate descriptions below record
+the implementation's previous boundary, not an active evidence requirement.
+
 Amendment 2 implementation decisions
+
+Round 6 implements the lead's mediated-write decision. The shared
+[PE mechanism](../../sdk/pe/pe.c) retains section write/discard permissions at
+the original RVAs ([Microsoft section flags](https://learn.microsoft.com/en-us/windows/win32/debug/pe-format#section-table-section-headers)).
+All executable pages, including writable INIT and code/data boundary pages,
+remain user read-only. A user protection-write fault is decoded and committed
+through the supervisor staging alias only after checking the whole destination
+and immutable flag opcode/prefix sites. Revalidate sites before user return;
+unsupported store instructions and tampering stop the adapter through the
+existing fence/attempt path. Never grant temporary user write access.
+[Intel's SDM](https://www.intel.com/content/www/us/en/developer/articles/technical/intel-sdm.html)
+defines the faulting instruction restart, ModR/M addressing, string progress
+and arithmetic flags; REP stores are bounded to one element per trap, retaining
+EIP until completion so the watchdog and STI shadow remain effective.
+After MiniportInitialize returns, discardable spans are scrubbed and retired;
+exclusive pages are revoked and released, while bytes sharing a live page are
+scrubbed without freeing its backing. INIT stays resident through initialization,
+following the [initialization section contract](https://learn.microsoft.com/en-us/windows-hardware/drivers/kernel/writing-a-driverentry-routine).
+
+The original images place import descriptors, lookup thunks and hint/name
+records inside executable INIT. These are structured PE data, rather than x86
+instructions. Collect their checked extents with the shared PE import mechanism
+before IAT binding, merge them with relocation operand extents in the existing
+bounded preparation workspace, and sweep the remaining bytes. This also handles
+OFT fallback before binding destroys the name RVAs. Arbitrary unrecognized
+bytes still refuse; never skip an entire INIT section or trust a filename.
+
+The mediated scalar set is MOV (register/immediate/moffs), XCHG, ADD/OR/ADC/
+SBB/AND/SUB/XOR, INC/DEC/NOT/NEG, XADD, CMPXCHG/CMPXCHG8B, SETcc,
+BTS/BTR/BTC, shifts/rotates, POP r/m, and MOVS/STOS with optional REP. Stores
+are at most eight bytes, REP commits one element per trap, and shift loops
+are at most 31 iterations. Integer condition codes, high byte registers,
+signed bit-string indexing and effective addresses follow the Intel manuals;
+undefined arithmetic flags are not treated as evidence. The shift/rotate
+fixture compares defined results against actual native x86 instructions.
+Round 7 adds the 16/32-bit memory forms of SHLD/SHRD, both immediate and CL
+counts, from Intel [Volume 2B, SHLD/SHRD](https://www.intel.com/content/dam/www/public/us/en/documents/manuals/64-ia-32-architectures-software-developer-vol-2b-manual.pdf).
+Mask counts to five bits and execute at most 31 bit steps. Zero counts preserve
+flags; other defined counts publish CF/SF/ZF/PF and one-bit OF. Preserve AF and
+multi-bit OF, whose results are undefined. For 16-bit counts greater than 16,
+Intel leaves the destination and arithmetic flags undefined; the mediator uses
+the same bounded bit steps without claiming a particular CPU's undefined result.
+LOCK forms refuse. Tests compare defined results against native x86 and check
+refusal leaves memory, registers, virtual IF and STI state unchanged.
+Non-flat segment stores, x87/MMX/SIMD, string port input and
+multi-store stack instructions remain unsupported and fault the host. This
+does not claim arbitrary self-modifying code/control-flow correctness.
+
+The existing relocation workspace holds at most 8192 merged data/operand
+spans; the flag table retains its 2048-site ceiling. Image ownership can split
+into at most 16 pin ranges within the existing ledger, before foreign entry.
+Pin acquisition failure rolls back pre-entry allocation. Retirement has no
+foreign callback active and holds delivery atomically; watchdogs stay enabled.
+The private metadata remains charged by the existing sizeof-based reservation,
+with no increase to the F6 ceiling. Shared pages stay protected even if their
+last INIT executable bytes have been retired and only writable data remains.
 
 The [Intel instruction reference](https://www.intel.com/content/www/us/en/developer/articles/technical/intel-sdm.html)
 defines INT3's saved EIP as the address after the breakpoint. The loader therefore
@@ -16,9 +79,22 @@ marks relocation operands, not a complete code/data map. A bounded sorted operan
 table excludes those bytes from the linear sweep; immediates and displacements
 are consumed by the instruction decoder. Unknown encodings fail patch preparation
 closed. This sweep does not prove arbitrary control flow; exact binary runtime
-qualification is still mandatory. Executable pages become read-only after patching;
-an executable page shared with writable section data is refused rather than
-silently exposing writable code or breaking the data section.
+qualification was still mandatory under the historical policy. Executable pages
+remain read-only after patching; the former shared-page refusal is superseded
+by the round 6 mediated-write mechanism above.
+
+Round 5 comparison with the [PE section definition](https://learn.microsoft.com/en-us/windows/win32/debug/pe-format#section-table-section-headers)
+and [Intel's instruction encodings](https://www.intel.es/content/dam/www/public/us/en/documents/manuals/64-ia-32-architectures-software-developer-vol-2a-manual.pdf): file alignment can leave an odd zero-filled
+suffix in an executable section. At an established sweep boundary, a final
+single `00` byte contains no PUSHF/POPF/IRET opcode or prefix. Preserve that
+byte without asking the decoder for a nonexistent ModR/M byte. This exception
+applies only to the last byte, equal to zero; truncated nonzero instructions,
+prefixes and operands still refuse. Continue scanning all other mapped bytes,
+including padding, so no flag site is excluded by trusting VirtualSize.
+Preparation reports its actual failure RVA and reason and clears unpublished
+site counts on failure. Code is still changed only after the whole sweep passes.
+At round 5, writable executable sections and writable/code page sharing still
+refused; round 6 supersedes those refusals as described above.
 
 The exact part-2 inventory uses `UIU/e1000325.sys`, `UIU/e100b325.sys` and
 `UIU/atnicm51.sys` as named by ND13. Same-name `Driver/D/` and `UIU/A1/`

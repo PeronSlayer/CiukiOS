@@ -90,3 +90,13 @@ ND(NdisMIndicateStatusComplete,1,4,true)
 ND(NdisMTransferDataComplete,4,16,true)
 ND(CiukiEthReceive,8,32,true)
 ND(CiukiEthReceiveComplete,1,4,true)
+/* Original Broadcom package additions. Keep existing operation numbers stable. */
+ND(NdisSystemProcessorCount,0,0,true)
+ND(NdisUnicodeStringToAnsiString,2,8,true)
+/* NT NDIS 3/4 exports. Append to preserve existing operation numbers. */
+ND(NdisMSetAttributes,4,16,true)
+ND(NdisAllocateMemory,5,20,true)
+ND(NdisQueryBuffer,3,12,true)
+ND(NdisEqualString,3,12,true)
+ND(EthFilterDprIndicateReceive,8,32,true)
+ND(EthFilterDprIndicateReceiveComplete,1,4,true)

@@ -21,6 +21,8 @@ static int fresh(struct rb_broker *,struct rb_link *,struct rb_identity *);
 /* sec-sysvc2 (checker.c; weak: broker fixtures without Registry Checker). */
 extern int rb_checker_exchange(struct rb_checker *,const struct rb_identity *,unsigned,const uint8_t *,size_t,
                                uint8_t *,size_t,size_t *) __attribute__((weak));
+extern int rb_ndp_exchange(struct rb_broker *,unsigned,unsigned,const uint8_t *,size_t,
+                            uint8_t *,size_t,size_t *) __attribute__((weak));
 /* fx-w32fix round 3 (checker.c; weak: fixtures without Registry Checker). */
 extern int rb_checker_begin(struct rb_checker *,const struct rb_identity *,unsigned,const uint8_t *,size_t,
                             int,uint8_t *,size_t,unsigned) __attribute__((weak));
@@ -849,6 +851,7 @@ int rb_exchange(struct rb_broker *b,unsigned slot,unsigned op,const void *p,size
      * requests the same way. */
     if(b->win32)b->win32->request_at=b->win32->now;
     int e=current(b,l,&c);
+    if(!e && l->stage && l->root==RB_NDP_STAGE && (op<RB_NDP_BEGIN || op>RB_NDP_ABORT)) e=-EBUSY;
     if(!e&&op==RB_MACHINE_ID){
         if(n||cap<32)e=-EINVAL;
         else{memset(out,0,32);rb_put32(out,1);for(unsigned i=0;i<3;i++)rb_put32((uint8_t *)out+4+i*4,c.machine_sid[i]);
@@ -870,6 +873,8 @@ int rb_exchange(struct rb_broker *b,unsigned slot,unsigned op,const void *p,size
     }else if(!e&&op>=RB_RESTART_ADMIT&&op<=RB_RESTART_DONE) {   /* fx-instacc round 4: DONE */
         /* fx-instacc round 2: the owned restart journals, the session's DESKTOP link only (restart_work.c). */
         e=b->restart&&rw_exchange?rw_exchange(b->restart,l,slot,&c,op,p,n,out,cap,used):-EOPNOTSUPP;
+    }else if(!e&&op>=RB_NDP_BEGIN&&op<=RB_NDP_ABORT) {
+        e=b->ndp&&rb_ndp_exchange?rb_ndp_exchange(b,slot,op,p,n,out,cap,used):-EOPNOTSUPP;
     }else if(!e&&l->snapshot)e=-EBUSY;
     else if(!e)e=op>=RB_WIN32?win32_stream(b,l,&c,op,p,n,out,cap,used):native(b,l,&c,op,p,n,out,cap,used);
     if(e){*used=0;if(e==-ESRCH||e==-EACCES){snapshot_drop(l);discard(l);free(l->reply);l->reply=NULL;l->reply_bytes=0;}}
