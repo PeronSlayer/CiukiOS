@@ -78,6 +78,19 @@ int main(int argc,char **argv)
     assert(!strcmp(startup.profile,"C:\\PROGRAM FILES\\LONG APPLICATION.EXE"));
     dos.directory[0]=0;assert(!desk_w32_dos_prepare(&dos,&startup));
     assert(!strcmp(startup.physical_directory,"C:\\PROGRA~7"));
+    assert(!strcmp(startup.directory,"D:\\PROGRA~7"));
+    /* fx-doslongpath: an empty Start in (the owner's imported DUKE3D.PIF) starts
+     * the program in its own folder, as Windows 98 does; the owner's deep
+     * Documents folder is a 65-character 8.3 directory and a 76-character program. */
+    {
+        struct desk_launch_record deep={.label="DOS",.show=1};
+        strcpy(deep.target,"C:\\CiukiOS\\Users\\CiukiUser\\Documents\\RetroRobaCiuki\\RetroRoba Ciuki\\GAMES\\DUKE3D\\DUKE3D.EXE");
+        struct desk_dos_startup plan;assert(!desk_w32_dos_prepare(&deep,&plan));
+        assert(!strcmp(plan.directory,"D:\\CIUKIOS\\USERS\\CIUKIU~1\\DOCUME~1\\RETROR~1\\RETROR~1\\GAMES\\DUKE3D"));
+        assert(!strcmp(plan.executable,"D:\\CIUKIOS\\USERS\\CIUKIU~1\\DOCUME~1\\RETROR~1\\RETROR~1\\GAMES\\DUKE3D\\DUKE3D.EXE"));
+        assert(strlen(plan.directory)==65 && strlen(plan.executable)==76);
+        assert(!strcmp(plan.physical_directory,"C:\\CIUKIOS\\USERS\\CIUKIU~1\\DOCUME~1\\RETROR~1\\RETROR~1\\GAMES\\DUKE3D"));
+    }
     strcpy(dos.directory,"E:\\missing");assert(desk_w32_dos_prepare(&dos,&startup)==-ENOENT);
     strcpy(dos.directory,"E:\\denied");assert(desk_w32_dos_prepare(&dos,&startup)==-EACCES);
     strcpy(dos.directory,"E:\\not-directory");assert(desk_w32_dos_prepare(&dos,&startup)==-ENOTDIR);

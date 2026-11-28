@@ -77,3 +77,24 @@ the release binary links a later Open Watcom runtime.
 To change the patch: `python3 scripts/unified_shell.py --checkout
 build/<dir>`, edit, then `--refresh build/<dir>` rewrites the patch,
 `shell.json` and the two `ciuki-shell` ledger rows.
+
+# fx-doslongpath (2026-11-28): long paths in patches 0002 and 0003
+
+Decisions and sources: `docs/validation/fx-doslongpath.md`.
+
+Patch 0002 (kernel), two hunks:
+
+| File | Change |
+| --- | --- |
+| `kernel/task.c` | `ENV_KEEPFREE` is `0x83`, as upstream FreeDOS master: the child environment holds the 2-byte string count and `truename()`'s full program path (127 characters + NUL). The decimal `83` let an 81-127 character program path overrun the block into the next MCB |
+| `kernel/newstuff.c` | `truename()` refuses a 128th character before storing the terminator, which would otherwise land past the 128-byte `PriPathName`/`SecPathName` (`addChar` is unchanged, so UNC names keep their capacity) |
+
+Patch 0003 (FreeCOM), five more postimages, each with a dated notice:
+
+| File | Change |
+| --- | --- |
+| `lib/prprompt.c` | `$P`: the AX=7147h buffer is 260 bytes (static); `MAXDIR` (66) overflowed with a long current directory |
+| `lib/lfnfuncs.c` | `getshortfilename()`: the AX=7160h CL=01h result buffer is 260 bytes |
+| `cmd/dir.c` | `printLFNname()`: the reconstructed short path is bounded before `sprintf()` (static 260/270-byte buffers) |
+| `lib/filecomp.c` | TAB completion: buffers sized from `MAX_INTERNAL_COMMAND_SIZE` and 260 (static); a completion that would not fit the command line is refused |
+| `lib/exec.c` | XMS swap: a program name that does not fit `dosCMDNAME` (128 bytes) is executed without swapping instead of overflowing it (the `assert` is compiled out of the release) |

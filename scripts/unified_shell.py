@@ -29,7 +29,12 @@ PATCH = "ciuki/patches/0003-freecom-shell-state.patch"
 IDENTITY = "0.85a - WATCOMC - XMS_Swap"
 BUILD_DATE = "Nov 27 2026 00:00:00"
 MODIFICATION = ("CiukiDOS shell: FreeCOM 0.85a with patch 0003 (shell state announced to the DOS VM "
-                "monitor; upstream VER string and fixed build date)")
+                "monitor; upstream VER string and fixed build date; long-path buffers of fx-doslongpath)")
+# The postimages patch 0003 pins: the shell state (fx-batchpause) and the
+# long-path buffers (fx-doslongpath: PROMPT $P, getshortfilename, DIR's long
+# names, TAB completion, the XMS-swap EXEC name).
+CHANGED = {"include/batch.h", "shell/batch.c", "shell/command.c", "shell/ver.c",
+           "lib/prprompt.c", "lib/lfnfuncs.c", "cmd/dir.c", "lib/filecomp.c", "lib/exec.c"}
 # build.sh language -> the file a build root holds. The canonical builder
 # installs them as /COMMAND.COM and /IT/COMMAND.COM (unified_dos.py).
 LANGUAGES = (("english", "COMMAND.COM"), ("italian", "CMD-IT.COM"))
@@ -47,7 +52,7 @@ def manifest():
             data.get("modification") != MODIFICATION or data.get("license") != "GPL-2.0-or-later" or
             data.get("base") != "freecom-0.85a-sources.zip " + u.SOURCE_PINS["shell"][2] or
             data["patch"]["path"] != PATCH or
-            set(data["changed"]) != {"include/batch.h", "shell/batch.c", "shell/command.c", "shell/ver.c"}):
+            set(data["changed"]) != CHANGED):
         raise ValueError("invalid shell fork manifest")
     patch = (u.VENDOR / PATCH).read_bytes()
     if u.sha(patch) != data["patch"]["sha256"]:
@@ -195,7 +200,7 @@ def ledger_rows(write=False):
              "file notices in the patch; owner grant docs/licenses/CiukiDOS-unified-kernel-GRANT.md",
              "fork modification of the pinned FreeCOM 0.85a sources (patch 0003)"),
             ("ciuki-shell", fork.LEDGER_PREFIX + "ciuki/shell.json", u.sha(SHELL.read_bytes()), "GPL-2.0-or-later",
-             "fork manifest", "pins of patch 0003 and its four postimages")]
+             "fork manifest", "pins of patch 0003 and its postimages")]
     lines = ["\t".join(r) for r in rows]
     if write:
         text = u.LEDGER.read_text().splitlines()
