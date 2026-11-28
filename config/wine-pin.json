@@ -9640,27 +9640,27 @@
   "target": "i686-windows",
   "tools": {
     "clang": {
-      "sha256": "366a962a13c952377adc2eabd9fdad82ba5b88890424b0022ae38cca8031bf79",
-      "version": "clang version 23.1.5"
+      "sha256": "b53890006355553d68159ddeafd47586f74d9bf8febee4132763fa0ec84e3b44",
+      "version": "clang version 23.1.4"
     },
     "lld-link": {
-      "sha256": "365a9cbdeee6a63efbd64ce9c12243ee26dcd0763849ba1b176c4df7f9fc5e19",
-      "version": "LLD 23.1.5"
+      "sha256": "7f5f9486c8974579a464deaa8b805b1363ad1208d41fe26361f7e32981cdc568",
+      "version": "LLD 23.1.4"
     },
     "llvm-ar": {
-      "sha256": "52e5c672ee209dc32152c44201b96adbb81b105abdcf3f1d2f97b44498a62cd8",
+      "sha256": "ecc27aa80655e09b8fc60cf2e3edf7bbf92fdf7d8025820d131ac63c81ce3b32",
       "version": "LLVM (http://llvm.org/):"
     },
     "llvm-dlltool": {
-      "sha256": "52e5c672ee209dc32152c44201b96adbb81b105abdcf3f1d2f97b44498a62cd8",
+      "sha256": "ecc27aa80655e09b8fc60cf2e3edf7bbf92fdf7d8025820d131ac63c81ce3b32",
       "version": "OVERVIEW: llvm-dlltool"
     },
     "llvm-objcopy": {
-      "sha256": "3f2ac71c46c551d8dcb14eec786164b6dae1236dc603452baac73e33d4d5adb9",
+      "sha256": "7917db7fb6cdb3347d0fcd326637ec67b458caaf6ed09d041c90390a509fc378",
       "version": "llvm-objcopy, compatible with GNU objcopy"
     },
     "llvm-readobj": {
-      "sha256": "be86eecc75dedbd635393dffe5be540025c505516eedd6efa7f8f07c3ad7d9e2",
+      "sha256": "ec6aa834e023e4397243c23ff6ab125f3a856425d32674c9f4f94181c1cf8ccc",
       "version": "LLVM (http://llvm.org/):"
     },
     "wrc": {

@@ -17,38 +17,38 @@
     "crt": "none (freestanding fixtures); MSVCRT required for future CRT builds",
     "tools": {
       "clang": {
-        "version": "23.1.5",
-        "sha256": "366a962a13c952377adc2eabd9fdad82ba5b88890424b0022ae38cca8031bf79",
+        "version": "23.1.4",
+        "sha256": "b53890006355553d68159ddeafd47586f74d9bf8febee4132763fa0ec84e3b44",
         "status": "installed",
         "version_probe": "clang"
       },
       "lld-link": {
-        "version": "23.1.5",
-        "sha256": "365a9cbdeee6a63efbd64ce9c12243ee26dcd0763849ba1b176c4df7f9fc5e19",
+        "version": "23.1.4",
+        "sha256": "7f5f9486c8974579a464deaa8b805b1363ad1208d41fe26361f7e32981cdc568",
         "status": "installed",
         "version_probe": "lld-link"
       },
       "llvm-dlltool": {
-        "version": "23.1.5",
-        "sha256": "52e5c672ee209dc32152c44201b96adbb81b105abdcf3f1d2f97b44498a62cd8",
+        "version": "23.1.4",
+        "sha256": "ecc27aa80655e09b8fc60cf2e3edf7bbf92fdf7d8025820d131ac63c81ce3b32",
         "status": "installed",
         "version_probe": "llvm-ar"
       },
       "llvm-rc": {
-        "version": "23.1.5",
-        "sha256": "3e857255517192b6bea86093c09befe6da2dfac9fc0835e63ecc691820f42e56",
+        "version": "23.1.4",
+        "sha256": "aad0104e2688a7069517e76311432077f0ffc79b9b9562586ee37b76842ca889",
         "status": "installed",
         "version_probe": "llvm-config"
       },
       "llvm-readobj": {
-        "version": "23.1.5",
-        "sha256": "be86eecc75dedbd635393dffe5be540025c505516eedd6efa7f8f07c3ad7d9e2",
+        "version": "23.1.4",
+        "sha256": "ec6aa834e023e4397243c23ff6ab125f3a856425d32674c9f4f94181c1cf8ccc",
         "status": "installed",
         "version_probe": "llvm-readobj"
       },
       "llvm-objdump": {
-        "version": "23.1.5",
-        "sha256": "11afb034446361b589601553052e85a1405c43721dd287598f82c571ef1d01ae",
+        "version": "23.1.4",
+        "sha256": "aedf9e1a0b7db6453c1cbf58e01c71b90caf7225f5a713ea2183d6121725482f",
         "status": "installed",
         "version_probe": "llvm-objdump"
       }
