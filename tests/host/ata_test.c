@@ -256,6 +256,9 @@ bool pci_irq_routed(const struct pci_func *p) { (void)p; return ata_test_route; 
 #include "../../src/kernel/drivers/ata_promise.c"
 #include "../../src/kernel/drivers/ata_highpoint.c"
 #include "../../src/kernel/drivers/ata_dma.c"
+#if __has_include("../../src/kernel/drivers/ata_eh.c")
+#include "../../src/kernel/drivers/ata_eh.c"
+#endif
 static unsigned ata_stamp_reads;
 static uint64_t ata_command_clock(void) { return (uint64_t)++ata_stamp_reads*1000; }
 #define ktime_cycles ata_command_clock
@@ -353,6 +356,17 @@ struct fake {
     unsigned busy_reads, dma_aborts;
     /* G11 IDLE (E3h): the Count register of the last one, and an ABRT. */
     bool idle_abort; uint8_t idle_count; unsigned idle_commands;
+    /* fx-ataerr: a drive error at bad_lba (bad_error: UNC 40h, IDNF 10h,
+     * ABRT 04h, ICRC|ABRT 84h) on reads and/or writes (DMA only with
+     * bad_dma_only) for bad_times commands (UINT32_MAX: persistent); the
+     * result taskfile names the sector (HOB for LBA48). hang_times data or
+     * FLUSH commands keep BSY with no INTRQ until a reset; bsy_resets resets
+     * still leave BSY (UINT32_MAX: never ready again). drq_times data
+     * commands end with DRQ still set. data_cmds counts READ/WRITE commands. */
+    uint64_t bad_lba;
+    uint8_t bad_error, error_value;
+    bool bad_read, bad_write, bad_dma_only, error_set, pending_bad, hung;
+    unsigned bad_times, bad_hits, hang_times, hangs, bsy_resets, drq_times, resets, drained, data_cmds, flushes;
 };
 static struct fake *running;
 static void dma_bus_start(struct fake *f);
@@ -406,6 +420,30 @@ static void interrupt(struct fake *f)
     if (f->immediate)
         deliver(f);
 }
+/* fx-ataerr: the bad sector lies in [first, first + count) for this direction. */
+static bool fake_bad(struct fake *f, uint64_t first, unsigned count, bool write)
+{
+    if (!f->bad_times || !(write ? f->bad_write : f->bad_read)) return false;
+    if (f->bad_dma_only && !f->dma_command) return false;
+    return f->bad_lba >= first && f->bad_lba - first < count;
+}
+/* The drive ends the command with ERR (status 51h), the Error register and
+ * the LBA of the sector in error in the taskfile (ATA/ATAPI-6 r3a 8.25.6,
+ * 8.34.6, 8.55.6, 8.62.6 "Error outputs"; HOB for the EXT forms). */
+static void fake_media_error(struct fake *f)
+{
+    if (f->bad_times != UINT32_MAX) f->bad_times--;
+    f->bad_hits++;
+    uint64_t lba = f->bad_lba;
+    f->status = 0x51; f->error_value = f->bad_error; f->error_set = true;
+    for (unsigned r = 3; r <= 5; r++) {
+        f->registers[r][0] = (uint8_t)(lba >> (8 * (r - 3)));
+        f->registers[r][1] = (uint8_t)(lba >> (8 * (r - 3) + 24));
+    }
+    f->head = (uint8_t)((f->head & 0xf0) | ((lba >> 24) & 15));
+    f->blocks = 0; f->phase_left = 0;
+    interrupt(f);
+}
 static uint8_t fake_in8(void *ctx, uint16_t port)
 {
     struct fake *f = ctx;
@@ -455,7 +493,9 @@ static uint8_t fake_in8(void *ctx, uint16_t port)
             return f->statuses[f->status_index++];
         return f->status;
     }
-    if (r == 1) { f->errors++; return f->command ? f->abort_error : 1; }
+    if (r == 1) { f->errors++; return f->error_set ? f->error_value : f->command ? f->abort_error : 1; }
+    if (r >= 3 && r <= 5 && f->command && (f->control & 0x80)) return f->registers[r][1];
+    if (r == 6) return f->head;
     if (f->discovery_model && r >= 2 && r <= 5) {
         CHECK(!f->reset_started || g_ticks >= f->busy_until[f->selected]);
         if (r == 4 && f->unstable_signature && f->reset_started)
@@ -500,6 +540,8 @@ static void fake_out8(void *ctx, uint16_t port, uint8_t value)
         f->control = value;
         if (value & 4) {
             f->command = 0; f->status = 0x40; f->pending = false; memset(f->multiple,0,sizeof(f->multiple));
+            f->resets++; f->error_set = false; f->blocks = 0; f->dma_command = false; f->hung = false;
+            if (f->bsy_resets) { f->status = ATA_BSY; if (f->bsy_resets != UINT32_MAX) f->bsy_resets--; }
             if (f->reset_loses_udma) for (unsigned u = 0; u < 2; u++) { f->identify[u][88] &= 255; f->identify[u][63] = 0x407; }
             if (f->discovery_model) {
                 f->reset_started = true; f->reset_count++;
@@ -554,6 +596,7 @@ static void fake_out8(void *ctx, uint16_t port, uint8_t value)
     f->issued_tick = g_ticks;
     f->words = 0;
     f->completed_blocks = 0;
+    f->error_set = false; f->pending_bad = false; f->hung = false;
     f->dma_command = value == 0xc8 || value == 0xca || value == 0x25 || value == 0x35;
     f->writing = value == 0x30 || value == 0x34 || value == 0xc5 || value == 0x39 || value == 0xca || value == 0x35;
     bool ext = value == 0x24 || value == 0x34 || value == 0x29 || value == 0x39 || value == 0x25 || value == 0x35;
@@ -571,6 +614,20 @@ static void fake_out8(void *ctx, uint16_t port, uint8_t value)
     f->phase_sectors=multiple ? f->multiple[f->selected] : 1;
     f->phase_left=f->blocks<f->phase_sectors ? f->blocks : f->phase_sectors;
     bool flush = value == 0xe7 || value == 0xea;
+    bool data = value == 0x20 || value == 0x24 || value == 0xc4 || value == 0x29 || value == 0x30 || value == 0x34 ||
+                value == 0xc5 || value == 0x39 || f->dma_command;
+    if (data) f->data_cmds++;
+    if (flush) f->flushes++;
+    if ((data || flush) && f->hang_times) {
+        /* fx-ataerr: the drive keeps BSY and never interrupts until a reset. */
+        if (f->hang_times != UINT32_MAX) f->hang_times--;
+        f->hangs++; f->status = ATA_BSY; f->blocks = 0; f->hung = true;
+        return;
+    }
+    if (data && !f->writing && !f->dma_command && fake_bad(f, f->lba, f->phase_left, false)) {
+        fake_media_error(f);
+        return;
+    }
     f->status = flush || value==0xc6 || value==0xef || value==0xe3 || value==0xe0 || value==0xe1 || f->dma_command ? 0x40 : 0x48;
     if (value == 0xe3) {
         f->idle_count = f->registers[2][0]; f->idle_commands++;
@@ -641,17 +698,22 @@ static void block_end(struct fake *f)
 {
     f->words = 0;
     CHECK(f->blocks > 0);
+    if (f->writing && fake_bad(f, f->lba, 1, true)) f->pending_bad = true;
     f->blocks--;
     if (f->blocks) f->lba++;
     if (--f->phase_left) return;
     f->completed_blocks++;
+    if (f->pending_bad) { f->pending_bad = false; fake_media_error(f); return; }
     if (f->blocks) {
         f->phase_left=f->blocks<f->phase_sectors ? f->blocks : f->phase_sectors;
+        if (!f->writing && fake_bad(f, f->lba, f->phase_left, false)) { fake_media_error(f); return; }
         if (f->fail_after && f->completed_blocks == f->fail_after)
             f->status = 0x41;
         interrupt(f);
     } else {
-        f->status = f->fault == EXTRA_DRQ ? 0x48 : 0x40;
+        bool extra = f->fault == EXTRA_DRQ || (f->drq_times && f->command != 0xec && f->command != 0xa1);
+        if (extra && f->fault != EXTRA_DRQ && f->drq_times != UINT32_MAX) f->drq_times--;
+        f->status = extra ? 0x48 : 0x40;
         if (f->writing)
             interrupt(f);
     }
@@ -660,6 +722,13 @@ static uint16_t fake_in16(void *ctx, uint16_t port)
 {
     if (native_dma_ports && port == 0xcfc) return native_dma_pci_command;
     struct fake *f = ctx;
+    if (!f->blocks && (f->status & ATA_DRQ) && !(f->status & ATA_BSY)) {
+        /* fx-ataerr: DRQ held after the data (protocol violation): what an
+         * ata_sff_drain_fifo reads; the drive drops DRQ after one block. */
+        f->drained++;
+        if (++f->words == 256) { f->words = 0; f->status = 0x40; }
+        return 0;
+    }
     CHECK(port == f->channel.base && f->status == 0x48 && !f->writing);
     uint16_t v = (f->command == 0xec || f->command == 0xa1) ? f->identify[f->selected][f->words] :
         f->raid_fixture && f->lba==f->raid_lba ? fs_rd16(f->raid_sector+f->words*2) :
@@ -689,7 +758,7 @@ static uint64_t fake_deadline(void *ctx, uint64_t d) { (void)ctx; return d; }
 static int fake_delay(void *ctx, uint32_t us)
 {
     struct fake *f = ctx;
-    CHECK(us == 1 || us == 5);
+    CHECK(us == 1 || us == 5 || us == 20); /* 20: libata ata_bus_softreset */
     f->delays++;
     return f->fail_delay ? -EFAULT : 0;
 }
@@ -919,18 +988,23 @@ static void test_multiple(void)
         CHECK(ata_channel_discover(&f.channel)==1 && f.commands==(i==0 ? 2u : 1u));
         CHECK(f.channel.devices[0].multiple_sectors==(i==0 ? 16u : 0u));
     }
-    /* Failed SET and failed later multiple block never fall back/retry. */
+    /* A failed SET at discovery never falls back. fx-ataerr: a later
+     * multiple block that ends with ERR/ABRT is an unknown device error
+     * (libata AC_ERR_DEV): the whole command is retried, SD_MAX_RETRIES
+     * times, each after a revalidation (IDENTIFY), then fails; the unit and
+     * channel stay in service and the block size is kept. */
     fresh(&f,false); f.identify[0][47]=16; f.fault=BAD_MULTIPLE;
     CHECK(ata_channel_discover(&f.channel)==-FS_EIO && f.channel.stopped && f.commands==2);
     struct blkdev *b=&f.channel.devices[0].block;
     for (unsigned write=0;write<2;write++) {
         fresh(&f,false); f.identify[0][47]=16; CHECK(ata_channel_discover(&f.channel)==1);
         b=&f.channel.devices[0].block; f.fail_after=1;
-        fill(buf,0,17); unsigned commands=f.commands, words=write ? f.data_writes : f.data_reads;
+        fill(buf,0,17); unsigned commands=f.commands, data=f.data_cmds, words=write ? f.data_writes : f.data_reads;
         CHECK((write ? b->write(b,0,17,buf) : b->read(b,0,17,buf))==-FS_EIO);
-        CHECK((write ? f.data_writes : f.data_reads)-words==16*256);
-        CHECK(f.commands==commands+1 && b->quarantined);
-        CHECK(b->read(b,0,17,buf)==-FS_EQUARANTINED && f.commands==commands+1);
+        CHECK((write ? f.data_writes : f.data_reads)-words==6*16*256+(write ? 0u : 6*256u));
+        CHECK(f.data_cmds==data+6 && f.commands==commands+12 && !b->quarantined && !f.channel.stopped);
+        f.fail_after=0;
+        CHECK(!b->read(b,0,17,buf) && f.command==0xc4 && f.data_cmds==data+7);
     }
     /* The optional burst boundary may be absent on scripted ports. */
     fresh(&f,false); struct ata_port_ops word_ops=fake_ops; word_ops.insw=0; word_ops.outsw=0;
@@ -942,27 +1016,42 @@ static void test_multiple(void)
     printf("ata MULTIPLE: 28/48-bit, SET validity, short blocks, 128-sector blocks, IRQ counts, bounded bursts, fallback, quarantine PASS\n");
 }
 
+/* fx-ataerr: the libata EH budget of a unit whose every command fails: the
+ * command's deadline, then up to ATA_EH_DEV_TRIES revalidations, each after
+ * ata_sff_prereset's wait (10 s), a softreset (150 ms) and an IDENTIFY with
+ * libata's growing timeouts (5/10/30 s). */
+#define ATAERR_EH_BUDGET_MS (3u * (10000u + 150u + 5000u) + 5000u + 10000u + 30000u)
 static void test_faults(void)
 {
     struct fake f;
     uint8_t buf[512];
+    /* fx-ataerr: a drive that fails every command, IDENTIFY included, is
+     * given up after ATA_EH_DEV_TRIES revalidations: libata ata_dev_disable
+     * takes that unit offline; its peer and the channel stay. A FLUSH the
+     * device itself refused is reported once (cached data lost), no retry. */
     static const enum fault faults[] = { ERR, DF, BUSY, NO_DRQ, EXTRA_DRQ, NO_IRQ, BAD_FLUSH };
     for (unsigned i = 0; i < sizeof(faults) / sizeof(faults[0]); i++) {
         struct blkdev *b = qualify(&f, false);
         f.fault = faults[i];
         uint64_t start = g_ticks;
+        unsigned flushes = f.flushes;
         int e = f.fault == BAD_FLUSH ? b->flush(b) : b->read(b, 0, 1, buf);
-        CHECK(e == -FS_EIO && b->quarantined && f.channel.stopped);
-        CHECK(f.channel.devices[1].block.quarantined);
-        CHECK(g_ticks - start <= (f.fault == BAD_FLUSH ? ATA_FLUSH_MS : ATA_COMMAND_MS));
+        CHECK(e == -FS_EIO && !f.channel.stopped && !f.channel.devices[1].block.quarantined);
+        CHECK(b->quarantined == (f.fault != BAD_FLUSH));
+        CHECK(g_ticks - start <= (f.fault == BAD_FLUSH ? ATA_FLUSH_MS : ATA_COMMAND_MS + ATAERR_EH_BUDGET_MS));
         CHECK(!f.channel.active && !f.channel.mutex.owner && (f.control & 2));
         unsigned n = f.commands, w = f.writes;
+        if (f.fault == BAD_FLUSH) {
+            CHECK(f.flushes == flushes + 1 && n == f.commands);
+            f.fault = GOOD;
+            CHECK(!b->read(b, 0, 1, buf) && !b->flush(b) && f.commands == n + 2);
+            continue;
+        }
         CHECK(b->read(b, 0, 1, buf) == -FS_EQUARANTINED);
         CHECK(b->write(b, 0, 1, buf) == -FS_EQUARANTINED);
         CHECK(b->flush(b) == -FS_EQUARANTINED);
-        CHECK(ata_channel_discover(&f.channel) == -FS_EQUARANTINED);
+        CHECK(!ata_channel_discover(&f.channel));
         CHECK(f.commands == n && f.writes == w);
-        CHECK(!ata_channel_idle(&f.channel));
     }
     fresh(&f, false);
     f.kind[0] = NO_SIGNATURE;
@@ -983,7 +1072,9 @@ static void test_faults(void)
     CHECK(b->read(b, 0, 1, buf) == 0 && !b->quarantined);
     b = qualify(&f, false);
     f.fail_delay = true;
-    CHECK(b->read(b, 0, 1, buf) == -FS_EIO && b->quarantined);
+    /* fx-ataerr: the timer fails, so does every softreset: four tries, then
+     * the channel containment (ata_eh_recover "reset failed, giving up"). */
+    CHECK(b->read(b, 0, 1, buf) == -FS_EIO && b->quarantined && f.channel.stopped);
     b = qualify(&f, false);
     f.fault = SLOW_FLUSH;
     f.delayed_irq = 0;
@@ -1000,14 +1091,15 @@ static void test_faults(void)
     b = qualify(&f, false);
     f.fault = NO_IRQ;
     fill(buf, 0, 1);
-    CHECK(b->write(b, 0, 1, buf) == -FS_EIO && f.data_writes == 256 && b->quarantined);
+    CHECK(b->write(b, 0, 1, buf) == -FS_EIO && f.data_writes == 256 && b->quarantined && !f.channel.stopped);
     for (unsigned write = 0; write < 2; write++) {
+        /* An ABRT after the first sector: retried (6 attempts), never a quarantine. */
         uint8_t pair[1024];
         b = qualify(&f, false);
         f.fail_after = 1;
         fill(pair, 0, 2);
         CHECK((write ? b->write(b, 0, 2, pair) : b->read(b, 0, 2, pair)) == -FS_EIO);
-        CHECK((write ? f.data_writes : f.data_reads - 256) == 256 && b->quarantined);
+        CHECK((write ? f.data_writes : f.data_reads - 256) == (write ? 6 * 256u : 12 * 256u) && !b->quarantined);
     }
     b = qualify(&f, false);
     f.fault = NO_IRQ;
@@ -1016,8 +1108,10 @@ static void test_faults(void)
     b = qualify(&f, false);
     f.fault = NO_IRQ;
     on_schedule = stale_schedule;
-    CHECK(b->read(b, 0, 1, buf) == -FS_EIO && f.data_reads == 256);
-    printf("ata failures/deadlines/quarantine (ERR, DF, BSY/DRQ, IRQ, IDENTIFY, FLUSH): PASS\n");
+    /* The stale edge never completes the read; EH drains the sector the
+     * drive holds (ata_sff_drain_fifo) before its resets. */
+    CHECK(b->read(b, 0, 1, buf) == -FS_EIO && f.data_reads == 512 && b->quarantined);
+    printf("ata failures/deadlines/quarantine (ERR, DF, BSY/DRQ, IRQ, IDENTIFY, FLUSH; fx-ataerr unit disable, reset give-up containment): PASS\n");
 }
 
 /* G11 (docs/design/power-policy.md): IDLE E3h programs the standby timer
@@ -1114,7 +1208,9 @@ static void test_claims(void)
     pic_unmask(14);
     CHECK(ata_channel_discover(&f.channel) == 1);
     for (unsigned i = 0; i < 3; i++) CHECK(registry_activate(f.channel.claims[i], f.channel.generations[i]) == 0);
-    f.fault = BUSY;
+    /* fx-ataerr: the drive stays BSY through every reset, the case libata
+     * gives up on: the channel containment with its claims. */
+    f.fault = BUSY; f.bsy_resets = UINT32_MAX;
     uint8_t buf[512];
     CHECK(f.channel.devices[0].block.read(&f.channel.devices[0].block, 0, 1, buf) == -FS_EIO);
     CHECK(masked[14] && masks && unmasks);
@@ -1170,10 +1266,13 @@ static void test_storage_cache_faults(void)
         struct fake f; struct blkdev *d=qualify(&f,false);
         CHECK(!storage_cache_fault(&c,d,cache_inject,&f,!!i));
         unsigned before=f.commands; uint8_t bytes[512];
-        CHECK(d->quarantined && d->read(d,0,1,bytes)==-FS_EQUARANTINED && before==f.commands);
+        /* fx-ataerr: a drive refusing everything (ERR) is disabled after its
+         * revalidations; a refused FLUSH fails that FLUSH only. */
+        if (!i) CHECK(d->quarantined && d->read(d,0,1,bytes)==-FS_EQUARANTINED && before==f.commands);
+        else { f.fault=GOOD; CHECK(!d->quarantined && !d->read(d,0,1,bytes) && f.commands==before+1); }
     }
     cache_destroy(&c);
-    puts("storage cache/ATA: PASS (register-boundary write/flush faults, delayed EIO, sticky unmount, quarantine/no further command)");
+    puts("storage cache/ATA: PASS (register-boundary write/flush faults, delayed EIO, sticky unmount, unit disable/refused FLUSH only)");
 }
 #include "atapi_test.inc"
 #include "ata_dma_test.inc"
@@ -1449,7 +1548,7 @@ static void test_constant_pic_masks(void)
         CHECK(!f.disk.channel.devices[0].block.read(&f.disk.channel.devices[0].block, 0, 1, data));
         CHECK(masks + unmasks == before && !masked[14]);
     }
-    f.disk.fault = BUSY;
+    f.disk.fault = BUSY; f.disk.bsy_resets = UINT32_MAX; /* fx-ataerr: reset never succeeds */
     CHECK(f.disk.channel.devices[0].block.read(&f.disk.channel.devices[0].block, 0, 1, data) == -FS_EIO);
     CHECK(masked[14] && masks + unmasks == before + 1);
     before = masks + unmasks;
@@ -1511,6 +1610,7 @@ static void test_emergency_recorder(void)
     puts("PASS ATA emergency recorder: LBA28/LBA48 PIO + FLUSH, no scheduler/locks, busy/owned/quarantined refusal, finite stalled-command polls/no replay");
 }
 #include "ata_chipset_test.inc"
+#include "ata_eh_test.inc"
 #include "ata_addin_test.inc"
 #include "atapi_dma_test.inc"
 static void test_profile_optical_binding(void)
@@ -1532,6 +1632,7 @@ int main(int argc, char **argv)
     ata_storage=bootmap_backing;
     if (argc == 2) {
         if(!strcmp(argv[1],"power-device"))test_standby_timer();
+        else if(!strcmp(argv[1],"ataerr"))test_ataerr();
         else if(!strncmp(argv[1],"addin-",6)) test_ata_addin(argv[1]+6);
         else test_ata_chipset(argv[1]);
         return failures ? 1 : 0;
@@ -1539,6 +1640,7 @@ int main(int argc, char **argv)
     test_sata_pata_handoff(); test_t23_discovery(); test_discovery_topologies(); test_identify(); test_data(); test_multiple(); test_faults(); test_views(); test_claims(); test_probe_fixtures();
     test_storage_cache_faults(); test_packets(); test_packet_spinup(); test_packet_becoming_ready(); test_packet_bursts(); test_packet_large_lba(); test_packet_cache_fills(); test_optical_lifecycle(); test_cd_audio(); test_media_cd(); test_atapi_dma();
     test_dma(); test_f192(); test_constant_pic_masks(); test_emergency_recorder(); test_standby_timer(); test_profile_optical_binding();
+    test_ataerr();
     printf("ata/blkpart host tests: %s (waits=%u wakes=%u yields=%u)\n",
            failures ? "FAIL" : "PASS", schedules, wakes, yields);
     return failures ? 1 : 0;

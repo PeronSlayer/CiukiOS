@@ -146,7 +146,8 @@ class KernelLatencyTests(unittest.TestCase):
             ('drivers/floppy_platform.c', 'real_irq'): ['pic_unmask(6)', 'pic_mask(6)'],
             # f1-114: an exclusively claimed ECP ISA route is masked once at admission.
             ('drivers/lpt.c', 'lpt_admit'): ['pic_mask(r->irq)'],
-            ('drivers/ata.c', 'failure'): ['pic_mask(c->irq)'],
+            # fx-ataerr: the channel containment moved, unchanged, from failure() to contain().
+            ('drivers/ata.c', 'contain'): ['pic_mask(c->irq)'],
             # T23 c42f556e: the fence shared by ata_channel_idle and the empty-channel fence.
             ('drivers/ata.c', 'channel_fence_master'): ['pic_mask(c->irq)'],  # fx-hlautorun: channel_fence's body
             ('drivers/ata.c', 'ata_init'): ['pic_unmask(c->irq)'],

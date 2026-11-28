@@ -90,20 +90,20 @@ static void test_f192_early_edges(void)
             CHECK(!strstr(captured_logs, "quarantine") && !strstr(captured_logs, "fault"));
             capture_logs = false;
         }
-    /* The same edge with a real abort status stays a failure: ERR is the
-     * drive's DMA abort (quarantine + PIO repeat), DF is containment. */
-    {
+    /* The same edge with a real abort status stays a failure of that
+     * command: ERR (ABRT) or DF before Start is the drive's error (libata
+     * AC_ERR_DEV): no reset, a revalidation and a retry, which completes by
+     * DMA; DMA is kept (fx-ataerr; f1-92 quarantined DMA or the channel). */
+    for (unsigned df = 0; df < 2; df++) {
         struct fake f; struct blkdev *b = dma_qualify(&f, false);
-        f.late_edge = true; f.late_edge_status = 0x51;
+        f.late_edge = true; f.late_edge_status = df ? 0x70 : 0x51;
         capture_logs = true; captured_logs[0] = 0;
-        CHECK(!b->read(b, 0, 1, buf) && !f.dma_starts && f.channel.devices[0].dma_quarantined);
-        CHECK(f.channel.devices[0].dma_retries == 1 && !f.channel.stopped && sectors_match(buf, 0, 1));
-        CHECK(strstr(captured_logs, "fallback=pio cause=device_error\n") && !f.channel.devices[0].early_irqs);
+        unsigned resets = f.resets;
+        CHECK(!b->read(b, 0, 1, buf) && f.dma_starts == 1 && f.channel.devices[0].dma_enabled);
+        CHECK(!f.channel.devices[0].dma_quarantined && !f.channel.stopped && sectors_match(buf, 0, 1));
+        CHECK(f.resets == resets && !f.channel.devices[0].early_irqs && !b->quarantined);
+        CHECK(strstr(captured_logs, "class=device cause=device_error") && strstr(captured_logs, "[ata0] eh unit=0 retry=1 command=c8"));
         capture_logs = false;
-        b = dma_qualify(&f, false);
-        f.late_edge = true; f.late_edge_status = 0x70;
-        CHECK(b->read(b, 0, 1, buf) == -FS_EIO && !f.dma_starts && f.channel.stopped && b->quarantined);
-        CHECK(!f.channel.devices[0].dma_retries);
     }
     /* 2. A stray edge after Start while the transfer is live (BSY or DRQ
      * with Active): the late edge of an earlier command, or an early INTRQ
@@ -127,16 +127,17 @@ static void test_f192_early_edges(void)
         CHECK(!b->write(b, 0x91, 8, buf) && f.dma_starts == 2 && !f.dma_aborts && d->early_irqs == 2);
     }
     /* A drive that ends the command but whose master never latches the
-     * Interrupt: bounded grace (not the 30 s deadline), then the usual
-     * DMA quarantine, cause bm_no_interrupt, and the PIO repeat. */
+     * Interrupt: bounded grace (not the 30 s deadline), cause
+     * bm_no_interrupt, libata's timeout class: reset and retry; repeated on
+     * an unverified transfer it falls back to PIO (rule 1), which completes. */
     {
         struct fake f; struct blkdev *b = dma_qualify(&f, false);
         f.fault = DMA_NO_BM_IRQ;
         uint64_t start = g_ticks;
         capture_logs = true; captured_logs[0] = 0;
-        CHECK(!b->read(b, 0, 1, buf) && f.channel.devices[0].dma_quarantined && !f.channel.stopped);
-        CHECK(g_ticks - start < 1000 && strstr(captured_logs, "cause=bm_no_interrupt\n"));
-        CHECK(strstr(captured_logs, "[ata0] dma retry unit=0") && strstr(captured_logs, "result=0 count=1\n"));
+        CHECK(!b->read(b, 0, 1, buf) && !f.channel.devices[0].dma_enabled && !f.channel.stopped && sectors_match(buf, 0, 1));
+        CHECK(g_ticks - start < 2000 && strstr(captured_logs, "cause=bm_no_interrupt"));
+        CHECK(strstr(captured_logs, "[ata0] eh unit=0 mode=pio was=udma5 reason=speed_down"));
         capture_logs = false;
     }
     /* 3. PIO READ MULTIPLE (and the single-sector protocol) with an edge

@@ -194,6 +194,44 @@ class TesterLogs(unittest.TestCase):
                                 capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
+    # fx-irqchain round 3: the records the shared-IRQ-chain work writes. The
+    # schema is an allow-list, so a record of a format it does not declare
+    # is stripped from the testers' bundles (the trial's analysers would
+    # then read no line-disabled record at all).
+    IRQCHAIN_RECORDS = (
+        "[irq] quarantined irq=11 owner=usb-1694 unclaimed=99998 window=100000 mode=poll",
+        "[irq] quarantined irq=11 owner=net-1690 unclaimed=100000 window=100000 mode=poll",
+        "[irq] quarantined irq=11 owner=ac97 unclaimed=2 window=2 mode=masked",
+        "[irq] member_detached irq=11 owner=ac97",
+        "[cpu] deferred max_turn_us=812 max_service_us=420 coalesced=3 latch_folds=17 turn_violations=0 service_violations=0",
+        "CIUKI_TEST v=1 run=00000000 seq=000412 probe=registry event=DATA case=stuck_irq owner=fixture-b window=100000 threshold=99900 restarts=3 passes=100000 "
+        "unclaimed=100000 counted=99998 disabled=1 quarantined=0 masked=1 eois=100000 ok=1",
+        "CIUKI_TEST v=1 run=00000000 seq=000413 probe=registry event=DATA case=stuck_irq_poll owner=fixture-b gap_ms=100 poll_ms=100 lease_active=1 reported=1 "
+        "polls=3 claimed=1 callbacks_if0=3 callbacks_b=100004 rearmed=3 reenabled=1 ok=1",
+    )
+
+    def test_irqchain_records_survive_the_filter(self):
+        lines = list(self.IRQCHAIN_RECORDS)
+        parent = ROOT / "build/host"
+        parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix="testerlogs-irq-", dir=parent) as temp:
+            binary = Path(temp) / "review4"
+            build(temp, ROOT / "tests/host/testerlogs_review4_test.c", binary)
+            result = subprocess.run([str(binary), "--filter"], input="\n".join(lines) + "\n", capture_output=True, text=True,
+                                    env={**os.environ, "TMPDIR": temp}, check=True)
+        self.assertEqual(result.stdout.split("\n")[:len(lines)], lines)
+
+    def test_irqchain_record_formats_are_the_sources(self):
+        """The records above are the ones the kernel writes: the format
+        strings of registry.c and cpustat.c, with %u/%s filled in."""
+        registry = (ROOT / "src/kernel/core/registry.c").read_text()
+        self.assertEqual(registry.count('klog("[irq] quarantined irq=%u owner=%s unclaimed=%u window=%u mode=%s"'), 2)
+        self.assertIn('poll ? "poll" : "masked"', registry)
+        self.assertIn('klog("[irq] member_detached irq=%u owner=%s"', registry)
+        cpustat = (ROOT / "src/kernel/core/cpustat.c").read_text()
+        self.assertIn("[cpu] deferred max_turn_us=%llu max_service_us=%llu coalesced=%llu latch_folds=%llu "
+                      "turn_violations=%llu service_violations=%llu", cpustat)
+
     def test_schema_classes_match(self):
         """The value classes of scrub.c (enum ls_class) are the generator's, in order."""
         scrub = (ROOT / "apps/hwreport/scrub.c").read_text()

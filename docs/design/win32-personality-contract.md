@@ -4643,6 +4643,11 @@ tracker (`kwait_wake_irq`) a full ring now costs at most the next 1 ms tick
 plus the worker's turn, not the wait for a tick that finds a free slot
 (`docs/design/execution-abi.md`, F0-46 Amendment 2). `shared_tick_work` and
 `output_log` remain ring entries.
+Round 2 of fx-irqchain (2026-11-28, `irq-continuations.md` section 9): that
+tick is gone as well (`kwait_wake_irq` with a full ring raises the timer
+service's latch itself, F0-46 Amendment 3), and a shared line is no longer
+quarantined by the detector: a stuck line is disabled by Linux
+`note_interrupt`'s rule and polled every 100 ms with its members attached.
 
 ### Host evidence and measurement
 

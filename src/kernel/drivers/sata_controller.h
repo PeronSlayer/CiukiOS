@@ -44,6 +44,14 @@ struct sata_port {
     volatile uint32_t irq_status, errors;
     volatile bool gone;
     bool active, dma, frozen, stopped, reset_done, pata;
+    /* fx-ataerr (ata_eh.h): the last failed command's libata class as the
+     * donor interrupt handlers record it (err_mask AC_ERR_*), whether the
+     * donor freezes the port or asks a reset for it (eh_reset); the SATA
+     * link speed limit (libata link->sata_spd_limit, 0 = none recorded)
+     * and the last negotiated speed; UDMA modes EH has taken away. */
+    uint32_t err_mask, spd_limit;
+    bool eh_reset;
+    uint8_t sata_spd, udma_off[2];
 };
 const struct sata_id *sata_match(const struct pci_func *);
 const struct sata_id *sata_id_at(unsigned);
@@ -62,6 +70,8 @@ int sata_rw(struct sata_port *, unsigned unit, bool lba48, uint64_t lba,
              uint32_t sectors, void *, bool write, bool dma);
 int sata_flush(struct sata_port *, unsigned unit, bool extended);
 int sata_recover(struct sata_port *, unsigned unit, const uint8_t expected[512]);
+int sata_thaw(struct sata_port *);                       /* fx-ataerr: after an unfrozen device error */
+int sata_down_spd_limit(struct sata_port *, unsigned unit); /* fx-ataerr: libata-sata.c, 0 when lowered */
 bool sata_port_irq(struct sata_port *);
 bool sata_port_stop(struct sata_port *);
 

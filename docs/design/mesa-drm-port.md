@@ -512,7 +512,8 @@ xf86-video-mach64 6.9.6 `atidri.c` 940.
   `GEN_INT_STATUS` reads all ones, which is what the owners' register hooks return once the 2D owner is no longer
   valid (and what a device gone from the bus returns). The module's acknowledge could not be written then, and an
   IRQ_HANDLED answer would hide a stuck level line from the chain's unclaimed-pass detection (registry.c
-  `IRQ_CHAIN_STUCK_PASSES`), which masks and quarantines the line instead.
+  `chain_note`, Linux `note_interrupt`'s numbers since fx-irqchain round 2: `IRQ_CHAIN_WINDOW`,
+  `IRQ_CHAIN_UNHANDLED`), which masks the line and polls its members instead.
 - `CIUKI_DRM_WAIT_VBLANK` (abi.h, kind 12; record `ciuki_drm_wait_vblank`, 16 bytes): `DRM_IOCTL_WAIT_VBLANK`.
   Linux marks it `DRM_UNLOCKED`, so `render3d_transport.c direct_wait_vblank` takes the service reservation only
   while `drm.c drm_wait_vblank` reads the service and takes the client's user reference (the file reference), then

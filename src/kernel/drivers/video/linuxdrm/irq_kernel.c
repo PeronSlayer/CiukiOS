@@ -79,14 +79,24 @@ static struct {
  * (kernel/irq/handle.c v6.12 __irq_wake_thread: test_and_set_bit
  * (IRQTF_RUNTHREAD), wake_up_process; no failure path). The level is
  * lk.thread_pending: the callback reads the hold that is pending when it
- * runs. A turn that finds none (the hold ended by lk_thread_complete from
- * free_irq or a detach) does nothing; a raise for a later hold while the
- * bit is still set folds into it, and that one turn serves the later hold.
- * There is no cancel: latch and callback are this file's static storage.
- * fx-nvvieux round 10 (merged with fx-irqchain in round 11): a bound IRQ
- * personality (the routed nouveau_irq_handler of a whole v3.3 module) is
- * served by the same turn under the DRM lock; its -EAGAIN keeps the line
- * held and the worker raises the latch again (below). */
+ * runs. A raise for a later hold while the bit is still set folds into it,
+ * and that one turn serves the later hold.
+ * fx-irqchain round 2: the latch has a cancel (work.h kwork_latch_cancel,
+ * Linux cancel_work), and lk_thread_complete uses it, as it cancelled the
+ * ring entry before: a hold ended by free_irq or a detach before its turn
+ * takes the turn with it. Latch and callback are this file's (the kernel's)
+ * storage and the callback enters the module only under the render3d lock
+ * with the device still active, so the unbind needs no wait here; a turn
+ * that started and is waiting for that lock finds no pending hold.
+ * fx-nvvieux round 10 (merged with fx-irqchain in rounds 11 and 12): a
+ * bound IRQ personality (the routed nouveau_irq_handler of a whole v3.3
+ * module) is served by the same turn under the DRM lock, and its
+ * completion ends the hold from inside the callback (the worker cleared the
+ * bit before it, so the cancel there finds nothing raised). Its -EAGAIN
+ * keeps the line held: the worker sleeps 1 ms outside the lock and raises
+ * the latch again only if the hold is still pending, so a detach or
+ * free_irq during that sleep (its cancel found no raised bit) leaves no
+ * retry, and one that ends the hold after the re-raise cancels it. */
 static void lk_thread_complete(void *, uint32_t, int);
 static void lk_thread_worker(void *arg);
 static struct kwork_latch lk_thread_latch = KWORK_LATCH(lk_thread_worker, 0);
@@ -142,6 +152,7 @@ static void lk_thread_complete(void *ctx, uint32_t irq, int recognized)
 {
     (void)ctx;
     if (!lk.thread_pending || irq != lk.irq) return;
+    (void)kwork_latch_cancel(&lk_thread_latch);   /* a turn still owed for this hold; none when the thread itself completes */
     (void)irq_chain_thread_complete(irq, lk.owner, lk.thread_token, recognized != 0);
     lk.thread_pending = false;
 }
@@ -217,8 +228,10 @@ static int lk_detach(void *ctx, uint32_t irq)
         return -EBUSY;
     }
     (void)dri1_kernel_bind(DRI1_DISPLAY_SLOT, NULL);
-    /* -EIO: the registry quarantined the claim (a stuck line, masked for
-     * the boot); the member is gone either way and the slot records it. */
+    /* -EIO: the registry quarantined the claim (the member's own budget
+     * strikes or a corrupt line record; a stuck line is disabled and polled
+     * with its claims intact, fx-irqchain round 2); the member is gone
+     * either way and the slot records it. */
     (void)dri1_kernel_release(DRI1_DISPLAY_SLOT);
     lk.attached = false;
     lk.uninstalled = false;

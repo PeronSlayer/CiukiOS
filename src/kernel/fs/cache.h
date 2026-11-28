@@ -59,7 +59,12 @@ struct cache_block {
     union { uint32_t since; int io_error; struct cache_stream *prefetch_owner; };
     uint32_t generation, prefetch_generation;
     uint16_t sector_size, capacity;
-    bool dirty:1, busy:1, invalid:1, speculative:1, phased:1, prepared:1, pins:1;
+    /* fx-dosclose round 3: meta, the dirty image holds file-system metadata
+     * (the writer said so, cache_write_metadata / cache_image.metadata);
+     * lost, the disk sector is older than this clean image (a given-up
+     * metadata write): the slot stays resident until unmount, a successful
+     * rewrite or media loss (CACHE_LOST_RESIDENT). */
+    bool dirty:1, busy:1, invalid:1, speculative:1, phased:1, prepared:1, pins:1, meta:1, lost:1;
     uint8_t waiters;
     uint8_t ordered_stage;
     uint16_t phase_pending, phase_used; /* pins above is an exclusive reservation */
@@ -74,8 +79,55 @@ struct cache_page {
 };
 struct cache_meta { struct cache_meta *next, *prev; unsigned count; struct cache_page pages[]; };
 struct cache_lru { struct cache_block *oldest, *newest; };
+/* fx-dosclose round 2 (Windows 98 model, docs/design/fat-metadata-write-
+ * behind.md "Write faults after round 2"): where the file system records a
+ * hard I/O error for ScanDisk. Clearing `clear` in the `bytes`-wide little-
+ * endian field at `offset` of each sector (FAT[1] HrdErrBitMask in every FAT
+ * copy, Microsoft FAT specification) marks the volume; the cache does it by a
+ * read-modify-write of the disk sector that changes nothing else, then a
+ * device flush, and patches every cached image of the sector the same way. */
+#define CACHE_FAULT_COPIES 2u
+struct cache_fault_mark {
+    uint64_t lba[CACHE_FAULT_COPIES];
+    unsigned copies;
+    uint16_t offset;
+    uint8_t bytes;
+    uint32_t clear;
+};
+/* A failed sector is written at most this many times (the first failure
+ * records the mark; the last one abandons the sector's pending image).
+ * fx-dosclose round 3: Linux libata's error handler gives a device
+ * ATA_EH_DEV_TRIES (3) recovery tries before it disables it
+ * (drivers/ata/libata-eh.c ata_eh_recover / ata_eh_handle_dev_fail); the
+ * cache gives a failing sector the same three tries (docs/design/fat-
+ * metadata-write-behind.md "Round 3: retry policy and lost metadata"). */
+#define CACHE_WRITE_ATTEMPTS 3u
+/* fx-dosclose round 3: given-up metadata sectors that stay resident, in the
+ * whole cache: at most this many slots, and never more than one slot in
+ * eight (a resident 512-byte slot also keeps its 4 KiB data page from the
+ * adaptive trim: at most 128 pages, 512 KiB, a quarter of the 2 MiB floor).
+ * A loss beyond the bound would leave the session with a metadata sector
+ * older than what it accepted: the volume's fault then becomes sticky (the
+ * pre-round-2 revocation) instead. */
+#define CACHE_LOST_RESIDENT 128u
 struct cache_device {
     struct blkdev *dev; int error; uint32_t epoch;
+    /* fx-dosclose round 2: write faults of a device whose file system
+     * registered a mark are not sticky (error stays 0): the failed sectors
+     * stay dirty and are retried; once the mark is durable (marked) a sector
+     * still failing after CACHE_WRITE_ATTEMPTS is abandoned (lost). fault and
+     * (fault_low, fault_high] record the abandoned writes for their owners:
+     * a change accepted after fault_low and at most fault_high may be lost. */
+    struct cache_fault_mark mark;
+    bool recoverable, marked, isolate, retry_wait;
+    uint8_t attempts;
+    uint32_t faults, lost, retry_at;
+    int fault;
+    uint64_t fault_low, fault_high;
+    /* fx-dosclose round 3: resident given-up metadata slots of this device;
+     * overflow: a loss found the bound full and made the fault sticky. */
+    uint32_t resident;
+    bool overflow;
     uint32_t dirty_bytes, reserved_bytes, oldest;
     uint64_t frontier; /* numbered publication boundary, passed to f1-83 requests */
     uint64_t accepted, durable, buffered_completions, durable_completions;
@@ -138,6 +190,10 @@ struct block_cache {
     uint32_t hash_mask, hash_pages;
     uint64_t lookups, lookup_probes; /* index walks, for the launch evidence */
     struct cache_device devices[CACHE_DEVICES];
+    /* fx-dosclose round 2: file systems on this cache register their hard-
+     * error mark (the storage service's cache; host fixtures opt in). */
+    bool write_faults;
+    uint32_t lost_resident; /* fx-dosclose round 3: slots with lost set */
     void *workspace[256];
     uint32_t workspace_pages, blocks;
     uint32_t data_pages, meta_pages, slots[2], device_epoch;
@@ -244,6 +300,9 @@ struct cache_reservation {
      * reused only while it is still the device's latest group, so sectors of
      * one group merge in write-back and no later group is overtaken. */
     uint64_t group_hint;
+    /* fx-dosclose round 3, caller-set before publish: bit i, slot i holds
+     * file-system metadata (kept resident if its write is given up). */
+    uint32_t metadata;
     uint8_t ordered_stage;
     bool prepared;
     uint32_t filled; /* slots filled from a fill image: dropped if unpublished */
@@ -275,6 +334,13 @@ struct cache_completion {
     uint32_t generation, epoch;
     int error;
     bool incomplete;
+    /* fx-dosclose round 2: recorded means this barrier's error is a write
+     * fault the device survived (no sticky error, the mark is durable, the
+     * captured frontier was finished with the failed sectors abandoned).
+     * fault/fault_low/fault_high: the abandoned writes (see cache_device). */
+    bool recorded;
+    int fault;
+    uint64_t fault_low, fault_high;
 };
 int cache_barrier_record(struct block_cache *, struct blkdev *, struct cache_completion *);
 int cache_completion(struct block_cache *, struct blkdev *, struct cache_completion *);
@@ -284,6 +350,10 @@ bool cache_lookup_version(struct block_cache *, struct blkdev *, uint64_t *accep
 int cache_group_begin(struct block_cache *, struct blkdev *, uint64_t *group);
 int cache_barrier(struct block_cache *, struct blkdev *);
 int cache_write_ordered(struct block_cache *, struct blkdev *, uint64_t, const void *, enum cache_ordered_stage);
+/* fx-dosclose round 3: cache_write (stage 0) or cache_write_ordered (stage)
+ * of a file-system metadata sector: if its write is given up after a write
+ * fault, the image stays resident (CACHE_LOST_RESIDENT). */
+int cache_write_metadata(struct block_cache *, struct blkdev *, uint64_t, const void *, unsigned stage);
 /* Check byte/budget/role-age boundaries. Wake the live worker, or use the
  * same finite durable drain (including its final flush) when none is online. */
 int cache_ordered_tick(struct block_cache *, struct blkdev *);
@@ -320,6 +390,11 @@ struct cache_quiesce {
 uint64_t cache_quiesce_check(struct block_cache *,
                              uint64_t (*publish)(void *, const struct cache_quiesce *), void *);
 int cache_error(struct block_cache *, struct blkdev *);
+/* fx-dosclose round 2: register (or with a null mark, withdraw) the device's
+ * hard-error mark; only then are its write faults recoverable. */
+int cache_fault_mark(struct block_cache *, struct blkdev *, const struct cache_fault_mark *);
+struct cache_fault_state { uint32_t faults, lost, resident; int fault; bool recoverable, marked, retrying, overflow; };
+int cache_fault_state(struct block_cache *, struct blkdev *, struct cache_fault_state *);
 /* f9-02 lease preflight: dirty bytes currently held for one device view. */
 uint32_t cache_dirty_bytes(struct block_cache *, struct blkdev *);
 /* Invalidate only after durable unmount or externally established media loss.

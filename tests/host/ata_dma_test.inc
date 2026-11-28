@@ -29,6 +29,7 @@ static const struct ata_dma_ops dma_fake_ops = { fake_in8, fake_out8, dma_out32,
 static void dma_bus_start(struct fake *f)
 {
     struct ata_dma *m = &f->channel.dma;
+    if (f->hung) { f->bm_status |= 1; return; } /* fx-ataerr: the drive never asserts DMARQ */
     CHECK(f->dma_command && m->armed && f->bm_table == m->prd_phys);
     CHECK(!!(f->bm_command & 8) == !f->writing);
     uint32_t bytes = 0, phys = m->bounced ? m->bounce_phys : f->direct_phys;
@@ -63,6 +64,14 @@ static void dma_bus_finish(struct fake *f)
     CHECK(m->armed && (f->bm_command & 1)); /* never finished after an abort */
     uint32_t bytes = m->bytes;
     uint8_t *data = m->bounced ? m->bounce : scatter_mapping ? scatter_data : f->direct_buffer;
+    if (fake_bad(f, f->lba, f->blocks, f->writing)) {
+        /* fx-ataerr: the drive aborts the DMA command at the bad sector: one
+         * INTRQ (BM Interrupt, engine no longer active), ERR in Status. */
+        g_ticks += 2;
+        f->bm_status = (uint8_t)((f->bm_status & 0xe0) | 4);
+        fake_media_error(f);
+        return;
+    }
     if (f->media_bytes) {
         CHECK(f->lba + f->blocks <= f->media_sectors);
         if (f->writing) memcpy(f->media_bytes + f->lba * 512, data, bytes);
@@ -232,21 +241,24 @@ static void test_dma(void)
         captured_logs[0]=0;
         CHECK(!b->read(b,0,1,data) && b->stats.dma==2 && !captured_logs[0] && ata_stamp_reads==2);
         f.fault=DMA_ERROR;
-        /* f1-92: the quarantined DMA request is repeated once through PIO. */
-        CHECK(!b->read(b,0,1,data) && b->stats.dma==2 && b->stats.pio==initial_pio+1);
-        CHECK(strstr(captured_logs,"[ata0] dma quarantine unit=0") && strstr(captured_logs,"cause=bm_error\n"));
-        CHECK(strstr(captured_logs,"[ata0] dma fallback unit=0") && strstr(captured_logs,"mode=pio\n"));
-        CHECK(strstr(captured_logs,"[ata0] dma retry unit=0 generation=") &&
-              strstr(captured_logs," command=20 mode=pio result=0 count=1\n"));
-        captured_logs[0]=0; f.fault=GOOD;
-        CHECK(!b->read(b,0,1,data) && b->stats.dma==2 && b->stats.pio==initial_pio+2 && !captured_logs[0] && ata_stamp_reads==2);
+        /* fx-ataerr: a bus-master Error is libata's AC_ERR_HOST_BUS: no
+         * reset, a revalidation and the retry budget; failed DMA is never
+         * counted, the unit keeps DMA (libata does not speed down for it). */
+        capture_logs=false;
+        CHECK(b->read(b,0,1,data)==-FS_EIO && b->stats.dma==2 && b->stats.pio==initial_pio);
+        CHECK(f.channel.devices[0].dma_enabled && !b->quarantined && !f.channel.stopped);
+        capture_logs=true; captured_logs[0]=0; f.fault=GOOD;
+        CHECK(!b->read(b,0,1,data) && b->stats.dma==3 && b->stats.pio==initial_pio && !captured_logs[0] && ata_stamp_reads==2);
         capture_logs=false;
         g_tsc_per_ms=0;
+        /* A master still Active at the drive's end is an HSM violation: reset
+         * and retry; the transfer was never verified, so libata's rule 1
+         * (more than one dubious TOUT_HSM) falls back to PIO at the third. */
         b=dma_qualify(&f,false); f.fault=DMA_ACTIVE;
+        CHECK(!b->read(b,0,1,data) && !b->stats.dma && b->stats.pio==1 && !f.channel.devices[0].dma_enabled);
         capture_logs=true; captured_logs[0]=0;
-        CHECK(!b->read(b,0,1,data) && !b->stats.dma && b->stats.pio==1);
-        CHECK(!strstr(captured_logs,"first-completion")); capture_logs=false;
-        puts("PASS f1-86 ATA: first validated DMA completion once/channel, exact TSC elapsed, no timestamp reads for calibrated PIO or later DMA, failed DMA excluded, quarantine/fallback and later PIO");
+        CHECK(!b->read(b,0,1,data) && !strstr(captured_logs,"first-completion")); capture_logs=false;
+        puts("PASS f1-86 ATA: first validated DMA completion once/channel, exact TSC elapsed, no timestamp reads for calibrated PIO or later DMA, failed DMA excluded, libata host-bus retry and HSM speed-down to PIO");
     }
     for (unsigned fail=0;fail<2;fail++) {
         struct fake f; struct blkdev *b=dma_qualify(&f,false);
@@ -288,40 +300,51 @@ static void test_dma(void)
     const enum fault faults[] = { ERR, DF, BUSY, EXTRA_DRQ, NO_IRQ, DMA_ERROR, DMA_ACTIVE, DMA_NO_BM_IRQ, DMA_STUCK_MASTER, DMA_ERROR_NO_IRQ };
     for (unsigned write = 0; write < 2; write++) for (unsigned i = 0; i < ARRAY_SIZE(faults); i++) {
         struct fake f; struct blkdev *b = dma_qualify(&f, false);
-        f.noncontiguous = true; f.fault = faults[i]; unsigned before = f.commands;
+        f.noncontiguous = true; f.fault = faults[i];
         if (write) fill(buf, 0, 1); else memset(buf, 0x5a, 512);
-        /* f1-92 fallback policy: an idle DMA failure (drive DRDY without
-         * BSY/DRQ/DF, master stopped) repeats the request once through PIO.
-         * Only the bus-master-only faults recover there; ERR and NO_IRQ
-         * fail again on PIO and then quarantine the channel. Busy/DRQ/DF
-         * or a stuck master never reach PIO. */
-        bool unsafe = faults[i] == BUSY || faults[i] == DF || faults[i] == EXTRA_DRQ || faults[i] == DMA_STUCK_MASTER;
-        bool retried = !unsafe;
-        bool recovered = retried && faults[i] != ERR && faults[i] != NO_IRQ;
+        /* fx-ataerr, libata EH with a fault that every command meets:
+         * - ERR/DF/BUSY/EXTRA_DRQ/NO_IRQ also fail each revalidation
+         *   IDENTIFY: after ATA_EH_DEV_TRIES the unit is disabled
+         *   (ata_dev_disable), the channel stays;
+         * - a bus-master Error (with or without INTRQ) is AC_ERR_HOST_BUS:
+         *   retried, never sped down: the request fails, DMA stays;
+         * - a master Active at the end (HSM) and a missing BM Interrupt
+         *   (timeout) are reset and retried; the unverified transfer meets
+         *   rule 1 twice and falls back to PIO, which completes;
+         * - a master that cannot be stopped keeps the channel containment. */
+        bool disabled = faults[i] == ERR || faults[i] == DF || faults[i] == BUSY || faults[i] == EXTRA_DRQ || faults[i] == NO_IRQ;
+        bool host_bus = faults[i] == DMA_ERROR || faults[i] == DMA_ERROR_NO_IRQ;
+        bool contained = faults[i] == DMA_STUCK_MASTER;
+        bool recovered = !disabled && !host_bus && !contained;
         int result = write ? b->write(b, 0, 1, buf) : b->read(b, 0, 1, buf);
         CHECK(result == (recovered ? 0 : -FS_EIO));
         struct ata_device *d = &f.channel.devices[0];
-        CHECK(d->dma_quarantined && !d->dma_enabled && d->dma_errors == 1 && !d->dma_requests);
-        CHECK(d->dma_retries == (retried ? 1u : 0u));
-        CHECK(f.commands == before + (retried ? 2u : 1u) && !f.channel.dma.armed && !(f.bm_command & 1));
+        CHECK(d->dma_errors >= 1 && !d->dma_requests && !d->dma_retries && d->dma_quarantined == contained);
+        CHECK(d->dma_enabled == host_bus && !f.channel.dma.armed && !(f.bm_command & 1));
         if (!write && !recovered) CHECK(buf[0] == 0x5a && buf[511] == 0x5a); /* failed bounce never published */
         if (!write && recovered) for (unsigned w = 0; w < 256; w++) CHECK(fs_rd16(buf + w * 2) == sector_word(0, w));
-        unsafe = !recovered;
-        CHECK(f.channel.stopped == unsafe && b->quarantined == unsafe);
-        before = f.commands;
+        CHECK(f.channel.stopped == contained && b->quarantined == (contained || disabled));
+        unsigned before = f.commands;
         f.fault = GOOD;
-        if (unsafe) CHECK(b->read(b, 0, 1, buf) == -FS_EQUARANTINED && f.commands == before);
+        if (contained || disabled) CHECK(b->read(b, 0, 1, buf) == -FS_EQUARANTINED && f.commands == before);
         else {
             unsigned starts = f.dma_starts;
-            CHECK(!b->read(b, 0, 1, buf) && f.command == 0x20 && f.commands == before + 1 && f.dma_starts == starts);
+            CHECK(!b->read(b, 0, 1, buf) && f.command == (host_bus ? 0xc8 : 0x20) && f.commands == before + 1 &&
+                  f.dma_starts == starts + host_bus);
         }
     }
     struct fake f; struct blkdev *b = dma_qualify(&f, false);
-    /* An immediate abort (ERR) before Start is a real DMA failure: the
-     * master is never started, DMA is quarantined and PIO repeats it. */
+    /* An immediate abort (ERR/ABRT) before Start is the drive's error on the
+     * DMA command (libata AC_ERR_DEV): retried, the master is never started.
+     * Persistent, it fails each request after the budget. Before any DMA
+     * transfer was verified these are DUBIOUS_UNK_DEV errors, which only
+     * libata's NCQ rule counts: DMA is kept (no speed-down), the channel too. */
     f.early_dma_irq = f.immediate = true;
-    CHECK(!b->read(b, 0, 1, buf) && !f.dma_starts && f.channel.devices[0].dma_quarantined);
-    CHECK(f.channel.devices[0].dma_retries == 1 && !f.channel.stopped && f.command == 0x20);
+    CHECK(b->read(b, 0, 1, buf) == -FS_EIO && !f.dma_starts && f.data_cmds == 6);
+    CHECK(f.channel.devices[0].dma_enabled && !f.channel.stopped && !b->quarantined);
+    CHECK(b->read(b, 0, 1, buf) == -FS_EIO && !f.dma_starts && f.data_cmds == 12 && f.channel.devices[0].dma_enabled);
+    f.early_dma_irq = false;
+    CHECK(!b->read(b, 0, 1, buf) && f.dma_starts == 1 && f.command == 0xc8 && !b->quarantined);
     b = dma_qualify(&f, false);
     /* f1-92: a ready-looking edge before Start (drive DRDY, BM Interrupt)
      * proves nothing about the unstarted transfer. It is consumed, the
@@ -333,9 +356,10 @@ static void test_dma(void)
     CHECK(!f.channel.stopped && !b->quarantined && f.channel.devices[0].dma_enabled);
     CHECK(f.channel.devices[0].early_irqs == 1 && !f.channel.devices[0].dma_errors);
     dma_qualify(&f, false); f.noncontiguous = true; on_schedule = stale_schedule;
+    unsigned resets = f.resets;
     CHECK(!f.channel.devices[0].block.read(&f.channel.devices[0].block, 0, 1, buf));
-    CHECK(f.channel.devices[0].dma_quarantined && !f.channel.stopped); /* unmatched generation times out */
-    CHECK(f.channel.devices[0].dma_retries == 1 && f.command == 0x20); /* then PIO repeats the request */
+    CHECK(!f.channel.devices[0].dma_quarantined && !f.channel.stopped); /* unmatched generation times out */
+    CHECK(f.resets == resets + 1 && f.command == 0xc8 && f.channel.devices[0].dma_enabled); /* reset, DMA retry */
     dma_qualify(&f, false); on_schedule = quiesce_schedule;
     CHECK(f.channel.devices[0].block.read(&f.channel.devices[0].block, 0, 1, buf) == -FS_EIO);
     CHECK(f.channel.stopped && f.channel.quiescing && !(f.bm_command & 1));
@@ -369,16 +393,17 @@ static void test_dma(void)
     f.identify[1][88] = 0x080f; /* peer firmware selected UDMA3 */
     CHECK(ata_channel_discover(&f.channel) == 2 && f.channel.devices[1].udma_mode == 3);
     f.fault = DMA_ERROR;
-    CHECK(!f.channel.devices[0].block.read(&f.channel.devices[0].block, 0, 1, buf) && !f.channel.stopped);
-    CHECK(f.channel.devices[0].dma_quarantined && f.channel.devices[0].dma_retries == 1);
+    CHECK(f.channel.devices[0].block.read(&f.channel.devices[0].block, 0, 1, buf) == -FS_EIO && !f.channel.stopped);
+    CHECK(f.channel.devices[0].dma_enabled && !f.channel.devices[0].block.quarantined);
     CHECK(f.channel.devices[1].dma_enabled && !f.channel.devices[1].block.quarantined);
     f.fault = GOOD;
     CHECK(!f.channel.devices[1].block.read(&f.channel.devices[1].block, 0, 1, buf) && f.selected == 1 && f.command == 0xc8);
-    /* A drive error on DMA that fails again on the PIO repeat: only now the
-     * whole channel (and so the volume) is quarantined. */
+    /* fx-ataerr: a fault that also fails IDENTIFY: after the reset both
+     * units' revalidations fail and libata disables each (ata_dev_disable);
+     * the channel itself is not contained. */
     f.fault = ERR;
     CHECK(f.channel.devices[1].block.read(&f.channel.devices[1].block, 0, 1, buf) == -FS_EIO);
-    CHECK(f.channel.devices[1].dma_retries == 1 && f.channel.stopped && f.channel.devices[0].block.quarantined);
+    CHECK(!f.channel.stopped && f.channel.devices[1].block.quarantined && f.channel.devices[0].block.quarantined);
     f.fault = GOOD;
     dma_qualify(&f, false); unsigned before = f.writes;
     CHECK(f.channel.devices[0].block.read(&f.channel.devices[0].block, 0, 0, buf) == -FS_EINVAL && f.writes == before);
@@ -387,19 +412,20 @@ static void test_dma(void)
     dma_qualify(&f, false);
     CHECK(read_fault(&f.channel.devices[0], buf) && f.command == 0x20 && f.channel.devices[0].dma_enabled);
     CHECK(!f.dma_starts); /* the existing fault probe selects/restores only its PIO section */
-    /* f1-92: an idle DMA fault during write-back is repeated through PIO,
-     * so the writer sees success and no volume error is recorded. */
+    /* fx-ataerr: a write-back that meets a missing BM Interrupt (timeout,
+     * HSM class) is reset and retried; the unverified DMA falls back to PIO
+     * by libata's rule 1, so the writer sees success and no volume error. */
     b = dma_qualify(&f, false);
     struct block_cache cache; CHECK(!cache_init(&cache, 8192));
     fill(buf, 0, 1); CHECK(!cache_write(&cache, b, 0, buf));
-    f.fault = DMA_ERROR;
-    CHECK(!cache_barrier(&cache, b) && !b->quarantined && f.channel.devices[0].dma_quarantined);
-    CHECK(f.channel.devices[0].dma_retries == 1 && f.command == 0xe7 && !cache_error(&cache, b));
+    f.fault = DMA_NO_BM_IRQ;
+    CHECK(!cache_barrier(&cache, b) && !b->quarantined && !f.channel.devices[0].dma_enabled);
+    CHECK(f.command == 0xe7 && !cache_error(&cache, b));
     before = f.commands; f.fault = GOOD;
     CHECK(!cache_barrier(&cache, b) && f.commands >= before && !cache_error(&cache, b) && !f.channel.stopped);
     cache_destroy(&cache);
     free(buf);
-    puts("ata DMA: LBA28/48 read/write/chunks/direct/bounce/one IRQ, faults/timeouts/quiescence/quarantine/PIO fallback/ATAPI PIO, f1-92 PIO repeat of idle DMA failures: PASS");
+    puts("ata DMA: LBA28/48 read/write/chunks/direct/bounce/one IRQ, faults/timeouts/quiescence/containment, fx-ataerr libata EH (unit disable, host-bus retry, HSM/timeout speed-down to PIO), ATAPI PIO: PASS");
 }
 
 /* The existing FAT/cache throughput suite can use this boundary instead of

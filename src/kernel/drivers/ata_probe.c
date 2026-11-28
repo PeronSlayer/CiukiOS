@@ -30,32 +30,39 @@ static struct ata_device *disk(void)
 static struct task *survivor_create(uint32_t *data_phys);
 
 /* The final sector is outside the loader's prerequisites. The runner's
- * sector-filtered blkdebug view faults this read, after the ARM record. */
+ * sector-filtered blkdebug view faults this read, after the ARM record.
+ * fx-ataerr: QEMU IDE ends a failed read with ERR|DRDY and ABRT; libata's
+ * EH classifies that as the drive's error on a block-layer command
+ * (AC_ERR_DEV): retried SD_MAX_RETRIES times, then the request alone fails
+ * (ILLEGAL REQUEST 21/04 by ata_to_sense_error) and the channel stays in
+ * service: a good sector reads at once and the claims stay active. */
 static bool read_fault(struct ata_device *d, uint8_t data[512])
 {
-    /* This existing F1 gate qualifies PIO's issued-failure/channel quarantine
-     * contract. DMA has a separate per-device fallback contract (F1-44).
-     * The preceding hash reads use the detected transport; only this
-     * explicitly injected fault section selects PIO at run time. */
+    /* The F1 gate keeps the PIO transport for its injected read, as before;
+     * EH treats PIO and DMA alike. */
     bool dma = d->dma_enabled;
     d->dma_enabled = false;
     rec_emit("ata", "DATA", "case=fault_transport transport=pio dma_before=%u", dma);
     uint64_t lba = d->block.capacity - 1;
     rec_emit("ata", "ARM", "action=read_fault lba=%llu", lba);
-    uint64_t before = ata_command_count();
+    uint64_t before = ata_command_count(), started = deadline_after_ms(0);
     int result = d->block.read(&d->block, lba, 1, data);
+    uint64_t elapsed = deadline_after_ms(0) - started;
     if (!result) {
         d->dma_enabled = dma;
         rec_emit("ata", "DATA", "case=tail lba=%llu result=0", lba);
         return true;
     }
-    uint64_t issued = ata_command_count() - before, elapsed = d->elapsed_ms;
-    uint8_t status = d->status, error = d->error;
-    before = ata_command_count();
-    int next = d->block.read(&d->block, lba, 1, data);
-    uint64_t further = ata_command_count() - before;
+    uint64_t issued = ata_command_count() - before;
+    uint32_t deadline = (ATA_EH_SD_MAX_RETRIES + 1u) * ATA_COMMAND_MS;
     rec_emit("ata", "DATA", "group=ata-fault-blkdebug lba=%llu result=%d issued=%llu status=%02x error=%02x elapsed_ms=%llu deadline_ms=%u",
-             lba, result, issued, status, error, elapsed, ATA_COMMAND_MS);
+             lba, result, issued, d->eh.status, d->eh.error, elapsed, deadline);
+    rec_emit("ata", "DATA", "case=sense class=%s key=%x asc=%02x ascq=%02x lba_valid=%u lba=%llu retries=%u",
+             ata_eh_class(d->eh.err_mask), d->eh.sense_key, d->eh.asc, d->eh.ascq, d->eh.lba_valid,
+             (unsigned long long)d->eh.lba, d->eh.retries);
+    before = ata_command_count();
+    int next = d->block.read(&d->block, 0, 1, data);
+    uint64_t further = ata_command_count() - before;
     uint32_t phys = 0, progress = 0, ticks = 0;
     struct task *survivor = survivor_create(&phys);
     bool alive = false;
@@ -68,26 +75,28 @@ static bool read_fault(struct ata_device *d, uint8_t data[512])
         alive = task_alive(survivor) && !words[1] && words[2] == 0x5eed5eed;
         task_kill(survivor, -1); task_reap(survivor);
     }
-    bool retained = d->block.quarantined && d->channel->stopped;
+    bool kept = !d->block.quarantined && !d->channel->stopped;
     unsigned claims = 0;
     for (unsigned i = 0; i < ARRAY_SIZE(d->channel->claims); i++) {
         int claim = d->channel->claims[i];
         const struct resource *r = claim < 0 ? 0 : registry_get((unsigned)claim);
-        if (r && r->state == RS_QUARANTINED && r->generation == d->channel->generations[i]) claims++;
+        if (r && r->state != RS_QUARANTINED && r->generation == d->channel->generations[i]) claims++;
     }
-    retained = retained && claims == ARRAY_SIZE(d->channel->claims);
+    kept = kept && claims == ARRAY_SIZE(d->channel->claims);
     if (d->channel->dma.claim >= 0) {
         const struct resource *r = registry_get((unsigned)d->channel->dma.claim);
-        retained = retained && r && r->state == RS_QUARANTINED && r->generation == d->channel->dma.generation;
+        kept = kept && r && r->state != RS_QUARANTINED && r->generation == d->channel->dma.generation;
     }
-    rec_emit("ata", "DATA", "group=ata-fault-blkdebug next_result=%d subsequent_commands=%llu quarantine_retained=%u bios_calls=0",
-             next, further, retained);
-    rec_emit("ata", "DATA", "case=retained owner=ata%u generation=%u claims=%u",
+    rec_emit("ata", "DATA", "group=ata-fault-blkdebug next_result=%d subsequent_commands=%llu channel_kept=%u bios_calls=0",
+             next, further, kept);
+    rec_emit("ata", "DATA", "case=kept owner=ata%u generation=%u claims=%u",
              d->channel->index, d->generation, claims);
     rec_emit("ata", "DATA", "group=ata-fault-blkdebug survivor_ticks=%u survivor_progress=%u survivor_alive=%u eio=%u deadline_met=%u",
-             ticks, progress, alive, result == -FS_EIO, elapsed <= ATA_COMMAND_MS);
-    return result == -FS_EIO && issued && next == -FS_EQUARANTINED && !further && retained &&
-           elapsed <= ATA_COMMAND_MS && ticks >= 100 && progress && alive;
+             ticks, progress, alive, result == -FS_EIO, elapsed <= deadline);
+    d->dma_enabled = dma && !d->eh.disabled;
+    d->eh.xfer.dma = d->dma_enabled;
+    return result == -FS_EIO && issued && !next && further && kept &&
+           elapsed <= deadline && ticks >= 100 && progress && alive;
 }
 
 int probe_ata(void)
@@ -286,13 +295,28 @@ int probe_ata_fault(void)
         if (i == FAKE_IDENTIFY)
             issued = f->commands;
         uint64_t elapsed = i == FAKE_IDENTIFY ? d->elapsed_ms : fault_now(f) - start;
+        /* fx-ataerr: a refused FLUSH is the device's own error (reported, not
+         * retried); the drive answers normally once disarmed. */
+        if (i == FAKE_FLUSH) f->armed = false;
         unsigned commands = f->commands;
         int next = d->identified ? d->block.read(&d->block, 0, 1, buf) : ata_channel_discover(&f->channel);
         unsigned further = f->commands - commands;
         bool missing = i == FAKE_MISSING;
+        /* The armed drive fails every command, IDENTIFY included: libata's EH
+         * resets, revalidates ATA_EH_DEV_TRIES times and disables the unit
+         * (its peer and the channel stay); IDENTIFY at discovery keeps the
+         * channel containment. The bound adds EH's worst case on this
+         * scaled clock (prereset 10 s, a sleep step and the longest
+         * IDENTIFY timeout per try) to the command deadline. */
         uint32_t limit = i == FAKE_FLUSH ? ATA_FLUSH_MS : ATA_COMMAND_MS;
+        if (i != FAKE_FLUSH && i != FAKE_IDENTIFY)
+            limit += ATA_EH_DEV_TRIES * (ATA_EH_PRERESET_TIMEOUT_MS + ATA_EH_RESET_COOL_DOWN_MS + 10000u + 30000u);
         bool pass = missing ? found == 0 && !commands && !further :
-            result == -FS_EIO && d->block.quarantined && !further && next == -FS_EQUARANTINED && elapsed <= limit;
+            i == FAKE_FLUSH ? result == -FS_EIO && issued == 1 && !d->block.quarantined && !next && further && elapsed <= limit :
+            i == FAKE_IDENTIFY ? result == -FS_EIO && d->block.quarantined && f->channel.stopped && !further &&
+                                 next == -FS_EQUARANTINED && elapsed <= limit :
+            result == -FS_EIO && d->block.quarantined && !f->channel.stopped && !further &&
+            next == -FS_EQUARANTINED && elapsed <= limit;
         rec_emit("ata-fault", "DATA", "case=%s owner=fake-ata0 generation=%u result=%d issued=%u status=%02x error=%02x quarantined=%u",
                  names[i], d->generation, result, issued, d->status, d->error, d->block.quarantined);
         rec_emit("ata-fault", "DATA", "case=%s elapsed_ms=%llu deadline_ms=%u next_result=%d further_commands=%u accepted=%u clock=scaled_pit",
