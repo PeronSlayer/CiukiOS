@@ -135,6 +135,10 @@ static int copy_metadata(void *ctx, const char *path, const struct fm_meta *m)
     (void)ctx;
     int handled=0,network=net_metadata(path,m,&handled); if (handled) return network;
 #if defined(__ciuki__) || defined(__i386__)
+    if (m->time_mask&FM_TIME_ONLY_MODIFIED) {   /* ZIP extraction: the archive's last-write time, nothing else */
+        struct ciuki_file_info time_only={.version=CIUKI_FILE_INFO_VERSION,.size=sizeof(time_only),.modified=m->modified};
+        return ciuki_file_info_set(path,CIUKI_FILE_INFO_MODIFIED,&time_only) ? -errno : 0;
+    }
     struct ciuki_file_info info={.version=CIUKI_FILE_INFO_VERSION,.size=sizeof(info),.modified=m->modified,
         .attributes=m->type==FM_DIR ? m->attributes&(CIUKI_ATTR_READONLY|CIUKI_ATTR_HIDDEN|CIUKI_ATTR_SYSTEM) :
                     (m->attributes&(CIUKI_ATTR_READONLY|CIUKI_ATTR_HIDDEN|CIUKI_ATTR_SYSTEM))|CIUKI_ATTR_ARCHIVE};
@@ -142,6 +146,10 @@ static int copy_metadata(void *ctx, const char *path, const struct fm_meta *m)
     return ciuki_file_info_set(path,mask,&info) ? -errno : 0;
 #else
     struct stat s; if (stat(path,&s)) return -errno;
+    if (m->time_mask&FM_TIME_ONLY_MODIFIED) {
+        const struct timespec times[2]={{.tv_nsec=UTIME_OMIT},{.tv_sec=(time_t)m->modified}};
+        return utimensat(AT_FDCWD,path,times,0) ? -errno : 0;
+    }
     if (m->type==FM_FILE) {
         const struct timespec times[2]={{.tv_nsec=UTIME_OMIT},{.tv_sec=(time_t)m->modified}};
         if (utimensat(AT_FDCWD,path,times,0)) return -errno;

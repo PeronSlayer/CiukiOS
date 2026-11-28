@@ -16687,6 +16687,16 @@ int ciukizip_first(ciukizip *z, ciukizip_entry *e);
 int ciukizip_next(ciukizip *z, ciukizip_entry *e);
 ```
 
+fx-extractprogress: the exact modification time of the current entry from its
+   extra fields (APPNOTE 4.5.2/4.5.5, Info-ZIP extrafld.txt): the extended
+   timestamp 0x5455, else the NTFS field 0x000a.  *found is 1 and *seconds the Unix
+   UTC time, or *found is 0 (no such field, a zero/pre-1970 value, or a malformed
+   extra block): the caller uses the DOS date and time (dos_date/year...mday...).
+
+```c
+int ciukizip_entry_mtime(ciukizip *z, int64_t *seconds, int *found);
+```
+
 Locate by name (full length, any length <= CIUKIZIP_NAME_MAX); becomes current.
 
 ```c

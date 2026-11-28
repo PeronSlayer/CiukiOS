@@ -4982,7 +4982,10 @@ static int transfer_start(struct files_app *a)
     return r;
 }
 static void transfer_command(struct files_app *a, int cancel, int answer)
-{ if (a->job_active) fm_transfer_command(a->transfer,cancel,answer); }
+{
+    if (a->zip_job) { if (cancel) zip_cancel(a); return; }   /* fx-extractprogress: Extract All */
+    if (a->job_active) fm_transfer_command(a->transfer,cancel,answer);
+}
 static void transfer_stop(struct files_app *a)
 { fm_transfer_destroy(a->transfer); a->transfer=NULL; }
 /* fx-nestdlg: Explorer's copy errors and Confirm File Replace are owned by
@@ -4999,7 +5002,12 @@ static void progress(struct files_app *a)
     if (w->ui_view.retry_error) {
         /* fx-nestdlg round 2: a prompt the full stack refuses answers Cancel. */
         if (du_dialog_id(a->ui)!=D_RETRY) { progress_owns_prompt(a); if (fm_retry_dialog(a->ui,D_RETRY,&w->ui_view)<0) transfer_command(a,1,-1); }
-    } else fm_progress_dialog(a->ui,D_PROGRESS,a->job.kind,a->job.destination,&w->ui_view,w->started_at);
+    } else {
+        /* fx-extractprogress: Explorer shows its progress dialog only after the operation has run for about a second. */
+        if (a->progress_delay_ns && du_dialog_id(a->ui)!=D_PROGRESS && du_dialog_id(a->ui)!=D_CANCEL_JOB &&
+            job_now()-w->started_at+PROGRESS_DELAY_SLACK_NS<a->progress_delay_ns) return;
+        fm_progress_dialog(a->ui,D_PROGRESS,a->job.kind,a->job.destination,&w->ui_view,w->started_at);
+    }
 }
 static void properties_dialog(struct files_app *);
 static int property_prepare(void *);
@@ -5717,6 +5725,7 @@ static void replace_prompt(struct files_app *a)
 static void job_tick(struct files_app *a)
 {
     if (!a->job_active) return;
+    if (a->zip_job) { zip_tick(a); return; }
     struct files_transfer *w=a->transfer;
     pthread_mutex_lock(&w->lock);
     enum fm_job_state state=w->view.state; int finished=w->finished;
@@ -7003,7 +7012,6 @@ static void dialog_result(struct files_app *a, const struct du_event *e)
 /* The toolkit acknowledges the shell request while confirmation/cleanup waits. */
 int files_close_request(struct files_app *a)
 {
-    if (a->zip_job) return 0;
     /* fx-areafix1 (LIFE): the CiukiDOS update/restore worker must finish (it
      * rewrites the DOS data), so the close waits for it and then happens
      * (scan_done) instead of being ignored. fx-areafix-life2: the user is
@@ -7518,7 +7526,7 @@ void files_event(struct du_ui *u, const struct du_event *e, void *arg)
     case DU_EV_DRAG: if (a->tree_edit_armed) { a->tree_edit_armed = 0; du_timer_stop(a->ui, T_TREE_EDIT); } drag_start(a, e); break;
     case DU_EV_MARQUEE: if (e->id == W_LIST) marquee(a, e); break;
     case DU_EV_TICK:
-        zip_poll(a);
+        zip_tick(a);
         if (e->id == T_JOB) job_tick(a);
         else if (e->id == T_DRAG_REFRESH) drag_refresh(a);
         else if (e->id == T_BROWSER) { scan_poll(a); thumb_service(a); favorites_service(a); single_hover(a); types_service(a); removal_service(a); }
@@ -7856,6 +7864,7 @@ int files_setup(struct files_app *a, struct du_ui *u, const struct fm_vfs *fs, c
 void files_destroy(struct files_app *a)
 {
     if (a->zip_job) {
+        zip_cancel(a);   /* a closing window never waits for the rest of a long extraction */
         pthread_join(a->zip_job->thread,NULL);
         pthread_mutex_destroy(&a->zip_job->lock);
         free(a->zip_job); a->zip_job=NULL;

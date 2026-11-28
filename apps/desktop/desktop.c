@@ -5460,6 +5460,7 @@ static void shell_setup(struct desktop *d, int gate)
     if (!gate && settings_snapshot_error==EISDIR) settings_save_failed(d,EISDIR);
     if (!gate) desk_sound_init(d);
     if (!gate) {
+        desk_folder_progress_delay_ns=1000000000ull;   /* fx-extractprogress: Explorer shows a progress window after about a second */
         int result=desk_folder_init(d,fm_native_vfs());
         if (result) desk_shell_notify_error(d,_("Desktop folder unavailable"),result);
         settings_writer.notify=d->wake; settings_writer.notify_ctx=d->wake_ctx;

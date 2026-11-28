@@ -67,6 +67,10 @@ int fm_system_clipboard_save(struct fm_model *m)
 int fm_system_clipboard_load(struct fm_model *m)
 {
     struct desk_clip_wire query; int e=du_clip_query(&query); if (e) return e;
+    /* fx-extractprogress: the periodic poll costs this one query while nothing changed. The desktop's
+     * clipboard sequence is never 0 once used (clipstore.c), so an equal sequence is the content this model
+     * already holds; a full load is about seven round trips to the desktop (register, open, get x2, query, close). */
+    if (query.sequence==m->clipboard_sequence) return 0;
     int present=0; for (unsigned i=0;i<query.count;i++) if (query.formats[i]==DESK_CF_HDROP) present=1;
     if (!present) { fm_clipboard_clear(m); m->clipboard_sequence=query.sequence; return 0; }
     int effect=du_clip_register(DESK_CLIP_PREFERRED_DROPEFFECT); if (effect<0) return effect;

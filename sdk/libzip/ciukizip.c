@@ -402,6 +402,90 @@ static int describe(ciukizip *z, ciukizip_entry *e)
     return CIUKIZIP_OK;
 }
 
+/* ---- exact modification time from the extra fields ------------------------ */
+
+/* APPNOTE.TXT 4.5.2 (header id, data size, data) and 4.5.5 (NTFS 0x000a);
+ * Info-ZIP's proginfo/extrafld.txt (extended timestamp 0x5455: flags byte,
+ * bit 0 = modification time follows as a 32-bit UTC count). A field whose
+ * size runs past the block, or a known field too short for its content, makes
+ * the whole block untrusted: the caller then keeps the DOS time. */
+static uint32_t ef16(const unsigned char *p) { return (uint32_t)p[0] | (uint32_t)p[1] << 8; }
+static uint32_t ef32(const unsigned char *p) { return ef16(p) | ef16(p + 2) << 16; }
+#define EF_FILETIME_UNIX_EPOCH UINT64_C(116444736000000000)
+int ciukizip_entry_mtime(ciukizip *z, int64_t *seconds, int *found)
+{
+    unz_file_info64 fi;
+    unsigned char *extra;
+    size_t n, at = 0;
+    int have_ut = 0, have_ntfs = 0, rc;
+    int64_t ut = 0, ntfs = 0;
+
+    if (!z || !seconds || !found)
+        return CIUKIZIP_E_PARAM;
+    *found = 0;
+    *seconds = 0;
+    if (!z->have_cur)
+        return CIUKIZIP_E_END;
+    rc = unzGetCurrentFileInfo64(z->uf, &fi, NULL, 0, NULL, 0, NULL, 0);
+    if (rc != UNZ_OK)
+        return map_unz(z, rc);
+    n = (size_t)fi.size_file_extra;
+    if (n < 4)
+        return CIUKIZIP_OK;
+    extra = (unsigned char *)malloc(n);
+    if (!extra)
+        return CIUKIZIP_E_NOMEM;
+    rc = unzGetCurrentFileInfo64(z->uf, NULL, NULL, 0, extra, (uLong)n, NULL, 0);
+    if (rc != UNZ_OK) {
+        free(extra);
+        return map_unz(z, rc);
+    }
+    while (at < n) {
+        uint32_t id, size;
+        const unsigned char *d;
+        if (n - at < 4) { have_ut = have_ntfs = 0; break; }          /* truncated header */
+        id = ef16(extra + at);
+        size = ef16(extra + at + 2);
+        d = extra + at + 4;
+        if (size > n - at - 4) { have_ut = have_ntfs = 0; break; }   /* runs past the block */
+        if (id == 0x5455) {
+            if (size < 1) { have_ut = have_ntfs = 0; break; }
+            if (d[0] & 1) {
+                if (size < 5) { have_ut = have_ntfs = 0; break; }
+                ut = (int64_t)(int32_t)ef32(d + 1);
+                have_ut = ut > 0;
+            }
+        } else if (id == 0x000a) {
+            size_t k = 4;                                            /* reserved */
+            int ok = size >= 4;
+            while (ok && k < size) {
+                uint32_t tag, tsize;
+                if (size - k < 4) { ok = 0; break; }
+                tag = ef16(d + k);
+                tsize = ef16(d + k + 2);
+                k += 4;
+                if (tsize > size - k) { ok = 0; break; }
+                if (tag == 1) {
+                    uint64_t ft;
+                    if (tsize < 24) { ok = 0; break; }
+                    ft = (uint64_t)ef32(d + k) | (uint64_t)ef32(d + k + 4) << 32;
+                    if (ft > EF_FILETIME_UNIX_EPOCH && (ft - EF_FILETIME_UNIX_EPOCH) / 10000000u < UINT64_C(0x7fffffffffff)) {
+                        ntfs = (int64_t)((ft - EF_FILETIME_UNIX_EPOCH) / 10000000u);
+                        have_ntfs = 1;
+                    }
+                }
+                k += tsize;
+            }
+            if (!ok) { have_ut = have_ntfs = 0; break; }
+        }
+        at += 4 + size;
+    }
+    free(extra);
+    if (have_ut) { *seconds = ut; *found = 1; }
+    else if (have_ntfs) { *seconds = ntfs; *found = 1; }
+    return CIUKIZIP_OK;
+}
+
 int ciukizip_first(ciukizip *z, ciukizip_entry *e)
 {
     unz_global_info64 gi;

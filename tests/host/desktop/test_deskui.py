@@ -509,6 +509,54 @@ class DeskuiTests(unittest.TestCase):
             self.fail("ZIP frames need visual review and pins")
         for language in actual: self.check_frames(actual[language], pins[language], "FILES_ZIP_" + language)
 
+    def test_files_extract_progress(self):
+        """fx-extractprogress: Extract All progress dialog, Cancel, close during the operation, 4,000-file run, archive dates."""
+        zf = load("files_extract_fixtures", ROOT / "tests/host/zip/zipfixtures.py")
+        import struct, calendar
+        def fixture(folder):
+            big = [zf.Entry("D%02d/F%04d.TXT" % (i // 100, i), (b"%04d" % i) * 12, method=0) for i in range(4000)]
+            (folder / "big.zip").write_bytes(zf.build(big))
+            old = zf.dos_datetime(1996, 4, 18, 21, 30, 0)
+            entries = [
+                zf.Entry("DOS.TXT", b"a", date=old),
+                zf.Entry("UT.TXT", b"b", date=old, extra=zf.extra_timestamp(1000000000)),
+                zf.Entry("NTFS.TXT", b"c", date=old, extra=zf.extra_ntfs(1234567890)),
+                zf.Entry("BOTH.TXT", b"d", date=old, extra=zf.extra_timestamp(1100000000) + zf.extra_ntfs(1200000000)),
+                zf.Entry("NOMT.TXT", b"e", date=old, extra=struct.pack("<HHB", 0x5455, 1, 0) + zf.extra_ntfs(1300000000)),
+                zf.Entry("BAD.TXT", b"f", date=zf.dos_datetime(2001, 2, 3, 4, 5, 6), extra=struct.pack("<HHB", 0x5455, 1, 1)),   # flags claim a mtime, no room for it
+                zf.Entry("TRAIL.TXT", b"g", date=zf.dos_datetime(2002, 3, 4, 5, 6, 8), extra=zf.extra_timestamp(1000000000) + struct.pack("<HHH", 0x000A, 2, 0)),   # a valid field, then a too-short NTFS one: the block is untrusted
+                zf.Entry("NTFSBAD.TXT", b"k", date=zf.dos_datetime(2004, 5, 6, 7, 8, 10), extra=struct.pack("<HHIHH", 0x000A, 8, 0, 1, 24)),   # tag 1 claims 24 bytes, none follow
+                zf.Entry("ZERO.TXT", b"h", date=zf.dos_datetime(2003, 3, 3, 3, 3, 2), extra=zf.extra_timestamp(0)),
+                zf.Entry("BADDATE.TXT", b"i", date=(0, ((2000 - 1980) << 9) | 1)),
+                zf.Entry("OLD/", b"", method=0, date=zf.dos_datetime(1995, 6, 7, 8, 9, 10)),
+                zf.Entry("OLD/IN.TXT", b"j", date=zf.dos_datetime(2005, 1, 2, 3, 4, 6)),
+            ]
+            (folder / "dated.zip").write_bytes(zf.build(entries))
+            return folder
+        sources = ["tests/host/desktop/files_extract_test.c", "tests/host/desktop/fake_vfs.c", "apps/files/zip.c",
+                   "apps/files/app.c", "apps/files/model.c", "apps/files/transfer.c", "apps/files/clipboard.c",
+                   "apps/libdeskui/clipboard.c", "apps/libdeskui/clipstore.c", "apps/desktop/protocol.c", *TOOLKIT,
+                   *(str(p.relative_to(ROOT)) for p in sorted((ROOT / "sdk/libzip").glob("*.c")))]
+        sources += ["apps/w32srv/" + n + ".c" for n in ("registry", "storage", "defaults", "directory", "protocol", "posix_io")]
+        l10n = load("files_extract_l10n", ROOT / "scripts/l10n.py")
+        actual = {}
+        with tempfile.TemporaryDirectory(prefix="extract-locale-", dir=self.parent) as temp:
+            l10n.compile_all(ROOT, Path(temp))
+            for language in ("en", "it"):
+                locale = {"LC_ALL": "C"} if language == "en" else {"LC_ALL": "it_IT.UTF-8", "CIUKI_LOCALE_DIR": temp}
+                review = os.environ.get("CIUKI_FONT_REVIEW")
+                if review: locale["CIUKI_FONT_REVIEW"] = str(Path(review) / language)
+                with patch.dict(os.environ, locale):
+                    stdout, actual[language] = self.run_harness("files-extract", sources, fixture, frames=True,
+                        cflags=("-DUSE_FILE32API", "-DCIUKI_SYSTEM_CLIPBOARD", "-pthread", "-I", str(ROOT / "sdk/win32/include")))
+                self.assertIn("PASS fx-extractprogress progress dialog", stdout)
+                self.assertIn("PASS fx-extractprogress archive dates", stdout)
+        pins = json.loads((ROOT / "tests/host/desktop/files-extract-goldens.json").read_text())
+        if not pins:
+            print("FILES_EXTRACT_GOLDENS", json.dumps(actual, indent=2, sort_keys=True))
+            self.fail("Extract progress frames need visual review and pins")
+        for language in actual: self.check_frames(actual[language], pins[language], "FILES_EXTRACT_" + language)
+
     def test_files_explorer_fm1(self):
         """fx-bc-fm1: Windows 98 Explorer menus/cascades, Tools, toolbar options, Explorer Bars, Favorites, multi-level Undo."""
         stdout, digests = self.run_harness("files-explorer", ["tests/host/desktop/files_explorer_test.c",
