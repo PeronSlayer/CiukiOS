@@ -139,16 +139,38 @@ static void deletion_cases(struct dp_plan *plan,char reason[160])
     /* Global roots are declarations; malformed paths and Services-root HKR
      * operations still cannot alias the private adapter view. */
     const char *unsupported[]={"HKU,Legacy", "HKR,../Legacy", "HKR,Legacy/Child", "HKR,\\Legacy",
-        "HKR,\"Legacy\\\"", "HKR,Legacy\\\\Child", "HKR,Legacy,,0x1000", "HKR,Legacy,Old,0x18002",
-        "HKR,Legacy,Old,0x8000", "HKR,Legacy,Old,-1", "HKR", "HKR,Legacy,Old,,extra"};
+        "HKR,\"Legacy\\\"", "HKR,Legacy\\\\Child", "HKR,Legacy,Old,0x18002",
+        "HKR,Legacy,Old,-1", "HKR"};
     for(unsigned i=0;i<sizeof(unsupported)/sizeof(unsupported[0]);i++) {
         char *invalid=replace(text,"HKR,lEgAcY,ignored,0x6000",unsupported[i]);changed=invalid;
         int result=dp_parse(plan,"synthetic.inf",&device,2,fetch_changed,NULL,reason);
         if(!result) fprintf(stderr,"Unexpected accepted DelReg: %s\n",unsupported[i]);
         assert(result && *reason);free(invalid);
     }
+    /* SetupAPI forms (Wine 10.0 install.c registry_callback): a line with
+     * AddReg flags but no FLG_ADDREG_DELREG_BIT is ignored, so the Legacy
+     * key stays; with that bit the value is deleted; fields after the flags
+     * play no part; a missing DelReg section deletes nothing. */
+    const char *ignored[]={"HKR,Legacy,,0x1000","HKR,Legacy,Old,1,01,00,00,00"};
+    for(unsigned i=0;i<sizeof(ignored)/sizeof(ignored[0]);i++) {
+        char *accepted=replace(text,"HKR,lEgAcY,ignored,0x6000",ignored[i]);changed=accepted;
+        assert(!dp_parse(plan,"synthetic.inf",&device,2,fetch_changed,NULL,reason));
+        assert(param(&plan->manifest,"adapter/Legacy","Old") && param(&plan->manifest,"adapter/Legacy\\Child","Old"));free(accepted);
+    }
+    const char *value_only[]={"HKR,Legacy,Old,0x8000","HKR,Legacy,Old,,extra","HKR,Legacy,Old,0x8001,01,00"};
+    for(unsigned i=0;i<sizeof(value_only)/sizeof(value_only[0]);i++) {
+        char *accepted=replace(text,"HKR,lEgAcY,ignored,0x6000",value_only[i]);changed=accepted;
+        assert(!dp_parse(plan,"synthetic.inf",&device,2,fetch_changed,NULL,reason));
+        assert(param(&plan->manifest,"adapter/Legacy\\Child","Old"));
+        for(unsigned j=0;j<plan->manifest.parameter_count;j++) {
+            const struct ndp_parameter *p=ndp_parameter_at(&plan->manifest,j);
+            assert(strcmp(p->key,"adapter/Legacy") || strcmp(p->name,"Old"));
+        }
+        free(accepted);
+    }
     char *missing=replace(text,"DelReg=delete.legacy","DelReg=absent.section");changed=missing;
-    assert(dp_parse(plan,"synthetic.inf",&device,2,fetch_changed,NULL,reason));free(missing);
+    assert(!dp_parse(plan,"synthetic.inf",&device,2,fetch_changed,NULL,reason));
+    assert(param(&plan->manifest,"adapter/","Gone"));free(missing);
     free(text);
     bad(plan,reason,"AddService=Synthetic,2,service","DelReg=adapter.params\nAddService=Synthetic,2,service");
     bad(plan,reason,"AddService=Synthetic,2,service","AddReg=adapter.params\nAddService=Synthetic,2,service");
@@ -579,7 +601,7 @@ static void destination_cases(struct dp_plan *plan,char reason[160])
     char *lfn=replace(lfn3,"[old.files]\nold.hlp","[old.files]\nRead Me.txt");changed=lfn;
     r=dp_parse(plan,"synthetic.inf",&device,2,fetch_changed,NULL,reason);
     if(r) fprintf(stderr,"long-name case: %s\n",reason);
-    assert(!r && plan->manifest.version==6);
+    assert(!r && plan->manifest.version==NDP_VERSION && NDP_VERSION>=6); /* long names since v6 */
     const struct ndp_manifest *m=&plan->manifest;int support=-1;
     for(unsigned i=0;i<m->file_count;i++) if(!strcmp(m->destination_names[i],"Support Data (v2).dat")) { assert(support<0);support=(int)i; }
     assert(support>=0 && !strncmp(m->files[support].name,"lfn",3) && ndp_component(m->files[support].name));

@@ -127,6 +127,7 @@ size_t ndp_manifest_bytes(uint32_t version,uint32_t size)
     if(version==3 && size==NDP_V3_BYTES) return NDP_V3_BYTES;
     if(version==4 && size==NDP_V4_BYTES) return NDP_V4_BYTES;
     if(version==5 && size==NDP_V5_BYTES) return NDP_V5_BYTES;
+    if(version==6 && size==NDP_V6_BYTES) return NDP_V6_BYTES;
     return version==NDP_VERSION && size==sizeof(struct ndp_manifest)?size:0;
 }
 int ndp_registry_copy(const struct ndp_manifest *m,size_t offset,void *out,size_t bytes)
@@ -143,6 +144,12 @@ int ndp_registry_copy(const struct ndp_manifest *m,size_t offset,void *out,size_
     }
     return 1;
 }
+/* A registry path: components separated by single backslashes. Windows
+ * allows "any other printable character" in a key name (Microsoft
+ * "Structure of the Registry"), so ':', '*' and '?' are accepted (3Com
+ * W9XEL90X.INF: Software\InstalledOptions\3Com\NIC\3Com\???). '/' stays
+ * refused because it separates the package's private views ("adapter/");
+ * "." and ".." components are refused as traversal. */
 int ndp_registry_path(const char *s)
 {
     size_t component=0;
@@ -151,7 +158,7 @@ int ndp_registry_path(const char *s)
         unsigned char c=(unsigned char)*s;
         if(c=='\\') { if(!component) return 0; component=0; }
         else {
-            if(c<32 || c==127 || c=='/' || c==':' || c=='*' || c=='?' ||
+            if(c<32 || c==127 || c=='/' ||
                (c=='.' && !component && (!s[1] || s[1]=='.' || s[1]=='\\'))) return 0;
             component++;
         }
@@ -277,6 +284,36 @@ static int file_effects_valid(const struct ndp_manifest *m)
     }
     return 1;
 }
+int ndp_helper_entry(const char *s)
+{
+    if(!s) return 0;
+    size_t n=0;
+    for(;n<64 && s[n];n++) {
+        unsigned char c=(unsigned char)s[n];
+        if(c<=0x20 || c>=0x7f || c==',' || c=='"' || c==';') return 0;
+    }
+    return n && n<64;
+}
+/* v7 co-installers (package.h): each entry names one of the package's
+ * files copied to the system directory, DIRID 11 (Microsoft INF
+ * DDInstall.CoInstallers: "All co-installer files must be copied into the
+ * %SystemRoot%\system32 directory"), with a valid entry point; unused
+ * entries are zero; a capture exists only for a package with helpers. */
+static int helpers_valid(const struct ndp_manifest *m)
+{
+    if(m->version<7) return 1;
+    if(m->helper_count>NDP_HELPERS) return 0;
+    for(unsigned i=0;i<NDP_HELPERS;i++) {
+        const struct ndp_helper *h=&m->helpers[i];
+        if(i>=m->helper_count) { if(!zero(h,sizeof(*h))) return 0;continue; }
+        if(h->file>=m->file_count || h->file==m->binary || m->destinations[h->file].dirid!=11 ||
+           m->destinations[h->file].subdir[0] ||
+           !terminated(h->entry,sizeof(h->entry)) || !ndp_helper_entry(h->entry)) return 0;
+        for(unsigned j=0;j<i;j++)
+            if(m->helpers[j].file==h->file && same_id(m->helpers[j].entry,h->entry)) return 0;
+    }
+    return m->helper_count || zero(m->capture_seal,sizeof(m->capture_seal));
+}
 int ndp_manifest_file_effects(const struct ndp_manifest *m)
 {
     if(!m || m->version<5) return 0;
@@ -321,14 +358,17 @@ int ndp_manifest_valid(const struct ndp_manifest *m)
             if(same_id(a,b)) return 0;
         }
     }
-    if(!file_effects_valid(m)) return 0;
+    if(!file_effects_valid(m) || !helpers_valid(m)) return 0;
     for(unsigned i=0;i<m->parameter_count;i++) {
         const struct ndp_parameter *p=ndp_parameter_at(m,i);
         if(!terminated(p->key,sizeof(p->key)) || !terminated(p->name,sizeof(p->name))) return 0;
         if(p->type==NDP_PRIVATE_KEY) {
+            /* v7 (round 13): device/, the device instance key a
+             * co-installer writes (SetupDiOpenDevRegKey DIREG_DEV). */
             const char *path=!strncmp(p->key,"adapter/",8)?p->key+8:
                              !strncmp(p->key,"service/",8)?p->key+8:
-                             !strncmp(p->key,"eventlog/",9)?p->key+9:NULL;
+                             !strncmp(p->key,"eventlog/",9)?p->key+9:
+                             m->version>=7 && !strncmp(p->key,"device/",7)?p->key+7:NULL;
             if(!path || !ndp_registry_path(path)) return 0;
             if(m->version==1 || !*path || p->name[0] || p->bytes) return 0;
             for(unsigned j=0;j<sizeof(p->data);j++) if(p->data[j]) return 0;
@@ -360,6 +400,8 @@ int ndp_read_manifest(struct ndp_manifest *m,const char *name,ndp_reader read,vo
 int ndp_manifest_local_only(const struct ndp_manifest *m)
 {
     if(!m || m->effect_count) return 0;
+    /* v7: co-installers run only inside the REGISTRY participant's capture. */
+    if(m->version>=7 && m->helper_count) return 0;
     for(unsigned i=0;i<sizeof(m->ownership_hash);i++) if(m->ownership_hash[i]) return 0;
     return 1;
 }

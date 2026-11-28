@@ -288,11 +288,12 @@ static int write_file_pair(const char *dir,const char *name,const void *bytes,si
 }
 static int write_file(const char *dir,const char *name,const void *bytes,size_t length)
 { return write_file_pair(dir,name,bytes,length,NULL,0); }
-static int copy_file(const char *source,const char *relative,const char *stage,const struct ndp_file *file)
+static int copy_named(const char *source,const char *relative,const char *stage,const char *name,const struct ndp_file *file,
+                      int remove_failed)
 {
     struct media_stream *m=media_open(source,relative);if(!m) return -1;
     char path[DP_PATH]; int to=-1,r=-1;
-    if(join(path,stage,file->name) || fault("create")) goto done;
+    if(join(path,stage,name) || fault("create")) goto done;
     to=open(path,O_WRONLY|O_CREAT|O_EXCL|O_CLOEXEC,0600); if(to<0) goto done;
     struct hash_output h={.fd=to};uint8_t hash[32];sha256_init(&h.hash);
     if(m->stream.bytes!=file->bytes || ciuki_pack_stream_copy(&m->stream,hash_write,&h)) goto done;
@@ -302,7 +303,24 @@ static int copy_file(const char *source,const char *relative,const char *stage,c
  done:
     r=media_close(m,r);
     if(to>=0 && close(to)) r=-1;
+    /* Only a file this call created is removed (round 13 extraction). */
+    if(r && to>=0 && remove_failed && unlink(path) && errno!=ENOENT) r=-1;
     return r;
+}
+static int copy_file(const char *source,const char *relative,const char *stage,const struct ndp_file *file)
+{ return copy_named(source,relative,stage,file->name,file,0); }
+/* fx-ndis round 13: the verified bytes of package file i, read from the
+ * selected media exactly as staging reads them (a plain, compressed or
+ * cabinet source), into dir/name, created exclusively. A copy whose size or
+ * SHA-256 differs from the manifest is removed again. */
+int dp_extract_verified(const struct dp_plan *plan,unsigned i,const char *root,const char *dir,const char *name)
+{
+    if(!plan || i>=plan->manifest.file_count || !name || !ndp_long_name(name) ||
+       !memchr(plan->source[i],0,sizeof(plan->source[i])) || !ndp_relative(plan->source[i]) || root_ok(root)) return -EINVAL;
+    char path[DP_PATH];if(join(path,dir,name)) return -ENAMETOOLONG;
+    errno=0;
+    if(!copy_named(root,plan->source[i],dir,name,&plan->manifest.files[i],1)) return 0;
+    return errno?-errno:-EIO;
 }
 struct read_context { const char *directory; };
 static int reader(void *ctx,const char *name,uint32_t offset,void *out,size_t cap,size_t *got)

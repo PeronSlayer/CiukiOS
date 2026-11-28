@@ -634,15 +634,65 @@ static int pack_present(const struct ndp_device *d)
 /* sec-sysvc: the driver store is sealed (K-Q4); the SYSTEM driver-pack
  * service installs and removes packages after an administrator check, reads
  * the package folder as this user and verifies every byte it writes. */
-static int pack_rpc(struct reg_remote *remote,unsigned op,uint32_t total,uint32_t offset,
-                    const void *data,uint32_t bytes,uint8_t *message)
+static int pack_rpc_reply(struct reg_remote *remote,unsigned op,uint32_t total,uint32_t offset,
+                          const void *data,uint32_t bytes,uint8_t *message,uint8_t reply[64])
 {
     memset(message,0,32);rb_put32(message,1);rb_put32(message+4,total);rb_put32(message+8,offset);rb_put32(message+12,bytes);
     if(bytes) memcpy(message+32,data,bytes);
-    uint8_t reply[64];size_t used=0;
-    if(reg_registry_rpc(remote,op,message,32+bytes,reply,sizeof(reply),&used)) return -errno;
-    return used==sizeof(reply) && rb_get32(reply)==1?0:-EIO;
+    size_t used=0;
+    if(reg_registry_rpc(remote,op,message,32+bytes,reply,64,&used)) return -errno;
+    return used==64 && rb_get32(reply)==1?0:-EIO;
 }
+static int pack_rpc(struct reg_remote *remote,unsigned op,uint32_t total,uint32_t offset,
+                    const void *data,uint32_t bytes,uint8_t *message)
+{ uint8_t reply[64];return pack_rpc_reply(remote,op,total,offset,data,bytes,message,reply); }
+/* One staged upload then op on the same link (the broker binds a capture
+ * and its EXECUTE to that link); ABORT drops a half-sent upload. */
+struct pack_link { struct reg_remote remote;const uint8_t *input;uint32_t total;uint8_t *message; };
+static int pack_upload(struct pack_link *l,unsigned op,uint8_t reply[64])
+{
+    int e=pack_rpc(&l->remote,RB_NDP_BEGIN,l->total,0,NULL,0,l->message),begun=!e;
+    for(uint32_t at=0;!e && at<l->total;) {
+        uint32_t take=l->total-at;if(take>RB_BODY_MAX-32) take=RB_BODY_MAX-32;
+        e=pack_rpc(&l->remote,RB_NDP_PART,l->total,at,l->input+at,take,l->message);at+=take;
+    }
+    if(!e) e=pack_rpc_reply(&l->remote,op,l->total,0,NULL,0,l->message,reply);
+    if(e && begun) (void)pack_rpc(&l->remote,RB_NDP_ABORT,l->total,0,NULL,0,l->message);
+    return e;
+}
+/* fx-ndis round 13: the production seam of dp_coinstall (driver_pack_coinst.c). */
+static int coinst_request(void *ctx,unsigned op,int upload,uint8_t reply[64])
+{
+    struct pack_link *l=ctx;
+    return upload?pack_upload(l,op,reply):pack_rpc_reply(&l->remote,op,0,0,NULL,0,l->message,reply);
+}
+static int coinst_extract(void *ctx,const struct dp_plan *plan,unsigned file,const char *root,const char *dir,const char *name)
+{ (void)ctx;return dp_extract_verified(plan,file,root,dir,name); }
+static int coinst_make_dir(void *ctx,const char *dir) { (void)ctx;return mkdir(dir,0700)?-errno:0; }
+static int coinst_remove(void *ctx,const char *path,int directory) { (void)ctx;return (directory?rmdir(path):unlink(path))?-errno:0; }
+static int coinst_spawn(void *ctx,const char *command,intptr_t *child)
+{
+    /* A native caller passes a Win32 child its whole command line as argv[1]
+     * (src/kernel/proc/win32/personality.c; telephony_spawn above). */
+    (void)ctx;char *argv[]={"C:\\System\\Win32\\ndhelper.exe",(char *)command,NULL};extern char **environ;
+    ciuki_pid_t pid=ciuki_spawn("/System/Win32/ndhelper.exe",argv,environ,NULL,0,0);
+    if(pid<0) return -errno;
+    *child=(intptr_t)pid;return 0;
+}
+static int coinst_wait(void *ctx,intptr_t child,uint32_t deadline_ms,int *status)
+{
+    (void)ctx;struct timespec start,now;clock_gettime(CLOCK_MONOTONIC,&start);
+    for(;;) {
+        int raw=0;ciuki_pid_t r=waitpid((ciuki_pid_t)child,&raw,WNOHANG);
+        if(r==(ciuki_pid_t)child) { *status=WIFEXITED(raw) && !WEXITSTATUS(raw)?0:1;return 0; }
+        if(r<0 && errno!=EINTR) return -errno;
+        clock_gettime(CLOCK_MONOTONIC,&now);
+        int64_t elapsed=(int64_t)(now.tv_sec-start.tv_sec)*1000+(int64_t)(now.tv_nsec-start.tv_nsec)/1000000;
+        if(elapsed>=(int64_t)deadline_ms) return -ETIMEDOUT;
+        struct timespec step={.tv_sec=0,.tv_nsec=50000000L};nanosleep(&step,NULL);
+    }
+}
+static void coinst_kill(void *ctx,intptr_t child) { (void)ctx;(void)kill((ciuki_pid_t)child,SIGKILL); }
 static int pack_transaction(const struct dp_plan *plan,const char *root,const struct ndp_device *device,char reason[160])
 {
     size_t root_bytes=plan && root?strlen(root)+1:0;
@@ -656,15 +706,18 @@ static int pack_transaction(const struct dp_plan *plan,const char *root,const st
     rb_put32(input,1);rb_put32(input+4,plan?0:1);rb_put32(input+8,manifest_bytes);rb_put32(input+12,source_bytes);
     memcpy(input+32,plan?(const void *)&plan->manifest:(const void *)device,manifest_bytes);
     if(plan) { memcpy(input+32+manifest_bytes,plan->source,source_bytes);memcpy(input+32+manifest_bytes+source_bytes,root,root_bytes); }
-    struct reg_remote remote={.fd=-1,.deadline_ms=REG_RPC_BACKGROUND_MS};
-    int e=pack_rpc(&remote,RB_NDP_BEGIN,total,0,NULL,0,message),begun=!e;
-    for(uint32_t at=0;!e && at<total;) {
-        uint32_t take=total-at;if(take>RB_BODY_MAX-32) take=RB_BODY_MAX-32;
-        e=pack_rpc(&remote,RB_NDP_PART,total,at,input+at,take,message);at+=take;
+    struct pack_link link={.remote={.fd=-1,.deadline_ms=REG_RPC_BACKGROUND_MS},.input=input,.total=total,.message=message};
+    uint8_t reply[64];int e=0;char helper_reason[160]="";
+    /* fx-ndis round 13: device co-installers run before the transaction;
+     * EXECUTE then applies the package with their captured changes. */
+    if(plan && plan->manifest.version>=7 && plan->manifest.helper_count) {
+        const char *temp=getenv("TMPDIR");if(!temp || temp[0]!='/') temp="/tmp";
+        const struct dp_coinst_ops ops={&link,coinst_request,coinst_extract,coinst_make_dir,coinst_remove,coinst_spawn,coinst_wait,coinst_kill};
+        e=dp_coinstall(&ops,plan,root,temp,helper_reason);
     }
-    if(!e) e=pack_rpc(&remote,RB_NDP_EXECUTE,total,0,NULL,0,message);
-    if(e && begun) (void)pack_rpc(&remote,RB_NDP_ABORT,total,0,NULL,0,message);
-    reg_remote_close(&remote);memset(input,0,total);free(input);free(message);
+    if(!e) e=pack_upload(&link,RB_NDP_EXECUTE,reply);
+    reg_remote_close(&link.remote);memset(input,0,total);free(input);free(message);
+    if(helper_reason[0]) { snprintf(reason,160,"%s",helper_reason);return e; }
     snprintf(reason,160,"%s",e==-EPERM || e==-EACCES?_("You must be an administrator to change driver packages."):
         e?_("The driver package transaction failed. Refresh the installed driver before retrying."):
         plan?_("Driver package installed. Restart the computer to use the new driver."):_("Driver package removed. Native driver remains the default."));

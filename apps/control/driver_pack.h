@@ -28,6 +28,47 @@ int dp_machine_language(const char *path,uint32_t *language);
  * just the caller's seal. The reader must pin a snapshot for the whole call.
  * This is validation, never authority to mutate registry or system files. */
 int dp_verify_staged(const struct ndp_manifest *,ndp_reader,void *,char reason[160]);
+/* fx-ndis round 13 (co-installers): the same comparison for a package whose
+ * manifest carries a capture (capture_seal): the INF's manifest with that
+ * capture applied must be the staged manifest. NULL: the INF-only form. */
+struct ndp_capture;
+int dp_verify_staged_capture(const struct ndp_manifest *,ndp_reader,void *,const struct ndp_capture *,char reason[160]);
+/* The capture's seal over its bytes, and its application to the INF-only
+ * manifest it ran for (out may alias base; nothing written on refusal). */
+void dp_capture_seal(struct ndp_capture *);
+/* The device instance ID of the PCI function as co-installers see it
+ * ("PCI\\VEN_v&DEV_d&SUBSYS_s&REV_r\\3&hash&0&devfn"), at most 95 bytes. */
+void dp_instance_id(const struct ndp_device *,char out[96]);
+/* fx-ndis round 13: Device Manager's device co-installer run before the
+ * SYSTEM transaction (driver_pack_coinst.c; docs/design/
+ * ndis-driver-pack-install.md "Round 13"). Production binds the broker
+ * link, the media adapter, the temporary directory and ciuki_spawn. */
+struct dp_coinst_ops {
+    void *ctx;
+    /* One driver-pack request on the installing link; upload: the package
+     * upload (BEGIN, PARTs) precedes op. 0 and the 64-byte reply, or -errno. */
+    int (*request)(void *,unsigned op,int upload,uint8_t reply[64]);
+    /* dp_extract_verified, or a fixture. */
+    int (*extract)(void *,const struct dp_plan *,unsigned file,const char *root,const char *dir,const char *name);
+    int (*make_dir)(void *,const char *);
+    int (*remove)(void *,const char *,int directory);
+    int (*spawn)(void *,const char *command,intptr_t *child);
+    /* 0 once the child ended (*status 0 only for exit status 0), or
+     * -ETIMEDOUT when deadline_ms passed first. */
+    int (*wait)(void *,intptr_t child,uint32_t deadline_ms,int *status);
+    void (*kill)(void *,intptr_t child);
+};
+/* SetupAPI has no co-installer timeout; a co-installer may wait for the
+ * user (a message box). Five minutes, then the helper is stopped. */
+#define DP_COINSTALL_DEADLINE_MS 300000u
+/* 0: the broker holds the ended capture for this link's next EXECUTE.
+ * Otherwise the capture is aborted, reason says why, nothing changed. */
+int dp_coinstall(const struct dp_coinst_ops *,const struct dp_plan *,const char *root,const char *temp,char reason[160]);
+/* A native VFS path as a Win32 path ("C:\..."), ANSI, at most MAX_PATH. */
+int dp_win32_path(const char *native,char *out,size_t cap);
+/* The verified bytes of package file i into dir/name (driver_pack_io.c). */
+int dp_extract_verified(const struct dp_plan *,unsigned i,const char *root,const char *dir,const char *name);
+int dp_capture_apply(struct ndp_manifest *out,const struct ndp_manifest *base,const struct ndp_capture *,char reason[160]);
 /* Native adapter. The selected directory can be on local FAT or a mounted CD.
  * Scan returns individual candidates; choosing one never chooses a duplicate. */
 int dp_scan(const char *root,char names[][192],unsigned capacity);

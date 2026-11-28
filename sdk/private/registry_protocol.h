@@ -121,7 +121,20 @@ enum { RB_RESTART_ADMIT=45, RB_RESTART_STATUS, RB_RESTART_NEXT, RB_RESTART_APPRO
  * counts, zero[2], plan digest[32]. EXECUTE uses PREPARE's header and uploaded
  * selection, then synchronously drives the trusted durable transaction. No
  * client plan/ownership/checkpoint bytes or recovery decision are accepted. */
-enum { RB_NDP_BEGIN=52,RB_NDP_PART,RB_NDP_PREPARE,RB_NDP_ABORT,RB_NDP_EXECUTE };
+enum { RB_NDP_BEGIN=52,RB_NDP_PART,RB_NDP_PREPARE,RB_NDP_ABORT,RB_NDP_EXECUTE,
+       /* fx-ndis round 13 (device co-installers). CAPTURE: PREPARE's header
+        * and upload of a package with CoInstallers32 helpers (NDP v7, no
+        * capture seal); opens the one capture session (EBUSY while another
+        * exists) over detached copies of the live hives, retained by this
+        * link. Reply 64 bytes: version, snapshot flags, helper count, zero,
+        * the 16-byte join token, the package seal. ndhelper.exe joins with
+        * W32R_DRIVER_CAPTURE. CAPTURE_END (BEGIN header, no upload):
+        * computes the co-installers' net registry changes; reply 64 bytes:
+        * version, global effect count, private change count, request count,
+        * zero[4], the capture record's seal. The next EXECUTE of the same
+        * package by this link applies exactly that record (dropped after
+        * it, on CAPTURE_ABORT, or when this link closes). */
+       RB_NDP_CAPTURE,RB_NDP_CAPTURE_END,RB_NDP_CAPTURE_ABORT };
 #define RB_NDP_STAGE 0x4e4450u
 /* Native bodies: 32-byte LE header (version=1, root, offset, length,
  * expected generation u64, reserved u64=0), then <=8128 bytes. Replies

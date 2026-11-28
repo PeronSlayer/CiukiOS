@@ -93,6 +93,7 @@ struct rb_checker;
 struct rb_recovery;
 struct rw_engine;
 struct rb_ndp_store;
+struct rb_ndp_capture;
 struct rb_broker {
     struct rb_authority authority;
     struct rb_storage storage;
@@ -112,6 +113,9 @@ struct rb_broker {
      * refuses RB_RESTART_* with EOPNOTSUPP. */
     struct rw_engine *restart;
     struct rb_ndp_store *ndp;
+    /* fx-ndis round 13: the one device co-installer capture session
+     * (driver_pack_capture.c), NULL when none. */
+    struct rb_ndp_capture *ndp_capture;
     /* fx-w32fix round 3: the link (slot+1) whose request started the backup
      * job, 0 when none or when it left; the order of parked requests. */
     unsigned job_link;

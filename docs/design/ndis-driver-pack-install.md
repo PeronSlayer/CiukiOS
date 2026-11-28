@@ -1749,3 +1749,263 @@ Win9x VxD loading, measured: the pack's only Net-class VxD is Cisco's
 (42 model bindings) whose NT sections are selected instead. No NIC of the
 pack needs an LE/VxD loader; whether the item stays open for other media is
 a lead decision.
+
+## Round 13: device co-installers implemented
+
+Lead decisions of 2026-11-28 12:35: the Round 12 contract above is approved
+(isolated Win32 helper process, registry writes captured into the install
+transaction, post-processing before commit, DIF codes in Windows order).
+Written 2026-11-28; host-tested; no QEMU or hardware run.
+
+Research. Microsoft [Co-installer Operation](https://learn.microsoft.com/en-us/windows-hardware/drivers/install/co-installer-operation),
+[Co-installer Interface](https://learn.microsoft.com/en-us/windows-hardware/drivers/install/co-installer-interface),
+[INF DDInstall.CoInstallers Section](https://learn.microsoft.com/en-us/windows-hardware/drivers/install/inf-ddinstall-coinstallers-section),
+the DIF pages ([DIF_REGISTER_COINSTALLERS](https://learn.microsoft.com/en-us/windows-hardware/drivers/install/dif-register-coinstallers),
+[DIF_INSTALLDEVICE](https://learn.microsoft.com/en-us/windows-hardware/drivers/install/dif-installdevice),
+[DIF_NEWDEVICEWIZARD_FINISHINSTALL](https://learn.microsoft.com/en-us/windows-hardware/drivers/install/dif-newdevicewizard-finishinstall),
+[DIF_DESTROYPRIVATEDATA](https://learn.microsoft.com/en-us/windows-hardware/drivers/install/dif-destroyprivatedata)),
+[Identifiers for PCI Devices](https://learn.microsoft.com/en-us/windows-hardware/drivers/install/identifiers-for-pci-devices),
+[Instance IDs](https://learn.microsoft.com/en-us/windows-hardware/drivers/install/instance-ids),
+[SetupDiBuildDriverInfoList](https://learn.microsoft.com/en-us/windows/win32/api/setupapi/nf-setupapi-setupdibuilddriverinfolist)
+and [SetupDiOpenDevRegKey](https://learn.microsoft.com/en-us/windows/win32/api/setupapi/nf-setupapi-setupdiopendevregkey)
+(Co-installer Operation, DIF_NEWDEVICEWIZARD_FINISHINSTALL,
+DIF_DESTROYPRIVATEDATA, Instance IDs, SetupDiBuildDriverInfoList and
+SetupDiOpenDevRegKey fetched again on 2026-11-28; the others are the
+Round 12 research and the previous session's citations, not re-fetched.
+The co-installer and DIF pages are now archived under `/previous-versions/`
+with the note that co-installer packages no longer receive a Microsoft
+signature, which does not change the Windows XP-era behaviour the pack's
+INFs expect). Quoted: "For postprocessing,
+SetupDiCallClassInstaller calls co-installers in reverse order"; "A
+co-installer that requests postprocessing is called even if a previous
+co-installer failed the install request"; no co-installer timeout is
+stated; DIF_NEWDEVICEWIZARD_FINISHINSTALL is sent "on successful completion
+of DIF_INSTALLDEVICE processing", default handler None;
+DIF_DESTROYPRIVATEDATA is sent "When Windows destroys a device information
+set", and "A co-installer does not handle this DIF request. It simply
+returns NO_ERROR in its preprocessing pass" (so it is still called); "An
+instance ID is persistent across system restarts"; "If DI_ENUMSINGLEINF is
+set, DriverPath contains a path of a single INF file".
+Wine 10.0, the pinned source of CiukiOS's reused `setupapi.dll`
+(`build/external/wine-10.0`): `dlls/setupapi/devinst.c`
+`SetupDiOpenDeviceInfoW` (opens `Enum\<instance>`, requires `ClassGUID`,
+refuses a `Phantom` instance), `create_device` (writes `ClassGUID` and
+`Class`, upper-cases the instance ID), `SetupDiCallClassInstaller` and
+`call_coinstallers`, `SetupDiBuildDriverInfoList` (`DI_ENUMSINGLEINF`
+reads only `DriverPath`); `include/setupapi.h` (1-byte packing on 32-bit
+builds). The co-installer DLLs of the owner's pack (read-only import scan,
+2026-11-28) import the SetupDi device/driver/registry-key functions, ADVAPI32
+registry functions, and several USER32/COMCTL32 dialog functions (property
+sheets and message boxes).
+
+What runs (lead decision 1):
+
+1. Declaration (NDP v7, `CIUKI_DRIVER_PACK_MANIFEST_BYTES` 162,060; exact v6
+   reader and seal kept). The importer reads the selected
+   `DDInstall.CoInstallers` section before `DDInstall` itself: its
+   `HKR,,CoInstallers32` multi-string (`0x00010000`, or `0x00010008` to
+   append) becomes up to eight `{file, entry}` helper records (entry
+   default `CoDeviceInstall`), each naming one of the package's files copied
+   to DIRID 11; its other AddReg/CopyFiles/DelFiles/BitReg lines are ordinary
+   declared effects. `device/`, the device instance key, joins the private
+   views in v7 (co-installers write it with `SetupDiOpenDevRegKey(DIREG_DEV)`).
+2. Capture (`apps/registry/driver_pack_capture.c`). Device Manager uploads the
+   INF-only package and sends `RB_NDP_CAPTURE` (57): the REGISTRY broker
+   verifies the staged package against its INF exactly as for EXECUTE,
+   prepares its plan and opens the one capture session, owned by that link:
+   two detached copies of the live hives, the *view* (the helper's registry)
+   and the *reference*. Both receive the device as SetupAPI shows it to
+   co-installers (the `Enum\PCI\...` instance key with HardwareID,
+   CompatibleIDs, ClassGUID, Class, DeviceDesc, Mfg, LocationInformation,
+   ConfigFlags; the Net class key's Class and description); the reference
+   also receives what the default handlers alone write. The reply holds a
+   16-byte join token from `getentropy`. Detached copies own their own
+   HKEY_USERS root and number their handles from `0x60000000`, so a live
+   handle the helper opened before it joined names nothing in the view
+   (`ERROR_INVALID_HANDLE`) and no later profile switch of the live registry
+   can free a key the copies use (found by the host test: a use-after-free).
+3. Helper (`apps/ndhelper`, `/System/Win32/ndhelper.exe`). Device Manager
+   copies the INF and each co-installer DLL, verified against the manifest's
+   size and SHA-256, into `<TMPDIR>/ndh<token>` and starts the helper as the
+   administrator: `ndhelper.exe install TOKEN INSTANCE INF DLL ENTRY...`
+   (`apps/ndhelper/command.h`). The helper joins with
+   `W32R_DRIVER_CAPTURE` (29) JOIN (same user and session, once, never the
+   owner's link); from then on every registry request of the process reads
+   and writes the view (HKLM, HKCU, HKCR and handles; HKU/HKCC/HKDD refused).
+   It loads each DLL and entry as `call_coinstallers` does, opens the device
+   with Wine's `SetupDiCreateDeviceInfoList`/`SetupDiOpenDeviceInfo`,
+   selects the best compatible driver of the package INF
+   (`DI_ENUMSINGLEINF`, then `SetupDiSelectBestCompatDrv`: the lowest rank,
+   as Windows' DIF_SELECTBESTCOMPATDRV default handler), and runs DIF_REGISTER_COINSTALLERS,
+   DIF_INSTALLINTERFACES, DIF_INSTALLDEVICE,
+   DIF_NEWDEVICEWIZARD_FINISHINSTALL and DIF_DESTROYPRIVATEDATA in that order
+   (`apps/ndhelper/dif.c`: device co-installers in registration order with
+   PostProcessing FALSE, stopping at the first error; the default handler;
+   post-processing in reverse order with InstallResult and the
+   co-installer's own PrivateData, also after a failure; after a failed
+   registration no device co-installer is called again, as none was
+   registered). The default
+   handlers of REGISTER_COINSTALLERS (driver key with CoInstallers32 and the
+   instance's Driver value) and INSTALLDEVICE (the package's prepared INF
+   plan, its private values, DriverDesc/ProviderName/DriverDate/
+   DriverVersion/MatchingDeviceId/InfPath/InfSection/NetCfgInstanceId, the
+   Service value and the service key) are the broker's PHASE request on the
+   view, in that order only. FINISHINSTALL is sent without wizard pages
+   (no class-install parameters). Exit status 0 only when
+   DIF_INSTALLDEVICE succeeded.
+4. Effects. `RB_NDP_CAPTURE_END` (58) compares view and reference: the net
+   changes under the driver key, the service and event-log keys and the
+   instance key become private values (`adapter/`, `service/`, `eventlog/`,
+   `device/`: SET, DELETE, KEY, TREE); every other change becomes a declared
+   effect of the package (`section CoInstallers32`, HKLM/HKCU/HKCR), owned and
+   undone by removal and rollback like the INF's own. The record is sealed
+   (NDC1) and applied once, to the next EXECUTE of the same package on the
+   same link: the broker applies it to the INF-only manifest
+   (`dp_capture_apply`), the manifest carries the record's seal
+   (`capture_seal`), and staged verification accepts that manifest only
+   with exactly that record. A client never uploads a captured manifest.
+5. Placement and failure. Pre-processing, default handlers and
+   post-processing all run on the view before the SYSTEM transaction
+   begins; EXECUTE then applies the package and the captured changes in one
+   durable transaction, so they commit or roll back together, as decided.
+   Windows starts the device between DIF_INSTALLDEVICE's default handler and
+   its post-processing; the view holds the same registry state at that
+   point, but the miniport starts only after COMMIT (as every CiukiOS
+   package). Any failure aborts the capture (`RB_NDP_CAPTURE_ABORT`, 59) and
+   installs nothing: a refused capture, a file that is unreadable or differs
+   from the manifest, a helper that cannot start, exits nonzero, crashes, or
+   outlives `DP_COINSTALL_DEADLINE_MS` (300 s, then it is killed; SetupAPI has
+   no co-installer timeout and a co-installer may wait for a message box),
+   an END refusal (more changes than a package records: 96 effects, 192
+   private values), or the owner's link closing. The private folder is
+   removed in every case.
+
+Round 13 lead decision 3: no Round 11 image ran, so the version-1 records
+of Round 11 (NDF1/NDQ1 v1, NDP5 plan v1) are no longer read; another size
+or version refuses. Decision 4: the Control Panel H12 fixture gains the
+`ciuki_driver_control` stub its link needed since the Device Manager
+Disable/Enable round.
+
+Not done in this round, in order (see the report): DIF_REMOVE on removal
+(the removal transaction does not take co-installer changes yet; packages
+with co-installers are removed without calling them, which undoes every
+value they captured at installation); the process restriction of the
+contract (no network sockets, file writes only below the Windows folder)
+needs a kernel spawn restriction that does not exist; files the helper
+writes are not recorded as owned destination files.
+
+Host tests: `tests/host/ndis/test_coinstallers.py` (the DIF sequence
+including failures, post-processing order and removal; ndhelper's command
+line format/parse with refusals; Win32 paths with CP1252 and refusals;
+Device Manager's capture/extract/helper/END order and each of the ten abort
+paths; verified extraction, including changed media, existing names and
+names Windows refuses), `test_package.py` `test_coinstallers` (selection,
+append, refusals, v7 records, capture application and staged comparison),
+`test_registry_participant.py` (the capture over the real broker and live
+hives: no EXECUTE before the helper ran, one session, token/user/session
+JOIN rules, the live handle refused in the view, PHASE order, default
+handler values, net private/global changes including `device/Device
+Parameters`, owner-only END, a captured manifest never accepted from a
+client, EXECUTE applying the record, the session ending with its link).
+
+Lead runtime evidence for this section (QEMU or hardware, not run here):
+`ndis-coinstaller-intel` (install the Intel PRO/1000 package whose INF
+registers `IntelNic.dll`: ndhelper.exe runs, `ndhelper check=ended module=install` in the
+log, the package's Device Manager details list the co-installer's values,
+removal leaves the registry as before), `ndis-coinstaller-fail` (a package
+whose co-installer returns an error from DIF_INSTALLDEVICE: nothing is
+installed, the reason shows), `ndis-coinstaller-hang` (a co-installer that
+never returns: Device Manager stops it after 300 s and nothing is
+installed).
+
+## Round 13 continuation: installer effects original packages use
+
+Recorded 2026-11-28 (Remaining list item "other installer effects"). A
+read-only census of the owner's pack (77 `Class=Net` INFs, 64 with a PCI
+hardware ID, each previewed for its first PCI ID with
+`build/codex/ndis-preview`) found refusals where SetupAPI installs the
+package. Each rule below follows the reused implementation (Wine 10.0,
+`build/external/wine-10.0/dlls/setupapi`) or Microsoft's INF pages; nothing
+here adds a CiukiOS-only restriction.
+
+* **Missing or empty sections.** An AddReg, DelReg, BitReg, CopyFiles or
+  DelFiles directive naming a section that is missing or has no lines has
+  no effect (Wine `install.c`: `registry_callback` finds no first line and
+  succeeds; `copy_files_callback` and `delete_files_callback` ignore the
+  queue result). Cisco `net21.inf` and `net5211.inf` name an empty
+  `[DEFAULTDESTDIRS]` in CopyFiles. A section defined only in another
+  loaded INF is refused with its own reason (the parser does not merge
+  appended INFs); `DelFiles=@file` stays refused (Microsoft documents `@`
+  only for CopyFiles).
+* **DriverVer in DDInstall.** Microsoft [INF DriverVer
+  directive](https://learn.microsoft.com/en-us/windows-hardware/drivers/install/inf-driverver-directive):
+  "DriverVer directives in the DDInstall sections are more specific and
+  take precedence over the global DriverVer directive in the Version
+  section". The selected DDInstall section's DriverVer replaces the
+  package's version (`DriverDate`/`DriverVersion` in the driver key); in a
+  Needs section it is accepted without effect (Broadcom `bcmwl5.inf`).
+* **Port1DeviceNumber / Port1FunctionNumber.** Microsoft [DDInstall
+  Section in a Network INF
+  File](https://learn.microsoft.com/en-us/windows-hardware/drivers/network/ddinstall-section-in-a-network-inf-file):
+  the first port's PCI device or function number of a multiport adapter,
+  "displayed in the Connection Properties dialog box". Accepted as
+  metadata (device 0-31, function 0-7; Intel `e1e5132.inf`).
+* **DelReg lines with AddReg flags.** Microsoft [INF DelReg
+  directive](https://learn.microsoft.com/en-us/windows-hardware/drivers/install/inf-delreg-directive)
+  documents 0x2000, 0x4000 and 0x18002 and says flags may define "the data
+  type for a value entry". Wine's `registry_callback` ignores a DelReg line
+  whose nonzero flags lack `FLG_ADDREG_DELREG_BIT` (0x8000), deletes with
+  it (the key for `FLG_DELREG_KEYONLY_COMMON`), and reads no field after
+  the flags except the MULTI_SZ_DELSTRING string. Cisco `netX500.inf`
+  reuses AddReg lines (`HKR,,PCCARDAttributeMemoryAddress,1,01,00,00,00`)
+  in its DelReg section. The forms Microsoft documents keep their meaning;
+  a line with no key (`HKR` alone) stays refused.
+* **INF line length.** SetupAPI has no logical-line limit (Wine
+  `parser.c` bounds only a field); Intel `e100b325.inf` has a
+  6,937-character `[ControlFlags] ExcludeFromSelect` line. A line of 4,096
+  characters or more is kept and refuses the installation only when the
+  installation reads it.
+* **Ndi `Base`.** `HKR,Ndi\params\<name>,Base,,16` makes the parameter's
+  Min, Max, Step and Default hexadecimal text, with or without `0x` (Cisco
+  `netX500.inf` SSID1: `Max "ffffffff"`), as NDIS reads
+  NdisParameterHexInteger strings; the default is written as a DWORD.
+  Microsoft's Advanced-page document does not describe `Base`; a value
+  other than 10 or 16 is refused with its own reason.
+* **Defaults already present.** A default is written only when the
+  adapter key has no value of that name, so a default is validated only
+  then (3Com `W9X90XBC.INF` writes `HKR,,SWCblDet,,"0"` and declares an
+  enum default "Off" that names no enumeration entry).
+* **Key names.** A global or private key name may contain any printable
+  character but `\` (Microsoft "Structure of the Registry"; the CiukiOS
+  registry server's `wr_name` already accepts them); 3Com `W9XEL90X.INF`
+  writes `Software\InstalledOptions\3Com\NIC\3Com\???`. `/` stays refused
+  because it separates the package's private views (`adapter/`), and `.`
+  or `..` components as traversal.
+
+Census after these rules (`build/codex/ndis-r13b-census-*.log`): 50 of the
+64 INFs with a PCI ID preview (33 before). The 14 left: Win9x-only INFs
+(`$Chicago$` without an NT section: Broadcom `bcmwl5a.inf`, Linksys
+`WMP54GSa.inf`, Realtek `Netrtlx.inf`/`NetrtOEM.inf`; Win9x model selection
+and VxD loading, later items), Intel `e100ant5.inf` (its Manufacturer line lists `NTx86`
+but only the undecorated `[Intel]` exists; Microsoft [INF Manufacturer
+Section](https://learn.microsoft.com/en-us/windows-hardware/drivers/install/inf-manufacturer-section):
+"If your INF contains Manufacturer section entries with decorations, it
+must also include INF Models sections with names that match", the
+undecorated section serving systems before Windows XP; CiukiOS selects as
+NT 5.2, so the refusal stands; Wine's `SetupDiGetActualSectionToInstallW`
+would fall back to `[Intel]`), Intel `e100a325.inf`/`e100b325.inf` (a 266-byte REG_SZ help string
+above the 256-byte package value record, lead decision on value size),
+Intel `e1e5132.inf` 8086:105E (more than the 192 private records, same
+decision), Intel `w39n51.inf` (registers its co-installer through the
+DDInstall AddReg instead of a `.CoInstallers` section), Intersil PRISM
+`PRISMNIC.inf` (empty copy sections: the package ships no driver file, a
+correct refusal). These are parsing results; no original driver ran.
+
+Host tests: `tests/host/ndis/inf_operations_test.c` `installer_effects`
+(empty and missing sections, `DelFiles=@`, DDInstall and Needs DriverVer,
+Port1 bounds, RegisterDlls refused, long lines read and unread, Base 16
+bounds/step/default and invalid base, enum default with and without the
+INF's own value) and `global` (DelReg with 0x8000, ignored AddReg-flag
+lines, extra fields, MULTI_SZ_DELSTRING with an extra field, `?`/`:`/`*`
+key names sealed, `/` and `..` refused); `package_test.c`
+`deletion_cases` (private DelReg forms and a missing DelReg section).

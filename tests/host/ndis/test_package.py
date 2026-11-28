@@ -21,6 +21,20 @@ class PackageTests(unittest.TestCase):
         with tempfile.TemporaryDirectory(dir=OUT) as temp:
             subprocess.run([binary, temp], cwd=ROOT, check=True, env=dict(os.environ), timeout=60)
 
+    def test_coinstallers(self):
+        """Round 13: DDInstall.CoInstallers helper records (NDP v7), capture application, staged comparison."""
+        OUT.mkdir(parents=True, exist_ok=True)
+        binary = OUT/'coinstallers'
+        subprocess.run(['clang', '-std=c17', '-O1', '-g', '-Wall', '-Wextra', '-Werror',
+                        '-fsanitize=address,undefined', '-fno-sanitize-recover=all',
+                        '-I.', '-Isrc/kernel/include', 'apps/control/driver_pack.c',
+                        'tests/host/ndis/coinstaller_test.c', 'src/kernel/ndis/package.c',
+                        'src/kernel/lib/sha256.c', '-o', str(binary)], cwd=ROOT, check=True)
+        result = subprocess.run([binary], cwd=ROOT, capture_output=True, text=True, timeout=60,
+                                env=dict(os.environ, ASAN_OPTIONS='detect_leaks=1'))
+        self.assertEqual(result.returncode, 0, result.stdout[-4000:]+result.stderr[-4000:])
+        self.assertIn('PASS fx-ndis round 13 co-installer', result.stdout)
+
     def test_bounded_source_streams(self):
         OUT.mkdir(parents=True, exist_ok=True)
         binary = OUT/'source-streams'
@@ -97,7 +111,7 @@ class PackageTests(unittest.TestCase):
         for source in ('apps/control/main.c', 'apps/control/app.c', 'apps/control/driver_pack_ui.c',
                        'apps/control/driver_pack.c', 'apps/control/driver_pack_io.c',
                        'src/kernel/ndis/package.c', 'src/kernel/lib/sha256.c',
-                       'apps/registry/driver_pack.c', 'apps/registry/driver_pack_checkpoint.c', 'apps/registry/broker.c',
+                       'apps/registry/driver_pack.c', 'apps/registry/driver_pack_checkpoint.c', 'apps/registry/driver_pack_capture.c', 'apps/registry/broker.c',
                        'apps/registry/kernel_adapter.c',
                        'apps/registry/main.c',
                        'apps/registry/server.c', 'apps/accounts/kernel_sys_ciuki.c', 'apps/w32srv/registry.c',

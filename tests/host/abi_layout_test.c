@@ -518,6 +518,12 @@ _Static_assert(W32R_HIVE_STAGES == 4u, "fx-xf5 concurrent hive stages");
 _Static_assert(W32R_HIVE_REOPEN == 2u, "fx-xf5 round 3 UNLOAD disposition: hand the files again");
 _Static_assert(W32R_HIVE_SLOTS == 2u && W32R_HIVE_SLOTS == CIUKI_SECURITY_FILE_SLOTS, "fx-xf5 round 3 handed files: hive and log");
 _Static_assert(W32R_KEY_LOADED == 1u, "fx-xf5 OPEN/CREATE reply type: key of a loaded hive");
+/* fx-ndis round 13: the device co-installer capture request of ndhelper.exe
+ * (next free registry request number after W32R_HIVE 28). */
+_Static_assert(W32R_DRIVER_CAPTURE == 29u, "fx-ndis round 13 co-installer capture RPC");
+_Static_assert(W32R_CAPTURE_JOIN == 1u, "fx-ndis round 13 capture JOIN");
+_Static_assert(W32R_CAPTURE_PHASE == 2u, "fx-ndis round 13 capture PHASE");
+_Static_assert(W32R_CAPTURE_TOKEN == 16u, "fx-ndis round 13 capture join token bytes");
 /* fx-wormsauto: the window directory record gains its owner (GW_OWNER of another
  * process's window); six 32-bit fields became seven. fx-xprocwin: twenty, the
  * attributes another process's USER reads (Wine 10.0 server/window.c). */
@@ -3050,7 +3056,7 @@ static const struct expectation expectations[] = {
     {"constant.CIUKI_DRIVER_PACK_JOB_VERSION", CIUKI_DRIVER_PACK_JOB_VERSION, 1u},
     {"constant.CIUKI_DRIVER_PACK_INSTALL", CIUKI_DRIVER_PACK_INSTALL, 1u},
     {"constant.CIUKI_DRIVER_PACK_REMOVE", CIUKI_DRIVER_PACK_REMOVE, 2u},
-    {"constant.CIUKI_DRIVER_PACK_MANIFEST_BYTES", CIUKI_DRIVER_PACK_MANIFEST_BYTES, 161480u}, /* NDP v6, fx-ndis round 12 */
+    {"constant.CIUKI_DRIVER_PACK_MANIFEST_BYTES", CIUKI_DRIVER_PACK_MANIFEST_BYTES, 162060u}, /* NDP v7, fx-ndis round 13 */
     {"constant.CIUKI_DRIVER_PACK_SOURCE_BYTES", CIUKI_DRIVER_PACK_SOURCE_BYTES, 192u},
     {"constant.CIUKI_DRIVER_PACK_FILES", CIUKI_DRIVER_PACK_FILES, 32u},
     {"sizeof.ciuki_boot_config", sizeof(struct ciuki_boot_config), 144u},

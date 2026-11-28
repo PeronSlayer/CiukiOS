@@ -127,7 +127,7 @@ int rb_ndp_prepare(struct rb_ndp_participant *p,const struct rb_ndp_package *nex
        (old && (!old->manifest || !old->read)) || !owner) return -EINVAL;
     if(next && old && memcmp(&next->manifest->device,&old->manifest->device,sizeof(struct ndp_device))) return -EINVAL;
     if(next && memcmp(next->manifest->ownership_hash,zero,32)) return -EINVAL;
-    if(next && (e=dp_verify_staged(next->manifest,next->read,next->context,reason))) return e;
+    if(next && (e=dp_verify_staged_capture(next->manifest,next->read,next->context,next->capture,reason))) return e;
     struct ndp_reg_ledger *ledger=NULL;struct ndp_manifest *bound=NULL;
     if(old) {
         if(!ndp_verify(old->manifest,&old->manifest->device,old->read,old->context)) return -EILSEQ;
@@ -229,6 +229,7 @@ static void upload_drop(struct rb_link *l)
     if(l->stage) { memset(l->stage,0,l->total);free(l->stage); }
     l->stage=NULL;l->root=l->total=l->received=0;l->expected=0;
 }
+/* execute: 0 diagnostic PREPARE, 1 EXECUTE, 2 co-installer CAPTURE. */
 static int store_prepare(struct rb_broker *b,unsigned slot,const uint8_t *in,size_t n,uint8_t out[64],int execute)
 {
     if(n<32 || rb_get32(in)!=1 || rb_get64(in+16) || rb_get64(in+24)) return -EINVAL;
@@ -242,10 +243,27 @@ static int store_prepare(struct rb_broker *b,unsigned slot,const uint8_t *in,siz
         !source_bytes || source_bytes%192 || root_bytes<2 || root_bytes>256)) return -EINVAL;
     const uint8_t *image=in+32,*sources=image+manifest_bytes;const char *root=(const char *)sources+source_bytes;
     if(!removing && (root[0]!='/' || root[root_bytes-1] || memchr(root,0,root_bytes)!=(const void *)(root+root_bytes-1))) return -EINVAL;
+    /* fx-ndis round 13: a package with device co-installers is staged as the
+     * INF-only manifest for its capture, and executed only as that manifest
+     * with this link's ended capture applied (dp_capture_apply). */
+    const struct ndp_capture *capture=NULL;struct ndp_manifest *captured=NULL;
+    if(!removing && manifest_bytes==sizeof(struct ndp_manifest)) {
+        const struct ndp_manifest *upload=(const void *)image;static const uint8_t none[32];
+        if(upload->version>=7 && upload->helper_count) {
+            if(memcmp(upload->capture_seal,none,32)) return -EINVAL;   /* only the broker applies a capture */
+            if(execute==1) {
+                capture=rb_ndp_capture_take(b,slot,upload);if(!capture) return -EOPNOTSUPP;
+                captured=malloc(sizeof(*captured));if(!captured) return -ENOMEM;
+                char why[160];int e=dp_capture_apply(captured,upload,capture,why);
+                if(e) { free(captured);return e; }
+                image=(const uint8_t *)captured;
+            }
+        } else if(execute==2) return -EINVAL;
+    } else if(execute==2) return -EINVAL;
     struct nds_request r={.version=1,.size=sizeof(r),.action=NDS_OPEN,.flags=removing?NDS_REMOVE:0,
                           .manifest_bytes=manifest_bytes,.source_bytes=source_bytes,.root_bytes=(uint32_t)root_bytes};
     int e=b->ndp->call(b->ndp->context,b->links[slot].retained,&r,image,source_bytes?sources:NULL,root_bytes?root:NULL,NULL);
-    if(e) return e;
+    if(e) { free(captured);return e; }
     /* Always close a successfully opened kernel snapshot, even if its metadata
      * or a subsequent allocation/read/identity/INF comparison refuses. */
     struct store_reader readers[2]={{b->ndp,b->links[slot].retained,r.token_lo,r.token_hi,0},
@@ -266,19 +284,20 @@ static int store_prepare(struct rb_broker *b,unsigned slot,const uint8_t *in,siz
         uint8_t zero[32]={0};
         if(memcmp(old->ownership_hash,zero,32)) {
             ledger=malloc(sizeof(*ledger));if(!ledger) { e=-ENOMEM;goto done; }
-            struct rb_ndp_package package={old,store_read,&readers[1]};
+            struct rb_ndp_package package={old,store_read,&readers[1],NULL};
             e=read_ledger(&package,ledger);if(e) goto done;old_uid=ledger->uid;
         }
     }
     e=rb_ndp_open(b,slot,old_uid,&participant);if(e) goto done;
     if(participant.subject.uid!=r.uid) { e=-ESTALE;goto done; }
-    struct rb_ndp_package np={next,store_read,&readers[0]},op={old,store_read,&readers[1]};
+    struct rb_ndp_package np={next,store_read,&readers[0],capture},op={old,store_read,&readers[1],NULL};
     /* Per-preparation identity is generated inside the trusted participant;
      * no uploaded ownership bytes are accepted. The outer BEGIN will retain it. */
     uint8_t owner[32],binding[44];
     memcpy(binding,next?next->seal:old->seal,32);rb_put32(binding+32,r.token_lo);rb_put32(binding+36,r.token_hi);rb_put32(binding+40,r.uid);
     sha256(binding,sizeof(binding),owner);char reason[160];
     e=rb_ndp_prepare(&participant,next?&np:NULL,old?&op:NULL,owner,plan,reason);
+    if(!e && execute==2) { e=rb_ndp_capture_build(b,slot,&participant,next,plan,out);goto done; }
     if(!e) e=rb_ndp_capture(&participant,plan,&checkpoint);
     if(!e && execute) e=rb_ndp_execute(&participant,b->ndp,r.token_lo,r.token_hi,checkpoint);
     if(!e) {
@@ -290,8 +309,13 @@ done:
     rb_ndp_checkpoint_drop(checkpoint);rb_ndp_close(&participant);free(ledger);free(plan);free(old);free(next);
     struct nds_request close={.version=1,.size=sizeof(close),.action=NDS_CLOSE,.token_lo=r.token_lo,.token_hi=r.token_hi};
     int closed=b->ndp->call(b->ndp->context,b->links[slot].retained,&close,NULL,NULL,NULL,NULL);
+    /* The capture applies to one EXECUTE, whatever its outcome. */
+    free(captured);if(capture) rb_ndp_capture_abort(b,slot);
+    if(execute==2 && !e && closed) rb_ndp_capture_abort(b,slot);
     return e?e:closed;
 }
+int rb_ndp_capture_begin(struct rb_broker *b,unsigned slot,const uint8_t *in,size_t n,uint8_t out[64])
+{ return store_prepare(b,slot,in,n,out,2); }
 int rb_ndp_exchange(struct rb_broker *b,unsigned slot,unsigned op,const uint8_t *in,size_t n,
                      uint8_t *out,size_t cap,size_t *used)
 {
@@ -302,6 +326,11 @@ int rb_ndp_exchange(struct rb_broker *b,unsigned slot,unsigned op,const uint8_t 
     if(!privileged(&c) || !same_profile(&c,&l->identity) || c.session!=l->identity.session ||
        c.process_generation!=l->identity.process_generation || c.role!=l->identity.role) return -EACCES;
     uint32_t total=rb_get32(in+4),offset=rb_get32(in+8),bytes=rb_get32(in+12);
+    if(op==RB_NDP_CAPTURE_END || op==RB_NDP_CAPTURE_ABORT) {
+        if(n!=32 || total || offset || bytes || l->stage) return -EINVAL;
+        if(op==RB_NDP_CAPTURE_ABORT) { rb_ndp_capture_abort(b,slot);memset(out,0,64);rb_put32(out,1);*used=64;return 0; }
+        e=rb_ndp_capture_end(b,slot,out);if(!e) *used=64;return e;
+    }
     if(op==RB_NDP_BEGIN) {
         if(n!=32 || offset || bytes || total<64 || total>32+sizeof(struct ndp_manifest)+NDP_FILES*192+256) return -EINVAL;
         if(l->stage || l->reply || l->snapshot) return -EBUSY;
@@ -314,9 +343,9 @@ int rb_ndp_exchange(struct rb_broker *b,unsigned slot,unsigned op,const uint8_t 
         } else if(op==RB_NDP_PART) {
             if(!bytes || n!=32u+bytes || offset!=l->received || bytes>l->total-l->received) return -EINVAL;
             memcpy(l->stage+l->received,in+32,bytes);l->received+=bytes;
-        } else if(op==RB_NDP_PREPARE || op==RB_NDP_EXECUTE) {
+        } else if(op==RB_NDP_PREPARE || op==RB_NDP_EXECUTE || op==RB_NDP_CAPTURE) {
             if(n!=32 || offset || bytes || l->received!=l->total) return -EINVAL;
-            e=store_prepare(b,slot,l->stage,l->total,out,op==RB_NDP_EXECUTE);upload_drop(l);
+            e=store_prepare(b,slot,l->stage,l->total,out,op==RB_NDP_EXECUTE?1:op==RB_NDP_CAPTURE?2:0);upload_drop(l);
             if(!e) *used=64;return e;
         } else return -EOPNOTSUPP;
     }

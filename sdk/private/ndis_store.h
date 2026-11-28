@@ -29,7 +29,7 @@
 #define NDS_RECOVERY_ACTION(a) ((a)>=NDS_RECOVER_OPEN && (a)<=NDS_RECOVER_CLOSE)
 /* NDJ1's existing three 4 MiB hive images, two manifests and one plan.
  * This is installer scratch/storage, not an increase to the F6 budget. */
-#define NDS_CHECKPOINT_MAX (3u*(4u*1024u*1024u+40u)+2u*161480u+308860u+1024u)
+#define NDS_CHECKPOINT_MAX (3u*(4u*1024u*1024u+40u)+2u*162060u+308860u+1024u)
 #define NDS_NEXT 1u
 #define NDS_OLD 2u
 #define NDS_REMOVE 4u

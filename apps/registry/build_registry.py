@@ -17,7 +17,8 @@ IMAGE_PATH = '/System/Services/registry'
 STORE_DIRECTORY = '/System/Security'
 SERVICE_SOURCES = ('broker.c','storage.c','accounts.c','kernel_adapter.c','server.c','restart.c','restart_store.c','restart_work.c','restart_kernel.c','restart_quarantine.c','restart_posix.c','main.c',
                    'checker.c',  # sec-sysvc2: Registry Checker as the broker's SYSTEM work
-                   'recovery.c','driver_pack.c','driver_pack_checkpoint.c')  # SYSTEM driver-pack registry participant
+                   'recovery.c','driver_pack.c','driver_pack_checkpoint.c',  # SYSTEM driver-pack registry participant
+                   'driver_pack_capture.c')  # fx-ndis round 13: device co-installer capture
 SHARED_SOURCES = ('apps/w32srv/registry.c','apps/w32srv/storage.c','apps/w32srv/defaults.c',
                   'apps/w32srv/directory.c','apps/w32srv/posix_io.c',
                   'apps/accounts/kernel_sys_ciuki.c','src/kernel/lib/sha256.c',
@@ -53,7 +54,8 @@ def inputs():
               ROOT/'apps/files/backup_qic.inc',ROOT/'apps/files/qic_codec.h',ROOT/'apps/files/model.h',
               ROOT/'apps/desktop/profile.h']  # fx-bc-st2
     paths += [ROOT/'apps/w32srv/registry.h',ROOT/'apps/w32srv/wsh_defaults.inc',ROOT/'apps/w32srv/ole_defaults.inc',ROOT/'apps/w32srv/shell_defaults.inc',ROOT/'apps/accounts/kernel_sys.h',
-              ROOT/'sdk/private/registry_protocol.h',ROOT/'sdk/private/ndis_store.h',ROOT/'sdk/libreg/transport.h',
+              ROOT/'sdk/private/registry_protocol.h',ROOT/'sdk/private/ndis_store.h',ROOT/'sdk/private/ndis_capture.h',
+              ROOT/'sdk/win32/include/w32/server.h',ROOT/'sdk/libreg/transport.h',
               ROOT/'src/kernel/include/ciuki/abi.h',SDK/'manifest.json']
     return {str(p.relative_to(ROOT)): digest(p) for p in sorted(set(paths))}
 

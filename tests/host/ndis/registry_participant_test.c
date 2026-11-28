@@ -51,12 +51,14 @@ static int patch_file(void *ctx,const char *name,size_t at,const void *data,size
 }
 static int sync_file(void *ctx,const char *name) { (void)ctx;(void)name;return ++io_step==io_fail?-1:0; }
 static void log_file(void *ctx,const char *line) { (void)ctx;fprintf(stderr,"%s\n",line); }
-static struct rb_identity peers[2];static unsigned references;static uint32_t disabled_account;
+/* peers[2]/[3] (round 13): another process of user 100 (the co-installer
+ * helper) and of user 101, on leases 3 and 4. */
+static struct rb_identity peers[4];static unsigned references;static uint32_t disabled_account;
 static int role(void *ctx) { (void)ctx;return 0; }
 static int retain(void *ctx,uintptr_t lease) { (void)ctx;(void)lease;references++;return 0; }
 static void release(void *ctx,uintptr_t lease) { (void)ctx;(void)lease;assert(references);references--; }
 static int inspect(void *ctx,uintptr_t lease,struct rb_identity *out)
-{ (void)ctx;if(lease<1 || lease>2) return -ESRCH;*out=peers[lease-1];return 0; }
+{ (void)ctx;if(lease<1 || lease>4) return -ESRCH;*out=peers[lease-1];return 0; }
 static int account(void *ctx,uint32_t uid,struct rb_identity *out,int *enabled)
 { (void)ctx;for(unsigned i=0;i<2;i++) if(peers[i].uid==uid) { *out=peers[i];*enabled=uid!=disabled_account;return 0; }return -ENOENT; }
 static int storage_read(void *ctx,unsigned root,char **out,size_t *n) { (void)ctx;(void)root;(void)out;(void)n;return -EOPNOTSUPP; }
@@ -155,9 +157,22 @@ static void legacy_manifest(struct ndp_manifest *m)
     memset((uint8_t *)m+NDP_V4_BYTES,0,sizeof(*m)-NDP_V4_BYTES); /* round 11: v5 records */
     memset(m->effects,0,sizeof(m->effects));memset(m->ownership_hash,0,32);ndp_seal(m);
 }
+/* fx-ndis round 13: a package with a device co-installer. */
+static const char capture_model[]=
+    "[Version]\nSignature=\"$Windows NT$\"\nClass=Net\nProvider=Model\nDriverVer=05/01/2004,8.1.2.3\n"
+    "[Manufacturer]\nModel=Models,NTx86\n[Models.NTx86]\nAdapter=Card,PCI\\VEN_1234&DEV_5678\n"
+    "[Card.NTx86]\nCopyFiles=@mini.sys\nAddReg=Global,Private\n"
+    "[Card.NTx86.CoInstallers]\nAddReg=CoReg\nCopyFiles=CoCopy\n"
+    "[CoReg]\nHKR,,CoInstallers32,0x00010000,\"coinst.dll,CoEntry\"\n[CoCopy]\ncoinst.dll\n[DestinationDirs]\nCoCopy=11\n"
+    "[Card.NTx86.Services]\nAddService=Model,2,Service\n[Service]\nServiceType=1\nServiceBinary=%12%\\mini.sys\n"
+    "[Global]\nHKLM,Software\\CaptureModel,Machine,0,declared\n[Private]\nHKR,,Speed,0,auto\n";
+static const uint8_t capture_dll[]={0x4d,0x5a,9,9};
+static int staged_capture;
 static int staged_bytes(const char *name,const uint8_t **data,size_t *n)
 {
-    if(!strcmp(name,"model.inf")) { *data=(const uint8_t *)staged_model;*n=sizeof(staged_model)-1; }
+    if(staged_capture && !strcmp(name,"model.inf")) { *data=(const uint8_t *)capture_model;*n=sizeof(capture_model)-1; }
+    else if(staged_capture && !strcmp(name,"coinst.dll")) { *data=capture_dll;*n=sizeof(capture_dll); }
+    else if(!strcmp(name,"model.inf")) { *data=(const uint8_t *)staged_model;*n=sizeof(staged_model)-1; }
     else if(!strcmp(name,"shared.inf")) { *data=(const uint8_t *)staged_shared;*n=sizeof(staged_shared)-1; }
     else if(!strcmp(name,"mini.sys")) { *data=staged_binary;*n=sizeof(staged_binary); }
     else return -ENOENT;
@@ -203,7 +218,8 @@ static int wire_store(void *ctx,uintptr_t lease,struct nds_request *r,const void
     }
     assert(store_active && r->token_lo==31 && r->token_hi==1);
     if(r->action==NDS_CLOSE) { store_closes++;store_active=0;return store_fail_close?-EIO:0; }
-    assert(r->action==NDS_READ && r->bytes<=NDS_PAGE);
+    if(r->action!=NDS_READ) return -ENOSYS; /* round 13: no durable journal in this fixture */
+    assert(r->bytes<=NDS_PAGE);
     if(++store_reads==store_fail_read) return -EIO;
     struct staged_package *s=r->which?wire_old:wire_next;assert(s);
     if(!strcmp(r->name,"manifest.ndp")) {
@@ -286,7 +302,7 @@ static int checkpoint_call(void *ctx,uintptr_t lease,struct nds_request *r,const
 }
 static void checkpoint_wire(struct rb_ndp_participant *p,const struct rb_ndp_checkpoint *c)
 {
-    struct checkpoint_transport t={0};struct rb_ndp_store store={&t,checkpoint_call};
+    struct checkpoint_transport t={0};struct rb_ndp_store store={&t,checkpoint_call,NULL};
     struct nds_request opened;struct rb_ndp_checkpoint *decoded=NULL;
     assert(!rb_ndp_recovery_open(&store,&opened,&decoded) && !decoded && !opened.token_lo);
     t.calls=0;t.fail=2;
@@ -516,7 +532,7 @@ static void first_profile_baselines(struct rb_ndp_participant *p,const struct nd
 }
 static void wire_preparation(struct staged_package *s)
 {
-    struct rb_ndp_store binding={NULL,wire_store};broker.ndp=&binding;wire_next=s;wire_old=NULL;
+    struct rb_ndp_store binding={NULL,wire_store,NULL};broker.ndp=&binding;wire_next=s;wire_old=NULL;
     const char root[]="/media/driver";
     size_t n=32+sizeof(s->manifest)+s->manifest.file_count*192+sizeof(root);
     uint8_t *input=calloc(1,n),out[64];assert(input);
@@ -576,7 +592,7 @@ static void checkpoint_preferences(struct rb_ndp_participant *p)
 static void checkpoint_restart(struct staged_package *s)
 {
     struct file initial[FILES];snapshot_files(initial);
-    struct rb_ndp_package candidate={&s->manifest,staged_read,s};
+    struct rb_ndp_package candidate={&s->manifest,staged_read,s,NULL};
     struct ndp_reg_plan *plan=malloc(sizeof(*plan));assert(plan);char reason[160];
     start();struct rb_ndp_participant p;assert(!rb_ndp_open(&broker,slots[0],0,&p));checkpoint_preferences(&p);
     assert(!rb_ndp_prepare(&p,&candidate,NULL,owner,plan,reason));struct rb_ndp_checkpoint *captured=NULL;
@@ -643,7 +659,7 @@ static void verified_preparation(void)
         s->manifest.files[i].bytes=(uint32_t)n;sha256(data,n,s->manifest.files[i].hash);
     }
     ndp_seal(&s->manifest);assert(ndp_manifest_valid(&s->manifest));
-    struct rb_ndp_package candidate={&s->manifest,staged_read,s},previous={&old->manifest,staged_read,old};
+    struct rb_ndp_package candidate={&s->manifest,staged_read,s,NULL},previous={&old->manifest,staged_read,old,NULL};
     checkpoint_restart(s);
     start();wire_preparation(s);struct rb_ndp_participant p;assert(!rb_ndp_open(&broker,slots[0],0,&p));
     assert(!rb_ndp_prepare(&p,&candidate,NULL,owner,plan,reason));assert(ndp_reg_plan_valid(plan));
@@ -948,6 +964,180 @@ static void numeric_type_recovery(void)
     free(remove);free(plan);
     puts("PASS numeric registry types: HKLM/HKCU/HKCR, endian/QWORD/resource/custom types, 256 bytes, 8 hive cuts, both decisions, restart and exact removal");
 }
+/* fx-ndis round 13: the co-installer capture over the real broker, the
+ * Win32 dispatch and the live hive tree (kernel transport mocked as above). */
+static int fixed_entropy(void *ctx,void *out,size_t n) { (void)ctx;for(size_t i=0;i<n;i++) ((uint8_t *)out)[i]=(uint8_t)(0xa5^i);return 0; }
+struct w32_answer { struct w32r_reply r;uint8_t tail[512]; };
+static uint32_t w32(unsigned slot,uint32_t op,uint32_t key,uint32_t index,uint32_t type,uint32_t access,
+                    const char *path,const char *name,const void *data,uint32_t bytes,struct w32_answer *a)
+{
+    uint8_t message[RB_BODY_MAX];size_t p=strlen(path)+1,q=strlen(name)+1;
+    struct w32r_request r={.version=W32R_VERSION,.op=op,.key=key,.index=index,.type=type,.access=access,
+                           .path_bytes=(uint32_t)p,.name_bytes=(uint32_t)q,.data_bytes=bytes};
+    assert(sizeof(r)+p+q+bytes<=sizeof(message));
+    memcpy(message,&r,sizeof(r));memcpy(message+sizeof(r),path,p);memcpy(message+sizeof(r)+p,name,q);
+    if(bytes) memcpy(message+sizeof(r)+p+q,data,bytes);
+    size_t used=0;memset(a,0,sizeof(*a));
+    int e=rb_exchange(&broker,slot,RB_WIN32,message,sizeof(r)+p+q+bytes,a,sizeof(*a),&used);
+    assert(!e && used>=sizeof(a->r) && a->r.version==W32R_VERSION);
+    return a->r.error;
+}
+static uint32_t wide(const char *text,uint8_t out[256])
+{ size_t n=strlen(text);assert(2*n+2<=256);for(size_t i=0;i<=n;i++) { out[2*i]=(uint8_t)text[i];out[2*i+1]=0; }return (uint32_t)(2*n+2); }
+static uint32_t open_key(unsigned slot,uint32_t root,const char *path,int create)
+{
+    struct w32_answer a;uint32_t e=w32(slot,create?W32R_CREATE:W32R_OPEN,root,0,0,0xf003f,path,"",NULL,0,&a);
+    return e?0:a.r.key;
+}
+static void set_text(unsigned slot,uint32_t key,const char *name,const char *text)
+{ uint8_t data[256];uint32_t n=wide(text,data);struct w32_answer a;assert(!w32(slot,W32R_SET,key,0,NDP_STRING,0,"",name,data,n,&a)); }
+static int has_text(unsigned slot,uint32_t key,const char *name,const char *text)
+{
+    struct w32_answer a;if(w32(slot,W32R_QUERY,key,0,0,0,"",name,NULL,0,&a)) return 0;
+    uint8_t data[256];uint32_t n=wide(text,data);
+    return a.r.data_bytes==n && !memcmp(a.tail,data,n);
+}
+static int wire_op(unsigned slot,unsigned op,const uint8_t *input,size_t n,uint8_t out[64])
+{
+    int e=upload(slot,RB_NDP_BEGIN,(uint32_t)n,0,NULL,0,out);if(e) return e;
+    for(uint32_t at=0;at<n;) {
+        uint32_t bytes=(uint32_t)n-at;if(bytes>RB_BODY_MAX-32) bytes=RB_BODY_MAX-32;
+        e=upload(slot,RB_NDP_PART,(uint32_t)n,at,input+at,bytes,out);if(e) return e;at+=bytes;
+    }
+    e=upload(slot,op,(uint32_t)n,0,NULL,0,out);
+    if(e) (void)upload(slot,RB_NDP_ABORT,(uint32_t)n,0,NULL,0,out);
+    return e;
+}
+static const struct ndc_private *find_private(const struct ndp_capture *c,uint32_t op,const char *key,const char *name)
+{
+    for(unsigned i=0;i<c->private_count;i++)
+        if(c->privates[i].op==op && !strcmp(c->privates[i].value.key,key) && !strcmp(c->privates[i].value.name,name)) return &c->privates[i];
+    return NULL;
+}
+static const struct ndp_reg_effect *find_effect(const struct ndp_capture *c,uint32_t root,uint32_t op,const char *key,const char *name)
+{
+    for(unsigned i=0;i<c->effect_count;i++)
+        if(c->effects[i].root==root && c->effects[i].operation==op && !strcmp(c->effects[i].value.key,key) &&
+           !strcmp(c->effects[i].value.name,name)) return &c->effects[i];
+    return NULL;
+}
+static void coinstaller_capture(void)
+{
+    staged_capture=1;
+    struct staged_package *s=calloc(1,sizeof(*s));struct dp_plan *parsed=malloc(sizeof(*parsed));
+    struct ndp_manifest *captured=malloc(sizeof(*captured));assert(s && parsed && captured);
+    const struct ndp_device d={.vendor=0x1234,.device=0x5678};char reason[160];
+    assert(!dp_parse(parsed,"model.inf",&d,2,staged_fetch,NULL,reason));s->manifest=parsed->manifest;free(parsed);
+    for(unsigned i=0;i<s->manifest.file_count;i++) {
+        const uint8_t *data;size_t n;assert(!staged_bytes(s->manifest.files[i].name,&data,&n));
+        s->manifest.files[i].bytes=(uint32_t)n;sha256(data,n,s->manifest.files[i].hash);
+    }
+    ndp_seal(&s->manifest);assert(ndp_manifest_valid(&s->manifest) && s->manifest.helper_count==1);
+    struct ndp_manifest base=s->manifest;
+    start();unsigned helper,stranger;assert(!rb_connect(&broker,3,&helper) && !rb_connect(&broker,4,&stranger));
+    struct rb_ndp_store binding={NULL,wire_store,fixed_entropy};broker.ndp=&binding;wire_next=s;wire_old=NULL;
+    const char root[]="/media/driver";
+    size_t n=32+sizeof(s->manifest)+s->manifest.file_count*192+sizeof(root);
+    uint8_t *input=calloc(1,n),out[64];assert(input);
+    rb_put32(input,1);rb_put32(input+8,sizeof(s->manifest));rb_put32(input+12,s->manifest.file_count*192);
+    memcpy(input+32,&s->manifest,sizeof(s->manifest));
+    for(unsigned i=0;i<s->manifest.file_count;i++) strcpy((char *)input+32+sizeof(s->manifest)+i*192,s->manifest.files[i].name);
+    memcpy(input+n-sizeof(root),root,sizeof(root));
+    /* No EXECUTE before the co-installers ran: nothing reaches the kernel. */
+    unsigned opens=store_opens;
+    assert(wire_op(slots[0],RB_NDP_EXECUTE,input,n,out)==-EOPNOTSUPP && store_opens==opens);
+    assert(!wire_op(slots[0],RB_NDP_CAPTURE,input,n,out));
+    assert(rb_get32(out)==1 && rb_get32(out+8)==1 && !memcmp(out+32,base.seal,32));
+    uint8_t token[16];memcpy(token,out+16,16);
+    assert(store_opens==store_closes && !store_active && broker.ndp_capture);
+    assert(wire_op(slots[1],RB_NDP_CAPTURE,input,n,out)==-EBUSY);
+    assert(!wr_walk(&server,0,"System\\CurrentControlSet\\Enum"));   /* live registry untouched */
+    /* A handle the helper opened on the live registry before it joined. */
+    uint32_t live_handle=open_key(helper,W32R_HKLM,"Software",0);assert(live_handle && live_handle<WR_NDP_DETACHED_IDS);
+    /* JOIN: the installing user's other process with the token, once. */
+    struct w32_answer a;uint8_t wrong[16];memcpy(wrong,token,16);wrong[3]^=1;
+    assert(w32(stranger,W32R_DRIVER_CAPTURE,0,W32R_CAPTURE_JOIN,0,0,"","",token,16,&a)==5);
+    assert(w32(slots[0],W32R_DRIVER_CAPTURE,0,W32R_CAPTURE_JOIN,0,0,"","",token,16,&a)==5);
+    assert(w32(helper,W32R_DRIVER_CAPTURE,0,W32R_CAPTURE_JOIN,0,0,"","",wrong,16,&a)==5);
+    assert(w32(helper,W32R_DRIVER_CAPTURE,0,W32R_CAPTURE_JOIN,0,0,"","",token,8,&a)==87);
+    assert(!w32(helper,W32R_DRIVER_CAPTURE,0,W32R_CAPTURE_JOIN,0,0,"","",token,16,&a));
+    assert(w32(helper,W32R_DRIVER_CAPTURE,0,W32R_CAPTURE_JOIN,0,0,"","",token,16,&a)==5);
+    /* The helper sees the device; any other process sees the live registry. */
+    char device[160];
+    snprintf(device,sizeof(device),"System\\CurrentControlSet\\Enum\\PCI\\VEN_1234&DEV_5678&SUBSYS_00000000&REV_00");
+    uint32_t enum_key=open_key(helper,W32R_HKLM,device,0);assert(enum_key>WR_NDP_DETACHED_IDS);
+    /* The live handle names nothing in the view (never another key). */
+    assert(w32(helper,W32R_ENUM_KEY,live_handle,0,0,0,"","",NULL,0,&a)==6);
+    assert(w32(helper,W32R_ENUM_KEY,enum_key,0,0,0,"","",NULL,0,&a)==0);
+    char instance[200];snprintf(instance,sizeof(instance),"%s\\%s",device,(const char *)a.tail);
+    uint32_t instance_key=open_key(helper,W32R_HKLM,instance,0);assert(instance_key);
+    assert(has_text(helper,instance_key,"ClassGUID","{4D36E972-E325-11CE-BFC1-08002BE10318}") && has_text(helper,instance_key,"Class","Net"));
+    assert(!open_key(stranger,W32R_HKLM,device,0));
+    assert(w32(helper,W32R_OPEN,W32R_HKU,0,0,0x20019,"","",NULL,0,&a)==5);   /* never HKU */
+    /* Default handlers in SetupAPI's order. */
+    assert(w32(helper,W32R_DRIVER_CAPTURE,0,W32R_CAPTURE_PHASE,0x02,0,"","",NULL,0,&a)==5);
+    assert(w32(stranger,W32R_DRIVER_CAPTURE,0,W32R_CAPTURE_PHASE,0x22,0,"","",NULL,0,&a)==5);
+    assert(!w32(helper,W32R_DRIVER_CAPTURE,0,W32R_CAPTURE_PHASE,0x22,0,"","",NULL,0,&a));
+    const char driver[]="System\\CurrentControlSet\\Control\\Class\\{4D36E972-E325-11CE-BFC1-08002BE10318}\\0000";
+    uint32_t driver_key=open_key(helper,W32R_HKLM,driver,0);assert(driver_key);
+    assert(!w32(helper,W32R_QUERY,driver_key,0,0,0,"","CoInstallers32",NULL,0,&a) && a.r.type==NDP_MULTI_STRING);
+    assert(has_text(helper,instance_key,"Driver","{4D36E972-E325-11CE-BFC1-08002BE10318}\\0000"));
+    /* Pre-processing writes the default handler then overwrites. */
+    uint32_t model=open_key(helper,W32R_HKLM,"Software\\CaptureModel",1);assert(model);
+    set_text(helper,model,"Machine","helper-pre");set_text(helper,driver_key,"Speed","100");
+    assert(!w32(helper,W32R_DRIVER_CAPTURE,0,W32R_CAPTURE_PHASE,0x20,0,"","",NULL,0,&a));
+    assert(!w32(helper,W32R_DRIVER_CAPTURE,0,W32R_CAPTURE_PHASE,0x02,0,"","",NULL,0,&a));
+    assert(has_text(helper,model,"Machine","declared") && has_text(helper,driver_key,"Speed","auto"));
+    assert(has_text(helper,driver_key,"DriverVersion","8.1.2.3") && has_text(helper,driver_key,"MatchingDeviceId","pci\\ven_1234&dev_5678"));
+    /* Post-processing: private, device-property and global changes. */
+    set_text(helper,driver_key,"Teaming","on");
+    assert(!w32(helper,W32R_DELETE_VALUE,driver_key,0,0,0,"","Speed",NULL,0,&a));
+    set_text(helper,instance_key,"FriendlyName","Card #2");
+    /* SetupDiOpenDevRegKey(DIREG_DEV): the instance's Device Parameters. */
+    char parameters[260];snprintf(parameters,sizeof(parameters),"%s\\Device Parameters",instance);
+    uint32_t dev_params=open_key(helper,W32R_HKLM,parameters,1);assert(dev_params);set_text(helper,dev_params,"InterruptModeration","1");
+    uint32_t tool=open_key(helper,W32R_HKLM,"Software\\Vendor\\Tool",1);assert(tool);
+    uint32_t one=1;assert(!w32(helper,W32R_SET,tool,0,NDP_DWORD,0,"","Installed",&one,4,&a));
+    assert(open_key(helper,W32R_HKLM,"Software\\Vendor\\Empty",1));
+    uint32_t personal=open_key(helper,W32R_HKCU,"Software\\Vendor",1);assert(personal);set_text(helper,personal,"User","x");
+    assert(!w32(helper,W32R_FLUSH,personal,0,0,0,"","",NULL,0,&a));
+    assert(!wr_walk(&server,0,"Software\\Vendor") && !wr_walk(&server,0,"Software\\CaptureModel"));
+    /* END: only the owner; the net changes in tree order. */
+    assert(upload(stranger,RB_NDP_CAPTURE_END,0,0,NULL,0,out)==-ENOENT);
+    assert(!upload(slots[0],RB_NDP_CAPTURE_END,0,0,NULL,0,out));
+    const struct ndp_capture *c=rb_ndp_capture_take(&broker,slots[0],&base);assert(c);
+    assert(rb_get32(out+4)==c->effect_count && rb_get32(out+8)==c->private_count && !memcmp(out+32,c->seal,32));
+    assert(c->dif_count==3 && c->dif[0].code==0x22 && c->dif[2].code==0x02);
+    assert(find_private(c,NDC_SET,"adapter/","Teaming") && find_private(c,NDC_DELETE,"adapter/","Speed") &&
+           find_private(c,NDC_SET,"device/","FriendlyName") && find_private(c,NDC_KEY,"device/Device Parameters","") &&
+           find_private(c,NDC_SET,"device/Device Parameters","InterruptModeration") && c->private_count==5);
+    assert(find_effect(c,NDP_HKLM,NDP_REG_KEY,"Software\\Vendor","") && find_effect(c,NDP_HKLM,NDP_REG_SET,"Software\\Vendor\\Tool","Installed") &&
+           find_effect(c,NDP_HKLM,NDP_REG_KEY,"Software\\Vendor\\Empty","") && find_effect(c,NDP_HKCU,NDP_REG_SET,"Software\\Vendor","User"));
+    assert(!find_effect(c,NDP_HKLM,NDP_REG_SET,"Software\\CaptureModel","Machine")); /* the INF's value won */
+    assert(rb_ndp_capture_helper(&broker,helper)==0);   /* the view is gone */
+    assert(!dp_capture_apply(captured,&base,c,reason) && captured->effect_count==base.effect_count+c->effect_count);
+    /* A client never uploads a captured manifest. */
+    memcpy(input+32,captured,sizeof(*captured));assert(wire_op(slots[0],RB_NDP_PREPARE,input,n,out)==-EINVAL);
+    memcpy(input+32,&base,sizeof(base));
+    /* EXECUTE stages the INF manifest with this capture applied and verifies
+     * it against the staged INF; this fixture has no durable journal, so the
+     * transaction stops at its checkpoint and faults the broker. */
+    s->manifest=*captured;opens=store_opens;
+    int e=wire_op(slots[0],RB_NDP_EXECUTE,input,n,out);
+    assert(e==-ENOSYS && store_opens==opens+1 && store_opens==store_closes && !broker.ndp_capture && broker.faulted);
+    s->manifest=base;broker.ndp=NULL;rb_disconnect(&broker,helper);rb_disconnect(&broker,stranger);stop();
+    /* The session dies with its owner's link, and with the broker. */
+    start();assert(!rb_connect(&broker,3,&helper));broker.ndp=&binding;
+    assert(!wire_op(slots[0],RB_NDP_CAPTURE,input,n,out) && broker.ndp_capture);
+    rb_disconnect(&broker,slots[0]);assert(!broker.ndp_capture);
+    assert(!rb_connect(&broker,1,&slots[0]));assert(!wire_op(slots[0],RB_NDP_CAPTURE,input,n,out));
+    assert(!upload(slots[0],RB_NDP_CAPTURE_ABORT,0,0,NULL,0,out) && !broker.ndp_capture);
+    assert(!wire_op(slots[0],RB_NDP_CAPTURE,input,n,out));
+    assert(upload(slots[0],RB_NDP_CAPTURE_END,0,0,NULL,0,out)==-EPROTO);   /* no helper ran */
+    broker.ndp=NULL;rb_disconnect(&broker,helper);stop();assert(!broker.ndp_capture);
+    free(input);free(captured);free(s);staged_capture=0;
+    puts("PASS fx-ndis round 13 co-installer capture: detached view, token join, SetupAPI default-handler order, net changes, EXECUTE applies the record");
+}
 int main(void)
 {
     for(unsigned i=0;i<2;i++) {
@@ -956,6 +1146,7 @@ int main(void)
         snprintf(peers[i].name,sizeof(peers[i].name),"user%u",i);
         snprintf(peers[i].profile,sizeof(peers[i].profile),"/Windows/Profiles/u%08x",peers[i].uid);
     }
+    peers[2]=peers[0];peers[2].process_generation=2;peers[3]=peers[1];peers[3].process_generation=2;
     verified_preparation();
     struct ndp_reg_plan *plan=calloc(1,sizeof(*plan)),*next=calloc(1,sizeof(*next));assert(plan && next);
     struct ndp_reg_effect effects[]={effect(NDP_HKLM,"Software\\NdpModel\\Child","Value","A\200\350"),
@@ -1052,6 +1243,7 @@ int main(void)
     rb_ndp_close(&p);stop();
     names_and_types();numeric_type_recovery();
     root_transactions();
+    coinstaller_capture();
     for(unsigned i=0;i<FILES;i++) free(files[i].data);
     free(next);free(plan);assert(!live_allocations);
     puts("PASS SYSTEM registry participant: live hives, bounded refusal and no retained allocations");return 0;

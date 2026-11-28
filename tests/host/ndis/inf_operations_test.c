@@ -85,7 +85,27 @@ static void global(struct dp_plan *p)
         "HKLM,Software\\Optional,v,0x10001,01,02,03,04,05\n","HKLM,Software\\Optional,v,0x10001,01,02,03,100\n"};
     for(unsigned i=0;i<sizeof(bad)/sizeof(bad[0]);i++) assert(parse(p,"","",bad[i]));
     assert(parse(p,"","HKLM,Software\\Optional,v,0x18002\n",""));
-    assert(parse(p,"","HKLM,Software\\Optional,v,0x1e002,x\n",""));
+    /* Wine 10.0 registry_callback/do_reg_operation: with FLG_ADDREG_DELREG_BIT
+     * a DelReg line deletes (KEYONLY_COMMON: the key); without it a line
+     * carrying AddReg flags is ignored; fields after the flags play no part. */
+    assert(!parse(p,"","HKLM,Software\\Optional,v,0x1e002,x\n","") && p->manifest.effect_count==1 &&
+           p->manifest.effects[0].operation==NDP_REG_TREE);
+    assert(!parse(p,"","HKLM,Software\\Optional,v,0x8001,01,00\n","") && p->manifest.effect_count==1 &&
+           p->manifest.effects[0].operation==NDP_REG_DELETE && !strcmp(p->manifest.effects[0].value.name,"v"));
+    assert(!parse(p,"","HKLM,Software\\Optional,v,1,01,00,00,00\nHKLM,Software\\Other,w,0x10001,1\n","") &&
+           !p->manifest.effect_count);
+    assert(!parse(p,"","HKLM,Software\\Optional,v,0,extra,fields\n","") && p->manifest.effect_count==1 &&
+           p->manifest.effects[0].operation==NDP_REG_DELETE);
+    assert(!parse(p,"","HKLM,Software\\Optional,v,0x18002,x,extra\n","") &&
+           p->manifest.effects[0].operation==NDP_REG_REMOVE_STRING);
+    /* A key name may hold any printable character but '\\' (Microsoft
+     * "Structure of the Registry"; 3Com W9XEL90X.INF "...\\3Com\\???"). */
+    assert(!parse(p,"","","HKLM,Software\\Vendor\\???,v,0,x\nHKLM,Software\\a:b*c,v,0,x\n") &&
+           p->manifest.effect_count==2 && !strcmp(p->manifest.effects[0].value.key,"Software\\Vendor\\???"));
+    for(unsigned j=0;j<p->manifest.file_count;j++) p->manifest.files[j].bytes=1;
+    ndp_seal(&p->manifest);assert(ndp_manifest_valid(&p->manifest));
+    assert(parse(p,"","","HKLM,Software\\a/b,v,0,x\n"));
+    assert(parse(p,"","","HKLM,Software\\..\\x,v,0,x\n"));
 }
 static void private(struct dp_plan *p)
 {
@@ -335,8 +355,70 @@ static void string_tokens(struct dp_plan *p)
     memcpy(huge,lead,sizeof(lead)-1);huge[sizeof(huge)-2]='\n';huge[sizeof(huge)-1]=0;
     assert(parse(p,"","",huge));
 }
+/* fx-ndis round 13 (installer effects): directives and forms original
+ * packages use that SetupAPI accepts (Wine 10.0 install.c, Microsoft INF
+ * DDInstall / DriverVer / network DDInstall pages). */
+static int custom(struct dp_plan *p,const char *operations,const char *tail,char reason[160])
+{
+    const struct ndp_device d={.vendor=0x1234,.device=0x5678};
+    assert(snprintf(input,sizeof(input),"%s[Operations]\nCharacteristics=4\n%s%s",header,operations,tail)<(int)sizeof(input));checks++;
+    return dp_parse(p,"model.inf",&d,2,fetch,NULL,reason);
+}
+static void installer_effects(struct dp_plan *p)
+{
+    char reason[160];
+    /* Missing and empty sections have no effect (Cisco net21.inf: an empty
+     * [DEFAULTDESTDIRS] in CopyFiles). */
+    assert(!custom(p,"AddReg=Absent,Empty\nDelReg=Absent,Empty\nBitReg=Absent\nCopyFiles=Absent,Empty\nDelFiles=Absent,Empty\n",
+                   "[Empty]\n; only a comment\n",reason));
+    assert(p->manifest.file_count==2 && !p->manifest.delete_count && !p->manifest.effect_count);
+    assert(custom(p,"","[Card.NTx86]\nDelFiles=@mini.sys\n",reason) && !strcmp(reason,"Malformed DelFiles entry."));
+    /* DriverVer in the selected DDInstall section takes precedence; in a
+     * Needs section it is accepted and does not change the version. */
+    assert(!custom(p,"DriverVer=02/03/2004,5.6.7.8\n","",reason) && !strcmp(p->manifest.driver_version,"1,1"));
+    assert(!custom(p,"","[Card.NTx86]\nDriverVer=02/03/2004,5.6.7.8\n",reason) &&
+           !strcmp(p->manifest.driver_version,"02/03/2004,5.6.7.8"));
+    assert(!custom(p,"","[Card.NTx86]\nDriverVer=02/03/2004\n",reason) && !strcmp(p->manifest.driver_version,"02/03/2004"));
+    assert(custom(p,"","[Card.NTx86]\nDriverVer=\n",reason) && !strcmp(reason,"Missing or oversized driver metadata."));
+    assert(custom(p,"","[Card.NTx86]\nDriverVer=a,b,c\n",reason));
+    /* Multiport adapters: Port1DeviceNumber 0-31, Port1FunctionNumber 0-7. */
+    assert(!custom(p,"Port1DeviceNumber=31\nPort1FunctionNumber=0x7\n","",reason) && !p->manifest.effect_count);
+    assert(custom(p,"","[Card.NTx86]\nPort1DeviceNumber=32\n",reason) && !strcmp(reason,"Invalid multiport adapter port number."));
+    assert(custom(p,"","[Card.NTx86]\nPort1FunctionNumber=8\n",reason) && custom(p,"","[Card.NTx86]\nPort1FunctionNumber=1,2\n",reason));
+    assert(custom(p,"","[Card.NTx86]\nRegisterDlls=Dlls\n",reason) && strstr(reason,"Unsupported install directive"));
+    /* A line of DP_LINE (4096) characters or more refuses the installation
+     * only when the installation reads it (Intel e100b325.inf ControlFlags). */
+    static char longline[6000];memset(longline,'A',sizeof(longline)-1);longline[sizeof(longline)-1]=0;
+    char *tail=malloc(sizeof(longline)+64);assert(tail);
+    snprintf(tail,sizeof(longline)+64,"[ControlFlags]\nExcludeFromSelect=%s\n",longline);
+    assert(!custom(p,"",tail,reason));
+    snprintf(tail,sizeof(longline)+64,"[Long]\nHKR,,v,0,%s\n",longline);
+    assert(custom(p,"AddReg=Long\n",tail,reason) && !strcmp(reason,"Oversized or malformed INF line."));
+    longline[4094]=0;snprintf(tail,sizeof(longline)+64,"[Long]\nHKR,,%s\n",longline);
+    assert(custom(p,"AddReg=Long\n",tail,reason)); /* 4,101 characters */
+    free(tail);
+    /* Ndi\params Base 16: Min/Max/Step/Default are hexadecimal (Cisco
+     * netX500.inf SSID1 Max "ffffffff"); the default is written as a DWORD. */
+    const char *hex="AddReg=Hex\n";
+    assert(!custom(p,hex,"[Hex]\nHKR,Ndi\\params\\Id,type,0,dword\nHKR,Ndi\\params\\Id,min,0,2\n"
+                   "HKR,Ndi\\params\\Id,max,0,ffffffff\nHKR,Ndi\\params\\Id,step,0,2\nHKR,Ndi\\params\\Id,default,0,a\n"
+                   "HKR,Ndi\\params\\Id,base,0,16\n",reason));
+    assert(find(p,"adapter/","Id")->type==NDP_DWORD && !memcmp(find(p,"adapter/","Id")->data,"\x0a\0\0\0",4));
+    assert(custom(p,hex,"[Hex]\nHKR,Ndi\\params\\Id,type,0,dword\nHKR,Ndi\\params\\Id,max,0,ffffffff\n"
+                  "HKR,Ndi\\params\\Id,default,0,2\n",reason) && !strcmp(reason,"Invalid integer bounds."));
+    assert(custom(p,hex,"[Hex]\nHKR,Ndi\\params\\Id,type,0,dword\nHKR,Ndi\\params\\Id,default,0,2\n"
+                  "HKR,Ndi\\params\\Id,base,0,8\n",reason) && !strcmp(reason,"Invalid Ndi parameter base."));
+    /* The default is read only when the adapter key lacks the value (3Com
+     * W9X90XBC.INF: enum default "Off" outside its enumeration). */
+    const char *enumerated="[Hex]\nHKR,Ndi\\params\\Mode,type,0,enum\nHKR,Ndi\\params\\Mode,default,0,Off\n"
+                           "HKR,Ndi\\params\\Mode\\enum,0,0,Off\n";
+    assert(custom(p,hex,enumerated,reason) && !strcmp(reason,"Default is absent from Ndi enumeration."));
+    snprintf(input,sizeof(input),"%sHKR,,Mode,0,0\n",enumerated);
+    char copy_tail[1024];snprintf(copy_tail,sizeof(copy_tail),"%s",input);
+    assert(!custom(p,hex,copy_tail,reason) && !strcmp((char *)find(p,"adapter/","Mode")->data,"0"));
+}
 int main(void)
 {
-    struct dp_plan *p=malloc(sizeof(*p));assert(p);global(p);private(p);private_metadata(p);numeric_types(p);scalar_qwords(p);private_keys(p);bounds(p);string_tokens(p);free(p);
-    printf("PASS INF operations: %u parses; optional fields, native view, numeric raw types, endian/QWORD bytes and scalars, combined operation flags, private flags, ACP folding, MULTI_SZ, exact capacities, literal/one-pass tokens\n",checks);
+    struct dp_plan *p=malloc(sizeof(*p));assert(p);global(p);private(p);private_metadata(p);numeric_types(p);scalar_qwords(p);private_keys(p);bounds(p);string_tokens(p);installer_effects(p);free(p);
+    printf("PASS INF operations: %u parses; optional fields, native view, numeric raw types, endian/QWORD bytes and scalars, combined operation flags, private flags, ACP folding, MULTI_SZ, exact capacities, literal/one-pass tokens, installer effects (empty sections, DDInstall DriverVer, Port1*, long lines, Base 16, present defaults)\n",checks);
 }

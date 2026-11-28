@@ -528,7 +528,7 @@ Measured on this source state, with the canonical kernel flags
 
 | Item | Bytes | Pages | Source |
 | --- | ---: | ---: | --- |
-| `struct installed` (per adapter, `kpages` MM_NET) | 303,440 | 75 | i686 `sizeof` (NDP v6 manifest included, round 12: 2,048 bytes of long destination names; 301,388 / 74 pages with v5; 292,736 / 72 pages before the v5 file effects) |
+| `struct installed` (per adapter, `kpages` MM_NET) | 304,020 | 75 | i686 `sizeof` (NDP v7 manifest included, round 13: 580 bytes of co-installer records and capture seal; 303,440 / 75 pages with v6, round 12: 2,048 bytes of long destination names; 301,388 / 74 pages with v5; 292,736 / 72 pages before the v5 file effects) |
 | of which `struct ndis_native` / flag table / flag workspace | 43,988 / 24,624 / 65,552 | | i686 `sizeof` |
 | `struct ndis_channel_shared` | 50,320 | 13 | i686 `sizeof` |
 | host runtime (dispatch, veneers, 8 stacks, channel, initial 64 KiB pool) | 163,840 | 40 | `ndis_native_prepare` |

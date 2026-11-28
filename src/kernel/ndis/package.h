@@ -4,12 +4,13 @@
 #define CIUKI_NDIS_PACKAGE_H
 #include <stdint.h>
 #include <stddef.h>
-#define NDP_VERSION 6u
+#define NDP_VERSION 7u
 #define NDP_V1_BYTES 48088u
 #define NDP_V2_BYTES 108796u
 #define NDP_V3_BYTES 152572u
 #define NDP_V4_BYTES 152576u
 #define NDP_V5_BYTES 159432u
+#define NDP_V6_BYTES 161480u
 #define NDP_EFFECTS 96u
 #define NDP_FILES 32u
 #define NDP_LEGACY_PARAMS 96u
@@ -19,6 +20,9 @@
  * services other than the package's own (SetupAPI semantics). */
 #define NDP_DELETES 16u
 #define NDP_SERVICE_DELETES 16u
+/* v7 (fx-ndis round 13): device co-installers of the selected
+ * DDInstall.CoInstallers section (HKR,,CoInstallers32 entries). */
+#define NDP_HELPERS 8u
 #define NDP_ROOT "/System/drivers"
 #define NDP_DISABLED "Installed disabled. Enable in Device Manager to start."
 #define NDP_QUALIFIED "INF selected; functional bring-up required. Native driver keeps priority."
@@ -128,6 +132,12 @@ struct ndp_deleted_marker {
     char by[64], service[64], event_type[16], event_name[64];
     uint8_t plan_seal[32], seal[32];
 };
+/* v7: one CoInstallers32 entry "file[,entry]" (Microsoft INF
+ * DDInstall.CoInstallers section; the entry defaults to CoDeviceInstall).
+ * file indexes files[]: the DLL is one of the package's own files, copied
+ * to DIRID 11 (the CoInstallers section's CopyFiles). */
+struct ndp_helper { uint32_t file; char entry[64]; };
+#define NDP_HELPER_ENTRY_DEFAULT "CoDeviceInstall"
 struct ndp_manifest {
     uint32_t version, size, enabled, file_count, parameter_count, binary;
     struct ndp_device device;
@@ -135,7 +145,8 @@ struct ndp_manifest {
     char service[64], hardware_id[96], name[128], provider[128], driver_version[96];
     char reason[96];
     struct ndp_file files[NDP_FILES];
-    /* Relative HKR views: adapter/, service/ and eventlog/. */
+    /* Relative HKR views: adapter/, service/ and eventlog/; v7 also
+     * device/ (the device instance key, written by co-installers). */
     struct ndp_parameter parameters[NDP_LEGACY_PARAMS];
     /* Keep the v1 prefix and seal in place: old on-disk records are read
      * verbatim, with a zero extension. v2 hashes prefix AND extension. */
@@ -161,6 +172,15 @@ struct ndp_manifest {
      * spaces or other characters the store's strict names exclude). Empty:
      * the destination name is files[i].name. Only for a destination. */
     char destination_names[NDP_FILES][64];
+    /* v7 (fx-ndis round 13, lead decision 1): the device co-installers in
+     * CoInstallers32 order, and the SHA-256 seal of the REGISTRY broker's
+     * co-installer capture record whose effects this manifest already
+     * contains (the helper's registry writes, applied to the INF's private
+     * values and appended to its declared effects). Zero: no capture; a
+     * package with helpers is installed only with its capture. */
+    uint32_t helper_count;
+    struct ndp_helper helpers[NDP_HELPERS];
+    uint8_t capture_seal[32];
 };
 _Static_assert(sizeof(struct ndp_device)==32,"package device layout");
 _Static_assert(sizeof(struct ndp_file)==100,"package file layout");
@@ -174,7 +194,9 @@ _Static_assert(offsetof(struct ndp_manifest,destinations)==NDP_V4_BYTES,"v4 pref
 _Static_assert(sizeof(struct ndp_destination)==72 && sizeof(struct ndp_delete)==136 &&
                sizeof(struct ndp_service_delete)==148,"v5 file effect layout");
 _Static_assert(offsetof(struct ndp_manifest,destination_names)==NDP_V5_BYTES,"v5 prefix layout");
-_Static_assert(sizeof(struct ndp_manifest)==161480,"package manifest layout");
+_Static_assert(offsetof(struct ndp_manifest,helper_count)==NDP_V6_BYTES,"v6 prefix layout");
+_Static_assert(sizeof(struct ndp_helper)==68,"v7 helper layout");
+_Static_assert(sizeof(struct ndp_manifest)==162060,"package manifest layout");
 static inline unsigned ndp_parameter_limit(uint32_t version)
 { return version==1 || version==2?NDP_LEGACY_PARAMS:version>=3 && version<=NDP_VERSION?NDP_PARAMS:0; }
 static inline const struct ndp_parameter *ndp_parameter_at(const struct ndp_manifest *m,unsigned i)
@@ -189,7 +211,7 @@ static inline struct ndp_parameter *ndp_parameter_mut(struct ndp_manifest *m,uns
 }
 static inline int ndp_manifest_extent(size_t bytes)
 { return bytes==NDP_V1_BYTES || bytes==NDP_V2_BYTES || bytes==NDP_V3_BYTES || bytes==NDP_V4_BYTES || bytes==NDP_V5_BYTES ||
-         bytes==sizeof(struct ndp_manifest); }
+         bytes==NDP_V6_BYTES || bytes==sizeof(struct ndp_manifest); }
 static inline size_t ndp_registry_head_bytes(const struct ndp_manifest *m)
 { return (m->parameter_count<NDP_LEGACY_PARAMS?m->parameter_count:NDP_LEGACY_PARAMS)*sizeof(struct ndp_parameter); }
 /* Copy an exact logical registry-file range. No allocation or partial output
@@ -215,6 +237,9 @@ int ndp_manifest_local_only(const struct ndp_manifest *);
 /* v5: the package declares an INF-named destination file, a DelFiles entry or
  * a DelService entry: the SYSTEM transaction applies file/service effects. */
 int ndp_manifest_file_effects(const struct ndp_manifest *);
+/* v7: a CoInstallers32 entry point name, as GetProcAddress takes it: 1-63
+ * printable ASCII bytes without spaces, commas or quotes. */
+int ndp_helper_entry(const char *);
 int ndp_registry_path(const char *);
 int ndp_effect_valid(const struct ndp_reg_effect *);
 /* Bounded MULTI_SZ append, using NT simple-uppercase data comparison. Inputs

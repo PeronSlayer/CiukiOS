@@ -37,6 +37,19 @@ enum w32r_op {
      * and writes the hive through them. SAVE and REPLACE images travel
      * through a per-client stage. */
     W32R_HIVE = 28,
+    /* fx-ndis round 13 (device co-installers): the SYSTEM REGISTRY
+     * participant's capture session for ndhelper.exe, the isolated process
+     * that runs an INF's CoInstallers32 DLLs. JOIN (index 1): data = the
+     * 16-byte capture token the installing administrator's Device Manager
+     * handed to the process; from then on this process's registry requests
+     * read and write the capture's detached view (the live registry with
+     * the device's Enum/Class keys and, after INSTALLDEVICE, the package's
+     * own effects), never the live hives. PHASE (index 2): type = the DIF
+     * code whose default handler runs now (DIF_REGISTER_COINSTALLERS,
+     * DIF_INSTALLINTERFACES, DIF_INSTALLDEVICE, DIF_REMOVE). Errors are
+     * Win32 codes: 5 refused (wrong token, user or state), 87 malformed,
+     * 1 no capture session. */
+    W32R_DRIVER_CAPTURE = 29,
     /* Ephemeral clipboard, copied data; key=HWND, index=TID, type=format.
      * Reply key=owner or prior viewer, type=head viewer, disposition=old owner.
      * OPEN/CLOSE are authenticated PID+TID locks, never persisted. */
@@ -203,6 +216,9 @@ enum w32r_op {
 #define W32R_HIVE_SLOTS 2u  /* round 3: handed files, slot 0 the hive, slot 1 its log */
 #define W32R_HIVE_MAX (4u * 1024u * 1024u) /* WINREG_FILE_MAX */
 #define W32R_HIVE_STAGES 4u
+#define W32R_CAPTURE_JOIN 1u   /* fx-ndis round 13 */
+#define W32R_CAPTURE_PHASE 2u
+#define W32R_CAPTURE_TOKEN 16u
 /* OPEN/CREATE reply type: the key lies in a RegLoadKey hive. ntdll must not
  * keep such a handle open after the program closes it (its read-only handle
  * cache), or the hive could never be unloaded. */

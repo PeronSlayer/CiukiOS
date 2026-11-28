@@ -143,5 +143,10 @@ static int pack_call(void *ctx,uintptr_t lease,struct nds_request *r,const void 
     r->endpoint=l->wire.endpoint_fd;r->generation=l->wire.endpoint_generation;
     return acct_sys_driver_store(r,manifest,sources,root,out);
 }
+/* fx-ndis round 13: a co-installer capture's join token (getentropy:
+ * CiukiOS sys/unistd.h and glibc; declared here, as <unistd.h> collides
+ * with abi.h's _SC_ names in the host fixtures). */
+extern int getentropy(void *,size_t);
+static int pack_entropy(void *ctx,void *out,size_t n) { (void)ctx;return getentropy(out,n)?-errno:0; }
 void rb_kernel_ndp_init(struct rb_kernel *k,struct rb_ndp_store *store)
-{ *store=(struct rb_ndp_store){k,pack_call}; }
+{ *store=(struct rb_ndp_store){k,pack_call,pack_entropy}; }

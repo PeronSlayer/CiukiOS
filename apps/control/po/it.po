@@ -4787,6 +4787,10 @@ msgid "Applying the display mode..."
 msgstr "Applicazione della modalità video in corso..."
 
 #: apps/control/driver_pack.c
+msgid "The INF section is defined only in another INF file."
+msgstr "La sezione INF è definita solo in un altro file INF."
+
+#: apps/control/driver_pack.c
 msgid "Unsafe dependency path."
 msgstr "Percorso di dipendenza non sicuro."
 
@@ -4995,16 +4999,20 @@ msgid "Append target is not a multi-string."
 msgstr "La destinazione dell'aggiunta non è una multistringa."
 
 #: apps/control/driver_pack.c
-msgid "Missing AddReg section."
-msgstr "Sezione AddReg mancante."
+msgid "CoInstallers32 must be a multi-string value."
+msgstr "CoInstallers32 deve essere un valore multistringa."
+
+#: apps/control/driver_pack.c
+msgid "Malformed co-installer entry."
+msgstr "Voce di co-installer non valida."
+
+#: apps/control/driver_pack.c
+msgid "Too many device co-installers."
+msgstr "Troppi co-installer della periferica."
 
 #: apps/control/driver_pack.c
 msgid "Unresolved or malformed AddReg string."
 msgstr "Stringa AddReg non risolta o non valida."
-
-#: apps/control/driver_pack.c
-msgid "Missing DelReg section."
-msgstr "Sezione DelReg mancante."
 
 #: apps/control/driver_pack.c
 msgid "Malformed registry deletion."
@@ -5091,10 +5099,6 @@ msgid "Conflicting source media declarations."
 msgstr "Dichiarazioni dei supporti di origine in conflitto."
 
 #: apps/control/driver_pack.c
-msgid "Missing CopyFiles section."
-msgstr "Sezione CopyFiles mancante."
-
-#: apps/control/driver_pack.c
 msgid "Unsupported CopyFiles operation."
 msgstr "Operazione CopyFiles non supportata."
 
@@ -5103,20 +5107,12 @@ msgid "CopyFiles NODECOMP (copy compressed bytes) is not supported."
 msgstr "CopyFiles NODECOMP (copia dei byte compressi) non è supportato."
 
 #: apps/control/driver_pack.c
-msgid "Missing DelFiles section."
-msgstr "Sezione DelFiles mancante."
-
-#: apps/control/driver_pack.c
 msgid "Malformed DelFiles entry."
 msgstr "Voce DelFiles non valida."
 
 #: apps/control/driver_pack.c
 msgid "Too many DelFiles entries."
 msgstr "Troppe voci DelFiles."
-
-#: apps/control/driver_pack.c
-msgid "Missing BitReg section."
-msgstr "Sezione BitReg mancante."
 
 #: apps/control/driver_pack.c
 msgid "Invalid BitReg flags, mask or byte index."
@@ -5199,6 +5195,14 @@ msgid "Only physical PCI Ethernet adapters are eligible."
 msgstr "Sono ammesse solo schede Ethernet PCI fisiche."
 
 #: apps/control/driver_pack.c
+msgid "Missing or oversized driver metadata."
+msgstr "Metadati del driver mancanti o troppo grandi."
+
+#: apps/control/driver_pack.c
+msgid "Invalid multiport adapter port number."
+msgstr "Numero di porta della scheda multiporta non valido."
+
+#: apps/control/driver_pack.c
 msgid "Unsupported install directive; helpers and arbitrary services are prohibited."
 msgstr "Direttiva di installazione non supportata; programmi ausiliari e servizi arbitrari non sono consentiti."
 
@@ -5213,6 +5217,10 @@ msgstr "Valore predefinito del parametro Ndi non valido."
 #: apps/control/driver_pack.c
 msgid "Ndi default has no string type."
 msgstr "Il valore predefinito Ndi non ha un tipo stringa."
+
+#: apps/control/driver_pack.c
+msgid "Invalid Ndi parameter base."
+msgstr "Base del parametro Ndi non valida."
 
 #: apps/control/driver_pack.c
 msgid "Invalid integer default."
@@ -5243,12 +5251,12 @@ msgid "Unsupported Ndi default type."
 msgstr "Tipo di valore predefinito Ndi non supportato."
 
 #: apps/control/driver_pack.c
-msgid "Only Net-class packages with an explicit NT installation are eligible."
-msgstr "Sono idonei solo i pacchetti di classe Net con un'installazione NT esplicita."
+msgid "A co-installer DLL is not copied to the system directory by the package."
+msgstr "Il pacchetto non copia una DLL di co-installer nella cartella di sistema."
 
 #: apps/control/driver_pack.c
-msgid "Missing or oversized driver metadata."
-msgstr "Metadati del driver mancanti o troppo grandi."
+msgid "Only Net-class packages with an explicit NT installation are eligible."
+msgstr "Sono idonei solo i pacchetti di classe Net con un'installazione NT esplicita."
 
 #: apps/control/driver_pack.c
 msgid "DelService would delete the package's own miniport service."
@@ -5271,8 +5279,60 @@ msgid "Unsupported system locale for INF installation."
 msgstr "Impostazioni internazionali di sistema non supportate per l'installazione da file INF."
 
 #: apps/control/driver_pack.c
+msgid "The co-installer capture does not belong to this package."
+msgstr "Le modifiche registrate dai co-installer non appartengono a questo pacchetto."
+
+#: apps/control/driver_pack.c apps/control/driver_pack_coinst.c
+msgid "The co-installers changed more registry values than a driver package can record."
+msgstr "I co-installer hanno modificato più valori del Registro di sistema di quanti un pacchetto di driver possa registrarne."
+
+#: apps/control/driver_pack.c
 msgid "Staged package does not match its selected INF."
 msgstr "Il pacchetto preparato non corrisponde al file INF selezionato."
+
+#: apps/control/driver_pack_coinst.c apps/control/main.c
+msgid "Invalid driver package location or selection."
+msgstr "Percorso o selezione del pacchetto di driver non validi."
+
+#: apps/control/driver_pack_coinst.c
+msgid "The package INF is not one of its files."
+msgstr "Il file INF del pacchetto non è tra i suoi file."
+
+#: apps/control/driver_pack_coinst.c
+msgid "Another device installation is running. Try again when it ends."
+msgstr "È in corso l'installazione di un'altra periferica. Riprovare al termine."
+
+#: apps/control/driver_pack_coinst.c
+msgid "The device co-installers could not be prepared. No change was made."
+msgstr "Impossibile preparare i co-installer della periferica. Non è stata apportata alcuna modifica."
+
+#: apps/control/driver_pack_coinst.c apps/control/main.c
+msgid "Not enough memory to install the package."
+msgstr "Memoria insufficiente per installare il pacchetto."
+
+#: apps/control/driver_pack_coinst.c
+msgid "The co-installer files could not be read from the package location. No change was made."
+msgstr "Impossibile leggere i file dei co-installer dal percorso del pacchetto. Non è stata apportata alcuna modifica."
+
+#: apps/control/driver_pack_coinst.c
+msgid "The package location cannot be passed to the co-installer."
+msgstr "Impossibile passare il percorso del pacchetto al co-installer."
+
+#: apps/control/driver_pack_coinst.c
+msgid "The device co-installer could not be started. No change was made."
+msgstr "Impossibile avviare il co-installer della periferica. Non è stata apportata alcuna modifica."
+
+#: apps/control/driver_pack_coinst.c
+msgid "The device co-installer did not finish in time and was stopped. No change was made."
+msgstr "Il co-installer della periferica non è terminato in tempo ed è stato interrotto. Non è stata apportata alcuna modifica."
+
+#: apps/control/driver_pack_coinst.c
+msgid "The device co-installer failed. No change was made."
+msgstr "Errore del co-installer della periferica. Non è stata apportata alcuna modifica."
+
+#: apps/control/driver_pack_coinst.c
+msgid "The device co-installer did not complete the installation. No change was made."
+msgstr "Il co-installer della periferica non ha completato l'installazione. Non è stata apportata alcuna modifica."
 
 #: apps/control/driver_pack_io.c
 msgid "Select a local folder or mounted CD with safe INF paths."
@@ -7116,14 +7176,6 @@ msgstr "Proprietà del gioco..."
 #: apps/control/joystick.inc
 msgid "Choose a joystick and COM/LPT bindings for each game."
 msgstr "Scegliere un joystick e le associazioni COM/LPT per ciascun gioco."
-
-#: apps/control/main.c
-msgid "Invalid driver package location or selection."
-msgstr "Percorso o selezione del pacchetto di driver non validi."
-
-#: apps/control/main.c
-msgid "Not enough memory to install the package."
-msgstr "Memoria insufficiente per installare il pacchetto."
 
 #: apps/control/main.c
 msgid "You must be an administrator to change driver packages."

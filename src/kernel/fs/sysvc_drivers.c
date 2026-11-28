@@ -625,7 +625,6 @@ static int verify_directory(struct store *st, const char *directory, const struc
 #define PACK_OWNED_MAX (NDP_FILES+NDP_DELETES)
 #define PACK_STEPS (2u*PACK_OWNED_MAX)
 #define PACK_REL 256u
-#define PACK_REL_V1 128u
 #define PACK_PENDING_MAX 256u
 #define FOLDER_ID_COMPAT_WINDOWS 77u /* config/native-layout-folders.json: the Windows folder */
 enum { OWN_COPY=1, OWN_DELETE=2 };
@@ -653,20 +652,6 @@ struct pack_owned_file {
     struct pack_owned item[PACK_OWNED_MAX];
     uint8_t seal[32];
 };
-/* Round 11's owned record (NDF1 version 1, 128-byte paths), read exactly
- * and widened in memory; installed packages keep it until removal. */
-struct pack_owned_v1 {
-    char path[PACK_REL_V1];
-    uint32_t kind, installed_bytes, original, original_bytes, deferred, reserved;
-    uint8_t installed_hash[32], original_hash[32];
-};
-struct pack_owned_file_v1 {
-    char magic[4];
-    uint32_t version, size, count;
-    char package[64];
-    struct pack_owned_v1 item[PACK_OWNED_MAX];
-    uint8_t seal[32];
-};
 struct pack_step {
     char path[PACK_REL], source[64]; /* source: a file of the next package, or oNN.ndp of the previous one */
     uint32_t action, before, before_bytes, after_bytes, source_kind, keep, item, next_owned;
@@ -678,9 +663,9 @@ struct pack_service {
     char package[64], service[64], event_type[16], event_name[64];
     uint32_t flags, existing;
 };
-/* "NDP5" version 2 (round 12). A version-1 plan (round 11, copy-based) is
- * not replayed: its before-images were copies this code no longer reads;
- * recovery then refuses (-EILSEQ) and admission stays closed. */
+/* "NDP5" version 2 (round 12). Round 13 lead decision 3: no Round 11 image
+ * ever ran, so no Round 11 record (plan, owned or restart record, version 1)
+ * exists on any volume; only version 2 is read, any other refuses. */
 struct pack_plan {
     char magic[4];
     uint32_t version, size, count, removing, services;
@@ -702,17 +687,7 @@ struct pack_pending {
     uint32_t after_bytes, owned, keep, item;
     uint8_t seal[32];
 };
-/* Round 11's restart record (NDQ1 version 1): no keep (its original was
- * copied at installation). */
-struct pack_pending_v1 {
-    char magic[4];
-    uint32_t version, size, action;
-    char path[PACK_REL_V1], temp[32], owner[64];
-    uint8_t owner_seal[32], after_hash[32];
-    uint32_t after_bytes, owned;
-    uint8_t seal[32];
-};
-_Static_assert(sizeof(struct pack_owned_v1)==216 && sizeof(struct pack_owned)==344 && sizeof(struct pack_step)==416,
+_Static_assert(sizeof(struct pack_owned)==344 && sizeof(struct pack_step)==416,
                "file effect records");
 struct pack_target { bool exists, in_use, versioned; uint32_t bytes, ms, ls; uint8_t hash[32]; };
 struct pack_claim { bool found; char dir[64]; struct pack_owned owned; unsigned item; };
@@ -722,7 +697,6 @@ struct pack_work {
     struct pack_plan plan;
     struct pack_owned_file next, old, other;
     struct pack_pending pending;
-    struct pack_pending_v1 pending_v1;
     struct pack_claim *claim;       /* [PACK_STEPS], preparation only */
     char (*rel)[PACK_REL];          /* [PACK_STEPS], preparation only */
     unsigned rels;
@@ -917,35 +891,13 @@ static int owned_check(const struct pack_owned_file *o)
 static int owned_read(struct store *st, const char *directory, struct pack_owned_file *o)
 {
     int e = read_blob(st, directory, "files.ndp", o, sizeof(*o));
-    if (!e) return owned_check(o);
-    if (e != -EINVAL) return e;
-    struct pack_owned_file_v1 *v = fs_contig_alloc(sizeof(*v));
-    if (!v) return -ENOMEM;
-    e = read_blob(st, directory, "files.ndp", v, sizeof(*v));
-    uint8_t seal[32];
-    if (!e) {
-        pack_files_seal(v, offsetof(struct pack_owned_file_v1, seal), seal);
-        if (memcmp(v->magic, "NDF1", 4) || v->version != 1 || v->size != sizeof(*v) || v->count > PACK_OWNED_MAX ||
-            !terminated_name(v->package) || memcmp(seal, v->seal, 32)) e = -EILSEQ;
-    }
-    if (!e) {
-        memset(o, 0, sizeof(*o)); memcpy(o->magic, "NDF1", 4); o->version = 2; o->size = sizeof(*o); o->count = v->count;
-        memcpy(o->package, v->package, sizeof(o->package));
-        for (unsigned i = 0; !e && i < v->count; i++) {
-            const struct pack_owned_v1 *a = &v->item[i]; struct pack_owned *b = &o->item[i];
-            if (!has_nul(a->path, PACK_REL_V1)) { e = -EILSEQ; break; }
-            memcpy(b->path, a->path, PACK_REL_V1); b->kind = a->kind; b->installed_bytes = a->installed_bytes;
-            b->original = a->original; b->original_bytes = a->original_bytes; b->deferred = a->deferred;
-            memcpy(b->installed_hash, a->installed_hash, 32); memcpy(b->original_hash, a->original_hash, 32);
-        }
-    }
-    fs_contig_free(v, sizeof(*v));
-    return e;
+    if (e == -EINVAL) return -EILSEQ; /* another size: not a version-2 record */
+    return e ? e : owned_check(o);
 }
 static int plan_read(struct store *st, struct pack_plan *p)
 {
     int e = read_blob(st, PACK_JOURNAL, "files.ndp", p, sizeof(*p));
-    if (e == -EINVAL) return -EILSEQ; /* a round 11 (version 1) plan: not replayed */
+    if (e == -EINVAL) return -EILSEQ; /* another size: not a version-2 plan */
     if (e) return e;
     uint8_t seal[32]; pack_files_seal(p, offsetof(struct pack_plan, seal), seal);
     if (memcmp(p->magic, "NDP5", 4) || p->version != 2 || p->size != sizeof(*p) || p->count > PACK_STEPS ||
@@ -1510,28 +1462,16 @@ static int pack_files_recover(struct store *st, bool commit, const struct ndp_ma
     pack_files_done(w);
     return e;
 }
-/* One restart record, either version, as version 2 (round 11's carry no
- * keep: their originals were copied at installation). -EILSEQ: unreadable. */
+/* One version-2 restart record. -EILSEQ: unreadable. */
 static int pending_read(struct store *st, struct pack_work *w, const char *name)
 {
     struct pack_pending *q = &w->pending; uint8_t seal[32];
     int e = read_blob(st, PACK_PENDING, name, q, sizeof(*q));
+    if (e == -EINVAL) e = -EILSEQ;
     if (!e) {
         pack_files_seal(q, offsetof(struct pack_pending, seal), seal);
         if (memcmp(q->magic, "NDQ1", 4) || q->version != 2 || q->size != sizeof(*q) || memcmp(seal, q->seal, 32) ||
             !has_nul(q->path, sizeof(q->path)) || q->keep > 1 || (q->keep && (!q->owned || q->item >= PACK_OWNED_MAX))) e = -EILSEQ;
-    } else if (e == -EINVAL) {
-        struct pack_pending_v1 *v = &w->pending_v1;
-        e = read_blob(st, PACK_PENDING, name, v, sizeof(*v));
-        if (!e) pack_files_seal(v, offsetof(struct pack_pending_v1, seal), seal);
-        if (!e && (memcmp(v->magic, "NDQ1", 4) || v->version != 1 || v->size != sizeof(*v) || memcmp(seal, v->seal, 32) ||
-                   !has_nul(v->path, sizeof(v->path)))) e = -EILSEQ;
-        if (!e) {
-            memset(q, 0, sizeof(*q)); memcpy(q->magic, "NDQ1", 4); q->version = 2; q->size = sizeof(*q); q->action = v->action;
-            memcpy(q->path, v->path, sizeof(v->path)); memcpy(q->temp, v->temp, sizeof(q->temp)); memcpy(q->owner, v->owner, 64);
-            memcpy(q->owner_seal, v->owner_seal, 32); memcpy(q->after_hash, v->after_hash, 32);
-            q->after_bytes = v->after_bytes; q->owned = v->owned;
-        }
     }
     if (!e && (!terminated_name(q->owner) || !has_nul(q->temp, sizeof(q->temp)) ||
                (q->action != STEP_RESTART_WRITE && q->action != STEP_RESTART_DELETE))) e = -EILSEQ;

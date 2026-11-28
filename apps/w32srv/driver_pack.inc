@@ -25,7 +25,8 @@ static int driver_object(const struct ndp_reg_object *o)
     for(const char *p=o->key;*p;p++) {
         if(*p=='\\') { if(!n) return 0;n=0; }
         else {
-            if(*p=='/' || *p==':' || *p=='*' || *p=='?' ||
+            /* as ndp_registry_path: '/' separates private views */
+            if(*p=='/' ||
                (*p=='.' && !n && (!p[1] || p[1]=='.' || p[1]=='\\'))) return 0;
             n++;
         }
@@ -389,6 +390,191 @@ int wr_ndp_publish(void *ctx,struct wr_server *s)
 void wr_ndp_drop(struct wr_ndp_batch *b)
 {
     if(!b) return;
+    /* fx-ndis round 13: a capture view's helper handles. */
+    while(b->shadow.handles) { struct wr_handle *h=b->shadow.handles;b->shadow.handles=h->next;free(h); }
     while(b->shadow.keys) { struct wr_key *k=b->shadow.keys;b->shadow.keys=k->next;free_values(k->values);free(k->name);free(k); }
     free(b->shadow.mounts);free(b->map);free(b);
+}
+/* fx-ndis round 13 (co-installer capture). A detached batch is never
+ * published: it is the helper process's registry (view) or what SetupAPI's
+ * default handlers alone produce (reference). */
+struct wr_server *wr_ndp_batch_server(struct wr_ndp_batch *b) { return b?&b->shadow:NULL; }
+/* A capture batch outlives the request that staged it: the helper's
+ * requests arrive later, after other clients' requests may have switched
+ * the live profile (select_profile frees the primary HKEY_USERS tree and
+ * installs a new root). Only the roots of unaffected hives are shared with
+ * the live tree after wr_ndp_stage (the mounted user branches hang from the
+ * live HKEY_USERS root), so the batch gets its own empty HKEY_USERS root,
+ * HKCC/HKDD become absent, the live map is dropped and the batch can never
+ * be published. Call in the staging request. */
+int wr_ndp_detach(struct wr_ndp_batch *b)
+{
+    if(!b || b->published || !b->original.server || !b->original.server->secured) return -EINVAL;
+    struct wr_server *live=b->original.server;struct wr_key *users=NULL,*live_users=live->roots[1];
+    /* The helper process may still hold handle ids of the live server
+     * (opened before it joined; ntdll caches opens): the batch numbers its
+     * own handles in a disjoint range, so such an id is never another key
+     * of the batch (resolve answers ERROR_INVALID_HANDLE). The secured
+     * server numbers handles upward from 1 (wr_new_id). */
+    if(live->next_id>=WR_NDP_DETACHED_IDS-0x10000000u) return -EOVERFLOW;
+    b->shadow.next_id=WR_NDP_DETACHED_IDS;
+    for(unsigned i=0;i<4;i++) {
+        if(!live->roots[i] || driver_copy_of(b,live->roots[i])!=live->roots[i]) continue; /* copied with its hive */
+        if(i==0) return -EINVAL;   /* the machine root is always staged */
+        b->shadow.roots[i]=NULL;
+    }
+    if(live_users && !b->shadow.roots[1]) {
+        if(sizeof(struct wr_key)+strlen(live_users->name)+1>3u*W32R_TEXT-b->allocated) return -E2BIG;
+        users=calloc(1,sizeof(*users));if(!users) return -ENOMEM;
+        users->name=strdup(live_users->name);if(!users->name) { free(users);return -ENOMEM; }
+        users->hive=live_users->hive;b->allocated+=sizeof(*users)+strlen(users->name)+1;
+        users->next=b->shadow.keys;b->shadow.keys=users;b->shadow.roots[1]=users;
+    }
+    /* Every parent is now the batch's own key or NULL; anything else would
+     * be a live pointer the profile maintenance may free. */
+    for(struct wr_key *k=b->shadow.keys;k;k=k->next) {
+        if(k==users || !k->parent) continue;
+        if(users && k->parent==live_users) { k->parent=users;continue; }
+        if(driver_live_of(b,k->parent)==k->parent) return -EINVAL;
+    }
+    free(b->map);b->map=NULL;b->count=0;
+    memset(&b->original,0,sizeof(b->original));b->published=1;
+    return 0;
+}
+uint32_t wr_ndp_batch_dispatch(struct wr_ndp_batch *b,uint32_t pid,const void *in,size_t n,void *out,size_t cap,size_t *used)
+{
+    struct w32r_reply r={.version=W32R_VERSION,.error=87};struct w32r_request q;
+    if(!b || !out || !used || cap<sizeof(r)) return 87;
+    *used=sizeof(r);
+    if(n>=sizeof(q)) {
+        memcpy(&q,in,sizeof(q));
+        /* The helper's own keys: HKLM, HKCU (its user's branch), HKCR and
+         * its handles. HKU, HKCC and HKDD would reach keys the batch shares
+         * with the live registry; loaded hives and compatibility records
+         * are not part of a device installation. RegFlushKey succeeds: the
+         * transaction persists what the capture records. */
+        if(q.op<W32R_OPEN || q.op>W32R_FLUSH || q.key==W32R_HKU || q.key==W32R_HKCC || q.key==W32R_HKDD) r.error=5;
+        else if(q.op==W32R_FLUSH) r.error=0;
+        else return wr_dispatch(&b->shadow,pid,in,n,out,cap,used);
+    }
+    memcpy(out,&r,sizeof(r));return 0;
+}
+struct delta_index { struct wr_key **keys; size_t count; };
+static int delta_order(const void *a,const void *b)
+{
+    uintptr_t x=(uintptr_t)(*(struct wr_key *const *)a)->parent,y=(uintptr_t)(*(struct wr_key *const *)b)->parent;
+    return x<y?-1:x>y;
+}
+static int delta_index_build(struct wr_server *s,struct delta_index *x)
+{
+    size_t n=0;for(struct wr_key *k=s->keys;k;k=k->next) if(!k->deleted) n++;
+    x->keys=malloc((n?n:1)*sizeof(*x->keys));x->count=0;if(!x->keys) return -ENOMEM;
+    for(struct wr_key *k=s->keys;k;k=k->next) if(!k->deleted) x->keys[x->count++]=k;
+    qsort(x->keys,x->count,sizeof(*x->keys),delta_order);return 0;
+}
+static size_t delta_children(const struct delta_index *x,const struct wr_key *parent,struct wr_key ***first)
+{
+    size_t lo=0,hi=x->count;
+    while(lo<hi) { size_t mid=(lo+hi)/2;if((uintptr_t)x->keys[mid]->parent<(uintptr_t)parent) lo=mid+1;else hi=mid; }
+    size_t end=lo;while(end<x->count && x->keys[end]->parent==parent) end++;
+    *first=x->keys+lo;return end-lo;
+}
+struct delta_walk {
+    struct delta_index view,ref;
+    const struct wr_key *view_root,*ref_root;
+    unsigned hive;
+    uint32_t root,uid;
+    struct wr_ndp_delta d;
+    int (*emit)(void *,const struct wr_ndp_delta *);
+    void *ctx;
+};
+/* The ANSI path of k below its hive's root, built only for a change: the
+ * live registry may hold names the system code page cannot represent, and
+ * only a key the co-installer changed must be representable. */
+static int delta_path(const struct wr_key *k,const struct wr_key *root,char out[128])
+{
+    const struct wr_key *chain[64];unsigned n=0;
+    for(;k && k!=root;k=k->parent) { if(n==64) return -E2BIG;chain[n++]=k; }
+    if(k!=root) return -EINVAL;
+    size_t at=0;out[0]=0;
+    while(n--) {
+        char ansi[512];if(!ciuki_reg_name_convert(chain[n]->name,1,ansi,sizeof(ansi))) return -EILSEQ;
+        size_t len=strlen(ansi);if(at+(at?1:0)+len>=128) return -E2BIG;
+        if(at) out[at++]='\\';
+        memcpy(out+at,ansi,len+1);at+=len;
+    }
+    return 0;
+}
+static void delta_reset(struct delta_walk *w,uint32_t op)
+{ memset(&w->d,0,sizeof(w->d));w->d.root=w->root;w->d.uid=w->uid;w->d.op=op; }
+static int delta_value(struct delta_walk *w,const struct wr_key *k,const struct wr_key *root,const struct wr_value *v,uint32_t op)
+{
+    struct wr_ndp_delta *d=&w->d;delta_reset(w,op);
+    int e=delta_path(k,root,d->key);if(e) return e;
+    if(!ciuki_reg_name_convert(v->name,1,d->name,sizeof(d->name)) || !ciuki_reg_ansi_name(d->name,sizeof(d->name))) return -EILSEQ;
+    if(op==NDC_SET) {
+        d->type=v->type;
+        if(v->type==NDP_STRING || v->type==NDP_EXPAND_STRING || v->type==NDP_MULTI_STRING) {
+            if(v->bytes<2 || v->bytes%2 || v->data[v->bytes-1] || v->data[v->bytes-2]) return -EILSEQ;
+            size_t produced,required;
+            enum ciuki_ansi_result r=ciuki_ansi_from_utf16(ciuki_system_ansi_page(),v->data,v->bytes/2,d->data,sizeof(d->data),&produced,&required);
+            if(r!=CIUKI_ANSI_OK) return r==CIUKI_ANSI_SHORT?-E2BIG:-EILSEQ;
+            d->bytes=(uint32_t)produced;
+        } else {
+            if(v->bytes>NDP_DATA) return -E2BIG;
+            d->bytes=v->bytes;if(v->bytes) memcpy(d->data,v->data,v->bytes);
+        }
+    }
+    return w->emit(w->ctx,d);
+}
+static int delta_key(struct delta_walk *w,const struct wr_key *k,const struct wr_key *root,uint32_t op)
+{
+    delta_reset(w,op);int e=delta_path(k,root,w->d.key);
+    return e?e:w->emit(w->ctx,&w->d);
+}
+static int delta_same(const struct wr_value *a,const struct wr_value *b)
+{ return a->type==b->type && a->bytes==b->bytes && (!a->bytes || !memcmp(a->data,b->data,a->bytes)); }
+static int delta_child(struct delta_walk *w,const struct wr_key *k)
+{ return k->hive==w->hive && !wr_reserved_key(k); }
+/* v: a view key; r: the reference key of the same path, or NULL. */
+static int delta_recurse(struct delta_walk *w,struct wr_key *v,struct wr_key *r,unsigned depth)
+{
+    if(depth>64) return -E2BIG;
+    int e=0;
+    if(!r && v!=w->view_root) { e=delta_key(w,v,w->view_root,NDC_KEY);if(e) return e; }
+    for(struct wr_value *x=v->values;x;x=x->next) {
+        struct wr_value *y=r?value(r,x->name):NULL;
+        if(!y || !delta_same(x,y)) { e=delta_value(w,v,w->view_root,x,NDC_SET);if(e) return e; }
+    }
+    for(struct wr_value *y=r?r->values:NULL;y;y=y->next)
+        if(!value(v,y->name)) { e=delta_value(w,v,w->view_root,y,NDC_DELETE);if(e) return e; }
+    struct wr_key **vc=NULL,**rc=NULL;
+    size_t vn=delta_children(&w->view,v,&vc),rn=r?delta_children(&w->ref,r,&rc):0;
+    for(size_t i=0;i<vn;i++) if(delta_child(w,vc[i])) {
+        struct wr_key *match=NULL;
+        for(size_t j=0;j<rn && !match;j++) if(delta_child(w,rc[j]) && wr_equal(vc[i]->name,rc[j]->name)) match=rc[j];
+        e=delta_recurse(w,vc[i],match,depth+1);if(e) return e;
+    }
+    for(size_t j=0;j<rn;j++) if(delta_child(w,rc[j])) {
+        int found=0;
+        for(size_t i=0;i<vn && !found;i++) if(delta_child(w,vc[i]) && wr_equal(vc[i]->name,rc[j]->name)) found=1;
+        if(!found) { e=delta_key(w,rc[j],w->ref_root,NDC_TREE);if(e) return e; }
+    }
+    return 0;
+}
+int wr_ndp_batch_diff(struct wr_ndp_batch *view,struct wr_ndp_batch *reference,
+                      int (*emit)(void *,const struct wr_ndp_delta *),void *ctx)
+{
+    if(!view || !reference || !emit || view->view.count!=reference->view.count) return -EINVAL;
+    struct delta_walk *w=calloc(1,sizeof(*w));if(!w) return -ENOMEM;
+    w->emit=emit;w->ctx=ctx;
+    int e=delta_index_build(&view->shadow,&w->view);
+    if(!e) e=delta_index_build(&reference->shadow,&w->ref);
+    for(unsigned i=0;!e && i<view->view.count;i++) {
+        const struct wr_ndp_root *a=&view->view.roots[i],*b=&reference->view.roots[i];
+        if(a->root!=b->root || a->uid!=b->uid || a->key->hive!=b->key->hive) { e=-EINVAL;break; }
+        w->hive=a->key->hive;w->root=a->root;w->uid=a->uid;w->view_root=a->key;w->ref_root=b->key;
+        e=delta_recurse(w,a->key,b->key,0);
+    }
+    free(w->view.keys);free(w->ref.keys);free(w);return e;
 }

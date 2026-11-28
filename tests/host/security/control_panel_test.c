@@ -269,6 +269,8 @@ int ciuki_sntp(struct ciuki_sntp *record, uint32_t operation)   /* fx-sntp Inter
 { (void)record; (void)operation; errno=ENOSYS; return -1; }
 int ciuki_driver_pack(struct ciuki_driver_pack_job *record)
 { (void)record; errno=ENOSYS; return -1; }
+int ciuki_driver_control(struct ciuki_driver_control *record)   /* fx-ndis Device Manager Disable/Enable (main.c pack_control) */
+{ (void)record; errno=ENOSYS; return -1; }
 int ciuki_firmware_inventory(struct ciuki_firmware_page *record)
 { (void)record; errno=ENOSYS; return -1; }
 int ciuki_power_events(struct ciuki_power_events *record)

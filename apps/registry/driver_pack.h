@@ -5,12 +5,16 @@
 #include "broker.h"
 #include "../w32srv/driver_pack.h"
 #include "../../sdk/private/ndis_store.h"
+#include "../../sdk/private/ndis_capture.h"
 struct rb_ndp_store {
     void *context;
     /* Production supplies only the accepted endpoint for lease. Pointer
      * arguments are copied by call 99; READ streams <= NDS_PAGE bytes. */
     int (*call)(void *,uintptr_t,struct nds_request *,const void *manifest,
                 const void *sources,const char *root,void *out);
+    /* fx-ndis round 13: unpredictable bytes for a capture join token
+     * (getentropy in production). NULL refuses captures. */
+    int (*entropy)(void *,void *,size_t);
 };
 int rb_ndp_exchange(struct rb_broker *,unsigned,unsigned,const uint8_t *,size_t,uint8_t *,size_t,size_t *);
 struct rb_ndp_participant {
@@ -43,6 +47,9 @@ struct rb_ndp_package {
     const struct ndp_manifest *manifest;
     ndp_reader read;
     void *context;
+    /* fx-ndis round 13: the broker's retained co-installer capture the
+     * manifest carries (capture_seal), NULL for the INF-only form. */
+    const struct ndp_capture *capture;
 };
 /* Private in-process trusted store binding, not a wire operation. Both readers
  * must retain verified immutable SYSTEM store snapshots. next NULL removes old;
@@ -104,5 +111,31 @@ int rb_ndp_persist(struct rb_ndp_participant *,struct rb_ndp_store *,uint32_t lo
 int rb_ndp_execute(struct rb_ndp_participant *,struct rb_ndp_store *,uint32_t lo,uint32_t hi,
                    const struct rb_ndp_checkpoint *);
 int rb_ndp_recovery_open(struct rb_ndp_store *,struct nds_request *,struct rb_ndp_checkpoint **);
+/* fx-ndis round 13 (lead decision 1, device co-installers). One capture
+ * session at a time, owned by the uploading administrator's link:
+ * rb_ndp_capture_begin (RB_NDP_CAPTURE: reopen/verify the staged INF-only
+ * package, prepare its plan, copy the live hives twice, synthesize the
+ * device's Enum/Class/Services keys), the helper link's W32R_DRIVER_CAPTURE
+ * (JOIN, PHASE) and registry requests on the view, rb_ndp_capture_end
+ * (RB_NDP_CAPTURE_END: the net changes as a sealed ndp_capture record),
+ * and EXECUTE's use of that record (rb_ndp_capture_take). */
+int rb_ndp_capture_begin(struct rb_broker *,unsigned slot,const uint8_t *upload,size_t n,uint8_t out[64]);
+int rb_ndp_capture_end(struct rb_broker *,unsigned slot,uint8_t out[64]);
+void rb_ndp_capture_abort(struct rb_broker *,unsigned slot);
+/* Win32 side: 1 when slot is the joined helper, then *result is set. */
+int rb_ndp_capture_helper(struct rb_broker *,unsigned slot);
+int rb_ndp_capture_w32(struct rb_broker *,unsigned slot,const struct rb_identity *,const void *,size_t,
+                       void *,size_t,size_t *);
+int rb_ndp_capture_dispatch(struct rb_broker *,unsigned slot,const void *,size_t,void *,size_t,size_t *);
+/* The ended capture of this link for the INF-only package base (its seal),
+ * or NULL. Borrowed until rb_ndp_capture_abort. */
+const struct ndp_capture *rb_ndp_capture_take(struct rb_broker *,unsigned slot,const struct ndp_manifest *base);
+/* A link closes: its session ends (owner) or loses its helper. */
+void rb_ndp_capture_disconnect(struct rb_broker *,unsigned slot);
+void rb_ndp_capture_destroy(struct rb_broker *);
+/* Inside RB_NDP_CAPTURE, once the participant prepared the INF-only plan:
+ * build the session's view and reference copies. Internal. */
+int rb_ndp_capture_build(struct rb_broker *,unsigned slot,struct rb_ndp_participant *,
+                         const struct ndp_manifest *next,const struct ndp_reg_plan *,uint8_t out[64]);
 int rb_ndp_recovery_end(struct rb_ndp_store *,const struct nds_request *,int finish);
 #endif

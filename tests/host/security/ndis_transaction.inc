@@ -89,7 +89,7 @@ static int ndtx_call(void *ctx,uintptr_t lease,struct nds_request *r,const void 
     if(!e && (r->action==NDS_READ || r->action==NDS_RECOVER_READ)) CHECK(!ua_read(systemp.p->memory,out,r->buffer,r->bytes));
     return e;
 }
-static struct rb_ndp_store ndtx_store={NULL,ndtx_call};
+static struct rb_ndp_store ndtx_store={NULL,ndtx_call,NULL};
 static void ndtx_log(void *ctx,const char *line) { (void)ctx;fprintf(stderr,"%s\n",line); }
 static void ndtx_start(void)
 {

@@ -1,0 +1,420 @@
+/* fx-ndis round 13 (lead decision 1): the SYSTEM REGISTRY participant's
+ * device co-installer capture. An INF's CoInstallers32 DLLs run in
+ * ndhelper.exe, an isolated Win32 process of the installing administrator;
+ * its registry requests go to a detached copy of the live hives (the view),
+ * never to the live registry. The view starts as the live registry with the
+ * device as SetupAPI shows it to co-installers (its Enum instance key and
+ * the Net class key); DIF_REGISTER_COINSTALLERS' default handler adds the
+ * driver key with CoInstallers32, DIF_INSTALLDEVICE's the package's own
+ * registry effects (the prepared INF plan, its private driver-key, service
+ * and event-log values, the SetupAPI driver-key/service values). A second
+ * copy (the reference) holds what those default handlers alone produce; the
+ * view's differences from it are the co-installers' net changes, recorded
+ * as a sealed ndp_capture that the next EXECUTE of the same package applies
+ * inside the same SYSTEM transaction (declared, package-owned effects,
+ * undone by its rollback and by removal).
+ * Sources: Microsoft "Co-installer Operation", "DIF_REGISTER_COINSTALLERS",
+ * "DIF_INSTALLDEVICE", "INF DDInstall.CoInstallers Section", "Identifiers
+ * for PCI Devices"; Wine 10.0 dlls/setupapi/devinst.c (create_device,
+ * open_driver_key, SetupDiOpenDeviceInfoW, SetupDiCallClassInstaller).
+ * SPDX-License-Identifier: GPL-2.0-only */
+#include "driver_pack.h"
+#include "../control/driver_pack.h"
+#include <ciuki/sha256.h>
+#include <errno.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+extern struct wr_key *rb_user_branch(struct rb_broker *,const struct rb_identity *);
+#define NET_GUID "{4D36E972-E325-11CE-BFC1-08002BE10318}"
+#define CONTROL_CLASS "System\\CurrentControlSet\\Control\\Class\\" NET_GUID
+#define DRIVER_KEY CONTROL_CLASS "\\0000"
+#define SERVICES "System\\CurrentControlSet\\Services"
+#define DIF_INSTALLDEVICE 0x02u
+#define DIF_INSTALLINTERFACES 0x20u
+#define DIF_REGISTER_COINSTALLERS 0x22u
+enum { CAPTURE_OPEN=1, CAPTURE_JOINED, CAPTURE_ENDED };
+enum { PHASE_REGISTERED=1, PHASE_INSTALLED=2 };
+struct rb_ndp_capture {
+    unsigned state,owner_slot,helper_slot,phases,dif_count;
+    uintptr_t owner,helper;
+    struct rb_identity subject;
+    uint8_t token[W32R_CAPTURE_TOKEN];
+    struct ndp_manifest *base;
+    struct ndp_reg_plan *plan;
+    struct wr_ndp_batch *view,*reference;
+    struct ndp_reg_io view_io,reference_io;
+    char instance[96],device[128],service[128],eventlog[128];
+    uint32_t difs[NDC_DIF_MAX];
+    struct ndp_capture *record;
+};
+static void session_drop(struct rb_ndp_capture *s)
+{
+    if(!s) return;
+    wr_ndp_drop(s->view);wr_ndp_drop(s->reference);
+    if(s->record) { memset(s->record,0,sizeof(*s->record));free(s->record); }
+    free(s->plan);free(s->base);memset(s,0,sizeof(*s));free(s);
+}
+static int object(struct ndp_reg_object *o,uint32_t root,uint32_t uid,uint32_t kind,const char *key,const char *name)
+{
+    memset(o,0,sizeof(*o));o->root=root;o->uid=uid;o->kind=kind;
+    if(strlen(key)>=sizeof(o->key) || (name && strlen(name)>=sizeof(o->name))) return -E2BIG;
+    strcpy(o->key,key);if(name) strcpy(o->name,name);
+    return 0;
+}
+static int same_state(const struct ndp_reg_state *a,const struct ndp_reg_state *b)
+{ return a->present==b->present && a->type==b->type && a->bytes==b->bytes && !memcmp(a->data,b->data,a->bytes); }
+/* Every ancestor first, as RegCreateKeyEx creates intermediate keys. */
+static int ensure_key(const struct ndp_reg_io *io,uint32_t root,uint32_t uid,const char *key)
+{
+    size_t n=strlen(key);if(n>=128) return -E2BIG;
+    for(size_t i=1;i<=n;i++) if(key[i]=='\\' || !key[i]) {
+        char part[128];memcpy(part,key,i);part[i]=0;
+        struct ndp_reg_object o;int e=object(&o,root,uid,NDP_OBJECT_KEY,part,NULL);if(e) return e;
+        struct ndp_reg_state now;e=io->read(io->ctx,&o,&now);if(e) return e;
+        if(now.present) continue;
+        struct ndp_reg_state to={.present=1};memcpy(to.owner,now.owner,32);
+        e=io->compare_exchange(io->ctx,&o,&now,&to);if(e) return e;
+    }
+    return 0;
+}
+/* Set exactly (a default handler's write), whatever the object held. */
+static int force(const struct ndp_reg_io *io,const struct ndp_reg_object *o,const struct ndp_reg_state *want)
+{
+    struct ndp_reg_state now;int e=io->read(io->ctx,o,&now);if(e) return e;
+    struct ndp_reg_state to=*want;memcpy(to.owner,now.owner,32);
+    if(same_state(&now,&to)) return 0;
+    if(to.present && (e=ensure_key(io,o->root,o->uid,o->key))) return e;
+    if(o->kind==NDP_OBJECT_KEY && to.present) return 0; /* ensure_key made it */
+    e=io->compare_exchange(io->ctx,o,&now,&to);
+    /* A key the helper filled stays, as SetupAPI never removes another
+     * writer's subkeys. */
+    if(e==-ENOTEMPTY && o->kind==NDP_OBJECT_KEY && !to.present) e=0;
+    return e;
+}
+static int put(const struct ndp_reg_io *io,const char *key,const char *name,uint32_t type,const void *data,uint32_t bytes)
+{
+    struct ndp_reg_object o;int e=object(&o,NDP_HKLM,0,NDP_OBJECT_VALUE,key,name);if(e) return e;
+    if(bytes>NDP_DATA || !ndp_data_valid(type,data,bytes)) return -E2BIG;
+    struct ndp_reg_state want={.present=1,.type=type,.bytes=bytes};memcpy(want.data,data,bytes);
+    return force(io,&o,&want);
+}
+static int put_string(const struct ndp_reg_io *io,const char *key,const char *name,const char *text)
+{ return put(io,key,name,NDP_STRING,text,(uint32_t)strlen(text)+1); }
+static int put_dword(const struct ndp_reg_io *io,const char *key,const char *name,uint32_t value)
+{ uint8_t b[4]={(uint8_t)value,(uint8_t)(value>>8),(uint8_t)(value>>16),(uint8_t)(value>>24)};return put(io,key,name,NDP_DWORD,b,4); }
+/* A value written only where absent: the class key's own description. */
+static int put_absent(const struct ndp_reg_io *io,const char *key,const char *name,const char *text)
+{
+    struct ndp_reg_object o;int e=object(&o,NDP_HKLM,0,NDP_OBJECT_VALUE,key,name);if(e) return e;
+    struct ndp_reg_state now;e=io->read(io->ctx,&o,&now);if(e) return e;
+    return now.present?0:put_string(io,key,name,text);
+}
+static uint32_t multi(uint8_t out[NDP_DATA],const char *const *list,unsigned n)
+{
+    size_t at=0;
+    for(unsigned i=0;i<n;i++) {
+        size_t len=strlen(list[i])+1;if(at+len+1>NDP_DATA) return 0;
+        memcpy(out+at,list[i],len);at+=len;
+    }
+    out[at++]=0;return (uint32_t)at;
+}
+/* The PCI identifiers Windows' PCI driver reports for a function of class
+ * 02/00/00 (Microsoft "Identifiers for PCI Devices"): hardware IDs most
+ * specific first, then compatible IDs. */
+static int pci_ids(const struct ndp_device *d,uint8_t hw[NDP_DATA],uint32_t *hw_bytes,uint8_t cp[NDP_DATA],uint32_t *cp_bytes)
+{
+    char a[64],b[64],c[64],e[64],f[64],g[64],h[64],i[64],j[64],k[64],l[64];
+    snprintf(a,64,"PCI\\VEN_%04X&DEV_%04X&SUBSYS_%04X%04X&REV_%02X",d->vendor,d->device,d->sub_device,d->sub_vendor,d->revision);
+    snprintf(b,64,"PCI\\VEN_%04X&DEV_%04X&SUBSYS_%04X%04X",d->vendor,d->device,d->sub_device,d->sub_vendor);
+    snprintf(c,64,"PCI\\VEN_%04X&DEV_%04X&CC_020000",d->vendor,d->device);
+    snprintf(e,64,"PCI\\VEN_%04X&DEV_%04X&CC_0200",d->vendor,d->device);
+    snprintf(f,64,"PCI\\VEN_%04X&DEV_%04X&REV_%02X",d->vendor,d->device,d->revision);
+    snprintf(g,64,"PCI\\VEN_%04X&DEV_%04X",d->vendor,d->device);
+    snprintf(h,64,"PCI\\VEN_%04X&CC_020000",d->vendor);
+    snprintf(i,64,"PCI\\VEN_%04X&CC_0200",d->vendor);
+    snprintf(j,64,"PCI\\VEN_%04X",d->vendor);
+    snprintf(k,64,"PCI\\CC_020000");snprintf(l,64,"PCI\\CC_0200");
+    const char *hwl[]={a,b,c,e},*cpl[]={f,g,h,i,j,k,l};
+    *hw_bytes=multi(hw,hwl,4);*cp_bytes=multi(cp,cpl,7);
+    return *hw_bytes && *cp_bytes?0:-E2BIG;
+}
+static void names(struct rb_ndp_capture *s)
+{
+    dp_instance_id(&s->base->device,s->instance);
+    snprintf(s->device,sizeof(s->device),"System\\CurrentControlSet\\Enum\\%s",s->instance);
+    snprintf(s->service,sizeof(s->service),SERVICES "\\%s",s->base->service);
+    snprintf(s->eventlog,sizeof(s->eventlog),SERVICES "\\EventLog\\System\\%s",s->base->service);
+}
+/* The device before its driver is installed: Wine's SetupDiOpenDeviceInfoW
+ * needs the instance key with ClassGUID; create_device writes ClassGUID and
+ * Class (SetupDiClassNameFromGuidW reads the class key's Class value). */
+static int synth_device(const struct rb_ndp_capture *s,const struct ndp_reg_io *io)
+{
+    const struct ndp_manifest *m=s->base;const struct ndp_device *d=&m->device;
+    uint8_t hw[NDP_DATA],cp[NDP_DATA];uint32_t hn,cn;char location[64];
+    int e=pci_ids(d,hw,&hn,cp,&cn);
+    if(!e) e=put_absent(io,CONTROL_CLASS,"Class","Net");
+    if(!e) e=put_absent(io,CONTROL_CLASS,"","Network adapters");
+    if(!e) e=put(io,s->device,"HardwareID",NDP_MULTI_STRING,hw,hn);
+    if(!e) e=put(io,s->device,"CompatibleIDs",NDP_MULTI_STRING,cp,cn);
+    if(!e) e=put_string(io,s->device,"ClassGUID",NET_GUID);
+    if(!e) e=put_string(io,s->device,"Class","Net");
+    if(!e) e=put_string(io,s->device,"DeviceDesc",m->name);
+    if(!e) e=put_string(io,s->device,"Mfg",m->provider);
+    snprintf(location,sizeof(location),"PCI bus %u, device %u, function %u",d->bus,d->slot,d->function);
+    if(!e) e=put_string(io,s->device,"LocationInformation",location);
+    if(!e) e=put_dword(io,s->device,"ConfigFlags",0);
+    return e;
+}
+/* DIF_REGISTER_COINSTALLERS' default handler (SetupDiRegisterCoDeviceInstallers):
+ * the driver key with CoInstallers32, named by the instance's Driver value. */
+static int synth_register(const struct rb_ndp_capture *s,const struct ndp_reg_io *io)
+{
+    const struct ndp_manifest *m=s->base;char entry[NDP_HELPERS][136];const char *list[NDP_HELPERS];uint8_t value[NDP_DATA];
+    for(unsigned i=0;i<m->helper_count;i++) {
+        snprintf(entry[i],sizeof(entry[i]),"%s,%s",ndp_destination_name(m,m->helpers[i].file),m->helpers[i].entry);list[i]=entry[i];
+    }
+    uint32_t n=multi(value,list,m->helper_count);if(!n) return -E2BIG;
+    int e=put(io,DRIVER_KEY,"CoInstallers32",NDP_MULTI_STRING,value,n);
+    if(!e) e=put_string(io,s->device,"Driver",NET_GUID "\\0000");
+    return e;
+}
+static int private_target(const struct rb_ndp_capture *s,const char *key,char out[128])
+{
+    const char *base=!strncmp(key,"adapter/",8)?DRIVER_KEY:!strncmp(key,"service/",8)?s->service:
+                     !strncmp(key,"eventlog/",9)?s->eventlog:!strncmp(key,"device/",7)?s->device:NULL;
+    if(!base) return -EINVAL;
+    const char *rest=strchr(key,'/')+1;
+    int n=snprintf(out,128,"%s%s%s",base,*rest?"\\":"",rest);
+    return n<0 || n>=128?-E2BIG:0;
+}
+/* DIF_INSTALLDEVICE's default handler: the package's prepared INF plan, its
+ * private values where SetupAPI writes them (HKR of the driver key, the
+ * service and event-log keys), and what SetupDiInstallDevice and the
+ * service installation record for the device. */
+static int synth_install(const struct rb_ndp_capture *s,const struct ndp_reg_io *io)
+{
+    const struct ndp_manifest *m=s->base;int e=0;
+    for(unsigned i=0;!e && i<s->plan->count;i++) {
+        const struct ndp_reg_change *c=&s->plan->changes[i];
+        e=force(io,&c->object,&c->after);
+    }
+    char date[96]="",version[96]="",match[96],image[128],instance_id[40];
+    const char *comma=strchr(m->driver_version,',');
+    if(comma) { snprintf(date,sizeof(date),"%.*s",(int)(comma-m->driver_version),m->driver_version);snprintf(version,sizeof(version),"%s",comma+1); }
+    else snprintf(date,sizeof(date),"%s",m->driver_version);
+    snprintf(match,sizeof(match),"%s",m->hardware_id);for(char *c=match;*c;c++) if(*c>='A' && *c<='Z') *c=(char)(*c+32);
+    snprintf(image,sizeof(image),"system32\\DRIVERS\\%s",ndp_destination_name(m,m->binary));
+    uint8_t h[32];sha256(m->seal,32,h);
+    snprintf(instance_id,sizeof(instance_id),"{%02X%02X%02X%02X-%02X%02X-%02X%02X-%02X%02X-%02X%02X%02X%02X%02X%02X}",
+             h[0],h[1],h[2],h[3],h[4],h[5],h[6],h[7],h[8],h[9],h[10],h[11],h[12],h[13],h[14],h[15]);
+    if(!e) e=put_string(io,DRIVER_KEY,"DriverDesc",m->name);
+    if(!e) e=put_string(io,DRIVER_KEY,"ProviderName",m->provider);
+    if(!e) e=put_string(io,DRIVER_KEY,"DriverDate",date);
+    if(!e && version[0]) e=put_string(io,DRIVER_KEY,"DriverVersion",version);
+    if(!e) e=put_string(io,DRIVER_KEY,"MatchingDeviceId",match);
+    if(!e) e=put_string(io,DRIVER_KEY,"InfPath",m->inf);
+    if(!e) e=put_string(io,DRIVER_KEY,"InfSection",m->install);
+    if(!e) e=put_string(io,DRIVER_KEY,"NetCfgInstanceId",instance_id);
+    if(!e) e=put_string(io,s->device,"Service",m->service);
+    if(!e) e=put_dword(io,s->service,"Type",1);
+    if(!e) e=put_dword(io,s->service,"Start",3);
+    if(!e) e=put_dword(io,s->service,"ErrorControl",1);
+    if(!e) e=put(io,s->service,"ImagePath",NDP_EXPAND_STRING,image,(uint32_t)strlen(image)+1);
+    if(!e) e=put_string(io,s->service,"Group","NDIS");
+    if(!e) e=put_string(io,s->service,"DisplayName",m->name);
+    for(unsigned i=0;!e && i<m->parameter_count;i++) {
+        const struct ndp_parameter *p=ndp_parameter_at(m,i);char key[128];
+        e=private_target(s,p->key,key);if(e) break;
+        if(p->type==NDP_PRIVATE_KEY) e=ensure_key(io,NDP_HKLM,0,key);
+        else e=put(io,key,p->name,p->type,p->data,p->bytes);
+    }
+    return e;
+}
+static void shadow_subject(struct rb_broker *b,struct wr_ndp_batch *batch,const struct rb_identity *c)
+{
+    struct wr_server *s=wr_ndp_batch_server(batch);
+    s->subject.uid=c->uid;s->subject.session=c->session;s->subject.group_count=c->group_count;
+    memcpy(s->subject.groups,c->groups,sizeof(c->groups));
+    struct wr_key *branch=c->uid?rb_user_branch(b,c):NULL;
+    snprintf(s->user_branch,sizeof(s->user_branch),"%s",branch?branch->name:".DEFAULT");
+}
+int rb_ndp_capture_build(struct rb_broker *b,unsigned slot,struct rb_ndp_participant *p,
+                         const struct ndp_manifest *next,const struct ndp_reg_plan *plan,uint8_t out[64])
+{
+    if(!b || !p || !next || !plan || !out || slot>=RB_LINK_MAX) return -EINVAL;
+    if(b->ndp_capture) return -EBUSY;
+    if(!b->ndp || !b->ndp->entropy) return -EOPNOTSUPP;
+    if(next->version<7 || !next->helper_count) return -EINVAL;
+    struct rb_ndp_capture *s=calloc(1,sizeof(*s));if(!s) return -ENOMEM;
+    int e=0;
+    s->base=malloc(sizeof(*s->base));s->plan=malloc(sizeof(*s->plan));
+    if(!s->base || !s->plan) { e=-ENOMEM;goto fail; }
+    *s->base=*next;*s->plan=*plan;names(s);
+    e=wr_ndp_stage(&p->view,&s->view,&s->view_io);
+    if(!e) e=wr_ndp_stage(&p->view,&s->reference,&s->reference_io);
+    /* Both copies outlive this request: no pointer into the live tree. */
+    if(!e) e=wr_ndp_detach(s->view);
+    if(!e) e=wr_ndp_detach(s->reference);
+    if(e) goto fail;
+    shadow_subject(b,s->view,&p->subject);shadow_subject(b,s->reference,&p->subject);
+    e=synth_device(s,&s->view_io);
+    if(!e) e=synth_device(s,&s->reference_io);
+    if(!e) e=synth_register(s,&s->reference_io);
+    if(!e) e=synth_install(s,&s->reference_io);
+    if(!e) e=b->ndp->entropy(b->ndp->context,s->token,sizeof(s->token));
+    if(e) goto fail;
+    s->owner_slot=slot;s->owner=b->links[slot].retained;s->subject=p->subject;s->state=CAPTURE_OPEN;
+    s->helper_slot=RB_LINK_MAX;b->ndp_capture=s;
+    memset(out,0,64);rb_put32(out,1);rb_put32(out+4,NDS_NEXT);rb_put32(out+8,next->helper_count);
+    memcpy(out+16,s->token,16);memcpy(out+32,next->seal,32);return 0;
+fail:
+    session_drop(s);return e;
+}
+static int owner(const struct rb_broker *b,unsigned slot)
+{
+    const struct rb_ndp_capture *s=b->ndp_capture;
+    return s && slot<RB_LINK_MAX && s->owner_slot==slot && b->links[slot].retained==s->owner;
+}
+int rb_ndp_capture_helper(struct rb_broker *b,unsigned slot)
+{
+    const struct rb_ndp_capture *s=b?b->ndp_capture:NULL;
+    return s && s->state==CAPTURE_JOINED && slot<RB_LINK_MAX && s->helper_slot==slot && b->links[slot].retained==s->helper;
+}
+void rb_ndp_capture_abort(struct rb_broker *b,unsigned slot)
+{
+    if(b && owner(b,slot)) { session_drop(b->ndp_capture);b->ndp_capture=NULL; }
+}
+void rb_ndp_capture_disconnect(struct rb_broker *b,unsigned slot)
+{
+    struct rb_ndp_capture *s=b?b->ndp_capture:NULL;if(!s || slot>=RB_LINK_MAX) return;
+    if(s->owner_slot==slot) { session_drop(s);b->ndp_capture=NULL;return; }
+    if(s->helper_slot==slot) { s->helper_slot=RB_LINK_MAX;s->helper=0; }
+}
+void rb_ndp_capture_destroy(struct rb_broker *b)
+{ if(b) { session_drop(b->ndp_capture);b->ndp_capture=NULL; } }
+int rb_ndp_capture_dispatch(struct rb_broker *b,unsigned slot,const void *in,size_t n,void *out,size_t cap,size_t *used)
+{
+    if(!rb_ndp_capture_helper(b,slot)) return -EACCES;
+    return wr_ndp_batch_dispatch(b->ndp_capture->view,b->links[slot].id,in,n,out,cap,used)?-EINVAL:0;
+}
+static uint32_t win32_error(int e) { return e==-ENOMEM?8u:e==-E2BIG?234u:13u; }
+int rb_ndp_capture_w32(struct rb_broker *b,unsigned slot,const struct rb_identity *c,const void *in,size_t n,
+                       void *out,size_t cap,size_t *used)
+{
+    struct w32r_reply r={.version=W32R_VERSION,.error=87};struct w32r_request q;
+    if(!b || !c || !out || !used || cap<sizeof(r) || slot>=RB_LINK_MAX) return -EINVAL;
+    struct rb_ndp_capture *s=b->ndp_capture;
+    if(n<sizeof(q)+2) goto reply;
+    memcpy(&q,in,sizeof(q));
+    const uint8_t *tail=(const uint8_t *)in+sizeof(q);
+    if(q.version!=W32R_VERSION || q.path_bytes!=1 || q.name_bytes!=1 || tail[0] || tail[1] || q.key || q.access || q.flags ||
+       n!=sizeof(q)+2+q.data_bytes) goto reply;
+    if(!s) { r.error=1;goto reply; }
+    if(q.index==W32R_CAPTURE_JOIN) {
+        if(q.data_bytes!=W32R_CAPTURE_TOKEN || q.type) goto reply;
+        uint8_t diff=0;for(unsigned i=0;i<W32R_CAPTURE_TOKEN;i++) diff|=(uint8_t)(tail[2+i]^s->token[i]);
+        /* One helper, of the installing administrator, never the owner link. */
+        r.error=s->state!=CAPTURE_OPEN || diff || slot==s->owner_slot || c->uid!=s->subject.uid ||
+                c->session!=s->subject.session?5u:0u;
+        if(!r.error) { s->state=CAPTURE_JOINED;s->helper_slot=slot;s->helper=b->links[slot].retained; }
+    } else if(q.index==W32R_CAPTURE_PHASE) {
+        if(q.data_bytes) goto reply;
+        if(!rb_ndp_capture_helper(b,slot)) { r.error=5;goto reply; }
+        int e=0;
+        if(q.type==DIF_REGISTER_COINSTALLERS) {
+            if(!(s->phases&PHASE_REGISTERED)) e=synth_register(s,&s->view_io);
+            if(!e) s->phases|=PHASE_REGISTERED;
+        } else if(q.type==DIF_INSTALLINTERFACES) {
+            if(!(s->phases&PHASE_REGISTERED)) { r.error=5;goto reply; }
+        } else if(q.type==DIF_INSTALLDEVICE) {
+            if(!(s->phases&PHASE_REGISTERED)) { r.error=5;goto reply; }
+            if(!(s->phases&PHASE_INSTALLED)) e=synth_install(s,&s->view_io);
+            if(!e) s->phases|=PHASE_INSTALLED;
+        } else goto reply;
+        r.error=e?win32_error(e):0;
+        if(!r.error && s->dif_count<NDC_DIF_MAX) s->difs[s->dif_count++]=q.type;
+    }
+reply:
+    memcpy(out,&r,sizeof(r));*used=sizeof(r);return 0;
+}
+/* The view's differences from the reference, as capture records. */
+struct emitter { struct rb_ndp_capture *s;struct ndp_capture *r;int error; };
+static int below(const char *key,const char *prefix,const char **rest)
+{
+    size_t n=strlen(prefix);
+    for(size_t i=0;i<n;i++) {
+        char a=key[i],b=prefix[i];if(a>='a' && a<='z') a=(char)(a-32);if(b>='a' && b<='z') b=(char)(b-32);
+        if(a!=b) return 0;
+    }
+    if(key[n] && key[n]!='\\') return 0;
+    *rest=key[n]?key+n+1:key+n;return 1;
+}
+static int emit(void *ctx,const struct wr_ndp_delta *d)
+{
+    struct emitter *x=ctx;struct rb_ndp_capture *s=x->s;struct ndp_capture *r=x->r;
+    const char *rest=NULL,*view=NULL;
+    if(d->root==NDP_HKLM) {
+        if(below(d->key,s->device,&rest)) view="device/";
+        else if(below(d->key,DRIVER_KEY,&rest)) view="adapter/";
+        else if(below(d->key,s->eventlog,&rest)) view="eventlog/";
+        else if(below(d->key,s->service,&rest)) view="service/";
+    }
+    if(view) {
+        if(r->private_count==NDP_PARAMS) return -E2BIG;
+        struct ndc_private *p=&r->privates[r->private_count];memset(p,0,sizeof(*p));
+        int n=snprintf(p->value.key,sizeof(p->value.key),"%s%s",view,rest);
+        if(n<0 || (size_t)n>=sizeof(p->value.key)) return -E2BIG;
+        p->op=d->op;
+        if(d->op==NDC_SET || d->op==NDC_DELETE) {
+            strcpy(p->value.name,d->name);
+            if(d->op==NDC_SET) {
+                if(!ndp_data_valid(d->type,d->data,d->bytes)) return -EILSEQ;
+                p->value.type=d->type;p->value.bytes=d->bytes;memcpy(p->value.data,d->data,d->bytes);
+            }
+        } else if(d->op==NDC_KEY) p->value.type=NDP_PRIVATE_KEY;
+        r->private_count++;return 0;
+    }
+    if(r->effect_count==NDP_EFFECTS) return -E2BIG;
+    struct ndp_reg_effect *e=&r->effects[r->effect_count];memset(e,0,sizeof(*e));
+    e->root=d->root;
+    e->operation=d->op==NDC_SET?NDP_REG_SET:d->op==NDC_DELETE?NDP_REG_DELETE:d->op==NDC_KEY?NDP_REG_KEY:NDP_REG_TREE;
+    strcpy(e->value.key,d->key);
+    if(d->op==NDC_SET || d->op==NDC_DELETE) strcpy(e->value.name,d->name);
+    if(d->op==NDC_SET) { e->value.type=d->type;e->value.bytes=d->bytes;memcpy(e->value.data,d->data,d->bytes); }
+    strcpy(e->inf,s->base->inf);strcpy(e->section,NDC_SECTION);e->line=r->effect_count+1;
+    if(!ndp_effect_valid(e)) return -EILSEQ;
+    r->effect_count++;return 0;
+}
+int rb_ndp_capture_end(struct rb_broker *b,unsigned slot,uint8_t out[64])
+{
+    if(!b || !out) return -EINVAL;
+    if(!owner(b,slot)) return -ENOENT;
+    struct rb_ndp_capture *s=b->ndp_capture;
+    if(s->state!=CAPTURE_JOINED || !(s->phases&PHASE_INSTALLED)) return -EPROTO;
+    struct ndp_capture *r=calloc(1,sizeof(*r));struct ndp_manifest *check=malloc(sizeof(*check));
+    int e=r && check?0:-ENOMEM;
+    if(!e) {
+        memcpy(r->magic,"NDC1",4);r->version=NDC_VERSION;r->size=sizeof(*r);memcpy(r->base_seal,s->base->seal,32);
+        for(unsigned i=0;i<s->dif_count;i++) r->dif[i].code=s->difs[i];
+        r->dif_count=s->dif_count;
+        struct emitter x={s,r,0};
+        e=wr_ndp_batch_diff(s->view,s->reference,emit,&x);
+    }
+    if(!e) { dp_capture_seal(r);char why[160];e=dp_capture_apply(check,s->base,r,why); }
+    free(check);
+    if(e) { if(r) { memset(r,0,sizeof(*r));free(r); }return e; }
+    /* The copies are no longer needed: EXECUTE applies the record. */
+    wr_ndp_drop(s->view);wr_ndp_drop(s->reference);s->view=s->reference=NULL;
+    s->record=r;s->state=CAPTURE_ENDED;s->helper_slot=RB_LINK_MAX;s->helper=0;
+    memset(out,0,64);rb_put32(out,1);rb_put32(out+4,r->effect_count);rb_put32(out+8,r->private_count);
+    rb_put32(out+12,r->dif_count);memcpy(out+32,r->seal,32);return 0;
+}
+const struct ndp_capture *rb_ndp_capture_take(struct rb_broker *b,unsigned slot,const struct ndp_manifest *base)
+{
+    if(!b || !base || !owner(b,slot)) return NULL;
+    const struct rb_ndp_capture *s=b->ndp_capture;
+    if(s->state!=CAPTURE_ENDED || !s->record || memcmp(s->record->base_seal,base->seal,32)) return NULL;
+    return s->record;
+}
