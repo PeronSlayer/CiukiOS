@@ -8,14 +8,47 @@
 /* The owner must flush copied commands, prove bounded idle, authenticate the
  * framebuffer lease and pin its mapping/clip records until end. Missing hooks
  * deny access. No fallback may treat a CPU mapping as proof of GPU idleness. */
+struct gpuhist_trident_texture_slot {
+    const void *object;      /* Mesa texture object, identity only */
+    unsigned version;        /* texture_version when its texels were stored */
+    unsigned offset;         /* byte offset inside the owner's texture heap */
+};
+#define GPUHIST_TRIDENT_TEXTURE_SLOTS 8u
 struct gpuhist_trident_cpu_access {
     int (*begin)(void *);
     void (*end)(void *);
     void *owner;
     int error;
+    /* i1 texture heap granted by the display owner: framebuffer byte offset
+     * and size. Zero size = none: textured draws use Mesa's software path. */
+    unsigned texture_offset, texture_bytes;
+};
+/* CiukiOS-side texture residency of one context (never client-visible and
+ * never touched by the owner): which Mesa objects hold their level-0 texels in
+ * the owner's heap. Mesa's own texture-store callbacks, which the hooks call,
+ * are file-static in trident_span.c: every context of this module installs the
+ * same defaults and a hook can run while the context is being destroyed. */
+struct gpuhist_trident_textures {
+    unsigned used;      /* bytes of the heap handed out since the last flush */
+    unsigned version;   /* bumped by every texture-data change */
+    struct gpuhist_trident_texture_slot slot[GPUHIST_TRIDENT_TEXTURE_SLOTS];
 };
 void gpuhist_trident_span_functions(driRenderbuffer *, const GLvisual *);
 void gpuhist_trident_span_init(GLcontext *);
 void gpuhist_trident_select_pipeline(GLcontext *);
 void gpuhist_trident_swap(__DRIdrawablePrivate *);
+struct gpuhist_trident_i1_state;
+struct gpuhist_trident_target;
+struct trident_context;
+/* i1 only. Translates the current GL state into the documented scene state
+ * (Z, alpha test, blending, texture unit 0). 0: expressible (all-zero state
+ * means plain colour); -EOPNOTSUPP: Mesa's software path must draw. Never
+ * touches the device. *texture receives the unit-0 object when textured. */
+int gpuhist_trident_scene_state(struct trident_context *, struct gpuhist_trident_i1_state *,
+                                struct gl_texture_object **texture, unsigned *depth_cpp);
+/* Makes the object's level 0 resident in the owner's texture heap (storing
+ * ARGB8888 texels through the owner's CPU access) and fills the texture
+ * block of the state. -EOPNOTSUPP: no heap, too large, or no CPU access. */
+int gpuhist_trident_scene_texture(struct trident_context *, struct gl_texture_object *,
+                                  struct gpuhist_trident_i1_state *);
 #endif

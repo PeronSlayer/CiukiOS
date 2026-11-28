@@ -233,6 +233,20 @@ void *vmm_replace_mmio(void *w, uint32_t cap, uint32_t phys, uint32_t bytes)
 void vmm_revoke_mmio(void *w, uint32_t bytes)
 { assert(w && bytes && !dri_gen() && !dri_op()); ++revokes; }
 void vmm_release_mmio(void *w, uint32_t bytes) { assert(w && bytes); ++releases; }
+#ifndef GPUHIST_PHYSICAL_S3V
+/* fx-tridentxp: the retained i1 3D session and its DRM frontend are separate units with their own
+ * gates (trident_i1_3d_owner_test, the module packaging test). This boundary test never opens a
+ * session, so every service only the session reaches is an unexpected call. */
+#include "../../src/kernel/drivers/video/trident/i1_3d.c"
+#include "../../src/kernel/drivers/video/historical/trident_verify.c"
+struct task *g_current;
+int trident_3d_drm_stop(void) { return 0; }
+const struct render3d_backend *trident_3d_backend(void) { return NULL; }
+int fbdev_render3d_enter(uint32_t generation) { (void)generation; unexpected(); }
+void fbdev_render3d_leave(void) { unexpected(); }
+void *vmm_alias_write_combined(void *w, uint32_t cap, uint32_t phys, uint32_t bytes) { (void)w; (void)cap; (void)phys; (void)bytes; unexpected(); }
+void framebuffer_write_drain(void) { unexpected(); }
+#endif
 bool video_cpu_ready(void *ctx) { return ((struct video_native *)ctx)->cpu_safe; }
 int video_sync(void *ctx) { (void)ctx; ++touches; return 0; }
 int video_stop(void *ctx) { (void)ctx; ++touches; return 0; }

@@ -429,6 +429,52 @@ class HistoricalGPU(unittest.TestCase):
             print(f'Whole original DRI server: {len(symbols)} exports, nm no duplicates, '
                   'no-section-GC link and canonical i686/no-FPU PASS', flush=True)
 
+    def test_trident_i1_scene(self):
+        """fx-tridentxp: documented i1 Z/alpha/texture grammar, builder -> verifier -> chip model."""
+        parent = ROOT / 'build/host'
+        parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix='gpuhist-i1scene-', dir=parent) as temp:
+            out = Path(temp)
+            flags = ['-std=c17', '-O1', '-g', '-Wall', '-Wextra', '-Werror',
+                     '-fsanitize=address,undefined', '-fno-sanitize-recover=all',
+                     '-fno-omit-frame-pointer', '-I', str(ROOT / 'src/kernel/include')]
+            binary = out / 'i1scene'
+            subprocess.run(['clang', *flags,
+                            str(ROOT / 'src/kernel/drivers/video/historical/trident_verify.c'),
+                            str(ROOT / 'sdk/mesa-historical/trident_render.c'),
+                            str(ROOT / 'tests/host/gpuhist_trident_i1scene_test.c'),
+                            '-lm', '-o', str(binary)], check=True)
+            subprocess.run([str(binary)], check=True, timeout=120)
+
+    def test_trident_i1_3d_owner(self):
+        """fx-tridentxp: the retained i1 3D session (plan, ownership, whole-stream verification, transfers,
+        revoke, hand-back) on the independent chip model, and every new kernel unit as canonical i686."""
+        parent = ROOT / 'build/host'
+        parent.mkdir(parents=True, exist_ok=True)
+        video = ROOT / 'src/kernel/drivers/video'
+        with tempfile.TemporaryDirectory(prefix='gpuhist-i1owner-', dir=parent) as temp:
+            out = Path(temp)
+            flags = ['-std=c17', '-O1', '-g', '-Wall', '-Wextra', '-Werror',
+                     '-fsanitize=address,undefined', '-fno-sanitize-recover=all',
+                     '-fno-omit-frame-pointer', '-I', str(ROOT / 'src/kernel/include')]
+            binary = out / 'owner'
+            subprocess.run(['clang', *flags, str(video / 'trident/i1_3d.c'),
+                            str(video / 'historical/trident_verify.c'),
+                            str(ROOT / 'sdk/mesa-historical/trident_render.c'),
+                            str(ROOT / 'tests/host/trident_i1_3d_owner_test.c'),
+                            '-lm', '-o', str(binary)], check=True)
+            subprocess.run([str(binary)], check=True, timeout=120)
+            kernel = runpy.run_path(str(ROOT / 'scripts/build_kernel.py'))
+            for name in ('trident/i1_3d.c', 'trident/i1_3d_drm.c', 'trident/driver.c'):
+                obj = out / (Path(name).name + '.o')
+                subprocess.run(['clang', *kernel['CFLAGS'], '-I', str(ROOT / 'src/kernel/include'),
+                                '-I', str(video / 'xddx/include/libc'), '-I', str(video),
+                                '-c', str(video / name), '-o', str(obj)], check=True)
+                assembly = subprocess.check_output(['objdump', '-d', '--no-show-raw-insn', str(obj)], text=True)
+                self.assertEqual(kernel['audit_disassembly'](assembly, {}), [], name)
+            print('Trident i1 3D owner: ASan/UBSan chip-model session test and canonical i686/no-FPU '
+                  'objects of i1_3d, i1_3d_drm and the wired driver PASS', flush=True)
+
     def test_trident_kernel_verifier(self):
         parent = ROOT / 'build/host'
         parent.mkdir(parents=True, exist_ok=True)
@@ -448,7 +494,7 @@ class HistoricalGPU(unittest.TestCase):
             kernel = runpy.run_path(str(ROOT / 'scripts/build_kernel.py'))
             subprocess.run(['clang', *kernel['CFLAGS'], '-I', str(ROOT / 'src/kernel/include'),
                             '-c', str(source), '-o', str(obj)], check=True)
-            self.assertEqual(RECIPE['strong_symbols'](obj), {'gpuhist_trident_verify'})
+            self.assertEqual(RECIPE['strong_symbols'](obj), {'gpuhist_trident_verify', 'gpuhist_trident_record_pairs'})
             imports = subprocess.check_output(['nm', '-u', str(obj)], text=True)
             self.assertLessEqual({line.split()[-1] for line in imports.splitlines()},
                                  {'__stack_chk_guard', '__stack_chk_fail'})

@@ -65,11 +65,14 @@ static int execute(drm_device_t *d, const struct gpuhist_trident_binding *bindin
      * including a hostile suffix, before entering the first write. */
     for (unsigned i = 0; i < r.pairs; ++i)
         if (copy[i].reg > d->maps[1].size - 4) return -EINVAL;
-    unsigned stride = target.device == 0x8500 ? 15u : 23u;
-    for (unsigned at = 0; at < r.pairs; at += stride) {
+    /* Records are the verifier's: the same function that admitted the stream
+     * gives every record boundary, so no length is taken from the copy. */
+    for (unsigned at = 0; at < r.pairs;) {
+        int n = gpuhist_trident_record_pairs(&target, &copy[at], r.pairs - at);
+        if (n <= 0) return n ? n : -EINVAL;
         e = drain(d);
         if (e) return e;
-        for (unsigned i = 0; i < stride; ++i) {
+        for (int i = 0; i < n; ++i) {
             const struct gpuhist_trident_pair *p = &copy[at + i];
             e = write_ready(d, target.device);
             if (e) return e;
@@ -81,6 +84,7 @@ static int execute(drm_device_t *d, const struct gpuhist_trident_binding *bindin
             dri1_dma_write(d, (uintptr_t)d->maps[1].handle + p->reg, p->value);
             if (d->error) return d->error;
         }
+        at += (unsigned)n;
     }
     e = drain(d);
     if (e) return e;

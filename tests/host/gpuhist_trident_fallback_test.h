@@ -5,12 +5,14 @@ struct trident_cpu_model {
     unsigned begins;
     unsigned ends;
     unsigned held;
+    unsigned replayed;
     int error;
     struct gpuhist_trident_capture *sink;
     uint32_t *framebuffer;
     unsigned pitch;
     unsigned offset;
     unsigned chip;
+    unsigned vram_bytes;
 };
 static int trident_cpu_begin(void *opaque)
 {
@@ -21,22 +23,13 @@ static int trident_cpu_begin(void *opaque)
     /* Owner model: pending copied triangles complete before CPU access. The
      * independent decoder/raster samples interiors, not silicon edge rules. */
     if (m->sink && m->sink->count) {
-        unsigned words = m->chip == 0x8500 ? 15 : 23;
-        assert(m->sink->count % words == 0);
-        for (unsigned at = 0; at < m->sink->count; at += words) {
-            struct gpuhist_trident_model_vertex v[3];
-            for (unsigned i = 0; i < 3; ++i) {
-                const struct gpuhist_pair *p = m->sink->pairs + at +
-                    (m->chip == 0x8500 ? 6 + i * 3 : 11 + i * 4);
-                memcpy(&v[i].x, &p[m->chip == 0x8500 ? 1 : 0].value, 4);
-                memcpy(&v[i].y, &p[m->chip == 0x8500 ? 2 : 1].value, 4);
-                v[i].colour = p[m->chip == 0x8500 ? 0 : 3].value;
-            }
-            uint32_t decoded[32][32] = {{0}};
-            assert(gpuhist_trident_raster(v, decoded));
-            for (unsigned y = 0; y < 32; ++y) for (unsigned x = 0; x < 32; ++x)
-                if (decoded[y][x]) m->framebuffer[m->offset / 4 + y * m->pitch + x] = decoded[y][x];
-        }
+        /* The independent i1 chip model replays every record's register
+         * writes (colour, Z, alpha, texture) into the fixture's VRAM. */
+        struct i1m chip = {.vram = (unsigned char *)m->framebuffer, .vram_bytes = m->vram_bytes};
+        for (unsigned i = 0; i < m->sink->count; ++i)
+            i1m_write(&chip, m->sink->pairs[i].reg, m->sink->pairs[i].value);
+        m->replayed += m->sink->count;
+        assert(!chip.loading);
         m->sink->count = 0;
     }
     m->held = 1;
@@ -260,14 +253,14 @@ static void trident_fallback_tests(const struct __DriverAPIRec *api,
         vis.doubleBufferMode = GL_TRUE;
         s->cpp = cpp; s->frontPitch = s->backPitch = s->depthPitch = 48;
         s->frontOffset = 128; s->backOffset = 8192; s->depthOffset = 16384;
-        record->deviceID = 0x8500;
+        record->deviceID = 0; /* Mesa's complete software path for the sequence below */
         uint32_t memory[7168]; memset(memory, 0x5a, sizeof(memory));
         screen->pFB = (void *)memory; screen->fbSize = sizeof(memory);
         struct gpuhist_pair pairs[46];
         struct gpuhist_trident_capture sink = {pairs, 0, 46, 0};
         s->mmio.map = (void *)&sink;
         struct trident_cpu_model owner = {.sink = &sink, .framebuffer = memory,
-            .pitch = 48, .offset = 8192, .chip = 0x8500};
+            .pitch = 48, .offset = 8192, .chip = 0x8500, .vram_bytes = sizeof(memory)};
         __DRIcontextPrivate context = {.driScreenPriv = screen, .hHWContext = 1};
         drm_clip_rect_t clip = {0, 0, 32, 32};
         __DRIdrawablePrivate draw = {.driScreenPriv = screen, .driContextPriv = &context,
@@ -344,6 +337,7 @@ static void trident_fallback_tests(const struct __DriverAPIRec *api,
         api->SwapBuffers(&draw); glReadBuffer(GL_FRONT);
         trident_sample(4, 4, 255, 255, 0, 0); glReadBuffer(GL_BACK);
         assert(!sink.count && !sink.error && !owner.held && owner.begins == owner.ends);
+        record->deviceID = 0x8500; /* i1 again: hardware primitives from here */
         /* A gradient outside the i1 setup slope limit renders through Mesa's
          * original per-primitive fallback. The output remains real GL. */
         glBegin(GL_TRIANGLES);
@@ -383,5 +377,196 @@ static void trident_fallback_tests(const struct __DriverAPIRec *api,
         assert(live == baseline);
         printf("Trident real GL fallback %u-bpp Z%u: clear/readback, points/lines, blend/alpha/depth/stencil, texture, mask/scissor and swap PASS\n", cpp * 8, depth);
     }
+    *s = old; *screen = old_screen; record->deviceID = old_chip;
+}
+
+/* fx-tridentxp: the i1 scene records driven by real GL. Hardware path
+ * (records into the copied sink, replayed by the independent chip model) and
+ * Mesa's software path (device id 0) draw the same scenes; the comparison is
+ * diagnostic, the asserted values are analytic. */
+static void trident_scene_triangle(float z, const GLubyte rgba[4], int textured)
+{
+    glColor4ubv(rgba);
+    glBegin(GL_TRIANGLES);
+    if (textured) glTexCoord2f(0, 0);
+    glVertex3f(-1, -1, z);
+    if (textured) glTexCoord2f(1, 0);
+    glVertex3f(1, -1, z);
+    if (textured) glTexCoord2f(0, 1);
+    glVertex3f(-1, 1, z);
+    glEnd();
+}
+static const char *scene_stage = "start";
+static const struct gpuhist_trident_capture *scene_sink_debug;
+static const tridentContextRec *scene_ctx_debug;
+static void trident_scene_pixels(uint32_t out[32][32])
+{
+    GLubyte rgba[32 * 32 * 4];
+    glReadPixels(0, 0, 32, 32, GL_RGBA, GL_UNSIGNED_BYTE, rgba);
+    { GLenum err = glGetError(); if (err) fprintf(stderr, "scene readback GL error %x stage=%s sink=%d count=%u cpu=%d fallback=%u\n", err, scene_stage, scene_sink_debug ? scene_sink_debug->error : 0, scene_sink_debug ? scene_sink_debug->count : 0, scene_ctx_debug ? scene_ctx_debug->gpuhist_cpu.error : 0, scene_ctx_debug ? scene_ctx_debug->Fallback : 0); assert(err == GL_NO_ERROR); }
+    for (unsigned i = 0; i < 32 * 32; ++i)
+        out[i / 32][i % 32] = (uint32_t)rgba[i * 4] << 16 | rgba[i * 4 + 1] << 8 | rgba[i * 4 + 2];
+}
+static void trident_scene_diagnostic(const char *name, const uint32_t hw[32][32], const uint32_t sw[32][32],
+                                     unsigned *differing, unsigned *worst)
+{
+    unsigned diff = 0, max = 0;
+    for (unsigned y = 0; y < 32; ++y) for (unsigned x = 0; x < 32; ++x) {
+        unsigned d = 0;
+        for (unsigned sh = 0; sh < 24; sh += 8) {
+            int a = hw[y][x] >> sh & 255, b = sw[y][x] >> sh & 255;
+            if (abs(a - b) > (int)d) d = abs(a - b);
+        }
+        if (d > 8) ++diff;
+        if (d > max) max = d;
+    }
+    printf("  diagnostic %-28s: %u of 1024 pixels differ by more than 8, worst channel delta %u (edge rules and rounding)\n",
+           name, diff, max);
+    *differing += diff; if (max > *worst) *worst = max;
+}
+static void trident_i1_scene_gl_tests(const struct __DriverAPIRec *api, __DRIscreenPrivate *screen,
+                                      const __GLcontextModes *input)
+{
+    tridentScreenPtr s = screen->private;
+    tridentScreenRec old = *s;
+    __DRIscreenPrivate old_screen = *screen;
+    TRIDENTDRIPtr record = screen->pDevPriv;
+    unsigned old_chip = record->deviceID;
+    unsigned baseline = live, total_diff = 0, worst = 0;
+    for (unsigned cpp = 2; cpp <= 4; cpp += 2) {
+        const unsigned depth = cpp == 2 ? 16 : 24;
+        __GLcontextModes vis = *input;
+        vis.redBits = vis.blueBits = cpp == 2 ? 5 : 8;
+        vis.greenBits = cpp == 2 ? 6 : 8;
+        vis.alphaBits = cpp == 2 ? 0 : 8;
+        vis.rgbBits = cpp * 8; vis.depthBits = depth; vis.stencilBits = 8; /* as the fallback fixture: Mesa pairs Z with a software stencil */
+        vis.haveDepthBuffer = GL_TRUE; vis.haveStencilBuffer = GL_TRUE; /* else glClear skips the Z buffer */
+        vis.doubleBufferMode = GL_TRUE;
+        s->cpp = cpp; s->frontPitch = s->backPitch = s->depthPitch = 48;
+        s->frontOffset = 128; s->backOffset = 8192; s->depthOffset = 16384;
+        record->deviceID = 0x8500;
+        uint32_t memory[7168]; memset(memory, 0, sizeof(memory));
+        screen->pFB = (void *)memory; screen->fbSize = sizeof(memory);
+        struct gpuhist_pair pairs[96];
+        struct gpuhist_trident_capture sink = {pairs, 0, 96, 0};
+        s->mmio.map = (void *)&sink;
+        struct trident_cpu_model owner = {.sink = &sink, .framebuffer = memory,
+            .pitch = 48, .offset = 8192, .chip = 0x8500, .vram_bytes = sizeof(memory)};
+        __DRIcontextPrivate context = {.driScreenPriv = screen, .hHWContext = 1};
+        drm_clip_rect_t clip = {0, 0, 32, 32};
+        __DRIdrawablePrivate draw = {.driScreenPriv = screen, .driContextPriv = &context,
+            .w = 32, .h = 32, .numClipRects = 1, .pClipRects = &clip,
+            .numBackClipRects = 1, .pBackClipRects = &clip};
+        assert(api->CreateContext(&vis, &context, NULL));
+        assert(api->CreateBuffer(screen, &draw, &vis, GL_FALSE));
+        assert(api->MakeCurrent(&context, &draw, &draw));
+        tridentContextPtr t = context.driverPrivate;
+        scene_sink_debug = &sink; scene_ctx_debug = t;
+        t->gpuhist_cpu = (struct gpuhist_trident_cpu_access){.begin = trident_cpu_begin,
+            .end = trident_cpu_end, .owner = &owner, .texture_offset = 22528, .texture_bytes = 2048};
+        glDrawBuffer(GL_BACK); glReadBuffer(GL_BACK);
+        const GLubyte red[4] = {255, 0, 0, 255}, green[4] = {0, 255, 0, 255}, blue[4] = {0, 0, 255, 255},
+                      half_red[4] = {255, 0, 0, 128}, clear_alpha[4] = {0, 255, 0, 0};
+        uint32_t hw[32][32], sw[32][32];
+        /* ---- Z: the near triangle wins whatever the order, LESS keeps it. */
+        for (unsigned pass = 0; pass < 2; ++pass) {
+            scene_stage = pass ? "Z software" : "Z hardware";
+            record->deviceID = pass ? 0 : 0x8500;
+            glEnable(GL_DEPTH_TEST); glDepthFunc(GL_LESS); /* Mesa's clear honours the depth enable */
+            glClearColor(0, 0, 0, 1); glClearDepth(1);
+            glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+            trident_scene_triangle(.5f, red, 0);
+            trident_scene_triangle(-.5f, green, 0);
+            trident_scene_triangle(0, blue, 0);
+            glFlush();
+            if (!pass) assert(sink.count && !sink.error && owner.replayed == 0);
+            trident_scene_pixels(pass ? sw : hw);
+            if (!pass) assert(owner.replayed > 0 && !sink.count);
+            glDisable(GL_DEPTH_TEST);
+        }
+        assert(((hw[4][4] >> 8) & 255) >= 250 && !(hw[4][4] >> 16 & 255)); /* (4,4) from the bottom */
+        trident_scene_diagnostic("Z LESS, three triangles", hw, sw, &total_diff, &worst);
+        /* ---- depth write mask off: a farther GREATER draw changes colour only where it passes. */
+        record->deviceID = 0x8500;
+        glEnable(GL_DEPTH_TEST);
+        glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+        glDepthFunc(GL_ALWAYS); glDepthMask(GL_FALSE);
+        trident_scene_triangle(.25f, red, 0);
+        glDepthFunc(GL_LESS);
+        trident_scene_triangle(.5f, green, 0); /* depth buffer untouched: still 1.0 */
+        trident_sample(4, 4, 0, 255, 0, 0);
+        glDepthMask(GL_TRUE); glDisable(GL_DEPTH_TEST);
+        /* ---- blending (and alpha test) */
+        for (unsigned pass = 0; pass < 2; ++pass) {
+            scene_stage = pass ? "blend software" : "blend hardware";
+            record->deviceID = pass ? 0 : 0x8500;
+            glClearColor(0, 0, 1, 1); glClear(GL_COLOR_BUFFER_BIT);
+            glEnable(GL_BLEND); glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+            trident_scene_triangle(0, half_red, 0);
+            glDisable(GL_BLEND);
+            glFlush();
+            trident_scene_pixels(pass ? sw : hw);
+            if (!pass) trident_sample(4, 4, 128, 0, 127, cpp == 2 ? 6 : 3);
+        }
+        trident_scene_diagnostic("blend SRC_ALPHA/ONE_MINUS", hw, sw, &total_diff, &worst);
+        record->deviceID = 0x8500;
+        glClearColor(0, 0, 1, 1); glClear(GL_COLOR_BUFFER_BIT);
+        glEnable(GL_ALPHA_TEST); glAlphaFunc(GL_GREATER, .75f);
+        trident_scene_triangle(0, clear_alpha, 0);
+        trident_sample(4, 4, 0, 0, 255, 0);
+        trident_scene_triangle(0, green, 0);
+        trident_sample(4, 4, 0, 255, 0, 0);
+        glDisable(GL_ALPHA_TEST);
+        /* ---- texture: residency, upload and the unit-0 state mapping */
+        GLuint texture; glGenTextures(1, &texture); glBindTexture(GL_TEXTURE_2D, texture);
+        const GLubyte texels[16] = {255,0,0,255, 0,255,0,255, 0,0,255,255, 255,255,0,255};
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, 2, 2, 0, GL_RGBA, GL_UNSIGNED_BYTE, texels);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+        glTexEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_REPLACE);
+        glEnable(GL_TEXTURE_2D);
+        for (unsigned pass = 0; pass < 2; ++pass) {
+            scene_stage = pass ? "texture software" : "texture hardware";
+            record->deviceID = pass ? 0 : 0x8500;
+            glClearColor(0, 0, 0, 1); glClear(GL_COLOR_BUFFER_BIT);
+            const GLubyte white[4] = {255, 255, 255, 255};
+            trident_scene_triangle(0, white, 1);
+            glFlush();
+            trident_scene_pixels(pass ? sw : hw);
+        }
+        /* (4,4) lies in the lower-left corner of the triangle: texel (0,0) is red. */
+        assert((hw[4][4] >> 16) > 200 && ((hw[4][4] >> 8) & 255) < 60);
+        trident_scene_diagnostic("texture REPLACE nearest", hw, sw, &total_diff, &worst);
+        unsigned uploads_before = t->gpuhist_tex.version;
+        const GLubyte sub[4] = {0, 0, 255, 255};
+        glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, sub);
+        assert(t->gpuhist_tex.version == uploads_before + 1); /* residency marked stale */
+        record->deviceID = 0x8500;
+        glClear(GL_COLOR_BUFFER_BIT);
+        const GLubyte white[4] = {255, 255, 255, 255};
+        trident_scene_triangle(0, white, 1);
+        trident_sample(4, 4, 0, 0, 255, 0); /* the re-uploaded texel */
+        glTexEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_MODULATE);
+        glClear(GL_COLOR_BUFFER_BIT);
+        const GLubyte grey[4] = {128, 128, 128, 255};
+        trident_scene_triangle(0, grey, 1);
+        trident_sample(4, 4, 0, 0, 128, cpp == 2 ? 6 : 3);
+        glTexEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_DECAL); /* not expressible: software */
+        glClear(GL_COLOR_BUFFER_BIT);
+        unsigned replayed = owner.replayed;
+        trident_scene_triangle(0, grey, 1);
+        glFlush(); trident_sample(4, 4, 0, 0, 255, 0);
+        assert(owner.replayed == replayed);
+        glDisable(GL_TEXTURE_2D); glDeleteTextures(1, &texture);
+        assert(!sink.error && !owner.held && owner.begins == owner.ends);
+        assert(api->MakeCurrent(NULL, NULL, NULL));
+        api->DestroyBuffer(&draw); api->DestroyContext(&context);
+        assert(live == baseline);
+        printf("Trident i1 scene GL %u-bpp Z%u: Z test/write, blending, alpha test, texture residency/upload/replace/modulate, software for GL_DECAL PASS\n", cpp * 8, depth);
+    }
+    printf("Trident i1 scene vs Mesa software: %u differing pixels (> 8 levels) over all scenes, worst delta %u -- diagnostic, not a gate\n",
+           total_diff, worst);
     *s = old; *screen = old_screen; record->deviceID = old_chip;
 }

@@ -12,6 +12,7 @@
 #include "../../src/kernel/drivers/video/drm/dri1_server.h"
 #include "../../sdk/mesa-historical/trident_render.h"
 #include "gpuhist_trident_model.h"
+#include "gpuhist_trident_i1model.h"
 
 static drm_device_t device;
 static struct dri1_server server;
@@ -19,7 +20,7 @@ static unsigned char registers[0x20000];
 static struct model {
     struct gpuhist_trident_binding target;
     struct gpuhist_trident_submission request;
-    struct gpuhist_trident_pair expected[46], writes[46];
+    struct gpuhist_trident_pair expected[128], writes[128];
     unsigned pairs, allocations, bus_next, copies, verifies, publications, idles, nwrites;
     unsigned copy_fault, alloc_fault, alloc_calls, write_fault, idle_fault, revoke_at_write;
     unsigned revoke_at_idle, copy_revoke, verify_revoke, publish_revoke;
@@ -318,6 +319,58 @@ static void success(unsigned chip)
     start(chip);
     m.pairs *= 2; m.request.pairs = m.pairs;
     assert(!submit() && m.idles == 3 && m.nwrites == m.pairs);
+    finish();
+}
+/* i1 scene records: variable-length state+triangle records, one drain per
+ * record, ordered writes, the model's pixels. The binding carries a texture
+ * heap, so the framebuffer is larger than the default fixture's. */
+static void scene_records(void)
+{
+    start(0x8500);
+    m.target.framebuffer_bytes = 20480;
+    m.target.depth.cpp = 4;
+    m.target.texture = (struct gpuhist_trident_surface){.owner=17, .generation=7, .offset=8192, .bytes=4096};
+    struct gpuhist_trident_target t = {.device=0x8500, .width=32, .height=32, .pitch_pixels=32, .cpp=4,
+        .depth_offset=4096, .depth_pitch_pixels=32, .depth_cpp=4, .texture_offset=8192,
+        .texture_bytes=4096, .framebuffer_bytes=20480, .x2=32, .y2=32};
+    struct gpuhist_trident_scene_vertex v[3] = {
+        {.x=4, .y=4, .z=.25f, .argb=0xff804040, .w=1}, {.x=28, .y=4, .z=.5f, .argb=0xff406040, .w=1},
+        {.x=4, .y=28, .z=.75f, .argb=0xff404080, .w=1}};
+    struct gpuhist_trident_i1_state a = {.z_test=1, .z_write=1, .z_function=TRIDENT_Z_LESS};
+    struct gpuhist_trident_i1_state b = {.texture=1, .perspective=1, .tex={.log2_width=2, .log2_height=2,
+        .texel_format=TRIDENT_TEXEL_8888, .wrap_u=TRIDENT_CLAMP, .wrap_v=TRIDENT_CLAMP, .base={8192}}};
+    v[1].u = 4; v[2].v = 4;
+    struct gpuhist_pair pairs[128];
+    int n1 = gpuhist_trident_i1_scene_packet(&t, &a, v, pairs, 64);
+    int n2 = gpuhist_trident_i1_scene_packet(&t, &b, v, pairs + n1, 64);
+    assert(n1 == 20 && n2 == 29);
+    m.pairs = (unsigned)(n1 + n2);
+    for (unsigned i = 0; i < m.pairs; ++i)
+        m.expected[i] = (struct gpuhist_trident_pair){pairs[i].reg, pairs[i].value, pairs[i].width};
+    memset(device.buffers[0].staging, 0, 65536);
+    memcpy(device.buffers[0].staging, m.expected, m.pairs * sizeof(*m.expected));
+    m.request.pairs = m.pairs;
+    assert(!submit());
+    assert(m.nwrites == m.pairs && m.idles == 3 && !device.buffers[0].pending);
+    assert(!memcmp(m.writes, m.expected, m.pairs * sizeof(*m.expected)));
+    /* The writes drive the independent chip model through both records. */
+    struct i1m chip = {.vram = calloc(1, 20480), .vram_bytes = 20480};
+    for (unsigned i = 0; i < m.pairs; ++i) i1m_write(&chip, m.writes[i].reg, m.writes[i].value);
+    assert(chip.triangles == 2 && chip.pixels > 0);
+    free(chip.vram);
+    finish();
+    /* A hostile second record refuses the whole stream: nothing is written. */
+    start(0x8500);
+    m.target.framebuffer_bytes = 20480;
+    m.target.texture = (struct gpuhist_trident_surface){.owner=17, .generation=7, .offset=8192, .bytes=4096};
+    m.pairs = (unsigned)(n1 + n2);
+    for (unsigned i = 0; i < m.pairs; ++i)
+        m.expected[i] = (struct gpuhist_trident_pair){pairs[i].reg, pairs[i].value, pairs[i].width};
+    m.expected[n1 + n2 - 1].reg += 4;
+    memset(device.buffers[0].staging, 0, 65536);
+    memcpy(device.buffers[0].staging, m.expected, m.pairs * sizeof(*m.expected));
+    m.request.pairs = m.pairs;
+    assert(submit() == -EINVAL && !m.nwrites);
     finish();
 }
 static void refusal(unsigned chip)
@@ -687,6 +740,7 @@ int main(void)
         success(chip); refusal(chip); failures(chip); lock_scope(chip); client_files(chip);
         reserved_resources(chip);
     }
+    scene_records();
     file_capacity();
     blocked_io();
     cpu_buffer_flow();

@@ -4,6 +4,7 @@
  * DrawTriangle stays separate. */
 #include "probe.h"
 #include <errno.h>
+#include <math.h>
 #include <string.h>
 #include "trident_render.h"
 #include "trident_dri.h"
@@ -16,8 +17,12 @@ static void application_primitive(tridentContextPtr t,
     const tridentVertex *const input[], unsigned vertices)
 {
     struct gpuhist_trident_capture *sink = (void *)t->tridentScreen->mmio.map;
-    struct gpuhist_pair packet[46];
+    struct gpuhist_pair packet[2 * 48];
     struct gpuhist_trident_vertex v[4];
+    struct gpuhist_trident_scene_vertex sv[4];
+    struct gpuhist_trident_i1_state scene;
+    struct gl_texture_object *scene_texture = NULL;
+    unsigned scene_depth_cpp = 0;
     if (!sink || sink->error) {
         if (t->glCtx) _mesa_error(t->glCtx, GL_INVALID_OPERATION,
                                    "Trident copied sink unavailable");
@@ -28,11 +33,21 @@ static void application_primitive(tridentContextPtr t,
                                    "Trident owner access remains failed");
         return;
     }
-    if (!t->glCtx || !t->driScreen || !t->driScreen->pDevPriv ||
-        t->glCtx->Texture._EnabledUnits || t->glCtx->Depth.Test ||
-        t->glCtx->Stencil.Enabled || t->glCtx->Color.BlendEnabled ||
-        t->glCtx->Color.AlphaEnabled || t->glCtx->Fog.Enabled ||
-        t->vertex_size != 4 ||
+    /* i1 (1023:8500) draws Z, alpha test, blending and texture unit 0 through
+     * its documented scene records; everything else stays plain colour. */
+    const int i1 = t->driScreen && t->driScreen->pDevPriv &&
+        ((TRIDENTDRIPtr)t->driScreen->pDevPriv)->deviceID == 0x8500;
+    int scene_error = i1 && t->glCtx ?
+        gpuhist_trident_scene_state(t, &scene, &scene_texture, &scene_depth_cpp) : 0;
+    const int use_scene = i1 && !scene_error &&
+        (scene.z_test || scene.blend || scene.alpha_test || scene.texture);
+    if (!t->glCtx || !t->driScreen || !t->driScreen->pDevPriv || scene_error ||
+        (!use_scene && (t->glCtx->Texture._EnabledUnits || t->glCtx->Depth.Test ||
+        t->glCtx->Color.BlendEnabled || t->glCtx->Color.AlphaEnabled)) ||
+        t->glCtx->Stencil.Enabled || t->glCtx->Fog.Enabled ||
+        (!use_scene && t->vertex_size != 4) ||
+        (use_scene && !(scene.texture ? t->vertex_format == 3 :
+                        (t->vertex_format == 1 || t->vertex_format == 2))) ||
         t->glCtx->Color.ColorMask[0] != 0xff ||
         t->glCtx->Color.ColorMask[1] != 0xff ||
         t->glCtx->Color.ColorMask[2] != 0xff ||
@@ -81,12 +96,57 @@ static void application_primitive(tridentContextPtr t,
         t->glCtx->Scissor.Enabled || t->driScreen->fbSize <= 0) {
         sink->error = -EINVAL;
     } else {
+        const unsigned colour_word = t->vertex_format == 1 ? 3 : 4;
+        /* The emitted Z is the window depth times whatever scale the driver's viewport matrix
+         * carried when Mesa last computed it (upstream sets depth_scale after the first
+         * viewport: the matrix and the field can disagree). Derive the real ratio from the
+         * two matrices and normalise by the buffer's maximum so the engine sees [0,1]. */
+        float zscale = 1.f;
+        if (use_scene && scene.z_test && t->glCtx->DrawBuffer->_DepthMaxF > 0) {
+            const float window = t->glCtx->Viewport._WindowMap.m[MAT_SZ];
+            const float ratio = window != 0 && t->hw_viewport[MAT_SZ] != 0 ?
+                t->hw_viewport[MAT_SZ] / window : 1.f;
+            zscale = 1.f / (ratio * t->glCtx->DrawBuffer->_DepthMaxF);
+        }
         for (unsigned i = 0; i < vertices; ++i) {
-            v[i].x = input[i]->tv.x;
-            v[i].y = input[i]->tv.y;
-            v[i].z = input[i]->tv.z;
+            const tridentVertex *src = input[i];
+            v[i].x = src->tv.x;
+            v[i].y = src->tv.y;
+            v[i].z = src->tv.z;
             v[i].argb = input[t->glCtx->Light.ShadeModel == GL_FLAT ?
-                                   vertices - 1 : i]->ui[3];
+                                   vertices - 1 : i]->ui[colour_word];
+            sv[i] = (struct gpuhist_trident_scene_vertex){v[i].x, v[i].y, v[i].z, v[i].argb};
+            if (use_scene && scene.z_test) { /* a rounding overshoot of the viewport map is not a range error */
+                float z = v[i].z * zscale;
+                sv[i].z = z < 0 ? 0 : z > 1 ? 1 : z;
+            } else if (i1) {
+                /* The i1 colour/texture records carry no Z word: the window depth of a real GL scene
+                 * (up to the buffer maximum) must not fail the encoders' [0,1] range check. */
+                sv[i].z = v[i].z = 0;
+            }
+            if (use_scene && scene.texture) {
+                /* TEX0 emitter: x,y,z,w (1/clip w), colour, specular, u0, v0. */
+                const struct gl_texture_image *img = scene_texture->Image[0][0];
+                sv[i].w = src->v.w;
+                sv[i].u = src->v.u0 * (float)img->Width;
+                sv[i].v = src->v.v0 * (float)img->Height;
+            }
+        }
+        if (use_scene && scene.texture) {
+            /* Perspective only when 1/w actually varies across the primitive. */
+            scene.perspective = 0;
+            for (unsigned i = 1; i < vertices; ++i)
+                if (fabsf(sv[i].w - sv[0].w) > 1e-6f * fabsf(sv[0].w)) scene.perspective = 1;
+        }
+        if (use_scene) {
+            target.depth_cpp = scene_depth_cpp;
+            target.texture_offset = t->gpuhist_cpu.texture_offset;
+            target.texture_bytes = t->gpuhist_cpu.texture_bytes;
+            if (scene.texture && gpuhist_trident_scene_texture(t, scene_texture, &scene)) {
+                trident_fallback_tri(t, input[0], input[1], input[vertices - 1]);
+                if (vertices == 4) trident_fallback_tri(t, input[1], input[2], input[3]);
+                return;
+            }
         }
         int (*encode)(const struct gpuhist_trident_target *,
                       const struct gpuhist_trident_vertex *,
@@ -96,10 +156,16 @@ static void application_primitive(tridentContextPtr t,
          * validated/reserved together; a bad fourth vertex cannot submit
          * half a quad. Flat colour always comes from the quad's last vertex. */
         struct gpuhist_trident_vertex first[3] = {v[0], v[1], v[vertices - 1]};
-        int count = encode(&target, first, packet, 46);
+        struct gpuhist_trident_scene_vertex sfirst[3] = {sv[0], sv[1], sv[vertices - 1]};
+        int count = use_scene ?
+            gpuhist_trident_i1_scene_packet(&target, &scene, sfirst, packet, 48) :
+            encode(&target, first, packet, 46);
         if (count >= 0 && vertices == 4) {
             struct gpuhist_trident_vertex second[3] = {v[1], v[2], v[3]};
-            int next = encode(&target, second, packet + count, 46 - count);
+            struct gpuhist_trident_scene_vertex ssecond[3] = {sv[1], sv[2], sv[3]};
+            int next = use_scene ?
+                gpuhist_trident_i1_scene_packet(&target, &scene, ssecond, packet + count, 96 - count) :
+                encode(&target, second, packet + count, 46 - count);
             count = next < 0 ? next : count + next;
         }
         if (count == -EOPNOTSUPP && record->deviceID == 0x8500) {

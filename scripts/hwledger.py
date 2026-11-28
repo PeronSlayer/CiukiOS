@@ -516,14 +516,21 @@ FAMILIES = [
       upstream="xf86-video-cirrus 1.5.3 src/cir_driver.c CIRChipsets/CIRProbe, src/cir_pcirename.h"),
     F("display.trident.blade", "display", "Trident Blade3D / CyberBlade", "trident_blade",
       gpu("implemented", "whole xf86-video-trident 1.4.0 DDX on shared xddx (docs/design/trident-ddx-port.md)",
-          "absent", "R3D_NOT_IMPLEMENTED; Mesa 6.5.3 has CiukiOS i1/XP colour-triangle additions for host TNL/register models, TRIDENT.CKM carries original DRI DDX and colour verifier/submission; no physical runtime owner/full D5/client admission; other Blade chips unproved (docs/design/gpu-historical-ports.md)",
+          "absent", "R3D_NOT_IMPLEMENTED; no complete open GL renderer exists for any Blade (Mesa 6.5.3 trident-0-0-2 is the DRI author's unfinished XP experiment, identical in Mesa 7.5.2). CiukiOS completes it inside Mesa 6.5.3 for CyberBlade i1 (1023:8500) from the VIA VT8601A manual: Z test/write 16/24-bit, alpha test, blending, texture unit 0 with perspective, as variable-length copied command records; independent kernel verifier of that grammar (owned colour/back/Z/texture ranges), record-ordered executor, retained session (VRAM partition, whole-stream verification, bounded plane transfers, revoke, 2D hand-back) wired into TRIDENT.CKM with its DRM frontend and render3d backend (private DRM id 17), independent chip model. XP (1023:9910) keeps the recovered colour-only quad and Z-vertex grammar; Blade3D/Ai1/other IDs have no documented command grammar. Not yet: the client library speaking the DRM exchange from the Mesa module, opengl32/WGL registration of private DRM id 17, the durable 3D attempt marker, exact-chip evidence (docs/design/gpu-historical-ports.md Round 17)",
           "absent", D3D_NONE),
       source=T(V + "trident/driver.c", "matches"),
       ids=[I("1023", "9880", "Blade3D"), I("1023", "9540", "CyberBlade/e4"), I("1023", "8400", "CyberBlade/i7"),
            I("1023", "8420", "CyberBlade/i7D"), I("1023", "8500", "CyberBlade/i1"), I("1023", "8520", "CyberBlade/i1D"),
            I("1023", "8600", "CyberBlade/Ai1"), I("1023", "8620", "CyberBlade/Ai1D"), I("1023", "9910", "BladeXP"),
            I("1023", "8820", "CyberBladeXPAi1"), I("1023", "2100", "CyberBladeXP4"), I("1023", "2200", "XP5")],
-      upstream="xf86-video-trident 1.4.0 src/trident_driver.c TRIDENTChipsets/TRIDENTPciChipsets"),
+      upstream="xf86-video-trident 1.4.0 src/trident_driver.c TRIDENTChipsets/TRIDENTPciChipsets",
+      notes="Exact-chip items for the i1 scene grammar (VIA VT8601A rev.1.82 documents the registers, not these semantics): "
+            "(1) units of the setup engine's U/V/W vertex words (CiukiOS sends affine texel coordinates and 1/w scaled into (0,1] per triangle and lets the engine divide); "
+            "(2) Z normalisation by attribute bit 6 maps [0,1] to the 16/24-bit buffer range; (3) the texture cache is enabled through boundary bit 6 while control bit 31 stays 0; "
+            "(4) destination alpha of a 565 target is unspecified, so DST_ALPHA factors and ALPHA_SATURATE stay on the software path there; "
+            "(5) the delta limits of p.110 are applied to U and V in texel units; (6) mip LOD selection is not used (levels > 0 are verified but never emitted by Mesa glue); "
+            "(7) texture residency is ARGB8888 only; (8) Blade3D (1023:9880) is in the i1's acceleration family in Linux tridentfb and Trident's 2001 brief describes the same single-cycle setup/texture/render engines, but no document ties its registers to the VT8601A, so it is not admitted until a trace shows the i1 records working on it; (9) the kernel entries' CPU view of the leased VRAM is one write-combined alias when the framebuffer range covers it, else one uncached alias when no mixed-type alias exists, else the session is refused. Documents only the owner could provide: the Trident CyberBladeXP/XP4/Blade3D programming manuals (none public) "
+            "and any silicon trace of a textured, Z-buffered triangle."),
     F("display.vmware.svga", "display", "VMware SVGA II", "vmwaresvga",
       gpu("partial", "whole xf86-video-vmware 13.4.0 DDX on the shared xddx layer: hardware cursor, CPU drawing presented by the device (docs/design/f7-family-vmware-svga3d.md S14.7)",
           "partial", "whole Linux 6.1.100 vmwgfx on the shared linuxdrm layer + Mesa 21.3.9 Gallium svga, host-tested on an SVGA II model; needs an SVGA3D host (VirtualBox VMSVGA, VMware), stock QEMU refuses (no_pitchlock); no hypervisor evidence yet (S15)",

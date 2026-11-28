@@ -349,3 +349,32 @@ isolation. Ordinary duplicate functions/data are still rejected by nm.
 The `s3v_state.c` build copy replaces its private Xlib include with the only
 declaration it uses: `CARD32` as `uint32_t`. No function or state logic is
 removed. Original archive/exposed source bytes remain unchanged.
+
+## Round 17: owner-authorized CiukiOS i1 scene renderer (fx-tridentxp)
+
+The archive and every exposed upstream file stay byte-identical (the five Trident units are also identical in Mesa 7.5.2,
+the last release before the 2009 removal; no upstream code fills the empty triangle slot). All additions are CiukiOS code in
+`sdk/mesa-historical/`; the two build-copy edits are in `sdk/mesa-historical/build.py`. Register source for everything below:
+VIA VT8601A rev. 1.82 (CyberBlade i1, 1023:8500) pp.105-133; OpenGL 1.5 sections 3.8 and 4.1.5-4.1.8 for the GL semantics.
+Only the i1 gains a scene grammar: XP (1023:9910) keeps the Round 10/11 colour quad and Z vertex word; no other Blade ID is admitted.
+
+- `trident_render.c`: new `texel_bytes`, `i1_texture_ok` and `gpuhist_trident_i1_scene_packet` (one stateless command record per
+  triangle: Z test/write/function, alpha test, blending, texture unit 0 with optional perspective; the setup-engine limits of p.110
+  extended to U/V deltas; `-EOPNOTSUPP` sends the primitive to Mesa's original software path). `trident_render.h`: the
+  `gpuhist_trident_scene_vertex`, `gpuhist_trident_i1_state`/`_texture` records, the hardware encodings, and `depth_cpp`,
+  `texture_offset`, `texture_bytes` appended to the target record.
+- `trident_span.c`: new `tex_changed`, `hook_teximage2d`, `hook_texsubimage2d`, `hook_copyteximage2d`,
+  `hook_copytexsubimage2d`, `hook_deletetexture`, `install_texture_hooks` (Mesa's own store runs first; the hooks only mark texture
+  residency stale; the originals are file-static because a hook can run while the context is being destroyed),
+  `gl_compare`, `source_factor`, `destination_factor`, `wrap_mode`, `pow2_size`, `gpuhist_trident_scene_state` (GL state to scene
+  state; anything the grammar cannot express returns `-EOPNOTSUPP`) and `gpuhist_trident_scene_texture` (level 0 converted to ARGB8888
+  through the core's `FetchTexelc`, stored through the owner's CPU access, bump allocation in the owner's heap, whole-heap flush).
+  `gpuhist_trident_select_pipeline` asks `gpuhist_trident_scene_state` for 1023:8500 instead of treating every texture/depth/blend/alpha
+  state as software. `trident_span.h`: `texture_offset/texture_bytes` in `gpuhist_trident_cpu_access` and the new
+  `gpuhist_trident_textures` residency record (all CiukiOS, none client-visible).
+- `trident_probe.c`: `application_primitive` builds scene records for 1023:8500 when the state is expressible (and still the legacy
+  15-pair colour record otherwise): per-vertex colour index by emitted format, texel coordinates and 1/w from the TEX0 emitter,
+  Z normalised by the ratio of the driver's two viewport matrices and the buffer maximum (upstream's `depth_scale` and its
+  viewport matrix disagree after context creation), perspective only when 1/w varies, texture residency before encoding, a
+  failed residency or a setup-limit refusal falls back per primitive. A quad stays atomic.
+- `build.py`: the copy of `trident_context.h` gains `struct gpuhist_trident_textures gpuhist_tex;` next to the Round 11 `gpuhist_cpu`.

@@ -6,6 +6,7 @@
 #include "trident_context.h"
 #include "trident_dri.h"
 #include "trident_span.h"
+#include "trident_render.h"
 #include "context.h"
 #include "swrast/swrast.h"
 #include "tnl/t_context.h"
@@ -235,6 +236,239 @@ void gpuhist_trident_span_functions(driRenderbuffer *r, const GLvisual *vis)
     r->Base.PutMonoValues = put_mono_values;
 }
 
+/* ---- i1 scene state and texture residency (CiukiOS additions) ----------
+ * Sources: OpenGL 1.5 (glspec15) sections 3.8 (texturing), 4.1.5-4.1.8
+ * (alpha test, depth test, blending); VIA VT8601A rev.1.82 pp.126-133 for the
+ * hardware encodings. The software path stays Mesa's complete swrast. */
+static void (*saved_teximage2d)(GLcontext *, GLenum, GLint, GLint, GLint, GLint, GLint,
+    GLenum, GLenum, const GLvoid *, const struct gl_pixelstore_attrib *,
+    struct gl_texture_object *, struct gl_texture_image *);
+static void (*saved_texsubimage2d)(GLcontext *, GLenum, GLint, GLint, GLint, GLsizei, GLsizei,
+    GLenum, GLenum, const GLvoid *, const struct gl_pixelstore_attrib *,
+    struct gl_texture_object *, struct gl_texture_image *);
+static void (*saved_copyteximage2d)(GLcontext *, GLenum, GLint, GLenum, GLint, GLint,
+    GLsizei, GLsizei, GLint);
+static void (*saved_copytexsubimage2d)(GLcontext *, GLenum, GLint, GLint, GLint, GLint, GLint,
+    GLsizei, GLsizei);
+static void (*saved_deletetexture)(GLcontext *, struct gl_texture_object *);
+static void tex_changed(GLcontext *ctx)
+{
+    /* The context record can already be gone while Mesa frees its default textures. */
+    if (ctx->DriverCtx) ++TRIDENT_CONTEXT(ctx)->gpuhist_tex.version;
+}
+static void hook_teximage2d(GLcontext *ctx, GLenum target, GLint level, GLint internalFormat,
+    GLint width, GLint height, GLint border, GLenum format, GLenum type, const GLvoid *pixels,
+    const struct gl_pixelstore_attrib *packing, struct gl_texture_object *obj,
+    struct gl_texture_image *image)
+{
+    saved_teximage2d(ctx, target, level, internalFormat,
+        width, height, border, format, type, pixels, packing, obj, image);
+    tex_changed(ctx);
+}
+static void hook_texsubimage2d(GLcontext *ctx, GLenum target, GLint level, GLint x, GLint y,
+    GLsizei width, GLsizei height, GLenum format, GLenum type, const GLvoid *pixels,
+    const struct gl_pixelstore_attrib *packing, struct gl_texture_object *obj,
+    struct gl_texture_image *image)
+{
+    saved_texsubimage2d(ctx, target, level, x, y, width,
+        height, format, type, pixels, packing, obj, image);
+    tex_changed(ctx);
+}
+static void hook_copyteximage2d(GLcontext *ctx, GLenum target, GLint level, GLenum internalFormat,
+    GLint x, GLint y, GLsizei width, GLsizei height, GLint border)
+{
+    saved_copyteximage2d(ctx, target, level, internalFormat,
+        x, y, width, height, border);
+    tex_changed(ctx);
+}
+static void hook_copytexsubimage2d(GLcontext *ctx, GLenum target, GLint level, GLint xoffset,
+    GLint yoffset, GLint x, GLint y, GLsizei width, GLsizei height)
+{
+    saved_copytexsubimage2d(ctx, target, level, xoffset,
+        yoffset, x, y, width, height);
+    tex_changed(ctx);
+}
+static void hook_deletetexture(GLcontext *ctx, struct gl_texture_object *obj)
+{
+    /* A deleted object's address may be reused by a new one. */
+    tex_changed(ctx);
+    saved_deletetexture(ctx, obj);
+}
+
+static unsigned gl_compare(GLenum f) { return f - GL_NEVER; } /* NEVER..ALWAYS are consecutive */
+static int source_factor(GLenum f)
+{
+    switch (f) {
+    case GL_ZERO: return TRIDENT_BF_ZERO; case GL_ONE: return TRIDENT_BF_ONE;
+    case GL_SRC_ALPHA: return TRIDENT_BF_SRC_ALPHA;
+    case GL_ONE_MINUS_SRC_ALPHA: return TRIDENT_BF_ONE_MINUS_SRC_ALPHA;
+    case GL_DST_ALPHA: return TRIDENT_BF_DST_ALPHA;
+    case GL_ONE_MINUS_DST_ALPHA: return TRIDENT_BF_ONE_MINUS_DST_ALPHA;
+    case GL_DST_COLOR: return TRIDENT_SF_DST_COLOR;
+    case GL_ONE_MINUS_DST_COLOR: return TRIDENT_SF_ONE_MINUS_DST_COLOR;
+    case GL_SRC_ALPHA_SATURATE: return TRIDENT_SF_SRC_ALPHA_SATURATE;
+    default: return -1; /* constant colours, GL_SRC_COLOR as a source factor */
+    }
+}
+static int destination_factor(GLenum f)
+{
+    switch (f) {
+    case GL_ZERO: return TRIDENT_BF_ZERO; case GL_ONE: return TRIDENT_BF_ONE;
+    case GL_SRC_COLOR: return TRIDENT_DF_SRC_COLOR;
+    case GL_ONE_MINUS_SRC_COLOR: return TRIDENT_DF_ONE_MINUS_SRC_COLOR;
+    case GL_SRC_ALPHA: return TRIDENT_BF_SRC_ALPHA;
+    case GL_ONE_MINUS_SRC_ALPHA: return TRIDENT_BF_ONE_MINUS_SRC_ALPHA;
+    case GL_DST_ALPHA: return TRIDENT_BF_DST_ALPHA;
+    case GL_ONE_MINUS_DST_ALPHA: return TRIDENT_BF_ONE_MINUS_DST_ALPHA;
+    default: return -1;
+    }
+}
+static int wrap_mode(GLenum w)
+{
+    return w == GL_REPEAT ? TRIDENT_WRAP : w == GL_CLAMP_TO_EDGE ? TRIDENT_CLAMP :
+           w == GL_MIRRORED_REPEAT ? TRIDENT_MIRROR : -1; /* GL_CLAMP uses the border */
+}
+static int pow2_size(GLint n, unsigned *log2)
+{
+    if (n < 1 || n > 256 || (n & (n - 1))) return 0;
+    unsigned l = 0;
+    while ((1 << l) < n) ++l;
+    *log2 = l;
+    return 1;
+}
+
+int gpuhist_trident_scene_state(tridentContextPtr t, struct gpuhist_trident_i1_state *st,
+                                struct gl_texture_object **texture, unsigned *depth_cpp)
+{
+    GLcontext *ctx = t->glCtx;
+    memset(st, 0, sizeof(*st));
+    if (texture) *texture = NULL;
+    if (depth_cpp) *depth_cpp = 0;
+    if (!ctx || !ctx->DrawBuffer) return -EOPNOTSUPP;
+    if (ctx->Depth.Test) {
+        struct gl_renderbuffer *rb = ctx->DrawBuffer->Attachment[BUFFER_DEPTH].Renderbuffer;
+        if (rb && ctx->DrawBuffer->Visual.depthBits) {
+            if (rb->InternalFormat != GL_DEPTH_COMPONENT16 &&
+                rb->InternalFormat != GL_DEPTH_COMPONENT24) return -EOPNOTSUPP;
+            st->z_test = 1; st->z_write = ctx->Depth.Mask ? 1 : 0;
+            st->z_function = gl_compare(ctx->Depth.Func);
+            if (depth_cpp) *depth_cpp = rb->InternalFormat == GL_DEPTH_COMPONENT16 ? 2 : 4;
+        } /* no depth buffer: the depth test always passes and writes nothing */
+    }
+    if (ctx->Color.AlphaEnabled) {
+        st->alpha_test = 1; st->alpha_function = gl_compare(ctx->Color.AlphaFunc);
+        float ref = ctx->Color.AlphaRef;
+        st->alpha_reference = (uint8_t)(ref <= 0 ? 0 : ref >= 1 ? 255 : (unsigned)(ref * 255.f + .5f));
+    }
+    if (ctx->Color.BlendEnabled) {
+        int src = source_factor(ctx->Color.BlendSrcRGB), dst = destination_factor(ctx->Color.BlendDstRGB);
+        if (ctx->Color.BlendEquationRGB != GL_FUNC_ADD || ctx->Color.BlendEquationA != GL_FUNC_ADD ||
+            ctx->Color.BlendSrcA != ctx->Color.BlendSrcRGB || ctx->Color.BlendDstA != ctx->Color.BlendDstRGB ||
+            src < 0 || dst < 0) return -EOPNOTSUPP;
+        /* A 565 target has no destination alpha to read (exact-chip item). */
+        if (t->tridentScreen->cpp == 2 && (src == TRIDENT_BF_DST_ALPHA || src == TRIDENT_BF_ONE_MINUS_DST_ALPHA ||
+            src == TRIDENT_SF_SRC_ALPHA_SATURATE || dst == TRIDENT_BF_DST_ALPHA ||
+            dst == TRIDENT_BF_ONE_MINUS_DST_ALPHA)) return -EOPNOTSUPP;
+        st->blend = 1; st->src_factor = src; st->dst_factor = dst;
+    }
+    if (ctx->Texture._EnabledUnits) {
+        const struct gl_texture_unit *u = &ctx->Texture.Unit[0];
+        struct gl_texture_object *o = u->_Current;
+        struct gl_texture_image *img = o ? o->Image[0][0] : NULL;
+        unsigned lw, lh;
+        if (ctx->Texture._EnabledUnits != 1 || u->_ReallyEnabled != TEXTURE_2D_BIT ||
+            (u->EnvMode != GL_REPLACE && u->EnvMode != GL_MODULATE) || !o || !img ||
+            o->Target != GL_TEXTURE_2D || !o->Complete || o->BaseLevel || img->Border ||
+            img->IsCompressed || !img->Data || !pow2_size(img->Width, &lw) ||
+            !pow2_size(img->Height, &lh) ||
+            (o->MinFilter != GL_NEAREST && o->MinFilter != GL_LINEAR) ||
+            (o->MagFilter != GL_NEAREST && o->MagFilter != GL_LINEAR) ||
+            wrap_mode(o->WrapS) < 0 || wrap_mode(o->WrapT) < 0 ||
+            (img->_BaseFormat != GL_RGB && img->_BaseFormat != GL_RGBA &&
+             img->_BaseFormat != GL_LUMINANCE && img->_BaseFormat != GL_LUMINANCE_ALPHA))
+            return -EOPNOTSUPP;
+        const int alpha = img->_BaseFormat == GL_RGBA || img->_BaseFormat == GL_LUMINANCE_ALPHA;
+        st->texture = 1;
+        st->tex.log2_width = lw; st->tex.log2_height = lh;
+        st->tex.texel_format = TRIDENT_TEXEL_8888;
+        st->tex.wrap_u = wrap_mode(o->WrapS); st->tex.wrap_v = wrap_mode(o->WrapT);
+        st->tex.magnify_bilinear = o->MagFilter == GL_LINEAR;
+        st->tex.constant_alpha = 255;
+        /* GL_MODULATE multiplies colour (and alpha when the format has it);
+         * GL_REPLACE takes texel colour, with the fragment alpha kept for
+         * formats without alpha (OpenGL 1.5 table 3.21). */
+        st->tex.colour_function = u->EnvMode == GL_MODULATE ? TRIDENT_TEXFN_MODULATE : TRIDENT_TEXFN_TEXEL;
+        st->tex.alpha_function = !alpha ? TRIDENT_TEXFN_SOURCE :
+            u->EnvMode == GL_MODULATE ? TRIDENT_TEXFN_MODULATE : TRIDENT_TEXFN_TEXEL;
+        if (texture) *texture = o;
+    }
+    return 0;
+}
+
+int gpuhist_trident_scene_texture(tridentContextPtr t, struct gl_texture_object *o,
+                                  struct gpuhist_trident_i1_state *st)
+{
+    struct gpuhist_trident_cpu_access *c = &t->gpuhist_cpu;
+    struct gpuhist_trident_textures *r = &t->gpuhist_tex;
+    GLcontext *ctx = t->glCtx;
+    struct gl_texture_image *img = o ? o->Image[0][0] : NULL;
+    if (!img || !c->texture_bytes || !img->FetchTexelc || !c->begin || !c->end || c->error)
+        return -EOPNOTSUPP;
+    const unsigned w = img->Width, h = img->Height, row = (w * 4 + 7) & ~7u;
+    const uint64_t bytes = (uint64_t)row * h;
+    if (bytes > c->texture_bytes || (c->texture_offset & 7) ||
+        (uint64_t)c->texture_offset + c->texture_bytes + 4096 > (uint64_t)t->driScreen->fbSize)
+        return -EOPNOTSUPP;
+    struct gpuhist_trident_texture_slot *slot = NULL;
+    for (unsigned i = 0; i < GPUHIST_TRIDENT_TEXTURE_SLOTS; ++i)
+        if (r->slot[i].object == o && r->slot[i].version == r->version) slot = &r->slot[i];
+    if (slot) { st->tex.base[0] = c->texture_offset + slot->offset; return 0; }
+    /* Not resident (or stale): the owner's begin() proves every earlier copied
+     * command complete first, so recycling heap space cannot race the engine. */
+    if (!begin(ctx)) return -EOPNOTSUPP;
+    unsigned free_slot = GPUHIST_TRIDENT_TEXTURE_SLOTS;
+    for (unsigned i = 0; i < GPUHIST_TRIDENT_TEXTURE_SLOTS; ++i)
+        if (r->slot[i].object == o) free_slot = i;
+    if (free_slot == GPUHIST_TRIDENT_TEXTURE_SLOTS)
+        for (unsigned i = 0; i < GPUHIST_TRIDENT_TEXTURE_SLOTS; ++i)
+            if (!r->slot[i].object) { free_slot = i; break; }
+    if (free_slot == GPUHIST_TRIDENT_TEXTURE_SLOTS || r->used + bytes > c->texture_bytes) {
+        memset(r->slot, 0, sizeof(r->slot)); /* flush the whole heap, then reuse it */
+        r->used = 0; free_slot = 0;
+    }
+    const unsigned offset = r->used;
+    unsigned char *base = (unsigned char *)t->driScreen->pFB + c->texture_offset + offset;
+    for (unsigned y = 0; y < h; ++y) for (unsigned x = 0; x < w; ++x) {
+        GLchan texel[4];
+        img->FetchTexelc(img, x, y, 0, texel);
+        uint32_t argb = (uint32_t)texel[ACOMP] << 24 | (uint32_t)texel[RCOMP] << 16 |
+                        (uint32_t)texel[GCOMP] << 8 | texel[BCOMP];
+        memcpy(base + y * row + x * 4, &argb, 4);
+    }
+    end(ctx);
+    r->slot[free_slot] = (struct gpuhist_trident_texture_slot){o, r->version, offset};
+    r->used = (offset + (unsigned)bytes + 7) & ~7u;
+    st->tex.base[0] = c->texture_offset + offset;
+    return 0;
+}
+
+/* The hooks need the driver context, which does not exist yet when the
+ * constructor reaches gpuhist_trident_span_init: the first pipeline run
+ * installs them (a texture changed before it had no residency to invalidate). */
+static void install_texture_hooks(GLcontext *ctx)
+{
+    struct gpuhist_trident_textures *c = &TRIDENT_CONTEXT(ctx)->gpuhist_tex;
+    (void)c;
+    if (ctx->Driver.DeleteTexture == hook_deletetexture) return;
+    /* Mesa's store runs first; the hooks only mark residency stale. */
+    saved_teximage2d = ctx->Driver.TexImage2D; ctx->Driver.TexImage2D = hook_teximage2d;
+    saved_texsubimage2d = ctx->Driver.TexSubImage2D; ctx->Driver.TexSubImage2D = hook_texsubimage2d;
+    saved_copyteximage2d = ctx->Driver.CopyTexImage2D; ctx->Driver.CopyTexImage2D = hook_copyteximage2d;
+    saved_copytexsubimage2d = ctx->Driver.CopyTexSubImage2D;
+    ctx->Driver.CopyTexSubImage2D = hook_copytexsubimage2d;
+    saved_deletetexture = ctx->Driver.DeleteTexture; ctx->Driver.DeleteTexture = hook_deletetexture;
+}
+
 void gpuhist_trident_span_init(GLcontext *ctx)
 {
     ctx->Driver.Clear = _swrast_Clear;
@@ -248,11 +482,20 @@ void gpuhist_trident_span_init(GLcontext *ctx)
 void gpuhist_trident_select_pipeline(GLcontext *ctx)
 {
     tridentContextPtr t = TRIDENT_CONTEXT(ctx);
+    install_texture_hooks(ctx);
     struct vertex_buffer *vb = &TNL_CONTEXT(ctx)->vb;
     /* Preserve Mesa's complete swsetup path for state absent from the original
      * hardware driver. In particular texture images stay in Mesa's own store. */
-    int software = ctx->Texture._EnabledUnits || ctx->Depth.Test ||
-        ctx->Stencil.Enabled || ctx->Color.BlendEnabled || ctx->Color.AlphaEnabled ||
+    TRIDENTDRIPtr device = t->driScreen ? t->driScreen->pDevPriv : NULL;
+    /* i1 expresses Z, alpha test, blending and texture unit 0 in its documented
+     * scene grammar; every other state, and XP, keeps Mesa's software path. */
+    int i1 = device && device->deviceID == 0x8500;
+    struct gpuhist_trident_i1_state scene;
+    int software = i1 ? gpuhist_trident_scene_state(t, &scene, NULL, NULL) != 0 :
+        (ctx->Texture._EnabledUnits || ctx->Depth.Test ||
+         ctx->Color.BlendEnabled || ctx->Color.AlphaEnabled);
+    software = software ||
+        ctx->Stencil.Enabled ||
         ctx->Fog.Enabled || ctx->Color.ColorLogicOpEnabled ||
         ctx->Polygon.StippleFlag || ctx->Polygon.CullFlag || ctx->Scissor.Enabled ||
         ctx->RenderMode != GL_RENDER ||

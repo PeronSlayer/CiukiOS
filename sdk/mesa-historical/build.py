@@ -420,7 +420,8 @@ def patch_trident_renderer(mesa):
     marker = 'struct trident_context {'
     assert data.count(marker) == 1
     path.write_text(data.replace(marker, '#include "trident_span.h"\n' + marker +
-        '\n    struct gpuhist_trident_cpu_access gpuhist_cpu;'))
+        '\n    struct gpuhist_trident_cpu_access gpuhist_cpu;'
+        '\n    struct gpuhist_trident_textures gpuhist_tex;'))
     path = mesa / 'src/mesa/drivers/dri/trident/trident_context.c'
     data = path.read_text()
     # The four upstream attachment sites are still allocated by Mesa, with

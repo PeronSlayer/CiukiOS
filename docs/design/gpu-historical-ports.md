@@ -3038,3 +3038,85 @@ library and exchange adapter, both targets build), host tests. Open: `cm_driver`
 opengl32 (the context is the Utah GLX path, which needs the decision-2 records or a module-private server
 context); decision 2; the i740 and SiS 315/330 renderers; Trident XP; the ViRGE/Trident runtime
 integration; exact-chip evidence.
+
+## Round 17: Trident CyberBlade i1 scene renderer (fx-tridentxp, 2026-11-28)
+
+Research clock: `date -Is` → `2026-11-28T10:25:43+01:00`. Directive `docs/directives/fx-tridentxp.md`; owner
+decisions 2026-11-26 (renderer completed inside Mesa 6.5.3 where no complete source exists, CiukiOS additions listed
+as changes to upstream) and the driver rules 2 and 3.
+
+### Source search (wider than Round 9/10)
+
+| Source | Result |
+| --- | --- |
+| [DRI Trident status](https://dri.freedesktop.org/wiki/Trident/) | Alan Hourihane's unfinished 3D driver; Mesa component in CVS, DRM and DDX on the `trident-0-0-2` branch; complete i1 specifications (2D, 3D, overlay, MC/IDCT, capture, dual head) were published through a VIA download page. No Blade3D/Ai1/XP document is named. |
+| Mesa 6.5.3 `drivers/dri/trident` (pinned, [archive](https://archive.mesa3d.org/older-versions/6.x/MesaLib-6.5.3.tar.gz)) | The five-unit experiment of Round 9/10. |
+| [Mesa 7.5.2](https://archive.mesa3d.org/older-versions/7.x/7.5.2/MesaLib-7.5.2.tar.gz) (SHA-256 `4130f9b6209d81133dc04ce84d4bbcb9ad01a72ef3cd84adf1218237c342fbbc`), the last release before the October 2009 "Kill off trident" removal | `trident_tris.c`, `trident_dri.h`, `trident_lock.h` are byte-identical to 6.5.3; the other four units differ only in include paths/`inline` spelling and the later `_mesa_reference_framebuffer` API. **No later code fills the empty `trident_draw_triangle`**; the earlier finding stands and is now checked against the final upstream state. |
+| [X.Org trident(4)](https://xorg.freedesktop.org/archive/current/doc/man/man4/trident.4.xhtml), XFree86 4.2/4.3 man pages | The DDX is 2D only: "XP series ... not hardware accelerated due to the specifications of the chip not being released". Blade3D/i1/Ai1 accel is 2D (XAA/EXA). `xp_xaa.c`, `xp4_xaa.c`, `blade_xaa.c` carry no 3D register definitions. |
+| Linux [tridentfb](https://docs.kernel.org/6.1/fb/tridentfb.html), cyblafb (`whycyblafb`) | 2D only; the kernel notes say documentation for most of these devices is not available. |
+| [Trident Blade 3D product brief](https://vgamuseum.info/images/doc/trident/blade3d_specs.pdf) (Nov. 2001, SHA-256 `1ed131d04badc91a5935a5a5c7f095237179f10b024af7177a7208c38025ec44`) | Feature list only (Gouraud/flat, bilinear/trilinear, mipmaps, perspective correction, 16-bit Z, fog, colour key, DXT); no registers. Used to bound what the family does, not how it is programmed. |
+| DirectFB, BSD trackers, Utah-GLX (no Trident hardware directory in any snapshot), Debian/NetBSD/OpenBSD DDX copies, web searches for the XP/XP4/Blade3D manuals and for `initRegData`/`Init3D` | No open renderer, no manual. |
+| **[VIA VT8601A (Apollo PLE133) rev. 1.82](https://web.archive.org/web/2020/https://www.bitsavers.org/components/viaTechnologies/VT8601A_Apollo_PLE133_North_Bridge_200110.pdf)**, bitsavers PDF through the Internet Archive (SHA-256 `fc68d3f44f8703db377111df6c8e166f00a7beeca9e68fe3e4878edb0bc36976`, 143 pages; the direct bitsavers and device.report endpoints answered HTTP 403 today) | The one complete public programming reference of a Trident 3D engine: pp.105-133 document the setup/rasterization/pixel/texture/memory-interface registers of the CyberBlade i1 (1023:8500). |
+
+**Conclusion.** There is no complete open GL renderer for any Blade. For the XP the only public register material is the
+recovered Mesa experiment (colour quad plus Z vertex word). For the **i1** the register grammar is documented in full, so the
+renderer is completed inside Mesa 6.5.3 from that grammar (rule 3, 2026-11-26 decision). Blade3D (9880), the Ai1 (8600/8620)
+and the XP family (9910, 8820, 2100, 2200) have no documented 3D command grammar and stay as before (XP: the recovered colour
+grammar; the others: Mesa's software path); the VT8601A is not evidence for them.
+
+### What the manual defines and what CiukiOS builds on it
+
+pp.105-110 (loading mechanism, vertex order **RGBA, specular, W, U, V, Z, X, Y**, triangle size/delta limits: below 64x128 or
+128x64, deltas of RGBAUVZ below 128), pp.116-117 (setup attribute 0x2130 bits 31-26 and 6, type 0x213c), pp.126-133 (drawing
+command 0x2144 with Z/alpha-test/texture/blend enables, Z function 0x214c, texture function 0x2150, alpha 0x217c and alpha
+function 0x2180 with the source/destination factor tables, texture control/colour/boundary 0x21a0/a4/ac, destination 0x21b8,
+Z depth and base 0x21d8, texture base levels 0x21dc..0x21fc). The grammar is encoded as **variable-length command records**:
+destination, clip, command word, optional Z block (2 pairs), optional alpha block (2), optional texture block (3 + 1 + one per
+level), attribute, type, then three vertices of 2..7 words. The legacy 15-pair colour record is the smallest record, unchanged.
+Specular, fog, dither, line style, culling, partial vertices, tiling, palettes, compressed and system-memory textures, texture
+windows, Z bias and every other environment register are refused.
+
+| Part | File | Content |
+| --- | --- | --- |
+| Builder | `sdk/mesa-historical/trident_render.c` `gpuhist_trident_i1_scene_packet` | One stateless record per triangle; checks the setup limits (the caller falls back to Mesa's software path with `-EOPNOTSUPP`), the surfaces, the texture extent, scales W into (0,1] per triangle. |
+| Verifier | `src/kernel/drivers/video/historical/trident_verify.c` | Independent decoder, no FP: strict order and value masks per block, vertex ranges (finite, bounded, fixed-point U/V deltas), the binding's colour/back/Z/texture surfaces (owner, generation, offsets in the 8 MiB base range, disjoint, cursor page reserved, texture level extents with 64-bit scanline alignment). `gpuhist_trident_record_pairs` gives the record boundary the executor uses. A stream is verified whole; any invalid suffix refuses everything. |
+| Executor | `historical/trident_submit.c`; `trident/i1_3d.c` | Record by record: drain, then per word the VT8601A p.113 buffer-full/PCI-write-buffer poll, never the setup-engine busy bit inside a vertex stream. |
+| Mesa glue | `trident_span.c`, `trident_probe.c` (build copy, PATCHES.md "Round 17") | GL state to scene state (Z test/write/function, alpha test, blending with the manual's two factor tables, texture unit 0 2D REPLACE/MODULATE, nearest/linear, wrap/clamp/mirror), texture residency, upload and invalidation hooks. |
+| Chip model | `tests/host/gpuhist_trident_i1model.h` | Independent model of the documented pipeline (interior samples only). |
+
+**Texture residency.** The owner grants a texture heap (framebuffer offset and size, `gpuhist_trident_cpu_access`). Level 0 of
+the bound 2D object is converted to ARGB8888 through Mesa's `FetchTexelc` and stored through the owner's CPU access (`begin`
+proves every earlier command complete first, so recycling heap space cannot race the engine). Residency is keyed by Mesa object
+identity plus a version bumped by `TexImage2D/TexSubImage2D/CopyTexImage2D/CopyTexSubImage2D/DeleteTexture`; a full heap is
+flushed whole. Mipmap minification filters, `GL_DECAL`/`BLEND`/`ADD`/`COMBINE`, `GL_CLAMP` (border), borders, compressed,
+non-power-of-two or >256 textures, multitexture, fog, stencil, colour masks, logic ops, scissor, stipple, culling and lines/points
+stay on Mesa's complete software path (diagnostic-compared, never a gate).
+
+### Kernel side
+
+`trident/i1_3d.c` is the retained session of the TRIDENT provider (the Riva 128 `nv3_3d_owner` pattern): `tri1_plan` partitions
+the VRAM (front where the DDX put it, back, Z24 or Z16 if the heap still fits, 256 KiB minimum texture heap, all plane bases
+below the engine's 8 MiB base range, last page reserved for the cursor), `tri1_open` builds the binding from the owner's numbers
+only (never a client record), `tri1_submit` copies once, verifies whole, executes, proves idle; `tri1_transfer` bounds plane
+copies; `tri1_revoke`/`tri1_restore2d`/`tri1_close` stop admission, prove idle, re-arm the 2D engine and release. A failure
+after the first write quarantines. `trident/driver.c` wires it (`trident_3d_*`): the DRI register whitelist now admits exactly the
+scene registers, the I/O guards, idle sampling and the upstream `trident_port_restore2d` re-arm are shared with the DRI
+transaction, a VRAM claim and the kernel's own view of the leased VRAM exist only while a session is open, and every 2D entry
+(`trident_dri_close`) ends the session first. `trident/i1_3d_drm.c` is the DRM frontend on the shared transport (render3d
+backend, private DRM id **17**, QUERY/OPEN/SUBMIT/IDLE/UPLOAD/READ/CLOSE) as `nv3_3d_drm.c` is for the Riva 128.
+
+### Exact-chip items (hardware-support ledger)
+
+The manual defines registers, not these semantics; each is recorded in `config/hardware-support.json` (generated from
+`scripts/hwledger.py`) as unverified on silicon: units of the setup engine's U/V/W words; Z normalisation by attribute bit 6;
+the texture cache through boundary bit 6; destination alpha of a 565 target; U/V delta limit in texel units; mip LOD selection
+(verified, never emitted); ARGB8888 texture residency; and, for the kernel entries, the write-combined or uncached alias of the
+leased VRAM. Documents only the owner could provide: the Trident CyberBladeXP/XP4/Blade3D programming manuals, and a silicon
+trace of a textured, Z-buffered triangle on a 1023:8500.
+
+### Status
+
+Done and host-tested: builder, verifier, executor record walk, chip model, Mesa glue, owner session, kernel wiring and DRM
+frontend (compiled with the kernel flags), ledger. Open: the client library that speaks the DRM exchange from the Mesa module
+and the `cm_driver` registration in opengl32/WGL for private DRM id 17; the durable 3D attempt marker (the session uses the 2D
+owner's existing fault record); exact-chip evidence on a 1023:8500; XP/Blade3D/Ai1 grammars (no public source).
