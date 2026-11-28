@@ -3014,6 +3014,13 @@ clears the whole list. The list is unlocked at logon, wiped at logoff.
 #define CIUKI_NETWORK_CACHE_ENUM 12u
 ```
 
+fx-pointprint c22: flags bit of CACHE_SET. The entry is kept for this logon session only (never written to the stored password list, gone at logoff):
+"Save this password in your password list" unchecked. Only valid with CACHE_SET.
+
+```c
+#define CIUKI_NETWORK_CACHE_SESSION 32u
+```
+
 fx-gap61 round 3 (NW-12): Windows 9x domain logon record. target holds "\\controller", a NUL, then this
 computer's name (1-15 characters); user/domain/password are the caller's own credentials (as for MAP). The
 kernel sets up a user session on \\controller\IPC$, makes RAP NetWkstaUserLogon (level 1) and disconnects;

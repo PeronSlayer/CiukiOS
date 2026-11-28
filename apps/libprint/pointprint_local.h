@@ -71,4 +71,10 @@ int pp_local_need_browse(const struct pp_local_need *need, const char *default_r
  * LayoutFile read from the same directory; the first in case-insensitive name order when several do. The result is only a selection: the real read is the held,
  * no-symlink traversal of pp_local_media_package_need. 0 and the path in out, -ENOENT (no INF resolves the model), -E2BIG (more than 64 INFs), -EINVAL, -errno. */
 int pp_local_find_inf(const char *dir, const char *model, char out[PP_PATH]);
+/* Continuation 22: the Have Disk page's model list. Every Windows 9x printer INF of `dir` (same reading rules and bounds as pp_local_find_inf; other *.inf files are
+ * skipped, not errors) contributes its models in INF-name order; a model named by several INFs is listed once, with the first INF, which is also the one
+ * pp_local_find_inf resolves it to. At most cap entries: 0 and *count, -ENOENT (no printer model on the disk), -E2BIG (more than cap models or 64 INFs), -EINVAL, -errno.
+ * `out` is zeroed on failure. A selection only: the copy repeats the full check. */
+struct pp_local_model { char manufacturer[PP_NAME]; char model[PP_NAME]; char inf[PP_NAME]; };
+int pp_local_list_models(const char *dir, struct pp_local_model *out, unsigned cap, unsigned *count);
 #endif

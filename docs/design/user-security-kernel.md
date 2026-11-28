@@ -875,6 +875,11 @@ from any role but Administrator (`EACCES`, before the stage is read or anything 
 (machine list, which an administrator may write) after COMMIT/FINISH as for a connection; the port never crosses the wire. No new role, service, syscall
 or kernel record: the consent table already accepts the target.
 
+Continuation 22 (2026-11-28): Printers asks the role question *before* the confirmation dialog of a server-less install (the wizard's Have Disk Finish and the
+`AddPrinterDriver` relay): a Standard user or a guest is told "Only an administrator can install a printer driver from this computer's disks. Nothing was installed."
+and no broker link, consent question or file read happens (the caller of `AddPrinterDriver` gets `ERROR_ACCESS_DENIED`). The service and the commit core still refuse
+the request (defence in depth); the check in Printers is a courtesy of the same rule, read from the caller's own `ciuki_security_self` credential.
+
 ## Devices, administration and authority migration
 
 No identity gains direct port I/O, MMIO, physical memory mapping, arbitrary

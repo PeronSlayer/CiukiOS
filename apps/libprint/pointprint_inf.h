@@ -85,6 +85,10 @@ struct pp_inf_plan {
  * *out is zero on every failure. Allocate this large output off the stack. */
 int pp_inf_resolve(const struct pp_inf_input *, const struct pp_inf_input *layout,
                    const char *model, struct pp_inf_plan *out);
+/* Continuation 22: the models an INF offers, for the wizard's Have Disk page: manufacturer and model names ([Strings] expanded), INF order, at most cap. 0 and *count,
+ * -ENOENT (no model), -E2BIG (more than cap), -EOPNOTSUPP/-EINVAL (not a Windows 9x printer INF). `out` is zeroed on failure. */
+struct pp_inf_model { char manufacturer[PP_NAME]; char model[PP_NAME]; };
+int pp_inf_models(const struct pp_inf_input *, const struct pp_inf_input *layout, struct pp_inf_model *out, unsigned cap, unsigned *count);
 /* Describe table disk `index` as a file-less selection record (disk, tag,
  * description, disk path and cabinet; no source/destination) for the media
  * select callback and prompts. -EINVAL when index is outside the table. */

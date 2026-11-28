@@ -7,6 +7,7 @@
 #include "../../../apps/libprint/netprint_netware.h"
 #include "../../../apps/libprint/provider.h"
 #include "../../../apps/libprint/nwcred.h"
+#include "nwcred_fake.h"
 #include "../../../apps/libprint/pointprint_ncp_login.h"
 #include "../../../apps/libprint/netprint_order.h"
 #include <strings.h>
@@ -161,7 +162,8 @@ int main(void)
     puts("PASS NetWare provider signing: negotiated at connect, every request signed for guest and user logins, abort signed too");
     /* continuation 21: credentials as Windows 98 keeps them: the user's cache (filled by Enter Network Password), asked once when missing, GUEST only by choice */
     {
-        char dir[] = "/tmp/ciuki-nwcred-XXXXXX"; assert(mkdtemp(dir)); snprintf(cache_dir, sizeof(cache_dir), "%s/Security", dir);
+        snprintf(cache_dir, sizeof(cache_dir), "/ciuki-nwcred-test/Security");           /* only the proof of a profile: the credentials live in the session password list */
+        nwfake_reset();
         struct cp_nwcred rec;
         /* nothing cached, no override: nothing is sent to the server and the user is asked (once per open) */
         reset(); credential_mode = 0; cache_enabled = 1;
@@ -182,6 +184,8 @@ int main(void)
         assert(cp_netware_verify(&env, NULL, "ALICE", "secret", &rec) == -EINVAL && cp_netware_verify(&env, "nw_server", "ALICE", "secret", NULL) == -EINVAL);
         /* the cached credential logs in without a prompt; the proof is computed from the stored form */
         assert(!cp_nwcred_save(cache_dir, &bad));
+        assert(nwfake_stored() == 1 && nwfake_count() == 1 && !nwfake_holds("secret") && !nwfake_holds("SECRET") && !strcmp(nwfake_list[0].resource, "NWNP32\\NW_SERVER"));
+        assert(cp_nwcred_find("", "nw_server", &rec) == -EINVAL && cp_nwcred_save("", &bad) == -EINVAL);       /* no profile: no cache, no machine-wide list */
         reset(); credential_mode = 0; cache_enabled = 1;
         h = b->open(b->ctx, target); assert(h >= CP_NETWARE_BASE && !strcmp(last_login_name, "ALICE") && job_created && !need_calls);
         assert(b->write(b->ctx, h, data, 700) == 700 && !b->close(b->ctx, h) && job_started && logouts == 1);
@@ -206,7 +210,28 @@ int main(void)
         /* an override of the environment still wins over the cache */
         assert(!cp_nwcred_save(cache_dir, &bad)); reset(); credential_mode = 4; cache_enabled = 1; h = b->open(b->ctx, target);
         assert(h >= CP_NETWARE_BASE && !strcmp(last_login_name, "GUEST")); b->abort(b->ctx, h, target, 0);
-        char cmd[200]; snprintf(cmd, sizeof(cmd), "rm -rf '%s'", dir); assert(!system(cmd));
+        /* "Save this password in your password list" unchecked: kept for this logon only, never in the stored list, and still used by the worker */
+        struct cp_nwcred once = bad; once.flags = CP_NWCRED_SESSION;
+        assert(!cp_nwcred_save(cache_dir, &once) && nwfake_count() == 1 && nwfake_stored() == 0);
+        reset(); credential_mode = 0; cache_enabled = 1; h = b->open(b->ctx, target);
+        assert(h >= CP_NETWARE_BASE && !strcmp(last_login_name, "ALICE") && !need_calls); b->abort(b->ctx, h, target, 0);
+        assert(!cp_nwcred_find(cache_dir, "nw_server", &rec) && !strcmp(rec.user, "ALICE") && rec.object_id == bad.object_id && !(rec.flags & CP_NWCRED_GUEST) && !memcmp(rec.stored, bad.stored, 16));
+        assert(!cp_nwcred_save(cache_dir, &bad) && nwfake_stored() == 1);                                   /* saving it again with the box checked stores it */
+        struct cp_nwcred junk = bad; junk.flags = 4; assert(cp_nwcred_save(cache_dir, &junk) == -EINVAL);
+        /* a damaged entry or an unreadable list is "ask again", never a login attempt */
+        for (int fault = 0; fault < 4; fault++) {
+            if (fault == 0) { memcpy(nwfake_list[0].password, "zz", 2); }                                  /* not hex */
+            if (fault == 1) { nwfake_list[0].password[8] = 'x'; }                                          /* bad guest marker */
+            if (fault == 2) { nwfake_list[0].password[41] = 0; }                                            /* no user name */
+            if (fault == 3) { assert(!cp_nwcred_save(cache_dir, &bad)); nwfake_fail = EIO; }
+            int keep_fail = nwfake_fail; reset(); nwfake_fail = keep_fail; credential_mode = 0; cache_enabled = 1;
+            assert(b->open(b->ctx, target) == -1 && errno == EACCES && need_calls == 1 && !logins_attempted && !job_created);
+            assert(cp_nwcred_find(cache_dir, "nw_server", &rec) < 0 && !rec.object_id && !rec.user[0]);
+            nwfake_fail = 0; if (fault < 3) assert(!cp_nwcred_save(cache_dir, &bad));
+        }
+        assert(!cp_nwcred_save(cache_dir, &bad)); nwfake_fail = ENOSPC; assert(cp_nwcred_save(cache_dir, &bad) == -ENOSPC); nwfake_fail = 0;
+        assert(!cp_nwcred_forget(cache_dir, "NW_SERVER") && nwfake_count() == 0);
+        cp_nwcred_backend(NULL);
     }
     puts("PASS NetWare credentials: nothing cached asks the user (no traffic), Enter Network Password verifies and caches the stored form, the cache logs in (also signed), a refused or stale entry asks again, GUEST only by choice");
     /* the provider order (Q155857): the first provider that knows the server resolves the call */

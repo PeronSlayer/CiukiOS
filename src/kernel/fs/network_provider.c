@@ -167,7 +167,7 @@ static struct np_cached *cache_find(struct np_router *r,struct np_identity who,c
 {
     for(unsigned i=0;i<NP_CACHE;i++) {
         struct np_cached *c=r->cache[i];
-        if(c && c->uid==who.uid && c->session==who.session && (type==NP_CACHE_ANY || c->type==type) && cache_name(c->resource,resource)) return c;
+        if(c && c->uid==who.uid && c->session==who.session && (type==NP_CACHE_ANY || (c->type&~NP_CACHE_SESSION_ONLY)==type) && cache_name(c->resource,resource)) return c;
     }
     return 0;
 }
@@ -178,15 +178,18 @@ static int cache_save(struct np_router *r,struct np_identity who)
     if(!r->host.save_cache) return 0;
     struct np_cached *list=fs_contig_alloc(NP_CACHE*sizeof(*list)); if(!list) return -ENOMEM;
     unsigned n=0;
-    for(unsigned i=0;i<NP_CACHE;i++) if(r->cache[i] && r->cache[i]->uid==who.uid && r->cache[i]->session==who.session) list[n++]=*r->cache[i];
+    /* Session-only entries (fx-pointprint c22: "Save this password" unchecked) never reach the stored list. */
+    for(unsigned i=0;i<NP_CACHE;i++) if(r->cache[i] && r->cache[i]->uid==who.uid && r->cache[i]->session==who.session &&
+        !(r->cache[i]->type&NP_CACHE_SESSION_ONLY)) list[n++]=*r->cache[i];
     int e=r->host.save_cache(r->host.ctx,who,list,n);
     wipe(list,NP_CACHE*sizeof(*list)); fs_contig_free(list,NP_CACHE*sizeof(*list)); return e;
 }
 static bool bounded(const char *s,size_t n) { return s && memchr(s,0,n)!=0; }
 static int cache_put(struct np_router *r,struct np_identity who,const char *resource,unsigned type,const char *user,const char *domain,const char *password)
 {
-    if(!who.session || type>255 || !bounded(resource,260) || !resource[0] || !bounded(user,128) || !bounded(domain,128) || !bounded(password,128)) return -EINVAL;
-    struct np_cached *c=cache_find(r,who,resource,type);
+    unsigned kind=type&~NP_CACHE_SESSION_ONLY;
+    if(!who.session || kind>255 || !bounded(resource,260) || !resource[0] || !bounded(user,128) || !bounded(domain,128) || !bounded(password,128)) return -EINVAL;
+    struct np_cached *c=cache_find(r,who,resource,kind);
     if(!c) {
         unsigned slot=NP_CACHE; for(unsigned i=0;i<NP_CACHE;i++) if(!r->cache[i]) { slot=i; break; }
         if(slot==NP_CACHE) return -ENOSPC;
@@ -196,7 +199,7 @@ static int cache_put(struct np_router *r,struct np_identity who,const char *reso
     memset(c,0,sizeof(*c)); c->uid=who.uid; c->session=who.session; c->type=type;
     memcpy(c->resource,resource,strlen(resource)+1); memcpy(c->user,user,strlen(user)+1);
     memcpy(c->domain,domain,strlen(domain)+1); memcpy(c->password,password,strlen(password)+1);
-    if(type==NP_CACHE_NETWORK) for(char *p=c->resource;*p;p++) { if(*p=='/')*p='\\'; if(*p>='a'&&*p<='z')*p=(char)(*p-32); }
+    if(kind==NP_CACHE_NETWORK) for(char *p=c->resource;*p;p++) { if(*p=='/')*p='\\'; if(*p>='a'&&*p<='z')*p=(char)(*p-32); }
     return 0;
 }
 /* "Save this password in your password list": only after the server
@@ -252,7 +255,7 @@ int np_cache_forget(struct np_router *r,struct np_identity who,const char *resou
     fs_lock_take(&r->lock); int e=-ENOENT;
     for(unsigned i=0;i<NP_CACHE;i++) {
         struct np_cached *c=r->cache[i];
-        if(!c || c->uid!=who.uid || c->session!=who.session || (type!=NP_CACHE_ANY && c->type!=type) || (resource[0] && !cache_name(c->resource,resource))) continue;
+        if(!c || c->uid!=who.uid || c->session!=who.session || (type!=NP_CACHE_ANY && (c->type&~NP_CACHE_SESSION_ONLY)!=type) || (resource[0] && !cache_name(c->resource,resource))) continue;
         cache_drop(r,i); e=0;
     }
     if(!resource[0] && type==NP_CACHE_ANY) e=0; /* clearing an empty list succeeds */
@@ -265,9 +268,9 @@ int np_cache_query(struct np_router *r,struct np_identity who,unsigned index,uns
     fs_lock_take(&r->lock); int e=-ENOENT;
     for(unsigned i=0;i<NP_CACHE;i++) {
         struct np_cached *c=r->cache[i];
-        if(!c || c->uid!=who.uid || c->session!=who.session || (type!=NP_CACHE_ANY && c->type!=type)) continue;
+        if(!c || c->uid!=who.uid || c->session!=who.session || (type!=NP_CACHE_ANY && (c->type&~NP_CACHE_SESSION_ONLY)!=type)) continue;
         if(index--) continue;
-        *out=*c; if(c->type==NP_CACHE_NETWORK) wipe(out->password,sizeof(out->password)); e=0; break;
+        *out=*c; out->type&=~NP_CACHE_SESSION_ONLY; if(out->type==NP_CACHE_NETWORK) wipe(out->password,sizeof(out->password)); e=0; break;
     }
     fs_lock_drop(&r->lock); return e;
 }

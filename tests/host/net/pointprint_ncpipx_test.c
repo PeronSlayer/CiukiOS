@@ -120,6 +120,7 @@ static void function23(const uint8_t *req, size_t n)
         assert(job_created); job_started = 1; reply_ncp(req, 0, NULL, 0);
     } else assert(!"unexpected subfunction");
 }
+static int (*extra_function)(const uint8_t *p, size_t n);
 static void ncp_request(const uint8_t *p, size_t n)
 {
     if (n >= 7 && n <= sizeof(last_request)) memcpy(last_request, p, n);
@@ -178,7 +179,8 @@ static void ncp_request(const uint8_t *p, size_t n)
         assert(count == bn - 13 && count <= 512 && off == file_len && file_len + count <= sizeof(file));
         if (write_fail_completion) { reply_ncp(p, write_fail_completion, NULL, 0); return; }
         memcpy(file + file_len, b + 13, count); file_len += count; reply_ncp(p, 0, NULL, 0);
-    } else assert(!"unexpected function");
+    } else if (extra_function && extra_function(p, n)) {}                         /* a model of another service on the same server (continuation 22: the directory) */
+    else assert(!"unexpected function");
 }
 static void sap_request(const uint8_t *p, size_t n)
 {

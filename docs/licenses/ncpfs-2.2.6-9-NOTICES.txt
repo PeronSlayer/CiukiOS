@@ -39,8 +39,17 @@ mechanically):
   lib/filemgmt.c, lib/queue.c, lib/resolve.c, include/ncp/*.h
                      Write To File (73), the queue job calls (121, 127, 128), SAP
                      queries and entries, the structures. Same authors.
+  lib/ndslib.c, lib/nwnet.c, lib/nwnet_i.h, include/ncp/nwnet.h.in, include/ncp/ndslib.h
+                     (continuation 22) NDS: the ping for a directory server (NCP 104/1,
+                     NWIsDSServer), the fragment transport (104/2, ncp_send_nds_frag), the
+                     resolve-name message and its reply kinds (__NWDSResolvePrep,
+                     NWDSMapNameToID, DS_RESOLVE_*, DSV_RESOLVE_NAME, counted UTF-16LE
+                     strings padded to four bytes). Same authors (Petr Vandrovec and others).
+                     CiukiOS file: apps/libprint/pointprint_nds.c (layouts and constants;
+                     the code was rewritten; no RSA/authentication code is imported).
 CiukiOS files: apps/libprint/pointprint_ncp.c, pointprint_ncp_ipx.c,
-pointprint_ncp_login.c, pointprint_ncp_sign.c, pointprint_ipx_sock.c, netprint_netware.c.
+pointprint_ncp_login.c, pointprint_ncp_sign.c, pointprint_ipx_sock.c, netprint_netware.c,
+pointprint_nds.c.
 They retain GPL-2.0-or-later. The NCP protocol itself is Novell's; no Novell code is
 imported. Microsoft's Point and Print property schema for NetWare queues is not
 public and is not used or reproduced.

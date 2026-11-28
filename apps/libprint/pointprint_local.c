@@ -546,3 +546,45 @@ int pp_local_find_inf(const char *dir,const char *model,char out[PP_PATH])
     free(plan); free(names);
     return result;
 }
+
+/* ---- continuation 22: the model list of a directory (the Add Printer wizard's Have Disk page) ---- */
+int pp_local_list_models(const char *dir,struct pp_local_model *out,unsigned cap,unsigned *count)
+{
+    if (count) *count=0;
+    if (!dir || !out || !cap || !count || dir[0]!='/' || strnlen(dir,PP_PATH)>=PP_PATH-PP_NAME-2) return -EINVAL;
+    memset(out,0,cap*sizeof(*out));
+    DIR *d=opendir(dir); if (!d) return -errno;
+    char (*names)[PP_NAME]=calloc(FIND_INF_MAX,sizeof(*names)); if (!names) { closedir(d); return -ENOMEM; }
+    unsigned files=0; struct dirent *entry;
+    while ((entry=readdir(d))) {
+        size_t n=strlen(entry->d_name);
+        if (n<5 || n>=PP_NAME || strcasecmp(entry->d_name+n-4,".inf")) continue;
+        if (files==FIND_INF_MAX) { closedir(d); free(names); return -E2BIG; }
+        strcpy(names[files++],entry->d_name);
+    }
+    closedir(d);
+    qsort(names,files,sizeof(*names),name_order);
+    struct pp_inf_model *models=calloc(cap,sizeof(*models)); if (!models) { free(names); return -ENOMEM; }
+    unsigned n=0; int result=0;
+    for (unsigned i=0;i<files && !result;i++) {
+        uint8_t *bytes=NULL; size_t size=0;
+        if (n==cap) { result=-E2BIG; break; }
+        if (find_read(dir,names[i],&bytes,&size)) continue;                          /* unreadable or oversized: not offered */
+        char canon[PP_NAME]; for (size_t k=0;k<=strlen(names[i]);k++) canon[k]=(char)((names[i][k]>='A' && names[i][k]<='Z') ? names[i][k]+32 : names[i][k]);
+        struct pp_inf_input inf={bytes,size,canon}; unsigned got=0;
+        int e=pp_inf_models(&inf,NULL,models,cap-n,&got);                            /* not a Windows 9x printer INF: skipped */
+        free(bytes);
+        if (e==-E2BIG) { result=-E2BIG; break; }
+        if (e) continue;
+        for (unsigned k=0;k<got;k++) {
+            unsigned dup=0; for (unsigned j=0;j<n;j++) if (!strcasecmp(out[j].model,models[k].model)) dup=1;   /* the first INF in name order owns a model, as pp_local_find_inf resolves it */
+            if (dup) continue;
+            memcpy(out[n].manufacturer,models[k].manufacturer,sizeof(out[n].manufacturer));
+            memcpy(out[n].model,models[k].model,sizeof(out[n].model));
+            strcpy(out[n].inf,names[i]); n++;
+        }
+    }
+    free(models); free(names);
+    if (result) { memset(out,0,cap*sizeof(*out)); return result; }
+    *count=n; return n ? 0 : -ENOENT;
+}

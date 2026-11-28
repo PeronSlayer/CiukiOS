@@ -98,6 +98,14 @@ class PointPrintTests(unittest.TestCase):
         print('COMMAND:', ' '.join(command), flush=True)
         subprocess.run(command, check=True)
 
+        cls.infmodels_binary = OUT / 'pointprint-infmodels-test'
+        sources = ['tests/host/net/pointprint_infmodels_test.c', 'apps/libprint/pointprint_inf.c',
+                   'apps/libprint/pointprint.c', 'apps/libprint/pointprint_copy.c',
+                   'apps/libprint/pointprint_stage.c', 'src/kernel/lib/sha256.c']
+        command = ['clang', *cls.flags, *(str(ROOT / source) for source in sources), '-o', str(cls.infmodels_binary)]
+        print('COMMAND:', ' '.join(command), flush=True)
+        subprocess.run(command, check=True)
+
         cls.media_binary = OUT / 'pointprint-media-test'
         sources = ['tests/host/net/pointprint_media_test.c', 'apps/libprint/pointprint_media.c',
                    'apps/libprint/pointprint_inf.c', 'apps/libprint/pointprint.c',
@@ -185,6 +193,13 @@ class PointPrintTests(unittest.TestCase):
         sources = ['tests/host/net/pointprint_ncpipx_test.c', 'apps/libprint/pointprint_ncp_ipx.c', 'apps/libprint/pointprint_ncp.c',
                    'apps/libprint/pointprint_ncp_login.c', 'apps/libprint/pointprint_ncp_sign.c']
         command = ['clang', *cls.flags, *(str(ROOT / source) for source in sources), '-o', str(cls.ncpipx_binary)]
+        print('COMMAND:', ' '.join(command), flush=True)
+        subprocess.run(command, check=True)
+
+        cls.nds_binary = OUT / 'pointprint-nds-test'
+        sources = ['tests/host/net/pointprint_nds_test.c', 'apps/libprint/pointprint_nds.c', 'apps/libprint/pointprint_ncp_ipx.c', 'apps/libprint/pointprint_ncp.c',
+                   'apps/libprint/pointprint_ncp_login.c', 'apps/libprint/pointprint_ncp_sign.c']
+        command = ['clang', *cls.flags, '-Wno-macro-redefined', *(str(ROOT / source) for source in sources), '-o', str(cls.nds_binary)]
         print('COMMAND:', ' '.join(command), flush=True)
         subprocess.run(command, check=True)
 
@@ -674,12 +689,26 @@ class PointPrintTests(unittest.TestCase):
             result = subprocess.run([str(self.install_binary), str(driver), str(work)], capture_output=True, text=True)
             self.assertEqual((result.returncode, result.stdout), (0, 'PASS P4 install sequencing\n'), result.stderr)
 
+    def test_nds_slice(self):
+        """Continuation 22: NDS ping, name completion and resolve name over the fragment transport against an authored directory-server model."""
+        result = subprocess.run([str(self.nds_binary)], capture_output=True, text=True)
+        print(result.stdout, end='')
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn('PASS P3 NDS slice', result.stdout)
+
     def test_netware_print_provider(self):
         """Continuation 20: the spooler's NetWare provider over the authored NetWare server model (guest/user login, job file, abort, chain, signing)."""
         result = subprocess.run([str(self.nwprint_binary)], capture_output=True, text=True)
         print(result.stdout, end='')
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn('PASS P3 NetWare provider', result.stdout)
+
+    def test_inf_model_list(self):
+        """Continuation 22: the Have Disk page's model list of an INF."""
+        result = subprocess.run([str(self.infmodels_binary)], capture_output=True, text=True)
+        print(result.stdout, end='')
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn('PASS pp_inf_models', result.stdout)
 
     def test_netware_ipx_endpoint(self):
         """Continuation 19: the AF_IPX socket behind pp_ipx_ops against a model of the kernel's IPX datagram socket."""

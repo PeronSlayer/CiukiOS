@@ -285,6 +285,20 @@ int main(int argc,char **argv)
         char dir[PP_PATH],found[PP_PATH]; strcpy(dir,argv[1]); char *slash=strrchr(dir,'/'); assert(slash); *slash=0;
         assert(!pp_local_find_inf(dir,f->model,found) && !strcasecmp(strrchr(found,'/')+1,"Printer.INF") && !strncmp(found,dir,strlen(dir)));
         char good[PP_PATH]; strcpy(good,found);
+        /* Continuation 22: the Have Disk page's model list of the directory */
+        {
+            struct pp_local_model models[8]; unsigned count=99;
+            assert(!pp_local_list_models(dir,models,8,&count) && count>=1);
+            unsigned at=count; for (unsigned i=0;i<count;i++) if (!strcmp(models[i].model,f->model)) at=i;
+            assert(at<count && !strcasecmp(models[at].inf,"Printer.INF") && models[at].manufacturer[0]);
+            assert(pp_local_list_models(dir,models,0,&count)==-EINVAL && !count && pp_local_list_models("relative",models,8,&count)==-EINVAL &&
+                   pp_local_list_models(NULL,models,8,&count)==-EINVAL && pp_local_list_models(dir,NULL,8,&count)==-EINVAL);
+            assert(pp_local_list_models("/does-not-exist-pp",models,8,&count)<0 && !count && !models[0].model[0]);
+            if (count==0) {}
+            struct pp_local_model one[1]; unsigned c1=0;
+            int e1=pp_local_list_models(dir,one,1,&c1);                       /* a cap smaller than the list: -E2BIG and nothing half-filled */
+            assert(e1==0 ? c1==1 : (e1==-E2BIG && !one[0].model[0] && !c1));
+        }
         assert(pp_local_find_inf(dir,"No Such Model",found)==-ENOENT && !found[0]);
         assert(pp_local_find_inf("/does-not-exist-pp",f->model,found)==-ENOENT || pp_local_find_inf("/does-not-exist-pp",f->model,found)<0);
         assert(pp_local_find_inf("relative",f->model,found)==-EINVAL && pp_local_find_inf(dir,"",found)==-EINVAL && pp_local_find_inf(NULL,f->model,found)==-EINVAL);

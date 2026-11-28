@@ -1852,3 +1852,78 @@ that event (and at its slow safety look), `pcx_check` marks the request abandone
 (`desk_request_close`: a modal prompt is the target it picks, its Cancel), again every 120 frames, and ends the process after three requests; a request not yet started never launches. The
 Printers program's own close handling still applies (it waits for a running operation); the late DONE is refused (87) and dropped. Tests: `registry_test.c` (production service),
 `printconn_test.c` (desktop binding).
+
+## Continuation 22 (2026-11-28): password-list credentials, "Save this password", Standard-user refusal, the wizard's Have Disk page, the redirector under threads, NDS slice
+
+Decisions of the lead (directive "Continuation 22"); implementation and host tests only (no QEMU).
+
+### 1. NetWare credentials in the user's password list (replaces `netware.pwl`)
+
+- **What changed.** The continuation 21 file `<profile>/Settings/Security/netware.pwl` (an owner-only user file holding a password-equivalent) is gone. Credentials now live in the
+  kernel's per-logon password list, which is the Windows 98 MPR password cache (`WNetCachePassword` family, `CIUKI_NETWORK_CACHE_SET/GET/REMOVE` on `/dev/net`; the kernel part is the
+  fx-bc-nw3 list: unlocked at logon, wiped from memory at logoff, stored in the SYSTEM-only security folder that no user, administrator or program reads as a file). `nwcred.c` keeps its
+  API (`cp_nwcred_find/save/forget`; `dir` is only the proof of a profile) and encodes one entry per server: resource `NWNP32\<SERVER>` (NWNP32 is the Windows 98 NetWare provider service,
+  Resource Kit appendix D), private type byte `CP_NWCRED_TYPE` (0x4E), the user in the entry's user field, and in its password field the object ID (8 hex digits), `1`/`0` for a GUEST
+  choice, the 32 hex digits of the stored form and the user name again (the kernel's GET returns the password field only). Damaged or foreign entries read as "ask again". A save removes a leftover
+  `netware.pwl`. The want records (`netware.want`, no secret) stay in the profile.
+- **Encryption at rest: not done, with the reason.** Windows 98 encrypts `USERNAME.PWL` with a key derived from the logon password (Resource Kit chapter 17: Microsoft Service for NDS "uses the
+  Windows 98 logon password as the master password for both the bindery and the NDS tree logon attempts"). The published sources describe the cipher (OSR2/98: one RC4 stream, 128-bit key from nine
+  rounds of MD5 over the upper-cased password: the cryptography mailing-list posts and the GIAC paper found by search; Microsoft's 1995 "enhanced password cache" update note), but I found no
+  primary Microsoft format specification (header signature and field layout), so a byte-compatible PWL cannot be written from the sources, and a CiukiOS-private cipher would add nothing without a key.
+  The key is the real obstacle: the CiukiOS logon verifies the password in the account service (PBKDF2 verifiers) and never gives the kernel or a program the password or a derivative. Providing one
+  means a new interface (account service hands a logon-derived key to the kernel network runtime at session creation, which encrypts `PWL<uid>.PWL`), kernel and account-service work with a QEMU
+  logon test: **a decision for the lead** (report, "Decisions needed"). Until then the protection is the SYSTEM-only path policy plus the stored form (not the typed password).
+- **Session-only entries.** `CIUKI_NETWORK_CACHE_SESSION` (32) is a new flag of `CACHE_SET`: the entry serves this logon and is never written to the stored list (kernel: `NP_CACHE_SESSION_ONLY`, a
+  modifier bit of the entry's type, masked out of every match and of ENUM; `cache_save` skips it; an entry replaced by a session-only one drops out of the stored list). Tests: `network_provider_test.c`.
+
+### 2. "Save this password in your password list" in the NetWare prompt
+
+Enter Network Password for NetWare has the Windows 98 check box (checked by default, as in the share prompt). Checked: the credential is saved (stored list). Unchecked: `CP_NWCRED_SESSION`, kept for
+this logon only, so the worker still prints but nothing reaches the stored list. Tests: `printers_test.c` (box present and checked, session entry not stored), `netprint_netware_test.c` (a session
+entry logs in, a damaged entry or an unreadable list asks again and sends nothing, `nwcred_fake.h` is the host stand-in of the kernel list).
+
+### 3. A Standard user is refused before the local-install dialog
+
+`driver_admin_fn` (Printers): the caller's credential decides before any dialog; the wizard's Have Disk Finish and the `AddPrinterDriver` relay report "Only an administrator can install a printer driver
+from this computer's disks" with no consent question, broker link or file read, and the relay caller gets `ERROR_ACCESS_DENIED` (5). The broker and the service still refuse (amended in `user-security-kernel.md`).
+
+### 4. The wizard's Local printer > Have Disk page
+
+- **Windows 98 flow.** Add Printer Wizard, Local printer: the manufacturer/model page has *Have Disk*, which asks for the manufacturer's disk (Install From Disk) and lists the models of its INFs; the port
+  page and the name page follow. The CiukiOS wizard is one page, so: **Have Disk...** (local attachment only) opens the INF chooser, `pp_local_list_models` lists the models of the chosen folder (new:
+  every Windows 9x printer INF of the directory, `pp_inf_models` reads `[Manufacturer]` and the model sections with `[Strings]` expanded; other INFs are skipped; 64 INFs, 256 models), a **Have Disk** dialog
+  ("Select the manufacturer and model of your printer, and then click OK.", columns Manufacturers / Printers) takes the model, the choice is named under the button and proposes the printer name; the port
+  page is the port field. A built-in renderer chosen afterwards, or a network attachment, replaces the choice. **Finish** installs: administrator check, one confirmation, the INF found by
+  `pp_local_find_inf`, the media copied through the consented local path (Insert Disk / Browse / Retry as for a server), Keep/Replace, the default-printer question, `pp_install_set_port` and the broker commit,
+  after which the user's own process creates the printer on the port (`install_create` now uses the request's port for a local target) and the test page question follows. Printing stays RAW-only until the Win16 host.
+- Tests: `pointprint_infmodels_test.c` (models, manufacturers, tokens, duplicates, cap, refusals), `pointprint_local_test.c` (the directory list), `printers_test.c` ("wizard Local printer Have Disk": empty folder,
+  models, Cancel, choice, renderer replaces it, network port and Standard user refused before any question, copy, commit with the port, cancellation, no leak).
+
+### 5. The redirector from several threads (host test) and what it found
+
+`network_threads_test.c` drives the real router (`network_provider.c`) in front of a provider model from eight threads, each opening, writing in chunks and closing device-less printer connections, plus a shared one; ASan/UBSan
+and ThreadSanitizer builds (`test_smb.py` `test_threads_asan`, `test_threads_tsan`). **Safety holds**: no handle crosses, every byte arrives once at the right offset, every provider call is alone in its connection, every
+connection is released, nothing leaks, TSan reports nothing. **Isolation does not**: `lookup`/`ready`, `np_open`, `np_io` and `np_close` run the provider call (connect, open, write, close) with the router-wide `r->lock`
+held. A thread inside the connect of a server that never answers therefore blocks every other network operation of every process (a live printer's open, write and close, drive access, name queries) until that call
+returns; the test measures it (a live job did not finish in 1.5 s while the dead connect was stuck, and finished at once after it returned) and prints `LIMITATION`. `CIUKI_NP_REQUIRE_ISOLATION=1` turns the measure into
+an assertion (it fails today). In production the bound is the request budget of the print path, not the router. So the helper-thread design of section 4 above protects the *worker* from a dead SMB server but
+not the other queues' *kernel* calls: the guarantee "the live printer keeps printing" holds for NetWare (user-mode NCP, no router) and for a dead server whose call fails inside the print request budget, not for an
+SMB server that is slow to fail. Removing it means dropping the lock around provider calls with a per-connection busy state and handle pinning (refcount discipline across `np_close`/`release`): kernel work, a
+**decision for the lead**.
+
+### 6. NDS: the first slice (`pointprint_nds.[ch]`)
+
+- **Sources.** Resource Kit chapter 17 (`wrkc17_3.htm`, `wrkc17_6.htm`, `wrkc17_7.htm`, `wrkc17_8.htm`, `wrkc17_17.htm`): Microsoft Service for NetWare Directory Services is an optional component over Client for NetWare
+  Networks; it is configured with a preferred tree and a name context (`[NWRedir4] PreferredTree`, `NameContext` of Msbatch.inf), needs the Novell-supplied `Nwnetapi.dll`/`Nwpsrv.dll` family for the NDS API, uses the logon
+  password as the master password for bindery and NDS logons, `DisableDefaultPassword` under `HKLM\System\CurrentControlSet\Services\NWNP32\NetworkProvider`; NetWare 4.x servers are otherwise reached through bindery
+  emulation with the server's bindery context. Wire layouts: ncpfs 2.2.6-9 (GPL-2.0-or-later, owner decision 2026-10-22) `lib/ndslib.c` (`NWIsDSServer`: NCP 104/1), `lib/ncplib.c` (`ncp_send_nds_frag`: NCP 104/2 fragments),
+  `lib/nwnet.c` (`__NWDSResolvePrep`, `NWDSMapNameToID`, `NWDSBufPutCIString`, ROUNDPKT), `lib/nwnet_i.h` (`DS_RESOLVE_*`), `include/ncp/nwnet.h.in` (`DSV_RESOLVE_NAME`, `DSPING_*`), all from `sources.debian.org/data/main/n/ncpfs/2.2.6-9/`.
+- **Built.** Name completion with Novell's rules (current context, leading period = complete, each trailing period removes one object of the context; rule text from Novell's NDS naming documentation as commonly stated, **not**
+  re-fetched here: flagged), ping (`NCP 104`, body `01 00 00 00`; a tree name of at most 32 characters, NUL-terminated, else not a directory server), the fragment transport (the request cut into packets of 514
+  data bytes, the reply reassembled), the resolve-name message (version 0, flags `CREATE_ID|ENTRY_ID`, confidence 0, the name as a counted UTF-16LE string padded to four bytes, the transport list twice) and its reply
+  kinds (local entry: big-endian entry ID; remote entry; alias and referral recognised, not followed), and the directory-result to errno map (601 no such entry, 672/669 access). Test: `pointprint_nds_test.c` against an
+  authored directory-server model on the NetWare transport model (it decodes the message itself, byte for byte against a hand-derived golden, with a request that needs two packets and a reply in three pieces).
+- **Not built, and why.** (1) NDS authentication: `nds_login_auth` is an RSA exchange (server public key, background authenticator, 512-bit RSA with ncpfs's own bignum code, `ndscrypt.c`) over more than 2000 lines of
+  ncpfs, with no authored server model; without it an NDS name resolves only for what the server answers an unauthenticated connection, and a bindery-emulation login (already built) is what prints. (2) Reading the queue's
+  host server and volume (`DSV_READ`, attribute syntax decoding). (3) Server discovery by SAP type 0x0278. (4) The Windows 98 configuration surface (preferred tree, name context, `DisableDefaultPassword`) and the
+  provider chain integration (an NDS-named queue `\\TREE\.Queue.Org`). None of this changes the printing path; the slice is codecs and a connection-level client, unlinked from the spooler.

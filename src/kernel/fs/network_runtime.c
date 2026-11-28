@@ -304,8 +304,9 @@ int network_mapping_control(struct vfs *v,const struct security_subject *s,struc
 {
     struct np_identity id; int e=network_identity(s,&id);
     if(!e && (q->version!=CIUKI_NETWORK_VERSION || q->size!=sizeof(*q) || q->connected ||
-       (q->flags&~(NP_REMEMBER|NP_FORCE|CIUKI_NETWORK_PRINT|CIUKI_NETWORK_SAVE_PASSWORD)) ||
-       ((q->flags&CIUKI_NETWORK_PRINT) && q->operation!=CIUKI_NETWORK_MAP))) e=-EINVAL;
+       (q->flags&~(NP_REMEMBER|NP_FORCE|CIUKI_NETWORK_PRINT|CIUKI_NETWORK_SAVE_PASSWORD|CIUKI_NETWORK_CACHE_SESSION)) ||
+       ((q->flags&CIUKI_NETWORK_PRINT) && q->operation!=CIUKI_NETWORK_MAP) ||
+       ((q->flags&CIUKI_NETWORK_CACHE_SESSION) && q->operation!=CIUKI_NETWORK_CACHE_SET))) e=-EINVAL;
     if(!e) e=network_session_restore(v,s);
     struct np_mapping *m=fs_contig_alloc(sizeof(*m)); if(!m && !e) e=-ENOMEM;
     if(!e) {
@@ -340,7 +341,7 @@ int network_mapping_control(struct vfs *v,const struct security_subject *s,struc
         }
         case CIUKI_NETWORK_CACHE_SET: case CIUKI_NETWORK_CACHE_GET: case CIUKI_NETWORK_CACHE_REMOVE: {
             if(!terminated(q->target,260) || q->index>(q->operation==CIUKI_NETWORK_CACHE_REMOVE ? 256u : 255u)) { e=-EINVAL; break; }
-            if(q->operation==CIUKI_NETWORK_CACHE_SET) e=np_cache_set(v->network,id,q->target,q->index,m->user,m->domain,q->password);
+            if(q->operation==CIUKI_NETWORK_CACHE_SET) e=np_cache_set(v->network,id,q->target,q->index|((q->flags&CIUKI_NETWORK_CACHE_SESSION)?NP_CACHE_SESSION_ONLY:0u),m->user,m->domain,q->password);
             else if(q->operation==CIUKI_NETWORK_CACHE_REMOVE) e=np_cache_forget(v->network,id,q->target,q->index);
             else { char secret[128]; e=np_cache_get(v->network,id,q->target,q->index,secret);
                 erase(q->password,sizeof(q->password)); if(!e) memcpy(q->password,secret,sizeof(secret)); erase(secret,sizeof(secret));

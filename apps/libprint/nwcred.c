@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: MIT
- * fx-pointprint continuation 21: see nwcred.h. */
+ * fx-pointprint continuation 21, reworked in continuation 22: see nwcred.h. */
 #include "nwcred.h"
 #include "userqueue.h"
 #include <errno.h>
@@ -11,10 +11,8 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
-#define PWL_MAGIC 0x57504e43u        /* "CNPW" */
 #define WANT_MAGIC 0x54574e43u       /* "CNWT" */
 #define PATH_MAX_CP 256
-struct pwl_file { uint32_t magic, count; struct cp_nwcred entry[CP_NWCRED_MAX]; };
 struct want_file { uint32_t magic, count; struct cp_nwwant entry[CP_NWWANT_MAX]; };
 
 const char *cp_nwcred_dir(char *out, size_t cap)
@@ -68,66 +66,102 @@ static int write_file(const char *dir, const char *leaf, const void *buf, size_t
     if (e) unlink(tmp);
     return e;
 }
-static int load_pwl(const char *dir, struct pwl_file *f)
+/* ---- the credentials: the user's session password list (fx-pointprint c22) ----
+ * One entry per server in the kernel's per-logon password list, which is the Windows 98 MPR password cache (WNetCachePassword family): resource "NWNP32\\<SERVER>"
+ * (NWNP32 is the Windows 98 NetWare provider service, Resource Kit appendix D), the private type byte CP_NWCRED_TYPE, the user name in the entry's user field and
+ * the proof material in its password field: 8 hex digits of the object ID, '1' for a GUEST choice else '0', the 32 hex digits of the stored form, then the user name
+ * again (the kernel's get returns the password field only). */
+#define CRED_PREFIX "NWNP32\\"
+#define CRED_LEN (8 + 1 + 32)
+static cp_nwcred_control_fn control_fn;
+void cp_nwcred_backend(cp_nwcred_control_fn fn) { control_fn = fn; }
+#if defined(__i386__)
+#include <ciuki/abi.h>
+extern int ciuki_devctl(int, uint32_t, void *, uint32_t);
+static int native_control(unsigned op, const char *resource, unsigned flags, char user[CP_NWCRED_KERNEL_FIELD], char password[CP_NWCRED_KERNEL_FIELD])
 {
-    char path[PATH_MAX_CP + 16]; int e = path_of(dir, "netware.pwl", path, sizeof(path)); if (e) return e;
-    memset(f, 0, sizeof(*f));
-    e = read_file(path, f, sizeof(*f));
-    if (e) { memset(f, 0, sizeof(*f)); return e; }
-    if (f->magic != PWL_MAGIC || f->count > CP_NWCRED_MAX) { wipe(f, sizeof(*f)); return -EIO; }
+    struct ciuki_network_mapping *q = calloc(1, sizeof(*q)); if (!q) return -ENOMEM;
+    q->version = CIUKI_NETWORK_VERSION; q->size = sizeof(*q);
+    q->operation = op == CP_NWC_SET ? CIUKI_NETWORK_CACHE_SET : op == CP_NWC_GET ? CIUKI_NETWORK_CACHE_GET : CIUKI_NETWORK_CACHE_REMOVE;
+    q->index = CP_NWCRED_TYPE;
+    if (op == CP_NWC_SET && (flags & CP_NWCRED_SESSION)) q->flags = CIUKI_NETWORK_CACHE_SESSION;
+    snprintf(q->target, sizeof(q->target), "%s", resource);
+    if (op == CP_NWC_SET) { memcpy(q->user, user, CP_NWCRED_KERNEL_FIELD); memcpy(q->password, password, CP_NWCRED_KERNEL_FIELD); }
+    int fd = open("/dev/net", O_RDONLY), e;
+    if (fd < 0) e = -errno;
+    else { e = ciuki_devctl(fd, NET_PROVIDER_CONTROL, q, sizeof(*q)) < 0 ? -errno : 0; int saved = errno; close(fd); errno = saved; }
+    if (!e && op == CP_NWC_GET) memcpy(password, q->password, CP_NWCRED_KERNEL_FIELD);
+    wipe(q, sizeof(*q)); free(q);
+    return e;
+}
+#else
+static int native_control(unsigned op, const char *resource, unsigned flags, char user[CP_NWCRED_KERNEL_FIELD], char password[CP_NWCRED_KERNEL_FIELD])
+{ (void)op; (void)resource; (void)flags; (void)user; (void)password; return -ENOSYS; }      /* host fixtures install cp_nwcred_backend */
+#endif
+static int control(unsigned op, const char *server, unsigned flags, char user[CP_NWCRED_KERNEL_FIELD], char password[CP_NWCRED_KERNEL_FIELD])
+{
+    char resource[sizeof(CRED_PREFIX) + CP_NWCRED_NAME], up[CP_NWCRED_NAME];
+    upper(up, server);
+    snprintf(resource, sizeof(resource), "%s%s", CRED_PREFIX, up);
+    int e = (control_fn ? control_fn : native_control)(op, resource, flags, user, password);
+    return e;
+}
+static int hex_get(const char *s, size_t n, uint8_t *out, size_t bytes)
+{
+    if (n != bytes * 2) return -1;
+    for (size_t i = 0; i < bytes; i++) {
+        int v = 0;
+        for (int k = 0; k < 2; k++) { char c = s[i * 2 + (size_t)k]; int d = c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : -1; if (d < 0) return -1; v = v * 16 + d; }
+        out[i] = (uint8_t)v;
+    }
     return 0;
 }
 int cp_nwcred_find(const char *dir, const char *server, struct cp_nwcred *out)
 {
     if (!out) return -EINVAL;
     memset(out, 0, sizeof(*out));
-    if (!name_ok(server)) return -EINVAL;
-    char s[CP_NWCRED_NAME]; upper(s, server);
-    struct pwl_file *f = malloc(sizeof(*f)); if (!f) return -ENOMEM;
-    int e = load_pwl(dir, f);
+    if (!dir || *dir != '/' || !name_ok(server)) return -EINVAL;
+    char user[CP_NWCRED_KERNEL_FIELD], pw[CP_NWCRED_KERNEL_FIELD];
+    memset(user, 0, sizeof(user)); memset(pw, 0, sizeof(pw));
+    int e = control(CP_NWC_GET, server, 0, user, pw);
     if (!e) {
-        e = -ENOENT;
-        for (unsigned i = 0; i < f->count; i++) if (!strcasecmp(f->entry[i].server, s)) { *out = f->entry[i]; e = 0; break; }
+        size_t n = strnlen(pw, sizeof(pw));
+        uint8_t id[4];
+        if (n <= CRED_LEN || n >= sizeof(pw) || (pw[8] != '0' && pw[8] != '1') || hex_get(pw, 8, id, 4) || hex_get(pw + 9, 32, out->stored, 16)) e = -EIO;
+        else if (!name_ok(pw + CRED_LEN) || n - CRED_LEN >= CP_NWCRED_NAME) e = -EIO;
+        else {
+            out->object_id = (uint32_t)id[0] << 24 | (uint32_t)id[1] << 16 | (uint32_t)id[2] << 8 | id[3];
+            out->flags = pw[8] == '1' ? CP_NWCRED_GUEST : 0;
+            upper(out->server, server);
+            memcpy(out->user, pw + CRED_LEN, n - CRED_LEN);
+        }
     }
-    wipe(f, sizeof(*f)); free(f);
+    if (e) memset(out, 0, sizeof(*out));
+    wipe(pw, sizeof(pw)); wipe(user, sizeof(user));
     return e;
 }
 int cp_nwcred_save(const char *dir, const struct cp_nwcred *in)
 {
-    if (!in || !name_ok(in->server) || !name_ok(in->user) || (in->flags & ~CP_NWCRED_GUEST)) return -EINVAL;
-    struct pwl_file *f = malloc(sizeof(*f)); if (!f) return -ENOMEM;
-    int e = load_pwl(dir, f);
-    if (e == -ENOENT) { memset(f, 0, sizeof(*f)); f->magic = PWL_MAGIC; e = 0; }
-    if (!e) {
-        struct cp_nwcred rec = *in; upper(rec.server, in->server);
-        unsigned at = f->count;
-        for (unsigned i = 0; i < f->count; i++) if (!strcasecmp(f->entry[i].server, rec.server)) { at = i; break; }
-        if (at == CP_NWCRED_MAX) e = -ENOSPC;
-        else { f->entry[at] = rec; if (at == f->count) f->count++; e = write_file(dir, "netware.pwl", f, sizeof(*f)); }
-    }
-    wipe(f, sizeof(*f)); free(f);
+    if (!dir || *dir != '/' || !in || !name_ok(in->server) || !name_ok(in->user) || (in->flags & ~(CP_NWCRED_GUEST | CP_NWCRED_SESSION))) return -EINVAL;
+    char user[CP_NWCRED_KERNEL_FIELD], pw[CP_NWCRED_KERNEL_FIELD];
+    memset(user, 0, sizeof(user)); memset(pw, 0, sizeof(pw));
+    static const char digits[] = "0123456789abcdef";
+    uint8_t id[4] = { (uint8_t)(in->object_id >> 24), (uint8_t)(in->object_id >> 16), (uint8_t)(in->object_id >> 8), (uint8_t)in->object_id };
+    for (int i = 0; i < 4; i++) { pw[i * 2] = digits[id[i] >> 4]; pw[i * 2 + 1] = digits[id[i] & 15]; }
+    pw[8] = in->flags & CP_NWCRED_GUEST ? '1' : '0';
+    for (int i = 0; i < 16; i++) { pw[9 + i * 2] = digits[in->stored[i] >> 4]; pw[10 + i * 2] = digits[in->stored[i] & 15]; }
+    snprintf(pw + CRED_LEN, sizeof(pw) - CRED_LEN, "%s", in->user);
+    snprintf(user, sizeof(user), "%s", in->user);
+    int e = control(CP_NWC_SET, in->server, in->flags, user, pw);
+    wipe(pw, sizeof(pw)); wipe(user, sizeof(user));
+    if (!e) { char legacy[PATH_MAX_CP + 16]; if (!path_of(dir, "netware.pwl", legacy, sizeof(legacy))) (void)unlink(legacy); }   /* the continuation 21 file, if one exists */
     return e;
 }
 int cp_nwcred_forget(const char *dir, const char *server)
 {
-    if (!name_ok(server)) return -EINVAL;
-    char s[CP_NWCRED_NAME]; upper(s, server);
-    struct pwl_file *f = malloc(sizeof(*f)); if (!f) return -ENOMEM;
-    int e = load_pwl(dir, f);
-    if (!e) {
-        e = -ENOENT;
-        for (unsigned i = 0; i < f->count; i++) if (!strcasecmp(f->entry[i].server, s)) {
-            memmove(&f->entry[i], &f->entry[i + 1], (f->count - i - 1) * sizeof(f->entry[0]));
-            memset(&f->entry[--f->count], 0, sizeof(f->entry[0]));
-            e = 0; break;
-        }
-        if (!e) {
-            if (f->count) e = write_file(dir, "netware.pwl", f, sizeof(*f));
-            else { char path[PATH_MAX_CP + 16]; e = path_of(dir, "netware.pwl", path, sizeof(path)); if (!e && unlink(path)) e = -errno; }
-        }
-    }
-    wipe(f, sizeof(*f)); free(f);
-    return e;
+    if (!dir || *dir != '/' || !name_ok(server)) return -EINVAL;
+    char user[CP_NWCRED_KERNEL_FIELD] = "", pw[CP_NWCRED_KERNEL_FIELD] = "";
+    return control(CP_NWC_REMOVE, server, 0, user, pw);
 }
 static int load_want(const char *dir, struct want_file *f)
 {

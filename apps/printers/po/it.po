@@ -117,8 +117,8 @@ msgid "Password:"
 msgstr "Password:"
 
 #: apps/printers/main.c
-msgid "The password is checked with the server and kept in your password list for the documents waiting for this printer. Type GUEST with no password to use the guest account."
-msgstr "La password viene verificata con il server e conservata nell'elenco delle password per i documenti in attesa di questa stampante. Digitare GUEST senza password per usare l'account Guest."
+msgid "The password is checked with the server for the documents waiting for this printer. Type GUEST with no password to use the guest account."
+msgstr "La password viene verificata con il server per i documenti in attesa di questa stampante. Digitare GUEST senza password per usare l'account Guest."
 
 #: apps/printers/main.c
 msgid "The network password is not correct. Try again."
@@ -738,3 +738,47 @@ msgstr "Password richiesta"
 #: apps/printers/spool_notify.c
 msgid "Enter Password"
 msgstr "Immetti password"
+
+#: apps/printers/main.c
+msgid "Driver from disk: %s"
+msgstr "Driver da disco: %s"
+
+#: apps/printers/main.c
+msgid "Select the manufacturer and model of your printer, and then click OK."
+msgstr "Selezionare il produttore e il modello della stampante, quindi scegliere OK."
+
+#: apps/printers/main.c
+msgid "Manufacturers"
+msgstr "Produttori"
+
+#: apps/printers/main.c
+msgid "No printer models were found in that folder. Choose the folder of the manufacturer's installation disk."
+msgstr "Nessun modello di stampante trovato in questa cartella. Scegliere la cartella del disco di installazione del produttore."
+
+#: apps/printers/main.c
+msgid "That folder lists too many printer models or installation files."
+msgstr "Questa cartella contiene troppi modelli di stampante o file di installazione."
+
+#: apps/printers/main.c
+msgid "Cannot read the installation disk: %s."
+msgstr "Impossibile leggere il disco di installazione: %s."
+
+#: apps/printers/main.c
+msgid "Choose Finish to install the printer driver from the disk."
+msgstr "Scegliere Fine per installare il driver della stampante dal disco."
+
+#: apps/printers/main.c
+msgid "Install the printer driver \"%s\" from %s for the printer \"%s\"?"
+msgstr "Installare il driver della stampante \"%s\" da %s per la stampante \"%s\"?"
+
+#: apps/printers/main.c
+msgid "Enter a local port or an absolute output file path for this printer."
+msgstr "Immettere una porta locale o il percorso assoluto di un file di output per questa stampante."
+
+#: apps/printers/main.c
+msgid "The port is not valid for a local printer."
+msgstr "La porta non è valida per una stampante locale."
+
+#: apps/printers/main.c
+msgid "&Have Disk..."
+msgstr "&Disco driver..."

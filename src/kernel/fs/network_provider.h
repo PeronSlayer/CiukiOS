@@ -28,6 +28,9 @@
 #define NP_CACHE 32u
 #define NP_CACHE_NETWORK 6u
 #define NP_CACHE_ANY 256u
+/* fx-pointprint c22: modifier bit of the type given to np_cache_set (the devctl flag CIUKI_NETWORK_CACHE_SESSION sets it). The entry
+ * lives in this logon session only: it is never written to the stored list and dies at logoff, like a Windows 98 connection whose password was not saved. */
+#define NP_CACHE_SESSION_ONLY 0x200u
 struct np_cached {
     uint32_t uid, session;
     unsigned type;

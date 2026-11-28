@@ -172,6 +172,19 @@ int main(void)
     assert(np_cache_get(r,other,"game:room",2,secret)==-ENOENT);
     assert(!np_cache_forget(r,next,"GAME:ROOM",2) && stored_count==1);
     assert(!np_cache_forget(r,next,"",NP_CACHE_ANY) && stored_count==0 && cache_saves==4);  /* clear on request */
+    /* fx-pointprint c22: a session-only entry (the "Save this password" box unchecked) answers GET/ENUM in this logon but never reaches the stored list. */
+    {
+        unsigned saves=(unsigned)cache_saves; struct np_cached q;
+        assert(!np_cache_set(r,next,"NWNP32\\SRV",0x14|NP_CACHE_SESSION_ONLY,"ALICE","","sess") && stored_count==0);
+        assert(!np_cache_get(r,next,"nwnp32\\srv",0x14,secret) && !strcmp(secret,"sess"));
+        assert(np_cache_get(r,other,"nwnp32\\srv",0x14,secret)==-ENOENT);
+        assert(!np_cache_query(r,next,0,0x14,&q) && q.type==0x14 && !strcmp(q.user,"ALICE"));
+        assert(!np_cache_set(r,next,"NWNP32\\KEEP",0x14,"BOB","","kept") && stored_count==1);        /* a saved one beside it */
+        assert(!np_cache_set(r,next,"NWNP32\\KEEP",0x14|NP_CACHE_SESSION_ONLY,"BOB","","only") && stored_count==0);   /* replaced by a session-only one: drops from the list */
+        assert(np_cache_set(r,next,"X",0x400,"","","p")==-EINVAL);                                    /* no other modifier */
+        assert(!np_cache_forget(r,next,"NWNP32\\SRV",0x14) && np_cache_get(r,next,"nwnp32\\srv",0x14,secret)==-ENOENT);
+        assert(!np_cache_forget(r,next,"",NP_CACHE_ANY) && stored_count==0 && cache_saves>saves);
+    }
     np_logoff(r,next); np_logoff(r,third); np_logoff(r,later); b.require_password=0;
     vfs_network_destroy(v); assert(!v->network); free(v); assert(!allocations && b.connects==b.disconnects && b.opens>=b.closes);
     puts("PASS provider registration, session ownership, UNC/maps, atomic profile failure, lazy restore, busy/force, stale handles, no write replay and logoff");

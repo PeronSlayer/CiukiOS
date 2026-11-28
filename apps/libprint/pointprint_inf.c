@@ -621,6 +621,52 @@ int pp_inf_layout_name(const struct pp_inf_input *inf, char out[PP_NAME])
     if (!e) strcpy(out,name);
     free(r->inf.text); free(r); return e;
 }
+/* Continuation 22: the model list of the Add Printer wizard's Have Disk page: the [Manufacturer] entries of the INF with the models of each manufacturer's section,
+ * names expanded through [Strings] exactly as model() reads them, in INF order, each model once per manufacturer. The INF must be a Windows 9x printer INF
+ * (version() checks the same Signature and Class); a model whose install section the resolver would refuse is still listed (the copy repeats the full check). */
+int pp_inf_models(const struct pp_inf_input *inf, const struct pp_inf_input *layout, struct pp_inf_model *out, unsigned cap, unsigned *count)
+{
+    if (count) *count = 0;
+    if (!inf || !inf->name || (layout && !layout->name) || !out || !cap || !count) return -EINVAL;
+    if (inf->size>PP_METADATA_BYTES) return -E2BIG;
+    struct resolver *r=calloc(1,sizeof(*r)); struct csv *fields3=calloc(3,sizeof(*fields3));     /* off the 4096-byte i686 frame */
+    if (!r || !fields3) { free(r); free(fields3); return -ENOMEM; }
+    struct csv *c=&fields3[0], *m=&fields3[1], *key=&fields3[2];
+    int e=parse(inf,&r->inf);
+    if (!e) {
+        /* the same Version checks, without a layout file (its own check needs the layout's name) */
+        e=get(r,&r->inf,"Version","Signature",c);
+        if (!e && (c->n!=1 || (!same(c->v[0],"$Windows 95$") && !same(c->v[0],"$Chicago$")))) e=-EOPNOTSUPP;
+        if (!e) e=get(r,&r->inf,"Version","Class",c);
+        if (!e && (c->n!=1 || !same(c->v[0],"Printer"))) e=-EOPNOTSUPP;
+    }
+    unsigned mfg=0;
+    if (!e) e=section(&r->inf,"Manufacturer",&mfg);
+    unsigned n=0;
+    for (unsigned i=e ? 0 : r->inf.section[mfg].first; !e && i<r->inf.section[mfg].end; i++) {
+        struct line *l=&r->inf.line[i];
+        if (!l->value) { e=-EINVAL; break; }
+        char mname[PP_NAME]; mname[0]=0;
+        int ke=fields(r,&r->inf,l->key,key);
+        if (ke || key->n!=1 || strlen(key->v[0])>=sizeof(mname)) { e=ke ? ke : -EINVAL; break; }
+        strcpy(mname,key->v[0]);
+        e=fields(r,&r->inf,l->value,c); if (e) break;
+        if (c->n!=1 || !*c->v[0]) { e=-EOPNOTSUPP; break; }
+        unsigned sec; e=section(&r->inf,c->v[0],&sec); if (e) break;
+        for (unsigned j=r->inf.section[sec].first; j<r->inf.section[sec].end; j++) {
+            struct line *ml=&r->inf.line[j]; if (!ml->value) { e=-EINVAL; break; }
+            e=fields(r,&r->inf,ml->key,m); if (e) break;
+            if (m->n!=1 || !*m->v[0] || strlen(m->v[0])>=sizeof(out[0].model)) { e=-EINVAL; break; }
+            unsigned dup=0; for (unsigned k=0; k<n; k++) if (same(out[k].model,m->v[0]) && same(out[k].manufacturer,mname)) dup=1;
+            if (dup) continue;
+            if (n==cap) { e=-E2BIG; break; }
+            strcpy(out[n].model,m->v[0]); strcpy(out[n].manufacturer,mname); n++;
+        }
+    }
+    free(r->inf.text); free(r->layout.text); free(r); free(fields3);
+    if (e) { memset(out,0,cap*sizeof(*out)); return e; }
+    *count=n; return n ? 0 : -ENOENT;
+}
 int pp_inf_resolve(const struct pp_inf_input *inf, const struct pp_inf_input *layout,
                    const char *wanted, struct pp_inf_plan *out)
 {
