@@ -268,11 +268,34 @@ static void transfer_publish(struct files_transfer *w, uint64_t started, int fin
     pthread_mutex_unlock(&w->lock);
     if (changed && w->notify) { w->notified_at=now; w->notify(w->notify_ctx); }
 }
+/* fx-inuse: one record per refused call, with its errno and, for EBUSY,
+ * what the kernel says keeps the item in use (call 98 HOLDER), so a trial
+ * log names the holder (Windows 98 Explorer names the reason in its error
+ * box). Worker thread, inside the refused call; no lock held. */
+static const char *job_failed_path(const struct fm_job *j)
+{
+    return j->depth ? j->frames[j->depth-1].source : j->next && j->next<=j->count ? j->sources[j->next-1] :
+           j->count ? j->sources[0] : "";
+}
+static void job_record_error(struct files_transfer *w, struct fm_job *j, int error)
+{
+    if (error>=0 || j->kind==FM_PROPERTIES) return;
+    if (!w->logged_error) w->logged_error=-error;
+    const char *path=job_failed_path(j);
+    char item[FM_PATH]; unsigned n=0;
+    for (; path[n] && n+1<sizeof(item); n++) item[n]=(unsigned char)path[n]<32 || path[n]==127 ? '?' : path[n];
+    item[n]=0;
+    char holder[FM_HOLDER_TEXT]="";
+    if (error==-EBUSY && j->fs.holder && j->fs.holder(j->fs.ctx,path,holder)) holder[0]=0;
+    if (holder[0]) job_record("[files] job=%s error=%d busy holder=%s item=%s", fm_job_verb(j->kind), -error, holder, item);
+    else job_record("[files] job=%s error=%d item=%s", fm_job_verb(j->kind), -error, item);
+}
 /* Runs inside the failed I/O on the transfer worker. No UI, filesystem call
  * or timed polling under the mailbox lock. Retry resumes that exact I/O. */
 static int transfer_retry(void *ctx,int error)
 {
     struct files_transfer *w=ctx;
+    job_record_error(w,w->job,error);
     w->retry_error=-error;
     transfer_publish(w,w->started_at,0);
     pthread_mutex_lock(&w->lock);
@@ -297,7 +320,7 @@ static void *transfer_run(void *arg)
         w->pending = 0; pthread_mutex_unlock(&w->lock);
         struct fm_job *j = w->job;
         uint64_t started=job_now();
-        w->samples_started=0;
+        w->samples_started=0; w->logged_error=0;
         int announced=0;
         if (w->prepare) {
             int r=w->prepare(w->ctx);
@@ -336,9 +359,13 @@ static void *transfer_run(void *arg)
         j->retry_ctx=NULL;
         if (j->kind != FM_PROPERTIES) {
             uint64_t ms=(job_now()-started)/1000000ull;
+            /* fx-inuse: a failure without the interactive retry is recorded
+             * here; a refused call the user then cancelled keeps its errno. */
+            if (j->state == FM_FAILED && j->error && j->error != w->logged_error) job_record_error(w, j, -j->error);
+            int error = j->error ? j->error : w->logged_error;
             if (j->state == FM_CANCELLED) job_record("[files] job=%s cancel", fm_job_verb(j->kind));
-            job_record("[files] job=%s done ms=%u bytes=%llu rate_kbs=%u errors=%u", fm_job_verb(j->kind),
-                (unsigned)ms, (unsigned long long)j->bytes, (unsigned)(ms ? j->bytes*1000/(ms*1024) : 0), j->error ? 1u : 0u);
+            job_record("[files] job=%s done ms=%u bytes=%llu rate_kbs=%u errors=%u error=%d", fm_job_verb(j->kind),
+                (unsigned)ms, (unsigned long long)j->bytes, (unsigned)(ms ? j->bytes*1000/(ms*1024) : 0), error ? 1u : 0u, error);
         }
         if (w->complete) w->complete(w->ctx);
         /* Publish terminal ownership only after the last job access. */

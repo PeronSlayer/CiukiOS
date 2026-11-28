@@ -276,6 +276,19 @@ static void builtins(void)
     command("COPY one.txt renamed.txt",-EEXIST,NULL); command("COPY one.txt newdir",-EEXIST,NULL);
     command("MOVE renamed.txt other",0,NULL); command("mv other/renamed.txt moved.txt",0,NULL);
     command("REN moved.txt final.txt",0,NULL); command("REN final.txt one.txt",-EEXIST,NULL);
+    /* fx-inuse addendum 1: REN renames in the source's own folder, never into
+     * the current directory; a path or drive in the new name is a syntax
+     * error (cmd.exe text, ERRORLEVEL 1) and changes nothing. */
+    command("MD rendir",0,NULL); command("COPY one.txt rendir\\b.txt",0,NULL); command("MD rendir\\b",0,NULL);
+    command("REN C:\\Documents\\rendir\\b c",0,NULL);
+    assert(fake_lookup("/Documents/rendir/c")>=0 && fake_lookup("/Documents/rendir/b")<0 && fake_lookup("/Documents/c")<0);
+    command("REN rendir\\b.txt c.txt",0,NULL);
+    assert(fake_lookup("/Documents/rendir/c.txt")>=0 && fake_lookup("/Documents/c.txt")<0);
+    command("REN rendir\\c.txt other\\d.txt",1,"The syntax of the command is incorrect.");
+    command("REN rendir\\c.txt C:d.txt",1,"The syntax of the command is incorrect.");
+    command("REN rendir\\c.txt ..\\d.txt",1,"The syntax of the command is incorrect.");
+    assert(fake_lookup("/Documents/rendir/c.txt")>=0 && fake_lookup("/Documents/d.txt")<0);
+    command("DEL rendir\\c.txt",0,NULL); command("RD rendir\\c",0,NULL); command("RD rendir",0,NULL);
     command("MOVE final.txt D:\\other-name.txt",0,NULL); assert(fake_lookup("/mnt/d/other-name.txt")>=0 && fake_lookup("/Documents/final.txt")<0);
     command("rm newdir/*.txt",0,NULL); command("RD newdir",0,NULL); command("rmdir other",0,NULL);
     command("DEL plain",0,NULL); command("RD sub",-ENOTEMPTY,NULL); command("DEL sub",-EISDIR,NULL);

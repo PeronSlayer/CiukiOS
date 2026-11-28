@@ -137,6 +137,10 @@ struct process *proc_find(uint32_t pid);
 struct process *proc_at_slot(unsigned slot);
 /* Security teardown includes unpublished reservations; never exposed to users. */
 struct process *proc_reserved_at_slot(unsigned slot);
+/* fx-inuse: the first live process whose current directory is this native
+ * namespace node (struct px_node *), else NULL; a refused folder move names
+ * it. Namespace lock held. */
+struct process *proc_cwd_holder(const void *cwd);
 struct proc_thread *proc_thread_for(const struct task *task);
 struct proc_thread *proc_thread_find(struct process *p, uint32_t tid);
 struct proc_thread *proc_thread_slot(unsigned slot);

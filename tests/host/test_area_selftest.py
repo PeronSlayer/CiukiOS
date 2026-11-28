@@ -634,7 +634,9 @@ class UiSessions(unittest.TestCase):
                       (ROOT / "apps/files/app.c").read_text())
         transfer = (ROOT / "apps/files/transfer.c").read_text()
         self.assertIn('"[files] job=%s start items=%u bytes=%llu"', transfer)
-        self.assertIn('"[files] job=%s done ms=%u bytes=%llu rate_kbs=%u errors=%u"', transfer)
+        # fx-inuse: the done record ends with the job's errno (error=0 when clean);
+        # "errors=0" stays a prefix the area predicates match.
+        self.assertIn('"[files] job=%s done ms=%u bytes=%llu rate_kbs=%u errors=%u error=%d"', transfer)
         self.assertIn('"[desktop] window pid=%u window=%u owner=%u modal=%u state=%s title=%s"', (ROOT / "apps/desktop/input.c").read_text())
 
 

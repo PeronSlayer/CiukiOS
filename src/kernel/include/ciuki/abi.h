@@ -4096,6 +4096,45 @@ struct ciuki_compression_step {
     uint32_t units; /* 32: in, compression units at most */
     uint32_t state; /* 36: out, CIUKI_COMPRESSION_STEP_DONE */
 };
+/* fx-inuse: what keeps a file or folder "in use", call 98 with struct
+ * ciuki_file_holder (operation HOLDER), so a refused move or delete can name
+ * it (Windows 98 Explorer: "Cannot move: the folder is in use"). The kernel
+ * reports the first live reference at or below the object that a policy-
+ * boundary rename refuses with EBUSY: an open description that is not only a
+ * change notification (OPEN), a process's current directory (CWD), an open
+ * DOS/Win32/kernel legacy-table file (LEGACY) or a legacy table's current
+ * directory (LEGACY_CWD), a delete-pending object (DELETE), a reference of an
+ * operation in flight (REFERENCE), a restart pin (PIN), or ERROR when the
+ * on-disk walk failed (the rename then refuses too). NONE: nothing holds it.
+ * owner is the opener class; pid and process name the holder only for the
+ * same user, an administrator or SYSTEM (0 and empty otherwise, and for
+ * kernel and DOS VM holders); object is the held entry's name. Read-only:
+ * READ through the subject's resolver; ENOENT/ENOTDIR/EACCES as stat. */
+#define CIUKI_FILE_INFO_HOLDER 5u
+#define CIUKI_HOLDER_NONE 0u
+#define CIUKI_HOLDER_OPEN 1u
+#define CIUKI_HOLDER_CWD 2u
+#define CIUKI_HOLDER_LEGACY 3u
+#define CIUKI_HOLDER_LEGACY_CWD 4u
+#define CIUKI_HOLDER_DELETE 5u
+#define CIUKI_HOLDER_REFERENCE 6u
+#define CIUKI_HOLDER_PIN 7u
+#define CIUKI_HOLDER_ERROR 8u
+#define CIUKI_HOLDER_OWNER_UNKNOWN 0u
+#define CIUKI_HOLDER_OWNER_NATIVE 1u
+#define CIUKI_HOLDER_OWNER_WIN32 2u
+#define CIUKI_HOLDER_OWNER_DOS 3u
+#define CIUKI_HOLDER_OWNER_KERNEL 4u
+struct ciuki_file_holder {
+    uint32_t version; /* 0: CIUKI_FILE_INFO_VERSION */
+    uint32_t size; /* 4: sizeof(struct ciuki_file_holder) */
+    uint32_t operation; /* 8: CIUKI_FILE_INFO_HOLDER */
+    uint32_t kind; /* 12: out, CIUKI_HOLDER_* */
+    uint32_t pid; /* 16: out, 0 when not reported */
+    uint32_t owner; /* 20: out, CIUKI_HOLDER_OWNER_* */
+    char process[32]; /* 24: out, NUL terminated */
+    char object[48]; /* 56: out, NUL terminated */
+};
 
 /* G14: startup recovery (docs/design/startup-recovery.md), syscall 99
  * (CIUKI_SYS_RECOVERY): EBX=operation, ECX=record, EDX=exact record size;

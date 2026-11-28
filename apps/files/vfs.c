@@ -150,10 +150,34 @@ static int copy_metadata(void *ctx, const char *path, const struct fm_meta *m)
     return chmod(path,mode) ? -errno : 0;
 #endif
 }
+/* fx-inuse: the kernel's own answer for a refused move (call 98 HOLDER),
+ * so the job log names what keeps the folder in use. */
+int fm_holder_text(const char *path, char out[FM_HOLDER_TEXT])
+{
+    snprintf(out, FM_HOLDER_TEXT, "none/-/none");
+    if (!path || path[0] != '/' || !strncmp(path, "//", 2)) return -EINVAL;  /* network paths: the server decides */
+#if defined(__ciuki__) || defined(__i386__)
+    static const char *const kinds[] = {"none", "open", "cwd", "legacy", "legacy-cwd", "delete", "reference", "pin", "error"};
+    static const char *const owners[] = {"unknown", "native", "win32", "dos", "kernel"};
+    struct ciuki_file_holder h;
+    if (ciuki_file_holder(path, &h)) return -errno;
+    h.process[sizeof(h.process) - 1] = 0; h.object[sizeof(h.object) - 1] = 0;
+    for (char *c = h.process; *c; c++) if (*c == ' ' || (unsigned char)*c < 32) *c = '_';
+    for (char *c = h.object; *c; c++) if (*c == ' ' || (unsigned char)*c < 32) *c = '_';
+    snprintf(out, FM_HOLDER_TEXT, "%u/%s/%s owner=%s object=%s", h.pid, h.process[0] ? h.process : "-",
+             h.kind < sizeof(kinds) / sizeof(*kinds) ? kinds[h.kind] : "unknown",
+             h.owner < sizeof(owners) / sizeof(*owners) ? owners[h.owner] : "unknown", h.object[0] ? h.object : "-");
+    return 0;
+#else
+    return -ENOSYS;
+#endif
+}
+static int holder(void *ctx, const char *path, char out[FM_HOLDER_TEXT]) { (void)ctx; return fm_holder_text(path, out); }
 const struct fm_vfs *fm_native_vfs(void)
 {
     static const struct fm_vfs fs = {NULL, list, metadata_stat, make_dir, move, remove_file, remove_dir,
-                                     open_file, read_file, write_file, sync_file, close_file, copy_metadata, NULL, NULL, NULL};
+                                     open_file, read_file, write_file, sync_file, close_file, copy_metadata, NULL, NULL, NULL,
+                                     holder};
     return &fs;
 }
 
@@ -205,7 +229,8 @@ static int cleanup_internet_cache(void *ctx,char out[FM_PATH])
 const struct fm_vfs *fm_native_cleanup_vfs(void)
 {
     static const struct fm_vfs fs = {NULL, list, cleanup_metadata_stat, make_dir, move, remove_file, remove_dir,
-                                     open_file, read_file, write_file, sync_file, close_file, NULL, NULL, cleanup_remove_if, cleanup_internet_cache};
+                                     open_file, read_file, write_file, sync_file, close_file, NULL, NULL, cleanup_remove_if, cleanup_internet_cache,
+                                     holder};
     return &fs;
 }
 
@@ -223,7 +248,7 @@ static int backup_metadata(void *ctx,const char *path,const struct fm_meta *m)
 const struct fm_vfs *fm_native_backup_vfs(void)
 {
     static const struct fm_vfs fs={NULL,list,cleanup_metadata_stat,make_dir,move,remove_file,remove_dir,
-        open_file,read_file,write_file,sync_file,close_file,backup_metadata,NULL,NULL,NULL};
+        open_file,read_file,write_file,sync_file,close_file,backup_metadata,NULL,NULL,NULL,holder};
     return &fs;
 }
 

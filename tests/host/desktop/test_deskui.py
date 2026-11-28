@@ -585,6 +585,7 @@ class DeskuiTests(unittest.TestCase):
                         "apps/files/transfer.c", "apps/desktop/settings.c", *TOOLKIT,
                         "tests/host/l10n/fit/overlap_test.c"], "--second-pass", frames=True)
                     self.assertEqual(stdout.count("PASS fx-explorer2 "), 3, stdout)
+                    self.assertIn("PASS fx-inuse Files job log", stdout)
                     # Retry/Cancel for in-use, media, capacity and access refusals.
                     self.assertEqual(len(digests), 5)
 

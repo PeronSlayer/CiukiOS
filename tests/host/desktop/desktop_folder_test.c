@@ -235,7 +235,7 @@ static int bigdesktop_case(const char *dir)
     for (unsigned i = 0; i < BIG_DESKTOP; i++) { char p[64]; snprintf(p, sizeof(p), DESK_FOLDER "/Photo %05u.jpg", i); big_file(p); }
     fake_reset(); desk_init(&d, &fake_ops, 1024, 768); d.launch = launch; d.icon = du_icon_argb;
     d.pixels = calloc(1024 * 768, 4); assert(d.pixels);
-    struct fm_vfs fs = {NULL, bv_list, bv_stat, bv_mkdir, bv_rename, bv_unlink, bv_rmdir, bv_open, bv_read, bv_write, bv_sync, bv_close, NULL, NULL, NULL, NULL};
+    struct fm_vfs fs = {NULL, bv_list, bv_stat, bv_mkdir, bv_rename, bv_unlink, bv_rmdir, bv_open, bv_read, bv_write, bv_sync, bv_close, NULL, NULL, NULL, NULL, NULL};
     desk_shell_enable(&d); assert(!desk_folder_init(&d, &fs));
     int photos = big_icons("Photo ");
     if (photos != (int)BIG_DESKTOP) { fprintf(stderr, "desktop: %d photo icons, want %u (icons %d)\n", photos, BIG_DESKTOP, d.sh.icon_count); return 1; }

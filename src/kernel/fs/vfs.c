@@ -4595,6 +4595,13 @@ static __attribute__((noinline)) int contains(struct vfs *space, struct fat_volu
     }
     return -FS_ELOOP;
 }
+/* fx-inuse: the same on-disk walk for the native namespace, which decides
+ * whether an open legacy node without a native identity lies inside a
+ * directory (parent cluster of the node's owning entry). 1 inside, 0 not,
+ * negative FS error. Caller holds v->lock. */
+int vfs_directory_contains(struct vfs *v, struct fat_volume *vol, uint32_t ancestor, uint32_t directory) {
+    return contains(v,vol,ancestor,directory);
+}
 /* Caller already holds v->lock; shared with the native path view. */
 int vfs_directory_pinned(struct vfs *v, struct fat_volume *vol, uint32_t directory) {
     for (unsigned i=0;i<VFS_TABLES;i++) if (v->tables[i])

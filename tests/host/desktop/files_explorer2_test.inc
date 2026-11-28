@@ -216,6 +216,36 @@ static void retry_ui_tests(void)
     files_destroy(&app); fake_assert_clean(); assert(fake_lookup("/Documents/Dest/a.txt")<0);
     puts("PASS fx-explorer2 Retry/Cancel UI: all five recoverable errors, sleeping mailbox, partial bytes, raw Esc, existing destination, cleanup, next job and destruction");
 }
+/* fx-inuse: a refused same-volume move records its errno and the kernel's
+ * holder answer (struct fm_vfs holder) in the job log, and a user Cancel
+ * after the refusal no longer reports "errors=0". */
+static unsigned holder_calls;
+static int retry_holder(void *ctx,const char *path,char out[FM_HOLDER_TEXT])
+{
+    (void)ctx; holder_calls++; assert(!strcmp(path,"/Documents/Source/b.txt"));
+    snprintf(out,FM_HOLDER_TEXT,"24/files/open owner=native object=b.txt"); return 0;
+}
+static void retry_busy_log_test(void)
+{
+    const char *dir=getenv("TMPDIR"); char path[512];
+    snprintf(path,sizeof(path),"%s/ciuki-inuse-log-XXXXXX",dir && dir[0] ? dir : "/tmp");
+    int fd=mkstemp(path); assert(fd>=0);
+    fflush(stderr); int saved=dup(2); assert(saved>=0 && dup2(fd,2)>=0);
+    retry_fixture(RETRY_MOVE,EBUSY); retry_fs.holder=retry_holder; holder_calls=0;
+    memset(&app,0,sizeof(app)); du_init(&ui,pixels,760,520);
+    assert(!files_setup(&app,&ui,&retry_fs,"/Documents/Source"));
+    int b=find("b.txt"); assert(b>=0); fm_select(&app.model,(unsigned)b,0);
+    activate(CUT); assert(!files_navigate(&app,"/Documents/Dest")); activate(PASTE);
+    retry_wait(260); assert(atomic_load(&retry_calls)==1);
+    key(DU_KEY_ESC); retry_wait(0);
+    assert(app.job.state==FM_CANCELLED && fake_lookup("/Documents/Source/b.txt")>=0 && holder_calls==1);
+    files_destroy(&app); fake_assert_clean();
+    fflush(stderr); assert(dup2(saved,2)>=0); close(saved);
+    char text[4096]; ssize_t n=pread(fd,text,sizeof(text)-1,0); assert(n>0); text[n]=0; close(fd); unlink(path);
+    if (!strstr(text,"[files] job=move error=16 busy holder=24/files/open owner=native object=b.txt item=/Documents/Source/b.txt") ||
+        !strstr(text,"[files] job=move cancel") || !strstr(text,"errors=1 error=16")) { fprintf(stderr,"log: %s\n",text); assert(0); }
+    puts("PASS fx-inuse Files job log: a refused move names errno 16 and the holder, Cancel keeps errors=1 error=16");
+}
 static void second_pass_navigation(void)
 {
     char *saved_home=getenv("HOME") ? strdup(getenv("HOME")) : NULL;
@@ -254,4 +284,4 @@ static void second_pass_navigation(void)
     puts("PASS fx-explorer2 Go Home: menu and Alt+Home use the native/legacy profile root with profile-less fallback, Back preserves history; F3 remains Find");
 }
 static void second_pass_tests(void)
-{ retry_model_tests(); retry_ui_tests(); second_pass_navigation(); }
+{ retry_model_tests(); retry_ui_tests(); retry_busy_log_test(); second_pass_navigation(); }

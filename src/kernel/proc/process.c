@@ -253,6 +253,20 @@ int proc_update_holders(const char *path,char names[256])
     }
     return result;
 }
+/* fx-inuse (vfs_hooks.h): which process keeps this namespace node as its
+ * current directory; a refused folder move names it. Ended processes
+ * released theirs in close_resources. */
+struct process *proc_cwd_holder(const void *cwd)
+{
+    if(!cwd)return 0;
+    struct process *sup=proc_supervisor();
+    if(sup && sup->cwd==cwd)return sup;
+    for(unsigned i=0;i<CIUKI_PROCESS_MAX;i++) {
+        struct process *p=processes[i];
+        if(p && p->state!=PROC_ZOMBIE && p->cwd==cwd)return p;
+    }
+    return 0;
+}
 /* Single-owner observer kept for process/lifecycle harnesses. */
 int proc_update_holder(const char *path,char name[32])
 {
