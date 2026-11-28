@@ -182,8 +182,22 @@ class PointPrintTests(unittest.TestCase):
         subprocess.run(command, check=True)
 
         cls.ncpipx_binary = OUT / 'pointprint-ncpipx-test'
-        sources = ['tests/host/net/pointprint_ncpipx_test.c', 'apps/libprint/pointprint_ncp_ipx.c', 'apps/libprint/pointprint_ncp.c']
+        sources = ['tests/host/net/pointprint_ncpipx_test.c', 'apps/libprint/pointprint_ncp_ipx.c', 'apps/libprint/pointprint_ncp.c',
+                   'apps/libprint/pointprint_ncp_login.c']
         command = ['clang', *cls.flags, *(str(ROOT / source) for source in sources), '-o', str(cls.ncpipx_binary)]
+        print('COMMAND:', ' '.join(command), flush=True)
+        subprocess.run(command, check=True)
+
+        cls.ipxsock_binary = OUT / 'pointprint-ipxsock-test'
+        sources = ['tests/host/net/pointprint_ipxsock_test.c', 'tests/host/net/pointprint_ipxsock_abi.c', 'apps/libprint/pointprint_ipx_sock.c',
+                   'apps/libprint/pointprint_ncp_ipx.c', 'apps/libprint/pointprint_ncp.c', 'apps/libprint/pointprint_ncp_login.c']
+        command = ['clang', *cls.flags, '-Wno-macro-redefined', *(str(ROOT / source) for source in sources), '-o', str(cls.ipxsock_binary)]
+        print('COMMAND:', ' '.join(command), flush=True)
+        subprocess.run(command, check=True)
+
+        cls.ncplogin_binary = OUT / 'pointprint-ncplogin-test'
+        sources = ['tests/host/net/pointprint_ncplogin_test.c', 'apps/libprint/pointprint_ncp_login.c']
+        command = ['clang', *cls.flags, *(str(ROOT / source) for source in sources), '-o', str(cls.ncplogin_binary)]
         print('COMMAND:', ' '.join(command), flush=True)
         subprocess.run(command, check=True)
 
@@ -644,6 +658,18 @@ class PointPrintTests(unittest.TestCase):
             work.mkdir()
             result = subprocess.run([str(self.install_binary), str(driver), str(work)], capture_output=True, text=True)
             self.assertEqual((result.returncode, result.stdout), (0, 'PASS P4 install sequencing\n'), result.stderr)
+
+    def test_netware_ipx_endpoint(self):
+        """Continuation 19: the AF_IPX socket behind pp_ipx_ops against a model of the kernel's IPX datagram socket."""
+        result = subprocess.run([str(self.ipxsock_binary)], capture_output=True, text=True)
+        print(result.stdout, end='')
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn('PASS P3 NetWare AF_IPX endpoint', result.stdout)
+
+    def test_netware_login_codec(self):
+        """Continuation 19: shuffle/nw_encrypt, the login proof and the 23/23 and 23/24 bodies against an independent oracle."""
+        from pointprint_ncp_login_cases import login_cases
+        self.assertGreater(login_cases(self, self.ncplogin_binary), 130)
 
     def test_netware_ncp_codec(self):
         from pointprint_ncp_cases import ncp_cases

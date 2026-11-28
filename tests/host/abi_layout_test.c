@@ -496,6 +496,13 @@ _Static_assert(W32R_PROCESS_OWNER == 26u, "Recycle Bin process identity RPC");
 _Static_assert(W32R_PRINT_NOTIFY == 27u, "print worker notification RPC");
 /* fx-xf5: RegLoadKey/RegUnLoadKey/RegSaveKey/RegReplaceKey request (next free number after 27). */
 _Static_assert(W32R_HIVE == 28u, "fx-xf5 hive RPC");
+/* fx-pointprint c19: AddPrinterConnection/AddPrinterDriver(Ex) relay (next free number after 28; the 0x100.. groups and the private 0x1c0/0x1d0 are untouched). */
+_Static_assert(W32R_PRINT_CONNECT == 29u, "fx-pointprint winspool relay RPC");
+_Static_assert(W32R_PC_CONNECT == 1u && W32R_PC_DRIVER == 2u && W32R_PC_STATUS == 3u, "winspool relay client actions");
+_Static_assert(W32R_PC_CANCEL == 4u && W32R_PC_TAKE == 5u && W32R_PC_DONE == 6u, "winspool relay cancel and desktop actions");
+_Static_assert(W32R_PC_QUEUED == 1u && W32R_PC_LAUNCHED == 2u && W32R_PC_FINISHED == 3u, "winspool relay request states");
+_Static_assert(W32R_PC_EX == 1u && W32R_PC_MAX == 8u && W32R_PC_PER_CLIENT == 2u, "winspool relay driver flag and bounds");
+_Static_assert(W32R_PC_PATH == 256u && W32R_PC_NAME == 64u, "winspool relay string bounds (CP_PATH, driver name)");
 _Static_assert(W32R_HIVE_STAGE == 1u, "fx-xf5 hive STAGE action");
 _Static_assert(W32R_HIVE_LOAD == 2u, "fx-xf5 hive LOAD action");
 _Static_assert(W32R_HIVE_UNLOAD == 3u, "fx-xf5 hive UNLOAD action");

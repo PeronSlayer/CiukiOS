@@ -56,6 +56,23 @@ class PrintingTests(unittest.TestCase):
                 actual={name:hashlib.sha256((Path(env['CIUKI_PR_FRAMES'])/(name+'.xrgb')).read_bytes()).hexdigest() for name in expected}
                 self.assertEqual(actual,expected)
             result.check_returncode()
+    def test_user_connections(self):
+        """fx-pointprint continuation 19: per-user printer connections over the production libprint, machine folder unwritable."""
+        import shutil
+        scratch = Path(tempfile.mkdtemp(prefix="cpc-", dir="/tmp"))   # short: the profile root is limited to 96 bytes
+        try:
+            machine = scratch / "spool"; profiles = scratch / "profiles"
+            machine.mkdir(); (profiles / "alice").mkdir(parents=True); (profiles / "bob").mkdir()
+            binary = scratch / "connections-test"
+            flags = ["clang", "-std=c11", "-D_POSIX_C_SOURCE=200809L", "-O1", "-g", "-Wall", "-Wextra", "-Werror", "-fsanitize=address,undefined",
+                     "-fno-sanitize-recover=undefined", "-pthread", "-I", str(ROOT / "src/kernel/include"),
+                     f'-DCP_ROOT="{machine}"', f'-DCP_PROFILES="{profiles}/"']
+            sources = ["tests/host/print_connections_test.c", "apps/libprint/print.c", "apps/libprint/render.c"]
+            subprocess.run([*flags, *(str(ROOT / s) for s in sources), "-o", str(binary)], check=True)
+            subprocess.run([str(binary)], check=True, env=dict(os.environ, TMPDIR=str(scratch)), timeout=300)
+        finally:
+            os.chmod(scratch / "spool", 0o755) if (scratch / "spool").exists() else None
+            shutil.rmtree(scratch, ignore_errors=True)
     def spool_wait(self, spool_source):
         """Build apps/printers/spool.c (or a given source) over libprint, in a scratch queue."""
         parent = ROOT / "build/host"

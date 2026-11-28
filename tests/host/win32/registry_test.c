@@ -73,7 +73,7 @@ static uint8_t result[W32R_MAX];
 static uint32_t rpc(struct wr_server *s,uint32_t pid,unsigned op,uint32_t key,const char *path,const char *name,unsigned type,const void *data,uint32_t n,uint32_t index)
 {
     uint8_t input[W32R_MAX];struct w32r_request a={1,op,key,index,type,0xf003f,0,(uint32_t)strlen(path)+1,(uint32_t)strlen(name)+1,n};
-    if (op==W32R_PROFILE_ACQUIRE || op==W32R_PROFILE_RELEASE || op==W32R_PROCESS_OWNER || op==W32R_PRINT_NOTIFY || op==DESK_W32_PROFILE) a.access=0;
+    if (op==W32R_PROFILE_ACQUIRE || op==W32R_PROFILE_RELEASE || op==W32R_PROCESS_OWNER || op==W32R_PRINT_NOTIFY || op==W32R_PRINT_CONNECT || op==DESK_W32_PROFILE) a.access=0;
     memcpy(input,&a,40);memcpy(input+40,path,a.path_bytes);memcpy(input+40+a.path_bytes,name,a.name_bytes);if(n)memcpy(input+40+a.path_bytes+a.name_bytes,data,n);
     size_t used;CHECK(!wr_dispatch(s,pid,input,40+a.path_bytes+a.name_bytes+n,result,sizeof(result),&used));memcpy(&r,result,40);return r.error;
 }
@@ -1143,6 +1143,71 @@ static void malformed(void)
     CHECK(rpc(&s,10,W32R_PRINT_NOTIFY,0,"","",0,NULL,0,0)==120);
     s.print_notify=notify_print;CHECK(!rpc(&s,10,W32R_PRINT_NOTIFY,0,"","",0,NULL,0,0) && print_notified==1);
     CHECK(rpc(&s,10,W32R_PRINT_NOTIFY,0,"","bad",0,NULL,0,0)==87 && print_notified==1);
+    /* fx-pointprint c19: the winspool relay (W32R_PRINT_CONNECT). */
+    {
+        const unsigned CONNECT=W32R_PC_CONNECT,DRIVER=W32R_PC_DRIVER,STATUS=W32R_PC_STATUS,CANCEL=W32R_PC_CANCEL,TAKE=W32R_PC_TAKE,DONE=W32R_PC_DONE,desktop=77;
+        s.compat_writer_pid=desktop;
+        CHECK(rpc(&s,10,W32R_PRINT_CONNECT,0,"\\\\srv","",0,NULL,0,CONNECT)==1801);                 /* not \\server\printer */
+        CHECK(rpc(&s,10,W32R_PRINT_CONNECT,0,"\\\\srv\\a\\b","",0,NULL,0,CONNECT)==1801);
+        CHECK(rpc(&s,10,W32R_PRINT_CONNECT,0,"srv\\a","",0,NULL,0,CONNECT)==1801);
+        CHECK(rpc(&s,10,W32R_PRINT_CONNECT,0,"\\\\srv\\a","x",0,NULL,0,CONNECT)==87);               /* name must be empty */
+        CHECK(rpc(&s,10,W32R_PRINT_CONNECT,5,"\\\\srv\\a","",0,NULL,0,CONNECT)==87);
+        CHECK(rpc(&s,10,W32R_PRINT_CONNECT,0,"\\\\srv\\a","",0,"x",1,CONNECT)==87);
+        CHECK(rpc(&s,10,W32R_PRINT_CONNECT,0,"\\\\srv\\a","",0,NULL,0,99)==87);
+        CHECK(!rpc(&s,10,W32R_PRINT_CONNECT,0,"\\\\srv\\prn","",0,NULL,0,CONNECT) && r.key && r.disposition==W32R_PC_QUEUED);
+        uint32_t t1=r.key;
+        CHECK(rpc(&s,20,W32R_PRINT_CONNECT,t1,"","",0,NULL,0,STATUS)==5);                             /* not its owner */
+        CHECK(rpc(&s,10,W32R_PRINT_CONNECT,t1+100,"","",0,NULL,0,STATUS)==87);
+        CHECK(!rpc(&s,10,W32R_PRINT_CONNECT,t1,"","",0,NULL,0,STATUS) && r.disposition==W32R_PC_QUEUED);
+        CHECK(rpc(&s,10,W32R_PRINT_CONNECT,0,"","",0,NULL,0,TAKE)==5);                                 /* only the desktop takes */
+        CHECK(rpc(&s,20,W32R_PRINT_CONNECT,t1,"","",3,NULL,0,DONE)==5);
+        CHECK(!rpc(&s,desktop,W32R_PRINT_CONNECT,0,"","",0,NULL,0,TAKE) && r.key==t1 && r.type==1 && r.disposition==10 &&
+              r.data_bytes==strlen("\\\\srv\\prn")+2 && !strcmp((char *)result+40,"\\\\srv\\prn") && !result[40+r.data_bytes-1]);
+        CHECK(rpc(&s,desktop,W32R_PRINT_CONNECT,0,"","",0,NULL,0,TAKE)==259);
+        CHECK(!rpc(&s,10,W32R_PRINT_CONNECT,t1,"","",0,NULL,0,STATUS) && r.disposition==W32R_PC_LAUNCHED);
+        CHECK(rpc(&s,10,W32R_PRINT_CONNECT,t1,"","",3,NULL,0,DONE)==5);
+        CHECK(!rpc(&s,desktop,W32R_PRINT_CONNECT,t1,"","",0,NULL,0,DONE));
+        CHECK(rpc(&s,desktop,W32R_PRINT_CONNECT,t1,"","",0,NULL,0,DONE)==87);                         /* already finished */
+        CHECK(!rpc(&s,10,W32R_PRINT_CONNECT,t1,"","",0,NULL,0,STATUS) && r.disposition==W32R_PC_FINISHED && r.type==0);
+        CHECK(rpc(&s,10,W32R_PRINT_CONNECT,t1,"","",0,NULL,0,STATUS)==87);                            /* released by the reply */
+        /* AddPrinterDriver: an absolute INF directory and a driver name. */
+        CHECK(rpc(&s,10,W32R_PRINT_CONNECT,0,"drv","HP",0,NULL,0,DRIVER)==87);
+        CHECK(rpc(&s,10,W32R_PRINT_CONNECT,0,"C:\\DRV","",0,NULL,0,DRIVER)==87);
+        CHECK(rpc(&s,10,W32R_PRINT_CONNECT,0,"C:\\DRV","0123456789012345678901234567890123456789012345678901234567890123",0,NULL,0,DRIVER)==87);
+        CHECK(!rpc(&s,10,W32R_PRINT_CONNECT,0,"C:\\DRV","HP LaserJet 4",0,NULL,0,DRIVER) && r.key && r.key!=t1);
+        uint32_t t2=r.key;
+        CHECK(!rpc(&s,desktop,W32R_PRINT_CONNECT,0,"","",0,NULL,0,TAKE) && r.key==t2 && r.type==2 && !strcmp((char *)result+40,"C:\\DRV") &&
+              !strcmp((char *)result+40+7,"HP LaserJet 4"));
+        CHECK(!rpc(&s,desktop,W32R_PRINT_CONNECT,t2,"","",1797,NULL,0,DONE));
+        CHECK(!rpc(&s,10,W32R_PRINT_CONNECT,t2,"","",0,NULL,0,STATUS) && r.disposition==W32R_PC_FINISHED && r.type==1797);
+        /* Cancel: a queued request disappears, a launched one finishes as ERROR_CANCELLED and the desktop's late DONE is refused. */
+        CHECK(!rpc(&s,10,W32R_PRINT_CONNECT,0,"\\\\srv\\q","",0,NULL,0,CONNECT));uint32_t t3=r.key;
+        CHECK(!rpc(&s,10,W32R_PRINT_CONNECT,t3,"","",0,NULL,0,CANCEL) && rpc(&s,10,W32R_PRINT_CONNECT,t3,"","",0,NULL,0,STATUS)==87);
+        CHECK(rpc(&s,desktop,W32R_PRINT_CONNECT,0,"","",0,NULL,0,TAKE)==259);
+        CHECK(!rpc(&s,10,W32R_PRINT_CONNECT,0,"\\\\srv\\l","",0,NULL,0,CONNECT));uint32_t t4=r.key;
+        CHECK(!rpc(&s,desktop,W32R_PRINT_CONNECT,0,"","",0,NULL,0,TAKE) && r.key==t4);
+        CHECK(rpc(&s,20,W32R_PRINT_CONNECT,t4,"","",0,NULL,0,CANCEL)==5);
+        CHECK(!rpc(&s,10,W32R_PRINT_CONNECT,t4,"","",0,NULL,0,CANCEL));
+        CHECK(!rpc(&s,10,W32R_PRINT_CONNECT,t4,"","",0,NULL,0,STATUS) && r.disposition==W32R_PC_FINISHED && r.type==1223);
+        CHECK(rpc(&s,desktop,W32R_PRINT_CONNECT,t4,"","",0,NULL,0,DONE)==87);
+        /* Bounds: two requests per client, eight in all; an exit frees them. */
+        CHECK(!rpc(&s,10,W32R_PRINT_CONNECT,0,"\\\\s\\1","",0,NULL,0,CONNECT) && !rpc(&s,10,W32R_PRINT_CONNECT,0,"\\\\s\\2","",0,NULL,0,CONNECT));
+        CHECK(rpc(&s,10,W32R_PRINT_CONNECT,0,"\\\\s\\3","",0,NULL,0,CONNECT)==170);
+        for(unsigned pid=20;pid<=40;pid+=10)CHECK(!rpc(&s,pid,W32R_PRINT_CONNECT,0,"\\\\s\\a","",0,NULL,0,CONNECT) && !rpc(&s,pid,W32R_PRINT_CONNECT,0,"\\\\s\\b","",0,NULL,0,CONNECT));
+        CHECK(rpc(&s,50,W32R_PRINT_CONNECT,0,"\\\\s\\z","",0,NULL,0,CONNECT)==170);
+        CHECK(!wr_exit(&s,10) && !rpc(&s,50,W32R_PRINT_CONNECT,0,"\\\\s\\z","",0,NULL,0,CONNECT));
+        /* Tokens are never reused while live and the desktop's exit cancels what it had taken. */
+        uint32_t taken=0;
+        for(unsigned i=0;i<7;i++){CHECK(!rpc(&s,desktop,W32R_PRINT_CONNECT,0,"","",0,NULL,0,TAKE));if(r.disposition==50)taken=r.key;}
+        CHECK(taken && !rpc(&s,50,W32R_PRINT_CONNECT,taken,"","",0,NULL,0,STATUS) && r.disposition==W32R_PC_LAUNCHED);
+        CHECK(!wr_exit(&s,desktop));
+        CHECK(!rpc(&s,50,W32R_PRINT_CONNECT,taken,"","",0,NULL,0,STATUS) && r.disposition==W32R_PC_FINISHED && r.type==1223);
+        for(unsigned pid=20;pid<=50;pid+=10)CHECK(!wr_exit(&s,pid));
+        for(unsigned i=0;i<W32R_PC_MAX;i++)CHECK(!s.print_conn[i].token);
+        s.compat_writer_pid=0;
+        CHECK(rpc(&s,0xffffffffu,W32R_PRINT_CONNECT,0,"","",0,NULL,0,TAKE)==5);                       /* no desktop: nobody takes */
+        puts("PASS print connection relay: validation, ownership, desktop-only take/done, cancel, bounds, exits");
+    }
     s.process_owner=owner_query;s.boot_epoch=17;
     CHECK(!rpc(&s,10,W32R_PROCESS_OWNER,0,"","",0,NULL,0,0)&&r.key==10&&r.type==0x23456789&&r.count==1 && r.disposition==17);
     CHECK(!rpc(&s,10,W32R_PROCESS_OWNER,0,"","",0,NULL,0,20)&&r.key==20&&r.type==0x23456789&&r.count==1 && r.disposition==17);

@@ -10,8 +10,8 @@ msgstr ""
 "Plural-Forms: nplurals=2; plural=(n != 1);\n"
 
 #: apps/printers/main.c
-msgid "The last printer cannot be deleted. Add another printer first."
-msgstr "L'ultima stampante non può essere eliminata. Aggiungere prima un'altra stampante."
+msgid "You do not have permission to delete this printer. Only an administrator can delete a local printer; you can delete your own network printers."
+msgstr "Non si dispone dell'autorizzazione per eliminare questa stampante. Solo un amministratore può eliminare una stampante locale; è possibile eliminare le proprie stampanti di rete."
 
 #: apps/printers/main.c
 msgid "Documents of this printer are still being cancelled. Try again in a moment."
@@ -46,6 +46,10 @@ msgstr " [In pausa]"
 #: apps/printers/main.c
 msgid " [Offline]"
 msgstr " [Non in linea]"
+
+#: apps/printers/main.c
+msgid " [Raw only]"
+msgstr " [Solo dati non elaborati]"
 
 #: apps/printers/main.c
 msgid "Print jobs continue in the background. Offline jobs retry automatically."
@@ -254,15 +258,15 @@ msgstr "Inviare questa porta della modalità CiukiDOS alla stampante selezionata
 
 #: apps/printers/main.c
 #, c-format
-msgid "Are you sure you want to delete the printer \"%s\"? Its %u waiting document will be cancelled."
-msgid_plural "Are you sure you want to delete the printer \"%s\"? Its %u waiting documents will be cancelled."
-msgstr[0] "Eliminare la stampante \"%s\"? Il documento in attesa (%u) verrà annullato."
-msgstr[1] "Eliminare la stampante \"%s\"? I documenti in attesa (%u) verranno annullati."
+msgid "Are you sure you want to delete '%s'? Its %u waiting document will be cancelled."
+msgid_plural "Are you sure you want to delete '%s'? Its %u waiting documents will be cancelled."
+msgstr[0] "Eliminare '%s'? Il documento in attesa (%u) verrà annullato."
+msgstr[1] "Eliminare '%s'? I documenti in attesa (%u) verranno annullati."
 
 #: apps/printers/main.c
 #, c-format
-msgid "Are you sure you want to delete the printer \"%s\"?"
-msgstr "Eliminare la stampante \"%s\"?"
+msgid "Are you sure you want to delete '%s'?"
+msgstr "Eliminare '%s'?"
 
 #: apps/printers/main.c
 msgid "Delete Printer"

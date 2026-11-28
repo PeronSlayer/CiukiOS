@@ -17,6 +17,7 @@
  * files_app snapshot, so it never reads the UI thread's state. */
 #include "../desktop/settings_catalog.h"
 #include "../libprint/print.h"
+#include "../libprint/userqueue.h"
 #include "../netshare/browse_view.h"
 
 static int ns_item(fm_shell_emit emit, void *ctx, const char *name, const char *target, const char *program,
@@ -102,24 +103,47 @@ static int ns_printers_claims(void *ctx, const char *path, int *augment)
 { (void)ctx; *augment = 0; return !strcmp(path, FM_PRINTERS); }
 /* The spooler's machine configuration (CP_ROOT/printers, libprint print.c);
  * an absent file is the spooler's default single text printer. */
-static int ns_printer_config(const struct fm_vfs *fs, struct cp_config *c)
+/* One stored side (print.h struct cp_config_file) through the file layer: 0, -ENOENT when absent, or -EINVAL. */
+static int ns_printer_side(const struct fm_vfs *fs, const char *path, struct cp_config_file *f)
 {
-    char path[CP_PATH + 16]; snprintf(path, sizeof(path), "%s/printers", CP_ROOT);
     int fd = fs->open(fs->ctx, path, 0);
-    if (fd == -ENOENT) {
-        memset(c, 0, sizeof(*c)); c->magic = CP_CONFIG_MAGIC; c->version = 1; c->printers[0].present = 1;
-        strcpy(c->printers[0].name, "Generic / Text Only"); strcpy(c->printers[0].port, "/Documents/print.prn");  /* l10n-ignore: spooler default */
-        return 0;
-    }
     if (fd < 0) return fd;
     unsigned n = 0; int r = 0;
-    while (!r && n < sizeof(*c)) { int got = fs->read(fs->ctx, fd, (char *)c + n, (unsigned)sizeof(*c) - n); if (got < 0) r = got; else if (!got) break; else n += (unsigned)got; }
+    while (!r && n < sizeof(*f)) { int got = fs->read(fs->ctx, fd, (char *)f + n, (unsigned)sizeof(*f) - n); if (got < 0) r = got; else if (!got) break; else n += (unsigned)got; }
     int closed = fs->close(fs->ctx, fd);
     if (!r) r = closed;
-    if (!r && (n != sizeof(*c) || c->magic != CP_CONFIG_MAGIC || c->version != 1 || c->default_printer >= CP_PRINTERS)) r = -EINVAL;
-    for (unsigned i = 0; !r && i < CP_PRINTERS; i++)
-        if (c->printers[i].present && (!memchr(c->printers[i].name, 0, sizeof(c->printers[i].name)) || !c->printers[i].name[0] ||
-            strchr(c->printers[i].name, '/') || !memchr(c->printers[i].port, 0, sizeof(c->printers[i].port)))) r = -EINVAL;
+    if (!r && n != sizeof(*f)) r = -EINVAL;
+    for (unsigned i = 0; !r && i < CP_MACHINE_PRINTERS; i++)
+        if (f->printers[i].present && (!memchr(f->printers[i].name, 0, sizeof(f->printers[i].name)) || !f->printers[i].name[0] ||
+            strchr(f->printers[i].name, '/') || !memchr(f->printers[i].port, 0, sizeof(f->printers[i].port)))) r = -EINVAL;
+    return r;
+}
+/* The merged printer list the native queue's readers get: the machine list, then this user's connections (fx-pointprint
+ * continuation 19). A machine list without printers is a real state (every printer deleted), not an error. */
+static int ns_printer_config(const struct fm_vfs *fs, struct cp_config *c)
+{
+    /* the two stored sides are about 3 KiB each: on the heap, the 4 KiB frame limit of the native build applies */
+    struct cp_config_file *sides = calloc(2, sizeof(*sides));
+    if (!sides) return -ENOMEM;
+    struct cp_config_file *machine = &sides[0], *user = &sides[1];
+    char path[CP_PATH + 16]; snprintf(path, sizeof(path), "%s/printers", CP_ROOT);
+    int r = ns_printer_side(fs, path, machine);
+    if (r == -ENOENT) {
+        memset(machine, 0, sizeof(*machine)); machine->magic = CP_CONFIG_MAGIC; machine->version = 1; machine->printers[0].present = 1;
+        strcpy(machine->printers[0].name, "Generic / Text Only"); strcpy(machine->printers[0].port, "/Documents/print.prn");  /* l10n-ignore: spooler default */
+        r = 0;
+    } else if (!r && (machine->magic != CP_CONFIG_MAGIC || machine->version != 1 || machine->default_printer >= CP_MACHINE_PRINTERS)) r = -EINVAL;
+    if (!r) {
+        char queue[CP_PATH]; const struct cp_config_file *with = NULL;
+        if (cp_user_queue(getenv("USERPROFILE"), queue, sizeof(queue)) && snprintf(path, sizeof(path), "%s/connections", queue) < (int)sizeof(path)) {
+            int e = ns_printer_side(fs, path, user);
+            if (!e && user->magic == CP_USER_MAGIC && user->version == 1) with = user;
+            else if (e && e != -ENOENT) r = e;
+            else if (!e) r = -EINVAL;
+        }
+        if (!r) cp_view_merge(c, machine, with);
+    }
+    free(sides);
     return r;
 }
 static int ns_printers_list(void *ctx, const char *path, const struct fm_vfs *fs, fm_shell_emit emit, void *out)

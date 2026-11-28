@@ -191,8 +191,8 @@ static int delete_printer(struct printers *a)
     }
     if(e){
         int saved=errno;
-        const char *why=saved==ENOTEMPTY ? _("The last printer cannot be deleted. Add another printer first.") :
-            saved==EBUSY ? _("Documents of this printer are still being cancelled. Try again in a moment.") : NULL;
+        const char *why=saved==EBUSY ? _("Documents of this printer are still being cancelled. Try again in a moment.") :
+            saved==EACCES || saved==EPERM ? _("You do not have permission to delete this printer. Only an administrator can delete a local printer; you can delete your own network printers.") : NULL;
         if(why)snprintf(a->final_status,sizeof(a->final_status),"%s",why);
         errno=saved;return -1;
     }
@@ -209,7 +209,9 @@ static int install_create(void *v,const struct pp_install_request *r,unsigned *i
 {
     struct printers *a=v;unsigned i=0;
     if(cp_init(a->root))return -(errno?errno:EIO);
-    if(cp_add_printer(a->root,r->printer_name,r->target,0,&i))return -(errno?errno:EIO);
+    /* Windows XP: a Point and Print connection belongs to the user who made it (HKCU\Printers\Connections) and needs no
+     * administrator; a local printer is the machine's and needs the rights of the machine printer list. */
+    if((cp_port_network(r->target) ? cp_add_connection : cp_add_printer)(a->root,r->printer_name,r->target,0,&i))return -(errno?errno:EIO);
     /* The default flag and the DOS capture are the user's own queue settings: a failure of either leaves the printer
      * installed and shows in the printer list, never as an installation rollback. */
     if(r->make_default)(void)cp_set_default(a->root,i);
@@ -434,7 +436,7 @@ static void background(void *v)
     case SAVE_PROPERTIES:e=cp_printer_update(a->root,a->selected,&a->edited);break;
     case DELETE_PRINTER:e=delete_printer(a);break;
     case FINISH:{
-        unsigned index=0;a->notice=0;e=cp_add_printer(a->root,a->name,a->port,a->driver,&index);
+        unsigned index=0;a->notice=0;e=(a->network ? cp_add_connection : cp_add_printer)(a->root,a->name,a->port,a->driver,&index);   /* a network printer is the user's own connection */
         if(!e && a->network){
             /* An unavailable network printer is added for deferred
              * printing: it works offline and keeps documents here. */
@@ -523,6 +525,8 @@ static void refresh(struct printers *a)
     for(unsigned i=0;i<CP_PRINTERS;i++)if(a->config.printers[i].present){
         unsigned k=a->printers++;a->printer_ids[k]=i;
         snprintf(a->labels[k],sizeof(a->labels[k]),"%s%s%s%s",a->config.printers[i].name,i==a->config.default_printer?_(" (Default)"):"",a->config.printers[i].paused?_(" [Paused]"):"",a->offline_mask&(1u<<i)?_(" [Offline]"):"");
+        /* A printer bound to a Windows 98 driver prints raw data only until a driver host exists (cp_bound_check): say so. */
+        {struct cp_binding bound;if(!cp_bound_driver_host && !cp_binding_get(a->root,i,a->config.printers[i].name,&bound)){size_t n=strlen(a->labels[k]);snprintf(a->labels[k]+n,sizeof(a->labels[k])-n,"%s",_(" [Raw only]"));}}
         /* Windows 98 shows a captured port as "LPT1: (\\server\printer)". */
         char captured[16]="";for(unsigned port=0;port<3;port++)if(a->capture[port]==i){size_t n=strlen(captured);snprintf(captured+n,sizeof(captured)-n,"%sLPT%u:",n?", ":"",port+1);}
         if(captured[0])snprintf(a->port_labels[k],sizeof(a->port_labels[k]),"%s (%s)",captured,a->config.printers[i].port);
@@ -550,7 +554,7 @@ static void refresh(struct printers *a)
     }
     w=du_get(&a->ui,JOBS);w->items=a->job_items;w->count=n;if(w->active>=n)w->active=0;
     /* The outcome of an installation outlives the queue reload that follows it. */
-    du_set_text(du_get(&a->ui,STATUS),a->final_status[0]?a->final_status:a->error?ciuki_strerror(a->error):_("Print jobs continue in the background. Offline jobs retry automatically."));
+    du_set_text(du_get(&a->ui,STATUS),a->final_status[0]?a->final_status:a->error?cp_error_text(a->error):_("Print jobs continue in the background. Offline jobs retry automatically."));
     a->final_status[0]=0;
     du_set_text(du_get(&a->ui,OFFLINE),a->offline?_("Use Printer Online"):_("Use Printer Offline"));
     du_set_text(du_get(&a->ui,PRINTER_PAUSE),a->config.printers[a->selected].paused?_("Resume Printer"):_("Pause Printer"));
@@ -922,8 +926,8 @@ static void event(struct du_ui *u,const struct du_event *e,void *v)
         unsigned waiting=0;for(unsigned k=0;k<a->count;k++)waiting+=a->jobs[k].printer==a->selected;
         snprintf(a->delete_name,sizeof(a->delete_name),"%s",a->config.printers[a->selected].name);
         char text[512];const char *buttons[]={_("Yes"),_("No")};
-        if(waiting)snprintf(text,sizeof(text),P_("Are you sure you want to delete the printer \"%s\"? Its %u waiting document will be cancelled.","Are you sure you want to delete the printer \"%s\"? Its %u waiting documents will be cancelled.",waiting),a->delete_name,waiting);
-        else snprintf(text,sizeof(text),_("Are you sure you want to delete the printer \"%s\"?"),a->delete_name);
+        if(waiting)snprintf(text,sizeof(text),P_("Are you sure you want to delete '%s'? Its %u waiting document will be cancelled.","Are you sure you want to delete '%s'? Its %u waiting documents will be cancelled.",waiting),a->delete_name,waiting);
+        else snprintf(text,sizeof(text),_("Are you sure you want to delete '%s'?"),a->delete_name);
         du_message(u,DELETE_DIALOG,_("Delete Printer"),text,DU_DLG_ICON_QUESTION,buttons,2,1,1);return;
     }
     if(e->id==ABOUT){du_message(u,33000,_("Printers"),_("Documents print in the background. Use Printer Offline keeps jobs on this computer. Resume or Restart a document from the Document menu."),DU_DLG_ICON_INFO,NULL,0,0,0);return;}
@@ -1038,7 +1042,7 @@ static void point_install_done(struct printers *a,int command)
         return;
     }
     /* A test page that fails never undoes an installation. */
-    if(a->error){snprintf(text,sizeof(text),_("The printer was installed, but the test page could not be printed: %s."),ciuki_strerror(a->error));du_set_text(du_get(&a->ui,STATUS),text);}
+    if(a->error){snprintf(text,sizeof(text),_("The printer was installed, but the test page could not be printed: %s."),cp_error_text(a->error));du_set_text(du_get(&a->ui,STATUS),text);}
     else du_set_text(du_get(&a->ui,STATUS),_("The printer was installed and a test page was sent."));
     point_install_finish(a);
 }
@@ -1098,7 +1102,7 @@ static void idle(void *v)
             }else du_set_text(du_get(&a->ui,STATUS),_("The selected printer is no longer available."));
         }
         if(a->command==PRINT_DROP){
-            char status[256];snprintf(status,sizeof(status),P_("%u of %u document queued%s%s","%u of %u documents queued%s%s",a->drop_count),a->drop_submitted,a->drop_count,a->error?": ":".",a->error?ciuki_strerror(a->error):"");
+            char status[256];snprintf(status,sizeof(status),P_("%u of %u document queued%s%s","%u of %u documents queued%s%s",a->drop_count),a->drop_submitted,a->drop_count,a->error?": ":".",a->error?cp_error_text(a->error):"");
             du_set_text(du_get(&a->ui,STATUS),status);
             if(!a->handler_count)drop_free(a);
         }
@@ -1115,7 +1119,7 @@ static void idle(void *v)
             int e=a->dispatch(a,a->handlers[a->handler_next]);
             if(e && e!=-EAGAIN){a->error=-e;a->handler_next++;}
         }else{
-            char text[256];snprintf(text,sizeof(text),P_("%u of %u document submitted%s%s","%u of %u documents submitted%s%s",a->drop_count),a->drop_submitted,a->drop_count,a->error?": ":".",a->error?ciuki_strerror(a->error):"");
+            char text[256];snprintf(text,sizeof(text),P_("%u of %u document submitted%s%s","%u of %u documents submitted%s%s",a->drop_count),a->drop_submitted,a->drop_count,a->error?": ":".",a->error?cp_error_text(a->error):"");
             du_set_text(du_get(&a->ui,STATUS),text);drop_free(a);
         }
     }

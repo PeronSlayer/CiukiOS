@@ -99,9 +99,9 @@ static void idle_scan(void)
 {
     drain();opens=0;assert(cp_service_step(root)==0);assert(opens==0);
     char p[256];makepath(p,sizeof(p),77,"");assert(!mkdir(p,0700));          /* an unpublished reservation */
-    opens=0;assert(cp_service_step(root)==0);assert(opens<=4);
+    opens=0;assert(cp_service_step(root)==0);assert(opens<=6);   /* the config load reads the machine list and tries the absent user list and its backup */
     int id=cp_submit_raw(root,1,"Scan","x",1,NULL,NULL);assert(id>0 && id!=77);
-    assert(!cp_printer_pause(root,1,1));opens=0;assert(cp_service_step(root)==0);assert(opens<=8);
+    assert(!cp_printer_pause(root,1,1));opens=0;assert(cp_service_step(root)==0);assert(opens<=10);
     unsigned ids[CP_JOBS];assert(cp_job_ids(root,ids)==2 && ids[0]==(unsigned)id && ids[1]==77);
     assert(!cp_printer_pause(root,1,0));drain();assert(cp_job_ids(root,ids)==1 && ids[0]==77);
     assert(!rmdir(p));assert(cp_job_ids(root,ids)==0);
@@ -130,9 +130,9 @@ static void binding_and_removal(void)
     assert(cp_binding_set(root,a,"bad\nname",d1,"m")==-1 && errno==EINVAL);
     /* The print path: documents rendered by an external driver wait for its host; RAW passes. */
     uint32_t pixels[]={0,0xffffff,0xff0000,0};
-    assert(cp_submit_text(root,a,"t","x",1,NULL,NULL)==-1 && errno==ENODEV);
-    assert(cp_submit_image(root,a,"i",pixels,2,2,NULL,NULL)==-1 && errno==ENODEV);
-    assert(cp_submit_emf(root,a,"e","\1\0\0\0",4,NULL,NULL)==-1 && errno==ENODEV);
+    assert(cp_submit_text(root,a,"t","x",1,NULL,NULL)==-1 && errno==ENOTSUP);
+    assert(cp_submit_image(root,a,"i",pixels,2,2,NULL,NULL)==-1 && errno==ENOTSUP);
+    assert(cp_submit_emf(root,a,"e","\1\0\0\0",4,NULL,NULL)==-1 && errno==ENOTSUP);
     int id=cp_submit_raw(root,a,"raw","abc",3,NULL,NULL);assert(id>0);drain();
     cp_bound_driver_host=bound_host;
     id=cp_submit_text(root,a,"t","x",1,NULL,NULL);assert(id>0 && host_calls==1);drain();
@@ -162,16 +162,23 @@ static void binding_and_removal(void)
         0x22,0x22,0x22,0x22,0x22,0x22,0x22,0x22,0x22,0x22,0x22,0x22,0x22,0x22,0x22,0x22,0x22,0x22,0x22,0x22,0x22,0x22,0x22,0x22,0x22,0x22,0x22,0x22,0x22,0x22,0x22,0x22,"Old","Bound Laser")>0 && !fclose(f));
     assert(!cp_remove_printer(root,a) && !cp_add_printer(root,"Bound Laser",out,CP_PCL,&b) && b==a);
     assert(cp_binding_get(root,a,"Bound Laser",&g)==-1 && errno==ENOENT && !cp_capture_get(root,0,&owner) && owner==CP_PRINTERS);
-    /* The last printer stays (readers require a default); default replacement picks the first remaining printer. */
-    assert(!cp_set_default(root,a) && !cp_remove_printer(root,a) && !cp_config_load(root,&c) && c.default_printer==0);
+    /* Default replacement picks the first remaining printer; Windows lets the user delete every printer (continuation 19). */
+    assert(!cp_set_default(root,a) && !cp_remove_printer(root,a) && !cp_config_load(root,&c) && c.default_printer==0 && c.printers[0].present);
     for(unsigned k=1;k<CP_PRINTERS;k++)if(c.printers[k].present)assert(!cp_remove_printer(root,k));
-    assert(cp_remove_printer(root,0)==-1 && errno==ENOTEMPTY && !cp_config_load(root,&c) && c.printers[0].present);
-    snprintf(file,sizeof(file),"%s/capture",root);unlink(file);snprintf(file,sizeof(file),"%s/pointprint.bind",root);unlink(file);
+    assert(!cp_remove_printer(root,0) && !cp_config_load(root,&c));
+    for(unsigned k=0;k<CP_PRINTERS;k++)assert(!c.printers[k].present);
+    assert(!cp_config_has_default(&c) && c.default_printer==0);                        /* no printer installed, no default */
+    assert(cp_submit_text(root,CP_PRINTERS,"t","x",1,NULL,NULL)==-1 && errno==ENODEV);   /* "print to the default" has nothing to use */
+    assert(cp_submit_raw(root,CP_PRINTERS,"raw","x",1,NULL,NULL)==-1 && errno==ENODEV);
+    assert(cp_submit_text(root,0,"t","x",1,NULL,NULL)==-1 && errno==EINVAL);
+    assert(cp_set_default(root,0)==-1 && errno==EINVAL && cp_remove_printer(root,0)==-1 && errno==EINVAL);
+    unsigned again=CP_PRINTERS;assert(!cp_add_printer(root,"Back again",out,CP_TEXT,&again) && again==0 && !cp_config_load(root,&c) && c.default_printer==0 && cp_config_has_default(&c));
+    snprintf(file,sizeof(file),"%s/capture",root);unlink(file);snprintf(file,sizeof(file),"%s/pointprint.bind",root);unlink(file);snprintf(file,sizeof(file),"%s/connections",root);unlink(file);
 }
 int main(void)
 {
     setvbuf(stdout,NULL,_IONBF,0);
     char tmp[]="/tmp/ciuki-print-XXXXXX";char *p=mkdtemp(tmp);assert(p);snprintf(root,sizeof(root),"%s",p);snprintf(out,sizeof(out),"%s/output.prn",root);
-    assert(sizeof(struct cp_job)==424 && sizeof(struct cp_page)==40 && sizeof(struct cp_config)==2988);assert(offsetof(struct cp_job,page)==32 && offsetof(struct cp_job,title)==72 && offsetof(struct cp_job,target)==168);assert(!cp_init(root));assert(!cp_service_lock(root));assert(cp_service_lock(root)==-1 && errno==EBUSY);cp_service_unlock(root);raw_and_controls();offline_and_restart();rendering();full_and_corrupt();producers_and_lock();idle_scan();binding_and_removal();
+    assert(sizeof(struct cp_job)==424 && sizeof(struct cp_page)==40 && sizeof(struct cp_config_file)==2988 && sizeof(struct cp_config)==5972);assert(offsetof(struct cp_job,page)==32 && offsetof(struct cp_job,title)==72 && offsetof(struct cp_job,target)==168);assert(!cp_init(root));assert(!cp_service_lock(root));assert(cp_service_lock(root)==-1 && errno==EBUSY);cp_service_unlock(root);raw_and_controls();offline_and_restart();rendering();full_and_corrupt();producers_and_lock();idle_scan();binding_and_removal();
     char path[256];snprintf(path,sizeof(path),"%s/printers",root);unlink(path);unlink(out);assert(!rmdir(root));puts("printing: PASS (queue, controls, recovery, drivers, offline, copies, range, full, idle scan, driver binding, printer removal)");return 0;
 }

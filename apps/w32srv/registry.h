@@ -225,6 +225,12 @@ struct wr_server {
     /* fx-xf5 round 3: the handed hive files (set after wr_init, as the
      * broker binds them: rb_init). */
     struct wr_handed handed;
+    /* fx-pointprint continuation 19: AddPrinterConnection / AddPrinterDriver(Ex) requests (printconn.inc). */
+    struct wr_print_connection {
+        uint32_t token, pid, kind, state, result;   /* token 0: free */
+        char path[W32R_PC_PATH], name[W32R_PC_NAME];
+    } print_conn[W32R_PC_MAX];
+    uint32_t print_conn_next;
 };
 /* The state of persistent or volatile hive h (h < WR_HIVE_MOUNT, or a
  * loaded mount); wr_hive_end bounds the indices in use. */

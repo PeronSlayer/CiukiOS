@@ -49,6 +49,16 @@ static void discard(struct cp_ui *p)
         p->source[0]=0;
     }
 }
+const char *cp_error_text(int err)
+{
+    if(err==ENOTSUP)return _("This printer uses a Windows 98 printer driver that CiukiOS cannot run yet, so only raw data can be sent to it. Documents cannot be printed on it from programs.");
+    return ciuki_strerror(err);
+}
+/* The text of a failed init(): Windows' comdlg32 message (PD32_NO_DEVICES) when no printer is installed. */
+static const char *init_error(void)
+{
+    return errno==ENODEV ? _("Before you can perform printer-related tasks such as page setup or printing a document, you need to install a printer. Please install one and retry.") : ciuki_strerror(errno);
+}
 static int init(struct cp_ui *p)
 {
     int first=!p->initialized;
@@ -56,6 +66,8 @@ static int init(struct cp_ui *p)
     if (!p->config) p->config=malloc(sizeof(*p->config));
     if (!p->config) { errno=ENOMEM;return -1; }
     int e=cp_config_load(p->root,p->config);
+    /* Windows lets the user delete every printer: the dialogs then have nothing to speak for (continuation 19). */
+    if (!e && !cp_config_has_default(p->config)) { errno=ENODEV;e=-1; }
     if (!e && first) { if (!p->preset) p->page=p->config->printers[p->config->default_printer].page;p->initialized=1; }
     /* The extension record is optional: a missing or damaged one means "no comments, automatic source". */
     if (!e) {
@@ -431,13 +443,15 @@ static void page_dialog(struct cp_ui *p,struct du_ui *u,int properties,int id)
 void cp_ui_setup(struct cp_ui *p,struct du_ui *u)
 {
     if(p->active || p->job.started)return;
-    if(init(p)){notice(u,ciuki_strerror(errno));return;}
+    if(init(p)){notice(u,init_error());return;}
     page_dialog(p,u,0,PAGE_DIALOG);p->active=2;
 }
 void cp_ui_properties(struct cp_ui *p,struct du_ui *u,unsigned printer)
 {
     if(p->active || p->job.started)return;
-    if(init(p) || printer>=CP_PRINTERS || !p->config->printers[printer].present){notice(u,_("The printer is not available."));return;}
+    int failed=init(p);
+    if(failed){notice(u,init_error());return;}
+    if(printer>=CP_PRINTERS || !p->config->printers[printer].present){notice(u,_("The printer is not available."));return;}
     p->printer=printer;p->page=p->config->printers[printer].page;p->result=0;
     page_dialog(p,u,1,PAGE_DIALOG);p->active=4;
 }
@@ -469,7 +483,7 @@ static int print_event(struct du_ui *u,const struct du_event *event)
 }
 static void print_dialog(struct cp_ui *p,struct du_ui *u)
 {
-    if(init(p)){discard(p);notice(u,ciuki_strerror(errno));return;}
+    if(init(p)){discard(p);notice(u,init_error());return;}
     unsigned selected=p->printer<CP_PRINTERS?p->printer:p->config->default_printer;
     box(u,PRINT_DIALOG,C_("dialog:print", "Print"),352);du_set_text(&u->dialog.items[0],C_("dialog:print", "&Print"));
     field(u,PI_PRINTER_G,DU_GROUP,_("Printer"),26);position(u,PI_PRINTER_G,12,26,456,134);
@@ -617,7 +631,7 @@ int cp_ui_event(struct cp_ui *p,struct du_ui *u,const struct du_event *e)
         }
         int error=errno;
         p->release(p->document);p->document=NULL;p->render=NULL;p->release=NULL;
-        if(failed) { discard(p);notice(u,ciuki_strerror(error));return 1; }
+        if(failed) { discard(p);notice(u,cp_error_text(error));return 1; }
     } else if (p->formatted) { /* prepare on the UI owner; the worker only writes */
         cp_doc_free(&p->doc);
         int pr;
@@ -629,7 +643,7 @@ int cp_ui_event(struct cp_ui *p,struct du_ui *u,const struct du_event *e)
         if (pr) { discard(p);notice(u,pr==-ENOMEM?_("Not enough memory to print."):_("The document could not be prepared for printing."));return 1; }
     }
     int r=du_job_start_ui(&p->job,submit,p,u);
-    if (r) { discard(p);notice(u,ciuki_strerror(-r)); }
+    if (r) { discard(p);notice(u,cp_error_text(-r)); }
     return 1;
 }
 void cp_ui_poll(struct cp_ui *p,struct du_ui *u)
@@ -637,7 +651,7 @@ void cp_ui_poll(struct cp_ui *p,struct du_ui *u)
     if (!du_job_ready(&p->job) || u->dialog.kind) return;
     du_job_finish(&p->job);discard(p);
     char text[128];
-    if (p->result<0) snprintf(text,sizeof(text),_("The document could not be queued: %s"),ciuki_strerror(p->error));
+    if (p->result<0) snprintf(text,sizeof(text),_("The document could not be queued: %s"),cp_error_text(p->error));
     else snprintf(text,sizeof(text),_("Document queued as job %d. Open Printers to view or cancel it."),p->result);
     notice(u,text);
 }

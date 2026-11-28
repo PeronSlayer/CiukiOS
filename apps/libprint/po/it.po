@@ -337,6 +337,14 @@ msgid "The document could not be prepared for printing."
 msgstr "Impossibile preparare il documento per la stampa."
 
 #: apps/libprint/dialog.c
+msgid "Before you can perform printer-related tasks such as page setup or printing a document, you need to install a printer. Please install one and retry."
+msgstr "Prima di eseguire operazioni relative alla stampante, ad esempio l'impostazione della pagina o la stampa di un documento, è necessario installare una stampante. Installare una stampante e riprovare."
+
+#: apps/libprint/dialog.c
+msgid "This printer uses a Windows 98 printer driver that CiukiOS cannot run yet, so only raw data can be sent to it. Documents cannot be printed on it from programs."
+msgstr "Questa stampante usa un driver di stampa di Windows 98 che CiukiOS non può ancora eseguire: è possibile inviarle solo dati non elaborati. Non è possibile stampare documenti da programmi su questa stampante."
+
+#: apps/libprint/dialog.c
 #, c-format
 msgid "The document could not be queued: %s"
 msgstr "Impossibile accodare il documento: %s"

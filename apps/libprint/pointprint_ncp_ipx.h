@@ -19,10 +19,8 @@
  *   lib/filemgmt.c ncp_write: function 73, request = reserved 0, 6-byte file handle, offset (big-endian dword), count
  *                 (big-endian word), data; lib/ncplib_i.h ConvertToNWfromDWORD: the 6-byte handle of a queue job file is
  *                 (JobFileHandle+1) as a little-endian word followed by JobFileHandle as a little-endian dword.
- * Not implemented, on purpose: login. A NetWare queue is written by an authenticated object; the encrypted login
- * (23/23, 23/24 and ncpfs' shuffle/nw_encrypt) is not in the sources this project has read, and the plain-text login 23/20
- * would put a password on the wire in the clear. The caller supplies an already logged-in connection (struct pp_ncpc
- * `login_state`) or targets a queue the server lets this connection use. SPDX-License-Identifier: MIT */
+ * Login (continuation 19): pointprint_ncp_login.h; the plain-text login 23/20 is never used.
+ * Not implemented: packet signing, NetWare Directory Services, queue operator calls other than removing one's own job. SPDX-License-Identifier: MIT */
 #ifndef CIUKI_POINTPRINT_NCP_IPX_H
 #define CIUKI_POINTPRINT_NCP_IPX_H
 #include "pointprint_ncp.h"
@@ -81,4 +79,15 @@ void pp_ncp_job_handle(const struct pp_ncp_job_reply *, uint8_t handle[6]);
  * the queue's job number (may be NULL). A failure after the job exists leaves it in the queue (removing it needs the queue
  * operator calls, not implemented): the error is returned and the job is never started. */
 int pp_ncpc_send_job(struct pp_ncpc *, uint32_t queue_id, const char *description, const void *data, size_t n, uint32_t *job_number);
+/* Removes a job (subfunction 128): 0 or the transport error / -EIO with c->completion. pp_ncpc_send_job calls it, with a short retry budget, for a
+ * job it created and could not finish, so no unfinished job stays in the queue when the server is reachable. */
+int pp_ncpc_remove_job(struct pp_ncpc *, uint32_t queue_id, uint32_t job_number);
+/* Bindery login as ncp_login_object over the encrypted call order (get login key 23/23, get object ID 23/53, keyed login 23/24); `type` is the
+ * object type (PP_NCP_USER), the name and password are upper-cased by the NetWare convention (the password inside pp_nw_login_proof, the name
+ * by the caller if the server's bindery needs it: bindery names are case-insensitive). 0 (logged in; *expired = 1 when the server says the password
+ * has expired, completion 0xDF), -ENOENT (unknown object), -EACCES (the server refused the proof), -EOPNOTSUPP (no encrypted login),
+ * or the transport errors. The password is only read, the key and proof are wiped. */
+int pp_ncpc_login(struct pp_ncpc *, uint16_t type, const char *name, const char *password, int *expired);
+/* Logout (function 25); best effort callers ignore the result. */
+int pp_ncpc_logout(struct pp_ncpc *);
 #endif

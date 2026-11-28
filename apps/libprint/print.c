@@ -10,6 +10,7 @@
 #include "provider.h"
 #include "port.h"
 #include "binding.h"
+#include "userqueue.h"
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -59,10 +60,7 @@ static const char *queue_root(void)
     static char own[160];
     const char *test=getenv("CIUKI_AREATEST_PRINT_ROOT");
     if(cp_areatest_root_valid(test))return test;
-    const char *profile=getenv("USERPROFILE");
-    /* fx-layout L5: the committed root of either layout. */
-    if(!profile || ((strncmp(profile,"/Windows/Profiles/",18) || !profile[18]) && !nl_location_native_path(profile)) || strlen(profile)>=96 || strstr(profile,"/.."))return CP_ROOT;
-    snprintf(own,sizeof(own),"%s/Settings/Spool",profile);return own;
+    return cp_user_queue(getenv("USERPROFILE"),own,sizeof(own)) ? own : CP_ROOT;   /* fx-layout L5: the committed root of either layout */
 }
 static const char *base(const char *r) { return r ? r : queue_root(); }
 static const char *config_base(const char *r) {
@@ -77,6 +75,15 @@ static int path(char *out, size_t n, const char *r, unsigned id, const char *lea
 static int config_path(char *out, size_t n, const char *r, const char *leaf)
 {
     int k = snprintf(out,n,"%s/%s",config_base(r),leaf);
+    if (k<0 || (size_t)k>=n) { errno=ENAMETOOLONG; return -1; } return 0;
+}
+/* The user's side of the printer configuration (continuation 19): the folder of the user's own queue. The terminal's explicit
+ * machine root CP_ROOT still means "this session's user" for it, not a machine-wide connection list; any other explicit root
+ * (host fixtures) holds both sides. */
+static const char *user_dir(const char *r) { return r && strcmp(r,CP_ROOT) ? r : queue_root(); }
+static int user_path(char *out, size_t n, const char *r, const char *leaf)
+{
+    int k = snprintf(out,n,"%s/%s",user_dir(r),leaf);
     if (k<0 || (size_t)k>=n) { errno=ENAMETOOLONG; return -1; } return 0;
 }
 static int valid_string(const char *s,size_t n) { return memchr(s,0,n)!=NULL; }
@@ -125,7 +132,7 @@ static int dead_owner(const char *,struct cp_owner *);
 static int acquire_lock(const char *r,const char *name,int self_stale)
 {
     char p[CP_PATH+64],owner[CP_PATH+96];
-    if(strcmp(name,"config.lock") ? path(p,sizeof(p),r,0,name) : config_path(p,sizeof(p),r,name))return -1;
+    if(!strcmp(name,"config.lock") ? config_path(p,sizeof(p),r,name) : !strcmp(name,"connections.lock") ? user_path(p,sizeof(p),r,name) : path(p,sizeof(p),r,0,name))return -1;
     snprintf(owner,sizeof(owner),"%s/owner",p);
     if(mkdir(p,0700)){
         uint32_t pid=0;
@@ -147,7 +154,7 @@ static int acquire_lock(const char *r,const char *name,int self_stale)
 static void release_lock(const char *r,const char *name)
 {
     int saved=errno;char p[CP_PATH+96];
-    if(!(strcmp(name,"config.lock") ? path(p,sizeof(p),r,0,name) : config_path(p,sizeof(p),r,name))){size_t n=strlen(p);if(n+6<sizeof(p)){strcat(p,"/owner");unlink(p);p[n]=0;rmdir(p);}}
+    if(!(!strcmp(name,"config.lock") ? config_path(p,sizeof(p),r,name) : !strcmp(name,"connections.lock") ? user_path(p,sizeof(p),r,name) : path(p,sizeof(p),r,0,name))){size_t n=strlen(p);if(n+6<sizeof(p)){strcat(p,"/owner");unlink(p);p[n]=0;rmdir(p);}}
     errno=saved;
 }
 static int config_lock(const char *r){return acquire_lock(r,"config.lock",0);}
@@ -172,43 +179,127 @@ int cp_page_valid(const struct cp_page *p)
     return p->left<w && p->right<w-p->left && p->top<h && p->bottom<h-p->top;
 }
 
-static void default_config(struct cp_config *c)
+/* ---- fx-pointprint continuation 19: the machine list and the user's connections ----
+ * The machine list is CP_ROOT/printers (config_path), the user's list <queue>/connections (path: the profile queue, or the
+ * root a host fixture names, which holds both). Readers get the merge (cp_config_load); a writer touches the one side of
+ * the slot it changes, so a Standard user's connections need no right on the machine folder. */
+static void default_config_file(struct cp_config_file *c)
 {
     memset(c,0,sizeof(*c));c->magic=CP_CONFIG_MAGIC;c->version=1;
     c->printers[0].present=1;strcpy(c->printers[0].name,"Generic / Text Only");strcpy(c->printers[0].port,"/Documents/print.prn");cp_page_default(&c->printers[0].page); /* l10n-ignore: stored spool/config data */
 }
-int cp_config_load(const char *r,struct cp_config *c)
+static int printers_valid(const struct cp_printer *p,unsigned n)
 {
-    char p[CP_PATH+64]; if(config_path(p,sizeof(p),r,"printers")) return -1;
-    if(read_saved(p,c,sizeof(*c))) {if(errno==ENOENT){default_config(c);return 0;}return -1;}
-    if(c->magic!=CP_CONFIG_MAGIC || c->version!=1 || c->default_printer>=CP_PRINTERS || !c->printers[c->default_printer].present) { errno=EINVAL;return -1; }
-    for(unsigned i=0;i<CP_PRINTERS;i++) if(c->printers[i].present &&
-       (c->printers[i].driver>CP_PCL || !valid_string(c->printers[i].name,sizeof(c->printers[i].name)) || !valid_string(c->printers[i].port,CP_PATH) || !cp_page_valid(&c->printers[i].page))) { errno=EINVAL;return -1; }
+    for(unsigned i=0;i<n;i++)if(p[i].present &&
+       (p[i].driver>CP_PCL || !valid_string(p[i].name,sizeof(p[i].name)) || !p[i].name[0] || !valid_string(p[i].port,CP_PATH) || !cp_page_valid(&p[i].page)))return 0;
+    return 1;
+}
+static int any_present(const struct cp_printer *p,unsigned n){for(unsigned i=0;i<n;i++)if(p[i].present)return 1;return 0;}
+static int machine_valid(const struct cp_config_file *c)
+{
+    return c->magic==CP_CONFIG_MAGIC && c->version==1 && c->default_printer<CP_MACHINE_PRINTERS &&
+           (c->printers[c->default_printer].present || !any_present(c->printers,CP_MACHINE_PRINTERS)) && printers_valid(c->printers,CP_MACHINE_PRINTERS);
+}
+static int user_valid(const struct cp_config_file *u)
+{
+    return u->magic==CP_USER_MAGIC && u->version==1 && (u->default_printer==CP_NO_SLOT || u->default_printer<CP_PRINTERS) && printers_valid(u->printers,CP_USER_PRINTERS);
+}
+static int machine_load(const char *r,struct cp_config_file *m)
+{
+    char p[CP_PATH+64];if(config_path(p,sizeof(p),r,"printers"))return -1;
+    if(read_saved(p,m,sizeof(*m))){if(errno==ENOENT){default_config_file(m);return 0;}return -1;}
+    if(!machine_valid(m)){errno=EINVAL;return -1;}
     return 0;
 }
-static int config_save(const char *r,const struct cp_config *c)
+/* *exists is 1 when the user has a connections record. */
+static int user_load(const char *r,struct cp_config_file *u,int *exists)
 {
-    char p[CP_PATH+64]; if(config_path(p,sizeof(p),r,"printers")) return -1;
-    if(c->magic!=CP_CONFIG_MAGIC || c->version!=1 || c->default_printer>=CP_PRINTERS || !c->printers[c->default_printer].present) { errno=EINVAL;return -1; }
-    for(unsigned i=0;i<CP_PRINTERS;i++)if(c->printers[i].present &&
-        (c->printers[i].driver>CP_PCL || !valid_string(c->printers[i].name,64) || !valid_string(c->printers[i].port,CP_PATH) || !cp_page_valid(&c->printers[i].page))){errno=EINVAL;return -1;}
-    return save_record(p,c,sizeof(*c));
+    char p[CP_PATH+64];memset(u,0,sizeof(*u));u->magic=CP_USER_MAGIC;u->version=1;u->default_printer=CP_NO_SLOT;if(exists)*exists=0;
+    if(user_path(p,sizeof(p),r,"connections"))return -1;
+    struct cp_config_file *f=malloc(sizeof(*f));if(!f)return -1;
+    if(read_saved(p,f,sizeof(*f))){int e=errno;free(f);if(e==ENOENT)return 0;errno=e;return -1;}
+    int ok=user_valid(f);if(ok){memcpy(u,f,sizeof(*u));if(exists)*exists=1;}
+    free(f);if(!ok){errno=EINVAL;return -1;}return 0;
 }
-int cp_config_save(const char *r,const struct cp_config *c)
-{if(config_lock(r))return -1;int e=config_save(r,c);config_unlock(r);if(!e)cp_service_notify(r);return e;}
-
-/* fx-gap61 CD-3: the printer extension record (print.h). */
-int cp_ext_load(const char *r,struct cp_ext *x)
+static int machine_save(const char *r,const struct cp_config_file *m)
 {
-    char p[CP_PATH+64];memset(x,0,sizeof(*x));x->magic=CP_EXT_MAGIC;x->version=1;
-    if(config_path(p,sizeof(p),r,"printers.ext"))return -1;
-    struct cp_ext *file=malloc(sizeof(*file));if(!file)return -1;
+    char p[CP_PATH+64];if(config_path(p,sizeof(p),r,"printers"))return -1;
+    if(!machine_valid(m)){errno=EINVAL;return -1;}
+    return save_record(p,m,sizeof(*m));
+}
+static int user_save(const char *r,const struct cp_config_file *u)
+{
+    char p[CP_PATH+64];if(user_path(p,sizeof(p),r,"connections"))return -1;
+    if(!user_valid(u)){errno=EINVAL;return -1;}
+    return save_record(p,u,sizeof(*u));
+}
+int cp_config_load(const char *r,struct cp_config *c)
+{
+    struct cp_config_file *m=malloc(2*sizeof(*m));if(!m)return -1;struct cp_config_file *u=m+1;
+    int e=machine_load(r,m) || user_load(r,u,NULL) ? -1 : 0;
+    if(!e)cp_view_merge(c,m,u);
+    int saved=errno;free(m);errno=saved;return e;
+}
+/* The machine side's write path. config.lock is held by the caller where one is needed. */
+static int config_save_machine(const char *r,const struct cp_config *c)
+{
+    struct cp_config_file m;memset(&m,0,sizeof(m));m.magic=CP_CONFIG_MAGIC;m.version=1;
+    memcpy(m.printers,c->printers,sizeof(m.printers));
+    unsigned d=c->default_printer<CP_MACHINE_PRINTERS && m.printers[c->default_printer].present ? c->default_printer : CP_MACHINE_PRINTERS;
+    for(unsigned i=0;d==CP_MACHINE_PRINTERS && i<CP_MACHINE_PRINTERS;i++)if(m.printers[i].present)d=i;
+    m.default_printer=d==CP_MACHINE_PRINTERS?0:d;
+    return machine_save(r,&m);
+}
+static int config_save_user(const char *r,const struct cp_config *c)
+{
+    struct cp_config_file u;memset(&u,0,sizeof(u));u.magic=CP_USER_MAGIC;u.version=1;
+    memcpy(u.printers,c->printers+CP_MACHINE_PRINTERS,sizeof(u.printers));
+    u.default_printer=cp_config_has_default(c)?c->default_printer:CP_NO_SLOT;
+    return user_save(r,&u);
+}
+static int side_lock(const char *r,int user){return user?acquire_lock(r,"connections.lock",0):config_lock(r);}
+static void side_unlock(const char *r,int user){if(user)release_lock(r,"connections.lock");else config_unlock(r);}
+int cp_config_save(const char *r,const struct cp_config *c)
+{
+    if(!c || c->magic!=CP_CONFIG_MAGIC || c->version!=1 || c->default_printer>=CP_PRINTERS){errno=EINVAL;return -1;}
+    if(!printers_valid(c->printers,CP_PRINTERS) || (cp_config_has_default(c)==0 && any_present(c->printers,CP_PRINTERS))){errno=EINVAL;return -1;}
+    int e=side_lock(r,0);if(e)return -1;
+    e=config_save_machine(r,c);side_unlock(r,0);
+    if(!e){
+        char p[CP_PATH+64];struct stat st;
+        if(any_present(c->printers+CP_MACHINE_PRINTERS,CP_USER_PRINTERS) || (!user_path(p,sizeof(p),r,"connections") && !stat(p,&st))){
+            if(side_lock(r,1))return -1;
+            e=config_save_user(r,c);side_unlock(r,1);
+        }
+    }
+    if(!e)cp_service_notify(r);return e;
+}
+
+/* fx-gap61 CD-3: the printer extension record (print.h): printers.ext for the machine slots, connections.ext for the user's. */
+struct cp_ext_file { uint32_t magic, version; struct cp_ext_entry printers[CP_MACHINE_PRINTERS]; };
+static int ext_side_path(char *p,size_t n,const char *r,int user){return user?user_path(p,n,r,"connections.ext"):config_path(p,n,r,"printers.ext");}
+/* One side's record: 0 (defaults when absent), or -1 EINVAL when damaged (defaults in *out). */
+static int ext_side_load(const char *r,int user,struct cp_ext_file *out)
+{
+    char p[CP_PATH+64];memset(out,0,sizeof(*out));out->magic=CP_EXT_MAGIC;out->version=1;
+    if(ext_side_path(p,sizeof(p),r,user))return -1;
+    struct cp_ext_file *file=malloc(sizeof(*file));if(!file)return -1;
     if(read_saved(p,file,sizeof(*file))){int e=errno;free(file);if(e==ENOENT)return 0;errno=e;return -1;}
     int ok=file->magic==CP_EXT_MAGIC && file->version==1;
-    for(unsigned i=0;ok && i<CP_PRINTERS;i++)ok=valid_string(file->printers[i].name,sizeof(file->printers[i].name)) &&
+    for(unsigned i=0;ok && i<CP_MACHINE_PRINTERS;i++)ok=valid_string(file->printers[i].name,sizeof(file->printers[i].name)) &&
         valid_string(file->printers[i].comment,sizeof(file->printers[i].comment)) && file->printers[i].source<CP_SOURCES;
-    if(ok)memcpy(x,file,sizeof(*x));free(file);
+    if(ok)memcpy(out,file,sizeof(*out));free(file);
     if(!ok){errno=EINVAL;return -1;}return 0;
+}
+int cp_ext_load(const char *r,struct cp_ext *x)
+{
+    memset(x,0,sizeof(*x));x->magic=CP_EXT_MAGIC;x->version=1;
+    struct cp_ext_file f;int bad=0;
+    for(int user=0;user<2;user++){
+        if(ext_side_load(r,user,&f)){if(errno!=EINVAL)return -1;bad=1;}
+        memcpy(x->printers+(user?CP_MACHINE_PRINTERS:0),f.printers,sizeof(f.printers));
+    }
+    if(bad){errno=EINVAL;return -1;}return 0;
 }
 const struct cp_ext_entry *cp_ext_for(const struct cp_ext *x,const struct cp_config *c,unsigned slot)
 {
@@ -220,14 +311,15 @@ int cp_ext_set(const char *r,unsigned slot,const char *name,const char *comment,
 {
     if(slot>=CP_PRINTERS || !name || !*name || strlen(name)>=64 || !comment || strlen(comment)>=CP_COMMENT || source>=CP_SOURCES){errno=EINVAL;return -1;}
     for(const char *c=comment;*c;c++)if((unsigned char)*c<32){errno=EINVAL;return -1;}
-    char p[CP_PATH+64];if(config_path(p,sizeof(p),r,"printers.ext"))return -1;
-    if(config_lock(r))return -1;
-    struct cp_ext *x=malloc(sizeof(*x));if(!x){config_unlock(r);return -1;}
-    if(cp_ext_load(r,x) && errno!=EINVAL){int e=errno;free(x);config_unlock(r);errno=e;return -1;}
-    /* a damaged record is replaced: cp_ext_load left the defaults in x */
-    struct cp_ext_entry *e=&x->printers[slot];memset(e,0,sizeof(*e));
+    int user=cp_slot_is_user(slot);
+    char p[CP_PATH+64];if(ext_side_path(p,sizeof(p),r,user))return -1;
+    if(side_lock(r,user))return -1;
+    struct cp_ext_file *x=malloc(sizeof(*x));if(!x){side_unlock(r,user);return -1;}
+    if(ext_side_load(r,user,x) && errno!=EINVAL){int e=errno;free(x);side_unlock(r,user);errno=e;return -1;}
+    /* a damaged record is replaced: ext_side_load left the defaults in x */
+    struct cp_ext_entry *e=&x->printers[slot%CP_MACHINE_PRINTERS];memset(e,0,sizeof(*e));
     snprintf(e->name,sizeof(e->name),"%s",name);snprintf(e->comment,sizeof(e->comment),"%s",comment);e->source=source;
-    int rc=save_record(p,x,sizeof(*x));free(x);config_unlock(r);return rc;
+    int rc=save_record(p,x,sizeof(*x));free(x);side_unlock(r,user);return rc;
 }
 
 int cp_init(const char *r)
@@ -251,15 +343,17 @@ int cp_init(const char *r)
     return e;
 }
 static int capture_load(const char *r,struct cp_capture *c);
+static int slot_path(char *out,size_t n,const char *r,unsigned slot,const char *leaf){return cp_slot_is_user(slot)?user_path(out,n,r,leaf):config_path(out,n,r,leaf);}
 static int slot_reset(const char *r,unsigned i);
 
 /* ---- fx-pointprint continuation 18: the binding of a printer to an installed external driver, and printer removal ----
  * <config>/pointprint.bind (binding.h has the line format). The file is rewritten as a whole (save_record: temporary file,
  * backup, rename) under config.lock. */
 /* The whole file (or its backup) into buf: 0, or -1 with ENOENT when there is none. */
-static int bind_read(const char *r,char *buf,size_t cap,size_t *n)
+static int bind_side_path(char *p,size_t n,const char *r,int user){return user?user_path(p,n,r,CP_BIND_FILE):config_path(p,n,r,CP_BIND_FILE);}
+static int bind_read(const char *r,int user,char *buf,size_t cap,size_t *n)
 {
-    char p[CP_PATH+96];if(config_path(p,sizeof(p),r,CP_BIND_FILE))return -1;
+    char p[CP_PATH+96];if(bind_side_path(p,sizeof(p),r,user))return -1;
     for(unsigned pass=0;pass<2;pass++){
         char q[CP_PATH+104];snprintf(q,sizeof(q),pass?"%s.bak":"%s",p);
         int fd=open(q,O_RDONLY);if(fd<0){if(errno==ENOENT)continue;return -1;}
@@ -274,14 +368,15 @@ static int bind_read(const char *r,char *buf,size_t cap,size_t *n)
 /* All lines but those of `drop` (CP_PRINTERS: none), then the optional new line, back to the file. config.lock is held. */
 static int bind_rewrite(const char *r,unsigned drop,const struct cp_bind_line *add)
 {
+    int user=cp_slot_is_user(add?add->slot:drop);
     char *buf=malloc(CP_BIND_BYTES+1),*out=malloc(CP_BIND_BYTES+CP_BIND_LINE);if(!buf || !out){free(buf);free(out);errno=ENOMEM;return -1;}
     size_t n=0;int e=0,overflow=0;
-    if(bind_read(r,buf,CP_BIND_BYTES,&n)){if(errno==ENOENT || errno==EFBIG)n=0;else e=-1;}   /* an oversized file is replaced, it is never trusted */
+    if(bind_read(r,user,buf,CP_BIND_BYTES,&n)){if(errno==ENOENT || errno==EFBIG)n=0;else e=-1;}   /* an oversized file is replaced, it is never trusted */
     size_t o=0;
     if(!e){o=cp_bind_filter(buf,n,drop,add,out,CP_BIND_BYTES+CP_BIND_LINE,&overflow);if(overflow || o>CP_BIND_BYTES){errno=ENOSPC;e=-1;}}
     if(!e){
         char p[CP_PATH+96];
-        if(config_path(p,sizeof(p),r,CP_BIND_FILE))e=-1;
+        if(bind_side_path(p,sizeof(p),r,user))e=-1;
         else if(!o){const char *suffix[]={"",".tmp",".bak"};for(unsigned k=0;k<3;k++){char q[CP_PATH+104];snprintf(q,sizeof(q),"%s%s",p,suffix[k]);if(unlink(q) && errno!=ENOENT)e=-1;}}
         else e=save_record(p,out,o);
     }
@@ -291,15 +386,16 @@ int cp_binding_set(const char *r,unsigned slot,const char *name,const uint8_t di
 {
     if(slot>=CP_PRINTERS || !digest || !cp_bind_text_ok(name,64,1) || !cp_bind_text_ok(model,128,1)){errno=EINVAL;return -1;}
     struct cp_bind_line b;memset(&b,0,sizeof(b));b.slot=slot;memcpy(b.digest,digest,32);strcpy(b.model,model);strcpy(b.name,name);
-    if(config_lock(r))return -1;
-    int e=bind_rewrite(r,slot,&b);config_unlock(r);return e;
+    int user=cp_slot_is_user(slot);
+    if(side_lock(r,user))return -1;
+    int e=bind_rewrite(r,slot,&b);side_unlock(r,user);return e;
 }
 int cp_binding_get(const char *r,unsigned slot,const char *name,struct cp_binding *out)
 {
     if(slot>=CP_PRINTERS || !name || !out){errno=EINVAL;return -1;}
     char *buf=malloc(CP_BIND_BYTES+1);if(!buf){errno=ENOMEM;return -1;}
     size_t n=0;int e=0;
-    if(bind_read(r,buf,CP_BIND_BYTES,&n))e=-1;
+    if(bind_read(r,cp_slot_is_user(slot),buf,CP_BIND_BYTES,&n))e=-1;
     else{
         /* A damaged line is not skipped: the printer's binding is unknown, so the print path refuses it (print.h). */
         int k=cp_bind_lookup(buf,n,slot,name,out);
@@ -310,8 +406,9 @@ int cp_binding_get(const char *r,unsigned slot,const char *name,struct cp_bindin
 int cp_binding_clear(const char *r,unsigned slot)
 {
     if(slot>=CP_PRINTERS){errno=EINVAL;return -1;}
-    if(config_lock(r))return -1;
-    int e=bind_rewrite(r,slot,NULL);config_unlock(r);return e;
+    int user=cp_slot_is_user(slot);
+    if(side_lock(r,user))return -1;
+    int e=bind_rewrite(r,slot,NULL);side_unlock(r,user);return e;
 }
 /* The per-slot state a printer leaves behind: its DOS capture, its offline flag and its binding. config.lock is held. */
 static int slot_reset(const char *r,unsigned i)
@@ -324,33 +421,47 @@ static int slot_reset(const char *r,unsigned i)
     const char *suffix[]={"",".tmp",".bak"};
     for(unsigned k=0;k<3;k++){
         char leaf[48],p[CP_PATH+96];snprintf(leaf,sizeof(leaf),"offline%u%s",i,suffix[k]);
-        if(config_path(p,sizeof(p),r,leaf) || (unlink(p) && errno!=ENOENT))e=-1;
+        if(slot_path(p,sizeof(p),r,i,leaf) || (unlink(p) && errno!=ENOENT))e=-1;
     }
     if(bind_rewrite(r,i,NULL))e=-1;
     return e;
 }
 int (*cp_bound_driver_host)(const char *,unsigned,const struct cp_binding *);
 /* The print path's check before it renders for `printer` (named `name` in the configuration): 0 when the printer has no
- * external driver or a host renders for it, otherwise -1 with ENODEV (no host) or the host's error; a damaged binding
+ * external driver or a host renders for it, otherwise -1 with ENOTSUP (no host) or the host's error; a damaged binding
  * file refuses too (EILSEQ). RAW submissions do not call it. */
 int cp_bound_check(const char *r,unsigned printer,const char *name)
 {
     struct cp_binding b;
     if(cp_binding_get(r,printer,name,&b)){return errno==ENOENT ? 0 : -1;}
-    if(!cp_bound_driver_host){errno=ENODEV;return -1;}
+    if(!cp_bound_driver_host){errno=ENOTSUP;return -1;}
     return cp_bound_driver_host(r,printer,&b);
+}
+/* Both stored sides of one operation, loaded under the lock of the side the operation writes. */
+struct halves { struct cp_config_file m, u; int user_exists; };
+static int halves_load(const char *r,struct halves *h)
+{
+    if(machine_load(r,&h->m))return -1;
+    return user_load(r,&h->u,&h->user_exists);
+}
+static struct cp_printer *half_printer(struct halves *h,unsigned slot){return cp_slot_is_user(slot)?&h->u.printers[slot-CP_MACHINE_PRINTERS]:&h->m.printers[slot];}
+static int half_save(const char *r,struct halves *h,unsigned slot){return cp_slot_is_user(slot)?user_save(r,&h->u):machine_save(r,&h->m);}
+static int half_name_taken(const struct halves *h,const char *name,unsigned except)
+{
+    for(unsigned k=0;k<CP_PRINTERS;k++){
+        const struct cp_printer *p=cp_slot_is_user(k)?&h->u.printers[k-CP_MACHINE_PRINTERS]:&h->m.printers[k];
+        if(k!=except && p->present && !strcmp(p->name,name))return 1;
+    }
+    return 0;
 }
 int cp_remove_printer(const char *r,unsigned i)
 {
     if(i>=CP_PRINTERS){errno=EINVAL;return -1;}
-    if(config_lock(r))return -1;
-    struct cp_config *c=malloc(sizeof(*c));if(!c){config_unlock(r);return -1;}
-    int e=cp_config_load(r,c);
-    if(!e && !c->printers[i].present){errno=EINVAL;e=-1;}
-    unsigned remaining=0,first=CP_PRINTERS;
-    if(!e)for(unsigned k=0;k<CP_PRINTERS;k++)if(k!=i && c->printers[k].present){remaining++;if(first==CP_PRINTERS)first=k;}
-    /* Readers require a default printer (cp_config_load): the last printer cannot go. */
-    if(!e && !remaining){errno=ENOTEMPTY;e=-1;}
+    int user=cp_slot_is_user(i);
+    if(side_lock(r,user))return -1;
+    struct halves *h=malloc(sizeof(*h));if(!h){side_unlock(r,user);return -1;}
+    int e=halves_load(r,h);
+    if(!e && !half_printer(h,i)->present){errno=EINVAL;e=-1;}
     if(!e){
         /* A document of this slot still in the queue would print on whatever printer takes the slot next. */
         unsigned ids[CP_JOBS];int n=cp_job_ids(r,ids);
@@ -358,84 +469,106 @@ int cp_remove_printer(const char *r,unsigned i)
         for(int k=0;!e && k<n;k++){struct cp_job j;if(!cp_job_read(r,ids[k],&j) && j.printer==i){errno=EBUSY;e=-1;}}
     }
     if(!e){
-        if(c->default_printer==i)c->default_printer=first;     /* the first remaining printer is the default */
-        memset(&c->printers[i],0,sizeof(c->printers[i]));
-        e=config_save(r,c);                                    /* the commit: from here the printer is gone */
+        memset(half_printer(h,i),0,sizeof(struct cp_printer));
+        if(user){if(h->u.default_printer==i)h->u.default_printer=CP_NO_SLOT;}   /* the default falls back to the machine's, then the first printer */
+        else if(h->m.default_printer==i){                                      /* the first remaining machine printer is the machine default; none: 0 */
+            unsigned first=0;for(unsigned k=0;k<CP_MACHINE_PRINTERS;k++)if(h->m.printers[k].present){first=k;break;}
+            h->m.default_printer=first;
+        }
+        e=half_save(r,h,i);                                    /* the commit: from here the printer is gone */
         if(!e)e=slot_reset(r,i);                               /* a failed cleanup is reported, the slot is reset again when it is reused */
     }
-    free(c);config_unlock(r);if(!e)cp_service_notify(r);return e;
+    free(h);side_unlock(r,user);if(!e)cp_service_notify(r);return e;
 }
-int cp_add_printer(const char *r,const char *name,const char *port,unsigned driver,unsigned *index)
+/* Adds a printer to one side: a machine (local) printer, or the user's connection. */
+static int add_to_side(const char *r,const char *name,const char *port,unsigned driver,unsigned *index,int user)
 {
     if(!name || !*name || strlen(name)>=64 || !cp_port_valid(port) || driver>CP_PCL) { errno=EINVAL;return -1; }
-    if(config_lock(r))return -1;
-    struct cp_config *c=malloc(sizeof(*c));if(!c){config_unlock(r);return -1;}
-    int e=cp_config_load(r,c);unsigned i=0;
-    if(!e){for(unsigned k=0;k<CP_PRINTERS;k++)if(c->printers[k].present && !strcmp(c->printers[k].name,name)){errno=EEXIST;e=-1;break;}}
-    if(!e) { for(;i<CP_PRINTERS && c->printers[i].present;i++) {}if(i==CP_PRINTERS){errno=ENOSPC;e=-1;} }
+    if(side_lock(r,user))return -1;
+    struct halves *h=malloc(sizeof(*h));if(!h){side_unlock(r,user);return -1;}
+    int e=halves_load(r,h);unsigned i=user?CP_MACHINE_PRINTERS:0,end=user?CP_PRINTERS:CP_MACHINE_PRINTERS;
+    if(!e && half_name_taken(h,name,CP_PRINTERS)){errno=EEXIST;e=-1;}
+    if(!e) { for(;i<end && half_printer(h,i)->present;i++) {}if(i==end){errno=ENOSPC;e=-1;} }
     if(!e){
         /* A slot freed by cp_remove_printer carries nothing of its former printer into the new one (continuation 18). */
         e=slot_reset(r,i);
-        if(!e){struct cp_printer *p=&c->printers[i];memset(p,0,sizeof(*p));p->present=1;p->driver=driver;strcpy(p->name,name);strcpy(p->port,port);cp_page_default(&p->page);e=config_save(r,c);if(!e && index)*index=i;}
+        if(!e){
+            struct cp_printer *p=half_printer(h,i);memset(p,0,sizeof(*p));p->present=1;p->driver=driver;strcpy(p->name,name);strcpy(p->port,port);cp_page_default(&p->page);
+            e=half_save(r,h,i);if(!e && index)*index=i;
+        }
     }
-    free(c);config_unlock(r);return e;
+    free(h);side_unlock(r,user);if(!e)cp_service_notify(r);return e;
 }
+int cp_add_printer(const char *r,const char *name,const char *port,unsigned driver,unsigned *index){return add_to_side(r,name,port,driver,index,0);}
+int cp_add_connection(const char *r,const char *name,const char *port,unsigned driver,unsigned *index){return add_to_side(r,name,port,driver,index,1);}
+/* The default printer is the user's own choice (Windows XP keeps it in HKCU), so a Standard user sets it without the machine folder. */
 int cp_set_default(const char *r,unsigned i)
 {
-    if(config_lock(r))return -1;
-    struct cp_config *c=malloc(sizeof(*c));if(!c){config_unlock(r);return -1;}int e=cp_config_load(r,c);
-    if(!e && (i>=CP_PRINTERS || !c->printers[i].present)){errno=EINVAL;e=-1;}if(!e){c->default_printer=i;e=config_save(r,c);}free(c);config_unlock(r);return e;
+    if(side_lock(r,1))return -1;
+    struct halves *h=malloc(sizeof(*h));if(!h){side_unlock(r,1);return -1;}
+    int e=halves_load(r,h);
+    if(!e && (i>=CP_PRINTERS || !half_printer(h,i)->present)){errno=EINVAL;e=-1;}
+    if(!e){h->u.default_printer=i;e=user_save(r,&h->u);}
+    free(h);side_unlock(r,1);if(!e)cp_service_notify(r);return e;
 }
 int cp_printer_pause(const char *r,unsigned i,int pause)
 {
-    if(config_lock(r))return -1;
-    struct cp_config *c=malloc(sizeof(*c));if(!c){config_unlock(r);return -1;}int e=cp_config_load(r,c);
-    if(!e && (i>=CP_PRINTERS || !c->printers[i].present)){errno=EINVAL;e=-1;}if(!e){c->printers[i].paused=!!pause;e=config_save(r,c);}free(c);config_unlock(r);
+    int user=cp_slot_is_user(i);
+    if(i>=CP_PRINTERS){errno=EINVAL;return -1;}
+    if(side_lock(r,user))return -1;
+    struct halves *h=malloc(sizeof(*h));if(!h){side_unlock(r,user);return -1;}int e=halves_load(r,h);
+    if(!e && !half_printer(h,i)->present){errno=EINVAL;e=-1;}
+    if(!e){half_printer(h,i)->paused=!!pause;e=half_save(r,h,i);}
+    free(h);side_unlock(r,user);
     if(!e)cp_service_notify(r);return e;
 }
 int cp_printer_update(const char *r,unsigned i,const struct cp_printer *printer)
 {
     if(!printer || !valid_string(printer->name,sizeof(printer->name)) || !printer->name[0] ||
        !valid_string(printer->port,sizeof(printer->port)) || !cp_port_valid(printer->port) ||
-       printer->driver>CP_PCL || !cp_page_valid(&printer->page)){errno=EINVAL;return -1;}
-    if(config_lock(r))return -1;
-    struct cp_config *c=malloc(sizeof(*c));if(!c){config_unlock(r);return -1;}
-    int e=cp_config_load(r,c);
-    if(!e && (i>=CP_PRINTERS || !c->printers[i].present)){errno=EINVAL;e=-1;}
-    if(!e)for(unsigned k=0;k<CP_PRINTERS;k++)if(k!=i && c->printers[k].present && !strcmp(c->printers[k].name,printer->name)){errno=EEXIST;e=-1;break;}
-    if(!e){uint32_t paused=c->printers[i].paused;c->printers[i]=*printer;c->printers[i].present=1;c->printers[i].paused=paused;e=config_save(r,c);}
-    free(c);config_unlock(r);if(!e)cp_service_notify(r);return e;
+       printer->driver>CP_PCL || !cp_page_valid(&printer->page) || i>=CP_PRINTERS){errno=EINVAL;return -1;}
+    int user=cp_slot_is_user(i);
+    if(side_lock(r,user))return -1;
+    struct halves *h=malloc(sizeof(*h));if(!h){side_unlock(r,user);return -1;}
+    int e=halves_load(r,h);
+    if(!e && !half_printer(h,i)->present){errno=EINVAL;e=-1;}
+    if(!e && half_name_taken(h,printer->name,i)){errno=EEXIST;e=-1;}
+    if(!e){struct cp_printer *p=half_printer(h,i);uint32_t paused=p->paused;*p=*printer;p->present=1;p->paused=paused;e=half_save(r,h,i);}
+    free(h);side_unlock(r,user);if(!e)cp_service_notify(r);return e;
 }
 int cp_printer_is_offline(const char *r,unsigned i)
 {
     char leaf[32],p[CP_PATH+64];struct stat st;
     if(i>=CP_PRINTERS){errno=EINVAL;return -1;}
     snprintf(leaf,sizeof(leaf),"offline%u",i);
-    if(config_path(p,sizeof(p),r,leaf))return -1;
+    if(slot_path(p,sizeof(p),r,i,leaf))return -1;
     if(!stat(p,&st))return 1;
     if(errno!=ENOENT)return -1;
     snprintf(leaf,sizeof(leaf),"offline%u.bak",i);
-    if(config_path(p,sizeof(p),r,leaf))return -1;
+    if(slot_path(p,sizeof(p),r,i,leaf))return -1;
     if(!stat(p,&st))return 1;
     return errno==ENOENT?0:-1;
 }
 int cp_printer_offline(const char *r,unsigned i,int offline)
 {
-    struct cp_config c;if(cp_config_load(r,&c))return -1;
-    if(i>=CP_PRINTERS || !c.printers[i].present){errno=EINVAL;return -1;}
+    struct cp_config *c=malloc(sizeof(*c));if(!c)return -1;
+    int le=cp_config_load(r,c),bad=le || i>=CP_PRINTERS || !c->printers[i].present;int saved=errno;free(c);
+    if(le){errno=saved;return -1;}
+    if(bad){errno=EINVAL;return -1;}
+    int user=cp_slot_is_user(i);
     char leaf[32],p[CP_PATH+64];snprintf(leaf,sizeof(leaf),"offline%u",i);
-    if(config_path(p,sizeof(p),r,leaf))return -1;
-    if(config_lock(r))return -1;
+    if(slot_path(p,sizeof(p),r,i,leaf))return -1;
+    if(side_lock(r,user))return -1;
     int e=0;
     if(offline){const char flag=1;e=save_record(p,&flag,1);}
     else{
         const char *suffix[]={"",".tmp",".bak"};
         for(unsigned k=0;k<3;k++){
             snprintf(leaf,sizeof(leaf),"offline%u%s",i,suffix[k]);
-            if(config_path(p,sizeof(p),r,leaf) || (unlink(p) && errno!=ENOENT))e=-1;
+            if(slot_path(p,sizeof(p),r,i,leaf) || (unlink(p) && errno!=ENOENT))e=-1;
         }
     }
-    config_unlock(r);if(!e)cp_service_notify(r);return e;
+    side_unlock(r,user);if(!e)cp_service_notify(r);return e;
 }
 static int capture_load(const char *r,struct cp_capture *c)
 {
@@ -443,6 +576,11 @@ static int capture_load(const char *r,struct cp_capture *c)
     if(read_saved(p,c,sizeof(*c))){
         if(errno!=ENOENT)return -1;
         *c=(struct cp_capture){CP_CAPTURE_MAGIC,{CP_PRINTERS,CP_PRINTERS,CP_PRINTERS}};return 0;
+    }
+    if(c->magic==CP_CAPTURE_MAGIC_V1){
+        /* The record of earlier versions: "no printer" was 8 (the then number of slots) and slots were machine slots. */
+        for(unsigned i=0;i<3;i++)if(c->printer[i]>=8)c->printer[i]=CP_PRINTERS;
+        c->magic=CP_CAPTURE_MAGIC;return 0;
     }
     if(c->magic!=CP_CAPTURE_MAGIC){errno=EINVAL;return -1;}
     for(unsigned i=0;i<3;i++)if(c->printer[i]>CP_PRINTERS)c->printer[i]=CP_PRINTERS;
@@ -474,7 +612,8 @@ int cp_capture_connect(const char *r,unsigned port,const char *target)
         /* Captured LPT bytes are RAW. No remote renderer is installed here. */
         char name[64];const char *tail=target+strlen(target);while(tail>target && tail[-1]!='\\' && tail[-1]!='/')tail--;
         if(strlen(tail)>=sizeof(name)){errno=ENAMETOOLONG;return -1;}strcpy(name,tail);
-        if(cp_add_printer(r,name,target,CP_TEXT,&index))return -1;
+        /* NET USE creates a connection of this user (Windows XP), not a machine printer. */
+        if(cp_add_connection(r,name,target,CP_TEXT,&index))return -1;
     }
     return cp_capture_set(r,port,index);
 }
@@ -575,6 +714,7 @@ int cp_recover_queue(const char *r)
      * idle rescan; the rescan is a folder read (print.h). */
     char lease[CP_PATH+64];struct stat lease_stat;
     if(!config_path(lease,sizeof(lease),r,"config.lock") && !stat(lease,&lease_stat) && !config_lock(r))config_unlock(r);
+    if(!user_path(lease,sizeof(lease),r,"connections.lock") && !stat(lease,&lease_stat) && !side_lock(r,1))side_unlock(r,1);   /* the user's own lease (continuation 19) */
     unsigned ids[CP_JOBS];unsigned char renders[CP_JOBS]={0};int count=scan_slots(r,ids,renders),recovered=0;
     if(count<0)return -1;
     for(int k=0;k<count;k++){
@@ -612,6 +752,8 @@ int cp_recover_queue(const char *r)
             int e=cp_config_load(r,config);
             memset(&j,0,sizeof(j));j.magic=CP_JOB_MAGIC;j.version=1;j.id=id;j.bytes=(uint32_t)st.st_size;
             j.printer=owner.printer<CP_PRINTERS?owner.printer:!e?config->default_printer:0;
+            /* A printer removed since the capture (or none installed) has no page to recover the job with. */
+            if(!e && !config->printers[j.printer].present){free(config);release(r,id);recovered++;continue;}
             if(!e)j.page=config->printers[j.printer].page;
             free(config);if(e)return -1;
             snprintf(j.title,sizeof(j.title),"Recovered DOS print job"); /* l10n-ignore: stored spool/config data */
@@ -638,7 +780,7 @@ int cp_recover_queue(const char *r)
 static int submit(const char *r,unsigned printer,const char *title,FILE *source,const struct cp_page *page,const char *target,int emf)
 {
     struct cp_config *c=malloc(sizeof(*c));if(!c)return -1;int e=cp_init(r);if(!e)e=cp_config_load(r,c);
-    if(!e && printer==CP_PRINTERS)printer=c->default_printer;
+    if(!e && printer==CP_PRINTERS){if(cp_config_has_default(c))printer=c->default_printer;else{errno=ENODEV;e=-1;}}   /* no printer is installed */
     if(!e && (printer>=CP_PRINTERS || !c->printers[printer].present || (page && !cp_page_valid(page)) || (target && (target[0]!='/' || strlen(target)>=CP_PATH)))){errno=EINVAL;e=-1;}
     struct cp_job j;memset(&j,0,sizeof(j));j.magic=CP_JOB_MAGIC;j.version=1;j.printer=printer;
     if(!e)j.page=page?*page:c->printers[printer].page;free(c);if(e)return -1;
@@ -681,7 +823,7 @@ static int bound_guard(const char *r,unsigned printer)
 {
     struct cp_config *c=malloc(sizeof(*c));if(!c)return -1;
     int e=cp_config_load(r,c);
-    if(!e && printer==CP_PRINTERS)printer=c->default_printer;
+    if(!e && printer==CP_PRINTERS){if(cp_config_has_default(c))printer=c->default_printer;else{errno=ENODEV;e=-1;}}
     if(!e && (printer>=CP_PRINTERS || !c->printers[printer].present)){errno=EINVAL;e=-1;}
     if(!e)e=cp_bound_check(r,printer,c->printers[printer].name);
     int saved=errno;free(c);errno=saved;return e;

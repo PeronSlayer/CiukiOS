@@ -7,12 +7,19 @@
 #ifndef CP_ROOT                /* host tests point the queue at a scratch folder */
 #define CP_ROOT "/WINDOWS/SPOOL"
 #endif
-#define CP_PRINTERS 8u
+/* fx-pointprint continuation 19: the printer list a reader sees is the merge of the machine list (CP_ROOT/printers, slots
+ * 0..CP_MACHINE_PRINTERS-1, written by administrators) and the user's own connections (<queue>/connections, slots
+ * CP_MACHINE_PRINTERS..CP_PRINTERS-1, written by the user: Windows XP's HKCU\Printers\Connections). Slot numbers are the
+ * merged numbers everywhere (jobs, capture, bindings, offline flags). */
+#define CP_MACHINE_PRINTERS 8u
+#define CP_USER_PRINTERS 8u
+#define CP_PRINTERS (CP_MACHINE_PRINTERS+CP_USER_PRINTERS)
 #define CP_JOBS 128u
 #define CP_TITLE 96u
 #define CP_PATH 256u
 #define CP_JOB_MAGIC 0x314a5043u
 #define CP_CONFIG_MAGIC 0x31435043u
+#define CP_USER_MAGIC 0x31555043u      /* the per-user connections record */
 #define CP_MAX_BYTES (16u * 1024u * 1024u)
 #include "binding.h"   /* the pointprint.bind format and struct cp_binding (continuation 18) */
 enum cp_driver { CP_TEXT, CP_POSTSCRIPT, CP_PCL };
@@ -30,10 +37,42 @@ struct cp_printer {
     char port[CP_PATH];
     struct cp_page page;
 };
+/* The merged view readers get from cp_config_load. default_printer is the effective default (the user's own choice when it is
+ * still installed, else the machine default, else the first printer); when NO printer is installed it is 0 and
+ * printers[0].present is 0: readers test `printers[default_printer].present`, never the index alone. */
 struct cp_config {
     uint32_t magic, version, default_printer;
     struct cp_printer printers[CP_PRINTERS];
+    /* What the two stored sides said, kept by cp_view_merge for writers that rewrite one side (the Win32 spooler layer):
+     * the machine list's default slot (0 when it has no printer) and the user's own default (CP_NO_SLOT: none). */
+    uint32_t machine_default, user_default;
 };
+/* The record of ONE side as stored: the machine list <config>/printers (the layout of every earlier version, also what the
+ * kernel's DOS capture reads) and the user's <queue>/connections (magic CP_USER_MAGIC; its default_printer is a merged slot
+ * number or 0xffffffff for "follow the machine default"). A machine list without printers has default_printer 0. */
+struct cp_config_file {
+    uint32_t magic, version, default_printer;
+    struct cp_printer printers[CP_MACHINE_PRINTERS];
+};
+#define CP_NO_SLOT 0xffffffffu
+/* The merge every reader of the two stored sides uses (print.c, the Files namespace, the Win32 layer). `u` may be NULL (no
+ * connections record). The default is the user's own choice while it is installed, else the machine's, else the first
+ * printer; with no printer at all it is slot 0, not present. The caller validated both records. */
+static inline void cp_view_merge(struct cp_config *c, const struct cp_config_file *m, const struct cp_config_file *u)
+{
+    /* no libc here: this header also builds into the freestanding Win32 spooler layer */
+    unsigned char *raw = (unsigned char *)c;
+    for (unsigned long i = 0; i < sizeof(*c); i++) raw[i] = 0;
+    c->magic = CP_CONFIG_MAGIC; c->version = 1;
+    c->machine_default = m->default_printer; c->user_default = u ? u->default_printer : CP_NO_SLOT;
+    for (unsigned i = 0; i < CP_MACHINE_PRINTERS; i++) c->printers[i] = m->printers[i];
+    if (u) for (unsigned i = 0; i < CP_USER_PRINTERS; i++) c->printers[CP_MACHINE_PRINTERS + i] = u->printers[i];
+    unsigned d = CP_PRINTERS;
+    if (u && u->default_printer < CP_PRINTERS && c->printers[u->default_printer].present) d = u->default_printer;
+    else if (m->default_printer < CP_MACHINE_PRINTERS && m->printers[m->default_printer].present) d = m->default_printer;
+    else for (unsigned i = 0; i < CP_PRINTERS; i++) if (c->printers[i].present) { d = i; break; }
+    c->default_printer = d == CP_PRINTERS ? 0 : d;
+}
 /* Fixed little-endian record, no pointers/size_t. Slot id is 1..128.
  * /WINDOWS/SPOOL/j%03u/{data,job}; slot directory is exclusively mkdir'd.
  * Publish data then job.tmp -> job; worker ignores directories without job.
@@ -48,15 +87,26 @@ void cp_page_default(struct cp_page *);
 int cp_page_valid(const struct cp_page *);
 int cp_init(const char *root);
 int cp_config_load(const char *root, struct cp_config *);
+/* Saves the machine slots to the machine list and, when any user slot is present or the file exists, the user slots to the user
+ * file (its default = the view's). Machine writes need the rights of the machine folder. */
 int cp_config_save(const char *root, const struct cp_config *);
+/* 1 when the view has a default printer (some printer is installed). */
+static inline int cp_config_has_default(const struct cp_config *c) { return c && c->default_printer < CP_PRINTERS && c->printers[c->default_printer].present; }
+/* A Point and Print or other per-user connection (Windows XP's HKCU\Printers\Connections): the user's own list, written without
+ * administrator rights. cp_add_printer adds a machine (local) printer and needs them. Both fail with EEXIST for a name
+ * already in the merged list and ENOSPC when their side is full; *index is the merged slot. */
+int cp_add_connection(const char *root, const char *name, const char *port, unsigned driver, unsigned *index);
+/* 1 for a slot of the user's list, 0 for the machine's. */
+static inline int cp_slot_is_user(unsigned slot) { return slot >= CP_MACHINE_PRINTERS; }
 int cp_add_printer(const char *root, const char *name, const char *port, unsigned driver, unsigned *index);
 int cp_set_default(const char *root, unsigned printer);
 int cp_printer_pause(const char *root, unsigned printer, int pause);
-/* fx-pointprint continuation 18. Delete Printer as Windows 98's printer folder does: the printer leaves the configuration, a
- * default printer is replaced by the first remaining one, and its DOS capture, offline flag and driver binding go with it.
- * -1/errno: EINVAL (no such printer), ENOTEMPTY (the last printer: readers require a default), EBUSY (a document of the
- * printer is still queued: cancel it with cp_purge and let the worker clear it first). The slot is reset again whenever
- * cp_add_printer reuses it, so nothing of a removed printer reaches the next one. */
+/* fx-pointprint continuations 18-19. Delete Printer as Windows 98's printer folder does: the printer leaves the configuration, a
+ * default printer is replaced by the first remaining one (none when it was the last: Windows lets the user delete them all),
+ * and its DOS capture, offline flag and driver binding go with it. A user's connection is removed from the user's list
+ * without administrator rights; a machine printer needs the rights of the machine folder.
+ * -1/errno: EINVAL (no such printer), EBUSY (a document of the printer is still queued: cancel it with cp_purge and let the
+ * worker clear it first). The slot is reset again whenever it is reused, so nothing of a removed printer reaches the next one. */
 int cp_remove_printer(const char *root, unsigned printer);
 /* The binding of a printer to an installed external driver (the Point and Print generation the SYSTEM broker holds):
  * <config>/pointprint.bind, one "<slot> <digest> <model>\t<name>" line per printer. cp_binding_get matches slot and name;
@@ -77,7 +127,8 @@ int cp_printer_is_offline(const char *root, unsigned printer);
  * network printer; CP_PRINTERS ends the capture. The record is
  * <queue>/capture (struct cp_capture), read by the DOS VM print capture
  * (src/kernel/vm/dosvm_print.c) before its port-to-printer routing. */
-#define CP_CAPTURE_MAGIC 0x31504143u
+#define CP_CAPTURE_MAGIC 0x32504143u      /* continuation 19: "no printer" is CP_PRINTERS (16) */
+#define CP_CAPTURE_MAGIC_V1 0x31504143u   /* earlier records: "no printer" is 8 and slots are machine slots */
 struct cp_capture { uint32_t magic, printer[3]; };
 int cp_capture_set(const char *root, unsigned port, unsigned printer);
 int cp_capture_get(const char *root, unsigned port, unsigned *printer);

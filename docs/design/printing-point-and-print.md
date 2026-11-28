@@ -1636,3 +1636,61 @@ shows (queue ID big-endian, job number little-endian, file handle little-endian 
 gdi32 code in its own address space with the Win32 file services only; it has no CSC1 client and no kernel security call. The connection needs a w32srv relay: a new W32 server request that carries
 the DRIVER_INFO_2/3 names, the source directory and the user's choices to the native Printers/broker client (`ppc_*`) of the same session, and returns `pp_win32_error` values. Until the lead decides to add that
 request (w32srv protocol numbers), the Win32 layer only honours what exists in the queue (bindings, deletion, refusals above).
+
+## Continuation 19: per-user connections, empty printer list, winspool relay, NetWare login/removal/socket
+
+Decisions of the lead (directive "Continuation 19"). Date of writing: 2026-11-28.
+
+**Per-user connections (decision 1).** Windows XP keeps a Point and Print connection per user (`HKCU\Printers\Connections`) and local printers per
+machine; a Standard user connects without an administrator and deletes their own connections. Sources: Microsoft's troubleshooting article
+[Error when you try to install a shared network printer](https://learn.microsoft.com/en-us/troubleshoot/windows-server/printing/cannot-install-shared-network-printer-locally)
+(Point and Print restrictions are per-user policy) and Microsoft Q&A threads that describe the per-user/per-machine split
+(e.g. [Stale printer entries from a retired print server](https://learn.microsoft.com/en-us/answers/questions/6037275/stale-printer-entries-from-a-retired-print-server));
+**no official Microsoft page documents the key layout, so the split (per user / per machine) is taken from the lead's decision and the forum descriptions, not from a specification.**
+Layout: the machine list `CP_ROOT/printers` is unchanged (slots 0..7; the kernel DOS capture and every older reader still parse it); the user's connections are
+`<profile>/Settings/Spool/connections` (`apps/libprint/userqueue.h`, valid profile roots only), slots 8..15, record `struct cp_config_file` with magic `CP_USER_MAGIC`.
+`cp_config_load` returns the merged view (`cp_view_merge`, shared by print.c, the Files printers folder and the Win32 layer); slot numbers are the merged numbers in jobs, capture, bindings and offline flags;
+the default is the user's own choice while installed, else the machine's, else the first printer. `cp_add_connection` (network ports, no administrator) and `cp_add_printer` (machine list,
+administrator) are separate; `cp_remove_printer` removes a connection from the user's side without rights. The DOS capture record is version 2 (`CP_CAPTURE_MAGIC` 0x32504143, "no printer" = 16);
+version 1 records are read as machine slots. The Printers wizard and the Point and Print commit create network printers as connections.
+
+**No printer installed (decision 3).** Windows lets the user delete every printer. `cp_remove_printer` no longer refuses the last printer; `cp_config_has_default` is the test readers use; submissions
+return `ENODEV`, the print/page dialogs show comdlg32's text for PD32_NO_DEVICES ("Before you can perform printer-related tasks ... you need to install a printer"), the Win32 layer enumerates nothing and
+`GetDefaultPrinter` returns ERROR_FILE_NOT_FOUND (2).
+
+**Bound printers (decision 2).** A printer bound to a Windows 98 driver prints RAW only until a driver host exists (the Win16 host follows the owner's plan, after the beta). The refusal is now `ENOTSUP`
+(not `ENODEV`, which means "no printer"), `cp_error_text` gives the dialogs and the Printers status line a specific message, and the Printers list marks the printer " [Raw only]".
+
+**Deletion wording (decision 5).** The Resource Kit, Wine 10.0 (`shell32.rc`, `printui.rc` and every `po/*.po`) hold no printer-specific deletion string; they hold only the shell's generic file text
+(`IDS_DELETEITEM_TEXT` "Are you sure you want to delete '%1'?", caption "Confirm file deletion"). The dialog now uses that wording, `Are you sure you want to delete '%s'?`, with the
+Italian wording the Files catalog already uses for the same shell text ("Eliminare '%s'?"; Wine's own Italian "Sei sicuro di voler cancellare" is not Windows terminology and was not used). The sentence about waiting
+documents is the lane's own (flagged); the caption stays "Delete Printer".
+
+### Winspool relay (decision 4): `W32R_PRINT_CONNECT` = 29
+
+Number: the highest operation of the sequential group is 28 (`W32R_HIVE`); 29 is the next free one. The 0x100/0x140/0x180 groups end at 0x182 and the private operations 0x1c0
+(`DESK_W32_PROFILE`, `apps/desktop/session_profile.h`) and 0x1d0 (`W32C_OP`) are in use, so a number in 0x1c0..0x1df would have collided (a first attempt at 0x1c0 did: the desktop op answered it).
+The lead may prefer a number in a new group; nothing but `server.h` and `abi_layout_test.c` names it.
+
+Protocol (full text in `sdk/win32/include/w32/server.h`): a Win32 client sends CONNECT (`\\server\printer`) or DRIVER (INF directory + driver name, bit 0 = AddPrinterDriverEx), polls STATUS, may CANCEL; the session's
+desktop (the authenticated `compat_writer_pid`) takes the oldest queued request with TAKE and reports the Win32 result with DONE. `apps/w32srv/printconn.inc` (included by registry.c, so no build list changes) keeps at most
+8 requests, 2 per client (170), answers other clients' tokens with 5 and drops a client's requests at exit; the desktop's exit finishes what it had taken as ERROR_CANCELLED. The service never opens a path or
+starts a program: the consent, the media prompts, the driver copy and the SYSTEM broker stay in the Printers program the desktop launches (`--network=\\server\printer` already opens the wizard on that target).
+The Win32 side (`sdk/win32/gdi32/printing.c`): `AddPrinterConnectionA/W`, `AddPrinterDriverA/W`, `AddPrinterDriverExA/W`: local machine only (1801), levels 2 and 3 (124), environment "Windows 4.0"/"Windows x86" (1805), copy flags
+within APD_* (87), the system's own driver is already installed (TRUE), an already-connected port succeeds without a request, and the call returns when the desktop reports the result; the wait for the desktop to take the request is
+30 s (then CANCEL and RPC_S_SERVER_UNAVAILABLE 1722), the wait for the user is unbounded as Windows' modal Point and Print prompts are. AddPrinterDriver has no INF in its API: the directory of `pDriverPath` is the source of the INF, the
+documented limitation of installing a driver whose files were copied by the caller.
+**Not wired (needs the desktop and a QEMU boot):** the desktop's TAKE/DONE loop and launch of Printers, and Printers' exit status per request. Until they exist AddPrinterConnection to a server not yet connected fails after 30 s with 1722.
+
+### NetWare (public sources only)
+
+- **Login**: `pointprint_ncp_login.[ch]`, `pp_ncpc_login`/`pp_ncpc_logout`. Order of ncpfs 2.2.6-9 `ncp_login_object`: 23/23 login key, 23/53 object ID, 23/24 keyed login (proof 8 bytes, type big-endian, Pascal name; a completion 0xDF,
+  `NWE_PASSWORD_EXPIRED` in `include/ncp/ncplib.h`, is "logged in, expired"); logout is function 25 (`NWLogoutFromFileServer`). The password is upper-cased (ncpfs `str_upper` in the connection spec) and only a derived
+  proof leaves the machine; a server without the key call is never retried with the plain-text 23/20. The algorithm and its two tables are the ones of Dr. Dobb's Journal, November 1993 (Pawel Szczerbina, from Barry Nance, Byte March 1993) as
+  carried by ncpfs `lib/nwcrypt.c`, whose header quotes Jon Erickson (12 October 1995): the journal's code "is provided for anyone to use. Clearly, the author of the article should be given credit." The tables were extracted mechanically.
+  **Licence note for the lead:** ncpfs publishes that file under the GPL; the permission above is for the DDJ code. Test: an independent Python oracle with its own transcription, 137 vectors (every password length 0..127), plus a known-answer proof in the transport model.
+  Not done: packet signing (`ncpsign.c`), NDS, the Client for NetWare Networks printer property (owner material 4).
+- **Removal of an unfinished job**: subfunction 128 (`NWRemoveJobFromQueue2`, queue ID big-endian, job number little-endian); `pp_ncpc_send_job` removes a job it created and could not finish (two sends, so a dead server costs the write's budget once; the caller still sees the original completion code).
+- **Kernel socket binding**: `pointprint_ipx_sock.[ch]`: one SOCK_DGRAM AF_IPX socket, SO_BROADCAST, IPX_PTYPE set per packet type (4 SAP, 0x11 NCP) only when it changes, the carrier's socket in wire byte order as `src/kernel/net/ipx.c` keeps it; the libc calls sit behind a table (native shims under `__CIUKIOS__`).
+  Constants are repeated to avoid libc socket headers and asserted against `abi.h` by `pointprint_ipxsock_abi.c`.
+- **UI / provider**: the print worker's network provider (`netprint.c`) still speaks SMB only; choosing NetWare by server name (SAP versus NetBIOS), queue name to ID, credentials, progress and cancel are not built (see the report).

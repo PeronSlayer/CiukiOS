@@ -12,7 +12,7 @@
 _Static_assert(sizeof(struct cp_page) == 40, "cp_page record");
 _Static_assert(sizeof(struct cp_job) == 424, "cp_job record");
 _Static_assert(sizeof(struct cp_printer) == 4 * 3 + 64 + 256 + 40, "cp_printer record");
-_Static_assert(sizeof(struct cp_config) == 12 + 8 * (4 * 3 + 64 + 256 + 40), "cp_config record");
+_Static_assert(sizeof(struct cp_config_file) == 12 + 8 * (4 * 3 + 64 + 256 + 40), "stored printer list record (machine list and user connections)");
 static char *slurp(const char *root, int id, size_t *n)
 {
     char path[512]; snprintf(path, sizeof(path), "%s/j%03d/data", root, id);

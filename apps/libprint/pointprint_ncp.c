@@ -185,3 +185,10 @@ int pp_ncp_close_job(uint8_t *out, size_t cap, uint32_t queue_id, uint32_t job_n
     put32hl(&w, queue_id); put32lh(&w, job_number);
     return finish(&w);
 }
+int pp_ncp_remove_job(uint8_t *out, size_t cap, uint32_t queue_id, uint32_t job_number)
+{
+    if (!out || !queue_id || !job_number) return -EINVAL;
+    struct w w; start(&w, out, cap, PP_NCP_SUB_REMOVE_JOB);
+    put32hl(&w, queue_id); put32lh(&w, job_number);
+    return finish(&w);
+}

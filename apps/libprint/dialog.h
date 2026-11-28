@@ -64,4 +64,7 @@ void cp_ui_document(struct cp_ui *, struct du_ui *, const char *, void *,
 int cp_ui_event(struct cp_ui *, struct du_ui *, const struct du_event *);
 void cp_ui_poll(struct cp_ui *, struct du_ui *);
 void cp_ui_destroy(struct cp_ui *);
+/* The text for an error of the print path; ENOTSUP (a printer bound to a Windows 98 driver that has no driver host yet: only RAW
+ * reaches it, cp_bound_check) names the cause instead of the generic errno text. */
+const char *cp_error_text(int err);
 #endif

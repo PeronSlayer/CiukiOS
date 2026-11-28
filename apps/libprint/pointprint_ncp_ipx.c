@@ -1,5 +1,6 @@
 /* NetWare print transport over IPX. See pointprint_ncp_ipx.h. SPDX-License-Identifier: MIT */
 #include "pointprint_ncp_ipx.h"
+#include "pointprint_ncp_login.h"
 #include <errno.h>
 #include <string.h>
 
@@ -141,6 +142,26 @@ void pp_ncp_job_handle(const struct pp_ncp_job_reply *r, uint8_t handle[6])
     handle[0] = (uint8_t)word; handle[1] = (uint8_t)(word >> 8);
     handle[2] = (uint8_t)sfd; handle[3] = (uint8_t)(sfd >> 8); handle[4] = (uint8_t)(sfd >> 16); handle[5] = (uint8_t)(sfd >> 24);
 }
+int pp_ncpc_remove_job(struct pp_ncpc *c, uint32_t queue_id, uint32_t job_number)
+{
+    if (!c || !c->open) return -EINVAL;
+    uint8_t body[16], reply[8];
+    int len = pp_ncp_remove_job(body, sizeof(body), queue_id, job_number);
+    if (len < 0) return len;
+    int got = pp_ncpc_call(c, PP_NCP_FUNCTION, body, (size_t)len, reply, sizeof(reply));
+    return got < 0 ? got : 0;
+}
+/* A job that exists but could not be completed is taken out of the queue (best effort: two sends, as the slot release, because
+ * the failure may be a dead server) and the first error stays the result. */
+static int send_failed(struct pp_ncpc *c, uint32_t queue_id, uint32_t job_number, int error)
+{
+    unsigned retries = c->retries;
+    const uint8_t completion = c->completion, state = c->state;      /* the caller sees the failure that ended the job, not the removal's reply */
+    c->retries = 2;
+    (void)pp_ncpc_remove_job(c, queue_id, job_number);
+    c->retries = retries; c->completion = completion; c->state = state;
+    return error;
+}
 int pp_ncpc_send_job(struct pp_ncpc *c, uint32_t queue_id, const char *description, const void *data, size_t n, uint32_t *job_number)
 {
     if (!c || !c->open || !queue_id || (n && !data) || n > 0x7fffffffu) return -EINVAL;
@@ -158,15 +179,48 @@ int pp_ncpc_send_job(struct pp_ncpc *c, uint32_t queue_id, const char *descripti
     for (size_t at = 0; at < n;) {
         size_t chunk = n - at > PP_NCPC_CHUNK ? PP_NCPC_CHUNK : n - at;
         len = pp_ncp_write_body(body, sizeof(body), handle, (uint32_t)at, (const uint8_t *)data + at, chunk);
-        if (len < 0) return len;
+        if (len < 0) return send_failed(c, queue_id, r.job_number, len);
         got = pp_ncpc_call(c, 73, body, (size_t)len, reply, sizeof(reply));
-        if (got < 0) return got;
+        if (got < 0) return send_failed(c, queue_id, r.job_number, got);
         at += chunk;
     }
     len = pp_ncp_close_job(body, sizeof(body), queue_id, r.job_number);
-    if (len < 0) return len;
+    if (len < 0) return send_failed(c, queue_id, r.job_number, len);
     got = pp_ncpc_call(c, PP_NCP_FUNCTION, body, (size_t)len, reply, sizeof(reply));
-    if (got < 0) return got;
+    if (got < 0) return send_failed(c, queue_id, r.job_number, got);
     if (job_number) *job_number = r.job_number;
     return 0;
+}
+/* ---- login (continuation 19) ---- */
+int pp_ncpc_login(struct pp_ncpc *c, uint16_t type, const char *name, const char *password, int *expired)
+{
+    if (expired) *expired = 0;
+    if (!c || !c->open || !name || !password) return -EINVAL;
+    uint8_t body[PP_NCPC_BODY], reply[PP_NCP_BODY], key[8];
+    struct pp_ncp_object user;
+    /* the order of ncp_login_object: the login key, then the object ID, then the keyed login */
+    int len = pp_ncp_login_key_body(body, sizeof(body));
+    int got = len < 0 ? len : pp_ncpc_call(c, PP_NCP_FUNCTION, body, (size_t)len, reply, sizeof(reply));
+    if (got < 0) return got == -EIO ? -EOPNOTSUPP : got;   /* a server without encrypted login: never retried in plain text */
+    int e = pp_ncp_parse_login_key(reply, (size_t)got, key);
+    if (e) return e;
+    len = pp_ncp_get_object_id(body, sizeof(body), type, name);
+    got = len < 0 ? len : pp_ncpc_call(c, PP_NCP_FUNCTION, body, (size_t)len, reply, sizeof(reply));
+    if (got < 0) return got == -EIO ? -ENOENT : got;
+    e = pp_ncp_parse_object_id(reply, (size_t)got, &user);
+    if (e) return e;
+    len = pp_ncp_keyed_login_body(body, sizeof(body), type, name, user.id, key, password);
+    if (len < 0) { memset(body, 0, sizeof(body)); return len; }
+    got = pp_ncpc_call(c, PP_NCP_FUNCTION, body, (size_t)len, reply, sizeof(reply));
+    memset(body, 0, sizeof(body)); memset(key, 0, sizeof(key));
+    if (got == -EIO && c->completion == PP_NCP_PASSWORD_EXPIRED) { if (expired) *expired = 1; return 0; }   /* logged in, password expired */
+    if (got == -EIO) return -EACCES;                          /* bad password, disabled account, intruder lock, time restriction */
+    return got < 0 ? got : 0;
+}
+int pp_ncpc_logout(struct pp_ncpc *c)
+{
+    if (!c || !c->open) return -EINVAL;
+    uint8_t reply[8];
+    int got = pp_ncpc_call(c, 25, NULL, 0, reply, sizeof(reply));   /* ncplib.c NWLogoutFromFileServer: function 25, no body */
+    return got < 0 ? got : 0;
 }

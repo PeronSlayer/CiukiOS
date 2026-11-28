@@ -24,7 +24,7 @@ static unsigned source_of(const char *r,const struct cp_config *c,unsigned print
 static int options(const char *r,unsigned *printer,const struct cp_page *p,struct cp_page *out,unsigned *driver,const struct cp_submit_options *o,unsigned *source)
 {
     struct cp_config *c=malloc(sizeof(*c));if(!c)return -1;int e=cp_config_load(r,c);
-    if(!e && *printer==CP_PRINTERS)*printer=c->default_printer;
+    if(!e && *printer==CP_PRINTERS){if(cp_config_has_default(c))*printer=c->default_printer;else{errno=ENODEV;e=-1;}}   /* no printer is installed */
     if(!e && (*printer>=CP_PRINTERS || !c->printers[*printer].present)){errno=EINVAL;e=-1;}
     if(!e){*out=p?*p:c->printers[*printer].page;*driver=c->printers[*printer].driver;if(!cp_page_valid(out) || (*driver==CP_PCL && !pcl_paper(out))){errno=EINVAL;e=-1;}}
     if(!e)e=cp_bound_check(r,*printer,c->printers[*printer].name);   /* fx-pointprint c18: no text rendering for an external driver */

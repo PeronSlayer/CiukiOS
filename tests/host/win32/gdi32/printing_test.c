@@ -83,8 +83,38 @@ static void snapshot_metadata(unsigned id,int populated){
   snprintf(p,sizeof(p),"%s/j%03u/type",root,id);
   FILE *f=fopen(p,"wb");assert(f && fputc(populated?'E':'R',f)!=EOF && !fclose(f));
 }
+/* The session server's winspool relay (W32R_PRINT_CONNECT), scripted: every STATUS advances QUEUED -> LAUNCHED -> FINISHED. */
+static struct {
+  unsigned mode,calls,status_calls,starts,cancels,flags,last_index;
+  uint32_t token,result,start_error;
+  char path[300],name[100];
+} relay;
+enum {RELAY_FINISH,RELAY_STUCK,RELAY_DEAD,RELAY_BAD_REPLY};
+static DWORD relay_exchange(const struct w32r_request *request,DWORD bytes,struct w32r_reply *reply){
+  assert(bytes==sizeof(*request)+request->path_bytes+request->name_bytes);
+  const char *path=(const char *)(request+1),*name=path+request->path_bytes;
+  assert(!path[request->path_bytes-1] && !name[request->name_bytes-1] && !request->data_bytes && !request->access);
+  relay.calls++;relay.last_index=request->index;*reply=(struct w32r_reply){.version=W32R_VERSION};
+  if(relay.mode==RELAY_DEAD)return 1062;
+  if(relay.mode==RELAY_BAD_REPLY){reply->version=2;return 0;}
+  if(request->index==W32R_PC_CONNECT || request->index==W32R_PC_DRIVER){
+    relay.starts++;relay.flags=request->flags;snprintf(relay.path,sizeof(relay.path),"%s",path);snprintf(relay.name,sizeof(relay.name),"%s",name);
+    assert(!request->key && !request->type);
+    if(relay.start_error){reply->error=relay.start_error;return 0;}
+    relay.token=77;relay.status_calls=0;reply->key=relay.token;reply->disposition=W32R_PC_QUEUED;return 0;
+  }
+  assert(request->key==relay.token && !*path && !*name);
+  if(request->index==W32R_PC_CANCEL){relay.cancels++;return 0;}
+  assert(request->index==W32R_PC_STATUS);relay.status_calls++;
+  if(relay.mode==RELAY_STUCK){reply->disposition=W32R_PC_QUEUED;return 0;}
+  reply->disposition=relay.status_calls==1?W32R_PC_QUEUED:relay.status_calls==2?W32R_PC_LAUNCHED:W32R_PC_FINISHED;
+  if(reply->disposition==W32R_PC_FINISHED)reply->type=relay.result;
+  return 0;
+}
 DWORD w32_server_exchange(const void *in,DWORD bytes,void *out,DWORD cap,DWORD *used){
-  const struct w32r_request *request=in;assert(bytes==sizeof(*request)+2 && cap==sizeof(struct w32r_reply));
+  const struct w32r_request *request=in;
+  if(request->op==W32R_PRINT_CONNECT){assert(cap==sizeof(struct w32r_reply));*used=sizeof(struct w32r_reply);return relay_exchange(request,bytes,out);}
+  assert(bytes==sizeof(*request)+2 && cap==sizeof(struct w32r_reply));
   assert(request->op==W32R_PROCESS_OWNER || request->op==W32R_PRINT_NOTIFY);if(request->op==W32R_PRINT_NOTIFY)spool_rings++;struct w32r_reply *reply=out;
   *reply=(struct w32r_reply){.version=W32R_VERSION,.key=GetCurrentProcessId()};*used=sizeof(*reply);return 0;
 }
@@ -481,6 +511,118 @@ static void win32_network_printing(struct cp_config *config){
   store_config(config);
   puts("PASS EnumPrinterDrivers, AddPrinterA/W (errors 124/1801/1797/1798/1802/8) and Capture Printer Port records for LPT1-LPT3");
 }
+/* fx-pointprint continuation 19: the Win32 layer sees the user's connections beside the machine list, keeps the default printer as
+ * the user's choice, writes each change to the side that holds the slot, and lives with an empty list. */
+static void win32_user_connections(struct cp_config *config){
+  store_config(config);
+  char connections[1100],machine[1100];snprintf(connections,sizeof(connections),"%s/connections",root);snprintf(machine,sizeof(machine),"%s/printers",root);
+  unlink(connections);
+  struct cp_config view;assert(!cp_config_load(root,&view));
+  unsigned machine_count=0;for(unsigned i=0;i<CP_PRINTERS;i++)machine_count+=view.printers[i].present;
+  unsigned char before[sizeof(struct cp_config_file)],after[sizeof(struct cp_config_file)];
+  FILE *f=fopen(machine,"rb");assert(f && fread(before,1,sizeof(before),f)==sizeof(before) && !fclose(f));
+  /* a connection of the native library is enumerated, found by name and counted with the machine printers */
+  unsigned hp=CP_PRINTERS;assert(!cp_add_connection(root,"\\\\srv\\hp","\\\\srv\\hp",CP_TEXT,&hp) && hp==CP_MACHINE_PRINTERS);
+  DWORD needed=0,returned=0;
+  assert(!EnumPrintersA(PRINTER_ENUM_LOCAL,0,4,0,0,&needed,&returned) && last_error==122);
+  void *buf=malloc(needed);assert(EnumPrintersA(PRINTER_ENUM_LOCAL,0,4,buf,needed,&needed,&returned) && returned==machine_count+1);free(buf);
+  needed=0;assert(!EnumPrintersA(PRINTER_ENUM_CONNECTIONS,0,4,0,0,&needed,&returned) && last_error==122);
+  buf=malloc(needed);assert(EnumPrintersA(PRINTER_ENUM_CONNECTIONS,0,4,buf,needed,&needed,&returned) && returned==1);free(buf);
+  void *handle=0;assert(OpenPrinterA("\\\\srv\\hp",&handle,0));
+  /* the default printer is the user's own choice: the machine record stays as it was */
+  char name[64];DWORD length=sizeof(name);
+  assert(GetDefaultPrinterA(name,&length) && strcmp(name,"\\\\srv\\hp"));
+  assert(SetDefaultPrinterA("\\\\srv\\hp") && (length=sizeof(name),GetDefaultPrinterA(name,&length)) && !strcmp(name,"\\\\srv\\hp"));
+  assert(!cp_config_load(root,&view) && view.default_printer==hp && view.user_default==hp);
+  f=fopen(machine,"rb");assert(f && fread(after,1,sizeof(after),f)==sizeof(after) && !fclose(f));assert(!memcmp(before,after,sizeof(after)));
+  /* pause and offline of a connection are the user's side */
+  assert(SetPrinterA(handle,0,0,1) && !cp_config_load(root,&view) && view.printers[hp].paused && !view.printers[0].paused);
+  assert(SetPrinterA(handle,0,0,2) && !cp_config_load(root,&view) && !view.printers[hp].paused);
+  PRINTER_INFO_4A attributes={.Attributes=PRINTER_ATTRIBUTE_WORK_OFFLINE};
+  assert(SetPrinterA(handle,4,&attributes,0) && cp_printer_is_offline(root,hp)==1 && cp_printer_is_offline(root,0)==0);
+  attributes.Attributes=0;assert(SetPrinterA(handle,4,&attributes,0) && cp_printer_is_offline(root,hp)==0);
+  f=fopen(machine,"rb");assert(f && fread(after,1,sizeof(after),f)==sizeof(after) && !fclose(f));assert(!memcmp(before,after,sizeof(after)));
+  /* deleting the connection hands the default back to the machine's */
+  assert(DeletePrinter(handle) && ClosePrinter(handle) && !cp_config_load(root,&view) && !view.printers[hp].present && view.default_printer==view.machine_default);
+  assert(!OpenPrinterA("\\\\srv\\hp",&handle,0));
+  /* a machine printer added by AddPrinter lands in the machine list, a captured port in the user's */
+  PRINTER_INFO_2A info={0};info.pPrinterName="Machine Added";info.pPortName="/dev/lpt1";info.pDriverName="CiukiOS native";info.pPrintProcessor="WinPrint";info.pDatatype="RAW";
+  void *added=AddPrinterA(0,2,&info);assert(added && ClosePrinter(added));
+  assert(!cp_config_load(root,&view));unsigned machine_added=CP_PRINTERS;for(unsigned i=0;i<CP_MACHINE_PRINTERS;i++)if(view.printers[i].present && !strcmp(view.printers[i].name,"Machine Added"))machine_added=i;
+  assert(machine_added<CP_MACHINE_PRINTERS);
+  assert(CiukiCapturePrinterPortA("LPT3","\\\\srv\\captured") && !cp_config_load(root,&view));
+  unsigned captured_slot=CP_PRINTERS;for(unsigned i=CP_MACHINE_PRINTERS;i<CP_PRINTERS;i++)if(view.printers[i].present && !strcmp(view.printers[i].port,"\\\\srv\\captured"))captured_slot=i;
+  assert(captured_slot<CP_PRINTERS && !cp_capture_get(root,2,&needed) && needed==captured_slot);
+  assert(CiukiCapturePrinterPortA("LPT3",0));
+  /* every printer may be deleted; the calls that need one fail as Windows does */
+  for(unsigned i=0;i<CP_PRINTERS;i++)if(view.printers[i].present){
+    char printer[64];snprintf(printer,sizeof(printer),"%s",view.printers[i].name);
+    void *h=0;assert(OpenPrinterA(printer,&h,0) && DeletePrinter(h) && ClosePrinter(h));
+  }
+  assert(!cp_config_load(root,&view) && !cp_config_has_default(&view));
+  returned=7;needed=0;assert(EnumPrintersA(PRINTER_ENUM_LOCAL,0,4,0,0,&needed,&returned) && !needed && !returned);
+  length=sizeof(name);assert(!GetDefaultPrinterA(name,&length) && last_error==2);
+  assert(!SetDefaultPrinterA("Anything") && last_error==1801);
+  assert(!OpenPrinterA("PostScript",&handle,0));
+  for(unsigned i=0;i<CP_PRINTERS;i++)assert(!view.printers[i].present);
+  store_config(config);unlink(connections);{char capture[1100];snprintf(capture,sizeof(capture),"%s/capture",root);unlink(capture);}
+  puts("PASS Win32 user connections: enumeration beside the machine list, default as the user's choice, per-side writes, delete every printer");
+}
+/* fx-pointprint continuation 19: AddPrinterConnection and AddPrinterDriver(Ex) through the session server's relay. */
+static WCHAR *wide_text(const char *text){
+  static WCHAR slots[8][300];static unsigned next;WCHAR *out=slots[next++&7u];
+  unsigned i=0;for(;text[i];i++)out[i]=(unsigned char)text[i];out[i]=0;return out;
+}
+static void win32_relay(struct cp_config *config){
+  store_config(config);
+  char connections[1100];snprintf(connections,sizeof(connections),"%s/connections",root);unlink(connections);
+  extern unsigned gdi_printer_relay_wait_ms;
+  /* AddPrinterConnection: the request goes out whole, the call returns when the desktop reports the installation */
+  memset(&relay,0,sizeof(relay));relay.mode=RELAY_FINISH;
+  assert(!AddPrinterConnectionA(0) && last_error==1801 && !AddPrinterConnectionA("") && last_error==1801 && !relay.calls);
+  assert(AddPrinterConnectionA("\\\\srv\\hp") && relay.starts==1 && !strcmp(relay.path,"\\\\srv\\hp") && !*relay.name && relay.status_calls==3 && !relay.cancels);
+  relay.result=1223;assert(!AddPrinterConnectionW(wide_text("\\\\srv\\hp")) && last_error==1223 && !strcmp(relay.path,"\\\\srv\\hp"));      /* the user cancelled */
+  relay.result=1797;assert(!AddPrinterConnectionA("\\\\srv\\hp") && last_error==1797);
+  relay.status_calls=0;relay.start_error=1801;assert(!AddPrinterConnectionA("\\\\srv\\hp") && last_error==1801 && relay.status_calls==0);               /* the server refused it */
+  relay.start_error=170;assert(!AddPrinterConnectionA("\\\\srv\\hp") && last_error==170);relay.start_error=0;
+  {WCHAR *euro=wide_text("\\\\srv\\hxp");euro[6]=0x0416;assert(!AddPrinterConnectionW(euro) && last_error==1113);}                                                         /* not representable */
+  /* a printer already connected succeeds without a request */
+  unsigned slot=CP_PRINTERS;assert(!cp_add_connection(root,"hp","\\\\srv\\known",CP_TEXT,&slot));
+  unsigned before=relay.starts;assert(AddPrinterConnectionA("\\\\srv\\known") && relay.starts==before);
+  /* the server does not answer, answers badly, or nobody takes the request */
+  relay.mode=RELAY_DEAD;assert(!AddPrinterConnectionA("\\\\srv\\hp") && last_error==1722);
+  relay.mode=RELAY_BAD_REPLY;assert(!AddPrinterConnectionA("\\\\srv\\hp") && last_error==1722);
+  relay.mode=RELAY_STUCK;gdi_printer_relay_wait_ms=30;relay.cancels=0;
+  assert(!AddPrinterConnectionA("\\\\srv\\hp") && last_error==1722 && relay.cancels==1 && relay.last_index==W32R_PC_CANCEL);
+  /* AddPrinterDriver(Ex): the INF directory is the directory of pDriverPath, only this machine, levels 2 and 3, Windows 4.0 */
+  relay.mode=RELAY_FINISH;relay.result=0;gdi_printer_relay_wait_ms=30000;
+  DRIVER_INFO_3A d3={.cVersion=0,.pName="HP LaserJet 4",.pEnvironment="Windows 4.0",.pDriverPath="C:\\DRV\\HPPCL5E.DRV",.pDataFile="C:\\DRV\\HPPCL5E.DRV",.pConfigFile="C:\\DRV\\HPPCL5E.DRV"};
+  assert(AddPrinterDriverA(0,3,&d3) && relay.starts>=1 && !strcmp(relay.path,"C:\\DRV") && !strcmp(relay.name,"HP LaserJet 4") && relay.flags==0);
+  assert(AddPrinterDriverExA(0,2,&d3,0x10) && relay.flags==W32R_PC_EX && !strcmp(relay.path,"C:\\DRV"));
+  d3.pDriverPath="D:\\HPPCL5E.DRV";assert(AddPrinterDriverA("",2,&d3) && !strcmp(relay.path,"D:\\"));                                  /* the root keeps its separator */
+  d3.pDriverPath="\\\\srv\\share\\drv\\x.dll";assert(AddPrinterDriverA(0,3,&d3) && !strcmp(relay.path,"\\\\srv\\share\\drv"));
+  d3.pDriverPath="C:\\DRV\\HPPCL5E.DRV";
+  unsigned calls=relay.calls;
+  assert(!AddPrinterDriverA("\\\\server",3,&d3) && last_error==1801);
+  assert(!AddPrinterDriverA(0,1,&d3) && last_error==124 && !AddPrinterDriverA(0,4,&d3) && last_error==124);
+  assert(!AddPrinterDriverA(0,3,0) && last_error==87);
+  d3.pEnvironment="Windows NT x86";assert(!AddPrinterDriverA(0,3,&d3) && last_error==1805);d3.pEnvironment=0;
+  assert(AddPrinterDriverA(0,3,&d3));                                                                                           /* no environment: this machine's */
+  calls=relay.calls;d3.pEnvironment="Windows 4.0";
+  assert(!AddPrinterDriverExA(0,3,&d3,0x100) && last_error==87);
+  d3.pName="";assert(!AddPrinterDriverA(0,3,&d3) && last_error==87);d3.pName="HP LaserJet 4";
+  d3.pDriverPath="HPPCL5E.DRV";assert(!AddPrinterDriverA(0,3,&d3) && last_error==87);d3.pDriverPath="C:\\DRV\\HPPCL5E.DRV";
+  assert(relay.calls==calls);                                                                                                     /* every refusal stays local */
+  d3.pName="CiukiOS native";calls=relay.calls;assert(AddPrinterDriverA(0,3,&d3) && relay.calls==calls);d3.pName="HP LaserJet 4";   /* the system's own driver */
+  relay.result=1797;assert(!AddPrinterDriverA(0,3,&d3) && last_error==1797);relay.result=0;
+  DRIVER_INFO_2W w2={.cVersion=0,.pName=wide_text("PostScript Printer"),.pEnvironment=wide_text("Windows 4.0"),.pDriverPath=wide_text("E:\\PS\\PSCRIPT.DRV"),.pDataFile=wide_text("E:\\PS\\X.PPD"),.pConfigFile=wide_text("E:\\PS\\PSCRIPT.DRV")};
+  assert(AddPrinterDriverW(0,2,&w2) && !strcmp(relay.path,"E:\\PS") && !strcmp(relay.name,"PostScript Printer") && relay.flags==0);
+  assert(AddPrinterDriverExW(0,2,&w2,4) && relay.flags==W32R_PC_EX);
+  assert(!AddPrinterDriverW(wide_text("\\\\srv"),2,&w2) && last_error==1801);
+  w2.pName=0;assert(!AddPrinterDriverW(0,2,&w2) && last_error==87);
+  unlink(connections);store_config(config);
+  puts("PASS fx-pointprint c19 winspool relay: AddPrinterConnection and AddPrinterDriver(Ex) A/W requests, results, refusals, dead server, no desktop");
+}
 int main(int argc, char **argv) {
   setbuf(stdout, 0);
   assert(argc == 2 || argc == 3);
@@ -800,6 +942,8 @@ int main(int argc, char **argv) {
   paper_replay_matrix(&c);
   win32_port_changes(&c);
   win32_network_printing(&c);
+  win32_user_connections(&c);
+  win32_relay(&c);
   dc = CreateDCA("WINSPOOL", "PostScript", 0, 0);
   assert(dc);
   assert(StartDocA(dc, &info) > 0);
@@ -850,6 +994,7 @@ int main(int argc, char **argv) {
   load_job(id, &job);
   assert(job.page.copies == 3 && job.page.landscape == 1);
   discard_job(id);
+  {char connections[1024];snprintf(connections,sizeof(connections),"%s/connections",root);unlink(connections);}   /* the capture checks made user connections */
   c.printers[3]=c.printers[1];strcpy(c.printers[3].name,"Network Laser");strcpy(c.printers[3].port,"\\\\server\\printer");store_config(&c);
   assert(!EnumPrintersA(PRINTER_ENUM_CONNECTIONS,0,4,0,0,&needed,&returned) && last_error==122);
   buf=malloc(needed);assert(EnumPrintersA(PRINTER_ENUM_CONNECTIONS,0,4,buf,needed,&needed,&returned) && returned==1);
@@ -1020,6 +1165,8 @@ int main(int argc, char **argv) {
   test_reset();
   snprintf(path, sizeof(path), "%s/printers", root);
   assert(!unlink(path));
+  snprintf(path, sizeof(path), "%s/connections", root);   /* SetDefaultPrinter keeps the user's choice here */
+  assert(!unlink(path) || errno==ENOENT);
   assert(!rmdir(root));
   puts("PASS G31 Win32 enumeration, shared queue, RAW, controls, faults, "
        "PS/PCL GDI lifecycle and cleanup");

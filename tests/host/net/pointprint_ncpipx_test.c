@@ -18,6 +18,14 @@ struct dg { uint8_t d[600]; size_t n; };
 static struct dg replies[32]; static unsigned reply_head, reply_count;
 static unsigned long virtual_ms, sends, sap_queries, duplicates, cancel_after_sends;
 static unsigned drop_replies, noise, blackout, queue_full, write_fail_completion;
+/* continuation 19: login, logout and job removal. The proof the model accepts for ALICE (object 0x01000102, password "secret", login key
+ * 11 22 33 44 55 66 77 88) is a known answer computed by the independent oracle of pointprint_ncp_login_cases.py. */
+#define USER_ID 0x01000102u
+static const uint8_t LOGIN_KEY[8] = {0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88};
+static const uint8_t ALICE_PROOF[8] = {0x5d, 0x0a, 0xa8, 0xf3, 0x24, 0x85, 0x6b, 0x5d};
+static unsigned no_encrypted_login, key_requests, login_state, password_expired, jobs_removed, remove_refused, logouts, logins_attempted;
+static uint32_t removed_queue, removed_job;
+static unsigned blackout_after_create;
 static uint8_t last_seq; static unsigned last_valid; static struct dg last_reply;
 static unsigned conn_open, job_started, job_created; static uint8_t file[4096]; static size_t file_len; static uint8_t last_request[600];
 static uint8_t first_request[600]; static size_t first_request_len; static uint8_t captured_alloc[16]; static size_t captured_alloc_len;
@@ -48,7 +56,26 @@ static void function23(const uint8_t *req, size_t n)
         unsigned type = (unsigned)b[3] << 8 | b[4], l = b[5]; char name[64] = {0}; memcpy(name, b + 6, l);
         if (type == 3 && !strcmp(name, "PQ_LASER")) {
             uint8_t r[54]; memset(r, 0, sizeof(r)); be32(r, QUEUE_ID); put16(r + 4, 3); memcpy(r + 6, name, strlen(name)); reply_ncp(req, 0, r, sizeof(r));
+        } else if (type == 1 && !strcmp(name, "ALICE")) {
+            uint8_t r[54]; memset(r, 0, sizeof(r)); be32(r, USER_ID); put16(r + 4, 1); memcpy(r + 6, name, strlen(name)); reply_ncp(req, 0, r, sizeof(r));
         } else reply_ncp(req, 0xfc, NULL, 0);
+    } else if (sub == 23) {      /* Get Login Key */
+        assert(len == 1); key_requests++;
+        if (no_encrypted_login) { reply_ncp(req, 0xff, NULL, 0); return; }
+        reply_ncp(req, 0, LOGIN_KEY, 8);
+    } else if (sub == 24) {      /* Keyed Object Login: proof, object type BE, Pascal name; never a password */
+        assert(len == 1 + 8 + 2 + 1 + b[13] && b[13] == strlen("ALICE") && !memcmp(b + 14, "ALICE", 5) && !b[11] && b[12] == 1);
+        for (size_t i = 3; i + 6 <= bn; i++) assert(memcmp(b + i, "secret", 6) && memcmp(b + i, "SECRET", 6));
+        logins_attempted++;
+        if (memcmp(b + 3, ALICE_PROOF, 8)) { reply_ncp(req, 0xc5, NULL, 0); return; }         /* bad password */
+        login_state = 1; reply_ncp(req, password_expired ? 0xdf : 0, NULL, 0);
+    } else if (sub == 128) {     /* Remove Job From Queue: queue ID BE, job number LE */
+        assert(len == 9 && b[3] == 0x00 && b[4] == 0x12 && b[5] == 0x34 && b[6] == 0x56);
+        removed_queue = (uint32_t)b[3] << 24 | (uint32_t)b[4] << 16 | (uint32_t)b[5] << 8 | b[6];
+        removed_job = b[7] | (uint32_t)b[8] << 8 | (uint32_t)b[9] << 16 | (uint32_t)b[10] << 24;
+        if (remove_refused) { reply_ncp(req, 0xd6, NULL, 0); return; }
+        if (job_created && removed_job == 7) { job_created = 0; job_started = 0; jobs_removed++; reply_ncp(req, 0, NULL, 0); }
+        else reply_ncp(req, 0xd5, NULL, 0);                                                  /* no such job */
     } else if (sub == 61) {      /* Read Property Value: type, pstring object, segment, pstring property */
         unsigned l = b[5]; unsigned seg = b[6 + l]; unsigned pl = b[7 + l]; char prop[32] = {0}; memcpy(prop, b + 8 + l, pl);
         if (strcmp(prop, "NW_TEST_PROP") || seg < 1 || seg > 2) { reply_ncp(req, 0xfb, NULL, 0); return; }
@@ -61,6 +88,7 @@ static void function23(const uint8_t *req, size_t n)
         uint8_t r[78]; memset(r, 0, sizeof(r)); r[0x26] = 7; r[0x3e] = 0x40;                              /* job 7, file handle 0x40 (little endian) */
         memcpy(r + 0x30, "00000007.Q01", 13); reply_ncp(req, 0, r, sizeof(r));
         job_created = 1; file_len = 0; job_started = 0;
+        if (blackout_after_create) blackout = 1;                                                 /* the server vanishes right after creating the job */
     } else if (sub == 127) {     /* Close File And Start Queue Job */
         assert(len == 9 && b[3] == 0x00 && b[4] == 0x12 && b[5] == 0x34 && b[6] == 0x56 && b[7] == 7 && !b[8] && !b[9] && !b[10]);
         assert(job_created); job_started = 1; reply_ncp(req, 0, NULL, 0);
@@ -83,7 +111,8 @@ static void ncp_request(const uint8_t *p, size_t n)
     if (last_valid && p[2] == last_seq) { duplicates++; struct dg d = last_reply; if (!blackout) { if (drop_replies) drop_replies--; else push(d.d, d.n); } return; }   /* a retransmission: answered again, not executed again */
     if (last_valid) assert(p[2] == (uint8_t)(last_seq + 1));
     else assert(p[2] == 1);
-    if (p[6] == 23) function23(p, n);
+    if (p[6] == 25) { assert(n == 7); logouts++; login_state = 0; reply_ncp(p, 0, NULL, 0); }
+    else if (p[6] == 23) function23(p, n);
     else if (p[6] == 73) {
         const uint8_t *b = p + 7; size_t bn = n - 7; assert(bn >= 13 && !b[0]);
         static const uint8_t handle[6] = {0x41, 0x00, 0x40, 0x00, 0x00, 0x00}; assert(!memcmp(b + 1, handle, 6) && job_created && !job_started);
@@ -134,6 +163,7 @@ static void world_reset(void)
 {
     reply_head = reply_count = 0; virtual_ms = sends = sap_queries = duplicates = cancel_after_sends = 0; drop_replies = noise = blackout = queue_full = write_fail_completion = 0;
     last_valid = 0; conn_open = job_started = job_created = 0; file_len = 0; first_request_len = captured_alloc_len = 0;
+    no_encrypted_login = key_requests = login_state = password_expired = jobs_removed = remove_refused = logouts = logins_attempted = 0; removed_queue = removed_job = 0; blackout_after_create = 0;
 }
 int main(void)
 {
@@ -211,6 +241,53 @@ int main(void)
     assert(pp_ncpc_call(&c, 23, body, (size_t)n, reply, sizeof(reply)) == -EINVAL);               /* a closed connection is not used */
     world_reset(); blackout = 1; assert(pp_ncpc_open(&c, &ops, &addr, 2, 50) == -ETIMEDOUT && virtual_ms == 100 && !c.open);                  /* an unanswered slot request */
     puts("PASS NetWare errors: completion codes surface (-EIO, code kept), a failed job is never started, 20 sends of 3000 ms before ETIMEDOUT, cancellation, reply bounds, closed connection");
+
+    /* Login (continuation 19): key, object ID, keyed login; proofs and names only on the wire; refusals; expired password; logout. */
+    world_reset(); assert(!pp_ncpc_open(&c, &ops, &addr, 0, 0));
+    int expired = 7;
+    assert(pp_ncpc_login(&c, PP_NCP_USER, "ALICE", "wrong", &expired) == -EACCES && expired == 0 && !login_state && c.completion == 0xc5 && key_requests == 1);
+    assert(pp_ncpc_login(&c, PP_NCP_USER, "NOBODY", "secret", &expired) == -ENOENT && !login_state && logins_attempted == 1);          /* unknown object */
+    assert(!pp_ncpc_login(&c, PP_NCP_USER, "ALICE", "secret", &expired) && expired == 0 && login_state && logins_attempted == 2);
+    assert(!pp_ncpc_logout(&c) && !login_state && logouts == 1);
+    password_expired = 1; assert(!pp_ncpc_login(&c, PP_NCP_USER, "ALICE", "Secret", &expired) && expired == 1 && login_state);       /* case-insensitive, 0xDF = logged in */
+    assert(!pp_ncpc_login(&c, PP_NCP_USER, "ALICE", "secret", NULL));
+    password_expired = 0; login_state = 0;
+    no_encrypted_login = 1; logins_attempted = 0;
+    assert(pp_ncpc_login(&c, PP_NCP_USER, "ALICE", "secret", &expired) == -EOPNOTSUPP && !logins_attempted && !login_state);       /* never retried in plain text */
+    no_encrypted_login = 0;
+    assert(pp_ncpc_login(&c, PP_NCP_USER, "ALICE", NULL, &expired) == -EINVAL && pp_ncpc_login(&c, PP_NCP_USER, NULL, "x", &expired) == -EINVAL);
+    char big[130]; memset(big, 'a', 128); big[128] = 0;
+    assert(pp_ncpc_login(&c, PP_NCP_USER, "ALICE", big, &expired) == -ENAMETOOLONG);
+    blackout = 1; cancel_after_sends = 0; sends = 0; virtual_ms = 0;
+    assert(pp_ncpc_login(&c, PP_NCP_USER, "ALICE", "secret", &expired) == -ETIMEDOUT && sends == 20);                               /* the key request is lost */
+    blackout = 0;
+    pp_ncpc_close(&c);
+    assert(pp_ncpc_login(&c, PP_NCP_USER, "ALICE", "secret", &expired) == -EINVAL && pp_ncpc_logout(&c) == -EINVAL);
+    puts("PASS NetWare login: key, object ID and keyed login in order, proofs only, bad password, unknown object, expired password, no plain-text fallback, logout");
+
+    /* Removing a job that was created and not started: explicitly, and after a failed send. */
+    world_reset(); assert(!pp_ncpc_open(&c, &ops, &addr, 0, 0));
+    uint8_t rb[16];
+    assert(pp_ncp_remove_job(rb, sizeof(rb), QUEUE_ID, 7) == 11 && rb[0] == 0 && rb[1] == 9 && rb[2] == 128 && rb[3] == 0 && rb[4] == 0x12 && rb[5] == 0x34 && rb[6] == 0x56 &&
+           rb[7] == 7 && !rb[8] && !rb[9] && !rb[10]);
+    assert(pp_ncp_remove_job(rb, 10, QUEUE_ID, 7) == -ENOSPC && pp_ncp_remove_job(rb, sizeof(rb), 0, 7) == -EINVAL && pp_ncp_remove_job(rb, sizeof(rb), QUEUE_ID, 0) == -EINVAL &&
+           pp_ncp_remove_job(NULL, sizeof(rb), QUEUE_ID, 7) == -EINVAL);
+    write_fail_completion = 0xff;
+    assert(pp_ncpc_send_job(&c, QUEUE_ID, "WriteFail", data, sizeof(data), &job) == -EIO && c.completion == 0xff && jobs_removed == 1 && !job_created && !job_started && job == 0);
+    assert(removed_queue == QUEUE_ID && removed_job == 7 && c.retries == 20);                  /* the budget is restored */
+    write_fail_completion = 0; jobs_removed = 0;
+    assert(!pp_ncpc_send_job(&c, QUEUE_ID, "Fine", data, sizeof(data), &job) && job_started && !jobs_removed);                       /* a good job is not removed */
+    assert(pp_ncpc_remove_job(&c, QUEUE_ID, 8) == -EIO && c.completion == 0xd5);               /* no such job: the code surfaces */
+    write_fail_completion = 0xff; remove_refused = 1;
+    assert(pp_ncpc_send_job(&c, QUEUE_ID, "NoRemove", data, sizeof(data), &job) == -EIO && c.completion == 0xff && job_created);       /* the refusal does not hide the original failure */
+    write_fail_completion = 0; remove_refused = 0;
+    /* a server that vanishes after creating the job: the write waits its budget once, the removal only two sends */
+    world_reset(); assert(!pp_ncpc_open(&c, &ops, &addr, 0, 0)); blackout_after_create = 1;
+    {
+        unsigned long s0 = sends;
+        assert(pp_ncpc_send_job(&c, QUEUE_ID, "Gone", data, sizeof(data), &job) == -ETIMEDOUT && sends - s0 == 1 + 20 + 2 && c.retries == 20 && job == 0);
+    }
+    puts("PASS NetWare job removal: subfunction 128 body and errors, a failed send removes its unfinished job with a short retry budget and keeps its own completion code, good jobs stay, refusals do not hide the failure");
     puts("PASS P3 NetWare IPX transport");
     return 0;
 }

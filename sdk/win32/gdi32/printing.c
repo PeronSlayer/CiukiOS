@@ -26,6 +26,7 @@ IMPORT BOOL W32API DeleteFileA(const char *);
 IMPORT BOOL W32API MoveFileA(const char *, const char *);
 IMPORT DWORD W32API GetLastError(void);
 IMPORT DWORD W32API GetCurrentProcessId(void);
+IMPORT DWORD W32API GetTickCount(void);
 IMPORT void W32API GetSystemTime(W32_PRINT_TIME *);
 IMPORT DWORD W32API GetFullPathNameA(const char *, DWORD, char *, char **);
 IMPORT DWORD W32API GetEnvironmentVariableA(const char *, char *, DWORD); /* sec-user-05 */
@@ -260,28 +261,19 @@ static int printer_config_read(const char *leaf,void *data,DWORD size) {
   unsigned n=w32_strlen(path);local_copy(path+n,sizeof(path)-n,leaf);
   return read_record(path,data,size);
 }
-static struct cp_config *config_load(void) {
-  struct cp_config *c = gdi_alloc(sizeof(*c));
-  if (!c) {
-    fail(8);
-    return 0;
-  }
-  int loaded = printer_config_read("/printers", c, sizeof(*c));
-  if (!loaded && GetLastError() == 2 &&
-      printer_config_read("/printers.bak", c, sizeof(*c))) {
-    /* Native record replacement keeps the previous complete configuration. */
-    if (!printer_config_read("/printers.tmp", c, sizeof(*c)))
-      printer_config_read("/printers.bak", c, sizeof(*c));
-    loaded = 1;
-  }
-  if (!loaded || c->magic != CP_CONFIG_MAGIC || c->version != 1 ||
-      c->default_printer >= CP_PRINTERS) {
-    gdi_free(c, sizeof(*c));
-    fail(1801);
-    return 0;
-  }
-  for (unsigned i = 0; i < CP_PRINTERS; i++) {
-    struct cp_printer *p = &c->printers[i];
+static void job_root(char out[200]);
+/* fx-pointprint continuation 19: the user's side of the printer list (<queue>/connections, print.h struct cp_config_file) lives in
+ * the session's own queue folder, next to its jobs. */
+static int user_config_read(const char *leaf,void *data,DWORD size) {
+  char root[200],path[240];
+  job_root(root);
+  local_copy(path,sizeof(path),root);
+  unsigned n=w32_strlen(path);local_copy(path+n,sizeof(path)-n,leaf);
+  return read_record(path,data,size);
+}
+static int printers_valid(const struct cp_printer *list,unsigned count) {
+  for (unsigned i = 0; i < count; i++) {
+    const struct cp_printer *p = &list[i];
     if (!p->present)
       continue;
     unsigned width = p->page.landscape ? p->page.height : p->page.width;
@@ -292,12 +284,74 @@ static struct cp_config *config_load(void) {
         p->page.copies > 99 || p->page.left >= width ||
         p->page.right >= width - p->page.left || p->page.top >= height ||
         p->page.bottom >= height - p->page.top ||
-        (p->page.last && p->page.last < p->page.first)) {
-      gdi_free(c, sizeof(*c));
-      fail(13);
+        (p->page.last && p->page.last < p->page.first))
       return 0;
+  }
+  return 1;
+}
+/* One stored side with the native writer's recovery rule (.bak/.tmp): 1 loaded, 0 failed with the last error set. */
+static int side_read(int user,const char *name,struct cp_config_file *f) {
+  char leaf[40];
+  unsigned n=w32_strlen(name);
+  if(n+8>sizeof(leaf))return fail(206);
+  leaf[0]='/';local_copy(leaf+1,sizeof(leaf)-1,name);
+  int (*get)(const char *,void *,DWORD)=user?user_config_read:printer_config_read;
+  int loaded=get(leaf,f,sizeof(*f));
+  if (!loaded && GetLastError() == 2) {
+    char bak[48],tmp[48];
+    local_copy(bak,sizeof(bak),leaf);local_copy(bak+n+1,sizeof(bak)-n-1,".bak");
+    local_copy(tmp,sizeof(tmp),leaf);local_copy(tmp+n+1,sizeof(tmp)-n-1,".tmp");
+    if(get(bak,f,sizeof(*f))){
+      /* Native record replacement keeps the previous complete configuration. */
+      if (!get(tmp,f,sizeof(*f)))
+        get(bak,f,sizeof(*f));
+      loaded = 1;
     }
   }
+  return loaded;
+}
+static struct cp_config *config_load(void) {
+  struct cp_config *c = gdi_alloc(sizeof(*c));
+  struct cp_config_file *sides = gdi_alloc(2 * sizeof(*sides));
+  if (!c || !sides) {
+    if(c)gdi_free(c,sizeof(*c));
+    if(sides)gdi_free(sides,2*sizeof(*sides));
+    fail(8);
+    return 0;
+  }
+  struct cp_config_file *m=sides,*u=sides+1;
+  int bad = 0;
+  if (!side_read(0,"printers",m) || m->magic != CP_CONFIG_MAGIC || m->version != 1 ||
+      m->default_printer >= CP_MACHINE_PRINTERS)
+    bad = 1801;
+  else {
+    int any = 0;
+    for (unsigned i = 0; i < CP_MACHINE_PRINTERS; i++)
+      any |= m->printers[i].present;
+    if (!m->printers[m->default_printer].present && any)
+      bad = 1801;
+  }
+  int has_user = 0;
+  if (!bad) {
+    if (side_read(1,"connections",u)) {
+      if (u->magic != CP_USER_MAGIC || u->version != 1 ||
+          (u->default_printer != CP_NO_SLOT && u->default_printer >= CP_PRINTERS))
+        bad = 1801;
+      has_user = 1;
+    } else if (GetLastError() != 2 && GetLastError() != 3) {
+      bad = 1801;   /* an unreadable record is not an empty list */
+    }
+  }
+  if (!bad && (!printers_valid(m->printers,CP_MACHINE_PRINTERS) || (has_user && !printers_valid(u->printers,CP_USER_PRINTERS))))
+    bad = 13;
+  if (bad) {
+    gdi_free(c, sizeof(*c));
+    gdi_free(sides, 2 * sizeof(*sides));
+    fail(bad);
+    return 0;
+  }
+  cp_view_merge(c, m, has_user ? u : 0);
+  gdi_free(sides, 2 * sizeof(*sides));
   char test_root[200];
   if(!areatest_print_root(test_root))profile_sync(c);
   return c;
@@ -306,16 +360,17 @@ static struct cp_config *config_load(void) {
  * native one (no driver DLLs), so GDI output and EMF jobs for such a printer wait for a driver host: they fail with
  * ERROR_UNKNOWN_PRINTER_DRIVER (1797). RAW jobs, OpenPrinter and the other calls are unaffected. The file is
  * <config>/pointprint.bind (apps/libprint/binding.h); a damaged file also refuses (the binding is unknown). */
-static int bind_path(char out[240]) {
+static int slot_is_user(unsigned slot) { return slot >= CP_MACHINE_PRINTERS; }
+static int bind_path(char out[240],int user) {
   char root[200];
-  if(!areatest_print_root(root))local_copy(root,sizeof(root),CP_ROOT);
+  if(user)job_root(root);else if(!areatest_print_root(root))local_copy(root,sizeof(root),CP_ROOT);
   local_copy(out,240,root);
   unsigned n=w32_strlen(out);local_copy(out+n,240-n,"/" CP_BIND_FILE);
   return 1;
 }
 /* The file's bytes (a missing file is empty): 0 failure, else 1; *n set. buf holds CP_BIND_BYTES+1. */
-static int bind_read(char *buf,size_t *n) {
-  char path[240];bind_path(path);*n=0;
+static int bind_read(char *buf,size_t *n,int user) {
+  char path[240];bind_path(path,user);*n=0;
   void *f=CreateFileA(path,0x80000000u,3,0,3,0,0);
   if(f==BAD_FILE){
     DWORD e=GetLastError();
@@ -335,7 +390,7 @@ static int printer_bound(unsigned index,const char *name) {
   char *buf=gdi_alloc(CP_BIND_BYTES+1);
   if(!buf)return -1;
   size_t n=0;struct cp_binding b;
-  int r=bind_read(buf,&n) ? cp_bind_lookup(buf,n,index,name,&b) : -1;
+  int r=bind_read(buf,&n,slot_is_user(index)) ? cp_bind_lookup(buf,n,index,name,&b) : -1;
   gdi_free(buf,CP_BIND_BYTES+1);
   return r<0 ? -1 : r==0;
 }
@@ -344,9 +399,10 @@ static void bind_drop(unsigned slot) {
   char *buf=gdi_alloc(CP_BIND_BYTES+1),*out=gdi_alloc(CP_BIND_BYTES+CP_BIND_LINE);
   if(buf && out){
     size_t n=0;int overflow=0;
-    if(bind_read(buf,&n) && n){
+    int user=slot_is_user(slot);
+    if(bind_read(buf,&n,user) && n){
       size_t o=cp_bind_filter(buf,n,slot,0,out,CP_BIND_BYTES+CP_BIND_LINE,&overflow);
-      char path[240],tmp[250],bak[250];bind_path(path);
+      char path[240],tmp[250],bak[250];bind_path(path,user);
       local_copy(tmp,sizeof(tmp),path);local_copy(tmp+w32_strlen(tmp),sizeof(tmp)-w32_strlen(tmp),".tmp");
       local_copy(bak,sizeof(bak),path);local_copy(bak+w32_strlen(bak),sizeof(bak)-w32_strlen(bak),".bak");
       if(!overflow){
@@ -908,7 +964,7 @@ static BOOL get_default(void *out, DWORD *size, int wide) {
   int index = select_printer(c, 0);
   if (index < 0) {
     gdi_free(c, sizeof(*c));
-    return fail(1801);
+    return fail(2);   /* ERROR_FILE_NOT_FOUND: no default printer (Microsoft Learn GetDefaultPrinter) */
   }
   const char *name = c->printers[index].name;
   DWORD n = w32_strlen(name) + 1, old = *size;
@@ -930,66 +986,116 @@ BOOL W32API GetDefaultPrinterW(WCHAR *out, DWORD *n) {
   GDI_GUARD;
   return get_default(out, n, 1);
 }
-static int config_lock(void) {
-  char test_root[200];if(areatest_print_root(test_root))return fail(50);
-  if (!CreateDirectoryA(CP_ROOT "/config.lock", 0))
+/* The lock and the record of one side: the machine list (CP_ROOT) or the user's connections (the session queue folder). */
+static int side_path(char *out,unsigned cap,int user,const char *leaf) {
+  char root[200];
+  DWORD saved=GetLastError();   /* looking up the environment must not replace the caller's error */
+  if(user)job_root(root);else if(!areatest_print_root(root))local_copy(root,sizeof(root),CP_ROOT);
+  SetLastError(saved);
+  unsigned n=w32_strlen(root),k=w32_strlen(leaf);
+  if(n+1+k>=cap)return 0;
+  local_copy(out,cap,root);out[n]='/';local_copy(out+n+1,cap-n-1,leaf);
+  return 1;
+}
+static int config_lock(int user) {
+  char test_root[200],lock[260],owner[272];
+  if(!user && areatest_print_root(test_root))return fail(50);
+  if(!side_path(lock,sizeof(lock),user,user?"connections.lock":"config.lock"))return fail(206);
+  local_copy(owner,sizeof(owner),lock);local_copy(owner+w32_strlen(owner),sizeof(owner)-w32_strlen(owner),"/owner");
+  if (!CreateDirectoryA(lock, 0))
     return fail(170);
   struct cp_owner pid;producer_owner(&pid);
-  void *f =
-      CreateFileA(CP_ROOT "/config.lock/owner", 0x40000000u, 0, 0, 1, 0, 0);
+  void *f = CreateFileA(owner, 0x40000000u, 0, 0, 1, 0, 0);
   int ok = f != BAD_FILE && io_write(f, &pid, sizeof(pid)) && FlushFileBuffers(f);
   if (f != BAD_FILE && !CloseHandle(f))
     ok = 0;
   if (!ok) {
-    DeleteFileA(CP_ROOT "/config.lock/owner");
-    RemoveDirectoryA(CP_ROOT "/config.lock");
+    DeleteFileA(owner);
+    RemoveDirectoryA(lock);
   }
   return ok;
 }
-static void config_unlock(void) {
-  DeleteFileA(CP_ROOT "/config.lock/owner");
-  RemoveDirectoryA(CP_ROOT "/config.lock");
+static void config_unlock(int user) {
+  char lock[260],owner[272];
+  if(!side_path(lock,sizeof(lock),user,user?"connections.lock":"config.lock"))return;
+  local_copy(owner,sizeof(owner),lock);local_copy(owner+w32_strlen(owner),sizeof(owner)-w32_strlen(owner),"/owner");
+  DeleteFileA(owner);
+  RemoveDirectoryA(lock);
 }
-static BOOL save_config(struct cp_config *c) {
-  void *f = CreateFileA(CP_ROOT "/printers.tmp", 0x40000000u, 0, 0, 2, 0, 0);
-  if (f == BAD_FILE)
+/* Replaces one side's record (temporary file, backup, rename: the native writer's protocol). */
+static BOOL save_side(int user,const struct cp_config_file *f) {
+  char path[260],tmp[270],bak[270];
+  if(!side_path(path,sizeof(path),user,user?"connections":"printers"))return fail(206);
+  local_copy(tmp,sizeof(tmp),path);local_copy(tmp+w32_strlen(tmp),sizeof(tmp)-w32_strlen(tmp),".tmp");
+  local_copy(bak,sizeof(bak),path);local_copy(bak+w32_strlen(bak),sizeof(bak)-w32_strlen(bak),".bak");
+  void *h = CreateFileA(tmp, 0x40000000u, 0, 0, 2, 0, 0);
+  if (h == BAD_FILE)
     return 0;
-  int ok = io_write(f, c, sizeof(*c)) && FlushFileBuffers(f);
-  if (!CloseHandle(f))
+  int ok = io_write(h, f, sizeof(*f)) && FlushFileBuffers(h);
+  if (!CloseHandle(h))
     ok = 0;
   if (!ok) {
-    DeleteFileA(CP_ROOT "/printers.tmp");
+    DeleteFileA(tmp);
     return 0;
   }
-  DeleteFileA(CP_ROOT "/printers.bak");
-  if (!MoveFileA(CP_ROOT "/printers", CP_ROOT "/printers.bak") &&
-      GetLastError() != 2)
+  DeleteFileA(bak);
+  if (!MoveFileA(path, bak) && GetLastError() != 2)
     return 0;
-  if (!MoveFileA(CP_ROOT "/printers.tmp", CP_ROOT "/printers"))
+  if (!MoveFileA(tmp, path))
     return 0;
-  DeleteFileA(CP_ROOT "/printers.bak");
+  DeleteFileA(bak);
+  return 1;
+}
+/* Saves the side that holds `slot` (a slot of the machine list, or of the user's: CP_NO_SLOT for the user's default alone).
+ * Each side keeps its own default: c->machine_default / c->user_default, as the merge found them. */
+static BOOL save_config(struct cp_config *c,unsigned slot) {
+  struct cp_config_file *f = gdi_alloc(sizeof(*f));
+  if (!f)
+    return fail(8);
+  w32_fill(f, 0, sizeof(*f));
+  int user = slot == CP_NO_SLOT || slot_is_user(slot);
+  if (user) {
+    f->magic = CP_USER_MAGIC; f->version = 1;
+    for (unsigned i = 0; i < CP_USER_PRINTERS; i++)
+      f->printers[i] = c->printers[CP_MACHINE_PRINTERS + i];
+    f->default_printer = c->user_default < CP_PRINTERS && c->printers[c->user_default].present ? c->user_default : CP_NO_SLOT;
+  } else {
+    f->magic = CP_CONFIG_MAGIC; f->version = 1;
+    for (unsigned i = 0; i < CP_MACHINE_PRINTERS; i++)
+      f->printers[i] = c->printers[i];
+    unsigned d = c->machine_default < CP_MACHINE_PRINTERS && f->printers[c->machine_default].present ? c->machine_default : CP_MACHINE_PRINTERS;
+    for (unsigned i = 0; d == CP_MACHINE_PRINTERS && i < CP_MACHINE_PRINTERS; i++)
+      if (f->printers[i].present)
+        d = i;
+    f->default_printer = d == CP_MACHINE_PRINTERS ? 0 : d;
+  }
+  int ok = save_side(user, f);
+  gdi_free(f, sizeof(*f));
+  if (!ok)
+    return 0;
   profile_sync(c);
   notify_worker();return 1;
 }
 BOOL W32API SetDefaultPrinterA(const char *name) {
   GDI_GUARD;
-  if (!config_lock())
+  /* The default printer is the user's own choice (Windows XP keeps it in HKCU), stored in the user's list. */
+  if (!config_lock(1))
     return 0;
   struct cp_config *c = config_load();
   if (!c) {
-    config_unlock();
+    config_unlock(1);
     return 0;
   }
   int index = select_printer(c, name);
   if (index < 0) {
     gdi_free(c, sizeof(*c));
-    config_unlock();
+    config_unlock(1);
     return fail(1801);
   }
-  c->default_printer = (unsigned)index;
-  int ok = save_config(c);
+  c->default_printer = c->user_default = (unsigned)index;
+  int ok = save_config(c, CP_NO_SLOT);
   gdi_free(c, sizeof(*c));
-  config_unlock();
+  config_unlock(1);
   return ok;
 }
 BOOL W32API SetDefaultPrinterW(const WCHAR *name) {
@@ -1047,8 +1153,9 @@ static BOOL set_printer(void *handle,DWORD level,void *data,DWORD command,int wi
     DWORD attributes=level==2?((PRINTER_INFO_2A *)data)->Attributes:((PRINTER_INFO_5A *)data)->Attributes;
     if(level==5){const PRINTER_INFO_5A *p=data;if((p->DeviceNotSelectedTimeout && p->DeviceNotSelectedTimeout!=15000) || (p->TransmissionRetryTimeout && p->TransmissionRetryTimeout!=45000))return fail(50);}
     char new_name[64],new_port[CP_PATH];
-    if(!config_lock())return 0;
-    struct cp_config *c=config_load();if(!c){config_unlock();return 0;}
+    int user=slot_is_user(h->index);
+    if(!config_lock(user))return 0;
+    struct cp_config *c=config_load();if(!c){config_unlock(user);return 0;}
     struct cp_printer *p=&c->printers[h->index];int ok=1;
     if(name){ok=wide?narrow(new_name,sizeof(new_name),(const WCHAR *)name):copy_name(new_name,sizeof(new_name),name);if(ok && !new_name[0])ok=fail(87);if(ok)local_copy(p->name,sizeof(p->name),new_name);}
     if(ok && port){ok=wide?narrow(new_port,sizeof(new_port),(const WCHAR *)port):copy_name(new_port,sizeof(new_port),port);if(ok && !cp_port_syntax(new_port,w32_strlen(new_port)))ok=fail(87);if(ok)local_copy(p->port,sizeof(p->port),new_port);}
@@ -1058,23 +1165,26 @@ static BOOL set_printer(void *handle,DWORD level,void *data,DWORD command,int wi
       if(ok && info->pDevMode)ok=device_mode(&p->page,info->pDevMode,wide) && printer_page_valid(p,&p->page);
     }
     if(ok)for(unsigned i=0;i<CP_PRINTERS;i++)if(i!=h->index && c->printers[i].present && !w32_stricmp(c->printers[i].name,p->name)){ok=fail(1802);break;}
-    if(ok)ok=save_config(c);if(ok)h->printer=*p;gdi_free(c,sizeof(*c));config_unlock();
+    if(ok)ok=save_config(c,h->index);if(ok)h->printer=*p;gdi_free(c,sizeof(*c));config_unlock(user);
     if(!ok)return 0;
     PRINTER_INFO_4A offline={.Attributes=attributes};return set_printer(handle,4,&offline,0,0);
   }
   if(level==4 && data && !command){
     /* The native spooler is the authority for this shared offline switch. */
     DWORD attributes=((PRINTER_INFO_4A *)data)->Attributes;
-    if(!config_lock())return 0;
-    char path[]=CP_ROOT "/offline0.bak";path[sizeof(path)-6]=(char)('0'+h->index);
-    char backup[sizeof(path)];w32_copy(backup,path,sizeof(path));path[sizeof(path)-5]=0;
+    int user=slot_is_user(h->index);
+    if(!config_lock(user))return 0;
+    char leaf[24]="offline",backup_leaf[28],path[260],backup[270];
+    unsigned at=7;if(h->index>=10)leaf[at++]=(char)('0'+h->index/10);leaf[at++]=(char)('0'+h->index%10);leaf[at]=0;
+    local_copy(backup_leaf,sizeof(backup_leaf),leaf);local_copy(backup_leaf+at,sizeof(backup_leaf)-at,".bak");
+    if(!side_path(path,sizeof(path),user,leaf) || !side_path(backup,sizeof(backup),user,backup_leaf)){config_unlock(user);return fail(206);}
     if(!(attributes&PRINTER_ATTRIBUTE_WORK_OFFLINE)){
       int ok=DeleteFileA(path) || GetLastError()==2;
       if(!DeleteFileA(backup) && GetLastError()!=2)ok=0;
-      config_unlock();if(ok)notify_worker();return ok;
+      config_unlock(user);if(ok)notify_worker();return ok;
     }
-    void *file=CreateFileA(path,0x40000000u,0,0,2,0,0);if(file==BAD_FILE){config_unlock();return 0;}
-    int ok=io_write(file,"1",1) && FlushFileBuffers(file);if(!CloseHandle(file))ok=0;config_unlock();if(ok)notify_worker();return ok;
+    void *file=CreateFileA(path,0x40000000u,0,0,2,0,0);if(file==BAD_FILE){config_unlock(user);return 0;}
+    int ok=io_write(file,"1",1) && FlushFileBuffers(file);if(!CloseHandle(file))ok=0;config_unlock(user);if(ok)notify_worker();return ok;
   }
   if (level || data || command < 1 || command > 3)
     return fail(87);
@@ -1098,19 +1208,20 @@ static BOOL set_printer(void *handle,DWORD level,void *data,DWORD command,int wi
     }
     notify_worker();return 1;
   }
-  if (!config_lock())
+  int user = slot_is_user(h->index);
+  if (!config_lock(user))
     return 0;
   struct cp_config *c = config_load();
   if (!c) {
-    config_unlock();
+    config_unlock(user);
     return 0;
   }
   c->printers[h->index].paused = command == 1;
-  int ok = save_config(c);
+  int ok = save_config(c, h->index);
   if (ok)
     h->printer = c->printers[h->index];
   gdi_free(c, sizeof(*c));
-  config_unlock();
+  config_unlock(user);
   return ok;
 }
 BOOL W32API SetPrinterA(void *h,DWORD l,void *d,DWORD c){return set_printer(h,l,d,c,0);}
@@ -1155,7 +1266,7 @@ BOOL W32API EnumPrinterDriversA(char *n,char *e,DWORD l,void *b,DWORD s,DWORD *z
 BOOL W32API EnumPrinterDriversW(WCHAR *n,WCHAR *e,DWORD l,void *b,DWORD s,DWORD *z,DWORD *r){
   GDI_GUARD;char env[64];if(!narrow(env,sizeof(env),e))return 0;return enum_drivers(n && *n,e?env:0,l,b,s,z,r,1);
 }
-static void *add_printer(int remote,DWORD level,const void *data,int wide){
+static void *add_printer(int remote,DWORD level,const void *data,int wide,int user){
   if(remote){fail(1801);return 0;}
   if(level!=2){fail(124);return 0;}
   const PRINTER_INFO_2A *info=data;
@@ -1172,13 +1283,14 @@ static void *add_printer(int remote,DWORD level,const void *data,int wide){
   if(w32_stricmp(processor,"WinPrint")){fail(1798);return 0;}
   if(!cp_port_syntax(port,w32_strlen(port))){fail(87);return 0;}
   if(info->pSecurityDescriptor || (info->Priority && info->Priority!=1) || (info->DefaultPriority && info->DefaultPriority!=1) || info->StartTime || info->UntilTime){fail(50);return 0;}
-  if(!config_lock())return 0;
+  /* AddPrinter makes a machine printer (administrator); a captured network port is the user's own connection. */
+  if(!config_lock(user))return 0;
   struct cp_config *c=config_load();
-  if(!c){config_unlock();return 0;}
+  if(!c){config_unlock(user);return 0;}
   unsigned slot=CP_PRINTERS;
   for(unsigned i=0;i<CP_PRINTERS && ok;i++){
     if(c->printers[i].present && !w32_stricmp(c->printers[i].name,name))ok=fail(1802);
-    else if(!c->printers[i].present && slot==CP_PRINTERS)slot=i;
+    else if(!c->printers[i].present && slot==CP_PRINTERS && (i>=CP_MACHINE_PRINTERS)==(user!=0))slot=i;
   }
   if(ok && slot==CP_PRINTERS)ok=fail(8);
   if(ok){
@@ -1186,17 +1298,116 @@ static void *add_printer(int remote,DWORD level,const void *data,int wide){
     p->present=1;p->driver=CP_TEXT;local_copy(p->name,sizeof(p->name),name);local_copy(p->port,sizeof(p->port),port);
     p->page=(struct cp_page){612,792,0,36,36,36,36,1,0,0};   /* cp_page_default (apps/libprint/print.c) */
     if(info->pDevMode)ok=device_mode(&p->page,info->pDevMode,wide) && printer_page_valid(p,&p->page);
-    if(ok && !c->printers[c->default_printer].present)c->default_printer=slot;   /* the first printer becomes the default */
+    if(ok && !cp_config_has_default(c)){c->default_printer=slot;if(!user)c->machine_default=slot;}   /* the first printer becomes the default */
     if(ok)bind_drop(slot);   /* a slot freed by a deletion carries no binding into the new printer */
-    if(ok)ok=save_config(c);
+    if(ok)ok=save_config(c,slot);
   }
-  gdi_free(c,sizeof(*c));config_unlock();
+  gdi_free(c,sizeof(*c));config_unlock(user);
   void *handle=0;
   if(ok && !OpenPrinterA(name,&handle,0))return 0;
   return ok?handle:0;
 }
-void *W32API AddPrinterA(char *n,DWORD l,void *d){GDI_GUARD;return add_printer(n && *n,l,d,0);}
-void *W32API AddPrinterW(WCHAR *n,DWORD l,void *d){GDI_GUARD;return add_printer(n && *n,l,d,1);}
+void *W32API AddPrinterA(char *n,DWORD l,void *d){GDI_GUARD;return add_printer(n && *n,l,d,0,0);}
+void *W32API AddPrinterW(WCHAR *n,DWORD l,void *d){GDI_GUARD;return add_printer(n && *n,l,d,1,0);}
+/* fx-pointprint continuation 19 (docs/design/printing-point-and-print.md, "Winspool relay"): AddPrinterConnection and
+ * AddPrinterDriver(Ex) reach the Point and Print installer through the session server (W32R_PRINT_CONNECT), which hands the
+ * request to the desktop; the Printers program shows the consent, the media prompts and the driver copy, and the SYSTEM
+ * broker installs. The call returns when that ends, as Windows' own does (its Point and Print prompts are modal to the
+ * caller): the wait for the desktop to take the request is bounded, the wait for the user is not. Windows 98 SE winspool:
+ * AddPrinterConnection(pName) with "\\server\printer"; AddPrinterDriver(pName, Level, DRIVER_INFO_2/3), pName NULL for
+ * this machine. */
+static int driver_environment(const char *environment);
+unsigned gdi_printer_relay_wait_ms=30000u;
+static void relay_pause(void){
+  static void (W32API *pause)(DWORD);
+  if(!pause){void *k=LoadLibraryA("kernel32.dll");if(k)*(void **)&pause=GetProcAddress(k,"Sleep");}
+  if(pause)pause(100);
+}
+static DWORD relay_call(unsigned index,uint32_t key,uint32_t flags,const char *path,const char *name,struct w32r_reply *reply){
+  struct {struct w32r_request h;char tail[W32R_PC_PATH+W32R_PC_NAME];} q;
+  unsigned pl=w32_strlen(path)+1,nl=w32_strlen(name)+1;
+  if(pl>W32R_PC_PATH || nl>W32R_PC_NAME)return 87;
+  w32_fill(&q,0,sizeof(q.h));
+  q.h.version=W32R_VERSION;q.h.op=W32R_PRINT_CONNECT;q.h.key=key;q.h.index=index;q.h.flags=flags;q.h.path_bytes=pl;q.h.name_bytes=nl;
+  w32_copy(q.tail,path,pl);w32_copy(q.tail+pl,name,nl);
+  DWORD used=0;
+  if(w32_server_exchange(&q,(DWORD)(sizeof(q.h)+pl+nl),reply,sizeof(*reply),&used) || used!=sizeof(*reply) || reply->version!=W32R_VERSION)return 1722;   /* RPC_S_SERVER_UNAVAILABLE */
+  return reply->error;
+}
+static BOOL relay_run(unsigned index,const char *path,const char *name,DWORD flags){
+  struct w32r_reply r;
+  DWORD e=relay_call(index,0,flags,path,name,&r);
+  if(e)return fail(e);
+  const uint32_t token=r.key;const DWORD started=GetTickCount();
+  for(;;){
+    e=relay_call(W32R_PC_STATUS,token,0,"","",&r);
+    if(e)return fail(e);
+    if(r.disposition==W32R_PC_FINISHED)return r.type?fail(r.type):1;
+    if(r.disposition==W32R_PC_QUEUED && GetTickCount()-started>=gdi_printer_relay_wait_ms){   /* nobody took it: no desktop to show the prompts */
+      (void)relay_call(W32R_PC_CANCEL,token,0,"","",&r);return fail(1722);
+    }
+    relay_pause();
+  }
+}
+static BOOL add_connection(const char *name){
+  if(!name || !*name || w32_strlen(name)>=W32R_PC_PATH)return fail(1801);
+  struct cp_config *c=config_load();
+  if(c){
+    int present=0;
+    for(unsigned i=0;i<CP_PRINTERS && !present;i++)present=c->printers[i].present && !w32_stricmp(c->printers[i].port,name);
+    gdi_free(c,sizeof(*c));
+    if(present)return 1;   /* already connected: Windows reports success */
+  }
+  return relay_run(W32R_PC_CONNECT,name,"",0);
+}
+BOOL W32API AddPrinterConnectionA(char *name){GDI_GUARD;return add_connection(name);}
+BOOL W32API AddPrinterConnectionW(WCHAR *name){
+  GDI_GUARD;
+  char n[W32R_PC_PATH];
+  if(!name || !*name)return fail(1801);
+  return narrow(n,sizeof(n),name) ? add_connection(n) : 0;
+}
+#define APD_VALID 0x1fu   /* APD_STRICT_UPGRADE .. APD_COPY_FROM_DIRECTORY */
+/* The driver's files are named by DRIVER_INFO_2/3 and already sit in a directory the caller can read: the directory of
+ * pDriverPath is the source (it holds the INF the installer reads). */
+static BOOL add_driver(int remote,DWORD level,const char *name,const char *environment,const char *driver_path,DWORD copy,int ex){
+  if(remote)return fail(1801);
+  if(level!=2 && level!=3)return fail(124);
+  if(!name || !*name || !driver_path || !*driver_path)return fail(87);
+  if(!driver_environment(environment))return fail(1805);
+  if(copy & ~APD_VALID)return fail(87);
+  if(!w32_stricmp(name,NATIVE_DRIVER))return 1;   /* the system's own driver is always installed */
+  unsigned n=w32_strlen(driver_path),at=n;
+  while(at && driver_path[at-1]!='\\')at--;
+  if(at<2 || at>=W32R_PC_PATH-1 || w32_strlen(name)>=W32R_PC_NAME)return fail(at<2 ? 87 : 206);
+  char dir[W32R_PC_PATH];
+  w32_copy(dir,driver_path,at);dir[at]=0;
+  if(at>3)dir[at-1]=0;   /* "C:\DRV\x.dll" names "C:\DRV"; the root keeps its separator */
+  return relay_run(W32R_PC_DRIVER,dir,name,ex?W32R_PC_EX:0);
+}
+BOOL W32API AddPrinterDriverExA(char *server,DWORD level,void *info,DWORD copy){
+  GDI_GUARD;
+  const DRIVER_INFO_2A *d=info;
+  if(!d)return fail(87);
+  return add_driver(server && *server,level,d->pName,d->pEnvironment,d->pDriverPath,copy,1);
+}
+BOOL W32API AddPrinterDriverA(char *server,DWORD level,void *info){
+  GDI_GUARD;
+  const DRIVER_INFO_2A *d=info;
+  if(!d)return fail(87);
+  return add_driver(server && *server,level,d->pName,d->pEnvironment,d->pDriverPath,0,0);
+}
+static BOOL add_driver_w(WCHAR *server,DWORD level,void *info,DWORD copy,int ex){
+  const DRIVER_INFO_2W *d=info;
+  char name[W32R_PC_NAME+8],environment[64],path[W32R_PC_PATH];
+  if(!d)return fail(87);
+  if(!d->pName || !d->pDriverPath)return fail(87);
+  if(!narrow(name,sizeof(name),d->pName) || !narrow(path,sizeof(path),d->pDriverPath))return 0;
+  if(d->pEnvironment && !narrow(environment,sizeof(environment),d->pEnvironment))return 0;
+  return add_driver(server && *server,level,name,d->pEnvironment?environment:0,path,copy,ex);
+}
+BOOL W32API AddPrinterDriverExW(WCHAR *server,DWORD level,void *info,DWORD copy){GDI_GUARD;return add_driver_w(server,level,info,copy,1);}
+BOOL W32API AddPrinterDriverW(WCHAR *server,DWORD level,void *info){GDI_GUARD;return add_driver_w(server,level,info,0,0);}
 
 /* fx-bc-net7 round 4: Capture Printer Port from Win32 (Windows 98:
  * WNetAddConnection2 of a print resource with lpLocalName "LPT1", and
@@ -1217,8 +1428,12 @@ static int capture_path(char out[220],const char *leaf){
 static int capture_load(struct cp_capture *c){
   char path[220];
   if(!capture_path(path,"capture"))return 0;
-  if(!read_record(path,c,sizeof(*c)) || c->magic!=CP_CAPTURE_MAGIC){
+  if(!read_record(path,c,sizeof(*c)) || (c->magic!=CP_CAPTURE_MAGIC && c->magic!=CP_CAPTURE_MAGIC_V1)){
     *c=(struct cp_capture){CP_CAPTURE_MAGIC,{CP_PRINTERS,CP_PRINTERS,CP_PRINTERS}};
+  }else if(c->magic==CP_CAPTURE_MAGIC_V1){
+    /* An earlier record: "no printer" was 8 and its slots were machine slots (print.h). */
+    for(unsigned i=0;i<3;i++)if(c->printer[i]>=8)c->printer[i]=CP_PRINTERS;
+    c->magic=CP_CAPTURE_MAGIC;
   }
   for(unsigned i=0;i<3;i++)if(c->printer[i]>CP_PRINTERS)c->printer[i]=CP_PRINTERS;
   return 1;
@@ -1252,7 +1467,7 @@ BOOL W32API CiukiCapturePrinterPortA(const char *local,const char *remote){
     char name[64];if(!local_copy(name,sizeof(name),remote)){const char *share=remote+w32_strlen(remote);while(share>remote && share[-1]!='\\' && share[-1]!='/')share--;if(!local_copy(name,sizeof(name),share))return fail(206);}
     PRINTER_INFO_2A info={0};info.pPrinterName=name;info.pPortName=(char *)remote;info.pDriverName=NATIVE_DRIVER;info.pPrintProcessor="WinPrint";info.pDatatype="RAW";
     for(char *q=name;*q;q++)if(*q=='\\' || *q==',')*q='/';
-    void *h=add_printer(0,2,&info,0);if(!h)return 0;
+    void *h=add_printer(0,2,&info,0,1);if(!h)return 0;   /* a captured network printer is this user's connection */
     ClosePrinter(h);
     if(!(c=config_load()))return 0;
     for(unsigned i=0;i<CP_PRINTERS && found==CP_PRINTERS;i++)if(c->printers[i].present && !w32_stricmp(c->printers[i].port,remote))found=i;
@@ -1429,17 +1644,23 @@ static LONG document_properties(void *owner,void *handle,const char *name,void *
     mode_page(mode,&page,wide);
   }
   if(flags&1u){
-    if(!config_lock())return -1;
+    /* Which side holds the printer decides which record and lock the change needs. */
+    unsigned where=CP_PRINTERS;
+    struct cp_config *probe=config_load();
+    if(probe){for(unsigned i=0;i<CP_PRINTERS;i++)if(probe->printers[i].present && !w32_stricmp(probe->printers[i].name,printer.name)){where=i;break;}gdi_free(probe,sizeof(*probe));}
+    if(where==CP_PRINTERS){fail(1801);return -1;}
+    int user=slot_is_user(where);
+    if(!config_lock(user))return -1;
     struct cp_config *c=config_load();
     int found=0,ok=0;
     if(c){
       for(unsigned i=0;i<CP_PRINTERS;i++)if(c->printers[i].present && !w32_stricmp(c->printers[i].name,printer.name)){
-        c->printers[i].page=page;found=1;break;
+        c->printers[i].page=page;found=1;where=i;break;
       }
-      if(found)ok=save_config(c);else fail(1801);
+      if(found)ok=save_config(c,where);else fail(1801);
       gdi_free(c,sizeof(*c));
     }
-    config_unlock();
+    config_unlock(user);
     if(!ok)return -1;
     if(handle){gdi_lock();struct printer_handle *h=lookup(handle);if(h)h->printer.page=page;gdi_unlock(0);}
   }
@@ -2186,11 +2407,12 @@ BOOL W32API DeletePrinter(void *handle) {
   struct printer_handle *h = lookup(handle);
   if (!h)
     return 0;
-  if (!config_lock())
+  int user = slot_is_user(h->index);
+  if (!config_lock(user))
     return 0;
   struct cp_config *c = config_load();
   if (!c) {
-    config_unlock();
+    config_unlock(user);
     return 0;
   }
   int ok = h->index < CP_PRINTERS && c->printers[h->index].present &&
@@ -2199,18 +2421,25 @@ BOOL W32API DeletePrinter(void *handle) {
     fail(1801);                                     /* ERROR_INVALID_PRINTER_NAME */
   else {
     c->printers[h->index].present = 0;
-    if (c->default_printer == h->index)
-      for (unsigned i = 0; i < CP_PRINTERS; i++)
+    /* The default falls to the next choice: the user's own, then the machine's, then the first printer; the last printer
+     * may go (continuation 19: Windows lets the user delete every printer). */
+    if (user) {
+      if (c->user_default == h->index)
+        c->user_default = CP_NO_SLOT;
+    } else if (c->machine_default == h->index) {
+      c->machine_default = 0;
+      for (unsigned i = 0; i < CP_MACHINE_PRINTERS; i++)
         if (c->printers[i].present) {
-          c->default_printer = i;
+          c->machine_default = i;
           break;
         }
-    ok = save_config(c);
+    }
+    ok = save_config(c, h->index);
     if (ok)
       bind_drop(h->index);                          /* its driver binding ends with it (continuation 18) */
   }
   gdi_free(c, sizeof(*c));
-  config_unlock();
+  config_unlock(user);
   return ok;
 }
 static int driver_environment(const char *environment) {

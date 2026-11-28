@@ -667,7 +667,7 @@ int main(void)
             unsigned bound=CP_PRINTERS;assert(!install_create(a,&ir,&bound) && bound<CP_PRINTERS);
             struct cp_binding gb2;assert(!cp_binding_get(tmp,bound,"Bound by install",&gb2) && !memcmp(gb2.digest,ir.manifest_digest,32) && !strcmp(gb2.model,"Authored Laser Printer"));
             struct cp_config cfg;assert(!cp_config_load(tmp,&cfg) && cfg.default_printer==bound && !cp_capture_get(tmp,1,&captured) && captured==bound);
-            assert(cp_submit_text(tmp,bound,"t","x",1,NULL,NULL)==-1 && errno==ENODEV);            /* no driver host yet: not rendered as text */
+            assert(cp_submit_text(tmp,bound,"t","x",1,NULL,NULL)==-1 && errno==ENOTSUP);            /* no driver host yet: not rendered as text */
             assert(cp_submit_raw(tmp,bound,"raw","x",1,NULL,NULL)>0);       /* RAW is not rendered by a driver: accepted */
             assert(!cp_purge(tmp,bound));for(unsigned i=0;i<20 && cp_service_step(tmp)>0;i++){}
             char tmpbind[300];snprintf(tmpbind,sizeof(tmpbind),"%s/pointprint.bind.tmp",tmp);assert(!mkdir(tmpbind,0700));     /* the binding cannot be written */
@@ -684,5 +684,5 @@ int main(void)
     }
     snprintf(path,sizeof(path),"%s/capture",tmp);assert(!unlink(path));
     {char remove_store[300];snprintf(remove_store,sizeof(remove_store),"rm -rf '%s/driverstore'",tmp);assert(!system(remove_store));}   /* the P4 store */
-    snprintf(path,sizeof(path),"%s/printers",tmp);unlink(path);snprintf(path,sizeof(path),"%s/printers.ext",tmp);unlink(path);snprintf(path,sizeof(path),"%s/printers",tmp);snprintf(path,sizeof(path),"%s/SERVICE.CRD",tmp);assert(!unlink(path));assert(!rmdir(tmp));free(pixels);free(a->point_map);free(a);puts("printers UI: PASS (wizard validation, drivers, default, printer pause, job controls, purge, repaint)");return 0;
+    snprintf(path,sizeof(path),"%s/connections",tmp);unlink(path);snprintf(path,sizeof(path),"%s/connections.ext",tmp);unlink(path);snprintf(path,sizeof(path),"%s/printers",tmp);unlink(path);snprintf(path,sizeof(path),"%s/printers.ext",tmp);unlink(path);snprintf(path,sizeof(path),"%s/printers",tmp);snprintf(path,sizeof(path),"%s/SERVICE.CRD",tmp);assert(!unlink(path));assert(!rmdir(tmp));free(pixels);free(a->point_map);free(a);puts("printers UI: PASS (wizard validation, drivers, default, printer pause, job controls, purge, repaint)");return 0;
 }

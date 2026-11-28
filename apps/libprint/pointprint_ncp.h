@@ -18,7 +18,7 @@
 #define PP_NCP_BODY 320u             /* the largest request body */
 enum { PP_NCP_USER = 1, PP_NCP_GROUP = 2, PP_NCP_PQUEUE = 3, PP_NCP_FSERVER = 4, PP_NCP_PSERVER = 7, PP_NCP_WILD = 0xffff };
 enum { PP_NCP_SUB_GET_ID = 53, PP_NCP_SUB_SCAN_OBJECT = 55, PP_NCP_SUB_SCAN_PROPERTY = 60, PP_NCP_SUB_READ_PROPERTY = 61,
-       PP_NCP_SUB_CREATE_JOB = 121, PP_NCP_SUB_CLOSE_JOB = 127 };
+       PP_NCP_SUB_CREATE_JOB = 121, PP_NCP_SUB_CLOSE_JOB = 127, PP_NCP_SUB_REMOVE_JOB = 128 };
 
 /* Request bodies (the bytes after the NCP function code): big-endian subfunction length (the subfunction byte plus
  * the arguments), the subfunction byte, then the arguments. Names are length-prefixed (Pascal strings) of 1..47
@@ -79,6 +79,10 @@ struct pp_ncp_job_reply {
 int pp_ncp_create_job(uint8_t *out, size_t cap, uint32_t queue_id, const struct pp_ncp_job *job);
 int pp_ncp_parse_create_job(const uint8_t *reply, size_t n, struct pp_ncp_job_reply *out);   /* -EMSGSIZE under 78, -EPROTO job number 0 */
 int pp_ncp_close_job(uint8_t *out, size_t cap, uint32_t queue_id, uint32_t job_number);
+/* Subfunction 128 "Remove Job From Queue" (continuation 19; ncpfs 2.2.6-9 lib/queue.c NWRemoveJobFromQueue2: ncp_init_request_s 0x80, queue ID
+ * big-endian, job number little-endian, function 0x17): the body is as pp_ncp_close_job's with another subfunction, which is how a
+ * job that was created but never started is taken out of the queue. */
+int pp_ncp_remove_job(uint8_t *out, size_t cap, uint32_t queue_id, uint32_t job_number);
 
 struct pp_ncp_ops {
     void *ctx;
