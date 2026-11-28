@@ -210,7 +210,7 @@ static uint32_t connect_service(struct process *client, uint32_t service, uint32
      * a window-server client reads its end with blocking channel calls. */
     channel_w32_watch(l->server_end, l, LINK_WATCH_SERVER);
     if (service == W32_SERVICE_DESKTOP) channel_w32_watch(l->client_end, l, LINK_WATCH_CLIENT);
-    channel_service_offered(); /* fx-acceptwake: W32 wait and poll (listening descriptor) */
+    channel_service_offered(true, service); /* fx-acceptwake: W32 wait and poll (listening descriptor) */
     /* sec-k07: a session W32SRV learns of the pending link on its
      * child_service_fd instead of only by polling ACCEPT. */
     if (service == W32_SERVICE_W32SRV && security_role(server) == CIUKI_SECURITY_ROLE_W32SRV &&
@@ -479,6 +479,9 @@ uint32_t w32_service_call(struct proc_thread *t, struct ciuki_w32_service_args *
         }
         service_pid[a->service - 1] = p->pid;
         if (a->service==W32_SERVICE_DESKTOP) desktop_registered(p);
+        /* fx-pollherd round 2: the new server's listening descriptor may be
+         * ready now (accept_authorized reads server_for). */
+        if (channel_service_roles_changed) channel_service_roles_changed();
         a->result = 1;
         if (retired) server_retired_log(retired, a->service, "stale registration");
     } else if (a->action == W32_SVC_CONNECT) {

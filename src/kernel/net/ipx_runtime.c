@@ -21,11 +21,23 @@ static void import_network(void)
     for(unsigned i=0;i<IPX_ENDPOINTS;i++)if(stack.endpoint[i].used && stack.endpoint[i].bound)
         memcpy(stack.endpoint[i].local.network,&number,4);
 }
+/* fx-pollherd round 2: what ipx_events last reported per endpoint; each
+ * change wakes that endpoint's socket only (net_ipx_changed), after a frame,
+ * a tick or any call. Before, every frame, tick and call woke every IPX
+ * poller and every adapter wait. */
+static int published[IPX_ENDPOINTS];
+static void publish_events(void)
+{
+    for(unsigned i=0;i<IPX_ENDPOINTS;i++) {
+        int events=ipx_events(&stack,i);
+        if(events!=published[i]) { published[i]=events; net_ipx_changed(i+1); }
+    }
+}
 static void receive(void *arg,const uint8_t *p,unsigned n,uint64_t now)
 {
     (void)ipx_set_framing(&stack,net_ipx_frame_type());
     (void)arg; if(now>stack.now)stack.now=now;
-    ipx_input(&stack,p,n); publish_network(); port->bridge.wire_framing=stack.framing; net_ipx_changed();
+    ipx_input(&stack,p,n); publish_network(); port->bridge.wire_framing=stack.framing; publish_events();
 }
 static void retire_idle(void)
 {
@@ -37,14 +49,11 @@ static void retire_idle(void)
 static void tick(void *arg,bool link,uint64_t now)
 {
     (void)ipx_set_framing(&stack,net_ipx_frame_type());
-    (void)arg; int before[IPX_ENDPOINTS];
-    for(unsigned i=0;i<IPX_ENDPOINTS;i++)before[i]=ipx_events(&stack,i);
+    (void)arg;
     import_network(); stack.linkspeed=port->device->speed*1250u;
     ipx_link(&stack,link); ipx_tick(&stack,now); publish_network();
-    bool changed=false;
-    for(unsigned i=0;i<IPX_ENDPOINTS;i++)changed|=before[i]!=ipx_events(&stack,i);
     port->bridge.wire_framing=stack.framing; retire_idle();
-    if(changed)net_ipx_changed();
+    publish_events();
 }
 static int acquire(bool create)
 {
@@ -55,7 +64,7 @@ static int acquire(bool create)
     net_ipx_port_start(p);
     (void)ipx_set_framing(&stack,net_ipx_frame_type()); import_network();return 0;
 }
-static void release(void) { net_bridge_port_release(port); net_ipx_changed(); }
+static void release(void) { publish_events(); net_bridge_port_release(port); }
 void net_ipx_port_start(struct net_bridge_port *p)
 {
     if (!p) return;

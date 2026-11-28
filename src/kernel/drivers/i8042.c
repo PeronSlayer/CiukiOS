@@ -83,7 +83,15 @@ extern void pointer_track_disarm(void) __attribute__((weak));
 #include <ciuki/work.h>
 #include <ciuki/touchpad.h>
 
-extern void net_input_changed(void) __attribute__((weak));
+/* fx-pollherd round 2: the native input queue's poll head (ciuki/pollwait.h;
+ * Linux evdev->wait). queue_event publishes on it from whatever context
+ * produces the event (the PS/2 decoder's work turn, USB/gameport/firmware
+ * producers): net_poll_publish wakes only the DESKTOP_INPUT polls, at once.
+ * Round 1 deferred that walk to a device worker latch; before, it was
+ * cu_changed_irq (every poller, one per worker turn). */
+#include <ciuki/pollwait.h>
+static struct poll_head input_poll;
+struct poll_head *input_poll_head(void) { return &input_poll; }
 /* fx-hungdump (core/hungtask.c): the Alt+SysRq filter; weak, so decoder
  * harnesses without the detector link unchanged. */
 #include <ciuki/hungtask.h>
@@ -271,7 +279,7 @@ static void queue_event(struct controller *c, uint16_t type, uint16_t code, int3
         .flags = type == INPUT_RESYNC ? INPUT_F_RESYNC : 0, .lost_count = lost };
     q->tail = (q->tail + 1) % INPUT_CAPACITY;
     q->stats.pending++;
-    if (c == native_storage && net_input_changed) net_input_changed();
+    if (c == native_storage && net_poll_publish) net_poll_publish(&input_poll, POLLIN);
 }
 static void queue_resync(struct controller *c, uint64_t tick)
 {

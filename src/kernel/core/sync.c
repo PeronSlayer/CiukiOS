@@ -836,6 +836,24 @@ void kwait_wake_irq(struct kwait *q, bool io)
 void kwait_wake_all(struct kwait *q) { wait_wake(q, false, false); }
 void kwait_wake_ready(struct kwait *q) { wait_wake(q, false, true); }
 void kwait_wake_io(struct kwait *q) { wait_wake(q, true, true); }
+/* fx-pollherd round 2 (sync.h): the waiters of a private queue made runnable
+ * from any context, an interrupt included, each in O(1): no predicate, no
+ * I/O boost, no donation walk (ksync_task_ready). The woken waiter re-tests
+ * its predicate and withdraws its own donation edges when it resumes
+ * (wait_until: wait_unlink; its caller's ksync_depend withdrawal). The f1-90
+ * audio path of kwait_wake_irq and wait_irq_work wake the same way. Linux
+ * wakes a poll() caller from any context (fs/select.c v6.12 __pollwake ->
+ * default_wake_function -> try_to_wake_up, under the head's irqsave lock). */
+void kwait_wake_direct(struct kwait *q)
+{
+    uint32_t f = irq_save();
+    for (struct kwaiter *w = q->head; w; w = w->next)
+        if (w->task->state == T_BLOCKED) {
+            task_start(w->task);
+            g_need_resched = true;
+        }
+    irq_restore(f);
+}
 
 /* fx-5: noinline keeps __builtin_return_address(0) the caller's site, also
  * where this unit is included by a host harness. */

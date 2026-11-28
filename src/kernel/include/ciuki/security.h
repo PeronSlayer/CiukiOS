@@ -84,6 +84,10 @@ void channel_peer_put(struct security_peer *peer);
 void channel_fd_closed(struct process *p, struct proc_object *object);
 int channel_process_prepare(struct process *child);
 void channel_process_publish(struct process *child);
+/* fx-pollherd round 2 (proc/channel.c): who serves a service changed (a
+ * role holder became live, a Win32 registration); every listening
+ * descriptor's poll re-tests its role. Weak: fixtures without channels. */
+void channel_service_roles_changed(void) __attribute__((weak));
 void channel_process_abort(struct process *child);
 /* Internal role bootstrap. Only PID 1's fixed manifest uses this interface. */
 uint32_t security_role(const struct process *p);

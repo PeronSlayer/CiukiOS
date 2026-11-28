@@ -135,8 +135,9 @@ uint32_t net_state_serial(void) { return files_net_serial; }
 /* fx-idlework2: /dev/session and the native directory watch, production code. */
 #include <ciuki/session_events.h>
 static unsigned files_wakes;
-extern void net_input_changed(void) __attribute__((weak));
-void net_input_changed(void) { files_wakes++; }
+static struct poll_head *files_woken;
+/* fx-pollherd round 2: each publisher names its own head (ciuki/pollwait.h). */
+void net_poll_publish(struct poll_head *head, uint32_t events) { (void)events; files_woken = head; files_wakes++; }
 static bool files_inhibited;
 bool display_screen_inhibited(void) { return files_inhibited; }
 #include "../../../src/kernel/core/session_events.c"
@@ -1759,7 +1760,7 @@ static void test_session_node(void)
     for (unsigned i = 0; i < 3; i++) {
         unsigned wakes = files_wakes;
         session_event_signal(sources[i]);
-        CHECK(files_wakes == wakes + 1 && session_poll_events(f) == POLLIN);
+        CHECK(files_wakes == wakes + 1 && files_woken == session_poll_head() && session_poll_events(f) == POLLIN);
         q = (struct ciuki_session_events){ .version = CIUKI_SESSION_VERSION, .size = sizeof(q) };
         CHECK(!ua_write(client->memory, USER, &q, sizeof(q)));
         CHECK(!call(CIUKI_SYS_DEVCTL, fd, SESSION_GET_EVENTS, USER, sizeof(q), 0));
@@ -1829,7 +1830,7 @@ static void test_dir_watch(void)
     int other = file_open(client, "/unwatched/a.lnk", O_CREAT | O_RDWR, 0600); CHECK(other >= 0); CHECK(!file_close(client, other));
     CHECK(!file_dir_watch_events(f) && files_wakes == wakes);
     int created = file_open(client, "/watched/sub/new.lnk", O_CREAT | O_RDWR, 0600); CHECK(created >= 0);
-    CHECK(file_dir_watch_events(f) == POLLIN && files_wakes > wakes);
+    CHECK(file_dir_watch_events(f) == POLLIN && files_wakes > wakes && files_woken == &f->dir_poll);
     /* It stays readable until re-armed (FindNextChangeNotification). */
     CHECK(!file_close(client, created));
     CHECK(file_dir_watch_events(f) == POLLIN);

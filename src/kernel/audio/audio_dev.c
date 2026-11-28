@@ -25,7 +25,10 @@
 #pragma weak sched_audio_producer_stats /* f1-101: task.c, absent in audio-only hosts */
 #pragma weak audio_midi_write
 #pragma weak audio_midi_active
-extern void net_input_changed(void) __attribute__((weak));
+/* fx-pollherd round 2: /dev/mixer's own poll head (ciuki/pollwait.h). */
+#include <ciuki/pollwait.h>
+static struct poll_head mixer_poll;
+struct poll_head *audio_mixer_poll_head(void) { return &mixer_poll; }
 #include "sound_events.h"
 #include "midi_input.inc"
 static struct sound_events sounds;
@@ -37,7 +40,7 @@ void audio_sound_played(uint32_t pid,uint32_t window,uint32_t kind,uint32_t flag
     uint32_t irq=irq_save();
     int wake=sound_event_push(&sounds,e,g_ticks);
     irq_restore(irq);
-    if (wake && net_input_changed) net_input_changed();
+    if (wake && net_poll_publish) net_poll_publish(&mixer_poll, POLLIN);
 }
 static struct vfs *settings_vfs;
 #define capture_reserved_owner (audio_dma.capture_owner) /* original primary capture fixtures */
@@ -52,7 +55,7 @@ static uint32_t master_fingerprint(const struct ciuki_mixer_master *m)
     for (unsigned i = 0; i < sizeof(*m); i++) h = (h ^ p[i]) * 16777619u;
     return h;
 }
-static void master_changed(void) { if (net_input_changed) net_input_changed(); }
+static void master_changed(void) { if (net_poll_publish) net_poll_publish(&mixer_poll, POLLIN); }
 int audio_mixer_poll_events(struct file_description *d)
 {
     struct ciuki_mixer_master m = audio.master;

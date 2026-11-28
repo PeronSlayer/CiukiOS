@@ -737,6 +737,7 @@ static void cycles(void)
 #include "winsock_suite.inc"
 #include "poll_concurrency.inc"
 #include "pollherd.inc"
+#include "netsurf_poll.inc"
 #include "ppp.inc"
 #include "netlog.inc"
 #include "sntp.inc"
@@ -777,7 +778,7 @@ int main(int argc,char **argv)
         f624_tcp_tests();CHECK(!live_pins);cu_host_shutdown();return 0;
     }
     if(argc==2 && !strcmp(argv[1],"--fx-pollherd")) {
-        pollherd_socket_tests();CHECK(!live_pins);cu_host_shutdown();return 0;
+        pollherd_socket_tests();netsurf_poll_tests();CHECK(!live_pins);cu_host_shutdown();return 0;
     }
     if(argc==2 && !strcmp(argv[1],"--fx-sntp")) {
         sntp_tests();CHECK(!live_pins);cu_host_shutdown();return 0;
@@ -798,7 +799,9 @@ int main(int argc,char **argv)
     concurrent_poll_tests();
     raw_tests();refusal_tests();limits_tests();mixed_tests();udp_tests();pollherd_socket_tests();tcp_tests();lifecycle_tests();
     preparation_races();queue_races();nonblocking_timeouts();connect_error_race();shutdown_close_tests();
-    cycles();dns_dhcp_tests();f624_tcp_tests();dos_bridge_pool_test();ipx_socket_tests();CHECK(!live_pins);
+    cycles();dns_dhcp_tests();f624_tcp_tests();dos_bridge_pool_test();ipx_socket_tests();
+    netsurf_poll_tests(); /* last: its 48 TCP connections hold lwIP PCBs in TIME-WAIT */
+    CHECK(!live_pins);
     extern unsigned cu_arch_bytes(void),cu_socket_bytes(void),cu_socket_object_bytes(void),cu_request_bytes(void);
     printf("MEASURE host pbuf=%zu tcp_pcb=%zu udp_pcb=%zu netconn=%zu socket=%u mbox=%u arch=%u socket_metadata=%u request=%u\n",
         sizeof(struct pbuf),sizeof(struct tcp_pcb),sizeof(struct udp_pcb),sizeof(struct netconn),cu_socket_object_bytes(),cu_mbox_bytes(),cu_arch_bytes(),cu_socket_bytes(),cu_request_bytes());

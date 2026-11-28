@@ -30,12 +30,10 @@ void net_stack_entropy(uint64_t);
 /* fx-pollherd: a descriptor of the process changed; only its polls of that
  * descriptor (CIUKI_OPEN_MAX: of any) scan again (lwip/sockets.c). */
 void net_fd_changed(struct process *, unsigned);
-/* The device class of native poll (input, mixer, media, session, /dev/net,
- * directory watches, IPX sockets), including IRQ producers: the class's
- * polls scan again, the walk deferred to the device worker. */
-void net_input_changed(void);
-/* IPX endpoints: the device class and the adapter's blocking IPX calls. */
-void net_ipx_changed(void);
+/* fx-pollherd round 2: IPX endpoint `token` changed what ipx_events
+ * reports; its socket's polls and blocking calls run again (any context).
+ * The device publications use net_poll_publish (ciuki/pollwait.h). */
+void net_ipx_changed(unsigned token);
 uint32_t net_socket_count(void);
 void net_socket_snapshot(struct ciuki_net_socket_list *);
 int net_protocol_statistics(struct ciuki_net_statistics *);

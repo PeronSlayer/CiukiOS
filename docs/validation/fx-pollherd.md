@@ -6,6 +6,48 @@ evidence only: no QEMU run, no image, nothing on the trial machine. Exact
 commands and exit codes are in the implementer report
 (`build/codex/pollherd-report.md`).
 
+## Regression found by the B7 acceptance (2026-11-28)
+
+Round 1 was reverted from the integration (`140ab9776`) after every
+NetSurf case of the B7 acceptance (image `3041094d`) failed with
+`[fault] native pid=6 tid=8 name=netsurf vector=14 eip=0058a617
+address=736f6870`. Host analysis (details and commands in
+`build/codex/pollherd-report.md`, "Regression"):
+
+- The image's NetSurf `.text` is identical to the stage ELF; eip
+  `0x58a617` is newlib 4.5.0 `_malloc_r` (`_mallocr.c:2500`) reading the
+  size of a free-list chunk whose `bk` link is ASCII (`"lhos"`, consistent
+  with `"localhost"`): a use after free or double free inside NetSurf,
+  detected by `malloc`. The kernel has no such string.
+- It happens during NetSurf start-up: no NetSurf window appeared, the HTTPS
+  fixture received no request, and `acc-netsurf-site-1`/`-2` (no HTTPS
+  fixture) fault the same way on image `31d612f1` (`ce6fa1fee`), the first
+  image after B6 (`2bcc4822`, `d1c419921`) that ran NetSurf.
+- That image also carries the toolchain requalification (clang 23.1.5) with
+  the SDK, newlib and NetSurf rebuilt, and fx-vcachefix, fx-quiesce,
+  fx-w32wake 1-3, fx-deskfocus 1-2 and fx-irqchain. The attribution to
+  round 1 is not established.
+- Round 1's poll path was audited for memory safety (pollfd copy-out,
+  revents, entry and waiter lifetimes, the blocked list, socket, channel,
+  pipe and mailslot head lifetimes): no defect found.
+- New test `tests/host/lwip/netsurf_poll.inc` (in `--case fx-pollherd` and
+  last in the full lwIP run): NetSurf-shaped TCP fetches through the poll
+  system call with canaries around the user pollfd array, TLS-style partial
+  reads verified byte by byte, peer close during poll, cancellation while
+  the browser sleeps in poll (close, close and number reuse, close of one
+  of two descriptors), a second poller on the same socket; afterwards no
+  blocked poll and no poll entry on any socket head
+  (`cu_socket_poll_entries`, host only). The stack test now runs with
+  `detect_stack_use_after_return=1`. It passes on this tree, on round 1
+  (`cf3c7e36d`) and on the base (`a83b8efa5`); four mutants (entries left
+  on their heads, no descriptor-change wake, copy-out one entry too long,
+  revents unmasked) fail.
+- The `[supervisor] desktop stopped ... status=0 deaths=1` line that follows
+  is the browser probe's cleanup (`f2_probes_desktop.c`, `cleanup:` stops
+  the desktop after `browser_exit`), not a second defect.
+- Open: the decisive check is QEMU's, the lead's: `acc-netsurf-site-1` on
+  the canonical build of `140ab9776`.
+
 ## What changed
 
 - `ciuki/pollwait.h` (new, kernel internal): `struct poll_head` (a wait
@@ -218,6 +260,169 @@ either before: `netdb.c` calls `ciuki_netbios_resolve`
 - A device worker turn under load: the device class's walk runs at the
   worker's next turn (the latch of fx-w32wake round 2); the latency
   harness runs it at the next tick, as its `kwork_queue` fake did for
-  `kwait_wake_irq` before.
+  `kwait_wake_irq` before. Round 2: measured under load
+  (`tests/host/pollherd_latency_test.c`, production `core/work.c` and
+  `core/sync.c`) and removed: the input head is walked in the decoder's
+  turn (Round 2, "Input wake latency").
 - Trial-machine expectation: no new record; fewer context switches during
   message storms (design, "Expected trial-machine records").
+
+## Round 2 (2026-11-28): per-object heads, published roles, blocking calls on their socket, input latency
+
+Directive round 2 (lead decisions 1-3). Design: `docs/design/win32-personality-contract.md`,
+"Amendment fx-pollherd round 2". Host evidence only.
+
+### What changed
+
+- `ciuki/pollwait.h`: the table wake carries `any_context`; `poll_wake_any`
+  (interrupt-safe walk); the device objects' head getters
+  (`input_poll_head`, `audio_mixer_poll_head`, `media_poll_head`,
+  `session_poll_head`, `net_state_poll_head`) and `net_poll_publish`;
+  counters `published`, `published_any`, `request_sleeps`, `request_wakes`,
+  `request_event_wakes`.
+- `core/sync.c`, `ciuki/sync.h`: `kwait_wake_direct` (a private queue's
+  waiter runnable in O(1) from any context). `lwip/sys_arch.c`:
+  `cu_waiter_wake_any`.
+- `lwip/sockets.c`: the device class head, its sequence and latch removed;
+  `net_poll_publish`; `readiness_head` per object (IPX sockets on their own
+  head); `net_ipx_changed(token)`; per-request waits (`struct request`
+  `table`, `entry`, `sequence`, `waiter`; `request_snapshot`,
+  `request_sleep`, `request_interest`, `requests_trigger`); the control
+  worker's own wait (`control_kick`); the resolver's own wait
+  (`dns_request.wake`); no `cu_changed()` left on a socket path.
+- Publishers: `drivers/i8042.c` (`input_poll`, `queue_event`),
+  `proc/grants.c` (`console_changed`), `audio/audio_dev.c` (`mixer_poll`),
+  `drivers/media_dev.c` (`media_poll`), `core/session_events.c`
+  (`session_poll`), `drivers/net.c` (`state_poll`), `proc/dirwatch.c`
+  (`struct file_description` `dir_poll`, `ciuki/files.h`),
+  `net/ipx_runtime.c` (`published[]`, `publish_events`).
+- `proc/channel.c`: listener heads per namespace and service,
+  `channel_service_offered(w32, service)`, `channel_service_roles_changed`
+  (`ciuki/security.h`), called by `proc/process.c` `proc_publish` (a role
+  holder) and `proc/win32/service.c` `W32_SVC_REGISTER`.
+- No ABI record, syscall, message number, constant or public SDK header
+  changed (`ciuki/pollwait.h`, `ciuki/files.h`, `ciuki/desktop.h`,
+  `ciuki/security.h`, `ciuki/net_stack.h`, `ciuki/sync.h` are kernel
+  headers outside the SDK's exported list).
+
+### Per object class (`--pollherd`, kernel-core harness)
+
+Changed rows against round 1:
+
+| Event | Runnable |
+| --- | --- |
+| the program connects to the desktop again | the desktop's listening poll only (round 1: also w32srv's, which scanned for nothing) |
+| a service role registered (`channel_service_roles_changed`), nothing pending | both listening polls, once, nothing ready (every listener head re-tests its role) |
+
+Every other row is unchanged and green; the storm figures are unchanged
+(0.429 pollers runnable per channel send, 0.000 with nothing ready).
+
+### The production native poll (`control_display_wait_test.c`)
+
+- `RAW_INPUT`: the poll returns at the publication's tick (`g_ticks ==
+  event_ms`); round 1 returned one tick later (the class walk ran at the
+  next worker turn). In the three race phases every producer, raw input
+  included, returns at tick 0 with one wait.
+- `SPURIOUS`, `SPURIOUS_TIMEOUT`: the notification with nothing to read is
+  now a publication on the input queue's own head (`net_poll_publish(
+  input_poll_head(), POLLIN)`, as `console_changed` does): two waits, the
+  original deadline.
+- `LISTEN_OTHER`: another service's pending link no longer wakes the
+  ACCOUNTS listener at all (one wait, original deadline; round 1: two).
+- `LISTEN_ROLE` (new): a pending ACCOUNTS link is offered while the
+  fixture withholds the role, so the listener is not ready and the poll
+  sleeps; at 250 ms the role is granted and `channel_service_roles_changed`
+  runs: the poll returns POLLIN on the listener at 250 ms after one wait.
+  Without the publication (mutant below) it never returns.
+- The IPC donation suite (`channel_donation_test.c`) is green: a poll
+  woken by `kwait_wake_direct` withdraws its channel donation itself.
+
+### `/dev/session` and directory watches (`tests/host/proc/files_test.c`)
+
+The harness's publication hook is now `net_poll_publish`; it checks that
+`session_event_signal` publishes on `session_poll_head()` and that a watched
+change publishes on that description's `dir_poll`. `files_test` stops
+before those sections at a pre-existing check (`rename_path("/tracked.bin",
+"/Full/long tracked name.bin")`, `files_test.c:621` on `cf3c7e36d`, the same
+on this tree); a temporary copy that skips only `test_lifetime_and_legacy`
+runs them: "PASS /dev/session" and "PASS native directory watch", and stops
+later at `test_optical_native` (no `build/host/optical/fixture-0.iso` in
+this worktree).
+
+### Sockets on the real stack (`--case fx-pollherd`)
+
+New case: two blocking receives (blocking sockets D and E). A datagram for B
+(no blocked call) gives no event wake to any request
+(`request_event_wakes` unchanged) and both keep waiting; a datagram for D
+gives exactly one event wake, D returns 1 byte, E keeps waiting; one for E
+returns E. The whole real-stack suite (`tests/host/lwip/run.py`: UDP, TCP,
+IPX/SPX f6-27, DHCP/DNS, Winsock, PPP, netlog, SNTP, 24-poller q3logoff)
+passes unchanged.
+
+### Input wake latency (`tests/host/pollherd_latency_test.c`)
+
+Production `core/work.c` and `core/sync.c`; figures in the design
+amendment's table. The harness asserts, for every load: round 2 is
+runnable in the decoder's own turn; round 1 needs a later turn; round 2 is
+never later than round 1 (turns and time) or than before (turns); the
+decoder's own turn is the same in the three variants. Before, the desktop,
+enrolled first on the shared queue, is the last waiter `kwait_wake_irq`'s
+deferred walk visits: one ring continuation per waiter (73 to 3,077 turns
+under load). With the ring full the walk falls back to a 3-tick timer; on
+this branch the timer service is itself a refusable ring entry and the
+desktop was never woken within 2 s; built against the integration's
+`core/sync.c` (fx-irqchain: the timer service a latch), 154 turns /
+12.9 ms. Round 1 was never later than before; round 2 drops round 1's
+latch turn (1.07 ms -> 0.52 ms in the busiest loads).
+
+### Latency harness bound (2026-11-28)
+
+The harness loop was bounded in device worker turns only; an idle worker
+advances only the modelled clock (PIT ticks), so a poll that is never
+woken (the `kwait_wake_direct` mutant on an idle load) looped forever. The
+loop is now also bounded at 2 s of modelled time. Every woken case ends
+within 305 ms; the figures above are unchanged (re-run on this tree and
+with the integration's `core/sync.c`).
+
+### Mutation checks (round 2)
+
+`build/codex/pollherd-mutants.py`, 25 mutants (the round-1 device-class
+mutants replaced by per-object, listener-per-service, role, any-context
+and blocking-call mutants); all 25 fail, sources restored and verified.
+Log: `build/codex/pollherd-mutants-round2.log`. Rows new in round 2:
+
+| Mutant | Harness | Fails at |
+| --- | --- | --- |
+| a pending link wakes another service's listener head | classes | "a Win32 program starts": the desktop's listener not woken |
+| a pending link wakes every listener head (round 1's one class) | classes | "connects to the desktop again": w32srv's listener woken for nothing |
+| the input queue does not publish (`queue_event`) | native | raw input never returns |
+| `kwait_wake_direct` makes nobody runnable | native | raw input never returns |
+| the same, latency harness | latency | round 2 NOT WOKEN (idle worker, one poller) |
+| a role registered while a poll waits is not published | native | `LISTEN_ROLE` never returns |
+| a blocking call not on its socket's head | sockets | D's datagram: no event wake of D's request |
+| a blocking receive keyed out of POLLIN | sockets | D's datagram: no event wake of D's request |
+| a socket event wakes every socket's waiters (the shared queue) | sockets | the unpolled socket's datagram wakes a waiter |
+
+The round-1 rows for channels, pipes, named pipes, mailslots, listeners,
+hang-ups, the global wake, descriptor changes, signals, registration and
+socket keys are unchanged and fail as before.
+
+### Host harnesses with pre-existing failures (not fixed here)
+
+Each fails on files this directive does not touch; the coverage they
+would add was obtained another way:
+
+- `tests/host/irq_work_replay.py`: every IRQ model handler passes, then
+  the `firmware-input` replay does not link (`biosvm.c:1453`
+  `pmm_alloc_normal_run`, called since `d5fa8a608`, 2026-11-20).
+- `signal_test` (`host_kernel_tests.sh`): does not compile
+  (`task_frame_boost` defined by `task.c` since `88318b7bc`, 2026-11-23,
+  and by `proc_test.c`); `proc_test` and `desktop_test` pass.
+- `tests.host.security.test_devices` `test_mixer_enforcement`: its
+  `audio_test` build lacks the audio driver model objects (`crystal_*`,
+  `emu10k1_*`, `at_midi_input_close` since `3a8ae64b6`...); the complete
+  `audio_test` of `tests/host/audio/run.sh` run with
+  `CIUKI_AUDIO_SECURITY=1` passes H05 mixer.
+- `files_test`: `rename_path("/tracked.bin", ...)` (line 621 on
+  `cf3c7e36d`, 622 here) and, after it, `test_optical_native` without the
+  ISO fixture an earlier section generates (above).
