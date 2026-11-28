@@ -35,6 +35,9 @@ struct riva_client {
     struct render3d_service *service;
     unsigned token, generation; /* the owner's client token (the display lease) and session generation */
     bool open, marker, windowed;
+    /* round 22: the back plane holds a frame the client has started (a stream ran or the CPU wrote it since its last swap): the
+     * desktop's exposure repaint, which shows the last completed frame from that same plane, must not show it */
+    bool frame_dirty;
     const uint8_t *scope;       /* the transport's copy of the request, valid inside one control */
     unsigned scope_bytes;
 };
@@ -166,6 +169,7 @@ static int drm_control(void *private, struct ciuki_w32_render3d_args *a, void *d
         c->scope = data; c->scope_bytes = bytes;
         e = riva128_3d_submit(c->token, c->generation, data, bytes / 8u);
         c->scope = 0; c->scope_bytes = 0;
+        if (e != -EINVAL && e != -EFAULT) c->frame_dirty = true;   /* a refused or uncopied stream wrote nothing */
         /* a windowed request shares the engine with the desktop's 2D accelerator: its objects go back */
         if (c->windowed && e != -EINVAL && e != -EFAULT) { /* a refused or uncopied stream wrote nothing */
             int h = riva128_3d_handback2d(c->token, c->generation);
@@ -193,6 +197,7 @@ static int drm_transfer(void *private, uint32_t region, uint32_t offset, void *d
     e = riva128_3d_enter(c->service->generation);
     if (e) return settle(e);
     e = riva128_3d_transfer(c->token, c->generation, region, offset, data, bytes, write);
+    if (!e && write && region == CIUKI_DRM_BACK) c->frame_dirty = true;   /* the CPU painted the back plane */
     riva128_3d_leave();
     return e;
 }
@@ -222,6 +227,9 @@ static int riva_present_window(void *private, const struct fb_device *fb, uint32
     (void)fb;
     if (c != &rec || !c->open || !c->windowed) return -EOPNOTSUPP;
     if (plane != CIUKI_DRM_FRONT && plane != CIUKI_DRM_BACK) return -EINVAL;
+    /* round 22: the desktop's exposure repaint shows the last completed frame from the back plane; while the client has begun
+     * the next one that plane is a partial frame, and the client's own swap follows: nothing is copied (-EAGAIN) */
+    if ((w->flags & R3D_WINDOW_REPAINT) && c->frame_dirty) return -EAGAIN;
     window_boxes(w, boxes, &count);
     e = riva128_3d_enter(c->service->generation);
     if (e) return settle(e);
@@ -229,6 +237,7 @@ static int riva_present_window(void *private, const struct fb_device *fb, uint32
     if (!e) e = riva128_3d_present_window(c->token, c->generation, boxes, count, w->x, w->y);
     h = riva128_3d_handback2d(c->token, c->generation);
     if (!e) e = h;
+    if (!e && !(w->flags & R3D_WINDOW_REPAINT)) c->frame_dirty = false;   /* the client's swap completed its frame */
     riva128_3d_leave();
     return settle(e);
 }

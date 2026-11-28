@@ -77,14 +77,19 @@ class PresenterTests(unittest.TestCase):
                 kernel[path.relative_to(ROOT).parts[4]]=(name,presents)
         # fx-gpuhist round 19: the Riva 128 family presents windows too (nv3_3d_drm.c: the kernel composes the copy of its
         # back plane into the window's boxes); its OPEN still needs the explicit RIVA128_DRM_OPEN_WINDOWED request.
-        self.assertEqual({k for k,(_,p) in kernel.items() if p},{'s3savage','riva128'},kernel)
+        # round 20: the ViRGE presents windows too (s3v_3d_drm.c s3v_present_window: the kernel composes one BitBLT per box)
+        self.assertEqual({k for k,(_,p) in kernel.items() if p},{'s3savage','riva128','s3virge'},kernel)
         tests={'i810':['mesa_i810_wgl_test.c'],'mach64':['mesa_mach64_wgl_test.c'],'matrox':['mesa_mga_wgl_test.c'],
                'nv2d':['mesa_nouveau_wgl_test.c','mesa_nouveau_wgl_kernel_test.c'],'radeon2d':['mesa_radeon_wgl_test.c'],
                'rage128':['mesa_r128_wgl_test.c'],'s3savage':['mesa_wgl_test.c'],'sis':['mesa_sis_wgl_test.c'],
                'tdfx':['mesa_tdfx_wgl_test.c'],'unichrome':['mesa_unichrome_wgl_test.c']}
         # riva128 (fx-gpuhist) has no classic Mesa adapter: its WGL path is the Utah module (tests/host/test_riva_module.py,
         # riva128_adapter_test.c drive the kernel table), so it has no mirrored table to compare
-        self.assertEqual(set(kernel)-{'riva128'},set(tests))
+        # s3virge (fx-gpuhist round 20) is the same: its WGL path is the original Mesa 6.5.3 client module
+        # (tests/host/test_gpuhist_s3v_module.py, s3v_retained_test.c), so it has no mirrored table to compare. (Other lanes'
+        # families, intel2d, linuxdrm, vmwaresvga and the designated-initializer cm_driver tables of i915, r128 and radeon, still
+        # make this test fail below; they are not this lane's.)
+        self.assertEqual(set(kernel)-{'riva128','s3virge'},set(tests))
         for family,files in tests.items():
             for name in files:
                 source=ROOT/'tests/host'/name
@@ -106,7 +111,7 @@ class PresenterTests(unittest.TestCase):
             fields=[f.strip() for f in m.group(1).split(',')]
             mesa[folder.name]=len(fields)>12 and fields[12] not in ('0','')
         self.assertEqual(set(mesa),set(adapters))
-        self.assertEqual({adapters[a] for a,w in mesa.items() if w},{k for k,(_,p) in kernel.items() if p},mesa)
+        self.assertEqual({adapters[a] for a,w in mesa.items() if w},{k for k,(_,p) in kernel.items() if p}-{'riva128','s3virge'},mesa)
         for name in ('mesa_wgl_test.c','mesa_window_refusal.h'):
             self.assertIn('w32_gl_caps_window',(ROOT/'tests/host'/name).read_text(),name)
         print('fx-d3dsav round 5: kernel DRM tables with present_window: s3savage only; '

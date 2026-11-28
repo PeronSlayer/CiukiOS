@@ -202,52 +202,13 @@ def build(out, *, profile, sdk=None):
 
 
 # ---- fx-gpuhist round 20: the ViRGE GL module, ciukigl-s3v.dll (PE) -----------------------------------------
-# The whole s3v archive of build() plus the cm_* boundary (s3v_module.c), the pinned Expat the original driver's
-# xmlconfig.c parses its option table with, and the Windows 98 CRT adapters, linked as one PE DLL by the Gallium
-# modules' own link (sdk/gallium/profiles.py link_pe). Nothing is loaded or executed.
+# The whole s3v archive of build() plus the cm_* boundary (s3v_module.c) and the Windows 98 CRT adapters, linked as one
+# PE DLL by the Gallium modules' own link (sdk/gallium/profiles.py link_pe). Nothing is loaded or executed.
+# Round 22 (lead decision 2): no Expat code is compiled or linked. The original driver's xmlconfig.c is built (it is in
+# the archive) and includes the pinned Expat declarations, but s3v calls no driParse* function; the module's link is
+# checked to contain no Expat symbol (a refused build otherwise), so the notice and the inventory do not name Expat.
 MODULE_NAME = 'ciukigl-s3v'
 MODULE_FAMILY = 's3v'
-EXPAT_UNITS = ('xcs', 'xmlparse', 'xmltok', 'xmlrole', 'random_getentropy')
-
-
-def expat_library(out, flags, env):
-    """Expat 2.9.0 (the project's pin, config/netsurf.json) compiled for the PE profile: the library sources of the
-    archive, byte for byte, with the configure defaults of sdk/netsurf/build.py (XML_DTD, XML_GE, XML_NS, 1024
-    context bytes). The hash salt (round 21, lead decision 5): Expat's own high quality provider `getentropy`
-    (HAVE_GETENTROPY, lib/random_getentropy.c, unmodified), answered by pe_runtime.c's getentropy over msvcrt's
-    `rand_s`, which is Wine 10.0 msvcrt rand_s -> RtlGenRandom -> advapi32 SystemFunction036 -> the kernel's strong
-    entropy service CIUKI_SYS_GETENTROPY (sdk/win32/advapi32/security.c; the source the CryptoAPI provider and the
-    HTTPS stack use). XML_POOR_ENTROPY (clock and process id) is no longer defined."""
-    pin = json.loads((ROOT / 'config/netsurf.json').read_text())['expat']
-    archive = ROOT / pin['file']
-    if hashlib.sha256(archive.read_bytes()).hexdigest() != pin['sha256']:
-        raise ValueError('pinned Expat archive hash mismatch')
-    source = out / 'expat-src'
-    source.mkdir()
-    with tarfile.open(archive) as tar:
-        for member in tar.getmembers():
-            parts = member.name.split('/')
-            if member.isfile() and len(parts) == 3 and parts[1] == 'lib':
-                (source / parts[2]).write_bytes(tar.extractfile(member).read())
-    version = pin['file'].rsplit('expat-', 1)[1].removesuffix('.tar.xz')
-    (source / 'expat_config.h').write_text('\n'.join([
-        '#ifndef EXPAT_CONFIG_H', '#define EXPAT_CONFIG_H 1', '#define BYTEORDER 1234', '#define HAVE_MEMMOVE 1',
-        '#define HAVE_STDINT_H 1', '#define HAVE_STDLIB_H 1', '#define HAVE_STRING_H 1',
-        '#define PACKAGE "expat"', '#define PACKAGE_NAME "expat"', f'#define PACKAGE_VERSION "{version}"',
-        f'#define VERSION "{version}"', '#define STDC_HEADERS 1', '#define XML_CONTEXT_BYTES 1024',
-        '#define XML_DTD 1', '#define XML_GE 1', '#define XML_NS 1', '#define HAVE_GETENTROPY 1', '#endif', '']))
-    (source / 'ciuki_expat_pe.h').write_text(
-        '/* CiukiOS glue (not expat): the msvcrt spelling of the process id, and the getentropy that pe_runtime.c defines\n'
-        ' * (random_getentropy.c includes <unistd.h>, whose PE profile header does not declare it) */\n'
-        '#include <stddef.h>\nint __cdecl _getpid(void);\n#define getpid _getpid\nint getentropy(void *, size_t);\n')
-    objects = []
-    for unit in EXPAT_UNITS:
-        obj = out / ('expat-' + unit + '.o')
-        subprocess.run(['clang', *flags, '-w', '-DHAVE_EXPAT_CONFIG_H', '-DXML_STATIC', '-I', str(source),
-                        '-include', str(source / 'ciuki_expat_pe.h'), '-c', str(source / (unit + '.c')),
-                        '-o', str(obj)], check=True, env=env)
-        objects.append(obj)
-    return objects, pin['sha256']
 
 
 def build_module(out):
@@ -288,15 +249,24 @@ def build_module(out):
     subprocess.run(['clang', *flags, '-Wall', '-Wextra', '-Werror', '-Wno-unused-parameter',
                     '-I', str(ROOT / 'sdk/mesa'), '-idirafter', str(ROOT / 'src/kernel/include'),
                     '-c', str(HERE / 's3v_module.c'), '-o', str(module_obj)], check=True, env=env)
-    expat_objects, expat_pin = expat_library(folder, flags, env)
     compiler_runtime = folder / 'pe-compiler-runtime.o'
     subprocess.run(['clang', *flags, '-c', str(HERE / 'pe_runtime.c'), '-o', str(compiler_runtime)], check=True, env=env)
     # the module's boundary: its own cm_* definitions and the link's entry, never the Mesa platform's
     boundary = {s for s in external_definitions(module_obj) if s.startswith(('_cm_', '_CgDllMain'))}
     library, definitions, unresolved, members = package(
         folder, MODULE_FAMILY, driver, core, platform, utilities, 'pe', runtime,
-        extra=[module_obj, compiler_runtime, *expat_objects], keep=lambda s: s in boundary)
-    image = gallium['link_pe'](folder, library, [], MODULE_NAME)
+        extra=[module_obj, compiler_runtime], keep=lambda s: s in boundary)
+    image = gallium['link_pe'](folder, library, [], MODULE_NAME, dead_undefined=('XML_',))
+    # the module links no Expat: xmlconfig.o (whole archive) names XML_* only from the option parser, which s3v never
+    # calls, so lld's /opt:ref must have removed every function that could reach one; proven from the link map
+    link_map = (folder / (MODULE_NAME + '.map')).read_text(errors='replace')
+    # (the forced symbols are listed as <absolute> zeros: they must be the only map lines that name Expat)
+    live = [line.strip() for line in link_map.splitlines()
+            if any(name in line for name in ('driParseConfigFiles', 'driParseOptionInfo', 'generate_hash_secret_salt',
+                                             'writeRandomBytes_getentropy'))
+            or ('XML_' in line and '<absolute>' not in line)]
+    if live:
+        raise ValueError(('live code reaches the Expat option parser, which the module does not link', live))
     readobj = lambda mode: subprocess.check_output(['llvm-readobj', mode, str(image)], text=True)
     exported = sorted(re.findall(r'^\s*Name: (\S+)\s*$', readobj('--coff-exports'), re.M))
     imports, current = {}, None
@@ -309,12 +279,7 @@ def build_module(out):
         match = re.match(r'^\s*Symbol: (\S+)', line)
         if match and current:
             imports[current].append(match.group(1))
-    # round 21: whether any Expat function survived lld's /opt:ref (the original driver never reaches its option parser:
-    # s3v calls no driParse* function), so whether a hash salt is ever drawn in this image
-    link_map = (folder / (MODULE_NAME + '.map')).read_text(errors='replace')
-    expat_in_image = any(name in link_map for name in ('XML_ParserCreate', 'writeRandomBytes_getentropy', 'generate_hash_secret_salt'))
-    result = {'profile': 'pe', 'mesa_sha256': RECIPE['ARCHIVE_SHA256'], 'expat_sha256': expat_pin, 'expat_in_image': expat_in_image,
-              'expat_header_sha256': expat_hash, 'family': MODULE_FAMILY, 'original_driver_units': units,
+    result = {'profile': 'pe', 'mesa_sha256': RECIPE['ARCHIVE_SHA256'], 'expat_header_sha256': expat_hash, 'family': MODULE_FAMILY, 'original_driver_units': units,
               'archive_members': members, 'external_definitions': len(definitions),
               'runtime_dependencies': unresolved, 'runtime_admitted': False,
               'module': {'file': str(image.relative_to(out)), 'sha256': hashlib.sha256(image.read_bytes()).hexdigest(),

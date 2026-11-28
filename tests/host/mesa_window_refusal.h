@@ -30,7 +30,7 @@ static struct {
     int on;
     HDC dc;
     struct render3d_service *service;
-    unsigned requests, releases, swapping, damage, refused, provider_records, open_records;
+    unsigned requests, releases, swapping, damage, refused, provider_records, open_records, queries;
     char provider[256], open[128];
 } window_model;
 /* USER's GPU window region (user32 paint.c w32_user_gl_window): 1 asks for
@@ -65,7 +65,12 @@ void test_gl_diagnostic(const char *line)
  * of the families that include this file). */
 static int window_model_open(const struct ciuki_w32_render3d_args *a)
 {
-    if (!window_model.on || a->kind == CIUKI_DRM_QUERY) return 0;
+    if (!window_model.on) return 0;
+    /* round 22: opengl32's window-first metadata QUERY (mesa.c open_device, round 21 decision 2) follows a window OPEN that
+     * named no family. These families have no module, so the kernel's answer changes nothing for the client (reselect
+     * finds no DLL); the model answers it with a refusal, as a kernel that plans no layout would, rather than reaching the
+     * including test's driver mock, which opens a device for any request. One QUERY at most. */
+    if (a->kind == CIUKI_DRM_QUERY) { window_model.queries++; return -95; }
     assert(a->token == WINDOW_MODEL_TOKEN && a->generation == window_model.service->generation);
     if (a->kind != CIUKI_DRM_OPEN || !drm_window_open_refused(window_model.service)) return 0;
     window_model.refused++;
@@ -112,7 +117,9 @@ static void window_model_case(const char *family, HDC dc, struct render3d_servic
     HGLRC rc = wglCreateContext(dc);
     assert(rc && wglMakeCurrent(dc, rc));
     struct gl_context *c = gl_current();
-    assert(c && !c->mesa_private && !c->mesa_window && *opens == before && !s->drm && !window_model.swapping);
+    assert(c && !c->mesa_private && !c->mesa_window);
+    assert(window_model.queries <= 1 && *opens == before);
+    assert(!s->drm && !window_model.swapping);
     assert(window_model.provider_records == 1);
     if (rgb565) {
         /* No region is asked for a 16 bpp context; no OPEN reaches the kernel. */

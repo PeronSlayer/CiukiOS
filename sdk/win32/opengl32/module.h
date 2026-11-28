@@ -40,6 +40,23 @@
  * ViRGE too (its kernel session is the XRGB1555 screen: s3v_gl.c's 5:5:5 span routines, ledger item). */
 int gl_module_family_555(uint32_t family);
 
+/* fx-gpuhist round 22 (lead decision 3): the Savage, the kernel's classic DRM driver 1 (sdk/mesa/drivers/savage/savage.c
+ * cm_savage_driver, id 1). */
+#define GL_MODULE_FAMILY_SAVAGE 1u
+/* fx-gpuhist round 22 (lead decision 3, docs/design/gpu-historical-ports.md "Round 22"): nonzero for a family whose
+ * hardware renders a window's frame at the 16-bit desktop's own depth AND format, and whose kernel presents windows
+ * (cm_driver.window_present): the window branch of present.c gl_mesa_lease then takes a 16-bit context on a 16-bit
+ * desktop for it, as Windows 98's ICDs of these chips drew windows at the desktop depth. The display's own driver sets
+ * the desktop's 16-bit format, so the family the kernel names (a QUERY at the desktop's size) is the evidence:
+ *   Riva 128, ViRGE  X1R5G5B5 (their kernel sessions admit no other 16-bit mode: gl_module_family_555);
+ *   Savage           R5G6B5: s3savage/platform.c programs every 16 bpp mode as 5:6:5 (red 5@11, green 6@5, blue 5@0),
+ *                    Mesa 7.11's savage_xmesa.c has no 5:5:5 visual, and the kernel's scanout (savage3d.c scanout_valid)
+ *                    refuses a 2-byte source on any other framebuffer layout.
+ * The Gallium families (R300, NV30, SVGA, i915) are not listed: none has a kernel window present (the i915 module
+ * says window_present=0; the others have no cm_driver flag, and the kernel refuses a window drawable's OPEN for a
+ * backend without present_window, core/drm.c), so the answer would change nothing for them. */
+int gl_module_window16(uint32_t family);
+
 /* The DLL that serves a Gallium family ("ciukigl-r300.dll", ...), NULL for
  * the classic families and unknown numbers. */
 const char *gl_module_dll(uint32_t family);

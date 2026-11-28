@@ -729,12 +729,19 @@ static void scenario_window(void)
     CHECK(ciuki_riva_drm_windowed());
     CHECK(cm_device_window_present(d) == 1 && !cm_device_lease_gamma(d) && cm_device_can_follow(d));
     CHECK(!cm_device_open(kernel_call, 0, &w));                    /* one session */
-    /* a window has no front buffer of its own (it is the screen) and no alpha buffer: those contexts are the software's */
-    CHECK(!cm_device_context(d, 0, 0, 0, 0));
+    /* a window has no alpha buffer: that context is the software's. Round 22: a single-buffered one is served (its front buffer is
+     * the window's picture, the plane the kernel copies into the boxes) */
     CHECK(!cm_device_context(d, 0, 1, 8, 0));
     {
+        struct cm_context *single = cm_device_context(d, 0, 0, 0, 0);
+        CHECK(single);
+        if (single) cm_destroy(single);
+    }
+    {
         struct cm_display disp = {.driver = CIUKI_RIVA_DRIVER_ID, .width = WIN_W, .height = WIN_H, .opaque = d, .double_buffer = 0};
-        CHECK(!cm_create(&disp, 0));
+        struct cm_context *single = cm_create(&disp, 0);
+        CHECK(single);
+        if (single) cm_destroy(single);
         disp.double_buffer = 1; disp.width = WIDTH; disp.height = HEIGHT;
         CHECK(!cm_create(&disp, 0));                               /* the screen's size is not this window's */
         disp.width = WIN_W; disp.height = WIN_H;
@@ -819,25 +826,51 @@ static void scenario_window(void)
     draw_window_picture();
     CHECK(!cm_swap(c) && !cm_device_present_window(d, CIUKI_DRM_FRONT, out) && out[0] == 0);
     CHECK(!memcmp(snapshot, vram + FRONT, snapshot_bytes));
-    /* a draw into the SCREEN plane (the front buffer: glDrawBuffer) is outside every box of a window that is moved
-     * or hidden: the kernel refuses the stream whole, the screen is untouched, the program goes on */
+    /* Round 22: the FRONT buffer of a window is the window's picture, not the screen plane (riva_wire.c layout_of: the layout names the
+     * back plane for it), so glDrawBuffer(GL_FRONT) is an ordinary draw into the plane the kernel copies into the boxes: the stream
+     * is verified, the desktop's pixels around are never written, and the present (opengl32 presents a front-buffer flush through
+     * the same PRESENT_WINDOW) shows the picture. Before round 22 such a stream wrote the screen plane at drawable coordinates, was
+     * refused whole by the kernel and the program lost the draw. */
     {
         unsigned rejected = rejected_streams;
         set_window(100, 50, 2, boxes);
         paint_desktop();
         desktop_patch();
         memcpy(snapshot, vram + FRONT, snapshot_bytes);
+        memset(vram + layout.back, 0, layout.texture - layout.back);
         draw_buffer(GL_FRONT);
         draw_window_picture();
-        CHECK(cm_finish(c) != 0);
-        CHECK(rejected_streams > rejected);
-        CHECK(!memcmp(snapshot, vram + FRONT, snapshot_bytes));       /* nothing of the refused stream reached the screen */
-        (void)ciuki_riva_flush();                                  /* drops the recorded error: the next frame is clean */
+        CHECK(!cm_finish(c));
+        CHECK(rejected_streams == rejected && !ciuki_riva_capture_error());
+        CHECK(!memcmp(snapshot, vram + FRONT, snapshot_bytes));       /* nothing reached the screen before the present */
+        CHECK(back_window_checks() >= WIN_W * WIN_H - 64u);           /* the picture is in the window's plane */
+        CHECK(!cm_device_present_window(d, CIUKI_DRM_FRONT, out) && out[0] == 2);
+        CHECK(screen_checks() == 160u * 240u + 120u * 100u);          /* and the present showed it in the boxes */
         draw_buffer(GL_BACK);
         draw_window_picture();
         CHECK(!cm_swap(c));
         CHECK(!cm_device_present_window(d, CIUKI_DRM_FRONT, out) && out[0] == 2);
         CHECK(screen_checks() == 160u * 240u + 120u * 100u);
+    }
+    /* a single-buffered context draws that same picture by default (its draw buffer is the front buffer) and its flush is the frame */
+    {
+        struct cm_context *one = cm_device_context(d, 0, 0, 0, 0);
+        CHECK(one);
+        if (one) {
+            unsigned rejected = rejected_streams;
+            memset(vram + layout.back, 0, layout.texture - layout.back);
+            paint_desktop();
+            desktop_patch();
+            CHECK(cm_make_current(one));
+            draw_window_picture();
+            CHECK(!cm_swap(one));                                  /* a single-buffered swap finishes */
+            CHECK(rejected_streams == rejected && !ciuki_riva_capture_error() && back_window_checks() >= WIN_W * WIN_H - 64u);
+            CHECK(!cm_device_present_window(d, CIUKI_DRM_FRONT, out) && out[0] == 2);
+            CHECK(screen_checks() == 160u * 240u + 120u * 100u);
+            CHECK(*screen_pixel(10, 10) == 0x1111u);               /* the desktop's own pixels are untouched */
+            cm_destroy(one);
+        }
+        CHECK(cm_make_current(c));
     }
     /* A software fallback (the stencil test) writes the back plane through the checked pixel, rows the client library holds in
      * its shadow: they reach the card before the kernel copies the plane, even when no stream follows them (the swap drains). */
@@ -871,8 +904,8 @@ static void scenario_window(void)
             CHECK(inside > 17200u - 600u && inside < 17200u + 600u);
             CHECK(!cm_device_present_window(d, CIUKI_DRM_FRONT, out) && out[0] == 2);
             CHECK(screen_checks() > 0);
-            /* the same fallback drawing the FRONT buffer would write the desktop's pixels through the CPU: the kernel refuses the
-             * screen plane's transfer, the program goes on and the screen keeps what it had */
+            /* the same fallback drawing the FRONT buffer: round 22, the front buffer is the window's picture, so its CPU pixels are
+             * the back plane's (one shadow, no screen plane transfer is asked) and the present shows them */
             {
                 unsigned refusals = kernel.front_transfer_refusals;
                 memcpy(snapshot, vram + FRONT, snapshot_bytes);
@@ -880,10 +913,11 @@ static void scenario_window(void)
                 begin(GL_TRIANGLES);
                 vertex3f(30.0f, 30.0f, 0.0f); vertex3f(230.0f, 50.0f, 0.0f); vertex3f(110.0f, 210.0f, 0.0f);
                 end();
-                (void)cm_finish(s);
-                CHECK(kernel.front_transfer_refusals > refusals);
-                CHECK(!memcmp(snapshot, vram + FRONT, snapshot_bytes));
-                (void)ciuki_riva_flush();
+                CHECK(!cm_finish(s));
+                CHECK(kernel.front_transfer_refusals == refusals && !ciuki_riva_capture_error());
+                CHECK(!memcmp(snapshot, vram + FRONT, snapshot_bytes));   /* not shown before the present */
+                CHECK(!cm_device_present_window(d, CIUKI_DRM_FRONT, out) && out[0] == 2);
+                CHECK(screen_checks() > 0);
                 draw_buffer(GL_BACK);
             }
             disable(GL_STENCIL_TEST);

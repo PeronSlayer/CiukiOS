@@ -160,6 +160,8 @@ int dri1_dma_quiesce(drm_device_t *);
 int dri1_dma_idle(drm_device_t *);
 int dri1_dma_revoke(drm_device_t *, unsigned owner);
 int dri1_dma_reclaim(drm_device_t *, unsigned owner);
+/* Round 22: full idle proof, then the resource pins of the owner's buffers are released (the grants stay). */
+int dri1_dma_unpin(drm_device_t *, unsigned owner);
 int dri1_dma_begin(drm_device_t *, unsigned owner);
 /* Family wrappers pair these on EVERY exit after successful begin. The
  * shared server's lock is required while copying/verifying/executing, not

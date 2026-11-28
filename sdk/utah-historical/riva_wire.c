@@ -121,7 +121,13 @@ static int layout_of(const struct ciuki_drm_info *i, unsigned width, unsigned he
     out->height = i->height;
     out->bpp = 15;
     out->pitch = i->color_pitch;
-    out->front = i->front;
+    /* Round 22 (front-buffer drawing in a window context): a window's front plane is the SCREEN, which the client may neither
+     * draw on (those pixels are the desktop's) nor read; the family has one picture per window, the back plane, which the
+     * kernel's PRESENT_WINDOW copies into the desktop's boxes. The client's layout therefore names that plane for its front
+     * buffer too: a context that draws or reads the front buffer (a single-buffered one, or glDrawBuffer(GL_FRONT) of a double
+     * buffered one) works on the picture the next present shows, which is what a Windows 98 window of this class showed after
+     * glFlush (opengl32 presents a front-buffer flush through the same PRESENT_WINDOW). The lease layout is untouched. */
+    out->front = windowed ? i->back : i->front;
     out->back = i->back;
     out->depth = i->depth;
     out->texture = i->texture;

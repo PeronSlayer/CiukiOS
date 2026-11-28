@@ -275,7 +275,7 @@ void display_drawable_repaint(void *service)
             /* The intact front plane holds the last swapped frame. */
             struct ciuki_w32_render3d_args a={.action=CIUKI_R3D_DRM,.kind=CIUKI_DRM_PRESENT_WINDOW,
                 .context=d->context,.resource=CIUKI_DRM_FRONT,.generation=d->frame_generation,.token=d->handle};
-            w.flags=R3D_WINDOW_RELEASE;   /* fx-anim3d round 4: as the client's own swap */
+            w.flags=R3D_WINDOW_RELEASE|R3D_WINDOW_REPAINT;   /* fx-anim3d round 4: as the client's own swap; round 22: and named a repaint */
             if (!drm_present_window(service,d->owner,&a,&f,&w)) d->repaints++;
             continue;
         }

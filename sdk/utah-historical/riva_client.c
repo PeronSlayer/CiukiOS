@@ -166,6 +166,10 @@ static int client_cpu_plane(void *ctx, unsigned plane, unsigned y)
 {
     (void)ctx;
     if (!c.live || plane >= PLANES || y >= c.lay.height) return fail(-22);
+    /* round 22: a window's front buffer is its back plane (riva_wire.c layout_of): one picture, one shadow, one set of dirty
+     * rows. Two plane records over the same bytes would let the refresh of one overwrite rows the other's CPU stores have not
+     * reached the card yet. */
+    if (plane == 0 && c.lay.front == c.lay.back) plane = 1;
     if (c.stale[plane]) {
         int e;
         /* rows the CPU already changed were uploaded by the stream that made the plane stale */

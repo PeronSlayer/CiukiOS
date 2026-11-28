@@ -304,8 +304,9 @@ void *ciuki_utah_context_create(const struct ciuki_utah_target *t, void *share)
     struct ctx *x, *s = NULL;
     if (!live || !t || t->alpha_bits || t->stencil_bits > MAX_STENCIL) return NULL;
     if (t->window) {
-        /* a window of a windowed session, double buffered: its front plane is the screen */
-        if (!config.windowed || !t->double_buffer || !t->width || !t->height || t->width > config.width ||
+        /* a window of a windowed session. Round 22: single-buffered ones too: the layout's front plane is the window's picture
+         * (riva_wire.c layout_of), so the front buffer is drawn and read there and the next present shows it */
+        if (!config.windowed || !t->width || !t->height || t->width > config.width ||
             t->height > config.height) return NULL;
     } else if (config.windowed || t->width != config.width || t->height != config.height) return NULL;
     if (share && !(s = find(share))) return NULL;

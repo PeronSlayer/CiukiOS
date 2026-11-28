@@ -100,3 +100,62 @@ static void q3_gl16(void)
      * RGB565 bytes. */
     assert(q3_gl16_start(16,16,1)==0);
 }
+/* fx-gpuhist round 22 (lead decision 3): a window context on a 16-bit desktop reaches the Savage hardware. The Savage's 16 bpp
+ * mode is always R5G6B5 (s3savage/platform.c), its colour buffers are R5G6B5 (savage_xmesa.c) and the kernel's windowed swap
+ * copies the plane at the desktop's own depth (savage3d.c scanout_valid), so a 16-bit window context on a 16-bit desktop is
+ * a hardware context; opengl32 asked USER for the physical desktop's mode (gl_screen_mode: w32_user_display_caps in production)
+ * and the kernel's QUERY named the family. The other depth pairings stay on the CPU provider: a 32-bit context never meets a
+ * 16 bpp screen (its XRGB8888 plane cannot be copied onto it), a 16-bit one never meets a 32 bpp screen. */
+static HGLRC savage_window_context(unsigned colorbits,unsigned depthbits,unsigned bpp)
+{
+    display_bpp=bpp; window_mode=1;
+    assert(DeleteDC(model.dc));
+    static uint32_t pixels[640*480]; struct w32_dib dib=test_dib(pixels,640,480,32,0,1);
+    model.dc=w32_gdi_surface_dc(&dib,(POINT){0},0,0);assert(model.dc);
+    PIXELFORMATDESCRIPTOR want={.nSize=40,.nVersion=1,
+        .dwFlags=PFD_DRAW_TO_WINDOW|PFD_SUPPORT_OPENGL|PFD_DOUBLEBUFFER,.iPixelType=PFD_TYPE_RGBA,
+        .cColorBits=(uint8_t)colorbits,.cDepthBits=(uint8_t)depthbits};
+    int format=q3_choose_pfd(model.dc,&want);assert(format);
+    PIXELFORMATDESCRIPTOR got;assert(DescribePixelFormat(model.dc,format,sizeof(got),&got));
+    assert(got.cColorBits==colorbits && SetPixelFormat(model.dc,format,&got));
+    HGLRC rc=wglCreateContext(model.dc);assert(rc);
+    return rc;
+}
+static void savage_window16(void)
+{
+    unsigned opens=model.opens,requests=window_requests,presents=window_presents,swapping=window_swapping;
+    unsigned releases=window_releases,refusals=window_refusals;
+    HGLRC rc=savage_window_context(16,16,16);
+    assert(wglMakeCurrent(model.dc,rc));
+    struct gl_context *c=gl_current();
+    assert(c && c->sw.rgb565 && c->mesa_window && c->mesa_private && model.opens==opens+1 && window_requests==requests+1);
+    assert(model.open_format==16 && model.open_levels==16);
+    w32_glViewport(0,0,640,480);w32_glClearColor(1,0,0,1);
+    for(unsigned frame=0;frame<2;frame++) {
+        w32_glClear(GL_COLOR_BUFFER_BIT|GL_DEPTH_BUFFER_BIT);triangle();
+        assert(w32_glGetError()==GL_NO_ERROR && SwapBuffers(model.dc));
+    }
+    assert(window_presents==presents+2 && window_swapping==swapping+1 && window_releases==releases && window_refusals==refusals);
+    assert(wglMakeCurrent(0,0) && wglDeleteContext(rc) && !model.service->drm);
+    /* a 32-bit context on a 16 bpp desktop: the software provider, never a region */
+    opens=model.opens;requests=window_requests;presents=window_presents;
+    rc=savage_window_context(32,24,16);
+    assert(wglMakeCurrent(model.dc,rc));
+    c=gl_current();
+    assert(c && !c->sw.rgb565 && !c->mesa_window && !c->mesa_private && model.opens==opens && window_requests==requests);
+    assert(wglMakeCurrent(0,0) && wglDeleteContext(rc));
+    /* a 16-bit context on a 32 bpp desktop: the same */
+    rc=savage_window_context(16,16,32);
+    assert(wglMakeCurrent(model.dc,rc));
+    c=gl_current();
+    assert(c && c->sw.rgb565 && !c->mesa_window && !c->mesa_private && model.opens==opens && window_requests==requests);
+    assert(wglMakeCurrent(0,0) && wglDeleteContext(rc));
+    window_mode=0;display_bpp=32;
+    /* the family table (module.h): the families whose hardware renders a window at the desktop's depth and format, and
+     * the ones that do not (no window present in the kernel, or another lane's family) */
+    extern int gl_module_window16(uint32_t);
+    assert(gl_module_window16(1) && gl_module_window16(16) && gl_module_window16(20));
+    for(unsigned f=0;f<24;f++) if(f!=1 && f!=16 && f!=20) assert(!gl_module_window16(f));
+    assert(!gl_module_window16(0x8001u));
+    puts("PASS fx-gpuhist round 22: Savage window context on a 16 bpp desktop is hardware, other depth pairings stay software, family table");
+}

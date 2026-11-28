@@ -132,11 +132,13 @@ class Wiring(unittest.TestCase):
             self.assertEqual((row['shipped'], row['source']), ('binary', 'CIUKIOS.TXZ'), name)
             self.assertLessEqual(set(row['notices']), installed, name)
             self.assertTrue(any('ciukigl-' in x for x in row['in']), name)
-        # round 20: the ViRGE module compiles the pinned Expat and ships its notice
+        # round 22: the ViRGE module links no Expat code, so the inventory, the staged notices and the module's inputs
+        # name Expat only as NetSurf's library
         external = json.loads((ROOT / 'config/release-sources.json').read_text())['external']
-        self.assertTrue(any('ciukigl-s3v' in x for x in external['expat-2.9.0']['in']))
-        self.assertIn('/system/licenses/expat-2.9.0-NOTICE.txt', external['expat-2.9.0']['installed_notices'])
-        self.assertIn('/system/licenses/expat-2.9.0-NOTICE.txt', notices)
+        self.assertFalse(any('ciukigl' in x for x in external['expat-2.9.0']['in']))
+        self.assertEqual(external['expat-2.9.0']['in'], ['/Programs/netsurf'])
+        self.assertNotIn('/system/licenses/expat-2.9.0-NOTICE.txt', external['expat-2.9.0']['installed_notices'])
+        self.assertFalse(any('expat' in k.lower() for k in notices))
         self.assertTrue(any('ciukigl-i915' in x for x in sources['libdrm-intel']['in']))
         self.assertTrue(any('ciukigl-nv30' in x for x in sources['libdrm-2.4.110']['in']))
         config = json.loads((ROOT / 'config/cd-components.json').read_text())

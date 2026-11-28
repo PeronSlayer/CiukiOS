@@ -219,6 +219,12 @@ struct render3d_window {
 #define R3D_WINDOW_ASYNC 1u
 #define R3D_WINDOW_FINISH 2u
 #define R3D_WINDOW_RELEASE 4u
+/* fx-gpuhist round 22: set by the desktop's exposure repaint (display_drawable_repaint) and by nothing else: the copy shows the
+ * LAST COMPLETED frame again. A family whose windowed session has one picture, the back plane (Riva 128, ViRGE), skips it
+ * (-EAGAIN) while that plane holds a frame the client has started to overwrite; the client's own swap follows and shows the
+ * next frame whole, as the render3d path always did ("a frame the client already started to overwrite has no completed-copy
+ * receipt and is skipped"). The client's swap never has this flag. */
+#define R3D_WINDOW_REPAINT 8u
 struct render3d_backend {
     const struct drm_driver *drm;
     uint32_t features;

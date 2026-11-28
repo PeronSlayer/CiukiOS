@@ -306,8 +306,10 @@ int main(void)
     record(60,30,320,240,1,(struct ciuki_drawable_box[]){{60,30,380,270}});
     a=call(client.pid,dh,0,0x1000); assert(!display_drawable_call(&desktop,&a));
     display_drawable_repaint(service);
+    /* round 22: the repaint, and only the repaint, is named so (a family with one picture skips it while the client's next
+     * frame is begun); the client's swap above carried RELEASE alone */
     assert(drm_presents==2 && drm_window.x==60 && drm_args.resource==CIUKI_DRM_FRONT && drm_args.context==21 &&
-           drm_window.flags==R3D_WINDOW_RELEASE);
+           drm_window.flags==(R3D_WINDOW_RELEASE|R3D_WINDOW_REPAINT));
     display_drawable_process_exit(&client);
     assert(!display_drawable_live(client.pid,dh,device.generation));
     display_drawable_barrier();

@@ -14,8 +14,8 @@ by scripts/build_image.py (win32_payloads) from its manifest, never built from t
   CIUKIGL-I915.DLL       softpipe + Mesa i915 + libdrm_intel (family 14, gen2/gen3);
   CIUKIGL-NV30.DLL       softpipe + Mesa nv30 + libdrm_nouveau (family 12, NV30-NV4x);
   CIUKIGL-RIVA128.DLL    the Utah-GLX NV03 driver (Mesa 3.2 core), family 16 (fx-gpuhist round 17);
-  CIUKIGL-S3V.DLL        the original Mesa 6.5.3 s3v DRI client (S3 ViRGE/Trio3D), its X-less loader, the client library
-                         and the pinned Expat its option table needs, family 20 (fx-gpuhist round 20).
+  CIUKIGL-S3V.DLL        the original Mesa 6.5.3 s3v DRI client (S3 ViRGE/Trio3D), its X-less loader and the client
+                         library, family 20 (fx-gpuhist round 20; no Expat code is linked, round 22).
 
 All go to C:\\WINDOWS\\SYSTEM beside the 3dfx modules (scripts/win32/voodoo.py), where LoadLibrary finds
 them: plain system DLLs, so the System File Checker baseline (/windows/system/) covers them.
@@ -72,7 +72,6 @@ NOTICES = {
     '/system/licenses/UtahGLX-UPSTREAM.json': ROOT / 'third_party/utah-glx-historical/UPSTREAM.json',
     '/system/licenses/Mesa-6.5.3-historical-NOTICE.txt': ROOT / 'third_party/mesa-6.5.3-historical/NOTICE.txt',
     '/system/licenses/Mesa-6.5.3-historical-UPSTREAM.json': ROOT / 'third_party/mesa-6.5.3-historical/UPSTREAM.json',
-    '/system/licenses/expat-2.9.0-NOTICE.txt': ROOT / 'docs/licenses/expat-2.9.0-NOTICE.txt',
     '/system/licenses/XorgClientHeaders-NOTICE.txt': ROOT / 'third_party/xorg-client-headers/NOTICE.txt',
     '/system/licenses/XorgClientHeaders-UPSTREAM.json': ROOT / 'third_party/xorg-client-headers/UPSTREAM.json',
 }
@@ -112,7 +111,7 @@ def inputs():
     files += [ROOT / 'sdk/mesa/compat-pe/msvcrt-exports.json']
     files += _files(ROOT / 'src/kernel/include/ciuki', {'.h'})
     files += _files(ROOT / 'src/kernel/drivers/video/riva128', {'.h'})
-    files += [ROOT / 'config/netsurf.json', ROOT / 'docs/licenses/expat-2.9.0-NOTICE.txt']   # the Expat pin and notice
+    files += [ROOT / 'config/netsurf.json']   # the pin of the Expat declarations xmlconfig.c includes (no Expat code is linked)
     for tree in TREES:
         files += _files(ROOT / tree)
     return sorted({p for p in files if p.is_file()})

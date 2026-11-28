@@ -29,9 +29,10 @@
  * windowed session, riva128/nv3_3d_drm.c): a window drawable's request (format 32: opengl32's window region,
  * present.c gl_mesa_lease) opens the session with CIUKI_RIVA_OPEN_WINDOWED; the module's window is the drawable's own
  * box at the origin of the back plane, every request is verified against the desktop's boxes by the kernel, the
- * swap is cm_device_present_window (CIUKI_DRM_PRESENT_WINDOW: the kernel copies the back plane into the boxes), only
- * double-buffered contexts are served (the front plane is the screen), cm_device_window_present answers 1 and
- * the client library's glue replays the 3D state after every request (riva_glue.c). */
+ * swap is cm_device_present_window (CIUKI_DRM_PRESENT_WINDOW: the kernel copies the back plane into the boxes),
+ * cm_device_window_present answers 1 and
+ * the client library's glue replays the 3D state after every request (riva_glue.c). Round 22: single-buffered window contexts are
+ * served as well (the layout's front plane of a window is its picture, riva_wire.c). */
 #include <stdlib.h>
 #include <string.h>
 #ifdef CIUKI_UTAH_PE
@@ -223,9 +224,9 @@ static struct cm_context *make_context(struct cm_device *d, struct cm_context *s
     struct cm_context *c;
     if (!d || !known(d) || (share && share->device != d)) return NULL;
     if (d->probe && !d->begun && probe_begin(d)) return NULL;
-    /* a window's front plane is the screen: only a back buffer is the client's (opengl32 then keeps the window on
-     * its software provider) */
-    if (d->windowed && !double_buffer) return NULL;
+    /* Round 22: a window's single-buffered context is served too. Its front plane is not the screen (which the client may
+     * neither draw on nor read) but the window's picture, the back plane the kernel copies into the desktop's boxes
+     * (riva_wire.c layout_of): opengl32 presents a front-buffer flush through the same PRESENT_WINDOW. */
     t.width = d->windowed ? d->win_width : d->config.width;
     t.height = d->windowed ? d->win_height : d->config.height;
     t.double_buffer = double_buffer != 0;

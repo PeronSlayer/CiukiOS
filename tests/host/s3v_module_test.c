@@ -198,6 +198,51 @@ static void scenario_render(void)
            k.submits, k.packets);
 }
 
+/* Round 22 (lead decision 4): a single-buffered context on a lease draws on the screen plane (the lease's own pixels) and its
+ * glClear is the engine's 2D Rectangle Fill of that plane too. The front branch of s3vUpdateClipping programmed a height of
+ * h - 1 lines (upstream (x1 << 16) | y1), which left the last row uncleared; with the patch the fill is W - 1 and H as the
+ * databook states, the whole plane is painted by the engine, and every packet passes the real verifier (k.refused == 0). */
+static void scenario_front(void)
+{
+    struct ciuki_w32_render3d_args r = lease_request(LEASE_TOKEN, SCREEN_W, SCREEN_H, 16);
+    struct cm_device *d;
+    struct cm_context *c;
+    model_reset(0);
+    c = open_context(&r, &d, 0);
+    CHECK(d && c);
+    if (!c) return;
+    GLP(fn_ffff, "glClearColor")(0.0f, 0.0f, 1.0f, 0.0f);
+    GLP(fn_u, "glClear")(GL_COLOR_BUFFER_BIT);
+    CHECK(cm_finish(c) == 0);
+    CHECK(k.fills == 1 && k.refused == 0 && k.fill_pixels == SCREEN_W * SCREEN_H);
+    CHECK(pixel(0, 0, 0) == 0x001f && pixel(0, SCREEN_W - 1, 0) == 0x001f && pixel(0, 0, SCREEN_H - 1) == 0x001f &&
+          pixel(0, SCREEN_W - 1, SCREEN_H - 1) == 0x001f);     /* the last row and column too (upstream stopped a line short) */
+    CHECK(pixel(k.owner.layout.back, 5, 5) == 0xa5a5);          /* nothing else was written */
+    {
+        unsigned char rgb[3] = {0, 0, 0};
+        GLP(fn_read, "glReadPixels")(7, SCREEN_H - 1, 1, 1, GL_RGB, GL_UNSIGNED_BYTE, rgb);
+        CHECK(rgb[0] == 0 && rgb[1] == 0 && rgb[2] == 248);     /* the CPU sees the engine's last row */
+    }
+    /* what the fill cannot describe stays on the CPU: a scissor box, a masked channel */
+    {
+        const unsigned fills = k.fills;
+        GLP(fn_ffff, "glClearColor")(1.0f, 0.0f, 0.0f, 0.0f);
+        GLP(fn_u, "glEnable")(GL_SCISSOR_TEST);
+        GLP(fn_iiii, "glScissor")(10, 10, 20, 20);
+        GLP(fn_u, "glClear")(GL_COLOR_BUFFER_BIT);
+        CHECK(cm_finish(c) == 0 && k.fills == fills && k.refused == 0);
+        GLP(fn_u, "glDisable")(GL_SCISSOR_TEST);
+        GLP(fn_mask, "glColorMask")(1, 0, 1, 1);
+        GLP(fn_u, "glClear")(GL_COLOR_BUFFER_BIT);
+        CHECK(cm_finish(c) == 0 && k.fills == fills && k.refused == 0);
+        GLP(fn_mask, "glColorMask")(1, 1, 1, 1);
+        GLP(fn_u, "glClear")(GL_COLOR_BUFFER_BIT);
+        CHECK(cm_finish(c) == 0 && k.fills == fills + 1 && pixel(0, 3, 3) == 0x7c00 && k.refused == 0);
+    }
+    cm_device_close(d);
+    printf("module: single-buffered lease context cleared by the engine's rectangle fill, whole plane, verified\n");
+}
+
 static void scenario_window(void)
 {
     struct ciuki_w32_render3d_args r = lease_request(WINDOW_TOKEN, 200, 150, 16);
@@ -384,6 +429,7 @@ int main(int argc, char **argv)
     cm_platform_initialize();
     if (!strcmp(name, "proc")) scenario_proc();
     else if (!strcmp(name, "render")) scenario_render();
+    else if (!strcmp(name, "front")) scenario_front();
     else if (!strcmp(name, "window")) scenario_window();
     else if (!strcmp(name, "rebind")) scenario_rebind();
     else if (!strcmp(name, "probe")) scenario_probe();

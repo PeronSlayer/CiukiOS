@@ -157,6 +157,19 @@ static int unpin_owner(drm_device_t *d, unsigned owner)
     return 0;
 }
 
+/* fx-gpuhist round 22: the resource pins of a request that is over. A dispatched buffer keeps its pin until the slot is reused or
+ * reclaimed (the engine may still read what the pin names); a frontend that needs the owner free of pins between requests
+ * (the ViRGE session changes its swap mode, clip and origin only with none outstanding) proves FULL idle here first, and then
+ * every pin of the owner's buffers is released, a failing token staying attached as in every other unpin. */
+int dri1_dma_unpin(drm_device_t *d, unsigned owner)
+{
+    if (!d || !d->platform || !owner) return -EINVAL;
+    if (d->submitting || d->resource_callback || d->preparing) return -EBUSY;
+    int e = idle_callback(d);
+    if (e) return e;
+    return unpin_owner(d, owner);
+}
+
 int dri1_dma_quiesce(drm_device_t *d)
 {
     if (!d || !d->platform) return -EINVAL;

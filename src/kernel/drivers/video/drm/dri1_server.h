@@ -15,6 +15,10 @@ struct dri1_server_context {
     uint32_t id, owner, flags;
     void *tag;
     bool live;
+    /* fx-gpuhist round 22: a context the KERNEL made for its own frontend client (dri1_server_context_create_kernel),
+     * not one the native DRI module made for an X client: it has no DRIContextPriv tag and never takes part in the
+     * module's DRISwapContext (the physical driver hands the engine between 2D and 3D itself). */
+    bool kernel;
 };
 struct dri1_server_drawable { uint32_t id, owner; };
 struct dri1_server_version {
@@ -80,6 +84,9 @@ int dri1_server_resource_end(struct dri1_server *);
 int dri1_server_close(struct dri1_server *);
 int dri1_server_auth(struct dri1_server *, uint32_t);
 int dri1_server_context_create(struct dri1_server *, uint32_t owner, uint32_t *);
+/* The same context for a kernel frontend's own client (fx-gpuhist round 22): lockable without a DRI module tag and never
+ * passed to the swap handler. The lock, the current-context record and the SHM word keep the same rules. */
+int dri1_server_context_create_kernel(struct dri1_server *, uint32_t owner, uint32_t *);
 int dri1_server_context_destroy(struct dri1_server *, uint32_t);
 int dri1_server_context_flags(struct dri1_server *, uint32_t, unsigned);
 int dri1_server_context_tag(struct dri1_server *, uint32_t, void *, bool remove);

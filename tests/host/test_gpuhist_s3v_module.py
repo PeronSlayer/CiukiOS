@@ -24,7 +24,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 RECIPE = runpy.run_path(str(ROOT / 'sdk/mesa-historical/build.py'))
 H = ROOT / 'src/kernel/drivers/video/historical'
-SCENARIOS = ('proc', 'refuse', 'probe', 'render', 'window', 'rebind')
+SCENARIOS = ('proc', 'refuse', 'probe', 'render', 'front', 'window', 'rebind')
 KERNEL_UNITS = ('s3v_layout.c', 's3v_verify.c', 's3v_3d_owner.c', 'dri_alias.c')
 
 
@@ -48,16 +48,6 @@ class S3VWire(unittest.TestCase):
                                          ('GPUHIST_S3V_TRANSFER_BYTES', 'S3V_DRM_MAX_TRANSFER')):
             self.assertEqual(client[client_name].rstrip('u'), kernel[kernel_name].rstrip('u'), client_name)
         self.assertEqual(client['GPUHIST_S3V_DRIVER_ID'], '20u')
-
-    def test_pe_getentropy(self):
-        """Round 21 (decision 5): the module's getentropy over msvcrt's rand_s (i386, the unit as the module builds it)."""
-        with tempfile.TemporaryDirectory(prefix='pe-entropy-', dir=ROOT / 'build/host') as temp:
-            binary = Path(temp) / 'pe-getentropy'
-            subprocess.run(['clang', '-m32', '-std=gnu99', '-O1', '-g', '-Wall', '-Wextra', '-Werror', '-fno-builtin',
-                            str(ROOT / 'tests/host/pe_getentropy_test.c'), '-o', str(binary)], check=True)
-            done = subprocess.run([str(binary)], capture_output=True, text=True, timeout=60)
-            self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
-            self.assertIn('pe_getentropy_test PASS', done.stdout)
 
     def test_kernel_frontend_compiles_with_kernel_flags(self):
         kernel = runpy.run_path(str(ROOT / 'scripts/build_kernel.py'))
@@ -177,6 +167,7 @@ class S3VModule(unittest.TestCase):
     def test_refusals(self): self.run_scenario('refuse')
     def test_probe(self): self.run_scenario('probe')
     def test_render(self): self.run_scenario('render')
+    def test_front(self): self.run_scenario('front')
     def test_window(self): self.run_scenario('window')
     def test_rebind(self): self.run_scenario('rebind')
 

@@ -376,26 +376,28 @@ removed. Original archive/exposed source bytes remain unchanged.
     FIXME) by the kernel's own verified BitBLT: a CiukiOS addition, upstream code unchanged.
 39. PE module build (`sdk/mesa-historical/target.py build_module`, CiukiOS recipe, no upstream line changed):
     the family archive of item 38, the module unit, `sdk/mesa-historical/pe_runtime.c` (the two MSVC compiler
-    contracts `__chkstk`/`_fltused`), `sdk/mesa/pe_runtime.c` (Windows 98 CRT adapters, its two platform entries
-    renamed so the module's own `cm_platform_*` call them) and Expat 2.9.0 (the project's pin, `config/netsurf.json`,
-    sources byte for byte, `XML_STATIC`, the configure defaults of `sdk/netsurf/build.py`) are linked by the Gallium
-    modules' `link_pe` into `ciukigl-s3v.dll`: every external definition except the `cm_*` boundary and the entry
-    is renamed into the `gpuhist_s3v_` namespace; the image imports `msvcrt.dll` only. Round 21 (lead decision 5)
-    replaced round 20's `XML_POOR_ENTROPY` (clock and process id for the hash salt): Expat's own high quality
-    provider `getentropy` (`HAVE_GETENTROPY`, `lib/random_getentropy.c`, unmodified) is compiled, and
-    `sdk/mesa-historical/pe_runtime.c` (CiukiOS glue) answers it over msvcrt's `rand_s`, which is Wine 10.0 msvcrt
-    `rand_s` -> `RtlGenRandom` -> advapi32 `SystemFunction036` -> the kernel's strong entropy service
-    `CIUKI_SYS_GETENTROPY` (`sdk/win32/advapi32/security.c`), the source the CryptoAPI provider and the HTTPS stack use.
-    Fact found while doing it: lld's `/opt:ref` removes the whole of Expat from the image (the original s3v driver
-    calls no `driParse*` function, so nothing reaches Expat; the link map has no Expat symbol and the DLL no Expat
-    string; `manifest.json` records `expat_in_image`), so no hash salt is drawn there today.
+    contracts `__chkstk`/`_fltused`) and `sdk/mesa/pe_runtime.c` (Windows 98 CRT adapters, its two platform entries
+    renamed so the module's own `cm_platform_*` call them) are linked by the Gallium modules' `link_pe` into
+    `ciukigl-s3v.dll`: every external definition except the `cm_*` boundary and the entry is renamed into the
+    `gpuhist_s3v_` namespace; the image imports `msvcrt.dll` only. Round 22 (lead decision 2): **no Expat code is
+    compiled or linked.** The original `xmlconfig.c` is in the archive (the whole archive is linked) and includes the
+    pinned Expat declarations (`expat.h`, `expat_external.h`: compile-time only), but the s3v driver calls no `driParse*`
+    function, so lld's `/opt:ref` removes everything that names Expat's `XML_*` functions. Round 20-21 had compiled and
+    linked the pinned Expat 2.9.0 (with a `getentropy` shim for its hash salt) only to satisfy the link; round 22 links
+    without it: `sdk/gallium/profiles.py link_pe(dead_undefined=('XML_',))` repeats a link whose only undefined symbols
+    are `XML_*` with `/force:unresolved` (any other undefined symbol still fails), and `build_module` then proves from
+    the link map that no live code reaches the option parser (`driParseConfigFiles`, `driParseOptionInfo`, the hash-salt
+    functions) and that the forced symbols are the only map lines that name Expat; a live reference refuses the build.
+    The image, its imports and its SHA-256 do not change (the dropped code was dead), and the release inventory, the
+    staged notices and the module's build inputs no longer name Expat for this module (NetSurf's own Expat is unchanged).
 40. `s3v_state.c` (build copy; round 21, lead decision 4: the hardware clear): `s3vDDClear`'s own hardware branch (`#if 1 /*
     soft (0)/hw (1)*/`, a 2D Rectangle Fill packet 0xa4d4..0xa50c, ROP 0xF0, DB019-B 15.4.4.2) is selected again where
     round 20 had selected the software branch, with these changes to what upstream shipped: (a) a new function
     `s3vHardwareClearBits` (a CiukiOS addition) names the buffers of `mask` the fill may clear (the whole drawable: no
     scissor box, which the shipped code ignored by its own FIXME; the colour planes' three colour channels writable; the
-    back buffer only, because the front-buffer branch of `s3vUpdateClipping` programs a rectangle height of `y1 = h - 1`
-    lines; a writable depth buffer), the colour fill runs only when the colour buffer is named (it ran whatever `mask`
+    buffer the context draws to (round 22: the back buffer of a double-buffered context and, with the correction of item 42,
+    the screen plane of a single-buffered one; round 21 kept the front buffer on the CPU because the front branch of
+    `s3vUpdateClipping` programs a rectangle height of `y1 = h - 1` lines); a writable depth buffer), the colour fill runs only when the colour buffer is named (it ran whatever `mask`
     asked), and every other bit of `mask` goes to `_swrast_Clear` (the shipped code left them uncleared); (b)
     `s3vDDClearColor` converted nothing: it passed the float colour to `s3vPackColor`'s `GLubyte` parameters (0 or 1 for any
     colour) and now converts with `UNCLAMPED_FLOAT_TO_UBYTE`; (c) the depth fill's clip was `(0, cw)` x `(0, ch)`, one
@@ -408,3 +410,13 @@ removed. Original archive/exposed source bytes remain unchanged.
     module's Mesa 7 makes that free; Mesa 6.5.3's `_mesa_make_current` runs `_mesa_resizebuffers`, which raises
     `GL_INVALID_OPERATION` inside `glBegin`/`glEnd`, so every Begin/End block through opengl32 failed (found by the WGL-level
     test `tests/host/s3v_wgl_test.c`).
+42. `s3v_state.c` (build copy; round 22, lead decision 4: the front-buffer clear): the front branch of `s3vUpdateClipping`
+    programmed `ScissorWH = (x1 << 16) | y1` with `x1 = x0 + w - 1` and `y1 = y0 + h - 1` (absolute coordinates: a rectangle of
+    `h - 1` lines, and for a window not at the origin a width field of `x0 + w - 1`) and `DestXY = 0`, so a fill began at the
+    screen's corner while the clip was the window's. It now programs `((w - 1) << 16) | h` (DB019-B 15.4.4.2: RWIDTH is W - 1,
+    RHEIGHT is H, the line count) and `DestXY = (x0 << 16) | y0` (the window's corner). `s3vDDClear` reads these two
+    registers only on the front branch (the back branch and the swap keep theirs), and `s3vHardwareClearBits` now names the
+    buffer the context draws to, `BUFFER_BIT_FRONT_LEFT` for a single-buffered context, so its glClear is the engine's
+    fill of the screen plane (the verifier admits it for a lease's own screen plane, never for a windowed client's). Host
+    evidence: `tests/host/s3v_module_test.c front` (the whole plane, the last row too, the scissor and colour-mask cases
+    on the CPU) and, over the real retained owner and a register-level chip, `tests/host/s3v_retained_test.c`.
