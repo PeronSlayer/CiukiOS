@@ -232,10 +232,21 @@ static void channel_poll(struct channel *c, unsigned side, uint32_t events)
     poll_wake(&c->poll[side], events);
     irq_restore(f);
 }
-/* Listening descriptors (DESKTOP_LISTEN) are one class: their readiness is
- * a pending link of the poller's own service (channel_listen_poll_events),
- * published by channel_service_offered. */
-static struct poll_head listen_poll;
+/* Listening descriptors (DESKTOP_LISTEN): their readiness is a pending link
+ * of the poller's own service (channel_listen_poll_events), published by
+ * channel_service_offered. fx-pollherd round 2: one head per namespace and
+ * service, as a Linux listening socket has its own queue, woken by its own
+ * sk_data_ready when a connection reaches it (net/core/sock.c v6.12
+ * sock_def_readable: wake_up_interruptible_sync_poll(&wq->wait, ...) on
+ * that socket's sk_wq); round 1 had one head for every listener. Native services are
+ * 1..CIUKI_SECURITY_SERVICE_DESKTOP, Win32 ones 1..2 (W32_SERVICE_*); index
+ * 0 takes an out-of-range number, which no registered server can have. */
+#define LISTEN_HEADS (CIUKI_SECURITY_SERVICE_DESKTOP + 1u)
+static struct poll_head listen_poll[2][LISTEN_HEADS];
+static struct poll_head *listen_head(bool w32, uint32_t service)
+{
+    return &listen_poll[w32 ? 1 : 0][service < LISTEN_HEADS ? service : 0];
+}
 static bool channel_ui_authority(struct process *p)
 {
     for (unsigned i = 0; i < CIUKI_OPEN_MAX; i++) {
@@ -1205,7 +1216,7 @@ int channel_poll_events(struct desktop_description *d)
  * pipe or mailslot end, or a listening descriptor (ciuki/pollwait.h). */
 struct poll_head *channel_poll_head(struct desktop_description *d)
 {
-    if (d->kind == DESKTOP_LISTEN) return &listen_poll;
+    if (d->kind == DESKTOP_LISTEN) return listen_head(d->u.listen.w32, d->u.listen.service);
     struct channel *c = d->u.endpoint.channel;
     if (c->mailslot) return mailslot_poll_head(d);
     return &c->poll[d->u.endpoint.side];
@@ -1512,13 +1523,27 @@ static void channel_security_message(struct channel *c, unsigned side, struct ci
  * waits: the W32 service wait (w32_changed_wake) and poll, as a delivered
  * message does in channel_send. Same context and rules: thread context of
  * the connecting process, no lock held, no allocation. fx-pollherd: only
- * the polls of listening descriptors scan again (all of them: the link's
- * service is matched by channel_listen_poll_events), not every poller. */
-void channel_service_offered(void)
+ * the polls of listening descriptors scan again, not every poller; round
+ * 2: only those of the link's namespace and service. */
+void channel_service_offered(bool w32, uint32_t service)
 {
     if (w32_changed_wake) w32_changed_wake();
     uint32_t f = irq_save();
-    poll_wake(&listen_poll, POLLIN);
+    poll_wake(listen_head(w32, service), POLLIN);
+    irq_restore(f);
+}
+/* fx-pollherd round 2: a listening descriptor's readiness also reads the
+ * caller's service role (security_service_server, the Win32 registration),
+ * so a change of who serves a service is published as a pending link is:
+ * a role holder becoming live (proc_publish) and a Win32 registration
+ * (W32_SVC_REGISTER). Rare; every listener head is walked (a role maps to
+ * several services and both namespaces). Thread context. Before, nothing
+ * published it: a poll already waiting kept waiting until another link. */
+void channel_service_roles_changed(void)
+{
+    uint32_t f = irq_save();
+    for (unsigned n = 0; n < 2; n++)
+        for (unsigned s = 0; s < LISTEN_HEADS; s++) poll_wake(&listen_poll[n][s], POLLIN);
     irq_restore(f);
 }
 static void channel_link_output(struct channel *c, unsigned side, int32_t fd, struct ciuki_security_link *out)
@@ -1593,7 +1618,7 @@ int channel_security_link(struct process *p, uint32_t operation, const struct ci
     c->service=in->service; c->service_generation=generation;
     d->object.inheritable=false; desktop_fd(server,fds[1])->object.inheritable=false;
     channel_link_output(c,0,fds[0],out);
-    channel_service_offered();
+    channel_service_offered(false,in->service);
     return 0;
 }
 /* fx-xf5 round 3 (abi.h CIUKI_SECURITY_SERVICE_FILE). PUT: the client end

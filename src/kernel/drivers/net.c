@@ -175,13 +175,16 @@ const char *net_link_text(enum net_link state)
  * poll() waiters: the adapter records below (start, link, quarantine,
  * stop, NDIS publication), suspend/resume, the administrative state and
  * the stack's address (lwip/stack.c). Frame counters do not move it. */
-extern void net_input_changed(void) __attribute__((weak));
+/* fx-pollherd round 2: /dev/net's own poll head (ciuki/pollwait.h). */
+#include <ciuki/pollwait.h>
+static struct poll_head state_poll;
+struct poll_head *net_state_poll_head(void) { return &state_poll; }
 static uint32_t state_serial = 1;
 uint32_t net_state_serial(void) { return __atomic_load_n(&state_serial, __ATOMIC_ACQUIRE); }
 void net_state_changed(void)
 {
     __atomic_add_fetch(&state_serial, 1u, __ATOMIC_RELEASE);
-    if (net_input_changed) net_input_changed();
+    if (net_poll_publish) net_poll_publish(&state_poll, POLLIN);
 }
 static void record(struct netif *d)
 {

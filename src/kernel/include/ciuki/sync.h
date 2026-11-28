@@ -122,6 +122,11 @@ void kwait_wake_io(struct kwait *q);
  * saturating count; the worker visits one waiter per continuation. Cancel
  * q->notification before retiring queue storage. */
 void kwait_wake_irq(struct kwait *q, bool io);
+/* fx-pollherd round 2: a private queue (one owner-less waiter, a poll call's
+ * or a socket request's own wait): its waiters runnable from any context in
+ * O(1), without predicates, I/O boost or donation walks; each re-tests its
+ * own predicate when it runs. Not for shared or owned queues. */
+void kwait_wake_direct(struct kwait *q);
 void kwait_set_owner(struct kwait *q, struct task *owner);
 void ksync_task_ready(struct task *t) __attribute__((weak));
 void ksync_priority_changed(struct task *t) __attribute__((weak));

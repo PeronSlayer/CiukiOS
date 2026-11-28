@@ -1494,6 +1494,8 @@ python3 -B -m unittest discover -s "$root/tests/host/proc" -p test_w32srv.py
 
 # F0-46: instrument executed production IRQ and deferred paths.
 python3 -B "$root/tests/host/irq_work_replay.py"
+# fx-pollherd round 2: the input poll's wake latency under a busy device worker.
+python3 -B -m unittest discover -s "$root/tests/host" -p test_pollherd_latency.py
 
 # f5-05B real CIUKI_SYS_W32 backend over production VM/sections, H0 only.
 python3 -B -m unittest discover -s "$root/tests/host/win32" -p test_kernel_loader.py

@@ -35,12 +35,15 @@ int media_cd_devctl(struct process *p, struct storage *s, uint32_t op, uint32_t 
  * drive publication/withdrawal, optical media transition or USB enumeration
  * error bumps one serial and wakes poll(). /dev/media stays readable until
  * its description has read the state again. */
-extern void net_input_changed(void) __attribute__((weak));
+/* fx-pollherd round 2: /dev/media's own poll head (ciuki/pollwait.h). */
+#include <ciuki/pollwait.h>
+static struct poll_head media_poll;
+struct poll_head *media_poll_head(void) { return &media_poll; }
 static uint32_t media_serial = 1;
 void media_state_changed(void)
 {
     __atomic_fetch_add(&media_serial, 1u, __ATOMIC_RELEASE);
-    if (net_input_changed) net_input_changed();
+    if (net_poll_publish) net_poll_publish(&media_poll, POLLIN);
 }
 void vfs_namespace_changed(void)
 {

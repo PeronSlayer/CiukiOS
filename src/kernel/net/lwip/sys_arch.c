@@ -583,6 +583,16 @@ void cu_waiter_wake(struct cu_waiter *w)
     kwait_wake_all(&w->queue);
 #endif
 }
+/* fx-pollherd round 2: the same from any context, an interrupt included
+ * (core/sync.c kwait_wake_direct: O(1), no predicate or donation walk). */
+void cu_waiter_wake_any(struct cu_waiter *w)
+{
+#ifdef LWIP_HOST
+    pthread_cond_broadcast(waiter_condition(w));
+#else
+    kwait_wake_direct(&w->queue);
+#endif
+}
 
 unsigned cu_mbox_count(sys_mbox_t m)
 {

@@ -23,8 +23,6 @@ struct poll_operation {
     struct process *process;
     const struct task *task;            /* the polling task (signals) */
     uint32_t fds[(CIUKI_OPEN_MAX + 31) / 32]; /* descriptors polled (POLLNVAL) */
-    unsigned device_seen;               /* device sequence at the last scan */
-    bool devices;                       /* an entry on the device head */
     bool registered;                    /* entries added (first blocking scan done) */
     bool linked;                        /* on `pollers` */
     bool waiter_ready;                  /* cu_waiter_init done */

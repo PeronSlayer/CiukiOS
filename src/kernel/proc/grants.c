@@ -72,13 +72,14 @@ static void timing_frame(bool trusted)
 static bool input_trusted_now(void) { return input_secure_trusted && input_secure_trusted(); }
 static bool user_active(void)
 { return grant_owner && !console_trusted && user_session == active_session; }
-extern void net_input_changed(void) __attribute__((weak));
 /* fx-lockspin: an input poller re-evaluates grant_input_readable when the
- * console changes hands, even if no new event is queued. */
+ * console changes hands, even if no new event is queued. fx-pollherd round
+ * 2: the input queue's own head (drivers/i8042.c), no other poll. */
+#include <ciuki/pollwait.h>
 static void console_changed(void)
 {
     if (display_console_changed) display_console_changed();
-    if (net_input_changed) net_input_changed();
+    if (net_poll_publish && input_poll_head) net_poll_publish(input_poll_head(), POLLIN);
 }
 /* User-domain pixels that may still reach scanout after concealment. */
 static bool user_draining(void)

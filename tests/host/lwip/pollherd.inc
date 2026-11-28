@@ -4,7 +4,8 @@
  * an entry that asked only POLLPRI is skipped by the POLLIN key (Linux
  * pollwake); a poll on two sockets that both receive is woken once. The
  * wake counters are the adapter's (net_poll_stats); a query (timeout 0)
- * registers nothing.
+ * registers nothing. Round 2: two blocking receives wait on their own
+ * sockets' heads; another socket's datagram reaches neither.
  * SPDX-License-Identifier: GPL-2.0-only */
 #include <ciuki/pollwait.h>
 struct herd_job {
@@ -48,6 +49,15 @@ static void herd_wait_readable(int fd)
         if (net_poll(&client,&q,1,0,NULL)==1 && (q.revents&POLLIN)) return;
         CHECK(cu_now()<end); cu_sleep(1);
     }
+}
+/* Round 2: a blocking receive on its own thread. */
+struct herd_receive { int fd, result; _Atomic bool done; };
+static void *herd_receiver(void *arg)
+{
+    struct herd_receive *r=arg; char buffer[16];
+    r->result=net_socket_io(&client,r->fd,buffer,sizeof(buffer),0,NULL,false,NULL);
+    atomic_store(&r->done,true);
+    return NULL;
 }
 static void herd_drain(int fd)
 {
@@ -101,8 +111,41 @@ static void pollherd_socket_tests(void)
     CHECK(s7.wakes==s6.wakes+1 && !s7.pollers);
     herd_drain(a); herd_drain(b);
 
-    CHECK(!file_close(&client,a) && !file_close(&client,b) && !file_close(&client,c)); drain();
+    /* 5. Round 2: the adapter's own blocking calls wait on their socket's
+     * head (lwIP select_cb / per-netconn semaphores), not on the shared
+     * queue. Two blocking receives on D and E; a datagram for B (no blocked
+     * call) reaches neither; one for D reaches D's request only (one event
+     * wake) and returns it while E keeps waiting; one for E returns E. */
+    int d=call(CIUKI_SYS_SOCKET,AF_INET,SOCK_DGRAM,0,0), e=call(CIUKI_SYS_SOCKET,AF_INET,SOCK_DGRAM,0,0);
+    CHECK(d>=0 && e>=0);
+    struct ciuki_sockaddr_in pd=address(30112),pe=address(30113);
+    CHECK(!net_socket_bind(&client,d,&pd,NULL) && !net_socket_bind(&client,e,&pe,NULL));
+    struct herd_receive rd={.fd=d},re={.fd=e};
+    pthread_t td,te;
+    struct net_poll_stats r0=herd_stats();
+    CHECK(!pthread_create(&td,NULL,herd_receiver,&rd) && !pthread_create(&te,NULL,herd_receiver,&re));
+    uint64_t end=cu_now()+3000;
+    while (herd_stats().request_sleeps<r0.request_sleeps+4) { CHECK(cu_now()<end); cu_sleep(1); }
+    cu_sleep(20);
+    struct net_poll_stats r1=herd_stats();
+    herd_send(c,30111); herd_wait_readable(b); cu_sleep(20);
+    struct net_poll_stats r2=herd_stats();
+    CHECK(!atomic_load(&rd.done) && !atomic_load(&re.done) && r2.request_event_wakes==r1.request_event_wakes);
+    herd_send(c,30112);
+    CHECK(!pthread_join(td,NULL) && rd.result==1);
+    cu_sleep(20);
+    struct net_poll_stats r3=herd_stats();
+    CHECK(!atomic_load(&re.done) && r3.request_event_wakes==r2.request_event_wakes+1);
+    herd_send(c,30113);
+    CHECK(!pthread_join(te,NULL) && re.result==1);
+    herd_drain(b);
+
+    CHECK(!file_close(&client,a) && !file_close(&client,b) && !file_close(&client,c));
+    CHECK(!file_close(&client,d) && !file_close(&client,e)); drain();
     printf("PASS fx-pollherd sockets: unpolled socket's datagram wakes nobody (wakes %llu->%llu), polled socket wakes its poller once, "
            "POLLPRI-only entry skipped by the POLLIN key, two-socket poll woken once; queries register nothing\n",
            (unsigned long long)s1.wakes,(unsigned long long)s2.wakes);
+    printf("PASS fx-pollherd round 2 blocking calls: a datagram for a socket without a blocked call reaches no blocked receive "
+           "(event wakes %llu->%llu); one for D wakes D's request only (+1) and E keeps waiting; one for E returns E\n",
+           (unsigned long long)r1.request_event_wakes,(unsigned long long)r2.request_event_wakes);
 }

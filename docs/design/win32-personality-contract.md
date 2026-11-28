@@ -4848,3 +4848,187 @@ No new record. cpustat context switches a second during a window drag or
 a message storm fall by the poller wakes that had no work: two per
 channel message for every native program in `poll()` (and for the
 adapter's blocking socket calls), beside the targeted ones that remain.
+
+## Amendment fx-pollherd round 2 (2026-11-28): every pollable object has its own head; the adapter's blocking calls wait on their socket
+
+Lead decisions of 2026-11-27 23:45 (`docs/directives/fx-pollherd.md`, "Round 2"):
+the class heads of round 1 are split per object, a service role registered
+while a poll waits is published, the lwIP adapter's own blocking calls get
+per-socket waits, and the input wake latency through the device worker is
+measured under load. Kernel internal: no record, syscall, message, constant
+or ABI field changes; no user-mode change.
+
+### Sources (in addition to round 1's)
+
+- Linux v6.12 `drivers/input/evdev.c`
+  (https://raw.githubusercontent.com/torvalds/linux/v6.12/drivers/input/evdev.c):
+  `evdev_pass_values` ends with `wake_up_interruptible_poll(&client->wait,
+  EPOLLIN | EPOLLOUT | EPOLLRDNORM | EPOLLWRNORM)`; it runs inside the
+  device's event path, which `drivers/input/input.c` documents as "called
+  with dev->event_lock held and interrupts disabled" (`input_pass_values`;
+  `input_event` takes `spin_lock_irqsave(&dev->event_lock, flags)`). The
+  input device's readers are woken where the event is produced, from any
+  context, with no deferred walk. `evdev_poll` registers with
+  `poll_wait(file, &client->wait, wait)`.
+- Linux v6.12 `kernel/sched/wait.c`: `__wake_up` ->
+  `__wake_up_common_lock` takes `spin_lock_irqsave(&wq_head->lock, flags)`:
+  a wait queue head is woken from interrupt context.
+- Linux v6.12 `fs/notify/notification.c` `fsnotify_insert_event`: after
+  queueing, `wake_up(&group->notification_waitq)`: each notification group
+  (an inotify instance, our armed directory watch) has its own queue.
+- Linux v6.12 `net/core/sock.c`: `sock_def_readable` wakes the socket's own
+  queue (`wake_up_interruptible_sync_poll(&wq->wait, EPOLLIN | EPOLLPRI |
+  EPOLLRDNORM | EPOLLRDBAND)`, `wq = sk->sk_wq`), and `sk_wait_data`, the
+  blocking receive, sleeps on the same queue (`add_wait_queue(sk_sleep(sk),
+  &wait)`): poll() and the socket's blocking calls share one head per
+  socket, and a listening socket's arrivals wake that listener only (its
+  `sk_data_ready`).
+- lwIP 2.2.1 (`build/external/lwip-2.2.1`): `src/api/api_lib.c`
+  `netconn_apimsg` waits for its operation on its own semaphore
+  (`apimsg->op_completed_sem = LWIP_NETCONN_THREAD_SEM_GET()`,
+  `tcpip_send_msg_wait_sem(fn, apimsg, LWIP_API_MSG_SEM(apimsg))`);
+  `netconn_recv_data` blocks on the connection's own mailbox
+  (`sys_arch_mbox_fetch(&conn->recvmbox, &buf, conn->recv_timeout)`),
+  `netconn_accept` on `conn->acceptmbox`; `src/api/sockets.c` `lwip_select`
+  and `lwip_poll` sleep on their call's `select_cb.sem`
+  (`sys_arch_sem_wait(SELECT_SEM_PTR(select_cb.sem), msectimeout)`). No
+  blocking call of lwIP sleeps on a queue shared with other sockets.
+
+### Decisions
+
+1. **Per-object device heads** (decision 2 of the lead). The device class
+   head `poll_devices`, its sequence and its latch are gone. Each object
+   owns its head and its publisher names it (`ciuki/pollwait.h`):
+   - the native input queue: `drivers/i8042.c` `input_poll`
+     (`input_poll_head()`), published by `queue_event` (every producer:
+     the PS/2 decoder's work turn, USB HID, gameport, firmware input) and
+     by `proc/grants.c` `console_changed` (the console changes hands, the
+     input descriptor's readability changes): `DESKTOP_INPUT`
+     descriptors;
+   - `/dev/mixer`: `audio/audio_dev.c` `mixer_poll`
+     (`audio_sound_played`, `master_changed`);
+   - `/dev/media`: `drivers/media_dev.c` `media_poll`
+     (`media_state_changed`, `vfs_namespace_changed`);
+   - `/dev/session`: `core/session_events.c` `session_poll`
+     (`session_event_signal`, `session_event_recheck`);
+   - `/dev/net`: `drivers/net.c` `state_poll` (`net_state_changed`);
+   - an armed directory watch: `struct file_description` `dir_poll`
+     (`proc/dirwatch.c` `dir_signal`, whose context is the description;
+     a poll retains the description, so the head outlives its entries);
+   - an IPX socket: its socket's own head (below).
+   `readiness_head` returns these heads; a weak getter that is absent (a
+   harness without the module) registers nothing.
+2. **Publication from any context.** Publishers outside the adapter call
+   `net_poll_publish(head, events)` (`lwip/sockets.c`): under the short
+   protection it walks that head with `poll_wake_any`, whose table wake
+   is O(1) and interrupt-safe: `cu_waiter_wake_any` ->
+   `kwait_wake_direct` (`core/sync.c`), which makes the private queue's
+   waiter runnable with `task_start` and no predicate, I/O boost or
+   donation walk; the waiter re-tests its predicate and withdraws its own
+   donation edges when it resumes (`wait_until`, `channel_poll_depend`).
+   The f1-90 audio path of `kwait_wake_irq` and `wait_irq_work` (the
+   pre-fx-pollherd path of every input wake) wake the same way. Linux:
+   `wake_up_poll` from the producer, in an interrupt if that is where the
+   producer runs (sources above). Thread-context publishers of round 1
+   (channels, pipes, named pipes, mailslots, listeners, descriptors,
+   signals, socket events) keep `poll_wake` and the full wake.
+3. **No device worker hop.** An input event is published in the decoder's
+   own work turn: round 1's latch turn after it (the class walk) is gone.
+   Measurement below.
+4. **Listening descriptors per service.** `channel.c` keeps one head per
+   namespace and service (`listen_poll[2][CIUKI_SECURITY_SERVICE_DESKTOP +
+   1]`: native 1..7, Win32 1..2; index 0 takes an out-of-range number,
+   which no registered server has). `channel_service_offered(w32,
+   service)` wakes the head of the link's service only (callers: the
+   native CONNECT in `channel_security_link`, the Win32 `connect_service`).
+5. **Role registration is published.** A listening descriptor's
+   readiness reads the polling process's role (`security_service_server`,
+   the Win32 `accept_authorized`). `channel_service_roles_changed()` walks
+   every listener head (POLLIN) and is called where who serves a service
+   can change in a poller's favour: `proc_publish` of a process with a
+   security role (it becomes the server `role_process` returns) and
+   `W32_SVC_REGISTER` (the pre-LOGON `service_pid` registration). Rare
+   events; a role maps to several services and both namespaces, so every
+   listener head is walked. A session becoming ACTIVE happens once, at its
+   creation, before its role holders exist; a role or a registration that
+   ends only lowers readiness and needs no wake.
+6. **The adapter's blocking calls wait on their socket** (lwIP's model,
+   Linux's `sk_sleep`). Each `struct request` has its own wait
+   (`cu_waiter`, initialised once in `cu_sockets_init`, never cleared), a
+   poll table and an entry on its socket's head from `request_new` to
+   `request_free` (also removed by `abandon` and `reclaim_request`). The
+   table is triggered by (a) its completion (`socket_worker`: lwIP's
+   `op_completed` semaphore), (b) a change of what its cancellation reads
+   (`net_fd_changed`, `net_poll_interrupt`: `requests_trigger`, the
+   targeted replacement of `requests_of` + `cu_changed()`), and (c) its
+   socket's events that meet the entry's key: 0 (keyless changes only:
+   control hand-off end, close, shutdown, errors, connect/listen results)
+   while it only waits for completion; POLLIN | POLLPRI for a blocking
+   receive or accept and POLLOUT for a blocking send (`retry`), POLLOUT for
+   a blocking connect (lwIP `event_callback`: RCVPLUS, SENDPLUS, ERROR).
+   Each trigger moves the request's own sequence (`request_snapshot` /
+   `request_sleep` replace `cu_change_snapshot` / `cu_wait_change` with
+   the same semantics: a change during `submit` ends `retry`'s next wait).
+   The existing bounds stay (1 ms for the control hand-off, retry and
+   connect, 10 ms for completion): they also cover the refusals that are
+   not socket events (a full command mailbox, an IPX port held by a DOS
+   VM). The control worker has its own wait (`control_kick` where a close
+   or half shutdown may become due: last reference, request completion,
+   request end, abandonment, `net_socket_drop`, `shutdown()`, the last
+   watcher), still bounded at 10 ms. A synchronous resolver call waits on
+   its own `cu_waiter` (`dns_request.wake`, woken by `dns_done`). No
+   socket path calls `cu_changed()` any more; the shared queue keeps the
+   NetBIOS runtime's waits and the PPP, PPTP and stack status publishers.
+7. **IPX per endpoint.** `net/ipx_runtime.c` keeps what `ipx_events`
+   last reported per endpoint (`published[IPX_ENDPOINTS]`) and, after a
+   frame, a tick or any call, wakes only the sockets of the endpoints whose
+   events changed (`net_ipx_changed(token)`: that socket's head, keyless:
+   its polls and blocking calls). Before, every frame, tick and IPX call
+   woke the device class and every adapter wait (`cu_changed_irq`).
+
+No lost wake-up, by construction (round 1's argument, per head): each
+publisher writes its state, then walks its own head with interrupts off;
+each poller or request joins the head before testing the state, under the
+same exclusion. `kwait_wait_until` tests the predicate in the section that
+enrols the sleeper; `kwait_wake_direct` changes a T_BLOCKED waiter to READY
+in one interrupts-off section, so a wake between the predicate test and
+`schedule()` is kept (the waiter is READY when it reaches `schedule`).
+
+### Input wake latency under a busy device worker
+
+`tests/host/pollherd_latency_test.c` (`test_pollherd_latency.py`):
+production `core/work.c` and `core/sync.c` on one CPU, a modelled clock and
+the PIT tick. Turns are device worker callbacks from the i8042 interrupt
+to the desktop's poll being runnable; the decoder's own turn is the same
+in every variant.
+
+| Load (cost per callback) | Before (shared queue, `kwait_wake_irq`) | Round 1 (class latch) | Round 2 |
+| --- | --- | --- | --- |
+| idle worker, 1 poller | 2 turns | 2 turns | 1 turn (the decoder's) |
+| idle worker, 8 pollers | 9 turns | 2 turns | 1 turn |
+| 8 ring entries, 8 pollers (100 µs) | 73 turns, 6.4 ms | 3 turns, 0.14 ms | 1 turn, 0.02 ms |
+| 32 ring entries + 2 latches, 8 pollers (100 µs) | 533 turns, 52.4 ms | 12 turns, 1.04 ms | 6 turns, 0.52 ms |
+| same, 500 µs callbacks | 533 turns, 262 ms | 12 turns, 5.0 ms | 6 turns, 2.5 ms |
+| 63 ring entries + 2 latches, 24 pollers (100 µs) | 3,077 turns, 305 ms | 12 turns, 1.07 ms | 6 turns, 0.52 ms |
+| full ring (64) + 2 latches, 24 pollers (100 µs) | never in 2 s on this branch's `sync.c`; 154 turns, 12.9 ms with the integration's (fx-irqchain timer latch) | 12 turns, 1.07 ms | 6 turns, 0.52 ms |
+
+Round 1 was never later than before (its latch turn replaced a chain of
+ring continuations, one per waiter of the shared queue); round 2 removes
+that last worker turn as well, as Linux wakes from the producer. Under a
+full ring the pre-fx-pollherd path depended on `kwait_wake_irq`'s 3-tick
+timer fallback, whose service was itself a refusable ring entry before
+fx-irqchain.
+
+### Kept
+
+- The 1 ms / 10 ms bounds of the adapter's blocking calls and of the
+  control worker (decision 6).
+- The NetBIOS runtime (`net/netbios_runtime.c`) waits on the shared queue
+  (`cu_wait_change(seq, now + 100)`), woken by its own completions and by
+  the PPP/PPTP/stack status publishers; not a socket path.
+- Win32 named pipes and mailslots still call `w32_changed_wake()`
+  (fx-w32wake decision 6).
+
+### Host evidence
+
+`docs/validation/fx-pollherd.md`, "Round 2".

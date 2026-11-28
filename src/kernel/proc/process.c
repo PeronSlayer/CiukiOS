@@ -316,6 +316,9 @@ void proc_publish(struct process *p, uint32_t flags)
     p->start_tick = g_ticks;
     p->state = PROC_LIVE;
     p->published = true;
+    /* fx-pollherd round 2: a role holder is a service server from now on
+     * (security.c role_process): listening polls re-test their role. */
+    if (security_role(p) && channel_service_roles_changed) channel_service_roles_changed();
     for (unsigned i = 0; i < CIUKI_THREAD_MAX; i++) {
         struct proc_thread *t = proc_thread_slot(i);
         if (t && t->process == p && t->task)

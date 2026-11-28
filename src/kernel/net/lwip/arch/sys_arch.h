@@ -26,10 +26,11 @@ unsigned cu_arch_bytes(void);
 int cu_arch_init(void);
 unsigned cu_mbox_bytes(void);
 unsigned cu_mbox_count(sys_mbox_t);
-/* The adapter's own change sequence: the socket calls that wait for the
- * stack (a request's completion, a blocking connect/send/receive/accept, a
- * resolver answer, the control worker) and nothing else. fx-pollherd: poll()
- * no longer sleeps here (cu_waiter below; ciuki/pollwait.h). */
+/* The adapter's shared change sequence. fx-pollherd: poll() no longer
+ * sleeps here (cu_waiter below; ciuki/pollwait.h); round 2: neither do the
+ * socket calls (each request, the control worker and each resolver call
+ * have their own cu_waiter). Left: the NetBIOS runtime's waits and the
+ * status publishers of PPP, PPTP and the stack. */
 unsigned cu_change_snapshot(void);
 void cu_changed(void);
 void cu_changed_irq(void);
@@ -52,6 +53,8 @@ void cu_waiter_init(struct cu_waiter *);
 void cu_waiter_free(struct cu_waiter *);
 bool cu_waiter_wait(struct cu_waiter *, bool (*ready)(void *), void *arg, uint64_t deadline);
 void cu_waiter_wake(struct cu_waiter *);
+/* fx-pollherd round 2: any context, an interrupt included; O(1). */
+void cu_waiter_wake_any(struct cu_waiter *);
 /* fx-5 follow-up: a stack mutex that nests kernel mutexes names its lock
  * class and level (ciuki/sync.h). No effect in the pthread host build. */
 void ciuki_lwip_mutex_class(sys_mutex_t *, const char *name, signed char level);

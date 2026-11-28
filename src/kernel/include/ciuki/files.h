@@ -4,6 +4,7 @@
 #ifndef CIUKI_FILES_H
 #define CIUKI_FILES_H
 #include <ciuki/process.h>
+#include <ciuki/pollwait.h>
 #include "../../fs/vfs.h"
 
 enum px_kind { PX_FILE, PX_DIRECTORY, PX_NULL, PX_CONSOLE, PX_MNT, PX_DEV, PX_AUDIO, PX_MIXER, PX_NET, PX_MEDIA, PX_COM, PX_LPT, PX_DISK, PX_DRM,
@@ -70,6 +71,10 @@ struct file_description {
      * (CIUKI_DIR_WATCH, dirwatch.c); removed at the final close. */
     struct vfs_watch *dir_watch;
     struct vfs *dir_watch_vfs;
+    /* fx-pollherd round 2: the poll entries of that watch (ciuki/pollwait.h;
+     * an inotify group's notification_waitq in Linux). A poll retains the
+     * description, so the head outlives every entry on it. */
+    struct poll_head dir_poll;
     struct fat_cursor fat_cursor; /* serialized description I/O; private FAT reads need no drive hold */
     struct fat_dir_hint dir_hint; /* f1-93b readdir position of cursor; namespace + volume reservation */
     /* sec-k03: opener's retained subject (NULL only for kernel-internal

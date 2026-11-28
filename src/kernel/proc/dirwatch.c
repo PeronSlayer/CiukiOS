@@ -22,12 +22,15 @@ _Static_assert(CIUKI_DIR_NOTIFY_FILE_NAME == VFS_NOTIFY_FILE_NAME && CIUKI_DIR_N
                CIUKI_DIR_NOTIFY_LAST_WRITE == VFS_NOTIFY_LAST_WRITE && CIUKI_DIR_NOTIFY_LAST_ACCESS == VFS_NOTIFY_LAST_ACCESS &&
                CIUKI_DIR_NOTIFY_CREATION == VFS_NOTIFY_CREATION && CIUKI_DIR_NOTIFY_SECURITY == VFS_NOTIFY_SECURITY &&
                CIUKI_DIR_NOTIFY_ALL == VFS_NOTIFY_ALL, "CIUKI_DIR_NOTIFY_* are the VFS (FILE_NOTIFY_CHANGE_*) classes");
-extern void net_input_changed(void) __attribute__((weak));
-/* From the mutating task under the VFS identity lock: wake poll() only. */
+/* From the mutating task under the VFS identity lock: wake poll() only.
+ * fx-pollherd round 2: only the polls of this watch's description (its own
+ * head, struct file_description dir_poll), as an inotify group wakes its
+ * own notification_waitq (Linux v6.12 fs/notify/notification.c
+ * fsnotify_insert_event: wake_up(&group->notification_waitq)). */
 static void dir_signal(void *context)
 {
-    (void)context;
-    if (net_input_changed) net_input_changed();
+    struct file_description *d = context;
+    if (net_poll_publish) net_poll_publish(&d->dir_poll, POLLIN);
 }
 static int watch_error(int e)
 {

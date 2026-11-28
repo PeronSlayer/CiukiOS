@@ -89,7 +89,7 @@ void net_fd_changed(struct process *p, unsigned fd)
     for (unsigned i = 0; i < herd_count; i++) if (herd[i]->parked) herd_runnable(herd[i]);
 }
 #else
-static void herd_table_wake(struct poll_table *t) { herd_runnable(t->owner); }
+static void herd_table_wake(struct poll_table *t, bool any_context) { (void)any_context; herd_runnable(t->owner); }
 #endif
 /* net_poll's first blocking pass: entries joined, nothing ready, asleep. */
 static void herd_park(struct herd_poller *h, struct process *p, const char *name, unsigned count,
@@ -335,10 +335,11 @@ static void test_pollherd_classes(void)
     herd_expect("mailslot read (POLLOUT: nobody asked)", 0);
     herd_rearm();
 
-    /* Listening descriptors: one class (the link's service is matched by the
-     * readiness). A program's start offers a link to each server: both
-     * listeners are ready, each woken once. A new desktop link alone: the
-     * desktop's listener is ready, w32srv's scans for nothing. */
+    /* Listening descriptors: one head per namespace and service (round 2).
+     * A program's start offers a link to each server: both listeners are
+     * ready, each woken once. A new desktop link alone: the desktop's
+     * listener only (round 1's one listening class also woke w32srv's, which
+     * scanned for nothing). */
     struct process *z_process; struct proc_thread *zt = object_process(proc_supervisor(), &z_process);
     herd_expect("a Win32 program starts (a pending link to each server)", HB(HP_LISTEN) | HB(HP_LISTEN2));
     herd_reset();
@@ -356,13 +357,19 @@ static void test_pollherd_classes(void)
     herd_expect("the program closes its desktop link (an end nobody polls)", 0);
     a = wk_service(zt, W32_SVC_CONNECT, W32_SERVICE_DESKTOP, 0, 0);
     CHECK(!a.error && a.result);
-    herd_expect2("the program connects to the desktop again", HB(HP_LISTEN), HB(HP_LISTEN2));
+    herd_expect("the program connects to the desktop again (w32srv's listener untouched)", HB(HP_LISTEN));
     herd_reset();
     while (w32_service_listen_ready(desk, W32_SERVICE_DESKTOP)) {
         a = wk_service(dt, W32_SVC_ACCEPT, W32_SERVICE_DESKTOP, 0, 0); CHECK(!a.error && a.result);
     }
     herd_expect("the desktop accepts it", 0);
     herd_rearm();
+    /* Round 2: a change of who serves a service (a role holder becoming
+     * live, a Win32 registration) is published to every listener head;
+     * with nothing pending both scan once for nothing. */
+    channel_service_roles_changed();
+    herd_expect2("a service role registered (nothing pending)", 0, HB(HP_LISTEN) | HB(HP_LISTEN2));
+    herd_reset(); herd_rearm();
 
     /* One poll, three objects changed before it runs: one wake. */
     wk_send(dt, (uint32_t)z[1]);
