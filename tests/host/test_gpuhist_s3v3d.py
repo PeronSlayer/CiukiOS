@@ -38,6 +38,11 @@ class S3V3D(unittest.TestCase):
         self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
         self.assertIn('gpuhist_s3v_3d_test PASS', run.stdout)
 
+    def test_line_grammar_and_window_clip(self):
+        run = build_run('gpuhist_s3v_line_test', ['s3v_layout.c', 's3v_verify.c'])
+        self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+        self.assertIn('gpuhist_s3v_line_test PASS', run.stdout)
+
     def test_owner_pins_and_providers(self):
         run = build_run('gpuhist_s3v_3d_owner_test', ['s3v_layout.c', 's3v_verify.c', 's3v_3d_owner.c', 'dri_alias.c'])
         self.assertEqual(run.returncode, 0, run.stdout + run.stderr)

@@ -9,15 +9,17 @@
  *    owner/generation), verify (the DB019-B grammar of s3v_verify.c on exactly that binding) and revoke
  *    (every client alias of an owner proven gone, also after the display generation was lost);
  *  - the measured pool budget of the owner's storage (gpuhist_s3v_3d_budget).
- * Policy: hardware 3D is full screen (the clip is the whole surface), 16 bits per pixel, one client at a
- * time (the DRM lock): no per-window clip authority exists in the kernel, only the X server's DRI records,
- * which a CiukiOS WGL client does not have. */
+ * Policy: 16 bits per pixel, one client at a time (the DRM lock). Round 18: full screen only. Round 19
+ * (decision 1): a windowed client draws into its back buffer and onto the screen plane inside the boxes the
+ * desktop published for its window (dri_clip.h), as DRI1 took cliprects from the X server's SAREA: the
+ * verifier enforces them (s3v_verify.h gpuhist_s3v_binding.clip). */
 #ifndef CIUKI_GPUHIST_S3V_3D_OWNER_H
 #define CIUKI_GPUHIST_S3V_3D_OWNER_H
 #include <stdbool.h>
 #include <stddef.h>
 #include "../drm/dri1_dma.h"
 #include "dri_alias.h"
+#include "dri_clip.h"
 #include "s3v_layout.h"
 #include "s3v_verify.h"
 
@@ -36,6 +38,7 @@ struct gpuhist_s3v_3d {
     unsigned buffer_bytes;      /* one back or depth buffer (a page multiple) */
     unsigned generation;        /* the display registers generation planned for: pins refuse any other */
     struct gpuhist_dri_alias aliases;     /* the frontend's alias ledger and teardown (dri_alias.h) */
+    struct gpuhist_clip_set clip;         /* round 19: the window's boxes (inactive: the leased full screen) */
     struct gpuhist_s3v_3d_pin pins[GPUHIST_S3V_3D_PINS];
     struct gpuhist_s3v_3d_pin *current; /* the pin verify() reads: the transaction in progress */
     unsigned serial;
@@ -49,6 +52,15 @@ int gpuhist_s3v_3d_plan(struct gpuhist_s3v_3d *, const struct gpuhist_dri_physic
 /* Fills hardware.ctx, verify, revoke, pin_resources and unpin_resources (every other member is the
  * caller's: live, idle, I/O). The record must outlive the owner (retained until close succeeded). */
 void gpuhist_s3v_3d_providers(struct gpuhist_s3v_3d *, struct dri1_dma_platform *hardware);
+/* Round 19 (decision 1): the desktop's visible boxes of the client's window, kept as the clip authority the
+ * next pins carry into the verifier (dri_clip.h). Called under the display reservation before every windowed
+ * command request, with the drawable lock held until the request returned (core/display_drawable.c), so the
+ * boxes a stream is verified and executed against are the ones the desktop published. -22: a box outside the
+ * screen (the previous boxes stay), -16 while a pin is outstanding (the verifier reads them). count 0: nothing
+ * of the window is visible, every screen write is refused; the back buffer is still drawable. */
+int gpuhist_s3v_3d_set_window(struct gpuhist_s3v_3d *, const int32_t (*boxes)[4], unsigned count);
+/* Back to the leased full screen (no window). */
+void gpuhist_s3v_3d_set_fullscreen(struct gpuhist_s3v_3d *);
 /* The frontend's alias ledger. add: -16 when the table is full. remove: -22 for an unknown alias. */
 int gpuhist_s3v_3d_alias_add(struct gpuhist_s3v_3d *, unsigned owner);
 int gpuhist_s3v_3d_alias_remove(struct gpuhist_s3v_3d *, unsigned owner);

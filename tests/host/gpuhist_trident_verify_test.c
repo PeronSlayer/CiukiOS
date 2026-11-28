@@ -253,8 +253,67 @@ static void i1_limits(void)
     puts("Trident i1 setup extent/colour delta boundaries, overflow refusal PASS");
 }
 
+/* Round 19 (decision 1): the screen plane of a windowed client. The client packet encoder programs the clip the
+ * target names (x1,y1,x2,y2: its window, in screen pixels); the verifier admits it when it lies inside one of the
+ * desktop's boxes and refuses everything else, before any hardware write. */
+static void window_clip(void)
+{
+    static const int32_t boxes[2][4] = {{4, 2, 20, 30}, {20, 2, 30, 12}};
+    struct gpuhist_trident_pair p[23];
+    for (unsigned cpp = 2; cpp <= 4; cpp += 2) {
+        struct gpuhist_trident_binding b = binding(0x8500, cpp);
+        assert(!gpuhist_clip_load(&b.clip, boxes, 2, 32, 32));
+        /* the clip the packet programs: inside box 0, the box itself, inside box 1, straddling, outside, whole screen */
+        const struct { unsigned x1, y1, x2, y2; int ok; } cases[] = {
+            {6, 4, 18, 28, 1}, {4, 2, 20, 30, 1}, {22, 4, 30, 12, 1}, {18, 4, 22, 10, 0}, {0, 0, 32, 32, 0},
+            {3, 2, 20, 30, 0}, {4, 2, 21, 30, 0}, {4, 1, 20, 30, 0}, {4, 2, 20, 31, 0}, {20, 2, 31, 12, 0},
+        };
+        for (unsigned i = 0; i < sizeof cases / sizeof *cases; ++i) {
+            struct gpuhist_trident_binding t = b;
+            t.x1 = cases[i].x1; t.y1 = cases[i].y1; t.x2 = cases[i].x2; t.y2 = cases[i].y2;
+            unsigned n = encode(&t, p);
+            /* the vertices sit inside the window of the case, so only the clip can refuse the stream */
+            assert((gpuhist_trident_verify(&b, p, n) == 0) == cases[i].ok);
+        }
+        /* inactive set: exactly the binding's own clip, a smaller window clip is refused */
+        struct gpuhist_trident_binding whole = binding(0x8500, cpp), small = whole;
+        small.x1 = 6; small.y1 = 4; small.x2 = 18; small.y2 = 28;
+        unsigned n = encode(&small, p);
+        assert(gpuhist_trident_verify(&whole, p, n) == -EINVAL);
+        /* a window with nothing visible: every screen write is refused */
+        struct gpuhist_trident_binding none = b;
+        assert(!gpuhist_clip_load(&none.clip, NULL, 0, 32, 32));
+        n = encode(&b, p);
+        assert(gpuhist_trident_verify(&none, p, n) == -EINVAL);
+        /* the client's own back buffer is not the screen: the whole-surface rule stays, the boxes are not read */
+        struct gpuhist_trident_binding back = b;
+        back.colour.offset = 8192 / 2 * 0 + 8192; back.framebuffer_bytes = 65536;
+        back.depth.offset = 16384;
+        n = encode(&back, p);
+        assert(!gpuhist_trident_verify(&back, p, n));
+        /* reserved bits and an inverted or off-surface clip in the registers */
+        struct gpuhist_trident_binding w = b;
+        w.x1 = 6; w.y1 = 4; w.x2 = 18; w.y2 = 28;
+        n = encode(&w, p);
+        assert(!gpuhist_trident_verify(&b, p, n));
+        uint32_t lo = p[1].value, hi = p[2].value;
+        p[1].value = hi; p[2].value = lo; assert(gpuhist_trident_verify(&b, p, n) == -EINVAL);
+        p[1].value = lo | 0x8000u; p[2].value = hi; assert(gpuhist_trident_verify(&b, p, n) == -EINVAL);
+        p[1].value = lo; p[2].value = hi | 0x10000000u; assert(gpuhist_trident_verify(&b, p, n) == -EINVAL);
+        p[2].value = hi; p[1].width = 16; assert(gpuhist_trident_verify(&b, p, n) == -EINVAL);
+        p[1].width = 32; assert(!gpuhist_trident_verify(&b, p, n));
+    }
+    /* XP has no clip registers: a windowed screen-plane client is not admitted */
+    struct gpuhist_trident_binding xp = binding(0x9910, 4);
+    assert(!gpuhist_clip_load(&xp.clip, boxes, 2, 32, 32));
+    unsigned n = encode(&xp, p);
+    assert(gpuhist_trident_verify(&xp, p, n) == -EOPNOTSUPP);
+    puts("Trident windowed clip authority PASS");
+}
+
 int main(void)
 {
+    window_clip();
     packet_tests(0x8500, 2); packet_tests(0x8500, 4); packet_tests(0x9910, 4);
     i1_limits();
     surface_boundaries();

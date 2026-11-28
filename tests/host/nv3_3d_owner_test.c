@@ -134,7 +134,17 @@ static void test_open_and_generations(void)
     t = l; t.bpp = 16;
     CHECK(nv3_3d_owner_open(o, &t, &OPS, 7, &g) == -EINVAL);
     CHECK(o->state == NV3_3D_CLOSED && o->generation == 0);
+    static const int32_t boxes[2][4] = {{100, 50, 300, 250}, {300, 50, 420, 150}}, off[1][4] = {{600, 400, 700, 500}};
+    CHECK(nv3_3d_owner_set_window(o, boxes, 2) == -ESTALE && nv3_3d_owner_set_window(NULL, boxes, 2) == -EINVAL);
     CHECK(nv3_3d_owner_open(o, &l, &OPS, 7, &g) == 0 && g == 1 && o->state == NV3_3D_OPEN);
+    /* round 19 (decision 1): the window's boxes enter the binding the verifier reads; a bad box leaves the old ones */
+    CHECK(!o->binding.clip.active && nv3_3d_owner_set_window(o, boxes, 2) == 0 && o->binding.clip.active &&
+          o->binding.clip.count == 2 && o->binding.clip.box[1].x2 == 420);
+    CHECK(nv3_3d_owner_set_window(o, off, 1) == -EINVAL && o->binding.clip.count == 2);
+    o->busy = 1; CHECK(nv3_3d_owner_set_window(o, boxes, 1) == -EBUSY); nv3_3d_owner_set_fullscreen(o);
+    CHECK(o->binding.clip.active); o->busy = 0;                                          /* not changed inside a request */
+    CHECK(nv3_3d_owner_set_window(o, NULL, 0) == 0 && o->binding.clip.active && !o->binding.clip.count);
+    nv3_3d_owner_set_fullscreen(o); CHECK(!o->binding.clip.active);
     CHECK(o->binding.front.offset == 0 && o->binding.back.offset == l.back && o->binding.bpp == 15 &&
           o->binding.texture_offset == l.texture && o->binding.ram_bytes == l.usable_bytes);
     CHECK(nv3_3d_owner_open(o, &l, &OPS, 8, &g2) == -EBUSY);
@@ -249,10 +259,92 @@ static void test_revoke_and_handback(void)
     free(o);
 }
 
+/* Round 19 (decision 1): a windowed session. The present is composed by the kernel (back plane through the clip into
+ * each box), the 2D objects go back to the desktop after a request, and the verifier forgets what the hardware holds. */
+static void test_window(void)
+{
+    struct nv3_3d_layout l;
+    struct stream s;
+    unsigned g;
+    static const int32_t boxes[2][4] = {{100, 50, 300, 250}, {300, 50, 420, 150}};
+    static const int32_t wide[1][4] = {{100, 50, 700, 250}};
+    nv3_3d_plan(640, 480, 15, 1280, 0, 4u << 20, &l);
+    scene(&s, &l);
+    struct nv3_3d_owner *o = new_owner();
+    CHECK(nv3_3d_owner_open(o, &l, &OPS, 7, &g) == 0);
+    m.client = 7; m.generation = g;
+    /* before any window the screen is whole: the present of a full-screen client is not offered boxes */
+    CHECK(nv3_3d_owner_present_window(o, 7, g, boxes, 2) == 0 && m.n == 6 + 5 * 2);              /* whole screen: any boxes */
+    CHECK(m.writes[0].offset == NV3_3D_ROP3 && m.writes[2].value == l.front && m.writes[4].value == l.back);
+    reset_model(); m.owner = o; m.client = 7; m.generation = g;
+    CHECK(nv3_3d_owner_set_window(o, boxes, 2) == 0);
+    CHECK(nv3_3d_owner_present_window(o, 7, g, boxes, 2) == 0);
+    /* ROP, the two 2D surfaces (screen destination, back source), then clip + blit per box at the box's own position */
+    CHECK(m.n == 6 + 10 && m.idle_calls == 1);
+    CHECK(m.writes[0].offset == NV3_3D_ROP3 && m.writes[0].value == 0xccu);
+    CHECK(m.writes[1].value == NV3_3D_OBJ_SURF2D_DST && m.writes[2].value == l.front);
+    CHECK(m.writes[3].value == NV3_3D_OBJ_SURF2D_SRC && m.writes[4].value == l.back && m.writes[5].value == NV3_3D_OBJ_TRIANGLE);
+    CHECK(m.writes[6].offset == NV3_3D_CLIP_TOPLEFT && m.writes[6].value == ((50u << 16) | 100u));
+    CHECK(m.writes[7].offset == NV3_3D_CLIP_WIDTHHEIGHT && m.writes[7].value == ((200u << 16) | 200u));
+    CHECK(m.writes[8].offset == NV3_3D_BLT_SRC && m.writes[8].value == ((50u << 16) | 100u));
+    CHECK(m.writes[9].offset == NV3_3D_BLT_DST && m.writes[9].value == ((50u << 16) | 100u));
+    CHECK(m.writes[10].offset == NV3_3D_BLT_SIZE && m.writes[10].value == ((200u << 16) | 200u));
+    CHECK(m.writes[11].value == ((50u << 16) | 300u) && m.writes[13].value == ((50u << 16) | 300u) && m.writes[15].value == ((100u << 16) | 120u));
+    CHECK(o->vstate.surf2d && o->vstate.clip_known && o->vstate.clip_x1 == 300 && o->vstate.clip_x2 == 420);
+    /* a present for boxes the owner was not told (the desktop moved the window meanwhile) is refused whole, nothing written */
+    unsigned before = m.n;
+    CHECK(nv3_3d_owner_present_window(o, 7, g, wide, 1) == -EINVAL && m.n == before);
+    CHECK(nv3_3d_owner_present_window(o, 7, g, boxes, GPUHIST_CLIP_BOXES + 1) == -EINVAL);
+    static const int32_t off[1][4] = {{600, 400, 700, 500}}, empty[1][4] = {{10, 10, 10, 20}};
+    CHECK(nv3_3d_owner_present_window(o, 7, g, off, 1) == -EINVAL && nv3_3d_owner_present_window(o, 7, g, empty, 1) == -EINVAL);
+    CHECK(nv3_3d_owner_present_window(o, 8, g, boxes, 2) == -EPERM && nv3_3d_owner_present_window(o, 7, g + 1, boxes, 2) == -ESTALE);
+    CHECK(nv3_3d_owner_present_window(o, 7, g, NULL, 2) == -EINVAL && m.n == before);
+    CHECK(nv3_3d_owner_present_window(o, 7, g, NULL, 0) == 0 && m.n == before);                 /* nothing visible: nothing copied */
+    CHECK(nv3_3d_owner_present_window(NULL, 7, g, boxes, 2) == -EINVAL);
+    /* a client stream in the window: draws in the back buffer are free, a draw on the screen plane is bounded by the boxes */
+    scene(&s, &l);
+    before = m.n;
+    CHECK(nv3_3d_owner_submit(o, 7, g, s.p, s.n) == 0 && m.n == before + s.n);
+    /* the 2D objects go back: ROP, full clip, front/front, the upstream re-arm, and the verifier forgets */
+    before = m.n;
+    unsigned resets = m.reset_calls;
+    CHECK(nv3_3d_owner_handback2d(o, 7, g) == 0 && m.n == before + 8 && m.reset_calls == resets + 1);
+    CHECK(m.writes[before].offset == NV3_3D_ROP3 && m.writes[before + 1].offset == NV3_3D_CLIP_TOPLEFT &&
+          m.writes[before + 2].value == ((480u << 16) | 640u) && m.writes[before + 4].value == l.front && m.writes[before + 6].value == l.front);
+    CHECK(!o->vstate.surf3d && !o->vstate.surf2d && !o->vstate.texture && !o->vstate.clip_known && o->binding.clip.active);
+    /* so a draw on the screen plane that relies on an earlier clip is refused: the clip must be programmed again */
+    struct stream screen; screen.n = 0;
+    put(&screen, NV3_3D_SET_OBJECT, NV3_3D_OBJ_SURF3D_COLOUR); put(&screen, NV3_3D_SURFACE_OFFSET, l.front);
+    put(&screen, NV3_3D_SET_OBJECT, NV3_3D_OBJ_SURF3D_DEPTH); put(&screen, NV3_3D_SURFACE_OFFSET, l.depth);
+    put(&screen, NV3_3D_SET_OBJECT, NV3_3D_OBJ_TRIANGLE);
+    uint32_t st[6] = {l.texture, 0x22300000u, 0, 0, 0x04481160u, 0x800};
+    for (unsigned i = 0; i < 6; ++i) put(&screen, NV3_3D_STATE + 4 * i, st[i]);
+    vert(&screen, 0, 150.0f, 100.0f); vert(&screen, 1, 450.0f, 110.0f); vert(&screen, 0x102, 190.0f, 190.0f);
+    before = m.n;
+    CHECK(nv3_3d_owner_submit(o, 7, g, screen.p, screen.n) == -EINVAL && m.n == before);
+    struct stream good = screen; good.n = 0;
+    put(&good, NV3_3D_CLIP_TOPLEFT, (60u << 16) | 110u); put(&good, NV3_3D_CLIP_WIDTHHEIGHT, (150u << 16) | 180u);
+    memcpy(good.p + good.n, screen.p, screen.n * sizeof(screen.p[0])); good.n += screen.n;
+    CHECK(nv3_3d_owner_submit(o, 7, g, good.p, good.n) == 0);
+    /* hand-back refusals: wrong client, stale generation, a quarantined engine, a failed re-arm quarantines */
+    CHECK(nv3_3d_owner_handback2d(o, 8, g) == -EPERM && nv3_3d_owner_handback2d(o, 7, g + 1) == -ESTALE && nv3_3d_owner_handback2d(NULL, 7, g) == -EINVAL);
+    m.reset_fail = 1; CHECK(nv3_3d_owner_handback2d(o, 7, g) == -5 && o->quarantined && !strcmp(m.why, "handback_failed")); m.reset_fail = 0;
+    CHECK(nv3_3d_owner_handback2d(o, 7, g) == -EIO && nv3_3d_owner_present_window(o, 7, g, boxes, 2) == -EIO);
+    CHECK(nv3_3d_owner_submit_kernel(o, 7, g, s.p, s.n) == -EIO);
+    free(o);
+    /* a session no stream ever touched has nothing to hand back; kernel streams need pairs */
+    o = new_owner();
+    CHECK(nv3_3d_owner_open(o, &l, &OPS, 7, &g) == 0 && nv3_3d_owner_handback2d(o, 7, g) == 0 && !m.n && !m.reset_calls);
+    CHECK(nv3_3d_owner_submit_kernel(o, 7, g, NULL, 1) == -EINVAL && nv3_3d_owner_submit_kernel(o, 7, g, s.p, 0) == -EINVAL &&
+          nv3_3d_owner_submit_kernel(o, 7, g, s.p, NV3_3D_MAX_PAIRS + 1) == -EINVAL && nv3_3d_owner_submit_kernel(NULL, 7, g, s.p, 1) == -EINVAL);
+    free(o);
+}
+
 int main(void)
 {
     test_plan();
     test_open_and_generations();
+    test_window();
     test_submit();
     test_revoke_and_handback();
     if (failures) { fprintf(stderr, "%d failure(s)\n", failures); return 1; }

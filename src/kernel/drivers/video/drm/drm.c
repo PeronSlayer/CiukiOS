@@ -228,16 +228,17 @@ static int drm_open_excluded(struct render3d_service *s,uint32_t pid,struct ciuk
     /* fx-anim3d round 5 (abi.h): the desktop's client names the
      * off-screen rows its 2D cache keeps; the reserve claims the rest. */
     s->keep_rows=desktop ? a->resource : 0;
+    s->window_open=!lease && !desktop;   /* fx-gpuhist round 19: a window drawable's client */
     /* fx-legacydrm round 5 (abi.h CIUKI_DRM_INFO_PAGE_FLIP): only an OPEN
      * of the present lease whose client is the leased mode, in its format,
      * that can receive the flag, may be laid out for the module's flip. */
     s->flip_lease=lease && !desktop && bytes==sizeof(struct ciuki_drm_info) && !fb->windowed &&
         a->width==fb->width && a->height==fb->height && a->format==fb->bpp;
     int e=s->backend->reserve ? s->backend->reserve(s->device) : 0;
-    if(e) { s->keep_rows=0; s->flip_lease=false; s->host.free(s->host.ctx,c); return e; }
+    if(e) { s->keep_rows=0; s->flip_lease=false; s->window_open=false; s->host.free(s->host.ctx,c); return e; }
     e=c->driver->open(s,a,&c->info,&c->private);
     if(!s->flip_lease) c->info.flags&=~CIUKI_DRM_INFO_PAGE_FLIP;
-    s->keep_rows=0; s->flip_lease=false;
+    s->keep_rows=0; s->flip_lease=false; s->window_open=false;
     if(e) { if(s->backend->unreserve) s->backend->unreserve(s->device); s->host.free(s->host.ctx,c); return e; }
     c->pid=pid; c->token=a->token; c->generation=a->generation; c->desktop=desktop;
     c->handle=++s->next_handle;
@@ -436,6 +437,22 @@ bool drm_window_open_refused(const struct render3d_service *s)
 {
     const struct drm_driver *d=s && s->backend ? s->backend->drm : 0;
     return d && !d->present_window;
+}
+bool drm_window_clip_wanted(const struct render3d_service *s)
+{
+    return s && s->backend && s->backend->drm && s->backend->drm_window_clip;
+}
+int drm_window_clip(struct render3d_service *s,uint32_t pid,const struct ciuki_w32_render3d_args *a,
+                    const struct render3d_window *w)
+{
+    if(!w || !a || !pid || !a->token || a->token==CIUKI_DRM_DESKTOP_TOKEN || !s || !s->backend || !s->backend->drm ||
+        a->generation!=s->generation || !s->admission || s->quarantined || !drm_backend_qualified(s)) return -EACCES;
+    if(!drm_use(s)) return -EACCES;
+    struct drm_client *c=s->drm;
+    int e=!c || c->desktop || c->pid!=pid || c->token!=a->token || c->generation!=a->generation || c->handle!=a->context ? -EACCES :
+        s->backend->drm_window_clip ? s->backend->drm_window_clip(s->device,w) : -EOPNOTSUPP;
+    drm_unuse(s);
+    return e;
 }
 /* fx-q3exit round 3 (lead decision 2026-11-23 12:14, review finding 1):
  * the reap holds a user reference from before it reads the client through

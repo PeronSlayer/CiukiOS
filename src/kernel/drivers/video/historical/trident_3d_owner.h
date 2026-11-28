@@ -14,6 +14,7 @@
 #include "../drm/dri1_dma.h"
 #include "../trident/dri.h"
 #include "dri_alias.h"
+#include "dri_clip.h"
 #include "trident_layout.h"
 #include "trident_verify.h"
 
@@ -24,6 +25,7 @@ struct gpuhist_trident_3d {
     struct gpuhist_trident_layout layout;
     unsigned generation;
     struct gpuhist_dri_alias aliases;
+    struct gpuhist_clip_set clip;   /* round 19: the window's boxes (inactive: the leased full screen) */
     struct gpuhist_trident_3d_pin pins[GPUHIST_TRIDENT_3D_PINS];
     unsigned serial, pinned, unpinned, revoked, bindings;
     bool planned;
@@ -36,6 +38,13 @@ int gpuhist_trident_3d_plan(struct gpuhist_trident_3d *, const struct gpuhist_dr
  * session (-13 when the generation is stale). */
 int gpuhist_trident_3d_binding(struct gpuhist_trident_3d *, unsigned owner, unsigned generation, bool back,
                                struct gpuhist_trident_binding *out);
+/* Round 19 (decision 1): the desktop's visible boxes of the client's window; every binding built afterwards
+ * carries them (trident_verify.h: the i1 clip registers of a screen-plane operation must lie inside one box).
+ * Called under the display reservation before each windowed command request with the drawable lock held until
+ * it returned (core/display_drawable.c). -22: a box outside the screen (the previous ones stay), -16 while a
+ * pin is outstanding. count 0: nothing is visible and no screen write is admitted. */
+int gpuhist_trident_3d_set_window(struct gpuhist_trident_3d *, const int32_t (*boxes)[4], unsigned count);
+void gpuhist_trident_3d_set_fullscreen(struct gpuhist_trident_3d *);
 void gpuhist_trident_3d_providers(struct gpuhist_trident_3d *, struct dri1_dma_platform *hardware);
 int gpuhist_trident_3d_alias_add(struct gpuhist_trident_3d *, unsigned owner);
 int gpuhist_trident_3d_alias_remove(struct gpuhist_trident_3d *, unsigned owner);

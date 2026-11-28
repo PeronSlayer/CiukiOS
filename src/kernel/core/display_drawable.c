@@ -197,6 +197,23 @@ int display_drawable_drm_control(void *service, uint32_t pid, struct ciuki_w32_r
     if (!e && r->kind==CIUKI_DRM_OPEN && (r->width!=d->width || r->height!=d->height)) e=-EOPNOTSUPP;
     bool no_window_present=!e && r->kind==CIUKI_DRM_OPEN && drm_window_open_refused(service);
     if (no_window_present) { e=-EOPNOTSUPP; d->refused++; }
+    /* fx-gpuhist round 19 (lead decision 1): a CONTROL of a family whose verifier enforces the window's boxes
+     * (render3d_backend drm_window_clip: ViRGE, Trident, Riva 128) runs under this lock, after the boxes of this very
+     * moment were handed to the family: the desktop cannot move or cover the window between the verification
+     * and the hardware write (DRI1 held the hardware lock for the same reason). The desktop's own drawable
+     * update waits for the request, which the family bounds (its drain deadlines). */
+    if (!e && (r->kind==CIUKI_DRM_CONTROL || r->kind==CIUKI_DRM_CONTROL_REF) && drm_window_clip_wanted(service)) {
+        struct render3d_window w; place(&w,d);
+        w.flags=0;
+        if (!d->count || !presentable(d)) w.count=0;   /* nothing of the window may be written */
+        e=drm_window_clip(service,pid,r,&w);
+        if (!e) {
+            struct fb_device f=*fbdev_get();
+            e=dispatch(service,pid,r,data,bytes,&f);
+        }
+        kmutex_unlock(&lock);
+        return e;
+    }
     if (e || r->kind!=CIUKI_DRM_PRESENT_WINDOW) {
         bool present_kind=r->kind==CIUKI_DRM_PRESENT || r->kind==CIUKI_DRM_PRESENT_PLANE;
         kmutex_unlock(&lock);

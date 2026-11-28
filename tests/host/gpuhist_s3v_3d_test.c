@@ -12,6 +12,8 @@ static int failures;
 #define CHECK(c) do { if (!(c)) { printf("FAIL %s:%d %s\n", __FILE__, __LINE__, #c); ++failures; if (failures > 20) exit(1); } } while (0)
 
 #define HDR_STATE ((0xb4d4u << 14) | 12u)
+#define HDR_LINE_STATE ((0xb0d4u << 14) | 12u)
+#define HDR_LINE ((0xb144u << 14) | 15u)
 #define HDR_CMD ((0xb500u << 14) | 1u)
 #define HDR_TRI ((0xb53cu << 14) | 17u)
 #define HDR_TEXTRI ((0xb504u << 14) | 31u)
@@ -73,7 +75,7 @@ static void effects(const struct gpuhist_s3v_binding *b, const uint32_t *w, unsi
 {
     uint32_t cmd = 0, tex = 0, stride = 0;
     for (unsigned at = 0; at < n;) {
-        if (w[at] == HDR_STATE) {
+        if (w[at] == HDR_STATE || w[at] == HDR_LINE_STATE) {
             CHECK(w[at + 1] == (b->depth_bytes ? b->depth_offset : 0));
             CHECK(w[at + 2] == b->offset);
             CHECK(w[at + 6] == b->pitch);
@@ -82,20 +84,21 @@ static void effects(const struct gpuhist_s3v_binding *b, const uint32_t *w, unsi
             else CHECK(!tex);
             at += 13;
         } else if (w[at] == HDR_CMD) { cmd = w[at + 1]; at += 2; }
-        else at += w[at] == HDR_TEXTRI ? 32 : 18;
+        else if (w[at] == HDR_LINE) { CHECK(((cmd >> 27) & 15) == 8); at += 16; }
+        else { CHECK(((cmd >> 27) & 15) != 8); at += w[at] == HDR_TEXTRI ? 32 : 18; }
         unsigned op = (cmd >> 27) & 15, zmode = (cmd >> 24) & 3;
         CHECK(cmd >> 31);
-        CHECK(op == 0 || op == 1 || op == 2 || op == 5 || op == 6);
+        CHECK(op == 0 || op == 1 || op == 2 || op == 5 || op == 6 || op == 8);
         CHECK(zmode == 0 || zmode == 3);
         if (zmode == 0) CHECK(b->depth_bytes);
-        if (op) {
+        if (op && op != 8) {
             unsigned s = (cmd >> 8) & 15, bits = ((cmd >> 5) & 7) == 0 ? 32 : 16, filter = (cmd >> 12) & 7;
             CHECK(((cmd >> 5) & 7) <= 2 && s <= 9 && filter != 5 && filter != 7);
             uint64_t rows = filter <= 3 ? 2u << s : 1u << s;
             CHECK(stride >= (1u << s) * bits / 8 && !(stride & 7) && tex >= b->texture_offset);
             CHECK((uint64_t)tex + rows * stride <= (uint64_t)b->texture_offset + b->texture_bytes);
         }
-        if ((cmd >> 17) & 1) CHECK(op && ((cmd >> 18) & 3) != 3);
+        if ((cmd >> 17) & 1) CHECK(op && op != 8 && ((cmd >> 18) & 3) != 3);
     }
 }
 
@@ -163,7 +166,7 @@ int main(void)
         {"tex_base unaligned", 7, 0x300004u}, {"tex_base before heap", 7, 0x1000}, {"tex_base after heap", 7, 0x3ff008u},
         {"reserved border bits", 8, 0xff000000u}, {"reserved fog bits", 9, 0x01000000u},
         {"MUX z pass", 12, GOURAUD_Z | (1u << 24)}, {"MUX draw pass", 12, GOURAUD_Z | (2u << 24)},
-        {"3D line", 12, CMD(8u, 3u, 0)}, {"reserved op 3", 12, CMD(3u, 3u, 0)}, {"NOP", 12, CMD(15u, 3u, 0)},
+        {"triangle packet under a 3D line command", 12, CMD(8u, 3u, 0)}, {"reserved op 3", 12, CMD(3u, 3u, 0)}, {"NOP", 12, CMD(15u, 3u, 0)},
         {"autoexecute off", 12, GOURAUD_Z & ~1u}, {"clip off", 12, GOURAUD_Z & ~2u}, {"8bpp dest", 12, GOURAUD_Z & ~(7u << 2)},
         {"24bpp dest", 12, (GOURAUD_Z & ~(7u << 2)) | (2u << 2)}, {"2D", 12, GOURAUD_Z & 0x7fffffffu},
         {"fog with gouraud", 12, GOURAUD_Z | (1u << 17)},

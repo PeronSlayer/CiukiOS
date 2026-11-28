@@ -2,6 +2,7 @@
  * CiukiOS: retained Riva 128 3D session. See nv3_3d_owner.h. */
 #include "nv3_3d_owner.h"
 #include <ciuki/abi.h>
+#include <ciuki/kernel.h>
 
 static unsigned align_up(unsigned v) { return (v + NV3_3D_ALIGN - 1u) & ~(NV3_3D_ALIGN - 1u); }
 
@@ -75,6 +76,19 @@ int nv3_3d_owner_open(struct nv3_3d_owner *o, const struct nv3_3d_layout *l,
     return 0;
 }
 
+int nv3_3d_owner_set_window(struct nv3_3d_owner *o, const int32_t (*boxes)[4], unsigned count)
+{
+    if (!o) return -EINVAL;
+    if (o->state != NV3_3D_OPEN) return -ESTALE;
+    if (o->busy) return -EBUSY;
+    return gpuhist_clip_load(&o->binding.clip, boxes, count, o->layout.width, o->layout.height);
+}
+
+void nv3_3d_owner_set_fullscreen(struct nv3_3d_owner *o)
+{
+    if (o && !o->busy) memset(&o->binding.clip, 0, sizeof(o->binding.clip));
+}
+
 static int touch_check(const struct nv3_3d_owner *o, unsigned client, unsigned generation)
 {
     if (o->state != NV3_3D_OPEN || generation != o->generation) return -ESTALE;
@@ -114,6 +128,99 @@ int nv3_3d_owner_submit(struct nv3_3d_owner *o, unsigned client, unsigned genera
     }
     ++o->streams;
     o->pairs_accepted += pairs;
+    return 0;
+}
+
+/* The stream is the kernel's own (a present it composed): the same verifier on the same binding, the same
+ * executor and idle proof, without the client copy. */
+static unsigned handback_stream(const struct nv3_3d_layout *l, struct nv3_3d_pair *p);
+
+int nv3_3d_owner_submit_kernel(struct nv3_3d_owner *o, unsigned client, unsigned generation,
+                               const struct nv3_3d_pair *pairs, unsigned count)
+{
+    int e;
+    if (!o) return -EINVAL;
+    e = touch_check(o, client, generation);
+    if (e) return e;
+    if (o->quarantined) return -EIO;
+    if (o->busy) return -EBUSY;
+    if (!pairs || !count || count > NV3_3D_MAX_PAIRS) return -EINVAL;
+    o->busy = 1;
+    memcpy(o->stage, pairs, count * sizeof(o->stage[0]));
+    e = nv3_3d_verify(&o->binding, &o->vstate, o->stage, count);
+    if (e) { o->busy = 0; ++o->refusals; return e < 0 ? e : -EINVAL; }
+    o->engine_touched = 1;
+    e = nv3_3d_execute(&o->ops.io, o->stage, count, o->budget_us);
+    o->busy = 0;
+    if (e) {
+        ++o->executions_failed;
+        quarantine(o, e == -EBUSY ? "engine_timeout" : "idle_failed");
+        return e == -EBUSY ? -EBUSY : -EIO;
+    }
+    ++o->streams;
+    o->pairs_accepted += count;
+    return 0;
+}
+
+/* Windowed present (round 19, decision 1): the client's back plane copied through the hardware clip into each
+ * of the desktop's boxes of its window, composed here, never by the client: ROP copy, the 2D objects
+ * (destination the screen plane, source the back plane), then per box the clip and the blit at the box's own
+ * screen position (the back plane is screen-sized with the window at its screen position, as the Utah driver
+ * lays it out). The verifier judges it like any stream: the destination clipped by the clip has to lie in one
+ * of the boxes the binding carries, so the owner's boxes and the present's cannot disagree. */
+int nv3_3d_owner_present_window(struct nv3_3d_owner *o, unsigned client, unsigned generation,
+                                const int32_t (*boxes)[4], unsigned count)
+{
+    struct nv3_3d_pair p[6 + 5 * GPUHIST_CLIP_BOXES];
+    unsigned n = 0;
+    if (!o || (count && !boxes) || count > GPUHIST_CLIP_BOXES) return -EINVAL;
+    if (!count) return touch_check(o, client, generation);   /* nothing visible: nothing to copy */
+    p[n++] = (struct nv3_3d_pair){NV3_3D_ROP3, 0xccu};
+    p[n++] = (struct nv3_3d_pair){NV3_3D_SET_OBJECT, NV3_3D_OBJ_SURF2D_DST};
+    p[n++] = (struct nv3_3d_pair){NV3_3D_SURFACE_OFFSET, o->layout.front};
+    p[n++] = (struct nv3_3d_pair){NV3_3D_SET_OBJECT, NV3_3D_OBJ_SURF2D_SRC};
+    p[n++] = (struct nv3_3d_pair){NV3_3D_SURFACE_OFFSET, o->layout.back};
+    p[n++] = (struct nv3_3d_pair){NV3_3D_SET_OBJECT, NV3_3D_OBJ_TRIANGLE};
+    for (unsigned i = 0; i < count; ++i) {
+        uint32_t x = (uint32_t)boxes[i][0], y = (uint32_t)boxes[i][1];
+        uint32_t w = (uint32_t)(boxes[i][2] - boxes[i][0]), h = (uint32_t)(boxes[i][3] - boxes[i][1]);
+        if (boxes[i][0] < 0 || boxes[i][1] < 0 || boxes[i][2] <= boxes[i][0] || boxes[i][3] <= boxes[i][1] ||
+            (uint32_t)boxes[i][2] > o->layout.width || (uint32_t)boxes[i][3] > o->layout.height)
+            return -EINVAL;
+        p[n++] = (struct nv3_3d_pair){NV3_3D_CLIP_TOPLEFT, (y << 16) | x};
+        p[n++] = (struct nv3_3d_pair){NV3_3D_CLIP_WIDTHHEIGHT, (h << 16) | w};
+        p[n++] = (struct nv3_3d_pair){NV3_3D_BLT_SRC, (y << 16) | x};
+        p[n++] = (struct nv3_3d_pair){NV3_3D_BLT_DST, (y << 16) | x};
+        p[n++] = (struct nv3_3d_pair){NV3_3D_BLT_SIZE, (h << 16) | w};
+    }
+    return nv3_3d_owner_submit_kernel(o, client, generation, p, n);
+}
+
+/* The 2D objects given back to the desktop while the session stays open (a windowed client shares the engine
+ * with the desktop's 2D accelerator, so every request ends with this): ROP copy, the full clip, both 2D
+ * surfaces on the front buffer, then the upstream 2D re-arm. The verifier's picture of the hardware is reset
+ * to "nothing known" (zero state: surfaces unset, the widest clip), which is what the next stream has to
+ * assume: it must set its own objects and clip again, and a clip an earlier stream set cannot be judged
+ * against boxes that moved since. */
+int nv3_3d_owner_handback2d(struct nv3_3d_owner *o, unsigned client, unsigned generation)
+{
+    struct nv3_3d_state fresh = {0};
+    unsigned n;
+    int e;
+    if (!o) return -EINVAL;
+    e = touch_check(o, client, generation);
+    if (e) return e;
+    if (o->quarantined) return -EIO;
+    if (o->busy) return -EBUSY;
+    if (!o->engine_touched) return 0;
+    o->busy = 1;
+    n = handback_stream(&o->layout, o->stage);
+    e = nv3_3d_verify(&o->binding, &fresh, o->stage, n);
+    if (!e) e = nv3_3d_execute(&o->ops.io, o->stage, n, o->budget_us);
+    if (!e) e = o->ops.reset_graphics(o->ops.ctx);
+    o->busy = 0;
+    if (e) { quarantine(o, "handback_failed"); return e < 0 ? e : -EIO; }
+    o->vstate = (struct nv3_3d_state){0};
     return 0;
 }
 

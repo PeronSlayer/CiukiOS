@@ -119,6 +119,56 @@ int main(void)
     CHECK(!hw.pin_resources(&s, 9, 7, w, n, NULL, 0, &pin) && gpuhist_s3v_3d_release(&s) == -EBUSY);
     CHECK(!hw.unpin_resources(&s, pin));
 
+    /* round 19 (decision 1): a windowed client. The boxes are the desktop's; the pin carries them into the verifier */
+    {
+        static const int32_t boxes[2][4] = {{100, 50, 300, 250}, {300, 50, 420, 150}};
+        uint32_t corner = 60u * 1280u + 110u * 2u;
+        uint32_t line[16 + 13];
+        n = stream(w, &s, corner, CMD(0, 3, 0), 0, 0);
+        w[1] = s.layout.depth; w[3] = 80; w[4] = 80;                     /* window-relative clip 0..80 */
+        pin = NULL;
+        CHECK(hw.pin_resources(&s, 9, 7, w, n, NULL, 0, &pin) == -EINVAL && pin &&
+              !hw.unpin_resources(&s, pin));                              /* fullscreen: DEST_BASE is no surface */
+        CHECK(gpuhist_s3v_3d_set_window(&s, boxes, 2) == 0 && s.clip.active && s.clip.count == 2);
+        CHECK(!hw.pin_resources(&s, 9, 7, w, n, NULL, 0, &pin) && !hw.verify(&s, 9, 7, w, n, NULL, 0));
+        CHECK(gpuhist_s3v_3d_set_window(&s, boxes, 1) == -EBUSY && s.clip.count == 2);   /* the verifier reads them */
+        gpuhist_s3v_3d_set_fullscreen(&s); CHECK(s.clip.active);                          /* nor changed under a pin */
+        CHECK(!hw.unpin_resources(&s, pin));
+        w[3] = 200;                                                                       /* [110,311) leaves box 0 */
+        CHECK(!hw.pin_resources(&s, 9, 7, w, n, NULL, 0, &pin) && hw.verify(&s, 9, 7, w, n, NULL, 0) == -EINVAL &&
+              !hw.unpin_resources(&s, pin));
+        /* the 3D-line state header (0xb0d4, Mesa's s3vStartPrimitive for a line) pins and verifies the same way */
+        memset(line, 0, sizeof line);
+        line[0] = (0xb0d4u << 14) | 12u;
+        line[1] = s.layout.depth; line[2] = corner; line[3] = 80; line[4] = 80; line[5] = 1280u << 16; line[6] = 1280;
+        line[12] = 0xc3000007u | (1u << 24) * 0;                                          /* Z off: the colour-only line command */
+        line[13] = (0xb144u << 14) | 15u;
+        line[13 + 11] = 80; line[13 + 13] = 80; line[13 + 14] = 80; line[13 + 15] = 81;
+        line[7] = 0; line[8] = 0;
+        CHECK(!hw.pin_resources(&s, 9, 7, line, 29, NULL, 0, &pin) && !hw.verify(&s, 9, 7, line, 29, NULL, 0) &&
+              !hw.unpin_resources(&s, pin));
+        /* the back buffer of a windowed client: its own clip, not the screen's */
+        n = stream(w, &s, s.layout.back, CMD(0, 0, 0), 0, 0);
+        w[3] = 99; w[4] = 49;
+        CHECK(!hw.pin_resources(&s, 9, 7, w, n, NULL, 0, &pin) && !hw.verify(&s, 9, 7, w, n, NULL, 0) && !hw.unpin_resources(&s, pin));
+        w[3] = 700;                                                                       /* outside the plane */
+        CHECK(!hw.pin_resources(&s, 9, 7, w, n, NULL, 0, &pin) && hw.verify(&s, 9, 7, w, n, NULL, 0) == -EINVAL && !hw.unpin_resources(&s, pin));
+        /* a destination past the visible rows and not the back buffer is no surface */
+        n = stream(w, &s, 480u * 1280u + 16, CMD(0, 0, 0), 0, 0);
+        pin = NULL;
+        CHECK(hw.pin_resources(&s, 9, 7, w, n, NULL, 0, &pin) == -EINVAL && pin && !hw.unpin_resources(&s, pin));
+        /* a box off the screen leaves the previous ones; nothing visible refuses every screen write */
+        static const int32_t off[1][4] = {{600, 400, 700, 500}};
+        CHECK(gpuhist_s3v_3d_set_window(&s, off, 1) == -EINVAL && s.clip.count == 2);
+        CHECK(!gpuhist_s3v_3d_set_window(&s, NULL, 0) && s.clip.active && !s.clip.count);
+        n = stream(w, &s, corner, CMD(0, 0, 0), 0, 0); w[3] = 80; w[4] = 80;
+        CHECK(!hw.pin_resources(&s, 9, 7, w, n, NULL, 0, &pin) && hw.verify(&s, 9, 7, w, n, NULL, 0) == -EINVAL && !hw.unpin_resources(&s, pin));
+        gpuhist_s3v_3d_set_fullscreen(&s);
+        CHECK(!s.clip.active && gpuhist_s3v_3d_set_window(NULL, boxes, 2) == -EINVAL);
+        n = stream(w, &s, 0, CMD(0, 0, 0), 0, 0);
+        CHECK(!hw.pin_resources(&s, 9, 7, w, n, NULL, 0, &pin) && !hw.verify(&s, 9, 7, w, n, NULL, 0) && !hw.unpin_resources(&s, pin));
+    }
+
     /* aliases: the ledger, revoke with and without a teardown, after generation loss (the ledger is all it reads) */
     CHECK(!hw.revoke(&s, 9) && !hw.revoke(&s, 0));                                   /* nothing to remove */
     CHECK(!gpuhist_s3v_3d_alias_add(&s, 9) && !gpuhist_s3v_3d_alias_add(&s, 9) && !gpuhist_s3v_3d_alias_add(&s, 11));

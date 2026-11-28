@@ -93,10 +93,20 @@ static int i1(const struct gpuhist_trident_binding *b,
     const struct gpuhist_trident_surface *s = &b->colour;
     /* Surface 0, polygon, source copy, clip enabled; only RGBA and XY.
      * The primitive type ends each operation and loads three NEW vertices. */
+    bool window = b->clip.active && !s->offset;
+    if (window) {
+        /* the screen plane of a windowed client: the corners are inside one of the desktop's boxes */
+        uint32_t lo = p[1].value, hi = p[2].value;
+        if (p[1].reg != 0x2154 || p[2].reg != 0x2158 || p[1].width != 32 || p[2].width != 32 ||
+            (lo & 0xf000f000u) || (hi & 0xf000f000u) || (lo & 0xffffu) > (hi & 0xffffu) || (lo >> 16) > (hi >> 16) ||
+            (hi & 0xffffu) >= b->width || (hi >> 16) >= b->height ||
+            !gpuhist_clip_contains(&b->clip, lo & 0xffffu, lo >> 16, (int64_t)(hi & 0xffffu) + 1, (int64_t)(hi >> 16) + 1))
+            return -EINVAL;
+    }
     if (!pair(p, 0x21b8, ((s->cpp == 4 ? 2u : 1u) << 29) |
                           ((s->pitch / s->cpp / 8) << 20) | s->offset / 8) ||
-        !pair(p + 1, 0x2154, (b->y1 << 16) | b->x1) ||
-        !pair(p + 2, 0x2158, ((b->y2 - 1) << 16) | (b->x2 - 1)) ||
+        (!window && (!pair(p + 1, 0x2154, (b->y1 << 16) | b->x1) ||
+                     !pair(p + 2, 0x2158, ((b->y2 - 1) << 16) | (b->x2 - 1)))) ||
         !pair(p + 3, 0x2144, 0xe0080001u) ||
         !pair(p + 4, 0x2130, 0x10000000u) ||
         !pair(p + 5, 0x213c, 0x50200002u)) return -EINVAL;
@@ -134,6 +144,7 @@ int gpuhist_trident_verify(const struct gpuhist_trident_binding *b,
         b->x2 > b->width || b->y2 > b->height || !surface(b, &b->colour))
         return -EINVAL;
     unsigned stride;
+    if (b->clip.active && !b->colour.offset && b->device != 0x8500) return -EOPNOTSUPP;   /* XP has no clip registers */
     if (b->device == 0x8500) {
         if (b->colour.offset >= 0x800000 || (b->colour.offset & 7) ||
             (b->colour.pitch / b->colour.cpp & 7) ||

@@ -3295,3 +3295,102 @@ the real kernel adapter with the module's follow.
 - Riva 128 windowed contexts: the kernel has no windowed present for this family (a session that owns the display has no
   desktop clip or window copy); `cm_device_present_window` stays unsupported.
 - Exact-chip evidence for everything in the ledger rows of `display.s3.virge` and `display.nvidia.riva128`.
+
+## Round 19: window clip authority, ViRGE lines and points, the shared alias ledger, the Riva 128 windowed session (2026-11-28)
+
+Lead decisions of round 19 applied: (1) windowed hardware 3D takes its clip list from the desktop through the display owner and the
+verifier enforces it (ViRGE, Trident, Riva 128); (2) the ViRGE line/point grammar is read from DB019-B and admitted; (3) private DRM ids
+Riva 128 16, Trident 17, SiS 315 18, i740 19, ViRGE 20 (no code in this round uses 17-20: the ViRGE frontend is not written); (4) the
+conservative mipmap chain bound stands; (6) `dri_alias.c` moves into the shared kernel core. Status: partial; see "Not done" below.
+No ABI change (`abi.h`, public SDK headers untouched): no syscall, message or constant number was allocated.
+
+### The clip authority (decision 1)
+
+Source model: a DRI1 client got the window's cliprects from the X server through the SAREA's drawable records
+(`XF86DRIGetDrawableInfo`, `DRIInfoRec`); here the window manager is the desktop, which already publishes each window's visible boxes
+to the kernel (`W32_DISPLAY_DRAWABLE`, `core/display_drawable.c`, `struct render3d_window`: screen pixels, clipped to the screen, at
+most 32). What was missing was the family-side authority:
+
+- `historical/dri_clip.h` (header only, no link dependency between modules): `struct gpuhist_clip_set` (up to 32 boxes, `active`),
+  `gpuhist_clip_load` (every box non-empty and inside the screen, otherwise -22 and the old boxes stay) and `gpuhist_clip_contains`
+  (a rectangle inside ONE box, because DRI1 clients repeat a command per box).
+- `render3d_backend.drm_window_clip` (new optional member at the end of the backend; `struct drm_driver` is untouched because the
+  families initialise it positionally) with `drm_window_clip_wanted` / `drm_window_clip` in `drm/drm.c` (the client checks of
+  `drm_present_window`) and `render3d_service.window_open` (true during the OPEN of a window drawable's client, not the lease's or the
+  desktop's). `display_drawable_drm_control` hands the boxes of that moment to the family and runs the CONTROL under the drawable
+  lock, so the desktop cannot move or cover the window between the verification and the hardware write (DRI1 held the hardware lock
+  for the same reason). Other request kinds run unlocked and carry no boxes (they write the client's own heap).
+- ViRGE: `gpuhist_s3v_binding.clip`. On the screen plane (colour surface offset 0) a state block's DEST_BASE is the byte address of the
+  window's corner pixel, the clip registers are relative to it (DB019-B 19.4) and the screen rectangle they select has to be inside one
+  box; geometry is then bounded by the surface minus the corner. On the client's own back buffer the clip is any rectangle of the plane
+  (Mesa programs the window's size) and the boxes are not read: the kernel's copy into the boxes is the swap. The owner
+  (`gpuhist_s3v_3d_set_window` / `set_fullscreen`) keeps the boxes, refuses to change them under a pin and selects the screen plane for
+  any DEST_BASE inside the visible rows of a windowed client.
+- Trident: `gpuhist_trident_binding.clip`; the i1 clip registers 0x2154/0x2158 (inclusive corners) of a screen-plane operation must be
+  inside one box; the XP grammar has no clip registers and refuses a windowed screen-plane client (fx-tridentxp). Owner entries as ViRGE.
+- Riva 128: `nv3_3d_binding.clip`; a triangle's bounding box clipped by the hardware clip, rounded outwards to whole pixels, and a
+  blit's destination rectangle clipped by it must be inside one box when the target is the front surface; the clip is re-judged at every
+  draw, so a clip programmed before the window moved cannot outlive its boxes.
+
+### ViRGE lines and points (decision 2)
+
+DB019-B (SHA-256 `d9caf343...d602`, bitsavers mirror as in round 18) 15.4.3 (autoexecute fires on the highest register of the
+command type), 15.4.5.1 (3D line), Table 19-1 and 19.4 (3dGdY_dBdY 0xb144, 3dAdY_dRdY 0xb148, 3GS_BS 0xb14c, 3AS_RS 0xb150, 3dZ 0xb158,
+3ZSTART 0xb15c, 3XEND0_END1 0xb16c, 3dX 0xb170, 3XSTART 0xb174, 3YSTART 0xb178, 3YCNT 0xb17c; CMD_SET 3D COMMAND 1000). What Mesa 6.5.3
+really emits (`s3v_render.c` `s3vStartPrimitive`, `s3v_tritmp.h` `SET_LINE_*`, `SEND_LINE_*`): the 12-register state block at 0xb0d4
+(the 3D-line alias of the triangle block) and the 15-register packet from 0xb144. `s3v_verify.c` admits both under a live 3D LINE
+command and refuses a line packet under a triangle command and the reverse (DB019-B: a command type is selected by its register
+block; a mismatched pair is not described). Rules: colour/Z deltas are data; the colour and Z starts have S = 0; 0xb154, 0xb160,
+0xb164 and 0xb168 are zero; Y START is exact and is the largest y, Y COUNT scanlines (bit 31 the direction) stay at or above row 0;
+each scanline's X = XSTART + XDELTA * row in S11.20 and the end pixels in 3XEND0_END1 stay within two pixels of the surface (the
+half-pixel extension of an X-major line, `SET_LINE_DIR`) because the clip registers are what the chip applies to every pixel. The
+databook has no point primitive and Mesa's `s3v_point` is empty: a point is a line of one scanline. Mesa's own swap
+(`s3vSwapBuffers`, a 15-register BitBLT through the DMA stream that ignores the cliprects, `FIXME` upstream) is a 2D command the
+verifier still refuses: a ViRGE client module must present through the kernel (decision 1's per-box copy), which is part of the
+frontend that does not exist yet.
+
+### `dri_alias.c` in the shared core (decision 6)
+
+`historical/module_build.py` `shared_sources` now carries it; S3.CKM and TRIDENT.CKM no longer list it and import
+`gpuhist_dri_alias_*` through the one versioned library (K2 export table). `tests/host/test_gpuhist.py` (K2 packaging with the
+no-duplicate `nm` check) and `test_kmod_build.py` pass.
+
+### Riva 128 windowed session (kernel side)
+
+`RIVA128_DRM_OPEN_WINDOWED` (`resource` of a window drawable's OPEN) selects it; without the request the OPEN stays refused
+(EOPNOTSUPP), so the module of rounds 16-18 keeps the software provider for windows. A windowed session: the desktop's boxes reach
+the verifier through the backend hook before every CONTROL; `present_window` is composed by the kernel (ROP copy, 2D objects
+screen/back, then per box the clip and the blit at the box's own screen position; the back plane is screen-sized with the window at
+its screen position, as Utah lays it out; FRONT, the desktop's repaint, names the same plane); every windowed request ends with
+`nv3_3d_owner_handback2d` (the 2D objects and the upstream re-arm, the verifier's picture of the hardware reset, so a later stream
+sets its objects and clip again); the CPU view refuses the FRONT region (those pixels are the desktop's and other windows'); and the
+desktop's own 2D operations no longer end the session (`gl3d_yield_2d`), the owner's stop still does. `nv3_3d_owner_submit_kernel`
+is the verified path for streams the kernel composes. The same real-adapter test links the module's lease follow
+(`ciuki_riva_drm_rebind`, the client library's rebind) with the production adapter, owner, verifier and transport: the lease ends
+(`drm_reap`), the next request marks the session lost, the next lease opens generation 2 and the shadow replays the whole heap.
+
+### Evidence (host)
+
+`gpuhist_s3v_line_test.c` (line grammar, point, command pairing, windowed state checks, 200 000-mutation sweeps with an independent
+effects oracle for the line streams and for the window clip), `gpuhist_s3v_3d_owner_test.c` (windowed pins), `gpuhist_trident_verify_test.c`
+(windowed i1 clips with the real client packet encoder), `gpuhist_trident_3d_owner_test.c`, `nv3_3d_verify_test.c` (window sweep: 2 944
+single-bit mutants, no write outside the boxes), `nv3_3d_owner_test.c` (kernel present, hand-back, refusals),
+`riva128_adapter_test.c` (windowed OPEN/CONTROL/PRESENT_WINDOW/transfers/2D coexistence/stop and the rebind against the real adapter),
+`drm_framework_test.c` and `display_drawable_test.c` (the hand-over and the lock). Hand mutants of the verifiers: 11 ViRGE (10 killed, one
+equivalent: the box-against-surface bound of a clip set that `gpuhist_clip_load` already confined to the screen) and 5 Riva (draw
+check off and blit check off killed at once; rounding the box outwards and clipping the blit's rows survived until two cases were
+added, then killed; one no-op rewrite equivalent).
+
+### Not done (state of this round)
+
+- The ViRGE frontend (decision 3): the `render3d_backend` + `drm_driver` with id 20, the client library, the `ciukigl-s3v` cm_*
+  module, the opengl32 family number and the image staging. What exists for it: the owner (`s3virge_3d_session_open`), the verified
+  copied submission `gpuhist_s3v_dma_submit` (client record with context, buffer index, bytes, dirty, vertex_prim and the SAREA fields,
+  copied through the transport scope) and `gpuhist_dri_transport_upload` (the copy into a granted staging buffer). Still missing:
+  the OPEN choreography on the transport (file, authentication, context, DMA begin, two buffers), the kernel's CPU view of the VRAM
+  heap for texture and plane transfers (Mesa 6.5.3 writes textures through the framebuffer map), an X-less DRI loader for the 6.5.3
+  client (screen, drawable with the boxes, SAREA, lock) in the module, and a swap through the kernel's copy.
+- Riva 128: the module's windowed contexts (`cm_device_window_present`, `cm_device_present_window` over `PRESENT_WINDOW`, double
+  buffered only because the FRONT region is not transferable, the OPEN request) and the engine-sharing exact-chip items of the ledger.
+- Trident: the frontend (fx-tridentxp); the owner's `set_window` and the verifier clip are ready for it.
+- Everything exact-chip: the line registers and the alias block, the box rule and the per-request 2D hand-back were never run on silicon.

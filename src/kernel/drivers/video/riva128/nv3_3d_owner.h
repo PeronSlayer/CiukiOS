@@ -89,6 +89,17 @@ int nv3_3d_owner_open(struct nv3_3d_owner *, const struct nv3_3d_layout *,
  * -EIO: the idle proof failed (quarantined). */
 int nv3_3d_owner_submit(struct nv3_3d_owner *, unsigned client, unsigned generation,
                         const void *client_pairs, unsigned pairs);
+/* Round 19: the kernel's own streams. submit_kernel: a stream the kernel composed, through the same verifier,
+ * executor and idle proof (no client copy). present_window: the client's back plane copied through the clip
+ * into the boxes of its window (see nv3_3d_owner.c); boxes are 4-tuples x1,y1,x2,y2 in screen pixels, count 0
+ * copies nothing. handback2d: the 2D objects given back to the desktop with the session still open, and the
+ * verifier's picture of the hardware reset (the next stream sets its objects and clip again). The error
+ * codes are submit's (-ESTALE, -EPERM, -EIO quarantined, -EBUSY, -EINVAL refused whole). */
+int nv3_3d_owner_submit_kernel(struct nv3_3d_owner *, unsigned client, unsigned generation,
+                               const struct nv3_3d_pair *pairs, unsigned count);
+int nv3_3d_owner_present_window(struct nv3_3d_owner *, unsigned client, unsigned generation,
+                                const int32_t (*boxes)[4], unsigned count);
+int nv3_3d_owner_handback2d(struct nv3_3d_owner *, unsigned client, unsigned generation);
 /* Stops admission, proves the engine idle, ends the generation. Idempotent;
  * an idle failure keeps the session quarantined and can be retried. */
 int nv3_3d_owner_revoke(struct nv3_3d_owner *);
@@ -96,6 +107,13 @@ int nv3_3d_owner_revoke(struct nv3_3d_owner *);
  * front/front through the same verifier and executor), proves idle, then runs
  * ops.reset_graphics. Failure keeps the session in REVOKED. */
 int nv3_3d_owner_restore2d(struct nv3_3d_owner *);
+/* Round 19 (decision 1): the desktop's visible boxes of the client's window (historical/dri_clip.h), kept in the
+ * binding the next streams are verified against; called under the display reservation before each windowed
+ * request with the drawable lock held until it returned (core/display_drawable.c). -EINVAL: a box outside the
+ * screen (the previous ones stay); -EBUSY: re-entry; -ESTALE: no open session. count 0: nothing is visible and
+ * no screen write is admitted. set_fullscreen returns to the leased full screen. */
+int nv3_3d_owner_set_window(struct nv3_3d_owner *, const int32_t (*boxes)[4], unsigned count);
+void nv3_3d_owner_set_fullscreen(struct nv3_3d_owner *);
 /* Frees the record for another open. Only a handed-back session closes. */
 int nv3_3d_owner_close(struct nv3_3d_owner *);
 #endif

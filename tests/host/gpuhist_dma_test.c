@@ -861,7 +861,9 @@ static void state_verifier(void)
     for (unsigned i = 0; i < 31; ++i) assert(gpuhist_s3v_verify_stream(&b, packet, i) == -EINVAL);
     for (unsigned i = 0; i < 13; ++i) for (unsigned bit = 0; bit < 32; ++bit) {
         memcpy(copy, packet, sizeof(packet)); copy[i] ^= 1u << bit;
-        assert(gpuhist_s3v_verify_stream(&b, copy, 31) == -EINVAL);
+        /* round 19: header bit 24 turns 0xb4d4 into 0xb0d4, the 3D-line alias of the very same twelve state
+         * registers (DB019-B Table 19-1); with the colour-only triangle command it is the same stream */
+        assert(gpuhist_s3v_verify_stream(&b, copy, 31) == (i == 0 && bit == 24 ? 0 : -EINVAL));
     }
     memcpy(copy, packet, sizeof(packet));
     copy[31] = (0xb500u << 14) | 1; copy[32] = packet[12];

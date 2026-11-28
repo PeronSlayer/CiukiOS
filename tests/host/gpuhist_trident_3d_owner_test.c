@@ -58,6 +58,29 @@ int main(void)
           gpuhist_trident_3d_binding(&s, 9, 0, true, &b) == -EINVAL && gpuhist_trident_3d_binding(&s, 9, 7, true, NULL) == -EINVAL &&
           gpuhist_trident_3d_binding(NULL, 9, 7, true, &b) == -EINVAL);
 
+    /* round 19 (decision 1): the window's boxes ride into every binding built afterwards */
+    {
+        static const int32_t boxes[2][4] = {{100, 50, 300, 250}, {300, 50, 420, 150}}, off[1][4] = {{600, 400, 700, 500}};
+        CHECK(!b.clip.active);
+        CHECK(!gpuhist_trident_3d_set_window(&s, boxes, 2));
+        CHECK(!gpuhist_trident_3d_binding(&s, 9, 7, false, &b) && b.clip.active && b.clip.count == 2 &&
+              b.clip.box[1].x2 == 420 && b.colour.offset == 0);
+        CHECK(!gpuhist_trident_3d_binding(&s, 9, 7, true, &b) && b.clip.active && b.colour.offset == s.layout.back);
+        CHECK(gpuhist_trident_3d_set_window(&s, off, 1) == -EINVAL && s.clip.count == 2);      /* the previous boxes stay */
+        CHECK(!gpuhist_trident_3d_set_window(&s, NULL, 0) && s.clip.active && !s.clip.count);
+        gpuhist_trident_3d_set_fullscreen(&s);
+        CHECK(!s.clip.active && !gpuhist_trident_3d_binding(&s, 9, 7, false, &b) && !b.clip.active);
+        CHECK(gpuhist_trident_3d_set_window(NULL, boxes, 2) == -EINVAL);
+        void *pinned = NULL;
+        struct dri1_dma_platform pin_hw;
+        memset(&pin_hw, 0, sizeof pin_hw);
+        gpuhist_trident_3d_providers(&s, &pin_hw);
+        CHECK(!pin_hw.pin_resources(&s, 9, 7, NULL, 0, NULL, 0, &pinned));
+        CHECK(gpuhist_trident_3d_set_window(&s, boxes, 2) == -EBUSY);                          /* a pin reads them */
+        CHECK(!pin_hw.unpin_resources(&s, pinned) && !gpuhist_trident_3d_set_window(&s, boxes, 2));
+        gpuhist_trident_3d_set_fullscreen(&s);
+    }
+
     struct dri1_dma_platform hw;
     memset(&hw, 0, sizeof hw);
     gpuhist_trident_3d_providers(&s, &hw);

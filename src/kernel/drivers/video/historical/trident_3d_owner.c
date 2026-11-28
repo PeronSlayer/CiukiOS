@@ -38,7 +38,7 @@ int gpuhist_trident_3d_binding(struct gpuhist_trident_3d *s, unsigned owner, uns
         .bytes = s->layout.buffer_bytes, .pitch = s->layout.pitch, .cpp = s->layout.cpp};
     *out = (struct gpuhist_trident_binding){.owner = owner, .generation = generation, .device = p->device,
         .width = p->width, .height = p->height, .framebuffer_bytes = p->framebuffer_bytes,
-        .x1 = 0, .y1 = 0, .x2 = p->width, .y2 = p->height, .colour = colour, .depth = depth};
+        .x1 = 0, .y1 = 0, .x2 = p->width, .y2 = p->height, .colour = colour, .depth = depth, .clip = s->clip};
     ++s->bindings;
     return 0;
 }
@@ -98,6 +98,18 @@ void gpuhist_trident_3d_providers(struct gpuhist_trident_3d *s, struct dri1_dma_
     hw->revoke = revoke;
     hw->pin_resources = pin_resources;
     hw->unpin_resources = unpin_resources;
+}
+
+int gpuhist_trident_3d_set_window(struct gpuhist_trident_3d *s, const int32_t (*boxes)[4], unsigned count)
+{
+    if (!s || !s->planned) return -EINVAL;
+    if (s->pinned != s->unpinned) return -EBUSY;
+    return gpuhist_clip_load(&s->clip, boxes, count, s->physical.width, s->physical.height);
+}
+
+void gpuhist_trident_3d_set_fullscreen(struct gpuhist_trident_3d *s)
+{
+    if (s && s->pinned == s->unpinned) memset(&s->clip, 0, sizeof(s->clip));
 }
 
 int gpuhist_trident_3d_alias_add(struct gpuhist_trident_3d *s, unsigned owner)
