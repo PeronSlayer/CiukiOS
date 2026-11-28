@@ -2549,6 +2549,126 @@ static void deskfocus_thread_input(void)
     cleanup();
     puts("PASS fx-deskfocus round 2 desktop: the pointer state follows the thread input (same thread kept, another thread of the process released, attached threads kept also across processes, DETACH releases)");
 }
+/* fx-deskfocus round 3 (lead decisions 1 and 2). Wine 10.0 server/queue.c
+ * set_capture_window stores the capture in the calling thread's input and
+ * check_queue_input_window refuses only a window of another thread input, so a
+ * SetCapture from a background input is accepted; find_hardware_message_window
+ * honours a capture only through the input of the window the message is for
+ * (the foreground one, or the one under the cursor). Dormant until that input
+ * is the foreground one: the click that presses over one of its windows
+ * activates it. dlls/win32u/input.c set_active_window sends WM_ACTIVATEAPP when
+ * old_thread != new_thread (thread ids, also for attached threads), and
+ * wined3d device_process_message takes it on the device's focus window, so
+ * DirectDraw's exclusive mode ends when activation crosses threads. */
+static void deskfocus_round3(void)
+{
+    unsigned before;
+    setup(); int root=peer(10,42), a=create(root,20,1,1,0,0), c=create(root,21,2,1,0,0), b=create(root,22,3,1,0,0);
+    int root2=peer(11,84), x=create(root2,23,7,1,0,0);
+    df_tid(root,a,101,11); df_tid(root,c,102,11); df_tid(root,b,103,12); df_tid(root2,x,201,21);
+    desk_focus(&d,a); flush();
+    /* 1. A thread input that is not the foreground one asks for a capture
+     * (and a clip, hidden pointer): accepted, answered with its state, dormant. */
+    before=fake_sent;
+    df_pointer(root,3,DF_ALL); flush();
+    printf("TRACE fx-deskfocus round 3 dormant: pointer_window=%d flags=%x state=%d\n",d.v3_pointer_window,
+           d.clients[b].v3_pointer,window_message(before,DESK_V3_POINTER_STATE,3,16,DF_ALL)>=0);
+    assert(!d.v3_pointer_window && d.clients[b].v3_pointer==DF_ALL && !d.v3_cursor_hidden);
+    assert(window_message(before,DESK_V3_POINTER_STATE,3,16,DF_ALL)>=0);
+    /* The foreground input's windows are untouched: a click on a reaches a, not b. */
+    struct ciuki_input_event e={.type=CIUKI_INPUT_BUTTON,.code=CIUKI_BUTTON_LEFT,.value=1};
+    d.mouse_x=d.clients[a].frame.x+8; d.mouse_y=d.clients[a].frame.y+DESK_TITLE+8;
+    assert(desk_hit(&d,d.mouse_x,d.mouse_y)==a);
+    flush(); before=fake_sent; desk_input(&d,&e); e.value=0; desk_input(&d,&e); flush();
+    assert(d.focus==a && !d.v3_pointer_window && df_button_to(before,1) && !df_button_to(before,3));
+    /* 2. The input becomes the foreground one: the state takes effect, the
+     * pointer is confined to its clip. */
+    desk_focus(&d,b);
+    struct desk_box clip=d.clients[b].v3_clip;
+    printf("TRACE fx-deskfocus round 3 wake: pointer_window=%d mouse=%d,%d clip=%d,%d,%d,%d\n",d.v3_pointer_window,
+           d.mouse_x,d.mouse_y,clip.x,clip.y,clip.w,clip.h);
+    assert(d.v3_pointer_window==b+1 && d.clients[b].v3_pointer==DF_ALL);
+    assert(d.mouse_x>=clip.x && d.mouse_x<clip.x+clip.w && d.mouse_y>=clip.y && d.mouse_y<clip.y+clip.h);
+    /* 3. Leaving the input releases it as before; a later request from it
+     * while another input is in front is dormant again, and an activation of a
+     * third input leaves it dormant. */
+    flush(); before=fake_sent; desk_focus(&d,a); flush();
+    assert(!d.v3_pointer_window && !d.clients[b].v3_pointer && window_message(before,DESK_V3_POINTER_STATE,3,16,0)>=0);
+    df_pointer(root,3,DESK_V3_CAPTURE); assert(!d.v3_pointer_window && d.clients[b].v3_pointer==DESK_V3_CAPTURE);
+    desk_focus(&d,x); assert(!d.v3_pointer_window && d.clients[b].v3_pointer==DESK_V3_CAPTURE);
+    desk_focus(&d,c); assert(!d.v3_pointer_window && d.clients[b].v3_pointer==DESK_V3_CAPTURE);
+    /* 4. A press over its window (the cursor is over b) activates it and the
+     * capture is effective at once. */
+    d.mouse_x=d.clients[b].frame.x+d.clients[b].frame.w-8; d.mouse_y=d.clients[b].frame.y+DESK_TITLE+8;   /* clear of c and x */
+    assert(desk_hit(&d,d.mouse_x,d.mouse_y)==b);
+    e.value=1; flush(); before=fake_sent; desk_input(&d,&e); e.value=0; desk_input(&d,&e); flush();
+    assert(d.focus==b && d.v3_pointer_window==b+1 && (d.clients[b].v3_pointer&DESK_V3_CAPTURE));
+    /* 5. A program of another process in the background asks too: accepted,
+     * dormant (the request is not refused any more). */
+    desk_focus(&d,a); flush(); before=fake_sent;
+    df_pointer(root2,7,DESK_V3_CAPTURE); flush();
+    assert(!d.v3_pointer_window && d.clients[x].v3_pointer==DESK_V3_CAPTURE);
+    assert(window_message(before,DESK_V3_POINTER_STATE,7,16,DESK_V3_CAPTURE)>=0);
+    desk_focus(&d,x); assert(d.v3_pointer_window==x+1);
+    desk_focus(&d,a); assert(!d.v3_pointer_window && !d.clients[x].v3_pointer);
+    /* 6. The state is the thread input's: a second window of the same input
+     * asking while dormant replaces the first one's (it is told). A release
+     * request clears it and nothing wakes. */
+    desk_focus(&d,b); flush();
+    df_pointer(root,1,DESK_V3_CAPTURE); assert(d.clients[a].v3_pointer==DESK_V3_CAPTURE && !d.v3_pointer_window);
+    flush(); before=fake_sent;
+    df_pointer(root,2,DESK_V3_CAPTURE|DESK_V3_CLIP); flush();   /* c, same thread as a, also dormant */
+    assert(!d.clients[a].v3_pointer && d.clients[c].v3_pointer==(DESK_V3_CAPTURE|DESK_V3_CLIP));
+    assert(window_message(before,DESK_V3_POINTER_STATE,1,16,0)>=0 && !d.v3_pointer_window);
+    df_pointer(root,2,0); assert(!d.clients[c].v3_pointer);
+    desk_focus(&d,c); assert(!d.v3_pointer_window);
+    /* 7. A dormant state of a window that a modal window disables does not wake. */
+    desk_focus(&d,b); df_pointer(root,1,DESK_V3_CAPTURE); flush();
+    int dialog=create(root,24,4,1,DESK_V3_OVERLAPPED|DESK_V3_MODAL,1); flush();   /* owned by a (thread 11) */
+    assert(d.focus==dialog); assert(!d.v3_pointer_window);
+    desk_drop_client(&d,dialog); desk_focus(&d,a); assert(d.v3_pointer_window==a+1);
+    desk_focus(&d,b); df_pointer(root,3,DESK_V3_CAPTURE); df_pointer(root,1,0); assert(d.v3_pointer_window==b+1);
+    /* 8. A dormant state dies with its window. */
+    desk_focus(&d,x); df_pointer(root,1,DESK_V3_CAPTURE); assert(d.clients[a].v3_pointer);
+    desk_drop_client(&d,a); desk_focus(&d,c); assert(!d.v3_pointer_window);
+    cleanup();
+    /* 9. Decision 2: WM_ACTIVATEAPP and the lease's "same application" follow
+     * the window's thread, as Wine's set_active_window (old_thread !=
+     * new_thread): another window of the lease holder's thread keeps the
+     * mode and sends no WM_ACTIVATEAPP; a window of another thread of the same
+     * process (attached or not) revokes it and the holder's ACTIVATE says the
+     * application is left. */
+    setup(); root=peer(10,42); a=create(root,20,1,1,0,0); c=create(root,21,2,1,0,0); b=create(root,22,3,1,0,0);
+    df_tid(root,a,101,11); df_tid(root,c,102,11); df_tid(root,b,103,12);
+    desk_focus(&d,a); flush();
+    d.lease_route=fake_lease_route; route_count=0; route_error=0; d.v3_lease=lease;
+    request_lease(root,1); assert(d.v3_lease_state==1);
+    flush(); before=fake_sent; desk_focus(&d,c); flush();
+    assert(d.v3_lease_state==1 && window_message(before,DESK_V3_ACTIVATE,1,20,1)>=0 &&
+           window_message(before,DESK_V3_ACTIVATE,1,20,0)<0);
+    flush(); before=fake_sent; desk_focus(&d,b); flush();
+    printf("TRACE fx-deskfocus round 3 lease: state=%u app_left=%d\n",d.v3_lease_state,
+           window_message(before,DESK_V3_ACTIVATE,2,20,0)>=0);
+    assert(d.v3_lease_state!=1 && window_message(before,DESK_V3_ACTIVATE,2,20,0)>=0);   /* c was the focus */
+    d.clients[a].v3_lease_wanted=0; desk_v3_revoke(&d); route_error=0;
+    desk_v3_lease_restore(&d,42);   /* the deactivation minimised the lease window (DirectDraw's window policy) */
+    /* Attached threads are still two threads for WM_ACTIVATEAPP (Wine compares
+     * the windows' thread ids). */
+    df_thread(root,11,CIUKI_USER_INPUT_REGISTER,0); df_thread(root,12,CIUKI_USER_INPUT_REGISTER,0);
+    df_thread(root,12,CIUKI_USER_INPUT_ATTACH,11);
+    desk_focus(&d,a); flush(); d.v3_lease=lease; request_lease(root,1); assert(d.v3_lease_state==1);
+    flush(); before=fake_sent; desk_focus(&d,b); flush();
+    printf("TRACE fx-deskfocus round 3 attached: state=%u app_left=%d focus=%d\n",d.v3_lease_state,window_message(before,DESK_V3_ACTIVATE,1,20,0)>=0,d.focus);
+    assert(d.v3_lease_state!=1 && window_message(before,DESK_V3_ACTIVATE,1,20,0)>=0);
+    d.clients[a].v3_lease_wanted=0; desk_v3_revoke(&d); route_error=0;
+    desk_v3_lease_restore(&d,42);
+    /* A window without a reported thread falls back to the process. */
+    desk_focus(&d,a); d.clients[c].v3_win32_tid=0; flush(); d.v3_lease=lease; request_lease(root,1); assert(d.v3_lease_state==1);
+    desk_focus(&d,c); assert(d.v3_lease_state==1);
+    d.clients[a].v3_lease_wanted=0; desk_v3_revoke(&d); route_error=0;
+    cleanup();
+    puts("PASS fx-deskfocus round 3 desktop: a capture asked by a background thread input is accepted and dormant until that input is the foreground one (activation, a click over its window); one state per thread input; WM_ACTIVATEAPP and the DirectDraw lease follow the window's thread");
+}
 static void mouse_route_settings(void)
 {
     setup(); int root=peer(10,42), a=create(root,20,1,1,0,0); desk_focus(&d,a); flush();
@@ -5461,6 +5581,7 @@ int main(int argc,char **argv)
     if(argc==2 && !strcmp(argv[1],"--hlmode-only")){input_and_lease();return 0;}
     if(argc==2 && !strcmp(argv[1],"--gl-present-only")){gl_completion();return 0;}
     if(argc==2 && !strcmp(argv[1],"--hlupd12u-only")){hlupd12u_shell_foreground();return 0;}
+    if(argc==2 && !strcmp(argv[1],"--deskfocus-only")){deskfocus_pointer_state();deskfocus_thread_input();deskfocus_round3();return 0;}   /* fx-deskfocus */
 #ifdef DESKTOP_GUEST_FIXTURE
     assert(argc==2);guest_fixture_run(argv[1]);return 0;
 #endif
@@ -5484,6 +5605,6 @@ int main(int argc,char **argv)
     xprocwin_round6();
     wormsmouse_round6();
     wormsmouse_round7();
-    win32_tooltip_fade(); shell_window_band(); native_session(); userr7_protocol(); many_windows(); web_admission(); creation_typeahead(); protocol(); appearance_snapshots(); regional_request(); setting_changed(); syscolors_session(); hotkey_request(); high_contrast_snapshot(); ownership(); captionless_popups(); modal_page_shown(); owned_dialog_sheets(); stale_updates(); window_order(); about_closed(); help_broker(); context_help(); input_and_lease(); lease_cost_trace(); lease_route_tick_test(); wormsupd12u_mode_change_capture(); deskfocus_pointer_state(); deskfocus_thread_input(); mouse_route_settings(); lease_route_race_test(); q3vid_lease_screen_test(); hl_application_lease(); alt_tab_leaves_lease_holder(); alttab_minimises_full_screen(); q3tab_hidden_console(); resize_and_cursor(); bridge(); native_power(); links(); shell_links(); q3_personal_menu(); close_and_native_tasks(); slow_client_storm(); progress_notifications(); phantom_slow_client(); gamekeys_slow_client(); bksp_text_routing(); ghl_busy_program(); exclusive_liveness_test(); ping_receive_budget(); frames(argv[2]); q3keys_stale_alt(); scperf_cover_route_test(); scperf_receive_skip_test();
+    win32_tooltip_fade(); shell_window_band(); native_session(); userr7_protocol(); many_windows(); web_admission(); creation_typeahead(); protocol(); appearance_snapshots(); regional_request(); setting_changed(); syscolors_session(); hotkey_request(); high_contrast_snapshot(); ownership(); captionless_popups(); modal_page_shown(); owned_dialog_sheets(); stale_updates(); window_order(); about_closed(); help_broker(); context_help(); input_and_lease(); lease_cost_trace(); lease_route_tick_test(); wormsupd12u_mode_change_capture(); deskfocus_pointer_state(); deskfocus_thread_input(); deskfocus_round3(); mouse_route_settings(); lease_route_race_test(); q3vid_lease_screen_test(); hl_application_lease(); alt_tab_leaves_lease_holder(); alttab_minimises_full_screen(); q3tab_hidden_console(); resize_and_cursor(); bridge(); native_power(); links(); shell_links(); q3_personal_menu(); close_and_native_tasks(); slow_client_storm(); progress_notifications(); phantom_slow_client(); gamekeys_slow_client(); bksp_text_routing(); ghl_busy_program(); exclusive_liveness_test(); ping_receive_budget(); frames(argv[2]); q3keys_stale_alt(); scperf_cover_route_test(); scperf_receive_skip_test();
     puts("PASS desktop v3 integration (host only)"); return 0;
 }

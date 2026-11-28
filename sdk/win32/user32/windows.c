@@ -873,8 +873,10 @@ BOOL u32_destroy(struct u32_window *w, UINT mode) {
   if (callbacks && GetActiveWindow() == h)
     SetActiveWindow(0);
   u32_input_window_destroyed(h);
-  if (u32_foreground == h)
+  if (u32_foreground == h) {
     u32_foreground = 0;
+    u32_app_inactive(h);   /* fx-deskfocus round 3 */
+  }
   u32_input_focus();
   u32_clip_render_all(h,callbacks);
   u32_winevent(0x8001 /* EVENT_OBJECT_DESTROY */, h, 0);

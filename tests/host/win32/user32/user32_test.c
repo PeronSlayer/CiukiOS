@@ -2190,6 +2190,12 @@ static void test_quake_pump(void) {
 }
 static UINT sent_count(UINT opcode);
 static const struct ciuki_message *last_sent(UINT opcode);   /* fx-deskfocus */
+static UINT trace_with(HWND h, UINT m, WPARAM wp);   /* fx-deskfocus round 3 */
+static BOOL traced_since(UINT from, HWND h, UINT m, WPARAM wp) {   /* fx-deskfocus round 3: only the messages since FROM */
+  for (UINT i = from; i < traces; i++)
+    if (trace[i].h == h && trace[i].m == m && trace[i].wp == wp) return 1;
+  return 0;
+}
 #include "layout_wire_test.inc"
 static void thread_input_locales(void) {
   desktop_thread_locales();
@@ -2771,6 +2777,113 @@ static void test_input(void) {
     u32_input_exclusive = saved_exclusive; u32_capture = saved_capture; u32_foreground = saved_foreground;
     discard();
     puts("PASS fx-deskfocus round 2 USER: activation of another window keeps capture and clip inside the thread input (same thread, attached threads) and ends them for another thread input");
+  }
+  /* fx-deskfocus round 3 (lead decisions 1 and 2). SetCapture from a thread
+   * whose input is not the foreground one is accepted and stays dormant in
+   * its thread input until that input is activated (Wine 10.0
+   * server/queue.c set_capture_window: shared->capture of the calling
+   * thread's input, refused only for a window of another input;
+   * find_hardware_message_window: honoured through the input of the window a
+   * message is for), and WM_ACTIVATEAPP is per thread (win32u/input.c
+   * set_active_window: old_thread != new_thread). The foreground window is
+   * given another thread while the call is made. */
+  {
+    struct u32_window *lw = u32_window(windows[0]), *fw = u32_window(windows[1]);
+    HWND saved_exclusive = u32_input_exclusive, saved_capture = u32_capture, saved_foreground = u32_foreground;
+    discard();
+    u32_input_exclusive = 0; u32_capture = 0;
+    desk_reply_hook = pointer_state_echo;
+    DWORD me = u32_tid(), helper = 77003, saved_tid = fw->tid;
+    CHECK(u32_thread_for(helper));
+    struct u32_thread *self = u32_existing_thread(me);
+    CHECK(self);
+    /* 1. Dormant: the foreground input is the helper's. */
+    fw->tid = helper; u32_foreground = windows[1];
+    UINT pointer = sent_count(DESK_V3_POINTER);
+    CHECK(SetCapture(windows[0]) == 0);
+    fw->tid = saved_tid;
+    printf("TRACE fx-deskfocus round 3 USER dormant: slot=%d dormant=%d get=%d\n", u32_capture == windows[0],
+           self->dormant_capture == windows[0], GetCapture() == windows[0]);
+    CHECK(u32_capture == 0 && self->dormant_capture == windows[0] && GetCapture() == windows[0]);
+    const struct ciuki_message *ptr = last_sent(DESK_V3_POINTER);
+    CHECK(sent_count(DESK_V3_POINTER) == pointer + 1 && ptr && desk_get32(ptr->data + 16) == DESK_V3_CAPTURE);
+    /* The foreground input's own events are not taken by it: a motion for
+     * the other window reaches that window. */
+    discard();
+    ui_fixture_motion(windows[1], 5, 5);
+    u32_pump();
+    BOOL stolen = 0, own = 0;
+    MSG m;
+    while (PeekMessageA(&m, 0, 0, 0, PM_REMOVE)) {
+      if (m.message == WM_MOUSEMOVE && m.hwnd == windows[0]) stolen = 1;
+      if (m.message == WM_MOUSEMOVE && m.hwnd == windows[1]) own = 1;
+    }
+    CHECK(!stolen);
+    (void)own;
+    /* 2. Its input becomes the foreground one: the capture takes effect. */
+    UINT act[3] = {1, 1, helper};
+    event(lw, DESK_V3_ACTIVATE, act, 3);
+    u32_pump();
+    CHECK(u32_capture == windows[0] && self->dormant_capture == 0 && GetCapture() == windows[0]);
+    CHECK(ReleaseCapture() && u32_capture == 0 && GetCapture() == 0);
+    /* 3. A dormant capture is released by ReleaseCapture (capture alone on
+     * the wire) and a window destroyed with one leaves no record. */
+    fw->tid = helper; u32_foreground = windows[1];
+    CHECK(SetCapture(windows[0]) == 0);
+    fw->tid = saved_tid;
+    pointer = sent_count(DESK_V3_POINTER);
+    CHECK(ReleaseCapture() && GetCapture() == 0 && self->dormant_capture == 0 && u32_capture == 0);
+    ptr = last_sent(DESK_V3_POINTER);
+    CHECK(sent_count(DESK_V3_POINTER) == pointer + 1 && ptr && desk_get32(ptr->data + 16) == 0);
+    /* 4. The desktop dropped the dormant state (another window of its input
+     * replaced it): the record goes and the window hears WM_CAPTURECHANGED. */
+    fw->tid = helper; u32_foreground = windows[1];
+    CHECK(SetCapture(windows[0]) == 0);
+    fw->tid = saved_tid;
+    UINT traces_from = traces;
+    static const UINT dropped[1] = {0};
+    event(lw, DESK_V3_POINTER_STATE, dropped, 1);
+    u32_pump();
+    CHECK(self->dormant_capture == 0 && GetCapture() == 0);
+    {
+      BOOL told = 0;
+      for (UINT i = traces_from; i < traces; i++)
+        if (trace[i].h == windows[0] && trace[i].m == WM_CAPTURECHANGED) told = 1;
+      CHECK(told);
+    }
+    /* 5. WM_ACTIVATEAPP follows the thread: this thread's window is
+     * activated while another thread's window is the process's foreground
+     * window (a helper-thread window), so the application is activated. */
+    self->app_active = 0;
+    fw->tid = helper; u32_foreground = windows[1];
+    traces_from = traces;
+    event(lw, DESK_V3_ACTIVATE, act, 3);
+    u32_pump();
+    fw->tid = saved_tid;
+    printf("TRACE fx-deskfocus round 3 USER activateapp: gained=%d\n", traced_since(traces_from, windows[0], WM_ACTIVATEAPP, 1));
+    CHECK(self->app_active && traced_since(traces_from, windows[0], WM_ACTIVATEAPP, 1));
+    /* ...a deactivation and a new activation inside the thread do not send it
+     * again... */
+    traces_from = traces;
+    UINT stay[3] = {0, 1, me};
+    event(lw, DESK_V3_ACTIVATE, stay, 3);
+    event(lw, DESK_V3_ACTIVATE, act, 3);
+    u32_pump();
+    for (UINT i = traces_from; i < traces; i++)
+      CHECK(!(trace[i].m == WM_ACTIVATEAPP));
+    /* ...and leaving the application sends WM_ACTIVATEAPP(FALSE). */
+    UINT leave[3] = {0, 0, helper};
+    traces_from = traces;
+    event(lw, DESK_V3_ACTIVATE, leave, 3);
+    u32_pump();
+    printf("TRACE fx-deskfocus round 3 USER leave: app_active=%d told=%d\n", self->app_active,
+           traced_since(traces_from, windows[0], WM_ACTIVATEAPP, 0));
+    CHECK(!self->app_active && traced_since(traces_from, windows[0], WM_ACTIVATEAPP, 0));
+    desk_reply_hook = 0;
+    u32_input_exclusive = saved_exclusive; u32_capture = saved_capture; u32_foreground = saved_foreground;
+    discard();
+    u32_input_detach(helper);
+    puts("PASS fx-deskfocus round 3 USER: SetCapture from a background thread input is accepted and dormant until its input is activated (ReleaseCapture, the desktop's drop and WM_CAPTURECHANGED), and WM_ACTIVATEAPP follows the thread, not the process");
   }
   printf("TRACE capture focus loss/resync cursor clip warp\n");
 }

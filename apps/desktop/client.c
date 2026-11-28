@@ -6652,7 +6652,7 @@ static int lease_request(struct desktop *d, int i, const struct desk_packet *p)
              * every revoke the desktop makes
              * (Alt+Tab, Ctrl+Esc, another activation, the program's end)
              * still releases it at its own call site. */
-            d->v3_revoke_keep_pointer=desk_lease_same_app(d,d->focus,c->pid);
+            d->v3_revoke_keep_pointer=desk_pointer_input_foreground(d,i);   /* round 3: the holder's own thread input */
             v3_revoke(d); if (d->v3_lease_state) error=d->v3_lease_state==3 ? -EIO : -EBUSY;
         }
     }
@@ -7827,7 +7827,7 @@ int desk_v3_receive(struct desktop *d, int peer, const struct ciuki_message *m)
                     d->thread_inputs->queue[k].state.group==ga || (action==CIUKI_USER_INPUT_ATTACH && d->thread_inputs->queue[k].state.group==gb);
             int was_shared=desk_pointer_shared_with_focus(d);   /* fx-deskfocus round 2 */
             error=desk_ti_request(d->thread_inputs,anchor->pid,m->sender_tid,(uint32_t)peer+1,&p.thread_input);
-            if(!error && (action==CIUKI_USER_INPUT_DETACH || action==CIUKI_USER_INPUT_REMOVE))
+            if(!error && (action==CIUKI_USER_INPUT_DETACH || action==CIUKI_USER_INPUT_REMOVE || action==CIUKI_USER_INPUT_ATTACH))
                 desk_pointer_sharing_changed(d,was_shared);
         }
         if(!error && p.thread_input.action!=CIUKI_USER_INPUT_REMOVE) {
@@ -8244,12 +8244,34 @@ int desk_v3_receive(struct desktop *d, int peer, const struct ciuki_message *m)
         if (!error) close_attachments(d,m,-1);
         break;
     }
-    case DESK_V3_POINTER: case DESK_V3_WARP:
-        if (d->focus<0 || d->clients[d->focus].pid!=c->pid || c->minimized || d->power.state || d->sh.user_gate || d->sh.levels) { error=-EPERM; break; }
+    case DESK_V3_POINTER: case DESK_V3_WARP: {
+        /* fx-deskfocus round 3: a POINTER request from a window whose thread
+         * input is not the foreground one is accepted and stays dormant in
+         * its client record until that input is activated (input.c
+         * desk_pointer_wake); the state is the thread input's, so it
+         * replaces the older state of that input only. SetCursorPos
+         * (WARP) keeps its admission. */
+        int dormant=p.opcode==DESK_V3_POINTER && !desk_pointer_input_foreground(d,i);
+        int blocked=c->minimized || d->power.state || d->sh.user_gate || d->sh.levels;
+        if (!dormant && (p.opcode==DESK_V3_POINTER ? blocked : (d->focus<0 || d->clients[d->focus].pid!=c->pid || blocked))) { error=-EPERM; break; }
         if (p.opcode==DESK_V3_POINTER) {
             struct desk_box b=desk_content(c), clip={b.x+p.x*(int)c->v3_scale,b.y+p.y*(int)c->v3_scale,
                 (int)p.width*(int)c->v3_scale,(int)p.height*(int)c->v3_scale}, screen={0,0,(int)d->width,(int)d->height};
             if ((p.flags&DESK_V3_CLIP) && !desk_intersect(clip,screen,&clip)) { error=-EINVAL; break; }
+            /* The thread input's state is replaced: its other windows' records go. */
+            for (int k=0;k<DESK_CLIENTS;k++) {
+                struct desk_client *o=&d->clients[k];
+                if (k==i || !o->v3_pointer || d->v3_pointer_window==k+1 || !desk_pointer_same_input(d,k,i)) continue;
+                struct ciuki_message gone; desk_v3_message(&gone,DESK_V3_POINTER_STATE,4,0,o->v3_id,o->v3_generation);
+                o->v3_pointer=0; desk_put32(gone.data+16,0); desk_queue(d,k,&gone);
+            }
+            if (dormant) {
+                if (d->v3_pointer_window==i+1) desk_v3_pointer_release(d);
+                c->v3_pointer=p.flags; c->v3_clip=clip;
+                struct ciuki_message state; desk_v3_message(&state,DESK_V3_POINTER_STATE,4,0,c->v3_id,c->v3_generation);
+                desk_put32(state.data+16,p.flags); desk_queue(d,i,&state);
+                break;
+            }
             desk_v3_pointer_release(d); c->v3_pointer=p.flags; c->v3_clip=clip;
             d->v3_pointer_window=p.flags ? i+1 : 0;
             if (p.flags&DESK_V3_CLIP) {
@@ -8283,6 +8305,7 @@ int desk_v3_receive(struct desktop *d, int peer, const struct ciuki_message *m)
             if (p.request) window_at_answer(d,peer,p.request,d->mouse_x,d->mouse_y,0);
         }
         desk_cursor_update(d); break;
+    }
     case DESK_V3_LEASE:
         error=lease_request(d,i,&p);
         break;
@@ -8345,13 +8368,17 @@ int desk_v3_mode(const struct ciuki_display_info *info, unsigned w, unsigned h, 
     return best>=0 ? info->modes[best].id : -ENODEV;
 }
 /* fx-hlvideo: the window of I's application that still wants a lease,
- * I itself first; -1 if none. */
+ * I itself first; -1 if none. fx-deskfocus round 3: the application is the
+ * thread, as in Wine, where DirectDraw's device takes WM_ACTIVATEAPP(TRUE) on
+ * its focus window, i.e. when a window of that window's thread is activated
+ * (win32u/input.c set_active_window sends it to the windows of the new
+ * active window's thread; wined3d device_process_message). */
 static int c_lease_wanted(const struct desktop *d, int i)
 {
     if (i<0 || i>=DESK_CLIENTS) return -1;
     if (d->clients[i].v3_lease_wanted) return i;
     for (int k=0;k<DESK_CLIENTS;k++)
-        if (k!=i && d->clients[k].v3_lease_wanted && desk_lease_same_app(d,k,d->clients[i].pid)) return k;
+        if (k!=i && d->clients[k].v3_lease_wanted && desk_same_app_thread(d,k,i)) return k;
     return -1;
 }
 void desk_v3_reactivate(struct desktop *d, int i)

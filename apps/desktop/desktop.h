@@ -1913,6 +1913,10 @@ int desk_display_retry(struct desktop *);
 void desk_v3_pointer_release(struct desktop *);
 int desk_pointer_shared_with_focus(const struct desktop *);   /* fx-deskfocus round 2 */
 void desk_pointer_sharing_changed(struct desktop *, int was_shared);
+int desk_pointer_input_foreground(const struct desktop *, int);   /* fx-deskfocus round 3 */
+int desk_pointer_same_input(const struct desktop *, int, int);
+void desk_pointer_wake(struct desktop *);
+int desk_same_app_thread(const struct desktop *, int, int);
 void desk_v3_restack(struct desktop *);
 void desk_native_flags(struct desktop *, int, unsigned);
 void desk_taskbar_raise(struct desktop *);
