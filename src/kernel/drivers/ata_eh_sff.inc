@@ -465,13 +465,17 @@ static void eh_begin(struct ata_channel *c, bool io, bool flush)
     c->eh_qc.flush = flush;
     c->eh_mode = true;
 }
-/* scsi_eh_flush_done_q / scsi_cmd_retry_allowed with sd's allowed =
- * SD_MAX_RETRIES: a command EH marked worth retrying is issued again at most
- * that many times; a cancelled or out-of-budget request stops between
- * commands (f1-92), with no port access. */
-static int eh_retry_budget(struct ata_device *d, unsigned *retries, bool retry, uint8_t command)
+/* scsi_eh_flush_done_q / scsi_cmd_retry_allowed with the upper driver's
+ * cmd->allowed (sd: SD_MAX_RETRIES, sr: MAX_RETRIES, passthrough: none): a
+ * command EH marked worth retrying is issued again at most that many times;
+ * a cancelled or out-of-budget request stops between commands (f1-92), with
+ * no port access. fx-ataerr round 2: a read-ahead request is never retried
+ * (REQ_RAHEAD -> REQ_FAILFAST_MASK, scsi_noretry_cmd: CHECK CONDITION with
+ * REQ_FAILFAST_DEV), whatever EH made of it. */
+static int eh_retry_budget(struct ata_device *d, unsigned *retries, bool retry, uint8_t command, unsigned allowed)
 {
-    if (!retry || d->channel->stopped || d->block.quarantined || ++*retries > ATA_EH_SD_MAX_RETRIES) return -FS_EIO;
+    if (retry && blk_request_failfast && blk_request_failfast()) retry = false;
+    if (!retry || d->channel->stopped || d->block.quarantined || ++*retries > allowed) return -FS_EIO;
     if (request_interrupted()) return -FS_EAGAIN;
     if (d->eh.retries != UINT32_MAX) d->eh.retries++;
     if (record_due(d->eh.retries))
@@ -479,10 +483,13 @@ static int eh_retry_budget(struct ata_device *d, unsigned *retries, bool retry, 
              command, d->eh.retries);
     return 0;
 }
-/* One READ/WRITE chunk (ATA_QCFLAG_IO) under libata EH. */
-static int eh_command(struct ata_device *d, uint64_t lba, uint32_t n, uint8_t *p, bool write)
+/* One READ/WRITE chunk (ATA_QCFLAG_IO) under libata EH. *good: the sectors
+ * the last attempt completed before its error (ata_eh_good_sectors: sd's
+ * good_bytes when the final sense is MEDIUM or HARDWARE ERROR), n on success. */
+static int eh_command(struct ata_device *d, uint64_t lba, uint32_t n, uint8_t *p, bool write, uint32_t *good)
 {
     struct ata_channel *c = d->channel;
+    *good = 0;
     for (unsigned retries = 0;;) {
         bool dma = d->dma_enabled && !(d->lba48 && c->chipset.no_lba48_dma);
         eh_begin(c, true, false);
@@ -490,13 +497,18 @@ static int eh_command(struct ata_device *d, uint64_t lba, uint32_t n, uint8_t *p
         if (!e) {
             c->eh_mode = false;
             if (d->eh.dubious_xfer) ata_eh_verify_xfer(&d->eh, dma);
+            *good = n;
             return 0;
         }
         if (!c->eh_failed || c->stopped) { c->eh_mode = false; return e; }
         uint8_t command = d->command;
+        uint32_t moved = d->xfer_sectors;
         bool retry = eh_session(d, write);
         c->eh_mode = false;
-        e = eh_retry_budget(d, &retries, retry, command);
-        if (e) return e;
+        e = eh_retry_budget(d, &retries, retry, command, ATA_EH_SD_MAX_RETRIES);
+        if (e) {
+            if (e == -FS_EIO && !c->stopped) *good = ata_eh_good_sectors(&d->eh, lba, n, moved);
+            return e;
+        }
     }
 }

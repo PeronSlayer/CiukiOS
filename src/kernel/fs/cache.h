@@ -148,6 +148,8 @@ struct cache_device {
 struct cache_fill {
     struct cache_fill *next; struct blkdev *dev; uint64_t lba;
     uint32_t count, generation, epoch; void *buffer; unsigned waiters; int error; bool complete;
+    uint32_t done; /* fx-ataerr round 2: sectors completed before error (partial completion) */
+    bool failfast; /* fx-ataerr round 2: a read-ahead fill (BLKDEV_FAILFAST, REQ_RAHEAD) */
 };
 struct block_cache {
     fs_lock lock, workspace_lock;
@@ -275,10 +277,13 @@ bool cache_prefetch_tick(struct block_cache *); /* one bounded lowest-priority r
 int cache_read(struct block_cache *, struct blkdev *, uint64_t lba, void *sector);
 /* Run read of 512-byte (FAT) or 2048-byte (ISO 9660) sectors, at most
  * BLKDEV_READ_BYTES. Shared cache hits (including dirty data) split physical
- * requests; no private cache. */
+ * requests; no private cache. fx-ataerr round 2: after an error the sectors
+ * read before the bad one stay cached (partial completion). */
 int cache_read_run(struct block_cache *, struct blkdev *, uint64_t lba, uint32_t count, void *buffer);
 /* Demand sector plus bounded metadata read-ahead. Hits allocate nothing;
- * temporary transport workspace is released before returning. */
+ * temporary transport workspace is released before returning. fx-ataerr
+ * round 2: the run is a failfast read-ahead (Linux REQ_RAHEAD); after a
+ * device error the demanded sector is read alone, with retries. */
 int cache_read_ahead(struct block_cache *, struct blkdev *, uint64_t, uint32_t, void *);
 int cache_write(struct block_cache *, struct blkdev *, uint64_t lba, const void *sector);
 /* One bounded set per transaction. Reserve/release/wait are OUTSIDE the

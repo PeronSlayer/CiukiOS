@@ -191,10 +191,45 @@ static void test_autopsy(void)
     ata_eh_autopsy(&d, &qc, 6, 0, 0, &v);
     CHECK(v.err_mask == ATA_AC_SYSTEM);
 }
+/* fx-ataerr round 2: drivers/scsi/sd.c sd_completed_bytes and sr.c sr_done. */
+static void test_partial(void)
+{
+    struct ata_eh_device d = fresh_dev(5, false);
+    d.sense_key = ATA_SK_MEDIUM_ERROR; d.lba_valid = true; d.lba = 111;
+    CHECK(ata_eh_good_sectors(&d, 100, 16, 16) == 11);
+    CHECK(ata_eh_good_sectors(&d, 100, 16, 8) == 8);            /* min(good_bytes, transferred) */
+    CHECK(ata_eh_good_sectors(&d, 100, 16, 0) == 0);
+    CHECK(ata_eh_good_sectors(&d, 111, 1, 1) == 0);             /* bufflen <= sector size */
+    CHECK(ata_eh_good_sectors(&d, 112, 16, 16) == 0);           /* bad LBA before the command */
+    CHECK(ata_eh_good_sectors(&d, 90, 21, 21) == 0);            /* end_lba = 111: outside */
+    CHECK(ata_eh_good_sectors(&d, 90, 22, 22) == 21);
+    CHECK(ata_eh_good_sectors(&d, 111, 16, 16) == 0);           /* the first sector bad */
+    d.sense_key = ATA_SK_HARDWARE_ERROR; CHECK(ata_eh_good_sectors(&d, 100, 16, 16) == 11);
+    d.sense_key = ATA_SK_ILLEGAL_REQUEST; CHECK(ata_eh_good_sectors(&d, 100, 16, 16) == 0);
+    d.sense_key = ATA_SK_ABORTED_COMMAND; CHECK(ata_eh_good_sectors(&d, 100, 16, 16) == 0);
+    d.sense_key = ATA_SK_MEDIUM_ERROR; d.lba_valid = false; CHECK(ata_eh_good_sectors(&d, 100, 16, 16) == 0);
+    d.lba_valid = true; d.disabled = true; CHECK(ata_eh_good_sectors(&d, 100, 16, 16) == 0);  /* NOT READY 04/21 */
+    uint8_t sense[18] = { 0xf0, 0, ATA_SK_MEDIUM_ERROR, 0, 0, 0, 215, 0, 0, 0, 0, 0, 0x11 };
+    bool trim; uint32_t error;
+    CHECK(ata_eh_sr_good_blocks(sense, 18, 200, 32, 1000, &trim, &error) == 15 && !trim && error == 215);
+    CHECK(ata_eh_sr_good_blocks(sense, 18, 216, 32, 1000, &trim, &error) == 0);   /* before the command */
+    CHECK(ata_eh_sr_good_blocks(sense, 18, 180, 32, 1000, &trim, &error) == 0);   /* good_bytes >= this_count */
+    CHECK(ata_eh_sr_good_blocks(sense, 18, 200, 32, 260, &trim, &error) == 15 && trim);  /* 260-215 < 75 */
+    CHECK(ata_eh_sr_good_blocks(sense, 18, 200, 32, 290, &trim, &error) == 15 && !trim); /* 290-215 = 75 */
+    CHECK(ata_eh_sr_good_blocks(sense, 18, 200, 32, 215, &trim, &error) == 15 && !trim); /* not below capacity */
+    sense[0] = 0x70; CHECK(ata_eh_sr_good_blocks(sense, 18, 200, 32, 1000, &trim, &error) == 15); /* 0x70 & 0x90 */
+    sense[0] = 0x71; CHECK(ata_eh_sr_good_blocks(sense, 18, 200, 32, 1000, &trim, &error) == 0);  /* deferred */
+    sense[0] = 0xf0; sense[2] = 0x0d; CHECK(ata_eh_sr_good_blocks(sense, 18, 200, 32, 1000, &trim, &error) == 15);
+    sense[2] = ATA_SK_ILLEGAL_REQUEST; CHECK(ata_eh_sr_good_blocks(sense, 18, 200, 32, 1000, &trim, &error) == 15);
+    sense[2] = ATA_SK_NOT_READY; CHECK(ata_eh_sr_good_blocks(sense, 18, 200, 32, 1000, &trim, &error) == 0 && !trim);
+    sense[2] = 0x20 | ATA_SK_MEDIUM_ERROR;                      /* ILI: switch on the whole byte */
+    CHECK(ata_eh_sr_good_blocks(sense, 18, 200, 32, 1000, &trim, &error) == 0);
+    sense[2] = ATA_SK_MEDIUM_ERROR; CHECK(ata_eh_sr_good_blocks(sense, 6, 200, 32, 1000, &trim, &error) == 0);
+}
 int main(void)
 {
     test_analyze_and_retry(); test_sense(); test_verdict_windows(); test_speed_down_sequence();
-    test_masks_tries_timeouts(); test_autopsy();
+    test_masks_tries_timeouts(); test_autopsy(); test_partial();
     printf("%s fx-ataerr libata EH policy units: %u checks, %u failures\n", failures ? "FAIL" : "PASS", checks, failures);
     return failures ? 1 : 0;
 }

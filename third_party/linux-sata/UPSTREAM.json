@@ -26,7 +26,10 @@
     "drivers/ata/sata_uli.c": "bf1b274bf612ad62eddae1ff75e2e668ec20ea564901851906f0df0c554eebfb",
     "drivers/ata/sata_via.c": "2764d9b6a641c8a0a959e63cb464c1618286f5c24242df013751e1d0f369a04b",
     "drivers/ata/sis.h": "7a35f8478541649e8a8ff92aa4113d1879a92bd099a6e88781b77b22ba901e91",
+    "drivers/scsi/sd.c": "7c6802ba7a5bf6433c127e734e4e591ccee5741121efcd68912039b5d1928bc5",
     "drivers/scsi/sd.h": "6827c2d4251b44d1ee9f60c161866c164d78d6a6531502b0b893e73d20b14016",
+    "drivers/scsi/sr.c": "84313a3e59ecc22ec35c2d1564c3efafdf1c48265b5656ad268103def1dcf022",
+    "drivers/scsi/sr.h": "77c3117b5b22cfe6c86b0ff5b53c994f22a6fbda178e815f00e4f63fc66182cd",
     "include/linux/ata.h": "6580428c991d5d7391f1dc660836c3f3b2d72a94c69d5990f88d60598602722b",
     "include/linux/libata.h": "fab1cc7384a7a3c540aa7deda302b8388165cdd4dfc07571ac4b9eefa6393996",
     "include/linux/pci_ids.h": "eea958f8ad7bc107fd5547455d4ff50ae00eeecd5d964f85b6ef8468e3ab6901"

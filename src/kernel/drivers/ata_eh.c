@@ -190,7 +190,11 @@ int ata_eh_down_xfermask_limit(struct ata_eh_xfer *x, unsigned sel)
 }
 
 /* libata-eh.c ata_eh_speed_down. No NCQ is ever enabled, so NCQ_OFF has no
- * device to act on (ata_ncq_enabled is false), as in the donor. */
+ * device to act on (ata_ncq_enabled is false), as in the donor.
+ * fx-ataerr round 2, lead decision 1 (Linux exactly): only the AC_ERR
+ * classes ata_eh_categorize_error knows (ATA_BUS, TIMEOUT, HSM on I/O, a bare
+ * DEV on I/O) are recorded; AC_ERR_HOST_BUS, SYSTEM, MEDIA, INVALID and OTHER
+ * never slow a unit, and FALLBACK_TO_PIO comes only from verdict rules 1 and 3. */
 uint32_t ata_eh_speed_down(struct ata_eh_device *dev, uint32_t eflags, uint32_t err_mask, uint64_t now_ms,
                            int (*link_down)(void *), void *ctx)
 {
@@ -357,4 +361,35 @@ const char *ata_eh_class(uint32_t err_mask)
     if (err_mask & ATA_AC_INVALID) return "invalid";
     if (err_mask & ATA_AC_DEV) return "device";
     return err_mask ? "other" : "none";
+}
+
+/* drivers/scsi/sd.c sd_completed_bytes (v6.12), reached from sd_done for
+ * the MEDIUM ERROR and HARDWARE ERROR sense keys; the information field is
+ * ata_gen_ata_sense's ata_tf_read_block of the result taskfile. */
+uint32_t ata_eh_good_sectors(const struct ata_eh_device *dev, uint64_t start, uint32_t sectors, uint32_t moved)
+{
+    if (dev->disabled) return 0;                            /* NOT READY 04/21, no information */
+    if (dev->sense_key != ATA_SK_MEDIUM_ERROR && dev->sense_key != ATA_SK_HARDWARE_ERROR) return 0;
+    if (sectors <= 1) return 0;                             /* "scsi_bufflen(scmd) <= sdev->sector_size" */
+    if (!dev->lba_valid) return 0;                          /* no 'bad_lba' information */
+    if (dev->lba < start || dev->lba >= start + sectors) return 0;
+    uint64_t good = dev->lba - start;
+    return good < moved ? (uint32_t)good : moved;           /* min(good_bytes, transferred) */
+}
+/* drivers/scsi/sr.c sr_done (v6.12). The donor tests "sense_buffer[0] &
+ * 0x90" after requiring a current fixed-format sense (0x70), so the VALID bit
+ * is not required; switch (sense_buffer[2]) compares the whole byte. */
+uint32_t ata_eh_sr_good_blocks(const uint8_t *sense, unsigned length, uint32_t start, uint32_t blocks,
+                               uint64_t capacity, bool *trim, uint32_t *error_block)
+{
+    *trim = false; *error_block = 0;
+    if (!sense || length < 7 || (sense[0] & 0x7f) != 0x70) return 0;
+    if (sense[2] != ATA_SK_MEDIUM_ERROR && sense[2] != 0x0d && sense[2] != ATA_SK_ILLEGAL_REQUEST) return 0;
+    if (!(sense[0] & 0x90)) return 0;
+    uint32_t error = (uint32_t)sense[3] << 24 | (uint32_t)sense[4] << 16 | (uint32_t)sense[5] << 8 | sense[6];
+    *error_block = error;
+    int64_t good = (int64_t)error - (int64_t)start;        /* good_bytes = (error_sector - pos) << 9 */
+    if (good < 0 || good >= (int64_t)blocks) good = 0;
+    if (error < capacity && capacity - error < 75) *trim = true;
+    return (uint32_t)good;
 }
