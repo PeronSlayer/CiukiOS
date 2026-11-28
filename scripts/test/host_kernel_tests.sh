@@ -544,9 +544,15 @@ clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
     -I "$root/src/kernel/include" "$root/tests/host/pmm_contig_test.c" -o "$out/pmm_contig_test"
 "$out/pmm_contig_test"
 "$out/ata_test"
-for family in piix via sis ali nv amd amd-timing amd-power resources transaction power-device addin-promise addin-highpoint addin-resources addin-raid addin-faults addin-transactions; do
+for family in piix via sis ali nv amd amd-timing amd-power resources transaction power-device addin-promise addin-highpoint addin-resources addin-raid addin-faults addin-transactions ataerr; do
     "$out/ata_test" "$family"
 done
+# fx-ataerr: the libata EH policy units and the Linux v6.12 donor oracle.
+python3 -B "$root/tests/host/ata_eh_sources_test.py"
+clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -DFS_HOST \
+    -I "$root/src/kernel/include" "$root/tests/host/ata_eh_unit_test.c" "$root/src/kernel/drivers/ata_eh.c" \
+    -o "$out/ata_eh_unit_test"
+"$out/ata_eh_unit_test"
 
 # fx-sata: real register/packet engines, native ownership and pinned donor tables.
 bash "$root/tests/host/sata_run.sh"

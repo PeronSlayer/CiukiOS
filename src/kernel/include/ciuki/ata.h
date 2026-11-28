@@ -6,6 +6,7 @@
 #include "sync.h"
 #include "ata_dma.h"
 #include "ata_chipset.h"
+#include "ata_eh.h"
 #include "../../fs/blkdev.h"
 
 #define ATA_CHANNELS 8u
@@ -113,6 +114,12 @@ struct ata_device {
     uint8_t cd_caps[12];
     bool cd_caps_valid, audio_only, cd_playing;
     uint64_t cd_audio_sectors, cd_audio_packets, cd_play_commands;
+    /* fx-ataerr: libata EH state (docs/design/ata-error-handling.md).
+     * eh_stale: the last command of this unit failed, so its Status may
+     * still show ERR until the next command is written (libata
+     * ata_dev_select waits only for BSY/DRQ). */
+    struct ata_eh_device eh;
+    bool eh_stale;
 };
 
 /* Pinned until reboot/quiescence; no allocation or work in the IRQ handler.
@@ -157,6 +164,15 @@ struct ata_channel {
     uint8_t control_shadow;
     uint8_t expiry;                 /* f1-92: why the last expired()/wait ended */
     const char *fault_cause;        /* f1-92: cause carried from DMA to channel fault */
+    /* fx-ataerr: while eh_mode is set a failed command is recorded in eh_qc
+     * (eh_failed, eh_dev, eh_cause) for libata's EH instead of quarantining
+     * the channel; eh_last_reset paces resets (ATA_EH_RESET_COOL_DOWN). */
+    bool eh_mode, eh_failed;
+    struct ata_device *eh_dev;
+    const char *eh_cause;
+    struct ata_eh_qc eh_qc;
+    uint64_t eh_last_reset;
+    uint32_t eh_resets;
     bool native, stopped, discovered, quiescing;
     bool sleeping;
     struct {

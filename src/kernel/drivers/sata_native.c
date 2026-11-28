@@ -237,6 +237,217 @@ static int buffers(struct sata_native_port *p,gen_t generation)
      * a refusal to stop. No uncertain device can DMA into recycled RAM. */
     return sata_port_start(&p->port,P2V(table),table,P2V(data),data);
 }
+/* fx-ataerr: libata EH on the native one-slot port (ata_eh.h; donors in
+ * docs/design/ata-error-handling.md). execute() records the failed
+ * command's class as the donor interrupt handler does (port.err_mask,
+ * port.eh_reset); this layer runs ata_eh_autopsy, the recovery and the
+ * midlayer's retry budget. A device error is revalidated after the libahci
+ * engine restart (sata_thaw) without a reset; a frozen port goes through
+ * sata_recover (stop, hardreset with the link speed limit, softreset,
+ * IDENTIFY, transfer mode). A lost device and a master that cannot be
+ * stopped keep the containment. */
+/* Bounded records: the first four, then each power of two (as ata.c). */
+static bool record_due(uint32_t count) {return count<=4 || !(count&(count-1));}
+static bool native_same(const uint8_t *id,const uint8_t *expected)
+{
+    return !memcmp(id+20,expected+20,20) && !memcmp(id+54,expected+54,40) &&
+        !memcmp(id+120,expected+120,4) && !memcmp(id+200,expected+200,8);
+}
+static int native_link_down(void *ctx)
+{struct ata_device *d=ctx;return sata_down_spd_limit(&d->channel->sata->port,d->unit);}
+static void native_eh_init(struct ata_device *d,struct sata_native_port *p)
+{
+    memset(&d->eh,0,sizeof(d->eh));
+    d->eh.xfer.pio_mask=0x1f;
+    d->eh.xfer.udma_mask=d->dma_enabled ? (uint8_t)((2u<<d->udma_mode)-1u) : 0;
+    d->eh.xfer.dma=d->dma_enabled;
+    d->eh.xfer.sata=!p->port.pata;
+    d->eh.xfer.pio_fixed=true;
+    d->eh.dubious_xfer=true;
+    p->port.udma_off[d->unit&1]=0;
+}
+/* The UDMA mode EH allows (ata_down_xfermask_limit), never above the one
+ * negotiated at boot; sata_set_mode picks exactly it from the same mask. */
+static int native_target(const struct ata_device *d)
+{
+    for(int m=7;m>=0;m--)if(d->eh.xfer.udma_mask&(1u<<m))return m>d->udma_mode ? d->udma_mode : m;
+    return -1;
+}
+static void native_mode_done(struct ata_device *d,bool was_dma,uint8_t was)
+{
+    struct ata_channel *c=d->channel;
+    if(d->dma_enabled!=was_dma || d->udma_mode!=was)
+        klog("[ata%u] eh unit=%u mode=%s%u was=udma%u reason=speed_down",c->index,d->unit,
+             d->dma_enabled ? "udma" : "pio",d->dma_enabled ? d->udma_mode : 0,was);
+    d->eh.xfer.dma=d->dma_enabled;
+    ata_eh_mode_changed(&d->eh,d->dma_enabled!=was_dma || d->udma_mode!=was);
+}
+/* ata_dev_revalidate + ata_set_mode after an unfrozen device error. */
+static int native_revalidate(struct ata_device *d,struct sata_native_port *p)
+{
+    if(sata_thaw(&p->port))return ATA_EH_DEV_EIO;
+    uint8_t id[512];
+    if(sata_identify(&p->port,d->unit,id))return ATA_EH_DEV_EIO;
+    if(!native_same(id,p->identify[d->unit]))return ATA_EH_DEV_ENODEV;
+    if(d->eh.revalidations!=UINT32_MAX)d->eh.revalidations++;
+    ata_eh_mode_changing(&d->eh);
+    bool was_dma=d->dma_enabled;uint8_t was=d->udma_mode;
+    int target=native_target(d);
+    p->port.udma_off[d->unit&1]=(uint8_t)(~d->eh.xfer.udma_mask&0x7f);
+    if(d->dma_enabled && target<0)d->dma_enabled=false;
+    else if(d->dma_enabled) {
+        int mode=sata_set_mode(&p->port,d->unit,id);
+        if(mode<0) {native_mode_done(d,was_dma,was);return ATA_EH_DEV_EIO;}
+        d->udma_mode=(uint8_t)target;
+    }
+    native_mode_done(d,was_dma,was);
+    return 0;
+}
+/* The freeze/reset path: sata_recover with the allowed modes, then the
+ * other identified units of the port (one SRST covers them). */
+static int native_reset(struct ata_device *d,struct sata_native_port *p)
+{
+    struct ata_channel *c=d->channel;
+    ata_eh_mode_changing(&d->eh);
+    bool was_dma=d->dma_enabled;uint8_t was=d->udma_mode;
+    int target=native_target(d);
+    p->port.udma_off[d->unit&1]=(uint8_t)(~d->eh.xfer.udma_mask&0x7f);
+    if(d->eh.resets!=UINT32_MAX)d->eh.resets++;
+    int e=sata_recover(&p->port,d->unit,p->identify[d->unit]);
+    if(e || record_due(d->eh.resets))klog("[ata%u] eh reset=port unit=%u result=%d count=%u",c->index,d->unit,e,d->eh.resets);
+    if(e)return ATA_EH_DEV_EIO;
+    if(d->dma_enabled && target<0)d->dma_enabled=false;
+    else if(d->dma_enabled)d->udma_mode=(uint8_t)target;
+    native_mode_done(d,was_dma,was);
+    for(unsigned u=0;u<2;u++) {
+        struct ata_device *peer=&c->devices[u];
+        if(u==d->unit || !peer->identified || peer->raid_member || peer->eh.disabled)continue;
+        uint8_t id[512];
+        if(sata_identify(&p->port,u,id) || !native_same(id,p->identify[u]))return ATA_EH_DEV_EIO;
+        int mode=sata_set_mode(&p->port,u,id);if(mode<0 && peer->dma_enabled)return ATA_EH_DEV_EIO;
+    }
+    return 0;
+}
+static void native_disable(struct ata_device *d,int kind)
+{
+    struct ata_channel *c=d->channel;
+    d->eh.disabled=true;d->block.quarantined=true;
+    ata_ering_clear(&d->eh.ering);
+    if(d->eh.disables!=UINT32_MAX)d->eh.disables++;
+    d->eh.sense_key=ATA_SK_NOT_READY;d->eh.asc=0x04;d->eh.ascq=0x21;
+    bool any=false;
+    for(unsigned u=0;u<2;u++)any|=c->devices[u].identified && !c->devices[u].block.quarantined;
+    if(!any)c->stopped=true;
+    klog("[ata%u] eh unit=%u disabled reason=%s stopped=%u",c->index,d->unit,
+         kind==ATA_EH_DEV_ENODEV ? "device_changed" : "recovery_failed",c->stopped);
+}
+/* libata-eh.c ata_eh_recover for this unit (ATA_EH_DEV_TRIES, reset
+ * cool-down) with ata_eh_maybe_retry_flush. -FS_EIO: contain the port. */
+static int native_recover(struct ata_device *d,struct sata_native_port *p,uint32_t action,
+                          bool flush_retry,bool *flush_device_error)
+{
+    struct sata_native_host *n=p->owner;
+    d->eh.tries=ATA_EH_DEV_TRIES;
+    bool did_reset=false;uint64_t last=0;
+    for(;;) {
+        int kind=0;
+        if(p->port.gone || p->port.stopped || n->failed || n->fenced || d->channel->quiescing)return -FS_EIO;
+        if(action&ATA_EH_ACT_RESET) {
+            while(did_reset && native_now(n)<last+ATA_EH_RESET_COOL_DOWN_MS)task_sleep_ms(10);
+            did_reset=true;last=native_now(n);
+            kind=native_reset(d,p);
+            if(!kind)action&=~(ATA_EH_ACT_RESET|ATA_EH_ACT_REVALIDATE);
+        } else if(action&ATA_EH_ACT_REVALIDATE) {
+            kind=native_revalidate(d,p);
+            if(!kind)action&=~ATA_EH_ACT_REVALIDATE;
+        } else if(p->port.frozen && sata_thaw(&p->port))kind=ATA_EH_DEV_EIO;
+        if(!kind && flush_retry) {
+            d->write_commands++;d->commands++;
+            int e=sata_flush(&p->port,d->unit,d->flush_ext);
+            if(!e)flush_retry=false;
+            else {
+                uint32_t mask=p->port.err_mask;
+                (void)ata_eh_analyze_tf(p->port.status,p->port.error,false,&mask);
+                if(!(mask&ATA_AC_DEV))kind=ATA_EH_DEV_EIO;
+                else {
+                    *flush_device_error=true;flush_retry=false;
+                    d->eh.status=p->port.status;d->eh.error=p->port.error;
+                    if(p->port.eh_reset)kind=ATA_EH_DEV_EIO;
+                    else if(sata_thaw(&p->port))kind=ATA_EH_DEV_EIO;
+                }
+            }
+        }
+        if(!kind)return 0;
+        if(p->port.gone || p->port.stopped)return -FS_EIO;
+        if(ata_eh_dev_fail(&d->eh,kind,native_link_down,d)) {native_disable(d,kind);return 0;}
+        action|=ATA_EH_ACT_RESET;
+    }
+}
+/* ata_do_eh: autopsy, the upper layer's sense, recovery, finish. */
+static bool native_eh(struct ata_device *d,struct sata_native_port *p,bool flush)
+{
+    struct ata_channel *c=d->channel;struct sata_native_host *n=p->owner;
+    struct ata_eh_qc qc={.err_mask=p->port.err_mask,.status=p->port.status,.error=p->port.error,
+        .io=!flush,.flush=flush,.frozen=p->port.eh_reset};
+    struct ata_eh_verdict v;
+    ata_eh_autopsy(&d->eh,&qc,native_now(n),native_link_down,d,&v);
+    struct ata_eh_device *eh=&d->eh;
+    eh->err_mask=v.err_mask;eh->status=qc.status;eh->error=qc.error;eh->lba_valid=false;
+    ata_eh_sense(qc.status,qc.error,&eh->sense_key,&eh->asc,&eh->ascq);
+    if(eh->failures!=UINT32_MAX)eh->failures++;
+    if((v.err_mask&ATA_AC_MEDIA) && eh->media_errors!=UINT32_MAX)eh->media_errors++;
+    if(record_due(eh->failures))
+        klog("[ata%u] eh unit=%u transport=%s command=%02x status=%02x error=%02x class=%s sense=%x/%02x/%02x action=%s retry=%u count=%u",
+         c->index,d->unit,n->host.id->name,p->port.command,qc.status,qc.error,ata_eh_class(v.err_mask),
+         eh->sense_key,eh->asc,eh->ascq,v.action&ATA_EH_ACT_RESET ? "reset" : v.action ? "revalidate" : "none",
+         v.retry,eh->failures);
+    if(p->port.gone) return false;
+    bool flush_device_error=false;
+    int rc=native_recover(d,p,v.action,flush && !(v.err_mask&ATA_AC_DEV),&flush_device_error);
+    if(rc) return false;
+    if(flush_device_error) {eh->err_mask|=ATA_AC_DEV;return false;}
+    return v.retry && !eh->disabled;
+}
+/* Contain: a lost device, a master that cannot be stopped, a failed
+ * recovery of the port itself (as before fx-ataerr). */
+static void native_contain(struct ata_device *d,struct sata_native_port *p,int e)
+{
+    struct ata_channel *c=d->channel;struct sata_native_host *n=p->owner;
+    d->block.quarantined=true;c->stopped=true;
+    for(unsigned u=0;u<2;u++)c->devices[u].block.quarantined=true;
+    klog("[ata%u] transport=%s error=%d recovery=failed quarantined=1",c->index,n->host.id->name,e);
+}
+static int native_command(struct ata_device *d,struct sata_native_port *p,uint64_t lba,unsigned take,
+                          uint8_t *at,bool write,bool flush)
+{
+    struct ata_channel *c=d->channel;struct sata_native_host *n=p->owner;
+    for(unsigned retries=0;;) {
+        d->generation=gen_alloc();c->request_generation=d->generation;
+        if(!d->generation)return -FS_EIO;
+        if(write || flush)d->write_commands++;
+        d->commands++;
+        bool dma=d->dma_enabled || n->host.id->kind==SATA_AHCI;
+        int e=flush ? sata_flush(&p->port,d->unit,d->flush_ext) :
+            sata_rw(&p->port,d->unit,d->lba48,lba,take,at,write,d->dma_enabled);
+        if(!e) {
+            if(!flush) {
+                if(dma) {d->dma_requests++;d->dma_bytes+=take*512;d->block.stats.dma++;}
+                else d->block.stats.pio++;
+                if(d->eh.dubious_xfer)ata_eh_verify_xfer(&d->eh,dma);
+            }
+            return 0;
+        }
+        uint8_t command=p->port.command;
+        d->status=p->port.status;d->error=p->port.error;d->command=command;d->dma_errors++;
+        if(e==-FS_EINVAL)return e;
+        bool retry=native_eh(d,p,flush);
+        if(p->port.gone || p->port.stopped || n->failed) {native_contain(d,p,e);return -FS_EIO;}
+        if(!retry || c->stopped || d->block.quarantined || ++retries>ATA_EH_SD_MAX_RETRIES)return -FS_EIO;
+        if(blk_request_interrupted && blk_request_interrupted())return -FS_EAGAIN;
+        if(d->eh.retries!=UINT32_MAX)d->eh.retries++;
+        if(record_due(d->eh.retries))klog("[ata%u] eh unit=%u retry=%u command=%02x count=%u",c->index,d->unit,retries,command,d->eh.retries);
+    }
+}
 static int native_transfer(struct blkdev *b,uint64_t lba,uint32_t count,void *buffer,bool write)
 {
     int e=blkdev_range(b,lba,count);if(e)return e;
@@ -248,36 +459,11 @@ static int native_transfer(struct blkdev *b,uint64_t lba,uint32_t count,void *bu
     uint8_t *at=buffer;
     while(count && !e) {
         unsigned take=count>p->port.max_sectors ? p->port.max_sectors : count;
-        d->generation=gen_alloc();c->request_generation=d->generation;
-        if(!d->generation) {e=-FS_EIO;break;}
-        if(write)d->write_commands++;
-        d->commands++;
-        e=sata_rw(&p->port,d->unit,d->lba48,lba,take,at,write,d->dma_enabled);
-        if(!e) {
-            if(d->dma_enabled || n->host.id->kind==SATA_AHCI) {d->dma_requests++;d->dma_bytes+=take*512;d->block.stats.dma++;}
-            else d->block.stats.pio++;
-        }
+        e=native_command(d,p,lba,take,at,write,false);
         at+=take*512;lba+=take;count-=take;
     }
-    d->status=p->port.status;d->error=p->port.error;d->command=p->port.command;d->elapsed_ms+=native_now(n)-start;
-    if(e) {
-        d->dma_errors++;
-        /* Return the failed request exactly once. Recovery never replays
-         * a write or turns an uncertain FLUSH into successful durability. */
-        int recovery=p->port.gone ? -FS_EIO : sata_recover(&p->port,d->unit,p->identify[d->unit]);
-        for(unsigned u=0;!recovery && u<2;u++) {
-            struct ata_device *peer=&c->devices[u];
-            if(u==d->unit || !peer->identified || peer->raid_member)continue;
-            uint8_t id[512];recovery=sata_identify(&p->port,u,id);
-            if(!recovery && (memcmp(id+20,p->identify[u]+20,20) || memcmp(id+54,p->identify[u]+54,40) ||
-                memcmp(id+120,p->identify[u]+120,4) || memcmp(id+200,p->identify[u]+200,8)))recovery=-FS_EIO;
-            if(!recovery) {int mode=sata_set_mode(&p->port,u,id);if(mode<0 && peer->dma_enabled)recovery=-FS_EIO;}
-        }
-        if(write || recovery) {b->quarantined=true;c->stopped=true;}
-        if(c->stopped)for(unsigned u=0;u<2;u++)c->devices[u].block.quarantined=true;
-        klog("[ata%u] transport=%s error=%d recovery=%d quarantined=%u",c->index,n->host.id->name,e,recovery,b->quarantined);
-    }
-    c->commands=p->port.commands;c->active=NULL;kmutex_unlock(&n->mutex);return e ? -FS_EIO : 0;
+    d->elapsed_ms+=native_now(n)-start;
+    c->commands=p->port.commands;c->active=NULL;kmutex_unlock(&n->mutex);return e ? (e==-FS_EAGAIN ? e : -FS_EIO) : 0;
 }
 static int native_read_blocks(struct blkdev *b,uint64_t lba,uint32_t count,void *buffer)
 {return native_transfer(b,lba,count,buffer,false);}
@@ -289,9 +475,8 @@ int sata_native_flush(struct ata_device *d)
     struct ata_channel *c=d->channel;struct sata_native_port *p=c->sata;struct sata_native_host *n=p->owner;
     kmutex_lock(&n->mutex);
     if(n->failed || n->fenced || c->stopped || c->quiescing || d->block.quarantined) {kmutex_unlock(&n->mutex);return -FS_EQUARANTINED;}
-    c->active=d;d->write_commands++;d->commands++;d->generation=gen_alloc();c->request_generation=d->generation;
-    int e=d->generation ? sata_flush(&p->port,d->unit,d->flush_ext) : -FS_EIO;
-    if(e) {c->stopped=true;for(unsigned u=0;u<2;u++)c->devices[u].block.quarantined=true;}
+    c->active=d;
+    int e=native_command(d,p,0,0,NULL,false,true);
     c->commands=p->port.commands;c->active=NULL;kmutex_unlock(&n->mutex);return e ? -FS_EIO : 0;
 }
 static int native_flush_blocks(struct blkdev *b) {return sata_native_flush(b->ctx);}
@@ -414,6 +599,7 @@ int sata_native_bind(struct ata_channel *c,const struct pci_func *pci,unsigned n
         int mode=sata_set_mode(&p->port,unit,p->identify[unit]);
         if(mode<0 && mode!=-FS_EOPNOTSUPP) {c->stopped=true;break;}
         d->dma_enabled=mode>=0;d->udma_mode=mode>=0 ? (uint8_t)mode : 0;
+        native_eh_init(d,p);
         klog("[ata%u] transport=%s pci=%04x:%04x port=%u unit=%u capacity=%llu dma=%u raid=plain",
             c->index,n->host.id->name,pci->vendor,pci->device,number,unit,(unsigned long long)d->block.capacity,d->dma_enabled);
     }

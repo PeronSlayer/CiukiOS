@@ -8,6 +8,7 @@ struct packet_fake {
     unsigned phase_bytes, remaining, pos, packet_words, packet_length, packets, polls;
     unsigned phases[40], phase_index, phase_count;
     unsigned packet_unit, attentions;
+    bool sense_in_error; /* fx-ataerr: Error bits 7:4 carry the sense key (ATAPI CHECK CONDITION) */
     bool no_medium, zero_status, bad_iso, needs_start;
     bool eject_refused; /* fx-ejectui: START STOP UNIT LoEj answers MEDIUM REMOVAL PREVENTED */
     FILE *image;
@@ -72,6 +73,7 @@ static uint8_t packet_in8(void *ctx, uint16_t port)
     if (r==4) return (uint8_t)(f->zero_count ? 0 : f->over_count ? 4000 : f->phase_bytes);
     if (r==5) return (uint8_t)((f->over_count ? 4000 : f->phase_bytes)>>8);
     if (r==1 && f->command==0xef && f->set_features_abort) return 0x04;
+    if (r==1 && f->sense_in_error && (f->status & 1)) return (uint8_t)(f->sense_key << 4);
     return r==1 ? 0x20 : 0;
 }
 static void packet_out8(void *ctx, uint16_t port, uint8_t value)

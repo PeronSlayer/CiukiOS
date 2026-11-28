@@ -8,7 +8,7 @@ mkdir -p build/host
 nice -n 19 python3 -B tests/host/sata_sources_test.py
 nice -n 19 clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
     -DFS_HOST -D_POSIX_C_SOURCE=200809L -I src/kernel/include -I tests/host/sata_linux \
-    tests/host/sata_controller_test.c tests/host/sata_pdc_oracle.c src/kernel/drivers/sata_controller.c \
+    tests/host/sata_controller_test.c tests/host/sata_pdc_oracle.c src/kernel/drivers/sata_controller.c src/kernel/drivers/ata_eh.c \
     -o build/host/sata_controller_test
 nice -n 19 build/host/sata_controller_test
 nice -n 19 clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
@@ -24,12 +24,12 @@ scope = {}
 for node in tree.body:
     if isinstance(node, ast.Assign) and any(isinstance(t, ast.Name) and t.id in ('KERNEL_FRAME_LIMIT', 'CFLAGS') for t in node.targets):
         exec(compile(ast.Module(body=[node], type_ignores=[]), '<canonical-flags>', 'exec'), scope)
-for unit in ('sata_controller', 'sata_native', 'ata', 'ata_chipset', 'ata_highpoint'):
+for unit in ('sata_controller', 'sata_native', 'ata', 'ata_chipset', 'ata_highpoint', 'ata_eh'):
     subprocess.run(['clang', *scope['CFLAGS'], '-I', 'src/kernel/include', '-c', f'src/kernel/drivers/{unit}.c',
                     '-o', f'build/host/{unit}-target.o'], check=True)
 subprocess.run(['clang', *scope['CFLAGS'], '-I', 'src/kernel/include', '-c', 'src/kernel/core/devices.c',
                 '-o', 'build/host/sata-devices-target.o'], check=True)
-objects = [f'build/host/{unit}-target.o' for unit in ('sata_controller', 'sata_native', 'ata', 'ata_chipset', 'ata_highpoint')]
+objects = [f'build/host/{unit}-target.o' for unit in ('sata_controller', 'sata_native', 'ata', 'ata_chipset', 'ata_highpoint', 'ata_eh')]
 symbols = collections.Counter()
 for obj in objects:
     for row in subprocess.check_output(['nm', '-g', '--defined-only', obj], text=True).splitlines():

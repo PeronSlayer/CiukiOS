@@ -11,6 +11,11 @@
 #define PAGE_SIZE 4096u
 static unsigned failures,claims_count,activations,pins_count,stops,commands,reads,writes,flushes,recoveries,unmaps;
 static bool route=true,stop_ok=true,read_fail,write_fail,flush_fail,raid_member,revoke_fail,pin_fail,compat_test,packet_test;
+/* fx-ataerr: the class a failing command reports (as execute() classifies
+ * it), how many commands fail (UINT32_MAX: all), and the EH seams. */
+enum {FAIL_HSM,FAIL_MEDIA,FAIL_TIMEOUT,FAIL_ABRT,FAIL_ATA_BUS};
+static unsigned fail_kind,fail_times=UINT32_MAX,thaws,spd_downs,recover_fail,identify_changed;
+static bool spd_ok;
 static uint32_t cfgaddr,flags=0x200,generation_counter;static uint64_t ticks;
 static uint8_t config[256],mapped[4096];
 static struct resource resources[64];
@@ -74,6 +79,9 @@ int blk_queue_start(struct blk_queue *q) {(void)q;CHECK(false);return -1;} /* at
 unsigned ata_raid_locations(uint64_t capacity,uint64_t *out,unsigned count) {CHECK(capacity==4096 && count>=1);out[0]=4095;return 1;}
 const char *ata_raid_signature(const uint8_t data[512]) {(void)data;return raid_member ? "host_raid_member" : NULL;}
 
+#if __has_include("../../src/kernel/drivers/ata_eh.c")
+#include "../../src/kernel/drivers/ata_eh.c"
+#endif
 #include "../../src/kernel/drivers/sata_native.c"
 
 static const struct sata_id chip={0x1095,0x3112,SATA_SIL,2,"sata_sil"};
@@ -102,18 +110,59 @@ int sata_probe(struct sata_port *p,unsigned unit,uint8_t id[512])
     fs_wr16(id+98,0x300);fs_wr16(id+166,0x7400);fs_wr16(id+174,0x4000);fs_wr32(id+200,4096);fs_wr32(id+120,4096);
     return 0;
 }
-int sata_set_mode(struct sata_port *p,unsigned unit,const uint8_t id[512]) {(void)p;(void)unit;(void)id;return 5;}
-int sata_identify(struct sata_port *p,unsigned unit,uint8_t id[512]) {return sata_probe(p,unit,id);}
+static unsigned set_modes;
+int sata_set_mode(struct sata_port *p,unsigned unit,const uint8_t id[512])
+{
+    (void)id;(void)p;(void)unit;set_modes++;
+#ifdef CIUKI_ATA_EH_H
+    for(int m=5;m>=0;m--)if(!(p->udma_off[unit&1]&(1u<<m)))return m;
+    return -FS_EOPNOTSUPP;
+#else
+    return 5;
+#endif
+}
+int sata_identify(struct sata_port *p,unsigned unit,uint8_t id[512])
+{
+    CHECK(!p->frozen);
+    int e=sata_probe(p,unit,id);
+    if(!e && identify_changed)id[20]='X';
+    return e;
+}
+/* The failing command leaves its class as execute() records it. */
+static int fail_now(struct sata_port *p,bool fail)
+{
+    if(!fail || !fail_times)return 0;
+    if(fail_times!=UINT32_MAX)fail_times--;
+    static const uint8_t errors[]={0,0x40,0,0x04,0x84};
+#ifdef CIUKI_ATA_EH_H
+    static const uint32_t masks[]={ATA_AC_HSM,0,ATA_AC_TIMEOUT,0,ATA_AC_ATA_BUS};
+    p->err_mask=masks[fail_kind];p->eh_reset=fail_kind==FAIL_HSM || fail_kind==FAIL_TIMEOUT || fail_kind==FAIL_ATA_BUS;
+#endif
+    p->status=fail_kind==FAIL_MEDIA || fail_kind==FAIL_ABRT || fail_kind==FAIL_ATA_BUS ? 0x51 : 0x80;
+    p->error=errors[fail_kind];p->frozen=true;
+    return fail_kind==FAIL_TIMEOUT ? SATA_TIMEOUT : -FS_EIO;
+}
 int sata_rw(struct sata_port *p,unsigned unit,bool ext,uint64_t lba,uint32_t n,void *buf,bool write,bool dma)
 {
-    CHECK(p->table && pins_count>=2 && unit==0 && ext && n<=15 && lba<4096);
-    CHECK((fs_rd16(config+4)&4)!=0);commands++;
-    if(write) {writes++;return write_fail ? -FS_EIO : 0;}
+    CHECK(p->table && pins_count>=2 && unit==0 && ext && n<=15 && lba<4096 && !p->frozen);
+    CHECK((fs_rd16(config+4)&4)!=0);commands++;p->commands++;
+    if(write) {writes++;return fail_now(p,write_fail);}
     reads++;if(dma)CHECK(p->host->ctx && ((struct sata_native_host *)p->host->ctx)->mutex.owner==g_current);
-    memset(buf,0x5a,n*512);return read_fail ? -FS_EIO : 0;
+    memset(buf,0x5a,n*512);return fail_now(p,read_fail);
 }
-int sata_flush(struct sata_port *p,unsigned unit,bool ext) {(void)p;CHECK(unit==0 && ext);commands++;flushes++;return flush_fail ? -FS_EIO : 0;}
-int sata_recover(struct sata_port *p,unsigned unit,const uint8_t id[512]) {(void)p;(void)unit;(void)id;recoveries++;return 0;}
+int sata_flush(struct sata_port *p,unsigned unit,bool ext) {CHECK(unit==0 && ext && !p->frozen);commands++;flushes++;return fail_now(p,flush_fail);}
+int sata_recover(struct sata_port *p,unsigned unit,const uint8_t id[512])
+{
+    (void)unit;(void)id;recoveries++;
+    if(recover_fail) {recover_fail--;p->frozen=true;return -FS_EIO;}
+    p->frozen=false;
+    /* As the real sata_recover: the reset unit must answer as the same disk. */
+    uint8_t got[512];
+    if(sata_identify(p,0,got) || memcmp(got+20,id+20,20)) {p->frozen=true;return -FS_EIO;}
+    int mode=sata_set_mode(p,0,id);return mode<0 && !p->pata ? -FS_EIO : 0;
+}
+int sata_thaw(struct sata_port *p) {thaws++;p->frozen=false;return 0;}
+int sata_down_spd_limit(struct sata_port *p,unsigned unit) {(void)p;(void)unit;spd_downs++;return spd_ok ? 0 : -FS_EOPNOTSUPP;}
 bool sata_port_irq(struct sata_port *p) {return p->gone;}
 static unsigned handoffs,pata_irqs;
 int ata_sata_pata_discover(struct ata_channel *c)
@@ -132,6 +181,7 @@ static void clear_test(void)
     for(unsigned i=0;i<runs_count;i++)free(runs[i].ptr);
     runs_count=claims_count=activations=pins_count=stops=commands=reads=writes=flushes=recoveries=unmaps=0;
     route=stop_ok=true;read_fail=write_fail=flush_fail=raid_member=revoke_fail=pin_fail=compat_test=packet_test=false;fs_wr16(config+4,7);handoffs=pata_irqs=0;
+    fail_kind=FAIL_HSM;fail_times=UINT32_MAX;thaws=spd_downs=recover_fail=identify_changed=set_modes=0;spd_ok=false;
 }
 static int bind_test(struct ata_channel *c,struct pci_func *pci)
 {
@@ -140,6 +190,56 @@ static int bind_test(struct ata_channel *c,struct pci_func *pci)
     *pci=(struct pci_func){.vendor=0x1095,.device=0x3112,.command=7,.irq_pin=1,.irq_line=11,.bar={0,0,0,0,0,0xf0000000}};
     if(compat_test)*pci=(struct pci_func){.vendor=0x8086,.device=0x24d1,.class_code=1,.prog_if=0x80,.command=5,.irq_line=255,.bar={0,0,0,0,0xc001,0}};
     return sata_native_bind(c,pci,0);
+}
+/* fx-ataerr: one case per libata class on the native port. */
+static void sata_eh_cases(void)
+{
+    struct ata_channel c;struct pci_func pci;uint8_t data[16*512];unsigned before=failures;
+    /* UNC on read and on write: media error, request fails once, no reset,
+     * no retry; the engine is restarted (sata_thaw) and the unit revalidated. */
+    for(unsigned write=0;write<2;write++) {
+        clear_test();CHECK(bind_test(&c,&pci)==1);struct ata_device *d=&c.devices[0];
+        fail_kind=FAIL_MEDIA;fail_times=1;if(write)write_fail=true;else read_fail=true;
+        unsigned issued=commands;
+        CHECK((write ? d->block.write(&d->block,0,1,data) : d->block.read(&d->block,0,1,data))==-FS_EIO);
+        CHECK(commands==issued+1 && !recoveries && thaws==1 && !d->block.quarantined && !c.stopped);
+#ifdef CIUKI_ATA_EH_H
+        CHECK((d->eh.err_mask&ATA_AC_MEDIA) && d->eh.sense_key==ATA_SK_MEDIUM_ERROR && d->eh.revalidations==1);
+#endif
+        CHECK(!d->block.read(&d->block,0,1,data) && !d->block.write(&d->block,0,1,data) && !d->block.flush(&d->block));
+    }
+    /* ABRT on a write: retried after a revalidation; a transient one succeeds. */
+    clear_test();CHECK(bind_test(&c,&pci)==1);struct ata_device *d=&c.devices[0];
+    fail_kind=FAIL_ABRT;fail_times=2;write_fail=true;
+    CHECK(!d->block.write(&d->block,0,1,data) && writes==3 && !recoveries && thaws==2 && !d->block.quarantined);
+    /* Timeout: the port is frozen, reset (sata_recover) and the read retried. */
+    clear_test();CHECK(bind_test(&c,&pci)==1);d=&c.devices[0];
+    fail_kind=FAIL_TIMEOUT;fail_times=1;read_fail=true;
+    CHECK(!d->block.read(&d->block,0,1,data) && reads==3 && recoveries==1 && !d->block.quarantined);
+    /* A different device after the reset: ENODEV, two tries, then the unit
+     * is disabled; with no unit left the port stops. */
+    clear_test();CHECK(bind_test(&c,&pci)==1);d=&c.devices[0];
+    fail_kind=FAIL_HSM;fail_times=1;read_fail=true;recover_fail=0;identify_changed=1;
+    CHECK(d->block.read(&d->block,0,1,data)==-FS_EIO && d->block.quarantined && c.stopped);
+    /* FLUSH timeout: reset, retried inside EH (ata_eh_maybe_retry_flush), then by the midlayer. */
+    clear_test();CHECK(bind_test(&c,&pci)==1);d=&c.devices[0];
+    fail_kind=FAIL_TIMEOUT;fail_times=1;flush_fail=true;
+    CHECK(!d->block.flush(&d->block) && flushes==3 && recoveries==1 && !d->block.quarantined);
+    /* Repeated interface (ICRC) errors after a verified transfer: libata's
+     * speed-down lowers the SATA link first (sata_down_spd_limit), then,
+     * with no lower link speed, the UDMA mode (UDMA5 -> UDMA4). */
+    clear_test();CHECK(bind_test(&c,&pci)==1);d=&c.devices[0];
+    CHECK(!d->block.read(&d->block,0,1,data) && d->udma_mode==5);
+    fail_kind=FAIL_ATA_BUS;fail_times=4;read_fail=true;spd_ok=true;
+    CHECK(!d->block.read(&d->block,0,1,data) && spd_downs==1 && d->udma_mode==5 && recoveries==4);
+    fail_times=4;spd_ok=false;
+    CHECK(!d->block.read(&d->block,0,1,data) && spd_downs==2 && d->udma_mode==4 && d->dma_enabled && recoveries==8);
+#ifdef CIUKI_ATA_EH_H
+    CHECK(c.sata->port.udma_off[0]==(uint8_t)(~0x1fu&0x7f));
+#endif
+    CHECK(!d->block.quarantined);
+    printf("%s fx-ataerr native SATA: media error once without reset (engine restart, revalidation), ABRT/timeout/FLUSH retried, changed device disabled, link then UDMA speed-down\n",
+           failures==before ? "PASS" : "FAIL");
 }
 int main(void)
 {
@@ -150,16 +250,25 @@ int main(void)
     CHECK(!d->block.read(&d->block,0,32,data) && reads==4); /* one metadata read plus 15+15+2 */
     CHECK(!d->block.write(&d->block,0,32,data) && writes==3 && d->write_commands==3);
     CHECK(!d->block.flush(&d->block) && flushes==1 && d->write_commands==4);
-    read_fail=true;CHECK(d->block.read(&d->block,0,1,data)==-FS_EIO && recoveries==1 && !d->block.quarantined);
+    /* fx-ataerr: an HSM failure on every attempt: reset and retry, at most
+     * SD_MAX_RETRIES times, then the request fails; the unit stays. */
+    read_fail=true;CHECK(d->block.read(&d->block,0,1,data)==-FS_EIO && recoveries==6 && !d->block.quarantined);
     read_fail=false;CHECK(!d->block.read(&d->block,0,1,data));
-    write_fail=true;CHECK(d->block.write(&d->block,0,1,data)==-FS_EIO && c.stopped && d->block.quarantined);
+    /* A write is retried too (libata ATA_QCFLAG_IO); a recovery that keeps
+     * failing disables the unit (ATA_EH_DEV_TRIES) and with it the port. */
+    write_fail=true;recover_fail=UINT32_MAX;
+    CHECK(d->block.write(&d->block,0,1,data)==-FS_EIO && c.stopped && d->block.quarantined && recoveries==6+3);
     unsigned issued=commands;CHECK(d->block.read(&d->block,0,1,data)==-FS_EQUARANTINED && commands==issued);
     clear_test();raid_member=true;CHECK(bind_test(&c,&pci)==1 && c.devices[0].raid_member && c.devices[0].block.quarantined && !c.devices[0].block.write && !writes);
     clear_test();route=false;CHECK(bind_test(&c,&pci)<0 && !claims_count && !pins_count && !commands);
     clear_test();stop_ok=false;revoke_fail=true;CHECK(bind_test(&c,&pci)<0 && !pins_count && !commands && sata_hosts->failed);
     clear_test();pin_fail=true;CHECK(bind_test(&c,&pci)<0 && !pins_count && !commands);
-    clear_test();CHECK(bind_test(&c,&pci)==1);flush_fail=true;
-    CHECK(c.devices[0].block.flush(&c.devices[0].block)==-FS_EIO && c.devices[0].block.quarantined && flushes==1 && !recoveries);
+    /* fx-ataerr: a FLUSH the device refused (ERR/ABRT) is reported once:
+     * no retry, no reset, the unit stays (ata_eh_worth_retry, !IO). */
+    clear_test();CHECK(bind_test(&c,&pci)==1);flush_fail=true;fail_kind=FAIL_ABRT;
+    CHECK(c.devices[0].block.flush(&c.devices[0].block)==-FS_EIO && !c.devices[0].block.quarantined && flushes==1 && !recoveries && thaws==1);
+    flush_fail=false;CHECK(!c.devices[0].block.flush(&c.devices[0].block) && flushes==2);
+    sata_eh_cases();
     clear_test();CHECK(bind_test(&c,&pci)==1);struct sata_native_host *h=sata_hosts;
     CHECK(sata_native_registry_idle(h->claims[0],h->generations[0])==1 && unmaps==1);
     CHECK(sata_native_registry_idle(h->claims[1],h->generations[1])==1 && unmaps==1);
