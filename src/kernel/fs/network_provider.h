@@ -66,10 +66,11 @@ struct np_volume {
     uint32_t sector_bytes, cluster_bytes, serial, max_component, flags;
     char label[64], filesystem[16];
 };
-/* Callbacks run with the router serialized, WITHOUT the VFS namespace lock.
- * connect returns an owned context; failure must release all partial state.
- * disconnect always releases the context, including after a wire failure.
- * No callback may reenter the router. Never replay a mutating request. */
+/* Callbacks run WITHOUT the VFS namespace lock and, since fx-pointprint c23, WITHOUT the router lock: calls on one connection are serialized by that
+ * connection's own io lock (a context is used by one call at a time), calls on different connections and different providers' contexts may overlap, so a
+ * provider keeps no unprotected state shared between its connections. connect returns an owned context; failure must release all partial state.
+ * disconnect always releases the context, including after a wire failure; it is never called while a call on that context is running.
+ * A callback may call only np_target_credentials/np_auth_refused of the router (they take the router lock themselves). Never replay a mutating request. */
 struct np_ops {
     const char *name;
     int (*accepts)(const char *unc);
@@ -160,6 +161,9 @@ struct np_credentials;
 int np_target_credentials_locked(struct np_router *,struct np_identity,const char *,struct np_credentials *);
 void np_auth_refused_locked(struct np_router *,struct np_identity,const char *);
 struct np_credentials { char user[128], domain[128], password[512]; };
+/* The same two calls for a provider callback, which runs outside the router lock (c23): they take it. */
+int np_target_credentials(struct np_router *,struct np_identity,const char *,struct np_credentials *);
+void np_auth_refused(struct np_router *,struct np_identity,const char *);
 struct ciuki_network_logon;
 /* Trusted runtime checks roles/session/attempt binding before these calls. */
 int np_logon_prepare(struct np_router *,struct ciuki_network_logon *);
@@ -168,6 +172,11 @@ int np_logon_control(struct np_router *,struct np_identity,struct ciuki_network_
 void np_logon_reap(struct np_router *);
 bool np_logon_allows_restore(struct np_router *,struct np_identity);
 bool np_logon_ready(struct np_router *,uint32_t session);
+/* fx-pointprint c23: the per-session key store (CIUKI_NETWORK_LOGON_KEY). np_logon_key stores the key of a prepared, not yet bound logon; np_session_key
+ * reads it for the bound session (-ENOENT when none). Only the kernel's own password list persistence reads it; no call returns it to a program. */
+int np_logon_key(struct np_router *,struct ciuki_network_logon *);
+int np_session_key(struct np_router *,struct np_identity,uint8_t out[32]);
+int np_session_key_locked(struct np_router *,struct np_identity,uint8_t out[32]);
 int np_password_change(struct np_router *,struct np_identity,const char *,const char *,const char *,const char *);
 /* fx-gap61 round 3 NW-12: the Windows 9x domain logon record (RAP NetWkstaUserLogon). The provider connects to
  * \\server\IPC$ with the caller's credentials, asks, disconnects, and returns script (the NETLOGON UNC of the

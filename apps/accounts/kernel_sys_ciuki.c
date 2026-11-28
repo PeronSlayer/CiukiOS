@@ -140,3 +140,15 @@ int acct_sys_network_logon(uint32_t uid,uint64_t attempt,const char *name,const 
     volatile unsigned char *p=(void *)&q;for(size_t i=0;i<sizeof(q);i++)p[i]=0;
     close(fd);return e;
 }
+/* fx-pointprint c23: the key of the user's password list into the kernel's per-session key store (CIUKI_NETWORK_LOGON_KEY): same record as the PREPARE of
+ * this attempt, ACCOUNT only, before the session exists. */
+int acct_sys_network_key(uint32_t uid,uint64_t attempt,const uint8_t key[32])
+{
+    int fd=open("/dev/net",O_RDONLY);if(fd<0)return -errno;
+    struct ciuki_network_logon q={.version=1,.size=sizeof(q),.uid=uid,.attempt_lo=(uint32_t)attempt,.attempt_hi=(uint32_t)(attempt>>32),
+        .operation=CIUKI_NETWORK_LOGON_KEY,.length=CIUKI_NETWORK_LOGON_KEY_BYTES};
+    memcpy(q.data,key,CIUKI_NETWORK_LOGON_KEY_BYTES);
+    int e=ciuki_devctl(fd,NET_LOGON_CONTROL,&q,sizeof(q)) ? -errno : 0;
+    volatile unsigned char *p=(void *)&q;for(size_t i=0;i<sizeof(q);i++)p[i]=0;
+    close(fd);return e;
+}

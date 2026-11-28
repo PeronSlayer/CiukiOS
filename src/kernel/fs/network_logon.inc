@@ -8,6 +8,10 @@ struct np_logon {
     char user[128], domain[128], password[512], script[260], prompt[260];
     unsigned char *data;
     unsigned bytes;
+    /* fx-pointprint c23: the per-session key store. The key ACCOUNT derived from the logon password (CIUKI_NETWORK_LOGON_KEY), kept only here:
+     * wiped with the record (logon_drop wipes the whole structure), never copied into a reply. */
+    uint8_t key[CIUKI_NETWORK_LOGON_KEY_BYTES];
+    bool has_key;
 };
 static bool np_logon_identity_locked(struct np_router *r,unsigned i,struct np_identity who)
 { return same(r->logons[i]->identity,who); }
@@ -139,6 +143,32 @@ int np_logon_control(struct np_router *r,struct np_identity who,struct ciuki_net
     if(l)logon_reply(l,q);
     wipe(q->password,sizeof(q->password));fs_lock_drop(&r->lock);return e;
 }
+/* CIUKI_NETWORK_LOGON_KEY: a record prepared for this uid and attempt takes the key (q->data[0..31], q->length 32). Before BIND only: once a session is bound
+ * the key can no longer be replaced, so a later caller cannot swap the key under a running session. */
+int np_logon_key(struct np_router *r,struct ciuki_network_logon *q)
+{
+    uint64_t attempt=(uint64_t)q->attempt_lo|((uint64_t)q->attempt_hi<<32);
+    if(!q->uid || !attempt || q->session || q->length!=CIUKI_NETWORK_LOGON_KEY_BYTES)return -EINVAL;
+    fs_lock_take(&r->lock);int e=-ENOENT;
+    for(unsigned i=0;i<NP_LOGONS;i++) {
+        struct np_logon *l=r->logons[i];
+        if(!l || l->identity.session || l->identity.uid!=q->uid || l->attempt!=attempt)continue;
+        if(l->has_key) {e=-EEXIST;break;}
+        memcpy(l->key,q->data,CIUKI_NETWORK_LOGON_KEY_BYTES);l->has_key=true;e=0;break;
+    }
+    wipe(q->data,CIUKI_NETWORK_LOGON_KEY_BYTES);fs_lock_drop(&r->lock);return e;
+}
+/* The key of a bound session for the kernel's password list: -ENOENT without a logon record or key (a remote or restored session without a logon through
+ * ACCOUNT, safe mode): the list then lives in memory for the session only. The _locked form is for callbacks that run under the router lock. */
+int np_session_key_locked(struct np_router *r,struct np_identity who,uint8_t out[CIUKI_NETWORK_LOGON_KEY_BYTES])
+{
+    if(!who.session)return -ENOENT;
+    struct np_logon *l=logon_find(r,who);
+    if(!l || !l->has_key)return -ENOENT;
+    memcpy(out,l->key,CIUKI_NETWORK_LOGON_KEY_BYTES);return 0;
+}
+int np_session_key(struct np_router *r,struct np_identity who,uint8_t out[CIUKI_NETWORK_LOGON_KEY_BYTES])
+{ fs_lock_take(&r->lock);int e=np_session_key_locked(r,who,out);fs_lock_drop(&r->lock);return e; }
 bool np_logon_ready(struct np_router *r,uint32_t session)
 {
     /* No router lock or private-record pointer in the security path. */

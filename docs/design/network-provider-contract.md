@@ -223,9 +223,32 @@ non-ASCII account uppercasing. Passwords and file paths may be UTF-16.
 
 ## Concurrency and failure
 
-The router uses one sleepable mutex. Provider calls are serialized and run
-without any VFS namespace, volume or block-cache lock. Callbacks must not
-reenter the router. Transport callbacks enforce deadlines and cancellation.
+The router has one sleepable mutex for its own state (tables, handles, the
+password list, the logon records) and, since fx-pointprint c23, one more per
+connection (`io`). A provider call runs holding only that connection's `io`
+lock: the router mutex is dropped before the provider is entered and taken
+again afterwards, so a server that does not answer stalls only the calls on
+its own connection (Windows' MPR keeps no global lock across a provider
+either). Lock order is `io`, then router; nobody waits for an `io` lock while
+holding the router mutex (`call_begin` drops it first), and a provider
+callback calls back only `np_target_credentials`/`np_auth_refused`, which take
+the router mutex themselves. A connection is pinned (`pins`) from the moment a
+call is queued until it ends and is freed only at zero pins and zero handles;
+a handle is used by operations that hold its pointer across the unlocked call
+(`busy`) and is freed by the last of them; `np_close` unlinks it first, so no
+new operation can find it. A context that a call retires (lost transport) or a
+forced disconnect takes away while a call is running is disconnected by the
+io holder when its call ends, outside the router mutex, never under a running
+call; `np_map` puts its connection in the table (pending, never saved) before
+the server is asked, so duplicates see it. Provider calls run without any VFS
+namespace, volume or block-cache lock. Callbacks must not reenter the router
+otherwise. Transport callbacks enforce deadlines and cancellation. Still
+under the router mutex: the host's `save`/`save_cache` (local files) and
+`np_logon_prepare`'s domain-logon callback (the one remaining provider call
+held, a boot-time operation of the account service). Evidence:
+`tests/host/net/network_threads_test.c` (ASan/UBSan and ThreadSanitizer:
+isolation from a dead connect and from a call stuck mid-transfer, forced
+disconnect, close racing a write, churn).
 There are at most four providers, 26 live connections and 128 remote handles;
 exhaustion returns an error. Connections and handles allocate on demand.
 No panic is introduced. A device-less UNC connection may share an existing
@@ -293,9 +316,12 @@ scope labels are bounded. Transport queries WINS before broadcast and checks
 transaction, owner name, source port and unicast server. A single adapter
 binding is also applied to the actual lwIP connection; no bound live adapter
 returns ENETDOWN. The bindings are client policy; they do not uninstall the
-machine's shared IP stack. The transport's policy reads occur while its
-router operation holds the router lock; DHCP's acquired values use the core
-port protection.
+machine's shared IP stack. The transport's policy reads (bindings, WINS,
+scope) are plain reads of word-sized fields and a 64-byte scope label: a
+binding change is refused while a connection is connecting or connected
+(`np_configure` sees its pin), the WINS and scope fields can change under a
+connect in flight (the scope label is terminated on every read); DHCP's
+acquired values use the core port protection.
 
 Protocol and failure evidence: `tests/host/net/control_admin_run.py` and
 `tests/host/lwip/run.py`; the CP pages use completion workers and masked
@@ -313,9 +339,13 @@ The router keeps each session's password list (`np_cached`, at most 32
 entries, keyed by resource and type). `np_host.save_cache` (appended) writes
 the account's list atomically; the runtime stores it under the SYSTEM-only
 `/System/Security` tree and unlocks it when the logon session is restored.
-`NP_SAVE_PASSWORD` on a map keeps an accepted share password; `ready()` uses
-the list only when no password and no same-server session credential exists.
-Logoff wipes the session's entries from memory. The control operations are
+`NP_SAVE_PASSWORD` on a map keeps an accepted share password; `ready_locked()`
+uses the list only when no password and no same-server session credential
+exists. Logoff wipes the session's entries from memory. fx-pointprint c23: the
+stored list is sealed with a key the ACCOUNT service derives from the logon
+password (`CIUKI_NETWORK_LOGON_KEY`, kept in the logon record, bound to the
+session by BIND, never returned): `pwl_crypt.h`; a session without a key keeps
+its list in memory only. The control operations are
 `CIUKI_NETWORK_CACHE_SET/GET/REMOVE/ENUM`; GET never returns the
 redirector's own share entries (type 6).
 

@@ -87,6 +87,7 @@ int acct_profile_root(unsigned layout, uint32_t uid, const char *login,
 int acct_profile_root_legacy_id(const char root[64], uint32_t *id);
 int acct_root_equal(const char *, const char *); /* ASCII case-insensitive, 64 bytes */
 int acct_derive(const char *, const uint8_t[16], uint32_t, uint8_t[32]);
+int acct_pwl_key(const char *password, const struct acct_record *, uint8_t out[32]);   /* fx-pointprint c23: the password list key */
 int acct_validate(const struct acct_db *, int seed);
 int acct_encode(const struct acct_db *, int seed, void *, size_t, size_t *);
 int acct_decode(struct acct_db *, int seed, const void *, size_t);

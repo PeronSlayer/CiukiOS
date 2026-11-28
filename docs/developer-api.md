@@ -3161,6 +3161,16 @@ FINISH releases script bytes and the synchronous activation fence.
 #define CIUKI_NETWORK_LOGON_FINISH 5u
 #define CIUKI_NETWORK_LOGON_CANCEL 6u
 #define CIUKI_NETWORK_LOGON_PROMPT 7u
+```
+
+fx-pointprint c23: the per-session key store. ACCOUNT (the only caller, before the session exists, like PREPARE: uid, attempt_lo/hi, session 0) hands
+the kernel the 32-byte key it derived from the logon password in data[0..31] with length 32. The key lives in the logon record, is bound to the session
+by BIND and wiped with the record at logoff or CANCEL; the kernel encrypts and authenticates the user's stored password list (PWL<uid>.PWL) with it and
+never returns it.
+
+```c
+#define CIUKI_NETWORK_LOGON_KEY 8u
+#define CIUKI_NETWORK_LOGON_KEY_BYTES 32u
 #define CIUKI_NETWORK_LOGON_NONE 0u
 #define CIUKI_NETWORK_LOGON_VALIDATED 1u
 #define CIUKI_NETWORK_LOGON_PASSWORD 2u

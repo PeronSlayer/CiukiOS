@@ -31,6 +31,29 @@ static void profile_logoff(struct security_subject *s)
     network_session_end(id); CHECK(!security_session_end(id,true,&state) && state==CIUKI_SECURITY_SESSION_DEAD);
     security_subject_put(s);
 }
+/* fx-pointprint c23: the password list sealed with the session key (pwl_crypt.c) on the real FAT volume. */
+static struct np_identity bind_key(struct security_subject *s,unsigned attempt,int fill)
+{
+    struct np_identity id={s->credential.uid,s->credential.session_id};
+    struct ciuki_network_logon q={.uid=id.uid,.attempt_lo=attempt};strcpy(q.user,"u");strcpy(q.password,"p");
+    CHECK(!np_logon_prepare(vfs.network,&q));
+    if(fill>=0) { struct ciuki_network_logon k={.uid=id.uid,.attempt_lo=attempt,.length=CIUKI_NETWORK_LOGON_KEY_BYTES,.operation=CIUKI_NETWORK_LOGON_KEY};
+        memset(k.data,fill,32);CHECK(!np_logon_key(vfs.network,&k)); }
+    CHECK(!np_logon_bind(vfs.network,id,&q));return id;
+}
+static int cache_op(struct security_subject *s,unsigned operation,const char *resource,const char *password,char got[128])
+{
+    struct ciuki_network_mapping q={.version=1,.size=sizeof(q),.operation=operation,.index=0x4E};
+    strcpy(q.target,resource);if(password)strcpy(q.password,password);strcpy(q.user,"nwuser");
+    int e=network_mapping_control(&vfs,s,&q);if(!e && got)memcpy(got,q.password,128);return e;
+}
+static size_t pwl_read(struct vfs_table *t,const char *path,uint8_t *buf,size_t cap)
+{
+    int h=vfs_open(t,path,VFS_READ,VFS_DENY_NONE,0);if(h<0)return 0;
+    size_t got=0;CHECK(!vfs_read(t,h,buf,cap,&got));CHECK(!vfs_close(t,h));return got;
+}
+static bool contains(const uint8_t *p,size_t n,const char *needle)
+{ size_t k=strlen(needle);for(size_t i=0;i+k<=n;i++)if(!memcmp(p+i,needle,k))return true;return false; }
 int main(void)
 {
     ram=calloc(HOST_PAGES,PAGE_SIZE);CHECK(ram);controller.state=T_RUNNING;g_current=&controller;proc_init();
@@ -81,7 +104,59 @@ int main(void)
     profile_logoff(two);
     struct security_subject *three=profile_subject(profile);CHECK(!network_session_restore(&vfs,three));
     memset(&q,0,sizeof(q));q.version=1;q.size=sizeof(q);q.operation=CIUKI_NETWORK_QUERY;CHECK(network_mapping_control(&vfs,three,&q)==-ENOENT);
-    profile_logoff(three);vfs_table_destroy(t);free(t);
+    profile_logoff(three);
+    /* fx-pointprint c23: the stored password list is sealed with the key of the logon (CIUKI_NETWORK_LOGON_KEY) */
+    {
+        char pwl[64];CHECK(!pwl_path(1000,pwl,sizeof(pwl),false,"C:"));
+        for(char *c=pwl+3;*c;c++) if(*c=='/') { *c=0;(void)vfs_mkdir(t,pwl,0);*c='/'; }
+        uint8_t *a=malloc(8192),*b=malloc(8192);CHECK(a && b);char got[128];size_t n1,n2;uint8_t key[32];
+        /* logon 1 with key 0x11: an entry is saved sealed; nothing readable in the file */
+        struct security_subject *s1=profile_subject(profile);struct np_identity id=bind_key(s1,70,0x11);CHECK(!network_session_restore(&vfs,s1));
+        CHECK(!cache_op(s1,CIUKI_NETWORK_CACHE_SET,"NWNP32\\SRV","secret-pass-1",0));
+        n1=pwl_read(t,pwl,a,8192);CHECK(n1==PWL_SEALED_BYTES(sizeof(struct np_cached)) && !memcmp(a,"PWL2",4));
+        CHECK(!contains(a,n1,"secret-pass-1") && !contains(a,n1,"SRV") && !contains(a,n1,"nwuser"));
+        CHECK(!np_session_key(vfs.network,id,key) && key[0]==0x11);profile_logoff(s1);CHECK(np_session_key(vfs.network,id,key)==-ENOENT);
+        /* logon 2 with the same key reads it back; the entry is the user's own */
+        struct security_subject *s2=profile_subject(profile);bind_key(s2,71,0x11);CHECK(!network_session_restore(&vfs,s2));
+        CHECK(!cache_op(s2,CIUKI_NETWORK_CACHE_GET,"NWNP32\\SRV",0,got) && !strcmp(got,"secret-pass-1"));profile_logoff(s2);
+        /* another key (the password changed): unreadable, ignored, the next save replaces the file; the old key then reads nothing */
+        struct security_subject *s3=profile_subject(profile);bind_key(s3,72,0x22);CHECK(!network_session_restore(&vfs,s3));
+        CHECK(cache_op(s3,CIUKI_NETWORK_CACHE_GET,"NWNP32\\SRV",0,got)==-ENOENT);
+        CHECK(!cache_op(s3,CIUKI_NETWORK_CACHE_SET,"NWNP32\\OTHER","secret-pass-2",0));
+        n2=pwl_read(t,pwl,b,8192);CHECK(n2==n1 && memcmp(a,b,n1) && !contains(b,n2,"secret-pass-2"));profile_logoff(s3);
+        struct security_subject *s4=profile_subject(profile);bind_key(s4,73,0x11);CHECK(!network_session_restore(&vfs,s4));
+        CHECK(cache_op(s4,CIUKI_NETWORK_CACHE_GET,"NWNP32\\SRV",0,got)==-ENOENT && cache_op(s4,CIUKI_NETWORK_CACHE_GET,"NWNP32\\OTHER",0,got)==-ENOENT);profile_logoff(s4);
+        /* a session without a key (no logon through ACCOUNT): the list lives in memory, the file is neither read nor written */
+        struct security_subject *s5=profile_subject(profile);CHECK(!network_session_restore(&vfs,s5));
+        CHECK(cache_op(s5,CIUKI_NETWORK_CACHE_GET,"NWNP32\\OTHER",0,got)==-ENOENT);
+        CHECK(!cache_op(s5,CIUKI_NETWORK_CACHE_SET,"NWNP32\\MEM","memory-only",0) && !cache_op(s5,CIUKI_NETWORK_CACHE_GET,"NWNP32\\MEM",0,got) && !strcmp(got,"memory-only"));
+        a[0]=0;n1=pwl_read(t,pwl,a,8192);CHECK(n1==n2 && !memcmp(a,b,n1));profile_logoff(s5);
+        struct security_subject *s6=profile_subject(profile);CHECK(!network_session_restore(&vfs,s6));
+        CHECK(cache_op(s6,CIUKI_NETWORK_CACHE_GET,"NWNP32\\MEM",0,got)==-ENOENT);profile_logoff(s6);
+        /* the plaintext list of the first kernel: untouched without a key, read once and rewritten sealed with one */
+        {
+            struct np_cached *old=calloc(1,sizeof(*old));CHECK(old);old->uid=1000;old->type=0x4E;strcpy(old->resource,"NWNP32\\OLD");strcpy(old->user,"olduser");strcpy(old->password,"legacy-secret");
+            uint8_t *legacy=calloc(1,12+sizeof(*old));CHECK(legacy);memcpy(legacy,"PWL1",4);legacy[4]=1;legacy[8]=1;memcpy(legacy+12,old,sizeof(*old));free(old);
+            int h=vfs_open(t,pwl,VFS_WRITE|VFS_CREATE|VFS_TRUNCATE,VFS_DENY_NONE,0);CHECK(h>=0);size_t w=0;CHECK(!vfs_write(t,h,legacy,12+sizeof(struct np_cached),&w) && w==12+sizeof(struct np_cached));CHECK(!vfs_close(t,h));
+            struct security_subject *s7=profile_subject(profile);CHECK(!network_session_restore(&vfs,s7));
+            CHECK(cache_op(s7,CIUKI_NETWORK_CACHE_GET,"NWNP32\\OLD",0,got)==-ENOENT);
+            n1=pwl_read(t,pwl,a,8192);CHECK(n1==12+sizeof(struct np_cached) && !memcmp(a,legacy,n1));profile_logoff(s7);
+            struct security_subject *s8=profile_subject(profile);bind_key(s8,74,0x33);CHECK(!network_session_restore(&vfs,s8));
+            CHECK(!cache_op(s8,CIUKI_NETWORK_CACHE_GET,"NWNP32\\OLD",0,got) && !strcmp(got,"legacy-secret"));
+            n1=pwl_read(t,pwl,a,8192);CHECK(n1==PWL_SEALED_BYTES(sizeof(struct np_cached)) && !memcmp(a,"PWL2",4) && !contains(a,n1,"legacy-secret") && !contains(a,n1,"olduser"));profile_logoff(s8);
+            struct security_subject *s9=profile_subject(profile);bind_key(s9,75,0x33);CHECK(!network_session_restore(&vfs,s9));
+            CHECK(!cache_op(s9,CIUKI_NETWORK_CACHE_GET,"NWNP32\\OLD",0,got) && !strcmp(got,"legacy-secret"));profile_logoff(s9);
+            /* a damaged file (one flipped bit in the ciphertext): ignored, replaced by the next save */
+            a[PWL_HEADER_BYTES+5]^=1;h=vfs_open(t,pwl,VFS_WRITE|VFS_CREATE|VFS_TRUNCATE,VFS_DENY_NONE,0);CHECK(h>=0);CHECK(!vfs_write(t,h,a,n1,&w) && w==n1);CHECK(!vfs_close(t,h));
+            struct security_subject *s10=profile_subject(profile);bind_key(s10,76,0x33);CHECK(!network_session_restore(&vfs,s10));
+            CHECK(cache_op(s10,CIUKI_NETWORK_CACHE_GET,"NWNP32\\OLD",0,got)==-ENOENT && !cache_op(s10,CIUKI_NETWORK_CACHE_SET,"NWNP32\\NEW","fresh",0));profile_logoff(s10);
+            struct security_subject *s11=profile_subject(profile);bind_key(s11,77,0x33);CHECK(!network_session_restore(&vfs,s11));
+            CHECK(!cache_op(s11,CIUKI_NETWORK_CACHE_GET,"NWNP32\\NEW",0,got) && !strcmp(got,"fresh"));profile_logoff(s11);
+            free(legacy);
+        }
+        free(a);free(b);
+    }
+    vfs_table_destroy(t);free(t);
     CHECK(!vfs_detach(&vfs,2));vfs_destroy(&vfs);cache_destroy(&cache);CHECK(!system_vfs && profile_opens==profile_closes);CHECK(!pages_used && heap_blocks==1);free(ram);
     puts("PASS production per-user FAT profile save, password exclusion, logoff, next-logon offline restore, reconnect, persistent removal and teardown");return 0;
 }

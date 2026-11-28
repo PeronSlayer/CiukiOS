@@ -140,7 +140,7 @@ struct printers {
     int driver_mode,driver_installed;
     /* Continuation 22: the wizard's Local printer > Have Disk: the INF folder and model chosen on the disk, the model list of the open dialog, and the install running for it */
     int hd_mode;unsigned hd_count,hd_pick;
-    char hd_dir[PP_PATH],hd_model[PP_NAME],hd_label[PP_NAME+48];
+    char hd_dir[PP_PATH],hd_model[PP_NAME],hd_label[PP_NAME+48],hd_proposed[PP_NAME];   /* hd_proposed: the model name the wizard put in the name field itself (c23) */
     struct pp_local_model *hd_models;struct du_item *hd_items;
     char driver_dir[PP_PATH],driver_name[128];
     uint64_t nw_next_ms;               /* the want list is read at most once a second */
@@ -642,7 +642,7 @@ static void wizard(struct printers *a,int show)
     du_get(&a->ui,KIND)->hidden=!show;
     du_get(&a->ui,DRIVER_LABEL)->hidden=!show;du_get(&a->ui,KIND_LABEL)->hidden=!show;
     if(show){du_set_text(du_get(&a->ui,NAME),_("My Printer"));a->driver=CP_TEXT;a->local_driver_selected=0;du_get(&a->ui,DRIVER)->value=CP_TEXT;}
-    a->hd_model[0]=0;a->hd_dir[0]=0;
+    a->hd_model[0]=0;a->hd_dir[0]=0;a->hd_proposed[0]=0;
     a->network=0;wizard_kind(a);
     du_invalidate(&a->ui,(struct du_rect){0,0,660,430});
 }
@@ -939,8 +939,14 @@ static void hd_chosen(struct printers *a)
 {
     if(a->hd_pick>=a->hd_count)return;
     snprintf(a->hd_model,sizeof(a->hd_model),"%s",a->hd_models[a->hd_pick].model);
-    /* Windows 98 names the printer after its model unless the user already typed a name. */
-    if(!strcmp(du_get(&a->ui,NAME)->text,_("My Printer")))du_set_text(du_get(&a->ui,NAME),a->hd_model);
+    /* The Add Printer Wizard names the printer after its model (fx-pointprint c23 decision 4): the field starts as "My Printer" and holds the name the
+     * wizard proposed for the previous choice; a name the user typed is kept. */
+    {
+        const char *typed=du_get(&a->ui,NAME)->text;
+        if(!typed[0] || !strcmp(typed,_("My Printer")) || (a->hd_proposed[0] && !strcmp(typed,a->hd_proposed))){
+            du_set_text(du_get(&a->ui,NAME),a->hd_model);snprintf(a->hd_proposed,sizeof(a->hd_proposed),"%s",a->hd_model);
+        }
+    }
     a->driver=CP_TEXT;a->local_driver_selected=0;
     hd_sync(a);
     du_set_text(du_get(&a->ui,STATUS),_("Choose Finish to install the printer driver from the disk."));

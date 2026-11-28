@@ -146,7 +146,7 @@ static int dfs_follow(struct np_smb_connection *c,int link,const char *original,
             struct np_mapping *mapping=fs_contig_alloc(sizeof(*mapping));
             if(!credential || !mapping) {fs_contig_free(credential,sizeof(*credential));fs_contig_free(mapping,sizeof(*mapping));return -ENOMEM;}
             memset(mapping,0,sizeof(*mapping));
-            e=np_target_credentials_locked(c->router,c->identity,d->root,credential);
+            e=np_target_credentials(c->router,c->identity,d->root,credential);   /* the provider runs outside the router lock (c23) */
             if(!e) {
                 memcpy(mapping->target,d->root,strlen(d->root)+1);
                 memcpy(mapping->user,credential->user,sizeof(mapping->user));memcpy(mapping->domain,credential->domain,sizeof(mapping->domain));
@@ -156,7 +156,7 @@ static int dfs_follow(struct np_smb_connection *c,int link,const char *original,
             volatile unsigned char *secret=(void *)credential;for(size_t z=0;z<sizeof(*credential);z++)secret[z]=0;
             fs_contig_free(credential,sizeof(*credential));fs_contig_free(mapping,sizeof(*mapping));
         }
-        if(e) { if(e==-EACCES && c->router)np_auth_refused_locked(c->router,c->identity,d->root);
+        if(e) { if(e==-EACCES && c->router)np_auth_refused(c->router,c->identity,d->root);
             target_error=e;if(client(c)->dead) return e; continue; }         /* try the next replica */
         memcpy(l->prefix,prefix,strlen(prefix)+1); memcpy(l->base,d->target.path,strlen(d->target.path)+1);
         l->used=1; l->open=0; return 0;

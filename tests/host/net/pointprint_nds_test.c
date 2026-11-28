@@ -7,10 +7,11 @@
 #include "../../../apps/libprint/pointprint_nds.h"
 #include <strings.h>
 
+static int (*nds_extra_verb)(uint32_t verb, const uint8_t *m, size_t n, uint8_t *out, size_t *out_len, int32_t *code);   /* c23: further verbs (the authentication test) */
 static int32_t nds_reply_code;
 static unsigned nds_enabled, nds_pings, nds_requests, nds_reply_chunk, nds_big_name_seen, nds_force_code, nds_garbage_reply, nds_stall;
-static uint8_t nds_msg[2048]; static size_t nds_have, nds_want; static uint32_t nds_verb, nds_replycap;
-static uint8_t nds_out[1024]; static size_t nds_out_len, nds_out_at; static int nds_receiving;
+static uint8_t nds_msg[4096]; static size_t nds_have, nds_want; static uint32_t nds_verb, nds_replycap;
+static uint8_t nds_out[2048]; static size_t nds_out_len, nds_out_at; static int nds_receiving;
 static uint32_t rd(const uint8_t *p) { return (uint32_t)p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24; }
 static void wr(uint8_t *p, uint32_t v) { p[0] = (uint8_t)v; p[1] = (uint8_t)(v >> 8); p[2] = (uint8_t)(v >> 16); p[3] = (uint8_t)(v >> 24); }
 static const struct { const char *dn; uint32_t id; } entries[] = { {"CN=LASER.OU=SALES.O=ACME", 0x0100000au}, {"CN=Q 2.O=ACME", 0x0100000bu}, {"O=ACME", 0x01000001u} };
@@ -64,7 +65,7 @@ static int nds_model(const uint8_t *p, size_t n)
     if (nds_stall) { reply_ncp(p, 0, NULL, 0); return 1; }
     if (!nds_receiving) {
         assert(handle == 0xffffffffu && bn >= 24 && rd(b + 4) == PP_NDS_FRAGMENT_PACKET - 8 && rd(b + 12) == 0);
-        nds_requests++; nds_verb = rd(b + 16); nds_replycap = rd(b + 20); assert(nds_replycap == 256 || nds_replycap == 4);          /* the sizes the client announced */ nds_want = rd(b + 8) - 12; nds_have = 0; nds_out_len = nds_out_at = 0;
+        nds_requests++; nds_verb = rd(b + 16); nds_replycap = rd(b + 20); assert(nds_replycap == 256 || nds_replycap == 4 || nds_replycap == 1024);          /* the sizes the client announced */ nds_want = rd(b + 8) - 12; nds_have = 0; nds_out_len = nds_out_at = 0;
         assert(nds_want <= sizeof(nds_msg) && bn - 24 <= nds_want);
         memcpy(nds_msg, b + 24, bn - 24); nds_have = bn - 24; nds_receiving = 1;
     } else if (nds_have < nds_want) {
@@ -75,15 +76,16 @@ static int nds_model(const uint8_t *p, size_t n)
         nds_send_fragment(p, 0); if (nds_out_at == nds_out_len) nds_receiving = 0; return 1;
     }
     if (nds_have < nds_want) { uint8_t r[8]; wr(r, 4); wr(r + 4, 1); reply_ncp(p, 0, r, 8); return 1; }      /* more request pieces, please */
-    assert(nds_verb == PP_NDS_VERB_RESOLVE_NAME);
-    int32_t code = 0; nds_resolve(nds_msg, nds_want, nds_out, &nds_out_len, &code);
+    int32_t code = 0;
+    if (nds_extra_verb && nds_extra_verb(nds_verb, nds_msg, nds_want, nds_out, &nds_out_len, &code)) { /* handled by the extra verbs */ }
+    else { assert(nds_verb == PP_NDS_VERB_RESOLVE_NAME); nds_resolve(nds_msg, nds_want, nds_out, &nds_out_len, &code); }
     if (nds_force_code) code = (int32_t)nds_force_code;                                                 /* a result forced by the test */
     nds_reply_code = code;
     nds_send_fragment(p, 1);
     if (nds_out_at == nds_out_len) nds_receiving = 0;
     return 1;
 }
-static void nds_reset(void) { nds_enabled = 1; nds_pings = nds_requests = nds_big_name_seen = nds_force_code = nds_garbage_reply = nds_stall = 0; nds_reply_chunk = 400; nds_receiving = 0; extra_function = nds_model; }
+static void nds_reset(void) { nds_extra_verb = NULL; nds_enabled = 1; nds_pings = nds_requests = nds_big_name_seen = nds_force_code = nds_garbage_reply = nds_stall = 0; nds_reply_chunk = 400; nds_receiving = 0; extra_function = nds_model; }
 static int expect_name(const char *ctx, const char *name, const char *want)
 {
     char out[PP_NDS_NAME_MAX]; int e = pp_nds_name_complete(ctx, name, out);

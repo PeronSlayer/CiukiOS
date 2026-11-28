@@ -2245,3 +2245,11 @@ Kernel and applet secret copies are erased on completion/page change. Native
 machine policy uses the protected C:/system/settings tree and existing FAT
 commit/rename transaction. No new account bypass, impersonation interface,
 policy opcode or privileged descriptor is created.
+
+## Password list key (fx-pointprint c23)
+
+ACCOUNT derives a 32-byte key from the logon password it has just verified (PBKDF2-HMAC-SHA-256, its own salt, independent of the verifier) and hands it to the kernel with
+`NET_LOGON_CONTROL` operation `CIUKI_NETWORK_LOGON_KEY` (8): ACCOUNT role only, `session` 0, the `uid` and `attempt` of the staged logon (the same record `PREPARE` created). The key lives in that
+logon record, is bound to the session at BIND, is never returned to any caller and is wiped with the record at logoff, CANCEL or expiry. The kernel seals the user's stored password list
+(`/System/Security/PWL<uid>.PWL`, SYSTEM-only by path policy) with it (`src/kernel/fs/pwl_crypt.[ch]`); a session without a key keeps the list in memory only. Details and evidence:
+`docs/design/printing-point-and-print.md`, "Continuation 23".

@@ -99,7 +99,11 @@ int main(void)
     char data[4]; assert(np_io(r,other,fd,0,data,4,false)==-EBADF);
     assert(np_io(r,who,fd,0,data,4,false)==4 && !memcmp(data,"xxxx",4));
     assert(np_io(r,who,fd,UINT64_MAX,data,4,false)==-EOVERFLOW);
-    b.fail_write=1; assert(np_io(r,who,fd,0,data,4,true)==-EIO && b.writes==1); b.fail_write=0;
+    /* a handle opened read-only refuses writes in the router (no provider call); a writable handle reports the provider's failure
+     * (fx-pointprint c23: this assertion predated the writable-handle rule and failed at HEAD) */
+    assert(np_io(r,who,fd,0,data,4,true)==-EBADF && b.writes==0);
+    { int wfd=np_open(r,who,"Z:\\file",2,&info); assert(wfd>0);
+      b.fail_write=1; assert(np_io(r,who,wfd,0,data,4,true)==-EIO && b.writes==1); b.fail_write=0; assert(!np_close(r,who,wfd)); }
     assert(!np_flush(r,who,fd) && !np_truncate(r,who,fd,4) && !np_lock(r,who,fd,0,4,false));
     assert(np_lock(r,who,fd,UINT64_MAX,4,false)==-EINVAL);
     assert(!np_close(r,who,fd) && np_io(r,who,fd,0,data,4,false)==-EBADF);

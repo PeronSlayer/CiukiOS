@@ -100,6 +100,9 @@ struct acct_kernel {
     /* Interactive authentication worker only; cancel drops an undelivered
      * attempt. No hook on unlock, enrollment or failed local authentication. */
     int (*network_logon)(void *,uint32_t uid,uint64_t attempt,const char *name,const char *password,int cancel);
+    /* fx-pointprint c23: after network_logon staged the attempt, hands the kernel the key of the user's password list (acct_pwl_key, 32 bytes) for the
+     * session this attempt creates. Best effort: without it the session has no persisted password list. NULL in host fixtures that do not record. */
+    int (*network_key)(void *,uint32_t uid,uint64_t attempt,const uint8_t key[32]);
 };
 
 enum acct_owner_op { ACCT_OWNER_PREPARE = 1, ACCT_OWNER_COMMIT,

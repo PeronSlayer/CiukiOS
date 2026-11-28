@@ -1927,3 +1927,92 @@ SMB server that is slow to fail. Removing it means dropping the lock around prov
   ncpfs, with no authored server model; without it an NDS name resolves only for what the server answers an unauthenticated connection, and a bindery-emulation login (already built) is what prints. (2) Reading the queue's
   host server and volume (`DSV_READ`, attribute syntax decoding). (3) Server discovery by SAP type 0x0278. (4) The Windows 98 configuration surface (preferred tree, name context, `DisableDefaultPassword`) and the
   provider chain integration (an NDS-named queue `\\TREE\.Queue.Org`). None of this changes the printing path; the slice is codecs and a connection-level client, unlinked from the spooler.
+
+## Continuation 23 (2026-11-28): sealed password list, the router without a lock across provider calls, NDS authentication, Have Disk naming
+
+Lead decisions of 2026-11-28 18:10 (`docs/directives/fx-pointprint.md`, "Continuation 23"): (1) encrypt the cached network passwords; (2) drop the router lock around provider calls; (3) build NDS
+authentication; (4) the Have Disk wizard names the printer after the model.
+
+### 1. The user's password list sealed with a key from the logon
+
+- **Interface (new numbers, the lead reconciles against `main`).** `CIUKI_NETWORK_LOGON_KEY = 8` (next after `CIUKI_NETWORK_LOGON_PROMPT = 7`) and `CIUKI_NETWORK_LOGON_KEY_BYTES = 32`, an operation of
+  `NET_LOGON_CONTROL` (`src/kernel/include/ciuki/abi.h`, rows in `tests/host/abi_layout_test.c`). No new struct: the key travels in `data[0..31]` of `struct ciuki_network_logon` with `length = 32`, the
+  caller's copy is wiped on every outcome. Only ACCOUNT (the SYSTEM process of role `ACCOUNT`) may call it, before the session exists, with the `uid` and `attempt` of the staged logon (the same pair as
+  `PREPARE`); a second key for the same attempt is `EEXIST`, a bound record is never matched again, so nobody can swap the key under a running session.
+- **The per-session key store.** The key lives in the logon record the router already keeps per uid/attempt and binds to the session at BIND (`struct np_logon.key`, `np_logon_key`,
+  `np_session_key[_locked]`). Its lifetime is the record's: `logon_drop` wipes the whole structure at logoff, CANCEL or expiry. No call returns it; only the kernel's password-list persistence reads it.
+- **Who derives it.** ACCOUNT, in `acct_auth_result`, from the password it just verified, after the staged network logon and only when that was staged (not for an unlock, safe mode or the forced-logoff
+  proof): `acct_pwl_key` = PBKDF2-HMAC-SHA-256 (the verifier's own function and work factor, 10000 iterations) of the logon password with its own salt, the first 16 bytes of
+  SHA-256("CiukiOS password list v1" || account salt || uid little endian). Another salt than the verifier's, so the stored verifier gives no help in recomputing the key; stable across logons for the same
+  password; a changed or reset password (or a new account salt) gives another key and the old list becomes unreadable (the user types the network passwords again; the next save replaces the file), the
+  situation after an administrator's reset in Windows 98. A failure to hand the key over never fails the logon. Tests: the independent hashlib PBKDF2 vector in
+  `tests/host/security/network_logon_test.inc` (also: not the verifier, stable, differs by password, uid and salt; the hook runs once per staged success and never for a refusal).
+- **The cipher.** Windows 98 encrypts `USERNAME.PWL` with RC4 over MD5-derived keys; Microsoft published no format specification (c22 research), and the owner decided byte compatibility is not required. The
+  file is sealed with constructions that need only the kernel's SHA-256 (`src/kernel/fs/pwl_crypt.[ch]`): sub-keys `HMAC(master, "CiukiOS PWL v2 encrypt")` and `HMAC(master, "CiukiOS PWL v2 authenticate")`;
+  keystream block *i* = HMAC-SHA-256(enc, nonce || be32(i)) (a counter mode with an HMAC PRF, NIST SP 800-38A section 6.5's idea); tag = HMAC-SHA-256(mac, magic || uid || count || nonce || ciphertext)
+  (encrypt-then-MAC, Bellare and Namprempre 2000), compared without early exit. RFC 2104 for HMAC, RFC 8018 for PBKDF2. File: `"PWL2"`, uid, count, 16-byte nonce (fresh from the kernel entropy pool for
+  every save), the entries, the 32-byte tag; the uid is authenticated, so another user's file under the right key is refused. The primitives are tested byte for byte against Python `hmac`/`hashlib`
+  (`tests/host/net/test_pwl_crypt.py`: layout, round trip, wrong key, wrong uid, every single-bit flip, every truncation, bounds, nonces).
+- **Behaviour.** A session with a key loads the list at restore (BIND) and saves it sealed; one without a key (a remote or restored session without a logon through ACCOUNT, safe mode) keeps the list in
+  memory only and neither reads nor writes the file. A plaintext `PWL1` list of the first kernel is read once under a key and rewritten sealed; without a key it is left untouched and not loaded. A
+  damaged file or one sealed under another key is ignored. Evidence on the real FAT volume (`tests/host/net/network_profile_test.c`, `test_network_integration.py test_profiles`): sealed file with no secret
+  bytes in it, the same key reads it back, another key does not (and the next save replaces it), a keyless session leaves the file byte for byte, the legacy file migration, a flipped bit.
+- **Sources.** Resource Kit chapter 17 (`wrkc17_17.htm`): Service for NDS uses the Windows 98 logon password as the master password; HKLM `...\NWNP32\NetworkProvider\DisableDefaultPassword`;
+  the secondary descriptions of USERNAME.PWL (c22) for what Windows does; RFC 2104, RFC 8018, NIST SP 800-38A, Bellare/Namprempre "Authenticated Encryption" (ASIACRYPT 2000) for the construction.
+
+### 2. The router lock is no longer held across provider calls
+
+Design in `docs/design/network-provider-contract.md` ("Concurrency and failure"); summary of what changed in `src/kernel/fs/network_provider.c`:
+
+- A per-connection `io` lock serializes provider calls on that connection; the router lock guards only the router's state. Order io, then router; `call_begin` drops the router lock before it waits for `io`.
+  Both are `fs_lock`s (the native ticket lock with its preemption hold, the host pthread mutex).
+- `call_begin` (pin, io, connect when the connection has no context, with the connect itself outside the router lock), the provider call, `call_end` (the transport-loss rule, both locks), `call_done`
+  (collect a retired context outside the router lock, release `io`, unpin, free a detached connection nobody uses). A connection made by a request (`lookup`) enters the table unconnected (`fresh`) and
+  leaves it again when its first connect fails; `np_map` puts its connection in the table `pending` before the server is asked (so duplicates see `-EEXIST`) and removes it on failure; `save()` skips
+  pending entries.
+- Handles: `np_close` unlinks the handle first, the server's close runs outside the router lock, and the last operation using the handle (`busy`) frees it; operations revalidate after they obtain `io`
+  (a handle closed, killed or made for another context of the connection while they waited is `EBADF`/`ENOTCONN`: `handle->ctx`). Forced disconnect, logoff, password change and the retirement of a
+  lost transport take the context away at once and the io holder disconnects it when its call ends, never under a running call; a forced disconnect never waits for a stuck server.
+- Provider-level callbacks (`np_password_change`, `np_domain_logon`, `np_server_security`, `np_print_discover`, `np_source_open`) run outside the router lock too. The SMB provider's DFS referral
+  code used router-locked calldowns; it now calls `np_target_credentials`/`np_auth_refused`, which take the lock.
+- **Still under the router lock, on purpose:** the host's `save` and `save_cache` (local file writes), and `np_logon_prepare`'s domain-logon callback (an ACCOUNT worker's boot-time call; making it
+  lock-free needs a slot reservation for the unpublished logon record, which this change does not attempt). The transport's policy readers (`network_binding_mask`, `network_name_policy_node`) read
+  router fields without the lock, as before; they now run while a connect is in flight without it; a binding change is refused while a connect is pinned and the scope label is always terminated.
+- **Evidence.** `tests/host/net/network_threads_test.c` (ASan/UBSan, ThreadSanitizer; `CIUKI_NP_REQUIRE_ISOLATION` is now the default assertion): eight threads on their own and a shared printer
+  (sequential offsets, one call at a time per context), a live job finishing while another server's connect is stuck, a stuck write mid-transfer with a forced disconnect that returns at once and a
+  context disconnected exactly once and only after the call, a close of the handle whose write is stuck waits for it and the handle is invisible meanwhile, six churn threads against forced
+  disconnects, stats and logoffs; the provider asserts no call on a disconnected context. All other router suites stay green (`test_smb.py`, `test_network_logon.py`, `test_network_integration.py`,
+  `control_admin_run.py`, `netbios_run.py`, `test_fsnotify.py`, `test_fx_bc_pr.py`, `test_pointprint.py`). The pre-existing `network_provider_test.c:102` failure was a stale assertion (a write on a
+  read-only handle is `EBADF` since handles carry `writable`): the test now opens a writable handle for the write-failure case.
+- **What a QEMU boot should check** (nothing run here): a print to an unreachable UNC while a document goes to a live printer and a directory listing runs on a mapped drive (the live job's delay
+  is now the live server's own); logoff with a connection stuck in a call; `[network]` lines unchanged.
+
+### 3. NDS authentication (`pointprint_nds_auth.[ch]`)
+
+- **Sources.** ncpfs 2.2.6-9 (GPL-2.0-or-later; owner decision 2026-10-22): `lib/ndscrypt.c` (the tables, `nwhash1`, `nwhash2`, `nwcryptinit`, `nwencrypt`/`nwdecrypt`, `nwencryptblock`/`nwdecryptblock`),
+  `lib/ndslib.c` (`initkey`, `findchunk`, `checkkey`, `modexpkey`, `nds_beginauth2`, `gen_auth_data`, `NWDSAuthenticateConn`), `lib/nwnet.c` (`__NWDSBeginAuthenticationV0`,
+  `__NWDSFinishAuthenticationV0`), `include/ncp/nwnet.h.in` (`DSV_BEGIN_AUTHENTICATION` 59, `DSV_FINISH_AUTHENTICATION` 60), all read from `sources.debian.org/data/main/n/ncpfs/2.2.6-9/`. Notice added
+  to `docs/licenses/ncpfs-2.2.6-9-NOTICES.txt`. ncpfs' PGP-derived `mpilib.c` is not imported: BearSSL's i31 integers do the modular arithmetic.
+- **Built.** The primitives; the key blob parser (header `1 0 0 0 3 0 1 0`, chunks `NN EN PN QN DP DQ CR MA`, little-endian numbers, the `MA` hash check); the RSA public operation and the CRT private
+  operation (Garner) over those blobs; the **BeginAuthentication** request and the verification of the reply with the server's public key (the signed structure, its two hashes, the session key from ten
+  rounds of the hash, the chained decryption of the final block with the seed echo); the **FinishAuthentication** request: the login identity (version, login data, four random bytes, the user's DN),
+  the second hash over a header, the identity and three commitments, the three responses of the Guillou-Quisquater style proof of the user's private key (`y_i = s^h_i * r_i mod n`, commitments `r_i^e`,
+  `s = H^d`), and the message layout (`__NWDSFinishAuthenticationV0`). Callers supply the random bytes (`pp_nds_finish_auth_entropy` says how many).
+- **Faithful to ncpfs, including its oddities:** the base-4 "bit count" (`countbits_l`), the block size `((bits + 31) & ~15) / 8`, chunk lengths as the sum of two bytes, the final block accepted when the
+  hash OR the seed echo matches (a stricter AND would be safe against a forged server only through the signature check; it is not adopted so that a real server is not refused for a quirk). Deviations:
+  the 4-byte alignment after the signed block is taken relative to the reply (ncpfs aligns the buffer's address); a random number is reduced modulo n and a zero asks for other entropy (ncpfs folds
+  values at or above n).
+- **Tests.** `tests/host/net/pointprint_nds_auth_test.c` + `test_pointprint_nds_auth.py`: the authored directory-server model on the NetWare transport model signs the BeginAuthentication structure with
+  the server's private key and verifies the FinishAuthentication proof with the user's public key; every byte of the server's reply and of the user's request is flipped in turn; truncations; another
+  authentication id, other login data and keys that are not the user's are refused; the script generates two 512-bit RSA key pairs and recomputes **independently** the primitive vectors (a separate port
+  of the hashes and the block cipher, both tables checked to be permutations), the RSA relation of the C private operation (Python `pow`) and the whole transcript (`y^e = H^h * c mod n` with the script's own
+  hash of the identity and commitments). ASan/UBSan.
+- **Not built.** The login that turns the password into the user's private key (`__NWDSGetPrivateKey`: BeginLogin 57 / FinishLogin 58, `rsa_crypt2`'s RSA-wrapped password proof, the password hash, the
+  decryption of the key the server returns); reading the `Public Key` attributes (an NDS read verb with attribute syntax decoding); the user's DN from the directory (`DSI_ENTRY_DN`); packet signing
+  after authentication; SAP 0x0278 discovery; the Windows 98 Service for NDS configuration; linking any of it into the print worker. Each of the unbuilt items has ncpfs source to port; none changes the
+  verified exchange above. A live NDS capture would confirm the wire shapes the authored model checks.
+
+### 4. Have Disk names the printer after the model
+
+The wizard proposes the model name in the name field when a model is chosen from a disk, and again when another model is chosen, as long as the name is the one the wizard proposed (`hd_proposed`) or the
+untouched "My Printer"; a name the user typed is kept (`apps/printers/main.c`, `hd_chosen`; test in `printers_test.c`).

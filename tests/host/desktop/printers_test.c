@@ -817,6 +817,14 @@ int main(void)
             du_dialog_close(&a->ui);ev=(struct du_event){.type=DU_EV_DIALOG,.id=HD_MODELS,.index=0};event(&a->ui,&ev,a);
             assert(!strcmp(a->hd_model,"Authored Laser Printer") && !strcmp(du_get(&a->ui,NAME)->text,"Authored Laser Printer") && !du_get(&a->ui,HD_LABEL)->hidden &&
                    strstr(du_get(&a->ui,HD_LABEL)->text,"Authored Laser Printer"));
+            /* c23: a name the user typed is kept when the model is chosen again; the name the wizard proposed is the model's */
+            assert(!strcmp(a->hd_proposed,"Authored Laser Printer"));
+            du_set_text(du_get(&a->ui,NAME),"Front Office");
+            ev=(struct du_event){.type=DU_EV_ACTIVATE,.id=HAVE_DISK};event(&a->ui,&ev,a);du_dialog_close(&a->ui);
+            ev=(struct du_event){.type=DU_EV_DIALOG,.id=HD_BROWSE,.index=0,.text=media};event(&a->ui,&ev,a);
+            du_dialog_close(&a->ui);ev=(struct du_event){.type=DU_EV_DIALOG,.id=HD_MODELS,.index=0};event(&a->ui,&ev,a);
+            assert(!strcmp(du_get(&a->ui,NAME)->text,"Front Office") && !strcmp(a->hd_model,"Authored Laser Printer"));
+            du_set_text(du_get(&a->ui,NAME),"Authored Laser Printer");
             /* a built-in renderer chosen afterwards replaces the driver from the disk */
             ev=(struct du_event){.type=DU_EV_SELECT,.id=DRIVER,.index=1};event(&a->ui,&ev,a);assert(!a->hd_model[0] && du_get(&a->ui,HD_LABEL)->hidden);
             ev=(struct du_event){.type=DU_EV_ACTIVATE,.id=HAVE_DISK};event(&a->ui,&ev,a);du_dialog_close(&a->ui);

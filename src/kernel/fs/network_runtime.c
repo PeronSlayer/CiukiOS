@@ -4,8 +4,10 @@
 #include <ciuki/files.h>
 #include <ciuki/security.h>
 #include <ciuki/system_settings.h>
+#include <ciuki/entropy.h>
 #include "network_runtime.h"
 #include "network_smb.h"
+#include "pwl_crypt.h"
 extern struct np_smb_transport network_tcp_transport;
 /* WNetAddConnection2(RESOURCETYPE_PRINT): a device-less printer connection. */
 _Static_assert(NP_PRINT==CIUKI_NETWORK_PRINT,"printer connection flag");
@@ -21,6 +23,11 @@ static struct restored_session restored[CIUKI_SECURITY_SESSION_MAX + 2u * CIUKI_
 #pragma weak security_session_query /* harnesses without security.c reap nothing */
 #pragma weak proc_supervisor
 #pragma weak network_print_security /* harnesses without the print runtime answer EOPNOTSUPP */
+/* fx-pointprint c23: the password list is sealed with the session key (pwl_crypt.c, src/kernel/lib/sha256.c). Harnesses that do not link it keep the
+ * list in memory only (-EOPNOTSUPP); build_kernel.py's check_weak_resolved makes the canonical kernel fail the build if they are missing. */
+#pragma weak pwl_seal
+#pragma weak pwl_open
+#pragma weak entropy_get
 /* fx-sshfix: releases the identity of every session that has ended. A
  * console session is released by PID 1's drain when it starts closing
  * (secure_console.c); a REMOTE session has no drain, so its identity (its
@@ -105,12 +112,20 @@ static int save(void *ctx,struct np_identity id,const struct np_mapping *m,unsig
     erase(f,sizeof(*f)); fs_contig_free(f,sizeof(*f)); fs_contig_free(t,sizeof(*t)); return e;
 }
 /* fx-bc-nw3: the user's password list. Windows 98 keeps USERNAME.PWL in
- * the Windows folder, encrypted with the logon password; the CiukiOS logon
- * never gives the kernel that password, so the list lives under the
- * SYSTEM-only /System/Security tree (policy SECRET: no user, administrator
+ * the Windows folder, encrypted with the logon password. fx-pointprint c23
+ * (owner decision 2026-11-28): the ACCOUNT service derives a key from the logon
+ * password at logon and hands it to the per-session key store of the router
+ * (CIUKI_NETWORK_LOGON_KEY); the list is sealed with it (pwl_crypt.h: HMAC-SHA-256
+ * counter encryption, encrypt-then-MAC), so the file is unreadable without that
+ * logon. Byte compatibility with real PWL files is not required. A session
+ * without a key (remote or restored sessions, safe mode, no logon through
+ * ACCOUNT) keeps its list in memory only: nothing is read from or written to the
+ * file. The file lives under the SYSTEM-only /System/Security tree (policy SECRET: no user, administrator
  * or program reads it), one file per account, written atomically. The
  * folder is the SECURITY folder by its folder ID (fx-folderids). */
 struct pwl_file { uint32_t magic, version, count; struct np_cached entries[NP_CACHE]; };
+/* The sealed file: PWL_SEALED_BYTES of a full list at most. */
+#define PWL_SEALED_MAX PWL_SEALED_BYTES(sizeof(((struct pwl_file *)0)->entries))
 /* drive: "C:" for the VFS table (vfs_open/vfs_delete), "" for the POSIX
  * namespace (px_rename_locked takes namespace paths: px_validate refuses a
  * DOS drive prefix with EINVAL, fx-folderids round 2). */
@@ -120,14 +135,29 @@ static int pwl_path(uint32_t uid,char *out,unsigned size,bool temporary,const ch
     int n=ksnprintf(leaf,sizeof(leaf),"PWL%u.%s",(unsigned)uid,temporary ? "NEW" : "PWL");
     return n<0 || (unsigned)n>=sizeof(leaf) || !folder_path(out,size,drive,FOLDER_ID_SECURITY,leaf) ? -ENAMETOOLONG : 0;
 }
-static int save_cache(void *ctx,struct np_identity id,const struct np_cached *list,unsigned count)
+/* A fresh nonce for every sealed file: the kernel pool; harnesses without it use a counter (never repeated within a run). */
+static int pwl_nonce(uint8_t nonce[PWL_NONCE_BYTES])
 {
-    struct vfs *v=ctx; if(count>NP_CACHE) return -EINVAL;
-    struct pwl_file *f=fs_contig_alloc(sizeof(*f)); struct vfs_table *t=fs_contig_alloc(sizeof(*t));
-    if(!f || !t) { fs_contig_free(f,sizeof(*f)); fs_contig_free(t,sizeof(*t)); return -ENOMEM; }
-    memset(f,0,sizeof(*f)); f->magic=0x314c5750; f->version=1; f->count=count; memcpy(f->entries,list,count*sizeof(*list));
-    for(unsigned i=0;i<count;i++) f->entries[i].session=0;
-    char target[64],temp[64],px_target[64],px_temp[64]; int e=pwl_path(id.uid,target,sizeof(target),false,"C:");
+    static uint32_t counter;
+    if(entropy_get) return entropy_get(nonce,PWL_NONCE_BYTES);
+    memset(nonce,0,PWL_NONCE_BYTES); nonce[0]=(uint8_t)++counter; nonce[1]=(uint8_t)(counter>>8); nonce[2]=(uint8_t)(counter>>16); nonce[3]=(uint8_t)(counter>>24);
+    return 0;
+}
+/* Seal list under key and replace the file atomically (temporary file, commit, rename). */
+static int pwl_write(struct vfs *v,struct np_identity id,const uint8_t key[PWL_KEY_BYTES],const struct np_cached *list,unsigned count)
+{
+    uint8_t nonce[PWL_NONCE_BYTES];
+    if(!pwl_seal) return -EOPNOTSUPP;
+    struct np_cached *plain=fs_contig_alloc(NP_CACHE*sizeof(*plain)); uint8_t *sealed=fs_contig_alloc(PWL_SEALED_MAX);
+    struct vfs_table *t=fs_contig_alloc(sizeof(*t));
+    if(!plain || !sealed || !t) { fs_contig_free(plain,NP_CACHE*sizeof(*plain)); fs_contig_free(sealed,PWL_SEALED_MAX); fs_contig_free(t,sizeof(*t)); return -ENOMEM; }
+    memcpy(plain,list,count*sizeof(*list));
+    for(unsigned i=0;i<count;i++) plain[i].session=0;
+    size_t bytes=0; int e=pwl_nonce(nonce);
+    if(!e) e=pwl_seal(key,nonce,id.uid,count,sizeof(*plain),plain,sealed,PWL_SEALED_MAX,&bytes);
+    erase(plain,NP_CACHE*sizeof(*plain)); fs_contig_free(plain,NP_CACHE*sizeof(*plain));
+    char target[64],temp[64],px_target[64],px_temp[64];
+    if(!e) e=pwl_path(id.uid,target,sizeof(target),false,"C:");
     if(!e) e=pwl_path(id.uid,temp,sizeof(temp),true,"C:");
     if(!e) e=pwl_path(id.uid,px_target,sizeof(px_target),false,"");
     if(!e) e=pwl_path(id.uid,px_temp,sizeof(px_temp),true,"");
@@ -136,38 +166,71 @@ static int save_cache(void *ctx,struct np_identity id,const struct np_cached *li
     int h=e ? e : vfs_open(t,temp,VFS_WRITE|VFS_CREATE|VFS_TRUNCATE,VFS_DENY_ALL,0);
     if(!e && h<0) e=px_error(h);
     if(h>=0) {
-        size_t done=0,bytes=12+count*sizeof(struct np_cached);
-        e=px_error(vfs_write(t,h,f,bytes,&done)); if(!e && done!=bytes) e=-EIO;
+        size_t done=0;
+        e=px_error(vfs_write(t,h,sealed,bytes,&done)); if(!e && done!=bytes) e=-EIO;
         if(!e) e=px_error(vfs_commit(t,h));
         int close=px_error(vfs_close(t,h)); if(!e) e=close;
     }
     if(!e) { struct px_namespace *s=0; e=files_attach(v,&s);
         if(!e) { vfs_lock(v,0); e=px_rename_locked(s,s->root,px_temp,px_target); vfs_unlock(v); } }
     if(initialized) { if(e) (void)vfs_delete(t,temp); vfs_table_destroy(t); }
-    erase(f,sizeof(*f)); fs_contig_free(f,sizeof(*f)); fs_contig_free(t,sizeof(*t)); return e;
+    erase(sealed,PWL_SEALED_MAX); fs_contig_free(sealed,PWL_SEALED_MAX); fs_contig_free(t,sizeof(*t)); return e;
+}
+/* Called by the router with its lock held (cache_save): np_session_key_locked. */
+static int save_cache(void *ctx,struct np_identity id,const struct np_cached *list,unsigned count)
+{
+    struct vfs *v=ctx; uint8_t key[PWL_KEY_BYTES];
+    if(count>NP_CACHE) return -EINVAL;
+    /* No key, no file: the list stays in memory for this session (see above). */
+    if(np_session_key_locked(v->network,id,key)) return 0;
+    int e=pwl_write(v,id,key,list,count);
+    erase(key,sizeof(key)); return e;
+}
+/* The kernel's first password lists were plaintext (PWL1, version 1). Validate the entries every format carries. */
+static bool pwl_entries_valid(const struct np_cached *list,unsigned count,uint32_t uid)
+{
+    for(unsigned i=0;i<count;i++) {
+        const struct np_cached *c=&list[i];
+        if(c->uid!=uid || !terminated(c->resource,sizeof(c->resource)) || !terminated(c->user,sizeof(c->user)) ||
+           !terminated(c->domain,sizeof(c->domain)) || !terminated(c->password,sizeof(c->password)) || c->type>255) return false;
+    }
+    return true;
 }
 /* Logon: unlock the list into the router for this session. A missing list
- * is empty; a damaged one is ignored (the user types passwords again). */
+ * is empty; a damaged one, one sealed under another key (the password changed) or without a key for this session is ignored (the user types
+ * passwords again; the next save replaces it). A plaintext PWL1 list from the first kernel is read once under a key and rewritten sealed. */
 static void load_cache(struct vfs *v,struct np_identity id)
 {
-    struct pwl_file *f=fs_contig_alloc(sizeof(*f)); struct vfs_table *t=fs_contig_alloc(sizeof(*t));
-    char path[64]; int e=!f || !t ? -ENOMEM : pwl_path(id.uid,path,sizeof(path),false,"C:");
-    bool initialized=false;
+    uint8_t key[PWL_KEY_BYTES];
+    if(np_session_key(v->network,id,key)) return;                      /* no key: no persisted list */
+    uint8_t *raw=fs_contig_alloc(PWL_SEALED_MAX+sizeof(struct pwl_file)); struct vfs_table *t=fs_contig_alloc(sizeof(*t));
+    struct np_cached *list=fs_contig_alloc(NP_CACHE*sizeof(*list));
+    char path[64]; int e=!raw || !t || !list ? -ENOMEM : pwl_path(id.uid,path,sizeof(path),false,"C:");
+    bool initialized=false; unsigned count=0; bool legacy=false;
     if(!e) { e=px_error(vfs_table_init(v,t,2)); initialized=!e; }
     int h=e ? e : vfs_open(t,path,VFS_READ,VFS_DENY_WRITE,0);
     if(!e && h>=0) {
-        memset(f,0,sizeof(*f)); size_t got=0; e=px_error(vfs_read(t,h,f,sizeof(*f),&got));
-        if(!e && (got<12 || f->magic!=0x314c5750 || f->version!=1 || f->count>NP_CACHE || got!=12+f->count*sizeof(struct np_cached))) e=-EINVAL;
-        for(unsigned i=0;!e && i<f->count;i++) {
-            struct np_cached *c=&f->entries[i];
-            if(c->uid!=id.uid || !terminated(c->resource,sizeof(c->resource)) || !terminated(c->user,sizeof(c->user)) ||
-               !terminated(c->domain,sizeof(c->domain)) || !terminated(c->password,sizeof(c->password)) || c->type>255) e=-EINVAL;
-        }
+        size_t cap=PWL_SEALED_MAX+sizeof(struct pwl_file),got=0; memset(raw,0,cap); e=px_error(vfs_read(t,h,raw,cap,&got));
         (void)vfs_close(t,h);
-        if(!e) (void)np_cache_unlock(v->network,id,f->entries,f->count);
+        uint32_t magic=got>=4 ? (uint32_t)raw[0]|(uint32_t)raw[1]<<8|(uint32_t)raw[2]<<16|(uint32_t)raw[3]<<24 : 0;
+        if(!e && magic==PWL_MAGIC_V2) {
+            uint32_t n=0; e=pwl_open ? pwl_open(key,id.uid,sizeof(*list),NP_CACHE,raw,got,list,NP_CACHE*sizeof(*list),&n) : -EOPNOTSUPP;
+            if(!e) count=n;
+        } else if(!e && magic==PWL_MAGIC_V1) {
+            const struct pwl_file *f=(const struct pwl_file *)raw;
+            if(got<12 || f->version!=1 || f->count>NP_CACHE || got!=12+f->count*sizeof(struct np_cached)) e=-EINVAL;
+            else { memcpy(list,f->entries,f->count*sizeof(*list)); count=f->count; legacy=true; }
+        } else if(!e) e=-EINVAL;
+        if(!e && !pwl_entries_valid(list,count,id.uid)) e=-EINVAL;
+        if(!e) {
+            (void)np_cache_unlock(v->network,id,list,count);
+            if(legacy) (void)pwl_write(v,id,key,list,count);               /* rewrite sealed */
+        }
     }
+    erase(key,sizeof(key));
     if(initialized) vfs_table_destroy(t);
-    if(f) { erase(f,sizeof(*f)); fs_contig_free(f,sizeof(*f)); }
+    if(list) { erase(list,NP_CACHE*sizeof(*list)); fs_contig_free(list,NP_CACHE*sizeof(*list)); }
+    if(raw) { erase(raw,PWL_SEALED_MAX+sizeof(struct pwl_file)); fs_contig_free(raw,PWL_SEALED_MAX+sizeof(struct pwl_file)); }
     fs_contig_free(t,sizeof(*t));
 }
 #ifndef FS_HOST
@@ -545,7 +608,7 @@ uint32_t network_binding_mask(void)
 unsigned network_name_policy_node(uint32_t wins[12],char scope[64],unsigned *node)
 {
     *node=1;struct vfs *v=system_vfs;if(!v || !v->network)return 0;
-    struct np_router *r=v->network;memcpy(scope,r->scope,64);
+    struct np_router *r=v->network;memcpy(scope,r->scope,64);scope[63]=0;   /* c23: read while a connect runs without the router lock; always terminated */
     if(r->wins_mode==2)return 0;
     if(r->wins_mode==1) {unsigned n=0;for(unsigned i=0;i<2;i++)if(r->wins[i])wins[n++]=r->wins[i];*node=n ? 8 : 1;return n;}
     extern unsigned net_stack_netbios(uint32_t *,char *,unsigned *) __attribute__((weak));

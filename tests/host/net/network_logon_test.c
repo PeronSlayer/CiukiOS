@@ -117,6 +117,37 @@ int main(void)
     r->primary_logon=CIUKI_NETWORK_LOGON_WINDOWS;unsigned before_skip=server.logon_calls;
     q=prepare(r,40,"Pdc");assert(q.state==CIUKI_NETWORK_LOGON_NONE && server.logon_calls==before_skip);
     bind_logon(r,who,&q);assert(np_logon_allows_restore(r,who));np_logoff(r,who);
+    /* fx-pointprint c23: the per-session key store (CIUKI_NETWORK_LOGON_KEY). */
+    {
+        uint8_t out[32];struct ciuki_network_logon k;
+        #define KEY_Q(att,fill) (k=(struct ciuki_network_logon){.uid=1000,.attempt_lo=(att),.length=CIUKI_NETWORK_LOGON_KEY_BYTES,.operation=CIUKI_NETWORK_LOGON_KEY},memset(k.data,(fill),32),&k)
+        q=prepare(r,60,"");
+        assert(np_logon_key(r,KEY_Q(61,0x42))==-ENOENT && !k.data[0] && !k.data[31]);                 /* no record for that attempt; the caller's copy is wiped anyway */
+        assert(np_logon_key(r,KEY_Q(60,0x42))==0 && !k.data[0] && !k.data[31]);                        /* stored, the caller's copy wiped */
+        assert(np_logon_key(r,KEY_Q(60,0x43))==-EEXIST);                                              /* one key per logon: never replaced */
+        k=(struct ciuki_network_logon){.uid=1000,.attempt_lo=60,.length=31,.operation=CIUKI_NETWORK_LOGON_KEY};assert(np_logon_key(r,&k)==-EINVAL);
+        k=(struct ciuki_network_logon){.uid=1000,.attempt_lo=60,.length=32,.session=7,.operation=CIUKI_NETWORK_LOGON_KEY};assert(np_logon_key(r,&k)==-EINVAL);
+        k=(struct ciuki_network_logon){.uid=0,.attempt_lo=60,.length=32,.operation=CIUKI_NETWORK_LOGON_KEY};assert(np_logon_key(r,&k)==-EINVAL);
+        k=(struct ciuki_network_logon){.uid=1001,.attempt_lo=60,.length=32,.operation=CIUKI_NETWORK_LOGON_KEY};assert(np_logon_key(r,&k)==-ENOENT);   /* another user's attempt */
+        assert(np_session_key(r,who,out)==-ENOENT);                                                   /* not bound to a session yet */
+        bind_logon(r,who,&q);
+        assert(!np_session_key(r,who,out));for(unsigned i=0;i<32;i++)assert(out[i]==0x42);
+        fs_lock_take(&r->lock);memset(out,0,32);assert(!np_session_key_locked(r,who,out) && out[7]==0x42);fs_lock_drop(&r->lock);
+        assert(np_session_key(r,stranger,out)==-ENOENT && np_session_key(r,(struct np_identity){1001,7},out)==-ENOENT && np_session_key(r,(struct np_identity){1000,0},out)==-ENOENT);
+        assert(np_logon_key(r,KEY_Q(60,0x44))==-ENOENT);                                              /* a bound session's key cannot be swapped */
+        { struct np_logon *l=logon_find(r,who);assert(l && l->has_key);memset(out,0,32);assert(!memcmp(l->key,(uint8_t[32]){[0 ... 31]=0x42},32)); }
+        np_logoff(r,who);assert(np_session_key(r,who,out)==-ENOENT);                                   /* wiped with the record at logoff */
+        /* CANCEL drops an unbound record with its key; a prepare of the same attempt starts without one */
+        q=prepare(r,62,"");assert(!np_logon_key(r,KEY_Q(62,0x51)));
+        k=(struct ciuki_network_logon){.operation=CIUKI_NETWORK_LOGON_CANCEL,.attempt_lo=62};assert(!np_logon_control(r,(struct np_identity){1000,0},&k));
+        q=prepare(r,62,"");bind_logon(r,who,&q);assert(np_session_key(r,who,out)==-ENOENT);np_logoff(r,who);
+        /* an unbound record that expires takes its key with it */
+        q=prepare(r,63,"");assert(!np_logon_key(r,KEY_Q(63,0x52)));test_clock+=30001;np_logon_reap(r);
+        assert(np_logon_key(r,KEY_Q(63,0x53))==-ENOENT);
+        /* a session with no key (a logon that skipped it) simply has none */
+        q=prepare(r,64,"");bind_logon(r,who,&q);assert(np_session_key(r,who,out)==-ENOENT);np_logoff(r,who);
+        #undef KEY_Q
+    }
     vfs_network_destroy(v);free(v);assert(!allocations && opened==closed);
     puts("PASS Round 2 domain logon: byte-level controller validation/download on same SMB uid, idempotence, retries/bounds, async/sync, local fallback/require, NETLOGON confinement/errors, unified defaults/DFS target refusal and consent, session isolation, cancellation, expiry and observed secret erasure");
     return 0;

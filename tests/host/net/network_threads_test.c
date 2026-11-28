@@ -5,11 +5,13 @@
  *   1. safety: N threads open, write and close their own print connections (and one shared one) concurrently; no handle crosses to another thread, no byte is lost or
  *      duplicated, every connection the router made is released, nothing leaks. This is the property the router's single lock guarantees, checked under
  *      ASan/UBSan and, run the same way, ThreadSanitizer.
- *   2. isolation: while one thread is inside the provider's connect for a server that does not answer, how long does an open, a write and a close on another server's
- *      printer wait? The router takes its lock before it calls into a provider and keeps it across connect/open/io/close (network_provider.c lookup/ready/np_io), so
- *      the live printer waits for the dead server's call to return. The test prints the measured wait; it asserts only the guaranteed part (both finish once the dead
- *      call returns, nothing is lost) unless CIUKI_NP_REQUIRE_ISOLATION=1, which turns the isolation into an assertion (for the day the lock is dropped across
- *      provider calls). The wait is bounded in production by the request budget of the print path, not by the router.
+ *   2. isolation: while one thread is inside the provider's connect for a server that does not answer, an open, a write and a close on another server's printer
+ *      finish (c23: the router lock is not held across provider calls; each connection's own io lock serializes the calls on it). This is an assertion.
+ *   3. a call stuck mid-transfer: a forced disconnect of that connection returns at once and its provider context is disconnected exactly once, only after the stuck
+ *      call returns (a context is never disconnected under a running call); a live printer prints meanwhile; a close of the stuck handle waits for its write and runs
+ *      after it.
+ *   4. churn: threads print to shared printers while others force-disconnect them and the session logs off, over and over, under ASan/UBSan and ThreadSanitizer:
+ *      the provider asserts one call at a time per context and never receives a call on a disconnected (freed) context.
  * Output is a few lines; nothing is accumulated. */
 #include <assert.h>
 #include <errno.h>
@@ -31,9 +33,9 @@ void fs_contig_free(void *p, size_t n) { (void)n; if (p) { assert(atomic_load(&a
 #define LIVE_THREADS 8u
 #define ROUNDS 20u
 #define CHUNK 64u
-struct provider { atomic_uint connects, disconnects, opens, closes; atomic_ulong bytes; atomic_int dead_waiting, dead_release; pthread_mutex_t m; pthread_cond_t c; };
+struct provider { atomic_uint connects, disconnects, opens, closes, stuck_connects, stuck_disconnects; atomic_ulong bytes; atomic_int dead_waiting, dead_release, stuck_in, stuck_release; pthread_mutex_t m; pthread_cond_t c; };
 static struct provider P;
-struct connection { atomic_int in_call; unsigned long written[64]; unsigned fid_next; };
+struct connection { atomic_int in_call; unsigned long written[64]; unsigned fid_next; int stuck; };
 static int accepts(const char *unc) { return unc[0] == '\\' && unc[1] == '\\'; }
 static int connect_provider(void *ctx, const struct np_mapping *m, const char *password, void **out)
 {
@@ -44,16 +46,22 @@ static int connect_provider(void *ctx, const struct np_mapping *m, const char *p
         atomic_store(&P.dead_waiting, 2); pthread_mutex_unlock(&P.m);
         return -ETIMEDOUT;
     }
-    struct connection *c = calloc(1, sizeof(*c)); assert(c); *out = c; atomic_fetch_add(&P.connects, 1); return 0;
+    struct connection *c = calloc(1, sizeof(*c)); assert(c); *out = c; atomic_fetch_add(&P.connects, 1);
+    if (!strncmp(m->target, "\\\\stuck", 7)) { c->stuck = 1; atomic_fetch_add(&P.stuck_connects, 1); }
+    return 0;
 }
-static void disconnect_provider(void *ctx) { assert(ctx); atomic_fetch_add(&P.disconnects, 1); free(ctx); }
+static void disconnect_provider(void *ctx)
+{
+    struct connection *c = ctx; assert(c && atomic_load(&c->in_call) == 0);          /* never while a call on this context is running */
+    atomic_fetch_add(&P.disconnects, 1); if (c->stuck) atomic_fetch_add(&P.stuck_disconnects, 1); free(ctx);
+}
 static int stat_provider(void *ctx, const char *path, struct np_info *i) { (void)ctx; (void)path; *i = (struct np_info){0}; return 0; }
 static int list_provider(void *ctx, const char *path, np_emit emit, void *arg) { (void)ctx; (void)path; (void)emit; (void)arg; return -EIO; }
 static int open_provider(void *ctx, const char *path, unsigned flags, uint32_t *fid, struct np_info *info)
 {
     struct connection *c = ctx; (void)path; (void)flags;
     assert(atomic_fetch_add(&c->in_call, 1) == 0);               /* one call at a time into a connection, the contract of every provider op */
-    *fid = ++c->fid_next; assert(*fid < 64); *info = (struct np_info){0}; atomic_fetch_add(&P.opens, 1);
+    *fid = (c->fid_next++ % 60u) + 1u; c->written[*fid] = 0; *info = (struct np_info){0}; atomic_fetch_add(&P.opens, 1);
     atomic_fetch_sub(&c->in_call, 1); return 0;
 }
 static int close_provider(void *ctx, uint32_t fid)
@@ -65,6 +73,11 @@ static int io_provider(void *ctx, uint32_t fid, uint64_t off, void *data, unsign
 {
     struct connection *c = ctx; (void)data; assert(fid && fid < 64 && write && atomic_fetch_add(&c->in_call, 1) == 0);
     assert(off == c->written[fid]);                              /* the sequential job file: every write continues where the previous one ended */
+    if (c->stuck) {                                              /* a server that stops answering in the middle of a transfer */
+        pthread_mutex_lock(&P.m); atomic_store(&P.stuck_in, 1); pthread_cond_broadcast(&P.c);
+        while (!atomic_load(&P.stuck_release)) pthread_cond_wait(&P.c, &P.m);
+        pthread_mutex_unlock(&P.m);
+    }
     struct timespec t = {0, 20000}; nanosleep(&t, NULL);         /* a slow wire, to let the other threads interleave */
     c->written[fid] += n; atomic_fetch_add(&P.bytes, n);
     atomic_fetch_sub(&c->in_call, 1); return (int)n;
@@ -113,6 +126,35 @@ static void *timed_job(void *v)
 static void *dead_open(void *v)
 { struct timing *t = v; struct np_info info; uint64_t b = now_ms(); t->result = np_open(router, who, t->target, O_WRONLY | O_CREAT | O_TRUNC, &info); t->waited_ms = now_ms() - b; return NULL; }
 
+static atomic_int stuck_handle, close_result, close_done, write_result, write_done, churn_stop;
+static atomic_uint churn_ops;
+static void sleep_ms(unsigned ms) { struct timespec t = {ms / 1000, (long)(ms % 1000) * 1000000L}; nanosleep(&t, NULL); }
+static void *stuck_writer(void *v)
+{
+    struct np_info info; int h = np_open(router, who, (const char *)v, O_WRONLY | O_CREAT | O_TRUNC, &info);
+    assert(h > 0); atomic_store(&stuck_handle, h);
+    unsigned char data[CHUNK]; memset(data, 'p', sizeof(data));
+    atomic_store(&write_result, np_io(router, who, h, 0, data, CHUNK, true));        /* blocks inside the provider until it is released */
+    atomic_store(&write_done, 1); return NULL;
+}
+static void *closer(void *v) { (void)v; atomic_store(&close_result, np_close(router, who, atomic_load(&stuck_handle))); atomic_store(&close_done, 1); return NULL; }
+static void stuck_reset(void)
+{ atomic_store(&P.stuck_in, 0); atomic_store(&P.stuck_release, 0); atomic_store(&write_done, 0); atomic_store(&close_done, 0); atomic_store(&stuck_handle, 0); }
+static void stuck_release(void) { pthread_mutex_lock(&P.m); atomic_store(&P.stuck_release, 1); pthread_cond_broadcast(&P.c); pthread_mutex_unlock(&P.m); }
+static void stuck_wait_in(void)
+{ for (unsigned spin = 0; spin < 5000 && !atomic_load(&P.stuck_in); spin++) sleep_ms(1); assert(atomic_load(&P.stuck_in)); }
+static void *churn_thread(void *v)
+{
+    unsigned seed = (unsigned)(uintptr_t)v * 7919u + 1u;
+    while (!atomic_load(&churn_stop)) {
+        seed = seed * 1103515245u + 12345u; unsigned k = (seed >> 16) % 8u; char t[64]; snprintf(t, sizeof(t), "\\\\churn\\p%u", (seed >> 8) % 3u);
+        if (k < 6) (void)print_job(t, 2); else if (k == 6) (void)np_cancel_name(router, who, t, NP_FORCE);
+        else { struct np_info i; (void)np_stat(router, who, t, &i); }
+        atomic_fetch_add(&churn_ops, 1);
+    }
+    return NULL;
+}
+
 int main(void)
 {
     pthread_mutex_init(&P.m, NULL); pthread_cond_init(&P.c, NULL);
@@ -146,7 +188,40 @@ int main(void)
     printf("%s redirector with a dead server mid-connect: a live printer's job %s (waited %llu ms of %llu ms observed; the dead call returned after the release; nothing lost)\n",
            live_done_while_dead_blocked ? "PASS" : "LIMITATION", live_done_while_dead_blocked ? "finished while the dead connect was still running" : "waited for the dead connect (the router lock is held across provider calls)",
            (unsigned long long)live.waited_ms, (unsigned long long)during);
-    if (getenv("CIUKI_NP_REQUIRE_ISOLATION") && !live_done_while_dead_blocked) { fprintf(stderr, "isolation required and not provided\n"); return 1; }
+    if (!live_done_while_dead_blocked) { fprintf(stderr, "isolation required and not provided\n"); return 1; }   /* c23: the router lock is not held across provider calls */
+    /* 3. a call stuck in the middle of a transfer */
+    {
+        unsigned char d[CHUNK]; memset(d, 'q', sizeof(d)); pthread_t tw;
+        stuck_reset(); assert(!pthread_create(&tw, NULL, stuck_writer, (void *)"\\\\stuck\\q")); stuck_wait_in();
+        unsigned before = atomic_load(&P.stuck_disconnects);
+        assert(!print_job("\\\\live\\p1", 2));                                                      /* a live printer prints meanwhile */
+        uint64_t b = now_ms(); int e = np_cancel_name(router, who, "\\\\stuck\\q", NP_FORCE); uint64_t waited = now_ms() - b;
+        assert(!e && waited < 1000 && !atomic_load(&write_done));                                   /* the forced disconnect did not wait for the stuck call */
+        assert(atomic_load(&P.stuck_disconnects) == before);                                        /* and the context is not disconnected under the running call */
+        stuck_release(); assert(!pthread_join(tw, NULL));
+        assert(atomic_load(&write_result) == (int)CHUNK);                                           /* the write in flight completed at the server */
+        assert(np_io(router, who, atomic_load(&stuck_handle), CHUNK, d, CHUNK, true) == -ENOTCONN);  /* the handle died with the connection */
+        assert(!np_close(router, who, atomic_load(&stuck_handle)));
+        assert(atomic_load(&P.stuck_disconnects) == before + 1 && atomic_load(&P.stuck_connects) == atomic_load(&P.stuck_disconnects));
+        /* a close of the handle whose write is stuck waits for that write, runs after it, and the handle is gone for everybody else meanwhile */
+        stuck_reset(); assert(!pthread_create(&tw, NULL, stuck_writer, (void *)"\\\\stuck2\\q")); stuck_wait_in();
+        unsigned closes = atomic_load(&P.closes); pthread_t tc; assert(!pthread_create(&tc, NULL, closer, NULL));
+        sleep_ms(100); assert(!atomic_load(&close_done) && !atomic_load(&write_done));
+        assert(np_io(router, who, atomic_load(&stuck_handle), CHUNK, d, CHUNK, true) == -EBADF);   /* unlinked by the close that is waiting */
+        stuck_release(); assert(!pthread_join(tw, NULL) && !pthread_join(tc, NULL));
+        assert(atomic_load(&write_result) == (int)CHUNK && atomic_load(&close_result) == 0 && atomic_load(&P.closes) == closes + 1);
+        assert(!np_cancel_name(router, who, "\\\\stuck2\\q", NP_FORCE) && atomic_load(&P.stuck_connects) == atomic_load(&P.stuck_disconnects));
+        puts("PASS redirector with a stuck call: a forced disconnect returns at once, the context is disconnected once and only after the call, a close waits for its write");
+    }
+    /* 4. churn: prints, forced disconnects, stats and logoffs at once */
+    {
+        enum { CHURNERS = 6 }; pthread_t ct[CHURNERS]; atomic_store(&churn_stop, 0); atomic_store(&churn_ops, 0);
+        for (uintptr_t i = 0; i < CHURNERS; i++) assert(!pthread_create(&ct[i], NULL, churn_thread, (void *)(i + 1)));
+        for (unsigned round = 0; round < 60; round++) { sleep_ms(3); if (round % 6 == 5) np_logoff(router, who); }
+        atomic_store(&churn_stop, 1); for (unsigned i = 0; i < CHURNERS; i++) assert(!pthread_join(ct[i], NULL));
+        assert(atomic_load(&churn_ops) > 200);
+        puts("PASS redirector churn: concurrent prints, forced disconnects, stats and logoffs; one call at a time per context, no call on a disconnected context");
+    }
     /* afterwards the router is as before: the dead server's slot is gone, the live printer still prints, everything unwinds */
     assert(!print_job("\\\\live\\p0", 2));
     for (unsigned i = 0; i < LIVE_THREADS; i++) { char n[64]; snprintf(n, sizeof(n), "\\\\live\\p%u", i); (void)np_cancel_name(router, who, n, NP_FORCE); }
