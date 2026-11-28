@@ -263,6 +263,144 @@ static void concurrent_fill(bool fail,unsigned run,unsigned cancel) {
     cache_destroy(&c); pthread_cond_destroy(&m.changed); pthread_mutex_destroy(&m.mutex);
     printf("PASS overlapping %s fill: one command, both readers receive %s, slot reusable\n",run ? "run" : "sector",fail || cancel ? "error" : "data");
 }
+/* fx-ataerr round 2 on the production cache: partial completion (Linux
+ * v6.12 sd_completed_bytes / scsi_io_completion: the sectors before a bad
+ * one complete), read-ahead failfast (REQ_RAHEAD) and the demand read after
+ * a failed read-ahead (fs/buffer.c __bread_slow). The device reports its
+ * completed prefix as a SCSI upper driver does (blk_request_partial). */
+struct partial_dev {
+    struct mem m; uint64_t bad; unsigned bad_times, failfast_calls, demand_calls, written;
+    bool report, failfast_only, change_medium;
+};
+static int partial_read(struct blkdev *d, uint64_t lba, uint32_t n, void *buf) {
+    struct partial_dev *p = d->ctx; int e = blkdev_range(d, lba, n); if (e) return e;
+    bool ff = blk_request_failfast && blk_request_failfast();
+    if (ff) p->failfast_calls++; else p->demand_calls++;
+    uint32_t ss = d->sector_size;
+    if (p->bad_times && p->bad >= lba && p->bad - lba < n && (!p->failfast_only || ff)) {
+        if (p->bad_times != UINT32_MAX) p->bad_times--;
+        if (p->change_medium) d->media_generation++;
+        uint32_t good = (uint32_t)(p->bad - lba);
+        memcpy(buf, p->m.bytes + lba * ss, (size_t)good * ss);
+        if (p->report && blk_request_partial) blk_request_partial(good);
+        return -FS_EIO;
+    }
+    memcpy(buf, p->m.bytes + lba * ss, (size_t)n * ss); return 0;
+}
+static int partial_write(struct blkdev *d, uint64_t lba, uint32_t n, const void *buf) {
+    struct partial_dev *p = d->ctx; int e = blkdev_range(d, lba, n); if (e) return e;
+    uint32_t ss = d->sector_size, take = n;
+    bool bad = p->bad_times && p->bad >= lba && p->bad - lba < n;
+    if (bad) { if (p->bad_times != UINT32_MAX) p->bad_times--; take = (uint32_t)(p->bad - lba); }
+    memcpy(p->m.bytes + lba * ss, buf, (size_t)take * ss); p->written += take;
+    if (!bad) return 0;
+    if (p->report && blk_request_partial) blk_request_partial(take);
+    return -FS_EIO;
+}
+static void partial_init(struct partial_dev *p, unsigned id, uint64_t sectors) {
+    memset(p, 0, sizeof(*p)); mem_init(&p->m, id, 512, sectors);
+    p->m.dev.read = partial_read; p->m.dev.write = partial_write; p->m.dev.ctx = p; p->bad = UINT64_MAX;
+}
+static bool partial_hit(struct block_cache *c, struct partial_dev *p, uint64_t lba) {
+    unsigned before = p->demand_calls + p->failfast_calls; uint8_t buf[512];
+    if (cache_read(c, &p->m.dev, lba, buf)) return false;
+    for (unsigned i = 0; i < 512; i++) if (buf[i] != pattern(&p->m, lba, i)) return false;
+    return p->demand_calls + p->failfast_calls == before;
+}
+static void ataerr_partial_cache(void) {
+    struct block_cache c; struct partial_dev p; uint8_t buf[16 * 512], sector[512];
+    /* A run with a bad sector at 11: sectors 0-10 are cached, 11 fails again. */
+    partial_init(&p, 21, 256); CHECK(!cache_init(&c, 1024 * 1024));
+    p.bad = 11; p.bad_times = UINT32_MAX; p.report = true;
+    CHECK(cache_read_run(&c, &p.m.dev, 0, 16, buf) == -FS_EIO && p.demand_calls == 1);
+    for (unsigned l = 0; l < 11; l++) CHECK(partial_hit(&c, &p, l));
+    unsigned calls = p.demand_calls;
+    CHECK(cache_read(&c, &p.m.dev, 11, sector) == -FS_EIO && p.demand_calls == calls + 1);
+    CHECK(cache_read(&c, &p.m.dev, 12, sector) == 0 && p.demand_calls == calls + 2);
+    /* No reported prefix: nothing of the failed run is cached. */
+    p.report = false; p.bad = 40;
+    CHECK(cache_read_run(&c, &p.m.dev, 32, 16, buf) == -FS_EIO);
+    calls = p.demand_calls; CHECK(!cache_read(&c, &p.m.dev, 33, sector) && p.demand_calls == calls + 1);
+    cache_destroy(&c);
+    /* cache_read_ahead: the run is failfast; a device error makes the
+     * demanded sector a separate demand read with retries. */
+    CHECK(!cache_init(&c, 1024 * 1024));
+    p.bad = 64; p.bad_times = UINT32_MAX; p.report = false; p.failfast_only = true;
+    p.failfast_calls = p.demand_calls = 0;
+    CHECK(!cache_read_ahead(&c, &p.m.dev, 64, 8, sector) && p.failfast_calls == 1 && p.demand_calls == 1);
+    for (unsigned i = 0; i < 512; i++) if (sector[i] != pattern(&p.m, 64, i)) { CHECK(!"demand after read-ahead"); break; }
+    CHECK(partial_hit(&c, &p, 64));
+    /* A completed prefix covers the demanded sector: no extra read. */
+    p.bad = 83; p.report = true; p.failfast_calls = p.demand_calls = 0;
+    CHECK(!cache_read_ahead(&c, &p.m.dev, 80, 8, sector) && p.failfast_calls == 1 && !p.demand_calls);
+    CHECK(partial_hit(&c, &p, 80) && partial_hit(&c, &p, 82));
+    /* A run whose medium changes while it fails is not read again. */
+    p.bad = 96; p.report = false; p.failfast_only = false; p.change_medium = true; p.failfast_calls = p.demand_calls = 0;
+    CHECK(cache_read_ahead(&c, &p.m.dev, 96, 8, sector) == -FS_EIO && p.failfast_calls == 1 && !p.demand_calls);
+    p.change_medium = false;
+    cache_destroy(&c); mem_free(&p.m);
+    /* Write-back: a 16-sector write that fails at its sixth sector: the
+     * first five reached the medium and are clean, the failing sector and
+     * the rest stay dirty (the fault rules of fx-dosclose take it from there). */
+    partial_init(&p, 22, 256); CHECK(!cache_init(&c, 1024 * 1024));
+    for (unsigned l = 0; l < 16; l++) { memset(sector, (int)(0xa0 + l), sizeof(sector)); CHECK(!cache_write(&c, &p.m.dev, 32 + l, sector)); }
+    p.bad = 37; p.bad_times = 1; p.report = true;
+    CHECK(cache_barrier(&c, &p.m.dev) == -FS_EIO && p.written == 5);
+    for (unsigned l = 0; l < 5; l++) CHECK(p.m.bytes[(32 + l) * 512] == 0xa0 + l && p.m.bytes[(32 + l) * 512 + 511] == 0xa0 + l);
+    CHECK(p.m.bytes[37 * 512] == pattern(&p.m, 37, 0));
+    unsigned clean_prefix = 0, dirty_rest = 0;
+    fs_lock_take(&c.lock);
+    for (unsigned i = 0; i < cache_hash_buckets(&c); i++) for (struct cache_block *x = *cache_hash_bucket(&c, i); x; x = x->hash_next)
+        if (x->dev == &p.m.dev && x->lba >= 32 && x->lba < 48) {
+            if (x->lba < 37 && !x->dirty) clean_prefix++;
+            if (x->lba >= 37 && x->dirty) dirty_rest++;
+        }
+    fs_lock_drop(&c.lock);
+    CHECK(clean_prefix == 5 && dirty_rest == 11);
+    cache_destroy(&c); mem_free(&p.m);
+    puts("PASS fx-ataerr round 2 cache: a failed run keeps its completed prefix cached, read-ahead is failfast with a separate demand read after a device error (not after a medium change), write-back cleans the completed prefix and keeps the failing sector and the rest dirty");
+}
+/* A demand reader waiting on a read-ahead that fails reads the sector itself
+ * (__bread_slow), with the read-ahead caller's own demand read beside it. */
+struct ff_model { struct blkdev dev; pthread_mutex_t mutex; pthread_cond_t changed; bool entered, release; unsigned calls, failfast_calls; };
+static int ff_read(struct blkdev *d, uint64_t lba, uint32_t n, void *buf) {
+    (void)lba; struct ff_model *m = d->ctx;
+    bool ff = blk_request_failfast && blk_request_failfast();
+    pthread_mutex_lock(&m->mutex); m->calls++; if (ff) m->failfast_calls++; m->entered = true; pthread_cond_broadcast(&m->changed);
+    while (!m->release) pthread_cond_wait(&m->changed, &m->mutex);
+    pthread_mutex_unlock(&m->mutex);
+    memset(buf, 0x78, n * 512); return ff ? -FS_EIO : 0;
+}
+struct ff_reader { struct block_cache *cache; struct blkdev *dev; int result; bool ahead; uint64_t lba; uint8_t bytes[512]; };
+static void *ff_thread(void *arg) {
+    struct ff_reader *r = arg;
+    r->result = r->ahead ? cache_read_ahead(r->cache, r->dev, r->lba, 8, r->bytes) : cache_read(r->cache, r->dev, r->lba, r->bytes);
+    return 0;
+}
+static void ataerr_failfast_join(void) {
+    struct block_cache c; CHECK(!cache_init(&c, 1024 * 1024));
+    struct ff_model m = { .mutex = PTHREAD_MUTEX_INITIALIZER, .changed = PTHREAD_COND_INITIALIZER };
+    m.dev = (struct blkdev){ .read = ff_read, .capacity = 256, .sector_size = 512, .ctx = &m };
+    struct ff_reader a = { .cache = &c, .dev = &m.dev, .ahead = true, .lba = 0 }, b = { .cache = &c, .dev = &m.dev, .lba = 3 };
+    pthread_t ta, tb; CHECK(!pthread_create(&ta, 0, ff_thread, &a));
+    pthread_mutex_lock(&m.mutex); while (!m.entered) pthread_cond_wait(&m.changed, &m.mutex); pthread_mutex_unlock(&m.mutex);
+    CHECK(!pthread_create(&tb, 0, ff_thread, &b));
+    uint32_t start = fs_now_ms(); bool waiting = false;
+    while (!waiting && fs_now_ms() - start < 2000) {
+        fs_lock_take(&c.lock);
+        for (unsigned i = 0; i < cache_hash_buckets(&c); i++) for (struct cache_block *x = *cache_hash_bucket(&c, i); x; x = x->hash_next) if (x->waiters) waiting = true;
+        for (struct cache_fill *f = c.fills; f; f = f->next) if (f->waiters) waiting = true;
+        fs_lock_drop(&c.lock);
+        struct timespec t = { 0, 1000000 }; nanosleep(&t, 0);
+    }
+    CHECK(waiting);
+    pthread_mutex_lock(&m.mutex); m.release = true; pthread_cond_broadcast(&m.changed); pthread_mutex_unlock(&m.mutex);
+    CHECK(!pthread_join(ta, 0) && !pthread_join(tb, 0));
+    CHECK(!a.result && !b.result && a.bytes[0] == 0x78 && b.bytes[511] == 0x78);
+    CHECK(m.failfast_calls == 1 && m.calls == 3);
+    cache_destroy(&c); pthread_cond_destroy(&m.changed); pthread_mutex_destroy(&m.mutex);
+    puts("PASS fx-ataerr round 2 cache: a demand reader that waited on a failed read-ahead reads the sector itself");
+}
 static void lock_order(void) {
     fs_lock ns,vol,cache; fs_lock_init(&ns); fs_lock_init(&vol); fs_lock_init(&cache);
     fs_lock_classify(&ns,1,0); fs_lock_classify(&vol,2,0); fs_lock_classify(&cache,3,0);
@@ -311,6 +449,7 @@ int main(void) {
     lock_order(); concurrent_fill(false,false,0); concurrent_fill(true,false,0); concurrent_fill(false,2,0); concurrent_fill(true,2,0); concurrent_fill(false,128,0); concurrent_fill(true,128,0);
     for (unsigned cancel=1;cancel<=3;cancel++) { concurrent_fill(false,false,cancel); concurrent_fill(false,2,cancel); concurrent_fill(false,128,cancel); }
     budget(); attach_on_demand(); mixed_pressure(); dirty_writeback_on_conversion(); minimum_cache_rule(); failed_victim_read(); explicit_errors();
+    ataerr_partial_cache(); ataerr_failfast_join();
     printf("RESULT cache layout checks=%u failures=%u ASan/UBSan=enabled\n", checks, failures);
     return failures ? 1 : 0;
 }

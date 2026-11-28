@@ -153,9 +153,8 @@ failing LBA for SFF) plus the class, and a bounded record is logged:
 `[ata%u] eh unit=%u command=%02x status=%02x error=%02x class=%s cause=%s
 lba=%llu sense=%x/%02x/%02x action=%s retry=%u category=%d count=%u`. Later
 requests get `-FS_EQUARANTINED` only from a disabled unit or a contained
-channel. The blkdev v1 contract has no partial completion: a multi-sector
-request with one bad sector fails as a whole (Linux sd completes the bytes
-before the reported LBA).
+channel. Round 2: a multi-sector request with one bad sector completes the
+sectors before it and fails the rest, as sd/sr report it (below).
 
 ## Adaptations
 
@@ -180,19 +179,166 @@ before the reported LBA).
 8. The FIFO is drained only while DRQ is valid (not BSY, ATA/ATAPI-6 7.15).
 9. The ATA_SENSE status bit (sense data reporting, ACS-2) is not used: the
    1998-2004 baseline predates it.
-10. SATA: `sata_recover` reports a failed reset and a different device alike
-    (EIO); the result LBA is not read from the D2H FIS (no `lba` for SATA).
+10. ~~SATA: `sata_recover` reports a failed reset and a different device alike
+    (EIO); the result LBA is not read from the D2H FIS.~~ Closed in round 2.
 11. A DRQ left after the data is seen by the final poll at its deadline
     (TIMEOUT|HSM) where libata sees it at the INTRQ (HSM); same category and
     action.
 
+## Round 2 (2026-11-28): packet commands, partial completion, read-ahead, SATA result LBA, failed reset
+
+Lead decisions on the round-1 report: (1) Linux exactly, including the
+host-bus treatment and the speed-down verdicts: `AC_ERR_HOST_BUS` is not a
+category of `ata_eh_categorize_error` (only ATA_BUS, TOUT_HSM and UNK_DEV
+are), so it never feeds `ata_eh_speed_down_verdict`, and FALLBACK_TO_PIO comes
+only from rules 1 and 3; f1-92's root cause stays fixed (a cancelled or
+out-of-budget request stops between commands with no port access); (2) writes
+are retried, FLUSH only inside EH (`ata_eh_maybe_retry_flush`); (3) libata's
+give-up times are accepted; (4) the vendored donors are accepted; (5) the QEMU
+note below.
+
+### Sources added (v6.12)
+
+| File | Copied | Where |
+| --- | --- | --- |
+| [drivers/scsi/sd.c](https://github.com/torvalds/linux/blob/v6.12/drivers/scsi/sd.c) (now vendored, sha256 `7c6802ba...`) | `sd_completed_bytes`, its use in `sd_done` (MEDIUM ERROR, HARDWARE ERROR) | `ata_eh_good_sectors` |
+| [drivers/scsi/sr.c](https://github.com/torvalds/linux/blob/v6.12/drivers/scsi/sr.c), [sr.h](https://github.com/torvalds/linux/blob/v6.12/drivers/scsi/sr.h) (vendored, `84313a3e...`, `77c3117b...`) | `sr_done` partial success and run-out capacity rule; `sr_init_command` `SCpnt->allowed = MAX_RETRIES` (3) | `ata_eh_sr_good_blocks`, `ATA_EH_SR_MAX_RETRIES`, `packet_checked`, `atapi_read` |
+| [drivers/scsi/scsi_error.c](https://github.com/torvalds/linux/blob/v6.12/drivers/scsi/scsi_error.c) (`09ad1257...`, not vendored) | `scsi_noretry_cmd` (REQ_FAILFAST_DEV and passthrough requests are not retried), `scsi_eh_flush_done_q` | `eh_retry_budget`, `native_command`, `packet_eh` |
+| [drivers/scsi/scsi_lib.c](https://github.com/torvalds/linux/blob/v6.12/drivers/scsi/scsi_lib.c) (`11a219d5...`, not vendored) | `scsi_io_completion`: `good_bytes` complete first, the rest fails | `blk_request_partial`, `blkreq.c` |
+| [block/blk-mq.c](https://github.com/torvalds/linux/blob/v6.12/block/blk-mq.c) (`94553c3c...`, not vendored) | `blk_mq_bio_to_request`: `REQ_RAHEAD` sets `REQ_FAILFAST_MASK` | `blk_request.failfast` |
+| [fs/buffer.c](https://github.com/torvalds/linux/blob/v6.12/fs/buffer.c) (`379d2f49...`, not vendored) | `__breadahead` submits `REQ_RAHEAD`; `__bread_slow` reads a buffer the read-ahead left not up to date | `cache_read_ahead`, `join_demand`, `filling` |
+| libahci.c, libata-sata.c, libata-sff.c, sata_svw.c (pinned) | `ahci_qc_fill_rtf` (D2H Register FIS at `RX_FIS_D2H_REG` 0x40), `ata_tf_from_fis`, `ata_sff_tf_read` (HOB), `k2_sata_tf_read` | `sata_controller.c` `result_lba` |
+| libata-eh.c, libata-core.c (pinned) | `ata_eh_reset` tries (`try == max_tries - 1`: `sata_down_spd_limit`; "reset failed, giving up"), `ata_do_eh` (disable every device), `ata_dev_revalidate`/`ata_dev_reread_id` (`-EIO` vs `-ENODEV`) | `native_reset`, `sata_recover` |
+
+ATA/ATAPI-6 T13/1410D r3a 8.30/8.31 (READ MULTIPLE [EXT]): an error is posted
+at the beginning of the DRQ block, "the data transfer shall take place,
+including transfer of corrupted data", and "the contents of the Command Block
+Registers following the transfer of a data block that had a sector in error are
+undefined".
+
+### Packet commands under EH (`packet_eh`)
+
+Every packet command is a libata qc (`ata_scsi_translate`/`atapi_xlat`): a
+timeout, an HSM violation or a bus-master error of a packet command freezes the
+port and goes through the same session as a disk command (drain, reset,
+revalidation of both units with IDENTIFY PACKET, transfer mode,
+`atapi_eh_clear_ua`); the channel containment remains only where libata gives
+up (a reset that never succeeds) and outside EH. `ata_eh_analyze_tf`'s rule
+`(stat & (BSY|DRQ|DRDY)) != DRDY -> AC_ERR_HSM` applies to packet devices too
+(a packet end with Status 00h asks a reset). CHECK CONDITION stays per request
+(REQUEST SENSE under the same owner, as `atapi_eh_request_sense` makes the sense
+valid). The retry budget is the SCSI midlayer's: the block layer's READ(10)
+(`atapi_read`) gets sr's `MAX_RETRIES` (3) unless it is a read-ahead; every
+other packet is a passthrough request (sr's ioctls and cdrom generic packets,
+`sr_check_events`' TEST UNIT READY) that `scsi_noretry_cmd` never retries.
+f1-92's one-shot PIO repeat of a failed packet DMA is superseded as for disks.
+A packet unit that keeps failing its revalidation is disabled alone
+(`ata_dev_disable`); the disk on the same cable and the channel stay.
+
+### Partial completion
+
+`blk_request_partial(sectors)` is the lower layer's `good_bytes`: a
+`request_read`/`request_write` that fails after a prefix of its command
+reached the medium (write) or the caller's buffer (read) reports it; the
+request engine completes it first (`r->bytes`; a merged request wholly inside
+it succeeds) and fails the rest, as `scsi_io_completion`/`blk_update_request`
+do; `blkdev_request_ex` returns it as `done`. A request whose device was
+disabled or changed medium meanwhile reports nothing (NOT READY 04/21 has no
+information field).
+
+- PATA and native SATA (`ata_eh_good_sectors`, `sd_completed_bytes`): only
+  with a final MEDIUM ERROR or HARDWARE ERROR sense, a command longer than one
+  sector, the result taskfile's LBA inside the command; the earlier commands of
+  the request plus `min(LBA - start, transferred)`.
+- ATAPI (`ata_eh_sr_good_blocks`, `sr_done`): a READ(10) that ends in MEDIUM
+  ERROR, VOLUME OVERFLOW or ILLEGAL REQUEST with a current fixed-format sense
+  (`sense[0] & 0x90`, copied as written: it also accepts 70h without VALID)
+  completes the blocks before the information field's block; a failing block
+  within 75 blocks of READ CAPACITY's end becomes the capacity (the run-out
+  area of recorded discs).
+- A DMA read through the bounce buffer copies the prefix out before EH's own
+  commands reuse the bounce (PATA `command_data`, SATA `execute`, ATAPI
+  `packet_checked`), as a direct DMA would have left it in the caller's pages.
+- Cache: `read_run` keeps the completed sectors of a failed run cached,
+  `join_fill` serves a joiner inside the completed prefix, the speculative
+  prefetch keeps its completed blocks, and `write_batch` cleans the completed
+  prefix of a failed multi-sector write and leaves the failing sector and the
+  rest dirty for fx-dosclose's fault rules.
+
+### Read-ahead (`REQ_RAHEAD`)
+
+A read is failfast when it is speculative (`BLK_SPECULATIVE`, the cache
+prefetch) or carries `BLKDEV_FAILFAST` (`cache_read_ahead`'s run: the sectors
+after the demanded one are read-ahead, as `__breadahead` submits them); a
+request a logical provider executes for it stays failfast. The transports
+(`eh_retry_budget`, `native_command`, `atapi_read`) still run EH for it
+(revalidation, reset, speed-down records) but never retry the command
+(`scsi_noretry_cmd`: libata completes a failed qc with CHECK CONDITION, and
+REQ_FAILFAST_DEV forbids the retry). The demand side follows `__bread_slow`:
+after a device error of the run on an unchanged medium and cache epoch,
+`cache_read_ahead` reads the demanded sector alone with the full budget (a
+sector inside the completed prefix is a cache hit); a demand reader that waited
+on a failed read-ahead fill (`join_demand`) or block (no `io_error` is left
+for it) reads the sector itself; a fill that already failed is not joined.
+
+### SATA result taskfile and failed reset
+
+`execute()` reads the failed command's result LBA when the device ended it
+with ERR or DF (`fill_result_tf` -> `qc_fill_rtf` for every failed qc): AHCI
+from the D2H Register FIS of the received-FIS area (`PxFB` = table + 1024,
+offset 40h, `ata_tf_from_fis` bytes 4-10; Status/Error keep PxTFD, the HBA's
+copy of the same FIS fields); SFF-style ports with `ata_sff_tf_read` (high
+bytes with HOB in Device Control); ServerWorks with `k2_sata_tf_read` (16-bit
+registers, HOB in the high byte). No NCQ is enabled (one command slot), so
+there is no SDB FIS or NCQ Command Error log (`ata_eh_read_log_10h`) to read.
+The LBA goes to the sense information (`eh.lba`), the `lba=` field of the
+record and partial completion.
+
+`sata_recover` now tells its outcomes apart as `ata_eh_recover` does:
+`SATA_RESET_FAILED` (stop/hardreset/softreset failed), `SATA_CHANGED` (after a
+good reset a packet signature or another serial, model, capacity or LBA48 size:
+`ata_dev_same_device`, `-ENODEV`), `-FS_EIO` (IDENTIFY or transfer mode failed:
+`-EIO`). `native_reset` runs `ata_eh_reset`'s four tries with the 10/10/35/5 s
+deadlines, waits out a failed try's deadline and lowers the link speed limit
+before the last try; after the fourth failure "reset failed, giving up":
+`ata_do_eh` disables every device of the port, i.e. the port containment. A
+changed device gets "just one more chance" (`ata_eh_handle_dev_fail`) and is
+then disabled (no re-probe, adaptation 6); a failed IDENTIFY consumes
+`ATA_EH_DEV_TRIES`. The SFF transport already distinguished them
+(`eh_revalidate` ENODEV/EIO, `eh_reset` failure -> containment).
+
+### Round-2 adaptations
+
+12. `transferred` of `sd_completed_bytes` uses the transport's real residual:
+    a PIO command counts the DRQ blocks that crossed the bus without ERR. libata
+    leaves the residual 0 ("we assume the whole buffer transferred") and reads
+    an ERR|DRQ block of a READ MULTIPLE as junk; CiukiOS does not read a block
+    posted with ERR (ATA-6 8.30: its data may be corrupted and the registers are
+    undefined after it), so those sectors are not completed. A DMA command
+    counts all of its sectors, as libata.
+13. `sr_done` aligns the failing sector down to the first bio's size (at least
+    four 512-byte sectors): a CiukiOS 2048-byte block is that minimum, so no
+    further alignment applies.
+14. `cache_read_ahead` issues the demanded sector and its read-ahead as one
+    failfast command where Linux would merge a non-failfast bio with failfast
+    ones (`RQF_MIXED_MERGE`, failing only the failfast part); after a device
+    error the demanded sector gets its own full-budget read: the same outcome
+    for the demanded sector, one more command.
+15. On a native SATA port with two units (PATA bridge) a changed peer found
+    after a reset still counts against the failed unit's tries (round 1).
+
 ## Not covered (remaining gaps)
 
-- ATAPI packet commands keep their f1-92/containment handling (a packet
-  timeout still quarantines the channel); their CHECK CONDITION path was
-  already per request.
-- Linux readahead (`REQ_RAHEAD`, failfast) is not retried; CiukiOS
-  speculative prefetch reads get the full retry budget.
+- ~~ATAPI packet commands keep their f1-92/containment handling~~ (round 2:
+  under EH). ~~Readahead gets the full retry budget~~ (round 2: failfast).
+- A PIO READ MULTIPLE error posted with DRQ set (ATA-6 8.30): libata reads the
+  block and resets only when BSY|DRQ persists; CiukiOS ends the command at the
+  ERR without reading the block, so the revalidation's IDENTIFY meets DRQ and
+  the session resets the channel once more; the request outcome is the same
+  (MEDIUM ERROR, unit kept). Only PIO transfers (after a fall back to PIO or on
+  PIO-only drives) can meet it.
 - Worst-case latency grows with the retries: a drive that times out on every
   command is disabled after about two minutes, a drive stuck BSY through every
-  reset is contained after about 100 s (was 30 s).
+  reset is contained after about 100 s (was 30 s); a CD that hangs every
+  command is disabled after its revalidation tries instead of quarantining the
+  channel at once.

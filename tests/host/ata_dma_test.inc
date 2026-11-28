@@ -65,6 +65,14 @@ static void dma_bus_finish(struct fake *f)
     uint32_t bytes = m->bytes;
     uint8_t *data = m->bounced ? m->bounce : scatter_mapping ? scatter_data : f->direct_buffer;
     if (fake_bad(f, f->lba, f->blocks, f->writing)) {
+        /* fx-ataerr round 2: the sectors before the bad one crossed the bus
+         * (ATA/ATAPI-6 8.25.6/8.55.6: the LBA names the first sector in error). */
+        uint32_t good = (uint32_t)(f->bad_lba - f->lba) * 512;
+        if (f->media_bytes) {
+            if (f->writing) memcpy(f->media_bytes + f->lba * 512, data, good);
+            else memcpy(data, f->media_bytes + f->lba * 512, good);
+        } else if (!f->writing)
+            for (uint32_t i = 0; i < good; i += 2) fs_wr16(data + i, sector_word(f->lba + i / 512, (i % 512) / 2));
         /* fx-ataerr: the drive aborts the DMA command at the bad sector: one
          * INTRQ (BM Interrupt, engine no longer active), ERR in Status. */
         g_ticks += 2;

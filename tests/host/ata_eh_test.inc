@@ -302,10 +302,166 @@ static void ataerr_atapi_peer(void)
     CHECK(!f.disk.channel.stopped);
     ataerr_case("ATAPI peer after a disk reset: IDENTIFY PACKET revalidation, UNIT ATTENTION cleared (TUR, REQUEST SENSE), medium not changed, disk read retried", before);
 }
+
+/* fx-ataerr round 2. The request engine's completed prefix and read-ahead
+ * flag exist only with round 2 (blkdev_request_ex, BLKDEV_FAILFAST): against
+ * earlier sources the request reports nothing completed and is not a
+ * read-ahead, so these cases fail there. */
+#ifndef ATA_EH_SR_MAX_RETRIES
+#define ATA_EH_SR_MAX_RETRIES 3u
+#endif
+static int ataerr_request(struct blkdev *b, bool write, uint64_t lba, uint32_t n, void *buf, bool failfast, uint32_t *done)
+{
+#ifdef BLKDEV_FAILFAST
+    return blkdev_request_ex(b, write ? BLK_WRITE : BLK_READ, lba, n, buf, BLK_DEMAND, 0, failfast ? BLKDEV_FAILFAST : 0, done);
+#else
+    (void)failfast; *done = 0;
+    return write ? b->write(b, lba, n, buf) : b->read(b, lba, n, buf);
+#endif
+}
+/* Partial completion (Linux v6.12 drivers/scsi/sd.c sd_completed_bytes,
+ * scsi_lib.c scsi_io_completion): a failed READ/WRITE whose final sense is
+ * MEDIUM ERROR completes the sectors before the LBA of the result taskfile,
+ * at most what crossed the bus (PIO: whole DRQ blocks; DMA: the command);
+ * other senses, one-sector requests and a disabled unit complete nothing. */
+static void ataerr_partial(void)
+{
+    unsigned before = failures;
+    uint8_t *buf = malloc(16 * 512); CHECK(buf);
+    uint32_t done;
+    for (unsigned dma = 0; dma < 2; dma++) {
+        struct fake f; struct blkdev *b;
+        if (dma) b = dma_qualify(&f, true);
+        else { fresh(&f, false); f.identify[0][47] = 0x8008; CHECK(ata_channel_discover(&f.channel) == 1); b = &f.channel.devices[0].block; }
+        uint64_t base = dma ? 0x123456789ull : 0x4000;
+        f.bad_lba = base + 11; f.bad_read = true; f.bad_error = 0x40; f.bad_times = UINT32_MAX;
+        memset(buf, 0, 16 * 512);
+        /* PIO MULTIPLE 8: the error is posted before the second DRQ block,
+         * so 8 sectors crossed the bus; DMA moves the whole command: 11. */
+        CHECK(ataerr_request(b, false, base, 16, buf, false, &done) == -FS_EIO);
+        CHECK(done == (dma ? 11u : 8u) && ataerr_sectors(buf, base, dma ? 11 : 8));
+        CHECK(!f.channel.stopped && !b->quarantined);
+        CHECK(ataerr_request(b, false, f.bad_lba, 1, buf, false, &done) == -FS_EIO && !done);
+        /* IDNF (ILLEGAL REQUEST 21/00) is not a partial success. */
+        f.bad_error = 0x10;
+        CHECK(ataerr_request(b, false, base, 16, buf, false, &done) == -FS_EIO && !done);
+        f.bad_times = 0;
+        ataerr_usable(&f, b, base + 32);
+    }
+    for (unsigned dma = 0; dma < 2; dma++) {
+        uint8_t w[8 * 512];
+        struct fake f; struct blkdev *b = dma ? dma_qualify(&f, false) : qualify(&f, false);
+        f.bad_lba = 0x205; f.bad_write = true; f.bad_error = 0x40; f.bad_times = UINT32_MAX;
+        fill(w, 0x200, 8);
+        CHECK(ataerr_request(b, true, 0x200, 8, w, false, &done) == -FS_EIO && done == 5);
+        f.bad_times = 0;
+        ataerr_usable(&f, b, 0x300);
+    }
+    /* Across the commands of one request: 0x200 sectors split at 256. */
+    {
+        struct fake f; struct blkdev *b = dma_qualify(&f, false);
+        uint8_t *big = malloc(300 * 512); CHECK(big);
+        f.bad_lba = 0x1000 + 260; f.bad_read = true; f.bad_error = 0x40; f.bad_times = UINT32_MAX;
+        CHECK(ataerr_request(b, false, 0x1000, 300, big, false, &done) == -FS_EIO && done == 260);
+        CHECK(ataerr_sectors(big, 0x1000, 260));
+        free(big);
+    }
+    free(buf);
+    ataerr_case("round 2 partial completion: the sectors before a media error complete (PIO whole blocks, DMA, writes, split commands); IDNF and one-sector requests complete nothing", before);
+}
+/* Read-ahead (REQ_RAHEAD -> REQ_FAILFAST_MASK, scsi_noretry_cmd): EH still
+ * runs (revalidation, reset) but the request is not retried. */
+static void ataerr_failfast(void)
+{
+    unsigned before = failures;
+    uint8_t buf[8 * 512]; uint32_t done;
+    struct fake f; struct blkdev *b = dma_qualify(&f, false);
+    f.bad_lba = 0x40; f.bad_read = true; f.bad_error = 0x04; f.bad_times = UINT32_MAX;
+    unsigned data = f.data_cmds;
+    CHECK(ataerr_request(b, false, 0x40, 8, buf, true, &done) == -FS_EIO && f.data_cmds == data + 1);
+    data = f.data_cmds;
+    CHECK(ataerr_request(b, false, 0x40, 8, buf, false, &done) == -FS_EIO && f.data_cmds == data + 6);
+    f.bad_times = 0; f.hang_times = 1;
+    unsigned resets = f.resets; data = f.data_cmds;
+    CHECK(ataerr_request(b, false, 0x40, 8, buf, true, &done) == -FS_EIO && f.resets == resets + 1 && f.data_cmds == data + 1);
+    CHECK(!f.channel.stopped && !b->quarantined);
+    ataerr_usable(&f, b, 0x80);
+    ataerr_case("round 2 read-ahead: an ABRT or a timeout of a failfast read is handled by EH but not retried; a demand read gets the sd budget", before);
+}
+/* ATAPI under libata EH (ata_scsi_translate queues every packet as a qc): a
+ * READ(10) that hangs once is frozen, the channel reset, both units
+ * revalidated, the reset's UNIT ATTENTION cleared, and the block layer's
+ * READ(10) retried (sr MAX_RETRIES); no channel quarantine. A passthrough
+ * packet and a read-ahead READ(10) are not retried. */
+static void ataerr_atapi_timeout(void)
+{
+    unsigned before = failures;
+    static struct packet_fake f; static uint8_t data[8 * 2048];
+    packet_fresh(&f, 12); f.disk.channel.ops = &packet_burst_ops; f.responses = true; f.sense_in_error = true;
+    f.synthetic_blocks = 1000;
+    struct ata_device *cd = &f.disk.channel.devices[1];
+    struct blkdev *disk = &f.disk.channel.devices[0].block;
+    CHECK(!atapi_ready(cd) && cd->block.capacity == 1000);
+    uint32_t gen = cd->block.media_generation;
+    f.hang_packets = 1; f.attentions = 1;
+    unsigned resets = f.disk.resets;
+    memset(data, 0, sizeof(data));
+    CHECK(!cd->block.read(&cd->block, 100, 4, data));
+    for (unsigned i = 0; i < 4 * 2048; i++) if (data[i] != packet_lba_byte(100 + i / 2048, i % 2048)) { CHECK(!"retried READ(10) data"); break; }
+    CHECK(f.disk.resets == resets + 1 && !f.attentions && cd->block.media_generation == gen);
+    CHECK(!cd->block.quarantined && !disk->quarantined && !f.disk.channel.stopped);
+#ifdef CIUKI_ATA_EH_H
+    CHECK((cd->eh.err_mask & ATA_AC_TIMEOUT) && cd->eh.retries == 1);
+#endif
+    uint8_t sector[512]; CHECK(!disk->read(disk, 0x10, 1, sector) && ataerr_sectors(sector, 0x10, 1));
+    /* A passthrough READ(10) (atapi_packet) is not retried. */
+    uint8_t p[12] = { 0x28, 0, 0, 0, 0, 100, 0, 0, 1 }; uint32_t done;
+    f.hang_packets = 1; f.attentions = 1; resets = f.disk.resets;
+    CHECK(atapi_packet(cd, p, sizeof(p), data, 2048, &done) == -FS_EIO && !done);
+    CHECK(f.disk.resets == resets + 1 && !cd->block.quarantined && !f.disk.channel.stopped);
+    CHECK(!atapi_packet(cd, p, sizeof(p), data, 2048, &done) && done == 2048);
+    /* A read-ahead READ(10) is not retried either. */
+    f.hang_packets = 1; f.attentions = 1; resets = f.disk.resets;
+    CHECK(ataerr_request(&cd->block, false, 100, 4, data, true, &done) == -FS_EIO);
+    CHECK(f.disk.resets == resets + 1 && !cd->block.quarantined && !f.disk.channel.stopped);
+    CHECK(!cd->block.read(&cd->block, 100, 4, data));
+    ataerr_case("round 2 ATAPI timeout: EH reset, IDENTIFY PACKET, UNIT ATTENTION cleared, sr READ(10) retried; passthrough and read-ahead not retried; no channel quarantine", before);
+}
+/* drivers/scsi/sr.c sr_done: a READ(10) that ends in MEDIUM ERROR with the
+ * information field completes the blocks before that block (PIO: no more
+ * than the DRQ phases moved); within 75 blocks of the end the capacity is
+ * trimmed to the failing block. */
+static void ataerr_atapi_medium(void)
+{
+    unsigned before = failures;
+    static struct packet_fake f; static uint8_t data[32 * 2048];
+    packet_fresh(&f, 12); f.disk.channel.ops = &packet_burst_ops; f.responses = true;
+    f.synthetic_blocks = 1000;
+    struct ata_device *cd = &f.disk.channel.devices[1];
+    CHECK(!atapi_ready(cd) && cd->block.capacity == 1000);
+    uint32_t done;
+    f.read_phase_bytes = 32766; f.fail_after_phase = 1; f.sense_key = 3; f.asc = 0x11;
+    f.sense_info_valid = true; f.sense_info = 200 + 15;
+    memset(data, 0, sizeof(data));
+    CHECK(ataerr_request(&cd->block, false, 200, 32, data, false, &done) == -FS_EIO && done == 15);
+    for (unsigned i = 0; i < 15 * 2048; i++) if (data[i] != packet_lba_byte(200 + i / 2048, i % 2048)) { CHECK(!"sr partial data"); break; }
+    CHECK(cd->block.capacity == 1000 && !cd->block.quarantined && !f.disk.channel.stopped);
+    /* The bad block reported beyond what the phases moved: bounded by them. */
+    f.fail_after_phase = 1; f.sense_info = 200 + 20;
+    CHECK(ataerr_request(&cd->block, false, 200, 32, data, false, &done) == -FS_EIO && done == 15);
+    /* Near the end (run-out area): the capacity becomes the failing block. */
+    f.fail_after_phase = 1; f.sense_info = 960 + 15;
+    CHECK(ataerr_request(&cd->block, false, 960, 32, data, false, &done) == -FS_EIO && done == 15);
+    CHECK(cd->block.capacity == 975 && !cd->block.quarantined);
+    f.sense_info_valid = false; f.read_phase_bytes = 0;
+    CHECK(!cd->block.read(&cd->block, 100, 4, data));
+    ataerr_case("round 2 ATAPI MEDIUM ERROR: sr_done completes the blocks before the information field (bounded by the DRQ phases) and trims the capacity in the last 75 blocks", before);
+}
 static void test_ataerr(void)
 {
     ataerr_before = failures;
     ataerr_unc_read(); ataerr_unc_write(); ataerr_idnf(); ataerr_abrt(); ataerr_timeout();
     ataerr_bsy_stuck(); ataerr_drq(); ataerr_peer(); ataerr_flush(); ataerr_speed_down(); ataerr_atapi_peer();
+    ataerr_partial(); ataerr_failfast(); ataerr_atapi_timeout(); ataerr_atapi_medium();
     printf("%s fx-ataerr ATA error handling per request (libata v6.12 classes)\n", ataerr_verdict(ataerr_before));
 }

@@ -392,11 +392,15 @@ static unsigned phase_publish(struct cache_block *b, const uint8_t *data, unsign
     }
     memcpy(b->data,data,b->sector_size); return stage;
 }
+/* fx-ataerr round 2: a fill that already failed is not joined any more (it
+ * stays listed only until its waiters leave): a new reader reads the
+ * sectors itself, as Linux reads a buffer or folio that is unlocked and not
+ * up to date (fs/buffer.c __bread_slow, mm/filemap.c filemap_read_folio). */
 static struct cache_fill *filling(struct block_cache *c, struct blkdev *d, uint64_t lba) {
     unsigned work=0;
     for (struct cache_fill *f=c->fills; f; f=f->next) {
         scan_service(&work);
-        if (f->dev==d && lba>=f->lba && lba-f->lba<f->count) return f;
+        if (f->dev==d && lba>=f->lba && lba-f->lba<f->count && !(f->complete && f->error)) return f;
     }
     return 0;
 }
@@ -404,31 +408,63 @@ static int join_fill(struct block_cache *c, struct cache_fill *f, uint64_t lba, 
     f->waiters++;
     int e=0;
     while (!f->complete && !e) e=fs_event_wait_request(&c->changed,&c->lock,VFS_WAIT_CACHE);
-    if (!e) e=f->error;
+    /* fx-ataerr round 2: sectors inside the fill's completed prefix were
+     * read before its error (partial completion, blk_request_partial). */
+    if (!e && !(f->error && lba-f->lba+count<=f->done)) e=f->error;
     if (c->refresh) c->refresh(c->refresh_ctx,f->dev);
     struct cache_device *state=device(c,f->dev);
     if (!e && (!state || state->epoch!=f->epoch || f->dev->media_generation!=f->generation || f->dev->quarantined)) e=-FS_EIO;
     if (!e) memcpy(buf,(uint8_t *)f->buffer+(size_t)(lba-f->lba)*f->dev->sector_size,(size_t)count*f->dev->sector_size);
     f->waiters--; fs_event_wake(&c->changed); return e;
 }
+/* fx-ataerr round 2: join a fill for a reader with these flags. A demand
+ * (not read-ahead) reader that waited on a read-ahead fill which failed is
+ * told to read the sectors itself (*again), when the medium and the cache
+ * epoch are unchanged: Linux's __bread_slow waits for the read-ahead on the
+ * locked buffer, then submits its own read when it is not up to date. */
+static int join_demand(struct block_cache *c, struct cache_fill *f, uint64_t lba, uint32_t count, void *buf,
+                       unsigned flags, bool *again) {
+    struct blkdev *d=f->dev;
+    bool rahead=f->failfast && !(flags&BLKDEV_FAILFAST);
+    uint32_t generation=f->generation, epoch=f->epoch;
+    int e=join_fill(c,f,lba,count,buf);
+    *again=false;
+    if (e==-FS_EIO && rahead && !d->quarantined && d->media_generation==generation) {
+        struct cache_device *state=device(c,d);
+        *again=state && state->epoch==epoch && !fs_request_check();
+    }
+    return e;
+}
 /* Cache lock held on entry/return, absent for transport and sleep. A range
  * reservation also covers sectors for which the tiny cache has no free slot. */
-static int read_transport(struct block_cache *c, struct blkdev *d, uint64_t lba, uint32_t count, void *buf) {
+static int read_transport(struct block_cache *c, struct blkdev *d, uint64_t lba, uint32_t count, void *buf,
+                          unsigned flags, uint32_t *done) {
+    if (done) *done=0;
     struct cache_fill *other=filling(c,d,lba);
-    if (other && count<=other->count-(lba-other->lba)) return join_fill(c,other,lba,count,buf);
+    if (other && count<=other->count-(lba-other->lba)) {
+        bool again; int e=join_demand(c,other,lba,count,buf,flags,&again);
+        if (!again) return e;
+    }
     struct cache_device *state=device(c,d);
     if (!state) return -FS_ENOSPC;
     uint32_t generation=d->media_generation, epoch=state->epoch;
-    struct cache_fill fill={.next=c->fills,.dev=d,.lba=lba,.count=count,.buffer=buf,.generation=generation,.epoch=epoch};
+    struct cache_fill fill={.next=c->fills,.dev=d,.lba=lba,.count=count,.buffer=buf,.generation=generation,.epoch=epoch,
+                            .failfast=(flags&BLKDEV_FAILFAST)!=0};
     c->fills=&fill;
     fs_lock_drop(&c->lock);
-    int e=blkdev_read(d,lba,count,buf);
+    /* fx-ataerr round 2: the completed prefix of a failed read (Linux
+     * scsi_io_completion good_bytes); flags carries BLKDEV_FAILFAST. */
+    uint32_t completed=0;
+    int e=blkdev_request_ex(d,BLK_READ,lba,count,buf,BLK_DEMAND,0,flags,&completed);
     (void)fs_lock_retake(&c->lock,VFS_WAIT_CACHE);
     if (c->refresh) c->refresh(c->refresh_ctx,d);
     state=device(c,d);
-    if (!e && (!state || state->epoch!=epoch || d->media_generation!=generation || d->quarantined)) e=-FS_EIO;
+    bool stale=!state || state->epoch!=epoch || d->media_generation!=generation || d->quarantined;
+    if (!e && stale) e=-FS_EIO;
+    if (e && (stale || completed>=count)) completed=0;
     if (!e && proc_launch_disk_read) proc_launch_disk_read(count*d->sector_size);
-    fill.error=e; fill.complete=true; fs_event_wake(&c->changed);
+    fill.error=e; fill.done=e ? completed : count; fill.complete=true; fs_event_wake(&c->changed);
+    if (done) *done=fill.done;
     while (fill.waiters) fs_event_wait(&c->changed,&c->lock);
     unsigned work=0;
     struct cache_fill **at=&c->fills;
@@ -751,7 +787,7 @@ retry:
     if (read) {
         if (issued) *issued=true;
         b->busy=true;
-        e=read_transport(c,d,lba,1,b->data);
+        e=read_transport(c,d,lba,1,b->data,0,0);
         if (c->refresh) c->refresh(c->refresh_ctx,d);
         if (!e && (b->invalid || b->generation!=d->media_generation || d->quarantined)) e=-FS_EIO;
         if (!e) e=blkdev_range(d,lba,1);
@@ -1213,17 +1249,20 @@ bool cache_prefetch_tick(struct block_cache *c) {
         .cancelled=prefetch_cancelled,.pause=prefetch_pause};
     fs_lock_drop(&c->lock);
     struct fs_request_scope scope; fs_request_enter(&scope,&request);
-    int e=blkdev_request(d,BLK_READ,lba,n,c->writeback_buffer,BLK_SPECULATIVE,0);
+    /* fx-ataerr round 2: a speculative read is read-ahead (failfast); the
+     * blocks it completed before a bad sector are kept. */
+    uint32_t done=0;
+    int e=blkdev_request_ex(d,BLK_READ,lba,n,c->writeback_buffer,BLK_SPECULATIVE,0,0,&done);
     fs_request_leave(&scope);
     fs_lock_take(&c->lock);
     if (c->refresh) c->refresh(c->refresh_ctx,d);
     state=device(c,d);
-    if (!state || state->epoch!=epoch || prefetch_cancelled(&context)) e=-VFS_ECANCELLED;
+    if (!state || state->epoch!=epoch || prefetch_cancelled(&context)) { e=-VFS_ECANCELLED; done=0; }
     c->prefetch_commands++;
     c->speculative_bytes-=n*512; s->resident-=n*512;
     for (unsigned i=0;i<n;i++) {
         struct cache_block *b=blocks[i]; b->busy=false; b->io_error=0;
-        if (e || b->invalid) { unhash(c,b); s->wasted+=512; c->prefetch_wasted+=512; }
+        if ((e && i>=done) || b->invalid) { unhash(c,b); s->wasted+=512; c->prefetch_wasted+=512; }
         else {
             memcpy(b->data,c->writeback_buffer+i*512,512); b->speculative=true;
             b->prefetch_owner=s; b->prefetch_generation=context.generation;
@@ -1304,7 +1343,8 @@ int cache_read(struct block_cache *c, struct blkdev *d, uint64_t lba, void *buf)
     struct cache_block *b;
     struct cache_fill *fill=d ? filling(c,d,lba) : 0;
     if (fill && !find(c,d,lba)) {
-        int e=join_fill(c,fill,lba,1,buf); fs_lock_drop(&c->lock); return e;
+        bool again; int e=join_demand(c,fill,lba,1,buf,0,&again);
+        if (!again) { fs_lock_drop(&c->lock); return e; }
     }
     bool issued=false;
     uint32_t generation=d ? d->media_generation : 0;
@@ -1315,7 +1355,7 @@ int cache_read(struct block_cache *c, struct blkdev *d, uint64_t lba, void *buf)
          * A miss still has a read transport; never retry an issued read. */
         struct cache_device *state=device(c,d);
         uint32_t epoch=state ? state->epoch : 0;
-        e=read_transport(c,d,lba,1,buf);
+        e=read_transport(c,d,lba,1,buf,0,0);
         if (c->refresh) c->refresh(c->refresh_ctx,d);
         state=device(c,d);
         if (!e && (!state || epoch!=state->epoch || generation!=d->media_generation || d->quarantined)) e=-FS_EIO;
@@ -1325,7 +1365,11 @@ int cache_read(struct block_cache *c, struct blkdev *d, uint64_t lba, void *buf)
 /* fx-hlis5: also 2048-byte optical sectors (ISO 9660 file data): one READ(10)
  * of up to BLKDEV_READ_BYTES instead of one packet command per sector. A
  * 2048-byte sector only lands in a 2048-byte slot (layout_for, get()). */
-int cache_read_run(struct block_cache *c, struct blkdev *d, uint64_t lba, uint32_t count, void *buf) {
+/* *device_error (may be NULL): the run failed in its transport with a
+ * device error on an unchanged medium and cache epoch (fx-ataerr round 2). */
+static int read_run(struct block_cache *c, struct blkdev *d, uint64_t lba, uint32_t count, void *buf, unsigned flags,
+                    bool *device_error) {
+    if (device_error) *device_error=false;
     if (!c || !d || !buf || (d->sector_size!=512 && d->sector_size!=2048) || !count ||
         count>BLKDEV_READ_BYTES/d->sector_size) return -FS_EINVAL;
     const uint32_t ss=d->sector_size;
@@ -1350,8 +1394,9 @@ int cache_read_run(struct block_cache *c, struct blkdev *d, uint64_t lba, uint32
         } else {
             struct cache_fill *fill=filling(c,d,lba+i);
             if (fill) {
-                e=join_fill(c,fill,lba+i,1,(uint8_t *)buf+i*ss);
-                if (!e) hits[i/32]|=1u<<(i%32);
+                bool again; e=join_demand(c,fill,lba+i,1,(uint8_t *)buf+i*ss,flags,&again);
+                if (again) e=0;                  /* read below as a miss */
+                else if (!e) hits[i/32]|=1u<<(i%32);
             }
         }
     }
@@ -1366,7 +1411,12 @@ int cache_read_run(struct block_cache *c, struct blkdev *d, uint64_t lba, uint32
             memcpy((uint8_t *)buf+i*ss,existing->data,ss); i++; continue;
         }
         struct cache_fill *fill=filling(c,d,lba+i);
-        if (fill) { e=join_fill(c,fill,lba+i,1,(uint8_t *)buf+i*ss); i++; continue; }
+        if (fill) {
+            bool again; e=join_demand(c,fill,lba+i,1,(uint8_t *)buf+i*ss,flags,&again);
+            if (again) e=0;                      /* the failed read-ahead is no longer joinable */
+            else i++;
+            continue;
+        }
         unsigned end=i+1;
         while (end<count && !(hits[end/32] & (1u<<(end%32))) && !find(c,d,lba+end) && !filling(c,d,lba+end)) end++;
         struct cache_block *reserved[BLKDEV_READ_SECTORS]={0};
@@ -1391,20 +1441,35 @@ int cache_read_run(struct block_cache *c, struct blkdev *d, uint64_t lba, uint32
         c->demand_misses+=end-i;
         if (file_read_cancelled && file_read_cancelled()) e=-4;
         if (!e) e=blkdev_range(d,lba+i,end-i);
+        /* fx-ataerr round 2: the sectors a failed read completed before its
+         * bad sector stay cached (Linux: the buffers inside good_bytes are
+         * up to date); the rest fail. */
+        uint32_t done=0; bool transported=false;
         if (!e) {
-            e=read_transport(c,d,lba+i,end-i,(uint8_t *)buf+i*ss);
+            transported=true;
+            e=read_transport(c,d,lba+i,end-i,(uint8_t *)buf+i*ss,flags,&done);
         }
         if (c->refresh) c->refresh(c->refresh_ctx,d);
         state=device(c,d);
-        if (!e && (!state || epoch!=state->epoch || d->media_generation!=generation || d->quarantined)) e=-FS_EIO;
+        if (!state || epoch!=state->epoch || d->media_generation!=generation || d->quarantined) {
+            if (!e) e=-FS_EIO;
+            done=0;
+        } else if (e==-FS_EIO && transported && device_error) *device_error=true;
         for (unsigned j=i; j<end; j++) if (reserved[j] && reserved[j]->invalid && !e) e=-FS_EIO;
         for (unsigned j=i; j<end; j++) if (reserved[j]) {
-            struct cache_block *b=reserved[j]; b->busy=false; b->io_error=e;
-            if (e) unhash(c,b); else memcpy(b->data,(uint8_t *)buf+j*ss,ss);
+            struct cache_block *b=reserved[j]; b->busy=false;
+            bool good=!e || j-i<done;
+            /* A failed read-ahead block leaves no error to its waiters: a
+             * demand reader that waited on it reads the sector itself. */
+            b->io_error=good || (flags&BLKDEV_FAILFAST) ? 0 : e;
+            if (!good || b->invalid) unhash(c,b); else memcpy(b->data,(uint8_t *)buf+j*ss,ss);
         }
         fs_event_wake(&c->changed); i=end;
     }
     fs_lock_drop(&c->lock); return e;
+}
+int cache_read_run(struct block_cache *c, struct blkdev *d, uint64_t lba, uint32_t count, void *buf) {
+    return read_run(c,d,lba,count,buf,0,0);
 }
 int cache_read_ahead(struct block_cache *c, struct blkdev *d, uint64_t lba, uint32_t count, void *sector) {
     if (!c || !d || !sector || (d->sector_size!=512 && d->sector_size!=2048) || !count ||
@@ -1428,9 +1493,21 @@ int cache_read_ahead(struct block_cache *c, struct blkdev *d, uint64_t lba, uint
      * preserves the demand-read path and never changes the write gate. */
     void *run=fs_contig_alloc((size_t)count*ss);
     if (!run) return cache_read(c,d,lba,sector);
-    e=cache_read_run(c,d,lba,count,run);
+    /* fx-ataerr round 2: the sectors after the demanded one are read-ahead
+     * (Linux fs/buffer.c __breadahead and mm/readahead.c submit REQ_RAHEAD,
+     * which is never retried): the run is failfast. When it fails, the
+     * demanded sector is read on its own with the full retry budget, as
+     * __bread_slow and filemap_read_folio read a buffer or folio the
+     * read-ahead left not up to date; a sector the run completed before its
+     * error is a cache hit. */
+    bool device_error;
+    e=read_run(c,d,lba,count,run,BLKDEV_FAILFAST,&device_error);
     if (!e) memcpy(sector,run,ss);
-    fs_contig_free(run,(size_t)count*ss); return e;
+    fs_contig_free(run,(size_t)count*ss);
+    /* Only after a device error on the same medium and cache epoch: a
+     * medium change or an invalidation fails the request as before. */
+    if (e==-FS_EIO && device_error && !fs_request_check()) e=cache_read(c,d,lba,sector);
+    return e;
 }
 static int write_batch(struct block_cache *, struct blkdev *, uint32_t *);
 static int flush_device(struct block_cache *, struct blkdev *);
@@ -1937,10 +2014,28 @@ static int write_batch(struct block_cache *c, struct blkdev *d, uint32_t *flushe
             const void *data=c->writeback_buffer ? c->writeback_buffer+i*d->sector_size : phase_data(blocks[i],s->ordered_drain);
             uint64_t lba=blocks[i]->lba;
             uint64_t order=blocks[i]->phased ? s->ordered_group : blocks[i]->order;
-            fs_lock_drop(&c->lock); e=blkdev_request(d,BLK_WRITE,lba,end-i,(void *)data,BLK_BACKGROUND,order); (void)fs_lock_retake(&c->lock,VFS_WAIT_CACHE);
+            uint32_t done=0;
+            fs_lock_drop(&c->lock); e=blkdev_request_ex(d,BLK_WRITE,lba,end-i,(void *)data,BLK_BACKGROUND,order,0,&done); (void)fs_lock_retake(&c->lock,VFS_WAIT_CACHE);
             if (c->refresh) c->refresh(c->refresh_ctx,d);
-            if (!e && (s->epoch!=epoch || generation!=d->media_generation || d->quarantined)) e=-FS_EIO;
+            bool stale=s->epoch!=epoch || generation!=d->media_generation || d->quarantined;
+            if (!e && stale) e=-FS_EIO;
             for (unsigned j=i;j<end;j++) if (blocks[j]->invalid) e=-FS_EIO;
+            /* fx-ataerr round 2: the sectors a failed multi-sector write
+             * completed before its bad sector reached the medium (Linux
+             * scsi_io_completion good_bytes): they are clean, the batch
+             * goes on from the failing sector. */
+            if (e && done && !stale && done<end-i) {
+                for (unsigned j=i;j<i+done;j++) {
+                    if (blocks[j]->invalid) { clean(c,blocks[j]); unhash(c,blocks[j]); blocks[j]->io_error=-FS_EIO; }
+                    else {
+                        if (blocks[j]->phased) blocks[j]->phase_pending&=(uint16_t)~(1u<<s->ordered_drain);
+                        else clean(c,blocks[j]);
+                        blocks[j]->io_error=0; c->writes++; *flushed+=d->sector_size;
+                    }
+                    blocks[j]->busy=false;
+                }
+                completed=i+done; i+=done; fs_event_wake(&c->changed);
+            }
         }
         if (e && fault_recoverable(s,d,e,epoch,generation)) {
             if (end==i+1 && fault_final(s)) {

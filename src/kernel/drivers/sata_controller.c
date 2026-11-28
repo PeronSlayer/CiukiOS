@@ -724,19 +724,52 @@ static void classify(struct sata_port *p,int e)
     if(p->status!=0xff && !(p->status&0x80) && (p->status&0x21))return;   /* device error */
     p->err_mask=ATA_AC_HSM;p->eh_reset=true;
 }
+/* fx-ataerr round 2: the result taskfile's LBA (Linux v6.12 libata-core.c
+ * ata_tf_read_block; ATA/ATAPI-6 "Error outputs": the first sector in
+ * error). AHCI: libahci.c ahci_qc_fill_rtf takes it from the D2H Register
+ * FIS of the received FIS area (PxFB = table + 1024, RX_FIS_D2H_REG 0x40)
+ * through libata-sata.c ata_tf_from_fis; no NCQ is enabled, so there is no
+ * SDB FIS or NCQ Command Error log to read. SFF-style ports: libata-sff.c
+ * ata_sff_tf_read, the high bytes with HOB set in Device Control; ServerWorks:
+ * sata_svw.c k2_sata_tf_read, 16-bit registers with HOB in the high byte. */
+static uint64_t result_lba(struct sata_port *p,bool ext,uint8_t ctl)
+{
+    uint64_t lba;
+    if(kind(p)==SATA_AHCI) {
+        const uint8_t *fis=p->table+1024+0x40;
+        lba=fis[4]|(uint64_t)fis[5]<<8|(uint64_t)fis[6]<<16;
+        if(ext)return lba|(uint64_t)fis[8]<<24|(uint64_t)fis[9]<<32|(uint64_t)fis[10]<<40;
+        return lba|(uint64_t)(fis[7]&15)<<24;
+    }
+    if(kind(p)==SATA_SVW) {
+        uint32_t l=pr(p,p->tf[3],2),m=pr(p,p->tf[4],2),h=pr(p,p->tf[5],2);
+        lba=(l&255)|(uint64_t)(m&255)<<8|(uint64_t)(h&255)<<16;
+        if(ext)return lba|(uint64_t)(l>>8&255)<<24|(uint64_t)(m>>8&255)<<32|(uint64_t)(h>>8&255)<<40;
+        return lba|(uint64_t)(pr(p,p->tf[6],2)&15)<<24;
+    }
+    lba=pr(p,p->tf[3],1)|(uint64_t)pr(p,p->tf[4],1)<<8|(uint64_t)pr(p,p->tf[5],1)<<16;
+    if(!ext)return lba|(uint64_t)(pr(p,p->tf[6],1)&15)<<24;
+    pw(p,p->control,1,(uint8_t)(ctl|0x80));
+    lba|=(uint64_t)pr(p,p->tf[3],1)<<24|(uint64_t)pr(p,p->tf[4],1)<<32|(uint64_t)pr(p,p->tf[5],1)<<40;
+    pw(p,p->control,1,ctl);
+    return lba;
+}
+static bool read_command(uint8_t c) {return c==0x20 || c==0x24 || c==0xc8 || c==0x25;}
 static int execute(struct sata_port *p,unsigned unit,struct sata_taskfile *tf,
                     void *buffer,unsigned bytes,unsigned timeout)
 {
     if(!p || !p->host || !p->table || p->active || p->frozen || p->stopped || p->gone ||
         unit>1 || !(p->units&(1u<<unit)) || bytes>SATA_DMA_BYTES || (bytes && !buffer))return -FS_EINVAL;
     struct sata_host *h=p->host;bool packet=kind(p)==SATA_PDC && (tf->dma || !bytes);
-    bool hardware=kind(p)==SATA_AHCI || tf->dma || packet;
+    bool hardware=kind(p)==SATA_AHCI || tf->dma || packet,issued=false;
+    uint8_t ctl=hardware ? 0 : 2;
     p->active=true;p->dma=tf->dma;p->irq_status=p->errors=0;
+    p->lba_valid=false;p->lba=0;p->moved=0;
     tf->low[6]=(uint8_t)(0xa0|(unit<<4)|(tf->low[6]&0x4f));
     if(hardware && bytes && tf->write)memcpy(p->bounce,buffer,bytes);
     int e=0;
     if(kind(p)!=SATA_AHCI) {
-        pw(p,p->control,1,hardware ? 0 : 2);
+        pw(p,p->control,1,ctl);
         /* VIA resets Device on a control/IEN transition, so always reload
          * Device after control, as svia_tf_load does. */
         pw(p,p->tf[6],1,tf->low[6]);if(delay(h,1))e=-FS_EIO;
@@ -747,7 +780,7 @@ static int execute(struct sata_port *p,unsigned unit,struct sata_taskfile *tf,
     if(e)goto done;
     uint64_t command_deadline=h->io->now(h->ctx)+timeout;
     (void)sata_port_irq(p);p->irq_status=p->errors=0;
-    p->command=tf->command;p->commands++;
+    p->command=tf->command;p->commands++;issued=true;
     if(kind(p)==SATA_AHCI)ahci_command(p,tf,bytes);
     else if(packet) {if(bytes)make_prd(p,bytes);pdc_packet(p,tf);}
     else {
@@ -770,6 +803,7 @@ static int execute(struct sata_port *p,unsigned unit,struct sata_taskfile *tf,
                 if(tf->write)pw(p,p->tf[0],2,fs_rd16(buf+at+2*w));
                 else fs_wr16(buf+at+2*w,(uint16_t)pr(p,p->tf[0],2));
             }
+            p->moved=at/512+1;                  /* fx-ataerr round 2: whole PIO blocks */
             if(delay(h,1))e=-FS_EIO;
         }
     }
@@ -800,6 +834,20 @@ done:
     }
     __atomic_thread_fence(__ATOMIC_ACQUIRE);
     if(!e && hardware && bytes && !tf->write)memcpy(buffer,p->bounce,bytes);
+    /* fx-ataerr round 2: the device's own error names its first bad sector
+     * (fill_result_tf -> qc_fill_rtf for every failed qc). The sectors of a
+     * failed hardware read before it are in the bounce: they are copied out
+     * now, before EH's commands reuse it, as a direct DMA would have left
+     * them in the caller's pages (partial completion, sd_completed_bytes). */
+    if(e==-FS_EIO && issued && !p->gone && p->status!=0xff && !(p->status&0x80) && (p->status&0x21)) {
+        p->lba=result_lba(p,tf->ext || tf->command==0xea,ctl);p->lba_valid=true;
+        if(hardware && bytes)p->moved=bytes/512;
+        uint64_t start=tf->low[3]|(uint64_t)tf->low[4]<<8|(uint64_t)tf->low[5]<<16|
+            (tf->ext ? (uint64_t)tf->high[3]<<24|(uint64_t)tf->high[4]<<32|(uint64_t)tf->high[5]<<40 :
+                       (uint64_t)(tf->low[6]&15)<<24);
+        if(hardware && bytes && read_command(tf->command) && !p->stopped && p->lba>start && p->lba-start<bytes/512)
+            memcpy(buffer,p->bounce,(size_t)(p->lba-start)*512);
+    }
     p->active=false;
     if(e && e!=SATA_NO_DEVICE)p->frozen=true;
     classify(p,e);
@@ -938,16 +986,22 @@ int sata_recover(struct sata_port *p,unsigned unit,const uint8_t expected[512])
     bool vt6420=kind(p)==SATA_VIA && p->host->pci->device==0x3149;
     int e=vt6420 ? 0 : link_resume(p,unit,true);
     if(!e)e=softreset(p,unit);
-    if(e)return e;
+    if(e)return SATA_RESET_FAILED;              /* fx-ataerr round 2: ata_eh_reset failed */
     if(kind(p)==SATA_AHCI) {
         unsigned b=0x100+0x80*p->number;
         wr(p->host,5,b+0x30,4,rd(p->host,5,b+0x30,4));
         wr(p->host,5,b+0x18,4,rd(p->host,5,b+0x18,4)|0x11);
     }
     p->gone=false;p->frozen=false;
+    /* fx-ataerr round 2: libata-core.c ata_dev_revalidate. IDENTIFY that
+     * fails is -EIO; a packet signature where a disk was, or other serial,
+     * model, capacity or LBA48 size words, is another device
+     * (ata_dev_same_device, the n_sectors check: -ENODEV). */
     uint8_t id[512];e=sata_identify(p,unit,id);
+    if(e==SATA_PACKET)e=SATA_CHANGED;
+    else if(e)e=-FS_EIO;
     if(!e && (memcmp(id+20,expected+20,20) || memcmp(id+54,expected+54,40) ||
-        memcmp(id+120,expected+120,4) || memcmp(id+200,expected+200,8)))e=-FS_EIO;
+        memcmp(id+120,expected+120,4) || memcmp(id+200,expected+200,8)))e=SATA_CHANGED;
     if(!e) {
         int mode=sata_set_mode(p,unit,id);
         if(mode<0 && !(p->pata && mode==-FS_EOPNOTSUPP))e=-FS_EIO;

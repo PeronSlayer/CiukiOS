@@ -74,10 +74,12 @@ static void packet_dma_run(struct packet_fake *f)
         if (prd->flags&0x8000) break;
     }
     CHECK(off==f->dma_bytes && off==m->bytes);
-    memcpy(m->bounced ? m->bounce : f->dma_direct_buffer,f->bytes,off);
+    uint32_t moved=f->dma_check_after && f->dma_check_after<off ? f->dma_check_after : off;
+    memcpy(m->bounced ? m->bounce : f->dma_direct_buffer,f->bytes,moved);
     f->dma_ready=false; f->dma_transfers++;
     g_ticks+=1; /* deterministic transfer time, no CPU data-port words */
-    f->status=f->zero_status ? 0 : 0x40; f->reason=3;
+    f->status=f->dma_check_after ? 0x41 : f->zero_status ? 0 : 0x40; f->reason=3;
+    f->dma_check_after=0;
     f->bm_status=(uint8_t)((f->bm_status&0xe0)|(f->dma_bm_error ? ATA_BM_ERROR : 0));
     packet_dma_end(f);
 }
@@ -100,6 +102,9 @@ static struct ata_device *pdma_fresh(struct packet_fake *f, bool enabled)
     on_schedule=packet_dma_schedule;
     struct ata_device *d=&c->devices[1];
     d->dma_enabled=enabled; d->udma_mode=2;
+    /* fx-ataerr: as identify_packet, EH's transfer masks follow the
+     * negotiated mode (eh_init_device runs after packet_dma_enable). */
+    d->eh.xfer.udma_mask=enabled ? 0x07 : 0; d->eh.xfer.dma=enabled;
     return d;
 }
 static void test_atapi_dma_reads(void)
@@ -150,31 +155,52 @@ static void test_atapi_dma_reads(void)
         CHECK(!dma_pin_live && !(f.bm_status&1));
     }
     /* 5. Master error with both engines idle (and a zero packet status,
-     *    no DRDY): DMA is quarantined, the same read repeats once by PIO. */
+     *    no DRDY). fx-ataerr round 2: libata EH, not the f1-92 one-shot PIO
+     *    repeat: AC_ERR_HOST_BUS (ata_bmdma_error_handler), revalidation
+     *    without a reset, DMA kept (a host bus error never slows the unit,
+     *    ata_eh_speed_down). A passthrough packet is not retried
+     *    (scsi_noretry_cmd); the block layer's READ(10) gets sr's
+     *    MAX_RETRIES and succeeds by DMA once the master error is gone. */
     for (unsigned zero=0;zero<2;zero++) {
         struct ata_device *d=pdma_fresh(&f,true);
         f.dma_bm_error=true; f.zero_status=zero;
         uint8_t p[12]={0x28,0,0,0,0,7,0,0,4};
+        unsigned resets=f.disk.resets;
         capture_logs=true; captured_logs[0]=0;
         memset(data,0,sizeof(data));
-        CHECK(!atapi_packet(d,p,sizeof(p),data,4*2048,&done) && done==4*2048);
+        CHECK(atapi_packet(d,p,sizeof(p),data,4*2048,&done)==-FS_EIO && !done);
         capture_logs=false;
-        for (unsigned i=0;i<4*2048;i++) if (data[i]!=packet_data_byte(i)) { CHECK(data[i]==packet_data_byte(i)); break; }
-        CHECK(!d->dma_enabled && d->dma_quarantined && d->dma_retries==1 && d->packet_pio_commands==1);
+        CHECK(d->dma_enabled && !d->dma_quarantined && !d->dma_retries && !d->packet_pio_commands);
         CHECK(!f.disk.channel.stopped && !d->block.quarantined && f.dma_starts==1);
-        CHECK(strstr(captured_logs,"dma quarantine unit=1") && strstr(captured_logs,"fallback=pio cause=bm_error"));
-        CHECK(strstr(captured_logs,"dma retry unit=1 kind=atapi") && strstr(captured_logs,"mode=pio result=0"));
+        CHECK(strstr(captured_logs,"dma error unit=1") && strstr(captured_logs,"cause=bm_error"));
+        if (zero) {
+            /* No DRDY in the result: ata_eh_analyze_tf adds AC_ERR_HSM, which
+             * asks a reset; the unit is revalidated and stays in DMA. */
+            CHECK((d->eh.err_mask&(ATA_AC_HOST_BUS|ATA_AC_HSM))==(ATA_AC_HOST_BUS|ATA_AC_HSM) && f.disk.resets==resets+1);
+            CHECK(strstr(captured_logs,"class=hsm"));
+            continue;
+        }
+        CHECK(d->eh.err_mask==ATA_AC_HOST_BUS && !d->eh.speed_downs && f.disk.resets==resets);
+        CHECK(strstr(captured_logs,"class=host_bus") && strstr(captured_logs,"action=revalidate"));
+        CHECK(!atapi_ready(d) && d->block.capacity);   /* READ CAPACITY for the block layer */
         unsigned starts=f.dma_starts;
-        CHECK(!atapi_packet(d,p,sizeof(p),data,4*2048,&done) && f.dma_starts==starts); /* stays PIO */
+        CHECK(d->block.read(&d->block,7,4,data)==-FS_EIO && f.dma_starts==starts+1+ATA_EH_SR_MAX_RETRIES);
+        CHECK(d->dma_enabled && !d->eh.speed_downs && !d->block.quarantined && !f.disk.channel.stopped);
+        f.dma_bm_error=false; starts=f.dma_starts;
+        CHECK(!d->block.read(&d->block,7,4,data) && f.dma_starts==starts+1);
+        for (unsigned i=0;i<4*2048;i++) if (data[i]!=packet_data_byte(i)) { CHECK(data[i]==packet_data_byte(i)); break; }
     }
     /* 6. A drive stuck BSY after PACKET under DMA: the medium deadline ends
-     *    it and the whole channel is quarantined (not idle, f1-92). */
+     *    it; fx-ataerr round 2: libata EH (reset, IDENTIFY PACKET); the
+     *    drive hangs every command, so the packet unit alone is disabled
+     *    and the channel and the disk stay in service. */
     {
         struct ata_device *d=pdma_fresh(&f,true); f.timeout=true;
-        uint8_t p[12]={0x28,0,0,0,0,7,0,0,2}; uint64_t start=g_ticks;
+        uint8_t p[12]={0x28,0,0,0,0,7,0,0,2};
         CHECK(atapi_packet(d,p,sizeof(p),data,4096,&done)==-FS_EIO);
-        CHECK(f.disk.channel.stopped && d->block.quarantined && f.disk.channel.devices[0].block.quarantined);
-        CHECK(g_ticks-start<=ATAPI_MEDIUM_MS+2 && !f.dma_starts && !dma_pin_live);
+        CHECK(!f.disk.channel.stopped && d->block.quarantined && !f.disk.channel.devices[0].block.quarantined);
+        CHECK(!f.dma_starts && !dma_pin_live);
+        uint8_t peer[512]; CHECK(!f.disk.channel.devices[0].block.read(&f.disk.channel.devices[0].block,0,1,peer));
     }
     /* 7. READ CD (CD-DA, 2352-byte sectors) also moves by DMA. */
     {
@@ -182,6 +208,20 @@ static void test_atapi_dma_reads(void)
         uint8_t p[12]={0xbe,0x04,0,0,0,150,0,0,3,0x10};
         CHECK(!atapi_packet(d,p,sizeof(p),data,3*2352,&done) && done==3*2352 && f.dma_starts==1 && !f.data_words);
         for (uint32_t i=0;i<3*2352;i++) if (data[i]!=packet_cdda_byte(150+i/2352,i%2352)) { CHECK(false); break; }
+    }
+    /* fx-ataerr round 2: a DMA READ(10) that ends in MEDIUM ERROR after three
+     *    blocks (information field = the fourth): sr_done completes the three,
+     *    through the bounce and directly; REQUEST SENSE by PIO leaves the bounce. */
+    for (unsigned direct=0;direct<2;direct++) {
+        struct ata_device *d=pdma_fresh(&f,true); f.dma_direct=direct;
+        CHECK(!atapi_ready(d) && d->block.capacity==64);
+        f.dma_check_after=3*2048; f.sense_key=3; f.asc=0x11; f.sense_info_valid=true; f.sense_info=7+3;
+        memset(data,0,sizeof(data)); uint32_t good=0;
+        CHECK(ataerr_request(&d->block,false,7,8,data,false,&good)==-FS_EIO && good==3 && f.dma_starts==1);
+        for (unsigned i=0;i<3*2048;i++) if (data[i]!=packet_data_byte(i)) { CHECK(!"DMA partial data"); break; }
+        CHECK(d->dma_enabled && !d->block.quarantined && !f.disk.channel.stopped);
+        CHECK(d->block.capacity==10);   /* the 64-block fixture: block 10 lies in the run-out area */
+        f.sense_info_valid=false;
     }
     /* 8. Time and CPU bound against PIO on a drive with a 1 ms media gap
      *    between 2 KiB DRQ phases (the T23's CD in PIO): 32 blocks. */

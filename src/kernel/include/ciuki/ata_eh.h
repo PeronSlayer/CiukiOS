@@ -166,4 +166,27 @@ uint32_t ata_eh_cmd_timeout(const struct ata_eh_device *, uint8_t command);
 void ata_eh_cmd_timed_out(struct ata_eh_device *, uint8_t command);
 /* A short cause string for records. */
 const char *ata_eh_class(uint32_t err_mask);
+/* fx-ataerr round 2: partial completion, what the SCSI upper drivers make
+ * of the sense libata generates (Linux v6.12, docs/design/ata-error-handling.md).
+ * drivers/scsi/sd.c sd_completed_bytes as sd_done applies it to MEDIUM ERROR
+ * and HARDWARE ERROR: the sectors of a failed READ/WRITE before the failing
+ * LBA of the sense information field (ata_gen_ata_sense), at most the
+ * sectors actually transferred (moved: "transferred = bufflen - resid"), 0
+ * for a one-sector command, an LBA outside the command, or a disabled device
+ * (NOT READY 04/21 carries no information field). */
+uint32_t ata_eh_good_sectors(const struct ata_eh_device *, uint64_t start, uint32_t sectors, uint32_t moved);
+/* drivers/scsi/sr.c sr_done for a READ(10) of `blocks` 2048-byte blocks at
+ * `start` that ended in CHECK CONDITION with this fixed-format sense: for
+ * MEDIUM ERROR, VOLUME OVERFLOW and ILLEGAL REQUEST the blocks before the
+ * information field's block (the CiukiOS block cache's 2048-byte slot is
+ * sr's minimum bio of four sectors, so no further alignment); *trim is set
+ * when that block lies within 75 blocks of the end ("READ CAPACITY ... up
+ * to 75 2K sectors past the last readable block"): the capacity becomes
+ * *error_block. */
+uint32_t ata_eh_sr_good_blocks(const uint8_t *sense, unsigned length, uint32_t start, uint32_t blocks,
+                               uint64_t capacity, bool *trim, uint32_t *error_block);
+/* drivers/scsi/sr.h MAX_RETRIES: sr's cmd->allowed for a block-layer READ
+ * (sr_init_command); passthrough packets get none from the midlayer
+ * (scsi_noretry_cmd: blk_rq_is_passthrough). */
+#define ATA_EH_SR_MAX_RETRIES 3u
 #endif

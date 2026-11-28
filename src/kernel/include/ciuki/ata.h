@@ -120,6 +120,11 @@ struct ata_device {
      * ata_dev_select waits only for BSY/DRQ). */
     struct ata_eh_device eh;
     bool eh_stale;
+    /* fx-ataerr round 2: sectors the last data command moved between host
+     * and device before it ended (whole PIO blocks; a DMA command counts
+     * all of them, as libata reports no residual for ATA commands): the
+     * "transferred" bound of sd_completed_bytes. */
+    uint32_t xfer_sectors;
 };
 
 /* Pinned until reboot/quiescence; no allocation or work in the IRQ handler.

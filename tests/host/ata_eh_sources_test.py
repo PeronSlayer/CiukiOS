@@ -16,7 +16,10 @@ meta = json.loads((PIN / "UPSTREAM.json").read_text())
 assert meta["ref"] == "v6.12"
 DONORS = ("drivers/ata/libata-eh.c", "drivers/ata/libata-sff.c", "drivers/ata/libata-scsi.c",
           "drivers/ata/libata-core.c", "drivers/ata/libata-sata.c", "drivers/ata/libata.h",
-          "include/linux/libata.h", "drivers/scsi/sd.h", "drivers/ata/ahci.h")
+          "include/linux/libata.h", "drivers/scsi/sd.h", "drivers/ata/ahci.h",
+          # fx-ataerr round 2: partial completion, sr retries, AHCI result taskfile.
+          "drivers/scsi/sd.c", "drivers/scsi/sr.c", "drivers/scsi/sr.h", "drivers/ata/libahci.c",
+          "drivers/ata/sata_svw.c")
 for name in DONORS:
     assert hashlib.sha256((UP / name).read_bytes()).hexdigest() == meta["files"][name], name
 
@@ -151,4 +154,56 @@ assert sorted(re.findall(r"PORT_IRQ_\w+", freeze)) == sorted(["PORT_IRQ_HBUS_ERR
                                                               "PORT_IRQ_PHYRDY", "PORT_IRQ_UNK_FIS", "PORT_IRQ_BAD_PMP"])
 assert "(1u<<29)|(1u<<27)|(1u<<23)|(1u<<22)|(1u<<6)|(1u<<4)))p->eh_reset=true; /* PORT_IRQ_FREEZE */" in controller
 checks += 3
+
+# fx-ataerr round 2. drivers/scsi/sd.c sd_completed_bytes as sd_done applies
+# it, drivers/scsi/sr.c sr_done and sr.h MAX_RETRIES; the AHCI result
+# taskfile (libahci.c ahci_qc_fill_rtf, libata-sata.c ata_tf_from_fis); the
+# SFF/ServerWorks HOB reads; ata_eh_reset's tries and give-up; the -ENODEV
+# of ata_dev_reread_id.
+sd_c = (UP / "drivers/scsi/sd.c").read_text()
+sr_c = (UP / "drivers/scsi/sr.c").read_text()
+sr_h = (UP / "drivers/scsi/sr.h").read_text()
+libahci = (UP / "drivers/ata/libahci.c").read_text()
+sff = (UP / "drivers/ata/libata-sff.c").read_text()
+svw = (UP / "drivers/ata/sata_svw.c").read_text()
+native = (ROOT / "src/kernel/drivers/sata_native.c").read_text()
+for needle in ("if (scsi_bufflen(scmd) <= sdev->sector_size)", "if (bad_lba < start_lba || bad_lba >= end_lba)",
+               "transferred = scsi_bufflen(scmd) - scsi_get_resid(scmd);", "return min(good_bytes, transferred);",
+               "case HARDWARE_ERROR:\n\tcase MEDIUM_ERROR:\n\t\tgood_bytes = sd_completed_bytes(SCpnt);"):
+    assert needle in sd_c, needle
+    checks += 1
+for needle in ("dev->disabled", "dev->sense_key != ATA_SK_MEDIUM_ERROR && dev->sense_key != ATA_SK_HARDWARE_ERROR",
+               "if (sectors <= 1) return 0;", "if (dev->lba < start || dev->lba >= start + sectors) return 0;",
+               "return good < moved ? (uint32_t)good : moved;"):
+    assert needle in ours_c, needle
+    checks += 1
+for needle in ("case MEDIUM_ERROR:\n\t\tcase VOLUME_OVERFLOW:\n\t\tcase ILLEGAL_REQUEST:",
+               "if (!(SCpnt->sense_buffer[0] & 0x90))", "(SCpnt->sense_buffer[0] & 0x7f) == 0x70",
+               "good_bytes = (error_sector - blk_rq_pos(rq)) << 9;", "if (good_bytes < 0 || good_bytes >= this_count)",
+               "cd->capacity - error_sector < 4 * 75", "SCpnt->allowed = MAX_RETRIES;"):
+    assert needle in sr_c, needle
+    checks += 1
+assert re.search(r"#define MAX_RETRIES\s+3\b", sr_h) and our_define("ATA_EH_SR_MAX_RETRIES") == 3
+for needle in ("if (!sense || length < 7 || (sense[0] & 0x7f) != 0x70) return 0;", "if (!(sense[0] & 0x90)) return 0;",
+               "sense[2] != ATA_SK_MEDIUM_ERROR && sense[2] != 0x0d && sense[2] != ATA_SK_ILLEGAL_REQUEST",
+               "if (good < 0 || good >= (int64_t)blocks) good = 0;", "capacity - error < 75"):
+    assert needle in ours_c, needle
+    checks += 1
+assert enum_value(ahci_h, "RX_FIS_D2H_REG") == 0x40 and enum_value(ahci_h, "AHCI_RX_FIS_SZ") == 256
+assert "ata_tf_from_fis(rx_fis + RX_FIS_D2H_REG, &qc->result_tf);" in libahci
+for field, index in (("lbal", 4), ("lbam", 5), ("lbah", 6), ("device", 7), ("hob_lbal", 8), ("hob_lbam", 9), ("hob_lbah", 10)):
+    assert re.search(r"tf->" + field + r"\s*=\s*fis\[" + str(index) + r"\];", sata), field
+assert "const uint8_t *fis=p->table+1024+0x40;" in controller
+assert "lba=fis[4]|(uint64_t)fis[5]<<8|(uint64_t)fis[6]<<16;" in controller
+assert "(uint64_t)fis[8]<<24|(uint64_t)fis[9]<<32|(uint64_t)fis[10]<<40" in controller and "(fis[7]&15)<<24" in controller
+assert "iowrite8(tf->ctl | ATA_HOB, ioaddr->ctl_addr);" in sff and "pw(p,p->control,1,(uint8_t)(ctl|0x80));" in controller
+assert "tf->hob_lbal = lbal >> 8;" in svw and "(l>>8&255)<<24" in controller
+checks += 6
+assert "if (try == max_tries - 1) {\n\t\tsata_down_spd_limit(link, 0);" in eh
+assert 'ata_link_err(link, "reset failed, giving up\\n");' in eh
+assert "ata_for_each_dev(dev, &ap->link, ALL)\n\t\t\tata_dev_disable(dev);" in eh
+assert "if (!ata_dev_same_device(dev, class, id))\n\t\treturn -ENODEV;" in core
+assert "if(attempt+2==ATA_EH_RESET_TRIES)(void)sata_down_spd_limit(&p->port,d->unit);" in native
+assert "if(e==SATA_CHANGED)return ATA_EH_DEV_ENODEV;" in native
+checks += 6
 print(f"PASS fx-ataerr libata v6.12 donor oracle: {len(DONORS)} pins, {checks} constant/table/rule checks")
