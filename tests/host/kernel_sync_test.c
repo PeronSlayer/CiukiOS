@@ -17,7 +17,11 @@
 #define SEL_KCODE 0x08
 
 static unsigned failures;
-#define CHECK(c) do { if (!(c)) { printf("FAIL %s:%d %s\n", __FILE__, __LINE__, #c); failures++; } } while (0)
+/* Every failure is counted; the first FAIL_LINES are printed (fx-irqchain
+ * round 2: the stuck-line cases check inside loops of 100,000 interrupts,
+ * and a regression there printed over 100 MiB). */
+#define FAIL_LINES 100u
+#define CHECK(c) do { if (!(c)) { if (failures < FAIL_LINES) printf("FAIL %s:%d %s\n", __FILE__, __LINE__, #c); failures++; } } while (0)
 
 /* cpu.h contains privileged i386 inline assembly. Supply its boundary,
  * rather than a second implementation of any service being tested. */
@@ -156,7 +160,7 @@ static uint64_t read_tsc_serialized(void)
 
 int kvsnprintf(char *buf, size_t size, const char *fmt, va_list ap) { return vsnprintf(buf, size, fmt, ap); }
 static unsigned probe_records;
-static char probe_deferred[2][256];
+static char probe_deferred[2][256], probe_stuck[2][256];
 void rec_emit(const char *probe, const char *event, const char *fmt, ...)
 {
     char extra[512] = {0};
@@ -166,6 +170,8 @@ void rec_emit(const char *probe, const char *event, const char *fmt, ...)
     va_end(ap);
     if (!strncmp(extra, "case=deferred_irq ", 18)) snprintf(probe_deferred[0], sizeof(probe_deferred[0]), "%s", extra);
     if (!strncmp(extra, "case=deferred_irq_ring_full ", 28)) snprintf(probe_deferred[1], sizeof(probe_deferred[1]), "%s", extra);
+    if (!strncmp(extra, "case=stuck_irq ", 15)) snprintf(probe_stuck[0], sizeof(probe_stuck[0]), "%s", extra);
+    if (!strncmp(extra, "case=stuck_irq_poll ", 20)) snprintf(probe_stuck[1], sizeof(probe_stuck[1]), "%s", extra);
     CHECK(55 + strlen(probe) + strlen(event) + strlen(extra) <= 240);
     if (55 + strlen(probe) + strlen(event) + strlen(extra) > 240) printf("oversized %s %s %s\n", probe, event, extra);
     if (!strcmp(event, "END")) CHECK(strstr(extra, "status=PASS"));
@@ -1031,9 +1037,11 @@ static void test_timer_ring_full(void)
 
     /* kwait_wake_irq with the ring full (USB HID, the poll wake, the pointer
      * tracker): its own ring entry is refused and the queue's notification
-     * timer armed for the current tick. The tick's service turn wakes the
-     * first waiter; the notification re-armed for the second (ring still
-     * full) is taken by the service's own continuation, without a tick. */
+     * timer armed for the current tick. Round 2 (lead decision 4): it raises
+     * the timer service's latch itself, so the worker's next turn wakes the
+     * first waiter with no tick in between; the notification re-armed for
+     * the second (ring still full, asked for from inside the service) is
+     * taken by the service's own continuation. g_ticks never advances. */
     static struct kwait q;
     kwait_init(&q);
     bool done = true;
@@ -1046,15 +1054,20 @@ static void test_timer_ring_full(void)
     fill_ring();
     kwork_snapshot(&s);
     unsigned started = starts;
-    flags = 0; kwait_wake_irq(&q, true);
-    kwork_snapshot(&t);
-    CHECK(q.notify_active && q.notification.state == KTIMER_ARMED && starts == started && t.lost == s.lost + 1 && !timer_latch.raised);
-    g_ticks++; ktimer_tick(g_ticks); flags = 0x200;                     /* the next tick */
-    CHECK(timer_latch.raised && q.notification.state == KTIMER_DUE);
+    uint64_t tick = g_ticks;
+    struct ktimer_stats tb; ktimer_snapshot(&tb);
+    flags = 0; kwait_wake_irq(&q, true); flags = 0x200;
+    kwork_snapshot(&t); ktimer_snapshot(&ts);
+    /* Refused by the ring (counted), armed for this tick, the service asked
+     * for at once; the interrupt itself moved no timer. */
+    CHECK(q.notify_active && q.notification.state == KTIMER_ARMED && starts == started && t.lost == s.lost + 1);
+    CHECK(timer_latch.raised && t.latch_pending == s.latch_pending + 1 && ts.transferred == tb.transferred && !ts.due);
     CHECK(work_turn() && starts == started + 1 && tasks[0].state == T_READY && tasks[1].state == T_BLOCKED && !fill_seen);
-    CHECK(q.notify_active && timer_latch.raised);                       /* re-armed and already due again */
+    CHECK(q.notify_active && timer_latch.raised && g_ticks == tick);    /* re-armed, due again, still no tick */
     CHECK(work_turn() && fill_seen == 1 && starts == started + 1);      /* the ring entry that waited through the latch turn */
-    CHECK(work_turn() && starts == started + 2 && tasks[1].state == T_READY && !q.notify_active && g_ticks == 2);
+    CHECK(work_turn() && starts == started + 2 && tasks[1].state == T_READY && !q.notify_active && g_ticks == tick);
+    ktimer_snapshot(&ts);
+    CHECK(!ts.armed && !ts.due && ts.max_irq_batch <= KTIMER_IRQ_BATCH);
     wait_unlink(&a); wait_unlink(&b);
     CHECK(!waiters && !q.head && !q.notify_cursor);
     tasks[0].state = tasks[1].state = T_RUNNING;
@@ -1089,7 +1102,8 @@ static void test_timer_ring_full(void)
     g_ticks = 0;
     puts("fx-irqchain timers: ring full (65th entry refused), the tick's request is a latch: no loss counted, first due timer at the "
          "worker's next turn, ten timers in ten latch turns alternating with nine ring entries and no further tick; "
-         "kwait_wake_irq fallback wakes two waiters after one tick; rearm_refused record not lost PASS");
+         "kwait_wake_irq fallback raises the timer latch itself: two waiters woken in three worker turns with no tick; "
+         "rearm_refused record not lost PASS");
 }
 static void test_irq_notification(void)
 {
@@ -1232,7 +1246,8 @@ static void fake_irq(unsigned irq)
     flags = 0;
     eoi_pending = true;
     handlers[irq](&tf);
-    CHECK(masked[irq] == (chains[irq].stats.deferred || chains[irq].stats.quarantined || chain_threads_pending(&chains[irq])));
+    CHECK(masked[irq] == (chains[irq].stats.deferred || chains[irq].stats.quarantined || chains[irq].stats.disabled ||
+                          chain_threads_pending(&chains[irq])));
     eois++;
     eoi_pending = false;
     flags = 0x200;
@@ -1266,9 +1281,13 @@ static void test_async_irq(void)
     CHECK(!irq_chain_add(7,async_source,"async-net") && !irq_chain_add(7,irq_b,"irq-b"));
     struct irq_chain_stats before,after;CHECK(irq_chain_snapshot(7,&before));
     CHECK(!irq_chain_pending(7,async_claim,async_generation,async_token)); /* outside callback */
-    for(unsigned i=0;i<IRQ_CHAIN_STUCK_PASSES+2;i++) fake_irq(7);
-    CHECK(irq_chain_snapshot(7,&after) && !after.quarantined && !masked[7]);
-    CHECK(after.unclaimed==before.unclaimed && after.pending_passes==before.pending_passes+IRQ_CHAIN_STUCK_PASSES+2);
+    for(unsigned i=0;i<1002;i++) fake_irq(7);
+    CHECK(irq_chain_snapshot(7,&after) && !after.quarantined && !after.disabled && !masked[7]);
+    CHECK(after.unclaimed==before.unclaimed && after.pending_passes==before.pending_passes+1002);
+    /* Linux note_interrupt: the first pass that only woke a thread is noted,
+     * each later one is judged by the threads' handled count, which has not
+     * moved: 1001 unhandled of 1001 counted, far below the window. */
+    CHECK(after.irqs_unhandled==1001 && after.irq_count==1001);
     CHECK(irq_chain_resolve_pending(7,async_claim,async_generation,1,false));
     CHECK(!irq_chain_resolve_pending(7,async_claim,async_generation,1,true));
     async_token=2;fake_irq(7);
@@ -1474,16 +1493,30 @@ static void test_irq_chain(void)
     source_b = false;
     unsigned mask_before = masks, unmask_before = unmasks;
     struct irq_chain_stats s;
-    for (unsigned i = 0; i < IRQ_CHAIN_STUCK_PASSES; i++) {
+    /* Round 2: 1000 consecutive unclaimed passes no longer take the line
+     * (the rule this replaced); they are 1000 of the 100,000 Linux counts. */
+    for (unsigned i = 0; i < 1000; i++) {
         fake_irq(11);
         drain_work();
         CHECK(irq_chain_snapshot(11, &s));
-        CHECK(s.consecutive_unclaimed == i + 1);
-        CHECK(s.quarantined == (i + 1 == IRQ_CHAIN_STUCK_PASSES));
-        CHECK(masks == mask_before + (s.quarantined ? 1u : 0u) && unmasks == unmask_before);
+        CHECK(s.irqs_unhandled == i + 1 && s.irq_count == i + 1 && !s.quarantined && !s.disabled);
+        CHECK(masks == mask_before && unmasks == unmask_before);
     }
-    CHECK(masked[11] && s.quarantines == 1 && s.participants == 0);
+    CHECK(!masked[11] && !s.quarantines && !s.disables && s.participants == 1);
     CHECK(s.handled == 4 && s.unclaimed == 1000 && s.passes == 1004);
+    CHECK(registry_get((unsigned)b)->state == RS_ACTIVE);
+    /* The one remaining cause of a quarantined line: a member record that
+     * no longer matches its registry claim. The line is masked for the
+     * boot and the lease quarantined; the record says mode=masked. */
+    unsigned quarantine_before = quarantine_reports;
+    res[b].shareable = false;
+    fake_irq(11);
+    res[b].shareable = true;
+    drain_work();
+    CHECK(irq_chain_snapshot(11, &s) && s.quarantined && !s.disabled && masks == mask_before + 1 && unmasks == unmask_before);
+    CHECK(quarantine_reports == quarantine_before + 1 &&
+          strstr(last_log, "[irq] quarantined irq=11 owner=irq-b unclaimed=1000 window=1000 mode=masked"));
+    CHECK(masked[11] && s.quarantines == 1 && s.participants == 0);
     CHECK(registry_get((unsigned)b)->state == RS_QUARANTINED);
     CHECK(registry_release(b, registry_get((unsigned)b)->generation) == -EINVAL);
     CHECK(registry_claim(RES_IRQ, 11, 12, "new-sharer", true) == -EINVAL);
@@ -1637,32 +1670,432 @@ static void test_irq_chain(void)
     CHECK(irq_chain_remove(9, irq_third, "irq-c") == 0);
     release_active(c);
 
-    /* The detector is the one remaining cause of a quarantined line, also
-     * with the ring full: IRQ_CHAIN_STUCK_PASSES unclaimed passes mask the
-     * line, quarantine the lease and report through the latches. */
+    /* Round 2: the stuck-line detector (Linux note_interrupt) with the ring
+     * full. 100,000 unclaimed interrupts disable the line: masked, the
+     * member kept and its lease ACTIVE, the record written by the line's
+     * latch (mode=poll), the poll timer armed for 100 ms later. */
     source_b = false;
     unsigned quarantined_before = quarantine_reports;
     detached_before = detached_reports;
     fill_ring_again();
     kwork_snapshot(&work_before);
-    for (unsigned i = 0; i < IRQ_CHAIN_STUCK_PASSES; i++) {
+    mask_before = masks; unmask_before = unmasks;
+    for (unsigned i = 0; i < IRQ_CHAIN_WINDOW; i++) {
         CHECK(!masked[9]);
         fake_irq(9);
     }
     kwork_snapshot(&work_after);
-    CHECK(irq_chain_snapshot(9, &s) && s.quarantined && s.quarantines == 1 && masked[9] && !s.participants);
-    CHECK(registry_get((unsigned)b)->state == RS_QUARANTINED && work_after.lost == work_before.lost);
-    CHECK(chain_latch[9].raised && detach_latch[9].raised && quarantine_reports == quarantined_before);
-    drain_work();
-    CHECK(detached_reports == detached_before + 1 && strstr(last_detached, "irq=9 owner=irq-b"));
-    CHECK(quarantine_reports == quarantined_before + 1 && masked[9] && irq_chain_snapshot(9, &s) && !s.deferred);
+    CHECK(irq_chain_snapshot(9, &s) && s.disabled && !s.quarantined && s.disables == 1 && !s.quarantines);
+    CHECK(masked[9] && masks == mask_before + 1 && unmasks == unmask_before && s.participants == 1);
+    CHECK(registry_get((unsigned)b)->state == RS_ACTIVE && work_after.lost == work_before.lost);
+    CHECK(chain_latch[9].raised && !detach_latch[9].raised && quarantine_reports == quarantined_before);
+    CHECK(chain_poll_timer.state == KTIMER_ARMED && chain_poll_timer.deadline == g_ticks + IRQ_CHAIN_POLL_MS);
+    unsigned report_turns = 0;           /* ahead of the 64 entries (one of them may be owed its turn) */
+    while (chain_latch[9].raised && report_turns < 3) { CHECK(work_turn()); report_turns++; }
+    CHECK(report_turns <= 2 && quarantine_reports == quarantined_before + 1 && !chain_latch[9].raised);
+    CHECK(strstr(last_log, "[irq] quarantined irq=9 owner=irq-b unclaimed=100000 window=100000 mode=poll"));
+    CHECK(irq_chain_snapshot(9, &s) && !s.deferred && masked[9] && detached_reports == detached_before);
+    /* The poll with the ring still full: the timer service (a latch) raises
+     * the poll latch; the device is served with interrupts off, 100 ms after
+     * the trip, by latch turns that only alternate with ring entries. */
+    nb = calls_b; source_b = true;
+    g_ticks += IRQ_CHAIN_POLL_MS; flags = 0; ktimer_tick(g_ticks); flags = 0x200;
+    unsigned poll_turns = 0;
+    kwork_snapshot(&work_before);
+    while (!chains[9].stats.polls && poll_turns < 6) { CHECK(work_turn()); poll_turns++; }
     kwork_snapshot(&work_after);
-    CHECK(!work_after.pending && !work_after.latch_pending && work_after.latched == work_after.latch_completed);
+    CHECK(poll_turns <= 4 && irq_chain_snapshot(9, &s) && s.polls == 1 && s.poll_handled == 1 && calls_b == nb + 1);
+    CHECK(s.disabled && masked[9] && unmasks == unmask_before && work_after.lost == work_before.lost);
+    CHECK(work_after.pending >= KWORK_CAPACITY - 3 && work_before.pending - work_after.pending <= 2);
+    CHECK(chain_poll_timer.state == KTIMER_ARMED && chain_poll_timer.deadline == g_ticks + IRQ_CHAIN_POLL_MS);
+    /* A corrupt member record found by a poll quarantines the line (the
+     * final state), and the poll stops: no member is left to serve. */
+    source_b = false;
+    res[b].shareable = false;
+    g_ticks += IRQ_CHAIN_POLL_MS; flags = 0; ktimer_tick(g_ticks); flags = 0x200;
+    drain_work();
+    res[b].shareable = true;
+    CHECK(irq_chain_snapshot(9, &s) && s.quarantined && s.quarantines == 1 && masked[9] && !s.participants && !s.deferred);
+    CHECK(registry_get((unsigned)b)->state == RS_QUARANTINED);
+    CHECK(detached_reports == detached_before + 1 && strstr(last_detached, "irq=9 owner=irq-b"));
+    CHECK(quarantine_reports == quarantined_before + 2 && strstr(last_log, "owner=irq-b") && strstr(last_log, "mode=masked"));
+    CHECK(chain_poll_timer.state != KTIMER_ARMED && chain_poll_timer.state != KTIMER_DUE);
+    kwork_snapshot(&work_after);
+    CHECK(!work_after.pending && !work_after.latch_pending &&
+          work_after.latched == work_after.latch_completed + work_after.latch_cancelled);
     source_b = true;
-    printf("kernel services IRQ: PASS (claiming pass/clean final detach=0 mask writes; deferral=1 mask/1 unmask; 1000 unclaimed passes=1 quarantine mask; EOI, removal, budget)\n");
+    printf("kernel services IRQ: PASS (claiming pass/clean final detach=0 mask writes; deferral=1 mask/1 unmask; 1000 unclaimed passes take nothing; corrupt member record=1 quarantine mask; EOI, removal, budget)\n");
     printf("fx-irqchain shared IRQ: PASS (ring full, 65th entry refused: a deferred pass raises the line's latch, no loss counted, "
            "finished at the worker's next turn and re-armed, no member quarantined; detach report on an idle line not lost and its slot reused; "
-           "the unclaimed-pass detector still quarantines and reports)\n");
+           "100,000 unclaimed interrupts disable the line with its member and lease kept, reported through the latch, polled after 100 ms with the ring full)\n");
+}
+
+
+/* fx-irqchain round 2 (lead decision 1): the stuck-line detector is Linux
+ * v6.12 kernel/irq/spurious.c note_interrupt with its numbers, and a
+ * disabled line is polled as poll_spurious_irqs does. */
+static bool stuck_claims[2];
+static unsigned stuck_calls[2], stuck_calls_if0[2];
+static bool stuck_member(unsigned irq, const char *owner)
+{
+    unsigned i = owner[6] == 'b';
+    CHECK((!(flags & 0x200) || masked[irq]) && !strncmp(owner, "stuck-", 6));
+    stuck_calls[i]++;
+    if (!(flags & 0x200)) stuck_calls_if0[i]++;
+    return stuck_claims[i];
+}
+static void stuck_passes(unsigned irq, unsigned n, bool claimed)
+{
+    stuck_claims[0] = claimed;
+    for (unsigned i = 0; i < n; i++) fake_irq(irq);
+    stuck_claims[0] = false;
+}
+/* One poll period: the tick that finds the poll timer due, then the worker. */
+static void stuck_poll(void)
+{
+    g_ticks += IRQ_CHAIN_POLL_MS;
+    flags = 0; ktimer_tick(g_ticks); flags = 0x200;
+    drain_work();
+}
+/* An interrupt at the first instant IF is on (irq_restore's hook). */
+static unsigned trip_seen;
+static void trip_observer(void)
+{
+    if (!chains[14].stats.disabled) return;
+    trip_seen++;
+    CHECK(!chains[14].stats.irqs_unhandled && !chains[14].stats.irq_count && chain_poll_timer.state == KTIMER_ARMED);
+}
+static void test_stuck_line(void)
+{
+    current(0);
+    struct irq_chain_stats s;
+    int a = irq_claim(14, "stuck-a");
+    CHECK(!irq_chain_add(14, stuck_member, "stuck-a"));
+    unsigned mask_before = masks, unmask_before = unmasks, reports = quarantine_reports;
+    g_ticks = 5000;
+
+    /* The 100 ms rule. Unhandled interrupts more than HZ/10 apart restart
+     * the unhandled count at 1 (time_after: strictly later than last + 100);
+     * exactly 100 ms apart they accumulate. The window's count runs on. */
+    for (unsigned i = 0; i < 200; i++) {
+        g_ticks += IRQ_CHAIN_GAP_MS + 1;
+        fake_irq(14);
+        CHECK(irq_chain_snapshot(14, &s) && s.irqs_unhandled == 1 && s.irq_count == i + 1);
+    }
+    g_ticks += IRQ_CHAIN_GAP_MS; fake_irq(14);
+    CHECK(irq_chain_snapshot(14, &s) && s.irqs_unhandled == 2 && s.irq_count == 201);
+    g_ticks += IRQ_CHAIN_GAP_MS + 1; fake_irq(14);
+    CHECK(irq_chain_snapshot(14, &s) && s.irqs_unhandled == 1 && s.irq_count == 202 && !s.disabled && !masked[14]);
+    /* The rule the detector replaced would have quarantined here: 202
+     * unclaimed passes in a row with no claimed pass, and 1000 more now. */
+    for (unsigned i = 0; i < 1000; i++) { g_ticks += IRQ_CHAIN_GAP_MS + 1; fake_irq(14); }
+    CHECK(irq_chain_snapshot(14, &s) && s.irqs_unhandled == 1 && s.irq_count == 1202 && s.unclaimed == 1202 && !s.disabled);
+    /* The window ends at its 100,000th interrupt whatever they were: here
+     * 98,798 claimed ones. One unhandled of 100,000: nothing, and the count
+     * starts again. */
+    stuck_passes(14, IRQ_CHAIN_WINDOW - 1202 - 1, true);
+    CHECK(irq_chain_snapshot(14, &s) && s.irq_count == IRQ_CHAIN_WINDOW - 1 && s.irqs_unhandled == 1);
+    stuck_passes(14, 1, true);
+    CHECK(irq_chain_snapshot(14, &s) && !s.irq_count && !s.irqs_unhandled && !s.disabled);
+    /* A line with only handled interrupts is not counted at all (the count
+     * starts with the first unhandled one). */
+    stuck_passes(14, 5000, true);
+    CHECK(irq_chain_snapshot(14, &s) && !s.irq_count && !s.irqs_unhandled);
+
+    /* The threshold, exactly. 99,900 unhandled of 100,000 is not "more than
+     * 99,900": the line stays. */
+    stuck_passes(14, 1, false);                           /* opens the window: 1 of 1 */
+    stuck_passes(14, 99, true);                           /* 1 of 100 */
+    stuck_passes(14, IRQ_CHAIN_UNHANDLED - 1, false);     /* 99,900 of 99,999 */
+    CHECK(irq_chain_snapshot(14, &s) && s.irqs_unhandled == IRQ_CHAIN_UNHANDLED && s.irq_count == IRQ_CHAIN_WINDOW - 1);
+    stuck_passes(14, 1, true);                            /* the 100,000th */
+    CHECK(irq_chain_snapshot(14, &s) && !s.disabled && !s.quarantined && !masked[14] && !s.irq_count && !s.irqs_unhandled);
+    CHECK(masks == mask_before && unmasks == unmask_before && quarantine_reports == reports && !s.disables);
+    /* 99,901 of 100,000 is: disabled at the 100,000th interrupt. A second
+     * member joins first, so the line has two to poll; a new member starts
+     * the detector's counts again (Linux __setup_irq). */
+    stuck_passes(14, 5, false);
+    CHECK(irq_chain_snapshot(14, &s) && s.irqs_unhandled == 5 && s.irq_count == 5);
+    int b = irq_claim(14, "stuck-b");
+    CHECK(!irq_chain_add(14, stuck_member, "stuck-b"));
+    CHECK(irq_chain_snapshot(14, &s) && !s.irqs_unhandled && !s.irq_count && !masked[14] && unmasks == unmask_before);
+    stuck_passes(14, 1, false);
+    stuck_passes(14, 98, true);
+    stuck_passes(14, IRQ_CHAIN_UNHANDLED, false);         /* 99,901 of 99,999 */
+    CHECK(irq_chain_snapshot(14, &s) && s.irqs_unhandled == IRQ_CHAIN_UNHANDLED + 1 && !s.disabled && !masked[14]);
+    struct kwork_stats w0, w1;
+    kwork_snapshot(&w0);
+    stuck_passes(14, 1, true);                            /* the 100,000th, a handled one */
+    kwork_snapshot(&w1);
+    CHECK(irq_chain_snapshot(14, &s) && s.disabled && !s.quarantined && s.disables == 1 && !s.quarantines);
+    CHECK(masked[14] && masks == mask_before + 1 && unmasks == unmask_before && s.participants == 2 && s.deferred);
+    CHECK(!s.irq_count && !s.irqs_unhandled && chains[14].tripped == IRQ_CHAIN_UNHANDLED + 1);
+    CHECK(registry_get((unsigned)a)->state == RS_ACTIVE && registry_get((unsigned)b)->state == RS_ACTIVE);
+    CHECK(registry_valid(a, registry_get((unsigned)a)->generation) && registry_valid(b, registry_get((unsigned)b)->generation));
+    CHECK(chain_latch[14].raised && w1.latched == w0.latched + 1 && quarantine_reports == reports);
+    CHECK(chain_poll_timer.state == KTIMER_ARMED && chain_poll_timer.deadline == g_ticks + IRQ_CHAIN_POLL_MS);
+    unsigned detached = detached_reports;
+    drain_work();
+    /* One record per member that stays attached, with Linux's numbers. */
+    CHECK(quarantine_reports == reports + 2 && detached_reports == detached &&
+          strstr(last_log, "[irq] quarantined irq=14 owner=stuck-b unclaimed=99901 window=100000 mode=poll"));
+    CHECK(irq_chain_snapshot(14, &s) && !s.deferred && s.disabled && masked[14] && unmasks == unmask_before);
+
+    /* An interrupt the PIC had latched before the mask runs no member. */
+    unsigned calls = stuck_calls[0] + stuck_calls[1];
+    struct trap_frame tf = { .vector = 0x20 + 14 };
+    flags = 0; handlers[14](&tf); flags = 0x200;
+    CHECK(stuck_calls[0] + stuck_calls[1] == calls && irq_chain_snapshot(14, &s) && s.passes == 3 * IRQ_CHAIN_WINDOW + 5005);
+
+    /* The poll. Nothing before the 100 ms; then every member is called once
+     * with interrupts off, and the timer is armed for the next period. */
+    unsigned if0[2] = { stuck_calls_if0[0], stuck_calls_if0[1] };
+    g_ticks += IRQ_CHAIN_POLL_MS - 1; flags = 0; ktimer_tick(g_ticks); flags = 0x200; drain_work();
+    CHECK(irq_chain_snapshot(14, &s) && !s.polls && stuck_calls[0] + stuck_calls[1] == calls);
+    g_ticks -= IRQ_CHAIN_POLL_MS - 1;
+    stuck_poll();
+    CHECK(irq_chain_snapshot(14, &s) && s.polls == 1 && !s.poll_handled && s.disabled && masked[14]);
+    CHECK(stuck_calls_if0[0] == if0[0] + 1 && stuck_calls_if0[1] == if0[1] + 1 && stuck_calls[0] + stuck_calls[1] == calls + 2);
+    CHECK(chain_poll_timer.state == KTIMER_ARMED && chain_poll_timer.deadline == g_ticks + IRQ_CHAIN_POLL_MS);
+    /* The devices keep working: member b asserts and is served by the next
+     * poll, 100 ms later; a poll pass is not judged by the detector. */
+    stuck_claims[1] = true;
+    stuck_poll();
+    stuck_claims[1] = false;
+    for (unsigned i = 0; i < 20; i++) stuck_poll();
+    CHECK(irq_chain_snapshot(14, &s) && s.polls == 22 && s.poll_handled == 1 && !s.irq_count && !s.irqs_unhandled);
+    CHECK(s.passes == 3 * IRQ_CHAIN_WINDOW + 5005 && s.disables == 1 && masked[14] && unmasks == unmask_before);
+    CHECK(registry_get((unsigned)a)->state == RS_ACTIVE && registry_get((unsigned)b)->state == RS_ACTIVE);
+    /* A poll pass that exceeds the interrupt budget continues in the worker
+     * like an interrupt's pass, and leaves the line masked. */
+    unsigned budget_before = irq_budget_reports, c0 = stuck_calls[0], c1 = stuck_calls[1];
+    g_ticks += IRQ_CHAIN_POLL_MS; flags = 0; ktimer_tick(g_ticks); flags = 0x200;
+    CHECK(work_turn());                                   /* the timer service raises the poll latch */
+    g_tsc_per_ms = 1;
+    CHECK(work_turn());                                   /* the poll: member a, then over budget */
+    g_tsc_per_ms = 1ull << 40;
+    CHECK(irq_chain_snapshot(14, &s) && s.deferred && s.polls == 23 && stuck_calls[0] == c0 + 1 && stuck_calls[1] == c1);
+    drain_work();
+    CHECK(irq_chain_snapshot(14, &s) && !s.deferred && s.disabled && masked[14] && unmasks == unmask_before);
+    CHECK(stuck_calls[1] == c1 + 1 && irq_budget_reports == budget_before + 1 && s.participants == 2);
+    CHECK(chain_poll_timer.state == KTIMER_ARMED);
+
+    /* A new member (Linux __setup_irq): the detector starts again and the
+     * line is unmasked, "another chance". The poll stops with its line. */
+    int c = irq_claim(14, "irq-c");
+    CHECK(!irq_chain_add(14, irq_third, "irq-c"));
+    CHECK(irq_chain_snapshot(14, &s) && !s.disabled && !masked[14] && unmasks == unmask_before + 1 && s.participants == 3);
+    unsigned third = calls_third;
+    fake_irq(14);
+    CHECK(calls_third == third + 1 && !masked[14]);
+    unsigned polls = (unsigned)s.polls;
+    stuck_poll();
+    CHECK(irq_chain_snapshot(14, &s) && s.polls == polls && chain_poll_timer.state != KTIMER_ARMED &&
+          chain_poll_timer.state != KTIMER_DUE);
+    CHECK(!irq_chain_remove(14, irq_third, "irq-c"));
+    release_active(c);
+    /* Stuck again: disabled again, polled again. */
+    stuck_passes(14, IRQ_CHAIN_WINDOW, false);
+    CHECK(irq_chain_snapshot(14, &s) && s.disabled && s.disables == 2 && masked[14] && chains[14].tripped == IRQ_CHAIN_WINDOW);
+    drain_work();
+    CHECK(quarantine_reports == reports + 4 && chain_poll_timer.state == KTIMER_ARMED);
+    stuck_poll();
+    CHECK(irq_chain_snapshot(14, &s) && s.polls == polls + 1);
+    /* A member added between a trip and the worker's turn that reports it.
+     * The line is enabled again at once (the continuation still holds the
+     * mask), and the record written afterwards is the trip's, with its
+     * count, for every member now attached: not a "masked" quarantine with
+     * the restarted counts. The continuation then unmasks. */
+    c = irq_claim(14, "stuck-c");
+    CHECK(!irq_chain_add(14, stuck_member, "stuck-c") && !masked[14]);    /* enabled: a third trip can happen */
+    stuck_passes(14, IRQ_CHAIN_WINDOW, false);
+    CHECK(irq_chain_snapshot(14, &s) && s.disabled && s.disables == 3 && s.deferred && masked[14] && chain_latch[14].raised);
+    CHECK(!irq_chain_remove(14, stuck_member, "stuck-c") && masked[14]);
+    unsigned unmasks_trip = unmasks, reports_trip = quarantine_reports;
+    CHECK(!irq_chain_add(14, stuck_member, "stuck-c"));
+    CHECK(irq_chain_snapshot(14, &s) && !s.disabled && s.deferred && masked[14] && unmasks == unmasks_trip &&
+          !s.irq_count && !s.irqs_unhandled && quarantine_reports == reports_trip);
+    drain_work();
+    CHECK(quarantine_reports == reports_trip + 3 && !strstr(last_log, "mode=masked") &&
+          strstr(last_log, "[irq] quarantined irq=14 owner=stuck-c unclaimed=100000 window=100000 mode=poll"));
+    CHECK(irq_chain_snapshot(14, &s) && !s.disabled && !s.deferred && !s.quarantined && !masked[14] &&
+          unmasks == unmasks_trip + 1 && s.participants == 3);
+    calls = stuck_calls[0] + stuck_calls[1];
+    stuck_passes(14, 1, true);
+    CHECK(stuck_calls[0] + stuck_calls[1] == calls + 3 && !masked[14]);
+    stuck_poll();                                                         /* the poll armed by that trip finds no disabled line */
+    CHECK(irq_chain_snapshot(14, &s) && s.polls == polls + 1 && chain_poll_timer.state != KTIMER_ARMED &&
+          chain_poll_timer.state != KTIMER_DUE);
+    /* A fourth trip, judged in the worker: the window's last pass exceeds
+     * the interrupt budget after member a and is finished by the line's
+     * continuation, which judges it. The judgement is one IF=0 section there
+     * too (Linux: note_interrupt under desc->lock): an interrupt at the
+     * first instant IF is on again finds the line disabled with its counts
+     * restarted and its poll armed, never a state in between. */
+    stuck_passes(14, IRQ_CHAIN_WINDOW - 1, false);
+    CHECK(irq_chain_snapshot(14, &s) && s.irq_count == IRQ_CHAIN_WINDOW - 1 && s.irqs_unhandled == IRQ_CHAIN_WINDOW - 1 && !s.disabled);
+    c0 = stuck_calls[0]; c1 = stuck_calls[1];
+    g_tsc_per_ms = 1;
+    stuck_passes(14, 1, false);
+    g_tsc_per_ms = 1ull << 40;
+    CHECK(irq_chain_snapshot(14, &s) && s.deferred && !s.disabled && masked[14] && s.irqs_unhandled == IRQ_CHAIN_WINDOW - 1);
+    CHECK(stuck_calls[0] == c0 + 1 && stuck_calls[1] == c1);
+    trip_seen = 0;
+    on_restore = trip_observer;
+    drain_work();
+    on_restore = 0;
+    CHECK(trip_seen && stuck_calls[1] == c1 + 1);
+    CHECK(irq_chain_snapshot(14, &s) && s.disabled && s.disables == 4 && masked[14] && !s.deferred && s.participants == 3 &&
+          quarantine_reports == reports_trip + 6 && strstr(last_log, "owner=stuck-c unclaimed=100000 window=100000 mode=poll"));
+    CHECK(chain_poll_timer.state == KTIMER_ARMED && chain_poll_timer.deadline == g_ticks + IRQ_CHAIN_POLL_MS);
+    CHECK(!irq_chain_remove(14, stuck_member, "stuck-c") && masked[14]);
+    release_active(c);
+    /* Removing the members of a disabled line: the poll ends, the line
+     * stays masked until a member is added again. */
+    CHECK(!irq_chain_remove(14, stuck_member, "stuck-a"));
+    CHECK(!irq_chain_remove(14, stuck_member, "stuck-b") && masked[14] && !handlers[14]);
+    release_active(a); release_active(b);
+    stuck_poll();
+    CHECK(irq_chain_snapshot(14, &s) && s.polls == polls + 1 && s.disabled && !s.participants);
+    CHECK(chain_poll_timer.state != KTIMER_ARMED && chain_poll_timer.state != KTIMER_DUE);
+    a = irq_claim(14, "stuck-a");
+    CHECK(!irq_chain_add(14, stuck_member, "stuck-a") && !masked[14]);
+    CHECK(irq_chain_snapshot(14, &s) && !s.disabled && s.participants == 1);
+    stuck_passes(14, 3, true);
+    CHECK(!irq_chain_remove(14, stuck_member, "stuck-a"));
+    release_active(a);
+    /* A quarantine after a reported trip is reported as a quarantine. The
+     * line trips once more and its records are written (mode=poll); a new
+     * member enables it again. Then a pass finds member a's claim corrupt
+     * (the line's final quarantine) while member b's record names a
+     * generation its claim does not have: the registry cannot quarantine b,
+     * b stays attached, and the record written for it is the quarantine's
+     * (mode=masked, the detector's counts of that instant), not the trip's. */
+    a = irq_claim(14, "stuck-a");
+    b = irq_claim(14, "stuck-b");
+    CHECK(!irq_chain_add(14, stuck_member, "stuck-a") && !irq_chain_add(14, stuck_member, "stuck-b") && !masked[14]);
+    stuck_passes(14, IRQ_CHAIN_WINDOW, false);
+    drain_work();
+    CHECK(irq_chain_snapshot(14, &s) && s.disabled && s.disables == 5 && !s.quarantines &&
+          strstr(last_log, "[irq] quarantined irq=14 owner=stuck-b unclaimed=100000 window=100000 mode=poll"));
+    c = irq_claim(14, "stuck-c");
+    CHECK(!irq_chain_add(14, stuck_member, "stuck-c") && !masked[14]);
+    stuck_poll();                                                         /* that trip's poll: no disabled line */
+    CHECK(chain_poll_timer.state != KTIMER_ARMED && chain_poll_timer.state != KTIMER_DUE);
+    stuck_passes(14, 2, false);
+    res[a].shareable = false;
+    chains[14].members[1].generation++;
+    reports_trip = quarantine_reports;
+    detached = detached_reports;
+    fake_irq(14);
+    drain_work();
+    res[a].shareable = true;
+    chains[14].members[1].generation--;
+    CHECK(irq_chain_snapshot(14, &s) && s.quarantined && s.quarantines == 1 && masked[14] && s.participants == 1 && !s.deferred);
+    CHECK(registry_get((unsigned)a)->state == RS_QUARANTINED && registry_get((unsigned)c)->state == RS_QUARANTINED &&
+          registry_get((unsigned)b)->state == RS_ACTIVE);
+    CHECK(detached_reports == detached + 2 && quarantine_reports == reports_trip + 3);
+    CHECK(strstr(last_log, "[irq] quarantined irq=14 owner=stuck-b unclaimed=2 window=2 mode=masked"));
+    CHECK(!irq_chain_remove(14, stuck_member, "stuck-b") && masked[14]);
+    release_active(b);
+    struct kwork_stats w;
+    kwork_snapshot(&w);
+    CHECK(!w.pending && !w.latch_pending);
+    puts("fx-irqchain round 2 stuck line: Linux note_interrupt PASS (unhandled count restarted after a gap over 100 ms, kept at exactly 100 ms; "
+         "window of 100,000 counted from the first unhandled interrupt; 99,900 unhandled keep the line, 99,901 disable it; "
+         "members and leases kept, one mode=poll record per member; latched dispatch runs nothing; every member polled with IF=0 "
+         "each 100 ms, a claiming poll counted, polls not judged; over-budget poll finished by the worker; "
+         "irq_chain_add re-enables; second trip; a member added before a trip's report: the record is still the trip's (mode=poll); "
+         "a trip judged in the worker's continuation is one IF=0 section; "
+         "poll ends with the last member; a quarantine after a reported trip is reported as mode=masked)");
+}
+
+/* The deferred judgement of note_interrupt (SPURIOUS_DEFERRED): a pass that
+ * only woke a thread or published an asynchronous delivery is judged at the
+ * next interrupt, by whether a thread recognised something since. */
+static int judged_claim;
+static gen_t judged_generation;
+static bool judged_source(unsigned irq, const char *owner)
+{
+    (void)owner;
+    CHECK(irq_chain_pending(irq, judged_claim, judged_generation, 7));
+    return false;
+}
+static unsigned held_calls;
+static bool held_member(unsigned irq, const char *owner)
+{
+    held_calls++;
+    CHECK(irq_chain_thread_hold(irq, owner, 77));
+    return false;
+}
+static void test_stuck_line_threads(void)
+{
+    current(0);
+    struct irq_chain_stats s;
+    judged_claim = irq_claim(15, "judged");
+    judged_generation = registry_get((unsigned)judged_claim)->generation;
+    CHECK(!irq_chain_add(15, judged_source, "judged"));
+    g_ticks = 9000;
+    /* Threads that recognise their device: never counted, however long. */
+    for (unsigned i = 0; i < 2 * IRQ_CHAIN_WINDOW; i++) {
+        fake_irq(15);
+        CHECK(irq_chain_resolve_pending(15, judged_claim, judged_generation, 7, true));
+    }
+    CHECK(irq_chain_snapshot(15, &s) && !s.irqs_unhandled && !s.irq_count && !s.disabled && !masked[15]);
+    CHECK(s.pending_passes == 2 * IRQ_CHAIN_WINDOW && !s.unclaimed);
+    /* Threads that never do: the first such pass is only noted, each later
+     * one is unhandled; the line is disabled at the 100,000th counted. */
+    CHECK(!irq_chain_remove(15, judged_source, "judged") && !irq_chain_add(15, judged_source, "judged"));   /* a fresh window */
+    fake_irq(15);                                         /* judged handled: the last recognition */
+    CHECK(irq_chain_resolve_pending(15, judged_claim, judged_generation, 7, false));
+    CHECK(irq_chain_snapshot(15, &s) && !s.irqs_unhandled && !s.irq_count);
+    for (unsigned i = 0; i < IRQ_CHAIN_WINDOW - 1; i++) {
+        fake_irq(15);
+        CHECK(irq_chain_resolve_pending(15, judged_claim, judged_generation, 7, false));
+    }
+    CHECK(irq_chain_snapshot(15, &s) && s.irqs_unhandled == IRQ_CHAIN_WINDOW - 1 && !s.disabled && !masked[15]);
+    fake_irq(15);
+    CHECK(irq_chain_snapshot(15, &s) && s.disabled && masked[15] && s.participants == 1 &&
+          chains[15].tripped == IRQ_CHAIN_WINDOW && registry_get((unsigned)judged_claim)->state == RS_ACTIVE);
+    CHECK(irq_chain_resolve_pending(15, judged_claim, judged_generation, 7, false));
+    drain_work();
+    CHECK(strstr(last_log, "[irq] quarantined irq=15 owner=judged unclaimed=100000 window=100000 mode=poll"));
+    /* The poll keeps asking the member; its delivery still completes. */
+    stuck_poll();
+    CHECK(irq_chain_snapshot(15, &s) && s.polls == 1 && masked[15]);
+    CHECK(irq_chain_resolve_pending(15, judged_claim, judged_generation, 7, true) && masked[15]);
+    CHECK(!irq_chain_remove(15, judged_source, "judged"));
+    release_active(judged_claim);
+    stuck_poll();
+    CHECK(chain_poll_timer.state != KTIMER_ARMED && chain_poll_timer.state != KTIMER_DUE);
+    /* A threaded member (Linux IRQF_ONESHOT) on a disabled line: its hold,
+     * taken in a poll pass, ends without unmasking the line (Linux
+     * irq_finalize_oneshot: !irqd_irq_disabled). */
+    int held = irq_claim(15, "held");
+    CHECK(!irq_chain_add(15, held_member, "held") && !masked[15]);       /* a new member: the line is enabled again */
+    unsigned unmask_before = unmasks;
+    for (unsigned i = 0; i < IRQ_CHAIN_WINDOW + 1; i++) {
+        fake_irq(15);
+        CHECK(masked[15] && irq_chain_thread_complete(15, "held", 77, false));
+    }
+    CHECK(irq_chain_snapshot(15, &s) && s.disabled && s.disables == 2 && masked[15]);
+    CHECK(unmasks == unmask_before + IRQ_CHAIN_WINDOW);                   /* every hold before the trip re-armed; the last did not */
+    drain_work();
+    unsigned held_before = held_calls;
+    stuck_poll();
+    CHECK(held_calls == held_before + 1 && chains[15].members[0].thread_token == 77 && masked[15]);
+    CHECK(irq_chain_thread_complete(15, "held", 77, true) && masked[15] && unmasks == unmask_before + IRQ_CHAIN_WINDOW);
+    CHECK(irq_chain_snapshot(15, &s) && s.disabled && s.polls == 2);
+    CHECK(!irq_chain_remove(15, held_member, "held"));
+    release_active(held);
+    stuck_poll();
+    CHECK(chain_poll_timer.state != KTIMER_ARMED && chain_poll_timer.state != KTIMER_DUE);
+    struct kwork_stats w;
+    kwork_snapshot(&w);
+    CHECK(!w.pending && !w.latch_pending);
+    puts("fx-irqchain round 2 stuck line: deferred judgement PASS (200,000 thread-only passes with recognising threads never counted; "
+         "with threads that recognise nothing the first is noted and the line disabled at the 100,000th counted; delivery completes under poll; "
+         "a thread hold taken in a poll ends without unmasking the disabled line)");
 }
 
 static void test_stackprot(void)
@@ -1724,9 +2157,17 @@ static void test_registry_probe(void)
                                      "held=1 resumed=1 quarantined=0 ok=1"));
     CHECK(!strcmp(probe_deferred[1], "case=deferred_irq_ring_full irq=11 latch=production ring=64 capacity=64 entries=64 "
                                      "entries_first=0 entries_run=64 worker=1 held=1 resumed=1 quarantined=0 ok=1"));
-    if (failures) printf("probe records:\n  %s\n  %s\n", probe_deferred[0], probe_deferred[1]);
-    CHECK(fixture_pic.latched == 2 + 1 && fixture_pic.latch_turns == fixture_pic.latched && !fixture_latch_head);
+    /* Round 2: the stuck line with Linux's numbers on the shadow chain. */
+    CHECK(!strcmp(probe_stuck[0], "case=stuck_irq owner=fixture-b window=100000 threshold=99900 restarts=3 passes=100000 "
+                                  "unclaimed=100000 counted=99998 disabled=1 quarantined=0 masked=1 eois=100000 ok=1"));
+    CHECK(!strcmp(probe_stuck[1], "case=stuck_irq_poll owner=fixture-b gap_ms=100 poll_ms=100 lease_active=1 reported=1 polls=3 "
+                                  "claimed=1 callbacks_if0=3 callbacks_b=100004 rearmed=3 reenabled=1 ok=1"));
+    if (failures) printf("probe records:\n  %s\n  %s\n  %s\n  %s\n", probe_deferred[0], probe_deferred[1], probe_stuck[0], probe_stuck[1]);
+    /* The latch model: the trip's report, three polls, the deferred pass. */
+    CHECK(fixture_pic.latched == 1 + 3 + 1 && fixture_pic.latch_turns == fixture_pic.latched && !fixture_latch_head);
+    CHECK(fixture_pic.poll_logs == 1 && !fixture_pic.masked_logs && fixture_pic.poll_arms == 4);
     printf("registry probe: PASS (100 cycles, zero rejected writes, quarantine, production shadow IRQ/PIC; "
+           "stuck line disabled by Linux's numbers, polled and re-enabled; "
            "deferred pass on the latch model and through the production latch with the ring full)\n");
 }
 
@@ -1881,6 +2322,8 @@ int main(void)
     test_async_irq();
     test_claimed_fatal_quarantine();
     test_chain_smi_budget();
+    test_stuck_line();
+    test_stuck_line_threads();
     test_registry_probe();
     test_fs_wait_lock();
     test_work_report_bound();

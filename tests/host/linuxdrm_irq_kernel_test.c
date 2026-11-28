@@ -102,6 +102,14 @@ void kwork_latch_raise(struct kwork_latch *latch)
     if (latch->raised) { latch_folds++; return; }
     latch->raised = true; raised_latch = latch; latch_raises++;
 }
+/* Round 2: the latch has a cancel (work.h kwork_latch_cancel). */
+static unsigned latch_cancels;
+bool kwork_latch_cancel(struct kwork_latch *latch)
+{
+    bool was = latch->raised;
+    if (was) { assert(raised_latch == latch); raised_latch = NULL; latch->raised = false; latch_cancels++; }
+    return was;
+}
 static bool latch_turn(void)
 {
     struct kwork_latch *latch = raised_latch;
@@ -218,21 +226,27 @@ int main(void)
     assert(latch_turn());
     assert(thread_runs == 1 && reservations == 1 && completes == 1 && !held_token);
     assert(!latch_turn());                                   /* one raise, one turn */
-    /* A hold ended before its turn (free_irq, detach): there is no cancel,
-     * the turn that is owed finds no hold and enters no module. */
+    assert(!latch_cancels);                                  /* the thread's own completion had nothing to withdraw */
+    /* Round 2: a hold ended before its turn (free_irq, detach) takes the
+     * turn with it (kwork_latch_cancel, as the ring entry was cancelled
+     * before the wake became a latch): nothing is owed, no module entered. */
     assert(!p.irq_thread_queue(p.ctx, 11) && holds == 2 && latch_raises == 2);
     p.irq_thread_complete(p.ctx, 11, 0);
-    assert(completes == 2 && !held_token && raised_latch);
-    assert(latch_turn() && thread_runs == 1 && reservations == 2 && completes == 2);
-    /* A later hold raised while such a turn is still owed folds into the
-     * bit; the one turn serves the hold that is pending when it runs. */
-    assert(!p.irq_thread_queue(p.ctx, 11) && holds == 3 && latch_raises == 3);
+    assert(completes == 2 && !held_token && !raised_latch && latch_cancels == 1);
+    assert(!latch_turn() && thread_runs == 1 && reservations == 1);
+    /* The next hold is a new raise, served by its own turn. */
+    assert(!p.irq_thread_queue(p.ctx, 11) && holds == 3 && latch_raises == 3 && !latch_folds);
+    assert(latch_turn() && thread_runs == 2 && reservations == 2 && completes == 3 && !held_token);
+    assert(latch_cancels == 1 && !latch_turn());
+    /* A turn the worker had begun before the hold ended (it was waiting for
+     * the reservation) finds no hold and enters no module. */
+    assert(!p.irq_thread_queue(p.ctx, 11) && holds == 4 && latch_raises == 4);
+    struct kwork_latch *begun = raised_latch;
     p.irq_thread_complete(p.ctx, 11, 0);
-    assert(completes == 3 && !held_token && raised_latch);
-    assert(!p.irq_thread_queue(p.ctx, 11) && holds == 4 && latch_raises == 3 && latch_folds == 1);
-    assert(latch_turn() && thread_runs == 2 && reservations == 3 && completes == 4 && !held_token);
-    assert(!latch_turn() && !ring_requests);
-    puts("threaded IRQ kernel worker: reservation, shared hold, one wake per hold, completion, stale turn; "
+    assert(completes == 4 && !held_token && !raised_latch && latch_cancels == 2);
+    begun->fn(begun->arg);
+    assert(thread_runs == 2 && reservations == 3 && completes == 4 && !ring_requests);
+    puts("threaded IRQ kernel worker: reservation, shared hold, one wake per hold, completion, a hold ended first takes its turn with it; "
          "fx-irqchain: the wake is a latch, never refused with the work ring full PASS");
 
     /* free_irq with the removal refused: the member stays but no longer

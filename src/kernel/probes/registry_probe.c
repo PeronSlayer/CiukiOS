@@ -20,6 +20,16 @@
  * production work ring holds KWORK_CAPACITY entries, so the device worker
  * itself runs the shadow chain's continuation. That is the state in which
  * the continuation used to be refused and the line quarantined.
+ *
+ * Round 2: the stuck-line detector is Linux's note_interrupt (registry.h
+ * IRQ_CHAIN_WINDOW/UNHANDLED/GAP_MS). The fixture's clock and timer are
+ * boundaries too (deadline_after_ms -> a virtual tick the fixture advances,
+ * ktimer_arm -> a record of the armed poll), so the 100 ms rules do not
+ * depend on how long the boot's own passes take: a 101 ms gap restarts the
+ * count, 100,000 unclaimed passes disable the line (masked, the member kept
+ * with its lease ACTIVE, `[irq] quarantined ... mode=poll`), the poll timer
+ * calls the member with interrupts off every 100 ms and a claiming poll is
+ * counted, and a new member re-enables the line.
  * SPDX-License-Identifier: GPL-2.0-only */
 #include <ciuki/kernel.h>
 #include <ciuki/cpu.h>
@@ -47,6 +57,12 @@ static struct {
     unsigned calls_c, calls_d, slow_us, late_us, budget_logs;
     unsigned thread_calls_d, fill_seen, fill_at_resume;
     bool production, resumed_on_worker;
+    /* Round 2: the virtual tick, the armed poll timer and the records. */
+    uint64_t now, poll_deadline;
+    ktimer_fn poll_fn;
+    void *poll_owner;
+    uint32_t poll_generation;
+    unsigned poll_arms, poll_logs, masked_logs, calls_b_if0;
 } fixture_pic;
 static struct ciuki_boot_info fixture_boot;
 static void fixture_outb(uint16_t p, uint8_t v) { (void)p; (void)v; fixture_pic.writes++; }
@@ -61,6 +77,14 @@ static void fixture_unmask(unsigned irq)
     fixture_pic.masked[irq] = false; fixture_pic.unmasks++;
 }
 static void fixture_handler(unsigned irq, irq_handler_t h) { fixture_pic.handlers[irq] = h; }
+/* The kernel has no strstr. */
+static bool fixture_has(const char *text, const char *part)
+{
+    size_t n = strlen(part);
+    for (; *text; text++)
+        if (!strncmp(text, part, n)) return true;
+    return false;
+}
 static void fixture_log(const char *fmt, ...)
 {
     va_list ap;
@@ -68,6 +92,22 @@ static void fixture_log(const char *fmt, ...)
     kvsnprintf(fixture_pic.conflict, sizeof(fixture_pic.conflict), fmt, ap);
     va_end(ap);
     if (!strncmp(fixture_pic.conflict, "[irq] budget exceeded ", 22)) fixture_pic.budget_logs++;
+    if (!strncmp(fixture_pic.conflict, "[irq] quarantined ", 18)) {
+        if (fixture_has(fixture_pic.conflict, " mode=poll")) fixture_pic.poll_logs++;
+        else fixture_pic.masked_logs++;
+    }
+}
+/* The clock and the timer of the shadow chain's detector and poll. */
+static uint64_t fixture_deadline(uint32_t ms) { return fixture_pic.now + ms; }
+static void fixture_timer_arm(struct ktimer *t, uint64_t deadline, unsigned kind, void *owner,
+                              const uint32_t *generation, ktimer_fn fn)
+{
+    (void)t; (void)kind;
+    fixture_pic.poll_deadline = deadline;
+    fixture_pic.poll_owner = owner;
+    fixture_pic.poll_generation = generation ? *generation : 0;
+    fixture_pic.poll_fn = fn;
+    fixture_pic.poll_arms++;
 }
 static int fixture_work_init(void) { return 0; }
 /* The latch boundary (above). In the production mode the raise is
@@ -144,6 +184,14 @@ static struct irq_elapsed fixture_elapsed(struct irq_stamp start)
 #define chain_irq fixture_chain_irq
 #define chain_latch fixture_chain_latch
 #define detach_latch fixture_detach_latch
+#define chain_disable fixture_chain_disable
+#define chain_note fixture_chain_note
+#define chain_pass fixture_chain_pass
+#define chain_poll_tick fixture_chain_poll_tick
+#define chain_poll_work fixture_chain_poll_work
+#define chain_poll_timer fixture_chain_poll_timer
+#define chain_poll_generation fixture_chain_poll_generation
+#define chain_poll_latch fixture_chain_poll_latch
 #define registry_init fixture_registry_init
 #define registry_valid fixture_registry_valid
 #define registry_claim fixture_registry_claim
@@ -201,6 +249,8 @@ static struct irq_elapsed fixture_elapsed(struct irq_stamp start)
 #define kwork_latch_raise fixture_latch_raise
 #define kwork_yield fixture_yield
 #define irq_budget_elapsed fixture_elapsed
+#define deadline_after_ms fixture_deadline
+#define ktimer_arm fixture_timer_arm
 #define g_boot fixture_boot
 #define stackprot_init fixture_seed
 #define registry_buffers_reserve fixture_buffers_reserve
@@ -245,6 +295,14 @@ int registry_fixture_buffers_reserve(void) { return fixture_buffers_reserve(); }
 #undef chain_irq
 #undef chain_latch
 #undef detach_latch
+#undef chain_disable
+#undef chain_note
+#undef chain_pass
+#undef chain_poll_tick
+#undef chain_poll_work
+#undef chain_poll_timer
+#undef chain_poll_generation
+#undef chain_poll_latch
 #undef registry_init
 #undef registry_valid
 #undef registry_claim
@@ -300,6 +358,8 @@ int registry_fixture_buffers_reserve(void) { return fixture_buffers_reserve(); }
 #undef kwork_latch_raise
 #undef kwork_yield
 #undef irq_budget_elapsed
+#undef deadline_after_ms
+#undef ktimer_arm
 #undef g_boot
 #undef stackprot_init
 
@@ -330,6 +390,7 @@ static bool fixture_b(unsigned irq, const char *owner)
     if (((read_eflags() & 0x200) && !fixture_pic.masked[irq]) ||
         strncmp(owner, "fixture-b", 10)) fixture_pic.failed = true;
     fixture_pic.calls_b++;
+    if (!(read_eflags() & 0x200)) fixture_pic.calls_b_if0++;
     return fixture_pic.asserted;
 }
 static bool fixture_c(unsigned irq, const char *owner)
@@ -382,7 +443,7 @@ static bool fixture_pass(unsigned irq)
     fixture_pic.handlers[irq](&tf);
     struct irq_chain_stats s;
     fixture_irq_chain_snapshot(irq, &s);
-    bool mask_ok = fixture_pic.masked[irq] == (s.deferred || s.quarantined);
+    bool mask_ok = fixture_pic.masked[irq] == (s.deferred || s.quarantined || s.disabled);
     fixture_pic.eois++;               /* dispatcher epilogue, no physical EOI */
     fixture_pic.eoi_pending = false;
     irq_restore(f);
@@ -509,6 +570,100 @@ static bool deferred_fixture(unsigned irq)
     return ok && first && second && !fixture_pic.writes && !fixture_pic.failed;
 }
 
+/* Round 2: the stuck line, with Linux's numbers (header). Member b is the
+ * line's only member and does not claim. Every pass is made at the same
+ * virtual tick unless stated, so the 100 ms rule is the fixture's to move. */
+static bool stuck_fixture(unsigned irq, int b)
+{
+    struct irq_chain_stats s, trip;
+    unsigned calls0 = fixture_pic.calls_b, eois0 = fixture_pic.eois, masks0 = fixture_pic.masks;
+    fixture_irq_chain_snapshot(irq, &s);
+    uint64_t passes0 = s.passes, unclaimed0 = s.unclaimed;
+    fixture_pic.asserted = false;
+    /* 1. Odd unclaimed interrupts more than 100 ms apart never accumulate:
+     * each restarts the unhandled count at 1 (the window's count runs on). */
+    unsigned restarts = 0;
+    for (unsigned i = 0; i < 3; i++) {
+        fixture_pic.now += IRQ_CHAIN_GAP_MS + 1;
+        bool pass = fixture_pass(irq);
+        fixture_irq_chain_snapshot(irq, &s);
+        if (pass && s.irqs_unhandled == 1 && s.irq_count == i + 1 && !s.disabled) restarts++;
+    }
+    /* 2. A storm of unclaimed interrupts with no gap: the rest of the
+     * window. The 100,000th interrupt counted finds 99,998 unclaimed (the
+     * two before the last restart are not in the count), more than 99,900:
+     * the line is disabled, at that pass and not before. */
+    unsigned storm = IRQ_CHAIN_WINDOW - 3, made = 0;
+    for (; made < storm; made++) {
+        if (fixture_pic.masked[irq] || !fixture_pass(irq)) break;
+        if (!(made % 1024)) task_yield();
+    }
+    fixture_irq_chain_snapshot(irq, &trip);
+    unsigned counted = fixture_chains[irq].tripped, eois = fixture_pic.eois - eois0;
+    bool lease = fixture_registry_get((unsigned)b)->state == RS_ACTIVE;
+    bool tripped = made == storm && trip.disabled && !trip.quarantined && trip.disables == 1 && !trip.quarantines &&
+                   trip.participants == 1 && trip.passes == passes0 + IRQ_CHAIN_WINDOW &&
+                   trip.unclaimed == unclaimed0 + IRQ_CHAIN_WINDOW && !trip.irq_count && !trip.irqs_unhandled &&
+                   counted == IRQ_CHAIN_WINDOW - 2 && fixture_pic.masked[irq] && fixture_pic.masks == masks0 + 1 &&
+                   lease && fixture_pic.poll_arms == 1 &&
+                   fixture_pic.poll_deadline == fixture_pic.now + IRQ_CHAIN_POLL_MS;
+    /* The trip made its report through the line's latch (drained by the
+     * pass above): one record, for the member that stays attached. */
+    bool reported = fixture_pic.poll_logs == 1 && !fixture_pic.masked_logs &&
+                    fixture_has(fixture_pic.conflict, " owner=fixture-b unclaimed=99998 window=100000 mode=poll");
+    /* 3. A dispatch the PIC had latched before the mask runs nothing. */
+    struct trap_frame tf = { .vector = 0x20 + irq, .cs = SEL_KCODE };
+    unsigned calls1 = fixture_pic.calls_b;
+    uint32_t f = irq_save();
+    fixture_pic.handlers[irq](&tf);
+    irq_restore(f);
+    bool latched = fixture_pic.calls_b == calls1 && fixture_pic.masked[irq];
+    /* 4. The poll: the timer's callback raises the poll latch, whose turn
+     * calls the member with interrupts off and arms the timer again. The
+     * device asserts before the third poll and is served by it. */
+    unsigned if0 = fixture_pic.calls_b_if0, polls = 0, claimed = 0;
+    bool poll_ok = fixture_pic.poll_fn != 0;
+    for (unsigned i = 0; poll_ok && i < 3; i++) {
+        fixture_pic.asserted = i == 2;
+        fixture_pic.now = fixture_pic.poll_deadline;
+        unsigned arms = fixture_pic.poll_arms;
+        fixture_pic.poll_fn(fixture_pic.poll_owner, fixture_pic.poll_generation, 0);
+        fixture_drain();
+        fixture_irq_chain_snapshot(irq, &s);
+        poll_ok = s.polls == i + 1 && s.poll_handled == (i == 2 ? 1u : 0u) && s.disabled && fixture_pic.masked[irq] &&
+                  fixture_pic.poll_arms == arms + 1 && fixture_pic.poll_deadline == fixture_pic.now + IRQ_CHAIN_POLL_MS &&
+                  fixture_pic.calls_b == calls1 + i + 1 && fixture_pic.calls_b_if0 == if0 + i + 1 &&
+                  s.passes == trip.passes && !s.irq_count && !s.irqs_unhandled;
+        polls = (unsigned)s.polls;
+        claimed = (unsigned)s.poll_handled;
+    }
+    fixture_pic.asserted = false;
+    unsigned polled_if0 = fixture_pic.calls_b_if0 - if0, rearmed = fixture_pic.poll_arms - 1;
+    /* 5. A new member restarts the detector and unmasks the line (Linux
+     * __setup_irq); the line serves interrupts again. */
+    int e = fixture_registry_claim(RES_IRQ, irq, irq + 1, "fixture-a", true);
+    bool reenabled = e >= 0 && !fixture_registry_activate(e, fixture_registry_get((unsigned)e)->generation) &&
+                     !fixture_irq_chain_add(irq, fixture_a, "fixture-a");
+    fixture_irq_chain_snapshot(irq, &s);
+    unsigned calls_a = fixture_pic.calls_a;
+    reenabled = reenabled && !s.disabled && !fixture_pic.masked[irq] && s.participants == 2;
+    fixture_pic.asserted = true;
+    reenabled = reenabled && fixture_pass(irq) && fixture_pic.calls_a == calls_a + 1 && !fixture_pic.masked[irq];
+    fixture_pic.asserted = false;
+    reenabled = reenabled && !fixture_irq_chain_remove(irq, fixture_a, "fixture-a") && fixture_release(e);
+    fixture_drain();
+    reenabled = reenabled && !fixture_irq_chain_remove(irq, fixture_b, "fixture-b") && fixture_release(b);
+    bool stuck = restarts == 3 && tripped && reported && latched && !fixture_pic.writes && !fixture_pic.failed;
+    bool polled = poll_ok && polls == 3 && claimed == 1 && reenabled && !fixture_pic.writes && !fixture_pic.failed;
+    rec_emit("registry", "DATA", "case=stuck_irq owner=fixture-b window=%u threshold=%u restarts=%u passes=%llu unclaimed=%llu counted=%u disabled=%u quarantined=%u masked=%u eois=%u ok=%u",
+             IRQ_CHAIN_WINDOW, IRQ_CHAIN_UNHANDLED, restarts, trip.passes - passes0,
+             trip.unclaimed - unclaimed0, counted, trip.disabled, trip.quarantined, latched, eois, stuck);
+    rec_emit("registry", "DATA", "case=stuck_irq_poll owner=fixture-b gap_ms=%u poll_ms=%u lease_active=%u reported=%u polls=%u claimed=%u callbacks_if0=%u callbacks_b=%u rearmed=%u reenabled=%u ok=%u",
+             IRQ_CHAIN_GAP_MS, IRQ_CHAIN_POLL_MS, lease, reported, polls, claimed, polled_if0,
+             fixture_pic.calls_b - calls0, rearmed, reenabled, polled);
+    return stuck && polled;
+}
+
 static int free_irq(void)
 {
     static const unsigned candidates[] = { 11, 10, 9, 5 };
@@ -566,23 +721,10 @@ static bool shared_fixture(void)
         fixture_drain();
         ok = fixture_pass((unsigned)irq) && ok;
         ok = fixture_pic.calls_a == 2 && fixture_pic.calls_b == 3 && ok;
-        fixture_pic.asserted = false;
-        for (unsigned i = 0; i < IRQ_CHAIN_STUCK_PASSES; i++) {
-            if (!fixture_pass((unsigned)irq)) { ok = false; break; }
-            if (!(i % 32)) task_yield();
-        }
-        struct irq_chain_stats s;
-        fixture_irq_chain_snapshot((unsigned)irq, &s);
-        ok = s.quarantined && s.unclaimed == IRQ_CHAIN_STUCK_PASSES && s.passes == 1003 &&
-             s.participants == 0 && s.quarantines == 1 && fixture_pic.masked[irq] &&
-             fixture_registry_get((unsigned)b)->state == RS_QUARANTINED && !fixture_pic.writes && ok;
         rec_emit("registry", "DATA", "case=shared_irq irq=%u boundary=production_shadow frame=synthetic physical_unmasks=0 device_writes=%u callbacks_a=%u callbacks_b=%u",
                  (unsigned)irq, fixture_pic.writes, fixture_pic.calls_a, fixture_pic.calls_b);
-        rec_emit("registry", "DATA", "case=stuck_irq owner=fixture-b generation=%u passes=%llu unclaimed=%llu quarantined=%u eois=%u removed_a=1 masked=%u ok=%u",
-                 fixture_registry_get((unsigned)b)->generation, s.passes, s.unclaimed, s.quarantined,
-                 fixture_pic.eois, fixture_pic.masked[irq], ok);
-        ok = fixture_irq_chain_remove((unsigned)irq, fixture_b, "fixture-b") == -ENOENT && ok; /* detached by the quarantine */
-        ok = deferred_fixture((unsigned)irq == 10 ? 11u : 10u) && ok;   /* another shadow line: this one is quarantined */
+        ok = stuck_fixture((unsigned)irq, b) && ok;
+        ok = deferred_fixture((unsigned)irq == 10 ? 11u : 10u) && ok;   /* another shadow line */
     }
     ok = !registry_quiesce(live, live_gen, probe_idle) && ok;
     ok = !registry_release(live, live_gen) && ok;

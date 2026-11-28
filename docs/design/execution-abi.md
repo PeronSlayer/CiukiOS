@@ -491,6 +491,35 @@ Linux runs expired timers from `TIMER_SOFTIRQ`, raised with a pending bit
 `test_timer_ring_full` and `tests/host/timer_audio_load_test.c`
 `pit_full_ring` (1000 due timers behind a full 64-entry ring).
 
+F0-46 Amendment 3 (fx-irqchain round 2, 2026-11-28; lead decisions 3 and 4,
+`docs/design/irq-continuations.md` section 9). It supersedes the fourth item
+of Amendment 2 ("served after the next tick's transfer"):
+
+- A wait notification refused by the ring (`kwait_wake_irq`, and the
+  continuation of a notification chain in `wait_irq_work`: one helper,
+  `core/sync.c` `wait_irq_request`) arms the queue's notification timer for
+  the current tick, as before, and raises the timer service's latch itself.
+  The interrupt does no timer-tree work beyond its own `ktimer_arm`: the
+  transfer to the due FIFO stays in the service.
+- `timer_work`, when its turn finds the due FIFO empty, first transfers
+  expired timers (at most `KTIMER_IRQ_BATCH`) and then serves one, so the
+  turn asked for by that raise serves the notification. It is still one
+  callback a turn, followed by `ktimer_tick(now)`.
+- A wait whose ring entry is refused is therefore served at the worker's
+  next turn (after at most one ring entry that was owed its turn), with no
+  dependence on the next 1 ms tick; the following waiters of the queue are
+  served one a turn by the service's continuation, as before.
+- The `[cpu] deferred` record prints the two fold counts apart:
+  `coalesced=` is again the ring's count alone (requests that found their
+  entry pending) and the new `latch_folds=` is the latches' (raises that
+  found the bit set). The per-millisecond reading of the trial analyses
+  (`docs/validation/fx-9-vm-clock-task.md`) is their sum, since the timer
+  service's per-tick request moved from the first to the second.
+
+Host test: `tests/host/kernel_sync_test.c` `test_timer_ring_full` (two
+waiters woken in three worker turns with the ring full and `g_ticks`
+unchanged; the interrupt transfers no timer).
+
 Amendment fx-9 (2026-10-23, `docs/validation/fx-9-vm-clock-task.md`): the
 VM clock no longer rides the shared `device-work` ring. On the T23 (trial
 423b803a) another device task exhausting the shared device budget demoted
