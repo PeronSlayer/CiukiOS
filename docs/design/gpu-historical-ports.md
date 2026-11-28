@@ -3120,3 +3120,46 @@ Done and host-tested: builder, verifier, executor record walk, chip model, Mesa 
 frontend (compiled with the kernel flags), ledger. Open: the client library that speaks the DRM exchange from the Mesa module
 and the `cm_driver` registration in opengl32/WGL for private DRM id 17; the durable 3D attempt marker (the session uses the 2D
 owner's existing fault record); exact-chip evidence on a 1023:8500; XP/Blade3D/Ai1 grammars (no public source).
+
+## Round 17b: Blade-engine and XP grammars from Trident's own ICDs (fx-tridentxp round 2, 2026-11-28)
+
+Owner decision 2026-11-28 (directive `fx-tridentxp`, Round 2): families without a public 3D grammar take it from the
+vendor's Windows OpenGL driver for interoperability (EU Directive 2009/24/EC art. 6, Italian Law 633/1941 art. 64-quater).
+The specification, every item with its capture or disassembly evidence, the input hashes and the method are in
+`trident-blade-3d-commands.md`; the harness is `tests/host/trident_vendor/` and the evidence test `test_trident_vendor.py`.
+
+### Decision 1: one Blade engine
+
+Trident's Blade 3D package (miniport IDs 9880, 8400, 8500) has one ICD with one grammar, and the captured grammar is the
+VT8601A register set. CiukiOS admits the Round 17 records for every chip X.Org drives through the Blade engine: 9880,
+8400/8420, 8500/8520, 8600/8620 (`gpuhist_trident_blade_engine`, `gpuhist_trident_blade_device`). The kernel binding
+carries the PCI device; the owner session (`tri1_layout.device`), the DRI register whitelist, the executor's per-word poll
+and the DRM entries are gated on the engine, not on 8500. Idle for the non-i1 chips is the vendor's test
+(`0x2120 & 0xf8800000`); the i1 keeps its stricter VT8601A test.
+
+### Decision 2: the vendor encodings replace the manual's where they differ
+
+Polygon opcode 0101 (the manual's 1110 is X.Org's blit opcode), sub-pixel on and Z normalisation off with Z in buffer
+units, the Z-write mode of 0x214c bits 6-5 (the manual's bit-5 polarity is the opposite of the shipped driver's), the blend
+unit with alpha testing, the alpha reference precision, the texture U/V ranges, map shift and cache bits. The builder's
+records equal the vendor's field by field for every vendor triangle within the setup limits (11 records). The vendor exceeds
+the manual's colour-delta setup limit (17 records); CiukiOS keeps the limit (software path) until a decision or a trace.
+
+### Decision 3: the XP engine gets its own grammar and executor
+
+BladeXP 9910 and XPAi1 8820 draw only through a command DMA engine. CiukiOS has the builder
+(`sdk/mesa-historical/trident_xp.c`), an independent kernel verifier (`historical/trident_xp_verify.c`) and the executor with
+the vendor's padding, kick and idle sequences (`historical/trident_xp_dma.c`), both in TRIDENT.CKM, and an independent
+chip model (`tests/host/gpuhist_trident_xpmodel.h`): first triangle, feature scene (Z always/less, blending, alpha test,
+565/8888 x Z16/Z32), executor faults, 2698 refused / 1398 accepted single-bit mutants with no write outside the owned
+surfaces. All 40 vendor XP triangle records of the colour, Z, alpha, blend and scissor scenes are reproduced word for word.
+The old 23-pair MMIO record of Round 10/11 is unchanged. XP4/XP5 (2100/2200) have no 3D evidence and are not admitted.
+
+### Status
+
+Done and host-tested: Blade-engine admission with the vendor encodings (builder, verifier, chip model, owner, driver gates;
+the whole Mesa 6.5.3 GL comparison still shows 0 differing pixels), the XP grammar, verifier, executor and chip model, the
+evidence harness and test, ledger. Open (after the fx-gpuhist round 18 merge, one Trident owner): wiring the XP executor to
+a live owner (bus-master buffer, revision-derived length shift), the Trident client library and DRM frontend for every
+Trident 3D chip, the `cm_*` module, the opengl32 family number and image staging; the XP Mesa glue (word transport);
+exact-chip evidence.

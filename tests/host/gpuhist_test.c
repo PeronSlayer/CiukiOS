@@ -257,7 +257,7 @@ static void trident_i1_packets(void)
     assert(((packet[0].value >> 20) & 511) * 8 == 32);
     assert((packet[0].value & 0xfffff) * 8 == 0);
     assert(packet[3].reg == 0x2144 && !(packet[3].value & 0x07e00000));
-    assert(packet[4].reg == 0x2130 && packet[4].value == (1u << 28));
+    assert(packet[4].reg == 0x2130 && packet[4].value == ((1u << 28) | 8u)); /* colour, sub-pixel (round 2) */
     assert(packet[5].reg == 0x213c && (packet[5].value >> 30) == 1);
     assert(packet[5].value & (1u << 28)); /* A last primitive ends the draw. */
     struct debug_vertex decoded[3];

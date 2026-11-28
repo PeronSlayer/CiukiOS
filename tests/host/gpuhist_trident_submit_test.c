@@ -396,7 +396,7 @@ static void refusal(unsigned chip)
         case 15: device.dma->this_buffer = &device.buffers[1]; break;
         case 16: device.dma->next_buffer = &device.buffers[1]; break;
         case 17: device.maps[1].size = 4096; break;
-        case 18: m.target.device = 0x9880; break;
+        case 18: m.target.device = 0x2100; break; /* XP4: no admitted grammar (9880 shares the i1 grammar, round 2) */
         case 19: m.target.colour.owner = 18; break;
         case 20:
             m.pairs *= 2; m.request.pairs = m.pairs;

@@ -33,10 +33,11 @@ static void application_primitive(tridentContextPtr t,
                                    "Trident owner access remains failed");
         return;
     }
-    /* i1 (1023:8500) draws Z, alpha test, blending and texture unit 0 through
-     * its documented scene records; everything else stays plain colour. */
+    /* The Blade engine (i1 1023:8500 and the chips sharing its grammar, round 2)
+     * draws Z, alpha test, blending and texture unit 0 through its scene
+     * records; everything else stays plain colour. */
     const int i1 = t->driScreen && t->driScreen->pDevPriv &&
-        ((TRIDENTDRIPtr)t->driScreen->pDevPriv)->deviceID == 0x8500;
+        gpuhist_trident_blade_device(((TRIDENTDRIPtr)t->driScreen->pDevPriv)->deviceID);
     int scene_error = i1 && t->glCtx ?
         gpuhist_trident_scene_state(t, &scene, &scene_texture, &scene_depth_cpp) : 0;
     const int use_scene = i1 && !scene_error &&
@@ -150,7 +151,7 @@ static void application_primitive(tridentContextPtr t,
         }
         int (*encode)(const struct gpuhist_trident_target *,
                       const struct gpuhist_trident_vertex *,
-                      struct gpuhist_pair *, unsigned) = record->deviceID == 0x8500 ?
+                      struct gpuhist_pair *, unsigned) = gpuhist_trident_blade_device(record->deviceID) ?
             gpuhist_trident_i1_packet : gpuhist_trident_xp_packet;
         /* Match Mesa's QUAD template (a,b,d), (b,c,d). Both packets are
          * validated/reserved together; a bad fourth vertex cannot submit
@@ -168,7 +169,7 @@ static void application_primitive(tridentContextPtr t,
                 encode(&target, second, packet + count, 46 - count);
             count = next < 0 ? next : count + next;
         }
-        if (count == -EOPNOTSUPP && record->deviceID == 0x8500) {
+        if (count == -EOPNOTSUPP && gpuhist_trident_blade_device(record->deviceID)) {
             trident_fallback_tri(t, input[0], input[1], input[vertices - 1]);
             if (vertices == 4) trident_fallback_tri(t, input[1], input[2], input[3]);
             return;

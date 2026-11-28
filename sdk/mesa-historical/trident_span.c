@@ -489,7 +489,7 @@ void gpuhist_trident_select_pipeline(GLcontext *ctx)
     TRIDENTDRIPtr device = t->driScreen ? t->driScreen->pDevPriv : NULL;
     /* i1 expresses Z, alpha test, blending and texture unit 0 in its documented
      * scene grammar; every other state, and XP, keeps Mesa's software path. */
-    int i1 = device && device->deviceID == 0x8500;
+    int i1 = device && gpuhist_trident_blade_device(device->deviceID);
     struct gpuhist_trident_i1_state scene;
     int software = i1 ? gpuhist_trident_scene_state(t, &scene, NULL, NULL) != 0 :
         (ctx->Texture._EnabledUnits || ctx->Depth.Test ||
@@ -506,7 +506,7 @@ void gpuhist_trident_select_pipeline(GLcontext *ctx)
     __DRIdrawablePrivate *d = t->driDrawable;
     tridentScreenPtr s = t->tridentScreen;
     TRIDENTDRIPtr record = t->driScreen->pDevPriv;
-    if (!record || (record->deviceID != 0x8500 && record->deviceID != 0x9910)) software = 1;
+    if (!record || (!gpuhist_trident_blade_device(record->deviceID) && record->deviceID != 0x9910)) software = 1;
     if (!d || d->x || d->y || d->w != (int)s->width || d->h != (int)s->height ||
         d->numClipRects != 1 || !d->pClipRects || d->pClipRects[0].x1 ||
         d->pClipRects[0].y1 || d->pClipRects[0].x2 != s->width ||

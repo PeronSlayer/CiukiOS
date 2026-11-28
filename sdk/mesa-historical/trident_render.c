@@ -98,7 +98,7 @@ int gpuhist_trident_i1_packet(const struct gpuhist_trident_target *t,
     struct gpuhist_pair packet[WORDS];
     unsigned n = 0;
     if (!t || !v || !out) return -EINVAL;
-    if (t->device != 0x8500 || (t->cpp != 2 && t->cpp != 4))
+    if (!gpuhist_trident_blade_device(t->device) || (t->cpp != 2 && t->cpp != 4))
         return -EOPNOTSUPP;
     if (!t->width || !t->height || t->width > 4095 || t->height > 4095 ||
         t->pitch_pixels < t->width || t->pitch_pixels > 4088 ||
@@ -143,8 +143,10 @@ int gpuhist_trident_i1_packet(const struct gpuhist_trident_target *t,
                  ((t->pitch_pixels / 8) << 20) | (t->offset / 8));
     PAIR(0x2154, (t->y1 << 16) | t->x1);
     PAIR(0x2158, ((t->y2 - 1) << 16) | (t->x2 - 1));
-    PAIR(0x2144, 0xe0080001u); /* Polygon, opaque source, clip, surface 0. */
-    PAIR(0x2130, 0x10000000u); /* Colour present; no Z/W/texture/specular/fog. */
+    /* Polygon (opcode 0101 as Trident's Blade 3D ICD issues it), opaque
+     * source, clip, surface 0. */
+    PAIR(0x2144, 0x50080001u);
+    PAIR(0x2130, 0x10000008u); /* Colour present, sub-pixel precision. */
     PAIR(0x213c, 0x50200002u); /* SE, last, three new vertices, provoking 2. */
     for (unsigned i = 0; i < 3; ++i) {
         uint32_t x, y;
@@ -167,9 +169,13 @@ int gpuhist_trident_i1_packet(const struct gpuhist_trident_target *t,
  * (drawing command, Z function, texture function, alpha function, texture
  * control/colour/boundary, destination/Z/texture base registers). One
  * stateless record per triangle so the kernel executor can verify and drain
- * at record granularity. Exact-chip items (hardware-support ledger): units of
- * U/V/W for the setup engine, Z normalisation by attribute bit 6, texture
- * cache bit 6 of the boundary register. */
+ * at record granularity. Where the manual and Trident's own Blade 3D ICD
+ * differ, the ICD's encoding is used (docs/design/trident-blade-3d-commands.md,
+ * fx-tridentxp round 2): polygon opcode 0101, sub-pixel precision on and Z
+ * normalisation off with Z sent in buffer units, alpha reference bits 2-0
+ * clear, U/V ranges in the texture function/boundary registers with the map
+ * shift on and the cache off. Exact-chip items (hardware-support ledger):
+ * units of W, the alpha-reference precision. */
 static unsigned texel_bytes(unsigned format) { return format == TRIDENT_TEXEL_8888 ? 4 : 2; }
 
 static int i1_texture_ok(const struct gpuhist_trident_target *t,
@@ -203,7 +209,7 @@ int gpuhist_trident_i1_scene_packet(const struct gpuhist_trident_target *t,
     struct gpuhist_pair packet[48];
     unsigned n = 0;
     if (!t || !st || !v || !out) return -EINVAL;
-    if (t->device != 0x8500 || (t->cpp != 2 && t->cpp != 4)) return -EOPNOTSUPP;
+    if (!gpuhist_trident_blade_device(t->device) || (t->cpp != 2 && t->cpp != 4)) return -EOPNOTSUPP;
     if (!t->width || !t->height || t->width > 4095 || t->height > 4095 ||
         t->pitch_pixels < t->width || t->pitch_pixels > 4088 ||
         (t->pitch_pixels & 7) || (t->offset & 7) || t->offset >= 0x800000 ||
@@ -211,7 +217,8 @@ int gpuhist_trident_i1_scene_packet(const struct gpuhist_trident_target *t,
         t->x1 >= t->x2 || t->y1 >= t->y2 || t->x2 > t->width || t->y2 > t->height)
         return -EINVAL;
     const unsigned z = !!st->z_test, tex = !!st->texture, persp = tex && st->perspective;
-    const unsigned atest = !!st->alpha_test, blend = !!st->blend;
+    /* The vendor ICD runs the blend unit (ONE, ZERO) whenever it alpha-tests. */
+    const unsigned atest = !!st->alpha_test, blend = !!st->blend || atest;
     if (st->perspective > 1 || st->z_write > 1 || st->z_test > 1 || st->z_function > 7 ||
         st->alpha_function > 7 || st->src_factor > 10 || st->dst_factor > 7 ||
         !(st->src_factor < 2 || st->src_factor >= 4) || st->texture > 1 || st->alpha_test > 1 ||
@@ -285,18 +292,21 @@ int gpuhist_trident_i1_scene_packet(const struct gpuhist_trident_target *t,
                  ((t->pitch_pixels / 8) << 20) | (t->offset / 8));
     PAIR(0x2154, (t->y1 << 16) | t->x1);
     PAIR(0x2158, ((t->y2 - 1) << 16) | (t->x2 - 1));
-    PAIR(0x2144, 0xe0080001u | (z << 26) | (atest << 25) | (tex << 24) | (blend << 23));
+    PAIR(0x2144, 0x50080001u | (z << 26) | (atest << 25) | (tex << 24) | (blend << 23));
     if (z) {
         PAIR(0x21d8, (t->depth_cpp == 4 ? 1u << 30 : 0) |
                      ((t->depth_pitch_pixels / 8) << 20) | (t->depth_offset / 8));
-        PAIR(0x214c, (st->z_write ? 0x20u : 0) | st->z_function);
+        /* Z-write mode in bits 6-5 as Trident's Blade 3D ICD programs it
+         * (the manual's bit-5 polarity is the opposite): 00 write, 01 no
+         * write (glDepthMask(GL_FALSE)), 10 write where the alpha test passed. */
+        PAIR(0x214c, (!st->z_write ? 0x20u : atest ? 0x40u : 0) | st->z_function);
     }
     if (atest || blend) {
         PAIR(0x217c, 0);
         PAIR(0x2180, (t->cpp == 2 ? 1u << 23 : 0) |
-             (atest ? (st->alpha_function << 16) | ((unsigned)st->alpha_reference << 8) :
-                      7u << 16) |
-             (blend ? (st->dst_factor << 4) | st->src_factor : TRIDENT_BF_ZERO << 4 | TRIDENT_BF_ONE));
+             /* Without alpha testing the vendor leaves the function at 0. */
+             (atest ? (st->alpha_function << 16) | ((unsigned)(st->alpha_reference & 0xf8u) << 8) : 0) |
+             (st->blend ? (st->dst_factor << 4) | st->src_factor : TRIDENT_BF_ZERO << 4 | TRIDENT_BF_ONE));
     }
     if (tex) {
         const struct gpuhist_trident_i1_texture *x = &st->tex;
@@ -306,12 +316,13 @@ int gpuhist_trident_i1_scene_packet(const struct gpuhist_trident_target *t,
                      (x->texel_format << 12) | (x->levels << 8) |
                      (x->log2_height << 4) | x->log2_width);
         PAIR(0x21a4, ((uint32_t)x->constant_alpha << 24) | x->colour_key);
-        PAIR(0x21ac, 0x40);
-        PAIR(0x2150, (x->alpha_function << 2) | x->colour_function);
+        PAIR(0x21ac, (((1u << x->log2_height) - 1u) << 22) | 0x20u);
+        PAIR(0x2150, (((1u << x->log2_width) - 1u) << 22) | (x->alpha_function << 2) | x->colour_function);
         for (unsigned l = 0; l <= x->levels; ++l) PAIR(0x21dc + l * 4, x->base[l]);
     }
     PAIR(0x2130, ((uint32_t)z << 31) | ((uint32_t)tex << 30) | ((uint32_t)persp << 29) |
-                 (1u << 28) | ((uint32_t)z << 6));
+                 (1u << 28) | 8u);
+    const float zscale = t->depth_cpp == 4 ? 8388608.f : 16776960.f;
     PAIR(0x213c, 0x50200002u);
     unsigned reg = 0x2140;
     for (unsigned i = 0; i < 3; ++i) {
@@ -322,7 +333,7 @@ int gpuhist_trident_i1_scene_packet(const struct gpuhist_trident_target *t,
             memcpy(&b, &v[i].u, 4); PAIR(reg, b); reg += 4;
             memcpy(&b, &v[i].v, 4); PAIR(reg, b); reg += 4;
         }
-        if (z) { memcpy(&b, &v[i].z, 4); PAIR(reg, b); reg += 4; }
+        if (z) { float zz = v[i].z * zscale; memcpy(&b, &zz, 4); PAIR(reg, b); reg += 4; }
         memcpy(&b, &v[i].x, 4); PAIR(reg, b); reg += 4;
         memcpy(&b, &v[i].y, 4); PAIR(reg, b); reg += 4;
     }

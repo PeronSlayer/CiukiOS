@@ -5,6 +5,15 @@
 #ifndef CIUKI_GPUHIST_TRIDENT_RENDER_H
 #define CIUKI_GPUHIST_TRIDENT_RENDER_H
 #include "probe.h"
+/* The Trident Blade engine (GEbase 0x2100 3D registers): Blade3D 9880,
+ * CyberBlade i7 8400/8420, i1 8500/8520, Ai1 8600/8620. One grammar, from the
+ * VT8601A manual and Trident's own Blade 3D ICD
+ * (docs/design/trident-blade-3d-commands.md). The XP engine differs. */
+static inline int gpuhist_trident_blade_device(unsigned device)
+{
+    return device == 0x9880 || device == 0x8400 || device == 0x8420 || device == 0x8500 ||
+           device == 0x8520 || device == 0x8600 || device == 0x8620;
+}
 struct gpuhist_trident_target {
     unsigned device;
     unsigned width;

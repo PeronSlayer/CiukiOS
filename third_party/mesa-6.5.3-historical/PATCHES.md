@@ -378,3 +378,27 @@ Only the i1 gains a scene grammar: XP (1023:9910) keeps the Round 10/11 colour q
   viewport matrix disagree after context creation), perspective only when 1/w varies, texture residency before encoding, a
   failed residency or a setup-limit refusal falls back per primitive. A quad stays atomic.
 - `build.py`: the copy of `trident_context.h` gains `struct gpuhist_trident_textures gpuhist_tex;` next to the Round 11 `gpuhist_cpu`.
+
+## Round 17b: Blade-engine and XP grammars from Trident's own ICDs (fx-tridentxp round 2)
+
+Owner decision 2026-11-28: grammars without a public reference are derived from the vendor's Windows OpenGL driver for
+interoperability (EU Directive 2009/24/EC art. 6, Italian Law 633/1941 art. 64-quater). Evidence and method:
+`docs/design/trident-blade-3d-commands.md` (captures of Trident's Windows 2000 Blade 3D and Blade XP ICDs in
+`tests/host/trident_vendor/`, disassembly of their display drivers). No vendor code, table or string is in the tree. The archive
+and every exposed upstream file stay byte-identical; all changes are CiukiOS code in `sdk/mesa-historical/`.
+
+- `trident_render.h`: `gpuhist_trident_blade_device` (9880, 8400/8420, 8500/8520, 8600/8620: one Blade engine).
+- `trident_render.c`: both Blade builders admit every Blade-engine ID; the Round 17 encodings that differ from the vendor ICD are
+  replaced by the vendor's: polygon opcode 0101 (`0x50080001`; the manual's 1110 is X.Org's blit opcode), setup attribute bit 3
+  (sub-pixel) on and bit 6 (Z normalisation) off with Z sent in buffer units (x 0xffff00 for 16-bit Z, x 2^23 in a 32-bit slot),
+  the Z-write mode of 0x214c bits 6-5 (00 write, 01 no write, 10 write where alpha passed), the blend unit on (ONE, ZERO) whenever
+  alpha testing, the alpha reference masked to bits 7-3 and the function 0 without alpha testing, Max U/Max V in the texture
+  function/boundary registers with map shift on and the texture cache off.
+- `trident_probe.c`, `trident_span.c`: `deviceID == 0x8500` checks become `gpuhist_trident_blade_device(deviceID)`.
+- New `trident_xp.c`/`trident_xp.h` (not yet linked into the module; the XP client transport carries words, not pairs): the Blade XP
+  (9910, 8820) scene record in the command-DMA grammar of Trident's Blade XP ICD (register tags, format word, draw word, vertices
+  X Y [Z] ARGB; Z test/write/function, alpha test, blending, colour/back target, 565/8888, Z16/Z32).
+
+The builders' records equal the vendor ICD's records field by field for the same GL state (`tests/host/test_trident_vendor.py`:
+11 Blade triangle records, 40 XP triangle records).
+

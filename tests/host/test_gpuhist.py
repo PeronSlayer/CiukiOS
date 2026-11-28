@@ -446,6 +446,36 @@ class HistoricalGPU(unittest.TestCase):
                             '-lm', '-o', str(binary)], check=True)
             subprocess.run([str(binary)], check=True, timeout=120)
 
+    def test_trident_xp_scene(self):
+        """fx-tridentxp round 2: Blade XP command-DMA grammar, builder -> kernel verifier -> executor -> chip model,
+        mutation sweep, and the new kernel units as canonical i686 without FPU/SIMD."""
+        parent = ROOT / 'build/host'
+        parent.mkdir(parents=True, exist_ok=True)
+        historical = ROOT / 'src/kernel/drivers/video/historical'
+        with tempfile.TemporaryDirectory(prefix='gpuhist-xpscene-', dir=parent) as temp:
+            out = Path(temp)
+            flags = ['-std=c17', '-O1', '-g', '-Wall', '-Wextra', '-Werror',
+                     '-fsanitize=address,undefined', '-fno-sanitize-recover=all',
+                     '-fno-omit-frame-pointer', '-I', str(ROOT / 'src/kernel/include')]
+            binary = out / 'xpscene'
+            subprocess.run(['clang', *flags, str(historical / 'trident_xp_verify.c'),
+                            str(historical / 'trident_xp_dma.c'),
+                            str(ROOT / 'sdk/mesa-historical/trident_xp.c'),
+                            str(ROOT / 'tests/host/gpuhist_trident_xpscene_test.c'),
+                            '-lm', '-o', str(binary)], check=True)
+            subprocess.run([str(binary)], check=True, timeout=600)
+            kernel = runpy.run_path(str(ROOT / 'scripts/build_kernel.py'))
+            for name, symbols in (('trident_xp_verify.c', {'gpuhist_trident_xp_verify', 'gpuhist_trident_xp_record_words'}),
+                                  ('trident_xp_dma.c', {'gpuhist_trident_xp_idle', 'gpuhist_trident_xp_submit'})):
+                obj = out / (name + '.o')
+                subprocess.run(['clang', *kernel['CFLAGS'], '-I', str(ROOT / 'src/kernel/include'),
+                                '-c', str(historical / name), '-o', str(obj)], check=True)
+                self.assertEqual(RECIPE['strong_symbols'](obj), symbols)
+                assembly = subprocess.check_output(['objdump', '-d', '--no-show-raw-insn', str(obj)], text=True)
+                self.assertEqual(kernel['audit_disassembly'](assembly, {}), [], name)
+                self.assertFalse(re.search(r'\b(?:xmm\d+|mm[0-7]|st\([0-7]\)|fld\w*|fst\w*|fadd\w*|fmul\w*)\b', assembly))
+            print('Trident XP command-DMA units: canonical i686, no FPU/SIMD PASS', flush=True)
+
     def test_trident_i1_3d_owner(self):
         """fx-tridentxp: the retained i1 3D session (plan, ownership, whole-stream verification, transfers,
         revoke, hand-back) on the independent chip model, and every new kernel unit as canonical i686."""

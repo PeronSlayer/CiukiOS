@@ -10,8 +10,9 @@
  * binding built here from the owner's numbers (never a client record), and
  * executed record by record with the engine drained between records. The
  * layout, grammar and sources: docs/design/gpu-historical-ports.md, "Round 17".
- * No public ABI. Only the i1 grammar is admitted: XP and every other Blade
- * engine have no documented scene grammar. */
+ * No public ABI. The Blade-engine grammar is admitted for every chip that
+ * carries that engine (gpuhist_trident_blade_engine: Blade3D, CyberBlade
+ * i7/i1/Ai1; fx-tridentxp round 2); the XP engine has its own grammar. */
 #ifndef CIUKI_TRIDENT_I1_3D_H
 #define CIUKI_TRIDENT_I1_3D_H
 #include <stdbool.h>
@@ -24,6 +25,7 @@
 
 /* VRAM partition, computed from the display owner's facts only. */
 struct tri1_layout {
+    unsigned device;               /* PCI device ID, stamped by the provider (not by tri1_plan) */
     unsigned width, height, cpp;   /* cpp 2: RGB565, 4: ARGB8888 */
     unsigned pitch;                /* bytes of a colour row */
     unsigned vram_bytes;           /* all of it, the reserved cursor page included */

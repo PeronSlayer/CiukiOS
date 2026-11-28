@@ -7,8 +7,11 @@
  * centres, no silicon edge rules, no mip LOD selection (levels > 0 are
  * rejected by the model), no dither, fog or specular.
  * Conventions that are exact-chip items (ledger): W scales U/V perspective
- * weights (u = sum(l_i u_i W_i) / sum(l_i W_i)); Z in [0,1] maps to the
- * buffer's integer range with round-to-nearest. */
+ * weights (u = sum(l_i u_i W_i) / sum(l_i W_i)). Z normalisation is off as
+ * in Trident's Blade 3D ICD: Z arrives in buffer units (16-bit buffer: the
+ * value is the Z scaled to 0xffff00, stored as value/256; 32-bit slot: the
+ * value is stored as is, round-to-nearest). The polygon opcode is 0101 as
+ * the ICD issues it (fx-tridentxp round 2). */
 #ifndef GPUHIST_TRIDENT_I1MODEL_H
 #define GPUHIST_TRIDENT_I1MODEL_H
 #include <assert.h>
@@ -83,7 +86,8 @@ static void i1m_draw(struct i1m *m)
         dbase = (dest & 0xfffff) * 8;
     const uint32_t zr = m->r[0xd8 / 4];
     const unsigned zbytes = (zr >> 30) ? 4 : 2, zpitch = (zr >> 20 & 0x1ff) * 8 * zbytes, zbase = (zr & 0xfffff) * 8;
-    const unsigned zmax = zbytes == 2 ? 0xffff : 0xffffff;
+    assert((cmd >> 28) == 5 && "model: polygon opcode 0101 only");
+    assert((attr & 8u) && !(attr & 0x40u) && "model: sub-pixel on, Z normalisation off");
     struct { double x, y, z, w, u, v; uint32_t c; } p[3];
     for (unsigned i = 0; i < 3; ++i) {
         const uint32_t *q = m->vw + i * words;
@@ -148,7 +152,8 @@ static void i1m_draw(struct i1m *m)
         unsigned zv = 0, zoff = 0;
         if (ztest) {
             double zz = l[0] * p[0].z + l[1] * p[1].z + l[2] * p[2].z;
-            zv = (unsigned)floor(zz * zmax + .5);
+            zv = (unsigned)floor((zbytes == 2 ? zz / 256 : zz) + .5);
+            if (zv > (zbytes == 2 ? 0xffffu : 0xffffffu)) zv = zbytes == 2 ? 0xffffu : 0xffffffu;
             zoff = zbase + y * zpitch + x * zbytes;
             unsigned old = zbytes == 2 ? ((uint16_t)i1m_rd(m, zoff)) : i1m_rd(m, zoff) & 0xffffff;
             if (zbytes == 2) { uint16_t s; memcpy(&s, m->vram + zoff, 2); old = s; }
@@ -185,7 +190,9 @@ static void i1m_draw(struct i1m *m)
         if (dcpp == 4) { uint32_t o = 0xff000000u | ri << 16 | gi << 8 | bi; memcpy(m->vram + doff, &o, 4); }
         else { uint16_t o = (uint16_t)((ri * 31 + 127) / 255 << 11 | (gi * 63 + 127) / 255 << 5 | (bi * 31 + 127) / 255);
                memcpy(m->vram + doff, &o, 2); }
-        if (ztest && (zf >> 5 & 1)) {
+        /* Z-write mode bits 6-5 (vendor ICD): 01 = no write; 10 = write where
+         * alpha passed (alpha-failed fragments never reach this point). */
+        if (ztest && !(zf >> 5 & 1)) {
             if (zbytes == 2) { uint16_t o = (uint16_t)zv; memcpy(m->vram + zoff, &o, 2); }
             else { uint32_t o = zv; memcpy(m->vram + zoff, &o, 4); }
         }

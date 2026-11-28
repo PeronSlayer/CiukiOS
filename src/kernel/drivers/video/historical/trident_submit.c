@@ -28,9 +28,10 @@ static int drain(drm_device_t *d)
 static int write_ready(drm_device_t *d, unsigned device)
 {
     /* VT8601A rev.1.82 p.113: command buffer full and PCI write buffer
-     * nonempty. These are i1 bits, never XP's completion vocabulary.
-     * Do not wait for setup-engine idle inside a partial vertex stream. */
-    if (device != 0x8500) return ready(d);
+     * nonempty. Blade-engine bits (the same status register on every chip of
+     * the engine), never XP's completion vocabulary. Do not wait for
+     * setup-engine idle inside a partial vertex stream. */
+    if (!gpuhist_trident_blade_engine(device)) return ready(d);
     for (;;) {
         int e = ready(d);
         if (e) return e;

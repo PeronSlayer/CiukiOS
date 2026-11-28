@@ -55,6 +55,8 @@ FAMILY_FILES=(
     'sdk/mesa-historical/trident_probe.c',
     'sdk/mesa-historical/trident_render.c',
     'sdk/mesa-historical/trident_render.h',
+    'sdk/mesa-historical/trident_xp.c',     # fx-tridentxp round 2: Blade XP scene records
+    'sdk/mesa-historical/trident_xp.h',
     'sdk/mesa-historical/trident_span.c',
     'sdk/mesa-historical/trident_span.h',
     'sdk/mesa-historical/s3v_loader.c',
@@ -76,6 +78,11 @@ FAMILY_FILES=(
     'src/kernel/drivers/video/historical/trident_submit.h',
     'src/kernel/drivers/video/historical/trident_verify.c',
     'src/kernel/drivers/video/historical/trident_verify.h',
+    # fx-tridentxp round 2: the Blade XP command-DMA verifier and executor.
+    'src/kernel/drivers/video/historical/trident_xp_verify.c',
+    'src/kernel/drivers/video/historical/trident_xp_verify.h',
+    'src/kernel/drivers/video/historical/trident_xp_dma.c',
+    'src/kernel/drivers/video/historical/trident_xp_dma.h',
 )
 # Scope (lead decision, 2026-10-23): DM12 covers generic DISPLAY code only.
 # Audio (AC97 and PCI audio backends), ACPI/APM power (the Control Panel Power

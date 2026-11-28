@@ -134,17 +134,21 @@ static int dri_delay(void *ctx, unsigned us)
 }
 static bool dri_register(unsigned offset, bool write)
 {
-    /* Exact colour packet registers from the independent D5 decoders;
-     * status is read-only. Other 2D-supported IDs have no admitted grammar. */
-    if (state.pci.device != 0x8500 && state.pci.device != 0x9910) return false;
+    /* Exact packet registers from the independent D5 decoders; status is
+     * read-only. Blade-engine IDs share the i1 grammar (fx-tridentxp round 2);
+     * the XP keeps its recovered MMIO record here (its command-DMA grammar is
+     * historical/trident_xp_*.c); XP4/XP5 have no admitted grammar. */
+    const bool blade = gpuhist_trident_blade_engine(state.pci.device);
+    if (!blade && state.pci.device != 0x9910) return false;
     if (!write) {
         if (offset == 0x2120) return true;
-        /* VT8601A i1 only. Read-only completion/mode observations; none
-         * of these registers is exposed as a submission control. */
+        /* VT8601A i1 only (northbridge command list/AGP channels). Read-only
+         * completion/mode observations; none of these registers is exposed
+         * as a submission control. */
         return state.pci.device == 0x8500 && (offset == 0x2300 || offset == 0x2368 ||
             offset == 0x236c || offset == 0x2370 || offset == 0x23b0);
     }
-    if (state.pci.device == 0x8500) {
+    if (blade) {
         /* The sequential vertex window (0x2140 up, three vertices of at most
          * seven words) plus exactly the scene-grammar state registers of the
          * independent decoder (trident_verify.c): setup attribute/type,
@@ -181,8 +185,17 @@ static int dri_idle_sample(void *ctx, bool *complete)
     /* VT8601A pp.59,62-64,113. Direct CPU submission supports no command
      * lists/AGP channel. Never disable/reset an enabled queue to fake idle.
      * Include block-write busy (bit 26), absent from upstream BLADEBUSY. */
-    if (state.pci.device != 0x8500) return -EOPNOTSUPP;
+    if (!gpuhist_trident_blade_engine(state.pci.device)) return -EOPNOTSUPP;
     uint32_t list, channels, channel2, pci, agp, engine;
+    if (state.pci.device != 0x8500) {
+        /* The other Blade-engine chips carry no VT8601A northbridge queue.
+         * Idle is Trident's own test (trid3d.dll 0x51bd0, fx-tridentxp
+         * round 2): engine status bits 31-27 and 23 clear. */
+        int e = dri_read32(ctx, 0x2120, &engine);
+        if (!e) e = dri_io_ready();
+        if (!e) *complete = !(engine & 0xf8800000u);
+        return e;
+    }
     int e = dri_read32(ctx, 0x23b0, &list);
     if (!e) e = dri_read32(ctx, 0x2368, &channels);
     if (!e) e = dri_read32(ctx, 0x236c, &channel2);
@@ -362,7 +375,7 @@ static int t3d_yield(void)
 static bool t3d_eligible(void)
 {
     const struct fb_device *fb = &state.native.fb;
-    return state.pci.device == 0x8500 && state.native.ready && !state.native.quarantined &&
+    return gpuhist_trident_blade_engine(state.pci.device) && state.native.ready && !state.native.quarantined &&
         state.native.cpu_safe && state.acquired && state.ddx.screen && !state.ddx.lease && state.ddx.port &&
         !state.dri_native && !dri_gen() && !dri_op() && fb && (fb->bpp == 16 || fb->bpp == 32) &&
         fb->phys >= (uint32_t)state.pci.bar0;
@@ -372,13 +385,15 @@ int trident_3d_query(struct tri1_layout *out)
     const struct fb_device *fb = &state.native.fb;
     if (!out) return -EINVAL;
     if (!t3d_eligible()) return -EOPNOTSUPP;
-    return tri1_plan(fb->width, fb->height, fb->bpp / 8u, fb->pitch, fb->phys - (uint32_t)state.pci.bar0,
-                     state.vram, out);
+    int e = tri1_plan(fb->width, fb->height, fb->bpp / 8u, fb->pitch, fb->phys - (uint32_t)state.pci.bar0,
+                      state.vram, out);
+    if (!e) out->device = state.pci.device;
+    return e;
 }
 bool trident_3d_available(uint32_t generation)
 {
     return generation && generation == state.native.fb.generation && state.native.ready &&
-        !state.native.quarantined && state.pci.device == 0x8500 && !state.ddx.lease;
+        !state.native.quarantined && gpuhist_trident_blade_engine(state.pci.device) && !state.ddx.lease;
 }
 int trident_3d_open(unsigned process, const struct trident_3d_client *client, struct trident_3d_lease *out)
 {
@@ -456,7 +471,7 @@ static int dri_open(const struct gpuhist_dri_owner_config *input)
     int e = trident_dri_live(NULL, c.dma.generation);
     if (e) return e;
     const struct pci_func *p = state.dri_adapter;
-    if (p->device != 0x8500 && p->device != 0x9910) return -EOPNOTSUPP;
+    if (!gpuhist_trident_blade_engine(p->device) && p->device != 0x9910) return -EOPNOTSUPP;
     if (!state.native.cpu_safe || c.storage || !c.budget ||
         !c.hardware.pin_resources || !c.hardware.unpin_resources ||
         c.hardware.live != trident_dri_live || c.server.generation != c.dma.generation ||
@@ -473,7 +488,7 @@ static int dri_open(const struct gpuhist_dri_owner_config *input)
     c.hardware.delay_us = dri_delay;
     c.hardware.read32 = dri_read32;
     c.hardware.write32 = dri_write32;
-    if (p->device == 0x8500) c.hardware.idle = dri_idle;
+    if (gpuhist_trident_blade_engine(p->device)) c.hardware.idle = dri_idle;
     c.hardware.log = sv_log;
     c.hardware.port_read8 = NULL;
     c.hardware.port_write8 = NULL;

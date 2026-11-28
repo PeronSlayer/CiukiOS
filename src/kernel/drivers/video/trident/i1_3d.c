@@ -59,6 +59,7 @@ int tri1_open(struct tri1_owner *o, const struct tri1_layout *l, const struct tr
         !ops->io.now_us || !ops->io.idle || !ops->copy_from || !ops->vram || !ops->restore2d ||
         !ops->quarantine) return -EINVAL;
     if (o->state != TRI1_CLOSED) return -EBUSY;
+    if (!gpuhist_trident_blade_engine(l->device)) return -EINVAL;
     /* A layout that is not what the planner produces is not the owner's. */
     if (tri1_plan(l->width, l->height, l->cpp, l->pitch, l->front, l->vram_bytes, &check) ||
         check.back != l->back || check.depth != l->depth || check.texture != l->texture ||
@@ -72,7 +73,7 @@ int tri1_open(struct tri1_owner *o, const struct tri1_layout *l, const struct tr
     o->generation = ++o->last_generation;
     o->budget_us = 1000000u;
     o->binding = (struct gpuhist_trident_binding){.owner = client, .generation = o->generation,
-        .device = 0x8500, .width = l->width, .height = l->height, .framebuffer_bytes = l->vram_bytes,
+        .device = l->device, .width = l->width, .height = l->height, .framebuffer_bytes = l->vram_bytes,
         .x2 = l->width, .y2 = l->height,
         .colour = {.owner = client, .generation = o->generation, .offset = l->front,
                    .bytes = l->pitch * l->height, .pitch = l->pitch, .cpp = l->cpp},

@@ -87,7 +87,9 @@ static int pair(const struct gpuhist_trident_pair *p, uint32_t reg, uint32_t val
     return p->reg == reg && p->value == value && p->width == 32;
 }
 
-/* ---- i1 (VT8601A rev.1.82 pp.115-133) command records -------------------
+/* ---- Blade engine (VT8601A rev.1.82 pp.115-133, with the encodings of
+ * Trident's Blade 3D ICD where the two differ; docs/design/
+ * trident-blade-3d-commands.md) command records ------------------------------
  * One record = destination/clip/command, optional Z, alpha and texture state
  * blocks selected by the command word, the setup-engine attribute and type
  * words, then three vertices in the documented order RGBA, W, UV, Z, XY.
@@ -95,7 +97,9 @@ static int pair(const struct gpuhist_trident_pair *p, uint32_t reg, uint32_t val
  * palettes, compressed and system-memory textures, texture windows, Z bias,
  * culling, line style, partial vertices, and every environment register
  * that is not a field of the owner's bindings. */
-#define I1_CMD_BASE  0xe0080001u
+/* Opcode 0101 (polygon) as the vendor ICD issues it; the manual's 1110 is the
+ * blit opcode of X.Org blade_xaa.c. Opaque source, surface 0, clipping. */
+#define I1_CMD_BASE  0x50080001u
 #define I1_CMD_Z     (1u << 26)
 #define I1_CMD_ATEST (1u << 25)
 #define I1_CMD_TEX   (1u << 24)
@@ -160,9 +164,12 @@ static int i1_texture_block(const struct gpuhist_trident_binding *b,
         depth < 4 || tml > 8 || try_ > 8 || trx > 8 ||
         (!mip && (tml || (c & 0x00200000u))) || (mip && !tml) || (mip && tml > (trx > try_ ? trx : try_)))
         return -EINVAL;
-    if (p[1].reg != 0x21a4 || p[1].width != 32 || p[2].reg != 0x21ac || p[2].width != 32 ||
-        (p[2].value & ~0x40u) || !pair(p + 3, 0x2150, p[3].value) ||
-        (p[3].value & ~0xfu) || (p[3].value >> 2 & 3) > 2 || (p[3].value & 3) > 2)
+    /* Texture boundary and function carry the 1:1 map's U/V ranges with the
+     * map shift on and the texture cache off, as the vendor ICD programs them. */
+    const uint32_t umax = ((1u << trx) - 1u) << 22, vmax = ((1u << try_) - 1u) << 22;
+    if (p[1].reg != 0x21a4 || p[1].width != 32 || !pair(p + 2, 0x21ac, vmax | 0x20u) ||
+        !pair(p + 3, 0x2150, p[3].value) || (p[3].value & 0xffc00000u) != umax ||
+        (p[3].value & 0x003ffff0u) || (p[3].value >> 2 & 3) > 2 || (p[3].value & 3) > 2)
         return -EINVAL;
     const unsigned levels = tml + 1;
     if (left < 4 + levels) return -EINVAL;
@@ -182,6 +189,9 @@ static int i1_texture_block(const struct gpuhist_trident_binding *b,
 static int i1_vertex_values(const struct gpuhist_trident_binding *b,
                             const struct gpuhist_trident_pair *v, unsigned attr)
 {
+    /* Z in the buffer's units (Z normalisation off): 16-bit Z in
+     * [0, 0xffff00], Z in a 32-bit slot in [0, 2^23] (vendor ICD). */
+    const uint32_t zmax = b->depth.cpp == 4 ? 0x4b000000u : 0x4b7fff00u;
     const unsigned z = attr >> 31, tex = attr >> 30 & 1, persp = attr >> 29 & 1, col = attr >> 28 & 1;
     const unsigned words = col + persp + 2 * tex + z + 2;
     int64_t x[3], y[3];
@@ -198,7 +208,7 @@ static int i1_vertex_values(const struct gpuhist_trident_binding *b,
             k += 2;
         }
         if (z) { uint32_t m = q[k++].value;
-            if (m != 0x80000000u && m > 0x3f800000u) return -EINVAL; }
+            if (m != 0x80000000u && m > zmax) return -EINVAL; }
         if (coordinate(q[k].value, b->width * 8, &x[i]) ||
             coordinate(q[k + 1].value, b->height * 8 + 1, &y[i])) return -EINVAL;
     }
@@ -272,7 +282,11 @@ static int i1_record(const struct gpuhist_trident_binding *b,
         const struct gpuhist_trident_surface *z = &b->depth;
         if (!pair(p + at, 0x21d8, (z->cpp == 4 ? 1u << 30 : 0) |
                                    ((z->pitch / z->cpp / 8) << 20) | z->offset / 8) ||
-            p[at + 1].reg != 0x214c || p[at + 1].width != 32 || (p[at + 1].value & ~0x27u))
+            p[at + 1].reg != 0x214c || p[at + 1].width != 32 || (p[at + 1].value & ~0x67u) ||
+            /* Z-write mode (bits 6-5, vendor ICD): 00 write, 01 no write,
+             * 10 write where alpha passed, used exactly when alpha testing. */
+            (p[at + 1].value & 0x60u) == 0x60u ||
+            !!(p[at + 1].value & 0x40u) != (!!(cmd & I1_CMD_ATEST) && !(p[at + 1].value & 0x20u)))
             return -EINVAL;
         at += 2;
     }
@@ -281,7 +295,7 @@ static int i1_record(const struct gpuhist_trident_binding *b,
         const uint32_t f = p[at + 1].value;
         const unsigned src = f & 15, dst = f >> 4 & 15;
         if (p[at].reg != 0x217c || p[at].width != 32 || (p[at].value & 0xffff0000u) ||
-            p[at + 1].reg != 0x2180 || p[at + 1].width != 32 || (f & 0xff000000u) ||
+            p[at + 1].reg != 0x2180 || p[at + 1].width != 32 || (f & 0xff000700u) ||
             (f >> 16 & 15) > 7 || dst > 7 ||
             !(src < 2 || (src >= 4 && src <= 10))) return -EINVAL;
         at += 2;
@@ -295,7 +309,9 @@ static int i1_record(const struct gpuhist_trident_binding *b,
     if (left < at + 2) return -EINVAL;
     const uint32_t attr = p[at].value;
     const unsigned z = attr >> 31, tex = attr >> 30 & 1, persp = attr >> 29 & 1, col = attr >> 28 & 1;
-    if (!pair(p + at, 0x2130, attr) || (attr & 0x0fffffbfu) || ((attr >> 6 & 1) != z) ||
+    /* Sub-pixel precision (bit 3) on and Z normalisation (bit 6) off, as the
+     * vendor ICD sets them; nothing else besides the four parameters. */
+    if (!pair(p + at, 0x2130, attr) || (attr & 0x0ffffff7u) != 0 || !(attr & 8u) ||
         z != !!(cmd & I1_CMD_Z) || tex != !!(cmd & I1_CMD_TEX) || (persp && !tex) || !(col | tex) ||
         ((cmd & (I1_CMD_ATEST | I1_CMD_BLEND)) && !(col | tex)) ||
         !pair(p + at + 1, 0x213c, 0x50200002u)) return -EINVAL;
@@ -333,7 +349,7 @@ static int check_binding(const struct gpuhist_trident_binding *b)
         b->x1 >= b->x2 || b->y1 >= b->y2 ||
         b->x2 > b->width || b->y2 > b->height || !surface(b, &b->colour))
         return -EINVAL;
-    if (b->device == 0x8500) {
+    if (gpuhist_trident_blade_engine(b->device)) {
         if (b->colour.offset >= 0x800000 || (b->colour.offset & 7) ||
             (b->colour.pitch / b->colour.cpp & 7) ||
             b->colour.pitch / b->colour.cpp > 4088) return -EINVAL;
@@ -357,7 +373,7 @@ int gpuhist_trident_record_pairs(const struct gpuhist_trident_binding *b,
     if (!copy || !left || left > GPUHIST_TRIDENT_MAX_PAIRS) return -EINVAL;
     int e = check_binding(b);
     if (e) return e;
-    if (b->device == 0x8500) return i1_record(b, copy, left);
+    if (gpuhist_trident_blade_engine(b->device)) return i1_record(b, copy, left);
     if (left < 23) return -EINVAL;
     e = xp(b, copy);
     return e ? e : 23;
@@ -370,7 +386,7 @@ int gpuhist_trident_verify(const struct gpuhist_trident_binding *b,
     int e = check_binding(b);
     if (e) return e;
     for (unsigned at = 0; at < pairs;) {
-        int n = b->device == 0x8500 ? i1_record(b, copy + at, pairs - at) :
+        int n = gpuhist_trident_blade_engine(b->device) ? i1_record(b, copy + at, pairs - at) :
                 (pairs - at >= 23 ? xp(b, copy + at) ? -EINVAL : 23 : -EINVAL);
         if (n < 0) return n;
         at += (unsigned)n;

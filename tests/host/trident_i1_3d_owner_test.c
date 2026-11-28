@@ -69,7 +69,7 @@ static void reset(void)
 }
 static struct gpuhist_trident_target target(const struct tri1_layout *l, unsigned buffer)
 {
-    return (struct gpuhist_trident_target){.device = 0x8500, .width = l->width, .height = l->height,
+    return (struct gpuhist_trident_target){.device = l->device, .width = l->width, .height = l->height,
         .pitch_pixels = l->pitch / l->cpp, .cpp = l->cpp, .offset = buffer ? l->back : l->front,
         .depth_offset = l->depth, .depth_pitch_pixels = l->depth_pitch / l->depth_cpp,
         .depth_cpp = l->depth_cpp, .texture_offset = l->texture, .texture_bytes = l->texture_bytes,
@@ -135,6 +135,10 @@ static void session_tests(void)
     reset();
     struct tri1_ops good = ops();
     unsigned gen = 0;
+    assert(tri1_open(o, &l, &good, 9, &gen) == -EINVAL);     /* no device stamped */
+    l.device = 0x9910;
+    assert(tri1_open(o, &l, &good, 9, &gen) == -EINVAL);     /* XP engine: not this grammar */
+    l.device = 0x8500;
     struct tri1_layout bad = l; ++bad.back;
     assert(tri1_open(o, &bad, &good, 9, &gen) == -EINVAL);   /* not the planner's layout */
     struct tri1_ops partial = good; partial.vram = NULL;
@@ -233,6 +237,7 @@ static void handback_tests(void)
 {
     struct tri1_layout l;
     assert(!tri1_plan(640, 480, 2, 1280, 0, VRAM, &l));
+    l.device = 0x9880; /* Blade3D: the same engine and grammar (round 2) */
     struct tri1_owner *o = calloc(1, sizeof(*o));
     reset();
     struct tri1_ops good = ops();

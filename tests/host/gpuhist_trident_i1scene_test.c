@@ -228,8 +228,22 @@ static void builder_refusals(void)
     struct gpuhist_trident_target bad = t; bad.depth_cpp = 3;
     struct gpuhist_trident_i1_state zs = {.z_test = 1};
     assert(gpuhist_trident_i1_scene_packet(&bad, &zs, v, p, 64) == -EINVAL);
-    bad = t; bad.device = 0x9910;
-    assert(gpuhist_trident_i1_scene_packet(&bad, &zs, v, p, 64) == -EOPNOTSUPP);
+    const unsigned other[] = {0x9910, 0x8820, 0x2100, 0x2200, 0x9540};
+    for (unsigned i = 0; i < sizeof(other) / sizeof(*other); ++i) {
+        bad = t; bad.device = other[i];
+        assert(gpuhist_trident_i1_scene_packet(&bad, &zs, v, p, 64) == -EOPNOTSUPP);
+    }
+    /* Blade3D, i7, i1 DSTN and Ai1 carry the same engine (round 2): the
+     * same record as the i1's. */
+    const unsigned blade[] = {0x9880, 0x8400, 0x8420, 0x8520, 0x8600, 0x8620};
+    struct gpuhist_pair ref[64], got[64];
+    int nref = gpuhist_trident_i1_scene_packet(&t, &zs, v, ref, 64);
+    assert(nref > 0);
+    for (unsigned i = 0; i < sizeof(blade) / sizeof(*blade); ++i) {
+        bad = t; bad.device = blade[i];
+        assert(gpuhist_trident_i1_scene_packet(&bad, &zs, v, got, 64) == nref &&
+               !memcmp(ref, got, (size_t)nref * sizeof(*ref)));
+    }
     /* Degenerate triangles are a successful no-op. */
     v[1] = v[0];
     assert(gpuhist_trident_i1_scene_packet(&t, &zs, v, p, 64) == 0);

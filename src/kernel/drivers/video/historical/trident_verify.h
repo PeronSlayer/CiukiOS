@@ -8,6 +8,18 @@
 #include <stdint.h>
 
 #define GPUHIST_TRIDENT_MAX_PAIRS 4096u
+
+/* The Trident Blade engine: the GEbase 0x2100 3D register set that the VIA
+ * VT8601A rev.1.82 documents for the CyberBlade i1 and that Trident's own
+ * Windows 2000 Blade 3D OpenGL ICD drives (docs/design/
+ * trident-blade-3d-commands.md): Blade3D 9880, CyberBlade i7 8400/8420,
+ * CyberBlade i1 8500/8520, CyberBlade Ai1 8600/8620. The XP engine
+ * (9910/8820) has a different grammar. */
+static inline int gpuhist_trident_blade_engine(unsigned device)
+{
+    return device == 0x9880 || device == 0x8400 || device == 0x8420 || device == 0x8500 ||
+           device == 0x8520 || device == 0x8600 || device == 0x8620;
+}
 struct gpuhist_trident_pair {
     uint32_t reg;
     uint32_t value;

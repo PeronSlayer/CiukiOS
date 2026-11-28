@@ -110,7 +110,11 @@ static void packet_tests(unsigned device, unsigned cpp)
 #define BAD(field, val) do { b = saved; b.field = (val); \
     assert(gpuhist_trident_verify(&b, p, n) < 0); ++refused; } while (0)
     BAD(owner, 0); BAD(owner, 18); BAD(generation, 0); BAD(generation, 8);
-    BAD(device, 0x8400); BAD(device, 0x9880);
+    /* Chips without an admitted grammar; the other engine's grammar. Blade-
+     * engine IDs (9880, 8400/8420, 8500/8520, 8600/8620) share the i1 grammar
+     * (round 2) and are checked to accept below. */
+    BAD(device, 0x2100); BAD(device, 0x2200); BAD(device, 0x9540); BAD(device, 0x8820);
+    BAD(device, device == 0x8500 ? 0x9910u : 0x9880u);
     BAD(width, 0); BAD(width, 4096); BAD(height, 0); BAD(height, 4096);
     BAD(framebuffer_bytes, 1); BAD(x1, 32); BAD(y1, 32); BAD(x2, 33); BAD(y2, 33);
     BAD(colour.owner, 0); BAD(colour.owner, 18); BAD(colour.generation, 8);
@@ -126,6 +130,14 @@ static void packet_tests(unsigned device, unsigned cpp)
         BAD(colour.cpp, 2);
     }
 #undef BAD
+    if (device == 0x8500) {
+        /* Same engine, same grammar (round 2): the identical stream verifies. */
+        const unsigned blade[] = {0x9880, 0x8400, 0x8420, 0x8520, 0x8600, 0x8620};
+        for (unsigned i = 0; i < sizeof(blade) / sizeof(*blade); ++i) {
+            b = saved; b.device = blade[i];
+            assert(!gpuhist_trident_verify(&b, p, n));
+        }
+    }
     b = saved;
     const uint32_t malformed[] = {0x7f800000, 0xff800000, 0x7fffffff, 0x7f800001,
         0xbf800000, 0xffffffff, 0x80000001, bits(4096)};
