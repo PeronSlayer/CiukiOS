@@ -9,7 +9,11 @@ The original TTM AGP unit is included once by agp_ttm.c, with listed lifetime
 wrappers; agp.c binds its services to the shared requester-owned OS GART.
 port.c, pci.c and kms.c implement the matching v3.3 services and lifecycle adapters.
 The original KMS object/mode/EDID helpers, NV04-NV2x output units and five
-external monitoring drivers with their VID helper build whole. The nine
+external monitoring drivers with their VID helper build whole, as does the
+generic MXM unit (CONFIG_ACPI off for it, as Linux builds it without ACPI).
+nouveau_connector.c builds with CONFIG_ACPI/CONFIG_ACPI_BUTTON (acpi_video.h):
+acpi.c supplies its LVDS _DDC EDID and lid services from the kernel's cached
+ACPI facts. The nine
 listed KMS allocation/unwind patches, PM publication unwind, retained PCI PM
 and inaccessible-device wait-cancellation patches are applied to
 derived copies (third_party/linux-nouveau-3.3/PATCHES.md). excluded.c retains
@@ -28,7 +32,7 @@ NOUVEAU_UNITS = (
     "nouveau_drv.c", "nouveau_state.c", "nouveau_channel.c", "nouveau_mem.c", "nouveau_object.c",
     "nouveau_irq.c", "nouveau_notifier.c", "nouveau_sgdma.c", "nouveau_dma.c", "nouveau_util.c",
     "nouveau_bo.c", "nouveau_gem.c", "nouveau_ttm.c", "nouveau_ramht.c",
-    "nouveau_mm.c", "nv04_timer.c", "nv04_mc.c", "nv04_fb.c", "nv10_fb.c", "nv04_fifo.c",
+    "nouveau_mm.c", "nouveau_mxm.c", "nv04_timer.c", "nv04_mc.c", "nv04_fb.c", "nv10_fb.c", "nv04_fifo.c",
     "nv10_fifo.c", "nv04_graph.c", "nv10_graph.c", "nv20_graph.c", "nv04_instmem.c",
     "nouveau_bios.c", "nouveau_hw.c", "nouveau_calc.c", "nouveau_gpio.c", "nv10_gpio.c", "nouveau_i2c.c",
     "nouveau_pm.c", "nouveau_volt.c", "nouveau_perf.c", "nouveau_temp.c", "nv04_pm.c",
@@ -41,7 +45,7 @@ TTM_UNITS = ("ttm_bo.c", "ttm_bo_util.c", "ttm_bo_manager.c", "ttm_tt.c", "ttm_m
 CORE_UNITS = ("drm_gem.c", "drm_mm.c", "drm_hashtab.c", "drm_global.c",
               "drm_crtc.c", "drm_modes.c", "drm_edid.c", "drm_crtc_helper.c",
               "drm_encoder_slave.c", "drm_dp_i2c_helper.c")
-GLUE = ("port.c", "excluded.c", "device.c", "fence.c", "bios_platform.c", "agp.c", "agp_ttm.c", "kms.c", "i2c.c", "scanout.c", "pci.c", "monitor.c", "pm.c")
+GLUE = ("port.c", "excluded.c", "device.c", "fence.c", "bios_platform.c", "agp.c", "agp_ttm.c", "kms.c", "i2c.c", "scanout.c", "pci.c", "monitor.c", "pm.c", "acpi.c")
 
 
 PATCHES = {
@@ -132,6 +136,10 @@ def flags(source=None):
     if source is not None:
         # module_init/module_exit name the port's entry per unit (ttm_module, nouveau_drv).
         out.append(f"-DCIUKI_NV_MODULE={Path(source).stem}")
+    if source is not None and Path(source).name == "nouveau_connector.c":
+        # Before bios_access.h, which includes nouveau_drv.h: its CONFIG_ACPI
+        # block declares nouveau_acpi_edid (declarations only, no layout).
+        out += ["-include", str(HERE / "acpi_video.h")]
     if source is not None and Path(source).name in NOUVEAU_UNITS:
         out += ["-include", str(HERE / "bios_access.h")]
     if source is not None and Path(source).name == "nouveau_drv.c":

@@ -74,6 +74,10 @@ static int begin(void *ctx,struct nv_mesa_config *c) {
 }
 static int end(void *ctx,int lost) { (void)ctx;model.ends++;assert(!lost);return 0; }
 static struct nv_mesa_owner owner={.io=&io,.pci_device=0x0110,.ready=1,.begin=begin,.end=end};
+/* opengl32's 3D add-in board query (voodoo_board.c, CIUKI_DRM_VOODOO_TOKEN)
+ * reaches the bound display driver as one inline CONTROL; nv2d is no board
+ * and refuses it. It is not a nouveau wire request. */
+static unsigned board_probes;
 int gl_mesa_host_exchange(struct ciuki_w32_render3d_args *a,void *data) {
     int window_refused = window_model_open(a); /* fx-d3dsav round 5 */
     if (window_refused) return window_refused;
@@ -81,6 +85,7 @@ int gl_mesa_host_exchange(struct ciuki_w32_render3d_args *a,void *data) {
     int lease=a->token==model.token && a->generation==model.generation;
     /* fx-q3cpu round 5: through the production transport's copies. */
     int e=drm_model_dispatch(model.service,10,a,data,&fb,lease);
+    if(a->kind==CIUKI_DRM_CONTROL && a->token==CIUKI_DRM_VOODOO_TOKEN) { board_probes++; assert(e); }
     if(e) fprintf(stderr,"DRM kind=%u command=%u bytes=%u error=%d\n",a->kind,a->resource,a->bytes,e);
     return e;
 }
@@ -197,11 +202,15 @@ int main(void) {
      * GEM_NEW/INFO, GEM_PUSHBUF, BO_READ...) came back through the copy;
      * a 32-bit build sent every request as CONTROL_REF, its pushbuf arrays
      * and BO bytes copied by the port itself. */
-    printf("Nouveau wire: %u CONTROL_REF, %u inline CONTROL, %u replies (%llu bytes), %llu data bytes read, %llu written (%s build)\n",
-        drm_model.refs,drm_model.controls,drm_model.replies,(unsigned long long)drm_model.replied,
-        (unsigned long long)drm_model.data_read,(unsigned long long)drm_model.data_written,sizeof(void *)==4 ? "32-bit" : "64-bit");
-    assert(drm_model.replies && (sizeof(void *)==4 ? drm_model.refs && !drm_model.controls && drm_model.data_read :
-                                                   drm_model.controls && !drm_model.refs));
+    unsigned wire_controls=drm_model.controls-board_probes;
+    printf("Nouveau wire: %u CONTROL_REF, %u inline CONTROL, %u replies (%llu bytes), %llu data bytes read, %llu written (%s build); "
+        "%u refused add-in board queries\n",
+        drm_model.refs,wire_controls,drm_model.replies,(unsigned long long)drm_model.replied,
+        (unsigned long long)drm_model.data_read,(unsigned long long)drm_model.data_written,sizeof(void *)==4 ? "32-bit" : "64-bit",
+        board_probes);
+    assert(board_probes<=drm_model.controls);
+    assert(drm_model.replies && (sizeof(void *)==4 ? drm_model.refs && !wire_controls && drm_model.data_read :
+                                                   wire_controls && !drm_model.refs));
     assert(DeleteDC(model.dc));test_reset();free(model.service);
     assert(!gpu.pages_live);free(cookie);nvgm_free(&gpu);
     puts("WGL -> shared Mesa nouveau -> copied DRM dispatcher -> nv2d DRM driver 10 -> Linux v3.3 nouveau port: frames, share group, single buffer, software provider without qualification PASS");

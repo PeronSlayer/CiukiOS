@@ -349,7 +349,15 @@ static void run(const struct chip *chip, int bits, unsigned depth, unsigned w, u
         assert(nv_mesa_destroy(nv) == -EIO && nv_mesa_unload_ready() == -EBUSY);
         assert(model_agp.acquired && gpu.pages_live && live_allocs);
         assert(nv_mesa_poll(nv) == -EIO);
-        printf("AGP rendered then %s: DMA off, GATT/pages/bridge retained, unload/reload refused PASS\n",
+        /* The application still exits after device loss: its GL context and
+         * DRM file close against the quarantined port, which keeps refusing
+         * work and retains its kernel, page and AGP backing. */
+        glDeleteTextures(1, &t0); glDeleteTextures(1, &t1);
+        cm_destroy(ctx);
+        cm_device_close(device);
+        assert(nv_mesa_unload_ready() == -EBUSY && model_agp.acquired && gpu.pages_live && live_allocs);
+        assert(nv_mesa_poll(nv) == -EIO && !master);
+        printf("AGP rendered then %s: DMA off, client exit, GATT/pages/bridge retained, unload/reload refused PASS\n",
                agp_fault == 1 ? "hung" : "bus fault");
         return; /* intentional boot quarantine */
     }

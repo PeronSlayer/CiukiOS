@@ -26,6 +26,7 @@ void power_source_snapshot(struct power_source_snapshot *out)
 void backlight_snapshot(struct ciuki_backlight *out)
 { *out = (struct ciuki_backlight){.version = CIUKI_BACKLIGHT_VERSION, .size = sizeof(*out),
     .method = CIUKI_BACKLIGHT_ACPI, .levels = 8, .current = 3, .percent = 43, .sequence = 1}; }
+uint32_t power_source_lid(void) { return 1; }
 
 static struct nv2d model;
 static struct fb_device saved;
@@ -135,7 +136,11 @@ int nv_mesa_create(const struct nv_mesa_io *ops,const struct nv_mesa_config *c,s
     struct nv_mesa_environment env;
     assert(ops->environment && !ops->environment(NULL, &env));
     assert(env.power_provider == POWER_SOURCE_ACPI && env.ac == 1 &&
-        env.backlight_method == CIUKI_BACKLIGHT_ACPI && env.backlight_current == 3 && env.backlight_percent == 43);
+        env.backlight_method == CIUKI_BACKLIGHT_ACPI && env.backlight_current == 3 && env.backlight_percent == 43 &&
+        env.lid == 1);
+    /* The LVDS _DDC copy comes from the real core/display.c cache (none published here). */
+    uint8_t panel[128];
+    assert(ops->acpi_panel_edid && ops->acpi_panel_edid(NULL, panel, sizeof(panel)) == -ENODEV);
     if(create_error)return create_error;
     volatile uint8_t *heap=NULL;assert(!ops->heap_acquire(NULL,c->heap_first,c->heap_bytes,&heap));
     *out=calloc(1,sizeof(**out));assert(*out);(*out)->io=ops;(*out)->cfg=*c;instances++;return 0;

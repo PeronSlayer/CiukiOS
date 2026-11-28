@@ -76,6 +76,19 @@ def kernel_object():
     assert set(undefined) <= allowed, sorted(set(undefined) - allowed)
     print(f'i686 kernel object: {len(objs)} units, exports {exported}, needs only {undefined} PASS', flush=True)
 
+    def symbols(obj, *options):
+        rows = subprocess.run(['llvm-nm', *options, str(obj)], capture_output=True, text=True, check=True).stdout
+        return {l.split()[-1] for l in rows.splitlines() if l.strip()}
+    # The original LVDS detection (nouveau_connector.c, CONFIG_ACPI/CONFIG_ACPI_BUTTON
+    # only there) calls the glue's ACPI services; MXM is the original unit, not a stub.
+    lvds = {'nouveau_acpi_edid', 'acpi_lid_open'}
+    assert lvds <= symbols(out / 'nouveau_nouveau_connector.o', '-u')
+    assert lvds <= symbols(out / 'mesa_acpi.o', '--defined-only')
+    mxm = {'nouveau_mxm_init', 'nouveau_mxm_fini'}
+    assert mxm <= symbols(out / 'nouveau_nouveau_mxm.o', '--defined-only')
+    assert not mxm & symbols(out / 'mesa_excluded.o', '--defined-only')
+    print('original LVDS ACPI _DDC/lid call sites linked to the glue; original MXM unit, no stub PASS', flush=True)
+
 
 def host_build(san, out):
     recipe = load('nv_port', PORT / 'build.py')

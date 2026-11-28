@@ -1,15 +1,143 @@
 # fx-nvvieux: NV04-NV2x port continuation
 
-Latest continuation: [retained PM transaction](#retained-pm-transaction-implementation)
-and [original external monitoring drivers](#round-10-continuation-original-external-monitoring-drivers).
-The Round 10 implementation is complete: original retained-device PCI PM,
-native console/BO/CPU-map lifetimes, requester AGP and IRQ, exclusive resume
-POST and fresh framebuffer publication are implemented. Whole external
-drivers, device-bound attributes and cached platform power/backlight facts
-use the original PM notifier. Host verification and required outside-sandbox
-coverage reruns are in the report. No guest, hardware or Windows runtime
-qualification is claimed. Earlier status paragraphs below describe their
-respective rounds and are superseded by this continuation.
+Latest continuation: [Round 10 completion](#round-10-completion-verification-mxm-and-lvds-acpi-services-2026-11-27).
+Round 10 and the lane are complete on host evidence: the original v3.3
+NV04-NV2x driver builds whole (91 units) in NVIDIA.CKM with every
+NV04-NV2x-reachable upstream path, the retained PM, monitoring, MXM and
+LVDS ACPI services included. This lane's suites pass with LeakSanitizer
+and without H1/i386 exclusions; one failure of another lane's test remains
+until the merge with `main` (Radeon i686 USERPTR, fixed there by
+fx-integfix9), recorded below. No guest, hardware or Windows runtime
+qualification is claimed. Earlier status paragraphs below
+describe their respective rounds and are superseded by this section.
+
+## Round 10 completion: verification, MXM and LVDS ACPI services (2026-11-27)
+
+Date checked before this record: 2026-11-27T22:46+01:00; continued after
+the host's out-of-memory stop of all lanes, 2026-11-28T09:41+01:00.
+
+**State found.** The retained-PM/monitoring continuation was committed
+before its final verification finished: its first full runs stopped at the
+`--pm` IRQ-refusal assertion and at three K2 groups (`strcmp` undeclared in
+`mesa_platform.c`, the missing `suspend` initializer in
+`s3savage/register.c`, the display-driver model group). The committed tree
+already contained those fixes, but the complete reruns were never recorded,
+and every earlier run had LeakSanitizer disabled. This continuation reruns
+the whole set outside the sandbox with leak detection and H1/i386 enabled.
+
+**LeakSanitizer finding (test).** `mesa_nouveau_kernel_test --agp-hang` and
+`--agp-bus` returned after quarantining the port without the application's
+own teardown, leaking the client `cm_context`. The product retained exactly
+what quarantine must retain. The fault path now destroys the GL context and
+closes the DRM file against the quarantined port, as an application exits
+after device loss, and re-asserts that the port still refuses work, keeps
+DMA off and retains its kernel, page and AGP backing, on all ten models.
+
+**First H1/i386 execution.** The sandboxed runs always skipped H1/i386.
+Running them found three test-side gaps, now closed: the 32-bit nouveau
+reference wire counted opengl32's 3D add-in board query
+(`voodoo_board.c`, `CIUKI_DRM_VOODOO_TOKEN`, refused by nv2d) as a nouveau
+inline request; the GL H1 harness of the registry-less families lacked the
+`display_driver_enter/leave` entry that `render3d_native.c` uses since K2;
+the two nv2d platform fixtures lacked the new cache-only services. The GL
+harness gap, `gallium_libdrm_test.c:113` (a render node answers
+`drmSetClientCap(UNIVERSAL_PLANES)` with EACCES at `drm_ioctl_permit`) and
+`radeon_kms_cp_test.c:2846` (no forced AGP fallback, driver rule 1) are
+already fixed on `main` by fx-integfix7 (85893fd64), which this branch's
+base predates. Its four test-side changes (`tests/host/win32/gl/native_binding.c`,
+`test_gl.py`, `gallium_libdrm_test.c`, `radeon_kms_cp_test.c`) are applied
+here byte-identical to `main`, so the merge carries one copy; an earlier
+duplicate in `kernel_engine.c` was withdrawn because it would define the
+binding twice after the merge. `radeon_kms_cp_test.c:3095-3105` (i686
+USERPTR above 4 GiB) is fixed on `main` by fx-integfix9 (8786df95a), a
+Radeon production header change of another lane, not imported here.
+
+**MXM.** The Linux v3.3 `drivers/gpu/drm/nouveau/Makefile` builds
+`nouveau_mxm.o` unconditionally; `nouveau_bios_init` calls `nouveau_mxm_init`
+after I2C and before DCB parsing, `nouveau_bios_takedown` its fini
+(`nouveau_bios.c:6457,6501`). `mxm_table` needs a BIT VBIOS `'x'` entry
+(`bit_table`, `nouveau_bios.c:5298` refuses a BMP VBIOS); without one the
+unit logs "no VBIOS data, nothing to do" and leaves the DCB unchanged
+(`nouveau_mxm.c:647-686`). Its ROM shadow uses the original I2C; `_DSM`/WMI
+shadows exist only with `CONFIG_ACPI`/`CONFIG_ACPI_WMI`, which stay off for
+this unit as in a Linux build without them. The original file is now pinned
+byte-identical (SHA-256
+`a269d3ffe9d463439fd7c70b012b03fd028ba0cd6daa47f42043b02d868ab3dd`, from the pinned archive) and
+built whole; the two `excluded.c` stubs are removed. The port test requires
+the original message exactly once per load on all ten chip models.
+
+**LVDS ACPI services.** Every remaining `CONFIG_ACPI*` site of the built
+units was audited. Only two are reachable on NV04-NV2x boards, both in the
+original LVDS detection (`nouveau_connector.c:300-371`): a DCB 2.2+ LVDS
+entry with configuration bit 1 (`nouveau_bios.c:5766-5768`, GeForce4 Go-era
+tables) asks `nouveau_acpi_edid` for the panel EDID after DDC fails, and
+`CONFIG_ACPI_BUTTON` turns a connected panel into "unknown" behind a closed
+lid (`acpi_lid_open`). The others serve hybrid graphics only: `_DSM`
+mux/Optimus registration and vga_switcheroo (`nouveau_drv.c:475`,
+`nouveau_state.c:513-561`) and the `_ROM` VBIOS fetch, which
+`nouveau_acpi_rom_supported` allows only after a detected `_DSM`
+(`nouveau_acpi.c:373-391`, `nouveau_bios.c:185`). They keep Linux's
+`!CONFIG_ACPI` inlines, the upstream result on a machine without `_DSM`.
+
+Linux v3.3 semantics, read from the pinned archive: `nouveau_acpi_edid`
+accepts LVDS/eDP only and keeps `EDID_LENGTH` bytes through `kmemdup`,
+returning 0 even when that allocation fails (`nouveau_acpi.c`);
+`acpi_video_get_edid` returns the `_DDC` buffer of the video device's
+LCD-flagged output, 256 then 128 bytes (`drivers/acpi/video.c:493-529,
+1274-1336`); `acpi_lid_open` returns `!!_LID`, or -ENODEV without a lid
+device (`drivers/acpi/button.c:228-242`). The UEFI-hosted ACPI 6.5 pages
+refused automated fetches (HTTP 403); the existing CiukiOS ACPI inventory
+already encodes the Appendix B `_DDC`/`_ADR` rules (`src/kernel/acpi/inventory.c`).
+Resource Kit `wrkc30_4.htm:224,365` treats the lid as an OS power-management
+input: the kernel's ACPI provider owns `_LID` and `_DDC` evaluation.
+
+Decision and implementation, without a second AML evaluator:
+`nouveau_connector.c` alone builds with `CONFIG_ACPI`/`CONFIG_ACPI_BUTTON`
+(`mesa/acpi_video.h`, force-included before `bios_access.h` so
+`nouveau_drv.h` declares the extern service; only declarations depend on
+`CONFIG_ACPI`, no record layout). `mesa/acpi.c` implements both services
+over two cache-only owner facts: `nv_mesa_io.acpi_panel_edid`, the kernel's
+copy of the LCD output's `_DDC` buffer (`display_monitor_acpi_panel_edid`),
+and the `lid` field of the existing environment snapshot
+(`power_source_lid`, the published ACPI record's `lid_open`). Both kernel
+accessors are versioned K2 exports (NVIDIA.CKM now has 102 imports).
+
+The ACPI inventory (`src/kernel/acpi/inventory.c`) selects that copy as
+Linux does (continuation of 2026-11-28): the monitor description still
+comes from the first active `_DDC` output, while the LCD copy comes from
+the first LCD-flagged output (`_ADR` 0110h or display type 4) with `_DDC`,
+whether `_DCS` reports it active or not, because `acpi_video_get_edid`
+checks only `cap._DDC` and `flags.lcd` (`drivers/acpi/video.c:1288-1336`,
+flags from `_ADR` at `:1004-1034`). An active panel fills both from one
+evaluation; an inactive panel, or a panel after an active CRT, is evaluated
+once with `_DDC(1)` for its base block only (nouveau keeps `EDID_LENGTH`
+bytes) and never changes the description or raises a display change. The
+first LCD output wins; later ones do not overwrite it. The existing
+four-output evaluation cap and the firmware budget apply; no output is
+switched and `_DOS`/`_DSS` are untouched. Limits: Linux reads the video bus
+under the GPU's own ACPI handle (`DEVICE_ACPI_HANDLE`), the inventory the
+first LCD output in namespace order, which is the same output on the
+single-GPU NV04-NV2x machines; the lid fact follows the ACPI provider's
+cache, refreshed on every lid notification and by the 10-second source
+poll (`src/kernel/acpi/events.c`), rather than a fresh `_LID` evaluation
+per detection.
+
+Host coverage: the port suite checks that the original connector object
+imports both services from `acpi.c` and that MXM comes from the original
+unit; the KMS test covers LCD/eDP-only copies, the bound-device check,
+absent/short refusal, upstream's allocation-failure result and
+open/closed/unknown lid; `display_test.c` covers the panel copy behind a
+winning boot EDID, its independence from the monitor description, refusal
+of invalid copies and whole-block truncation; the ACPI suite
+(`tests/host/acpi/run.py`, real ACPICA AML) covers an active panel (one
+evaluation), an inactive panel, an active CRT before an inactive panel and
+two panels (the first wins); `session_power_test.c` covers the lid
+accessor. The ten chip
+models have analog DCB outputs, so no modeled LVDS panel claims a
+complete physical panel path.
+
+Exact commands, exit codes and remaining items are in the report section
+"Round 10 completion" of `build/codex/nvvieux-report.md`.
 
 ## Round 10 continuation: render console ownership research (2026-11-27)
 

@@ -26,6 +26,19 @@ the device and publishes a fresh framebuffer generation after restore.
 Complete implementation and host coverage are recorded in
 [the retained PM continuation](../validation/fx-nvvieux.md#retained-pm-transaction-implementation).
 
+**Lane status (2026-11-27, Round 10 completion).** The NV04-NV2x port is
+whole: the original v3.3 units build in NVIDIA.CKM (91 compile units, 141
+pinned original files), including the generic MXM unit and the two ACPI
+services of the original LVDS detection (`nouveau_acpi_edid` over the
+kernel's cached LCD `_DDC` copy, `acpi_lid_open` over the cached ACPI lid
+fact; `nouveau_connector.c` alone builds with `CONFIG_ACPI`/`CONFIG_ACPI_BUTTON`).
+Remaining Linux exclusions are design or chipset boundaries: Linux fbcon
+(the native console owns that lifetime), NV30+/NV50+ engines and VM,
+nouveau_acpi.c's hybrid-graphics `_DSM`/switcheroo/`_ROM` paths, the
+NV40/NV50-only backlight backend, debugfs and 32-bit compat ioctls. Paragraphs
+below that call the port incomplete describe earlier rounds. Evidence and
+limits: [Round 10 completion](../validation/fx-nvvieux.md#round-10-completion-verification-mxm-and-lvds-acpi-services-2026-11-27).
+
 Primary sources checked before implementation:
 
 - [Linux v3.3 nouveau](https://github.com/torvalds/linux/tree/v3.3/drivers/gpu/drm/nouveau),
@@ -329,7 +342,8 @@ callbacks. Refused detach or failed service retains the callback/backing and
 vetoes unload; the existing K2 linuxdrm scanner counts the private callbacks
 and context. No v6.1 device pointer or mode object is cast into v3.3.
 
-The whole port remains incomplete: the original v3.3 display units, mode
+(Round 10 first pass; completed later, see the lane status above.)
+The whole port remained incomplete: the original v3.3 display units, mode
 objects/EDID/properties/vblank/page-flip/console bridge and PM/sensor/backlight
 publication still have to be integrated. These are this lane's remaining
 work; the former shared-service lanes have closed. NOUVEAU61_LINK and the

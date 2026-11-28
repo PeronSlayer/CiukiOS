@@ -73,9 +73,12 @@ static void apm_provider(void)
      * change is a fact, a temperature step is not. */
     struct ciuki_power_status acpi = { .version = CIUKI_POWER_VERSION, .size = sizeof(acpi), .lid_open = 1, .zone_count = 1 };
     acpi.zones[0].temperature = 3000;
+    CHECK(power_source_lid() == POWER_SOURCE_UNKNOWN);   /* fx-nvvieux: no ACPI record yet */
     power_source_publish_record(POWER_SOURCE_ACPI, &acpi); CHECK(power_signals == start + 9);
+    CHECK(power_source_lid() == 1);
     acpi.zones[0].temperature = 3010; power_source_publish_record(POWER_SOURCE_ACPI, &acpi); CHECK(power_signals == start + 9);
     acpi.lid_open = 0; power_source_publish_record(POWER_SOURCE_ACPI, &acpi); CHECK(power_signals == start + 10);
+    CHECK(power_source_lid() == 0);
     /* The orderly-shutdown latch (QUERY reports STOPPED). */
     power_source_mark_stopped(); CHECK(power_signals == start + 11);
     CHECK(!other_signals);

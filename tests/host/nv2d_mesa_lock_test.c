@@ -72,6 +72,8 @@ void power_source_snapshot(struct power_source_snapshot *out)
 void backlight_snapshot(struct ciuki_backlight *out)
 { *out = (struct ciuki_backlight){.version = CIUKI_BACKLIGHT_VERSION, .size = sizeof(*out),
     .method = CIUKI_BACKLIGHT_ACPI, .levels = 8, .current = 3, .percent = 43, .sequence = 1}; }
+uint32_t power_source_lid(void) { return 1; }
+int display_monitor_acpi_panel_edid(uint8_t *out, unsigned bytes) { (void)out; (void)bytes; return -ENODEV; }
 
 /* Actual console adoption is composed in nvvieux_display_test.c. */
 int display_render3d_adopt(uint32_t generation) { (void)generation;return -EOPNOTSUPP; }

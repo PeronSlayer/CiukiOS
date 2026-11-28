@@ -301,8 +301,16 @@ static int environment_snapshot(void *ctx, struct nv_mesa_environment *out)
         .power_events = power.events, .power_error = power.error,
         .backlight_method = light.method, .backlight_current = light.current,
         .backlight_percent = light.percent, .backlight_sequence = light.sequence,
-        .backlight_error = light.error};
+        .backlight_error = light.error, .lid = power_source_lid()};
     return 0;
+}
+/* The kernel ACPI inventory owns _DDC evaluation; the port's original
+ * nouveau_acpi_edid reads the cached LCD copy through the same guard. */
+static int acpi_panel_edid(void *ctx, uint8_t *out, unsigned bytes)
+{
+    (void)ctx;
+    if (!out || !valid()) return -ENODEV;
+    return display_monitor_acpi_panel_edid(out, bytes);
 }
 static int agp_status(void *ctx) { (void)ctx; return platform.agp.error; }
 static int heap_release_sleep(void *ctx)
@@ -457,7 +465,8 @@ static const struct nv_mesa_io io = {.alloc = allocate, .free = deallocate, .rea
     .agp = &platform.agp.ops, .agp_status = agp_status, .agp_map = agp_map, .agp_unmap = agp_unmap,
     .bios_fb_map = bios_fb_map, .bios_fb_unmap = bios_fb_unmap, .bios_fb_status = bios_fb_status,
     .irq_attach = irq_attach, .irq_detach = irq_detach, .irq_status = irq_status, .heap_acquire = heap_acquire,
-    .pci_read = config_read, .pci_write = config_write, .environment = environment_snapshot, .heap_release = heap_release_sleep};
+    .pci_read = config_read, .pci_write = config_write, .environment = environment_snapshot,
+    .acpi_panel_edid = acpi_panel_edid, .heap_release = heap_release_sleep};
 
 static void release_pages(void)
 {

@@ -28,6 +28,8 @@ read-only attribute seam. Power-source and backlight snapshots reuse the
 kernel's existing cached services through versioned exports, with original
 v3.3 PM notifications serialized under the retained device's reservation.
 Unknown/error states are preserved; no native NV40/NV50 backlight is used.
+The original LVDS detection reads the kernel's cached ACPI LCD `_DDC` copy
+and lid fact (`mesa/acpi.c`); the original MXM unit is built whole.
 
 Exact donor chipset IDs nominate candidates. Explicit 00f bridge aliases
 require read-only BAR0+1800 identification; Mac-only and GeForce7 IDs refuse.

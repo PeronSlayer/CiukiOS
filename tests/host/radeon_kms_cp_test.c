@@ -2843,7 +2843,9 @@ static int t_agp_marker(void *c, int clear, int *previous)
 {
     (void)c;
     if (clear) {
-        if (agp_mk.previous) CHECK(agp_mk.fallbacks == 1 && !agp_mk.persist_error);
+        /* Driver rule 1: history and fallback-store errors are diagnostic.
+         * A successfully armed attempt clears without persisting fallback. */
+        CHECK(!agp_mk.error && agp_mk.fallbacks == 0);
         agp_mk.ends++;
         return 0;
     }

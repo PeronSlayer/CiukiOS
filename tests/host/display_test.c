@@ -582,7 +582,7 @@ static void fixture(void)
     render_console_provider=NULL;
     provider_override=NULL;cache_alias_hook=NULL;
     fixture_bound_driver = NULL;
-    monitor_acpi_blocks=0;dos_mode_cache_ready=false;memset(dos_mode_cache,0,sizeof(dos_mode_cache));
+    monitor_acpi_blocks=monitor_acpi_panel_blocks=0;dos_mode_cache_ready=false;memset(dos_mode_cache,0,sizeof(dos_mode_cache));
     free(aperture); free(window); aperture = window = 0;
     free(bank_aperture);bank_aperture=NULL;
     free(firmware_window); firmware_window=0; fullscreen_window=0;
@@ -1634,6 +1634,27 @@ static void detected_inventory_tests(void)
     assert(display_monitor_acpi(e,256,0)==1);
     assert(!display_monitor_query(&m) && (m.flags&CIUKI_MONITOR_ACPI) && !(m.flags&CIUKI_MONITOR_DDC));
     assert(m.timing_count==1 && m.timings[0].width==1920 && m.timings[0].height==1080);
+    /* fx-nvvieux: the LCD output's own _DDC copy (nouveau_acpi_edid), which
+     * the ACPI inventory selects as Linux acpi_video_get_edid does. The
+     * monitor description never fills it; it is kept behind a boot EDID that
+     * wins the description, changes nothing visible and is returned in whole
+     * blocks. */
+    uint8_t panel[CBI_EDID_BLOCKS*128];
+    assert(display_monitor_acpi_panel_edid(panel,sizeof(panel))==-ENODEV);
+    assert(display_monitor_acpi_panel_edid(panel,127)==-EINVAL && display_monitor_acpi_panel_edid(NULL,128)==-EINVAL);
+    unsigned before_changes=display_change_counter();
+    g_boot.flags|=CBI_F_EDID_VALID;memcpy(g_boot.edid,e,128);
+    assert(display_monitor_acpi(e,256,CIUKI_MONITOR_PANEL)==0 && display_change_counter()==before_changes);
+    assert(display_monitor_acpi_panel_edid(panel,sizeof(panel))==-ENODEV);
+    assert(display_monitor_acpi_panel(NULL,128)==-EINVAL && display_monitor_acpi_panel(e,127)==-EINVAL &&
+           display_monitor_acpi_panel(e,sizeof(panel)+128)==-EINVAL);
+    e[127]^=1;assert(display_monitor_acpi_panel(e,128)==-EINVAL);e[127]^=1;
+    assert(display_monitor_acpi_panel_edid(panel,sizeof(panel))==-ENODEV);
+    assert(display_monitor_acpi_panel(e,256)==0 && display_change_counter()==before_changes);
+    assert(display_monitor_acpi_panel_edid(panel,sizeof(panel))==256 && !memcmp(panel,e,256));
+    memset(panel,0,sizeof(panel));
+    assert(display_monitor_acpi_panel_edid(panel,200)==128 && !memcmp(panel,e,128) && !panel[128]);
+    g_boot.flags&=~CBI_F_EDID_VALID;memset(g_boot.edid,0,sizeof(g_boot.edid));
     e[127]^=1;assert(display_monitor_acpi(e,256,0)==-EINVAL);
     monitor_acpi_blocks=0;
     fixture();g_boot.display.mode_count=3;
@@ -1643,7 +1664,7 @@ static void detected_inventory_tests(void)
     assert(f->present && f->bpp==8 && f->red_size==3 && f->red_pos==5 && f->green_size==3 && f->blue_size==2);
     struct fb_rect pixel={0,0,1,1};
     swdib_fill(f,&pixel,swdib_pack(f,0xff0000));assert(f->mapped[0]==0xe0);
-    puts("PASS fx-edid inventory: no-EDID native panel, common desktop/DOS tuples, active-panel limits, current retention, inactive VBE panel and copied ACPI/CTA data");
+    puts("PASS fx-edid inventory: no-EDID native panel, common desktop/DOS tuples, active-panel limits, current retention, inactive VBE panel and copied ACPI/CTA data, retained LCD _DDC copy");
 }
 static void fullscreen_mode_tests(void)
 {

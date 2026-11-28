@@ -1,9 +1,12 @@
 /* SPDX-License-Identifier: MIT
  * Original v3.3 object/property/EDID/page-flip core and private IRQ/event
  * services, linked from the production objects. No hardware output claim. */
+#include "acpi_video.h" /* the CONFIG_ACPI declarations of the LVDS services */
 #include "port.h"
 #include "nouveau_drv.h"
 #include "nouveau_crtc.h"
+#include "nouveau_connector.h"
+#include <acpi/button.h>
 #include "drm_crtc_helper.h"
 #include "drm_edid.h"
 #include "../../src/kernel/drivers/video/linuxdrm/linuxdrm.h"
@@ -27,7 +30,29 @@ static int enable(struct drm_device *d, int crtc)
 static void disable(struct drm_device *d, int crtc)
 { CHECK(d == &dev && crtc >= 0 && crtc < 2); disables++; }
 static struct drm_driver driver = {.driver_features = DRIVER_MODESET, .enable_vblank = enable, .disable_vblank = disable};
-static const struct nv_mesa_io io = {.alloc = alloc, .free = release, .now_ns = clock_ns};
+/* Cached ACPI facts of the bound owner (nouveau_acpi_edid, acpi_lid_open). */
+static int panel_result = -ENODEV, environment_error;
+static unsigned panel_calls;
+static u8 panel_block[2 * EDID_LENGTH];
+static uint32_t lid_state = UINT32_MAX;
+static int panel_edid(void *ctx, uint8_t *out, unsigned bytes)
+{
+    (void)ctx; panel_calls++;
+    CHECK(out && bytes == EDID_LENGTH);
+    if (panel_result < 0) return panel_result;
+    unsigned copied = (unsigned)panel_result < bytes ? (unsigned)panel_result : bytes;
+    memcpy(out, panel_block, copied);
+    return (int)copied;
+}
+static int environment(void *ctx, struct nv_mesa_environment *out)
+{
+    (void)ctx;
+    if (environment_error) return environment_error;
+    *out = (struct nv_mesa_environment){.power_provider = 1, .ac = UINT32_MAX, .lid = lid_state};
+    return 0;
+}
+static const struct nv_mesa_io io = {.alloc = alloc, .free = release, .now_ns = clock_ns,
+    .acpi_panel_edid = panel_edid, .environment = environment};
 static int configure(struct drm_mode_set *set) { set->crtc->fb = set->fb; return 0; }
 static int flip_error;
 static int flip(struct drm_crtc *crtc, struct drm_framebuffer *fb, struct drm_pending_vblank_event *event)
@@ -75,6 +100,43 @@ static int modes_from_ddc(struct drm_connector *c)
     drm_mode_connector_update_edid_property(c, edid);
     kfree(edid);
     return count;
+}
+/* nouveau_connector.c:336-371 (LVDS): nouveau_acpi_edid keeps EDID_LENGTH
+ * bytes of the LCD _DDC copy, refuses other connector types and devices;
+ * acpi_lid_open reports _LID as drivers/acpi/button.c does. */
+static void acpi_services(void)
+{
+    static struct nouveau_connector c;
+    static struct drm_device other;
+    c.base.connector_type = DRM_MODE_CONNECTOR_VGA;
+    CHECK(nouveau_acpi_edid(&dev, &c.base) == -EINVAL && !panel_calls);
+    c.base.connector_type = DRM_MODE_CONNECTOR_LVDS;
+    CHECK(nouveau_acpi_edid(&other, &c.base) == -ENODEV && !panel_calls);
+    panel_result = -ENODEV;
+    CHECK(nouveau_acpi_edid(&dev, &c.base) == -ENODEV && panel_calls == 1 && !c.edid);
+    panel_result = 64;
+    CHECK(nouveau_acpi_edid(&dev, &c.base) == -ENODEV && panel_calls == 2 && !c.edid);
+    for (unsigned i = 0; i < sizeof(panel_block); i++) panel_block[i] = (u8)(i * 7 + 1);
+    unsigned before = live;
+    panel_result = 2 * EDID_LENGTH;
+    CHECK(!nouveau_acpi_edid(&dev, &c.base) && c.edid && live == before + 1);
+    CHECK(!memcmp(c.edid, panel_block, EDID_LENGTH));
+    kfree(c.edid); c.edid = NULL;
+    c.base.connector_type = DRM_MODE_CONNECTOR_eDP;
+    CHECK(!nouveau_acpi_edid(&dev, &c.base) && c.edid && !memcmp(c.edid, panel_block, EDID_LENGTH));
+    kfree(c.edid); c.edid = NULL;
+    /* Upstream reports the panel even when kmemdup fails; the connector
+     * then falls back to the VBIOS native mode (nouveau_connector_get_modes). */
+    fail_at = calls + 1;
+    CHECK(!nouveau_acpi_edid(&dev, &c.base) && !c.edid && live == before); fail_at = 0;
+    CHECK(acpi_lid_open() == -ENODEV);
+    lid_state = 0; CHECK(acpi_lid_open() == 0);
+    lid_state = 1; CHECK(acpi_lid_open() == 1);
+    lid_state = 2; CHECK(acpi_lid_open() == -ENODEV);
+    environment_error = -ENODEV; lid_state = 1; CHECK(acpi_lid_open() == -ENODEV); environment_error = 0;
+    lid_state = UINT32_MAX; panel_result = -ENODEV;
+    printf("v3.3 LVDS ACPI services: LCD/eDP-only cached _DDC copy, bound device, short/absent refusal, "
+           "upstream OOM result, lid open/closed/unknown PASS\n");
 }
 int main(void)
 {
@@ -199,6 +261,7 @@ int main(void)
     crtc.fb = NULL; for (unsigned i = 0; i < 2; i++) drm_framebuffer_cleanup(&fb[i]);
     drm_mode_config_cleanup(&dev);
     for (unsigned i = 0; i < ARRAY_SIZE(dev.published_connectors); i++) CHECK(!dev.published_connectors[i]);
+    acpi_services();
     CHECK(!live && !port.allocations);
     printf("v3.3 KMS: objects/properties, EDID+I2C, vblank/modeset, original flip completion, event read/fault/close, clean lifetime PASS\n");
     return 0;

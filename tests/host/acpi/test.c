@@ -9,13 +9,19 @@ void *fw_inventory_storage(size_t bytes) { return calloc(1, bytes); }
 #include <sys/mman.h>
 #include "internal.h"
 #include <ciuki/registry.h>
-static unsigned ddc_copies,ddc_bytes;
+static unsigned ddc_copies,ddc_bytes,ddc_flags,ddc_product,panel_copies,panel_product;
 int display_monitor_acpi(const uint8_t *e,unsigned bytes,unsigned panel_flags)
 {
     assert(e && bytes>=128 && bytes<=512 && e[18]==1 && e[19]==4);
     unsigned sum=0;for (unsigned i=0;i<128;i++) sum+=e[i];assert(!(sum&255));
-    assert(panel_flags==36); /* PANEL | PANEL_ACTIVE, standard internal LCD _ADR */
-    ddc_copies++;ddc_bytes=bytes;return 1;
+    ddc_copies++;ddc_bytes=bytes;ddc_flags=panel_flags;ddc_product=e[10];return 1;
+}
+/* fx-nvvieux: the LCD output's copy (Linux acpi_video_get_edid(LCD)), base block. */
+int display_monitor_acpi_panel(const uint8_t *e,unsigned bytes)
+{
+    assert(e && bytes==128 && e[18]==1 && e[19]==4);
+    unsigned sum=0;for (unsigned i=0;i<128;i++) sum+=e[i];assert(!(sum&255));
+    panel_copies++;panel_product=e[10];return 0;
 }
 
 static unsigned char *rom;
@@ -221,10 +227,20 @@ int main(int argc, char **argv)
         }
         if (!strncmp(scenario,"ddc",3)) {
             assert(!s);
-            if (!strcmp(scenario,"ddc-short") || !strcmp(scenario,"ddc-checksum") || !strcmp(scenario,"ddc-inactive")) assert(!ddc_copies);
-            else if (!strcmp(scenario,"ddc-extensions")) assert(ddc_copies==2 && ddc_bytes==256);
-            else assert(ddc_copies==1 && ddc_bytes==128);
-            printf("PASS acpi %s: copied=%u bytes=%u, namespace buffers freed\n",scenario,ddc_copies,ddc_bytes);
+            if (!strcmp(scenario,"ddc-short") || !strcmp(scenario,"ddc-checksum")) assert(!ddc_copies && !panel_copies);
+            else if (!strcmp(scenario,"ddc-inactive")) assert(!ddc_copies && panel_copies==1 && !panel_product);
+            else if (!strcmp(scenario,"ddc-crt-panel"))
+                assert(ddc_copies==1 && ddc_bytes==128 && !ddc_flags && ddc_product==0x11 && panel_copies==1 && panel_product==0x22);
+            else if (!strcmp(scenario,"ddc-two-panels"))
+                assert(ddc_copies==1 && ddc_bytes==128 && ddc_flags==36 && ddc_product==0x33 && panel_copies==1 && panel_product==0x22);
+            else {
+                /* PANEL | PANEL_ACTIVE, standard internal LCD _ADR; one evaluation fills both. */
+                assert(ddc_flags==36 && panel_copies==1 && !panel_product);
+                if (!strcmp(scenario,"ddc-extensions")) assert(ddc_copies==2 && ddc_bytes==256);
+                else assert(ddc_copies==1 && ddc_bytes==128);
+            }
+            printf("PASS acpi %s: copied=%u bytes=%u flags=%u, LCD copies=%u product=%02x, namespace buffers freed\n",
+                   scenario,ddc_copies,ddc_bytes,ddc_flags,panel_copies,panel_product);
         } else if (!strcmp(scenario, "inventory") || !strcmp(scenario, "ssdt") || !strcmp(scenario, "page") || !strcmp(scenario, "pnp") || !strcmp(scenario, "rsdt")) {
             /* ACPICA's predefined _SB_ and _TZ_ device containers are part
              * of the hierarchy, in addition to the seven fixture devices. */

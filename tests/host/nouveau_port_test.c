@@ -92,6 +92,8 @@ static unsigned flip_oom_point;
 static unsigned kms_fail_point, kms_allocations;
 static unsigned kms_refused, kms_recovered;
 static bool kms_active, kms_injected;
+/* Original nouveau_mxm_init on a VBIOS without a BIT 'x' MXM table. */
+static unsigned mxm_absent;
 static uint8_t rom_image[65536];
 static uint32_t rom_bytes;
 static unsigned rom_copies, bios_maps, bios_unmaps;
@@ -114,7 +116,7 @@ static int t_environment(void *ctx, struct nv_mesa_environment *out)
 {
     (void)ctx;
     *out = (struct nv_mesa_environment){.power_provider = 1, .ac = platform_ac,
-        .backlight_current = UINT32_MAX, .backlight_percent = UINT32_MAX};
+        .backlight_current = UINT32_MAX, .backlight_percent = UINT32_MAX, .lid = UINT32_MAX};
     return 0;
 }
 static int t_irq_attach(void *ctx, int (*service)(void *), void *private_context)
@@ -264,6 +266,7 @@ static void t_log(void *c, const char *line) {
     else if (strstr(line, "nouveau port: KMS initialization")) { kms_allocations = 0; kms_active = true; }
     if (mismatch_hang && strstr(line, "detected, owner says")) gpu.hung = 1;
     if (strstr(line, "quarantine reason=")) snprintf(fault_record, sizeof(fault_record), "%s", line);
+    if (strstr(line, "MXM: no VBIOS data, nothing to do")) mxm_absent++;
     if (verbose) fprintf(stderr, "%s", line);
 }
 static const struct nv_mesa_io io = {
@@ -421,6 +424,7 @@ static void run(const struct chip *chip)
     nvgm_init(&gpu, chip->chipset, chip->device, vram);
     if (unposted) memset(gpu.crtc, 0, sizeof(gpu.crtc));
     rom_bytes = rom_copies = bios_maps = bios_unmaps = 0;
+    mxm_absent = 0;
     uint8_t *rom = (uint8_t *)gpu.regs + 0x300000;
     unsigned scanout_output = 0, scanout_head = 0;
     if (scanout_dcb && chip->chipset >= 0x10) {
@@ -517,6 +521,9 @@ static void run(const struct chip *chip)
         return;
     }
     if (e) { fprintf(stderr, "%s: create %d\n", chip->name, e); abort(); }
+    /* nouveau_bios_init ran the original MXM unit once; the BMP ROM has no
+     * BIT 'x' table, so it keeps the DCB unchanged (nouveau_mxm.c:647-653). */
+    assert(mxm_absent == 1);
     /* Original nouveau_pm.c registers its real notifier; the private
      * polling bridge copies platform facts and calls it under the owner. */
     struct nv_mesa_attribute attribute;

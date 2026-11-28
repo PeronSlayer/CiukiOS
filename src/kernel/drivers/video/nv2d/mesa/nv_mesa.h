@@ -42,6 +42,7 @@ struct nv_mesa_environment {
     uint32_t backlight_percent;
     uint32_t backlight_sequence;
     int32_t backlight_error;
+    uint32_t lid; /* UINT32_MAX: unknown/no lid, 0: closed, 1: open */
 };
 struct linuxdrm_agp;
 struct nv_mesa_io {
@@ -109,6 +110,10 @@ struct nv_mesa_io {
     /* Optional cache-only platform snapshots for this bound owner. Never
      * evaluates AML or takes framebuffer/DRM ownership from a callback. */
     int (*environment)(void *, struct nv_mesa_environment *);
+    /* Optional cache-only copy of the ACPI LCD output's _DDC EDID (Linux
+     * acpi_video_get_edid(ACPI_VIDEO_DISPLAY_LCD)): whole 128-byte blocks,
+     * at most `bytes`; returns bytes copied or a negative errno. */
+    int (*acpi_panel_edid)(void *, uint8_t *, unsigned bytes);
     /* Retained sleep only: every BO map is detached, DMA/IRQ stopped.
      * Retire heap, reserved/tail and scanout BAR1 claims, keeping the virtual
      * reservation. Resume's heap_acquire must return that same VA with a

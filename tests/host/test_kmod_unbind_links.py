@@ -183,7 +183,8 @@ class UnbindLinks(unittest.TestCase):
                       'pci_bios_aperture_status', 'pci_bios_aperture_idle',
                       'linuxdrm_kernel_irq_personality_bind', 'linuxdrm_kernel_irq_personality_unbind',
                       'linuxdrm_kernel_irq_personality_status', 'w32_render3d_locked',
-                      'power_source_snapshot', 'backlight_snapshot'):
+                      'power_source_snapshot', 'backlight_snapshot', 'power_source_lid',
+                      'display_monitor_acpi_panel_edid'):
                 self.assertIn(n, module.imports)  # shared/versioned, never private duplicate owners in NVIDIA.CKM
                 self.assertNotIn(n, module.globals_before)
             self.assertFalse(any(n.startswith(('nv_mesa_', 'nv2d_')) for n in module.imports))

@@ -486,9 +486,6 @@ int nvd0_gpio_sense(struct drm_device *dev, int line)
     return -ENODEV;
 }
 
-/* MXM belongs to later chipsets. */
-int nouveau_mxm_init(struct drm_device *dev) { return 0; }
-void nouveau_mxm_fini(struct drm_device *dev) { }
 int nv50_display_flip_next(struct drm_crtc *crtc, struct drm_framebuffer *fb,
                           struct nouveau_channel *chan) { return -ENODEV; }
 int nvd0_display_flip_next(struct drm_crtc *crtc, struct drm_framebuffer *fb,

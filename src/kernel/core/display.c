@@ -195,6 +195,11 @@ void display_present_returned(void)
 static uint8_t monitor_acpi_edid[CBI_EDID_BLOCKS*128];
 static unsigned monitor_acpi_blocks;
 static unsigned monitor_acpi_panel;
+/* The LCD output's own _DDC copy, selected by the ACPI inventory as Linux
+ * acpi_video_get_edid(ACPI_VIDEO_DISPLAY_LCD) does and kept apart from the
+ * monitor description (a boot EDID may win that one). */
+static uint8_t monitor_acpi_panel_copy[CBI_EDID_BLOCKS*128];
+static unsigned monitor_acpi_panel_blocks;
 int display_monitor_acpi(const uint8_t *e,unsigned bytes,unsigned panel_flags)
 {
     if (!e || bytes<128 || bytes>sizeof(monitor_acpi_edid) || bytes%128 || !ciuki_edid_valid(e)) return -EINVAL;
@@ -205,6 +210,24 @@ int display_monitor_acpi(const uint8_t *e,unsigned bytes,unsigned panel_flags)
     memcpy(monitor_acpi_edid,e,bytes);monitor_acpi_blocks=bytes/128;monitor_acpi_panel=panel_flags;
     irq_restore(flags);
     changed();display_monitor_log();return 1;
+}
+int display_monitor_acpi_panel(const uint8_t *e,unsigned bytes)
+{
+    if (!e || bytes<128 || bytes>sizeof(monitor_acpi_panel_copy) || bytes%128 || !ciuki_edid_valid(e)) return -EINVAL;
+    uint32_t flags=irq_save();
+    memcpy(monitor_acpi_panel_copy,e,bytes);monitor_acpi_panel_blocks=bytes/128;
+    irq_restore(flags);
+    return 0;
+}
+int display_monitor_acpi_panel_edid(uint8_t *out,unsigned bytes)
+{
+    if (!out || bytes<128) return -EINVAL;
+    uint32_t flags=irq_save();
+    unsigned copied=monitor_acpi_panel_blocks*128u;
+    if (copied>bytes) copied=bytes-bytes%128u;
+    if (copied) memcpy(out,monitor_acpi_panel_copy,copied);
+    irq_restore(flags);
+    return copied ? (int)copied : -ENODEV;
 }
 int display_monitor_query(struct ciuki_monitor_info *out)
 {
