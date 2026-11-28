@@ -3104,3 +3104,43 @@ Full SHA-256 of the four retrieved Intel documents (not vendored: Intel copyrigh
 4f2784abf3ebe44e31b6ce0595fe8179b2ba54a43ccd34d9f65e8f432100ad1a  290622-002 Hardware Specification Update (20 p.)
 26104735bf897d6b1cea1c295ad889b492811582bf6f40d7de7771f094aa543a  Software Specification Update, September 1998 (26 p.)
 ```
+
+## Round 18: Intel i740 grammar from the vendor driver (fx-i740 round 2, 2026-11-28)
+
+Owner decision 2026-11-28 (lead option (b)): derive the Intel740 3D grammar from Intel's public Windows
+98 driver for interoperability (EU Directive 2009/24/EC art. 6; Italian Law 633/1941 art. 64-quater).
+The specification, its evidence and the exact-chip items are in `docs/design/i740-3d-commands.md`;
+this section records the decisions.
+
+1. **Input.** Intel740 PV4.0 for Windows 95/98 (`PV40_9x.exe`, 1999-06-14, SHA-256
+   `e11e14f7...a3b22`) from the shot.org mirror of Intel's driver archive, kept only in the ignored
+   `build/downloads/i740-vendor/`; PV3.2 and PV2.1 were retrieved for cross-checks. The owner's driver
+   pack has no i740 driver. The OpenGL ICD (`gfxglicd.dll`) delegates every instruction to the raster
+   layer `gfxgldev.dll`, which receives DMA buffers from the DirectDraw HAL (`gfxdd32.dll`) through
+   eight `__glDrv*` exports.
+2. **Method.** A host i386 PE loader (`tests/host/i740_vendor/`) runs the ICD and raster layer with
+   Windows 98 shims and a recorder in place of `gfxdd32.dll`, then drives GL scenes through the ICD
+   dispatch table; static disassembly of all three DLLs confirms the transport (batch chaining, LP FIFO
+   kick, fence store) and the field encodings. Notable shim facts: the raster layer takes the Win16 lock
+   through KERNEL32 ordinals 93/97/98, the ICD reads CR0/CR4 for MMX/SSE detection, generates vertex
+   code into heap memory, sizes its drawable only after its window hook sees `WM_WINDOWPOSCHANGED`, and
+   needs working DIB sections for the first resize.
+3. **Result.** Instruction clients 0 (triangle/line lists of D3DTLVERTEX vertices), 1 (39 state
+   registers with D3D-numbered values, records 80 texture, 81 colour buffer, 83 Z buffer, 84 fog
+   colour), 2 (stipple, palette), 3 (the XFree86 2D packet, used for clears), 4 (flush, store, batch)
+   and 5 (no-op). Textures are tiled in 8-byte column strips with a 32-row minimum and tall images
+   transposed. **Every buffer the vendor driver produced for 26 scenes passes the CiukiOS verifier**
+   (`tests/host/test_i740_3d.py`, skipped when the archive is absent).
+4. **Kernel side** (`src/kernel/drivers/video/i740/`): `i740_3d_verify` (owned surfaces only, the
+   colour/Z records must equal the owner's, texture levels inside the granted AGP range, register
+   values limited to the observed sets, no client parser instructions except the flush, 2D packets
+   limited to surface fills and the back-to-front copy), `i740_3d_exec` (LP_FIFO with the XFree86
+   `WAIT_LP_FIFO` rule, deadline, idle proof), `i740_3d_owner` (plan, generation, default-state
+   prologue before the first stream, revoke, 2D hand-back, close). Not yet registered in the Intel
+   module nor wired into `owner.c`.
+5. **Host evidence.** Chip model `tests/host/i740_3d_model.h` renders the first triangle and a feature
+   scene (clear, Z, blend, ARGB4444 texture, fog, stipple, line, swap); a 5959-mutant sweep finds no
+   accepted mutant that touches memory outside the owned surfaces or the texture range.
+6. **Not done in this round:** the Mesa 6.5.3 renderer (only its encoder, `sdk/mesa-historical/i740/
+   i740_hw.h`), the owner wiring and DRM frontend (private driver id 19), the WGL registration. The
+   ledger keeps OpenGL `absent`.

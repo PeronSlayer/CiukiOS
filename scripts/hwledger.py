@@ -433,18 +433,19 @@ FAMILIES = [
     # ---------------- display: Intel
     F("display.intel.i740", "display", "Intel i740", "i740",
       gpu("partial", "native LP_FIFO 2D, optional cursor",
-          "absent", "descriptor R3D_NOT_IMPLEMENTED; no classic Mesa/Gallium + Linux DRM pair; no public source or document defines the i740 3D instruction encoding, so no renderer, verifier or owner is written (docs/design/gpu-historical-ports.md Round 17)",
+          "absent", "descriptor R3D_NOT_IMPLEMENTED; round 17 found no public 3D encoding; round 2 of fx-i740 derived the grammar from Intel's PV4.0 Windows 98 driver for interoperability (docs/design/i740-3d-commands.md) and added the kernel verifier, LP_FIFO executor and 3D owner session with host tests; the Mesa 6.5.3 renderer, the owner wiring into the i740 display module, the DRM frontend (private id 19) and the WGL registration are not done, so no hardware GL path is offered",
           "absent", D3D_NONE),
       source=T(V + "i740/driver.c", "matches"), ids=[I("8086", "7800", "i740 AGP"), I("8086", "00d1", "i740 PCI")],
-      notes="Exact-chip/document items for an i740 3D renderer: (1) the 3D instruction client number and opcodes, state and vertex "
-            "packet words, the batch/DMA chain instruction and the buffer-info packet are defined by no public source (Intel 290617 "
-            "Software Developer's Manual is API/performance level; the 290618 datasheet leaves the register/instruction interface "
-            "out of scope; the XFree86/X.Org i740 DDX defines only the 2D client 0x60000000 packet, LP/HP FIFOs, COMPARS and "
-            "interrupt bits); (2) the i810 grammar of Mesa 6.5.3/7.11.2 is not the i740 grammar (2D packet headers differ); "
-            "(3) AGP-only textures, the Z buffer as 16-bit depth or 5-bit destination alpha, 15/16-bit render buffer and 24 "
-            "dwords per triangle are the only encoding-adjacent facts the manual states. Needs a document or board only the "
-            "owner could provide: an Intel740 programmer's/instruction reference, or authorisation to derive the grammar from "
-            "Intel's released i740 Windows driver or by probing a physical i740 board."),
+      notes="Round 17 (2026-11-28): no public document defines the 3D instruction encoding (Intel 290617 is API level, 290618 "
+            "leaves the instruction interface out of scope, the XFree86 i740 DDX defines only the 2D client 0x60000000 packet). "
+            "fx-i740 round 2 (owner decision 2026-11-28, EU Directive 2009/24/EC art. 6, Law 633/1941 art. 64-quater): grammar "
+            "derived by capture and disassembly of Intel's PV4.0 driver (gfxglicd/gfxgldev/gfxdd32; vendor files never committed); "
+            "every captured vendor stream passes the CiukiOS verifier. Exact-chip items (docs/design/i740-3d-commands.md): "
+            "(1) 3D client words written directly to LP_FIFO execute as from a batch buffer (the vendor uses AGP DMA only); "
+            "(2) whether textures may sit in local memory (vendor: AGP only, so a CiukiOS session needs an agpgart range); "
+            "(3) meanings of registers 01, 02, 08, 0B, 0C, 14, 17, 1B-1F, 20-26 (emitted at their defaults only); (4) alpha "
+            "reference low bits, colour-info bit 26, texture format bit 8; (5) recovery after INST_PARSER_ERROR; (6) palette entry "
+            "width beyond 16 bits; (7) pixel centre and fill rule (the host chip model samples at pixel centres, top-left rule)."),
     F("display.intel.i810", "display", "Intel i810 / i810-DC100 / i810E / i815", "i810",
       gpu("partial", "native 2D; whole xf86-video-intel legacy/i810 DDX absent",
           "partial", "complete Mesa 7.11.2 i810 + Linux verifier/emitters; hardware DMA, AGP/mmap lifecycle, overlay/pageflip excluded (docs/validation/fx-mesai810.md)",

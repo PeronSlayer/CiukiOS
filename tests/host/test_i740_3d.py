@@ -1,0 +1,171 @@
+"""Intel740 3D (fx-i740 round 2): kernel verifier/executor/owner, chip model,
+mutation sweep, and the cross-check against the vendor driver's own command
+streams when the (ignored, never committed) vendor archive is present.
+
+Grammar and evidence: docs/design/i740-3d-commands.md."""
+from pathlib import Path
+import ctypes
+import hashlib
+import re
+import runpy
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+import zipfile
+
+ROOT = Path(__file__).resolve().parents[2]
+I740 = ROOT / 'src/kernel/drivers/video/i740'
+UNITS = ('i740_3d_verify.c', 'i740_3d_exec.c', 'i740_3d_owner.c')
+SAN = ['-fsanitize=address,undefined', '-fno-sanitize-recover=all', '-fno-omit-frame-pointer']
+VENDOR_ARCHIVE = ROOT / 'build/downloads/i740-vendor/archives/PV40_9x.exe'
+VENDOR_SHA256 = 'e11e14f74ee19c00d355da8c6d0bdf233208c070b375b4fc7dc1634205fa3b22'
+VENDOR_MEMBERS = {
+    'gfxglicd.dll': '5be1f70ad96290a4f9106caae3cc3c4750bfe31f1f860d39313206fe3fb693d8',
+    'gfxgldev.dll': '5f210bf0e360e5d17924603617e54dfca7b8f3a3030e5c004b6434240cc83d0a',
+}
+# Scenes of the capture harness (tests/host/i740_vendor/capture.c); each must
+# produce verifier-accepted streams (empty for software fallbacks).
+SCENES = ['clear', 'cleardepth', 'triangle', 'flat', 'depth', 'blend', 'alphatest', 'fog', 'fogexp',
+          'texture', 'lines', 'points', 'cull', 'stipple', 'strip', 'funcs', 'blendall', 'persp', 'dither',
+          'tex:0x1907:16x16:0x2600:0x2600:0x2901:0x2901:0x2100:x:1',
+          'tex:0x1909:16x16:0x2600:0x2600:0x2901:0x2901:0x2100:x:1',
+          'tex:0x1906:16x16:0x2600:0x2600:0x2901:0x2901:0x2100:x:1',
+          'tex:0x190a:16x16:0x2600:0x2600:0x2901:0x2901:0x2100:x:1',
+          'tex:0x1908:64x64:0x2703:0x2601:0x2900:0x2900:0x2100:x:7',
+          'tex:0x1907:4x32:0x2600:0x2600:0x2901:0x2901:0x2100:x:1']
+
+
+def run(args, **kw):
+    return subprocess.run([str(a) for a in args], check=True, **kw)
+
+
+class I740ThreeD(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        (ROOT / 'build/host').mkdir(parents=True, exist_ok=True)
+        cls.temp = tempfile.TemporaryDirectory(prefix='i740-3d-', dir=ROOT / 'build/host')
+        cls.out = Path(cls.temp.name)
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.temp.cleanup()
+
+    def test_units_model_and_mutations(self):
+        binary = self.out / 'i740_3d_test'
+        run(['clang', '-std=c17', '-D_DEFAULT_SOURCE', '-O1', '-g', '-Wall', '-Wextra', '-Werror',
+             '-Wno-unused-function', *SAN, '-I', ROOT / 'src/kernel/include',
+             ROOT / 'tests/host/i740_3d_test.c', *(I740 / u for u in UNITS), '-lm', '-o', binary])
+        result = run([binary], capture_output=True, text=True, timeout=600)
+        self.assertIn('i740 3D: all checks passed', result.stdout)
+        sweep = re.search(r'(\d+) mutants, (\d+) accepted', result.stdout)
+        self.assertTrue(sweep and int(sweep[1]) > 5000)
+
+    def test_kernel_flags(self):
+        build = runpy.run_path(str(ROOT / 'scripts/build_kernel.py'))
+        for unit in UNITS:
+            with self.subTest(unit=unit):
+                run(['clang', *build['CFLAGS'], '-I', ROOT / 'src/kernel/include', '-c', I740 / unit,
+                     '-o', self.out / (unit + '.o')])
+
+    def test_encoder_matches_kernel_constants(self):
+        hw = (ROOT / 'sdk/mesa-historical/i740/i740_hw.h').read_text()
+        verify = (I740 / 'i740_3d_verify.h').read_text()
+        for name in ('RGB565', 'ARGB4444', 'CI8_565', 'CI8_4444', 'CI4_4444'):
+            a = re.search(r'#define I740_TF_%s (0x[0-9A-Fa-f]+)u' % name, hw)[1]
+            b = re.search(r'#define I740_3D_TEX_%s (0x[0-9A-Fa-f]+)u' % name, verify)[1]
+            self.assertEqual(int(a, 16), int(b, 16), name)
+        for a, b in (('I740_FLUSH', 'I740_3D_FLUSH'), ('I740_BLT_FILL', 'I740_3D_BLT_FILL'),
+                     ('I740_BLT_COPY', 'I740_3D_BLT_COPY'), ('I740_NOP', 'I740_3D_NOP')):
+            x = re.search(r'#define %s (0x[0-9A-Fa-f]+)u' % a, hw)[1]
+            y = re.search(r'#define %s (0x[0-9A-Fa-f]+)u' % b, verify)[1]
+            self.assertEqual(int(x, 16), int(y, 16), a)
+
+    def test_mesa_renderer(self):
+        """GL 1.1 scenes through the Mesa 6.5.3 i740 renderer, the kernel verifier and the chip model."""
+        recipe = runpy.run_path(str(ROOT / 'sdk/mesa-historical/i740/build.py'))
+        out = self.out / 'mesa'
+        out.mkdir()
+        mesa = recipe['HISTORICAL']['extract'](out)
+        core, count = recipe['build_core'](out, mesa)
+        self.assertEqual(count, 187)
+        driver = recipe['build_driver'](out, mesa)
+        binary = recipe['build_probe'](out, mesa, core, driver)
+        result = run([binary], capture_output=True, text=True, timeout=600)
+        self.assertIn('i740 mesa probe: all checks passed', result.stdout)
+        self.assertIn('fallbacks', result.stdout)
+        for line in result.stdout.splitlines():
+            if 'diagnostic' in line:
+                print(line)
+
+    def _vendor_dir(self):
+        if not VENDOR_ARCHIVE.is_file():
+            self.skipTest('vendor archive absent (build/downloads/i740-vendor, see docs/design/i740-3d-commands.md)')
+        if hashlib.sha256(VENDOR_ARCHIVE.read_bytes()).hexdigest() != VENDOR_SHA256:
+            self.fail('vendor archive hash mismatch')
+        if shutil.which('gcc') is None:
+            self.skipTest('no gcc for the i386 capture harness')
+        # untrusted data: its own empty directory, members checked by hash, nothing executed but the DLLs in the harness
+        target = self.out / 'vendor'
+        target.mkdir()
+        with zipfile.ZipFile(VENDOR_ARCHIVE) as z:
+            for name, digest in VENDOR_MEMBERS.items():
+                data = z.read(name)
+                self.assertEqual(hashlib.sha256(data).hexdigest(), digest, name)
+                (target / name).write_bytes(data)
+        return target
+
+    def test_vendor_streams_pass_the_verifier(self):
+        vendor = self._vendor_dir()
+        harness = self.out / 'i740capture'
+        src = ROOT / 'tests/host/i740_vendor'
+        try:
+            run(['gcc', '-m32', '-O1', '-g', '-fno-pie', '-no-pie', '-mstackrealign', '-Wall', '-Wextra',
+                 '-Wno-unused-parameter', '-Wno-misleading-indentation', '-o', harness,
+                 src / 'pe32.c', src / 'shims.c', src / 'ddraw.c', src / 'capture.c'])
+        except subprocess.CalledProcessError:
+            self.skipTest('no i386 multilib toolchain')
+        lib = self.out / 'libi740verify.so'
+        run(['clang', '-std=c17', '-O1', '-shared', '-fPIC', '-I', ROOT / 'src/kernel/include',
+             I740 / 'i740_3d_verify.c', '-o', lib])
+        verify = ctypes.CDLL(str(lib))
+        sys.path.insert(0, str(src))
+        import decode
+
+        class Binding(ctypes.Structure):
+            _fields_ = [(n, ctypes.c_uint) for n in ('owner', 'generation', 'width', 'height', 'pitch', 'front',
+                                                      'back', 'depth', 'local_bytes')] + \
+                       [('texture_bus', ctypes.c_uint32), ('texture_bytes', ctypes.c_uint32)]
+
+        class State(ctypes.Structure):
+            _fields_ = [(n, ctypes.c_uint8) for n in ('started', 'colour', 'depth', 'texture', 'palette',
+                                                       'texture_paletted')] + \
+                       [('reg', ctypes.c_uint16 * 0x27), ('colour_offset', ctypes.c_uint)]
+
+        total = 0
+        for scene in SCENES:
+            with self.subTest(scene=scene):
+                capture = self.out / ('cap-%d.txt' % SCENES.index(scene))
+                run([harness, vendor, capture, scene + ',finish'], timeout=120, capture_output=True)
+                text = capture.read_text()
+                back = re.search(r'surface back caps=\S+ (\d+)x(\d+) bpp=16 pitch=(\d+) local offset=([0-9a-f]+)', text)
+                depth = re.search(r'surface zbuffer caps=\S+ \S+ bpp=16 pitch=\d+ local offset=([0-9a-f]+)', text)
+                self.assertTrue(back and depth)
+                b = Binding(1, 1, int(back[1]), int(back[2]), int(back[3]), int(back[4], 16), int(back[4], 16),
+                            int(depth[1], 16), 8 << 20, 0x40000000, 16 << 20)
+                state = State()
+                _, buffers = decode.parse_capture(capture)
+                for buf in buffers:
+                    if isinstance(buf, tuple):
+                        continue
+                    words = buf['words']
+                    decode.decode_words(words)  # the decoder places every word
+                    arr = (ctypes.c_uint32 * len(words))(*words)
+                    self.assertEqual(verify.i740_3d_verify(ctypes.byref(b), ctypes.byref(state), arr, len(words)), 0)
+                    total += 1
+        self.assertGreater(total, 20)
+
+
+if __name__ == '__main__':
+    unittest.main()

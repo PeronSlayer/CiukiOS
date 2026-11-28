@@ -1,0 +1,73 @@
+/* SPDX-License-Identifier: MIT
+ * CiukiOS: the retained Intel740 3D session under the display owner's existing
+ * reservation (the i740 DDX owner, owner.c). It owns no mapping, PCI authority or
+ * lock: the owner calls it with the reservation held and supplies the MMIO view
+ * the 2D path uses, the scoped user copy, the AGP texture range and the 2D
+ * hand-back. Grammar: docs/design/i740-3d-commands.md. No public ABI. */
+#ifndef CIUKI_I740_3D_OWNER_H
+#define CIUKI_I740_3D_OWNER_H
+#include "i740_3d_exec.h"
+
+#define I740_3D_ALIGN 4096u
+#define I740_3D_MIN_TEXTURE_BYTES 65536u
+#define I740_3D_PROLOGUE_DWORDS (2u + I740_3D_REGS)
+
+/* Local-memory partition, computed from the display owner's facts only. */
+struct i740_3d_layout {
+    unsigned width, height;    /* the scanout mode; 16 bits per pixel only */
+    unsigned pitch;            /* bytes, colour and depth alike */
+    unsigned local_bytes;
+    unsigned front, back, depth;
+    uint32_t texture_bus, texture_bytes; /* the AGP range granted for this session */
+};
+/* front_offset is the scanout's offset in local memory. Returns 0, -EOPNOTSUPP
+ * (not 16 bpp / outside 320x200..1600x1200 / pitch not a qword multiple or
+ * beyond the 9-bit qword field), -ENOSPC (back and depth do not fit), -EINVAL
+ * (no texture range). Nothing is written on failure. */
+int i740_3d_plan(unsigned width, unsigned height, unsigned bpp, unsigned pitch_bytes,
+                 unsigned front_offset, unsigned local_bytes, uint32_t texture_bus,
+                 uint32_t texture_bytes, struct i740_3d_layout *out);
+/* The documented default state, as the vendor context initialisation emits it:
+ * flush, every register 00..26 at its default, flush. */
+unsigned i740_3d_prologue(uint32_t *out, unsigned room);
+
+struct i740_3d_owner_ops {
+    void *ctx;
+    struct i740_3d_io io;
+    int (*copy_from)(void *ctx, void *kernel, const void *client, unsigned bytes);
+    int (*reset_graphics)(void *ctx);  /* the DDX's 2D re-arm after a 3D session */
+    void (*quarantine)(void *ctx, const char *why);
+};
+
+enum i740_3d_state_kind { I740_3D_CLOSED, I740_3D_OPEN, I740_3D_REVOKED, I740_3D_HANDED_BACK };
+
+/* Immovable and zeroed before open (it carries the 32 KiB staging copy). */
+struct i740_3d_owner {
+    enum i740_3d_state_kind state;
+    unsigned generation, last_generation;
+    unsigned client;
+    struct i740_3d_layout layout;
+    struct i740_3d_binding binding;
+    struct i740_3d_state vstate;
+    struct i740_3d_owner_ops ops;
+    uint64_t budget_us;
+    int busy, engine_touched, quarantined, prologue_done;
+    unsigned long streams, dwords_accepted, refusals, executions_failed;
+    uint32_t stage[I740_3D_MAX_DWORDS];
+};
+
+int i740_3d_owner_open(struct i740_3d_owner *, const struct i740_3d_layout *,
+                       const struct i740_3d_owner_ops *, unsigned client, unsigned *generation);
+/* One copied, verified, ordered and idle-proved stream of `dwords` words. The
+ * first submission of a session is preceded by the default-state prologue.
+ * -EPERM/-ESTALE: wrong client or generation; -EINVAL: the verifier refused the
+ * whole stream; -EFAULT: copy failed; -EBUSY: re-entry or a FIFO stall
+ * (quarantined); -EIO: the idle proof failed (quarantined). */
+int i740_3d_owner_submit(struct i740_3d_owner *, unsigned client, unsigned generation,
+                         const void *client_words, unsigned dwords);
+/* Stops admission and proves the engine idle. Idempotent; retried after an idle failure. */
+int i740_3d_owner_revoke(struct i740_3d_owner *);
+/* After revoke: idle proof, then ops.reset_graphics. Failure keeps REVOKED. */
+int i740_3d_owner_restore2d(struct i740_3d_owner *);
+int i740_3d_owner_close(struct i740_3d_owner *);
+#endif

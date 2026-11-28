@@ -207,6 +207,9 @@ nice -n 19 python3 -B "$root/tests/host/test_xddx_ddc.py"
 nice -n 19 python3 -B "$root/tests/host/test_i740_ddx.py"
 # fx-i740: i740 3D source census (no public 3D instruction encoding), ledger gap record.
 nice -n 19 python3 -B "$root/tests/host/test_i740_3d_sources.py"
+# fx-i740 round 2: grammar from the vendor driver (docs/design/i740-3d-commands.md): kernel verifier,
+# LP_FIFO executor, 3D owner, chip model, mutation sweep; vendor streams cross-checked when the ignored archive exists.
+nice -n 19 python3 -B "$root/tests/host/test_i740_3d.py"
 # fx-ddxchrome: upstream source/admission audit and shared EXA/I2C/arithmetic models.
 nice -n 19 python3 -B "$root/tests/host/test_openchrome_ddx.py"
 # fx-ddxintel: legacy i810 DDX, AGP ledger, VBE DDC, objects/regions models.

@@ -101,7 +101,7 @@ class I740ThreeDCensus(unittest.TestCase):
         ledger = json.loads((ROOT / 'config/hardware-support.json').read_text())
         family = next(f for f in ledger['families'] if f['id'] == 'display.intel.i740')
         text = json.dumps(family).lower()
-        for needle in ('round 17', '290617', 'exact-chip', 'instruction'):
+        for needle in ('round 17', '290617', 'exact-chip', 'instruction', 'i740-3d-commands.md', 'lp_fifo'):
             self.assertIn(needle, text)
         self.assertEqual(family['functions']['opengl']['tier'], 'absent')
 
