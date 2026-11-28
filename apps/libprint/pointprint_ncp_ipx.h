@@ -20,10 +20,12 @@
  *                 (big-endian word), data; lib/ncplib_i.h ConvertToNWfromDWORD: the 6-byte handle of a queue job file is
  *                 (JobFileHandle+1) as a little-endian word followed by JobFileHandle as a little-endian dword.
  * Login (continuation 19): pointprint_ncp_login.h; the plain-text login 23/20 is never used.
- * Not implemented: packet signing, NetWare Directory Services, queue operator calls other than removing one's own job. SPDX-License-Identifier: MIT */
+ * Packet signing (continuation 20): pointprint_ncp_sign.h; pp_ncpc_negotiate asks as ncpfs' signature level 1 (sign when the server requires it) and
+ * the login starts the signatures. Not implemented: NetWare Directory Services, queue operator calls other than removing one's own job. SPDX-License-Identifier: MIT */
 #ifndef CIUKI_POINTPRINT_NCP_IPX_H
 #define CIUKI_POINTPRINT_NCP_IPX_H
 #include "pointprint_ncp.h"
+#include "pointprint_ncp_sign.h"
 
 #define PP_IPX_PTYPE_SAP 4u
 #define PP_IPX_PTYPE_NCP 0x11u
@@ -56,6 +58,10 @@ struct pp_ncpc {
     uint16_t connection;
     unsigned retries, timeout_ms;
     unsigned open;
+    unsigned buffer;              /* the negotiated NCP buffer size (0 before pp_ncpc_negotiate) */
+    unsigned sign_wanted;         /* the server requires signatures (negotiated); they start with the login */
+    unsigned sign_active;         /* every request carries a signature and every reply is checked */
+    struct pp_ncp_sign sign;
 };
 /* Allocates a service connection slot on the server at `server` (its NCP socket 0x0451): retries/timeout_ms 0 take the ncpfs
  * defaults. 0 or a negative errno (-ETIMEDOUT after the retries, -EPROTO for a malformed reply, -EIO when the server
@@ -88,6 +94,11 @@ int pp_ncpc_remove_job(struct pp_ncpc *, uint32_t queue_id, uint32_t job_number)
  * has expired, completion 0xDF), -ENOENT (unknown object), -EACCES (the server refused the proof), -EOPNOTSUPP (no encrypted login),
  * or the transport errors. The password is only read, the key and proof are wiped. */
 int pp_ncpc_login(struct pp_ncpc *, uint16_t type, const char *name, const char *password, int *expired);
+/* Size and signature negotiation (function 0x61; 0x21 for a server without it), ncpfs' signature level 1: asked without signatures first, and with
+ * them when the server's answer says it requires them. Run it after pp_ncpc_open and before the login. *signing (may be NULL) is 1 when signatures
+ * were negotiated: the login then starts them. 0, -EPROTO (the server's answer conflicts with its own request or the buffer is under 512 bytes), or the
+ * transport errors. A server that answers neither 0x61 nor 0x21 keeps the default buffer without signatures. */
+int pp_ncpc_negotiate(struct pp_ncpc *, int *signing);
 /* Logout (function 25); best effort callers ignore the result. */
 int pp_ncpc_logout(struct pp_ncpc *);
 #endif

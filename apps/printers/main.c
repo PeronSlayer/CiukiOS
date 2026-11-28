@@ -8,6 +8,7 @@
 #include "../libprint/pointprint_stage.h"
 #include "../libprint/pointprint_install.h"
 #include "../libprint/pointprint_client.h"   /* continuation 17: the installer broker client */
+#include "../libprint/printconn_status.h"   /* continuation 20: the relay exit status */
 #if defined(__i386__)
 #include "../logon/sys_ciuki.h"
 #endif
@@ -128,6 +129,7 @@ struct printers {
     uint32_t pending_serial;
     int requested,close_pending,requested_properties;
     char requested_name[64], add_target[CP_PATH]; int requested_add;
+    int relay,relay_error;   /* continuation 20: --relay (AddPrinterConnection through the desktop); the last real error of the setup */
     char delete_name[64];              /* the printer the Delete Printer confirmation was asked for */
     unsigned delete_wait_ms;           /* how long the removal waits for its cancelled documents to leave the queue */
     char shortcut[FM_PATH];
@@ -152,6 +154,27 @@ static int point_live(void *v)
     return 0;
 }
 /* P4: the end of one Point and Print attempt: install state, the cross-window attempt lock and the controller. */
+/* Continuation 20: relay mode. The Win32 layer's AddPrinterConnection reaches this program through the desktop (W32R_PRINT_CONNECT):
+ * the wizard opens on the requested \\server\printer and the user goes through the usual consent, media and signature prompts. The
+ * outcome is what is left on the machine, not a path through the prompts: the call succeeded when the printer is connected when
+ * the window ends (the window closes by itself once the setup finished and the list shows it); otherwise the user closed or
+ * cancelled it (ERROR_CANCELLED) or the setup failed with the error it showed. The exit status carries the result (printconn_status.h). */
+static int relay_connected(const struct printers *a)
+{
+    for(unsigned i=0;i<CP_PRINTERS;i++)
+        if(a->config.printers[i].present && !strcasecmp(a->config.printers[i].port,a->add_target))return 1;
+    return 0;
+}
+static uint32_t relay_result(const struct printers *a)
+{
+    if(relay_connected(a))return 0;
+    return a->relay_error ? pp_win32_error(a->relay_error) : PCS_CANCELLED;
+}
+/* An error of a finished step is the reason the call failed unless a later step connects the printer; EAGAIN is a question for the user. */
+static void relay_note(struct printers *a)
+{
+    if(a->relay && a->error && a->error!=EAGAIN)a->relay_error=a->error;
+}
 static void point_end(struct printers *a)
 {
     pp_install_close(a->install);a->install=NULL;
@@ -1051,7 +1074,7 @@ static void idle(void *v)
     struct printers *a=v;
     if(du_job_ready(&a->work)){
         if(point_command(a->command)){
-            int command=a->command;du_job_finish(&a->work);
+            int command=a->command;du_job_finish(&a->work);relay_note(a);
             if(command==POINT_DETECT || command==POINT_COMMIT || command==POINT_TESTPAGE){
                 point_install_done(a,command);
                 a->command=0;controls_sync(a);
@@ -1125,6 +1148,8 @@ static void idle(void *v)
     }
     controls_sync(a);
     if(a->close_pending && !a->work.started && !a->handlers){a->close_pending=0;du_window_close(&a->window);}
+    /* Relay mode: the setup is over (no step, no prompt, no wizard) and the printer is there: hand the result back. */
+    if(a->relay && !a->wizard && !a->work.started && !a->handlers && !a->point && !a->point_dialog && relay_connected(a))du_window_close(&a->window);
 }
 static void message(struct du_window *w,const struct desk_packet *p,void *v)
 {
@@ -1218,6 +1243,7 @@ int main(int argc,char **argv)
         if(!strncmp(argv[i],"--channel-fd=",13)){char *end;long n=strtol(argv[i]+13,&end,10);if(*end || n<3 || n>=128){free(a);return 2;}channel=(int)n;}
         else if(!strcmp(argv[i],"--test=printers"))continue;
         else if(!strcmp(argv[i],"--properties"))a->requested_properties=1;
+        else if(!strcmp(argv[i],"--relay"))a->relay=1;
         else if(!strncmp(argv[i],"--printer=",10)){
             char *end;unsigned long n=strtoul(argv[i]+10,&end,10);
             if(a->requested || end==argv[i]+10 || *end!=':' || !end[1] || strlen(end+1)>=sizeof(a->requested_name) || n>=CP_PRINTERS){free(a);return 2;}
@@ -1235,6 +1261,7 @@ int main(int argc,char **argv)
             a->drop_paths=paths;a->drop_paths[a->drop_count]=strdup(path);if(!a->drop_paths[a->drop_count]){drop_free(a);free(a);return 1;}a->drop_count++;
         }
     }
+    if(a->relay && !*a->add_target){drop_free(a);free(a);return pcs_encode(87);}   /* --relay needs the --network= target */
     extern uint32_t files_registry_exchange(const void *,uint32_t,void *,uint32_t,uint32_t *);
     fm_registry_exchange=files_registry_exchange;
     du_registry_exchange=files_registry_exchange;   /* fx-sshchk round 5: Folder Options for the dialogs */
@@ -1245,5 +1272,7 @@ int main(int argc,char **argv)
     a->install_ops=(struct pp_install_ops){a,install_now,install_poll,install_in_use,install_commit,install_test_page};
     du_window_accept_files(&a->window,1);
     wizard(a,0); printer_add_requested(a); du_timer_start(&a->ui,1,1000000000ull,1);schedule(a,a->drop_count?PRINT_DROP:0);
-    int r=du_run(&a->window,idle,a);pp_connect_cancel(a->point);du_job_finish(&a->work);point_end(a);free(a->point_map);drop_free(a);cp_ui_destroy(&a->property);du_window_destroy(&a->window);free(a);return r<0;
+    int r=du_run(&a->window,idle,a);pp_connect_cancel(a->point);du_job_finish(&a->work);point_end(a);
+    int status=a->relay ? pcs_encode(relay_result(a)) : r<0;
+    free(a->point_map);drop_free(a);cp_ui_destroy(&a->property);du_window_destroy(&a->window);free(a);return status;
 }

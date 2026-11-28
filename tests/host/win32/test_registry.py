@@ -24,13 +24,13 @@ class RegistryTests(unittest.TestCase):
         sources=[ROOT/'apps/w32srv'/n for n in ('registry.c','storage.c','defaults.c','directory.c','protocol.c','posix_io.c')]
         sources += [ROOT/'sdk/win32/advapi32'/n for n in ('registry.c','registry_ex.c','security.c','sidstring.c','text.c',
                                                          'identity.c')]  # sec-user-05: GetUserName/privileges
-        sources += [ROOT/'sdk/win32/services/bytes.c',ROOT/'sdk/win32/version/version.c']
+        sources += [ROOT/'sdk/win32/services/bytes.c',ROOT/'sdk/win32/version/version.c',ROOT/'apps/desktop/printconn_exec.c']  # fx-pointprint c20
         sources += [ROOT/'sdk/win32/lz32'/n for n in ('lz32.c','decode.c')]
         sources += [ROOT/'sdk/win32/lz32/mspack'/n for n in ('kwajd.c','szddd.c','lzssd.c','mszipd.c')]
         sources += [ROOT/'tests/host/win32/registry_test.c',ROOT/'tests/host/win32/registry_facades_test.c',
                     ROOT/'tests/host/win32/registry_identity_fixture.c']  # sec-user-05
         subprocess.run(['clang','-std=c17','-DW32_HOST_MODEL','-DMSPACK_NO_DEFAULT_SYSTEM','-O1','-g','-Wall','-Wextra','-Werror',
-                        '-Wno-unused-parameter','-Wno-sign-compare','-fsanitize=address,undefined','-fno-sanitize-recover=all',
+                        '-Wno-unused-parameter','-Wno-sign-compare','-fsanitize=address,undefined','-fno-sanitize-recover=all','-pthread',
                         '-I'+str(ROOT/'sdk/win32/include'),'-I'+str(ROOT/'sdk/win32/lz32/mspack'),
                         '-I'+str(ROOT/'src/kernel/include'),
                         *map(str,sources),'-o',str(cls.program)],check=True,env=cls.env)

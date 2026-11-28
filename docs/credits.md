@@ -152,6 +152,8 @@ mouse adaptation's exact upstream file and authors are in its notice above.
 | BearSSL | 0.6 | MIT | `third_party/bearssl/LICENSE.txt` | image |
 | Mozilla CA bundle (via curl) | 2026-09-25 | MPL-2.0 | `third_party/cacert/MPL-2.0.txt` | image |
 | MicroQuickJS | 2026-10-04 snapshot | MIT | `third_party/jsvendor/LICENSE` | image |
+| ncpfs (NetWare login and signing) | 2.2.6-9 | GPL-2.0+; DDJ permission | `docs/licenses/ncpfs-2.2.6-9-NOTICES.txt` | image |
+| Point and Print trust anchors | NSS 3.4 + 2 Microsoft | MPL-1.1 or GPL-2.0+ | `third_party/pointprint-roots/README.md` | image |
 
 ## Media
 

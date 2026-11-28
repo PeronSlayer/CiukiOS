@@ -23,6 +23,9 @@
 void pp_nw_shuffle(const uint8_t lon[4], const uint8_t *buf, size_t len, uint8_t out[16]);
 /* nw_encrypt: the 8 bytes sent for the stored form `buf` and the connection's 8-byte login key. */
 void pp_nw_encrypt(const uint8_t key[8], const uint8_t buf[16], uint8_t out[8]);
+/* The 16 bytes a server stores for a user's password (upper-cased, shuffled with the object ID, big-endian): the input of the proof and of the
+ * packet-signature root. -EINVAL, -ENAMETOOLONG (over 127 characters). */
+int pp_nw_password_stored(uint32_t object_id, const char *password, uint8_t stored[16]);
 /* The whole proof for a user: the password upper-cased (ASCII), shuffled with the object ID (big-endian) and encrypted with
  * the key. -EINVAL, -ENAMETOOLONG (over 127 characters). The temporaries are wiped. */
 int pp_nw_login_proof(uint32_t object_id, const char *password, const uint8_t key[8], uint8_t proof[8]);

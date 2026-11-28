@@ -80,7 +80,7 @@ SYSTOOLS = ("diskmgmt", "resmeter", "schedtask", "sysinfo", "sysmon")
 # sec-user-06: the runtime security probe of the acceptance and security suites (console only, no toolkit).
 PROGRAMS = ("desktop", "shell-launch", "demo", "gfxdemo", "dosbox", "files", "diskmaint", "tasks", "ciuknote", "ciukide", "control", "terminal", "cmd", "regedit", "hwreport", "printers", "printspool", "netshare", *SYSTOOLS, "sectest", "ciuki-update", *ACCESSORIES)
 # Desktop shell (shell.c and friends): shell, startup, users, files, scheduler and resource meter.
-SHELL = ["access.c", "access_desktop.c", "serialkeys.c", "serialkeys_desktop.c", "users.c", "users_io.c", "../../src/kernel/lib/sha256.c", "startup.c", "firstboot.c", "firstboot_native.c", "firstboot_games.c", "sounds.c", "sound_storage.c", "master_storage.c", "sound_runtime.c", "shell.c", "autoplay.c", "autoplay_content.c", "autoplay_registry.c", "settings.c", "power_policy.c", "settings_io.c", "wallpaper.c", "wallpaper_io.c", "image.c", "keymap.c", "folder.c", "schedsvc.c", "resources.c", "../systools/sched.c", "../systools/service.c", "../systools/resmeter.c", "../files/model.c", "../files/transfer.c", "../files/clipboard.c", "../files/vfs.c"]
+SHELL = ["access.c", "access_desktop.c", "serialkeys.c", "serialkeys_desktop.c", "users.c", "users_io.c", "../../src/kernel/lib/sha256.c", "startup.c", "firstboot.c", "firstboot_native.c", "firstboot_games.c", "sounds.c", "sound_storage.c", "master_storage.c", "sound_runtime.c", "shell.c", "autoplay.c", "autoplay_content.c", "autoplay_registry.c", "settings.c", "power_policy.c", "settings_io.c", "wallpaper.c", "wallpaper_io.c", "image.c", "keymap.c", "folder.c", "schedsvc.c", "printconn.c", "printconn_exec.c", "resources.c", "../systools/sched.c", "../systools/service.c", "../systools/resmeter.c", "../files/model.c", "../files/transfer.c", "../files/clipboard.c", "../files/vfs.c"]
 
 OUTPUTS = {*PROGRAMS, "libdeskui.a", "ciuki-portrait.xrgb", *ICON_FILES}
 
@@ -374,7 +374,7 @@ def build():
                             "../libprint/pointprint_store.c", "../libprint/pointprint_install.c",
                             "../libprint/pointprint_client.c", "../logon/logon_proto.c", "../logon/client_ciuki.c",   # continuation 17: installer broker client
                             "../../src/kernel/lib/sha256.c"]
-    sources["printspool"] = ["../printers/spool.c", "../libprint/print.c", "../libprint/render.c", "../libprint/emf.c", "../libprint/netprint.c", "../printers/spool_notify.c", "protocol.c"]   # fx-notify: print notifications
+    sources["printspool"] = ["../printers/spool.c", "../libprint/print.c", "../libprint/render.c", "../libprint/emf.c", "../libprint/netprint.c", "../libprint/netprint_netware.c", "../libprint/pointprint_ncp.c", "../libprint/pointprint_ncp_ipx.c", "../libprint/pointprint_ncp_login.c", "../libprint/pointprint_ncp_sign.c", "../libprint/pointprint_ipx_sock.c", "../printers/spool_notify.c", "protocol.c"]   # fx-notify: print notifications
     sources["netshare"] = ["../netshare/"+name for name in ("main.c", "config.c", "secrets.c", "locks.c", "print.c", "auth.c", "metadata.c", "server.c", "browser.c", "election.c", "registration.c", "browse_client.c", "daemon.c", "ui.c")]
     sources["netshare"] += ["../accessories/acc.c", "../libprint/print.c", *["../../third_party/bearssl/src/symcipher/"+name for name in ("des_ct.c", "des_ct_cbcenc.c", "des_support.c")]]
     for name, files in ACCESSORIES.items():

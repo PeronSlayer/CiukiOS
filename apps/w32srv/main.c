@@ -52,6 +52,14 @@ static void console_notify(void)
     uint32_t magic=W32C_WATCH_MAGIC;memcpy(m.data,&magic,4);
     if(ciuki_channel_send(console_watch,&m,DONTWAIT)<0 && errno!=EAGAIN){close(console_watch);console_watch=-1;}
 }
+/* fx-pointprint c20: a print connection request waits for the desktop (W32C_WATCH_PRINTCONN). */
+static void printconn_notify(void)
+{
+    if(console_watch<0)return;
+    struct ciuki_message m={.length=4};
+    uint32_t magic=W32C_WATCH_PRINTCONN;memcpy(m.data,&magic,4);
+    if(ciuki_channel_send(console_watch,&m,DONTWAIT)<0 && errno!=EAGAIN){close(console_watch);console_watch=-1;}
+}
 /* fx-idlework: the end-session event on the desktop's watch channel. */
 static void shutdown_notify(void)
 {
@@ -293,6 +301,7 @@ int main(int argc,char **argv)
     s.console_parent=console_parent;
     s.console_notify=console_notify;
     s.shutdown_notify=shutdown_notify;
+    s.printconn_notify=printconn_notify;
     static struct {int fd;struct wr_session session;} clients[64];
     for(unsigned i=0;i<64;i++){clients[i].fd=-1;memset(&clients[i].session,0,sizeof(clients[i].session));}
     signal(SIGTERM,stop);signal(SIGINT,stop);
@@ -340,6 +349,7 @@ int main(int argc,char **argv)
                 if(console_watch>=0)close(console_watch);
                 console_watch=m.fds[0];console_notify();
                 if(s.session.pid)shutdown_notify();   /* fx-idlework: a request made before the desktop enrolled */
+                printconn_notify();                   /* fx-pointprint c20: and a print connection queued before it */
                 continue;
             }
             if(m.fd_count){for(unsigned j=0;j<m.fd_count;j++)close(m.fds[j]);}

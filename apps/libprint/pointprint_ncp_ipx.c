@@ -60,13 +60,22 @@ int pp_sap_find(const struct pp_ipx_ops *ops, uint16_t type, const char *name, u
 static int roundtrip(struct pp_ncpc *c, unsigned type, uint8_t function, const void *body, size_t n, uint8_t *reply, size_t cap)
 {
     if (n > PP_NCPC_BODY) return -EMSGSIZE;
-    uint8_t pkt[7 + PP_NCPC_BODY];
+    uint8_t pkt[7 + PP_NCPC_BODY + PP_NCP_SIGN_LEN];
     put16hl(pkt, type); pkt[2] = c->sequence; pkt[3] = (uint8_t)c->connection; pkt[4] = c->task; pkt[5] = (uint8_t)(c->connection >> 8); pkt[6] = function;
     if (n) memcpy(pkt + 7, body, n);
+    size_t sendlen = 7 + n;
+    /* ncpfs do_ncp_call: signed once (the running value moves once per call), retransmissions repeat the same bytes; the slot request precedes
+     * the login and is never signed, the slot release is */
+    if (c->sign_active && type != T_ALLOC) {
+        pp_ncp_sign_request(&c->sign, pkt + 6, 1 + n, (uint32_t)(7 + n), pkt + sendlen);
+        sendlen += PP_NCP_SIGN_LEN;
+    }
     uint8_t in[8 + 1024 + 64];
     for (unsigned attempt = 0; attempt < c->retries; attempt++) {
-        if (c->ops->poll) { int p = c->ops->poll(c->ops->ctx); if (p) return p > 0 ? -EPROTO : p; }
-        int e = c->ops->send(c->ops->ctx, &c->server, PP_IPX_PTYPE_NCP, pkt, 7 + n);
+        /* a request is polled by pp_ncpc_call before its sequence number and signature are spent (a cancellation then leaves the connection in
+         * step with the server); the later attempts and the slot packets are polled here */
+        if ((attempt || type != T_REQUEST) && c->ops->poll) { int p = c->ops->poll(c->ops->ctx); if (p) return p > 0 ? -EPROTO : p; }
+        int e = c->ops->send(c->ops->ctx, &c->server, PP_IPX_PTYPE_NCP, pkt, sendlen);
         if (e) return e;
         /* ncpfs re_select: a reply that does not belong to this request is dropped without using a retry, and waiting
          * continues for the rest of the interval */
@@ -78,6 +87,14 @@ static int roundtrip(struct pp_ncpc *c, unsigned type, uint8_t function, const v
             if (got < 8 || get16hl(in) != T_REPLY) continue;                       /* also the 0x9999 positive acknowledgement */
             unsigned conn = in[3] | (unsigned)in[5] << 8;
             if (type != T_ALLOC && (in[2] != c->sequence || conn != c->connection)) continue;
+            if (c->sign_active && type == T_REQUEST) {
+                /* the last eight bytes are the signature over the packet before them; a reply that does not verify is somebody else's
+                 * (ncpfs: re_select, no retry consumed). The slot release's reply is not checked. */
+                if (got < 8 + (int)PP_NCP_SIGN_LEN) continue;
+                size_t len = (size_t)got - PP_NCP_SIGN_LEN;
+                if (pp_ncp_sign_verify(&c->sign, in + 6, len - 6, (uint32_t)len, in + len)) continue;
+                got = (int)len;
+            }
             c->completion = in[6]; c->state = in[7];
             if (type == T_ALLOC) c->connection = (uint16_t)conn;
             if (c->completion) return -EIO;
@@ -107,6 +124,7 @@ int pp_ncpc_open(struct pp_ncpc *c, const struct pp_ipx_ops *ops, const struct p
 int pp_ncpc_call(struct pp_ncpc *c, uint8_t function, const void *body, size_t n, uint8_t *reply, size_t cap)
 {
     if (!c || !c->open || (n && !body) || (cap && !reply)) return -EINVAL;
+    if (c->ops->poll) { int p = c->ops->poll(c->ops->ctx); if (p) return p > 0 ? -EPROTO : p; }
     c->sequence = (uint8_t)(c->sequence + 1);
     return roundtrip(c, T_REQUEST, function, body, n, reply, cap);
 }
@@ -212,10 +230,56 @@ int pp_ncpc_login(struct pp_ncpc *c, uint16_t type, const char *name, const char
     len = pp_ncp_keyed_login_body(body, sizeof(body), type, name, user.id, key, password);
     if (len < 0) { memset(body, 0, sizeof(body)); return len; }
     got = pp_ncpc_call(c, PP_NCP_FUNCTION, body, (size_t)len, reply, sizeof(reply));
-    memset(body, 0, sizeof(body)); memset(key, 0, sizeof(key));
+    memset(body, 0, sizeof(body));
+    int logged_in = got >= 0 || (got == -EIO && c->completion == PP_NCP_PASSWORD_EXPIRED);
+    if (logged_in && c->sign_wanted) {
+        /* ncp_login_encrypted: sign_init over the shuffled password and the login key, started after a successful or expired login */
+        uint8_t stored[16], root[8];
+        if (!pp_nw_password_stored(user.id, password, stored)) {
+            pp_nw_sign_root(stored, key, root);
+            pp_ncp_sign_start(&c->sign, root); c->sign_active = 1;
+        }
+        memset(stored, 0, sizeof(stored)); memset(root, 0, sizeof(root));
+    }
+    memset(key, 0, sizeof(key));
     if (got == -EIO && c->completion == PP_NCP_PASSWORD_EXPIRED) { if (expired) *expired = 1; return 0; }   /* logged in, password expired */
     if (got == -EIO) return -EACCES;                          /* bad password, disabled account, intruder lock, time restriction */
     return got < 0 ? got : 0;
+}
+int pp_ncpc_negotiate(struct pp_ncpc *c, int *signing)
+{
+    if (signing) *signing = 0;
+    if (!c || !c->open) return -EINVAL;
+    uint8_t body[8], reply[16];
+    unsigned size = 0, options = 0;
+    int want = 0;
+    for (unsigned round = 0; round < 2; round++) {
+        int len = pp_ncp_negotiate_body(body, sizeof(body), PP_NCP_BUFFER, want);
+        if (len < 0) return len;
+        int got = pp_ncpc_call(c, PP_NCP_NEGOTIATE, body, (size_t)len, reply, sizeof(reply));
+        if (got == -EIO && !round) {
+            /* a server without 0x61: ncp_negotiate_buffersize (function 0x21: the size, big-endian), no signatures */
+            body[0] = (uint8_t)(PP_NCP_BUFFER >> 8); body[1] = (uint8_t)PP_NCP_BUFFER;
+            got = pp_ncpc_call(c, PP_NCP_NEGOTIATE_LEGACY, body, 2, reply, sizeof(reply));
+            if (got == -EIO) return 0;                      /* no negotiation at all: the default buffer, no signatures */
+            if (got < 0) return got;
+            if (got < 2) return -EMSGSIZE;
+            size = (unsigned)reply[0] << 8 | reply[1]; if (size > PP_NCP_BUFFER) size = PP_NCP_BUFFER;
+            if (size < 512) return -EPROTO;
+            c->buffer = size; c->sign_wanted = 0;
+            return 0;
+        }
+        if (got < 0) return got;
+        int e = pp_ncp_parse_negotiate(reply, (size_t)got, PP_NCP_BUFFER, &size, &options);
+        if (e) return e;
+        if (size < 512) return -EPROTO;                    /* ncpfs: NWE_REQUESTER_FAILURE */
+        if (((options & PP_NCP_SIGN_OPTION) != 0) == want) break;
+        if (round) return -EPROTO;                         /* asked again with signatures and the server still disagrees: a level conflict */
+        want = (options & PP_NCP_SIGN_OPTION) != 0;        /* level 1: the server requires them, so ask with them */
+    }
+    c->buffer = size; c->sign_wanted = (options & PP_NCP_SIGN_OPTION) != 0;
+    if (signing) *signing = (int)c->sign_wanted;
+    return 0;
 }
 int pp_ncpc_logout(struct pp_ncpc *c)
 {

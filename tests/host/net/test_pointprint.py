@@ -183,15 +183,30 @@ class PointPrintTests(unittest.TestCase):
 
         cls.ncpipx_binary = OUT / 'pointprint-ncpipx-test'
         sources = ['tests/host/net/pointprint_ncpipx_test.c', 'apps/libprint/pointprint_ncp_ipx.c', 'apps/libprint/pointprint_ncp.c',
-                   'apps/libprint/pointprint_ncp_login.c']
+                   'apps/libprint/pointprint_ncp_login.c', 'apps/libprint/pointprint_ncp_sign.c']
         command = ['clang', *cls.flags, *(str(ROOT / source) for source in sources), '-o', str(cls.ncpipx_binary)]
+        print('COMMAND:', ' '.join(command), flush=True)
+        subprocess.run(command, check=True)
+
+        cls.nwprint_binary = OUT / 'pointprint-nwprint-test'
+        sources = ['tests/host/net/netprint_netware_test.c', 'apps/libprint/netprint_netware.c', 'apps/libprint/netprint.c',
+                   'apps/libprint/pointprint_ncp_ipx.c', 'apps/libprint/pointprint_ncp.c', 'apps/libprint/pointprint_ncp_login.c',
+                   'apps/libprint/pointprint_ncp_sign.c', 'apps/libprint/pointprint_ipx_sock.c']
+        command = ['clang', *cls.flags, '-Wno-macro-redefined', *(str(ROOT / source) for source in sources), '-o', str(cls.nwprint_binary)]
         print('COMMAND:', ' '.join(command), flush=True)
         subprocess.run(command, check=True)
 
         cls.ipxsock_binary = OUT / 'pointprint-ipxsock-test'
         sources = ['tests/host/net/pointprint_ipxsock_test.c', 'tests/host/net/pointprint_ipxsock_abi.c', 'apps/libprint/pointprint_ipx_sock.c',
-                   'apps/libprint/pointprint_ncp_ipx.c', 'apps/libprint/pointprint_ncp.c', 'apps/libprint/pointprint_ncp_login.c']
+                   'apps/libprint/pointprint_ncp_ipx.c', 'apps/libprint/pointprint_ncp.c', 'apps/libprint/pointprint_ncp_login.c',
+                   'apps/libprint/pointprint_ncp_sign.c']
         command = ['clang', *cls.flags, '-Wno-macro-redefined', *(str(ROOT / source) for source in sources), '-o', str(cls.ipxsock_binary)]
+        print('COMMAND:', ' '.join(command), flush=True)
+        subprocess.run(command, check=True)
+
+        cls.ncpsign_binary = OUT / 'pointprint-ncpsign-test'
+        sources = ['tests/host/net/pointprint_ncpsign_test.c', 'apps/libprint/pointprint_ncp_sign.c']
+        command = ['clang', *cls.flags, *(str(ROOT / source) for source in sources), '-o', str(cls.ncpsign_binary)]
         print('COMMAND:', ' '.join(command), flush=True)
         subprocess.run(command, check=True)
 
@@ -659,6 +674,13 @@ class PointPrintTests(unittest.TestCase):
             result = subprocess.run([str(self.install_binary), str(driver), str(work)], capture_output=True, text=True)
             self.assertEqual((result.returncode, result.stdout), (0, 'PASS P4 install sequencing\n'), result.stderr)
 
+    def test_netware_print_provider(self):
+        """Continuation 20: the spooler's NetWare provider over the authored NetWare server model (guest/user login, job file, abort, chain, signing)."""
+        result = subprocess.run([str(self.nwprint_binary)], capture_output=True, text=True)
+        print(result.stdout, end='')
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn('PASS P3 NetWare provider', result.stdout)
+
     def test_netware_ipx_endpoint(self):
         """Continuation 19: the AF_IPX socket behind pp_ipx_ops against a model of the kernel's IPX datagram socket."""
         result = subprocess.run([str(self.ipxsock_binary)], capture_output=True, text=True)
@@ -670,6 +692,11 @@ class PointPrintTests(unittest.TestCase):
         """Continuation 19: shuffle/nw_encrypt, the login proof and the 23/23 and 23/24 bodies against an independent oracle."""
         from pointprint_ncp_login_cases import login_cases
         self.assertGreater(login_cases(self, self.ncplogin_binary), 130)
+
+    def test_netware_sign_codec(self):
+        """Continuation 20: the packet-signature hash, root, request chain and reply check against an oracle written from RFC 1320."""
+        from pointprint_ncp_sign_cases import sign_cases
+        self.assertGreater(sign_cases(self, self.ncpsign_binary), 300)
 
     def test_netware_ncp_codec(self):
         from pointprint_ncp_cases import ncp_cases

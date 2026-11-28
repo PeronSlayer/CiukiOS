@@ -53,6 +53,7 @@ static uint32_t pc_call(struct wr_server *s, uint32_t pid, const struct w32r_req
         c->token = token; c->pid = pid; c->kind = a->index; c->state = W32R_PC_QUEUED;
         snprintf(c->path, sizeof(c->path), "%s", path); snprintf(c->name, sizeof(c->name), "%s", name);
         r->key = token; r->disposition = W32R_PC_QUEUED;
+        if (s->printconn_notify) s->printconn_notify();   /* the desktop takes it on this event (no polling) */
         return 0;
     }
     case W32R_PC_STATUS:

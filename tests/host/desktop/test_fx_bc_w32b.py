@@ -49,7 +49,8 @@ class W32BShellTests(unittest.TestCase):
                     'apps/libprint/pointprint.c', 'apps/libprint/pointprint_package.c',
                     'apps/libprint/pointprint_binary.c', 'sdk/pe/pe.c', 'sdk/win16/ne/ne.c', 'src/kernel/lib/sha256.c']
         sources += ['apps/libprint/pointprint_'+n+'.c' for n in
-                    ('local', 'inf', 'media', 'cab', 'copy', 'stage', 'package_stage', 'package_native', 'kwaj', 'store', 'install')]
+                    ('local', 'inf', 'media', 'cab', 'copy', 'stage', 'package_stage', 'package_native', 'kwaj', 'store', 'install', 'client')]
+        sources += ['apps/logon/logon_proto.c']   # fx-pointprint c20: relay mode maps errors with pp_win32_error (pointprint_client.c)
         sources += ['sdk/win32/lz32/mspack/'+n+'.c' for n in ('kwajd', 'lzssd', 'mszipd', 'lzxd')]
         sources += ['sdk/libzip/'+n+'.c' for n in ('inflate', 'inftrees', 'inffast', 'zutil', 'adler32', 'crc32')]
         sources += ['apps/libdeskui/'+s+'.c' for s in

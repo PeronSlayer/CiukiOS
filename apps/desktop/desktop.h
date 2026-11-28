@@ -512,7 +512,8 @@ int desk_program_insert(struct desk_program *, unsigned *, const char *, const u
  * (console_bridge_desktop.c); serial is the bridge's token, the outcome goes
  * back to the SSH client (desk_console_bridge_completed). */
 enum { DESK_LAUNCH_SHELL, DESK_LAUNCH_RUN, DESK_LAUNCH_GAME, DESK_LAUNCH_AUTOPLAY, DESK_LAUNCH_CLIENT, DESK_LAUNCH_SCHEDULE, DESK_LAUNCH_STARTUP,
-       DESK_LAUNCH_BRIDGE, DESK_LAUNCH_LOGON };
+       DESK_LAUNCH_BRIDGE, DESK_LAUNCH_LOGON,
+       DESK_LAUNCH_PRINTCONN /* fx-pointprint c20: Printers started for a Win32 AddPrinterConnection (printconn.c) */ };
 /* fx-xprocwin round 3: or'ed into the origin a queued launch gives the Win32
  * launcher (desk_w32_launch_origin strips it): the program that asked for
  * the launch could not set the foreground, so the process started for it

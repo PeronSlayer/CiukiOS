@@ -81,20 +81,29 @@ void pp_nw_encrypt(const uint8_t key[8], const uint8_t buf[16], uint8_t out[8])
     for (unsigned s = 0; s < 8; s++) out[s] = k[s] ^ k[15 - s];
     wipe(k, sizeof(k));
 }
-int pp_nw_login_proof(uint32_t object_id, const char *password, const uint8_t key[8], uint8_t proof[8])
+int pp_nw_password_stored(uint32_t object_id, const char *password, uint8_t stored[16])
 {
-    if (!password || !key || !proof) return -EINVAL;
+    if (!password || !stored) return -EINVAL;
     size_t n = strnlen(password, PP_NW_PASSWORD + 1);
     if (n > PP_NW_PASSWORD) return -ENAMETOOLONG;
-    uint8_t upper[PP_NW_PASSWORD], id[4], stored[16];
+    uint8_t upper[PP_NW_PASSWORD], id[4];
     for (size_t i = 0; i < n; i++) {                     /* NetWare clients (ncpfs str_upper, the NetWare shell) send the upper-cased password */
         uint8_t c = (uint8_t)password[i];
         upper[i] = c >= 'a' && c <= 'z' ? (uint8_t)(c - 32) : c;
     }
     id[0] = (uint8_t)(object_id >> 24); id[1] = (uint8_t)(object_id >> 16); id[2] = (uint8_t)(object_id >> 8); id[3] = (uint8_t)object_id;
     pp_nw_shuffle(id, upper, n, stored);                 /* what the server stores, keyed by the object ID (big-endian) */
+    wipe(upper, sizeof(upper));
+    return 0;
+}
+int pp_nw_login_proof(uint32_t object_id, const char *password, const uint8_t key[8], uint8_t proof[8])
+{
+    if (!password || !key || !proof) return -EINVAL;
+    uint8_t stored[16];
+    int e = pp_nw_password_stored(object_id, password, stored);
+    if (e) return e;
     pp_nw_encrypt(key, stored, proof);                   /* what travels, keyed by the login key of this connection */
-    wipe(upper, sizeof(upper)); wipe(stored, sizeof(stored));
+    wipe(stored, sizeof(stored));
     return 0;
 }
 

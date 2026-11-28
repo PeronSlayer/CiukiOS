@@ -1694,3 +1694,69 @@ documented limitation of installing a driver whose files were copied by the call
 - **Kernel socket binding**: `pointprint_ipx_sock.[ch]`: one SOCK_DGRAM AF_IPX socket, SO_BROADCAST, IPX_PTYPE set per packet type (4 SAP, 0x11 NCP) only when it changes, the carrier's socket in wire byte order as `src/kernel/net/ipx.c` keeps it; the libc calls sit behind a table (native shims under `__CIUKIOS__`).
   Constants are repeated to avoid libc socket headers and asserted against `abi.h` by `pointprint_ipxsock_abi.c`.
 - **UI / provider**: the print worker's network provider (`netprint.c`) still speaks SMB only; choosing NetWare by server name (SAP versus NetBIOS), queue name to ID, credentials, progress and cancel are not built (see the report).
+
+## Continuation 20 (2026-11-28): relay executor, NetWare print provider, packet signing, licence record
+
+### Relay executor (`W32R_PRINT_CONNECT` approved by the lead; no new number)
+
+The desktop takes the requests of `AddPrinterConnection` and reports their result, so the call completes instead of failing after 30 s.
+
+- **Pieces.** `apps/desktop/printconn_exec.[ch]` (state machine and the TAKE/DONE wire, no desktop dependency, host-tested against the production service in
+  `tests/host/win32/registry_test.c`), `apps/desktop/printconn.[ch]` (a worker thread for the two RPCs; the frame thread launches), hooks in `desktop.c`
+  (`desk_printconn_tick` beside the scheduler's, the early-exit path), `client.c` (origin `DESK_LAUNCH_PRINTCONN` completion, `desk_child_exited`), `win32_native.c`
+  (`desk_w32_printconn_event`, the drain of the watch channel) and `apps/w32srv` (`W32C_WATCH_PRINTCONN`, sent when a request is queued and once when the desktop
+  enrolls its watch channel). The desktop never polls the service: the worker looks at start, on the event and every 10 s as a safety look
+  (a lost notification must not strand a caller); a failed look is logged once per distinct error.
+- **One request at a time.** The prompts are modal, so one request is active; the others stay queued in the service, whose bounds apply (8 in all, 2 per client)
+  and whose 30 s "nobody took it" rule makes a caller wait behind a slow user fail with 1722, as it would behind a modal dialog of another program.
+- **Launch.** `printers --relay --network=\\server\printer` through `desk_task_launch_args` (the launcher every program uses; a deferred launch completes in
+  `desk_launch_completed`, an exit seen before the pid was bound is kept in a four-entry ring; a busy launcher (`EAGAIN`/`EBUSY`) is retried for 600 frames, then 170
+  ERROR_BUSY; nothing starts while the session ends). The user sees the same consent, media, password and signature prompts as in the Printers wizard.
+- **Result.** An exit status has eight bits, a Win32 result sixteen: `apps/libprint/printconn_status.h` maps 23 results (the codes of `pp_win32_error` and
+  ERROR_CANCELLED 1223, ERROR_NOT_SUPPORTED 50, ERROR_INVALID_PRINTER_NAME 1801, ERROR_BUSY 170, ERROR_UNKNOWN_PRINTER_DRIVER 1797, ERROR_INVALID_ENVIRONMENT 1805) to `100 + index`;
+  status 2 (bad arguments) is 87, other non-zero statuses 31, a process ended by a signal (End Task, a crash) 1223. In relay mode Printers decides the result
+  from what the machine holds when its window ends, not from a path through the prompts: connected (the printer list has the target) is 0; otherwise the last real error
+  of a finished step through `pp_win32_error` (`EAGAIN`, the signature question, is not an error), else the user closed or cancelled it, 1223. The window closes by itself
+  when the setup is over (no step running, no prompt, the wizard closed) and the target is in the list.
+- **AddPrinterDriver(Ex).** The installer needs a discovered target and a consent ticket (`pp_install_open`); there is no server-less install path. The request is answered at
+  once with ERROR_NOT_SUPPORTED (50) and Printers is not started. (Decision for the lead below.)
+- **A caller that cancels** while Printers is open already has ERROR_CANCELLED from the service; the window stays until the user closes it and the desktop's late DONE
+  (87) is dropped.
+
+### NetWare print provider (`netprint_netware.[ch]`)
+
+Windows 98's Microsoft Client for NetWare Networks prints to `\\server\queue` through the redirector; here the spooler's provider seam (`cp_net_backend`) gets a second
+half. Per spooler handle: one IPX endpoint, SAP lookup of the server by name (two attempts of 500 ms), NCP slot, size/signature negotiation, bindery login, queue by name
+(`pp_ncp_get_object_id`, type 3), Create Queue Job And File (121), Write To File (73) in 512-byte pieces at sequential offsets as the spooler hands the data over, Close File And
+Start Queue Job (127) on close; abort removes the unfinished job (128) and logs out; a lost connection sends nothing. Failures map to errno (the spooler keeps the job offline for any
+error): 0xD1/0xFC ENOENT, 0xD3/0xD6 EACCES, 0xD4 ENOSPC, 0xD2/0xD7/0xD8/0xDA EAGAIN (queue-service completion codes as used by ncpfs).
+- **Chain.** SMB first (the canonical provider is untouched when it answers), NetWare only when SMB reports no such server (ENOENT, ENODEV, ENXIO, EHOSTUNREACH, ENETUNREACH,
+  EADDRNOTAVAIL); an SMB server that exists and refuses or is slow is never retried as NetWare; a NetWare handle is `CP_NETWARE_BASE + slot`. The print worker installs the chain at start
+  (`cp_netware_install`, weak reference in `apps/printers/spool.c`, linked in `printspool` by `build_desktop.py`).
+- **Credentials.** The worker has no UI: `cp_netware_env.credentials` supplies user and password per server (the store the "Enter Network Password" dialog would feed); without one the
+  bindery's GUEST account without a password is used. No credential is cached here. (Decision below.)
+- **Transport fix found by the model.** `pp_ncpc_call` spent the sequence number (and, signed, the running signature) before a stop request could end the call, so a cancelled
+  request left the connection one step ahead of the server. A request is now polled before either is spent.
+
+### Packet signing (`pointprint_ncp_sign.[ch]`)
+
+`pp_ncpc_negotiate` is NCP function 0x61 as ncpfs' signature level 1 (ask without; ask with when the answer has option bit 1; a server that still disagrees is a conflict, -EPROTO), 0x21 for a
+server without 0x61, buffer 1024 (ncpfs `NCP_DEFAULT_BUFSIZE`), at least 512. The login starts the signatures (also with an expired password, never after a refused login): every request, the slot release
+included, carries 8 bytes (the root, the little-endian total length, the first 52 bytes after the six-byte header, hashed from a running value that every signed request replaces); every reply is checked against
+that value and dropped, without using a retry, when it does not verify. The hash is the compression function of MD4: the test oracle is written from RFC 1320 (its own test vectors pass; the C hash matches it
+on 300 vectors, and `nwsign` from the standard initial state over a padded block equals MD4 of the message). The signature root and the login proof of the model server are known answers of the two oracles.
+Not verified against a real NetWare server (owner material 4).
+
+### NDS and the property schema
+
+- **NDS** is not part of Microsoft Client for NetWare Networks: the Resource Kit (`wrkc18_3.htm`, "Browsing the NDS Tree Using Service for NetWare Directory Services") and the Point and Print text
+  (`wrkc11_1.htm`) treat "Microsoft Service for NDS" as a separate add-on, and NetWare 4.x servers answer the bindery calls through bindery emulation ("enabled by default", `wrkc18_4.htm`), which is
+  what the print provider uses. ncpfs' NDS client (`lib/nwnet.c` 6632 lines, `lib/ndslib.c` 1885 lines with RSA through its own multiple-precision `mp_modexp`, `lib/ndscrypt.c`) needs name resolution through NDS verbs,
+  wide-character contexts and RSA authentication; none of that has a consumer in the print path. Not built.
+- **Property schema.** Searched again (Resource Kit chapter 11 text, Microsoft Q134747/TechNet, Novell and ncpfs sources): no public source names the bindery properties that "Set Driver Path" and "Set Printer Model" write.
+  The Resource Kit says only that the print server's bindery stores the driver path and model. Nothing to implement from public sources; owner material 4 stands.
+
+### Licence inventory
+
+`docs/licenses/ncpfs-2.2.6-9-NOTICES.txt` (GPL-2.0-or-later files named, the DDJ permission and credit for the password routine), a row in `docs/credits.md` and `apps/desktop/credits.inc`, the notice in the image payload
+(`scripts/build_image.py`). The trust anchors of continuation 16 (`third_party/pointprint-roots`) were missing from the inventory (`tests/host/test_credits.py` listed them as a failure): added.

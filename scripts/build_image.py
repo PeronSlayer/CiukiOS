@@ -505,6 +505,7 @@ def desktop_license_payloads(nouveau61_link=None):
     sources["/system/licenses/ata-chipset-NOTICES.txt"] = ROOT / "docs/licenses/ata-chipset-NOTICES.txt"
     sources["/system/licenses/acpica-20260930-NOTICE.txt"] = ROOT / "docs/licenses/acpica-20260930-NOTICE.txt"
     sources["/system/licenses/serial-mouse-NOTICE.txt"] = ROOT / "docs/licenses/serial-mouse-NOTICE.txt"
+    sources["/system/licenses/ncpfs-2.2.6-9-NOTICES.txt"] = ROOT / "docs/licenses/ncpfs-2.2.6-9-NOTICES.txt"
     sources["/system/licenses/acpica-GPL-2.0.txt"] = ROOT / "LICENSE"
     sources["/system/licenses/radeon2d-NOTICES.txt"] = ROOT / "docs/licenses/radeon2d-NOTICES.txt"
     sources["/system/licenses/nv2d-NOTICES.txt"] = ROOT / "docs/licenses/nv2d-NOTICES.txt"

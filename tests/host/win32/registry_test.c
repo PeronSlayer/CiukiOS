@@ -4,6 +4,8 @@
 #include "../../../apps/w32srv/registry.h"
 #include "../../../apps/desktop/session_profile.h"
 #include "../../../apps/desktop/desktop_icons_registry.h"
+#include "../../../apps/desktop/printconn_exec.h"   /* fx-pointprint c20 */
+#include "../../../apps/libprint/printconn_status.h"
 #include "../../../sdk/win32/services/files.h"
 #include <assert.h>
 #include <errno.h>
@@ -70,6 +72,18 @@ static uint32_t client=10,last_error,request_id,corrupt_reply;
 static unsigned pauses;
 static struct w32r_reply r;
 static uint8_t result[W32R_MAX];
+/* fx-pointprint c20: the desktop's relay executor (apps/desktop/printconn_exec.c) against this production service. */
+static struct wr_server *pcx_server;
+static uint32_t pcx_pid,pcx_link_down;
+static char pcx_target[W32R_PC_PATH];
+static int pcx_launch_value,pcx_launch_calls;
+static uint32_t pcx_exchange(void *ctx,const void *in,uint32_t n,void *out,uint32_t cap,uint32_t *used)
+{
+    (void)ctx;if(pcx_link_down){pcx_link_down--;return 1062;}
+    size_t u=0;if(wr_dispatch(pcx_server,pcx_pid,in,n,out,cap,&u))return 1062;*used=(uint32_t)u;return 0;
+}
+static void pcx_record(void *ctx,const char *event,uint32_t value){(void)ctx;if(getenv("PCX_TRACE"))fprintf(stderr,"[pcx] %s %u\n",event,value);}
+static int pcx_launch_cb(void *ctx,const char *target){(void)ctx;pcx_launch_calls++;snprintf(pcx_target,sizeof(pcx_target),"%s",target);return pcx_launch_value;}
 static uint32_t rpc(struct wr_server *s,uint32_t pid,unsigned op,uint32_t key,const char *path,const char *name,unsigned type,const void *data,uint32_t n,uint32_t index)
 {
     uint8_t input[W32R_MAX];struct w32r_request a={1,op,key,index,type,0xf003f,0,(uint32_t)strlen(path)+1,(uint32_t)strlen(name)+1,n};
@@ -1207,6 +1221,88 @@ static void malformed(void)
         s.compat_writer_pid=0;
         CHECK(rpc(&s,0xffffffffu,W32R_PRINT_CONNECT,0,"","",0,NULL,0,TAKE)==5);                       /* no desktop: nobody takes */
         puts("PASS print connection relay: validation, ownership, desktop-only take/done, cancel, bounds, exits");
+    }
+    /* fx-pointprint c20: the executor on the other side of the same service. */
+    {
+        const unsigned CONNECT=W32R_PC_CONNECT,DRIVER=W32R_PC_DRIVER,STATUS=W32R_PC_STATUS,CANCEL=W32R_PC_CANCEL,desktop=77;
+        s.compat_writer_pid=desktop;pcx_server=&s;pcx_pid=desktop;
+        struct pcx x;struct pcx_io pio={NULL,pcx_exchange,pcx_launch_cb,pcx_record};pcx_init(&x,&pio);
+        CHECK(!pcx_take(&x) && pcx_state(&x)==PCX_IDLE);                                          /* nothing waits */
+        /* a connection that succeeds: the exit status 0 of Printers */
+        CHECK(!rpc(&s,10,W32R_PRINT_CONNECT,0,"\\\\srv\\prn","",0,NULL,0,CONNECT));uint32_t t1=r.key;
+        CHECK(pcx_take(&x)==1 && pcx_state(&x)==PCX_TAKEN);
+        CHECK(!rpc(&s,10,W32R_PRINT_CONNECT,t1,"","",0,NULL,0,STATUS) && r.disposition==W32R_PC_LAUNCHED);
+        CHECK(!pcx_take(&x));                                                                    /* one active request at a time */
+        pcx_launch_value=4242;pcx_launch_calls=0;CHECK(pcx_launch(&x)==1 && pcx_state(&x)==PCX_RUNNING && pcx_launch_calls==1 && !strcmp(pcx_target,"\\\\srv\\prn"));
+        CHECK(!pcx_report(&x) && pcx_state(&x)==PCX_RUNNING);                                    /* still running: nothing to say */
+        pcx_exited(&x,999,PCS_BASE<<8);CHECK(pcx_state(&x)==PCX_RUNNING);                         /* somebody else's child */
+        pcx_exited(&x,4242,(int)(pcs_encode(0)<<8));CHECK(pcx_state(&x)==PCX_FINISHED);
+        CHECK(pcx_report(&x)==1 && pcx_state(&x)==PCX_IDLE);
+        CHECK(!rpc(&s,10,W32R_PRINT_CONNECT,t1,"","",0,NULL,0,STATUS) && r.disposition==W32R_PC_FINISHED && r.type==0);
+        /* each result Printers can end with reaches the caller as the Win32 code; a signal is ERROR_CANCELLED */
+        static const uint32_t results[]={5,87,1801,1722,3001,1237,0};
+        for(unsigned i=0;i<sizeof(results)/sizeof(results[0]);i++){
+            CHECK(!rpc(&s,10,W32R_PRINT_CONNECT,0,"\\\\srv\\q","",0,NULL,0,CONNECT));uint32_t t=r.key;
+            CHECK(pcx_take(&x)==1);pcx_launch_value=5000+(int)i;CHECK(pcx_launch(&x)==1);
+            pcx_exited(&x,5000+(int)i,(int)((unsigned)pcs_encode(results[i])<<8));CHECK(pcx_report(&x)==1);
+            CHECK(!rpc(&s,10,W32R_PRINT_CONNECT,t,"","",0,NULL,0,STATUS) && r.disposition==W32R_PC_FINISHED && r.type==results[i]);
+        }
+        CHECK(pcs_decode(9)==1223 && pcs_decode(2<<8)==87 && pcs_decode(1<<8)==31 && pcs_decode(0)==0 && pcs_decode(250<<8)==31);
+        CHECK(pcs_encode(12345)==pcs_encode(31) && pcs_encode(0)==(int)PCS_BASE);
+        CHECK(!rpc(&s,10,W32R_PRINT_CONNECT,0,"\\\\srv\\k","",0,NULL,0,CONNECT));uint32_t tk=r.key;
+        CHECK(pcx_take(&x)==1);pcx_launch_value=5100;CHECK(pcx_launch(&x)==1);pcx_exited(&x,5100,9);CHECK(pcx_report(&x)==1);   /* End Task */
+        CHECK(!rpc(&s,10,W32R_PRINT_CONNECT,tk,"","",0,NULL,0,STATUS) && r.type==1223);
+        /* AddPrinterDriver: no installer without a server; refused at once, Printers is not started */
+        CHECK(!rpc(&s,10,W32R_PRINT_CONNECT,0,"C:\\DRV","HP LaserJet 4",0,NULL,0,DRIVER));uint32_t td=r.key;
+        pcx_launch_calls=0;CHECK(pcx_take(&x)==1 && pcx_launch(&x)==1 && !pcx_launch_calls && pcx_state(&x)==PCX_FINISHED);
+        CHECK(pcx_report(&x)==1);CHECK(!rpc(&s,10,W32R_PRINT_CONNECT,td,"","",0,NULL,0,STATUS) && r.disposition==W32R_PC_FINISHED && r.type==50);
+        /* a deferred start: the pid arrives with the completion; an exit seen before it is not lost */
+        CHECK(!rpc(&s,10,W32R_PRINT_CONNECT,0,"\\\\srv\\d","",0,NULL,0,CONNECT));uint32_t tdf=r.key;
+        CHECK(pcx_take(&x)==1);pcx_launch_value=0;CHECK(pcx_launch(&x)==1 && pcx_state(&x)==PCX_LAUNCHING);
+        pcx_exited(&x,6001,(int)((unsigned)pcs_encode(1801)<<8));pcx_started(&x,6001);CHECK(pcx_state(&x)==PCX_FINISHED && pcx_report(&x)==1);
+        CHECK(!rpc(&s,10,W32R_PRINT_CONNECT,tdf,"","",0,NULL,0,STATUS) && r.type==1801);
+        CHECK(!rpc(&s,10,W32R_PRINT_CONNECT,0,"\\\\srv\\d2","",0,NULL,0,CONNECT));uint32_t tdf2=r.key;
+        CHECK(pcx_take(&x)==1 && pcx_launch(&x)==1);pcx_started(&x,6002);CHECK(pcx_state(&x)==PCX_RUNNING);
+        pcx_exited(&x,6002,0);CHECK(pcx_report(&x)==1);CHECK(!rpc(&s,10,W32R_PRINT_CONNECT,tdf2,"","",0,NULL,0,STATUS) && r.type==0);
+        /* launch failures: the caller learns why; a busy launcher is retried first */
+        static const struct {int e;uint32_t win;} failures[]={{-ENOENT,2},{-ENOMEM,14},{-EACCES,5},{-EIO,31}};
+        for(unsigned i=0;i<4;i++){
+            CHECK(!rpc(&s,10,W32R_PRINT_CONNECT,0,"\\\\srv\\f","",0,NULL,0,CONNECT));uint32_t t=r.key;
+            CHECK(pcx_take(&x)==1);pcx_launch_value=failures[i].e;CHECK(pcx_launch(&x)==1 && pcx_report(&x)==1);
+            CHECK(!rpc(&s,10,W32R_PRINT_CONNECT,t,"","",0,NULL,0,STATUS) && r.type==failures[i].win);
+        }
+        CHECK(!rpc(&s,10,W32R_PRINT_CONNECT,0,"\\\\srv\\b","",0,NULL,0,CONNECT));uint32_t tb=r.key;
+        CHECK(pcx_take(&x)==1);pcx_launch_value=-EAGAIN;CHECK(!pcx_launch(&x) && pcx_state(&x)==PCX_TAKEN);
+        pcx_launch_value=-EBUSY;CHECK(!pcx_launch(&x));pcx_launch_value=7001;CHECK(pcx_launch(&x)==1 && pcx_state(&x)==PCX_RUNNING);
+        pcx_exited(&x,7001,0);CHECK(pcx_report(&x)==1 && (rpc(&s,10,W32R_PRINT_CONNECT,tb,"","",0,NULL,0,STATUS),r.type==0));
+        CHECK(!rpc(&s,10,W32R_PRINT_CONNECT,0,"\\\\srv\\b2","",0,NULL,0,CONNECT));tb=r.key;
+        CHECK(pcx_take(&x)==1);pcx_launch_value=-EAGAIN;
+        for(unsigned i=0;i<PCX_LAUNCH_TRIES+2 && pcx_state(&x)!=PCX_FINISHED;i++)pcx_launch(&x);
+        CHECK(pcx_state(&x)==PCX_FINISHED && pcx_report(&x)==1 && (rpc(&s,10,W32R_PRINT_CONNECT,tb,"","",0,NULL,0,STATUS),r.type==170));
+        /* the caller cancels while Printers is open: it already has ERROR_CANCELLED; the desktop's late DONE is refused and dropped */
+        CHECK(!rpc(&s,10,W32R_PRINT_CONNECT,0,"\\\\srv\\c","",0,NULL,0,CONNECT));uint32_t tc=r.key;
+        CHECK(pcx_take(&x)==1);pcx_launch_value=8001;CHECK(pcx_launch(&x)==1);
+        CHECK(!rpc(&s,10,W32R_PRINT_CONNECT,tc,"","",0,NULL,0,CANCEL));
+        pcx_exited(&x,8001,0);CHECK(pcx_report(&x)==1 && pcx_state(&x)==PCX_IDLE);
+        CHECK(!rpc(&s,10,W32R_PRINT_CONNECT,tc,"","",0,NULL,0,STATUS) && r.type==1223);
+        /* the link to the service fails: the result is kept and retried, then given up after the bound */
+        CHECK(!rpc(&s,10,W32R_PRINT_CONNECT,0,"\\\\srv\\l","",0,NULL,0,CONNECT));uint32_t tl=r.key;
+        CHECK(pcx_take(&x)==1);pcx_launch_value=9001;CHECK(pcx_launch(&x)==1);pcx_exited(&x,9001,0);
+        pcx_link_down=2;CHECK(pcx_report(&x)==-1 && pcx_state(&x)==PCX_FINISHED && pcx_report(&x)==-1 && pcx_report(&x)==1);
+        CHECK(!rpc(&s,10,W32R_PRINT_CONNECT,tl,"","",0,NULL,0,STATUS) && r.type==0);
+        CHECK(!rpc(&s,10,W32R_PRINT_CONNECT,0,"\\\\srv\\m","",0,NULL,0,CONNECT));
+        CHECK(pcx_take(&x)==1);pcx_launch_value=9002;CHECK(pcx_launch(&x)==1);pcx_exited(&x,9002,0);
+        pcx_link_down=1000;for(unsigned i=0;i+1<PCX_REPORT_TRIES;i++)CHECK(pcx_report(&x)==-1 && pcx_state(&x)==PCX_FINISHED);
+        CHECK(pcx_report(&x)==-1 && pcx_state(&x)==PCX_IDLE);pcx_link_down=0;                    /* given up: the service's own exit rules apply */
+        /* a service that cannot be reached cannot take: no state change */
+        pcx_link_down=1;CHECK(pcx_take(&x)==-1 && pcx_state(&x)==PCX_IDLE);
+        /* an executor that is not the desktop is refused by the service */
+        pcx_pid=20;CHECK(!rpc(&s,10,W32R_PRINT_CONNECT,0,"\\\\srv\\z","",0,NULL,0,CONNECT));CHECK(pcx_take(&x)==-1);pcx_pid=desktop;
+        CHECK(pcx_take(&x)==1);pcx_launch_value=9003;CHECK(pcx_launch(&x)==1);pcx_exited(&x,9003,0);CHECK(pcx_report(&x)==1);
+        pcx_destroy(&x);
+        for(unsigned pid=10;pid<=30;pid+=10)(void)wr_exit(&s,pid);
+        s.compat_writer_pid=0;
+        puts("PASS print connection executor: take, launch, exit status and signal, driver refusal, deferred start, launch failures, cancel, link loss");
     }
     s.process_owner=owner_query;s.boot_epoch=17;
     CHECK(!rpc(&s,10,W32R_PROCESS_OWNER,0,"","",0,NULL,0,0)&&r.key==10&&r.type==0x23456789&&r.count==1 && r.disposition==17);

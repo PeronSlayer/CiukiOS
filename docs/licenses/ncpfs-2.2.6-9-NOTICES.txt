@@ -1,0 +1,46 @@
+CiukiOS NetWare client facts and algorithms (Point and Print, NetWare print queues)
+
+Origin: ncpfs 2.2.6-9 (Debian source package), the NetWare NCP file system utilities.
+https://sources.debian.org/data/main/n/ncpfs/2.2.6-9/
+Upstream licence: GNU General Public License, version 2 (COPYING of the package;
+each file below carries the "version 2 ... or (at your option) any later version"
+notice). CiukiOS uses the GPL version 2 or later option for these parts. The GPL
+version 2 text is supplied in the repository LICENSE and in the image's existing
+kernel licence notice. Owner decision 2026-10-22: all licences are allowed.
+Corresponding source includes the adaptations named below and their build files
+with the CiukiOS source distribution.
+
+Files read and what CiukiOS took from them (wire layouts, constants, orders of calls,
+tables and algorithms; the code was rewritten, the two tables were extracted
+mechanically):
+
+  lib/nwcrypt.c      Password shuffle and challenge encryption (two 256-byte tables
+                     and the routines). Header of the file: "This code has been taken
+                     from DDJ 11/93, from an article by Pawel Szczerbina ... Converted
+                     to C from Barry Nance's Pascal prog published in the March -93
+                     issue of Byte ... Adapted to be useable for ncpfs by Volker
+                     Lendecke in October 1995." Jon Erickson (Dr. Dobb's Journal),
+                     12 October 1995, quoted in that file: the journal's code "is
+                     provided for anyone to use. Clearly, the author of the article
+                     should be given credit." Credit: Pawel Szczerbina (DDJ
+                     November 1993), Barry Nance (Byte, March 1993), Volker Lendecke.
+                     CiukiOS file: apps/libprint/pointprint_ncp_login.c.
+  lib/ncpsign.c      Packet signature: the signing hash (a modified MD4 transform),
+  lib/ncpsign.h      sign_init, the signed range (the first 52 bytes of the request
+                     after the six-byte header, with the packet length) and the
+                     reply check. Copyright (C) 1997 Arne de Bruijn. CiukiOS file:
+                     apps/libprint/pointprint_ncp_sign.c.
+  lib/ncplib.c       Request/reply headers and the retransmission rule, the login key
+                     and keyed login calls (23/23, 23/53, 23/24), logout (25), size and
+                     signature negotiation (0x61, and 0x21 as the fallback), the
+                     signature start after the login. Copyright (C) 1995-1997 Volker
+                     Lendecke, 1996-2003 Petr Vandrovec and others (debian/copyright
+                     of the package lists the authors).
+  lib/filemgmt.c, lib/queue.c, lib/resolve.c, include/ncp/*.h
+                     Write To File (73), the queue job calls (121, 127, 128), SAP
+                     queries and entries, the structures. Same authors.
+CiukiOS files: apps/libprint/pointprint_ncp.c, pointprint_ncp_ipx.c,
+pointprint_ncp_login.c, pointprint_ncp_sign.c, pointprint_ipx_sock.c, netprint_netware.c.
+They retain GPL-2.0-or-later. The NCP protocol itself is Novell's; no Novell code is
+imported. Microsoft's Point and Print property schema for NetWare queues is not
+public and is not used or reproduced.

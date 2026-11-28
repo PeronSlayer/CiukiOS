@@ -26,6 +26,17 @@ static const uint8_t ALICE_PROOF[8] = {0x5d, 0x0a, 0xa8, 0xf3, 0x24, 0x85, 0x6b,
 static unsigned no_encrypted_login, key_requests, login_state, password_expired, jobs_removed, remove_refused, logouts, logins_attempted;
 static uint32_t removed_queue, removed_job;
 static unsigned blackout_after_create;
+/* continuation 20: size and signature negotiation, signed requests and signed replies. ALICE_SIGN_ROOT is a known answer of the independent
+ * oracle of pointprint_ncp_sign_cases.py (the root for the stored form of "SECRET" under object 0x01000102 and the login key above). */
+static const uint8_t ALICE_SIGN_ROOT[8] = {0xe6, 0x72, 0xe7, 0xe9, 0xe9, 0xc2, 0xa5, 0x89};
+/* the bindery's GUEST account (object 0x0000000b, empty password): the proof and the signature root, also known answers of the oracles */
+#define GUEST_ID 0x0000000bu
+static const uint8_t GUEST_PROOF[8] = {0xc3, 0x28, 0x2a, 0x73, 0x98, 0x9c, 0x77, 0x8f};
+static const uint8_t GUEST_SIGN_ROOT[8] = {0xa1, 0xcc, 0x16, 0x68, 0xd5, 0x69, 0x3e, 0x5c};
+static const uint8_t *login_root;                               /* the root of the user who logged in last */
+static unsigned sign_required, sign_conflict, legacy_only, no_negotiation, neg_size_reply, neg_calls, sign_agreed, sign_on, signed_requests, unsigned_refused,
+                bad_signature, forge_reply, unsigned_replies, neg_options_seen[4], neg_sizes_seen[4];
+static struct pp_ncp_sign srv_sign; static uint8_t last_sig[8]; static char last_login_name[64];
 static uint8_t last_seq; static unsigned last_valid; static struct dg last_reply;
 static unsigned conn_open, job_started, job_created; static uint8_t file[4096]; static size_t file_len; static uint8_t last_request[600];
 static uint8_t first_request[600]; static size_t first_request_len; static uint8_t captured_alloc[16]; static size_t captured_alloc_len;
@@ -36,7 +47,16 @@ static void reply_ncp(const uint8_t *req, unsigned completion, const void *data,
     struct dg r; memset(&r, 0, sizeof(r));
     put16(r.d, 0x3333); r.d[2] = req[2]; r.d[3] = req[3]; r.d[4] = req[4]; r.d[5] = req[5]; r.d[6] = (uint8_t)completion; r.d[7] = 0;
     if (n) memcpy(r.d + 8, data, n);
-    r.n = 8 + n; last_reply = r; last_valid = 1; last_seq = req[2];
+    r.n = 8 + n;
+    if (sign_on && !unsigned_replies) {
+        /* the model's own transcription of the signed block: root, total length (the packet before the signature), the first 52 bytes after the
+         * six-byte header, hashed from the running value after the request */
+        uint8_t block[64], h[16]; memset(block, 0, sizeof(block)); memcpy(block, srv_sign.root, 8);
+        block[8] = (uint8_t)r.n; block[9] = (uint8_t)(r.n >> 8); block[10] = (uint8_t)(r.n >> 16); block[11] = (uint8_t)(r.n >> 24);
+        memcpy(block + 12, r.d + 6, r.n - 6 < 52 ? r.n - 6 : 52);
+        pp_nw_sign_hash(srv_sign.last, block, h); memcpy(r.d + r.n, h, 8); r.n += 8;
+    }
+    last_reply = r; last_valid = 1; last_seq = req[2];
     if (blackout) return;
     if (noise) {
         uint8_t ack[8] = {0x99, 0x99, req[2], req[3], req[4], req[5], 0, 0}; push(ack, 8);                     /* positive acknowledgement */
@@ -45,6 +65,7 @@ static void reply_ncp(const uint8_t *req, unsigned completion, const void *data,
         uint8_t shorty[5] = {0x33, 0x33, req[2], req[3], req[4]}; push(shorty, 5);
     }
     if (drop_replies) { drop_replies--; return; }
+    if (forge_reply && sign_on) { struct dg bad = r; bad.d[r.n - 3] ^= 0x10; push(bad.d, bad.n); }       /* a reply whose signature is wrong, first */
     push(r.d, r.n);
 }
 static void be32(uint8_t *p, uint32_t v) { p[0] = (uint8_t)(v >> 24); p[1] = (uint8_t)(v >> 16); p[2] = (uint8_t)(v >> 8); p[3] = (uint8_t)v; }
@@ -58,17 +79,22 @@ static void function23(const uint8_t *req, size_t n)
             uint8_t r[54]; memset(r, 0, sizeof(r)); be32(r, QUEUE_ID); put16(r + 4, 3); memcpy(r + 6, name, strlen(name)); reply_ncp(req, 0, r, sizeof(r));
         } else if (type == 1 && !strcmp(name, "ALICE")) {
             uint8_t r[54]; memset(r, 0, sizeof(r)); be32(r, USER_ID); put16(r + 4, 1); memcpy(r + 6, name, strlen(name)); reply_ncp(req, 0, r, sizeof(r));
+        } else if (type == 1 && !strcmp(name, "GUEST")) {
+            uint8_t r[54]; memset(r, 0, sizeof(r)); be32(r, GUEST_ID); put16(r + 4, 1); memcpy(r + 6, name, strlen(name)); reply_ncp(req, 0, r, sizeof(r));
         } else reply_ncp(req, 0xfc, NULL, 0);
     } else if (sub == 23) {      /* Get Login Key */
         assert(len == 1); key_requests++;
         if (no_encrypted_login) { reply_ncp(req, 0xff, NULL, 0); return; }
         reply_ncp(req, 0, LOGIN_KEY, 8);
     } else if (sub == 24) {      /* Keyed Object Login: proof, object type BE, Pascal name; never a password */
-        assert(len == 1 + 8 + 2 + 1 + b[13] && b[13] == strlen("ALICE") && !memcmp(b + 14, "ALICE", 5) && !b[11] && b[12] == 1);
+        char who[64] = {0}; assert(b[13] < 48 && len == 1 + 8 + 2 + 1 + b[13] && !b[11] && b[12] == 1); memcpy(who, b + 14, b[13]);
         for (size_t i = 3; i + 6 <= bn; i++) assert(memcmp(b + i, "secret", 6) && memcmp(b + i, "SECRET", 6));
-        logins_attempted++;
-        if (memcmp(b + 3, ALICE_PROOF, 8)) { reply_ncp(req, 0xc5, NULL, 0); return; }         /* bad password */
+        logins_attempted++; strcpy(last_login_name, who);
+        const uint8_t *proof = !strcmp(who, "ALICE") ? ALICE_PROOF : !strcmp(who, "GUEST") ? GUEST_PROOF : NULL;
+        if (!proof || memcmp(b + 3, proof, 8)) { reply_ncp(req, 0xc5, NULL, 0); return; }     /* bad password */
+        login_root = !strcmp(who, "ALICE") ? ALICE_SIGN_ROOT : GUEST_SIGN_ROOT;
         login_state = 1; reply_ncp(req, password_expired ? 0xdf : 0, NULL, 0);
+        if (sign_agreed) { pp_ncp_sign_start(&srv_sign, login_root); sign_on = 1; }     /* the reply to the login is the last unsigned one */
     } else if (sub == 128) {     /* Remove Job From Queue: queue ID BE, job number LE */
         assert(len == 9 && b[3] == 0x00 && b[4] == 0x12 && b[5] == 0x34 && b[6] == 0x56);
         removed_queue = (uint32_t)b[3] << 24 | (uint32_t)b[4] << 16 | (uint32_t)b[5] << 8 | b[6];
@@ -104,8 +130,24 @@ static void ncp_request(const uint8_t *p, size_t n)
         conn_open = 1; last_valid = 0;
         uint8_t r[8] = {0x33, 0x33, p[2], (uint8_t)CONN, 1, (uint8_t)(CONN >> 8), 0, 0}; push(r, 8); return;
     }
+    if (type == 0x5555 && sign_on) {                                            /* the slot release is signed too (ncpfs signs every request) */
+        assert(n == 7 + 8); struct pp_ncp_sign t = srv_sign; uint8_t want[8];
+        pp_ncp_sign_request(&t, p + 6, 1, 7, want); assert(!memcmp(want, p + 7, 8)); srv_sign = t; signed_requests++; n -= 8;
+    }
     if (type == 0x5555) { assert(conn_open); conn_open = 0; uint8_t r[8] = {0x33, 0x33, p[2], p[3], p[4], p[5], 0, 0}; push(r, 8); return; }
     assert(type == 0x2222 && conn_open && n >= 7);
+    if (sign_on) {
+        assert(n >= 7 + 8);
+        n -= 8;                                                                  /* the signature follows the packet */
+        const uint8_t *sig = p + n;
+        if (last_valid && p[2] == last_seq) assert(!memcmp(sig, last_sig, 8));   /* a retransmission repeats the very same signature */
+        else {
+            struct pp_ncp_sign t = srv_sign; uint8_t want[8];
+            pp_ncp_sign_request(&t, p + 6, n - 6, (uint32_t)n, want);
+            if (memcmp(want, sig, 8)) { bad_signature++; return; }               /* a wrong signature is dropped, as a server does */
+            srv_sign = t; memcpy(last_sig, sig, 8); signed_requests++;
+        }
+    } else if (sign_required && login_state) { unsigned_refused++; return; }     /* the server demanded signatures at login: unsigned requests go unanswered */
     assert(p[3] == (uint8_t)CONN && p[5] == (uint8_t)(CONN >> 8) && p[4] == 1);       /* the connection number the server assigned */
     if (!first_request_len) { first_request_len = n; memcpy(first_request, p, n); }
     if (last_valid && p[2] == last_seq) { duplicates++; struct dg d = last_reply; if (!blackout) { if (drop_replies) drop_replies--; else push(d.d, d.n); } return; }   /* a retransmission: answered again, not executed again */
@@ -113,6 +155,22 @@ static void ncp_request(const uint8_t *p, size_t n)
     else assert(p[2] == 1);
     if (p[6] == 25) { assert(n == 7); logouts++; login_state = 0; reply_ncp(p, 0, NULL, 0); }
     else if (p[6] == 23) function23(p, n);
+    else if (p[6] == 0x61) {          /* negotiate size and options: size BE (+8 when signing), options */
+        neg_calls++;
+        if (legacy_only || no_negotiation) { reply_ncp(p, 0xfb, NULL, 0); return; }
+        assert(n == 7 + 3); unsigned size = (unsigned)p[7] << 8 | p[8], opt = p[9];
+        if (neg_calls <= 4) { neg_options_seen[neg_calls - 1] = opt; neg_sizes_seen[neg_calls - 1] = size; }
+        assert(size == (opt & 2 ? 1024u + 8 : 1024u) && (opt & ~2u) == 0);
+        unsigned o = sign_required ? 2 : 0, reported = neg_size_reply ? neg_size_reply : 1024;
+        if (sign_conflict && (opt & 2)) o = 0;                                    /* the server then refuses its own requirement */
+        if (sign_required && (opt & 2)) sign_agreed = 1;
+        uint8_t r[6] = {(uint8_t)(reported >> 8), (uint8_t)reported, 0, 0, (uint8_t)o, 0}; reply_ncp(p, 0, r, sizeof(r));
+    } else if (p[6] == 0x21) {        /* negotiate buffer size: size BE */
+        neg_calls++;
+        if (no_negotiation) { reply_ncp(p, 0xfb, NULL, 0); return; }
+        assert(n == 7 + 2 && ((unsigned)p[7] << 8 | p[8]) == 1024);
+        uint8_t r[2] = {0x04, 0x00}; reply_ncp(p, 0, r, 2);
+    }
     else if (p[6] == 73) {
         const uint8_t *b = p + 7; size_t bn = n - 7; assert(bn >= 13 && !b[0]);
         static const uint8_t handle[6] = {0x41, 0x00, 0x40, 0x00, 0x00, 0x00}; assert(!memcmp(b + 1, handle, 6) && job_created && !job_started);
@@ -164,7 +222,10 @@ static void world_reset(void)
     reply_head = reply_count = 0; virtual_ms = sends = sap_queries = duplicates = cancel_after_sends = 0; drop_replies = noise = blackout = queue_full = write_fail_completion = 0;
     last_valid = 0; conn_open = job_started = job_created = 0; file_len = 0; first_request_len = captured_alloc_len = 0;
     no_encrypted_login = key_requests = login_state = password_expired = jobs_removed = remove_refused = logouts = logins_attempted = 0; removed_queue = removed_job = 0; blackout_after_create = 0;
+    sign_required = sign_conflict = legacy_only = no_negotiation = neg_size_reply = neg_calls = sign_agreed = sign_on = signed_requests = unsigned_refused = 0;
+    bad_signature = forge_reply = unsigned_replies = 0; memset(neg_options_seen, 0, sizeof(neg_options_seen)); memset(neg_sizes_seen, 0, sizeof(neg_sizes_seen));
 }
+#ifndef NCPIPX_NO_MAIN
 int main(void)
 {
     setvbuf(stdout, NULL, _IONBF, 0);
@@ -288,6 +349,56 @@ int main(void)
         assert(pp_ncpc_send_job(&c, QUEUE_ID, "Gone", data, sizeof(data), &job) == -ETIMEDOUT && sends - s0 == 1 + 20 + 2 && c.retries == 20 && job == 0);
     }
     puts("PASS NetWare job removal: subfunction 128 body and errors, a failed send removes its unfinished job with a short retry budget and keeps its own completion code, good jobs stay, refusals do not hide the failure");
+    /* Packet signing (continuation 20). */
+    {
+        int signing = 7;
+        /* a server that does not require signatures: one negotiation, no signatures, the buffer agreed */
+        world_reset(); assert(!pp_ncpc_open(&c, &ops, &addr, 0, 0));
+        assert(!pp_ncpc_negotiate(&c, &signing) && signing == 0 && c.buffer == 1024 && !c.sign_wanted && neg_calls == 1 && neg_options_seen[0] == 0 && neg_sizes_seen[0] == 1024);
+        assert(!pp_ncpc_login(&c, PP_NCP_USER, "ALICE", "secret", &expired) && !c.sign_active && !sign_on);
+        assert(!pp_ncpc_send_job(&c, QUEUE_ID, "Plain", data, sizeof(data), &job) && job_started && !signed_requests && !bad_signature);
+        /* level 1: the server requires them: asked without, then with (size + 8, option 2); they start with the login */
+        world_reset(); sign_required = 1; assert(!pp_ncpc_open(&c, &ops, &addr, 0, 0));
+        assert(!pp_ncpc_negotiate(&c, &signing) && signing == 1 && c.sign_wanted && !c.sign_active && neg_calls == 2 && neg_options_seen[0] == 0 && neg_options_seen[1] == 2 &&
+               neg_sizes_seen[0] == 1024 && neg_sizes_seen[1] == 1032 && c.buffer == 1024);
+        assert(pp_ncpc_login(&c, PP_NCP_USER, "ALICE", "wrong", &expired) == -EACCES && !c.sign_active);               /* no signatures after a refused login */
+        assert(!pp_ncpc_login(&c, PP_NCP_USER, "ALICE", "secret", &expired) && c.sign_active && sign_on && !signed_requests);
+        assert(!pp_ncpc_send_job(&c, QUEUE_ID, "Signed", data, sizeof(data), &job) && job_started && file_len == sizeof(data) && !memcmp(file, data, sizeof(data)));
+        assert(signed_requests == 5 && !bad_signature && !unsigned_refused);                      /* create, three writes, close: each carried a valid signature */
+        assert(!pp_ncpc_logout(&c) && signed_requests == 6 && !login_state);
+        pp_ncpc_close(&c); assert(!conn_open && signed_requests == 7);                            /* the slot release is signed too */
+        /* a lost reply is retransmitted with the very same signature and executed once; a forged reply is skipped without costing a retry */
+        world_reset(); sign_required = 1; assert(!pp_ncpc_open(&c, &ops, &addr, 0, 0) && !pp_ncpc_negotiate(&c, &signing) && !pp_ncpc_login(&c, PP_NCP_USER, "ALICE", "secret", &expired));
+        drop_replies = 2; dup = (unsigned)duplicates;
+        assert(!pp_ncpc_send_job(&c, QUEUE_ID, "Lossy", data, sizeof(data), &job) && job_started && file_len == sizeof(data) && !memcmp(file, data, sizeof(data)) && duplicates >= dup + 2);
+        world_reset(); sign_required = 1; assert(!pp_ncpc_open(&c, &ops, &addr, 0, 0) && !pp_ncpc_negotiate(&c, &signing) && !pp_ncpc_login(&c, PP_NCP_USER, "ALICE", "secret", &expired));
+        forge_reply = 1; dup = (unsigned)duplicates; before = (unsigned)sends;
+        assert(!pp_ncpc_send_job(&c, QUEUE_ID, "Forged", data, sizeof(data), &job) && job_started && sends - before == 5 && duplicates == dup);
+        forge_reply = 0;
+        /* replies without a valid signature never complete a call on a signed connection */
+        unsigned_replies = 1; c.retries = 3; c.timeout_ms = 100; sends = 0;
+        assert(pp_ncpc_call(&c, 23, body, (size_t)n, reply, sizeof(reply)) == -ETIMEDOUT && sends == 3);
+        unsigned_replies = 0; c.retries = 20; c.timeout_ms = 3000;
+        assert(pp_ncpc_call(&c, 23, body, (size_t)n, reply, sizeof(reply)) == 54);                 /* the connection still works: that call moved no state of its own */
+        /* signatures required, never negotiated: the server leaves the unsigned requests unanswered */
+        world_reset(); sign_required = 1; assert(!pp_ncpc_open(&c, &ops, &addr, 0, 0) && !pp_ncpc_login(&c, PP_NCP_USER, "ALICE", "secret", &expired) && !c.sign_active);
+        c.retries = 3; c.timeout_ms = 100;
+        assert(pp_ncpc_send_job(&c, QUEUE_ID, "Unsigned", data, sizeof(data), &job) == -ETIMEDOUT && unsigned_refused == 3 && !job_created);
+        /* an expired password still starts the signatures (ncp_login_encrypted); a refused one does not */
+        world_reset(); sign_required = 1; password_expired = 1;
+        assert(!pp_ncpc_open(&c, &ops, &addr, 0, 0) && !pp_ncpc_negotiate(&c, &signing) && !pp_ncpc_login(&c, PP_NCP_USER, "ALICE", "secret", &expired) && expired == 1 && c.sign_active);
+        assert(!pp_ncpc_logout(&c) && signed_requests == 1);
+        /* servers without 0x61, without any negotiation, a level conflict, a buffer under 512 bytes, a smaller buffer, a lost request */
+        world_reset(); legacy_only = 1; assert(!pp_ncpc_open(&c, &ops, &addr, 0, 0) && !pp_ncpc_negotiate(&c, &signing) && signing == 0 && c.buffer == 1024 && neg_calls == 2);
+        world_reset(); no_negotiation = 1; assert(!pp_ncpc_open(&c, &ops, &addr, 0, 0) && !pp_ncpc_negotiate(&c, &signing) && signing == 0 && !c.buffer && neg_calls == 2);
+        world_reset(); sign_required = 1; sign_conflict = 1; assert(!pp_ncpc_open(&c, &ops, &addr, 0, 0) && pp_ncpc_negotiate(&c, &signing) == -EPROTO && signing == 0 && !c.sign_wanted && neg_calls == 2);
+        world_reset(); neg_size_reply = 256; assert(!pp_ncpc_open(&c, &ops, &addr, 0, 0) && pp_ncpc_negotiate(&c, &signing) == -EPROTO);
+        world_reset(); neg_size_reply = 700; assert(!pp_ncpc_open(&c, &ops, &addr, 0, 0) && !pp_ncpc_negotiate(&c, &signing) && c.buffer == 700);
+        world_reset(); assert(!pp_ncpc_open(&c, &ops, &addr, 3, 100)); blackout = 1; assert(pp_ncpc_negotiate(&c, &signing) == -ETIMEDOUT && signing == 0 && !c.sign_wanted);
+        blackout = 0; pp_ncpc_close(&c); assert(pp_ncpc_negotiate(&c, &signing) == -EINVAL && pp_ncpc_negotiate(NULL, &signing) == -EINVAL);
+        puts("PASS NetWare packet signing: level-1 negotiation, root from the login, every request signed (slot release included) and every reply checked, retransmissions repeat the signature, forged and unsigned replies ignored, unsigned requests refused by the server, legacy and absent negotiation, conflicts and buffer bounds");
+    }
     puts("PASS P3 NetWare IPX transport");
     return 0;
 }
+#endif

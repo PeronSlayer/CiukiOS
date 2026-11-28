@@ -682,6 +682,32 @@ int main(void)
         snprintf(path,sizeof(path),"%s/pointprint.bind",tmp);assert(cp_binding_clear(tmp,again)==0);(void)unlink(path);
         puts("PASS Delete Printer: confirmation, queued documents cancelled first, printer, default, capture, offline and binding removed, broker reference released or the failure reported; install_create binds the printer and refuses to leave an unbound one");
     }
+    /* fx-pointprint c20: relay mode (AddPrinterConnection through the desktop): the outcome is what the machine holds when the
+     * window ends, the closing is automatic once the setup is over, and the exit status carries the Win32 result. */
+    {
+        point_end(a);a->point_dialog=0;a->handlers=NULL;a->wizard=0;a->relay=1;a->relay_error=0;
+        strcpy(a->add_target,"\\\\SERVER\\RELAY");
+        struct cp_config saved=a->config;memset(&a->config,0,sizeof(a->config));
+        assert(!relay_connected(a) && relay_result(a)==PCS_CANCELLED);            /* closed or declined: ERROR_CANCELLED */
+        a->error=EAGAIN;relay_note(a);assert(!a->relay_error && relay_result(a)==PCS_CANCELLED);   /* a question for the user is no failure */
+        a->error=EACCES;relay_note(a);assert(relay_result(a)==5);
+        a->error=EBUSY;relay_note(a);assert(relay_result(a)==3001);
+        a->error=ECANCELED;relay_note(a);assert(relay_result(a)==1223);
+        a->error=ESRCH;relay_note(a);assert(relay_result(a)==1722);
+        a->error=0;relay_note(a);assert(relay_result(a)==1722);                    /* a later quiet step keeps the reason */
+        assert(pcs_decode(pcs_encode(relay_result(a))<<8)==1722);
+        a->relay=0;a->relay_error=0;a->error=EACCES;relay_note(a);assert(!a->relay_error);a->error=0;a->relay=1;   /* not relay: ignored */
+        unsigned closed=window_closed;
+        idle(a);assert(window_closed==closed);                                     /* not connected: the window stays */
+        a->config.printers[3].present=1;strcpy(a->config.printers[3].name,"RELAY");strcpy(a->config.printers[3].port,"\\\\server\\relay");
+        assert(relay_connected(a) && relay_result(a)==0 && pcs_encode(relay_result(a))==(int)PCS_BASE);   /* success wins over a recorded error */
+        a->wizard=1;idle(a);assert(window_closed==closed);                         /* the wizard is still open */
+        a->wizard=0;a->point_dialog=POINT_CONFIRM+1;idle(a);assert(window_closed==closed);   /* a prompt is waiting for the user */
+        a->point_dialog=0;idle(a);assert(window_closed==closed+1);                 /* setup over, printer there: hand the result back */
+        a->relay=0;idle(a);assert(window_closed==closed+1);                        /* never outside relay mode */
+        a->config=saved;a->relay=0;a->relay_error=0;a->add_target[0]=0;
+        puts("PASS relay mode: result from the machine state, last real error, no question counted, window closes only when the setup is over");
+    }
     snprintf(path,sizeof(path),"%s/capture",tmp);assert(!unlink(path));
     {char remove_store[300];snprintf(remove_store,sizeof(remove_store),"rm -rf '%s/driverstore'",tmp);assert(!system(remove_store));}   /* the P4 store */
     snprintf(path,sizeof(path),"%s/connections",tmp);unlink(path);snprintf(path,sizeof(path),"%s/connections.ext",tmp);unlink(path);snprintf(path,sizeof(path),"%s/printers",tmp);unlink(path);snprintf(path,sizeof(path),"%s/printers.ext",tmp);unlink(path);snprintf(path,sizeof(path),"%s/printers",tmp);snprintf(path,sizeof(path),"%s/SERVICE.CRD",tmp);assert(!unlink(path));assert(!rmdir(tmp));free(pixels);free(a->point_map);free(a);puts("printers UI: PASS (wizard validation, drivers, default, printer pause, job controls, purge, repaint)");return 0;

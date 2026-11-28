@@ -82,10 +82,12 @@ static void native_abort(void *ctx, int h, const char *target, int lost)
 static const struct cp_net_backend native = { NULL, native_open, native_write, native_close, native_abort };
 static const struct cp_net_backend *backend = &native;
 void cp_network_backend(const struct cp_net_backend *b) { backend = b ? b : &native; }
+const struct cp_net_backend *cp_network_backend_current(void) { return backend; }
 #else
 /* Host builds have no redirector; fixtures install the kernel router. */
 static const struct cp_net_backend *backend;
 void cp_network_backend(const struct cp_net_backend *b) { backend = b; }
+const struct cp_net_backend *cp_network_backend_current(void) { return backend; }
 #endif
 
 /* The provider router retires a connection on these (network_provider.c

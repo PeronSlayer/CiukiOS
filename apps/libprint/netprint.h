@@ -25,4 +25,6 @@ struct cp_net_backend {
 void cp_network_abandon(void);
 /* NULL restores the canonical backend. */
 void cp_network_backend(const struct cp_net_backend *);
+/* The backend in use (NULL on a host build without one): what a provider that sits in front of the canonical one (netprint_netware.h) wraps. */
+const struct cp_net_backend *cp_network_backend_current(void);
 #endif
