@@ -433,9 +433,18 @@ FAMILIES = [
     # ---------------- display: Intel
     F("display.intel.i740", "display", "Intel i740", "i740",
       gpu("partial", "native LP_FIFO 2D, optional cursor",
-          "absent", "descriptor R3D_NOT_IMPLEMENTED; no classic Mesa/Gallium + Linux DRM pair; source-archaeology lane",
+          "absent", "descriptor R3D_NOT_IMPLEMENTED; no classic Mesa/Gallium + Linux DRM pair; no public source or document defines the i740 3D instruction encoding, so no renderer, verifier or owner is written (docs/design/gpu-historical-ports.md Round 17)",
           "absent", D3D_NONE),
-      source=T(V + "i740/driver.c", "matches"), ids=[I("8086", "7800", "i740 AGP"), I("8086", "00d1", "i740 PCI")]),
+      source=T(V + "i740/driver.c", "matches"), ids=[I("8086", "7800", "i740 AGP"), I("8086", "00d1", "i740 PCI")],
+      notes="Exact-chip/document items for an i740 3D renderer: (1) the 3D instruction client number and opcodes, state and vertex "
+            "packet words, the batch/DMA chain instruction and the buffer-info packet are defined by no public source (Intel 290617 "
+            "Software Developer's Manual is API/performance level; the 290618 datasheet leaves the register/instruction interface "
+            "out of scope; the XFree86/X.Org i740 DDX defines only the 2D client 0x60000000 packet, LP/HP FIFOs, COMPARS and "
+            "interrupt bits); (2) the i810 grammar of Mesa 6.5.3/7.11.2 is not the i740 grammar (2D packet headers differ); "
+            "(3) AGP-only textures, the Z buffer as 16-bit depth or 5-bit destination alpha, 15/16-bit render buffer and 24 "
+            "dwords per triangle are the only encoding-adjacent facts the manual states. Needs a document or board only the "
+            "owner could provide: an Intel740 programmer's/instruction reference, or authorisation to derive the grammar from "
+            "Intel's released i740 Windows driver or by probing a physical i740 board."),
     F("display.intel.i810", "display", "Intel i810 / i810-DC100 / i810E / i815", "i810",
       gpu("partial", "native 2D; whole xf86-video-intel legacy/i810 DDX absent",
           "partial", "complete Mesa 7.11.2 i810 + Linux verifier/emitters; hardware DMA, AGP/mmap lifecycle, overlay/pageflip excluded (docs/validation/fx-mesai810.md)",

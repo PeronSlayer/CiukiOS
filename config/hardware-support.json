@@ -3360,7 +3360,7 @@
     },
     "opengl": {
      "tier": "absent",
-     "basis": "descriptor R3D_NOT_IMPLEMENTED; no classic Mesa/Gallium + Linux DRM pair; source-archaeology lane"
+     "basis": "descriptor R3D_NOT_IMPLEMENTED; no classic Mesa/Gallium + Linux DRM pair; no public source or document defines the i740 3D instruction encoding, so no renderer, verifier or owner is written (docs/design/gpu-historical-ports.md Round 17)"
     },
     "direct3d": {
      "tier": "absent",
@@ -3381,7 +3381,7 @@
      "label": "i740 PCI"
     }
    ],
-   "notes": "fx-gpugates: implemented paths attempt functional bring-up on this machine; live faults are contained for this boot, attempts recorded, raster comparisons and tester/board history diagnostic. Absent/incomplete paths are not enabled by this policy."
+   "notes": "Exact-chip/document items for an i740 3D renderer: (1) the 3D instruction client number and opcodes, state and vertex packet words, the batch/DMA chain instruction and the buffer-info packet are defined by no public source (Intel 290617 Software Developer's Manual is API/performance level; the 290618 datasheet leaves the register/instruction interface out of scope; the XFree86/X.Org i740 DDX defines only the 2D client 0x60000000 packet, LP/HP FIFOs, COMPARS and interrupt bits); (2) the i810 grammar of Mesa 6.5.3/7.11.2 is not the i740 grammar (2D packet headers differ); (3) AGP-only textures, the Z buffer as 16-bit depth or 5-bit destination alpha, 15/16-bit render buffer and 24 dwords per triangle are the only encoding-adjacent facts the manual states. Needs a document or board only the owner could provide: an Intel740 programmer's/instruction reference, or authorisation to derive the grammar from Intel's released i740 Windows driver or by probing a physical i740 board. fx-gpugates: implemented paths attempt functional bring-up on this machine; live faults are contained for this boot, attempts recorded, raster comparisons and tester/board history diagnostic. Absent/incomplete paths are not enabled by this policy."
   },
   {
    "id": "display.intel.i810",

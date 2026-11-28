@@ -3038,3 +3038,69 @@ library and exchange adapter, both targets build), host tests. Open: `cm_driver`
 opengl32 (the context is the Utah GLX path, which needs the decision-2 records or a module-private server
 context); decision 2; the i740 and SiS 315/330 renderers; Trident XP; the ViRGE/Trident runtime
 integration; exact-chip evidence.
+
+## Round 17: Intel i740 (2026-11-28)
+
+Directive `fx-i740`: research the i740 again, wider; port a complete renderer if one exists, otherwise complete it in
+Mesa 6.5.3 from the documented command grammar. Result: **no public source or document defines the i740 3D
+instruction encoding, so no renderer, verifier or owner was written.** The renderer is not substituted by the i810's
+(the encodings are shown to differ below) and no command word is invented; a guessed word on a bus-mastering chip
+with a DMA instruction FIFO is not an "exact-chip item", it is an unverifiable write to hardware.
+
+### Sources read (new in this round are marked *)
+
+| Source | Identity | What it defines |
+| --- | --- | --- |
+| *Intel740 Software Developer's Manual, order 290617-001, February 1998 ([pldworld copy](http://www.pldworld.com/_hdl/1/erc.msstate.edu/www/~reese/EE4993/data_sheets/intel740_pgmrman.pdf)) | 124 pages, SHA-256 `215d67c86850af74d1b1ab7f3ee3cd1be73969d6c11dd489c9c3e0235e1382d9` | Readable now (the earlier rounds could not fetch -003). It is an API/performance manual: chapter 2 hardware capabilities, chapter 3 OpenGL MCD/Direct3D/DirectDraw capability tables and the `ExtEscape` interface, chapter 4 performance. No register, instruction or vertex word appears (searched for opcode/dword/instruction/MMIO/ring/batch). Encoding-adjacent facts: textures only from AGP memory, 16-bit Z or 5-bit destination alpha in the Z buffer, 15/16-bit render buffer, "24 DWords/triangle (96 bytes)" as a planning figure |
+| Intel740 Datasheet 290618-002, April 1998 ([vgamuseum](https://www.vgamuseum.info/images/doc/intel/i740.pdf)) | 94 pages, `27320ef5...4c7c` | Section 3: "the register/instruction interface is transparent at the API level and thus, beyond the scope of this document". Section 4.1: 3D/2D instruction processing, HP/LP/DMA instruction FIFOs, batch buffers in AGP memory chained by a batch-buffer instruction, 3D state and 3D draw instructions - names, not words |
+| *Hardware Specification Update 290622-002, July 1998 ([mirror](https://shot.org/mirrors/misc/mindcandydvd.com/pub/drivers/Intel/i740/29062202.pdf)) | 20 pages, `4f2784ab...ad1a` | Errata (video capture, flip completion polled through a "Front Buffer Info Packet command", monochrome BLT lock-up); no encodings |
+| *Software Specification Update, September 1998 ([mirror](https://shot.org/mirrors/misc/mindcandydvd.com/pub/drivers/Intel/i740/swsu.pdf)) | 26 pages, `26104735...4a543a` | Driver-level errata; no encodings |
+| xf86-video-i740 1.3.6, vendored (`third_party/xf86-video-i740-1.3.6`) and [X.Org 7.5 manual](https://xorg.freedesktop.org/archive/X11R7.5/doc/i740.html) | tag 1.3.6, commit `4ec050e2...` | `i740_reg.h` defines `LP_FIFO 0x1000`, `HP_FIFO 0x2000`, `COMPARS 0x3038` (3D/2D/state/palette-stipple disable bits), the interrupt bits (`INST_PARSER_ERROR`, `THREE_D_PIPE_FLUSHED`), the 2D BLT registers, and exactly one instruction client: `CLIENT_2D 0x60000000` with a 12-dword packet (`0x6000000A` header, `i740_accel.c`). No DRI module, no 3D symbol. The man page documents 2D acceleration only |
+| *[Linux v6.12 `drivers/video/fbdev/i740fb.c`](https://raw.githubusercontent.com/torvalds/linux/v6.12/drivers/video/fbdev/i740fb.c) | 33839 bytes | Mode setting only; no instruction FIFO use |
+| *[DRI Intel status](https://dri.freedesktop.org/wiki/Intel/) and the [xorg list thread of 2004-07-13](https://lists.freedesktop.org/archives/xorg/2004-July/001636.html) | read in full | "i740 ... Software Developer's Manual (290617) ... is not posted anywhere"; the 740 "appears to be the i810 minus multitexturing"; "the register locations aren't the same ... I strongly suspect a 740 DRI driver could be done from the public 810 docs" - speculation, with no source behind it |
+| Mesa 6.5.3 original archive (vendored) and Mesa 7.11.2 (vendored) | archive identity checked by `test_gpuhist` | No `drivers/dri/i740`; `i810_reg.h` line 32 credits only "the i740 driver", i.e. the 2D DDX |
+| Utah-GLX Debian 2001 snapshot (vendored) | | `servGL/hwglx` has common, i810, mach64, mga, nv, s3savage, s3virge, sis6326; no i740 |
+| [86Box `src/video`](https://api.github.com/repos/86Box/86Box/contents/src/video) listing | read | No i740 3D model; emulators were also searched for a 3D path |
+| [vgamuseum](https://www.vgamuseum.info/), [datasheetarchive](https://www.datasheetarchive.com/Intel740-datasheet.html), [archive.org search](https://archive.org/advancedsearch.php?q=i740+OR+intel740&rows=50&output=json), [bitsavers `Intel740/`](https://bitsavers.org/components/intel/Intel740/) (HTTP 403), [x.org/docs/intel](https://www.x.org/docs/intel/) | read or probed | Only the four Intel documents above and driver CD images; no programmer's reference. The Intel BYT/gen volumes on x.org are later generations |
+
+### Why the i810 grammar is not the i740 grammar
+
+`i740_accel.c` programs the 2D engine with a 12-dword packet whose header is `0x6000000A` (client 3 in bits
+31:29, count 10). The i810 (Mesa `i810_reg.h`, Linux `i810_accel.c`) uses client 2 packets of 4-7 dwords for
+2D (`COLOR_BLT_CMD = (2<<29)|(0x40<<22)|3`) and client 3 for 3D state (`STATE3D_*`). The i740's client 3 is
+its 2D client, so the two instruction sets use different client numbers and different packet layouts, which is
+what the cited posts mean by "register locations aren't the same". Whether the i740's 3D client is client 2,
+whether its state/vertex words resemble the i810's, how the batch chain terminates and how the front/back
+buffer is declared are all unknown. `tests/host/test_i740_3d_sources.py` pins these observations on the
+vendored bytes and fails if a vendored source ever defines an i740 3D instruction, which would reopen the lane.
+
+### Decisions and status
+
+1. The i740 stays on its native 2D path (`i740/driver.c`, LP_FIFO) and on the software GL; `R3D_NOT_IMPLEMENTED`
+   remains the truthful descriptor. No Mesa driver, kernel grammar, owner, WGL registration or chip model was
+   added: each would be fiction without the encoding.
+2. The hardware-support ledger entry `display.intel.i740` now records the gap and the documents the owner would
+   have to supply (below).
+3. Options that need the owner (this is why the lane is **not** `LANE COMPLETE`):
+   (a) a copy of an Intel740 programmer's/instruction-set reference (not the 290617 API manual; Intel never
+   posted it, order number unknown); (b) authorisation to derive the grammar from Intel's publicly distributed
+   i740 Windows drivers (the `pv3_2w.exe` family on the mirror above) by disassembly - a reverse-engineering
+   decision with a large effort, after which the work becomes the Mesa 6.5.3 renderer described in the
+   directive; (c) a physical i740 board and permission for probing under a unique-owner session (risky: an
+   unverified instruction can hang the chip, and the bus-mastering DMA FIFO is a system-memory hazard).
+4. If a grammar arrives, the shape to follow is the Riva 128 one (Round 14-16): verifier of the owned ranges
+   and complete records, executor with the idle proof, retained session with revoke and 2D hand-back through the
+   existing `i740` 2D owner (the LP_FIFO owner already proves idle with the indexed PIO status), a DRM-style
+   frontend for private driver id 17 (next free), and the chip model beside the existing
+   `tests/host/i740_ddx_model.h`. The manual's capability tables (chapter 3) already fix the state set the Mesa
+   driver must expose: single texture unit, perspective-correct bilinear/mipmapped textures from AGP memory,
+   fog, specular, alpha blend/test, stipple, Z buffer, back-face culling.
+
+Full SHA-256 of the four retrieved Intel documents (not vendored: Intel copyright, retrieval pins only):
+
+```
+215d67c86850af74d1b1ab7f3ee3cd1be73969d6c11dd489c9c3e0235e1382d9  290617-001 Software Developer's Manual (124 p.)
+27320ef524ec02c874a782c60d6eaf8f5cf048021427d3b6ba0e06c784144c7c  290618-002 Datasheet (94 p.)
+4f2784abf3ebe44e31b6ce0595fe8179b2ba54a43ccd34d9f65e8f432100ad1a  290622-002 Hardware Specification Update (20 p.)
+26104735bf897d6b1cea1c295ad889b492811582bf6f40d7de7771f094aa543a  Software Specification Update, September 1998 (26 p.)
+```

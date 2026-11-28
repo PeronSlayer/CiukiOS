@@ -205,6 +205,8 @@ nice -n 19 python3 -B "$root/tests/host/test_xddx_ddc.py"
 # fx-ddxi740: all seven release units on the unified server, source inventory,
 # checked register/pixel/lifecycle model and target symbol/size audit.
 nice -n 19 python3 -B "$root/tests/host/test_i740_ddx.py"
+# fx-i740: i740 3D source census (no public 3D instruction encoding), ledger gap record.
+nice -n 19 python3 -B "$root/tests/host/test_i740_3d_sources.py"
 # fx-ddxchrome: upstream source/admission audit and shared EXA/I2C/arithmetic models.
 nice -n 19 python3 -B "$root/tests/host/test_openchrome_ddx.py"
 # fx-ddxintel: legacy i810 DDX, AGP ledger, VBE DDC, objects/regions models.
