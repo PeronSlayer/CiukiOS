@@ -93,11 +93,12 @@ const char *gl_module_dll(uint32_t family) {
     case GL_MODULE_FAMILY_I915: return "ciukigl-i915.dll";
     case GL_MODULE_FAMILY_SOFTPIPE: return "ciukigl-softpipe.dll";
     case GL_MODULE_FAMILY_RIVA128: return "ciukigl-riva128.dll";
+    case GL_MODULE_FAMILY_S3V: return "ciukigl-s3v.dll";
     default: return 0;
     }
 }
 
-int gl_module_family_555(uint32_t family) { return family == GL_MODULE_FAMILY_RIVA128; }
+int gl_module_family_555(uint32_t family) { return family == GL_MODULE_FAMILY_RIVA128 || family == GL_MODULE_FAMILY_S3V; }
 
 /* LoadLibraryA/GetProcAddress/FreeLibrary (host model: the test's hooks).
  * opengl32.dll imports only GetModuleHandleA and GetProcAddress from

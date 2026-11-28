@@ -34,7 +34,10 @@ static struct nv3_3d_binding binding;
 static struct nv3_3d_state vstate;
 static unsigned accepted_streams, accepted_pairs, rejected_streams, idle_calls;
 static unsigned model_draws, blits;
-static struct { int objects_ok; unsigned colour, depth; int have3d; unsigned dst2d, src2d; } chip;
+/* clip_on (round 20, the windowed tests): the clip object's rectangle limits what the model draws and copies, as
+ * the silicon's does; off, the model keeps its earlier behaviour (the earlier tests never depended on it). */
+static struct { int objects_ok; unsigned colour, depth; int have3d; unsigned dst2d, src2d;
+                int clip_on; unsigned cx1, cy1, cx2, cy2; } chip;
 static struct { uint32_t x_bits[16], y_bits[16], z_bits[16], argb[16]; } slot;
 static uint32_t control_word;
 
@@ -60,6 +63,12 @@ static void model_triangle(unsigned a, unsigned b2, unsigned c)
     if (ymin < 0) ymin = 0;
     if (xmax > (int)WIDTH) xmax = (int)WIDTH;
     if (ymax > (int)HEIGHT) ymax = (int)HEIGHT;
+    if (chip.clip_on) {
+        if (xmin < (int)chip.cx1) xmin = (int)chip.cx1;
+        if (ymin < (int)chip.cy1) ymin = (int)chip.cy1;
+        if (xmax > (int)chip.cx2) xmax = (int)chip.cx2;
+        if (ymax > (int)chip.cy2) ymax = (int)chip.cy2;
+    }
     unsigned zfunc = (control_word >> 16) & 0xf;
     for (int py = ymin; py < ymax; ++py)
         for (int px = xmin; px < xmax; ++px) {
@@ -104,6 +113,8 @@ static void model_execute(const struct nv3_3d_pair *p, unsigned n)
             static uint32_t bound;
             (void)bound;
         }
+        if (off == NV3_3D_CLIP_TOPLEFT) { chip.cx1 = v & 0xffffu; chip.cy1 = v >> 16; }
+        if (off == NV3_3D_CLIP_WIDTHHEIGHT) { chip.cx2 = chip.cx1 + (v & 0xffffu); chip.cy2 = chip.cy1 + (v >> 16); }
         if (off == NV3_3D_SET_OBJECT && v == NV3_3D_OBJ_SURF3D_COLOUR) { chip.colour = p[i + 1].value; chip.have3d = 1; }
         if (off == NV3_3D_SET_OBJECT && v == NV3_3D_OBJ_SURF3D_DEPTH) chip.depth = p[i + 1].value;
         if (off == NV3_3D_SET_OBJECT && v == NV3_3D_OBJ_SURF2D_DST) chip.dst2d = p[i + 1].value;
@@ -113,8 +124,11 @@ static void model_execute(const struct nv3_3d_pair *p, unsigned n)
             unsigned dx = p[i - 1].value & 0xffff, dy = p[i - 1].value >> 16;
             unsigned w = v & 0xffff, h = v >> 16;
             for (unsigned y = 0; y < h; ++y)
-                for (unsigned x = 0; x < w; ++x)
+                for (unsigned x = 0; x < w; ++x) {
+                    if (chip.clip_on && (dx + x < chip.cx1 || dx + x >= chip.cx2 || dy + y < chip.cy1 || dy + y >= chip.cy2))
+                        continue;
                     *pix16(chip.dst2d, dx + x, dy + y) = *pix16(chip.src2d, sx + x, sy + y);
+                }
             ++blits;
         }
         if (off == NV3_3D_STATE + 16) control_word = v;

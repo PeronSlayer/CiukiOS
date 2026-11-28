@@ -349,3 +349,38 @@ isolation. Ordinary duplicate functions/data are still rejected by nm.
 The `s3v_state.c` build copy replaces its private Xlib include with the only
 declaration it uses: `CARD32` as `uint32_t`. No function or state logic is
 removed. Original archive/exposed source bytes remain unchanged.
+
+## Round 20: the ViRGE client on the shared DRM transport
+
+36. `s3v_state.c` (build copy): `s3vDDClear`'s own preprocessor switch `#if 1 /* soft (0)/hw (1)*/` selects the
+    software branch (`_swrast_Clear`, already in the unit). The default branch is a 2D rectangle-fill BitBLT
+    whose stride is the window pitch (`s3vUpdateClipping` SrcStride) while the 3D primitives use the screen
+    pitch, and the kernel's verified 3D grammar admits no 2D command; the clear then runs on the RAM shadow of
+    the planes (`sdk/mesa-historical/s3v_session.c`) and reaches the card as dirty rows. Hardware clear needs a
+    DB019-B 2D Rectangle Fill grammar in the verifier first (recorded in the ledger, not written).
+36b. `s3v_state.c` (build copy): the back buffer's `SrcStride` is the plane pitch (`fbWidth * cpp`) instead of the
+    window pitch `((w + 31) & ~31) * cpp`. Upstream gives the 3D state block, the clear and the swap source the
+    window pitch while its CPU span routines use the screen pitch (`driNewRenderbuffer`), so the hardware and the
+    CPU disagree on the back plane of any drawable that is not a full-screen multiple of 32 pixels wide; the
+    kernel pins and swaps planes of the screen pitch. One line, the arithmetic of the unit's own front-buffer
+    branch. `s3v_span.c` (build copy): the colour spans of the back buffer use the same plane pitch
+    (`sPriv->fbWidth * cpp`) instead of the window pitch, as the unit's own front-buffer spans do, and the two
+    16 bit depth accessors index rows by `pitch` (`drb->pitch`) instead of the window's packed width
+    (`_y*dPriv->w*2`), as the unit's own disabled 32 bit and 24/8 variants do.
+37. `s3v_transport.c` (CiukiOS glue, not upstream): the texture extent check arms the heap diff and the span
+    begin records the plane rows the original span routines are about to touch (`s3v_session.h`).
+38. New CiukiOS units compiled into the family archive, no upstream line changed: `s3v_session.c` (the DRM client
+    library), `s3v_gl.c` (the X-less DRI loader: `__DRIinterfaceMethods`, the screen record the DDX would fill,
+    the SAREA, one drawable rectangle) and, outside the archive, `s3v_module.c` (the cm_* boundary of
+    ciukigl-s3v.dll). The module's swap replaces `s3vSwapBuffers` (a 2D BitBLT without cliprects, upstream
+    FIXME) by the kernel's own verified BitBLT: a CiukiOS addition, upstream code unchanged.
+39. PE module build (`sdk/mesa-historical/target.py build_module`, CiukiOS recipe, no upstream line changed):
+    the family archive of item 38, the module unit, `sdk/mesa-historical/pe_runtime.c` (the two MSVC compiler
+    contracts `__chkstk`/`_fltused`), `sdk/mesa/pe_runtime.c` (Windows 98 CRT adapters, its two platform entries
+    renamed so the module's own `cm_platform_*` call them) and Expat 2.9.0 (the project's pin, `config/netsurf.json`,
+    sources byte for byte, `XML_STATIC`, the configure defaults of `sdk/netsurf/build.py`) are linked by the Gallium
+    modules' `link_pe` into `ciukigl-s3v.dll`: every external definition except the `cm_*` boundary and the entry
+    is renamed into the `gpuhist_s3v_` namespace; the image imports `msvcrt.dll` only. Windows 98's msvcrt has no
+    `rand_s`, `getentropy` or `/dev/urandom`, so Expat's own documented switch `XML_POOR_ENTROPY` (clock and process
+    id for the hash salt) is selected; the only document the driver's `xmlconfig.c` parses is the compiled-in option
+    table (a trusted constant), so the hash-flooding exposure that switch names does not apply.

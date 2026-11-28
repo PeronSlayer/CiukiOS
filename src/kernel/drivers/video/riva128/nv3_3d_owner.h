@@ -98,7 +98,7 @@ int nv3_3d_owner_submit(struct nv3_3d_owner *, unsigned client, unsigned generat
 int nv3_3d_owner_submit_kernel(struct nv3_3d_owner *, unsigned client, unsigned generation,
                                const struct nv3_3d_pair *pairs, unsigned count);
 int nv3_3d_owner_present_window(struct nv3_3d_owner *, unsigned client, unsigned generation,
-                                const int32_t (*boxes)[4], unsigned count);
+                                const int32_t (*boxes)[4], unsigned count, int32_t origin_x, int32_t origin_y);
 int nv3_3d_owner_handback2d(struct nv3_3d_owner *, unsigned client, unsigned generation);
 /* Stops admission, proves the engine idle, ends the generation. Idempotent;
  * an idle failure keeps the session quarantined and can be retried. */

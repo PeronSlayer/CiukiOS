@@ -32,7 +32,7 @@ KERNEL = ROOT / 'src/kernel/drivers/video/riva128'
 # replaces GetPixel/PutPixel); every other check of the sanitizers stays on.
 SAN = ['-fsanitize=address,undefined', '-fno-sanitize=pointer-overflow', '-fno-sanitize-recover=undefined',
        '-fno-omit-frame-pointer']
-SCENARIOS = ('proc', 'probe', 'render', 'stencil', 'rebind')
+SCENARIOS = ('proc', 'probe', 'render', 'stencil', 'rebind', 'window')
 # Mesa 3.2 predates compressed textures: opengl32's seven ARB entries have nothing to forward to and
 # raise GL_INVALID_OPERATION (mesa_dispatch.inc).
 ABSENT = ['glCompressedTexImage1DARB', 'glCompressedTexImage2DARB', 'glCompressedTexImage3DARB',
@@ -90,6 +90,19 @@ class RivaModule(unittest.TestCase):
         self.assertIn('module: single-buffered stencil', out)
         self.assertIn('module: rebind 2 revokes', out)
 
+    def test_wire_constants_are_the_kernels(self):
+        """riva_wire.h repeats the numbers of nv3_3d_drm.h (it cannot include kernel headers): they are compared here,
+        including the round 20 request of a windowed OPEN."""
+        kernel = (KERNEL / 'nv3_3d_drm.h').read_text()
+        client = (ROOT / 'sdk/utah-historical/riva_wire.h').read_text()
+        pairs = (('RIVA128_DRM_DRIVER_ID', 'CIUKI_RIVA_DRIVER_ID'), ('RIVA128_DRM_CHIPSET', 'CIUKI_RIVA_CHIPSET'),
+                 ('RIVA128_DRM_CMD_SUBMIT', 'CIUKI_RIVA_CMD_SUBMIT'), ('RIVA128_DRM_CMD_IDLE', 'CIUKI_RIVA_CMD_IDLE'),
+                 ('RIVA128_DRM_OPEN_WINDOWED', 'CIUKI_RIVA_OPEN_WINDOWED'))
+        for kname, cname in pairs:
+            kvalue = re.search(r'#define %s (\w+)' % kname, kernel).group(1)
+            cvalue = re.search(r'#define %s (\w+)' % cname, client).group(1)
+            self.assertEqual(int(kvalue.rstrip('u'), 0), int(cvalue.rstrip('u'), 0), kname)
+
     def test_entry_table_is_what_the_core_defines(self):
         table = (self.out / 'gen/riva_procs.c').read_text()
         names = re.findall(r'\{"(gl\w+)", \(void \*\)\1\}', table)
@@ -145,7 +158,7 @@ class RivaModule(unittest.TestCase):
         subprocess.run(['clang', *flags, *map(str, units), *kernel, *renamed, str(small), '-lm', '-pthread',
                         '-no-pie', '-o', str(binary)], check=True)
         env = dict(os.environ, ASAN_OPTIONS='detect_leaks=0', UBSAN_OPTIONS='print_stacktrace=1')
-        for scenario in ('fullscreen', 'no-flipped', 'other-family', 'capability'):
+        for scenario in ('fullscreen', 'no-flipped', 'other-family', 'capability', 'window', 'window-first'):
             done = subprocess.run([str(binary), scenario], cwd=out, env=env, text=True, capture_output=True)
             sys.stdout.write(''.join(l + '\n' for l in done.stdout.splitlines() if l.startswith('wgl:')))
             self.assertEqual(done.returncode, 0, scenario + ':\n' + done.stdout[-2000:] + done.stderr[-4000:])

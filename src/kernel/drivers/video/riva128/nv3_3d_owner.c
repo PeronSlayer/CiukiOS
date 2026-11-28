@@ -165,11 +165,16 @@ int nv3_3d_owner_submit_kernel(struct nv3_3d_owner *o, unsigned client, unsigned
 /* Windowed present (round 19, decision 1): the client's back plane copied through the hardware clip into each
  * of the desktop's boxes of its window, composed here, never by the client: ROP copy, the 2D objects
  * (destination the screen plane, source the back plane), then per box the clip and the blit at the box's own
- * screen position (the back plane is screen-sized with the window at its screen position, as the Utah driver
- * lays it out). The verifier judges it like any stream: the destination clipped by the clip has to lie in one
- * of the boxes the binding carries, so the owner's boxes and the present's cannot disagree. */
+ * screen position. fx-gpuhist round 20 (gl-window-regions.md, model item 3: "its buffers are drawable-relative,
+ * the kernel owns the screen position"): the client's back plane holds the window's picture at the plane's own
+ * origin, so the blit's SOURCE is the box minus the window's origin (origin_x, origin_y: struct render3d_window
+ * x, y, the drawable's screen position; Savage's scanout_window uses the same rule), the destination the box. A
+ * moved window needs nothing from the client, and the client never learns its screen position. Round 19 copied
+ * source = destination, which only a client that knew the screen position could use. The verifier judges it like
+ * any stream: the destination clipped by the clip has to lie in one of the boxes the binding carries, so the
+ * owner's boxes and the present's cannot disagree; the source rectangle has to lie in the plane. */
 int nv3_3d_owner_present_window(struct nv3_3d_owner *o, unsigned client, unsigned generation,
-                                const int32_t (*boxes)[4], unsigned count)
+                                const int32_t (*boxes)[4], unsigned count, int32_t origin_x, int32_t origin_y)
 {
     struct nv3_3d_pair p[6 + 5 * GPUHIST_CLIP_BOXES];
     unsigned n = 0;
@@ -184,12 +189,14 @@ int nv3_3d_owner_present_window(struct nv3_3d_owner *o, unsigned client, unsigne
     for (unsigned i = 0; i < count; ++i) {
         uint32_t x = (uint32_t)boxes[i][0], y = (uint32_t)boxes[i][1];
         uint32_t w = (uint32_t)(boxes[i][2] - boxes[i][0]), h = (uint32_t)(boxes[i][3] - boxes[i][1]);
+        int64_t sx = (int64_t)boxes[i][0] - origin_x, sy = (int64_t)boxes[i][1] - origin_y;
         if (boxes[i][0] < 0 || boxes[i][1] < 0 || boxes[i][2] <= boxes[i][0] || boxes[i][3] <= boxes[i][1] ||
-            (uint32_t)boxes[i][2] > o->layout.width || (uint32_t)boxes[i][3] > o->layout.height)
+            (uint32_t)boxes[i][2] > o->layout.width || (uint32_t)boxes[i][3] > o->layout.height ||
+            sx < 0 || sy < 0 || sx + w > o->layout.width || sy + h > o->layout.height)
             return -EINVAL;
         p[n++] = (struct nv3_3d_pair){NV3_3D_CLIP_TOPLEFT, (y << 16) | x};
         p[n++] = (struct nv3_3d_pair){NV3_3D_CLIP_WIDTHHEIGHT, (h << 16) | w};
-        p[n++] = (struct nv3_3d_pair){NV3_3D_BLT_SRC, (y << 16) | x};
+        p[n++] = (struct nv3_3d_pair){NV3_3D_BLT_SRC, ((uint32_t)sy << 16) | (uint32_t)sx};
         p[n++] = (struct nv3_3d_pair){NV3_3D_BLT_DST, (y << 16) | x};
         p[n++] = (struct nv3_3d_pair){NV3_3D_BLT_SIZE, (h << 16) | w};
     }

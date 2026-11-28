@@ -44,6 +44,8 @@ struct gpuhist_s3v_3d {
     unsigned serial;
     unsigned pinned, unpinned, verified, rejected, revoked;
     bool planned;
+    int32_t origin_x, origin_y;           /* round 20: the window's screen position (the swap's source origin) */
+    bool swap;                            /* round 20: the next transaction is the kernel's swap stream (swap_mode) */
 };
 /* Plans the partition from the snapshot. Starts from a zeroed record or one whose previous session was
  * released. -22 for a record in use or impossible facts, -19 for another chip than 5631, -28 when the
@@ -59,6 +61,18 @@ void gpuhist_s3v_3d_providers(struct gpuhist_s3v_3d *, struct dri1_dma_platform 
  * screen (the previous boxes stay), -16 while a pin is outstanding (the verifier reads them). count 0: nothing
  * of the window is visible, every screen write is refused; the back buffer is still drawable. */
 int gpuhist_s3v_3d_set_window(struct gpuhist_s3v_3d *, const int32_t (*boxes)[4], unsigned count);
+/* Round 20 (decision 6): while on, the only stream a pin admits is the kernel-composed swap (s3v_verify.h
+ * gpuhist_s3v_swap_compose): the back plane copied onto the screen inside the window's boxes (or the whole
+ * screen). Called by the frontend under the display reservation around its one submission; -16 while a pin is
+ * outstanding. A client can never set it: it has no path to this record. */
+int gpuhist_s3v_3d_swap_mode(struct gpuhist_s3v_3d *, bool on);
+/* The window's screen position: its back plane's 0,0 pixel lands there (the desktop's placement of the drawable,
+ * render3d_window x,y). Set with the boxes, under the same rules as gpuhist_s3v_3d_set_window. */
+int gpuhist_s3v_3d_set_origin(struct gpuhist_s3v_3d *, int32_t x, int32_t y);
+/* The swap stream itself: one canonical BitBLT packet per visible box (the window's boxes when a clip is active, else
+ * the whole screen), built from the session's own plan and clip, never from a client. Returns the words written
+ * (a multiple of GPUHIST_S3V_SWAP_WORDS; 0 for a window with no visible box, which the caller skips), -ENOSPC when `capacity` is too small, -22 for facts the grammar refuses. */
+int gpuhist_s3v_3d_swap_stream(const struct gpuhist_s3v_3d *, unsigned owner, uint32_t *words, unsigned capacity);
 /* Back to the leased full screen (no window). */
 void gpuhist_s3v_3d_set_fullscreen(struct gpuhist_s3v_3d *);
 /* The frontend's alias ledger. add: -16 when the table is full. remove: -22 for an unknown alias. */

@@ -3,16 +3,16 @@
 
 1. coverage: every module family opengl32 knows (sdk/win32/opengl32/module.c gl_module_dll), every Gallium
    family of sdk/gallium/ciuki_gallium.h and the kernel's Riva 128 DRM driver id either has its module
-   staged or is a recorded software fallback (FALLBACK); no staged name is unknown to the loader, and the
+   staged or is a recorded software fallback (FALLBACK; round 20 adds the ViRGE's id 20); no staged name is unknown to the loader, and the
    Gallium recipe's MODULE_FAMILIES are exactly the staged Gallium families;
 2. wiring: `make apps` builds it, build_image.py stages it from the manifest and installs the notices, the
    System File Checker baseline covers /windows/system/, the release inventories classify the sources it
    compiles (mesa-21.3.9, utah-glx-historical, xorg-client-headers) as shipped, the Setup CD component
-   lists the five paths and the source tree includes the vendored trees, the credits list Mesa 21.3.9;
+   lists the six paths and the source tree includes the vendored trees, the credits list Mesa 21.3.9;
 3. recipe (builds once into build/host/glmodules-test, cached on the inputs): each DLL imports only
    msvcrt.dll and kernel32.dll with every imported name in Wine 10.0's msvcrt export list or the reviewed
    kernel32 list / CiukiOS's kernel32 sources, the Gallium modules export exactly the cm_* boundary and the
-   Riva 128 module the boundary plus the optional cm_flipped, stage() names the five image paths and refuses
+   Riva 128 module the boundary plus the optional cm_flipped, stage() names the six image paths and refuses
    a changed DLL.
 No guest, no image, no hardware.
 """
@@ -55,7 +55,7 @@ def opengl32_families():
 class Coverage(unittest.TestCase):
     def test_every_family_has_a_module_or_a_recorded_fallback(self):
         families = opengl32_families()
-        self.assertEqual(sorted(families), [11, 12, 13, 14, 16, 0x8001])
+        self.assertEqual(sorted(families), [11, 12, 13, 14, 16, 20, 0x8001])
         staged = {number: source for _, (_f, number, source) in glm.MODULES.items()}
         for number, dll in families.items():
             with self.subTest(family=number, dll=dll):
@@ -81,8 +81,14 @@ class Coverage(unittest.TestCase):
         self.assertEqual(riva, 16)
         self.assertEqual(families[riva], 'ciukigl-riva128.dll')
         self.assertIn(riva, {n for _f, n, _s in glm.MODULES.values()})
+        # fx-gpuhist round 20: the ViRGE's private DRM driver id is the family opengl32 selects its module by
+        s3v_kernel = (ROOT / 'src/kernel/drivers/video/s3virge/s3v_3d_drm.h').read_text()
+        s3v = int(re.search(r'#define S3V_DRM_DRIVER_ID (\d+)u', s3v_kernel).group(1))
+        self.assertEqual(s3v, 20)
+        self.assertEqual(families[s3v], 'ciukigl-s3v.dll')
+        self.assertIn(s3v, {n for _f, n, _s in glm.MODULES.values()})
         # The recipe's Gallium families are the staged Gallium modules (one module per family, decision D1).
-        staged_gallium = {family for _n, (family, _num, _s) in glm.MODULES.items() if family != 'riva128'}
+        staged_gallium = {family for _n, (family, _num, _s) in glm.MODULES.items() if family not in ('riva128', 's3v')}
         self.assertEqual(staged_gallium, set(GALLIUM.MODULE_FAMILIES))
         for name, (family, number, source) in glm.MODULES.items():
             self.assertEqual(name.lower(), source)
@@ -121,16 +127,21 @@ class Wiring(unittest.TestCase):
             self.assertTrue(path.startswith('/system/licenses/') and source.is_file(), path)
         sources = json.loads((ROOT / 'config/release-sources.json').read_text())['vendored']
         installed = {str(p.relative_to(ROOT)) for p in notices.values()}
-        for name in ('mesa-21.3.9', 'utah-glx-historical', 'xorg-client-headers'):
+        for name in ('mesa-21.3.9', 'utah-glx-historical', 'xorg-client-headers', 'mesa-6.5.3-historical'):
             row = sources[name]
             self.assertEqual((row['shipped'], row['source']), ('binary', 'CIUKIOS.TXZ'), name)
             self.assertLessEqual(set(row['notices']), installed, name)
             self.assertTrue(any('ciukigl-' in x for x in row['in']), name)
+        # round 20: the ViRGE module compiles the pinned Expat and ships its notice
+        external = json.loads((ROOT / 'config/release-sources.json').read_text())['external']
+        self.assertTrue(any('ciukigl-s3v' in x for x in external['expat-2.9.0']['in']))
+        self.assertIn('/system/licenses/expat-2.9.0-NOTICE.txt', external['expat-2.9.0']['installed_notices'])
+        self.assertIn('/system/licenses/expat-2.9.0-NOTICE.txt', notices)
         self.assertTrue(any('ciukigl-i915' in x for x in sources['libdrm-intel']['in']))
         self.assertTrue(any('ciukigl-nv30' in x for x in sources['libdrm-2.4.110']['in']))
         config = json.loads((ROOT / 'config/cd-components.json').read_text())
         include = config['source_tree']['include']
-        for tree in ('third_party/mesa-21.3.9/', 'third_party/utah-glx-historical/',
+        for tree in ('third_party/mesa-21.3.9/', 'third_party/mesa-6.5.3-historical/', 'third_party/utah-glx-historical/',
                      'third_party/xorg-client-headers/', 'third_party/libdrm-2.4.110/', 'third_party/libdrm-intel/'):
             self.assertIn(tree, include)
         excluded = ' '.join(config['source_tree']['excluded'])
@@ -147,6 +158,8 @@ class Wiring(unittest.TestCase):
                       'Apache")', about)
         self.assertIn('| Utah-GLX Riva 128 GLX driver | cvs-20010702 | NVIDIA grant; MIT/XFree86 | '
                       '`third_party/utah-glx-historical/NOTICE.txt` | image |', credits)
+        self.assertIn('| Historical Mesa S3V client | 6.5.3 | MIT / per-file grants | '
+                      '`third_party/mesa-6.5.3-historical/NOTICE.txt` | image |', credits)
 
 
 def win32_names(folder):
@@ -188,16 +201,17 @@ class Recipe(unittest.TestCase):
                 self.assertEqual((entry['source'], entry['family'], entry['opengl32_family']), (source, family, number))
                 # Gallium modules: msvcrt + kernel32 (threads, TLS, VirtualAlloc); the Utah module is
                 # single-threaded and imports msvcrt only.
-                self.assertEqual(entry['imports'], ['msvcrt.dll'] if family == 'riva128'
+                self.assertEqual(entry['imports'], ['msvcrt.dll'] if family in ('riva128', 's3v')
                                  else ['kernel32.dll', 'msvcrt.dll'])
                 functions = glm.imported_functions(self.out / 'pe' / name)
                 self.assertEqual([n for n in functions['msvcrt.dll'] if n not in crt], [])
                 self.assertEqual([n for n in functions.get('kernel32.dll', []) if n not in kernel32], [])
-                if family != 'riva128':                                 # the reviewed list of the Gallium PE profile
+                if family not in ('riva128', 's3v'):                    # the reviewed list of the Gallium PE profile
                     self.assertEqual([n for n in functions['kernel32.dll'] if n not in reviewed], [])
                     self.assertEqual(set(entry['exports']), boundary)
                 else:
-                    # opengl32's own list (module.c exports[]) plus the optional cm_flipped
+                    # opengl32's own list (module.c exports[]) plus the optional cm_flipped (the Utah and the
+                    # Mesa 6.5.3 modules)
                     self.assertEqual(set(entry['exports']), loader | {'cm_flipped'})
                 self.assertGreater(entry['size'], 100000)
 

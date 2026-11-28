@@ -356,6 +356,7 @@ extern unsigned int gpuhist_trident_read(unsigned char *, unsigned int);
         raise ValueError('Trident byte MMIO helper source changed')
     path.write_text(data.replace(original8, replacement8))
     patch_s3v_transport(mesa)
+    patch_s3v_clear(mesa)
     patch_failure_paths(mesa)
     patch_drawable_lifetime(mesa)
     patch_trident_renderer(mesa)
@@ -826,6 +827,45 @@ void _mesa_free_eval_data''')
         path.write_text(data)
 
 
+def patch_s3v_clear(mesa):
+    """fx-gpuhist round 20: select the driver's own software clear (its `#else _swrast_Clear` branch).
+
+    s3vDDClear's default branch is a 2D rectangle-fill BitBLT whose destination stride is the WINDOW pitch
+    ((w + 31) & ~31) * cpp (s3vUpdateClipping's SrcStride) while its 3D primitives use the screen pitch, and the
+    kernel's 3D grammar admits no 2D command (the swap is the kernel's own, decision 6). The upstream preprocessor
+    switch `#if 1 /* soft (0)/hw (1)*/` selects the other branch; no function is added or removed."""
+    path = mesa / 'src/mesa/drivers/dri/s3v/s3v_state.c'
+    data = path.read_text()
+    old = '#if 1 /* soft (0)/hw (1)*/'
+    if data.count(old) != 1:
+        raise ValueError('s3v clear switch source changed')
+    data = data.replace(old, '#if 0 /* soft (0)/hw (1): fx-gpuhist round 20 selects the software branch */')
+    # The back buffer's stride: s3vUpdateClipping gives it the WINDOW pitch ((w + 31) & ~31) * cpp, which the 3D
+    # state block, the clear and the swap source use, while the CPU span routines (driNewRenderbuffer's pitch =
+    # screen->backPitch = the screen pitch) and the planes the kernel pins and swaps use the screen pitch. The
+    # two agree only for a full-screen drawable whose width is a multiple of 32. One geometry: the plane pitch.
+    old = 'vmesa->SrcStride = ( ((dPriv->w+31)&~31) * vmesa->s3vScreen->cpp );'
+    if data.count(old) != 1:
+        raise ValueError('s3v back buffer stride source changed')
+    data = data.replace(old, 'vmesa->SrcStride = vmesa->driScreen->fbWidth * vmesa->s3vScreen->cpp;')
+    path.write_text(data)
+    # s3v_span.c: the colour spans of the back buffer use the window pitch as well (the depth spans already use
+    # the plane pitch, drb->pitch): the same single geometry.
+    path = mesa / 'src/mesa/drivers/dri/s3v/s3v_span.c'
+    data = path.read_text()
+    data, spans = re.subn(r'\(\(dPriv->w\+31\)&~31\) \* cpp(\s*\\\s*): sPriv->fbWidth \* cpp\)',
+                          r'sPriv->fbWidth * cpp\1: sPriv->fbWidth * cpp)', data)
+    if spans != 1:
+        raise ValueError('s3v back buffer span pitch source changed')
+    # The 16 bit depth spans index rows by the window's packed width (_y*dPriv->w*2) while the hardware Z stride
+    # (Z_STRIDE = SrcStride, 19.4) and the plane the kernel pins are one pitch; the unit's own (disabled) 32 bit and
+    # 24/8 variants already index by `pitch` (drb->pitch, LOCAL_DEPTH_VARS).
+    data, depth = re.subn(r'_y\*dPriv->w\*2\b', '_y*pitch', data)
+    if depth != 2:
+        raise ValueError('s3v depth span pitch source changed')
+    path.write_text(data)
+
+
 def patch_s3v_transport(mesa):
     """Bound the original client's protocol; keep hardware authority external."""
     directory = mesa / 'src/mesa/drivers/dri/s3v'
@@ -875,13 +915,18 @@ def build(out, mesa, family, *, cflags=None, objcopy='objcopy', decoration='', e
     symbols = {}
     directory = mesa / 'src/mesa/drivers/dri' / family
     originals = driver_sources(mesa, family)
-    sources = originals + ([HERE / 's3v_transport.c', HERE / 's3v_records.c']
+    sources = originals + ([HERE / 's3v_transport.c', HERE / 's3v_records.c', HERE / 's3v_session.c',
+                            HERE / 's3v_gl.c']
                            if family == 's3v' else [HERE / 'trident_render.c', HERE / 'trident_span.c'])
     for source in sources:
         original = source
         extra = ['-I', str(directory)]
         if source.name in ('trident_render.c', 'trident_span.c'):
             extra += ['-Wall', '-Wextra', '-Werror']
+        if source.name in ('s3v_session.c', 's3v_gl.c'):
+            # fx-gpuhist round 20: the client library and the X-less loader (CiukiOS glue, built -Werror)
+            extra += ['-Wall', '-Wextra', '-Werror', '-Wno-unused-parameter', '-Wno-sign-compare',
+                      '-Wno-missing-field-initializers', '-idirafter', str(ROOT / 'src/kernel/include')]
         if source.name == family + '_tris.c':
             source = HERE / (family + '_probe.c')
             extra += ['-I', str(directory)]

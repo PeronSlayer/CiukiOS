@@ -274,11 +274,11 @@ static void test_window(void)
     CHECK(nv3_3d_owner_open(o, &l, &OPS, 7, &g) == 0);
     m.client = 7; m.generation = g;
     /* before any window the screen is whole: the present of a full-screen client is not offered boxes */
-    CHECK(nv3_3d_owner_present_window(o, 7, g, boxes, 2) == 0 && m.n == 6 + 5 * 2);              /* whole screen: any boxes */
+    CHECK(nv3_3d_owner_present_window(o, 7, g, boxes, 2, 0, 0) == 0 && m.n == 6 + 5 * 2);              /* whole screen: any boxes */
     CHECK(m.writes[0].offset == NV3_3D_ROP3 && m.writes[2].value == l.front && m.writes[4].value == l.back);
     reset_model(); m.owner = o; m.client = 7; m.generation = g;
     CHECK(nv3_3d_owner_set_window(o, boxes, 2) == 0);
-    CHECK(nv3_3d_owner_present_window(o, 7, g, boxes, 2) == 0);
+    CHECK(nv3_3d_owner_present_window(o, 7, g, boxes, 2, 0, 0) == 0);
     /* ROP, the two 2D surfaces (screen destination, back source), then clip + blit per box at the box's own position */
     CHECK(m.n == 6 + 10 && m.idle_calls == 1);
     CHECK(m.writes[0].offset == NV3_3D_ROP3 && m.writes[0].value == 0xccu);
@@ -291,16 +291,31 @@ static void test_window(void)
     CHECK(m.writes[10].offset == NV3_3D_BLT_SIZE && m.writes[10].value == ((200u << 16) | 200u));
     CHECK(m.writes[11].value == ((50u << 16) | 300u) && m.writes[13].value == ((50u << 16) | 300u) && m.writes[15].value == ((100u << 16) | 120u));
     CHECK(o->vstate.surf2d && o->vstate.clip_known && o->vstate.clip_x1 == 300 && o->vstate.clip_x2 == 420);
+    /* round 20: the window sits at (100,50): its picture is the back plane's own origin, so the source of each blit is the box
+     * minus the origin and the destination stays the box; a source outside the plane is refused whole */
+    {
+        unsigned at = m.n;
+        CHECK(nv3_3d_owner_present_window(o, 7, g, boxes, 2, 100, 50) == 0 && m.n == at + 16);
+        CHECK(m.writes[at + 8].offset == NV3_3D_BLT_SRC && m.writes[at + 8].value == 0u);                 /* box 0: (100,50) - (100,50) */
+        CHECK(m.writes[at + 9].offset == NV3_3D_BLT_DST && m.writes[at + 9].value == ((50u << 16) | 100u));
+        CHECK(m.writes[at + 10].value == ((200u << 16) | 200u));
+        CHECK(m.writes[at + 13].value == 200u && m.writes[at + 14].value == ((50u << 16) | 300u));        /* box 1: source (200,0) */
+        at = m.n;
+        CHECK(nv3_3d_owner_present_window(o, 7, g, boxes, 2, 200, 50) == -EINVAL && m.n == at);           /* source x < 0 */
+        CHECK(nv3_3d_owner_present_window(o, 7, g, boxes, 2, 100, 100) == -EINVAL && m.n == at);          /* source y < 0 */
+        CHECK(nv3_3d_owner_present_window(o, 7, g, boxes, 2, -300, 0) == -EINVAL && m.n == at);           /* source past the plane */
+        CHECK(nv3_3d_owner_present_window(o, 7, g, boxes, 2, 0, -300) == -EINVAL && m.n == at);
+    }
     /* a present for boxes the owner was not told (the desktop moved the window meanwhile) is refused whole, nothing written */
     unsigned before = m.n;
-    CHECK(nv3_3d_owner_present_window(o, 7, g, wide, 1) == -EINVAL && m.n == before);
-    CHECK(nv3_3d_owner_present_window(o, 7, g, boxes, GPUHIST_CLIP_BOXES + 1) == -EINVAL);
+    CHECK(nv3_3d_owner_present_window(o, 7, g, wide, 1, 0, 0) == -EINVAL && m.n == before);
+    CHECK(nv3_3d_owner_present_window(o, 7, g, boxes, GPUHIST_CLIP_BOXES + 1, 0, 0) == -EINVAL);
     static const int32_t off[1][4] = {{600, 400, 700, 500}}, empty[1][4] = {{10, 10, 10, 20}};
-    CHECK(nv3_3d_owner_present_window(o, 7, g, off, 1) == -EINVAL && nv3_3d_owner_present_window(o, 7, g, empty, 1) == -EINVAL);
-    CHECK(nv3_3d_owner_present_window(o, 8, g, boxes, 2) == -EPERM && nv3_3d_owner_present_window(o, 7, g + 1, boxes, 2) == -ESTALE);
-    CHECK(nv3_3d_owner_present_window(o, 7, g, NULL, 2) == -EINVAL && m.n == before);
-    CHECK(nv3_3d_owner_present_window(o, 7, g, NULL, 0) == 0 && m.n == before);                 /* nothing visible: nothing copied */
-    CHECK(nv3_3d_owner_present_window(NULL, 7, g, boxes, 2) == -EINVAL);
+    CHECK(nv3_3d_owner_present_window(o, 7, g, off, 1, 0, 0) == -EINVAL && nv3_3d_owner_present_window(o, 7, g, empty, 1, 0, 0) == -EINVAL);
+    CHECK(nv3_3d_owner_present_window(o, 8, g, boxes, 2, 0, 0) == -EPERM && nv3_3d_owner_present_window(o, 7, g + 1, boxes, 2, 0, 0) == -ESTALE);
+    CHECK(nv3_3d_owner_present_window(o, 7, g, NULL, 2, 0, 0) == -EINVAL && m.n == before);
+    CHECK(nv3_3d_owner_present_window(o, 7, g, NULL, 0, 0, 0) == 0 && m.n == before);                 /* nothing visible: nothing copied */
+    CHECK(nv3_3d_owner_present_window(NULL, 7, g, boxes, 2, 0, 0) == -EINVAL);
     /* a client stream in the window: draws in the back buffer are free, a draw on the screen plane is bounded by the boxes */
     scene(&s, &l);
     before = m.n;
@@ -329,7 +344,7 @@ static void test_window(void)
     /* hand-back refusals: wrong client, stale generation, a quarantined engine, a failed re-arm quarantines */
     CHECK(nv3_3d_owner_handback2d(o, 8, g) == -EPERM && nv3_3d_owner_handback2d(o, 7, g + 1) == -ESTALE && nv3_3d_owner_handback2d(NULL, 7, g) == -EINVAL);
     m.reset_fail = 1; CHECK(nv3_3d_owner_handback2d(o, 7, g) == -5 && o->quarantined && !strcmp(m.why, "handback_failed")); m.reset_fail = 0;
-    CHECK(nv3_3d_owner_handback2d(o, 7, g) == -EIO && nv3_3d_owner_present_window(o, 7, g, boxes, 2) == -EIO);
+    CHECK(nv3_3d_owner_handback2d(o, 7, g) == -EIO && nv3_3d_owner_present_window(o, 7, g, boxes, 2, 0, 0) == -EIO);
     CHECK(nv3_3d_owner_submit_kernel(o, 7, g, s.p, s.n) == -EIO);
     free(o);
     /* a session no stream ever touched has nothing to hand back; kernel streams need pairs */

@@ -12,6 +12,7 @@
  *             every renamed call to it; other modules are then refused
  *   riva128   fx-gpuhist round 17: family 16 loads "ciukigl-riva128.dll" (the
  *             Utah-GLX NV03 module) and cm_flipped is routed to it
+ *   s3v       fx-gpuhist round 20: family 20 loads "ciukigl-s3v.dll" (the ViRGE's Mesa 6.5.3 client module) and cm_flipped is routed to it
  *   no-flipped  the optional cm_flipped export may be absent: selected, 0
  *   missing   a DLL without one boundary function is refused (0), unloaded,
  *             recorded once; nothing is selected, the classic module answers
@@ -144,7 +145,7 @@ void *gl_test_module_load(const char *name) {
         assert(!strcmp(name, "ciukigl-softpipe.dll"));
         return dlopen(real_path, RTLD_NOW | RTLD_LOCAL);
     }
-    if ((!strcmp(name, "ciukigl-r300.dll") || !strcmp(name, "ciukigl-riva128.dll")) && !getenv("FAKE_ABSENT"))
+    if ((!strcmp(name, "ciukigl-r300.dll") || !strcmp(name, "ciukigl-riva128.dll") || !strcmp(name, "ciukigl-s3v.dll")) && !getenv("FAKE_ABSENT"))
         return &fake_handle;
     return 0;
 }
@@ -183,7 +184,8 @@ static void scenario_gallium(void) {
     assert(!strcmp(gl_module_dll(11), "ciukigl-r300.dll") && !strcmp(gl_module_dll(12), "ciukigl-nv30.dll") &&
            !strcmp(gl_module_dll(13), "ciukigl-svga.dll") && !strcmp(gl_module_dll(14), "ciukigl-i915.dll") &&
            !strcmp(gl_module_dll(GL_MODULE_FAMILY_SOFTPIPE), "ciukigl-softpipe.dll") && !gl_module_dll(10) &&
-           !gl_module_dll(15) && !strcmp(gl_module_dll(16), "ciukigl-riva128.dll") && !gl_module_dll(17));
+           !gl_module_dll(15) && !strcmp(gl_module_dll(16), "ciukigl-riva128.dll") && !gl_module_dll(17) &&
+           !gl_module_dll(18) && !gl_module_dll(19) && !strcmp(gl_module_dll(20), "ciukigl-s3v.dll") && !gl_module_dll(21));
     assert(gl_module_select(11) == 1);
     assert(loads == 1 && gallium_initialized == 1 && !strcmp(gl_module_name(), "ciukigl-r300.dll"));
     unsigned before = classic_calls;
@@ -224,7 +226,7 @@ static void scenario_absent(void) {
 static void scenario_riva128(void) {
     assert(!strcmp(GL_MODULE_FAMILY_RIVA128 == 16u ? gl_module_dll(GL_MODULE_FAMILY_RIVA128) : "", "ciukigl-riva128.dll"));
     /* only the Riva 128's buffers are X1R5G5B5 (present.c lets its 15-bit lease through) */
-    for (uint32_t f = 0; f < 20; f++) assert(gl_module_family_555(f) == (f == 16));
+    for (uint32_t f = 0; f < 24; f++) assert(gl_module_family_555(f) == (f == 16 || f == 20));
     assert(!gl_module_family_555(GL_MODULE_FAMILY_SOFTPIPE));
     assert(gl_module_select(16) == 1 && loads == 1 && gallium_initialized == 1);
     assert(!strcmp(gl_module_name(), "ciukigl-riva128.dll"));
@@ -234,6 +236,21 @@ static void scenario_riva128(void) {
     assert(gl_module_select(16) == 1 && loads == 1);
     assert(gl_module_select(11) == -1 && gl_module_select(0) == -1);   /* one module per process */
     puts("PASS riva128: family 16 loads ciukigl-riva128.dll once, routes every call and cm_flipped to it");
+}
+
+/* fx-gpuhist round 20: family 20, the ViRGE's Mesa 6.5.3 client module: selected by the kernel's family number like
+ * the Riva 128 (private DRM id 20), the optional cm_flipped routed to it. */
+static void scenario_s3v(void) {
+    assert(GL_MODULE_FAMILY_S3V == 20u && !strcmp(gl_module_dll(GL_MODULE_FAMILY_S3V), "ciukigl-s3v.dll"));
+    assert(gl_module_family_555(GL_MODULE_FAMILY_S3V) && !gl_module_family_555(17) && !gl_module_family_555(18));
+    assert(gl_module_select(20) == 1 && loads == 1 && gallium_initialized == 1);
+    assert(!strcmp(gl_module_name(), "ciukigl-s3v.dll"));
+    unsigned before = classic_calls;
+    assert(gl_module_flipped(0) == 11 && gl_module_swap(0) == 11 && gl_module_device_open(0, 0, 0) == G_DEVICE);
+    assert(classic_calls == before && gallium_calls == 4);
+    assert(gl_module_select(20) == 1 && loads == 1);
+    assert(gl_module_select(16) == -1 && gl_module_select(11) == -1 && gl_module_select(0) == -1);
+    puts("PASS s3v: family 20 loads ciukigl-s3v.dll once, routes every call and cm_flipped to it");
 }
 
 /* The optional export may be absent: the module is selected and cm_flipped answers 0 (not the classic
@@ -339,6 +356,7 @@ int main(int argc, char **argv) {
     if (!strcmp(argv[1], "classic")) scenario_classic();
     else if (!strcmp(argv[1], "gallium")) scenario_gallium();
     else if (!strcmp(argv[1], "riva128")) scenario_riva128();
+    else if (!strcmp(argv[1], "s3v")) scenario_s3v();
     else if (!strcmp(argv[1], "no-flipped")) scenario_no_flipped();
     else if (!strcmp(argv[1], "missing")) scenario_missing();
     else if (!strcmp(argv[1], "absent")) scenario_absent();

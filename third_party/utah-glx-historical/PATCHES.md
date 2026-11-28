@@ -153,3 +153,21 @@ of round 18 (a GL driver must not install process signal handlers under WGL):
 The build-copy patch count is now seven (the five of rounds 14-16 and these). `signal` leaves the list of
 libc externals the closure may reference (`build.py` `LIBC`), so the native and PE target builds and the
 host build refuse any later reference to it.
+
+## Round 20 (2026-11-28)
+
+One more counted build-copy edit (`sdk/utah-historical/build.py`, `patch_point_clip`), found by the windowed host test of the
+Riva 128 module under AddressSanitizer:
+
+8. `nv/riva_prim.c`, `RivaPoints3D03`, `RivaAAPoints3D03`, `RivaPoints3D05`, `RivaAAPoints3D05`: `pclipRect++` sits inside
+   the per-POINT loop, so with one clip rectangle every point after the first intersects with the memory behind the
+   window's clip list (a garbage rectangle: wrong clipping, and a heap over-read once the window record is its own
+   allocation). The clip rectangle has to advance once per rectangle: the increment is removed from the four per-point
+   bodies and the four outer loops (`while (nclipRects--)`, the ones that read "Iterate throught all points") become
+   `for (; nclipRects > 0; --nclipRects, ++pclipRect)`. The line and triangle functions of the same file already advance per
+   rectangle and are unchanged. The build-copy patch count is now eight.
+
+CiukiOS code of the round: `riva_glue.c` replays the surfaces, the triangle object's state and the clip at the head of every
+stream of a windowed session (the kernel forgets them after each request) and never ends a stream between the two
+triangles of a point or line quad; `riva_gl.c` gives each window context a server window record that is the drawable's own
+box; `riva_wire.c`/`riva_module.c` open, present and rebind windowed sessions.

@@ -441,10 +441,11 @@ int riva128_3d_window_clip(unsigned process,unsigned generation,const int32_t (*
     if (process!=gl3d_rec->client || generation!=gl3d_rec->generation) return -EPERM;
     return nv3_3d_owner_set_window(gl3d_rec,boxes,count);
 }
-int riva128_3d_present_window(unsigned process,unsigned generation,const int32_t (*boxes)[4],unsigned count)
+int riva128_3d_present_window(unsigned process,unsigned generation,const int32_t (*boxes)[4],unsigned count,
+                              int32_t origin_x,int32_t origin_y)
 {
     if (gl3d_state()!=NV3_3D_OPEN || engine.quarantined || !engine.active) return gl3d_state()==NV3_3D_OPEN ? -EIO : -ESTALE;
-    return nv3_3d_owner_present_window(gl3d_rec,process,generation,boxes,count);
+    return nv3_3d_owner_present_window(gl3d_rec,process,generation,boxes,count,origin_x,origin_y);
 }
 int riva128_3d_handback2d(unsigned process,unsigned generation)
 {

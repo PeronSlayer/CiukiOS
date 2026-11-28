@@ -3394,3 +3394,64 @@ added, then killed; one no-op rewrite equivalent).
   buffered only because the FRONT region is not transferable, the OPEN request) and the engine-sharing exact-chip items of the ledger.
 - Trident: the frontend (fx-tridentxp); the owner's `set_window` and the verifier clip are ready for it.
 - Everything exact-chip: the line registers and the alias block, the box rule and the per-request 2D hand-back were never run on silicon.
+
+## Round 20: the ViRGE frontend, client library and module; opengl32 family 20; Riva 128 windowed contexts (2026-11-28)
+
+Round 20 decisions (the lead, 2026-11-28 12:45): windowed CONTROL under the drawable lock, the clip hook on `render3d_backend`, a
+primitive straddling several boxes drawn once per box, the ViRGE line margin from DB019-B, windowed Riva sessions sharing the
+engine with the desktop 2D accelerator (silicon item), the ViRGE swap through the kernel, and the proposed ViRGE frontend protocol.
+
+### The protocol (private DRM driver 20; `s3v_3d_drm.h` kernel, `sdk/mesa-historical/s3v_wire.h` client, compared by `test_gpuhist_s3v_module.py`)
+
+- OPEN is the DRI1 choreography of the X server in one transaction: file open and magic (trusted server scope), `dri1_server_auth`,
+  context create, DMA begin and two staging-buffer grants in the client scope (indices in `aperture_pitch`); QUERY plans only.
+  A window drawable's client says so with `resource = S3V_DRM_OPEN_WINDOWED` (a kernel-private value; the module sends a plain OPEN first
+  and the windowed one when the kernel refuses it, because the request does not say whether its token is a lease's or a drawable's).
+- UPLOAD to `S3V_DRM_REGION_STAGING + i` puts the words of one DMA stream into the granted staging buffer through the transport's copied
+  scope (`gpuhist_dri_transport_upload`); UPLOAD/READ of the texture, front, back and depth regions move bounded copies through the
+  kernel's own write-combined (or uniformly uncached) alias of the BAR (`s3virge_3d_view_begin`: its own claim, refused otherwise, ledger
+  item 7). The client has no mapping of video memory at all.
+- CONTROL `SUBMIT` carries the buffer index, byte count and the untrusted SAREA fields; the kernel builds the submission record itself
+  (its own context, never the client's) and `gpuhist_s3v_dma_submit` dispatches only the verified staged copy; `IDLE` drains; `SWAP` is the
+  kernel's own BitBLT of the back plane onto the screen (decision 6 of round 19: Mesa's `s3vSwapBuffers` is a 2D BitBLT without cliprects, an
+  upstream FIXME, and the 3D grammar refuses 2D commands). A window's swap is `PRESENT_WINDOW`: one verified BitBLT per visible box, the
+  source rows being the back plane's at the window origin, then the 2D accelerator is handed back.
+- Windowed requests run under the drawable lock with the desktop's boxes already in the verifier (`render3d_backend.drm_window_clip`,
+  round 19/20), and every windowed request ends with `s3virge_3d_handback2d` (idle, the upstream 2D state restore). The desktop's own
+  2D operations no longer end a windowed session (`yield_3d`), they still end a full-screen one.
+
+### The client (`sdk/mesa-historical`)
+
+`s3v_session.c` (the DRM client library: shadow of the leased planes and texture heap, page-hash diff of the heap, dirty row ranges of the
+planes the original span routines touch, refresh of planes the engine wrote, rebinding after a revoke by replaying the whole heap),
+`s3v_gl.c` (the X-less DRI loader: `__DRIinterfaceMethods`, the screen record the DDX would fill, the SAREA, one drawable rectangle),
+`s3v_module.c` (the cm_* boundary of opengl32; one device and one context per process, RGB 5:5:5, 16 bit depth or none, no alpha, no
+stencil), over the unchanged original Mesa 6.5.3 s3v driver and its matching core. The upstream deviations are items 36-39 of
+`third_party/mesa-6.5.3-historical/PATCHES.md`: the driver's own software clear branch (the hardware clear is a 2D fill the verifier refuses),
+one plane pitch for the engine, the CPU spans and the kernel's planes, the CPU-pixel hooks, and the PE build. Defect found and fixed on the
+way: the hand-made GL modes did not set `haveDepthBuffer` (the rule of `driFillInModes`), so `glClear` skipped the depth buffer.
+
+### opengl32, packaging, image (decision 3)
+
+`GL_MODULE_FAMILY_S3V` = 20, `gl_module_dll(20)` = `ciukigl-s3v.dll`, `gl_module_family_555(20)` (the ViRGE's session is the XRGB1555 screen,
+as the Riva 128's). `scripts/win32/glmodules.py` builds it with `sdk/mesa-historical/target.py build_module` (six DLLs now), stages it as
+`/WINDOWS/SYSTEM/CIUKIGL-S3V.DLL` beside the others; notices (Mesa 6.5.3 historical, Expat 2.9.0), release inventories, credits, the Setup CD
+component and the host checks follow (`test_glmodules_image.py`: every family opengl32 selects has its staged module, the exports are
+opengl32's list plus `cm_flipped`, the imports are msvcrt only).
+
+### Riva 128 windowed contexts
+
+See `docs/validation/gpuhist-riva-windowed.md`: the module serves window drawables (windowed OPEN, one box equal to the drawable, double-buffered
+contexts only, the kernel composes the picture per box with the window origin, state replay at the head of every stream after the 2D hand-back).
+
+### Not done, recorded
+
+- Windowed hardware 3D is reached by opengl32 only on a 32-bit desktop (`gl_mesa_lease`'s window branch); the ViRGE and the Riva 128 desktops
+  are 15/16 bit, so on them a window context stays on the software provider until the lead changes that condition (decision needed).
+- A process whose first context is a window never reaches a historical module (the classic adapter's plain OPEN of a family it has no driver for
+  is refused by the kernel for want of the window request, so no reply names the family).
+- The real `s3v_3d_drm.c` runs on the host in `tests/host/s3v_adapter_test.c` over the real transport (`drm.c`, `render3d.c`) and the real ViRGE
+  3D owner, but the retained DRI1 owner (file, auth, context, DMA grants, dispatch) and the driver's platform entries (presenter section,
+  VRAM view, 2D hand-back) are recorded models there; the end-to-end module test (`s3v_module_test.c`) uses a separate hand-written model of
+  the frontend. No test runs the frontend over the real retained owner with a chip model (a physical-owner fixture scenario would).
+- Exact-chip items: ledger `display.s3.virge` items 1-7.

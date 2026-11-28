@@ -46,6 +46,14 @@ struct gpuhist_s3v_binding {
      * window. An active set on another surface (the back buffer) changes nothing: its pixels are the
      * client's and the kernel's own copy into the boxes is the swap. */
     struct gpuhist_clip_set clip;
+    /* Round 20 (decision 6, the swap through the kernel): nonzero marks a SWAP binding, pinned only for the
+     * kernel's own composed BitBLT stream (gpuhist_s3v_swap_compose): the back plane at this offset copied onto
+     * the screen plane (offset 0), inside the clip boxes when a window clip is active. A swap binding verifies
+     * nothing else (gpuhist_s3v_verify_swap), and the 3D grammar never accepts a 2D command. */
+    unsigned swap_source;
+    /* The screen position of the back plane's 0,0 pixel for the swap: a windowed client renders its window at the
+     * plane's origin and the kernel copies each visible box from (box - origin). Zero for a full-screen lease. */
+    int32_t swap_x, swap_y;
 };
 /* Full copied stream, including mandatory state: a bare geometry packet
  * cannot inherit another context's destination/stride/command. No writes,
@@ -53,4 +61,18 @@ struct gpuhist_s3v_binding {
  * and snapshots/converts SAREA; no SAREA field grants resource authority. */
 int gpuhist_s3v_verify_stream(const struct gpuhist_s3v_binding *,
                             const uint32_t *copy, unsigned words);
+/* Round 20, decision 6 (S3 databook DB019-B 15.4.4.1 BitBLT, 19.4 registers MMA4D4..MMA50C): the kernel's own
+ * screen swap. Mesa 6.5.3's s3vSwapBuffers is a 2D BitBLT through the client's DMA stream that ignores the
+ * cliprects (its own FIXME), and the 3D grammar refuses 2D commands, so the swap is composed by the kernel, one
+ * canonical 16-word packet per box (header 0xa4d4 length 15, then SRC_BASE .. RDEST_XY in the word order and the
+ * constants of s3vSwapBuffers, ITA/FDO excepted as they only apply to image transfers). */
+#define GPUHIST_S3V_SWAP_WORDS 16u
+#define GPUHIST_S3V_SWAP_MAX_WORDS (GPUHIST_S3V_SWAP_WORDS * GPUHIST_CLIP_BOXES)
+/* box = x1,y1,x2,y2 (exclusive), non-empty, inside the surface and inside ONE clip box when a window clip is
+ * active (inactive: the whole screen). -22 otherwise. b->swap_source must be set. */
+int gpuhist_s3v_swap_compose(const struct gpuhist_s3v_binding *b, const int32_t box[4],
+                             uint32_t out[GPUHIST_S3V_SWAP_WORDS]);
+/* The stream is a whole number of packets, every one EXACTLY what gpuhist_s3v_swap_compose makes for the box
+ * its rectangle registers name, and each box is acceptable to it. Anything else is refused whole. */
+int gpuhist_s3v_verify_swap(const struct gpuhist_s3v_binding *b, const uint32_t *words, unsigned count);
 #endif

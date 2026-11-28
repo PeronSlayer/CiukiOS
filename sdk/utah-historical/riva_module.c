@@ -25,8 +25,13 @@
  * Limits recorded in docs/design/gpu-historical-ports.md (round 17): no alpha buffer (nvInitVisuals),
  * no sharing after creation (Mesa 3.2 shares at create time), no swap interval. Round 18: lease rebinding
  * (cm_device_follow opens the new lease's session, riva_client.c replays the texture heap and riva_gl.c makes
- * the driver reload its 3D state; the planes are the new session's); no windowed contexts (the kernel has no
- * windowed present for this family). */
+ * the driver reload its 3D state; the planes are the new session's). Round 20, windowed contexts (the kernel's
+ * windowed session, riva128/nv3_3d_drm.c): a window drawable's request (format 32: opengl32's window region,
+ * present.c gl_mesa_lease) opens the session with CIUKI_RIVA_OPEN_WINDOWED; the module's window is the drawable's own
+ * box at the origin of the back plane, every request is verified against the desktop's boxes by the kernel, the
+ * swap is cm_device_present_window (CIUKI_DRM_PRESENT_WINDOW: the kernel copies the back plane into the boxes), only
+ * double-buffered contexts are served (the front plane is the screen), cm_device_window_present answers 1 and
+ * the client library's glue replays the 3D state after every request (riva_glue.c). */
 #include <stdlib.h>
 #include <string.h>
 #ifdef CIUKI_UTAH_PE
@@ -61,6 +66,8 @@ struct cm_device {
     struct ciuki_riva_layout layout;   /* probe devices: the kernel's QUERY answer */
     struct ciuki_riva_config config;   /* the client library's config for the glue */
     int probe;
+    int windowed;                      /* round 20: opened through a window drawable */
+    unsigned win_width, win_height;    /* the drawable's size (a lease: the mode's) */
     int begun;                         /* the client library and the Utah session exist */
     int error;                         /* the last transport error of a swap or finish */
     /* round 18 (lease rebinding), the fields of sdk/mesa/device.c's device */
@@ -72,7 +79,7 @@ struct cm_device {
 struct cm_context {
     struct cm_device *device;
     void *utah;
-    int read_only, double_buffer;
+    int read_only, double_buffer, window;
 };
 static struct cm_device *devices;
 
@@ -96,6 +103,12 @@ static int acceptable(const struct ciuki_w32_render3d_args *r)
 {
     return r && r->format == 16 && r->levels == 16 && r->width && r->height && r->width <= 1600 && r->height <= 1200;
 }
+/* A window drawable's request (opengl32 present.c gl_mesa_lease: format 32, the context's depth bits): the 16 bit
+ * depth buffer of the NV03 partition, a size that fits the largest mode. Never a capability context's. */
+static int acceptable_window(const struct ciuki_w32_render3d_args *r)
+{
+    return r && r->format == 32 && r->levels == 16 && r->width && r->height && r->width <= 1600 && r->height <= 1200;
+}
 static void link_device(struct cm_device *d)
 {
     d->next = devices;
@@ -112,12 +125,18 @@ void cm_platform_shutdown(void)
 struct cm_device *cm_device_open(cm_exchange call, void *opaque, const struct ciuki_w32_render3d_args *request)
 {
     struct cm_device *d;
-    if (!call || !acceptable(request) || session_taken()) return NULL;
+    int window;
+    if (!call || !request || session_taken()) return NULL;
+    window = acceptable_window(request);
+    if (!window && !acceptable(request)) return NULL;
     d = calloc(1, sizeof(*d));
     if (!d) return NULL;
     d->request = *request;
-    if (ciuki_riva_drm_open(call, opaque, request->token, request->generation, request->width, request->height,
-                            &d->config)) {
+    d->windowed = window;
+    d->win_width = request->width;
+    d->win_height = request->height;
+    if ((window ? ciuki_riva_drm_open_window : ciuki_riva_drm_open)(call, opaque, request->token, request->generation,
+                                                                    request->width, request->height, &d->config)) {
         free(d);
         return NULL;
     }
@@ -139,6 +158,8 @@ struct cm_device *cm_device_probe(cm_exchange call, void *opaque, const struct c
     if (!d) return NULL;
     d->request = *request;
     d->probe = 1;
+    d->win_width = request->width;
+    d->win_height = request->height;
     if (ciuki_riva_drm_query(call, opaque, request->width, request->height, &d->layout)) {
         free(d);
         return NULL;
@@ -193,11 +214,15 @@ static struct cm_context *make_context(struct cm_device *d, struct cm_context *s
     struct cm_context *c;
     if (!d || !known(d) || (share && share->device != d)) return NULL;
     if (d->probe && !d->begun && probe_begin(d)) return NULL;
-    t.width = d->config.width;
-    t.height = d->config.height;
+    /* a window's front plane is the screen: only a back buffer is the client's (opengl32 then keeps the window on
+     * its software provider) */
+    if (d->windowed && !double_buffer) return NULL;
+    t.width = d->windowed ? d->win_width : d->config.width;
+    t.height = d->windowed ? d->win_height : d->config.height;
     t.double_buffer = double_buffer != 0;
     t.alpha_bits = alpha;
     t.stencil_bits = stencil;
+    t.window = d->windowed;
     c = calloc(1, sizeof(*c));
     if (!c) return NULL;
     c->utah = ciuki_utah_context_create(&t, share ? share->utah : NULL);
@@ -208,6 +233,7 @@ static struct cm_context *make_context(struct cm_device *d, struct cm_context *s
     c->device = d;
     c->read_only = d->probe;
     c->double_buffer = t.double_buffer;
+    c->window = d->windowed;
     return c;
 }
 struct cm_context *cm_device_context(struct cm_device *d, struct cm_context *share, int double_buffer, unsigned alpha,
@@ -222,7 +248,8 @@ struct cm_context *cm_create(const struct cm_display *display, struct cm_context
     struct cm_device *d;
     if (!display || display->driver != CIUKI_RIVA_DRIVER_ID) return NULL;
     d = known(display->opaque);
-    if (!d || display->width != d->config.width || display->height != d->config.height) return NULL;
+    if (!d || display->width != (d->windowed ? d->win_width : d->config.width) ||
+        display->height != (d->windowed ? d->win_height : d->config.height)) return NULL;
     return make_context(d, share, display->double_buffer, display->alpha_bits, display->stencil_bits);
 }
 void cm_destroy(struct cm_context *c)
@@ -261,8 +288,9 @@ int cm_swap(struct cm_context *c)
 int cm_swap_control(struct cm_context *c) { (void)c; return 0; }
 int cm_set_swap_interval(struct cm_context *c, int interval) { (void)c; (void)interval; return E_OPNOTSUPP; }
 int cm_wait_swap(struct cm_context *c) { (void)c; return E_OPNOTSUPP; }
-/* The swap showed its frame (the blit target is the shown front plane): no PRESENT follows. */
-int cm_flipped(struct cm_context *c) { return c && !c->read_only; }
+/* The swap showed its frame (the blit target is the shown front plane): no PRESENT follows. A window context's swap
+ * shows nothing: the kernel's PRESENT_WINDOW (cm_device_present_window) does. */
+int cm_flipped(struct cm_context *c) { return c && !c->read_only && !c->window; }
 void *cm_get_proc(const char *name)
 {
     if (!name || name[0] != 'g' || name[1] != 'l') return NULL;
@@ -291,21 +319,33 @@ void cm_get_cost(struct cm_context *c, struct cm_cost *out)
 int cm_device_present(struct cm_device *d)
 {
     if (!d || !known(d)) return E_INVAL;
+    if (d->windowed) return E_OPNOTSUPP;     /* a window is presented by PRESENT_WINDOW, never PRESENT */
     return d->probe ? E_ACCES : 0;
 }
 int cm_device_present_plane(struct cm_device *d, unsigned plane)
 {
     if (!d || !known(d) || (plane != CIUKI_DRM_FRONT && plane != CIUKI_DRM_BACK)) return E_INVAL;
     if (d->probe) return E_ACCES;
+    if (d->windowed) return E_OPNOTSUPP;
     return plane == CIUKI_DRM_FRONT ? 0 : E_OPNOTSUPP;
 }
+/* The windowed swap (fx-glwindow, CIUKI_DRM_PRESENT_WINDOW): the kernel copies the back plane through the desktop's
+ * boxes of the window (the request names FRONT or BACK, the family has one picture: the back plane, which keeps the
+ * last swapped frame). out (optional): boxes copied, the drawable stamp, the drawable's size now. A lease device
+ * has no windows to present. */
 int cm_device_present_window(struct cm_device *d, unsigned plane, unsigned out[4])
 {
-    (void)d; (void)plane; (void)out;
-    return E_OPNOTSUPP;
+    if (out) out[0] = out[1] = out[2] = out[3] = 0;
+    if (!d || !known(d) || (plane != CIUKI_DRM_FRONT && plane != CIUKI_DRM_BACK)) return E_INVAL;
+    if (d->probe) return E_ACCES;
+    if (!d->windowed) return E_OPNOTSUPP;
+    return ciuki_riva_drm_present_window(plane, out);
 }
 int cm_device_lease_gamma(const struct cm_device *d) { (void)d; return 0; }
-int cm_device_window_present(const struct cm_device *d) { (void)d; return 0; }
+/* The family's kernel driver presents windowed clients (nv3_3d_drm.c present_window): answered for every
+ * rendering device, not for a capability context (WineD3D's windowed capability also needs a 24 bit desktop, which
+ * this family's 15 bit 3D mode never is). */
+int cm_device_window_present(const struct cm_device *d) { return d && known(d) && !d->probe; }
 /* The classic device's follow (sdk/mesa/device.c cm_device_follow): 1 the lease the device is on, 0 it
  * is lost and the new one is not there yet, 2 moved to a new lease of the same layout, -1 refused. A
  * revoke ends the kernel session; the next grant of the same mode opens a new one, the client library

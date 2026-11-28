@@ -6,6 +6,7 @@
  */
 #include "s3v_context.h"
 #include "imports.h"
+#include "s3v_session.h"
 #include <errno.h>
 #include <limits.h>
 #include <stdint.h>
@@ -71,6 +72,9 @@ int gpuhist_s3v_texture_check(s3vContextPtr ctx, s3vTextureObjectPtr t)
             pixels * components > UINTPTR_MAX - (uintptr_t)image->Data)
             return fail(ctx, -EINVAL);
     }
+    /* fx-gpuhist round 20: the original converter now writes texels into the RAM shadow of the heap; the
+     * client library (s3v_session.c) uploads the changed pages before the next stream. */
+    gpuhist_s3v_wire_texture_touch();
     return 0;
 }
 
@@ -118,9 +122,10 @@ int gpuhist_s3v_span_begin(s3vContextPtr ctx, struct gl_renderbuffer *rb)
     } else if (rb->InternalFormat == GL_RGBA) {
         row = (uint64_t)(unsigned)draw->w * (unsigned)buffer->cpp;
         if (buffer->backBuffer) {
-            if (draw->w > INT_MAX - 31) return fail(ctx, -EINVAL);
-            pitch = ((unsigned)draw->w + 31u) & ~31u;
-            pitch *= (unsigned)buffer->cpp;
+            /* fx-gpuhist round 20: the back plane has the screen's pitch (s3vUpdateClipping's SrcStride is
+             * patched to it, the planes the kernel pins and swaps are laid out so, and driNewRenderbuffer's
+             * rb->pitch is the screen pitch): one geometry for the hardware and the CPU */
+            pitch = (uint64_t)(unsigned)screen->fbWidth * (unsigned)buffer->cpp;
         } else {
             pitch = (uint64_t)(unsigned)screen->fbWidth * (unsigned)buffer->cpp;
             start += (uint64_t)(unsigned)draw->x * (unsigned)buffer->cpp +
@@ -141,7 +146,27 @@ int gpuhist_s3v_span_begin(s3vContextPtr ctx, struct gl_renderbuffer *rb)
             (unsigned)clip->y2 > (unsigned)draw->y + (unsigned)draw->h)
             return fail(ctx, -EINVAL);
     }
-    return gpuhist_s3v_cpu_begin(ctx);
+    {
+        /* fx-gpuhist round 20: the begin flushes the stream and idles (the planes the engine wrote are then
+         * stale), and only then does the client library refresh the plane and record the rows the original
+         * span routines are about to touch. Without a session (the recovery host models) there is nothing to
+         * keep coherent. */
+        int e = gpuhist_s3v_cpu_begin(ctx);
+        if (!e && gpuhist_s3v_wire_live()) {
+            unsigned plane, first = 0, last;
+            uint64_t span = (uint64_t)(unsigned)draw->h * (uint64_t)(unsigned)buffer->pitch;
+            if (rb->InternalFormat == GL_DEPTH_COMPONENT16) plane = GPUHIST_S3V_PLANE_DEPTH;
+            else if (buffer->backBuffer) plane = GPUHIST_S3V_PLANE_BACK;
+            else { plane = GPUHIST_S3V_PLANE_FRONT; first = (unsigned)start; span = (uint64_t)(unsigned)draw->h * pitch; }
+            if (buffer->pitch <= 0 || span > UINT_MAX - first) return fail(ctx, -EINVAL);
+            last = first + (unsigned)span;
+            if (plane != GPUHIST_S3V_PLANE_FRONT) { const struct gpuhist_s3v_layout *l = gpuhist_s3v_wire_layout();
+                if (l && last > l->pitch * l->height) last = l->pitch * l->height; }
+            e = gpuhist_s3v_wire_cpu_plane(plane, first, last);
+            if (e) return fail(ctx, e);
+        }
+        return e ? fail(ctx, e) : 0;
+    }
 }
 
 int gpuhist_s3v_dma_init(s3vContextPtr ctx)

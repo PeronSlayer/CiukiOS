@@ -69,6 +69,8 @@ int riva128_3d_idle(unsigned process, unsigned generation);
  * session open (every windowed request ends with it). Errors as riva128_3d_submit's. A windowed session refuses
  * transfers of the FRONT region (the screen plane belongs to the desktop and to the boxes' pixels only). */
 int riva128_3d_window_clip(unsigned process, unsigned generation, const int32_t (*boxes)[4], unsigned count);
-int riva128_3d_present_window(unsigned process, unsigned generation, const int32_t (*boxes)[4], unsigned count);
+/* origin: the window's screen position (the back plane's own origin is the window's: source = box - origin). */
+int riva128_3d_present_window(unsigned process, unsigned generation, const int32_t (*boxes)[4], unsigned count,
+                              int32_t origin_x, int32_t origin_y);
 int riva128_3d_handback2d(unsigned process, unsigned generation);
 #endif

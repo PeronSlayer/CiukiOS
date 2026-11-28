@@ -12,6 +12,7 @@ import os
 import runpy
 import shutil
 import subprocess
+import re
 import tarfile
 
 HERE = Path(__file__).resolve().parent
@@ -82,7 +83,7 @@ def external_definitions(path):
             if len(fields := line.split()) == 3}
 
 
-def package(out, family, driver, core, platform, utilities, profile, runtime=None):
+def package(out, family, driver, core, platform, utilities, profile, runtime=None, extra=(), keep=lambda name: False):
     # Rebuild a flat archive without discarding any section. COFF has no
     # ld -r equivalent; llvm-ar/objcopy retain every original object instead.
     members = out / (family + '-members')
@@ -104,6 +105,10 @@ def package(out, family, driver, core, platform, utilities, profile, runtime=Non
         runtime_copy = members / 'runtime.o'
         shutil.copyfile(runtime, runtime_copy)
         objects.append(runtime_copy)
+    for source in extra:
+        copy = members / source.name
+        shutil.copyfile(source, copy)
+        objects.append(copy)
     names = set()
     for obj in objects:
         if profile == 'pe':
@@ -116,7 +121,7 @@ def package(out, family, driver, core, platform, utilities, profile, runtime=Non
     mapping = out / (family + '-target-symbols.txt')
     prefix = decoration + 'gpuhist_' + family + '_'
     mapping.write_text(''.join(f'{s} {prefix}{s.removeprefix(decoration)}\n'
-                               for s in sorted(names) if not s.startswith(prefix)))
+                               for s in sorted(names) if not s.startswith(prefix) and not keep(s)))
     # Includes references from common DRI utilities to the driver's already
     # namespaced API. Do not mistake those for an external runtime service.
     driver_mapping = out / (family + '-symbols.txt')
@@ -127,7 +132,7 @@ def package(out, family, driver, core, platform, utilities, profile, runtime=Non
     subprocess.run(['llvm-ar', 'rcs', str(library), *map(str, objects)], check=True)
     RECIPE['strong_symbols'](library)
     definitions = external_definitions(library)
-    if not all(s.startswith(prefix) for s in definitions):
+    if not all(s.startswith(prefix) or keep(s) for s in definitions):
         raise ValueError(('unisolated historical target definitions', family))
     unresolved = undefined_symbols(library) - definitions
     missing = sorted(s for s in unresolved if s.removeprefix('__imp_').removeprefix(
@@ -196,10 +201,129 @@ def build(out, *, profile, sdk=None):
     return result
 
 
+# ---- fx-gpuhist round 20: the ViRGE GL module, ciukigl-s3v.dll (PE) -----------------------------------------
+# The whole s3v archive of build() plus the cm_* boundary (s3v_module.c), the pinned Expat the original driver's
+# xmlconfig.c parses its option table with, and the Windows 98 CRT adapters, linked as one PE DLL by the Gallium
+# modules' own link (sdk/gallium/profiles.py link_pe). Nothing is loaded or executed.
+MODULE_NAME = 'ciukigl-s3v'
+MODULE_FAMILY = 's3v'
+EXPAT_UNITS = ('xcs', 'xmlparse', 'xmltok', 'xmlrole')
+
+
+def expat_library(out, flags, env):
+    """Expat 2.9.0 (the project's pin, config/netsurf.json) compiled for the PE profile: the library sources of the
+    archive, byte for byte, with the configure defaults of sdk/netsurf/build.py (XML_DTD, XML_GE, XML_NS, 1024
+    context bytes). The hash salt: Windows 98's msvcrt has no rand_s, getentropy or /dev/urandom, so expat's own
+    documented XML_POOR_ENTROPY (clock and process id) is selected; the only document it ever parses is the
+    driver's compiled-in option table (a trusted constant), so the hash-flooding exposure it names does not apply."""
+    pin = json.loads((ROOT / 'config/netsurf.json').read_text())['expat']
+    archive = ROOT / pin['file']
+    if hashlib.sha256(archive.read_bytes()).hexdigest() != pin['sha256']:
+        raise ValueError('pinned Expat archive hash mismatch')
+    source = out / 'expat-src'
+    source.mkdir()
+    with tarfile.open(archive) as tar:
+        for member in tar.getmembers():
+            parts = member.name.split('/')
+            if member.isfile() and len(parts) == 3 and parts[1] == 'lib':
+                (source / parts[2]).write_bytes(tar.extractfile(member).read())
+    version = pin['file'].rsplit('expat-', 1)[1].removesuffix('.tar.xz')
+    (source / 'expat_config.h').write_text('\n'.join([
+        '#ifndef EXPAT_CONFIG_H', '#define EXPAT_CONFIG_H 1', '#define BYTEORDER 1234', '#define HAVE_MEMMOVE 1',
+        '#define HAVE_STDINT_H 1', '#define HAVE_STDLIB_H 1', '#define HAVE_STRING_H 1',
+        '#define PACKAGE "expat"', '#define PACKAGE_NAME "expat"', f'#define PACKAGE_VERSION "{version}"',
+        f'#define VERSION "{version}"', '#define STDC_HEADERS 1', '#define XML_CONTEXT_BYTES 1024',
+        '#define XML_DTD 1', '#define XML_GE 1', '#define XML_NS 1', '#define XML_POOR_ENTROPY 1', '#endif', '']))
+    (source / 'ciuki_expat_pe.h').write_text(
+        '/* CiukiOS glue (not expat): the msvcrt spelling of the process id */\n'
+        'int __cdecl _getpid(void);\n#define getpid _getpid\n')
+    objects = []
+    for unit in EXPAT_UNITS:
+        obj = out / ('expat-' + unit + '.o')
+        subprocess.run(['clang', *flags, '-w', '-DHAVE_EXPAT_CONFIG_H', '-DXML_STATIC', '-I', str(source),
+                        '-include', str(source / 'ciuki_expat_pe.h'), '-c', str(source / (unit + '.c')),
+                        '-o', str(obj)], check=True, env=env)
+        objects.append(obj)
+    return objects, pin['sha256']
+
+
+def build_module(out):
+    """The PE image of the ViRGE module. Returns the manifest (also written to out/manifest.json)."""
+    out = Path(out).resolve()
+    out.mkdir(parents=True, exist_ok=False)
+    gallium = runpy.run_path(str(ROOT / 'sdk/gallium/profiles.py'))
+    mesa = RECIPE['extract'](out)
+    RECIPE['patch_build_copy'](mesa)
+    abi_includes = out / 'target-includes/ciuki'
+    abi_includes.mkdir(parents=True)
+    for name in ('abi.h', 'input_abi.h'):
+        shutil.copyfile(ROOT / 'src/kernel/include/ciuki' / name, abi_includes / name)
+    expat = out / 'expat-headers'
+    expat_hash = expat_headers(expat)
+    # XML_STATIC: expat is linked into the module, so its declarations carry no dllimport
+    flags = compile_flags(mesa, 'pe', None, expat) + ['-DXML_STATIC']
+    env = dict(os.environ)
+    for name in ('CPATH', 'C_INCLUDE_PATH', 'CPLUS_INCLUDE_PATH', 'LIBRARY_PATH'):
+        env.pop(name, None)
+    common = out / 'common'
+    common.mkdir()
+    core, count = RECIPE['build_core'](common, mesa, cflags=flags, env=env)
+    if count != 187:
+        raise ValueError(('matching core/common inventory changed', count))
+    platform = RECIPE['build_platform'](common, mesa, cflags=flags, env=env)
+    utilities = RECIPE['build_utilities'](common, mesa, cflags=flags, env=env)
+    runtime = common / 'pe-runtime.o'
+    # the shared runtime unit's two platform entries are renamed: this module's own cm_platform_* call them
+    subprocess.run(['clang', *flags, '-Dcm_platform_initialize=cm_pe_runtime_initialize',
+                    '-Dcm_platform_shutdown=cm_pe_runtime_shutdown', '-c', str(ROOT / 'sdk/mesa/pe_runtime.c'),
+                    '-o', str(runtime)], check=True, env=env)
+    folder = out / MODULE_FAMILY
+    folder.mkdir()
+    driver, units = RECIPE['build'](folder, mesa, MODULE_FAMILY, cflags=flags, objcopy='llvm-objcopy',
+                                    decoration='_', env=env)
+    module_obj = folder / 's3v_module.o'
+    subprocess.run(['clang', *flags, '-Wall', '-Wextra', '-Werror', '-Wno-unused-parameter',
+                    '-I', str(ROOT / 'sdk/mesa'), '-idirafter', str(ROOT / 'src/kernel/include'),
+                    '-c', str(HERE / 's3v_module.c'), '-o', str(module_obj)], check=True, env=env)
+    expat_objects, expat_pin = expat_library(folder, flags, env)
+    compiler_runtime = folder / 'pe-compiler-runtime.o'
+    subprocess.run(['clang', *flags, '-c', str(HERE / 'pe_runtime.c'), '-o', str(compiler_runtime)], check=True, env=env)
+    # the module's boundary: its own cm_* definitions and the link's entry, never the Mesa platform's
+    boundary = {s for s in external_definitions(module_obj) if s.startswith(('_cm_', '_CgDllMain'))}
+    library, definitions, unresolved, members = package(
+        folder, MODULE_FAMILY, driver, core, platform, utilities, 'pe', runtime,
+        extra=[module_obj, compiler_runtime, *expat_objects], keep=lambda s: s in boundary)
+    image = gallium['link_pe'](folder, library, [], MODULE_NAME)
+    readobj = lambda mode: subprocess.check_output(['llvm-readobj', mode, str(image)], text=True)
+    exported = sorted(re.findall(r'^\s*Name: (\S+)\s*$', readobj('--coff-exports'), re.M))
+    imports, current = {}, None
+    for line in readobj('--coff-imports').splitlines():
+        match = re.match(r'^\s*Name: (\S+\.dll)\s*$', line, re.I)
+        if match:
+            current = match.group(1).lower()
+            imports[current] = []
+            continue
+        match = re.match(r'^\s*Symbol: (\S+)', line)
+        if match and current:
+            imports[current].append(match.group(1))
+    result = {'profile': 'pe', 'mesa_sha256': RECIPE['ARCHIVE_SHA256'], 'expat_sha256': expat_pin,
+              'expat_header_sha256': expat_hash, 'family': MODULE_FAMILY, 'original_driver_units': units,
+              'archive_members': members, 'external_definitions': len(definitions),
+              'runtime_dependencies': unresolved, 'runtime_admitted': False,
+              'module': {'file': str(image.relative_to(out)), 'sha256': hashlib.sha256(image.read_bytes()).hexdigest(),
+                         'bytes': image.stat().st_size, 'exports': exported,
+                         'imports': {k: sorted(v) for k, v in sorted(imports.items())}}}
+    (out / 'manifest.json').write_text(json.dumps(result, indent=2, sort_keys=True) + '\n')
+    return result
+
+
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--out', type=Path, required=True)
-    parser.add_argument('--profile', choices=('native', 'pe'), required=True)
+    parser.add_argument('--profile', choices=('native', 'pe', 'module'), required=True)
     parser.add_argument('--sdk', type=Path)
     args = parser.parse_args()
-    print(json.dumps(build(args.out, profile=args.profile, sdk=args.sdk), indent=2))
+    if args.profile == 'module':
+        print(json.dumps(build_module(args.out), indent=2))
+    else:
+        print(json.dumps(build(args.out, profile=args.profile, sdk=args.sdk), indent=2))

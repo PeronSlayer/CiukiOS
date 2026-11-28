@@ -84,3 +84,42 @@ int s3virge_3d_session_close(void)
     open_pending = false;
     return session.planned ? gpuhist_s3v_3d_release(&session) : 0;
 }
+
+/* ---- round 20: the frontend's session entries ---------------------------------------------------------------- */
+int s3virge_3d_query(struct s3v_3d_mode *out)
+{
+    struct gpuhist_dri_physical p;
+    if (!out) return -EINVAL;
+    int e = s3virge_dri_describe(&p);          /* -EBUSY while a session or a native record exists */
+    if (e == -EBUSY && session.planned && !open_pending && s3virge_dri_current()) p = session.physical, e = 0;
+    if (e) return e;
+    if (p.device != 0x5631) return -EOPNOTSUPP;
+    if (p.bpp != 15 && p.bpp != 16) return -EOPNOTSUPP;
+    struct gpuhist_s3v_plan_request r = {.vram_bytes = p.framebuffer_bytes, .width = p.width, .height = p.height,
+        .pitch = p.pitch, .cpp = 2, .texture_bytes = 0};
+    struct gpuhist_s3v_layout l;
+    e = gpuhist_s3v_layout_plan(&r, &l);
+    if (e) return e == -EINVAL ? -EOPNOTSUPP : e;
+    *out = (struct s3v_3d_mode){.generation = p.generation, .width = p.width, .height = p.height, .pitch = p.pitch,
+        .layout = l, .vram_bytes = p.framebuffer_bytes};
+    return 0;
+}
+
+int s3virge_3d_window(const int32_t (*boxes)[4], unsigned count)
+{
+    return session.planned ? gpuhist_s3v_3d_set_window(&session, boxes, count) : -ESTALE;
+}
+int s3virge_3d_origin(int32_t x, int32_t y)
+{
+    return session.planned ? gpuhist_s3v_3d_set_origin(&session, x, y) : -ESTALE;
+}
+int s3virge_3d_fullscreen(void)
+{
+    if (!session.planned) return -ESTALE;
+    gpuhist_s3v_3d_set_fullscreen(&session);
+    return 0;
+}
+int s3virge_3d_swap_mode(bool on)
+{
+    return session.planned ? gpuhist_s3v_3d_swap_mode(&session, on) : -ESTALE;
+}

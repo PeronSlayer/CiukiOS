@@ -265,6 +265,9 @@ python3 -B "$root/tests/host/test_gpuhist_utah.py"
 python3 -B "$root/tests/host/test_riva_module.py"
 python3 -B "$root/tests/host/test_glmodules_image.py"
 python3 -B "$root/tests/host/test_gpuhist_s3v3d.py"
+# fx-gpuhist round 20: the ViRGE GL module (ciukigl-s3v) over the original Mesa 6.5.3 s3v client: cm_* boundary,
+# client library, X-less DRI loader, kernel wire numbers and frontend compile (family 20); the PE link is test_glmodules_image.py
+python3 -B "$root/tests/host/test_gpuhist_s3v_module.py"
 python3 -B "$root/tests/host/test_intel_legacy_video.py"
 python3 -B "$root/tests/host/test_neomagic.py"
 python3 -B "$root/tests/host/test_chipshiqv.py"

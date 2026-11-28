@@ -18,6 +18,14 @@
  *                the module (cm_device_present), the frame is still correct
  *   capability   WineD3D's read-only context (w32_gl_caps_context): QUERY only, a context of the
  *                module without hardware work, no kernel session opened
+ *   window       round 20: a 32 bit window drawable (no lease: USER's region, token 0x21) of a process whose module is
+ *                already selected (a capability context came first): the window OPEN of the module, a double-buffered
+ *                context on the drawable's own box, the swap as CIUKI_DRM_PRESENT_WINDOW (no blit of the module, no
+ *                PRESENT), the desktop's boxes verified by the real owner under the model, the picture in the boxes
+ *                only; a single-buffered window context stays off the hardware
+ *   window-first round 20, a recorded gap: a process whose FIRST context is a window never reaches the module (the
+ *                classic adapter's OPEN of a family it has no driver for is refused by the kernel for want of the window
+ *                request, so no reply names family 16): the window stays on the software provider
  */
 #include "sdk/win32/opengl32/internal.h"
 #include "sdk/win32/opengl32/mesa.h"
@@ -50,7 +58,11 @@ static struct {
     unsigned module_initialized;
     char last_record[256];
     unsigned refusals;
+    int window_mode;                    /* round 20: USER's answers are a window drawable's */
+    unsigned window_requests, window_swapping, window_releases;
 } t;
+#define WIN_W 320u
+#define WIN_H 240u
 
 /* ---- the Win32 services the front end asks (as the other WGL host tests) -- */
 static const struct ciuki_w32_compat empty_compat;
@@ -65,11 +77,26 @@ void test_gl_diagnostic(const char *line)
 BOOL w32_user_gl_target(DWORD dc, DWORD *v)
 {
     if (dc != (DWORD)(uintptr_t)t.dc) return 0;
+    if (t.window_mode) { v[0] = WIN_W; v[1] = WIN_H; v[2] = 7; v[3] = 0; return 1; }   /* a captioned window: no lease */
     v[0] = WIDTH; v[1] = HEIGHT; v[2] = 7; v[3] = 1;   /* eligible: a full-screen popup */
     return 1;
 }
+/* USER's GPU window region (user32 paint.c w32_user_gl_window): 1 asks for the client area (handle, framebuffer
+ * generation, width, height), 2 says the first GPU swap happened, 0 gives the region back */
+int32_t w32_user_gl_window(DWORD dc, DWORD action, DWORD *out)
+{
+    assert(t.window_mode && dc == (DWORD)(uintptr_t)t.dc && action <= 2);
+    if (action == 1) { ++t.window_requests; out[0] = 0x21; out[1] = t.generation; out[2] = WIN_W; out[3] = WIN_H; }
+    if (action == 2) ++t.window_swapping;
+    if (!action) ++t.window_releases;
+    return 0;
+}
 BOOL w32_user_gl_damage(DWORD dc) { return dc == (DWORD)(uintptr_t)t.dc; }
-BOOL w32_user_display_mode(DWORD *v) { v[0] = WIDTH; v[1] = HEIGHT; v[2] = 16; return 1; }
+/* t.window_mode answers a 32 bit desktop: the window branch of opengl32's gl_mesa_lease only runs for a context that is not
+ * RGB565 (present.c: `!c->sw.rgb565`), and the pixel format enumeration follows the desktop's depth. A real Riva 128 3D
+ * desktop is 15/16 bit, so on it opengl32 never asks for a window region (report, gap 1); this scenario drives the module
+ * as it will be driven once that branch admits 5:5:5 desktops. */
+BOOL w32_user_display_mode(DWORD *v) { v[0] = WIDTH; v[1] = HEIGHT; v[2] = t.window_mode ? 32 : 16; return 1; }
 int32_t w32_user_display_lease(uintptr_t window, DWORD w, DWORD h, DWORD bpp, struct dd_lease *l)
 {
     assert(window == 7 && bpp == 16);
@@ -209,6 +236,38 @@ static HDC surface(int double_buffer)
     t.dc = dc;
     return dc;
 }
+static uint32_t pixels32[WIN_W * WIN_H];
+static HDC window_surface(int double_buffer)
+{
+    struct w32_dib dib = test_dib(pixels32, WIN_W, WIN_H, 32, 0, 1);
+    HDC dc = w32_gdi_surface_dc(&dib, (POINT){0}, 0, 0);
+    PIXELFORMATDESCRIPTOR pfd = {.nSize = 40, .nVersion = 1, .dwFlags = PFD_DRAW_TO_WINDOW | PFD_SUPPORT_OPENGL |
+        (double_buffer ? PFD_DOUBLEBUFFER : 0), .iPixelType = PFD_TYPE_RGBA, .cColorBits = 32, .cDepthBits = 16};
+    assert(dc);
+    int format = ChoosePixelFormat(dc, &pfd);
+    assert(format && SetPixelFormat(dc, format, &pfd));
+    t.dc = dc;
+    return dc;
+}
+/* a picture larger than the window, in the window's own coordinates */
+static void window_picture(void)
+{
+    w32_glViewport(0, 0, WIN_W, WIN_H);
+    w32_glClearColor(0.2f, 0.4f, 0.6f, 0);
+    w32_glClear(GL_COLOR_BUFFER_BIT);
+    w32_glDisable(GL_DEPTH_TEST);
+    w32_glShadeModel(GL_SMOOTH);
+    w32_glMatrixMode(GL_PROJECTION);
+    w32_glLoadIdentity();
+    w32_glOrtho(0.0, WIN_W, 0.0, WIN_H, -1.0, 1.0);
+    w32_glMatrixMode(GL_MODELVIEW);
+    w32_glLoadIdentity();
+    w32_glBegin(GL_TRIANGLES);
+    w32_glColor3f(1, 0, 0); w32_glVertex3f(-40, 20, 0);
+    w32_glColor3f(0, 1, 0); w32_glVertex3f(360, 60, 0);
+    w32_glColor3f(1, 1, 0); w32_glVertex3f(120, 330, 0);
+    w32_glEnd();
+}
 static void triangle(void)
 {
     w32_glViewport(0, 0, WIDTH, HEIGHT);
@@ -337,6 +396,94 @@ int main(int argc, char **argv)
         assert(kernel.queries == 1 && !kernel.opens && !t.loads && !t.classic_opens);
         assert(!strcmp(gl_mesa_lease_refusal, "format"));
         assert(wglMakeCurrent(0, 0) && wglDeleteContext(rc) && DeleteDC(dc));
+    } else if (!strcmp(s, "window") || !strcmp(s, "window-first")) {
+        const int first = !strcmp(s, "window-first");
+        static const int32_t boxes[2][4] = {{100, 50, 260, 290}, {300, 50, 420, 150}};
+        kernel.window_token = 0x21;
+        kernel.win.x = 100; kernel.win.y = 50; kernel.win.width = WIN_W; kernel.win.height = WIN_H;
+        kernel.win.count = 2; kernel.win.stamp = 3;
+        memcpy(kernel.win.box, boxes, sizeof(boxes));
+        for (unsigned y = 0; y < HEIGHT; ++y)
+            for (unsigned x = 0; x < WIDTH; ++x) *(unsigned short *)(vram + FRONT + (size_t)y * layout.pitch + x * 2u) = 0x2d6bu;
+        if (!first) {
+            /* WineD3D's capability context selects the module for the process (the QUERY names family 16), then ends */
+            HDC dc = surface(1);
+            HGLRC rc = w32_gl_caps_context(dc);
+            assert(rc && wglMakeCurrent(dc, rc) && t.classic_probes == 1 && t.loads == 1 && gl_module_selected());
+            assert(wglMakeCurrent(0, 0) && wglDeleteContext(rc) && !kernel.opens && DeleteDC(dc));
+        }
+        t.window_mode = 1;
+        HDC dc = window_surface(1);
+        HGLRC rc = wglCreateContext(dc);
+        assert(rc && wglMakeCurrent(dc, rc));
+        if (first) {
+            /* the recorded gap: no module was selected, the classic OPEN is refused for want of the window request, nothing
+             * names family 16: the software provider, the region given back (the refusal path of fx-d3dsav round 5) */
+            assert(!gl_current()->mesa_private && !t.loads && !kernel.opens && t.window_requests == 1 && t.window_releases == 1);
+            assert(t.classic_opens == 1 && kernel.window_refusals == 1);
+            assert(wglMakeCurrent(0, 0) && wglDeleteContext(rc) && DeleteDC(dc));
+        } else {
+            memset(vram + layout.back, 0, layout.texture - layout.back);
+            if (!gl_current()->mesa_private || !gl_current()->mesa_window || !gl_current()->doublebuffer)
+                fprintf(stderr, "window context: rgb565 %d size %ux%u private %p window %d double %d refusal %s error %d requests %u releases %u classic %u loads %u kernel opens %u refusals %u\n",
+                        gl_current()->sw.rgb565, gl_current()->sw.width, gl_current()->sw.height,
+                        (void *)gl_current()->mesa_private, gl_current()->mesa_window, gl_current()->doublebuffer,
+                        gl_mesa_lease_refusal ? gl_mesa_lease_refusal : "none", gl_mesa_lease_error, t.window_requests, t.window_releases,
+                        t.classic_opens, t.loads, kernel.opens, kernel.window_refusals);
+            assert(gl_current()->mesa_private && gl_current()->mesa_window && gl_current()->doublebuffer);
+            expect_module_session();
+            /* the module's own OPEN: the drawable's token, a window of the drawable's size, the request */
+            assert(kernel.open && kernel.windowed && kernel.opens == 1 && kernel.token == 0x21 && kernel.generation == 22);
+            assert(t.window_requests >= 1 && t.window_releases == 0);
+            window_picture();
+            assert(w32_glGetError() == GL_NO_ERROR);
+            assert(w32_gl_swap(dc));
+            assert(w32_glGetError() == GL_NO_ERROR && rejected_streams == 0);
+            /* the swap is the kernel's PRESENT_WINDOW: no blit of the module, no lease present, announced once */
+            assert(t.window_calls == 1 && !t.present_calls && !t.plane_calls && kernel.present_windows == 1 && blits == 2);
+            assert(t.window_swapping == 1);
+            {
+                unsigned shown = 0, inside = 0, outside = 0;
+                for (unsigned y = 0; y < HEIGHT; ++y)
+                    for (unsigned x = 0; x < WIDTH; ++x) {
+                        unsigned short f = *(unsigned short *)(vram + FRONT + (size_t)y * layout.pitch + x * 2u);
+                        unsigned short b = *(unsigned short *)(vram + BACK + (size_t)y * layout.pitch + x * 2u);
+                        int in_box = 0;
+                        for (unsigned i = 0; i < 2; ++i)
+                            in_box |= (int)x >= boxes[i][0] && (int)y >= boxes[i][1] && (int)x < boxes[i][2] && (int)y < boxes[i][3];
+                        if (b) { if (x < WIN_W && y < WIN_H) ++inside; else ++outside; }
+                        if (in_box) { assert(f == *(unsigned short *)(vram + BACK + (size_t)(y - 50u) * layout.pitch + (x - 100u) * 2u)); ++shown; }
+                        else assert(f == 0x2d6bu);
+                    }
+                printf("wgl: window picture %u pixels in the back plane (%u outside the window), %u shown in 2 boxes\n", inside, outside, shown);
+                assert(inside >= WIN_W * WIN_H - 64u && !outside && shown == 160u * 240u + 120u * 100u);
+            }
+            /* the second frame, and the swap announced once */
+            window_picture();
+            assert(w32_gl_swap(dc) && t.window_calls == 2 && t.window_swapping == 1 && rejected_streams == 0);
+            /* the desktop moved the window and covered most of it: the same client, new boxes */
+            kernel.win.x = 300; kernel.win.y = 100; kernel.win.count = 1; kernel.win.box[0][0] = 300; kernel.win.box[0][1] = 100;
+            kernel.win.box[0][2] = 460; kernel.win.box[0][3] = 340; ++kernel.win.stamp;
+            window_picture();
+            assert(w32_gl_swap(dc) && t.window_calls == 3 && rejected_streams == 0);
+            assert(*(unsigned short *)(vram + FRONT + (size_t)100 * layout.pitch + 300 * 2u) ==
+                   *(unsigned short *)(vram + BACK + 0 * layout.pitch + 0));
+            /* glFlush of a double-buffered window context is no frame */
+            {
+                unsigned calls = t.window_calls;
+                w32_glFlush();
+                assert(t.window_calls == calls);
+            }
+            assert(wglMakeCurrent(0, 0) && wglDeleteContext(rc) && !kernel.open && kernel.closes == 1 && DeleteDC(dc));
+            /* a single-buffered window context: the front plane is the screen, so the module refuses it and the window keeps the
+             * software provider (the session it opened to find out is closed again) */
+            dc = window_surface(0);
+            rc = wglCreateContext(dc);
+            assert(rc && wglMakeCurrent(dc, rc));
+            assert(!gl_current()->mesa_private && !kernel.open && kernel.opens == 2 && kernel.closes == 2);
+            printf("wgl: single-buffered window context kept off the hardware (region released: %u)\n", t.window_releases);
+            assert(wglMakeCurrent(0, 0) && wglDeleteContext(rc) && DeleteDC(dc));
+        }
     } else if (!strcmp(s, "capability")) {
         HDC dc = surface(1);
         HGLRC rc = w32_gl_caps_context(dc);

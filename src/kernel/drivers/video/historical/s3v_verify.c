@@ -50,10 +50,14 @@ static int s3v_geometry(const uint32_t *r, unsigned width, unsigned height, int 
  * (DB019-B 19.4), the Z registers are values only (the Z address comes from X/Y), 0xb154, 0xb160, 0xb164 and
  * 0xb168 are not line registers and stay zero. The line is drawn bottom to top: Y START is its largest y and Y
  * COUNT the scanlines (bit 31 is the direction); every scanline's X is XSTART + XDELTA * row in S11.20 and
- * the first/last scanline's end pixels are in 3XEND0_END1 (11-bit fields, the sign bits zero). Y is exact. X is
- * allowed to leave the surface by two pixels: Mesa's setup adds the half-pixel extension of an X-major line
- * (s3v_tritmp.h SET_LINE_DIR), and the CLIP registers, which the state block binds to the surface (or to the
- * window's box), are what the chip applies to every pixel it writes. */
+ * the first/last scanline's end pixels are in 3XEND0_END1 (11-bit fields, the sign bits zero). Y is exact. Round 20
+ * (lead decision 4): X is STRICT. DB019-B 15.4.5.1 and the 3D line registers of 19.4 (3XEND0_END1: "x coordinate
+ * (in pixels) of the first/last pixel to be drawn ... Bits 15-11 are sign bits and must be 0's"; 3XSTART: "S must
+ * be 0") state no margin around the surface for a 3D line: the half-pixel extension of an X-major line appears in
+ * the databook only for the 2D line (MMA9xx, X START = (x1 << 20) + (X DELTA/2)), which the driver programs. So
+ * every scanline's X and both end pixels must lie inside the surface, as the triangle's do; a line Mesa 6.5.3
+ * (s3v_tritmp.h SET_LINE_DIR) extends past the edge is refused whole (hardware item in the ledger). The CLIP
+ * registers, bound to the surface (or the window's box) by the state block, still apply to every pixel. */
 static int s3v_line_geometry(const uint32_t *r, unsigned width, unsigned height)
 {
     unsigned ystart = r[13], count = r[14] & 0x7ffu;
@@ -62,11 +66,11 @@ static int s3v_line_geometry(const uint32_t *r, unsigned width, unsigned height)
         (r[14] & 0x7ffff800u) || ystart >= height || ystart >= 0x800u || !count || count > ystart + 1)
         return -22;
     unsigned end0 = (r[10] >> 16) & 0x7ffu, end1 = r[10] & 0x7ffu;
-    if (end0 > width || end1 > width) return -22;
-    int64_t low = -(int64_t)2 * 1048576, high = ((int64_t)width + 2) * 1048576;
+    if (end0 >= width || end1 >= width) return -22;
+    int64_t limit = (int64_t)(width - 1) * 1048576;
     for (unsigned row = 0; row < count; ++row) {
         int64_t x = (int64_t)(int32_t)r[12] + (int64_t)(int32_t)r[11] * row;
-        if (x < low || x >= high) return -22;
+        if (x < 0 || x > limit) return -22;
     }
     return 0;
 }
@@ -109,7 +113,14 @@ static int s3v_texture_extent(const struct gpuhist_s3v_binding *b, const struct 
 }
 
 /* One CMD_SET value against the pinned grants; sets *textured and *z. */
+static int s3v_command_checked(const struct gpuhist_s3v_binding *b, uint32_t cmd, struct s3v_current *c, int *z,
+                               bool texture_extent);
 static int s3v_command(const struct gpuhist_s3v_binding *b, uint32_t cmd, struct s3v_current *c, int *z)
+{
+    return s3v_command_checked(b, cmd, c, z, true);
+}
+static int s3v_command_checked(const struct gpuhist_s3v_binding *b, uint32_t cmd, struct s3v_current *c, int *z,
+                               bool texture_extent)
 {
     bool extended = b->depth_bytes || b->texture_bytes;
     if (!extended) {                       /* the colour-only grammar of round 13, exactly */
@@ -128,7 +139,7 @@ static int s3v_command(const struct gpuhist_s3v_binding *b, uint32_t cmd, struct
         return -22;
     c->cmd = cmd;
     *z = zmode == 0;
-    if (textured) return s3v_texture_extent(b, c);
+    if (textured && texture_extent) return s3v_texture_extent(b, c);
     return 0;
 }
 
@@ -195,7 +206,7 @@ int gpuhist_s3v_verify_stream(const struct gpuhist_s3v_binding *b,
      * Without grants: colour-only, autoexecute, hardware clip, 1555, no texture/fog/alpha/Z and
      * all disabled address registers zero instead of inherited state. With grants: the extents
      * of the pinned depth buffer and texture heap bind the same registers (s3v_state() and s3v_command()). */
-    if (!b || !copy || words < 29 || words > 16384 ||   /* state block + one 3D line (16) is the shortest stream */
+    if (!b || !copy || words < 2 || words > 16384 ||
         !b->owner || !b->generation || b->owner != b->surface_owner ||
         b->generation != b->surface_generation || b->device != 0x5631 ||
         !b->width || !b->height || b->width > 1024 || b->height > 1024 ||
@@ -225,9 +236,34 @@ int gpuhist_s3v_verify_stream(const struct gpuhist_s3v_binding *b,
     } else if (b->texture_offset) return -22;
     struct s3v_current c = {0, 0, 0, 0, 0};
     int z = 0;
-    if ((copy[0] != ((0xb4d4u << 14) | 12u) && copy[0] != HDR_LINE_STATE) || s3v_state(b, copy, &c, &z)) return -22;
+    /* Round 20: Mesa 6.5.3's s3vDDUpdateHWState writes a changed command word as a record of its own before the
+     * next primitive's state block (CMDCHANGE, s3v_state.c), so a real stream may begin with such records. The
+     * 3D command register only selects what the NEXT triangle packet does and nothing draws until one is written,
+     * which this grammar admits only after a state block; the state block then restates the register (its last
+     * word), so the prologue is dead state, but each value still has to be a command word of the grammar (its
+     * texture extent is judged with the state block that carries the texture base). */
+    unsigned first = 0;
+    while (first + 2 <= words && copy[first] == ((0xb500u << 14) | 1u)) {
+        struct s3v_current scratch = {0, 0, 0, 0, 0};
+        int zscratch = 0;
+        if (b->depth_bytes || b->texture_bytes) {
+            if (s3v_command_checked(b, copy[first + 1], &scratch, &zscratch, false)) return -22;
+        } else if (copy[first + 1] != BASE_COMMAND && copy[first + 1] != BASE_LINE_COMMAND) return -22;
+        first += 2;
+    }
+    /* a stream of command records only (a flush at the boundary of a software clear) draws nothing */
+    if (first == words) return 0;
+    if (words - first < 29 ||      /* a state block + one 3D line (16) is the shortest stream that draws */
+        (copy[first] != ((0xb4d4u << 14) | 12u) && copy[first] != HDR_LINE_STATE) ||
+        s3v_state(b, copy + first, &c, &z))
+        return -22;
+    /* Round 20: Mesa 6.5.3's triangle template writes the three Z registers of every primitive (ZXD, ZYD, ZSTART,
+     * DB019-B 19.4: values only, the Z address comes from the pixel's X/Y and Z_BASE) whatever the Z mode, a
+     * disabled one (ZBM 11) included, and the chip ignores them then. With a depth buffer or a texture heap
+     * granted they are data in every mode; the colour-only grammar of round 13 keeps its zero rule. */
     unsigned triangles = 0;
-    for (unsigned at = 13; at < words;) {
+    for (unsigned at = first + 13; at < words;) {
+        int z_regs = z || b->depth_bytes || b->texture_bytes;
         if (copy[at] == ((0xb500u << 14) | 1u)) {
             /* The original CMDCHANGE emits this complete command record. */
             if (words - at < 2) return -22;
@@ -251,16 +287,83 @@ int gpuhist_s3v_verify_stream(const struct gpuhist_s3v_binding *b,
             /* Textured packet: BASEV..USTART (14 UV/W/D registers, values only) then the colour and
              * s3v_geometry registers of the plain triangle. */
             if (words - at < 32 || F(c.cmd, 30, 27) == 8 ||
-                s3v_geometry(copy + at + 1 + 14, c.gw, c.gh, z)) return -22;
+                s3v_geometry(copy + at + 1 + 14, c.gw, c.gh, z_regs)) return -22;
             ++triangles;
             at += 32;
         } else {
             if (words - at < 18 || copy[at] != ((0xb53cu << 14) | 17u) || F(c.cmd, 30, 27) == 8 ||
-                s3v_geometry(copy + at + 1, c.gw, c.gh, z))
+                s3v_geometry(copy + at + 1, c.gw, c.gh, z_regs))
                 return -22;
             ++triangles;
             at += 18;
         }
     }
     return triangles ? 0 : -22;
+}
+
+/* ---- the kernel-composed swap (round 20, decision 6) ----------------------------------------------------- */
+#define HDR_SWAP ((0xa4d4u << 14) | 15u)
+/* AE | HC | DEST FORMAT 001 (16 bpp) | DE | ROP 0xCC (SRCCOPY) | XP | YP, 2D COMMAND 0000 (BitBLT): DB019-B
+ * 19.x CMD_SET bits 0, 1, 4-2, 5, 24-17, 25, 26. Mesa's s3vSwapBuffers also sets ITA/FDO (bits 10-12), which
+ * DB019-B restricts to image transfers: they are left clear (the source is video memory, IDS = 0). */
+#define SWAP_COMMAND (0x01u | 0x02u | 0x04u | 0x20u | (0xCCu << 17) | (0x3u << 25))
+
+static bool s3v_swap_binding(const struct gpuhist_s3v_binding *b)
+{
+    if (!b || !b->swap_source || !b->owner || !b->generation || b->owner != b->surface_owner ||
+        b->generation != b->surface_generation || b->device != 0x5631 || !b->width || !b->height ||
+        b->width > 1024 || b->height > 1024 || b->cpp != 2 || b->pitch < b->width * 2 || b->pitch > 4096 ||
+        (b->pitch & 7) || b->offset || (b->swap_source & 7) || b->framebuffer_bytes <= 1024 ||
+        b->framebuffer_bytes > 0x400000 || (uint64_t)b->pitch * b->height > b->bytes ||
+        b->swap_source < b->bytes || b->swap_source > b->framebuffer_bytes - 1024 ||
+        (uint64_t)b->pitch * b->height > b->framebuffer_bytes - 1024 - b->swap_source)
+        return false;
+    return true;
+}
+
+int gpuhist_s3v_swap_compose(const struct gpuhist_s3v_binding *b, const int32_t box[4],
+                             uint32_t out[GPUHIST_S3V_SWAP_WORDS])
+{
+    if (!out || !box || !s3v_swap_binding(b)) return -22;
+    if (box[0] < 0 || box[1] < 0 || box[0] >= box[2] || box[1] >= box[3] ||
+        (int64_t)box[2] > (int64_t)b->width || (int64_t)box[3] > (int64_t)b->height ||
+        !gpuhist_clip_contains(&b->clip, box[0], box[1], box[2], box[3]))
+        return -22;
+    /* the source rectangle (the box minus the window's origin) must lie inside the back plane */
+    int64_t sx = (int64_t)box[0] - b->swap_x, sy = (int64_t)box[1] - b->swap_y;
+    if (sx < 0 || sy < 0 || sx + (box[2] - box[0]) > (int64_t)b->width || sy + (box[3] - box[1]) > (int64_t)b->height)
+        return -22;
+    uint32_t x1 = (uint32_t)box[0], y1 = (uint32_t)box[1], x2 = (uint32_t)box[2], y2 = (uint32_t)box[3];
+    uint32_t w[GPUHIST_S3V_SWAP_WORDS] = {HDR_SWAP,
+        b->swap_source,                         /* SRC_BASE: the back plane's 0,0 pixel */
+        0,                                      /* DEST_BASE: the screen */
+        (x1 << 16) | (x2 - 1),                  /* CLIP_L_R: first and last pixel */
+        (y1 << 16) | (y2 - 1),                  /* CLIP_T_B */
+        (b->pitch << 16) | b->pitch,            /* DEST_SRC_STR */
+        0xffffffffu, 0xffffffffu, 0, 0, 0, 0,   /* patterns and colours (ROP 0xCC reads none of them) */
+        SWAP_COMMAND,
+        ((x2 - x1 - 1) << 16) | (y2 - y1),      /* RWIDTH_HEIGHT: width - 1, height (DB019-B) */
+        ((uint32_t)sx << 16) | (uint32_t)sy,    /* RSRC_XY: the back plane's own pixel (window origin 0,0) */
+        (x1 << 16) | y1};                       /* RDEST_XY */
+    for (unsigned i = 0; i < GPUHIST_S3V_SWAP_WORDS; ++i) out[i] = w[i];
+    return 0;
+}
+
+int gpuhist_s3v_verify_swap(const struct gpuhist_s3v_binding *b, const uint32_t *words, unsigned count)
+{
+    if (!words || !count || count > GPUHIST_S3V_SWAP_MAX_WORDS || count % GPUHIST_S3V_SWAP_WORDS ||
+        !s3v_swap_binding(b))
+        return -22;
+    for (unsigned at = 0; at < count; at += GPUHIST_S3V_SWAP_WORDS) {
+        const uint32_t *p = words + at;
+        /* The rectangle the packet names, from its own registers; the canonical packet of that box must be
+         * the packet, word for word (no reserved bit, no other register, no other base, no other command). */
+        uint32_t x1 = p[15] >> 16, y1 = p[15] & 0xffffu, wm1 = p[13] >> 16, h = p[13] & 0xffffu;
+        if (x1 >= 0x800u || y1 >= 0x800u || wm1 >= 0x800u || !h || h >= 0x800u) return -22;
+        int32_t box[4] = {(int32_t)x1, (int32_t)y1, (int32_t)(x1 + wm1 + 1), (int32_t)(y1 + h)};
+        uint32_t expect[GPUHIST_S3V_SWAP_WORDS];
+        if (gpuhist_s3v_swap_compose(b, box, expect)) return -22;
+        for (unsigned i = 0; i < GPUHIST_S3V_SWAP_WORDS; ++i) if (p[i] != expect[i]) return -22;
+    }
+    return 0;
 }

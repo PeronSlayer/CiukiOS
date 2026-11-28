@@ -8,10 +8,9 @@
  * driver in third_party/xf86-video-s3virge-1.10.4 (see ddx.h for the event
  * mapping and docs/design/f7-family-s3-virge.md for the port).
  *
- * 3D: software. fx-gpuhist recovered the partial Mesa 6.5.3 client and its
- * historical DRI DRM/DDX branches. They still lack an admitted complete
- * verifier/owner transport here; render3d remains NULL. See the historical
- * source and completion ledger in docs/design/gpu-historical-ports.md. */
+ * 3D: fx-gpuhist round 20 admits the recovered Mesa 6.5.3 client and its historical DRI DRM/DDX branches
+ * through the DRM frontend (s3v_3d_drm.c) on the retained DRI1 owner, with the D5 verifier of
+ * historical/s3v_verify.c; the ledger is docs/design/gpu-historical-ports.md. */
 #include <ciuki/kpages.h>
 #include <ciuki/kernel.h>
 #include <ciuki/cpu.h>
@@ -27,6 +26,8 @@
 #include <ciuki/vga_ports.h>
 #include <ciuki/agp.h>
 #include "../native.h"
+#include "../render3d.h"
+#include <ciuki/mtrr.h>
 #include "ddx.h"
 #include "../pixel_diagnostic.h"
 #include "../historical/dri_owner.h"
@@ -34,6 +35,8 @@
 #include "../historical/dri_idle.h"
 #include "dri.h"
 #include "../historical/s3v_dma.h"
+#include "../historical/s3v_3d_owner.h"
+#include "s3v_3d_drm.h"
 
 enum { C_COLOUR, C_MONO, C_REGISTERS, C_CURSOR, C_VGA, NCLAIMS };
 #define REGISTER_BYTES 0x10000u
@@ -54,15 +57,27 @@ static struct virge {
     bool acquired, cursor_page, vga_window;
     bool dri_restoring;
     int dri_restore_error; /* upstream void I/O/delay services latch failure */
+    /* fx-gpuhist round 20: the DRM frontend's CPU view of the session's off-screen VRAM and its exclusive claim
+     * (s3virge_3d_view_begin), the windowed-session flag the 2D entries read, and the claim bookkeeping. */
+    int view_claim;
+    gen_t view_generation;
+    void *view_window;
+    volatile uint8_t *view;
+    uint32_t view_base;
+    bool windowed3d;
 } state = {
     .native = {.id = "s3virge", .name = "S3 ViRGE", .marker = "accel-s3virge.cfg",
                .reason = "pending", .cpu_safe = true},
     .claims = {-1, -1, -1, -1, -1},
+    .view_claim = -1,
 };
 static inline unsigned dri_gen(void) { return state.dri ? state.dri->generation : 0; }
 static inline bool dri_op(void) { return state.dri && state.dri->operating; }
 static inline bool dri_cl(void) { return state.dri && state.dri->closing; }
 extern const struct display_driver s3virge_driver;
+static int view_end(void);
+static bool extent(uint32_t base, uint32_t bytes);
+static void quarantine(const char *why);
 
 /* Private DRI entry under the existing display reservation. The frontend
  * supplies measured budget and full D5/alias providers; the physical driver
@@ -324,7 +339,11 @@ int s3virge_dri_close(void)
         if (!e) state.dri_native = NULL;
         else e = e < 0 ? e : -EIO;
     }
-    if (!e && retained) state.native.cpu_safe = true; /* restore2d AND native retirement completed */
+    if (!e && retained) {
+        state.native.cpu_safe = true; /* restore2d AND native retirement completed */
+        state.windowed3d = false;
+        e = view_end(); /* round 20: the frontend's CPU view and claim go with the session */
+    }
     return e;
 }
 struct gpuhist_dri_owner *s3virge_dri_current(void)
@@ -332,13 +351,131 @@ struct gpuhist_dri_owner *s3virge_dri_current(void)
     return dri_gen() && !dri_op() && !dri_cl() &&
         !s3virge_dri_live(NULL, dri_gen()) ? state.dri : NULL;
 }
+/* ---- fx-gpuhist round 20: the platform entries of the DRM frontend (dri.h, s3v_3d_drm.c) ---- */
+#define VIEW_WINDOW_BYTES (4u << 20)
+static bool view_idle_proof(int handle, gen_t generation)
+{ (void)handle; (void)generation; return !state.dri_native && !dri_gen() && !dri_op(); }
+/* Ends the kernel's view of the off-screen planes: the alias first, then the claim once the owner proved idle
+ * (called from s3virge_dri_close after the retained owner closed, or by a failed begin). */
+static int view_end(void)
+{
+    if (state.view) {
+        vmm_revoke_mmio((void *)state.view, VIEW_WINDOW_BYTES);
+        state.view = 0;
+    }
+    if (state.view_claim >= 0) {
+        const struct resource *r = registry_get(state.view_claim);
+        int c = r && r->generation == state.view_generation && r->state == RS_CLAIMED ? 0 :
+            registry_quiesce(state.view_claim, state.view_generation, view_idle_proof);
+        if (!c) c = registry_release(state.view_claim, state.view_generation);
+        if (c) return c < 0 ? c : -EIO;
+        state.view_claim = -1;
+    }
+    return 0;
+}
+int s3virge_3d_view_begin(void)
+{
+    const struct gpuhist_s3v_3d *s = s3virge_3d_session();
+    if (!s || !dri_gen() || dri_cl()) return -ESTALE;
+    if (state.view || state.view_claim >= 0) return -EBUSY;
+    const struct gpuhist_s3v_layout *l = &s->layout;
+    uint32_t bar = (uint32_t)state.pci.bar0;
+    uint32_t end = l->texture + l->texture_bytes;
+    uint32_t visible = (state.native.fb.size + PAGE_SIZE - 1u) & ~(PAGE_SIZE - 1u);
+    uint32_t first = l->back > visible ? l->back : visible; /* below the display's own lease nothing is claimed twice */
+    if (end <= l->back || end - l->back > VIEW_WINDOW_BYTES || end > state.vram - PAGE_SIZE || first >= end ||
+        !extent(bar + first, end - first)) return -EINVAL;
+    int h = registry_claim(RES_MMIO, bar + first, bar + end, "s3virge-3d-vram", false);
+    if (h < 0) return h;
+    state.view_claim = h;
+    state.view_generation = registry_get((unsigned)h)->generation;
+    int e = registry_activate(h, state.view_generation);
+    if (!e) {
+        if (!state.view_window) state.view_window = vmm_reserve_mmio(VIEW_WINDOW_BYTES);
+        e = state.view_window ? 0 : -ENOMEM;
+    }
+    if (!e) {
+        /* write combining for the pixel stores of the planes, else one uniform uncached alias when no mixed-type
+         * alias of those pages exists; otherwise refused (hardware item in the ledger, as the Riva 128's) */
+        uint32_t span = (end - l->back + PAGE_SIZE - 1u) & ~(PAGE_SIZE - 1u);
+        void *p = vmm_alias_write_combined(state.view_window, VIEW_WINDOW_BYTES, bar + l->back, span);
+        if (!p && vmm_cache_alias_ok(bar + l->back, span, PTE_PCD | PTE_PWT))
+            p = vmm_replace_mmio(state.view_window, VIEW_WINDOW_BYTES, bar + l->back, span);
+        if (p) { state.view = p; state.view_base = l->back; }
+        else e = -EOPNOTSUPP;
+    }
+    if (e) (void)view_end();
+    return e;
+}
+int s3virge_3d_transfer(unsigned region, unsigned offset, void *buffer, unsigned bytes, bool write)
+{
+    const struct gpuhist_s3v_3d *s = s3virge_3d_session();
+    if (!s || !dri_gen() || dri_cl() || !state.view) return -ESTALE;
+    if (state.native.quarantined || state.ddx.lease) return -EIO;
+    const struct gpuhist_s3v_layout *l = &s->layout;
+    unsigned plane = s->physical.pitch * s->physical.height, base, extent_bytes;
+    volatile uint8_t *view;
+    switch (region) {
+    case 1: base = l->texture; extent_bytes = l->texture_bytes; break;                 /* CIUKI_DRM_TEXTURE */
+    case 2: base = 0; extent_bytes = plane; break;                                      /* CIUKI_DRM_FRONT */
+    case 3: base = l->back; extent_bytes = plane; break;                                /* CIUKI_DRM_BACK */
+    case 4: base = l->depth; extent_bytes = plane; break;                               /* CIUKI_DRM_DEPTH */
+    default: return -EINVAL;
+    }
+    /* a windowed session never reads or writes the screen plane through the CPU: those pixels are the desktop's
+     * and other windows' */
+    if (region == 2 && s->clip.active) return -EPERM;
+    if (!buffer || !bytes || offset > extent_bytes || bytes > extent_bytes - offset) return -EINVAL;
+    if (region == 2) {
+        if (!state.native.fb.mapped || plane > state.native.fb.size) return -EIO;
+        view = state.native.fb.mapped;
+    } else {
+        if (base < state.view_base || base - state.view_base > VIEW_WINDOW_BYTES ||
+            extent_bytes > VIEW_WINDOW_BYTES - (base - state.view_base)) return -EIO;
+        view = state.view + (base - state.view_base);
+    }
+    view += offset;
+    uint8_t *data = buffer;
+    if (write) { for (unsigned i = 0; i < bytes; i++) view[i] = data[i]; framebuffer_write_drain(); }
+    else for (unsigned i = 0; i < bytes; i++) data[i] = view[i];
+    return 0;
+}
+bool s3virge_3d_available(unsigned generation)
+{
+    const struct video_native *n = &state.native;
+    return generation && generation == n->fb.generation && n->ready && n->touched && !n->quarantined && !n->pause &&
+        !state.ddx.lease && !display_dos_fullscreen_active() && n->fb.bpp == 16 && state.dri_adapter &&
+        state.dri_adapter->device == 0x5631;
+}
+int s3virge_3d_enter(unsigned generation)
+{
+    int e = fbdev_render3d_enter(generation);
+    if (!e && state.windowed3d && dri_gen()) state.native.cpu_safe = false; /* the engine is the 3D owner's for this request */
+    return e;
+}
+void s3virge_3d_leave(void) { fbdev_render3d_leave(); }
+void s3virge_3d_set_windowed(bool on) { state.windowed3d = on; }
+/* A windowed request is over: idle, the upstream 2D state back (the retained owner's own restore2d), and the 2D
+ * accelerator is the desktop's again until the next request. */
+int s3virge_3d_handback2d(void)
+{
+    if (!state.dri || !dri_gen() || dri_cl() || dri_op()) return -ESTALE;
+    int e = dri_restore2d(NULL);
+    if (!e) state.native.cpu_safe = true;
+    return e;
+}
+void s3virge_3d_fault(int error) { (void)video_fault(&state.native, "gl3d_stream_failed", error < 0 ? error : -EIO); }
+
+/* A windowed session survives the desktop's own 2D operations (round 20); a full-screen lease does not. */
+static int yield_3d(void) { return state.windowed3d ? 0 : s3virge_dri_close(); }
 static bool cpu_ready(void *ctx)
 {
+    if (state.windowed3d && dri_gen() && !dri_op()) return video_cpu_ready(ctx);
     return !state.dri_native && !dri_gen() && !dri_op() && video_cpu_ready(ctx);
 }
 static int sync_2d(void *ctx)
 {
-    int e = s3virge_dri_close();
+    int e = yield_3d();
     return e ? e : video_sync(ctx);
 }
 
@@ -579,7 +716,7 @@ static int outcome(struct video_native *s, int e, const char *what)
 }
 static int fill(void *ctx, const struct fb_rect *r, uint32_t colour)
 {
-    int closed = s3virge_dri_close();
+    int closed = yield_3d();
     if (closed) return closed;
 
     struct video_native *s = ctx;
@@ -588,7 +725,7 @@ static int fill(void *ctx, const struct fb_rect *r, uint32_t colour)
 }
 static int copy(void *ctx, const struct fb_rect *r, int32_t x, int32_t y)
 {
-    int closed = s3virge_dri_close();
+    int closed = yield_3d();
     if (closed) return closed;
 
     struct video_native *s = ctx;
@@ -597,7 +734,7 @@ static int copy(void *ctx, const struct fb_rect *r, int32_t x, int32_t y)
 }
 static int pattern(void *ctx, const struct fb_rect *r, const uint8_t bits[8], uint32_t fg, uint32_t bg)
 {
-    int closed = s3virge_dri_close();
+    int closed = yield_3d();
     if (closed) return closed;
 
     struct video_native *s = ctx;
@@ -606,7 +743,7 @@ static int pattern(void *ctx, const struct fb_rect *r, const uint8_t bits[8], ui
 }
 static int cursor_set(void *ctx, const struct accel_cursor *c)
 {
-    int closed = s3virge_dri_close();
+    int closed = yield_3d();
     if (closed) return closed;
 
     struct video_native *s = ctx;
@@ -618,7 +755,7 @@ static int cursor_set(void *ctx, const struct accel_cursor *c)
 }
 static int cursor_move(void *ctx, int32_t x, int32_t y)
 {
-    int closed = s3virge_dri_close();
+    int closed = yield_3d();
     if (closed) return closed;
 
     struct video_native *s = ctx;
@@ -628,7 +765,7 @@ static int cursor_move(void *ctx, int32_t x, int32_t y)
 }
 static int cursor_show(void *ctx, bool show)
 {
-    int closed = s3virge_dri_close();
+    int closed = yield_3d();
     if (closed) return closed;
 
     struct video_native *s = ctx;
@@ -638,7 +775,7 @@ static int cursor_show(void *ctx, bool show)
 }
 static int dpms(void *ctx, int mode)
 {
-    int closed = s3virge_dri_close();
+    int closed = yield_3d();
     if (closed) return closed;
 
     struct video_native *s = ctx;
@@ -652,7 +789,7 @@ static unsigned capabilities(void *ctx)
 }
 static int idle(struct video_native *s)
 {
-    int closed = s3virge_dri_close();
+    int closed = yield_3d();
     if (closed) return closed;
 
     (void)s;
@@ -661,7 +798,7 @@ static int idle(struct video_native *s)
 }
 static int hide(struct video_native *s)
 {
-    int closed = s3virge_dri_close();
+    int closed = yield_3d();
     if (closed) return closed;
     (void)s;
     return virge_ddx_cursor_show(&state.ddx, false);
@@ -677,6 +814,8 @@ static int restore(struct video_native *s)
 }
 static int stop(void *ctx)
 {
+    int stopped = s3virge_3d_drm_stop(); /* round 20: the DRM client and its service end first */
+    if (stopped) { quarantine("gl3d_drm_stop_failed"); return stopped; }
     int closed = s3virge_dri_close();
     if (closed) return closed;
 
@@ -856,6 +995,8 @@ static bool supported(const struct fb_device *f, uint16_t mode)
 }
 static int prepare(const struct fb_device *f, uint16_t mode)
 {
+    int stopped = s3virge_3d_drm_stop(); /* round 20: the DRM client and its service end first */
+    if (stopped) { quarantine("gl3d_drm_stop_failed"); return stopped; }
     int closed = s3virge_dri_close();
     if (closed) return closed;
     if (!supported(f, mode)) return -EOPNOTSUPP;
@@ -876,6 +1017,8 @@ static bool frame_leased(void)
 }
 static int enter(uint16_t mode)
 {
+    int stopped = s3virge_3d_drm_stop(); /* round 20: the DRM client and its service end first */
+    if (stopped) { quarantine("gl3d_drm_stop_failed"); return stopped; }
     int closed = s3virge_dri_close();
     if (closed) return closed;
     const struct dos_video_mode *m = dos_video_mode(mode);
@@ -1014,6 +1157,13 @@ void s3virge_module_release(void)
     if (linear_window) vmm_release_mmio(linear_window, DOS_VBE_LEGACY_BYTES);
     linear_window = 0;
 }
+/* fx-gpuhist round 20: the ViRGE's hardware 3D is the Mesa 6.5.3 client on the historical DRI1 owner, behind the
+ * shared DRM transport (s3v_3d_drm.c: backend, drm_driver 20, client authentication by the display lease,
+ * copied streams and transfers, verified swap). */
+static const struct render3d_family render_family = {
+    .status = R3D_UNQUALIFIED, .potential_units = 1, .potential_texture_size = 256,
+    .backend = s3virge_3d_backend
+};
 const struct display_driver s3virge_driver = {
     .id = "s3virge", .name = "S3 ViRGE",
     .attempt_files = {"accel.cfg", "accel-s3virge.cfg"},
@@ -1022,5 +1172,5 @@ const struct display_driver s3virge_driver = {
     .attempt_begin = begin, .attempt_end = end, .attempt_failed = failed, .record = record,
     .quarantine = quarantine, .summary = summary, .snapshot = snapshot,
     .modes = &modes, .mode_adapter = mode_adapter, .cursor_test = video_cursor_test,
-    /* .render3d stays NULL until historical DRI/D5 owner admission. */
+    .render3d = &render_family,
 };

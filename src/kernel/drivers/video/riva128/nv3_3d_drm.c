@@ -224,7 +224,7 @@ static int riva_present_window(void *private, const struct fb_device *fb, uint32
     e = riva128_3d_enter(c->service->generation);
     if (e) return settle(e);
     e = riva128_3d_window_clip(c->token, c->generation, boxes, count);
-    if (!e) e = riva128_3d_present_window(c->token, c->generation, boxes, count);
+    if (!e) e = riva128_3d_present_window(c->token, c->generation, boxes, count, w->x, w->y);
     h = riva128_3d_handback2d(c->token, c->generation);
     if (!e) e = h;
     riva128_3d_leave();

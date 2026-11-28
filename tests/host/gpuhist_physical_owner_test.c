@@ -15,6 +15,11 @@
 #include "../../src/kernel/drivers/video/historical/s3v_3d_owner.c"
 #include "../../src/kernel/drivers/video/s3virge/dri_session.c"
 unsigned gpuhist_s3v_sarea_offset(void) { return 2200; } /* sizeof(XF86DRISAREARec): 2 locks, 256 drawables, frame, context */
+/* round 20: the ViRGE DRM frontend (s3v_3d_drm.c) is a consumer of this owner with its own gates
+ * (tests/host/s3v_adapter_test.c, run by test_gpuhist_s3v_module.py); the owner's entry/retirement boundaries here
+ * need only the two symbols driver.c names: no service attached, no client. */
+int s3virge_3d_drm_stop(void) { return 0; }
+const struct render3d_backend *s3virge_3d_backend(void) { return 0; }
 #define OPEN s3virge_dri_open
 #define OPEN_NATIVE(c) s3virge_dri_open_native(c, &native_layout)
 #define NATIVE_PREPARE gpuhist_s3v_native_prepare
@@ -350,6 +355,9 @@ int gpuhist_dri_owner_close(struct gpuhist_dri_owner *o)
 static void reset(void)
 {
     memset(&state, 0, sizeof(state));
+#ifdef GPUHIST_PHYSICAL_S3V
+    state.view_claim = -1;   /* the boot value (round 20: no CPU view claim of the DRM frontend yet) */
+#endif
     memset(resources, 0, sizeof(resources));
     for (unsigned i = 0; i <= NCLAIMS; ++i)
         resources[i] = (struct resource){.generation = 100u + i, .state = RS_ACTIVE};

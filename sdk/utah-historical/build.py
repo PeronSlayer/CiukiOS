@@ -146,6 +146,28 @@ ciuki_riva_putf(CIUKI_RIVA_OFF(CIUKI_RIVA_BASE_3D, RivaTexturedTriangle03, Textu
     if n != 6:
         raise ValueError(('CPU index patch count', n))
     glx.write_text(text)
+    patch_point_clip(nv / 'riva_prim.c')
+
+
+def patch_point_clip(prim):
+    """Round 20 (found by the windowed host test under AddressSanitizer): the four point functions
+    (RivaPoints3D03, RivaAAPoints3D03, RivaPoints3D05, RivaAAPoints3D05) advance the clip rectangle pointer
+    once per POINT inside the per-point loop, so with one clip rectangle every point after the first reads the
+    memory behind the window's clip list (a garbage rectangle: wrong clipping in the lease session's static
+    window, a heap over-read in a per-context window record). The clip rectangle has to advance once per
+    rectangle: the outer loop does it, the inner increment goes. The line and triangle functions already do
+    it that way."""
+    text = prim.read_text()
+    text, n = re.subn(r'(y \+ pointSize\);\n            /\*\n             \* Intersect (?:point|line) bounds with clip rect\.\n'
+                      r'             \*/\n(?:            intersectRect\.[xy][12] = m(?:ax|in)\(pclipRect->[xy][12], boundRect\.[xy][12]\);\n){4})'
+                      r'            pclipRect\+\+;\n', r'\1', text)
+    if n != 4:
+        raise ValueError(('point clip anchor count', n))
+    old_loop = '    while (nclipRects--)\n    {\n        /*\n         * Iterate throught all points.'
+    if text.count(old_loop) != 4:
+        raise ValueError(('point loop anchor count', text.count(old_loop)))
+    text = text.replace(old_loop, old_loop.replace('while (nclipRects--)', 'for (; nclipRects > 0; --nclipRects, ++pclipRect)'))
+    prim.write_text(text)
 
 
 def patch_server_layer(tree):

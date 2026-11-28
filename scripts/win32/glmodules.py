@@ -13,7 +13,9 @@ by scripts/build_image.py (win32_payloads) from its manifest, never built from t
   CIUKIGL-SVGA.DLL       softpipe + the VMware SVGA II pipe driver (family 13);
   CIUKIGL-I915.DLL       softpipe + Mesa i915 + libdrm_intel (family 14, gen2/gen3);
   CIUKIGL-NV30.DLL       softpipe + Mesa nv30 + libdrm_nouveau (family 12, NV30-NV4x);
-  CIUKIGL-RIVA128.DLL    the Utah-GLX NV03 driver (Mesa 3.2 core), family 16 (fx-gpuhist round 17).
+  CIUKIGL-RIVA128.DLL    the Utah-GLX NV03 driver (Mesa 3.2 core), family 16 (fx-gpuhist round 17);
+  CIUKIGL-S3V.DLL        the original Mesa 6.5.3 s3v DRI client (S3 ViRGE/Trio3D), its X-less loader, the client library
+                         and the pinned Expat its option table needs, family 20 (fx-gpuhist round 20).
 
 All go to C:\\WINDOWS\\SYSTEM beside the 3dfx modules (scripts/win32/voodoo.py), where LoadLibrary finds
 them: plain system DLLs, so the System File Checker baseline (/windows/system/) covers them.
@@ -45,6 +47,7 @@ ROOT = Path(__file__).resolve().parents[2]
 OUT = ROOT / 'build/apps/win32/glmodules'
 GALLIUM_RECIPE = ROOT / 'sdk/gallium/build.py'
 RIVA_RECIPE = ROOT / 'sdk/utah-historical/target.py'
+S3V_RECIPE = ROOT / 'sdk/mesa-historical/target.py'
 SYSTEM = '/WINDOWS/SYSTEM/'
 CRT = {'msvcrt.dll', 'kernel32.dll'}
 # image name -> (family key, opengl32 family number, DLL name the recipe produces)
@@ -54,6 +57,7 @@ MODULES = {
     'CIUKIGL-I915.DLL': ('i915', 14, 'ciukigl-i915.dll'),
     'CIUKIGL-NV30.DLL': ('nv30', 12, 'ciukigl-nv30.dll'),
     'CIUKIGL-RIVA128.DLL': ('riva128', 16, 'ciukigl-riva128.dll'),
+    'CIUKIGL-S3V.DLL': ('s3v', 20, 'ciukigl-s3v.dll'),
 }
 # opengl32 families whose module is not staged, with the reason (the software provider serves them).
 FALLBACK = {
@@ -66,13 +70,17 @@ NOTICES = {
     '/system/licenses/libdrm-2.4.110-NOTICE.txt': ROOT / 'third_party/libdrm-2.4.110/NOTICE.txt',
     '/system/licenses/UtahGLX-NOTICE.txt': ROOT / 'third_party/utah-glx-historical/NOTICE.txt',
     '/system/licenses/UtahGLX-UPSTREAM.json': ROOT / 'third_party/utah-glx-historical/UPSTREAM.json',
+    '/system/licenses/Mesa-6.5.3-historical-NOTICE.txt': ROOT / 'third_party/mesa-6.5.3-historical/NOTICE.txt',
+    '/system/licenses/Mesa-6.5.3-historical-UPSTREAM.json': ROOT / 'third_party/mesa-6.5.3-historical/UPSTREAM.json',
+    '/system/licenses/expat-2.9.0-NOTICE.txt': ROOT / 'docs/licenses/expat-2.9.0-NOTICE.txt',
     '/system/licenses/XorgClientHeaders-NOTICE.txt': ROOT / 'third_party/xorg-client-headers/NOTICE.txt',
     '/system/licenses/XorgClientHeaders-UPSTREAM.json': ROOT / 'third_party/xorg-client-headers/UPSTREAM.json',
 }
 # The vendored trees the modules are compiled from (hashed whole into the cache key).
 TREES = ('third_party/mesa-21.3.9', 'third_party/libdrm-2.4.110', 'third_party/libdrm-intel',
          'third_party/libdrm-nouveau', 'third_party/libdrm-headers', 'third_party/utah-glx-historical',
-         'third_party/xorg-client-headers/upstream', 'third_party/mesa-6.5.3-historical')
+         'third_party/xorg-client-headers/upstream', 'third_party/mesa-6.5.3-historical',
+         'third_party/historical-dri1-ddx/s3v')
 
 
 def sha(path):
@@ -96,7 +104,7 @@ def _files(folder, suffixes=None):
 
 
 def inputs():
-    """The files the five DLLs are built from, relative to ROOT."""
+    """The files the six DLLs are built from, relative to ROOT."""
     files = [Path(__file__).resolve()]
     for folder in ('sdk/gallium', 'sdk/utah-historical', 'sdk/mesa-historical'):
         files += _files(ROOT / folder)
@@ -104,6 +112,7 @@ def inputs():
     files += [ROOT / 'sdk/mesa/compat-pe/msvcrt-exports.json']
     files += _files(ROOT / 'src/kernel/include/ciuki', {'.h'})
     files += _files(ROOT / 'src/kernel/drivers/video/riva128', {'.h'})
+    files += [ROOT / 'config/netsurf.json', ROOT / 'docs/licenses/expat-2.9.0-NOTICE.txt']   # the Expat pin and notice
     for tree in TREES:
         files += _files(ROOT / tree)
     return sorted({p for p in files if p.is_file()})
@@ -152,7 +161,7 @@ def manifest_ok(out=OUT, key=None):
 
 
 def build(out=OUT, jobs=4, log=print):
-    """Build the five DLLs (or accept the cached build of the same inputs); returns the manifest."""
+    """Build the six DLLs (or accept the cached build of the same inputs); returns the manifest."""
     out = Path(out)
     key = inputs_key()
     if manifest_ok(out, key):
@@ -163,11 +172,15 @@ def build(out=OUT, jobs=4, log=print):
     shutil.rmtree(work, ignore_errors=True)
     gallium = _load('ciuki_glmodules_gallium', GALLIUM_RECIPE)
     riva = _load('ciuki_glmodules_riva', RIVA_RECIPE)
+    s3v = _load('ciuki_glmodules_s3v', S3V_RECIPE)
     built = {}
     for name, (family, _number, source) in MODULES.items():
         if family == 'riva128':
             result = riva.build(work / 'riva128', profile='pe')
             built[source] = work / 'riva128' / result['module']['file']
+        elif family == 's3v':
+            result = s3v.build_module(work / 's3v')
+            built[source] = work / 's3v' / result['module']['file']
         else:
             built[source] = Path(gallium.build_profile(work / family, 'pe', jobs, family))
         log(f'[glmodules] {name}: {built[source].stat().st_size} bytes')
@@ -196,7 +209,7 @@ def build(out=OUT, jobs=4, log=print):
 
 
 def stage(out=OUT):
-    """The image paths of the five DLLs, verified against the manifest (build_image.py
+    """The image paths of the six DLLs, verified against the manifest (build_image.py
     win32_payloads); never builds."""
     out = Path(out)
     if not manifest_ok(out):

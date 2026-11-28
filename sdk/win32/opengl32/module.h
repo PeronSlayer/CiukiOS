@@ -27,11 +27,17 @@
  * driver), so it is selected the same way: the classic adapter refuses family 16, gl_module_dll
  * names the DLL and the OPEN is repeated through it (mesa.c reselect). */
 #define GL_MODULE_FAMILY_RIVA128 16u
+/* fx-gpuhist round 20: the S3 ViRGE/Trio3D (5631), the kernel's private DRM driver 20 (s3v_3d_drm.h
+ * S3V_DRM_DRIVER_ID; 16 Riva 128, 17 Trident, 18 SiS 315, 19 i740, 20 ViRGE: round 19 decision 3), served by the
+ * original Mesa 6.5.3 s3v client in ciukigl-s3v.dll (sdk/mesa-historical/s3v_module.c). Selected exactly like the
+ * Riva 128: the classic adapter refuses family 20, gl_module_dll names the DLL and the OPEN is repeated through it. */
+#define GL_MODULE_FAMILY_S3V 20u
 
 /* fx-gpuhist round 17: nonzero for a family whose colour buffer is X1R5G5B5 on a 15-bit mode, so that
  * opengl32 may use it on a lease whose format is XRGB1555 (present.c gl_mesa_lease refuses that
  * format for every family with RGB565 16-bit buffers, q3gl16). Only the Riva 128: the XFree86 nv
- * driver runs the NV03 at depth 15 and the kernel's 3D session admits no other 16-bit mode. */
+ * driver runs the NV03 at depth 15 and the kernel's 3D session admits no other 16-bit mode. Round 20: the
+ * ViRGE too (its kernel session is the XRGB1555 screen: s3v_gl.c's 5:5:5 span routines, ledger item). */
 int gl_module_family_555(uint32_t family);
 
 /* The DLL that serves a Gallium family ("ciukigl-r300.dll", ...), NULL for

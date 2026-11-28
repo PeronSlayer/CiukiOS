@@ -254,7 +254,7 @@ FAMILIES = [
       upstream="M7 savage/, Linux v6.1.100 drivers/gpu/drm/savage, xf86-video-savage 2.3.9"),
     F("display.s3.virge", "display", "S3 ViRGE / VX / DX / GX / GX2 / MX, Trio3D", "s3virge",
       gpu("implemented", "whole xf86-video-s3virge 1.10.4 DDX (docs/design/f7-family-s3-virge.md)",
-          "absent", "Original ViRGE DDX/DMA packaged in S3.CKM with one shared DRI server; round 18: page-aligned VRAM partition planner, DB019-B depth/texture verifier grammar, pin/verify/revoke providers over the partition, measured pool budget and the production caller s3virge_3d_session_open; round 19: 3D lines and points admitted and a window clip authority (the desktop's boxes) in the verifier and owner; Mesa 6.5.3 clients are host-only and no render3d frontend, client module or WGL registration exists yet (docs/design/gpu-historical-ports.md Rounds 18-19)",
+          "absent", "Original ViRGE DDX/DMA packaged in S3.CKM with one shared DRI server; round 18: page-aligned VRAM partition planner, DB019-B depth/texture verifier grammar, pin/verify/revoke providers over the partition, measured pool budget and the production caller s3virge_3d_session_open; round 19: 3D lines and points admitted and a window clip authority (the desktop's boxes) in the verifier and owner; round 20: the render3d/DRM frontend (private DRM driver 20, s3v_3d_drm.c: DRI1 choreography, copied staging streams, verified dispatch, kernel-composed swap and window PRESENT), the client library, the X-less loader of the original Mesa 6.5.3 s3v client and the ciukigl-s3v.dll module (opengl32 family 20, staged in the image) run on the host models only: no board has executed any of it, rasterization is not modelled and the clear is the driver's software branch (docs/design/gpu-historical-ports.md Rounds 18-20)",
           "absent", D3D_NONE),
       source=T(V + "s3virge/driver.c", "matches"), upstream="xf86-video-s3virge 1.10.4",
       notes="Exact-chip items for the 5631 ViRGE 3D grammar (S3 databook DB019-B, Aug 1996; no board has run it): "
@@ -273,7 +273,11 @@ FAMILIES = [
             "and every rectangle a client programs there has to lie inside ONE of the desktop's boxes (DRI1 clients repeat a command per "
             "box); the same stream under a kernel-side per-box copy is a swap the chip is never asked to do for 3D; (4) 3D is 16 bpp, at "
             "most 1024 wide, on 2 or 4 MiB boards, full screen or windowed; (5) the page holding the 1 KiB hardware cursor is never lent to 3D; (6) reads outside the pinned heap "
-            "for out-of-range U/V with wrapping off are assumed impossible as the databook says, not measured on silicon.",
+            "for out-of-range U/V with wrapping off are assumed impossible as the databook says, not measured on silicon; (7) round 20: the "
+            "kernel's CPU view of the off-screen planes needs a write-combined or uniformly uncached alias of the BAR (refused otherwise, as the Riva 128's), "
+            "the 5:5:5 (XRGB1555) colour words of the 3D engine match the mode the display driver runs, a windowed request shares the engine with the "
+            "desktop's 2D accelerator and hands it back after every request (upstream 2D state restore), the kernel swap is one BitBLT per visible box "
+            "whose source rows are the back plane's at the window origin, and the ViRGE's 2D rectangle fill is never used for glClear (software clear).",
       ids=[I("5333", "5631", "ViRGE"), I("5333", "883d", "ViRGE/VX"), I("5333", "8a01", "ViRGE/DX-GX"),
            I("5333", "8a10", "ViRGE/GX2"), I("5333", "8c01", "ViRGE/MX"), I("5333", "8c03", "ViRGE/MX+"),
            I("5333", "8904", "Trio3D"), I("5333", "8a13", "Trio3D/2X")]),

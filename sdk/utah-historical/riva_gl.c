@@ -8,7 +8,9 @@
  *                                            (the XFree86 nv driver's only 16-bit NV03 depth);
  *   WindowRec/WindowOptRec/ColormapRec       the full-screen drawable every context draws to: one
  *                                            clip rectangle, the whole screen (RivaSwapBuffers
- *                                            blits through that clip list);
+ *                                            blits through that clip list); a context of a windowed
+ *                                            session (round 20) has its own record, the drawable's
+ *                                            box at the origin of the back plane (make_window);
  *   ClientRec, PixmapRec, GC                 inert records for the services the XSMesa layer asks
  *                                            for (scratch GCs, pixmaps); the nv path never draws
  *                                            through them;
@@ -170,11 +172,17 @@ static PixmapPtr srv_create_pixmap(ScreenPtr s, int w, int h, int d)
 }
 static Bool srv_destroy_pixmap(PixmapPtr p) { free(p->devPrivate.ptr); free(p); return TRUE; }
 
+/* round 20: the server's window record of a window context (the drawable's own box). */
+struct wnd {
+    WindowRec rec;
+    WindowOptRec opt;
+};
 struct ctx {
     struct ctx *next;
     XSMesaVisual v;
     XSMesaContext c;
     XSMesaBuffer b;
+    struct wnd *w;                      /* NULL: the full-screen lease window */
 };
 static struct ctx *contexts;
 static unsigned context_count;
@@ -235,6 +243,22 @@ static void build_server(const struct ciuki_riva_config *c)
     server.PixmapWidthPaddingInfo = &padding;
 }
 
+static struct wnd *make_window(unsigned width, unsigned height)
+{
+    struct wnd *w = calloc(1, sizeof(*w));
+    if (!w) return NULL;
+    w->rec.drawable.x = 0; w->rec.drawable.y = 0;
+    w->rec.drawable.width = (unsigned short)width; w->rec.drawable.height = (unsigned short)height;
+    w->rec.drawable.depth = 15; w->rec.drawable.pScreen = &screen;
+    w->rec.drawable.type = DRAWABLE_WINDOW;
+    w->rec.clipList.extents.x1 = 0; w->rec.clipList.extents.y1 = 0;
+    w->rec.clipList.extents.x2 = (short)width; w->rec.clipList.extents.y2 = (short)height;
+    w->rec.clipList.data = 0;
+    w->rec.optional = &w->opt;
+    w->opt.colormap = 0x30;
+    return w;
+}
+
 int ciuki_utah_session_begin(const struct ciuki_riva_config *c)
 {
     if (live) return E_BUSY;
@@ -278,11 +302,16 @@ int ciuki_utah_session_rebind(void)
 void *ciuki_utah_context_create(const struct ciuki_utah_target *t, void *share)
 {
     struct ctx *x, *s = NULL;
-    if (!live || !t || t->alpha_bits || t->stencil_bits > MAX_STENCIL ||
-        t->width != config.width || t->height != config.height) return NULL;
+    if (!live || !t || t->alpha_bits || t->stencil_bits > MAX_STENCIL) return NULL;
+    if (t->window) {
+        /* a window of a windowed session, double buffered: its front plane is the screen */
+        if (!config.windowed || !t->double_buffer || !t->width || !t->height || t->width > config.width ||
+            t->height > config.height) return NULL;
+    } else if (config.windowed || t->width != config.width || t->height != config.height) return NULL;
     if (share && !(s = find(share))) return NULL;
     x = calloc(1, sizeof(*x));
     if (!x) return NULL;
+    if (t->window && !(x->w = make_window(t->width, t->height))) { free(x); return NULL; }
     /* GLX visual of the server's screen as GLFinalizeVisuals (glxvisual.c) creates them: RGB, no alpha
      * buffer (nvInitVisuals), the XImage back buffer (RivaCreateImage reads and writes the leased
      * plane through the checked pixel), the hardware depth buffer, software stencil (nvInitVisuals:
@@ -290,7 +319,7 @@ void *ciuki_utah_context_create(const struct ciuki_utah_target *t, void *share)
     x->v = GLXProcs.CreateVisual(&screen, &visual, GL_TRUE, GL_FALSE, t->double_buffer ? GL_TRUE : GL_FALSE,
                                  GL_TRUE, 16, (GLint)t->stencil_bits, 0, 0);
     x->c = x->v ? GLXProcs.CreateContext(x->v, s ? s->c : NULL) : NULL;
-    x->b = x->c ? GLXProcs.CreateWindowBuffer(x->v, &client, &window) : NULL;
+    x->b = x->c ? GLXProcs.CreateWindowBuffer(x->v, &client, x->w ? &x->w->rec : &window) : NULL;
     if (!x->b) goto fail;
     x->next = contexts;
     contexts = x;
@@ -303,6 +332,7 @@ void *ciuki_utah_context_create(const struct ciuki_utah_target *t, void *share)
 fail:
     if (x->c) GLXProcs.DestroyContext(x->c);
     if (x->v) GLXProcs.DestroyVisual(x->v);
+    free(x->w);
     free(x);
     return NULL;
 }
@@ -319,6 +349,7 @@ void ciuki_utah_context_destroy(void *handle)
     GLXProcs.DestroyContext(x->c);
     GLXProcs.DestroyBuffer(x->b);
     GLXProcs.DestroyVisual(x->v);
+    free(x->w);
     free(x);
 }
 
@@ -346,6 +377,7 @@ int ciuki_utah_swap(void *handle)
     /* GLSwapBuffers (glxcmds.c): "make sure mesa flushes any open vertex buffers" */
     gl = gl_get_current_context();
     if (gl) FLUSH_VB(gl, "swapbuffers");
+    if (x->w) return ciuki_utah_finish();   /* the kernel's PRESENT_WINDOW is the swap: the plane has to be complete */
     GLXProcs.SwapBuffers(x->b);
     return ciuki_riva_flush();
 }

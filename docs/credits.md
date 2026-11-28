@@ -77,7 +77,7 @@ Status: **image** is installed in the image, **build only** is used to build or 
 | libdrm_nouveau | 2.4.33 | MIT | `third_party/libdrm-nouveau/NOTICE.txt` | image |
 | Mesa DRI drivers and headers | 7.11.2 | MIT; GPL-3.0+ exception | `third_party/mesa-7.11.2/NOTICE.txt` | image |
 | Mesa Gallium core and drivers | 21.3.9 | MIT; BSD, BSL, Apache | `third_party/mesa-21.3.9/NOTICE.txt` | image |
-| Mesa historical DRI clients | 6.5.3 | MIT; per-driver notices | `third_party/mesa-6.5.3-historical/NOTICE.txt` | build only |
+| Mesa historical DRI clients | 6.5.3 | MIT; per-driver notices | `third_party/mesa-6.5.3-historical/NOTICE.txt` | image |
 | Historical DRI protocol headers | 6.5.3 | MIT; per-file notices | `third_party/mesa-6.5.3-historical/NOTICE.txt` | image |
 | Historical S3 ViRGE DRM | b41983cae938 | Author-only; core MIT | `third_party/historical-dri1-drm/s3v/NOTICE.txt` | image |
 | Historical Trident DRM | 774076fdf655 | MIT-style | `third_party/historical-dri1-drm/trident/NOTICE.txt` | source only |
@@ -107,7 +107,8 @@ Status: **image** is installed in the image, **build only** is used to build or 
 | X.Org Rage 128 DDX | 6.12.1 | MIT/X11 | `third_party/xf86-video-r128-6.12.1/NOTICE.txt` | image |
 | X.Org Trident DDX | 1.4.0 | MIT/X11 | `third_party/xf86-video-trident-1.4.0/NOTICE.txt` | image |
 | newlib shared DDX math | 4.5.0.20241231 | Sun fdlibm / per-file grants | `third_party/newlib-xddx-math/upstream/COPYING.NEWLIB` | image |
-| Historical Mesa S3V and Trident | 6.5.3 | MIT / per-file grants | `third_party/mesa-6.5.3-historical/NOTICE.txt` | build only |
+| Historical Mesa S3V client | 6.5.3 | MIT / per-file grants | `third_party/mesa-6.5.3-historical/NOTICE.txt` | image |
+| Historical Mesa Trident client | 6.5.3 | MIT / per-file grants | `third_party/mesa-6.5.3-historical/NOTICE.txt` | build only |
 | Historical Trident DRI DDX | 53114029 | Permissive / no-publicity | `third_party/historical-dri1-ddx/trident/NOTICE.txt` | image |
 | Historical S3 ViRGE DRI DDX | a5929052 | Per-file; author-only S3V | `third_party/historical-dri1-ddx/s3v/NOTICE.txt` | image |
 | Trident DRM original branch | 774076fd | Permissive / per-file grants | `third_party/historical-dri1-drm/trident/NOTICE.txt` | source only |

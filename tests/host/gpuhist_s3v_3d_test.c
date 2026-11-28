@@ -123,9 +123,11 @@ int main(void)
     /* Z-buffered Gouraud: depth granted, Z registers are data */
     n = state(w, &b, GOURAUD_Z, 0, 0); w[8] = 0;
     n += tri(w + n, 0, 0x12345678u); CHECK(!verify(&b, w, n)); effects(&b, w, n);
-    /* Z registers must stay zero while Z is off, even with grants */
-    n = state(w, &b, GOURAUD_NOZ, 0, 0); n += tri(w + n, 0, 1); CHECK(verify(&b, w, n) == -22);
+    /* Round 20: with grants the Z registers are data in every mode (Mesa 6.5.3 writes them for every triangle, a
+     * disabled Z mode included, and the chip ignores them then); without grants the colour-only rule stands */
+    n = state(w, &b, GOURAUD_NOZ, 0, 0); n += tri(w + n, 0, 1); CHECK(!verify(&b, w, n)); effects(&b, w, n);
     n = state(w, &b, GOURAUD_NOZ, 0, 0); n += tri(w + n, 0, 0); CHECK(!verify(&b, w, n)); effects(&b, w, n);
+    n = state(w, &plain, GOURAUD_NOZ, 0, 0); w[7] = 0; w[8] = 0; n += tri(w + n, 0, 1); CHECK(verify(&plain, w, n) == -22);
 
     /* textured: every command with a valid chain; the packet with UV registers and the plain one */
     static const unsigned ops[] = {1, 2, 5, 6};

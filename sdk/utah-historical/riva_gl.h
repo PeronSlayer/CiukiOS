@@ -8,11 +8,16 @@
 #define CIUKI_RIVA_GL_H
 #include "riva_glue.h"
 
-/* The drawable of a context: always the full-screen lease the session was opened for. */
+/* The drawable of a context: the full-screen lease the session was opened for, or (round 20, `window`) a window
+ * drawable of a windowed session. A window context has its own server window record: the drawable's actual box
+ * (x = y = 0, width, height: the picture sits at the origin of the back plane, the kernel owns the screen position
+ * and the desktop's visible boxes) with one clip rectangle that is that box; it needs the session's `windowed`
+ * attachment, a size within the screen's, and a back buffer (the front plane is the screen: never the client's). */
 struct ciuki_utah_target {
     unsigned width, height;
     int double_buffer;
     unsigned alpha_bits, stencil_bits;
+    int window;
 };
 
 /* Registers the glue attachment (the config's transport is the client library's), runs the
@@ -38,7 +43,9 @@ void ciuki_utah_context_destroy(void *);
 /* NULL detaches. 1 made current, 0 refused. */
 int ciuki_utah_make_current(void *);
 /* glXSwapBuffers of GLSwapBuffers: the vertex buffer is flushed, then the original blit and the
- * stream flush. 0 or the transport's -errno. */
+ * stream flush. 0 or the transport's -errno. A window context has no blit (the kernel's PRESENT_WINDOW
+ * is its swap): the vertex buffer is flushed, the stream sent and the engine drained, so the back plane the kernel
+ * is about to copy is complete. */
 int ciuki_utah_swap(void *);
 /* glFinish: the stream is flushed and the engine drained. 0 or -errno. */
 int ciuki_utah_finish(void);

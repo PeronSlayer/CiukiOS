@@ -33,6 +33,10 @@ struct ciuki_riva_config {
     unsigned int buffer_offset[5];     /* front, back, depth, texture, cache */
     void *linear_base;                 /* leased CPU view of the frame buffer */
     unsigned int linear_size;
+    /* fx-gpuhist round 20: a windowed session (the kernel hands the 2D objects back to the desktop after every
+     * request and forgets the 3D state the verifier held): the glue replays the surfaces, the triangle object's
+     * state and the clip at the head of every stream after the first. */
+    unsigned int windowed;
     struct ciuki_riva_transport transport;
 };
 
@@ -49,8 +53,9 @@ struct ciuki_riva_attachment {
 int ciuki_riva_register(const struct ciuki_riva_attachment *);
 
 /* Totals since the process started (never reset by a session): FIFO pairs recorded, triangles the
- * driver triggered (FogAndIndex draw bits), CPU pixel accesses of the software fallbacks. */
-struct ciuki_riva_glue_stats { unsigned long long pairs, draws, cpu_pixels; };
+ * driver triggered (FogAndIndex draw bits), CPU pixel accesses of the software fallbacks, and (round 20,
+ * windowed sessions) the pairs of the state replays the glue put at the head of the streams. */
+struct ciuki_riva_glue_stats { unsigned long long pairs, draws, cpu_pixels, replayed_pairs; };
 void ciuki_riva_glue_stats(struct ciuki_riva_glue_stats *);
 
 /* Capture state, for the host tests and the module. */
