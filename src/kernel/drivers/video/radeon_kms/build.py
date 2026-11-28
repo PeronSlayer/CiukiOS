@@ -165,22 +165,41 @@ def trap_symbols(undefined, shared=()):
     return {s: TRAPS[c] for s, c in classify(undefined, shared).items() if c in TRAPS}
 
 
+# Listed source patches (third_party/linux-radeon-6.1.100/PATCHES.md): each
+# applies with --fuzz=0 to generated copies under build/external; a patch
+# may span several units (0003: the predicate in atombios_encoders.c and
+# its one caller in radeon_connectors.c).
+PATCHES = {"0001-userptr-pin-error.patch": ("radeon_ttm.c",),
+           "0002-modeset-errors.patch": ("radeon_display.c",),
+           "0003-coherent-encoder-kind.patch": ("atombios_encoders.c", "radeon_connectors.c")}
+PATCHED_UNITS = {unit: name for name, units in PATCHES.items() for unit in units}
+
+
+def patch_part(patch_text, rel):
+    """The hunks of one file of a unified diff (from its '--- a/<rel>' line
+    to the next file header)."""
+    lines = patch_text.splitlines(keepends=True)
+    start = lines.index(f"--- a/{rel}\n")
+    end = next((i for i in range(start + 2, len(lines)) if lines[i].startswith("--- a/")), len(lines))
+    return "".join(lines[start:end])
+
+
 def patched(source):
-    """Listed error-unwind patches; pinned source bytes stay intact."""
+    """Listed source patches; pinned source bytes stay intact."""
     import hashlib
     import shutil
-    patch_name = {"radeon_ttm.c": "0001-userptr-pin-error.patch",
-                  "radeon_display.c": "0002-modeset-errors.patch"}[Path(source).name]
-    patch = HERE / "patches" / patch_name
+    patch = HERE / "patches" / PATCHED_UNITS[Path(source).name]
     rel = Path(source).relative_to(LINUX)
-    dest = ROOT / "build/external/linux-radeon-6.1.100-ciuki" / rel
-    digest = hashlib.sha256(Path(source).read_bytes() + patch.read_bytes()).hexdigest()
+    base = ROOT / "build/external/linux-radeon-6.1.100-ciuki"
+    dest = base / rel
+    part = patch_part(patch.read_text(), rel.as_posix())
+    digest = hashlib.sha256(Path(source).read_bytes() + part.encode()).hexdigest()
     stamp = dest.with_suffix('.stamp')
     if not dest.exists() or not stamp.exists() or stamp.read_text() != digest:
         dest.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(source, dest)
-        subprocess.run(["patch", "--batch", "--fuzz=0", "-p1", "-i", str(patch)],
-                       cwd=ROOT / "build/external/linux-radeon-6.1.100-ciuki", check=True, capture_output=True)
+        subprocess.run(["patch", "--batch", "--fuzz=0", "-p1"], input=part.encode(),
+                       cwd=base, check=True, capture_output=True)
         stamp.write_text(digest)
     return dest
 
@@ -204,7 +223,7 @@ def upstream_sources():
     generated = fb[:fb.index("#include")] + '#include "radeon.h"\n' + fb[start:end]
     if not target.exists() or target.read_text() != generated:
         target.write_text(generated)
-    return [patched(f) if f.name in ("radeon_ttm.c", "radeon_display.c") else f for f in files] + [target]
+    return [patched(f) if f.name in PATCHED_UNITS else f for f in files] + [target]
 
 
 def glue_sources():
@@ -282,19 +301,11 @@ def flags():
 # address radeon_cs_ib_vm_chunk (radeon_cs.c 551-552) and
 # radeon_gem_object_open/close (radeon_gem.c 203, 233) form from the NULL
 # driver_priv of a pre-Cayman file is never used.
-# radeon_connectors.c (f7-family-radeon-r300 21.23): on an R4xx board with an
-# ATOM BIOS and radeon.r4xx_atom=0 (the default) the encoders are legacy
-# (radeon_atombios.c 1007-1015, radeon_legacy_encoders.c 1784-1788: enc_priv
-# is a struct radeon_encoder_int_tmds), yet radeon_add_atom_connector
-# attaches "coherent" to every DVI connector (2108, 2169, 2227) and
-# radeon_connector_set_property reads and writes that enc_priv as a struct
-# radeon_encoder_atom_dig (538-557): byte 1 of tmds_pll[0].freq is loaded as
-# a bool. ATI 6.14.6 sets every range property when it creates its outputs
-# (drmmode_display.c drmmode_output_create_resources), so each X start on
-# such a board reaches it. Upstream bytes are kept; the defect is reported
-# to the lead (build/codex/r300-report.md, Continuation 16).
-HOST_SANITIZER_EXEMPTIONS = {"radeon_cs.c": ["-fno-sanitize=null"], "radeon_gem.c": ["-fno-sanitize=null"],
-                             "radeon_connectors.c": ["-fno-sanitize=bool"]}
+# radeon_connectors.c needs no exemption since Continuation 17: the upstream
+# "coherent" type confusion on R4xx boards with legacy encoders
+# (radeon_connectors.c 538-557 against radeon_legacy_encoders.c 1784-1788)
+# is fixed by the listed patch 0003 (f7-family-radeon-r300 21.26).
+HOST_SANITIZER_EXEMPTIONS = {"radeon_cs.c": ["-fno-sanitize=null"], "radeon_gem.c": ["-fno-sanitize=null"]}
 
 
 EXPORTS = ("radeon_kms_*",)

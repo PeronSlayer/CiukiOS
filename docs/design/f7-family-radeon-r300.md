@@ -3315,3 +3315,183 @@ whole library).
    `shadow_allocate`/`shadow_create`, damage, redisplay in the block
    handler) replacing `xf86CrtcRotate`'s refusal, with the host proof of
    a rotated CRTC's scanout against a pixman-composited oracle.
+
+### 21.26 Continuation 17: listed Linux patch 0003, the `coherent` encoder kind
+
+Lead decision 1 of Continuation 17 (2026-11-28): carry a listed fix for the
+upstream type confusion found by UBSan in Continuation 16 (21.23), keyed on the
+encoder kind as the ATOM path expects, and keep the reproduction for an
+upstream report (publishing is the owner's call).
+
+- **Defect (Linux v6.1.100, also on mainline as of 2026-11-28).** On an R4xx
+  ATOM board, `radeon_setup_enc_conn` reads SupportedDevicesInfo first
+  (`radeon_display.c:849-853`); that path creates legacy encoders unless
+  `radeon.r4xx_atom=1` (`radeon_atombios.c:1007-1015`), whose TMDS `enc_priv`
+  is a `struct radeon_encoder_int_tmds` (`radeon_legacy_encoders.c:1698,
+  1784-1788`). The ATOM connectors it adds carry `coherent`
+  (`radeon_connectors.c:2108, 2169, 2227`), and `radeon_connector_set_property`
+  uses that `enc_priv` as a `struct radeon_encoder_atom_dig`
+  (`radeon_connectors.c:538-557`): `coherent_mode` overlays byte 1 of
+  `tmds_pll[0].freq`. ATI 6.14.6 sets every range property when it creates its
+  outputs, so each X start on such a board alters the legacy TMDS PLL table.
+- **Fix** (`radeon_kms/patches/0003-coherent-encoder-kind.patch`, listed in
+  `third_party/linux-radeon-6.1.100/PATCHES.md`): `atombios_encoders.c` gains
+  `radeon_encoder_is_atom()`, true only for an encoder whose funcs are
+  `radeon_atom_enc_funcs`, the table only `radeon_add_atom_encoder` installs
+  (`atombios_encoders.c:2617-2619, 2715-2781`). The `coherent` branch returns
+  0 for any other TMDS encoder, as it already does when the encoder or its
+  `enc_priv` is absent. The check does not key on the ASIC or on
+  `radeon_r4xx_atom`: the object-table fallback creates ATOM encoders on the
+  same ASICs. The property stays attached; no register programming changes.
+- **Build.** `radeon_kms/build.py PATCHES` maps each listed patch to its units;
+  `patch_part` applies each file's hunks to its own generated copy. The host
+  tier's `-fno-sanitize=bool` exemption of `radeon_connectors.c` is removed.
+- **Evidence.** `rk_display_coherent` (`tests/host/radeon_kms_harness.c`)
+  drives the property through `DRM_IOCTL_MODE_OBJ_SETPROPERTY` (as ATI's
+  `drmmode_output_set_property` does) on every board after ATI's activation.
+  The encoder kind it expects is derived independently of the patched
+  predicate, from upstream's creation rule (pre-AVIVO, `r4xx_atom` 0, a
+  SupportedDevicesInfo table present). Legacy TMDS bytes must stay identical
+  through three settings; an ATOM dig's `coherent_mode` must follow the value.
+  The R423 and RV410 ATOM boards report legacy encoders, the COMBIOS boards
+  no `coherent` property. Three deliberate controls withhold the patch: UBSan
+  stops at `radeon_connectors.c:554` ("load of value 255 ... type 'bool'"),
+  with the bool check off the harness sees the PLL bytes change (harness line
+  633), and both are kept as the local reproduction
+  (`build/codex/c17/coherent-upstream-reproduction.md`).
+
+### 21.27 Continuation 17: pixman's kernel profile (Render compositor, step 2a)
+
+Lead decision 4 of Continuation 17: a listed pixman patch that takes upstream's
+own heap path in `general_composite_rect`, and the two gradient units fixed
+under the kernel's soft-float flags the same way. Lead decision 2: the release
+archive stays in `third_party/pixman/`.
+
+- **C1** (`third_party/pixman/patches/C1-general-heap-scanline.patch`):
+  `general_composite_rect` no longer keeps its 24 KiB stack buffer; every call
+  takes upstream's heap path (`pixman_malloc_ab_plus_c`, the same zero fill and
+  16-byte alignment, `free` at the end). The 24,836-byte frame was a hard
+  error under the kernel's 4 KiB frame limit.
+- **C2** (`patches/C2-double-to-int64.patch`): the abort under the kernel's
+  flags reduces (llvm-reduce) to one LLVM instruction, `fptosi double to i64`
+  (also its constrained form under upstream's `-ftrapping-math`). The X86
+  backend cannot soften it on i686 without x87; `-msoft-float` does not avoid
+  it. It is a compiler limitation, not a pixman defect. Thirty source
+  conversions produce it: 4 in `pixman-linear-gradient.c`, 6 in
+  `pixman-radial-gradient.c`, 12 explicit `(overflow_int_t)` casts in
+  `pixman-region.c`'s `_translatef` and 8 `primitive_t` -> `overflow_int_t`
+  assignments in `_translate` (double -> int64 only for region64f; the region
+  units failed only once the census's `stderr` error was gone). Each goes
+  through `PIXMAN_CIUKI_DOUBLE_TO_INT64`, which is the C conversion itself
+  unless the configuration names a routine; the kernel profile names the
+  shared soft-float runtime's `__fixdfdi`. `-Wfloat-conversion` finds no
+  remaining site.
+- **Soft-float runtime** (`xddx/softfloat.c`): `ciuki_sf_to_int64`
+  (`__fixdfdi`; truncation toward zero; a NaN or out-of-range value, undefined
+  in C, gives INT64_MIN, the integer-indefinite value of the host's x87
+  FISTP/FISTTP, so both builds agree on the undefined inputs the fuzzers
+  reach), `ciuki_sf_single_from_int64` (`__floatdisf`) and
+  `ciuki_sf_from_int64` (`__floatdidf`), each a single round-to-nearest-even
+  of the exact integer. `tests/host/xddx_int64_test.c` compares them with the
+  host's conversions over every exponent, every magnitude with the ties around
+  each rounding point and 4 million random values.
+- **libm.** Four more pristine members of the retained newlib 4.5.0.20241231
+  archive (`e_atan2.c`, `s_atan.c`, `e_exp.c`, `ef_sqrt.c`) and
+  `xddx/math/entries.c` (`sqrt`, `sqrtf`, `exp`, `atan2`); `libc/math.h`
+  declares them. `tests/host/xddx_libm_test.c` compares them with the host libm.
+- **Configuration** (`pixman_build.py KERNEL_CONFIG`, `KERNEL_PLATFORM`):
+  `PIXMAN_NO_TLS` (the server runs pixman in one execution context), no
+  pthreads, constructors, `__float128` or vector extensions (lazy
+  `get_implementation`), SIMD disabled as in the host profile, `-fwrapv`,
+  NDEBUG. The X server's allocator (`xddx_malloc` family) serves pixman,
+  except `pixman-implementation.c`, whose `malloc` is bound to the glue's
+  static three-entry pool: the implementation chain and its
+  `fast_path_cache` outlive every server instance (pixman never frees them,
+  and `xddx_free_all` releases the server heap at each server exit).
+  Messages go to the server log, `getenv` answers nothing, `strchr` is the
+  glue's; an empty generated `time.h` satisfies `pixman-private.h:26`.
+- **Build.** `xddx/build.py server_library_units` returns the 33 units (32
+  library units and `xddx/pixman_glue.c`) with their arguments;
+  `build_kernel.py xddx_server_objects` compiles them with the server, so
+  `link_server` and `link_ports` see pixman like every server unit. With no
+  caller yet, `--gc-sections` keeps none of it in VMM.ELF.
+- **Evidence** (`tests/host/test_xddx_pixman.py kernel`): the units compile
+  with the kernel's CFLAGS (4 KiB frame limit as an error) and contain no
+  x87/MMX/SSE instruction (`build_kernel.py audit_disassembly`); the real
+  server objects linked by `link_server` with all 252 pixman entries exported
+  leave nothing undefined beyond `ALLOWED_UNDEFINED`; upstream's programs
+  linked against the soft-float objects (and the kernel-compiled runtime and
+  libm, renamed to a private prefix because their calling convention returns
+  a double in EDX:EAX) reproduce upstream's ten fuzzer CRC32s, which the
+  plain tier reproduced with hardware floating point, and pass their own
+  checks; the implementation chain comes from the static pool.
+
+### 21.28 Continuation 17: contract for the display owner's production call of the activation worker (not implemented)
+
+Status: contract only; no code in this continuation. Two inputs need the
+lead before code (decisions 1 and 2 of the Continuation 17 report).
+
+**Today.** On R300/R4xx, radeon2d (`driver.c start_with_io`) is the display
+owner: it publishes its native `accel_ops` (`fbdev_accel_probe`) on the
+firmware's VBE scanout, and `kms_host.c` configures the KMS module's
+render3d backend as a guest for 3D (`radeon_kms_backend_operations`). The ATI
+KMS composition and `ciuki_radeon_kms_activate` run only in the host model
+(21.23); `scripts/build_kernel.py MODULES` gives RADEON.CKM no DDX recipe.
+
+**Target (round 12 rule).** With the radeon KMS module bound, the X driver
+runs in KMS mode on it and the kernel module owns CRTCs and memory; UMS only
+where no module is bound; one owner at a time, hand-over as VT switch.
+
+1. **Module recipe.** A new `src/kernel/drivers/video/radeon2d/build.py`
+   with the module-recipe interface `module_port_object` reads (`sources()`,
+   `flags(frame_limit)`, `includes()`, `EXPORTS`), returning `ddx_build.py`'s
+   KMS composition (`sources(kms=True)` and its flags/includes) and
+   `EXPORTS = "ciuki_radeon_kms_*"`. RADEON.CKM gains
+   `"recipes": ["drivers/video/radeon2d/build.py"]`. The port imports the
+   kernel's one X server (`link_server` keeps those names global), and its
+   eleven `radeon_kms_ddx_*` imports resolve inside the module against
+   `radeon_kms/ddx_transport.c` (staged object). Measured host-target size of
+   the composition: text 976,702, data 37,496, bss 1,879 bytes (61 objects,
+   `build/codex/radeon-kms-size.json`), against today's module. This is
+   decision 2: the boot-memory and module budget.
+2. **Owner call.** In `start_with_io`, after the KMS backend is configured,
+   when the module is selected for this device and the firmware scanout's
+   layout is one ATI accepts (`kms_mode_valid`: 8/15/16/24-bit depth, pitch a
+   multiple of 64 pixels and at most 4096), radeon2d calls
+   `ciuki_radeon_kms_activate(pci, services, options, n, pid, generation,
+   layout, mode, &x)`:
+   - `services`: radeon2d's `struct xddx_services` (register window and
+     aperture map/unmap through the registry, alloc/free/log/now_us as the
+     rage128 and matrox owners give them);
+   - `pid`/`generation`: the display generation's DRM lease, created by the
+     owner for the server process (one per activation; 21.23 exit rules);
+   - `layout`/`mode`: the firmware mode as the desired mode
+     (`drmmode_set_desired_modes`).
+   On success the owner's `accel_ops` become the DDX's (the rage128 `ddx.c`
+   pattern): solid/copy/pattern through the activated screen's EXA hooks,
+   `sync` the block handler's `radeon_cs_flush_indirect` plus the module's
+   fence, cursor through `drmmode`'s cursor (no CP idle wait), `dpms` through
+   the connector property, `stop`/`power` as LeaveVT/EnterVT, `cpu_ready`
+   false outside the scoped CPU access of 21.20. The fbdev presenter moves
+   to the KMS front buffer object through the delegated front publication
+   of 21.20 (front lease, applied-cache query, withdrawal); the firmware
+   scanout is released only after the first EnterVT succeeds.
+3. **Release.** `ciuki_radeon_kms_deactivate` at owner release, at the
+   VBE/DOS hand-back (after it the firmware scratch restore of D9) and at
+   unload; a refusal (busy front, quarantined device) keeps the instance and
+   the owner retries as today's stop does.
+4. **Failure.** Any activation error leaves radeon2d's native owner (or the
+   VESA fallback, D7 quarantine) in place with the reason recorded; no panic
+   path; the module's two-failure marker (D23) also covers a hang during the
+   first activation per boot.
+5. **Evidence before admission.** `test_kmod_build.py` (RADEON.CKM links the
+   recipe with no import beyond the export table), `test_radeon_ddx.py`
+   ("lifecycle not admitted" becomes the admitted KMS lifecycle), the display
+   model (`test_display_driver_model.py`) driving start/stop/power/release
+   through the owner with the module model of `radeon_kms_cp_test.c`, then
+   QEMU (lead) and the T23/E500 boards.
+
+Decision 1 for the lead: confirm that the activated ATI KMS driver replaces
+radeon2d's native 2D owner on R300/R4xx whenever RADEON.CKM's KMS module is
+selected (the round-12 rule implies it; it moves 2D acceleration of these
+boards from radeon2d's engine code to ATI's EXA on the module).

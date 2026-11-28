@@ -3672,6 +3672,14 @@ static void test_display_provider(void)
          * CAP_SYS_ADMIN to unrelated clients. Preserve that boundary. */
         CHECK(rk_display_master(other, 1) == -13);
         CHECK(rk_display_master(primary, 1) == 0);
+        /* Continuation 17: "coherent" on the R4xx ATOM boards' legacy TMDS
+         * encoders leaves their PLL table intact (listed patch 0003). */
+        unsigned coherent_legacy = 0, coherent_atom = 0;
+        int coherent = rk_display_coherent(primary, &coherent_legacy, &coherent_atom);
+        if (coherent) fprintf(stderr, "coherent property failed at harness line %d\n", coherent);
+        CHECK(!coherent);
+        if (board->atom) CHECK(coherent_legacy >= 1 && !coherent_atom);
+        else CHECK(!coherent_legacy && !coherent_atom);
         CHECK(rk_display_disable(primary) == 0);
         CHECK(rk_display_disable(render) == -13);
         radeon_kms_close(other);

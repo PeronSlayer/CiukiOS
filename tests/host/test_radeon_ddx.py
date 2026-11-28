@@ -165,6 +165,16 @@ class RadeonDdxTests(unittest.TestCase):
              VIDEO / 'xddx/softfloat.c', '-lm', '-o', binary])
         run([binary], timeout=60)
 
+    def test_shared_int64_conversions(self):
+        # fx-r300 continuation 17 (design 21.27): the runtime's 64-bit
+        # integer conversions (__fixdfdi, __floatdisf, __floatdidf) that
+        # pixman's kernel profile calls, against the host's own conversions.
+        binary = self.out / 'int64'
+        run(['clang', '-m32', '-std=c17', '-O2', '-g', '-ffp-contract=off', *SANITIZE,
+             '-Wall', '-Wextra', '-Werror', ROOT / 'tests/host/xddx_int64_test.c',
+             VIDEO / 'xddx/softfloat.c', '-o', binary])
+        run([binary], timeout=120)
+
     def test_shared_libm(self):
         out = self.out / 'math'
         out.mkdir()

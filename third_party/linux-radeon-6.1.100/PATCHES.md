@@ -416,3 +416,51 @@ The private descriptor names the TTM cache request explicitly; the existing
 owner mapping seam may strengthen WC to UC without reporting that result.
 An authoritative applied-type query remains required before delegated fbdev
 publication creates any CPU alias. This service creates no persistent alias.
+
+### Continuation 17: listed patch 0003, the `coherent` encoder kind (lead decision 2026-11-28)
+
+`patches/0003-coherent-encoder-kind.patch` (SHA-256
+89b0805c396494b556a6277416eef0067c1b1dbdf5adb5e8a0444d643869e088) applies
+with --fuzz=0 to generated copies of `atombios_encoders.c` and
+`radeon_connectors.c` under build/external; `radeon_kms/build.py PATCHES`
+lists both units and `patch_part` applies each file's hunks to its own copy.
+The vendored files stay unchanged.
+
+Upstream defect: on an R4xx board with an ATOM BIOS, `radeon_setup_enc_conn`
+reads the SupportedDevicesInfo table first (`radeon_display.c:849-853`), and
+that path creates **legacy** encoders unless `radeon.r4xx_atom` is set
+(`radeon_atombios.c:1007-1015`; `radeon_drv.c:149` default 0). The legacy
+internal TMDS encoder's `enc_priv` is a `struct radeon_encoder_int_tmds`
+(`radeon_legacy_encoders.c:1784-1788`, allocated at `:1698`). The same
+supported-devices path adds ATOM connectors, and `radeon_add_atom_connector`
+attaches the `coherent` property to every DVI connector
+(`radeon_connectors.c:2108, 2169, 2227`). `radeon_connector_set_property`
+then reads and writes that `enc_priv` as a `struct radeon_encoder_atom_dig`
+(`radeon_connectors.c:538-557`): `coherent_mode` (`radeon_mode.h:424`, byte 1)
+overlays byte 1 of `tmds_pll[0].freq` (`radeon_mode.h:140-143, 408-411`).
+xf86-video-ati 6.14.6 sets every range property when it creates its outputs
+(`drmmode_display.c` `drmmode_output_create_resources`), so every X start on
+such a board writes it; the TMDS PLL table that
+`radeon_legacy_tmds_int_mode_set` consults for the DVI pixel clock is then
+altered.
+
+Change: `atombios_encoders.c` gains `bool radeon_encoder_is_atom(struct
+drm_encoder *)`, true only for encoders whose funcs are
+`radeon_atom_enc_funcs` (the table only `radeon_add_atom_encoder` installs,
+`atombios_encoders.c:2617-2619, 2715-2781`); `radeon_connector_set_property`
+returns 0 for the `coherent` property when the TMDS encoder is not an ATOM
+encoder, as it already does when the encoder or its `enc_priv` is absent.
+The check keys on the encoder kind, not on the ASIC or `radeon_r4xx_atom`
+(the object-table fallback creates ATOM encoders on the same ASICs). No
+register programming, valid ATOM path or public interface changes; the
+property stays attached (userspace sees the same object properties).
+
+Evidence: `tests/host/radeon_kms_harness.c rk_display_coherent` drives the
+property through `DRM_IOCTL_MODE_OBJ_SETPROPERTY` on every board after ATI's
+activation; legacy TMDS PLL bytes must stay identical, an ATOM dig's
+`coherent_mode` must follow the value. The upstream reproduction (the units
+without 0003) is kept locally in `build/codex/c17/` (UBSan: `load of value
+255, which is not a valid value for type 'bool'` at `radeon_connectors.c:554`;
+plain: the PLL bytes change); reporting it upstream is the owner's call.
+The host-tier `-fno-sanitize=bool` exemption of `radeon_connectors.c`
+(Continuation 16) is removed.

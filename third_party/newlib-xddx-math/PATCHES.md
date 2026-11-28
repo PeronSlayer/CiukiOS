@@ -49,3 +49,16 @@ third_party/newlib-ddx-libm import and its include-rewriting views are retired;
 newlib-xddx-math is the only DDX math import and compiled library selection.
 The host oracle renames compiled definitions and references with objcopy,
 then compares the actual shared objects with the independent system libm.
+
+## pixman's compositor (fx-r300 continuation 17)
+
+Four more pristine members of the SAME retained archive supply the libm names
+pixman 0.46.4 calls (`atan2` in pixman-conical-gradient.c, `exp` in
+pixman-filter.c, `sqrtf` in pixman-combine-float.c; `sqrt`'s core e_sqrt.c
+was already imported): math/e_atan2.c, math/s_atan.c, math/e_exp.c and
+math/ef_sqrt.c (SHA256SUMS). Their IEEE cores are reached through
+`src/kernel/drivers/video/xddx/math/entries.c` (`sqrt`, `sqrtf`, `exp`,
+`atan2`, like math/pow.c and math/fmod.c; `atan` is s_atan.c's own public
+name), without the errno wrappers. No algorithm, constant or rounding policy
+changes. tests/host/xddx_libm_test.c compares the five functions with the host
+libm (sqrt and sqrtf bit-exact, the others within 4 ULP).

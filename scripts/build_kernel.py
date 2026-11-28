@@ -772,6 +772,12 @@ def xddx_server_objects(obj_dir: Path, run_cmd=None) -> list[Path]:
         run_cmd(["clang", *CFLAGS, *xddx["server_flags"](KERNEL_FRAME_LIMIT), *xddx["server_includes"](),
                  "-c", str(c), "-o", str(o)])
         objects.append(o)
+    # fx-r300 continuation 17: libraries with their own configuration
+    # compiled with the server (pixman's kernel profile, design 21.27).
+    for c, args in xddx["server_library_units"](KERNEL_FRAME_LIMIT, out / "libraries"):
+        o = out / ("xddxlib_" + c.stem + ".o")
+        run_cmd(["clang", *CFLAGS, *args, "-c", str(c), "-o", str(o)])
+        objects.append(o)
     XDDX_SERVER[obj_dir] = objects
     return objects
 

@@ -75,6 +75,18 @@ time. It takes every unit of upstream's library target (the 32 files of
 `pixman/meson.build` `pixman_files`) unmodified, with upstream's meson
 configuration and every SIMD option disabled.
 `tests/host/test_xddx_pixman.py` runs upstream's own 35 test programs
-against it. Design: `docs/design/f7-family-radeon-r300.md` 21.25. Nothing
-is patched (PATCHES.md). The desktop compositor's region copy above, and
-the decision not to take the image code for it, are unchanged.
+against it. Design: `docs/design/f7-family-radeon-r300.md` 21.25. The
+desktop compositor's region copy above, and the decision not to take the
+image code for it, are unchanged.
+
+Continuation 17 (lead decisions 2 and 4, 2026-11-28): the archive stays here,
+and two listed changes (`patches/C1-general-heap-scanline.patch`,
+`patches/C2-double-to-int64.patch`, PATCHES.md) apply to generated copies of
+six files at build time so that the kernel profile of the shared X server
+compiles under the kernel's 4 KiB frame limit and soft-float flags (design
+21.27). The archive is unchanged.
+
+| Listed change | SHA-256 |
+| --- | --- |
+| `patches/C1-general-heap-scanline.patch` | `d7b454810ae9c38348fef0ce369ce497387f58a0c7e31f82f83c2f699147f851` |
+| `patches/C2-double-to-int64.patch` | `b4ec78734cd45aca0e2a6d60cb36f59432bb55a91f25a501f14a6dee65fe8465` |

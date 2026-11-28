@@ -85,3 +85,56 @@ inputs CiukiOS writes are the two files upstream's meson build generates:
 `pixman-config.h`, whose answers are those of `meson.build`'s probes with every
 SIMD option disabled (listed one by one in `HOST_I386_CONFIG`), and
 `pixman-version.h`, from `pixman-version.h.in` with the release version.
+
+# Listed changes for the kernel profile (fx-r300 continuation 17, lead decision 4)
+
+Both changes apply with `--fuzz=0` to generated copies under
+`build/external/pixman-0.46.4-ciuki/pixman` (`pixman_build.py PATCHES`,
+`patched`); the pinned archive stays byte for byte. Both profiles compile the
+patched copies, so upstream's 35 test programs run against them in the plain
+and sanitized host tiers, and against the soft-float kernel objects in the
+kernel tier (`tests/host/test_xddx_pixman.py`). `pixman-region16.c` has no hunk;
+it is copied unchanged beside the patched `pixman-region.c` that it includes,
+so the three region instantiations use the same file.
+
+- **C1** (`patches/C1-general-heap-scanline.patch`, `pixman-general.c`):
+  `general_composite_rect` (`pixman-general.c:127-238`) keeps a
+  `3 * SCANLINE_BUFFER_LENGTH` (24 KiB) scanline buffer on the stack and takes
+  `pixman_malloc_ab_plus_c` only for wider rows. Its 24,836-byte frame exceeds
+  the kernel's 4 KiB frame limit, which the build enforces as an error. C1
+  removes the stack buffer: every call takes upstream's own heap path
+  (allocation, zero fill, the same 16-byte alignment of the three buffers,
+  `free` at the end); an allocation failure returns without compositing, as
+  upstream's heap path does. The arithmetic, iteration and combiners are
+  unchanged.
+- **C2** (`patches/C2-double-to-int64.patch`): clang cannot lower a `double`
+  to 64-bit integer conversion (`fptosi double to i64`, also its
+  `-ftrapping-math` constrained form) for i686 without x87: the backend aborts
+  with "Do not know how to soften this operator's operand" (reduced with
+  llvm-reduce to that single instruction; `-msoft-float` does not avoid it).
+  Thirty such conversions exist in the library:
+  - `pixman-linear-gradient.c` 4 (`linear_get_scanline`: `t`, the
+    `(pixman_fixed_32_32_t)(inc * width)` test, `next_inc`, and the projective
+    `write_pixel` argument);
+  - `pixman-radial-gradient.c` 6 (`radial_write_color`'s `write_pixel`
+    arguments `t`, `t0`, `t1`);
+  - `pixman-region.c` 12 explicit `(overflow_int_t)(...)` casts of doubles in
+    `_translatef` and 8 implicit `primitive_t` -> `overflow_int_t` assignments
+    in `_translate`, which are double -> int64 only in `pixman-region64f.c`
+    (and the casts double -> int64 in `pixman-region32.c` and
+    `pixman-region64f.c`, where `overflow_int_t` is `int64_t`; in
+    `pixman-region16.c` it is `int32_t` and nothing changes).
+  Each goes through `PIXMAN_CIUKI_DOUBLE_TO_INT64` (directly, or through
+  `PIXMAN_CIUKI_OVERFLOW_INT` / `PIXMAN_CIUKI_PRIMITIVE_OVERFLOW_INT`, which
+  the 64-bit region instantiations define). The default is the C conversion
+  itself, so the host profiles compile exactly upstream's semantics; the
+  kernel profile's `pixman-config.h` maps it to the shared soft-float
+  runtime's `__fixdfdi` (`xddx/softfloat.c ciuki_sf_to_int64`: truncation
+  toward zero; a NaN or out-of-range value, undefined in C, gives the x86
+  integer-indefinite value INT64_MIN, as the host's conversion does).
+  `-Wfloat-conversion` reports no remaining double -> int64 conversion in the
+  library units.
+
+The kernel profile's other inputs are CiukiOS files, not changes to pixman:
+the generated `pixman-config.h` (`KERNEL_CONFIG`, `KERNEL_PLATFORM`), an empty
+generated `time.h` (`pixman-private.h:26`), and `xddx/pixman_glue.c`.

@@ -46,6 +46,7 @@ int rk_pid_probe_alloc(void);
 int rk_display_disable(struct radeon_kms_file *f);
 int rk_display_probe_crtc_alloc(int gamma);
 int rk_display_counts(unsigned *crtcs, unsigned *encoders, unsigned *connectors);
+int rk_display_coherent(struct radeon_kms_file *f, unsigned *legacy, unsigned *atom);
 int rk_display_resources(struct radeon_kms_file *f, unsigned *crtcs, unsigned *encoders, unsigned *connectors);
 int rk_identify(unsigned int device, unsigned int *family, unsigned int *flags);
 /* The upstream device record after radeon_kms_load (0 when none). */

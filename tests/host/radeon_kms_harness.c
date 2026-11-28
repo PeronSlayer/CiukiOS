@@ -19,6 +19,7 @@
 #pragma clang diagnostic ignored "-Wsign-compare" /* the upstream TTM headers (ttm_resource.h 312) */
 #include "radeon.h"
 #include "radeon_drv.h"
+#include "atom.h" /* Continuation 17: the SupportedDevicesInfo probe */
 #pragma clang diagnostic pop
 #include "ciuki_radeon_kms.h"
 #include "radeon_kms_harness.h"
@@ -580,6 +581,64 @@ int rk_display_disable(struct radeon_kms_file *f)
         return rk_raw(f, DRM_IOCTL_MODE_SETCRTC, &args);
     }
     return -ENOENT;
+}
+
+/* Continuation 17 (design 21.26, listed patch 0003): drive the "coherent"
+ * range property through DRM_IOCTL_MODE_OBJ_SETPROPERTY as ATI 6.14.6's
+ * drmmode_output_set_property does, and check what it reaches. The encoder
+ * kind is derived independently of the patched predicate, from upstream's
+ * creation rule: radeon_setup_enc_conn (radeon_display.c 849-853) uses the
+ * SupportedDevicesInfo table first, and radeon_get_atom_connector_info_from_
+ * supported_devices_table creates legacy encoders on a pre-AVIVO ASIC
+ * unless radeon.r4xx_atom is set (radeon_atombios.c 1007-1015). A legacy
+ * TMDS encoder's enc_priv (struct radeon_encoder_int_tmds,
+ * radeon_legacy_encoders.c 1698) must not change; an ATOM dig's
+ * coherent_mode must follow the value. Returns 0 or the failing line. */
+int rk_display_coherent(struct radeon_kms_file *f, unsigned *legacy, unsigned *atom)
+{
+    struct radeon_device *rdev = ciuki_radeon_kms_rdev();
+    struct drm_connector *connector;
+    struct drm_property *prop;
+    uint8_t frev, crev;
+    uint16_t data;
+    bool legacy_kind;
+    if (!rdev || !rdev->mode_info.mode_config_initialized) return __LINE__;
+    prop = rdev->mode_info.coherent_mode_property;
+    *legacy = *atom = 0;
+    if (!prop) return 0; /* COMBIOS: radeon_modeset_create_props creates it for ATOM only */
+    legacy_kind = !ASIC_IS_AVIVO(rdev) && !radeon_r4xx_atom &&
+                  atom_parse_data_header(rdev->mode_info.atom_context,
+                                         GetIndexIntoMasterTable(DATA, SupportedDevicesInfo),
+                                         NULL, &frev, &crev, &data);
+    list_for_each_entry(connector, &rdev->ddev->mode_config.connector_list, head) {
+        struct drm_encoder *encoder = NULL, *e;
+        struct radeon_encoder *radeon_encoder;
+        uint64_t initial;
+        if (drm_object_property_get_value(&connector->base, prop, &initial)) continue;
+        drm_connector_for_each_possible_encoder(connector, e) {
+            if (e->encoder_type == DRM_MODE_ENCODER_TMDS) { encoder = e; break; }
+        }
+        if (!encoder) continue;
+        radeon_encoder = to_radeon_encoder(encoder);
+        if (!radeon_encoder->enc_priv) return __LINE__;
+        struct radeon_encoder_int_tmds before;
+        if (legacy_kind) memcpy(&before, radeon_encoder->enc_priv, sizeof(before));
+        for (int pass = 0; pass < 3; pass++) {
+            uint64_t value = pass == 2 ? initial : (uint64_t)(pass == 0 ? !initial : initial);
+            struct drm_mode_obj_set_property args = {.value = value, .prop_id = prop->base.id,
+                                                     .obj_id = connector->base.id,
+                                                     .obj_type = DRM_MODE_OBJECT_CONNECTOR};
+            if (rk_raw(f, DRM_IOCTL_MODE_OBJ_SETPROPERTY, &args)) return __LINE__;
+            if (legacy_kind) {
+                if (memcmp(&before, radeon_encoder->enc_priv, sizeof(before))) return __LINE__;
+            } else {
+                struct radeon_encoder_atom_dig *dig = radeon_encoder->enc_priv;
+                if (dig->coherent_mode != !!value) return __LINE__;
+            }
+        }
+        if (legacy_kind) ++*legacy; else ++*atom;
+    }
+    return 0;
 }
 
 int rk_display_probe_crtc_alloc(int gamma)

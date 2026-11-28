@@ -23,19 +23,30 @@ any processor without them. The CiukiOS kernel compiles no SIMD code
 (build_kernel.py), and the i686 baseline (docs/design/hardware-baseline.md)
 has no SSE2 guarantee.
 
-The archive's SHA-256 is pinned (third_party/pixman/README.md); nothing is
-patched. Profiles:
+The archive's SHA-256 is pinned (third_party/pixman/README.md). Continuation
+17 carries two listed changes (third_party/pixman/PATCHES.md, PATCHES below),
+applied with --fuzz=0 to generated copies of three units in both profiles:
+C1, general_composite_rect always takes upstream's own heap path for its
+scanline buffer (the kernel's 4 KiB frame limit), and C2, the thirty
+double -> 64-bit integer conversions of the gradient and region units go
+through PIXMAN_CIUKI_DOUBLE_TO_INT64 (the C conversion itself unless the
+configuration names a routine). Profiles:
 
   host-i386   the host oracle (tests/host/test_xddx_pixman.py): what meson's
               probes answer for clang -m32 on Linux glibc (config_h below),
               with upstream's own test programs (test/meson.build `tests`).
-
-The kernel profile (soft-float, no TLS/pthreads, the server's allocator) is
-the next step of 21.25; its configuration answers differ only in the probes
-that describe the platform, never in the SIMD options.
+  kernel      the shared X server's profile (design 21.27, kernel_units):
+              the kernel's soft-float i686 flags, PIXMAN_NO_TLS, no
+              pthreads/constructors/__float128, -fwrapv, NDEBUG, the server's
+              allocator and the platform glue of xddx/pixman_glue.c. Its
+              configuration answers differ only in the probes that describe
+              the platform, never in the SIMD options.
 """
 from pathlib import Path
 import hashlib
+import runpy
+import shutil
+import subprocess
 import tarfile
 
 HERE = Path(__file__).resolve().parent
@@ -94,6 +105,78 @@ HOST_I386_CONFIG = (
 )
 
 
+# Listed changes (third_party/pixman/PATCHES.md C1, C2), each applied with
+# --fuzz=0 to a generated copy of its units under
+# build/external/pixman-0.46.4-ciuki/pixman; the pinned archive stays intact.
+PATCH_DIR = ROOT / 'third_party/pixman/patches'
+PATCHES = {'C1-general-heap-scanline.patch': ('pixman-general.c',),
+           'C2-double-to-int64.patch': ('pixman-linear-gradient.c', 'pixman-radial-gradient.c', 'pixman-region.c',
+                                        'pixman-region32.c', 'pixman-region64f.c')}
+PATCHED_UNITS = {unit: name for name, units in PATCHES.items() for unit in units}
+# pixman-region.c is not a unit of its own: pixman-region16/32/64f.c include
+# it with their types. pixman-region16.c (no hunk) is copied unchanged beside
+# the patched copy so that all three instantiate the same file.
+INCLUDED = ('pixman-region.c',)
+COPIED = ('pixman-region16.c',)
+
+# The kernel profile's configuration (pixman-config.h): meson.build's probes
+# answered for the kernel's freestanding i686 target. Absent against
+# HOST_I386_CONFIG: pthreads and the libc probes (sigaction, alarm, mprotect,
+# getpagesize, mmap, gettimeofday, posix_memalign, fenv; used only by the
+# test utilities), TLS (PIXMAN_NO_TLS instead: pixman-compiler.h 108-130, the
+# server runs pixman in one execution context), the constructor/destructor
+# attributes (the kernel runs no constructors: get_implementation then
+# chooses lazily, pixman-private.h 817-825), __float128 and the vector
+# extensions (the kernel has no __float128 runtime; neither is used by the
+# library units).
+KERNEL_CONFIG = (
+    ('USE_GCC_INLINE_ASM', '1'),          # the compiler accepts GNU inline asm (unused without SIMD)
+    ('PIXMAN_NO_TLS', '1'),               # meson.build: tls=disabled defines PIXMAN_NO_TLS
+    ('HAVE_BUILTIN_CLZ', '1'),
+    ('SIZEOF_LONG', '4'),
+    ('PACKAGE', '"foo"'),
+)
+# The platform part of the kernel profile's pixman-config.h: the X server's
+# allocator (xddx/xserver.c xddx_malloc family, the heap a server process
+# returns when it ends), pixman-implementation.c's malloc bound to the
+# never-freed implementation pool (xddx/pixman_glue.c explains why), the
+# glue's messages/getenv/strchr, and C2's conversion routine (the shared
+# soft-float runtime's __fixdfdi, xddx/softfloat.c).
+KERNEL_PLATFORM = """\
+/* CiukiOS kernel profile (fx-r300 continuation 17, design 21.27) */
+#include <stddef.h>
+void *xddx_malloc(size_t);
+void *xddx_calloc(size_t, size_t);
+void *xddx_realloc_c(void *, size_t);
+void xddx_free(void *);
+void *xddx_pixman_implementation_alloc(size_t);
+int xddx_pixman_fprintf(void *, const char *, ...);
+int xddx_pixman_printf(const char *, ...);
+char *xddx_pixman_getenv(const char *);
+char *xddx_pixman_strchr(const char *, int);
+long long __fixdfdi(double);
+#ifdef PIXMAN_CIUKI_IMPLEMENTATION_UNIT
+#define malloc(n) xddx_pixman_implementation_alloc(n)
+#else
+#define malloc(n) xddx_malloc(n)
+#endif
+#define calloc(n, s) xddx_calloc((n), (s))
+#define realloc(p, n) xddx_realloc_c((p), (n))
+#define free(p) xddx_free(p)
+#define fprintf xddx_pixman_fprintf
+#define printf xddx_pixman_printf
+#define stderr ((void *)0)
+#define getenv(n) xddx_pixman_getenv(n)
+#define strchr(s, c) xddx_pixman_strchr((s), (c))
+#define PIXMAN_CIUKI_DOUBLE_TO_INT64(d) __fixdfdi(d)
+"""
+# pixman-private.h:26 includes <time.h>; nothing of it is used without
+# PIXMAN_TIMERS (meson's timers=false), and the server's C library subset has
+# no such header. The kernel profile's generated folder provides an empty one.
+KERNEL_TIME_H = '/* pixman-private.h:26 includes <time.h>; the kernel profile (timers=false) uses nothing from it. */\n'
+GLUE = HERE / 'pixman_glue.c'
+
+
 def sha256(path):
     return hashlib.sha256(Path(path).read_bytes()).hexdigest()
 
@@ -125,9 +208,58 @@ def extract(dest):
 
 
 def config_h(profile='host-i386'):
-    if profile != 'host-i386':
-        raise ValueError('unknown pixman profile ' + profile)
-    return ''.join(f'#define {k} {v}\n' for k, v in HOST_I386_CONFIG)
+    if profile == 'host-i386':
+        return ''.join(f'#define {k} {v}\n' for k, v in HOST_I386_CONFIG)
+    if profile == 'kernel':
+        return ''.join(f'#define {k} {v}\n' for k, v in KERNEL_CONFIG) + KERNEL_PLATFORM
+    raise ValueError('unknown pixman profile ' + profile)
+
+
+def patch_part(text, rel):
+    """The hunks of one file of a unified diff (its '--- a/<rel>' header to
+    the next file header)."""
+    lines = text.splitlines(keepends=True)
+    start = lines.index(f'--- a/{rel}\n')
+    end = next((i for i in range(start + 2, len(lines)) if lines[i].startswith('--- a/')), len(lines))
+    return ''.join(lines[start:end])
+
+
+def patched(top, unit):
+    """A listed unit's generated copy (C1/C2), refreshed when the pinned
+    source or its hunks change."""
+    top = Path(top)
+    source = top / 'pixman' / unit
+    base = top.parent / (TOP + '-ciuki')
+    dest = base / 'pixman' / unit
+    part = patch_part((PATCH_DIR / PATCHED_UNITS[unit]).read_text(), 'pixman/' + unit)
+    digest = hashlib.sha256(source.read_bytes() + part.encode()).hexdigest()
+    stamp = dest.with_suffix('.stamp')
+    if not dest.is_file() or not stamp.is_file() or stamp.read_text() != digest:
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(source, dest)
+        subprocess.run(['patch', '--batch', '--fuzz=0', '-p1'], input=part.encode(), cwd=base, check=True,
+                       capture_output=True)
+        stamp.write_text(digest)
+    return dest
+
+
+def copied(top, unit):
+    """A unit without hunks placed beside the patched files it includes."""
+    source = Path(top) / 'pixman' / unit
+    dest = Path(top).parent / (TOP + '-ciuki') / 'pixman' / unit
+    if not dest.is_file() or dest.read_bytes() != source.read_bytes():
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(source, dest)
+    return dest
+
+
+def library_sources(top):
+    """The 32 units in upstream's order, the listed ones as patched copies
+    (the included pixman-region.c refreshed first)."""
+    for unit in INCLUDED:
+        patched(top, unit)
+    return [patched(top, unit) if unit in PATCHED_UNITS else copied(top, unit) if unit in COPIED
+            else Path(top) / 'pixman' / unit for unit in LIBRARY]
 
 
 def version_h(top):
@@ -145,12 +277,46 @@ def version_h(top):
 
 def generate(folder, top, profile='host-i386'):
     """Write pixman-config.h (pixman/meson.build:21-24 configure_file
-    output) and pixman-version.h under folder/gen; returns the include
-    flags (gen, then pixman/, as meson's build and source dirs)."""
+    output) and pixman-version.h under folder/gen (and, for the kernel
+    profile, the empty time.h); returns the include flags (gen, then
+    pixman/, as meson's build and source dirs)."""
     gen = Path(folder) / 'gen'
     gen.mkdir(parents=True, exist_ok=True)
-    for name, text in (('pixman-config.h', config_h(profile)), ('pixman-version.h', version_h(top))):
+    files = [('pixman-config.h', config_h(profile)), ('pixman-version.h', version_h(top))]
+    if profile == 'kernel':
+        files.append(('time.h', KERNEL_TIME_H))
+    for name, text in files:
         path = gen / name
         if not path.is_file() or path.read_text() != text:
             path.write_text(text)
     return ['-I', str(gen), '-I', str(Path(top) / 'pixman')]
+
+
+def kernel_flags(frame_limit, folder, top):
+    """What the kernel compiles each unit with after its CFLAGS
+    (scripts/build_kernel.py): the server's dialect and frame-limit error
+    (xddx/build.py flags), one section per function/object, upstream's
+    project arguments that matter for code (-fno-strict-aliasing,
+    -fvisibility=hidden, -ftrapping-math), -fwrapv (pixman's 16.16
+    arithmetic wraps by design, design 21.25), NDEBUG (the server's release
+    profile, libc/assert.h), then the generated folder, pixman/ and the
+    server's freestanding include set."""
+    X = runpy.run_path(str(HERE / 'build.py'))
+    return [*X['flags'](frame_limit), *X['SECTION_FLAGS'], '-fno-strict-aliasing', '-fvisibility=hidden',
+            '-ftrapping-math', '-fwrapv', '-DNDEBUG', *generate(folder, top, 'kernel'), *X['server_includes']()]
+
+
+def kernel_units(frame_limit, folder, external=None):
+    """(source, arguments after the kernel's CFLAGS) for the 32 library
+    units and the glue, the kernel profile of the shared X server
+    (xddx/build.py server_library_units; build_kernel.py compiles them with
+    the server). pixman-implementation.c alone binds malloc to the
+    implementation pool (KERNEL_PLATFORM)."""
+    top = extract(external or ROOT / 'build/external')
+    flags = kernel_flags(frame_limit, folder, top)
+    units = []
+    for source in library_sources(top):
+        extra = ['-DPIXMAN_CIUKI_IMPLEMENTATION_UNIT'] if source.name == 'pixman-implementation.c' else []
+        units.append((source, [*flags, *extra]))
+    units.append((GLUE, flags))
+    return units
