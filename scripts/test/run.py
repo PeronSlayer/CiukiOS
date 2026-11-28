@@ -2126,7 +2126,10 @@ def _run_boot(root,suite,case,profile,image,executable,firmware,host=None,keep=F
     except BaseException:
         if fixture_server:fixture_server.stop()
         raise
-    scoped=['systemd-run','--user','--scope','--unit='+unit,'-p','MemoryMax=1500M','-p','MemorySwapMax=0','--',
+    # 2026-11-28: RuntimeMaxSec ends a guest whose runner died (five acc-t23 guests ran orphaned for 9 hours after
+    # systemd-oomd killed the runner's parent); no single boot of any suite comes near 4 hours.
+    scoped=['systemd-run','--user','--scope','--unit='+unit,'-p','MemoryMax=1500M','-p','MemorySwapMax=0',
+            '-p','RuntimeMaxSec=14400','--',
             sys.executable,str(ROOT/'scripts/test/scope_exec.py'),str(gate),*args]
     result={'schema_version':1,'run_id':run_id,'suite':suite,'probe':case['probe'],'case':case.get('id',case['probe']),'attempt':case.get('attempt',1),'boot_kind':case.get('boot_kind','cold'),
             'utc_start':utc(),'utc_end':None,'outcome':'fail','reason':'incomplete',

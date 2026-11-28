@@ -71,6 +71,7 @@ class FakeHost(runner.Host):
     def launch(self,args,cwd):
         assert args[:3]==['systemd-run','--user','--scope']
         assert 'MemoryMax=1500M' in args and 'MemorySwapMax=0' in args
+        assert 'RuntimeMaxSec=14400' in args
         actual=args[args.index('--')+1:]
         for name in ('commands.fifo','responses.fifo'):os.mkfifo(cwd/name)
         self.tx=os.open(cwd/'commands.fifo',os.O_RDWR|os.O_NONBLOCK)
