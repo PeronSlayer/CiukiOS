@@ -8,6 +8,7 @@
 #include "backup.h"
 #include "navigation.h"
 #include "network.h"
+#include "zip.h"
 #include <ciuki/abi.h>
 #include "../libdeskui/deskui.h"
 
@@ -130,7 +131,10 @@ struct files_cached_folder {
 struct files_app {
     /* XF-6: native ZIP provider. Host-only shell replays may omit the consumer. */
     int (*zip_list)(const char *, fm_shell_emit, void *);
-    int (*zip_extract)(const struct fm_vfs *, const char *, const char *);
+    int (*zip_extract)(const struct fm_vfs *, const char *, const char *, const struct files_zip_progress *);
+    /* fx-extractprogress: how long a job runs before its progress dialog appears (Explorer: about a second);
+     * 0 shows it at once. files.c sets one second for the program. */
+    uint64_t progress_delay_ns;
     struct files_zip_job *zip_job;
     char zip_source[FM_PATH];
     char infotip[256],summary_path[FM_PATH],summary_text[256];

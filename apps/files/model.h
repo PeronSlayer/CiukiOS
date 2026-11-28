@@ -39,7 +39,9 @@
 #define FM_DOS_ROOT "/dos-c"
 enum fm_type { FM_FILE, FM_DIR, FM_OTHER };
 enum fm_kind { FM_KIND_FOLDER, FM_KIND_TEXT, FM_KIND_APP, FM_KIND_IMAGE, FM_KIND_AUDIO, FM_KIND_SCRIPT, FM_KIND_FILE };
-enum { FM_TIME_CREATED = 1u, FM_TIME_ACCESSED = 2u };
+/* FM_TIME_ONLY_MODIFIED: a setter request (fm_vfs.metadata) that changes the
+ * last-write time of a file or folder and nothing else (ZIP extraction). */
+enum { FM_TIME_CREATED = 1u, FM_TIME_ACCESSED = 2u, FM_TIME_ONLY_MODIFIED = 4u };
 #define FM_ATTR_VIEW 0x80000000u /* enumeration/GET metadata, never set on FAT */
 struct fm_meta {
     enum fm_type type;

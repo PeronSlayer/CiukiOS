@@ -56,10 +56,10 @@ static int mapped_list(const char *location,fm_shell_emit emit,void *ctx)
     int n=snprintf(mapped,sizeof(mapped),"zip:%s/%s|%s",fixture,fm_basename(archive),prefix); assert(n>0 && n<FM_PATH);
     struct mapped_emit m={emit,ctx,location}; return files_zip_list(mapped,mapped_emit,&m);
 }
-static int mapped_extract(const struct fm_vfs *fs,const char *archive,const char *destination)
+static int mapped_extract(const struct fm_vfs *fs,const char *archive,const char *destination,const struct files_zip_progress *progress)
 {
     char path[FM_PATH]; assert(!fm_join(path,fixture,fm_basename(archive)));
-    return files_zip_extract(fs,path,destination);
+    return files_zip_extract_progress(fs,path,destination,progress);
 }
 int main(int argc,char **argv)
 {

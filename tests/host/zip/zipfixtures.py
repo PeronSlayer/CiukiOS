@@ -59,7 +59,7 @@ class ZipCrypto:
 class Entry:
     def __init__(self, name, data=b"", method=8, flags=0, zip64=False, descriptor=False,
                  password=None, payload=None, crc=None, csize=None, usize=None,
-                 date=None, attr=0, utf8=None, is_dir=False):
+                 date=None, attr=0, utf8=None, is_dir=False, extra=b""):
         self.name = name if isinstance(name, bytes) else name.encode("utf-8")
         self.data = data
         self.method = method
@@ -75,6 +75,7 @@ class Entry:
         self.attr = attr
         self.utf8 = utf8
         self.is_dir = is_dir
+        self.extra = extra          # appended to the local and the central extra field (fx-extractprogress)
 
 
 def build(entries, zip64_eocd=False, comment=b"", stub=b"", adjust=False, extra_gap=b""):
@@ -120,6 +121,7 @@ def build(entries, zip64_eocd=False, comment=b"", stub=b"", adjust=False, extra_
         else:
             l_extra = b""
             l_crc, l_cs, l_us = (0, 0, 0) if e.descriptor else (crc, csize, usize)
+        l_extra += e.extra
         body.write(struct.pack("<IHHHHHIIIHH", 0x04034B50, ver, flags, e.method, tm, dt,
                                l_crc, l_cs & 0xFFFFFFFF, l_us & 0xFFFFFFFF, len(name), len(l_extra)))
         body.write(name)
@@ -136,6 +138,7 @@ def build(entries, zip64_eocd=False, comment=b"", stub=b"", adjust=False, extra_
         if e.zip64:
             c_extra = struct.pack("<HHQQQ", 1, 24, usize, csize, offset)
             c_cs = c_us = c_off = 0xFFFFFFFF
+        c_extra += e.extra
         cd.write(struct.pack("<IHHHHHHIIIHHHHHII", 0x02014B50, 0x031E, ver, flags, e.method, tm, dt,
                              crc, c_cs & 0xFFFFFFFF, c_us & 0xFFFFFFFF, len(name), len(c_extra), 0, 0, 0,
                              e.attr, c_off & 0xFFFFFFFF))
@@ -196,3 +199,17 @@ def write_large(path):
                     output.write(chunk)
                 output.write(chunk[:size % len(chunk)])
     return sizes
+
+
+def extra_timestamp(mtime, flags=1, local=False):
+    """Info-ZIP extended timestamp (0x5455): flags byte, then the mtime as a 32-bit UTC count."""
+    return struct.pack("<HHBI", 0x5455, 5, flags, mtime)
+
+
+def extra_ntfs(mtime_unix, atime_unix=None, ctime_unix=None):
+    """NTFS extra field (0x000a), APPNOTE 4.5.5: 4 reserved bytes, tag 1 (24 bytes) of three FILETIMEs."""
+    def ft(t):
+        return (t * 10000000 + 116444736000000000)
+    return struct.pack("<HHIHHQQQ", 0x000A, 32, 0, 1, 24, ft(mtime_unix),
+                       ft(atime_unix if atime_unix is not None else mtime_unix),
+                       ft(ctime_unix if ctime_unix is not None else mtime_unix))
