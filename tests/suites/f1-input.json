@@ -183,7 +183,7 @@
                 "eq": 2
               },
               "callbacks_b": {
-                "eq": 1003
+                "eq": 3
               }
             }
           },
@@ -194,22 +194,78 @@
             },
             "exact_count": 1,
             "fields": {
+              "owner": "fixture-b",
+              "window": {
+                "eq": 100000
+              },
+              "threshold": {
+                "eq": 99900
+              },
+              "restarts": {
+                "eq": 3
+              },
               "passes": {
-                "eq": 1003
+                "eq": 100000
               },
               "unclaimed": {
-                "eq": 1000
+                "eq": 100000
+              },
+              "counted": {
+                "eq": 99998
+              },
+              "disabled": {
+                "eq": 1
               },
               "quarantined": {
+                "eq": 0
+              },
+              "masked": {
                 "eq": 1
               },
               "eois": {
-                "eq": 1003
+                "eq": 100000
               },
-              "removed_a": {
+              "ok": {
+                "eq": 1
+              }
+            }
+          },
+          {
+            "where": {
+              "event": "DATA",
+              "case": "stuck_irq_poll"
+            },
+            "exact_count": 1,
+            "fields": {
+              "owner": "fixture-b",
+              "gap_ms": {
+                "eq": 100
+              },
+              "poll_ms": {
+                "eq": 100
+              },
+              "lease_active": {
                 "eq": 1
               },
-              "masked": {
+              "reported": {
+                "eq": 1
+              },
+              "polls": {
+                "eq": 3
+              },
+              "claimed": {
+                "eq": 1
+              },
+              "callbacks_if0": {
+                "eq": 3
+              },
+              "callbacks_b": {
+                "eq": 100004
+              },
+              "rearmed": {
+                "eq": 3
+              },
+              "reenabled": {
                 "eq": 1
               },
               "ok": {
@@ -3957,7 +4013,7 @@
                 "eq": 2
               },
               "callbacks_b": {
-                "eq": 1003
+                "eq": 3
               }
             }
           },
@@ -3968,22 +4024,78 @@
             },
             "exact_count": 1,
             "fields": {
+              "owner": "fixture-b",
+              "window": {
+                "eq": 100000
+              },
+              "threshold": {
+                "eq": 99900
+              },
+              "restarts": {
+                "eq": 3
+              },
               "passes": {
-                "eq": 1003
+                "eq": 100000
               },
               "unclaimed": {
-                "eq": 1000
+                "eq": 100000
+              },
+              "counted": {
+                "eq": 99998
+              },
+              "disabled": {
+                "eq": 1
               },
               "quarantined": {
+                "eq": 0
+              },
+              "masked": {
                 "eq": 1
               },
               "eois": {
-                "eq": 1003
+                "eq": 100000
               },
-              "removed_a": {
+              "ok": {
+                "eq": 1
+              }
+            }
+          },
+          {
+            "where": {
+              "event": "DATA",
+              "case": "stuck_irq_poll"
+            },
+            "exact_count": 1,
+            "fields": {
+              "owner": "fixture-b",
+              "gap_ms": {
+                "eq": 100
+              },
+              "poll_ms": {
+                "eq": 100
+              },
+              "lease_active": {
                 "eq": 1
               },
-              "masked": {
+              "reported": {
+                "eq": 1
+              },
+              "polls": {
+                "eq": 3
+              },
+              "claimed": {
+                "eq": 1
+              },
+              "callbacks_if0": {
+                "eq": 3
+              },
+              "callbacks_b": {
+                "eq": 100004
+              },
+              "rearmed": {
+                "eq": 3
+              },
+              "reenabled": {
                 "eq": 1
               },
               "ok": {
@@ -5729,7 +5841,7 @@
                 "eq": 2
               },
               "callbacks_b": {
-                "eq": 1003
+                "eq": 3
               }
             }
           },
@@ -5740,22 +5852,78 @@
             },
             "exact_count": 1,
             "fields": {
+              "owner": "fixture-b",
+              "window": {
+                "eq": 100000
+              },
+              "threshold": {
+                "eq": 99900
+              },
+              "restarts": {
+                "eq": 3
+              },
               "passes": {
-                "eq": 1003
+                "eq": 100000
               },
               "unclaimed": {
-                "eq": 1000
+                "eq": 100000
+              },
+              "counted": {
+                "eq": 99998
+              },
+              "disabled": {
+                "eq": 1
               },
               "quarantined": {
+                "eq": 0
+              },
+              "masked": {
                 "eq": 1
               },
               "eois": {
-                "eq": 1003
+                "eq": 100000
               },
-              "removed_a": {
+              "ok": {
+                "eq": 1
+              }
+            }
+          },
+          {
+            "where": {
+              "event": "DATA",
+              "case": "stuck_irq_poll"
+            },
+            "exact_count": 1,
+            "fields": {
+              "owner": "fixture-b",
+              "gap_ms": {
+                "eq": 100
+              },
+              "poll_ms": {
+                "eq": 100
+              },
+              "lease_active": {
                 "eq": 1
               },
-              "masked": {
+              "reported": {
+                "eq": 1
+              },
+              "polls": {
+                "eq": 3
+              },
+              "claimed": {
+                "eq": 1
+              },
+              "callbacks_if0": {
+                "eq": 3
+              },
+              "callbacks_b": {
+                "eq": 100004
+              },
+              "rearmed": {
+                "eq": 3
+              },
+              "reenabled": {
                 "eq": 1
               },
               "ok": {

@@ -1522,8 +1522,10 @@ class F1RecordTests(unittest.TestCase):
             'case=ledger cycles=100 live_before=12 live_after=12 claims=100 releases=100 device_writes=0 mappings=0 buffers=0 ok=1',
             'case=resources buffers_allocated=100 buffers_freed=100 mappings=0 callbacks_pending=0 states=claimed,active,quiescing,released',
             'case=quarantine owner=registry-quarantine other_owner=registry-retry generation=101 idle=-14 release=-22 retry=-22 retained=1 device_writes=0',
-            'case=shared_irq irq=11 boundary=production_shadow frame=synthetic physical_unmasks=0 device_writes=0 callbacks_a=2 callbacks_b=1003',
-            'case=stuck_irq owner=fixture-b generation=1 passes=1003 unclaimed=1000 quarantined=1 eois=1003 removed_a=1 masked=1 ok=1',
+            'case=shared_irq irq=11 boundary=production_shadow frame=synthetic physical_unmasks=0 device_writes=0 callbacks_a=2 callbacks_b=3',
+            # fx-irqchain round 2: the stuck line by Linux note_interrupt's numbers, then polled and re-enabled.
+            'case=stuck_irq owner=fixture-b window=100000 threshold=99900 restarts=3 passes=100000 unclaimed=100000 counted=99998 disabled=1 quarantined=0 masked=1 eois=100000 ok=1',
+            'case=stuck_irq_poll owner=fixture-b gap_ms=100 poll_ms=100 lease_active=1 reported=1 polls=3 claimed=1 callbacks_if0=3 callbacks_b=100004 rearmed=3 reenabled=1 ok=1',
             # fx-irqchain: a pass deferred past the interrupt, on the latch model and through core/work.c with its ring full.
             'case=deferred_irq irq=10 latch=model budget_us=200 callbacks_c=1 callbacks_d=1 held=1 resumed=1 quarantined=0 ok=1',
             'case=deferred_irq_ring_full irq=10 latch=production ring=64 capacity=64 entries=64 entries_first=0 entries_run=64 worker=1 held=1 resumed=1 quarantined=0 ok=1',

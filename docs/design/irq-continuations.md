@@ -6,6 +6,10 @@ rounds 2 and 3 (`docs/design/win32-personality-contract.md`, "Round 2" and
 `kwork_latch_raise`) and used it for the lease input wake, the PS/2 hand-off
 and the COM continuation. Host evidence: `docs/validation/fx-irqchain.md`.
 
+Sections 1 to 8 are round 1 (2026-11-27). Section 9 is round 2 (2026-11-28),
+the lead's answers to the four decisions of section 8; where it changes a
+statement of an earlier section, that statement carries a note.
+
 ## 1. The defect
 
 `kwork_queue` (`core/work.c`) needs one of the 64 slots of the device work
@@ -133,7 +137,9 @@ IC-2. **Quarantine of a line stays for two causes only**: the unclaimed-pass
    claim (`chain_service`: wrong type, range, owner or state, "corruption of
    the line itself"). The detector's threshold is unchanged; section 6
    compares it with Linux and states the difference as a decision for the
-   lead.
+   lead. (Round 2, R2-1: the detector is Linux's; a tripped line is disabled
+   and polled, not quarantined. Quarantine stays for the corrupt record
+   only.)
 IC-3. **The chain's detach report is one latch per line.**
    `detach_latch[16]`, `KWORK_LATCH(chain_detached_report, irq)`, set with
    the continuation's.
@@ -175,7 +181,8 @@ IC-7. **The EMU10K1 port's `schedule_work` is a latch per context.**
    modules") holds. `docs/design/kernel-modules.md` plans `EMU10K1.CKM`; that
    step needs a latch a module may own (an exported raise with a cancel and
    a flush, as `kwork_cancel_matching`/`kwork_flush_matching` are for ring
-   entries). It is a decision for the lead (section 8).
+   entries). It is a decision for the lead (section 8). (Round 2, R2-2: the
+   latch has an exported cancel and flush.)
 IC-8. **Three callers stay on ring entries**, with the reason in section 5:
    `kwait_wake_irq`/`wait_irq_work` (the refusal is repaired by the queue's
    notification timer, which no longer depends on the ring), the periodic
@@ -191,6 +198,8 @@ IC-10. **The `[cpu] deferred` record's `coalesced` number includes latch
    would read about half. The record's format is unchanged. The replay of
    that trial (`tests/host/t23_vm_clock_test.c`) reads the same sum: its
    f0-46 control gives 2.41 a millisecond (2.40 before this change).
+   (Round 2, R2-3: `coalesced=` is the ring's count again and the folds have
+   their own field, `latch_folds=`.)
 
 No number is new: no syscall, no ABI record, no user-visible string. The
 symbol audit of the EMU10K1 objects (`tests/host/audio/emu10k1_symbols.py`,
@@ -236,7 +245,8 @@ worker's next turn. For the following waiters of the same queue
 `wait_irq_work` re-arms the timer inside the timer service, whose own
 continuation (`ktimer_tick` in `timer_work`) transfers it at once: one waiter
 per latch turn, no further tick. The bound is one tick plus the worker's
-turns, independent of the ring.
+turns, independent of the ring. (Round 2, R2-4: the fallback raises the timer
+latch itself; the tick is no longer in the bound.)
 
 DRM thread wake and EMU10K1 work: `lk.thread_pending`, respectively
 `c->queued_work`, is set in the caller's interrupts-off section before the
@@ -254,7 +264,7 @@ raise and read by the callback.
 | `core/sync.c` `timer_rearm_refused` -> `timer_refused_work` | ignored; the record stayed in its ring until another timer was refused | no: a timer is recorded once, the `[kmod] rearm_refused` record can stay unwritten | latch (IC-5) |
 | `drivers/video/linuxdrm/irq_kernel.c` `lk_thread_queue` -> `lk_thread_worker` | `-ENOMEM` with the shared line held; the layer disabled the action | no: the line stays masked for every member until the module's `free_irq` | latch (IC-6) |
 | `drivers/emu10k1/port.c` `emu_linux_work_submit` -> `work_run` | context error `-EIO`, the card inhibited | no: device lost until the driver restarts | latch per context (IC-7) |
-| `core/sync.c` `kwait_wake_irq`, `wait_irq_work` -> `wait_irq_deferred` | the queue's `notification` timer armed for the current tick | yes, after IC-4: the timer service no longer needs the ring; bound one tick plus the worker's turns (section 4) | none |
+| `core/sync.c` `kwait_wake_irq`, `wait_irq_work` -> `wait_irq_deferred` | the queue's `notification` timer armed for the current tick | yes, after IC-4: the timer service no longer needs the ring; bound one tick plus the worker's turns (section 4) | none in round 1; round 2 (R2-4): the refusal also raises the timer latch, so the bound is the worker's turns |
 | `arch/pic_pit.c` `timer_irq` -> `shared_tick_work` | ignored | yes: periodic (every 100 ticks), its work is `proc_notify()` and the shared page, both of which read the current state; a refused period costs one more period | none |
 | `audio/vm_source.c` `audio_vm_output_poll` -> `output_log` | result checked: `pending->queued = false`, the next poll asks again | yes: a once-a-second diagnostic snapshot of cumulative counters with its own retry | none |
 | `probes/registry_probe.c` `deferred_pass` -> `fixture_fill` (new) | never refused: the probe stops at 64 pending | yes: test entries that fill the ring | new |
@@ -320,6 +330,8 @@ between, CiukiOS accumulates them without limit in time and quarantines at
 the 1000th; Linux restarts its count whenever two unhandled interrupts are
 more than 100 ms apart and never trips. CiukiOS also has no poll after the
 trip. Neither is changed here (IC-2); section 8 states the decision.
+(Round 2, R2-1, section 9.2: both differences are removed; the table's left
+column describes the code before round 2.)
 
 ## 7. The registry boot probe
 
@@ -422,3 +434,288 @@ harmless).
    ring (section 4): the fallback could raise the timer latch itself after
    arming the notification for the current tick. Not done: the directive
    asks for the timer service as a latch, and the remaining bound is 1 ms.
+
+## 9. Round 2 (2026-11-28): the lead's four decisions
+
+Directive, "Round 2 (2026-11-27 23:45, lead decisions)". Sources read on
+2026-11-27 and 2026-11-28 from
+`https://raw.githubusercontent.com/torvalds/linux/v6.12/<path>`:
+`kernel/irq/spurious.c`, `kernel/irq/manage.c`, `kernel/irq/chip.c`,
+`kernel/irq/handle.c`, `kernel/workqueue.c`.
+
+### 9.1 Decisions
+
+R2-1. **The stuck-line detector is Linux `note_interrupt`, and a disabled
+   line is polled as `poll_spurious_irqs` polls it** (9.2). It replaces the
+   rule of 1000 consecutive unclaimed passes and its consequence (line
+   masked for the boot, every member's lease quarantined).
+R2-2. **A latch may be owned by a module**: `kwork_latch_raise` is exported
+   and retains; `kwork_latch_cancel`, `kwork_latch_flush` and
+   `kwork_latch_cancel_sync` are its releases (9.3). EMU10K1 uses them.
+R2-3. **`[cpu] deferred` prints `coalesced=` (ring) and `latch_folds=`
+   (latches) apart** (9.4).
+R2-4. **`kwait_wake_irq` with a full ring raises the timer latch itself**
+   (9.5).
+
+### 9.2 The detector and the poll
+
+Linux v6.12 `kernel/irq/spurious.c`, and what `core/registry.c` does for each
+statement. A "pass" is one call of every member of the line
+(`chain_pass`); `claimed` is a member's `true` (Linux `IRQ_HANDLED`),
+`pending` is a member that published an asynchronous delivery
+(`irq_chain_pending`) or a thread hold (`irq_chain_thread_hold`): Linux
+`IRQ_WAKE_THREAD`. `stats.async_handled` is Linux `desc->threads_handled`
+(`kernel/irq/manage.c` `irq_thread`: `if (action_ret == IRQ_HANDLED)
+atomic_inc(&desc->threads_handled);`): a delivery or thread completed as
+recognised.
+
+| Linux `note_interrupt` | CiukiOS `chain_note` |
+| --- | --- |
+| `if (desc->istate & IRQS_POLL_INPROGRESS \|\| irq_settings_is_polled(desc)) return;` | `if (c->polling) return;` a poll pass is not judged |
+| `if (action_ret & IRQ_WAKE_THREAD) { if (action_ret == IRQ_WAKE_THREAD) { if (!(desc->threads_handled_last & SPURIOUS_DEFERRED)) { desc->threads_handled_last \|= SPURIOUS_DEFERRED; return; }` | `pending && !claimed`: the first such pass sets `spurious_deferred` and returns |
+| `handled = atomic_read(&desc->threads_handled); handled \|= SPURIOUS_DEFERRED; if (handled != desc->threads_handled_last) { action_ret = IRQ_HANDLED; desc->threads_handled_last = handled; } else { action_ret = IRQ_NONE; }` | later ones compare `stats.async_handled` with `threads_handled_last`: changed is handled (and remembered), unchanged is unhandled; the deferred bit stays set |
+| `} else { desc->threads_handled_last &= ~SPURIOUS_DEFERRED; }` | `pending && claimed`: `spurious_deferred = false` |
+| `if (unlikely(action_ret == IRQ_NONE)) { if (time_after(jiffies, desc->last_unhandled + HZ/10)) desc->irqs_unhandled = 1; else desc->irqs_unhandled++; desc->last_unhandled = jiffies; }` | the same with the 1 ms tick: `(int64_t)(now - (last_unhandled + IRQ_CHAIN_GAP_MS)) > 0` restarts the count at 1 |
+| `if (likely(!desc->irqs_unhandled)) return;` | the same: a line with no unhandled interrupt is not counted |
+| `desc->irq_count++; if (likely(desc->irq_count < 100000)) return; desc->irq_count = 0;` | `IRQ_CHAIN_WINDOW` 100000 |
+| `if (unlikely(desc->irqs_unhandled > 99900)) { __report_bad_irq(desc, action_ret); printk(KERN_EMERG "Disabling IRQ #%d\n", irq); desc->istate \|= IRQS_SPURIOUS_DISABLED; desc->depth++; irq_disable(desc); mod_timer(&poll_spurious_irq_timer, jiffies + POLL_SPURIOUS_IRQ_INTERVAL); }` | `IRQ_CHAIN_UNHANDLED` 99900; `chain_disable`: mask, `stats.disabled`, the record below, the poll timer armed for `IRQ_CHAIN_POLL_MS` (100) later |
+| `desc->irqs_unhandled = 0;` | the same |
+
+Not taken from `note_interrupt`: `bad_action_ret` (a member answers a C
+`bool`, there is no bogus value) and `try_misrouted_irq` (the `irqfixup` and
+`irqpoll` boot options, off by default in Linux).
+
+The comment of the 100 ms rule is the reason for the whole change: "If we
+are seeing only the odd spurious IRQ caused by bus asynchronicity then don't
+eventually trigger an error, otherwise the counter becomes a doomsday timer
+for otherwise working systems". The rule this replaces was that timer:
+1000 unclaimed passes at any rate, with no claimed pass between them, took
+the line and every device on it for the boot.
+
+**The disabled state.** `stats.disabled` (Linux `IRQS_SPURIOUS_DISABLED`):
+
+- the line is masked at the PIC and stays masked: `chain_irq` returns at
+  once for an interrupt the PIC had latched (Linux `kernel/irq/chip.c`
+  `handle_level_irq`: `if (unlikely(!desc->action ||
+  irqd_irq_disabled(&desc->irq_data))) { desc->istate |= IRQS_PENDING; goto
+  out_unlock; }`), a deferred pass's continuation and the end of a thread
+  hold do not unmask it (`kernel/irq/manage.c` `irq_finalize_oneshot`:
+  `!irqd_irq_disabled(&desc->irq_data)`);
+- the members stay attached and their leases stay `ACTIVE`: nothing is
+  quarantined, no driver is told anything, no driver changes;
+- the record is written once per attached member by the line's latch (the
+  trip masks, sets `deferred` and raises `chain_latch`, like any deferral):
+  `[irq] quarantined irq=<n> owner=<name> unclaimed=<u> window=100000
+  mode=poll`, `<u>` the unhandled count that tripped (99,901 to 100,000).
+  The record name is kept (lead decision); `mode=poll` distinguishes it
+  from the final quarantine, `mode=masked`, whose `unclaimed` and `window`
+  are the detector's counts at that instant. The mode and the count are the
+  event's (`report_poll`, `tripped`), not the line's state when the worker
+  writes the record: a member added between the trip and that turn has
+  enabled the line again (below), and the record is still the trip's, for
+  every member then attached.
+
+`chain_note` runs with interrupts off wherever the pass ends, as
+`note_interrupt` runs under `desc->lock`: in the interrupt, and in the
+continuation of a pass that exceeded its budget (`chain_resume` takes the
+section around `chain_finish`; `irq_chain_thread_complete` and
+`irq_chain_resolve_pending` change `async_handled` from any context). An
+interrupt therefore never finds a line disabled with the window's counts
+still standing or its poll not yet armed.
+
+**The poll.** Linux: `static void poll_spurious_irqs(struct timer_list
+*unused) { ... for_each_irq_desc(i, desc) { ... if (!(state &
+IRQS_SPURIOUS_DISABLED)) continue; local_irq_disable(); try_one_irq(desc,
+true); local_irq_enable(); } ... mod_timer(&poll_spurious_irq_timer, jiffies
++ POLL_SPURIOUS_IRQ_INTERVAL); }` with `#define POLL_SPURIOUS_IRQ_INTERVAL
+(HZ/10)`, and `try_one_irq` sets `IRQS_POLL_INPROGRESS` and calls
+`handle_irq_event(desc)`: every action through the interrupt's own path.
+
+CiukiOS: one `ktimer` for all lines (`chain_poll_timer`). Its callback runs
+in the timer service, which may not yield, so it only raises
+`chain_poll_latch`; that latch's turn (`chain_poll_work`) makes, for each
+disabled line that has a member, one pass with interrupts off
+(`chain_pass(irq, true)`: the same function as the interrupt's pass, with
+`polling` set), yields between lines and arms the timer for 100 ms later.
+Both steps are latches, so a full work ring delays the poll by turns, not
+by ticks, and cannot drop it. A poll pass that exceeds the interrupt budget
+(`CRIT_BUDGET_US`) is continued by `chain_resume` like an interrupt's and
+leaves the line masked. A member's handler needs no change: it is called as
+in an interrupt (IF clear, one pass, its own source only).
+
+Differences from Linux that remain, each deliberate:
+
+| | Linux | CiukiOS | Why |
+| --- | --- | --- | --- |
+| Re-arming the poll | unconditional once a line was disabled | while a disabled line has a member | a line whose members are all removed has nothing to call; `irq_chain_add` re-enables the line anyway |
+| Lines polled | shared actions only (`IRQF_SHARED`, not `__IRQF_TIMER`, not per-CPU, not nested) | every chain line | the chain holds only shareable PCI lines (`irq_chain_add` requires a shareable claim) |
+| Context of the poll | timer softirq | the device worker (two latch turns) | CiukiOS runs expired timers there (F0-46) |
+| Report | `__report_bad_irq`: "nobody cared", stack dump, handler list, at most 100 times | one `[irq] quarantined ... mode=poll` record per member | the record the trial analyses already read |
+
+**Re-enabling.** Linux `kernel/irq/manage.c` `__setup_irq`: "Reset broken
+irq detection when installing new handler" (`desc->irq_count = 0;
+desc->irqs_unhandled = 0;`) and "Check whether we disabled the irq via the
+spurious handler before. Reenable it and give it another chance." (`if
+(shared && (desc->istate & IRQS_SPURIOUS_DISABLED)) { desc->istate &=
+~IRQS_SPURIOUS_DISABLED; __enable_irq(desc); }`; the non-shared path clears
+the flag as well). `irq_chain_add` does the same: both counts to zero,
+`disabled` cleared, the line unmasked (at once, or by the continuation or
+the thread completion that still holds it). This is the path by which a
+device that asserted without a driver gets its line back when its driver
+attaches. If the line is still stuck it is disabled again after the next
+window (host test: `disables == 2`).
+
+**What quarantine still means.** `stats.quarantined`: a member record that
+no longer matches its registry claim (`chain_service`). Unchanged: masked
+for the boot, every member's lease quarantined, members detached,
+`irq_chain_add` refused. A poll pass finds such a record too.
+
+**Cost of the trip.** A stuck line now makes 100,000 passes before it is
+disabled instead of 1000. With the per-member budget of the chain (a pass
+is bounded by `CRIT_BUDGET_US`, 100 us, before it defers) the worst case is
+about 10 s of interrupt time; a typical empty pass on the trial machine is a
+few microseconds per member (well under a second in all). This is Linux's
+behaviour and was named in round 1's option (c).
+
+### 9.3 A latch a module may own
+
+Linux v6.12 `kernel/workqueue.c`:
+
+- `cancel_work` (`__cancel_work(work, 0)`: `work_grab_pending`, then
+  `set_work_pool_and_clear_pending`): "If @work is pending, it's dequeued";
+  it does not wait.
+- `flush_work`: "wait for a work to finish executing the last queueing
+  instance ... Wait until @work has finished execution. @work is guaranteed
+  to be idle on return if it hasn't been requeued since flush started.
+  Return: %true if flush_work() waited for the work to finish execution,
+  %false if it was already idle."
+- `cancel_work_sync` (`__cancel_work_sync`: `ret = __cancel_work(work,
+  cflags | WORK_CANCEL_DISABLE); ... if (wq_online) __flush_work(work,
+  true); if (!(cflags & WORK_CANCEL_DISABLE)) enable_work(work); return
+  ret;`): "Cancel @work and wait for its execution to finish. This function
+  can be used even if the work re-queues itself or migrates to another
+  workqueue. On return from this function, @work is guaranteed to be not
+  pending or executing on any CPU as long as there aren't racing enqueues.
+  ... Returns %true if @work was pending, %false otherwise." The work is
+  disabled for the duration, which is how a self-requeueing work is caught.
+
+`ciuki/work.h`, `core/work.c`:
+
+| Call | Context | Does | Returns |
+| --- | --- | --- | --- |
+| `kwork_latch_raise` (exported, `CKM_EXPORT_RETAINS(kwork, kwork_latch_cancel_sync)`) | any | as before; a raise while the owner's `cancel_sync` waits is dropped and counted (`latch_dropped`) | nothing |
+| `kwork_latch_cancel` (exported) | any | takes a raised latch off the list (`latch_cancelled`); a running callback is not touched | whether it was raised |
+| `kwork_latch_flush` (exported) | task | waits, at most 1 s, for the turn that is raised and the callback that is running at the call; a turn raised later is not waited for | true when that work finished or the latch was idle; false on timeout or from the work thread when there is something to wait for |
+| `kwork_latch_cancel_sync` (exported) | task | disables the latch, withdraws it, waits at most 1 s for a running callback, enables it again | true when the latch is neither raised nor running on return; false on timeout or from the work thread for the callback it is running |
+
+Linux returns "was pending" (`cancel_work_sync`) and "waited" (`flush_work`).
+The two waits here return "quiet", as `ktimer_shutdown_sync` and
+`kwork_flush_matching` do: an unload needs to know that nothing of the
+module can still run; "was raised" is `kwork_latch_cancel`'s answer. The
+waits are bounded to one second (Linux waits without bound); a module whose
+callback does not return is refused its unload by the scan, below.
+
+The waits keep no record of the waiter in `core/work.c`: a flush waits on a
+predicate over the latch's own count of settled turns (`settled`: turns that
+ran to their end or were withdrawn; the worker adds one in the same
+interrupts-off section that ends "running"), a cancel-and-wait on "this
+latch's callback is not running". A task destroyed while it waits therefore
+leaves nothing behind in the work queue (its wait is unlinked by
+`ksync_task_exit`). One state does outlive such a task: the disable depth of
+`kwork_latch_cancel_sync`, so a caller destroyed inside that wait (at most
+one second) leaves the latch disabled until its owner is unloaded; Linux's
+`cancel_work_sync` cannot be interrupted at all. The latch must stay valid
+while it is raised, while its callback runs and during a wait.
+
+**Unload.** `kwork_references(lo, hi)` (KM10.7) counts a raised latch whose
+node, callback or argument lies in the module, and the running one (the
+node is new in round 2; callback and argument were counted). The build
+refuses a module that imports `kwork_latch_raise` without
+`kwork_latch_cancel_sync` (`scripts/kmod_exports.py` `check_retains`: the
+`kwork` table has its scanner and the release is an export). A module's
+exit therefore is: stop the interrupt source, `kwork_latch_cancel_sync` each
+latch, and the scan finds nothing.
+
+**Users.**
+
+| Latch | Storage | Round 2 |
+| --- | --- | --- |
+| `drivers/emu10k1/port.c` `work_latch[3]` | built in today, module storage after the `EMU10K1.CKM` step | `emu_linux_work_cancel` (upstream's `cancel_work_sync`: `emu10k1.c` `snd_emu10k1_suspend`, `emu10k1_main.c` `snd_emu10k1_free`) also withdraws the raised latch (`kwork_latch_cancel`); its callers hold the platform mutex every work function runs under, so the function is not running. The release (`native.c` `emu10k1_restore`, after the context is gone and the mutex dropped) calls `emu_linux_work_shutdown` = `kwork_latch_cancel_sync`. The release's result is unchanged |
+| `drivers/video/linuxdrm/irq_kernel.c` `lk_thread_latch` | kernel (the file is kernel platform, `scripts/build_kernel.py`); its callback enters the display module | `lk_thread_complete` withdraws a turn still owed for the hold it ends (`kwork_latch_cancel`), as it cancelled the ring entry before round 1. No wait: the callback enters the module only under the render3d lock with the device active |
+| `core/registry.c` (`chain_latch`, `detach_latch`, `chain_poll_latch`), `core/sync.c` (`timer_latch`, `timer_refused_latch`), `drivers/i8042.c`, `drivers/com.c`, `proc/lease_input.c` | kernel, callbacks in the kernel | none needed: nothing of theirs is unloaded |
+
+No module (`.CKM`) uses a latch today (checked: every `kwork_latch` user is
+in a file `scripts/build_kernel.py` links into `VMM.ELF`).
+
+### 9.4 `[cpu] deferred`
+
+```
+[cpu] deferred max_turn_us=%llu max_service_us=%llu coalesced=%llu latch_folds=%llu turn_violations=%llu service_violations=%llu
+```
+
+`coalesced` is `kwork_stats.coalesced` (ring) and `latch_folds` is
+`kwork_stats.latch_coalesced`. IC-10's sum is undone. The record's schema
+changes by one key (`apps/hwreport/log_schema.inc` is regenerated by the
+lead; `scripts/gen_log_schema.py --check` fails until then, 9.7).
+
+### 9.5 `kwait_wake_irq` with a full ring
+
+`core/sync.c` `wait_irq_request` (the one place that asks for a queue's next
+notification turn, from `kwait_wake_irq` and from `wait_irq_work`): when
+`kwork_queue` refuses, `ktimer_arm(&q->notification, g_ticks, ...)` as
+before and then `kwork_latch_raise(&timer_latch)`. `timer_work` transfers
+expired timers first when its turn finds the due FIFO empty, so that turn
+serves the notification. The interrupt does no timer-tree work beyond its
+own arm (the transfer of at most `KTIMER_IRQ_BATCH` entries stays in the
+worker). Contract: `execution-abi.md`, F0-46 Amendment 3.
+
+Linux has no bounded queue between an interrupt's wake and the sleeper
+(`kernel/sched/core.c` `try_to_wake_up`); the nearest thing, the expired
+timer service, is the pending bit quoted in section 2.
+
+### 9.6 The registry boot probe
+
+The shadow chain's clock and timer are boundaries too
+(`deadline_after_ms` -> the fixture's virtual tick, `ktimer_arm` -> a record
+of the armed poll), so the 100 ms rules do not depend on how long the boot's
+passes take. `stuck_fixture`, on the shadow line with member `fixture-b`
+alone:
+
+1. three unclaimed passes 101 ms apart: each leaves the unhandled count at 1;
+2. 99,997 more with no gap: the 100,000th interrupt counted finds 99,998
+   unclaimed and disables the line, at that pass and not before; one mask
+   write; the member's lease `ACTIVE`; the poll armed for 100 ms later; one
+   `[irq] quarantined ... unclaimed=99998 window=100000 mode=poll` record;
+3. a latched dispatch runs nothing;
+4. three polls (the timer's callback, then the poll latch's turn): the
+   member called with interrupts off each time, the third one claimed, the
+   timer armed again each time, the detector's counts untouched;
+5. a new member re-enables the line (unmasked, a claimed pass served).
+
+Records (probe `registry`, event `DATA`); `shared_irq` now reports
+`callbacks_b=3` (it is written before the stuck fixture):
+
+```
+case=stuck_irq owner=fixture-b window=100000 threshold=99900 restarts=3 passes=100000 unclaimed=100000 counted=99998 disabled=1 quarantined=0 masked=1 eois=100000 ok=1
+case=stuck_irq_poll owner=fixture-b gap_ms=100 poll_ms=100 lease_active=1 reported=1 polls=3 claimed=1 callbacks_if0=3 callbacks_b=100004 rearmed=3 reenabled=1 ok=1
+```
+
+The QEMU check is the one of section 7 (the three `registry` cases of
+`f1-input`); `tests/suites/f1-input.json` requires the two records above
+exactly once with these values. The probe now makes 100,000 fixture passes
+instead of 1000; the cases keep their 120 s timeout, which the lead should
+confirm on the first run (the host harness makes them in well under a
+second).
+
+### 9.7 For the lead
+
+1. `apps/hwreport/log_schema.inc` must be regenerated
+   (`python3 scripts/gen_log_schema.py`): `[cpu] deferred` gains
+   `latch_folds=`, `[irq] quarantined` gains `window=` and `mode=`, and the
+   probe's `stuck_irq` record changes and `stuck_irq_poll` is new.
+2. The trial analyses and tools that read `[irq] quarantined` should treat
+   `mode=poll` as "line disabled by the detector, devices polled", not as
+   devices lost.
+3. `irq_chain_add` on a disabled line re-enables it (Linux `__setup_irq`).
+   It is part of the same Linux mechanism and was not named in the
+   decision; stated here in case the lead wants the line to stay polled.

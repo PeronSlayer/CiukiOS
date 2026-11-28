@@ -226,6 +226,11 @@ void kwork_yield(void) { CHECK(false); }
 bool kwork_queue(void (*fn)(void *), void *arg) { (void)fn; (void)arg; CHECK(false); return false; }
 struct kwork_latch;
 void kwork_latch_raise(struct kwork_latch *latch) { (void)latch; CHECK(false); }   /* fx-irqchain: registry.c's chain latches, unused here */
+/* fx-irqchain round 2: registry.c's poll timer of a disabled line, unused here. */
+struct ktimer;
+void ktimer_arm(struct ktimer *t, uint64_t deadline, unsigned kind, void *owner, const uint32_t *generation,
+                void (*fn)(void *, uint32_t, unsigned))
+{ (void)t; (void)deadline; (void)kind; (void)owner; (void)generation; (void)fn; CHECK(false); }
 
 void tss_set_kernel_stack(uint32_t x) { esp0 = x; }
 uint64_t deadline_after_ms(uint32_t ms) { return g_ticks + ms; }

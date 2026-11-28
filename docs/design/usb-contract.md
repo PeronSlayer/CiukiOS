@@ -404,7 +404,12 @@ quarantines the line: mask before EOI and never rearm. (Until fx-irqchain,
 2026-11-27, a continuation refused by a full work ring did too; the
 continuation is now the line's latch and cannot be refused,
 `docs/design/irq-continuations.md`. A stale, released or quarantined lease
-of one member detaches that member only.) Removing the last member also keeps the
+of one member detaches that member only. Since fx-irqchain round 2,
+2026-11-28, the stuck threshold is Linux's and does not quarantine: more
+than 99,900 unhandled of 100,000 interrupts disable the line, which stays
+masked while every member, a USB controller included, keeps its lease and
+its interrupt handler is called every 100 ms; `irq-continuations.md`
+section 9.) Removing the last member also keeps the
 line masked. Quarantine during deferral must not duplicate the mask or
 permit the queued continuation to unmask. Exclusive ISA handlers and
 spurious IRQ7/15 EOI rules retain their existing handling.

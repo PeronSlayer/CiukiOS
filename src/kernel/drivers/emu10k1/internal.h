@@ -52,6 +52,9 @@ extern struct emu_linux_context *emu_linux_active;
 struct emu_linux_context *emu_linux_context(struct audio_dma_device *);
 void emu_linux_scope_enter(struct emu_linux_context *);
 void emu_linux_scope_leave(void);
+/* fx-irqchain round 2: the context's work latch quiet (not raised, not
+ * running) on a true return; call without the platform mutex (port.c). */
+bool emu_linux_work_shutdown(struct emu_linux_context *);
 int emu_linux_create(struct emu_linux_context *);
 int emu_linux_codec_prepare(struct emu_linux_context *);
 const struct snd_emu_chip_details *emu_linux_capability(const struct pci_func *);

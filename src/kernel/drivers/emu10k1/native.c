@@ -386,7 +386,14 @@ int emu10k1_restore(struct audio_dma_device *d)
         for(struct emu_linux_allocation *a=c->allocations;a;a=a->next)
             if(a->claim>=0)registry_quarantine(a->claim,a->claim_generation);
     }
-    leave();return e;
+    leave();
+    /* fx-irqchain round 2: the released context's work latch withdrawn and
+     * its callback returned (Linux cancel_work_sync), after the mutex the
+     * callback takes. The release's result is unchanged: a latch still busy
+     * after the bounded wait is what the module unload scan refuses on
+     * (KM10.7 kwork_references). */
+    if(!e)(void)emu_linux_work_shutdown(c);
+    return e;
 }
 int emu10k1_power_suspend(struct audio_dma_device *d)
 {

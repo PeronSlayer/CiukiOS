@@ -93,10 +93,11 @@ static struct task *replay_task(const char *, void (*)(void *), void *, enum tas
 #undef task_create_kernel
 /* The production DSP timeline constants (DOSVM_AUDIO_TURN/SLICE/BACKLOG). */
 #include "../../src/kernel/vm/dosvm_audio_state.h"
-/* The [cpu] deferred record's coalesced number (core/cpustat.c): ring entries
- * that found their request pending plus latch raises folded into a set bit.
- * fx-irqchain made the timer service's per-tick request a latch, so in the
- * f0-46 control one of the two per-tick works now folds there. */
+/* The trial's [cpu] deferred coalesced number counted ring entries that found
+ * their request pending. fx-irqchain made the timer service's per-tick
+ * request a latch, so in the f0-46 control one of the two per-tick works now
+ * folds there: the same quantity is the record's coalesced= plus its
+ * latch_folds= (round 2, core/cpustat.c prints them apart). */
 static uint64_t vm_work_coalesced(void) { return stats.coalesced + stats.latch_coalesced; }
 #define DEVICE_TICK_US 4u
 void w32_shared_tick(void) __attribute__((weak));
