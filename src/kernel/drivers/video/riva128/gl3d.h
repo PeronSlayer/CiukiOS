@@ -43,4 +43,22 @@ int riva128_3d_submit(unsigned process, unsigned generation, const void *pairs, 
  * 2D objects back, release the claim. Failure retains the session (retry). */
 int riva128_3d_close(unsigned process, unsigned generation);
 int riva128_3d_active(void);
+/* Plans the layout the open would use, without a side effect (the QUERY); same refusals. */
+int riva128_3d_query(struct nv3_3d_layout *out);
+/* The 2D owner is active and unquarantined, a 16 bpp mode of this display generation. */
+bool riva128_3d_available(uint32_t generation);
+/* The marker volume the 2D start was given (file I/O outside the presenter only). */
+void riva128_3d_bound_vfs(struct vfs **out);
+/* Presenter section for requests that run in the caller's thread (the DRM client's
+ * CONTROL and transfers): the exclusive drawing claim of a render3d job; -EBUSY while
+ * the desktop draws or a mode change is under way. Leave pairs with a successful enter. */
+int riva128_3d_enter(uint32_t generation);
+void riva128_3d_leave(void);
+/* Inside a section: bounded copy between a kernel buffer and a plane of the leased VRAM
+ * (region CIUKI_DRM_TEXTURE/FRONT/BACK/DEPTH, offset relative to it). -ESTALE: no open
+ * session; -EPERM: not its client/generation; -EINVAL: out of the plane. */
+int riva128_3d_transfer(unsigned process, unsigned generation, unsigned region, unsigned offset,
+                        void *buffer, unsigned bytes, bool write);
+/* Inside a section: the engine idle proof for the client's glFinish. */
+int riva128_3d_idle(unsigned process, unsigned generation);
 #endif

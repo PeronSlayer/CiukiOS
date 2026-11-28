@@ -14,7 +14,7 @@
       "signature_sha256": "c04af781e5232cca0df13c1b49db212e74c1fdc6510be8fd616725cd0f8053ba",
       "signature_key": "DSA 67DC86F2623FC5FD4BB5225D14706DBE1E4B4540",
       "signature_made": "2024-03-26T08:16:51+01:00",
-      "signature_status": "key not in the build host keyring: the OpenPGP signature was NOT verified; authenticity rests on the HTTPS download from x.org and on the member-by-member comparison below",
+      "signature_status": "VERIFIED 2026-11-28 (round 16, decision 5): `gpg --verify` reports a good signature by Olivier Fourdan <ofourdan@redhat.com>, fingerprint 67DC86F2623FC5FD4BB5225D14706DBE1E4B4540; the archive was downloaded from https://xorg.freedesktop.org/archive/individual/ (the www.x.org URLs redirect there) and its SHA-256 equals the pin; the public key was fetched by fingerprint from hkps://keys.openpgp.org and hkps://keyserver.ubuntu.com into a scratch keyring (the key's own fingerprint equals the one recorded here; the key is not in any web of trust, so authenticity of the signer rests on the key-server record and the member comparison below)",
       "role": "protocol headers X.h, Xmd.h, Xproto.h, Xprotostr.h, Xfuncproto.h, Xfuncs.h, Xosdefs.h, keysym.h, keysymdef.h",
       "archive_vendored": false,
       "members": {
@@ -28,7 +28,9 @@
         "include/X11/Xprotostr.h": "f3ea6f07d8f7e740da7dadab37d0ef8f6101658e52efab871460a1abc883c292",
         "include/X11/keysym.h": "1a6abb208e617e38ee069f8b014518c3c2815f6a4e46e0fb384a7bfff64405c4",
         "include/X11/keysymdef.h": "4ba0724695c817a08b4ea3a79c5e8a52e0798cc8d5906281b10f89dc6225208d"
-      }
+      },
+      "signature_key_file": "keys/olivier-fourdan-67DC86F2.asc",
+      "signature_file": "keys/xorgproto-2024.1.tar.xz.sig"
     },
     {
       "id": "libX11-1.8.12",
@@ -40,7 +42,7 @@
       "signature_sha256": "0c4831673ea1c89d4b716f8484ad2e9869bbb93f8bfab0f3c29f0049d9ff4949",
       "signature_key": "RSA 2F7DBCAD5B30E668BBD516C1CFDF148828C642A7",
       "signature_made": "2025-03-09T00:58:45+01:00",
-      "signature_status": "key not in the build host keyring: the OpenPGP signature was NOT verified; authenticity rests on the HTTPS download from x.org and on the member-by-member comparison below",
+      "signature_status": "VERIFIED 2026-11-28 (round 16, decision 5): `gpg --verify` reports a good signature by Alan Coopersmith <alan.coopersmith@oracle.com>, fingerprint 2F7DBCAD5B30E668BBD516C1CFDF148828C642A7 (signing subkey of primary key 4A193C06D35E7C670FA4EF0BA2FB9E081F2D130E); the archive was downloaded from https://xorg.freedesktop.org/archive/individual/ (the www.x.org URLs redirect there) and its SHA-256 equals the pin; the public key was fetched by fingerprint from hkps://keys.openpgp.org and hkps://keyserver.ubuntu.com into a scratch keyring (the key's own fingerprint equals the one recorded here; the key is not in any web of trust, so authenticity of the signer rests on the key-server record and the member comparison below)",
       "role": "client library headers Xlib.h, Xutil.h, Xresource.h",
       "archive_vendored": false,
       "members": {
@@ -48,7 +50,9 @@
         "include/X11/Xlib.h": "7430c535c4e2b0a31d002d5f9d8f21c6b9f7232e9aad2e297662b90c2591f64d",
         "include/X11/Xresource.h": "b752bc271822119a3cdea3227d2567c30a433bbaa8e34a9342c6207e6f2cbb68",
         "include/X11/Xutil.h": "cb4d55a41d9fa470f780d747b65ef6ef1df28f79334b5d2ed9c1b673a41708e4"
-      }
+      },
+      "signature_key_file": "keys/alan-coopersmith-4A193C06.asc",
+      "signature_file": "keys/libX11-1.8.12.tar.xz.sig"
     }
   ]
 }

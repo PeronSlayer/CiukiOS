@@ -23,7 +23,7 @@ ROOT = HERE.parents[1]
 RECIPE = runpy.run_path(str(HERE / 'build.py'))
 MESA = runpy.run_path(str(ROOT / 'sdk/mesa-historical/build.py'))
 # The whole public surface the embedding X server may call.
-EXPORT = re.compile(r'_?(GlxExtensionInit|ciuki_riva_(register|capture_count|capture_error|flush|reset))')
+EXPORT = re.compile(r'_?(GlxExtensionInit|ciuki_riva_(register|capture_count|capture_error|flush|reset|client_create|client_destroy|client_stats)|ciuki_riva_drm_(query|open|close))')
 PREFIX = 'gpuhist_riva128_'
 # target_pe.h drops _WIN32 after corecrt.h: with it the 2001 gl.h would give every
 # gl* entry __stdcall while the Mesa-internal callers in glx_varray.c have no
@@ -88,7 +88,7 @@ def build(out, *, profile, sdk=None):
     objects = []
     for name, source in jobs:
         obj = obj_dir / (name + '.o')
-        subprocess.run(['clang', *flags, '-c', str(source), '-o', str(obj)], check=True)
+        subprocess.run(['clang', *flags, *RECIPE['UNIT_FLAGS'].get(name, []), '-c', str(source), '-o', str(obj)], check=True)
         if profile == 'pe':
             MESA['isolate_coff_constants'](obj, name)
         objects.append(obj)

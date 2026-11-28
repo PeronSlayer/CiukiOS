@@ -63,7 +63,7 @@ class UtahNV03(unittest.TestCase):
         """Every unit of the selected configuration is linked; the only
         externals are libc/libm; the replaced loaders are really absent."""
         names = self.result['names']
-        self.assertEqual(len(names), 87)
+        self.assertEqual(len(names), 89)
         self.assertEqual(sum(n.startswith('m_') for n in names), 68)
         self.assertEqual(sum(n.startswith('n_') for n in names), 4)
         self.assertIn('ciuki_riva_glue', names)
@@ -133,11 +133,26 @@ class UtahInputs(unittest.TestCase):
             self.assertFalse(archive['archive_vendored'])
             for rel, digest in archive['members'].items():
                 listed['upstream/%s/%s' % (archive['id'], rel)] = digest
+        # round 16 (decision 5): the signature files and signer keys are pinned beside the members
+        keys = {rel: digest for rel, digest in sums.items() if rel.startswith('keys/')}
+        sums = {rel: digest for rel, digest in sums.items() if not rel.startswith('keys/')}
         self.assertEqual(listed, sums)
-        for rel, digest in sums.items():
+        for rel, digest in {**sums, **keys}.items():
             self.assertEqual(hashlib.sha256((pin / rel).read_bytes()).hexdigest(), digest, rel)
         on_disk = {p.relative_to(pin).as_posix() for p in (pin / 'upstream').rglob('*') if p.is_file()}
         self.assertEqual(on_disk, set(sums))
+        self.assertEqual({p.relative_to(pin).as_posix() for p in (pin / 'keys').rglob('*') if p.is_file()}, set(keys))
+        for archive in manifest['archives']:
+            self.assertTrue(archive['signature_status'].startswith('VERIFIED'), archive['id'])
+            self.assertEqual(keys[archive['signature_file']], archive['signature_sha256'])
+            self.assertIn(archive['signature_key_file'], keys)
+            fingerprint = archive['signature_key'].split()[-1]
+            if shutil.which('gpg'):
+                with tempfile.TemporaryDirectory(prefix='utah-gpg-', dir=self.parent()) as home:
+                    listing = subprocess.run(['gpg', '--homedir', home, '--with-colons', '--show-keys',
+                                              str(pin / archive['signature_key_file'])],
+                                             capture_output=True, text=True, check=True).stdout
+                self.assertIn(fingerprint, listing, archive['id'])
 
     def test_module_reads_no_host_x11_header(self):
         with tempfile.TemporaryDirectory(prefix='utah-deps-', dir=self.parent()) as tmp:
@@ -206,7 +221,7 @@ class UtahTargets(unittest.TestCase):
             folder = Path(tmp) / profile
             info = self.TARGET['build'](folder, profile=profile, sdk=sdk)
             self.assertEqual(info, json.loads((folder / 'manifest.json').read_text()))
-            self.assertEqual(info['units'], 87 + (profile == 'pe'))
+            self.assertEqual(info['units'], 89 + (profile == 'pe'))
             flags = info['flags']
             self.assertIn('-nostdinc', flags)
             self.assertIn('-mno-sse', flags)
@@ -217,7 +232,9 @@ class UtahTargets(unittest.TestCase):
             decoration = '_' if profile == 'pe' else ''
             self.assertEqual(info['exports'], sorted(decoration + n for n in (
                 'GlxExtensionInit', 'ciuki_riva_capture_count', 'ciuki_riva_capture_error',
-                'ciuki_riva_flush', 'ciuki_riva_register', 'ciuki_riva_reset')))
+                'ciuki_riva_flush', 'ciuki_riva_register', 'ciuki_riva_reset',
+                'ciuki_riva_client_create', 'ciuki_riva_client_destroy', 'ciuki_riva_client_stats',
+                'ciuki_riva_drm_close', 'ciuki_riva_drm_open', 'ciuki_riva_drm_query')))
             library = folder / info['library']
             definitions = self.TARGET['defined_globals'](library)
             allowed = decoration + 'gpuhist_riva128_'

@@ -145,20 +145,37 @@ static void accel_copy(int x1, int y1, int x2, int y2, int w, int h)
 }
 
 /* Checked CPU pixel for the original GetPixel/PutPixel/GetDepth/PutDepth.
- * The view is the leased frame-buffer window; a pixel outside it (or whose
- * buffer offset/pitch does not fit) reads zeros and writes to scratch. */
+ * The view is the client's shadow of the leased video memory (riva_client.c keeps it
+ * coherent); a pixel outside it, outside the plane's rows, in a buffer the CPU routines
+ * do not serve (texture, cache) or whose plane the client could not refresh reads zeros
+ * and writes to scratch. A queued stream is submitted first: the plane refresh must
+ * see everything the driver already recorded. */
 void *ciuki_riva_pixel(unsigned int which, unsigned int pitch, int x, int y, unsigned int bytes)
 {
     unsigned long long end;
-    if (x >= 0 && y >= 0 && which <= 4 && pitch && linear_base) {
+    if (x >= 0 && y >= 0 && which <= 2 && pitch && linear_base && (unsigned int)y < cfg.height) {
         end = (unsigned long long)buffer_offset[which] + (unsigned long long)pitch * (unsigned)y +
               ((unsigned long long)x + 1u) * bytes;
-        if (end <= (unsigned long long)linear_size)
-            return (char *)linear_base + buffer_offset[which] +
-                   (unsigned long long)pitch * (unsigned)y + (unsigned long long)x * bytes;
+        if (end <= (unsigned long long)linear_size &&
+            (unsigned long long)pitch * (unsigned)y + ((unsigned long long)x + 1u) * bytes <=
+                (unsigned long long)cfg.pitch_colour * cfg.height) {
+            int e = 0;
+            if (captured) e = ciuki_riva_flush();
+            if (!e && transport.cpu_plane) e = transport.cpu_plane(transport.ctx, which, (unsigned)y);
+            if (!e)
+                return (char *)linear_base + buffer_offset[which] +
+                       (unsigned long long)pitch * (unsigned)y + (unsigned long long)x * bytes;
+        }
     }
     memset(scratch_row, 0, sizeof(scratch_row));
     return scratch_row;
+}
+
+/* RIVA_TEX_BLOCK_ADDRESS (riva_glx.h, a counted build-copy edit): the texture heap base. */
+void *ciuki_riva_texture_base(void)
+{
+    if (transport.texture_touch) transport.texture_touch(transport.ctx);
+    return linear_base;
 }
 
 static int configure(const struct ciuki_riva_config *c)

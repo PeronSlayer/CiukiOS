@@ -12,3 +12,7 @@ ae2c275f8b7bf4705ef993b50a34ce7418fbbc4789bcb841237116b7c0271c82  upstream/xorgp
 f3ea6f07d8f7e740da7dadab37d0ef8f6101658e52efab871460a1abc883c292  upstream/xorgproto-2024.1/include/X11/Xprotostr.h
 1a6abb208e617e38ee069f8b014518c3c2815f6a4e46e0fb384a7bfff64405c4  upstream/xorgproto-2024.1/include/X11/keysym.h
 4ba0724695c817a08b4ea3a79c5e8a52e0798cc8d5906281b10f89dc6225208d  upstream/xorgproto-2024.1/include/X11/keysymdef.h
+e35294104c64a3a0188273440eddb2aec15726d4c50118e69a12cc24dd40d551  keys/alan-coopersmith-4A193C06.asc
+0c4831673ea1c89d4b716f8484ad2e9869bbb93f8bfab0f3c29f0049d9ff4949  keys/libX11-1.8.12.tar.xz.sig
+39b9f7a1ee1c16d51a1f4b102e0cebf8f83c6e3e56a3934a0e4acb2e432bce4a  keys/olivier-fourdan-67DC86F2.asc
+c04af781e5232cca0df13c1b49db212e74c1fdc6510be8fd616725cd0f8053ba  keys/xorgproto-2024.1.tar.xz.sig

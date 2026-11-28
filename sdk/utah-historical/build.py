@@ -118,6 +118,10 @@ ciuki_riva_putf(CIUKI_RIVA_OFF(CIUKI_RIVA_BASE_3D, RivaTexturedTriangle03, Textu
 }
 '''
     header.write_text(text[:start] + capture + text[stop:])
+    # Texture heap: RIVA_TEX_BLOCK_ADDRESS is the driver's only CPU path into the heap (texel
+    # loads, default textures); it goes through the glue, which arms the client's diff.
+    replace(header, '#define RIVA_TEX_BLOCK_ADDRESS(b)   ((char *)(GLXSYM(vgaLinearBase) + RIVA_TEX_BLOCK_OFFSET(b)))',
+            '#define RIVA_TEX_BLOCK_ADDRESS(b)   ((char *)((char *)ciuki_riva_texture_base() + RIVA_TEX_BLOCK_OFFSET(b)))')
     # CPU access: the upstream clip tests use || where && is meant (always true),
     # and the row address is unbounded. Fix the test, bound the access.
     glx = nv / 'riva_glx.c'
@@ -218,7 +222,14 @@ def unit_jobs(tree, gen):
     for name in NV_UNITS:
         jobs.append(('n_' + name, tree / 'servGL/hwglx/nv' / (name + '.c')))
     jobs.append(('ciuki_riva_glue', HERE / 'riva_glue.c'))
+    jobs.append(('ciuki_riva_client', HERE / 'riva_client.c'))
+    jobs.append(('ciuki_riva_wire', HERE / 'riva_wire.c'))
     return jobs
+
+
+# Units that need more than the shared include set: the DRM exchange adapter reads the kernel's
+# abi.h (the private -I keeps the kernel's include root away from the 2001 sources).
+UNIT_FLAGS = {'ciuki_riva_wire': ['-I', str(ROOT / 'src/kernel/include')]}
 
 
 def compile_all(out, tree, *, extra_flags=(), cc='clang'):
@@ -231,7 +242,7 @@ def compile_all(out, tree, *, extra_flags=(), cc='clang'):
     obj_dir.mkdir(exist_ok=True)
     for name, source in unit_jobs(tree, gen):
         obj = obj_dir / (name + '.o')
-        subprocess.run([cc, *flags, '-c', str(source), '-o', str(obj)], check=True)
+        subprocess.run([cc, *flags, *UNIT_FLAGS.get(name, []), '-c', str(source), '-o', str(obj)], check=True)
         objects[name] = obj
     return objects
 

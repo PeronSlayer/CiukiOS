@@ -76,9 +76,24 @@ No upstream file changed. Build recipe changes only:
   `memmove`) and `pe_runtime.c` (`_chkstk`, `_fltused`, `__iob_func` adapter);
 - the glue and the owner admit depth 15 (RGB 5-5-5) only.
 
+## Round 16 (2026-11-28)
+
+One more counted build-copy edit (`sdk/utah-historical/build.py`, `patch_build_copy`):
+
+5. `nv/riva_glx.h`: `RIVA_TEX_BLOCK_ADDRESS(b)` is `(char *)vgaLinearBase + RIVA_TEX_BLOCK_OFFSET(b)`
+   upstream; the build copy takes the base from `ciuki_riva_texture_base()`, which tells the client
+   library that texels may be written before the next stream. The offset arithmetic is unchanged.
+   Reason: the client has no mapping of the video memory (the CiukiOS DRM rule); the texture heap
+   is a RAM shadow that `riva_client.c` diffs and uploads. Platform glue (not a change to Utah):
+   `ciuki_riva_pixel` now serves planes 0-2 only, rows below the height only, and calls the
+   client's plane refresh first.
+
 ## Files of the port that are CiukiOS code
 
-- `sdk/utah-historical/{build.py,target.py,target_pe.h,pe_runtime.c,compat/dlfcn.h,riva_capture.h,riva_glue.h,riva_glue.c}`;
+- `sdk/utah-historical/{build.py,target.py,target_pe.h,pe_runtime.c,compat/dlfcn.h,riva_capture.h,riva_glue.h,riva_glue.c}`
+  and, since round 16, the client frontend `riva_client.{h,c}` (shadow coherence), `riva_wire.{h,c}` and
+  `riva_drm.h` (the CiukiOS render3d DRM exchange; `riva_wire.h` repeats the kernel's numbers, a host test compares);
+- `src/kernel/drivers/video/riva128/nv3_3d_drm.{h,c}` (render3d backend and DRM driver, `RIVA128.CKM`);
 - `src/kernel/drivers/video/riva128/nv3_3d_verify.{h,c}`,
   `nv3_3d_exec.{h,c}` and `nv3_3d_owner.{h,c}` + `gl3d.h` (D5 verifier, ordered
   executor and the retained 3D session; packaged in `RIVA128.CKM`);

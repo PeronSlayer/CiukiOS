@@ -16,6 +16,12 @@ struct ciuki_riva_transport {
     int (*submit)(void *ctx, const struct ciuki_riva_pair *pairs, unsigned int count);
     /* Wait until the engine drained every accepted submission. 0 = idle. */
     int (*idle)(void *ctx);
+    /* fx-gpuhist round 16 (riva_client.c); both optional. cpu_plane: before the glue hands out
+     * a pixel of plane 0..2 (front, back, depth) at row y: refresh/record it (0 or -errno; an
+     * error reads zero and writes to scratch). texture_touch: the driver took an address in
+     * the texture heap, so texels may be written before the next stream. */
+    int (*cpu_plane)(void *ctx, unsigned plane, unsigned y);
+    void (*texture_touch)(void *ctx);
 };
 
 struct ciuki_riva_config {

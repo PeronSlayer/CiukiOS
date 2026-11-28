@@ -543,7 +543,7 @@ definitions, not the SiS300 grammar.
 | --- | --- | --- |
 | ViRGE | Original Mesa release; historical DRM and complete DDX directory; all 14 client units plus complete matching core link; bounded staging/error rollback; explicit original SAREA field conversion; whole three-unit DRI host provider and shared native GLX/window/protocol services; actual 28-import shared DMA/SAREA adapter and kernel context/file ownership; whole original DRI DDX host/target binding with eight GLX templates, all 17 setup allocation failures, exact retained DMA INIT, staging-only buffer views, PCI-owner error handling and busy/revoke/lower-cleanup retention; mandatory verified-DMA publication, idle-before-alias-revoke reclaim, retained grant rollback and one stable final drain with retryable rejected-INIT cleanup; serialized copied 608-to-616 client-state submission with original client/DDX/kernel host and i386 layout oracles; colour primitive model and copied colour-state stream validator bound to the original DMA host gate; author-only notices accepted by the owner in Round 9; authenticated native client/file cleanup before DIX destruction, per-file alias/grant reclaim through the original ViRGE semaphore path, retained failure/revocation and foreign-file isolation; scoped ordinary context/drawable/fullscreen cleanup with one idle proof and retained preflight refusal | Production client/server SAREA lifetime and transport admission; target/WGL packaging, production DDX and physical BO/MMIO/registry owner binding, full D5 state/resource verifier and owner/revoke/hang integration; textures/depth/other states; board evidence |
 | Trio3D/2X | Existing 2D path and bounded source search | Exact 3D engine/source coverage; no model triangle or runtime admission |
-| NV03 Riva 128 | Rounds 14-15: whole Utah-GLX driver, Mesa 3.2 core and server GLX layer as one module built for the host, the native SDK and PE (pinned X11 client headers, committed generated decoder); capture transport, D5 verifier/executor and the retained 3D session (depth 15, copied streams, durable marker, VRAM claim, revoke, idle proof, 2D hand-back through the upstream `RivaResetGraphics`) in RIVA128.CKM on the production owner; chip model to a rendered triangle on the owner's own VRAM partition (see "Round 15") | Client frontend (user mapping of the lease, scoped copy, authentication), the embedding server's XFree86 3.3 record layouts, exact-chip evidence |
+| NV03 Riva 128 | Rounds 14-15: whole Utah-GLX driver, Mesa 3.2 core and server GLX layer as one module built for the host, the native SDK and PE (pinned X11 client headers, committed generated decoder); capture transport, D5 verifier/executor and the retained 3D session (depth 15, copied streams, durable marker, VRAM claim, revoke, idle proof, 2D hand-back through the upstream `RivaResetGraphics`) in RIVA128.CKM on the production owner; chip model to a rendered triangle on the owner's own VRAM partition (see "Round 15") | opengl32/WGL family registration (a `cm_driver` for private DRM id 16 whose context is the Utah module's GLX path), the embedding server's XFree86 3.3 record layouts, exact-chip evidence (Round 16 records the frontend) |
 | Trident | Original Mesa release, historical DRM skeleton and whole DDX/server source; all five client units and matching core link; the same complete DRI host provider, actual 28-import DMA/SAREA device adapter and guarded native teardown as ViRGE; original HIDE_X_CONTEXT swaps and three setup OOM rollbacks; complete original DRI DDX host/target-object binding with immutable version/exact register descriptors, native deferred loader startup, all fifteen setup OOM paths and retained DDX visual/info lifetime; i1/XP application colour triangles/quads; bounded Mesa CPU fallback for primitive/state/texture/depth paths; independent kernel decoder of both copied colour grammars with owned-surface/clip/vertex checks; copied submission and ordered colour execution on the existing shared DMA core, real context/file checks, bounded drain/deadline, retained write/revoke/idle failures and host pixel model; authenticated native client/file teardown, contextless alias/grant reclaim, native generation reuse and stable per-file destructor proofs; scoped ordinary cleanup and drawable/fullscreen refusal propagation | Hardware texture/depth, other Blade encodings, target/WGL packaging, production DDX and physical BO/MMIO/registry owner binding, full verifier/owner/revoke/hang integration and exact-chip evidence |
 | i740 | Primary Intel/DRI/XFree86/Utah search; Mesa inventories; cached Intel 290617-003 API/performance manual inspected | No open GL renderer located; no source hash or first 3D triangle can be claimed |
 | SiS 315/330 | Primary DRI/Utah/DDX search and existing SiS DDX bytes | Preliminary DDX infrastructure only; no open `sis315` GL renderer located |
@@ -2964,3 +2964,77 @@ for it); the embedding X server presents X.Org 1.7.7 records while the module
 needs the XFree86 3.3 layouts; exact-chip evidence; ViRGE/Trident runtime
 integration, Trident XP/layout reconciliation and the i740/SiS 315/330
 renderers (not started in this round).
+
+## Round 16: the Riva 128 frontend and the signed header pins (2026-11-28)
+
+### Decision 5: signature verification
+
+Both X.Org tarballs were fetched again from <https://xorg.freedesktop.org/archive/individual/>
+(the `www.x.org` URLs redirect there), their SHA-256 equals the pins, and `gpg --verify` with the
+signers' public keys (fetched by fingerprint from the key servers, kept in
+`third_party/xorg-client-headers/keys/` with their detached signatures) reports a good signature:
+xorgproto 2024.1 by Olivier Fourdan (primary key `67DC86F2623FC5FD4BB5225D14706DBE1E4B4540`), libX11 1.8.12
+by Alan Coopersmith (signing subkey `2F7DBCAD5B30E668BBD516C1CFDF148828C642A7` of
+`4A193C06D35E7C670FA4EF0BA2FB9E081F2D130E`). Neither key is in a web of trust, so the signer's identity
+rests on the key-server record plus the member comparison; the host test checks the key files against
+the recorded fingerprints and the signature hashes.
+
+### Decision 1: the frontend is the platform's, not a new mechanism
+
+The precedent is the Savage and R300 ports: a `render3d_backend` whose `struct drm_driver` the shared
+transport (`drivers/video/drm/drm.c`) drives for the process holding the display lease; the transport
+authenticates (lease token, generation, process, one client per service). `nv3_3d_drm.c` is that driver
+for the retained 3D session of `nv3_3d_owner.c`:
+
+| Request | Behaviour |
+| --- | --- |
+| QUERY | plans the layout (`riva128_3d_query`, no side effect) and answers `ciuki_drm_info` with private driver id 16 (next free after i915's 15; the Gallium families are 11-14), chipset 0x0018, the VRAM partition of `nv3_3d_plan` |
+| OPEN | refuses the desktop's token, a context of another size than the screen, a missing marker volume; durable attempt marker (outside the presenter), then `riva128_3d_open` inside the presenter section; a failed open ends the marker |
+| CONTROL SUBMIT | `bytes/8` verified (offset, value) pairs, copied once by the transport, scoped copy into the owner, D5 verifier then executor, idle proof |
+| CONTROL IDLE | the explicit barrier of the client's `glFinish` |
+| UPLOAD/READ | bounded copies between the transport's buffer and the texture/front/back/depth plane through the kernel's own view of the leased VRAM (`riva128_3d_transfer`); the client has **no** mapping, so the lease's revoke has no client view to remove first (`revoke_view` is a no-op that is always safe) |
+| CLOSE / owner stop | revoke, idle proof, 2D hand-back, claim release, view revoke, then the marker (owed to `attempt_retire` when the presenter is held) |
+| PRESENT, windowed swap | `-EOPNOTSUPP`: the module's swap is Utah's own blit through the verified stream into the leased full-screen front buffer |
+
+The presenter section (`fbdev_render3d_enter`) is entered in the caller's thread; the 2D owner's `sync`
+runs inside it and must not end the very session it protects, so `driver.c` marks the entering task
+(`gl3d_entering`). A failed engine proof at entry, or a stream that stalls mid-way, is a lost device
+(`render3d_device_lost`, quarantine for the boot, marker kept). The kernel's view of the VRAM is one
+reserved 8 MiB window; its alias exists only while a session is open (write-combined when the
+framebuffer range covers it, else one uncached alias when `vmm_cache_alias_ok` proves no mixed-type
+alias exists, else the open is refused) and is revoked after the idle proof, before the claim ends.
+The render family status is `R3D_UNQUALIFIED` with the backend (the other DRM-only families do the same).
+
+### The client library (`sdk/utah-historical/riva_client.c`)
+
+The module's direct stores through `vgaLinearBase` land in a RAM shadow of the leased range; four copied
+requests keep it coherent: heap pages whose hash changed since the last sync are uploaded as runs before
+the next stream (armed by `ciuki_riva_texture_base`, the one build-copy edit of round 16; the heap is
+read once at creation so the first diff is exact); CPU pixels of a plane refresh it from the card when a
+stream ran since its last access and record the touched rows, uploaded before the next stream; every
+stream leaves the planes stale. Transfers are chunked at 64 KiB. `riva_wire.c` maps this onto the
+render3d exchange (`CIUKI_R3D_DRM`), `riva_drm.h` is its API. Evidence: `riva128_adapter_test.c`
+(production driver, the real shared transport, the chip model: QUERY layout, shadow content, armed and
+unarmed diffs, page runs, long runs, stale refresh, dirty rows, refusals, close, stop, hung stream; client
+mutants of the stale marking, the arm check, the row count, the initial read and the run merge fail) and
+`test_gpuhist_utah.py` (the two target builds contain the new units).
+
+### Decision 2: the embedding server (not done)
+
+The module's GLX layer reads these 3.3 record fields (measured over `serverglx` and `hwglx/nv`):
+client `swapped`, `sequence`, `noClientException`, `index`; drawable `x`, `y`, `width`, `height`, `depth`,
+`pScreen`, `type`; window `clipList.extents`, `clipList.data->numRects`, `optional->colormap`; visual
+`vid`, `class`, `nplanes`, `redMask/greenMask/blueMask`, offsets, `ColormapEntries`; screen `width`,
+`height`, `rootDepth`, `allowedDepths`, `visuals`, `CreatePixmap`, `DestroyPixmap`, `rootVisual`;
+`screenInfo.numScreens/screens`; and the services of `GlxDriverSyms`. Compiled against the pinned 3.3
+headers they cannot share a translation unit with the 1.7.7 headers of the xddx server, so the glue is two
+units joined by a scalar snapshot (3.3-layout mirror records built per request on one side, the 1.7.7
+`ClientPtr`/`WindowPtr` reads on the other). It is not written in this round (see the report).
+
+### Status
+
+Done: decision 5, decision 1 (kernel DRM frontend on the production owner and shared transport, client
+library and exchange adapter, both targets build), host tests. Open: `cm_driver` registration of id 16 in
+opengl32 (the context is the Utah GLX path, which needs the decision-2 records or a module-private server
+context); decision 2; the i740 and SiS 315/330 renderers; Trident XP; the ViRGE/Trident runtime
+integration; exact-chip evidence.

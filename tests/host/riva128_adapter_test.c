@@ -5,9 +5,15 @@
 #include <ciuki/kernel.h>
 #include <ciuki/swdib.h>
 #include "../../src/kernel/drivers/video/riva128/nv3.h"
+#include "../../src/kernel/drivers/video/render3d.h"
+#include "../../src/kernel/drivers/video/drm/drm.h"
+#include "drm_transport_model.h"
+#include "../../sdk/utah-historical/riva_drm.h"
+#include "../../sdk/utah-historical/riva_wire.h"
 static struct riva_model chip;
 static struct { struct fb_device fb; unsigned drains; } fake;
 #include "../../src/kernel/drivers/video/riva128/driver.c"
+#include "../../src/kernel/drivers/video/riva128/nv3_3d_drm.c"
 #include "../../src/kernel/drivers/video/registry.c"
 #include "../../src/kernel/drivers/video/riva128/module.c"
 #include "kmod_family_fixture.h"
@@ -63,15 +69,24 @@ static unsigned window_releases; static uint32_t window_released_bytes;
 void vmm_release_mmio(void *window,uint32_t bytes)
 { assert(window && bytes); window_releases++; window_released_bytes+=bytes; free(window); }
 void *vmm_reserve_mmio(uint32_t bytes) { return calloc(1,bytes); }
+static bool alias_wc_ok,alias_uc_ok=true;static unsigned view_maps,view_revokes;static void *view_window;
+void *vmm_alias_write_combined(void *window,uint32_t capacity,uint32_t phys,uint32_t bytes)
+{ /* fx-gpuhist round 16: the kernel's own view of the leased VRAM */
+    assert(window && capacity>=bytes && phys==RIVA_BAR1 && bytes<=RIVA_RAM);
+    if(!alias_wc_ok)return 0;view_maps++;view_window=window;return chip.frame;
+}
 void *vmm_replace_mmio(void *window,uint32_t capacity,uint32_t phys,uint32_t bytes)
 {
+    if(window==view_window || (phys==RIVA_BAR1 && capacity>bytes && bytes>=RIVA_RAM-0x8000u)) {
+        assert(capacity>=bytes && phys==RIVA_BAR1);view_maps++;view_window=window;return chip.frame;
+    }
     maps++; assert(capacity==bytes && phys>=0xa0000 && window);
     if (map_fail_after==0) return 0;
     if (map_fail_after>0) map_fail_after--;
     return window;
 }
 void vmm_revoke_mmio(void *window,uint32_t bytes)
-{ assert(window && bytes); revokes++; }
+{ assert(window && bytes); if(window==chip.frame){view_revokes++;return;} revokes++; }
 void framebuffer_write_drain(void) { fake.drains++; }
 uint64_t ktime_cycles(void) { return 0; }
 int udelay(uint32_t us) { chip.time+=us; return 0; }
@@ -130,7 +145,25 @@ int vfs_close(struct vfs_table *table,int fd)
 void *vmm_replace_framebuffer(void *window,uint32_t capacity,uint32_t phys,uint32_t bytes)
 { assert(window && capacity>=bytes && phys==RIVA_BAR1 && bytes<=RIVA_RAM);return chip.frame; }
 bool vmm_cache_alias_ok(uint32_t p,uint32_t n,uint32_t flags)
-{ (void)flags;return p==RIVA_BAR1 && n<=RIVA_RAM; }
+{ (void)flags;return alias_uc_ok && p==RIVA_BAR1 && n<=RIVA_RAM; }
+struct task *g_current; static struct task fake_task;
+/* fbdev_render3d_enter/leave: the presenter section, entered through the 2D owner's sync as the
+ * real one does (adapter_sync inside it). */
+static unsigned section_enters,section_leaves;static bool in_section,section_busy,hang_in_section;
+int fbdev_render3d_enter(uint32_t generation)
+{
+    assert(!in_section && !exclusive);
+    if(section_busy || generation!=fake.fb.generation)return -EBUSY;
+    in_section=true;exclusive=true;section_enters++;
+    int e=engine.ops.sync ? ops.sync(&engine) : -EIO;
+    if(e){in_section=false;exclusive=false;return -EIO;}
+    if(hang_in_section)chip.hang=true; /* the stall starts once the section is held */
+    return 0;
+}
+void fbdev_render3d_leave(void){assert(in_section);in_section=false;exclusive=false;section_leaves++;}
+int render3d_scalar_slice(const struct render3d_request *q,struct render3d_resource *const r[R3D_REFS],
+                          struct render3d_job *j,const struct render3d_host *h)
+{ (void)q;(void)r;(void)j;(void)h;return -EOPNOTSUPP; }
 int display_fullscreen_checkpoint(const char *step,int result) { (void)step;return result; }
 static uint32_t test_read32(void *ctx,uint32_t reg)
 {uint32_t v;model_read(ctx,(uint64_t)(reg>=NV3_INSTANCE?RIVA_BAR1:RIVA_BAR0)+reg,32,&v);return v;}
@@ -183,6 +216,8 @@ static void reset(unsigned depth)
     memset(native_count,0,sizeof(native_count));memset(software_count,0,sizeof(software_count));
     mode_pci=0;linear_mode=0;published=restore_failed=false;strikes=0;
     free(gl3d_rec);gl3d_rec=0;gl3d_floor=0;memset(&gl3d_client,0,sizeof(gl3d_client));gl3d_marker=gl3d_view_revoked=false;
+    gl3d_view=0;free(gl3d_window);gl3d_window=0;view_window=0;gl3d_vfs=0;gl3d_entering=0;alias_wc_ok=true;alias_uc_ok=true;
+    in_section=section_busy=hang_in_section=false;section_enters=section_leaves=0;view_maps=view_revokes=0;g_current=&fake_task;
 }
 static const struct accel_ops *activate(void)
 {
@@ -190,7 +225,7 @@ static const struct accel_ops *activate(void)
     assert(riva128_driver.eligible(&fake.fb));
     assert(!riva128_driver.attempt_begin(&fs));
     assert(marker_size && commits==1 && closes==1 && !claim_calls);
-    return riva128_driver.start(&fake.fb,0);
+    return riva128_driver.start(&fake.fb,&fs);
 }
 static void success(unsigned depth)
 {
@@ -367,6 +402,259 @@ static void gl3d_session(void)
     for(unsigned i=0;i<ARRAY_SIZE(claims);i++)assert(claims[i]<0);
     exclusive=false;assert(!g3_end() && !marker_size);
 }
+/* fx-gpuhist round 16: the DRM frontend (nv3_3d_drm.c) on the production owner and the real shared
+ * transport (drm.c, render3d.c): QUERY/OPEN through the display lease, the durable marker, a copied
+ * CONTROL stream through the real verifier and executor, bounded VRAM transfers through the kernel's own
+ * view, the idle barrier, windowed and desktop refusals, a 2D operation or the owner's stop ending the
+ * client, retained marker retirement, and the quarantine of a hung stream. */
+static struct render3d_service svc;
+static void *host_alloc(void *c,size_t n){(void)c;return calloc(1,n);}
+static void host_free(void *c,void *p){(void)c;free(p);}
+static uint64_t host_now(void *c){(void)c;return model_now(&chip);}
+static const struct render3d_host drm_host={.alloc=host_alloc,.free=host_free,.now_us=host_now};
+static struct ciuki_w32_render3d_args drm_args(unsigned kind,uint32_t token,uint32_t context,uint32_t bytes)
+{
+    return (struct ciuki_w32_render3d_args){.action=CIUKI_R3D_DRM,.kind=kind,.token=token,.generation=7,
+        .context=context,.width=640,.height=480,.bytes=bytes};
+}
+static int drm_call(struct ciuki_w32_render3d_args *a,void *data,uint32_t pid,bool lease)
+{ return drm_model_dispatch(&svc,pid,a,data,&fake.fb,lease); }
+static const struct accel_ops *drm_up(void)
+{
+    reset(15);
+    memset(&svc,0,sizeof(svc));memset(&drm_model,0,sizeof(drm_model));
+    memset(&rec,0,sizeof(rec));memset(&plat,0,sizeof(plat)); /* a new boot of the driver */
+    const struct accel_ops *o=activate();assert(o && !attempt_end(&fs));
+    const struct render3d_backend *b=riva128_driver.render3d->backend();
+    assert(riva128_driver.render3d->status==R3D_UNQUALIFIED && b && b->drm==&riva128_drm_driver);
+    assert(!b->attach(&svc,&drm_host,7) && svc.backend==b && svc.admission && b->qualified(svc.device,7));
+    assert(!b->qualified(svc.device,8) && b->attach(&svc,&drm_host,8)==-ENODEV);
+    return o;
+}
+static void gl3d_drm(void)
+{
+    struct ciuki_drm_info info={0};
+    struct nv3_3d_pair *pairs=calloc(NV3_3D_MAX_PAIRS+1,sizeof(*pairs));
+    const struct accel_ops *o=drm_up();
+    /* QUERY plans the layout and opens nothing */
+    struct ciuki_w32_render3d_args q=drm_args(CIUKI_DRM_QUERY,0,0,sizeof(info));q.generation=0;
+    assert(!drm_call(&q,&info,50,false));
+    assert(info.driver==RIVA128_DRM_DRIVER_ID && info.chipset==0x18 && info.width==640 && info.height==480 &&
+           info.color_bits==16 && info.depth_bits==16 && info.front==0 && info.color_pitch==1280 &&
+           info.back==614400 && info.depth==1228800 && info.texture==1843200 &&
+           info.heap_first+info.heap_bytes==RIVA_RAM-0x8000u && info.texture+info.texture_bytes==RIVA_RAM-0x8000u &&
+           info.generation==7 && info.flags==0);
+    assert(!riva128_3d_active() && !marker_size && claims[GL3D_CLAIM]<0 && !view_maps);
+    struct ciuki_drm_info plan=info;
+    /* OPEN: the desktop's token, a window-sized context and a missing lease are refused untouched */
+    struct ciuki_w32_render3d_args a=drm_args(CIUKI_DRM_OPEN,CIUKI_DRM_DESKTOP_TOKEN,0,sizeof(info));
+    assert(drm_call(&a,&info,50,true)==-EOPNOTSUPP);
+    a=drm_args(CIUKI_DRM_OPEN,0x77,0,sizeof(info));a.width=320;a.height=240;
+    assert(drm_call(&a,&info,50,true)==-EOPNOTSUPP);
+    a=drm_args(CIUKI_DRM_OPEN,0x77,0,sizeof(info));
+    assert(drm_call(&a,&info,50,false)==-EACCES && !marker_size && !riva128_3d_active());
+    gl3d_vfs=0;assert(drm_call(&a,&info,50,true)==-ENODEV && !marker_size);gl3d_vfs=&fs;
+    /* a view that cannot be made refuses the open and ends the marker */
+    alias_wc_ok=false;alias_uc_ok=false;
+    assert(drm_call(&a,&info,50,true)==-EOPNOTSUPP && !riva128_3d_active() && claims[GL3D_CLAIM]<0 && !marker_size &&
+           !marker_pending && !gl3d_marker && !view_maps);
+    alias_wc_ok=true;
+    assert(!drm_call(&a,&info,50,true));
+    assert(riva128_3d_active() && gl3d_marker && marker_size && claims[GL3D_CLAIM]>=0 && gl3d_view && view_maps==1 &&
+           info.driver==RIVA128_DRM_DRIVER_ID && !memcmp(&info,&plan,sizeof(info)) && a.context!=0);
+    assert(section_enters==section_leaves && !in_section);
+    assert(drm_call(&a,&info,50,true)==-EBUSY);                    /* one client per service */
+    struct ciuki_w32_render3d_args other=drm_args(CIUKI_DRM_OPEN,0x78,0,sizeof(info));
+    assert(drm_call(&other,&info,51,true)==-EBUSY);
+    uint32_t handle=a.context;
+    /* CONTROL: the stream is copied once, verified, executed and idle-proved */
+    struct nv3_3d_client_view v={.buffer_offset={info.front,info.back,info.depth,info.texture,info.texture}};
+    unsigned n=g3_stream(pairs,&v);
+    struct ciuki_w32_render3d_args c=drm_args(CIUKI_DRM_CONTROL,0x77,handle,n*8u);c.resource=RIVA128_DRM_CMD_SUBMIT;
+    unsigned before=chip.writes;
+    assert(!drm_call(&c,pairs,50,true) && chip.writes>before && drm_model.controls==1 && drm_model.copied==n*8u);
+    assert(word(chip.reg+0x800000+NV3_3D_STATE)==info.texture && section_enters==section_leaves);
+    /* a refused stream touches nothing; a foreign process, token or generation never reaches the owner */
+    struct nv3_3d_pair *bad=calloc(n,sizeof(*bad));memcpy(bad,pairs,n*sizeof(*bad));bad[1].value=0x13370;
+    unsigned launches=chip.launches;before=chip.writes;
+    assert(drm_call(&c,bad,50,true)==-EINVAL && chip.writes==before && chip.launches==launches);free(bad);
+    assert(drm_call(&c,pairs,51,true)==-EACCES);
+    struct ciuki_w32_render3d_args f=c;f.token=0x99;assert(drm_call(&f,pairs,50,true)==-EACCES);
+    f=c;f.generation=9;assert(drm_call(&f,pairs,50,true)==-EACCES);
+    f=c;f.bytes=0;assert(drm_call(&f,pairs,50,true)==-EINVAL);
+    f=c;f.bytes=n*8u-4u;assert(drm_call(&f,pairs,50,true)==-EINVAL);
+    f=c;f.resource=99;assert(drm_call(&f,pairs,50,true)==-ENOTTY);
+    /* the presenter is busy (desktop drawing, a mode change): transient, nothing written */
+    section_busy=true;before=chip.writes;assert(drm_call(&c,pairs,50,true)==-EBUSY && chip.writes==before);section_busy=false;
+    /* idle barrier */
+    struct ciuki_w32_render3d_args idle=drm_args(CIUKI_DRM_CONTROL,0x77,handle,0);idle.resource=RIVA128_DRM_CMD_IDLE;
+    assert(!drm_call(&idle,0,50,true));
+    f=idle;f.bytes=4;uint32_t junk=0;assert(drm_call(&f,&junk,50,true)==-EINVAL);
+    /* transfers go through the kernel's view, bounded to the plane */
+    uint8_t row[256],back[256];for(unsigned i=0;i<sizeof(row);i++)row[i]=(uint8_t)(i*7+1);
+    struct ciuki_w32_render3d_args up=drm_args(CIUKI_DRM_UPLOAD,0x77,handle,sizeof(row));up.format=CIUKI_DRM_TEXTURE;up.resource=512;
+    assert(!drm_call(&up,row,50,true) && !memcmp(chip.frame+info.texture+512,row,sizeof(row)));
+    struct ciuki_w32_render3d_args rd=up;rd.kind=CIUKI_DRM_READ;
+    assert(!drm_call(&rd,back,50,true) && !memcmp(back,row,sizeof(row)));
+    up.format=CIUKI_DRM_BACK;up.resource=1280u*479u;assert(!drm_call(&up,row,50,true) && !memcmp(chip.frame+info.back+1280u*479u,row,sizeof(row)));
+    up.format=CIUKI_DRM_DEPTH;up.resource=0;assert(!drm_call(&up,row,50,true) && !memcmp(chip.frame+info.depth,row,sizeof(row)));
+    up.format=CIUKI_DRM_FRONT;up.resource=0;assert(!drm_call(&up,row,50,true));
+    up.format=CIUKI_DRM_BACK;up.resource=1280u*480u-255u;assert(drm_call(&up,row,50,true)==-EINVAL);       /* one byte over */
+    up.format=CIUKI_DRM_TEXTURE;up.resource=info.texture_bytes-255u;assert(drm_call(&up,row,50,true)==-EINVAL);
+    up.format=CIUKI_DRM_TEXTURE;up.resource=0xffffff00u;assert(drm_call(&up,row,50,true)==-EINVAL);
+    up.format=CIUKI_DRM_AGP_TEXTURE;up.resource=0;assert(drm_call(&up,row,50,true)==-EINVAL);
+    up.format=CIUKI_DRM_TEXTURE;up.resource=info.texture_bytes-256u;
+    assert(!drm_call(&up,row,50,true) && !memcmp(chip.frame+RIVA_RAM-0x8000u-256u,row,256) && /* the last usable bytes */
+           !memcmp(chip.frame+RIVA_RAM-0x8000u,"\0\0\0\0",4));                                   /* PRAMIN words untouched */
+    f=up;f.token=0x99;assert(drm_call(&f,row,50,true)==-EACCES);
+    /* no PRESENT, no windowed swap, no plane present */
+    struct ciuki_w32_render3d_args pr=drm_args(CIUKI_DRM_PRESENT,0x77,handle,0);
+    assert(drm_call(&pr,0,50,true)==-EOPNOTSUPP);
+    assert(drm_window_open_refused(&svc));
+    /* CLOSE: revoke, idle, hand-back, claim, view, marker */
+    struct ciuki_w32_render3d_args cl=drm_args(CIUKI_DRM_CLOSE,0x77,handle,0);
+    assert(drm_call(&cl,0,51,true)==-EACCES && riva128_3d_active());
+    assert(!drm_call(&cl,0,50,true) && !riva128_3d_active() && claims[GL3D_CLAIM]<0 && !gl3d_view && view_revokes==1 &&
+           !marker_size && !marker_pending && !gl3d_marker && section_enters==section_leaves);
+    assert(word(chip.reg+0x800300)==0xcc && word(chip.reg+0x802300)==0);          /* 2D objects handed back */
+    assert(drm_call(&c,pairs,50,true)==-EACCES);                                   /* the client is gone */
+    /* the next client gets the next session generation */
+    a=drm_args(CIUKI_DRM_OPEN,0x77,0,sizeof(info));assert(!drm_call(&a,&info,50,true) && rec.generation==2 && view_maps==2);
+    handle=a.context;
+    /* a 2D operation of the desktop ends the session (revoke, hand-back, claim, view); the client then
+     * sees a stale session, never a stream on a screen that is not its own, and may still close */
+    struct fb_rect r={10,10,8,8};
+    exclusive=true;int fe=o->fill_rect(o->ctx,&r,0x7fff);exclusive=false;
+    assert(!fe && !riva128_3d_active() && claims[GL3D_CLAIM]<0 && !gl3d_view);
+    c=drm_args(CIUKI_DRM_CONTROL,0x77,handle,n*8u);c.resource=RIVA128_DRM_CMD_SUBMIT;
+    assert(drm_call(&c,pairs,50,true)==-ESTALE);
+    up.format=CIUKI_DRM_TEXTURE;up.resource=0;up.context=handle;assert(drm_call(&up,row,50,true)==-ESTALE);
+    cl=drm_args(CIUKI_DRM_CLOSE,0x77,handle,0);assert(!drm_call(&cl,0,50,true) && !marker_size && !gl3d_marker);
+    /* the owner's stop (a mode change) with the client open: closed as its CLOSE closes it, the marker is owed
+     * (no file I/O under the presenter) and cleared by attempt_retire; the qualification ends */
+    a=drm_args(CIUKI_DRM_OPEN,0x77,0,sizeof(info));assert(!drm_call(&a,&info,50,true));handle=a.context;
+    c=drm_args(CIUKI_DRM_CONTROL,0x77,handle,n*8u);c.resource=RIVA128_DRM_CMD_SUBMIT;
+    assert(!drm_call(&c,pairs,50,true));
+    exclusive=true;assert(!o->stop(o->ctx));exclusive=false;
+    assert(!riva128_3d_active() && claims[GL3D_CLAIM]<0 && !gl3d_view && !svc.drm && !svc.admission);
+    assert(marker_size && gl3d_marker);                                           /* owed, not lost */
+    assert(!riva128_attempt_retire(&fs) && !marker_size && !gl3d_marker);
+    assert(!svc.backend || !svc.backend->qualified(svc.device,7));
+    free(pairs);
+    /* a stream that stalls after the section was entered: the owner quarantines (blocked), the transport's
+     * -EBUSY becomes -EIO, the device is lost for the boot, the marker stays; then a stall caught by the
+     * engine proof at section entry ends the device the same way */
+    for(unsigned variant=0;variant<2;variant++){
+        pairs=calloc(NV3_3D_MAX_PAIRS+1,sizeof(*pairs));
+        o=drm_up();a=drm_args(CIUKI_DRM_OPEN,0x77,0,sizeof(info));assert(!drm_call(&a,&info,50,true));handle=a.context;
+        v=(struct nv3_3d_client_view){.buffer_offset={info.front,info.back,info.depth,info.texture,info.texture}};
+        n=g3_stream(pairs,&v);c=drm_args(CIUKI_DRM_CONTROL,0x77,handle,n*8u);c.resource=RIVA128_DRM_CMD_SUBMIT;
+        if(variant==0)hang_in_section=true;else chip.hang=true;
+        int hung=drm_call(&c,pairs,50,true);
+        hang_in_section=false;
+        assert(hung==-EIO && engine.quarantined && plat.lost && svc.quarantined && (variant || blocked));
+        chip.hang=false;
+        assert(drm_call(&c,pairs,50,true)==-EACCES);                               /* the service refuses everything now */
+        cl=drm_args(CIUKI_DRM_CLOSE,0x77,handle,0);
+        (void)drm_call(&cl,0,50,true);
+        assert(marker_size);                                                      /* the next boot does not retry */
+        free(pairs);
+    }
+    (void)o;
+}
+/* fx-gpuhist round 16: the client library of the Utah module (sdk/utah-historical riva_client.c, riva_wire.c) on
+ * the production DRM frontend and the chip model: the shadow's coherence rules, byte for byte. */
+static int client_exchange(void *ctx,struct ciuki_w32_render3d_args *a,void *data)
+{ (void)ctx;return drm_model_dispatch(&svc,50,a,data,&fake.fb,true); }
+static void gl3d_utah_client(void)
+{
+    struct ciuki_riva_layout lay;struct ciuki_riva_config cfg;struct ciuki_riva_client_stats st;
+    struct nv3_3d_pair *pairs=calloc(NV3_3D_MAX_PAIRS+1,sizeof(*pairs));
+    /* the wire numbers of both sides agree */
+    assert(CIUKI_RIVA_DRIVER_ID==RIVA128_DRM_DRIVER_ID && CIUKI_RIVA_CHIPSET==RIVA128_DRM_CHIPSET &&
+           CIUKI_RIVA_CMD_SUBMIT==RIVA128_DRM_CMD_SUBMIT && CIUKI_RIVA_CMD_IDLE==RIVA128_DRM_CMD_IDLE &&
+           CIUKI_RIVA_MAX_PAIRS==NV3_3D_MAX_PAIRS && sizeof(struct ciuki_riva_pair)==sizeof(struct nv3_3d_pair));
+    const struct accel_ops *o=drm_up();(void)o;
+    gl3d_vfs=&fs;
+    /* a texture heap with known content, so that the first read and the first diff are exact */
+    struct nv3_3d_layout plan;assert(!riva128_3d_query(&plan));
+    for(unsigned i=0;i<plan.texture_bytes;i++)chip.frame[plan.texture+i]=(uint8_t)(i*13u+(i>>9));
+    assert(!ciuki_riva_drm_query(client_exchange,0,640,480,&lay) && lay.texture==plan.texture && lay.pitch==1280 &&
+           lay.texture_bytes==plan.texture_bytes && lay.usable_bytes==RIVA_RAM-0x8000u && lay.bpp==15 && !riva128_3d_active());
+    assert(ciuki_riva_drm_query(client_exchange,0,320,240,&lay)!=0);                    /* the 3D surfaces are the whole screen */
+    /* open: the shadow holds the card's heap, the config is what the glue needs */
+    assert(!ciuki_riva_drm_open(client_exchange,0,0x77,7,640,480,&cfg) && riva128_3d_active());
+    assert(cfg.bpp==15 && cfg.ram_kbytes==(RIVA_RAM-0x8000u)/1024u && cfg.linear_size==RIVA_RAM-0x8000u &&
+           cfg.buffer_offset[3]==plan.texture && cfg.buffer_offset[0]==0 && cfg.pitch_colour==1280 &&
+           cfg.transport.cpu_plane && cfg.transport.texture_touch && cfg.transport.submit && cfg.transport.idle);
+    uint8_t *shadow=cfg.linear_base;
+    assert(!memcmp(shadow+plan.texture,chip.frame+plan.texture,plan.texture_bytes));
+    ciuki_riva_client_stats(&st);assert(st.reads>=plan.texture_bytes/65536u && st.read_bytes==plan.texture_bytes && !st.uploads);
+    assert(ciuki_riva_drm_open(client_exchange,0,0x77,7,640,480,&cfg)==-22);           /* one session per process */
+    struct nv3_3d_client_view v={.buffer_offset={lay.front,plan.back,plan.depth,plan.texture,plan.texture}};
+    unsigned n=g3_stream(pairs,&v);
+    struct ciuki_riva_pair *cp=(struct ciuki_riva_pair *)pairs;
+    /* a stream without an armed heap uploads nothing, even if the shadow differs (the arm is the driver's address) */
+    shadow[plan.texture+100]^=0xff;
+    assert(!cfg.transport.submit(cfg.transport.ctx,cp,n));
+    ciuki_riva_client_stats(&st);assert(!st.uploads && !st.diffs && chip.frame[plan.texture+100]!=shadow[plan.texture+100]);
+    /* armed: only the pages whose content changed travel, as runs */
+    cfg.transport.texture_touch(cfg.transport.ctx);
+    shadow[plan.texture+5*4096+7]^=0x55;shadow[plan.texture+9*4096]^=0x11;shadow[plan.texture+10*4096+4095]^=0x22;
+    assert(!cfg.transport.submit(cfg.transport.ctx,cp,n));
+    ciuki_riva_client_stats(&st);
+    assert(st.diffs==1 && st.uploads==3 && st.upload_bytes==4u*4096u &&   /* page 0 (the unarmed write above), 5, and the run 9-10 */
+           !memcmp(chip.frame+plan.texture,shadow+plan.texture,plan.texture_bytes));
+    cfg.transport.texture_touch(cfg.transport.ctx);                                      /* armed, nothing changed */
+    assert(!cfg.transport.submit(cfg.transport.ctx,cp,n));
+    ciuki_riva_client_stats(&st);assert(st.diffs==2 && st.uploads==3);
+    /* a run longer than one transfer record is split */
+    cfg.transport.texture_touch(cfg.transport.ctx);
+    for(unsigned i=0;i<100u*1024u;i+=1024)shadow[plan.texture+8192+i]^=0x5a;
+    assert(!cfg.transport.submit(cfg.transport.ctx,cp,n));
+    ciuki_riva_client_stats(&st);assert(st.uploads==3+2 && st.upload_bytes>=100u*1024u &&
+           !memcmp(chip.frame+plan.texture,shadow+plan.texture,plan.texture_bytes));
+    /* CPU planes: a stream made them stale; the first pixel refreshes the whole back plane */
+    unsigned reads=st.reads;
+    /* the chip model does not rasterize 3D (the host harness of gpuhist_utah_test.c does); stand in for the engine */
+    *(uint16_t *)(chip.frame+plan.back+1280u*300u+2u*200u)=0x7abc;*(uint16_t *)(chip.frame+plan.depth+1280u*10u)=0x1357;
+    assert(!cfg.transport.cpu_plane(cfg.transport.ctx,1,240));
+    ciuki_riva_client_stats(&st);assert(st.reads>reads && !memcmp(shadow+plan.back,chip.frame+plan.back,1280u*480u));
+    uint16_t hw=*(uint16_t *)(shadow+plan.back+1280u*300u+2u*200u);
+    assert(hw==0x7abc);                                                                 /* the engine's pixel arrived */
+    reads=st.reads;assert(!cfg.transport.cpu_plane(cfg.transport.ctx,1,241));
+    ciuki_riva_client_stats(&st);assert(st.reads==reads);                              /* fresh: no second read */
+    /* rows 240..242 written by the CPU: exactly those rows are uploaded before the next stream */
+    *(uint16_t *)(shadow+plan.back+1280u*240u+20u)=0x1234;*(uint16_t *)(shadow+plan.back+1280u*242u+40u)=0x2345;
+    assert(!cfg.transport.cpu_plane(cfg.transport.ctx,1,242));
+    unsigned before_bytes=st.upload_bytes;
+    assert(!cfg.transport.submit(cfg.transport.ctx,cp,n));
+    ciuki_riva_client_stats(&st);assert(st.upload_bytes==before_bytes+3u*1280u);
+    assert(*(uint16_t *)(chip.frame+plan.back+1280u*240u+20u)==0x1234 && *(uint16_t *)(chip.frame+plan.back+1280u*242u+40u)==0x2345);
+    assert(!memcmp(shadow+plan.back+1280u*240u,chip.frame+plan.back+1280u*240u,1280u*3u));
+    /* the stream just sent may have drawn: the next access reads the plane again */
+    *(uint16_t *)(chip.frame+plan.back+1280u*400u+8u)=0x6dad;
+    assert(!cfg.transport.cpu_plane(cfg.transport.ctx,1,400) && *(uint16_t *)(shadow+plan.back+1280u*400u+8u)==0x6dad);
+    /* depth and front planes follow the same rules; texture/cache and rows past the height do not exist for the CPU */
+    assert(!cfg.transport.cpu_plane(cfg.transport.ctx,2,0) && !cfg.transport.cpu_plane(cfg.transport.ctx,0,479));
+    assert(*(uint16_t *)(shadow+plan.depth+1280u*10u)==0x1357);                          /* the depth plane was read too */
+    assert(cfg.transport.cpu_plane(cfg.transport.ctx,3,0)==-22 && cfg.transport.cpu_plane(cfg.transport.ctx,1,480)==-22);
+    /* a refused stream: the error reaches the driver, the stale rule still applies */
+    struct ciuki_riva_pair bad[4];memcpy(bad,cp,sizeof(bad));bad[1].value=0x13370;
+    unsigned writes=chip.writes;
+    assert(cfg.transport.submit(cfg.transport.ctx,bad,4)!=0 && chip.writes==writes);
+    ciuki_riva_client_stats(&st);assert(st.errors>=1);
+    assert(cfg.transport.submit(cfg.transport.ctx,cp,0)==-22 && cfg.transport.submit(cfg.transport.ctx,cp,CIUKI_RIVA_MAX_PAIRS+1)==-22);
+    assert(!cfg.transport.idle(cfg.transport.ctx));
+    /* close hands the engine back and frees the shadow; everything afterwards is refused */
+    assert(!ciuki_riva_drm_close() && !riva128_3d_active() && claims[GL3D_CLAIM]<0 && !gl3d_view && !marker_size);
+    assert(cfg.transport.submit(cfg.transport.ctx,cp,n)==-22);
+    assert(!ciuki_riva_drm_close());
+    /* a library that cannot be created closes the DRM client again (a refused layout) */
+    chip.frame[0]=0;
+    assert(ciuki_riva_drm_open(client_exchange,0,0x77,7,800,600,&cfg)!=0 && !riva128_3d_active());
+    free(pairs);
+}
 /* fx-kmod K2: RIVA128.CKM nominated, bound, started, refused while a full screen is up, stopped,
  * exited (the nine register windows) and reloaded. */
 static const struct kfam_meta metas[]={KFAM_META(riva128_driver)};
@@ -405,7 +693,7 @@ int main(void)
 {
     memcpy(&module_copy,&ckm_module,sizeof(module_copy));
     kfam_load(&module_copy,metas,1,0,0);
-    success(8);success(15);success(24);refusals();timeout_and_release();provider();gl3d_session();module_lifecycle();cleanup();
+    success(8);success(15);success(24);refusals();timeout_and_release();provider();gl3d_session();gl3d_drm();gl3d_utah_client();module_lifecycle();cleanup();
     puts("NV03 DDX owner: markers, claims, activation, formats, timeout/idle/release, provider and published lease PASS");
     return 0;
 }

@@ -1,0 +1,164 @@
+/* SPDX-License-Identifier: GPL-2.0-only
+ * CiukiOS (fx-gpuhist round 16): maps the semantic device of riva_client.h onto the CiukiOS
+ * render3d DRM exchange (abi.h: CIUKI_R3D_DRM with CIUKI_DRM_OPEN/CONTROL/UPLOAD/READ/CLOSE). */
+#include <string.h>
+#ifdef CIUKI_UTAH_PE
+#define _WIN32 1
+#endif
+#include "../../src/kernel/include/ciuki/abi.h"
+#ifdef CIUKI_UTAH_PE
+#undef _WIN32
+#endif
+#include "riva_wire.h"
+#include "riva_drm.h"
+
+#define E_INVAL (-22)
+#define E_NODEV (-19)
+#define E_OPNOTSUPP (-95)
+
+_Static_assert(CIUKI_RIVA_REGION_TEXTURE == CIUKI_DRM_TEXTURE, "texture region");
+_Static_assert(CIUKI_RIVA_REGION_FRONT == CIUKI_DRM_FRONT, "front region");
+_Static_assert(CIUKI_RIVA_REGION_BACK == CIUKI_DRM_BACK, "back region");
+_Static_assert(CIUKI_RIVA_REGION_DEPTH == CIUKI_DRM_DEPTH, "depth region");
+
+static struct {
+    ciuki_riva_exchange call;
+    void *ctx;
+    struct ciuki_w32_render3d_args request; /* token, generation, size, context */
+    int open;
+} s;
+
+static int exchange(unsigned kind, unsigned resource, unsigned format, unsigned bytes, void *data)
+{
+    struct ciuki_w32_render3d_args a;
+    memset(&a, 0, sizeof(a));
+    a.header = (struct ciuki_w32_header){1, sizeof(a), W32_RENDER3D, 0};
+    a.action = CIUKI_R3D_DRM;
+    a.kind = kind;
+    a.context = s.request.context;
+    a.token = s.request.token;
+    a.generation = s.request.generation;
+    a.width = s.request.width;
+    a.height = s.request.height;
+    a.resource = resource;
+    a.format = format;
+    a.bytes = bytes;
+    return s.call(s.ctx, &a, data);
+}
+
+static int dev_submit(void *ctx, const void *pairs, unsigned bytes)
+{
+    (void)ctx;
+    return exchange(CIUKI_DRM_CONTROL, CIUKI_RIVA_CMD_SUBMIT, 0, bytes, (void *)pairs);
+}
+static int dev_idle(void *ctx)
+{
+    (void)ctx;
+    return exchange(CIUKI_DRM_CONTROL, CIUKI_RIVA_CMD_IDLE, 0, 0, 0);
+}
+static int dev_upload(void *ctx, unsigned region, unsigned offset, const void *data, unsigned bytes)
+{
+    (void)ctx;
+    return exchange(CIUKI_DRM_UPLOAD, offset, region, bytes, (void *)data);
+}
+static int dev_read(void *ctx, unsigned region, unsigned offset, void *data, unsigned bytes)
+{
+    (void)ctx;
+    return exchange(CIUKI_DRM_READ, offset, region, bytes, data);
+}
+
+static int layout_of(const struct ciuki_drm_info *i, unsigned width, unsigned height,
+                     struct ciuki_riva_layout *out)
+{
+    unsigned long long end = (unsigned long long)i->heap_first + i->heap_bytes;
+    if (i->version != CIUKI_DRM_VERSION || i->driver != CIUKI_RIVA_DRIVER_ID ||
+        i->chipset != CIUKI_RIVA_CHIPSET || i->width != width || i->height != height ||
+        i->color_bits != 16 || i->depth_bits != 16 || i->color_pitch != i->depth_pitch ||
+        end > 0x1000000ull)
+        return E_NODEV;
+    out->width = width;
+    out->height = height;
+    out->bpp = 15;
+    out->pitch = i->color_pitch;
+    out->front = i->front;
+    out->back = i->back;
+    out->depth = i->depth;
+    out->texture = i->texture;
+    out->texture_bytes = i->texture_bytes;
+    out->usable_bytes = (unsigned)end;
+    return 0;
+}
+
+int ciuki_riva_drm_query(ciuki_riva_exchange call, void *ctx, unsigned width, unsigned height,
+                         struct ciuki_riva_layout *out)
+{
+    struct ciuki_drm_info info;
+    int e;
+    if (!call || !out || s.open) return E_INVAL;
+    memset(&info, 0, sizeof(info));
+    memset(&s, 0, sizeof(s));
+    s.call = call;
+    s.ctx = ctx;
+    s.request.width = width;
+    s.request.height = height;
+    e = exchange(CIUKI_DRM_QUERY, 0, 0, sizeof(info), &info);
+    if (!e) e = layout_of(&info, width, height, out);
+    memset(&s, 0, sizeof(s));
+    return e;
+}
+
+int ciuki_riva_drm_open(ciuki_riva_exchange call, void *ctx, unsigned token, unsigned generation,
+                        unsigned width, unsigned height, struct ciuki_riva_config *out)
+{
+    struct ciuki_drm_info info;
+    struct ciuki_riva_layout layout;
+    struct ciuki_riva_device dev;
+    struct ciuki_w32_render3d_args a;
+    int e;
+    if (!call || !out || s.open) return E_INVAL;
+    memset(&s, 0, sizeof(s));
+    s.call = call;
+    s.ctx = ctx;
+    s.request.token = token;
+    s.request.generation = generation;
+    s.request.width = width;
+    s.request.height = height;
+    memset(&info, 0, sizeof(info));
+    memset(&a, 0, sizeof(a));
+    a.header = (struct ciuki_w32_header){1, sizeof(a), W32_RENDER3D, 0};
+    a.action = CIUKI_R3D_DRM;
+    a.kind = CIUKI_DRM_OPEN;
+    a.token = token;
+    a.generation = generation;
+    a.width = width;
+    a.height = height;
+    a.format = 16;
+    a.levels = 16;
+    a.bytes = sizeof(info);
+    e = call(ctx, &a, &info);
+    if (e) { memset(&s, 0, sizeof(s)); return e; }
+    s.request.context = a.context;
+    s.open = 1;
+    e = layout_of(&info, width, height, &layout);
+    if (!e && info.generation != generation) e = E_NODEV;
+    if (!e) {
+        memset(&dev, 0, sizeof(dev));
+        dev.submit = dev_submit;
+        dev.idle = dev_idle;
+        dev.upload = dev_upload;
+        dev.read = dev_read;
+        e = ciuki_riva_client_create(&dev, &layout, out);
+    }
+    if (e) (void)ciuki_riva_drm_close();
+    return e;
+}
+
+int ciuki_riva_drm_close(void)
+{
+    int e;
+    if (!s.open) return 0;
+    ciuki_riva_client_destroy();
+    e = exchange(CIUKI_DRM_CLOSE, 0, 0, 0, 0);
+    memset(&s, 0, sizeof(s));
+    return e;
+}

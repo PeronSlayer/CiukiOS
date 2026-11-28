@@ -25,6 +25,8 @@ struct ciuki_riva_pair {
 
 void ciuki_riva_put(unsigned int offset, unsigned int value);
 void ciuki_riva_putf(unsigned int offset, float value);
+/* The texture heap's CPU base (riva_glue.c): marks the heap as possibly written. */
+void *ciuki_riva_texture_base(void);
 /* Bounds-checked CPU pixel inside the leased frame-buffer view (riva_glue.c). */
 void *ciuki_riva_pixel(unsigned int buffer, unsigned int pitch, int x, int y, unsigned int bytes);
 #define CIUKI_RIVA_OFF(base, type, field) ((base) + (unsigned int)offsetof(type, field))
