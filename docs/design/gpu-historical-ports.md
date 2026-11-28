@@ -535,7 +535,10 @@ not a 315/330 renderer. No separately licensed vendor GL source payload was
 located. This is **partial infrastructure, no open renderer located**; SiS300,
 fbdev, DirectFB 2D and XGI branding cannot fill the missing client. Keep the
 315/330 software descriptor. A verifier requires the missing exact command
-definitions, not the SiS300 grammar.
+definitions, not the SiS300 grammar. Round 18 derived those definitions from
+SiS's own Windows ICD under the owner's interoperability decision
+(`docs/design/sis315-3d-commands.md`) and added the renderer, verifier and
+owner; see "Round 18".
 
 ## Completion ledger
 
@@ -546,7 +549,7 @@ definitions, not the SiS300 grammar.
 | NV03 Riva 128 | Rounds 14-15: whole Utah-GLX driver, Mesa 3.2 core and server GLX layer as one module built for the host, the native SDK and PE (pinned X11 client headers, committed generated decoder); capture transport, D5 verifier/executor and the retained 3D session (depth 15, copied streams, durable marker, VRAM claim, revoke, idle proof, 2D hand-back through the upstream `RivaResetGraphics`) in RIVA128.CKM on the production owner; chip model to a rendered triangle on the owner's own VRAM partition (see "Round 15") | opengl32/WGL family registration (a `cm_driver` for private DRM id 16 whose context is the Utah module's GLX path), the embedding server's XFree86 3.3 record layouts, exact-chip evidence (Round 16 records the frontend) |
 | Trident | Original Mesa release, historical DRM skeleton and whole DDX/server source; all five client units and matching core link; the same complete DRI host provider, actual 28-import DMA/SAREA device adapter and guarded native teardown as ViRGE; original HIDE_X_CONTEXT swaps and three setup OOM rollbacks; complete original DRI DDX host/target-object binding with immutable version/exact register descriptors, native deferred loader startup, all fifteen setup OOM paths and retained DDX visual/info lifetime; i1/XP application colour triangles/quads; bounded Mesa CPU fallback for primitive/state/texture/depth paths; independent kernel decoder of both copied colour grammars with owned-surface/clip/vertex checks; copied submission and ordered colour execution on the existing shared DMA core, real context/file checks, bounded drain/deadline, retained write/revoke/idle failures and host pixel model; authenticated native client/file teardown, contextless alias/grant reclaim, native generation reuse and stable per-file destructor proofs; scoped ordinary cleanup and drawable/fullscreen refusal propagation | Hardware texture/depth, other Blade encodings, target/WGL packaging, production DDX and physical BO/MMIO/registry owner binding, full verifier/owner/revoke/hang integration and exact-chip evidence |
 | i740 | Primary Intel/DRI/XFree86/Utah search; Mesa inventories; cached Intel 290617-003 API/performance manual inspected | No open GL renderer located; no source hash or first 3D triangle can be claimed |
-| SiS 315/330 | Primary DRI/Utah/DDX search and existing SiS DDX bytes; round 17 widened search (XGI DDX/DRM, DirectFB `sis315`, Linux DRM/fbdev, Mesa history, vendor/forum records) | No public source or document defines the 315/330 3D command grammar; renderer, verifier and owner not written (Round 17) |
+| SiS 315/330 | Round 17 widened source search; Round 18: grammar derived from the vendor ICD (captures and disassembly, both chip classes) and written as `docs/design/sis315-3d-commands.md`; CiukiOS encoder and Mesa 6.5.3 render stage with swrast fallback; kernel verifier, executor and retained owner in SIS.CKM sources and the DDX queue writer; host chip model, triangle and feature scenes, owner lifetime, mutation sweep, vendor-vs-CiukiOS and Mesa-swrast diagnostics | Provider session/DRM frontend and render3d admission, WGL registration, hardware runs (exact-chip items E1-E9) |
 
 Source recovery, compilation, verified model rendering, kernel-owner wiring,
 target-module/ABI checks and real-board qualification are separate gates.
@@ -3101,3 +3104,79 @@ XG40 documentation, or a 315/330 board for hardware probing (a probing campaign 
 off, the retained queue/3D flags, the Mesa 6.5.3 archive has no 315/XGI directory and no 315 branch in its SiS
 client, the SiS descriptor stays software). The online findings above are dated and hashed where a file was
 saved; they are not re-run by the suite.
+
+## Round 18: SiS 315/330 grammar from the vendor ICD and the CiukiOS renderer (fx-sis315, 2026-11-28)
+
+### Legal basis and method
+
+Owner decision 2026-11-28 10:43 (option 1): derive the SiS 315/330 3D command grammar from SiS's own Windows
+OpenGL driver for interoperability, then write the Mesa 6.5.3 renderer from that grammar. Legal basis: Directive
+2009/24/EC of the European Parliament and of the Council on the legal protection of computer programs, article 6
+(decompilation; <https://eur-lex.europa.eu/eli/dir/2009/24/oj>), as implemented in Italy by article 64-quater of
+Law 22 April 1941 no. 633 (<https://www.normattiva.it/uri-res/N2Ls?urn:nir:stato:legge:1941-04-22;633>). Its
+conditions as applied here: the analysis ran on copies the owner is entitled to use (the owner-supplied driver
+pack, ignored by git and never committed or redistributed); the information was not otherwise readily available
+(Round 17); the analysis was confined to the command interface needed for a CiukiOS renderer to drive the chip;
+the result is used only for that interoperability and is not given to third parties beyond that use; and no
+vendor code, table or string enters the tree: CiukiOS keeps only its own specification and its own
+implementation. (The two legal texts are cited by their official addresses; they were not re-fetched in this
+round.)
+
+Inputs: `Driver/D/A0400` (`sisgl.dll` 6.14.10.3652, SHA-256 `2480ce94...fe15`, INF for PCI 0325/0330/6325) and
+`A1600` (`sisgl.dll` 6.14.10.3611, `d97dbe94...99d4`); full hashes in the specification. Method: dynamic
+analysis first, as the directive prefers. A CiukiOS-written i386 host harness (kept in the ignored
+`build/sis315re/`) maps the ICD at its preferred base, implements its 111 imports, a minimal DirectDraw 7 object
+model over a simulated video memory and the display driver's private escape 0x1100, calls the exported
+`Drv*` entry points and draws through the returned dispatch table. The ICD builds its command buffer in user
+memory and hands it to the display driver (escape sub-command 0x0C); the harness records those buffers. Static
+disassembly (`objdump`) settled what the captures could not: the framing (the ICD's own queue-dump routine), the
+chip-type table and the escape layouts. Scenes covered: clear, Gouraud triangle, depth (16/24/32-bit, all
+functions, mask), all blend-factor pairs used, alpha functions, colour mask, flat, cull, fog, textures (A8R8G8B8,
+R5G6B5, nearest/linear, repeat/clamp, four environments), lines, points, scissor, viewport and depth range,
+perspective, two window sizes, two pitches, 32- and 16-bit display depth, chip classes 0x400 and 0x800.
+
+### Results
+
+1. The grammar (`docs/design/sis315-3d-commands.md`): queue framing shared with the public 2D DDX constants
+   plus the 3D variants (bit 29 single writes, the `0xB68A0000` vertex packet); vertex layouts; primitive words;
+   the chip-side transform (matrix 0x95A0, viewport 0x9408, clip 0x8B64/0x8B68) with its per-class formulas; the
+   state registers and fields; the per-batch flush and end sequences; the 2D fill packet used for clears; the
+   addressing (`VM base + offset`); the closed list of fixed words. Every item carries its evidence.
+2. Chip classes: the ICD has 3D builders for class 0x400 (315PRO/325, 650/651/661/741) and 0x800 (330/660/760)
+   only; the original 315/315H (class 0x200) has none (E1).
+3. Renderer: `sdk/mesa-historical/sis315_emit.c` (encoder) and `sis315_render.c`, a TNL stage inside the
+   matching Mesa 6.5.3 core (PATCHES.md Round 18, items 36-38). Because the chip transforms vertices, the stage
+   sends object coordinates and `_ModelProjectMatrix` instead of window coordinates (the reason it is a pipeline
+   stage and not tnl render functions as in `sis_tris.c`); lighting, texgen and the texture matrix stay in the
+   core; unsupported state, clipped vertices and unplaceable textures take the core's swrast path after the
+   pending stream is submitted.
+4. Kernel (SIS.CKM sources, `scripts/build_kernel.py`): `sis315_3d_verify.c` (closed register list, value rules,
+   owned colour/depth surfaces and texture heap, clip inside the drawable, complete draw state, finite floats,
+   packet sizes), `sis315_3d_exec.c` (NIL-padded 128-bit groups to the queue writer, idle proof),
+   `sis315_3d_owner.c` (layout planner, open/submit/revoke/hand-back/close with the class initialisation stream
+   as the 2D hand-back, quarantine). The queue writer is `sis_port_queue3d` in the DDX port glue: the upstream
+   SISVRAMQ macros, so the shared write pointer remains the DDX's (`ddx.c` binds it as `ddx_queue3d`).
+5. Evidence (host): `tests/host/test_sis315.py`. The encoder's triangle stream and the vendor ICD's captured
+   stream render pixel-identical images in the host model for both classes (65536 of 65536 pixels); real GL
+   programs through Mesa 6.5.3 render on the hardware path in eight of ten scenes and match Mesa's own swrast
+   images (pixel-identical triangle; edge, blend-rounding and line-rasterisation differences elsewhere, all
+   printed as diagnostics); the two fallback scenes stay on swrast; about 14000 single-word mutants of the
+   feature stream per class are refused or, when accepted, write only inside the binding.
+
+### Status
+
+6. Provider wiring (`sis315_3d_gl.c`, SIS.CKM): the session around the owner (planner from the scanout and the
+   region below the DDX's queue/cursor reservation, the `sis315-3d-vram` registry claim and the kernel-only view
+   used for texture/back/depth transfers, the durable attempt marker `accel-3d-sis315-1039-%04x.cfg` declared as
+   the provider's third attempt file, the presenter section), the DRM frontend (private driver id 17, CONTROL
+   SUBMIT/IDLE, transfers) and its render3d backend, and the provider's stop calling the session's stop first.
+   Classes from the PCI device: 0325/6325 class 0x400, 0330/6330 class 0x800, 0310/0315/5315 refused (E1).
+
+### Status
+
+Not complete. The sis315 descriptor keeps `R3D_SOFTWARE_ONLY` (and `attempt_3d_mask` 0), so render3d never
+attaches the backend and no client reaches the session: admission waits for a first hardware run on a class
+0x400 or 0x800 board. WGL registration is not written: opengl32 has no module for the Mesa 6.5.3 build (a
+`cm_*` boundary module, as the Gallium families have, whose context is this renderer and whose transport is
+DRM driver 17). The provider does not yet hook `attempt_retire` for the 3D marker. No hardware run exists
+(E1-E10 in the specification and the ledger).

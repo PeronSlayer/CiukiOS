@@ -349,3 +349,33 @@ isolation. Ordinary duplicate functions/data are still rejected by nm.
 The `s3v_state.c` build copy replaces its private Xlib include with the only
 declaration it uses: `CARD32` as `uint32_t`. No function or state logic is
 removed. Original archive/exposed source bytes remain unchanged.
+
+## Round 18 (fx-sis315): owner-authorized SiS 315/330 renderer additions
+
+Owner decisions 2026-11-26 (renderer completed inside Mesa 6.5.3 where no
+complete historical source exists) and 2026-11-28 (grammar derived from SiS's
+own Windows OpenGL ICD for interoperability). No SiS 315 client existed in
+Mesa 6.5.3; nothing below edits an upstream driver. CiukiOS additions:
+
+36. `sdk/mesa-historical/sis315_emit.c/.h`: the command encoder of
+    `docs/design/sis315-3d-commands.md` (context initialisation block, the
+    2D fill packet used for clears, one state block per batch with its flush
+    and end sequences, the vertex packet), for chip classes 0x400 and 0x800.
+37. `sdk/mesa-historical/sis315_render.c/.h`: a TNL pipeline stage inserted
+    between the matching core's `_tnl_vertex_program_stage` and
+    `_tnl_render_stage` (the default pipeline otherwise unchanged). It sends
+    object coordinates, the core's lit colours, transformed texture
+    coordinates and `_ModelProjectMatrix` to the encoder, because the chip
+    transforms vertices itself; any state outside the specification's subset,
+    any vertex outside the view volume (`ClipOrMask`) and any texture it
+    cannot place run on the unchanged core render stage and swrast, after the
+    pending stream was submitted. It wraps `Driver.Clear` (2D fill of whole
+    colour/depth surfaces, the rest to the saved swrast clear), `Finish`,
+    `Flush`, the swrast `SpanRenderStart` (submit before any span access),
+    and `TexImage2D`, `TexSubImage2D`, `CopyTexSubImage2D`, `DeleteTexture`
+    (texture-heap invalidation); uninstall restores every saved hook.
+38. Matching core build copy, `main/imports.h`: `DIFFERENT_SIGNS` tests the
+    sign bit with unsigned operands (`1u<<31`) instead of shifting a signed 1
+    into the sign bit. Same bit test; the clipping fallback of item 37 reaches
+    it and nonrecovering UBSan stopped on the original form
+    (`build.py` `patch_sis315_core`).

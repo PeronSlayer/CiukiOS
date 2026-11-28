@@ -486,13 +486,16 @@ class HistoricalGPU(unittest.TestCase):
         print('Original Mesa archive, complete exposed drivers, DRM Git blobs and snapshots PASS', flush=True)
 
     def test_sis315_no_public_3d_grammar(self):
-        """fx-sis315 (docs/design/gpu-historical-ports.md Round 17).
+        """fx-sis315 (docs/design/gpu-historical-ports.md Rounds 17 and 18).
 
         Offline-checkable facts behind "no public source defines the SiS
         315/330 3D command grammar": the DDX switch for 315 DRI is off, the
         retained 2D/queue header only names a 3D function and flags, the
-        Mesa 6.5.3 SiS client has no 315/XGI code, and the CiukiOS 315
-        descriptor stays software (no 3D attempt, ledger absent).
+        Mesa 6.5.3 SiS client has no 315/XGI code. Round 18 derived the
+        grammar from the vendor ICD (docs/design/sis315-3d-commands.md,
+        tests/host/test_sis315.py); the CiukiOS 315 descriptor still stays
+        software until a hardware run (no 3D attempt, ledger absent) and the
+        ledger names the specification's exact-chip items.
         """
         sis = ROOT / 'third_party/xf86-video-sis-0.12.0/upstream/src'
         header = (sis / 'sis.h').read_text(errors='replace')
@@ -521,7 +524,8 @@ class HistoricalGPU(unittest.TestCase):
         ledger = json.loads((ROOT / 'config/hardware-support.json').read_text())
         family = next(f for f in ledger['families'] if f['id'] == 'display.sis.315')
         self.assertEqual(family['functions']['opengl']['tier'], 'absent')
-        for item in ('3D command words', 'vertex layout', 'idle/reset sequence', 'Xabre'):
+        for item in ('sis315-3d-commands.md', 'E1 ', 'E2 the engine\'s VM base', 'E5 that the clip rectangle',
+                     'E8 3D idle/reset', '0x800 = 330/660/760'):
             self.assertIn(item, family['notes'])
 
     def test_utah_glx_sources(self):

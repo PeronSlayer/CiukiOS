@@ -24,6 +24,10 @@ const struct render3d_backend *sis3d_backend(void) { return 0; }
 void sis3d_bind_vfs(struct vfs *v) { (void)v; }
 void sis3d_boot_diagnostic(struct sis_engine *s,const struct fb_device *fb) { (void)s; (void)fb; }
 int sis3d_owner_stop(struct sis_engine *s) { assert(s->cpu_safe && !s->cursor_enabled); return 0; }
+/* fx-sis315: the 3D session unit (sis315_3d_gl.c) is not part of this model. */
+int sis315_3d_stop(void) { return 0; }
+void sis315_3d_bind_vfs(struct vfs *v) { (void)v; }
+void sis315_3d_module_release(void) {}
 const struct display_driver s3savage_driver={0};
 struct ciuki_boot_info g_boot;
 volatile uint64_t g_ticks;

@@ -480,20 +480,26 @@ FAMILIES = [
       upstream="M7 sis/, Linux v6.1.100 drivers/gpu/drm/sis"),
     F("display.sis.315", "display", "SiS 315 / 330 / 650 / 661 / 740 / 741 / 760 family", "sis315",
       gpu("partial", "native 2D, separate descriptor",
-          "absent", "R3D_NOT_IMPLEMENTED; Mesa sis is not sis315; no public source or document defines the 315/330 3D command grammar (docs/design/gpu-historical-ports.md Round 17: fx-sis315 research); software GL kept",
+          "absent", "not admitted (descriptor R3D_SOFTWARE_ONLY, software GL kept): the 3D grammar was derived from SiS's own "
+          "Windows ICD under the owner's interoperability decision of 2026-11-28 (docs/design/sis315-3d-commands.md); the CiukiOS "
+          "renderer inside Mesa 6.5.3 (sdk/mesa-historical/sis315_render.c), the kernel verifier, executor and owner in SIS.CKM "
+          "(sis315_3d_*.c) and the DDX queue writer are host-tested (tests/host/test_sis315.py, docs/design/gpu-historical-ports.md "
+          "Round 18), with the provider session and DRM frontend (driver id 17) wired but not admitted; WGL registration and every hardware run are open",
           "absent", D3D_NONE),
       source=T(V + "sis/register.c", "matches315"),
       ids=[I("1039", "0310", "SiS 315H"), I("1039", "0315", "SiS 315"), I("1039", "0325", "SiS 315PRO"),
            I("1039", "5315", "SiS 550"), I("1039", "6325", "SiS 650/651/661/740/741/760"), I("1039", "0330", "SiS 330 (Xabre)"),
            I("1039", "6330", "SiS 661/741/760 (Mirage)")],
-      notes="Exact-chip items for the 315/330 3D engine, none defined by any public source (fx-sis315, docs/design/gpu-historical-ports.md "
-            "Round 17): (1) the 3D command words and their framing in the command queue (the open DDX only names the 2D command 0x08 "
-            "3D_FUNCTION and the 0x00180000 3D full-scene alpha flag); (2) the vertex layout and the AGP vertex-buffer protocol that "
-            "xf86-video-sis sizes at 2 MB for the never-published `sis315` client; (3) the 3D state, texture and Z-buffer register "
-            "map; (4) the 3D engine idle/reset sequence and its side effects on the 2D engine and on the shared queue write pointer; "
-            "(5) whether Xabre (SiS 330) shares the 315 grammar; (6) the pixel formats of the 3D engine. Documents only the owner can "
-            "provide: SiS 315/330 3D programming guide (SiS 'Series Programming Guide'), the SiS-written closed `sis315_dri` client "
-            "and matching DRM, or XGI Volari XG40 documentation, plus a 315/330 board for hardware probing."),
+      notes="Exact-chip items of the 315/330 3D engine (docs/design/sis315-3d-commands.md Section 10; the grammar comes from "
+            "captures and disassembly of the vendor ICD 6.14.10.3652, chip classes 0x400 = 315PRO/325/650/661/741 and 0x800 = "
+            "330/660/760): E1 the original 315/315H (PCI 0310/0315, ICD class 0x200) has no 3D builders in the ICD, grammar "
+            "unknown; E2 the engine's VM base (CiukiOS assumes 0, video-memory offsets); E3 the effect of the per-batch flush "
+            "and end sequences and of the fixed context words, reproduced word for word; E4 whether class 0x800 needs 0x8AC0 "
+            "(AGP vertex buffer base) with in-queue vertices; E5 that the clip rectangle 0x8B64/0x8B68 bounds every 3D pixel "
+            "write including the guard band (the verifier relies on it); E6 in-queue vertex packets without the AGP vertex "
+            "buffer on both classes; E7 fog, culling, stencil, multitexture, mipmaps and other texture formats (not used); E8 3D "
+            "idle/reset (Q_STATUS bits 28/25) and its effect on the 2D engine; E9 the texture pitch rule for rows under 64 bytes "
+            "(CiukiOS uses only rows of 64 bytes or more); E10 the 32-bit depth layout (CiukiOS uses 16-bit depth). A 315/330/650/661/741/760 board is needed for the first hardware run."),
     F("display.via.unichrome", "display", "VIA/S3 UniChrome / UniChrome Pro", "unichrome",
       gpu("partial", "native 2D; no complete OpenChrome DDX",
           "partial", "complete Mesa 7.11.2 unichrome + verifier/PIO; AGP ring, IRQ/vblank, video DMA unported (docs/validation/fx-mesaunichrome.md)",

@@ -359,6 +359,21 @@ extern unsigned int gpuhist_trident_read(unsigned char *, unsigned int);
     patch_failure_paths(mesa)
     patch_drawable_lifetime(mesa)
     patch_trident_renderer(mesa)
+    patch_sis315_core(mesa)
+
+
+def patch_sis315_core(mesa):
+    """fx-sis315: the SiS 315/330 renderer's software fallback clips through the
+    matching core. DIFFERENT_SIGNS shifts a signed 1 into the sign bit (C undefined
+    behaviour that nonrecovering UBSan stops on); the unsigned form keeps the
+    original bit test. PATCHES.md item 38 (Round 18)."""
+    path = mesa / 'src/mesa/main/imports.h'
+    data = path.read_text()
+    old = '#define DIFFERENT_SIGNS(x,y) ((GET_FLOAT_BITS(x) ^ GET_FLOAT_BITS(y)) & (1<<31))'
+    if data.count(old) != 1:
+        raise ValueError('Mesa DIFFERENT_SIGNS source changed')
+    path.write_text(data.replace(old, '#define DIFFERENT_SIGNS(x,y) '
+                                 '(((unsigned)GET_FLOAT_BITS(x) ^ (unsigned)GET_FLOAT_BITS(y)) & (1u<<31))'))
 
 
 def patch_trident_renderer(mesa):

@@ -57,6 +57,11 @@ FAMILY_FILES=(
     'sdk/mesa-historical/trident_render.h',
     'sdk/mesa-historical/trident_span.c',
     'sdk/mesa-historical/trident_span.h',
+    # fx-sis315 round 2: the SiS 315/330 encoder and its Mesa 6.5.3 render stage.
+    'sdk/mesa-historical/sis315_emit.c',
+    'sdk/mesa-historical/sis315_emit.h',
+    'sdk/mesa-historical/sis315_render.c',
+    'sdk/mesa-historical/sis315_render.h',
     'sdk/mesa-historical/s3v_loader.c',
     'sdk/mesa-historical/s3v_probe.c',
     'sdk/mesa-historical/s3v_records.c',

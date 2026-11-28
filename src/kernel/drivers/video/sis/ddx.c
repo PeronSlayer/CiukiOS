@@ -55,6 +55,8 @@ static int show_ddx(void *ctx,bool show)
 static int power_ddx(void *ctx,int mode) { struct sis_engine *s=ctx; return service_result(s,sis_port_dpms(s->ddx,mode)); }
 static int vblank_ddx(void *ctx) { struct sis_engine *s=ctx; return service_result(s,sis_port_wait_vblank(s->ddx)); }
 static int lend_ddx(struct sis_engine *s,bool take) { return s->ddx ? service_result(s,sis_port_lend(s->ddx,take)) : -ENODEV; }
+static int queue3d_ddx(struct sis_engine *s,const uint32_t *words,unsigned count)
+{ return s->ddx ? service_result(s,sis_port_queue3d(s->ddx,words,count)) : -ENODEV; }
 static int start_ddx(struct sis_engine *s)
 {
     if (!s->ddx_pci || !s->ddx_services || s->ddx) return -EINVAL;
@@ -90,7 +92,7 @@ static int start_ddx(struct sis_engine *s)
 }
 void sis_ddx_bind(struct sis_engine *s,const struct pci_func *pci,const struct xddx_services *services)
 {
-    s->ddx_pci=pci; s->ddx_services=services; s->ddx_start=start_ddx; s->ddx_lend=lend_ddx;
+    s->ddx_pci=pci; s->ddx_services=services; s->ddx_start=start_ddx; s->ddx_lend=lend_ddx; s->ddx_queue3d=queue3d_ddx;
     s->ddx_ops=(struct accel_ops){.ctx=s,.sync=sync_ddx,.fill_rect=fill_ddx,.copy_rect=copy_ddx,
         .pattern_rect=pattern_ddx,.cursor_set=cursor_ddx,.cursor_move=move_ddx,.cursor_show=show_ddx,
         .stop=stop_ddx,.wait_vblank=vblank_ddx,.dpms=power_ddx};

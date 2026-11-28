@@ -149,5 +149,38 @@ int sis_port_lend(struct xddx *p,bool take)
     return 0;
 }
 
+/* fx-sis315 round 2: the 3D owner's queue writer. The verified 3D stream
+ * (src/kernel/drivers/video/sis/sis315_3d_*.c) enters the same VRAM command
+ * queue as the DDX's 2D commands, through the upstream SISVRAMQ macros
+ * (sis310_accel.h: SIS_WQINDEX, SiSUpdateQueue, SiSSetSwWP, SiSSyncWP), so the
+ * shared write pointer stays the DDX's own. Whole 128-bit groups only. */
+#include "sis_regs.h"
+#include "sis310_accel.h"
+extern CARD32 dummybuf;
+int sis_port_queue3d(struct xddx *p,const uint32_t *words,unsigned count)
+{
+    if (p && (p->framebuffer_owner || p->mapping_callbacks)) return -16;
+    if (!p || p!=xddx_current || p->state!=XDDX_ACTIVE || !p->current || !words || !count || (count&3u)) return -22;
+    if (lent) return -16;
+    if (p->fault) return -5;
+    ScrnInfoPtr pScrn=p->current->scrn;
+    SISPtr pSiS=SISPTR(pScrn);
+    if (pSiS->VGAEngine!=SIS_315_VGA || !pSiS->cmdQueueBase || !pSiS->cmdQ_SharedWritePort) return -95;
+    xddx_wait_begin();
+    for (unsigned i=0;i<count;i+=4) {
+        CARD32 ttt=SiSGetSwWP();
+        pointer tt=(char *)pSiS->cmdQueueBase+ttt;
+        SIS_WQINDEX(0)=(CARD32)words[i];
+        SIS_WQINDEX(1)=(CARD32)words[i+1];
+        SIS_WQINDEX(2)=(CARD32)words[i+2];
+        SIS_WQINDEX(3)=(CARD32)words[i+3];
+        SiSUpdateQueue
+        SiSSetSwWP(ttt);
+        if (p->fault) return -5;
+    }
+    SiSSyncWP;
+    return p->fault ? -5 : 0;
+}
+
 void sis_port_subsystem(struct xddx *p,uint16_t vendor,uint16_t device)
 { xddx_subsystem(p,vendor,device); }
