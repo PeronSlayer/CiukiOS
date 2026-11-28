@@ -512,8 +512,17 @@ int term_command(struct terminal *t,const char *line)
     }
     else if(equal(a[0],"COPY") || equal(a[0],"cp") || equal(a[0],"MOVE") || equal(a[0],"mv") || equal(a[0],"REN")) {
         if(n!=3)r=-EINVAL; else { struct matches m={0}; r=expand(t,a[1],&m);
-            if(!r && equal(a[0],"REN")) { char path[FM_PATH]; r=term_path(t,a[2],path); struct fm_meta meta;
-                if(!r && (m.count!=1 || !path[0] || fm_drive_root(m.paths[0])))r=-EINVAL;
+            /* fx-inuse addendum 1: REN's second argument is only a new name in
+             * the first one's folder; a drive or path there is refused with
+             * cmd.exe's text and ERRORLEVEL 1 (Microsoft, "ren": "you can't
+             * specify a new drive or path for your destination file"). It was
+             * resolved against the current directory and moved the item there. */
+            if(!r && equal(a[0],"REN") && strpbrk(a[2],"\\/:")) { term_write(t,_("The syntax of the command is incorrect.\n")); r=1; }
+            else if(!r && equal(a[0],"REN")) { char path[FM_PATH]; struct fm_meta meta;
+                if(m.count!=1 || fm_drive_root(m.paths[0]))r=-EINVAL;
+                if(!r)r=fm_parent(path,m.paths[0]);
+                if(!r)r=fm_join(path,path,a[2]);
+                if(!r && !path[0])r=-EINVAL;
                 if(!r) { int s=t->host.fs.stat_path(t->host.fs.ctx,path,&meta); r=!s ? -EEXIST : s!=-ENOENT ? s : t->host.fs.rename(t->host.fs.ctx,m.paths[0],path); } }
             else if(!r)r=transfer(t,equal(a[0],"MOVE") || equal(a[0],"mv"),&m,a[2]); release(&m); }
     }

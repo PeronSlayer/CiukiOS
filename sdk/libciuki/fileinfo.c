@@ -21,6 +21,14 @@ int ciuki_file_remove_if(const char *path, const struct ciuki_file_remove *snaps
     if (e) { errno=e; return -1; }
     return 0;
 }
+int ciuki_file_holder(const char *path, struct ciuki_file_holder *out)
+{
+    memset(out, 0, sizeof(*out));
+    out->version = CIUKI_FILE_INFO_VERSION; out->size = sizeof(*out); out->operation = CIUKI_FILE_INFO_HOLDER;
+    int e = ciuki_error(ciuki_syscall(CIUKI_SYS_FILE_INFO, CU_PTR(path), CU_PTR(out), sizeof(*out), 0, 0, 0));
+    if (e) { errno = e; return -1; }
+    return 0;
+}
 int ciuki_file_info_get(const char *path, struct ciuki_file_info *out)
 {
     memset(out, 0, sizeof(*out));

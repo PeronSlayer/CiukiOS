@@ -354,6 +354,21 @@ static int file_info_call(struct file_operation *op, const struct trap_frame *tf
         vfs_unlock(s->vfs);
         return err;
     }
+    if (header[2] == CIUKI_FILE_INFO_HOLDER) {
+        /* fx-inuse: who keeps the object in use (pinned before the lock). */
+        struct ciuki_file_holder holder;
+        if (tf->edx != sizeof(holder) || header[0] != CIUKI_FILE_INFO_VERSION || header[1] != sizeof(holder)) return -EINVAL;
+        err = output_pin(op, tf->ecx, sizeof(holder), true);
+        if (err) return err;
+        memset(&holder, 0, sizeof(holder));
+        holder.version = header[0]; holder.size = header[1]; holder.operation = header[2];
+        struct px_namespace *s = op->cwd->space;
+        vfs_lock(s->vfs,0);
+        err = caught() ? -EINTR : px_file_holder_as_locked(s,op->cwd,op->path[0],&holder,px_process_subject(op->process));
+        if (!err) err = copy_to_user(tf->ecx, &holder, sizeof(holder));
+        vfs_unlock(s->vfs);
+        return err;
+    }
     if (tf->edx != sizeof(struct ciuki_file_info)) return -EINVAL;
     struct ciuki_file_info record;
     err = copy_from_user(&record, tf->ecx, sizeof(record));
@@ -521,7 +536,8 @@ static int file_dispatch(struct process *p, struct trap_frame *tf)
     if (nr == CIUKI_SYS_OPEN) { int err = file_open_flags(tf->ecx, tf->edx); if (err) return err; }
     if (nr == CIUKI_SYS_MKDIR && (tf->ecx & ~0777u)) return -EINVAL;
     if (nr == CIUKI_SYS_FILE_INFO && ((tf->edx != sizeof(struct ciuki_file_info) && tf->edx != sizeof(struct ciuki_file_remove) &&
-                                       tf->edx != sizeof(struct ciuki_compression_step)) || tf->esi || tf->edi)) return -EINVAL;
+                                       tf->edx != sizeof(struct ciuki_compression_step) && tf->edx != sizeof(struct ciuki_file_holder)) ||
+                                      tf->esi || tf->edi)) return -EINVAL;
     if ((nr == CIUKI_SYS_READ || nr == CIUKI_SYS_WRITE || nr == CIUKI_SYS_PREAD || nr == CIUKI_SYS_PWRITE) && tf->edx > CIUKI_IO_MAX) return -EINVAL;
     if (nr == CIUKI_SYS_GETDENTS && (tf->edx < CIUKI_GETDENTS_MIN || tf->edx > CIUKI_GETDENTS_MAX)) return -EINVAL;
     if (nr == CIUKI_SYS_LSEEK64 && tf->esi > SEEK_END) return -EINVAL;

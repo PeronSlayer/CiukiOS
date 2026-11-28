@@ -391,6 +391,152 @@ static void test_moves(void)
     CHECK(!sys1(&admin,CIUKI_SYS_CHDIR,"/",0,0));
     puts("H04 rename endpoints: source/destination/name rules, cross-root move Standard EACCES, administrator EBUSY unchanged while open or cwd PASS");
 }
+/* ---- fx-inuse: what keeps a folder "in use" -------------------------------
+ * The trial machine (boot 90): a 3,993-file archive extracted into the
+ * administrator's Documents, a DOS program run with its current directory in
+ * GAMES\DUKE3D, the extracting Files process ended from Task Manager, then
+ * every Cut/Paste of a folder from the profile to C:\ refused "in use" -
+ * also a folder nothing had touched, while renames inside the profile
+ * worked. The kernel's boot log keeps a file open through a kernel VFS table
+ * for the whole session; such a node has no native identity and used to
+ * make every folder of the volume busy for a move across the profile
+ * boundary. Windows refuses only open files and current directories inside
+ * the folder (fastfat FatSetRenameInfo / FatIsHandleCountZero), and its
+ * change notifications hold nothing. */
+#define INUSE_GAMES ADMIN_HOME "/Documents/Retro/Games"
+#define INUSE_DUKE INUSE_GAMES "/DUKE3D"
+#define INUSE_SKY INUSE_GAMES "/SKYROADS"
+static struct actor files24;
+static int32_t sys_holder(struct actor *a,const char *path,struct ciuki_file_holder *out)
+{
+    as(a); aput(a,USER,path);
+    struct ciuki_file_holder h={.version=CIUKI_FILE_INFO_VERSION,.size=sizeof(h),.operation=CIUKI_FILE_INFO_HOLDER,.kind=99,.pid=99};
+    CHECK(!ua_write(a->p->memory,DATA,&h,sizeof(h)));
+    int32_t r=call(CIUKI_SYS_FILE_INFO,USER,DATA,sizeof(h),0,0);
+    CHECK(!ua_read(a->p->memory,out,DATA,sizeof(*out)));
+    return r;
+}
+static void holder_is(struct actor *a,const char *path,unsigned kind,unsigned owner,const char *object)
+{
+    struct ciuki_file_holder h; int32_t r=sys_holder(a,path,&h);
+    if(r || h.kind!=kind || h.owner!=owner || (object && strcmp(h.object,object)))
+        printf("holder %s: r=%d kind=%u owner=%u pid=%u process=%s object=%s\n",path,r,h.kind,h.owner,h.pid,h.process,h.object);
+    CHECK(!r && h.kind==kind && h.owner==owner && (!object || !strcmp(h.object,object)));
+}
+static void inuse_file(const char *path,const char *data)
+{
+    int32_t fd=sys_open(&admin,path,O_CREAT|O_RDWR); CHECK(fd>=0);
+    CHECK(sys_rw(&admin,fd,true,data,(uint32_t)strlen(data))==(int32_t)strlen(data)); CHECK(!sys_close(&admin,fd));
+}
+static void move_round_trip(const char *from,const char *to)
+{
+    int32_t r=sys_rename(&admin,from,to);
+    if(r) printf("move %s -> %s: %d\n",from,to,r);
+    CHECK(!r); CHECK(!sys_rename(&admin,to,from));
+}
+static void test_inuse(void)
+{
+    const char *dirs[]={ADMIN_HOME "/Documents/Retro",INUSE_GAMES,INUSE_DUKE,INUSE_SKY};
+    for(unsigned i=0;i<4;i++) CHECK(!sys1(&admin,CIUKI_SYS_MKDIR,dirs[i],0777,0));
+    inuse_file(INUSE_DUKE "/DUKE3D.EXE","MZ duke"); inuse_file(INUSE_DUKE "/DUKE3D.GRP","group");
+    inuse_file(INUSE_SKY "/SKYROADS.EXE","MZ sky");
+    /* The boot log: a kernel table keeps its file open for the session. */
+    kernel_file("C:/System/Logs/INUSE.LOG","boot log");
+    struct vfs_table bootlog; as(&admin); CHECK(!vfs_table_init(&vfs,&bootlog,2));
+    int log=vfs_open(&bootlog,"C:/System/Logs/INUSE.LOG",VFS_READ|VFS_WRITE,VFS_DENY_WRITE,0); CHECK(log>=0);
+#ifdef INUSE_BEFORE_FIX
+    printf("INUSE-BEFORE unrelated folder move=%d\n",sys_rename(&admin,INUSE_SKY,"/SKYROADS"));
+    printf("INUSE-BEFORE DUKE3D move=%d\n",sys_rename(&admin,INUSE_DUKE,"/DUKE3D"));
+    CHECK(!vfs_close(&bootlog,log)); vfs_table_destroy(&bootlog);
+    printf("INUSE-BEFORE unrelated folder move without the open kernel file=%d\n",sys_rename(&admin,INUSE_SKY,"/SKYROADS"));
+    exit(0);
+#endif
+    /* Addendum 1: an unrelated folder (and DUKE3D itself) moves to C:\ and
+     * back while the boot log stays open; nothing holds them. */
+    holder_is(&admin,INUSE_SKY,CIUKI_HOLDER_NONE,CIUKI_HOLDER_OWNER_UNKNOWN,"");
+    move_round_trip(INUSE_SKY,"/SKYROADS"); move_round_trip(INUSE_DUKE,"/DUKE3D");
+    move_round_trip(INUSE_GAMES,"/Games");   /* the whole extracted tree */
+    /* Files pid 24: an open file and its current directory inside DUKE3D
+     * refuse the move, as Windows does, and name the holder ... */
+    identity(&files24,"files",1000,2,544,545);
+    int32_t fd=sys_open(&files24,INUSE_DUKE "/DUKE3D.GRP",O_RDWR); CHECK(fd>=0);
+    CHECK(!sys1(&files24,CIUKI_SYS_CHDIR,INUSE_DUKE,0,0));
+    CHECK(sys_rename(&admin,INUSE_DUKE,"/DUKE3D")==-EBUSY);
+    CHECK(sys_rename(&admin,INUSE_GAMES,"/Games")==-EBUSY);       /* an ancestor of the open file too */
+    holder_is(&admin,INUSE_DUKE,CIUKI_HOLDER_OPEN,CIUKI_HOLDER_OWNER_NATIVE,"DUKE3D.GRP");
+    CHECK(!sys_close(&files24,fd));
+    CHECK(sys_rename(&admin,INUSE_DUKE,"/DUKE3D")==-EBUSY);
+    struct ciuki_file_holder h; CHECK(!sys_holder(&admin,INUSE_DUKE,&h));
+    CHECK(h.kind==CIUKI_HOLDER_CWD && h.pid==files24.p->pid && !strcmp(h.process,files24.p->name) && !strcmp(h.object,"DUKE3D"));
+    /* ... while the sibling folder stays free. */
+    move_round_trip(INUSE_SKY,"/SKYROADS");
+    /* End Task with the file open and the directory current: process
+     * teardown closes both, and the folder moves. */
+    fd=sys_open(&files24,INUSE_DUKE "/DUKE3D.GRP",O_RDWR); CHECK(fd>=0);
+    stop_collect(files24.p);
+    holder_is(&admin,INUSE_DUKE,CIUKI_HOLDER_NONE,CIUKI_HOLDER_OWNER_UNKNOWN,"");
+    move_round_trip(INUSE_DUKE,"/DUKE3D");
+    /* The DOS VM: its subject table's current directory, then an open file,
+     * hold the folder; the VM's end (table teardown with both) frees it. */
+    struct vfs_table dos; CHECK(!vfs_table_init_subject(&vfs,&dos,2,admin.p->subject));
+    CHECK(!vfs_table_set_owner(&dos,VFS_OWNER_DOS,1));
+    as(&admin); CHECK(!vfs_chdir(&dos,"C:" INUSE_DUKE));
+    CHECK(sys_rename(&admin,INUSE_DUKE,"/DUKE3D")==-EBUSY);
+    holder_is(&admin,INUSE_DUKE,CIUKI_HOLDER_LEGACY_CWD,CIUKI_HOLDER_OWNER_DOS,"DUKE3D");
+    move_round_trip(INUSE_SKY,"/SKYROADS");
+    as(&admin); CHECK(!vfs_chdir(&dos,"C:/"));
+    int exe=vfs_open(&dos,"C:" INUSE_DUKE "/DUKE3D.EXE",VFS_READ,VFS_DENY_NONE,0); CHECK(exe>=0);
+    CHECK(sys_rename(&admin,INUSE_DUKE,"/DUKE3D")==-EBUSY);
+    holder_is(&admin,INUSE_DUKE,CIUKI_HOLDER_LEGACY,CIUKI_HOLDER_OWNER_DOS,"DUKE3D.EXE");
+    as(&admin); CHECK(!vfs_chdir(&dos,"C:" INUSE_DUKE));
+    vfs_table_destroy(&dos);
+    move_round_trip(INUSE_DUKE,"/DUKE3D");
+    /* A kernel-table file without any native identity inside the folder is
+     * located on disk and holds it; the boot log outside never does. */
+    kernel_file("C:" INUSE_DUKE "/LEGACY.DAT","kernel data");
+    struct vfs_table kernel; as(&admin); CHECK(!vfs_table_init(&vfs,&kernel,2));
+    int held=vfs_open(&kernel,"C:" INUSE_DUKE "/LEGACY.DAT",VFS_READ,VFS_DENY_NONE,0); CHECK(held>=0);
+    CHECK(sys_rename(&admin,INUSE_DUKE,"/DUKE3D")==-EBUSY);
+    CHECK(sys_rename(&admin,INUSE_GAMES,"/Games")==-EBUSY);
+    holder_is(&admin,INUSE_GAMES,CIUKI_HOLDER_LEGACY,CIUKI_HOLDER_OWNER_KERNEL,"LEGACY.DAT");
+    move_round_trip(INUSE_SKY,"/SKYROADS");
+    as(&admin); CHECK(!vfs_close(&kernel,held)); vfs_table_destroy(&kernel);
+    move_round_trip(INUSE_DUKE,"/DUKE3D");
+    /* An open directory handle holds the folder; once it only carries a
+     * change notification (Explorer's folder watch) it does not, and the
+     * watch follows the moved folder. */
+    fd=sys_open(&admin,INUSE_DUKE,O_RDONLY|O_DIRECTORY); CHECK(fd>=0);
+    CHECK(sys_rename(&admin,INUSE_DUKE,"/DUKE3D")==-EBUSY);
+    holder_is(&admin,INUSE_DUKE,CIUKI_HOLDER_OPEN,CIUKI_HOLDER_OWNER_NATIVE,"DUKE3D");
+    struct ciuki_dir_watch w={.version=CIUKI_DIR_WATCH_VERSION,.size=sizeof(w),
+        .filter=CIUKI_DIR_NOTIFY_FILE_NAME|CIUKI_DIR_NOTIFY_DIR_NAME,.subtree=1};
+    as(&admin); CHECK(!ua_write(admin.p->memory,DATA,&w,sizeof(w)));
+    CHECK(!call(CIUKI_SYS_DEVCTL,(uint32_t)fd,CIUKI_DIR_WATCH,DATA,sizeof(w),0));
+    CHECK(!sys_rename(&admin,INUSE_DUKE,"/DUKE3D"));
+    struct file_description *watched=file_fd(admin.p,fd); CHECK(watched && watched->dir_watch && !file_dir_watch_events(watched));
+    inuse_file("/DUKE3D/NEW.TXT","new"); CHECK(file_dir_watch_events(watched)==POLLIN);
+    CHECK(!sys1(&admin,CIUKI_SYS_UNLINK,"/DUKE3D/NEW.TXT",0,0));
+    CHECK(!sys_rename(&admin,"/DUKE3D",INUSE_DUKE)); CHECK(!sys_close(&admin,fd));
+    /* The holder's identity is the same user's or an administrator's to
+     * see: Bob learns that a current directory holds the public folder, not
+     * whose. */
+    CHECK(!sys_rename(&admin,INUSE_DUKE,"/DUKE3D"));
+    CHECK(!sys1(&admin,CIUKI_SYS_CHDIR,"/DUKE3D",0,0));
+    CHECK(!sys_holder(&bob,"/DUKE3D",&h) && h.kind==CIUKI_HOLDER_CWD && !h.pid && !h.process[0] && !strcmp(h.object,"DUKE3D"));
+    CHECK(!sys_holder(&admin,"/DUKE3D",&h) && h.kind==CIUKI_HOLDER_CWD && h.pid==admin.p->pid);
+    CHECK(!sys1(&admin,CIUKI_SYS_CHDIR,"/",0,0));
+    CHECK(!sys_rename(&admin,"/DUKE3D",INUSE_DUKE));
+    /* A malformed record is refused before the path is resolved. */
+    struct ciuki_file_holder bad={.version=CIUKI_FILE_INFO_VERSION,.size=sizeof(bad)-4,.operation=CIUKI_FILE_INFO_HOLDER};
+    as(&admin); aput(&admin,USER,INUSE_DUKE); CHECK(!ua_write(admin.p->memory,DATA,&bad,sizeof(bad)));
+    CHECK(call(CIUKI_SYS_FILE_INFO,USER,DATA,sizeof(bad),0,0)==-EINVAL);
+    CHECK(sys_holder(&admin,INUSE_GAMES "/MISSING",&h)==-ENOENT);
+    as(&admin); CHECK(!vfs_close(&bootlog,log)); vfs_table_destroy(&bootlog);
+    puts("H04 fx-inuse: an open kernel-table file elsewhere (the boot log) no longer holds every folder; open files, current "
+         "directories, DOS VM current directory and handles, and kernel files located on disk inside hold it and are named; "
+         "End Task and the VM's end free it; a change notification does not hold it and follows the move; holder identity "
+         "same-user/administrator only PASS");
+}
 static void test_unmanaged_and_guest(void)
 {
     int32_t fd=sys_open(&bob,"/mnt/d/disk.txt",O_RDONLY); CHECK(fd>=0); CHECK(!sys_close(&bob,fd));
@@ -914,7 +1060,7 @@ int main(int argc,char **argv)
     bind_policy();
     test_files_profile_operations();
     test_private_recycle();
-    test_profiles_native(); test_descriptions(); test_creator_roots(); test_moves(); test_unmanaged_and_guest();
+    test_profiles_native(); test_descriptions(); test_creator_roots(); test_moves(); test_inuse(); test_unmanaged_and_guest();
     test_win32(); test_legacy_tables(); test_lease(); test_missing_subject(); test_remote_administrator();
     test_remote_session_member();
     test_path_check();   /* fx-instacc round 4 */

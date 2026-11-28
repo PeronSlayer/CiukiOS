@@ -34,6 +34,7 @@ struct files_transfer {
     int pending, stopping, cancel, answer, finished;
     int interactive_errors; /* UI opts into Retry/Cancel; headless callers fail. */
     int retry_error; /* worker-owned; published through view under lock */
+    int logged_error; /* fx-inuse: the job's first refused call (positive errno), for its done record */
     unsigned publication;
 };
 
