@@ -18284,8 +18284,6 @@
     "config/sdk-pins.json": [
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
-         ["1fb4fc1f070ccbb9c35e6655e77fea234ae83e4a2935319bfa9e9e64b98797fb", [74]],
-         ["711237f6a0c9c59f8659a4e8970e3e79eb5f2526e55f2813b34992ae9f7aafda", [50]]
        ]}
     ],
     "config/vm-window/README.TXT": [
