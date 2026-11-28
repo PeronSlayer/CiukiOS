@@ -69,16 +69,35 @@ class PresenterTests(unittest.TestCase):
                 if cur.strip(): parts.append(cur.strip())
                 fields={p[1:].split('=',1)[0].strip():p.split('=',1)[1].strip() for p in parts if p.startswith('.')}
                 value=fields.get('present_window') if fields else (parts[8] if len(parts)>8 else None)
-                yield m.group(1),value not in (None,'NULL','0')
-        kernel={}
+                yield m.group(1),value not in (None,'NULL','0'),set(fields)
+        # drm_window_open_refused reads drm.c's own table type
+        # (src/kernel/drivers/video/drm/drm.h struct drm_driver). The Linux
+        # v6.1.100 ports also define Linux's struct drm_driver
+        # (include/drm/drm_drv.h: the DRM core's driver description, which
+        # always names the driver), e.g. intel2d/i915 ciuki_i915_drm_driver and
+        # vmwgfx's placeholder; drm.c never reads those. A table with a
+        # designated member that drm.h's struct lacks is Linux's.
+        header=re.sub(r'/\*.*?\*/|//[^\n]*','',(ROOT/'src/kernel/drivers/video/drm/drm.h').read_text(),flags=re.S)
+        body=re.search(r'struct\s+drm_driver\s*\{(.*?)\};',header,flags=re.S).group(1)
+        members=set(re.findall(r'\(\s*\*\s*(\w+)\s*\)',body))|set(re.findall(r'\b(\w+)\s*;',body))
+        self.assertIn('present_window',members)
+        kernel,linux_tables={},{}
         for path in sorted((ROOT/'src/kernel/drivers/video').rglob('*.c')):
-            for name,presents in tables(path):
+            for name,presents,fields in tables(path):
+                if fields-members:
+                    self.assertIn('name',fields,(path,name))  # Linux's table, never drm.c's
+                    linux_tables[name]=path.relative_to(ROOT).parts[4]
+                    continue
                 kernel[path.relative_to(ROOT).parts[4]]=(name,presents)
         self.assertEqual({k for k,(_,p) in kernel.items() if p},{'s3savage'},kernel)
+        # fx-gpuplat's linuxdrm adapter is the one drm.c table of every Linux
+        # v6.1.100 module family (i915, r300, NV30/NV40, vmwgfx); the i915
+        # kernel WGL test runs the windowed case through it.
         tests={'i810':['mesa_i810_wgl_test.c'],'mach64':['mesa_mach64_wgl_test.c'],'matrox':['mesa_mga_wgl_test.c'],
                'nv2d':['mesa_nouveau_wgl_test.c','mesa_nouveau_wgl_kernel_test.c'],'radeon2d':['mesa_radeon_wgl_test.c'],
                'rage128':['mesa_r128_wgl_test.c'],'s3savage':['mesa_wgl_test.c'],'sis':['mesa_sis_wgl_test.c'],
-               'tdfx':['mesa_tdfx_wgl_test.c'],'unichrome':['mesa_unichrome_wgl_test.c']}
+               'tdfx':['mesa_tdfx_wgl_test.c'],'unichrome':['mesa_unichrome_wgl_test.c'],
+               'linuxdrm':['mesa_i915_wgl_kernel_test.c']}
         self.assertEqual(set(kernel),set(tests))
         for family,files in tests.items():
             for name in files:
@@ -86,20 +105,34 @@ class PresenterTests(unittest.TestCase):
                 text=source.read_text()
                 self.assertIn('fx-d3dsav round 5',text,name)
                 if family!='s3savage': self.assertIn('window_model_case(',text,name)
-                for table,presents in tables(source):
+                for table,presents,_ in tables(source):
                     self.assertEqual(presents,kernel[family][1],(name,table))
         # fx-d3dsav round 6: opengl32's gl_caps_window (WineD3D's windowed
         # caps) reads the Mesa adapter's cm_driver.window_present (13th field,
         # sdk/mesa/driver.h); it must name exactly the kernel families that
         # present windows.
+        # fx-i915: the i915 adapter's kernel table is the linuxdrm adapter's.
         adapters={'savage':'s3savage','mga':'matrox','i810':'i810','sis':'sis','unichrome':'unichrome','r128':'rage128',
-                  'radeon':'radeon2d','tdfx':'tdfx','mach64':'mach64','nouveau':'nv2d'}
+                  'radeon':'radeon2d','tdfx':'tdfx','mach64':'mach64','nouveau':'nv2d','i915':'linuxdrm'}
+        # Member order of sdk/mesa/driver.h struct cm_driver; adapters mix
+        # positional and designated initializers (r128, radeon, i915), so
+        # window_present is read with C's rule: a designator names its
+        # member, a positional value takes the member after the previous one.
+        decl=re.sub(r'/\*.*?\*/|//[^\n]*','',(ROOT/'sdk/mesa/driver.h').read_text(),flags=re.S)
+        body=re.search(r'struct\s+cm_driver\s*\{(.*?)\};',decl,flags=re.S).group(1)
+        order=[m.group(1) or m.group(2) for m in re.finditer(r'\(\s*\*\s*(\w+)\s*\)[^;]*;|\b(\w+)\s*;',body)]
+        self.assertEqual(order.index('window_present'),12,order)
         mesa={}
         for folder in sorted((ROOT/'sdk/mesa/drivers').iterdir()):
             text=re.sub(r'/\*.*?\*/|//[^\n]*','',(folder/(folder.name+'.c')).read_text(),flags=re.S)
             m=re.search(r'const\s+struct\s+cm_driver\s+\w+\s*=\s*\{([^;]*)\};',text)
-            fields=[f.strip() for f in m.group(1).split(',')]
-            mesa[folder.name]=len(fields)>12 and fields[12] not in ('0','')
+            values,at={},0
+            for f in (f.strip() for f in m.group(1).split(',')):
+                if not f: continue
+                if f.startswith('.'):
+                    name,f=(x.strip() for x in f[1:].split('=',1)); at=order.index(name)
+                values[order[at]]=f; at+=1
+            mesa[folder.name]=values.get('window_present','0') not in ('0','')
         self.assertEqual(set(mesa),set(adapters))
         self.assertEqual({adapters[a] for a,w in mesa.items() if w},{k for k,(_,p) in kernel.items() if p},mesa)
         for name in ('mesa_wgl_test.c','mesa_window_refusal.h'):

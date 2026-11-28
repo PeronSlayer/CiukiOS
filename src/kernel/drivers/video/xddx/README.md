@@ -20,6 +20,15 @@ latch the `dri1_screen_absent` fault and return FALSE without writing any
 output (deviation, f7-family-radeon-r300.md 21.21). `xf86LoaderCheckSymbol`
 still reports GLX and the DRM library absent.
 
+`server.c` keeps 1.7.7's ramdac screen record (`struct xddx_ramdac`) for
+the platform sprite: `xddx_cursor_set` is `xf86CursorSetCursor` with a
+retained CurrentCursor, `xf86ForceHWCursor` replays it as upstream, and the
+optional `sprite` service is told when the platform must draw the cursor.
+`xddx_leave` runs LeaveVT on its own fault record (`fault_hold`), so a
+LeaveVT failure after an earlier quiesce fault keeps the VT.
+`xddx_unbound_symbol` is the bounded outcome of a reference the 1.7.7
+`RTLD_LAZY` loader would leave unbound (f7-family-radeon-r300.md 21.22).
+
 `fbman.c` supplies qualified pinned offscreen areas
 and framebuffer-cached mono patterns (`driver_offscreen`, false by default);
 the i740 fixture qualifies the new path. Reservations share the linear

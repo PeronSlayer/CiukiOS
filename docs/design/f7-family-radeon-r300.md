@@ -2869,3 +2869,141 @@ NV61 operations table. `test_presenter_display.py`
 `linuxdrm` and `vmwaresvga`, which its family list does not name.
 `test_bootmap3.py` expects `{voodoo_buffers_reserve,` in `core/main.c`.
 They are reported to the lead and not edited here.
+
+### 21.22 Continuation 15: the three shared services, LeaveVT's fault record, patch-ID uniqueness
+
+The directive asks for `xf86ForceHWCursor` and the two DRI2 event handlers
+"with their client/drawable/event lifetimes, as X.Org 1.7.7 implements
+them". The pinned server archive (SHA-256 in
+`third_party/xorg-server-headers/UPSTREAM.json`) settles both.
+
+**DRI2 is version 3 in 1.7.7.** `hw/xfree86/dri2/dri2.h:74` defines
+`DRI2INFOREC_VERSION 3`: CreateBuffer, DestroyBuffer, CopyRegion and Wait,
+with no ScheduleSwap, GetMSC or ScheduleWaitMSC. Its lifetimes are a
+refcounted drawable private (`dri2.c:97-132`), buffers reused or destroyed
+on each GetBuffers, and a `dri2DrawableRes` resource on the X drawable that
+destroys the private with the drawable (`dri2ext.c:175, 195, 427`). There
+are no events. The shared native registry (21.3) already implements this
+for native pixmap drawables (the native composition has no X protocol
+client; its client is the present path).
+
+The 1.7.7 tree also ships no `include/list.h`. ATI 6.14.6 needs both
+`DRI2INFOREC_VERSION >= 4` and `HAVE_LIST_H` for its scheduler
+(`radeon_dri2.c:60-62`, `configure.ac:236-247`), so on the pinned server it
+compiles lines 503-1307 out, including `radeon_dri2_frame_event_handler` and
+`radeon_dri2_flip_event_handler`. `drmmode_display.c:1437-1478` still names
+both from its vblank and flip callbacks. libdrm calls those callbacks only
+for `DRM_EVENT_VBLANK` and `DRM_EVENT_FLIP_COMPLETE` on the DDX's own DRM
+file. The only ATI requesters are the compiled-out scheduler's
+`drmWaitVBlank` calls with `DRM_VBLANK_EVENT` (`radeon_dri2.c:990, 1010,
+1208, 1245`) and `radeon_do_pageflip`, whose only caller is the same block
+(`:671`). The 1.7.7 loader opens modules `RTLD_LAZY`
+(`hw/xfree86/loader/dlloader.c:136-142`): the two references stay unbound
+and are never called.
+
+The native composition is static, so the two references need definitions.
+`third_party/xf86-video-ati-6.14.6/ciuki/radeon_dri2_events.c` defines both
+with the upstream signatures. Each calls `xddx_unbound_symbol`, the shared
+server's equivalent of a first call through an unbound lazy reference: it
+logs ld.so's message and latches the `unbound_symbol` fault, so the server's
+use of the device ends the bounded way. `event_data` belongs to the
+scheduler that does not exist and is never touched. This is not a
+successful stub. `test_radeon_ddx.py` proves on the KMS target objects that
+nothing requests either event: no relocation names `drmWaitVBlank`,
+`radeon_do_pageflip` has no caller, `drmModePageFlip` is reached only from
+`radeon_do_pageflip`, and each handler has exactly one strong definition
+(the scheduler block would add a second). Adopting DRI2 version 4 (X.Org
+1.8 or later) would be a server pin change, not part of this port.
+
+**xf86ForceHWCursor** (`ramdac/xf86Cursor.c:405-435`) needs the ramdac
+screen record. The shared server now keeps it per screen
+(`struct xddx_ramdac`): CurrentCursor (a retained copy of the platform's
+mono planes and colours or ARGB image), SWCursor (initially TRUE as
+`xf86InitCursor` sets it), isUp, x/y, ForceHWCursorCount and
+HWCursorForced. The platform gives the sprite's cursor with
+`xddx_cursor_set`, the server's `xf86CursorSetCursor` (`:296-374`). It
+decides as upstream: vtSema, then ForceHWCursorCount or the driver's
+UseHWCursorARGB or UseHWCursor with the size limit. It shows a hardware
+cursor through `xf86SetCursor` (`xf86HWCurs.c:113-155`: realize, hide
+unless UPDATE_UNHIDDEN, load, recolour unless ARGB, position, show).
+Otherwise it hides it, or loads the transparent realization for
+SHOW_TRANSPARENT (`:157-176`), and returns -EOPNOTSUPP: the platform draws
+it. The optional services callback `sprite(ctx, software)` is
+misprite's SetCursor; `xddx_cursor_software` reads the same state.
+
+`xf86ForceHWCursor` follows the upstream counting exactly: replay on the
+first request when the current cursor is software (HWCursorForced), and on
+the last release when it was forced. The arithmetic of unbalanced calls is
+upstream's. A screen without `xf86InitCursor` has no record, as upstream
+(ATI checks `info->cursor` first). A failed record allocation latches
+`cursor_force_record`. `xddx_cursor_use` and `xddx_cursor_argb` do not ask
+the driver while the count is held, as the short circuit at `:337` does.
+`xddx_cursor_move` moves only a hardware cursor that is up, as
+`xf86CursorMoveCursor` (`:378-397`). CloseScreen hides an up cursor first,
+as `xf86CursorCloseScreen` (`:122-134`) does, and the generation end frees
+the record. Deviation: without RENDER, an ARGB-only platform cursor stays a
+software cursor even when forced; upstream would realize the mono planes
+that the DIX derives, which this platform cursor does not carry.
+
+ATI's only callers are its DRI1 TransitionTo3d/To2d
+(`radeon_dri.c:2218-2219, 2259-2260`). DRIScreenInit keeps its refusal
+(21.21), so they stay unreachable in the KMS composition. The DRI1 fixture
+keeps the DDX's reference trapped through `--wrap`.
+
+The KMS link now imports only the module's eleven transport operations;
+the three services are gone from every composition's import list.
+
+**LeaveVT's per-callback fault record** closes the 21.21.1 edge.
+`xddx_leave` holds an earlier quiesce fault in `fault_hold` and runs
+LeaveVT on an empty latch. LeaveVT's own fault, for example a failed
+DropMaster, then keeps ACTIVE/vtSema even after that earlier fault. A
+LeaveVT that completes still leaves the VT, and the first fault stays the
+reported one. The shared hardware exclusion honours the held fault: engine
+waits, halt-on-fault register and port accesses, physical accesses and new
+mappings. During LeaveVT, ATI's `ciuki_radeon_faulted()` guard after the
+cursor hide therefore sees only LeaveVT's own faults, and DropMaster is
+attempted as upstream's LeaveVT always attempts it.
+
+**Patch-ID uniqueness.** `test_xddx.py` `test_patch_ids_name_one_change`
+checks each namespace (a generator's PATCHES list and the PATCHES.md it
+cites: the X server views and the VESA views). Every applied ID needs a
+table row. An ID may name changes to one file only, except E2, D6 and E7,
+which apply one change to sibling files. An ID has one table row, except
+the include mechanism I1. Every generated one-file view lists only its own
+file's IDs. Continuation 8's T1-T4 reuse is exactly what this rejects (the
+negative control is in the validation record).
+
+**A lane regression found by the wider battery.** `test_vmware_ddx.py`
+failed with this lane's shared server, though not with main's. Continuation
+13 made the pinned `xf86CrtcSetScreenSubpixelOrder` (SHARED `crtc.c`,
+compiled under RENDER) call `PictureSetSubpixelOrder`, which was defined
+only in the EXTRA_SERVER unit `native_helpers.c`. The VMware port's host
+model and its standalone object link SHARED only. The definition now sits
+in `crtc.c`, beside its caller. Its trailing alignment padding then
+differs between the RENDER and plain configurations. That padding is not
+function code, and `test_xddx.py`'s layout comparison now drops it.
+`test_tdfx_ddx.py`'s i386 model fails
+identically with main's shared server and headers, so it is not this
+lane's.
+
+**Remaining, unchanged in kind.** The native activation worker still
+needs ATI Probe/PreInit/ScreenInit_KMS to run against the bound provider
+(the shared server reports `DRICreatePCIBusID` built in, and
+`ciuki_radeon_drm_begin` binds the bus identity that
+`drmCheckModesettingSupported` then accepts). That run has not been
+executed in any host model yet. CRTC rotation still needs 1.7.7
+`xf86Rotate.c`'s Render composition (a per-CRTC shadow, root damage and
+`CompositePicture` with the CRTC transform). That requires the pixman
+compositor, which the tree does not carry: only `pixman-matrix.c` is
+pinned. `xf86CrtcRotate` keeps refusing non-identity transforms. Production
+Gallium PRESENT still depends on the worker.
+
+Sources: the retained xorg-server 1.7.7 archive (`dri2/dri2.h`, `dri2.c`,
+`dri2ext.c`, `loader/dlloader.c`, `ramdac/xf86Cursor.c`,
+`ramdac/xf86HWCurs.c`, `ramdac/xf86CursorPriv.h`; extracted to the session
+scratchpad and deleted afterwards), pinned ATI 6.14.6 (`radeon_dri2.c`,
+`radeon_dri2.h`, `drmmode_display.c`, `radeon_dri.c`, `configure.ac`) and
+libdrm 2.4.110 (`xf86drmMode.c` drmHandleEvent). The X.Org design document
+([DESIGN](https://www.x.org/releases/X11R7.6/doc/xorg-server/DESIGN.txt),
+cursor and VT sections) states the same contracts. No network fetch was
+needed beyond the pinned archives.

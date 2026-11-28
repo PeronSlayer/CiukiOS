@@ -60,6 +60,10 @@ def sources(dri1=False, exa=False, kms=False):
                     DDX / 'ciuki/gen/drmmode_display.c', DDX / 'upstream/src/radeon_vbo.c']
         drivers += [DDX / 'ciuki/radeon_drm.c', DDX / 'ciuki/gen/libdrm_mode.c',
                     DDX / 'ciuki/gen/libdrm_legacy.c']
+        # f7-family-radeon-r300 21.22: drmmode_display.c's references to the
+        # DRI2 scheduler's handlers, which the pinned DRI2 v3 server compiles
+        # out of radeon_dri2.c (RTLD_LAZY-unbound upstream).
+        drivers += [DDX / 'ciuki/radeon_dri2_events.c']
         drivers += libdrm_kms_sources()
     drivers += [DDX / 'ciuki' / n for n in ('theatre_dispatch.c', 'radeon_inventory.c', 'radeon_wait.c')]
     return XDDX['sources'](drivers, XDDX['server_sources']())

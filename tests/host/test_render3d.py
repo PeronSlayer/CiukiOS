@@ -439,7 +439,11 @@ class RenderTests(unittest.TestCase):
                     r'\.status=R3D_UNQUALIFIED,[^}]*\.backend\s*=\s*'+mesa_backends[folder]+r'\s*\}')
             if folder=='nv2d':
                 self.assertIn('board_port==NV2D_3D_NV61',source)
-                self.assertIn('nv2d_nv61_backend()',source)
+                # fx-kmod K2 (84addcd82): the NV61 port is reached through
+                # its operation table (nv2d.h nv2d_nv61_port, or the hosted
+                # table built from the weak entry points), not a direct call.
+                self.assertIn('NV61 && NV61->backend ? NV61->backend() : 0',source)
+                self.assertRegex(source,r'\.backend\s*=\s*nv2d_nv61_backend\b')
                 self.assertIn('return render3d_nouveau_backend();',source)
             if folder=='intel2d':
                 self.assertRegex(source,r'render_family\s*=\s*\{\s*\.status=R3D_UNQUALIFIED,[^}]*\.backend=i915_backend\}')

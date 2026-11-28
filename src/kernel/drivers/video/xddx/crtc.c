@@ -460,4 +460,18 @@ xf86LeaveVTProc *fbdevHWLeaveVTWeak(void){return NULL;}
  * (native_pixmap.c, fx-ddxintel) replaces the fx-ddxr128 stand-ins. */
 
 /* Whole definitions from the pinned server, once for all DDX ports. */
+/* render/picture.c PictureSetSubpixelOrder (xorg-server 1.7.7), for the
+ * pinned xf86CrtcSetScreenSubpixelOrder below (RENDER builds). It lives in
+ * this SHARED unit beside its caller, so a port composition that links only
+ * SHARED (xf86-video-vmware's host model and standalone object) resolves it
+ * as the kernel's whole server does (f7-family-radeon-r300 21.22). */
+Bool PictureSetSubpixelOrder(ScreenPtr screen, int order)
+{
+    if (!xddx_current || !screen || order < 0 || order > SubPixelNone ||
+        screen->myNum < 0 || screen->myNum >= (int)XDDX_MAX_SCREENS) return FALSE;
+    struct xddx_screen *s = &xddx_current->screens[screen->myNum];
+    if (&s->screen != screen || !s->scrn || s->scrn->pScreen != screen) return FALSE;
+    screen->subpixel_order = order;
+    return TRUE;
+}
 #include "gen/xf86Crtc.c.inc"

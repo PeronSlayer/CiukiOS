@@ -74,7 +74,9 @@ FORBID(RADEONEngineInit); FORBID(RADEONCPGetBuffer); FORBID(RADEONCPFlushIndirec
 FORBID(RADEONCPStop); FORBID(RADEONCPStart); FORBID(RADEONSelectBuffer);
 FORBID(RADEONEnableBackBuffer); FORBID(RADEONDisableBackBuffer);
 FORBID(RADEONWaitForIdleMMIO); FORBID(RADEONWaitForFifoFunction);
-FORBID(xf86ForceHWCursor); FORBID(RADEONCPReleaseIndirect);
+/* Design 21.22: xf86ForceHWCursor is the shared ramdac service now; the
+ * DDX's TransitionTo3d/To2d references stay trapped through --wrap. */
+FORBID(__wrap_xf86ForceHWCursor); FORBID(RADEONCPReleaseIndirect);
 FORBID(RADEONChangeSurfaces); FORBID(RADEONOUTMC); FORBID(RADEONMinBits);
 void __wrap_GlxSetVisualConfigs(int count, __GLXvisualConfig *configs, void **privates)
 {

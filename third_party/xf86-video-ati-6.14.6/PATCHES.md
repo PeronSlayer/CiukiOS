@@ -459,3 +459,18 @@ The new connected component tests exercise original ATI modeset/VT callbacks,
 real CRTC/gamma/DPMS ioctls, active-front EXA GPU copy and scoped shadow views.
 They still construct server records manually; complete native ownership
 transfer and PreInit/ScreenInit/CreateScreenResources are not claimed.
+
+## fx-r300 Continuation 15 (2026-11-28): DRI2 version-3 event handlers
+
+New private file `ciuki/radeon_dri2_events.c`, in the KMS composition only
+(`radeon2d/ddx_build.py`). No upstream byte changes. With the pinned
+xorg-server 1.7.7 (DRI2INFOREC_VERSION 3, no `include/list.h`),
+`radeon_dri2.c` compiles its scheduler out (`USE_DRI2_SCHEDULING`, lines
+503-1307), including `radeon_dri2_frame_event_handler` and
+`radeon_dri2_flip_event_handler`. `drmmode_display.c` still references both
+from its vblank/flip callbacks; the 1.7.7 loader leaves such references
+unbound (RTLD_LAZY). The file defines both with the declarations of
+`radeon_dri2.h`. Each calls the shared server's `xddx_unbound_symbol`
+(logged, fault `unbound_symbol`) and never touches `event_data`.
+`tests/host/test_radeon_ddx.py` proves that the composition requests no
+vblank or flip event. Design: f7-family-radeon-r300.md 21.22.

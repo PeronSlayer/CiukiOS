@@ -208,6 +208,54 @@ class RadeonDdxTests(unittest.TestCase):
             capture_output=True, text=True)
         run([binary], timeout=60, env=runtime_env)
 
+    def test_dri2_v3_event_handlers(self):
+        # Design 21.22: the unbound-reference outcome of the two handlers.
+        self._fixture('dri2-events', 'radeon_dri2_events_test.c', kms=True,
+                      extra=[DDX / 'ciuki/radeon_dri2_events.c'])
+
+    def _dri2_v3_event_audit(self, objects):
+        """Design 21.22: with the pinned DRI2 v3 server the KMS composition
+        requests no vblank or page-flip event, so drmmode_display.c's vblank
+        and flip callbacks (the only callers of the two handlers) cannot run:
+        no object references drmWaitVBlank (ATI's only DRM_VBLANK_EVENT
+        requester, radeon_dri2.c's compiled-out scheduler), radeon_do_pageflip
+        (the only DRM_MODE_PAGE_FLIP_EVENT requester) has no caller, and
+        drmModePageFlip is referenced only from radeon_do_pageflip. The two
+        handlers have exactly one strong definition each, the composition's
+        (radeon_dri2.c defines them only with USE_DRI2_SCHEDULING)."""
+        import re
+        referencing = {}
+        definitions = {}
+        for obj in objects:
+            listing = run(['llvm-objdump', '-r', obj], capture_output=True, text=True).stdout
+            section = None
+            for line in listing.splitlines():
+                m = re.match(r'RELOCATION RECORDS FOR \[(.+)\]:', line)
+                if m:
+                    section = m.group(1)
+                    continue
+                words = line.split()
+                if section and section.startswith(('.debug', '.eh_frame')):
+                    continue  # DWARF/unwind records name code, they never call it
+                if len(words) >= 3 and words[1].startswith('R_386'):
+                    target = re.sub(r'[+-]0x[0-9a-f]+$', '', words[2])
+                    referencing.setdefault(target, set()).add((obj.name, section))
+            raw = run(['llvm-nm', '--defined-only', '--extern-only', obj], capture_output=True, text=True).stdout
+            for line in raw.splitlines():
+                if line.split()[-2].upper() not in {'W', 'V'}:
+                    definitions.setdefault(line.split()[-1], []).append(obj.name)
+        self.assertNotIn('drmWaitVBlank', referencing)
+        self.assertNotIn('ciuki_ddx_libdrm_drmWaitVBlank', referencing)
+        self.assertNotIn('radeon_do_pageflip', referencing)
+        self.assertIn('radeon_do_pageflip', definitions)
+        for name in ('drmModePageFlip', 'drmModePageFlipTarget', 'ciuki_ddx_libdrm_drmModePageFlip',
+                     'ciuki_ddx_libdrm_drmModePageFlipTarget'):
+            for _, section in referencing.get(name, ()):
+                self.assertEqual(section, '.text.radeon_do_pageflip', (name, section))
+        for name in ('radeon_dri2_frame_event_handler', 'radeon_dri2_flip_event_handler'):
+            self.assertEqual(len(definitions.get(name, [])), 1, (name, definitions.get(name)))
+        print('DRI2 v3 composition: no vblank/flip event requester; handler definitions unique PASS')
+
     def test_kms_present(self):
         drm = ROOT / 'third_party/libdrm-2.4.110'
         symbols = (drm / 'radeon/radeon-symbols.txt').read_text().split() + (drm / 'core-symbols.txt').read_text().split()
@@ -320,7 +368,8 @@ class RadeonDdxTests(unittest.TestCase):
         # Design 21.21: the server's no-DRI1-screen entry points are real;
         # the DDX's references stay trapped so refusal reaches none of them.
         wraps = ('xf86LoaderCheckSymbol', 'GlxSetVisualConfigs', 'DRICloseScreen', 'DRIFinishScreenInit',
-                 'DRIGetContext', 'DRIGetDeviceInfo', 'DRIGetSAREAPrivate', 'DRILock', 'DRIUnlock')
+                 'DRIGetContext', 'DRIGetDeviceInfo', 'DRIGetSAREAPrivate', 'DRILock', 'DRIUnlock',
+                 'xf86ForceHWCursor')  # design 21.22: the shared ramdac service
         self._fixture('dri1-refusal', 'radeon_dri1_test.c', dri1=True,
                       link=['-Wl,' + ','.join('--wrap=' + name for name in wraps)])
 
@@ -416,6 +465,14 @@ class RadeonDdxTests(unittest.TestCase):
         no_dri1_screen = set("""DRICloseScreen DRIFinishScreenInit DRIGetContext DRIGetDeviceInfo
             DRIGetSAREAPrivate DRILock DRIUnlock GlxSetVisualConfigs""".split())
         self.assertFalse(no_dri1_screen & missing, sorted(no_dri1_screen & missing))
+        # Design 21.22: xf86ForceHWCursor is the shared server's ramdac
+        # service; the two DRI2 scheduler handlers that the pinned DRI2 v3
+        # server compiles out bind to the composition's unbound-reference
+        # definitions. None may reappear as an import.
+        shared_services = {'xf86ForceHWCursor', 'radeon_dri2_frame_event_handler', 'radeon_dri2_flip_event_handler'}
+        self.assertFalse(shared_services & missing, sorted(shared_services & missing))
+        if kms:
+            self._dri2_v3_event_audit(driver_objects)
         conditional = set("""R600CopyToVRAM R600DisplayTexturedVideo R600LoadShaders
             drmAddBufs drmAddMap drmAgpAcquire drmAgpAlloc drmAgpBase drmAgpBind drmAgpDeviceId
             drmAgpEnable drmAgpFree drmAgpGetMode drmAgpRelease drmAgpUnbind drmAgpVendorId
@@ -423,6 +480,7 @@ class RadeonDdxTests(unittest.TestCase):
             drmCtlUninstHandler drmDMA drmFreeVersion drmGetInterruptFromBusID drmGetLibVersion
             drmGetVersion drmIoctl drmMap drmMapBufs drmOpen drmScatterGatherAlloc
             drmScatterGatherFree drmUnmap drmUnmapBufs xf86ForceHWCursor""".split())
+        conditional.discard('xf86ForceHWCursor')  # design 21.22: the shared ramdac service
         if exa:
             conditional -= {'R600CopyToVRAM', 'R600DisplayTexturedVideo', 'R600LoadShaders'}
             conditional |= set("""ExaOffscreenMarkUsed PictureTransformPoint
@@ -454,6 +512,9 @@ class RadeonDdxTests(unittest.TestCase):
             expected.discard('xorgGetVersion')
             expected.discard('xf86CrtcRotate')
             expected -= {'ExaOffscreenMarkUsed', 'PictureTransformPoint'}
+            # Design 21.22: the ramdac's xf86ForceHWCursor and the DRI2 v3
+            # composition's two event handler definitions.
+            expected -= {'xf86ForceHWCursor', 'radeon_dri2_frame_event_handler', 'radeon_dri2_flip_event_handler'}
             self.assertEqual(missing, expected)
         else:
             self.assertEqual(missing, unified_missing | (conditional if dri1 else set()))

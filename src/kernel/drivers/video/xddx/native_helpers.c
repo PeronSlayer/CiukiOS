@@ -6,15 +6,8 @@
 
 CARD32 xorgGetVersion(void) { return XORG_VERSION_CURRENT; }
 
-Bool PictureSetSubpixelOrder(ScreenPtr screen, int order)
-{
-    if (!xddx_current || !screen || order < 0 || order > SubPixelNone ||
-        screen->myNum < 0 || screen->myNum >= (int)XDDX_MAX_SCREENS) return FALSE;
-    struct xddx_screen *s = &xddx_current->screens[screen->myNum];
-    if (&s->screen != screen || !s->scrn || s->scrn->pScreen != screen) return FALSE;
-    screen->subpixel_order = order;
-    return TRUE;
-}
+/* PictureSetSubpixelOrder is in crtc.c (SHARED), beside its caller
+ * xf86CrtcSetScreenSubpixelOrder (f7-family-radeon-r300 21.22). */
 
 int pci_device_cfg_read(struct pci_device *dev, void *data, pciaddr_t offset,
                         pciaddr_t bytes, pciaddr_t *read)

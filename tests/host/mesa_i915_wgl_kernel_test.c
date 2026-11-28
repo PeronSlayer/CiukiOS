@@ -206,7 +206,7 @@ int main(void)
     assert(format && SetPixelFormat(model.dc, format, &pfd));
     /* A windowed context: the adapter has no present_window, so drm.c
      * refuses the window drawable's OPEN and the HGLRC stays software. */
-    window_model_case("i915 (Linux module)", model.dc, model.service, NULL, 0);
+    window_model_case("i915 (Linux module)", model.dc, model.service, NULL, 0); /* fx-d3dsav round 5 */
     HGLRC rc = wglCreateContext(model.dc);
     assert(rc && wglMakeCurrent(model.dc, rc));
     if (!gl_current()->mesa_private) { fprintf(stderr, "no hardware context: %s / %s\n", own.lastklog, M.lastlog); return 1; }
