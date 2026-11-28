@@ -28,6 +28,9 @@ struct dif_context { int32_t post; uint32_t result; uint32_t private_data; };
 struct dif_ops {
     void *ctx;
     unsigned count;                 /* device co-installers, CoInstallers32 order */
+    /* fx-ndis round 14 (lead decision 8): each co-installer's DIF_HELPER_*
+     * bits (NULL: every co-installer in every request), see dif_run. */
+    const uint32_t *phases;
     /* Call co-installer i for request dif with its context. */
     uint32_t (*call)(void *ctx, unsigned i, uint32_t dif, struct dif_context *);
     /* The class installer and default handler (CiukiOS has no Net class
@@ -49,7 +52,14 @@ struct dif_trace {
  * "Co-installer Operation": not DIF_ALLOW_INSTALL, DIF_INSTALLDEVICEFILES,
  * DIF_SELECTBESTCOMPATDRV; DIF_REGISTER_COINSTALLERS: "Does not handle"). */
 int dif_device_coinstallers(uint32_t dif);
-/* Run one request: each device co-installer in order (pre-processing,
+/* Where CoInstallers32 got an entry (package.h NDP_HELPER_*): the
+ * DDInstall.CoInstallers section (registered by DIF_REGISTER_COINSTALLERS)
+ * and/or DDInstall's own AddReg (written by DIF_INSTALLDEVICE). */
+#define DIF_HELPER_REGISTERED 1u
+#define DIF_HELPER_INSTALLED 2u
+/* Run one request over the co-installers whose phases include mask
+ * (SetupDiCallClassInstaller reads the driver key's CoInstallers32 at each
+ * request; dif_run_one with every helper is dif_run): each in order (pre-processing,
  * PostProcessing FALSE) while they return NO_ERROR or
  * ERROR_DI_POSTPROCESSING_REQUIRED; the first other status (a Win32 error,
  * or ERROR_DI_DO_DEFAULT, which "can be used only by a Class Installer")
@@ -59,6 +69,7 @@ int dif_device_coinstallers(uint32_t dif);
  * InstallResult the current status and its own PrivateData, "even if a
  * previous co-installer failed"; each return becomes the current status.
  * Returns the final status. */
+uint32_t dif_run_mask(const struct dif_ops *, uint32_t dif, uint32_t mask, struct dif_trace *);
 uint32_t dif_run(const struct dif_ops *, uint32_t dif, struct dif_trace *);
 /* The requests of a device installation from co-installer registration on
  * ("When Sent": DIF_REGISTER_COINSTALLERS, then DIF_INSTALLINTERFACES, then
@@ -70,7 +81,9 @@ uint32_t dif_run(const struct dif_ops *, uint32_t dif, struct dif_trace *);
 unsigned dif_sequence(int removal, const uint32_t **codes);
 /* Run the sequence; the first failed registration/interfaces/install/remove
  * request ends it (only DIF_DESTROYPRIVATEDATA still runs, without device
- * co-installers when their registration failed). FINISHINSTALL
+ * co-installers when their registration failed). Before DIF_INSTALLDEVICE
+ * succeeded the registered co-installers take part, from the next request
+ * on the installed ones; a removal reaches the installed ones. FINISHINSTALL
  * and DESTROYPRIVATEDATA results are recorded, never the outcome: the
  * device is installed once DIF_INSTALLDEVICE succeeded. traces holds
  * DIF_SEQUENCE records; *ran the number used. Returns the outcome. */

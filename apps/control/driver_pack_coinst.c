@@ -17,8 +17,10 @@
  *   5. the caller's EXECUTE applies the package with exactly that record.
  *
  * Any failure (refused capture, unreadable or changed file, a helper that
- * fails, crashes or outlives DP_COINSTALL_DEADLINE_MS, an END refusal)
- * aborts the capture: nothing was installed. The private folder is removed
+ * fails or crashes, an END refusal) or the user's Cancel aborts the
+ * capture: nothing was installed. There is no deadline (round 14, lead
+ * decision 2): SetupAPI has none, and a co-installer may wait on its own
+ * dialog; the installer UI offers Cancel, which ends the helper. The private folder is removed
  * in every case. SPDX-License-Identifier: GPL-2.0-only */
 #include "driver_pack.h"
 #include "../../sdk/private/registry_protocol.h"
@@ -70,6 +72,28 @@ static void cleanup(const struct dp_coinst_ops *o,const struct dp_plan *plan,con
     }
     (void)o->remove(o->ctx,dir,1);
 }
+/* Start ndhelper.exe, wait for it (the user may Cancel: no deadline, round
+ * 14 decision 2) and end the capture. reason set on failure. */
+static int run_helper(const struct dp_coinst_ops *o,const char *line,int removal,char reason[160])
+{
+    intptr_t child;uint8_t reply[64];
+    int e=o->spawn(o->ctx,line,&child);
+    if(e) { snprintf(reason,160,"%s",_("The device co-installer could not be started. No change was made."));return e; }
+    int status=0;
+    e=o->wait(o->ctx,child,1,&status);
+    if(e==-ECANCELED) {
+        o->kill(o->ctx,child);(void)o->wait(o->ctx,child,0,&status);
+        snprintf(reason,160,"%s",removal?_("The removal was cancelled. No change was made."):_("The installation was cancelled. No change was made."));
+        return e;
+    }
+    if(!e && status) e=-EIO;
+    if(e) { snprintf(reason,160,"%s",_("The device co-installer failed. No change was made."));return e; }
+    e=o->request(o->ctx,RB_NDP_CAPTURE_END,0,reply);
+    if(e) snprintf(reason,160,"%s",e==-E2BIG?_("The co-installers changed more registry values than a driver package can record."):
+                   removal?_("The device co-installer did not complete the removal. No change was made."):
+                           _("The device co-installer did not complete the installation. No change was made."));
+    return e;
+}
 int dp_coinstall(const struct dp_coinst_ops *o,const struct dp_plan *plan,const char *root,const char *temp,char reason[160])
 {
     if(!reason) return -EINVAL;
@@ -102,24 +126,12 @@ int dp_coinstall(const struct dp_coinst_ops *o,const struct dp_plan *plan,const 
         if(!e && snprintf(native,sizeof(native),"%s/%s",dir,name)>=(int)sizeof(native)) e=-ENAMETOOLONG;
         if(!e) e=dp_win32_path(native,c->dll[i],sizeof(c->dll[i]));
         if(!e) snprintf(c->entry[i],sizeof(c->entry[i]),"%s",h->entry);
+        c->phase[i]=ndp_helper_phases(m,i);   /* round 14 (lead decision 8) */
         c->count=i+1;
     }
     if(e) { snprintf(reason,160,"%s",_("The co-installer files could not be read from the package location. No change was made."));goto files; }
     if(!ndh_format(HELPER_PROGRAM,c,line,NDH_COMMAND)) { e=-ENAMETOOLONG;snprintf(reason,160,"%s",_("The package location cannot be passed to the co-installer."));goto files; }
-    intptr_t child;
-    e=o->spawn(o->ctx,line,&child);
-    if(e) { snprintf(reason,160,"%s",_("The device co-installer could not be started. No change was made."));goto files; }
-    int status=0;
-    e=o->wait(o->ctx,child,DP_COINSTALL_DEADLINE_MS,&status);
-    if(e==-ETIMEDOUT) {
-        o->kill(o->ctx,child);(void)o->wait(o->ctx,child,DP_COINSTALL_DEADLINE_MS,&status);
-        snprintf(reason,160,"%s",_("The device co-installer did not finish in time and was stopped. No change was made."));goto files;
-    }
-    if(!e && status) e=-ECANCELED;
-    if(e) { snprintf(reason,160,"%s",_("The device co-installer failed. No change was made."));goto files; }
-    e=o->request(o->ctx,RB_NDP_CAPTURE_END,0,reply);
-    if(e) snprintf(reason,160,"%s",e==-E2BIG?_("The co-installers changed more registry values than a driver package can record."):
-                                   _("The device co-installer did not complete the installation. No change was made."));
+    e=run_helper(o,line,0,reason);
  files:
     if(made) cleanup(o,plan,dir,done,count);
     memset(c,0,sizeof(*c));free(c);free(line);
@@ -128,4 +140,46 @@ int dp_coinstall(const struct dp_coinst_ops *o,const struct dp_plan *plan,const 
     if(!reason[0]) snprintf(reason,160,"%s",_("The device co-installers could not be prepared. No change was made."));
     (void)o->request(o->ctx,RB_NDP_CAPTURE_ABORT,0,reply);
     return e;
+}
+/* fx-ndis round 14 (lead decision 5): before the removal transaction,
+ * SetupDiCallClassInstaller(DIF_REMOVE) over the installed device's
+ * CoInstallers32 list (the helpers with NDP_HELPER_INSTALLED), loaded from
+ * their installed copies in the system directory (C:\WINDOWS\SYSTEM, as
+ * GetSystemDirectory names it; Wine's call_coinstallers loads from there).
+ * The broker's removal capture holds the installed device; its END keeps
+ * the co-installers' global changes for the removal's EXECUTE. A package
+ * with no such helper needs no run (0, nothing requested). */
+int dp_coinstall_remove(const struct dp_coinst_ops *o,const struct ndp_manifest *m,char reason[160])
+{
+    if(!reason) return -EINVAL;
+    reason[0]=0;
+    if(!o || !m || m->version<7 || m->helper_count>NDH_HELPERS) {
+        snprintf(reason,160,"%s",_("Invalid driver package location or selection."));return -EINVAL;
+    }
+    unsigned installed=0;
+    for(unsigned i=0;i<m->helper_count;i++) if(ndp_helper_phases(m,i)&NDP_HELPER_INSTALLED) installed++;
+    if(!installed) return 0;
+    uint8_t reply[64];
+    int e=o->request(o->ctx,RB_NDP_CAPTURE,1,reply);
+    if(e) { snprintf(reason,160,"%s",e==-EBUSY?_("Another device installation is running. Try again when it ends."):
+                                     _("The device co-installers could not be prepared. No change was made."));return e; }
+    struct ndh_command *c=NULL;char *line=NULL;
+    if(rb_get32(reply+8)!=m->helper_count || memcmp(reply+32,m->seal,32)) { e=-EPROTO;goto abort; }
+    c=calloc(1,sizeof(*c));line=malloc(NDH_COMMAND);
+    if(!c || !line) { e=-ENOMEM;snprintf(reason,160,"%s",_("Not enough memory to install the package."));goto abort; }
+    memcpy(c->token,reply+16,NDH_TOKEN);dp_instance_id(&m->device,c->instance);c->removal=1;
+    for(unsigned i=0;i<m->helper_count;i++) if(ndp_helper_phases(m,i)&NDP_HELPER_INSTALLED) {
+        const char *name=ndp_destination_name(m,m->helpers[i].file);
+        if(!name || snprintf(c->dll[c->count],sizeof(c->dll[0]),"C:\\WINDOWS\\SYSTEM\\%s",name)>=(int)sizeof(c->dll[0])) { e=-ENAMETOOLONG;goto abort; }
+        snprintf(c->entry[c->count],sizeof(c->entry[0]),"%s",m->helpers[i].entry);
+        c->phase[c->count]=ndp_helper_phases(m,i);c->count++;
+    }
+    if(!ndh_format(HELPER_PROGRAM,c,line,NDH_COMMAND)) { e=-ENAMETOOLONG;snprintf(reason,160,"%s",_("The package location cannot be passed to the co-installer."));goto abort; }
+    e=run_helper(o,line,1,reason);
+    if(!e) { memset(c,0,sizeof(*c));free(c);free(line);return 0; }
+ abort:
+    if(!reason[0]) snprintf(reason,160,"%s",_("The device co-installers could not be prepared. No change was made."));
+    (void)o->request(o->ctx,RB_NDP_CAPTURE_ABORT,0,reply);
+    if(c) memset(c,0,sizeof(*c));
+    free(c);free(line);return e;
 }

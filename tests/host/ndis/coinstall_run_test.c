@@ -25,11 +25,13 @@ static void command_line(void)
     strcpy(c.inf,"C:\\Users\\Ann\\Temp\\ndha0a1a2a3\\e1000.inf");
     strcpy(c.dll[0],"C:\\Users\\Ann\\Temp\\ndha0a1a2a3\\Intel Nic.dll");strcpy(c.entry[0],"IntelNicCoInstaller");
     strcpy(c.dll[1],"C:\\Users\\Ann\\Temp\\ndha0a1a2a3\\NicCo.dll");strcpy(c.entry[1],"CoDeviceInstall");c.count=2;
+    c.phase[0]=3;c.phase[1]=2;   /* round 14: registered and installed; AddReg only */
     char line[NDH_COMMAND];
     size_t n=ndh_format("C:\\System\\Win32\\ndhelper.exe",&c,line,sizeof(line));
     assert(n && n==strlen(line));
     assert(strstr(line,"C:\\System\\Win32\\ndhelper.exe install a0a1a2a3a4a5a6a7a8a9aaabacadaeaf PCI\\VEN_8086"));
-    assert(strstr(line,"\"C:\\Users\\Ann\\Temp\\ndha0a1a2a3\\Intel Nic.dll\" IntelNicCoInstaller"));
+    assert(strstr(line,"\"C:\\Users\\Ann\\Temp\\ndha0a1a2a3\\Intel Nic.dll\" IntelNicCoInstaller 3"));
+    assert(strstr(line,"NicCo.dll CoDeviceInstall 2"));
     assert(!ndh_parse(line,&d) && !memcmp(&c,&d,sizeof(c)));checks++;
     /* A quoted program and tabs parse the same way. */
     char quoted[NDH_COMMAND];snprintf(quoted,sizeof(quoted),"\"C:\\Program Files\\x.exe\"\t%s",strchr(line,' ')+1);
@@ -37,15 +39,21 @@ static void command_line(void)
     /* Refusals. */
     static const struct { const char *line; int why; } bad[]={
         {"",NDH_BAD_SYNTAX},{"x.exe",NDH_BAD_SYNTAX},
-        {"x.exe remove a0a1a2a3a4a5a6a7a8a9aaabacadaeaf I C:\\a.inf C:\\a.dll E",NDH_BAD_VERB},
-        {"x.exe install A0a1a2a3a4a5a6a7a8a9aaabacadaeaf I C:\\a.inf C:\\a.dll E",NDH_BAD_TOKEN},
-        {"x.exe install a0a1a2a3 I C:\\a.inf C:\\a.dll E",NDH_BAD_TOKEN},
-        {"x.exe install a0a1a2a3a4a5a6a7a8a9aaabacadaeaf I a.inf C:\\a.dll E",NDH_BAD_ARGUMENT},
+        {"x.exe uninstall a0a1a2a3a4a5a6a7a8a9aaabacadaeaf I C:\\a.inf C:\\a.dll E 1",NDH_BAD_VERB},
+        {"x.exe install A0a1a2a3a4a5a6a7a8a9aaabacadaeaf I C:\\a.inf C:\\a.dll E 1",NDH_BAD_TOKEN},
+        {"x.exe install a0a1a2a3 I C:\\a.inf C:\\a.dll E 1",NDH_BAD_TOKEN},
+        {"x.exe install a0a1a2a3a4a5a6a7a8a9aaabacadaeaf I a.inf C:\\a.dll E 1",NDH_BAD_ARGUMENT},
         {"x.exe install a0a1a2a3a4a5a6a7a8a9aaabacadaeaf I C:\\a.inf C:\\a.dll",NDH_BAD_ARGUMENT},
-        {"x.exe install a0a1a2a3a4a5a6a7a8a9aaabacadaeaf I C:\\a.inf C:\\a.dll E,F",NDH_BAD_ARGUMENT},
-        {"x.exe install a0a1a2a3a4a5a6a7a8a9aaabacadaeaf I C:\\a.inf \"C:\\a.dll E",NDH_BAD_ARGUMENT},
-        {"x.exe install a0a1a2a3a4a5a6a7a8a9aaabacadaeaf I C:\\a.inf C:\\dir\\ E",NDH_BAD_ARGUMENT},
+        {"x.exe install a0a1a2a3a4a5a6a7a8a9aaabacadaeaf I C:\\a.inf C:\\a.dll E,F 1",NDH_BAD_ARGUMENT},
+        {"x.exe install a0a1a2a3a4a5a6a7a8a9aaabacadaeaf I C:\\a.inf \"C:\\a.dll E 1",NDH_BAD_ARGUMENT},
+        {"x.exe install a0a1a2a3a4a5a6a7a8a9aaabacadaeaf I C:\\a.inf C:\\dir\\ E 1",NDH_BAD_ARGUMENT},
         {"x.exe install a0a1a2a3a4a5a6a7a8a9aaabacadaeaf I C:\\a.inf",NDH_BAD_COUNT},
+        /* round 14: each helper's phase digit, 1-3 */
+        {"x.exe install a0a1a2a3a4a5a6a7a8a9aaabacadaeaf I C:\\a.inf C:\\a.dll E",NDH_BAD_ARGUMENT},
+        {"x.exe install a0a1a2a3a4a5a6a7a8a9aaabacadaeaf I C:\\a.inf C:\\a.dll E 0",NDH_BAD_ARGUMENT},
+        {"x.exe install a0a1a2a3a4a5a6a7a8a9aaabacadaeaf I C:\\a.inf C:\\a.dll E 4",NDH_BAD_ARGUMENT},
+        {"x.exe install a0a1a2a3a4a5a6a7a8a9aaabacadaeaf I C:\\a.inf C:\\a.dll E 12",NDH_BAD_ARGUMENT},
+        {"x.exe remove a0a1a2a3a4a5a6a7a8a9aaabacadaeaf I",NDH_BAD_COUNT},
     };
     for(unsigned i=0;i<sizeof(bad)/sizeof(bad[0]);i++) {
         int r=ndh_parse(bad[i].line,&d);
@@ -54,12 +62,17 @@ static void command_line(void)
     }
     /* Nine helpers exceed NDH_HELPERS; the formatter refuses what the parser would. */
     char many[NDH_COMMAND]="x.exe install a0a1a2a3a4a5a6a7a8a9aaabacadaeaf I C:\\a.inf";
-    for(unsigned i=0;i<9;i++) strcat(many," C:\\a.dll E");
+    for(unsigned i=0;i<9;i++) strcat(many," C:\\a.dll E 1");
     assert(ndh_parse(many,&d)==NDH_BAD_COUNT);
     d=c;strcpy(d.entry[0],"a b");assert(!ndh_format("C:\\x.exe",&d,line,sizeof(line)) && !line[0]);
     d=c;strcpy(d.dll[1],"C:\\a\"b.dll");assert(!ndh_format("C:\\x.exe",&d,line,sizeof(line)));
     d=c;d.count=0;assert(!ndh_format("C:\\x.exe",&d,line,sizeof(line)));
-    assert(!ndh_format("C:\\System\\Win32\\ndhelper.exe",&c,line,40));checks+=5;
+    d=c;d.phase[1]=0;assert(!ndh_format("C:\\x.exe",&d,line,sizeof(line)));
+    /* round 14 (lead decision 5): remove carries no INF. */
+    d=c;d.removal=1;memset(d.inf,0,sizeof(d.inf));
+    n=ndh_format("C:\\System\\Win32\\ndhelper.exe",&d,line,sizeof(line));
+    struct ndh_command e;assert(n && strstr(line,"ndhelper.exe remove a0a1") && !strstr(line,".inf") && !ndh_parse(line,&e) && !memcmp(&d,&e,sizeof(d)));
+    assert(!ndh_format("C:\\System\\Win32\\ndhelper.exe",&c,line,40));checks+=7;
     /* Win32 path form. */
     char w[260];
     assert(!dp_win32_path("/Users/Ann/Temp/ndh01020304/e1000.inf",w,sizeof(w)) && !strcmp(w,"C:\\Users\\Ann\\Temp\\ndh01020304\\e1000.inf"));
@@ -121,10 +134,13 @@ static int remove_path(void *ctx,const char *path,int directory)
 }
 static int spawn(void *ctx,const char *command,intptr_t *child)
 { struct script *s=ctx;note(s,"S ");snprintf(s->command,sizeof(s->command),"%s",command);*child=77;return s->spawn; }
-static int wait_child(void *ctx,intptr_t child,uint32_t deadline,int *status)
+/* Round 14 (lead decision 2): no deadline; the first wait is cancellable
+ * (the installer UI's Cancel), the wait after the kill only reaps. */
+static int wait_child(void *ctx,intptr_t child,int cancellable,int *status)
 {
-    struct script *s=ctx;assert(child==77 && deadline==DP_COINSTALL_DEADLINE_MS);note(s,"W ");
-    if(s->wait==-ETIMEDOUT && s->kills) return 0;      /* reaped after the kill */
+    struct script *s=ctx;assert(child==77);note(s,cancellable?"W ":"w ");
+    assert(cancellable==!s->kills);
+    if(!cancellable) { *status=1;return 0; }        /* reaped after the kill */
     *status=s->status;return s->wait;
 }
 static void kill_child(void *ctx,intptr_t child) { struct script *s=ctx;assert(child==77);note(s,"K ");s->kills++; }
@@ -160,8 +176,8 @@ static void orchestration(void)
         {0,0,0,0,0,0,0,1,"R57+ R59 ","could not be prepared",-EPROTO},
         {0,0,0,0,0,2,0,0,"R57+ M Xmodel.inf Xcoinst.dll U D R59 ","could not be read",-EILSEQ},
         {0,0,-ENOENT,0,0,0,0,0,"R57+ M Xmodel.inf Xcoinst.dll Xother.dll S U U U D R59 ","could not be started",-ENOENT},
-        {0,0,0,0,1,0,0,0,"R57+ M Xmodel.inf Xcoinst.dll Xother.dll S W U U U D R59 ","co-installer failed",-ECANCELED},
-        {0,0,0,-ETIMEDOUT,0,0,0,0,"R57+ M Xmodel.inf Xcoinst.dll Xother.dll S W K W U U U D R59 ","did not finish in time",-ETIMEDOUT},
+        {0,0,0,0,1,0,0,0,"R57+ M Xmodel.inf Xcoinst.dll Xother.dll S W U U U D R59 ","co-installer failed",-EIO},
+        {0,0,0,-ECANCELED,0,0,0,0,"R57+ M Xmodel.inf Xcoinst.dll Xother.dll S W K w U U U D R59 ","was cancelled",-ECANCELED},
         {0,-E2BIG,0,0,0,0,0,0,"R57+ M Xmodel.inf Xcoinst.dll Xother.dll S W R58 U U U D R59 ","more registry values",-E2BIG},
         {0,-EPROTO,0,0,0,0,0,0,"R57+ M Xmodel.inf Xcoinst.dll Xother.dll S W R58 U U U D R59 ","did not complete",-EPROTO},
     };
@@ -173,6 +189,28 @@ static void orchestration(void)
             fprintf(stderr,"orchestration case %u: %d '%s' '%s'\n",i,e,s.log,reason);assert(0);
         }
         assert(s.dirs==s.removed_dirs);checks++;
+    }
+    /* fx-ndis round 14 (lead decision 5): the installed package's
+     * co-installers for DIF_REMOVE, from their installed copies, only those
+     * in the installed CoInstallers32 list; nothing is extracted. */
+    {
+        struct ndp_tail *tail=(struct ndp_tail *)NDP_TAIL_MUT(m);uint32_t saved=tail->helper_phases;
+        tail->helper_phases=(saved&~(3u<<2))|(NDP_HELPER_REGISTERED<<2);ndp_seal(m);   /* helper 1: replaced by DDInstall's AddReg */
+        RESET();assert(!dp_coinstall_remove(&o,m,reason) && !reason[0]);
+        assert(!strcmp(s.log,"R57+ S W R58 ") && !s.dirs && !s.extracted);
+        struct ndh_command rc;assert(!ndh_parse(s.command,&rc) && rc.removal && rc.count==2 && !rc.inf[0]);
+        assert(!strcmp(rc.dll[0],"C:\\WINDOWS\\SYSTEM\\coinst.dll") && !strcmp(rc.entry[0],"CoEntry") &&
+               !strcmp(rc.dll[1],"C:\\WINDOWS\\SYSTEM\\other.dll") && rc.phase[0]==3 && rc.phase[1]==3);
+        RESET();s.wait=-ECANCELED;assert(dp_coinstall_remove(&o,m,reason)==-ECANCELED && strstr(reason,"removal was cancelled"));
+        assert(!strcmp(s.log,"R57+ S W K w R59 "));
+        RESET();s.status=1;assert(dp_coinstall_remove(&o,m,reason)==-EIO && !strcmp(s.log,"R57+ S W R59 "));
+        RESET();s.end=-EPROTO;assert(dp_coinstall_remove(&o,m,reason)==-EPROTO && strstr(reason,"complete the removal"));
+        RESET();s.capture=-EBUSY;assert(dp_coinstall_remove(&o,m,reason)==-EBUSY && !strcmp(s.log,"R57+ "));
+        RESET();s.seal[0]^=1;assert(dp_coinstall_remove(&o,m,reason)==-EPROTO && !strcmp(s.log,"R57+ R59 "));
+        /* No helper in the installed list: no run at all. */
+        tail->helper_phases=NDP_HELPER_REGISTERED|(NDP_HELPER_REGISTERED<<2)|(NDP_HELPER_REGISTERED<<4);ndp_seal(m);
+        RESET();assert(!dp_coinstall_remove(&o,m,reason) && !s.at);
+        tail->helper_phases=saved;ndp_seal(m);checks+=8;
     }
     /* Packages without helpers, or not v7, are not co-installer runs. */
     struct dp_plan *plain=malloc(sizeof(*plain));assert(plain);*plain=*plan;

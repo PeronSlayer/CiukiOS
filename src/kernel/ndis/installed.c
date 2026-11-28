@@ -27,7 +27,7 @@ struct installed {
     struct ntimage image;
     struct ndis_flag_table flags;
     struct ndis_flag_workspace workspace;
-    struct ndp_manifest package;
+    struct ndp_manifest *package;   /* fx-ndis round 14: a record of its own length (ndis_package_find) */
     struct ndis_activation activation;
     struct kattempt_key attempt;
     struct pci_func pci;
@@ -86,27 +86,29 @@ static int claim(struct installed *s,enum res_type type,uint32_t base,uint32_t b
 static int parameters(struct installed *s)
 {
     struct ndis_services *out=&s->native.ndis;
-    if(s->package.parameter_count>NDP_PARAMS) return 0;
-    for(unsigned i=0;i<s->package.parameter_count;i++) {
-        const struct ndp_parameter *p=ndp_parameter_at(&s->package,i);
-        if(strncmp(p->key,"adapter/",sizeof(p->key)) || p->type==NDP_PRIVATE_KEY) continue;
+    for(unsigned i=0;i<s->package->parameter_count;i++) {
+        struct ndp_value_view p;uint32_t type,bytes;
+        if(!ndp_value_at(s->package,i,&p)) return 0;
+        if(strncmp(p.key,"adapter/",128) || p.type==NDP_PRIVATE_KEY) continue;
         /* Registry metadata need not have an NDIS parameter representation.
          * These stored types return ordinary failure if the driver reads them;
          * their mere presence is not an initialization failure. */
-        if(!ndis_config_type(p->type)) continue;
-        struct ndis_config_value value;
-        if(!ndis_config_convert(p,&value)) return 0;
+        if(!ndis_config_type(p.type)) continue;
+        /* A string longer than a UNICODE_STRING has no NDIS form: reading
+         * it fails, as on Windows; it does not fail the adapter. */
+        if(!ndp_value_valid(p.type,p.data,p.bytes)) return 0;
+        (void)ndis_config_measure(&p,&type,&bytes);
     }
-    out->parameters=&s->package;return 1;
+    out->parameters=s->package;return 1;
 }
 static int instance_name(struct installed *s)
 {
     struct ndis_native *n=&s->native;
-    unsigned length=(unsigned)strlen(s->package.name);
-    if(!length || length>=sizeof(s->package.name)) return 0;
-    uint8_t data[8+sizeof(s->package.name)*2]={0};
+    unsigned length=(unsigned)strlen(s->package->name);
+    if(!length || length>=sizeof(s->package->name)) return 0;
+    uint8_t data[8+sizeof(s->package->name)*2]={0};
     size_t produced,required;
-    if(ciuki_ansi_to_utf16(ciuki_system_ansi_page(),s->package.name,length+1,data+8,sizeof(data)-8,
+    if(ciuki_ansi_to_utf16(ciuki_system_ansi_page(),s->package->name,length+1,data+8,sizeof(data)-8,
         &produced,&required)!=CIUKI_ANSI_OK) return 0;
     uint32_t at=ndis_nt_pool(&n->nt,0,8+(length+1)*2,0x7369644e);
     if(!at) return 0;
@@ -118,12 +120,12 @@ static int instance_name(struct installed *s)
 static int start(void *ctx)
 {
     struct installed *s=ctx;struct ndis_native *n=&s->native;
-    uint32_t bytes=s->package.files[s->package.binary].bytes;
+    uint32_t bytes=s->package->files[s->package->binary].bytes;
     void *file=desktop_buffer_alloc(bytes,MM_NET);if(!file) return 0;
     uint32_t used=ndis_net_resident_pages();
     uint32_t remaining=used<NDIS_NET_BUDGET_PAGES?(NDIS_NET_BUDGET_PAGES-used)*4096u:0;
     n->memory.flag_table=&s->flags;n->memory.flag_workspace=&s->workspace;
-    int ok=ndis_package_read_file(&s->package,s->package.binary,file,bytes) && generation!=UINT32_MAX &&
+    int ok=ndis_package_read_file(s->package,s->package->binary,file,bytes) && generation!=UINT32_MAX &&
         ndis_native_prepare(n,&s->image,file,bytes,s->path,generation++,remaining,IMAGE_BASE,RUNTIME_BASE);
     desktop_buffer_free(file,bytes,MM_NET);if(!ok) return 0;
     s->prepared=true;n->worker_context=s;n->wake_worker=wake;n->complete_tx=tx_done;
@@ -283,7 +285,9 @@ int ndis_installed_control(const struct pci_func *p,bool enabled)
         if(enabled && s->activation.state==NDIS_ACT_SKIPPED) {
             /* No host has run for this skipped instance. An update may have
              * replaced its manifest since boot; use the committed package. */
-            if(!ndis_package_find(p,&s->package,s->path)) return -ENODEV;
+            struct ndp_manifest *fresh;
+            if(!ndis_package_find(p,&fresh,s->path)) return -ENODEV;
+            ndis_package_release(s->package);s->package=fresh;
             if(kattempt_retry(&s->attempt)) return -EIO;
             s->activation.state=NDIS_ACT_NEW;struct ndis_activation_ops ops={s,previous,begin,clear,start,initialized,admin,stop};
             return ndis_activation_start(&s->activation,&ops,ndis_execution_now())?0:-EIO;
@@ -297,7 +301,7 @@ const char *ndis_installed_name(const struct pci_func *p)
 {
     for(unsigned i=0;i<NDIS_HOST_MAX;i++) if(installed[i] && same(&installed[i]->pci,p)) {
         struct installed *s=installed[i];
-        ciuki_ansi_label_utf8(s->package.name,sizeof(s->package.name),s->display_name,sizeof(s->display_name));
+        ciuki_ansi_label_utf8(s->package->name,sizeof(s->package->name),s->display_name,sizeof(s->display_name));
         return s->display_name;
     }
     return 0;
@@ -305,9 +309,9 @@ const char *ndis_installed_name(const struct pci_func *p)
 void ndis_installed_device(const struct pci_func *p,struct ciuki_device_record *d)
 {
     for(unsigned i=0;i<NDIS_HOST_MAX;i++) if(installed[i] && same(&installed[i]->pci,p)) {
-        struct installed *s=installed[i];ciuki_ansi_label_utf8(s->package.name,sizeof(s->package.name),d->name,sizeof(d->name));
-        ksnprintf(d->driver,sizeof(d->driver),"%s",s->package.service);
-        ciuki_ansi_label_utf8(s->package.name,sizeof(s->package.name),d->driver_display_name,sizeof(d->driver_display_name));
+        struct installed *s=installed[i];ciuki_ansi_label_utf8(s->package->name,sizeof(s->package->name),d->name,sizeof(d->name));
+        ksnprintf(d->driver,sizeof(d->driver),"%s",s->package->service);
+        ciuki_ansi_label_utf8(s->package->name,sizeof(s->package->name),d->driver_display_name,sizeof(d->driver_display_name));
         ksnprintf(d->reason,sizeof(d->reason),"%s",s->reason);
         d->state=(s->activation.state==NDIS_ACT_FAILED || s->activation.state==NDIS_ACT_SKIPPED)?
             CIUKI_DEVICE_QUARANTINED:CIUKI_DEVICE_READY;

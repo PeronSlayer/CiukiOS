@@ -33,10 +33,28 @@ struct parser {
      * resolved to package files once every CopyFiles has been read. */
     int coinstallers;
     char helper_file[NDP_HELPERS][64],helper_entry[NDP_HELPERS][64]; unsigned helper_count;
+    /* fx-ndis round 14 (lead decision 8): NDP_HELPER_REGISTERED while the
+     * entry is in CoInstallers32 after the .CoInstallers section,
+     * NDP_HELPER_INSTALLED while it is there after DDInstall's own AddReg
+     * (which starts from the registered list); installed_set once a
+     * DDInstall AddReg line wrote CoInstallers32. */
+    uint32_t helper_phase[NDP_HELPERS]; int installed_set;
+    /* fx-ndis round 14 (lead decision 6, NDP v8): private values and
+     * declared effects, counted dynamically; value is the scratch record of
+     * one value being parsed and combined a second one (NDP_VALUE_MAX each). */
+    struct ndp_build build;
+    uint8_t *value,*combined;
 };
 /* Automatic cleanup also covers early parser refusals and allocation failure.
  * The supported Clang target implements cleanup for ordinary C scope exits. */
+/* fx-ndis round 14: as many fields as one DP_LINE line can hold ("x,"),
+ * for binary AddReg data longer than the 256 bytes of the old record. */
+#define DP_FIELDS (DP_LINE/2u+1u)
+#define DP_EXPANDED NDP_VALUE_MAX
 struct inf_scratch { char a[DP_LINE],b[DP_LINE]; };
+/* One AddReg line: its text, fields and their expansion (heap). */
+struct addreg_scratch { char line[DP_LINE];char *v[DP_FIELDS];char expanded[DP_EXPANDED]; };
+static void addreg_scratch_free(struct addreg_scratch **s) { free(*s); }
 static void scratch_free(struct inf_scratch **s) { free(*s); }
 #define INF_SCRATCH() \
     struct inf_scratch *scratch __attribute__((cleanup(scratch_free))) = malloc(sizeof(*scratch)); \
@@ -277,7 +295,10 @@ static int expanded_value(const struct document *d,const char *section,const cha
     char *raw=scratch->a; if(value(d,section,key,raw,DP_LINE)) return -1;
     unquote(raw); return expand(d,raw,out,cap);
 }
-static int fields(const struct document *d,const char *raw,char out[DP_LINE],char **v,unsigned capacity)
+/* out holds the expanded fields: out_cap bytes (DP_LINE for directives;
+ * AddReg lines use DP_EXPANDED, as each field may be a 4,096-character
+ * string after substitution, Microsoft "General Syntax Rules for INF Files"). */
+static int fields_into(const struct document *d,const char *raw,char *out,size_t out_cap,char **v,unsigned capacity)
 {
     INF_SCRATCH();if(!scratch) return -1;
 
@@ -287,11 +308,13 @@ static int fields(const struct document *d,const char *raw,char out[DP_LINE],cha
     /* Token contents belong to their original field. A localized comma or
      * semicolon must not create another directive argument. */
     for(int i=0;i<count;i++) {
-        if(at>=DP_LINE || expand(d,v[i],out+at,DP_LINE-at)) return -1;
+        if(at>=out_cap || expand(d,v[i],out+at,out_cap-at)) return -1;
         v[i]=out+at; at+=strlen(v[i])+1;
     }
     return count;
 }
+static int fields(const struct document *d,const char *raw,char out[DP_LINE],char **v,unsigned capacity)
+{ return fields_into(d,raw,out,DP_LINE,v,capacity); }
 /* any_type: a CopyFiles file (round 11: copied to its INF-named destination
  * and never executed by the installer, so any type is data); otherwise an
  * INF the parser itself loads, whose types stay restricted. */
@@ -452,16 +475,23 @@ static int select_model(struct parser *p,struct document *d,unsigned minor)
 }
 static unsigned global_root(const char *root)
 { return equal(root,"HKLM")?NDP_HKLM:equal(root,"HKCU")?NDP_HKCU:equal(root,"HKCR")?NDP_HKCR:0; }
-static int declared_effect(struct parser *p,struct document *d,const char *section,unsigned row,
-                           unsigned root,unsigned operation,unsigned flags,const struct ndp_parameter *value)
+/* Too many values or effects for one store record (NDP_MANIFEST_MAX): the
+ * only bound on their number (round 14, lead decision 6). */
+static int build_failed(struct parser *p,int e)
 {
-    struct ndp_manifest *m=&p->plan->manifest;
-    if(!d || m->effect_count==NDP_EFFECTS) return fail(p,_("Too many declared global registry effects."));
-    struct ndp_reg_effect *e=&m->effects[m->effect_count];
-    memset(e,0,sizeof(*e));e->root=root;e->operation=operation;e->flags=flags;e->value=*value;e->line=row+1;
-    if(copy(e->inf,sizeof(e->inf),d->name) || copy(e->section,sizeof(e->section),section) || !ndp_effect_valid(e))
-        return fail(p,_("Invalid declared global registry effect."));
-    m->effect_count++;return 0;
+    if(e==-ENOMEM) { p->oom=1;return -ENOMEM; }
+    return fail(p,e==-E2BIG?_("The package's registry values exceed the driver store's record size."):_("Invalid registry parameter type or length."));
+}
+static int declared_effect(struct parser *p,struct document *d,const char *section,unsigned row,
+                           unsigned root,unsigned operation,unsigned flags,const struct ndp_entry *value)
+{
+    if(!d) return fail(p,_("Invalid declared global registry effect."));
+    char inf[64],name[96];
+    if(copy(inf,sizeof(inf),d->name) || copy(name,sizeof(name),section)) return fail(p,_("Invalid declared global registry effect."));
+    struct ndp_effect_view e={root,operation,flags,row+1,inf,name,{value->key,value->name,value->type,value->bytes,value->data}};
+    if(!ndp_effect_view_valid(&e,NDP_VERSION)) return fail(p,_("Invalid declared global registry effect."));
+    int r=ndp_build_effect(&p->build,&e);
+    return r?build_failed(p,r):0;
 }
 static int registry_value_type(uint32_t flags,uint32_t *type)
 {
@@ -480,7 +510,7 @@ static int registry_value_type(uint32_t flags,uint32_t *type)
         return *type>=NDP_BINARY && *type!=6 && *type!=NDP_MULTI_STRING;
     }
 }
-static int parameter_value(struct parser *p,struct ndp_parameter *item,char **v,int n,uint32_t flags)
+static int parameter_value(struct parser *p,struct ndp_entry *item,char **v,int n,uint32_t flags)
 {
     if(!registry_value_type(flags,&item->type)) return fail(p,_("Unsupported AddReg type or operation."));
     if(item->type==NDP_DWORD) {
@@ -498,26 +528,26 @@ static int parameter_value(struct parser *p,struct ndp_parameter *item,char **v,
         if(qword_number(v[4],&value)) return fail(p,_("Invalid QWORD parameter."));
         item->bytes=8;for(unsigned i=0;i<8;i++) item->data[i]=(uint8_t)(value>>(8*i));
     } else if(flags&1) {
-        if(n<4 || (unsigned)(n-4)>NDP_DATA) return fail(p,_("Invalid binary parameter length."));
+        if(n<4 || (unsigned)(n-4)>NDP_VALUE_MAX) return fail(p,_("Invalid binary parameter length."));
         item->bytes=(unsigned)(n-4); for(unsigned i=0;i<item->bytes;i++) if(hexbyte(v[i+4],&item->data[i])) return fail(p,_("Invalid binary parameter."));
     } else if(item->type==NDP_MULTI_STRING) {
         size_t at=0;
         for(int i=4;i<n;i++) {
             size_t len=strlen(v[i]);
             if(!len) { if(n==5) break;return fail(p,_("Empty interior multi-string parameter.")); }
-            if(len+2>sizeof(item->data)-at) return fail(p,_("Multi-string parameter too long."));
+            if(len+2>NDP_VALUE_MAX-at) return fail(p,_("Multi-string parameter too long."));
             memcpy(item->data+at,v[i],len+1);at+=len+1;
         }
         item->data[at++]=0;if(at==1) item->data[at++]=0;item->bytes=(uint32_t)at;
     } else {
-        const char *s=n==4?"":v[4]; if(n>5 || copy((char *)item->data,sizeof(item->data),s)) return fail(p,_("Invalid string parameter.")); item->bytes=(uint32_t)strlen(s)+1;
+        const char *s=n==4?"":v[4]; if(n>5 || copy((char *)item->data,NDP_VALUE_MAX,s)) return fail(p,_("Invalid string parameter.")); item->bytes=(uint32_t)strlen(s)+1;
     }
-    if(!ndp_data_valid(item->type,item->data,item->bytes)) return fail(p,_("Invalid registry parameter type or length."));
+    if(!ndp_value_valid(item->type,item->data,item->bytes)) return fail(p,_("Invalid registry parameter type or length."));
     return 0;
 }
 static int global_addreg(struct parser *p,struct document *d,const char *section,unsigned row,char **v,int n)
 {
-    uint32_t flags=0,root=global_root(v[0]);struct ndp_parameter item={0};
+    uint32_t flags=0,root=global_root(v[0]);struct ndp_entry item={0};item.data=p->value;
     if(!root || n<4 || number(v[3],&flags) || copy(item.key,sizeof(item.key),v[1]))
         return fail(p,_("Invalid global registry root, flags or path."));
     flags&=~0x4000u; /* this importer has one native 32-bit registry view */
@@ -540,30 +570,27 @@ static int global_addreg(struct parser *p,struct document *d,const char *section
 }
 static int private_key(struct parser *p,const char *key)
 {
-    struct ndp_manifest *m=&p->plan->manifest;
+    struct ndp_build *b=&p->build;
     size_t n=strlen(key);
     if(n && key[n-1]=='/') return 0; /* private view roots always exist */
-    for(unsigned i=0;i<m->parameter_count;i++)
-        if(ciuki_ndis_ansi_compare(ndp_parameter_at(m,i)->key,key,1)) return 0;
-    if(m->parameter_count==NDP_PARAMS) return fail(p,_("Too many registry parameters."));
-    struct ndp_parameter *item=ndp_parameter_mut(m,m->parameter_count++);memset(item,0,sizeof(*item));
-    memcpy(item->key,key,n+1);item->type=NDP_PRIVATE_KEY;return 0;
+    for(unsigned i=0;i<b->count;i++)
+        if(ciuki_ndis_ansi_compare(b->values[i].key,key,1)) return 0;
+    int e=ndp_build_put(b,b->count,key,"",NDP_PRIVATE_KEY,NULL,0);
+    return e?build_failed(p,e):0;
 }
 static int private_delete(struct parser *p,const char *key,const char *name,int subtree)
 {
-    struct ndp_manifest *m=&p->plan->manifest;
-    unsigned kept=0,old=m->parameter_count;size_t len=strlen(key);
-    for(unsigned i=0;i<old;i++) {
-        const struct ndp_parameter *item=ndp_parameter_at(m,i);
+    struct ndp_build *b=&p->build;
+    unsigned old=b->count;size_t len=strlen(key);
+    for(unsigned i=0;i<b->count;) {
+        const struct ndp_entry *item=&b->values[i];
         int match=ciuki_ndis_ansi_compare(item->key,key,subtree);
         /* The private view root ends in '/', before its registry path. */
         if(subtree && len && key[len-1]=='/' && !strncmp(item->key,key,len)) match=1;
-        if(!match || (!subtree && (item->type==NDP_PRIVATE_KEY || !ciuki_ndis_ansi_compare(item->name,name,0)))) {
-            if(kept!=i) *ndp_parameter_mut(m,kept)=*item;kept++;
-        }
+        if(!match || (!subtree && (item->type==NDP_PRIVATE_KEY || !ciuki_ndis_ansi_compare(item->name,name,0)))) i++;
+        else ndp_build_erase(b,i);
     }
-    for(unsigned i=kept;i<old;i++) memset(ndp_parameter_mut(m,i),0,sizeof(struct ndp_parameter));
-    m->parameter_count=kept;
+    unsigned kept=b->count;
     if(kept==old) return 0;
     char retained[128];memcpy(retained,key,len+1);
     if(subtree) {
@@ -575,7 +602,7 @@ static int private_delete(struct parser *p,const char *key,const char *name,int 
 }
 static int parameter(struct parser *p,const char *view,char **v,int n)
 {
-    struct ndp_manifest *m=&p->plan->manifest;
+    struct ndp_build *b=&p->build;
     if(n<4 || !equal(v[0],"HKR")) return fail(p,_("Only private HKR registry values are permitted."));
     uint32_t flags=0; if(*v[3] && number(v[3],&flags)) return fail(p,_("Unsupported AddReg type or operation."));
     flags&=~0x4000u;
@@ -589,41 +616,65 @@ static int parameter(struct parser *p,const char *view,char **v,int n)
         return fail(p,_("Unsupported AddReg type or operation."));
     if(strstr(v[1],"..") || (*v[1] && !ndp_registry_path(v[1])) ||
        (!keyonly && (equal(v[2],"UpperFilters") || equal(v[2],"LowerFilters") || equal(v[2],"CoInstallers32")))) return fail(p,_("Unsafe registry key or helper registration."));
-    struct ndp_parameter item; memset(&item,0,sizeof(item));
+    struct ndp_entry item; memset(&item,0,sizeof(item));item.data=p->value;
     if(snprintf(item.key,sizeof(item.key),"%s%s",view,v[1])>=(int)sizeof(item.key) ||
        (!keyonly && copy(item.name,sizeof(item.name),v[2]))) return fail(p,_("Registry key too long."));
     if(keyonly) return private_key(p,item.key);
     if(operation==4) return private_delete(p,item.key,item.name,!*item.name);
     if(parameter_value(p,&item,v,n,flags)) return -EINVAL;
     unsigned index=0;
-    while(index<m->parameter_count && !(ndp_parameter_at(m,index)->type!=NDP_PRIVATE_KEY && ciuki_ndis_ansi_compare(ndp_parameter_at(m,index)->key,item.key,0) &&
-          ciuki_ndis_ansi_compare(ndp_parameter_at(m,index)->name,item.name,0))) index++;
-    if((options&NDP_REG_NOCLOBBER) && index<m->parameter_count) return 0;
-    if((options&NDP_REG_OVERWRITE) && index==m->parameter_count) return 0;
+    while(index<b->count && !(b->values[index].type!=NDP_PRIVATE_KEY && ciuki_ndis_ansi_compare(b->values[index].key,item.key,0) &&
+          ciuki_ndis_ansi_compare(b->values[index].name,item.name,0))) index++;
+    if((options&NDP_REG_NOCLOBBER) && index<b->count) return 0;
+    if((options&NDP_REG_OVERWRITE) && index==b->count) return 0;
     if(options&NDP_REG_APPEND) {
-        static const uint8_t empty[2]={0,0};const struct ndp_parameter *before=index<m->parameter_count?ndp_parameter_at(m,index):NULL;
+        static const uint8_t empty[2]={0,0};const struct ndp_entry *before=index<b->count?&b->values[index]:NULL;
         if(!item.data[0]) return 0;
         if(before && before->type!=NDP_MULTI_STRING) return fail(p,_("Append target is not a multi-string."));
-        uint8_t combined[NDP_DATA];uint32_t bytes;
-        if(!ndp_multi_append(before?before->data:empty,before?before->bytes:2,item.data,item.bytes,combined,&bytes))
+        uint32_t bytes;
+        if(!ndp_multi_append_into(before?before->data:empty,before?before->bytes:2,item.data,item.bytes,p->combined,NDP_VALUE_MAX,&bytes))
             return fail(p,_("Multi-string parameter too long."));
-        memcpy(item.data,combined,sizeof(item.data));item.bytes=bytes;
+        item.data=p->combined;item.bytes=bytes;
     }
-    if(index<m->parameter_count) { *ndp_parameter_mut(m,index)=item;return 0; }
-    if(m->parameter_count==NDP_PARAMS) return fail(p,_("Too many registry parameters."));
-    *ndp_parameter_mut(m,m->parameter_count++)=item; return 0;
+    int e=ndp_build_put(b,index,item.key,item.name,item.type,item.data,item.bytes);
+    return e?build_failed(p,e):0;
 }
 /* HKR,,CoInstallers32,0x00010000|0x00010008,"file[,entry]"[,...] in the
  * selected DDInstall.CoInstallers section (Microsoft INF
  * DDInstall.CoInstallers section: a REG_MULTI_SZ value, the entry point
  * defaulting to CoDeviceInstall; FLG_ADDREG_APPEND adds missing entries).
- * Wine's call_coinstallers splits each string at its first comma. */
-static int coinstaller_value(struct parser *p,char **v,int n)
+ * Wine's call_coinstallers splits each string at its first comma.
+ *
+ * fx-ndis round 14 (lead decision 8): a plain DDInstall AddReg line writing
+ * HKR,,CoInstallers32 (Intel w39n51.inf) registers co-installers too:
+ * SetupDiCallClassInstaller reads the driver key's CoInstallers32 at every
+ * request (Wine 10.0 devinst.c), and DDInstall's AddReg is applied by
+ * DIF_INSTALLDEVICE's default handler, so those entries take part from the
+ * next request on. phase is NDP_HELPER_REGISTERED for the .CoInstallers
+ * section, NDP_HELPER_INSTALLED for DDInstall; the latter starts from the
+ * value the former left, and a plain (non-append) line replaces it. */
+static void helper_phase_clear(struct parser *p,uint32_t phase)
+{
+    unsigned kept=0;
+    for(unsigned k=0;k<p->helper_count;k++) {
+        p->helper_phase[k]&=~phase;
+        if(!p->helper_phase[k]) continue;
+        if(kept!=k) { memcpy(p->helper_file[kept],p->helper_file[k],64);memcpy(p->helper_entry[kept],p->helper_entry[k],64);
+                      p->helper_phase[kept]=p->helper_phase[k]; }
+        kept++;
+    }
+    p->helper_count=kept;
+}
+static int coinstaller_value(struct parser *p,char **v,int n,uint32_t phase)
 {
     uint32_t flags=0;
     if(number(v[3],&flags) || (flags!=0x00010000u && flags!=0x00010008u))
         return fail(p,_("CoInstallers32 must be a multi-string value."));
-    if(!(flags&8u)) p->helper_count=0;
+    if(phase==NDP_HELPER_INSTALLED && !p->installed_set) {
+        for(unsigned k=0;k<p->helper_count;k++) if(p->helper_phase[k]&NDP_HELPER_REGISTERED) p->helper_phase[k]|=NDP_HELPER_INSTALLED;
+        p->installed_set=1;
+    }
+    if(!(flags&8u)) helper_phase_clear(p,phase);
     for(int i=4;i<n;i++) {
         char text[192];if(copy(text,sizeof(text),v[i])) return fail(p,_("Malformed co-installer entry."));
         char *file=trim(text),*entry=strchr(file,',');
@@ -632,28 +683,31 @@ static int coinstaller_value(struct parser *p,char **v,int n)
         if(!entry) entry=NDP_HELPER_ENTRY_DEFAULT;
         if(!ndp_long_name(file) || strlen(file)>=64 || !ndp_helper_entry(entry)) return fail(p,_("Malformed co-installer entry."));
         int seen=0;
-        for(unsigned k=0;k<p->helper_count;k++) if(equal(p->helper_file[k],file) && !strcmp(p->helper_entry[k],entry)) seen=1;
+        for(unsigned k=0;k<p->helper_count;k++) if(equal(p->helper_file[k],file) && !strcmp(p->helper_entry[k],entry)) { seen=1;p->helper_phase[k]|=phase; }
         if(seen) continue;
         if(p->helper_count==NDP_HELPERS) return fail(p,_("Too many device co-installers."));
-        copy(p->helper_file[p->helper_count],64,file);copy(p->helper_entry[p->helper_count],64,entry);p->helper_count++;
+        copy(p->helper_file[p->helper_count],64,file);copy(p->helper_entry[p->helper_count],64,entry);
+        p->helper_phase[p->helper_count++]=phase;
     }
     return 0;
 }
 static int addreg(struct parser *p,struct document *d,const char *section,const char *view)
 {
-    INF_SCRATCH();if(!scratch) return fail(p,_("Not enough memory for INF parser."));
+    struct addreg_scratch *scratch __attribute__((cleanup(addreg_scratch_free)))=malloc(sizeof(*scratch));
+    if(!scratch) { *d->oom=1;return fail(p,_("Not enough memory for INF parser.")); }
 
     int absent=empty_section(p,d,section); if(absent) return absent<0?absent:0;
     for(unsigned i=0;i<d->count;i++) if(equal(d->rows[i].section,section)) {
-        char *expanded=scratch->a; char *v[260];
-        if(row_text(d,i,expanded)) return -EINVAL;
-        int n=fields(d,expanded,expanded,v,260);
+        char *expanded=scratch->expanded; char **v=scratch->v;
+        if(row_text(d,i,scratch->line)) return -EINVAL;
+        int n=fields_into(d,scratch->line,expanded,DP_EXPANDED,v,DP_FIELDS);
         if(n<0) return fail(p,_("Unresolved or malformed AddReg string."));
         /* Missing optional subkey/name/flags fields have their empty defaults.
          * Data parsing still distinguishes omitted data from malformed data. */
         while(n<4) v[n++]="";
-        if(p->coinstallers && equal(v[0],"HKR") && !*v[1] && equal(v[2],"CoInstallers32")) {
-            if(coinstaller_value(p,v,n)) return -EINVAL;
+        /* The driver key (HKR of the install and its CoInstallers section). */
+        if((p->coinstallers || !strcmp(view,"adapter/")) && equal(v[0],"HKR") && !*v[1] && equal(v[2],"CoInstallers32")) {
+            if(coinstaller_value(p,v,n,p->coinstallers?NDP_HELPER_REGISTERED:NDP_HELPER_INSTALLED)) return -EINVAL;
         } else if(n>0 && !equal(v[0],"HKR")) {
             if(global_addreg(p,d,section,i,v,n)) return -EINVAL;
         } else if(parameter(p,view,v,n)) return -EINVAL;
@@ -664,7 +718,7 @@ static int delreg(struct parser *p,struct document *d,const char *section,const 
 {
     INF_SCRATCH();if(!scratch) return fail(p,_("Not enough memory for INF parser."));
     int absent=empty_section(p,d,section); if(absent) return absent<0?absent:0;
-    struct ndp_manifest *m=&p->plan->manifest;
+    struct ndp_build *b=&p->build;
     for(unsigned row=0;row<d->count;row++) if(equal(d->rows[row].section,section)) {
         char *v[260];if(row_text(d,row,scratch->a)) return -EINVAL;
         int n=fields(d,scratch->a,scratch->a,v,260);
@@ -686,14 +740,14 @@ static int delreg(struct parser *p,struct document *d,const char *section,const 
         }
         if(remove_string && n<5) return fail(p,_("Unsupported DelReg flags or operation."));
         if(!equal(v[0],"HKR")) {
-            struct ndp_parameter item={0};
+            struct ndp_entry item={0};item.data=p->value;
             unsigned root=global_root(v[0]);
             if(!root || copy(item.key,sizeof(item.key),v[1]) || (n>2 && copy(item.name,sizeof(item.name),v[2])))
                 return fail(p,_("Invalid global registry deletion root or path."));
             unsigned op=remove_string?NDP_REG_REMOVE_STRING:n==2 || (flags&0x2000u)?NDP_REG_TREE:NDP_REG_DELETE;
             if(remove_string) {
                 item.type=NDP_STRING;
-                if(copy((char *)item.data,sizeof(item.data),v[4])) return fail(p,_("Registry deletion string too long."));
+                if(copy((char *)item.data,NDP_VALUE_MAX,v[4])) return fail(p,_("Registry deletion string too long."));
                 item.bytes=(uint32_t)strlen(v[4])+1;
             }
             if(op==NDP_REG_TREE) item.name[0]=0;
@@ -705,17 +759,18 @@ static int delreg(struct parser *p,struct document *d,const char *section,const 
            *v[1]=='\\' || strstr(v[1],"\\\\") || (len && v[1][len-1]=='\\')) return fail(p,_("Unsafe registry deletion path."));
         char key[128];
         if(snprintf(key,sizeof(key),"%s%s",view,v[1])>=(int)sizeof(key) ||
-           (n>2 && strlen(v[2])>=sizeof(m->parameters[0].name))) return fail(p,_("Registry key too long."));
+           (n>2 && strlen(v[2])>=sizeof(b->values[0].name))) return fail(p,_("Registry key too long."));
         int subtree=n==2 || (flags&0x2000u);
         if(remove_string) {
-            if(strlen(v[4])>=NDP_DATA) return fail(p,_("Registry deletion string too long."));
-            for(unsigned i=0;i<m->parameter_count;i++) {
-                struct ndp_parameter *item=ndp_parameter_mut(m,i);
+            if(strlen(v[4])>=NDP_VALUE_MAX) return fail(p,_("Registry deletion string too long."));
+            for(unsigned i=0;i<b->count;i++) {
+                struct ndp_entry *item=&b->values[i];
                 if(item->type==NDP_MULTI_STRING && ciuki_ndis_ansi_compare(item->key,key,0) &&
                    ciuki_ndis_ansi_compare(item->name,v[2],0)) {
-                    uint8_t result[NDP_DATA];uint32_t bytes;
-                    if(!ndp_multi_remove(item->data,item->bytes,v[4],result,&bytes)) return fail(p,_("Invalid multi-string deletion target."));
-                    memcpy(item->data,result,sizeof(result));item->bytes=bytes;
+                    uint32_t bytes;
+                    /* The result is never longer than the value: in place. */
+                    if(!ndp_multi_remove_into(item->data,item->bytes,v[4],p->combined,NDP_VALUE_MAX,&bytes)) return fail(p,_("Invalid multi-string deletion target."));
+                    memcpy(item->data,p->combined,bytes);item->bytes=bytes;
                 }
             }
         } else if(private_delete(p,key,n>2?v[2]:"",subtree)) return -EINVAL;
@@ -876,7 +931,7 @@ static int bitreg(struct parser *p,struct document *d,const char *section,const 
         if(n!=6 || number(v[3],&flags) || (flags&~0x4001u) || !*v[4] || !*v[5] ||
            number(v[4],&mask) || mask>255 || number(v[5],&index) || index>255)
             return fail(p,_("Invalid BitReg flags, mask or byte index."));
-        struct ndp_parameter item={.type=NDP_BINARY,.bytes=2};
+        uint8_t bits[2];struct ndp_entry item={.type=NDP_BINARY,.bytes=2,.data=bits};
         if(copy(item.key,sizeof(item.key),v[1]) || (*v[1] && !ndp_registry_path(v[1])) ||
            copy(item.name,sizeof(item.name),v[2])) return fail(p,_("Invalid BitReg registry path or name."));
         item.data[0]=(uint8_t)mask;item.data[1]=(uint8_t)index;
@@ -887,9 +942,9 @@ static int bitreg(struct parser *p,struct document *d,const char *section,const 
         if(snprintf(item.key,sizeof(item.key),"%s%s",view,v[1])>=(int)sizeof(item.key) ||
            equal(v[2],"UpperFilters") || equal(v[2],"LowerFilters") || equal(v[2],"CoInstallers32"))
             return fail(p,_("Unsafe BitReg private path or helper registration."));
-        struct ndp_manifest *m=&p->plan->manifest;
-        for(unsigned i=0;i<m->parameter_count;i++) {
-            struct ndp_parameter *value=ndp_parameter_mut(m,i);
+        struct ndp_build *b=&p->build;
+        for(unsigned i=0;i<b->count;i++) {
+            struct ndp_entry *value=&b->values[i];
             if(value->type==NDP_PRIVATE_KEY || !ciuki_ndis_ansi_compare(value->key,item.key,0) ||
                !ciuki_ndis_ansi_compare(value->name,item.name,0)) continue;
             if(value->type!=NDP_BINARY || index>=value->bytes) return fail(p,_("BitReg target type or byte index is invalid."));
@@ -1031,10 +1086,10 @@ static int walk(struct parser *p,struct document *d,const char *section,const ch
     if(includes && !needs) return fail(p,_("Include without Needs is not an install permission."));
     p->depth--; return 0;
 }
-static struct ndp_parameter *find_param(struct ndp_manifest *m,const char *key,const char *name)
+static struct ndp_entry *find_param(struct ndp_build *b,const char *key,const char *name)
 {
-    for(unsigned i=0;i<m->parameter_count;i++) {
-        struct ndp_parameter *item=ndp_parameter_mut(m,i);
+    for(unsigned i=0;i<b->count;i++) {
+        struct ndp_entry *item=&b->values[i];
         if(item->type!=NDP_PRIVATE_KEY && ciuki_ndis_ansi_compare(item->key,key,0) && ciuki_ndis_ansi_compare(item->name,name,0)) return item;
     }
     return NULL;
@@ -1047,11 +1102,17 @@ static int valid_label(const char *s)
     for(const unsigned char *p=(const unsigned char *)s;*p;p++) if(*p<32 || *p==127) return 0;
     return 1;
 }
+static void free_text(char **s) { free(*s); }
 static int defaults(struct parser *p)
 {
-    struct ndp_manifest *m=&p->plan->manifest; unsigned count=m->parameter_count;
+    struct ndp_build *m=&p->build; unsigned count=m->count;
+    char *text __attribute__((cleanup(free_text)))=malloc(NDP_VALUE_MAX);
+    if(!text) { p->oom=1;return -ENOMEM; }
     for(unsigned i=0;i<count;i++) {
-        struct ndp_parameter item=*ndp_parameter_at(m,i);
+        /* parameter() below may move the array: copy the record first. */
+        struct ndp_entry item=m->values[i];
+        if(item.bytes) memcpy(text,item.data,item.bytes);
+        item.data=(uint8_t *)text;
         const char *stem="adapter/Ndi\\Params\\";
         if(!prefix(item.key,stem) || !equal(item.name,"default")) continue;
         const char *name=item.key+strlen(stem); if(!ndp_component(name) || item.type!=NDP_STRING) return fail(p,_("Invalid Ndi parameter default."));
@@ -1060,19 +1121,19 @@ static int defaults(struct parser *p)
          * is never read (3Com W9X90XBC.INF: AddReg HKR,,SWCblDet,,"0" with
          * an enum default "Off" that names no enumeration entry). */
         if(find_param(m,"adapter/",name)) continue;
-        struct ndp_parameter *type=find_param(m,item.key,"type"); if(!type || type->type!=NDP_STRING) return fail(p,_("Ndi default has no string type."));
+        struct ndp_entry *type=find_param(m,item.key,"type"); if(!type || type->type!=NDP_STRING) return fail(p,_("Ndi default has no string type."));
         char numeric_text[16];char *v[]={"HKR","",(char *)name,"0",(char *)item.data};
         const char *kind=(const char *)type->data;
         if(equal(kind,"int") || equal(kind,"long") || equal(kind,"word") || equal(kind,"dword")) {
             int signed_value=equal(kind,"int") || equal(kind,"long");
-            struct ndp_parameter *base=find_param(m,item.key,"base");
+            struct ndp_entry *base=find_param(m,item.key,"base");
             int hex=base && base->type==NDP_STRING && equal((char *)base->data,"16");
             if(base && (base->type!=NDP_STRING || (!hex && !equal((char *)base->data,"10")))) return fail(p,_("Invalid Ndi parameter base."));
             int64_t number_value,domain_low=signed_value?INT32_MIN:0;
             int64_t domain_high=signed_value?INT32_MAX:equal(kind,"word")?UINT16_MAX:UINT32_MAX;
             if(ndi_number_base(v[4],signed_value,hex,&number_value)) return fail(p,_("Invalid integer default."));
             int64_t low=domain_low,high=domain_high,step=1;
-            struct ndp_parameter *min=find_param(m,item.key,"min"),*max=find_param(m,item.key,"max"),*interval=find_param(m,item.key,"step");
+            struct ndp_entry *min=find_param(m,item.key,"min"),*max=find_param(m,item.key,"max"),*interval=find_param(m,item.key,"step");
             if((min && (min->type!=NDP_STRING || ndi_number_base((char *)min->data,signed_value,hex,&low))) ||
                (max && (max->type!=NDP_STRING || ndi_number_base((char *)max->data,signed_value,hex,&high))) ||
                low<domain_low || high>domain_high) return fail(p,_("Invalid integer bounds."));
@@ -1084,7 +1145,7 @@ static int defaults(struct parser *p)
         } else if(equal((char *)type->data,"enum")) {
             char key[128]; if(snprintf(key,sizeof(key),"%s\\enum",item.key)>=(int)sizeof(key) || !find_param(m,key,v[4])) return fail(p,_("Default is absent from Ndi enumeration."));
         } else if(equal(kind,"edit")) {
-            struct ndp_parameter *optional=find_param(m,item.key,"optional");
+            struct ndp_entry *optional=find_param(m,item.key,"optional");
             if(!item.data[0] && optional && optional->type==NDP_STRING && equal((char *)optional->data,"1")) continue;
         } else return fail(p,_("Unsupported Ndi default type."));
         if(parameter(p,"adapter/",v,5)) return -EINVAL;
@@ -1119,6 +1180,11 @@ static int helpers(struct parser *p)
         for(unsigned i=0;i<m->file_count;i++)
             if(m->destinations[i].dirid==11 && !m->destinations[i].subdir[0] && equal(ndp_destination_name(m,i),p->helper_file[k])) found=(int)i;
         if(found<0 || (uint32_t)found==m->binary) return fail(p,_("A co-installer DLL is not copied to the system directory by the package."));
+        /* Round 14: without a DDInstall CoInstallers32 line the registered
+         * value stays in the driver key for every later request. */
+        uint32_t phase=p->helper_phase[k];
+        if(!p->installed_set && (phase&NDP_HELPER_REGISTERED)) phase|=NDP_HELPER_INSTALLED;
+        p->build.helper_phases|=phase<<(2*m->helper_count);
         m->helpers[m->helper_count].file=(uint32_t)found;copy(m->helpers[m->helper_count].entry,64,p->helper_entry[k]);m->helper_count++;
     }
     return 0;
@@ -1127,11 +1193,14 @@ static int parse_language(struct dp_plan *plan,const char *inf,const struct ndp_
                           uint32_t language,dp_fetch fetch,void *ctx,char reason[160])
 {
     if(!plan || !device || !fetch || !reason || minor>2) return -EINVAL;
-    memset(plan,0,sizeof(*plan)); reason[0]=0;
+    memset(plan,0,offsetof(struct dp_plan,tail_room)); reason[0]=0; /* the tail room is written by ndp_build_finish_into */
     struct parser *p=calloc(1,sizeof(*p)); if(!p) { snprintf(reason,160,"%s",_("Not enough memory for INF parser.")); return -ENOMEM; }
     p->plan=plan; p->fetch=fetch; p->ctx=ctx; p->reason=reason;
     struct ndp_manifest *m=&plan->manifest; m->version=NDP_VERSION; m->size=sizeof(*m); m->device=*device;m->language=language;
-    int result=-EINVAL; struct document *d=load(p,inf); if(!d) goto done;
+    int result=-EINVAL; struct document *d=NULL;
+    p->value=malloc(NDP_VALUE_MAX);p->combined=malloc(NDP_VALUE_MAX);
+    if(!p->value || !p->combined) { p->oom=1;goto done; }
+    d=load(p,inf); if(!d) goto done;
     char class_name[64],signature[64];
     if(expanded_value(d,"Version","Class",class_name,sizeof(class_name)) || !equal(class_name,"Net") || /* l10n-ignore: INF keywords */
        expanded_value(d,"Version","Signature",signature,sizeof(signature)) || (!equal(signature,"$Windows NT$") && !equal(signature,"$Chicago$"))) { fail(p,_("Only Net-class packages with an explicit NT installation are eligible.")); goto done; } /* l10n-ignore: INF keywords */
@@ -1148,7 +1217,13 @@ static int parse_language(struct dp_plan *plan,const char *inf,const struct ndp_
     /* The INF basename is descriptive; BDF makes each adapter's package unique. */
     char stem[33]; size_t len=strcspn(inf,"."); if(len>24) len=24; memcpy(stem,inf,len); stem[len]=0;
     if(snprintf(m->package,sizeof(m->package),"%s-%02x-%02x-%x",stem,device->bus,device->slot,device->function)>=(int)sizeof(m->package) || !ndp_component(m->package)) { fail(p,_("Unsafe package directory.")); goto done; }
-    copy(m->reason,sizeof(m->reason),NDP_DISABLED); result=0;
+    copy(m->reason,sizeof(m->reason),NDP_DISABLED);
+    /* NDP v8: the values and effects become the record's tail. */
+    {
+        int e=ndp_build_finish_into(&p->build,m,DP_MANIFEST_CAPACITY);
+        if(e) { build_failed(p,e);result=e==-ENOMEM?-ENOMEM:-EINVAL;goto done; }
+    }
+    result=0;
  done:
     /* Optional INF lookups use the same missing-value return as an allocation
      * failure. An OOM must never become a successful fallback installation. */
@@ -1156,6 +1231,7 @@ static int parse_language(struct dp_plan *plan,const char *inf,const struct ndp_
     if(p->encoding) { fail(p,_("Selected INF text is not lossless in the system ANSI code page."));result=-EINVAL; }
     if(p->oom) { fail(p,_("Not enough memory for INF parser."));result=-ENOMEM; }
     for(unsigned i=0;i<p->count;i++) free(p->docs[i].text);
+    ndp_build_free(&p->build);free(p->value);free(p->combined);
     free(p); return result;
 }
 int dp_parse_language(struct dp_plan *plan,const char *inf,const struct ndp_device *device,unsigned minor,
@@ -1217,70 +1293,85 @@ void dp_capture_seal(struct ndp_capture *c)
 static int capture_intact(const struct ndp_capture *c)
 {
     uint8_t seal[32];
-    if(!c || memcmp(c->magic,"NDC1",4) || c->version!=NDC_VERSION || c->size!=sizeof(*c) || c->reserved ||
+    if(!c || memcmp(c->magic,"NDC1",4) || c->version!=NDC_VERSION || c->size!=sizeof(*c) || (c->reserved && c->reserved!=NDC_REMOVAL) ||
        c->effect_count>NDP_EFFECTS || c->private_count>NDP_PARAMS || c->dif_count>NDC_DIF_MAX) return 0;
     sha256(c,offsetof(struct ndp_capture,seal),seal);
     return !memcmp(seal,c->seal,32);
 }
-static int private_same(const struct ndp_parameter *a,const struct ndp_parameter *b)
+static int private_same(const struct ndp_entry *a,const struct ndp_parameter *b)
 { return ciuki_ndis_ansi_compare(a->key,b->key,0) && ciuki_ndis_ansi_compare(a->name,b->name,0); }
-/* Remove entries [i] matching pred, keeping order (no allocation). */
-static void private_remove(struct ndp_manifest *m,const struct ndp_parameter *v,int tree)
+/* Remove the matching entries, keeping order. */
+static void private_remove(struct ndp_build *b,const struct ndp_parameter *v,int tree)
 {
-    unsigned kept=0,old=m->parameter_count;size_t len=strlen(v->key);
-    for(unsigned i=0;i<old;i++) {
-        const struct ndp_parameter *item=ndp_parameter_at(m,i);
+    size_t len=strlen(v->key);
+    for(unsigned i=0;i<b->count;) {
+        const struct ndp_entry *item=&b->values[i];
         int match=tree?(ciuki_ndis_ansi_compare(item->key,v->key,1) || (len && v->key[len-1]=='/' && !strncmp(item->key,v->key,len))):
                        item->type!=NDP_PRIVATE_KEY && private_same(item,v);
-        if(!match) { if(kept!=i) *ndp_parameter_mut(m,kept)=*item;kept++; }
+        if(match) ndp_build_erase(b,i);
+        else i++;
     }
-    for(unsigned i=kept;i<old;i++) memset(ndp_parameter_mut(m,i),0,sizeof(struct ndp_parameter));
-    m->parameter_count=kept;
 }
 /* Apply a sealed capture to the INF-only manifest it was prepared for (its
  * seal is the capture's base_seal), in record order: private SET replaces or
  * appends the value, DELETE removes it, KEY records the key, TREE removes
  * the key and everything below; global changes append to the declared
- * effects. The result carries capture_seal and a new seal. Nothing is
- * written on refusal. */
-int dp_capture_apply(struct ndp_manifest *out,const struct ndp_manifest *base,const struct ndp_capture *c,char reason[160])
+ * effects. The result (NDP v8, into out[0..capacity), which may be base's
+ * own record) carries capture_seal and a new seal. Nothing is written on
+ * refusal. */
+static int capture_apply(struct ndp_manifest **result,const struct ndp_manifest *base,const struct ndp_capture *c,char reason[160])
 {
     static const uint8_t zero[32];
-    if(!out || !base || !reason) return -EINVAL;
+    *result=NULL;
     snprintf(reason,160,"%s",_("The co-installer capture does not belong to this package."));
-    if(!capture_intact(c) || !ndp_manifest_valid(base) || base->version<7 || !base->helper_count ||
+    if(!capture_intact(c) || c->reserved || !ndp_manifest_valid(base) || base->version<7 || !base->helper_count ||
        memcmp(base->capture_seal,zero,32) || memcmp(base->seal,c->base_seal,32)) return -EILSEQ;
-    struct ndp_manifest *m=malloc(sizeof(*m));if(!m) return -ENOMEM;
-    *m=*base;
-    int e=0;
+    struct ndp_build b={0};
+    int e=ndp_build_load(&b,base);
     for(unsigned i=0;!e && i<c->private_count;i++) {
         const struct ndc_private *op=&c->privates[i];const struct ndp_parameter *v=&op->value;
         if(!memchr(v->key,0,sizeof(v->key)) || !memchr(v->name,0,sizeof(v->name))) { e=-EILSEQ;break; }
         if(op->op==NDC_SET) {
             if(v->type==NDP_PRIVATE_KEY || !ndp_data_valid(v->type,v->data,v->bytes)) { e=-EILSEQ;break; }
             unsigned at=0;
-            while(at<m->parameter_count && !(ndp_parameter_at(m,at)->type!=NDP_PRIVATE_KEY && private_same(ndp_parameter_at(m,at),v))) at++;
-            if(at==m->parameter_count) { if(at==NDP_PARAMS) { e=-E2BIG;break; }m->parameter_count++; }
-            *ndp_parameter_mut(m,at)=*v;
-        } else if(op->op==NDC_DELETE) private_remove(m,v,0);
-        else if(op->op==NDC_TREE) private_remove(m,v,1);
+            while(at<b.count && !(b.values[at].type!=NDP_PRIVATE_KEY && private_same(&b.values[at],v))) at++;
+            e=ndp_build_put(&b,at,v->key,v->name,v->type,v->data,v->bytes);
+        } else if(op->op==NDC_DELETE) private_remove(&b,v,0);
+        else if(op->op==NDC_TREE) private_remove(&b,v,1);
         else if(op->op==NDC_KEY) {
             if(v->type!=NDP_PRIVATE_KEY || v->name[0] || v->bytes) { e=-EILSEQ;break; }
             int found=0;
-            for(unsigned k=0;k<m->parameter_count;k++) if(ciuki_ndis_ansi_compare(ndp_parameter_at(m,k)->key,v->key,1)) found=1;
-            if(!found) { if(m->parameter_count==NDP_PARAMS) { e=-E2BIG;break; }*ndp_parameter_mut(m,m->parameter_count++)=*v; }
+            for(unsigned k=0;k<b.count;k++) if(ciuki_ndis_ansi_compare(b.values[k].key,v->key,1)) found=1;
+            if(!found) e=ndp_build_put(&b,b.count,v->key,"",NDP_PRIVATE_KEY,NULL,0);
         } else e=-EILSEQ;
     }
-    if(!e && c->effect_count>NDP_EFFECTS-m->effect_count) e=-E2BIG;
     for(unsigned i=0;!e && i<c->effect_count;i++) {
         const struct ndp_reg_effect *x=&c->effects[i];
         if(!ndp_effect_valid(x) || strcmp(x->section,NDC_SECTION) || strcmp(x->inf,base->inf) || x->line!=i+1) { e=-EILSEQ;break; }
-        m->effects[m->effect_count++]=*x;
+        struct ndp_effect_view v={x->root,x->operation,x->flags,x->line,x->inf,x->section,
+                                  {x->value.key,x->value.name,x->value.type,x->value.bytes,x->value.data}};
+        e=ndp_build_effect(&b,&v);
     }
+    struct ndp_manifest *m=NULL;
+    if(!e) e=ndp_build_finish(&b,base,&m);
     if(!e) { memcpy(m->capture_seal,c->seal,32);ndp_seal(m);if(!ndp_manifest_valid(m)) e=-EILSEQ; }
     if(e==-E2BIG) snprintf(reason,160,"%s",_("The co-installers changed more registry values than a driver package can record."));
-    if(!e) { *out=*m;reason[0]=0; }
-    free(m);return e;
+    ndp_build_free(&b);
+    if(e) { free(m);return e; }
+    reason[0]=0;*result=m;return 0;
+}
+int dp_capture_apply_new(struct ndp_manifest **out,const struct ndp_manifest *base,const struct ndp_capture *c,char reason[160])
+{
+    if(!out || !base || !reason) return -EINVAL;
+    return capture_apply(out,base,c,reason);
+}
+int dp_capture_apply(struct ndp_manifest *out,size_t capacity,const struct ndp_manifest *base,const struct ndp_capture *c,char reason[160])
+{
+    if(!out || !base || !reason) return -EINVAL;
+    struct ndp_manifest *m;int e=capture_apply(&m,base,c,reason);
+    if(e) return e;
+    if(m->size>capacity) { free(m);snprintf(reason,160,"%s",_("The co-installers changed more registry values than a driver package can record."));return -E2BIG; }
+    memcpy(out,m,m->size);free(m);return 0;
 }
 int dp_verify_staged(const struct ndp_manifest *m,ndp_reader read,void *ctx,char reason[160])
 { return dp_verify_staged_capture(m,read,ctx,NULL,reason); }
@@ -1289,6 +1380,9 @@ int dp_verify_staged_capture(const struct ndp_manifest *m,ndp_reader read,void *
     if(!reason) return -EINVAL;
     snprintf(reason,160,"%s",_("Staged package does not match its selected INF."));
     if(!m || !read || !ndp_verify(m,&m->device,read,ctx)) return -EILSEQ;
+    /* fx-ndis round 14: a package is staged only in the current format
+     * (installed v1-v7 packages are read, never staged again). */
+    if(m->version!=NDP_VERSION) return -EILSEQ;
     if(strcmp(m->reason,m->enabled?NDP_QUALIFIED:NDP_DISABLED)) return -EINVAL;
     struct dp_plan *parsed=malloc(sizeof(*parsed));if(!parsed) return -ENOMEM;
     struct staged_inf source={m,read,ctx};
@@ -1304,13 +1398,7 @@ int dp_verify_staged_capture(const struct ndp_manifest *m,ndp_reader read,void *
          * paths are no longer filesystem authority inside the staged store. */
         f->bytes=actual->bytes;memcpy(f->hash,actual->hash,32);
     }
-    expected->version=m->version;expected->size=m->size;expected->enabled=m->enabled;
-    /* v1-v4 packages predate INF-named destinations: they were installed
-     * package-local, so their reparse comparison excludes the v5 records;
-     * v5 packages predate long destination names (round 12, v6). */
-    if(m->version<5) memset((uint8_t *)expected+NDP_V4_BYTES,0,sizeof(*expected)-NDP_V4_BYTES);
-    else if(m->version<6) memset((uint8_t *)expected+NDP_V5_BYTES,0,sizeof(*expected)-NDP_V5_BYTES);
-    else if(m->version<7) memset((uint8_t *)expected+NDP_V6_BYTES,0,sizeof(*expected)-NDP_V6_BYTES);
+    expected->enabled=m->enabled;
     strcpy(expected->reason,m->reason);
     memcpy(expected->ownership_hash,m->ownership_hash,32);ndp_seal(expected);
     /* fx-ndis round 13: a package with co-installers is the INF's manifest
@@ -1321,11 +1409,12 @@ int dp_verify_staged_capture(const struct ndp_manifest *m,ndp_reader read,void *
         int captured=m->version>=7 && memcmp(m->capture_seal,none,32);
         if(captured!=(capture!=NULL) || (capture && memcmp(capture->seal,m->capture_seal,32))) { e=-EILSEQ;goto mismatch; }
         if(capture) {
-            char why[160];e=dp_capture_apply(expected,expected,capture,why);
+            char why[160];e=dp_capture_apply(expected,DP_MANIFEST_CAPACITY,expected,capture,why);
             if(e) { snprintf(reason,160,"%s",why);goto done; }
         }
     }
-    if(memcmp(expected,m,sizeof(*m))) { e=-EILSEQ;goto mismatch; }
+    /* One canonical byte image per v8 manifest, tail included. */
+    if(expected->size!=m->size || memcmp(expected,m,m->size)) { e=-EILSEQ;goto mismatch; }
     reason[0]=0;goto done;
  mismatch:
     snprintf(reason,160,"%s",_("Staged package does not match its selected INF."));

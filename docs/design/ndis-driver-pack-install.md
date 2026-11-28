@@ -2009,3 +2009,213 @@ INF's own value) and `global` (DelReg with 0x8000, ignored AddReg-flag
 lines, extra fields, MULTI_SZ_DELSTRING with an extra field, `?`/`:`/`*`
 key names sealed, `/` and `..` refused); `package_test.c`
 `deletion_cases` (private DelReg forms and a missing DelReg section).
+
+## Round 14: no co-installer deadline, NDP v8, AddReg co-installers
+
+Lead decisions of 2026-11-28 16:30 (directive fx-ndis, Round 14). Host
+evidence only; no Round 14 code has run on a guest.
+
+### Decision 1-4 (recorded)
+
+1. The whole DIF sequence runs before the SYSTEM transaction's BEGIN and
+   EXECUTE applies the package and the captured changes in one durable
+   transaction (accepted: same atomicity).
+2. **No deadline.** SetupAPI has none (Microsoft "Co-installer Operation"
+   states no timeout), so `DP_COINSTALL_DEADLINE_MS` is gone. Device
+   Manager runs the installation on a worker (`cp_job`) behind a progress
+   dialog; a co-installer that shows its own dialog is visible to the user
+   meanwhile. The dialog's Cancel sets the host's cancel flag
+   (`cp_host.pack_cancel`); the helper wait (`coinst_wait`, 50 ms steps)
+   sees it, kills and reaps `ndhelper.exe` and aborts the capture; a Cancel
+   after the helper ended drops the ended capture before EXECUTE. Either
+   way nothing was installed ("The installation was cancelled. No change
+   was made."). While the worker runs, the Device Manager buttons are
+   disabled and leaving the page or closing the Control Panel waits for it.
+3. The helper runs with the installing administrator's ordinary rights, as
+   Windows runs co-installers inside the device installer's process; no
+   spawn restriction.
+4. Files the helper writes are neither recorded nor rolled back, as on
+   Windows.
+
+### Decision 6: NDP v8, values and effects without fixed bounds
+
+The v7 record bounded a value at 256 data bytes (`NDP_DATA`), the private
+values at 192 and the declared effects at 96. Real INFs exceed them: Intel
+`e100a325.inf`/`e100b325.inf` (82557/8/9, `MiniHelp` REG_SZ strings of
+216-266 bytes) and Intel `e1e5132.inf` (more than 192 private values).
+Microsoft ["General Syntax Rules for INF Files"](https://learn.microsoft.com/en-us/windows-hardware/drivers/install/general-syntax-rules-for-inf-files),
+"INF Size Limits": "The maximum length, in characters, of an INF file
+field, before string substitution and including a terminating NULL
+character, is 4096" and "After string substitution, the maximum length, in
+characters, of an INF file string is 4096"; the [INF AddReg
+directive](https://learn.microsoft.com/en-us/windows-hardware/drivers/install/inf-addreg-directive)
+gives binary data as "a sequence of bytes separated by commas" with no
+maximum. The registry's own value limit ([Registry Element Size
+Limits](https://learn.microsoft.com/en-us/windows/win32/sysinfo/registry-element-size-limits):
+"Available memory (latest format)") is, in CiukiOS, the registry server's
+`W32R_DATA` (64 KiB).
+
+Format (`src/kernel/ndis/package.h`):
+
+* `NDP_VERSION` 8. A v8 record is the v7 struct (every fixed field at its
+  v7 offset, the in-place `parameters`/`extra_parameters`/`effects`
+  arrays zero) followed by a tail: `struct ndp_tail` (value pool size,
+  effect pool size, helper phases, reserved zero), `parameter_count`
+  `struct ndp_value` records (key, name, type, bytes, offset), their data
+  pool, `effect_count` `struct ndp_effect` records (root, operation,
+  flags, line, INF, section and a value record) and their pool. Each
+  datum sits at its canonical offset (4-byte aligned, record order, no
+  gap, zero padding), so a manifest has exactly one byte image and one
+  seal; the seal covers the tail. A value holds up to `NDP_VALUE_MAX`
+  (65,536) bytes; counts are bounded only by the record, at most
+  `NDP_MANIFEST_MAX` (4 MiB, the store's existing file bound).
+  `CIUKI_DRIVER_PACK_MANIFEST_BYTES` is now that maximum.
+* Keeping the v7 layout as the header keeps the v1-v7 readers and seals
+  exact (a v5-v7 record is read as before) and every header field shared;
+  the cost is about 150 KiB of zero arrays per v8 record (on disk and in
+  memory), the same as a v7 record. Compacting it would be a v9 decision.
+* `registry.ndp` of a v8 package is the value records and their pool
+  (`ndp_registry_bytes`, `ndp_registry_tail`), verified byte for byte by
+  `ndp_verify` as before.
+* Access: `ndp_value_at` / `ndp_effect_at` give read-only views of any
+  version (header inline functions, so the NDIS host models need not link
+  the reader); `ndp_effect_view_valid` holds the effect rules for both
+  limits; the hosted builder (`struct ndp_build`, `ndp_build_put`,
+  `ndp_build_effect`, `ndp_build_load`, `ndp_build_finish[_into]`) is the
+  only writer of v8 records.
+
+Producers and consumers:
+
+* Importer (`apps/control/driver_pack.c`): private values and effects in
+  the builder; AddReg lines are split into up to 2,049 fields with a
+  64 KiB expansion buffer (a 4,095-character string after substitution,
+  binary data as long as one INF line); MULTI_SZ append/remove work on 64
+  KiB values (`ndp_multi_append_into`, `ndp_multi_remove_into`); the
+  manifest is finished in place in `struct dp_plan`, whose manifest member
+  is now last and followed by `tail_room` up to `NDP_MANIFEST_MAX`.
+  A package is staged only as v8 (`dp_verify_staged` refuses another
+  version; installed v1-v7 packages are read, never staged again) and the
+  staged comparison is one byte compare of the canonical record.
+* Capture (`dp_capture_apply`, `dp_capture_apply_new`): applied through the
+  builder; the old "more registry values than a package can record"
+  refusal now means only the store record.
+* REGISTRY broker: uploads up to `NDP_MANIFEST_MAX`; staged manifests read
+  at their own size (`ndp_read_size`, `ndp_read_manifest_into`); the
+  checkpoint's manifests are owned records of their own length
+  (`RB_NDP_CHECKPOINT_MAX` and `NDS_CHECKPOINT_MAX` grow by two records);
+  the capture view takes private values through views.
+* Kernel: the SYSTEM store keeps its three manifests and the snapshot's in
+  records reserved at the file's length (`struct pack_record`), writes
+  `registry.ndp` from the tail; `syscalls_sysvc.c` copies an upload into a
+  record of its length; `ndis_package_find` returns an MM_NET record of
+  the manifest's length (`ndis_package_release`), which the installed host
+  keeps; NdisReadConfiguration measures a value and writes its NT form in
+  256-byte pieces into the miniport's pool (a string is counted by a
+  UNICODE_STRING, so one longer than 32,767 characters has no NDIS form:
+  reading it fails, as on Windows, and the adapter still starts).
+
+Still bounded (Remaining): the REGISTRY plan/ledger records
+(`struct ndp_reg_state`, `NDP_REG_RECORDS`) keep 256-byte before/after
+images and 192 changes, so a v8 package with a global value longer than
+256 bytes is refused when its plan is prepared (E2BIG), and the capture
+record (`struct ndp_capture`) keeps 96 effects, 192 private changes and
+256-byte values per run. No pack INF needs either today (the census below
+found only private values beyond the old bounds). Making them
+variable-length is the next format step (plan v3, ledger v3, capture v2).
+
+### Decision 8: CoInstallers32 written by a plain AddReg line
+
+Wine 10.0 `SetupDiCallClassInstaller` (devinst.c) reads the device's driver
+key `CoInstallers32` at every request and calls each entry
+(`call_coinstallers`); DDInstall's AddReg is applied by
+DIF_INSTALLDEVICE's default handler. So an entry written by a DDInstall
+AddReg line (Intel `w39n51.inf`:
+`HKR,,CoInstallers32,0x00010000,"w39NCPA.dll,ClassCoInstallerEntryPoint"`)
+takes part from the request after DIF_INSTALLDEVICE on, and the
+`.CoInstallers` entries stay for every later request unless the plain line
+replaced them. The importer records, per helper, `NDP_HELPER_REGISTERED`
+(in the value after `.CoInstallers`) and `NDP_HELPER_INSTALLED` (in the
+value after DDInstall's AddReg, which starts from the registered list; a
+plain line replaces it, `0x00010008` appends); v7 helpers are both. The
+DLL must still be one of the package's DIRID 11 files (Wine:
+`LOAD_LIBRARY_SEARCH_SYSTEM32`). The capture view writes the registered
+list at DIF_REGISTER_COINSTALLERS and the installed list at
+DIF_INSTALLDEVICE when they differ.
+
+### Decision 5: DIF_REMOVE at removal
+
+Microsoft ["DIF_REMOVE"](https://learn.microsoft.com/en-us/windows-hardware/drivers/install/dif-remove)
+is sent to co-installers before the default handler, SetupDiRemoveDevice,
+"removes the device from the system"; Wine's `SetupDiCallClassInstaller`
+reaches the co-installers of the installed driver key's CoInstallers32.
+CiukiOS removal now does the same before the SYSTEM removal transaction:
+
+* Device Manager (`pack_transaction` for a removal) reads the installed
+  manifest (`dp_installed_manifest`); when its CoInstallers32 list
+  (`NDP_HELPER_INSTALLED` helpers) is not empty, `dp_coinstall_remove`
+  sends `RB_NDP_CAPTURE` with the removal upload, starts `ndhelper.exe
+  remove TOKEN INSTANCE DLL ENTRY PHASES...` with the installed copies
+  (`C:\WINDOWS\SYSTEM\<name>`, as GetSystemDirectory names the system
+  directory; nothing is extracted, no INF: a removal selects no driver),
+  waits (Cancel as for an installation) and ends the capture; EXECUTE
+  follows on the same link. The removal runs on the same worker behind a
+  progress dialog with Cancel.
+* The REGISTRY broker opens a removal capture (`rb_ndp_capture_build`,
+  `removal`): the view and the reference are the live hives (which already
+  hold the installed package's global values) plus the installed device as
+  the manifest describes it (instance key with `Driver`, the driver key
+  with its private values, CoInstallers32 and SetupAPI values, the service
+  keys). Only `PHASE(DIF_REMOVE)` is accepted; its default handler deletes
+  the instance key and the driver key with everything below them
+  (`remove_tree`), and the reference has it applied. END keeps only global
+  changes (the device keys and the package's private views go away with
+  it) in an `NDC_REMOVAL` record, which `dp_capture_apply` refuses for any
+  installation.
+* EXECUTE of the removal of a package with such helpers takes the link's
+  ended removal capture (without it: `-EOPNOTSUPP`, as SetupAPI's
+  DIF_REMOVE precedes a removal); `rb_ndp_prepare` passes its effects to
+  `ndp_reg_prepare_unowned`: after the package's own values are undone,
+  SET/DELETE/KEY/TREE are applied as Windows keeps them, never claimed (no
+  ledger record, zero owner) whoever owned the object, with unowned missing
+  parents; a TREE never removes a machine or account root; an owned claim
+  an unowned change overwrote is relinquished. The plan carries them, so
+  the checkpoint, crash recovery and replay are those of every removal.
+
+### Census
+
+Read-only preview of every `Class=Net` INF of the owner's pack
+(`build/codex/ndis-r14-census.log`; this census also reads UTF-16 INFs,
+89 INFs, 73 with a PCI ID): 62 preview. Of the round 13 census's 64 PCI
+INFs, 56 preview (50 before): Intel `e100a325.inf` and `e100b325.inf` (both
+copies), `e1e5132.inf` 8086:105E and `w39n51.inf` now pass. Parsing
+evidence only; no driver ran.
+
+### Host tests
+
+`tests/host/ndis/manifest_versions_test.c` `v8` (600 values, a
+4,096-character string, a 64 KiB binary value, 130 effects, a 300-byte
+effect value, the record bound, odd-chunk reads, `registry.ndp` slices,
+thirteen corruptions, builder round trip); `package_gate_test.c` (a v8
+record admitted at its own size, registry tail tampering, extra byte,
+allocation failure); `installed_test.c` (NT forms in pieces, a
+4,096-character value, a 40,000-character value without an NDIS form);
+`coinstaller_test.c` (AddReg-registered co-installer phases, replace and
+append over a `.CoInstallers` list, phase-bit validation, a full capture
+record appended); `inf_operations_test.c` (257- and 1,350-byte binary
+values, more than 192 values and keys, a 257-byte multi-string append,
+4,095- and 4,096-character strings); `coinstall_run_test.c` (Cancel ends
+the helper: kill, reap, abort); `tests/host/desktop/device_manager_test.c`
+(the installation worker, its progress dialog, disabled buttons, no
+deadline, Cancel and the cancelled result; the removal on the worker);
+`reg_effects_test.c` `unowned_removal` (undo then unowned SET over the
+package's own and another package's values, a new key tree, TREE of a
+system key, every replay cut, refusals); `registry_participant_test.c`
+(removal capture: EXECUTE refused before DIF_REMOVE, the installed device
+in the view, install phases refused, SetupDiRemoveDevice, global-only
+`NDC_REMOVAL` record, the unowned change in the prepared removal plan,
+EXECUTE taking the record); `coinstall_run_test.c` (the removal command
+line, installed DLL paths, only installed-list helpers, cancel, failure,
+END, busy, seal mismatch, no run without helpers); `dif_test.c` (phase
+masks over install and removal sequences); the SYSTEM-services runner's
+joined transaction now stages the importer's v8 record (registry.ndp tail,
+checkpoint, recovery, removal) and its kernel-store fixtures the v7 layout.

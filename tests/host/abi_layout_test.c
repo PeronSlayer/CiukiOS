@@ -3056,7 +3056,7 @@ static const struct expectation expectations[] = {
     {"constant.CIUKI_DRIVER_PACK_JOB_VERSION", CIUKI_DRIVER_PACK_JOB_VERSION, 1u},
     {"constant.CIUKI_DRIVER_PACK_INSTALL", CIUKI_DRIVER_PACK_INSTALL, 1u},
     {"constant.CIUKI_DRIVER_PACK_REMOVE", CIUKI_DRIVER_PACK_REMOVE, 2u},
-    {"constant.CIUKI_DRIVER_PACK_MANIFEST_BYTES", CIUKI_DRIVER_PACK_MANIFEST_BYTES, 162060u}, /* NDP v7, fx-ndis round 13 */
+    {"constant.CIUKI_DRIVER_PACK_MANIFEST_BYTES", CIUKI_DRIVER_PACK_MANIFEST_BYTES, 4194304u}, /* NDP v8 maximum, fx-ndis round 14 */
     {"constant.CIUKI_DRIVER_PACK_SOURCE_BYTES", CIUKI_DRIVER_PACK_SOURCE_BYTES, 192u},
     {"constant.CIUKI_DRIVER_PACK_FILES", CIUKI_DRIVER_PACK_FILES, 32u},
     {"sizeof.ciuki_boot_config", sizeof(struct ciuki_boot_config), 144u},

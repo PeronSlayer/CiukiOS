@@ -1,6 +1,7 @@
 /* Authored BitReg selection, ownership, before-image and restart tests.
  * SPDX-License-Identifier: GPL-2.0-only */
 #include "apps/control/driver_pack.h"
+#include "ndp_views.h"
 #include "src/kernel/ndis/reg_effects.h"
 #include <ciuki/sha256.h>
 #include <assert.h>
@@ -36,7 +37,7 @@ static int staged_read(void *ctx,const char *name,uint32_t off,void *out,size_t 
     if(!strcmp(name,"model.inf")) { data=input;bytes=strlen(input); }
     else if(!strcmp(name,"mini.sys")) { data="M";bytes=1; }
     else if(!strcmp(name,"registry.ndp")) {
-        bytes=m->parameter_count*sizeof(struct ndp_parameter);
+        bytes=ndp_registry_bytes(m);
         if(off<bytes) { *got=bytes-off;if(*got>cap) *got=cap;assert(ndp_registry_copy(m,off,out,*got)); }
         return 0;
     } else return -ENOENT;
@@ -52,25 +53,26 @@ static void staged(struct dp_plan *p)
         m->files[i].bytes=(uint32_t)strlen(data);sha256(data,strlen(data),m->files[i].hash);
     }
     ndp_seal(m);assert(ndp_manifest_valid(m));assert(!dp_verify_staged(m,staged_read,m,reason));
-    struct ndp_reg_effect original=m->effects[0];
+    struct ndp_reg_effect original=ndp_test_reg_effect(ndp_effect_ref(m,0));
     for(unsigned i=0;i<6;i++) {
-        m->effects[0]=original;
-        if(i==0) m->effects[0].value.data[0]^=1;
-        if(i==1) m->effects[0].value.data[1]++;
-        if(i==2) m->effects[0].flags=0;
-        if(i==3) m->effects[0].root=NDP_HKCU;
-        if(i==4) m->effects[0].line++;
-        if(i==5) strcpy(m->effects[0].section,"Unselected");
+        struct ndp_reg_effect x=original;
+        if(i==0) x.value.data[0]^=1;
+        if(i==1) x.value.data[1]++;
+        if(i==2) x.flags=0;
+        if(i==3) x.root=NDP_HKCU;
+        if(i==4) x.line++;
+        if(i==5) strcpy(x.section,"Unselected");
+        ndp_test_effect_store(m,0,&x);
         ndp_seal(m);assert(ndp_manifest_valid(m) && dp_verify_staged(m,staged_read,m,reason));checks++;
     }
-    m->effects[0]=original;m->parameters[0].data[0]^=1;ndp_seal(m);
+    ndp_test_effect_store(m,0,&original);ndp_test_value_data(m,0)[0]^=1;ndp_seal(m);
     assert(ndp_manifest_valid(m) && dp_verify_staged(m,staged_read,m,reason));checks++;
 }
 static void parser(struct dp_plan *p)
 {
     assert(!parse(p,"HKR,Caf\351,Bytes,1,30,ff,10\n",
         "HKR,CAF\311,bYTES,1,0x01,0\nHKR,Caf\351,Bytes,0x4000,0x80,1\nHKR,Caf\351,Bytes,,0x10,2\n"));
-    assert(p->manifest.parameter_count==1 && !memcmp(p->manifest.parameters[0].data,"\x31\x7f\x00",3));seal(&p->manifest);
+    assert(p->manifest.parameter_count==1 && !memcmp((*ndp_value_ref(&p->manifest,0)).data,"\x31\x7f\x00",3));seal(&p->manifest);
     assert(!parse(p,"","HKR,,absent,1,255,255\n"));assert(!p->manifest.parameter_count);
     const char *bad[]={"HKR,,v,1,0x100,0\n","HKR,,v,1,1,256\n","HKR,,v,2,1,0\n",
         "HKR,,v,0x1000,1,0\n","HKR,,v,0x10001,1,0\n","HKR,,v,1,-1,0\n",
@@ -82,19 +84,21 @@ static void parser(struct dp_plan *p)
     const char *roots[]={"HKLM","HKCU","HKCR"};
     for(unsigned r=0;r<3;r++) {
         char line[160];snprintf(line,sizeof(line),"%s,Software\\Model,Bytes,0x4001,0x80,255\n",roots[r]);
-        assert(!parse(p,"",line));const struct ndp_reg_effect *e=&p->manifest.effects[0];
+        assert(!parse(p,"",line));const struct ndp_effect_view *e=ndp_effect_ref(&p->manifest,0);
         assert(p->manifest.effect_count==1 && e->operation==NDP_REG_BITS && e->flags==NDP_REG_SETBITS &&
             e->value.type==NDP_BINARY && e->value.bytes==2 && e->value.data[0]==128 && e->value.data[1]==255 &&
             !strcmp(e->inf,"model.inf") && !strcmp(e->section,"Bits") && e->line);seal(&p->manifest);
-        struct ndp_manifest saved=p->manifest;
+        /* A BitReg declaration in the v2/v3 in-place layout is refused. */
+        struct ndp_manifest *old=calloc(1,sizeof(*old));assert(old);
+        *old=p->manifest;old->effects[0]=ndp_test_reg_effect(e);
         for(unsigned v=2;v<=3;v++) {
-            p->manifest.version=v;p->manifest.size=v==2?NDP_V2_BYTES:NDP_V3_BYTES;p->manifest.language=0;
-            memset((uint8_t *)&p->manifest+NDP_V4_BYTES,0,sizeof(p->manifest)-NDP_V4_BYTES); /* round 11: v5 records */
-            ndp_seal(&p->manifest);assert(!ndp_manifest_valid(&p->manifest));
+            old->version=v;old->size=v==2?NDP_V2_BYTES:NDP_V3_BYTES;old->language=0;
+            memset((uint8_t *)old+NDP_V4_BYTES,0,sizeof(*old)-NDP_V4_BYTES); /* round 11: v5 records */
+            ndp_seal(old);assert(!ndp_manifest_valid(old));
         }
-        p->manifest=saved;
+        free(old);
         for(unsigned i=0;i<5;i++) {
-            struct ndp_reg_effect malformed=*e;
+            struct ndp_reg_effect malformed=ndp_test_reg_effect(e);
             if(i==0) malformed.flags=2;
             if(i==1) malformed.value.type=NDP_DWORD;
             if(i==2) malformed.value.bytes=1;
@@ -127,7 +131,7 @@ static void mechanism(struct dp_plan *p)
     const char *roots[]={"HKLM","HKCU","HKCR"};
     for(unsigned root=0;root<3;root++) {
         char line[160];snprintf(line,sizeof(line),"%s,Software\\Model,Bytes,1,0x80,255\n",roots[root]);
-        assert(!parse(p,"",line));seal(&p->manifest);struct ndp_reg_effect e=p->manifest.effects[0];
+        assert(!parse(p,"",line));seal(&p->manifest);struct ndp_reg_effect e=ndp_test_reg_effect(ndp_effect_ref(&p->manifest,0));
         assert(!ndp_reg_identity(&e,100,&m.object));m.state=(struct ndp_reg_state){.present=1,.type=NDP_BINARY,.bytes=NDP_DATA};
         for(unsigned i=0;i<NDP_DATA;i++) m.state.data[i]=(uint8_t)(i*17+root);
         struct ndp_reg_state baseline=m.state;
@@ -148,7 +152,7 @@ static void mechanism(struct dp_plan *p)
         }
         e.flags=1;e.value.data[0]=0x80;e.value.data[1]=0;m.state=baseline;m.state.data[0]=0;baseline=m.state;
         assert(!ndp_reg_prepare(&io,100,owner,NULL,&e,1,plan) && plan->owned.count==1);
-        p->manifest.effects[0]=e;ndp_seal(&p->manifest);assert(!ndp_reg_bind(&p->manifest,&plan->owned));
+        ndp_test_effect_store(&p->manifest,0,&e);ndp_seal(&p->manifest);assert(!ndp_reg_bind(&p->manifest,&plan->owned));
         for(unsigned cut=0;cut<=plan->count;cut++) for(unsigned forward=0;forward<2;forward++) {
             m.state=baseline;m.cut=(int)cut;(void)ndp_reg_replay(&io,plan,1);m.cut=-1;
             assert(!ndp_reg_replay(&io,plan,forward) && !ndp_reg_replay(&io,plan,forward));

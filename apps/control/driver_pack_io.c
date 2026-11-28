@@ -345,23 +345,39 @@ static int cleanup(const char *dir,const struct ndp_manifest *m)
     if(fault("rmdir") || rmdir(dir)) r=-1;
     return r;
 }
-static int load_record(const char *dir,const char *name,struct ndp_manifest *m)
+/* m has room for capacity bytes (fx-ndis round 14: a v8 record is as long
+ * as its size word says, at most NDP_MANIFEST_MAX). */
+static int load_record(const char *dir,const char *name,struct ndp_manifest *m,size_t capacity)
 {
     int fd=source_open(dir,name); if(fd<0) return -errno;
     size_t at=0,bytes=8; int r=-EINVAL;
     memset(m,0,sizeof(*m));
     while(at<bytes) {
         ssize_t n=read(fd,(uint8_t *)m+at,bytes-at); if(n<=0) goto done; at+=(size_t)n;
-        if(at==8) { bytes=ndp_manifest_bytes(m->version,m->size);if(!bytes) goto done; }
+        if(at==8) { bytes=ndp_manifest_bytes(m->version,m->size);if(!bytes || bytes>capacity) goto done; }
     }
     uint8_t extra; if(read(fd,&extra,1) || !ndp_manifest_valid(m)) goto done;
     r=0;
  done: if(close(fd) && !r) r=-errno; return r;
 }
-static int load_manifest(const char *dir,struct ndp_manifest *m)
-{ return load_record(dir,"manifest.ndp",m); }
-static int device_package(const struct ndp_device *dev,const char *store,char out[DP_PATH],struct ndp_manifest *m,int removed)
+/* A record allocated at its own length (at least a v7 struct). */
+static struct ndp_manifest *load_new(const char *dir,const char *name,int *error)
 {
+    uint32_t head[2];int fd=source_open(dir,name);
+    if(fd<0) { *error=-errno;return NULL; }
+    ssize_t n=read(fd,head,sizeof(head));close(fd);
+    size_t bytes=n==(ssize_t)sizeof(head)?ndp_manifest_bytes(head[0],head[1]):0;
+    if(!bytes) { *error=-EINVAL;return NULL; }
+    size_t capacity=bytes<sizeof(struct ndp_manifest)?sizeof(struct ndp_manifest):bytes;
+    struct ndp_manifest *m=malloc(capacity);
+    if(!m) { *error=-ENOMEM;return NULL; }
+    if((*error=load_record(dir,name,m,capacity))) { free(m);return NULL; }
+    return m;
+}
+/* The package of dev: its directory and its manifest (malloc'ed, *m). */
+static int device_package(const struct ndp_device *dev,const char *store,char out[DP_PATH],struct ndp_manifest **m,int removed)
+{
+    *m=NULL;
     if(root_ok(store)) return -errno;
     DIR *dir=opendir(store); if(!dir) return -errno;
     struct dirent *de; int found=0,r=0; char candidate[DP_PATH];
@@ -370,48 +386,71 @@ static int device_package(const struct ndp_device *dev,const char *store,char ou
         int tombstone=len>7 && !strcmp(de->d_name+len-7,".remove");
         if(!ndp_component(de->d_name) || strstr(de->d_name,".stage") || tombstone!=removed) continue;
         if(join(candidate,store,de->d_name)) { r=-errno; break; }
-        if(load_manifest(candidate,m) || memcmp(&m->device,dev,sizeof(*dev))) continue;
+        int e;struct ndp_manifest *c=load_new(candidate,"manifest.ndp",&e);
+        if(!c) { if(e==-ENOMEM) { r=e;break; } continue; }
+        int match=!memcmp(&c->device,dev,sizeof(*dev));free(c);
+        if(!match) continue;
         if(found++) { r=-EEXIST; break; } strcpy(out,candidate);
     }
     if(closedir(dir) && !r) r=-errno;
     if(r) return r;
     if(!found) return -ENOENT;
-    return load_manifest(out,m);
+    *m=load_new(out,"manifest.ndp",&r);
+    return *m?0:r;
 }
 int dp_catalog(const char *store,struct dp_entry *out,unsigned capacity)
 {
     if(root_ok(store)) return errno==ENOENT ? 0 : -errno;
     DIR *dir=opendir(store); if(!dir) return errno==ENOENT ? 0 : -errno;
-    struct ndp_manifest *m=malloc(sizeof(*m)); if(!m) { closedir(dir); return -ENOMEM; }
     struct dirent *de; unsigned n=0; char candidate[DP_PATH];
     while(n<capacity && (de=readdir(dir))) {
-        size_t len=strlen(de->d_name);
+        size_t len=strlen(de->d_name);int error;
         if(!ndp_component(de->d_name) || strstr(de->d_name,".stage") || (len>7 && !strcmp(de->d_name+len-7,".remove"))) continue;
-        if(join(candidate,store,de->d_name) || load_manifest(candidate,m)) continue;
+        struct ndp_manifest *m=join(candidate,store,de->d_name)?NULL:load_new(candidate,"manifest.ndp",&error);
+        if(!m) continue;
         struct dp_entry e; ciuki_ansi_label_utf8(m->name,sizeof(m->name),e.name,sizeof(e.name)); snprintf(e.service,sizeof(e.service),"%s",m->service);
+        free(m);
         unsigned k=n++; while(k && strcmp(out[k-1].name,e.name)>0) { out[k]=out[k-1]; k--; }
         out[k]=e;
     }
-    free(m);
     if(closedir(dir)) return -errno;
     return (int)n;
 }
 int dp_installed(const struct ndp_device *dev,const char *store)
 {
-    struct ndp_manifest *m=malloc(sizeof(*m)); if(!m) return -ENOMEM;
-    char path[DP_PATH]; int r=device_package(dev,store,path,m,0); free(m); return r;
+    struct ndp_manifest *m; char path[DP_PATH]; int r=device_package(dev,store,path,&m,0); free(m); return r;
 }
-int dp_details(const struct ndp_device *dev,const char *store,struct ndp_manifest *out)
+/* out has room for capacity bytes (a struct dp_plan's manifest:
+ * DP_MANIFEST_CAPACITY); -E2BIG when the installed record is longer. */
+int dp_details(const struct ndp_device *dev,const char *store,struct ndp_manifest *out,size_t capacity)
 {
-    if(!dev || !out) return -EINVAL;
-    char path[DP_PATH];return device_package(dev,store,path,out,0);
+    if(!dev || !out || capacity<sizeof(*out)) return -EINVAL;
+    struct ndp_manifest *m;char path[DP_PATH];int r=device_package(dev,store,path,&m,0);
+    size_t bytes=r?0:ndp_manifest_bytes(m->version,m->size);
+    if(!r && bytes>capacity) r=-E2BIG;
+    if(!r) { memset(out,0,sizeof(*out));memcpy(out,m,bytes); }
+    free(m);return r;
+}
+struct ndp_manifest *dp_installed_manifest(const struct ndp_device *dev,const char *store,int *error)
+{
+    int scratch;if(!error) error=&scratch;
+    if(!dev) { *error=-EINVAL;return NULL; }
+    struct ndp_manifest *m;char path[DP_PATH];*error=device_package(dev,store,path,&m,0);
+    return *error?NULL:m;
+}
+int dp_installed_service(const struct ndp_device *dev,const char *store,char service[64])
+{
+    if(!dev || !service) return -EINVAL;
+    struct ndp_manifest *m;char path[DP_PATH];int r=device_package(dev,store,path,&m,0);
+    if(!r) memcpy(service,m->service,64);
+    free(m);return r;
 }
 int dp_service_deleted(const struct ndp_device *dev,const char *store,char by[64])
 {
     if(!dev || !by) return -EINVAL;
     by[0]=0;char path[DP_PATH],marker[DP_PATH];
-    struct ndp_manifest *m=malloc(sizeof(*m));if(!m) return -ENOMEM;
-    int e=device_package(dev,store,path,m,0);free(m);
+    struct ndp_manifest *m;
+    int e=device_package(dev,store,path,&m,0);free(m);
     if(e) return e;
     if(join(marker,path,"deleted.ndp")) return -errno;
     struct ndp_deleted_marker d;
@@ -441,7 +480,7 @@ int dp_install(const struct dp_plan *plan,const char *root,const char *store,cha
     struct stat existing;
     if(!stat(final,&existing) || errno!=ENOENT) { snprintf(reason,160,_("The package directory already exists; no files were replaced.")); return -EEXIST; }
     if(!stat(stage,&existing)) {
-        struct ndp_manifest *old=malloc(sizeof(*old)); int recovered=old && !load_record(stage,"transaction.ndp",old) &&
+        int error;struct ndp_manifest *old=load_new(stage,"transaction.ndp",&error); int recovered=old &&
             !old->enabled && !memcmp(old->seal,m->seal,32) && !cleanup(stage,old);
         free(old);
         if(!recovered) { snprintf(reason,160,_("An incomplete staging directory needs review before retry.")); return -EBUSY; }
@@ -450,8 +489,11 @@ int dp_install(const struct dp_plan *plan,const char *root,const char *store,cha
     int r=-EIO;
     if(write_file(stage,"transaction.ndp",m,m->size)) goto rollback;
     for(unsigned i=0;i<m->file_count;i++) if(copy_file(root,plan->source[i],stage,&m->files[i])) goto rollback;
-    size_t head=ndp_registry_head_bytes(m),tail=m->parameter_count*sizeof(struct ndp_parameter)-head;
-    if(write_file_pair(stage,"registry.ndp",m->parameters,head,m->extra_parameters,tail) ||
+    /* registry.ndp: v1-v7 the in-place records (two physical ranges), v8
+     * the tail's value records and pool (fx-ndis round 14). */
+    size_t head=ndp_registry_head_bytes(m),tail=ndp_registry_bytes(m)-head;
+    if((m->version>7?write_file(stage,"registry.ndp",ndp_registry_tail(m),ndp_registry_bytes(m)):
+        write_file_pair(stage,"registry.ndp",m->parameters,head,m->extra_parameters,tail)) ||
        write_file(stage,"manifest.ndp",m,m->size)) goto rollback;
     struct read_context ctx={stage};
     if(fault("verify") || !ndp_verify(m,&m->device,reader,&ctx)) goto rollback;
@@ -465,10 +507,10 @@ int dp_install(const struct dp_plan *plan,const char *root,const char *store,cha
 }
 int dp_uninstall_checked(const struct ndp_device *dev,const char *store,dp_busy_check busy,void *ctx,char reason[160])
 {
-    struct ndp_manifest *m=malloc(sizeof(*m)); if(!m) return -ENOMEM;
-    char path[DP_PATH],removed[DP_PATH]; int r=device_package(dev,store,path,m,0);
+    struct ndp_manifest *m=NULL;
+    char path[DP_PATH],removed[DP_PATH]; int r=device_package(dev,store,path,&m,0);
     if(r==-ENOENT) {
-        r=device_package(dev,store,path,m,1);
+        r=device_package(dev,store,path,&m,1);
         if(!r && (!m->enabled || (busy && !busy(ctx,dev)))) { r=cleanup(path,m) ? -EIO : 0; snprintf(reason,160,r?_("Removal cleanup needs retry."):_("Driver package removed.")); goto done; }
         if(r==-ENOENT && !root_ok(store)) {
             /* A failed final rmdir can leave only an empty tombstone. Its

@@ -1,5 +1,6 @@
 /* Synthetic broker state; no hive/driver payloads. SPDX-License-Identifier: GPL-2.0-only */
 #include "src/kernel/ndis/reg_effects.h"
+#include "ndp_views.h"
 #include <ciuki/sha256.h>
 #include <assert.h>
 #include <errno.h>
@@ -75,6 +76,55 @@ static void value(struct hive *h,const struct ndp_reg_effect *e,unsigned uid,con
     struct ndp_reg_object o=object(e,uid);struct ndp_reg_state s;assert(!read_state(h,&o,&s));
     if(!text) { assert(!s.present);return; }
     assert(s.present && !strcmp((const char *)s.data,text));uint8_t z[32]={0};assert(!memcmp(s.owner,who?who:z,32));
+}
+/* fx-ndis round 14 (lead decision 5): a removal whose co-installer
+ * (DIF_REMOVE) changed the registry: the package's own values are undone,
+ * then its changes are applied as Windows keeps them, never claimed. */
+static void unowned_removal(void)
+{
+    struct hive *h=calloc(1,sizeof(*h));struct ndp_reg_plan *install=calloc(1,sizeof(*install)),*removal=calloc(1,sizeof(*removal));
+    assert(h && install && removal);h->cut=-1;
+    struct ndp_reg_io io={h,read_state,enumerate,exchange};
+    struct ndp_reg_effect own=effect(NDP_HKLM,"Software\\Vendor","Owned","mine"),
+        shared=effect(NDP_HKLM,"Software\\Vendor","Shared","package"),
+        foreign=effect(NDP_HKLM,"Software\\Other","Foreign","theirs"),
+        stale=effect(NDP_HKLM,"Software\\Old\\Child","Leaf","old");
+    seed(h,&foreign,0,other_owner);seed(h,&stale,0,NULL);
+    struct ndp_reg_effect installs[2]={own,shared};
+    assert(!ndp_reg_prepare(&io,100,owner,NULL,installs,2,install) && !ndp_reg_replay(&io,install,1));
+    value(h,&own,0,"mine",owner);value(h,&shared,0,"package",owner);
+    /* The co-installer: writes a new value under a new key, overwrites the
+     * package's own value and another package's, deletes a system value's
+     * key tree, and creates a key. */
+    struct ndp_reg_effect u[5];
+    u[0]=effect(NDP_HKLM,"Software\\Vendor\\Uninstall","Log","removed");
+    u[1]=effect(NDP_HKLM,"Software\\Vendor","Shared","kept by the co-installer");
+    u[2]=effect(NDP_HKLM,"Software\\Other","Foreign","overwritten");
+    u[3]=effect(NDP_HKLM,"Software\\Old","","x");u[3].operation=NDP_REG_TREE;memset(&u[3].value,0,sizeof(u[3].value));strcpy(u[3].value.key,"Software\\Old");
+    u[4]=effect(NDP_HKLM,"Software\\Made","","x");u[4].operation=NDP_REG_KEY;memset(&u[4].value,0,sizeof(u[4].value));strcpy(u[4].value.key,"Software\\Made");
+    for(unsigned i=0;i<5;i++) assert(ndp_effect_valid(&u[i]));
+    struct hive before=*h;
+    assert(!ndp_reg_prepare_unowned(&io,100,next_owner,&install->owned,NULL,0,u,5,removal) && ndp_reg_plan_valid(removal));
+    assert(!removal->owned.count);   /* nothing is claimed */
+    for(unsigned cut=0;cut<=removal->count;cut++) for(int forward=0;forward<2;forward++) {
+        *h=before;h->cut=(int)cut;(void)ndp_reg_replay(&io,removal,1);h->cut=-1;
+        assert(!ndp_reg_replay(&io,removal,forward) && !ndp_reg_replay(&io,removal,forward));
+        if(forward) {
+            value(h,&own,0,NULL,NULL);                                   /* the package's value: undone */
+            value(h,&u[1],0,"kept by the co-installer",NULL);            /* written after the undo, unowned */
+            value(h,&u[0],0,"removed",NULL);value(h,&u[2],0,"overwritten",NULL);value(h,&stale,0,NULL,NULL);
+            struct ndp_reg_object k={.root=NDP_HKLM,.kind=NDP_OBJECT_KEY};struct ndp_reg_state st;
+            strcpy(k.key,"Software\\Made");assert(!read_state(h,&k,&st) && st.present);
+            strcpy(k.key,"Software\\Vendor\\Uninstall");assert(!read_state(h,&k,&st) && st.present);
+            strcpy(k.key,"Software\\Old");assert(!read_state(h,&k,&st) && !st.present);
+        } else { value(h,&own,0,"mine",owner);value(h,&foreign,0,"theirs",other_owner);value(h,&stale,0,"old",NULL); }
+    }
+    /* Only the four forms a capture produces; never a machine root tree. */
+    struct ndp_reg_effect bad=u[0];bad.operation=NDP_REG_BITS;bad.value.type=NDP_BINARY;bad.value.bytes=2;
+    assert(ndp_reg_prepare_unowned(&io,100,next_owner,&install->owned,NULL,0,&bad,1,removal)==-EINVAL);
+    bad=u[3];strcpy(bad.value.key,"");assert(ndp_reg_prepare_unowned(&io,100,next_owner,&install->owned,NULL,0,&bad,1,removal)==-EPERM);
+    assert(ndp_reg_prepare_unowned(&io,100,next_owner,NULL,NULL,0,u,NDP_EFFECTS+1,removal)==-EINVAL);
+    free(removal);free(install);free(h);
 }
 static void root_values(void)
 {
@@ -237,5 +287,6 @@ int main(void)
     assert(!ndp_reg_prepare(&io,100,next_owner,&p->owned,NULL,0,q) && !ndp_reg_replay(&io,q,1));
     value(h,&before,0,"system-before",NULL);
     free(old);free(q);free(p);free(original);free(h);
-    puts("PASS registry effect ownership: cut/replay, update/removal, retained HKCU, conflicts, bounds and corruption");return 0;
+    unowned_removal();
+    puts("PASS registry effect ownership: cut/replay, update/removal, retained HKCU, conflicts, bounds and corruption; unowned removal-time changes");return 0;
 }

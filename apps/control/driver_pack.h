@@ -5,13 +5,20 @@
 #define DP_INF_LIMIT (512u*1024)
 #define DP_PATH 256u
 struct dp_plan {
-    struct ndp_manifest manifest;
     char source[NDP_FILES][192];
     /* Preview-only media alternatives. Not part of the installed manifest or
      * any public ABI. Preview freezes the chosen source before staging. */
     char cabinet[NDP_FILES][192];
     uint32_t cabinet_only[NDP_FILES],source_size[NDP_FILES];
+    /* fx-ndis round 14 (NDP v8): the manifest is one contiguous record of
+     * manifest.size bytes, its variable tail continuing into tail_room, so
+     * &plan->manifest is the whole record (sealed, uploaded and written as
+     * it is). Keep these two members last and in this order. */
+    struct ndp_manifest manifest;
+    uint8_t tail_room[NDP_MANIFEST_MAX-NDP_V7_BYTES];
 };
+#define DP_MANIFEST_CAPACITY ((size_t)NDP_MANIFEST_MAX)
+_Static_assert(offsetof(struct dp_plan,tail_room)==offsetof(struct dp_plan,manifest)+NDP_V7_BYTES,"plan manifest record is contiguous");
 /* Fetch relative INF bytes from the selected directory. Caller frees output. */
 typedef int (*dp_fetch)(void *,const char *,uint8_t **,size_t *);
 int dp_parse(struct dp_plan *,const char *inf,const struct ndp_device *,unsigned nt_minor,dp_fetch,void *,char reason[160]);
@@ -53,22 +60,34 @@ struct dp_coinst_ops {
     int (*make_dir)(void *,const char *);
     int (*remove)(void *,const char *,int directory);
     int (*spawn)(void *,const char *command,intptr_t *child);
-    /* 0 once the child ended (*status 0 only for exit status 0), or
-     * -ETIMEDOUT when deadline_ms passed first. */
-    int (*wait)(void *,intptr_t child,uint32_t deadline_ms,int *status);
+    /* 0 once the child ended (*status 0 only for exit status 0). With
+     * cancellable set: -ECANCELED as soon as the user chose Cancel in the
+     * installer UI (checked before the child's state, so a Cancel that
+     * races the helper's exit still cancels); without it the call only
+     * reaps (after kill). Round 14 (lead decision 2): no deadline, as
+     * SetupAPI has none; a co-installer waiting on its own dialog shows it. */
+    int (*wait)(void *,intptr_t child,int cancellable,int *status);
     void (*kill)(void *,intptr_t child);
 };
-/* SetupAPI has no co-installer timeout; a co-installer may wait for the
- * user (a message box). Five minutes, then the helper is stopped. */
-#define DP_COINSTALL_DEADLINE_MS 300000u
 /* 0: the broker holds the ended capture for this link's next EXECUTE.
- * Otherwise the capture is aborted, reason says why, nothing changed. */
+ * Otherwise the capture is aborted, reason says why, nothing changed;
+ * -ECANCELED: the user cancelled (the helper was ended). */
 int dp_coinstall(const struct dp_coinst_ops *,const struct dp_plan *,const char *root,const char *temp,char reason[160]);
+/* fx-ndis round 14 (lead decision 5): the installed package's co-installers
+ * for DIF_REMOVE before the removal's EXECUTE (o->request uploads the
+ * removal). 0 when they ran (or the package has none); otherwise the
+ * capture is aborted and nothing changed (-ECANCELED: the user cancelled). */
+int dp_coinstall_remove(const struct dp_coinst_ops *,const struct ndp_manifest *installed,char reason[160]);
+/* The installed manifest of dev, malloc'ed at its own length (NULL and
+ * *error on refusal). */
+struct ndp_manifest *dp_installed_manifest(const struct ndp_device *,const char *store,int *error);
 /* A native VFS path as a Win32 path ("C:\..."), ANSI, at most MAX_PATH. */
 int dp_win32_path(const char *native,char *out,size_t cap);
 /* The verified bytes of package file i into dir/name (driver_pack_io.c). */
 int dp_extract_verified(const struct dp_plan *,unsigned i,const char *root,const char *dir,const char *name);
-int dp_capture_apply(struct ndp_manifest *out,const struct ndp_manifest *base,const struct ndp_capture *,char reason[160]);
+int dp_capture_apply(struct ndp_manifest *out,size_t capacity,const struct ndp_manifest *base,const struct ndp_capture *,char reason[160]);
+/* The same into a malloc'ed record of its own size (*out). */
+int dp_capture_apply_new(struct ndp_manifest **out,const struct ndp_manifest *base,const struct ndp_capture *,char reason[160]);
 /* Native adapter. The selected directory can be on local FAT or a mounted CD.
  * Scan returns individual candidates; choosing one never chooses a duplicate. */
 int dp_scan(const char *root,char names[][192],unsigned capacity);
@@ -78,7 +97,9 @@ int dp_uninstall(const struct ndp_device *,const char *store,char reason[160]);
 typedef int (*dp_busy_check)(void *,const struct ndp_device *);
 int dp_uninstall_checked(const struct ndp_device *,const char *store,dp_busy_check,void *,char reason[160]);
 int dp_installed(const struct ndp_device *,const char *store);
-int dp_details(const struct ndp_device *,const char *store,struct ndp_manifest *);
+int dp_details(const struct ndp_device *,const char *store,struct ndp_manifest *,size_t capacity);
+/* The installed package's miniport service name. */
+int dp_installed_service(const struct ndp_device *,const char *store,char service[64]);
 /* fx-ndis round 11: 1 when another package's DelService deleted this
  * adapter's driver service (by: that package), 0 when not, or -errno. */
 int dp_service_deleted(const struct ndp_device *,const char *store,char by[64]);

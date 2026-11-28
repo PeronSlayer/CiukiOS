@@ -4,6 +4,7 @@
 #include "acc_test.h"
 #include "device_fixture.h"
 #include "display_fixture.h"
+#include <time.h>
 static struct cp_app app;
 static struct du_ui ui;
 static uint32_t pixels[CP_WIDTH * CP_HEIGHT], portrait[256 * 256];
@@ -23,8 +24,22 @@ static int pack_preview(void *ctx,struct dp_plan *p,const char *root,const char 
     strcpy(m->hardware_id,"PCI\\VEN_10EC&DEV_8139"); strcpy(m->service,"Synthetic"); strcpy(m->reason,NDP_DISABLED);
     m->file_count=3; strcpy(m->files[0].name,"synthetic.inf"); strcpy(m->files[1].name,"mini.sys"); strcpy(m->files[2].name,"support.dat"); return 0;
 }
+/* fx-ndis round 14: with pack_cancel set the installation runs on a worker;
+ * this one waits (at most 10 s) for the progress dialog's Cancel, as a
+ * co-installer waiting on its own dialog does. */
+static int pack_async, pack_cancel_flag, pack_cancel_calls;
+static void pack_cancel(void *ctx,int request)
+{ (void)ctx; pack_cancel_calls++; __atomic_store_n(&pack_cancel_flag,request,__ATOMIC_RELEASE); }
 static int pack_install(void *ctx,const struct dp_plan *p,const char *root,char reason[160])
-{ (void)ctx; assert(!p->manifest.enabled && !strcmp(root,"/media")); pack_installs++; strcpy(reason,NDP_DISABLED); return 0; }
+{
+    (void)ctx; assert(!p->manifest.enabled && !strcmp(root,"/media")); pack_installs++;
+    if(pack_async) {
+        for(unsigned i=0;i<1000 && !__atomic_load_n(&pack_cancel_flag,__ATOMIC_ACQUIRE);i++) nanosleep(&(struct timespec){0,10000000L},NULL);
+        if(!__atomic_load_n(&pack_cancel_flag,__ATOMIC_ACQUIRE)) { strcpy(reason,"never cancelled"); return -ETIMEDOUT; }
+        strcpy(reason,"The installation was cancelled. No change was made."); return -ECANCELED;
+    }
+    strcpy(reason,NDP_DISABLED); return 0;
+}
 static int pack_remove(void *ctx,const struct ndp_device *d,char reason[160])
 { (void)ctx; assert(d->vendor==0x10ec); pack_removes++; strcpy(reason,"Driver package removed. Native driver remains the default."); return 0; }
 
@@ -86,7 +101,7 @@ static struct du_widget *find(enum du_kind kind, const char *label)
 static struct du_widget *kind(enum du_kind k)
 { for (unsigned i = 0; i < ui.count; i++) if (ui.widgets[i].kind == k) return &ui.widgets[i]; return NULL; }
 static void click(const char *label)
-{ struct du_widget *w = find(DU_BUTTON, label); assert(w); at_click_widget(&ui, w->id); }
+{ struct du_widget *w = find(DU_BUTTON, label); if (!w) fprintf(stderr, "click: no button %s (page %d)\n", label, (int)app.page); assert(w); at_click_widget(&ui, w->id); }
 static void tab(unsigned index)
 { struct du_widget *w = kind(DU_TABS); assert(w); du_post(&ui, DU_EV_SELECT, w->id, (int)index); }
 static void render(const char *folder, const char *name)
@@ -199,14 +214,37 @@ int main(int argc, char **argv)
     at_tap(&ui,DU_KEY_ENTER); assert(du_dialog_id(&ui)==CP_PACK_PREVIEW && strstr(ui.dialog.text,"Cannot install"));
     render(renders,"driver-pack-rejected");
     at_tap(&ui,DU_KEY_ENTER); assert(strstr(ui.dialog.text,"Synthetic Adapter") && strstr(ui.dialog.text,"support.dat"));
-    assert(strstr(ui.dialog.text,"No lead qualification record")); render(renders,"driver-pack-preview");
+    assert(strstr(ui.dialog.text,NDP_DISABLED)); render(renders,"driver-pack-preview");
     struct du_rect files_button=du_dialog_button(&ui,1); at_click(&ui,files_button.x+files_button.w/2,files_button.y+files_button.h/2);
     assert(du_dialog_id(&ui)==CP_PACK_FILES && strstr(ui.dialog.text,"mini.sys")); render(renders,"driver-pack-files"); at_tap(&ui,DU_KEY_ESC);
     struct du_rect install_button=du_dialog_button(&ui,0); at_click(&ui,install_button.x+install_button.w/2,install_button.y+install_button.h/2);
-    assert(pack_installs==1 && strstr(ui.dialog.text,"installed disabled")); render(renders,"driver-pack-installed"); at_tap(&ui,DU_KEY_ESC);
-    click("Remove driver package..."); render(renders,"driver-pack-remove");
+    assert(pack_installs==1 && strstr(ui.dialog.text,NDP_DISABLED)); render(renders,"driver-pack-installed"); at_tap(&ui,DU_KEY_ESC);
+    /* fx-ndis round 14 (lead decision 2): no deadline; the progress dialog's
+     * Cancel ends the installation, which reports that nothing changed. */
+    app.host.pack_cancel=pack_cancel; pack_async=1;
+    click("Install driver from pack..."); at_tap(&ui,DU_KEY_ENTER); at_tap(&ui,DU_KEY_ENTER);
+    assert(strstr(ui.dialog.text,"Synthetic Adapter"));
+    install_button=du_dialog_button(&ui,0); at_click(&ui,install_button.x+install_button.w/2,install_button.y+install_button.h/2);
+    assert(app.pack_busy && du_dialog_id(&ui)==CP_PACK_PROGRESS && strstr(ui.dialog.text,"Choose Cancel") && pack_cancel_calls==1 && !pack_cancel_flag);
+    assert(du_get(&ui,CP_PACK_INSTALL)->disabled && du_get(&ui,CP_PACK_REMOVE)->disabled);
+    cp_jobs_poll(&app); assert(app.pack_busy && du_dialog_id(&ui)==CP_PACK_PROGRESS);   /* still waiting: no deadline */
+    struct du_rect cancel_button=du_dialog_button(&ui,0); at_click(&ui,cancel_button.x+cancel_button.w/2,cancel_button.y+cancel_button.h/2);
+    assert(pack_cancel_calls==2 && app.pack_cancelled);
+    for(unsigned i=0;i<1000 && app.pack_busy;i++) { cp_jobs_poll(&app); if(app.pack_busy) nanosleep(&(struct timespec){0,10000000L},NULL); }
+    assert(!app.pack_busy && pack_installs==2 && strstr(ui.dialog.text,"was cancelled") && du_dialog_id(&ui)==CP_PACK_PREVIEW);
+    assert(!du_get(&ui,CP_PACK_INSTALL)->disabled);
+    at_tap(&ui,DU_KEY_ESC); app.host.pack_cancel=NULL; pack_async=0;
+    click("Remove package..."); render(renders,"driver-pack-remove");
     struct du_rect remove_button=du_dialog_button(&ui,0); at_click(&ui,remove_button.x+remove_button.w/2,remove_button.y+remove_button.h/2);
     assert(pack_removes==1 && strstr(ui.dialog.text,"removed")); render(renders,"driver-pack-removed"); at_tap(&ui,DU_KEY_ESC);
+    /* fx-ndis round 14 (lead decision 5): the removal runs on the worker
+     * too (DIF_REMOVE co-installers may wait for the user). */
+    app.host.pack_cancel=pack_cancel;
+    click("Remove package...");remove_button=du_dialog_button(&ui,0);at_click(&ui,remove_button.x+remove_button.w/2,remove_button.y+remove_button.h/2);
+    assert(app.pack_busy && app.pack_removing && du_dialog_id(&ui)==CP_PACK_PROGRESS && strstr(ui.dialog.text,"stop the removal"));
+    for(unsigned i=0;i<1000 && app.pack_busy;i++) { cp_jobs_poll(&app); if(app.pack_busy) nanosleep(&(struct timespec){0,10000000L},NULL); }
+    assert(!app.pack_busy && !app.pack_removing && pack_removes==2 && strstr(ui.dialog.text,"removed"));
+    at_tap(&ui,DU_KEY_ESC);app.host.pack_cancel=NULL;
     sample.devices[7].state=CIUKI_DEVICE_QUARANTINED; click("Refresh"); assert(du_get(&ui,CP_PACK_INSTALL)->disabled); sample.devices[7].state=CIUKI_DEVICE_FIRMWARE_FIRST; click("Refresh");
     unsigned audio_row = tree_row(6); assert(strstr(app.tree_items[audio_row].text[0], "Pack AC97 device") && hwid_queries > 0);
     assert(strstr(app.tree_items[audio_row].text[0], "quarantined"));

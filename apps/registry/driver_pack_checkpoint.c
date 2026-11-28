@@ -67,19 +67,19 @@ static int checkpoint_valid(const struct rb_ndp_checkpoint *c)
         memcmp(c->previous.machine_sid,c->subject.machine_sid,sizeof(c->subject.machine_sid)) ||
         (c->previous.uid==c->subject.uid && !profile_equal(&c->subject,&c->previous)))) return -EILSEQ;
     if(c->flags&NDS_NEXT) {
-        if(!ndp_manifest_valid(&c->next) || !all_zero(c->next.ownership_hash,32)) return -EILSEQ;
+        if(!c->next || !ndp_manifest_valid(c->next) || !all_zero(c->next->ownership_hash,32)) return -EILSEQ;
         /* Validate that every resulting ownership claim is declared by this
          * selection. The real final manifest is bound only by the coordinator. */
-        if(c->next.version==1) { if(c->plan.owned.count) return -EILSEQ; }
+        if(c->next->version==1) { if(c->plan.owned.count) return -EILSEQ; }
         else {
-            struct ndp_manifest *bound=malloc(sizeof(*bound));if(!bound) return -ENOMEM;
-            *bound=c->next;int e=ndp_reg_bind(bound,&c->plan.owned);free(bound);if(e) return e;
+            struct ndp_manifest *bound=ndp_manifest_clone(c->next);if(!bound) return -ENOMEM;
+            int e=ndp_reg_bind(bound,&c->plan.owned);free(bound);if(e) return e;
         }
-    } else if(!all_zero(&c->next,sizeof(c->next)) || c->plan.owned.count) return -EILSEQ;
+    } else if(c->next || c->plan.owned.count) return -EILSEQ;
     if(c->flags&NDS_OLD) {
-        if(!ndp_manifest_valid(&c->old)) return -EILSEQ;
-        if((c->flags&NDS_NEXT) && memcmp(&c->next.device,&c->old.device,sizeof(c->old.device))) return -EILSEQ;
-    } else if(!all_zero(&c->old,sizeof(c->old)) || c->previous.uid) return -EILSEQ;
+        if(!c->old || !ndp_manifest_valid(c->old)) return -EILSEQ;
+        if((c->flags&NDS_NEXT) && memcmp(&c->next->device,&c->old->device,sizeof(c->old->device))) return -EILSEQ;
+    } else if(c->old || c->previous.uid) return -EILSEQ;
     /* HKLM first, then the initiating and (if different) previous user's
      * complete hives. An omitted or repeated participant cannot be replayed. */
     uint32_t users[2]={c->subject.uid,c->previous.uid};unsigned expected=1;
@@ -102,7 +102,7 @@ int rb_ndp_checkpoint_encode(const struct rb_ndp_checkpoint *c,uint8_t **out,siz
 {
     if(!out || !bytes) return -EINVAL;*out=NULL;*bytes=0;
     int e=checkpoint_valid(c);if(e) return e;
-    size_t next=c->flags&NDS_NEXT?c->next.size:0,old=c->flags&NDS_OLD?c->old.size:0;
+    size_t next=c->flags&NDS_NEXT?c->next->size:0,old=c->flags&NDS_OLD?c->old->size:0;
     size_t fixed=NDJ_HEADER+2*NDJ_IDENTITY+next+old+sizeof(c->plan)+c->count*NDJ_HIVE;
     size_t total=fixed+NDJ_DIGEST;
     for(unsigned i=0;i<c->count;i++) total+=c->hives[i].bytes;
@@ -113,8 +113,8 @@ int rb_ndp_checkpoint_encode(const struct rb_ndp_checkpoint *c,uint8_t **out,siz
     rb_put32(p+32,sizeof(c->plan));rb_put32(p+36,NDJ_IDENTITY);rb_put32(p+40,NDJ_HIVE);
     identity_put(p+NDJ_HEADER,&c->subject);identity_put(p+NDJ_HEADER+NDJ_IDENTITY,&c->previous);
     size_t at=NDJ_HEADER+2*NDJ_IDENTITY;
-    if(next) { memcpy(p+at,&c->next,next);at+=next; }
-    if(old) { memcpy(p+at,&c->old,old);at+=old; }
+    if(next) { memcpy(p+at,c->next,next);at+=next; }
+    if(old) { memcpy(p+at,c->old,old);at+=old; }
     memcpy(p+at,&c->plan,sizeof(c->plan));at+=sizeof(c->plan);
     size_t body=fixed;
     for(unsigned i=0;i<c->count;i++,at+=NDJ_HIVE) {
@@ -147,11 +147,16 @@ int rb_ndp_checkpoint_decode(const uint8_t *p,size_t bytes,struct rb_ndp_checkpo
     struct rb_ndp_checkpoint *c=calloc(1,sizeof(*c));if(!c) return -ENOMEM;
     c->flags=flags;c->count=count;identity_get(&c->subject,p+NDJ_HEADER);identity_get(&c->previous,p+NDJ_HEADER+NDJ_IDENTITY);
     size_t at=NDJ_HEADER+2*NDJ_IDENTITY;
-    if(next) { memcpy(&c->next,p+at,next);at+=next; }
-    if(old) { memcpy(&c->old,p+at,old);at+=old; }
+    /* fx-ndis round 14: each manifest in a record of its own length (at
+     * least a v7 struct, so the v1-v6 zero extension stays checkable). */
+    int e=-ENOMEM;
+    if(next) { c->next=calloc(1,next<sizeof(struct ndp_manifest)?sizeof(struct ndp_manifest):next);if(!c->next) goto fail;
+               memcpy(c->next,p+at,next);at+=next; }
+    if(old) { c->old=calloc(1,old<sizeof(struct ndp_manifest)?sizeof(struct ndp_manifest):old);if(!c->old) goto fail;
+              memcpy(c->old,p+at,old);at+=old; }
     /* The counted extent must agree with each embedded manifest header. */
-    int e=-EILSEQ;
-    if((next && c->next.size!=next) || (old && c->old.size!=old)) goto fail;
+    e=-EILSEQ;
+    if((next && c->next->size!=next) || (old && c->old->size!=old)) goto fail;
     memcpy(&c->plan,p+at,sizeof(c->plan));at+=sizeof(c->plan);
     size_t body=fixed;
     for(unsigned i=0;i<count;i++,at+=NDJ_HIVE) {
@@ -211,8 +216,8 @@ static int persist(struct rb_ndp_participant *p,struct rb_ndp_store *store,uint3
     if(memcmp(p->prepared,c->plan.seal,32) || !profile_equal(&p->subject,&c->subject) ||
        !profile_equal(&p->previous,&c->previous) ||
        c->flags!=((p->next_manifest?NDS_NEXT:0)|(p->old_manifest?NDS_OLD:0)) ||
-       (p->next_manifest && memcmp(p->next_seal,c->next.seal,32)) ||
-       (p->old_manifest && memcmp(p->old_seal,c->old.seal,32))) return -ESTALE;
+       (p->next_manifest && memcmp(p->next_seal,c->next->seal,32)) ||
+       (p->old_manifest && memcmp(p->old_seal,c->old->seal,32))) return -ESTALE;
     uint8_t *image=NULL;size_t bytes=0;e=rb_ndp_checkpoint_encode(c,&image,&bytes);
     for(size_t at=0;!e && at<bytes;) {
         size_t take=bytes-at;if(take>NDS_PAGE) take=NDS_PAGE;

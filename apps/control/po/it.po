@@ -1326,6 +1326,10 @@ msgid "Waiting for component changes to finish..."
 msgstr "Attesa del completamento delle modifiche ai componenti..."
 
 #: apps/control/app.c
+msgid "Waiting for the driver installation to finish..."
+msgstr "In attesa del completamento dell'installazione del driver..."
+
+#: apps/control/app.c
 msgid "Waiting for regional settings to finish saving..."
 msgstr "Attesa del completamento del salvataggio delle impostazioni internazionali..."
 
@@ -4915,8 +4919,12 @@ msgid "Services section name too long."
 msgstr "Nome della sezione Services troppo lungo."
 
 #: apps/control/driver_pack.c
-msgid "Too many declared global registry effects."
-msgstr "Troppe modifiche globali del Registro di sistema dichiarate."
+msgid "The package's registry values exceed the driver store's record size."
+msgstr "I valori del Registro di configurazione del pacchetto superano la dimensione massima di un record dell'archivio dei driver."
+
+#: apps/control/driver_pack.c
+msgid "Invalid registry parameter type or length."
+msgstr "Tipo o lunghezza del parametro del Registro di sistema non validi."
 
 #: apps/control/driver_pack.c
 msgid "Invalid declared global registry effect."
@@ -4959,10 +4967,6 @@ msgid "Invalid string parameter."
 msgstr "Parametro stringa non valido."
 
 #: apps/control/driver_pack.c
-msgid "Invalid registry parameter type or length."
-msgstr "Tipo o lunghezza del parametro del Registro di sistema non validi."
-
-#: apps/control/driver_pack.c
 msgid "Invalid global registry root, flags or path."
 msgstr "Radice, flag o percorso globale del Registro di sistema non validi."
 
@@ -4977,10 +4981,6 @@ msgstr "Chiave AddReg globale od operazione di eliminazione non supportate."
 #: apps/control/driver_pack.c
 msgid "Unsupported global AddReg type or operation."
 msgstr "Tipo od operazione AddReg globali non supportati."
-
-#: apps/control/driver_pack.c
-msgid "Too many registry parameters."
-msgstr "Troppi parametri del Registro."
 
 #: apps/control/driver_pack.c
 msgid "Only private HKR registry values are permitted."
@@ -5290,6 +5290,30 @@ msgstr "I co-installer hanno modificato più valori del Registro di sistema di q
 msgid "Staged package does not match its selected INF."
 msgstr "Il pacchetto preparato non corrisponde al file INF selezionato."
 
+#: apps/control/driver_pack_coinst.c
+msgid "The device co-installer could not be started. No change was made."
+msgstr "Impossibile avviare il co-installer della periferica. Non è stata apportata alcuna modifica."
+
+#: apps/control/driver_pack_coinst.c apps/control/main.c
+msgid "The removal was cancelled. No change was made."
+msgstr "La rimozione è stata annullata. Non è stata apportata alcuna modifica."
+
+#: apps/control/driver_pack_coinst.c apps/control/main.c
+msgid "The installation was cancelled. No change was made."
+msgstr "L'installazione è stata annullata. Non è stata apportata alcuna modifica."
+
+#: apps/control/driver_pack_coinst.c
+msgid "The device co-installer failed. No change was made."
+msgstr "Errore del co-installer della periferica. Non è stata apportata alcuna modifica."
+
+#: apps/control/driver_pack_coinst.c
+msgid "The device co-installer did not complete the removal. No change was made."
+msgstr "Il co-installer della periferica non ha completato la rimozione. Non è stata apportata alcuna modifica."
+
+#: apps/control/driver_pack_coinst.c
+msgid "The device co-installer did not complete the installation. No change was made."
+msgstr "Il co-installer della periferica non ha completato l'installazione. Non è stata apportata alcuna modifica."
+
 #: apps/control/driver_pack_coinst.c apps/control/main.c
 msgid "Invalid driver package location or selection."
 msgstr "Percorso o selezione del pacchetto di driver non validi."
@@ -5317,22 +5341,6 @@ msgstr "Impossibile leggere i file dei co-installer dal percorso del pacchetto. 
 #: apps/control/driver_pack_coinst.c
 msgid "The package location cannot be passed to the co-installer."
 msgstr "Impossibile passare il percorso del pacchetto al co-installer."
-
-#: apps/control/driver_pack_coinst.c
-msgid "The device co-installer could not be started. No change was made."
-msgstr "Impossibile avviare il co-installer della periferica. Non è stata apportata alcuna modifica."
-
-#: apps/control/driver_pack_coinst.c
-msgid "The device co-installer did not finish in time and was stopped. No change was made."
-msgstr "Il co-installer della periferica non è terminato in tempo ed è stato interrotto. Non è stata apportata alcuna modifica."
-
-#: apps/control/driver_pack_coinst.c
-msgid "The device co-installer failed. No change was made."
-msgstr "Errore del co-installer della periferica. Non è stata apportata alcuna modifica."
-
-#: apps/control/driver_pack_coinst.c
-msgid "The device co-installer did not complete the installation. No change was made."
-msgstr "Il co-installer della periferica non ha completato l'installazione. Non è stata apportata alcuna modifica."
 
 #: apps/control/driver_pack_io.c
 msgid "Select a local folder or mounted CD with safe INF paths."
@@ -5480,30 +5488,6 @@ msgid "Next INF"
 msgstr "INF successivo"
 
 #: apps/control/driver_pack_ui.c
-msgid "No installed driver package is available."
-msgstr "Nessun pacchetto di driver installato disponibile."
-
-#: apps/control/driver_pack_ui.c
-msgid "Pack folder or mounted CD location:"
-msgstr "Cartella del pacchetto o percorso del CD montato:"
-
-#: apps/control/driver_pack_ui.c
-msgid "Remove driver package"
-msgstr "Rimuovi pacchetto di driver"
-
-#: apps/control/driver_pack_ui.c
-msgid "Remove this adapter's imported package? The native driver remains the default."
-msgstr "Rimuovere il pacchetto importato per questa scheda? Il driver nativo rimane quello predefinito."
-
-#: apps/control/driver_pack_ui.c
-msgid "The location is too long."
-msgstr "Il percorso è troppo lungo."
-
-#: apps/control/driver_pack_ui.c
-msgid "No readable INF packages found, or the folder exceeds the bounded scan limit."
-msgstr "Nessun pacchetto INF leggibile trovato oppure la cartella supera il limite di analisi."
-
-#: apps/control/driver_pack_ui.c
 msgid "The package could not be installed."
 msgstr "Impossibile installare il pacchetto."
 
@@ -5519,6 +5503,46 @@ msgstr "Il driver per questa periferica è installato. Gestione periferiche ne m
 #: apps/control/driver_pack_ui.c
 msgid "Device installed"
 msgstr "Periferica installata"
+
+#: apps/control/driver_pack_ui.c
+msgid "Remove driver package"
+msgstr "Rimuovi pacchetto di driver"
+
+#: apps/control/driver_pack_ui.c
+msgid "Cancelling the removal. The device co-installer is being stopped; no change will be made."
+msgstr "Annullamento della rimozione in corso. Il co-installer della periferica viene arrestato; non verrà apportata alcuna modifica."
+
+#: apps/control/driver_pack_ui.c
+msgid "Removing the driver. A device co-installer may ask questions in its own window.\n\nChoose Cancel to stop the removal; no change will be made."
+msgstr "Rimozione del driver in corso. Un co-installer della periferica potrebbe porre domande in una propria finestra.\n\nScegliere Annulla per interrompere la rimozione; non verrà apportata alcuna modifica."
+
+#: apps/control/driver_pack_ui.c
+msgid "Cancelling the installation. The device co-installer is being stopped; no change will be made."
+msgstr "Annullamento dell'installazione in corso. Il co-installer della periferica viene arrestato; non verrà apportata alcuna modifica."
+
+#: apps/control/driver_pack_ui.c
+msgid "Installing the driver. A device co-installer may ask questions in its own window.\n\nChoose Cancel to stop the installation; no change will be made."
+msgstr "Installazione del driver in corso. Un co-installer della periferica potrebbe porre domande in una propria finestra.\n\nScegliere Annulla per interrompere l'installazione; non verrà apportata alcuna modifica."
+
+#: apps/control/driver_pack_ui.c
+msgid "No installed driver package is available."
+msgstr "Nessun pacchetto di driver installato disponibile."
+
+#: apps/control/driver_pack_ui.c
+msgid "Pack folder or mounted CD location:"
+msgstr "Cartella del pacchetto o percorso del CD montato:"
+
+#: apps/control/driver_pack_ui.c
+msgid "Remove this adapter's imported package? The native driver remains the default."
+msgstr "Rimuovere il pacchetto importato per questa scheda? Il driver nativo rimane quello predefinito."
+
+#: apps/control/driver_pack_ui.c
+msgid "The location is too long."
+msgstr "Il percorso è troppo lungo."
+
+#: apps/control/driver_pack_ui.c
+msgid "No readable INF packages found, or the folder exceeds the bounded scan limit."
+msgstr "Nessun pacchetto INF leggibile trovato oppure la cartella supera il limite di analisi."
 
 #: apps/control/fonts.c
 #, c-format

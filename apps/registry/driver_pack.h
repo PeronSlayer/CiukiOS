@@ -68,7 +68,9 @@ int rb_ndp_apply(struct rb_ndp_participant *,const struct ndp_reg_plan *,int for
 struct rb_ndp_checkpoint {
     struct rb_identity subject,previous;
     uint32_t flags;
-    struct ndp_manifest next,old;
+    /* fx-ndis round 14: malloc'ed records of their own size (NDP v8 is
+     * variable-length), NULL when the flag is clear; freed by drop. */
+    struct ndp_manifest *next,*old;
     struct ndp_reg_plan plan;
     unsigned count;
     struct { uint32_t root,uid;unsigned slot;uint8_t *image;size_t bytes; } hives[3];
@@ -81,7 +83,7 @@ void rb_ndp_checkpoint_drop(struct rb_ndp_checkpoint *);
  * to disk. Decode accepts exact lengths only, validates all nested records,
  * complete baseline CRGs, participant set and the outer SHA-256. These are
  * SYSTEM-store inputs, never an uploaded replay capability. */
-#define RB_NDP_CHECKPOINT_MAX (3u*(W32R_TEXT+40u)+2u*sizeof(struct ndp_manifest)+sizeof(struct ndp_reg_plan)+1024u)
+#define RB_NDP_CHECKPOINT_MAX (3u*(W32R_TEXT+40u)+2u*NDP_MANIFEST_MAX+sizeof(struct ndp_reg_plan)+1024u)
 _Static_assert(RB_NDP_CHECKPOINT_MAX==NDS_CHECKPOINT_MAX,"shared checkpoint bound");
 int rb_ndp_checkpoint_encode(const struct rb_ndp_checkpoint *,uint8_t **,size_t *);
 int rb_ndp_checkpoint_decode(const uint8_t *,size_t,struct rb_ndp_checkpoint **);
@@ -136,6 +138,6 @@ void rb_ndp_capture_destroy(struct rb_broker *);
 /* Inside RB_NDP_CAPTURE, once the participant prepared the INF-only plan:
  * build the session's view and reference copies. Internal. */
 int rb_ndp_capture_build(struct rb_broker *,unsigned slot,struct rb_ndp_participant *,
-                         const struct ndp_manifest *next,const struct ndp_reg_plan *,uint8_t out[64]);
+                         const struct ndp_manifest *base,const struct ndp_reg_plan *,int removal,uint8_t out[64]);
 int rb_ndp_recovery_end(struct rb_ndp_store *,const struct nds_request *,int finish);
 #endif

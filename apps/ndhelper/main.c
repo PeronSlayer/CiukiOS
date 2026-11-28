@@ -18,15 +18,17 @@
  * DIF_INSTALLDEVICE is the broker's PHASE request; the order of calls,
  * post-processing and results is dif.c's.
  *
- * Exit status: 0 the device installation succeeded (DIF_INSTALLDEVICE);
+ * Exit status: 0 the device installation succeeded (DIF_INSTALLDEVICE;
+ * for remove, DIF_REMOVE);
  * 1 a co-installer or default handler failed the installation; 2 the
  * command line, the join, a DLL or its entry point could not be used;
  * 3 the device or its driver could not be opened. Each run logs its
  * outcome as a Win32 diagnostic, "ndhelper check=ended|failed module=<step>"
- * (step: install, command-line, join, load-dll, entry-point, device-set,
- * device-open). A crash ends the process: Device Manager
- * treats any status but 0, and a hang past its deadline, as a failure and
- * rolls the installation back.
+ * (step: install, remove, command-line, join, load-dll, entry-point,
+ * device-set, device-open). A crash ends the process: Device Manager
+ * treats any status but 0 as a failure and rolls the installation back;
+ * there is no deadline (round 14, lead decision 2): the user's Cancel in
+ * Device Manager ends this process.
  * SPDX-License-Identifier: GPL-2.0-only */
 #include <w32/base.h>
 #include <w32/server.h>
@@ -105,7 +107,9 @@ static uint32_t call(void *ctx,unsigned i,uint32_t dif,struct dif_context *c)
 static uint32_t handler(void *ctx,uint32_t dif)
 {
     (void)ctx;
-    if(dif==DIF_REGISTER_COINSTALLERS || dif==DIF_INSTALLINTERFACES || dif==DIF_INSTALLDEVICE)
+    /* Round 14 (lead decision 5): DIF_REMOVE's default handler is
+     * SetupDiRemoveDevice, the broker's PHASE on the removal view. */
+    if(dif==DIF_REGISTER_COINSTALLERS || dif==DIF_INSTALLINTERFACES || dif==DIF_INSTALLDEVICE || dif==DIF_REMOVE)
         return capture(W32R_CAPTURE_PHASE,dif,0,0);
     return DIF_NO_ERROR;
 }
@@ -149,9 +153,12 @@ void W32API entry(void)
     if(!run.set || run.set==INVALID_HANDLE_VALUE) finish("device-set",3);
     fill(&run.device,0,sizeof(run.device));run.device.cbSize=sizeof(run.device);
     if(!SetupDiOpenDeviceInfoA(run.set,run.command.instance,0,0,&run.device)) finish("device-open",3);
-    select_driver();
-    struct dif_ops ops={&run,run.command.count,call,handler};
+    /* A removal selects no driver (DIF_REMOVE needs none). */
+    if(!run.command.removal) select_driver();
+    /* Round 14 (lead decision 8): each co-installer takes part in the
+     * requests its CoInstallers32 origin gives it (dif.c). */
+    struct dif_ops ops={.ctx=&run,.count=run.command.count,.phases=run.command.phase,.call=call,.handler=handler};
     struct dif_trace traces[DIF_SEQUENCE];unsigned ran=0;
-    uint32_t outcome=dif_run_sequence(&ops,0,traces,&ran);
-    finish("install",outcome?1:0);
+    uint32_t outcome=dif_run_sequence(&ops,(int)run.command.removal,traces,&ran);
+    finish(run.command.removal?"remove":"install",outcome?1:0);
 }

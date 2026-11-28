@@ -14,6 +14,8 @@ class AdmissionTests(unittest.TestCase):
                         '-fsanitize=address,undefined', '-fno-sanitize-recover=all',
                         '-ffunction-sections', '-fdata-sections', '-Wl,--gc-sections',
                         '-I.', '-Isrc/kernel/include', 'tests/host/ndis/installed_test.c',
+                        # fx-ndis round 14: the v8 builder for its variable-length record case
+                        'src/kernel/ndis/package.c', 'src/kernel/lib/sha256.c',
                         '-o', str(binary)], cwd=ROOT, check=True)
         subprocess.run([binary], cwd=ROOT, check=True)
 

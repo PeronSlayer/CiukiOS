@@ -22,7 +22,7 @@ void cp_pack_buttons(struct cp_app *a)
 {
     struct du_widget *install=du_get(a->ui,CP_PACK_INSTALL),*remove=du_get(a->ui,CP_PACK_REMOVE);
     const struct ciuki_device_record *d=selected(a);
-    int eligible=d && d->state!=CIUKI_DEVICE_QUARANTINED;
+    int eligible=d && d->state!=CIUKI_DEVICE_QUARANTINED && !a->pack_busy;
     if(install) install->disabled=!eligible || !a->host.pack_scan || !a->host.pack_preview || !a->host.pack_install;
     if(remove) remove->disabled=!eligible || !a->host.pack_remove;
     struct du_widget *details=du_get(a->ui,CP_PACK_DETAILS);
@@ -96,9 +96,78 @@ static void preview(struct cp_app *a)
     const char *const rejected[]={_("Next INF"),_("Cancel")};
     du_message(a->ui,CP_PACK_PREVIEW,_("Install driver from pack"),body,DU_DLG_ICON_INFO,r?rejected:a->pack->manifest.enabled?qualified:valid,r?2:4,r?0:3,r?1:3);
 }
+/* The installation's outcome, synchronous or from the worker. */
+static void installed(struct cp_app *a,int r)
+{
+    if(r && !a->pack_reason[0]) snprintf(a->pack_reason,sizeof(a->pack_reason),_("The package could not be installed."));
+    /* fx-notify section 8: "Device installed", Device Manager as its action. */
+    if(!r && a->host.notify) {
+        const struct ciuki_device_record *d=selected(a);char body[160];
+        if(d && d->name[0]) snprintf(body,sizeof(body),_("The driver for %.64s is installed. Device Manager shows its state."),d->name);
+        else snprintf(body,sizeof(body),"%s",_("The driver for this device is installed. Device Manager shows its state."));
+        a->host.notify(a->host.ctx,_("Device installed"),body,"computer","device.added","devices","Device Manager"); /* l10n-ignore: notification identity */
+    }
+    message(a,a->pack_reason);
+}
+/* fx-ndis round 14 (lead decision 2): the installation runs on a worker
+ * behind a progress dialog. A device co-installer may show its own dialog
+ * and wait for the user, as in Windows; SetupAPI has no deadline, so the
+ * only way to end a co-installer that never returns is this Cancel, which
+ * ends the helper and leaves the system unchanged. */
+static void install_work(void *arg)
+{
+    struct cp_app *a=arg;
+    /* Round 14 (lead decision 5): a removal runs the installed package's
+     * co-installers for DIF_REMOVE the same way. */
+    a->pack_result=a->pack_removing?a->host.pack_remove(a->host.ctx,&a->pack_device,a->pack_job_reason):
+                                    a->host.pack_install(a->host.ctx,a->pack,a->pack_root,a->pack_job_reason);
+}
+static void install_progress(struct cp_app *a)
+{
+    if(a->pack_removing) {
+        du_progress(a->ui,CP_PACK_PROGRESS,_("Remove driver package"),a->pack_cancelled?
+            _("Cancelling the removal. The device co-installer is being stopped; no change will be made."):
+            _("Removing the driver. A device co-installer may ask questions in its own window.\n\nChoose Cancel to stop the removal; no change will be made."),0,0);
+        return;
+    }
+    du_progress(a->ui,CP_PACK_PROGRESS,_("Install driver from pack"),a->pack_cancelled?
+        _("Cancelling the installation. The device co-installer is being stopped; no change will be made."):
+        _("Installing the driver. A device co-installer may ask questions in its own window.\n\nChoose Cancel to stop the installation; no change will be made."),0,0);
+}
+static int install_start(struct cp_app *a,int removing)
+{
+    if(!a->host.pack_cancel) return -ENOSYS;
+    a->pack_removing=removing;
+    a->pack_cancelled=0;a->pack_result=0;a->pack_job_reason[0]=0;
+    a->host.pack_cancel(a->host.ctx,0);
+    if(cp_job_start(&a->pack_job,install_work,a,a->host.job_notify,a->host.ctx)) return -EAGAIN;
+    a->pack_busy=1;cp_pack_buttons(a);install_progress(a);
+    return 0;
+}
+void cp_pack_poll(struct cp_app *a)
+{
+    if(!a->pack_busy || !cp_job_ready(&a->pack_job)) return;
+    cp_job_finish(&a->pack_job);
+    a->pack_busy=0;
+    memcpy(a->pack_reason,a->pack_job_reason,sizeof(a->pack_reason));a->pack_reason[sizeof(a->pack_reason)-1]=0;
+    if(du_dialog_id(a->ui)==CP_PACK_PROGRESS) du_dialog_close(a->ui);
+    cp_pack_buttons(a);
+    if(a->pack_removing) message(a,a->pack_reason);
+    else installed(a,a->pack_result);
+    a->pack_removing=0;
+    if(a->close_pending) (void)cp_close(a);
+}
 int cp_pack_event(struct cp_app *a,const struct du_event *e)
 {
-    if(e->id<CP_PACK_INSTALL || e->id>CP_PACK_DETAILS) return 0;
+    if(e->id<CP_PACK_INSTALL || e->id>CP_PACK_PROGRESS) return 0;
+    if(a->pack_busy) {
+        /* Only the progress dialog's Cancel (or Esc) acts while it runs. */
+        if(e->id==CP_PACK_PROGRESS && e->type==DU_EV_DIALOG && !a->pack_cancelled) {
+            a->pack_cancelled=1;a->host.pack_cancel(a->host.ctx,1);
+        }
+        if(a->pack_busy && du_dialog_id(a->ui)!=CP_PACK_PROGRESS) install_progress(a);
+        return 1;
+    }
     if(e->id==CP_PACK_DETAILS && e->type==DU_EV_ACTIVATE) {
         const struct ciuki_device_record *d=selected(a);if(!d || !a->host.pack_details) return 1;
         if(!a->pack) a->pack=calloc(1,sizeof(*a->pack));
@@ -127,16 +196,9 @@ int cp_pack_event(struct cp_app *a,const struct du_event *e)
         else preview(a);
     } else if(e->id==CP_PACK_PREVIEW && e->type==DU_EV_DIALOG) {
         if(a->pack_valid && !e->index) {
-            int r=a->host.pack_install(a->host.ctx,a->pack,a->pack_root,a->pack_reason);
-            if(r && !a->pack_reason[0]) snprintf(a->pack_reason,sizeof(a->pack_reason),_("The package could not be installed."));
-            /* fx-notify section 8: "Device installed", Device Manager as its action. */
-            if(!r && a->host.notify) {
-                const struct ciuki_device_record *d=selected(a);char body[160];
-                if(d && d->name[0]) snprintf(body,sizeof(body),_("The driver for %.64s is installed. Device Manager shows its state."),d->name);
-                else snprintf(body,sizeof(body),"%s",_("The driver for this device is installed. Device Manager shows its state."));
-                a->host.notify(a->host.ctx,_("Device installed"),body,"computer","device.added","devices","Device Manager"); /* l10n-ignore: notification identity */
-            }
-            message(a,a->pack_reason);
+            a->pack_reason[0]=0;
+            if(!install_start(a,0)) return 1;
+            installed(a,a->host.pack_install(a->host.ctx,a->pack,a->pack_root,a->pack_reason));
         } else if(a->pack_valid && e->index==1) { a->pack_file_page=0; files(a); }
         else if((a->pack_valid && e->index==2) || (!a->pack_valid && !e->index && a->pack_index<a->pack_count)) { a->pack_index++; preview(a); }
     } else if(e->id==CP_PACK_FILES && e->type==DU_EV_DIALOG && a->pack_valid) {
@@ -144,6 +206,8 @@ int cp_pack_event(struct cp_app *a,const struct du_event *e)
         else if(a->pack_show_installed) { a->pack_show_installed=0;a->pack_valid=0; }
         else preview(a);
     } else if(e->id==CP_PACK_CONFIRM_REMOVE && e->type==DU_EV_DIALOG && !e->index) {
+        a->pack_reason[0]=0;
+        if(!install_start(a,1)) return 1;
         (void)a->host.pack_remove(a->host.ctx,&a->pack_device,a->pack_reason); message(a,a->pack_reason);
     }
     return 1;

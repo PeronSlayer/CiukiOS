@@ -2,6 +2,7 @@
  * SPDX-License-Identifier: GPL-2.0-only */
 #define _POSIX_C_SOURCE 200809L
 #include "apps/control/driver_pack.h"
+#include "ndp_views.h"
 #include <ciuki/sha256.h>
 #include <assert.h>
 #include <errno.h>
@@ -44,10 +45,10 @@ static void text(const char *sections,int utf16)
         source=wide;source_bytes=at;
     }
 }
-static const struct ndp_parameter *param(const struct dp_plan *p,const char *name)
+static const struct ndp_value_view *param(const struct dp_plan *p,const char *name)
 {
     for(unsigned i=0;i<p->manifest.parameter_count;i++) {
-        const struct ndp_parameter *v=ndp_parameter_at(&p->manifest,i);
+        const struct ndp_value_view *v=ndp_value_ref(&p->manifest,i);
         if(!strcmp(v->name,name)) return v;
     }
     assert(0);return NULL;
@@ -70,7 +71,7 @@ static int reader(void *ctx,const char *name,uint32_t at,void *out,size_t capaci
     else if(!strcmp(name,"shared.inf")) { data=(const uint8_t *)shared;bytes=sizeof(shared)-1; }
     else if(!strcmp(name,"mini.sys")) { data=(const uint8_t *)"MZ!";bytes=3; }
     else if(!strcmp(name,"registry.ndp")) {
-        bytes=m->parameter_count*sizeof(struct ndp_parameter);
+        bytes=ndp_registry_bytes(m);
         if(at<bytes) { *got=bytes-at;if(*got>capacity) *got=capacity;return ndp_registry_copy(m,at,out,*got)?0:-EIO; }
         return 0;
     } else return -ENOENT;
@@ -150,16 +151,16 @@ int main(int argc,char **argv)
     /* Historical inventories use their exact previous neutral-first policy. */
     text("[Strings]\nvendor=default\nlabel=default\ndata=default\n"
          "[Strings.0409]\nvendor=localized\nlabel=localized\ndata=localized\n",0);
+    /* fx-ndis round 14: a package is staged only in the current format; an
+     * installed v1-v3 inventory is read (ndp_verify), never staged again. */
     for(unsigned version=1;version<=3;version++) {
         selected(p,0x410,"default","default");
-        /* This fixture's included INF formerly used its neutral value too. */
-        struct ndp_parameter *included=(struct ndp_parameter *)param(p,"Included");
-        memset(included->data,0,sizeof(included->data));strcpy((char *)included->data,"independent-neutral");included->bytes=20;
-        p->manifest.version=version;p->manifest.size=version==1?NDP_V1_BYTES:version==2?NDP_V2_BYTES:NDP_V3_BYTES;
+        struct ndp_manifest *current=ndp_manifest_clone(&p->manifest);assert(current);
+        ndp_test_legacy(&p->manifest,current,version);free(current);
         p->manifest.language=0;
         memset((uint8_t *)&p->manifest+NDP_V4_BYTES,0,sizeof(p->manifest)-NDP_V4_BYTES); /* v5 file effects postdate them */
         seal(p);
-        assert(!dp_verify_staged(&p->manifest,reader,&p->manifest,reason));
+        assert(dp_verify_staged(&p->manifest,reader,&p->manifest,reason)==-EILSEQ);
     }
     assert(dp_parse_language(p,"model.inf",&device,2,0,fetch,NULL,reason)==-EINVAL);
     assert(dp_parse_language(p,"model.inf",&device,2,0x407,fetch,NULL,reason)==-EINVAL);

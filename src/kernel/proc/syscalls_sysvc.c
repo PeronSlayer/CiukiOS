@@ -168,7 +168,7 @@ static int driver_snapshot(struct process *p,struct security_subject *service,st
     e=security_subject_acquire_endpoint(p,r.endpoint,r.generation,&peer);if(e) return e;
     e=security_subject_check(peer,(CIUKI_SECURITY_SERVICE_REGISTRY<<16)|1,0);
     if(!e && !sysvc_admin(peer)) e=-EPERM;
-    struct ndp_manifest *m=0;char (*sources)[192]=0;void *data=0;
+    struct ndp_manifest *m=0;char (*sources)[192]=0;void *data=0;size_t record=0;
     uint32_t allocated=r.bytes;bool opened=false;
     if(!e && r.action==NDS_OPEN) {
         if(r.token_lo || r.token_hi || r.which || r.offset || r.buffer || r.bytes || r.name[0] ||
@@ -182,7 +182,10 @@ static int driver_snapshot(struct process *p,struct security_subject *service,st
             if(!ndp_manifest_extent(r.manifest_bytes) ||
                !r.source_bytes || r.source_bytes%192 || r.source_bytes>NDP_FILES*192 ||
                r.root_bytes<2 || r.root_bytes>sizeof(root)) e=-EINVAL;
-            if(!e) { m=fs_contig_alloc(sizeof(*m));sources=fs_contig_alloc(r.source_bytes);if(!m || !sources) e=-ENOMEM; }
+            /* fx-ndis round 14: a record of its own length (NDP v8), at
+             * least a v7 struct so older versions keep their zero extension. */
+            if(!e) { record=r.manifest_bytes<sizeof(*m)?sizeof(*m):r.manifest_bytes;
+                     m=fs_contig_alloc(record);sources=fs_contig_alloc(r.source_bytes);if(!m || !sources) e=-ENOMEM; }
             if(!e) { memset(m,0,sizeof(*m));e=copy_from_user(m,r.manifest,r.manifest_bytes); }
             if(!e && (!ndp_manifest_valid(m) || m->size!=r.manifest_bytes || r.source_bytes!=m->file_count*192)) e=-EINVAL;
             if(!e) e=copy_from_user(sources,r.sources,r.source_bytes);
@@ -230,7 +233,7 @@ static int driver_snapshot(struct process *p,struct security_subject *service,st
     } else if(!e) e=-EINVAL;
     if(!e) e=copy_to_user(tf->ecx,&r,sizeof(r));
     if(e && opened) (void)sysvc_pack_snapshot_close(service,peer,&r);
-    buffer_free(data,allocated);fs_contig_free(m,sizeof(*m));
+    buffer_free(data,allocated);if(m) fs_contig_free(m,record);
     if(sources) fs_contig_free(sources,r.source_bytes);
     security_subject_put(peer);return e;
 }
@@ -244,11 +247,12 @@ static int driver_pack(struct process *p, struct security_subject *s, struct tra
     r->root[sizeof(r->root) - 1] = 0;
     struct pack_caller caller = { .p=p, .s=s, .root=r->root };
     struct sysvc_pack_ops ops = { &caller, pack_open, pack_present, pack_busy, pack_qualified, pack_stop };
-    struct ndp_manifest *m = 0; char (*sources)[192] = 0;
+    struct ndp_manifest *m = 0; char (*sources)[192] = 0; size_t record = 0;
     if (!e && r->action == CIUKI_DRIVER_PACK_INSTALL) {
         if (!ndp_manifest_extent(r->manifest_bytes) || !r->source_bytes || r->source_bytes % CIUKI_DRIVER_PACK_SOURCE_BYTES ||
             r->source_bytes > CIUKI_DRIVER_PACK_FILES * CIUKI_DRIVER_PACK_SOURCE_BYTES || r->root[0] != '/') e = -EINVAL;
-        if (!e) { m = fs_contig_alloc(sizeof(*m)); sources = fs_contig_alloc(r->source_bytes); if (!m || !sources) e = -ENOMEM; }
+        if (!e) { record = r->manifest_bytes < sizeof(*m) ? sizeof(*m) : r->manifest_bytes;
+                  m = fs_contig_alloc(record); sources = fs_contig_alloc(r->source_bytes); if (!m || !sources) e = -ENOMEM; }
         if (!e) { memset(m, 0, sizeof(*m)); e = copy_from_user(m, r->manifest, r->manifest_bytes); }
         if (!e && m->size != r->manifest_bytes) e = -EINVAL;
         if (!e) e = copy_from_user(sources, r->sources, r->source_bytes);
@@ -263,7 +267,7 @@ static int driver_pack(struct process *p, struct security_subject *s, struct tra
         struct ndp_device d = { r->bus, r->slot, r->function, r->vendor, r->device, r->sub_vendor, r->sub_device, r->revision };
         if (!e) e = sysvc_pack_remove(s, &ops, &d, r->reason);
     } else if (!e) e = -EINVAL;
-    fs_contig_free(m, sizeof(*m));
+    if (m) fs_contig_free(m, record);
     if (sources) fs_contig_free(sources, r->source_bytes);
     /* The reason travels with a failure too; the result is the call's. */
     if (e != -EFAULT && tf->edx == sizeof(*r)) {

@@ -1,6 +1,7 @@
 /* Production installed-host policy with fake storage and callback transport.
  * No vendor inputs or privileged instructions. SPDX-License-Identifier: GPL-2.0-only */
 #include <assert.h>
+#include "ndp_views.h"
 #include <stdio.h>
 #include <stdarg.h>
 #include <stdlib.h>
@@ -89,50 +90,70 @@ static void service_stop(void)
 }
 static void names(void)
 {
-    strcpy(card.package.name,"Synthetic INF adapter");card.native.nt.ops.write=write_name;
+    strcpy(card.package->name,"Synthetic INF adapter");card.native.nt.ops.write=write_name;
     card.native.ndis.instance_string=0x20000;
     assert(instance_name(&card) && writes==1 && freed==1 && allocations==1);
     assert(card.native.ndis.instance_string==0x10000 && pe_u16(memory)==42 && pe_u16(memory+2)==44 && pe_u32(memory+4)==0x10008);
-    for(unsigned i=0;i<21;i++) assert(pe_u16(memory+8+i*2)==(uint8_t)card.package.name[i]);
+    for(unsigned i=0;i<21;i++) assert(pe_u16(memory+8+i*2)==(uint8_t)card.package->name[i]);
     assert(!pe_u16(memory+8+42));
     fail_pool=true;assert(!instance_name(&card) && writes==1 && freed==1);fail_pool=false;
     fail_write=true;assert(!instance_name(&card) && writes==2 && freed==2);fail_write=false;
-    strcpy(card.package.name,"INF \200\223\350 adapter");
+    strcpy(card.package->name,"INF \200\223\350 adapter");
     assert(instance_name(&card) && pe_u16(memory+8+8)==0x20ac && pe_u16(memory+8+10)==0x201c && pe_u16(memory+8+12)==0xe8);
-    card.package.parameter_count=1;struct ndis_config_value value;
-    struct ndp_parameter *p=&card.package.parameters[0];
+    /* fx-ndis round 14: the NT form of a stored value, measured and
+     * produced in pieces (ndis_config_measure/ndis_config_piece). */
+    card.package->parameter_count=1;
+    struct ndp_parameter *p=ndp_parameter_mut(card.package,0);uint8_t out[600];uint32_t type,bytes;
     strcpy(p->key,"adapter/");strcpy(p->name,"Value\200");strcpy((char *)p->data,"\200\223\350");p->type=NDP_STRING;p->bytes=4;
-    assert(parameters(&card) && card.native.ndis.parameters==&card.package && ndis_config_convert(p,&value));
-    assert(value.bytes==6 && pe_u16(value.data)==0x20ac && pe_u16(value.data+2)==0x201c && pe_u16(value.data+4)==0xe8);
+    struct ndp_value_view v;
+#define VIEW() assert(ndp_value_at(card.package,0,&v))
+    VIEW();assert(parameters(&card) && card.native.ndis.parameters==card.package && ndis_config_measure(&v,&type,&bytes));
+    assert(type==2 && bytes==6 && ndis_config_piece(&v,0,out,6) && pe_u16(out)==0x20ac && pe_u16(out+2)==0x201c && pe_u16(out+4)==0xe8);
+    assert(ndis_config_piece(&v,2,out,2) && pe_u16(out)==0x201c && !ndis_config_piece(&v,1,out,2) && !ndis_config_piece(&v,4,out,4));
     static const uint8_t multi[]={0xe9,0,0xff,0,0};
     p->type=NDP_MULTI_STRING;p->bytes=sizeof(multi);memcpy(p->data,multi,sizeof(multi));
-    assert(parameters(&card) && ndis_config_convert(p,&value) && value.type==3 && value.bytes==10);
+    VIEW();assert(parameters(&card) && ndis_config_measure(&v,&type,&bytes) && type==3 && bytes==10 && ndis_config_piece(&v,0,out,10));
     const uint16_t expected[]={0xe9,0,0xff,0,0};
-    assert(!memcmp(value.data,expected,sizeof(expected)));
+    assert(!memcmp(out,expected,sizeof(expected)));
     /* Every accepted 256-byte ACP value fits as counted UTF-16. */
-    for(unsigned bytes=127;bytes<=256;bytes++) {
-        memset(p->data,'x',bytes);p->bytes=bytes;p->data[bytes-1]=p->data[bytes-2]=0;
-        assert(parameters(&card));
-        assert(ndis_config_convert(p,&value) && value.bytes==bytes*2);
+    for(unsigned n=127;n<=256;n++) {
+        memset(p->data,'x',n);p->bytes=n;p->data[n-1]=p->data[n-2]=0;
+        VIEW();assert(parameters(&card));
+        assert(ndis_config_measure(&v,&type,&bytes) && bytes==n*2 && ndis_config_piece(&v,0,out,bytes) && out[0]=='x' && !out[1]);
     }
     p->type=NDP_BINARY;p->bytes=0;
-    assert(parameters(&card) && ndis_config_convert(p,&value) && value.type==4 && !value.bytes);
+    VIEW();assert(parameters(&card) && ndis_config_measure(&v,&type,&bytes) && type==4 && !bytes);
     p->type=NDP_EXPAND_STRING;p->bytes=1;p->data[0]=0;
-    assert(parameters(&card) && !ndis_config_convert(p,&value));
+    VIEW();assert(parameters(&card) && !ndis_config_measure(&v,&type,&bytes));
     p->type=NDP_NONE;p->bytes=0;
-    assert(parameters(&card) && !ndis_config_convert(p,&value));
+    VIEW();assert(parameters(&card) && !ndis_config_measure(&v,&type,&bytes));
     const uint32_t metadata[]={NDP_DWORD_BIG_ENDIAN,NDP_QWORD,8,9,10,0x38,65535};
     for(unsigned i=0;i<sizeof(metadata)/sizeof(metadata[0]);i++) {
         p->type=metadata[i];p->bytes=p->type==NDP_DWORD_BIG_ENDIAN?4:p->type==NDP_QWORD?8:0;
-        assert(parameters(&card) && !ndis_config_convert(p,&value));
+        VIEW();assert(parameters(&card) && !ndis_config_measure(&v,&type,&bytes));
     }
+#undef VIEW
     /* Bind all declared values without a duplicate 32-value runtime cache. */
-    p->type=NDP_BINARY;p->bytes=0;card.package.parameter_count=NDP_PARAMS;
+    p->type=NDP_BINARY;p->bytes=0;card.package->parameter_count=NDP_PARAMS;
     for(unsigned i=1;i<NDP_PARAMS;i++) {
-        *ndp_parameter_mut(&card.package,i)=*p;snprintf(ndp_parameter_mut(&card.package,i)->name,64,"Value%u",i);
+        *ndp_parameter_mut(card.package,i)=*p;snprintf(ndp_parameter_mut(card.package,i)->name,64,"Value%u",i);
     }
-    assert(parameters(&card) && card.native.ndis.parameters==&card.package);
-    card.package.parameter_count=NDP_PARAMS+1;assert(!parameters(&card));card.package.parameter_count=1;
+    assert(parameters(&card) && card.native.ndis.parameters==card.package);
+    card.package->parameter_count=NDP_PARAMS+1;assert(!parameters(&card));card.package->parameter_count=1;
+    /* v8: a 4,096-character string and a 40,000-character one (longer than
+     * a UNICODE_STRING: no NDIS form, the adapter still starts). */
+    {
+        struct ndp_build b={0};char *text=malloc(40001);assert(text);
+        memset(text,'w',40000);text[40000]=0;text[4095]=0;
+        assert(!ndp_build_put(&b,0,"adapter/","Help",NDP_STRING,(const uint8_t *)text,4096));
+        text[4095]='w';assert(!ndp_build_put(&b,1,"adapter/","Huge",NDP_STRING,(const uint8_t *)text,40001));
+        struct ndp_manifest *v8=NULL,*saved=card.package;assert(!ndp_build_finish(&b,card.package,&v8));ndp_build_free(&b);
+        card.package=v8;assert(parameters(&card) && card.native.ndis.parameters==v8);
+        assert(ndp_value_at(v8,0,&v) && ndis_config_measure(&v,&type,&bytes) && type==2 && bytes==8190);
+        for(uint32_t at=0;at<bytes;at+=512) { uint32_t n=bytes-at<512?bytes-at:512;assert(ndis_config_piece(&v,at,out,n) && out[0]=='w' && !out[1]); }
+        assert(ndp_value_at(v8,1,&v) && !ndis_config_measure(&v,&type,&bytes));
+        card.package=saved;card.native.ndis.parameters=saved;free(v8);free(text);
+    }
 }
 static void persistence(void)
 {
@@ -147,7 +168,7 @@ static void persistence(void)
 static void devices(void)
 {
     installed[0]=&card;card.pci=(struct pci_func){.dev=3};
-    strcpy(card.package.service,"synthetic");strcpy(card.reason,"previous_attempt_or_store_unavailable");
+    strcpy(card.package->service,"synthetic");strcpy(card.reason,"previous_attempt_or_store_unavailable");
     struct ciuki_device_record d={0};card.activation.state=NDIS_ACT_SKIPPED;
     ndis_installed_device(&card.pci,&d);
     assert(d.state==CIUKI_DEVICE_QUARANTINED && !strcmp(d.name,"INF \342\202\254\342\200\234\303\250 adapter") && !strcmp(d.driver,"synthetic"));
@@ -174,6 +195,9 @@ static void controls(void)
 }
 int main(void)
 {
+    /* fx-ndis round 14: the host's package is a record of its own length;
+     * these cases use a v7 in-place one (and build a v8 record above). */
+    static struct ndp_manifest package;package.version=7;package.size=NDP_V7_BYTES;card.package=&package;
     names();persistence();devices();controls();service_stop();
     puts("PASS installed NDIS: INF friendly name, durable fault retry, skipped Device Manager state, update ownership, completed Disable/Enable and timeout, "
          "service stop (netif, halt, initializing, busy, halt timeout, unproved idle)");

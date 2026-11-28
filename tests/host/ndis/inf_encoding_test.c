@@ -1,5 +1,6 @@
 /* Authored INF bytes, never a vendor package. SPDX-License-Identifier: GPL-2.0-only */
 #include "apps/control/driver_pack.h"
+#include "ndp_views.h"
 #include "sdk/private/system_ansi.h"
 #include <assert.h>
 #include <errno.h>
@@ -51,12 +52,12 @@ int main(void)
     const struct ndp_device d={.vendor=0x1234,.device=0x5678};
     for(unsigned byte=128;byte<256;byte++) for(unsigned form=0;form<5;form++) {
         encode(byte,form);assert(!dp_parse(p,"model.inf",&d,2,fetch,NULL,reason));
-        assert(p->manifest.effect_count==1 && p->manifest.effects[0].value.bytes==2 &&
-               p->manifest.effects[0].value.data[0]==byte && !p->manifest.effects[0].value.data[1]);
-        assert(!strcmp(p->manifest.effects[0].value.key,"Software\\Encod\351") &&
-               !strcmp(p->manifest.effects[0].value.name,"Valu\377"));
-        assert(p->manifest.parameter_count==1 && p->manifest.parameters[0].bytes==4 &&
-               !memcmp(p->manifest.parameters[0].data,"\200\223\350",4));
+        assert(p->manifest.effect_count==1 && (*ndp_effect_ref(&p->manifest,0)).value.bytes==2 &&
+               ndp_test_bytes(ndp_effect_ref(&p->manifest,0)->value.data)[0]==byte && !ndp_test_bytes(ndp_effect_ref(&p->manifest,0)->value.data)[1]);
+        assert(!strcmp((*ndp_effect_ref(&p->manifest,0)).value.key,"Software\\Encod\351") &&
+               !strcmp((*ndp_effect_ref(&p->manifest,0)).value.name,"Valu\377"));
+        assert(p->manifest.parameter_count==1 && (*ndp_value_ref(&p->manifest,0)).bytes==4 &&
+               !memcmp((*ndp_value_ref(&p->manifest,0)).data,"\200\223\350",4));
         assert(!strcmp(p->manifest.name,"Adapter @ \351") && !strcmp(p->manifest.provider,"Provider @ \200"));
     }
     /* UTF-16 data must be representable; malformed input never becomes '?'. */
@@ -72,7 +73,7 @@ int main(void)
         append_wide("; @ # non-ACP comments\n[Strings.0404]\ntext=\"@ #\"\n",form);
         append_wide("[Models.NTx86]\n\"@ #\"=Other,PCI\\VEN_1111&DEV_2222\n",form);
         assert(!dp_parse(p,"model.inf",&d,2,fetch,NULL,reason));
-        assert(!memcmp(p->manifest.parameters[0].data,"\200\223\350",4));
+        assert(!memcmp((*ndp_value_ref(&p->manifest,0)).data,"\200\223\350",4));
         /* Unused neutral definitions and unreferenced install rows likewise
          * have no conversion/effect authority. Selected text still refuses. */
         append_wide("[Strings]\nunused=\"@ #\"\n[Unused.Values]\nHKR,,unused,0,@\n",form);

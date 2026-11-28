@@ -1,6 +1,7 @@
 /* Synthetic packages only. SPDX-License-Identifier: GPL-2.0-only */
 #define _POSIX_C_SOURCE 200809L
 #include "apps/control/driver_pack.h"
+#include "ndp_views.h"
 #include "pack_media.h"
 #include <ciuki/sha256.h>
 #include <assert.h>
@@ -94,8 +95,8 @@ static char *replace(const char *old,const char *find,const char *with)
     const char *at=strstr(old,find); assert(at); size_t size=strlen(old)-strlen(find)+strlen(with)+1;
     char *s=malloc(size); assert(s); size_t prefix=(size_t)(at-old); memcpy(s,old,prefix); strcpy(s+prefix,with); strcpy(s+prefix+strlen(with),at+strlen(find)); return s;
 }
-static const struct ndp_parameter *param(const struct ndp_manifest *m,const char *key,const char *name)
-{ for(unsigned i=0;i<m->parameter_count;i++) if(!strcmp(ndp_parameter_at(m,i)->key,key) && !strcmp(ndp_parameter_at(m,i)->name,name)) return ndp_parameter_at(m,i); assert(0); return NULL; }
+static const struct ndp_value_view *param(const struct ndp_manifest *m,const char *key,const char *name)
+{ for(unsigned i=0;i<m->parameter_count;i++) if(!strcmp(ndp_value_ref(m,i)->key,key) && !strcmp(ndp_value_ref(m,i)->name,name)) return ndp_value_ref(m,i); assert(0); return NULL; }
 static int failure_at,operations;
 static int inject(const char *op,void *ctx) { (void)op;(void)ctx; return ++operations==failure_at; }
 static int read_package(void *ctx,const char *name,uint32_t off,void *out,size_t cap,size_t *got)
@@ -128,14 +129,12 @@ static void deletion_cases(struct dp_plan *plan,char reason[160])
     assert(param(&plan->manifest,"adapter/LegacySibling","Old"));
     assert(param(&plan->manifest,"service/Parameters","Owner"));
     for(unsigned i=0;i<plan->manifest.parameter_count;i++) {
-        const struct ndp_parameter *p=ndp_parameter_at(&plan->manifest,i);
+        const struct ndp_value_view *p=ndp_value_ref(&plan->manifest,i);
         assert(strcmp(p->name,"Gone") && strcmp(p->key,"adapter/Legacy") &&
                strcmp(p->key,"adapter/Legacy\\Child") && strcmp(p->key,"adapter/Ordinary\\Child") &&
                strcmp(p->key,"adapter/Empty\\Child"));
     }
-    struct ndp_parameter zero={0};
-    for(unsigned i=plan->manifest.parameter_count;i<NDP_PARAMS;i++)
-        assert(!memcmp(ndp_parameter_at(&plan->manifest,i),&zero,sizeof(zero)));
+    assert(!ndp_value_ref(&plan->manifest,plan->manifest.parameter_count)); /* v8: exactly the counted records */
     /* Global roots are declarations; malformed paths and Services-root HKR
      * operations still cannot alias the private adapter view. */
     const char *unsupported[]={"HKU,Legacy", "HKR,../Legacy", "HKR,Legacy/Child", "HKR,\\Legacy",
@@ -163,7 +162,7 @@ static void deletion_cases(struct dp_plan *plan,char reason[160])
         assert(!dp_parse(plan,"synthetic.inf",&device,2,fetch_changed,NULL,reason));
         assert(param(&plan->manifest,"adapter/Legacy\\Child","Old"));
         for(unsigned j=0;j<plan->manifest.parameter_count;j++) {
-            const struct ndp_parameter *p=ndp_parameter_at(&plan->manifest,j);
+            const struct ndp_value_view *p=ndp_value_ref(&plan->manifest,j);
             assert(strcmp(p->key,"adapter/Legacy") || strcmp(p->name,"Old"));
         }
         free(accepted);
@@ -190,7 +189,10 @@ static int same_except_inf(const struct dp_plan *plan,const struct dp_plan *base
      * transaction; they are the only other difference these cases allow. */
     copy->manifest.service_delete_count=baseline->manifest.service_delete_count;
     memcpy(copy->manifest.service_deletes,baseline->manifest.service_deletes,sizeof(copy->manifest.service_deletes));
-    int same=found==1 && !memcmp(copy,baseline,sizeof(*copy));free(copy);return same;
+    /* The plans up to the end of their manifest records (NDP v8: the tail
+     * room past the record is not part of either). */
+    int same=found==1 && copy->manifest.size==baseline->manifest.size &&
+             !memcmp(copy,baseline,offsetof(struct dp_plan,manifest)+copy->manifest.size);free(copy);return same;
 }
 static void good_same(struct dp_plan *plan,const struct dp_plan *baseline,char reason[160],const char *needle,const char *replacement)
 {
@@ -284,7 +286,7 @@ static void global_registry_cases(struct dp_plan *plan,char reason[160])
     char *text=malloc(strlen(base)+sizeof(sections));assert(text);strcpy(text,base);strcat(text,sections);free(base);changed=text;
     assert(!dp_parse(plan,"synthetic.inf",&device,2,fetch_changed,NULL,reason));
     assert(plan->manifest.version==NDP_VERSION && plan->manifest.effect_count==7);
-    const struct ndp_reg_effect *e=plan->manifest.effects;
+    struct ndp_reg_effect e[7];for(unsigned i=0;i<7;i++) e[i]=ndp_test_reg_effect(ndp_effect_ref(&plan->manifest,i));
     /* DelReg phase first, including a present-but-empty name: default value,
      * distinct from omitting the third field (the complete subtree). */
     assert(e[0].root==NDP_HKLM && e[0].operation==NDP_REG_DELETE && !e[0].value.name[0]);
@@ -298,8 +300,8 @@ static void global_registry_cases(struct dp_plan *plan,char reason[160])
      * record-integrity check (preview tests below hash actual fixture files). */
     for(unsigned i=0;i<plan->manifest.file_count;i++) plan->manifest.files[i].bytes=1;
     ndp_seal(&plan->manifest);assert(ndp_manifest_valid(&plan->manifest));
-    plan->manifest.effects[2].value.data[0]^=1;assert(!ndp_manifest_valid(&plan->manifest));
-    plan->manifest.effects[2].value.data[0]^=1;
+    ndp_test_bytes(ndp_effect_ref(&plan->manifest,2)->value.data)[0]^=1;assert(!ndp_manifest_valid(&plan->manifest));
+    ndp_test_bytes(ndp_effect_ref(&plan->manifest,2)->value.data)[0]^=1;
     const char *bad_paths[]={"HKU,Software\\Model,Count,0x10001,-1", "HKLM,\\Software,Count,0x10001,1",
         "HKLM,Software\\\\Model,Count,0x10001,1", "HKLM,Software/Model,Count,0x10001,1",
         "HKLM,Software\\..\\Model,Count,0x10001,1", "HKLM,Software\\Model,Count,0x10045,1",
@@ -310,7 +312,7 @@ static void global_registry_cases(struct dp_plan *plan,char reason[160])
     }
     char *non_ascii=replace(text,"Association","Associ\xe9");changed=non_ascii;
     assert(!dp_parse(plan,"synthetic.inf",&device,2,fetch_changed,NULL,reason));
-    assert(!strcmp((char *)plan->manifest.effects[4].value.data,"Associ\xe9"));free(non_ascii);
+    assert(!strcmp((char *)(*ndp_effect_ref(&plan->manifest,4)).value.data,"Associ\xe9"));free(non_ascii);
     static const struct { const char *row;unsigned type,bytes;uint8_t data[32]; } typed[]={
         {"HKLM,Software\\Mod\xe9le,Gr\xf6\xdf,0x10000,one,two",NDP_MULTI_STRING,9,"one\0two\0"},
         {"HKLM,Software\\Model,Count,0x10000",NDP_MULTI_STRING,2,{0,0}},
@@ -324,7 +326,7 @@ static void global_registry_cases(struct dp_plan *plan,char reason[160])
     for(unsigned i=0;i<sizeof(typed)/sizeof(typed[0]);i++) {
         char *input=replace(text,"HKLM,Software\\Model,Count,0x10001,-1",typed[i].row);changed=input;
         assert(!dp_parse(plan,"synthetic.inf",&device,2,fetch_changed,NULL,reason));
-        const struct ndp_parameter *value=&plan->manifest.effects[2].value;
+        const struct ndp_value_view *value=&(*ndp_effect_ref(&plan->manifest,2)).value;
         assert(value->type==typed[i].type && value->bytes==typed[i].bytes && !memcmp(value->data,typed[i].data,value->bytes));
         for(unsigned j=0;j<plan->manifest.file_count;j++) plan->manifest.files[j].bytes=1;
         ndp_seal(&plan->manifest);assert(ndp_manifest_valid(&plan->manifest));free(input);
@@ -400,7 +402,7 @@ static void numeric_defaults(struct dp_plan *plan,char reason[160])
         if((!result)!=cases[i].valid) fprintf(stderr,"numeric default case %u: %s\n",i,reason);
         assert((!result)==cases[i].valid);
         if(!result) {
-            const struct ndp_parameter *p=param(&plan->manifest,"adapter/","Speed");
+            const struct ndp_value_view *p=param(&plan->manifest,"adapter/","Speed");
             assert(p->type==NDP_DWORD && p->bytes==4);
             for(unsigned j=0;j<4;j++) assert(p->data[j]==(uint8_t)(cases[i].bits>>(8*j)));
             assert(!strcmp((const char *)param(&plan->manifest,"adapter/Ndi\\Params\\Speed","default")->data,cases[i].value));
@@ -425,7 +427,7 @@ static void direct_dwords(struct dp_plan *plan,char reason[160])
         if((!result)!=cases[i].valid) fprintf(stderr,"direct DWORD case %u: %s\n",i,reason);
         assert((!result)==cases[i].valid);
         if(!result) {
-            const struct ndp_parameter *p=param(&plan->manifest,"adapter/","Count");
+            const struct ndp_value_view *p=param(&plan->manifest,"adapter/","Count");
             assert(p->type==NDP_DWORD && p->bytes==4);
             for(unsigned j=0;j<4;j++) assert(p->data[j]==(uint8_t)(cases[i].bits>>(8*j)));
         } else assert(*reason);
@@ -610,7 +612,7 @@ static void destination_cases(struct dp_plan *plan,char reason[160])
     assert(!strcmp(ndp_destination_name(m,0),m->files[0].name)); /* strict names keep the empty v6 form */
     assert(!strcmp(m->deletes[0].subdir,"Old Help") && !strcmp(m->deletes[0].name,"Read Me.txt"));
     /* The records the importer wrote validate once staging fills sizes. */
-    { struct ndp_manifest *sealed=malloc(sizeof(*sealed));assert(sealed);*sealed=*m;
+    { struct ndp_manifest *sealed=ndp_manifest_clone(m);assert(sealed);
       for(unsigned i=0;i<sealed->file_count;i++) if(!sealed->files[i].bytes) sealed->files[i].bytes=1;
       strcpy(sealed->reason,sealed->enabled?NDP_QUALIFIED:NDP_DISABLED);ndp_seal(sealed);
       if(!ndp_manifest_valid(sealed)) fprintf(stderr,"long-name manifest invalid\n");
@@ -663,7 +665,7 @@ int main(int argc,char **argv)
     char *text=malloc(strlen(base)+sizeof(optional));assert(text);strcpy(text,base);strcat(text,optional);free(base);changed=text;
     assert(!dp_parse(other,"synthetic.inf",&device,2,fetch_changed,NULL,reason));
     for(unsigned i=0;i<other->manifest.parameter_count;i++)
-        assert(strcmp(ndp_parameter_at(&other->manifest,i)->key,"adapter/") || strcmp(ndp_parameter_at(&other->manifest,i)->name,"NetworkAddress"));
+        assert(strcmp(ndp_value_ref(&other->manifest,i)->key,"adapter/") || strcmp(ndp_value_ref(&other->manifest,i)->name,"NetworkAddress"));
     char *required=replace(text,"NetworkAddress,optional,0,1","NetworkAddress,optional,0,0");changed=required;
     assert(!dp_parse(other,"synthetic.inf",&device,2,fetch_changed,NULL,reason));
     assert(param(&other->manifest,"adapter/","NetworkAddress")->bytes==1);free(required);
@@ -686,7 +688,7 @@ int main(int argc,char **argv)
     assert(!strcmp(plan->manifest.install,"Card.ntx86")); assert(!strcmp(plan->manifest.models,"Models.NTx86.5.2"));
     assert(!strcmp(plan->manifest.provider,"Synthetic Provider")); assert(!strcmp(plan->manifest.name,"Synthetic Adapter"));
     assert(!plan->manifest.enabled && !strcmp(plan->manifest.reason,NDP_DISABLED));
-    const struct ndp_parameter *v=param(&plan->manifest,"adapter/","Count"); assert(v->type==NDP_DWORD && v->bytes==4 && v->data[0]==42);
+    const struct ndp_value_view *v=param(&plan->manifest,"adapter/","Count"); assert(v->type==NDP_DWORD && v->bytes==4 && v->data[0]==42);
     v=param(&plan->manifest,"adapter/","Bytes"); assert(v->type==NDP_BINARY && v->bytes==3 && v->data[1]==255);
     v=param(&plan->manifest,"adapter/","Label"); assert(!strcmp((char *)v->data,"quoted; label, one"));
     assert(!strcmp((char *)param(&plan->manifest,"adapter/","Expanded")->data,"quoted; token, two"));

@@ -21,7 +21,7 @@ struct ndp_capture {
     char magic[4];                 /* "NDC1" */
     uint32_t version, size;
     uint8_t base_seal[32];         /* the INF-only manifest the run was prepared for */
-    uint32_t effect_count, private_count, dif_count, reserved;
+    uint32_t effect_count, private_count, dif_count, reserved;   /* reserved: NDC_REMOVAL or 0 */
     struct ndc_dif dif[NDC_DIF_MAX];
     /* Global changes: declared effects appended after the INF's own, with
      * inf = the package INF, section = "CoInstallers32", line = 1..n. */
@@ -33,4 +33,8 @@ _Static_assert(sizeof(struct ndc_private) == 460, "capture private record");
 _Static_assert(sizeof(struct ndp_capture) == 4 + 8 + 32 + 16 + NDC_DIF_MAX * 16 + NDP_EFFECTS * 632 + NDP_PARAMS * 460 + 32,
                "capture record layout");
 #define NDC_SECTION "CoInstallers32"
+/* fx-ndis round 14 (lead decision 5): a DIF_REMOVE run's record (global
+ * changes only, no private ones), applied by the removal's EXECUTE as
+ * unowned changes; never applicable to an installation. */
+#define NDC_REMOVAL 1u
 #endif

@@ -80,11 +80,6 @@ int ndp_long_relative(const char *p)
         p+=n+1;
     }
 }
-const char *ndp_destination_name(const struct ndp_manifest *m,unsigned i)
-{
-    if(!m || i>=m->file_count || i>=NDP_FILES) return NULL;
-    return m->version>=6 && m->destination_names[i][0]?m->destination_names[i]:m->files[i].name;
-}
 static int same_id(const char *a,const char *b)
 {
     while(*a && *b && lower((unsigned char)*a)==lower((unsigned char)*b)) { a++;b++; }
@@ -120,19 +115,16 @@ unsigned ndp_id_rank(const char *id,const struct ndp_device *d,unsigned compatib
     }
     return rank ? rank+(compatible?0u:16u) : 0;
 }
-size_t ndp_manifest_bytes(uint32_t version,uint32_t size)
-{
-    if(version==1 && size==NDP_V1_BYTES) return NDP_V1_BYTES;
-    if(version==2 && size==NDP_V2_BYTES) return NDP_V2_BYTES;
-    if(version==3 && size==NDP_V3_BYTES) return NDP_V3_BYTES;
-    if(version==4 && size==NDP_V4_BYTES) return NDP_V4_BYTES;
-    if(version==5 && size==NDP_V5_BYTES) return NDP_V5_BYTES;
-    if(version==6 && size==NDP_V6_BYTES) return NDP_V6_BYTES;
-    return version==NDP_VERSION && size==sizeof(struct ndp_manifest)?size:0;
-}
 int ndp_registry_copy(const struct ndp_manifest *m,size_t offset,void *out,size_t bytes)
 {
-    if(!m || !ndp_parameter_limit(m->version) || m->parameter_count>ndp_parameter_limit(m->version) || (!out && bytes)) return 0;
+    if(!m || (!out && bytes)) return 0;
+    if(m->version==8) {
+        size_t total=ndp_registry_bytes(m);const uint8_t *from=ndp_registry_tail(m);
+        if(!from || offset>total || bytes>total-offset) return 0;
+        if(bytes) memcpy(out,from+offset,bytes);
+        return 1;
+    }
+    if(!ndp_parameter_limit(m->version) || m->parameter_count>ndp_parameter_limit(m->version)) return 0;
     size_t total=m->parameter_count*sizeof(struct ndp_parameter);
     if(offset>total || bytes>total-offset) return 0;
     uint8_t *dest=out;
@@ -165,58 +157,97 @@ int ndp_registry_path(const char *s)
     }
     return component!=0;
 }
-int ndp_effect_valid(const struct ndp_reg_effect *e)
+/* The fixed string fields of a view are the record arrays they point into:
+ * key[128], name[64], inf[64], section[96]. */
+int ndp_effect_view_valid(const struct ndp_effect_view *e,uint32_t version)
 {
+    uint32_t limit=version>=8?NDP_VALUE_MAX:NDP_DATA;
     if(!e || e->root<NDP_HKLM || e->root>NDP_HKCR ||
        e->operation<NDP_REG_SET || e->operation>NDP_REG_BITS ||
        (e->flags&~(e->operation==NDP_REG_BITS?NDP_REG_SETBITS:NDP_REG_NOCLOBBER|NDP_REG_APPEND|NDP_REG_OVERWRITE)) ||
        (e->flags&(NDP_REG_NOCLOBBER|NDP_REG_OVERWRITE))==(NDP_REG_NOCLOBBER|NDP_REG_OVERWRITE) ||
-       !terminated(e->value.key,sizeof(e->value.key)) || (e->value.key[0] && !ndp_registry_path(e->value.key)) ||
-       !terminated(e->value.name,sizeof(e->value.name)) ||
-       !terminated(e->inf,sizeof(e->inf)) || !ndp_component(e->inf) ||
-       !terminated(e->section,sizeof(e->section)) || !e->section[0] || !e->line) return 0;
-    if(!ciuki_reg_ansi_name(e->value.name,sizeof(e->value.name))) return 0;
+       !terminated(e->value.key,128) || (e->value.key[0] && !ndp_registry_path(e->value.key)) ||
+       !terminated(e->value.name,64) ||
+       !terminated(e->inf,64) || !ndp_component(e->inf) ||
+       !terminated(e->section,96) || !e->section[0] || !e->line || e->value.bytes>limit) return 0;
+    if(!ciuki_reg_ansi_name(e->value.name,64)) return 0;
     if(e->operation==NDP_REG_BITS)
         return e->value.type==NDP_BINARY && e->value.bytes==2;
-    if(e->operation==NDP_REG_REMOVE_STRING)
-        return !e->flags && e->value.type==NDP_STRING && ndp_data_valid(NDP_STRING,e->value.data,e->value.bytes) &&
-               strlen((const char *)e->value.data)+1==e->value.bytes;
+    const uint8_t *data=e->value.data;uint32_t bytes=e->value.bytes;
+    if(e->operation==NDP_REG_REMOVE_STRING) {
+        if(e->flags || e->value.type!=NDP_STRING || !ndp_value_valid(NDP_STRING,data,bytes)) return 0;
+        for(uint32_t i=0;i+1<bytes;i++) if(!data[i]) return 0;
+        return 1;
+    }
     if(e->operation!=NDP_REG_SET)
-        return !e->flags && !e->value.type && !e->value.bytes &&
+        return !e->flags && !e->value.type && !bytes &&
                (e->operation==NDP_REG_DELETE || !e->value.name[0]);
-    const struct ndp_parameter *p=&e->value;
-    if((e->flags&NDP_REG_APPEND) && p->type!=NDP_MULTI_STRING) return 0;
-    return ndp_data_valid(p->type,p->data,p->bytes);
+    if((e->flags&NDP_REG_APPEND) && e->value.type!=NDP_MULTI_STRING) return 0;
+    return ndp_value_valid(e->value.type,data,bytes);
+}
+static void effect_view(const struct ndp_reg_effect *e,struct ndp_effect_view *v)
+{
+    v->root=e->root;v->operation=e->operation;v->flags=e->flags;v->line=e->line;v->inf=e->inf;v->section=e->section;
+    v->value.key=e->value.key;v->value.name=e->value.name;v->value.type=e->value.type;
+    v->value.bytes=e->value.bytes;v->value.data=e->value.data;
+}
+int ndp_effect_valid(const struct ndp_reg_effect *e)
+{
+    if(!e) return 0;
+    struct ndp_effect_view v;effect_view(e,&v);
+    return ndp_effect_view_valid(&v,7);
+}
+/* In place in out[0..cap): the result is built after a copy of base, and
+ * out may not alias the inputs. Nothing beyond the result is promised on
+ * refusal (callers discard out then). */
+int ndp_multi_append_into(const uint8_t *base,uint32_t base_bytes,const uint8_t *value,uint32_t value_bytes,
+                          uint8_t *out,uint32_t cap,uint32_t *bytes)
+{
+    if(!base || !value || !out || !bytes || cap<2 || cap>NDP_VALUE_MAX || base_bytes>cap ||
+       !ndp_value_valid(NDP_MULTI_STRING,base,base_bytes) || !ndp_value_valid(NDP_MULTI_STRING,value,value_bytes)) return 0;
+    memmove(out,base,base_bytes);
+    size_t end=base[0]?base_bytes-1:0;out[end]=0;
+    for(size_t at=0;value[at];) {
+        size_t n=strlen((const char *)value+at)+1;int found=0;
+        for(size_t i=0;i<end;i+=strlen((const char *)out+i)+1)
+            if(ciuki_ndis_ansi_compare((const char *)out+i,(const char *)value+at,0)) { found=1;break; }
+        if(!found) {
+            if(n+1>cap-end) return 0;
+            memcpy(out+end,value+at,n);end+=n;out[end]=0;
+        }
+        at+=n;
+    }
+    if(!end) { out[0]=0;out[1]=0; }
+    *bytes=(uint32_t)(end?end+1:2);return 1;
+}
+int ndp_multi_remove_into(const uint8_t *base,uint32_t base_bytes,const char *remove,uint8_t *out,uint32_t cap,uint32_t *bytes)
+{
+    if(!base || !remove || !out || !bytes || cap<2 || cap>NDP_VALUE_MAX || base_bytes>cap ||
+       !ndp_value_valid(NDP_MULTI_STRING,base,base_bytes)) return 0;
+    size_t end=0;
+    for(size_t at=0;base[at];) {
+        size_t n=strlen((const char *)base+at)+1;
+        if(!ciuki_ndis_ansi_compare((const char *)base+at,remove,0)) { memmove(out+end,base+at,n);end+=n; }
+        at+=n;
+    }
+    out[end]=0;if(!end) out[1]=0;
+    *bytes=(uint32_t)(end?end+1:2);return 1;
 }
 int ndp_multi_append(const uint8_t *base,uint32_t base_bytes,const uint8_t *value,uint32_t value_bytes,
                      uint8_t out[NDP_DATA],uint32_t *bytes)
 {
     if(!base || !value || !out || !bytes || !ndp_data_valid(NDP_MULTI_STRING,base,base_bytes) ||
        !ndp_data_valid(NDP_MULTI_STRING,value,value_bytes)) return 0;
-    uint8_t work[NDP_DATA]={0};memcpy(work,base,base_bytes);
-    size_t end=base[0]?base_bytes-1:0;
-    for(size_t at=0;value[at];) {
-        size_t n=strlen((const char *)value+at)+1;int found=0;
-        for(size_t i=0;i<end;i+=strlen((const char *)work+i)+1)
-            if(ciuki_ndis_ansi_compare((const char *)work+i,(const char *)value+at,0)) { found=1;break; }
-        if(!found) {
-            if(n+1>NDP_DATA-end) return 0;
-            memcpy(work+end,value+at,n);end+=n;work[end]=0;
-        }
-        at+=n;
-    }
-    *bytes=(uint32_t)(end?end+1:2);memcpy(out,work,NDP_DATA);return 1;
+    uint8_t work[NDP_DATA]={0};uint32_t n;
+    if(!ndp_multi_append_into(base,base_bytes,value,value_bytes,work,NDP_DATA,&n)) return 0;
+    memcpy(out,work,NDP_DATA);*bytes=n;return 1;
 }
 int ndp_multi_remove(const uint8_t *base,uint32_t base_bytes,const char *remove,uint8_t out[NDP_DATA],uint32_t *bytes)
 {
     if(!base || !remove || !out || !bytes || !ndp_data_valid(NDP_MULTI_STRING,base,base_bytes)) return 0;
-    uint8_t work[NDP_DATA]={0};size_t end=0;
-    for(size_t at=0;base[at];) {
-        size_t n=strlen((const char *)base+at)+1;
-        if(!ciuki_ndis_ansi_compare((const char *)base+at,remove,0)) { memcpy(work+end,base+at,n);end+=n; }
-        at+=n;
-    }
-    *bytes=(uint32_t)(end?end+1:2);memcpy(out,work,NDP_DATA);return 1;
+    uint8_t work[NDP_DATA]={0};uint32_t n;
+    if(!ndp_multi_remove_into(base,base_bytes,remove,work,NDP_DATA,&n)) return 0;
+    memcpy(out,work,NDP_DATA);*bytes=n;return 1;
 }
 static int zero(const void *p,size_t n) { const uint8_t *b=p;for(size_t i=0;i<n;i++) if(b[i]) return 0;return 1; }
 static int optional_relative(const char *s,size_t n) { return terminated(s,n) && (!*s || ndp_relative(s)); }
@@ -311,6 +342,13 @@ static int helpers_valid(const struct ndp_manifest *m)
            !terminated(h->entry,sizeof(h->entry)) || !ndp_helper_entry(h->entry)) return 0;
         for(unsigned j=0;j<i;j++)
             if(m->helpers[j].file==h->file && same_id(m->helpers[j].entry,h->entry)) return 0;
+        /* v8 (lead decision 8): every helper comes from the CoInstallers
+         * section, a DDInstall AddReg line, or both. */
+        if(m->version>=8 && !ndp_helper_phases(m,i)) return 0;
+    }
+    if(m->version>=8) {
+        struct ndp_tail_layout l;
+        if(!ndp_tail_layout(m,&l) || (m->helper_count<NDP_HELPERS && (l.head->helper_phases>>(2*m->helper_count)))) return 0;
     }
     return m->helper_count || zero(m->capture_seal,sizeof(m->capture_seal));
 }
@@ -331,18 +369,46 @@ static void manifest_hash(const struct ndp_manifest *m,uint8_t hash[32])
     sha256_final(&ctx,hash);
 }
 void ndp_seal(struct ndp_manifest *m) { manifest_hash(m,m->seal); }
+/* v8: the in-place v7 arrays are zero, the tail regions are exactly the
+ * record length, each datum sits at its canonical offset and padding is
+ * zero, so one manifest has one byte image (and one seal). */
+static int tail_valid(const struct ndp_manifest *m)
+{
+    struct ndp_tail_layout l;
+    if(!ndp_tail_layout(m,&l) || !zero(l.head->reserved,sizeof(l.head->reserved))) return 0;
+    if(!zero(m->parameters,sizeof(m->parameters)) || !zero(m->effects,sizeof(m->effects)) ||
+       !zero(m->extra_parameters,sizeof(m->extra_parameters))) return 0;
+    for(unsigned pass=0;pass<2;pass++) {
+        unsigned count=pass?m->effect_count:m->parameter_count;uint32_t at=0,pool=pass?l.head->effect_pool:l.head->value_pool;
+        const uint8_t *data=pass?l.effect_pool:l.value_pool;
+        for(unsigned i=0;i<count;i++) {
+            const struct ndp_value *v=pass?&l.effects[i].value:&l.values[i];
+            if(v->offset!=at || v->reserved || v->bytes>NDP_VALUE_MAX || ndp_pad4(v->bytes)>pool-at) return 0;
+            if(!zero(data+at+v->bytes,ndp_pad4(v->bytes)-v->bytes)) return 0;
+            at+=ndp_pad4(v->bytes);
+        }
+        if(at!=pool) return 0;
+    }
+    return 1;
+}
 int ndp_manifest_valid(const struct ndp_manifest *m)
 {
     uint8_t hash[32];
     if (!m || !ndp_manifest_bytes(m->version,m->size) || m->enabled>1 ||
-        !m->file_count || m->file_count>NDP_FILES || m->parameter_count>ndp_parameter_limit(m->version) || m->binary>=m->file_count) return 0;
-    if(m->effect_count>NDP_EFFECTS || (m->version==1 && m->effect_count)) return 0;
+        !m->file_count || m->file_count>NDP_FILES || m->binary>=m->file_count) return 0;
+    if(m->version<=7 && (m->parameter_count>ndp_parameter_limit(m->version) || m->effect_count>NDP_EFFECTS)) return 0;
+    if(m->version==1 && m->effect_count) return 0;
+    if(m->version>=8 && !tail_valid(m)) return 0;
     if(m->version>=4 && !ciuki_ansi_locale_page(m->language)) return 0;
-    const uint8_t *extension=(const uint8_t *)m+m->size;
-    for(size_t i=0;i<sizeof(*m)-m->size;i++) if(extension[i]) return 0;
-    for(unsigned i=0;i<m->effect_count;i++)
-        if(!ndp_effect_valid(&m->effects[i]) ||
-           (m->version<4 && (m->effects[i].operation==NDP_REG_BITS || !ndp_legacy_type(m->effects[i].value.type)))) return 0;
+    if(m->size<sizeof(*m)) {
+        const uint8_t *extension=(const uint8_t *)m+m->size;
+        for(size_t i=0;i<sizeof(*m)-m->size;i++) if(extension[i]) return 0;
+    }
+    for(unsigned i=0;i<m->effect_count;i++) {
+        struct ndp_effect_view e;
+        if(!ndp_effect_at(m,i,&e) || !ndp_effect_view_valid(&e,m->version) ||
+           (m->version<4 && (e.operation==NDP_REG_BITS || !ndp_legacy_type(e.value.type)))) return 0;
+    }
 #define CHECK(f) if(!terminated(m->f,sizeof(m->f))) return 0
     CHECK(package); CHECK(inf); CHECK(models); CHECK(install); CHECK(services); CHECK(service);
     CHECK(hardware_id); CHECK(name); CHECK(provider); CHECK(driver_version); CHECK(reason);
@@ -360,43 +426,57 @@ int ndp_manifest_valid(const struct ndp_manifest *m)
     }
     if(!file_effects_valid(m) || !helpers_valid(m)) return 0;
     for(unsigned i=0;i<m->parameter_count;i++) {
-        const struct ndp_parameter *p=ndp_parameter_at(m,i);
-        if(!terminated(p->key,sizeof(p->key)) || !terminated(p->name,sizeof(p->name))) return 0;
-        if(p->type==NDP_PRIVATE_KEY) {
+        struct ndp_value_view p;
+        if(!ndp_value_at(m,i,&p) || !terminated(p.key,128) || !terminated(p.name,64)) return 0;
+        if(p.type==NDP_PRIVATE_KEY) {
             /* v7 (round 13): device/, the device instance key a
              * co-installer writes (SetupDiOpenDevRegKey DIREG_DEV). */
-            const char *path=!strncmp(p->key,"adapter/",8)?p->key+8:
-                             !strncmp(p->key,"service/",8)?p->key+8:
-                             !strncmp(p->key,"eventlog/",9)?p->key+9:
-                             m->version>=7 && !strncmp(p->key,"device/",7)?p->key+7:NULL;
+            const char *path=!strncmp(p.key,"adapter/",8)?p.key+8:
+                             !strncmp(p.key,"service/",8)?p.key+8:
+                             !strncmp(p.key,"eventlog/",9)?p.key+9:
+                             m->version>=7 && !strncmp(p.key,"device/",7)?p.key+7:NULL;
             if(!path || !ndp_registry_path(path)) return 0;
-            if(m->version==1 || !*path || p->name[0] || p->bytes) return 0;
-            for(unsigned j=0;j<sizeof(p->data);j++) if(p->data[j]) return 0;
-        } else if((m->version<4 && !ndp_legacy_type(p->type)) ||
-                  (m->version==1 && (p->type==NDP_NONE || p->type==NDP_EXPAND_STRING)) ||
-                  !ndp_data_valid(p->type,p->data,p->bytes)) return 0;
+            if(m->version==1 || !*path || p.name[0] || p.bytes) return 0;
+            if(m->version<=7 && !zero(ndp_parameter_at(m,i)->data,NDP_DATA)) return 0;
+        } else if((m->version<4 && !ndp_legacy_type(p.type)) ||
+                  (m->version==1 && (p.type==NDP_NONE || p.type==NDP_EXPAND_STRING)) ||
+                  !(m->version>=8?ndp_value_valid(p.type,p.data,p.bytes):ndp_data_valid(p.type,p.data,p.bytes))) return 0;
         for(unsigned j=0;j<i;j++) {
-            const struct ndp_parameter *before=ndp_parameter_at(m,j);
-            if(ciuki_ndis_ansi_compare(p->key,before->key,0) && ciuki_ndis_ansi_compare(p->name,before->name,0) &&
-               (p->type==NDP_PRIVATE_KEY)==(before->type==NDP_PRIVATE_KEY)) return 0;
+            struct ndp_value_view before;
+            if(!ndp_value_at(m,j,&before)) return 0;
+            if(ciuki_ndis_ansi_compare(p.key,before.key,0) && ciuki_ndis_ansi_compare(p.name,before.name,0) &&
+               (p.type==NDP_PRIVATE_KEY)==(before.type==NDP_PRIVATE_KEY)) return 0;
         }
     }
     manifest_hash(m,hash);
     return !memcmp(hash,m->seal,32);
 }
-int ndp_read_manifest(struct ndp_manifest *m,const char *name,ndp_reader read,void *ctx)
+size_t ndp_read_size(const char *name,ndp_reader read,void *ctx)
 {
-    if(!m || !name || !read) return 0;
+    uint32_t head[2];size_t at=0;
+    if(!name || !read) return 0;
+    while(at<sizeof(head)) {
+        size_t got=0;
+        if(read(ctx,name,(uint32_t)at,(uint8_t *)head+at,sizeof(head)-at,&got) || !got || got>sizeof(head)-at) return 0;
+        at+=got;
+    }
+    return ndp_manifest_bytes(head[0],head[1]);
+}
+int ndp_read_manifest_into(struct ndp_manifest *m,size_t capacity,const char *name,ndp_reader read,void *ctx)
+{
+    if(!m || !name || !read || capacity<sizeof(*m)) return 0;
     memset(m,0,sizeof(*m));size_t at=0,bytes=8;
     while(at<bytes) {
         size_t got=0;
         if(read(ctx,name,(uint32_t)at,(uint8_t *)m+at,bytes-at,&got) || !got || got>bytes-at) return 0;
         at+=got;
-        if(at==8) { bytes=ndp_manifest_bytes(m->version,m->size);if(!bytes) return 0; }
+        if(at==8) { bytes=ndp_manifest_bytes(m->version,m->size);if(!bytes || bytes>capacity) return 0; }
     }
     uint8_t extra;size_t got=0;
     return !read(ctx,name,(uint32_t)bytes,&extra,1,&got) && !got && ndp_manifest_valid(m);
 }
+int ndp_read_manifest(struct ndp_manifest *m,const char *name,ndp_reader read,void *ctx)
+{ return ndp_read_manifest_into(m,sizeof(*m),name,read,ctx); }
 int ndp_manifest_local_only(const struct ndp_manifest *m)
 {
     if(!m || m->effect_count) return 0;
@@ -423,7 +503,7 @@ int ndp_verify(const struct ndp_manifest *m,const struct ndp_device *d,ndp_reade
         if(memcmp(digest,m->files[i].hash,32)) return 0;
     }
     /* The driver's private registry key is committed with its manifest. */
-    size_t registry_bytes=m->parameter_count*sizeof(m->parameters[0]),at=0;
+    size_t registry_bytes=ndp_registry_bytes(m),at=0;
     uint8_t block[512],expected[512];
     while(at<registry_bytes) {
         size_t got=0,want=registry_bytes-at;
@@ -449,3 +529,150 @@ int ndp_verify(const struct ndp_manifest *m,const struct ndp_device *d,ndp_reade
     }
     return 1;
 }
+#if __STDC_HOSTED__ || defined(__CIUKIOS__)
+#include <stdlib.h>
+#include <errno.h>
+/* ---- v8 builder (fx-ndis round 14) ---- */
+static size_t build_bytes(const struct ndp_build *b)
+{
+    size_t total=NDP_V7_BYTES+sizeof(struct ndp_tail);
+    total+=(size_t)b->count*sizeof(struct ndp_value)+(size_t)b->effect_count*sizeof(struct ndp_effect);
+    for(unsigned i=0;i<b->count;i++) total+=ndp_pad4(b->values[i].bytes);
+    for(unsigned i=0;i<b->effect_count;i++) total+=ndp_pad4(b->effects[i].value.bytes);
+    return total;
+}
+static int entry_set(struct ndp_entry *e,const char *key,const char *name,uint32_t type,const uint8_t *data,uint32_t bytes)
+{
+    if(!key || !name || strlen(key)>=sizeof(e->key) || strlen(name)>=sizeof(e->name) || bytes>NDP_VALUE_MAX || (bytes && !data))
+        return bytes>NDP_VALUE_MAX?-E2BIG:-EINVAL;
+    uint8_t *copy=NULL;
+    if(bytes) { copy=malloc(bytes);if(!copy) return -ENOMEM;memcpy(copy,data,bytes); }
+    char k[128],n[64];strcpy(k,key);strcpy(n,name);   /* key/name may alias e */
+    free(e->data);memset(e,0,sizeof(*e));
+    strcpy(e->key,k);strcpy(e->name,n);e->type=type;e->bytes=bytes;e->data=copy;
+    return 0;
+}
+int ndp_build_put(struct ndp_build *b,unsigned index,const char *key,const char *name,uint32_t type,const uint8_t *data,uint32_t bytes)
+{
+    if(!b || index>b->count) return -EINVAL;
+    if(index==b->count) {
+        if(b->count==b->cap) {
+            unsigned cap=b->cap?b->cap*2:64;
+            if(cap>(1u<<20)) return -E2BIG;
+            struct ndp_entry *grown=realloc(b->values,cap*sizeof(*grown));if(!grown) return -ENOMEM;
+            b->values=grown;b->cap=cap;
+        }
+        memset(&b->values[b->count],0,sizeof(b->values[0]));
+        int e=entry_set(&b->values[b->count],key,name,type,data,bytes);if(e) return e;
+        b->count++;
+        if(build_bytes(b)>NDP_MANIFEST_MAX) { ndp_build_erase(b,b->count-1);return -E2BIG; }
+        return 0;
+    }
+    uint32_t old=b->values[index].bytes;
+    if(build_bytes(b)-ndp_pad4(old)+ndp_pad4(bytes)>NDP_MANIFEST_MAX) return -E2BIG;
+    return entry_set(&b->values[index],key,name,type,data,bytes);
+}
+void ndp_build_erase(struct ndp_build *b,unsigned index)
+{
+    if(!b || index>=b->count) return;
+    free(b->values[index].data);
+    memmove(&b->values[index],&b->values[index+1],(b->count-index-1)*sizeof(b->values[0]));
+    b->count--;memset(&b->values[b->count],0,sizeof(b->values[0]));
+}
+int ndp_build_effect(struct ndp_build *b,const struct ndp_effect_view *v)
+{
+    if(!b || !v || !v->inf || !v->section || strlen(v->inf)>=64 || strlen(v->section)>=96) return -EINVAL;
+    if(b->effect_count==b->effect_cap) {
+        unsigned cap=b->effect_cap?b->effect_cap*2:32;
+        if(cap>(1u<<20)) return -E2BIG;
+        struct ndp_entry_effect *grown=realloc(b->effects,cap*sizeof(*grown));if(!grown) return -ENOMEM;
+        b->effects=grown;b->effect_cap=cap;
+    }
+    struct ndp_entry_effect *e=&b->effects[b->effect_count];memset(e,0,sizeof(*e));
+    e->root=v->root;e->operation=v->operation;e->flags=v->flags;e->line=v->line;
+    strcpy(e->inf,v->inf);strcpy(e->section,v->section);
+    int r=entry_set(&e->value,v->value.key,v->value.name,v->value.type,v->value.data,v->value.bytes);if(r) return r;
+    b->effect_count++;
+    if(build_bytes(b)>NDP_MANIFEST_MAX) { b->effect_count--;free(e->value.data);memset(e,0,sizeof(*e));return -E2BIG; }
+    return 0;
+}
+void ndp_build_free(struct ndp_build *b)
+{
+    if(!b) return;
+    for(unsigned i=0;i<b->count;i++) free(b->values[i].data);
+    for(unsigned i=0;i<b->effect_count;i++) free(b->effects[i].value.data);
+    free(b->values);free(b->effects);memset(b,0,sizeof(*b));
+}
+int ndp_build_load(struct ndp_build *b,const struct ndp_manifest *m)
+{
+    if(!b || !m) return -EINVAL;
+    ndp_build_free(b);
+    for(unsigned i=0;i<m->parameter_count;i++) {
+        struct ndp_value_view v;int e;
+        if(!ndp_value_at(m,i,&v)) { ndp_build_free(b);return -EILSEQ; }
+        if((e=ndp_build_put(b,b->count,v.key,v.name,v.type,v.data,v.bytes))) { ndp_build_free(b);return e; }
+    }
+    for(unsigned i=0;i<m->effect_count;i++) {
+        struct ndp_effect_view v;int e;
+        if(!ndp_effect_at(m,i,&v)) { ndp_build_free(b);return -EILSEQ; }
+        if((e=ndp_build_effect(b,&v))) { ndp_build_free(b);return e; }
+    }
+    b->helper_phases=0;
+    for(unsigned i=0;m->version>=7 && i<m->helper_count && i<NDP_HELPERS;i++) b->helper_phases|=ndp_helper_phases(m,i)<<(2*i);
+    return 0;
+}
+static void put_value(struct ndp_value *out,const struct ndp_entry *e,uint8_t *pool,uint32_t *at)
+{
+    memcpy(out->key,e->key,sizeof(out->key));memcpy(out->name,e->name,sizeof(out->name));
+    out->type=e->type;out->bytes=e->bytes;out->offset=*at;
+    if(e->bytes) memcpy(pool+*at,e->data,e->bytes);
+    *at+=ndp_pad4(e->bytes);
+}
+size_t ndp_build_bytes(const struct ndp_build *b) { return b?build_bytes(b):0; }
+int ndp_build_finish_into(const struct ndp_build *b,struct ndp_manifest *m,size_t capacity)
+{
+    if(!b || !m) return -EINVAL;
+    size_t total=build_bytes(b);
+    if(total>NDP_MANIFEST_MAX || total>capacity) return -E2BIG;
+    memset(m->parameters,0,sizeof(m->parameters));memset(m->effects,0,sizeof(m->effects));
+    memset(m->extra_parameters,0,sizeof(m->extra_parameters));
+    memset(NDP_TAIL_MUT(m),0,total-NDP_V7_BYTES);
+    m->version=8;m->size=(uint32_t)total;m->parameter_count=b->count;m->effect_count=b->effect_count;
+    struct ndp_tail *t=(struct ndp_tail *)NDP_TAIL_MUT(m);
+    struct ndp_value *values=(struct ndp_value *)(NDP_TAIL_MUT(m)+sizeof(*t));
+    uint8_t *pool=(uint8_t *)(values+b->count);uint32_t at=0;
+    for(unsigned i=0;i<b->count;i++) put_value(&values[i],&b->values[i],pool,&at);
+    t->value_pool=at;
+    struct ndp_effect *effects=(struct ndp_effect *)(pool+at);
+    uint8_t *effect_pool=(uint8_t *)(effects+b->effect_count);at=0;
+    for(unsigned i=0;i<b->effect_count;i++) {
+        const struct ndp_entry_effect *e=&b->effects[i];struct ndp_effect *r=&effects[i];
+        r->root=e->root;r->operation=e->operation;r->flags=e->flags;r->line=e->line;
+        memcpy(r->inf,e->inf,sizeof(r->inf));memcpy(r->section,e->section,sizeof(r->section));
+        put_value(&r->value,&e->value,effect_pool,&at);
+    }
+    t->effect_pool=at;t->helper_phases=b->helper_phases;
+    return 0;
+}
+int ndp_build_finish(const struct ndp_build *b,const struct ndp_manifest *header,struct ndp_manifest **out)
+{
+    if(!b || !header || !out) return -EINVAL;
+    *out=NULL;
+    size_t total=build_bytes(b);
+    if(total>NDP_MANIFEST_MAX) return -E2BIG;
+    struct ndp_manifest *m=calloc(1,total);if(!m) return -ENOMEM;
+    memcpy(m,header,NDP_V7_BYTES);
+    int e=ndp_build_finish_into(b,m,total);
+    if(e) { free(m);return e; }
+    *out=m;return 0;
+}
+struct ndp_manifest *ndp_manifest_clone(const struct ndp_manifest *m)
+{
+    size_t bytes=m?ndp_manifest_bytes(m->version,m->size):0;
+    if(!bytes) return NULL;
+    size_t cap=bytes<sizeof(*m)?sizeof(*m):bytes;
+    struct ndp_manifest *copy=calloc(1,cap);
+    if(copy) memcpy(copy,m,bytes);
+    return copy;
+}
+#endif

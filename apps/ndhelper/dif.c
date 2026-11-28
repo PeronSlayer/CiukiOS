@@ -7,6 +7,8 @@ int dif_device_coinstallers(uint32_t dif)
            dif!=DIF_REGISTER_COINSTALLERS;
 }
 uint32_t dif_run(const struct dif_ops *ops, uint32_t dif, struct dif_trace *t)
+{ return dif_run_mask(ops,dif,DIF_HELPER_REGISTERED|DIF_HELPER_INSTALLED,t); }
+uint32_t dif_run_mask(const struct dif_ops *ops, uint32_t dif, uint32_t mask, struct dif_trace *t)
 {
     struct dif_context context[DIF_HELPERS];
     int post[DIF_HELPERS];
@@ -19,6 +21,7 @@ uint32_t dif_run(const struct dif_ops *ops, uint32_t dif, struct dif_trace *t)
     uint32_t status=DIF_NO_ERROR;
     for(unsigned i=0;i<DIF_HELPERS;i++) { post[i]=0;context[i].post=0;context[i].result=0;context[i].private_data=0; }
     for(unsigned i=0;i<count;i++) {
+        if(ops->phases && !(ops->phases[i]&mask)) continue;   /* not in CoInstallers32 for this request */
         uint32_t r=ops->call(ops->ctx,i,dif,&context[i]);t->calls++;t->pre[i]=r;
         if(r==ERROR_DI_POSTPROCESSING_REQUIRED) { post[i]=1;continue; }
         if(r==DIF_NO_ERROR) continue;
@@ -48,13 +51,16 @@ uint32_t dif_run_sequence(const struct dif_ops *ops,int removal,struct dif_trace
      * is registered (CoInstallers32 is its default handler's value), so the
      * later requests reach none of them. */
     struct dif_ops none;none.ctx=ops?ops->ctx:0;none.count=0;none.call=ops?ops->call:0;none.handler=ops?ops->handler:0;
-    int registered=removal;
+    none.phases=0;
+    int registered=removal,installed=removal;
     for(unsigned i=0;i<n;i++) {
         uint32_t code=codes[i];
         /* After a failed request only the private-data release remains. */
         if(result!=DIF_NO_ERROR && code!=DIF_DESTROYPRIVATEDATA) continue;
-        uint32_t r=dif_run(!ops || registered || code==DIF_REGISTER_COINSTALLERS?ops:&none,code,&traces[done++]);
+        uint32_t mask=installed?DIF_HELPER_INSTALLED:DIF_HELPER_REGISTERED;
+        uint32_t r=dif_run_mask(!ops || registered || code==DIF_REGISTER_COINSTALLERS?ops:&none,code,mask,&traces[done++]);
         if(code==DIF_REGISTER_COINSTALLERS && r==DIF_NO_ERROR) registered=1;
+        if(code==DIF_INSTALLDEVICE && r==DIF_NO_ERROR) installed=1;
         if(code==DIF_REGISTER_COINSTALLERS || code==DIF_INSTALLINTERFACES || code==DIF_INSTALLDEVICE || code==DIF_REMOVE)
             if(result==DIF_NO_ERROR) result=r;
     }

@@ -163,23 +163,24 @@ static void ndtx_state(int installed)
     CHECK(!rb_ndp_open(&ndtx_broker,slot,0,&p));
     for(unsigned i=0;i<manifest->effect_count;i++) {
         struct ndp_reg_object object;struct ndp_reg_state state_;
-        CHECK(!ndp_reg_identity(&manifest->effects[i],1000,&object));CHECK(!p.io.read(p.io.ctx,&object,&state_));
+        struct ndp_reg_effect effect=ndp_test_reg_effect(ndp_effect_ref(manifest,i));   /* any version (round 14) */
+        CHECK(!ndp_reg_identity(&effect,1000,&object));CHECK(!p.io.read(p.io.ctx,&object,&state_));
         CHECK(state_.present==(uint32_t)installed);
         if(installed && !strcmp(object.name,"Bits"))
             CHECK(state_.type==NDP_BINARY && state_.bytes==3 && !memcmp(state_.data,"\x01\x7f\x92",3));
-        else if(installed) CHECK(state_.type==manifest->effects[i].value.type &&
-                                 state_.bytes==manifest->effects[i].value.bytes &&
-                                 !memcmp(state_.data,manifest->effects[i].value.data,state_.bytes));
+        else if(installed) CHECK(state_.type==effect.value.type &&
+                                 state_.bytes==effect.value.bytes &&
+                                 !memcmp(state_.data,effect.value.data,state_.bytes));
     }
     /* fx-ndis round 11: CopyFiles=@netdrv.sys without DestinationDirs is
      * the system directory (DIRID 11), applied and undone with the hives. */
     if(ndp_manifest_file_effects(manifest)) CHECK(kernel_exists("C:/Windows/SYSTEM/netdrv.sys")==(installed!=0));
     if(installed) {
         char path[256];snprintf(path,sizeof(path),"C:/System/drivers/%s/registry.ndp",manifest->package);
-        size_t bytes=manifest->parameter_count*sizeof(struct ndp_parameter),got=0,head=ndp_registry_head_bytes(manifest);
-        uint8_t *data=malloc(bytes);CHECK(data);
+        size_t bytes=ndp_registry_bytes(manifest),got=0;
+        uint8_t *data=malloc(bytes+1),*expected=malloc(bytes+1);CHECK(data && expected);
         CHECK(!kernel_read(path,data,bytes,&got) && got==bytes);
-        CHECK(!memcmp(data,manifest->parameters,head) && !memcmp(data+head,manifest->extra_parameters,bytes-head));free(data);
+        CHECK(ndp_registry_copy(manifest,0,expected,bytes) && !memcmp(data,expected,bytes));free(data);free(expected);
     }
     unsigned foreign=0;
     for(struct wr_value *v=ndtx_tree.roots[0]->values;v;v=v->next)
@@ -229,13 +230,13 @@ static void test_joined_ndis_transaction_codec(struct snapshot_link *link,unsign
     vfs_table_destroy(t);free(t);
     struct dp_plan *parsed=malloc(sizeof(*parsed));CHECK(parsed);make_manifest(0);char reason[160];
     CHECK(!dp_parse_language(parsed,"netdrv.inf",&manifest->device,2,0x410,ndtx_fetch,NULL,reason));
-    *manifest=parsed->manifest;manifest->enabled=0;strcpy(manifest->reason,NDP_DISABLED);
-    CHECK(manifest->parameter_count==NDP_PARAMS && manifest->language==0x410);
-    CHECK(!strcmp((const char *)ndp_parameter_at(manifest,0)->data,"%unexpanded%"));
-    CHECK(ndp_parameter_at(manifest,1)->type==NDP_BINARY && ndp_parameter_at(manifest,1)->bytes==2 &&
-          !memcmp(ndp_parameter_at(manifest,1)->data,"\x80\xff",2));
-    CHECK(manifest->effects[2].value.type==NDP_EXPAND_STRING &&
-          !strcmp((const char *)manifest->effects[2].value.data,"%SystemRoot%\\fixture.dll"));
+    memcpy(manifest,&parsed->manifest,parsed->manifest.size);manifest->enabled=0;strcpy(manifest->reason,NDP_DISABLED);
+    CHECK(manifest->version==NDP_VERSION && manifest->parameter_count==NDP_PARAMS && manifest->language==0x410);
+    CHECK(!strcmp((const char *)ndp_value_ref(manifest,0)->data,"%unexpanded%"));
+    CHECK(ndp_value_ref(manifest,1)->type==NDP_BINARY && ndp_value_ref(manifest,1)->bytes==2 &&
+          !memcmp(ndp_value_ref(manifest,1)->data,"\x80\xff",2));
+    CHECK(ndp_effect_ref(manifest,2)->value.type==NDP_EXPAND_STRING &&
+          !strcmp((const char *)ndp_effect_ref(manifest,2)->value.data,"%SystemRoot%\\fixture.dll"));
     memset(sources,0,sizeof(sources));
     for(unsigned i=0;i<manifest->file_count;i++) {
         const void *data=!strcmp(manifest->files[i].name,"netdrv.inf")?ndtx_inf_source:(const void *)driver_bytes;
@@ -324,23 +325,23 @@ static void test_joined_ndis_transaction_codec(struct snapshot_link *link,unsign
     }
     const char *replacement_cuts[]={NULL,"ownership-published","previous-detached","apply-durable","commit-durable","journal-retired"};
     unsigned replacement_cases=0;
-    struct ndp_manifest *original=malloc(sizeof(*original)),*prior=malloc(sizeof(*prior)),*observed=malloc(sizeof(*observed));
-    CHECK(original && prior && observed);*original=*manifest;
+    /* fx-ndis round 14: records of up to NDP_MANIFEST_MAX bytes (NDP v8). */
+    struct ndp_manifest *original=calloc(1,NDP_MANIFEST_MAX),*prior=calloc(1,NDP_MANIFEST_MAX),*observed=calloc(1,NDP_MANIFEST_MAX);
+    CHECK(original && prior && observed);memcpy(original,manifest,manifest->size);
     for(unsigned mode=0;!codec && mode<5;mode++) for(unsigned cut=0;cut<6;cut++) {
         if(mode==1 && cut==1) continue;
         ndtx_clear_hives();ndtx_step=ndtx_fail=ndtx_apply_fail=0;ndtx_start();ndtx_preference();
         unsigned slot;CHECK(!rb_connect(&ndtx_broker,1,&slot));
         if(mode>=2) {
-            *manifest=*original;manifest->version=mode-1;
-            manifest->size=mode==2?NDP_V1_BYTES:mode==3?NDP_V2_BYTES:NDP_V3_BYTES;manifest->effect_count=0;manifest->language=0;
+            ndp_test_legacy(manifest,original,mode-1);manifest->effect_count=0;manifest->language=0;
             if(mode<4) { manifest->parameter_count=NDP_LEGACY_PARAMS;memset(manifest->extra_parameters,0,sizeof(manifest->extra_parameters)); }
             memset(manifest->effects,0,sizeof(manifest->effects));
             /* fx-ndis round 11: v1-v3 records end before the v5 file effects. */
             memset((uint8_t *)manifest+NDP_V4_BYTES,0,sizeof(*manifest)-NDP_V4_BYTES);ndp_seal(manifest);
-            CHECK(!install(&admin,root,reason));*manifest=*original;
+            CHECK(!install(&admin,root,reason));memcpy(manifest,original,original->size);
         } else CHECK(!ndtx_execute(slot,input,bytes));
         char path[256];snprintf(path,sizeof(path),"C:/System/drivers/%s/manifest.ndp",manifest->package);
-        size_t got=0;memset(prior,0,sizeof(*prior));CHECK(!kernel_read(path,prior,sizeof(*prior),&got) && got==prior->size);
+        size_t got=0;memset(prior,0,NDP_MANIFEST_MAX);CHECK(!kernel_read(path,prior,NDP_MANIFEST_MAX,&got) && got==prior->size);
         uint8_t removal[64]={0};rb_put32(removal,1);rb_put32(removal+4,1);rb_put32(removal+8,32);memcpy(removal+32,&manifest->device,32);
         pack_cut_step=replacement_cuts[cut];pack_cut_hit=false;
         int e=ndtx_execute(slot,mode==1?removal:input,mode==1?sizeof(removal):bytes);
@@ -349,8 +350,8 @@ static void test_joined_ndis_transaction_codec(struct snapshot_link *link,unsign
         int forward=!cut || cut>=4,installed=mode==1?!forward:mode>=2?forward:1;
         ndtx_state(installed);
         if(!forward) {
-            memset(observed,0,sizeof(*observed));CHECK(!kernel_read(path,observed,sizeof(*observed),&got));
-            CHECK(got==prior->size && !memcmp(observed,prior,sizeof(*prior)));
+            memset(observed,0,NDP_MANIFEST_MAX);CHECK(!kernel_read(path,observed,NDP_MANIFEST_MAX,&got));
+            CHECK(got==prior->size && !memcmp(observed,prior,prior->size));
         }
         CHECK(!rb_connect(&ndtx_broker,1,&slot));
         if(kernel_exists(path)) CHECK(!ndtx_execute(slot,removal,sizeof(removal)));

@@ -1,4 +1,5 @@
 #include <ciuki/desktop.h>
+#include "ndp_views.h"
 #include <ciuki/kheap_limits.h>
 /* Real package admission with synthetic VFS/PCI/qualification services.
  * SPDX-License-Identifier: GPL-2.0-only */
@@ -17,6 +18,8 @@ bool system_device_allowed(uint32_t id,const char *driver)
 { assert(id==0x10018); return profile_enabled && (!profile_driver || !driver || !strcmp(profile_driver,driver)); }
 static struct storage storage;
 static struct ndp_manifest manifest;
+/* fx-ndis round 14: the record the store serves (the v7 fixture, or its v8 form). */
+static const struct ndp_manifest *served=&manifest;
 static struct ndp_reg_ledger ownership;
 static int missing_ownership,tamper_ownership;
 static struct pci_func pci={.bus=0,.dev=3,.fn=0,.vendor=0x1234,.device=0x5678,.sub_vendor=0x1111,.sub_device=0x2222,.revision=7,.class_code=2};
@@ -83,9 +86,11 @@ int vfs_read(struct vfs_table *t,int fd,void *out,size_t cap,size_t *got)
     (void)t; assert(handles[fd].live); if(fail_read) return -1;
     struct handle *h=&handles[fd]; const void *data; size_t n;
     switch(h->file) {
-    case 0: data=&manifest; n=sizeof(manifest); if(extra_manifest && h->at==n) { *(unsigned char *)out=1; *got=1; return 0; } break;
+    case 0: data=served; n=served->size; if(extra_manifest && h->at==n) { *(unsigned char *)out=1; *got=1; return 0; } break;
     case 1: data=binary; n=sizeof(binary); break;
-    case 2: data=manifest.parameters; n=manifest.parameter_count*sizeof(manifest.parameters[0]); break;
+    case 2: n=ndp_registry_bytes(served);*got=h->at>=n?0:n-h->at;if(*got>cap) *got=cap;
+            assert(ndp_registry_copy(served,h->at,out,*got));if(*got && tamper_registry) *(uint8_t *)out^=1;
+            h->at+=*got;return 0;
     case 5: data=&ownership;n=sizeof(ownership);break;
     default: data=inf; n=sizeof(inf); break;
     }
@@ -102,7 +107,7 @@ static int admit(const struct pci_func *p,const uint8_t *seal)
 int main(void)
 {
     storage.ready=true; native.pci=pci;
-    manifest.version=NDP_VERSION; manifest.size=sizeof(manifest); manifest.language=0x0409;manifest.enabled=1; manifest.file_count=2; manifest.binary=0;
+    manifest.version=7; manifest.size=NDP_V7_BYTES;   /* the v7 in-place layout; v8 below */ manifest.language=0x0409;manifest.enabled=1; manifest.file_count=2; manifest.binary=0;
     manifest.device=(struct ndp_device){0,3,0,0x1234,0x5678,0x1111,0x2222,7};
     strcpy(manifest.package,"synthetic-00-03-0"); strcpy(manifest.inf,"synthetic.inf"); strcpy(manifest.service,"Synthetic");
     strcpy(manifest.files[0].name,"mini.sys"); manifest.files[0].bytes=sizeof(binary); sha256(binary,sizeof(binary),manifest.files[0].hash);
@@ -157,6 +162,25 @@ int main(void)
     native_match=true;assert(!admit(NULL,NULL));native_match=false;
     assert(admit(NULL,NULL));
     puts("PASS bound NDIS effects: ledger required, exact ownership bytes, pending/live-writer/native priority refusal");
+    /* fx-ndis round 14 (NDP v8): the same package as a variable-length
+     * record (a 300-byte value, more values than the v7 record held) is read
+     * at its own length and admitted with its bound ledger. */
+    {
+        struct ndp_build b={0};assert(!ndp_build_load(&b,&manifest));
+        char text[300];memset(text,'v',299);text[299]=0;
+        assert(!ndp_build_put(&b,b.count,"adapter/","Long",NDP_STRING,(const uint8_t *)text,300));
+        for(unsigned i=0;i<200;i++) { char name[16];uint8_t v[4]={(uint8_t)i};snprintf(name,sizeof(name),"N%u",i);
+                                      assert(!ndp_build_put(&b,b.count,"adapter/",name,NDP_DWORD,v,4)); }
+        struct ndp_manifest *v8=NULL;assert(!ndp_build_finish(&b,&manifest,&v8));ndp_build_free(&b);
+        memset(v8->ownership_hash,0,32);ndp_seal(v8);assert(ndp_manifest_valid(v8) && v8->version==8);
+        assert(!ndp_reg_bind(v8,&ownership));served=v8;
+        assert(admit(NULL,NULL) && admit(&pci,v8->seal) && !admit(&pci,approved_seal));
+        tamper_registry=1;assert(!admit(NULL,NULL));tamper_registry=0;
+        extra_manifest=1;assert(!admit(NULL,NULL));extra_manifest=0;
+        allocation_fail_after=1;assert(!admit(NULL,NULL));allocation_fail_after=-1;
+        served=&manifest;free(v8);
+        puts("PASS NDP v8 gate: variable-length record read at its size, registry tail verified, ledger bound");
+    }
     assert(!opens && !tables && !allocations);
     puts("PASS installed NDIS gate: installed INF required before load/bind; no binary evidence oracle, exact present device and sealed parameters, all hashes, native owner precedence, bounded cleanup"); return 0;
 }

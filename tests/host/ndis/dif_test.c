@@ -25,7 +25,7 @@ static uint32_t call(void *ctx,unsigned i,uint32_t dif,struct dif_context *c)
 static uint32_t handler(void *ctx,uint32_t dif)
 { struct script *s=ctx;char text[16];snprintf(text,sizeof(text),"H:%x ",dif);note(s,text);return s->handler; }
 static void reset(struct script *s,struct dif_ops *o,unsigned count)
-{ memset(s,0,sizeof(*s));*o=(struct dif_ops){s,count,call,handler}; }
+{ memset(s,0,sizeof(*s));*o=(struct dif_ops){.ctx=s,.count=count,.call=call,.handler=handler}; }
 static void single(void)
 {
     struct script s;struct dif_ops o;struct dif_trace t;
@@ -93,9 +93,30 @@ static void sequences(void)
     const uint32_t *codes;assert(dif_sequence(0,&codes)==5 && codes[0]==DIF_REGISTER_COINSTALLERS && codes[4]==DIF_DESTROYPRIVATEDATA);
     assert(dif_sequence(1,&codes)==2 && codes[0]==DIF_REMOVE);checks++;
 }
+/* fx-ndis round 14 (lead decision 8): a co-installer written by DDInstall's
+ * AddReg joins after DIF_INSTALLDEVICE; one the AddReg list replaced leaves. */
+static void phases(void)
+{
+    struct script s;struct dif_ops o;struct dif_trace t[DIF_SEQUENCE];unsigned ran;
+    static const uint32_t both[]={DIF_HELPER_REGISTERED|DIF_HELPER_INSTALLED,DIF_HELPER_INSTALLED,DIF_HELPER_REGISTERED};
+    reset(&s,&o,3);o.phases=both;
+    assert(dif_run_sequence(&o,0,t,&ran)==0 && ran==5);
+    assert(!strcmp(s.log,"H:22 -0:20 -2:20 H:20 -0:2 -2:2 H:2 -0:1e -1:1e H:1e -0:c -1:c H:c "));checks++;
+    /* A failed DIF_INSTALLDEVICE never wrote the AddReg list. */
+    reset(&s,&o,3);o.phases=both;s.handler=0;s.fail_dif=DIF_INSTALLDEVICE;
+    assert(dif_run_sequence(&o,0,t,&ran)==5 && ran==4);
+    assert(!strcmp(s.log,"H:22 -0:20 -2:20 H:20 -0:2 -0:c -2:c H:c "));checks++;
+    /* Removal: the installed list (DDInstall's AddReg result). */
+    reset(&s,&o,3);o.phases=both;
+    assert(dif_run_sequence(&o,1,t,&ran)==0 && ran==2 && !strcmp(s.log,"-0:5 -1:5 H:5 -0:c -1:c H:c "));checks++;
+    /* Post-processing in reverse among the co-installers called. */
+    reset(&s,&o,3);o.phases=both;s.pre[0]=s.pre[1]=ERROR_DI_POSTPROCESSING_REQUIRED;
+    assert(dif_run_mask(&o,DIF_NEWDEVICEWIZARD_FINISHINSTALL,DIF_HELPER_INSTALLED,&t[0])==0 && t[0].calls==2 && t[0].post_calls==2);
+    assert(!strcmp(s.log,"-0:1e -1:1e H:1e +1:1e +0:1e "));checks++;
+}
 int main(void)
 {
-    single();sequences();
+    single();sequences();phases();
     printf("PASS fx-ndis round 13 DIF sequence checks=%u\n",checks);
     return 0;
 }

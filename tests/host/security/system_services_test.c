@@ -23,6 +23,7 @@ const struct pci_func *pci_get(unsigned i) { return snapshot_pci_visible && !i?&
 #include "../../../src/kernel/fs/sysvc.h"
 #include "../../../src/kernel/ndis/package.h"
 #include "../../../src/kernel/ndis/reg_effects.h"
+#include "../ndis/ndp_views.h"
 static int component_test_rewrite(const char *,const char *,size_t,size_t);
 static int component_test_delete(struct vfs_table *,const char *);
 #define sysvc_system_rewrite component_test_rewrite
@@ -406,7 +407,9 @@ static const char inf_bytes[]="[Version]\nSignature=\"$Windows NT$\"\nClass=Net\
 static void make_manifest(int enabled)
 {
     memset(manifest,0,sizeof(*manifest)); memset(sources,0,sizeof(sources));
-    manifest->version=NDP_VERSION; manifest->size=sizeof(*manifest);manifest->language=0x0409; manifest->enabled=(uint32_t)enabled; manifest->file_count=2; manifest->binary=0;
+    /* The v7 in-place layout (the store reads and stages every valid
+     * version; v8 tail packages come from the importer, ndis_transaction.inc). */
+    manifest->version=7; manifest->size=NDP_V7_BYTES;manifest->language=0x0409; manifest->enabled=(uint32_t)enabled; manifest->file_count=2; manifest->binary=0;
     manifest->parameter_count=1;
     manifest->device=(struct ndp_device){0,3,0,0x10ec,0x8139,0x10ec,0x8139,0x10};
     strcpy(manifest->package,"netpkg"); strcpy(manifest->inf,"netdrv.inf"); strcpy(manifest->service,"netdrv");
@@ -445,7 +448,7 @@ static bool installed_valid(void)
 }
 static void test_driver_packs(void)
 {
-    manifest=calloc(1,sizeof(*manifest)); CHECK(manifest); char reason[160];
+    manifest=calloc(1,NDP_MANIFEST_MAX); CHECK(manifest); char reason[160];   /* round 14: room for a v8 record */
     { int made=make_dir("/Program Files/pack/bin"); CHECK(!made || made==-EEXIST); }
     kernel_file("C:/Program Files/pack/bin/netdrv.sys",driver_bytes,sizeof(driver_bytes)-1);
     kernel_file("C:/Program Files/pack/netdrv.inf",inf_bytes,sizeof(inf_bytes)-1);
@@ -691,7 +694,7 @@ static void test_driver_packs(void)
     CHECK(observed->version==1 && ndp_manifest_valid(observed));
     CHECK(!install(&admin,"/Program Files/pack",reason));
     CHECK(!kernel_read("C:/System/drivers/netpkg/manifest.ndp",observed,sizeof(*observed),&n) && n==sizeof(*observed));
-    CHECK(observed->version==NDP_VERSION && !strcmp(observed->name,"V2 replacement"));CHECK(!uninstall(&admin,reason));replay_cases+=2;
+    CHECK(observed->version==7 && !strcmp(observed->name,"V2 replacement"));CHECK(!uninstall(&admin,reason));replay_cases+=2;
     /* fx-ndis round 11/12 destination files: their own runner (round 12
      * decision 4, test_driver_pack_files.py, test_driver_pack_files_suite). */
     free(observed);free(manifest); manifest=0;
@@ -1047,7 +1050,7 @@ static void test_driver_pack_round12(void)
 }
 static void test_driver_pack_files_suite(void)
 {
-    manifest=calloc(1,sizeof(*manifest)); CHECK(manifest);
+    manifest=calloc(1,NDP_MANIFEST_MAX); CHECK(manifest);   /* round 14: room for a v8 record */
     { int made=make_dir("/Program Files/pack/bin"); CHECK(!made || made==-EEXIST); }
     kernel_file("C:/Program Files/pack/bin/netdrv.sys",driver_bytes,sizeof(driver_bytes)-1);
     kernel_file("C:/Program Files/pack/netdrv.inf",inf_bytes,sizeof(inf_bytes)-1);
@@ -1377,7 +1380,7 @@ static void test_live_journal(struct snapshot_link *link)
 #include "ndis_transaction.inc"
 static void test_driver_snapshots(void)
 {
-    manifest=calloc(1,sizeof(*manifest));CHECK(manifest);make_manifest(0);
+    manifest=calloc(1,NDP_MANIFEST_MAX);CHECK(manifest);make_manifest(0);   /* round 14: room for a v8 record */
     systemp.p->subject->role=CIUKI_SECURITY_ROLE_REGISTRY;
     snapshot_pci_visible=true;
     struct snapshot_link link=snapshot_link(&admin),other=snapshot_link(&admin),user=snapshot_link(&alice);

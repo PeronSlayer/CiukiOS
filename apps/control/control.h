@@ -56,6 +56,7 @@ enum { CP_SETUP_TABS=8100, CP_SETUP_APPLY, CP_SETUP_REFRESH, CP_SETUP_PREV, CP_S
 #define CP_PACK_CONFIRM_REMOVE 1454
 #define CP_PACK_FILES 1455
 #define CP_PACK_DETAILS 1456
+#define CP_PACK_PROGRESS 1457   /* fx-ndis round 14: installation progress with Cancel */
 #define CP_STARTUP_LIST 1470
 #define CP_STARTUP_ENABLED 1471
 #define CP_STARTUP_REFRESH 1472
@@ -179,7 +180,15 @@ struct cp_host {
     int (*pack_scan)(void *, const char *, char names[][192], unsigned);
     int (*pack_preview)(void *, struct dp_plan *, const char *, const char *, const struct ndp_device *, char reason[160]);
     int (*pack_install)(void *, const struct dp_plan *, const char *, char reason[160]);
+    /* fx-ndis round 14 (lead decision 2): optional. When set, Device
+     * Manager runs pack_install on a worker behind a progress dialog whose
+     * Cancel calls pack_cancel(ctx,1) (pack_cancel(ctx,0) clears it before
+     * each installation); a cancelled installation ends its co-installer
+     * and returns -ECANCELED with nothing installed. Called from the UI
+     * thread while pack_install runs on the worker: must be thread-safe. */
+    void (*pack_cancel)(void *, int request);
     int (*pack_remove)(void *, const struct ndp_device *, char reason[160]);
+    /* out: a struct dp_plan manifest (DP_MANIFEST_CAPACITY bytes, NDP v8). */
     int (*pack_details)(void *,const struct ndp_device *,struct ndp_manifest *);
     /* fx-ndis round 11: 1 when another package's DelService deleted the
      * adapter's driver service (by: that package). Optional. */
@@ -485,6 +494,11 @@ struct cp_app {
     int pack_count, pack_index, pack_valid, pack_show_installed;
     unsigned pack_file_page;
     char pack_deleted_by[64]; /* fx-ndis round 11: Driver File Details status */
+    /* fx-ndis round 14: the installation worker (host.pack_cancel set),
+     * its result, and whether the user chose Cancel. */
+    struct cp_job pack_job;
+    int pack_busy, pack_cancelled, pack_result, pack_removing;
+    char pack_job_reason[160];
     struct ndp_device pack_device;
     struct desk_uninstall_entry uninstall[CP_PROGRAM_MAX];
     struct du_item uninstall_items[CP_PROGRAM_MAX];
@@ -780,4 +794,6 @@ void cp_fonts_poll(struct cp_app *);
 void cp_fonts_close(struct cp_app *);
 int cp_pack_event(struct cp_app *, const struct du_event *);
 void cp_pack_buttons(struct cp_app *);
+/* fx-ndis round 14: adopt a finished installation worker (cp_jobs_poll). */
+void cp_pack_poll(struct cp_app *);
 #endif

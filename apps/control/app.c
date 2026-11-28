@@ -523,6 +523,7 @@ int cp_close(struct cp_app *a)
     if(a->menu_busy || a->sf_busy || a->dun_busy || a->np_busy || a->mm_busy || (a->codec_busy && (a->codec_action==CPC_INSTALL || a->codec_action==CPC_REMOVE)) || a->provider_busy || a->cert_busy || a->defaults_busy==2) {a->close_pending=1;text(a,C_STATUS,_("Waiting for Control Panel operations to finish..."));return 0;}
     if (a->remove_busy) { a->close_pending=1; text(a,C_STATUS,_("Waiting for the program removal to finish...")); return 0; }   /* fx-accuninst G9 */
     if (a->setup_busy) { a->close_pending=1; text(a,C_STATUS,_("Waiting for component changes to finish...")); return 0; }
+    if (a->pack_busy) { a->close_pending=1; text(a,C_STATUS,_("Waiting for the driver installation to finish...")); return 0; }   /* fx-ndis round 14 */
     if (a->regional_saving) { a->close_pending=1; text(a,C_STATUS,_("Waiting for regional settings to finish saving...")); return 0; }
     if (a->game_save) {
         game_note(a,_("Waiting for game properties to finish saving..."));return 0;
@@ -980,6 +981,9 @@ static void pointer_browse_poll(struct cp_app *a)
 void cp_jobs_poll(struct cp_app *a)
 {
     settings_refresh(a);
+    /* fx-ndis round 14: the driver installation owns its progress dialog,
+     * so its completion is adopted while that dialog is open. */
+    cp_pack_poll(a);
     /* Every caller, including cp_tick, must preserve modal/capture ownership. */
     if (a->ui->capture>=0 || a->ui->dialog.kind) return;
     if (a->device_refresh_pending) cp_device_refresh(a);
@@ -3548,6 +3552,7 @@ void cp_open(struct cp_app *a, int page)
     if(a->dt_saving) { text(a,C_STATUS,_("Waiting for settings to finish saving...")); return; }
     if(a->preferences && a->preferences->writing) { text(a,C_STATUS,_("Waiting for settings to finish saving...")); return; }
     if (a->setup_busy) { text(a,C_STATUS,_("Waiting for component changes to finish...")); return; }
+    if (a->pack_busy) { text(a,C_STATUS,_("Waiting for the driver installation to finish...")); return; }   /* fx-ndis round 14 */
     if (a->regional_saving) { text(a,C_STATUS,_("Waiting for regional settings to finish saving...")); return; }
     if(page!=a->page) {
         a->settings_reload_error=0;
@@ -3803,7 +3808,7 @@ static void settings_refresh(struct cp_app *a)
        (a->page==CP_DATETIME && dt_dirty(a)) ||
        (a->page==CP_INTERNET && internet_dirty(a)) ||
        (a->page==CP_NETWORK && network_dirty(a)) ||
-       a->game_open || a->user_busy || a->account_busy || a->setup_busy || a->remove_busy ||
+       a->game_open || a->user_busy || a->account_busy || a->setup_busy || a->remove_busy || a->pack_busy ||
        a->menu_busy || a->sf_busy || a->network_busy || a->pointer_job.started || a->codec_busy ||
        a->dun_busy || a->np_busy || a->mm_busy || a->provider_busy || a->cert_busy ||
        a->game_busy || a->joystick_busy || a->joystick_save_pending || a->joystick_calibrating) return;

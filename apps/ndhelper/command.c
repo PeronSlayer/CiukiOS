@@ -52,22 +52,28 @@ int ndh_parse(const char *line,struct ndh_command *out)
     const char *at=line;char word[NDH_PATH];
     if(next(&at,word,sizeof(word))!=1) return NDH_BAD_SYNTAX;              /* the program */
     if(next(&at,word,sizeof(word))!=1) return NDH_BAD_SYNTAX;
-    const char *install="install";size_t i=0;
+    const char *install="install",*remove="remove";size_t i=0,k=0;
     while(install[i] && word[i]==install[i]) i++;
-    if(install[i] || word[i]) return NDH_BAD_VERB;
+    while(remove[k] && word[k]==remove[k]) k++;
+    if(!install[i] && !word[i]) out->removal=0;
+    else if(!remove[k] && !word[k]) out->removal=1;
+    else return NDH_BAD_VERB;
     if(next(&at,word,sizeof(word))!=1 || length(word)!=2*NDH_TOKEN) return NDH_BAD_TOKEN;
     for(i=0;i<NDH_TOKEN;i++) {
         int h=hex(word[2*i]),l=hex(word[2*i+1]);if(h<0 || l<0) return NDH_BAD_TOKEN;
         out->token[i]=(uint8_t)(h<<4|l);
     }
     if(next(&at,out->instance,sizeof(out->instance))!=1 || !instance_ok(out->instance)) return NDH_BAD_ARGUMENT;
-    if(next(&at,out->inf,sizeof(out->inf))!=1 || !path_ok(out->inf)) return NDH_BAD_ARGUMENT;
+    if(!out->removal && (next(&at,out->inf,sizeof(out->inf))!=1 || !path_ok(out->inf))) return NDH_BAD_ARGUMENT;
     for(;;) {
         int r=next(&at,word,sizeof(word));
         if(!r) break;
         if(r<0 || out->count==NDH_HELPERS || !path_ok(word)) return r<0?NDH_BAD_ARGUMENT:out->count==NDH_HELPERS?NDH_BAD_COUNT:NDH_BAD_ARGUMENT;
         copy(out->dll[out->count],word);
         if(next(&at,out->entry[out->count],sizeof(out->entry[0]))!=1 || !entry_ok(out->entry[out->count])) return NDH_BAD_ARGUMENT;
+        char phase[4];
+        if(next(&at,phase,sizeof(phase))!=1 || phase[0]<'1' || phase[0]>'3' || phase[1]) return NDH_BAD_ARGUMENT;
+        out->phase[out->count]=(uint32_t)(phase[0]-'0');
         out->count++;
     }
     return out->count?NDH_OK:NDH_BAD_COUNT;
@@ -87,14 +93,18 @@ size_t ndh_format(const char *program,const struct ndh_command *c,char *out,size
 {
     if(!program || !c || !out || !cap || cap>NDH_COMMAND) return 0;
     out[0]=0;
-    if(!path_ok(program) || !instance_ok(c->instance) || !path_ok(c->inf) || !c->count || c->count>NDH_HELPERS) return 0;
+    if(!path_ok(program) || !instance_ok(c->instance) || c->removal>1 || (!c->removal && !path_ok(c->inf)) ||
+       !c->count || c->count>NDH_HELPERS) return 0;
     char token[2*NDH_TOKEN+1];static const char digits[]="0123456789abcdef";
     for(unsigned i=0;i<NDH_TOKEN;i++) { token[2*i]=digits[c->token[i]>>4];token[2*i+1]=digits[c->token[i]&15]; }
     token[2*NDH_TOKEN]=0;
     size_t at=0;
-    if(!put(out,cap,&at,program) || !put(out,cap,&at,"install") || !put(out,cap,&at,token) ||
-       !put(out,cap,&at,c->instance) || !put(out,cap,&at,c->inf)) { out[0]=0;return 0; }
-    for(unsigned i=0;i<c->count;i++)
-        if(!path_ok(c->dll[i]) || !entry_ok(c->entry[i]) || !put(out,cap,&at,c->dll[i]) || !put(out,cap,&at,c->entry[i])) { out[0]=0;return 0; }
+    if(!put(out,cap,&at,program) || !put(out,cap,&at,c->removal?"remove":"install") || !put(out,cap,&at,token) ||
+       !put(out,cap,&at,c->instance) || (!c->removal && !put(out,cap,&at,c->inf))) { out[0]=0;return 0; }
+    for(unsigned i=0;i<c->count;i++) {
+        char phase[2]={(char)('0'+c->phase[i]),0};
+        if(!path_ok(c->dll[i]) || !entry_ok(c->entry[i]) || c->phase[i]<1 || c->phase[i]>3 ||
+           !put(out,cap,&at,c->dll[i]) || !put(out,cap,&at,c->entry[i]) || !put(out,cap,&at,phase)) { out[0]=0;return 0; }
+    }
     return at;
 }

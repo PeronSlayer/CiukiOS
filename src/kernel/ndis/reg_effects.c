@@ -24,15 +24,22 @@ int ndp_reg_object_valid(const struct ndp_reg_object *o)
 }
 int ndp_reg_object_equal(const struct ndp_reg_object *a,const struct ndp_reg_object *b)
 { return a->root==b->root && a->uid==b->uid && a->kind==b->kind && equal(a->key,b->key) && equal(a->name,b->name); }
-int ndp_reg_identity(const struct ndp_reg_effect *e,uint32_t uid,struct ndp_reg_object *o)
+/* fx-ndis round 14: on an effect view of any manifest version. */
+static int identity_view(const struct ndp_effect_view *e,uint32_t uid,struct ndp_reg_object *o)
 {
-    if(!o || !ndp_effect_valid(e) || (e->root==NDP_HKCU && !uid)) return -EINVAL;
     memset(o,0,sizeof(*o));o->root=e->root==NDP_HKCR?NDP_HKLM:e->root;
     o->uid=e->root==NDP_HKCU?uid:0;o->kind=e->operation==NDP_REG_KEY?NDP_OBJECT_KEY:NDP_OBJECT_VALUE;
     const char *stem=e->root==NDP_HKCR?(e->value.key[0]?"Software\\Classes\\":"Software\\Classes"):"";
     size_t n=strlen(stem),len=strlen(e->value.key);
     if(n+len>=sizeof(o->key)) return -ENAMETOOLONG;
     memcpy(o->key,stem,n);memcpy(o->key+n,e->value.key,len+1);memcpy(o->name,e->value.name,sizeof(o->name));return 0;
+}
+int ndp_reg_identity(const struct ndp_reg_effect *e,uint32_t uid,struct ndp_reg_object *o)
+{
+    if(!o || !ndp_effect_valid(e) || (e->root==NDP_HKCU && !uid)) return -EINVAL;
+    struct ndp_effect_view v={e->root,e->operation,e->flags,e->line,e->inf,e->section,
+                              {e->value.key,e->value.name,e->value.type,e->value.bytes,e->value.data}};
+    return identity_view(&v,uid,o);
 }
 int ndp_reg_state_valid(const struct ndp_reg_object *o,const struct ndp_reg_state *s)
 {
@@ -79,9 +86,10 @@ int ndp_reg_bind(struct ndp_manifest *m,const struct ndp_reg_ledger *l)
     for(unsigned i=0;i<l->count;i++) {
         int declared=0;
         for(unsigned j=0;j<m->effect_count;j++) {
-            const struct ndp_reg_effect *e=&m->effects[j];struct ndp_reg_object o;
+            struct ndp_effect_view ev;const struct ndp_effect_view *e=&ev;struct ndp_reg_object o;
+            if(!ndp_effect_at(m,j,&ev)) return -EINVAL;
             if((e->operation==NDP_REG_SET || e->operation==NDP_REG_KEY || e->operation==NDP_REG_BITS) &&
-               !ndp_reg_identity(e,l->uid,&o)) {
+               ndp_effect_view_valid(e,m->version) && (e->root!=NDP_HKCU || l->uid) && !identity_view(e,l->uid,&o)) {
                 const struct ndp_reg_object *claim=&l->records[i].object;
                 if(ndp_reg_object_equal(&o,claim)) declared=1;
                 /* Missing parents are effects of creating the declared key or
@@ -92,7 +100,7 @@ int ndp_reg_bind(struct ndp_manifest *m,const struct ndp_reg_ledger *l)
         }
         if(!declared) return -EINVAL;
     }
-    sha256(l,sizeof(*l),m->ownership_hash);ndp_seal(m);return 0;
+    sha256(l,sizeof(*l),m->ownership_hash);ndp_seal(m);return 0;   /* m: the whole record (v8 tail included) */
 }
 static void ledger_init(struct ndp_reg_ledger *l,uint32_t uid,const uint8_t owner[32])
 { memset(l,0,sizeof(*l));l->version=2;l->size=sizeof(*l);l->uid=uid;memcpy(l->owner,owner,32); }
@@ -291,12 +299,71 @@ static int apply_effect(const struct ndp_reg_io *io,struct ndp_reg_plan *p,const
     } }
     memcpy(c->after.owner,p->owned.owner,32);owned->after=c->after;return 0;
 }
+/* fx-ndis round 14 (lead decision 5): a change a removal-time co-installer
+ * made (DIF_REMOVE), applied as Windows keeps it: after the package's own
+ * values are undone, never claimed (no ledger record, no owner), whoever
+ * owned the object before. A created value or key gets its missing parent
+ * keys, unowned too; TREE removes the key and every object below it. */
+static int unowned_parents(const struct ndp_reg_io *io,struct ndp_reg_plan *p,const struct ndp_reg_object *leaf)
+{
+    struct ndp_reg_object o=*leaf;o.kind=NDP_OBJECT_KEY;memset(o.name,0,sizeof(o.name));
+    size_t length=strlen(o.key);
+    for(size_t at=1;at<=length;at++) if(o.key[at]=='\\' || !o.key[at]) {
+        if(at==length && leaf->kind==NDP_OBJECT_KEY) break;
+        char save=o.key[at];o.key[at]=0;
+        struct ndp_reg_change *c;int r=snapshot(io,p,&o,&c);if(r) return r;
+        if(!c->after.present) { memset(&c->after,0,sizeof(c->after));c->after.present=1; }
+        o.key[at]=save;
+    }
+    return 0;
+}
+static int apply_unowned(const struct ndp_reg_io *io,struct ndp_reg_plan *p,const struct ndp_reg_effect *e)
+{
+    struct ndp_reg_object o;int r=ndp_reg_identity(e,p->owned.uid,&o);if(r) return r;
+    struct ndp_reg_change *c;
+    if(e->operation==NDP_REG_TREE) {
+        if(!o.key[0]) return -EPERM;   /* a machine/account root is permanent */
+        if(!io->enumerate) return -EOPNOTSUPP;
+        for(unsigned i=0;i<=NDP_REG_RECORDS;i++) {
+            struct ndp_reg_object child={0};int found=io->enumerate(io->ctx,&o,i,&child);
+            if(found<0) return found;
+            if(!found) break;
+            if(i==NDP_REG_RECORDS) return -E2BIG;
+            if(found!=1 || !ndp_reg_object_valid(&child) || !below(&child,&o)) return -EINVAL;
+            if((r=snapshot(io,p,&child,&c))) return r;
+            memset(&c->after,0,sizeof(c->after));
+        }
+        for(unsigned i=0;i<p->count;i++) if(below(&p->changes[i].object,&o)) memset(&p->changes[i].after,0,sizeof(p->changes[i].after));
+        return 0;
+    }
+    if(e->operation!=NDP_REG_SET && e->operation!=NDP_REG_DELETE && e->operation!=NDP_REG_KEY) return -EINVAL;
+    if((r=snapshot(io,p,&o,&c))) return r;
+    if(e->operation==NDP_REG_DELETE) { memset(&c->after,0,sizeof(c->after));return 0; }
+    if(e->operation==NDP_REG_KEY && c->after.present) return 0;
+    memset(&c->after,0,sizeof(c->after));c->after.present=1;
+    if(e->operation==NDP_REG_SET) { c->after.type=e->value.type;c->after.bytes=e->value.bytes;memcpy(c->after.data,e->value.data,e->value.bytes); }
+    return unowned_parents(io,p,&o);
+}
+/* The package's own claims never cover an object an unowned change left. */
+static void unclaim(struct ndp_reg_plan *p)
+{
+    for(unsigned i=0;i<p->owned.count;) {
+        struct ndp_reg_change *own=&p->owned.records[i],*c=lookup(p->changes,p->count,&own->object);
+        if(c && !ndp_reg_state_equal(&c->after,&own->after)) relinquish(&p->owned,own);
+        else i++;
+    }
+}
 int ndp_reg_prepare(const struct ndp_reg_io *io,uint32_t uid,const uint8_t owner[32],
                     const struct ndp_reg_ledger *old,const struct ndp_reg_effect *effects,unsigned count,struct ndp_reg_plan *p)
+{ return ndp_reg_prepare_unowned(io,uid,owner,old,effects,count,NULL,0,p); }
+int ndp_reg_prepare_unowned(const struct ndp_reg_io *io,uint32_t uid,const uint8_t owner[32],
+                            const struct ndp_reg_ledger *old,const struct ndp_reg_effect *effects,unsigned count,
+                            const struct ndp_reg_effect *unowned,unsigned unowned_count,struct ndp_reg_plan *p)
 {
     if(!p) return -EINVAL;
     memset(p,0,sizeof(*p));int error=-EINVAL;
     if(!io || !io->read || !owner || zero(owner,32) || count>NDP_EFFECTS || (count && !effects) ||
+       unowned_count>NDP_EFFECTS || (unowned_count && !unowned) ||
        (old && !ndp_reg_ledger_valid(old))) return error;
     p->version=2;p->size=sizeof(*p);ledger_init(&p->owned,uid,owner);
     if(old) for(unsigned i=0;i<old->count;i++) {
@@ -308,7 +375,13 @@ int ndp_reg_prepare(const struct ndp_reg_io *io,uint32_t uid,const uint8_t owner
         if(!ndp_effect_valid(&effects[i]) || (effects[i].root==NDP_HKCU && !uid)) { error=-EINVAL;goto failed; }
         if((error=apply_effect(io,p,old,&effects[i]))) goto failed;
     }
-    if((error=parents(io,p)) || (error=retain_shared_keys(io,p))) goto failed;
+    if((error=parents(io,p))) goto failed;
+    for(unsigned i=0;i<unowned_count;i++) {
+        if(!ndp_effect_valid(&unowned[i]) || (unowned[i].root==NDP_HKCU && !uid)) { error=-EINVAL;goto failed; }
+        if((error=apply_unowned(io,p,&unowned[i]))) goto failed;
+    }
+    if(unowned_count) unclaim(p);
+    if((error=retain_shared_keys(io,p))) goto failed;
     sort_changes(p);
     ledger_seal(&p->owned);sha256(p,offsetof(struct ndp_reg_plan,seal),p->seal);return 0;
 failed:

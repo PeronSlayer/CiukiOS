@@ -528,7 +528,8 @@ Measured on this source state, with the canonical kernel flags
 
 | Item | Bytes | Pages | Source |
 | --- | ---: | ---: | --- |
-| `struct installed` (per adapter, `kpages` MM_NET) | 304,020 | 75 | i686 `sizeof` (NDP v7 manifest included, round 13: 580 bytes of co-installer records and capture seal; 303,440 / 75 pages with v6, round 12: 2,048 bytes of long destination names; 301,388 / 74 pages with v5; 292,736 / 72 pages before the v5 file effects) |
+| `struct installed` (per adapter, `kpages` MM_NET) | 141,964 | 35 | i686 `sizeof`, round 14 (NDP v8): the manifest is no longer embedded (304,020 / 75 pages with the v7 manifest inside, round 13; 303,440 / 75 with v6; 301,388 / 74 with v5; 292,736 / 72 before the v5 file effects) |
+| installed manifest record (per adapter, MM_NET, `ndis_package_find`) | 162,092 or more | 40 or more | round 14: its own length, the v7 header plus the v8 tail; Intel `e1e5132.inf` 8086:105E (209 values, 17 effects): 217,068 bytes, 53 pages (`build/codex/ndis-preview`) |
 | of which `struct ndis_native` / flag table / flag workspace | 43,988 / 24,624 / 65,552 | | i686 `sizeof` |
 | `struct ndis_channel_shared` | 50,320 | 13 | i686 `sizeof` |
 | host runtime (dispatch, veneers, 8 stacks, channel, initial 64 KiB pool) | 163,840 | 40 | `ndis_native_prepare` |

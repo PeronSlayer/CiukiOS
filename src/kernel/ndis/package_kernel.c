@@ -71,8 +71,8 @@ int ndis_package_admit(const char *path,const uint8_t hash[32],const struct pci_
        (name_bytes>=7 && !strncmp(name+name_bytes-7,".remove",8))) return 0;
     struct storage *storage=storage_get();
     if(!storage || !storage->ready || storage->stopped) return 0;
-    struct package_reader *r=desktop_buffer_alloc(sizeof(*r),MM_IO_REQUEST); struct ndp_manifest *m=desktop_buffer_alloc(sizeof(*m),MM_IO_REQUEST);
-    if(!r || !m) { if(r) desktop_buffer_free(r,sizeof(*r),MM_IO_REQUEST); if(m) desktop_buffer_free(m,sizeof(*m),MM_IO_REQUEST); return 0; }
+    struct package_reader *r=desktop_buffer_alloc(sizeof(*r),MM_IO_REQUEST); struct ndp_manifest *m=0;size_t record=0;
+    if(!r) return 0;
     int ok=0; memset(r,0,sizeof(*r));
     if(vfs_table_init(&storage->vfs,&r->table,2)) goto done;
     if(!catalog_idle(r,true)) goto close;
@@ -80,7 +80,12 @@ int ndis_package_admit(const char *path,const uint8_t hash[32],const struct pci_
     if(!folder_path(r->directory,sizeof(r->directory),"C:",FOLDER_ID_DRIVERS,name)) goto close;
     uint8_t removed;size_t removed_bytes=0;
     if(!read_package(r,"remove.ndp",0,&removed,1,&removed_bytes)) goto close;
-    if(!ndp_read_manifest(m,"manifest.ndp",read_package,r)) goto close;
+    /* fx-ndis round 14: a record of its own length (NDP v8). */
+    record=ndp_read_size("manifest.ndp",read_package,r);
+    if(!record) goto close;
+    if(record<sizeof(*m)) record=sizeof(*m);
+    m=desktop_buffer_alloc((uint32_t)record,MM_IO_REQUEST);
+    if(!m || !ndp_read_manifest_into(m,record,"manifest.ndp",read_package,r)) goto close;
     if(!ndp_manifest_valid(m) ||
        !m->enabled || strncmp(m->package,name,sizeof(m->package)) || strncmp(m->files[m->binary].name,slash+1,64) || memcmp(m->files[m->binary].hash,hash,32) ||
        (qualified_seal && memcmp(m->seal,qualified_seal,32))) goto close;
@@ -98,16 +103,33 @@ int ndis_package_admit(const char *path,const uint8_t hash[32],const struct pci_
     }
     if(present && ndp_verify(m,&m->device,read_package,r) && catalog_idle(r,false)) ok=1;
  close: vfs_table_destroy(&r->table);
- done: desktop_buffer_free(m,sizeof(*m),MM_IO_REQUEST); desktop_buffer_free(r,sizeof(*r),MM_IO_REQUEST); return ok;
+ done: if(m) desktop_buffer_free(m,(uint32_t)record,MM_IO_REQUEST); desktop_buffer_free(r,sizeof(*r),MM_IO_REQUEST); return ok;
 }
-int ndis_package_find(const struct pci_func *p,struct ndp_manifest *out,char path[240])
+static size_t record_bytes(const struct ndp_manifest *m)
+{ size_t n=ndp_manifest_bytes(m->version,m->size);return n<sizeof(*m)?sizeof(*m):n; }
+void ndis_package_release(struct ndp_manifest *m)
+{ if(m) desktop_buffer_free(m,(uint32_t)record_bytes(m),MM_NET); }
+/* One installed manifest read into a fresh MM_NET record (NULL on any refusal). */
+static struct ndp_manifest *package_load(struct package_reader *r)
+{
+    size_t bytes=ndp_read_size("manifest.ndp",read_package,r);
+    if(!bytes) return 0;
+    if(bytes<sizeof(struct ndp_manifest)) bytes=sizeof(struct ndp_manifest);
+    struct ndp_manifest *m=desktop_buffer_alloc((uint32_t)bytes,MM_NET);
+    if(!m) return 0;
+    memset(m,0,sizeof(*m));
+    if(ndp_read_manifest_into(m,bytes,"manifest.ndp",read_package,r) && record_bytes(m)==bytes) return m;
+    desktop_buffer_free(m,(uint32_t)bytes,MM_NET);return 0;
+}
+int ndis_package_find(const struct pci_func *p,struct ndp_manifest **out,char path[240])
 {
     struct storage *s=storage_get();
     if(!p || !out || !path || !s || !s->ready || s->stopped) return 0;
-    struct search { struct package_reader reader;struct vfs_find find;struct fat_entry entry;struct ndp_manifest m; };
+    *out=0;
+    struct search { struct package_reader reader;struct vfs_find find;struct fat_entry entry; };
     struct search *q=desktop_buffer_alloc(sizeof(*q),MM_IO_REQUEST);
     if(!q) return 0;
-    memset(q,0,sizeof(*q));int found=0;
+    memset(q,0,sizeof(*q));int found=0;struct ndp_manifest *m=0;
     if(vfs_table_init(&s->vfs,&q->reader.table,2)) goto done;
     if(!catalog_idle(&q->reader,true)) goto close;
     char pattern[180];
@@ -116,28 +138,31 @@ int ndis_package_find(const struct pci_func *p,struct ndp_manifest *out,char pat
     unsigned scanned=0;
     while(!e && scanned++<4096) {
         const char *name=q->entry.name;size_t n=strlen(name);
+        if(m) { ndis_package_release(m);m=0; }
         if((q->entry.attr&FAT_ATTR_DIR) && ndp_component(name) && n<64 &&
            !(n>=6 && !strncmp(name+n-6,".stage",7)) && !(n>=7 && !strncmp(name+n-7,".remove",8)) &&
            folder_path(q->reader.directory,sizeof(q->reader.directory),"C:",FOLDER_ID_DRIVERS,name) &&
-           ndp_read_manifest(&q->m,"manifest.ndp",read_package,&q->reader) &&
-           ndp_manifest_valid(&q->m) && q->m.enabled && !strncmp(name,q->m.package,sizeof(q->m.package)) &&
-           match_device(&q->m.device,p) && ndp_id_rank(q->m.hardware_id,&q->m.device,0)) {
+           (m=package_load(&q->reader)) &&
+           ndp_manifest_valid(m) && m->enabled && !strncmp(name,m->package,sizeof(m->package)) &&
+           match_device(&m->device,p) && ndp_id_rank(m->hardware_id,&m->device,0)) {
             if(service_deleted(&q->reader)) {
                 klog("[ndis] package %s not loaded: its driver service was deleted by another driver installation",name);
                 e=vfs_find_next(&q->reader.table,&q->find,&q->entry);continue;
             }
             char candidate[240];
-            ksnprintf(candidate,sizeof(candidate),NDP_ROOT "/%s/%s",name,q->m.files[q->m.binary].name);
-            if(ndis_package_admit(candidate,q->m.files[q->m.binary].hash,p,q->m.seal)) {
+            ksnprintf(candidate,sizeof(candidate),NDP_ROOT "/%s/%s",name,m->files[m->binary].name);
+            if(ndis_package_admit(candidate,m->files[m->binary].hash,p,m->seal)) {
                 if(found) { found=0;goto close; } /* contradictory installations */
-                *out=q->m;memcpy(path,candidate,strlen(candidate)+1);found=1;
+                ndis_package_release(*out);*out=m;m=0;memcpy(path,candidate,strlen(candidate)+1);found=1;
             }
         }
         e=vfs_find_next(&q->reader.table,&q->find,&q->entry);
     }
     if(!e || (e!=-FS_ENOENT && e!=-FS_ENOTDIR)) found=0;
  close:vfs_table_destroy(&q->reader.table);
- done:desktop_buffer_free(q,sizeof(*q),MM_IO_REQUEST);return found;
+ done:desktop_buffer_free(q,sizeof(*q),MM_IO_REQUEST);ndis_package_release(m);
+    if(!found) { ndis_package_release(*out);*out=0; }
+    return found;
 }
 int ndis_package_read_file(const struct ndp_manifest *m,unsigned index,void *out,uint32_t bytes)
 {

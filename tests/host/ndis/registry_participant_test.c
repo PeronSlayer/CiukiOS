@@ -2,6 +2,7 @@
  * SPDX-License-Identifier: GPL-2.0-only */
 #define _POSIX_C_SOURCE 200809L
 #include "apps/registry/driver_pack.h"
+#include "ndp_views.h"
 #include "apps/control/driver_pack.h"
 #include "sdk/private/system_ansi.h"
 #include "sdk/private/registry_names.h"
@@ -140,15 +141,20 @@ static const char staged_model[]=
     "HKLM,Software\\StagedModel,WideNumber,0xb0001,ff,ee,dd,cc,bb,aa,99,88\n";
 static const char staged_shared[]="[Shared]\nAddReg=SharedReg\n[SharedReg]\nHKLM,Software\\StagedModel,Shared,0,included\n";
 static const uint8_t staged_binary[]={0x4d,0x5a,1,2,3};
+/* fx-ndis round 14: the manifest is a contiguous record of its own length
+ * (NDP v8), so it is the last member, with room for the largest one. */
 struct staged_package {
-    struct ndp_manifest manifest;
     const struct ndp_reg_ledger *ledger;
     unsigned bad,mutate;
+    struct ndp_manifest manifest;
+    uint8_t tail_room[NDP_MANIFEST_MAX-NDP_V7_BYTES];
 };
 static void legacy_manifest(struct ndp_manifest *m)
 {
     /* v1's authored fixture predates empty-key records. Never manufacture a
      * v1 record with an unsupported v2 marker when testing exact migration. */
+    struct ndp_manifest *source=ndp_manifest_clone(m);assert(source);
+    ndp_test_legacy(m,source,1);free(source);
     unsigned kept=0,old=m->parameter_count;
     for(unsigned i=0;i<old;i++) if(m->parameters[i].type!=NDP_PRIVATE_KEY && m->parameters[i].type!=NDP_NONE &&
                                    m->parameters[i].type!=NDP_EXPAND_STRING) m->parameters[kept++]=m->parameters[i];
@@ -188,7 +194,12 @@ static int staged_read(void *ctx,const char *name,uint32_t offset,void *out,size
     struct staged_package *s=ctx;const uint8_t *data;size_t n;
     if(s->mutate) { peers[0].account_generation++;s->mutate=0; }
     *got=0;
-    if(!strcmp(name,"registry.ndp")) { data=(const uint8_t *)s->manifest.parameters;n=s->manifest.parameter_count*sizeof(s->manifest.parameters[0]); }
+    if(!strcmp(name,"registry.ndp") && s->bad!=3) {
+        /* any version (round 14): the logical registry file */
+        n=ndp_registry_bytes(&s->manifest);if(offset>=n) return 0;
+        n-=offset;if(n>cap) n=cap;if(n>31) n=31;assert(ndp_registry_copy(&s->manifest,offset,out,n));*got=n;return 0;
+    }
+    if(!strcmp(name,"registry.ndp")) { data=(const uint8_t *)"";n=0; }
     else if(!strcmp(name,"ownership.ndp")) {
         if(!s->ledger) return -ENOENT;data=(const uint8_t *)s->ledger;n=sizeof(*s->ledger);
     } else if(staged_bytes(name,&data,&n)) return -ENOENT;
@@ -254,6 +265,9 @@ static void reseal_checkpoint(uint8_t *image,size_t bytes)
 static struct rb_ndp_checkpoint *small_checkpoint(const struct rb_ndp_checkpoint *c)
 {
     struct rb_ndp_checkpoint *small=malloc(sizeof(*small));assert(small);*small=*c;
+    /* round 14: the manifests are owned records of their own (drop frees them) */
+    small->next=c->next?ndp_manifest_clone(c->next):NULL;small->old=c->old?ndp_manifest_clone(c->old):NULL;
+    assert(!c->next==!small->next && !c->old==!small->old);
     for(unsigned i=0;i<small->count;i++) {
         unsigned kind=small->hives[i].root==NDP_HKLM?0:1;
         struct wr_server *tree=calloc(1,sizeof(*tree));assert(tree);
@@ -344,8 +358,9 @@ static void checkpoint_codec(struct rb_ndp_checkpoint *c)
     assert(!rb_ndp_checkpoint_encode(c,&again,&n) && n==bytes && !memcmp(image,again,n));free(again);
     c->subject.name[31]=name_tail;c->subject.profile[63]=profile_tail;
     assert(!rb_ndp_checkpoint_decode(image,bytes,&decoded));assert(decoded->count==c->count && decoded->flags==c->flags);
-    assert(!memcmp(&decoded->plan,&c->plan,sizeof(c->plan)) && !memcmp(&decoded->next,&c->next,sizeof(c->next)) &&
-           !memcmp(&decoded->old,&c->old,sizeof(c->old)) && decoded->subject.uid==c->subject.uid);
+    assert(!memcmp(&decoded->plan,&c->plan,sizeof(c->plan)) && !decoded->next==!c->next && !decoded->old==!c->old &&
+           (!c->next || (decoded->next->size==c->next->size && !memcmp(decoded->next,c->next,c->next->size))) &&
+           (!c->old || (decoded->old->size==c->old->size && !memcmp(decoded->old,c->old,c->old->size))) && decoded->subject.uid==c->subject.uid);
     assert(!rb_ndp_checkpoint_accounts(&broker.authority,decoded));
     disabled_account=c->previous.uid?c->previous.uid:c->subject.uid;
     assert(!rb_ndp_checkpoint_accounts(&broker.authority,decoded));disabled_account=0;
@@ -412,13 +427,13 @@ static void checkpoint_codec(struct rb_ndp_checkpoint *c)
         small->plan.owned.version=2;small->plan.owned.size=sizeof(small->plan.owned);small->plan.owned.uid=small->subject.uid;
         memcpy(small->plan.owned.owner,owner,32);sha256(&small->plan.owned,offsetof(struct ndp_reg_ledger,seal),small->plan.owned.seal);
         sha256(&small->plan,offsetof(struct ndp_reg_plan,seal),small->plan.seal);
-        legacy_manifest(&small->next);
+        legacy_manifest(small->next);
         assert(!rb_ndp_checkpoint_encode(small,&image,&bytes) && rb_get32(image+24)==NDP_V1_BYTES);
-        assert(!rb_ndp_checkpoint_decode(image,bytes,&decoded) && decoded->next.version==1 && !decoded->next.effect_count);
+        assert(!rb_ndp_checkpoint_decode(image,bytes,&decoded) && decoded->next->version==1 && !decoded->next->effect_count);
         rb_ndp_checkpoint_drop(decoded);decoded=NULL;free(image);image=NULL;
-        small->old=small->next;memset(&small->next,0,sizeof(small->next));small->flags=NDS_OLD;
+        free(small->old);small->old=small->next;small->next=NULL;small->flags=NDS_OLD;
         assert(!rb_ndp_checkpoint_encode(small,&image,&bytes));assert(!rb_ndp_checkpoint_decode(image,bytes,&decoded));
-        assert(decoded->flags==NDS_OLD && decoded->old.version==1 && !decoded->plan.owned.count);
+        assert(decoded->flags==NDS_OLD && decoded->old->version==1 && !decoded->plan.owned.count);
         rb_ndp_checkpoint_drop(decoded);decoded=NULL;free(image);
     }
     rb_ndp_checkpoint_drop(small);
@@ -534,11 +549,11 @@ static void wire_preparation(struct staged_package *s)
 {
     struct rb_ndp_store binding={NULL,wire_store,NULL};broker.ndp=&binding;wire_next=s;wire_old=NULL;
     const char root[]="/media/driver";
-    size_t n=32+sizeof(s->manifest)+s->manifest.file_count*192+sizeof(root);
+    size_t n=32+s->manifest.size+s->manifest.file_count*192+sizeof(root);
     uint8_t *input=calloc(1,n),out[64];assert(input);
-    rb_put32(input,1);rb_put32(input+8,sizeof(s->manifest));rb_put32(input+12,s->manifest.file_count*192);
-    memcpy(input+32,&s->manifest,sizeof(s->manifest));
-    for(unsigned i=0;i<s->manifest.file_count;i++) strcpy((char *)input+32+sizeof(s->manifest)+i*192,s->manifest.files[i].name);
+    rb_put32(input,1);rb_put32(input+8,s->manifest.size);rb_put32(input+12,s->manifest.file_count*192);
+    memcpy(input+32,&s->manifest,s->manifest.size);
+    for(unsigned i=0;i<s->manifest.file_count;i++) strcpy((char *)input+32+s->manifest.size+i*192,s->manifest.files[i].name);
     memcpy(input+n-sizeof(root),root,sizeof(root));
     assert(!wire_prepare(slots[0],input,n,out));assert(rb_get32(out)==1 && rb_get32(out+8)==s->manifest.effect_count && rb_get32(out+16));
     assert(store_opens==store_closes && !store_active && !broker.busy && !broker.links[slots[0]].stage);
@@ -551,8 +566,9 @@ static void wire_preparation(struct staged_package *s)
     store_fail_read=0;
     for(store_bad=1;store_bad<=2;store_bad++) { assert(wire_prepare(slots[0],input,n,out));assert(!store_active && store_opens==store_closes); }
     store_bad=0;store_fail_close=1;assert(wire_prepare(slots[0],input,n,out)==-EIO);store_fail_close=0;
-    struct ndp_manifest saved=s->manifest;s->manifest.effects[0].value.data[0]^=1;ndp_seal(&s->manifest);
-    memcpy(input+32,&s->manifest,sizeof(s->manifest));assert(wire_prepare(slots[0],input,n,out));s->manifest=saved;memcpy(input+32,&saved,sizeof(saved));
+    ndp_test_bytes(ndp_effect_ref(&s->manifest,0)->value.data)[0]^=1;ndp_seal(&s->manifest);
+    memcpy(input+32,&s->manifest,s->manifest.size);assert(wire_prepare(slots[0],input,n,out));
+    ndp_test_bytes(ndp_effect_ref(&s->manifest,0)->value.data)[0]^=1;ndp_seal(&s->manifest);memcpy(input+32,&s->manifest,s->manifest.size);
     unsigned cuts=0;
     for(unsigned cut=1;;cut++) {
         allocation=0;fail_allocation=cut;int result=wire_prepare(slots[0],input,n,out);fail_allocation=0;cuts=allocation;
@@ -569,7 +585,7 @@ static void wire_preparation(struct staged_package *s)
     /* Upload extents, wrong operation, a second begin, and short COMMIT all
      * refuse before the kernel is called, retaining an explicit abort route. */
     unsigned opens=store_opens;
-    assert(upload(slots[0],RB_NDP_BEGIN,(uint32_t)n+1000000,0,NULL,0,out)==-EINVAL);
+    assert(upload(slots[0],RB_NDP_BEGIN,32u+NDP_MANIFEST_MAX+NDP_FILES*192u+257u,0,NULL,0,out)==-EINVAL); /* past one record (round 14) */
     assert(!upload(slots[0],RB_NDP_BEGIN,(uint32_t)n,0,NULL,0,out));
     assert(upload(slots[0],RB_NDP_BEGIN,(uint32_t)n,0,NULL,0,out)==-EBUSY);
     assert(upload(slots[0],RB_NDP_PART,(uint32_t)n,1,input,32,out)==-EINVAL);
@@ -653,7 +669,7 @@ static void verified_preparation(void)
     struct dp_plan *parsed=malloc(sizeof(*parsed));struct ndp_reg_plan *plan=malloc(sizeof(*plan)),*alternate=malloc(sizeof(*alternate));
     struct ndp_reg_ledger *ledger=malloc(sizeof(*ledger));assert(parsed && plan && alternate && ledger);
     const struct ndp_device d={.vendor=0x1234,.device=0x5678};char reason[160];
-    assert(!dp_parse(parsed,"model.inf",&d,2,staged_fetch,NULL,reason));s->manifest=parsed->manifest;
+    assert(!dp_parse(parsed,"model.inf",&d,2,staged_fetch,NULL,reason));memcpy(&s->manifest,&parsed->manifest,parsed->manifest.size);
     for(unsigned i=0;i<s->manifest.file_count;i++) {
         const uint8_t *data;size_t n;assert(!staged_bytes(s->manifest.files[i].name,&data,&n));
         s->manifest.files[i].bytes=(uint32_t)n;sha256(data,n,s->manifest.files[i].hash);
@@ -669,26 +685,26 @@ static void verified_preparation(void)
     assert(!ndp_reg_prepare(&p.io,100,owner,NULL,&e,1,alternate));assert(rb_ndp_apply(&p,alternate,1)==-ESTALE);
     /* A seal is an integrity checksum, not INF authority: every edited field
      * below is resealed and must still fail before changing the live hive. */
-    rb_ndp_close(&p);struct ndp_manifest *saved=malloc(sizeof(*saved));assert(saved);*saved=s->manifest;
+    rb_ndp_close(&p);struct ndp_manifest *saved=ndp_manifest_clone(&s->manifest);assert(saved);
     for(unsigned edit=0;edit<10;edit++) {
-        s->manifest=*saved;
+        memcpy(&s->manifest,saved,saved->size);
         switch(edit) {
-        case 0: s->manifest.effects[0].value.data[0]^=1;break;
-        case 1: s->manifest.effects[0].line++;break;
-        case 2: strcpy(s->manifest.effects[0].section,"Unselected");break;
-        case 3: s->manifest.effects[0].root=NDP_HKCU;break;
-        case 4: s->manifest.effects[0].flags=NDP_REG_NOCLOBBER;break;
-        case 5: s->manifest.parameters[0].data[0]^=1;break;
+        case 0: ndp_test_bytes(ndp_effect_ref(&s->manifest,0)->value.data)[0]^=1;break;
+        case 1: ndp_test_effect_record(&s->manifest,0)->line++;break;
+        case 2: strcpy(ndp_test_effect_record(&s->manifest,0)->section,"Unselected");break;
+        case 3: ndp_test_effect_record(&s->manifest,0)->root=NDP_HKCU;break;
+        case 4: ndp_test_effect_record(&s->manifest,0)->flags=NDP_REG_NOCLOBBER;break;
+        case 5: ndp_test_bytes(ndp_value_ref(&s->manifest,0)->data)[0]^=1;break;
         case 6: strcpy(s->manifest.name,"Invented adapter");break;
         case 7: strcpy(s->manifest.install,"Unselected");break;
-        case 8: s->manifest.effect_count--;break;
+        case 8: assert(!ndp_test_drop_effect(&s->manifest,NDP_MANIFEST_MAX));break;
         case 9: s->manifest.files[5].name[0]='x';break; /* undeclared unused bytes */
         }
         ndp_seal(&s->manifest);assert(ndp_manifest_valid(&s->manifest));
         assert(!rb_ndp_open(&broker,slots[0],0,&p));
         assert(rb_ndp_prepare(&p,&candidate,NULL,owner,plan,reason));assert(!ndp_reg_plan_valid(plan));state(&p,&e,0,NULL,NULL);rb_ndp_close(&p);
     }
-    s->manifest=*saved;
+    memcpy(&s->manifest,saved,saved->size);
     for(s->bad=1;s->bad<=3;s->bad++) {
         assert(!rb_ndp_open(&broker,slots[0],0,&p));assert(rb_ndp_prepare(&p,&candidate,NULL,owner,plan,reason));
         assert(!ndp_reg_plan_valid(plan));rb_ndp_close(&p);
@@ -1025,29 +1041,29 @@ static void coinstaller_capture(void)
 {
     staged_capture=1;
     struct staged_package *s=calloc(1,sizeof(*s));struct dp_plan *parsed=malloc(sizeof(*parsed));
-    struct ndp_manifest *captured=malloc(sizeof(*captured));assert(s && parsed && captured);
+    struct ndp_manifest *captured=calloc(1,NDP_MANIFEST_MAX);assert(s && parsed && captured);
     const struct ndp_device d={.vendor=0x1234,.device=0x5678};char reason[160];
-    assert(!dp_parse(parsed,"model.inf",&d,2,staged_fetch,NULL,reason));s->manifest=parsed->manifest;free(parsed);
+    assert(!dp_parse(parsed,"model.inf",&d,2,staged_fetch,NULL,reason));memcpy(&s->manifest,&parsed->manifest,parsed->manifest.size);free(parsed);
     for(unsigned i=0;i<s->manifest.file_count;i++) {
         const uint8_t *data;size_t n;assert(!staged_bytes(s->manifest.files[i].name,&data,&n));
         s->manifest.files[i].bytes=(uint32_t)n;sha256(data,n,s->manifest.files[i].hash);
     }
     ndp_seal(&s->manifest);assert(ndp_manifest_valid(&s->manifest) && s->manifest.helper_count==1);
-    struct ndp_manifest base=s->manifest;
+    struct ndp_manifest *base=ndp_manifest_clone(&s->manifest);assert(base);
     start();unsigned helper,stranger;assert(!rb_connect(&broker,3,&helper) && !rb_connect(&broker,4,&stranger));
     struct rb_ndp_store binding={NULL,wire_store,fixed_entropy};broker.ndp=&binding;wire_next=s;wire_old=NULL;
     const char root[]="/media/driver";
-    size_t n=32+sizeof(s->manifest)+s->manifest.file_count*192+sizeof(root);
+    size_t n=32+s->manifest.size+s->manifest.file_count*192+sizeof(root);
     uint8_t *input=calloc(1,n),out[64];assert(input);
-    rb_put32(input,1);rb_put32(input+8,sizeof(s->manifest));rb_put32(input+12,s->manifest.file_count*192);
-    memcpy(input+32,&s->manifest,sizeof(s->manifest));
-    for(unsigned i=0;i<s->manifest.file_count;i++) strcpy((char *)input+32+sizeof(s->manifest)+i*192,s->manifest.files[i].name);
+    rb_put32(input,1);rb_put32(input+8,s->manifest.size);rb_put32(input+12,s->manifest.file_count*192);
+    memcpy(input+32,&s->manifest,s->manifest.size);
+    for(unsigned i=0;i<s->manifest.file_count;i++) strcpy((char *)input+32+s->manifest.size+i*192,s->manifest.files[i].name);
     memcpy(input+n-sizeof(root),root,sizeof(root));
     /* No EXECUTE before the co-installers ran: nothing reaches the kernel. */
     unsigned opens=store_opens;
     assert(wire_op(slots[0],RB_NDP_EXECUTE,input,n,out)==-EOPNOTSUPP && store_opens==opens);
     assert(!wire_op(slots[0],RB_NDP_CAPTURE,input,n,out));
-    assert(rb_get32(out)==1 && rb_get32(out+8)==1 && !memcmp(out+32,base.seal,32));
+    assert(rb_get32(out)==1 && rb_get32(out+8)==1 && !memcmp(out+32,base->seal,32));
     uint8_t token[16];memcpy(token,out+16,16);
     assert(store_opens==store_closes && !store_active && broker.ndp_capture);
     assert(wire_op(slots[1],RB_NDP_CAPTURE,input,n,out)==-EBUSY);
@@ -1105,7 +1121,7 @@ static void coinstaller_capture(void)
     /* END: only the owner; the net changes in tree order. */
     assert(upload(stranger,RB_NDP_CAPTURE_END,0,0,NULL,0,out)==-ENOENT);
     assert(!upload(slots[0],RB_NDP_CAPTURE_END,0,0,NULL,0,out));
-    const struct ndp_capture *c=rb_ndp_capture_take(&broker,slots[0],&base);assert(c);
+    const struct ndp_capture *c=rb_ndp_capture_take(&broker,slots[0],base);assert(c);
     assert(rb_get32(out+4)==c->effect_count && rb_get32(out+8)==c->private_count && !memcmp(out+32,c->seal,32));
     assert(c->dif_count==3 && c->dif[0].code==0x22 && c->dif[2].code==0x02);
     assert(find_private(c,NDC_SET,"adapter/","Teaming") && find_private(c,NDC_DELETE,"adapter/","Speed") &&
@@ -1115,17 +1131,72 @@ static void coinstaller_capture(void)
            find_effect(c,NDP_HKLM,NDP_REG_KEY,"Software\\Vendor\\Empty","") && find_effect(c,NDP_HKCU,NDP_REG_SET,"Software\\Vendor","User"));
     assert(!find_effect(c,NDP_HKLM,NDP_REG_SET,"Software\\CaptureModel","Machine")); /* the INF's value won */
     assert(rb_ndp_capture_helper(&broker,helper)==0);   /* the view is gone */
-    assert(!dp_capture_apply(captured,&base,c,reason) && captured->effect_count==base.effect_count+c->effect_count);
+    assert(!dp_capture_apply(captured,NDP_MANIFEST_MAX,base,c,reason) && captured->effect_count==base->effect_count+c->effect_count);
     /* A client never uploads a captured manifest. */
-    memcpy(input+32,captured,sizeof(*captured));assert(wire_op(slots[0],RB_NDP_PREPARE,input,n,out)==-EINVAL);
-    memcpy(input+32,&base,sizeof(base));
+    {
+        size_t m=32+captured->size+captured->file_count*192+sizeof(root);uint8_t *upload=calloc(1,m);assert(upload);
+        rb_put32(upload,1);rb_put32(upload+8,captured->size);rb_put32(upload+12,captured->file_count*192);
+        memcpy(upload+32,captured,captured->size);
+        for(unsigned i=0;i<captured->file_count;i++) strcpy((char *)upload+32+captured->size+i*192,captured->files[i].name);
+        memcpy(upload+m-sizeof(root),root,sizeof(root));
+        assert(wire_op(slots[0],RB_NDP_PREPARE,upload,m,out)==-EINVAL);free(upload);
+    }
     /* EXECUTE stages the INF manifest with this capture applied and verifies
      * it against the staged INF; this fixture has no durable journal, so the
      * transaction stops at its checkpoint and faults the broker. */
-    s->manifest=*captured;opens=store_opens;
+    memcpy(&s->manifest,captured,captured->size);opens=store_opens;
     int e=wire_op(slots[0],RB_NDP_EXECUTE,input,n,out);
     assert(e==-ENOSYS && store_opens==opens+1 && store_opens==store_closes && !broker.ndp_capture && broker.faulted);
-    s->manifest=base;broker.ndp=NULL;rb_disconnect(&broker,helper);rb_disconnect(&broker,stranger);stop();
+    memcpy(&s->manifest,base,base->size);broker.ndp=NULL;rb_disconnect(&broker,helper);rb_disconnect(&broker,stranger);stop();
+    /* fx-ndis round 14 (lead decision 5): removing the installed package
+     * first runs its co-installers for DIF_REMOVE on a capture of the
+     * installed device; their global changes are kept as unowned changes of
+     * the removal, their private ones go with the device. */
+    {
+        /* The installed package without global declarations (an installed
+         * package with them carries its ownership ledger). */
+        while(s->manifest.effect_count) assert(!ndp_test_drop_effect(&s->manifest,NDP_MANIFEST_MAX));
+        ndp_seal(&s->manifest);assert(ndp_manifest_valid(&s->manifest));
+        start();assert(!rb_connect(&broker,3,&helper));broker.ndp=&binding;wire_next=NULL;wire_old=s;
+        uint8_t removal[64]={0};rb_put32(removal,1);rb_put32(removal+4,1);rb_put32(removal+8,32);memcpy(removal+32,&s->manifest.device,32);
+        assert(wire_op(slots[0],RB_NDP_EXECUTE,removal,sizeof(removal),out)==-EOPNOTSUPP);   /* not before DIF_REMOVE ran */
+        assert(!wire_op(slots[0],RB_NDP_CAPTURE,removal,sizeof(removal),out));
+        assert(rb_get32(out+4)==NDS_OLD && rb_get32(out+8)==s->manifest.helper_count && !memcmp(out+32,s->manifest.seal,32));
+        memcpy(token,out+16,16);
+        assert(!w32(helper,W32R_DRIVER_CAPTURE,0,W32R_CAPTURE_JOIN,0,0,"","",token,16,&a));
+        uint32_t ikey=open_key(helper,W32R_HKLM,instance,0),dkey=open_key(helper,W32R_HKLM,driver,0);
+        assert(ikey && dkey && has_text(helper,ikey,"Driver","{4D36E972-E325-11CE-BFC1-08002BE10318}\\0000"));
+        assert(has_text(helper,dkey,"Speed","auto") && has_text(helper,dkey,"MatchingDeviceId","pci\\ven_1234&dev_5678"));
+        assert(!w32(helper,W32R_QUERY,dkey,0,0,0,"","CoInstallers32",NULL,0,&a) && a.r.type==NDP_MULTI_STRING);
+        assert(w32(helper,W32R_DRIVER_CAPTURE,0,W32R_CAPTURE_PHASE,0x22,0,"","",NULL,0,&a)==5);   /* not an installation */
+        assert(w32(helper,W32R_DRIVER_CAPTURE,0,W32R_CAPTURE_PHASE,0x02,0,"","",NULL,0,&a)==5);
+        uint32_t log=open_key(helper,W32R_HKLM,"Software\\Vendor\\Uninstall",1);assert(log);set_text(helper,log,"Removed","yes");
+        set_text(helper,dkey,"Teaming","off");
+        assert(!w32(helper,W32R_DRIVER_CAPTURE,0,W32R_CAPTURE_PHASE,0x05,0,"","",NULL,0,&a));
+        assert(!open_key(helper,W32R_HKLM,instance,0) && !open_key(helper,W32R_HKLM,driver,0));   /* SetupDiRemoveDevice */
+        assert(!wr_walk(&server,0,"Software\\Vendor\\Uninstall"));   /* live registry untouched */
+        assert(!upload(slots[0],RB_NDP_CAPTURE_END,0,0,NULL,0,out));
+        const struct ndp_capture *rc=rb_ndp_capture_take(&broker,slots[0],&s->manifest);
+        assert(rc && rc->reserved==NDC_REMOVAL && !rc->private_count && rc->effect_count>=1 &&
+               find_effect(rc,NDP_HKLM,NDP_REG_SET,"Software\\Vendor\\Uninstall","Removed"));
+        assert(dp_capture_apply(captured,NDP_MANIFEST_MAX,base,rc,reason)==-EILSEQ);   /* never an installation's */
+        /* The removal plan undoes nothing it does not own and applies the
+         * change unowned. */
+        struct rb_ndp_participant rp;struct ndp_reg_plan *rplan=calloc(1,sizeof(*rplan));assert(rplan);
+        assert(!rb_ndp_open(&broker,slots[1],0,&rp));
+        struct rb_ndp_package installed={&s->manifest,staged_read,s,rc};
+        assert(!rb_ndp_prepare(&rp,NULL,&installed,owner,rplan,reason) && ndp_reg_plan_valid(rplan) && !rplan->owned.count);
+        unsigned seen=0;static const uint8_t none[32];
+        for(unsigned i=0;i<rplan->count;i++) if(!strcmp(rplan->changes[i].object.name,"Removed")) {
+            assert(rplan->changes[i].after.present && !memcmp(rplan->changes[i].after.owner,none,32) && !rplan->changes[i].before.present);seen++;
+        }
+        assert(seen==1);rb_ndp_close(&rp);free(rplan);
+        opens=store_opens;e=wire_op(slots[0],RB_NDP_EXECUTE,removal,sizeof(removal),out);
+        assert(e==-ENOSYS && store_opens==opens+1 && store_opens==store_closes && !broker.ndp_capture && broker.faulted);
+        broker.ndp=NULL;rb_disconnect(&broker,helper);stop();wire_old=NULL;wire_next=s;
+        memcpy(&s->manifest,base,base->size);
+    }
+    free(base);
     /* The session dies with its owner's link, and with the broker. */
     start();assert(!rb_connect(&broker,3,&helper));broker.ndp=&binding;
     assert(!wire_op(slots[0],RB_NDP_CAPTURE,input,n,out) && broker.ndp_capture);
@@ -1136,7 +1207,7 @@ static void coinstaller_capture(void)
     assert(upload(slots[0],RB_NDP_CAPTURE_END,0,0,NULL,0,out)==-EPROTO);   /* no helper ran */
     broker.ndp=NULL;rb_disconnect(&broker,helper);stop();assert(!broker.ndp_capture);
     free(input);free(captured);free(s);staged_capture=0;
-    puts("PASS fx-ndis round 13 co-installer capture: detached view, token join, SetupAPI default-handler order, net changes, EXECUTE applies the record");
+    puts("PASS fx-ndis round 13 co-installer capture: detached view, token join, SetupAPI default-handler order, net changes, EXECUTE applies the record; round 14 DIF_REMOVE capture applied unowned");
 }
 int main(void)
 {

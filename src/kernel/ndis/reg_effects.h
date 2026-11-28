@@ -63,6 +63,13 @@ int ndp_reg_migrate_v1(const struct ndp_manifest *,uint32_t uid,const uint8_t ow
  * On any refusal out is cleared, and no callback mutates live state. */
 int ndp_reg_prepare(const struct ndp_reg_io *,uint32_t uid,const uint8_t owner[32],
                     const struct ndp_reg_ledger *old,const struct ndp_reg_effect *,unsigned,struct ndp_reg_plan *out);
+/* fx-ndis round 14 (lead decision 5): the same with changes applied after
+ * the owned effects as Windows keeps a removal-time co-installer's writes:
+ * SET, DELETE, KEY and TREE only, never claimed (no ledger record, zero
+ * owner), whoever owned the object before; created parents are unowned. */
+int ndp_reg_prepare_unowned(const struct ndp_reg_io *,uint32_t uid,const uint8_t owner[32],
+                            const struct ndp_reg_ledger *old,const struct ndp_reg_effect *,unsigned,
+                            const struct ndp_reg_effect *unowned,unsigned unowned_count,struct ndp_reg_plan *out);
 /* Persist the sealed plan before calling this; flush the broker afterwards
  * before the outer transaction's COMMIT. Recovery uses the same immutable
  * plan. Undo preserves an object another owner has changed meanwhile. */

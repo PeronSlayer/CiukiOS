@@ -33,10 +33,12 @@ extern struct wr_key *rb_user_branch(struct rb_broker *,const struct rb_identity
 #define DIF_INSTALLDEVICE 0x02u
 #define DIF_INSTALLINTERFACES 0x20u
 #define DIF_REGISTER_COINSTALLERS 0x22u
+#define DIF_REMOVE 0x05u
 enum { CAPTURE_OPEN=1, CAPTURE_JOINED, CAPTURE_ENDED };
-enum { PHASE_REGISTERED=1, PHASE_INSTALLED=2 };
+enum { PHASE_REGISTERED=1, PHASE_INSTALLED=2, PHASE_REMOVED=4 };
 struct rb_ndp_capture {
     unsigned state,owner_slot,helper_slot,phases,dif_count;
+    int removal;   /* round 14 (lead decision 5): a DIF_REMOVE session of the installed package */
     uintptr_t owner,helper;
     struct rb_identity subject;
     uint8_t token[W32R_CAPTURE_TOKEN];
@@ -169,14 +171,24 @@ static int synth_device(const struct rb_ndp_capture *s,const struct ndp_reg_io *
 }
 /* DIF_REGISTER_COINSTALLERS' default handler (SetupDiRegisterCoDeviceInstallers):
  * the driver key with CoInstallers32, named by the instance's Driver value. */
+/* The CoInstallers32 entries of the helpers with phase (NDP_HELPER_*). */
+static uint32_t coinstallers_value(const struct ndp_manifest *m,uint32_t phase,uint8_t value[NDP_DATA],unsigned *count)
+{
+    char entry[NDP_HELPERS][136];const char *list[NDP_HELPERS];unsigned n=0;
+    for(unsigned i=0;i<m->helper_count;i++) if(ndp_helper_phases(m,i)&phase) {
+        snprintf(entry[n],sizeof(entry[n]),"%s,%s",ndp_destination_name(m,m->helpers[i].file),m->helpers[i].entry);list[n]=entry[n];n++;
+    }
+    *count=n;
+    return n?multi(value,list,n):0;
+}
 static int synth_register(const struct rb_ndp_capture *s,const struct ndp_reg_io *io)
 {
-    const struct ndp_manifest *m=s->base;char entry[NDP_HELPERS][136];const char *list[NDP_HELPERS];uint8_t value[NDP_DATA];
-    for(unsigned i=0;i<m->helper_count;i++) {
-        snprintf(entry[i],sizeof(entry[i]),"%s,%s",ndp_destination_name(m,m->helpers[i].file),m->helpers[i].entry);list[i]=entry[i];
-    }
-    uint32_t n=multi(value,list,m->helper_count);if(!n) return -E2BIG;
-    int e=put(io,DRIVER_KEY,"CoInstallers32",NDP_MULTI_STRING,value,n);
+    const struct ndp_manifest *m=s->base;uint8_t value[NDP_DATA];unsigned count;
+    /* fx-ndis round 14: the .CoInstallers section's entries only (a plain
+     * DDInstall AddReg line writes its own at DIF_INSTALLDEVICE). */
+    uint32_t n=coinstallers_value(m,NDP_HELPER_REGISTERED,value,&count);
+    int e=0;
+    if(count) { if(!n) return -E2BIG;e=put(io,DRIVER_KEY,"CoInstallers32",NDP_MULTI_STRING,value,n); }
     if(!e) e=put_string(io,s->device,"Driver",NET_GUID "\\0000");
     return e;
 }
@@ -193,13 +205,21 @@ static int private_target(const struct rb_ndp_capture *s,const char *key,char ou
  * private values where SetupAPI writes them (HKR of the driver key, the
  * service and event-log keys), and what SetupDiInstallDevice and the
  * service installation record for the device. */
+static int synth_installed(const struct rb_ndp_capture *s,const struct ndp_reg_io *io,int removal);
 static int synth_install(const struct rb_ndp_capture *s,const struct ndp_reg_io *io)
 {
-    const struct ndp_manifest *m=s->base;int e=0;
+    int e=0;
     for(unsigned i=0;!e && i<s->plan->count;i++) {
         const struct ndp_reg_change *c=&s->plan->changes[i];
         e=force(io,&c->object,&c->after);
     }
+    return e?e:synth_installed(s,io,0);
+}
+/* The installed device's driver-key, service and private values (and, for
+ * a removal session, the installed CoInstallers32 list as it stands). */
+static int synth_installed(const struct rb_ndp_capture *s,const struct ndp_reg_io *io,int removal)
+{
+    const struct ndp_manifest *m=s->base;int e=0;
     char date[96]="",version[96]="",match[96],image[128],instance_id[40];
     const char *comma=strchr(m->driver_version,',');
     if(comma) { snprintf(date,sizeof(date),"%.*s",(int)(comma-m->driver_version),m->driver_version);snprintf(version,sizeof(version),"%s",comma+1); }
@@ -225,12 +245,51 @@ static int synth_install(const struct rb_ndp_capture *s,const struct ndp_reg_io 
     if(!e) e=put_string(io,s->service,"Group","NDIS");
     if(!e) e=put_string(io,s->service,"DisplayName",m->name);
     for(unsigned i=0;!e && i<m->parameter_count;i++) {
-        const struct ndp_parameter *p=ndp_parameter_at(m,i);char key[128];
-        e=private_target(s,p->key,key);if(e) break;
-        if(p->type==NDP_PRIVATE_KEY) e=ensure_key(io,NDP_HKLM,0,key);
-        else e=put(io,key,p->name,p->type,p->data,p->bytes);
+        struct ndp_value_view p;char key[128];
+        if(!ndp_value_at(m,i,&p)) { e=-EILSEQ;break; }
+        e=private_target(s,p.key,key);if(e) break;
+        if(p.type==NDP_PRIVATE_KEY) e=ensure_key(io,NDP_HKLM,0,key);
+        else e=put(io,key,p.name,p.type,p.data,p.bytes);
+    }
+    /* fx-ndis round 14 (lead decision 8): DDInstall's AddReg writes the
+     * driver key's CoInstallers32 when it names co-installers itself. */
+    if(!e) {
+        uint8_t value[NDP_DATA],registered[NDP_DATA];unsigned count,before;
+        uint32_t n=coinstallers_value(m,NDP_HELPER_INSTALLED,value,&count),r=coinstallers_value(m,NDP_HELPER_REGISTERED,registered,&before);
+        if(count && !n) e=-E2BIG;
+        else if(count && (removal || n!=r || memcmp(value,registered,n))) e=put(io,DRIVER_KEY,"CoInstallers32",NDP_MULTI_STRING,value,n);
+        if(!e && removal) e=put_string(io,s->device,"Driver",NET_GUID "\\0000");
     }
     return e;
+}
+/* A key and everything below it, deepest first (SetupDiRemoveDevice deletes
+ * the device's instance key and its driver key). */
+static int remove_tree(const struct ndp_reg_io *io,const char *key)
+{
+    struct ndp_reg_object root;int e=object(&root,NDP_HKLM,0,NDP_OBJECT_KEY,key,NULL);if(e) return e;
+    for(unsigned pass=0;pass<4096;pass++) {
+        struct ndp_reg_object o={0},deepest={0};unsigned depth=0,found=0;
+        for(unsigned i=0;;i++) {
+            int r=io->enumerate(io->ctx,&root,i,&o);if(r<0) return r;if(!r) break;
+            unsigned d=1;for(const char *c=o.key;*c;c++) if(*c=='\\') d++;
+            if(o.kind==NDP_OBJECT_VALUE) d+=1000;   /* values before their key */
+            if(!found || d>depth) { deepest=o;depth=d; }
+            found=1;
+        }
+        if(!found) return 0;
+        struct ndp_reg_state now,gone={0};
+        if((e=io->read(io->ctx,&deepest,&now))) return e;
+        if(!now.present) return -EIO;
+        if((e=io->compare_exchange(io->ctx,&deepest,&now,&gone))) return e;
+    }
+    return -E2BIG;
+}
+/* DIF_REMOVE's default handler, SetupDiRemoveDevice (Microsoft "DIF_REMOVE":
+ * "removes the device from the system"): the instance and driver keys. */
+static int synth_remove(const struct rb_ndp_capture *s,const struct ndp_reg_io *io)
+{
+    int e=remove_tree(io,s->device);
+    return e?e:remove_tree(io,DRIVER_KEY);
 }
 static void shadow_subject(struct rb_broker *b,struct wr_ndp_batch *batch,const struct rb_identity *c)
 {
@@ -241,17 +300,22 @@ static void shadow_subject(struct rb_broker *b,struct wr_ndp_batch *batch,const 
     snprintf(s->user_branch,sizeof(s->user_branch),"%s",branch?branch->name:".DEFAULT");
 }
 int rb_ndp_capture_build(struct rb_broker *b,unsigned slot,struct rb_ndp_participant *p,
-                         const struct ndp_manifest *next,const struct ndp_reg_plan *plan,uint8_t out[64])
+                         const struct ndp_manifest *next,const struct ndp_reg_plan *plan,int removal,uint8_t out[64])
 {
     if(!b || !p || !next || !plan || !out || slot>=RB_LINK_MAX) return -EINVAL;
     if(b->ndp_capture) return -EBUSY;
     if(!b->ndp || !b->ndp->entropy) return -EOPNOTSUPP;
     if(next->version<7 || !next->helper_count) return -EINVAL;
+    /* A removal reaches the installed CoInstallers32 list (round 14). */
+    if(removal) {
+        unsigned installed=0;for(unsigned i=0;i<next->helper_count;i++) if(ndp_helper_phases(next,i)&NDP_HELPER_INSTALLED) installed++;
+        if(!installed) return -EINVAL;
+    }
     struct rb_ndp_capture *s=calloc(1,sizeof(*s));if(!s) return -ENOMEM;
     int e=0;
-    s->base=malloc(sizeof(*s->base));s->plan=malloc(sizeof(*s->plan));
+    s->base=ndp_manifest_clone(next);s->plan=malloc(sizeof(*s->plan));   /* round 14: the whole (v8) record */
     if(!s->base || !s->plan) { e=-ENOMEM;goto fail; }
-    *s->base=*next;*s->plan=*plan;names(s);
+    *s->plan=*plan;names(s);
     e=wr_ndp_stage(&p->view,&s->view,&s->view_io);
     if(!e) e=wr_ndp_stage(&p->view,&s->reference,&s->reference_io);
     /* Both copies outlive this request: no pointer into the live tree. */
@@ -259,15 +323,25 @@ int rb_ndp_capture_build(struct rb_broker *b,unsigned slot,struct rb_ndp_partici
     if(!e) e=wr_ndp_detach(s->reference);
     if(e) goto fail;
     shadow_subject(b,s->view,&p->subject);shadow_subject(b,s->reference,&p->subject);
+    s->removal=removal;
     e=synth_device(s,&s->view_io);
     if(!e) e=synth_device(s,&s->reference_io);
-    if(!e) e=synth_register(s,&s->reference_io);
-    if(!e) e=synth_install(s,&s->reference_io);
+    if(removal) {
+        /* The live hives already hold the installed package's global values;
+         * the device keys and private values come from the manifest. */
+        if(!e) e=synth_installed(s,&s->view_io,1);
+        if(!e) e=synth_installed(s,&s->reference_io,1);
+        if(!e) e=synth_remove(s,&s->reference_io);
+        if(!e) s->phases=PHASE_REGISTERED|PHASE_INSTALLED;
+    } else {
+        if(!e) e=synth_register(s,&s->reference_io);
+        if(!e) e=synth_install(s,&s->reference_io);
+    }
     if(!e) e=b->ndp->entropy(b->ndp->context,s->token,sizeof(s->token));
     if(e) goto fail;
     s->owner_slot=slot;s->owner=b->links[slot].retained;s->subject=p->subject;s->state=CAPTURE_OPEN;
     s->helper_slot=RB_LINK_MAX;b->ndp_capture=s;
-    memset(out,0,64);rb_put32(out,1);rb_put32(out+4,NDS_NEXT);rb_put32(out+8,next->helper_count);
+    memset(out,0,64);rb_put32(out,1);rb_put32(out+4,removal?NDS_OLD:NDS_NEXT);rb_put32(out+8,next->helper_count);
     memcpy(out+16,s->token,16);memcpy(out+32,next->seal,32);return 0;
 fail:
     session_drop(s);return e;
@@ -323,7 +397,11 @@ int rb_ndp_capture_w32(struct rb_broker *b,unsigned slot,const struct rb_identit
         if(q.data_bytes) goto reply;
         if(!rb_ndp_capture_helper(b,slot)) { r.error=5;goto reply; }
         int e=0;
-        if(q.type==DIF_REGISTER_COINSTALLERS) {
+        if(s->removal!=(q.type==DIF_REMOVE)) { r.error=5;goto reply; }
+        if(q.type==DIF_REMOVE) {
+            if(!(s->phases&PHASE_REMOVED)) e=synth_remove(s,&s->view_io);
+            if(!e) s->phases|=PHASE_REMOVED;
+        } else if(q.type==DIF_REGISTER_COINSTALLERS) {
             if(!(s->phases&PHASE_REGISTERED)) e=synth_register(s,&s->view_io);
             if(!e) s->phases|=PHASE_REGISTERED;
         } else if(q.type==DIF_INSTALLINTERFACES) {
@@ -361,6 +439,9 @@ static int emit(void *ctx,const struct wr_ndp_delta *d)
         else if(below(d->key,s->eventlog,&rest)) view="eventlog/";
         else if(below(d->key,s->service,&rest)) view="service/";
     }
+    /* A removal keeps only global changes: the device keys and the package's
+     * private views go away with it (round 14, lead decision 5). */
+    if(view && s->removal) return 0;
     if(view) {
         if(r->private_count==NDP_PARAMS) return -E2BIG;
         struct ndc_private *p=&r->privates[r->private_count];memset(p,0,sizeof(*p));
@@ -392,17 +473,19 @@ int rb_ndp_capture_end(struct rb_broker *b,unsigned slot,uint8_t out[64])
     if(!b || !out) return -EINVAL;
     if(!owner(b,slot)) return -ENOENT;
     struct rb_ndp_capture *s=b->ndp_capture;
-    if(s->state!=CAPTURE_JOINED || !(s->phases&PHASE_INSTALLED)) return -EPROTO;
-    struct ndp_capture *r=calloc(1,sizeof(*r));struct ndp_manifest *check=malloc(sizeof(*check));
-    int e=r && check?0:-ENOMEM;
+    if(s->state!=CAPTURE_JOINED || !(s->phases&(s->removal?PHASE_REMOVED:PHASE_INSTALLED))) return -EPROTO;
+    struct ndp_capture *r=calloc(1,sizeof(*r));struct ndp_manifest *check=NULL;
+    int e=r?0:-ENOMEM;
     if(!e) {
         memcpy(r->magic,"NDC1",4);r->version=NDC_VERSION;r->size=sizeof(*r);memcpy(r->base_seal,s->base->seal,32);
+        r->reserved=s->removal?NDC_REMOVAL:0;
         for(unsigned i=0;i<s->dif_count;i++) r->dif[i].code=s->difs[i];
         r->dif_count=s->dif_count;
         struct emitter x={s,r,0};
         e=wr_ndp_batch_diff(s->view,s->reference,emit,&x);
     }
-    if(!e) { dp_capture_seal(r);char why[160];e=dp_capture_apply(check,s->base,r,why); }
+    if(!e && !s->removal) { dp_capture_seal(r);char why[160];e=dp_capture_apply_new(&check,s->base,r,why); }
+    if(!e && s->removal) dp_capture_seal(r);   /* its effects were validated as they were emitted */
     free(check);
     if(e) { if(r) { memset(r,0,sizeof(*r));free(r); }return e; }
     /* The copies are no longer needed: EXECUTE applies the record. */

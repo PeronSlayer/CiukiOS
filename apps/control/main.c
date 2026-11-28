@@ -66,6 +66,7 @@
 enum { CP_SETTINGS_NONE, CP_SETTINGS_APPLET, CP_SETTINGS_REMOVAL };
 struct cp_main { unsigned icon_generation; /* fx-exeicons: du_file_icons_generation() shown */ struct users_worker users_worker; char settings_temp[160]; struct cp_network_worker network_worker; struct cp_app app; struct du_ui ui; struct du_window window; struct cfg_writer writer;
     int settings_profile_seen;
+    int pack_cancel;   /* fx-ndis round 14: the installer UI's Cancel (atomic) */
     struct cp_settings_guard settings_guard, power_guard;
     struct cp_display_status display_status;
     struct cp_job mm_job;
@@ -573,16 +574,16 @@ static int firmware(void *ctx, struct ciuki_firmware_page *out) { (void)ctx; ret
 static int pack_scan(void *ctx,const char *root,char names[][192],unsigned capacity)
 { (void)ctx; return dp_scan(root,names,capacity); }
 static int pack_details(void *ctx,const struct ndp_device *d,struct ndp_manifest *out)
-{ (void)ctx;return dp_details(d,NDP_ROOT,out); }
+{ (void)ctx;return dp_details(d,NDP_ROOT,out,DP_MANIFEST_CAPACITY); }   /* out: Device Manager's plan record */
 static int pack_service_deleted(void *ctx,const struct ndp_device *d,char by[64])
 { (void)ctx;return dp_service_deleted(d,NDP_ROOT,by); }
 static int pack_control(void *ctx,const struct ciuki_device_record *d,int enabled)
 {
-    (void)ctx;struct ndp_manifest *m=calloc(1,sizeof(*m));if(!m) return -ENOMEM;
+    (void)ctx;char service[64];
     struct ndp_device device={d->bus,d->slot,d->function,d->vendor,d->device,d->sub_vendor,d->sub_device,d->revision};
-    int e=dp_details(&device,NDP_ROOT,m);
-    if(!e && strcmp(m->service,d->driver)) e=-ENODEV; /* native owner keeps its path */
-    free(m);if(e) return e==-ENOENT?-ENODEV:e;
+    int e=dp_installed_service(&device,NDP_ROOT,service);
+    if(!e && strncmp(service,d->driver,sizeof(service))) e=-ENODEV; /* native owner keeps its path */
+    if(e) return e==-ENOENT?-ENODEV:e;
     struct ciuki_driver_control q={.version=CIUKI_DRIVER_CONTROL_VERSION,.size=sizeof(q),
         .action=enabled?CIUKI_DRIVER_BIND_DEVICE:CIUKI_DRIVER_UNBIND_DEVICE,.device_id=d->id};
     if(ciuki_driver_control(&q)) return -errno;
@@ -648,7 +649,7 @@ static int pack_rpc(struct reg_remote *remote,unsigned op,uint32_t total,uint32_
 { uint8_t reply[64];return pack_rpc_reply(remote,op,total,offset,data,bytes,message,reply); }
 /* One staged upload then op on the same link (the broker binds a capture
  * and its EXECUTE to that link); ABORT drops a half-sent upload. */
-struct pack_link { struct reg_remote remote;const uint8_t *input;uint32_t total;uint8_t *message; };
+struct pack_link { struct reg_remote remote;const uint8_t *input;uint32_t total;uint8_t *message;const int *cancel; };
 static int pack_upload(struct pack_link *l,unsigned op,uint8_t reply[64])
 {
     int e=pack_rpc(&l->remote,RB_NDP_BEGIN,l->total,0,NULL,0,l->message),begun=!e;
@@ -679,21 +680,21 @@ static int coinst_spawn(void *ctx,const char *command,intptr_t *child)
     if(pid<0) return -errno;
     *child=(intptr_t)pid;return 0;
 }
-static int coinst_wait(void *ctx,intptr_t child,uint32_t deadline_ms,int *status)
+/* Round 14 (lead decision 2): no deadline; the installer UI's Cancel
+ * (pack_cancel) is checked every 50 ms while the helper runs. */
+static int coinst_wait(void *ctx,intptr_t child,int cancellable,int *status)
 {
-    (void)ctx;struct timespec start,now;clock_gettime(CLOCK_MONOTONIC,&start);
+    struct pack_link *l=ctx;
     for(;;) {
-        int raw=0;ciuki_pid_t r=waitpid((ciuki_pid_t)child,&raw,WNOHANG);
+        if(cancellable && l->cancel && __atomic_load_n(l->cancel,__ATOMIC_ACQUIRE)) return -ECANCELED;
+        int raw=0;ciuki_pid_t r=waitpid((ciuki_pid_t)child,&raw,cancellable?WNOHANG:0);
         if(r==(ciuki_pid_t)child) { *status=WIFEXITED(raw) && !WEXITSTATUS(raw)?0:1;return 0; }
         if(r<0 && errno!=EINTR) return -errno;
-        clock_gettime(CLOCK_MONOTONIC,&now);
-        int64_t elapsed=(int64_t)(now.tv_sec-start.tv_sec)*1000+(int64_t)(now.tv_nsec-start.tv_nsec)/1000000;
-        if(elapsed>=(int64_t)deadline_ms) return -ETIMEDOUT;
-        struct timespec step={.tv_sec=0,.tv_nsec=50000000L};nanosleep(&step,NULL);
+        if(r==0) { struct timespec step={.tv_sec=0,.tv_nsec=50000000L};nanosleep(&step,NULL); }
     }
 }
 static void coinst_kill(void *ctx,intptr_t child) { (void)ctx;(void)kill((ciuki_pid_t)child,SIGKILL); }
-static int pack_transaction(const struct dp_plan *plan,const char *root,const struct ndp_device *device,char reason[160])
+static int pack_transaction(const struct dp_plan *plan,const char *root,const struct ndp_device *device,const int *cancel,char reason[160])
 {
     size_t root_bytes=plan && root?strlen(root)+1:0;
     if((plan && (!root || !ndp_manifest_valid(&plan->manifest) || root_bytes>256 || root[0]!='/')) || !device) {
@@ -706,7 +707,7 @@ static int pack_transaction(const struct dp_plan *plan,const char *root,const st
     rb_put32(input,1);rb_put32(input+4,plan?0:1);rb_put32(input+8,manifest_bytes);rb_put32(input+12,source_bytes);
     memcpy(input+32,plan?(const void *)&plan->manifest:(const void *)device,manifest_bytes);
     if(plan) { memcpy(input+32+manifest_bytes,plan->source,source_bytes);memcpy(input+32+manifest_bytes+source_bytes,root,root_bytes); }
-    struct pack_link link={.remote={.fd=-1,.deadline_ms=REG_RPC_BACKGROUND_MS},.input=input,.total=total,.message=message};
+    struct pack_link link={.remote={.fd=-1,.deadline_ms=REG_RPC_BACKGROUND_MS},.input=input,.total=total,.message=message,.cancel=cancel};
     uint8_t reply[64];int e=0;char helper_reason[160]="";
     /* fx-ndis round 13: device co-installers run before the transaction;
      * EXECUTE then applies the package with their captured changes. */
@@ -714,6 +715,27 @@ static int pack_transaction(const struct dp_plan *plan,const char *root,const st
         const char *temp=getenv("TMPDIR");if(!temp || temp[0]!='/') temp="/tmp";
         const struct dp_coinst_ops ops={&link,coinst_request,coinst_extract,coinst_make_dir,coinst_remove,coinst_spawn,coinst_wait,coinst_kill};
         e=dp_coinstall(&ops,plan,root,temp,helper_reason);
+        /* A Cancel after the helper ended still undoes the installation:
+         * the ended capture is dropped before EXECUTE. */
+        if(!e && cancel && __atomic_load_n(cancel,__ATOMIC_ACQUIRE)) {
+            (void)coinst_request(&link,RB_NDP_CAPTURE_ABORT,0,reply);e=-ECANCELED;
+            snprintf(helper_reason,sizeof(helper_reason),"%s",_("The installation was cancelled. No change was made."));
+        }
+    }
+    /* fx-ndis round 14 (lead decision 5): a removal runs the installed
+     * co-installers for DIF_REMOVE first (the broker refuses the removal of
+     * such a package without that run). */
+    if(!plan) {
+        int read_error=0;struct ndp_manifest *installed=dp_installed_manifest(device,NDP_ROOT,&read_error);
+        if(installed && installed->version>=7 && installed->helper_count) {
+            const struct dp_coinst_ops ops={&link,coinst_request,coinst_extract,coinst_make_dir,coinst_remove,coinst_spawn,coinst_wait,coinst_kill};
+            e=dp_coinstall_remove(&ops,installed,helper_reason);
+            if(!e && cancel && __atomic_load_n(cancel,__ATOMIC_ACQUIRE)) {
+                (void)coinst_request(&link,RB_NDP_CAPTURE_ABORT,0,reply);e=-ECANCELED;
+                snprintf(helper_reason,sizeof(helper_reason),"%s",_("The removal was cancelled. No change was made."));
+            }
+        }
+        free(installed);
     }
     if(!e) e=pack_upload(&link,RB_NDP_EXECUTE,reply);
     reg_remote_close(&link.remote);memset(input,0,total);free(input);free(message);
@@ -725,7 +747,6 @@ static int pack_transaction(const struct dp_plan *plan,const char *root,const st
 }
 static int pack_install(void *ctx,const struct dp_plan *plan,const char *root,char reason[160])
 {
-    (void)ctx;
     if(!pack_present(&plan->manifest.device)) { snprintf(reason,160,_("Device changed or is quarantined. Refresh the inventory.")); return -EBUSY; }
     if(plan->manifest.enabled) {
         struct ciuki_driver_pack_query q;
@@ -733,14 +754,17 @@ static int pack_install(void *ctx,const struct dp_plan *plan,const char *root,ch
             snprintf(reason,160,_("Device eligibility changed or the driver host is busy. Select the package again.")); return -EBUSY;
         }
     }
-    return pack_transaction(plan,root,&plan->manifest.device,reason);
+    struct cp_main *m=ctx;
+    return pack_transaction(plan,root,&plan->manifest.device,m?&m->pack_cancel:NULL,reason);
 }
+static void pack_cancel(void *ctx,int request)
+{ struct cp_main *m=ctx;__atomic_store_n(&m->pack_cancel,request?1:0,__ATOMIC_RELEASE); }
 static int pack_remove(void *ctx,const struct ndp_device *d,char reason[160])
 {
-    (void)ctx;
     if(!pack_present(d)) { snprintf(reason,160,_("Device changed or is quarantined. Refresh the inventory.")); return -EBUSY; }
     /* The service checks the host as SYSTEM: an unreadable host state counts as busy. */
-    return pack_transaction(NULL,NULL,d,reason);
+    struct cp_main *m=ctx;
+    return pack_transaction(NULL,NULL,d,m?&m->pack_cancel:NULL,reason);
 }
 /* The id database is intentionally opened on first Device Manager lookup.
  * Its generator emits a flat, deterministic JSON object with no escaped
@@ -2172,7 +2196,7 @@ static int control_init(struct cp_main *m,int channel,int page,unsigned game,con
 #endif
     h->menu_begin=menu_begin_io;h->menu_poll=menu_poll_io;h->menu_explore=menu_explore;
     h->pack_scan=pack_scan; h->pack_preview=pack_preview;
-    h->pack_install=pack_install; h->pack_remove=pack_remove; h->pack_details=pack_details; h->pack_service_deleted=pack_service_deleted; h->network_adapter_name=network_adapter_name; h->pack_control=pack_control;
+    h->pack_install=pack_install; h->pack_cancel=pack_cancel; h->pack_remove=pack_remove; h->pack_details=pack_details; h->pack_service_deleted=pack_service_deleted; h->network_adapter_name=network_adapter_name; h->pack_control=pack_control;
     h->startup_list=startup_list; h->startup_enable=startup_enable;
     h->programs_page=programs_page; h->programs_refresh=programs_refresh; h->programs_scanning=programs_scanning; h->uninstall_list=win32_uninstall_list; h->program_remove=program_remove; h->log=program_log;
     h->dos_programs_state=dos_programs_state;h->windows_programs_state=windows_programs_state;

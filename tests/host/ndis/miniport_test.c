@@ -1,6 +1,7 @@
 /* Reuse the synthetic resident-memory/ledger backend, not vendor code. */
 #define main nt_fixture_main
 #include "nt_runtime_test.c"
+#include "ndp_views.h"
 #undef main
 #include "src/kernel/ndis/ndis_services.h"
 #include <stddef.h>
@@ -247,7 +248,7 @@ static void configuration_values(void)
     mp_setup(false);uint32_t buf=ndis_nt_pool(&r,0,256,1);assert(buf);
     unsigned baseline=live_allocations();uint32_t open[3]={buf,buf+4,mp.config},handle;
     assert(!svc(NDIS_OP_NdisOpenConfiguration,open,3) && rd(0,buf+4,&handle,4) && handle);
-    memset(&configuration,0,sizeof(configuration));configuration.parameter_count=1;ns.parameters=&configuration;
+    memset(&configuration,0,sizeof(configuration));configuration.version=7;configuration.parameter_count=1;ns.parameters=&configuration;
     struct ndp_parameter *p=&configuration.parameters[0];strcpy(p->key,"adapter/");strcpy(p->name,"v\351");
     const uint16_t keyword[2]={'V',0xc9};struct ndis_nt_string name={4,4,buf+24};
     assert(wr(0,buf+16,&name,8) && wr(0,name.buffer,keyword,sizeof(keyword)));
@@ -328,7 +329,7 @@ static uint32_t config_read(uint32_t buf,uint32_t handle,const char *text,uint32
 }
 static void configuration_subkeys(void)
 {
-    mp_setup(false);memset(&configuration,0,sizeof(configuration));ns.parameters=&configuration;
+    mp_setup(false);memset(&configuration,0,sizeof(configuration));configuration.version=7;ns.parameters=&configuration;
     const char *keys[]={"adapter/Caf\351\\Child","adapter/CAF\311\\Child","adapter/Caf\351Sibling",
                         "adapter/Empty","service/Caf\351\\Only","eventlog/Hidden","adapter/",
                         "adapter/Caf\351\\Child","adapter/"};
@@ -391,7 +392,7 @@ static void configuration_subkeys(void)
     assert(live_allocations()==baseline);
     /* NT casing can match Unicode lookup spellings outside the stored ACP.
      * Do not convert the lookup to ACP before comparing its uppercase units. */
-    memset(&configuration,0,sizeof(configuration));configuration.parameter_count=1;
+    memset(&configuration,0,sizeof(configuration));configuration.version=7;configuration.parameter_count=1;
     struct ndp_parameter *alias=&configuration.parameters[0];strcpy(alias->key,"adapter/S");strcpy(alias->name,"\265");
     alias->type=NDP_DWORD;alias->bytes=4;alias->data[0]=42;root=config_root(buf);
     struct ndis_nt_string name={2,2,buf+32};uint16_t unicode=0x017f;
@@ -403,7 +404,7 @@ static void configuration_subkeys(void)
     assert(!svc(NDIS_OP_NdisCloseConfiguration,&root,1) && !svc(NDIS_OP_NdisCloseConfiguration,&child,1));
     assert(live_allocations()==baseline);
     /* The logical namespace crosses the immutable legacy prefix. */
-    memset(&configuration,0,sizeof(configuration));configuration.parameter_count=NDP_PARAMS;
+    memset(&configuration,0,sizeof(configuration));configuration.version=7;configuration.parameter_count=NDP_PARAMS;
     for(unsigned i=0;i<NDP_PARAMS;i++) {
         struct ndp_parameter *p=ndp_parameter_mut(&configuration,i);strcpy(p->key,"adapter/");
         snprintf(p->name,sizeof(p->name),"P%u",i);p->type=NDP_DWORD;p->bytes=4;p->data[0]=(uint8_t)i;
@@ -446,7 +447,7 @@ static void configuration_network_address(void)
     const char *texts[]={"000000000000","010203040506","02-11-22-33-44-55","12","1234","","---","0","zz","00ff0","\200"};
     const unsigned lengths[]={6,6,6,1,2,0,0,0,0,0,0};
     for(unsigned test=0;test<sizeof(texts)/sizeof(texts[0])+4;test++) {
-        mp_setup(false);memset(&configuration,0,sizeof(configuration));ns.parameters=&configuration;
+        mp_setup(false);memset(&configuration,0,sizeof(configuration));configuration.version=7;ns.parameters=&configuration;
         configuration.parameter_count=1;struct ndp_parameter *p=&configuration.parameters[0];
         strcpy(p->key,"adapter/");strcpy(p->name,"NetworkAddress");p->type=NDP_STRING;
         unsigned length=0;
@@ -470,7 +471,7 @@ static void configuration_network_address(void)
         } else assert(!memcmp(outputs,sentinels,8) && live_allocations()==baseline+1 && ndis_host_live(&h));
         assert(!svc(NDIS_OP_NdisCloseConfiguration,&root,1) && live_allocations()==baseline && ndis_nt_free(&r,buf));
     }
-    mp_setup(false);memset(&configuration,0,sizeof(configuration));ns.parameters=&configuration;configuration.parameter_count=1;
+    mp_setup(false);memset(&configuration,0,sizeof(configuration));configuration.version=7;ns.parameters=&configuration;configuration.parameter_count=1;
     struct ndp_parameter *p=&configuration.parameters[0];strcpy(p->key,"adapter/");strcpy(p->name,"NetworkAddress");
     p->type=NDP_STRING;p->bytes=13;strcpy((char *)p->data,"000000000000");
     uint32_t buf=ndis_nt_pool(&r,0,32,1);assert(buf);unsigned baseline=live_allocations();
@@ -484,7 +485,7 @@ static void configuration_network_address(void)
 static void configuration_faults(void)
 {
     for(unsigned test=0;test<11;test++) {
-        mp_setup(false);memset(&configuration,0,sizeof(configuration));ns.parameters=&configuration;
+        mp_setup(false);memset(&configuration,0,sizeof(configuration));configuration.version=7;ns.parameters=&configuration;
         configuration.parameter_count=1;strcpy(configuration.parameters[0].key,"adapter/Empty");
         configuration.parameters[0].type=NDP_PRIVATE_KEY;
         uint32_t buf=ndis_nt_pool(&r,0,512,1);assert(buf);uint32_t root=config_root(buf);
