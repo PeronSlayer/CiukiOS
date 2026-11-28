@@ -3,6 +3,13 @@
 Research before implementation, 2026-10-16. Host evidence is recorded in
 `build/codex/f1-71-report.md`; QEMU and T23 qualification belong to the lead.
 
+
+> **Reading note (fx-irqchain, rounds 1-3, 2026-11-28).** The 1000-unclaimed-pass threshold and the "continuation overflow quarantines the line" rule below are superseded. The current records and their reading are in
+> `docs/design/irq-continuations.md` section 9 and `scripts/test/irq_records.py`: `[irq] quarantined ... mode=poll`
+> is a line the stuck-line detector disabled as Linux v6.12 `note_interrupt` does, its devices polled every 100 ms
+> and working; only `mode=masked` (a corrupt member record) or a record without `mode=` (an image before
+> round 2) means the devices on the line are lost.
+
 ## Sources and decisions
 
 - [PCI Local Bus Specification 3.0, §2.2.6](https://e2e.ti.com/cfs-file.ashx/__key/communityserver-discussions-components-files/639/1016.PCI.Local.Bus.Specification.Revision.3.0.pdf):
