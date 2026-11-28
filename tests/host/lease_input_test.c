@@ -100,7 +100,7 @@ static struct ciuki_input_lease arm_state(uint32_t flags)
 static void packet(int dx, int dy, bool left)
 {
     uint8_t b0 = 8 | (left ? 1 : 0) | (dx < 0 ? 0x10 : 0) | (dy < 0 ? 0x20 : 0);
-    mouse_byte(&native, b0, 1); mouse_byte(&native, (uint8_t)dx, 1); mouse_byte(&native, (uint8_t)dy, 1);
+    mouse_byte(native_storage, b0, 1); mouse_byte(native_storage, (uint8_t)dx, 1); mouse_byte(native_storage, (uint8_t)dy, 1);
 }
 
 static void test_lease_routing(void)
@@ -417,28 +417,28 @@ static void test_merge(void)
     for (unsigned i = 0; i < 50; i++) packet(i & 3, -(int)(i & 1), false);   /* the stick moves, no button */
     unsigned buttons = 0;
     while (input_read(&e)) if (e.type == INPUT_BTN) buttons++;
-    CHECK(!buttons && native.queue.stats.buttons == 1);
+    CHECK(!buttons && native_storage->queue.stats.buttons == 1);
     input_usb_event(INPUT_BTN, INPUT_LEFT, 0, 73, 11);
     CHECK(input_read(&e) && e.type == INPUT_BTN && e.code == INPUT_LEFT && !e.value && !input_read(&e));
     for (unsigned i = 0; i < 8; i++) packet(1, 1, false);
     buttons = 0;
     while (input_read(&e)) if (e.type == INPUT_BTN) buttons++;
-    CHECK(!buttons && !native.queue.stats.buttons);
+    CHECK(!buttons && !native_storage->queue.stats.buttons);
 
     /* The stick presses the button the USB mouse holds (the newest transition
      * owns it), then its stream loses sync: the USB mouse's hold stays. */
     input_usb_event(INPUT_BTN, INPUT_LEFT, 1, 73, 12);
     packet(0, 0, true);
     CHECK(input_read(&e) && e.value == 1 && input_read(&e) && !e.value && input_read(&e) && e.value == 1 && !input_read(&e));
-    mouse_byte(&native, 0x00, 13);             /* a header without the always-one bit */
-    CHECK(!input_read(&e) && native.queue.stats.buttons == 1 && !native.queue.native_buttons);
+    mouse_byte(native_storage, 0x00, 13);             /* a header without the always-one bit */
+    CHECK(!input_read(&e) && native_storage->queue.stats.buttons == 1 && !native_storage->queue.native_buttons);
     input_usb_event(INPUT_BTN, INPUT_LEFT, 0, 73, 14);
     CHECK(input_read(&e) && e.type == INPUT_BTN && e.code == INPUT_LEFT && !e.value && !input_read(&e));
-    CHECK(!native.queue.stats.buttons && !native.queue.usb_buttons[INPUT_LEFT]);
+    CHECK(!native_storage->queue.stats.buttons && !native_storage->queue.usb_buttons[INPUT_LEFT]);
     /* Without a USB holder the loss of sync still ends the stick's own hold. */
     packet(0, 0, true);
     CHECK(input_read(&e) && e.value == 1 && !input_read(&e));
-    mouse_byte(&native, 0x00, 15);
+    mouse_byte(native_storage, 0x00, 15);
     CHECK(input_read(&e) && e.type == INPUT_BTN && e.code == INPUT_LEFT && !e.value && !input_read(&e));
     printf("lease input: PASS fx-phantomclick merge (USB release with a quiet stick, sync loss under a USB hold)\n");
 }
@@ -483,10 +483,10 @@ static void test_gamekeys_lease(void)
     CHECK(!lease_input_route(&desktop_proc, &s) && (s.flags & CIUKI_INPUT_LEASE_ARM));
     CHECK(strstr(last_log, "lease route=armed holder=90"));
     /* W held through the revoke; the desktop reads nothing meanwhile. */
-    key_transition(&native, 0x11, true, 1);
-    for (unsigned i = 0; i < 10; i++) key_transition(&native, 0x11, true, 2 + i);
-    keyboard_byte(&native, 0x00, 20);   /* set-2 overrun: W forgotten, RESYNC queued */
-    key_transition(&native, 0x11, true, 21);   /* still held: a fresh press */
+    key_transition(native_storage, 0x11, true, 1);
+    for (unsigned i = 0; i < 10; i++) key_transition(native_storage, 0x11, true, 2 + i);
+    keyboard_byte(native_storage, 0x00, 20);   /* set-2 overrun: W forgotten, RESYNC queued */
+    key_transition(native_storage, 0x11, true, 21);   /* still held: a fresh press */
     lease_input_disarm("revoke");
     struct ciuki_input_lease off = { .size = sizeof(off), .width = 800, .height = 600 };
     CHECK(!lease_input_route(&desktop_proc, &off) && !(off.flags & CIUKI_INPUT_LEASE_ARM));
@@ -499,12 +499,12 @@ static void test_gamekeys_lease(void)
         if (e.type == INPUT_KEY) { keys++; if (e.value == 2) folded = e.repeats; }
     }
     CHECK(keys == 3 && resyncs == 1 && folded == 9);
-    key_transition(&native, 0x11, false, 30); drain_native();
+    key_transition(native_storage, 0x11, false, 30); drain_native();
     /* A second lease ended by the desktop, one balanced tap: no record due
      * twice, nothing held. */
     s = arm_state(CIUKI_INPUT_LEASE_RELATIVE);
     CHECK(!lease_input_route(&desktop_proc, &s));
-    key_transition(&native, 0x1E, true, 40); key_transition(&native, 0x1E, false, 41);
+    key_transition(native_storage, 0x1E, true, 40); key_transition(native_storage, 0x1E, false, 41);
     CHECK(!lease_input_route(&desktop_proc, &off));
     CHECK(strstr(last_log, "[input] lease keys holder=90 presses=1 releases=1 repeats=0 coalesced=0 held=0 "
                            "overruns=0 resyncs=0 overflow=0 forgotten=0"));

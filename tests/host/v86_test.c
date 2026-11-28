@@ -312,6 +312,8 @@ static uint64_t read_tsc_serialized(void) { return ktime_cycles(); }
 void *(kmalloc)(size_t n) { return malloc(n); }
 void kfree(void *p) { free(p); }
 uint32_t pmm_alloc_contig(uint32_t pages) { uint32_t p=alloc_page; alloc_page+=pages*PAGE_SIZE; CHECK(alloc_page<sizeof(ram)); return p; }
+/* fx-i915 round 12: biosvm_video_rom keeps its option-ROM copy in a NORMAL run. */
+uint32_t pmm_alloc_normal_run(uint32_t pages) { return pmm_alloc_contig(pages); }
 int kvsnprintf(char *buf,size_t size,const char *fmt,va_list ap) { return vsnprintf(buf,size,fmt,ap); }
 static bool fake_accel_live;
 bool fbdev_firmware_ready(void) { return !fake_accel_live; }

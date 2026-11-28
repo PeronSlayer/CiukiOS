@@ -26,8 +26,14 @@ def run_restart_work(case,mode,marker,test='tests/host/security/restart_work_tes
                     '-fsanitize=address,undefined','-fno-sanitize-recover=all',
                     '-I'+str(ROOT/'src/kernel/include'),'-I'+str(ROOT/'sdk/win32/include'),
                     str(ROOT/test),*[str(ROOT/s) for s in RESTART_WORK_SOURCES[1:]],'-o',str(program)],check=True,env=env)
-    with tempfile.TemporaryDirectory(dir=out) as directory:
-        result=subprocess.run([str(program),*([mode] if mode else []),directory],capture_output=True,text=True,env=env,timeout=300)
+    # The fixtures prefix the engine's absolute paths with this directory; the engine
+    # keeps machine_dir/journal_root in 128 bytes (production: "/System/Security/
+    # Restart"). A worktree's longer root pushed <dir>/<case>/System/Security/Restart
+    # past it and rw_init refused every case, so the program sees a short symlink
+    # (/tmp/crw*/d, no data) to the temporary directory, which stays under build/.
+    with tempfile.TemporaryDirectory(dir=out) as directory, tempfile.TemporaryDirectory(prefix='crw',dir='/tmp') as link:
+        short=os.path.join(link,'d');os.symlink(directory,short)
+        result=subprocess.run([str(program),*([mode] if mode else []),short],capture_output=True,text=True,env=env,timeout=300)
     (out/((mode or Path(test).stem.replace('restart_','').replace('_test',''))+'.log')).write_text(result.stdout+result.stderr)
     case.assertEqual(result.returncode,0,result.stdout[-4000:]+result.stderr[-4000:])
     case.assertIn(marker,result.stdout)

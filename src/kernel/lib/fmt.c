@@ -1,5 +1,6 @@
 /* Minimal bounded formatter: %s %c %d %i %u %x %X %p %%, the l/ll length
- * modifiers, the '-' and '0' flags, a field width and a precision, each a
+ * modifiers, the '-', '0' and '#' flags ('#' only changes %x/%X: a nonzero
+ * value gets 0x/0X, C11 7.21.6.1p6), a field width and a precision, each a
  * decimal number or '*' taken from the arguments (C11 7.21.6.1). A string's
  * precision is the most bytes it reads, so "%.15s" prints a fixed-size name
  * that need not be terminated; an integer's is its minimum digit count.
@@ -26,24 +27,30 @@ static void pad(struct out *o, char c, int n)
 }
 
 /* Width pads with spaces (left or right) or, for the '0' flag without a
- * precision, with zeros after the sign; precision is the minimum digits. */
+ * precision, with zeros after the sign or the 0x prefix; precision is the
+ * minimum digits. alt: the '#' flag of %x/%X, a 0x/0X prefix on nonzero. */
 static void put_num(struct out *o, uint64_t v, unsigned base, int width, int precision, char fill,
-                    bool left, bool upper, bool neg)
+                    bool left, bool upper, bool neg, bool alt)
 {
     char tmp[24];
     int n = 0;
     const char *digits = upper ? "0123456789ABCDEF" : "0123456789abcdef";
+    bool prefix = alt && base == 16 && v;
     if (v || precision != 0)
         do {
             tmp[n++] = digits[v % base];
             v /= base;
         } while (v && n < (int)sizeof(tmp));
     int zeros = precision > n ? precision - n : 0;
-    int body = n + zeros + (neg ? 1 : 0);
+    int body = n + zeros + (neg ? 1 : 0) + (prefix ? 2 : 0);
     if (!left && fill == ' ')
         pad(o, ' ', width - body);
     if (neg)
         put(o, '-');
+    if (prefix) {
+        put(o, '0');
+        put(o, upper ? 'X' : 'x');
+    }
     if (!left && fill == '0')
         pad(o, '0', width - body);
     pad(o, '0', zeros);
@@ -63,11 +70,12 @@ int kvsnprintf(char *buf, size_t size, const char *fmt, va_list ap)
         }
         const char *start = fmt++;
         char fill = ' ';
-        bool left = false;
+        bool left = false, alt = false;
         int width = 0, precision = -1, lng = 0;
         for (;; fmt++) {
             if (*fmt == '0') fill = '0';
             else if (*fmt == '-') left = true;
+            else if (*fmt == '#') alt = true;
             else break;
         }
         if (*fmt == '*') {
@@ -125,22 +133,22 @@ int kvsnprintf(char *buf, size_t size, const char *fmt, va_list ap)
         case 'i': {
             int64_t v = lng >= 2 ? va_arg(ap, int64_t) : va_arg(ap, int);
             put_num(&o, v < 0 ? (uint64_t)0 - (uint64_t)v : (uint64_t)v, 10, width, precision,
-                    precision >= 0 ? ' ' : fill, left, false, v < 0);
+                    precision >= 0 ? ' ' : fill, left, false, v < 0, false);
             break;
         }
         case 'u': {
             uint64_t v = lng >= 2 ? va_arg(ap, uint64_t) : va_arg(ap, unsigned);
-            put_num(&o, v, 10, width, precision, precision >= 0 ? ' ' : fill, left, false, false);
+            put_num(&o, v, 10, width, precision, precision >= 0 ? ' ' : fill, left, false, false, false);
             break;
         }
         case 'x':
         case 'X': {
             uint64_t v = lng >= 2 ? va_arg(ap, uint64_t) : va_arg(ap, unsigned);
-            put_num(&o, v, 16, width, precision, precision >= 0 ? ' ' : fill, left, *fmt == 'X', false);
+            put_num(&o, v, 16, width, precision, precision >= 0 ? ' ' : fill, left, *fmt == 'X', false, alt);
             break;
         }
         case 'p':
-            put_num(&o, (uintptr_t)va_arg(ap, void *), 16, 8, -1, '0', false, false, false);
+            put_num(&o, (uintptr_t)va_arg(ap, void *), 16, 8, -1, '0', false, false, false, false);
             break;
         case '%':
             put(&o, '%');

@@ -126,6 +126,8 @@ USER = {
     'apps/files/maintenance_settings.inc': PROFILE_LESS,
     'apps/files/navigation.inc': PROFILE_LESS,
     'apps/files/network_objects.inc': ('helper', ['apps/files/network_objects.inc']),
+    # fx-testerlogs: Collect logs reads the machine LOGS folder through ciuki_logs_path (file_path, list_files).
+    'apps/hwreport/collect.c': ('helper', ['apps/hwreport/collect.c']),
     'apps/hwreport/native.c': ('helper', ['apps/hwreport/native.c']),
     'apps/libdeskui/widgets.c': ('retain', 'the default clipboard of a profile-less process; a session sets its '
                                            'own path (du_clipboard_path)'),

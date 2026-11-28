@@ -2834,6 +2834,11 @@
       {"action": "reference", "folders": ["PICTURES"],
        "reason": "Translated system-item label, not a physical folder name or allocation (fx-cxdeskicons).", "hits": [
          ["a597c302f41fe2af534f08e0259bbc986194f33ef882e22565f1972a910105f2", [2163]]
+       ]},
+      {"action": "reference", "folders": ["CACHE"],
+       "reason": "Internet cache labels in the generated bilingual search index (setting_search.py from fx-netgaps' marked Internet Options text); never displayed, they do not select a filesystem location.", "hits": [
+         ["1b8ba3c09926b0efb0753f44a704a9a66936ed2481c366ca3dd51cd94dea9ea7", [1090]],
+         ["e096eccb1bd4cad8e323ff2a62070180160141500755374c2cb62fbc32c25eab", [1089]]
        ]}
     ],
     "apps/control/setting_search.py": [
@@ -31065,6 +31070,7 @@
          ["a34524f907e200939e7e5919ded068ce4c2f3a61883c2b9c8ae6b1fce7ec5c64", [12]],
          ["afeb57894c3f3a7bfdc5de398475a83852c64d86a910e57eb302353a5ce51674", [86]],
          ["bbecce254226501c064d0908ae01a6af05c9657662c2d4ef3e5b6c97d8ebc89c", [30]],
+         ["bddf6d802f3acc0d3991ce7c4bfafbbfd628a13b6031220db264fdd3ab2dabd3", [23]],
          ["c31e8c8e2f5f509b6b267048523c6436fead430a1da768210cbc3dd10660a552", [87]],
          ["c38ed6deb58eff0889f4f1659818ab3a479a2ab42d2e9f52593ff590f110c8e9", [34]],
          ["cf3a7847ec2f31d0651fbeb896018ad33a471d9d1ab52e119ceb48265d615e6f", [15]],

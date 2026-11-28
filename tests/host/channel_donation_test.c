@@ -650,6 +650,7 @@ static void compositor_notifications(void)
 int main(int argc,char **argv)
 {
     CHECK(!proc_signal_init()); /* fx-bootmap: proc_init's signal table */
+    CHECK(!i8042_buffers_reserve()); /* fx-bootmap3: kmain's native controller storage */
     if(argc==2 && !strcmp(argv[1],"--notify")) { compositor_notifications(); return 0; }
     if(argc==2 && !strcmp(argv[1],"--coexist")) { polling_and_owned_wait(); return 0; }
     if(argc==2 && !strcmp(argv[1],"--poll")) { send_then_poll(); return 0; }

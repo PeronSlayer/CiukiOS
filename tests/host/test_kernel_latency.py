@@ -140,6 +140,10 @@ class KernelLatencyTests(unittest.TestCase):
             ('core/registry.c', 'chain_mask'): ['pic_mask(irq)'],
             ('core/registry.c', 'chain_resume'): ['pic_unmask(irq)'],
             ('core/registry.c', 'irq_chain_add'): ['pic_unmask(irq)'],
+            # fx-r300 D10 (f7-family-radeon-r300.md): a threaded member keeps the shared
+            # line masked until every thread half completes (IRQF_ONESHOT); the rearm
+            # is the chain's own deferral/rearm, never a request path.
+            ('core/registry.c', 'chain_thread_rearm'): ['pic_unmask(irq)'],
             ('core/serial.c', 'serial_writer_init'): ['pic_unmask(uart_irq)'],
             ('drivers/com.c', 'attach_route'): ['pic_unmask(irq)'],
             # f1-115: IRQ6 handler attach/detach/quarantine only, never per request.
@@ -150,6 +154,13 @@ class KernelLatencyTests(unittest.TestCase):
             # T23 c42f556e: the fence shared by ata_channel_idle and the empty-channel fence.
             ('drivers/ata.c', 'channel_fence_master'): ['pic_mask(c->irq)'],  # fx-hlautorun: channel_fence's body
             ('drivers/ata.c', 'ata_init'): ['pic_unmask(c->irq)'],
+            # fx-sata: a native SATA host in legacy mode on IRQ14/15: handler activation
+            # after the resource activation, quarantine, the failed-stop fence (as ata.c
+            # failure/channel_fence_master) and the registry-idle detach; never per command.
+            ('drivers/sata_native.c', 'host_get'): ['pic_unmask(irq)'],
+            ('drivers/sata_native.c', 'quarantine'): ['pic_mask(irq)'],
+            ('drivers/sata_native.c', 'native_fence'): ['pic_mask(irq)'],
+            ('drivers/sata_native.c', 'sata_native_registry_idle'): ['pic_mask(irq)'],
             ('drivers/i8042.c', 'quarantine'): ['pic_mask(1)', 'pic_mask(12)'],
             ('drivers/i8042.c', 'i8042_init'): ['pic_unmask(1)', 'pic_unmask(12)'],
             # fx-bc-mm: the SB16 quarantine-only mask moved, unchanged, into the

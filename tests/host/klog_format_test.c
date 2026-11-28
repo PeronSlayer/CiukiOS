@@ -84,7 +84,10 @@ int main(void)
             SAME(ifmt[f], ints[i]);
     static const unsigned uints[] = {0, 1, 9, 10, 255, 4096, 0xdeadbeefu, 4294967295u};
     static const char *const ufmt[] = {"%u", "%6u", "%06u", "%-6u|", "%.4u", "%x", "%X", "%08x", "%8x",
-                                       "%-8x|", "%.2x", "%02X", "%.0u", "%.0x"};
+                                       "%-8x|", "%.2x", "%02X", "%.0u", "%.0x",
+                                       /* '#' (fx-audioemu10k1's emuproc "Lock status %#x"): 0x on nonzero only */
+                                       "%#x", "%#X", "%#10x", "%#-10x|", "%#010x", "%#.4x", "%#.0x", "%#08X",
+                                       "%#3x", "%-#6x|", "%#010.3x"};
     for (unsigned i = 0; i < sizeof(uints) / sizeof(uints[0]); i++)
         for (unsigned f = 0; f < sizeof(ufmt) / sizeof(ufmt[0]); f++)
             SAME(ufmt[f], uints[i]);
@@ -93,10 +96,15 @@ int main(void)
         SAME("%llu", wides[i]); SAME("%llx", wides[i]); SAME("%016llx", wides[i]);
         SAME("%20llu|", wides[i]); SAME("%-20llu|", wides[i]);
         SAME("%lld", (long long)wides[i]);
+        SAME("%#llx", wides[i]); SAME("%#020llX|", wides[i]);
     }
     SAME("%c|%3c|%-3c|", 'x', 'y', 'z');
     /* The kernel's long is 32-bit: %ld/%lx take an int-sized argument. */
     expect("-5 ff", "%ld %lx", -5, 255u);
+    /* emuproc.c's two records: both arguments consumed, in order. */
+    expect("Lock status 1: 0x10\n", "Lock status 1: %#x\n", 0x10u);
+    expect("Lock status 1: 0\n", "Lock status 1: %#x\n", 0u);
+    expect("Lock status 2: 0x1 0 next=7", "Lock status 2: %#x %#x next=%u", 1u, 0u, 7u);
 
     /* Truncation: always terminated, the full length returned. */
     char small[6];
