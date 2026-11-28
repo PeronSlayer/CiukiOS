@@ -200,6 +200,21 @@ static void test_mailbox_latency(const char *name)
     else if (!strcmp(name,"launcher")) { launcher.started=1; lock=&launcher.lock; }
     else assert(!"unknown mailbox case");
     assert(lock && !desk_redraw(&d));
+    /* fx-b2acc: the icon caches. acc-t23 run f5f4d70d (acc-dos-rott): every
+     * turn that owed an icon dropped the render cache and damaged the whole
+     * screen while the cache's owner sat preempted inside its lock. Counted
+     * here: turns that end with the retained frame invalid while the lock is
+     * still held (before: every such turn; now: none), the one repaint after
+     * the owner left, and the step lent to the shortcut worker meanwhile. */
+    int icon_case=!strcmp(name,"icons") || !strcmp(name,"fileicons");
+    unsigned held_repaints=0;
+#ifndef FX_B2ACC_BASELINE
+    struct links_worker *lender=NULL;
+    if (icon_case) {
+        memset(&icon_retry,0,sizeof(icon_retry)); links_lend_calls=0;
+        lender=calloc(1,sizeof(*lender)); assert(lender); links_worker=lender;
+    }
+#endif
     pthread_t owner; mailbox_test_entered=0;
     assert(!pthread_create(&owner,NULL,mailbox_test_owner,lock));
     pthread_mutex_lock(&mailbox_test_lock);
@@ -245,6 +260,8 @@ static void test_mailbox_latency(const char *name)
         assert(!desk_redraw(&d)); assert(fake_presents);
 #ifndef FX_T26_BASELINE
         desktop_mailbox_retries(&d);
+        /* Still held after the turn's retries: the owner held the lock all through it. */
+        if (icon_case && held && mailbox_test_held && !d.frame_valid) held_repaints++;
         d.mailbox_retry|=du_mailbox_take_retry(&media_worker.ui_retry);
         if (held && turns<5 && strcmp(name,"input-settings")) {
             assert(d.mailbox_retry);
@@ -278,6 +295,46 @@ static void test_mailbox_latency(const char *name)
             assert(i<1000); desk_pointer_tick(&d);
             struct timespec pause={.tv_nsec=1000000}; nanosleep(&pause,NULL);
         }
+    }
+    if (icon_case) {
+        printf("fx-b2acc %s held_turns=%u whole_screen_repaints_while_held=%u\n",name,held_turns,held_repaints);
+#ifndef FX_B2ACC_BASELINE
+        /* Nothing was repainted while the owner held the cache; the debt is kept. */
+        assert(!held_repaints && !icon_retry.repaints && icon_retry.owed && icon_retry.waits>ICON_RETRY_FAST);
+        /* The first waits follow the mailbox cadence; then the loop's wait carries the doubling interval. */
+        assert(icon_retry.interval_ns>=ICON_RETRY_MIN_NS && icon_retry.interval_ns<=ICON_RETRY_MAX_NS && icon_retry_deadline()==icon_retry.next_ns);
+        /* The shortcut worker was lent the normal step at every wait (the owner raised to its waiter's priority). */
+        assert(links_lend_calls==icon_retry.waits);
+        unsigned waits=icon_retry.waits;
+        /* Before the interval ends nothing is probed; at its end the cache is free: one repaint, no new event. */
+        d.now_ns=icon_retry.next_ns-1; d.mailbox_retry=0; desktop_mailbox_retries(&d);
+        assert(icon_retry.owed && !icon_retry.repaints && icon_retry.waits==waits && d.frame_valid && !d.mailbox_retry);
+        assert(desktop_pause_ns(&d,d.now_ns,0,UINT64_MAX)<=1);
+        d.now_ns=icon_retry.next_ns; d.mailbox_retry=0; desktop_mailbox_retries(&d);
+        assert(!icon_retry.owed && icon_retry.repaints==1 && !d.frame_valid && d.mailbox_retry && d.sh.icon_generation==UINT32_MAX);
+        fake_presents=0; assert(!desk_redraw(&d) && fake_presents && d.frame_valid);
+        /* Paid: later turns repaint nothing and lend nothing. */
+        for (unsigned k=0;k<4;k++) { d.now_ns+=DESK_FRAME_NS; d.mailbox_retry=0; desktop_mailbox_retries(&d); assert(d.frame_valid); }
+        assert(icon_retry.repaints==1 && links_lend_calls==waits && icon_retry_deadline()==UINT64_MAX);
+        /* A repaint that is refused again is not repeated at once: the next one is an interval away,
+         * and the interval doubles to its bound, so the debt can never make the frame thread busy. */
+        uint64_t spent=0; unsigned again=0;
+        for (unsigned k=0;k<64;k++) {
+            icon_retry.owed=1;                       /* the repaint's own lookups were refused */
+            uint64_t before=d.now_ns; unsigned repaints=icon_retry.repaints;
+            d.mailbox_retry=0; desktop_mailbox_retries(&d);
+            if (icon_retry.repaints==repaints) {     /* not yet: the loop sleeps until the deadline */
+                assert(d.frame_valid && icon_retry_deadline()>d.now_ns && icon_retry_deadline()-d.now_ns<=ICON_RETRY_MAX_NS);
+                d.now_ns=icon_retry_deadline(); d.mailbox_retry=0; desktop_mailbox_retries(&d);
+                assert(icon_retry.repaints==repaints+1);
+            }
+            fake_presents=0; assert(!desk_redraw(&d)); again++; spent+=d.now_ns-before;
+        }
+        assert(icon_retry.interval_ns==ICON_RETRY_MAX_NS && spent>=48*ICON_RETRY_MAX_NS);
+        printf("PASS fx-b2acc %s held_turns=%u repaints_while_held=0 waits=%u lends=%u repaints_after_release=1 refused_again=%u spaced_ms=%llu\n",
+               name,held_turns,waits,links_lend_calls,again,(unsigned long long)(spent/again/1000000ull));
+        links_worker=NULL; free(lender); memset(&icon_retry,0,sizeof(icon_retry));
+#endif
     }
     if (!strcmp(name,"icons")) du_icons_async_stop();
     if (!strcmp(name,"fileicons")) du_file_icons_stop();

@@ -1523,6 +1523,35 @@ static void slow_client_storm(void)
     puts("PASS v3 slow client: merged motion, ordered keys/buttons, busy mark, a busy client is never dropped, control-only overflow dropped after the deadline");
 }
 
+/* A busy unpacker can paint progress without reading its message queue.
+ * Its one-way DAMAGE packets must not build an unread RESULT backlog. */
+static void progress_notifications(void)
+{
+    setup(); int root=peer(10,42), a=create(root,20,1,1,0,0); flush();
+    struct ciuki_message m;
+    struct desk_client *r=&d.clients[root];
+    unsigned before=fake_sent;
+    fake_block=1;
+    for(unsigned k=0;k<1024;k++) {
+        desk_v3_message(&m,DESK_DAMAGE,16,0,1,1); m.sender_pid=42;
+        desk_put32(m.data+24,1); desk_put32(m.data+28,1);
+        assert(!desk_v3_receive(&d,root,&m));
+        d.now_ns+=10000000ull;
+        assert(!r->tx_count && !r->v3_over_count && !r->v3_failed);
+    }
+    assert(d.clients[a].window && fake_sent==before);
+    /* Ordinary requests still get exactly their matching RESULT. */
+    msg(&m,DESK_SET_TITLE,5,1,1); desk_put32(m.data+16,1); m.data[20]='P';
+    assert(!desk_v3_receive(&d,root,&m));
+    fake_block=0; flush();
+    assert(fake_sent==before+1);
+    struct desk_packet p;
+    assert(desk_parse(&fake_messages[before],0,NULL,&p) && p.opcode==DESK_V3_RESULT &&
+           p.request==desk_get32(m.data+4) && !p.result);
+    cleanup();
+    puts("PASS fx-instmore progress notifications: 1024 paints without reads, no RESULT backlog, synchronous reply preserved");
+}
+
 /* fx-phantomclick: a slow client (Quake III on the trial laptop stalls for
  * hundreds of milliseconds at a time) must neither miss a button edge nor see
  * its raw mouse deltas pile up in the transport. */
@@ -2286,6 +2315,360 @@ static void lease_route_tick_test(void)
     route_error=0; cleanup();
     puts("PASS fx-dinputdirect desktop: route armed for the captured lease holder only, once; revoke takes the kernel's pointer back; refusals not retried");
 }
+/* fx-wormsupd12u: Worms Armageddon (trial upd12u) captures the mouse for its
+ * match window under its topmost front-end frame; its 1024x768 match
+ * releases the 640x480 lease and takes the new mode. The pointer release at
+ * the end of that revoke dropped the capture (DESK_V3_POINTER_STATE without
+ * CAPTURE), the route stayed off ("covered") and a motion reached a
+ * front-end button: crash at wa.exe+69C09. The program's own release keeps
+ * its pointer state; the desktop's revocations still release it. */
+static void lease_flags(int root, unsigned id, unsigned flags);
+static int window_message(unsigned from, unsigned op, unsigned id, unsigned offset, uint32_t value);
+static void wormsupd12u_mode_change_capture(void)
+{
+    setup(); int root=peer(10,42), a=create(root,20,1,1,0,0); desk_focus(&d,a); flush();
+    d.lease_route=fake_lease_route; route_count=0; route_error=0;
+    d.v3_lease=lease; request_lease(root,1); assert(d.v3_lease_state==1);
+    struct ciuki_message m; msg(&m,DESK_V3_POINTER,20,1,1); desk_put32(m.data+16,DESK_V3_CAPTURE);
+    assert(!desk_v3_receive(&d,root,&m) && d.v3_pointer_window==a+1);
+    desk_lease_route_tick(&d);
+    assert(route_count==1 && (route_calls[0].flags&CIUKI_INPUT_LEASE_ARM) && !(route_calls[0].flags&CIUKI_INPUT_LEASE_COVER));
+    flush(); unsigned before=fake_sent, revoked=revokes;
+    lease_flags(root,1,0);                       /* the program's own release: the mode changes */
+    assert(!d.v3_lease_state && revokes==revoked+1); flush();
+    printf("TRACE fx-wormsupd12u own release: pointer_window=%d capture=%u state_messages=%d\n",d.v3_pointer_window,
+           d.v3_pointer_window>0 ? d.clients[d.v3_pointer_window-1].v3_pointer&DESK_V3_CAPTURE : 0u,
+           window_message(before,DESK_V3_POINTER_STATE,1,16,0)>=0);
+    assert(d.v3_pointer_window==a+1 && (d.clients[a].v3_pointer&DESK_V3_CAPTURE));
+    assert(window_message(before,DESK_V3_POINTER_STATE,1,16,0)<0);   /* USER keeps its capture */
+    desk_lease_route_tick(&d); assert(route_count==2 && !(route_calls[1].flags&CIUKI_INPUT_LEASE_ARM));
+    request_lease(root,1); assert(d.v3_lease_state==1);
+    desk_lease_route_tick(&d);
+    assert(route_count==3 && (route_calls[2].flags&CIUKI_INPUT_LEASE_ARM) && route_calls[2].holder==42 &&
+           route_calls[2].window==d.clients[a].v3_id);    /* the captor's route again */
+    assert(!strcmp(desk_lease_route_state(&d),"armed"));
+    /* DirectInput's exclusive mouse (USER: CAPTURE|CLIP|RELATIVE|HIDDEN):
+     * the mode change keeps capture, relative and hidden and resets the clip
+     * (Wine's display_mode_changed: ClipCursor(NULL)); the window is told. */
+    msg(&m,DESK_V3_POINTER,20,1,1);
+    desk_put32(m.data+16,DESK_V3_CAPTURE|DESK_V3_CLIP|DESK_V3_RELATIVE|DESK_V3_HIDDEN);
+    desk_put32(m.data+28,30); desk_put32(m.data+32,20); assert(!desk_v3_receive(&d,root,&m));
+    flush(); before=fake_sent;
+    lease_flags(root,1,0); assert(!d.v3_lease_state); flush();
+    printf("TRACE fx-wormsupd12u exclusive mouse after the mode change: window=%d flags=%x\n",d.v3_pointer_window,
+           d.v3_pointer_window>0 ? d.clients[d.v3_pointer_window-1].v3_pointer : 0u);
+    assert(d.v3_pointer_window==a+1 && d.clients[a].v3_pointer==(DESK_V3_CAPTURE|DESK_V3_RELATIVE|DESK_V3_HIDDEN));
+    assert(window_message(before,DESK_V3_POINTER_STATE,1,16,DESK_V3_CAPTURE|DESK_V3_RELATIVE|DESK_V3_HIDDEN)>=0);
+    assert(window_message(before,DESK_V3_POINTER_STATE,1,16,0)<0);
+    request_lease(root,1); assert(d.v3_lease_state==1);
+    /* A ClipCursor alone is reset by the mode change: nothing remains. */
+    msg(&m,DESK_V3_POINTER,20,1,1); desk_put32(m.data+16,DESK_V3_CLIP);
+    desk_put32(m.data+28,30); desk_put32(m.data+32,20); assert(!desk_v3_receive(&d,root,&m));
+    flush(); before=fake_sent;
+    lease_flags(root,1,0); assert(!d.v3_lease_state); flush();
+    assert(!d.v3_pointer_window && window_message(before,DESK_V3_POINTER_STATE,1,16,0)>=0);
+    request_lease(root,1); assert(d.v3_lease_state==1);
+    msg(&m,DESK_V3_POINTER,20,1,1); desk_put32(m.data+16,DESK_V3_CAPTURE);
+    assert(!desk_v3_receive(&d,root,&m) && d.v3_pointer_window==a+1);
+    /* The desktop's revocation (Alt+Tab) still releases it. */
+    flush(); before=fake_sent;
+    key(0x38,1); key(0x0f,1); assert(d.v3_lease_state!=1 && !d.v3_pointer_window); flush();
+    assert(window_message(before,DESK_V3_POINTER_STATE,1,16,0)>=0);
+    key(0x0f,0); key(0x38,0);
+    d.clients[a].v3_lease_wanted=0; desk_v3_revoke(&d); route_error=0; cleanup();
+    puts("PASS fx-wormsupd12u desktop: the holder's own lease release (a mode change) keeps its capture and its route, resets its clip; Alt+Tab releases it");
+}
+/* fx-deskfocus: the pointer state a program set (SetCapture, ClipCursor,
+ * DirectInput's relative, hidden mouse) follows Windows across activation
+ * changes. Microsoft SetCapture/ReleaseCapture/EnableWindow/WM_CANCELMODE;
+ * Wine 10.0 server/queue.c set_foreground_input (the clip is reset only when
+ * the foreground thread input changes; shared->capture belongs to the thread
+ * input) and win32u/input.c set_active_window (WM_ACTIVATEAPP only when the
+ * thread changes): kept while activation stays inside the program, released
+ * (the window is told, USER sends WM_CAPTURECHANGED) when another program,
+ * the desktop or the shell takes it, or a modal window disables the holder. */
+#define DF_ALL (DESK_V3_CAPTURE|DESK_V3_CLIP|DESK_V3_RELATIVE|DESK_V3_HIDDEN)
+static void df_pointer(int root, unsigned id, unsigned flags)
+{
+    struct ciuki_message m; msg(&m,DESK_V3_POINTER,20,id,1); m.sender_pid=d.clients[root].pid;
+    desk_put32(m.data+16,flags);
+    if (flags&DESK_V3_CLIP) { desk_put32(m.data+28,30); desk_put32(m.data+32,20); }
+    assert(!desk_v3_receive(&d,root,&m));
+}
+static int df_button_to(unsigned from, unsigned id)
+{
+    for (unsigned k=from;k<fake_sent;k++)
+        if (fake_messages[k].data[1]==DESK_BUTTON && desk_get32(fake_messages[k].data+8)==id) return 1;
+    return 0;
+}
+static void deskfocus_pointer_state(void)
+{
+    struct ciuki_message m; unsigned before;
+    /* 1. A second window of the same program takes activation: capture, clip,
+     * relative and hidden are kept, nobody is told, and the captured button
+     * still goes to the capturing window, not to the one that is active. */
+    setup(); int root=peer(10,42), a=create(root,20,1,1,0,0), b=create(root,21,2,1,0,0);
+    int root2=peer(11,84), other=create(root2,22,7,1,0,0);
+    desk_focus(&d,a); flush();
+    df_pointer(root,1,DF_ALL); assert(d.v3_pointer_window==a+1 && d.clients[a].v3_pointer==DF_ALL);
+    d.v3_cursor_hidden=1; flush(); before=fake_sent;
+    desk_focus(&d,b); flush();
+    printf("TRACE fx-deskfocus same program: focus=%d pointer_window=%d flags=%x state_messages=%d\n",d.focus,
+           d.v3_pointer_window,d.clients[a].v3_pointer,window_message(before,DESK_V3_POINTER_STATE,1,16,0)>=0);
+    assert(d.focus==b && d.v3_pointer_window==a+1 && d.clients[a].v3_pointer==DF_ALL);
+    assert(window_message(before,DESK_V3_POINTER_STATE,1,16,0)<0 && d.v3_cursor_hidden);
+    assert(window_message(before,DESK_V3_ACTIVATE,1,16,0)>=0);   /* a is deactivated, the program is not */
+    struct ciuki_input_event e={.type=CIUKI_INPUT_BUTTON,.code=CIUKI_BUTTON_LEFT,.value=1};
+    d.mouse_x=d.clients[b].frame.x+20; d.mouse_y=d.clients[b].frame.y+20;
+    before=fake_sent; desk_input(&d,&e); e.value=0; desk_input(&d,&e); flush();
+    assert(df_button_to(before,1) && !df_button_to(before,2));
+    /* ...and back to the first window, still kept. */
+    desk_focus(&d,a); assert(d.v3_pointer_window==a+1 && d.clients[a].v3_pointer==DF_ALL);
+    /* The holder can be the window that is not active when its program asks
+     * again from another of its windows: the request replaces the state. */
+    desk_focus(&d,b); flush(); before=fake_sent;
+    df_pointer(root,2,DESK_V3_CAPTURE); assert(d.v3_pointer_window==b+1 && !d.clients[a].v3_pointer);
+    desk_focus(&d,a); assert(d.v3_pointer_window==b+1 && d.clients[b].v3_pointer==DESK_V3_CAPTURE);
+    /* 2. Another program takes activation: released, the window is told. */
+    flush(); before=fake_sent; desk_focus(&d,other); flush();
+    assert(!d.v3_pointer_window && !d.clients[b].v3_pointer && !d.v3_cursor_hidden);
+    assert(window_message(before,DESK_V3_POINTER_STATE,2,16,0)>=0);
+    /* 3. The desktop (a click on it, the taskbar) takes it. */
+    desk_focus(&d,a); df_pointer(root,1,DF_ALL); flush(); before=fake_sent;
+    desk_focus(&d,-1); flush();
+    assert(!d.v3_pointer_window && window_message(before,DESK_V3_POINTER_STATE,1,16,0)>=0);
+    /* 4. Alt+Tab. */
+    desk_focus(&d,a); df_pointer(root,1,DF_ALL); flush(); before=fake_sent;
+    key(0x38,1); key(0x0f,1); key(0x0f,0); key(0x38,0); flush();
+    assert(!d.v3_pointer_window && window_message(before,DESK_V3_POINTER_STATE,1,16,0)>=0);
+    /* 5. The Start menu (Ctrl+Esc) belongs to the taskbar, another program. */
+    desk_focus(&d,a); df_pointer(root,1,DF_ALL); flush(); before=fake_sent;
+    key(0x1d,1); key(0x01,1); key(0x01,0); key(0x1d,0); flush();
+    assert(d.sh.levels>0 && !d.v3_pointer_window && window_message(before,DESK_V3_POINTER_STATE,1,16,0)>=0);
+    key(0x01,1); key(0x01,0); assert(!d.sh.levels);
+    /* 6. A modal window of the same program disables the holder (DialogBox:
+     * EnableWindow(owner, FALSE) sends WM_CANCELMODE): released, though the
+     * dialog is the same program's. A modal window owned by another window
+     * of the program leaves the holder alone. */
+    desk_focus(&d,a); df_pointer(root,1,DF_ALL); flush(); before=fake_sent;
+    int dialog=create(root,23,3,1,DESK_V3_OVERLAPPED|DESK_V3_MODAL,1); flush();
+    assert(d.focus==dialog && !d.v3_pointer_window && window_message(before,DESK_V3_POINTER_STATE,1,16,0)>=0);
+    desk_drop_client(&d,dialog); desk_focus(&d,a);
+    df_pointer(root,1,DF_ALL); flush(); before=fake_sent;
+    dialog=create(root,24,4,1,DESK_V3_OVERLAPPED|DESK_V3_MODAL,2); flush();   /* owned by b, not by the holder */
+    assert(d.focus==dialog && d.v3_pointer_window==a+1 && d.clients[a].v3_pointer==DF_ALL);
+    assert(window_message(before,DESK_V3_POINTER_STATE,1,16,0)<0);
+    desk_drop_client(&d,dialog); desk_focus(&d,a);
+    /* 7. Lease grant and revoke while focused: the grant keeps the state; an
+     * activation inside the program keeps lease and state; another program
+     * revokes the lease and releases the state. */
+    d.lease_route=fake_lease_route; route_count=0; route_error=0;
+    d.v3_lease=lease; df_pointer(root,1,DESK_V3_CAPTURE|DESK_V3_RELATIVE|DESK_V3_HIDDEN);
+    request_lease(root,1); assert(d.v3_lease_state==1 && d.v3_pointer_window==a+1);
+    flush(); before=fake_sent; desk_focus(&d,b); flush();
+    assert(d.v3_lease_state==1 && d.v3_pointer_window==a+1 &&
+           d.clients[a].v3_pointer==(DESK_V3_CAPTURE|DESK_V3_RELATIVE|DESK_V3_HIDDEN));
+    assert(window_message(before,DESK_V3_POINTER_STATE,1,16,0)<0);
+    flush(); before=fake_sent; desk_focus(&d,other); flush();
+    assert(d.v3_lease_state!=1 && !d.v3_pointer_window && window_message(before,DESK_V3_POINTER_STATE,1,16,0)>=0);
+    d.clients[a].v3_lease_wanted=0; desk_v3_revoke(&d); route_error=0;
+    (void)m;
+    cleanup();
+    puts("PASS fx-deskfocus desktop: capture, clip, relative and hidden pointer kept across windows of the same program, released for another program, the desktop, Alt+Tab, the Start menu and a modal window that disables the holder");
+}
+/* fx-deskfocus round 2: the pointer state belongs to the thread input, not to
+ * the process (Wine 10.0 server/queue.c thread_input, set_capture_window,
+ * attach_thread_input, set_foreground_input; Microsoft SetCapture: capture is
+ * per thread, AttachThreadInput shares the input state). Same thread: kept;
+ * another thread of the same process: released; attached threads, also across
+ * processes: kept; after DETACH: released. */
+static void df_tid(int root, int slot, uint32_t hwnd, uint32_t tid)
+{
+    struct ciuki_message m; msg(&m,DESK_V3_WIN32_HWND,8,d.clients[slot].v3_id,d.clients[slot].v3_generation);
+    m.sender_pid=d.clients[root].pid; desk_put32(m.data+16,hwnd); desk_put32(m.data+20,tid);
+    assert(!desk_v3_receive(&d,root,&m));
+}
+static void df_thread(int root, uint32_t tid, unsigned action, uint32_t peer_tid)
+{
+    struct ciuki_user_input q={0}; q.version=CIUKI_USER_INPUT_VERSION; q.size=sizeof(q); q.tid=tid; q.action=action;
+    q.peer_tid=peer_tid;
+    struct ciuki_message m; msg(&m,DESK_V3_THREAD_INPUT,sizeof(q),0,0);
+    m.sender_pid=d.clients[root].pid; m.sender_tid=tid; memcpy(m.data+16,&q,sizeof(q));
+    assert(!desk_v3_receive(&d,root,&m)); flush();
+}
+static void deskfocus_thread_input(void)
+{
+    unsigned before;
+    setup(); int root=peer(10,42), a=create(root,20,1,1,0,0), c=create(root,21,2,1,0,0), b=create(root,22,3,1,0,0);
+    int root2=peer(11,84), x=create(root2,23,7,1,0,0);
+    df_tid(root,a,101,11); df_tid(root,c,102,11); df_tid(root,b,103,12); df_tid(root2,x,201,21);
+    desk_focus(&d,a); flush();
+    /* 1. Two windows of one thread: kept. */
+    df_pointer(root,1,DF_ALL); assert(d.v3_pointer_window==a+1);
+    flush(); before=fake_sent; desk_focus(&d,c); flush();
+    printf("TRACE fx-deskfocus round 2 same thread: pointer_window=%d flags=%x\n",d.v3_pointer_window,d.clients[a].v3_pointer);
+    assert(d.v3_pointer_window==a+1 && d.clients[a].v3_pointer==DF_ALL);
+    assert(window_message(before,DESK_V3_POINTER_STATE,1,16,0)<0);
+    /* 2. A window of another thread of the same process, not attached: the
+     * thread input changes, the state is released and the window told. */
+    flush(); before=fake_sent; desk_focus(&d,b); flush();
+    printf("TRACE fx-deskfocus round 2 other thread: pointer_window=%d state_message=%d\n",d.v3_pointer_window,
+           window_message(before,DESK_V3_POINTER_STATE,1,16,0)>=0);
+    assert(!d.v3_pointer_window && !d.clients[a].v3_pointer && window_message(before,DESK_V3_POINTER_STATE,1,16,0)>=0);
+    /* 3. AttachThreadInput(12 -> 11): one thread input, kept in both ways. */
+    df_thread(root,11,CIUKI_USER_INPUT_REGISTER,0); df_thread(root,12,CIUKI_USER_INPUT_REGISTER,0);
+    df_thread(root,12,CIUKI_USER_INPUT_ATTACH,11);
+    desk_focus(&d,a); df_pointer(root,1,DF_ALL); flush(); before=fake_sent; desk_focus(&d,b); flush();
+    assert(d.v3_pointer_window==a+1 && d.clients[a].v3_pointer==DF_ALL);
+    assert(window_message(before,DESK_V3_POINTER_STATE,1,16,0)<0);
+    desk_focus(&d,a); desk_focus(&d,c); assert(d.v3_pointer_window==a+1);
+    /* 4. DETACH while another thread's window has the focus: the sharing that
+     * kept the state ends, so does the state. */
+    desk_focus(&d,b); flush(); before=fake_sent;
+    df_thread(root,12,CIUKI_USER_INPUT_DETACH,11);
+    assert(!d.v3_pointer_window && window_message(before,DESK_V3_POINTER_STATE,1,16,0)>=0);
+    /* A DETACH that changes nothing for the holder leaves it alone. */
+    df_thread(root,12,CIUKI_USER_INPUT_ATTACH,11);
+    desk_focus(&d,a); df_pointer(root,1,DF_ALL); flush(); before=fake_sent;
+    df_thread(root,12,CIUKI_USER_INPUT_DETACH,11);   /* focus is a: same thread as the holder */
+    assert(d.v3_pointer_window==a+1 && window_message(before,DESK_V3_POINTER_STATE,1,16,0)<0);
+    /* After the detach another thread's window releases it on activation. */
+    desk_focus(&d,a); df_pointer(root,1,DF_ALL); flush(); before=fake_sent; desk_focus(&d,b); flush();
+    assert(!d.v3_pointer_window && window_message(before,DESK_V3_POINTER_STATE,1,16,0)>=0);
+    /* 5. Attached across processes: kept; detached: released at once. */
+    df_thread(root2,21,CIUKI_USER_INPUT_REGISTER,0);
+    df_thread(root2,21,CIUKI_USER_INPUT_ATTACH,11);
+    desk_focus(&d,a); df_pointer(root,1,DF_ALL); flush(); before=fake_sent; desk_focus(&d,x); flush();
+    assert(d.focus==x && d.v3_pointer_window==a+1 && window_message(before,DESK_V3_POINTER_STATE,1,16,0)<0);
+    before=fake_sent; df_thread(root2,21,CIUKI_USER_INPUT_DETACH,11);
+    assert(!d.v3_pointer_window && window_message(before,DESK_V3_POINTER_STATE,1,16,0)>=0);
+    /* A window without a reported thread falls back to its process. */
+    struct desk_client *cc=&d.clients[c]; uint32_t saved=cc->v3_win32_tid; cc->v3_win32_tid=0;
+    desk_focus(&d,a); df_pointer(root,1,DF_ALL); flush(); desk_focus(&d,c); assert(d.v3_pointer_window==a+1);
+    cc->v3_win32_tid=saved;
+    cleanup();
+    puts("PASS fx-deskfocus round 2 desktop: the pointer state follows the thread input (same thread kept, another thread of the process released, attached threads kept also across processes, DETACH releases)");
+}
+/* fx-deskfocus round 3 (lead decisions 1 and 2). Wine 10.0 server/queue.c
+ * set_capture_window stores the capture in the calling thread's input and
+ * check_queue_input_window refuses only a window of another thread input, so a
+ * SetCapture from a background input is accepted; find_hardware_message_window
+ * honours a capture only through the input of the window the message is for
+ * (the foreground one, or the one under the cursor). Dormant until that input
+ * is the foreground one: the click that presses over one of its windows
+ * activates it. dlls/win32u/input.c set_active_window sends WM_ACTIVATEAPP when
+ * old_thread != new_thread (thread ids, also for attached threads), and
+ * wined3d device_process_message takes it on the device's focus window, so
+ * DirectDraw's exclusive mode ends when activation crosses threads. */
+static void deskfocus_round3(void)
+{
+    unsigned before;
+    setup(); int root=peer(10,42), a=create(root,20,1,1,0,0), c=create(root,21,2,1,0,0), b=create(root,22,3,1,0,0);
+    int root2=peer(11,84), x=create(root2,23,7,1,0,0);
+    df_tid(root,a,101,11); df_tid(root,c,102,11); df_tid(root,b,103,12); df_tid(root2,x,201,21);
+    desk_focus(&d,a); flush();
+    /* 1. A thread input that is not the foreground one asks for a capture
+     * (and a clip, hidden pointer): accepted, answered with its state, dormant. */
+    before=fake_sent;
+    df_pointer(root,3,DF_ALL); flush();
+    printf("TRACE fx-deskfocus round 3 dormant: pointer_window=%d flags=%x state=%d\n",d.v3_pointer_window,
+           d.clients[b].v3_pointer,window_message(before,DESK_V3_POINTER_STATE,3,16,DF_ALL)>=0);
+    assert(!d.v3_pointer_window && d.clients[b].v3_pointer==DF_ALL && !d.v3_cursor_hidden);
+    assert(window_message(before,DESK_V3_POINTER_STATE,3,16,DF_ALL)>=0);
+    /* The foreground input's windows are untouched: a click on a reaches a, not b. */
+    struct ciuki_input_event e={.type=CIUKI_INPUT_BUTTON,.code=CIUKI_BUTTON_LEFT,.value=1};
+    d.mouse_x=d.clients[a].frame.x+8; d.mouse_y=d.clients[a].frame.y+DESK_TITLE+8;
+    assert(desk_hit(&d,d.mouse_x,d.mouse_y)==a);
+    flush(); before=fake_sent; desk_input(&d,&e); e.value=0; desk_input(&d,&e); flush();
+    assert(d.focus==a && !d.v3_pointer_window && df_button_to(before,1) && !df_button_to(before,3));
+    /* 2. The input becomes the foreground one: the state takes effect, the
+     * pointer is confined to its clip. */
+    desk_focus(&d,b);
+    struct desk_box clip=d.clients[b].v3_clip;
+    printf("TRACE fx-deskfocus round 3 wake: pointer_window=%d mouse=%d,%d clip=%d,%d,%d,%d\n",d.v3_pointer_window,
+           d.mouse_x,d.mouse_y,clip.x,clip.y,clip.w,clip.h);
+    assert(d.v3_pointer_window==b+1 && d.clients[b].v3_pointer==DF_ALL);
+    assert(d.mouse_x>=clip.x && d.mouse_x<clip.x+clip.w && d.mouse_y>=clip.y && d.mouse_y<clip.y+clip.h);
+    /* 3. Leaving the input releases it as before; a later request from it
+     * while another input is in front is dormant again, and an activation of a
+     * third input leaves it dormant. */
+    flush(); before=fake_sent; desk_focus(&d,a); flush();
+    assert(!d.v3_pointer_window && !d.clients[b].v3_pointer && window_message(before,DESK_V3_POINTER_STATE,3,16,0)>=0);
+    df_pointer(root,3,DESK_V3_CAPTURE); assert(!d.v3_pointer_window && d.clients[b].v3_pointer==DESK_V3_CAPTURE);
+    desk_focus(&d,x); assert(!d.v3_pointer_window && d.clients[b].v3_pointer==DESK_V3_CAPTURE);
+    desk_focus(&d,c); assert(!d.v3_pointer_window && d.clients[b].v3_pointer==DESK_V3_CAPTURE);
+    /* 4. A press over its window (the cursor is over b) activates it and the
+     * capture is effective at once. */
+    d.mouse_x=d.clients[b].frame.x+d.clients[b].frame.w-8; d.mouse_y=d.clients[b].frame.y+DESK_TITLE+8;   /* clear of c and x */
+    assert(desk_hit(&d,d.mouse_x,d.mouse_y)==b);
+    e.value=1; flush(); before=fake_sent; desk_input(&d,&e); e.value=0; desk_input(&d,&e); flush();
+    assert(d.focus==b && d.v3_pointer_window==b+1 && (d.clients[b].v3_pointer&DESK_V3_CAPTURE));
+    /* 5. A program of another process in the background asks too: accepted,
+     * dormant (the request is not refused any more). */
+    desk_focus(&d,a); flush(); before=fake_sent;
+    df_pointer(root2,7,DESK_V3_CAPTURE); flush();
+    assert(!d.v3_pointer_window && d.clients[x].v3_pointer==DESK_V3_CAPTURE);
+    assert(window_message(before,DESK_V3_POINTER_STATE,7,16,DESK_V3_CAPTURE)>=0);
+    desk_focus(&d,x); assert(d.v3_pointer_window==x+1);
+    desk_focus(&d,a); assert(!d.v3_pointer_window && !d.clients[x].v3_pointer);
+    /* 6. The state is the thread input's: a second window of the same input
+     * asking while dormant replaces the first one's (it is told). A release
+     * request clears it and nothing wakes. */
+    desk_focus(&d,b); flush();
+    df_pointer(root,1,DESK_V3_CAPTURE); assert(d.clients[a].v3_pointer==DESK_V3_CAPTURE && !d.v3_pointer_window);
+    flush(); before=fake_sent;
+    df_pointer(root,2,DESK_V3_CAPTURE|DESK_V3_CLIP); flush();   /* c, same thread as a, also dormant */
+    assert(!d.clients[a].v3_pointer && d.clients[c].v3_pointer==(DESK_V3_CAPTURE|DESK_V3_CLIP));
+    assert(window_message(before,DESK_V3_POINTER_STATE,1,16,0)>=0 && !d.v3_pointer_window);
+    df_pointer(root,2,0); assert(!d.clients[c].v3_pointer);
+    desk_focus(&d,c); assert(!d.v3_pointer_window);
+    /* 7. A dormant state of a window that a modal window disables does not wake. */
+    desk_focus(&d,b); df_pointer(root,1,DESK_V3_CAPTURE); flush();
+    int dialog=create(root,24,4,1,DESK_V3_OVERLAPPED|DESK_V3_MODAL,1); flush();   /* owned by a (thread 11) */
+    assert(d.focus==dialog); assert(!d.v3_pointer_window);
+    desk_drop_client(&d,dialog); desk_focus(&d,a); assert(d.v3_pointer_window==a+1);
+    desk_focus(&d,b); df_pointer(root,3,DESK_V3_CAPTURE); df_pointer(root,1,0); assert(d.v3_pointer_window==b+1);
+    /* 8. A dormant state dies with its window. */
+    desk_focus(&d,x); df_pointer(root,1,DESK_V3_CAPTURE); assert(d.clients[a].v3_pointer);
+    desk_drop_client(&d,a); desk_focus(&d,c); assert(!d.v3_pointer_window);
+    cleanup();
+    /* 9. Decision 2: WM_ACTIVATEAPP and the lease's "same application" follow
+     * the window's thread, as Wine's set_active_window (old_thread !=
+     * new_thread): another window of the lease holder's thread keeps the
+     * mode and sends no WM_ACTIVATEAPP; a window of another thread of the same
+     * process (attached or not) revokes it and the holder's ACTIVATE says the
+     * application is left. */
+    setup(); root=peer(10,42); a=create(root,20,1,1,0,0); c=create(root,21,2,1,0,0); b=create(root,22,3,1,0,0);
+    df_tid(root,a,101,11); df_tid(root,c,102,11); df_tid(root,b,103,12);
+    desk_focus(&d,a); flush();
+    d.lease_route=fake_lease_route; route_count=0; route_error=0; d.v3_lease=lease;
+    request_lease(root,1); assert(d.v3_lease_state==1);
+    flush(); before=fake_sent; desk_focus(&d,c); flush();
+    assert(d.v3_lease_state==1 && window_message(before,DESK_V3_ACTIVATE,1,20,1)>=0 &&
+           window_message(before,DESK_V3_ACTIVATE,1,20,0)<0);
+    flush(); before=fake_sent; desk_focus(&d,b); flush();
+    printf("TRACE fx-deskfocus round 3 lease: state=%u app_left=%d\n",d.v3_lease_state,
+           window_message(before,DESK_V3_ACTIVATE,2,20,0)>=0);
+    assert(d.v3_lease_state!=1 && window_message(before,DESK_V3_ACTIVATE,2,20,0)>=0);   /* c was the focus */
+    d.clients[a].v3_lease_wanted=0; desk_v3_revoke(&d); route_error=0;
+    desk_v3_lease_restore(&d,42);   /* the deactivation minimised the lease window (DirectDraw's window policy) */
+    /* Attached threads are still two threads for WM_ACTIVATEAPP (Wine compares
+     * the windows' thread ids). */
+    df_thread(root,11,CIUKI_USER_INPUT_REGISTER,0); df_thread(root,12,CIUKI_USER_INPUT_REGISTER,0);
+    df_thread(root,12,CIUKI_USER_INPUT_ATTACH,11);
+    desk_focus(&d,a); flush(); d.v3_lease=lease; request_lease(root,1); assert(d.v3_lease_state==1);
+    flush(); before=fake_sent; desk_focus(&d,b); flush();
+    printf("TRACE fx-deskfocus round 3 attached: state=%u app_left=%d focus=%d\n",d.v3_lease_state,window_message(before,DESK_V3_ACTIVATE,1,20,0)>=0,d.focus);
+    assert(d.v3_lease_state!=1 && window_message(before,DESK_V3_ACTIVATE,1,20,0)>=0);
+    d.clients[a].v3_lease_wanted=0; desk_v3_revoke(&d); route_error=0;
+    desk_v3_lease_restore(&d,42);
+    /* A window without a reported thread falls back to the process. */
+    desk_focus(&d,a); d.clients[c].v3_win32_tid=0; flush(); d.v3_lease=lease; request_lease(root,1); assert(d.v3_lease_state==1);
+    desk_focus(&d,c); assert(d.v3_lease_state==1);
+    d.clients[a].v3_lease_wanted=0; desk_v3_revoke(&d); route_error=0;
+    cleanup();
+    puts("PASS fx-deskfocus round 3 desktop: a capture asked by a background thread input is accepted and dormant until that input is the foreground one (activation, a click over its window); one state per thread input; WM_ACTIVATEAPP and the DirectDraw lease follow the window's thread");
+}
 static void mouse_route_settings(void)
 {
     setup(); int root=peer(10,42), a=create(root,20,1,1,0,0); desk_focus(&d,a); flush();
@@ -2584,7 +2967,12 @@ static void input_and_lease(void)
     assert(relative==1 && d.v3_cursor_hidden);
     struct desk_box clip=d.clients[a].v3_clip; assert(desk_contains(clip,d.mouse_x,d.mouse_y));
     msg(&m,DESK_V3_WARP,8,1,1); desk_put32(m.data+16,9999); assert(!desk_v3_receive(&d,root,&m)); assert(d.mouse_x==clip.x+clip.w-1);
-    unsigned before=fake_sent; desk_focus(&d,b); flush(); assert(!d.v3_pointer_window); assert(fake_sent>before);
+    unsigned before=fake_sent; desk_focus(&d,b); flush(); assert(fake_sent>before);
+    /* fx-deskfocus: b is a window of the same program, so the capture, clip, relative and hidden
+     * pointer stay with a (Windows keeps a thread's capture while its other windows activate);
+     * the rest of this test starts from a released pointer as before. */
+    assert(d.v3_pointer_window==a+1 && d.v3_cursor_hidden); desk_v3_pointer_release(&d);
+    assert(!d.v3_pointer_window);
     d.v3_lease=lease; desk_focus(&d,a); request_lease(root,1); assert(d.v3_lease_state==1);
     unsigned presents=fake_presents; assert(!desk_redraw(&d) && fake_presents==presents);
     key(0x38,1); key(0x0f,1); assert(!d.v3_lease_state && revokes==1); key(0x0f,0);
@@ -3152,6 +3540,18 @@ static void bridge(void)
     assert(!du3_connect(&c,10,&ops)); assert(bridge_sends==1 && bridge_wire.data[1]==DESK_HELLO);
     uint8_t title[8]={0}; desk_put32(title,4); memcpy(title+4,"Test",4);
     assert(du3_request(&c,DESK_SET_TITLE,1,1,title,8,-1)==1);
+    uint8_t damage[16]={0}; desk_put32(damage+8,1); desk_put32(damage+12,1);
+    assert(!du3_notify(&c,DESK_DAMAGE,1,1,damage,sizeof(damage)) && !desk_get32(bridge_wire.data+4) && c.request==1);
+    unsigned sent=bridge_sends;
+    assert(du3_notify(&c,DESK_CREATE_WINDOW,1,1,NULL,0)<0 && errno==EINVAL && bridge_sends==sent);
+    assert(du3_notify(&c,DESK_DAMAGE,0,0,damage,sizeof(damage))<0 && errno==EINVAL && bridge_sends==sent);
+    bridge_block=1;
+    assert(du3_notify(&c,DESK_DAMAGE,1,1,damage,sizeof(damage))<0 && errno==EAGAIN && c.request==1);
+    bridge_block=0;
+    uint8_t menu[16]={0}; desk_put32(menu,DESK_FG_MENU); desk_put32(menu+4,1);
+    assert(!du3_notify(&c,DESK_V3_FOREGROUND,0,0,menu,sizeof(menu)) && c.request==1);
+    desk_put32(menu,DESK_FG_QUERY); sent=bridge_sends;
+    assert(du3_notify(&c,DESK_V3_FOREGROUND,0,0,menu,sizeof(menu))<0 && errno==EINVAL && bridge_sends==sent);
     bridge_block=1; assert(!du3_request(&c,DESK_CLOSE,1,1,NULL,0,-1) && errno==EAGAIN && c.request==1); bridge_block=0;
     unsigned before=bridge_sends;
     desk_v3_message(&bridge_wire,DESK_PING,4,0,1,1); desk_put32(bridge_wire.data+16,99);
@@ -3739,6 +4139,32 @@ static int fg_chain(struct desktop *dd, uint32_t pid, uint32_t input_pid, struct
     if (pid==72) { c->up[0]=70; c->count=1; }                    /* started by the process of the last press */
     return pid==99 ? -ESRCH : 0;
 }
+/* fx-b2acc: the production chain (fg_chain.h) over a process list shaped as
+ * acc-t23 run 4588e9d9 (acc-uninstall-win32) left it: the foreground program
+ * (Control Panel there, pid 42 here) ran an uninstaller through its launch
+ * helper (84); the uninstaller (85, NSIS) started its copy (86) and ended,
+ * and the helper with it. creators: the kernel lists who created each
+ * process (call 70, CIUKI_PROC_LIST_CREATORS); 0: the list of a kernel
+ * before the fix, where the copy's ppid only names the supervisor. */
+#include "fg_chain.h"
+static int fg_table_creators;
+static int fg_chain_table(struct desktop *dd, uint32_t pid, uint32_t input_pid, struct desk_fg_chain *c)
+{
+    (void)dd;
+    static const struct ciuki_proc_creator_record table[]={
+#define FG_ROW(PID,PPID,START,...) {.version=CIUKI_PROC_CREATOR_VERSION,.size=sizeof(struct ciuki_proc_creator_record),.pid=PID,.ppid=PPID,.state=CIUKI_PROC_LIVE,.threads=1,.start_tick=START,.creators={__VA_ARGS__}}
+        FG_ROW(1,0,0,0), FG_ROW(7,1,20000,1), FG_ROW(42,7,40000,7,1), FG_ROW(43,7,41000,7,1),
+        FG_ROW(86,1,66582,85,84,42,7),   /* the uninstaller's copy: its creator and the helper have ended */
+        FG_ROW(88,1,66590,87,1),         /* another orphan: a service's child, nobody of the foreground started it */
+#undef FG_ROW
+    };
+    enum { rows=sizeof(table)/sizeof(table[0]) };
+    struct ciuki_proc_system system={.version=CIUKI_PROC_VERSION,.size=sizeof(system),.tick_hz=1000,.records=rows,.total_ticks=70000};
+    if (fg_table_creators) return desk_fg_chain_build(&system,table,sizeof(table[0]),1,pid,input_pid,c);
+    struct ciuki_proc_record plain[rows];
+    for (unsigned k=0;k<rows;k++) { memcpy(&plain[k],&table[k],sizeof(plain[k])); plain[k].version=CIUKI_PROC_VERSION; plain[k].size=sizeof(plain[k]); }
+    return desk_fg_chain_build(&system,plain,sizeof(plain[0]),0,pid,input_pid,c);
+}
 static uint32_t fg_launch_pid;
 static int fg_launch(struct desktop *dd, const struct desk_program *program) { (void)dd; (void)program; return (int)fg_launch_pid; }
 static int fg_result(uint32_t request)
@@ -3899,6 +4325,37 @@ static void xprocwin_foreground_lock(void)
     assert(fg_activate(r71,1)==-EACCES);
     fg_input_alive=1; fg_orphan_age=500000; assert(fg_activate(r71,1)==-EACCES);   /* its presser still runs */
     fg_orphan_age=UINT64_MAX; desk_focus(&d,a); d.now_ns+=1000; fg_key(0x1e,1);
+    /* fx-b2acc: started by a process the foreground process started, which has
+     * ended since (an NSIS uninstaller's copy, a setup program's second
+     * stage). Windows decided its right when it was created; here the kernel
+     * keeps who created it. Before: "[desktop] foreground refused pid=16
+     * window=6 why=activate foreground=13 input=13", the confirmation stayed
+     * behind Control Panel and the removal ended with -EAGAIN. */
+    {
+        d.process_chain=fg_chain_table;
+        struct desk_fg_chain chain; assert(d.fg.input_pid==42 && d.focus==a);
+        fg_table_creators=0;
+        assert(!fg_chain_table(&d,86,42,&chain) && !chain.count && chain.input_alive && chain.orphan_age_ns==3418000000ull);
+        unsigned refused=d.fg.refused;
+        int r86=peer(56,86), w86=create(r86,57,1,1,0,0);
+        assert(d.focus==a && d.fg.refused>refused && fg_activate(r86,1)==-EACCES);   /* the list of a kernel before the fix */
+        fg_table_creators=1;
+        assert(!fg_chain_table(&d,86,42,&chain) && chain.count==4 && chain.up[0]==85 && chain.up[1]==84 && chain.up[2]==42 && chain.up[3]==7 &&
+               chain.orphan_age_ns==3418000000ull);
+        assert(!fg_activate(r86,1) && d.focus==w86);
+        /* Nobody of the foreground started the other orphan. */
+        desk_focus(&d,a); d.now_ns+=1000; fg_key(0x1e,1);
+        assert(!fg_chain_table(&d,88,42,&chain) && chain.count==1 && chain.up[0]==87);
+        int r88=peer(58,88), w88=create(r88,59,1,1,0,0);
+        assert(d.focus==a && fg_activate(r88,1)==-EACCES); (void)w88;
+        /* The right ends with the user's next input aimed at another program. */
+        desk_focus(&d,w70); d.now_ns+=1000; fg_key(0x1e,1); assert(d.fg.input_pid==70);
+        assert(fg_activate(r86,1)==-EACCES && d.focus==w70);
+        assert(fg_chain_table(&d,99,42,&chain)==-ESRCH);
+        d.process_chain=fg_chain;
+        desk_focus(&d,a); d.now_ns+=1000; fg_key(0x1e,1);
+        puts("PASS fx-b2acc foreground: a process whose creator ended keeps the right of the foreground process that started the chain (creation-time ancestry); an unrelated orphan and input elsewhere are refused");
+    }
     /* No menus active: the Start menu blocks everyone but the desktop and a program just launched. */
     d.menu_open=1; assert(!desk_fg_allowed(&d,42) && desk_fg_allowed(&d,0));
     /* ... but a program the user has just started ends menu mode (fx-t31-ui). */
@@ -3935,6 +4392,62 @@ static void xprocwin_foreground_lock(void)
     cfg_defaults(&back); assert(cfg_parse(&back,"foreground_flash_count=1001\n",28)==1 && !back.foreground_flash_set);
     d.process_chain=NULL; d.launch=NULL; cleanup();
     puts("PASS fx-xprocwin round 2 foreground lock: refusal flashes, time-out, Allow/Lock/Alt, launch grants, parent chain, menus, cross-process requests, SPI values");
+}
+/* fx-hlupd12u: "The calling process was started by the foreground process"
+ * (Microsoft Learn, SetForegroundWindow) when the foreground process is the
+ * shell itself. Trial upd12u boot 84: the owner answered the AutoPlay prompt,
+ * Half-Life (pid 35) showed its window 7.5 s later, and a press on the
+ * desktop in between had ended the launch grant: "[desktop] foreground
+ * refused pid=35 window=13 why=activate foreground=0 input=0 lock=0", three
+ * times; the launcher never got its 640x480 full-screen mode. */
+static void hlupd12u_shell_foreground(void)
+{
+    setup(); d.now_ns=1000000000ull; d.process_chain=fg_chain;
+    d.launch=fg_launch; d.program_count=1; snprintf(d.programs[0].name,sizeof(d.programs[0].name),"paint");
+    assert(d.shell && d.focus<0);
+    /* The answer to the prompt is a press on the shell; the shell starts the
+     * program; the user presses on the desktop again while it loads. */
+    fg_key(0x1c,1); fg_key(0x1c,0); assert(!d.fg.input_pid && d.fg.input_ns==d.now_ns);
+    d.now_ns+=1000; fg_launch_pid=35; desk_launch_origin(&d,DESK_LAUNCH_AUTOPLAY,NULL);
+    assert(desk_task_launch(&d,"paint",NULL)==35);
+    d.now_ns+=7500000000ull; fg_key(0x1e,1); fg_key(0x1e,0);
+    assert(!d.fg.input_pid && d.fg.input_ns==d.now_ns && d.focus<0);
+    unsigned refused=d.fg.refused;
+    int r35=peer(10,35), w35=create(r35,20,1,1,0,0);
+    assert(d.focus==w35 && d.fg.refused==refused && !d.clients[w35].tray_flash);
+    /* The Task Scheduler's program has no launch grant: it stays behind. */
+    desk_focus(&d,-1); assert(d.focus<0);
+    d.now_ns+=1000; fg_launch_pid=36; desk_launch_origin(&d,DESK_LAUNCH_SCHEDULE,NULL);
+    assert(desk_task_launch(&d,"paint",NULL)==36);
+    d.now_ns+=1000; fg_key(0x1e,1); fg_key(0x1e,0);
+    int r36=peer(11,36), w36=create(r36,21,1,1,0,0);
+    assert(d.focus!=w36 && d.fg.refused==refused+1 && d.clients[w36].tray_flash && !desk_fg_allowed(&d,36));
+    /* So does a program the shell did not start. */
+    int r43=peer(12,43), w43=create(r43,22,1,1,0,0);
+    assert(d.focus!=w43 && d.fg.refused==refused+2 && !desk_fg_allowed(&d,43));
+    /* "No menus are active" still comes first: an open Start menu refuses a
+     * program whose grant has ended; closed, the shell is the foreground. */
+    d.now_ns+=1000; fg_launch_pid=37; desk_launch_origin(&d,DESK_LAUNCH_SHELL,NULL);
+    assert(desk_task_launch(&d,"paint",NULL)==37);
+    d.now_ns+=1000; fg_key(0x1e,1); fg_key(0x1e,0);
+    d.menu_open=1; assert(!desk_fg_allowed(&d,37));
+    d.menu_open=0; assert(desk_fg_allowed(&d,37));
+    /* Another program in the foreground that took the last press: the grant
+     * has ended and the shell is not the foreground process (the existing
+     * rule). Back on the desktop the shell is, and it started pid 37. */
+    desk_focus(&d,w35); d.now_ns+=1000; fg_key(0x1e,1); fg_key(0x1e,0);
+    assert(d.fg.input_pid==35 && !desk_fg_allowed(&d,37) && !desk_fg_allowed(&d,36));
+    desk_focus(&d,-1); assert(d.focus<0 && desk_fg_allowed(&d,37) && !desk_fg_allowed(&d,36) && !desk_fg_allowed(&d,43));
+    /* The child of a program the shell started (a disc's autorun program
+     * that starts the game): fg_chain gives 47 the creators 46 and 45. */
+    d.now_ns+=1000; fg_launch_pid=45; desk_launch_origin(&d,DESK_LAUNCH_AUTOPLAY,NULL);
+    assert(desk_task_launch(&d,"paint",NULL)==45);
+    d.now_ns+=1000; fg_key(0x1e,1); fg_key(0x1e,0); assert(!d.fg.input_pid && d.focus<0);
+    refused=d.fg.refused;
+    int r47=peer(13,47), w47=create(r47,23,1,1,0,0);
+    assert(d.focus==w47 && d.fg.refused==refused);
+    d.process_chain=NULL; d.launch=NULL; cleanup();
+    puts("PASS fx-hlupd12u foreground: a program the shell started takes the foreground while the shell itself is the foreground process (AutoPlay, a press on the desktop meanwhile, a child of the started program); the scheduler's program, a program nobody started for the user, an open menu and another program in the foreground still refuse it");
 }
 /* fx-xprocwin round 3 (lead decisions of 2026-11-23): programs' own Win32
  * menus count as "menus active"; a launch a background program asks for
@@ -4723,13 +5236,14 @@ static void zero_token_requests(void)
 {
     setup(); int root=peer(10,42), w=create_size(root,20,1,1,0,0,200,100);
     flush();
-    const unsigned ops[]={DESK_POWER_REPLY,DESK_DAMAGE,DESK_V3_LIMITS,DESK_V3_PLACE,DESK_V3_ACTIVATE,DESK_SET_CURSOR};
-    const unsigned sizes[]={8,16,16,28,8,12};
+    /* DAMAGE is a notification (progress_notifications); these actions
+     * still require a definitive acknowledgement. */
+    const unsigned ops[]={DESK_POWER_REPLY,DESK_V3_LIMITS,DESK_V3_PLACE,DESK_V3_ACTIVATE,DESK_SET_CURSOR};
+    const unsigned sizes[]={8,16,28,8,12};
     for (unsigned k=0;k<sizeof(ops)/sizeof(*ops);k++) {
         fake_sent=0;
         struct ciuki_message m; desk_v3_message(&m,ops[k],sizes[k],0,1,1); m.sender_pid=42;
         if (ops[k]==DESK_POWER_REPLY) desk_put32(m.data+20,1);
-        if (ops[k]==DESK_DAMAGE) { desk_put32(m.data+24,200); desk_put32(m.data+28,100); }
         if (ops[k]==DESK_V3_PLACE) {
             desk_put32(m.data+16,100); desk_put32(m.data+20,100);
             desk_put32(m.data+24,200); desk_put32(m.data+28,100); desk_put32(m.data+32,1);
@@ -4773,7 +5287,8 @@ static void tracking_outline(void)
     bad=m;desk_put32(bad.data+32,8193);assert(!desk_parse(&bad,1,NULL,&p));
     assert(!desk_v3_receive(&d,root,&m) && d.v3_outline_window==w+1);
     assert(!memcmp(&frame,&d.clients[w].frame,sizeof(frame)) && !desk_redraw(&d));
-    assert(memcmp(before,d.pixels,800*600*4) && d.pixels[60*800+20]==0x101010);
+    /* fx-w32resize: the outline inverts the scene under it (PATINVERT with a gray brush). */
+    assert(memcmp(before,d.pixels,800*600*4) && d.pixels[60*800+20]==(before[60*800+20]^0x808080u));
     memcpy(incremental,d.pixels,800*600*4);desk_composite(&d,(struct desk_box){0,0,800,600});
     assert(!memcmp(incremental,d.pixels,800*600*4));
     bad=m;desk_put32(bad.data+12,2);assert(desk_v3_receive(&d,root,&bad)==-ENOENT && d.v3_outline_window==w+1);
@@ -4898,6 +5413,164 @@ static void win32_tooltip_fade(void)
     desk_appearance=saved; desk_appearance_active=saved_active;
     puts("PASS fx-followups1 Win32 tooltips fade in on show and out on hide or close (steps 1, 5, 9 and 6 out); TTS_NOFADE, the Effects switch off and Safe Mode appear at once");
 }
+/* fx-w32resize (owner report 2026-11-27: WinRAR flickers and stops
+ * responding while it is resized, upd12v boot 86): the desktop tracks a Win32
+ * window's frame and runs Windows 98's move/size loop with the program
+ * (DESK_V3_SIZEMOVE). Checked here on the production desktop with a client
+ * that applies its steps late: BEGIN at the press and END after the last
+ * step; one CONFIGURE in flight, newer pointer positions waiting for its ACK
+ * and sent as one; a RESIZE of the step in flight accepted after the frame
+ * moved on and shown unscaled at the top left; unsent CONFIGUREs of a stalled
+ * transport coalesced (the 128-deep backlog that made clicks 27-34 s late);
+ * without full drag the size outline and one final CONFIGURE after END; the
+ * outline inverting the scene; no loop for a window that is not Win32.
+ * Counted checks (FAIL lines) so a run before the change lists them all. */
+static unsigned rz_fail;
+#define RZ_EXPECT(x,what) do { if (!(x)) { rz_fail++; printf("FAIL fx-w32resize desktop %s (line %d: %s)\n",what,__LINE__,#x); } } while (0)
+static unsigned rz_count(unsigned from, unsigned op, unsigned id)
+{
+    unsigned n=0;
+    for (unsigned k=from;k<fake_sent;k++) n+=fake_messages[k].data[1]==op && desk_get32(fake_messages[k].data+8)==id;
+    return n;
+}
+static int rz_last(unsigned from, unsigned op, unsigned id)
+{
+    int at=-1;
+    for (unsigned k=from;k<fake_sent;k++) if (fake_messages[k].data[1]==op && desk_get32(fake_messages[k].data+8)==id) at=(int)k;
+    return at;
+}
+static void rz_ack(int root, uint32_t serial)
+{
+    struct ciuki_message m; msg(&m,137 /* DESK_V3_SIZEMOVE */,8,1,1); desk_put32(m.data+4,0);
+    desk_put32(m.data+16,3 /* ACK */); desk_put32(m.data+20,serial);
+    int r=desk_v3_receive(&d,root,&m);
+    RZ_EXPECT(!r,"the program's ACK is accepted");
+}
+static void rz_win32(int root)
+{
+    struct ciuki_message m; msg(&m,DESK_V3_WIN32_HWND,8,1,1);
+    desk_put32(m.data+16,101); desk_put32(m.data+20,111); assert(!desk_v3_receive(&d,root,&m));
+}
+static void rz_point(int x, int y)
+{
+    struct ciuki_input_event e={.type=CIUKI_INPUT_MOTION,.value=x-d.mouse_x,.value2=y-d.mouse_y};
+    desk_input(&d,&e);
+}
+static void rz_button(int down)
+{
+    struct ciuki_input_event e={.type=CIUKI_INPUT_BUTTON,.code=CIUKI_BUTTON_LEFT,.value=down};
+    desk_input(&d,&e);
+}
+static void w32resize_desktop(void)
+{
+    rz_fail=0;
+    struct appearance saved=desk_appearance; int saved_active=desk_appearance_active;
+    /* Full drag, a client that applies its steps late. */
+    setup(); int root=peer(10,42), w=create(root,20,1,1,DESK_V3_OVERLAPPED,0); rz_win32(root); flush();
+    struct desk_client *c=&d.clients[w];
+    struct desk_box f=c->frame;
+    rz_point(f.x+f.w-1,f.y+f.h-1); unsigned from=fake_sent;
+    rz_button(1); flush();
+    RZ_EXPECT(d.drag==w && d.resize_edges==(DESK_EDGE_RIGHT|DESK_EDGE_BOTTOM),"the press on the corner sizes");
+    int begin=rz_last(from,137,1);
+    RZ_EXPECT(begin>=0 && desk_get32(fake_messages[begin].data+16)==1 && desk_get32(fake_messages[begin].data+20)==8 &&
+              (desk_get32(fake_messages[begin].data+24)&1),"BEGIN, WMSZ_BOTTOMRIGHT, full drag, at the press");
+    from=fake_sent;
+    for (int k=1;k<=20;k++) { rz_point(f.x+f.w-1+3*k,f.y+f.h-1+2*k); flush(); }
+    unsigned configures=rz_count(from,DESK_CONFIGURE,1);
+    RZ_EXPECT(configures==1,"twenty pointer positions, one CONFIGURE in flight");
+    RZ_EXPECT(c->frame.w==f.w+60 && c->frame.h==f.h+40,"the frame follows the pointer meanwhile");
+    int first=rz_last(from,DESK_CONFIGURE,1);
+    uint32_t s1=first>=0 ? desk_get32(fake_messages[first].data+28) : 0, w1=first>=0 ? desk_get32(fake_messages[first].data+16) : 0,
+             h1=first>=0 ? desk_get32(fake_messages[first].data+20) : 0;
+    /* The client applied the first step: its surface is accepted although the frame went on. */
+    fake_surface(21,w1 ? w1 : 1,h1 ? h1 : 1,0x22aa33);
+    struct ciuki_message m; msg(&m,DESK_V3_RESIZE,12,1,1); m.fd_count=1; m.fds[0]=21;
+    desk_put32(m.data+16,w1); desk_put32(m.data+20,h1); desk_put32(m.data+24,s1);
+    int resized=desk_v3_receive(&d,root,&m);
+    RZ_EXPECT(!resized && c->info.width==w1 && c->applied_serial==s1,"the RESIZE of the step in flight is accepted");
+    if (resized) fake_ops.close(21);
+    /* Shown at the top left, the rest in the window colour, never stretched. */
+    struct desk_box b=desk_content(c);
+    uint32_t *drawn=calloc(800*600,4); assert(drawn);
+    uint32_t *screen=d.pixels; d.pixels=drawn; desk_composite(&d,(struct desk_box){0,0,800,600}); d.pixels=screen;
+    uint32_t inside=drawn[(size_t)(b.y+5)*800+(size_t)b.x+5], beyond=drawn[(size_t)(b.y+5)*800+(size_t)b.x+(int)w1+20];
+    RZ_EXPECT(inside==0x22aa33u && beyond==(desk_theme->face&0xffffffu),"a lagging surface padded, not stretched");
+    free(drawn);
+    from=fake_sent; rz_ack(root,s1); flush();
+    int second=rz_last(from,DESK_CONFIGURE,1);
+    RZ_EXPECT(rz_count(from,DESK_CONFIGURE,1)==1 && second>=0 &&
+              desk_get32(fake_messages[second].data+16)==(uint32_t)desk_content(c).w,"the ACK sends the newest position once");
+    uint32_t s2=second>=0 ? desk_get32(fake_messages[second].data+28) : 0;
+    /* Two more positions wait; the release sends the last one, then END. */
+    for (int k=21;k<=23;k++) { rz_point(f.x+f.w-1+3*k,f.y+f.h-1+2*k); flush(); }
+    from=fake_sent; rz_button(0); flush();
+    int last=rz_last(from,DESK_CONFIGURE,1), end=rz_last(from,137,1);
+    RZ_EXPECT(last>=0 && end>last && desk_get32(fake_messages[end].data+16)==2 && !(desk_get32(fake_messages[end].data+24)&4),
+              "the last position, then END (accepted)");
+    RZ_EXPECT(d.drag<0 && !c->v3_sizemove,"the loop is over");
+    (void)s2;
+    cleanup();
+    /* A stalled transport: CONFIGUREs that cannot leave are coalesced. */
+    setup(); root=peer(10,42); w=create(root,20,1,1,DESK_V3_OVERLAPPED,0); rz_win32(root); flush(); c=&d.clients[w];
+    f=c->frame; fake_block=1;
+    for (int k=1;k<=40;k++) desk_resize(&d,w,(struct desk_box){f.x,f.y,f.w+k,f.h+k});
+    flush();
+    struct desk_client *t=&d.clients[root];
+    unsigned queued=0;
+    for (unsigned k=0;k<t->tx_count;k++) queued+=t->tx[(t->tx_head+k)%DESK_TX_MAX].data[1]==DESK_CONFIGURE;
+    for (unsigned k=0;k<t->v3_over_count;k++) queued+=t->v3_over[(t->v3_over_head+k)%DESK_V3_OVER_MAX].data[1]==DESK_CONFIGURE;
+    RZ_EXPECT(queued==1 && !t->v3_busy,"forty unsent proposals are one CONFIGURE, the transport not busy");
+    fake_block=0; from=fake_sent; flush();
+    int one=rz_last(from,DESK_CONFIGURE,1);
+    RZ_EXPECT(rz_count(from,DESK_CONFIGURE,1)==1 && one>=0 && desk_get32(fake_messages[one].data+16)==(uint32_t)desk_content(c).w,
+              "the newest size reaches the program once");
+    cleanup();
+    /* Without "Show window contents while dragging": the outline, END, one CONFIGURE. */
+    setup(); root=peer(10,42); w=create(root,20,1,1,DESK_V3_OVERLAPPED,0); rz_win32(root); flush(); c=&d.clients[w];
+    ap_default(&desk_appearance,0); desk_appearance.effects&=(uint16_t)~AP_FULL_DRAG; desk_appearance_active=1;
+    f=c->frame; assert(desk_redraw(&d)>=0);
+    rz_point(f.x+f.w-1,f.y+f.h/2); from=fake_sent; rz_button(1);
+    for (int k=1;k<=10;k++) rz_point(f.x+f.w-1+4*k,f.y+f.h/2+k);
+    flush();
+    RZ_EXPECT(!memcmp(&f,&c->frame,sizeof(f)) && d.geometry_outline && d.geometry_preview.w==f.w+40 &&
+              d.geometry_preview.h==f.h && !rz_count(from,DESK_CONFIGURE,1),"a size drag without full drag shows the outline only");
+    begin=rz_last(from,137,1);
+    RZ_EXPECT(begin>=0 && !(desk_get32(fake_messages[begin].data+24)&1),"BEGIN without full drag");
+    /* The outline inverts the scene under it. */
+    struct desk_box o=d.geometry_preview;
+    if (o.w<2 || o.h<2) o=(struct desk_box){f.x,f.y,f.w,f.h};
+    uint32_t *with=calloc(800*600,4),*without=calloc(800*600,4); assert(with && without);
+    screen=d.pixels; d.pixels=with; desk_composite(&d,(struct desk_box){0,0,800,600});
+    d.geometry_outline=0; d.pixels=without; desk_composite(&d,(struct desk_box){0,0,800,600}); d.geometry_outline=1; d.pixels=screen;
+    size_t ring=(size_t)(o.y+o.h/2)*800+(size_t)(o.x+o.w-1);
+    RZ_EXPECT(with[ring]==(without[ring]^0x808080u),"the outline is the scene inverted (PATINVERT, gray brush)");
+    free(with); free(without);
+    from=fake_sent; rz_button(0); flush();
+    end=rz_last(from,137,1); last=rz_last(from,DESK_CONFIGURE,1);
+    RZ_EXPECT(end>=0 && last>end && rz_count(from,DESK_CONFIGURE,1)==1 && c->frame.w==f.w+40,
+              "END, then the one CONFIGURE of the outline's size");
+    cleanup();
+    desk_appearance=saved; desk_appearance_active=saved_active;
+    /* The title bar: BEGIN and END around a press (Windows enters SC_MOVE's loop at the press). */
+    setup(); root=peer(10,42); w=create(root,20,1,1,DESK_V3_OVERLAPPED,0); rz_win32(root); flush(); c=&d.clients[w];
+    f=c->frame; rz_point(f.x+f.w/2,f.y+8); from=fake_sent; rz_button(1); rz_point(f.x+f.w/2+30,f.y+18); rz_button(0); flush();
+    begin=-1;
+    for (unsigned k=from;k<fake_sent && begin<0;k++) if (fake_messages[k].data[1]==137 && desk_get32(fake_messages[k].data+16)==1) begin=(int)k;
+    int moved=rz_last(from,DESK_CONFIGURE,1); end=begin;
+    for (unsigned k=from;k<fake_sent;k++) if (fake_messages[k].data[1]==137 && desk_get32(fake_messages[k].data+16)==2) end=(int)k;
+    RZ_EXPECT(begin>=0 && desk_get32(fake_messages[begin].data+20)==0 && moved>begin && end>moved && c->frame.x==f.x+30,
+              "a caption drag is a move loop: BEGIN edge 0, the moves, END");
+    cleanup();
+    /* A v3 window that is not a Win32 window gets no loop messages. */
+    setup(); root=peer(10,42); w=create(root,20,1,1,DESK_V3_OVERLAPPED,0); flush(); c=&d.clients[w];
+    f=c->frame; rz_point(f.x+f.w-1,f.y+f.h-1); from=fake_sent; rz_button(1); rz_point(f.x+f.w+20,f.y+f.h+10); rz_button(0); flush();
+    RZ_EXPECT(!rz_count(from,137,1) && c->frame.w==f.w+21,"no DESK_V3_SIZEMOVE for a native v3 window, which still sizes");
+    cleanup();
+    printf("RESULT fx-w32resize desktop failures=%u\n",rz_fail);
+    assert(!rz_fail);
+    puts("PASS fx-w32resize desktop: BEGIN/END around the loop, one CONFIGURE in flight paced by the ACK, lagging RESIZE accepted and padded, stalled CONFIGUREs coalesced, outline size with END first, inverted outline, caption move loop");
+}
 int main(int argc,char **argv)
 {
     zero_token_requests();
@@ -4907,6 +5580,8 @@ int main(int argc,char **argv)
     lease_event_native8();
     if(argc==2 && !strcmp(argv[1],"--hlmode-only")){input_and_lease();return 0;}
     if(argc==2 && !strcmp(argv[1],"--gl-present-only")){gl_completion();return 0;}
+    if(argc==2 && !strcmp(argv[1],"--hlupd12u-only")){hlupd12u_shell_foreground();return 0;}
+    if(argc==2 && !strcmp(argv[1],"--deskfocus-only")){deskfocus_pointer_state();deskfocus_thread_input();deskfocus_round3();return 0;}   /* fx-deskfocus */
 #ifdef DESKTOP_GUEST_FIXTURE
     assert(argc==2);guest_fixture_run(argv[1]);return 0;
 #endif
@@ -4917,17 +5592,19 @@ int main(int argc,char **argv)
     mouse_motion_sources();
     mouse_gate_motion();
     tracking_outline();
+    w32resize_desktop();   /* fx-w32resize */
     display_recovery_ui();
 #ifdef DESKTOP_ADAPTER_FIXTURE
     production_lease_replay();
 #endif
     xprocwin_foreground_lock();
+    hlupd12u_shell_foreground();
     xprocwin_round3();
     xprocwin_round4();
     xprocwin_round5();
     xprocwin_round6();
     wormsmouse_round6();
     wormsmouse_round7();
-    win32_tooltip_fade(); shell_window_band(); native_session(); userr7_protocol(); many_windows(); web_admission(); creation_typeahead(); protocol(); appearance_snapshots(); regional_request(); setting_changed(); syscolors_session(); hotkey_request(); high_contrast_snapshot(); ownership(); captionless_popups(); modal_page_shown(); owned_dialog_sheets(); stale_updates(); window_order(); about_closed(); help_broker(); context_help(); input_and_lease(); lease_cost_trace(); lease_route_tick_test(); mouse_route_settings(); lease_route_race_test(); q3vid_lease_screen_test(); hl_application_lease(); alt_tab_leaves_lease_holder(); alttab_minimises_full_screen(); q3tab_hidden_console(); resize_and_cursor(); bridge(); native_power(); links(); shell_links(); q3_personal_menu(); close_and_native_tasks(); slow_client_storm(); phantom_slow_client(); gamekeys_slow_client(); bksp_text_routing(); ghl_busy_program(); exclusive_liveness_test(); ping_receive_budget(); frames(argv[2]); q3keys_stale_alt(); scperf_cover_route_test(); scperf_receive_skip_test();
+    win32_tooltip_fade(); shell_window_band(); native_session(); userr7_protocol(); many_windows(); web_admission(); creation_typeahead(); protocol(); appearance_snapshots(); regional_request(); setting_changed(); syscolors_session(); hotkey_request(); high_contrast_snapshot(); ownership(); captionless_popups(); modal_page_shown(); owned_dialog_sheets(); stale_updates(); window_order(); about_closed(); help_broker(); context_help(); input_and_lease(); lease_cost_trace(); lease_route_tick_test(); wormsupd12u_mode_change_capture(); deskfocus_pointer_state(); deskfocus_thread_input(); deskfocus_round3(); mouse_route_settings(); lease_route_race_test(); q3vid_lease_screen_test(); hl_application_lease(); alt_tab_leaves_lease_holder(); alttab_minimises_full_screen(); q3tab_hidden_console(); resize_and_cursor(); bridge(); native_power(); links(); shell_links(); q3_personal_menu(); close_and_native_tasks(); slow_client_storm(); progress_notifications(); phantom_slow_client(); gamekeys_slow_client(); bksp_text_routing(); ghl_busy_program(); exclusive_liveness_test(); ping_receive_budget(); frames(argv[2]); q3keys_stale_alt(); scperf_cover_route_test(); scperf_receive_skip_test();
     puts("PASS desktop v3 integration (host only)"); return 0;
 }

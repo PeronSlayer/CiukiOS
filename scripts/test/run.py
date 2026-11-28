@@ -39,6 +39,7 @@ import browser_wan
 import acceptance
 import acceptance_selftest
 import dos_games
+import quiesce
 from mount_fixtures import place_marker, WriteGate, classify_crash_checker, check_crash_files, check_recovered_fixture
 
 ROOT=Path(__file__).resolve().parents[2]
@@ -2202,6 +2203,9 @@ def _run_boot(root,suite,case,profile,image,executable,firmware,host=None,keep=F
     fullscreen_arms = {}
     normal_shot = directory/'screen.ppm';desktop_at = failure_at = None
     restart_performed=False;expected_resets=0
+    # fx-quiesce: a verdict read from the disk after the hard quit waits for
+    # the guest's write-behind to drain (scripts/test/quiesce.py).
+    drain=quiesce.Drain(case)
     try:
         # f5-17B: pins still pending or an unregistered probe end the case as
         # not_run before an overlay or a fixture image is created.
@@ -2233,6 +2237,9 @@ def _run_boot(root,suite,case,profile,image,executable,firmware,host=None,keep=F
         result['overlay_path']=str(overlay)
         if '_dos_calibrate' in case or '_dos_gameplay' in case or 'dos_install' in case:
             result['dos_calibration_fixture']=accept_session.stage(overlay)
+        if case.get('dos_batchpause'):
+            import dos_batchpause
+            result['dos_batchpause_fixture'] = dos_batchpause.stage(host,image,overlay,directory,root)
         if case.get('dos_extenders'):
             import dos_extender_matrix
             result['dos_extender_fixture']=dos_extender_matrix.stage(host,image,overlay,directory,root)
@@ -2279,6 +2286,7 @@ def _run_boot(root,suite,case,profile,image,executable,firmware,host=None,keep=F
             parser.guest_time.host_origin=launched
         if win32:
             parser.guest_time.host_origin=launched
+        drain.guest_time.host_origin=launched
         process=host.launch(scoped,directory)
         os.set_blocking(process.stdout.fileno(),False)
         # The wrapper cannot exec QEMU until both systemd properties and kernel
@@ -2308,6 +2316,7 @@ def _run_boot(root,suite,case,profile,image,executable,firmware,host=None,keep=F
                     line,pending=pending.split(b'\n',1);line+=b'\n'
                     # fx-hlacc3: a typed private input never reaches the timeline or serial.log.
                     if accept_session is not None and hasattr(accept_session,'redact'):line=accept_session.redact(line)
+                    if drain.needed:drain.observe(line.rstrip(b'\r\n').decode('ascii','backslashreplace'),time.monotonic()-launched)
                     try:record=parser.feed(line)
                     except EvidenceError:
                         # Retain the first malformed controller line for
@@ -2362,7 +2371,7 @@ def _run_boot(root,suite,case,profile,image,executable,firmware,host=None,keep=F
                 deadline=download_budget.observe(parser.lines,now,deadline,case['timeout'])
             # Give pending serial bytes one collection turn at the boundary;
             # only payload progress may renew a download's outer budget.
-            if now>=deadline and not download_budget and not guest_budget:
+            if now>=deadline and not download_budget and not guest_budget and not drain.active:
                 result['timeout']['occurred']=True;raise EvidenceError('host monotonic deadline exceeded')
             res.check_budget(runs)
             ready,_,_=select.select([fd,process.stdout.fileno()],[],[],.025)
@@ -2412,7 +2421,7 @@ def _run_boot(root,suite,case,profile,image,executable,firmware,host=None,keep=F
                 guest_time=parser.guest_time
                 result['timeout'].update(basis='guest-serial-rate',guest_time=guest_time.summary(),
                     deadline_after_seconds=guest_time.deadline(deadline-case['timeout'],case['timeout'])-launched)
-            if expired and not (accept and getattr(accept_session, 'timeout_dump', None) is not None):
+            if expired and not (accept and getattr(accept_session, 'timeout_dump', None) is not None) and not drain.active:
                 result['timeout']['occurred']=True
                 if accept and qmp and not accept_session.done and not accept_session.failed:
                     accept_session.case_timeout(now,qmp)
@@ -2473,7 +2482,7 @@ def _run_boot(root,suite,case,profile,image,executable,firmware,host=None,keep=F
                     if accept_session.done:
                         while select.select([fd],[],[],0)[0]:collect(fd)
                         if parser.failure:raise EvidenceError(parser.failure_reason())
-                        break
+                        if drain.ready(now,qmp.events):break
             if case.get('window_screen') and qmp:
                 spec = case['window_screen']
                 arms = [r for r in parser.records if r.get('event')=='ARM' and r.get('action')==spec.get('action','window_screen')]
@@ -2568,7 +2577,7 @@ def _run_boot(root,suite,case,profile,image,executable,firmware,host=None,keep=F
                         expected_resets+=1;qmp.command('system_reset')
                         parser=Parser(run_id,case['probe']);terminal_time=None
                         restart_performed=True;pending=b''
-                    else:
+                    elif drain.ready(now,qmp.events):
                         break
             if process.poll() is not None:
                 if case.get('sweep'):
@@ -2690,6 +2699,7 @@ def _run_boot(root,suite,case,profile,image,executable,firmware,host=None,keep=F
         result['stimulus']['observed_sha256']=digest_json(actions.observed)
         result['durability_observations'].extend(r for r in parser.records if r.get('group') in ('durability','barrier','persisted'))
         result['observed']=parser.records
+        if drain.needed:result['quiesce']=drain.summary()
         if normal:result['normal_boot'].update(parser.summary())
         for fixture in result['fixtures'].get('manifest',[]):
             if fixture.get('generator')=='xorriso' and fixture.get('path'):

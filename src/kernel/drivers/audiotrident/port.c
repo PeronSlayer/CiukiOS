@@ -98,7 +98,16 @@ u32 at_port_read(unsigned long p,unsigned w)
 {
     struct audio_dma_device *d=at_port(p,w);if(!d)return UINT32_MAX;
     struct at_context *c=at_context(d);
-    return c->creating && c->error ? 0 : d->io.read(d->io.cookie,p,w);
+    if(c->creating && c->error)return 0;
+    u32 value=d->io.read(d->io.cookie,p,w);
+    if(c->midi_rx_poll && w==1 && p==d->base+9) {
+        if(value==0xff)return 0;
+        if(value&1) {
+            if(!c->midi_rx_budget)return value&~1u;
+            c->midi_rx_budget--;
+        }
+    }
+    return value;
 }
 void at_port_write(unsigned long p,u32 v,unsigned w)
 {
@@ -221,4 +230,10 @@ int at_rawmidi_transmit(struct snd_rawmidi_substream *s,u8 *byte,unsigned count)
         *byte=d->midi_tx[d->midi_head];d->midi_head=(d->midi_head+1)%sizeof(d->midi_tx);d->midi_count--;return 1;
     }
     return 0;
+}
+int at_rawmidi_receive(struct snd_rawmidi_substream *s,const u8 *bytes,unsigned count)
+{
+    if(!s || count>sizeof(s->buffer)-s->count)return -EAGAIN;
+    for(unsigned i=0;i<count;i++)s->buffer[(s->head+s->count++)%sizeof(s->buffer)]=bytes[i];
+    return (int)count;
 }

@@ -42,12 +42,16 @@ struct security_subject;
 struct w32_delivery;
 struct w32_process;
 struct w32_thread;
+struct w32_object;
 struct proc_update_image;
 struct process {
     uint32_t pid, ppid, pgid, slot;
     struct security_subject *subject; /* immutable; assigned before publication */
     enum proc_personality personality;
     struct w32_process *w32;
+    /* fx-vcachefix: the Win32 process object from the start of the teardown
+     * (w32_process_died) until w32_process_ended signals it. */
+    struct w32_object *w32_ending;
     struct proc_update_image *update_images; /* loaded Win32 source basenames, until exit */
     bool update_images_unknown; /* allocation/census overflow: conservative fallback */
     uint32_t w32_image, w32_peb, w32_dispatcher, w32_stack_reserve, w32_stack_commit;
@@ -93,6 +97,9 @@ struct process {
      * g_ticks value at publication. */
     char name[CIUKI_PROC_NAME_MAX];
     uint64_t start_tick;
+    /* fx-b2acc: who created this process, nearest first, fixed at creation
+     * (abi.h ciuki_proc_creator_record); ppid changes when the creator ends. */
+    uint32_t creators[CIUKI_PROC_CREATORS];
     struct proc_launch launch;
     uint64_t launch_click_us;
     bool launch_pending;

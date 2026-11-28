@@ -53,7 +53,10 @@ class SessionShellTests(unittest.TestCase):
         self.assertIn(b"Comando o nome", data)          # "Bad command or file name" in Italian
         self.assertNotIn(b"Bad command or", data)
         source = (ROOT / "scripts/unified_dos.py").read_text()
-        self.assertIn('files[ITALIAN_SHELL_PATH] = italian_shell(ref)', source)
+        # fx-batchpause: the fork guest installs the CiukiDOS shell fork's
+        # Italian build (the same sources and strings/italian.lng, patch
+        # 0003); the release member above stays its reference.
+        self.assertIn('files[ITALIAN_SHELL_PATH] = shells["italian"]', source)
         self.assertIn('raise ValueError("unified read-back mismatch: Italian FreeCOM")', source)
         self.assertEqual(unified.ITALIAN_SHELL_PATH, "/IT/COMMAND.COM")
         image = unified.session_shell()

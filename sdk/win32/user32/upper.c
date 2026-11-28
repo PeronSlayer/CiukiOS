@@ -16,6 +16,8 @@ static BOOL fail_null(DWORD e) { return u32_fail(e); }
 
 /* ---- window tree ------------------------------------------------------ */
 HWND W32API GetDesktopWindow(void) { return U32_DESKTOP; }
+/* The native desktop owns CiukiOS shell identity, including for PE clients. */
+HWND W32API GetShellWindow(void) { U32_GUARD; return u32_connect() ? U32_DESKTOP : 0; }
 /* fx-xprocwin: GetAncestor of another process's window, from the window
  * server's tree (Wine 10.0 NtUserGetAncestor asks the server's
  * get_window_parents for a window of another process). */
@@ -259,12 +261,21 @@ BOOL W32API EndDeferWindowPos(HANDLE info) {
   if (i == 16)
     return u32_fail(6);
   BOOL ok = 1;
+  /* fx-w32resize: "Simultaneously updates the position and size of one or
+   * more windows in a single screen-refreshing cycle" (Microsoft Learn,
+   * EndDeferWindowPos): each SetWindowPos erases what its window uncovered
+   * at once, as Wine 10.0 does, but nothing reaches the desktop until the
+   * last one is placed, so no frame shows the parent erased under controls
+   * not yet moved (a ReBar, list view and status bar laid out in WM_SIZE). */
+  u32_flush_hold++;
   for (UINT k = 0; k < defers[i].count; k++) {
     struct deferred d = defers[i].items[k];
     if (IsWindow(d.hwnd))
       ok &= SetWindowPos(d.hwnd, d.after, d.x, d.y, d.cx, d.cy, d.flags);
   }
+  u32_flush_hold--;
   defer_free(i);
+  u32_flush();
   return ok;
 }
 

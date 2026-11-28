@@ -283,14 +283,27 @@ static void launch_tests(void)
     tick=100;
     while(autorun_next<startup_command_at){tick+=20;assert(!autorun_step(7,3,1,1));}
     assert(autorun_next==startup_command_at);
-    /* The guest reports a different cwd: no executable key is admitted. */
-    startup.directory="E:\\MISSING";unsigned before=input_events;tick+=20;
-    assert(!autorun_step(7,3,1,1) && autorun_next==autorun_count && input_events==before && !autorun_launch_armed);
-    startup.directory="E:\\DATA";autorun_next=startup_command_at;autorun_wait_prompt=1;
+    /* The guest reports a different cwd: no executable key is admitted.
+     * fx-instexit: the directory is read again at the next prompts for
+     * DOSBOX_DIRECTORY_SETTLE_MS (a guest still inside CD enters it and the
+     * launch goes on, below); after that the launch is given up and the main
+     * loop is told (autorun_cancelled), so the window never stays on its
+     * start panel and a waiting caller gets the reason. */
+    startup.directory="E:\\MISSING";unsigned before=input_events;tick+=20;uint64_t first=tick;
+    assert(!autorun_step(7,3,1,1) && autorun_next==startup_command_at && input_events==before && !autorun_cancelled && autorun_wait_prompt);
+    assert(!autorun_step(7,3,1,0) && autorun_next==startup_command_at);          /* only at a prompt */
+    while(tick-first<DOSBOX_DIRECTORY_SETTLE_MS-20){tick+=20;assert(!autorun_step(7,3,1,1) && autorun_next==startup_command_at && !autorun_cancelled);}
+    tick+=20;
+    assert(!autorun_step(7,3,1,1) && autorun_next==autorun_count && input_events==before && !autorun_launch_armed && autorun_cancelled);
+    /* A directory the guest enters a moment after the first read: the command is typed. */
+    autorun_cancelled=0;startup_mismatch_at=0;autorun_next=startup_command_at;autorun_wait_prompt=1;tick+=20;
+    assert(!autorun_step(7,3,1,1) && autorun_next==startup_command_at && startup_mismatch_at);
+    startup.directory="E:\\DATA";
     while(autorun_next<autorun_count){tick+=20;assert(!autorun_step(7,3,1,1));}
     assert(startup_launches==1 && autorun_launch_sent && autorun_launch_armed && !strcmp(startup_guest_directory,startup.directory));
-    startup=(struct dosbox_startup){0};autorun_next=autorun_count=0;autorun_launch_sent=autorun_launch_armed=0;input_events=0;
-    puts("PASS fx-os-session DOS startup: drive/CD before absolute executable; guest cwd mismatch cancels before executable input");
+    assert(!autorun_cancelled);
+    startup=(struct dosbox_startup){0};autorun_next=autorun_count=0;autorun_launch_sent=autorun_launch_armed=0;input_events=0;startup_mismatch_at=0;
+    puts("PASS fx-os-session DOS startup: drive/CD before absolute executable; a guest cwd mismatch that lasts cancels before executable input, one that settles does not");
     puts("PASS G17 launch: working drive/folder, startup batch, final command, bounded input, rebased focus resume groups");
 }
 static int event(unsigned type,int code,int value,int value2)

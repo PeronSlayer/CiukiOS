@@ -3411,6 +3411,7 @@ static void row_orbz(unsigned m)
     assert(desk_start_contains(&d,40,15));
     wm_end();
 }
+#include "w32gaps_thread_input_test.inc"
 static void (*const rows[])(unsigned)={row_create,row_stretched,row_scroll_overlays,row_move,row_show_hide,row_minimize,
     row_close,row_death,row_activation,row_caption,row_menus,row_tooltip,row_popups,row_switcher,row_internal,row_icons,
     row_fullscreen, row_gfx, row_topbar, row_theme, row_strips, row_lease, row_selection, row_drag,
@@ -3436,7 +3437,7 @@ static void (*const rows[])(unsigned)={row_create,row_stretched,row_scroll_overl
     row_feedback_native, row_feedback_win32, row_feedback_dos, row_feedback_failure,
     row_feedback_timeout, row_feedback_overlap, row_feedback_precedence, row_q3vise_folder,
     row_logon_locks /* sec-user-04 */, row_drag_layout_chords, row_hidden_create,
-    row_desktop_cache_visibility,row_orbz};
+    row_desktop_cache_visibility,row_orbz,row_w32gaps_thread_input};
 static void wm_rows(unsigned m)
 {
     /* WM_ROW=<index> runs one row (the per-row evidence against older code).

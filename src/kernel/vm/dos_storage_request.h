@@ -13,6 +13,37 @@ struct dos_storage_scope {
     uint64_t started;
     uint32_t tick_start;
 };
+/* Private logical DOS providers seal durable journals at close. Shared
+ * physical FAT close only publishes metadata; 68h/6Ch commits stay explicit. */
+static inline bool dos_storage_private_close(struct vfs_table *t, int fd)
+{
+    if (!t || fd<0 || fd>=(int)VFS_HANDLES || !t->handles[fd]) return false;
+    struct vfs_node *n=t->handles[fd]->node;
+    return !n || !n->volume || n->volume->dev->logical;
+}
+/* Observe known delayed errors without turning ordinary close into a flush.
+ * fx-dosclose: only this description's own change that was not durable when
+ * the lazy write failed learns the error, once (vfs_delayed_error); a close
+ * of an unrelated file on the failed volume succeeds. */
+static inline int dos_storage_close_status(struct vfs_table *t,int fd)
+{
+    return vfs_delayed_error(t,fd);
+}
+/* fx-dosclose: MS-DOS frees the JFN before DOS_Close and DOS_Close frees the
+ * SFT even when its directory update or buffer flush fails (MS-DOS 4.0
+ * HANDLE.ASM $CLOSE "the JFN stays closed because DOS_Close always frees the
+ * SFT", CLOSE.ASM Free_SFT/CloseFinish; FreeDOS dosfns.c DosClose). Retry is
+ * kept only for a condition that a later attempt can still change; a
+ * device-class failure on a shared physical volume whose device holds a
+ * recorded write error (the cache keeps it until the volume is remounted)
+ * cannot, so that close retires its handle and reports the error. */
+static inline bool dos_storage_close_final(struct vfs_table *t,int fd,int e)
+{
+    if (!fs_error_device(e) || dos_storage_private_close(t,fd)) return false;
+    struct cache_completion state;
+    int q=vfs_completion(t,fd,&state);
+    return q==-FS_EIO || (!q && state.error);
+}
 static inline uint64_t dos_storage_now(void *arg) {
     struct dos_storage_scope *s=arg;
     return (uint64_t)(uint32_t)(fs_now_ms()-s->tick_start)*1000u;

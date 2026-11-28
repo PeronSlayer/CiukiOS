@@ -148,7 +148,10 @@ _Static_assert(sizeof(struct ckm_meta_companion) == CKM_META_BYTES, "meta compan
 /* The one entry: `CKM_MODULE(...)` defines `ckm_module` in .ckm.info. */
 #define CKM_MODULE __attribute__((used, section(".ckm.info"), aligned(4))) const struct ckm_module_info ckm_module
 
-/* .ckm.versions (non-allocated): one record per import (Linux __versions). */
+/* .ckm.versions (non-allocated): imports with names shorter than 60 bytes
+ * (Linux __versions). Longer names use .ckm.versions_ext: repeated LE u32
+ * version + full NUL-terminated name, no padding, strictly name-sorted.
+ * No C struct overlays the variable-length or potentially unaligned data. */
 struct ckm_version_record {
     uint32_t version;
     char name[CKM_VERSION_NAME_BYTES];
@@ -284,7 +287,7 @@ struct kmod_error {
     enum kmod_reason reason;
     int error;                      /* -errno where one applies */
     uint32_t type;                  /* relocation type for KMOD_R_RELOCATION_TYPE */
-    char symbol[CKM_VERSION_NAME_BYTES];  /* import_missing / import_version: the first symbol */
+    char symbol[CKM_VERSION_NAME_BYTES];  /* first import_missing / import_version name, bounded diagnostic copy */
     char field[32];                 /* schema / meta / elf: the field or section */
     unsigned missing;               /* import_missing: how many imports were unresolved */
 };
@@ -300,6 +303,7 @@ struct kmod_elf {
     const uint8_t *file;
     uint32_t size;
     uint32_t shnum, shstrndx, symtab, strtab, versions, info;
+    uint32_t versions_ext;          /* optional full-name version section */
     uint32_t symbols;               /* symbol count */
     uint32_t descriptor_symbol, descriptor_offset;  /* within .ckm.info's section */
     uint32_t ro_bytes, text_bytes, rw_bytes;        /* text first in the RO run */

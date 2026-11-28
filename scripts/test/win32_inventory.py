@@ -427,6 +427,19 @@ def probe(volume, files, keys, spec):
     for a case that starts from its own image (fx-hlacc3)."""
     out = {}
     layout = native_paths.from_fat(volume, files)
+    # fx-instexit: `profile_uid` (the initiating session account, as for the
+    # spec's `files`) makes the path probes see what a program of that session
+    # wrote through its session views: C:\WINDOWS\TEMP is that account's own
+    # Temp (config/native-layout-folders.json). acc-installer-restart b934bd87
+    # read C:\WINDOWS\TEMP\SHELLAUD.LOG at the machine's compatibility
+    # Windows directory, found nothing and failed `copied` although the file
+    # was in the user's Temp. An account without a committed profile is an
+    # error of the probe, never a silent machine-view answer.
+    profile = None
+    if layout.layout and spec.get('profile_uid') is not None:
+        profile = layout.profiles.get(spec['profile_uid'])
+        if not profile:
+            out['error'] = 'no committed profile for uid %d' % spec['profile_uid']
     if spec.get('absent'):
         out['absent'] = []
         logical = _logical_index(layout, files)
@@ -434,7 +447,7 @@ def probe(volume, files, keys, spec):
             expression = re.compile(pattern, re.I)
             hits = sorted(native_paths.dos_logical(layout, r['path']) for r in logical.values()
                           if any(expression.match('C:' + p.replace('/', '\\')) for p in
-                                 layout.logical_spellings('/' + r['path'][3:].replace('\\', '/'))))
+                                 layout.logical_spellings('/' + r['path'][3:].replace('\\', '/'), profile)))
             out['absent'].append({'pattern': pattern, 'count': len(hits), 'present': hits[:PROBE_LIST]})
     if spec.get('registry_absent'):
         out['registry_absent'] = []
@@ -451,7 +464,7 @@ def probe(volume, files, keys, spec):
     if spec.get('text_absent'):
         out['text_absent'] = []
         for row in spec['text_absent']:
-            record = files.get(native_paths.dos_physical(layout, row['path']).upper())
+            record = files.get(native_paths.dos_physical(layout, row['path'], profile).upper())
             text = volume.content(record).decode('utf-8', errors='replace') if record and not record['directory'] else None
             found = [m.group(0)[:120] for m in re.finditer(row['pattern'], text or '', re.I | re.M)]
             out['text_absent'].append({'path': row['path'], 'pattern': row['pattern'], 'exists': text is not None,

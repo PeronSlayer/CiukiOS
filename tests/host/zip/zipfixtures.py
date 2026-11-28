@@ -175,3 +175,24 @@ def sample_payloads():
                           for i in range(4000)),
         "zeros": bytes(1 << 20),
     }
+
+
+def write_large(path):
+    """Stream >1 GiB of zeros into a ~1 MiB ZIP, never materializing expansion.
+
+    Every member exceeds 256 MiB. ZIP64 extra data is exercised on the final
+    entry; central ZIP32 fields are sufficient for the first three.
+    """
+    import zipfile
+    chunk = bytes(1024 * 1024)
+    sizes = [256 * 1024 * 1024 + 1] * 4
+    with zipfile.ZipFile(path, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+        for i, size in enumerate(sizes):
+            info = zipfile.ZipInfo("large%d.bin" % i)
+            info.compress_type = zipfile.ZIP_DEFLATED
+            info.external_attr = 0o100644 << 16
+            with archive.open(info, "w", force_zip64=(i == 3)) as output:
+                for _ in range(size // len(chunk)):
+                    output.write(chunk)
+                output.write(chunk[:size % len(chunk)])
+    return sizes

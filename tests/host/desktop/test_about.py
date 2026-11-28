@@ -38,20 +38,21 @@ ROOT = Path(__file__).resolve().parents[3]
 # decision 4: every scheme draws its caption band as border + iCaptionHeight + 1, Wine win32u SM_CYCAPTION); old/new
 # review: the band is 2 px (Windows Standard) / 1 px (High Contrast Black) taller and the content moves down with it,
 # nothing clipped or ellipsized; the skins' frames keep their pins.
-# fx-gpugates Round 2: Credits/Licences pins reflect NOUVEAU61_LINK=False;
-# the staged NV30 module has no image credit until the nouveau DDX lands.
-# Other frames unchanged; HEAD Credits/Licences pins were already stale.
+# fx-ddxnouveau Round 4: Credits/Licences include the linked nouveau DRM,
+# X.Org nouveau DDX and private libdrm rows (NOUVEAU61_LINK=True).
+# Nine list/scrollbar hashes updated; reviewed English list frames at the
+# three DPIs, every General/program frame and all other hashes unchanged.
 GOLDENS = {
     # fx-mail round 3: the 36 Credits and Licences frames repinned after review (one more row: RISC OS !Unicode tables)
     "en-1024x768-about-app": "c3f424da486755f0234bf171c25b9aa57ba596c26bd65fa51a8d850e999c6ca2",
     "en-1024x768-about-app-dpi144": "63e8b612f4ce1f95a13455e2d23b14a6265c1cda3a89d64cbd399a81dc2a5d70",
     "en-1024x768-about-app-icon": "fdffe4ce5a386130824c1b9200bb644d3d67c8f364c5ba6acfe7bd2a92a3f0e1",
     "en-1024x768-about-credits": "b09bc67dbdfb9e66acd73d011fe9bbe6649bff9073744004c481fb62c74b0ea4",
-    "en-1024x768-about-credits-dpi144": "ebeedb9a552c1e714b58a328b8a2dd944704cc83f59e2e2d80da6ada126047df",
+    "en-1024x768-about-credits-dpi144": "c4ce9a63a53f20d04de0f970c96ecc8ffc9bdb97c8991760d8eba9e1ecd7b01c",
     "en-1024x768-about-general": "ac664e262472d903abd9c2284a43a7c1dc218f5e8d8f9b68a5915d1b91c03082",
     "en-1024x768-about-general-dpi144": "5939043f62aae10357649a2adfc993f6dcb0a973e3a7ae53c56d06accd9cfe14",
     "en-1024x768-about-licences": "d5305a7d1162523e88274cb6a1913a900c57161046ee47345b11485991e06b80",
-    "en-1024x768-about-licences-dpi144": "4c07a47b2d8e515c543eb028bd4e7710d7b5d22f1e37664d172516489c45e902",
+    "en-1024x768-about-licences-dpi144": "94e2b1bacc6c66ffc915dd2a37bbc83999c0ca186585852dddee551f08b27bd1",
     "en-640x480-about-app": "510347f06862b04d1727c4adda2d79b58dc7348e5d2f1ff5ff7d70c7a208e7a1",
     "en-640x480-about-app-icon": "05110806357d9e93b4f82e578b610e4509ddb762ea6d5b5ace077383846c3c8d",
     "en-640x480-about-credits": "f3a41a845e4dd9a123a473e3cf0b02dfe0b96ef3364abd5793d90a8ccf4e5a62",
@@ -65,12 +66,12 @@ GOLDENS = {
     "en-800x600-about-app-icon-windows-standard": "b6571ce95cb3b216ef3c390ae9bd340aa6e45246603f1e6d5fc971e7d4b9b923",
     "en-800x600-about-app-windows-standard": "4395067e6848e8ccd439b9bbaf01dfcabdd514780de09975c5d65088f4a6297b",
     "en-800x600-about-credits": "fa6e4e352753db67fdf287fb07e764ce75a31b28f8aa1fe2f4d38d05507645d5",
-    "en-800x600-about-credits-dpi120": "eb8c812bbeb878ff9044e5369de760a13ecac568d209ce8d64cbac94fcd706a6",
+    "en-800x600-about-credits-dpi120": "d9fbeb3f5897b794df1266c35819e92596fe72898c27e2a874e9df97938e0715",
     "en-800x600-about-credits-end": "1e4af8b0da2f9c63f720259915d43f07994ea5e15e3960afcdaf0fe4b00dd57d",
     "en-800x600-about-credits-high-contrast-black": "3fd8e24d00f9b6292f8ca5ea137723c4b79f1bf15302e1f6ab86bea0c19a97d2",
     "en-800x600-about-credits-pgdn": "b5b230d8ff6773af20b784ec52f436a839f38fae39e21acf14b1bad190d5979f",
     "en-800x600-about-credits-platinum": "ec8890990f43188468ee6d9c3fb577fabc311c4f2e5f8a272a86dc66ab75848d",
-    "en-800x600-about-credits-wheel": "e42afff6ff4a8acd5925fd00e048b2ae04114965d173abf2125a92c3be4e2916",
+    "en-800x600-about-credits-wheel": "435ad417ecff79afef3130edb869a739ab17f211e56829ca182c79e3753c73a3",
     "en-800x600-about-credits-windows-standard": "2b2486a1ec87fb48821b68c2584df58c32193e6e0531c1a0cc0c5471f7ba99a6",
     "en-800x600-about-focus": "d32af2205bf7f29c5016ae2312da5d0d89a5949abb31c6c6b725048592fa9e45",
     "en-800x600-about-general": "ba74db5fbb0fc97b8b9fac5b6957737f53a97682591b5dec4c8fae27fe97174d",
@@ -79,7 +80,7 @@ GOLDENS = {
     "en-800x600-about-general-platinum": "ddcb20bdeb14de325d4072a03dfc71b6824dc1dd322482996a54cf4122c1f973",
     "en-800x600-about-general-windows-standard": "c1890d132f62e03fb8f1a9c79001ec2b5b164c8d71fc56849133c2bad2443f80",
     "en-800x600-about-licences": "5cfd05176c79be65f7704f72309bcf66bff1edbcde0d2cb2935f954585883d63",
-    "en-800x600-about-licences-dpi120": "d3133aebfcc202c281fc45d9f14a6cfdeedc74663b7d94e1d5d76f917576577f",
+    "en-800x600-about-licences-dpi120": "c94fb2aeaf0ace58f1ef1a57755f70a1bd019cd5c676e5b09d5e68de81a0c300",
     "en-800x600-about-licences-end": "e7ee89eb5eb9ebeb4b5d73e613f7243591ffd4b04773314628c306a99c64a687",
     "en-800x600-about-licences-high-contrast-black": "332502f961f04b3d2482be07790c2e36e4070483c7222a0cf60ed1b4ba34560f",
     "en-800x600-about-licences-platinum": "8a77bff529ef52f3a78d7815cf753886787a7a51ced3adede174a2609f46a6f3",
@@ -88,12 +89,12 @@ GOLDENS = {
     "it-1024x768-about-app": "12001e83f511326a246f77e4d2b366e7c9054720b1754b34736fde97c511b8ae",
     "it-1024x768-about-app-icon": "9c0e537108754092ba3b563751649f2591b1fcf0af342b4728162a9cb157dbc5",
     "it-1024x768-about-credits": "cc05b30ef099c21e5054ede8eb645f3ee3847b3c8b71fa90b486f416d5fe46e1",
-    "it-1024x768-about-credits-dpi144": "1a759c33ee9c90bf86c0522de4b5eeb2afb8e3a3dd44fb7f69fe8d0a8c1d078e",
+    "it-1024x768-about-credits-dpi144": "473640bbe192fd40876bd24b7572e204d7e0b83e4f6e1b75ded96cc57fbd28ee",
     "it-1024x768-about-focus": "7e03273c4ab37011aee74ed697793734d84cba4dafe8d390c88178e6cb7e9522",
     "it-1024x768-about-general": "48605c0630c11fa670d2d6e95c19c12da35608ddffaf090f89b0f6cd29f88b51",
     "it-1024x768-about-general-dpi144": "2047cc520c9d724832b7967ac002c674b7553c65b6786b9d02be401a836b4fd6",
     "it-1024x768-about-licences": "f84af05bd0d66cdbed8784a99add940f362f8df279dd1709ce42502c4de0ac89",
-    "it-1024x768-about-licences-dpi144": "c047fc3d4f878df14d3261553f637f055f5abe3e8a80f61a5fb21e6396ca4a03",
+    "it-1024x768-about-licences-dpi144": "b0a60cd805645bb0071dc008f3c3055df06a4a98c6bbd387400a7364d7375a80",
     "it-640x480-about-app": "00558dd5c1e3011f22e8d8cb3b3343bf47c80f480b2630902ae603c2cb0782ba",
     "it-640x480-about-app-icon": "3440dd9d28514af43e8e91a4e90a5ab3553671655a018c1332f2fb32a946656e",
     "it-640x480-about-credits": "d6e5fcba8a92d8a14d7f826b4390ec323c53cb94c4d6a3cca0baab37ace1b8f1",
@@ -102,7 +103,7 @@ GOLDENS = {
     "it-800x600-about-app": "1fd163b28d623bfabce6ad1849a8f8109111d0ec38cdaf97eaec15ef13695b4a",
     "it-800x600-about-app-icon": "05908dbabe61c6bd72e79500a0c3f262a81cdabcf0a5c104334170514d5c2119",
     "it-800x600-about-credits": "5f455bab046006fad6738a76551af37a33a04250461240da547043b6b40d7906",
-    "it-800x600-about-credits-dpi120": "934690fce8f25850c26eaef908a1fab0fc021edeeda61b9c642495a7f9b4394a",
+    "it-800x600-about-credits-dpi120": "c13c6cae442558e5a0b753c3c9892b9f55d4ca4e5d5a55c930869467a8a61505",
     "it-800x600-about-credits-high-contrast-black": "c1ed56eca880e1a79e297c4ba6e77d66ad4998a7aace86ff2c1ca27d63412cf3",
     "it-800x600-about-credits-platinum": "951a8a808b67b54020e74d59d5ca44ffa7995b7d63f84dc44bd58966380215dd",
     "it-800x600-about-credits-windows-standard": "737bac5de079c268351edfb3ad1758d04f6f169967545ebb4f5cd81d6b025d2f",
@@ -112,7 +113,7 @@ GOLDENS = {
     "it-800x600-about-general-platinum": "03326bdd984ea964f8e502dc02edc4deaa15c80b0cd73714b5b37a94d99b5a25",
     "it-800x600-about-general-windows-standard": "38ab3c05c12443f6008aad0d13a07f625e18d002743378fd9705326853afdb32",
     "it-800x600-about-licences": "ea5a55be3a28d99a2f17d5e6944161dff2dd50693a91be121af2d88847c9f0d6",
-    "it-800x600-about-licences-dpi120": "fea7d25e1fa86046f4cf0407e60ac35e58dbf71b942e7aaebff9e8ba77d6da4c",
+    "it-800x600-about-licences-dpi120": "6dd0aef931559e78849d7b9354d103296b7f0582669511c175fc1ae468cbc3db",
     "it-800x600-about-licences-high-contrast-black": "e99a1899186af190362c618b7d9051b3222d4adb07486f866ae2b790f4aac9fd",
     "it-800x600-about-licences-platinum": "9f614434f3173a587fb2a7cdc72412fc88e92483b3c2463085a1862e5a1600b6",
     "it-800x600-about-licences-windows-standard": "ba450facea72ac45290bd2d4a2c8afe722468e00f9c196ec5589e4c83b0c4d5d",

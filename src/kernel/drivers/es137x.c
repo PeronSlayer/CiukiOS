@@ -18,3 +18,7 @@ void es137x_midi_close(struct audio_dma_device *d,const void *o) {at_midi_close(
 bool es137x_midi_pending(struct audio_dma_device *d,const void *o)
 {uint32_t f=irq_save();bool pending=d->midi_owner==o && d->midi_count;irq_restore(f);return pending;}
 const struct audio_dma_ops es137x_ops=AT_NATIVE_OPS;
+bool es137x_midi_input_ready(struct audio_dma_device *d) {return at_midi_input_ready(d);}
+int es137x_midi_input_open(struct audio_dma_device *d,const void *o) {return at_midi_input_open(d,o);}
+int es137x_midi_input_read(struct audio_dma_device *d,const void *o,uint8_t *b,unsigned n) {return at_midi_input_read(d,o,b,n);}
+void es137x_midi_input_close(struct audio_dma_device *d,const void *o) {at_midi_input_close(d,o);}

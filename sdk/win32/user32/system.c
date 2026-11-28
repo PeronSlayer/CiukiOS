@@ -1337,7 +1337,7 @@ BOOL W32API MessageBeep(UINT type) {
                : type == 0x20               ? SOUND_QUESTION
                                             : SOUND_INFORMATION;
   struct u32_thread *t=u32_thread();
-  struct u32_window *active=t ? u32_window(t->active) : 0;
+  struct u32_window *active=t ? u32_window(t->input->active) : 0;
   for (UINT i = 0; i <= U32_WINDOWS; i++) {
     struct u32_window *w = i ? &u32_windows[i-1] : active;
     if (!w || !w->handle || !w->wire)

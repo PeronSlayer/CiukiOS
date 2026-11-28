@@ -29,6 +29,19 @@ static u64 fence_context;
 static atomic64_t fence_seqno;
 unsigned ciuki_test_objects, ciuki_test_postcloses, ciuki_test_fences_released;
 
+/* Check the actual DRM core's identity references across client switches. */
+int ciuki_test_current_pid_is(void *arg)
+{
+    struct drm_file *f = linuxdrm_drm_file(arg);
+    return f && f->pid == task_pid(current) && pid_nr(f->pid) == task_pid_nr(current) &&
+        task_pid_nr(current) == task_tgid_nr(current) ? 0 : -EINVAL;
+}
+int ciuki_test_same_pid(void *arg)
+{
+    struct linuxdrm_file **files = arg;
+    return linuxdrm_drm_file(files[0])->pid == linuxdrm_drm_file(files[1])->pid ? 0 : -EINVAL;
+}
+
 static void bo_free(struct drm_gem_object *obj)
 {
     struct ciukitest_bo *bo = container_of(obj, struct ciukitest_bo, base);

@@ -1,0 +1,9 @@
+--- a/drivers/gpu/drm/i915/display/intel_fbdev.c
++++ b/drivers/gpu/drm/i915/display/intel_fbdev.c
+@@ -731,3 +731,6 @@
+ 
+ 	return to_intel_framebuffer(fbdev->helper.fb);
+ }
++
++/* CiukiOS platform transaction; private fbdev allocation stays upstream. */
++#include "ciuki_i915_fbdev.inc"

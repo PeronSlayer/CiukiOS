@@ -191,6 +191,18 @@ struct u32_window {
   RECT normal;
   BOOL restore_max, nc_active;
   BOOL need_size; /* WM_SIZE/WM_MOVE still due at the first show (WIN_NEED_SIZE) */
+  /* fx-w32resize: the desktop's move/size loop of this top-level window
+   * (DESK_V3_SIZEMOVE BEGIN to END): its WMSZ_ edge (0 a move), its
+   * DESK_SIZEMOVE_* flags, the move/size window it replaced in
+   * GetGUIThreadInfo, and the loop's record (steps applied, WM_SIZING or
+   * WM_MOVING answers that changed the rectangle, the slowest step).
+   * resize_keep: the caller of u32_resize invalidates what the resize exposed
+   * itself (set_pos), so the surface keeps its bits. */
+  BOOL desk_sizemove, resize_keep;
+  UINT sizemove_edge, sizemove_flags;
+  HWND sizemove_outer;
+  UINT sm_steps, sm_adjusted, sm_step_max_ms;
+  DWORD sm_begin;
   void *mdi;
   /* fx-winpos: the client rectangle (parent client coordinates, screen
    * coordinates for a top-level window) the window was last told about,
@@ -203,6 +215,10 @@ struct u32_window {
    * restores the answer around a nested call). */
   RECT client;
   UINT placing, rounds;
+  /* fx-b4inst: a placement of this window is being prepared and DESK_V3_PLACE has not left yet (u32_place, while
+   * its DESK_V3_LIMITS is answered). A DESK_CONFIGURE taken in that interval is older than what the program has
+   * just decided: its state and rectangle are not adopted (u32_configure). */
+  UINT place_unsent;
   BOOL mmi_round;
   MINMAXINFO mmi, mmi_default;
   /* Last WM_GETMINMAXINFO answer/defaults. Move-only placements reuse it
@@ -249,7 +265,20 @@ struct u32_key_record {
   UINT removed;
   BOOL translated;
 };
+struct u32_input_state {
+  HWND focus, active;
+  DWORD focus_tid;
+  /* fx-xprocwin round 3: the active window SetActiveWindow made while the
+   * program could not take the foreground (u32_activate_background): its
+   * caption stays inactive until the desktop activates the program. */
+  HWND active_background;
+  uint8_t keys[256];
+};
 struct u32_thread {
+  BOOL input_registered, input_busy, input_attempted;
+  DWORD input_target;
+  DWORD input_token;
+  struct ciuki_user_input input_reply;
   /* fx-wormsplay: PeekMessage(NULL, PM_NOREMOVE) idle checks of this thread
    * (MFC's MLF_SHOWONIDLE test), how many found a message, the last four
    * messages found, and when the hidden dialogs were last examined. */
@@ -257,19 +286,22 @@ struct u32_thread {
   DWORD idle_examined;
   BOOL dde_active; /* synchronous DDE modal transaction on this task */
   BOOL session_active;
+  /* fx-deskfocus round 3: WM_ACTIVATEAPP is per thread (Wine 10.0
+   * win32u/input.c set_active_window: old_thread != new_thread), and a
+   * capture a background thread input asked for waits in its thread
+   * (input.c u32_capture_of). */
+  BOOL app_active;
+  HWND dormant_capture;
   BOOL session_deferred;
   DWORD id;
   HANDLE imm_default;
-  HWND focus, active;
-  /* fx-xprocwin round 3: the active window SetActiveWindow made while the
-   * program could not take the foreground (u32_activate_background): its
-   * caption stays inactive until the desktop activates the program. */
-  HWND active_background;
+  struct u32_input_state own_input, *input;
+  struct u32_input_state pending_input;
+  UINT input_pending;
   HCURSOR cursor;
   int cursor_count;
   HWND cursor_window; /* current WM_SETCURSOR input owner */
   MSG last;
-  uint8_t keys[256];
   struct u32_send_frame *send;
   struct u32_child_outline *child_outline;
   struct u32_pending_event *events, *events_tail;
@@ -391,6 +423,11 @@ void u32_winevent_listeners(int listening); /* fx-t23logs X1: DESK_ACCESS_LISTEN
 void u32_winevent_cleanup(DWORD tid);
 DWORD u32_progman_rpc_wait(UINT,DWORD,const char *,const char *,struct w32r_reply *,void *,DWORD,DWORD,const char *);
 
+BOOL u32_input_attached(DWORD, DWORD);
+BOOL u32_shared_input(struct u32_thread *, UINT, DWORD, UINT);
+void u32_shared_input_answer(const struct ciuki_user_input *,DWORD);
+void u32_shared_input_set(struct u32_thread *, UINT);
+void u32_input_detach(DWORD);
 struct u32_thread *u32_thread(void);
 struct u32_thread *u32_thread_for(DWORD);
 struct u32_thread *u32_existing_thread(DWORD);
@@ -431,6 +468,8 @@ BOOL u32_geometry_publish(void); /* everything waiting, now */
 DWORD u32_geometry_due(void);
 LRESULT u32_invoke(HWND, UINT, WPARAM, LPARAM);
 BOOL u32_dde_raw_message(HWND,WPARAM,LPARAM,LRESULT *);
+int u32_dde_wire_send(HWND,UINT,WPARAM,LPARAM,BOOL,UINT,LRESULT *);
+BOOL u32_dde_wire_receive(HWND,WPARAM,LPARAM,LRESULT *);
 LRESULT u32_hooks(int, int, WPARAM, LPARAM);
 BOOL u32_hook_set(int kind); /* fx-hlrun */
 BOOL u32_queue(DWORD, HWND, UINT, WPARAM, LPARAM, UINT, DWORD, POINT);
@@ -610,6 +649,11 @@ extern UINT u32_pointer_changing;
  * channel; the next pointer request goes to the desktop even when it repeats
  * the last one (input.c pointer_wire). */
 void u32_pointer_state_seen(DWORD wire, DWORD flags);
+/* fx-deskfocus: the desktop released or reduced a window's pointer state itself;
+ * the clip, relative and exclusive records follow (input.c). */
+void u32_pointer_state_lost(struct u32_window *, DWORD flags);
+HWND u32_capture_of(struct u32_thread *);   /* fx-deskfocus round 3 */
+void u32_app_inactive(HWND);
 void u32_activate(struct u32_window *, BOOL, BOOL);
 void u32_activate_background(struct u32_window *); /* fx-xprocwin round 3: SetActiveWindow without the foreground */
 void u32_activate_thread(struct u32_window *, BOOL, BOOL, DWORD);
@@ -735,6 +779,18 @@ void u32_child_caption(struct u32_window *, HDC, RECT inside);
 UINT u32_child_hit(struct u32_window *, POINT screen);
 LRESULT u32_child_nc_mouse(HWND, UINT, WPARAM, LPARAM, BOOL *handled);
 void u32_child_track(HWND, UINT command, LPARAM);
+/* fx-w32resize (windows.c): DESK_V3_SIZEMOVE BEGIN/END of a desktop-tracked
+ * move/size loop; the per-step paint and ACK after a CONFIGURE of the loop. */
+extern HWND u32_move_size_window;
+void u32_sizemove_event(struct u32_window *, const struct desk_packet *);
+void u32_sizemove_step(struct u32_window *, uint32_t serial);
+BOOL u32_limits_update(struct u32_window *);
+/* fx-w32resize (paint.c): what a plain resize of a top-level window exposes
+ * (Windows keeps the old client bits at the top left unless the class has
+ * CS_HREDRAW/CS_VREDRAW for the dimension that changed); u32_flush_hold
+ * keeps one step's paints in one publication. */
+void u32_invalidate_resized(struct u32_window *, RECT old_window, RECT old_client);
+extern UINT u32_flush_hold;
 struct u32_child_outline *u32_child_outline_suspend(void);
 void u32_child_outline_resume(struct u32_child_outline **);
 void u32_menu_cancel(HWND);
@@ -793,6 +849,7 @@ BOOL u32_foreign_owner_long(HWND h, int index, UINT kind, uintptr_t *value);
 #define U32_OWNER_WAIT_MS 500u /* the longest another process's owner thread is waited for */
 LRESULT u32_foreign_request(HWND, UINT, WPARAM, LPARAM);
 BOOL u32_show_window(HWND, int, BOOL startup); /* windows.c ShowWindow; startup: STARTUPINFO applies */
+BOOL u32_send_detached_from(HWND, const COPYDATASTRUCT *, HWND);
 BOOL u32_send_detached(HWND, const COPYDATASTRUCT *); /* w32r4_ports.c: a send nobody waits for */
 /* fx-glwindow (paint.c): the GL window's GPU region. */
 int32_t W32API w32_user_gl_window(DWORD dc, DWORD action, DWORD *out);

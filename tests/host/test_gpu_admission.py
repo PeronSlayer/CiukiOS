@@ -39,7 +39,12 @@ class GpuAdmissionTests(unittest.TestCase):
         # fx-kmod K2 owns RADEON_KMS_LINK; this lane must not prescribe its value.
         # Owner decision 2026-11-25: NV30/NV40/G7x 3D awaits accelerated
         # X.Org nouveau DDX 2D, lifted when that DDX lands (not field evidence).
-        self.assertIs(assignments['NOUVEAU61_LINK'], False)
+        self.assertIs(assignments['NOUVEAU61_LINK'], True)
+        build=__import__('runpy').run_path(str(ROOT/'scripts/build_kernel.py'))
+        nvidia=next(m for m in build['MODULES'] if m['name']=='NVIDIA.CKM')
+        self.assertIn('drivers/video/nv2d/ddx/build.py',nvidia['recipes'])
+        self.assertIn('nouveau61',nvidia['prebuilt'])
+        self.assertNotIn('drivers/video/nv2d/nv61_absent.c',nvidia['sources'])
 
     def test_mach64(self):
         self.run_fixture('mach64_admission', [('src/kernel/drivers/video/mach64/driver.c',

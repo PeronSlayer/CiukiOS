@@ -222,10 +222,11 @@ static int o_present(void *ctx, struct linuxdrm_file *f, const struct ciuki_drm_
     struct linuxdrm_bo_view v;
     int e = linuxdrm_ciuki_present_view(f, r, &v);
     if (e) return e;
-    if (v.iomem) { linuxdrm_ciuki_present_view_end(f, &v); return -EINVAL; }
+    if (v.iomem) { e = linuxdrm_ciuki_present_view_end(f, &v); return e ? e : -EINVAL; }
     for (uint32_t y = 0; y < r->height; y++)
         memcpy(&fb_pixels[y * 256], (const char *)v.pixels + r->offset + (size_t)y * r->pitch, (size_t)r->width * 4);
-    linuxdrm_ciuki_present_view_end(f, &v);
+    e = linuxdrm_ciuki_present_view_end(f, &v);
+    if (e) return e;
     presents++;
     return 0;
 }

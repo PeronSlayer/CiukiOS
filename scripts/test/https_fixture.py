@@ -49,6 +49,7 @@ import http.server
 import os
 import posixpath
 import re
+import select
 import selectors
 import secrets
 import socket
@@ -62,9 +63,24 @@ from urllib.parse import unquote
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from evidence import EvidenceNotRun  # noqa: E402
 import browser_download  # noqa: E402
+import guest_time  # noqa: E402
 
 GUEST_ADDRESS = '10.0.2.100'
 FIXTURE_HOST = 'fixture.test'
+# fx-b2acc: how long one socket operation of a fixture connection may stall
+# before the listener gives the connection up, in host seconds. It is a hang
+# guard, not a judgement of the transfer: the acceptance budgets do that, in
+# guest time (browser_download.ProgressBudget, the step timeouts). The former
+# 5 host seconds were 1.8 guest seconds for a guest at 0.36 of the host's
+# time. acc-t23 runs fed1324f and 0ae74786 (beta-download-chunked and -large,
+# 16 CPUs at load 12-15): the guests received a steady 370 and 550 KiB/s of
+# their own time up to the last statistics window, the listener's write
+# stalled for 5 s with its buffers full while the host kept QEMU waiting, and
+# it closed the connection in mid-body (fixture.log bytes=7585792 and 7892992
+# of 33554432); NetSurf reported errno 104. CONNECTION_STALL_GUEST seconds of
+# guest time at the slowest guest the runner admits (guest_time.GUEST_RATE_MIN).
+CONNECTION_STALL_GUEST = 5
+CONNECTION_STALL = CONNECTION_STALL_GUEST / guest_time.GUEST_RATE_MIN
 UNTRUSTED_HOST = 'untrusted.test'
 CERT_FILES = ('ca.pem', 'fixture.pem', 'fixture.key', 'untrusted.pem', 'untrusted.key')
 GZIP_BYTES = 65536
@@ -304,7 +320,7 @@ class _Server(http.server.ThreadingHTTPServer):
 
     def get_request(self):
         connection, address = super().get_request()
-        connection.settimeout(5)
+        connection.settimeout(CONNECTION_STALL)
         self.observe({'scheme': self.scheme, 'connection': True})
         return connection, address
 
@@ -529,6 +545,10 @@ def relay(host, port):
                     try:
                         written = os.write(1, view)
                     except BlockingIOError:
+                        # fx-b2acc: fd 1 is the socket of fd 0 (non-blocking):
+                        # wait for room instead of spinning on a full buffer,
+                        # which kept one host CPU busy for the whole transfer.
+                        select.select([], [1], [], 1.0)
                         continue
                     except OSError:
                         return 0

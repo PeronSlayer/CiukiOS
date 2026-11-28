@@ -163,6 +163,45 @@ static void registry(const char *dir)
         for(int i=0;i<count;i++)if(!strcmp(list[i].key,"fixture")) {assert(!strcmp(list[i].command,expected));found=1;}
         assert(found);
     }
+    /* fx-instexit round 2 (lead decision 1, 2026-11-27): %TEMP% and %TMP% of a
+     * native-layout session are Windows 98's C:\WINDOWS\TEMP (Resource Kit
+     * chapter 5: tmp=c:\windows\temp temp=c:\windows\temp), the value the
+     * Win32 program itself reads (sdk/win32/services/start.c), when the
+     * desktop's own variable names the session's private Temp; another
+     * value, another account's Temp and a layout-0 profile keep the DOS
+     * spelling; no variable is the default. USERPROFILE is unchanged. */
+    {
+        static const struct { const char *profile,*temp,*tmp,*result; } rows[]={
+            {NULL,NULL,NULL,"C:\\WINDOWS\\TEMP|C:\\WINDOWS\\TEMP|%USERPROFILE%"},
+            {"/CiukiOS/Users/CiukiUser","/CiukiOS/Users/CiukiUser/AppData/Local/Temp","/CiukiOS/Users/CiukiUser/AppData/Local/Temp",
+             "C:\\WINDOWS\\TEMP|C:\\WINDOWS\\TEMP|C:\\CiukiOS\\Users\\CiukiUser"},
+            {"/CiukiOS/Users/CiukiUser","/ciukios/users/ciukiuser/appdata/local/temp/",NULL,
+             "C:\\WINDOWS\\TEMP|C:\\WINDOWS\\TEMP|C:\\CiukiOS\\Users\\CiukiUser"},
+            {"/CiukiOS/Users/CiukiUser","/Data/Scratch","/CiukiOS/Users/CiukiUser/AppData/Local/Temp/Setup",
+             "C:\\Data\\Scratch|C:\\CiukiOS\\Users\\CiukiUser\\AppData\\Local\\Temp\\Setup|C:\\CiukiOS\\Users\\CiukiUser"},
+            {"/CiukiOS/Users/CiukiUser","/CiukiOS/Users/Other/AppData/Local/Temp","C:\\CiukiOS\\Users\\CiukiUser\\AppData\\Local\\Temp",
+             "C:\\CiukiOS\\Users\\Other\\AppData\\Local\\Temp|C:\\CiukiOS\\Users\\CiukiUser\\AppData\\Local\\Temp|C:\\CiukiOS\\Users\\CiukiUser"},
+            {"/Windows/Profiles/u00000003","/Windows/Profiles/u00000003/Local Settings/Temp","/Windows/Profiles/u00000003/Local Settings/Temp",
+             "C:\\Windows\\Profiles\\u00000003\\Local Settings\\Temp|C:\\Windows\\Profiles\\u00000003\\Local Settings\\Temp|C:\\Windows\\Profiles\\u00000003"}};
+        static const char *const names[]={"USERPROFILE","TEMP","TMP"};
+        char *saved[3];
+        for(unsigned k=0;k<3;k++){const char *v=getenv(names[k]);saved[k]=v?strdup(v):NULL;}
+        for(unsigned r=0;r<sizeof(rows)/sizeof(*rows);r++) {
+            const char *values[3]={rows[r].profile,rows[r].temp,rows[r].tmp};
+            for(unsigned k=0;k<3;k++)assert(!(values[k]?setenv(names[k],values[k],1):unsetenv(names[k])));
+            expanded="%TEMP%|%tmp%|%USERPROFILE%";wn=strlen(expanded);
+            for(size_t i=0;i<=wn;i++){wide[2*i]=(uint8_t)expanded[i];wide[2*i+1]=0;}
+            assert(!wr_put(&server,fixture_key,"UninstallString",2,wide,(uint32_t)(wn+1)*2));
+            count=ciuki_win32_uninstall_list(list,32);assert(count==32);found=0;
+            for(int i=0;i<count;i++)if(!strcmp(list[i].key,"fixture")) {
+                if(strcmp(list[i].command,rows[r].result))fprintf(stderr,"row %u: %s\n",r,list[i].command);
+                assert(!strcmp(list[i].command,rows[r].result));found=1;
+            }
+            assert(found);
+        }
+        for(unsigned k=0;k<3;k++){assert(!(saved[k]?setenv(names[k],saved[k],1):unsetenv(names[k])));free(saved[k]);}
+        puts("PASS fx-instexit round 2: %TEMP%/%TMP% of a native-layout session expand to C:\\WINDOWS\\TEMP; other values, other accounts and layout 0 unchanged");
+    }
     char overflow[2048];memset(overflow,'x',sizeof(overflow)-1);overflow[sizeof(overflow)-1]=0;
     assert(!setenv("CIUKI_UNINSTALL_DIR",overflow,1));
     expanded="%CIUKI_UNINSTALL_DIR%";wn=strlen(expanded);

@@ -58,6 +58,12 @@ void fbdev_kmod_register(void);
 /* Worker-only saved-pixel probe. Register setup runs without this exclusion;
  * the pending initialization pins the mode until publication completes. */
 CKM_EXPORT int fbdev_accel_probe(const struct fb_device *, int (*probe)(void *), void *);
+/* Presenter and either accel_probe's drawing claim or a mode-change stop.
+ * Borrow a pinned KMS BO from the bound display owner. The firmware claim
+ * remains the mode-generation pin; its original mapping is retained until
+ * stop withdraws the BO, before the provider unmaps/frees it. NULL restores
+ * that original view. No ownership or mapping is acquired by this call. */
+CKM_EXPORT int fbdev_accel_scanout(uint32_t generation, const struct fb_device *view);
 /* fx-q3cpu round 8: the display marker worker's step after the driver's
  * start, while its activation is still in progress (the ops published, no
  * drawing request or 3D pin admitted yet): presenter and drawing claim held
@@ -103,6 +109,14 @@ int fbdev_change_recover_begin(void);
 const char *fbdev_display_reset_access(void);
 int fbdev_change_reset_begin(void);
 int fbdev_change_commit(const struct fb_device *next);
+/* KMS console publication. Keeps the bound accelerator and its device
+ * leases; stops CPU drawing across upstream hotplug/lastclose/modesets.
+ * A same-task presenter section may borrow the exclusion. The supplied
+ * mapping belongs to the provider and remains pinned until end. */
+CKM_EXPORT int fbdev_kms_begin(void);
+CKM_EXPORT int fbdev_kms_publish(const struct fb_device *);
+CKM_EXPORT int fbdev_kms_withdraw(void);
+CKM_EXPORT void fbdev_kms_end(bool drawable, bool firmware);
 void fbdev_change_end(void);
 /* fx-q3vbe: true only inside a change whose begin stopped (or abandoned) the
  * bound accelerator, or without a framebuffer. Every firmware video call

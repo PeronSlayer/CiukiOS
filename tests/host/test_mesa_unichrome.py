@@ -27,7 +27,7 @@ if '--compile-only' in sys.argv:
     target_compile();sys.exit(0)
 san='undefined' if '--ubsan' in sys.argv else 'address,undefined'
 out=ROOT/'build/host'/('mesa-savage-ubsan' if '--ubsan' in sys.argv else 'mesa-savage-sanitize')
-if '--owner-only' not in sys.argv:
+if '--owner-only' not in sys.argv and '--owner-ring-only' not in sys.argv:
     spec=importlib.util.spec_from_file_location('mesa_build',ROOT/'sdk/mesa/build.py')
     mesa=importlib.util.module_from_spec(spec);spec.loader.exec_module(mesa)
     lib=mesa.build(out,sanitize=san)
@@ -43,12 +43,17 @@ if '--owner-only' not in sys.argv:
     for chipset in ('0x3122','0x7205','0x3108','0x3118'):
         for depth in ([],['16']):
             subprocess.run([str(binary),chipset,*depth],check=True,timeout=120)
-owner=out/'mesa_unichrome_owner_test'
-units=['tests/host/mesa_unichrome_owner_test.c','src/kernel/drivers/video/drm/drm.c']
-units+=['src/kernel/drivers/video/unichrome/'+n+'.c' for n in
-        ('mesa_drm','mesa_owner','engine','unichrome3d','unichrome3d_state','unichrome3d_backend','unichrome3d_probe')]
-units+=['src/kernel/drivers/video/'+n+'.c' for n in ('render3d','render3d_scalar','swdib')]
-subprocess.run(['clang','-std=c17','-O1','-g','-Wall','-Wextra','-Werror','-Wno-unused-function',
-    '-fsanitize='+san,'-fno-sanitize-recover=undefined','-I',str(ROOT),'-I',str(ROOT/'src/kernel/include'),
-    '-I',str(ROOT/'tests/host'),*[str(ROOT/u) for u in units],'-lm','-o',str(owner)],check=True)
-subprocess.run([str(owner)],check=True,timeout=120)
+sys.path.insert(0,str(ROOT/'tests/host'))
+from via_drm_build import host_library
+for ring in ([True] if '--owner-ring-only' in sys.argv else [False,True]):
+    via_lib=host_library(out/('via-owner-ring' if ring else 'via-module'),san,master=ring,replay=ring,owner=ring)
+    owner=out/('mesa_unichrome_owner_ring_test' if ring else 'mesa_unichrome_owner_test')
+    units=['tests/host/mesa_unichrome_owner_test.c','src/kernel/drivers/video/drm/drm.c']
+    units+=['src/kernel/drivers/video/unichrome/'+n+'.c' for n in
+            ('mesa_drm','mesa_owner','engine','unichrome3d','unichrome3d_state','unichrome3d_backend','unichrome3d_probe')]
+    units+=['src/kernel/drivers/video/'+n+'.c' for n in ('render3d','render3d_scalar','swdib')]
+    subprocess.run(['clang','-std=c17','-O1','-g','-Wall','-Wextra','-Werror','-Wno-unused-function',
+        *(['-DVIA_OWNER_RING'] if ring else []),
+        '-fsanitize='+san,'-fno-sanitize-recover=undefined','-I',str(ROOT),'-I',str(ROOT/'src/kernel/include'),
+        '-I',str(ROOT/'tests/host'),*[str(ROOT/u) for u in units],str(via_lib),'-lm','-o',str(owner)],check=True)
+    subprocess.run([str(owner)],check=True,timeout=120)

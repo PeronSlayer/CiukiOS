@@ -6,6 +6,7 @@
 
 static uint32_t directory,tail;
 static unsigned fillers;
+static unsigned active_cut,active_mode;
 static bool root_case,direct_case,mkdir_case,lazy_case;
 static char leaf[256],fullpath[FS_PATH_BYTES];
 static int (*original_flush)(struct blkdev *);
@@ -122,7 +123,7 @@ static void recover(struct fake *f, bool fallback) {
         fs_host_page_fail=1; OK(fat_enable_write(&vol)); fs_host_page_fail=0;
         vfs_init(&vfs); OK(vfs_attach(&vfs,2,&vol)); OK(vfs_table_init(&vfs,&table,2));
     }
-    if (vol.readonly) fprintf(stderr,"growth repair ro=%x file=%s cluster=%u\n",vol.ro_reasons,vol.readonly_file,vol.readonly_cluster);
+    if (vol.readonly) fprintf(stderr,"growth repair mode=%u cut=%u ro=%x file=%s cluster=%u\n",active_mode,active_cut,vol.ro_reasons,vol.readonly_file,vol.readonly_cluster);
     CHECK(!vol.readonly); check_names(); unmounted(); assert_clean(f);
 }
 static int recovery_work(struct fake *f,unsigned cut) {
@@ -166,11 +167,25 @@ static void retry_tests(struct fake *f,unsigned flushes) {
 static void corruption(struct fake *f, unsigned cut) {
     /* No record, bad CRC, wrong volume/head/tail, visible bytes, a target
      * with a different link, and a sole-ownership violation must NOT repair. */
-    unsigned cases=vol.spc>1 ? 10 : 9;
+    cut_state(f,cut);
+    uint32_t prepared=mismatch_target(f),second=raw_link(f,0,prepared);
+    if (second<2 || second>=vol.clusters+2) second=raw_link(f,1,prepared);
+    bool chained=second>=2 && second<vol.clusters+2;
+    fake_reset(f);
+    unsigned base_cases=vol.spc>1 ? 10 : 9, cases=base_cases+(chained ? 3 : 0);
     for (unsigned kind=0;kind<cases;kind++) {
         cut_state(f,cut); uint32_t target=mismatch_target(f); CHECK(target);
         uint32_t sec=geometry_sector(target); uint8_t b[512]; OK(fake_raw_read(f,sec,b));
-        if (kind==0) memset(b,0,512);
+        if (kind>=base_cases) {
+            /* Every successor needs its own exact prepare record, not
+             * merely a plausible FAT link from the first prepared target. */
+            OK(fake_raw_read(f,geometry_sector(second),b));
+            if (kind==base_cases) b[508]^=1;
+            else if (kind==base_cases+1) { b[60]^=1; record_checksum(b); }
+            else memset(b,0,512);
+            OK(fake_raw_write(f,geometry_sector(second),b));
+        }
+        else if (kind==0) memset(b,0,512);
         else if (kind<=3) {
             b[kind==1 ? 508 : kind==2 ? 44 : 56]^=1;
             if (kind!=1) record_checksum(b); /* valid CRC, wrong identity */
@@ -192,7 +207,7 @@ static void corruption(struct fake *f, unsigned cut) {
             patch_fat(f,&vol,0,tail,target+1); patch_fat(f,&vol,0,target+1,vol.type==32 ? 0xfffffff : 0xffff);
             patch_fat(f,&vol,1,target+1,vol.type==32 ? 0xfffffff : 0xffff);
         }
-        if (kind==9) {
+        if (kind==9 && kind<base_cases) {
             memset(b,0,512);b[511]=1;
             OK(fake_raw_write(f,sec+vol.spc-1,b)); /* data beyond the intent sector */
         }
@@ -238,7 +253,7 @@ static void scenario(struct fake *f, bool root, unsigned remaining, unsigned len
     memset(leaf,'x',length); leaf[length]=0;
     snprintf(fullpath,sizeof(fullpath),root_case ? "C:/%s" : "C:/Grow/%s",leaf);
     unsigned trials=0,covered_fat[2]={0},covered_data=0,covered_dir=0,covered_hint=0;
-    unsigned mismatch_cut=0,flushes=0;
+    unsigned mismatch_cut=0,nested_cut=0,flushes=0;
     for (unsigned mode=0;mode<4;mode++) {
         f->reorder=mode!=0; f->cut_mode=mode ? mode-1 : 0;
         OK(work(f,0)); unsigned events=f->events; CHECK(events>10);
@@ -253,7 +268,13 @@ static void scenario(struct fake *f, bool root, unsigned remaining, unsigned len
         fake_reset(f);
         for (unsigned cut=1;cut<=events;cut++) {
             cut_state(f,cut);
-            if (!mode && mismatch_target(f) && !mismatch_cut) mismatch_cut=cut;
+            uint32_t target=!mode ? mismatch_target(f) : 0;
+            if (target) {
+                if (!mismatch_cut) mismatch_cut=cut;
+                uint32_t a=raw_link(f,0,target),b=raw_link(f,1,target);
+                if (!nested_cut && ((a>=2 && a<vol.clusters+2) || (b>=2 && b<vol.clusters+2))) nested_cut=cut;
+            }
+            active_cut=cut;active_mode=mode;
             recover(f,false); fake_reset(f); trials++;
         }
         printf("PASS FAT%u directory growth: spc=%u root=%u remaining=%u name=%u direct=%u mkdir=%u lazy=%u mode=%u cuts=%u\n",
@@ -266,6 +287,10 @@ static void scenario(struct fake *f, bool root, unsigned remaining, unsigned len
     if (!root_case && !mkdir_case && remaining==1) {
         corruption(f,mismatch_cut);
         recovery_cuts(f,mismatch_cut);
+        if (nested_cut && nested_cut!=mismatch_cut) {
+            corruption(f,nested_cut);
+            recovery_cuts(f,nested_cut);
+        }
         retry_tests(f,flushes);
         if (vol.type==32) {
             cut_state(f,mismatch_cut);

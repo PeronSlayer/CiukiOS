@@ -72,6 +72,12 @@ int main(void)
     inputInfo.pointer = module.data;
     assert(xddx_references(lo, hi) == open_refs + 1);
     inputInfo.pointer = NULL;
+    struct xddx_services kernel_services=module.sv;
+    kernel_services.drm=(const struct xddx_drm_ops *)module.data;
+    kernel_services.drm_ctx=module.data;
+    p->sv=&kernel_services;
+    assert(xddx_references(lo,hi)==open_refs+1); /* one table root replaced by two DRM roots */
+    p->sv=&module.sv;
     puts("PASS xddx unbind: an open run retains the port's descriptor and services (and an input pointer a driver stored)");
 
     /* ScrnInfo private slots: the server's own module keeps one for the

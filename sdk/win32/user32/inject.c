@@ -62,7 +62,7 @@ static BOOL key(UINT vk, UINT scan, DWORD flags) {
     struct u32_thread *t = u32_thread();
     if (!t) return 0;
     BOOL down = !(flags & KEYEVENTF_KEYUP);
-    HWND h = t->focus && u32_root(u32_window(t->focus)) == root ? t->focus : root->handle;
+    HWND h = t->input->focus && u32_root(u32_window(t->input->focus)) == root ? t->input->focus : root->handle;
     DWORD time = u32_ticks();
     LPARAM lp = u32_key_lparam(scan & 255, down, !down, 0);
     /* fx-cxkeys: accepted VK_PACKET downs must retain their character.

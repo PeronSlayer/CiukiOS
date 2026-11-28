@@ -183,6 +183,17 @@ int file_description_close(struct file_description *d)
         if(d->node->network) err=px_network_close_locked(d);
         if (!d->node->network && d->node->generation==s->vfs->generation[d->node->drive] && d->node->volume==s->vfs->volumes[d->node->drive])
             err=px_delete_finish_locked(d->node);
+        if (!err && !d->node->network && !d->node->ro && d->node->volume &&
+            (d->flags&O_ACCMODE)!=O_RDONLY && !d->node->volume->dev->logical &&
+            d->node->generation==s->vfs->generation[d->node->drive] && d->node->volume==s->vfs->volumes[d->node->drive]) {
+            /* Closing ordinary FAT retires the handle without a flush, but
+             * a known lazy-write error must reach native/Win32 callers.
+             * fx-dosclose: only the description whose own change was not
+             * durable when the lazy write failed, once; an unrelated close
+             * on the failed volume succeeds (vfs_description_delayed_locked). */
+            int delayed=vfs_description_delayed_locked(s->vfs,&d->lock_description,d->node->volume);
+            if (delayed) err=px_error(delayed);
+        }
         vfs_identity_put(s->vfs,d->identity);
         { int drop=px_drop_locked(d->node); if (!err) err=drop; }
         vfs_unlock(s->vfs);
@@ -374,9 +385,11 @@ static int native_write_turn(struct file_description *d,uint64_t *position,bool 
     /* A write slice is one in-flight claim set (256 clusters); a gap
      * before the position is extended in 128 KiB steps first. */
     size_t limit=(size_t)n->volume->spc*512*FAT_TRANSACTION_CLUSTERS, extend=limit<131072 ? limit : 131072;
+    bool changed=false; /* fx-dosclose: any accepted extension or data */
     while (*position>=(uint64_t)n->entry.size+limit && !e) {
         uint64_t end=(uint64_t)n->entry.size+extend; if (end>*position) end=*position;
         e=px_fat_transaction_locked(n,n->parent,0,(struct fat_transaction_args){.op=FAT_TX_EXTEND,.entry=&n->entry,.capacity=(uint32_t)end});
+        changed|=!e;
     }
     while (*done<bytes && !e) {
         size_t step=limit, written=0;
@@ -395,6 +408,9 @@ static int native_write_turn(struct file_description *d,uint64_t *position,bool 
             kfree(grown);
         }
     }
+    /* fx-dosclose: this description owns the accepted change; its close
+     * learns a later lazy-write failure of it (vfs_description_*_locked). */
+    if (changed || *done) vfs_description_changed_locked(v,&d->lock_description,n->volume);
     d->lock_description.io_active=false; n->writing=false; fs_event_wake(&v->volume_changed);
     return e;
 }
@@ -634,6 +650,8 @@ int file_truncate_locked(struct file_description *d, uint64_t length)
     int err = px_fat_transaction_locked ? px_fat_transaction_locked(d->node,d->node->parent,0,
         (struct fat_transaction_args){.op=FAT_TX_TRUNCATE,.entry=&d->node->entry,.position=length}) :
         VFS_IO(d->node->space->vfs,fat_truncate(d->node->volume, &d->node->entry, length));
+    if (!err || memcmp(&before, &d->node->entry, sizeof(before))) /* fx-dosclose */
+        vfs_description_changed_locked(d->node->space->vfs,&d->lock_description,d->node->volume);
     if (memcmp(&before, &d->node->entry, sizeof(before))) px_changed_locked(d->node);
     return err == -FS_EACCES ? -EROFS : px_error(err);
 }

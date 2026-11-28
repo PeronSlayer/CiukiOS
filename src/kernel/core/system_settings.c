@@ -7,7 +7,7 @@
 #include "../fs/vfs_table_pages.h" /* fx-bootmap: tables outside the boot map */
 /* Host fixtures link this file without the kernel's boot record. */
 extern struct ciuki_boot_info g_boot __attribute__((weak));
-static struct system_perf performance = {0, 3, 1, 0, 16384, 1048576, 2};
+static struct system_perf performance = {0, 3, 1, 0, 16384, 1048576, 2, 0, 0};
 static struct { uint32_t id; bool disabled; char driver[32]; } choices[32];
 static unsigned choice_count, boot_profile;
 static bool boot_choices;

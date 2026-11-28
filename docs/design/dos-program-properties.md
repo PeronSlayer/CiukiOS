@@ -92,6 +92,25 @@ and 24 (return 20 ms after the command, no frame), 31 (shown for 12 s, closes)
 and 32 (shown at 0.5 s, returns at 2 s, keeps the window); the end-to-end
 game launch "exit" mode quits after 11 s.
 
+## A batch that waits for a key (2026-11-27)
+
+"The program returns to the prompt" is the prompt the session shell
+announces, not a key wait inside the launched command (fx-batchpause,
+[execution-abi.md](execution-abi.md), record
+[fx-batchpause.md](../validation/fx-batchpause.md)). Windows 98 closes the
+window "after the batch file has finished" (Resource Kit chapter 25), so:
+
+- PAUSE, a (Y/N) question of the shell, CHOICE and a program's own "press a
+  key" keep a "Close on exit" window open; it closes (or becomes "Finished
+  - <name>", by the rule above) when the batch has ended.
+- A batch that asks for a key before its first program shows its screen at
+  that wait instead of the loading panel, and is not "Program did not
+  start".
+- A batch that runs no program at all ends at the prompt like a program that
+  returned (no exit code).
+
+Host replay: `tests/host/dos/run_batchpause.sh`.
+
 ## Remaining PIF compatibility
 
 Superseded by the fx-pif and fx-dosmode sections below: shortcut keys,

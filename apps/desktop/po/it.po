@@ -630,13 +630,13 @@ msgstr "%.40s - Volume errato"
 
 #: apps/desktop/client.c
 #, c-format
-msgid "%.40s - No Disk"
-msgstr "%.40s - Nessun disco"
+msgid "The wrong disk is in drive %c:.\nInsert %s into drive %c:, then click Retry."
+msgstr "Nell'unità %c: è inserito il disco sbagliato.\nInserire %s nell'unità %c:, quindi scegliere Riprova."
 
 #: apps/desktop/client.c
 #, c-format
-msgid "The wrong disk is in drive %c:.\nInsert %s into drive %c:, then click Retry."
-msgstr "Nell'unità %c: è inserito il disco sbagliato.\nInserire %s nell'unità %c:, quindi scegliere Riprova."
+msgid "%.40s - No Disk"
+msgstr "%.40s - Nessun disco"
 
 #: apps/desktop/client.c
 #, c-format

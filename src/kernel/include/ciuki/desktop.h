@@ -97,6 +97,11 @@ int channel_listen_poll_events(struct process *p, const struct desktop_descripti
 /* The Win32 service namespace (proc/win32/service.c); weak in channel.c. */
 bool w32_service_listen_ready(struct process *p, uint32_t service);
 void channel_service_offered(void); /* wakes servers after a link is published */
+/* fx-w32wake: names the Win32 service link (proc/win32/service.c) whose
+ * waiters read the readiness of `end`; `watch` NULL clears it. A change of
+ * that readiness (message queued, peer closed, an end revoked) then calls
+ * w32_endpoint_changed(watch, kind); unwatched channels call nothing. */
+void channel_w32_watch(struct proc_object *end, void *watch, unsigned kind);
 
 /* No public syscall can install a grant. Caller is the bootstrap controller. */
 int grants_install(struct process *p, int32_t fds[2]);

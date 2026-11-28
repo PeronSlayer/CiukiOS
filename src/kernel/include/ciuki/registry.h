@@ -157,8 +157,12 @@ struct irq_chain_stats {
  * trap.c retains spurious detection and exactly one EOI after this chain's
  * handler returns. A complete bounded pass leaves the PIC mask untouched.
  * Deferral masks before EOI; the worker finishes the pass and unmasks once
- * after EOI in the non-preemptible kernel. Quarantine and ring overflow
- * retain the masked line and quarantine all its claims (usb-contract.md).
+ * after EOI in the non-preemptible kernel. The continuation is the line's
+ * own latch (work.h kwork_latch_raise; fx-irqchain, docs/design/
+ * irq-continuations.md): a full work ring cannot refuse it, so a deferred
+ * pass always finishes and re-arms. Quarantine (IRQ_CHAIN_STUCK_PASSES
+ * consecutive unclaimed passes, or a corrupt member record) retains the
+ * masked line and quarantines all its claims (usb-contract.md).
  * A stale/released/quarantined member alone is detached and logged; peers
  * survive, including a queued rearm. Per-member overruns use irq_budget.h. */
 CKM_EXPORT_RETAINS(irq_chain, irq_chain_remove) int irq_chain_add(unsigned irq, irq_chain_handler_t handler, const char *owner);

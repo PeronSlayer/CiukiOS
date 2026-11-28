@@ -170,6 +170,22 @@ never a renamed ELF. User Shell Folders defaults expand USERPROFILE/
 ALLUSERSPROFILE; TEMP/TMP/TMPDIR use private Temp. Caller strings cannot
 rebind credentials. Supported broker-validated external redirections remain.
 
+**fx-instexit amendment (lead decision 2026-11-27).** The sentence above is
+the native block (the kernel launch, native programs: unchanged). A Win32
+program of a native-layout logon session reads TMP and TEMP as
+`C:\WINDOWS\TEMP`, and `GetTempPath` answers `C:\WINDOWS\TEMP\`, as on
+Windows 98 (Resource Kit chapter 5: "The default Windows 98 environment
+includes the following: tmp=c:\windows\temp temp=c:\windows\temp"; chapter
+7 lists the contents of a Windows 98 user profile folder, with no temporary
+folder). It is the same directory: the WINDOWS TEMP view below selects the
+committed session user's private Temp. `sdk/win32/services/start.c` converts
+a TMP/TEMP that names that private Temp in the native spelling and supplies
+the value when the name is absent; any other inherited value, a Win32
+parent's own block and TMPDIR are passed as before; a layout-0 profile
+session keeps its private spelling (it has no such view). The desktop's
+`%TEMP%`/`%TMP%` expansion of a registered command follows the same rule.
+Record: `docs/validation/fx-instexit.md`, Round 2.
+
 SYSTEM32 is an explicit compatible module view, not a new GetSystemDirectory
 default or WOW64. Resolve NE/PE same-name conflicts without replacing one
 with the other. WINDOWS TEMP, Application Data, cache/Cookies/History,

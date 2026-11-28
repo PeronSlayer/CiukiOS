@@ -2,6 +2,7 @@
 #include "internal.h"
 #include <sound/timer.h>
 #include <sound/hwdep.h>
+#include <sound/mpu401.h>
 #include <ciuki/joystick.h>
 #include <ciuki/timing.h>
 #pragma weak gameport_admit_borrowed
@@ -55,6 +56,46 @@ int audiomore_awe_midi_write(struct audio_dma_device *,const void *,u8);
 void audiomore_awe_midi_close(struct audio_dma_device *,const void *);
 bool audiomore_midi_ready(struct audio_dma_device *d)
 {return audiomore.owner==d && !audiomore.error && (d->kind==AUDIO_SB16 ? audiomore_awe_ready(d) : audiomore.rawmidi && audiomore.rawmidi->ops[0]);}
+bool audiomore_midi_input_ready(struct audio_dma_device *d)
+{return audiomore.owner==d && !audiomore.error && audiomore.rawmidi && audiomore.rawmidi->ops[1] && d->state.ready && !d->state.quarantine;}
+int audiomore_midi_input_open(struct audio_dma_device *d,const void *owner)
+{
+ if(!owner || !audiomore_midi_input_ready(d))return -ENODEV;
+ kmutex_lock(&d->register_lock);
+ int e=d->midi_input_owner ? -EBUSY : 0;
+ if(!e) {
+  audiomore.midi_input=(struct snd_rawmidi_substream){.rmidi=audiomore.rawmidi};
+  e=audiomore.rawmidi->ops[1]->open(&audiomore.midi_input);
+  if(!e){d->midi_input_owner=owner;audiomore.rawmidi->ops[1]->trigger(&audiomore.midi_input,1);}
+ }
+ kmutex_unlock(&d->register_lock);return e;
+}
+int audiomore_midi_input_read(struct audio_dma_device *d,const void *owner,uint8_t *bytes,unsigned count)
+{
+ if(!audiomore_midi_input_ready(d) || d->midi_input_owner!=owner)return -ENODEV;
+ kmutex_lock(&d->register_lock);
+ /* MPU-401's own polling timer/interrupt drains RX, with the upstream
+  * 128-byte bound and RX_EMPTY test; the port copies into this ring. */
+ audiomore_timers();
+ snd_mpu401_uart_interrupt(d->pci.irq_line,audiomore.rawmidi->private_data);
+ struct snd_rawmidi_substream *s=&audiomore.midi_input;
+ uint32_t f=irq_save();if(count>s->count)count=s->count;
+ for(unsigned i=0;i<count;i++)bytes[i]=s->buffer[(s->head+i)%sizeof(s->buffer)];
+ s->head=(s->head+count)%sizeof(s->buffer);s->count-=count;irq_restore(f);
+ kmutex_unlock(&d->register_lock);return (int)count;
+}
+void audiomore_midi_input_close(struct audio_dma_device *d,const void *owner)
+{
+ if(!d || !owner || d->midi_input_owner!=owner)return;
+ kmutex_lock(&d->register_lock);
+ if(!d->midi_input_suspended && audiomore.owner==d && audiomore.rawmidi && audiomore.rawmidi->ops[1]) {
+  audiomore.rawmidi->ops[1]->trigger(&audiomore.midi_input,0);
+  (void)audiomore.rawmidi->ops[1]->close(&audiomore.midi_input);
+ }
+ if(audiomore.owner==d)audiomore.midi_input.count=0;
+ d->midi_input_owner=0;d->midi_input_started=false;d->midi_input_suspended=false;
+ kmutex_unlock(&d->register_lock);
+}
 int audiomore_midi_open(struct audio_dma_device *d,const void *owner)
 {
  if(!owner || !d->state.ready || d->state.quarantine || !audiomore_midi_ready(d))return -ENODEV;

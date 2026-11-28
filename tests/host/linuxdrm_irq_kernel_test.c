@@ -86,15 +86,30 @@ int irq_chain_remove(unsigned irq, irq_chain_handler_t h, const char *owner)
 }
 static bool line(void) { return member ? member(member_irq, member_owner) : false; }
 
-static kwork_fn queued_fn;
-static void *queued_arg;
+/* fx-irqchain: the thread wake is a latch (work.h kwork_latch_raise). The
+ * model is core/work.c's: a raised bit, cleared before the callback. The
+ * work ring of this model is full: it refuses every entry, as it refused
+ * the wake when the wake was a ring entry (-ENOMEM, the line left held). */
+static struct kwork_latch *raised_latch;
+static unsigned ring_requests, latch_raises, latch_folds;
 static unsigned holds, completes, thread_runs, reservations;
 static uint32_t held_token;
-static bool queue_refused;
 int kwork_init(void) { return 0; }
-bool kwork_queue(kwork_fn fn, void *arg) { assert(!queued_fn);if(queue_refused)return false;queued_fn=fn; queued_arg=arg; return true; }
-unsigned kwork_cancel_matching(kwork_fn fn, void *arg)
-{ if (queued_fn==fn && queued_arg==arg) { queued_fn=NULL; return 1; } return 0; }
+bool kwork_queue(kwork_fn fn, void *arg) { (void)fn; (void)arg; ring_requests++; return false; }
+void kwork_latch_raise(struct kwork_latch *latch)
+{
+    assert(latch->fn && (!raised_latch || raised_latch == latch));
+    if (latch->raised) { latch_folds++; return; }
+    latch->raised = true; raised_latch = latch; latch_raises++;
+}
+static bool latch_turn(void)
+{
+    struct kwork_latch *latch = raised_latch;
+    if (!latch) return false;
+    raised_latch = NULL; latch->raised = false;
+    latch->fn(latch->arg);
+    return true;
+}
 int w32_render3d_locked(int (*fn)(void *), void *arg)
 { reservations++; return fn(arg); }
 static unsigned retry_sleeps;
@@ -206,24 +221,33 @@ int main(void)
     printf("interrupt mode: the DRI1 display slot's chain member enters linuxdrm_irq (handled / not mine / "
            "nothing bound), irq_save/irq_restore mask through the core's lock PASS\n");
 
-    /* The actual kernel wake is queued, then runs under the reservation;
-     * completion releases exactly that line hold. A stale wake after
-     * completion/detach must not enter a different module lifetime. */
+    /* The kernel wake is raised, then runs under the reservation;
+     * completion releases exactly that line hold. fx-irqchain: the ring
+     * refuses every entry throughout (full); the wake is the file's latch,
+     * so the held line always gets its thread. */
     assert(p.irq_thread_queue && p.irq_thread_complete);
-    assert(!p.irq_thread_queue(p.ctx, 11) && holds == 1 && queued_fn && !thread_runs);
-    assert(!p.irq_thread_queue(p.ctx, 11) && holds == 1); /* coalesced */
-    kwork_fn fn = queued_fn; void *arg = queued_arg; queued_fn = NULL;
-    fn(arg);
+    assert(!p.irq_thread_queue(p.ctx, 11) && holds == 1 && raised_latch && raised_latch->raised && !thread_runs);
+    assert(latch_raises == 1 && !ring_requests);
+    assert(!p.irq_thread_queue(p.ctx, 11) && holds == 1 && latch_raises == 1 && !latch_folds); /* one hold, one wake */
+    assert(latch_turn());
     assert(thread_runs == 1 && reservations == 1 && completes == 1 && !held_token);
-    fn(arg);
-    assert(thread_runs == 1);
-    assert(!p.irq_thread_queue(p.ctx, 11) && holds == 2);
-    fn = queued_fn; arg = queued_arg;
+    assert(!latch_turn());                                   /* one raise, one turn */
+    /* A hold ended before its turn (free_irq, detach): there is no cancel,
+     * the turn that is owed finds no hold and enters no module. */
+    assert(!p.irq_thread_queue(p.ctx, 11) && holds == 2 && latch_raises == 2);
     p.irq_thread_complete(p.ctx, 11, 0);
-    assert(!queued_fn && completes == 2 && !held_token);
-    fn(arg);
-    assert(thread_runs == 1);
-    puts("threaded IRQ kernel worker: reservation, shared hold, coalescing, completion and stale wake PASS");
+    assert(completes == 2 && !held_token && raised_latch);
+    assert(latch_turn() && thread_runs == 1 && reservations == 2 && completes == 2);
+    /* A later hold raised while such a turn is still owed folds into the
+     * bit; the one turn serves the hold that is pending when it runs. */
+    assert(!p.irq_thread_queue(p.ctx, 11) && holds == 3 && latch_raises == 3);
+    p.irq_thread_complete(p.ctx, 11, 0);
+    assert(completes == 3 && !held_token && raised_latch);
+    assert(!p.irq_thread_queue(p.ctx, 11) && holds == 4 && latch_raises == 3 && latch_folds == 1);
+    assert(latch_turn() && thread_runs == 2 && reservations == 3 && completes == 4 && !held_token);
+    assert(!latch_turn() && !ring_requests);
+    puts("threaded IRQ kernel worker: reservation, shared hold, one wake per hold, completion, stale turn; "
+         "fx-irqchain: the wake is a latch, never refused with the work ring full PASS");
 
     /* free_irq with the removal refused: the member stays but no longer
      * enters the layer; the retries end when the chain lets it go. */
@@ -291,54 +315,58 @@ int main(void)
     uint32_t pp = (uint32_t)(uintptr_t)personality_pending, ps = (uint32_t)(uintptr_t)personality_service;
     assert(linuxdrm_kernel_irq_references(pc,pc+1) == 1);
     assert(linuxdrm_kernel_irq_references(pp,pp+1) == 1 && linuxdrm_kernel_irq_references(ps,ps+1) == 1);
-    assert(line() && queued_fn && held_token && !personality_runs);
-    assert(!line() && personality_polls == 1); /* coalesced while source masked */
-    fn = queued_fn; arg = queued_arg; queued_fn = NULL;
-    fn(arg);
-    assert(personality_runs == 1 && !held_token && !queued_fn && !linuxdrm_kernel_irq_personality_status(&private_context));
+    assert(line() && raised_latch && held_token && !personality_runs && latch_raises == 4);
+    assert(!line() && personality_polls == 1 && latch_raises == 4); /* coalesced while source masked */
+    assert(latch_turn());
+    assert(personality_runs == 1 && !held_token && !raised_latch && !linuxdrm_kernel_irq_personality_status(&private_context));
     assert(linuxdrm_kernel_irq_personality_unbind(&bound_device) == -EINVAL);
-    assert(line() && queued_fn);
-    fn = queued_fn; arg = queued_arg;
+    /* fx-irqchain (round 11 merge): a detach ends the hold but cannot cancel
+     * the raised latch; the turn it still owes finds no hold and enters
+     * neither this lifetime nor the next one. */
+    assert(line() && raised_latch && held_token);
     remove_error = -EBUSY;
     assert(linuxdrm_kernel_irq_personality_unbind(&private_context) == -EBUSY);
-    assert(!queued_fn && !held_token && !line() && linuxdrm_kernel_irq_references(pc,pc+1) == 1);
-    fn(arg); /* stale wake after cancellation: no callback */
-    assert(personality_runs == 1);
+    assert(raised_latch && !held_token && !line() && linuxdrm_kernel_irq_references(pc,pc+1) == 1);
     remove_error = 0;
     assert(!linuxdrm_kernel_irq_personality_unbind(&private_context));
     assert(!member && !linuxdrm_kernel_irq_references(pc,pc+1));
     assert(!linuxdrm_kernel_irq_references(pp,pp+1) && !linuxdrm_kernel_irq_references(ps,ps+1));
     assert(!linuxdrm_kernel_irq_personality_bind(&funcs[2], "nouveau-v3.3", &personality));
-    fn(arg); /* stale wake must not enter the new lifetime */
+    assert(latch_turn() && !raised_latch && !held_token); /* stale turn: no service in the new lifetime */
     assert(personality_runs == 1);
     personality_answer = -EIO;
-    assert(line() && queued_fn);
-    fn = queued_fn; arg = queued_arg; queued_fn = NULL; fn(arg);
-    assert(personality_runs == 2 && held_token && linuxdrm_kernel_irq_personality_status(&private_context) == -EIO);
+    assert(line() && raised_latch);
+    assert(latch_turn());
+    assert(personality_runs == 2 && held_token && !raised_latch &&
+           linuxdrm_kernel_irq_personality_status(&private_context) == -EIO);
     assert(!line());
     assert(!linuxdrm_kernel_irq_personality_unbind(&private_context) && !held_token);
-    assert(!linuxdrm_kernel_irq_personality_bind(&funcs[2], "nouveau-v3.3", &personality));
-    queue_refused = true;
-    assert(line() && held_token && !queued_fn);
-    assert(linuxdrm_kernel_irq_personality_status(&private_context) == -ENOMEM);
-    assert(!linuxdrm_kernel_irq_personality_unbind(&private_context) && !held_token);
-    queue_refused = false;
-    personality_answer = -EAGAIN;
-    assert(!linuxdrm_kernel_irq_personality_bind(&funcs[2], "nouveau-v3.3", &personality));
-    assert(line() && queued_fn && held_token);
-    fn=queued_fn;arg=queued_arg;queued_fn=NULL;fn(arg);
-    assert(queued_fn && held_token && retry_sleeps==1 && !linuxdrm_kernel_irq_personality_status(&private_context));
+    /* The work ring refuses every entry (model: full) throughout: the
+     * personality's wake takes no ring slot, so there is no -ENOMEM left
+     * to contain and the held line gets its service. */
     personality_answer = 1;
-    fn=queued_fn;arg=queued_arg;queued_fn=NULL;fn(arg);
-    assert(!queued_fn && !held_token && !linuxdrm_kernel_irq_personality_status(&private_context));
+    assert(!linuxdrm_kernel_irq_personality_bind(&funcs[2], "nouveau-v3.3", &personality));
+    assert(line() && held_token && raised_latch && !linuxdrm_kernel_irq_personality_status(&private_context));
+    assert(latch_turn() && personality_runs == 3 && !held_token && !raised_latch);
+    assert(!linuxdrm_kernel_irq_personality_unbind(&private_context) && !held_token);
     personality_answer = -EAGAIN;
-    assert(line() && queued_fn);
-    fn=queued_fn;arg=queued_arg;queued_fn=NULL;fn(arg);
-    assert(queued_fn && held_token && retry_sleeps==2);
-    assert(!linuxdrm_kernel_irq_personality_unbind(&private_context) && !queued_fn && !held_token);
-    fn(arg); /* stale retry cannot run after synchronous detach */
+    assert(!linuxdrm_kernel_irq_personality_bind(&funcs[2], "nouveau-v3.3", &personality));
+    assert(line() && raised_latch && held_token);
+    assert(latch_turn());
+    assert(raised_latch && held_token && retry_sleeps==1 && personality_runs == 4 &&
+           !linuxdrm_kernel_irq_personality_status(&private_context)); /* -EAGAIN: the worker raised it again */
+    personality_answer = 1;
+    assert(latch_turn());
+    assert(!raised_latch && !held_token && personality_runs == 5 && !linuxdrm_kernel_irq_personality_status(&private_context));
+    personality_answer = -EAGAIN;
+    assert(line() && raised_latch);
+    assert(latch_turn());
+    assert(raised_latch && held_token && retry_sleeps==2 && personality_runs == 6);
+    assert(!linuxdrm_kernel_irq_personality_unbind(&private_context) && !held_token);
+    assert(latch_turn() && personality_runs == 6); /* stale retry cannot run after synchronous detach */
+    assert(!latch_turn() && !ring_requests);
     bound = (struct linuxdrm_device *)&bound_device;
-    printf("private DRM IRQ personality: serialized service, source coalescing, retained detach, stale wakes, fault/queue containment, K2 scanner PASS\n");
+    printf("private DRM IRQ personality: serialized service, source coalescing, retained detach, stale turns, fault containment, a latch wake with the work ring full, -EAGAIN re-raise, K2 scanner PASS\n");
     linuxdrm_kernel_irq_hooks(&p, &pci, "radeon_kms");
     /* Attach again, detach at once; then a quarantined line: polled. */
     unsigned again = nres;

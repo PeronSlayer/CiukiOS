@@ -206,6 +206,8 @@ def classify(elf: Elf, s: Section) -> str:
         return "meta"
     if s.type == SHT_PROGBITS and not s.flags and n == ".ckm.versions":
         return "versions"
+    if s.type == SHT_PROGBITS and not s.flags and n == ".ckm.versions_ext":
+        return "versions_ext"
     raise ModuleError(f"section {n}: not allowed in a module (type {s.type} flags {s.flags:#x})")
 
 
@@ -220,6 +222,16 @@ def module_layout(elf: Elf) -> dict:
         raise ModuleError("exactly one .symtab expected")
     if sum(1 for k in kinds.values() if k == "info") != 1:
         raise ModuleError("exactly one .ckm.info expected")
+    for name in (".ckm.versions", ".ckm.versions_ext"):
+        sections = elf.find(name)
+        if len(sections) > 1:
+            raise ModuleError(f"duplicate {name} section")
+        if sections:
+            blob = elf.content(sections[0])
+            if name == ".ckm.versions_ext":
+                extended_versions(blob)
+            elif len(blob) % 64:
+                raise ModuleError("incomplete .ckm.versions record")
     lay = assign_runs(elf, kinds)
     if not lay["text_bytes"]:
         raise ModuleError("no .text")
@@ -456,19 +468,56 @@ def read_exports_tsv(path: Path) -> dict:
     return kmod_exports.parse_tsv(Path(path).read_text())
 
 
-def stamp_versions(imports: list[Symbol], exports: dict) -> bytes:
-    """`.ckm.versions`: one 64-byte record per import, sorted by name."""
-    missing, out = [], b""
+def stamp_versions(imports: list[Symbol], exports: dict) -> tuple[bytes, bytes]:
+    """Fixed records for short names; CRC + full NUL name in the extended
+    section for names >= 60 bytes (KM2, Linux extended modversions)."""
+    missing, fixed, extended = [], bytearray(), bytearray()
     for name in sorted({y.name for y in imports}):
-        if len(name.encode()) >= CKM_VERSION_NAME_BYTES:
-            raise ModuleError(f"import {name}: a name of {CKM_VERSION_NAME_BYTES} bytes or more cannot be versioned")
         e = exports.get(name)
         if e is None or name == "":
             missing.append(name)
             continue
-        out += struct.pack("<I", e["version"]) + name.encode().ljust(CKM_VERSION_NAME_BYTES, b"\0")
+        raw = name.encode("latin-1")  # Elf decodes symbol-table bytes with latin-1
+        crc = struct.pack("<I", e["version"])
+        if len(raw) < CKM_VERSION_NAME_BYTES:
+            fixed += crc + raw.ljust(CKM_VERSION_NAME_BYTES, b"\0")
+        else:
+            extended += crc + raw + b"\0"
     if missing:
         raise ModuleError(f"undefined symbols that the kernel does not export ({len(missing)}): {', '.join(missing[:20])}")
+    return bytes(fixed), bytes(extended)
+
+
+def extended_versions(blob: bytes) -> dict[str, int]:
+    """Validate the entire extended section, as kmod_elf_check does.
+    Records have no padding; later CRCs need not be aligned."""
+    out, off, previous = {}, 0, b""
+    while off < len(blob):
+        if len(blob) - off < 4:
+            raise ModuleError(".ckm.versions_ext: incomplete CRC")
+        version = struct.unpack_from("<I", blob, off)[0]
+        start = off + 4
+        end = blob.find(b"\0", start)
+        if end < 0 or end - start < CKM_VERSION_NAME_BYTES:
+            raise ModuleError(".ckm.versions_ext: incomplete or short name")
+        name = blob[start:end]
+        if name <= previous:
+            raise ModuleError(".ckm.versions_ext: names must be strictly sorted and unique")
+        out[name.decode("latin-1")] = version
+        previous, off = name, end + 1
+    return out
+
+
+def module_versions(elf: Elf) -> dict[str, int]:
+    """Read both version formats; module_layout has checked their sections."""
+    out = {}
+    for s in elf.find(".ckm.versions"):
+        blob = elf.content(s)
+        for off in range(0, len(blob), 64):
+            name = blob[off + 4:off + 64].split(b"\0", 1)[0].decode("latin-1")
+            out[name] = struct.unpack_from("<I", blob, off)[0]
+    for s in elf.find(".ckm.versions_ext"):
+        out.update(extended_versions(elf.content(s)))
     return out
 
 
@@ -578,13 +627,18 @@ def link_module(name: str, class_name: str, objects: list[Path], outdir: Path, e
     meta_bin.write_bytes(pre.content(metas[0]))
     meta = parse_meta(pre.content(metas[0]), CKM_CLASS[class_name])
     imports = [y for y in pre.symbols[1:] if y.shndx == SHN_UNDEF and y.bind != STB_LOCAL]
-    versions = stamp_versions(imports, exports)
+    versions, extended = stamp_versions(imports, exports)
     ver_bin = work / f"{stem}.versions.bin"
     ver_bin.write_bytes(versions)
+    ext_args = []
+    if extended:
+        ext_bin = work / f"{stem}.versions_ext.bin"
+        ext_bin.write_bytes(extended)
+        ext_args = [f"--add-section=.ckm.versions_ext={ext_bin}"]
     final = outdir / name
     run(["llvm-objcopy", "--keep-global-symbol=ckm_module", "--strip-unneeded", *OBJCOPY_REMOVE,
          "--remove-section=.ckm.meta", f"--add-section=.ckm.meta={meta_bin}",
-         f"--add-section=.ckm.versions={ver_bin}", rel, final])
+         f"--add-section=.ckm.versions={ver_bin}", *ext_args, rel, final])
     dbg = outdir / f"{stem}.dbg"
     shutil.copyfile(rel, dbg)
     elf = Elf(final.read_bytes())
@@ -594,16 +648,13 @@ def link_module(name: str, class_name: str, objects: list[Path], outdir: Path, e
     if {y.name for y in final_imports} != {y.name for y in imports}:
         raise ModuleError(f"{name}: the import set changed while stripping")
     check_retains_pairs(final_imports, exports)
-    # .ckm.versions equals the export table for every import
-    vs = elf.find(".ckm.versions")[0]
-    blob = elf.content(vs)
-    for off in range(0, len(blob), 64):
-        ver = struct.unpack_from("<I", blob, off)[0]
-        nm = blob[off + 4:off + 64].split(b"\0", 1)[0].decode()
+    # Both version tables together equal the exports for exactly the imports.
+    rows = module_versions(elf)
+    for nm, ver in rows.items():
         if exports[nm]["version"] != ver:
             raise ModuleError(f"{name}: version of {nm} differs from exports.tsv")
-    if {blob[o + 4:o + 64].split(b"\0", 1)[0].decode() for o in range(0, len(blob), 64)} != {y.name for y in final_imports}:
-        raise ModuleError(f"{name}: .ckm.versions does not cover exactly the imports")
+    if set(rows) != {y.name for y in final_imports}:
+        raise ModuleError(f"{name}: version sections do not cover exactly the imports")
     check_descriptor(elf, lay, descriptor, name, CKM_CLASS[class_name], meta, exports_version, layout_version)
     # fx-kmod K2: disassemble the unstripped link (the .dbg copy): the final
     # file's --strip-unneeded drops local function symbols, so its listing

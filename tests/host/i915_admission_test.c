@@ -12,13 +12,15 @@ static struct {
     void *service;
     uint32_t generation,qualified_generation,attempted_generation;
     int probe_error;
-    bool probing,lost,probed,qualified;
+    bool probing,lost,probed,qualified,persistent;
 } platform;
 static struct task *probe_task, task;
 static uint32_t queued_generation, current_generation=1;
 static bool probe_finished, pin, memory_failure;
 static unsigned loads,unloads,selftests,pins,unpins,starts,reaps,records;
 static int load_error,selftest_error,stop_error,pin_error;
+static unsigned persistent_probes, reservations;
+static int persistent_error;
 static void (*queued_fn)(void *);
 static void *queued_arg;
 void klog(const char *fmt,...) { (void)fmt;records++; }
@@ -50,6 +52,9 @@ struct task *task_create_kernel(const char *name,void (*fn)(void *),void *arg,en
 }
 void task_start(struct task *t) { assert(t==&task);starts++; }
 void task_reap(struct task *t) { assert(t==&task && t->state==T_ZOMBIE);reaps++; }
+static int kms_probe_locked(void *arg)
+{ (void)arg; assert(platform.persistent && platform.port && !pin); persistent_probes++; return persistent_error; }
+int w32_render3d_locked(int (*fn)(void *),void *arg) { reservations++; return fn(arg); }
 int intel_i915_probe(uint32_t);
 #include "i915_prepare.inc"
 #include "i915_admission.inc"
@@ -78,11 +83,22 @@ int main(void)
     assert(prepare(3)==-ENODEV && !admission_pending(3) && !qualified(NULL,3));
     unsigned attempted=loads;
     assert(prepare(3)==-ENODEV && loads==attempted);
+    /* KMS has already bound the module: no second load/unload or transient
+     * presenter pin. DOS/DDX contention remains retryable. */
+    current_generation=4; platform.persistent=true; platform.port=(void *)&platform;
+    unsigned before_loads=loads,before_unloads=unloads,before_pins=pins;
+    persistent_error=-EBUSY;
+    assert(prepare(4)==-EBUSY && admission_pending(4) && !platform.probing);
+    persistent_error=0;
+    assert(!prepare(4) && qualified(NULL,4) && persistent_probes==2 && reservations==2);
+    assert(loads==before_loads && unloads==before_unloads && pins==before_pins && pins==unpins);
+    assert(!prepare(4) && persistent_probes==2);
+    platform.persistent=false; platform.port=NULL;
     /* A live hang and an unproved stop retain the writer for this boot. */
-    load_error=0;selftest_error=-ETIMEDOUT;stop_error=-EBUSY;current_generation=4;
-    assert(prepare(4)==-ETIMEDOUT && platform.lost && platform.port && pins==unpins);
-    attempted=loads;current_generation=5;
-    assert(prepare(5)==-ENODEV && !admission_pending(5) && loads==attempted);
+    load_error=0;selftest_error=-ETIMEDOUT;stop_error=-EBUSY;current_generation=5;
+    assert(prepare(5)==-ETIMEDOUT && platform.lost && platform.port && pins==unpins);
+    attempted=loads;current_generation=6;
+    assert(prepare(6)==-ENODEV && !admission_pending(6) && loads==attempted);
     puts("PASS Intel admission: ordinary idle worker/first OPEN, read-only QUERY, generation pins, refusal caching, live hang retained");
     return 0;
 }

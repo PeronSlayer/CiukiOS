@@ -343,7 +343,22 @@ static void budget(void) {
     pinned->references=0; service->quarantined=false;
     assert(!render3d_close(service) && physical_bytes==base);
 }
+static int reservation_try_step(void *arg)
+{ assert(service_holder==g_current); (*(unsigned *)arg)++;return 23; }
+static void reservation_try_tests(void)
+{
+    struct task other_holder={0};
+    unsigned calls=0, waited=service_waits;
+    service_holder=&other_holder;service_waiters.owner=&other_holder;
+    assert(w32_render3d_try_locked(reservation_try_step,&calls)==-EBUSY && !calls && service_waits==waited);
+    service_holder=0;service_waiters.owner=0;
+    assert(w32_render3d_try_locked(reservation_try_step,&calls)==23 && calls==1 && !service_holder);
+    service_enter();
+    assert(w32_render3d_try_locked(reservation_try_step,&calls)==23 && calls==2 && service_holder==g_current);
+    service_leave();
+}
 int main(int argc,char **argv) {
+    reservation_try_tests();
     struct ciuki_w32_render3d_args a=query();
     assert(!w32_render3d_call(&thread,&a) && !a.error && a.result && dispatches==1);
     struct ciuki_r3d_caps c;memcpy(&c,user_memory,sizeof(c));

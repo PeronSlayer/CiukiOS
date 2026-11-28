@@ -641,6 +641,16 @@ static int dosvm_call(unsigned op, struct ciuki_dosvm_command *c, uint32_t size)
     int e = dosvm_client_syscall(&tf);
     memcpy(c, user_mem + RECORD, sizeof(*c));
     CHECK(!pins);
+    /* fx-b2acc: no guest code runs in this harness, so the DOS a created VM
+     * boots never reports DOSREADY and the keys typed into it would wait in
+     * the type-ahead for ever (dosvm_kbd.c; the wait itself is tested in
+     * dosvm_typeahead_test.inc on VMs made without this call). The tests
+     * that type into a window are about a DOS that reads its keyboard: open
+     * it as that DOS's first keyboard wait would. */
+    if (op == CIUKI_DOSVM_CREATE && !e) {
+        struct dosvm *made = dosvm_lookup((struct dosvm_key){c->id, c->generation});
+        if (made) dosvm_kbd_ahead_open(made);
+    }
     return e;
 }
 static struct ciuki_dosvm_command command_for(uint32_t id, uint32_t generation)

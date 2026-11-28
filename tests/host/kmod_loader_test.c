@@ -175,7 +175,7 @@ static void relocation_oracle(void)
     CHECK(l.info.init >= RO_VA && l.info.init < RO_VA + l.elf.text_bytes && l.info.exit);
     CHECK(!strcmp(l.info.name, "FIXTURE.CKM") && l.info.provider_count == 1);
     CHECK(l.elf.text_bytes <= l.elf.ro_bytes && l.elf.ro_pages == 1 && l.elf.rw_pages == 1);
-    CHECK(l.elf.imports == 5);
+    CHECK(l.elf.imports == 9);
     release(&l);
 }
 
@@ -190,6 +190,89 @@ static void expect(int stage, enum kmod_reason reason, const char *what, struct 
 }
 #define REFUSE(stage, reason, what, mutate) do { reset(); mutate; struct loaded l_; \
     load_steps(work, file_size, &l_, lookup_all, 0); expect(stage, reason, what, &l_); } while (0)
+
+/* The fixture encodes records independently of the production builder. */
+static uint8_t *long_crc(const char *name)
+{
+    uint8_t *s = shdr(work, (uint32_t)section(work, ".ckm.versions_ext"));
+    uint8_t *p = work + rd(s + 16), *end = p + rd(s + 20);
+    while (p < end) {
+        if (!strcmp((const char *)p + 4, name)) return p;
+        p += 4 + strlen((const char *)p + 4) + 1;
+    }
+    return 0;
+}
+struct long_report_context { const char *name; enum kmod_reason reason; unsigned count; };
+static void long_report(const char *name, enum kmod_reason reason, void *ctx)
+{
+    struct long_report_context *c = ctx;
+    CHECK(!strcmp(name, c->name)); /* reporting receives the full name, including byte 200 */
+    CHECK(reason == c->reason);
+    c->count++;
+}
+static void extended_cases(void)
+{
+    unsigned boundaries = 0;
+    for (uint32_t i = 0; i < kmod_exports_count; i++) {
+        const char *name = kmod_exports[i].name;
+        size_t len = strlen(name);
+        if (len < 59) continue;
+        CHECK(len == 59 || len == 60 || len == 61 || len == 200);
+        boundaries++;
+        if (len == 59) continue; /* the valid mixed fixture checks the fixed record */
+        for (unsigned mode = 0; mode < 3; mode++) {
+            reset();
+            uint8_t *crc = long_crc(name);
+            CHECK(crc != 0);
+            if (!crc) continue;
+            if (mode == 0) wr(crc, rd(crc) ^ 1u);
+            if (mode == 1) hidden = name;
+            if (mode == 2) crc[4 + len - 1] = 'z'; /* same prefix, different final byte */
+            struct loaded l;
+            load_steps(work, file_size, &l, lookup_hiding, 0);
+            enum kmod_reason reason = mode == 1 ? KMOD_R_IMPORT_MISSING : KMOD_R_IMPORT_VERSION;
+            CHECK(l.stage == 8 && l.err.reason == reason && l.err.missing == 1);
+            CHECK(l.err.symbol[sizeof(l.err.symbol) - 1] == 0);
+            CHECK(strlen(l.err.symbol) == sizeof(l.err.symbol) - 1);
+            CHECK(!memcmp(l.err.symbol, name, sizeof(l.err.symbol) - 1));
+            if (mode == 1) CHECK(l.err.error == -2);
+            struct long_report_context c = { .name = name, .reason = reason };
+            struct kmod_error err = {0};
+            CHECK(kmod_elf_imports(&l.elf, lookup_hiding, 0, long_report, &c, &err) != 0);
+            CHECK(c.count == 1);
+            hidden = 0;
+            release(&l);
+        }
+    }
+    CHECK(boundaries == 4);
+    REFUSE(8, KMOD_R_IMPORT_VERSION, "extended versions absent",
+           wr(shdr(work, (uint32_t)section(work, ".ckm.versions_ext")) + 20, 0));
+    REFUSE(6, KMOD_R_ELF_SECTION, "extended CRC truncated",
+           wr(shdr(work, (uint32_t)section(work, ".ckm.versions_ext")) + 20, 3));
+    REFUSE(6, KMOD_R_ELF_SECTION, "extended name truncated",
+           wr(shdr(work, (uint32_t)section(work, ".ckm.versions_ext")) + 20, 64));
+    REFUSE(6, KMOD_R_ELF_SECTION, "extended name not terminated", {
+        uint8_t *s = shdr(work, (uint32_t)section(work, ".ckm.versions_ext"));
+        work[rd(s + 16) + rd(s + 20) - 1] = 'x'; });
+    REFUSE(6, KMOD_R_ELF_SECTION, "extended short name", {
+        uint8_t *s = shdr(work, (uint32_t)section(work, ".ckm.versions_ext"));
+        work[rd(s + 16) + 4 + 59] = 0; });
+    REFUSE(6, KMOD_R_ELF_SECTION, "extended duplicate section", {
+        uint8_t *s = shdr(work, (uint32_t)section(work, ".ckm.versions_ext"));
+        memcpy(shdr(work, (uint32_t)section(work, ".ckm.meta")), s, 40); });
+    REFUSE(6, KMOD_R_ELF_SECTION, "extended allocated section",
+           wr(shdr(work, (uint32_t)section(work, ".ckm.versions_ext")) + 8, 2));
+    REFUSE(6, KMOD_R_ELF_SECTION, "extended nobits section",
+           wr(shdr(work, (uint32_t)section(work, ".ckm.versions_ext")) + 4, 8));
+    REFUSE(6, KMOD_R_ELF_SECTION, "extended duplicate names", {
+        uint8_t *s = shdr(work, (uint32_t)section(work, ".ckm.versions_ext"));
+        uint8_t *p = work + rd(s + 16);
+        wr(p, 1); memset(p + 4, 'x', 60); p[64] = 0;
+        memcpy(p + 65, p, 65); wr(s + 20, 130); });
+    REFUSE(6, KMOD_R_ELF_SECTION, "extended names out of order", {
+        uint8_t *s = shdr(work, (uint32_t)section(work, ".ckm.versions_ext"));
+        work[rd(s + 16) + 4] = 'z'; });
+}
 
 static uint8_t *reloc_entry(const char *rel_section, unsigned n)
 {
@@ -460,6 +543,7 @@ int main(int argc, char **argv)
     manifest_cases();
     relocation_oracle();
     refusals();
+    extended_cases();
     mutations();
     CHECK(!strcmp(kmod_reason_name(KMOD_R_IMPORT_VERSION), "import_version") &&
           !strcmp(kmod_reason_name(KMOD_REASONS), "unknown"));

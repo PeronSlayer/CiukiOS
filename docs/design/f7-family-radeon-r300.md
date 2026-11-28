@@ -1674,6 +1674,29 @@ range crossing 4 GiB before the 64-bit ioctl address reaches unsigned-long
 GUP/notifier arguments. These cannot be CiukiOS process pages; the check
 prevents truncation into an unrelated valid range on the i686 target.
 
+### fx-integfix9: preserve the USERPTR address before validation
+
+Linux's non-tagging `untagged_addr(addr)` is an identity macro
+([upstream include/linux/mm.h](https://code.googlesource.com/linux/torvalds/linux/+/dfc53baae3c6a165a35735b789e3e083786271d6/include/linux/mm.h)).
+The pinned v6.1.100 `radeon_gem_userptr_ioctl` applies it to the 64-bit
+`args->addr` before calling `radeon_ttm_tt_set_userptr`. The family overlay
+instead used an unsigned-long function: on i686, `0x140000000` became
+`0x40000000` before the listed patch could reject it. A successful unexpected
+handle then kept a pin/notifier alive during subsequent negative tests.
+
+Decision: use the upstream identity macro, preserving the operand's width.
+Keep the existing address/range rejection, anonymous-range check and pin-error
+propagation. A kernel-tier compile regression checks the 64-bit ioctl address
+on i686 without executing an i386 host adapter. No new ABI or panic path.
+
+The shared generated `radeon_ttm.c` was compared byte for byte with a fresh
+application of patch 0001 using `--fuzz=0`; its input stamp also matches.
+Thus this failure is in the overlay, not the generated source or the shared
+view/pin services. A different generated-copy location is not required for
+this fix. The exact v6.1.100 oracle remains the pinned source linked in 18's
+research; the upstream [GUP documentation](https://www.kernel.org/doc/html/v6.1/core-api/mm-api.html)
+also distinguishes successful pin counts from negative errors.
+
 ## fx-gpugates: functional admission supersedes evidence holds
 
 The owner's driver rule 1 and fx-gpugates supersede historical requirements in

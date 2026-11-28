@@ -5,6 +5,9 @@
 #include <ciuki/present_abi.h>
 int w32_record_validate(const void *record, uint32_t bytes, _Bool win32); /* records.c */
 #include "../../../../apps/desktop/keymap.h"
+#include "../../../../apps/desktop/thread_input.h"
+static struct desk_thread_inputs *wg_input_server;
+static int wg_input_error;
 #include <w32/controls.h>
 #include <w32/input_bridge.h>
 #include "../../../../sdk/win32/user32/unicode.h"
@@ -406,6 +409,7 @@ BOOL W32API IsDBCSLeadByteEx(DWORD cp, uint8_t ch) {
 extern char *W32API CharNextExA(uint16_t, const char *, DWORD);
 extern char *W32API CharPrevExA(uint16_t, const char *, const char *, DWORD);
 extern BOOL W32API DrawAnimatedRects(HWND, int, const RECT *, const RECT *);
+extern BOOL W32API AttachThreadInput(DWORD, DWORD, BOOL);   /* fx-deskfocus round 2 */
 static void win98_text_surface(void) {
   static const char sjis[] = "\x82\xa0" "a", latin[] = "\x82\xa0";
   CHECK(CharNextExA(932, sjis, 0) == sjis + 2 && CharNextExA(932, sjis + 2, 0) == sjis + 3);
@@ -884,10 +888,28 @@ static DWORD desk_gate(DWORD call, DWORD a, DWORD b, DWORD c) {
         if (fg_fixture_last[1]) fg_fixture_menu_enters++, fg_fixture_menu_hwnd=fg_fixture_last[3];
         else fg_fixture_menu_leaves++;
       }
-      CHECK(in_tail-in_head<256);
-      struct ciuki_message *state=&incoming[in_tail++%256];
-      desk_v3_message(state,DESK_V3_FOREGROUND,12,desk_get32(sent->data+4),0,0);
-      desk_put32(state->data+16,fg_fixture_timeout); desk_put32(state->data+20,fg_fixture_flash); desk_put32(state->data+24,0);
+      if (desk_get32(sent->data+4)) {
+        CHECK(in_tail-in_head<256);
+        struct ciuki_message *state=&incoming[in_tail++%256];
+        desk_v3_message(state,DESK_V3_FOREGROUND,12,desk_get32(sent->data+4),0,0);
+        desk_put32(state->data+16,fg_fixture_timeout); desk_put32(state->data+20,fg_fixture_flash); desk_put32(state->data+24,0);
+      }
+    }
+    if (sent->data[1]==DESK_V3_THREAD_INPUT && wg_input_server) {
+      struct ciuki_user_input q;memcpy(&q,sent->data+16,sizeof(q));
+      wg_input_error=desk_ti_request(wg_input_server,ui_kernel_pid(),ui_kernel_tid(),ui_kernel_pid(),&q);
+      if(!wg_input_error && q.action!=CIUKI_USER_INPUT_REMOVE) {
+        CHECK(in_tail-in_head<256);struct ciuki_message *state=&incoming[in_tail++%256];
+        desk_v3_message(state,DESK_V3_THREAD_INPUT,sizeof(q),desk_get32(sent->data+4),0,0);
+        memcpy(state->data+16,&q,sizeof(q));
+      }
+      if(!wg_input_error && (q.action==CIUKI_USER_INPUT_SET || q.action==CIUKI_USER_INPUT_ATTACH || q.action==CIUKI_USER_INPUT_DETACH || q.action==CIUKI_USER_INPUT_REMOVE))for(UINT k=0;k<CIUKI_THREAD_MAX;k++)if(wg_input_server->queue[k].state.tid) {
+        struct ciuki_user_input state=wg_input_server->queue[k].state;
+        state.action=CIUKI_USER_INPUT_GET;state.mask=state.peer_tid=0;
+        CHECK(in_tail-in_head<256);struct ciuki_message *notification=&incoming[in_tail++%256];
+        desk_v3_message(notification,DESK_V3_THREAD_INPUT,sizeof(state),0,0,0);
+        memcpy(notification->data+16,&state,sizeof(state));
+      }
     }
     if (sent->data[1]==DESK_APPEARANCE_SPI) {
       struct desk_packet parsed; struct ap_spi q;
@@ -996,6 +1018,7 @@ static DWORD desk_gate(DWORD call, DWORD a, DWORD b, DWORD c) {
       desk_put32(reply->data + 16, sent->data[1]);
       desk_put32(reply->data + 20,
                  carrier_invalid ? (DWORD)-22 :
+                 sent->data[1] == DESK_V3_THREAD_INPUT && wg_input_server ? (DWORD)wg_input_error :
                  sent->data[1] == DESK_V3_LEASE && lease_error ? (DWORD)lease_error :
                  sent->data[1] == DESK_V3_FOREGROUND && fg_fixture_error ? (DWORD)fg_fixture_error :
                  sent->data[1] == DESK_APPEARANCE_SPI && spi_fixture_error ? (DWORD)spi_fixture_error :
@@ -2166,6 +2189,13 @@ static void test_quake_pump(void) {
   puts("PASS Quake III pump: PeekMessage(PM_NOREMOVE)/GetMessage/TranslateMessage per message types every character of \"map q3dm17\" for six arrival points of the next key");
 }
 static UINT sent_count(UINT opcode);
+static const struct ciuki_message *last_sent(UINT opcode);   /* fx-deskfocus */
+static UINT trace_with(HWND h, UINT m, WPARAM wp);   /* fx-deskfocus round 3 */
+static BOOL traced_since(UINT from, HWND h, UINT m, WPARAM wp) {   /* fx-deskfocus round 3: only the messages since FROM */
+  for (UINT i = from; i < traces; i++)
+    if (trace[i].h == h && trace[i].m == m && trace[i].wp == wp) return 1;
+  return 0;
+}
 #include "layout_wire_test.inc"
 static void thread_input_locales(void) {
   desktop_thread_locales();
@@ -2659,6 +2689,201 @@ static void test_input(void) {
     u32_input_exclusive = saved_exclusive; u32_capture = saved_capture; u32_foreground = saved_foreground;
     discard();
     puts("PASS fx-hlperf USER: a repeated ClipCursor is not sent until the desktop changes the pointer state (confirmed by its own POINTER_STATE echo; a release, also one right after the RESULT, a refusal or no echo asks again)");
+  }
+  /* fx-deskfocus: the desktop resets the cursor clip when activation leaves
+   * the program (Wine 10.0 server/queue.c set_foreground_input:
+   * set_clip_rectangle(NULL); a display change by the program does the same,
+   * win32u/sysparams.c display_mode_changed) and an activation inside the
+   * program resets nothing. GetClipCursor then reports the screen and no later
+   * request sends the old rectangle again. */
+  {
+    struct u32_window *lw = u32_window(windows[0]);
+    HWND saved_exclusive = u32_input_exclusive, saved_capture = u32_capture, saved_foreground = u32_foreground;
+    discard();
+    u32_input_exclusive = 0; u32_capture = 0; u32_foreground = windows[0];
+    desk_reply_hook = pointer_state_echo;
+    POINT so = u32_surface_origin(lw);
+    RECT r = {so.x, so.y, so.x + 60, so.y + 50}, got;
+    CHECK(ClipCursor(&r) && GetClipCursor(&got) && EqualRect(&got, &r));
+    /* The desktop kept the clip and the capture (an activation inside the
+     * program) or only the capture (the program's own mode change): the
+     * clip follows what remains. */
+    static const UINT kept[1] = {DESK_V3_CAPTURE | DESK_V3_CLIP};
+    event(lw, DESK_V3_POINTER_STATE, kept, 1);
+    u32_pump();
+    CHECK(GetClipCursor(&got) && EqualRect(&got, &r));
+    CHECK(SetCapture(windows[0]) == 0 && u32_capture == windows[0]);
+    static const UINT unclipped[1] = {DESK_V3_CAPTURE};
+    event(lw, DESK_V3_POINTER_STATE, unclipped, 1);
+    u32_pump();
+    CHECK(u32_capture == windows[0]);   /* the capture is kept */
+    CHECK(GetClipCursor(&got) && got.left == 0 && got.top == 0 && got.right == (int)u32_screen_w &&
+          got.bottom == (int)u32_screen_h);
+    /* A later request does not bring the old rectangle back. */
+    CHECK(ReleaseCapture() && SetCapture(windows[0]) == 0);
+    const struct ciuki_message *ptr = last_sent(DESK_V3_POINTER);
+    CHECK(ptr && desk_get32(ptr->data + 16) == DESK_V3_CAPTURE);
+    /* Another program takes activation: everything is released, the window
+     * is told with WM_CAPTURECHANGED (u32_capture is cleared first). */
+    static const UINT released_all[1] = {0};
+    event(lw, DESK_V3_POINTER_STATE, released_all, 1);
+    u32_pump();
+    CHECK(u32_capture == 0 && GetCapture() == 0);
+    desk_reply_hook = 0;
+    u32_input_exclusive = saved_exclusive; u32_capture = saved_capture; u32_foreground = saved_foreground;
+    discard();
+    puts("PASS fx-deskfocus USER: a pointer state the desktop reduces or releases resets the cursor clip (GetClipCursor reports the screen, no old rectangle is sent again), keeps a capture the desktop kept and ends one it released");
+  }
+  /* fx-deskfocus round 2: USER's own deactivation path follows the thread
+   * input too. Deactivating the window that has the focus because another
+   * window of THIS application is activated cancelled the pointer interaction
+   * whatever the window's thread; Windows keeps capture and clip while
+   * activation stays in the thread input (this thread, or an attached one:
+   * Wine 10.0 server/queue.c thread_input, set_foreground_input) and ends
+   * them when another thread input takes the foreground. The desktop names
+   * the activated window's thread in DESK_V3_ACTIVATE (index). */
+  {
+    struct u32_window *lw = u32_window(windows[0]);
+    HWND saved_exclusive = u32_input_exclusive, saved_capture = u32_capture, saved_foreground = u32_foreground;
+    discard();
+    u32_input_exclusive = 0; u32_capture = 0; u32_foreground = windows[0];
+    desk_reply_hook = pointer_state_echo;
+    DWORD me = u32_tid(), helper = 77001;
+    CHECK(u32_thread_for(helper));
+    POINT so = u32_surface_origin(lw);
+    RECT r = {so.x, so.y, so.x + 60, so.y + 50}, got;
+    for (UINT step = 0; step < 4; step++) {
+      /* 0: same thread; 1: another thread, not attached; 2: attached; 3: detached again */
+      if (step == 2) CHECK(AttachThreadInput(helper, me, 1));
+      if (step == 3) CHECK(AttachThreadInput(helper, me, 0));
+      u32_foreground = windows[0];
+      SetFocus(windows[0]);
+      CHECK(GetFocus() == windows[0]);
+      CHECK(ClipCursor(&r) && SetCapture(windows[0]) == 0 && u32_capture == windows[0]);
+      UINT away[3] = {0, 1, step == 0 ? me : helper};
+      event(lw, DESK_V3_ACTIVATE, away, 3);
+      u32_pump();
+      BOOL kept = step == 0 || step == 2;
+      printf("TRACE fx-deskfocus round 2 USER step=%u other=%s capture_kept=%d\n", step,
+             step == 0 ? "same thread" : step == 2 ? "attached" : "unattached", u32_capture == windows[0]);
+      CHECK(kept ? u32_capture == windows[0] && GetCapture() == windows[0] : u32_capture == 0 && GetCapture() == 0);
+      CHECK(GetClipCursor(&got) && (kept ? EqualRect(&got, &r) : got.right == (int)u32_screen_w));
+      if (kept) CHECK(ReleaseCapture() && ClipCursor(0));
+      else CHECK(ClipCursor(0));
+      discard();
+    }
+    u32_input_detach(helper);
+    desk_reply_hook = 0;
+    u32_input_exclusive = saved_exclusive; u32_capture = saved_capture; u32_foreground = saved_foreground;
+    discard();
+    puts("PASS fx-deskfocus round 2 USER: activation of another window keeps capture and clip inside the thread input (same thread, attached threads) and ends them for another thread input");
+  }
+  /* fx-deskfocus round 3 (lead decisions 1 and 2). SetCapture from a thread
+   * whose input is not the foreground one is accepted and stays dormant in
+   * its thread input until that input is activated (Wine 10.0
+   * server/queue.c set_capture_window: shared->capture of the calling
+   * thread's input, refused only for a window of another input;
+   * find_hardware_message_window: honoured through the input of the window a
+   * message is for), and WM_ACTIVATEAPP is per thread (win32u/input.c
+   * set_active_window: old_thread != new_thread). The foreground window is
+   * given another thread while the call is made. */
+  {
+    struct u32_window *lw = u32_window(windows[0]), *fw = u32_window(windows[1]);
+    HWND saved_exclusive = u32_input_exclusive, saved_capture = u32_capture, saved_foreground = u32_foreground;
+    discard();
+    u32_input_exclusive = 0; u32_capture = 0;
+    desk_reply_hook = pointer_state_echo;
+    DWORD me = u32_tid(), helper = 77003, saved_tid = fw->tid;
+    CHECK(u32_thread_for(helper));
+    struct u32_thread *self = u32_existing_thread(me);
+    CHECK(self);
+    /* 1. Dormant: the foreground input is the helper's. */
+    fw->tid = helper; u32_foreground = windows[1];
+    UINT pointer = sent_count(DESK_V3_POINTER);
+    CHECK(SetCapture(windows[0]) == 0);
+    fw->tid = saved_tid;
+    printf("TRACE fx-deskfocus round 3 USER dormant: slot=%d dormant=%d get=%d\n", u32_capture == windows[0],
+           self->dormant_capture == windows[0], GetCapture() == windows[0]);
+    CHECK(u32_capture == 0 && self->dormant_capture == windows[0] && GetCapture() == windows[0]);
+    const struct ciuki_message *ptr = last_sent(DESK_V3_POINTER);
+    CHECK(sent_count(DESK_V3_POINTER) == pointer + 1 && ptr && desk_get32(ptr->data + 16) == DESK_V3_CAPTURE);
+    /* The foreground input's own events are not taken by it: a motion for
+     * the other window reaches that window. */
+    discard();
+    ui_fixture_motion(windows[1], 5, 5);
+    u32_pump();
+    BOOL stolen = 0, own = 0;
+    MSG m;
+    while (PeekMessageA(&m, 0, 0, 0, PM_REMOVE)) {
+      if (m.message == WM_MOUSEMOVE && m.hwnd == windows[0]) stolen = 1;
+      if (m.message == WM_MOUSEMOVE && m.hwnd == windows[1]) own = 1;
+    }
+    CHECK(!stolen);
+    (void)own;
+    /* 2. Its input becomes the foreground one: the capture takes effect. */
+    UINT act[3] = {1, 1, helper};
+    event(lw, DESK_V3_ACTIVATE, act, 3);
+    u32_pump();
+    CHECK(u32_capture == windows[0] && self->dormant_capture == 0 && GetCapture() == windows[0]);
+    CHECK(ReleaseCapture() && u32_capture == 0 && GetCapture() == 0);
+    /* 3. A dormant capture is released by ReleaseCapture (capture alone on
+     * the wire) and a window destroyed with one leaves no record. */
+    fw->tid = helper; u32_foreground = windows[1];
+    CHECK(SetCapture(windows[0]) == 0);
+    fw->tid = saved_tid;
+    pointer = sent_count(DESK_V3_POINTER);
+    CHECK(ReleaseCapture() && GetCapture() == 0 && self->dormant_capture == 0 && u32_capture == 0);
+    ptr = last_sent(DESK_V3_POINTER);
+    CHECK(sent_count(DESK_V3_POINTER) == pointer + 1 && ptr && desk_get32(ptr->data + 16) == 0);
+    /* 4. The desktop dropped the dormant state (another window of its input
+     * replaced it): the record goes and the window hears WM_CAPTURECHANGED. */
+    fw->tid = helper; u32_foreground = windows[1];
+    CHECK(SetCapture(windows[0]) == 0);
+    fw->tid = saved_tid;
+    UINT traces_from = traces;
+    static const UINT dropped[1] = {0};
+    event(lw, DESK_V3_POINTER_STATE, dropped, 1);
+    u32_pump();
+    CHECK(self->dormant_capture == 0 && GetCapture() == 0);
+    {
+      BOOL told = 0;
+      for (UINT i = traces_from; i < traces; i++)
+        if (trace[i].h == windows[0] && trace[i].m == WM_CAPTURECHANGED) told = 1;
+      CHECK(told);
+    }
+    /* 5. WM_ACTIVATEAPP follows the thread: this thread's window is
+     * activated while another thread's window is the process's foreground
+     * window (a helper-thread window), so the application is activated. */
+    self->app_active = 0;
+    fw->tid = helper; u32_foreground = windows[1];
+    traces_from = traces;
+    event(lw, DESK_V3_ACTIVATE, act, 3);
+    u32_pump();
+    fw->tid = saved_tid;
+    printf("TRACE fx-deskfocus round 3 USER activateapp: gained=%d\n", traced_since(traces_from, windows[0], WM_ACTIVATEAPP, 1));
+    CHECK(self->app_active && traced_since(traces_from, windows[0], WM_ACTIVATEAPP, 1));
+    /* ...a deactivation and a new activation inside the thread do not send it
+     * again... */
+    traces_from = traces;
+    UINT stay[3] = {0, 1, me};
+    event(lw, DESK_V3_ACTIVATE, stay, 3);
+    event(lw, DESK_V3_ACTIVATE, act, 3);
+    u32_pump();
+    for (UINT i = traces_from; i < traces; i++)
+      CHECK(!(trace[i].m == WM_ACTIVATEAPP));
+    /* ...and leaving the application sends WM_ACTIVATEAPP(FALSE). */
+    UINT leave[3] = {0, 0, helper};
+    traces_from = traces;
+    event(lw, DESK_V3_ACTIVATE, leave, 3);
+    u32_pump();
+    printf("TRACE fx-deskfocus round 3 USER leave: app_active=%d told=%d\n", self->app_active,
+           traced_since(traces_from, windows[0], WM_ACTIVATEAPP, 0));
+    CHECK(!self->app_active && traced_since(traces_from, windows[0], WM_ACTIVATEAPP, 0));
+    desk_reply_hook = 0;
+    u32_input_exclusive = saved_exclusive; u32_capture = saved_capture; u32_foreground = saved_foreground;
+    discard();
+    u32_input_detach(helper);
+    puts("PASS fx-deskfocus round 3 USER: SetCapture from a background thread input is accepted and dormant until its input is activated (ReleaseCapture, the desktop's drop and WM_CAPTURECHANGED), and WM_ACTIVATEAPP follows the thread, not the process");
   }
   printf("TRACE capture focus loss/resync cursor clip warp\n");
 }
@@ -3479,8 +3704,11 @@ static void test_hidden_no_sync_paint(void) {
   erase_count = 0;
   CHECK(MoveWindow(parent, 44, 44, 130, 96, 0));
   CHECK(!erase_count && !u32_window(parent)->update.n);
-  /* MoveWindow(TRUE) on a visible window paints it now (UpdateWindow). */
-  CHECK(MoveWindow(parent, 46, 46, 120, 90, 1));
+  /* MoveWindow(TRUE) on a visible window paints it now (UpdateWindow).
+   * fx-w32resize: what the size exposed; the class has no CS_HREDRAW or
+   * CS_VREDRAW, so a smaller window keeps its bits and has nothing to paint
+   * (Microsoft Learn, Window Class Styles and WM_NCCALCSIZE): it grows here. */
+  CHECK(MoveWindow(parent, 46, 46, 140, 100, 1));
   CHECK(erase_find(parent, WM_PAINT));
   CHECK(DestroyWindow(child) && DestroyWindow(parent) && DestroyWindow(top));
   discard();
@@ -7122,11 +7350,13 @@ static void test_production_gdi(void) {
 #include "w32r4_test.inc"
 #include "deactivate_test.inc"
 #include "instfocus_test.inc"
+#include "b4inst_test.inc" /* fx-b4inst */
 #include "bksp_test.inc" /* fx-bksp */
 #include "modkeys_test.inc"
 #include "xprocwin_test.inc" /* fx-xprocwin */
 #include "wormsmouse_foreign_test.inc" /* fx-wormsmouse round 3 */
 #include "hlnew_test.inc" /* fx-hlnew */
+#include "w32resize_test.inc" /* fx-w32resize */
 /* fx-exeicons: a captioned top-level window tells the desktop its icon
  * (DESK_V3_WINDOW_ICON, 32 then 16 px, one surface each): WM_SETICON, else
  * the class icon; WM_GETICON answers the WM_SETICON icons, ICON_SMALL2 the
@@ -8109,6 +8339,7 @@ static void test_association_dde(void) {
 extern ATOM W32API RegisterClassW(const WNDCLASSW *);
 extern LPARAM W32API PackDDElParam(UINT,uintptr_t,uintptr_t);
 extern DWORD W32API GlobalSize(HANDLE);
+#include "w32gaps_test.inc"
 extern UINT W32API DdeGetLastError(DWORD);
 static unsigned fm2_raw_executes,fm2_raw_closes;
 static BOOL fm2_raw_refuse,fm2_raw_drop;
@@ -8130,12 +8361,12 @@ static LRESULT W32API fm2_raw_server(HWND h,UINT m,WPARAM wp,LPARAM lp) {
   if(m==0x3e8u) {
     DWORD target_pid=0,client_pid=0;GetWindowThreadProcessId(h,&target_pid);GetWindowThreadProcessId((HWND)wp,&client_pid);
     DWORD origin_pid=0;GetWindowThreadProcessId(windows[0],&origin_pid);
-    CHECK(target_pid==client_pid && target_pid!=origin_pid); /* surrogate and HGLOBAL are server-local */
+    CHECK(target_pid!=client_pid && client_pid==origin_pid); /* actual raw client identity; copied server-local HGLOBAL */
     fm2_raw_executes++;fm2_raw_block=(HANDLE)lp;
     const void *text=GlobalLock((HANDLE)lp);CHECK(text);
     if(IsWindowUnicode(h)) {
       WCHAR expected[]={'[','O','p','e','n','(',0xe9,')',']',0};
-      CHECK(IsWindowUnicode((HWND)wp) && GlobalSize((HANDLE)lp)==sizeof(expected) && !memcmp(text,expected,sizeof(expected)));
+      CHECK(!IsWindowUnicode((HWND)wp) && GlobalSize((HANDLE)lp)==sizeof(expected) && !memcmp(text,expected,sizeof(expected)));
     } else CHECK(!IsWindowUnicode((HWND)wp) && GlobalSize((HANDLE)lp)==10 && !memcmp(text,"[Open(\xe9)]",10));
     GlobalUnlock((HANDLE)lp);
     if(!fm2_raw_drop) {
@@ -8160,7 +8391,7 @@ static void test_raw_association_dde(void) {
     }
     CHECK(target);ui_kernel_switch(0);DWORD client=0;CHECK(!DdeInitializeA(&client,fm2_dde_client,0x10,0));
     uintptr_t app=DdeCreateStringHandleA(client,"FM2RAW",1004),topic=DdeCreateStringHandleA(client,"System",1004);
-    peer=2;ui_kernel_schedule(schedule_peer);uintptr_t conversation=DdeConnect(client,app,topic,0);CHECK(conversation);
+    peer=2;ui_kernel_schedule(wg2_schedule);uintptr_t conversation=DdeConnect(client,app,topic,0);CHECK(conversation);
     char command[]="[Open(\xe9)]";DWORD result=0;
     CHECK(DdeClientTransaction(command,sizeof(command),conversation,0,0,0x4050u,100,&result) && result==0x8000u);
     fm2_raw_refuse=1;CHECK(!DdeClientTransaction(command,sizeof(command),conversation,0,0,0x4050u,100,&result));fm2_raw_refuse=0;
@@ -8380,6 +8611,23 @@ static intptr_t W32API w32first_proc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
   }
   return 0;
 }
+static void test_progress_notifications(void) {
+  WNDCLASSA cls={.lpfnWndProc=DefWindowProcA,.lpszClassName="Progress notification fixture"};
+  CHECK(RegisterClassA(&cls));
+  HWND h=CreateWindowExA(0,cls.lpszClassName,"Progress",WS_CAPTION,10,10,80,80,0,0,0,0);
+  CHECK(h);u32_pump();
+  struct u32_window *w=u32_window(h);
+  unsigned from=outgoing_count;
+  uint8_t damage[16]={0};desk_put32(damage+8,1);desk_put32(damage+12,1);
+  for(unsigned i=0;i<512;i++) {
+    CHECK(u32_wire(w,DESK_DAMAGE,damage,sizeof(damage),-1));
+    CHECK(!desk_get32(outgoing[outgoing_count-1].data+4));
+  }
+  CHECK(outgoing_count==from+512 && in_head==in_tail);
+  CHECK(SetWindowTextA(h,"Progress complete"));
+  CHECK(DestroyWindow(h));discard();CHECK(UnregisterClassA(cls.lpszClassName,0));
+  puts("PASS fx-instmore USER progress: 512 paints without pumping, zero notification tokens, subsequent request works");
+}
 static void test_creation_round_trips(void) {
   enum { CONTROLS = 12 };
   static uint16_t words[1024];
@@ -8560,6 +8808,7 @@ static void run(void) {
 #ifndef U32_TEST_EXTERNAL_MODULES
   test_g18_shell();
   test_shell_folder();
+  test_w32gaps();
   test_shell_about();
 #endif
   test_association_dde();
@@ -8598,6 +8847,7 @@ static void run(void) {
   if(getenv("CIUKI_REVFIX_CASE"))test_w98func2(); /* isolate review regressions before MDI */
   test_mdi();
   test_winpos();
+  test_w32resize(); /* fx-w32resize */
   test_xprocwin(); /* fx-xprocwin */
   test_wormsmouse_foreign(); /* fx-wormsmouse round 3 */
   test_wormsmouse_window_at(); /* fx-wormsmouse round 4 */
@@ -8647,6 +8897,7 @@ static void run(void) {
   test_imm();
   test_modal_prompt_wire();
   test_instfocus();
+  test_b4inst_show_after_create(); /* fx-b4inst */
   test_bksp(); /* fx-bksp */
   test_modkeys();
   test_lifecycle();
@@ -8661,6 +8912,7 @@ static void run(void) {
   HANDLE process_imm = ImmCreateContext();
   CHECK(process_imm);
   test_creation_round_trips();
+  test_progress_notifications();
   test_process_exit_detach(); /* process teardown precedes broker teardown */
   CHECK(!ImmSetOpenStatus(process_imm,0));
   clip_destroy(&fixture_clip_store);

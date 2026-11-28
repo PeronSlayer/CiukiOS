@@ -12,6 +12,8 @@ void network_session_end(uint32_t);
 /* fx-sshfix: PID 1 releases the identities of sessions that have ended. */
 void network_sessions_reap(void);
 int network_mapping_control(struct vfs *,const struct security_subject *,struct ciuki_network_mapping *);
+bool network_logon_ready(uint32_t);
+int network_logon_user(struct process *,struct vfs *,uint32_t,uint32_t);
 int network_mapping_user(struct process *,struct vfs *,uint32_t,uint32_t);
 int network_identity(const struct security_subject *,struct np_identity *);
 struct ciuki_network_admin;

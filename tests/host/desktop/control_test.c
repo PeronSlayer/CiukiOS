@@ -1037,7 +1037,19 @@ static void internet_page(void)
     assert(!internet_allowed(&internet_saved,"deny.example",INTERNET_CONTENT));
     assert(!internet_allowed(&internet_saved,"elsewhere.example",INTERNET_FORM));
     assert(internet_allowed(&internet_saved,"workstation",INTERNET_FORM));
-    cp_detach(&a);puts("PASS G26 Internet Properties: page/catalog, home/proxy/cache Apply, invalid values preserve saved settings");
+    setting_click(1723);
+    du_set_text(du_get(&u,1841),"https://config.example/proxy.pac");typed(1841);
+    du_set_text(du_get(&u,1842),"ISP");typed(1842);du_get(&u,1843)->value=1;typed(1843);
+    setting_click(1704);assert(!strcmp(internet_saved.pac_url,"https://config.example/proxy.pac") && internet_saved.auto_dial && !strcmp(internet_saved.dial_entry,"ISP"));
+    du_set_text(du_get(&u,1841),"http://user:secret@config.example/pac");typed(1841);setting_click(1704);
+    assert(!strcmp(internet_saved.pac_url,"https://config.example/proxy.pac"));
+    du_set_text(du_get(&u,1841),internet_saved.pac_url);typed(1841);
+    du_get(&u,1844)->value=1;typed(1844);setting_click(1704);assert(internet_saved.work_offline);
+    setting_click(1720);setting_click(1845);assert(u.dialog.id==18900);
+    u.dialog.items[4].value=3;du_set_text(&u.dialog.items[6],"/Documents/BrowserCache");du_set_text(&u.dialog.items[8],"8");
+    assert(!u.dialog.accept(&u,0,u.dialog.accept_ctx));du_dialog_close(&u);setting_click(1704);
+    assert(internet_saved.cache_check==3 && internet_saved.cache_mb==8 && !strcmp(internet_saved.cache_folder,"/Documents/BrowserCache"));
+    cp_detach(&a);puts("PASS Internet Properties: home/proxy/cache, PAC credential rejection, automatic DUN entry, offline mode, cache folder/recheck/quota Apply");
 }
 /* fx-bc-nw5: the remaining IE 5 Internet Options: Use Default/Blank, Colors,
  * Fonts, Languages, Accessibility, Security Reset levels and Logon, LAN

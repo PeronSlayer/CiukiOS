@@ -32,6 +32,8 @@ class DesktopV3Tests(unittest.TestCase):
         result = subprocess.run([str(binary), str(portrait), str(out)], env=env, capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn('PASS fx-ddraw8 LEASE_EVENT', result.stdout)
+        self.assertIn('RESULT fx-w32resize desktop failures=0', result.stdout)   # fx-w32resize
+        self.assertIn('PASS fx-w32resize desktop:', result.stdout)
         self.assertIn('PASS fx-mouseaccel volatile mouse tuple/speed', result.stdout)
         self.assertIn('PASS fx-mouseaccel normal/shutdown motion:', result.stdout)
         self.assertIn('PASS fx-mouseaccel desktop logon/lock gate:', result.stdout)
@@ -47,6 +49,9 @@ class DesktopV3Tests(unittest.TestCase):
         self.assertIn('PASS fx-alttab round 2 Worms:', result.stdout)
         self.assertIn('PASS fx-q3tab Quake III\'s hidden console', result.stdout)
         self.assertIn('PASS fx-q3tab activation class', result.stdout)
+        self.assertIn('PASS fx-deskfocus desktop: capture, clip, relative and hidden pointer kept across windows of the same program', result.stdout)   # fx-deskfocus
+        self.assertIn('PASS fx-deskfocus round 2 desktop: the pointer state follows the thread input', result.stdout)   # fx-deskfocus round 2
+        self.assertIn('PASS fx-deskfocus round 3 desktop: a capture asked by a background thread input is accepted and dormant', result.stdout)   # fx-deskfocus round 3
         self.assertIn('PASS fx-sshchk round 5 SETTING_CHANGED', result.stdout)
         self.assertIn('PASS fx-sshchk round 6 SETTING_CHANGED from a Win32 broadcast', result.stdout)
         self.assertIn('PASS fx-sshchk round 7 SETTING_CHANGED topics', result.stdout)
@@ -55,11 +60,13 @@ class DesktopV3Tests(unittest.TestCase):
         self.assertIn('PASS fx-ghl: a program that reads nothing', result.stdout)
         self.assertIn('PASS fx-t23logs X1 desktop:', result.stdout)
         self.assertIn('PASS fx-xprocwin round 2 foreground lock', result.stdout)
+        self.assertIn('PASS fx-hlupd12u foreground: a program the shell started', result.stdout)
         self.assertIn('PASS fx-xprocwin round 3: programs\' Win32 menus are active menus', result.stdout)
         self.assertIn('PASS fx-xprocwin round 4: USER\'s caption frame is the desktop\'s at 96/120/144 DPI', result.stdout)
         self.assertIn('PASS fx-xprocwin round 5: a program\'s SPI appearance write is mapped back', result.stdout)
         self.assertIn('PASS fx-wormsmouse round 6 desktop: an accepted DESK_V3_WARP is answered with the window at the new position', result.stdout)
         self.assertIn('PASS fx-wormsmouse round 7 desktop: DESK_V3_WINDOW_AT below a window passed over answers the next window down the desktop', result.stdout)
+        self.assertIn('PASS fx-wormsupd12u desktop: the holder\'s own lease release (a mode change) keeps its capture and its route, resets its clip; Alt+Tab releases it', result.stdout)
         (ROOT / 'build/codex/f5-09-v3.log').write_text(result.stdout + result.stderr)
         record = {}
         for theme in ('ciuki-blue', 'platinum'):

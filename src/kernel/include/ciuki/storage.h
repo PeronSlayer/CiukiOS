@@ -174,6 +174,11 @@ struct storage {
     uint32_t sequence, writer_ticks;
     uint32_t hold_reported[26]; /* fx-23: hold start (+1) already named by storage_hold_watch */
     int writer_error;
+    /* fx-quiesce: the last "[storage] writeback drained" record (its serial
+     * ticket, time and count); final once Shut Down published its own. */
+    uint64_t drained_ticket;
+    uint32_t drained_ms, drained_seq;
+    bool drained_final;
     /* f9-01 Setup mode (cd-setup-plan.md 3.2/3.3): every ATA volume stays
      * read-only; C: is the boot CD's image view, D: its ISO 9660 tree. */
     bool setup_mode;

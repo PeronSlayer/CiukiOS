@@ -1,4 +1,8 @@
 /* SPDX-License-Identifier: GPL-2.0-only
+ * fx-ddxnouveau Round 4: nv2d_nv61_start is the production DRM/KMS DDX
+ * activation, lending this same owner and publishing a pinned front BO.
+ * The historical rendering-only probe path described below remains for
+ * diagnostics; the production path starts the DDX before publication.
  * fx-nv30 rounds 3-4: the nv2d owner's platform for the Linux 6.1.100 nouveau
  * module (nouveau61/, docs/design/f7-family-nvidia-nv30.md decisions D1-D3,
  * D8, D9 and sections 15.4 and 16). nv2d stays the display owner of every
@@ -69,6 +73,7 @@
 #include <ciuki/kernel.h>
 #include <ciuki/cpu.h>
 #include <ciuki/mm.h>
+#include <ciuki/kpages.h>
 #include <ciuki/ledger.h>
 #include <ciuki/desktop.h>
 #include <ciuki/fbdev.h>
@@ -83,6 +88,8 @@
 #include "../drm/drm.h"              /* round 8: drm_close_excluded (owner stop) */
 #include "../render3d_probe_worker.h"  /* round 10: the bind after the desktop's first frame */
 #include "../attempt_session.h"        /* round 10: the ASD session marker of the bind */
+#include "ddx/nouveau_port.h"
+#include "ddx/drm_linux.h"
 
 /* adapter.c: the owner's state and lending path (shared with mesa_platform.c). */
 struct nv2d_mesa_view { struct nv2d *engine; struct fb_device fb; uint32_t bar0, bar1, bar1_bytes, vram_bytes; uint16_t device; };
@@ -174,6 +181,14 @@ static struct {
     struct vfs *marker_vfs;
     uint64_t (*now)(void *);
     void *now_ctx;
+    /* Production DDX, on this owner's one DRM device (Round 4). */
+    bool display, published, ddx_idle;
+    struct xddx *ddx;
+    struct nouveau_ddx_drm drm;
+    struct xddx_services services;
+    struct fb_device front;
+    struct linuxdrm_bo_view present_view;
+    void *present_pin;                 /* retained with the view on release failure */
 } nv;
 
 static bool owner_valid(void)
@@ -640,6 +655,7 @@ static void owner_of(const struct nv61_config *c, struct linuxdrm_owner *o)
  * and is never used again (-EIO). */
 static int module_down(void)
 {
+    if (nv.ddx) return -EBUSY; /* its files/maps must end before device remove */
     int e = 0;
     if (nv.port) {
         e = nv61_unbind(nv.port);
@@ -660,6 +676,7 @@ static int module_down(void)
 }
 
 static int owner_stop(void *ctx);
+static int ddx_withdraw(void);
 
 /* The module bound to the board (round 10: bind_board, once per mode
  * generation), inside the caller's presenter section: the 2D owner
@@ -695,7 +712,8 @@ static int port_up(struct nv61_config *cfg, bool *lent, int *created)
          * kernel.c; fx-gpuplat round 5, one platform for every module): the
          * module's bind needs it (-ENODEV, "layer-absent", without). */
         e = linuxdrm_kernel_init();
-        if (!e) e = *created = nv61_bind(&io, cfg, &owner, &port);
+        if (!e) e = *created = nv.display ? nv61_bind_display(&io, cfg, &owner, &port) :
+                                           nv61_bind(&io, cfg, &owner, &port);
         if (!e) nv.port = port;
     }
     return e;
@@ -762,19 +780,170 @@ int nv2d_nv61_owner_stop(void)
             if (c) s->admission = false;
         }
     }
+    if (nv.display) {
+        int c = ddx_withdraw();
+        if (c) return stop_refused(c);
+    }
     nv.stopping = true;
     int e = module_down();             /* round 10: the module bound since the detection */
     nv.stopping = false;
     if (e && e != -EIO) return stop_refused(e);
+    if (nv.display && e) return stop_refused(e);
     if (nv.loaded) nv.r3.unloads++;
     nv.loaded = false;
     nv.owner.device = NULL;
+    nv.display = false;
     nv2d_mesa_unlend();                /* the 2D stop proves the engines stopped */
     klog("[3d] nouveau61 stop result=%d lost=%d", e, nv.lost);
     (void)bg_exit_request();           /* fx-kmod K2: a settled stop ends a bind worker still waiting for its frame */
     return 0;
 }
 static int owner_stop(void *ctx) { (void)ctx; return nv2d_nv61_owner_stop(); }
+
+/* No legacy register access is needed by the KMS DDX. Required X service
+ * callbacks refuse access; the actual KMS/channel/mapping calls use DRM. */
+static int ddx_map(void *ctx, enum xddx_map_kind kind, uint64_t phys, uint32_t bytes, void **out)
+{ (void)ctx; (void)kind; (void)phys; (void)bytes; *out=NULL; return -EOPNOTSUPP; }
+static void ddx_unmap(void *ctx, enum xddx_map_kind kind, void *p, uint32_t bytes)
+{ (void)ctx; (void)kind; (void)p; (void)bytes; }
+static uint32_t ddx_read(void *ctx, uint32_t at, unsigned width)
+{ (void)ctx; (void)at; (void)width; lose(); return UINT32_MAX; }
+static void ddx_write(void *ctx, uint32_t at, unsigned width, uint32_t value)
+{ (void)ctx; (void)at; (void)width; (void)value; lose(); }
+static uint8_t ddx_in(void *ctx, uint16_t p) { (void)ctx; (void)p; lose(); return 255; }
+static void ddx_out(void *ctx, uint16_t p, uint8_t v) { (void)ctx; (void)p; (void)v; lose(); }
+static void ddx_delay(void *ctx, unsigned us)
+{ (void)ctx; nv.view.engine->io.delay(nv.view.engine->io.ctx,us); }
+static uint64_t ddx_now(void *ctx) { (void)ctx; return nv.now ? nv.now(nv.now_ctx) : 0; }
+static void *ddx_alloc(void *ctx, size_t bytes)
+{ (void)ctx; return bytes<=KHEAP_MAX_REQUEST ? kmalloc(bytes) : kpages_alloc(bytes); }
+static void ddx_free(void *ctx, void *p, size_t bytes)
+{ (void)ctx; if (bytes<=KHEAP_MAX_REQUEST) kfree(p); else kpages_free(p,bytes); }
+static int ddx_quiesce(void *ctx) { (void)ctx; return nv.port && !nv.lost ? nv61_smoke(nv.port) : -EIO; }
+static int ddx_result(int e)
+{
+    if (e && e!=-EOPNOTSUPP && e!=-EINVAL) {
+        if (!nv.lost) klog("[accel] driver=nv2d nouveau_ddx fault=%d backing=retained",e);
+        lose();
+        nv.r3.last_error=e; nv.r3.reason="ddx_fault";
+        nv.view.engine->cpu_safe=false;
+        if (nv.consumer && !nv.consumer->quarantined) render3d_device_lost(nv.consumer);
+    }
+    return e;
+}
+static int ddx_sync(void *ctx)
+{
+    (void)ctx;
+    if (nv.view.engine) nv.view.engine->waits++;
+    nv.ddx_idle=false;
+    int e=nv.ddx && owner_valid() ? ddx_result(nouveau_ddx_sync(nv.ddx)) : -EIO;
+    nv.ddx_idle=!e;
+    return e;
+}
+static bool ddx_cpu(void *ctx) { (void)ctx; return nv.published && nv.ddx_idle && owner_valid(); }
+static unsigned ddx_caps(void *ctx) { (void)ctx; return nv.published && owner_valid() ? 1u : 0; }
+static int ddx_fill(void *ctx, const struct fb_rect *r, uint32_t pixel)
+{
+    (void)ctx;
+    if (!ddx_cpu(NULL)) return -EIO;
+    if (!r) return -EINVAL;
+    nv.ddx_idle=false; /* panic/console readers must see the in-flight writer */
+    int e=ddx_result(nouveau_ddx_fill(nv.ddx,r->x,r->y,r->width,r->height,pixel));
+    nv.ddx_idle=!e || e==-EOPNOTSUPP || e==-EINVAL;
+    if (!e) nv.view.engine->operations++;
+    return e;
+}
+static int ddx_copy(void *ctx, const struct fb_rect *r, int32_t x, int32_t y)
+{
+    (void)ctx;
+    if (!ddx_cpu(NULL)) return -EIO;
+    if (!r) return -EINVAL;
+    nv.ddx_idle=false;
+    int e=ddx_result(nouveau_ddx_copy(nv.ddx,r->x,r->y,x,y,r->width,r->height));
+    nv.ddx_idle=!e || e==-EOPNOTSUPP || e==-EINVAL;
+    if (!e) nv.view.engine->operations++;
+    return e;
+}
+static const struct accel_ops ddx_accel = {
+    .sync=ddx_sync, .copy_rect=ddx_copy, .fill_rect=ddx_fill, .stop=owner_stop,
+    .cpu_ready=ddx_cpu, .capabilities=ddx_caps
+};
+static const struct accel_ops *ddx_fallback(void)
+{ return nv.display && (nv.ddx || nv.lost) ? &ddx_accel : NULL; }
+
+/* Caller owns fbdev_accel_probe's presenter and drawing claim. KMS changes
+ * scanout only here; the original firmware view remains reserved for stop. */
+const struct accel_ops *nv2d_nv61_start(const struct fb_device *fb)
+{
+    if (!fb || nv.port || nv.ddx || nv.lost) return NULL;
+    nv.display=true; nv.generation=fb->generation;
+    nv.bar0_tail.handle=nv.ramin.handle=-1;
+    struct nv61_config cfg;
+    int created=-1; bool lent=false;
+    int e=port_up(&cfg,&lent,&created);
+    if (!e) {
+        nv.now=nv.view.engine->io.now; nv.now_ctx=nv.view.engine->io.ctx;
+        nv.drm=(struct nouveau_ddx_drm){.device=nv.port,.pci={.vendor=nv.pci->vendor,
+            .device=nv.pci->device,.revision=nv.pci->revision,.bus=nv.pci->bus,
+            .dev=nv.pci->dev,.func=nv.pci->fn,.primary=true,.bar0=nv.view.bar0}};
+        for (unsigned i=0;i<6;i++) { nv.drm.pci.bar[i]=cfg.bar_bus[i]; nv.drm.pci.bar_bytes[i]=cfg.bar_bytes[i]; }
+        nv.services=(struct xddx_services){.map=ddx_map,.unmap=ddx_unmap,.reg_read=ddx_read,
+            .reg_write=ddx_write,.port_in=ddx_in,.port_out=ddx_out,.delay_us=ddx_delay,
+            .now_us=ddx_now,.alloc=ddx_alloc,.free=ddx_free,.gpu_quiesce=ddx_quiesce,
+            .drm=&nouveau_ddx_drm_ops,.drm_ctx=&nv.drm};
+    }
+    struct nouveau_ddx_surface front={0};
+    if (!e) {
+        struct xddx_layout l={.bpp=fb->bpp,.depth=fb->red_size+fb->green_size+fb->blue_size,.pitch_pixels=fb->width};
+        struct xddx_mode m={.width=fb->width,.height=fb->height,.refresh=60};
+        e=nouveau_ddx_start(&nv.drm.pci,&nv.services,&l,&m,&nv.ddx,&front);
+    }
+    if (!e && (nv.lost || front.width!=fb->width || front.height!=fb->height || front.bpp!=fb->bpp ||
+        front.depth!=(uint32_t)(fb->red_size+fb->green_size+fb->blue_size) ||
+        front.offset<nv.heap_first || front.offset+front.bytes<front.offset ||
+        front.offset+front.bytes>(uint64_t)nv.heap_first+nv.heap_bytes ||
+        (uint64_t)nv.bar1_bus+front.offset+front.bytes>UINT32_MAX)) e=-EIO;
+    if (!e) {
+        nv.front=*fb; nv.front.phys=nv.bar1_bus+(uint32_t)front.offset;
+        nv.front.mapped=front.pixels; nv.front.pitch=front.pitch; nv.front.size=front.pitch*front.height;
+        for (unsigned y=0;y<fb->height;y++)
+            memcpy(nv.front.mapped+(size_t)y*nv.front.pitch,fb->mapped+(size_t)y*fb->pitch,fb->width*(fb->bpp/8));
+        e=fbdev_accel_scanout(fb->generation,&nv.front);
+        nv.published=!e;
+    }
+    if (!e) {
+        nv.ddx_idle=true;
+        nv.loaded=nv.qualified=nv.probed=true; nv.result=0;
+        nv.qualified_generation=nv.generation; nv.detected=nv.generation;
+        nv.owner.device=nv61_device(nv.port); nv.r3.loads++; nv.r3.reason="ddx_bound";
+        return &ddx_accel;
+    }
+    nv.result=e; nv.r3.last_error=e; nv.r3.load_failures++; nv.failed=nv.generation;
+    if (nv.ddx && nouveau_ddx_destroy(nv.ddx)) lose();
+    else nv.ddx=NULL;
+    if (!nv.lost && !module_down()) { nv.display=false; nv2d_mesa_unlend(); }
+    else { lose(); if (nv.view.engine) nv.view.engine->cpu_safe=false; }
+    return NULL;
+}
+
+static int ddx_withdraw(void)
+{
+    if (!nv.ddx) return nv.lost ? -EIO : 0;
+    int e=ddx_sync(NULL);
+    if (e) return e;
+    if (nv.published) {
+        const struct fb_device *old=&nv.view.fb;
+        for (unsigned y=0;y<old->height;y++)
+            memcpy(old->mapped+(size_t)y*old->pitch,nv.front.mapped+(size_t)y*nv.front.pitch,old->width*(old->bpp/8));
+        e=fbdev_accel_scanout(nv.generation,NULL);
+        if (e) return e;
+        nv.published=false;
+    }
+    e=nouveau_ddx_destroy(nv.ddx);
+    if (e) return ddx_result(e);
+    nv.ddx=NULL;
+    return 0;
+}
 
 /* ---- round 10: the bind at detection (design 22.1) -------------------------
  * Linux binds nouveau once, when its PCI driver is registered and the
@@ -1047,6 +1216,7 @@ static int lease_layout(void *ctx, const struct render3d_service *s, const struc
         a->width > NV61_LAYOUT_MAX || a->height > NV61_LAYOUT_MAX) return -EINVAL;
     /* PRESENT copies only the mode's pixel size. */
     if ((a->format != 32 && a->format != 16) || a->format != fb->bpp ||
+        (a->format == 16 && fb->green_size != 6) ||
         (a->levels != 0 && a->levels != 16 && a->levels != 24)) return -EOPNOTSUPP;
     *info = (struct ciuki_drm_info){ .version = CIUKI_DRM_VERSION, .driver = NV61_GALLIUM_FAMILY,
                                      .chipset = nv.view.device, .generation = s->generation,
@@ -1070,34 +1240,49 @@ static int present_bo(void *ctx, struct linuxdrm_file *file, const struct ciuki_
                       const struct ciuki_drm_info *lease)
 {
     (void)ctx;
-    const struct fb_device *fb = &nv.view.fb;
+    const struct fb_device *fb = nv.published ? &nv.front : &nv.view.fb;
     if (!nv.loaded || nv.lost || !nv.port || !fb->mapped || fb->windowed || fb->generation != lease->generation)
         return -ENODEV;
     if (!r->width || !r->height || r->width > lease->width || r->height > lease->height || r->cpp * 8u != fb->bpp)
         return -EINVAL;
     struct { uint32_t handle, flags; } prep = { r->handle, 0 };
     int e = linuxdrm_ioctl(file, NV61_GEM_CPU_PREP, &prep, sizeof(prep), (uintptr_t)&prep, NULL);
+    struct linuxdrm_bo_view local_view = {0}, *view = &local_view;
     void *pin = NULL;
     if (!e) e = nv61_cpu_reach(nv.port, file, r->handle, &pin);
-    struct linuxdrm_bo_view view;
-    if (!e) e = linuxdrm_ciuki_present_view(file, r, &view);
-    if (e) {
-        if (pin) nv61_cpu_release(nv.port, pin);
-        nv.r3.present_failures++;
-        if (e == -EIO || e == -ETIMEDOUT) { nv.r3.last_error = e; lose(); }
-        return e;
-    }
-    e = fbdev_render3d_enter(lease->generation);
+    if (!e) e = linuxdrm_ciuki_present_view(file, r, view);
+    int view_error = e;
     if (!e) {
-        uint32_t rows = r->height < fb->height ? r->height : fb->height;
-        uint32_t bytes = (r->width < fb->width ? r->width : fb->width) * r->cpp;
-        const uint8_t *src = (const uint8_t *)view.pixels + r->offset;
-        for (uint32_t y = 0; y < rows; y++)
-            memcpy(fb->mapped + (size_t)y * fb->pitch, src + (size_t)y * r->pitch, bytes);
-        fbdev_render3d_leave();
+        e = fbdev_render3d_enter(lease->generation);
+        if (!e) {
+            if (nv.ddx) e = ddx_sync(NULL);
+            uint32_t rows = r->height < fb->height ? r->height : fb->height;
+            uint32_t bytes = (r->width < fb->width ? r->width : fb->width) * r->cpp;
+            const uint8_t *src = (const uint8_t *)view->pixels + r->offset;
+            for (uint32_t y = 0; !e && y < rows; y++)
+                memcpy(fb->mapped + (size_t)y * fb->pitch, src + (size_t)y * r->pitch, bytes);
+            fbdev_render3d_leave();
+        }
     }
-    linuxdrm_ciuki_present_view_end(file, &view);
-    nv61_cpu_release(nv.port, pin);
+    int release_error = 0;
+    if (view_error && (view->pixels || view->priv[0])) release_error = view_error;
+    else if (view->pixels) release_error = linuxdrm_ciuki_present_view_end(file, view);
+    else if (view->priv[0]) release_error = -EIO;
+    if (!release_error && pin) {
+        release_error = nv61_cpu_release_checked(nv.port, pin);
+        if (!release_error) pin = NULL;
+    }
+    if (release_error) {
+        /* An uncompleted release keeps the record and backing for containment. */
+        nv.present_view = *view;
+        nv.present_pin = pin;
+        e = release_error;
+        nv.r3.last_error = e;
+        lose();
+    } else if (e == -EIO || e == -ETIMEDOUT) {
+        nv.r3.last_error = e;
+        lose();
+    }
     if (e) nv.r3.present_failures++;
     else nv.r3.presents++;
     return e;
@@ -1216,6 +1401,7 @@ void nv2d_nv61_module_release(void);
 static const struct nv2d_nv61_operations nv61_operations = {
     .backend = nv2d_nv61_backend, .detected = nv2d_nv61_detected, .desktop_presented = nv2d_nv61_desktop_presented,
     .bind_vfs = nv2d_nv61_bind_vfs, .probe = nv2d_nv61_probe, .module_release = nv2d_nv61_module_release,
+    .start = nv2d_nv61_start, .fallback = ddx_fallback,
 };
 const struct nv2d_nv61_operations *const nv2d_nv61_port = &nv61_operations;
 /* fx-kmod K2 (KM10.5): NVIDIA.CKM's exit returns the port's kernel MMIO windows (claim slots, the
@@ -1224,7 +1410,7 @@ void nv2d_nv61_module_release(void)
 {
     struct claim *slots[] = {&nv.bar0_tail, &nv.ramin};
     (void)bg_join(1000);   /* fx-kmod K2 (lane unbind): the bind worker has left and is reaped */
-    if (nv.port || nv.loaded || nv.heap || nv.io.live) return;
+    if (nv.port || nv.ddx || nv.published || nv.loaded || nv.heap || nv.io.live) return;
     for (unsigned i = 0; i < 2; i++) if (slots[i]->handle >= 0 && slots[i]->mapping) return;
     for (unsigned i = 0; i < 2; i++) {
         if (slots[i]->window) vmm_release_mmio(slots[i]->window, slots[i]->capacity);

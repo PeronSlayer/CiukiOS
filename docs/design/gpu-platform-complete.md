@@ -3657,3 +3657,52 @@ conversion for USERPTR. put_page releases a user pin when its page is a
 user-memory record; the ordinary allocated-page refusal is unchanged. No
 upstream layer byte changes. See f7-family-radeon-r300.md section 18 for
 sources, the family-specific GUP adapters and the listed Radeon error patch.
+
+
+## 25. fx-i915 Round 12 layer integration
+
+The reversible `linuxdrm_device_hold` retains files and VMAs and returns
+`-EBUSY` before open, ioctl (including GEM_CLOSE), close, mmap, VMA close
+or a mapping fault can enter the module. An outstanding kernel BO view
+refuses the hold; shrinking retains the device's resources while held.
+The owner's `linuxdrm_call` can suspend/resume it. Permanent quarantine
+supersedes the hold and preserves the layer's containment/teardown policy.
+The hold does not mask the owner's interrupts: upstream resume needs them
+before modesetting. The family suppresses them during firmware ownership.
+
+An optional pair of `linuxdrm_owner.operation_begin/operation_end` hooks
+excludes CPU console drawing around an outer thread operation, its queued
+work and RCU completions; interrupt frames do not call these hooks. i915
+uses this for hotplug, lastclose and explicit mode changes. The registered
+console provider is a retained module pointer (`display_slot`); its callers
+pin the display binding. Provider work takes the existing DRM reservation;
+a stop holding the presenter uses `w32_render3d_try_locked` and refuses
+rather than waiting for another reservation holder.
+
+The built-in system, unbound, long and high-priority queues have distinct
+identities. Flush takes the queue's enqueue sequence at entry, so work
+requeued afterwards waits for the next flush. Destroy drains chained work;
+a queue that fails to drain within the existing bound is retained. A work
+item marked `ldrm_work_after_locks` defers before callback entry. No mutex
+acquisition restarts a callback or discards a nested flush. The adapter's
+render-node selection for DRIVER_RENDER was already present in the merged
+integration; the primary path remains for other drivers.
+
+References: [Linux workqueues](https://docs.kernel.org/6.1/core-api/workqueue.html),
+[render nodes](https://docs.kernel.org/6.1/gpu/drm-uapi.html#render-nodes),
+[DRM kernel clients](https://www.kernel.org/doc/html/v6.1/gpu/drm-client.html).
+The i915 owner contract and test evidence are in section 23 of
+[f7-family-intel-gen2-gen3.md](f7-family-intel-gen2-gen3.md).
+
+### 25.1 Round 13 hold correction
+
+Taking the hold also synchronously revokes the device's installed client
+PTEs through the existing platform `unmap` callback, while retaining VMAs
+and files. The hold is visible before revocation, so neither cached-frame
+accessor may repopulate a PTE: both resolve through `linuxdrm_map_pages`.
+The mapping list is protected by the existing service reservation; interrupts
+remain excluded during hold admission and revocation. Without `unmap`, a
+device with live mappings refuses the hold with `-EOPNOTSUPP`. Release only
+reopens the fault path. This follows the CPU-PTE revocation and refault
+semantics in Linux 6.1.100 `i915_gem_object_release_mmap_gtt` and its
+[GEM documentation](https://docs.kernel.org/6.1/gpu/drm-mm.html).

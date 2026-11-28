@@ -391,7 +391,27 @@ static void flush_all(void)
 static void event(unsigned type,int code,int value,int value2)
 { struct ciuki_input_event e={.type=type,.code=code,.value=value,.value2=value2}; desk_input(&d,&e); }
 static void pointer(int x,int y)
-{ event(CIUKI_INPUT_MOTION,0,x-d.mouse_x,y-d.mouse_y); }
+{
+    /* Screen-pixel destinations, using the same unscaled motion as MouseKeys.
+     * Relative hardware counts instead undergo Windows pointer acceleration. */
+    struct ciuki_input_event e={.type=CIUKI_INPUT_MOTION,.source=DESK_ACCESS_SOURCE,
+                               .value=x-d.mouse_x,.value2=y-d.mouse_y};
+    desk_input(&d,&e);
+}
+static void test_motion_profiles(void)
+{
+    for (int gate=0;gate<=1;gate++) {
+        setup(640,480); d.sh.gate=gate; desk_shell_enable(&d);
+        assert(d.sh.cfg.mouse_threshold1==6 && d.sh.cfg.mouse_threshold2==10 &&
+               d.sh.cfg.mouse_spi_speed==10 && d.sh.cfg.mouse_acceleration==!gate);
+        int x=d.mouse_x,y=d.mouse_y;
+        event(CIUKI_INPUT_MOTION,0,13,-13);
+        assert(d.mouse_x==x+(gate ? 13 : 26) && d.mouse_y==y-(gate ? 13 : 26));
+        pointer(123,145); assert(d.mouse_x==123 && d.mouse_y==145);
+        cleanup(); free(d.sh.autoplay.workspace); d.sh.autoplay.workspace=NULL;
+    }
+    puts("PASS pointer profiles: normal sessions accelerate hardware counts, runtime gate is linear, pixel helpers land exactly");
+}
 static void test_resize_title_buttons(void)
 {
     setup(800,600);desk_shell_enable(&d);
@@ -2629,7 +2649,7 @@ int main(void)
     test_web_desktop_layer();
     test_creation_typeahead();
     test_joystick_broker();
-    test_protocol(); test_titles(); test_folder_windows(); test_cursor_requests(); test_resize_protocol(); test_damage();
+    test_protocol(); test_motion_profiles(); test_titles(); test_folder_windows(); test_cursor_requests(); test_resize_protocol(); test_damage();
     test_resize(); test_resize_title_buttons(); test_input(); test_modkeys(); test_console_typing(); test_lifecycle(); test_ping_receive_budget();
     test_compositor(); test_icon_full_label(); test_icon_typeahead_run(); test_shell(); test_rclick(); test_media_shell(); test_graphics_menu();
     test_graphics_service(); test_native_lease(); test_menu(); test_ide_launch(); test_note_wordpad(); test_mail_send(); test_mail_url_open(); test_wordpad_media_launch(); test_sharing_launch(); test_terminal(); test_dos_pipe(); test_dos_run();

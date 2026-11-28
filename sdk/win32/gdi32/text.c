@@ -279,7 +279,10 @@ int gdi_text(HDC h, int x, int y, unsigned flags, const RECT *rect,
       return 0;
     }
     pen += kern;
-    compose(d, &g, x + round26((int)pen), baseline, clip);
+    /* Mirroring changes the run's origin/direction; Latin glyphs remain
+     * readable. Device layout never reflects a glyph bitmap itself. */
+    int glyph_x=(d->s.layout & 1) ? x+width-round26((int)pen+g.advance)-2*g.left : x+round26((int)pen);
+    compose(d, &g, glyph_x, baseline, clip);
     if (dx)
       for (unsigned i = before; i < at; i++)
         pen += (int64_t)dx[i] * 64;

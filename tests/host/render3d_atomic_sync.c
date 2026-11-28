@@ -46,3 +46,5 @@ void task_io_completed(struct task *t) { (void)t; }
 void task_set_inherited(struct task *t, unsigned priority) { (void)t; (void)priority; }
 void task_set_share_lent(struct task *t, bool lent) { (void)t; (void)lent; }
 bool kwork_queue(kwork_fn fn, void *arg) { (void)fn; (void)arg; return true; }
+/* fx-irqchain: the timer service is a latch (work.h); not run here, as its ring entry was not. */
+void kwork_latch_raise(struct kwork_latch *latch) { (void)latch; }

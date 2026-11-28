@@ -150,7 +150,31 @@ static void request_writeback(struct block_cache *c, struct cache_device *s) {
 }
 static void lru_unlink(struct block_cache *, struct cache_block *);
 static void lru_newest(struct block_cache *, struct cache_block *);
+/* Phase images use clean, exclusively pinned slots of the existing data pool.
+ * Their hash_next links are private while dev == NULL. They cannot be victims,
+ * trimmed or converted, and all phase images count as dirty-credit debt. */
+static uint8_t *phase_data(struct cache_block *b, unsigned stage) {
+    if (!b->phased || stage==CACHE_HINT) return b->data;
+    struct cache_block *p=b->phase;
+    for (unsigned i=1;i<stage;i++) p=p->hash_next;
+    return p->data;
+}
+static void phase_release(struct block_cache *c, struct cache_block *b) {
+    struct cache_device *s=b->dev && !b->invalid ? device(c,b->dev) : 0;
+    if (!b->phased) return;
+    while (b->phase) {
+        struct cache_block *p=b->phase; b->phase=p->hash_next;
+        p->hash_next=0; p->pins=0;
+        c->phase_bytes-=512;
+        if (s && !b->invalid && s->generation==b->generation && s->phase_bytes>=512) s->phase_bytes-=512;
+    }
+    b->phase_pending=b->phase_used=0; b->phased=false; b->prepared=false; b->order=0;
+}
 static void clean(struct block_cache *c, struct cache_block *b) {
+    if (b->phased && b->pins && !b->invalid) {
+        for (unsigned i=CACHE_RETIRE;i<CACHE_HINT;i++) memcpy(phase_data(b,i),b->data,512);
+        b->phase_pending=b->phase_used=0;
+    } else phase_release(c,b);
     if (!b->dirty) return;
     /* Invalidation already removed the old generation's accounting. */
     if (!b->invalid) {
@@ -194,20 +218,54 @@ static void scan_service(unsigned *work);
 static int barrier(struct block_cache *, struct blkdev *, struct cache_completion *, uint64_t *, bool);
 static bool ordered_due(const struct cache_device *s, uint32_t now) {
     return s->ordered_pending && (s->ordered_bytes>=CACHE_ORDERED_BYTES ||
-        (uint32_t)(now-s->ordered_since)>=CACHE_DIRTY_AGE_MS);
+        s->requested || (uint32_t)(now-s->ordered_since)>=cache_dirty_age());
 }
 static bool stage_ready(const struct cache_device *s, const struct cache_block *b) {
+    if (b->phased) return s && s->barrier_active && (b->phase_pending&(1u<<s->ordered_drain));
     return b->ordered_stage<=CACHE_DATA || (s && s->barrier_active && b->ordered_stage<=s->ordered_drain);
 }
 static void ordered_accept(struct block_cache *c, struct cache_device *s,
                            struct cache_block *b, unsigned stage) {
     if (!s->ordered_pending) {
-        s->ordered_pending=true; s->ordered_since=fs_now_ms(); s->ordered_group=b->order;
+        s->ordered_pending=true; s->ordered_since=fs_now_ms(); s->ordered_group=b->phased ? s->frontier : b->order;
     }
+    s->ordered_used|=(uint16_t)(1u<<stage);
     if (stage>b->ordered_stage) b->ordered_stage=(uint8_t)stage;
     if (stage==CACHE_DATA && s->ordered_bytes<=UINT32_MAX-b->sector_size)
         s->ordered_bytes+=b->sector_size;
-    schedule_writeback(c,s->ordered_since+CACHE_DIRTY_AGE_MS);
+    schedule_writeback(c,s->ordered_since+cache_dirty_age());
+}
+/* Cumulative images: patch only this publication's fields into its phase and
+ * every successor. Directory ownership is a whole 32-byte record; nibble
+ * merging preserves independent FAT12 entries and FAT32 reserved high bits. */
+static unsigned phase_publish(struct cache_block *b, const uint8_t *data, unsigned stage) {
+    bool retirement=false;
+    if (b->phased) {
+        uint8_t *prefix[CACHE_HINT];
+        struct cache_block *image=b->phase;
+        for (unsigned p=1;p<CACHE_HINT;p++,image=image->hash_next) prefix[p]=image->data;
+        for (unsigned off=0;off<512;) {
+            unsigned n=(stage==CACHE_RETIRE || stage==CACHE_NAMES || stage==CACHE_DIRECTORY) ? 32 : 1;
+            if (memcmp(b->data+off,data+off,n)) for (unsigned p=stage;p<CACHE_HINT;p++) {
+                uint8_t *dst=prefix[p]+off;
+                /* Retiring a never-published owner must not turn the disk's
+                 * 00 terminator into E5 and expose uninitialized later slots. */
+                if (stage==CACHE_RETIRE && p<CACHE_DIRECTORY && !dst[0]) continue;
+                if (stage==CACHE_RETIRE && p<CACHE_DIRECTORY) retirement=true;
+                if (n==32) memcpy(dst,data+off,n);
+                else {
+                    uint8_t delta=b->data[off]^data[off];
+                    uint8_t mask=(uint8_t)((delta&15 ? 15 : 0)|(delta&240 ? 240 : 0));
+                    *dst=(uint8_t)((*dst&~mask)|(data[off]&mask));
+                }
+            }
+            off+=n;
+        }
+        if (stage==CACHE_RETIRE && !retirement) stage=CACHE_DIRECTORY;
+        b->phase_pending|=(uint16_t)(1u<<stage);
+        b->phase_used|=(uint16_t)(1u<<stage);
+    }
+    memcpy(b->data,data,b->sector_size); return stage;
 }
 static struct cache_fill *filling(struct block_cache *c, struct blkdev *d, uint64_t lba) {
     unsigned work=0;
@@ -276,6 +334,7 @@ static void unhash(struct block_cache *, struct cache_block *);
 static int write_block(struct block_cache *c, struct cache_block *b) {
     if (b->busy) { int e=wait_block(c,b); if (e) return e; }
     if (!b->dirty) return 0;
+    if (b->phased) return -FS_EBUSY;
     if (c->refresh) c->refresh(c->refresh_ctx,b->dev);
     struct blkdev *d=b->dev;
     struct cache_device *s=device(c,d);
@@ -375,6 +434,8 @@ static void lru_oldest(struct block_cache *c, struct cache_block *b) {
 static void mark_dirty(struct block_cache *c, struct cache_block *b) {
     if (b->dirty) return;
     lru_unlink(c,b); b->dirty=true; lru_newest(c,b);
+    uint32_t debt=c->dirty_bytes+c->phase_bytes;
+    if (debt>c->dirty_peak) c->dirty_peak=debt;
 }
 static void touch(struct block_cache *c, struct cache_block *b) {
     if (b->dirty || c->lru[cls(b)].newest==b) return;
@@ -524,9 +585,15 @@ retry:
             if (x->busy || x->waiters || x->pins || page_pinned(x->data)) { pending=true; continue; }
             struct cache_device *owner=x->dirty ? device(c,x->dev) : 0;
             if (!x->dirty) { b=x; break; }
-            if (owner && !owner->error && stage_ready(owner,x)) { dirty=x; break; }
-            else if (owner && !owner->error && ordered_due(owner,fs_now_ms())) {
-                int e=barrier(c,x->dev,0,0,false); if (e) return e; goto retry;
+            if (owner && !owner->error && !x->phased && stage_ready(owner,x)) { dirty=x; break; }
+            else if (owner && !owner->error && owner->ordered_pending) {
+                if (read) {
+                    /* A reader never issues dependent metadata. The live
+                     * worker owns the early pressure checkpoint. */
+                    request_writeback(c,owner); pending|=c->writer_online;
+                } else {
+                    int e=barrier(c,x->dev,0,0,false); if (e) return e; goto retry;
+                }
             }
             else if (owner && owner->error) blocked=owner->error;
         }
@@ -1259,6 +1326,7 @@ static void release_locked(struct cache_reservation *r) {
             if (same) s->reserved_bytes-=b->sector_size;
         }
         b->pins=0;
+        if (b->phased && !b->phase_used) phase_release(c,b);
         if (b->invalid && !b->busy) { clean(c,b); unhash(c,b); }
         /* Filled from an image but never published: the bytes were never
          * accepted, so the slot must not survive as a clean cached copy. */
@@ -1315,8 +1383,8 @@ int cache_reserve(struct block_cache *c, struct blkdev *d,
     /* Admission may assist a stalled writer, but never owns a VFS guard.
      * No credit-only deadlock: a competing reservation may be retried. */
     while (!(e=reservation_status(r,0)) &&
-           (c->dirty_bytes+c->reserved_bytes+bytes>2*c->dirty_budget ||
-            s->dirty_bytes+s->reserved_bytes+bytes>2*c->dirty_budget)) {
+           (c->dirty_bytes+c->phase_bytes+c->reserved_bytes+bytes>2*c->dirty_budget ||
+            s->dirty_bytes+s->phase_bytes+s->reserved_bytes+bytes>2*c->dirty_budget)) {
         if ((e=fs_request_check())) break;
         struct cache_device *debt=0;
         for (unsigned i=0;i<CACHE_DEVICES;i++) if (c->devices[i].dirty_bytes && !c->devices[i].error) {
@@ -1328,7 +1396,7 @@ int cache_reserve(struct block_cache *c, struct blkdev *d,
         e=write_batch(c,debt->dev,&flushed);
         if (e) break;
         if (!flushed) {
-            if (ordered_due(debt,fs_now_ms())) e=barrier(c,debt->dev,0,0,false);
+            if (debt->ordered_pending) e=barrier(c,debt->dev,0,0,false);
             else wait_changed(c,CACHE_CLEAN_WAIT_MS);
             if (e) break;
         }
@@ -1357,6 +1425,117 @@ int cache_reserve(struct block_cache *c, struct blkdev *d,
     if (e) release_locked(r);
     fs_lock_drop(&c->lock); return e;
 }
+int cache_reserve_ordered(struct block_cache *c, struct blkdev *d,
+                          const struct cache_reserve_sector *set, unsigned count,
+                          struct cache_reservation *r, enum cache_ordered_stage stage) {
+    if (!c || !d || !set || !r || !count || count>CACHE_RESERVE_MAX) return -FS_EINVAL;
+    bool prepare=stage==CACHE_INIT, prepared=stage==CACHE_PREPARED;
+    if (prepare || prepared) stage=CACHE_DATA;
+    if (stage<CACHE_RETIRE || stage>CACHE_HINT || d->sector_size!=512) return -FS_EINVAL;
+    for (;;) {
+        int e=cache_reserve(c,d,set,count,r); if (e) return e;
+        fs_lock_take(&c->lock);
+        struct cache_device *s=0; e=reservation_status(r,&s);
+        unsigned needed=0;
+        if (!e && (s->barrier_active || s->barrier_pending)) e=-FS_EAGAIN;
+        if (!e && (stage!=CACHE_DATA || prepare || prepared)) for (unsigned i=0;i<count;i++) if (!r->blocks[i]->phased) needed+=CACHE_HINT-1;
+        if (!e && needed*512u+count*512u>2*c->dirty_budget) e=-FS_ENOSPC;
+        if (!e && (c->dirty_bytes+c->reserved_bytes+c->phase_bytes+needed*512u>2*c->dirty_budget ||
+                    s->dirty_bytes+s->reserved_bytes+s->phase_bytes+needed*512u>2*c->dirty_budget)) e=-FS_EAGAIN;
+        struct cache_block *spare[CACHE_RESERVE_MAX*(CACHE_HINT-1)];
+        unsigned available=0, work=0;
+        if (!e) for (struct cache_block *b=first_block(c);b && available<needed;b=next_block(c,b)) {
+            if (b->capacity==512 && !b->dirty && !b->pins && !b->busy && !b->waiters && !page_pinned(b->data)) {
+                b->pins=1; spare[available++]=b;
+            }
+            scan_service(&work);
+        }
+        if (!e && available<needed) e=-FS_EAGAIN;
+        if (e) while (available) spare[--available]->pins=0;
+        if (!e && needed) for (unsigned i=0;i<count;i++) {
+            struct cache_block *b=r->blocks[i]; if (b->phased) continue;
+            b->phased=true; b->phase=0;
+            for (unsigned j=1;j<CACHE_HINT;j++) {
+                struct cache_block *p=spare[--available];
+                unhash(c,p); memcpy(p->data,b->data,512);
+                p->hash_next=b->phase; b->phase=p;
+                c->phase_bytes+=512; s->phase_bytes+=512;
+            }
+            if (b->dirty) { b->phase_pending=(uint16_t)(1u<<(b->ordered_stage ? b->ordered_stage : CACHE_DATA)); b->phase_used=b->phase_pending; s->ordered_used|=b->phase_pending; }
+        }
+        if (c->phase_bytes>c->phase_peak) c->phase_peak=c->phase_bytes;
+        if (!e) { r->ordered_stage=(uint8_t)(prepare ? CACHE_INIT : stage); r->prepared=prepared; fs_lock_drop(&c->lock); return 0; }
+        release_locked(r);
+        if (e==-FS_EAGAIN && s && s->barrier_active) {
+            e=fs_event_wait_request(&c->changed,&c->lock,VFS_WAIT_CACHE);
+            fs_lock_drop(&c->lock);
+            if (e) return e;
+            continue;
+        }
+        if (e==-FS_EAGAIN) {
+            /* No pins or namespace guard survive this early finite checkpoint.
+             * A small/full cache drains existing debt before accepting more. */
+            bool progress=false;
+            for (unsigned i=0;i<CACHE_DEVICES && !progress;i++) {
+                struct cache_device *debt=&c->devices[i];
+                if (!debt->dev || debt->barrier_active || debt->error) continue;
+                if (debt->ordered_pending || debt->barrier_pending) {
+                    e=barrier(c,debt->dev,0,0,debt->barrier_pending); progress=true;
+                } else if (debt->dirty_bytes) {
+                    uint32_t flushed=0; e=write_batch(c,debt->dev,&flushed); progress=flushed!=0;
+                }
+            }
+            if (!progress && !e) e=-FS_ENOMEM;
+            if (!progress && e==-FS_EAGAIN) e=-FS_ENOMEM;
+        }
+        fs_lock_drop(&c->lock);
+        if (e && e!=-FS_EAGAIN) return e;
+    }
+}
+/* Entry ranges are bits relative to lba, so FAT12's split entry and reserved
+ * FAT32 high nibble keep their exact ownership. No transport or allocation. */
+bool cache_reclaim_held(struct block_cache *c, struct blkdev *d, uint64_t lba, unsigned bit, unsigned bits) {
+    bool held=false; fs_lock_take(&c->lock);
+    for (unsigned i=0;i<bits;i++) {
+        unsigned at=bit+i; struct cache_block *b=find(c,d,lba+at/4096);
+        if (b && b->phased && (b->phase_used&(1u<<CACHE_RECLAIM)) &&
+            ((phase_data(b,CACHE_DIRECTORY)[(at%4096)/8]>>(at%8))&1)) { held=true; break; }
+    }
+    fs_lock_drop(&c->lock); return held;
+}
+static uint32_t phase_entry(struct block_cache *c,struct blkdev *d,uint64_t fat,uint32_t cl,unsigned type,bool before) {
+    uint32_t off=type==12 ? cl+cl/2 : cl*(type/8), value=0;
+    unsigned n=type==32 ? 4 : 2;
+    for (unsigned i=0;i<n;i++) {
+        struct cache_block *b=find(c,d,fat+(off+i)/512);
+        if (!b) continue;
+        const uint8_t *p=before && b->phased ? phase_data(b,CACHE_DIRECTORY) : b->data;
+        value|=(uint32_t)p[(off+i)%512]<<(8*i);
+    }
+    return type==12 ? (value>>(cl&1 ? 4 : 0))&4095 : type==32 ? value&0x0fffffff : value;
+}
+uint32_t cache_pending_frees(struct block_cache *c, struct blkdev *d, uint64_t fat, uint32_t clusters, unsigned type) {
+    uint32_t pending; fs_lock_take(&c->lock);
+    unsigned work=0;
+rescan:
+    pending=0;
+    uint32_t moves=c->dirty_moves;
+    for (unsigned list=0;list<2;list++) for (struct cache_block *b=c->dirty_lru[list].oldest;b;b=b->next) {
+        if (b->dev==d && b->phased && (b->phase_used&(1u<<CACHE_RECLAIM)) && b->lba>=fat) {
+            uint64_t start=(b->lba-fat)*4096;
+            unsigned stride=type==32 ? 32 : type;
+            uint64_t first=(start+stride-1)/stride, last=(start+4095)/stride;
+            for (uint64_t cl=first;cl<=last && cl<clusters+2;cl++) if (cl>=2) {
+                if (phase_entry(c,d,fat,(uint32_t)cl,type,true) && !phase_entry(c,d,fat,(uint32_t)cl,type,false)) pending++;
+                scan_service(&work);
+                if (c->dirty_moves!=moves) goto rescan;
+            }
+        }
+        scan_service(&work);
+        if (c->dirty_moves!=moves) goto rescan;
+    }
+    fs_lock_drop(&c->lock); return pending;
+}
 int cache_publish(struct cache_reservation *r, const struct cache_image *images, unsigned count, uint64_t dependency) {
     if (!r || !r->cache || !images || !count || count>r->count) return -FS_EINVAL;
     uint32_t seen=0;
@@ -1376,11 +1555,11 @@ int cache_publish(struct cache_reservation *r, const struct cache_image *images,
     fs_lock_take(&c->lock);
     struct cache_device *s; int e=reservation_status(r,&s);
     if (!e && (dependency>s->accepted || r->unassigned)) e=-FS_EINVAL;
-    if (!e && (s->barrier_active || s->durable<dependency || s->durable<r->published)) e=-FS_EAGAIN;
+    if (!e && (s->barrier_active || s->barrier_pending || s->durable<dependency || s->durable<r->published)) e=-FS_EAGAIN;
     for (unsigned i=0;!e && i<count;i++) {
         struct cache_block *b=r->blocks[images[i].slot];
         if (!b || !b->pins || b->invalid || b->dev!=r->dev || b->generation!=r->generation) e=-FS_EIO;
-        else if (b->busy) e=-FS_EAGAIN;
+        else if (b->busy || (!r->ordered_stage && b->phase_used)) e=-FS_EAGAIN;
     }
     if (!e && (s->frontier==UINT64_MAX || s->accepted>UINT64_MAX-count)) e=-FS_EIO;
     if (!e) {
@@ -1388,8 +1567,13 @@ int cache_publish(struct cache_reservation *r, const struct cache_image *images,
         uint64_t group=hint && hint==s->frontier ? hint : ++s->frontier;
         for (unsigned i=0;i<count;i++) {
             struct cache_block *b=r->blocks[images[i].slot];
-            memcpy(b->data,images[i].data,r->dev->sector_size); b->order=group;
-            if (r->ordered_stage) ordered_accept(c,s,b,r->ordered_stage);
+            if (!r->ordered_stage && b->phased && !b->phase_used) phase_release(c,b);
+            unsigned stage=r->ordered_stage==CACHE_INIT ? (b->prepared ? CACHE_NAMES : CACHE_DATA) : r->ordered_stage;
+            unsigned accepted=phase_publish(b,images[i].data,stage ? stage : CACHE_DIRECTORY);
+            if (stage) stage=accepted;
+            if (!b->phased) b->order=group;
+            if (r->prepared) b->prepared=true;
+            if (stage) ordered_accept(c,s,b,stage);
             r->filled&=~(1u<<images[i].slot);
             if (!b->dirty) {
                 b->since=fs_now_ms();
@@ -1402,7 +1586,7 @@ int cache_publish(struct cache_reservation *r, const struct cache_image *images,
         }
         s->accepted+=count; s->buffered_completions+=count;
         r->published=s->accepted; r->group=group; r->dependency=dependency;
-        if (s->dirty_bytes>=c->dirty_budget) request_writeback(c,s);
+        if (s->dirty_bytes+s->phase_bytes>=c->dirty_budget) request_writeback(c,s);
     }
     fs_lock_drop(&c->lock); return e;
 }
@@ -1424,6 +1608,9 @@ int cache_reservation_wait(struct cache_reservation *r) {
     int e=fs_lock_take_request(&c->lock,VFS_WAIT_CACHE); if (e) return e;
     struct cache_device *s;
     while (!(e=reservation_status(r,&s))) {
+        bool control=false;
+        if (!r->ordered_stage) for (unsigned i=0;i<r->count;i++) control|=r->blocks[i] && r->blocks[i]->phase_used;
+        if ((s->barrier_pending || control) && !s->barrier_active) { e=barrier(c,r->dev,0,0,true); if (e) break; }
         bool busy=s->barrier_active;
         for (unsigned i=0;i<r->count;i++) if (r->blocks[i]) busy|=r->blocks[i]->busy;
         if (!busy) break;
@@ -1443,12 +1630,13 @@ static int write_cached(struct block_cache *c, struct blkdev *d, uint64_t lba, c
     struct cache_device *s=device(c,d); struct cache_block *b;
     int e=!s ? -FS_ENOSPC : s->error;
     uint32_t generation=d->media_generation, epoch=s ? s->epoch : 0;
+    if (!e && s->barrier_pending) e=barrier(c,d,0,0,true);
     if (!e && !current(s,d,epoch,generation)) e=-FS_EIO;
-    if (!e && c->writer_online && s->dirty_bytes>2*c->dirty_budget) {
+    if (!e && c->writer_online && s->dirty_bytes+s->phase_bytes>2*c->dirty_budget) {
         uint32_t start=fs_now_ms(); c->writer_waits++;
         uint32_t progress=start, previous=s->dirty_bytes; bool assist=false;
         while (!(e=fs_request_check()) && !s->error && s->epoch==epoch && generation==d->media_generation && !d->quarantined &&
-               s->dirty_bytes>=c->dirty_budget && c->writer_online) {
+               s->dirty_bytes+s->phase_bytes>=c->dirty_budget && c->writer_online) {
             request_writeback(c,s);
             if (assist) {
                 /* The shared service may be waiting for this caller's volume
@@ -1456,7 +1644,7 @@ static int write_cached(struct block_cache *c, struct blkdev *d, uint64_t lba, c
                  * of retaining that reservation while waiting indefinitely. */
                 uint32_t flushed=0; e=write_batch(c,d,&flushed);
                 if (!e && flushed && !s->ordered_pending) e=flush_device(c,d);
-                if (!e && !flushed && ordered_due(s,fs_now_ms())) e=barrier(c,d,0,0,false);
+                if (!e && !flushed && s->ordered_pending) e=barrier(c,d,0,0,false);
                 if (e) break;
                 if (!flushed) wait_changed(c,CACHE_CLEAN_WAIT_MS);
             } else {
@@ -1491,17 +1679,21 @@ retry_slot:
     /* Ordinary writers cannot spend a transaction's promised clean credits.
      * Re-fetch after every sleep; their earlier slot was not pinned. */
     if (!e && !b->dirty && (c->reserved_bytes || s->reserved_bytes) &&
-           (c->dirty_bytes+c->reserved_bytes+d->sector_size>2*c->dirty_budget ||
-            s->dirty_bytes+s->reserved_bytes+d->sector_size>2*c->dirty_budget)) {
+           (c->dirty_bytes+c->phase_bytes+c->reserved_bytes+d->sector_size>2*c->dirty_budget ||
+            s->dirty_bytes+s->phase_bytes+s->reserved_bytes+d->sector_size>2*c->dirty_budget)) {
         e=fs_event_wait_request(&c->changed,&c->lock,VFS_WAIT_CACHE);
         if (!e && !current(s,d,epoch,generation)) e=-FS_EIO;
+        if (!e) goto retry_slot;
+    }
+    if (!e && !stage && b->phased) {
+        e=barrier(c,d,0,0,true);
         if (!e) goto retry_slot;
     }
     if (!e && s->accepted==UINT64_MAX) e=remember(c,d,-FS_EIO);
     if (!e) {
         s->accepted++; s->buffered_completions++;
-        memcpy(b->data,buf,d->sector_size);
-        b->order=s->frontier;
+        phase_publish(b,buf,stage ? stage : CACHE_DIRECTORY);
+        if (!b->phased) b->order=s->frontier;
         if (stage) ordered_accept(c,s,b,stage);
         if (!b->dirty) {
             b->since=fs_now_ms();
@@ -1510,7 +1702,7 @@ retry_slot:
             schedule_writeback(c,b->since+cache_dirty_age());
         }
         mark_dirty(c,b);
-        if (s->dirty_bytes>=c->dirty_budget) request_writeback(c,s);
+        if (s->dirty_bytes+s->phase_bytes>=c->dirty_budget) request_writeback(c,s);
     }
     fs_lock_drop(&c->lock); return e;
 }
@@ -1519,8 +1711,14 @@ int cache_write(struct block_cache *c, struct blkdev *d, uint64_t lba, const voi
 }
 int cache_write_ordered(struct block_cache *c, struct blkdev *d, uint64_t lba,
                          const void *buf, enum cache_ordered_stage stage) {
-    if (stage<CACHE_DATA || stage>CACHE_DIRECTORY) return -FS_EINVAL;
-    return write_cached(c,d,lba,buf,stage);
+    if (stage<CACHE_RETIRE || stage>CACHE_PREPARED) return -FS_EINVAL;
+    if (stage==CACHE_DATA) return write_cached(c,d,lba,buf,stage);
+    struct cache_reserve_sector set={.lba=lba}; struct cache_reservation r;
+    int e=cache_reserve_ordered(c,d,&set,1,&r,stage);
+    if (e) return e;
+    struct cache_image image={0,buf};
+    do { e=cache_publish(&r,&image,1,0); if (e==-FS_EAGAIN) e=cache_reservation_wait(&r); else break; } while (!e);
+    cache_release(&r); return e;
 }
 static void select_dirty(struct block_cache *c, struct blkdev *d, struct cache_block *b,
                          struct cache_block **blocks, unsigned *count, unsigned limit)
@@ -1586,21 +1784,21 @@ static int write_batch(struct block_cache *c, struct blkdev *d, uint32_t *flushe
     }
     for (unsigned i=0;i<n;i++) {
         blocks[i]->busy=true;
-        if (c->writeback_buffer) memcpy(c->writeback_buffer+i*d->sector_size,blocks[i]->data,d->sector_size);
+        if (c->writeback_buffer) memcpy(c->writeback_buffer+i*d->sector_size,phase_data(blocks[i],s->ordered_drain),d->sector_size);
     }
     int result=0; unsigned completed=0;
     for (unsigned i=0;i<n;) {
         unsigned end=i+1;
         if (c->writeback_buffer) while (end<n && blocks[end]->lba==blocks[end-1]->lba+1 &&
-            blocks[end]->order==blocks[i]->order) end++;
+            (blocks[end]->phased ? s->ordered_group : blocks[end]->order)==(blocks[i]->phased ? s->ordered_group : blocks[i]->order)) end++;
         if (c->refresh) c->refresh(c->refresh_ctx,d);
         int e=s->error;
         if (!e && (s->epoch!=epoch || generation!=d->media_generation || d->quarantined)) e=-FS_EIO;
         for (unsigned j=i;j<end;j++) if (blocks[j]->invalid) e=-FS_EIO;
         if (!e) {
-            const void *data=c->writeback_buffer ? c->writeback_buffer+i*d->sector_size : blocks[i]->data;
+            const void *data=c->writeback_buffer ? c->writeback_buffer+i*d->sector_size : phase_data(blocks[i],s->ordered_drain);
             uint64_t lba=blocks[i]->lba;
-            uint64_t order=blocks[i]->order;
+            uint64_t order=blocks[i]->phased ? s->ordered_group : blocks[i]->order;
             fs_lock_drop(&c->lock); e=blkdev_request(d,BLK_WRITE,lba,end-i,(void *)data,BLK_BACKGROUND,order); (void)fs_lock_retake(&c->lock,VFS_WAIT_CACHE);
             if (c->refresh) c->refresh(c->refresh_ctx,d);
             if (!e && (s->epoch!=epoch || generation!=d->media_generation || d->quarantined)) e=-FS_EIO;
@@ -1609,7 +1807,9 @@ static int write_batch(struct block_cache *c, struct blkdev *d, uint32_t *flushe
         if (e && s->epoch==epoch && generation==d->media_generation) remember(c,d,e);
         if (e) { result=e; break; }
         for (unsigned j=i;j<end;j++) {
-            clean(c,blocks[j]); blocks[j]->io_error=0; c->writes++; *flushed+=d->sector_size;
+            if (blocks[j]->phased) blocks[j]->phase_pending&=(uint16_t)~(1u<<s->ordered_drain);
+            else clean(c,blocks[j]);
+            blocks[j]->io_error=0; c->writes++; *flushed+=d->sector_size;
             blocks[j]->busy=false;
         }
         /* Completed descriptors may now be read, redirtied or evicted.
@@ -1672,8 +1872,8 @@ static int barrier(struct block_cache *c, struct blkdev *d, struct cache_complet
     completion_record(s,out);
     int e=0;
     bool ordered=s->ordered_pending;
-    s->ordered_drain=ordered ? CACHE_DATA : CACHE_DIRECTORY;
-    while (s->dirty_bytes || (ordered && s->ordered_drain<CACHE_DIRECTORY)) {
+    if (!s->barrier_pending) s->ordered_drain=ordered ? CACHE_RETIRE : CACHE_HINT;
+    while (s->ordered_drain<=CACHE_HINT) {
         if ((e=fs_request_check())) break;
         uint32_t flushed=0; e=write_batch(c,d,&flushed);
         if (bytes) *bytes+=flushed;
@@ -1691,21 +1891,38 @@ static int barrier(struct block_cache *c, struct blkdev *d, struct cache_complet
                     scan_service(&work);
                 }
             if (waiting) e=fs_event_wait_request(&c->changed,&c->lock,VFS_WAIT_CACHE);
-            else if (ordered && s->ordered_drain<CACHE_DIRECTORY) {
-                e=flush_device(c,d);
+            else {
+                bool hints_only=s->ordered_drain==CACHE_DIRECTORY && (s->ordered_used&(1u<<CACHE_HINT)) &&
+                    !(s->ordered_used&(1u<<CACHE_RECLAIM));
+                if (!hints_only && (!ordered || (s->ordered_used&(1u<<s->ordered_drain)))) e=flush_device(c,d);
                 if (!e) s->ordered_drain++;
             }
         }
         if (e) break;
         if (!current(s,d,epoch,generation)) { e=-FS_EIO; break; }
     }
-    if (!e && completion) e=flush_device(c,d);
+
     if (current(s,d,epoch,generation)) {
         if (!e) {
-            if (completion) { s->durable=version; s->durable_completions++; s->barrier_pending=false; }
-            s->ordered_tail=!completion;
+            /* Admission stayed frozen throughout all phases and the final
+             * device flush. Only now may snapshots and reclaim holds go. */
+            unsigned work=0;
+            for (unsigned list=0;list<2;list++)
+                for (struct cache_block *b=c->dirty_lru[list].oldest,*next;b;b=next) {
+                    next=b->next;
+                    if (b->dev==d && b->phased) clean(c,b);
+                    scan_service(&work);
+                }
+            s->requested=false;
+            s->durable=version; s->durable_completions++; s->barrier_pending=false;
+            if (ordered) {
+                s->checkpoints++;
+                extern void cache_checkpoint_observer(void) __attribute__((weak));
+                if (cache_checkpoint_observer) cache_checkpoint_observer();
+            }
+            s->ordered_tail=false; s->ordered_used=0;
             s->ordered_since=fs_now_ms();
-            if (s->ordered_tail) schedule_writeback(c,s->ordered_since+CACHE_DIRTY_AGE_MS);
+            if (s->ordered_tail) schedule_writeback(c,s->ordered_since+cache_dirty_age());
             s->ordered_pending=false; s->ordered_bytes=0; s->ordered_group=0;
         }
         else if (fs_error_device(e)) s->durability_lost=true;
@@ -1855,6 +2072,34 @@ bool cache_writeback_report(struct block_cache *c, uint32_t now, struct cache_st
     }
     fs_lock_drop(&c->lock); return report;
 }
+/* fx-quiesce (acc-t23 B6 2bcc4822: NetSurf's unlink still in the cache when
+ * the runner's QMP quit cut the power). A failed write leaves its block
+ * dirty, so an erroring device keeps debt; one that lost durability or holds
+ * an error after accepting writes is counted, never hidden. */
+static bool quiesce_debt(const struct block_cache *c, struct cache_quiesce *q) {
+    bool debt=c->dirty_bytes || c->phase_bytes;
+    for (unsigned i=0;i<CACHE_DEVICES;i++) {
+        const struct cache_device *s=&c->devices[i];
+        if (!s->dev) continue;
+        q->accepted+=s->accepted;
+        if (s->durability_lost || (s->error && s->accepted)) q->errors++;
+        debt|=s->dirty_bytes || s->phase_bytes || s->barrier_active || s->barrier_pending ||
+              s->ordered_pending || s->ordered_tail;
+    }
+    return debt;
+}
+uint64_t cache_quiesce_check(struct block_cache *c, uint64_t (*publish)(void *, const struct cache_quiesce *), void *arg) {
+    if (!c || !publish) return 0;
+    (void)fs_lock_retake(&c->lock,VFS_WAIT_CACHE);
+    struct cache_quiesce q={0}; uint64_t published=0;
+    if (quiesce_debt(c,&q)) c->quiesce_debt=true;
+    else {
+        q.debt_seen=c->quiesce_debt;
+        published=publish(arg,&q);
+        if (published) c->quiesce_debt=false;
+    }
+    fs_lock_drop(&c->lock); return published;
+}
 int cache_writeback_tick(struct block_cache *c, uint32_t now) {
     (void)fs_lock_retake(&c->lock,VFS_WAIT_CACHE); int result=0; c->tick_flushed=0;
     if (!cache_writeback_due(c,now)) { fs_lock_drop(&c->lock); return 0; }
@@ -1871,14 +2116,14 @@ int cache_writeback_tick(struct block_cache *c, uint32_t now) {
         }
         if (s->ordered_pending) {
             int e=0;
-            s->requested=false;
-            if (!s->barrier_active && ordered_due(s,now)) e=barrier(c,d,0,0,false);
+            bool due=ordered_due(s,now); s->requested=false;
+            if (!s->barrier_active && due) e=barrier(c,d,0,0,false);
             else if (!s->barrier_active) e=write_batch(c,d,&c->tick_flushed);
             if (e && !result) result=e;
             continue;
         }
         if (s->ordered_tail) {
-            if ((uint32_t)(now-s->ordered_since)>=CACHE_DIRTY_AGE_MS) {
+            if ((uint32_t)(now-s->ordered_since)>=cache_dirty_age()) {
                 int e=barrier(c,d,0,0,true); if (e && !result) result=e;
             }
             continue;
@@ -1904,7 +2149,7 @@ int cache_writeback_tick(struct block_cache *c, uint32_t now) {
         /* Pressure may submit all DATA before its caller publishes metadata.
          * Device-cache flush debt survives an empty dirty list. */
         if (!s->error && (s->ordered_pending || s->ordered_tail))
-            schedule_writeback(c,ordered_due(s,now) ? now : s->ordered_since+CACHE_DIRTY_AGE_MS);
+            schedule_writeback(c,ordered_due(s,now) ? now : s->ordered_since+cache_dirty_age());
     }
     /* fx-w32write: the dirty lists, not every descriptor; restarted as in
      * write_batch (recomputing a minimum twice is harmless). */
@@ -1923,7 +2168,7 @@ int cache_writeback_tick(struct block_cache *c, uint32_t now) {
             if (owner && !owner->error && !owner->barrier_active) {
                 if ((int32_t)(b->since-owner->oldest)<0) owner->oldest=b->since;
                 uint32_t due=owner->ordered_pending ?
-                    (ordered_due(owner,fs_now_ms()) ? fs_now_ms() : owner->ordered_since+CACHE_DIRTY_AGE_MS) :
+                    (ordered_due(owner,fs_now_ms()) ? fs_now_ms() : owner->ordered_since+cache_dirty_age()) :
                     owner->requested || owner->dirty_bytes>=c->dirty_budget ? fs_now_ms() : b->since+cache_dirty_age();
                 if (!scheduled || (int32_t)(due-earliest)<0) earliest=due;
                 scheduled=true;
@@ -1958,12 +2203,19 @@ void cache_invalidate(struct block_cache *c, struct blkdev *d, bool forget) {
         scan_service(&work);
         if (b->dev!=d) continue;
         if (b->busy || b->pins) {
+            /* Old I/O can finish after a replacement epoch is attached. Keep
+             * its images charged globally, but detach their per-device debt now. */
+            if (b->phased && !b->invalid) {
+                struct cache_device *s=device(c,d);
+                uint32_t held=(CACHE_HINT-1)*512u;
+                s->phase_bytes=s->phase_bytes>held ? s->phase_bytes-held : 0;
+            }
             if (b->dirty && !b->invalid) { c->dirty_bytes-=b->sector_size; device(c,d)->dirty_bytes-=b->sector_size; }
             if (b->pins && !b->dirty && !b->invalid) {
                 c->reserved_bytes-=b->sector_size; device(c,d)->reserved_bytes-=b->sector_size;
             }
             b->invalid=true;
-            if (!b->busy) unhash(c,b);
+            if (!b->busy) { phase_release(c,b); unhash(c,b); }
         } else { clean(c,b); unhash(c,b); }
     }
     fs_event_wake(&c->changed);

@@ -489,6 +489,7 @@ class DeskuiTests(unittest.TestCase):
         sources = ["tests/host/desktop/files_zip_test.c", "tests/host/desktop/fake_vfs.c", "apps/files/zip.c",
                    "apps/files/app.c", "apps/files/model.c", "apps/files/transfer.c", *TOOLKIT,
                    *(str(p.relative_to(ROOT)) for p in sorted((ROOT / "sdk/libzip").glob("*.c")))]
+        sources += ["apps/w32srv/" + n + ".c" for n in ("registry", "storage", "defaults", "directory", "protocol", "posix_io")]
         l10n = load("files_zip_l10n", ROOT / "scripts/l10n.py")
         actual = {}
         with tempfile.TemporaryDirectory(prefix="zip-locale-", dir=self.parent) as temp:
@@ -498,8 +499,10 @@ class DeskuiTests(unittest.TestCase):
                 review = os.environ.get("CIUKI_FONT_REVIEW")
                 if review: locale["CIUKI_FONT_REVIEW"] = str(Path(review) / language)
                 with patch.dict(os.environ, locale):
-                    stdout, actual[language] = self.run_harness("files-zip", sources, fixture, frames=True, cflags=("-DUSE_FILE32API",))
+                    stdout, actual[language] = self.run_harness("files-zip", sources, fixture, frames=True, cflags=("-DUSE_FILE32API", "-I", str(ROOT / "sdk/win32/include")))
                 self.assertIn("PASS XF-6 ZIP UI", stdout)
+        # fx-zipopen: 11 states per language reviewed with real association metadata,
+        # saved ZIP navigation, the explicit context action and Open With selection.
         pins = json.loads((ROOT / "tests/host/desktop/files-zip-goldens.json").read_text())
         if not pins:
             print("FILES_ZIP_GOLDENS", json.dumps(actual, indent=2, sort_keys=True))

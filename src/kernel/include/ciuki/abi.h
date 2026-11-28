@@ -1983,6 +1983,10 @@ struct ciuki_network_admin {
 #define CIUKI_NETWORK_LOGON_CLIENT 1u
 #define CIUKI_NETWORK_LOGON_DOMAIN 1u
 #define CIUKI_NETWORK_LOGON_RESTORE 2u
+/* fx-netgaps: opt-in system policies; absent bits preserve local fallback
+ * and asynchronous NETLOGON scripts. Persisted with the v2 client options. */
+#define CIUKI_NETWORK_LOGON_REQUIRE 4u
+#define CIUKI_NETWORK_LOGON_SYNC 8u
 struct ciuki_network_admin2 {
     struct ciuki_network_admin head;
     uint32_t sharing_bindings;
@@ -2042,6 +2046,47 @@ struct ciuki_network_mapping {
     char user[128];
     char domain[128];
     char password[128];
+};
+/* ACCOUNT prepares only after local authentication, on its worker. LOGON
+ * binds that attempt to the verified new session before launching programs.
+ * Queries/reads/finish/prompt are confined to the caller's own live session.
+ * Secrets are input-only, never returned, persisted or placed in diagnostics.
+ * PREPARE returns validation state even on network failure; REQUIRE refuses
+ * the local outcome in ACCOUNT. BIND consumes one pending attempt. READ is
+ * bounded script data from the validating controller, never a client path.
+ * FINISH releases script bytes and the synchronous activation fence. */
+#define NET_LOGON_CONTROL 0x4308u
+#define CIUKI_NETWORK_LOGON_PREPARE 1u
+#define CIUKI_NETWORK_LOGON_BIND 2u
+#define CIUKI_NETWORK_LOGON_QUERY 3u
+#define CIUKI_NETWORK_LOGON_READ 4u
+#define CIUKI_NETWORK_LOGON_FINISH 5u
+#define CIUKI_NETWORK_LOGON_CANCEL 6u
+#define CIUKI_NETWORK_LOGON_PROMPT 7u
+#define CIUKI_NETWORK_LOGON_NONE 0u
+#define CIUKI_NETWORK_LOGON_VALIDATED 1u
+#define CIUKI_NETWORK_LOGON_PASSWORD 2u
+#define CIUKI_NETWORK_LOGON_UNAVAILABLE 3u
+#define CIUKI_NETWORK_LOGON_SCRIPT_MAX 65536u
+struct ciuki_network_logon {
+    uint32_t version;
+    uint32_t size;
+    uint32_t operation;
+    uint32_t uid;
+    uint32_t session;
+    uint32_t attempt_lo;
+    uint32_t attempt_hi;
+    uint32_t flags;
+    uint32_t state;
+    int32_t error;
+    uint32_t offset;
+    uint32_t length;
+    uint32_t total;
+    char controller[256];
+    char user[128];
+    char password[512];
+    char script[260];
+    uint8_t data[1024];
 };
 #define CIUKI_DRIVER_PACK_VERSION 1u
 /* Read-only compiled qualification and retained-host observation. No enable
@@ -3087,7 +3132,55 @@ _Static_assert(sizeof(struct ciuki_audio_capture_data)==536,"audio capture data"
  * retains its ownership across START/STOP until RELEASE or last close. */
 #define AUDIO_CAPTURE_ACQUIRE 0x410eu
 #define AUDIO_CAPTURE_RELEASE 0x410fu
+/* Desktop-owned Win32 input queues; connection-scoped v3 payload. */
+#define CIUKI_USER_INPUT_VERSION 1u
+#define CIUKI_USER_INPUT_REGISTER 1u
+#define CIUKI_USER_INPUT_GET 2u
+#define CIUKI_USER_INPUT_SET 3u
+#define CIUKI_USER_INPUT_ATTACH 4u
+#define CIUKI_USER_INPUT_DETACH 5u
+#define CIUKI_USER_INPUT_REMOVE 6u
+#define CIUKI_USER_INPUT_CHECK 7u
+#define CIUKI_USER_INPUT_FOCUS 1u
+#define CIUKI_USER_INPUT_ACTIVE 2u
+#define CIUKI_USER_INPUT_CAPTURE 4u
+#define CIUKI_USER_INPUT_KEYS 8u
+struct ciuki_user_input {
+    uint32_t version;
+    uint32_t size;
+    uint32_t action;
+    uint32_t tid;
+    uint32_t peer_tid;
+    uint32_t mask;
+    uint32_t group;
+    uint32_t focus;
+    uint32_t focus_tid;
+    uint32_t active;
+    uint32_t active_tid;
+    uint32_t capture;
+    uint32_t capture_tid;
+    uint32_t background;
+    uint8_t keys[64]; /* four keys/byte: toggle, down, then next key */
+};
+_Static_assert(sizeof(struct ciuki_user_input)==120,"USER input record");
 #define AUDIO_MIDI_WRITE 0x4110u
+#define MIXER_MIDI_INPUT 0x4211u /* /dev/mixer, ciuki_midi_input; independent RX ownership */
+#define CIUKI_MIDI_INPUT_ENUM 1u
+#define CIUKI_MIDI_INPUT_OPEN 2u
+#define CIUKI_MIDI_INPUT_READ 3u
+#define CIUKI_MIDI_INPUT_CLOSE 4u
+#define CIUKI_MIDI_INPUT_START 5u
+#define CIUKI_MIDI_INPUT_STOP 6u
+struct ciuki_midi_input {
+    uint32_t version;
+    uint32_t size;
+    uint32_t action;
+    uint32_t device; /* ENUM: zero-based ordinal in; physical slot+1 out */
+    uint32_t count; /* READ: bytes returned, at most 128 */
+    uint8_t data[128];
+    uint32_t reserved;
+};
+_Static_assert(sizeof(struct ciuki_midi_input)==152,"MIDI input record");
 /* fx-midisf: one system MIDI synthesizer ("CiukiOS Wavetable Synth").
  * The desktop's MIDI worker (desktop/system identity only) claims it on its
  * /dev/mixer handle; native MIDI streams (Win32 midiOut/midiStream/MCI and
@@ -3796,6 +3889,41 @@ _Static_assert(sizeof(struct ciuki_proc_session_record) == 96, "proc session rec
 _Static_assert(__builtin_offsetof(struct ciuki_proc_session_record, session_id) == 80, "proc session record session");
 _Static_assert(__builtin_offsetof(struct ciuki_proc_record, cpu_ticks) == 32, "proc record ticks");
 _Static_assert(__builtin_offsetof(struct ciuki_proc_record, name) == 48, "proc record name");
+/* fx-b2acc: call 70 with edx = CIUKI_PROC_LIST_CREATORS answers records of
+ * this third layout: the session record's 96 bytes (version 3, size 112),
+ * then the processes that created this one as they were when it was created,
+ * nearest first: creators[0] started it, creators[1] started creators[0],
+ * and so on; 0 ends the list and the supervisor is 1. Unlike ppid, which
+ * names the supervisor once the creator has ended, they never change:
+ * Windows decides what a process inherits from the one that started it when
+ * it is created (SetForegroundWindow: "The calling process was started by
+ * the foreground process"), and a setup program that starts its own copy and
+ * ends is the usual case. A PID is used once in a boot, so an ended creator
+ * is never mistaken for a later process. CIUKI_PROC_LIST_SESSIONS may be set
+ * with it and changes nothing; a kernel before fx-b2acc answers EINVAL. */
+#define CIUKI_PROC_LIST_CREATORS 2u
+#define CIUKI_PROC_CREATOR_VERSION 3u
+#define CIUKI_PROC_CREATORS 4u
+struct ciuki_proc_creator_record {
+    uint32_t version;
+    uint32_t size;
+    uint32_t pid;
+    uint32_t ppid;
+    uint32_t pgid;
+    uint32_t state;
+    uint32_t threads;
+    uint32_t resident_pages;
+    uint64_t cpu_ticks;
+    uint64_t start_tick;
+    char name[32];
+    uint32_t session_id;
+    uint32_t session_kind;
+    uint32_t reserved[2];
+    uint32_t creators[CIUKI_PROC_CREATORS];
+};
+_Static_assert(sizeof(struct ciuki_proc_creator_record) == 112, "proc creator record");
+_Static_assert(__builtin_offsetof(struct ciuki_proc_creator_record, session_id) == 80, "proc creator record session");
+_Static_assert(__builtin_offsetof(struct ciuki_proc_creator_record, creators) == 96, "proc creator record creators");
 
 struct ciuki_timespec {
     int64_t tv_sec; /* 0 */
@@ -5397,6 +5525,15 @@ struct ciuki_message {
     uint32_t sender_tid; /* 28: kernel supplied; zero on send */
     uint8_t data[256]; /* 32 */
 };
+/* Desktop-to-USER input for a focused member of an attachment group. */
+struct ciuki_user_input_event {
+    uint32_t version;
+    uint32_t size;
+    uint32_t tid;
+    uint32_t focus;
+    struct ciuki_input_event event;
+};
+_Static_assert(sizeof(struct ciuki_user_input_event)==56,"attached input event");
 
 struct ciuki_pthread_mutex {
     uint32_t words[8]; /* 0 */

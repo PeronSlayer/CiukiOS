@@ -20,7 +20,11 @@ int wa_capture_native(uint32_t n,uintptr_t a,uintptr_t b,uintptr_t c,uintptr_t d
   (void)n; (void)a; (void)b; (void)c; (void)d; return -19;
 }
 int W32API SetEvent(void *event) { (void)event; return 1; }
+/* fx-wormsupd12u: the production budget of wa_alloc (runtime.c) when set. */
+static int private_cap;
 void *wa_alloc(uint32_t n) {
+  if (private_cap && allocated + n > WA_PRIVATE_LIMIT - sizeof(struct wa_engine))
+    return 0;
   uint32_t *p = calloc(1, n + 16);
   assert(p);
   *p = n;
@@ -35,6 +39,30 @@ void wa_free(void *p) {
   }
 }
 uint32_t wa_private_bytes(void) { return allocated + sizeof(engine); }
+/* fx-wormsupd12u: DirectSound's buffer memory (dsound.c title_alloc), the
+ * program's own, counted apart from the personality's private budget. */
+static uint64_t title_allocated;
+void *wa_title_alloc(uint32_t n) {
+  uint32_t *p = calloc(1, (size_t)n + 16);
+  assert(p);
+  *p = n;
+  title_allocated += n;
+  return p + 4;
+}
+void wa_title_free(void *p) {
+  if (p) {
+    uint32_t *q = (uint32_t *)p - 4;
+    title_allocated -= *q;
+    free(q);
+  }
+}
+static char ds_records[32][200];
+static unsigned ds_record_count;
+void wa_dsound_record(const char *text) {
+  if (ds_record_count < 32)
+    snprintf(ds_records[ds_record_count], sizeof(ds_records[0]), "%s", text);
+  ds_record_count++;
+}
 void W32API CiukiAudioLock(void) {}
 static unsigned signals, quiet;
 void W32API CiukiAudioUnlock(void) { signals++; }
@@ -302,7 +330,9 @@ static void com_buffers(void) {
   assert(!release(b));
   struct desc primary = {sizeof(primary), 1, 0, 0, 0, {0}};
   assert(!create_buffer(d, &primary, &b, 0));
-  assert(lock_buffer(b, 0, 4, &p, &n, &q, &m, 0) == DSERR_INVALIDCALL);
+  /* fx-wormsupd12u: Windows answers DSERR_PRIOLEVELNEEDED (Wine 10.0
+   * primary.c PrimaryBufferImpl_Lock). */
+  assert(lock_buffer(b, 0, 4, &p, &n, &q, &m, 0) == DSERR_PRIOLEVELNEEDED);
   assert(!cooperative(d, 0, 4));
   assert(!lock_buffer(b, 0, 4, &p, &n, &q, &m, 0));
   assert(!unlock_buffer(b, p, n, q, m));
@@ -427,12 +457,185 @@ static void spatial_numerics(void) {
   release(primary); release(b); release(d); assert(!allocated);
   puts("PASS 3D numerical pan/distance/cone/Doppler/orientation/head-relative/deferred oracles");
 }
+/* fx-wormsupd12u: Worms Armageddon 3.0 on trial upd12u (boot 84) was silent.
+ * Its front end's DirectSound.dll (aeAudioOpenAudio, 0x100010A0) and its
+ * match (wa.exe 0x4960C0/0x4961D0) both set DSSCL_PRIORITY, create the
+ * primary buffer, SetFormat 22050 Hz 16-bit stereo and Play it with
+ * DSBPLAY_LOOPING, and give up their sound when that Play fails; the match
+ * then loads every effect and speech sample into its own buffer (flags
+ * 0xE8, up to 499, about 6 MiB), the front end its 28 FESfx samples (0xE2). */
+static int32_t render_peak;
+static void advance(uint32_t frames) {
+  int16_t out[512];
+  while (frames) {
+    uint32_t n = wa_render(&engine, out, frames < 256 ? frames : 256);
+    assert(n);
+    for (uint32_t i = 0; i < n * 2; i++)
+      if (abs(out[i]) > render_peak)
+        render_peak = abs(out[i]);
+    engine.accepted += n;
+    consumed = engine.accepted;
+    wa_consumed(&engine, engine.accepted);
+    wa_dispatch(&engine);
+    frames -= n;
+  }
+}
+static struct com *loaded(struct com *d, uint32_t flags, struct wa_format *f,
+                          uint32_t bytes, int16_t value) {
+  struct desc desc = {20, flags, bytes, 0, f, {0}}; /* the 20-byte DirectX 5 DSBUFFERDESC */
+  struct com *b = 0;
+  assert(!create_buffer(d, &desc, &b, 0) && b);
+  void *p1 = 0, *p2 = 0;
+  uint32_t n1 = 0, n2 = 0;
+  assert(!lock_buffer(b, 0, bytes, &p1, &n1, &p2, &n2, 0) && n1 == bytes && !n2);
+  for (uint32_t i = 0; i + 1 < n1; i += 2) {
+    ((uint8_t *)p1)[i] = (uint8_t)value;
+    ((uint8_t *)p1)[i + 1] = (uint8_t)((uint16_t)value >> 8);
+  }
+  assert(!unlock_buffer(b, p1, n1, p2, n2));
+  return b;
+}
+static int recorded(const char *text) {
+  for (unsigned i = 0; i < ds_record_count && i < 32; i++)
+    if (strstr(ds_records[i], text))
+      return 1;
+  return 0;
+}
+static void wormsupd12u(void) {
+  reset_engine(44100);
+  private_cap = 1;
+  ds_record_count = 0;
+  /* Front end: DirectSound.dll aeAudioOpenAudio(2, 22050, 16-bit). */
+  struct com *d, *primary;
+  assert(!DirectSoundCreate(0, &d, 0));
+  assert(!cooperative(d, (void *)0x9ca7, 2)); /* DSSCL_PRIORITY */
+  struct desc pd = {20, 1, 0, 0, 0, {0}};
+  assert(!create_buffer(d, &pd, &primary, 0));
+  struct wa_format fmt = format(16, 2, 22050);
+  assert(!set_format(primary, &fmt));
+  assert(play(primary, 0, 0, 0) == DSERR_INVALIDPARAM); /* looping is required */
+  unsigned notices = sound_notices;
+  int32_t r = play(primary, 0, 0, 1);
+  printf("TRACE fx-wormsupd12u primary Play(DSBPLAY_LOOPING) at DSSCL_PRIORITY: %08x\n", (unsigned)r);
+  assert(!r);
+  assert(sound_notices == notices); /* the silent primary is no sound for SoundSentry */
+  uint32_t state;
+  assert(!status(primary, &state) && state == 5);
+  void *p1 = 0, *p2 = 0;
+  uint32_t n1 = 0, n2 = 0;
+  assert(lock_buffer(primary, 0, 4, &p1, &n1, &p2, &n2, 0) == DSERR_PRIOLEVELNEEDED);
+  assert(unlock_buffer(primary, p1, 0, 0, 0) == DSERR_PRIOLEVELNEEDED);
+  assert(set_position(primary, 0) == DSERR_INVALIDCALL);
+  uint32_t caps[24] = {96};
+  assert(!ds_caps(d, caps));
+  /* The 28 FESfx samples (the formats of the owner's files). */
+  static const struct { unsigned rate, channels, bytes; } fe[] = {
+      {22050, 2, 18860}, {22050, 2, 31600}, {22050, 1, 15070}, {11025, 1, 4092},
+      {22050, 2, 136688}, {22050, 1, 32672}, {22050, 2, 96000}, {22050, 2, 18860},
+      {22050, 1, 9742}, {22050, 1, 20224}, {11025, 1, 25182}, {22050, 2, 96000},
+      {11025, 2, 18476}, {22050, 1, 1656}, {22050, 1, 1380}, {18000, 1, 30720},
+      {16000, 1, 34180}, {22050, 2, 31600}, {22050, 2, 103164}, {16000, 1, 17600},
+      {11025, 1, 25182}, {11025, 1, 1146}, {22050, 2, 14248}, {22050, 1, 1380},
+      {11025, 2, 333312}, {22050, 2, 18860}, {22050, 2, 54080}, {11025, 2, 10792}};
+  struct com *front[28];
+  struct wa_format ff[28];
+  for (unsigned i = 0; i < 28; i++) {
+    ff[i] = format(16, fe[i].channels, fe[i].rate);
+    front[i] = loaded(d, 0xe2, &ff[i], fe[i].bytes, 9000);
+  }
+  /* A hover click: softclick.wav (entry 23), SetCurrentPosition(0), Play. */
+  render_peak = 0;
+  assert(!set_position(front[23], 0) && !play(front[23], 0, 0, 0));
+  advance(4096);
+  printf("TRACE fx-wormsupd12u front end: 28 samples loaded, softclick peak %d\n", (int)render_peak);
+  assert(render_peak > 4000);
+  /* aeAudioCloseAudio before the match: the samples go first (0x489920). */
+  for (unsigned i = 0; i < 28; i++)
+    assert(!release(front[i]));
+  assert(!stop(primary) && !release(primary) && !release(d));
+  assert(recorded("[dsound] close level=2 primary_plays=1 created=29"));
+  /* The match: wa.exe's own engine. */
+  assert(!DirectSoundCreate(0, &d, 0));
+  assert(!cooperative(d, (void *)0x9cce, 2));
+  assert(!create_buffer(d, &pd, &primary, 0));
+  assert(!set_format(primary, &fmt) && !play(primary, 0, 0, 1));
+  struct wa_format mono = format(16, 1, 22050);
+  enum { SAMPLES = 300, BYTES = 28672 }; /* 8.2 MiB of samples, twice the private budget */
+  static struct com *sample[SAMPLES];
+  for (unsigned i = 0; i < SAMPLES; i++)
+    sample[i] = loaded(d, 0xe8, &mono, BYTES, (int16_t)(1000 + i * 30));
+  printf("TRACE fx-wormsupd12u match: %u buffers, %llu KiB of samples, private %u KiB, voices %u\n",
+         SAMPLES, (unsigned long long)(title_allocated / 1024), allocated / 1024, engine.source_count);
+  assert(title_allocated >= (uint64_t)SAMPLES * BYTES && engine.source_count == 1);
+  /* More distinct buffers than mixer slots, one after another, each heard. */
+  for (unsigned i = 0; i < 120; i++) {
+    render_peak = 0;
+    assert(!set_volume(sample[i], -300) && !set_pan(sample[i], (int32_t)(i % 3) * 1000 - 1000));
+    assert(!set_position(sample[i], BYTES - 400));
+    assert(!play(sample[i], 0, 0, 0));
+    advance(1024);
+    assert(render_peak > 300);
+    assert(engine.source_count <= 3);
+    assert(!status(sample[i], &state) && !state);
+  }
+  /* 63 loops and the primary fill the 64 voices: the next Play is refused
+   * (DSERR_ALLOCATED, recorded). A stopped loop gives its voice at once; a
+   * one-shot rendered to its end gives it when its end has been heard. */
+  for (unsigned i = 0; i < 63; i++)
+    assert(!play(sample[i], 0, 0, 1));
+  assert(engine.source_count == WA_SOURCES);
+  assert(play(sample[200], 0, 0, 0) == DSERR_ALLOCATED);
+  assert(recorded("[dsound] refuse op=play"));
+  assert(!stop(sample[5]));
+  assert(!play(sample[200], 0, 0, 0));
+  assert(!stop(sample[6]));
+  assert(!set_position(sample[201], BYTES - 400) && !play(sample[201], 0, 0, 0));
+  int16_t out[512];
+  for (unsigned k = 0; k < 2; k++)
+    engine.accepted += wa_render(&engine, out, 256); /* past its end, not yet consumed */
+  assert(!status(sample[201], &state) && state == 1 && !buf(sample[201])->source.playing);
+  assert(play(sample[202], 0, 0, 0) == DSERR_ALLOCATED);
+  consumed = engine.accepted;
+  wa_consumed(&engine, engine.accepted);
+  wa_dispatch(&engine);
+  assert(!status(sample[201], &state) && !state);
+  assert(!play(sample[202], 0, 0, 0));
+  assert(!get_frequency(sample[5], &state) && state == 22050);
+  uint32_t played = 0;
+  assert(!position(sample[5], &played, 0) && played % 2 == 0);
+  /* A 40-second buffer: DSBSIZE_MAX, not a 30-second bound. */
+  struct desc longer = {20, 0xe8, 22050 * 2 * 40, 0, &mono, {0}};
+  struct com *music = 0;
+  assert(!create_buffer(d, &longer, &music, 0) && music);
+  longer.bytes = DSBSIZE_MAX + 1;
+  struct com *none = 0;
+  assert(create_buffer(d, &longer, &none, 0) == DSERR_INVALIDPARAM && !none);
+  assert(!release(music));
+  for (unsigned i = 0; i < SAMPLES; i++)
+    assert(!release(sample[i]));
+  assert(!release(primary) && !release(d));
+  assert(!engine.source_count && !title_allocated && !allocated);
+  assert(recorded("[dsound] close level=2 primary_plays=1 created=302 peak_live=302 peak_voices=64"));
+  for (unsigned i = 0; i < ds_record_count && i < 32; i++)
+    printf("TRACE fx-wormsupd12u %s\n", ds_records[i]);
+  /* DSSCL_NORMAL: the primary's format needs DSSCL_PRIORITY; Play does not. */
+  assert(!DirectSoundCreate(0, &d, 0));
+  assert(!cooperative(d, (void *)0x1234, 1));
+  assert(!create_buffer(d, &pd, &primary, 0));
+  assert(set_format(primary, &fmt) == DSERR_PRIOLEVELNEEDED);
+  assert(!play(primary, 0, 0, 1));
+  assert(!release(primary) && !release(d));
+  private_cap = 0;
+  puts("PASS fx-wormsupd12u DirectSound: primary Play at DSSCL_PRIORITY, primary level rules, "
+       "302 buffers beyond the private budget, voices only while heard");
+}
 int main(void) {
   gain_and_saturation();exact_pcm();
   transport_and_epochs();
   notifications_and_wave();
   com_buffers();
   spatial_numerics();
+  wormsupd12u();
   puts("PASS PCM exact: "
        "formats/rates/split/gain/pan/frequency/cursors/notifications/wave/"
        "reset/quotas/COM/duplicates/primary");

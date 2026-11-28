@@ -7,6 +7,7 @@
 #include <ciuki/setup_mode.h>
 #include "../fs/network_runtime.h"
 #pragma weak network_mapping_user
+#pragma weak network_logon_user
 #pragma weak network_admin_user
 #include "../net/netbios_runtime.h"
 #pragma weak netbios_user
@@ -52,6 +53,8 @@ int net_devctl(struct process *p, int32_t fd, uint32_t op, uint32_t address, uin
         return network_admin_user ? network_admin_user(p,d->node->space->vfs,address,bytes) : -ENODEV;
     if(op==NET_NETBIOS)
         return netbios_user ? netbios_user(p,d,address,bytes) : -ENODEV;
+    if(op==NET_LOGON_CONTROL)
+        return network_logon_user ? network_logon_user(p,d->node->space->vfs,address,bytes) : -ENODEV;
     if(op==NET_PROVIDER_CONTROL)
         return network_mapping_user ? network_mapping_user(p,d->node->space->vfs,address,bytes) : -ENODEV;
     if(op==NET_GET_COUNTERS) {

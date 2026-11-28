@@ -42,3 +42,15 @@ UPX pin/unpack tooling is removed. Raw size/section layout is recorded beside
 the packed vendor hash, without claiming equivalent binary representations.
 The source ZIP is placed beside the output image. Source URL publication is
 pending the lead's immutable URL and verification; no live offer is claimed.
+
+## The shell (fx-batchpause, 2026-11-27)
+
+The fork guest's `COMMAND.COM` and `IT\COMMAND.COM` are built from
+`freecom-0.85a-sources.zip` with patch 0003 (`ciuki/shell.json`,
+`ciuki/patches/README.md`): the shell announces its interactive prompt and
+the start and end of every batch file to the DOS VM monitor. The builder is
+`scripts/unified_shell.py` (upstream's `build.sh`, the pinned Open Watcom 1.9
+tools); `tests/host/dos/run_unified_file.sh` builds both languages twice,
+requires identical bytes and records them in the qualification the image
+builder installs from. The conformance reference guest keeps the pinned
+release binaries of `../1.3/freecom.zip`.

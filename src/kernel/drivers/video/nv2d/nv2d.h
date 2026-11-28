@@ -118,6 +118,8 @@ struct nv2d_nv61_operations {
     void (*bind_vfs)(struct vfs *);
     int (*probe)(uint32_t generation);
     void (*module_release)(void);
+    const struct accel_ops *(*start)(const struct fb_device *);
+    const struct accel_ops *(*fallback)(void);
 };
 extern const struct nv2d_nv61_operations *const nv2d_nv61_port;
 uint16_t nv2d_chipset(const struct nv2d_io *, uint16_t);

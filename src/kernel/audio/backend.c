@@ -43,6 +43,38 @@ int audio_aux_buffers_reserve(void)
 static unsigned auxiliary_count;
 static const char *backend_owner(struct audio_dma_device *d){return d->playback_owner[0]?d->playback_owner:d->name;}
 static void backend_dma_shutdown(struct audio_dma_device *);
+#pragma weak audiomore_midi_input_open
+#pragma weak audiomore_midi_input_close
+#pragma weak es137x_midi_input_open
+#pragma weak es137x_midi_input_close
+/* Close the hardware stream before its upstream context is rebuilt, retaining
+ * only the fd's logical ownership across sleep. A close during sleep cancels
+ * that ownership without calling an already destroyed substream. */
+static void backend_midi_input_quiesce(struct audio_dma_device *d,bool retain)
+{
+    const void *owner=d->midi_input_owner;
+    bool started=d->midi_input_started;
+    if(!owner)return;
+    if(d->kind==AUDIO_ES1370 || d->kind==AUDIO_ES1371) {
+        if(es137x_midi_input_close)es137x_midi_input_close(d,owner);
+    } else if(audiomore_midi_input_close)audiomore_midi_input_close(d,owner);
+    d->midi_input_owner=retain ? owner : NULL;
+    d->midi_input_started=retain && started;
+    d->midi_input_suspended=retain;
+}
+static int backend_midi_input_restore(struct audio_dma_device *d)
+{
+    if(!d->midi_input_suspended || !d->midi_input_owner)return 0;
+    const void *owner=d->midi_input_owner;bool started=d->midi_input_started;
+    d->midi_input_owner=NULL;d->midi_input_suspended=false;
+    int e=-ENODEV;
+    if(d->kind==AUDIO_ES1370 || d->kind==AUDIO_ES1371) {
+        if(es137x_midi_input_open)e=es137x_midi_input_open(d,owner);
+    } else if(audiomore_midi_input_open)e=audiomore_midi_input_open(d,owner);
+    if(e){d->midi_input_owner=owner;d->midi_input_suspended=true;}
+    d->midi_input_started=started;
+    return e;
+}
 static void playback_aux_shutdown(void);
 static int playback_aux_suspend(void);
 static int playback_aux_resume(void);
@@ -391,6 +423,7 @@ void audio_backend_shutdown(void)
 static void backend_dma_shutdown(struct audio_dma_device *d)
 {
     if(d->midi_owner)es137x_midi_close(d,d->midi_owner);
+    backend_midi_input_quiesce(d,false);
     d->state.ready = false;
     bool unsafe = d->state.quarantine;
     uint64_t previous_deadline=d->activation_deadline;
@@ -719,6 +752,7 @@ int audio_backend_suspend(void)
             const void *owner=d->midi_owner;
             es137x_midi_close(d,owner);d->midi_owner=owner;
         }
+        backend_midi_input_quiesce(d,true);
         sleep_dma = *d;
         if (maestro_kind(d->kind)) { e=maestro_power_save(d); if (e) { (void)playback_aux_resume(); return e; } }
         if (!e && d->capture.running && d->capture_ops) {
@@ -782,6 +816,7 @@ int audio_backend_resume(void)
         if(!e && d->midi_owner) {
             const void *owner=d->midi_owner;d->midi_owner=0;e=es137x_midi_open(d,owner);
         }
+        if(!e)e=backend_midi_input_restore(d);
         if (!e && maestro_kind(d->kind)) e=maestro_power_resume(d);
         if (!e && sleep_dma.capture.running && d->capture_ops) {
             kmutex_lock(&d->register_lock);

@@ -804,6 +804,8 @@ static void remote_session_admin(void)
     acct_service_close(&s); fake_destroy(&f);
     puts("PASS fx-sshcmd: a REMOTE-session administrator lists and creates accounts as at the console; a standard REMOTE subject is refused");
 }
+#include "network_logon_test.inc"
+
 int main(int argc, char **argv)
 {
     setvbuf(stdout,NULL,_IONBF,0);
@@ -826,6 +828,7 @@ int main(int argc, char **argv)
     else if(!strcmp(argv[1],"protocol")) protocol();
     else if(!strcmp(argv[1],"round2-checkpoint-faults")) round2_checkpoint_faults();
     else if(!strcmp(argv[1],"round2-cancellation")) round2_cancellation();
+    else if(!strcmp(argv[1],"network-logon")) network_logon_boundary();
     else if(!strcmp(argv[1],"round2-logon")) round2_logon_relay();
     else if(!strcmp(argv[1],"round2-manifest")) round2_manifest();
     else if(!strcmp(argv[1],"round2-wire")) { assert(argc==3); round2_wire_oracle(argv[2]); }

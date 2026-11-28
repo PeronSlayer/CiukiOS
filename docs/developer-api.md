@@ -2857,6 +2857,14 @@ records keep the version 2 fields unchanged.
 #define CIUKI_NETWORK_LOGON_CLIENT 1u
 #define CIUKI_NETWORK_LOGON_DOMAIN 1u
 #define CIUKI_NETWORK_LOGON_RESTORE 2u
+```
+
+fx-netgaps: opt-in system policies; absent bits preserve local fallback
+and asynchronous NETLOGON scripts. Persisted with the v2 client options.
+
+```c
+#define CIUKI_NETWORK_LOGON_REQUIRE 4u
+#define CIUKI_NETWORK_LOGON_SYNC 8u
 struct ciuki_network_admin2 {
     struct ciuki_network_admin head;
     uint32_t sharing_bindings;
@@ -2928,6 +2936,51 @@ struct ciuki_network_mapping {
     char user[128];
     char domain[128];
     char password[128];
+};
+```
+
+ACCOUNT prepares only after local authentication, on its worker. LOGON
+binds that attempt to the verified new session before launching programs.
+Queries/reads/finish/prompt are confined to the caller's own live session.
+Secrets are input-only, never returned, persisted or placed in diagnostics.
+PREPARE returns validation state even on network failure; REQUIRE refuses
+the local outcome in ACCOUNT. BIND consumes one pending attempt. READ is
+bounded script data from the validating controller, never a client path.
+FINISH releases script bytes and the synchronous activation fence.
+
+```c
+#define NET_LOGON_CONTROL 0x4308u
+#define CIUKI_NETWORK_LOGON_PREPARE 1u
+#define CIUKI_NETWORK_LOGON_BIND 2u
+#define CIUKI_NETWORK_LOGON_QUERY 3u
+#define CIUKI_NETWORK_LOGON_READ 4u
+#define CIUKI_NETWORK_LOGON_FINISH 5u
+#define CIUKI_NETWORK_LOGON_CANCEL 6u
+#define CIUKI_NETWORK_LOGON_PROMPT 7u
+#define CIUKI_NETWORK_LOGON_NONE 0u
+#define CIUKI_NETWORK_LOGON_VALIDATED 1u
+#define CIUKI_NETWORK_LOGON_PASSWORD 2u
+#define CIUKI_NETWORK_LOGON_UNAVAILABLE 3u
+#define CIUKI_NETWORK_LOGON_SCRIPT_MAX 65536u
+struct ciuki_network_logon {
+    uint32_t version;
+    uint32_t size;
+    uint32_t operation;
+    uint32_t uid;
+    uint32_t session;
+    uint32_t attempt_lo;
+    uint32_t attempt_hi;
+    uint32_t flags;
+    uint32_t state;
+    int32_t error;
+    uint32_t offset;
+    uint32_t length;
+    uint32_t total;
+    char controller[256];
+    char user[128];
+    char password[512];
+    char script[260];
+    uint8_t data[1024];
 };
 #define CIUKI_DRIVER_PACK_VERSION 1u
 ```
@@ -4606,7 +4659,78 @@ retains its ownership across START/STOP until RELEASE or last close.
 ```c
 #define AUDIO_CAPTURE_ACQUIRE 0x410eu
 #define AUDIO_CAPTURE_RELEASE 0x410fu
+```
+
+Desktop-owned Win32 input queues; connection-scoped v3 payload.
+
+```c
+#define CIUKI_USER_INPUT_VERSION 1u
+#define CIUKI_USER_INPUT_REGISTER 1u
+#define CIUKI_USER_INPUT_GET 2u
+#define CIUKI_USER_INPUT_SET 3u
+#define CIUKI_USER_INPUT_ATTACH 4u
+#define CIUKI_USER_INPUT_DETACH 5u
+#define CIUKI_USER_INPUT_REMOVE 6u
+#define CIUKI_USER_INPUT_CHECK 7u
+#define CIUKI_USER_INPUT_FOCUS 1u
+#define CIUKI_USER_INPUT_ACTIVE 2u
+#define CIUKI_USER_INPUT_CAPTURE 4u
+#define CIUKI_USER_INPUT_KEYS 8u
+struct ciuki_user_input {
+    uint32_t version;
+    uint32_t size;
+    uint32_t action;
+    uint32_t tid;
+    uint32_t peer_tid;
+    uint32_t mask;
+    uint32_t group;
+    uint32_t focus;
+    uint32_t focus_tid;
+    uint32_t active;
+    uint32_t active_tid;
+    uint32_t capture;
+    uint32_t capture_tid;
+    uint32_t background;
+    uint8_t keys[64];
+```
+
+four keys/byte: toggle, down, then next key
+
+```c
+};
+
 #define AUDIO_MIDI_WRITE 0x4110u
+#define MIXER_MIDI_INPUT 0x4211u
+```
+
+/dev/mixer, ciuki_midi_input; independent RX ownership
+
+```c
+#define CIUKI_MIDI_INPUT_ENUM 1u
+#define CIUKI_MIDI_INPUT_OPEN 2u
+#define CIUKI_MIDI_INPUT_READ 3u
+#define CIUKI_MIDI_INPUT_CLOSE 4u
+#define CIUKI_MIDI_INPUT_START 5u
+#define CIUKI_MIDI_INPUT_STOP 6u
+struct ciuki_midi_input {
+    uint32_t version;
+    uint32_t size;
+    uint32_t action;
+    uint32_t device;
+```
+
+ENUM: zero-based ordinal in; physical slot+1 out
+
+```c
+uint32_t count;
+```
+
+READ: bytes returned, at most 128
+
+```c
+uint8_t data[128];
+    uint32_t reserved;
+};
 ```
 
 fx-midisf: one system MIDI synthesizer ("CiukiOS Wavetable Synth").
@@ -5765,8 +5889,42 @@ struct ciuki_proc_session_record {
     uint32_t session_kind;
     uint32_t reserved[2];
 };
+```
 
+fx-b2acc: call 70 with edx = CIUKI_PROC_LIST_CREATORS answers records of
+this third layout: the session record's 96 bytes (version 3, size 112),
+then the processes that created this one as they were when it was created,
+nearest first: creators[0] started it, creators[1] started creators[0],
+and so on; 0 ends the list and the supervisor is 1. Unlike ppid, which
+names the supervisor once the creator has ended, they never change:
+Windows decides what a process inherits from the one that started it when
+it is created (SetForegroundWindow: "The calling process was started by
+the foreground process"), and a setup program that starts its own copy and
+ends is the usual case. A PID is used once in a boot, so an ended creator
+is never mistaken for a later process. CIUKI_PROC_LIST_SESSIONS may be set
+with it and changes nothing; a kernel before fx-b2acc answers EINVAL.
 
+```c
+#define CIUKI_PROC_LIST_CREATORS 2u
+#define CIUKI_PROC_CREATOR_VERSION 3u
+#define CIUKI_PROC_CREATORS 4u
+struct ciuki_proc_creator_record {
+    uint32_t version;
+    uint32_t size;
+    uint32_t pid;
+    uint32_t ppid;
+    uint32_t pgid;
+    uint32_t state;
+    uint32_t threads;
+    uint32_t resident_pages;
+    uint64_t cpu_ticks;
+    uint64_t start_tick;
+    char name[32];
+    uint32_t session_id;
+    uint32_t session_kind;
+    uint32_t reserved[2];
+    uint32_t creators[CIUKI_PROC_CREATORS];
+};
 
 
 
@@ -9763,6 +9921,19 @@ uint8_t data[256];
 
 ```c
 };
+```
+
+Desktop-to-USER input for a focused member of an attachment group.
+
+```c
+struct ciuki_user_input_event {
+    uint32_t version;
+    uint32_t size;
+    uint32_t tid;
+    uint32_t focus;
+    struct ciuki_input_event event;
+};
+
 
 struct ciuki_pthread_mutex {
     uint32_t words[8];
@@ -12573,7 +12744,8 @@ activation), otherwise the window's taskbar button flashes.
 fx-xprocwin round 3: 8 menu mode, value 1 when the program enters a menu
 loop (its menu bar, the system menu or TrackPopupMenu), 0 when it leaves
 it, hwnd = the menu's owner window: SetForegroundWindow's "No menus are
-active" covers programs' own menus. USER does not wait for this answer.
+active" covers programs' own menus. MENU alone may carry token zero,
+a one-way notice with no foreground snapshot or RESULT (du3_notify).
 RESULT 0, -EACCES (the caller may not set the foreground, or does not hold
 the lock it releases) or -EINVAL (no such process or window: Windows'
 ERROR_INVALID_PARAMETER). Before the
@@ -12583,6 +12755,45 @@ count, flags (bit 0: the lock is held).
 
 ```c
 #define DESK_V3_FOREGROUND 131u
+#define DESK_V3_THREAD_INPUT 135u
+```
+
+connection scope, ciuki_user_input, reply before RESULT
+
+```c
+#define DESK_V3_THREAD_EVENT 136u
+```
+
+server to queue, ciuki_user_input_event, in channel order
+
+fx-w32resize: the move/size modal loop of a Win32 top-level window whose
+frame the desktop tracks (Microsoft Learn WM_ENTERSIZEMOVE: "Sent one time
+to a window after it enters the moving or sizing modal loop ... when the user
+clicks the window's title bar or sizing border"; Wine 10.0 dlls/win32u/
+defwnd.c sys_command_size_move). Authenticated window tuple, no descriptors,
+request 0 (neither direction is answered).
+Desktop to client, 12 bytes: phase (BEGIN or END), edge (0: a move, 1..8:
+the WMSZ_ edge of a size), flags (FULL: the window follows the pointer,
+"Show window contents while dragging"; KEYBOARD: started from the
+keyboard; CANCELLED, END only: Esc put the window back). BEGIN precedes the
+loop's first DESK_CONFIGURE; with FULL every later proposal of the loop is a
+CONFIGURE, at most one unacknowledged at a time (newer pointer positions
+replace the one waiting); END follows the last of them. Without FULL the
+desktop draws the outline and END precedes the single final CONFIGURE, as
+the final SetWindowPos follows WM_EXITSIZEMOVE.
+Client to desktop, 8 bytes: phase ACK and the serial of the CONFIGURE the
+client has applied, painted and published (one WM_SIZE and one paint per
+step); an ACK of that serial or a later one lets the desktop send the next
+proposal. Only windows that sent DESK_V3_WIN32_HWND get it.
+
+```c
+#define DESK_V3_SIZEMOVE 137u
+#define DESK_SIZEMOVE_BEGIN 1u
+#define DESK_SIZEMOVE_END 2u
+#define DESK_SIZEMOVE_ACK 3u
+#define DESK_SIZEMOVE_FULL 1u
+#define DESK_SIZEMOVE_KEYBOARD 2u
+#define DESK_SIZEMOVE_CANCELLED 4u
 #define DESK_FG_LOCK 1u
 #define DESK_FG_UNLOCK 2u
 #define DESK_FG_ALLOW 3u
@@ -13846,6 +14057,7 @@ uint32_t access_event[7];
 fx-deskaccel SCROLL: x, y, width, height carry its rectangle
 
 ```c
+struct ciuki_user_input thread_input;
 };
 int desk_utf8_valid(const uint8_t *, unsigned);
 ```
@@ -15246,6 +15458,17 @@ errno.
 int ciuki_proc_list_sessions(void *buffer, uint32_t bytes);
 ```
 
+fx-b2acc: the same list with the processes that created each process
+(struct ciuki_proc_creator_record, 112 bytes: the session fields, then
+creators[0] that started it, creators[1] that started creators[0], ...,
+fixed when the process was created; ppid names the supervisor once the
+creator has ended). A kernel before fx-b2acc answers -1 with EINVAL.
+Returns the records written, or -1 with errno.
+
+```c
+int ciuki_proc_list_creators(void *buffer, uint32_t bytes);
+```
+
 SIGTERM or SIGKILL; authority_fd < 0 requests without the delegated
 authority (descendants only). Returns 0 or -1 with errno.
 
@@ -16226,7 +16449,7 @@ struct ciuki_w32_fault {
 
 Source: `sdk/libzip/ciukizip.h`.
 
-ciukizip.h -- bounded ZIP reader for CiukiOS installers.
+ciukizip.h -- ZIP reader for CiukiOS installers.
 
 CiukiOS glue over the unmodified-but-for-one-hunk minizip unzip.c and zlib 1.3.1
 inflate (see UPSTREAM.md).  No stdio FILE use: the archive is read through a
@@ -16261,7 +16484,7 @@ bad argument / wrong state
 CIUKIZIP_E_IO = -2,
 ```
 
-the read callback failed
+a read or write callback failed
 
 ```c
 CIUKIZIP_E_FORMAT = -3,
@@ -16345,25 +16568,25 @@ typedef struct ciukizip_limits {
     uint32_t max_entries;
 ```
 
-central directory entries; 0 = default 65536
+central directory entries; 0 = no caller budget
 
 ```c
 uint64_t max_entry_size;
 ```
 
-uncompressed bytes of one entry; 0 = default 256 MiB
+uncompressed bytes of one entry; 0 = no caller budget
 
 ```c
 uint64_t max_total_size;
 ```
 
-sum of bytes extracted through one handle; 0 = 1 GiB
+sum of bytes extracted through one handle; 0 = no caller budget
 
 ```c
 uint32_t max_ratio;
 ```
 
-uncompressed/compressed bound, 0 = default 1100
+uncompressed/compressed bound, 0 = no caller budget
 
 ```c
 int allow_unsafe_names;
@@ -16439,7 +16662,7 @@ result of ciukizip_safe_name(name)
 typedef struct ciukizip ciukizip;
 ```
 
-limits may be NULL (defaults).  The archive buffer/callback must outlive the handle.
+limits may be NULL (no caller budgets; name safety remains enabled).  The archive buffer/callback must outlive the handle.
 
 ```c
 int ciukizip_open_mem(ciukizip **out, const void *data, size_t len, const ciukizip_limits *limits);
@@ -16471,11 +16694,22 @@ int ciukizip_locate(ciukizip *z, const char *name, int case_sensitive, ciukizip_
 ```
 
 Extract the current entry into buf (cap bytes); *out_len gets the size.  Checks the
-   method, size limits, expansion ratio, the stream/size consistency and CRC-32.
+   method, optional caller budgets, stream/size consistency and CRC-32.
    password may be NULL.
 
 ```c
 int ciukizip_extract(ciukizip *z, const char *password, void *buf, size_t cap, size_t *out_len);
+```
+
+Stream the current entry in bounded chunks, without allocating its expanded size.
+   write returns 0 after consuming the whole chunk, nonzero to abort with E_IO.
+   A callback may receive bytes before a later CRC/decode failure; the caller must
+   discard partial output on any error. *out_len is set only on success.
+   No callbacks for an empty entry. Same password/method/safety checks as extract.
+
+```c
+int ciukizip_extract_stream(ciukizip *z, const char *password,
+                           int (*write)(void *, const void *, size_t), void *ctx, uint64_t *out_len);
 ```
 
 1 when the name is safe to map under an extraction root, 0 otherwise: rejects empty,
@@ -19539,6 +19773,15 @@ transport transfers a reference. Payload is the documented byte encoding.
 ```c
 uint32_t du3_request(struct du3_connection *, unsigned opcode, uint32_t window,
                      uint32_t generation, const void *payload, unsigned bytes, int fd);
+```
+
+One-way DAMAGE, SCROLL, TEXT_CARET, SOUND, ACCESS_PUBLISH or foreground
+MENU notice. Zero token, no RESULT, no fd; 0 sent, -1 errno. Does not
+retrieve input or acknowledge UI progress. Other operations are refused.
+
+```c
+int du3_notify(struct du3_connection *, unsigned opcode, uint32_t window,
+               uint32_t generation, const void *payload, unsigned bytes);
 ```
 
 1 event, 0 clean EOF, -1 errno (including EAGAIN); no implicit PONG.

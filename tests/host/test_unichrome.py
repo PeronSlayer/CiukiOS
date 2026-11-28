@@ -66,7 +66,7 @@ class UniChromeTests(unittest.TestCase):
                                           'uc3d_boot_diagnostic','uc3d_desktop_presented','uc3d_owner_stop',
                                           'uc3d_owner_prepare','uc3d_owner_attach',
                                           'uc3d_owner_admission_pending',  # fx-glqual: render3d_backend.admission_pending
-                                          'uc3d_mesa_submit','uc3d_mesa_initialize','uc3d_mesa_retire',
+                                          'uc3d_mesa_call','uc3d_mesa_submit','uc3d_mesa_initialize','uc3d_mesa_retire',
                                           'uc3d_mesa_transfer','uc3d_mesa_present','uc3d_mesa_present_plane',
                                           'uc3d_precision_gate',
                                           'unichrome_module_exit','unichrome3d_module_release',  # fx-kmod K2: exit

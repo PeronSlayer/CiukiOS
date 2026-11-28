@@ -17,6 +17,7 @@
 #include "engine.h"
 #include "regs.h"
 #include "unichrome3d.h"
+#include "via_platform.h"
 
 #include "../render3d.h"
 #include "../accel_recovery.h"
@@ -246,7 +247,8 @@ static int stop_adapter(void *ctx)
     if (idle) return idle; /* sync's fault path hides independently */
     int render_stop=uc3d_owner_stop(&engine);
     if (render_stop) return render_stop;
-    int err=engine_stop(ctx);
+    int err=engine.drm_stop ? engine.drm_stop(&engine) : 0;
+    if (!err) err=engine_stop(ctx);
     if (!err) {
         err=release_resources();
         /* A subsequent mode may activate again; same-boot quarantine stays. */
@@ -299,6 +301,7 @@ static const struct accel_ops *start(const struct fb_device *fb, struct vfs *vfs
         } else release_resources();
         return 0;
     }
+    uc_via_kernel_bind(&engine,p,registers,size);
     decision="none";
     return &engine.ops;
 }

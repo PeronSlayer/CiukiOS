@@ -6,6 +6,8 @@ enum { I_HOME=1700,I_PROXY,I_PORT,I_CACHE,I_APPLY,I_DAYS,I_CLEAR,I_TRUSTED,I_RES
         * and rating sub-pages). */
        I_USE_DEFAULT=1727,I_USE_BLANK,I_COLORS,I_FONTS,I_LANGUAGES,I_ACCESSIBILITY,I_LAN,
        I_PICTURES,I_ANIMATIONS,I_PRINT_BACK,I_ADDRESS_SEARCH,I_UNDERLINE,
+       I_AUTOMATIC=1840,I_PAC,I_DIAL_ENTRY,I_AUTO_DIAL,I_WORK_OFFLINE,
+       I_CACHE_SETTINGS,I_D_CACHE=18900,
        I_D_COLORS=1810,I_D_FONTS,I_D_LANGUAGES,I_D_ACCESSIBILITY,I_D_LAN,I_D_RESET=1820,I_D_RESET_ZONE,I_D_RESET_LEVEL };
 #define INTERNET_ADVANCED_TAB 9
 /* fx-bc-acc1: a row of buttons right-aligned at the page edge (x 532). Each keeps its English width unless
@@ -48,6 +50,9 @@ static int internet_capture_to(struct cp_app *a,struct cp_internet_options *o)
         /* An unchanged placeholder keeps the saved password. */
         if(strcmp(du_get(a->ui,I_PASSWORD)->text,"********"))strcpy(o->proxy_password,du_get(a->ui,I_PASSWORD)->text);
         o->bypass_local=!!du_get(a->ui,I_BYPASS)->value;
+        if(strlen(du_get(a->ui,I_PAC)->text)>=sizeof(o->pac_url) || strlen(du_get(a->ui,I_DIAL_ENTRY)->text)>=sizeof(o->dial_entry))return -1;
+        strcpy(o->pac_url,du_get(a->ui,I_PAC)->text);strcpy(o->dial_entry,du_get(a->ui,I_DIAL_ENTRY)->text);
+        o->auto_dial=!!du_get(a->ui,I_AUTO_DIAL)->value;o->work_offline=!!du_get(a->ui,I_WORK_OFFLINE)->value;
     } else if(a->internet_tab==5) {
         const char *s=du_get(a->ui,I_BLOCKED)->text;
         if(strlen(s)>=sizeof(o->blocked))return -1;
@@ -227,6 +232,32 @@ static void internet_lan_open(struct cp_app *a)
     du_property_control(a->ui,12,DU_LABEL,1874,(struct du_rect){16,188,448,20},_("<local> bypasses the proxy for names without a dot."));
     du_property_control(a->ui,11,DU_LABEL,1873,(struct du_rect){16,216,448,20},"");
 }
+static int internet_cache_accept(struct du_ui *ui,int button,void *ctx)
+{
+    if(button==1)return 0;
+    struct cp_app *a=ctx;const char *folder=ui->dialog.items[6].text;char *end;
+    unsigned long mb=strtoul(ui->dialog.items[8].text,&end,10);
+    if(strlen(folder)>=sizeof(a->internet.cache_folder) || !*ui->dialog.items[8].text || *end || mb>16 || ui->dialog.items[4].value<0 || ui->dialog.items[4].value>3)
+        return du_dialog_problem(ui,DU_DLG_ICON_WARNING,"%s",_("Enter a cache folder and a disk allowance from 0 to 16 MB."));
+    struct cp_internet_options *next=malloc(sizeof(*next));if(!next)return 1;*next=a->internet;
+    strcpy(next->cache_folder,folder);next->cache_check=(unsigned)ui->dialog.items[4].value;next->cache_mb=(unsigned)mb;
+    if(!internet_valid(next)) {free(next);return du_dialog_problem(ui,DU_DLG_ICON_WARNING,"%s",_("Choose an absolute local folder path."));}
+    a->internet=*next;free(next);char text[16];snprintf(text,sizeof(text),"%u",a->internet.cache_mb);du_set_text(du_get(a->ui,I_CACHE),text);internet_pending(a);return 0;
+}
+static void internet_cache_open(struct cp_app *a)
+{
+    static const char *buttons[2];buttons[0]="OK";buttons[1]=_("Cancel");
+    static struct du_item checks[4];const char *names[]={_("Every visit to the page"),_("Every time the browser starts"),_("Automatically"),_("Never")};
+    for(unsigned i=0;i<4;i++)checks[i]=(struct du_item){.text={names[i]}};
+    du_form_dialog(a->ui,I_D_CACHE,_("Temporary Internet Files"),_("Check for newer versions of stored pages:"),480,290,buttons,2,1);
+    a->ui->dialog.accept=internet_cache_accept;a->ui->dialog.accept_ctx=a;
+    struct du_widget *w=du_property_control(a->ui,4,DU_COMBO,18901,(struct du_rect){16,58,448,24},"");w->items=checks;w->count=4;w->value=(int)a->internet.cache_check;
+    du_property_control(a->ui,5,DU_LABEL,18902,(struct du_rect){16,96,448,20},_("Folder (blank uses your browser profile):"));
+    du_property_control(a->ui,6,DU_EDIT,18903,(struct du_rect){16,120,448,24},a->internet.cache_folder);
+    du_property_control(a->ui,7,DU_LABEL,18904,(struct du_rect){16,162,300,20},_("Disk space to use (0 to 16 MB):"));
+    char mb[16];snprintf(mb,sizeof(mb),"%u",a->internet.cache_mb);
+    du_property_control(a->ui,8,DU_EDIT,18905,(struct du_rect){340,158,124,24},mb);
+}
 static int internet_policy_accept(struct du_ui *ui,int button,void *ctx)
 {
     if(button==1)return 0;
@@ -352,7 +383,7 @@ static void internet_build(struct cp_app *a)
         add(a,DU_LABEL,1741,24,136,508,18,_("Proxy host (blank connects directly), port"));
         add(a,DU_EDIT,I_PROXY,24,158,380,24,a->internet.proxy);
         snprintf(number,sizeof(number),"%u",a->internet.port);add(a,DU_EDIT,I_PORT,416,158,116,24,number);
-        add(a,DU_LABEL,1742,24,196,508,18,_("Memory cache (0 to 16 MB)"));
+        add(a,DU_LABEL,1742,24,196,508,18,_("Temporary Internet Files (0 to 16 MB)"));
         {   /* the same rule for the four appearance buttons ("Accesso facilitato..." needs 117 pixels) */
             static const struct internet_row_button looks[]={{I_COLORS,92,N_("C&olors...")},{I_FONTS,88,N_("Fo&nts...")},
                 {I_LANGUAGES,96,N_("&Languages...")},{I_ACCESSIBILITY,94,N_("Acc&essibility...")}};
@@ -364,6 +395,7 @@ static void internet_build(struct cp_app *a)
         add(a,DU_LABEL,1743,24,250,508,18,_("Default search page (http or https)"));
         add(a,DU_EDIT,I_SEARCH,24,272,508,24,a->internet.search);
         add(a,DU_BUTTON,CP_INTERNET_WEB,24,306,240,24,_("Desktop Web..."));
+        add(a,DU_BUTTON,I_CACHE_SETTINGS,280,306,252,24,_("Cache Settings..."));
         break;
     case 1:
         add(a,DU_LABEL,1740,24,92,508,18,_("Days to keep pages in history (0 to 999)"));
@@ -382,14 +414,19 @@ static void internet_build(struct cp_app *a)
         break;
     }
     case 3:
-        add(a,DU_LABEL,1740,24,84,508,18,_("LAN connection uses the proxy configured on General."));
-        add(a,DU_LABEL,1741,24,116,508,18,_("Proxy user name (Basic authentication)"));
-        add(a,DU_EDIT,I_USER,24,138,508,24,a->internet.proxy_user);
-        add(a,DU_LABEL,1742,24,176,508,18,_("Proxy password (leave unchanged to keep the saved password)"));
-        add(a,DU_EDIT,I_PASSWORD,24,198,508,24,a->internet.proxy_password[0]?"********":"");
-        add(a,DU_CHECKBOX,I_BYPASS,24,238,508,22,_("Bypass proxy for local intranet addresses"))->value=(int)a->internet.bypass_local;
-        add(a,DU_BUTTON,CP_DUN_OPEN,24,270,220,24,_("Dial-Up Networking..."))->disabled=!a->host.dun_begin;
-        add(a,DU_BUTTON,I_LAN,256,270,220,24,_("LAN &Settings..."));
+        add(a,DU_LABEL,1740,24,74,508,18,_("Automatic proxy configuration URL:"));
+        add(a,DU_EDIT,I_PAC,24,94,508,22,a->internet.pac_url);
+        add(a,DU_LABEL,1741,24,120,244,18,_("Proxy user name"));
+        add(a,DU_LABEL,1742,284,120,248,18,_("Proxy password"));
+        add(a,DU_EDIT,I_USER,24,140,244,22,a->internet.proxy_user);
+        add(a,DU_EDIT,I_PASSWORD,284,140,248,22,a->internet.proxy_password[0]?"********":"");
+        add(a,DU_CHECKBOX,I_BYPASS,24,166,508,22,_("Bypass proxy for local intranet addresses"))->value=(int)a->internet.bypass_local;
+        add(a,DU_CHECKBOX,I_AUTO_DIAL,24,192,508,22,_("Dial when a network connection is not present"))->value=(int)a->internet.auto_dial;
+        add(a,DU_LABEL,1743,24,218,180,20,_("Dial-Up connection name:"));
+        add(a,DU_EDIT,I_DIAL_ENTRY,210,216,322,22,a->internet.dial_entry);
+        add(a,DU_CHECKBOX,I_WORK_OFFLINE,24,244,508,22,_("Work Offline"))->value=(int)a->internet.work_offline;
+        add(a,DU_BUTTON,CP_DUN_OPEN,24,274,220,24,_("Dial-Up Networking..."))->disabled=!a->host.dun_begin;
+        add(a,DU_BUTTON,I_LAN,256,274,220,24,_("LAN &Settings..."));
         break;
     case 4:
         /* cpaudit: the default browser, e-mail program and music player are
@@ -451,11 +488,11 @@ static int internet_event(struct cp_app *a,const struct du_event *e)
     if(e->id==I_USE_DEFAULT || e->id==I_USE_BLANK) {
         du_set_text(du_get(a->ui,I_HOME),e->id==I_USE_DEFAULT?"about:welcome":"about:blank");a->ui->dirty=1;return 1;
     }
-    if(e->id==I_COLORS || e->id==I_FONTS || e->id==I_LANGUAGES || e->id==I_ACCESSIBILITY || e->id==I_LAN) {
+    if(e->id==I_COLORS || e->id==I_FONTS || e->id==I_LANGUAGES || e->id==I_ACCESSIBILITY || e->id==I_LAN || e->id==I_CACHE_SETTINGS) {
         if(internet_capture(a)) { text(a,C_STATUS,_("Enter valid Internet settings first."));return 1; }
         if(e->id==I_COLORS)internet_colors_open(a);else if(e->id==I_FONTS)internet_fonts_open(a);
         else if(e->id==I_LANGUAGES)internet_languages_open(a);else if(e->id==I_ACCESSIBILITY)internet_accessibility_open(a);
-        else internet_lan_open(a);
+        else if(e->id==I_CACHE_SETTINGS)internet_cache_open(a);else internet_lan_open(a);
         return 1;
     }
     if(e->id==I_POLICY) { if(!internet_capture(a))internet_policy_open(a);return 1; }

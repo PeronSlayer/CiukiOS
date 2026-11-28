@@ -8,29 +8,35 @@
  *    range arch/x86/kernel/early-quirks.c publishes as
  *    intel_graphics_stolen_res; here what the display owner lends from the
  *    base it decoded with the same rule (cfg.stolen_bus/stolen_bytes, set
- *    before the probe: ciuki_i915_stolen_resource): this round the pages
- *    the scanout occupies, so the region holds the initial plane object
- *    only and the rings and the scratch keep their internal pages (Linux
- *    places them in stolen when it has room: intel_ring.c create_ring_vma,
- *    gt/intel_gt.c intel_gt_init_scratch; the port's CPU path to a stolen
- *    page, the aperture io_mapping, is a later step: contract 20.2). During the probe, after the memory
- *    regions and before GEM init (Linux v6.1.100 i915_driver_probe:
- *    intel_modeset_init_nogem, whose intel_crtc_initial_plane_config ->
- *    intel_find_initial_plane_obj runs before i915_gem_init), the scanout
- *    the firmware programmed (cfg.scan_*: what
- *    display/i9xx_plane.c i9xx_get_initial_plane_config reads) becomes the
- *    initial plane object as display/intel_plane_initial.c initial_plane_vma
- *    makes it (59-130): base rounded down to I915_GTT_MIN_ALIGNMENT, on a
- *    non-DGFX device the stolen offset is the GGTT base (phys_base = base,
- *    the firmware maps stolen 1:1 from GGTT 0, which the port checks entry
- *    by entry: otherwise no takeover), size rounded up to the region's page
- *    size, i915_gem_object_create_region_at, cache coherency
- *    I915_CACHE_NONE (no WT on these chips), linear (the owner admits only
- *    a linear plane). Not done here: the fixed GGTT pin at the plane's base
- *    (PIN_OFFSET_FIXED | base): the GGTT outside the window stays the
- *    owner's in this lease (ballooned, probe.c), so the object binds inside
- *    the window, its entries naming the same stolen pages the plane scans;
- *    the fbcon size rule (CONFIG_FRAMEBUFFER_CONSOLE: no fbcon here).
+ *    before the probe: ciuki_i915_stolen_resource). Round 10 (contract
+ *    21.1): the whole decoded range, as Linux uses it: i915_adjust_stolen
+ *    trims the GTT when it lies inside, the initial plane object is taken
+ *    first, and the rings and the scratch take stolen pages
+ *    (gt/intel_ring.c create_ring_vma, gt/intel_gt.c
+ *    intel_gt_init_scratch); the CPU reaches a stolen ring through the
+ *    owner's view of the aperture (glue.c ciuki_i915_aperture_map).
+ *    During the probe, after the memory regions and before GEM init (Linux
+ *    v6.1.100 i915_driver_probe: intel_modeset_init_nogem, whose
+ *    intel_crtc_initial_plane_config -> intel_find_initial_plane_obj runs
+ *    before i915_gem_init), the scanout the firmware programmed (cfg.scan_*:
+ *    what display/i9xx_plane.c i9xx_get_initial_plane_config reads) becomes
+ *    the initial plane object as display/intel_plane_initial.c
+ *    initial_plane_vma makes it (47-150): base rounded down to
+ *    I915_GTT_MIN_ALIGNMENT, on a non-DGFX device the stolen offset is the
+ *    GGTT base (phys_base = base: the firmware maps stolen 1:1 from GGTT 0,
+ *    which the port checks entry by entry against the adjusted stolen base
+ *    i915->dsm.start the object's pages will name: otherwise no takeover),
+ *    size rounded up to the region's page size,
+ *    i915_gem_object_create_region_at, cache coherency I915_CACHE_NONE (no
+ *    WT on these chips), linear (the owner admits only a linear plane), and
+ *    (round 10, contract 21.2) the vma pinned at the plane's own GGTT
+ *    address: PIN_GLOBAL | PIN_OFFSET_FIXED | base | PIN_MAPPABLE (HAS_GMCH),
+ *    on the scanout's entries the owner leases (probe.c lease_record; the
+ *    bind writes the same stolen pages there, the GTT gate admits only the
+ *    leased values). The pin is the one the plane state holds
+ *    (intel_find_initial_plane_obj's __i915_vma_pin: plane_state->ggtt_vma),
+ *    released at teardown. Not done: the fbcon size rule
+ *    (CONFIG_FRAMEBUFFER_CONSOLE: no fbcon here).
  * 2. The present client. A DRM file of the module (linuxdrm_open, as the X
  *    server opens the device) holds the front object's handle and a batch
  *    object. Each present opens the client's colour object in it
@@ -57,7 +63,17 @@
 #include "gem/i915_gem_region.h"
 #include "gem/i915_gem_stolen.h"
 #include "gem/i915_gem_object.h"
+#include "i915_vma.h"
 #include "intel_memory_region.h"
+#include "gem/i915_gem_ioctls.h"
+#include "display/intel_display_types.h"
+#include <drm/drm_auth.h>
+#include "drm_internal.h"   /* drm_master_internal_acquire/release (drm_auth.c), as linuxdrm/kms.c */
+#include <drm/drm_client.h>
+#include <drm/drm_crtc.h>
+#include <drm/drm_framebuffer.h>
+#include <drm/drm_modeset_lock.h>
+#include <drm/drm_plane.h>
 #include <drm/drm_file.h>
 #include <drm/drm_gem.h>
 #include <drm/i915_drm.h>
@@ -124,11 +140,23 @@ void ciuki_i915_takeover(struct i915_port *p)
     }
     u32 base = round_down(c->scan_gtt, I915_GTT_MIN_ALIGNMENT);
     u32 size = round_up(c->scan_gtt + scan_bytes(c), mem->min_page_size) - base;
+    /* Round 10: the object is pinned on the entries the owner leases (the
+     * same page-rounded range, probe.c lease_record). */
+    if (!p->lease_count || p->lease_first != base >> PAGE_SHIFT || p->lease_count != size >> PAGE_SHIFT) {
+        ciuki_i915_log("[i915] initial plane: the scanout's entries are not leased, no takeover\n");
+        return;
+    }
     /* phys_base = base (intel_plane_initial.c 91-93): stolen offset ==
-     * GGTT offset, the firmware's 1:1 mapping, checked here. */
+     * GGTT offset, the firmware's 1:1 mapping, checked here against the
+     * pages the object will name (i915_pages_create_for_stolen: dsm.start +
+     * offset, after i915_adjust_stolen). */
+    if ((u64)base + size > i915->stolen_usable_size) {
+        ciuki_i915_log("[i915] initial plane: beyond the usable stolen memory, no takeover\n");
+        return;
+    }
     for (u32 i = 0; i < size >> PAGE_SHIFT; i++) {
         u32 pte = p->io.pte_read(p->io.ctx, (base >> PAGE_SHIFT) + i);
-        if (!(pte & 1u) || (pte & ~0xfffu) != c->stolen_bus + base + (i << PAGE_SHIFT)) {
+        if (!(pte & 1u) || (u64)(pte & ~0xfffu) != i915->dsm.start + base + ((u64)i << PAGE_SHIFT)) {
             ciuki_i915_log("[i915] initial plane: GGTT entry %u is not stolen + offset, no takeover\n",
                            (base >> PAGE_SHIFT) + i);
             return;
@@ -140,17 +168,39 @@ void ciuki_i915_takeover(struct i915_port *p)
         return;
     }
     i915_gem_object_set_cache_coherency(obj, HAS_WT(i915) ? I915_CACHE_WT : I915_CACHE_NONE);
+    /* initial_plane_vma 139-149: the vma at the plane's base. */
+    struct i915_vma *vma = i915_vma_instance(obj, &to_gt(i915)->ggtt->vm, NULL);
+    if (IS_ERR(vma)) {
+        ciuki_i915_log("[i915] initial plane: vma %d, no takeover\n", (int)PTR_ERR(vma));
+        i915_gem_object_put(obj);
+        return;
+    }
+    u64 pinctl = PIN_GLOBAL | PIN_OFFSET_FIXED | base;
+    if (HAS_GMCH(i915)) pinctl |= PIN_MAPPABLE;
+    int err = i915_vma_pin(vma, 0, 0, pinctl);
+    if (err) {
+        ciuki_i915_log("[i915] initial plane: fixed pin at 0x%x: %d, no takeover\n", base, err);
+        i915_gem_object_put(obj);
+        return;
+    }
     p->front = obj;
+    p->front_vma = vma;
     p->stats.front = true;
     p->stats.front_offset = base;
     p->stats.front_pages = size >> PAGE_SHIFT;
-    ciuki_i915_log("[i915] initial plane: stolen +0x%x, %u pages, %ux%u pitch %u pipe %c\n", base, size >> PAGE_SHIFT,
-                   c->scan_width, c->scan_height, c->scan_pitch, c->scan_pipe ? 'B' : 'A');
+    p->stats.front_gtt = (u32)vma->node.start;
+    p->stats.front_fixed = vma->node.start == base;
+    ciuki_i915_log("[i915] initial plane: stolen +0x%x, %u pages at GGTT 0x%llx, %ux%u pitch %u pipe %c\n", base,
+                   size >> PAGE_SHIFT, (unsigned long long)vma->node.start, c->scan_width, c->scan_height,
+                   c->scan_pitch, c->scan_pipe ? 'B' : 'A');
 }
 /* probe.c teardown, before the GEM and region teardown (Linux releases the
- * plane's framebuffer at intel_modeset_driver_remove). */
+ * plane's framebuffer at intel_modeset_driver_remove): the plane state's
+ * pin (intel_unpin_fb_vma: i915_vma_unpin) and the object. Its unbind
+ * clears the lease, which puts the leased values back (probe.c). */
 void ciuki_i915_takeover_release(struct i915_port *p)
 {
+    if (p->front_vma) { i915_vma_unpin(p->front_vma); p->front_vma = NULL; }
     if (p->front) { i915_gem_object_put(p->front); p->front = NULL; }
 }
 
@@ -179,9 +229,65 @@ static int present_open(struct i915_port *p)
     p->batch_handle = batch.handle;
     return 0;
 }
-int ciuki_i915_present_open(struct i915_port *p) { return p->front ? present_open(p) : 0; }
+/* ---- round 11 (contract 22.2 P4.1a): the internal present client -----------
+ * With the display lent the module binds once and stays bound, so its own
+ * file must not be an ordinary open: drm_open would count it
+ * (dev->open_count, so no later close would ever be the last and reach
+ * drm_lastclose) and make it the first primary file, the DRM master
+ * (drm_auth.c drm_master_open 333-352), which blocks console commits and a
+ * DDX's SETMASTER. Upstream's kernel clients are internal:
+ * drm_client_init -> drm_client_open (drm_client.c 35-51: drm_file_alloc
+ * on the primary minor, linked on dev->filelist_internal), released from
+ * the unregister callback at drm_dev_unregister (185-203). Its requests
+ * are the ioctl functions called with client->file, as drm_client.c calls
+ * drm_mode_create_dumb (289). */
+static void present_client_unregister(struct drm_client_dev *client)
+{
+    struct i915_port *p = ciuki_i915_current;
+    drm_client_release(client);                   /* closes the file: its handles go with it */
+    if (p) {
+        p->present_drm_file = NULL;
+        p->present_internal = false;
+        p->batch_handle = 0;
+    }
+}
+/* Every hotplug event reaches the registered clients after the fbdev
+ * emulation reconfigured (drm_client_dev_hotplug; also once at
+ * drm_client_register): the console's selection is completed (fbdev.c). */
+static int present_client_hotplug(struct drm_client_dev *client)
+{
+    struct i915_port *p = ciuki_i915_current;
+    (void)client;
+    return p && p->i915 ? ciuki_i915_console_hotplug(p) : 0;
+}
+static const struct drm_client_funcs present_client_funcs = {
+    .owner = THIS_MODULE, .unregister = present_client_unregister, .hotplug = present_client_hotplug,
+};
+static int client_open_fn(void *arg)
+{
+    struct i915_port *p = arg;
+    struct drm_i915_gem_create batch = { .size = PAGE_SIZE };
+    int e = drm_client_init(&p->i915->drm, &p->present_client, "ciukios-present", &present_client_funcs);
+    if (e) return e;
+    drm_client_register(&p->present_client);
+    p->present_drm_file = p->present_client.file;
+    p->present_internal = true;
+    e = i915_gem_create_ioctl(&p->i915->drm, &batch, p->present_drm_file);
+    if (!e) p->batch_handle = batch.handle;
+    return e;
+}
+int ciuki_i915_present_open(struct i915_port *p)
+{
+    if (ciuki_i915_has_display(p)) {
+        if (p->present_internal) return 0;
+        int e = linuxdrm_call_user(client_open_fn, p, &kernel_user);
+        return e == -ETIMEDOUT ? -EIO : e;
+    }
+    return p->front ? present_open(p) : 0;
+}
 void ciuki_i915_present_close(struct i915_port *p)
 {
+    /* The internal client goes at drm_dev_unregister (its callback). */
     if (!p->present_file) return;
     (void)linuxdrm_close(p->present_file);        /* the front and batch handles go with it */
     p->present_file = NULL; p->present_drm_file = NULL; p->front_handle = p->batch_handle = 0;
@@ -208,20 +314,24 @@ static int open_fn(void *arg)
     return e;
 }
 
+/* The scanout a present copies into: the round 9-10 initial plane object
+ * (cfg.scan_*) on the window lease, or (round 11) the committed primary
+ * plane's framebuffer. */
+struct scanout { u32 pitch, width, height, cpp, pipe; bool wait; };
 /* I830DRI2CopyRegion + intel_uxa_copy for a copy of w x h at (0,0) from
  * (sx, sy) (header 2). Returns the dword count; *dst_reloc and *src_reloc
  * the dwords the relocations patch. */
-static unsigned uxa_batch(const struct i915_port_config *c, u32 *b, u32 w, u32 h, u32 sx, u32 sy, u32 src_pitch,
+static unsigned uxa_batch(const struct scanout *c, u32 *b, u32 w, u32 h, u32 sx, u32 sy, u32 src_pitch,
                           unsigned *dst_reloc, unsigned *src_reloc, bool *waited)
 {
     unsigned n = 0;
     *waited = false;
     /* The covering CRTC is the plane's pipe (crtcbox = 0,0 .. width,height). */
-    u32 y1 = 0, y2 = h <= c->scan_height ? h : c->scan_height;
-    if (y1 == 0 && y2 == c->scan_height) y2 -= 2;         /* full height, gen < 4: two lines early */
-    if (y2 > y1) {
-        u32 pipe = c->scan_pipe ? UXA_MI_LOAD_SCAN_LINES_DISPLAY_PIPEB : 0;
-        u32 event = c->scan_pipe ? UXA_MI_WAIT_FOR_PIPEB_SCAN_LINE_WINDOW : UXA_MI_WAIT_FOR_PIPEA_SCAN_LINE_WINDOW;
+    u32 y1 = 0, y2 = h <= c->height ? h : c->height;
+    if (y1 == 0 && y2 == c->height) y2 -= 2;              /* full height, gen < 4: two lines early */
+    if (c->wait && y2 > y1) {
+        u32 pipe = c->pipe ? UXA_MI_LOAD_SCAN_LINES_DISPLAY_PIPEB : 0;
+        u32 event = c->pipe ? UXA_MI_WAIT_FOR_PIPEB_SCAN_LINE_WINDOW : UXA_MI_WAIT_FOR_PIPEA_SCAN_LINE_WINDOW;
         b[n++] = UXA_MI_LOAD_SCAN_LINES_INCL | pipe;
         b[n++] = (y1 << 16) | (y2 - 1);
         b[n++] = UXA_MI_LOAD_SCAN_LINES_INCL | pipe;
@@ -230,10 +340,10 @@ static unsigned uxa_batch(const struct i915_port_config *c, u32 *b, u32 w, u32 h
         *waited = true;
     }
     u32 cmd = UXA_XY_SRC_COPY_BLT_CMD, br13 = UXA_ROP_S << 16;
-    if (c->scan_cpp == 4) { cmd |= UXA_XY_SRC_COPY_BLT_WRITE_ALPHA | UXA_XY_SRC_COPY_BLT_WRITE_RGB; br13 |= (1u << 25) | (1u << 24); }
+    if (c->cpp == 4) { cmd |= UXA_XY_SRC_COPY_BLT_WRITE_ALPHA | UXA_XY_SRC_COPY_BLT_WRITE_RGB; br13 |= (1u << 25) | (1u << 24); }
     else br13 |= 1u << 24;
     b[n++] = cmd;
-    b[n++] = br13 | c->scan_pitch;
+    b[n++] = br13 | c->pitch;
     b[n++] = 0;                                           /* dst (0,0) */
     b[n++] = (h << 16) | (w & 0xffff);
     *dst_reloc = n; b[n++] = 0;                           /* the front object */
@@ -245,18 +355,132 @@ static unsigned uxa_batch(const struct i915_port_config *c, u32 *b, u32 w, u32 h
     return n;
 }
 
+/* ---- round 11 (contract 22.2 P4.10a): PRESENT on the committed scanout ------
+ * One layer operation: the destination is read from the committed state
+ * under the mode-setting locks, the copy is submitted and awaited, the
+ * references go. No commit can run in between (the layer runs one operation
+ * at a time), so a present never targets a framebuffer a commit replaced,
+ * and a replacement never meets a present in flight. While a file is the
+ * DRM master it owns the display (a DDX presents its own clients through
+ * DRI2): drm_master_internal_acquire, the exclusion drm_client_modeset_commit
+ * uses (drm_auth.c 455-465), held for the present. Bit 15 of a pitch selects
+ * nothing on these chips (i830_reg.h: no tiled-blit bits before gen4). */
+struct kms_present { struct linuxdrm_file *f; u32 handle, pitch, width, height, cpp; u64 offset; };
+static int present_committed(struct i915_port *p, const struct kms_present *a)
+{
+    struct drm_device *dev = &p->i915->drm;
+    struct drm_file *file = p->present_drm_file;
+    struct drm_framebuffer *fb = NULL;
+    struct drm_crtc *crtc;
+    struct scanout s = { 0 };
+    drm_modeset_lock_all(dev);
+    drm_for_each_crtc(crtc, dev) {
+        if (!crtc->state || !crtc->state->active || !crtc->primary || !crtc->primary->state ||
+            !crtc->primary->state->fb) continue;
+        fb = crtc->primary->state->fb;
+        drm_framebuffer_get(fb);
+        s.pipe = (u32)to_intel_crtc(crtc)->pipe;
+        s.width = min_t(u32, fb->width, crtc->state->mode.hdisplay);
+        s.height = min_t(u32, fb->height, crtc->state->mode.vdisplay);
+        s.wait = true;                         /* an active pipe: the scan-line wait is meaningful */
+        break;
+    }
+    drm_modeset_unlock_all(dev);
+    if (!fb) return -EAGAIN;                   /* no active CRTC: the display is not the console's now */
+    struct drm_i915_gem_object *front = intel_fb_obj(fb), *src = NULL;
+    u32 front_handle = 0, src_handle = 0;
+    int e = -EINVAL;
+    s.pitch = fb->pitches[0];
+    s.cpp = fb->format->cpp[0];
+    if (!front || fb->offsets[0] || a->cpp != s.cpp || (s.cpp != 2 && s.cpp != 4) || s.pitch > 0x7fff) goto out;
+    u32 sy = (u32)(a->offset / a->pitch), sx = (u32)(a->offset % a->pitch) / a->cpp;
+    u32 w = min(a->width, s.width), h = min(a->height, s.height);       /* intel_uxa_copy's clip */
+    if (sx + w > 0x7fff || sy + h > 0x7fff) goto out;
+    src = i915_gem_object_lookup(linuxdrm_drm_file(a->f), a->handle);
+    e = src ? 0 : -ENOENT;
+    if (!e) e = drm_gem_handle_create(file, &src->base, &src_handle);
+    if (!e) e = drm_gem_handle_create(file, &front->base, &front_handle);
+    if (e) goto out;
+    u32 words[24];
+    unsigned dst_at, src_at;
+    bool waited;
+    unsigned n = uxa_batch(&s, words, w, h, sx, sy, a->pitch, &dst_at, &src_at, &waited);
+    struct drm_i915_gem_pwrite pw = { .handle = p->batch_handle, .size = n * 4u, .data_ptr = (uintptr_t)words };
+    e = i915_gem_pwrite_ioctl(dev, &pw, file);
+    struct drm_i915_gem_relocation_entry relocs[2] = {
+        { .target_handle = front_handle, .offset = dst_at * 4u, .presumed_offset = (u64)-1,
+          .read_domains = I915_GEM_DOMAIN_RENDER, .write_domain = I915_GEM_DOMAIN_RENDER },
+        { .target_handle = src_handle, .offset = src_at * 4u, .presumed_offset = (u64)-1,
+          .read_domains = I915_GEM_DOMAIN_RENDER, .write_domain = 0 },
+    };
+    bool src_tiled = i915_gem_object_get_tiling(src) != I915_TILING_NONE;
+    struct drm_i915_gem_exec_object2 objs[3] = {
+        { .handle = src_handle, .flags = src_tiled ? EXEC_OBJECT_NEEDS_FENCE : 0 },
+        { .handle = front_handle,
+          .flags = i915_gem_object_get_tiling(front) != I915_TILING_NONE ? EXEC_OBJECT_NEEDS_FENCE : 0 },
+        { .handle = p->batch_handle, .relocation_count = 2, .relocs_ptr = (uintptr_t)relocs },
+    };
+    struct drm_i915_gem_execbuffer2 eb = {
+        .buffers_ptr = (uintptr_t)objs, .buffer_count = 3, .batch_len = n * 4u, .flags = I915_EXEC_DEFAULT,
+    };
+    p->present_pipe = s.pipe;                  /* what the verifier admits the scan-line wait for */
+    p->present_lines = s.height;
+    if (!e) e = i915_gem_execbuffer2_ioctl(dev, &eb, file);
+    if (!e) {
+        struct drm_i915_gem_wait wait = { .bo_handle = front_handle, .timeout_ns = 1000000000ll };
+        e = i915_gem_wait_ioctl(dev, &wait, file);
+    }
+    if (!e) {
+        p->stats.kms_presents++;
+        p->stats.kms_present_pipe = s.pipe;
+        p->stats.blt_presents++;
+        if (waited) p->stats.scanline_waits++;
+        if (src_tiled) p->stats.fenced_presents++;
+    }
+out:
+    if (src_handle) (void)drm_gem_handle_delete(file, src_handle);
+    if (front_handle) (void)drm_gem_handle_delete(file, front_handle);
+    if (src) i915_gem_object_put(src);
+    drm_framebuffer_put(fb);
+    return e;
+}
+static int present_kms_fn(void *arg)
+{
+    const struct kms_present *a = arg;
+    struct i915_port *p = ciuki_i915_current;
+    if (!p->present_internal || !p->batch_handle) return -ENODEV;
+    if (p->display_suspended) { p->stats.kms_present_refused++; return -EAGAIN; }   /* the firmware has the display */
+    struct drm_device *dev = &p->i915->drm;
+    if (!drm_master_internal_acquire(dev)) { p->stats.kms_present_refused++; return -EAGAIN; }
+    int e = present_committed(p, a);
+    drm_master_internal_release(dev);
+    if (e == -EAGAIN) p->stats.kms_present_refused++;
+    return e;
+}
+
 int i915_port_present_blt(struct linuxdrm_file *f, uint32_t handle, uint64_t offset, uint32_t pitch, uint32_t width,
                           uint32_t height, uint32_t cpp)
 {
     struct i915_port *p = ciuki_i915_current;
     if (!p || !p->ldev || p->abandoned) return -ENODEV;
     if (linuxdrm_quarantined(p->ldev)) return -EIO;
+    if (ciuki_i915_has_display(p)) {
+        if (!f || !width || !height || !cpp || !pitch || pitch > 0x7fff || (u64)width * cpp > pitch || offset % cpp ||
+            offset > 0xffffffffull) return -EINVAL;
+        struct kms_present a = { .f = f, .handle = handle, .pitch = pitch, .width = width, .height = height, .cpp = cpp,
+                                 .offset = offset };
+        int ke = linuxdrm_call_user(present_kms_fn, &a, &kernel_user);
+        if (!ke && p->fault) ke = -EIO;
+        return ke == -ETIMEDOUT ? -EIO : ke;
+    }
     if (!p->front) return -ENODEV;
     const struct i915_port_config *c = &p->cfg;
     if (!f || !width || !height || cpp != c->scan_cpp || !pitch || pitch > 0x7fff || (u64)width * cpp > pitch ||
         offset % cpp || offset > 0xffffffffull) return -EINVAL;
     u32 sy = (u32)(offset / pitch), sx = (u32)(offset % pitch) / cpp;
     /* intel_uxa_copy's clip to the destination drawable. */
+    const struct scanout fs = { .pitch = c->scan_pitch, .width = c->scan_width, .height = c->scan_height,
+                                .cpp = c->scan_cpp, .pipe = c->scan_pipe, .wait = true };
     u32 w = width < c->scan_width ? width : c->scan_width, h = height < c->scan_height ? height : c->scan_height;
     if (sx + w > 0x7fff || sy + h > 0x7fff) return -EINVAL;
     int e = present_open(p);
@@ -267,7 +491,7 @@ int i915_port_present_blt(struct linuxdrm_file *f, uint32_t handle, uint64_t off
     u32 words[24];
     unsigned dst_at, src_at;
     bool waited;
-    unsigned n = uxa_batch(c, words, w, h, sx, sy, pitch, &dst_at, &src_at, &waited);
+    unsigned n = uxa_batch(&fs, words, w, h, sx, sy, pitch, &dst_at, &src_at, &waited);
     struct drm_i915_gem_pwrite pw = { .handle = p->batch_handle, .size = n * 4u, .data_ptr = (uintptr_t)words };
     e = ioc(p->present_file, DRM_IOCTL_I915_GEM_PWRITE, &pw);
     struct drm_i915_gem_relocation_entry relocs[2] = {

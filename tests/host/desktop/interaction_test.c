@@ -39,7 +39,13 @@ static void event(unsigned type,int code,int value,int value2)
     struct ciuki_input_event e={.type=type,.code=code,.value=value,.value2=value2,.monotonic_ns=d.now_ns};
     desk_input(&d,&e);
 }
-static void point(int x,int y) { event(CIUKI_INPUT_MOTION,0,x-d.mouse_x,y-d.mouse_y); }
+static void point(int x,int y)
+{
+    /* Geometry destinations are pixels, not accelerated mouse counts. */
+    struct ciuki_input_event e={.type=CIUKI_INPUT_MOTION,.source=DESK_ACCESS_SOURCE,
+                               .value=x-d.mouse_x,.value2=y-d.mouse_y,.monotonic_ns=d.now_ns};
+    desk_input(&d,&e);
+}
 static void tap(int key) { event(CIUKI_INPUT_KEY,key,1,0); event(CIUKI_INPUT_KEY,key,0,0); }
 static void click(void) { event(CIUKI_INPUT_BUTTON,1,1,0); event(CIUKI_INPUT_BUTTON,1,0,0); }
 static void chord(int key) { event(CIUKI_INPUT_KEY,DU_KEY_LALT,1,0); tap(key); event(CIUKI_INPUT_KEY,DU_KEY_LALT,0,0); }

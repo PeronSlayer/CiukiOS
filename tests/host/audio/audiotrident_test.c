@@ -17,6 +17,8 @@ struct at_model {
     u32 src_state,codec_result;
     unsigned selected,mempage,window_reads,pins,unpins,samples,captured,acks,writes,src_writes,magic,reset_writes,uart_count;
     u8 uart[512];
+    u8 uart_rx[128];unsigned uart_rx_head,uart_rx_count,uart_rx_reads;
+    bool uart_rx_stuck;
     unsigned capture_frame;
     uint64_t tick;
     bool ens,nx,sis,window,gone,d3,codec_busy,no_progress,stop_stuck,master_stuck,tlb_stuck,restore_stuck;
@@ -39,8 +41,11 @@ static u32 read_io(void *cookie,u16 port,unsigned w)
     CHECK(port>=BASE && port+w<=BASE+audio_dma.bytes);unsigned o=port-BASE;
     if(m.gone)return mask(w);
     if(m.ens) {
+        if(o==4 && (m.uart_rx_count || m.uart_rx_stuck))return m.reg[1]|0x80000008u;
+        if(o==8 && m.uart_rx_stuck){m.uart_rx_reads++;return 0x55;}
+        if(o==8 && m.uart_rx_count){u8 byte=m.uart_rx[m.uart_rx_head++%sizeof(m.uart_rx)];m.uart_rx_count--;return byte;}
         if(o==4 && m.codec_busy && audio_dma.kind==AUDIO_ES1370)return m.reg[1]|0x400;
-        if(o==9)return 2;
+        if(o==9)return 2|(m.uart_rx_count || m.uart_rx_stuck ? 1 : 0);
         if(o>=0x30)return m.page[m.mempage][(o-0x30)/4];
         if(o==0x10 && audio_dma.kind==AUDIO_ES1371) {
             if(m.codec_busy)return 1u<<23;
@@ -229,12 +234,32 @@ void audiotrident_model_test(void)
         CHECK(!audio_capture_open(&audio_dma,&token));step(6);CHECK(!audio_capture_close(&audio_dma,token));
         if(m.ens) {
             unsigned owner=0;CHECK(!es137x_midi_open(&audio_dma,&owner));CHECK(!es137x_midi_write(&audio_dma,&owner,0x90));
+            CHECK(es137x_midi_input_ready(&audio_dma) && !es137x_midi_input_open(&audio_dma,&m));
             CHECK(m.uart_count==1 && m.uart[0]==0x90);es137x_midi_close(&audio_dma,&owner);CHECK(m.uart_count==97);
+            const uint8_t note[]={0x90,60,100};memcpy(m.uart_rx,note,sizeof(note));m.uart_rx_count=sizeof(note);m.uart_rx_head=0;
+            uint8_t input[8];CHECK(es137x_midi_input_read(&audio_dma,&m,input,sizeof(input))==3 && !memcmp(input,note,3));
+            CHECK(!es137x_midi_input_read(&audio_dma,&m,input,sizeof(input)));
+            m.uart_rx_stuck=true;unsigned reads=m.uart_rx_reads;uint8_t flood[128];
+            CHECK(es137x_midi_input_read(&audio_dma,&m,flood,sizeof(flood))==128 && m.uart_rx_reads-reads==128);
+            m.uart_rx_stuck=false;m.gone=true;
+            CHECK(es137x_midi_input_read(&audio_dma,&m,input,sizeof(input))==-ENODEV);m.gone=false;
+            puts("PASS fx-w32gaps Round 2 AudioPCI UART input: IRQ/RX-ready, full duplex, copied bytes and close");
         }
         CHECK(!audio_capture_open(&audio_dma,&token));
         CHECK(!audio_backend_suspend() && !audio_backend_resume() && audio_dma.state.ready && audio_dma.capture.running);
+        if(m.ens) {
+            const uint8_t note[]={0x90,62,99};uint8_t input[8];
+            CHECK(audio_dma.midi_input_owner==&m && !audio_dma.midi_input_suspended);
+            memcpy(m.uart_rx,note,sizeof(note));m.uart_rx_count=sizeof(note);m.uart_rx_head=0;
+            CHECK(es137x_midi_input_read(&audio_dma,&m,input,sizeof(input))==3 && !memcmp(input,note,3));
+            CHECK(!audio_backend_suspend() && audio_dma.midi_input_suspended);
+            es137x_midi_input_close(&audio_dma,&m);
+            CHECK(!audio_backend_resume() && !audio_dma.midi_input_owner && !audio_dma.midi_input_suspended);
+            CHECK(!es137x_midi_input_open(&audio_dma,&m)); /* shutdown must close a live input */
+        }
         step(6);CHECK(audio_capture_read(&audio_dma,token,captured,256)>0);CHECK(!audio_capture_close(&audio_dma,token));
         crystal_host_backend_shutdown();CHECK(!audio_dma.phys && !audio_dma.state.quarantine && !at_context(&audio_dma));
+        CHECK(!audio_dma.midi_input_owner && !audio_dma.midi_input_suspended);
         CHECK(m.pins==m.unpins && !(m.cfg[1]&4));
     }
     /* Failure never writes a non-D0 or absent function, or frees uncertain DMA. */

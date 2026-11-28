@@ -190,7 +190,13 @@ static void capability_guard(void) {
     w32_glClear(GL_COLOR_BUFFER_BIT);assert(w32_glGetError()==GL_INVALID_OPERATION);
     w32_glRectf(-1,-1,1,1);assert(w32_glGetError()==GL_INVALID_OPERATION);
     void (W32API *draw)(unsigned,int,unsigned,const void *,int)=wglGetProcAddress("glDrawElementsBaseVertex");
-    assert(draw);draw(GL_TRIANGLES,3,GL_UNSIGNED_SHORT,NULL,0);
+    assert(!!draw==has_extension(extensions,"GL_ARB_draw_elements_base_vertex"));
+    if(draw) {
+        draw(GL_TRIANGLES,3,GL_UNSIGNED_SHORT,NULL,0);
+        assert(w32_glGetError()==GL_INVALID_OPERATION && !model.opens && !model.service->drm);
+    }
+    void (W32API *range)(unsigned,unsigned,unsigned,int,unsigned,const void *)=wglGetProcAddress("glDrawRangeElements");
+    assert(range);range(GL_TRIANGLES,0,2,3,GL_UNSIGNED_SHORT,NULL);
     assert(w32_glGetError()==GL_INVALID_OPERATION && !model.opens && !model.service->drm);
     assert(wglMakeCurrent(0,0) && wglDeleteContext(caps));d3d_host_window_destroy(window);
     model.no_lease=0;
@@ -429,19 +435,37 @@ void d3d_native_application_readback(int begin) {
             (unsigned long long)(attachment_read_bytes-before_bytes),(unsigned long long)attachment_write_bytes);
     }
 }
+/* Last-device release preserves the window target before its drawable dies.
+ * This scope measures that single lifecycle transfer after all per-frame
+ * zero-transfer gates; it cannot permit attachment access during a frame. */
+void d3d_native_public_teardown(int begin) {
+    static uint64_t before_read,before_write;
+    if (begin) {
+        assert(!attachment_access && !attachment_front_update);
+        attachment_access=1; before_read=attachment_read_bytes; before_write=attachment_write_bytes;
+    } else {
+        assert(attachment_access==1); attachment_access=0;
+        uint64_t read=attachment_read_bytes-before_read,write=attachment_write_bytes-before_write;
+        assert(read && read <= (uint64_t)d3d_mode_w*d3d_mode_h*4*4);
+        assert(write <= (uint64_t)d3d_mode_w*d3d_mode_h*4*4);
+        printf("PASS public window drawable teardown: read=%llu write=%llu bytes, outside per-frame cost gate\n",
+            (unsigned long long)read,(unsigned long long)write);
+    }
+}
 void d3d_native_surface_close(int hardware) {
-    extern int d3d_formats_only, d3d_gl_refused, d3d_windowed, d3d_ddraw_first, d3d_backport_mode;
+    extern int d3d_formats_only, d3d_gl_refused, d3d_windowed, d3d_ddraw_first, d3d_backport_mode, d3d_provider_resources;
     /* fx-d3dsav: with the GL provider refused no GPU client may ever open.
      * Round 6: nor with a windowed device on a family without windowed
      * rendering (refused before any context). */
     int windowed_refused=d3d_windowed && !d3d_native_window_rendering();
     assert(!d3d_gl_refused || !model.opens);
     assert(!windowed_refused || !model.opens);
+    assert(!d3d_provider_resources || !model.opens);
     /* Round 14: a DirectDraw-first caps run may open none (Wine's DirectDraw
      * opens a GPU client at the normal level only where windows render), nor
      * a backport regression run without a 3D device. */
     assert(hardware && (model.opens || d3d_formats_only || d3d_gl_refused || windowed_refused || d3d_ddraw_first ||
-                        d3d_backport_mode) &&
+                        d3d_backport_mode || d3d_provider_resources) &&
            model.opens==model.closes && !model.service->drm);
     assert(DeleteDC(model.dc));model.dc=0;
     printf("D3D_MESA teardown opens=%u closes=%u presents=%u uploads=%u\n",model.opens,model.closes,model.presents,model.uploads);

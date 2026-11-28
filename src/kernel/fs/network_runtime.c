@@ -201,10 +201,10 @@ void network_runtime_detach(struct vfs *v)
     if(v!=system_vfs) return;
     system_vfs=0; memset(restored,0,sizeof(restored)); fs_lock_destroy(&sessions_lock);
 }
-int network_session_restore(struct vfs *v,const struct security_subject *subject)
+static int restore_identity(struct vfs *v,struct np_identity id)
 {
     if(!v || v!=system_vfs) return -ENODEV;
-    struct np_identity id; int e=network_identity(subject,&id); if(e) return e;
+    int e=0;
     fs_lock_take(&sessions_lock);
     if(profile_for(id)) { fs_lock_drop(&sessions_lock); return 0; }
     struct ciuki_security_profile profile;
@@ -218,6 +218,7 @@ int network_session_restore(struct vfs *v,const struct security_subject *subject
     if(e) { fs_lock_drop(&sessions_lock); return e; }
     /* The profile comes from the verified session, never from a caller path. */
     restored[slot].id=id; memcpy(restored[slot].profile,profile.path,sizeof(profile.path));
+    if(!np_logon_allows_restore(v->network,id)) {load_cache(v,id);fs_lock_drop(&sessions_lock);return 0;}
     struct profile_file *f=fs_contig_alloc(sizeof(*f)); struct vfs_table *t=fs_contig_alloc(sizeof(*t));
     bool initialized=false;
     if(!f || !t) e=-ENOMEM;
@@ -254,8 +255,13 @@ int network_session_restore(struct vfs *v,const struct security_subject *subject
      * connections"; Quick logon (the default) connects on first use. */
     if(!e) { fs_lock_take(&v->network->lock); bool verify=(v->network->installed&CIUKI_NETWORK_CLIENT) && (v->network->logon_flags&CIUKI_NETWORK_LOGON_RESTORE); fs_lock_drop(&v->network->lock);
         if(verify) (void)np_verify(v->network,id); }
-    if(e) { np_logoff(v->network,id); memset(&restored[slot],0,sizeof(restored[slot])); }
+    if(e) np_restore_reset(v->network,id);
     fs_lock_drop(&sessions_lock); return e;
+}
+int network_session_restore(struct vfs *v,const struct security_subject *subject)
+{
+    struct np_identity id;int e=network_identity(subject,&id);
+    return e ? e : restore_identity(v,id);
 }
 void network_session_end(uint32_t session)
 {
@@ -264,12 +270,15 @@ void network_session_end(uint32_t session)
     for(unsigned i=0;i<ARRAY_SIZE(restored);i++) if(restored[i].id.session==session) {
         np_logoff(system_vfs->network,restored[i].id); memset(&restored[i],0,sizeof(restored[i]));
     }
+    struct ciuki_credential c;
+    if(!security_session_credential(session,&c))np_logoff(system_vfs->network,(struct np_identity){c.uid,session});
     fs_lock_drop(&sessions_lock);
 }
 /* PID 1 (secure_console_poll): the lock is taken only when an entry names a
  * session that has ended. */
 void network_sessions_reap(void)
 {
+    if(system_vfs)np_logon_reap(system_vfs->network);
     if(!system_vfs || !security_session_query || !proc_supervisor) return;
     bool any=false;
     for(unsigned i=0;i<ARRAY_SIZE(restored) && !any;i++) {
@@ -372,6 +381,8 @@ int network_mapping_control(struct vfs *v,const struct security_subject *s,struc
 out:
     fs_contig_free(m,sizeof(*m)); return e;
 }
+#include "network_logon_runtime.inc"
+
 int network_mapping_user(struct process *p,struct vfs *v,uint32_t address,uint32_t bytes)
 {
     if(bytes!=sizeof(struct ciuki_network_mapping)) return -EINVAL;
@@ -447,7 +458,7 @@ static int policy_load(struct vfs *v)
         e=px_error(vfs_read(t,h,&x,sizeof(x),&n));
         bool second=n==sizeof(x) && f->magic==0x4e504332;
         if(!e && (!(second || (n==sizeof(*f) && f->magic==0x4e504331)) || f->installed&~3u || f->bindings&~3u || !f->generation || f->wins_mode>2 || !scope_valid(f->scope)))e=-EINVAL;
-        if(!e && second && (x.sharing&~3u || x.primary_logon>1 || x.logon_flags&~3u || !domain_valid(x.logon_domain,(x.logon_flags&CIUKI_NETWORK_LOGON_DOMAIN)!=0)))e=-EINVAL;
+        if(!e && second && (x.sharing&~3u || x.primary_logon>1 || x.logon_flags&~15u || !domain_valid(x.logon_domain,(x.logon_flags&CIUKI_NETWORK_LOGON_DOMAIN)!=0)))e=-EINVAL;
         if(!e && !second) x.primary_logon=f->installed&CIUKI_NETWORK_CLIENT ? CIUKI_NETWORK_LOGON_CLIENT : CIUKI_NETWORK_LOGON_WINDOWS;
         if(!e) {v->network->installed=f->installed;v->network->bindings=f->bindings;v->network->configuration_generation=f->generation;v->network->wins_mode=f->wins_mode;memcpy(v->network->wins,f->wins,sizeof(f->wins));memcpy(v->network->scope,f->scope,sizeof(f->scope));
             v->network->sharing=x.sharing;v->network->primary_logon=x.primary_logon;v->network->logon_flags=x.logon_flags;memcpy(v->network->logon_domain,x.logon_domain,16);}
@@ -479,7 +490,7 @@ int network_admin_control(struct vfs *v,const struct security_subject *s,struct 
         else if(q->wins_mode>2 || !scope_valid(q->scope))e=-EINVAL;
         /* The Primary Network Logon names an installed client (Windows 98
          * falls back to Windows Logon when the client is removed). */
-        else if(merged.sharing_bindings&~3u || merged.primary_logon>1 || merged.logon_flags&~3u ||
+        else if(merged.sharing_bindings&~3u || merged.primary_logon>1 || merged.logon_flags&~15u ||
                 (merged.primary_logon==CIUKI_NETWORK_LOGON_CLIENT && !(q->installed&CIUKI_NETWORK_CLIENT)) ||
                 !domain_valid(merged.logon_domain,(merged.logon_flags&CIUKI_NETWORK_LOGON_DOMAIN)!=0))e=-EINVAL;
         else {

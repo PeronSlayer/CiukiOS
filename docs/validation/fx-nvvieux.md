@@ -629,7 +629,12 @@ and K2-scanned context/callbacks. A bounded masked hard half defers original
 v3.3 service under the presenter reservation. Clean destroy synchronously
 detaches before GEM/file backing goes; busy detach, service/queue failures
 retain backing and veto unload. Poll/wait progress remains available while
-an ioctl holds the reservation. There are no v6.1/v3.3 mode-object casts,
+an ioctl holds the reservation. Round 11 (integration with fx-irqchain,
+2026-11-28): the thread wake and the personality's `-EAGAIN` retry are the
+route's latch (`docs/design/irq-continuations.md` IC-6), so a full work
+ring no longer produces a queue failure; a detach ends the hold and the
+turn still owed enters neither the old nor a new lifetime
+(`tests/host/linuxdrm_irq_kernel_test.c`). There are no v6.1/v3.3 mode-object casts,
 upstream-byte changes, new panic paths or public ABI/SDK changes.
 
 The lane remains responsible for whole original KMS/output units, EDID,

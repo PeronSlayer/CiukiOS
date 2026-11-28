@@ -123,6 +123,46 @@ void u32_invalidate_frame(HWND h) {
   InvalidateRect(h, 0, 1);
   u32_nc_invalidate(u32_window(h), 0);
 }
+/* fx-w32resize: a top-level window sized without a frame or state change.
+ * Windows preserves the old client area at the upper-left corner of the new
+ * one (Microsoft Learn, WM_NCCALCSIZE: "If wParam is TRUE and an application
+ * returns zero, the old client area is preserved and is aligned with the
+ * upper-left corner of the new client area") and invalidates only what is
+ * new, unless the class asks for the whole window: CS_HREDRAW "Redraws the
+ * entire window if a movement or size adjustment changes the width of the
+ * client area", CS_VREDRAW the same for the height (Microsoft Learn, Window
+ * Class Styles). The menu bar and scroll bars move with the edges: the
+ * non-client bands are repainted. A menu bar that changed height moves the
+ * client area inside the surface: the whole window then. Before, every size
+ * step invalidated and erased everything, so a program like WinRAR repainted
+ * its toolbar, list and status bar whole on each pointer motion. */
+void u32_invalidate_resized(struct u32_window *w, RECT old_window, RECT old_client) {
+  if (!w)
+    return;
+  HWND h = w->handle;
+  RECT now;
+  GetClientRect(h, &now);
+  LONG ow = old_client.right - old_client.left, oh = old_client.bottom - old_client.top;
+  UINT cs = w->cls ? w->cls->c.style : 0;
+  int top0, right0, bottom0, top1, right1, bottom1;
+  u32_nonclient_size(w, old_window.right - old_window.left, old_window.bottom - old_window.top, &top0, &right0,
+                     &bottom0);
+  u32_nonclient(w, &top1, &right1, &bottom1);
+  if ((now.right != ow && (cs & 2u /* CS_HREDRAW */)) || (now.bottom != oh && (cs & 1u /* CS_VREDRAW */)) ||
+      top0 != top1) {
+    u32_invalidate_frame(h);
+    return;
+  }
+  if (now.right > ow) {
+    RECT r = {ow > 0 ? ow : 0, 0, now.right, now.bottom};
+    InvalidateRect(h, &r, 1);
+  }
+  if (now.bottom > oh) {
+    RECT r = {0, oh > 0 ? oh : 0, now.right, now.bottom};
+    InvalidateRect(h, &r, 1);
+  }
+  u32_nc_invalidate(w, 0);
+}
 extern HANDLE W32API GetModuleHandleA(const char *);
 extern void *W32API GetProcAddress(HANDLE, const char *);
 void u32_send_ncpaint(HWND h) {
@@ -988,7 +1028,14 @@ static BOOL harvest_held(struct u32_window *root) {
   }
   return all;
 }
+/* fx-w32resize: while a move/size step paints (u32_sizemove_step) nothing is
+ * published: the window's erase and its children's paints reach the desktop
+ * as one update, never a frame with the background erased and the controls
+ * not yet drawn. */
+UINT u32_flush_hold;
 static void flush(BOOL force) {
+  if (u32_flush_hold)
+    return;
   DWORD now = u32_ticks();
   if (!force && (int32_t)(now - next_frame) < 0)
     return;

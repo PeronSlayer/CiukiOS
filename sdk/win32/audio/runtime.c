@@ -318,6 +318,8 @@ static uint32_t worker_pass(void) {
   lines_poll();
   uint32_t input_observed = GetTickCount();
   wa_input_tick();
+  extern void wa_midi_input_tick(void);
+  wa_midi_input_tick();
   wa_capture_tick();
   uint32_t output_wait=UINT32_MAX;
   for(unsigned i=0;i<WA_OUTPUT_CONTEXTS;i++)if(outputs[i].engine){uint32_t wait=output_pass(outputs[i].engine);if(wait<output_wait)output_wait=wait;}
@@ -328,6 +330,9 @@ static uint32_t worker_pass(void) {
   uint32_t line_wait = line_elapsed >= 100 ? 1 : 100 - line_elapsed;
   if (line_wait < wait) wait = line_wait;
   uint32_t input_wait = wa_input_wait();
+  extern uint32_t wa_midi_input_wait(void);
+  uint32_t midi_wait=wa_midi_input_wait();
+  if(midi_wait<input_wait)input_wait=midi_wait;
   uint32_t capture_wait = wa_capture_wait();
   if (capture_wait < input_wait) input_wait = capture_wait;
   if (input_wait != UINT32_MAX) {

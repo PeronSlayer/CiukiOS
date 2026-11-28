@@ -166,6 +166,7 @@ static unsigned proxy_prompt;
 static const char *print_sink;
 #endif
 static const char *profile_path="/Documents/NetSurf";
+#include "autodial_chrome.inc"
 struct gui_download_window {
     struct download_context *context;
     struct ciuki_download_store store;
@@ -337,6 +338,7 @@ static nsurl *search_url(const char *terms)
 }
 static void navigate(const char *text)
 {
+    if(automatic_choice==-1)automatic_choice=0;
     nsurl *url=NULL;const char *terms=NULL;
     nserror err=browser_internet.address_search && !browser_internet.policy_error && search_terms(text,&terms)?
         ((url=search_url(terms))?NSERROR_OK:NSERROR_BAD_URL):nsurl_create(text,&url);
@@ -1630,6 +1632,7 @@ static void event(struct du_ui *u,const struct du_event *e,void *unused)
 static void event_body(struct du_ui *u,const struct du_event *e,void *unused)
 {
     (void)unused;
+    if(automatic_event(u,e))return;
     if(e->type==DU_EV_ACTIVATE && ciuki_context_id(e->id)) { context_activate(e->id);return; }
     /* fx-browser2-ui: tab strip, address suggestions */
     if(e->id==TABS && e->type==DU_EV_SELECT) { tab_switch((unsigned)e->index);return; }
@@ -2189,6 +2192,10 @@ static bool chrome_input(const struct ciuki_input_event *input)
         }
         bool ctrl=ui.modifiers&DU_CTRL,alt=ui.modifiers&DU_ALT;
         if(e.value && !ui.dialog.kind) {
+            if(ctrl && (ui.modifiers&DU_SHIFT) && e.code==0x18) {
+                browser_internet.work_offline=!browser_internet.work_offline;automatic_choice=0;
+                ciuki_chrome_status(browser_internet.work_offline?_("Working Offline. Ctrl+Shift+O returns online."):_("Working Online."));return true;
+            }
             if(print_key(e.code))return true;
             /* fx-nsresponsive: Shift+F10 and the Menu key open the page's context menu */
             if(!toolbar_keys && ciuki_context_menu_key(e.code,ui.modifiers)) { (void)context_keyboard();return true; }
@@ -2792,7 +2799,8 @@ void ciuki_chrome_defaults(void)
         browser_internet=*internet;
         ciuki_profile_history_days(internet->history_days);
         nsoption_set_charp(homepage_url,strdup(internet->home));
-        nsoption_set_int(memory_cache_size,internet->cache_mb*1024*1024);
+        /* Temporary Internet Files is a disk allowance. Keep NetSurf's
+         * independently configured memory cache choice. */
         nsoption_set_bool(http_proxy,internet->proxy[0]!=0);
         nsoption_set_charp(http_proxy_host,internet->proxy[0]?strdup(internet->proxy):NULL);
         nsoption_set_int(http_proxy_port,internet->port);
@@ -2930,6 +2938,7 @@ int ciuki_chrome_start(void)
 }
 void ciuki_chrome_finish(void)
 {
+    ciuki_autodial_cancel(automatic_call);ciuki_autodial_release(automatic_call);automatic_call=NULL;
     wallpaper_menu_end();wallpaper_release();
     (void)framebuffer_schedule(-1,profile_tick,NULL);
     (void)framebuffer_schedule(-1,window_tick,NULL);

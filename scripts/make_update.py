@@ -262,7 +262,11 @@ def sfc_list_text(files: dict[str, tuple[str, int]], exclude=frozenset()) -> str
     (`exclude`: the case-folded private payload paths, outside the baseline)."""
     lines = []
     for name, (digest, size) in sorted(files.items(), key=lambda item: item[0].casefold()):
+        # The image builder stages the Setup catalogue's native copy
+        # (setup_components.NATIVE_CATALOG) after stage_sfc, so the image's
+        # baseline does not list it (2026-11-27, upd12u --defer); mirror that.
         if name.casefold() != "/system/sfc.lst" and name.casefold() != "/system/build.txt" and \
+                name.casefold() != "/system/assets/native-layout/setup.lst" and \
                 name.casefold().startswith(INCLUDE) and name.casefold() not in exclude:
             lines.append(f"{digest} {size} {name}\n")
     return "; CiukiOS System File Checker baseline: sha256 size path\n" + "".join(lines)

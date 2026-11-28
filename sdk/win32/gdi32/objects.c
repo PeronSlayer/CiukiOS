@@ -1158,7 +1158,7 @@ INT_ACCESS(PolyFillMode, fill, 1, 2, 0x0106u)
 int W32API GetMapMode(HDC h) {
   GDI_GUARD;
   struct dc *d = gdi_dc(h);
-  return d ? d->s.map : 0;
+  return d ? ((d->s.layout & 1) && d->s.map == 1 ? 8 : d->s.map) : 0;
 }
 int W32API SetMapMode(HDC h, int mode) {
   GDI_GUARD;
@@ -1414,8 +1414,20 @@ BOOL W32API SetWorldTransform(HDC h, const uint32_t *xform) {
   GDI_GUARD;
   return xform ? modify_world(h, xform, 4) : 0;
 }
+DWORD W32API SetLayout(HDC h, DWORD layout) {
+  GDI_GUARD;
+  struct dc *d=gdi_dc(h);
+  if (!d) return 0xffffffffu;
+  DWORD previous=d->s.layout;
+  d->s.layout=layout;
+  return previous;
+}
 static int transform_one(struct dc *d, POINT p, int reverse, POINT *out,
                          int buffer) {
+  int rtl=(d->s.layout & 1)!=0;
+  struct w32_dib *target=gdi_target(d);
+  int64_t mirror=target ? (int64_t)target->width-1 : 0;
+  if (reverse && rtl) p.x=(LONG)(mirror-p.x);
   if (d->s.world && !reverse && !world_point(d, p, 0, &p))
     return 0;
   POINT a = reverse ? d->s.viewport_org : d->s.window_org,
@@ -1427,6 +1439,7 @@ static int transform_one(struct dc *d, POINT p, int reverse, POINT *out,
               b.x + (reverse ? 0 : ox),
           y = ((int64_t)p.y - a.y - (reverse ? oy : 0)) * to.cy / from.cy +
               b.y + (reverse ? 0 : oy);
+  if (!reverse && rtl) x=mirror-x;
   if (x < -GDI_LIMIT || x > GDI_LIMIT || y < -GDI_LIMIT || y > GDI_LIMIT)
     return 0;
   *out = (POINT){(LONG)x, (LONG)y};
@@ -1463,6 +1476,7 @@ RECT gdi_rect(struct dc *d, RECT r) {
   POINT p[2] = {{r.left, r.top}, {r.right, r.bottom}};
   if (!gdi_transform(d, p, 2, 0))
     return (RECT){0};
+  if (d->s.layout & 1) { p[0].x++; p[1].x++; }
   return (RECT){
       p[0].x < p[1].x ? p[0].x : p[1].x, p[0].y < p[1].y ? p[0].y : p[1].y,
       p[0].x > p[1].x ? p[0].x : p[1].x, p[0].y > p[1].y ? p[0].y : p[1].y};

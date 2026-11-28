@@ -33,6 +33,9 @@ class SavageResetTests(unittest.TestCase):
             first = source.index('static bool video_idle(int handle')
             last = source.index('static int video_io_policy', first)
             (temp / 'biosvm_video_reset.inc').write_text(source[first:last])
+            first = source.index('int biosvm_video_handoff_finish(')
+            last = source.index('\n}', first) + len('\n}')
+            (temp / 'biosvm_video_handoff.inc').write_text(source[first:last])
             self.build_run('tests/host/biosvm_video_reset_test.c', temp)
 
 if __name__ == '__main__':

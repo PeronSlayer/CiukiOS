@@ -1,0 +1,407 @@
+/* SPDX-License-Identifier: GPL-2.0-only
+ * Round 12: the production owner of the upstream KMS console. Included by
+ * i915_platform.c; no upstream C file is included. */
+#pragma weak w32_render3d_locked
+#pragma weak w32_render3d_try_locked
+#pragma weak fbdev_get
+#pragma weak fbdev_accel_exclusive
+#pragma weak fbdev_kms_begin
+#pragma weak fbdev_kms_publish
+#pragma weak fbdev_kms_withdraw
+#pragma weak fbdev_kms_end
+#pragma weak display_kms_register
+#pragma weak display_kms_unregister
+#pragma weak display_kms_changed
+#pragma weak intel2d_i915_display_lease
+#pragma weak intel2d_i915_firmware_ports
+#pragma weak intel2d_i915_port_read
+#pragma weak intel2d_i915_port_write
+#pragma weak intel2d_i915_revoke
+#pragma weak biosvm_video_rom
+#pragma weak biosvm_video_prepare
+#pragma weak biosvm_video_switch
+#pragma weak display_attempt_session
+
+#define KMS_MODE_COUNT 128u
+#define KMS_MODE_FIRST 0x8000u
+static struct kms_mode {
+    uint16_t width, height, bpp;
+    uint32_t rates[16];
+    unsigned rate_count;
+    bool connected;
+} kms_modes[KMS_MODE_COUNT];
+static unsigned kms_mode_count;
+static struct linuxdrm_kms_mode inventory_modes[128];
+static bool kms_inventory;
+static struct display_kms_provider kms_ops;
+
+/* Use the exact X server default modes the Intel DDX adds to panels,
+ * including the server's half-size doublescan entries. */
+enum { V_PHSYNC=1, V_NHSYNC=2, V_PVSYNC=4, V_NVSYNC=8, V_INTERLACE=16, V_DBLSCAN=32 };
+static const struct { const char *name; uint32_t clock, h[4], v[4], flags; } panel_defaults[]={
+#include "../xddx/defmodes.inc"
+};
+
+static struct kms_mode *kms_mode_add(unsigned width,unsigned height,unsigned bpp,uint32_t rate)
+{
+    unsigned i;
+    if (!width || !height || width>8192 || height>8192) return NULL;
+    for (i=0;i<kms_mode_count;i++) if (kms_modes[i].width==width && kms_modes[i].height==height &&
+        kms_modes[i].bpp==bpp) break;
+    if (i==kms_mode_count) {
+        if (i==KMS_MODE_COUNT) return NULL;
+        kms_modes[i]=(struct kms_mode){.width=width,.height=height,.bpp=bpp};
+        kms_mode_count++;
+    }
+    struct kms_mode *m=&kms_modes[i];
+    m->connected=true;
+    if (rate) {
+        unsigned j;
+        for (j=0;j<m->rate_count && m->rates[j]!=rate;j++);
+        if (j==m->rate_count && j<ARRAY_SIZE(m->rates)) m->rates[m->rate_count++]=rate;
+    }
+    return m;
+}
+static void kms_add_size(unsigned width,unsigned height,uint32_t rate)
+{
+    (void)kms_mode_add(width,height,16,rate);
+    (void)kms_mode_add(width,height,32,rate);
+}
+static int kms_contain(const char *why)
+{
+    /* Revoke first: abandon refuses a still-valid hardware lease. An idle
+     * proof was not obtained, so neither BIOS nor CPU drawing is permitted.
+     * In particular, a VBE mode set is never treated as a GPU idle proof. */
+    intel2d_i915_revoke();
+    int e=platform.port ? i915_port_abandon(platform.port) : -ENODEV;
+    lose(why);
+    klog("[display] i915 contained reason=%s abandon=%d firmware=%u",why,e,platform.firmware);
+    return -EIO;
+}
+/* operation_end cannot change the upstream return value. A successful
+ * commit is acknowledged only after its view was published and retired. */
+static int kms_result(int error)
+{
+    if (error) return error;
+    if (platform.console_error) return platform.console_error;
+    return platform.lost ? -EIO : 0;
+}
+static int kms_console_enter(void *ctx)
+{
+    (void)ctx;
+    platform.console_error=0;
+    return platform.stopping ? 0 : fbdev_kms_begin();
+}
+static void kms_console_leave(void *ctx,int error)
+{
+    (void)ctx;
+    bool drawable=false;
+    if (platform.stopping) { fbdev_kms_end(false,false); return; }
+    if (error || platform.lost || !platform.port) {
+        /* Probe can finish an operation before create publishes its port.
+         * There is no console view to publish until that output exists. */
+        platform.console_error=error ? error : platform.lost ? -EIO : 0;
+        if (platform.port && !platform.lost) (void)kms_contain("operation_failed");
+        fbdev_kms_end(false,false);
+        return;
+    }
+    struct i915_port_console c;
+    struct i915_port_mode_result result;
+    i915_port_console_mode_result(platform.port,&result);
+    if (result.rollback_error) {
+        platform.console_error=result.rollback_error;
+        (void)kms_contain("rollback_failed");
+        fbdev_kms_end(false,false);
+        return;
+    }
+    int e=i915_port_console(platform.port,&c);
+    if (!e && !c.suspended && !c.master && !linuxdrm_device_held(i915_port_device(platform.port))) {
+        struct kms_mode *m=kms_mode_add(c.width,c.height,c.bpp,c.refresh);
+        if (m) platform.mode_id=(uint16_t)(KMS_MODE_FIRST+(unsigned)(m-kms_modes));
+        struct fb_device next={.width=c.width,.height=c.height,.pitch=c.pitch,.size=c.bytes,.phys=c.physical,
+            .mapped=c.pixels,.bpp=(uint8_t)c.bpp,.red_size=c.red_length,.red_pos=c.red_offset,
+            .green_size=c.green_length,.green_pos=c.green_offset,.blue_size=c.blue_length,.blue_pos=c.blue_offset,
+            .mode_id=platform.mode_id,.present=true};
+        gen_t before=fbdev_get()->generation;
+        e=fbdev_kms_publish(&next);
+        if (!e) {
+            platform.view.fb=*fbdev_get();
+            platform.generation=platform.qualified_generation=platform.view.fb.generation;
+            platform.refresh=c.refresh;
+            drawable=true;
+            if (before!=platform.generation && display_kms_changed) display_kms_changed();
+            e=i915_port_console_retire(platform.port);
+        }
+    }
+    bool firmware=i915_port_display_firmware_owned(platform.port)!=0;
+    if (!e && firmware) e=fbdev_kms_withdraw();
+    if (e) {
+        platform.console_error=e;
+        (void)kms_contain("console_publication"); drawable=firmware=false;
+    }
+    fbdev_kms_end(drawable,firmware);
+}
+static uint8_t kms_port_read(void *ctx,uint16_t port)
+{ (void)ctx; return intel2d_i915_port_read(port); }
+static void kms_port_write(void *ctx,uint16_t port,uint8_t value)
+{ (void)ctx; intel2d_i915_port_write(port,value); }
+static const void *kms_rom(void *ctx,uint32_t *bytes)
+{ (void)ctx; *bytes=platform.rom_bytes; return platform.rom; }
+
+static int kms_inventory_refresh(void)
+{
+    if (!platform.port || platform.lost || platform.firmware) return -ENODEV;
+    if (kms_inventory) return -EBUSY;
+    kms_inventory=true;
+    for (unsigned i=0;i<kms_mode_count;i++) { kms_modes[i].connected=false; kms_modes[i].rate_count=0; }
+    /* GETCONNECTOR may queue hotplug; operation_end republishes each view
+     * before releasing its old mapping, even when this was only a query. */
+    int err=0;
+    for (unsigned index=0;index<8;index++) {
+        struct linuxdrm_kms_output output;
+        struct linuxdrm_kms_mode *modes=inventory_modes;
+        int e=kms_result(i915_port_output(platform.port,index,&output,modes,ARRAY_SIZE(inventory_modes)));
+        if (e==-ENOENT) break;
+        if (e) { err=e; break; }
+        if (output.modes>ARRAY_SIZE(inventory_modes)) { err=-ENOSPC; break; }
+        if (output.status!=1) continue; /* DRM_MODE_CONNECTED */
+        unsigned w=0,h=0;
+        uint32_t max_rate=60000;
+        for (unsigned j=0;j<output.modes && j<ARRAY_SIZE(inventory_modes);j++) {
+            uint64_t n=(uint64_t)modes[j].clock*1000000u, d=(uint64_t)modes[j].htotal*modes[j].vtotal;
+            if (!d) continue;
+            if (modes[j].flags&16u) n*=2;
+            if (modes[j].flags&32u) d*=2;
+            kms_add_size(modes[j].hdisplay,modes[j].vdisplay,(uint32_t)((n+d/2)/d));
+            if (modes[j].hdisplay>w) w=modes[j].hdisplay;
+            if (modes[j].vdisplay>h) h=modes[j].vdisplay;
+            if (modes[j].vrefresh*1000u>max_rate) max_rate=modes[j].vrefresh*1000u;
+        }
+        if (output.connector_type==7) { /* DRM_MODE_CONNECTOR_LVDS */
+            for (unsigned j=0;j<ARRAY_SIZE(panel_defaults);j++) {
+                const __typeof__(panel_defaults[0]) *m=&panel_defaults[j];
+                uint64_t rate=(uint64_t)m->clock*1000000u/(m->h[3]*m->v[3]);
+                if (m->flags&V_INTERLACE) rate*=2;
+                if (m->flags&V_DBLSCAN) rate/=2;
+                if (m->h[0]<=w && m->v[0]<=h && rate<=max_rate*1005u/1000u)
+                    kms_add_size(m->h[0],m->v[0],(uint32_t)rate);
+            }
+        }
+    }
+    kms_inventory=false;
+    return err;
+}
+static int kms_query_locked(void *arg)
+{
+    struct ciuki_display_info *out=arg;
+    int e=kms_result(kms_inventory_refresh());
+    if (e) return e;
+    const struct fb_device *fb=fbdev_get();
+    out->width=(uint16_t)fb->width; out->height=(uint16_t)fb->height;
+    out->bpp=fb->bpp; out->pitch=(uint16_t)fb->pitch;
+    out->pci_vendor=0x8086; out->pci_device=platform.view.device; out->pci_class=3;
+    out->vram_bytes=platform.view.aperture_bytes;
+    memcpy(out->vendor,"Intel",6);
+    out->mode_count=0;
+    for (unsigned i=0;i<kms_mode_count && out->mode_count<CIUKI_DISPLAY_MAX_MODES;i++) {
+        const struct kms_mode *m=&kms_modes[i];
+        bool current=platform.mode_id==KMS_MODE_FIRST+i;
+        if (!m->connected && !current) continue;
+        out->modes[out->mode_count++]=(struct ciuki_display_mode){.id=(uint16_t)(KMS_MODE_FIRST+i),
+            .width=m->width,.height=m->height,.bpp=m->bpp,
+            .pitch=current ? (uint16_t)fb->pitch : (uint16_t)((m->width*(m->bpp/8u)+63u)&~63u),
+            .linear=CIUKI_DISPLAY_MODE_LINEAR,.current=current};
+    }
+    return 0;
+}
+static int kms_refresh_locked(void *arg)
+{
+    struct ciuki_display_refresh *out=arg;
+    uint32_t id=out->mode_id;
+    int e=kms_result(kms_inventory_refresh());
+    if (e) return e;
+    if (id<KMS_MODE_FIRST || id-KMS_MODE_FIRST>=kms_mode_count) return -EINVAL;
+    const struct kms_mode *m=&kms_modes[id-KMS_MODE_FIRST];
+    if (!m->connected) return -EINVAL;
+    memset(out,0,sizeof(*out));
+    out->version=CIUKI_MONITOR_VERSION; out->size=sizeof(*out); out->mode_id=id;
+    out->width=m->width; out->height=m->height;
+    out->current_millihz=id==platform.mode_id ? platform.refresh : 0;
+    out->supported_count=m->rate_count;
+    memcpy(out->rates_millihz,m->rates,m->rate_count*sizeof(m->rates[0]));
+    return 0;
+}
+struct kms_set_args { uint16_t id; uint32_t rate; };
+static int kms_set_locked(void *arg)
+{
+    const struct kms_set_args *a=arg;
+    uint16_t id=a->id; uint32_t rate=a->rate;
+    int e=kms_result(kms_inventory_refresh());
+    if (e) return e;
+    if (id<KMS_MODE_FIRST || id-KMS_MODE_FIRST>=kms_mode_count) return -EINVAL;
+    struct kms_mode m=kms_modes[id-KMS_MODE_FIRST];
+    if (!m.connected) return -EINVAL;
+    if (rate) {
+        unsigned i;
+        for (i=0;i<m.rate_count && m.rates[i]!=rate;i++);
+        if (i==m.rate_count) return -EINVAL;
+    }
+    return kms_result(i915_port_console_mode_timing(platform.port,m.width,m.height,rate,m.bpp));
+}
+static int kms_blank_locked(void *arg)
+{ return platform.firmware ? -EBUSY : kms_result(i915_port_console_blank(platform.port,*(bool *)arg)); }
+static int kms_firmware_begin_locked(void *arg)
+{
+    (void)arg;
+    if (!platform.port || platform.lost || platform.firmware) return -EBUSY;
+    int e=kms_result(i915_port_display_suspend(platform.port));
+    if (e) return e; /* master refusal already released the device hold */
+    e=intel2d_i915_firmware_ports(true);
+    if (e) {
+        if (intel2d_i915_firmware_ports(false) || i915_port_display_resume(platform.port))
+            return kms_contain("firmware_claim_abort");
+        return e;
+    }
+    platform.firmware=true;
+    return 0;
+}
+static int kms_firmware_end_locked(void *arg)
+{
+    bool broker_released=*(bool *)arg;
+    if (!platform.firmware) return -EINVAL;
+    if (!broker_released || intel2d_i915_firmware_ports(false)) return kms_contain("broker_claim_return");
+    int e=kms_result(i915_port_display_resume(platform.port));
+    if (platform.lost) return e; /* publication failed after upstream resumed: no firmware retry */
+    if (e && i915_port_display_firmware_owned(platform.port)) {
+        /* The only retryable phase: no module modeset/interrupts/GEM ran.
+         * Lend ports to the broker again before its one VBE retry. */
+        uint8_t info[256];
+        klog("[display] i915 resume phase=firmware-ggtt retry=1");
+        if (intel2d_i915_firmware_ports(true) || biosvm_video_switch(platform.firmware_mode,info) ||
+            intel2d_i915_firmware_ports(false)) return kms_contain("firmware_retry");
+        e=kms_result(i915_port_display_resume(platform.port));
+        if (platform.lost) return e;
+    }
+    if (e) {
+        klog("[display] i915 resume phase=%s retry=0",i915_port_display_firmware_owned(platform.port) ?
+             "firmware-ggtt" : "module-restore");
+        return kms_contain("resume_failed");
+    }
+    platform.firmware=false;
+    return 0;
+}
+static int kms_poll_locked(void *arg)
+{ (void)arg; return !platform.firmware && !platform.lost && platform.port ? i915_port_poll(platform.port) : 0; }
+/* The persistent owner already has the device; do not load or unload it
+ * for admission. Share the DRM reservation with DOS, DDX and mode changes. */
+static int kms_probe_locked(void *arg)
+{
+    (void)arg;
+    if (!platform.port || platform.lost) return -ENODEV;
+    if (platform.firmware) return -EBUSY;
+    struct i915_port_console c;
+    int e = kms_result(i915_port_console(platform.port, &c));
+    if (e) return e;
+    if (c.suspended || c.master) return -EBUSY;
+    return kms_result(i915_port_selftest(platform.port, 0, 0x00c0ffeeu));
+}
+static int kms_query(struct ciuki_display_info *out) { return w32_render3d_locked(kms_query_locked,out); }
+static int kms_refresh(struct ciuki_display_refresh *out) { return w32_render3d_locked(kms_refresh_locked,out); }
+static int kms_set(uint16_t id,uint32_t rate)
+{ struct kms_set_args a={id,rate}; return w32_render3d_locked(kms_set_locked,&a); }
+static int kms_blank(bool blank) { return w32_render3d_locked(kms_blank_locked,&blank); }
+static int kms_firmware_begin(void) { return w32_render3d_locked(kms_firmware_begin_locked,NULL); }
+static int kms_firmware_end(bool released) { return w32_render3d_locked(kms_firmware_end_locked,&released); }
+static void kms_poll(void) { (void)w32_render3d_locked(kms_poll_locked,NULL); }
+
+
+static int kms_bind_step(void *arg)
+{
+    (void)arg;
+    struct i915_port_config cfg;
+    int e=begin(&cfg);
+    if (e) return e;
+    e=intel2d_i915_display_lease(true);
+    if (e) return e;
+    cfg.display=true;
+    cfg.gtt_first=0; cfg.gtt_count=cfg.aperture_bytes/PAGE_SIZE;
+    platform.handed.window_first=0; platform.handed.window_pages=cfg.gtt_count;
+    struct i915_port_io io=platform.view.gen3 ? io_gen3 : io_gen2;
+    io.pci_write=pci_write;
+    io.port_read=kms_port_read; io.port_write=kms_port_write; io.rom=kms_rom;
+    io.console_enter=kms_console_enter; io.console_leave=kms_console_leave;
+    e=kms_result(i915_port_create(&io,&cfg,&platform.port));
+    if (e) return e;
+    struct i915_port_console c;
+    e=kms_result(i915_port_console(platform.port,&c)); /* publish through the outer operation hook */
+    if (!e) e=kms_result(i915_port_selftest(platform.port,0,0x00c0ffeeu));
+    return e;
+}
+static int kms_bind_exclusive(void *arg)
+{ (void)arg; return kms_result(fbdev_accel_exclusive(fbdev_get(),kms_bind_step,NULL)); }
+int intel_i915_bind(struct vfs *vfs,const struct pci_func *pci)
+{
+    if (platform.persistent && platform.port) return platform.lost ? -EIO : 0;
+    if (!fbdev_get || !fbdev_accel_exclusive || !fbdev_kms_begin || !fbdev_kms_publish || !fbdev_kms_withdraw ||
+        !fbdev_kms_end || !w32_render3d_locked || !w32_render3d_try_locked || !display_kms_register ||
+        !display_kms_unregister || !biosvm_video_prepare || !biosvm_video_rom || !biosvm_video_switch)
+        return -ENOSYS;
+    if (platform.bind_attempted || platform.port || !vfs || !pci || !fbdev_kms_begin || !display_attempt_session)
+        return -ENODEV;
+    platform.bind_attempted=true;
+    bool previous=false;
+    int e=display_attempt_session(vfs,"kms-i915",pci,false,&previous);
+    klog("[display] i915 attempt history=%u storage=%d", previous, e);
+    /* Attempt history and its storage are diagnostic (fx-gpugates). */
+    if (e == -EINTR) return e;
+    e=biosvm_video_prepare();
+    if (e) return e;
+    platform.pci=pci;
+    platform.firmware_mode=fbdev_get()->mode_id;
+    platform.rom=biosvm_video_rom(&platform.rom_bytes);
+    platform.generation=fbdev_get()->generation;
+    platform.persistent=true;
+    e=linuxdrm_kernel_init();
+    if (!e) e=w32_render3d_locked(kms_bind_exclusive,NULL);
+    if (e) {
+        if (platform.port) {
+            (void)kms_contain("bind_failed");
+            return e;
+        }
+        (void)intel2d_i915_display_lease(false);
+        platform.persistent=false;
+        if (platform.loaded && end(0)) lose("bind_takeback");
+        return e;
+    }
+    platform.probed=platform.qualified=true;
+    platform.qualified_generation=platform.generation;
+    kms_ops=(struct display_kms_provider){.query=kms_query,.refresh=kms_refresh,.set=kms_set,.blank=kms_blank,
+        .firmware_begin=kms_firmware_begin,.firmware_end=kms_firmware_end,.poll=kms_poll,
+        .firmware_mode=platform.firmware_mode,.firmware_base=platform.view.aperture_bus};
+    e=display_kms_register(&kms_ops);
+    if (e) return kms_contain("provider_registration");
+    (void)display_attempt_session(vfs,"kms-i915",pci,true,NULL);
+    if (display_kms_changed) display_kms_changed();
+    platform.loads++;
+    return 0;
+}
+static int kms_shutdown_locked(void *arg)
+{
+    (void)arg;
+    if (!platform.persistent || !platform.port) return 0;
+    if (platform.lost || platform.firmware) return -EBUSY;
+    platform.stopping=true;
+    int e=i915_port_destroy(platform.port);
+    platform.stopping=false;
+    if (e) return e;
+    platform.port=NULL;
+    display_kms_unregister(&kms_ops);
+    e=intel2d_i915_display_lease(false);
+    if (e) return e;
+    platform.view.engine->handed=false; /* module remove proved idle, ring and GTT restored */
+    platform.persistent=platform.loaded=false;
+    platform.qualified=false;
+    return 0;
+}
+
+int intel_i915_shutdown(void) { return w32_render3d_try_locked(kms_shutdown_locked,NULL); }

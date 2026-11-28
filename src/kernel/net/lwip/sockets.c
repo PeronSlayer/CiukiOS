@@ -48,6 +48,10 @@ struct socket_object {
      * and the last remote address it sent to or received from. */
     unsigned traffic_in, traffic_rx, traffic_tx, traffic_rx_bytes, traffic_tx_bytes;
     struct ciuki_sockaddr_in traffic_last;
+    /* fx-pollherd: the poll entries of this socket (ciuki/pollwait.h). Empty
+     * whenever the slot is free: a poll entry exists only while its call
+     * holds a watcher, and the control worker reuses no watched slot. */
+    struct poll_head poll;
 };
 static bool socket_subject(const struct process *p,const struct socket_object *s)
 {
@@ -246,6 +250,40 @@ static void traffic_note(const struct request *r)
  * NORMAL page run taken by cu_sockets_init and charged to MM_NET, as the
  * image's net BSS region was; never image storage in the 16 MiB boot map. */
 static struct request *requests;
+/* fx-pollherd (ciuki/pollwait.h, Linux v6.12 fs/select.c): the blocked
+ * polls, the device class head and its sequence, and the counters. The
+ * device class is every descriptor whose readiness net_input_changed
+ * publishes (input, /dev/mixer, /dev/media, /dev/session, /dev/net, an
+ * armed directory watch, IPX sockets): those publishers can run in an
+ * interrupt and do not name their object. */
+static struct poll_operation *pollers;
+static struct poll_head poll_devices;
+static unsigned devices_sequence;
+static struct net_poll_stats poll_counters;
+static struct poll_head *socket_head(struct socket_object *s)
+{
+    return s->family == AF_IPX ? &poll_devices : &s->poll;
+}
+/* Under the short protection: the pollers of `s` whose key meets `events`
+ * (0: all) scan again. */
+static void socket_poll(struct socket_object *s, uint32_t events)
+{
+    poll_wake(socket_head(s), events);
+}
+/* A request of `p` (task 0) or of `task` waits in the adapter
+ * (cu_wait_change): its cancellation reads the fd generation and the
+ * thread's signals. Under the short protection. */
+static bool requests_of(const struct process *p, const struct task *task, unsigned fd)
+{
+    for (unsigned i = 0; requests && i < REQUESTS; i++) {
+        const struct request *r = &requests[i];
+        if (!r->used) continue;
+        if (task ? r->thread && r->thread->task == task :
+            (!p || r->process == p || r->reserved_process == p || (r->thread && r->thread->process == p)) &&
+            (fd >= CIUKI_OPEN_MAX || r->fd == (int)fd || r->reserved_fd == (int)fd)) return true;
+    }
+    return false;
+}
 #ifdef LWIP_HOST
 void cu_socket_test_hook(unsigned) __attribute__((weak));
 #define TEST_HOOK(n) do { if (cu_socket_test_hook) cu_socket_test_hook(n); } while (0)
@@ -293,19 +331,90 @@ static void retain(struct proc_object *o)
 static void release(struct proc_object *o)
 {
     sys_prot_t f = sys_arch_protect(); struct socket_object *s = (void *)o;
-    if (!--s->references) s->closing = true;
+    if (!--s->references) { s->closing = true; socket_poll(s, 0); }
     sys_arch_unprotect(f); cu_changed();
 }
 bool net_socket_object(struct proc_object *o) { return o && o->release == release; }
 uint32_t *net_socket_flags(struct proc_object *o) { return net_socket_object(o) ? &((struct socket_object *)o)->flags : NULL; }
+/* A descriptor of `p` changed (installed, closed, replaced, dup'ed over):
+ * its generation moves, so a poll that captured it reports POLLNVAL. Only
+ * the polls of `p` that poll `fd` scan again, and only a socket request of
+ * `p` on `fd` re-tests its cancellation. fd CIUKI_OPEN_MAX: every
+ * descriptor of `p`; p 0: every poll and request (no kernel caller since
+ * fx-pollherd). Before, every call woke every poller of the system and
+ * every adapter wait (cu_changed). */
 void net_fd_changed(struct process *p, unsigned fd)
 {
     sys_prot_t f = sys_arch_protect();
     if (p && fd < CIUKI_OPEN_MAX) p->fd_generation[fd]++;
+    for (struct poll_operation *op = pollers; op; op = op->next) {
+        if (p && (op->process != p || (fd < CIUKI_OPEN_MAX && !((op->fds[fd / 32] >> (fd % 32)) & 1u)))) continue;
+        if (!op->table.triggered) poll_counters.fd_wakes++;
+        poll_table_trigger(&op->table);
+    }
+    bool adapter = requests_of(p, 0, fd);
     sys_arch_unprotect(f);
-    cu_changed();
+    if (adapter) cu_changed();
 }
-void net_input_changed(void) { cu_changed_irq(); }
+/* fx-pollherd: a caught signal (`task`) or a stopping process (task 0):
+ * proc_interrupt and proc_stop (proc/process.c). The polls of that task or
+ * process scan again (interrupted() ends them) and an adapter wait of
+ * theirs re-tests its cancellation. Called with interrupts off. */
+void net_poll_interrupt(struct process *p, struct task *task)
+{
+    sys_prot_t f = sys_arch_protect();
+    for (struct poll_operation *op = pollers; op; op = op->next) {
+        if (task ? op->task != task : op->process != p) continue;
+        if (!op->table.triggered) poll_counters.interrupt_wakes++;
+        poll_table_trigger(&op->table);
+    }
+    bool adapter = requests_of(p, task, CIUKI_OPEN_MAX);
+    sys_arch_unprotect(f);
+    if (adapter) cu_changed();
+}
+void net_poll_stats(struct net_poll_stats *out)
+{
+    sys_prot_t f = sys_arch_protect();
+    *out = poll_counters; out->pollers = 0;
+    for (struct poll_operation *op = pollers; op; op = op->next) out->pollers++;
+    sys_arch_unprotect(f);
+}
+/* The device class (input, mixer, media, session, /dev/net, directory
+ * watches, IPX sockets). Any context, an interrupt included: the sequence
+ * moves at once, so a poll that has not slept yet sees it in its predicate
+ * (poll_ready), and the walk of the device head runs in thread context at
+ * the device worker's next turn: a latch (ciuki/work.h, fx-w32wake round 2)
+ * cannot be refused. Before fx-pollherd this was cu_changed_irq: every
+ * poller and every adapter wait of the system. */
+static void devices_work(void *arg)
+{
+    (void)arg;
+    sys_prot_t f = sys_arch_protect();
+    poll_counters.device_wakes++;
+    poll_wake(&poll_devices, 0);
+    sys_arch_unprotect(f);
+}
+#ifndef LWIP_HOST
+#include <ciuki/work.h>
+#pragma weak kwork_latch_raise
+static struct kwork_latch devices_latch = KWORK_LATCH(devices_work, 0);
+#endif
+void net_input_changed(void)
+{
+    sys_prot_t f = sys_arch_protect();
+    devices_sequence++;
+    bool polled = poll_devices.first != 0;
+#ifndef LWIP_HOST
+    if (polled && kwork_latch_raise) { poll_counters.device_deferred++; kwork_latch_raise(&devices_latch); polled = false; }
+#endif
+    sys_arch_unprotect(f);
+    /* The pthread host model and a kernel harness without the work queue
+     * walk the head here (thread context in both). */
+    if (polled) devices_work(0);
+}
+/* IPX endpoints (net/ipx_runtime.c): their sockets are in the device class
+ * and their blocking calls wait in the adapter (retry, connect). */
+void net_ipx_changed(void) { net_input_changed(); cu_changed_irq(); }
 static int error_number(err_t e)
 {
     switch (e) {
@@ -357,6 +466,14 @@ static void notify(struct netconn *conn, enum netconn_evt evt, u16_t length)
             }
             s->connecting = false;
         }
+        /* fx-pollherd: lwIP 2.2.1 event_callback (src/api/sockets.c) checks
+         * its select waiters for RCVPLUS, SENDPLUS and ERROR only, and
+         * lwip_poll_should_wake matches POLLIN to a receive event, POLLOUT
+         * to a send event and wakes on an error whatever was asked. The
+         * same here, with the socket's own head and Linux's key filter. */
+        if (evt == NETCONN_EVT_RCVPLUS) socket_poll(s, POLLIN);
+        if (evt == NETCONN_EVT_SENDPLUS) socket_poll(s, POLLOUT);
+        if (evt == NETCONN_EVT_ERROR) socket_poll(s, 0);
         break;
     }
     /* Accepted PCBs may notify before netconn_accept returns. Readiness is
@@ -504,7 +621,9 @@ void ciuki_tcp_urgent(struct tcp_pcb *pcb)
     struct netconn *c = pcb->callback_arg; if (!c) return;
     sys_prot_t f = sys_arch_protect();
     for (unsigned i = 0; sockets && i < CIUKI_SOCKET_MAX; i++)
-        if (sockets[i].used && sockets[i].conn == c && sockets[i].type == SOCK_STREAM) { urgent_note(&sockets[i], pcb); break; }
+        if (sockets[i].used && sockets[i].conn == c && sockets[i].type == SOCK_STREAM) {
+            urgent_note(&sockets[i], pcb); socket_poll(&sockets[i], POLLPRI | POLLIN); break;
+        }
     sys_arch_unprotect(f);
     cu_changed();
 }
@@ -971,7 +1090,9 @@ static int attempt(struct request *r)
                 if (!s->tcp_rx && !s->eof && !(peek && consumed)) {
                     e = netconn_recv_tcp_pbuf_flags(c, &s->tcp_rx, NETCONN_DONTBLOCK | NETCONN_NOAUTORCVD | NETCONN_NOFIN);
                     if (e == ERR_WOULDBLOCK && netconn_is_flag_set(c, NETCONN_FIN_RX_PENDING)) {
-                        s->eof = true; s->shut |= 1; cu_changed();
+                        s->eof = true; s->shut |= 1;
+                        sys_prot_t g = sys_arch_protect(); socket_poll(s, POLLIN | POLLHUP); sys_arch_unprotect(g);
+                        cu_changed();
                     } else if (e == ERR_CLSD) s->eof = true;
                     else if (e) { receive_error=error_number(e);break; }
                     if (!s->tcp_rx) s->eof = true;
@@ -1073,6 +1194,11 @@ static void socket_worker(void *unused)
         f = sys_arch_protect();
         if (r->socket) r->socket->active--;
         r->done = true;
+        /* fx-pollherd: a connect or listen result (connecting, connected,
+         * listening, failed) is readiness another thread may poll; data and
+         * buffer space are announced by notify, a found FIN by attempt. */
+        if (!r->abandoned && r->socket && (r->operation == OP_CONNECT || r->operation == OP_LISTEN))
+            socket_poll(r->socket, 0);
         if (r->abandoned) reclaim_request(r);
         sys_arch_unprotect(f); cu_changed();
         if (++batch == 16) { batch = 0; cu_yield(); }
@@ -1123,7 +1249,9 @@ static void control_worker(void *unused)
                 s->control_shut = directions;
                 if (e) { s->failed = true; s->error = -error_number(e); }
             }
-            s->control = false; sys_arch_unprotect(f); cu_changed();
+            s->control = false;
+            if (s->used) socket_poll(s, 0); /* fx-pollherd: shutdown done, or failed */
+            sys_arch_unprotect(f); cu_changed();
             worked = true; cu_yield();
         }
         unsigned sequence = cu_change_snapshot();
@@ -1352,7 +1480,7 @@ int net_socket_shutdown(struct process *p, int fd, unsigned how, const struct ne
     if (!s) { sys_arch_unprotect(f); return e; }
     if (s->type != SOCK_STREAM && s->type != SOCK_SEQPACKET) e = -EOPNOTSUPP;
     else if (!s->connected) e = -ENOTCONN;
-    else s->shut |= how == SHUT_RD ? 1 : how == SHUT_WR ? 2 : 3;
+    else { s->shut |= how == SHUT_RD ? 1 : how == SHUT_WR ? 2 : 3; socket_poll(s, 0); }
     sys_arch_unprotect(f); if (e) return e;
     cu_changed(); return 0;
 }
@@ -1447,15 +1575,67 @@ static int readiness(struct process *p, int fd, struct proc_object *o)
     }
     return POLLNVAL;
 }
+/* fx-pollherd: the head on which a descriptor's readiness is published
+ * (the object's own wait queue head). 0: always ready (a plain file) or
+ * invalid (POLLNVAL): nothing to register. Under the short protection. */
+static struct poll_head *readiness_head(struct process *p, int fd, struct proc_object *o)
+{
+    if (net_socket_object(o)) return socket_head((struct socket_object *)o);
+    struct file_description *file = file_fd(p, fd);
+    if (file) {
+        unsigned kind = file->node->kind;
+        if (kind == PX_MIXER || kind == PX_MEDIA || kind == PX_SESSION || kind == PX_NET ||
+            (kind == PX_DIRECTORY && file->dir_watch)) return &poll_devices;
+        return NULL;
+    }
+    struct desktop_description *d = desktop_fd(p, fd);
+    if (d && (d->kind == DESKTOP_CHANNEL || d->kind == DESKTOP_LISTEN)) return channel_poll_head ? channel_poll_head(d) : NULL;
+    if (d && d->kind == DESKTOP_INPUT) return &poll_devices;
+    return NULL;
+}
+/* The sleep predicate (poll_schedule_timeout's `triggered`), evaluated by
+ * kwait_wait_until under the protection: an object of this call changed,
+ * or, for a call with a device-class descriptor, the device sequence moved
+ * since the scan began (an interrupt-context publisher has not walked the
+ * head yet). */
+static bool poll_ready(void *arg)
+{
+    const struct poll_operation *op = arg;
+    return op->table.triggered || (op->devices && devices_sequence != op->device_seen);
+}
+/* __pollwake: make this call's task runnable (protection held). */
+static void poll_table_wake(struct poll_table *t)
+{
+    struct poll_operation *op = t->owner;
+    poll_counters.wakes++;
+    cu_waiter_wake(&op->waiter);
+}
 static void poll_free(void *arg)
 {
     struct poll_operation *op = arg;
+    /* poll_freewait: off every head and off the blocked list before the
+     * captured objects are released and before the caller's stack goes. */
+    sys_prot_t f = sys_arch_protect();
+    for (unsigned i = 0; i < op->count; i++) poll_entry_remove(&op->entries[i]);
+    if (op->linked) {
+        struct poll_operation **at = &pollers;
+        while (*at && *at != op) at = &(*at)->next;
+        if (*at) *at = op->next;
+        op->linked = false; op->next = NULL;
+    }
+    sys_arch_unprotect(f);
+    bool closing = false;
     for (unsigned i = 0; i < op->count; i++) if (op->objects[i]) {
         if (net_socket_object(op->objects[i])) {
-            sys_prot_t f = sys_arch_protect(); ((struct socket_object *)op->objects[i])->watchers--; sys_arch_unprotect(f);
+            struct socket_object *s = (struct socket_object *)op->objects[i];
+            f = sys_arch_protect(); s->watchers--; closing |= s->closing; sys_arch_unprotect(f);
         } else op->objects[i]->release(op->objects[i]);
     }
-    op->count = 0; cu_changed();
+    if (op->waiter_ready) { cu_waiter_free(&op->waiter); op->waiter_ready = false; }
+    op->count = 0;
+    /* The control worker closes a socket once its last watcher is gone;
+     * nothing else in the adapter waits for a poll to end. */
+    if (closing) cu_changed();
 }
 void net_poll_drop(void *arg) { poll_free(arg); }
 static void poll_abandon(void *arg)
@@ -1484,34 +1664,57 @@ int net_poll_capture(struct process *p, const struct ciuki_pollfd *fds, unsigned
     sys_arch_unprotect(f);
     return 0;
 }
-int net_poll(struct process *p, struct ciuki_pollfd *fds, unsigned count, int timeout, struct poll_operation *capture)
+/* The first blocking pass (poll_initwait): this call's table and wait, its
+ * descriptors for fd wakes and its place on the blocked list for fd and
+ * signal wakes. Before the first scan, so that nothing published after
+ * this point can be missed. */
+static void poll_begin(struct process *p, const struct ciuki_pollfd *fds, unsigned count, struct poll_operation *op)
 {
-    if (count > CIUKI_OPEN_MAX || timeout < -1) return -EINVAL;
-    bool owned = !capture;
-    struct poll_operation local;
-    if (owned) { capture = &local; int e = net_poll_capture(p, fds, count, capture); if (e) return e; }
-    struct poll_operation *op = capture;
-    if (owned) {
-        op->thread = proc_thread_for(g_current);
-        if (op->thread) {
-            op->outer_cleanup = op->thread->cleanup; op->outer_operation = op->thread->operation;
-            op->thread->cleanup = poll_abandon; op->thread->operation = op;
-        }
-    }
+    poll_table_setup(&op->table, poll_table_wake, op);
+    cu_waiter_init(&op->waiter); op->waiter_ready = true;
+    op->process = p; op->task = g_current;
+    for (unsigned i = 0; i < count; i++)
+        if (fds[i].fd >= 0 && fds[i].fd < CIUKI_OPEN_MAX) op->fds[fds[i].fd / 32] |= 1u << (fds[i].fd % 32);
+    sys_prot_t f = sys_arch_protect();
+    op->next = pollers; pollers = op; op->linked = true;
+    sys_arch_unprotect(f);
+}
+static int poll_run(struct process *p, struct ciuki_pollfd *fds, unsigned count, int timeout, struct poll_operation *op)
+{
     sys_prot_t f;
     uint64_t deadline = timeout >= 0 ? cu_now() + (unsigned)timeout : UINT64_MAX;
+    /* Linux do_poll: a zero timeout registers nothing (pt->_qproc = NULL). */
+    if (timeout && !op->linked) poll_begin(p, fds, count, op);
     int result;
     for (;;) {
-        unsigned seq = cu_change_snapshot(); result = 0;
+        result = 0;
+        f = sys_arch_protect(); op->table.triggered = false; op->device_seen = devices_sequence; sys_arch_unprotect(f);
+        /* Registration on the first pass only, and none after a ready
+         * descriptor (do_poll clears pt->_qproc): the call returns. */
+        bool registering = timeout && !op->registered;
         for (unsigned i = 0; i < count; i++) {
             fds[i].revents = 0; if (fds[i].fd < 0) continue;
             f = sys_arch_protect();
             struct proc_object *o = op->objects[i];
             if (!o || file_fd_object(p, fds[i].fd) != o || p->fd_generation[fds[i].fd] != op->generations[i]) fds[i].revents = POLLNVAL;
-            else fds[i].revents = (int16_t)(readiness(p, fds[i].fd, o) & (fds[i].events | POLLERR | POLLHUP | POLLNVAL));
+            else {
+                if (registering && !result) {
+                    /* __pollwait before the readiness test (vfs_poll calls
+                     * poll_wait first): a change after this line wakes us,
+                     * one before it is seen by the test. */
+                    struct poll_head *h = readiness_head(p, fds[i].fd, o);
+                    if (h) {
+                        poll_entry_add(&op->table, &op->entries[i], h,
+                            ((uint32_t)(uint16_t)fds[i].events & (POLLIN | POLLPRI | POLLOUT)) | POLLERR | POLLHUP);
+                        if (h == &poll_devices) op->devices = true;
+                    }
+                }
+                fds[i].revents = (int16_t)(readiness(p, fds[i].fd, o) & (fds[i].events | POLLERR | POLLHUP | POLLNVAL));
+            }
             sys_arch_unprotect(f);
             result += fds[i].revents != 0;
         }
+        if (registering) op->registered = true;
         if (result || !timeout) break;
         if (interrupted(p)) { result = -EINTR; break; }
         if (cu_now() >= deadline) break;
@@ -1530,14 +1733,34 @@ int net_poll(struct process *p, struct ciuki_pollfd *fds, unsigned count, int ti
                 }
             }
         }
-        cu_wait_change(seq, deadline);
+        f = sys_arch_protect(); poll_counters.sleeps++; sys_arch_unprotect(f);
+        cu_waiter_wait(&op->waiter, poll_ready, op, deadline);
         if (donated) channel_poll_depend(donated, false);
     }
-    if (owned) {
-        if (op->thread) { op->thread->cleanup = op->outer_cleanup; op->thread->operation = op->outer_operation; }
-        poll_free(op);
-    }
     return result;
+}
+/* An owned capture lives in this frame, not in the caller's: net_poll's
+ * own frame stays small when the syscall passes its capture. */
+static __attribute__((noinline)) int poll_owned(struct process *p, struct ciuki_pollfd *fds, unsigned count, int timeout)
+{
+    struct poll_operation local;
+    int e = net_poll_capture(p, fds, count, &local); if (e) return e;
+    struct poll_operation *op = &local;
+    op->thread = proc_thread_for(g_current);
+    if (op->thread) {
+        op->outer_cleanup = op->thread->cleanup; op->outer_operation = op->thread->operation;
+        op->thread->cleanup = poll_abandon; op->thread->operation = op;
+    }
+    int result = poll_run(p, fds, count, timeout, op);
+    if (op->thread) { op->thread->cleanup = op->outer_cleanup; op->thread->operation = op->outer_operation; }
+    poll_free(op);
+    return result;
+}
+int net_poll(struct process *p, struct ciuki_pollfd *fds, unsigned count, int timeout, struct poll_operation *capture)
+{
+    if (count > CIUKI_OPEN_MAX || timeout < -1) return -EINVAL;
+    if (!capture) return poll_owned(p, fds, count, timeout);
+    return poll_run(p, fds, count, timeout, capture);
 }
 struct dns_request {
     char name[254];
@@ -1613,6 +1836,7 @@ void ciuki_sockets_address_lost(uint32_t address)
             s->network_down = true; s->error = ENETDOWN; s->failed = true;
             if (s->connecting || s->connect_result == -EINPROGRESS) s->connect_result = -ENETDOWN;
             s->connecting = false;
+            socket_poll(s, 0);
         }
     }
     sys_arch_unprotect(f); cu_changed();

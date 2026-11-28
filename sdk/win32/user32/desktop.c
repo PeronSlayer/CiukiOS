@@ -135,7 +135,7 @@ BOOL u32_wire_token(struct u32_window *w, UINT op, const void *data, UINT n, int
    * (a packet with window 0 ended the program's whole connection).
    * fx-os-help: a NULL window is only the authenticated Help broker request;
    * its result is matched by the connection request token, with both IDs zero. */
-  if ((!w && op!=DESK_LAUNCH && op!=DESK_ACCESS_SUBSCRIBE && op!=DESK_ACCESS_PUBLISH) ||
+  if ((!w && op!=DESK_LAUNCH && op!=DESK_ACCESS_SUBSCRIBE && op!=DESK_ACCESS_PUBLISH && op!=DESK_V3_THREAD_INPUT) ||
       (w && ((!w->wire && op!=DESK_INPUT_SETTINGS && op!=DESK_REGIONAL && op!=DESK_HOTKEY &&
               op!=DESK_SETTING_CHANGED /* fx-sshchk round 6 */ && op!=DESK_SYSCOLORS /* round 8 */ &&
               op!=DESK_V3_FOREGROUND && op!=DESK_V3_WINDOW_AT /* fx-xprocwin round 2 */ &&
@@ -161,7 +161,7 @@ BOOL u32_wire_token(struct u32_window *w, UINT op, const void *data, UINT n, int
   DWORD wire = w ? w->wire : 0, generation = w ? w->generation : 0;
   UINT retries = 0;
   BOOL nowait = op == DESK_ACCESS_PUBLISH || op == DESK_DAMAGE || op == DESK_V3_SOUND || op == DESK_TEXT_CARET ||
-                op == DESK_SCROLL ||
+                op == DESK_SCROLL || op == DESK_V3_SIZEMOVE /* fx-w32resize: the step ACK */ ||
                 /* fx-xprocwin round 3: the menu-mode notice (u32_menu_mode) does not wait */
                 (op == DESK_V3_FOREGROUND && data && n >= 4 && desk_get32(data) == DESK_FG_MENU);
   /* fx-wormsmouse round 5: the record of a request that waits, before it is
@@ -171,7 +171,16 @@ BOOL u32_wire_token(struct u32_window *w, UINT op, const void *data, UINT n, int
    * cleanup finds only the records still linked. */
   struct request *request = 0;
 retry:
-  if (!nowait && !(request = u32_alloc(sizeof(*request))))
+  if (nowait) {
+    /* fx-instmore: a progress renderer can stay outside GetMessage while
+     * unpacking. It has no RESULT waiter, so request no acknowledgement;
+     * never pump window procedures merely to drain internal paint replies. */
+    if (du3_notify(&u32_desktop, op, w ? w->wire : 0, w ? w->generation : 0, data, n)<0)
+      return u32_fail(1062);
+    if (out_token) *out_token=0;
+    return 1;
+  }
+  if (!(request = u32_alloc(sizeof(*request))))
     return u32_fail(8);
   DWORD token =
       du3_request(&u32_desktop, op, w ? w->wire : 0, w ? w->generation : 0, data, n, fd);
@@ -181,8 +190,6 @@ retry:
   }
   if (out_token)
     *out_token = token;
-  if (nowait)
-    return 1;
   *request = (struct request){requests, token, w ? w->wire : 0, w ? w->generation : 0, u32_tid(), 0, 0};
   requests = request;
   DWORD start = u32_ticks();
@@ -404,6 +411,38 @@ BOOL u32_create_wire(struct u32_window *w) {
   (void)u32_window_icon(w); /* fx-exeicons: caption, taskbar and Alt+Tab icon */
   return 1;
 }
+/* fx-w32resize: the colour a new surface area shows until the program's
+ * WM_ERASEBKGND/WM_PAINT reaches it: the class brush when it names a system
+ * colour (COLOR_x + 1), the window colour for another brush, the button face
+ * without one (the desktop pads a lagging surface with it too). XRGB. */
+static DWORD class_paper(const struct u32_window *w) {
+  uintptr_t brush = w->cls ? (uintptr_t)w->cls->c.hbrBackground : 0;
+  DWORD c = GetSysColor(brush ? 5 /* COLOR_WINDOW */ : 15 /* COLOR_BTNFACE */);
+  if (brush && brush <= 31)
+    c = GetSysColor((int)brush - 1);
+  return (c & 0xff) << 16 | (c & 0xff00) | (c >> 16 & 0xff);
+}
+/* The old surface's pixels at the top left of the new one (the bits Windows
+ * keeps on a resize, WM_NCCALCSIZE), PAPER elsewhere: the desktop shows the
+ * new surface as soon as it has it, before the program has painted. A fresh
+ * kernel surface is zero, black. */
+static void surface_carry(const struct u32_surface *from, struct u32_surface *to, DWORD paper) {
+  if (!to->pixels || to->format != U32_SURFACE_XRGB8888)
+    return;
+  BOOL same = from->pixels && from->format == U32_SURFACE_XRGB8888;
+  DWORD keep_w = same ? (from->width < to->width ? from->width : to->width) : 0,
+        keep_h = same ? (from->height < to->height ? from->height : to->height) : 0;
+  for (DWORD y = 0; y < to->height; y++) {
+    uint32_t *row = (uint32_t *)((uint8_t *)to->pixels + (size_t)y * to->pitch);
+    DWORD x = 0;
+    if (y < keep_h) {
+      w32_copy(row, (const uint8_t *)from->pixels + (size_t)y * from->pitch, keep_w * 4u);
+      x = keep_w;
+    }
+    for (; x < to->width; x++)
+      row[x] = paper;
+  }
+}
 BOOL u32_resize(struct u32_window *w) {
   if (!w || w->destroying || w->creating || !w->serial ||
       (w->dcs && !u32_dcs_movable(w))) /* fx-wormsauto: held DCs move along */
@@ -415,6 +454,7 @@ BOOL u32_resize(struct u32_window *w) {
   struct u32_surface replacement = {.fd = -1};
   if (!u32_backend.surface(width, height, &replacement))
     return 0;
+  surface_carry(&w->surface, &replacement, class_paper(w)); /* fx-w32resize */
   uint8_t data[12];
   desk_put32(data, width);
   desk_put32(data + 4, height);
@@ -433,7 +473,9 @@ BOOL u32_resize(struct u32_window *w) {
   w->scroll_pending = 0; /* fx-deskaccel: the old surface's scroll */
   if (w->dcs)
     u32_dcs_retarget(w);
-  u32_invalidate_frame(w->handle); /* fx-bc-w32q round 6: the menu bar is in the surface too */
+  /* fx-w32resize: set_pos invalidates what a plain resize exposed itself. */
+  if (!w->resize_keep)
+    u32_invalidate_frame(w->handle); /* fx-bc-w32q round 6: the menu bar is in the surface too */
   return 1;
 }
 /* WM_GETMINMAXINFO: the window procedure may change the smallest and
@@ -498,10 +540,29 @@ static BOOL u32_limits(struct u32_window *w) {
   w32_copy(w->limits, limits, sizeof(limits));
   return 1;
 }
+/* fx-w32resize: the track sizes of the WM_GETMINMAXINFO a move/size loop
+ * just asked (u32_sizemove_event), told to the desktop that tracks the frame. */
+BOOL u32_limits_update(struct u32_window *w) { return u32_limits(w); }
 BOOL u32_place(struct u32_window *w) {
   if (!w->wire)
     return 1;
-  if (!u32_limits(w))
+  /* fx-b4inst: the placement below is read from the window (its rectangle, WS_VISIBLE, the minimised and
+   * maximised states) after u32_limits, which may wait for the desktop's answer to DESK_V3_LIMITS and pump.
+   * A DESK_CONFIGURE taken by that pump describes the window as the desktop had it before this placement
+   * (the one held behind the window's creation, state hidden, is the first event the pump finds) and must
+   * not replace what the program has just set: ShowWindow of a window that answers WM_GETMINMAXINFO with
+   * its own track sizes sent "hidden" and the window never appeared (acc-installer-blizzard-diablo, run
+   * a8bf328f: `[win32] window ... event=show` with no `[desktop] window ... state=shown`; the program
+   * then waited in WaitMessage for input that could not come). Windows applies a ShowWindow or
+   * SetWindowPos as the caller asked it; no earlier state of the window comes back in between
+   * (Microsoft Learn, ShowWindow: "Sets the specified window's show state"). */
+  HWND h = w->handle;
+  w->place_unsent++;
+  BOOL limits = u32_limits(w);
+  if (u32_window(h) != w)
+    return 0;
+  w->place_unsent--;
+  if (!limits)
     return 0;
   UINT width, height;
   u32_surface_size(w, &width, &height);
@@ -549,6 +610,7 @@ BOOL u32_order_wire(struct u32_window *w, HWND after, HWND owner, UINT flags) {
 }
 static struct u32_window *event_window(const struct desk_packet *p)
 {
+  if(p->opcode==DESK_V3_THREAD_EVENT)return u32_root(u32_window((HWND)(uintptr_t)p->values[0]));
   for (UINT i = 0; i < U32_WINDOWS; i++)
     if (u32_windows[i].handle && u32_windows[i].wire == p->window_id &&
         u32_windows[i].generation == p->generation)
@@ -596,6 +658,7 @@ static void event_dispatch_desktop(const struct desk_packet *p, BOOL deferred) {
   if(p->opcode==DESK_V3_ABOUT_CLOSED) { about_closed_event(p->request); return; }
   if(p->opcode==DESK_V3_FOREGROUND) { u32_foreground_state(p); return; }   /* fx-xprocwin round 2 */
   if(p->opcode==DESK_V3_WINDOW_AT) { u32_window_at_answer(p); return; }   /* fx-xprocwin round 2 */
+  if(p->opcode==DESK_V3_THREAD_INPUT) { u32_shared_input_answer(&p->thread_input,p->request); return; }
   if(p->opcode==DESK_INPUT_STATE) {
     BOOL changed=0;
     if(p->index<=DESK_INPUT_VALUES)for(UINT k=1;k<=p->count;k++)
@@ -674,13 +737,22 @@ static void event_dispatch_desktop(const struct desk_packet *p, BOOL deferred) {
       t->events_tail->packet = *p;
       return;
     }
+    /* fx-w32resize: a placement waiting behind another for the same window
+     * in the same state replaces it (the desktop coalesces the same way in
+     * its transmit ring): a busy thread applies the newest size once. */
+    if (t && p->opcode == DESK_CONFIGURE && t->events_tail && t->events_tail->packet.opcode == DESK_CONFIGURE &&
+        t->events_tail->packet.window_id == p->window_id && t->events_tail->packet.generation == p->generation &&
+        t->events_tail->packet.flags == p->flags && t->events_tail->packet.style == p->style) {
+      t->events_tail->packet = *p;
+      return;
+    }
     /* fx-gamekeys: a thread that is not pumping (creating a window, a long
      * frame) folds a key's autorepeat into the held autorepeat of the same
      * window and key at the tail, raising its count (Microsoft "About
      * Keyboard Input", Repeat Count); the folded repeat's TEXT is in that
      * count. A key press, release or RESYNC is never refused for a full
      * queue: the reserve above the 256 events is theirs alone. */
-    if (t && p->opcode == DESK_KEY) {
+    if (t && (p->opcode == DESK_KEY || p->opcode == DESK_V3_THREAD_EVENT)) {
       UINT folded = t->key_folded;
       t->key_folded = 0;
       if (folded && p->event.type == CIUKI_INPUT_TEXT) {
@@ -693,12 +765,12 @@ static void event_dispatch_desktop(const struct desk_packet *p, BOOL deferred) {
       if (p->event.type == CIUKI_INPUT_KEY && p->event.value == 2 && t->events_tail) {
         for (struct u32_pending_event *e = t->events; e && e != t->events_tail; e = e->next) before = e;
         struct u32_pending_event *tail = t->events_tail;
-        repeat = tail->packet.opcode == DESK_KEY && tail->packet.event.type == CIUKI_INPUT_TEXT ? before : tail;
+        repeat = tail->packet.opcode == p->opcode && tail->packet.event.type == CIUKI_INPUT_TEXT ? before : tail;
         if (repeat && repeat != tail && repeat->next != tail) repeat = 0;
       }
-      if (repeat && repeat->packet.opcode == DESK_KEY && repeat->packet.event.type == CIUKI_INPUT_KEY &&
+      if (repeat && repeat->packet.opcode == p->opcode && repeat->packet.event.type == CIUKI_INPUT_KEY &&
           repeat->packet.event.value == 2 && repeat->packet.event.code == p->event.code &&
-          repeat->packet.window_id == p->window_id && repeat->packet.generation == p->generation &&
+          repeat->packet.window_id == p->window_id && repeat->packet.generation == p->generation && repeat->packet.values[0] == p->values[0] &&
           (repeat == t->events_tail || t->events_tail->packet.window_id == p->window_id)) {
         int64_t n = (int64_t)(repeat->packet.event.value2 > 0 ? repeat->packet.event.value2 : 0) + 1 +
                     (p->event.value2 > 0 ? p->event.value2 : 0);
@@ -708,13 +780,13 @@ static void event_dispatch_desktop(const struct desk_packet *p, BOOL deferred) {
       }
     }
     BOOL edge = p->opcode == DESK_BUTTON ||
-                (p->opcode == DESK_KEY && (p->event.type == CIUKI_INPUT_RESYNC ||
+                ((p->opcode == DESK_KEY || p->opcode == DESK_V3_THREAD_EVENT) && (p->event.type == CIUKI_INPUT_RESYNC ||
                  (p->event.type == CIUKI_INPUT_KEY && p->event.value != 2)));
     /* fx-q3stab: the shell's control events (close request, closed, focus,
      * activation, configure, lease) are never refused for a full queue of
      * input: only pointer motion and key autorepeat may be (trial d44cde08,
      * End Task's close to Quake III left no trace). A refusal is recorded. */
-    BOOL control = p->opcode != DESK_MOTION && p->opcode != DESK_V3_RELATIVE_EVENT && p->opcode != DESK_KEY &&
+    BOOL control = p->opcode != DESK_MOTION && p->opcode != DESK_V3_RELATIVE_EVENT && p->opcode != DESK_KEY && p->opcode != DESK_V3_THREAD_EVENT &&
                    p->opcode != DESK_BUTTON;
     if (!t || t->event_count >= (edge || control ? 256u + 64u : 256u)) {
       static DWORD dropped;
@@ -800,6 +872,12 @@ static void event_dispatch_desktop(const struct desk_packet *p, BOOL deferred) {
     u32_queue(w->tid, h, WM_SYSCOMMAND, 0xf180u /* SC_CONTEXTHELP */, 0, QS_POSTMESSAGE, u32_ticks(),
               u32_pointer);
     break;
+  case DESK_V3_THREAD_EVENT: {
+    struct u32_thread *input=u32_existing_thread(p->index);
+    if(input && input->id==u32_tid() && input->input_registered &&
+       input->input->focus==(HWND)(uintptr_t)p->values[0])u32_input(w,&p->event);
+    break;
+  }
   case DESK_V3_ACTIVATE:
     /* Owner thread only (foreign events were queued above): a deactivation
      * clears the cached lease before any WndProc observes WM_ACTIVATEAPP. */
@@ -817,6 +895,8 @@ static void event_dispatch_desktop(const struct desk_packet *p, BOOL deferred) {
     w->gl_generation = p->flags == 1 ? p->values[0] : 0;
     break;
   case DESK_V3_POINTER_STATE:
+    if (!u32_pointer_changing)
+      u32_pointer_state_lost(w, p->flags);   /* fx-deskfocus: clip, relative, exclusive */
     if (!u32_pointer_changing && !(p->flags & DESK_V3_CAPTURE) && u32_capture &&
         u32_root(u32_window(u32_capture)) == w) {
       HWND old = u32_capture;
@@ -826,6 +906,9 @@ static void event_dispatch_desktop(const struct desk_packet *p, BOOL deferred) {
     break;
   case DESK_CONFIGURE:
     u32_configure(w, p); /* fx-winpos: windows.c */
+    break;
+  case DESK_V3_SIZEMOVE:
+    u32_sizemove_event(w, p); /* fx-w32resize: windows.c */
     break;
   case DESK_V3_RELATIVE_EVENT:
     u32_input_notify(w->handle, &p->event, 1);
@@ -888,7 +971,7 @@ void u32_event_release(const struct desk_packet *p)
  * an event of a window still being created still stops the scan. Returns
  * whether an event was dispatched (the queue may have changed). */
 static BOOL input_packet(const struct desk_packet *p) {
-  return p->opcode == DESK_MOTION || p->opcode == DESK_BUTTON || p->opcode == DESK_KEY ||
+  return p->opcode == DESK_MOTION || p->opcode == DESK_BUTTON || (p->opcode == DESK_KEY || p->opcode == DESK_V3_THREAD_EVENT) ||
          p->opcode == DESK_V3_RELATIVE_EVENT;
 }
 static BOOL control_past_held(struct u32_thread *t) {

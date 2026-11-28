@@ -17,7 +17,7 @@
  * driver targets: pixel centres at +0.5, top-left fill rule, perspective-
  * correct interpolation. Features the model does not implement (blending,
  * alpha/stencil test, culling, clipping of w <= 0, branches, conditional
- * execution, texture filters other than nearest) make it report an error
+ * execution, mipmapped texture filters) make it report an error
  * instead of drawing something approximate: a host pass is evidence of the
  * command path, not of silicon behaviour. */
 #ifndef CIUKI_NV30_GR3D_MODEL_H
@@ -120,6 +120,24 @@ static int gr3d_vp_run(struct gr3d *g, const float in[16][4], struct gr3d_vtx *o
     memset(o, 0, sizeof(*o));
     for (int i = 0; i < 16; i++)
         o->out[i][3] = 1.0f;
+    if (!g->curie && !g->upload_inst && !GR(0x1e94)) {
+        /* NV30 DDX fixed transform path: MODELVIEW then PROJECTION,
+         * followed by the optional per-unit texture matrix. */
+        float eye[4]={0};
+        for(int row=0;row<4;row++)for(int col=0;col<4;col++)
+            eye[row]+=gr3d_f(GR(0x480+4*(row*4+col)))*in[0][col];
+        for(int row=0;row<4;row++)for(int col=0;col<4;col++)
+            o->pos[row]+=gr3d_f(GR(0x680+4*(row*4+col)))*eye[col];
+        memcpy(o->out[0],in[3],16);memcpy(o->out[1],in[4],16);
+        for(int u=0;u<8;u++) {
+            if(GR(0x240+4*u)) {
+                memset(o->out[8+u],0,16);
+                for(int row=0;row<4;row++)for(int col=0;col<4;col++)
+                    o->out[8+u][row]+=gr3d_f(GR(0x6c0+0x40*u+4*(row*4+col)))*in[8+u][col];
+            } else memcpy(o->out[8+u],in[8+u],16);
+        }
+        return 0;
+    }
     uint32_t pc = GR(0x1ea0); /* VP_START_FROM_ID */
     g->vp_runs++;
     for (uint32_t steps = 0; steps < 544; steps++, pc++) {
@@ -277,6 +295,21 @@ struct gr3d_frag {
 
 static int gr3d_tex(struct gr3d *g, uint32_t unit, const float *coord, int project, float *out);
 
+static float gr3d_rc_input(struct gr3d *g,uint32_t input,int k,const float regs[64][4])
+{
+    unsigned src=input&15,component=(input&16)?3:k;float v;
+    if(src==0)v=0;
+    else if(src==1||src==2){uint32_t c=GR(src==1?0x908:0x90c);v=((c>>(component==3?24:16-8*component))&255)/255.f;}
+    else if(src>=8&&src<12)v=regs[src-8][component];
+    else {gr3d_fail(g,"DDX combiner input %u not modelled",src);return 0;}
+    switch((input>>5)&7) {
+    case 0:return fmaxf(0,v);case 1:return 1-fmaxf(0,v);
+    case 2:return 2*fmaxf(0,v)-1;case 3:return 1-2*fmaxf(0,v);
+    case 4:return fmaxf(0,v)-.5f;case 5:return .5f-fmaxf(0,v);
+    case 6:return v;default:return -v;
+    }
+}
+
 static int gr3d_fp_run(struct gr3d *g, const struct gr3d_frag *f, float color[4])
 {
     float rr[64][4], hh[64][4];
@@ -380,6 +413,21 @@ static int gr3d_fp_run(struct gr3d *g, const struct gr3d_frag *f, float color[4]
         if (hw[0] & 1) {
             (void)wrote;
             memcpy(color, half_color ? hh[0] : rr[0], 16);
+            if(!g->curie && (GR(0x8fc)&15)) {
+                if((GR(0x8fc)&15)!=1 || GR(0x910)!=0xc00 || GR(0x914)!=0xc00 ||
+                   (GR(0x8f4)!=0xc && GR(0x8f4)!=0x1c) || GR(0x8f8)!=0x1c00) {
+                    gr3d_fail(g,"DDX register combiner configuration not modelled");return -1;
+                }
+                for(int k=0;k<4;k++) {
+                    uint32_t inp=GR(k==3?0x900:0x904);
+                    float a=gr3d_rc_input(g,inp>>24,k,(const float(*)[4])hh);
+                    float b=gr3d_rc_input(g,inp>>16,k,(const float(*)[4])hh);
+                    float c=gr3d_rc_input(g,inp>>8,k,(const float(*)[4])hh);
+                    float d=gr3d_rc_input(g,inp,k,(const float(*)[4])hh);
+                    color[k]=fmaxf(0,fminf(1,a*b+c*d));
+                }
+                if(GR(0x8f4)==0x1c)color[0]=color[1]=color[2]=color[3];
+            }
             return 0;
         }
     }
@@ -390,55 +438,74 @@ static int gr3d_fp_run(struct gr3d *g, const struct gr3d_frag *f, float color[4]
 /* Textures (nv30_texture.c, nv30_transfer.c rect blit): 2D, nearest,
  * A8R8G8B8 (CURIE 0x05, RANKINE 0x06/0x12 RECT), swizzled or linear, the
  * identity swizzle 0xaae4 of nv30_format.c. */
+static int gr3d_texel(struct gr3d *g, uint32_t unit, int x, int y, uint32_t w, uint32_t h,
+                     uint32_t pitch, int linear, uint32_t fmt, float *out)
+{
+    uint32_t base=0x1a00+0x20*unit,f=GR(base+4),wrap=GR(base+8),cpp;
+    int rgba=g->curie?fmt==5:fmt==6||fmt==0x12;
+    int lum=g->curie?fmt==1:fmt==0||fmt==0x13||fmt==0x1b;
+    int la=g->curie?fmt==0xb:fmt==0x1a||fmt==0x20;
+    int rgb565=g->curie?fmt==4:fmt==5||fmt==0x11;
+    if(!rgba&&!lum&&!la&&!rgb565){gr3d_fail(g,"texture format %#x not modelled",fmt);return -1;}
+    cpp=rgba?4:lum?1:2;
+    int xy[2]={x,y};uint32_t size[2]={w,h};
+    for(int k=0;k<2;k++) {
+        unsigned mode=(wrap>>(k*8))&0xf;
+        if(mode==1) {xy[k]%=(int)size[k];if(xy[k]<0)xy[k]+=size[k];}
+        else if(mode==2) {int n=(int)size[k]*2;xy[k]%=n;if(xy[k]<0)xy[k]+=n;if(xy[k]>=(int)size[k])xy[k]=n-1-xy[k];}
+        else if(mode==3)xy[k]=xy[k]<0?0:xy[k]>=(int)size[k]?(int)size[k]-1:xy[k];
+        else if(mode==4 || mode==5) {
+            if(xy[k]<0||xy[k]>=(int)size[k]){uint32_t b=GR(base+0x1c);out[0]=((b>>16)&255)/255.f;out[1]=((b>>8)&255)/255.f;out[2]=(b&255)/255.f;out[3]=(b>>24)/255.f;return 0;}
+        } else {gr3d_fail(g,"texture wrap %u not modelled",mode);return -1;}
+    }
+    uint64_t at=linear?(uint64_t)xy[1]*pitch+(uint64_t)xy[0]*cpp:(uint64_t)gr3d_swz(xy[0],xy[1],w,h)*cpp;
+    uint32_t dma=(f&3)==1?GR(0x184):GR(0x188),v=0;
+    uint8_t *p=g->mem(g->ctx,dma,GR(base)+at,cpp);
+    if(!p){gr3d_fail(g,"texture unit %u texel unreachable",unit);return -1;}
+    memcpy(&v,p,cpp);float raw[4];
+    if(rgba){raw[0]=((v>>16)&255)/255.f;raw[1]=((v>>8)&255)/255.f;raw[2]=(v&255)/255.f;raw[3]=(v>>24)/255.f;}
+    else if(rgb565){raw[0]=((v>>11)&31)/31.f;raw[1]=((v>>5)&63)/63.f;raw[2]=(v&31)/31.f;raw[3]=1;}
+    else {raw[0]=raw[1]=raw[2]=(v&255)/255.f;raw[3]=la?(v>>8)/255.f:1;}
+    uint32_t filter=GR(base+0x14),swz=GR(base+0x10)&0xffff;
+    for(int k=0;k<4;k++) {
+        /* SIGNED_RED/GREEN/BLUE/ALPHA in the pinned class header. */
+        unsigned flag=k==3?31:30-k;
+        if(filter&(1u<<flag)){unsigned b=(unsigned)lrintf(raw[k]*255);raw[k]=(float)(int8_t)b/127.f;if(raw[k]<-1)raw[k]=-1;}
+    }
+    for(int k=0;k<4;k++) {
+        unsigned shift=(3-k)*2,sel=(swz>>(8+shift))&3,src=3-((swz>>shift)&3);
+        if(sel>2){gr3d_fail(g,"texture swizzle selector 3");return -1;}
+        out[k]=sel==0?0:sel==1?1:raw[src];
+    }
+    return 0;
+}
 static int gr3d_tex(struct gr3d *g, uint32_t unit, const float *coord, int project, float *out)
 {
-    uint32_t base = 0x1a00 + 0x20 * unit, f = GR(base + 4), en = GR(base + 0xc);
+    uint32_t base=0x1a00+0x20*unit,f=GR(base+4),en=GR(base+0xc);
     g->tex_fetches++;
-    if (!(en & (g->curie ? 0x80000000u : 0x40000000u))) {
-        gr3d_fail(g, "TEX on disabled unit %u", unit);
-        return -1;
+    if(!(en&(g->curie?0x80000000u:0x40000000u))){memset(out,0,16);return 0;}
+    uint32_t fmt=g->curie?(f>>8)&0x1f:(f>>8)&255,dims=(f>>4)&0xf;
+    int rect=g->curie?(f&0x4000)!=0:fmt==0x12||fmt==0x11||fmt==0x13||fmt==0x1b||fmt==0x20;
+    int linear=g->curie?(f&0x2000)!=0:rect;
+    if(dims!=1 && dims!=2){gr3d_fail(g,"texture dimension %u not modelled",dims);return -1;}
+    uint32_t w,h,pitch=g->curie?GR(0x1840+4*unit)&0xfffff:GR(base+0x10)>>16;
+    if(g->curie||rect){w=GR(base+0x18)>>16;h=GR(base+0x18)&0xffff;}
+    else {w=1u<<((f>>20)&15);h=1u<<((f>>24)&15);}
+    if(dims==1)h=1;
+    if(!w||!h){gr3d_fail(g,"empty texture");return -1;}
+    float s=coord[0],t=dims==1?0:coord[1];
+    if(project){s/=coord[3];t/=coord[3];}
+    if(!rect){s*=w;t*=h;}
+    uint32_t filter=GR(base+0x14),min=(filter>>16)&15,mag=(filter>>24)&15;
+    if(min!=1 && min!=2){gr3d_fail(g,"mipmapped filter %u not modelled",min);return -1;}
+    if(mag==2 || min==2) {
+        s-=.5f;t=dims==1?0:t-.5f;
+        int x=(int)floorf(s),y=(int)floorf(t);float a=s-x,b=t-y,v[4][4];
+        for(int k=0;k<4;k++)if(gr3d_texel(g,unit,x+(k&1),y+(k>>1),w,h,pitch,linear,fmt,v[k]))return -1;
+        for(int k=0;k<4;k++)out[k]=(v[0][k]*(1-a)+v[1][k]*a)*(1-b)+(v[2][k]*(1-a)+v[3][k]*a)*b;
+        return 0;
     }
-    uint32_t fmt = g->curie ? (f >> 8) & 0x1f : (f >> 8) & 0xff, swz = GR(base + 0x10) & 0xffff;
-    int rect = g->curie ? (f & 0x4000) != 0 : fmt == 0x12, linear = g->curie ? (f & 0x2000) != 0 : fmt == 0x12;
-    if ((g->curie ? fmt != 0x05 : fmt != 0x06 && fmt != 0x12) || ((f >> 4) & 0xf) != 2 || swz != 0xaae4) {
-        gr3d_fail(g, "texture format %#x dims %u swizzle %#x not modelled", fmt, (f >> 4) & 0xf, swz);
-        return -1;
-    }
-    uint32_t w, h, pitch;
-    if (g->curie || rect) {
-        w = GR(base + 0x18) >> 16;
-        h = GR(base + 0x18) & 0xffff;
-    } else {
-        w = 1u << ((f >> 20) & 0xf);
-        h = 1u << ((f >> 24) & 0xf);
-    }
-    pitch = g->curie ? GR(0x1840 + 4 * unit) & 0xfffff : GR(base + 0x10) >> 16;
-    float s = coord[0], t = coord[1];
-    if (project) {
-        s /= coord[3];
-        t /= coord[3];
-    }
-    if (!rect) {
-        s *= (float)w;
-        t *= (float)h;
-    }
-    int x = (int)floorf(s), y = (int)floorf(t);
-    x = x < 0 ? 0 : x >= (int)w ? (int)w - 1 : x;
-    y = y < 0 ? 0 : y >= (int)h ? (int)h - 1 : y;
-    uint64_t at = linear ? (uint64_t)y * pitch + (uint64_t)x * 4 : (uint64_t)gr3d_swz((uint32_t)x, (uint32_t)y, w, h) * 4;
-    uint32_t dma = (f & 3) == 1 ? GR(0x0184) : GR(0x0188);
-    const uint8_t *p = g->mem(g->ctx, dma, GR(base) + at, 4);
-    if (!p) {
-        gr3d_fail(g, "texel (%d,%d) of unit %u unreachable", x, y, unit);
-        return -1;
-    }
-    uint32_t v;
-    memcpy(&v, p, 4);
-    out[0] = (float)((v >> 16) & 0xff) / 255.0f;
-    out[1] = (float)((v >> 8) & 0xff) / 255.0f;
-    out[2] = (float)(v & 0xff) / 255.0f;
-    out[3] = (float)(v >> 24) / 255.0f;
-    return 0;
+    return gr3d_texel(g,unit,(int)floorf(s),(int)floorf(t),w,h,pitch,linear,fmt,out);
 }
 
 /* --------------------------------------------------------- framebuffer --- */

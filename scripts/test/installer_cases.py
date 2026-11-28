@@ -116,8 +116,21 @@ def run_steps(command):
     ]
 
 
+def record_path(path):
+    """The spelling of a path in the kernel's protected `[win32] start` record.
+
+    docs/design/execution-abi.md ("Title paths retain drive/separators;
+    nonidentifier bytes are escaped as underscores") and its writer,
+    src/kernel/proc/win32/diagnostics.c diag_path: every byte other than
+    A-Z a-z 0-9 . _ - / \\ : is written as `_`, so `Total Annihilation.exe`
+    is recorded as `Total_Annihilation.exe` (fx-instwin32: the case waited 300 s
+    for a spelling with the space, which the record never has)."""
+    keep = b'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-/\\:'
+    return ''.join(chr(b) if b in keep else '_' for b in path.encode('utf-8'))
+
+
 def start_step(entry, since=None):
-    name = re.escape(entry)
+    name = re.escape(record_path(entry))
     return {'name': 'installer-start', 'check': 'started', 'timeout': 300,
             'wait': r'^\[win32\] start pid=(?P<inst>\d+) exe=[^\n]*?(?i:%s) ' % name,
             'fail': [r'^\[user \d+\] \[desktop\] message icon=error ', r'^\[user \d+\] \[launch\] name='],
@@ -155,9 +168,15 @@ def shutdown_steps():
 
 
 def wizard(max_presses=40):
+    # fx-instwin32: a copy phase shows a progress window whose bar is a small change, so the wizard pressed Enter on
+    # it every focus_stable (12 s) and Python 2.2's 2,182 files (acc-installer-wise32) used 32 of the 40 presses
+    # before the final page. small_backoff spaces the presses a window does not answer: 12, 12, 12, 24, 48, 96 and
+    # then 192 s apart, so a progress window that lasts the whole 1200 guest seconds of the step (3,000 host seconds
+    # at the 0.4 guest/host rate of that run) takes 21 presses and the pages before it keep theirs. The number of
+    # presses and the awaited exit record stay as they were.
     # fx-endsession round 2: `programs` limits Enter to windows of the installer's own processes.
     return {'focus': FOCUS, 'programs': FAMILY, 'press_when': PRESS, 'keys': ['ret'], 'then': 'ret', 'idle': 4, 'max': max_presses,
-            'close_when': CLOSE, 'close_keys': ['alt+f4'], 'max_closes': 3, 'start_after': 3}
+            'close_when': CLOSE, 'close_keys': ['alt+f4'], 'max_closes': 3, 'start_after': 3, 'small_backoff': 16}
 
 
 def completed_step(floor, lanes, timeout=1200, with_wizard=True):
@@ -195,7 +214,16 @@ def local_case(name, family):
                           ('ASYCFILT.DLL', 'COMCAT.DLL', 'MSVBVM60.DLL', 'OLEAUT32.DLL', 'OLEPRO32.DLL')],
                 'registry_present': [r'^HKLM\\Software\\Classes\\CLSID\\\{D5DE8D20-5BB8-11D1-A1E3-00A0C90F2731\}$']}
     license_steps = []
-    if name in ('inno-2', 'inno-3', 'inno-4', 'inno-5'):
+    if name == 'gentee':
+        license_steps = [
+            {'name': 'installer-license', 'check': 'ui', 'timeout': 180,
+             'wait': r'^\[user \d+\] \[desktop\] window pid=<<inst>> window=\d+ owner=[1-9]\d* modal=1 state=shown title=Installing_Setup_Generator$',
+             'note': 'the licence page, after the nonmodal installer background'},
+            {'name': 'installer-license-accept', 'check': 'ui', 'settle': 2,
+             'actions': [{'sleep': 2}, {'keys': 'spc'}],
+             'note': 'the focused I agree checkbox (candidate-B screen); Space enables Next'},
+        ]
+    elif name in ('inno-2', 'inno-3', 'inno-4', 'inno-5'):
         old = name == 'inno-2'
         license_steps = [
             {'name': 'installer-license', 'check': 'ui', 'timeout': 180,
@@ -206,6 +234,34 @@ def local_case(name, family):
              'actions': [{'sleep': 2}, {'keys': 'alt+y' if old else 'alt+a'}],
              'note': 'choose Yes (Inno 2) or I accept the agreement (Inno 3/4/5), as shown by the saved screen'},
         ]
+    completed = completed_step(floor, lanes)
+    if name == 'vendor-ta':
+        # fx-instwin32 round 2: the keyboard-driven Windows 98 run returns
+        # VK_RETURN, not zero. Require that precise normal exit, not an xfail.
+        completed.update(
+            wait=r'^\[win32\] exit pid=<<inst>> code=0000000d reason=normal ',
+            fail=[r'^\[win32\] exit pid=<<inst>> code=(?!0000000d )', r'^\[win32\] crash pid=<<inst>> '],
+            required=True,
+            note=('Windows 98 keyboard-driven Total Annihilation setup returns 0000000d: the dialog-based MFC '
+                  'application returns the last pumped message\'s wParam (VK_RETURN) through CWinApp::ExitInstance '
+                  'and AfxWinMain; docs/validation/fx-inst-engines.md and docs/validation/fx-instwin32.md, Round 2. '
+                  'Microsoft MFC source: https://github.com/adzm/atlmfc/blob/master/src/mfc/appcore.cpp and '
+                  'https://github.com/adzm/atlmfc/blob/master/src/mfc/winmain.cpp; VK_RETURN=0x0D: '
+                  'https://learn.microsoft.com/en-us/windows/win32/inputdev/virtual-key-codes. '
+                  'Only this normal exit completes the keyboard run; copied files are checked separately.'))
+        completed.pop('known_failure', None)
+    elif name == 'ghost-studio':
+        # The existing H1 fixture (census.ANSWERS): language, welcome,
+        # readme, Tab to Yes I agree, Space, then ordinary Next/Finish.
+        # Splash/unpacking windows cannot consume these page answers.
+        completed['wizard']['press_when'] = PRESS.replace('(?!files$)', '(?!files$|GISplashWindow$|GIPresetupWindow$)')
+        completed['wizard']['keys'] = ['ret', 'ret', 'ret', 'tab', 'spc']
+        # fx-b4inst: the answers go to the pages (dialogs owned by the full-screen backdrop window
+        # STDUIMainWindow), never to the backdrop itself, which has the same title and takes the focus
+        # before the first page is shown. Run 447c5901 (image f0ef0899) spent Enter, Enter, Enter, Tab,
+        # Space and Enter on the backdrop during the 12 s the language page took to appear; the pages
+        # then got Enter only and the licence's check box was never ticked (acceptance.py `owned`).
+        completed['wizard']['owned'] = True
     return {
         'kind': 'acceptance', 'probe': 'acceptance', 'profile': 'qemu-t23', 'expected': {'evidence_kind': 'acceptance'},
         'id': family['case'], 'item': 9, 'timeout': 3000, 'blocking': True,
@@ -219,7 +275,7 @@ def local_case(name, family):
                     'reason': 'local-only installer media absent: %s/%s (lawful download or owner media, never tracked)' % (source, entry)},
         'steps': [*boot_steps(), *insert_steps('orig'), *run_steps('D:\\' + entry),
                   start_step('msiexec.exe' if entry.lower().endswith('.msi') else entry), *([ui] if has_ui else []),
-                  *license_steps, completed_step(floor, lanes), *shutdown_steps()],
+                  *license_steps, completed, *shutdown_steps()],
         'assertions': [refusal],
         'disk': disk,
         **({'serial_log_bytes': 16 * 1024**2} if name == 'wise-32' else {}),
@@ -433,6 +489,10 @@ W16BAT = {'size': len(W16BAT_BYTES), 'sha256': hashlib.sha256(W16BAT_BYTES).hexd
 # Serial records of a DOS program started from a Win32 or Win16 program (docs/validation/fx-dosfromwin.md part 6):
 # the kernel's `[win32] dos agent pid=N kind=K` (1 program, 2 batch) and the desktop's `dos run ... flags=F result=R`
 # (F 0 window, 1 STDIO descriptors). The desktop line is matched with or without the `[user N]` and `[desktop]` decoration.
+# fx-b4inst: it is the desktop's own stderr line (client.c `desktop: dos run ...`), which the kernel prints with the
+# `[console] ` tag of every program's output (acceptance run c9bd0070, image f0ef0899, line 930:
+# `[console] desktop: dos run pid=13 flags=1 result=0`); without that tag in the expression the step timed out
+# while the DOS program ran and the fixture ended with exit code 0.
 # A missing agent image is the loader's `[win32] load check=dos-agent-missing error=2 image=...` (dosagent.h).
 DOS_FAIL = [r'^\[win32\] dos agent pid=\d+ kind=\d+ check=', r'^\[win32\] load check=dos-agent-missing ']
 
@@ -440,7 +500,7 @@ DOS_FAIL = [r'^\[win32\] dos agent pid=\d+ kind=\d+ check=', r'^\[win32\] load c
 def dos_run_step(name, kind, flags=None):
     wait = [r'^\[win32\] dos agent pid=\d+ kind=%d$' % kind]
     if flags is not None:
-        wait.append(r'^(?:\[user \d+\] )?(?:\[desktop\] |desktop: )dos run pid=\d+ flags=%d result=0$' % flags)
+        wait.append(r'^(?:\[(?:user \d+|console)\] )?(?:\[desktop\] |desktop: )dos run pid=\d+ flags=%d result=0$' % flags)
     return {'name': name, 'check': 'started', 'timeout': 120, 'wait': wait, 'fail': DOS_FAIL,
             'note': 'the kernel started the DOS agent for the program and the desktop opened its DOS Box (fx-dosfromwin part 6)'}
 

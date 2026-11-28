@@ -197,13 +197,21 @@ static void waveaudio(void) {
   expect("status w position", 0, "0");
   /* wait: returns after completion; notify+wait notifies too */
   pcm_mark("before wait");
+  /* fx-hlupd12u: the waiting thread lets sent messages through at every
+   * default yield (Wine 10.0 mciDriverYield; trial upd12u boot 84: the
+   * Half-Life launcher's movies, "play ... wait", left its window marked
+   * not responding). */
+  unsigned peeks = mci_peeks;
   expect("play w from 0 to 100 wait notify", 0, "");
+  assert(mci_peeks > peeks);
   expect("status w position", 0, "100");
   expect("status w mode", 0, "stopped");
   pcm_mark("w 0-100 wait");
   /* break key returns control without stopping the play */
   key_down = 1;
+  peeks = mci_peeks;
   expect("play w from 0 wait", 0, "");
+  assert(mci_peeks == peeks + 1); /* sent messages first, then the break key */
   key_down = 0;
   expect("status w mode", 0, "playing");
   expect("break w off", 0, "");
@@ -214,7 +222,9 @@ static void waveaudio(void) {
   assert(mciSetYieldProc(id, (uintptr_t)yield_proc, 77));
   uint32_t data = 0;
   assert(mciGetYieldProc(id, &data) == (uintptr_t)yield_proc && data == 77);
+  peeks = mci_peeks;
   expect("play w from 0 wait", 0, "");
+  assert(mci_peeks == peeks); /* the program's yield procedure replaces the default */
   expect("status w mode", 0, "playing");
   assert(mciSetYieldProc(id, 0, 0));
   expect("close w notify", 0, "");

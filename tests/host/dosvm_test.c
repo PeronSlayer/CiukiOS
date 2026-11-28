@@ -1493,6 +1493,7 @@ static void test_memory_services(bool locked)
 #include "dosvm_perfdos_test.inc"
 #include "dosvm_dosarea_test.inc" /* fx-dosarea: client-hooked PM INT at trap entry */
 #include "dosvm_idle_test.inc"
+#include "dosvm_typeahead_test.inc" /* fx-b2acc: keys typed while DOS boots */
 #include "dosvm_fullscreen_test.inc"
 #include "dosvm_clipboard_test.inc"
 #include "dosvm_quake_start_test.inc"
@@ -1585,6 +1586,7 @@ static void test_t23dosperf(void) {}
 #include "dosvm_descent2_test.inc"  /* fx-descent2 r2: MPU lean reads, HMI SB16 exit, abnormal-end reset */
 #include "dosvm_doswinlag_test.inc"
 #include "dosvm_pmwvesa_test.inc" /* fx-pmwvesa: the shell's input wait is DOS's INT 28h, not the keyboard-peek count */
+#include "dosvm_batchpause_test.inc" /* fx-batchpause: a launched command ends at the prompt the shell announces */
 #include "dosvm_dosvideo_test.inc"
 #include "dosvm_vbefull_test.inc" /* fx-vbefull: discovery answered from the firmware's boot capture */
 #ifndef OPLPOLL_HEAD_BASELINE
@@ -1603,8 +1605,9 @@ int main(void)
         printf("fx-duke3daudio checks=%u PASS\n",checks);free(ram);fflush(stdout);return 0;
     }
     if (getenv("CIUKI_VM_PMWVESA")) { test_pmwvesa_batch(); printf("fx-pmwvesa checks=%u PASS\n", checks); free(ram); fflush(stdout); return 0; }
+    if (getenv("CIUKI_VM_BATCHPAUSE")) { test_batchpause(); printf("fx-batchpause checks=%u PASS\n", checks); free(ram); fflush(stdout); return 0; }
     if (getenv("CIUKI_VM_DOSWINLAG")) {
-        test_doswinlag(); test_pmwvesa_batch(); test_idle(); test_video_presenter();
+        test_doswinlag(); test_pmwvesa_batch(); test_batchpause(); test_idle(); test_video_presenter();
         free(ram); fflush(stdout); return 0;
     }
     if (getenv("CIUKI_VM_DOSVIDEO")) {
@@ -1630,7 +1633,7 @@ int main(void)
     }
     if (getenv("CIUKI_VM_KEYBOARD")) {
         test_dukekeys(); test_dukekeys_boundaries(); test_dukekeys_fullscreen(); test_dukekeys_overflow();
-        test_device_input(); test_italian_keyboard(); test_device_irq_delivery(); test_kbdloss();
+        test_device_input(); test_italian_keyboard(); test_device_irq_delivery(); test_kbdloss(); test_typeahead();
         test_keyhold(); test_livekey(); test_keycollapse(); test_keycollapse_live(); test_keycollapse_worker(); test_keycollapse_returns(); test_key_exposure(); test_acc19_idle_keyboard(); test_wackyesc(); test_raptorkbd();
         printf("DOS VM keyboard checks=%u PASS\n", checks); free(ram); fflush(stdout); return 0;
     }
@@ -1825,6 +1828,7 @@ int main(void)
     test_duke_t23();
     test_irq0int();
     test_kbdloss();
+    test_typeahead();
     test_keyhold();
     test_dukekeys(); test_dukekeys_boundaries(); test_dukekeys_fullscreen(); test_dukekeys_overflow();
     test_livekey();
@@ -1863,6 +1867,7 @@ int main(void)
     test_idle();
     test_doswinlag();
     test_pmwvesa_batch();
+    test_batchpause();
     test_fullscreen_transport();
     test_fullscreen_service();
     test_fullscreen_dpmi_refusal();

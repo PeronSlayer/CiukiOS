@@ -1562,6 +1562,24 @@ static bool claims_active(struct controller *c)
 static struct { uint8_t status, byte; gen_t generation; uint64_t tick; } raw_input[64];
 static unsigned raw_read, raw_count, raw_lost;
 static gen_t raw_generation;
+static void input_work(void *arg);
+/* fx-w32wake round 3: the hand-off to the thread is a latch of the device
+ * work queue (work.h kwork_latch_raise), not a ring entry. kwork_queue
+ * refuses an entry when its 64-slot ring is full or the worker does not
+ * exist yet, and the three callers here ignored that: the captured byte then
+ * stayed in raw_input until the next byte's interrupt or the next input_read
+ * asked again, so the last byte of a key release or of a mouse packet waited
+ * for unrelated input. The raised bit is the pending state: while raw_input
+ * holds a byte or a loss the latch is raised or input_work is running, and
+ * input_work raises it again before it returns when bytes remain. Linux
+ * hands each byte to the port driver inside the interrupt (drivers/input/
+ * serio/i8042.c v6.12 i8042_interrupt -> serio_interrupt -> drv->interrupt)
+ * and an NT i8042prt queues the device's own DPC object from the ISR
+ * (ReactOS drivers/input/i8042prt/keyboard.c i8042KbdQueuePacket:
+ * KeInsertQueueDpc(&DeviceExtension->DpcKeyboard, ...), which Microsoft
+ * documents as refused only for an object already queued); neither has a
+ * hand-off that can run out of room. */
+static struct kwork_latch input_latch = KWORK_LATCH(input_work, 0);
 static void input_work(void *arg)
 {
     (void)arg;
@@ -1596,13 +1614,17 @@ static void input_work(void *arg)
     irq_restore(f);
     if (have && native_storage->accepting && generation == native_storage->stats.generation)
         capture_at(native_storage, status, byte, tick);
-    if (more) kwork_queue(input_work, 0);
+    if (more) kwork_latch_raise(&input_latch);   /* one byte per turn; a new turn, never refused */
 }
 
+/* The reader's own observation of the same level (input_read). Since round 3
+ * the interrupt's raise cannot be refused, so this finds the latch raised
+ * already, or input_work running and about to raise it; it stays as the
+ * second observer the bit allows at no cost. */
 static void input_retry(void)
 {
     uint32_t f = irq_save(); bool pending = raw_count || raw_lost; irq_restore(f);
-    if (pending) kwork_queue(input_work, 0);
+    if (pending) kwork_latch_raise(&input_latch);
 }
 static void input_irq(struct trap_frame *tf)
 {
@@ -1622,7 +1644,7 @@ static void input_irq(struct trap_frame *tf)
         raw_input[at].generation = native_storage->stats.generation;
         raw_input[at].tick = native_storage->io->now(native_storage->io_arg); raw_count++;
     }
-    kwork_queue(input_work, 0); /* coalesced; dispatcher owns EOI */
+    kwork_latch_raise(&input_latch); /* folds into a raised bit; dispatcher owns EOI */
 }
 
 static void rollback_claims(struct controller *c)

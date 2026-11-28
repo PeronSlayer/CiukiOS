@@ -1,0 +1,71 @@
+# Changes to the pinned Linux v6.1.100 VIA files
+
+`../SHA256SUMS` records the original upstream bytes; `via_3d_reg.h` and
+`drm_pciids.h` are byte-identical to them. Every change in `via_dri1.c` and
+`via_drm.h` is listed here by hunk (`diff -U0 original vendored`, new line
+numbers). The file is compiled twice:
+
+- **PIO port** (`src/kernel/drivers/video/unichrome/mesa_drm.c`, defines
+  `CIUKI_VIA_DRM_PORT` and `CIUKI_VIA_FIXES`): verifier, hazard tables, PCI
+  parser and VRAM manager in a private `drm_via_private_t`; the Linux
+  lifecycle is excluded (fx-mesaunichrome).
+- **Whole module** (`src/kernel/drivers/video/unichrome/via_drm/module.c`,
+  defines only `CIUKI_VIA_FIXES`): the original Linux branch in full — AGP
+  ring, IRQ/vblank/events, PCI DMA blit engines, XvMC futex, lifecycle,
+  `via_ioctls[]`, `struct drm_driver` — against the service headers of
+  `via_drm/include` (fx-viadrm, `docs/design/via-drm-complete.md`).
+
+Without either macro the file is the upstream text plus inert guards.
+
+## `via_dri1.c`
+
+| New line | Guard | Change and reason |
+| --- | --- | --- |
+| 32, 48 | `#ifndef CIUKI_VIA_DRM_PORT` | Linux includes kept for the whole module; the PIO port uses its private types. |
+| 97–115 | `#ifdef CIUKI_VIA_DRM_PORT` / `#else` | PIO port's private `drm_via_private_t`, `via_file_private`, `via_family`, memblock and staged `via_write` declaration; the original structures follow in `#else`. |
+| 334–336, 338 | `#ifdef CIUKI_VIA_FIXES` | fx-viadrm: `VIA_IRQ_GLOBAL` as `(1U << 31)`: `1 << 31` shifts into the sign bit (undefined in ISO C; Linux relies on GNU semantics), reported by UBSan in `via_driver_irq_postinstall`. Original line kept under `#else`. |
+| 456–457 | `#endif` | End of the private-structure alternative. |
+| 504 | none | `seqs[forbidden_command + 1]`: the original array is shorter than the hazard enum it is indexed with (out-of-bounds read for the last hazards). |
+| 677–680, 702 | `#ifdef CIUKI_VIA_DRM_PORT` | `via_drm_lookup_agp_map` returns NULL in the PIO port: no client AGP map exists. The whole module keeps the original walk; its only AGP map is registered `_DRM_RESTRICTED`, so AGP textures are refused there too. |
+| 1004–1006 | `#ifdef CIUKI_VIA_FIXES` | Zero-width vertex format: return an error instead of looping without progress in `via_check_prim_list`. |
+| 1157–1169 | `#ifdef CIUKI_VIA_FIXES` | `via_parse_header2`: emit the verified 32-word inline stipple bitmap by length; header-like bitmap words are data. |
+| 1268–1270 | `#ifdef CIUKI_VIA_FIXES` | `via_check_header1`: refuse a header1 pair truncated after its register word. |
+| 1289–1292 | `#ifdef CIUKI_VIA_FIXES` | `via_parse_header1`: same bound in the parser. |
+| 1372 | none | `via_check_vheader6`: bound the count before multiplying (`data > (buf_end - buf) / 2`), no wrapped `data << 1`. |
+| 1558, 2646–2647 | `#ifndef CIUKI_VIA_DRM_PORT` | DMA blit, IRQ, futex, AGP init excluded from the PIO port only. |
+| 2666, 2702–2703 | `#ifndef CIUKI_VIA_DRM_PORT` | `via_final_context`, `via_lastclose` excluded from the PIO port only. |
+| 2800, 3206–3207 | `#ifndef CIUKI_VIA_DRM_PORT` | Reclaim, map init, driver load, AGP ring excluded from the PIO port only. |
+| 3231, 3696–3697 | `#ifndef CIUKI_VIA_DRM_PORT` | PCI ioctl wrapper, ioctl table, `drm_driver`, PCI registration excluded from the PIO port only. |
+
+The `CIUKI_VIA_FIXES` hunks were `CIUKI_VIA_DRM_PORT` hunks in
+fx-mesaunichrome; fx-viadrm only renamed their guard so the whole module
+carries the same verifier and parser fixes.
+
+## `via_drm.h`
+
+| New line | Change and reason |
+| --- | --- |
+| 27, 29 | `#include "drm.h"` under `#ifndef CIUKI_VIA_DRM_PORT`: the PIO port supplies private kernel types; the whole module and user space resolve `drm.h` (the module through `via_drm/include/drm.h`). The UAPI is unchanged. |
+
+## Upstream behaviour kept as is (not patched)
+
+These were found by the fx-viadrm host model and are Linux 6.1.100
+behaviour, reproduced faithfully and recorded in
+`docs/validation/fx-viadrm.md`:
+
+- `via_wait_irq`: the reply overlays the request in `drm_via_irqwait_t`, so
+  `reply.sequence` returns the request type and the updated sequence is
+  overwritten by `tval_sec`. On UniChrome (`VIA_OTHER`) `num_irqs` is 2 and
+  `via_irqmap_unichrome[0..1]` is -1, so every wait is refused; on Pro group
+  A the status condition indexes `masks[irq]` instead of `masks[real_irq]`.
+- `via_decoder_futex`: `(ms / 10) * (HZ / 100)` jiffies (80 ms for 100 ms at
+  HZ 250).
+- `via_cmdbuf_wait` keeps 512 KiB of slack and `via_hook_segment` masks with
+  `dma_high - 1`: rings must be powers of two of at least 1 MiB (the glue
+  refuses smaller ones at `VIA_INIT_DMA`; OpenChrome uses 2 MiB).
+- `via_dmablit_handler` counts an aborted blit as done; `BLIT_SYNC` returns 0.
+- A second `VIA_INIT_MAP` re-runs `via_init_dmablit`, which resets the queue
+  indices: slots whose work item has not run are orphaned (pages stay pinned).
+  Only the master can do it; the owner runs it once per device.
+- `via_free_sg_info` unpins all `num_pages` entries after a partial pin (the
+  never-pinned entries are NULL and skipped by the service header).

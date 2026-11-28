@@ -221,6 +221,10 @@ msgstr "L'unità C: è piena (limite di 256 MB o spazio su disco esaurito). Le s
 msgid "Back in the window"
 msgstr "Ritorno nella finestra"
 
+#: apps/dosbox/dosbox.c apps/dosbox/loading.h
+msgid "Program did not start"
+msgstr "Il programma non è stato avviato"
+
 #: apps/dosbox/dosbox.c
 msgid "Running full screen — Alt+Enter to return"
 msgstr "Esecuzione a schermo intero — premere Alt+Invio per tornare"
@@ -248,10 +252,6 @@ msgstr "Il programma si è interrotto con un errore. Chiudere questa finestra."
 #: apps/dosbox/dosbox.c
 msgid "Close this window and try again."
 msgstr "Chiudere questa finestra e riprovare."
-
-#: apps/dosbox/dosbox.c apps/dosbox/loading.h
-msgid "Program did not start"
-msgstr "Il programma non è stato avviato"
 
 #: apps/dosbox/dosbox.c
 msgid "Check the program name and its files."

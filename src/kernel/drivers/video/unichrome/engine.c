@@ -101,7 +101,8 @@ static int sync_engine(void *ctx)
 {
     struct uc_engine *e=ctx;
     if (!valid(e)) { uc_engine_quarantine(e,"resource_changed"); e->cpu_safe=false; return -EIO; }
-    int err=idle(e,true);
+    int err=e->drm_quiesce ? e->drm_quiesce(e) : 0;
+    if (!err) err=idle(e,true);
     if (err) uc_engine_quarantine(e,err==-ETIMEDOUT ? "idle_timeout" : "idle_failed");
     /* A quarantined engine may prove idle later, enabling software, but
      * never regains native capabilities in this boot. */

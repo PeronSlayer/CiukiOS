@@ -185,6 +185,28 @@ a machine without a coprocessor. Decisions and sources:
 [selector 40h and nested saved flags images](../../../docs/design/dos-dpmi-contract.md#selector-40h-and-nested-saved-flags-images-2026-10-25),
 [VBE modes in the DOS window](../../../docs/design/dos-dpmi-contract.md#vbe-modes-in-the-dos-window-2026-10-25).
 
+Batches that wait for a key (BPAUSE, fx-batchpause) run on the same guest in a
+focused DOS Box window, each as one armed launch: PAUSE before and between
+programs, a CHOICE stand-in with `IF ERRORLEVEL`, a CALLed batch, a batch
+whose last program waits for a key, a batch without any program and an
+unknown name. The runner's `batch:` command answers every wait with one key
+and prints what the DOS Box would read from STATUS there (`H61 BWAIT`); the
+close condition of a "close on exit" window (`H61 GATE`) must hold once, at
+the prompt the CiukiDOS shell fork announces. The control boots the same image
+with the pinned FreeCOM release binary, which announces nothing: the
+condition then holds at the first PAUSE after a program, as before
+([fx-batchpause](../../../docs/validation/fx-batchpause.md)):
+
+```sh
+nice -n 19 bash tests/host/dos/run_batchpause.sh
+```
+
+It uses the H57 qualification (the fork kernel and the shell fork, FreeCOM
+0.85a with patch 0003 built by `scripts/unified_shell.py`), else one local
+build of both, and writes its logs under `build/host/dos/batchpause/`.
+`test_unified_shell.py` checks the shell fork's pins, the patch and its
+announcement calls without building.
+
 Run one command at a time:
 
 ```sh

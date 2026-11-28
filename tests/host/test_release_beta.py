@@ -379,11 +379,7 @@ class RepositoryInventoryTests(unittest.TestCase):
             self.assertIn("6.1.100", vendored[name]["licence"])
             self.assertEqual(vendored[name]["source"], "CIUKIOS.TXZ")
         for name in [n for n in vendored if n.startswith("xf86-video-")] + ["xorg-server-headers"]:
-            if name == "xf86-video-nouveau-1.0.1":
-                self.assertEqual(vendored[name]["shipped"], "no")
-                self.assertIn("NOUVEAU61_LINK", vendored[name]["reason"])
-                continue
-            if name in ("xf86-video-intel-2.21.15", "xf86-video-i740-1.3.6", "xf86-video-ati-6.14.6"):
+            if name in ("xf86-video-intel-2.21.15", "xf86-video-ati-6.14.6"):
                 self.assertEqual(vendored[name]["shipped"], "no")
                 self.assertIn("admission", vendored[name]["reason"])
                 continue

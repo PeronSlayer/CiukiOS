@@ -28,6 +28,10 @@ uint32_t mciLoadCommandResource(void *, const WCHAR *, uint32_t);
 BOOL mciFreeCommandResource(uint32_t);
 extern unsigned mci_notifications, mci_last_notify;
 
+uint32_t midiConnect(uintptr_t,uintptr_t,void *);
+uint32_t midiDisconnect(uintptr_t,uintptr_t,void *);
+uint32_t midiOutCachePatches(uintptr_t,uint32_t,uint16_t *,uint32_t);
+uint32_t midiOutCacheDrumPatches(uintptr_t,uint32_t,uint16_t *,uint32_t);
 static int failures;
 #define CHECK(c)                                                               \
   do {                                                                         \
@@ -188,7 +192,21 @@ static void midi_messages(void) {
   CHECK(midiOutMessage(0, 0x805 /* DRV_QUERYMAPPABLE */, 0, 0) == 0);
   CHECK(midiOutMessage(0, 0x80d /* DRV_QUERYDEVICEINTERFACESIZE */, (uintptr_t)&value, 0) == 8);
   CHECK(midiOutMessage(0, 0x7777, 0, 0) == 11);
+  CHECK(!(w32_u32(caps+48)&4u)); /* no MIDICAPS_CACHE */
+  uint16_t patches[128]={1},before[128];memcpy(before,patches,sizeof(patches));
+  for(unsigned mode=1;mode<=4;mode++) {
+    CHECK(midiOutCachePatches(h,0,patches,mode)==8);
+    CHECK(midiOutCacheDrumPatches(h,0,patches,mode)==8);
+    CHECK(!memcmp(before,patches,sizeof(patches)));
+  }
+  CHECK(midiOutCachePatches(h,0,0,1)==11 && midiOutCachePatches(h,0,patches,0)==10);
+  CHECK(midiOutCacheDrumPatches(h,0,patches,5)==10);
+  CHECK(midiOutCachePatches(0,0,patches,1)==5 && midiOutCacheDrumPatches(0,0,patches,1)==5);
+  CHECK(midiConnect(0,h,0)==5 && midiConnect(h,0,0)==5);
+  CHECK(midiConnect(h,h,0)==8 && midiDisconnect(h,h,0)==8);
+  CHECK(midiConnect(h,h,(void *)1)==11);
   CHECK(!midiOutClose(h));
+  CHECK(midiDisconnect(h,h,0)==5 && midiOutCachePatches(h,0,patches,1)==5);
   CHECK(midiOutMessage(h, 7, 0x00403c90u, 0) != 0); /* closed handle */
   /* midiInMessage: no MIDI input handle exists. */
   CHECK(midiInMessage(0, 62 /* MIDM_RESET */, 0, 0) == 5 && midiInMessage(0x1234, 55, 0, 0) == 5);

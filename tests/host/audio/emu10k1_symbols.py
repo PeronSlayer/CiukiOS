@@ -35,7 +35,7 @@ native_imports = {
         audio_capture_read audio_dma audio_dma_codec_mute audio_dma_codec_prepare
         audio_hw_deadline audio_hw_read audio_hw_write audio_pci_read audio_pci_write''',
     'locking': 'crit_begin crit_end crit_label kmutex_init kmutex_lock kmutex_unlock',
-    'clock_worker': 'g_tsc_per_ms ktime_cycles kwork_current kwork_init kwork_queue kwork_yield',
+    'clock_worker': 'g_tsc_per_ms ktime_cycles kwork_current kwork_init kwork_latch_raise kwork_yield',  # fx-irqchain: the submit is a latch
     'memory': '''kfree kmalloc ledger_move mm_pin mm_unpin native_layout_active
         pmm_alloc_contig pmm_alloc_normal_run pmm_free pmm_free_owned''',
     'registry': '''registry_activate registry_claim registry_get registry_quarantine

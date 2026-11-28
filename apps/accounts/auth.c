@@ -139,9 +139,23 @@ int acct_auth_result(struct acct_service *s, struct acct_job *job, struct acct_r
         uint8_t *p=body+160; w32(p,1); w32(p+4,112); w32(p+8,r->uid); w64(p+16,s->store.volume);
         w64(p+24,b.generation); w64(p+32,b.key); w32(p+40,(uint32_t)strlen(root)+1); memcpy(p+48,root,64); memcpy(body+272,r->name,32);
     }
+    int staged=0;
+    if(r && !status && disposition==1 && !job->subject.safe_mode && (job->request.challenge.action==2 || job->request.challenge.action==5) &&
+       s->store.kernel.network_logon) {
+        staged=1;
+        e=s->store.kernel.network_logon(s->store.kernel.ctx,r->uid,job->request.challenge.attempt,r->name,
+            job->request.operation==ACCT_AUTOLOGON ? "" : job->request.password,0);
+        uint32_t locked=0;
+        if(!e)e=live(s,&job->subject,&job->request.challenge,&locked);
+        if(e) {
+            (void)s->store.kernel.network_logon(s->store.kernel.ctx,r->uid,job->request.challenge.attempt,"","",1);
+            acct_wipe(body,sizeof(body));return e;
+        }
+    }
     e=s->store.kernel.auth_outcome(s->store.kernel.ctx,&job->subject,job->request.challenge.attempt,0,body,sizeof(body));
     if(!e) { w32(out->body,1); w32(out->body+4,disposition); w32(out->body+8,(uint32_t)status);
         w32(out->body+12,status==-EACCES?1000:0); out->body_bytes=16; out->retry_after_ms=status==-EACCES?1000:0; }
+    if(e && staged)(void)s->store.kernel.network_logon(s->store.kernel.ctx,r->uid,job->request.challenge.attempt,"","",1);
     acct_wipe(body,sizeof(body)); return e;
 }
 int acct_auth_execute(struct acct_service *s, struct acct_job *job, struct acct_response *out)

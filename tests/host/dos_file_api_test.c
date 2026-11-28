@@ -89,9 +89,14 @@ static void memory_release(void *arg) { (void)arg; pins=0; }
 static uint64_t wall(void *arg) { (void)arg; return wall_time; }
 static uint64_t monitor(void *arg) { (void)arg; return monitor_time; }
 static void pause_time(void *arg) { (void)arg; wall_time+=1000; }
+static uint8_t critical_flags_seen,critical_cause_seen;
+static bool critical_close_expected; /* fx-dosclose cases: Retry may be absent */
 static bool critical(void *arg,uint64_t token,const struct dos_file_frame *f,uint8_t flags,uint8_t cause) {
-    (void)arg; CHECK(f->ax && (flags&0x18)==0x18 && cause<18); CHECK(!pins);
-    CHECK(!space.active && !space.reserved); callback_token=token; callbacks++; return true;
+    /* Fail is always allowed; Retry too, except for a close that already
+     * released its handle (fx-dosclose). */
+    (void)arg; CHECK(f->ax && (flags&0x08) && ((flags&0x10) || critical_close_expected) && cause<18); CHECK(!pins);
+    CHECK(!space.active && !space.reserved); callback_token=token; callbacks++;
+    critical_flags_seen=flags; critical_cause_seen=cause; return true;
 }
 static void abort_process(void *arg,uint16_t psp) { (void)arg; CHECK(psp==bridge.owning); aborts++; }
 static bool fixture_stopped(void *arg) { (void)arg; return cancel_request; }
@@ -1164,7 +1169,49 @@ static void protected_file_tests(void) {
     f=frame(0x4000);f.ds=0x87;f.dx=0x1fe;f.cx=5;f.bx=(uint16_t)handle;f=call(f);CHECK(f.flags&1);
     close_file(handle);teardown();puts("PASS Win16 protected-selector DOS create/write/seek/read, rights and limits");
 }
+/* fx-vcache: the same real DOS bridge over a shared physical FAT volume. */
+static void vcache_close_tests(void) {
+    device.logical=false; setup(); cache.writer_online=true;
+    unsigned h=create_file("C:/CACHED.DAT");
+    memset(guest+0x50400,0x63,16);
+    struct dos_file_frame f=transfer_file(0x4000,h,16); CHECK(!(f.flags&1) && f.ax==16);
+    close_file(h);
+    struct cache_completion state; OK(cache_completion(&cache,&device,&state));
+    CHECK(state.incomplete && state.accepted>state.durable);
+    struct fat_entry e; OK(vfs_stat(&native_table,"C:/CACHED.DAT",&e)); CHECK(e.size==16);
+    f=path_call(0x3d42,"C:/CACHED.DAT"); CHECK(!(f.flags&1)); h=f.ax;
+    f=frame(0x6800); f.bx=(uint16_t)h; f=call(f); CHECK(!(f.flags&1));
+    OK(cache_completion(&cache,&device,&state)); CHECK(!state.incomplete && state.accepted==state.durable);
+    close_file(h);
+    cache_invalidate(&cache,&device,false);
+    OK(vfs_stat(&native_table,"C:/CACHED.DAT",&e));
+    uint8_t bytes[16]; size_t got; OK(fat_read(&volume,&e,0,bytes,16,&got)); CHECK(got==16);
+    for (unsigned i=0;i<16;i++) CHECK(bytes[i]==0x63);
+    path_set("C:/SYNC.DAT"); f=frame(0x6c00); f.si=0x100; f.bx=0x4042; f.cx=0; f.dx=0x11;
+    f=call(f); CHECK(!(f.flags&1)); h=f.ax;
+    memset(guest+0x50400,0x73,16); f=transfer_file(0x4000,h,16); CHECK(!(f.flags&1) && f.ax==16);
+    OK(cache_completion(&cache,&device,&state)); CHECK(!state.incomplete);
+    close_file(h);
+    OK(cache_completion(&cache,&device,&state)); CHECK(!state.incomplete);
+    teardown(); device.logical=true;
+    puts("PASS VCACHE DOS physical close buffered; 68h and 6Ch auto-commit including close durable");
+}
+#include "dos/dosclose_test.inc"
 int main(int argc,char **argv) {
+    if (argc==2 && !strcmp(argv[1],"--vcache")) {
+        vcache_close_tests(); assert(!blk_request_pool_host_cleanup()); assert(!allocations_live); return 0;
+    }
+    /* fx-dosclose: --dosclose-owner closes the owner before the unrelated files. */
+    if (argc==2 && !strncmp(argv[1],"--dosclose",10)) {
+        const char *m=argv[1]+10;
+        if (!*m) dosclose_tests();
+        else if (!strcmp(m,"-owner")) dosclose_bridge_tests(true);
+        else if (!strcmp(m,"-unrelated")) dosclose_bridge_tests(false);
+        else if (!strcmp(m,"-ifs-owner")) dosclose_ifs_tests(true);
+        else if (!strcmp(m,"-ifs-unrelated")) dosclose_ifs_tests(false);
+        else return 2;
+        assert(!blk_request_pool_host_cleanup()); assert(!allocations_live); return 0;
+    }
     if (argc==2 && !strcmp(argv[1],"--devices")) {
         unified_drive_tests(true); device.logical=false; unified_drive_tests(true);
         assert(!blk_request_pool_host_cleanup()); assert(!allocations_live); fflush(stdout); return 0;
@@ -1176,7 +1223,7 @@ int main(int argc,char **argv) {
         setup(); drive_control_tests(0); h50_nls(); h50_fcbs(); h50_internal(); teardown();
         setup(); h50_hook(); teardown();
         setup(); h50_partial_retry(); teardown();
-        write_protect_tests();
+        write_protect_tests(); vcache_close_tests(); dosclose_tests();
     }
     provider_tests(); managed_capacity_ifs_tests(); alias_tests(); failure_and_cycle_tests(); d48_fixture_tests();
     if (continuation) continuation_tests();

@@ -18,6 +18,42 @@ for tool in clang ar python3 mkfs.fat fsck.fat mcopy mmd mdir mtype mdel nm nasm
     if ! command -v "$tool" >/dev/null; then printf 'MISSING TOOL: %s\n' "$tool"; missing=1; fi
 done
 # The full and focused runs use the identical production storage group.
+group_w32alias() {
+# fx-instwin32: MoveFile of ~GLHnnnn.TMP to a long name (the Wise installer's
+# pattern, Python 2.2's Doc\lib) reads a constant number of directory passes;
+# the 8.3 aliases are the same lowest free numeric tails.
+python3 -B tests/host/fs/w32alias.py "$@"
+}
+if [[ ${1:-} == --vcache-regressions ]]; then
+    ((missing == 0)) || exit 1
+    python3 -B tests/host/fs/vcache_regressions.py "${@:2}"
+    exit
+fi
+run_vcache_tests() {
+    python3 -B tests/host/fs/fixtures.py
+    clang -DFS_HOST -D_POSIX_C_SOURCE=200809L -std=c17 -Wall -Wextra -Werror -Wno-macro-redefined \
+        -g -O1 -fsanitize=address,undefined -fno-omit-frame-pointer -pthread \
+        -Isrc/kernel/include -Isrc/kernel/fs src/kernel/fs/fs_port.c src/kernel/fs/blkreq.c \
+        src/kernel/fs/cache.c src/kernel/fs/partition.c src/kernel/fs/path.c src/kernel/fs/fat.c \
+        src/kernel/fs/vfs.c src/kernel/fs/fs_ro.c src/kernel/fs/iso9660.c src/kernel/fs/scandisk.c \
+        tests/host/fs/fake.c tests/host/fs/scan.c tests/host/fs/test_vcache.c -o build/host/fs/test_vcache
+    build/host/fs/test_vcache build/host/fs/fat12.img build/host/fs/fat16.img build/host/fs/fat32.img
+}
+if [[ ${1:-} == --vcache || ${1:-} == --vcache-core ]]; then
+    ((missing == 0)) || exit 1
+    host_run_group vcache run_vcache_tests
+    if [[ $1 == --vcache-core ]]; then host_summary filesystem-vcache; exit; fi
+    host_run_group vcache-wise-enabled python3 -B tests/host/fs/w32alias.py
+    host_run_group vcache-wise-disabled python3 -B tests/host/fs/w32alias.py --write-through
+    host_summary filesystem-vcache
+    exit
+fi
+if [[ ${1:-} == --w32alias ]]; then
+    ((missing == 0)) || exit 1
+    host_run_group w32alias group_w32alias
+    host_summary filesystem-w32alias
+    exit
+fi
 group_storage() {
 clang -DFS_HOST -DIS5HL_MEDIA_TEST -D_POSIX_C_SOURCE=200809L -std=c17 -Wall -Wextra -Werror \
     -g -O1 -fsanitize=address,undefined -fno-omit-frame-pointer -pthread \
@@ -678,6 +714,7 @@ python3 tests/host/fs/fixtures.py
 }
 host_run_group fixtures group_fixtures
 host_run_group ordered-write run_ordered_write_tests
+host_run_group vcache run_vcache_tests
 host_run_group directory-growth run_directory_growth_tests
 group_files_holds() {
 # Native desktop path/fd adapters must meet the same cold-device hold bound;
@@ -783,7 +820,7 @@ python3 -B tests/host/fs/chaincache.py
 host_run_group chaincache group_chaincache
 group_w32write() {
 # fx-w32write: Win32 WriteFile cost per call (barriers, cache walks, chain
-# steps) in the Quake III Demo setup's pattern, durable on return.
+# steps) in the Quake III Demo setup's pattern, with explicit flushes.
 python3 -B tests/host/fs/w32write.py
 }
 host_run_group w32write group_w32write
@@ -794,6 +831,8 @@ group_w32bigfind() {
 python3 -B tests/host/fs/w32bigfind.py
 }
 host_run_group w32bigfind group_w32bigfind
+host_run_group w32alias group_w32alias
+host_run_group w32alias-write-through group_w32alias --write-through
 group_q3io() {
 # fx-q3io: random 512-byte reads across a 46 MB file (contiguous, four
 # extents, scattered) bounded per read; appends keep the shared runs; the
@@ -1121,7 +1160,9 @@ allocated=sum(p.stat().st_blocks*512 for p in files)
 # 2026-10-30: 260 MB; fx-chaincache added its path and replay binaries.
 # 2026-11-08: 280 MB; fx-t31 added the three-log boot-log and storage-wake ASan binaries (266.8 MB logical).
 # 2026-11-09: 320 MB; img34 added the fx-ota (update, sshd, netlog), fx-notify, fx-reboot-busy and fx-l10n host binaries (288.8 MB logical).
-assert logical<320_000_000 and allocated<320_000_000,(logical,allocated)
+# 2026-11-27: 450 MB; fx-vcache (write-behind phases, power cuts), fx-instwin32 (w32alias) and the late-November
+# storage/installer suites (382.6-393.8 MB logical, 246-271 MB allocated: the FAT images are sparse).
+assert logical<450_000_000 and allocated<450_000_000,(logical,allocated)
 print(f'ARTIFACTS files={len(files)} logical_bytes={logical} allocated_bytes={allocated} limit=320000000')
 
 PY

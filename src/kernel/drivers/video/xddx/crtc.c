@@ -41,6 +41,19 @@ static xf86CrtcConfigPtr config_for(ScrnInfoPtr s)
     return s && s->privates && xf86CrtcConfigPrivateIndex >= 0 &&
         xf86CrtcConfigPrivateIndex < 8 ? XF86_CRTC_CONFIG_PTR(s) : NULL;
 }
+Bool xf86CrtcRotate(xf86CrtcPtr crtc)
+{
+    if (!crtc || crtc->rotation != RR_Rotate_0 || crtc->transformPresent) return FALSE;
+    /* xf86Rotate.c: an identity CRTC requires no shadow or rotation damage.
+     * Native mode requests select RR_Rotate_0; never admit an uninstalled
+     * shadow for a transformed request. */
+    if (crtc->rotatedPixmap || crtc->rotatedData) {
+        if (!crtc->funcs->shadow_destroy) return FALSE;
+        crtc->funcs->shadow_destroy(crtc, crtc->rotatedPixmap, crtc->rotatedData);
+        crtc->rotatedPixmap = NULL; crtc->rotatedData = NULL;
+    }
+    return TRUE;
+}
 void xf86CrtcConfigInit(ScrnInfoPtr s, const xf86CrtcConfigFuncsRec *f)
 {
     if (!s || !s->privates || !f || config_for(s)) return;

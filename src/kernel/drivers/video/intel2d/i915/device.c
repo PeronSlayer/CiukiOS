@@ -20,12 +20,15 @@
  * The struct drm_driver is i915_driver.c's (v6.1.100, 1812-1938) minus what
  * the port does not provide, each listed in
  * third_party/linux-i915-6.1.100/PATCHES.md ("linuxdrm module overlay"):
- * DRIVER_MODESET/DRIVER_ATOMIC (KMS is the display owner's until port plan
- * P4; the layer has no KMS core: gpu-platform-complete.md D3), DRIVER_SYNCOBJ
- * and PRIME (refused by the layer, doc 4.2), dumb buffers (KMS), the
- * lastclose fbdev restore (display), and the ioctls whose units the port
- * does not compile (display, overlay, perf, query, REG_READ): NULL entries,
- * which upstream drm_ioctl answers with -EINVAL ("no function"). Round 8:
+ * DRIVER_SYNCOBJ and PRIME (refused by the layer, doc 4.2) and the ioctls
+ * whose units the port does not compile (overlay until plan P4e, perf,
+ * query, REG_READ): NULL entries, which upstream drm_ioctl answers with
+ * -EINVAL ("no function"). Round 11 (port plan P4a, contract section 22):
+ * DRIVER_MODESET/DRIVER_ATOMIC, the dumb buffers, the lastclose fbdev
+ * restore and the display ioctls are upstream's; the module is the family's
+ * mode provider (gpu-platform-complete.md D3: LINUXDRM_KMS_PROVIDER) when
+ * the owner lends the display (cfg.display), and a device without display
+ * otherwise (probe.c). Round 8:
  * the mmap file operation (i915_gem_mmap) and the GEM_MMAP/MMAP_OFFSET
  * (= MMAP_GTT) ioctls are upstream's (gem/i915_gem_mman.c): a client maps an
  * object's mmap offset through the layer's client mappings (linuxdrm/map.c,
@@ -54,6 +57,9 @@
 #include "i915_driver.h"
 #include "i915_drm_client.h"
 #include "i915_file_private.h"
+#include "display/intel_display.h"
+#include "display/intel_fbdev.h"
+#include "display/intel_sprite.h"
 #include <drm/drm_drv.h>
 #include <drm/drm_file.h>
 #include <drm/drm_ioctl.h>
@@ -64,6 +70,12 @@ static int i915_driver_open(struct drm_device *dev, struct drm_file *file)
 {
     struct drm_i915_private *i915 = to_i915(dev);
     int ret;
+
+    /* Round 11 (contract 22.2 P4.7a): while the firmware has the display
+     * no file is opened (a primary one would become the DRM master of a
+     * display the module does not drive). CiukiOS glue, not upstream's. */
+    if (ciuki_i915_handover_refuses(ciuki_i915_current))
+        return -EBUSY;
 
     ret = i915_gem_open(i915, file);
     if (ret)
@@ -83,11 +95,28 @@ static void i915_driver_postclose(struct drm_device *dev, struct drm_file *file)
     /* Catch up with all the deferred frees from "this" client */
     i915_gem_flush_free_objects(to_i915(dev));
 }
+/* i915_driver.c 1054-1059 (vga_switcheroo_process_delayed_switch: no
+ * switcheroo). */
+static void i915_driver_lastclose(struct drm_device *dev)
+{
+    intel_fbdev_restore_mode(dev);
+}
+/* Round 11 (contract 22.2 P4.7a; display.c "the DOS/firmware hand-over"):
+ * i915_driver_fops' unlocked_ioctl is drm_ioctl (i915_driver.c 1816).
+ * While the firmware has the display no request of a client runs: Linux's
+ * processes are frozen then; here a request the owner dispatched anyway is
+ * refused whole, so no file sets the DRM master, submits or unbinds
+ * anything under the firmware. CiukiOS glue, not upstream's. */
+static long i915_driver_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
+{
+    if (ciuki_i915_handover_refuses(ciuki_i915_current)) return -EBUSY;
+    return drm_ioctl(filp, cmd, arg);
+}
 static const struct file_operations i915_driver_fops = {
     .owner = THIS_MODULE,
     .open = drm_open,
     .release = drm_release_noglobal,
-    .unlocked_ioctl = drm_ioctl,
+    .unlocked_ioctl = i915_driver_ioctl,
     .mmap = i915_gem_mmap,                  /* round 8 */
     .poll = drm_poll,
     .read = drm_read,
@@ -137,11 +166,11 @@ static const struct drm_ioctl_desc i915_ioctls[] = {
     DRM_IOCTL_DEF_DRV(I915_GEM_SET_TILING, i915_gem_set_tiling_ioctl, DRM_RENDER_ALLOW),
     DRM_IOCTL_DEF_DRV(I915_GEM_GET_TILING, i915_gem_get_tiling_ioctl, DRM_RENDER_ALLOW),
     DRM_IOCTL_DEF_DRV(I915_GEM_GET_APERTURE, i915_gem_get_aperture_ioctl, DRM_RENDER_ALLOW),
-    DRM_IOCTL_DEF_DRV(I915_GET_PIPE_FROM_CRTC_ID, NULL, 0),
+    DRM_IOCTL_DEF_DRV(I915_GET_PIPE_FROM_CRTC_ID, intel_get_pipe_from_crtc_id_ioctl, 0),
     DRM_IOCTL_DEF_DRV(I915_GEM_MADVISE, i915_gem_madvise_ioctl, DRM_RENDER_ALLOW),
     DRM_IOCTL_DEF_DRV(I915_OVERLAY_PUT_IMAGE, NULL, DRM_MASTER),
     DRM_IOCTL_DEF_DRV(I915_OVERLAY_ATTRS, NULL, DRM_MASTER),
-    DRM_IOCTL_DEF_DRV(I915_SET_SPRITE_COLORKEY, NULL, DRM_MASTER),
+    DRM_IOCTL_DEF_DRV(I915_SET_SPRITE_COLORKEY, intel_sprite_set_colorkey_ioctl, DRM_MASTER),
     DRM_IOCTL_DEF_DRV(I915_GET_SPRITE_COLORKEY, drm_noop, DRM_MASTER),
     DRM_IOCTL_DEF_DRV(I915_GEM_WAIT, i915_gem_wait_ioctl, DRM_RENDER_ALLOW),
     DRM_IOCTL_DEF_DRV(I915_GEM_CONTEXT_CREATE_EXT, i915_gem_context_create_ioctl, DRM_RENDER_ALLOW),
@@ -162,9 +191,15 @@ static const struct drm_ioctl_desc i915_ioctls[] = {
 #define DRIVER_MINOR 6
 #define DRIVER_PATCHLEVEL 0
 const struct drm_driver ciuki_i915_drm_driver = {
-    .driver_features = DRIVER_GEM | DRIVER_RENDER,
+    /* Round 11: DRIVER_MODESET | DRIVER_ATOMIC as upstream (1917); the
+     * probe clears DRIVER_ATOMIC before ILK and both for a device without
+     * display (probe.c). */
+    .driver_features = DRIVER_GEM | DRIVER_RENDER | DRIVER_MODESET | DRIVER_ATOMIC,
     .open = i915_driver_open,
+    .lastclose = i915_driver_lastclose,
     .postclose = i915_driver_postclose,
+    .dumb_create = i915_gem_dumb_create,
+    .dumb_map_offset = i915_gem_dumb_mmap_offset,
     .ioctls = i915_ioctls,
     .num_ioctls = ARRAY_SIZE(i915_ioctls),
     .fops = &i915_driver_fops,
@@ -189,7 +224,12 @@ static int i915_module_probe(struct linuxdrm_device *ldev, const struct linuxdrm
     int err = ciuki_i915_probe(p, linuxdrm_parent_device(ldev));
     if (!err) {
         err = drm_dev_register(&p->i915->drm, 0);
-        if (!err) p->registered = true;
+        if (!err) {
+            p->registered = true;
+            /* Round 11: i915_driver_register 745-750 (output polling,
+             * power domains enabled). */
+            if (ciuki_i915_has_display(p)) ciuki_i915_display_register(p);
+        }
     }
     if (err) ciuki_i915_teardown(p);
     p->probe_error = err;
@@ -201,6 +241,9 @@ static void i915_module_remove(struct linuxdrm_device *ldev)
     struct i915_port *p = ciuki_i915_current;
     (void)ldev;
     if (!p) return;
+    /* Round 11: i915_driver_unregister 775-787: the display first (polling
+     * off, every CRTC off: drm_atomic_helper_shutdown), then the device. */
+    ciuki_i915_display_unregister(p);
     if (p->registered) { drm_dev_unregister(&p->i915->drm); p->registered = false; }
     ciuki_i915_teardown(p);
 }
@@ -215,14 +258,21 @@ static void i915_module_remove(struct linuxdrm_device *ldev)
  * paths of this module (classic_client). */
 #define CIUKI_I915_FAMILY_GEN2 15u
 #define CIUKI_I915_FAMILY_GEN3 14u
-#define I915_SERVICES (LINUXDRM_SVC_GEM | LINUXDRM_SVC_FENCE | LINUXDRM_SVC_IRQ)
+/* Round 11: the KMS object core and vblank (LINUXDRM_SVC_KMS, _VBLANK) with
+ * the D3 policy of this family: the DDX release (xf86-video-intel 2.21.15)
+ * requires KMS, so the module is the mode provider. A device bound without
+ * display has no DRIVER_MODESET and the layer drops the policy to none
+ * (linuxdrm/kms.c ldrm_kms_bind). */
+#define I915_SERVICES (LINUXDRM_SVC_GEM | LINUXDRM_SVC_FENCE | LINUXDRM_SVC_IRQ | LINUXDRM_SVC_KMS | LINUXDRM_SVC_VBLANK)
 static const struct linuxdrm_module i915_gen2_module = {
     .name = "i915", .family = CIUKI_I915_FAMILY_GEN2, .driver = &ciuki_i915_drm_driver, .firmware = NULL,
     .services = I915_SERVICES, .probe = i915_module_probe, .remove = i915_module_remove,
+    .kms = LINUXDRM_KMS_PROVIDER,
 };
 static const struct linuxdrm_module i915_gen3_module = {
     .name = "i915", .family = CIUKI_I915_FAMILY_GEN3, .driver = &ciuki_i915_drm_driver, .firmware = NULL,
     .services = I915_SERVICES, .probe = i915_module_probe, .remove = i915_module_remove,
+    .kms = LINUXDRM_KMS_PROVIDER,
 };
 /* Gen2 PCI IDs of the upstream table (i915_pci.c INTEL_I830_IDS ..
  * INTEL_I865G_IDS, include/drm/i915_pciids.h; 0x358e admitted as upstream,
@@ -263,6 +313,8 @@ int i915_port_create(const struct i915_port_io *io, const struct i915_port_confi
         !cfg->mmio_bus || !cfg->aperture_bytes || !cfg->aperture_bus ||
         (u64)cfg->gtt_first + cfg->gtt_count > cfg->aperture_bytes / PAGE_SIZE ||
         cfg->ram_pages > (UINT_MAX >> PAGE_SHIFT)) return -EINVAL;
+    /* Round 11: the display comes with the whole GTT (i915_port.h). */
+    if (cfg->display && (cfg->gtt_first || cfg->gtt_count != cfg->aperture_bytes / PAGE_SIZE)) return -EINVAL;
     *out = NULL;
     if (!gen2_id(cfg->pci_device) && !gen3_id(cfg->pci_device)) return -ENODEV;
     if (ciuki_i915_current) return -EBUSY;
@@ -282,6 +334,9 @@ int i915_port_create(const struct i915_port_io *io, const struct i915_port_confi
         .revision = cfg->revision, .bus = 0, .slot = 2, .function = 0, .pci_class = PCI_CLASS_DISPLAY_VGA << 8,
         .irq = 0,                                   /* polled: GEN2_IER is never written (glue.c) */
         .ram_budget = cfg->ram_pages << PAGE_SHIFT,
+        .operation_begin = p->io.console_enter,
+        .operation_end = p->io.console_leave,
+        .operation_ctx = p->io.ctx,
     };
     bool gen3 = cfg->gtt_bus != 0;
     owner.bar[gen3 ? 0 : 1] = cfg->mmio_bus; owner.bar_bytes[gen3 ? 0 : 1] = CIUKI_I915_MMIO_BYTES;
@@ -327,7 +382,7 @@ int i915_port_create(const struct i915_port_io *io, const struct i915_port_confi
     /* Round 9 (P4): the present client of the initial plane object, when
      * the probe took the scanout over (present.c); without it PRESENT reads
      * through the GTT. */
-    if (p->front) {
+    if (p->front || ciuki_i915_has_display(p)) {
         int pe = ciuki_i915_present_open(p);
         if (pe) ciuki_i915_log("[i915] present client: %d, the present reads through the GTT\n", pe);
     }
@@ -450,6 +505,7 @@ int i915_port_poll(struct i915_port *p)
 {
     if (!p || !p->ldev) return -EINVAL;
     if (p->abandoned) return -EIO;
+    if (p->display_suspended) return 0; /* no dispatch while firmware owns it */
     int e = linuxdrm_poll(p->ldev);
     if (!e && p->fault) e = -EIO;
     return e;
@@ -472,6 +528,7 @@ int i915_port_destroy(struct i915_port *p)
     if (!p) return 0;
     if (p->abandoned) return -EIO;
     if (!p->io.valid(p->io.ctx)) return -ENODEV;   /* lease lost: i915_port_abandon */
+    if (linuxdrm_device_held(p->ldev)) return -EBUSY;
     int e = run(p, idle_fn, p);
     if (e == -EBUSY) {
         ciuki_i915_log("[i915] destroy refused: the engine is not idle; everything is kept\n");
@@ -525,6 +582,7 @@ void i915_port_stats(const struct i915_port *p, struct i915_port_stats *out)
     out->quarantined = p->ldev ? (uint32_t)linuxdrm_quarantined(p->ldev) : 0;
     out->files = ls.files_open;
     out->ioctls = (uint32_t)ls.ioctls;
+    out->display = p->i915 && !p->abandoned && drm_core_check_feature(&p->i915->drm, DRIVER_MODESET);   /* round 11 */
     if (p->i915 && p->gt_init && !p->abandoned) {
         struct intel_engine_cs *engine = to_gt(p->i915)->engine[RCS0];
         if (engine && engine->legacy.timeline) out->seqno = engine->legacy.timeline->seqno;

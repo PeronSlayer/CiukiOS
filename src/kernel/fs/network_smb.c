@@ -11,13 +11,14 @@
 #endif
 /* fx-gap61 round 3 NW-12: Windows 98 DFS client in the redirector (MS-DFSC 3.1.4.1, 3.1.5.1). A request on a DFS
  * tree answered STATUS_PATH_NOT_COVERED (-EXDEV) asks the server for a referral over its IPC$ tree and follows a
- * target on the SAME server as a further tree of the authenticated session: the tree connect carries no password,
- * so no credential is kept or sent anywhere new (lead decision B, option 3 of docs/design/domain-logon-and-dfs.md).
- * A link whose every target is on another server is refused with -EACCES. Followed links are kept for the life
+ * same-server target as a further tree of the authenticated session, without a password. A cross-server target
+ * gets its own session and signing state using the caller's target-server connection/password-list credentials;
+ * the namespace server's secret is never forwarded to a referred server. Followed links are kept for the life
  * of the connection; the handles of a link carry its slot in bits 16-23 of the provider file id. */
 #define NP_DFS_LINKS 4u
 #define NP_DFS_HOPS 3u
-struct np_dfs_link { int used; unsigned open; struct smb_tree tree; char prefix[SMB_PATH], base[SMB_PATH]; };
+struct np_smb_connection;
+struct np_dfs_link { struct np_smb_connection *remote; int used; unsigned open; struct smb_tree tree; char prefix[SMB_PATH], base[SMB_PATH]; };
 struct np_dfs_state {
     int ipc_ready; struct smb_tree ipc;
     struct np_dfs_link link[NP_DFS_LINKS];
@@ -31,7 +32,15 @@ struct np_smb_connection {
     void *owner;
     char server[256];
     struct np_dfs_state *dfs;
+    struct np_smb_connection *selected;
+    struct np_router *router;
+    struct np_identity identity;
 };
+static struct smb_client *client(struct np_smb_connection *c) { return c->selected ? &c->selected->client : &c->client; }
+static void disconnect(void *);
+static int connect(void *,const struct np_mapping *,const char *,void **);
+static void identity(void *v,struct np_router *r,struct np_identity id)
+{ struct np_smb_connection *c=v;c->router=r;c->identity=id; }
 static int accepts(const char *p) { return p[0]=='\\' && p[1]=='\\'; }
 static void begin(struct np_smb_connection *c)
 { if(c->transport->begin) c->transport->begin(c->transport->ctx,c->owner); }
@@ -59,32 +68,45 @@ static int dfs_enter(struct np_smb_connection *c,const char *p,unsigned slot,con
     struct np_dfs_link *l=&d->link[best]; const char *rest=p+length; size_t b=is_root(l->base) ? 0 : strlen(l->base), r=strlen(rest);
     if(b+r+2>SMB_PATH) { *out=0; return -1; }
     memcpy(d->path[slot],l->base,b); memcpy(d->path[slot]+b,rest,r+1); if(!b && !r) memcpy(d->path[slot],"\\",2);
-    *out=d->path[slot]; smb_tree_swap(&c->client,&l->tree); return best;
+    *out=d->path[slot];
+    if(l->remote) { c->selected=l->remote;begin(l->remote); }
+    else smb_tree_swap(client(c),&l->tree);
+    return best;
 }
 static void dfs_leave(struct np_smb_connection *c,int link)
-{ if(link>=0) smb_tree_swap(&c->client,&c->dfs->link[link].tree); }
+{ if(link>=0) { if(c->dfs->link[link].remote)c->selected=0;else smb_tree_swap(client(c),&c->dfs->link[link].tree); } }
 static void dfs_close_trees(struct np_smb_connection *c)
 {
     struct np_dfs_state *d=c->dfs; if(!d) return;
-    for(unsigned i=0;i<NP_DFS_LINKS;i++) if(d->link[i].used && !c->client.dead) (void)smb_tree_disconnect(&c->client,&d->link[i].tree);
-    if(d->ipc_ready && !c->client.dead) (void)smb_tree_disconnect(&c->client,&d->ipc);
+    for(unsigned i=0;i<NP_DFS_LINKS;i++) if(d->link[i].used) {
+        if(d->link[i].remote)disconnect(d->link[i].remote);
+        else if(!client(c)->dead)(void)smb_tree_disconnect(client(c),&d->link[i].tree);
+    }
+    if(d->ipc_ready && !client(c)->dead) (void)smb_tree_disconnect(client(c),&d->ipc);
     volatile unsigned char *w=(void *)d; for(size_t i=0;i<sizeof(*d);i++) w[i]=0;
     fs_contig_free(d,sizeof(*d)); c->dfs=0;
 }
 /* Resolve the link that made path (as sent on tree link, -1 = mapped tree) not covered; original is the
- * share-relative path the caller asked for. Returns 0 when a same-server link tree was added. */
+ * share-relative path the caller asked for. Returns 0 when a target tree/session was added. */
 static int dfs_follow(struct np_smb_connection *c,int link,const char *original,const char *path)
 {
     if(!c->dfs) { c->dfs=fs_contig_alloc(sizeof(*c->dfs)); if(!c->dfs) return -ENOMEM; memset(c->dfs,0,sizeof(*c->dfs)); }
     struct np_dfs_state *d=c->dfs; const struct np_dfs_link *from=link>=0 ? &d->link[link] : 0;
-    const char *tree_prefix=from ? from->tree.dfs_prefix : c->client.dfs_prefix;
-    if(from ? !from->tree.dfs : !c->client.dfs) return -EXDEV;               /* not a DFS tree: nothing to resolve */
+    struct np_smb_connection *source=from && from->remote ? from->remote : c;
+    const char *tree_prefix=from ? (from->remote ? source->client.dfs_prefix : from->tree.dfs_prefix) : client(c)->dfs_prefix;
+    if(from ? !(from->remote ? source->client.dfs : from->tree.dfs) : !client(c)->dfs) return -EXDEV;               /* not a DFS tree: nothing to resolve */
     size_t pre=strlen(tree_prefix),n=is_root(path) ? 0 : strlen(path);
     if(pre+n+2>sizeof(d->name)) return -ENAMETOOLONG;
     d->name[0]='\\'; memcpy(d->name+1,tree_prefix,pre); memcpy(d->name+1+pre,path,n); d->name[1+pre+n]=0;
     int e=0;
-    if(!d->ipc_ready) { e=smb_tree_connect(&c->client,c->server,"IPC$",&d->ipc); if(e) return e; d->ipc_ready=1; }
-    smb_tree_swap(&c->client,&d->ipc); e=smb_dfs_referral(&c->client,d->name,&d->referral); smb_tree_swap(&c->client,&d->ipc);
+    /* A remote link obtains referrals on its own server/session. */
+    struct np_dfs_state *ipc=d;
+    if(source!=c) {
+        if(!source->dfs) {source->dfs=fs_contig_alloc(sizeof(*source->dfs));if(!source->dfs)return -ENOMEM;memset(source->dfs,0,sizeof(*source->dfs));}
+        ipc=source->dfs;begin(source);
+    }
+    if(!ipc->ipc_ready) { e=smb_tree_connect(client(source),source->server,"IPC$",&ipc->ipc); if(e) return e; ipc->ipc_ready=1; }
+    smb_tree_swap(client(source),&ipc->ipc); e=smb_dfs_referral(client(source),d->name,&d->referral); smb_tree_swap(client(source),&ipc->ipc);
     if(e) return e;
     /* The referral matched name[1..1+consumed): the link is the part of path after the tree prefix. */
     size_t consumed=d->referral.consumed;
@@ -97,23 +119,43 @@ static int dfs_follow(struct np_smb_connection *c,int link,const char *original,
     if(outer+add>=SMB_PATH) return -ENAMETOOLONG;
     char *prefix=d->prefix; if(from) memcpy(prefix,from->prefix,outer); memcpy(prefix+outer,path+base,add); prefix[outer+add]=0;
     if(!component_prefix(original,prefix)) return -EPROTO;
+    int target_error=-EACCES;
     for(unsigned t=0;t<d->referral.count;t++) {
         const char *unc=d->referral.target[t].unc; size_t u=strlen(unc);
         if(d->referral.rest>u || u-d->referral.rest>=sizeof(d->root)) continue;
         memcpy(d->root,unc,u-d->referral.rest); d->root[u-d->referral.rest]=0;
-        if(smb_parse_unc(d->root,&d->target) || !same_name(d->target.server,c->server)) continue;
+        if(smb_parse_unc(d->root,&d->target)) continue;
         unsigned slot=NP_DFS_LINKS;
         for(unsigned i=0;i<NP_DFS_LINKS && slot==NP_DFS_LINKS;i++) if(!d->link[i].used) slot=i;
         for(unsigned i=0;i<NP_DFS_LINKS && slot==NP_DFS_LINKS;i++) if(!d->link[i].open && (int)i!=link) {
-            (void)smb_tree_disconnect(&c->client,&d->link[i].tree); memset(&d->link[i],0,sizeof(d->link[i])); slot=i; }
+            if(d->link[i].remote)disconnect(d->link[i].remote);else (void)smb_tree_disconnect(client(c),&d->link[i].tree); memset(&d->link[i],0,sizeof(d->link[i])); slot=i; }
         if(slot==NP_DFS_LINKS) return -EMFILE;
         struct np_dfs_link *l=&d->link[slot];
-        e=smb_tree_connect(&c->client,c->server,d->target.share,&l->tree);
-        if(e) { if(c->client.dead) return e; continue; }                       /* try the next replica */
+        if(same_name(d->target.server,c->server))e=smb_tree_connect(client(c),c->server,d->target.share,&l->tree);
+        else {
+            /* Never forward the namespace server's password to a referral.
+             * The router supplies only this session's target-server account. */
+            if(!c->router)continue;
+            struct np_credentials *credential=fs_contig_alloc(sizeof(*credential));
+            struct np_mapping *mapping=fs_contig_alloc(sizeof(*mapping));
+            if(!credential || !mapping) {fs_contig_free(credential,sizeof(*credential));fs_contig_free(mapping,sizeof(*mapping));return -ENOMEM;}
+            memset(mapping,0,sizeof(*mapping));
+            e=np_target_credentials_locked(c->router,c->identity,d->root,credential);
+            if(!e) {
+                memcpy(mapping->target,d->root,strlen(d->root)+1);
+                memcpy(mapping->user,credential->user,sizeof(mapping->user));memcpy(mapping->domain,credential->domain,sizeof(mapping->domain));
+                void *remote=0;e=connect(c->transport,mapping,credential->password,&remote);
+                if(!e) {l->remote=remote;identity(remote,c->router,c->identity);}
+            }
+            volatile unsigned char *secret=(void *)credential;for(size_t z=0;z<sizeof(*credential);z++)secret[z]=0;
+            fs_contig_free(credential,sizeof(*credential));fs_contig_free(mapping,sizeof(*mapping));
+        }
+        if(e) { if(e==-EACCES && c->router)np_auth_refused_locked(c->router,c->identity,d->root);
+            target_error=e;if(client(c)->dead) return e; continue; }         /* try the next replica */
         memcpy(l->prefix,prefix,strlen(prefix)+1); memcpy(l->base,d->target.path,strlen(d->target.path)+1);
         l->used=1; l->open=0; return 0;
     }
-    return -EACCES;                                                            /* every target is on another server */
+    return target_error;
 }
 /* Run expression X with P = the path for the selected tree; on -EXDEV follow the link and run it again. */
 #define DFS_RUN(c,p,X) do { \
@@ -130,7 +172,7 @@ static void disconnect(void *ctx)
 {
     struct np_smb_connection *c=ctx; begin(c);
     dfs_close_trees(c);
-    if(!c->client.dead) (void)smb_disconnect(&c->client);
+    if(!client(c)->dead) (void)smb_disconnect(client(c));
     c->transport->close(c->transport->ctx,c->owner);
     volatile unsigned char *p=(void *)c; for(size_t i=0;i<sizeof(*c);i++) p[i]=0;
     fs_contig_free(c,sizeof(*c));
@@ -143,17 +185,17 @@ static int connect(void *ctx,const struct np_mapping *m,const char *password,voi
     memset(c,0,sizeof(*c)); c->transport=t; int e=smb_parse_unc(m->target,path); struct smb_io io={0};
     bool opened=false;
     if(!e) { memcpy(c->server,path->server,sizeof(c->server)); e=t->open(t->ctx,path,&io,&c->owner); opened=!e; }
-    if(!e) { begin(c); e=(m->flags&NP_PRINT) ? smb_session_printer(&c->client,io,path,m->user,password,m->domain,t->random,t->ctx) :
-        smb_session_random(&c->client,io,path,m->user,password,m->domain,t->random,t->ctx); }
+    if(!e) { begin(c); e=(m->flags&NP_PRINT) ? smb_session_printer(client(c),io,path,m->user,password,m->domain,t->random,t->ctx) :
+        smb_session_random(client(c),io,path,m->user,password,m->domain,t->random,t->ctx); }
     fs_contig_free(path,sizeof(*path));
-    if(e) { if(opened) t->close(t->ctx,c->owner); fs_contig_free(c,sizeof(*c)); return e; }
+    if(e) { if(opened) t->close(t->ctx,c->owner);volatile unsigned char *secret=(void *)c;for(size_t z=0;z<sizeof(*c);z++)secret[z]=0;fs_contig_free(c,sizeof(*c));return e; }
     *out=c; return 0;
 }
 static int stat_one(struct np_smb_connection *c,const char *p,struct smb_info *i,struct np_info *out)
-{ int e=smb_stat(&c->client,p,i); if(!e) *out=info_from(i); return e; }
+{ int e=smb_stat(client(c),p,i); if(!e) *out=info_from(i); return e; }
 static int open_one(struct np_smb_connection *c,int link,const char *p,unsigned flags,uint32_t *out,struct np_info *info)
 {
-    uint16_t fid; struct smb_info i; int e=smb_open(&c->client,p,(int)flags,&fid,&i); if(e) return e;
+    uint16_t fid; struct smb_info i; int e=smb_open(client(c),p,(int)flags,&fid,&i); if(e) return e;
     *out=fid|(link>=0 ? (uint32_t)(link+1)<<16 : 0); *info=info_from(&i);
     if(link>=0) c->dfs->link[link].open++;
     return 0;
@@ -161,10 +203,10 @@ static int open_one(struct np_smb_connection *c,int link,const char *p,unsigned 
 static int stat(void *ctx,const char *p,struct np_info *out)
 {
     struct np_smb_connection *c=ctx; struct smb_info i; begin(c);
-    if(c->client.ipc) { if(p[0]!='\\'||p[1])return -EOPNOTSUPP;*out=(struct np_info){.attributes=16};return 0; }
+    if(client(c)->ipc) { if(p[0]!='\\'||p[1])return -EOPNOTSUPP;*out=(struct np_info){.attributes=16};return 0; }
     /* A printer share is one write-only print-file object; it has no
      * directory, path or metadata below its root. */
-    if(c->client.printer) { if(p[0]!='\\'||p[1])return -ENOENT;*out=(struct np_info){0};return 0; }
+    if(client(c)->printer) { if(p[0]!='\\'||p[1])return -ENOENT;*out=(struct np_info){0};return 0; }
     DFS_RUN(c,p,stat_one(c,P,&i,out));
 }
 struct emitter { np_emit callback; void *arg; };
@@ -172,17 +214,17 @@ static int emit(void *ctx,const char *name,const struct smb_info *i)
 { struct emitter *e=ctx; struct np_info info=info_from(i); return e->callback(e->arg,name,&info); }
 static int list(void *ctx,const char *p,np_emit callback,void *arg)
 { struct np_smb_connection *c=ctx; struct emitter e={callback,arg}; begin(c);
-  if(c->client.printer) return -ENOTDIR;
-  if(c->client.ipc) return smb_shares(&c->client,emit,&e);
-  DFS_RUN(c,p,smb_list(&c->client,P,emit,&e)); }
+  if(client(c)->printer) return -ENOTDIR;
+  if(client(c)->ipc) return smb_shares(client(c),emit,&e);
+  DFS_RUN(c,p,smb_list(client(c),P,emit,&e)); }
 static int open_file(void *ctx,const char *p,unsigned flags,uint32_t *out,struct np_info *info)
 {
     struct np_smb_connection *c=ctx; uint16_t fid; begin(c);
-    if(c->client.printer) {
+    if(client(c)->printer) {
         /* Windows 9x redirector model: opening \\server\printer for writing
          * creates a spool file (MS-CIFS 2.2.4.67); closing it queues the job. */
         if((flags&O_ACCMODE)!=O_WRONLY || (p[0]=='\\' && p[1])) return -EACCES;
-        int e=smb_print_open(&c->client,"CiukiOS print job",&fid); if(!e) { *out=fid; *info=(struct np_info){0}; } return e;
+        int e=smb_print_open(client(c),"CiukiOS print job",&fid); if(!e) { *out=fid; *info=(struct np_info){0}; } return e;
     }
     DFS_RUN(c,p,open_one(c,link_,P,flags,out,info));
 }
@@ -191,53 +233,55 @@ static int fid_enter(struct np_smb_connection *c,uint32_t fid)
 {
     unsigned slot=(fid>>16)&255u; if(!slot) return -1;
     if(!c->dfs || slot>NP_DFS_LINKS || !c->dfs->link[slot-1].used) return -2;
-    smb_tree_swap(&c->client,&c->dfs->link[slot-1].tree); return (int)slot-1;
+    struct np_dfs_link *l=&c->dfs->link[slot-1];
+    if(l->remote) {c->selected=l->remote;begin(l->remote);}else smb_tree_swap(client(c),&l->tree);
+    return (int)slot-1;
 }
 #define FID_RUN(c,fid,X) do { int link_=fid_enter(c,fid); if(link_==-2) return -EBADF; \
     int e_=(X); dfs_leave(c,link_); return e_; } while(0)
 static int close_file(void *ctx,uint32_t fid)
 {
     struct np_smb_connection *c=ctx; begin(c); int link=fid_enter(c,fid); if(link==-2) return -EBADF;
-    int e=smb_close(&c->client,(uint16_t)fid); dfs_leave(c,link);
+    int e=smb_close(client(c),(uint16_t)fid); dfs_leave(c,link);
     if(link>=0 && c->dfs->link[link].open) c->dfs->link[link].open--;
     return e;
 }
 static int io(void *ctx,uint32_t fid,uint64_t off,void *p,unsigned n,bool write)
-{ struct np_smb_connection *c=ctx; begin(c); if(!write && c->client.printer) return -EACCES;
-  FID_RUN(c,fid,write?smb_write(&c->client,(uint16_t)fid,off,p,n):smb_read(&c->client,(uint16_t)fid,off,p,n)); }
+{ struct np_smb_connection *c=ctx; begin(c); if(!write && client(c)->printer) return -EACCES;
+  FID_RUN(c,fid,write?smb_write(client(c),(uint16_t)fid,off,p,n):smb_read(client(c),(uint16_t)fid,off,p,n)); }
 static int flush(void *ctx,uint32_t fid)
-{ struct np_smb_connection *c=ctx; begin(c); FID_RUN(c,fid,smb_flush(&c->client,(uint16_t)fid)); }
+{ struct np_smb_connection *c=ctx; begin(c); FID_RUN(c,fid,smb_flush(client(c),(uint16_t)fid)); }
 static int truncate_file(void *ctx,uint32_t fid,uint64_t n)
-{ struct np_smb_connection *c=ctx; begin(c); if(c->client.printer) return -EOPNOTSUPP; FID_RUN(c,fid,smb_truncate(&c->client,(uint16_t)fid,n)); }
+{ struct np_smb_connection *c=ctx; begin(c); if(client(c)->printer) return -EOPNOTSUPP; FID_RUN(c,fid,smb_truncate(client(c),(uint16_t)fid,n)); }
 /* fx-bc-nw4: set 0 is the older "attributes and a known write time". */
 static int metadata(void *ctx,const uint32_t *fid,const char *path,const struct np_info *info)
 {
     struct np_smb_connection *c=ctx; begin(c);
-    if(c->client.printer || c->client.ipc) return -EOPNOTSUPP;
+    if(client(c)->printer || client(c)->ipc) return -EOPNOTSUPP;
     unsigned set=info->set ? info->set : NP_SET_ATTRIBUTES|(info->modified>0 ? NP_SET_MODIFIED : 0);
     if(set&~(NP_SET_ATTRIBUTES|NP_SET_CREATED|NP_SET_ACCESSED|NP_SET_MODIFIED)) return -EINVAL;
     _Static_assert(NP_SET_ATTRIBUTES==SMB_SET_ATTRIBUTES && NP_SET_CREATED==SMB_SET_CREATED &&
                    NP_SET_ACCESSED==SMB_SET_ACCESSED && NP_SET_MODIFIED==SMB_SET_MODIFIED,"one metadata mask");
     struct smb_info i={.modified=info->modified,.attributes=info->attributes,.created=info->created,
         .accessed=info->accessed,.created_ms=info->created_ms};
-    if(fid) FID_RUN(c,*fid,smb_set_basic(&c->client,path,(int)(uint16_t)*fid,&i,set));
-    DFS_RUN(c,path,smb_set_basic(&c->client,P,-1,&i,set));
+    if(fid) FID_RUN(c,*fid,smb_set_basic(client(c),path,(int)(uint16_t)*fid,&i,set));
+    DFS_RUN(c,path,smb_set_basic(client(c),P,-1,&i,set));
 }
 static int mutate(void *ctx,unsigned op,const char *a,const char *b,const struct np_info *info)
 {
     struct np_smb_connection *c=ctx; begin(c);
-    if(c->client.printer) return -EOPNOTSUPP;
+    if(client(c)->printer) return -EOPNOTSUPP;
     switch(op) {
-    case 0: DFS_RUN(c,a,smb_mkdir(&c->client,P));
-    case 1: DFS_RUN(c,a,smb_unlink(&c->client,P));
-    case 2: DFS_RUN(c,a,smb_rmdir(&c->client,P));
+    case 0: DFS_RUN(c,a,smb_mkdir(client(c),P));
+    case 1: DFS_RUN(c,a,smb_unlink(client(c),P));
+    case 2: DFS_RUN(c,a,smb_rmdir(client(c),P));
     case 3: {
         /* Both names must be served by one tree: a rename across a DFS link is a cross-device move. */
         for(unsigned hop=0;;hop++) {
             const char *A,*B; int la=dfs_enter(c,a,0,&A); dfs_leave(c,la); int lb=dfs_enter(c,b,1,&B); dfs_leave(c,lb);
             if(!A || !B) return -ENAMETOOLONG;
             if(la!=lb) return -EXDEV;
-            la=dfs_enter(c,a,0,&A); int e=smb_rename(&c->client,A,B); dfs_leave(c,la);
+            la=dfs_enter(c,a,0,&A); int e=smb_rename(client(c),A,B); dfs_leave(c,la);
             if(e!=-EXDEV || hop>=NP_DFS_HOPS) return e;
             /* Either name may be the one under the link not yet followed. */
             if((e=dfs_follow(c,la,a,A)) && (e=dfs_follow(c,lb,b,B))) return e;
@@ -248,12 +292,12 @@ static int mutate(void *ctx,unsigned op,const char *a,const char *b,const struct
     }
 }
 static int lock_range(void *ctx,uint32_t fid,uint64_t off,uint64_t n,bool exclusive,bool unlock)
-{ struct np_smb_connection *c=ctx; begin(c); if(c->client.printer) return -EOPNOTSUPP;
-  FID_RUN(c,fid,smb_lock_ex(&c->client,(uint16_t)fid,off,n,exclusive,unlock)); }
+{ struct np_smb_connection *c=ctx; begin(c); if(client(c)->printer) return -EOPNOTSUPP;
+  FID_RUN(c,fid,smb_lock_ex(client(c),(uint16_t)fid,off,n,exclusive,unlock)); }
 static int volume(void *ctx,struct np_volume *out)
 {
     struct np_smb_connection *c=ctx; begin(c);
-    struct smb_volume v; int e=smb_volume(&c->client,&v);
+    struct smb_volume v; int e=smb_volume(client(c),&v);
     if(e) return e;
     *out=(struct np_volume){.total=v.total,.free_bytes=v.free_bytes,.available=v.available,.sector_bytes=v.sector_bytes,
         .cluster_bytes=v.cluster_bytes,.serial=v.serial,.max_component=v.max_component,.flags=v.flags};
@@ -269,10 +313,27 @@ static int change_password(void *ctx,const char *server,const char *user,const c
     for(unsigned i=0;!e && i<n;i++)if(server[i]=='\\' || server[i]=='/' || (uint8_t)server[i]<33)e=-EINVAL;
     void *connection=0;
     if(!e) {memcpy(m->target,"\\\\",2);memcpy(m->target+2,server,n);memcpy(m->target+2+n,"\\IPC$",6);memcpy(m->user,user,strlen(user)+1);e=connect(t,m,old,&connection);}
-    if(!e) {struct np_smb_connection *c=connection;begin(c);e=smb_change_password(&c->client,user,old,replacement);disconnect(c);}
+    if(!e) {struct np_smb_connection *c=connection;begin(c);e=smb_change_password(client(c),user,old,replacement);disconnect(c);}
     fs_contig_free(m,sizeof(*m));return e;
 }
 /* fx-gap61 round 3 NW-12: the Windows 9x domain logon record over a session of its own on \\server\IPC$. */
+static int download_logon(struct np_smb_connection *c,const struct np_domain_logon *q,const char *path)
+{
+    struct smb_tree tree;int e=smb_tree_connect(client(c),q->server,"NETLOGON",&tree);if(e)return e;
+    smb_tree_swap(client(c),&tree);
+    uint16_t fid=0;struct smb_info info;bool opened=false;
+    e=smb_open(client(c),path,0,&fid,&info);opened=!e;
+    if(!e && (!info.size || info.size>q->capacity || (info.attributes&16)))e=-EFBIG;
+    unsigned done=0;
+    while(!e && done<info.size) {
+        unsigned n=(unsigned)info.size-done;if(n>SMB_CHUNK)n=SMB_CHUNK;
+        int got=smb_read(client(c),fid,done,q->data+done,n);
+        if(got<=0 || (unsigned)got>n)e=got<0 ? got : -EIO;else done+=(unsigned)got;
+    }
+    if(opened) {int close=smb_close(client(c),fid);if(!e)e=close;}
+    smb_tree_swap(client(c),&tree);int close=smb_tree_disconnect(client(c),&tree);if(!e)e=close;
+    if(!e)*q->bytes=done;return e;
+}
 static int domain_logon(void *ctx,const struct np_domain_logon *q)
 {
     struct np_smb_transport *t=ctx;struct np_mapping *m=fs_contig_alloc(sizeof(*m));
@@ -286,11 +347,29 @@ static int domain_logon(void *ctx,const struct np_domain_logon *q)
         memcpy(m->user,q->user,strlen(q->user)+1);memcpy(m->domain,q->domain,strlen(q->domain)+1);e=connect(t,m,q->password,&connection); }
     if(!e) {
         struct np_smb_connection *c=connection;begin(c);
-        e=smb_wksta_user_logon(&c->client,q->user,q->workstation,info);
+        e=smb_wksta_user_logon(client(c),q->user,q->workstation,info);
+        /* MS-RAP 2.5.10.4.3: the response data's Code is separate from
+         * the RAP transport status. A standalone/nonvalidated logon is
+         * never evidence for the require-network-validation policy. */
+        if(!e && info->code && info->code!=2212) {
+            if(info->code==5 || (info->code>=2240 && info->code<=2242))e=-EACCES;
+            else if(info->code==2214 || info->code==2217)e=-ENETUNREACH;
+            else e=-EPROTO;
+        }
         /* The session setup already validated the password; a controller without the LAN Manager call still
          * logs the user on, without a logon record (privilege unknown, no script). */
-        if(e && e!=-EACCES && !c->client.dead) { *q->privilege=NP_PRIVILEGE_UNKNOWN; e=0; info->script[0]=0; info->privilege=NP_PRIVILEGE_UNKNOWN; }
-        if(!e) { *q->privilege=info->privilege;e=smb_logon_script_unc(q->server,info->script,q->script,q->script_bytes);if(e==-ENOENT)e=0; }
+        if((e==-EOPNOTSUPP || e==-ENODEV || e==-ENOSYS) && !client(c)->dead) { *q->privilege=NP_PRIVILEGE_UNKNOWN; e=0; info->script[0]=0; info->privilege=NP_PRIVILEGE_UNKNOWN; }
+        if(!e) {
+            *q->privilege=info->privilege;e=smb_logon_script_unc(q->server,info->script,q->script,q->script_bytes);
+            if(e==-ENOENT)e=0;
+            if(q->data && q->bytes && q->script_error) {
+                /* Assignment/transfer failure is a separate notice after a
+                 * validated logon. Never follow DFS out of NETLOGON. */
+                *q->bytes=0;*q->script_error=info->code==2212 ? -EIO : e;
+                if(!*q->script_error && info->script[0]) *q->script_error=download_logon(c,q,info->script);
+                e=0;
+            }
+        }
         disconnect(c);
     }
     if(e)q->script[0]=0;
@@ -303,6 +382,7 @@ int np_smb_register(struct np_router *r,struct np_smb_transport *t)
 {
     if(!t || !t->open || !t->close) return -EINVAL;
     int e=np_register(r,&smb_ops,t);
+    if(!e) e=np_identity_register(r,smb_ops.name,identity);
     if(!e) e=np_password_register(r,smb_ops.name,change_password);
     return e ? e : np_logon_register(r,smb_ops.name,domain_logon);
 }
@@ -310,6 +390,7 @@ int vfs_network_smb_register(struct vfs *v,struct np_smb_transport *t,struct np_
 {
     if(!t || !t->open || !t->close) return -EINVAL;
     int e=vfs_network_register(v,&smb_ops,t,host);
+    if(!e) e=np_identity_register(v->network,smb_ops.name,identity);
     if(!e) e=np_password_register(v->network,smb_ops.name,change_password);
     return e ? e : np_logon_register(v->network,smb_ops.name,domain_logon);
 }

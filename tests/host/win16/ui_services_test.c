@@ -73,27 +73,34 @@ int main(void){
         else assert(!ok && ui.error==206 && creates==before);
         w16ui_cancel(&ui,&scope);
     }
-    /* fx-layout L5: a native session's private Temp (kernel32 GetTempPath:
-     * C:\\CiukiOS\\Users\\<name>\\AppData\\Local\\Temp\\). KERNEL.92 GetTempDrive
-     * names its drive; KERNEL.97 GetTempFileName creates ~PREuuuu.TMP in it
-     * (never in a shared C:\\WINDOWS\\TEMP) and writes the name within the
-     * 144-byte Win16 buffer; TF_FORCEDRIVE without a usable drive falls
-     * back to the same private folder. */
-    temp_text="c:\\CiukiOS\\Users\\CiukiUser\\AppData\\Local\\Temp\\";
-    e=(struct w16ui_export){.module="KERNEL",.name="GetTempDrive",.ordinal=92};a[0]=0;
-    assert(w16ui_begin(&ui,&scope,&empty,0,0) && w16ui_kernel_export(&ui,&e,a,&scope,&out) && out==((uintptr_t)'C'|(uintptr_t)':'<<8|1u<<16));
-    w16ui_cancel(&ui,&scope);
-    e=(struct w16ui_export){.module="KERNEL",.name="GetTempFileName",.ordinal=97};
-    memcpy(memory+256,"SETUP",6);a[1]=0x870100;a[2]=0;a[3]=0x870600;
-    static const unsigned drives[]={0,'C',0x80|'Q'};
-    for(unsigned i=0;i<3;i++) {
-        a[0]=drives[i];unsigned before=creates;memset(memory+1536,0,160);
-        assert(w16ui_begin(&ui,&scope,&empty,0,0) && w16ui_kernel_export(&ui,&e,a,&scope,&out) && out==1 && creates==before+1);
-        assert(!strcmp((char *)memory+1536,"C:\\CiukiOS\\Users\\CiukiUser\\AppData\\Local\\Temp\\~SET0001.TMP") && !strcmp(created,(char *)memory+1536));
+    /* fx-layout L5, fx-instexit round 2 (lead decision 1, 2026-11-27): a
+     * native session's kernel32 GetTempPath names Windows 98's C:\WINDOWS\TEMP
+     * (Resource Kit chapter 5: tmp=c:\windows\temp), the name at which the
+     * kernel shows the user's private Temp. KERNEL.92 GetTempDrive names its
+     * drive; KERNEL.97 GetTempFileName creates ~PREuuuu.TMP in it and writes
+     * the name within the 144-byte Win16 buffer; TF_FORCEDRIVE without a
+     * usable drive falls back to the same folder. A TEMP the user points at
+     * the long spelling of the private Temp (an inherited value wins) still
+     * fits the buffer. */
+    static const char *const temps[]={"c:\\WINDOWS\\TEMP\\","c:\\CiukiOS\\Users\\CiukiUser\\AppData\\Local\\Temp\\"};
+    static const char *const files[]={"C:\\WINDOWS\\TEMP\\~SET0001.TMP","C:\\CiukiOS\\Users\\CiukiUser\\AppData\\Local\\Temp\\~SET0001.TMP"};
+    for(unsigned t=0;t<2;t++) {
+        temp_text=temps[t];
+        e=(struct w16ui_export){.module="KERNEL",.name="GetTempDrive",.ordinal=92};a[0]=0;
+        assert(w16ui_begin(&ui,&scope,&empty,0,0) && w16ui_kernel_export(&ui,&e,a,&scope,&out) && out==((uintptr_t)'C'|(uintptr_t)':'<<8|1u<<16));
         w16ui_cancel(&ui,&scope);
+        e=(struct w16ui_export){.module="KERNEL",.name="GetTempFileName",.ordinal=97};
+        memcpy(memory+256,"SETUP",6);a[1]=0x870100;a[2]=0;a[3]=0x870600;
+        static const unsigned drives[]={0,'C',0x80|'Q'};
+        for(unsigned i=0;i<3;i++) {
+            a[0]=drives[i];unsigned before=creates;memset(memory+1536,0,160);
+            assert(w16ui_begin(&ui,&scope,&empty,0,0) && w16ui_kernel_export(&ui,&e,a,&scope,&out) && out==1 && creates==before+1);
+            assert(!strcmp((char *)memory+1536,files[t]) && !strcmp(created,(char *)memory+1536));
+            w16ui_cancel(&ui,&scope);
+        }
     }
     temp_text=0;
     assert(!live && !ui.depth && !ui.copies);w16ui_shutdown(&ui);
-    puts("PASS Win16 native session: GetTempDrive and GetTempFileName use the session's private Temp within the 144-byte buffer");
+    puts("PASS Win16 native session: GetTempDrive and GetTempFileName use the session's C:\\WINDOWS\\TEMP (and an inherited long TEMP) within the 144-byte buffer");
     puts("PASS Win16 services: shared registry roots/DWORD keys, required lengths, large index, segmented string bounds");return 0;
 }

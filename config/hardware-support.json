@@ -1929,15 +1929,15 @@
    "functions": {
     "2d": {
      "tier": "partial",
-     "basis": "native nv2d engine"
+     "basis": "xf86-video-nouveau 1.0.1 EXA on NVIDIA.CKM nouveau 6.1.100 DRM/KMS; pinned front-buffer production owner; UMA IGP ownership remains incomplete"
     },
     "opengl": {
-     "tier": "absent",
-     "basis": "staged Mesa 21.3.9 Gallium nv30 + Linux 6.1.100 nouveau; owner decision 2026-11-25 (dev diary 2026-11-25-02): NOUVEAU61_LINK=False until the X.Org nouveau DDX gives accelerated 2D; lifted when that DDX lands, not by board/tester evidence; once linked, live bind/fence authorizes hardware, marker diagnostics never veto (docs/design/f7-family-nvidia-nv30.md); UMA IGP ownership remains incomplete"
+     "tier": "partial",
+     "basis": "Mesa 21.3.9 Gallium nv30 + Linux 6.1.100 nouveau in NVIDIA.CKM; NOUVEAU61_LINK=True after accelerated X.Org nouveau DDX 2D integration; live bind/fence authorizes hardware, marker diagnostics never veto (docs/design/f7-family-nvidia-nv30.md); UMA IGP ownership remains incomplete"
     },
     "direct3d": {
-     "tier": "absent",
-     "basis": "hardware WineD3D provider unlinked: owner decision 2026-11-25 (dev diary 2026-11-25-02): NOUVEAU61_LINK=False until the X.Org nouveau DDX gives accelerated 2D; lifted when that DDX lands, not by board/tester evidence"
+     "tier": "partial",
+     "basis": "Wine 9.0 WineD3D over the linked Gallium nv30/OpenGL provider (NOUVEAU61_LINK=True); per-family caps and client evidence pending"
     }
    },
    "ids": [
@@ -2478,15 +2478,15 @@
    "functions": {
     "2d": {
      "tier": "partial",
-     "basis": "native nv2d engine with the donor's GeForce 7 NVLoadStateExt branches (fx-nv30 round 5)"
+     "basis": "xf86-video-nouveau 1.0.1 EXA on NVIDIA.CKM nouveau 6.1.100 DRM/KMS; pinned front-buffer production owner"
     },
     "opengl": {
-     "tier": "absent",
-     "basis": "staged Mesa 21.3.9 Gallium nv30 + Linux 6.1.100 nouveau; owner decision 2026-11-25 (dev diary 2026-11-25-02): NOUVEAU61_LINK=False until the X.Org nouveau DDX gives accelerated 2D; lifted when that DDX lands, not by board/tester evidence; once linked, live bind/fence authorizes hardware, marker diagnostics never veto (docs/design/f7-family-nvidia-nv30.md)"
+     "tier": "partial",
+     "basis": "Mesa 21.3.9 Gallium nv30 + Linux 6.1.100 nouveau in NVIDIA.CKM; NOUVEAU61_LINK=True after accelerated X.Org nouveau DDX 2D integration; live bind/fence authorizes hardware, marker diagnostics never veto (docs/design/f7-family-nvidia-nv30.md)"
     },
     "direct3d": {
-     "tier": "absent",
-     "basis": "hardware WineD3D provider unlinked: owner decision 2026-11-25 (dev diary 2026-11-25-02): NOUVEAU61_LINK=False until the X.Org nouveau DDX gives accelerated 2D; lifted when that DDX lands, not by board/tester evidence"
+     "tier": "partial",
+     "basis": "Wine 9.0 WineD3D over the linked Gallium nv30/OpenGL provider (NOUVEAU61_LINK=True); per-family caps and client evidence pending"
     }
    },
    "ids": [

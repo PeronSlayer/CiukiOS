@@ -3673,6 +3673,10 @@ msgid "Reconnect Network Drive"
 msgstr "Riconnetti unità di rete"
 
 #: apps/files/network_ui.inc
+msgid "Type the share or account password. Select Save to use it next time."
+msgstr "Digitare la password della condivisione o dell’account. Selezionare Salva per riutilizzarla."
+
+#: apps/files/network_ui.inc
 msgid "Password"
 msgstr "Password"
 
@@ -4855,8 +4859,14 @@ msgid "The ZIP uses an unsupported compression method."
 msgstr "Il file ZIP usa un metodo di compressione non supportato."
 
 #: apps/files/zip_ui.inc
-msgid "The ZIP exceeds the supported size or expansion limits."
-msgstr "Il file ZIP supera i limiti di dimensione o espansione supportati."
+msgid "There is not enough memory to open or extract the compressed folder."
+msgstr "Memoria insufficiente per aprire o estrarre la cartella compressa."
+
+msgid "There is not enough disk space to extract the compressed folder."
+msgstr "Spazio su disco insufficiente per estrarre la cartella compressa."
+
+msgid "The destination file system cannot store this file size."
+msgstr "Il file system di destinazione non supporta file di queste dimensioni."
 
 #: apps/files/zip_ui.inc
 msgid "The compressed (zipped) folder is invalid or corrupted."
@@ -4877,7 +4887,3 @@ msgstr "Selezionare una nuova cartella di destinazione per i file estratti:"
 #: apps/files/zip_ui.inc
 msgid "Extracting files..."
 msgstr "Estrazione dei file in corso..."
-
-#: apps/files/network_ui.inc
-msgid "Type the share or account password. Select Save to use it next time."
-msgstr "Digitare la password della condivisione o dell’account. Selezionare Salva per riutilizzarla."

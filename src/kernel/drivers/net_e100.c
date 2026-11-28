@@ -1,11 +1,20 @@
-/* Intel 82557/8/9 and PRO/100 VE: simplified CU blocks and eight RFDs.
+/* Intel 82557/8/9 and PRO/100 VE: simplified CU blocks and Linux's RFD count.
  * SPDX-License-Identifier: GPL-2.0-only */
 #include <ciuki/kernel.h>
 #include <ciuki/net.h>
 
-#define E100_RX 8u
-#define E100_SETUP 16384u
-#define E100_TX 20480u
+/* Linux drivers/net/ethernet/intel/e100.c, e100_get_defaults, rfds:
+ * min=16, max=256, count=256; e100_set_ringparam clamps to that range.
+ * See docs/validation/fx-b2acc.md. Keep the CU blocks beyond every RFD. */
+#define E100_MIN_RFDS 16u
+#define E100_MAX_RFDS 256u
+#define E100_DEFAULT_RFDS 256u
+#define E100_RX E100_DEFAULT_RFDS
+#define E100_SLOT_BYTES 2048u
+#define E100_SETUP (E100_RX * E100_SLOT_BYTES)
+#define E100_TX (E100_SETUP + PAGE_SIZE)
+#define E100_DMA_PAGES ((E100_TX + E100_SLOT_BYTES + PAGE_SIZE - 1u) / PAGE_SIZE)
+_Static_assert(E100_RX >= E100_MIN_RFDS && E100_RX <= E100_MAX_RFDS, "Linux e100 RFD limits");
 /* RFD status bits 12:0 (Intel 8255x manual, table 49). Only bits 11 (CRC),
  * 10 (alignment), 9 (no resources), 8 (DMA overrun), 7 (too short) and
  * 4 (RX_ER) report a damaged frame. Bit 5 (type frame: every Ethernet II
@@ -24,8 +33,11 @@ struct e100_block {
     uint8_t data[NET_FRAME_MAX];
 };
 _Static_assert(offsetof(struct e100_block, data) == 16, "e100 descriptor layout");
+_Static_assert(sizeof(struct e100_block) <= E100_SLOT_BYTES, "e100 slot fits descriptor and frame");
+_Static_assert(E100_SETUP + 64u <= E100_TX, "e100 CU blocks do not overlap");
+_Static_assert(E100_TX + sizeof(struct e100_block) <= E100_DMA_PAGES * PAGE_SIZE, "e100 DMA bounds");
 static struct e100_block *e100_rfd(struct netif *d, unsigned slot)
-{ return (struct e100_block *)(void *)(d->dma + slot * 2048); }
+{ return (struct e100_block *)(void *)(d->dma + slot * E100_SLOT_BYTES); }
 static bool e100_match(const struct pci_func *p)
 {
     if (p->vendor != 0x8086 || p->class_code != 2 || p->subclass) return false;
@@ -138,7 +150,7 @@ static int e100_init(struct netif *d)
     for (unsigned i = 0; i < E100_RX; i++) {
         struct e100_block *rfd = e100_rfd(d, i);
         rfd->command = i == d->rx_tail ? 0x8000 : 0;
-        rfd->link = d->dma_phys + ((i + 1) % E100_RX) * 2048;
+        rfd->link = d->dma_phys + ((i + 1) % E100_RX) * E100_SLOT_BYTES;
         rfd->buffer = 0xffffffff; rfd->size = NET_FRAME_MAX;
     }
     return 0;
@@ -259,7 +271,7 @@ static int e100_poll(struct netif *d, uint8_t *out)
         /* End-of-list / no resources: restart only on an empty descriptor,
          * not on a completed frame awaiting thread consumption. */
         if (net_read(d, 2, 1)) return length;
-        int err = e100_command(d, 1, d->dma_phys + d->rx_head * 2048);
+        int err = e100_command(d, 1, d->dma_phys + d->rx_head * E100_SLOT_BYTES);
         if (err) return err;
     }
     return length;
@@ -285,6 +297,6 @@ static enum net_link e100_link(struct netif *d)
 }
 static void e100_mac(struct netif *d, uint8_t mac[6]) { memcpy(mac, d->address, 6); }
 const struct netif_driver net_e100 = {
-    "e100", e100_match, 32, 1, 6, e100_idle, e100_init, e100_start, e100_stop,
+    "e100", e100_match, 32, 1, E100_DMA_PAGES, e100_idle, e100_init, e100_start, e100_stop,
     e100_transmit, e100_poll, e100_link, e100_mac, e100_interrupt, e100_irq_enable, e100_promiscuous
 };

@@ -128,7 +128,9 @@ bool at_ack(struct audio_dma_device *d)
     u32 status=audio_hw_read(d,off,4);
     if(status==UINT32_MAX || !(status&(off==4 ? 0x80000000u : 0x28u)))return false;
     d->midi_irq_only=off==4 && !(status&7);
-    return c->interrupt(d->state.irq,c->irq_cookie)==IRQ_HANDLED;
+    c->midi_rx_budget=128;c->midi_rx_poll=off==4;
+    bool handled=c->interrupt(d->state.irq,c->irq_cookie)==IRQ_HANDLED;
+    c->midi_rx_poll=false;return handled;
 }
 static bool at_dma_idle_proof(int handle,gen_t generation)
 {
@@ -248,6 +250,40 @@ int at_midi_open(struct audio_dma_device *d,const void *owner)
     if(audio_hw_read(d,9,1)==0xff)return -ENODEV;
     uint32_t f=irq_save();int e=c->midi_ops->open(c->midi);
     if(!e)d->midi_owner=owner;irq_restore(f);return e;
+}
+bool at_midi_input_ready(struct audio_dma_device *d)
+{
+    struct at_context *c=at_select(d);
+    return c && c->midi_input_ops && d->state.ready && !d->state.quarantine && audio_hw_read(d,9,1)!=0xff;
+}
+int at_midi_input_open(struct audio_dma_device *d,const void *owner)
+{
+    if(!owner || !at_midi_input_ready(d))return -ENODEV;
+    struct at_context *c=at_select(d);uint32_t f=irq_save();
+    int e=d->midi_input_owner ? -EBUSY : c->midi_input_ops->open(&c->midi_input);
+    if(!e){d->midi_input_owner=owner;c->midi_input_ops->trigger(&c->midi_input,1);}
+    irq_restore(f);return e;
+}
+int at_midi_input_read(struct audio_dma_device *d,const void *owner,uint8_t *bytes,unsigned count)
+{
+    if(!at_midi_input_ready(d) || d->midi_input_owner!=owner)return -ENODEV;
+    struct at_context *c=at_select(d);uint32_t f=irq_save();
+    (void)at_ack(d);
+    struct snd_rawmidi_substream *s=&c->midi_input;
+    if(count>s->count)count=s->count;
+    for(unsigned i=0;i<count;i++)bytes[i]=s->buffer[(s->head+i)%sizeof(s->buffer)];
+    s->head=(s->head+count)%sizeof(s->buffer);s->count-=count;irq_restore(f);return (int)count;
+}
+void at_midi_input_close(struct audio_dma_device *d,const void *owner)
+{
+    if(!d || !owner || d->midi_input_owner!=owner)return;
+    struct at_context *c=at_select(d);
+    uint32_t f=irq_save();
+    if(!d->midi_input_suspended && c && c->midi_input_ops) {
+        c->midi_input_ops->trigger(&c->midi_input,0);(void)c->midi_input_ops->close(&c->midi_input);
+        c->midi_input.count=c->midi_input.head=0;
+    }
+    d->midi_input_owner=0;d->midi_input_started=false;d->midi_input_suspended=false;irq_restore(f);
 }
 int at_midi_write(struct audio_dma_device *d,const void *owner,u8 byte)
 {

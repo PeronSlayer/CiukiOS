@@ -1124,3 +1124,62 @@ Patch `20f38829f4c81b7384bdf672fcb59db443aaebc622745f4d33311bfea4f38eb1` ->
 `wined3d.dll`, `d3d8.dll`, `d3d9.dll` and the bases unchanged; recipe
 `2eb267c1f036bfbaceada33c81007b51b3e8e570593d62c7ce944d889dffebb5` ->
 `e597d30153e6b246b098bb79b760951db6f9cae5dd721a3cac1fb21984110f7b`.
+
+## fx-d3dquery Round 2 continuation (2026-11-27): private resource protocol
+
+`ciuki-platform.patch` adds the versioned `ciuki_ddraw_provider` export and
+its private operations table to `ddraw.c`, `ddraw_private.h` and `ddraw.spec`.
+The table matches `sdk/win32/ddraw/provider.h` byte for byte apart from the
+calling-convention macro. It opens private roots directly, creates private
+surface/palette/clipper views, borrows display snapshots without setting a
+mode/level, and uses Wine's surface Lock/Unlock path for row transfers.
+Private surfaces retain their private parent exactly as DD7 CreateSurface
+would. Borrowed roots are absent from the public global enumeration list;
+the authored owner closes them. Their teardown skips application mode/level
+restoration, and borrowed swapchains suppress mode switching and window changes.
+
+The clipper SetClipList call supplies the actual RGNDATA byte size to
+ExtCreateRegion instead of relying on Wine GDI accepting zero. CiukiOS's
+GDI length validation remains intact. Primary specifications, decisions,
+limitations and test evidence are in section 19 of
+`docs/design/direct3d-savage-qualification.md` and the worktree continuation
+report. The subsequent public-bridge continuation implements typed public D3D
+wrappers and state-block identity retention, and removes the old handover.
+All pristine upstream files and their manifest hashes remain unchanged.
+
+The private protocol is now version 3. It includes the actual lease tuple,
+surface creation generation, explicit drawable activation, color-key binding
+and an owned bound-texture getter. `device.c` supplies the internal target/depth
+rebind operation. Display transitions preserve resources/state without public
+SetCooperativeLevel/SetDisplayMode calls; borrowed teardown does not destroy
+the application window. A private surface's initial generation-specific
+reference is converted to the DD7 reference held by the resource registry.
+The D3D3 texture getter uses an owned DD7 result so its reference is released
+through the same interface counter used to acquire it.
+
+Borrowed roots intersect texture enumeration with the exact authored
+RGB/palettized single-level builder and remove unsupported mip, cube, bump
+and nonlocal-memory capabilities. Raw Wine roots keep their previous policy.
+The shared private format predicate lives only in the internal protocol.
+`resource.c` / `wined3d_private.h` and the private
+`wined3d_device_ciuki_accounting` export admit logical GPU resource
+reservations and actual padded sysmem allocations against the authored
+budget. Failed allocations return their reservations; destruction returns
+outstanding payload charges. The device callback is installed before its
+first resource. Public CPU buffers and transient download staging share
+that admission counter. These are payload/storage reservations, not a
+measurement of every driver or allocator metadata byte; DRM still admits
+physical GPU allocations. No memory limit or hardware reservation changed.
+
+The table also binds the private textures of an authored two-buffer chain
+to the existing drawable, exchanges their backing through Wine's texture
+rename operation, and presents the selected plane. Rejected presents reverse
+the exchange. Eligible public window Blts use the existing full-client GPU
+window present. Public identities, metadata and display ownership stay with
+the authored objects. Window-target teardown retains the existing upstream
+content-preservation readback, measured separately from frame costs.
+
+See design section 19.10 and the continuation report for source comparison,
+native-host admission/failure/concurrency and presentation evidence.
+`runtime_qualified` remains false; host tests and reproducible PE builds are
+separate from the lead's external sanitizer/loader and exact-image gates.

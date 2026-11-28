@@ -7,6 +7,7 @@
  * console for the CiukiOS engine; it reads and writes descriptors only, so
  * the host tests drive it through pipes. */
 #include "console.h"
+#include "settings.h"
 #include "l10n.h"
 #include "../desktop/profile.h"
 #include <errno.h>
@@ -377,6 +378,14 @@ static char *joined(int argc, char **argv, int from)
 int term_console_main(struct term_console *c, int argc, char **argv)
 {
     struct terminal *t = &c->t;
+    /* Internal ciuki-run adapter: retain the argv boundaries supplied by
+     * spawn. Never join these words into cmd /C (metacharacters are data). */
+    if (argc >= 2 && !strcmp(argv[1], "--console-launch")) {
+        if (argc < 3) return 2;
+        int r = term_console_launch_args(t, argv[2], (const char *const *)(argv + 3), (unsigned)(argc - 3));
+        if (r < 0) term_printf(t, "%s: %s\n", argv[2], term_strerror(-r));
+        return term_console_status(r < 0 ? r : 0);
+    }
     int keep = 0, at = 1;
     const char *mode = NULL;
     while (at < argc && (!strcasecmp(argv[at], "/D") || !strcasecmp(argv[at], "/Q") || !strcasecmp(argv[at], "/A") || !strcasecmp(argv[at], "/U"))) {

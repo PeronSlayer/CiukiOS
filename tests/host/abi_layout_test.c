@@ -10,6 +10,11 @@ _Static_assert(CIUKI_MIXER_TREBLE==8u,"hardware treble line");
 #include "../../apps/desktop/protocol.h"
 #include "../../apps/libdeskui/emoji.h"
 #include "../../apps/libdeskui/deskui.h"
+#include "../../apps/libdeskui/v3.h"
+/* fx-instmore adds one function, no records or numeric ABI constants. */
+_Static_assert(__builtin_types_compatible_p(__typeof__(&du3_notify),
+               int (*)(struct du3_connection *, unsigned, uint32_t, uint32_t, const void *, unsigned)),
+               "deskui notification signature");
 #include "../../apps/desktop/settings_catalog.h"   /* fx-sshchk round 5: DESK_SETTINGS_SHELLSTATE */
 /* fx-w98func2: appended edit state, independent per control and copied with dialogs. */
 _Static_assert(DESK_V3_SYSTEM_MENU==116u,"application-owned task-button system menu opcode");
@@ -560,6 +565,9 @@ _Static_assert(sizeof(((struct ciuki_security_remote *)0)->peer)==48,"ciuki_secu
 _Static_assert(sizeof(((struct ciuki_security_remote *)0)->reserved)==28,"ciuki_security_remote reserved extent");
 _Static_assert(sizeof(((struct ciuki_proc_session_record *)0)->name)==32,"ciuki_proc_session_record name extent");
 _Static_assert(sizeof(((struct ciuki_proc_session_record *)0)->reserved)==8,"ciuki_proc_session_record reserved extent");
+_Static_assert(sizeof(((struct ciuki_proc_creator_record *)0)->name)==32,"ciuki_proc_creator_record name extent");
+_Static_assert(sizeof(((struct ciuki_proc_creator_record *)0)->reserved)==8,"ciuki_proc_creator_record reserved extent");
+_Static_assert(sizeof(((struct ciuki_proc_creator_record *)0)->creators)==16,"ciuki_proc_creator_record creators extent");
 _Static_assert(sizeof(((struct ciuki_power_system *)0)->reserved)==8,"ciuki_power_system reserved extent");
 _Static_assert(sizeof(((struct ciuki_system_font *)0)->source)==260,"ciuki_system_font source extent");
 _Static_assert(sizeof(((struct ciuki_system_font *)0)->leaf)==128,"ciuki_system_font leaf extent");
@@ -1336,6 +1344,16 @@ _Static_assert(DESK_ACCESS_SUBSCRIBE==113u,"fx-gaps-a DESK_ACCESS_SUBSCRIBE");
 _Static_assert(DESK_ACCESS_PUBLISH==114u,"fx-gaps-a DESK_ACCESS_PUBLISH");
 _Static_assert(DESK_ACCESS_EVENT==115u,"fx-gaps-a DESK_ACCESS_EVENT");
 _Static_assert(DESK_ACCESS_LISTENERS==130u,"fx-t23logs X1 DESK_ACCESS_LISTENERS (server to client, listening u32)");
+_Static_assert(DESK_V3_THREAD_EVENT==136u,"desktop attached input event opcode");
+/* fx-w32resize: the Win32 move/size loop the desktop tracks (next opcode after DESK_V3_THREAD_EVENT 136). */
+_Static_assert(DESK_V3_SIZEMOVE==137u,"fx-w32resize move/size loop opcode");
+_Static_assert(DESK_SIZEMOVE_BEGIN==1u,"fx-w32resize DESK_V3_SIZEMOVE phase BEGIN (desktop to client)");
+_Static_assert(DESK_SIZEMOVE_END==2u,"fx-w32resize DESK_V3_SIZEMOVE phase END (desktop to client)");
+_Static_assert(DESK_SIZEMOVE_ACK==3u,"fx-w32resize DESK_V3_SIZEMOVE phase ACK (client to desktop)");
+_Static_assert(DESK_SIZEMOVE_FULL==1u,"fx-w32resize flag: show window contents while dragging");
+_Static_assert(DESK_SIZEMOVE_KEYBOARD==2u,"fx-w32resize flag: started from the keyboard");
+_Static_assert(DESK_SIZEMOVE_CANCELLED==4u,"fx-w32resize flag (END): cancelled with Esc");
+_Static_assert(DESK_V3_THREAD_INPUT==135u,"desktop input attachment opcode");
 _Static_assert(DESK_V3_FOREGROUND==131u && DESK_V3_WINDOW_AT==132u,"fx-xprocwin round 2 desktop opcodes (foreground lock, WindowFromPoint)");
 _Static_assert(DESK_FG_LOCK==1u && DESK_FG_UNLOCK==2u && DESK_FG_ALLOW==3u && DESK_FG_SET_TIMEOUT==4u && DESK_FG_SET_FLASH==5u &&
                DESK_FG_QUERY==6u && DESK_FG_FOR==7u,"fx-xprocwin round 2 DESK_V3_FOREGROUND actions (LSFW_LOCK 1, LSFW_UNLOCK 2)");
@@ -5340,6 +5358,41 @@ static const struct expectation expectations[] = {
     {"constant.CIUKI_NETWORK_CACHE_REMOVE", CIUKI_NETWORK_CACHE_REMOVE, 11u},
     {"constant.CIUKI_NETWORK_CACHE_ENUM", CIUKI_NETWORK_CACHE_ENUM, 12u},
     {"constant.CIUKI_NETWORK_DOMAIN_LOGON", CIUKI_NETWORK_DOMAIN_LOGON, 13u},
+    {"constant.NET_LOGON_CONTROL", NET_LOGON_CONTROL, 17160u},
+    {"constant.CIUKI_NETWORK_LOGON_REQUIRE", CIUKI_NETWORK_LOGON_REQUIRE, 4u},
+    {"constant.CIUKI_NETWORK_LOGON_SYNC", CIUKI_NETWORK_LOGON_SYNC, 8u},
+    {"constant.CIUKI_NETWORK_LOGON_PREPARE", CIUKI_NETWORK_LOGON_PREPARE, 1u},
+    {"constant.CIUKI_NETWORK_LOGON_BIND", CIUKI_NETWORK_LOGON_BIND, 2u},
+    {"constant.CIUKI_NETWORK_LOGON_QUERY", CIUKI_NETWORK_LOGON_QUERY, 3u},
+    {"constant.CIUKI_NETWORK_LOGON_READ", CIUKI_NETWORK_LOGON_READ, 4u},
+    {"constant.CIUKI_NETWORK_LOGON_FINISH", CIUKI_NETWORK_LOGON_FINISH, 5u},
+    {"constant.CIUKI_NETWORK_LOGON_CANCEL", CIUKI_NETWORK_LOGON_CANCEL, 6u},
+    {"constant.CIUKI_NETWORK_LOGON_PROMPT", CIUKI_NETWORK_LOGON_PROMPT, 7u},
+    {"constant.CIUKI_NETWORK_LOGON_NONE", CIUKI_NETWORK_LOGON_NONE, 0u},
+    {"constant.CIUKI_NETWORK_LOGON_VALIDATED", CIUKI_NETWORK_LOGON_VALIDATED, 1u},
+    {"constant.CIUKI_NETWORK_LOGON_PASSWORD", CIUKI_NETWORK_LOGON_PASSWORD, 2u},
+    {"constant.CIUKI_NETWORK_LOGON_UNAVAILABLE", CIUKI_NETWORK_LOGON_UNAVAILABLE, 3u},
+    {"constant.CIUKI_NETWORK_LOGON_SCRIPT_MAX", CIUKI_NETWORK_LOGON_SCRIPT_MAX, 65536u},
+    {"sizeof.ciuki_network_logon", sizeof(struct ciuki_network_logon), 2232u},
+    {"alignof.ciuki_network_logon", _Alignof(struct ciuki_network_logon), 4u},
+    {"offsetof.ciuki_network_logon.version", __builtin_offsetof(struct ciuki_network_logon, version), 0u},
+    {"offsetof.ciuki_network_logon.size", __builtin_offsetof(struct ciuki_network_logon, size), 4u},
+    {"offsetof.ciuki_network_logon.operation", __builtin_offsetof(struct ciuki_network_logon, operation), 8u},
+    {"offsetof.ciuki_network_logon.uid", __builtin_offsetof(struct ciuki_network_logon, uid), 12u},
+    {"offsetof.ciuki_network_logon.session", __builtin_offsetof(struct ciuki_network_logon, session), 16u},
+    {"offsetof.ciuki_network_logon.attempt_lo", __builtin_offsetof(struct ciuki_network_logon, attempt_lo), 20u},
+    {"offsetof.ciuki_network_logon.attempt_hi", __builtin_offsetof(struct ciuki_network_logon, attempt_hi), 24u},
+    {"offsetof.ciuki_network_logon.flags", __builtin_offsetof(struct ciuki_network_logon, flags), 28u},
+    {"offsetof.ciuki_network_logon.state", __builtin_offsetof(struct ciuki_network_logon, state), 32u},
+    {"offsetof.ciuki_network_logon.error", __builtin_offsetof(struct ciuki_network_logon, error), 36u},
+    {"offsetof.ciuki_network_logon.offset", __builtin_offsetof(struct ciuki_network_logon, offset), 40u},
+    {"offsetof.ciuki_network_logon.length", __builtin_offsetof(struct ciuki_network_logon, length), 44u},
+    {"offsetof.ciuki_network_logon.total", __builtin_offsetof(struct ciuki_network_logon, total), 48u},
+    {"offsetof.ciuki_network_logon.controller", __builtin_offsetof(struct ciuki_network_logon, controller), 52u},
+    {"offsetof.ciuki_network_logon.user", __builtin_offsetof(struct ciuki_network_logon, user), 308u},
+    {"offsetof.ciuki_network_logon.password", __builtin_offsetof(struct ciuki_network_logon, password), 436u},
+    {"offsetof.ciuki_network_logon.script", __builtin_offsetof(struct ciuki_network_logon, script), 948u},
+    {"offsetof.ciuki_network_logon.data", __builtin_offsetof(struct ciuki_network_logon, data), 1208u},
     {"constant.CIUKI_NETWORK_CACHE_SHARE", CIUKI_NETWORK_CACHE_SHARE, 6u},
     {"constant.CIUKI_NETWORK_CACHE_ANY", CIUKI_NETWORK_CACHE_ANY, 256u},
     {"sizeof.ciuki_network_mapping", sizeof(struct ciuki_network_mapping), 1452u},
@@ -6128,6 +6181,58 @@ static const struct expectation expectations[] = {
     {"offsetof.ciuki_synth_batch.generation", __builtin_offsetof(struct ciuki_synth_batch, generation), 24u},
     {"offsetof.ciuki_synth_batch.events", __builtin_offsetof(struct ciuki_synth_batch, events), 28u},
     {"offsetof.ciuki_synth_batch.reserved", __builtin_offsetof(struct ciuki_synth_batch, reserved), 540u},
+    {"constant.CIUKI_USER_INPUT_VERSION", CIUKI_USER_INPUT_VERSION, 1u},
+    {"constant.CIUKI_USER_INPUT_REGISTER", CIUKI_USER_INPUT_REGISTER, 1u},
+    {"constant.CIUKI_USER_INPUT_GET", CIUKI_USER_INPUT_GET, 2u},
+    {"constant.CIUKI_USER_INPUT_SET", CIUKI_USER_INPUT_SET, 3u},
+    {"constant.CIUKI_USER_INPUT_ATTACH", CIUKI_USER_INPUT_ATTACH, 4u},
+    {"constant.CIUKI_USER_INPUT_DETACH", CIUKI_USER_INPUT_DETACH, 5u},
+    {"constant.CIUKI_USER_INPUT_REMOVE", CIUKI_USER_INPUT_REMOVE, 6u},
+    {"constant.CIUKI_USER_INPUT_CHECK", CIUKI_USER_INPUT_CHECK, 7u},
+    {"constant.CIUKI_USER_INPUT_FOCUS", CIUKI_USER_INPUT_FOCUS, 1u},
+    {"constant.CIUKI_USER_INPUT_ACTIVE", CIUKI_USER_INPUT_ACTIVE, 2u},
+    {"constant.CIUKI_USER_INPUT_CAPTURE", CIUKI_USER_INPUT_CAPTURE, 4u},
+    {"constant.CIUKI_USER_INPUT_KEYS", CIUKI_USER_INPUT_KEYS, 8u},
+    {"sizeof.ciuki_user_input", sizeof(struct ciuki_user_input), 120u},
+    {"alignof.ciuki_user_input", _Alignof(struct ciuki_user_input), 4u},
+    {"offsetof.ciuki_user_input.version", __builtin_offsetof(struct ciuki_user_input, version), 0u},
+    {"offsetof.ciuki_user_input.size", __builtin_offsetof(struct ciuki_user_input, size), 4u},
+    {"offsetof.ciuki_user_input.action", __builtin_offsetof(struct ciuki_user_input, action), 8u},
+    {"offsetof.ciuki_user_input.tid", __builtin_offsetof(struct ciuki_user_input, tid), 12u},
+    {"offsetof.ciuki_user_input.peer_tid", __builtin_offsetof(struct ciuki_user_input, peer_tid), 16u},
+    {"offsetof.ciuki_user_input.mask", __builtin_offsetof(struct ciuki_user_input, mask), 20u},
+    {"offsetof.ciuki_user_input.group", __builtin_offsetof(struct ciuki_user_input, group), 24u},
+    {"offsetof.ciuki_user_input.focus", __builtin_offsetof(struct ciuki_user_input, focus), 28u},
+    {"offsetof.ciuki_user_input.focus_tid", __builtin_offsetof(struct ciuki_user_input, focus_tid), 32u},
+    {"offsetof.ciuki_user_input.active", __builtin_offsetof(struct ciuki_user_input, active), 36u},
+    {"offsetof.ciuki_user_input.active_tid", __builtin_offsetof(struct ciuki_user_input, active_tid), 40u},
+    {"offsetof.ciuki_user_input.capture", __builtin_offsetof(struct ciuki_user_input, capture), 44u},
+    {"offsetof.ciuki_user_input.capture_tid", __builtin_offsetof(struct ciuki_user_input, capture_tid), 48u},
+    {"offsetof.ciuki_user_input.background", __builtin_offsetof(struct ciuki_user_input, background), 52u},
+    {"offsetof.ciuki_user_input.keys", __builtin_offsetof(struct ciuki_user_input, keys), 56u},
+    {"constant.MIXER_MIDI_INPUT", MIXER_MIDI_INPUT, 16913u},
+    {"constant.CIUKI_MIDI_INPUT_ENUM", CIUKI_MIDI_INPUT_ENUM, 1u},
+    {"constant.CIUKI_MIDI_INPUT_OPEN", CIUKI_MIDI_INPUT_OPEN, 2u},
+    {"constant.CIUKI_MIDI_INPUT_READ", CIUKI_MIDI_INPUT_READ, 3u},
+    {"constant.CIUKI_MIDI_INPUT_CLOSE", CIUKI_MIDI_INPUT_CLOSE, 4u},
+    {"constant.CIUKI_MIDI_INPUT_START", CIUKI_MIDI_INPUT_START, 5u},
+    {"constant.CIUKI_MIDI_INPUT_STOP", CIUKI_MIDI_INPUT_STOP, 6u},
+    {"sizeof.ciuki_midi_input", sizeof(struct ciuki_midi_input), 152u},
+    {"alignof.ciuki_midi_input", _Alignof(struct ciuki_midi_input), 4u},
+    {"offsetof.ciuki_midi_input.version", __builtin_offsetof(struct ciuki_midi_input, version), 0u},
+    {"offsetof.ciuki_midi_input.size", __builtin_offsetof(struct ciuki_midi_input, size), 4u},
+    {"offsetof.ciuki_midi_input.action", __builtin_offsetof(struct ciuki_midi_input, action), 8u},
+    {"offsetof.ciuki_midi_input.device", __builtin_offsetof(struct ciuki_midi_input, device), 12u},
+    {"offsetof.ciuki_midi_input.count", __builtin_offsetof(struct ciuki_midi_input, count), 16u},
+    {"offsetof.ciuki_midi_input.data", __builtin_offsetof(struct ciuki_midi_input, data), 20u},
+    {"offsetof.ciuki_midi_input.reserved", __builtin_offsetof(struct ciuki_midi_input, reserved), 148u},
+    {"sizeof.ciuki_user_input_event", sizeof(struct ciuki_user_input_event), 56u},
+    {"alignof.ciuki_user_input_event", _Alignof(struct ciuki_user_input_event), 4u},
+    {"offsetof.ciuki_user_input_event.version", __builtin_offsetof(struct ciuki_user_input_event, version), 0u},
+    {"offsetof.ciuki_user_input_event.size", __builtin_offsetof(struct ciuki_user_input_event, size), 4u},
+    {"offsetof.ciuki_user_input_event.tid", __builtin_offsetof(struct ciuki_user_input_event, tid), 8u},
+    {"offsetof.ciuki_user_input_event.focus", __builtin_offsetof(struct ciuki_user_input_event, focus), 12u},
+    {"offsetof.ciuki_user_input_event.event", __builtin_offsetof(struct ciuki_user_input_event, event), 16u},
     {"constant.AUDIO_MIDI_WRITE", AUDIO_MIDI_WRITE, 16656u},
     {"constant.AUDIO_CAPTURE_SELECT", AUDIO_CAPTURE_SELECT, 16661u},
     {"constant.AUDIO_PLAYBACK_SELECT", AUDIO_PLAYBACK_SELECT, 16660u},
@@ -6292,6 +6397,9 @@ static const struct expectation expectations[] = {
     {"constant.CIUKI_PROC_NO_AUTHORITY", (uint32_t)(CIUKI_PROC_NO_AUTHORITY), 4294967295u},
     {"constant.CIUKI_PROC_LIST_SESSIONS", (uint32_t)(CIUKI_PROC_LIST_SESSIONS), 1u},
     {"constant.CIUKI_PROC_SESSION_VERSION", (uint32_t)(CIUKI_PROC_SESSION_VERSION), 2u},
+    {"constant.CIUKI_PROC_LIST_CREATORS", (uint32_t)(CIUKI_PROC_LIST_CREATORS), 2u},
+    {"constant.CIUKI_PROC_CREATOR_VERSION", (uint32_t)(CIUKI_PROC_CREATOR_VERSION), 3u},
+    {"constant.CIUKI_PROC_CREATORS", (uint32_t)(CIUKI_PROC_CREATORS), 4u},
     {"sizeof.ciuki_proc_system", sizeof(struct ciuki_proc_system), 64u},
     {"alignof.ciuki_proc_system", _Alignof(struct ciuki_proc_system), 4u},
     {"offsetof.ciuki_proc_system.version", __builtin_offsetof(struct ciuki_proc_system, version), 0u},
@@ -6337,6 +6445,23 @@ static const struct expectation expectations[] = {
     {"offsetof.ciuki_proc_session_record.session_id", __builtin_offsetof(struct ciuki_proc_session_record, session_id), 80u},
     {"offsetof.ciuki_proc_session_record.session_kind", __builtin_offsetof(struct ciuki_proc_session_record, session_kind), 84u},
     {"offsetof.ciuki_proc_session_record.reserved", __builtin_offsetof(struct ciuki_proc_session_record, reserved), 88u},
+    {"sizeof.ciuki_proc_creator_record", sizeof(struct ciuki_proc_creator_record), 112u},
+    {"alignof.ciuki_proc_creator_record", _Alignof(struct ciuki_proc_creator_record), 4u},
+    {"offsetof.ciuki_proc_creator_record.version", __builtin_offsetof(struct ciuki_proc_creator_record, version), 0u},
+    {"offsetof.ciuki_proc_creator_record.size", __builtin_offsetof(struct ciuki_proc_creator_record, size), 4u},
+    {"offsetof.ciuki_proc_creator_record.pid", __builtin_offsetof(struct ciuki_proc_creator_record, pid), 8u},
+    {"offsetof.ciuki_proc_creator_record.ppid", __builtin_offsetof(struct ciuki_proc_creator_record, ppid), 12u},
+    {"offsetof.ciuki_proc_creator_record.pgid", __builtin_offsetof(struct ciuki_proc_creator_record, pgid), 16u},
+    {"offsetof.ciuki_proc_creator_record.state", __builtin_offsetof(struct ciuki_proc_creator_record, state), 20u},
+    {"offsetof.ciuki_proc_creator_record.threads", __builtin_offsetof(struct ciuki_proc_creator_record, threads), 24u},
+    {"offsetof.ciuki_proc_creator_record.resident_pages", __builtin_offsetof(struct ciuki_proc_creator_record, resident_pages), 28u},
+    {"offsetof.ciuki_proc_creator_record.cpu_ticks", __builtin_offsetof(struct ciuki_proc_creator_record, cpu_ticks), 32u},
+    {"offsetof.ciuki_proc_creator_record.start_tick", __builtin_offsetof(struct ciuki_proc_creator_record, start_tick), 40u},
+    {"offsetof.ciuki_proc_creator_record.name", __builtin_offsetof(struct ciuki_proc_creator_record, name), 48u},
+    {"offsetof.ciuki_proc_creator_record.session_id", __builtin_offsetof(struct ciuki_proc_creator_record, session_id), 80u},
+    {"offsetof.ciuki_proc_creator_record.session_kind", __builtin_offsetof(struct ciuki_proc_creator_record, session_kind), 84u},
+    {"offsetof.ciuki_proc_creator_record.reserved", __builtin_offsetof(struct ciuki_proc_creator_record, reserved), 88u},
+    {"offsetof.ciuki_proc_creator_record.creators", __builtin_offsetof(struct ciuki_proc_creator_record, creators), 96u},
     {"target.sizeof.char", sizeof(char), 1u},
     {"target.sizeof.short", sizeof(short), 2u},
     {"target.sizeof.int", sizeof(int), 4u},
@@ -8342,6 +8467,10 @@ _Static_assert(CIUKI_POWER_CAN_HIBERNATE == 32u, "hibernate capability");
 _Static_assert(CIUKI_DISPLAY_SET_REFRESH == 6u, "set refresh operation");
 
 /* XF-6: installed ZIP header. Literal i686 oracle; no wire pointers. */
+/* fx-zipopen adds a function only; no records or numeric constants. */
+_Static_assert(__builtin_types_compatible_p(__typeof__(&ciukizip_extract_stream),
+               int (*)(ciukizip *, const char *, int (*)(void *, const void *, size_t), void *, uint64_t *)),
+               "ZIP streaming extraction signature");
 _Static_assert(CIUKIZIP_NAME_MAX==1024,"ZIP name bound");
 _Static_assert(CIUKIZIP_OK==0,"ZIP OK");
 _Static_assert(CIUKIZIP_E_PARAM==-1,"ZIP E_PARAM");

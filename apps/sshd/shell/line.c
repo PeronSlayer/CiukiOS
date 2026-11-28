@@ -5,6 +5,8 @@
  * (arrow keys). Without a pty (scp, `ssh host cmd`) a line is read as is.
  * SPDX-License-Identifier: MIT */
 #include "shell.h"
+#include "remote_commands.h"
+#include "../../files/launch_arguments.h"
 #include <errno.h>
 #include <stdarg.h>
 #include <stdio.h>
@@ -104,6 +106,16 @@ int shell_read_line(struct shell *s, char *line, size_t capacity)
 
 int shell_split(char *line, char *argv[], int capacity)
 {
+    /* ciuki-run is a Windows/Run command line, not a POSIX shell line.
+     * Parse it once; the launch adapter transports words without rejoining. */
+    char first[64];
+    if (capacity < 1) return -1;
+    if (ssh_remote_first_word(line, first, sizeof(first)) && ssh_remote_same(first, "ciuki-run")) {
+        int n = fm_command_arguments(line, argv, (unsigned)capacity - 1);
+        if (n < 0) return -1;
+        argv[n] = NULL;
+        return n;
+    }
     int argc = 0;
     char *out = line, *p = line;
     while (*p) {

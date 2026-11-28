@@ -16235,20 +16235,25 @@
      ]
     },
     {
+     "name": "saver-command",
+     "check": "saver-lock",
+     "timeout": 120,
+     "wait": "^\\[console\\] sectest saver result=0$",
+     "note": "sectest asked SC_SCREENSAVE and the request was accepted. The request is posted (the kernel's screen command, as PostMessage of WM_SYSCOMMAND): sectest's line and the desktop's saver record come from two processes and may reach the serial log in either order (fx-b4inst: acceptance run a8bbc68e had the desktop's record first), so the record is the next step's, searched from this step's window"
+    },
+    {
      "name": "saver-start",
      "check": "saver-lock",
      "timeout": 120,
+     "since": "saver-command",
      "settle": 3,
-     "wait": [
-      "^\\[console\\] sectest saver result=0$",
-      "^\\[user \\d+\\] \\[desktop\\] saver start kind=\\d+ source=command$"
-     ],
+     "wait": "^\\[user \\d+\\] \\[desktop\\] saver start kind=\\d+ source=command$",
      "actions": [
       {
        "keys": "shift"
       }
      ],
-     "note": "a key dismisses the saver"
+     "note": "the desktop started the saver for that request (before or after sectest's line); a key dismisses the saver"
     },
     {
      "name": "saver-locked",

@@ -26,7 +26,8 @@
 5. The R300 3D engine model alone (tests/host/radeon_kms_r300_model_test.c):
    the three recorded r300 streams relocated as r300_cs_parse does and
    rendered, pixels checked against the GL scenes and the decoded clear.
---ubsan selects the UBSan-only tier; --compile-only stops after step 2."""
+--ubsan selects the UBSan-only tier; --compile-only stops after step 2;
+--skip-h1 runs every tier except the i386 host adapter (step 3)."""
 from pathlib import Path
 import hashlib
 import os
@@ -46,7 +47,7 @@ san = "undefined" if ubsan else "address,undefined"
 out = ROOT / "build/host" / ("radeon-kms-ubsan" if ubsan else "radeon-kms-sanitize")
 out.mkdir(parents=True, exist_ok=True)
 gen = recipe["generate"](ROOT / "build/host/radeon-kms-gen")
-ENV = dict(os.environ, ASAN_OPTIONS="detect_leaks=1", UBSAN_OPTIONS="print_stacktrace=1")
+ENV = dict(os.environ, ASAN_OPTIONS=os.environ.get("ASAN_OPTIONS", "detect_leaks=1"), UBSAN_OPTIONS="print_stacktrace=1")
 
 FIRMWARE = {"R300_cp.bin": "c3e2184fe221a1ee872075fef7e4a1e71860a7f87823801339d5be010d524fe5",
             "R420_cp.bin": "76ca2621fe624524e4c09f4b1e7f71ae84bce435abcb50cc8e52814f7b54ca14"}
@@ -182,15 +183,20 @@ def kernel_tier():
     combine_module with the trap bindings, the staged relocatable object
     with the owner), then the lane's structural checks on its results."""
     kdir = out / "kernel"
+    kdir.mkdir(parents=True, exist_ok=True)
+    build = runpy.run_path(str(ROOT / "scripts/build_kernel.py"))
+    run(["clang", *build["CFLAGS"], *unit_flags(PORT / "port.c"), *recipe["includes"](gen), "-c",
+         ROOT / "tests/host/radeon_kms_userptr_compile_test.c", "-o", kdir / "userptr-width.o"])
+    print("i686 USERPTR address width: above-4-GiB values preserved until validation PASS", flush=True)
     import contextlib
     import io
     log = io.StringIO()
     with contextlib.redirect_stdout(log):   # the build script echoes every command
-        st = runpy.run_path(str(ROOT / "scripts/build_kernel.py"))["stage_radeon_kms"](kdir)
+        st = build["stage_radeon_kms"](kdir)
     # Round 5: main()'s path, against the layer library built once for every
     # whole module (no second copy of the layer in the staged object).
     with contextlib.redirect_stdout(log):
-        shared = runpy.run_path(str(ROOT / "scripts/build_kernel.py"))["stage_radeon_kms"](
+        shared = build["stage_radeon_kms"](
             kdir / "on-library", (kdir / "linuxdrm.o", st["library"]))
     assert not shared["layer_objects"]
     on_library = {l.split()[-1] for l in nm(shared["staged"], "-u")}
@@ -476,5 +482,8 @@ if "--compile-only" in sys.argv:
 vram_tier()
 model_tier()
 display3d_tier()
-host_tier()
+if "--skip-h1" in sys.argv:
+    print("SKIP Radeon i386 host adapter: lead reruns outside sandbox", flush=True)
+else:
+    host_tier()
 print("test_radeon_kms: PASS")

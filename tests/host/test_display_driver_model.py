@@ -99,7 +99,7 @@ class DisplayDriverTests(unittest.TestCase):
         # are intentionally private to those recipes).
         recipe_paths = {node.value for node in ast.walk(builder)
                         if isinstance(node, ast.Constant) and isinstance(node.value, str)
-                        and re.fullmatch(r'drivers/video(/[^/]+)+/build\.py', node.value)}
+                        and re.fullmatch(r'drivers/video(/[^/]+)+/(?:build|ddx_build)\.py', node.value)}
         self.assertTrue({'drivers/video/vesa/build.py', 'drivers/video/s3virge/build.py'} <= recipe_paths)
         for path in sorted(recipe_paths):
             recipe = runpy.run_path(str(ROOT/'src/kernel'/path))
@@ -118,11 +118,15 @@ class DisplayDriverTests(unittest.TestCase):
         # fx-integfix6: the module sources are the build's own MODULES lists
         # (build_kernel.py), not every unit beside a module.c, so a unit of a
         # module family that no module links is never counted as built.
-        modules = runpy.run_path(str(ROOT/'scripts/build_kernel.py'))['MODULES']
+        build = runpy.run_path(str(ROOT/'scripts/build_kernel.py'))
+        modules = build['MODULES']
         module_sources = {rel for module in modules for rel in module['sources'] if rel.startswith('drivers/video/')}
         self.assertTrue(module_sources)
         for descriptor in (ROOT/'src/kernel/drivers/video').rglob('module.c'):
-            self.assertIn(descriptor.relative_to(ROOT/'src/kernel').as_posix(), module_sources)
+            # A private Linux module unit can have this name too (VIA).
+            # It belongs to its family's prebuilt recipe, while the Kmod
+            # descriptor itself is a direct family source.
+            self.assertIn(descriptor.relative_to(ROOT/'src/kernel').as_posix(), module_sources | set(sources))
         # fx-kmod integration admits the complete i740 owner and packages the
         # narrow ViRGE verifier. The i740 donor is historical/test-only; never
         # link both definitions of i740_driver into INTEL.CKM.
@@ -132,7 +136,10 @@ class DisplayDriverTests(unittest.TestCase):
         self.assertTrue({'drivers/video/i740/ddx.c', 'drivers/video/i740/owner.c',
                          'drivers/video/i740/platform.c'} <= by_name['INTEL.CKM'])
         self.assertIn('drivers/video/historical/s3v_verify.c', by_name['S3.CKM'])
-        self.assertEqual(set(sources) | module_sources | retired, expected)
+        # This alternative translation unit is intentionally absent when
+        # the production nouveau61/DDX operation table is linked.
+        optional = {'drivers/video/nv2d/nv61_absent.c'} if build['NOUVEAU61_LINK'] else set()
+        self.assertEqual(set(sources) | module_sources | retired | optional, expected)
         self.assertEqual(len(sources), len(set(sources)))
         # Recipe units are linked into their recipe's own combined object
         # (radeon_dri1.o, mach64_dri1.o, ...) under its own prefix.

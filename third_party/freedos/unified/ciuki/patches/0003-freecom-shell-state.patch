@@ -1,0 +1,148 @@
+--- a/include/batch.h
++++ b/include/batch.h
+@@ -54,5 +54,12 @@
+ extern struct bcontext *activeBatchContext(void);
+ char *find_arg_bc(struct bcontext const * const b, int n);
+ 
++/* CiukiDOS (patch 0003, 2026-11-27): the state the shell announces to the
++ * DOS VM monitor, see ciukiShellState() in shell/batch.c. */
++#define CIUKI_SHELL_BUSY	0	/* a command line was taken and runs */
++#define CIUKI_SHELL_PROMPT	1	/* waiting for an interactive command line */
++#define CIUKI_SHELL_BATCH	2	/* a batch file started or ended */
++void ciukiShellState(int state);
++
+ #define	find_arg(num)	find_arg_bc(activeBatchContext(), (num))
+ #define getArgCur(num)	find_arg_bc(bc, (num))
+--- a/shell/batch.c
++++ b/shell/batch.c
+@@ -74,11 +74,16 @@
+  *
+  * 1999/07/08 ska
+  * add: find_arg() returns a valid string for all, even negative indexes
++ *
++ * 2026/11/27 CiukiOS contributors (CiukiDOS patch 0003)
++ * add: ciukiShellState(): the shell announces its interactive prompt and
++ *	the start and end of every batch file to the DOS VM monitor
+  */
+ 
+ #include "../config.h"
+ 
+ #include <assert.h>
++#include <dos.h>
+ #include <io.h>
+ #include <fcntl.h>
+ #include <stdlib.h>
+@@ -86,6 +91,7 @@
+ #include <string.h>
+ 
+ #include <dfn.h>
++#include <portable.h>
+ 
+ #include "../include/command.h"
+ #include "../include/cmdline.h"
+@@ -105,6 +111,41 @@
+ unsigned int echo = 1;          /* The echo flag */
+ int tracemode = 0;              /* debug trace of scripts */
+ 
++
++/* CiukiDOS (patch 0003, 2026-11-27; this function is GPL-2.0-or-later,
++ * CiukiOS contributors).
++ *
++ * Tell the DOS VM monitor what the shell is doing. One shell serves a
++ * whole DOS session and the monitor cannot tell the shell's own prompt
++ * from PAUSE, a (Y/N) question or any other key wait inside a batch file:
++ * all of them are the same DOS character input call. Windows 98 closes a
++ * "Close on exit" window when the command it started has ended, never at
++ * a key wait of a batch; the monitor needs these three facts for that.
++ *
++ *	INT 2Fh  AX = C149h  BX = 4853h ("SH")  CX = 0002h
++ *	DH = state: 00h a command line was taken and runs
++ *	            01h the shell waits for an interactive command line
++ *	            02h a batch file started or ended
++ *	DL = number of batch files in progress (CALL nesting, 255 at most)
++ *
++ * No answer is used. Without the monitor nobody serves this multiplex
++ * number and the call returns with the registers unchanged.
++ */
++void ciukiShellState(int state)
++{	IREGS r;
++	struct bcontext *b;
++	unsigned depth = 0;
++
++	for(b = bc; b; b = b->prev)
++		if(b->bfnam && depth < 255)
++			++depth;
++
++	r.r_ax = 0xC149;
++	r.r_bx = 0x4853;
++	r.r_cx = 2;
++	r.r_dx = ((unsigned)state << 8) | depth;
++	intrpt(0x2F, &r);
++}
+ 
+ /* Returns a pointer to the n'th parameter of the current batch file.
+  * If no such parameter exists returns pointer to empty string.
+@@ -201,6 +242,7 @@
+   {
+     struct bcontext
+      *t = bc;
++    int wasfile = bc->bfnam != 0;	/* a batch file, not a FOR context */
+ 
+     if (bc->blabel)
+       error_bfile_no_such_label(bc->bfnam, bc->blabel);
+@@ -210,6 +252,9 @@
+     echo = bc->echo;            /* Preserve echo state across batch calls */
+     bc = bc->prev;
+     free(t);
++
++    if (wasfile)                /* CiukiDOS: this batch file has ended */
++      ciukiShellState(CIUKI_SHELL_BATCH);
+   }
+ 
+   if (!bc)                      /* Notify ^Break handler to cancel
+@@ -315,6 +360,8 @@
+   	exit_batch();		/* clear this erroreous batch context */
+   	return 1;
+   }
++
++  ciukiShellState(CIUKI_SHELL_BATCH);	/* CiukiDOS: a batch file starts */
+ 
+   return 0;
+ }
+--- a/shell/command.c
++++ b/shell/command.c
+@@ -799,7 +799,11 @@
+ 		/* Ensure the prompt starts at column #0 */
+ 		if(echo && (mywherex()>1))
+ 			outc('\n');
++		/* CiukiDOS (patch 0003): the DOS VM monitor learns that the
++			shell waits at its own prompt, and when it stops */
++		ciukiShellState(CIUKI_SHELL_PROMPT);
+       readcommand(ip = readline, MAX_INTERNAL_COMMAND_SIZE);
++		ciukiShellState(CIUKI_SHELL_BUSY);
+       tracemode = 0;          /* reset trace mode */
+       }
+     }
+--- a/shell/ver.c
++++ b/shell/ver.c
+@@ -29,6 +29,10 @@
+  * 2001/02/16 ska
+  * bugfix: VER (without option) displays too much information
+  * chg: using strings (except FreeCOM's own name)
++ *
++ * 2026/11/27 CiukiOS contributors (CiukiDOS patch 0003)
++ * chg: a fixed date in upstream format instead
++ *	of the compiler's __DATE__ and __TIME__ (reproducible binary)
+  */
+ 
+ #include "../config.h"
+@@ -54,8 +58,8 @@
+ #ifdef FEATURE_XMS_SWAP
+ 	" - XMS_Swap"
+ #endif
+ ;
+-static const char shelldate[] = __DATE__ " " __TIME__;
++static const char shelldate[] = "Nov 27 2026 00:00:00";
+ const char shellname[] = "FreeCom";
+ 
+ #if 0

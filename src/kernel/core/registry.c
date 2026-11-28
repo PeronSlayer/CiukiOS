@@ -746,7 +746,30 @@ __attribute__((no_stack_protector)) void registry_init(void)
 /* PCI 3.0 2.2.6 / ICH3-M 5.7.4.7-9: each level INTx member clears its
  * device-local source before trap.c's single EOI, with IF clear. A bounded
  * pass needs no PIC mask write. Only deferral/quarantine masks before EOI;
- * a healthy worker continuation unmasks once afterwards (usb-contract.md). */
+ * a healthy worker continuation unmasks once afterwards (usb-contract.md).
+ *
+ * fx-irqchain (docs/design/irq-continuations.md). A pass that cannot finish
+ * in the interrupt masks the line and hands the rest to the thread, as a
+ * Linux threaded handler on a oneshot line: every action of a shared line
+ * runs (kernel/irq/handle.c v6.12 __handle_irq_event_percpu,
+ * for_each_action_of_desc), the thread is asked for with a bit that is
+ * either set now or was already set (__irq_wake_thread: test_and_set_bit
+ * (IRQTF_RUNTHREAD), then wake_up_process; no failure path), the line stays
+ * masked while a thread owes its turn (kernel/irq/chip.c cond_unmask_irq:
+ * !desc->threads_oneshot) and the thread unmasks when it is done
+ * (kernel/irq/manage.c irq_finalize_oneshot -> unmask_threaded_irq). A line
+ * is disabled only by the unhandled-interrupt detector (kernel/irq/
+ * spurious.c note_interrupt), never because the deferral ran out of room;
+ * Windows queues the device's own DPC object, refused only when it is
+ * already queued (KeInsertQueueDpc, WdfDpcEnqueue). The continuation was a
+ * work-ring entry here, and a ring holding 64 other entries quarantined the
+ * line and every member's lease (a USB controller, the NIC and the audio
+ * device on it, until the next boot). It is one latch per line (work.h
+ * kwork_latch_raise): chain_latch[irq] carries chain_resume. The detached
+ * members' report, also a ring entry whose refusal waited for a pass that an
+ * idle line never makes, is detach_latch[irq]. Quarantine of a line remains
+ * for the unclaimed-pass detector (chain_finish) and a corrupt member
+ * record (chain_service). */
 struct irq_member {
     irq_chain_handler_t handler;
     char owner[OWNER_BYTES];            /* copy, KM10.7.1 rule 1 */
@@ -759,7 +782,7 @@ struct irq_chain {
     struct irq_member members[IRQ_CHAIN_MAX];
     struct irq_chain_stats stats;
     unsigned next;
-    bool servicing, claimed, pending, report, masked, detach_queued, budget_smi;
+    bool servicing, claimed, pending, report, masked, budget_smi;
     int executing_slot;
     char budget_owner[32];
     char detached[IRQ_CHAIN_MAX][32];
@@ -767,6 +790,14 @@ struct irq_chain {
     uint32_t budget_site;
 };
 static struct irq_chain *chains;
+/* fx-irqchain: the line's continuation and its detach report (header above).
+ * Static storage; the callbacks are set by irq_chain_add at the line's first
+ * member, before its handler is published. A static initialiser would make
+ * every unit that includes this file link the whole chain through these two
+ * arrays. Both are raised only for a line that has, or had, a member. */
+static struct kwork_latch chain_latch[16], detach_latch[16];
+static void chain_resume(void *arg);
+static void chain_detached_report(void *arg);
 int registry_buffers_reserve(void)
 {
     if (res) return 0;
@@ -901,12 +932,9 @@ static void chain_detached_report(void *arg)
     if (!chains) return;
     unsigned irq = (unsigned)(uintptr_t)arg;
     struct irq_chain *c = &chains[irq];
-    uint32_t f = irq_save();
-    c->detach_queued = false;
-    irq_restore(f);
     for (unsigned i = 0; i < IRQ_CHAIN_MAX; i++) {
         char owner[32];
-        f = irq_save();
+        uint32_t f = irq_save();
         memcpy(owner, c->detached[i], sizeof(owner));
         c->detached[i][0] = 0;
         irq_restore(f);
@@ -933,12 +961,10 @@ static void chain_detach(unsigned irq, unsigned slot)
     m->handler = 0;
     m->owner[0] = 0;
     c->stats.participants--;
-    /* Reporting never changes the PIC transaction. On a full work ring the
-     * retained names are retried by the next pass/continuation. */
-    /* A callback must not consume the final work slot with a log before
-     * this pass has reserved its required continuation. */
-    if (!c->servicing && !c->detach_queued)
-        c->detach_queued = kwork_queue(chain_detached_report, (void *)(uintptr_t)irq);
+    /* Reporting never changes the PIC transaction. The request is the
+     * line's latch (fx-irqchain): any context, never refused, no slot taken
+     * from the pass's own continuation; the name is the level it reads. */
+    kwork_latch_raise(&detach_latch[irq]);
 }
 
 static void chain_quarantine(unsigned irq)
@@ -1087,9 +1113,6 @@ static void chain_irq(struct trap_frame *tf)
     struct irq_chain *c = &chains[irq];
     if (c->stats.quarantined || c->stats.deferred)
         return;
-    for (unsigned i = 0; i < IRQ_CHAIN_MAX; i++)
-        if (c->detached[i][0] && !c->detach_queued)
-            c->detach_queued = kwork_queue(chain_detached_report, (void *)(uintptr_t)irq);
     c->stats.passes++;
     c->next = 0;
     c->claimed = false;
@@ -1097,18 +1120,15 @@ static void chain_irq(struct trap_frame *tf)
     chain_service(irq, true);
     if (c->next == IRQ_CHAIN_MAX)
         chain_finish(irq);
-    if (c->next == IRQ_CHAIN_MAX && !c->stats.quarantined && !c->budget_owner[0]) {
-        for (unsigned i = 0; i < IRQ_CHAIN_MAX; i++)
-            if (c->detached[i][0] && !c->detach_queued)
-                c->detach_queued = kwork_queue(chain_detached_report, (void *)(uintptr_t)irq);
+    if (c->next == IRQ_CHAIN_MAX && !c->stats.quarantined && !c->budget_owner[0])
         return;                         /* source acknowledged; dispatcher EOI suffices */
-    }
     chain_mask(irq);                     /* defer remaining work/logging past EOI */
     c->stats.deferred = true;
-    if (!kwork_queue(chain_resume, (void *)(uintptr_t)irq)) {
-        c->stats.deferred = false;
-        chain_quarantine(irq);          /* no unsafe unmask when the ring is full */
-    }
+    /* fx-irqchain: never refused. deferred is set and the latch raised in
+     * this one IF=0 section; chain_resume starts after it, finishes the
+     * pass and unmasks. While deferred is set this handler returns above, so
+     * the latch is raised once per deferral. */
+    kwork_latch_raise(&chain_latch[irq]);
 }
 
 int irq_chain_add(unsigned irq, irq_chain_handler_t handler, const char *owner)
@@ -1141,6 +1161,10 @@ int irq_chain_add(unsigned irq, irq_chain_handler_t handler, const char *owner)
     if (c->stats.quarantined || res[h].state != RS_ACTIVE) {
         irq_restore(f);
         return -EINVAL;
+    }
+    if (!chain_latch[irq].fn) {          /* once per line; never a raised latch */
+        chain_latch[irq] = (struct kwork_latch)KWORK_LATCH(chain_resume, (void *)(uintptr_t)irq);
+        detach_latch[irq] = (struct kwork_latch)KWORK_LATCH(chain_detached_report, (void *)(uintptr_t)irq);
     }
     for (unsigned i = 0; i < IRQ_CHAIN_MAX; i++) {
         if (c->members[i].handler || c->detached[i][0])

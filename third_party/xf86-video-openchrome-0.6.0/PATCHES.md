@@ -39,6 +39,9 @@ verifies that inventory and every generated C/header compilation view.
 
 The shared service implementation and outstanding runtime obligations are
 documented in `docs/design/openchrome-ddx-port.md` and the lane report.
+
+The separate fx-viadrm DRI1 master compilation is documented below; it does
+not change the non-DRI X server profile described in items 1 and 6.
 7. Generated `via_regs.h`: VIASETREG/VIAGETREG retain their 32-bit width,
    offset and value but use shared MMIO_OUT32/MMIO_IN32. This is necessary
    for platform bounds and shared wait supervision; direct dereferences
@@ -223,3 +226,23 @@ documented in `docs/design/openchrome-ddx-port.md` and the lane report.
     Private `viaNativeHandoffIdle` exposes the same checked full-engine idle
     predicate for future `idle_2d` boundary wiring. It refuses a foreign
     screen/state and does not register supported_3d or admit the port.
+
+29. fx-viadrm Round 2 separately compiles the complete, unchanged release
+    `upstream/src/via_dri.c` in
+    `src/kernel/drivers/video/unichrome/via_drm/ddx.c`, with HAVE_DRI and the
+    shared Xorg 1.7.7 headers. The wrapper binds its libdrm command, IRQ,
+    AGP allocation/binding/map calls to the same UNICHROM.CKM master and
+    shared kernel platform. It redirects logging/errno and allocators at
+    the include boundary. It initializes the original VIARec/DRIInfoRec
+    with measured framebuffer bounds and calls the release's kernel,
+    IRQ and ring initialization/cleanup functions. The release's 32 MiB
+    AGP allocation includes its final 2 MiB ring; its public map excludes
+    that ring. The copied DRM service supplies client admission instead
+    of invoking X protocol/GLX screen registration. All source functions
+    are compiled; the relocatable link retains the master call graph and
+    localizes every symbol except `uc_via_master_*`. Host tests audit
+    external symbols against the VIA module, full family and Mesa library.
+    No release source or register sequence is modified. The shared header
+    additions `xf86Priv.h` and the two EXT GLX visual aliases resolve server
+    vocabulary once in xddx. This does not activate the separate X video
+    DRI/XvMC frontend; libchromeXvMC is conditional on that frontend's use.

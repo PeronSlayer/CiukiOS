@@ -161,7 +161,9 @@ static void key(unsigned code)
 }
 static void point(int32_t x, int32_t y)
 {
-    struct ciuki_input_event e = {.type = CIUKI_INPUT_MOTION, .value = x - d->mouse_x, .value2 = y - d->mouse_y, .monotonic_ns = now};
+    /* This helper takes screen pixels, as MouseKeys does, not mouse counts. */
+    struct ciuki_input_event e = {.type = CIUKI_INPUT_MOTION, .source = DESK_ACCESS_SOURCE,
+                                .value = x - d->mouse_x, .value2 = y - d->mouse_y, .monotonic_ns = now};
     desk_input(d, &e); pump();
 }
 static void click(int32_t x, int32_t y)

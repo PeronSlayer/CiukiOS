@@ -430,6 +430,15 @@ struct desk_client {
     int slot_tier;   /* DESK_SLOT_*: the tier this slot was taken at (quota accounting) */
     uint32_t pid, serial, version, window_id;
     uint32_t minor, resize_serial, applied_serial;
+    /* fx-w32resize: a Win32 window's move/size loop the desktop tracks
+     * (DESK_V3_SIZEMOVE). v3_sizemove: the loop runs and its proposals are
+     * paced; v3_cfg_*: the last CONFIGURE sent (serial, unscaled content
+     * size), v3_cfg_inflight its serial while unacknowledged, v3_cfg_owed a
+     * newer proposal waiting for that ACK; sm_*: the loop's record. */
+    int v3_sizemove, v3_cfg_owed;
+    uint32_t v3_cfg_serial, v3_cfg_w, v3_cfg_h, v3_cfg_inflight;
+    uint32_t sm_edge, sm_flags, sm_proposals, sm_sent, sm_held, sm_coalesced, sm_acked, sm_late_resizes;
+    uint64_t sm_begin_ns, sm_sent_ns, sm_lag_max_ns;
     uint32_t min_width, min_height, max_width, max_height, step_width, step_height;
     uint64_t ping_sent_ns, next_ping_ns, order;
     uint64_t task_order; /* stable creation order; activation changes only order */
@@ -512,7 +521,7 @@ int desk_program_insert(struct desk_program *, unsigned *, const char *, const u
  * (console_bridge_desktop.c); serial is the bridge's token, the outcome goes
  * back to the SSH client (desk_console_bridge_completed). */
 enum { DESK_LAUNCH_SHELL, DESK_LAUNCH_RUN, DESK_LAUNCH_GAME, DESK_LAUNCH_AUTOPLAY, DESK_LAUNCH_CLIENT, DESK_LAUNCH_SCHEDULE, DESK_LAUNCH_STARTUP,
-       DESK_LAUNCH_BRIDGE };
+       DESK_LAUNCH_BRIDGE, DESK_LAUNCH_LOGON };
 /* fx-xprocwin round 3: or'ed into the origin a queued launch gives the Win32
  * launcher (desk_w32_launch_origin strips it): the program that asked for
  * the launch could not set the foreground, so the process started for it
@@ -853,6 +862,7 @@ struct desk_fg_chain {
     int input_alive;                  /* the process of the last press still runs */
 };
 struct desktop {
+    struct desk_thread_inputs *thread_inputs;
     int console_dirty;
     /* fx-notify: the background print spooler's notification channel
      * (desktop end; spool_channel_open says it is valid). */
@@ -891,6 +901,10 @@ struct desktop {
     unsigned v3_restoring, v3_restore_reported;
     unsigned v3_revoke_attempts; /* state 2: timed retry; state 3: restore refused */
     unsigned v3_revoke_failures; /* hard failures; preparation refusals do not consume this budget */
+    /* fx-wormsupd12u: the revoke in progress is the holder's own release
+     * while its application keeps the focus (a mode change, RestoreDisplayMode):
+     * its capture, relative and hidden pointer stay with it (client.c). */
+    unsigned v3_revoke_keep_pointer;
     uint64_t v3_revoke_after;
     uint32_t v3_restore_watchdog_ms, v3_restore_watchdog_pending, v3_restore_watchdog_reported;
     void (*v3_lease_poll)(struct desktop *);
@@ -996,6 +1010,7 @@ struct desktop {
     int v3_outline_window; /* slot + 1; cleared on disconnect */
     struct desk_box v3_outline;
     int keyboard_geometry;       /* 1 move, 2 size; drag identifies the window */
+    int v3_sizemove_slot;        /* fx-w32resize: slot + 1 of the Win32 window in a move/size loop */
     int geometry_zoomed;
     struct desk_box geometry_restore;
     unsigned cascade;
@@ -1836,6 +1851,8 @@ int desk_recovery_startup_allowed(const struct desktop *);
 void desk_launch_origin(struct desktop *, unsigned origin, const char *label);
 int desk_autoplay_present_blocked(const struct desktop *, const struct desk_client *);
 void desk_background(struct desktop *, int index);
+void desk_logon_launched(struct desktop *,const struct desk_launch_request *,const char *,int) __attribute__((weak));
+void desk_logon_exited(struct desktop *,uint32_t,int) __attribute__((weak));
 void desk_launch_completed(struct desktop *, const struct desk_launch_request *, const char *name, int result);
 /* fx-bc-dospipe: the DOS Box of a DOS_PIPE request started as pid in
  * children[child]; and the native-path launch of that DOS Box in pipe mode
@@ -1894,6 +1911,12 @@ void desk_v3_revoke(struct desktop *);
 void desk_display_recovery_poll(struct desktop *);
 int desk_display_retry(struct desktop *);
 void desk_v3_pointer_release(struct desktop *);
+int desk_pointer_shared_with_focus(const struct desktop *);   /* fx-deskfocus round 2 */
+void desk_pointer_sharing_changed(struct desktop *, int was_shared);
+int desk_pointer_input_foreground(const struct desktop *, int);   /* fx-deskfocus round 3 */
+int desk_pointer_same_input(const struct desktop *, int, int);
+void desk_pointer_wake(struct desktop *);
+int desk_same_app_thread(const struct desktop *, int, int);
 void desk_v3_restack(struct desktop *);
 void desk_native_flags(struct desktop *, int, unsigned);
 void desk_taskbar_raise(struct desktop *);
@@ -2159,6 +2182,20 @@ void desk_animation_retarget(struct desktop *, struct desk_box to);
 #define DESK_OPEN_PLACEHOLDER_NS 3000000000ull
 void desk_move(struct desktop *, int index, int32_t x, int32_t y);
 void desk_resize(struct desktop *, int index, struct desk_box frame);
+/* fx-w32resize: the frame desk_resize would give the window (limits, steps,
+ * work area, the tracked edge's opposite side kept) without applying it: the
+ * outline of a size drag without "Show window contents while dragging". */
+struct desk_box desk_resize_proposal(struct desktop *, int index, struct desk_box frame);
+/* fx-w32resize: a Win32 window's move/size loop (DESK_V3_SIZEMOVE). begin:
+ * edge 0 moves, 1..8 is the WMSZ_ edge; flags DESK_SIZEMOVE_*. end: sends the
+ * waiting proposal (full drag accepted) and DESK_SIZEMOVE_END; the caller
+ * places the window after it when the outline was shown or the loop was
+ * cancelled. No effect on other windows. */
+void desk_sizemove_begin(struct desktop *, int index, unsigned edge, unsigned flags);
+void desk_sizemove_end(struct desktop *, int index, int cancelled, int outline);
+void desk_sizemove_sweep(struct desktop *);
+/* DESK_EDGE_* bits to the WMSZ_ edge (1 left ... 8 bottom right). */
+unsigned desk_wmsz_edge(unsigned edges);
 enum { DESK_DISPLAY_NO_FRAME, DESK_DISPLAY_COMPLETE_FRAME, DESK_DISPLAY_PREVIEW_FRAME };
 void desk_display_start_recover(struct desktop *);
 int desk_display_frame_commit(struct desktop *, int redraw_result);

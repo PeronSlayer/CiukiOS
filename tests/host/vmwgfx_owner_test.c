@@ -48,6 +48,8 @@ int linuxdrm_open(struct linuxdrm_device *d, uint32_t pid, int render, struct li
     return 0;
 }
 int linuxdrm_close(struct linuxdrm_file *f) { CHECK(f); closes++; return 0; }
+int linuxdrm_device_held(const struct linuxdrm_device *d)
+{ CHECK(d == (const struct linuxdrm_device *)&layer_device); return 0; }
 int linuxdrm_ioctl(struct linuxdrm_file *f, uint32_t cmd, void *argument, uint32_t bytes, linuxdrm_u64 address,
                    const struct linuxdrm_user *user)
 {
@@ -86,7 +88,7 @@ int linuxdrm_map_pages(struct linuxdrm_mapping *m, uint32_t first, uint32_t coun
 int linuxdrm_unmap(struct linuxdrm_mapping *m) { CHECK(m == (void *)&layer_mapping && maps_live); maps_live--; return 0; }
 int linuxdrm_bo_vmap(struct linuxdrm_file *f, uint32_t handle, struct linuxdrm_bo_view *v)
 { (void)f; (void)handle; (void)v; CHECK(0); return -ENOENT; }
-void linuxdrm_bo_vunmap(struct linuxdrm_file *f, struct linuxdrm_bo_view *v) { (void)f; (void)v; CHECK(0); }
+int linuxdrm_bo_vunmap(struct linuxdrm_file *f, struct linuxdrm_bo_view *v) { (void)f; (void)v; CHECK(0); return -5; }
 static int map_client(void *ctx, struct linuxdrm_ciuki_map *m, uint32_t pages, uint32_t prot, uint32_t *address,
                       void **cookie)
 {

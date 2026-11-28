@@ -9,6 +9,34 @@ msgstr ""
 "Content-Transfer-Encoding: 8bit\n"
 "Plural-Forms: nplurals=2; plural=(n != 1);\n"
 
+#: sdk/netsurf/port/autodial_chrome.inc
+msgid "The Dial-Up Networking connection failed or was cancelled."
+msgstr "La connessione di accesso remoto non è riuscita o è stata annullata."
+
+#: sdk/netsurf/port/autodial_chrome.inc
+msgid "Connect"
+msgstr "Connetti"
+
+#: sdk/netsurf/port/autodial_chrome.inc
+msgid "Work Offline"
+msgstr "Non in linea"
+
+#: sdk/netsurf/port/autodial_chrome.inc sdk/netsurf/port/chrome.c
+msgid "Cancel"
+msgstr "Annulla"
+
+#: sdk/netsurf/port/autodial_chrome.inc
+msgid "Dial-Up Connection"
+msgstr "Connessione di accesso remoto"
+
+#: sdk/netsurf/port/autodial_chrome.inc
+msgid "Password for the selected Dial-Up connection:"
+msgstr "Password per la connessione di accesso remoto selezionata:"
+
+#: sdk/netsurf/port/autodial_chrome.inc
+msgid "Connecting..."
+msgstr "Connessione in corso..."
+
 #: sdk/netsurf/port/chrome.c
 msgid "Proxy authentication"
 msgstr "Autenticazione proxy"
@@ -264,10 +292,6 @@ msgid "Delete"
 msgstr "Elimina"
 
 #: sdk/netsurf/port/chrome.c
-msgid "Cancel"
-msgstr "Annulla"
-
-#: sdk/netsurf/port/chrome.c
 #, c-format
 msgid "Send the file \"%s\" to the Recycle Bin?"
 msgstr "Spostare il file \"%s\" nel Cestino?"
@@ -363,12 +387,20 @@ msgid "Download cancelled."
 msgstr "Download annullato."
 
 #: sdk/netsurf/port/chrome.c
+msgid "Unable to record this page in history."
+msgstr "Impossibile registrare questa pagina nella cronologia."
+
+#: sdk/netsurf/port/chrome.c
 msgid "Unable to reload this address."
 msgstr "Impossibile ricaricare questo indirizzo."
 
 #: sdk/netsurf/port/chrome.c
-msgid "Unable to record this page in history."
-msgstr "Impossibile registrare questa pagina nella cronologia."
+msgid "Working Offline. Ctrl+Shift+O returns online."
+msgstr "Non in linea. Ctrl+Maiusc+O ripristina la modalità in linea."
+
+#: sdk/netsurf/port/chrome.c
+msgid "Working Online."
+msgstr "In linea."
 
 #: sdk/netsurf/port/chrome.c
 msgid "Open local page"
@@ -867,8 +899,32 @@ msgid "Unable to allocate HTTP request URL."
 msgstr "Memoria insufficiente per l'URL della richiesta HTTP."
 
 #: sdk/netsurf/port/fetch_ciuki.c
+msgid "This document is not available offline."
+msgstr "Questo documento non è disponibile non in linea."
+
+#: sdk/netsurf/port/fetch_ciuki.c
+msgid "The connection was cancelled."
+msgstr "La connessione è stata annullata."
+
+#: sdk/netsurf/port/fetch_ciuki.c
+msgid "Automatic proxy configuration failed."
+msgstr "Configurazione automatica del proxy non riuscita."
+
+#: sdk/netsurf/port/fetch_ciuki.c
+msgid "Unable to allocate the proxy request."
+msgstr "Impossibile allocare la richiesta al proxy."
+
+#: sdk/netsurf/port/fetch_ciuki.c
+msgid "Unable to allocate the next proxy request."
+msgstr "Impossibile allocare la richiesta successiva al proxy."
+
+#: sdk/netsurf/port/fetch_ciuki.c
 msgid "Content Advisor refused this page's rating or missing rating."
 msgstr "Contenuto controllato ha rifiutato la classificazione di questa pagina o la sua assenza."
+
+#: sdk/netsurf/port/fetch_policy.inc
+msgid "The offline copy is damaged or unavailable."
+msgstr "La copia non in linea è danneggiata o non disponibile."
 
 #: sdk/netsurf/port/file_fetch.inc
 msgid "Unable to allocate a file read buffer"

@@ -61,6 +61,13 @@ class LeaseInputTests(unittest.TestCase):
         self.assertIn('lease input: PASS fx-wormsmouse with fx-sclat', result.stdout)
         # fx-wormsmouse round 3: cursor-delivery statistics only after a successful copy.
         self.assertIn('lease input: PASS fx-wormsmouse round 3 delivery statistics', result.stdout)
+        # fx-w32wake round 2: the route's Win32 wake through the production work
+        # queue (core/work.c) with its ring forced full.
+        self.assertIn('lease input: PASS fx-w32wake round 2 (work ring full', result.stdout)
+        # fx-w32wake round 3: the PS/2 interrupt's hand-off (drivers/i8042.c
+        # input_irq -> input_work) through the same queue, ring forced full.
+        self.assertIn('lease input: PASS fx-w32wake round 3 (PS/2 hand-off with the work ring full', result.stdout)
+        self.assertIn(', 0 failures', result.stdout)
 
     def test_desktop_lease_turn(self):
         """fx-scperf round 3: the desktop's loop (desktop.c main, no host

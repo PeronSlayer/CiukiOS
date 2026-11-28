@@ -227,7 +227,10 @@ _Static_assert(sizeof(proc_list_buffer) == CIUKI_PROC_LIST_MIN + CIUKI_PROCESS_M
  * (CIUKI_PROC_LIST_SESSIONS, abi.h); built from the same snapshot. */
 static struct proc_session_backing {
     struct ciuki_proc_system system;
-    struct ciuki_proc_session_record records[CIUKI_PROCESS_MAX];
+    union {
+        struct ciuki_proc_session_record records[CIUKI_PROCESS_MAX];
+        struct ciuki_proc_creator_record creators[CIUKI_PROCESS_MAX];   /* fx-b2acc: CIUKI_PROC_LIST_CREATORS */
+    };
 } *proc_session_storage;
 #define proc_session_buffer (*proc_session_storage)
 int process_snapshot_buffers_reserve(void)
@@ -241,14 +244,18 @@ int proc_list(uint32_t buffer, uint32_t bytes) { return proc_list_flags(buffer, 
 int proc_list_flags(uint32_t buffer, uint32_t bytes, uint32_t flags)
 {
     struct process *p = proc_current();
-    if (bytes < CIUKI_PROC_LIST_MIN || bytes > CIUKI_PROC_LIST_MAX || (flags & ~CIUKI_PROC_LIST_SESSIONS))
+    if (bytes < CIUKI_PROC_LIST_MIN || bytes > CIUKI_PROC_LIST_MAX ||
+        (flags & ~(CIUKI_PROC_LIST_SESSIONS | CIUKI_PROC_LIST_CREATORS)))
         return -EINVAL;
     if (!p || buffer > UINT32_MAX - bytes || !ua_range(p->memory, buffer, bytes, PROT_READ | PROT_WRITE))
         return -EFAULT;
     if (!proc_list_storage || !proc_session_storage) return -ENOMEM;
-    bool sessions = flags & CIUKI_PROC_LIST_SESSIONS;
+    /* fx-b2acc: the creator layout carries the session fields too. */
+    bool creators = flags & CIUKI_PROC_LIST_CREATORS;
+    bool sessions = !creators && (flags & CIUKI_PROC_LIST_SESSIONS);
     uint32_t capacity = (bytes - sizeof(struct ciuki_proc_system)) /
-        (sessions ? sizeof(struct ciuki_proc_session_record) : sizeof(struct ciuki_proc_record));
+        (creators ? sizeof(struct ciuki_proc_creator_record) :
+         sessions ? sizeof(struct ciuki_proc_session_record) : sizeof(struct ciuki_proc_record));
     if (capacity > CIUKI_PROCESS_MAX)
         capacity = CIUKI_PROCESS_MAX;
     struct ciuki_proc_system *sys = &proc_list_buffer.system;
@@ -265,6 +272,23 @@ int proc_list_flags(uint32_t buffer, uint32_t bytes, uint32_t flags)
         .disk_read_kib = &g_blk_read_bytes ? (uint32_t)(g_blk_read_bytes >> 10) : 0,
         .disk_write_kib = &g_blk_write_bytes ? (uint32_t)(g_blk_write_bytes >> 10) : 0 };
     irq_restore(irq);
+    if (creators) {
+        /* As below: no scheduling point since the snapshot. */
+        proc_session_buffer.system = *sys;
+        for (unsigned i = 0; i < records; i++) {
+            struct ciuki_proc_creator_record *r = &proc_session_buffer.creators[i];
+            memset(r, 0, sizeof(*r));
+            memcpy(r, &proc_list_buffer.records[i], sizeof(proc_list_buffer.records[i]));
+            r->version = CIUKI_PROC_CREATOR_VERSION; r->size = sizeof(*r);
+            struct process *q = proc_find(r->pid);
+            uint32_t kind = 0;
+            r->session_id = q && security_process_session ? security_process_session(q, &kind) : 0;
+            r->session_kind = kind;
+            if (q) memcpy(r->creators, q->creators, sizeof(r->creators));
+        }
+        int err = copy_to_user(buffer, &proc_session_buffer, sizeof(*sys) + records * sizeof(struct ciuki_proc_creator_record));
+        return err ? err : (int)records;
+    }
     if (sessions) {
         /* No scheduling point since the snapshot: every listed PID still
          * names the same process. */

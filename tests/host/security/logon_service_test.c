@@ -196,9 +196,9 @@ static int l_scan(void *ctx,unsigned action,uint32_t *state,uint32_t *percent,in
     return 0;
 }
 static int l_scan_schedule(void *ctx) { (void)ctx; scan_schedules++; return scan_schedule_error; }
-static const struct lgn_sys logon_sys = { &logon_bind, b_security, b_send, b_recv, b_close, l_wait, b_now,
+static struct lgn_sys logon_sys = { &logon_bind, b_security, b_send, b_recv, b_close, l_wait, b_now,
                                           l_boot_flags, l_power, l_pids, l_log, l_resumes, l_power_query, l_recovery_blocked,
-                                          l_netbios_preload, l_volume_readonly, l_scan, l_scan_schedule };
+                                          l_netbios_preload, l_volume_readonly, l_scan, l_scan_schedule, NULL };
 static struct lgn logon;
 static struct process *logon_p, *ui_p, *account_p;
 
@@ -1586,6 +1586,30 @@ static void scenario_restart(void)
     puts("H10 LOGON restart: session adopted locked, empty-password unlock refused for the blank owner, confirmed end of session returns to Welcome PASS");
 }
 
+static int domain_bind_released,domain_fence;static unsigned domain_bind_calls;
+bool network_logon_ready(uint32_t session) {CHECK(session);return !domain_fence;}
+static int domain_bind_fixture(void *ctx,uint32_t uid,uint32_t session,uint64_t attempt)
+{
+    CHECK(ctx==&logon_bind && uid==1000 && session==logon.session.id && attempt);
+    struct ciuki_credential c;CHECK(!security_session_credential(session,&c) && c.uid==uid);
+    CHECK(!logon.session.launch[0].state && !logon.session.launch[1].state);domain_bind_calls++;
+    return domain_bind_released ? 0 : -EAGAIN;
+}
+static void scenario_network_logon(void)
+{
+    logon_sys.network_bind=domain_bind_fixture;domain_fence=1;
+    boot(1);RUN_UNTIL(logon.session.phase==LGN_NETWORK && domain_bind_calls>2,4000);
+    struct lgn_state st=state();CHECK(st.mode==LGN_MODE_LOADING && gate_trusted());
+    CHECK(!logon.session.launch[0].state && !logon.session.launch[1].state);
+    domain_bind_released=1;
+    RUN_UNTIL(logon.session.phase==LGN_POLL && logon.session.launch[0].state==2,4000);
+    for(unsigned i=0;i<100;i++)world();
+    CHECK(logon.session.phase==LGN_POLL && gate_trusted());
+    domain_fence=0;active();CHECK(desktop_credential()->uid==1000);
+    CHECK(desk_event(LGN_NOTICE_LOGOFF).action==LGN_ACT_NONE);desktop_exit();welcome();
+    puts("H10 domain logon: ACCOUNT attempt bound to actual uid/session off coordinator, UI answers while pending, synchronous script fence waits without failing launch, user activation and logoff PASS");
+}
+
 /* --- sec-user-04 block: H12 scenarios (test_account_controls.py builds this
  * harness with -DCIUKI_H12_ACCOUNTS and the Control Panel's client). --- */
 #ifdef CIUKI_H12_ACCOUNTS
@@ -1613,7 +1637,9 @@ int main(int argc, char **argv)
     else if (!strcmp(argv[1], "attention-restore")) scenario_attention_restore();
     else
 #endif
-    if (!strcmp(argv[1], "ready")) scenario_ready();
+    if (!strcmp(argv[1], "network-logon")) scenario_network_logon();
+    else if (!strcmp(argv[1], "network-safe")) {logon_sys.network_bind=domain_bind_fixture;scenario_safe();CHECK(!domain_bind_calls);}
+    else if (!strcmp(argv[1], "ready")) scenario_ready();
     else if (!strcmp(argv[1], "setup")) scenario_setup();
     else if (!strcmp(argv[1], "power-stopped-off")) scenario_power_terminal(CIUKI_POWER_STOPPED, LGN_EVENT_SHUTDOWN);
     else if (!strcmp(argv[1], "power-stopped-restart")) scenario_power_terminal(CIUKI_POWER_STOPPED, LGN_EVENT_RESTART);

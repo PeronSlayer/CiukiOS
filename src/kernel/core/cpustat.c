@@ -676,8 +676,14 @@ static void cpu_emit(void)
     klog_periodic("[cpu] irqwork max_us=%u owner=%s site=%08x section=%s",
         timing.critical_work_us, timing.work_owner[0] ? timing.work_owner : "none", timing.work_site,
         timing.work_section ? timing.work_section : "none");
+    /* coalesced: requests that found their work already pending. Since
+     * fx-w32wake and fx-irqchain several per-event requests (PS/2 bytes, the
+     * COM continuation, the timer service at every tick) are latches, whose
+     * folds work.c counts apart; the record keeps its meaning by adding
+     * them (the trial analyses read this number per millisecond). */
     klog_periodic("[cpu] deferred max_turn_us=%llu max_service_us=%llu coalesced=%llu turn_violations=%llu service_violations=%llu",
-        work.max_run_us, work.max_service_us, work.coalesced, work.budget_violations, work.service_violations);
+        work.max_run_us, work.max_service_us, work.coalesced + work.latch_coalesced, work.budget_violations,
+        work.service_violations);
     klog_periodic("[kernel] pic_mask writes=%u out_max_us=%u",
         timing.pic_mask_writes, timing.pic_mask_out_max_us);
     klog_periodic("[kernel] long_paths serial_spin_ms=0 serial_drop=%u console_repaint_ms=%u bootlog_drain_ms=%u bootlog_queued=%u elf_load_ms=%u zero_pages_ms=%u work_max_us=%llu",

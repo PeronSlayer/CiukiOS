@@ -317,6 +317,11 @@ static const struct linuxdrm_module nv61_module = {
     .probe = nv61_probe,
     .remove = nv61_remove,
 };
+static const struct linuxdrm_module nv61_display_module = {
+    .name = "nouveau", .family = NV61_FAMILY_NV30,
+    .services = LINUXDRM_SVC_GEM | LINUXDRM_SVC_FENCE | LINUXDRM_SVC_TTM | LINUXDRM_SVC_IRQ | LINUXDRM_SVC_KMS,
+    .kms = LINUXDRM_KMS_PROVIDER, .probe = nv61_probe, .remove = nv61_remove,
+};
 
 static int run_module_init(void *arg)
 {
@@ -356,8 +361,8 @@ static int release_gpu_hold(void *arg)
     return 0;
 }
 
-int nv61_bind(const struct nv61_io *io, const struct nv61_config *cfg, const struct linuxdrm_owner *owner,
-              struct nv61 **out)
+static int bind_module(const struct nv61_io *io, const struct nv61_config *cfg, const struct linuxdrm_owner *owner,
+                        struct nv61 **out, const struct linuxdrm_module *module)
 {
     struct nv61 *nv = &instance;
     int ret;
@@ -403,7 +408,7 @@ int nv61_bind(const struct nv61_io *io, const struct nv61_config *cfg, const str
         ciuki_nv61_env = NULL;
         return registered;
     }
-    ret = linuxdrm_bind(&nv61_module, owner, &nv->ldev);
+    ret = linuxdrm_bind(module, owner, &nv->ldev);
     if (ret) {
         ciuki_nv61_env = NULL;
         return ret;
@@ -422,6 +427,13 @@ int nv61_bind(const struct nv61_io *io, const struct nv61_config *cfg, const str
     *out = nv;
     return 0;
 }
+
+int nv61_bind(const struct nv61_io *io, const struct nv61_config *cfg, const struct linuxdrm_owner *owner,
+              struct nv61 **out)
+{ return bind_module(io, cfg, owner, out, &nv61_module); }
+int nv61_bind_display(const struct nv61_io *io, const struct nv61_config *cfg, const struct linuxdrm_owner *owner,
+                       struct nv61 **out)
+{ return bind_module(io, cfg, owner, out, &nv61_display_module); }
 
 int nv61_unbind(struct nv61 *nv)
 {
@@ -619,17 +631,24 @@ static int release_pin(void *arg)
     if (!ret) {
         ttm_bo_unpin(&nvbo->bo);
         ttm_bo_unreserve(&nvbo->bo);
+        drm_gem_object_put(&nvbo->bo.base);
     }
-    drm_gem_object_put(&nvbo->bo.base);
+    return ret;
+}
+
+int nv61_cpu_release_checked(struct nv61 *nv, void *pin)
+{
+    if (!nv || nv != &instance || !nv->ldev || !pin)
+        return -EINVAL;
+    int ret = linuxdrm_call(release_pin, pin);
+    if (ret)
+        nv->env.stats.cpu_pin_leaks++;   /* the object stays pinned (bounded: recorded) */
+    else
+        nv->env.stats.cpu_pins--;
     return ret;
 }
 
 void nv61_cpu_release(struct nv61 *nv, void *pin)
 {
-    if (!nv || nv != &instance || !nv->ldev || !pin)
-        return;
-    if (linuxdrm_call(release_pin, pin))
-        nv->env.stats.cpu_pin_leaks++;   /* the object stays pinned (bounded: recorded) */
-    else
-        nv->env.stats.cpu_pins--;
+    (void)nv61_cpu_release_checked(nv, pin);
 }

@@ -51,6 +51,10 @@ msgid "Your session ended unexpectedly. Log on again to continue."
 msgstr "La sessione è terminata in modo imprevisto. Accedere di nuovo per continuare."
 
 #: apps/logon/ui.c
+msgid "The network could not validate your logon. Network validation is required to use this computer."
+msgstr "La rete non ha potuto convalidare l’accesso. Per usare questo computer è necessaria la convalida di rete."
+
+#: apps/logon/ui.c
 msgid "Your session could not be started. Try logging on again."
 msgstr "Impossibile avviare la sessione. Provare ad accedere di nuovo."
 

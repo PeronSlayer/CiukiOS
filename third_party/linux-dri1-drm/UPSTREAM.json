@@ -3,8 +3,10 @@
   "paths": [
     "drivers/gpu/drm/via/via_dri1.c",
     "drivers/gpu/drm/via/via_3d_reg.h",
-    "include/uapi/drm/via_drm.h"
+    "include/uapi/drm/via_drm.h",
+    "include/drm/drm_pciids.h"
   ],
   "fetched": "2026-11-14",
-  "note": "DRI1 sources from stable v6.1.100; via is consolidated in via_dri1.c since 6.0."
+  "note": "DRI1 sources from stable v6.1.100; via is consolidated in via_dri1.c since 6.0.",
+  "fx-viadrm": "2026-11-25: include/drm/drm_pciids.h fetched from git.kernel.org stable v6.1.100 (plain/include/drm/drm_pciids.h?h=v6.1.100) for viadrv_PCI_IDS; byte-identical to tdfx/drm_pciids.h (SHA-256 cb85b74a...86e733). via_dri1.c is now also compiled whole in its Linux branch (src/kernel/drivers/video/unichrome/via_drm); every change is listed in via/PATCHES.md."
 }

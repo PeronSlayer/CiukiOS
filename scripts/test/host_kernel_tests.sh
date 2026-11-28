@@ -4,6 +4,10 @@ set -euo pipefail
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 out="$root/build/host"
 mkdir -p "$out"
+if [[ ${1:-} == --storage-transitions ]]; then
+    python3 -B "$root/tests/host/fs/storage_transitions.py" "${@:2}"
+    exit 0
+fi
 if [[ ${1:-} == --savage-ddx ]]; then
     python3 -B "$root/tests/host/test_savage_ddx.py" "${@:2}"
     exit 0
@@ -168,6 +172,9 @@ bash "$root/scripts/test/host_floppy_tests.sh"
 # f3-49: standalone production DOS bridge/FAT/VFS harness, no guest image.
 bash "$root/tests/host/dos/run_file_api.sh"
 python3 -B "$root/tests/host/dos/test_cp850.py"
+# fx-batchpause: the CiukiDOS shell fork's pins, patch 0003 and what it announces.
+python3 -B "$root/tests/host/dos/test_unified_shell.py"
+nice -n 19 python3 -B "$root/tests/host/test_batchpause_acceptance.py"
 bash "$root/tests/host/dos/run_persistent_saves.sh"
 python3 "$root/tests/host/entropy/run.py"
 python3 "$root/tests/host/entropy/run.py" --kernel
@@ -217,6 +224,8 @@ python3 -B "$root/tests/host/test_radeon2d.py"
 python3 -B "$root/tests/host/test_radeon3d.py"
 python3 -B "$root/tests/host/test_nv2d.py"
 nice -n 19 python3 -B "$root/tests/host/test_nv2d_rom.py"
+# Nouveau DDX source inventory and driver-owned EXA pixmap prerequisites.
+nice -n 19 python3 -B "$root/tests/host/test_nouveau_ddx.py"
 python3 -B "$root/tests/host/test_riva128.py"
 nice -n 19 python3 -B "$root/tests/host/test_riva_ddx.py"
 python3 -B "$root/tests/host/test_intel2d.py"
@@ -283,6 +292,9 @@ python3 -B "$root/tests/host/test_mesa_i810.py"
 python3 -B "$root/tests/host/test_mesa_i810_wgl.py"
 python3 -B "$root/tests/host/test_mesa_unichrome.py"
 python3 -B "$root/tests/host/test_mesa_unichrome_wgl.py"
+# fx-viadrm: the whole Linux v6.1.100 VIA DRM module (AGP ring, IRQ/vblank,
+# PCI DMA blit, XvMC futex) against a VIA hardware model; i686 objects.
+python3 -B "$root/tests/host/test_via_drm.py"
 # fx-legacydrm: the shared DRI1 interrupt and vblank core (radeon, r128 interrupts).
 python3 -B "$root/tests/host/test_dri1_irq.py"
 python3 -B "$root/tests/host/test_mesa_r128.py"
@@ -709,6 +721,8 @@ python3 -B "$root/tests/host/test_savage_owner.py"
 # fx-deskaccel: desktop composited through the EXA hooks (engine model, banded
 # moves, scroll hints, cache slots, fallbacks); also alone with --deskaccel.
 nice -n 19 python3 -B "$root/tests/host/desktop/test_deskaccel.py"
+# fx-w32gaps: desktop-owned input attachments, native delivery and peer exit.
+(cd "$root" && nice -n 19 python3 -B -m unittest tests.host.desktop.test_thread_input)
 
 # fx-area-shell filesperf: Files folder-change/animation T23 twin (budgets and guards), and the equivalence
 # tests of its fast paths (ASCII text, extension lookup, folder-cache adoption).
@@ -1329,6 +1343,20 @@ clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
     "$root/tests/host/fs/test_storage_power_flush.c" \
     -o "$out/fs/test_storage_power_flush"
 "$out/fs/test_storage_power_flush"
+# fx-quiesce: the storage writer's "[storage] writeback drained" record on the
+# same sparse model, checked at publication against the media behind the cache.
+clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
+    -ffunction-sections -fdata-sections -Wl,--gc-sections \
+    -DFS_HOST -D_POSIX_C_SOURCE=200809L -pthread \
+    -I "$root/src/kernel/include" -I "$root/src/kernel/fs" \
+    "$root/src/kernel/fs/fs_port.c" "$root/src/kernel/fs/blkreq.c" "$root/src/kernel/fs/cache.c" \
+    "$root/src/kernel/fs/partition.c" "$root/src/kernel/fs/path.c" "$root/src/kernel/fs/fat.c" \
+    "$root/src/kernel/fs/vfs.c" "$root/src/kernel/fs/fs_ro.c" "$root/src/kernel/fs/iso9660.c" \
+    "$root/src/kernel/fs/ntfs_fs.c" "$root/src/kernel/fs/ntfs_ro.c" "$root/src/kernel/fs/mount.c" \
+    "$root/src/kernel/drivers/blkpart.c" "$root/src/kernel/lib/fmt.c" \
+    "$root/tests/host/fs/test_writeback_drained.c" \
+    -o "$out/fs/test_writeback_drained"
+"$out/fs/test_writeback_drained"
 # fx-ota: the update agent over interrupted media (staging, apply, rollback).
 # fx-reboot-busy: the reboot's end stage (proc/power_end.c) over the production
 # storage, namespace, credentials and update staging (a remote shell's reboot).
@@ -1493,6 +1521,10 @@ bash "$root/tests/host/dos/run_dos_memory.sh"
 # Professional 1.97 (selector 40h, nested saved flags images), with and
 # without the EMMXXXX0 device (needs Open Watcom; uses the H57 qualification).
 bash "$root/tests/host/dos/run_dos_extenders.sh"
+# fx-batchpause: batches that wait for a key (PAUSE, CHOICE, a CALLed batch, a
+# program reading the keyboard) keep their "close on exit" DOS Box until the
+# shell's announced prompt (the CiukiDOS shell fork; uses the H57 qualification).
+bash "$root/tests/host/dos/run_batchpause.sh"
 # fx-beta-dosproof: exact supplemental clients; no QEMU or canonical build.
 bash "$root/tests/host/dos/run_dosproof_serial.sh"
 python3 -B "$root/tests/host/dos/dosproof.py"

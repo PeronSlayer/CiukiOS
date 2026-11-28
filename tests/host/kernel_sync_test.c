@@ -32,6 +32,7 @@ static char last_log[256];
 static unsigned budget_reports;
 static unsigned detached_reports;
 static char last_detached[256];
+static unsigned refusal_reports, quarantine_reports, irq_budget_reports;
 static bool expect_panic;
 static jmp_buf panic_env;
 static struct task tasks[4];
@@ -67,6 +68,9 @@ void klog(const char *fmt, ...)
     if (strstr(last_log,"[irq] member_detached ")) {
         detached_reports++;strcpy(last_detached,last_log);
     }
+    if (strstr(last_log, "[kmod] rearm_refused ")) refusal_reports++;
+    if (strstr(last_log, "[irq] quarantined ")) quarantine_reports++;
+    if (strstr(last_log, "[irq] budget exceeded ")) irq_budget_reports++;
 }
 
 __attribute__((noreturn)) void panic(const char *fmt, ...)
@@ -105,7 +109,11 @@ void schedule(void)
     irq_restore(saved);
 }
 
-void task_yield(void) { CHECK(flags & 0x200); yields++; }
+/* fx-irqchain: the registry probe waits for the device worker (its deferred
+ * pass through core/work.c's latch); the hook lets the test be that worker. */
+static void (*on_yield)(void);
+void task_yield(void) { CHECK(flags & 0x200); yields++; if (on_yield) on_yield(); }
+void task_sleep_ms(uint32_t ms) { CHECK(flags & 0x200); g_ticks += ms; if (on_yield) on_yield(); }
 
 struct task *task_create_kernel(const char *name, void (*fn)(void *), void *arg, enum task_prio prio)
 {
@@ -148,6 +156,7 @@ static uint64_t read_tsc_serialized(void)
 
 int kvsnprintf(char *buf, size_t size, const char *fmt, va_list ap) { return vsnprintf(buf, size, fmt, ap); }
 static unsigned probe_records;
+static char probe_deferred[2][256];
 void rec_emit(const char *probe, const char *event, const char *fmt, ...)
 {
     char extra[512] = {0};
@@ -155,6 +164,8 @@ void rec_emit(const char *probe, const char *event, const char *fmt, ...)
     va_start(ap, fmt);
     if (fmt) vsnprintf(extra, sizeof(extra), fmt, ap);
     va_end(ap);
+    if (!strncmp(extra, "case=deferred_irq ", 18)) snprintf(probe_deferred[0], sizeof(probe_deferred[0]), "%s", extra);
+    if (!strncmp(extra, "case=deferred_irq_ring_full ", 28)) snprintf(probe_deferred[1], sizeof(probe_deferred[1]), "%s", extra);
     CHECK(55 + strlen(probe) + strlen(event) + strlen(extra) <= 240);
     if (55 + strlen(probe) + strlen(event) + strlen(extra) > 240) printf("oversized %s %s %s\n", probe, event, extra);
     if (!strcmp(event, "END")) CHECK(strstr(extra, "status=PASS"));
@@ -725,6 +736,28 @@ static void count_work(void *arg)
 }
 static void tick_work(void *arg) { (void)arg; g_ticks++; }
 
+/* fx-w32wake round 2: latches (work.h kwork_latch_raise), the deferred work
+ * that a full ring cannot drop. */
+static unsigned early_seen, early_ring_seen;
+static void early_latch_work(void *arg) { CHECK(!arg && (flags & 0x200)); early_seen++; early_ring_seen = work_seen; }
+static struct kwork_latch early_latch = KWORK_LATCH(early_latch_work, 0);
+/* Before kwork_init there is no worker and kwork_queue refuses (test_work);
+ * a raise stays pending and the worker's first turn runs it. */
+static void test_work_latch_before_init(void)
+{
+    current(0);
+    unsigned before = starts;
+    flags = 0;                           /* raised in an IRQ */
+    kwork_latch_raise(&early_latch);
+    kwork_latch_raise(&early_latch);
+    CHECK(!flags);
+    flags = 0x200;
+    struct kwork_stats s;
+    kwork_snapshot(&s);
+    CHECK(s.latched == 1 && s.latch_coalesced == 1 && s.latch_pending == 1 && !s.latch_completed);
+    CHECK(early_latch.raised && starts == before && !early_seen && !s.lost);
+}
+
 static void test_work(void)
 {
     current(0);
@@ -753,6 +786,184 @@ static void test_work(void)
     kwork_snapshot(&s);
     CHECK(!s.pending && s.completed == 3 * KWORK_CAPACITY + 1 && s.queued == s.completed);
     printf("kernel services work: PASS (IRQ enqueue, FIFO wrap, counted overflow, yield)\n");
+}
+
+static unsigned latch_seen, latch_level, latch_level_seen, latch_again, latch_order[8], latch_order_n;
+static unsigned fill_seen, fill_raise_at;
+static struct kwork_latch level_latch, second_latch;
+static void level_latch_work(void *arg)
+{
+    CHECK(arg == &latch_level && (flags & 0x200) && kwork_current() && kwork_notifications() == 1);
+    CHECK(!level_latch.raised);          /* cleared before the callback */
+    latch_seen++;
+    latch_level_seen = latch_level;
+    if (latch_order_n < ARRAY_SIZE(latch_order)) latch_order[latch_order_n++] = 1;
+    if (latch_again) { latch_again--; kwork_latch_raise(&level_latch); CHECK(level_latch.raised); }
+}
+static void second_latch_work(void *arg)
+{
+    (void)arg;
+    if (latch_order_n < ARRAY_SIZE(latch_order)) latch_order[latch_order_n++] = 2;
+}
+static void fill_work(void *arg)
+{
+    (void)arg;
+    fill_seen++;
+    if (latch_order_n < ARRAY_SIZE(latch_order)) latch_order[latch_order_n++] = 0;
+    if (fill_raise_at && fill_seen == fill_raise_at) { flags = 0; kwork_latch_raise(&level_latch); flags = 0x200; }
+}
+static bool work_turn(void)
+{
+    struct task *old = g_current;
+    current(3);
+    bool ran = kwork_run_one();
+    g_current = old;
+    return ran;
+}
+static void fill_ring(void)
+{
+    struct kwork_stats s;
+    kwork_snapshot(&s);
+    uint64_t lost = s.lost;
+    flags = 0;
+    for (unsigned i = 0; i < KWORK_CAPACITY; i++) CHECK(kwork_queue(fill_work, (void *)(uintptr_t)(i + 1)));
+    CHECK(!kwork_queue(fill_work, 0));   /* the ring is full: an entry is refused and counted */
+    flags = 0x200;
+    kwork_snapshot(&s);
+    CHECK(s.pending == KWORK_CAPACITY && s.lost == lost + 1);
+}
+/* Tops the ring up to KWORK_CAPACITY with entries distinct from fill_ring's,
+ * and checks that one more is refused. */
+static unsigned fill_serial = 1000;
+static void fill_ring_again(void)
+{
+    struct kwork_stats s;
+    kwork_snapshot(&s);
+    uint64_t lost = s.lost;
+    flags = 0;
+    while (s.pending < KWORK_CAPACITY) {
+        CHECK(kwork_queue(fill_work, (void *)(uintptr_t)++fill_serial));
+        kwork_snapshot(&s);
+    }
+    CHECK(!kwork_queue(fill_work, (void *)(uintptr_t)++fill_serial));
+    flags = 0x200;
+    kwork_snapshot(&s);
+    CHECK(s.pending == KWORK_CAPACITY && s.lost == lost + 1);
+}
+static void test_work_latch(void)
+{
+    current(0);
+    struct kwork_stats s, t;
+    /* The raise made before kwork_init ran once, at the worker's first turn,
+     * before any ring entry (test_work's first drain). */
+    kwork_snapshot(&s);
+    CHECK(early_seen == 1 && !early_ring_seen && !early_latch.raised && s.latch_completed == 1 && !s.latch_pending);
+
+    /* A blocked worker (worker_main's wait: queue `available`, predicate
+     * has_work) is made runnable by a raise from an IRQ, once. */
+    level_latch = (struct kwork_latch)KWORK_LATCH(level_latch_work, &latch_level);
+    second_latch = (struct kwork_latch)KWORK_LATCH(second_latch_work, 0);
+    CHECK(!has_work(0));
+    struct kwaiter idle = { .task = &tasks[3], .queue = &available, .cond = has_work };
+    available.head = waiters = &idle;
+    tasks[3].sync_waiter = &idle;
+    tasks[3].state = T_BLOCKED;
+    unsigned before = starts;
+    latch_level = 7;                     /* the state is published before the raise */
+    flags = 0;
+    kwork_latch_raise(&level_latch);
+    CHECK(!flags && starts == before + 1 && tasks[3].state == T_READY && has_work(0));
+    for (unsigned i = 0; i < 1000; i++) kwork_latch_raise(&level_latch);
+    flags = 0x200;
+    wait_unlink(&idle);
+    CHECK(starts == before + 1 && !waiters && !available.head);
+    kwork_snapshot(&t);
+    CHECK(t.latched == s.latched + 1 && t.latch_coalesced == s.latch_coalesced + 1000 && t.latch_pending == 1 &&
+          t.queued == s.queued && t.pending == 0 && t.lost == s.lost);
+    CHECK(kwork_references((uint32_t)(uintptr_t)&level_latch, (uint32_t)(uintptr_t)(&level_latch + 1)) == 1);
+    CHECK(work_turn() && latch_seen == 1 && latch_level_seen == 7 && !level_latch.raised && !has_work(0));
+    CHECK(!work_turn() && latch_seen == 1);          /* 1001 raises: one turn */
+    CHECK(!kwork_references((uint32_t)(uintptr_t)&level_latch, (uint32_t)(uintptr_t)(&level_latch + 1)));
+    kwork_snapshot(&t);
+    CHECK(t.latch_completed == s.latch_completed + 1 && !t.latch_pending && t.completed == s.completed);
+
+    /* The work ring forced full. kwork_queue refuses the 65th entry; the
+     * latch is raised all the same and runs at the worker's next turn,
+     * before the 64 entries queued ahead of it. */
+    fill_seen = 0; latch_order_n = 0;
+    fill_ring();
+    kwork_snapshot(&s);
+    latch_level = 8;
+    flags = 0;
+    kwork_latch_raise(&level_latch);
+    flags = 0x200;
+    kwork_snapshot(&t);
+    CHECK(level_latch.raised && t.latch_pending == 1 && t.pending == KWORK_CAPACITY && t.lost == s.lost);
+    CHECK(work_turn() && latch_seen == 2 && latch_level_seen == 8 && !fill_seen);
+    kwork_snapshot(&t);
+    CHECK(t.pending == KWORK_CAPACITY && !t.latch_pending);
+    drain_work();
+    CHECK(fill_seen == KWORK_CAPACITY && latch_seen == 2);
+
+    /* A record queued while the callback runs raises the latch again: the
+     * callback's own raise is a new turn, never lost and never inline. With
+     * the ring full the two alternate: latch, entry, latch, entry. */
+    fill_seen = 0; latch_order_n = 0; latch_seen = 0;
+    fill_ring();
+    latch_again = 3;
+    flags = 0;
+    kwork_latch_raise(&level_latch);
+    flags = 0x200;
+    for (unsigned i = 0; i < 8; i++) CHECK(work_turn());
+    CHECK(latch_seen == 4 && fill_seen == 4 && !latch_again);
+    static const unsigned alternate[8] = { 1, 0, 1, 0, 1, 0, 1, 0 };
+    CHECK(latch_order_n == 8 && !memcmp(latch_order, alternate, sizeof(alternate)));
+    /* A latch that raises itself at every turn does not keep the ring off
+     * the worker: its 60 remaining entries finish within 120 turns. */
+    latch_again = 1000;
+    kwork_latch_raise(&level_latch);
+    for (unsigned i = 0; i < 2 * (KWORK_CAPACITY - 4); i++) CHECK(work_turn());
+    CHECK(fill_seen == KWORK_CAPACITY && latch_seen == 4 + KWORK_CAPACITY - 4);
+    latch_again = 0;
+    drain_work();
+    CHECK(!has_work(0) && !level_latch.raised);
+
+    /* Raised from a ring callback (the input queue's work raises the lease
+     * wake this way): it runs at the next turn, before the entries behind. */
+    fill_seen = 0; latch_order_n = 0; latch_seen = 0;
+    fill_ring();
+    fill_raise_at = 2;
+    CHECK(work_turn() && work_turn() && fill_seen == 2 && level_latch.raised && !latch_seen);
+    CHECK(work_turn() && latch_seen == 1 && fill_seen == 2);
+    fill_raise_at = 0;
+    drain_work();
+    CHECK(fill_seen == KWORK_CAPACITY && latch_seen == 1);
+
+    /* Two latches run in the order they were raised; a raise of the first
+     * while it waits does not move it. */
+    latch_order_n = 0;
+    flags = 0;
+    kwork_latch_raise(&second_latch);
+    kwork_latch_raise(&level_latch);
+    kwork_latch_raise(&second_latch);
+    flags = 0x200;
+    kwork_snapshot(&t);
+    CHECK(t.latch_pending == 2);
+    drain_work();
+    CHECK(latch_order_n == 2 && latch_order[0] == 2 && latch_order[1] == 1);
+    kwork_snapshot(&t);
+    CHECK(!t.latch_pending && !t.pending && t.latched == t.latch_completed);
+
+    /* A latch without a callback is a programming error, refused loudly. */
+    static struct kwork_latch empty;
+    expect_panic = true;
+    if (!setjmp(panic_env)) { kwork_latch_raise(&empty); CHECK(false); }
+    expect_panic = false;
+    CHECK(strstr(last_log, "latch without a callback") && !empty.raised && !has_work(0));
+    flags = 0x200;
+    printf("kernel services work latch: PASS (raise before init, blocked worker woken once, ring full: 65th entry refused "
+           "and the latch still runs at the next turn, 1001 raises one turn, self-raise is a new turn, "
+           "latch/ring alternation, FIFO, no starvation)\n");
 }
 
 
@@ -844,6 +1055,103 @@ static void test_timer_queue(void)
     timer_drain();CHECK(timer_seen==before+1003 && timer_stats.max_irq_batch==KTIMER_IRQ_BATCH);
     CHECK(!timer_stats.armed && !timer_stats.due);
     puts("f0-46 timers: exact zero/wrap, due rearm, callback rearm, cancel/expiry, generation reuse, lost ticks/firmware pause, 1000 simultaneous deadlines PASS");
+}
+/* fx-irqchain: the timer service with the work ring forced full. Its request
+ * was a ring entry (kwork_queue(timer_work, 0)); a full ring refused it and
+ * only the next tick asked again, so due timers and every kwait_wake_irq
+ * fallback waited for the first tick that found a free slot. It is a latch:
+ * the worker's next turn serves the first due timer and the service then
+ * continues by itself, with no ring slot and no further tick. */
+static void test_timer_ring_full(void)
+{
+    current(0); g_ticks = 0;
+    struct kwork_stats s, t; struct ktimer_stats ts;
+    unsigned before = timer_seen;
+    for (unsigned i = 0; i < 10; i++) {
+        timer_generations[i] = gen_alloc();
+        ktimer_arm(&timer_entries[i], 1, 7, (void *)(uintptr_t)i, &timer_generations[i], timer_callback);
+    }
+    fill_seen = 0;
+    fill_ring();
+    kwork_snapshot(&s);
+    g_ticks = 1; flags = 0; ktimer_tick(g_ticks); flags = 0x200;        /* the PIT tick, ring full */
+    kwork_snapshot(&t); ktimer_snapshot(&ts);
+    CHECK(ts.due == KTIMER_IRQ_BATCH && ts.armed == 10 - KTIMER_IRQ_BATCH && timer_latch.raised);
+    CHECK(t.latch_pending == s.latch_pending + 1 && t.pending == KWORK_CAPACITY && t.lost == s.lost && t.queued == s.queued);
+    flags = 0; for (unsigned i = 0; i < 100; i++) ktimer_tick(g_ticks); flags = 0x200;  /* later ticks fold into the bit */
+    kwork_snapshot(&t);
+    CHECK(t.latch_pending == s.latch_pending + 1 && t.latched == s.latched + 1 && t.lost == s.lost);
+    CHECK(work_turn() && timer_seen == before + 1 && !fill_seen);       /* next turn: one timer, no ring entry first */
+    /* timer_work transfers the next due entries and raises its own latch
+     * (a new turn): the ten timers complete in ten latch turns that
+     * alternate with nine ring entries, and g_ticks never advances. */
+    for (unsigned i = 0; i < 18; i++) CHECK(work_turn());
+    ktimer_snapshot(&ts);
+    CHECK(timer_seen == before + 10 && fill_seen == 9 && !ts.armed && !ts.due && !timer_latch.raised && g_ticks == 1);
+    drain_work();
+    CHECK(fill_seen == KWORK_CAPACITY);
+
+    /* kwait_wake_irq with the ring full (USB HID, the poll wake, the pointer
+     * tracker): its own ring entry is refused and the queue's notification
+     * timer armed for the current tick. The tick's service turn wakes the
+     * first waiter; the notification re-armed for the second (ring still
+     * full) is taken by the service's own continuation, without a tick. */
+    static struct kwait q;
+    kwait_init(&q);
+    bool done = true;
+    struct kwaiter a = { .task = &tasks[0], .queue = &q, .cond = ready, .arg = &done };
+    struct kwaiter b = { .task = &tasks[1], .queue = &q, .cond = ready, .arg = &done };
+    a.next = a.all_next = &b; q.head = waiters = &a;
+    tasks[0].sync_waiter = &a; tasks[1].sync_waiter = &b;
+    tasks[0].state = tasks[1].state = T_BLOCKED;
+    fill_seen = 0;
+    fill_ring();
+    kwork_snapshot(&s);
+    unsigned started = starts;
+    flags = 0; kwait_wake_irq(&q, true);
+    kwork_snapshot(&t);
+    CHECK(q.notify_active && q.notification.state == KTIMER_ARMED && starts == started && t.lost == s.lost + 1 && !timer_latch.raised);
+    g_ticks++; ktimer_tick(g_ticks); flags = 0x200;                     /* the next tick */
+    CHECK(timer_latch.raised && q.notification.state == KTIMER_DUE);
+    CHECK(work_turn() && starts == started + 1 && tasks[0].state == T_READY && tasks[1].state == T_BLOCKED && !fill_seen);
+    CHECK(q.notify_active && timer_latch.raised);                       /* re-armed and already due again */
+    CHECK(work_turn() && fill_seen == 1 && starts == started + 1);      /* the ring entry that waited through the latch turn */
+    CHECK(work_turn() && starts == started + 2 && tasks[1].state == T_READY && !q.notify_active && g_ticks == 2);
+    wait_unlink(&a); wait_unlink(&b);
+    CHECK(!waiters && !q.head && !q.notify_cursor);
+    tasks[0].state = tasks[1].state = T_RUNNING;
+    current(0);
+    drain_work();
+    CHECK(fill_seen == KWORK_CAPACITY && !has_work(0));
+
+    /* The rearm_refused record of a shut-down timer (fx-kmod KM10.4): a
+     * timer is recorded once, so a refused hand-off left the record in its
+     * ring until another timer was refused. */
+    static struct ktimer shut;
+    static uint32_t shut_generation;
+    shut_generation = gen_alloc();
+    CHECK(ktimer_shutdown_sync(&shut));
+    fill_seen = 0;
+    fill_ring();
+    kwork_snapshot(&s);
+    unsigned reported = refusal_reports;
+    flags = 0;                           /* armed from an interrupt */
+    ktimer_arm(&shut, g_ticks + 1, 7, 0, &shut_generation, timer_callback);
+    ktimer_arm(&shut, g_ticks + 1, 7, 0, &shut_generation, timer_callback);
+    flags = 0x200;
+    kwork_snapshot(&t); ktimer_snapshot(&ts);
+    CHECK(shut.state == KTIMER_CANCELLED && shut.refused && timer_refused_latch.raised && refusal_reports == reported);
+    CHECK(t.lost == s.lost && t.latch_pending == s.latch_pending + 1 && !ts.armed);
+    CHECK(work_turn() && refusal_reports == reported + 1 && !fill_seen && !timer_refused_count);
+    drain_work();
+    CHECK(refusal_reports == reported + 1 && fill_seen == KWORK_CAPACITY);
+    CHECK(ktimer_reset(&shut));
+    kwork_snapshot(&t);
+    CHECK(!t.pending && !t.latch_pending && t.latched == t.latch_completed);
+    g_ticks = 0;
+    puts("fx-irqchain timers: ring full (65th entry refused), the tick's request is a latch: no loss counted, first due timer at the "
+         "worker's next turn, ten timers in ten latch turns alternating with nine ring entries and no further tick; "
+         "kwait_wake_irq fallback wakes two waiters after one tick; rearm_refused record not lost PASS");
 }
 static void test_irq_notification(void)
 {
@@ -969,6 +1277,14 @@ static bool irq_b(unsigned irq, const char *owner)
     CHECK((!(flags & 0x200) || masked[irq]) && strcmp(owner, "irq-b") == 0);
     calls_b++;
     return source_b;
+}
+
+static unsigned calls_third;
+static bool irq_third(unsigned irq, const char *owner)
+{
+    CHECK((!(flags & 0x200) || masked[irq]) && strcmp(owner, "irq-c") == 0);
+    calls_third++;
+    return true;
 }
 
 static void fake_irq(unsigned irq)
@@ -1131,8 +1447,11 @@ static void test_chain_smi_budget(void)
     drain_work(); CHECK(calls_b == nb + 1 && !masked[4]);
     irq_work_us = 2100;
     for (unsigned i = 0; i < 3; i++) {
-        /* Detachment logging must not steal the last continuation slot. */
-        if (i == 2) for (unsigned j = 1; j < KWORK_CAPACITY; j++) CHECK(kwork_queue(tick_work, 0));
+        /* The third overrun detaches the offender in a deferred pass: its
+         * report and the pass's continuation both need the worker. They
+         * competed for ring slots; fx-irqchain made both latches, so the
+         * ring is forced full here and neither is refused. */
+        if (i == 2) fill_ring();
         fake_irq(4); drain_work();
         CHECK(irq_chain_snapshot(4, &s) && !s.quarantined && !masked[4]);
         CHECK(s.smi_attributed == 1 && s.participants == (i == 2 ? 1u : 2u));
@@ -1301,24 +1620,111 @@ static void test_irq_chain(void)
     CHECK(registry_get((unsigned)b)->state == RS_ACTIVE);
     CHECK(masks == mask_before + 1 && unmasks == unmask_before + 1);
 
-    /* No continuation slot: line and claims must remain quarantined. */
+    /* fx-irqchain: the work ring forced full. The continuation of a pass
+     * that cannot finish in the interrupt was a ring entry; its refusal
+     * quarantined the line and every member's lease until the next boot.
+     * It is the line's latch: the pass is finished by the worker's next
+     * turn, ahead of the 64 entries, and the line is re-armed. */
     a = irq_claim(9, "irq-a");
-    CHECK(irq_chain_add(9, irq_a, "irq-a") == 0);
-    for (unsigned i = 0; i < KWORK_CAPACITY; i++)
-        CHECK(kwork_queue(tick_work, (void *)(uintptr_t)i));
+    b = irq_claim(9, "irq-b");
+    CHECK(irq_chain_add(9, irq_a, "irq-a") == 0 && irq_chain_add(9, irq_b, "irq-b") == 0);
+    source_a = source_b = true;
+    fill_seen = 0;
+    fill_ring();
     mask_before = masks; unmask_before = unmasks;
-    /* A complete claiming pass needs no continuation slot, even when full. */
+    kwork_snapshot(&work_before);
+    /* A complete claiming pass asks the worker for nothing. */
     fake_irq(9);
+    kwork_snapshot(&work_after);
     CHECK(irq_chain_snapshot(9, &s) && !s.quarantined && !s.deferred && !masked[9]);
-    CHECK(masks == mask_before && unmasks == unmask_before);
+    CHECK(masks == mask_before && unmasks == unmask_before && work_after.latched == work_before.latched);
+    unsigned na = calls_a, budget_before = irq_budget_reports;
+    nb = calls_b;
     g_tsc_per_ms = 1;
     fake_irq(9);
+    /* A dispatch the PIC had latched while the pass is deferred: nothing runs, no second raise. */
+    struct trap_frame latched = { .vector = 0x20 + 9 };
+    flags = 0; handlers[9](&latched); flags = 0x200;
     g_tsc_per_ms = 1ull << 40;
-    CHECK(irq_chain_snapshot(9, &s) && s.quarantined && masked[9]);
+    kwork_snapshot(&work_after);
+    CHECK(irq_chain_snapshot(9, &s) && s.deferred && !s.quarantined && masked[9] && chain_latch[9].raised);
+    CHECK(calls_a == na + 1 && calls_b == nb && masks == mask_before + 1 && unmasks == unmask_before);
+    CHECK(work_after.pending == KWORK_CAPACITY && work_after.lost == work_before.lost &&
+          work_after.latched == work_before.latched + 1 && work_after.latch_coalesced == work_before.latch_coalesced &&
+          work_after.latch_pending == work_before.latch_pending + 1);
+    CHECK(registry_get((unsigned)a)->state == RS_ACTIVE && registry_get((unsigned)b)->state == RS_ACTIVE);
+    CHECK(work_turn() && !fill_seen);    /* the worker's next turn is the continuation */
+    CHECK(irq_chain_snapshot(9, &s) && !s.deferred && !s.quarantined && !masked[9] && !chain_latch[9].raised);
+    CHECK(calls_a == na + 1 && calls_b == nb + 1 && masks == mask_before + 1 && unmasks == unmask_before + 1);
+    CHECK(irq_budget_reports == budget_before + 1 && s.budget_violations == 1 && s.participants == 2 && !s.quarantines);
+    CHECK(registry_get((unsigned)a)->state == RS_ACTIVE && registry_get((unsigned)b)->state == RS_ACTIVE);
+    /* The line serves its devices again while the ring is still full. */
+    fake_irq(9);
+    CHECK(calls_a == na + 2 && calls_b == nb + 2 && !masked[9] && masks == mask_before + 1);
+    /* Three deferrals in a row, each finished by one latch turn; ring
+     * entries alternate with them (one entry waits through each turn). */
+    for (unsigned i = 0; i < 3; i++) {
+        g_tsc_per_ms = 1; fake_irq(9); g_tsc_per_ms = 1ull << 40;
+        CHECK(masked[9] && chain_latch[9].raised);
+        unsigned turns = 0;
+        while (chain_latch[9].raised && turns < 3) { CHECK(work_turn()); turns++; }
+        CHECK(turns <= 2 && irq_chain_snapshot(9, &s) && !s.deferred && !s.quarantined && !masked[9]);
+    }
+    CHECK(calls_b == nb + 5 && fill_seen <= 3);
+
+    /* A member detached outside a pass (its driver quarantines its own
+     * lease from thread context) on a line that makes no further pass, ring
+     * still full. The report was a ring entry: refused, its name kept the
+     * member slot and the record waited for a pass that never came. */
+    unsigned detached_before = detached_reports;
+    kwork_snapshot(&work_before);
+    CHECK(work_before.pending >= KWORK_CAPACITY - 3);
+    fill_ring_again();
+    kwork_snapshot(&work_before);
+    CHECK(!registry_quarantine(a, registry_get((unsigned)a)->generation));
+    kwork_snapshot(&work_after);
+    CHECK(chains[9].detached[0][0] && detach_latch[9].raised && detached_reports == detached_before &&
+          work_after.lost == work_before.lost && work_after.pending == KWORK_CAPACITY);
+    unsigned seen = fill_seen, turns = 0;
+    while (detach_latch[9].raised && turns < 3) { CHECK(work_turn()); turns++; }
+    CHECK(turns <= 2 && fill_seen <= seen + 1);
+    CHECK(detached_reports == detached_before + 1 && strstr(last_detached, "irq=9 owner=irq-a") && !chains[9].detached[0][0]);
+    CHECK(irq_chain_snapshot(9, &s) && !s.quarantined && s.participants == 1 && !masked[9]);
+    CHECK(registry_get((unsigned)b)->state == RS_ACTIVE);
+    /* The freed slot takes a new member at once. */
+    int c = irq_claim(9, "irq-c");
+    CHECK(irq_chain_add(9, irq_third, "irq-c") == 0 && chains[9].members[0].handler == irq_third);
+    fake_irq(9);
+    CHECK(calls_third == 1 && !masked[9]);
+    CHECK(irq_chain_remove(9, irq_third, "irq-c") == 0);
+    release_active(c);
+
+    /* The detector is the one remaining cause of a quarantined line, also
+     * with the ring full: IRQ_CHAIN_STUCK_PASSES unclaimed passes mask the
+     * line, quarantine the lease and report through the latches. */
+    source_b = false;
+    unsigned quarantined_before = quarantine_reports;
+    detached_before = detached_reports;
+    fill_ring_again();
+    kwork_snapshot(&work_before);
+    for (unsigned i = 0; i < IRQ_CHAIN_STUCK_PASSES; i++) {
+        CHECK(!masked[9]);
+        fake_irq(9);
+    }
+    kwork_snapshot(&work_after);
+    CHECK(irq_chain_snapshot(9, &s) && s.quarantined && s.quarantines == 1 && masked[9] && !s.participants);
+    CHECK(registry_get((unsigned)b)->state == RS_QUARANTINED && work_after.lost == work_before.lost);
+    CHECK(chain_latch[9].raised && detach_latch[9].raised && quarantine_reports == quarantined_before);
     drain_work();
-    CHECK(masked[9] && registry_get((unsigned)a)->state == RS_QUARANTINED);
-    CHECK(masks == mask_before + 1 && unmasks == unmask_before);
-    printf("kernel services IRQ: PASS (claiming pass/clean final detach=0 mask writes; deferral=1 mask/1 unmask; 1000 unclaimed passes=1 quarantine mask; EOI, removal, budget/overflow)\n");
+    CHECK(detached_reports == detached_before + 1 && strstr(last_detached, "irq=9 owner=irq-b"));
+    CHECK(quarantine_reports == quarantined_before + 1 && masked[9] && irq_chain_snapshot(9, &s) && !s.deferred);
+    kwork_snapshot(&work_after);
+    CHECK(!work_after.pending && !work_after.latch_pending && work_after.latched == work_after.latch_completed);
+    source_b = true;
+    printf("kernel services IRQ: PASS (claiming pass/clean final detach=0 mask writes; deferral=1 mask/1 unmask; 1000 unclaimed passes=1 quarantine mask; EOI, removal, budget)\n");
+    printf("fx-irqchain shared IRQ: PASS (ring full, 65th entry refused: a deferred pass raises the line's latch, no loss counted, "
+           "finished at the worker's next turn and re-armed, no member quarantined; detach report on an idle line not lost and its slot reused; "
+           "the unclaimed-pass detector still quarantines and reports)\n");
 }
 
 static void test_stackprot(void)
@@ -1335,6 +1741,19 @@ static void test_stackprot(void)
     CHECK(strstr(last_log, "task=guard-test"));
     printf("stack protector guard: PASS (nonzero, initialized once, task-name panic)\n");
 }
+static bool probe_working;
+static void probe_worker(void)
+{
+    if (probe_working || !(flags & 0x200)) return;   /* kwork_run_one's own yield */
+    probe_working = true;
+    struct task *old = g_current;
+    uint8_t state = (uint8_t)old->state;
+    current(3);
+    kwork_run_one();
+    g_current = old;
+    g_current->state = state;
+    probe_working = false;
+}
 static void test_registry_probe(void)
 {
     struct registry_stats before, after;
@@ -1342,12 +1761,35 @@ static void test_registry_probe(void)
     g_cpu_tsc = true;
     g_tsc_per_ms = 1ull << 40;
     unsigned unmasked_before = unmasks;
+    /* fx-irqchain: the probe's second deferred pass goes through
+     * core/work.c's latch with the production ring full and waits for the
+     * device worker; this test is that worker while the probe sleeps. */
+    struct kwork_stats work_before, work_after;
+    kwork_snapshot(&work_before);
+    CHECK(!work_before.pending && !work_before.latch_pending);
+    on_yield = probe_worker;
     CHECK(!probe_registry());
+    on_yield = 0;
     registry_snapshot(&after);
     CHECK(after.live == before.live + 1 && after.claims - before.claims == 102 &&
           after.releases - before.releases == 101 && after.quarantines - before.quarantines == 1);
-    CHECK(unmasks == unmasked_before && probe_records >= 8 && !fixture_pic.writes);
-    printf("registry probe: PASS (100 cycles, zero rejected writes, quarantine, production shadow IRQ/PIC)\n");
+    CHECK(unmasks == unmasked_before && probe_records >= 10 && !fixture_pic.writes);
+    kwork_snapshot(&work_after);
+    /* One production latch (the shadow line's continuation), 64 ring
+     * entries, nothing refused, nothing left. */
+    CHECK(work_after.latched == work_before.latched + 1 && work_after.latch_completed == work_before.latch_completed + 1);
+    CHECK(work_after.queued == work_before.queued + KWORK_CAPACITY && work_after.lost == work_before.lost);
+    CHECK(!work_after.pending && !work_after.latch_pending);
+    /* Line 11 of the production registry was quarantined by test_irq_chain,
+     * so the probe reserves 10 and its second shadow line is 11. */
+    CHECK(!strcmp(probe_deferred[0], "case=deferred_irq irq=11 latch=model budget_us=200 callbacks_c=1 callbacks_d=1 "
+                                     "held=1 resumed=1 quarantined=0 ok=1"));
+    CHECK(!strcmp(probe_deferred[1], "case=deferred_irq_ring_full irq=11 latch=production ring=64 capacity=64 entries=64 "
+                                     "entries_first=0 entries_run=64 worker=1 held=1 resumed=1 quarantined=0 ok=1"));
+    if (failures) printf("probe records:\n  %s\n  %s\n", probe_deferred[0], probe_deferred[1]);
+    CHECK(fixture_pic.latched == 2 + 1 && fixture_pic.latch_turns == fixture_pic.latched && !fixture_latch_head);
+    printf("registry probe: PASS (100 cycles, zero rejected writes, quarantine, production shadow IRQ/PIC; "
+           "deferred pass on the latch model and through the production latch with the ring full)\n");
 }
 
 static void test_generation_exhaustion(void)
@@ -1488,8 +1930,11 @@ int main(void)
     test_sync();
     test_lock_order_records();
     test_lock_order_policy();
+    test_work_latch_before_init();
     test_work();
+    test_work_latch();
     test_timer_queue();
+    test_timer_ring_full();
     test_coalesced_work();
     test_irq_notification();
     test_audio_irq_wake();

@@ -322,8 +322,7 @@ k2u_linuxdrm() {
 host_run_group k2-unbind-linuxdrm k2u_linuxdrm
 k2u_radeon_kms() {
     if $skip_h1; then
-        printf 'SKIP test_radeon_kms.py host adapter: i386 execution and LeakSanitizer; compiling kernel tier only\n'
-        nice -n 19 python3 -B "$root/tests/host/test_radeon_kms.py" --compile-only
+        nice -n 19 python3 -B "$root/tests/host/test_radeon_kms.py" --skip-h1
     else
         nice -n 19 python3 -B "$root/tests/host/test_radeon_kms.py"
     fi

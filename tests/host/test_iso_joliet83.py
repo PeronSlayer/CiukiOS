@@ -163,6 +163,15 @@ class Joliet83(unittest.TestCase):
         self.assertIn('MODE\tiso9660', out)
         self.assertEqual(len(set(got.values())), len(got))
 
+    def test_level3_installer_long_name_preserves_spaces_and_parentheses(self):
+        name = 'Setup Generator.ver.2000.2.6.Multi (eng).exe'
+        iso = self.image('installer-name', 3, {name: b'authored fixture\n'})
+        got, out = self.aliases(iso)
+        self.assertIn('MODE\tjoliet', out)
+        self.assertEqual(set(got), {'/' + name})
+        primary, _ = pvd_tree(iso.read_bytes())
+        self.assertNotIn('/' + name, primary.values())
+
 
 if __name__ == '__main__':
     unittest.main()

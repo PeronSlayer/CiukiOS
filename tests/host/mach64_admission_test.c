@@ -4,6 +4,7 @@
 #include <errno.h>
 #include <string.h>
 #include <stdio.h>
+#include <ciuki/kernel.h>
 #include "../../src/kernel/drivers/video/mach64/engine.h"
 #include "../../src/kernel/drivers/video/pixel_diagnostic.h"
 volatile uint64_t g_ticks;

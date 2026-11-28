@@ -40,6 +40,8 @@ extern int personal_root_repair(const char *settings) __attribute__((weak));
 #define CALL_MS 1500u
 #define W32_EXIT_MS 10000u
 
+#include "network_logon.inc"
+
 static struct lgn_client logon_link;
 static int ready_fd=-1, ready_sent;
 static uint32_t launch_id, launch_generation, session_id;
@@ -163,7 +165,9 @@ void desk_logon_ready(struct desktop *d)
 int desk_logon_ready_sent(void) { return ready_sent; }
 void desk_logon_poll(struct desktop *d)
 {
-    if (!d->logon_session || !d->logon_query) return;
+    if (!d->logon_session) return;
+    domain_poll(d);
+    if (!d->logon_query) return;
     d->logon_query=0;
     struct lgn_session_event ev;
     if (event(LGN_NOTICE_QUERY,&ev)) return;

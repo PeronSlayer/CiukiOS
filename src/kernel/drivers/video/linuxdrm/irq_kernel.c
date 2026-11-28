@@ -69,11 +69,31 @@ static struct {
     bool servicing;
 } lk;
 
+/* fx-irqchain (docs/design/irq-continuations.md): the wake of the module's
+ * IRQ thread is a latch of the device work queue (work.h kwork_latch_raise).
+ * It was a ring entry carrying the hold's token; a ring holding 64 other
+ * entries refused it after the shared line had been held (masked), the layer
+ * disabled the action ("thread wake refused", irq.c run_handler) and the
+ * line stayed masked for every device on it until the module's free_irq.
+ * Linux wakes the thread with a bit that is set now or was already set
+ * (kernel/irq/handle.c v6.12 __irq_wake_thread: test_and_set_bit
+ * (IRQTF_RUNTHREAD), wake_up_process; no failure path). The level is
+ * lk.thread_pending: the callback reads the hold that is pending when it
+ * runs. A turn that finds none (the hold ended by lk_thread_complete from
+ * free_irq or a detach) does nothing; a raise for a later hold while the
+ * bit is still set folds into it, and that one turn serves the later hold.
+ * There is no cancel: latch and callback are this file's static storage.
+ * fx-nvvieux round 10 (merged with fx-irqchain in round 11): a bound IRQ
+ * personality (the routed nouveau_irq_handler of a whole v3.3 module) is
+ * served by the same turn under the DRM lock; its -EAGAIN keeps the line
+ * held and the worker raises the latch again (below). */
 static void lk_thread_complete(void *, uint32_t, int);
+static void lk_thread_worker(void *arg);
+static struct kwork_latch lk_thread_latch = KWORK_LATCH(lk_thread_worker, 0);
 static int lk_thread_locked(void *arg)
 {
-    uint32_t token = (uint32_t)(uintptr_t)arg;
-    if (!lk.attached || !lk.thread_pending || lk.thread_token != token) return 0;
+    (void)arg;
+    if (!lk.attached || !lk.thread_pending) return 0;
     if (lk.personality.service) {
         lk.servicing = true;
         int e = lk.personality.service(lk.personality.ctx);
@@ -96,15 +116,14 @@ static void lk_thread_worker(void *arg)
         /* A personality's presenter may be held by a mode transition or a
          * CPU writer. Retry in task context after releasing the DRM lock;
          * no spinning with that lock, and no IRQ rearm before service.
-         * Detach cancels the token, including across this sleep. */
+         * The worker cleared the latch's bit before this callback, so the
+         * raise below is a new turn (work.h); a detach or free_irq that
+         * ended the hold during the sleep leaves nothing to raise for. */
         task_sleep_ms(1);
-        if (lk.attached && !lk.uninstalled && lk.thread_pending &&
-            lk.thread_token == (uint32_t)(uintptr_t)arg && !kwork_queue(lk_thread_worker, arg))
-            lk.personality_error = -ENOMEM;
+        if (lk.attached && !lk.uninstalled && lk.thread_pending) kwork_latch_raise(&lk_thread_latch);
         return;
     }
-    if (e < 0 && lk.personality.pending && lk.thread_pending && lk.thread_token == (uint32_t)(uintptr_t)arg)
-        lk.personality_error = e;
+    if (e < 0 && lk.personality.pending && lk.thread_pending) lk.personality_error = e;
 }
 static int lk_thread_queue(void *ctx, uint32_t irq)
 {
@@ -116,18 +135,13 @@ static int lk_thread_queue(void *ctx, uint32_t irq)
     if (!irq_chain_thread_hold(irq, lk.owner, token)) return -EIO;
     lk.thread_pending = true;
     lk.thread_token = token;
-    if (!kwork_queue(lk_thread_worker, (void *)(uintptr_t)token)) {
-        /* Retain the masked line on overflow. Free/teardown ends the
-         * hold; no unqualified rearm of an asserted level source. */
-        return -ENOMEM;
-    }
+    kwork_latch_raise(&lk_thread_latch);   /* never refused: a held line always gets its thread */
     return 0;
 }
 static void lk_thread_complete(void *ctx, uint32_t irq, int recognized)
 {
     (void)ctx;
     if (!lk.thread_pending || irq != lk.irq) return;
-    (void)kwork_cancel_matching(lk_thread_worker, (void *)(uintptr_t)lk.thread_token);
     (void)irq_chain_thread_complete(irq, lk.owner, lk.thread_token, recognized != 0);
     lk.thread_pending = false;
 }

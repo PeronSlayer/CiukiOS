@@ -195,6 +195,25 @@ typedef void (*GetSpansProcPtr)(void);
 typedef void (*BackingStoreSaveAreasProcPtr)(void);
 typedef void (*BackingStoreRestoreAreasProcPtr)(void);
 typedef struct _WindowStub *WindowPtr;
+/* DRI1's server callback vocabulary, shared by DRI2-capable DDX drivers. */
+typedef enum { VTOther, VTStack, VTMove, VTUnmap, VTMap, VTBroken } VTKind;
+struct _Region;
+typedef void (*WindowExposuresProcPtr)(WindowPtr, struct _Region *, struct _Region *);
+typedef int (*ValidateTreeProcPtr)(WindowPtr, WindowPtr, VTKind);
+typedef void (*PostValidateTreeProcPtr)(WindowPtr, WindowPtr, VTKind);
+typedef void (*ClipNotifyProcPtr)(WindowPtr, int, int);
+typedef struct timeval *OSTimePtr;
+typedef CARD32 (*ReadMemoryProcPtr)(const void *, int);
+typedef void (*WriteMemoryProcPtr)(void *, CARD32, int);
+#define xFixedToInt(v) ((v) >> 16)
+#define xFixedFrac(v) ((v) & 0xffff)
+#define SubPixelVerticalRGB 3
+#define SubPixelVerticalBGR 4
+#define PICT_a2r10g10b10 PICT_FORMAT(32,2,2,10,10,10)
+#define PICT_x2r10g10b10 PICT_FORMAT(32,2,0,10,10,10)
+#define PICT_a2b10g10r10 PICT_FORMAT(32,3,2,10,10,10)
+#define PICT_x2b10g10r10 PICT_FORMAT(32,3,0,10,10,10)
+
 /* dixstruct.h ClientRec and cursorstr.h CursorBits/CursorRec (xorg-server
  * 1.7.7 member order; only the members a port reads). One definition for
  * every port: fx-svga round 2 (xf86-video-vmware vmwarecurs.c, vmwarectrl.c)

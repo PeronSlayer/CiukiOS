@@ -16,4 +16,10 @@ static inline unsigned du_mailbox_take_retry(unsigned *retry)
 /* Internal icon-cache retry debt; these are not SDK interfaces. */
 unsigned du_icons_take_retry(void);
 unsigned du_file_icons_take_retry(void);
+/* fx-b2acc: 1 when the cache's lock can be had now. A probe: it records no
+ * debt and waits for nobody. A lookup refused while its owner sits preempted
+ * inside the lock is refused again until that owner has run, so the UI
+ * repaints for an owed icon only once this answers 1. */
+int du_icons_lock_free(void);
+int du_file_icons_lock_free(void);
 #endif

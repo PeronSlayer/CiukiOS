@@ -110,6 +110,23 @@ struct model {
     unsigned char run_used[RAM_PAGES];
     unsigned runs_live, run_pages, run_refusals;
     bool run_fail;
+    bool aperture_fail_once;
+    unsigned atomic_alloc_failures;
+    unsigned run_limit;                  /* round 11: 0, or the most pages the owner lends at once */
+    /* Round 11: pages that vanish after a first allocation was given back
+     * (the console's growth preflight passed, the framebuffer's own
+     * allocation then fails). 1: armed; 2: a run was allocated since; 3:
+     * one was freed since, every allocation fails from here. With
+     * run_fail_until_log the failing ends when the port logs a line that
+     * contains it (the rollback's notice: the pages are there again). */
+    unsigned run_fail_after_free;
+    const char *run_fail_until_log;
+    /* Round 11: the host bridge's I830_GMCH_CTRL word (bit 2:
+     * I830_GMCH_ENABLED) and how often it was written; PGETBL_CTL refuses
+     * its enable bit (a firmware that left the GTT un-enableable). */
+    uint32_t gmch_ctrl;
+    unsigned gmch_writes;
+    bool pgtbl_stuck;
     uint32_t win_first, win_pages;
     unsigned long relaxes;
     unsigned ifp_writes, resets;   /* gen3: chipset flush page writes, GDRST resets */
@@ -143,11 +160,20 @@ struct model {
      * display is always inside its window, so the wait ends at once */
     unsigned scanline_loads, scanline_waits;
     uint32_t scanline_window, scanline_pipe, wait_event;
+    /* round 10: the scanout entries the owner leases to the module (GTT 0
+     * .. lease_pages - 1, their firmware values): writes there with the
+     * same value (the initial plane object's bind) are counted apart from
+     * writes outside the window; the owner's aperture views that aliased
+     * the memory (linear, unfenced: the CPU path to a stolen ring) */
+    uint32_t lease_pages;
+    unsigned lease_writes, alias_views, alias_live;
     char lastlog[256];
     unsigned logs, leftover_logs, warns;
     const char *error;
 };
 static struct model M;
+/* fx-i915 round 11 (i915_display_model.h): MI_USER_INTERRUPT reaches IIR. */
+static void dm_user_interrupt(void);
 
 static uint8_t *bus_ptr(uint32_t bus, uint32_t bytes)
 {
@@ -937,7 +963,7 @@ static int command(uint32_t at, bool in_batch)
     if (type == 0) {
         switch ((dw0 >> 23) & 0x3f) {
         case 0x00: return 1;                                           /* MI_NOOP */
-        case 0x02: M.user_irq++; return 1;                             /* MI_USER_INTERRUPT */
+        case 0x02: M.user_irq++; dm_user_interrupt(); return 1;        /* MI_USER_INTERRUPT */
         case 0x04: M.mi_flush++; return 1;                             /* MI_FLUSH */
         case 0x0a: return in_batch ? 0 : -1;                           /* MI_BATCH_BUFFER_END */
         case 0x12:                                                     /* MI_LOAD_SCAN_LINES_INCL (round 9) */
@@ -1022,6 +1048,11 @@ static void cs_step(void)
     M.regs[R_HEAD / 4] = head;
 }
 
+/* fx-i915 round 11: the display half (pipes, PIPESTAT and the interrupt
+ * registers, GMBUS, the panel sequencer, VGA ports, the ROM); inert until a
+ * scenario lends the display (DM.on). */
+#include "i915_display_model.h"
+
 /* ---- the lease ------------------------------------------------------------ */
 /* fx-i915 round 5: accesses outside the intel2d owner's register lease
  * (driver.c intel2d_i915_mmio_ok: [0, 0x10000), reads also [0x70000,
@@ -1029,6 +1060,7 @@ static void cs_step(void)
  * 0x10000 is the GTT map's. */
 static bool lease_ok(uint32_t off, unsigned bytes, bool write)
 {
+    if (DM.on) return true;                 /* round 11: the display lease is the whole BAR */
     if (off + bytes <= 0x10000u) return true;
     if (M.gen3 && !write && off >= 0x10200u && off + bytes <= 0x10204u) return true;
     return !write && off >= 0x70000u && off + bytes <= 0x72000u;
@@ -1037,6 +1069,7 @@ static uint32_t mmio_read(void *ctx, uint32_t off, unsigned bytes)
 {
     if (off >= MMIO_BYTES) { M.error = "mmio read beyond the BAR"; return 0; }
     if (!lease_ok(off, bytes, false)) { M.outside_lease++; M.outside_last = off; }
+    { uint32_t dv; if (dm_read(off, bytes, &dv)) return dv; }
     if (off == R_HIC && (M.regs[R_HIC / 4] & (1u << 31)) && !M.hic_stuck && M.hic_reads_left-- <= 0) {
         M.regs[R_HIC / 4] &= ~(1u << 31);               /* the chipset completes the flush */
         M.hic_flushes++;
@@ -1058,6 +1091,8 @@ static void mmio_write(void *ctx, uint32_t off, uint32_t value, unsigned bytes)
 {
     if (off >= MMIO_BYTES) { M.error = "mmio write beyond the BAR"; return; }
     if (!lease_ok(off, bytes, true)) { M.outside_lease++; M.outside_last = off | 0x80000000u; }
+    if (dm_write(off, value, bytes)) return;
+    if (off == R_PGETBL && M.pgtbl_stuck) value &= ~1u;  /* round 11: the enable bit does not take */
     if (off == R_TAIL && (value & 0x1ffff8u) != (M.regs[R_HEAD / 4] & 0x1ffffcu)) {
         M.tail_writes++;
         /* Publication rule: a completed chipset flush and a cache write-back
@@ -1080,7 +1115,7 @@ static void mmio_write(void *ctx, uint32_t off, uint32_t value, unsigned bytes)
 static int pci_read(void *ctx, unsigned function, unsigned where, uint32_t *value, unsigned bytes)
 {
     uint32_t v = 0;
-    if (function == 1 && where == 0x52) v = 0x0030;      /* GMCH_CTRL: 128 MiB aperture (bit 0 clear) */
+    if (function == 1 && where == 0x52) v = M.gmch_ctrl; /* GMCH_CTRL: 128 MiB aperture (bit 0 clear), GTT enabled */
     if (function == 0 && where == 0x00) v = 0x8086u | ((uint32_t)M.device << 16);
     if (function == 1 && where == 0x00) v = 0x8086u | ((uint32_t)M.bridge << 16);
     if (function == 1 && where == 0x60) v = M.ifpaddr;   /* gen3 I915_IFPADDR (0: the firmware left it disabled) */
@@ -1091,7 +1126,8 @@ static uint32_t pte_read(void *ctx, unsigned index) { return index < ENTRIES ? M
 static void pte_write(void *ctx, unsigned index, uint32_t pte)
 {
     if (index >= ENTRIES) { M.error = "pte beyond the table"; return; }
-    if (index < M.win_first || index >= M.win_first + M.win_pages) M.gtt_outside++;
+    if (index < M.lease_pages && pte == SCAN_BUS + index * 4096u + 1u) M.lease_writes++;
+    else if (index < M.win_first || index >= M.win_first + M.win_pages) M.gtt_outside++;
     M.gtt[index] = pte; M.pte_writes++;
 }
 static void wbinvd(void *ctx) { M.wbinvd++; }
@@ -1105,7 +1141,7 @@ static linuxdrm_u64 ldrm_now(void *ctx) { return now_ns(ctx); }
  * the trap), never a hang. */
 static void relax(void *ctx)
 {
-    M.clock += 10000; cs_step();
+    M.clock += 10000; cs_step(); dm_tick();
     if (++M.relaxes > 20000000u) { fprintf(stderr, "model: runaway wait\n"); __builtin_trap(); }
 }
 static void delay_us(void *ctx, unsigned us) { M.clock += (uint64_t)us * 1000u; cs_step(); }
@@ -1119,6 +1155,9 @@ static void delay_us(void *ctx, unsigned us) { M.clock += (uint64_t)us * 1000u; 
  * frame-pointer walk of its allocation passes through those functions. */
 extern void linuxdrm__idr_preload(unsigned int gfp);
 extern void linuxdrm__ldrm_set_pid(uint32_t pid);
+extern void *linuxdrm__drm_atomic_state_alloc(void *);
+extern int linuxdrm__drm_client_modeset_commit(void *);
+extern int linuxdrm__drm_client_modeset_commit_locked(void *);
 struct mblock { struct mblock *next; void *pc[6]; bool persistent; unsigned serial; };
 static unsigned mserial;
 static struct mblock *mblocks;
@@ -1142,6 +1181,13 @@ static void *xalloc(void *ctx, size_t bytes)
     }
     b->persistent = allocated_in(b, (const void *)&linuxdrm__idr_preload) ||
                     allocated_in(b, (const void *)&linuxdrm__ldrm_set_pid);
+    if (M.atomic_alloc_failures && (allocated_in(b,(const void *)&linuxdrm__drm_atomic_state_alloc) ||
+        allocated_in(b,(const void *)&linuxdrm__drm_client_modeset_commit) ||
+        allocated_in(b,(const void *)&linuxdrm__drm_client_modeset_commit_locked))) {
+        M.atomic_alloc_failures--;
+        free(b);
+        return NULL;
+    }
     if (!b->persistent) M.allocs++;
     b->serial = ++mserial;
     b->next = mblocks; mblocks = b;
@@ -1173,11 +1219,16 @@ static void xfree(void *ctx, void *p)
     fprintf(stderr, "model: free of an unknown block\n");
     __builtin_trap();
 }
+static unsigned model_error_logs;
 static void xlog(void *ctx, const char *line)
 {
     snprintf(M.lastlog, sizeof(M.lastlog), "%s", line); M.logs++;
     if (strstr(line, "allocations left") || strstr(line, "pages in")) M.leftover_logs++;
     if (strstr(line, "WARN")) M.warns++;                 /* an upstream WARN_ON/drm_WARN_ON fired */
+    /* Diagnosis: I915_PORT_TRAP_WARN=1 with ASAN_OPTIONS=handle_abort=1 prints the stack of a WARN. */
+    if ((strstr(line, "WARN") || strstr(line, "refcount_t")) && getenv("I915_PORT_TRAP_WARN")) abort();
+    if (strstr(line, "*ERROR*")) model_error_logs++;     /* round 11: drm_err (a timed-out wait, an underrun) */
+    if (M.run_fail_until_log && strstr(line, M.run_fail_until_log)) { M.run_fail_after_free = 0; M.run_fail_until_log = NULL; }
     if (getenv("I915_PORT_VERBOSE")) fprintf(stderr, "%s%s", line, line[0] && line[strlen(line) - 1] == '\n' ? "" : "\n");
 }
 static bool valid(void *ctx) { return !M.lost; }
@@ -1185,7 +1236,11 @@ static bool valid(void *ctx) { return !M.lost; }
  * over the model's RAM, zeroed, physically contiguous, below `limit`. */
 static void *run_alloc(void *ctx, uint32_t pages, uint32_t limit, uint32_t *bus)
 {
-    if (M.run_fail) { M.run_refusals++; return NULL; }
+    if (M.run_fail || M.run_fail_after_free == 3 || (M.run_limit && M.run_pages + pages > M.run_limit)) {
+        M.run_refusals++;
+        return NULL;
+    }
+    if (M.run_fail_after_free == 1) M.run_fail_after_free = 2;
     for (uint32_t first = 0; pages && first + pages <= RAM_PAGES; first++) {
         uint32_t n = 0;
         while (n < pages && !M.run_used[first + n]) n++;
@@ -1216,6 +1271,7 @@ static void run_free(void *ctx, void *cpu, uint32_t bus, uint32_t pages)
     }
     memset(M.window + (size_t)first * 4096u, 0xa5, (size_t)pages * 4096u);   /* freed memory is garbage */
     M.runs_live--; M.run_pages -= pages;
+    if (M.run_fail_after_free == 2) M.run_fail_after_free = 3;
 }
 static linuxdrm_u64 ram_bytes(void *ctx) { return 256ull << 20; }
 static unsigned long irq_save(void *ctx) { return 0; }
@@ -1226,6 +1282,11 @@ static void ifp_write(void *ctx, uint32_t offset, uint32_t value) { M.ifp_writes
 static int pci_write(void *ctx, unsigned function, unsigned where, uint32_t value, unsigned bytes)
 {
     if (function == 1 && where == 0x60 && bytes == 4) { M.ifpaddr = value; return 0; }
+    /* Round 11: intel_gmch_enable_gtt's I830_GMCH_ENABLED (gen2, the display lease). */
+    if (function == 1 && where == 0x52 && bytes == 2 && !M.gen3 && DM.on && value == (M.gmch_ctrl | 4u)) {
+        M.gmch_ctrl = value; M.gmch_writes++;
+        return 0;
+    }
     if (function == 0 && where == 0xc0 && bytes == 1) { M.gdrst = value; M.resets += value & 1u; return 0; }
     M.error = "unexpected configuration write";
     return -EPERM;
@@ -1234,21 +1295,58 @@ static int pci_write(void *ctx, unsigned function, unsigned where, uint32_t valu
  * (i915_port_io aperture_map): what the CPU reads through the GTT and the
  * fences at the time of the call, copied (the model has no aperture to map). */
 static unsigned aperture_views;
+/* Round 10: a range whose entries map consecutive pages and that no fence
+ * covers is, through the aperture, just those pages: the view aliases them
+ * (the CPU's write-combined path to a stolen ring, read and written while
+ * the GPU runs it). Otherwise (a fenced or scattered range: the present's
+ * read) a copy, as before. */
+static uint8_t *aperture_alias(uint32_t offset, uint32_t bytes)
+{
+    struct model_fence_reg f;
+    uint32_t first = offset >> 12, last = (offset + bytes - 1) >> 12;
+    for (uint32_t i = first; i <= last; i++) {
+        if (i >= ENTRIES || !(M.gtt[i] & 1u)) return NULL;
+        if (i > first && (M.gtt[i] & ~4095u) != (M.gtt[first] & ~4095u) + (i - first) * 4096u) return NULL;
+        if (model_fence_at(i << 12, &f)) return NULL;
+    }
+    return bus_ptr((M.gtt[first] & ~4095u) + (offset & 4095u), bytes);
+}
+static bool model_aliased(const void *view)
+{
+    const uint8_t *v = view;
+    return (v >= M.scan && v < M.scan + SCAN_BYTES) ||
+        (v >= M.window && v < M.window + (size_t)(RAM_PAGES + OWNER_PAGES) * 4096u);
+}
 static const void *model_aperture_map(void *ctx, uint32_t offset, uint32_t bytes)
 {
     (void)ctx;
+    if (M.aperture_fail_once) { M.aperture_fail_once=false;return NULL; }
     if (!bytes || (uint64_t)offset + bytes > APERTURE) { M.error = "aperture view outside the aperture"; return NULL; }
+    uint8_t *a = aperture_alias(offset, bytes);
+    if (a) { aperture_views++; M.alias_views++; M.alias_live++; return a; }
     uint8_t *v = malloc(bytes);
     if (!v) return NULL;
     if (aperture_rw(offset, v, bytes, false)) { free(v); M.error = "aperture view of an unmapped page"; return NULL; }
     aperture_views++;
     return v;
 }
-static void model_aperture_unmap(void *ctx, const void *view, uint32_t bytes) { (void)ctx; (void)bytes; free((void *)view); }
+static void model_aperture_unmap(void *ctx, const void *view, uint32_t bytes)
+{
+    (void)ctx; (void)bytes;
+    if (model_aliased(view)) { if (M.alias_live) M.alias_live--; else M.error = "alias view unmapped twice"; return; }
+    free((void *)view);
+}
 static const struct i915_port_io IO = {
     .mmio_read = mmio_read, .mmio_write = mmio_write, .pci_read = pci_read, .pte_read = pte_read, .pte_write = pte_write,
     .wbinvd = wbinvd, .clflush = clflush, .valid = valid, .ifp_write = ifp_write, .pci_write = pci_write,
     .aperture_map = model_aperture_map, .aperture_unmap = model_aperture_unmap,
+};
+/* Round 11: the same lease with the display's hooks (VGA ports, ROM). */
+static const struct i915_port_io IO_DISPLAY = {
+    .mmio_read = mmio_read, .mmio_write = mmio_write, .pci_read = pci_read, .pte_read = pte_read, .pte_write = pte_write,
+    .wbinvd = wbinvd, .clflush = clflush, .valid = valid, .ifp_write = ifp_write, .pci_write = pci_write,
+    .aperture_map = model_aperture_map, .aperture_unmap = model_aperture_unmap,
+    .port_read = dm_port_read, .port_write = dm_port_write, .rom = dm_rom,
 };
 /* Round 8: the platform's user memory (linuxdrm.h user_pin/user_unpin/
  * user_plain, mm/gup.c pin_user_pages_fast): a process's pages are the
@@ -1345,11 +1443,13 @@ static void model_reset(uint16_t device, uint16_t bridge, bool gen3)
     uint8_t *w = M.window, *scan = M.scan;
     uint64_t clock = M.clock;                            /* time never runs backwards */
     memset(&M, 0, sizeof(M));
+    dm_reset();
     M.window = w; M.scan = scan; M.clock = clock; memset(M.window, 0xa5, (size_t)(RAM_PAGES + OWNER_PAGES) * 4096u);
     M.regs[0x2090 / 4] = 0x01ffffc0u;                    /* INSTDONE: idle */
     M.device = device; M.bridge = bridge; M.gen3 = gen3;
     M.win_first = WINDOW_FIRST; M.win_pages = WINDOW_PAGES;
     M.regs[R_PGETBL / 4] = 0x1ff00001u;                  /* firmware-enabled GTT */
+    M.gmch_ctrl = 0x0034u;                               /* I830_GMCH_ENABLED, as the 2D owner requires at its start */
     M.regs[R_HWS_PGA / 4] = OWNER_HWS;
     M.regs[R_HWSTAM / 4] = OWNER_HWSTAM;
     for (unsigned i = 0; i < 0x200; i++) M.gtt[i] = SCAN_BUS + i * 4096u + 1u;   /* the firmware's scanout */
@@ -1381,6 +1481,9 @@ static bool o_valid(void *c) { return !M.lost; }
 
 static void check_handback(void)
 {
+    /* K2's unload scanner must not retain the port's initialized devices,
+     * backlights or deferred callbacks after a clean removal. */
+    CHECK(!linuxdrm_layer_references(0, UINT32_MAX));
     for (unsigned i = 0; i < WINDOW_PAGES; i++) CHECK(M.gtt[WINDOW_FIRST + i] == 0);
     for (unsigned i = 0; i < 0x200; i++) CHECK(M.gtt[i] == SCAN_BUS + i * 4096u + 1u);
     CHECK(!(M.regs[R_CTL / 4] & 1u));
@@ -1388,6 +1491,7 @@ static void check_handback(void)
     CHECK(M.regs[R_HWS_PGA / 4] == OWNER_HWS);
     CHECK((M.regs[R_HWSTAM / 4] & 0xffff) == OWNER_HWSTAM);
     CHECK(!M.gtt_outside);
+    CHECK(!M.alias_live);                               /* round 10: every owner view given back */
     if (M.outside_lease) fprintf(stderr, "register accesses outside the lease: %u, last %08x\n", M.outside_lease, M.outside_last);
     CHECK(!M.outside_lease);                            /* round 5: the production register lease sufficed */
     CHECK(!M.runs_live && !M.run_pages);                /* every run given back */

@@ -22,6 +22,11 @@ static unsigned external_ports=1;
 static unsigned gain_left=100,gain_right=100,gain_calls;
 static int gain_error;
 static int tx_budget=-1;
+static uint32_t input_ports,input_owner,input_running,input_clock=100;
+static uint8_t rx_bytes[128];
+static unsigned rx_count,input_callbacks,input_long,input_opened,input_closed;
+static uint32_t input_messages[16],input_stamps[16];
+DWORD W32API GetTickCount(void) {return input_clock;}
 int wa_capture_native(uint32_t n,uintptr_t a,uintptr_t b,uintptr_t c,uintptr_t bytes) {
   if(n==CIUKI_SYS_OPEN) {
     if(!strcmp((const char *)a,"/dev/mixer"))return 78;
@@ -33,6 +38,17 @@ int wa_capture_native(uint32_t n,uintptr_t a,uintptr_t b,uintptr_t c,uintptr_t b
   if(n==CIUKI_SYS_CLOSE)return 0;
   assert(n==CIUKI_SYS_DEVCTL);
   if(a==78) {
+    if(b==MIXER_MIDI_INPUT) {
+      struct ciuki_midi_input *q=(void *)c;
+      if(q->action==CIUKI_MIDI_INPUT_ENUM){if(q->device>=input_ports)return -ENOENT;q->device=1;return 0;}
+      if(q->device!=1)return -ENODEV;
+      if(q->action==CIUKI_MIDI_INPUT_OPEN){if(input_owner)return -EBUSY;input_owner=1;return 0;}
+      if(q->action==CIUKI_MIDI_INPUT_CLOSE){input_owner=input_running=0;return 0;}
+      if(q->action==CIUKI_MIDI_INPUT_START){input_running=1;rx_count=0;return 0;}
+      if(q->action==CIUKI_MIDI_INPUT_STOP){input_running=0;return 0;}
+      assert(q->action==CIUKI_MIDI_INPUT_READ);
+      q->count=input_running ? rx_count : 0;memcpy(q->data,rx_bytes,q->count);rx_count=0;return 0;
+    }
     if(b==MIXER_GET_DEFAULTS){((struct ciuki_audio_defaults *)c)->midi=0;
 #ifdef CIUKI_MIDISF_ROUTE_TEST
       ((struct ciuki_audio_defaults *)c)->midi=preferred_mapper;
@@ -152,6 +168,57 @@ static void dispatch(void *p, const struct wa_event *v) {
     assert((h->flags & 1) && !(h->flags & 4));
     done_count++;
   }
+  if(v->message==0x3c1){assert(!v->p1 && !v->p2);input_opened++;}
+  if(v->message==0x3c2){assert(!v->p1 && !v->p2);input_closed++;}
+  if(v->message==0x3c3){assert(input_callbacks<16);input_messages[input_callbacks]=(uint32_t)v->p1;input_stamps[input_callbacks++]=(uint32_t)v->p2;}
+  if(v->message==0x3c4){struct midi_header *h=(void *)v->p1;assert((h->flags&1) && !(h->flags&4));input_long++;}
+}
+static void test_midi_input(void) {
+  uintptr_t in=0,out=0;uint8_t caps[76];
+  assert(!midiInGetNumDevs());input_ports=1;assert(midiInGetNumDevs()==1);
+  assert(midiInGetDevCapsA(1,caps,44)==2 && !midiInGetDevCapsW(0,caps,sizeof(caps)));
+  assert(midiInOpen(&in,1,0,0,0)==2 && !in);
+  assert(!midiInOpen(&in,0,0,0,0));wa_dispatch(&engine);assert(input_opened==1 && wa_midi_input_wait()==2);
+  uintptr_t duplicate=0;assert(midiInOpen(&duplicate,0,0,0,0)==4 && !duplicate);
+  assert(!midiInGetID(in,&input_ports) && !input_ports);input_ports=1;
+  assert(!midiInStart(in));input_clock+=25;
+  uint8_t sysex[3],tail[8];struct midi_header a={.data=(char *)sysex,.bytes=sizeof(sysex)},b={.data=(char *)tail,.bytes=sizeof(tail)};
+  assert(midiInAddBuffer(in,&a,sizeof(a))==64);
+  assert(!midiInPrepareHeader(in,&a,sizeof(a)) && !midiInPrepareHeader(in,&b,sizeof(b)));
+  assert(!midiInAddBuffer(in,&a,sizeof(a)) && !midiInAddBuffer(in,&b,sizeof(b)));
+  const uint8_t first[]={0x90,60,0xf8,100,61,101,0xf0,1,2,3,0xf8,0xf7};
+  memcpy(rx_bytes,first,sizeof(first));rx_count=sizeof(first);wa_midi_input_tick();wa_dispatch(&engine);
+  assert(input_callbacks==4 && input_messages[0]==0xf8 && input_messages[1]==0x643c90 && input_messages[2]==0x653d90 && input_messages[3]==0xf8);
+  assert(input_stamps[0]==25 && input_long==2 && a.recorded==3 && b.recorded==2 && sysex[0]==0xf0 && tail[1]==0xf7);
+  assert(midiInUnprepareHeader(in,&a,1)==11 && !midiInUnprepareHeader(in,&a,sizeof(a)) && !midiInUnprepareHeader(in,&b,sizeof(b)));
+  assert(!midiInPrepareHeader(in,&b,sizeof(b)) && !midiInAddBuffer(in,&b,sizeof(b)));
+  rx_bytes[0]=0xf0;rx_bytes[1]=1;rx_count=2;wa_midi_input_tick();
+  assert(b.recorded==2 && (b.flags&4));assert(!midiInStop(in));
+  assert(midiInClose(in)==65);wa_dispatch(&engine);
+  assert(input_long==3 && b.recorded==2 && !(b.flags&4));
+  assert(!midiInUnprepareHeader(in,&b,sizeof(b)) && !midiInStart(in));
+  bank=(const void *)1; /* already loaded host synth bank */
+  assert(!midiOutOpen(&out,0,0,0,0));wa_dispatch(&engine);
+  count=0;assert(!midiConnect(in,out,0) && midiConnect(in,out,0)==67);
+  assert(midiConnect(in,out,(void *)1)==11 && midiConnect(0,out,0)==5 && midiConnect(out,out,0)==8);
+  const uint8_t note[]={0x90,64,99};memcpy(rx_bytes,note,3);rx_count=3;wa_midi_input_tick();wa_dispatch(&engine);
+  assert(count==1 && messages[0]==0x634090);
+  assert(!midiDisconnect(in,out,0));memcpy(rx_bytes,note,3);rx_count=3;wa_midi_input_tick();wa_dispatch(&engine);assert(count==1);
+  assert(!midiConnect(in,out,0));assert(!midiOutClose(out));wa_dispatch(&engine);
+  memcpy(rx_bytes,note,3);rx_count=3;wa_midi_input_tick();wa_dispatch(&engine);
+  bank=0;
+  assert(!midiOutOpen(&out,1,0,0,0));wa_dispatch(&engine);assert(!midiConnect(in,out,0));
+  unsigned before=wire_count;memcpy(rx_bytes,note,3);rx_count=3;wa_midi_input_tick();wa_dispatch(&engine);
+  assert(wire_count==before+3 && !memcmp(wire+before,note,3));
+  assert(!midiOutClose(out));wa_dispatch(&engine);
+  assert(midiInAddBuffer(in,&b,sizeof(b))==64); /* unprepared remains refused */
+  assert(!midiInPrepareHeader(in,&b,sizeof(b)) && !midiInAddBuffer(in,&b,sizeof(b)));
+  assert(midiInClose(in)==65);assert(!midiInStop(in) && (b.flags&4));
+  assert(!midiInReset(in));assert(midiInClose(in)==65);wa_dispatch(&engine);
+  assert(!midiInUnprepareHeader(in,&b,sizeof(b)) && !midiInClose(in));wa_dispatch(&engine);
+  assert(input_closed==1 && !input_owner && midiInStart(in)==5 && wa_midi_input_wait()==UINT32_MAX);
+  input_ports=0;
+  puts("PASS fx-w32gaps Round 2 MIDI input: running status/realtime, SysEx buffers, timestamps, stop/reset, synth/UART thru, detach/close, capabilities and bad handles");
 }
 int main(void) {
   struct wa_transport t = {.dispatch = dispatch};
@@ -280,5 +347,6 @@ int main(void) {
   puts("PASS Win32 MIDI_MAPPER uses default native output and channel scheme; explicit external device bypasses mapper");
   midi_service_detach(renderer);puts("PASS Win32 midiOut uses same system service endpoint as native and DOS UART");
 #endif
+  test_midi_input();
   return 0;
 }

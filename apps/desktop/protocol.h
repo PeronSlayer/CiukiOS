@@ -321,7 +321,8 @@ enum desk_input_key { DESK_INPUT_LAYOUT=1, DESK_INPUT_DELAY, DESK_INPUT_SPEED,
  * fx-xprocwin round 3: 8 menu mode, value 1 when the program enters a menu
  * loop (its menu bar, the system menu or TrackPopupMenu), 0 when it leaves
  * it, hwnd = the menu's owner window: SetForegroundWindow's "No menus are
- * active" covers programs' own menus. USER does not wait for this answer.
+ * active" covers programs' own menus. MENU alone may carry token zero,
+ * a one-way notice with no foreground snapshot or RESULT (du3_notify).
  * RESULT 0, -EACCES (the caller may not set the foreground, or does not hold
  * the lock it releases) or -EINVAL (no such process or window: Windows'
  * ERROR_INVALID_PARAMETER). Before the
@@ -329,6 +330,34 @@ enum desk_input_key { DESK_INPUT_LAYOUT=1, DESK_INPUT_DELAY, DESK_INPUT_SPEED,
  * client, with the same token, window 0, 12 bytes: lock time-out ms, flash
  * count, flags (bit 0: the lock is held). */
 #define DESK_V3_FOREGROUND 131u
+#define DESK_V3_THREAD_INPUT 135u /* connection scope, ciuki_user_input, reply before RESULT */
+#define DESK_V3_THREAD_EVENT 136u /* server to queue, ciuki_user_input_event, in channel order */
+/* fx-w32resize: the move/size modal loop of a Win32 top-level window whose
+ * frame the desktop tracks (Microsoft Learn WM_ENTERSIZEMOVE: "Sent one time
+ * to a window after it enters the moving or sizing modal loop ... when the user
+ * clicks the window's title bar or sizing border"; Wine 10.0 dlls/win32u/
+ * defwnd.c sys_command_size_move). Authenticated window tuple, no descriptors,
+ * request 0 (neither direction is answered).
+ * Desktop to client, 12 bytes: phase (BEGIN or END), edge (0: a move, 1..8:
+ * the WMSZ_ edge of a size), flags (FULL: the window follows the pointer,
+ * "Show window contents while dragging"; KEYBOARD: started from the
+ * keyboard; CANCELLED, END only: Esc put the window back). BEGIN precedes the
+ * loop's first DESK_CONFIGURE; with FULL every later proposal of the loop is a
+ * CONFIGURE, at most one unacknowledged at a time (newer pointer positions
+ * replace the one waiting); END follows the last of them. Without FULL the
+ * desktop draws the outline and END precedes the single final CONFIGURE, as
+ * the final SetWindowPos follows WM_EXITSIZEMOVE.
+ * Client to desktop, 8 bytes: phase ACK and the serial of the CONFIGURE the
+ * client has applied, painted and published (one WM_SIZE and one paint per
+ * step); an ACK of that serial or a later one lets the desktop send the next
+ * proposal. Only windows that sent DESK_V3_WIN32_HWND get it. */
+#define DESK_V3_SIZEMOVE 137u
+#define DESK_SIZEMOVE_BEGIN 1u
+#define DESK_SIZEMOVE_END 2u
+#define DESK_SIZEMOVE_ACK 3u
+#define DESK_SIZEMOVE_FULL 1u
+#define DESK_SIZEMOVE_KEYBOARD 2u
+#define DESK_SIZEMOVE_CANCELLED 4u
 #define DESK_FG_LOCK 1u
 #define DESK_FG_UNLOCK 2u
 #define DESK_FG_ALLOW 3u
@@ -1104,6 +1133,7 @@ struct desk_packet {
     uint32_t owned; /* fx-owned-dialogs: v2 header byte 3, the owned window (0 the main window) */
     uint32_t access_event[7];
     int32_t scroll_dx, scroll_dy; /* fx-deskaccel SCROLL: x, y, width, height carry its rectangle */
+    struct ciuki_user_input thread_input;
 };
 int desk_utf8_valid(const uint8_t *, unsigned);
 /* fx-notify: one native notification as DESK_NOTIFY messages (HEAD,

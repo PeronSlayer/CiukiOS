@@ -28,11 +28,16 @@ static struct {
 static unsigned work_calls;
 static void mock_work(struct work_struct *w) {(void)w;work_calls++;}
 static unsigned checks;
-static kwork_fn queued_fn;
-static void *queued_arg;
-static void run_work(void) {kwork_fn fn=queued_fn;void *arg=queued_arg;queued_fn=NULL;queued_arg=NULL;CHECK(fn);fn(arg);}
+/* fx-irqchain: emu_linux_work_submit raises the context's latch (work.h).
+ * The model is core/work.c's (raised bit, cleared before the callback); the
+ * work ring of this model is full and refuses every entry, as it refused
+ * the submit when that was a ring entry (-EIO on the context). */
+static struct kwork_latch *raised_latch;
+static unsigned ring_requests,latch_raises;
+static void run_work(void) {struct kwork_latch *l=raised_latch;CHECK(l);raised_latch=NULL;l->raised=false;l->fn(l->arg);}
 int kwork_init(void) {return 0;}
-bool kwork_queue(kwork_fn fn,void *arg) {CHECK(!queued_fn);queued_fn=fn;queued_arg=arg;return true;}
+bool kwork_queue(kwork_fn fn,void *arg) {(void)fn;(void)arg;ring_requests++;return false;}
+void kwork_latch_raise(struct kwork_latch *l) {CHECK(l->fn && !l->raised && !raised_latch);l->raised=true;raised_latch=l;latch_raises++;}
 
 int emu10k1_model_pin(struct mm_pin *p)
 {
@@ -326,8 +331,14 @@ void emu10k1_model_test(void)
             CHECK(emu_linux_firmware(&fw,"emu/emu0404.fw",&c->pci.dev)<0);
             emu_linux_active=NULL;
             struct work_struct w={.func=mock_work,.context=c};
-            CHECK(emu_linux_work_submit(&w));CHECK(!emu_linux_work_submit(&w));run_work();CHECK(work_calls==1);
+            /* The ring refuses every entry: the submit is the context's
+             * latch and the context takes no error. */
+            unsigned raises=latch_raises;
+            CHECK(emu_linux_work_submit(&w));CHECK(raised_latch && raised_latch->arg==c && latch_raises==raises+1 && !c->error);
+            CHECK(!emu_linux_work_submit(&w));CHECK(latch_raises==raises+1 && !c->error);run_work();CHECK(work_calls==1);
+            CHECK(!raised_latch && !w.pending && !c->queued_work);
             CHECK(emu_linux_work_submit(&w));emu_linux_scope_enter(c);emu_linux_work_cancel(&w);emu_linux_scope_leave();run_work();CHECK(work_calls==1);
+            CHECK(emu_linux_work_submit(&w));run_work();CHECK(work_calls==2 && !c->error && !ring_requests);
         }
         (void)crystal_host_irq();CHECK(!crystal_host_irq());
         struct audio_frame quantum[AUDIO_QUANTUM];for(unsigned i=0;i<AUDIO_QUANTUM;i++)quantum[i]=(struct audio_frame){1234,-2345};

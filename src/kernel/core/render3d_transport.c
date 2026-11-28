@@ -141,6 +141,19 @@ int w32_render3d_locked(int (*fn)(void *), void *arg)
     service_leave();
     return e;
 }
+int w32_render3d_try_locked(int (*fn)(void *), void *arg)
+{
+    uint32_t flags=irq_save();
+    if (service_holder==g_current) { irq_restore(flags); return fn(arg); }
+    if (service_holder) { irq_restore(flags); return -EBUSY; }
+    service_holder=g_current;
+    service_waiters.owner_preemptible=true; service_waiters.owner_died=service_owner_died;
+    kwait_set_owner(&service_waiters,g_current);
+    irq_restore(flags);
+    int e=fn(arg);
+    service_leave();
+    return e;
+}
 static struct wire_job *pending, *staging;
 static struct wire_job *idle_job; /* one charged arena, a live DRM lease or render3d client */
 /* Static queue outlives a killed caller's stack waiter and cleanup hook. */
