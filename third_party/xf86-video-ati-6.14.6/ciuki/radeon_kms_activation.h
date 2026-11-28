@@ -1,0 +1,31 @@
+/* fx-r300 continuation 16: the native activation worker of the ATI 6.14.6
+ * KMS composition (docs/design/f7-family-radeon-r300.md 21.23). Private
+ * kernel interface, not a userspace or SDK ABI. SPDX-License-Identifier: MIT */
+#ifndef CIUKI_RADEON_KMS_ACTIVATION_H
+#define CIUKI_RADEON_KMS_ACTIVATION_H
+#include "xddx_port.h"
+
+/* The ATI driver as the shared server loads it: DriverRec RADEON with its
+ * libpciaccess probe (radeon_probe.c), the KMS DRM hooks of DRI2 and the
+ * event worker, and FreeScreen at screen disposal (xf86DeleteScreen). */
+extern const struct xddx_driver ciuki_radeon_kms_driver;
+
+/* Xorg's InitOutput for one Radeon on the bound KMS module (Linux
+ * radeon.ko port): Probe (radeon_pci_probe selects KMS through
+ * drmCheckModesettingSupported on the device's own bus id), PreInit_KMS,
+ * ScreenInit_KMS and CreateScreenResources_KMS, with the display
+ * generation's DRM lease (pid, generation). Every failure undoes what it
+ * did, as a failed server start: the screen is closed, the server
+ * process's DRM views and files are released as Linux's exit does, and
+ * the instance is destroyed. Returns 0 or negative errno. */
+int ciuki_radeon_kms_activate(const struct xddx_pci *, const struct xddx_services *,
+                              const struct xddx_option *, unsigned options,
+                              unsigned pid, unsigned generation,
+                              const struct xddx_layout *, const struct xddx_mode *,
+                              struct xddx **out);
+/* Server reset and exit: CloseScreen (the driver drops DRM master), the
+ * process's DRM mappings then files (exit_mm before exit_files), the
+ * generation's lease, then FreeScreen and the server's memory. A refusal
+ * (busy front, quarantined device) keeps the instance for a retry. */
+int ciuki_radeon_kms_deactivate(struct xddx *);
+#endif

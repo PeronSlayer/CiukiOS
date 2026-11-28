@@ -61,3 +61,20 @@ Not taken: pixman's image, compositing and fast-path code
 (`pixman-fast-path.c`, `pixman-mmx.c`, `pixman-sse2.c` and the
 implementation dispatch). See `docs/design/desktop-rendering-architecture.md`
 (f2-95) for the reasons and the measured gap.
+
+## The whole library for the X server's Render compositor (fx-r300 continuation 16)
+
+The release archive itself is now kept here: `pixman-0.46.4.tar.xz`, the
+archive pinned above (SHA-256
+`a098c33924754ad43f981b740f6d576c70f9ed1006e12221b1845431ebce1239`,
+downloaded again from <https://www.cairographics.org/releases/pixman-0.46.4.tar.xz>
+on 2026-11-28 and checked against that pin). The shared X server's
+compositor recipe, `src/kernel/drivers/video/xddx/pixman_build.py`, checks
+the hash and extracts the release's `pixman/` and `test/` trees at build
+time. It takes every unit of upstream's library target (the 32 files of
+`pixman/meson.build` `pixman_files`) unmodified, with upstream's meson
+configuration and every SIMD option disabled.
+`tests/host/test_xddx_pixman.py` runs upstream's own 35 test programs
+against it. Design: `docs/design/f7-family-radeon-r300.md` 21.25. Nothing
+is patched (PATCHES.md). The desktop compositor's region copy above, and
+the decision not to take the image code for it, are unchanged.

@@ -424,6 +424,70 @@ def native_ddx_objects(hdir, common, peers):
     return objects
 
 
+def activation_ddx_object(hdir, common):
+    """Continuation 16 (design 21.23): the whole ATI 6.14.6 KMS composition
+    (radeon2d/ddx_build.py sources(kms=True): UMS, DRI1, EXA and KMS units,
+    the libdrm radeon units and the one server) with the activation fixture,
+    compiled for the host with the native DDX tier's flags and sanitizer
+    exemptions, audited for duplicate strong definitions, then combined as
+    the kernel combines a port (xddx/build.py combine): one relocatable
+    object whose only global names are rk_ddx_activation*. Its undefined
+    names are the module's eleven radeon_kms_ddx_* transport operations,
+    the host C library and the sanitizer runtime."""
+    from concurrent.futures import ThreadPoolExecutor
+    ddx = runpy.run_path(str(ROOT / "src/kernel/drivers/video/radeon2d/ddx_build.py"))
+    shared = ddx["XDDX"]
+    server_sources = set(shared["server_sources"]())
+    sources = [*ddx["sources"](kms=True), ROOT / "tests/host/radeon_kms_activation_test.c"]
+    folder = hdir / "activation"
+    folder.mkdir(exist_ok=True)
+
+    def build(item):
+        index, source = item
+        obj = folder / f"{index:03d}-{source.stem}.o"
+        is_server = source in server_sources
+        upstream = bool({"gen", "upstream", "xorg-server-headers", "libdrm-2.4.110"} & set(source.parts))
+        exempt = ["-fno-sanitize=undefined"] if upstream and source.name not in (
+            "native_regions.c", "native_region16.c", "native_xvclip.c") else []
+        flags = shared["server_flags"](32768) if is_server else ddx["flags"](32768, kms=True)
+        includes = shared["server_includes"](False) if is_server else ddx["includes"](False, kms=True)
+        if source.name == "radeon_kms_activation_test.c":
+            includes = [*includes, "-I", PORT]
+        result = subprocess.run([str(a) for a in ["clang", *common, *exempt, "-ffp-contract=off",
+                                 "-ffunction-sections", "-fdata-sections", *flags, *includes, "-c", source, "-o", obj]],
+                                capture_output=True, text=True)
+        if result.returncode:
+            sys.stderr.write(result.stderr[-6000:])
+            raise subprocess.CalledProcessError(result.returncode, str(source))
+        return obj
+
+    jobs = max(1, min(8, int(os.environ.get("GALLIUM_JOBS", "4"))))
+    with ThreadPoolExecutor(jobs) as pool:
+        objects = list(pool.map(build, enumerate(sources)))
+    definitions = {}
+    for source, obj in zip(sources, objects):
+        for line in nm(obj, "-g", "--defined-only"):
+            fields = line.split()
+            if len(fields) != 3 or fields[1].upper() in {"W", "V", "C"} or fields[2].startswith("__asan_"):
+                continue
+            assert fields[2] not in definitions, (fields[2], definitions.get(fields[2]), str(source))
+            definitions[fields[2]] = str(source)
+    combined = folder / "activation.o"
+    whole = folder / "activation.whole.o"
+    run(["ld", "-m", "elf_i386" if "-m32" in common else "elf_x86_64", "-r", "-o", whole, *objects])
+    run(["llvm-objcopy", "--wildcard", "--keep-global-symbol=rk_ddx_activation*", whole, combined])
+    whole.unlink()
+    exported = sorted(line.split()[-1] for line in nm(combined, "-g", "--defined-only")
+                      if len(line.split()) == 3 and not line.split()[-1].startswith("__"))
+    assert exported == ["rk_ddx_activation"], exported
+    undefined = {line.split()[-1] for line in nm(combined, "-u") if line.split()}
+    module = sorted(n for n in undefined if n.startswith("radeon_kms_"))
+    assert all(n.startswith("radeon_kms_ddx_") for n in module), module
+    print(f"ATI KMS activation composition: {len(objects)} objects, no duplicate strong definitions, "
+          f"one global entry, module imports {module}", flush=True)
+    return combined
+
+
 def host_tier(common=None):
     common = host_common() if common is None else common
     connected = "--gallium-ddx" in sys.argv and "-m32" not in common
@@ -496,7 +560,8 @@ def host_tier(common=None):
     # Linked into the binary, outside the module's symbol classification
     # (the glue uses the host C library).
     backend_objects = [backend, glue, vram, native_front, native_front_test, front_fixture,
-                       *native_ddx_objects(hdir, common, objects + lobjs + [native_front, native_front_test, front_fixture])]
+                       *native_ddx_objects(hdir, common, objects + lobjs + [native_front, native_front_test, front_fixture]),
+                       activation_ddx_object(hdir, common)]
     defined, undefined = set(), set()
     for o in objects + lobjs:
         for line in nm(o):

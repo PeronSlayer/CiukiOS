@@ -74,3 +74,14 @@ last case is a representability failure, not successful shadow admission.
 RRTransformCompute retains the upstream classification ABI and optional
 outputs; a failed checked composition latches the ordinary server fault.
 The direct CRTC caller consumes the checked result instead.
+
+# Whole library for the X server's Render compositor (fx-r300 continuation 16)
+
+No change. The 32 library units of pixman 0.46.4 (`pixman/meson.build`
+`pixman_files`) and its test programs are compiled from the pinned archive
+(`pixman-0.46.4.tar.xz`, extracted at build time by
+`src/kernel/drivers/video/xddx/pixman_build.py`) byte for byte. The only
+inputs CiukiOS writes are the two files upstream's meson build generates:
+`pixman-config.h`, whose answers are those of `meson.build`'s probes with every
+SIMD option disabled (listed one by one in `HOST_I386_CONFIG`), and
+`pixman-version.h`, from `pixman-version.h.in` with the release version.

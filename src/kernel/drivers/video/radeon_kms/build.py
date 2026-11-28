@@ -282,7 +282,19 @@ def flags():
 # address radeon_cs_ib_vm_chunk (radeon_cs.c 551-552) and
 # radeon_gem_object_open/close (radeon_gem.c 203, 233) form from the NULL
 # driver_priv of a pre-Cayman file is never used.
-HOST_SANITIZER_EXEMPTIONS = {"radeon_cs.c": ["-fno-sanitize=null"], "radeon_gem.c": ["-fno-sanitize=null"]}
+# radeon_connectors.c (f7-family-radeon-r300 21.23): on an R4xx board with an
+# ATOM BIOS and radeon.r4xx_atom=0 (the default) the encoders are legacy
+# (radeon_atombios.c 1007-1015, radeon_legacy_encoders.c 1784-1788: enc_priv
+# is a struct radeon_encoder_int_tmds), yet radeon_add_atom_connector
+# attaches "coherent" to every DVI connector (2108, 2169, 2227) and
+# radeon_connector_set_property reads and writes that enc_priv as a struct
+# radeon_encoder_atom_dig (538-557): byte 1 of tmds_pll[0].freq is loaded as
+# a bool. ATI 6.14.6 sets every range property when it creates its outputs
+# (drmmode_display.c drmmode_output_create_resources), so each X start on
+# such a board reaches it. Upstream bytes are kept; the defect is reported
+# to the lead (build/codex/r300-report.md, Continuation 16).
+HOST_SANITIZER_EXEMPTIONS = {"radeon_cs.c": ["-fno-sanitize=null"], "radeon_gem.c": ["-fno-sanitize=null"],
+                             "radeon_connectors.c": ["-fno-sanitize=bool"]}
 
 
 EXPORTS = ("radeon_kms_*",)

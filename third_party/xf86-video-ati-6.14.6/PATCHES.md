@@ -474,3 +474,28 @@ unbound (RTLD_LAZY). The file defines both with the declarations of
 (logged, fault `unbound_symbol`) and never touches `event_data`.
 `tests/host/test_radeon_ddx.py` proves that the composition requests no
 vblank or flip event. Design: f7-family-radeon-r300.md 21.22.
+
+## fx-r300 Continuation 16 (2026-11-28): the KMS activation worker and the server process's exit
+
+New private files `ciuki/radeon_kms_activation.c` and
+`ciuki/radeon_kms_activation.h`, in the KMS composition only
+(`radeon2d/ddx_build.py`, `sources(kms=True)`). They are the X server's
+InitOutput for one Radeon on the bound KMS module and the server's exit
+(f7-family-radeon-r300.md 21.23):
+
+- the driver record is `DriverRec RADEON` with its own libpciaccess probe;
+- the shared-server hooks are FreeScreen at screen disposal
+  (`xf86DeleteScreen`), the modules the driver loads, and the DRI2 master
+  and authentication calls and the event descriptor of the libdrm
+  transport;
+- the mode check matches PreInit_KMS: the depths of `RADEONPreInitVisual`,
+  and the 64-pixel linear pitch alignment of `drmmode_get_pitch_align`;
+- teardown is CloseScreen, then the process exit, then FreeScreen.
+
+No upstream source changes. `ciuki/radeon_drm.c` (the libdrm OS bindings)
+now records the DRM files `drmOpen` returns and the views `mmap` and the
+BO map create. The records are bounded like the module's own tables (8
+and 128); a full table refuses before anything is opened or mapped. The
+new `ciuki_radeon_drm_exit` releases them as Linux's process exit does:
+`exit_mm` before `exit_files`, then the generation's lease. ATI never
+closes its DRM file or unmaps its front BO itself.

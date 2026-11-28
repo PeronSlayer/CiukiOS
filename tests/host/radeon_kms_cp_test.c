@@ -138,6 +138,114 @@ static struct {
 static int cp_async;
 static uint8_t register_window[REG_BYTES];
 static struct r3d *r3d; /* the 3D engine behind the CP (round 3) */
+
+/* Continuation 16 (design 21.23): a DDC2B monitor for the KMS display
+ * path. VESA E-DDC: an I2C slave at 0x50 (8-bit 0xa0/0xa1) whose word
+ * offset is written first and whose EDID bytes are then read with
+ * auto-increment; I2C bus protocol per NXP UM10204 3.1 (START: SDA falls
+ * while SCL is high; STOP: SDA rises while SCL is high; data sampled while
+ * SCL is high, changed while it is low; ACK pulls SDA low during the ninth
+ * clock). The master side is Linux v6.1.100 radeon_i2c.c set_clock/
+ * set_data/get_clock/get_data over i2c-algo-bit on the GPIO pins: a pin is
+ * driven low while its EN bit is set and its A bit is clear. The monitor
+ * sits on GPIO_VGA_DDC (0x60), the VGA connector's line in both the
+ * COMBIOS generic table (combios_setup_i2c_bus DDC_VGA) and the synthetic
+ * ATOM GPIO_I2C_Info entry 0x90. Its EDID is test input, not a monitor
+ * qualification. */
+#define DDC_MONITOR_LINE 0x60u
+static const uint8_t *ddc_edid;
+enum ddc_state { DDC_IDLE, DDC_RECEIVE, DDC_SEND, DDC_IGNORE };
+static struct {
+    int scl, sda, slave_sda;
+    enum ddc_state state;
+    unsigned bits, byte, phase, offset, received;
+    int read;
+} ddc = {.scl = 1, .sda = 1, .slave_sda = 1};
+static void ddc_reset(void)
+{
+    memset(&ddc, 0, sizeof(ddc));
+    ddc.scl = ddc.sda = ddc.slave_sda = 1;
+}
+static void ddc_load_bit(void)
+{
+    uint8_t value = ddc.offset < 128 ? ddc_edid[ddc.offset] : 0xff;
+    ddc.slave_sda = (value >> (7 - ddc.bits)) & 1;
+}
+static void ddc_pins(uint32_t latch)
+{
+    int scl = !((latch & (1u << 17)) && !(latch & (1u << 1)));
+    int master_sda = !((latch & (1u << 16)) && !(latch & 1u));
+    int sda = master_sda && ddc.slave_sda;
+    if (scl && ddc.scl && sda != ddc.sda) {
+        /* START or STOP: the bus phase restarts. */
+        ddc.slave_sda = 1;
+        ddc.state = sda ? DDC_IDLE : DDC_RECEIVE;
+        ddc.bits = ddc.byte = ddc.phase = ddc.received = 0;
+        ddc.sda = master_sda;
+        return;
+    }
+    if (scl && !ddc.scl) {                       /* rising edge: sample */
+        if (ddc.state == DDC_RECEIVE && ddc.bits < 8) { ddc.byte = (ddc.byte << 1) | (unsigned)sda; ddc.bits++; }
+        else if (ddc.state == DDC_SEND && ddc.bits == 8 && sda) ddc.phase = 2; /* master NACK */
+    } else if (!scl && ddc.scl) {                /* falling edge: drive */
+        if (ddc.state == DDC_RECEIVE) {
+            if (ddc.bits == 8 && !ddc.phase) {
+                /* the byte ended: acknowledge an address for this slave
+                 * (first byte) and every byte after it */
+                bool ours = ddc.received || (ddc.byte >> 1) == 0x50;
+                if (!ours) ddc.state = DDC_IGNORE;
+                else { ddc.slave_sda = 0; ddc.phase = 1; }
+            } else if (ddc.phase == 1) {         /* the ACK clock ended */
+                ddc.slave_sda = 1; ddc.phase = 0;
+                if (!ddc.received) ddc.read = ddc.byte & 1;
+                else if (ddc.received == 1) ddc.offset = ddc.byte & 0xff;
+                ddc.received++;
+                ddc.bits = ddc.byte = 0;
+                if (ddc.read) { ddc.state = DDC_SEND; ddc_load_bit(); }
+            }
+        } else if (ddc.state == DDC_SEND) {
+            if (ddc.bits < 8) {
+                if (++ddc.bits < 8) ddc_load_bit();
+                else ddc.slave_sda = 1;          /* release for the master's ACK */
+            } else if (ddc.phase == 2) {
+                ddc.state = DDC_IGNORE; ddc.slave_sda = 1;
+            } else {
+                ddc.offset = (ddc.offset + 1) & 0xff;
+                ddc.bits = 0; ddc_load_bit();
+            }
+        }
+    }
+    ddc.scl = scl;
+    ddc.sda = master_sda && ddc.slave_sda;
+}
+/* EDID 1.3 of an analog CRT (VESA E-EDID A2 layout): 640x480@60 detailed
+ * preferred timing (DMT: 25.175 MHz, 800x525, -H -V), established 640x480,
+ * 800x600 and 1024x768 at 60 Hz, range limits 50-85 Hz / 30-70 kHz /
+ * 90 MHz and the name "CIUKI CRT". */
+static uint8_t ddc_crt_edid[128];
+static const uint8_t *ddc_crt(void)
+{
+    static const uint8_t head[] = {0x00, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x00,
+        0x0d, 0x6f, 0x03, 0x16, 0x01, 0x00, 0x00, 0x00, 0x01, 0x0d, 0x01, 0x03,
+        0x08, 0x20, 0x18, 0x78, 0x0a, 0xee, 0x91, 0xa3, 0x54, 0x4c, 0x99, 0x26, 0x0f, 0x50, 0x54,
+        0x21, 0x08, 0x00};
+    static const uint8_t detailed[18] = {0xd5, 0x09, 0x80, 0xa0, 0x20, 0xe0, 0x2d, 0x10,
+        0x10, 0x60, 0xa2, 0x00, 0x40, 0xf0, 0x10, 0x00, 0x00, 0x18};
+    static const uint8_t range[18] = {0, 0, 0, 0xfd, 0, 50, 85, 30, 70, 9, 0, 0x0a, 0x20, 0x20, 0x20, 0x20, 0x20, 0x20};
+    static const uint8_t name[18] = {0, 0, 0, 0xfc, 0, 'C', 'I', 'U', 'K', 'I', ' ', 'C', 'R', 'T', 0x0a, 0x20, 0x20, 0x20};
+    static const uint8_t dummy[18] = {0, 0, 0, 0x10, 0};
+    memset(ddc_crt_edid, 0, sizeof(ddc_crt_edid));
+    memcpy(ddc_crt_edid, head, sizeof(head));
+    for (unsigned i = 38; i < 54; i++) ddc_crt_edid[i] = 1;       /* no standard timings */
+    memcpy(ddc_crt_edid + 54, detailed, 18);
+    memcpy(ddc_crt_edid + 72, range, 18);
+    memcpy(ddc_crt_edid + 90, name, 18);
+    memcpy(ddc_crt_edid + 108, dummy, 18);
+    uint8_t sum = 0;
+    for (unsigned i = 0; i < 127; i++) sum = (uint8_t)(sum + ddc_crt_edid[i]);
+    ddc_crt_edid[127] = (uint8_t)(0x100 - sum);
+    return ddc_crt_edid;
+}
 static void *mem_ptr(void *ctx, uint64_t addr, size_t bytes);
 static const struct r3d_mem r3d_mem = {NULL, mem_ptr};
 
@@ -216,7 +324,11 @@ static void ddx_linear_copy(uint32_t dimensions)
     unsigned cpp = format == 2 ? 1 : format == 3 || format == 4 ? 2 : format == 6 ? 4 : 0;
     uint32_t src_po = m.reg[SRC_PITCH_OFFSET/4], dst_po = m.reg[DST_PITCH_OFFSET/4];
     if (!width || !height) return;
-    if (!cpp || (gui & 0x00ff0000u) != 0x00cc0000u || (gui & 0x07000000u) != 0x02000000u ||
+    /* Continuation 16: ATI's RADEONPrepareSolid/Solid (radeon_exa_funcs.c):
+     * GMC_BRUSH_SOLID_COLOR (13 << 4), ROP3 P (0xf0), no source, the brush
+     * colour DP_BRUSH_FRGD_CLR under DP_WRITE_MASK. */
+    bool solid = (gui & 0x00ff0000u) == 0x00f00000u && ((gui >> 4) & 15u) == 13u && !(gui & 0x07000001u);
+    if (!cpp || (!solid && ((gui & 0x00ff0000u) != 0x00cc0000u || (gui & 0x07000000u) != 0x02000000u)) ||
         ((src_po | dst_po) & 0xc0000000u) || (direction & 0x18u) || width > 8192 || height > 8192) {
         fprintf(stderr, "unsupported DDX 2D model gui=%08x direction=%08x\n", gui, direction);
         m.faults++; return;
@@ -233,11 +345,13 @@ static void ddx_linear_copy(uint32_t dimensions)
         int x = dx + ox, y = dy + oy;
         if (x < (int)(top & 0x3fff) || y < (int)((top >> 16) & 0x3fff) ||
             x > (int)(bottom & 0x3fff) || y > (int)((bottom >> 16) & 0x3fff)) continue;
-        if (sx + ox < 0 || sy + oy < 0 || x < 0 || y < 0 ||
-            (unsigned)(sx + ox) * cpp + cpp > sp || (unsigned)x * cpp + cpp > dp) {
+        if ((!solid && (sx + ox < 0 || sy + oy < 0 || (unsigned)(sx + ox) * cpp + cpp > sp)) || x < 0 || y < 0 ||
+            (unsigned)x * cpp + cpp > dp) {
             m.faults++; return;
         }
-        uint8_t *s = gpu_ptr(src + (uint64_t)(sy + oy) * sp + (unsigned)(sx + ox) * cpp, cpp);
+        uint32_t brush = m.reg[DP_BRUSH_FRGD_CLR/4];
+        uint8_t *s = solid ? (uint8_t *)&brush :
+            gpu_ptr(src + (uint64_t)(sy + oy) * sp + (unsigned)(sx + ox) * cpp, cpp);
         uint8_t *d = gpu_ptr(dst + (uint64_t)y * dp + (unsigned)x * cpp, cpp);
         if (!s || !d) { m.unmapped++; return; }
         for (unsigned byte = 0; byte < cpp; byte++) {
@@ -379,14 +493,17 @@ static unsigned reg_read(void *ctx, unsigned reg)
     switch (reg) {
     case 0x60: case 0x64: case 0x68: case 0x6c: {
         /* Radeon GPIO_DDC Y bits sample open-drain pins, not the output
-         * latch. No monitor is attached: released SDA/SCL are pulled high
+         * latch. Without a monitor, released SDA/SCL are pulled high
          * (NXP UM10204 3.1.1/3.1.6), so a probe receives NACK. A driven
          * low pin remains low. Masks: Linux radeon_reg.h GPIO_A/Y/EN_0/1.
          * A zero register array falsely holds SCL low forever in a model
-         * whose clock advances only on delay, unlike the real timer. */
+         * whose clock advances only on delay, unlike the real timer.
+         * Continuation 16: a DDC2B monitor (ddc_edid) on the VGA DDC pins
+         * also pulls SDA low while it acknowledges or sends a zero bit. */
         unsigned value = m.reg[reg / 4] & ~0x300u;
         for (unsigned bit = 0; bit < 2; bit++)
             if (!(value & (1u << (16 + bit))) || (value & (1u << bit))) value |= 1u << (8 + bit);
+        if (reg == DDC_MONITOR_LINE && ddc_edid && !ddc.slave_sda) value &= ~(1u << 8);
         return value;
     }
     case RBBM_STATUS:                          /* 64 free FIFO entries; GUI idle unless hung */
@@ -394,7 +511,17 @@ static unsigned reg_read(void *ctx, unsigned reg)
     case MC_STATUS: return 1u << 4;            /* R300_MC_IDLE */
     case CP_RB_RPTR: return m.rptr;
     case PCIE_DATA: return m.pcie[m.reg[PCIE_INDEX / 4] & 0xff];
-    case CLOCK_CNTL_DATA: return m.pll[m.reg[CLOCK_CNTL_INDEX / 4] & 0x3f];
+    case CLOCK_CNTL_DATA: {
+        /* Continuation 16: PPLL_REF_DIV (0x03) and P2PLL_REF_DIV (0x2b)
+         * bit 15 is ATOMIC_UPDATE_W when written and ATOMIC_UPDATE_R
+         * (pending) when read (Linux radeon_reg.h:1523-1581). The model's
+         * PLL latches the new dividers at once: the update has completed
+         * when software looks (radeon_legacy_crtc.c radeon_pll_write_update
+         * spins on the R bit without a bound). */
+        unsigned index = m.reg[CLOCK_CNTL_INDEX / 4] & 0x3f;
+        if (index == 0x03 || index == 0x2b) m.pll[index] &= ~0x8000u;
+        return m.pll[index];
+    }
     default: return reg < REG_BYTES ? m.reg[reg / 4] : 0xffffffffu;
     }
 }
@@ -420,6 +547,10 @@ static void reg_store(unsigned reg, unsigned value)
     case PCIE_DATA: m.pcie[m.reg[PCIE_INDEX / 4] & 0xff] = value; return;
     case CLOCK_CNTL_DATA: m.pll[m.reg[CLOCK_CNTL_INDEX / 4] & 0x3f] = value; return;
     case GEN_INT_STATUS: m.reg[reg / 4] &= ~value; return; /* write 1 to clear */
+    case DDC_MONITOR_LINE:
+        m.reg[reg / 4] = value;
+        if (ddc_edid) ddc_pins(value);
+        return;
     case RBBM_SOFT_RESET:
         m.reg[reg / 4] = value;
         if ((value & SOFT_RESET_CP) && !m.reset_fails) { m.cp_hung = 0; m.rptr = 0; m.soft_resets++; }
@@ -868,6 +999,21 @@ static void make_rom(int atom)
             put16(0x704, 0x9);
             rom_image[0x706] = 0x11; rom_image[0x707] = 0x90;
             rom_image[0x70c] = 0x30; rom_image[0x70d] = 0x91;
+            /* Continuation 16: ATOM_GPIO_I2C_INFO (data table 10, original
+             * atombios.h:3204-3231): the two connectors' line muxes 0x90 and
+             * 0x91 on GPIO_VGA_DDC (register index 0x18) and GPIO_DVI_DDC
+             * (0x19), clock EN_1/Y_1/A_1 (bits 17/9/1), data EN_0/Y_0/A_0
+             * (16/8/0); Linux's R4xx quirk (radeon_atombios.c:47-60) moves
+             * the unused mask bits to 25/24. Two 27-byte assignments. */
+            put16(0x400 + 4 + 2 * 10, 0x780);
+            put16(0x780, 4 + 2 * 27); rom_image[0x782] = rom_image[0x783] = 1;
+            for (unsigned line = 0; line < 2; line++) {
+                unsigned at = 0x784 + line * 27;
+                for (unsigned r = 0; r < 8; r++) put16(at + 2 * r, 0x18 + line);
+                rom_image[at + 16] = (uint8_t)(0x90 + line);
+                const uint8_t shifts[8] = {17, 17, 9, 1, 16, 16, 8, 0};
+                memcpy(rom_image + at + 17, shifts, 8);
+            }
         }
     }
 }
@@ -3406,6 +3552,25 @@ static void test_userptr(void)
 }
 
 /* Round 13: the actual modeset graph, never a fake connector provider. */
+/* Continuation 16 (design 21.23): what the display shows. Linux v6.1.100
+ * radeon_legacy_crtc.c radeon_crtc_do_set_base programs CRTC_OFFSET as the
+ * front's VRAM offset relative to DISPLAY_BASE_ADDR (the VRAM start) and
+ * CRTC_PITCH in units of 8 pixels; the enabled CRTC (CRTC_GEN_CNTL or
+ * CRTC2_GEN_CNTL bit 25, CRTC_EN) scans that linear surface. */
+int rk_ddx_activation(unsigned device, int (*scanout)(void *, unsigned, unsigned, uint32_t *), void *ctx);
+static int scanout_pixel(void *ctx, unsigned x, unsigned y, uint32_t *pixel)
+{
+    (void)ctx;
+    const unsigned crtc_gen_cntl = 0x0050, crtc2_gen_cntl = 0x03f8, crtc_en = 1u << 25;
+    unsigned delta = (m.reg[crtc_gen_cntl / 4] & crtc_en) ? 0 : (m.reg[crtc2_gen_cntl / 4] & crtc_en) ? 0x100 : 1;
+    if (delta == 1 || !pixel) return -1;
+    uint64_t offset = m.reg[(0x0224 + delta) / 4], pitch = (uint64_t)(m.reg[(0x022c + delta) / 4] & 0x7ffu) * 8u * 4u;
+    uint64_t at = offset + (uint64_t)y * pitch + (uint64_t)x * 4u;
+    if (!pitch || at + 4 > VRAM_BYTES) return -1;
+    memcpy(pixel, m.vram + at, 4);
+    return 0;
+}
+
 static void test_display_provider(void)
 {
     struct radeon_kms_params p = params();
@@ -3479,6 +3644,15 @@ static void test_display_provider(void)
         int native = rk_ddx_libdrm();
         if (native) fprintf(stderr, "native libdrm failed at fixture line %d\n", native);
         CHECK(!native);
+        /* Continuation 16: ATI's own KMS PreInit/ScreenInit on this module. */
+        rk_ddx_model_2d_state();
+        unsigned faults_before = m.faults;
+        ddc_reset();
+        ddc_edid = ddc_crt();
+        int activation = rk_ddx_activation(board->device, scanout_pixel, NULL);
+        ddc_edid = NULL;
+        if (activation) fprintf(stderr, "activation failed at fixture line %d\n", activation);
+        CHECK(!activation && m.faults == faults_before);
         /* COMBIOS uses the generic table; ATOM parses the synthetic 1.1
          * metadata above. No fake connector/encoder provider is installed. */
         CHECK(encoders && connectors);
@@ -3546,6 +3720,11 @@ int main(int argc, char **argv)
         unload_and_check();
     }
     const unsigned long long layer_allocs = live_allocs;
+    /* -tdisplay (test_radeon_kms.py passes its -t arguments): the display
+     * provider, native libdrm and activation tests alone. */
+    bool display_only = false;
+    for (int i = 1; i < argc; i++) display_only |= !strcmp(argv[i], "-tdisplay");
+    if (display_only) goto display;
     test_dma_views();
     test_identity();
     for (unsigned i = 0; i < sizeof(boards) / sizeof(boards[0]); i++) test_bringup(&boards[i]);
@@ -3576,6 +3755,7 @@ int main(int argc, char **argv)
     test_backend();
     test_r4xx();
     test_failures();
+display:
     test_display_provider();
     CHECK(radeon_kms_unbind() == 0);
     CHECK(live_allocs == layer_allocs);

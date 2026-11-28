@@ -64,6 +64,9 @@ def sources(dri1=False, exa=False, kms=False):
         # DRI2 scheduler's handlers, which the pinned DRI2 v3 server compiles
         # out of radeon_dri2.c (RTLD_LAZY-unbound upstream).
         drivers += [DDX / 'ciuki/radeon_dri2_events.c']
+        # f7-family-radeon-r300 21.23: the activation worker (InitOutput on
+        # the bound KMS module, server exit as Linux's process exit).
+        drivers += [DDX / 'ciuki/radeon_kms_activation.c']
         drivers += libdrm_kms_sources()
     drivers += [DDX / 'ciuki' / n for n in ('theatre_dispatch.c', 'radeon_inventory.c', 'radeon_wait.c')]
     return XDDX['sources'](drivers, XDDX['server_sources']())

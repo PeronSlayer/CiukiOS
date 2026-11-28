@@ -12,6 +12,26 @@
 #define errno (*xddx_errno_location())
 static struct xddx *bound_server;
 static unsigned int bound_pid, bound_generation;
+/* What the server process holds of the module, for its exit (design 21.23):
+ * the DRM files drmOpen returned and the views mmap/bo_map created. Bounded
+ * as the module's own tables (ddx_transport.c DDX_FILES/DDX_MAPS); a full
+ * table refuses before anything is opened or mapped. */
+#define EXIT_FILES 8
+#define EXIT_VIEWS 128
+static int exit_files[EXIT_FILES];
+static struct { void *address; size_t bytes; unsigned lease; } exit_views[EXIT_VIEWS];
+static int file_slot(int fd)
+{
+    for (unsigned i = 0; i < EXIT_FILES; i++) if (exit_files[i] == fd) return (int)i;
+    return -1;
+}
+static int view_slot(const void *address, size_t bytes, unsigned lease)
+{
+    for (unsigned i = 0; i < EXIT_VIEWS; i++)
+        if (exit_views[i].address == address && exit_views[i].bytes == bytes && exit_views[i].lease == lease)
+            return (int)i;
+    return -1;
+}
 
 void ciuki_radeon_drm_qsort(void *data, size_t count, size_t bytes,
                            int (*compare)(const void *, const void *))
@@ -49,9 +69,36 @@ int ciuki_radeon_drm_end(void)
     if (!bound_server || bound_server != xddx_current) return -22;
     int e = radeon_kms_ddx_end(bound_generation);
     if (e) return e;
+    /* The module ended the generation only with no file left, and it
+     * refuses to close a file while a view remains: nothing recorded is
+     * still held (a file or view released outside these wrappers). */
+    memset(exit_files, 0, sizeof(exit_files));
+    memset(exit_views, 0, sizeof(exit_views));
     bound_server = NULL;
     bound_pid = bound_generation = 0;
     return 0;
+}
+/* Linux do_exit: exit_mm (every mapping the process still has, here the
+ * module's BO views) before exit_files (drm_release of every DRM file it
+ * still holds), then the generation's lease. A refusal (a retained front
+ * lease, a quarantined device) stops at the first failure and keeps the
+ * rest for a retry. */
+int ciuki_radeon_drm_exit(void)
+{
+    if (!bound_server || bound_server != xddx_current) return -22;
+    for (unsigned i = 0; i < EXIT_VIEWS; i++) if (exit_views[i].address) {
+        int e = exit_views[i].lease ?
+            radeon_kms_ddx_unmap_bo(exit_views[i].lease, exit_views[i].address, exit_views[i].bytes) :
+            radeon_kms_ddx_unmap(exit_views[i].address, exit_views[i].bytes);
+        if (e) return e;
+        memset(&exit_views[i], 0, sizeof(exit_views[i]));
+    }
+    for (unsigned i = 0; i < EXIT_FILES; i++) if (exit_files[i]) {
+        int e = radeon_kms_ddx_close(exit_files[i]);
+        if (e) return e;
+        exit_files[i] = 0;
+    }
+    return ciuki_radeon_drm_end();
 }
 int ciuki_radeon_drm_event_ready(int fd)
 {
@@ -71,8 +118,11 @@ int drmOpen(const char *name, const char *busid)
     if (!name || strcmp(name, "radeon") || !bus_matches(busid) || bound_server->fault) {
         errno = 19; return -1;
     }
+    int slot = file_slot(0);
+    if (slot < 0) { errno = 24; return -1; }
     int fd = radeon_kms_ddx_open(bound_pid, bound_generation);
     if (fd < 0) { errno = -fd; return -1; }
+    exit_files[slot] = fd;
     return fd;
 }
 int drmCheckModesettingSupported(const char *busid)
@@ -193,6 +243,8 @@ int drmClose(int fd)
 {
     int e = radeon_kms_ddx_close(fd);
     if (e) { errno = -e; return -1; }
+    int slot = fd > 0 ? file_slot(fd) : -1;
+    if (slot >= 0) exit_files[slot] = 0;
     return 0;
 }
 int drmCloseBufferHandle(int fd, uint32_t handle)
@@ -229,28 +281,36 @@ void *ciuki_radeon_drm_mmap(void *address, size_t bytes, int protection, int fla
     if (address || offset < 0 || protection != (PROT_READ | PROT_WRITE) || flags != MAP_SHARED) {
         errno = 22; return MAP_FAILED;
     }
-    int e = 0;
+    int slot = view_slot(NULL, 0, 0), e = 0;
+    if (slot < 0) { errno = 12; return MAP_FAILED; }
     void *p = radeon_kms_ddx_map(fd, (uint64_t)offset, bytes, &e);
     if (!p) { errno = -e; return MAP_FAILED; }
+    exit_views[slot].address = p; exit_views[slot].bytes = bytes; exit_views[slot].lease = 0;
     return p;
 }
 int ciuki_radeon_drm_munmap(void *address, size_t bytes)
 {
     int e = radeon_kms_ddx_unmap(address, bytes);
     if (e) { errno = -e; return -1; }
+    int slot = address ? view_slot(address, bytes, 0) : -1;
+    if (slot >= 0) memset(&exit_views[slot], 0, sizeof(exit_views[slot]));
     return 0;
 }
 void *ciuki_radeon_drm_bo_map(int fd, unsigned handle, uint64_t offset, size_t bytes, unsigned *lease)
 {
-    int e = 0;
+    int slot = view_slot(NULL, 0, 0), e = 0;
+    if (slot < 0) { errno = 12; if (lease) *lease = 0; return MAP_FAILED; }
     void *address = radeon_kms_ddx_map_bo(fd, handle, offset, bytes, lease, &e);
     if (!address) { errno = -e; return MAP_FAILED; }
+    exit_views[slot].address = address; exit_views[slot].bytes = bytes; exit_views[slot].lease = *lease;
     return address;
 }
 int ciuki_radeon_drm_bo_unmap(unsigned lease, void *address, size_t bytes)
 {
     int e = radeon_kms_ddx_unmap_bo(lease, address, bytes);
     if (e) { errno = -e; return -1; }
+    int slot = lease ? view_slot(address, bytes, lease) : -1;
+    if (slot >= 0) memset(&exit_views[slot], 0, sizeof(exit_views[slot]));
     return 0;
 }
 int drmHandleEvent(int fd, drmEventContextPtr ctx)

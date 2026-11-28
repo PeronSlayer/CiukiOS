@@ -3007,3 +3007,311 @@ libdrm 2.4.110 (`xf86drmMode.c` drmHandleEvent). The X.Org design document
 ([DESIGN](https://www.x.org/releases/X11R7.6/doc/xorg-server/DESIGN.txt),
 cursor and VT sections) states the same contracts. No network fetch was
 needed beyond the pinned archives.
+
+### 21.23 Continuation 16: the ATI KMS activation worker on the module model
+
+The X server's InitOutput for one Radeon on the bound KMS module is
+`ciuki_radeon_kms_activate` and its exit `ciuki_radeon_kms_deactivate`
+(`third_party/xf86-video-ati-6.14.6/ciuki/radeon_kms_activation.[ch]`,
+private kernel interface). Nothing in it programs the chip; modes, memory
+and command submission go through the module's ioctls. The sequence is
+upstream's:
+
+1. `xddx_open` runs DriverRec RADEON's libpciaccess PROBE_DETECT match
+   (`radeon_probe.c:279-309`).
+2. `ciuki_radeon_drm_begin(pid, generation)` binds the display generation's
+   DRM lease and bus identity.
+3. `xddx_enter` runs `radeon_pci_probe` → `radeon_get_scrninfo`
+   (`radeon_probe.c:142-232`). It selects the KMS entry points only when
+   `xf86LoaderCheckSymbol("DRICreatePCIBusID")` (built into the shared
+   server) and `drmCheckModesettingSupported` on the device's own bus id
+   (`:118-125`) accept. Then `RADEONPreInit_KMS` (`radeon_kms.c:603`),
+   `RADEONScreenInit_KMS` (`:918`) and `RADEONCreateScreenResources_KMS`
+   (`:157`, which runs `drmmode_set_desired_modes`) follow.
+4. A screen that came up through the UMS entry points (the module refused
+   KMS) is not admitted here: the worker closes it and returns -EOPNOTSUPP.
+
+Teardown follows the server and Linux. CloseScreen runs first
+(`RADEONCloseScreen_KMS`, `:865-901`, which drops DRM master). The server
+process's exit follows, as Linux performs it: `exit_mm` (every mapping the
+process still has, here the module's BO views) before `exit_files`
+(`drm_release` of every DRM file it still holds). ATI never closes its DRM
+file or unmaps its front BO; the process exit does. The DDX's libdrm
+transport (`ciuki/radeon_drm.c`) therefore records what `drmOpen`, `mmap`
+and the BO map return, bounded as the module's own tables (8 files, 128
+views; a full table refuses before anything is opened or mapped).
+`ciuki_radeon_drm_exit` releases views, then files, then the generation's
+lease. Then FreeScreen and the server's memory go (`xf86DeleteScreen` →
+`RADEONFreeScreen_KMS`). A refusal (a retained front lease, a quarantined
+device) stops at the first failure and keeps the rest for a retry.
+
+The request the worker accepts is the one PreInit_KMS can honour: depth
+8, 15, 16 or 24 (24 at 32 bpp, `RADEONPreInitVisual`, `radeon_driver.c:1312`), a mode up to 4096
+pixels per side, and a pitch already aligned to the 64 pixels
+`drmmode_get_pitch_align` gives linear R300-R4xx scanout
+(`drmmode_display.c:1210-1216`). The mode itself must be one of the
+connector's probed modes (`find_mode`).
+
+**Host proof** (`tests/host/radeon_kms_activation_test.c`, run by
+`test_radeon_kms.py`'s display tier against the real module on every
+board: R300, R350, RV350, RV380, R420 with COMBIOS; R423 and RV410 with
+ATOM). The composition is the whole KMS source set of
+`radeon2d/ddx_build.py sources(kms=True)` with the one server, audited for
+duplicate strong definitions and combined into one object. Its only global
+name is `rk_ddx_activation`, and its only module imports are the eleven
+`radeon_kms_ddx_*` transport operations. The fixture checks:
+
+- refusals before any server exists: unaligned pitch, another vendor, a
+  zero generation;
+- ATI's own probe selects KMS and PreInit/ScreenInit/CreateScreenResources
+  run on the module. The checks cover the entry points, the R300..RV410
+  family, EXA, the front BO, the buffer manager and CS, vtSema, the
+  virtual size and display width, the current mode, DRM master, and the
+  kernel's CRTC scanning the DDX's framebuffer at 640x480;
+- EXA driver pixmaps: the screen pixmap's CPU pointer exists only between
+  PrepareAccess and FinishAccess (`radeon_exa.c:360-381`); its storage is
+  the front BO CreateScreenResources attached (`radeon_kms.c:181-190`);
+- the X server's drawing reaches the scanout: PutImage (EXA
+  `UploadToScreen`, `RADEONUploadToScreenCS`, `radeon_exa_funcs.c:464`)
+  and a solid fill (`RADEONPrepareSolid`/`RADEONSolid`, `:159`, `:222`),
+  read back from the model's VRAM at the CRTC base and pitch the module
+  programmed (Linux `radeon_legacy_crtc.c:472-557`). KMS `WaitMarker`
+  returns at once (`RADEONSync`, `:72-80`): the queued commands reach the
+  module when the server goes to sleep (`RADEONBlockHandler_KMS`'s
+  `radeon_cs_flush_indirect`, `radeon_kms.c:195-208`), one
+  `xddx_dispatch` turn;
+- LeaveVT drops master and refuses drawing; EnterVT takes master back and
+  sets the desired mode on the same framebuffer. `drmmode_set_desired_modes`
+  first runs `drmmode_copy_fb` (`drmmode_display.c:237-312`): the
+  framebuffer the CRTCs showed at PreInit (read once into
+  `drmmode_crtc->mode_crtc`) is copied into the front, or, with none (no
+  fbcon on this module), the front is cleared. X then repaints through
+  exposures. The fixture checks the cleared front and new drawing after it;
+- a second activation while this server lives is refused (-EBUSY);
+- deactivation leaves no server allocation, no forbidden BAR, register or
+  port access by the DDX, and no file of that generation in the module (a
+  new generation opens and ends).
+
+Model additions this needed, all from primary documents:
+
+- **A DDC2B monitor** on GPIO_VGA_DDC (0x60): VESA E-DDC at I2C address
+  0x50 with the NXP UM10204 bus protocol, driven by Linux's
+  `radeon_i2c.c` bit-banging over i2c-algo-bit. Its EDID 1.3 (a 640x480@60
+  detailed timing, established 640x480/800x600/1024x768, range limits) is
+  test input, not a monitor qualification. Without it the probed list is
+  empty and PreInit_KMS fails with "No modes", which is the natural
+  negative control.
+- **The ATOM GPIO_I2C_Info table** (data table 10, `atombios.h`) in the
+  synthetic ATOM ROM, with Linux's R4xx mask quirk
+  (`radeon_atombios.c:47-60`).
+- **PPLL_REF_DIV/P2PLL_REF_DIV ATOMIC_UPDATE_R** reads as completed
+  (`radeon_reg.h`): `radeon_pll_write_update` spins on it without a bound
+  (`radeon_legacy_crtc.c:229-234`).
+- **The solid brush blit** (GMC_BRUSH_SOLID_COLOR, ROP3 P) beside the
+  existing copy.
+
+**An upstream Linux 6.1.100 defect reached by this path (R423/RV410 with
+an ATOM BIOS).** With `radeon.r4xx_atom=0` (the default) R4xx boards use
+legacy encoders even with an ATOM BIOS (`radeon_atombios.c:1007-1015`).
+The internal TMDS encoder's `enc_priv` is therefore a
+`struct radeon_encoder_int_tmds` (`radeon_legacy_encoders.c:1784-1788`).
+`radeon_add_atom_connector` still attaches the `coherent` property to
+every DVI connector (`radeon_connectors.c:2108, 2169, 2227`).
+`radeon_connector_set_property` then reads and writes that `enc_priv` as
+a `struct radeon_encoder_atom_dig` (`:538-557`): byte 1 of
+`tmds_pll[0].freq` is loaded as a bool and may be overwritten with 1.
+ATI 6.14.6 sets every range property when it creates its outputs
+(`drmmode_output_create_resources`), so every X start on such a board
+reaches it. On hardware this can change which TMDS PLL value
+`radeon_legacy_tmds_int_mode_set` selects for a DVI pixel clock.
+UBSan's bool check found it. The upstream bytes are kept, and the host
+tier exempts `radeon_connectors.c` from the bool check (listed with the
+reason in `radeon_kms/build.py HOST_SANITIZER_EXEMPTIONS`). Whether to
+carry a listed fix is the lead's decision. Such a fix must key on the
+encoder kind, not on the ASIC: the object-table path
+(`radeon_atombios.c:669`) creates atom encoders even on pre-AVIVO boards.
+
+What this does not yet do: the production display owner does not call the
+worker. That needs the DDX composition linked into RADEON.CKM behind its
+existing `radeon_kms_ddx_*` exports, the display owner's activation call,
+and the scoped CPU access of 21.20 on every native CPU view. The
+interfaces are unchanged from Continuation 13 item 1.
+
+### 21.24 Continuation 16: the R300/R4xx GL module (ciukigl-r300.dll)
+
+fx-gpuhist round 18 found that no GL module was staged in the image and
+added `scripts/win32/glmodules.py`. That script records ATI R300 (DRM
+family 11) as a software fallback because no module recipe existed.
+opengl32 already names the module (`sdk/win32/opengl32/module.c`
+`gl_module_dll`: `GL_MODULE_FAMILY_R300` → `ciukigl-r300.dll`).
+
+The recipe is the profile module of lead decision D1, as for svga, i915
+and nv30. `sdk/gallium/profiles.py MODULE_FAMILIES` gains `r300`.
+`FAMILY_LIBRARIES['r300']` lists the family's libraries: `libr300`, the
+radeon winsys `libradeonwinsys`, `libgalliumvl_stub` (which
+`r300_screen.c`'s video entry points reference), and libdrm 2.4.110's
+`libdrm_radeon` (`radeon_surface.c`, the winsys' surface manager), which
+`build.py profile_libdrm_commands` compiles for the profile with libdrm's
+meson flags. `families.c` already lists softpipe and r300 under
+`CG_MODULE_FAMILY_R300`; the glue is `r300.c`. Then
+`build.py build_profile(folder, 'pe', jobs, 'r300')` produces
+`ciukigl-r300.dll`, which is exactly the call `glmodules.py` makes per
+module.
+
+The staging change for `glmodules.py` is on wt/gpuhist, not on this
+branch; the lead merges it. It is `build/codex/c16/glmodules-r300.patch`,
+which applies to wt/gpuhist `57add889c`:
+
+- `MODULES` gains `'CIUKIGL-R300.DLL': ('r300', 11, 'ciukigl-r300.dll')`;
+- `FALLBACK` loses family 11. With no other entry it becomes `{}`;
+- gpuhist's `test_glmodules_image.py`, the Setup CD component list and the
+  release-source inventory follow the change.
+
+The module goes to `C:\WINDOWS\SYSTEM` like the others. Its notices are
+the existing Mesa 21.3.9 and libdrm 2.4.110 ones. `test_gallium_profiles.py`
+audits the DLL as it audits the other family modules. The audit covers:
+i386 DLL, subsystem 4.0, base 0x6A000000, exactly the boundary exports,
+only reviewed msvcrt/kernel32 imports, i686 + x87 instructions only,
+`r300_screen_create`, `radeon_drm_winsys_create` and
+`r300_create_context` present only in this module, and libdrm_radeon's
+surface functions linked from their own objects. The focused run
+(`--pe-family r300`) also loads it under Wine by name and draws the
+softpipe frame through it.
+
+### 21.25 Continuation 16: the Render compositor, step 1 (pixman, the whole library)
+
+CRTC rotation and reflection in 1.7.7 are `hw/xfree86/modes/xf86Rotate.c`:
+a per-CRTC shadow pixmap, root-window damage, and `xf86RotateCrtcRedisplay`,
+which composites the damaged region into the shadow with
+`CompositePicture` under the CRTC's transform and filter. Render's
+software path ends in pixman (`fb/fbpict.c` `fbComposite` →
+`pixman_image_composite`). An EXA driver such as ATI may accelerate it
+(`exaComposite` → R300's `radeon_exa_render.c`) and fall back to the same
+fb path. The shared server carries neither the Render picture layer nor
+pixman's compositor: only `pixman-matrix.c` and the region units are
+pinned (21.11, `third_party/pixman/README.md`). `xf86CrtcRotate` therefore
+keeps refusing non-identity transforms. The directive asks for the
+complete compositor ported from the pinned release (driver rule 3: the
+whole library).
+
+**Step 1 (this continuation): the library, with upstream's own oracle.**
+
+- **Source.** The pinned release archive `pixman-0.46.4.tar.xz` (SHA-256
+  `a098c339…1239`, the pin of `third_party/pixman/README.md`) is now kept
+  in `third_party/pixman/`. `src/kernel/drivers/video/xddx/pixman_build.py`
+  checks the hash and extracts `pixman/` and `test/` by exact member name.
+- **Units.** Every unit of upstream's library target: the 32 files of
+  `pixman/meson.build` `pixman_files`, unmodified.
+- **Configuration.** Upstream's `meson.build` with every SIMD option
+  disabled (mmx, sse2, ssse3, vmx, arm-simd, neon, a64-neon, mips-dspr2,
+  rvv, loongson-mmi), and openmp, gtk, libpng, timers and gnuplot off.
+  These are meson options of upstream's build (`meson.options`), not
+  patches. pixman then runs its generic C implementations
+  (`pixman-general.c`, `pixman-fast-path.c`, `pixman-noop.c`) chained by
+  `pixman-implementation.c`, as on a processor without those extensions.
+  The kernel compiles no SIMD code, and the i686 baseline does not
+  guarantee SSE2. The recipe spells out what meson's probes answer for
+  clang `-m32` on Linux glibc, one probe per line (`HOST_I386_CONFIG`),
+  written as `pixman-config.h` (upstream's `configure_file` output name),
+  plus `pixman-version.h` from its `.in`.
+- **Oracle.** `tests/host/test_xddx_pixman.py` builds the library and
+  upstream's test utilities, then runs the 35 programs of
+  `test/meson.build` `tests` (thread-test included, as meson adds it with
+  pthreads) as `meson test` does: no arguments, 120 s timeout, exit 77 =
+  skip. The ten fuzzer programs check their CRC32 over the default
+  iteration count against upstream's expected checksum: blitters, affine,
+  scaling, rotate, glyph, composite-traps, cover, solid, matrix and
+  region-contains. A second tier repeats everything under ASan and UBSan
+  (no recovery), with the fuzzers over a bounded range. Program output
+  goes to files with only the tail kept. The archive is checked to
+  contain no SIMD implementation and the generic ones.
+- **Three upstream idioms** found by that tier. Upstream bytes are kept; the
+  library units are exempted (the third for three units only), listed with the
+  sites in the test, and the test programs keep every check.
+  - The wide (float) combiners are stored as `pixman_combine_32_func_t`
+    (`pixman-implementation.c:205, 209`) and called through it
+    (`pixman-general.c:230`). Every parameter is a pointer or a same-width
+    integer, so the call is ABI-exact on i386; it is exempted from
+    `-fsanitize=function`.
+  - 16.16 fixed-point arithmetic wraps on the fuzzers' extreme inputs
+    (`pixman-edge-imp.h:175`, `pixman-radial-gradient.c:497`). Upstream
+    builds without `-fwrapv`; the host tier exempts
+    `-fsanitize=signed-integer-overflow`, and the kernel profile compiles
+    pixman with `-fwrapv` so that the wrap is defined (the kernel's
+    `CFLAGS` do not have it).
+  - Float-to-unsigned conversions whose operand upstream assumes is in
+    range: `pixman_gradient_walker_pixel_32` (`(uint32_t)(f.x + .5f)`,
+    `pixman-gradient-walker.c:216-219`, whose comment states the values
+    are already normalized), `accum_float` (`pixman-bits-image.c:231-234`,
+    float pixels accumulated into unsigned sums) and `float_to_unorm`
+    (`pixman-utils.c:93`, whose clamp a NaN passes). stress-test's random
+    gradients, filters and float formats reach all three (-9.46 and -4.6e8
+    in the recorded runs); the conversion is undefined (C99 6.3.1.4). The
+    sites were collected with a recoverable scratch build of stress-test,
+    and only these three units are exempted from
+    `-fsanitize=float-cast-overflow` (`UNIT_SANITIZER_EXEMPTIONS`). The
+    host's SSE conversion and the kernel profile's soft-float
+    `__fixunssfsi` may give different low bits for such inputs, so the
+    digest comparison of step 1 below must cover stress-test's cases and
+    record any difference rather than assume equality.
+- **Allocation failure.** stress-test asks for buffers larger than an
+  i386 process can map (`pixman_composite_trapezoids` → `create_bits`,
+  a 2.7 GB `calloc`, `pixman-bits-image.c:1273`). glibc returns NULL and
+  pixman fails the image creation cleanly; ASan aborts by default. The
+  sanitized tier sets `allocator_may_return_null=1`, which is the C
+  library's behaviour, not an exemption.
+
+**Next steps, in order (not done in this continuation):**
+
+1. **The kernel profile of the same 32 units.**
+   - The configuration differs only in platform probes: no pthreads,
+     `PIXMAN_NO_TLS` (upstream's single-threaded option in
+     `pixman-compiler.h`; the server is single-threaded), no constructor
+     support (`pixman-private.h:820` then initialises lazily), no
+     `HAVE_FLOAT128`, `SIZEOF_LONG` 4.
+   - The floating point goes through the server's private soft-float
+     runtime (`softfloat.c`), completing the libgcc names pixman needs.
+   - libm: `ceil`, `floor`, `sqrt`, `sqrtf`, `fabs`, `sin` and `exp`, taken
+     from the same upstream libm as `xddx/math`.
+   - `malloc`/`calloc`/`realloc`/`free` go through the server's tracked
+     allocator. `fprintf` (`_pixman_log_error`) goes to the server log.
+     `getenv` (`PIXMAN_DISABLE`) answers none.
+   - A digest comparison of fuzzer CRCs between the native and the
+     soft-float builds, as the drivers' register digests are compared
+     today (21.11).
+   - Census, with the server's kernel flags and include set (a scratch
+     compile of the 32 units; nothing committed from it):
+     - The freestanding libc subset (`xddx/include/libc`) lacks
+       `<time.h>` (`pixman-private.h:26`) and `stderr`
+       (`pixman-utils.c:359`, `pixman-region.c:348`). Its `assert.h`
+       needs the release profile (NDEBUG), as the selected
+       `pixman-matrix.c` view already uses.
+     - **`general_composite_rect`** (`pixman-general.c:127-173`) keeps a
+       `3 * SCANLINE_BUFFER_LENGTH` (24 KiB) scanline buffer on the stack,
+       with a heap fallback only for wider rows. Its 24,836-byte frame
+       exceeds the kernel's 4 KiB frame limit, which the build enforces as
+       an error. This needs a lead decision: a listed patch that always
+       takes upstream's own heap path, or running the compositor on a
+       stack sized for it.
+     - **clang aborts** ("Do not know how to soften this operator's
+       operand") on `pixman-linear-gradient.c` and
+       `pixman-radial-gradient.c` under the kernel's soft-float target
+       flags. The operator still has to be identified, as a compiler
+       limitation and not a source change. One way around it is a
+       hard-float object whose floating point is isolated in the kernel's
+       FPU-save discipline, if one exists for the server; otherwise a
+       listed workaround.
+     - Unresolved runtime names after those units: libgcc `__divdi3`,
+       `__udivdi3`, `__floatdisf`, `__lesf2`, `__ltsf2` (the server's
+       `softfloat.c` provides the rest); libm `atan2`, `ceil`, `exp`,
+       `floor`, `sin`, `sqrt`, `sqrtf`; libc `calloc`, `free`, `getenv`,
+       `malloc`, `memcmp`, `printf`, `strchr`, `strlen`, `strncmp`; and the
+       stack protector's `__stack_chk_fail`/`__stack_chk_guard`, which the
+       kernel provides.
+2. **The Render picture layer of 1.7.7** (`render/picture.c`, `mipict.c`,
+   `fb/fbpict.c`, `fbtrap.c`, the EXA Render hooks of `exa/exa_render.c`)
+   on the shared server, with ATI's R300 Composite hooks reachable.
+3. **`xf86Rotate.c`** (shadow allocation through the driver's
+   `shadow_allocate`/`shadow_create`, damage, redisplay in the block
+   handler) replacing `xf86CrtcRotate`'s refusal, with the host proof of
+   a rotated CRTC's scanout against a pixman-composited oracle.
