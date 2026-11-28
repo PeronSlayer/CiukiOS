@@ -134,7 +134,11 @@ static int hide_native(struct video_native *s)
  * Intel's driver feeds the chip (GFX.vxd _PageAllocate PAGECONTIG|PAGEFIXED,
  * docs/design/i740-3d-commands.md "Transport"); textures live in an AGP range
  * the owner takes from the agpgart port (ciuki_agp_drm_*), the only memory the
- * i740 textures from (Intel 290617/290618; MPR 1998-02-16). */
+ * i740 textures from (Intel 290617/290618; MPR 1998-02-16). Round 4: the range
+ * is the aperture window of Intel's texture budget (i740_agp_texture_budget),
+ * reserved at open and committed in I740_AGP_COMMIT_BYTES pieces on the first
+ * write into each, as VGARTD's _GARTReserve/_GARTCommit split does; unbound
+ * entries keep agpgart's scratch page. */
 /* Host fixtures (tests/host/i740_platform_test.c) supply the direct map and
  * the cache write-back, which user space cannot execute. */
 #ifdef I740_OWNER_3D_HOST_TEST
@@ -154,9 +158,15 @@ static struct i740_3d_client gl3d_client;
 static const struct i740_3d_client *gl3d_copy_scope;
 #define gl3d_state() (gl3d_rec ? gl3d_rec->state : I740_3D_CLOSED)
 #define GL3D_DMA_PAGES (I740_3D_BATCH_BYTES / 4096u + 1u)   /* the 128 KiB run and the fence page */
-#define GL3D_AGP_BYTES (8u << 20)
+#define GL3D_AGP_CHUNKS (I740_AGP_TEXTURE_MAX / I740_AGP_COMMIT_BYTES)
 static struct { uint32_t phys; uint32_t *cpu; struct mm_pin pin; } gl3d_dma;
-static struct { bool tried, up; const char *reason; uint32_t handle, bus, bytes, aperture; } gl3d_agp;
+static struct {
+    bool tried, up, open;      /* screened once per boot; open: the range belongs to a session */
+    const char *reason;
+    uint32_t bytes, aperture, mode, committed, peak, last;
+    uint32_t handle[GL3D_AGP_CHUNKS];   /* agpgart handle of each committed piece, 0 = scratch */
+    bool checked[GL3D_AGP_CHUNKS];      /* ciuki_agp_ready passed since the commit */
+} gl3d_agp;
 static const char *gl3d_reason = "closed";
 int i740_3d_active(void) { return gl3d_state() != I740_3D_CLOSED; }
 static bool gl3d_cpu_ready(void *ctx) { return gl3d_state() == I740_3D_CLOSED && video_cpu_ready(ctx); }
@@ -173,16 +183,18 @@ static void gl3d_requester(const struct xddx_pci *x, struct ciuki_agp_pci *r)
     for (unsigned i = 0; i < 6; ++i) r->bar[i] = (uint32_t)x->bar[i];
 }
 /* Once per boot: the AGP i740 (8086:7800) as the requester of the agpgart port,
- * under the same display3d.cfg agp switch the Savage port follows. The PCI i740
- * (00d1) textures from the on-card memory behind its board's own PCI-to-AGP
- * bridge, which agpgart does not drive: no range (ledger exact-chip item). */
+ * under display3d.cfg agp with the family default on (agp=auto: Intel's driver
+ * always textures from AGP; agp=0 turns it off). The PCI i740 (00d1) textures
+ * from the on-card memory behind its board's own PCI-to-AGP bridge, which
+ * agpgart does not drive: no range (ledger exact-chip item, lead decision
+ * 2026-11-28 round 4). */
 static bool gl3d_agp_screen(void)
 {
     if (gl3d_agp.tried) return gl3d_agp.up;
     gl3d_agp.tried = true; gl3d_agp.reason = "absent";
     const struct xddx_pci *x = &owner->ddx.platform.pci;
     if (x->device != 0x7800) { gl3d_agp.reason = "pci_board_bridge_memory"; return false; }
-    if (!system_agp_switch()) { gl3d_agp.reason = "switch_off"; return false; }
+    if (!system_agp_family(true)) { gl3d_agp.reason = "switch_off"; return false; }
     if (!ciuki_agp_bringup || !ciuki_agp_drm_acquire || !ciuki_agp_drm_info || !ciuki_agp_drm_enable ||
         !ciuki_agp_drm_alloc || !ciuki_agp_drm_bind || !ciuki_agp_drm_free || !ciuki_agp_write ||
         !ciuki_agp_read || !ciuki_agp_ready) return false;
@@ -194,32 +206,77 @@ static bool gl3d_agp_screen(void)
     if (ciuki_agp_set_master) (void)ciuki_agp_set_master();
     if (ciuki_agp_drm_acquire()) { gl3d_agp.reason = "acquire"; return false; }
     if (ciuki_agp_drm_info(&info)) { gl3d_agp.reason = "info"; return false; }
-    /* AGP 1x, the mode every i740 board and 440LX/BX bridge supports (rate bits 2:0). */
-    if (ciuki_agp_drm_enable((info.mode & ~7u) | 1u)) {
+    /* VGARTD's command (i740_agp_mode): 2x where both sides report it, else 1x. */
+    gl3d_agp.mode = i740_agp_mode(info.mode, info.device_mode, false);
+    gl3d_agp.bytes = i740_agp_texture_budget(pmm_total_usable(), info.aperture_bytes, info.memory_allowed);
+    gl3d_agp.aperture = info.aperture_base;
+    if (!gl3d_agp.mode || !gl3d_agp.bytes || (info.aperture_base & 4095u)) {
+        if (ciuki_agp_drm_release) (void)ciuki_agp_drm_release();
+        gl3d_agp.reason = !gl3d_agp.mode ? "rate" : "aperture"; return false;
+    }
+    if (ciuki_agp_drm_enable(gl3d_agp.mode)) {
         if (ciuki_agp_drm_release) (void)ciuki_agp_drm_release();
         gl3d_agp.reason = "enable"; return false;
     }
-    gl3d_agp.aperture = info.aperture_base;
-    gl3d_agp.bytes = info.aperture_bytes / 2u < GL3D_AGP_BYTES ? info.aperture_bytes / 2u : GL3D_AGP_BYTES;
-    gl3d_agp.bytes &= ~4095u;
-    if (gl3d_agp.bytes < I740_3D_MIN_TEXTURE_BYTES) { gl3d_agp.reason = "aperture"; return false; }
-    klog("[3d] i740 agp mode=%08x aperture=%08x bytes=%u texture_bytes=%u", (info.mode & ~7u) | 1u,
-         info.aperture_base, info.aperture_bytes, gl3d_agp.bytes);
+    klog("[3d] i740 agp mode=%08x rate=%ux bridge=%08x device=%08x aperture=%08x bytes=%u ram_pages=%u allowed=%u texture_bytes=%u",
+         gl3d_agp.mode, gl3d_agp.mode & 2u ? 2u : 1u, info.mode, info.device_mode, info.aperture_base,
+         info.aperture_bytes, pmm_total_usable(), info.memory_allowed, gl3d_agp.bytes);
     gl3d_agp.up = true; gl3d_agp.reason = "on";
     return true;
 }
+/* After the idle proof only: the chip fetches no texture any more. */
 static void gl3d_agp_put(void)
 {
-    if (gl3d_agp.handle && ciuki_agp_drm_free) (void)ciuki_agp_drm_free(gl3d_agp.handle);
-    gl3d_agp.handle = 0; gl3d_agp.bus = 0;
+    if (gl3d_agp.committed || gl3d_agp.open)
+        klog("[3d] i740 agp release committed=%u peak=%u", gl3d_agp.committed, gl3d_agp.peak);
+    for (unsigned i = 0; i < GL3D_AGP_CHUNKS; ++i) {
+        if (gl3d_agp.handle[i] && ciuki_agp_drm_free) (void)ciuki_agp_drm_free(gl3d_agp.handle[i]);
+        gl3d_agp.handle[i] = 0; gl3d_agp.checked[i] = false;
+    }
+    gl3d_agp.committed = 0; gl3d_agp.peak = 0; gl3d_agp.last = 0; gl3d_agp.open = false;
 }
-static int gl3d_agp_get(void)
+/* _GARTCommit of one piece: pages allocated and bound at their place in the
+ * window, so the bus address the client computed from the range base holds. */
+static int gl3d_agp_commit(unsigned piece)
 {
-    uint32_t handle = 0, bus = 0;
-    if (!gl3d_agp.up) return -ENODEV;
-    if (ciuki_agp_drm_alloc(gl3d_agp.bytes, &handle)) return -ENOMEM;
-    if (ciuki_agp_drm_bind(handle, 0, &bus) || (bus & 4095u)) { (void)ciuki_agp_drm_free(handle); return -EIO; }
-    gl3d_agp.handle = handle; gl3d_agp.bus = bus;
+    uint32_t handle = 0, bus = 0, want = gl3d_agp.aperture + piece * I740_AGP_COMMIT_BYTES;
+    if (gl3d_agp.handle[piece]) return 0;
+    if (ciuki_agp_drm_alloc(I740_AGP_COMMIT_BYTES, &handle)) return -ENOMEM;
+    if (ciuki_agp_drm_bind(handle, piece * I740_AGP_COMMIT_BYTES, &bus) || bus != want) {
+        (void)ciuki_agp_drm_free(handle); return -EIO;
+    }
+    gl3d_agp.handle[piece] = handle; gl3d_agp.checked[piece] = false; gl3d_agp.last = handle;
+    if (++gl3d_agp.committed > gl3d_agp.peak) gl3d_agp.peak = gl3d_agp.committed;
+    return 0;
+}
+/* Before a stream: every piece committed since the last stream is bound and
+ * pinned, and no CPU write is unpublished (one handle answers that for all). */
+static int gl3d_agp_ready(void)
+{
+    for (unsigned i = 0; i < GL3D_AGP_CHUNKS; ++i)
+        if (gl3d_agp.handle[i] && !gl3d_agp.checked[i]) {
+            if (ciuki_agp_ready(gl3d_agp.handle[i])) return -EIO;
+            gl3d_agp.checked[i] = true;
+        }
+    return gl3d_agp.last && ciuki_agp_ready(gl3d_agp.last) ? -EIO : 0;
+}
+/* CIUKI_DRM_AGP_TEXTURE: writes commit the pieces they touch; reads of a piece
+ * never written return zeros (no commit). */
+static int gl3d_agp_transfer(unsigned offset, void *buffer, unsigned bytes, bool write)
+{
+    uint8_t *data = buffer;
+    while (bytes) {
+        unsigned piece = offset / I740_AGP_COMMIT_BYTES, at = offset % I740_AGP_COMMIT_BYTES;
+        unsigned n = I740_AGP_COMMIT_BYTES - at < bytes ? I740_AGP_COMMIT_BYTES - at : bytes;
+        int e = 0;
+        if (write && !gl3d_agp.handle[piece]) e = gl3d_agp_commit(piece);
+        if (!e && gl3d_agp.handle[piece])
+            e = write ? ciuki_agp_write(gl3d_agp.handle[piece], at, data, n)
+                      : ciuki_agp_read(gl3d_agp.handle[piece], at, data, n);
+        else if (!e) memset(data, 0, n);
+        if (e) return e;
+        data += n; offset += n; bytes -= n;
+    }
     return 0;
 }
 /* The kernel's batch run and fence page: pinned for the device while it may fetch. */
@@ -373,11 +430,9 @@ int i740_3d_open(unsigned process, const struct i740_3d_client *client, struct i
     e = gl3d_idle(0);          /* the 3D owner takes the engine from here */
     if (!e) e = gl3d_dma_get(owner->native.fb.generation);
     if (e) return e;
-    if (gl3d_agp.up) {
-        if (gl3d_agp_get()) { l.texture_bus = 0; l.texture_bytes = 0; gl3d_reason = "agp_range_refused"; }
-        else l.texture_bus = gl3d_agp.bus;
-    }
-    if (!gl3d_agp.up || !gl3d_agp.handle) {
+    /* _GARTReserve: the window is the session's; pages come on first write. */
+    if (gl3d_agp.up) gl3d_agp.open = true;
+    if (!gl3d_agp.up) {
         /* Bus mastering for the batch fetch without an agpgart bring-up. */
         struct ciuki_agp_pci requester;
         gl3d_requester(&owner->ddx.platform.pci, &requester);
@@ -410,7 +465,7 @@ int i740_3d_submit(unsigned process, unsigned generation, const void *words, uns
     if (e) return e;
     /* Textures the CPU wrote reach memory before the chip may fetch them. */
     /* (every CPU write went through ciuki_agp_write, which writes the caches back) */
-    if (gl3d_agp.handle && ciuki_agp_ready(gl3d_agp.handle)) return -EIO;
+    if (gl3d_agp.open && gl3d_agp_ready()) return -EIO;
     gl3d_copy_scope = &gl3d_client;
     e = i740_3d_owner_submit(gl3d_rec, process, generation, words, dwords);
     gl3d_copy_scope = 0;
@@ -439,11 +494,10 @@ int i740_3d_transfer(unsigned process, unsigned generation, unsigned region, uns
     l = &gl3d_rec->layout;
     if (!buffer || !bytes || bytes > 65536u) return -EINVAL;
     if (region == CIUKI_DRM_AGP_TEXTURE) {
-        if (!gl3d_agp.handle || offset > l->texture_bytes || bytes > l->texture_bytes - offset) return -EINVAL;
+        if (!gl3d_agp.open || offset > l->texture_bytes || bytes > l->texture_bytes - offset) return -EINVAL;
         /* The engine may be reading textures of the last stream: it is idle after
          * every stream (i740_3d_execute's proof), so a CPU write cannot race it. */
-        return write ? ciuki_agp_write(gl3d_agp.handle, offset, buffer, bytes)
-                     : ciuki_agp_read(gl3d_agp.handle, offset, buffer, bytes);
+        return gl3d_agp_transfer(offset, buffer, bytes, write);
     }
     unsigned base, row = l->width * 2u, total = row * l->height;
     switch (region) {
@@ -695,7 +749,7 @@ const struct display_driver i740_driver={.id="i740",.name="Intel i740",.attempt_
 void i740_module_release(void)
 {
     if (!owner || owner->native.touched || owner->provider || owner->published ||
-        owner->ddx.port || owner->ddx.platform.acquired || gl3d_rec || gl3d_dma.cpu || gl3d_agp.handle) return;
+        owner->ddx.port || owner->ddx.platform.acquired || gl3d_rec || gl3d_dma.cpu || gl3d_agp.open || gl3d_agp.committed) return;
     struct i740_platform *p=&owner->ddx.platform;
     for (unsigned i=0;i<I740_LEASES;i++) if (p->initialized && p->handle[i]>=0) return;
     if (p->register_window) vmm_release_mmio(p->register_window,I740_REGISTER_BYTES);

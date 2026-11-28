@@ -31,6 +31,29 @@ int i740_3d_plan(unsigned width, unsigned height, unsigned bpp, unsigned pitch_b
     return 0;
 }
 
+uint32_t i740_agp_mode(uint32_t bridge_status, uint32_t device_status, bool force_1x)
+{
+    uint32_t common = bridge_status & device_status & 3u, rate, rq;
+    if (bridge_status & 8u) return 0;                         /* AGP 3.0 mode: rate bits mean 4x/8x */
+    if (force_1x) common &= 1u;
+    rate = common & 2u ? 2u : common & 1u ? 1u : 0u;
+    if (!rate) return 0;
+    rq = bridge_status >> 24 < device_status >> 24 ? bridge_status >> 24 : device_status >> 24;
+    return rq << 24 | (bridge_status & device_status & 0x200u) | rate;
+}
+uint32_t i740_agp_texture_budget(uint32_t ram_pages, uint32_t aperture_bytes, uint32_t memory_allowed)
+{
+    uint64_t mib = ((uint64_t)ram_pages * 4096u + (1u << 20) - 1u) >> 20;
+    uint64_t budget = mib << 20 > I740_AGP_RAM_RESERVE ? (mib << 20) - I740_AGP_RAM_RESERVE : 0;
+    if (budget > aperture_bytes) budget = aperture_bytes;
+    if (budget < I740_AGP_TEXTURE_FLOOR) budget = I740_AGP_TEXTURE_FLOOR;
+    if (memory_allowed && budget > memory_allowed) budget = memory_allowed;
+    if (budget > aperture_bytes) budget = aperture_bytes;
+    if (budget > I740_AGP_TEXTURE_MAX) budget = I740_AGP_TEXTURE_MAX;
+    budget &= ~(uint64_t)(I740_AGP_COMMIT_BYTES - 1u);
+    return budget < I740_3D_MIN_TEXTURE_BYTES ? 0 : (uint32_t)budget;
+}
+
 static const uint16_t prologue_values[I740_3D_REGS] = {
     [0x00] = 0x000f, [0x04] = 2, [0x0a] = 4, [0x0e] = 1, [0x0f] = 1, [0x10] = 1, [0x11] = 1,
     [0x12] = 3, [0x13] = 0x78, [0x15] = 2, [0x16] = 1, [0x17] = 1, [0x18] = 2, [0x1a] = 8,

@@ -462,16 +462,27 @@ restored:
 #include "i740_3d_chip.h"
 #include <ciuki/agp.h>
 #include <ciuki/ledger.h>
+#include <ciuki/system_settings.h>
 int i740_3d_active(void);
 struct task *g_current; /* task_current() (task.h): one task in the fixture */
 static struct task fixture_task;
 #define DMA_PHYS 0x00800000u
 #define DMA_PAGES (I740_3D_BATCH_BYTES / 4096u + 1u)
 #define AGP_BUS 0x40000000u
-#define AGP_BYTES (8u << 20)
+/* round 4: 64 MiB of RAM, a 64 MiB aperture and agpgart's agp_find_max for
+ * 64 MiB (28 MiB): Intel's budget (52 MiB) within what agpgart can allocate. */
+#define AGP_RAM_PAGES 16384u
+#define AGP_ALLOWED (28u << 20)
+#define AGP_BYTES AGP_ALLOWED
+#define AGP_PIECE (1u << 20)
+#define AGP_PIECES (AGP_BYTES / AGP_PIECE)
 static uint8_t *dma_mem, *agp_mem;
 static unsigned dma_allocs, dma_frees, pins, unpins, wbinvds, markers_set, markers_cleared, enters, leaves;
-static bool dma_live, marker_present, in_section, agp_switch = true, agp_allocated, hang_in_section;
+static bool dma_live, marker_present, in_section, agp_switch = true, hang_in_section;
+static bool agp_live[AGP_PIECES], agp_bound[AGP_PIECES];
+static uint32_t agp_offset[AGP_PIECES], agp_enabled_mode, agp_allocs;
+static unsigned agp_count(void) { unsigned n = 0; for (unsigned i = 0; i < AGP_PIECES; ++i) n += agp_live[i]; return n; }
+#define agp_allocated (agp_count() != 0)
 static const struct accel_ops *owner_ops;
 int fbdev_render3d_enter(uint32_t generation)
 {
@@ -512,6 +523,8 @@ void *i740_test_p2v(uint32_t phys)
 { CHECK(phys >= DMA_PHYS && phys < DMA_PHYS + DMA_PAGES * 4096u); return dma_mem + (phys - DMA_PHYS); }
 void i740_test_wbinvd(void) { wbinvds++; }
 bool system_agp_enabled(void) { return agp_switch; }
+unsigned system_agp_setting(void) { return SYSTEM_AGP_AUTO; }   /* agp=auto: the i740's family default (on) */
+uint32_t pmm_total_usable(void) { return AGP_RAM_PAGES; }
 int ciuki_agp_bringup(const struct ciuki_agp_pci *r, struct ciuki_agp_status *s)
 { CHECK(r->vendor == 0x8086 && r->device == 0x7800); s->up = true; s->reason = "up"; return 0; }
 int ciuki_agp_set_master(void) { return 0; }
@@ -519,16 +532,41 @@ int ciuki_agp_pci_master(const struct ciuki_agp_pci *r) { (void)r; return 0; }
 int ciuki_agp_drm_acquire(void) { return 0; }
 int ciuki_agp_drm_release(void) { return 0; }
 int ciuki_agp_drm_info(struct ciuki_agp_info *o)
-{ *o = (struct ciuki_agp_info){.mode = 0x1f000203u, .aperture_base = AGP_BUS, .aperture_bytes = 64u << 20}; return 0; }
-int ciuki_agp_drm_enable(uint32_t mode) { CHECK((mode & 7u) == 1u); return 0; }
-int ciuki_agp_drm_alloc(uint32_t bytes, uint32_t *handle) { CHECK(bytes == AGP_BYTES && !agp_allocated); agp_allocated = true; *handle = 1; return 0; }
-int ciuki_agp_drm_bind(uint32_t handle, uint32_t offset, uint32_t *bus) { CHECK(handle == 1 && !offset); *bus = AGP_BUS; return 0; }
-int ciuki_agp_drm_free(uint32_t handle) { CHECK(handle == 1 && agp_allocated); agp_allocated = false; return 0; }
-int ciuki_agp_ready(uint32_t handle) { return handle == 1 && agp_allocated ? 0 : -EIO; }
+{
+    /* 440BX status (RQ 32, SBA, 2x|1x) and the i740's (RQ 8, SBA, 2x|1x) */
+    *o = (struct ciuki_agp_info){.mode = 0x1f000203u, .aperture_base = AGP_BUS, .aperture_bytes = 64u << 20,
+        .memory_allowed = AGP_ALLOWED, .device_mode = 0x07000203u};
+    return 0;
+}
+int ciuki_agp_drm_enable(uint32_t mode) { agp_enabled_mode = mode; CHECK(mode == 0x07000202u); return 0; }
+/* agpgart pieces: handle = slot + 1, pages bound at their place in the window */
+static bool agp_slot(uint32_t handle) { return handle && handle <= AGP_PIECES && agp_live[handle - 1]; }
+int ciuki_agp_drm_alloc(uint32_t bytes, uint32_t *handle)
+{
+    CHECK(bytes == AGP_PIECE);
+    for (unsigned i = 0; i < AGP_PIECES; ++i)
+        if (!agp_live[i]) { agp_live[i] = true; agp_bound[i] = false; agp_allocs++; *handle = i + 1u; return 0; }
+    return -ENOMEM;
+}
+int ciuki_agp_drm_bind(uint32_t handle, uint32_t offset, uint32_t *bus)
+{
+    CHECK(agp_slot(handle) && !agp_bound[handle - 1] && !(offset % AGP_PIECE) && offset + AGP_PIECE <= AGP_BYTES);
+    for (unsigned i = 0; i < AGP_PIECES; ++i) if (agp_live[i] && agp_bound[i] && agp_offset[i] == offset) return -EBUSY;
+    agp_bound[handle - 1] = true; agp_offset[handle - 1] = offset; *bus = AGP_BUS + offset;
+    return 0;
+}
+int ciuki_agp_drm_free(uint32_t handle) { CHECK(agp_slot(handle)); agp_live[handle - 1] = agp_bound[handle - 1] = false; return 0; }
+int ciuki_agp_ready(uint32_t handle) { return agp_slot(handle) && agp_bound[handle - 1] ? 0 : -EIO; }
 int ciuki_agp_write(uint32_t handle, uint32_t offset, const void *data, uint32_t bytes)
-{ CHECK(handle == 1 && offset + bytes <= AGP_BYTES); memcpy(agp_mem + offset, data, bytes); wbinvds++; return 0; }
+{
+    CHECK(agp_slot(handle) && agp_bound[handle - 1] && offset + bytes <= AGP_PIECE);
+    memcpy(agp_mem + agp_offset[handle - 1] + offset, data, bytes); wbinvds++; return 0;
+}
 int ciuki_agp_read(uint32_t handle, uint32_t offset, void *data, uint32_t bytes)
-{ CHECK(handle == 1 && offset + bytes <= AGP_BYTES); memcpy(data, agp_mem + offset, bytes); return 0; }
+{
+    CHECK(agp_slot(handle) && agp_bound[handle - 1] && offset + bytes <= AGP_PIECE);
+    memcpy(data, agp_mem + agp_offset[handle - 1] + offset, bytes); return 0;
+}
 int render3d_scalar_slice(const struct render3d_request *q, struct render3d_resource *const r[R3D_REFS],
                           struct render3d_job *j, const struct render3d_host *h)
 { (void)q; (void)r; (void)j; (void)h; return -EOPNOTSUPP; }
@@ -651,7 +689,8 @@ static int owner_3d(void)
     a = drm_args(CIUKI_DRM_OPEN, 0x77, 0, sizeof(info));
     CHECK(!drm_call(&a, &info, true) && a.context);
     CHECK(i740_3d_active() && marker_present && markers_set == 1 && dma_live && dma_allocs == 1 && pins == 1 &&
-          agp_allocated && info.agp_texture == AGP_BUS);
+          !agp_allocated && info.agp_texture == AGP_BUS && info.agp_texture_bytes == AGP_BYTES &&
+          agp_enabled_mode == 0x07000202u);                                    /* reserved, nothing committed */
     CHECK(enters == leaves && !in_section);
     uint32_t handle = a.context;
     struct i740_3d_binding bind = {.owner = 1, .generation = 1, .width = 640, .height = 480, .pitch = 1280,
@@ -665,6 +704,24 @@ static int owner_3d(void)
     struct ciuki_w32_render3d_args up = drm_args(CIUKI_DRM_UPLOAD, 0x77, handle, sizeof(strip));
     up.format = CIUKI_DRM_AGP_TEXTURE; up.resource = 0;
     { int ue = drm_call(&up, strip, true); if (ue) fprintf(stderr, "agp upload %d\n", ue); CHECK(!ue && !memcmp(agp_mem, strip, sizeof(strip))); }
+    CHECK(agp_count() == 1 && agp_allocs == 1);                                /* the first write commits one piece */
+    {   /* an upload across a piece boundary commits the next piece at its place; reads of
+         * a piece never written are zeros and commit nothing; the end of the range holds */
+        uint8_t span[4096], back[4096];
+        for (unsigned i = 0; i < sizeof span; ++i) span[i] = (uint8_t)(i * 13u + 1u);
+        up = drm_args(CIUKI_DRM_UPLOAD, 0x77, handle, sizeof span); up.format = CIUKI_DRM_AGP_TEXTURE;
+        up.resource = AGP_PIECE - 2048u;
+        CHECK(!drm_call(&up, span, true) && agp_count() == 2 && !memcmp(agp_mem + AGP_PIECE - 2048u, span, sizeof span));
+        struct ciuki_w32_render3d_args rd = drm_args(CIUKI_DRM_READ, 0x77, handle, sizeof back);
+        rd.format = CIUKI_DRM_AGP_TEXTURE; rd.resource = AGP_PIECE - 2048u;
+        CHECK(!drm_call(&rd, back, true) && !memcmp(back, span, sizeof back));
+        memset(back, 0x5a, sizeof back); rd.resource = 5u * AGP_PIECE;
+        CHECK(!drm_call(&rd, back, true) && agp_count() == 2 && !back[0] && !back[sizeof back - 1]);
+        up.resource = AGP_BYTES - sizeof span;
+        CHECK(!drm_call(&up, span, true) && agp_count() == 3 && !memcmp(agp_mem + AGP_BYTES - sizeof span, span, sizeof span));
+        up.resource = AGP_BYTES - 2048u;
+        CHECK(drm_call(&up, span, true) == -EINVAL && agp_count() == 3);    /* past the range */
+    }
     /* CONTROL SUBMIT: copied, verified, laid out in batch buffers, kicked, fenced, idle-proved */
     uint32_t words[1024];
     unsigned n = scene(words, &info, 1);

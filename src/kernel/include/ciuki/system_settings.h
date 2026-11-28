@@ -133,7 +133,9 @@ static inline bool system_ssh_parse(const char *input, size_t size)
  *                        X's non-DRI status area (ConfigShadowStatus,
  *                        SavageInitShadowStatus savage_driver.c 3192-3219)
  *                        for the desktop's waits (s3savage/owner.c).
- * agp defaults to auto (R300 on, legacy families keep their default off),
+ * agp defaults to auto: each family's own default (system_agp_family below;
+ * the R300/R4xx module and the Intel740 on, Savage and the other classic
+ * Mesa clients off),
  * present_overlap to 0, shadow to auto. An unknown key or
  * another value makes the whole file invalid: every switch keeps its
  * default. With agp/present_overlap at 0 the code path is the one before
@@ -250,6 +252,16 @@ CKM_EXPORT unsigned system_shadow_setting(void) __attribute__((weak));
 static inline bool system_agp_switch(void) { return system_agp_enabled && system_agp_enabled(); }
 static inline unsigned system_agp_mode(void)
 { return system_agp_setting ? system_agp_setting() : SYSTEM_AGP_AUTO; }
+/* fx-i740 round 4 (lead decision 2026-11-28, R300 design D27's tri-state):
+ * the agp switch of a family that states its default. 1 is on and 0 off for
+ * every family; auto (the default) is family_default. The Intel740 passes true
+ * (Intel's driver textures only from AGP memory); system_agp_switch() above is
+ * the same switch with the default off (Savage). */
+static inline bool system_agp_family(bool family_default)
+{
+    unsigned mode = system_agp_mode();
+    return mode == SYSTEM_AGP_ON || (mode == SYSTEM_AGP_AUTO && family_default);
+}
 static inline bool system_present_overlap_switch(void)
 { return system_present_overlap_enabled && system_present_overlap_enabled(); }
 static inline unsigned system_shadow_switch(void)

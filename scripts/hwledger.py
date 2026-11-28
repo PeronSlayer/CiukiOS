@@ -433,7 +433,7 @@ FAMILIES = [
     # ---------------- display: Intel
     F("display.intel.i740", "display", "Intel i740", "i740",
       gpu("partial", "native LP_FIFO 2D, optional cursor",
-          "partial", "R3D_UNQUALIFIED; grammar derived from Intel's PV4.0 Windows 98 driver for interoperability (docs/design/i740-3d-commands.md); fx-i740 round 3: INTEL.CKM runs verified streams from kernel batch buffers in contiguous system pages as Intel's driver does (chained 8 KiB buffers, LP_FIFO kick, store-dword fence), textures in an AGP range taken from the agpgart port (8086:7800, display3d.cfg agp switch), owner wiring with marker/presenter section/2D yield/stop and the DRM frontend (private id 19); the Mesa 6.5.3 renderer with its DRI bootstrap and CPU-span fallback is CIUKIGL-I740.DLL, which opengl32 loads for family 19; host-model evidence only, no exact-chip evidence",
+          "partial", "R3D_UNQUALIFIED; grammar derived from Intel's PV4.0 Windows 98 driver for interoperability (docs/design/i740-3d-commands.md); fx-i740 round 3: INTEL.CKM runs verified streams from kernel batch buffers in contiguous system pages as Intel's driver does (chained 8 KiB buffers, LP_FIFO kick, store-dword fence), textures in an AGP range taken from the agpgart port (8086:7800; fx-i740 round 4: on with display3d.cfg agp=auto, VGARTD's 2x/SBA command, gfxdd32's texture budget committed 1 MiB at a time), owner wiring with marker/presenter section/2D yield/stop and the DRM frontend (private id 19); the Mesa 6.5.3 renderer with its DRI bootstrap and CPU-span fallback is CIUKIGL-I740.DLL, which opengl32 loads for family 19; host-model evidence only, no exact-chip evidence",
           "absent", D3D_NONE),
       source=T(V + "i740/driver.c", "matches"), ids=[I("8086", "7800", "i740 AGP"), I("8086", "00d1", "i740 PCI")],
       notes="Round 17 (2026-11-28): no public document defines the 3D instruction encoding (Intel 290617 is API level, 290618 "
@@ -441,11 +441,12 @@ FAMILIES = [
             "fx-i740 round 2 (owner decision 2026-11-28, EU Directive 2009/24/EC art. 6, Law 633/1941 art. 64-quater): grammar "
             "derived by capture and disassembly of Intel's PV4.0 driver (gfxglicd/gfxgldev/gfxdd32; vendor files never committed); "
             "every captured vendor stream passes the CiukiOS verifier. fx-i740 round 3: batch-buffer execution, AGP textures, "
-            "owner wiring, DRM id 19, CIUKIGL-I740.DLL (WGL). Exact-chip items (docs/design/i740-3d-commands.md): "
+            "owner wiring, DRM id 19, CIUKIGL-I740.DLL (WGL). fx-i740 round 4: agp=auto|0|1 family default on, AGP command "
+            "and texture budget copied from Intel's VGARTD.VXD/GFX.vxd/gfxdd32.dll. Exact-chip items (docs/design/i740-3d-commands.md): "
             "(1) the kernel's batch chain from contiguous system pages runs and stores its fence as Intel's driver's does "
-            "(snooping of the batch fetch and the fence store, AGP 1x mode); (2) PCI i740 boards (00d1): the texture memory "
+            "(snooping of the batch fetch and the fence store, AGP 2x with SBA as VGARTD programs it); (2) PCI i740 boards (00d1): the texture memory "
             "behind the board's own PCI-to-AGP bridge (Real3D) has no agpgart driver and no public description, so their "
-            "sessions run without textures (software fallback); Intel's packages support 7800 only; "
+            "sessions run without textures (software fallback; accepted by the lead 2026-11-28 as a limit of the sources); Intel's packages support 7800 only; "
             "(3) meanings of registers 01, 02, 08, 0B, 0C, 14, 17, 1B-1F, 20-26 (emitted at their defaults only); (4) alpha "
             "reference low bits, colour-info bit 26, texture format bit 8; (5) recovery after INST_PARSER_ERROR; (6) palette entry "
             "width beyond 16 bits; (7) pixel centre and fill rule (the host chip model samples at pixel centres, top-left rule)."),

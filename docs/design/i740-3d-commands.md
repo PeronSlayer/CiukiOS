@@ -87,6 +87,46 @@ of the three DLLs; addresses below are image-base virtual addresses (`gfxgldev` 
 
 CiukiOS uses the same batch-buffer path (see "Execution in CiukiOS").
 
+## AGP mode and texture budget (round 4)
+
+Intel's package installs its own GART helper, `vgartd.vxd` ("VGARTD - GART services VxD", 25 106
+bytes, 1999-03-19, SHA-256 `a6d8293db29032770051046401ce9d900a6d5386bb9d2a703c46ef435c2d7d57`,
+a static VxD registered by `gfx.inf` `[VGARTD.AddReg]`). It is a linear executable; addresses
+below are the image laid out with object *n* at `n * 0x100000` and its internal fixups applied
+(**V:addr**), and GFX.vxd the same way (**G:addr**). Neither VxD writes the bridge's aperture size.
+
+- **AGP command** (V:301458..30169F, called from V:301198 with the bridge and the device
+  devnodes): both AGP status words are read through the capability list (V:3012BE); the rate is 2x
+  when both report bit 1, else 1x when both report bit 0, else AGP is not enabled (only status bits
+  1:0 are examined, so no 4x and no AGP 3.0 mode); the registry value `Force1XRate`
+  (`HKLM\System\CurrentControlSet\Services\VXD\VGARTD`, read at V:500677, default 0) forces 1x
+  (V:30152D); the request depth is the smaller of the two `RQ` fields (V:301598..3015B7); `SBA`
+  (bit 9) is set in both command registers when both status words report it, else cleared
+  (V:3015BA..3015F6); the rate goes into bits 1:0 and `AGP_ENABLE` (bit 8) into both command
+  registers (V:3015FD..30164A); fast writes (bit 4) are never set. CiukiOS: `i740_agp_mode`
+  (`i740_3d_owner.c`) computes the same command from the bridge status and the i740's own status
+  (`ciuki_agp_info.device_mode`, a CiukiOS addition read as `agp_collect_device_status` reads it),
+  and passes it with one rate bit to upstream `agp_generic_enable`, which programs both functions.
+  `Force1XRate` has no CiukiOS setting (its default, 0, is what CiukiOS does).
+- **Aperture size** (V:30321C): read from `APSIZE` (`0xB4`, low 6 bits; 0x3F 4 MiB, 0x3E 8, 0x3C 16,
+  0x38 32, 0x30 64, 0x20 128, 0x00 256 MiB) and the base from BAR 0, as the BIOS set them; GFX.vxd's
+  `DeviceIoControl` 0x13 (dispatch table G:100D4C, handler G:101E90 -> G:1036D0) returns the same
+  size in bytes at offset 0x1C of its 0x6C-byte reply (offset `0x84 >> 2` on a VIA VT82C597).
+  Linux `intel_configure` also keeps the BIOS size (it writes back the value `fetch_size` read).
+- **Texture budget** (gfxdd32 0xB00BA890): `GlobalMemoryStatus`, `dwTotalPhys` rounded up to a
+  MiB, less 12 MiB; at most the aperture size from IOCTL 0x13 (0xB00BD700); at least 2 MiB. Every
+  AGP texture allocation (0xB00BA6B0) is admitted only while its page-rounded size fits in what is
+  left of that budget, and pages are committed per allocation (`__glDrvAgpAlloc`). VGARTD keeps
+  the same reserve on its own commits: `CommitOverhead` (registry, MiB, at most 256) or 0xC00 pages
+  = 12 MiB by default (V:3011CD..30120C). CiukiOS: `i740_agp_texture_budget` gives the session's
+  texture range that size (`pmm_total_usable()` pages for `dwTotalPhys`), also kept within
+  agpgart's `memory_allowed` (`agp_find_max`, which refuses larger allocations anyway), the
+  aperture and 256 MiB, rounded down to 1 MiB. The range is the window at the aperture base,
+  reserved when the session opens; 1 MiB pieces are allocated and bound at their place on the
+  first write into each (`gl3d_agp_commit`), as VGARTD's `_GARTReserve`/`_GARTCommit` split does;
+  unbound entries point at agpgart's scratch page, so a texture read from a piece never written
+  fetches that page. The pieces are freed after the session's idle proof.
+
 ## Instruction header
 
 Bits 31:29 select the client (D: every emitter; C: all scenes):
@@ -229,11 +269,14 @@ miss quarantines the engine. A single instruction is limited to 2044 dwords (one
 tail; the verifier refuses longer ones). Clients never send client 4 words other than the flush;
 every batch, chain and fence word is the kernel's.
 
-Textures live in an AGP range of 8 MiB (at most half the aperture) that the owner allocates and
-binds through the agpgart port (`ciuki_agp_drm_alloc`/`bind`, the bridge brought up with the i740
-as requester, AGP 1x, under the same `display3d.cfg` agp switch the Savage port follows); the
-client's uploads reach it only through the kernel (`CIUKI_DRM_AGP_TEXTURE`, `ciuki_agp_write`).
-Without a range (switch off, bring-up refused, or a PCI board) the session has no texture range and
+Textures live in an AGP range of Intel's texture budget (section "AGP mode and texture budget":
+the bridge brought up with the i740 as requester, VGARTD's command, 2x where both sides report it),
+committed in 1 MiB pieces through the agpgart port (`ciuki_agp_drm_alloc`/`bind`) on the first
+write into each. `display3d.cfg` `agp=auto` (the default) means on for the i740, because Intel's
+driver always textures from AGP memory; `agp=0` turns it off, `agp=1` on (round 4, lead decision
+2026-11-28; the Savage keeps its default off). The client's uploads reach the range only through
+the kernel (`CIUKI_DRM_AGP_TEXTURE`, `ciuki_agp_write`).
+Without a range (agp=0, bring-up refused, or a PCI board) the session has no texture range and
 the verifier refuses every texture record, so the renderer draws textured state through its
 software fallback.
 
@@ -245,12 +288,14 @@ session never overlaps the DDX's own video memory.
 
 1. The kernel's batch chain in contiguous system pages runs and stores its fence as the vendor's
    does: whether the i740's batch fetch and its fence store are snooped by the host bridge (CiukiOS
-   writes the caches back before the kick and before each fence read), and the AGP mode (CiukiOS
-   enables 1x).
+   writes the caches back before the kick and before each fence read), and AGP 2x with sideband
+   addressing as VGARTD programs it (round 4; a board or bridge that misbehaves at 2x would need
+   VGARTD's `Force1XRate`, which CiukiOS does not offer).
 2. PCI i740 boards (8086:00d1): the address window of the on-card texture memory behind the board's
    own PCI-to-AGP bridge, and how that bridge is set up. No public document describes it and
-   agpgart has no driver for it; such sessions run without a texture range. Only the board vendor's
-   driver or documentation (e.g. Real3D's StarFighter PCI driver) could settle it.
+   agpgart has no driver for it; such sessions run without a texture range (accepted by the lead on
+   2026-11-28, round 4, as a limit of the available sources). Only the board vendor's driver or
+   documentation (e.g. Real3D's StarFighter PCI driver) could settle it.
 3. Meanings of registers 01, 02, 08, 0B, 0C, 14, 17, 1B..1F, 20..26 (emitted at their defaults).
 4. Alpha reference low three bits; colour-buffer `info` bit 26; texture `format` bit 8.
 5. Behaviour on a malformed instruction (`INST_PARSER_ERROR` in IIR) and how to recover.

@@ -8,6 +8,7 @@
 #include "../../src/kernel/drivers/video/i740/i740_3d_owner.h"
 #include "../../sdk/mesa-historical/i740/i740_hw.h"
 #include "i740_3d_model.h"
+#include <ciuki/system_settings.h>
 
 static int failures;
 #define CHECK(c) do { if (!(c)) { fprintf(stderr, "FAIL %s:%d %s\n", __FILE__, __LINE__, #c); failures++; } } while (0)
@@ -502,6 +503,40 @@ static void test_mutations(void)
     CHECK(refused > accepted / 4);
 }
 
+/* fx-i740 round 4: Intel's AGP command (VGARTD.VXD), texture budget (gfxdd32.dll,
+ * GFX.vxd IOCTL 0x13) and the display3d.cfg agp family default. */
+static unsigned fake_agp_setting = SYSTEM_AGP_AUTO;
+unsigned system_agp_setting(void) { return fake_agp_setting; }
+static void test_round4_agp(void)
+{
+    const uint32_t bx = 0x1f000203u, i740 = 0x07000203u;      /* 440BX: RQ 32, SBA, 2x|1x; i740: RQ 8, SBA, 2x|1x */
+    CHECK(i740_agp_mode(bx, i740, false) == 0x07000202u);     /* 2x, SBA, the smaller request depth */
+    CHECK(i740_agp_mode(bx, i740, true) == 0x07000201u);      /* Force1XRate */
+    CHECK(i740_agp_mode(0x1f000201u, i740, false) == 0x07000201u);  /* a 1x-only bridge */
+    CHECK(i740_agp_mode(bx, 0x07000003u, false) == 0x07000002u);    /* no SBA on the device */
+    CHECK(i740_agp_mode(0x1f000217u, i740, false) == 0x07000202u);  /* 4x and FW on the bridge: neither used */
+    CHECK(i740_agp_mode(0x1f000217u, 0x07000217u, false) == 0x07000202u); /* 1x/2x bits only, FW never */
+    CHECK(i740_agp_mode(0x03000203u, i740, false) == 0x03000202u);  /* the bridge's smaller depth */
+    CHECK(!i740_agp_mode(0x1f000a1bu, i740, false));          /* AGP 3.0 mode bridge */
+    CHECK(!i740_agp_mode(bx, 0, false) && !i740_agp_mode(0x1f000204u, i740, false)); /* no common 1x/2x rate */
+    const uint32_t M = 1u << 20;
+    CHECK(i740_agp_texture_budget(16384, 64 * M, 0) == 52 * M);     /* 64 MiB RAM less 12 MiB */
+    CHECK(i740_agp_texture_budget(16383, 64 * M, 0) == 52 * M);     /* total rounded up to a MiB first */
+    CHECK(i740_agp_texture_budget(32768, 64 * M, 0) == 64 * M);     /* the aperture caps it */
+    CHECK(i740_agp_texture_budget(16384, 64 * M, 28 * M) == 28 * M); /* agpgart's agp_find_max for 64 MiB */
+    CHECK(i740_agp_texture_budget(2048, 64 * M, 0) == 2 * M);       /* 8 MiB RAM: the 2 MiB floor */
+    CHECK(i740_agp_texture_budget(131072, 256 * M, 0) == 256 * M);
+    CHECK(i740_agp_texture_budget(262144, 0x80000000u, 0) == I740_AGP_TEXTURE_MAX);
+    CHECK(i740_agp_texture_budget(65536, 4 * M, 0) == 4 * M);
+    CHECK(i740_agp_texture_budget(65536, 64 * M, 0x180000u) == M);  /* rounded down to the commit unit */
+    CHECK(!i740_agp_texture_budget(65536, 64 * M, 32768u) && !i740_agp_texture_budget(65536, 0, 0));
+    CHECK(i740_agp_texture_budget(65536, 0x180000u, 0) == M);       /* 1.5 MiB aperture: 1 MiB */
+    fake_agp_setting = SYSTEM_AGP_AUTO; CHECK(system_agp_family(true) && !system_agp_family(false));
+    fake_agp_setting = SYSTEM_AGP_ON;   CHECK(system_agp_family(true) && system_agp_family(false));
+    fake_agp_setting = SYSTEM_AGP_OFF;  CHECK(!system_agp_family(true) && !system_agp_family(false));
+    printf("i740 round 4: VGARTD AGP command, gfxdd32 texture budget, agp family default PASS\n");
+}
+
 int main(void)
 {
     setup();
@@ -512,6 +547,7 @@ int main(void)
     test_owner();
     test_model();
     test_mutations();
+    test_round4_agp();
     free(local); free(texmem);
     if (failures) { fprintf(stderr, "%d failures\n", failures); return 1; }
     printf("i740 3D: all checks passed\n");

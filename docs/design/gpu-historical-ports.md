@@ -3191,3 +3191,32 @@ three unmodified Mesa 6.5.3 units are accepted; (4) the vendor archives stay ign
    cm_* -> cm_driver 19 -> device.c -> the DRM wire, textures through the AGP region, CPU spans through
    READ/UPLOAD); `test_i740_3d.py` (wire numbers of kernel/client/opengl32, the PE module and its
    staging). No QEMU, no hardware.
+
+## Round 20: Intel i740 AGP choices copied from Intel's driver (fx-i740 round 4, 2026-11-28)
+
+Lead decisions of 2026-11-28 19:35 (driver rule 2): batch memory in contiguous fixed system pages and
+textureless PCI i740 boards are accepted; `display3d.cfg` `agp=auto|0|1` gets a per-family default as
+the R300 design's D27 proposes; the AGP mode and texture range follow Intel's AGP helper.
+
+1. **Switch.** `system_agp_family(family_default)` (`system_settings.h`): `1` on and `0` off for
+   every family, `auto` (the default) the family's own default. The i740 passes `true` (Intel's driver
+   textures only from AGP memory); the Savage keeps `system_agp_switch()` (default off); the R300/R4xx
+   module already treats `auto` as on (`kms_host.c`).
+2. **AGP command.** Intel's `vgartd.vxd` (PV4.0, SHA-256 `a6d8293d...7d57`) programs the highest rate
+   both functions report among 1x/2x (`Force1XRate` registry override, default 0), SBA where both
+   report it, the smaller `RQ`, no fast writes; it never writes `APSIZE`. `i740_agp_mode` computes the
+   same command from the bridge status and the i740's status, which the agp seam now reports
+   (`ciuki_agp_info.device_mode`, read as `agp_collect_device_status` does; CiukiOS addition to the
+   `drm_agp_info` translation in `linux_port.c`), and upstream `agp_generic_enable` programs it.
+3. **Texture range.** `gfxdd32.dll` admits AGP texture allocations up to `dwTotalPhys` rounded up to
+   a MiB less 12 MiB, at most the aperture size GFX.vxd reads from `APSIZE`, at least 2 MiB, with pages
+   committed per allocation. `i740_agp_texture_budget` gives the session's range that size (also within
+   agpgart's `memory_allowed`, the aperture and 256 MiB, rounded down to 1 MiB); the owner reserves the
+   window at open and binds 1 MiB pieces at their place on the first write into each, freeing them
+   after the idle proof. Evidence with addresses: `docs/design/i740-3d-commands.md` "AGP mode and
+   texture budget".
+4. **Host evidence.** `i740_3d_test.c` (mode and budget cases, the family switch), `agp_test.c`
+   scenario `440bx-i740` (device status in `drm_agp_info`, the 2x/SBA command programmed by upstream
+   `agp_generic_enable` onto both functions, pieces bound in place), `test_i740_ddx.py`
+   `test_owner_3d` (no pages at open, one piece per first write, a write across a piece boundary,
+   zero reads of untouched pieces, the end of the range, everything freed by the 2D yield and stop).

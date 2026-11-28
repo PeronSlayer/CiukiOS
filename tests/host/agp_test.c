@@ -464,6 +464,47 @@ static void scenario_440bx(void)
     CHECK((b->cfg[0x51] & 2) == 0);
     puts("AGP 440BX: probe, intel_configure, tlbflush, bind/free, cleanup PASS");
 }
+/* fx-i740 round 4: an AGP Intel740 (8086:7800) on a 440BX. drm_agp_info carries
+ * the requester's own status (device_mode, the CiukiOS addition), and the
+ * command Intel's VGARTD.VXD programs (i740_agp_mode: 2x where both report it,
+ * SBA where both report it, the smaller RQ, no FW; tests/host/i740_3d_test.c)
+ * goes through upstream agp_generic_enable unchanged onto both functions. The
+ * owner commits its texture range in 1 MiB pieces bound at their place in the
+ * window (owner.c gl3d_agp_commit). The card's status is a model value. */
+static void scenario_440bx_i740(void)
+{
+    setup();
+    struct fn *b = add_fn(0, 0, 0, 0x8086, 0x7190, 0x06, 0x00, 0x00);
+    set_bar0(b, 0xe4000000u, 64u << 20);
+    add_agp_cap(b, 0xa0, 0x00100002u, 0x1f000203u);
+    b->cfg[0xb4] = 48;
+    add_fn(0, 1, 0, 0x8086, 0x7191, 0x06, 0x04, 0x01);
+    add_fn(0, 7, 0, 0x8086, 0x7110, 0x06, 0x01, 0x80);
+    struct fn *card = add_fn(1, 0, 0, 0x8086, 0x7800, 0x03, 0x00, 0x00);
+    add_agp_cap(card, 0x44, 0x00100002u, 0x07000203u);
+    struct ciuki_agp_pci req = requester_of(card);
+    struct ciuki_agp_status st;
+    CHECK(!ciuki_agp_bringup(&req, &st) && st.aperture_bytes == 64u << 20);
+    struct ciuki_agp_info info;
+    CHECK(!ciuki_agp_drm_acquire() && !ciuki_agp_drm_info(&info));
+    CHECK(info.mode == 0x1f000203u && info.device_mode == 0x07000203u && info.aperture_base == 0xe4000000u);
+    CHECK(!ciuki_agp_drm_enable(0x07000202u));          /* i740_agp_mode(info.mode, info.device_mode, false) */
+    CHECK(get32(b, 0xa8) == 0x07000302u && get32(card, 0x4c) == 0x07000302u);   /* 2x, SBA, enable, RQ 8 */
+    gatt_watch_base = st.gatt_phys; gatt_watch_entries = st.gatt_entries;
+    uint32_t h1, h3, bus1, bus3;
+    CHECK(!ciuki_agp_drm_alloc(1u << 20, &h1) && !ciuki_agp_drm_bind(h1, 1u << 20, &bus1) && bus1 == 0xe4100000u);
+    CHECK(!ciuki_agp_drm_alloc(1u << 20, &h3) && !ciuki_agp_drm_bind(h3, 3u << 20, &bus3) && bus3 == 0xe4300000u);
+    CHECK(!ciuki_agp_ready(h1) && !ciuki_agp_ready(h3));
+    static unsigned char piece[4096], back[4096];
+    for (unsigned i = 0; i < sizeof piece; i++) piece[i] = (unsigned char)(i * 7u + 3u);
+    CHECK(!ciuki_agp_write(h3, (1u << 20) - sizeof piece, piece, sizeof piece) &&
+          !ciuki_agp_read(h3, (1u << 20) - sizeof piece, back, sizeof back) && !memcmp(piece, back, sizeof back));
+    CHECK(!ciuki_agp_drm_free(h1) && !ciuki_agp_drm_free(h3) && !ciuki_agp_drm_release());
+    CHECK(stale_gatt_writes == 0);
+    gatt_watch_entries = 0;
+    teardown_and_check_leaks();
+    puts("AGP 440BX + i740: device status in drm_agp_info, VGARTD 2x/SBA command, 1 MiB pieces in place PASS");
+}
 static void scenario_i815(void)
 {
     setup();
@@ -1117,7 +1158,7 @@ static void scenario_i810_gtt_off(void)
 int main(int argc, char **argv)
 {
     static const struct { const char *name; void (*run)(void); } cases[] = {
-        {"t23", scenario_t23}, {"440bx", scenario_440bx}, {"i815", scenario_i815}, {"i845", scenario_i845},
+        {"t23", scenario_t23}, {"440bx", scenario_440bx}, {"440bx-i740", scenario_440bx_i740}, {"i815", scenario_i815}, {"i845", scenario_i845},
         {"via", scenario_via}, {"nforce2", scenario_nforce2}, {"nforce2-stuck", scenario_nforce2_stuck},
         {"unknown", scenario_unknown_bridge}, {"bad-apsize", scenario_bad_apsize},
         {"no-gatt", scenario_no_gatt_memory}, {"no-scratch", scenario_no_scratch},
