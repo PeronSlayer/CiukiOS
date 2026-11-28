@@ -16,6 +16,13 @@
 #define BASE_LINE_COMMAND (BASE_COMMAND | (8u << 27)) /* the same colour-only word with 3D COMMAND 1000 */
 #define HDR_LINE_STATE ((0xb0d4u << 14) | 12u)        /* 3DLINE Z_BASE..CMD_SET: the 12 state registers */
 #define HDR_LINE_PACKET ((0xb144u << 14) | 15u)       /* 3dGdY_dBdY..3YCNT: the 15 line registers */
+/* Round 21 (lead decision 4): the client's own hardware clear, a 2D Rectangle Fill (DB019-B 15.4.4.2) as the 16-word packet
+ * 0xa4d4 .. 0xa50c that Mesa 6.5.3's s3vDDClear emits. AE | HC | DEST FORMAT 001 (16 bpp) | DE | MP (bit 8, "must be set to 1
+ * for a rectangle fill") | ROP 0xF0 (P: no source; "the pattern value is forced to a 1", the pattern foreground colour is the
+ * fill) | XP | YP (BitBLT directions, ignored by a fill) | 2D COMMAND 0010 (CMD_SET, 19.4). */
+#define HDR_FILL ((0xa4d4u << 14) | 15u)
+#define FILL_COMMAND (0x01u | 0x02u | 0x04u | 0x20u | 0x100u | (0xF0u << 17) | (0x3u << 25) | (0x2u << 27))
+#define FILL_WORDS 16u
 
 /* Fields of CMD_SET (19.4): AE 0, HC 1, DEST FORMAT 4-2, TEX CLR FORMAT 7-5, MIPMAP LEVEL SIZE 11-8,
  * TEX FLTR MODE 14-12, TB 16-15, FE 17, ABC 19-18, ZB COMP 22-20, ZUP 23, ZB MODE 25-24, TWE 26,
@@ -198,6 +205,25 @@ static int s3v_state(const struct gpuhist_s3v_binding *b, const uint32_t *s, str
     return s3v_command(b, s[12], c, z);
 }
 
+/* A rectangle fill of the client's OWN surfaces (DB019-B 15.4.4.2, 19.4): the colour plane this binding draws to or its
+ * depth plane (the same pitch, 16 bits per pixel), never the screen plane of a windowed client (those pixels are the
+ * desktop's, inside its boxes only: the kernel's own copy is the swap) and never any other address. The source is not
+ * read by a ROP without source, so SRC_BASE and the source XY stay zero; the hardware clip (HC) is the memory bound,
+ * so its rectangle must lie inside the surface's own extent; the strides are the plane's pitch; the pattern registers
+ * and the colours are data ("forced to a 1": the foreground colour, bits 15-0, is the fill); RWIDTH_HEIGHT and RDEST_XY
+ * keep their reserved bits clear. p[0] is the header. */
+static int s3v_fill(const struct gpuhist_s3v_binding *b, const uint32_t *p)
+{
+    uint32_t dest = p[2], l = p[3] >> 16, r = p[3] & 0xffffu, t = p[4] >> 16, bt = p[4] & 0xffffu;
+    bool colour = dest == b->offset, depth = b->depth_bytes && dest == b->depth_offset;
+    if (p[0] != HDR_FILL || p[1] || p[12] != FILL_COMMAND || (p[13] & 0xf800f800u) || p[14] || (p[15] & 0xf800f800u) ||
+        (!colour && !depth) || (colour && !b->offset && b->clip.active) ||
+        l > r || t > bt || l < b->x1 || t < b->y1 || r >= b->x2 || bt >= b->y2 ||
+        (p[5] >> 16) != b->pitch || (p[5] & 0xffffu) != b->pitch)
+        return -22;
+    return 0;
+}
+
 int gpuhist_s3v_verify_stream(const struct gpuhist_s3v_binding *b,
                             const uint32_t *copy, unsigned words)
 {
@@ -243,13 +269,19 @@ int gpuhist_s3v_verify_stream(const struct gpuhist_s3v_binding *b,
      * word), so the prologue is dead state, but each value still has to be a command word of the grammar (its
      * texture extent is judged with the state block that carries the texture base). */
     unsigned first = 0;
-    while (first + 2 <= words && copy[first] == ((0xb500u << 14) | 1u)) {
-        struct s3v_current scratch = {0, 0, 0, 0, 0};
-        int zscratch = 0;
-        if (b->depth_bytes || b->texture_bytes) {
-            if (s3v_command_checked(b, copy[first + 1], &scratch, &zscratch, false)) return -22;
-        } else if (copy[first + 1] != BASE_COMMAND && copy[first + 1] != BASE_LINE_COMMAND) return -22;
-        first += 2;
+    for (;;) {
+        if (first + 2 <= words && copy[first] == ((0xb500u << 14) | 1u)) {
+            struct s3v_current scratch = {0, 0, 0, 0, 0};
+            int zscratch = 0;
+            if (b->depth_bytes || b->texture_bytes) {
+                if (s3v_command_checked(b, copy[first + 1], &scratch, &zscratch, false)) return -22;
+            } else if (copy[first + 1] != BASE_COMMAND && copy[first + 1] != BASE_LINE_COMMAND) return -22;
+            first += 2;
+        } else if (first < words && copy[first] == HDR_FILL) {
+            /* round 21: the hardware clears of glClear come first in a frame's stream */
+            if (words - first < FILL_WORDS || s3v_fill(b, copy + first)) return -22;
+            first += FILL_WORDS;
+        } else break;
     }
     /* a stream of command records only (a flush at the boundary of a software clear) draws nothing */
     if (first == words) return 0;
@@ -272,6 +304,10 @@ int gpuhist_s3v_verify_stream(const struct gpuhist_s3v_binding *b,
             } else if (copy[at + 1] != BASE_COMMAND && copy[at + 1] != BASE_LINE_COMMAND) return -22;
             c.cmd = copy[at + 1];
             at += 2;
+        } else if (copy[at] == HDR_FILL) {
+            /* a clear between two primitives (a glClear after the frame's last draw): the 3D state is not touched by a 2D command */
+            if (words - at < FILL_WORDS || s3v_fill(b, copy + at)) return -22;
+            at += FILL_WORDS;
         } else if (copy[at] == ((0xb4d4u << 14) | 12u) || copy[at] == HDR_LINE_STATE) {
             /* A new state block (s3vStartPrimitive after a state change): the same checks, in full. */
             if (words - at < 13 || s3v_state(b, copy + at, &c, &z)) return -22;
@@ -302,7 +338,7 @@ int gpuhist_s3v_verify_stream(const struct gpuhist_s3v_binding *b,
 }
 
 /* ---- the kernel-composed swap (round 20, decision 6) ----------------------------------------------------- */
-#define HDR_SWAP ((0xa4d4u << 14) | 15u)
+#define HDR_SWAP ((0xa4d4u << 14) | 15u)   /* the same packet shape as HDR_FILL (the owner repeats this spelling) */
 /* AE | HC | DEST FORMAT 001 (16 bpp) | DE | ROP 0xCC (SRCCOPY) | XP | YP, 2D COMMAND 0000 (BitBLT): DB019-B
  * 19.x CMD_SET bits 0, 1, 4-2, 5, 24-17, 25, 26. Mesa's s3vSwapBuffers also sets ITA/FDO (bits 10-12), which
  * DB019-B restricts to image transfers: they are left clear (the source is video memory, IDS = 0). */

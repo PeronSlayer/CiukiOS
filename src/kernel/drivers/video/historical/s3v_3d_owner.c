@@ -71,12 +71,20 @@ static int pin_resources(void *ctx, unsigned owner, unsigned generation, const u
     }
     /* Round 20: a stream may begin with command-register records (s3v_verify.c: CMDCHANGE); the surface is the
      * one the first state block names, and a stream of such records only draws nothing: the leased screen. */
-    unsigned first = 0;
-    while (words && first + 2 <= count && words[first] == HDR_CMD) first += 2;
+    /* Round 21: so may the client's hardware clears (the 2D Rectangle Fill packets of s3v_verify.c, 16 words each). A stream of
+     * those alone names its surface by the first colour fill's DEST_BASE (the depth plane's fill names none). */
+    unsigned first = 0, fill_dest = 0;
+    while (words && first < count) {
+        if (first + 2 <= count && words[first] == HDR_CMD) first += 2;
+        else if (count - first >= GPUHIST_S3V_SWAP_WORDS && words[first] == HDR_SWAP) {
+            if (!fill_dest && words[first + 2] != s->layout.depth) fill_dest = words[first + 2];
+            first += GPUHIST_S3V_SWAP_WORDS;
+        } else break;
+    }
     if (!words || count < 2 || (first < count && (count - first < 13 ||
         (words[first] != HDR_STATE && words[first] != HDR_LINE_STATE))))
         return -EINVAL;
-    unsigned dest = first < count ? words[first + 2] : 0, offset, surface;
+    unsigned dest = first < count ? words[first + 2] : fill_dest, offset, surface;
     /* a windowed client's DEST_BASE on the screen plane is its window's corner pixel: any address inside the
      * visible rows selects the screen plane (the verifier then requires the pixel-exact corner and the box) */
     if (s->clip.active ? dest < p->pitch * p->height : dest == 0) { offset = 0; surface = p->pitch * p->height; }

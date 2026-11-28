@@ -18,14 +18,20 @@
  *                the module (cm_device_present), the frame is still correct
  *   capability   WineD3D's read-only context (w32_gl_caps_context): QUERY only, a context of the
  *                module without hardware work, no kernel session opened
- *   window       round 20: a 32 bit window drawable (no lease: USER's region, token 0x21) of a process whose module is
- *                already selected (a capability context came first): the window OPEN of the module, a double-buffered
- *                context on the drawable's own box, the swap as CIUKI_DRM_PRESENT_WINDOW (no blit of the module, no
- *                PRESENT), the desktop's boxes verified by the real owner under the model, the picture in the boxes
- *                only; a single-buffered window context stays off the hardware
- *   window-first round 20, a recorded gap: a process whose FIRST context is a window never reaches the module (the
- *                classic adapter's OPEN of a family it has no driver for is refused by the kernel for want of the window
- *                request, so no reply names family 16): the window stays on the software provider
+ *   window       round 21: a 16-bit window drawable (no lease: USER's region, token 0x21) of a 15/16-bit desktop, in a process
+ *                whose module is already selected (a capability context came first): opengl32 takes the window branch
+ *                because the display's family renders at the desktop depth (a QUERY at the screen size, kept per
+ *                size), the module's plain OPEN is refused for want of the windowed request and repeated as that one, a
+ *                double-buffered context on the drawable's own box, the swap as CIUKI_DRM_PRESENT_WINDOW (no blit of
+ *                the module, no PRESENT), the desktop's boxes verified by the real owner under the model, the picture in
+ *                the boxes only; a single-buffered window context stays off the hardware
+ *   window-first round 21 (lead decision 2): the same for a process whose FIRST context is a window: the classic adapter's
+ *                OPEN is refused, a metadata QUERY of the display names family 16, the OPEN is repeated through the module
+ *   window-other-family  a window on a 16-bit desktop whose family renders RGB565 (the QUERY names family 1): no region is asked
+ *                of USER, nothing is opened, the software provider serves the window
+ *   window-no-mode  USER reports no desktop mode: the window stays on the software provider
+ *   window32     round 20's module-level request (format 32 on a 32-bit USER mode: the module's own windowed OPEN with no refused
+ *                plain attempt)
  */
 #include "sdk/win32/opengl32/internal.h"
 #include "sdk/win32/opengl32/mesa.h"
@@ -58,7 +64,8 @@ static struct {
     unsigned module_initialized;
     char last_record[256];
     unsigned refusals;
-    int window_mode;                    /* round 20: USER's answers are a window drawable's */
+    int window_bits;                    /* USER's answers are a window drawable's, on a desktop of this depth (0: a lease) */
+    int no_mode;                        /* USER reports no desktop mode */
     unsigned window_requests, window_swapping, window_releases;
 } t;
 #define WIN_W 320u
@@ -77,7 +84,7 @@ void test_gl_diagnostic(const char *line)
 BOOL w32_user_gl_target(DWORD dc, DWORD *v)
 {
     if (dc != (DWORD)(uintptr_t)t.dc) return 0;
-    if (t.window_mode) { v[0] = WIN_W; v[1] = WIN_H; v[2] = 7; v[3] = 0; return 1; }   /* a captioned window: no lease */
+    if (t.window_bits) { v[0] = WIN_W; v[1] = WIN_H; v[2] = 7; v[3] = 0; return 1; }   /* a captioned window: no lease */
     v[0] = WIDTH; v[1] = HEIGHT; v[2] = 7; v[3] = 1;   /* eligible: a full-screen popup */
     return 1;
 }
@@ -85,18 +92,21 @@ BOOL w32_user_gl_target(DWORD dc, DWORD *v)
  * generation, width, height), 2 says the first GPU swap happened, 0 gives the region back */
 int32_t w32_user_gl_window(DWORD dc, DWORD action, DWORD *out)
 {
-    assert(t.window_mode && dc == (DWORD)(uintptr_t)t.dc && action <= 2);
+    assert(t.window_bits && dc == (DWORD)(uintptr_t)t.dc && action <= 2);
     if (action == 1) { ++t.window_requests; out[0] = 0x21; out[1] = t.generation; out[2] = WIN_W; out[3] = WIN_H; }
     if (action == 2) ++t.window_swapping;
     if (!action) ++t.window_releases;
     return 0;
 }
 BOOL w32_user_gl_damage(DWORD dc) { return dc == (DWORD)(uintptr_t)t.dc; }
-/* t.window_mode answers a 32 bit desktop: the window branch of opengl32's gl_mesa_lease only runs for a context that is not
- * RGB565 (present.c: `!c->sw.rgb565`), and the pixel format enumeration follows the desktop's depth. A real Riva 128 3D
- * desktop is 15/16 bit, so on it opengl32 never asks for a window region (report, gap 1); this scenario drives the module
- * as it will be driven once that branch admits 5:5:5 desktops. */
-BOOL w32_user_display_mode(DWORD *v) { v[0] = WIDTH; v[1] = HEIGHT; v[2] = t.window_mode ? 32 : 16; return 1; }
+/* A window context is as deep as the desktop USER reports: a real Riva 128 3D desktop is 15/16 bit (round 21: opengl32's window branch
+ * admits it for this family); window32 keeps round 20's artifice, a 32-bit answer for the module's format-32 window request. */
+BOOL w32_user_display_mode(DWORD *v)
+{
+    if (t.no_mode) return 0;
+    v[0] = WIDTH; v[1] = HEIGHT; v[2] = t.window_bits ? (unsigned)t.window_bits : 16u;
+    return 1;
+}
 int32_t w32_user_display_lease(uintptr_t window, DWORD w, DWORD h, DWORD bpp, struct dd_lease *l)
 {
     assert(window == 7 && bpp == 16);
@@ -237,12 +247,14 @@ static HDC surface(int double_buffer)
     return dc;
 }
 static uint32_t pixels32[WIN_W * WIN_H];
+static uint16_t window_pixels16[WIN_W * WIN_H];
 static HDC window_surface(int double_buffer)
 {
-    struct w32_dib dib = test_dib(pixels32, WIN_W, WIN_H, 32, 0, 1);
+    const int bits = t.window_bits;
+    struct w32_dib dib = bits == 16 ? test_dib(window_pixels16, WIN_W, WIN_H, 16, 0, 1) : test_dib(pixels32, WIN_W, WIN_H, 32, 0, 1);
     HDC dc = w32_gdi_surface_dc(&dib, (POINT){0}, 0, 0);
     PIXELFORMATDESCRIPTOR pfd = {.nSize = 40, .nVersion = 1, .dwFlags = PFD_DRAW_TO_WINDOW | PFD_SUPPORT_OPENGL |
-        (double_buffer ? PFD_DOUBLEBUFFER : 0), .iPixelType = PFD_TYPE_RGBA, .cColorBits = 32, .cDepthBits = 16};
+        (double_buffer ? PFD_DOUBLEBUFFER : 0), .iPixelType = PFD_TYPE_RGBA, .cColorBits = bits, .cDepthBits = 16};
     assert(dc);
     int format = ChoosePixelFormat(dc, &pfd);
     assert(format && SetPixelFormat(dc, format, &pfd));
@@ -396,8 +408,10 @@ int main(int argc, char **argv)
         assert(kernel.queries == 1 && !kernel.opens && !t.loads && !t.classic_opens);
         assert(!strcmp(gl_mesa_lease_refusal, "format"));
         assert(wglMakeCurrent(0, 0) && wglDeleteContext(rc) && DeleteDC(dc));
-    } else if (!strcmp(s, "window") || !strcmp(s, "window-first")) {
+    } else if (!strcmp(s, "window") || !strcmp(s, "window-first") || !strcmp(s, "window32") || !strcmp(s, "window-other-family") ||
+               !strcmp(s, "window-no-mode")) {
         const int first = !strcmp(s, "window-first");
+        const int software = !strcmp(s, "window-other-family") || !strcmp(s, "window-no-mode");
         static const int32_t boxes[2][4] = {{100, 50, 260, 290}, {300, 50, 420, 150}};
         kernel.window_token = 0x21;
         kernel.win.x = 100; kernel.win.y = 50; kernel.win.width = WIN_W; kernel.win.height = WIN_H;
@@ -405,22 +419,26 @@ int main(int argc, char **argv)
         memcpy(kernel.win.box, boxes, sizeof(boxes));
         for (unsigned y = 0; y < HEIGHT; ++y)
             for (unsigned x = 0; x < WIDTH; ++x) *(unsigned short *)(vram + FRONT + (size_t)y * layout.pitch + x * 2u) = 0x2d6bu;
-        if (!first) {
+        if (!first && !software) {
             /* WineD3D's capability context selects the module for the process (the QUERY names family 16), then ends */
             HDC dc = surface(1);
             HGLRC rc = w32_gl_caps_context(dc);
             assert(rc && wglMakeCurrent(dc, rc) && t.classic_probes == 1 && t.loads == 1 && gl_module_selected());
             assert(wglMakeCurrent(0, 0) && wglDeleteContext(rc) && !kernel.opens && DeleteDC(dc));
         }
-        t.window_mode = 1;
+        t.window_bits = !strcmp(s, "window32") ? 32 : 16;
+        t.no_mode = !strcmp(s, "window-no-mode");
+        if (!strcmp(s, "window-other-family")) kernel.family = 1;   /* a classic family whose 16-bit buffers are RGB565 */
         HDC dc = window_surface(1);
         HGLRC rc = wglCreateContext(dc);
         assert(rc && wglMakeCurrent(dc, rc));
-        if (first) {
-            /* the recorded gap: no module was selected, the classic OPEN is refused for want of the window request, nothing
-             * names family 16: the software provider, the region given back (the refusal path of fx-d3dsav round 5) */
-            assert(!gl_current()->mesa_private && !t.loads && !kernel.opens && t.window_requests == 1 && t.window_releases == 1);
-            assert(t.classic_opens == 1 && kernel.window_refusals == 1);
+        if (software) {
+            /* the window stays on the software provider: no region was asked of USER, nothing opened, no module */
+            assert(!gl_current()->mesa_private && !gl_current()->mesa_window && !t.loads && !kernel.opens && !t.classic_opens);
+            assert(!t.window_requests && !t.window_releases && !kernel.window_refusals);
+            assert(gl_mesa_lease_refusal && !strcmp(gl_mesa_lease_refusal, "window"));
+            assert(kernel.queries == (t.no_mode ? 0u : 1u));
+            printf("wgl: %s: software provider, %u QUERY\n", s, kernel.queries);
             assert(wglMakeCurrent(0, 0) && wglDeleteContext(rc) && DeleteDC(dc));
         } else {
             memset(vram + layout.back, 0, layout.texture - layout.back);
@@ -432,9 +450,15 @@ int main(int argc, char **argv)
                         t.classic_opens, t.loads, kernel.opens, kernel.window_refusals);
             assert(gl_current()->mesa_private && gl_current()->mesa_window && gl_current()->doublebuffer);
             expect_module_session();
-            /* the module's own OPEN: the drawable's token, a window of the drawable's size, the request */
+            /* the module's own OPEN: the drawable's token, a window of the drawable's size, the request. A 16-bit request is
+             * first a plain OPEN, which the kernel refuses (a window drawable asks for the windowed session); a window-first
+             * process had the classic adapter's plain OPEN refused before it */
             assert(kernel.open && kernel.windowed && kernel.opens == 1 && kernel.token == 0x21 && kernel.generation == 22);
             assert(t.window_requests >= 1 && t.window_releases == 0);
+            assert(kernel.window_refusals == (t.window_bits == 16 ? 1u : 0u) + (first ? 1u : 0u));
+            assert(t.classic_opens == (first ? 1u : 0u) && t.loads == 1);
+            assert(gl_current()->sw.rgb565 == (t.window_bits == 16));
+            assert(kernel.queries == (first ? 2u : t.window_bits == 16 ? 3u : 2u));   /* [the capability context's two probes,] the desktop-depth test, [window-first: the family] */
             window_picture();
             assert(w32_glGetError() == GL_NO_ERROR);
             assert(w32_gl_swap(dc));
@@ -482,6 +506,7 @@ int main(int argc, char **argv)
             assert(rc && wglMakeCurrent(dc, rc));
             assert(!gl_current()->mesa_private && !kernel.open && kernel.opens == 2 && kernel.closes == 2);
             printf("wgl: single-buffered window context kept off the hardware (region released: %u)\n", t.window_releases);
+            assert(t.window_releases == 1);   /* its GPU region went back (a refused context, as a refused OPEN) */
             assert(wglMakeCurrent(0, 0) && wglDeleteContext(rc) && DeleteDC(dc));
         }
     } else if (!strcmp(s, "capability")) {

@@ -35,6 +35,15 @@ static unsigned stream(uint32_t *w, const struct gpuhist_s3v_3d *s, uint32_t des
     return n + 17;
 }
 
+/* round 21: the 16-word 2D Rectangle Fill packet of the client's hardware clear (s3v_verify.c; DB019-B 15.4.4.2) */
+static unsigned fillpkt(uint32_t *w, uint32_t dest, unsigned width, unsigned height, uint32_t colour)
+{
+    uint32_t p[16] = {(0xa4d4u << 14) | 15u, 0, dest, (0u << 16) | (width - 1), (0u << 16) | (height - 1), (1280u << 16) | 1280u,
+        ~0u, ~0u, 0, colour, 0, 0, 0x16000122u | 5u | (0xF0u << 17), ((width - 1) << 16) | height, 0, 0};
+    memcpy(w, p, sizeof p);
+    return 16;
+}
+
 static int unmapped, unmap_error, unmap_removes;
 static struct gpuhist_s3v_3d *current_session;
 static int unmap(void *ctx, unsigned owner)
@@ -167,6 +176,28 @@ int main(void)
         CHECK(!s.clip.active && gpuhist_s3v_3d_set_window(NULL, boxes, 2) == -EINVAL);
         n = stream(w, &s, 0, CMD(0, 0, 0), 0, 0);
         CHECK(!hw.pin_resources(&s, 9, 7, w, n, NULL, 0, &pin) && !hw.verify(&s, 9, 7, w, n, NULL, 0) && !hw.unpin_resources(&s, pin));
+        /* round 21 (lead decision 4): the client's hardware clears. A stream of fills alone names its surface by the first colour
+         * fill's DEST_BASE (the depth plane's fill names none); fills ahead of a state block leave the surface to that block */
+        {
+            uint32_t f[96];
+            unsigned m = fillpkt(f, s.layout.back, 640, 480, 0x7c00u);
+            m += fillpkt(f + m, s.layout.depth, 640, 480, 0xffffu);
+            CHECK(!hw.pin_resources(&s, 9, 7, f, m, NULL, 0, &pin) && !hw.verify(&s, 9, 7, f, m, NULL, 0) && !hw.unpin_resources(&s, pin));
+            m = fillpkt(f, s.layout.depth, 640, 480, 0xffffu);                    /* a depth clear alone: the leased screen is the surface */
+            CHECK(!hw.pin_resources(&s, 9, 7, f, m, NULL, 0, &pin) && !hw.verify(&s, 9, 7, f, m, NULL, 0) && !hw.unpin_resources(&s, pin));
+            m = fillpkt(f, 0, 640, 480, 0x03e0u);                                 /* a single-buffered clear of the screen plane */
+            CHECK(!hw.pin_resources(&s, 9, 7, f, m, NULL, 0, &pin) && !hw.verify(&s, 9, 7, f, m, NULL, 0) && !hw.unpin_resources(&s, pin));
+            m = fillpkt(f, s.layout.back, 640, 480, 0x7c00u);                      /* the clear, then a primitive on the same plane */
+            n = stream(w, &s, s.layout.back, CMD(0, 0, 0), 0, 0);
+            memcpy(f + m, w, n * sizeof(uint32_t)); m += n;
+            CHECK(!hw.pin_resources(&s, 9, 7, f, m, NULL, 0, &pin) && !hw.verify(&s, 9, 7, f, m, NULL, 0) && !hw.unpin_resources(&s, pin));
+            m = fillpkt(f, s.layout.texture, 640, 480, 0);                         /* the texture heap is nobody's surface */
+            pin = NULL;
+            CHECK(hw.pin_resources(&s, 9, 7, f, m, NULL, 0, &pin) == -EINVAL && pin && !hw.unpin_resources(&s, pin));
+            (void)fillpkt(f, s.layout.back, 640, 480, 0x7c00u);                    /* a packet cut short */
+            pin = NULL;
+            CHECK(hw.pin_resources(&s, 9, 7, f, 15, NULL, 0, &pin) == -EINVAL && pin && !hw.unpin_resources(&s, pin));
+        }
     }
 
     /* aliases: the ledger, revoke with and without a teardown, after generation loss (the ledger is all it reads) */

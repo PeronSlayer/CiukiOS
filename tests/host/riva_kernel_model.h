@@ -101,7 +101,9 @@ static int kernel_call(void *unused, struct ciuki_w32_render3d_args *a, void *da
     switch (a->kind) {
     case CIUKI_DRM_QUERY:
         ++kernel.queries;
-        if (a->width != WIDTH || a->height != HEIGHT) return -95;
+        /* nv3_3d_drm.c drm_open (round 21): a QUERY naming the windowed session plans a window's size, a plain one is the screen's */
+        if (a->resource == CIUKI_RIVA_OPEN_WINDOWED ? (!a->width || !a->height || a->width > WIDTH || a->height > HEIGHT) :
+            (a->width != WIDTH || a->height != HEIGHT)) return -95;
         fill_info(data, 0);
         return 0;
     case CIUKI_DRM_OPEN:

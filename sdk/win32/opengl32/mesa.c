@@ -24,6 +24,7 @@ int gl_mesa_share(struct gl_context *s,struct gl_context *d) { (void)s;(void)d;r
 int gl_mesa_extension(const char *name) { (void)name;return 1; }
 void gl_mesa_shutdown(void) {}
 int gl_mesa_board(struct gl_context *c) { (void)c; return 0; }
+int gl_mesa_window_16bit_family(struct gl_context *c) { (void)c; return 0; }
 BOOL W32API w32_gl_board_query(DWORD *out) { (void)out; return 0; }
 BOOL W32API w32_gl_caps_format_board(HDC dc,int format) { (void)dc;(void)format;return 0; }
 #else
@@ -87,15 +88,43 @@ static int exchange(void *unused,struct ciuki_w32_render3d_args *a,void *payload
         reply_family=((const struct ciuki_drm_info *)payload)->driver;
     return e;
 }
+/* fx-gpuhist round 21: one metadata QUERY of the display at the desktop's size (never a client, never a layout that
+ * reserves anything): the kernel names the family that owns the display (ciuki_drm_info.driver, which exchange()
+ * also records for reselect()). 0 with *family set, or the kernel's negative errno. */
+static int query_family(unsigned width,unsigned height,unsigned bits,unsigned depth,uint32_t *family) {
+    struct ciuki_drm_info info={0};
+    struct ciuki_w32_render3d_args a={.header={1,sizeof(a),W32_RENDER3D,0},.action=CIUKI_R3D_DRM,
+        .kind=CIUKI_DRM_QUERY,.width=width,.height=height,.format=bits,.levels=depth,.bytes=sizeof(info)};
+    int e=exchange(0,&a,&info);
+    if(e) return e;
+    if(info.version!=CIUKI_DRM_VERSION) return -22;
+    *family=info.driver;
+    return 0;
+}
 /* fx-gpuhist round 17: a 16-bit lease on a 5:5:5 mode (present.c gl_mesa_lease) is refused for the
  * families whose 16-bit colour buffers are RGB565. The kernel's QUERY names the family of the display
  * (ciuki_drm_info.driver); one whose own buffers are 5:5:5 (module.h gl_module_family_555: the Riva
- * 128) takes the lease. A refused QUERY, another family or a refused mode keeps the refusal. */
+ * 128, the ViRGE) takes the lease. A refused QUERY, another family or a refused mode keeps the refusal. */
 int gl_mesa_lease_555_family(unsigned width,unsigned height) {
-    struct ciuki_drm_info info={0};
-    struct ciuki_w32_render3d_args a={.header={1,sizeof(a),W32_RENDER3D,0},.action=CIUKI_R3D_DRM,
-        .kind=CIUKI_DRM_QUERY,.width=width,.height=height,.format=16,.levels=16,.bytes=sizeof(info)};
-    return !exchange(0,&a,&info) && info.version==CIUKI_DRM_VERSION && gl_module_family_555(info.driver);
+    uint32_t family=0;
+    return !query_family(width,height,16,16,&family) && gl_module_family_555(family);
+}
+/* fx-gpuhist round 21 (lead decision 1): may a window of a 15/16-bit desktop take the GPU window region? Only a family
+ * that renders at the desktop's own depth and format (the kernel admits no other 16-bit mode for it). The answer of a
+ * definitive QUERY is kept per desktop size (a hardware context asks again at every present); a refusal that may be
+ * transient (EBUSY, ETIMEDOUT, EAGAIN) is not kept. */
+static int open_transient(int e);
+static struct { unsigned width,height; int answer; } window16;
+int gl_mesa_window_16bit_family(struct gl_context *c) {
+    DWORD mode[4]={0,0,0,0};
+    uint32_t family=0;
+    (void)c;
+    if(!gl_screen_mode(mode) || mode[2]!=16 || !mode[0] || !mode[1]) return 0;
+    if(window16.answer && window16.width==mode[0] && window16.height==mode[1]) return window16.answer>0;
+    int e=query_family(mode[0],mode[1],16,16,&family);
+    int ok=!e && gl_module_family_555(family);
+    if(!e || !open_transient(e)) { window16.width=mode[0]; window16.height=mode[1]; window16.answer=ok?1:-1; }
+    return ok;
 }
 /* fx-integfix6 (board.h): the gate a board adapter's private requests take. */
 int gl_mesa_render3d(struct ciuki_w32_render3d_args *a,void *payload) { return exchange(0,a,payload); }
@@ -173,6 +202,18 @@ static struct cm_device *open_device(struct gl_context *c,struct ciuki_w32_rende
         open_error=0; attempts++; reply_family=0;
         device=cm_device_open(exchange,0,a);
         if(!device && reselect()) device=cm_device_open(exchange,0,a);
+        /* fx-gpuhist round 21 (lead decision 2): a process whose first context is a window drawable. The classic
+         * adapter's plain OPEN of a family it has no driver for is refused by the kernel for want of the family's
+         * windowed request (ViRGE, Riva 128), so no reply named the family. A metadata QUERY of the display
+         * names it (the same request a lease-first process answers its selection with); the OPEN is then
+         * repeated through the family's module, which asks for the windowed session itself. */
+        if(!device && !reply_family && c->mesa_window && !gl_module_selected()) {
+            DWORD mode[4]={0,0,0,0};
+            uint32_t family=0;
+            if(gl_screen_mode(mode) && mode[0] && mode[1] && (mode[2]==16 || mode[2]==32) &&
+               !query_family(mode[0],mode[1],mode[2],c->depth_bits,&family) && reselect())
+                device=cm_device_open(exchange,0,a);
+        }
         if(device) selected();
         if(device || !open_transient(open_error)) break;
         /* Frozen or absent clock: the attempt count carries the same bound. */
@@ -516,6 +557,9 @@ int gl_mesa_bind(struct gl_context *c) {
     if(!m || !m->context) {
         gl_dealloc(m);
         if(fresh) { cm_device_close(shared->device); gl_dealloc(shared); shared=0; }
+        /* fx-gpuhist round 21: a window drawable's module refused the context (a single-buffered one: the front plane of a
+         * windowed session is the screen): the window stays on the software provider, so its region goes back. */
+        if(c->mesa_window) gl_mesa_window_refused(c,-5);
         return 0;
     }
     shared->refs++; c->mesa_private=m;

@@ -8,8 +8,10 @@ Status: host-tested. Nothing of this ran in a guest or on a Riva 128; the exact-
 full-screen lease:
 
 - A window request is opengl32's `gl_mesa_lease` window branch: token = the drawable handle, generation = the
-  framebuffer generation, width/height = the drawable, `format` 32, `levels` = 16. The module opens the kernel
-  session with `CIUKI_RIVA_OPEN_WINDOWED` (`resource` = 1, the kernel's `RIVA128_DRM_OPEN_WINDOWED`).
+  framebuffer generation, width/height = the drawable, `format` 32 (round 20) or 16 (round 21: the context's format on a
+  15/16-bit desktop, the only one this family runs), `levels` = 16. The module opens the kernel session with
+  `CIUKI_RIVA_OPEN_WINDOWED` (`resource` = 1, the kernel's `RIVA128_DRM_OPEN_WINDOWED`); a 16-bit request is first a plain
+  OPEN (a lease's), which the kernel refuses for a window drawable, and then the windowed one.
 - The Utah driver gets a per-context server window record that is the drawable's own box: x = y = 0,
   width, height, one clip rectangle equal to it (`riva_gl.c make_window`). The picture lives at the origin of the
   client's back plane.
@@ -73,14 +75,13 @@ full-screen lease:
 
 ## Tests
 
-See `build/codex/gpuhist-riva-windowed-report.md` (commands, exit codes, mutation checks).
+See `build/codex/gpuhist-riva-windowed-report.md` (commands, exit codes, mutation checks) and, for round 21, `tests/host/riva_wgl_test.c` scenarios `window`, `window-first`, `window32`, `window-other-family`, `window-no-mode`.
 
 ## Not covered (needs the lead, QEMU or hardware)
 
-- opengl32 cannot reach the module when the FIRST context of a process is a window (see the report, gap 1); a process
-  whose module is already selected (a capability context, a lease context) can.
-- A single-buffered window context is refused by the module after opengl32 opened the session; opengl32 keeps the
-  context on the software provider but does not give the GPU region back (report, gap 2).
+- Closed in round 21 (see `build/codex/gpuhist-riva-windowed-report.md`): opengl32 reaches the module from a process whose FIRST context is a
+  window (a metadata QUERY names family 16; `riva_wgl_test.c window-first`), a 15/16-bit desktop takes the window branch for this family
+  (`window`), and a single-buffered window context is refused by the module and gives its GPU region back to USER (`window`: region released 1).
 - The desktop's exposure repaint copies the back plane, which holds a partly drawn frame while the client draws the next
   one (the family has no private front plane in a windowed session); a visible flicker is possible (report, gap 3).
 - Front-buffer drawing in a window context (`glDrawBuffer(GL_FRONT)`) is refused (the verifier, the CPU transfer): the

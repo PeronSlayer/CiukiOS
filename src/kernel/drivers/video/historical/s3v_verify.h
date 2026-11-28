@@ -49,7 +49,8 @@ struct gpuhist_s3v_binding {
     /* Round 20 (decision 6, the swap through the kernel): nonzero marks a SWAP binding, pinned only for the
      * kernel's own composed BitBLT stream (gpuhist_s3v_swap_compose): the back plane at this offset copied onto
      * the screen plane (offset 0), inside the clip boxes when a window clip is active. A swap binding verifies
-     * nothing else (gpuhist_s3v_verify_swap), and the 3D grammar never accepts a 2D command. */
+     * nothing else (gpuhist_s3v_verify_swap). The 3D grammar of a client's stream accepts exactly one 2D command: round 21's
+     * Rectangle Fill of its own colour or depth plane (s3v_verify.c s3v_fill, DB019-B 15.4.4.2), its hardware clear. */
     unsigned swap_source;
     /* The screen position of the back plane's 0,0 pixel for the swap: a windowed client renders its window at the
      * plane's origin and the kernel copies each visible box from (box - origin). Zero for a full-screen lease. */

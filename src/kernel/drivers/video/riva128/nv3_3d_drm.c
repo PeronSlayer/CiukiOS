@@ -73,7 +73,9 @@ static int drm_open(struct render3d_service *s, const struct ciuki_w32_render3d_
     if (e) return e;
     /* The 3D surfaces are the whole screen: a context of another size is the software's. A window drawable's
      * client (round 19) asks for the windowed session explicitly and may be smaller than the screen. */
-    if (s->window_open) {
+    /* Round 21: a QUERY naming the windowed session plans it (a window drawable's size, the metadata a client asks
+     * before it opens one); a plain QUERY keeps the whole-screen rule of a lease. */
+    if (s->window_open || (a->kind == CIUKI_DRM_QUERY && a->resource == RIVA128_DRM_OPEN_WINDOWED)) {
         if (a->resource != RIVA128_DRM_OPEN_WINDOWED || !a->width || !a->height ||
             a->width > l.width || a->height > l.height) return -EOPNOTSUPP;
     } else if (a->width != l.width || a->height != l.height) return -EOPNOTSUPP;

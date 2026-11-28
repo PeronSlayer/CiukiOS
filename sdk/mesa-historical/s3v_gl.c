@@ -321,6 +321,10 @@ int gpuhist_s3v_gl_make_current(struct gpuhist_s3v_ctx *c)
         return 1;
     }
     if (c != g.context) return 0;
+    /* Round 21: opengl32 makes the context current before every GL call (mesa.c gl_mesa_dispatch), as the classic module's
+     * Mesa 7 does, where re-binding the current context is free. Mesa 6.5.3's _mesa_make_current always runs
+     * _mesa_resizebuffers, which raises GL_INVALID_OPERATION inside glBegin/glEnd: the bound context stays bound. */
+    if (c == g.current) return 1;
     if (!c->record.bindContext((__DRInativeDisplay *)&g, SCREEN_NUMBER, DRAWABLE_ID, DRAWABLE_ID, &c->record)) return 0;
     g.current = c;
     return 1;

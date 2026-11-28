@@ -158,7 +158,8 @@ class RivaModule(unittest.TestCase):
         subprocess.run(['clang', *flags, *map(str, units), *kernel, *renamed, str(small), '-lm', '-pthread',
                         '-no-pie', '-o', str(binary)], check=True)
         env = dict(os.environ, ASAN_OPTIONS='detect_leaks=0', UBSAN_OPTIONS='print_stacktrace=1')
-        for scenario in ('fullscreen', 'no-flipped', 'other-family', 'capability', 'window', 'window-first'):
+        for scenario in ('fullscreen', 'no-flipped', 'other-family', 'capability', 'window', 'window-first', 'window32',
+                         'window-other-family', 'window-no-mode'):
             done = subprocess.run([str(binary), scenario], cwd=out, env=env, text=True, capture_output=True)
             sys.stdout.write(''.join(l + '\n' for l in done.stdout.splitlines() if l.startswith('wgl:')))
             self.assertEqual(done.returncode, 0, scenario + ':\n' + done.stdout[-2000:] + done.stderr[-4000:])

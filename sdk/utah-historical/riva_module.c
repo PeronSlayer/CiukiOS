@@ -125,7 +125,7 @@ void cm_platform_shutdown(void)
 struct cm_device *cm_device_open(cm_exchange call, void *opaque, const struct ciuki_w32_render3d_args *request)
 {
     struct cm_device *d;
-    int window;
+    int window, e;
     if (!call || !request || session_taken()) return NULL;
     window = acceptable_window(request);
     if (!window && !acceptable(request)) return NULL;
@@ -135,8 +135,17 @@ struct cm_device *cm_device_open(cm_exchange call, void *opaque, const struct ci
     d->windowed = window;
     d->win_width = request->width;
     d->win_height = request->height;
-    if ((window ? ciuki_riva_drm_open_window : ciuki_riva_drm_open)(call, opaque, request->token, request->generation,
-                                                                    request->width, request->height, &d->config)) {
+    e = (window ? ciuki_riva_drm_open_window : ciuki_riva_drm_open)(call, opaque, request->token, request->generation,
+                                                                   request->width, request->height, &d->config);
+    /* Round 21: a 16-bit request is a lease's or a window drawable's (a 15/16-bit desktop, present.c gl_mesa_lease:
+     * the request does not say which). The kernel refuses a plain OPEN of a window drawable for want of the windowed
+     * request: repeat it as that one. */
+    if (e == E_OPNOTSUPP && !window) {
+        e = ciuki_riva_drm_open_window(call, opaque, request->token, request->generation, request->width,
+                                       request->height, &d->config);
+        d->windowed = e == 0;
+    }
+    if (e) {
         free(d);
         return NULL;
     }

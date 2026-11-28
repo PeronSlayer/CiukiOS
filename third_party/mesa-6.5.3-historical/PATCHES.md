@@ -380,7 +380,31 @@ removed. Original archive/exposed source bytes remain unchanged.
     renamed so the module's own `cm_platform_*` call them) and Expat 2.9.0 (the project's pin, `config/netsurf.json`,
     sources byte for byte, `XML_STATIC`, the configure defaults of `sdk/netsurf/build.py`) are linked by the Gallium
     modules' `link_pe` into `ciukigl-s3v.dll`: every external definition except the `cm_*` boundary and the entry
-    is renamed into the `gpuhist_s3v_` namespace; the image imports `msvcrt.dll` only. Windows 98's msvcrt has no
-    `rand_s`, `getentropy` or `/dev/urandom`, so Expat's own documented switch `XML_POOR_ENTROPY` (clock and process
-    id for the hash salt) is selected; the only document the driver's `xmlconfig.c` parses is the compiled-in option
-    table (a trusted constant), so the hash-flooding exposure that switch names does not apply.
+    is renamed into the `gpuhist_s3v_` namespace; the image imports `msvcrt.dll` only. Round 21 (lead decision 5)
+    replaced round 20's `XML_POOR_ENTROPY` (clock and process id for the hash salt): Expat's own high quality
+    provider `getentropy` (`HAVE_GETENTROPY`, `lib/random_getentropy.c`, unmodified) is compiled, and
+    `sdk/mesa-historical/pe_runtime.c` (CiukiOS glue) answers it over msvcrt's `rand_s`, which is Wine 10.0 msvcrt
+    `rand_s` -> `RtlGenRandom` -> advapi32 `SystemFunction036` -> the kernel's strong entropy service
+    `CIUKI_SYS_GETENTROPY` (`sdk/win32/advapi32/security.c`), the source the CryptoAPI provider and the HTTPS stack use.
+    Fact found while doing it: lld's `/opt:ref` removes the whole of Expat from the image (the original s3v driver
+    calls no `driParse*` function, so nothing reaches Expat; the link map has no Expat symbol and the DLL no Expat
+    string; `manifest.json` records `expat_in_image`), so no hash salt is drawn there today.
+40. `s3v_state.c` (build copy; round 21, lead decision 4: the hardware clear): `s3vDDClear`'s own hardware branch (`#if 1 /*
+    soft (0)/hw (1)*/`, a 2D Rectangle Fill packet 0xa4d4..0xa50c, ROP 0xF0, DB019-B 15.4.4.2) is selected again where
+    round 20 had selected the software branch, with these changes to what upstream shipped: (a) a new function
+    `s3vHardwareClearBits` (a CiukiOS addition) names the buffers of `mask` the fill may clear (the whole drawable: no
+    scissor box, which the shipped code ignored by its own FIXME; the colour planes' three colour channels writable; the
+    back buffer only, because the front-buffer branch of `s3vUpdateClipping` programs a rectangle height of `y1 = h - 1`
+    lines; a writable depth buffer), the colour fill runs only when the colour buffer is named (it ran whatever `mask`
+    asked), and every other bit of `mask` goes to `_swrast_Clear` (the shipped code left them uncleared); (b)
+    `s3vDDClearColor` converted nothing: it passed the float colour to `s3vPackColor`'s `GLubyte` parameters (0 or 1 for any
+    colour) and now converts with `UNCLAMPED_FLOAT_TO_UBYTE`; (c) the depth fill's clip was `(0, cw)` x `(0, ch)`, one
+    pixel and one row past the inclusive bounds every other packet uses (and past the plane for a full-size drawable),
+    now `cw - 1` and `ch - 1`, and its height field was `ch - 1` where DB019-B 15.4.4.2 says `H` (the line count), now `ch`.
+    The kernel's D5 verifier admits exactly this packet for the client's own colour and depth planes
+    (`s3v_verify.c s3v_fill`).
+41. `s3v_gl.c` (CiukiOS glue, not upstream; round 21): `gpuhist_s3v_gl_make_current` returns at once for the context that is
+    already current. opengl32 makes the context current before every GL call (`mesa.c gl_mesa_dispatch`), where the classic
+    module's Mesa 7 makes that free; Mesa 6.5.3's `_mesa_make_current` runs `_mesa_resizebuffers`, which raises
+    `GL_INVALID_OPERATION` inside `glBegin`/`glEnd`, so every Begin/End block through opengl32 failed (found by the WGL-level
+    test `tests/host/s3v_wgl_test.c`).

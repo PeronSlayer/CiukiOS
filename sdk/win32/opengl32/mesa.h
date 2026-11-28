@@ -29,6 +29,9 @@ void gl_mesa_window_swapping(struct gl_context *);
 void gl_mesa_window_refused(struct gl_context *, int error);
 /* fx-gpuhist round 17 (mesa.c): the display's family renders 5:5:5, so a XRGB1555 lease is usable. */
 int gl_mesa_lease_555_family(unsigned width, unsigned height);
+/* fx-gpuhist round 21 (mesa.c): a window of a 15/16-bit desktop may take the GPU window region, because the display's family
+ * renders at the desktop's own depth and format. */
+int gl_mesa_window_16bit_family(struct gl_context *);
 extern const char *gl_mesa_lease_refusal; /* fx-hlplay-gl: target, window, refused, size; fx-d3dsav round 5: window-open */
 extern int gl_mesa_lease_error;
 void gl_mesa_shutdown(void);

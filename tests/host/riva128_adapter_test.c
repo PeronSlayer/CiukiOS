@@ -588,6 +588,18 @@ static void gl3d_window_drm(void)
     a.width=320;a.height=0;
     assert(drm_dispatch(&svc,50,&a,&info,sizeof(info),&fake.fb,true)==-EINVAL && !riva128_3d_active());
     a.height=240;
+    /* round 21: a QUERY naming the windowed session plans a window's size (the metadata a client asks before it opens one, and
+     * what opengl32 asks to find the family of a window-first process); a plain QUERY of that size is the lease's rule, refused */
+    {
+        struct ciuki_w32_render3d_args q=drm_args(CIUKI_DRM_QUERY,0x21,0,sizeof(info));
+        q.generation=0;q.width=320;q.height=240;
+        assert(drm_call(&q,&info,50,false)==-EOPNOTSUPP && !riva128_3d_active());
+        q.resource=RIVA128_DRM_OPEN_WINDOWED;
+        assert(!drm_call(&q,&info,50,false) && info.driver==RIVA128_DRM_DRIVER_ID && info.width==640 && info.height==480 &&
+               !riva128_3d_active() && !marker_size && claims[GL3D_CLAIM]<0 && !view_maps && !rec.open);
+        q.width=641;assert(drm_call(&q,&info,50,false)==-EINVAL);
+        q.width=320;q.height=0;assert(drm_call(&q,&info,50,false)==-EINVAL);
+    }
     /* the lease's OPEN is not a window's: it needs the screen-sized context and ignores the request */
     struct ciuki_w32_render3d_args la=a;
     assert(drm_call(&la,&info,50,true)==-EOPNOTSUPP && !riva128_3d_active());

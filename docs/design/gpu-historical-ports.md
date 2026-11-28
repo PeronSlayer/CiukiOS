@@ -3455,3 +3455,78 @@ contexts only, the kernel composes the picture per box with the window origin, s
   VRAM view, 2D hand-back) are recorded models there; the end-to-end module test (`s3v_module_test.c`) uses a separate hand-written model of
   the frontend. No test runs the frontend over the real retained owner with a chip model (a physical-owner fixture scenario would).
 - Exact-chip items: ledger `display.s3.virge` items 1-7.
+
+## Round 21: windowed 3D on a 15/16-bit desktop, window-first, the WGL-level ViRGE test, the hardware clear (2026-11-28)
+
+Lead decisions of 2026-11-28 16:40 (follow Windows 98): (1) windowed hardware 3D on a 15/16-bit desktop for every family whose hardware renders at
+the desktop depth; (2) a process whose first context is a window reaches the historical module; (3) the missing tests; (4) hardware clear through the
+DB019-B 2D rectangle-fill grammar admitted by the verifier for the client's own surfaces; (5) Expat entropy from the system random source; (6) ledger
+tier text accepted; (7) Trident stays with fx-tridentxp.
+
+### Decision 1: the window branch on a 15/16-bit desktop (`sdk/win32/opengl32` `present.c`, `mesa.c`)
+
+`gl_mesa_lease`'s window branch (a window's GPU region authorises the DRM client, fx-glwindow) took only 32-bit contexts. It now also takes a
+16-bit context when the display's family renders at the desktop's own depth and format: `gl_mesa_window_16bit_family` asks the kernel one metadata QUERY
+at the desktop's size (USER's `w32_user_display_mode`, `gl_screen_mode`) and accepts the family when `gl_module_family_555` says so (Riva 128, ViRGE:
+their kernel sessions admit no 16-bit mode but the desktop's 5:5:5 framebuffer, `nv3_mode_supported`, `s3virge_3d_query`). The answer of a definitive
+QUERY is kept per desktop size (a hardware context asks again at every present); a transient refusal is not. The window request names the context's format
+(16), where it named 32. The Windows 98 model: its ViRGE and Riva 128 display drivers drew OpenGL windows at the desktop's colour depth through the ICD
+(Microsoft, "Loading an OpenGL Installable Client Driver", <https://learn.microsoft.com/en-us/windows-hardware/drivers/display/loading-an-opengl-installable-client-driver>;
+`gl-window-regions.md` for the window region and the Windows 98 Resource Kit text it cites). A family that does not say so (a classic family whose 16-bit
+buffers are RGB565: the QUERY names family 1) keeps the software provider and is never asked for a region (`window-other-family`); USER reporting no desktop
+mode is the same (`window-no-mode`). The render3d provider's window path (`gpu_window_swap`) is unchanged: it refuses RGB565 contexts.
+
+Kernel side (no ABI change, no new number): `nv3_3d_drm.c` and `s3v_3d_drm.c` accept a QUERY that names the windowed session (`resource` = the family's
+windowed request, 1) for a window's size (at most the screen's); a plain QUERY keeps the whole-screen rule of a lease. The Riva 128 module's
+`cm_device_open` takes a 16-bit request as the lease's or the window's (the request does not say which) and, as the ViRGE module already did, repeats a refused
+plain OPEN as the windowed one. A window context the module refuses (single buffered: the front plane of a windowed session is the screen) now gives its
+region back to USER (`gl_mesa_window_refused`; it did not before).
+
+### Decision 2: window-first
+
+A process whose first context is a window drawable: the classic adapter's plain OPEN of the window is refused by the kernel for want of the family's windowed
+request (ViRGE, Riva 128), so no reply named the family and `reselect()` found no module. `open_device` now asks the same metadata QUERY a lease-first
+process answers its selection with (at the desktop's size and depth) when the classic open failed without a reply and the context is a window; the reply names the
+family, the module is selected and the OPEN is repeated through it, which asks for the windowed session itself. No ABI change. (The alternative, a generic
+"windowed" value in `ciuki_w32_render3d_args`, would have changed the public record for a case the QUERY already answers.)
+
+### Decision 3: tests
+
+`tests/host/s3v_wgl_test.c` (new): opengl32's own sources (mesa.c, module.c, present.c, the generated dispatch, gdi32) on the real ViRGE module over the
+original Mesa 6.5.3 client, with the kernel model of `tests/host/s3v_kernel_model.h` (factored out of `s3v_module_test.c`: the real owner, planner, D5
+verifier and swap composer; the chip a VRAM array plus the 2D fill of decision 4). Scenarios: fullscreen, no-flipped, other-family, capability, window
+(capability context first), window-first, window-other-family, window-no-mode; the window ones check the desktop's boxes pixel by pixel, a moved window, a
+single-buffered context kept off the hardware with its region given back. It found a defect the module test had not: opengl32 makes the context current before
+every GL call, Mesa 6.5.3's `_mesa_make_current` always runs `_mesa_resizebuffers` and raises `GL_INVALID_OPERATION` inside `glBegin`/`glEnd`, so every
+Begin/End block through opengl32 failed; `gpuhist_s3v_gl_make_current` now keeps the bound context bound (PATCHES.md item 41; a regression check in
+`s3v_module_test.c`). `riva_wgl_test.c` gains `window` (16-bit), `window-first`, `window32` (the module-level format-32 request of round 20),
+`window-other-family`, `window-no-mode`.
+The Riva 128 frontend over the real retained owner with the chip model already exists: `tests/host/riva128_adapter_test.c` includes the production `driver.c` and
+`nv3_3d_drm.c` over `riva_ddx_model.h`'s chip and runs the real transport (`gl3d_drm`, `gl3d_window_drm`, `gl3d_utah_window`: OPEN, copied streams through the real
+verifier and executor, boxes, PRESENT_WINDOW, hand-back, revoke); this round adds the windowed QUERY there. The ViRGE one is not written (see the end).
+
+### Decision 4: the hardware clear
+
+DB019-B 15.4.4.2 (Rectangle Fill: pattern foreground colour at MMA4F4, width-1 and height at MMA504, destination at MMA50C, command set at MMA500 with the ROP,
+bit 8 mono pattern and the clip enable; "the pattern value is forced to a 1") and 19.4 (CMD_SET fields). `s3v_verify.c s3v_fill`: the 16-word packet
+0xa4d4..0xa50c Mesa's `s3vDDClear` emits, admitted only for the colour plane the binding draws to (never a windowed client's screen plane, which is the desktop's)
+or its depth plane; SRC_BASE and the source XY zero, the hardware clip bit set and the clip rectangle inside the plane, both strides the pitch, reserved bits clear,
+CMD_SET exactly `AE|HC|16bpp|DE|MP|ROP 0xF0|XP|YP|2D COMMAND 0010`; the pin (`s3v_3d_owner.c`) names the surface of a fill-only stream by its first colour fill's
+DEST_BASE. The driver's hardware branch is selected again with the corrections of PATCHES.md item 40 (colour only when named, scissor and colour mask and the front
+buffer stay on the CPU, the float clear colour converted, the depth fill's bounds). Host evidence: `gpuhist_s3v_fill_test.c` (positive and targeted cases, a
+400000-mutation sweep with an independent effects model: every accepted packet writes inside the plane its DEST_BASE names), the module test (both planes painted by the
+model's fill, the CPU read sees them, scissor/colour-mask/depth-only cases, a window clears its own planes only).
+
+### Decision 5: Expat entropy
+
+`sdk/mesa-historical/target.py` no longer defines `XML_POOR_ENTROPY`: Expat's own `getentropy` provider (`HAVE_GETENTROPY`, `lib/random_getentropy.c`, unmodified) is
+compiled and `pe_runtime.c` answers it over msvcrt's `rand_s` (Wine 10.0 `rand_s` -> `RtlGenRandom` -> advapi32 `SystemFunction036` -> `CIUKI_SYS_GETENTROPY`, the source the
+CryptoAPI provider and the HTTPS stack use; `sdk/win32/advapi32/security.c`). Tested as an i386 unit (`pe_getentropy_test.c`: order, chunking, 256-byte limit, errors; 7 mutants killed).
+Found on the way: lld's `/opt:ref` drops the whole of Expat from the image (the s3v driver calls no `driParse*` function); `manifest.json` records `expat_in_image` (false).
+The release inventory still lists Expat as shipped in the DLL (conservative); see the report.
+
+### Not done, recorded
+
+- No test runs the ViRGE frontend (`s3v_3d_drm.c`) over the real retained DRI1 owner with a register-level chip model: the owner's fixtures (`gpuhist_dri_owner_test.c`,
+  `gpuhist_physical_owner_test.c`) need the X.Org DRI module build, the physical driver and a DMA-executing ViRGE model, none of which exists as one fixture.
+- Exact-chip: ledger `display.s3.virge` items 1-9, `display.nvidia.riva128` items 1-9.

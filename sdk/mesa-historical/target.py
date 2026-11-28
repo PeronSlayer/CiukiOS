@@ -207,15 +207,17 @@ def build(out, *, profile, sdk=None):
 # modules' own link (sdk/gallium/profiles.py link_pe). Nothing is loaded or executed.
 MODULE_NAME = 'ciukigl-s3v'
 MODULE_FAMILY = 's3v'
-EXPAT_UNITS = ('xcs', 'xmlparse', 'xmltok', 'xmlrole')
+EXPAT_UNITS = ('xcs', 'xmlparse', 'xmltok', 'xmlrole', 'random_getentropy')
 
 
 def expat_library(out, flags, env):
     """Expat 2.9.0 (the project's pin, config/netsurf.json) compiled for the PE profile: the library sources of the
     archive, byte for byte, with the configure defaults of sdk/netsurf/build.py (XML_DTD, XML_GE, XML_NS, 1024
-    context bytes). The hash salt: Windows 98's msvcrt has no rand_s, getentropy or /dev/urandom, so expat's own
-    documented XML_POOR_ENTROPY (clock and process id) is selected; the only document it ever parses is the
-    driver's compiled-in option table (a trusted constant), so the hash-flooding exposure it names does not apply."""
+    context bytes). The hash salt (round 21, lead decision 5): Expat's own high quality provider `getentropy`
+    (HAVE_GETENTROPY, lib/random_getentropy.c, unmodified), answered by pe_runtime.c's getentropy over msvcrt's
+    `rand_s`, which is Wine 10.0 msvcrt rand_s -> RtlGenRandom -> advapi32 SystemFunction036 -> the kernel's strong
+    entropy service CIUKI_SYS_GETENTROPY (sdk/win32/advapi32/security.c; the source the CryptoAPI provider and the
+    HTTPS stack use). XML_POOR_ENTROPY (clock and process id) is no longer defined."""
     pin = json.loads((ROOT / 'config/netsurf.json').read_text())['expat']
     archive = ROOT / pin['file']
     if hashlib.sha256(archive.read_bytes()).hexdigest() != pin['sha256']:
@@ -233,10 +235,11 @@ def expat_library(out, flags, env):
         '#define HAVE_STDINT_H 1', '#define HAVE_STDLIB_H 1', '#define HAVE_STRING_H 1',
         '#define PACKAGE "expat"', '#define PACKAGE_NAME "expat"', f'#define PACKAGE_VERSION "{version}"',
         f'#define VERSION "{version}"', '#define STDC_HEADERS 1', '#define XML_CONTEXT_BYTES 1024',
-        '#define XML_DTD 1', '#define XML_GE 1', '#define XML_NS 1', '#define XML_POOR_ENTROPY 1', '#endif', '']))
+        '#define XML_DTD 1', '#define XML_GE 1', '#define XML_NS 1', '#define HAVE_GETENTROPY 1', '#endif', '']))
     (source / 'ciuki_expat_pe.h').write_text(
-        '/* CiukiOS glue (not expat): the msvcrt spelling of the process id */\n'
-        'int __cdecl _getpid(void);\n#define getpid _getpid\n')
+        '/* CiukiOS glue (not expat): the msvcrt spelling of the process id, and the getentropy that pe_runtime.c defines\n'
+        ' * (random_getentropy.c includes <unistd.h>, whose PE profile header does not declare it) */\n'
+        '#include <stddef.h>\nint __cdecl _getpid(void);\n#define getpid _getpid\nint getentropy(void *, size_t);\n')
     objects = []
     for unit in EXPAT_UNITS:
         obj = out / ('expat-' + unit + '.o')
@@ -306,7 +309,11 @@ def build_module(out):
         match = re.match(r'^\s*Symbol: (\S+)', line)
         if match and current:
             imports[current].append(match.group(1))
-    result = {'profile': 'pe', 'mesa_sha256': RECIPE['ARCHIVE_SHA256'], 'expat_sha256': expat_pin,
+    # round 21: whether any Expat function survived lld's /opt:ref (the original driver never reaches its option parser:
+    # s3v calls no driParse* function), so whether a hash salt is ever drawn in this image
+    link_map = (folder / (MODULE_NAME + '.map')).read_text(errors='replace')
+    expat_in_image = any(name in link_map for name in ('XML_ParserCreate', 'writeRandomBytes_getentropy', 'generate_hash_secret_salt'))
+    result = {'profile': 'pe', 'mesa_sha256': RECIPE['ARCHIVE_SHA256'], 'expat_sha256': expat_pin, 'expat_in_image': expat_in_image,
               'expat_header_sha256': expat_hash, 'family': MODULE_FAMILY, 'original_driver_units': units,
               'archive_members': members, 'external_definitions': len(definitions),
               'runtime_dependencies': unresolved, 'runtime_admitted': False,

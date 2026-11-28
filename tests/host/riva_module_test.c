@@ -672,7 +672,8 @@ static void scenario_window(void)
     struct cm_device_status st;
     struct ciuki_riva_glue_stats glue;
     unsigned out[4], streams, snapshot_bytes = (unsigned)layout.pitch * HEIGHT;
-    const unsigned opens0 = kernel.opens, closes0 = kernel.closes, blits0 = blits;
+    unsigned opens0 = kernel.opens, closes0 = kernel.closes;
+    const unsigned blits0 = blits;
     unsigned char *snapshot = malloc(snapshot_bytes);
     kernel.window_token = 0x21;
     memset(vram + layout.back, 0, layout.texture - layout.back);    /* the planes of an earlier scenario */
@@ -690,13 +691,37 @@ static void scenario_window(void)
         CHECK(!cm_device_open(kernel_call, 0, &bad) && kernel.opens == opens0);
         bad = w; bad.width = 1601;
         CHECK(!cm_device_open(kernel_call, 0, &bad) && kernel.opens == opens0);
-        bad = w; bad.format = 16;                                   /* 16 with a drawable token: a lease request, refused by the kernel (size) */
-        CHECK(!cm_device_open(kernel_call, 0, &bad) && kernel.opens == opens0 && !kernel.windowed);
-        CHECK(!cm_device_probe(kernel_call, 0, &w) && kernel.queries == queries0);
-        CHECK(kernel.window_refusals == refusals0 + 1);            /* the drawable's token without the request: refused */
+        /* round 21: a 16-bit request with a drawable token (a 15/16-bit desktop's window: opengl32 names the context's format, 16,
+         * and the request does not say whether its token is a lease's): the kernel refuses the plain OPEN for want of the
+         * windowed request, and the module repeats it as that one */
+        bad = w; bad.format = 16;
+        {
+            struct cm_device *sixteen = cm_device_open(kernel_call, 0, &bad);
+            CHECK(sixteen && kernel.open && kernel.windowed && kernel.opens == opens0 + 1 &&
+                  kernel.window_refusals == refusals0 + 1 && ciuki_riva_drm_windowed() && cm_device_window_present(sixteen) == 1);
+            if (sixteen) cm_device_close(sixteen);
+            CHECK(!kernel.open && kernel.closes == closes0 + 1);
+            opens0 = kernel.opens; closes0 = kernel.closes;
+        }
+        /* a lease's token needs the screen's size, and a window of the wrong size under a lease token is refused both ways */
+        bad = w; bad.token = 0x77; bad.format = 16;
+        {
+            const unsigned lease_refusals = kernel.window_refusals;
+            CHECK(!cm_device_open(kernel_call, 0, &bad) && kernel.opens == opens0 && !kernel.windowed && !kernel.open);
+            CHECK(kernel.window_refusals == lease_refusals);       /* a lease's OPEN is not a window refusal: no second attempt that opens */
+        }
+        {
+            const unsigned before = kernel.window_refusals;
+            CHECK(!cm_device_probe(kernel_call, 0, &w) && kernel.queries == queries0);
+            CHECK(kernel.window_refusals == before);               /* a capability context asks nothing of a window */
+        }
         /* the kernel's own limit: not larger than the screen */
         bad = w; bad.width = WIDTH + 8;
-        CHECK(!cm_device_open(kernel_call, 0, &bad) && kernel.opens == opens0 && kernel.window_refusals == refusals0 + 2 && !kernel.open);
+        {
+            const unsigned before = kernel.window_refusals;
+            CHECK(!cm_device_open(kernel_call, 0, &bad) && kernel.opens == opens0 && !kernel.open);
+            CHECK(kernel.window_refusals == before + 1);
+        }
     }
     d = cm_device_open(kernel_call, 0, &w);
     CHECK(d && kernel.open && kernel.windowed && kernel.opens == opens0 + 1 && kernel.token == 0x21 && kernel.generation == 5);

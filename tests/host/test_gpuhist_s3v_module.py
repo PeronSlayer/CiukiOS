@@ -49,6 +49,16 @@ class S3VWire(unittest.TestCase):
             self.assertEqual(client[client_name].rstrip('u'), kernel[kernel_name].rstrip('u'), client_name)
         self.assertEqual(client['GPUHIST_S3V_DRIVER_ID'], '20u')
 
+    def test_pe_getentropy(self):
+        """Round 21 (decision 5): the module's getentropy over msvcrt's rand_s (i386, the unit as the module builds it)."""
+        with tempfile.TemporaryDirectory(prefix='pe-entropy-', dir=ROOT / 'build/host') as temp:
+            binary = Path(temp) / 'pe-getentropy'
+            subprocess.run(['clang', '-m32', '-std=gnu99', '-O1', '-g', '-Wall', '-Wextra', '-Werror', '-fno-builtin',
+                            str(ROOT / 'tests/host/pe_getentropy_test.c'), '-o', str(binary)], check=True)
+            done = subprocess.run([str(binary)], capture_output=True, text=True, timeout=60)
+            self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+            self.assertIn('pe_getentropy_test PASS', done.stdout)
+
     def test_kernel_frontend_compiles_with_kernel_flags(self):
         kernel = runpy.run_path(str(ROOT / 'scripts/build_kernel.py'))
         with tempfile.TemporaryDirectory(prefix='s3v-frontend-', dir=ROOT / 'build/host') as temp:
@@ -103,6 +113,9 @@ class S3VModule(unittest.TestCase):
                             '-I', str(H), '-I', str(ROOT / 'src/kernel/include'), '-c', str(H / unit), '-o', str(obj)],
                            check=True)
             kernel.append(str(obj))
+        cls.whole = whole
+        cls.kernel = kernel
+        cls.san = san
         cls.binary = out / 's3v-module-test'
         subprocess.run(['clang', '-std=gnu99', '-O1', '-g', '-Wall', '-Wextra', '-Werror', '-Wno-unused-parameter',
                         '-Wno-unused-function', *san, '-I', str(ROOT / 'sdk/mesa'), '-I', str(ROOT / 'src/kernel/include'),
@@ -120,6 +133,45 @@ class S3VModule(unittest.TestCase):
         sys.stdout.write(''.join(l + '\n' for l in done.stdout.splitlines() if l.startswith('module:')))
         self.assertEqual(done.returncode, 0, done.stdout[-3000:] + done.stderr[-4000:])
         self.assertIn(f's3v-module {name}: PASS', done.stdout)
+
+    def test_production_wgl(self):
+        """Round 21: opengl32's own sources (mesa.c reselect, the window branch of gl_mesa_lease on a 15/16-bit desktop, the
+        window-first family query, module.c, present.c, the generated dispatch) on the real ViRGE module, over the kernel model
+        of tests/host/s3v_kernel_model.h (the real owner and verifier). One process per scenario. The module's cm_* are renamed
+        s3v_cm_* (the host binary has the classic module's own names; the whole Mesa 6.5.3 core is already namespaced)."""
+        from scripts.win32 import gdi32
+        tiny = runpy.run_path(str(ROOT / 'sdk/libgl/build.py'))
+        out = self.out
+        module = out / 's3v-module.o'
+        subprocess.run(['clang', '-std=gnu99', '-O1', '-g', '-Wall', '-Wextra', '-Werror', '-Wno-unused-parameter',
+                        '-Wno-unused-function', *self.san, '-I', str(ROOT / 'sdk/mesa'), '-I', str(ROOT / 'src/kernel/include'),
+                        '-I', str(H), '-c', str(ROOT / 'sdk/mesa-historical/s3v_module.c'), '-o', str(module)], check=True)
+        names = [line.split()[-1] for line in subprocess.check_output(['nm', '-g', '--defined-only', str(module)],
+                                                                       text=True).splitlines() if line.split()]
+        mapping = out / 'wgl-rename.txt'
+        mapping.write_text(''.join('%s s3v_%s\n' % (n, n) for n in sorted(names) if n.startswith('cm_')))
+        renamed = out / 's3v-module-renamed.o'
+        subprocess.run(['objcopy', '--redefine-syms=' + str(mapping), str(module), str(renamed)], check=True)
+        small = tiny['build_tinygl'](out / 'tinygl', flags=tiny['host_flags'](True))
+        flags = ['-std=gnu11', '-O1', '-g', '-D_GNU_SOURCE', '-D__user=', '-DW32_HOST_MODEL', '-DCIUKI_MESA_HOST', '-Wall',
+                 '-Wextra', '-Werror', '-Wno-unused-function', '-Wno-unused-parameter', '-Wno-missing-field-initializers',
+                 *self.san, '-I' + str(ROOT), '-I' + str(ROOT / 'src/kernel/include'), '-I' + str(ROOT / 'sdk/win32/include'),
+                 '-I' + str(ROOT / 'sdk/libgl/vendor/include'), '-I' + str(ROOT / 'sdk/mesa'), '-I' + str(ROOT / 'tests/host'),
+                 '-I' + str(H)]
+        units = [ROOT / 'tests/host/s3v_wgl_test.c', *sorted((ROOT / 'sdk/win32/opengl32').glob('*.c'))]
+        units += [ROOT / 'sdk/win32/gdi32' / n for n in gdi32.SOURCES if n not in ('compiler.c', 'compiler.S')]
+        units += [ROOT / 'sdk/win32/services/bytes.c', ROOT / 'tests/host/win32/gdi32/support.c',
+                  ROOT / 'tests/host/win32/no_environment.c', ROOT / 'sdk/libgl/software/renderer.c']
+        binary = out / 's3v-wgl-test'
+        subprocess.run(['clang', *flags, *map(str, units), *self.kernel, str(renamed), str(self.whole), str(small), '-lm',
+                        '-lexpat', '-pthread', '-o', str(binary)], check=True)
+        env = dict(os.environ, ASAN_OPTIONS='detect_leaks=0', UBSAN_OPTIONS='print_stacktrace=1')
+        for scenario in ('fullscreen', 'no-flipped', 'other-family', 'capability', 'window', 'window-first',
+                         'window-other-family', 'window-no-mode'):
+            done = subprocess.run([str(binary), scenario], cwd=out, env=env, text=True, capture_output=True, timeout=600)
+            sys.stdout.write(''.join(l + '\n' for l in done.stdout.splitlines() if l.startswith('wgl:')))
+            self.assertEqual(done.returncode, 0, scenario + ':\n' + done.stdout[-2000:] + done.stderr[-4000:])
+            self.assertIn(f's3v-wgl {scenario}: PASS', done.stdout)
 
     def test_proc(self): self.run_scenario('proc')
     def test_refusals(self): self.run_scenario('refuse')

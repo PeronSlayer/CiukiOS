@@ -43,6 +43,13 @@ class S3V3D(unittest.TestCase):
         self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
         self.assertIn('gpuhist_s3v_line_test PASS', run.stdout)
 
+    def test_rectangle_fill_grammar(self):
+        """Round 21 (lead decision 4): the client's hardware clear, DB019-B 15.4.4.2 and 19.4."""
+        run = build_run('gpuhist_s3v_fill_test', ['s3v_layout.c', 's3v_verify.c'])
+        self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+        self.assertIn('gpuhist_s3v_fill_test PASS', run.stdout)
+        sys.stdout.write(''.join(l + '\n' for l in run.stdout.splitlines() if l.startswith('gpuhist_s3v_fill_test:')))
+
     def test_owner_pins_and_providers(self):
         run = build_run('gpuhist_s3v_3d_owner_test', ['s3v_layout.c', 's3v_verify.c', 's3v_3d_owner.c', 'dri_alias.c'])
         self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
