@@ -88,9 +88,30 @@ One more counted build-copy edit (`sdk/utah-historical/build.py`, `patch_build_c
    `ciuki_riva_pixel` now serves planes 0-2 only, rows below the height only, and calls the
    client's plane refresh first.
 
+## Round 17 (2026-11-28)
+
+No further edit of the Utah sources (the build-copy patch count stays at five). Platform glue, listed
+here because decision 2 of round 15 asked for it to be named as glue and not as a change to Utah:
+
+- `sdk/utah-historical/riva_gl.{h,c}`: the module-private emulation of the XFree86 3.3 server for WGL
+  (owner decision of round 17: CiukiOS has no X11 GLX clients, no embedding server, no xddx bridge).
+  It fills the records the unmodified GLX layer reads (screen, depth, visual, window with one clip
+  rectangle, client, colormap, pixmaps, scratch GCs with the four GC operations the XSMesa layer calls,
+  and the `GlxDriverSyms` services), runs the original `GlxExtensionInit` chipset selection per session,
+  and creates visuals as `GLFinalizeVisuals` does (`ximage_flag` true: the XImage back buffer that
+  `RivaCreateImage` serves from the leased plane). A software fallback (Mesa's rasterizer with a stencil
+  test, stippling) therefore reaches the plane through `GetPixel/PutPixel` (back) and the GC operations
+  (front), both through the checked `ciuki_riva_pixel`.
+- `sdk/utah-historical/riva_module.c`: the `cm_*` boundary of `ciukigl-riva128.dll` (opengl32's module
+  contract) over `riva_gl.c` and the DRM client of round 16; `build.py` generates `riva_procs.c`, the
+  table behind `cm_get_proc`, from the functions the Mesa 3.2 core defines (`gl[A-Z]*`).
+- `riva_glue.c` counts FIFO pairs, triangle triggers and CPU pixel accesses (`ciuki_riva_glue_stats`)
+  for `cm_get_cost`; `riva_client.c` completes the CPU-written planes and texels at `idle`.
+
 ## Files of the port that are CiukiOS code
 
-- `sdk/utah-historical/{build.py,target.py,target_pe.h,pe_runtime.c,compat/dlfcn.h,riva_capture.h,riva_glue.h,riva_glue.c}`
+- `sdk/utah-historical/{build.py,target.py,target_pe.h,pe_runtime.c,compat/dlfcn.h,riva_capture.h,riva_glue.h,riva_glue.c}`,
+  since round 17 `riva_gl.{h,c}` and `riva_module.c` (the module's server emulation and `cm_*` boundary),
   and, since round 16, the client frontend `riva_client.{h,c}` (shadow coherence), `riva_wire.{h,c}` and
   `riva_drm.h` (the CiukiOS render3d DRM exchange; `riva_wire.h` repeats the kernel's numbers, a host test compares);
 - `src/kernel/drivers/video/riva128/nv3_3d_drm.{h,c}` (render3d backend and DRM driver, `RIVA128.CKM`);
@@ -98,7 +119,8 @@ One more counted build-copy edit (`sdk/utah-historical/build.py`, `patch_build_c
   `nv3_3d_exec.{h,c}` and `nv3_3d_owner.{h,c}` + `gl3d.h` (D5 verifier, ordered
   executor and the retained 3D session; packaged in `RIVA128.CKM`);
 - `tests/host/gpuhist_utah_test.c`, `nv3_3d_verify_test.c`,
-  `test_gpuhist_utah.py`.
+  `test_gpuhist_utah.py`, and since round 17 `riva_chip_model.h`, `riva_kernel_model.h`,
+  `riva_module_test.c`, `riva_wgl_test.c`, `test_riva_module.py`.
 
 ## XFree86 4.1.0 hardware layer (vendored, byte-identical)
 

@@ -45,6 +45,8 @@ struct gl_module {
     int (*device_follow)(struct cm_device *, const struct ciuki_w32_render3d_args *);
     void (*device_state)(const struct cm_device *, struct cm_device_status *);
     int (*device_can_follow)(const struct cm_device *);
+    /* fx-gpuhist round 17: optional (cm_flipped), after the required boundary */
+    int (*flipped)(struct cm_context *);
 };
 
 /* The boundary every module exports, in struct gl_module order after name. */
@@ -55,15 +57,17 @@ static const char *const exports[] = {
     "cm_device_present_plane", "cm_device_present_window", "cm_device_lease_gamma", "cm_device_window_present",
     "cm_device_follow", "cm_device_state", "cm_device_can_follow",
 };
-_Static_assert(sizeof(struct gl_module) == sizeof(void *) * (1 + sizeof(exports) / sizeof(exports[0])),
-               "one function pointer per exported name");
+/* The optional export (not part of the all-or-nothing resolution). */
+static const char optional_flipped[] = "cm_flipped";
+_Static_assert(sizeof(struct gl_module) == sizeof(void *) * (2 + sizeof(exports) / sizeof(exports[0])),
+               "one function pointer per exported name, then the optional cm_flipped");
 
 static const struct gl_module classic = {
     "classic", cm_platform_initialize, cm_platform_shutdown, cm_create, cm_destroy, cm_make_current, cm_swap,
     cm_finish, cm_swap_control, cm_set_swap_interval, cm_wait_swap, cm_get_proc, cm_share, cm_error, cm_get_cost,
     cm_device_open, cm_device_probe, cm_device_close, cm_device_context, cm_device_present, cm_device_present_plane,
     cm_device_present_window, cm_device_lease_gamma, cm_device_window_present, cm_device_follow, cm_device_state,
-    cm_device_can_follow,
+    cm_device_can_follow, cm_flipped,
 };
 
 static const struct gl_module *selected;   /* NULL: nothing selected yet (classic answers) */
@@ -88,9 +92,12 @@ const char *gl_module_dll(uint32_t family) {
     case GL_MODULE_FAMILY_SVGA: return "ciukigl-svga.dll";
     case GL_MODULE_FAMILY_I915: return "ciukigl-i915.dll";
     case GL_MODULE_FAMILY_SOFTPIPE: return "ciukigl-softpipe.dll";
+    case GL_MODULE_FAMILY_RIVA128: return "ciukigl-riva128.dll";
     default: return 0;
     }
 }
+
+int gl_module_family_555(uint32_t family) { return family == GL_MODULE_FAMILY_RIVA128; }
 
 /* LoadLibraryA/GetProcAddress/FreeLibrary (host model: the test's hooks).
  * opengl32.dll imports only GetModuleHandleA and GetProcAddress from
@@ -229,6 +236,7 @@ static int select_dll(uint32_t family, const char *dll) {
             return 0;
         }
     }
+    table.flipped = (int (*)(struct cm_context *))symbol(m, optional_flipped);
     loaded = table;
     selected = &loaded;
     selected_family = family;
@@ -252,6 +260,7 @@ static int load_board(const char *dll) {
             return 0;
         }
     }
+    table.flipped = (int (*)(struct cm_context *))symbol(m, optional_flipped);
     board = table;
     board_handle = m;
     board.platform_initialize();
@@ -399,5 +408,6 @@ int gl_module_device_window_present(const struct cm_device *d) { return M->devic
 int gl_module_device_follow(struct cm_device *d, const struct ciuki_w32_render3d_args *a) { return M->device_follow(d, a); }
 void gl_module_device_state(const struct cm_device *d, struct cm_device_status *s) { M->device_state(d, s); }
 int gl_module_device_can_follow(const struct cm_device *d) { return M->device_can_follow(d); }
+int gl_module_flipped(struct cm_context *c) { return M->flipped ? M->flipped(c) : 0; }
 #undef M
 #endif

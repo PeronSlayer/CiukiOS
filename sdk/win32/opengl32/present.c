@@ -245,7 +245,17 @@ int gl_mesa_lease(struct gl_context *c,struct ciuki_w32_render3d_args *out) {
    * savageCreateScreen/savageInitDriver: cpp 2 is r5g6b5, no 5:5:5 visual);
    * scanning it out on a x1r5g5b5 mode would show wrong colours. Such a
    * mode keeps the CPU provider, whose present packs 5:5:5. */
-  if(dd_lease_555(&lease)) { gl_mesa_lease_refusal="format"; return 0; }
+  /* fx-gpuhist round 17: except for a family whose own buffers are 5:5:5 (the Riva 128, mesa.c). The
+   * plain host model of the older tests has no adapter (mesa.c is empty there): the refusal stands. */
+#ifdef W32_HOST_MODEL
+  extern int gl_mesa_lease_555_family(unsigned,unsigned) __attribute__((weak));
+  if(dd_lease_555(&lease) && (!gl_mesa_lease_555_family || !gl_mesa_lease_555_family(lease.width,lease.height))) {
+#else
+  extern int gl_mesa_lease_555_family(unsigned,unsigned);
+  if(dd_lease_555(&lease) && !gl_mesa_lease_555_family(lease.width,lease.height)) {
+#endif
+    gl_mesa_lease_refusal="format"; return 0;
+  }
   gl_mesa_lease_refusal=0;
   c->leased_window=values[2];
   *out=(struct ciuki_w32_render3d_args){.action=CIUKI_R3D_DRM,.token=lease.token,.generation=lease.generation,

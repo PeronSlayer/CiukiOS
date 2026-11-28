@@ -260,6 +260,9 @@ python3 -B "$root/tests/host/test_s3virge_ddx.py"
 # Trident colour decoding/shared-core submission and matching Mesa fallback.
 python3 -B "$root/tests/host/test_gpuhist.py"
 python3 -B "$root/tests/host/test_gpuhist_utah.py"
+# fx-gpuhist round 17: ciukigl-riva128.dll behind opengl32's module selection (cm_* boundary, family 16,
+# 5:5:5 lease admission, optional cm_flipped, production WGL front end, i686)
+python3 -B "$root/tests/host/test_riva_module.py"
 python3 -B "$root/tests/host/test_intel_legacy_video.py"
 python3 -B "$root/tests/host/test_neomagic.py"
 python3 -B "$root/tests/host/test_chipshiqv.py"

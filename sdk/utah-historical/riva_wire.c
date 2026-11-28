@@ -3,6 +3,17 @@
  * render3d DRM exchange (abi.h: CIUKI_R3D_DRM with CIUKI_DRM_OPEN/CONTROL/UPLOAD/READ/CLOSE). */
 #include <string.h>
 #ifdef CIUKI_UTAH_PE
+/* the msvcrt prelude's <fcntl.h> (target_pe.h) and the kernel ABI header both define the O_* flags */
+#undef O_ACCMODE
+#undef O_APPEND
+#undef O_CREAT
+#undef O_EXCL
+#undef O_RDONLY
+#undef O_RDWR
+#undef O_TRUNC
+#undef O_WRONLY
+#endif
+#ifdef CIUKI_UTAH_PE
 #define _WIN32 1
 #endif
 #include "../../src/kernel/include/ciuki/abi.h"

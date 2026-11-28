@@ -1,0 +1,327 @@
+/* SPDX-License-Identifier: MIT
+ * CiukiOS (fx-gpuhist round 17): the cm_* boundary (sdk/mesa/ciuki_mesa.h, device.h) of the Riva 128
+ * (NV03) GL module, ciukigl-riva128.dll: the Utah-GLX NV03 driver (Mesa 3.2 core, server GLX layer,
+ * the nv driver) behind opengl32's module selection, the way the Gallium families' ciukigl-<family>.dll
+ * and the 3dfx board's modules stand behind it (sdk/win32/opengl32/module.c; Microsoft, "Loading an
+ * OpenGL Installable Client Driver"). The module serves the display's DRM family 16 (the kernel's
+ * private Riva 128 3D session, src/kernel/drivers/video/riva128/nv3_3d_drm.c): opengl32's classic
+ * adapter refuses that family (it has no cm_driver for it), the kernel's OPEN reply names family 16,
+ * gl_module_dll(16) names this DLL, and the OPEN is repeated through cm_device_open below.
+ *
+ * What the pieces are:
+ *   device  = one DRM session on the full-screen lease (riva_wire.c: OPEN, the client library's RAM
+ *             shadow of the leased video memory, CONTROL/UPLOAD/READ/CLOSE) plus the Utah GLX
+ *             session (riva_gl.c: the module-private XFree86 3.3 server emulation and the original
+ *             GlxExtensionInit selection). One per process, as the glue is a singleton.
+ *   context = the nv driver's XSMesaContext, visual and window buffer (riva_gl.c).
+ *   swap    = the original RivaSwapBuffers: SetSurfaces2D(front, back) and a screen-to-screen copy
+ *             through the window clip, on the card. The kernel presents nothing for this family
+ *             (no PRESENT, no windowed swap), so cm_flipped answers 1 and the present entries
+ *             have nothing left to do.
+ * Capability contexts (cm_device_probe, WineD3D's caps probing) get a context of the same driver on
+ * a client library whose transport accepts no stream: no hardware work, as sdk/mesa/device.c does for
+ * its probe devices. Only one Utah session can exist, so a capability context and a rendering device
+ * exclude each other (the later request is refused).
+ * Limits recorded in docs/design/gpu-historical-ports.md (round 17): no alpha buffer (nvInitVisuals),
+ * no sharing after creation (Mesa 3.2 shares at create time), no rebinding to a new lease
+ * (cm_device_follow keeps the lease the device was opened on: the kernel ends the session at revoke,
+ * and a texture replay is not part of the original driver), no swap interval. */
+#include <stdlib.h>
+#include <string.h>
+#ifdef CIUKI_UTAH_PE
+#define CIUKI_MESA_PE 1
+#endif
+#ifdef CIUKI_UTAH_PE
+/* the msvcrt prelude's <fcntl.h> (target_pe.h) and the kernel ABI header both define the O_* flags */
+#undef O_ACCMODE
+#undef O_APPEND
+#undef O_CREAT
+#undef O_EXCL
+#undef O_RDONLY
+#undef O_RDWR
+#undef O_TRUNC
+#undef O_WRONLY
+#endif
+#include "device.h"
+#include "riva_drm.h"
+#include "riva_gl.h"
+#include "riva_wire.h"
+
+#define E_NOMEM (-12)
+#define E_ACCES (-13)
+#define E_BUSY (-16)
+#define E_INVAL (-22)
+#define E_OPNOTSUPP (-95)
+
+struct cm_device {
+    struct cm_device *next;
+    struct ciuki_w32_render3d_args request;
+    struct ciuki_riva_layout layout;   /* probe devices: the kernel's QUERY answer */
+    struct ciuki_riva_config config;   /* the client library's config for the glue */
+    int probe;
+    int begun;                         /* the client library and the Utah session exist */
+    int error;                         /* the last transport error of a swap or finish */
+};
+struct cm_context {
+    struct cm_device *device;
+    void *utah;
+    int read_only, double_buffer;
+};
+static struct cm_device *devices;
+
+static struct cm_device *known(const struct cm_device *d)
+{
+    struct cm_device *x;
+    for (x = devices; x; x = x->next)
+        if (x == d) return x;
+    return NULL;
+}
+static int session_taken(void)
+{
+    struct cm_device *x;
+    for (x = devices; x; x = x->next)
+        if (x->begun) return 1;
+    return 0;
+}
+/* The one mode the session supports: 15-bit colour in 16 bit words and the 16 bit depth buffer of
+ * the NV03 partition (the request's format and levels are those two sizes). */
+static int acceptable(const struct ciuki_w32_render3d_args *r)
+{
+    return r && r->format == 16 && r->levels == 16 && r->width && r->height && r->width <= 1600 && r->height <= 1200;
+}
+static void link_device(struct cm_device *d)
+{
+    d->next = devices;
+    devices = d;
+}
+
+void cm_platform_initialize(void) {}
+/* Process shutdown (opengl32's gl_mesa_shutdown): whatever is still open goes back to the kernel. */
+void cm_platform_shutdown(void)
+{
+    while (devices) cm_device_close(devices);
+}
+
+struct cm_device *cm_device_open(cm_exchange call, void *opaque, const struct ciuki_w32_render3d_args *request)
+{
+    struct cm_device *d;
+    if (!call || !acceptable(request) || session_taken()) return NULL;
+    d = calloc(1, sizeof(*d));
+    if (!d) return NULL;
+    d->request = *request;
+    if (ciuki_riva_drm_open(call, opaque, request->token, request->generation, request->width, request->height,
+                            &d->config)) {
+        free(d);
+        return NULL;
+    }
+    if (ciuki_utah_session_begin(&d->config)) {
+        (void)ciuki_riva_drm_close();
+        free(d);
+        return NULL;
+    }
+    d->begun = 1;
+    link_device(d);
+    return d;
+}
+
+struct cm_device *cm_device_probe(cm_exchange call, void *opaque, const struct ciuki_w32_render3d_args *request)
+{
+    struct cm_device *d;
+    if (!call || !acceptable(request)) return NULL;
+    d = calloc(1, sizeof(*d));
+    if (!d) return NULL;
+    d->request = *request;
+    d->probe = 1;
+    if (ciuki_riva_drm_query(call, opaque, request->width, request->height, &d->layout)) {
+        free(d);
+        return NULL;
+    }
+    link_device(d);
+    return d;
+}
+
+void cm_device_close(struct cm_device *d)
+{
+    struct cm_device **link;
+    if (!d || !known(d)) return;
+    for (link = &devices; *link != d; link = &(*link)->next) {}
+    *link = d->next;
+    if (d->begun) {
+        ciuki_utah_session_end();
+        if (d->probe) ciuki_riva_client_destroy();
+        else (void)ciuki_riva_drm_close();
+    }
+    free(d);
+}
+
+/* The client library of a capability context: the card's memory reads as zeros and nothing is
+ * accepted for the card (a stream, an upload), the engine is always "idle". */
+static int probe_submit(void *ctx, const void *pairs, unsigned bytes) { (void)ctx; (void)pairs; (void)bytes; return E_ACCES; }
+static int probe_idle(void *ctx) { (void)ctx; return 0; }
+static int probe_upload(void *ctx, unsigned region, unsigned offset, const void *data, unsigned bytes)
+{ (void)ctx; (void)region; (void)offset; (void)data; (void)bytes; return E_ACCES; }
+static int probe_read(void *ctx, unsigned region, unsigned offset, void *data, unsigned bytes)
+{ (void)ctx; (void)region; (void)offset; memset(data, 0, bytes); return 0; }
+
+static int probe_begin(struct cm_device *d)
+{
+    static const struct ciuki_riva_device probe = {0, probe_submit, probe_idle, probe_upload, probe_read};
+    int e;
+    if (session_taken()) return E_BUSY;
+    e = ciuki_riva_client_create(&probe, &d->layout, &d->config);
+    if (e) return e;
+    e = ciuki_utah_session_begin(&d->config);
+    if (e) {
+        ciuki_riva_client_destroy();
+        return e;
+    }
+    d->begun = 1;
+    return 0;
+}
+
+static struct cm_context *make_context(struct cm_device *d, struct cm_context *share, int double_buffer,
+                                       unsigned alpha, unsigned stencil)
+{
+    struct ciuki_utah_target t;
+    struct cm_context *c;
+    if (!d || !known(d) || (share && share->device != d)) return NULL;
+    if (d->probe && !d->begun && probe_begin(d)) return NULL;
+    t.width = d->config.width;
+    t.height = d->config.height;
+    t.double_buffer = double_buffer != 0;
+    t.alpha_bits = alpha;
+    t.stencil_bits = stencil;
+    c = calloc(1, sizeof(*c));
+    if (!c) return NULL;
+    c->utah = ciuki_utah_context_create(&t, share ? share->utah : NULL);
+    if (!c->utah) {
+        free(c);
+        return NULL;
+    }
+    c->device = d;
+    c->read_only = d->probe;
+    c->double_buffer = t.double_buffer;
+    return c;
+}
+struct cm_context *cm_device_context(struct cm_device *d, struct cm_context *share, int double_buffer, unsigned alpha,
+                                     unsigned stencil)
+{
+    return make_context(d, share, double_buffer, alpha, stencil);
+}
+/* The display opengl32 hands over names the device it came from (display.opaque): the module only
+ * creates contexts of its own devices. */
+struct cm_context *cm_create(const struct cm_display *display, struct cm_context *share)
+{
+    struct cm_device *d;
+    if (!display || display->driver != CIUKI_RIVA_DRIVER_ID) return NULL;
+    d = known(display->opaque);
+    if (!d || display->width != d->config.width || display->height != d->config.height) return NULL;
+    return make_context(d, share, display->double_buffer, display->alpha_bits, display->stencil_bits);
+}
+void cm_destroy(struct cm_context *c)
+{
+    if (!c) return;
+    ciuki_utah_context_destroy(c->utah);
+    free(c);
+}
+int cm_make_current(struct cm_context *c)
+{
+    if (!c) return ciuki_utah_make_current(NULL);
+    return ciuki_utah_make_current(c->utah);
+}
+int cm_finish(struct cm_context *c)
+{
+    int e;
+    if (!c) return E_INVAL;
+    if (c->read_only) return 0;
+    if (!ciuki_utah_make_current(c->utah)) return E_INVAL;
+    e = ciuki_utah_finish();
+    if (e) c->device->error = e;
+    return e;
+}
+int cm_swap(struct cm_context *c)
+{
+    int e;
+    if (!c) return E_INVAL;
+    if (c->read_only) return E_ACCES;
+    if (!c->double_buffer) return cm_finish(c);
+    e = ciuki_utah_swap(c->utah);
+    if (e) c->device->error = e;
+    return e;
+}
+/* No swap control: the swap is a blit on the card's own queue (RivaSwapBuffers has no vertical
+ * synchronization and the kernel offers no wait for this family). */
+int cm_swap_control(struct cm_context *c) { (void)c; return 0; }
+int cm_set_swap_interval(struct cm_context *c, int interval) { (void)c; (void)interval; return E_OPNOTSUPP; }
+int cm_wait_swap(struct cm_context *c) { (void)c; return E_OPNOTSUPP; }
+/* The swap showed its frame (the blit target is the shown front plane): no PRESENT follows. */
+int cm_flipped(struct cm_context *c) { return c && !c->read_only; }
+void *cm_get_proc(const char *name)
+{
+    if (!name || name[0] != 'g' || name[1] != 'l') return NULL;
+    return ciuki_utah_proc(name);
+}
+/* Mesa 3.2 shares display lists and texture objects only when the context is created. */
+int cm_share(struct cm_context *dst, struct cm_context *src) { (void)dst; (void)src; return 0; }
+void cm_error(unsigned error) { ciuki_utah_error(error); }
+void cm_get_cost(struct cm_context *c, struct cm_cost *out)
+{
+    struct ciuki_riva_client_stats client;
+    struct ciuki_riva_glue_stats glue;
+    (void)c;
+    ciuki_riva_client_stats(&client);
+    ciuki_riva_glue_stats(&glue);
+    memset(out, 0, sizeof(*out));
+    out->submissions = client.streams;
+    out->command_bytes = glue.pairs * 8u;      /* one (offset, value) word pair on the wire */
+    out->draws = glue.draws;
+    out->upload_bytes = client.upload_bytes;
+    out->software_spans = glue.cpu_pixels;     /* CPU pixel accesses of the software fallbacks */
+    out->error = ciuki_riva_capture_error() != 0;
+}
+
+/* The kernel presents nothing for this family: the swap's blit is the present. */
+int cm_device_present(struct cm_device *d)
+{
+    if (!d || !known(d)) return E_INVAL;
+    return d->probe ? E_ACCES : 0;
+}
+int cm_device_present_plane(struct cm_device *d, unsigned plane)
+{
+    if (!d || !known(d) || (plane != CIUKI_DRM_FRONT && plane != CIUKI_DRM_BACK)) return E_INVAL;
+    if (d->probe) return E_ACCES;
+    return plane == CIUKI_DRM_FRONT ? 0 : E_OPNOTSUPP;
+}
+int cm_device_present_window(struct cm_device *d, unsigned plane, unsigned out[4])
+{
+    (void)d; (void)plane; (void)out;
+    return E_OPNOTSUPP;
+}
+int cm_device_lease_gamma(const struct cm_device *d) { (void)d; return 0; }
+int cm_device_window_present(const struct cm_device *d) { (void)d; return 0; }
+int cm_device_follow(struct cm_device *d, const struct ciuki_w32_render3d_args *a)
+{
+    if (!d || !a || !known(d) || d->probe) return -1;
+    return d->request.token == a->token && d->request.generation == a->generation &&
+           d->request.width == a->width && d->request.height == a->height &&
+           d->request.format == a->format && d->request.levels == a->levels ? 1 : -1;
+}
+void cm_device_state(const struct cm_device *d, struct cm_device_status *out)
+{
+    memset(out, 0, sizeof(*out));
+    if (!d || !known(d)) return;
+    out->error = d->error;
+    out->token = d->request.token;
+    out->generation = d->request.generation;
+}
+int cm_device_can_follow(const struct cm_device *d) { (void)d; return 0; }
+
+#ifdef CIUKI_UTAH_PE
+/* The link's entry (sdk/gallium/profiles.py link_pe: /entry:CgDllMain@12): nothing to do per
+ * process or thread; the module's state is created by the first cm_device_open. */
+int __stdcall CgDllMain(void *module, unsigned long reason, void *reserved)
+{
+    (void)module; (void)reason; (void)reserved;
+    return 1;
+}
+#endif

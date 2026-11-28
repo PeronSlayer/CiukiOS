@@ -87,6 +87,16 @@ static int exchange(void *unused,struct ciuki_w32_render3d_args *a,void *payload
         reply_family=((const struct ciuki_drm_info *)payload)->driver;
     return e;
 }
+/* fx-gpuhist round 17: a 16-bit lease on a 5:5:5 mode (present.c gl_mesa_lease) is refused for the
+ * families whose 16-bit colour buffers are RGB565. The kernel's QUERY names the family of the display
+ * (ciuki_drm_info.driver); one whose own buffers are 5:5:5 (module.h gl_module_family_555: the Riva
+ * 128) takes the lease. A refused QUERY, another family or a refused mode keeps the refusal. */
+int gl_mesa_lease_555_family(unsigned width,unsigned height) {
+    struct ciuki_drm_info info={0};
+    struct ciuki_w32_render3d_args a={.header={1,sizeof(a),W32_RENDER3D,0},.action=CIUKI_R3D_DRM,
+        .kind=CIUKI_DRM_QUERY,.width=width,.height=height,.format=16,.levels=16,.bytes=sizeof(info)};
+    return !exchange(0,&a,&info) && info.version==CIUKI_DRM_VERSION && gl_module_family_555(info.driver);
+}
 /* fx-integfix6 (board.h): the gate a board adapter's private requests take. */
 int gl_mesa_render3d(struct ciuki_w32_render3d_args *a,void *payload) { return exchange(0,a,payload); }
 /* fx-gpuplat round 4 (module.h, lead decision D1): the module that serves

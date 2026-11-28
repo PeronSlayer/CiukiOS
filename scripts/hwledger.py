@@ -327,7 +327,7 @@ FAMILIES = [
     # ---------------- display: NVIDIA
     F("display.nvidia.riva128", "display", "NVIDIA/SGS-Thomson RIVA 128 (NV03)", "riva128",
       gpu("partial", "independent native PIO owner derived from X.Org nv",
-          "absent", "R3D_UNQUALIFIED; whole Utah-GLX NV03 (Debian cvs-20010702, Mesa 3.2 core) built for host, native SDK and PE; RIVA128.CKM carries the D5 verifier/executor, the retained 3D session (depth 15 only, copied streams, idle/revoke/2D hand-back) and its DRM frontend (render3d backend, private DRM id 16, display-lease authentication, copied SUBMIT/IDLE, bounded UPLOAD/READ through the kernel's own view of the leased VRAM); the Utah client library keeps a RAM shadow coherent through those requests; chip model is CiukiOS-written; not yet registered in opengl32/WGL, no exact-chip evidence (docs/design/gpu-historical-ports.md Round 16)",
+          "absent", "R3D_UNQUALIFIED; whole Utah-GLX NV03 (Debian cvs-20010702, Mesa 3.2 core) built for host, native SDK and PE; RIVA128.CKM carries the D5 verifier/executor, the retained 3D session (depth 15 only, copied streams, idle/revoke/2D hand-back) and its DRM frontend (render3d backend, private DRM id 16, display-lease authentication, copied SUBMIT/IDLE, bounded UPLOAD/READ through the kernel's own view of the leased VRAM); the Utah client library keeps a RAM shadow coherent through those requests; chip model is CiukiOS-written; round 17: ciukigl-riva128.dll (Utah-GLX NV03 behind opengl32's module selection, family 16, a module-private XFree86 3.3 server emulation for WGL, a 5-5-5 lease admitted for this family only) builds as a PE image and renders a hardware frame through the production WGL front end on the host model; not packaged in the image, no exact-chip evidence (docs/design/gpu-historical-ports.md Rounds 16-17)",
           "absent", D3D_NONE),
       source=T(V + "riva128/driver.c", "matches"), ids=[I("12d2", "0018", "RIVA 128/128ZX")],
       notes="Exact-chip items for the Riva 128 3D grammar (no NVIDIA register documentation exists; envytools' NV3 3D page is a stub): "
@@ -337,7 +337,11 @@ FAMILIES = [
             "texture formats unchanged; (6) the kernel's CPU view of the leased VRAM (texture and plane transfers) is one write-combined "
             "alias when the framebuffer range covers it, else one uncached alias when no mixed-type alias exists, else the session is "
             "refused; whether the chip's PCI bus mastering and posted writes need a read-back barrier after UPLOAD before the next "
-            "stream is unverified on silicon (the owner proves idle before every stream)."),
+            "stream is unverified on silicon (the owner proves idle before every stream); (7) opengl32 refuses a XRGB1555 lease for "
+            "every family with RGB565 16-bit buffers and lifts that refusal only when the kernel's QUERY names family 16, the Riva 128, "
+            "whose session admits no other 16-bit mode (a 5:5:5 scanout of the NV03 front plane is unverified on silicon); (8) the "
+            "module draws no windowed contexts (the kernel presents none) and does not rebind to a new lease: a revoke ends the "
+            "session and the context is lost until it is created again."),
     F("display.nvidia.nv04", "display", "NVIDIA RIVA TNT / TNT2 / Vanta / Aladdin TNT2 (NV04/NV05)", "nv2d",
       gpu("partial", "native nv2d engine (X.Org nv donor); no whole nouveau DDX/KMS",
           "partial", "complete Mesa 7.11.2 nouveau_vieux + libdrm 2.4.33; Linux v3.3 3D units with TTM/GEM, VBIOS/KMS/PM/AGP excluded (docs/validation/fx-mesanv.md)",

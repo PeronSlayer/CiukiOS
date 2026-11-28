@@ -28,6 +28,10 @@ static int capture_error;
 static unsigned int pending_vertices; /* loaded without a draw trigger yet */
 static struct ciuki_riva_transport transport;
 
+/* fx-gpuhist round 17: the module's cost record (riva_module.c cm_get_cost). */
+static struct ciuki_riva_glue_stats totals;
+void ciuki_riva_glue_stats(struct ciuki_riva_glue_stats *out) { *out = totals; }
+
 unsigned int ciuki_riva_capture_count(void) { return captured; }
 int ciuki_riva_capture_error(void) { return capture_error; }
 void ciuki_riva_reset(void) { captured = 0; capture_error = 0; pending_vertices = 0; }
@@ -64,6 +68,8 @@ void ciuki_riva_put(unsigned int offset, unsigned int value)
     capture[captured].offset = offset;
     capture[captured].value = value;
     ++captured;
+    ++totals.pairs;
+    if (offset == CIUKI_RIVA_BASE_3D + 0x1000u && (value & 0xff0u)) ++totals.draws;
     /* FogAndIndex of the textured triangle: bits 4..11 select the triangle to
      * draw (riva_prim.c); nonzero means this vertex completes a triangle. */
     if (offset == CIUKI_RIVA_BASE_3D + 0x1000u)
@@ -153,6 +159,7 @@ static void accel_copy(int x1, int y1, int x2, int y2, int w, int h)
 void *ciuki_riva_pixel(unsigned int which, unsigned int pitch, int x, int y, unsigned int bytes)
 {
     unsigned long long end;
+    ++totals.cpu_pixels;
     if (x >= 0 && y >= 0 && which <= 2 && pitch && linear_base && (unsigned int)y < cfg.height) {
         end = (unsigned long long)buffer_offset[which] + (unsigned long long)pitch * (unsigned)y +
               ((unsigned long long)x + 1u) * bytes;

@@ -152,8 +152,14 @@ static int client_submit(void *ctx, const struct ciuki_riva_pair *pairs, unsigne
 }
 static int client_idle(void *ctx)
 {
+    int e;
     (void)ctx;
     if (!c.live || !c.dev.idle) return fail(-22);
+    /* fx-gpuhist round 17: what the CPU wrote (texels, software-fallback pixels of a plane) reaches the
+     * card before the drain is reported, so a frame that ends without a further stream (front-buffer
+     * software drawing followed by glFinish) is complete on the card */
+    e = sync_up();
+    if (e) return e;
     return fail(c.dev.idle(c.dev.ctx));
 }
 static int client_cpu_plane(void *ctx, unsigned plane, unsigned y)

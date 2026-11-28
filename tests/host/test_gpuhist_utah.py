@@ -63,7 +63,7 @@ class UtahNV03(unittest.TestCase):
         """Every unit of the selected configuration is linked; the only
         externals are libc/libm; the replaced loaders are really absent."""
         names = self.result['names']
-        self.assertEqual(len(names), 89)
+        self.assertEqual(len(names), 92)      # round 17: + riva_gl, riva_module, the generated proc table
         self.assertEqual(sum(n.startswith('m_') for n in names), 68)
         self.assertEqual(sum(n.startswith('n_') for n in names), 4)
         self.assertIn('ciuki_riva_glue', names)
@@ -221,7 +221,7 @@ class UtahTargets(unittest.TestCase):
             folder = Path(tmp) / profile
             info = self.TARGET['build'](folder, profile=profile, sdk=sdk)
             self.assertEqual(info, json.loads((folder / 'manifest.json').read_text()))
-            self.assertEqual(info['units'], 89 + (profile == 'pe'))
+            self.assertEqual(info['units'], 92 + (profile == 'pe'))
             flags = info['flags']
             self.assertIn('-nostdinc', flags)
             self.assertIn('-mno-sse', flags)
@@ -230,18 +230,29 @@ class UtahTargets(unittest.TestCase):
             for pin in ('xorgproto-2024.1/include', 'libX11-1.8.12/include'):
                 self.assertTrue(any(f.endswith(pin) for f in flags), pin)
             decoration = '_' if profile == 'pe' else ''
+            boundary = ('cm_create', 'cm_destroy', 'cm_device_can_follow', 'cm_device_close', 'cm_device_context',
+                        'cm_device_follow', 'cm_device_lease_gamma', 'cm_device_open', 'cm_device_present',
+                        'cm_device_present_plane', 'cm_device_present_window', 'cm_device_probe', 'cm_device_state',
+                        'cm_device_window_present', 'cm_error', 'cm_finish', 'cm_flipped', 'cm_get_cost',
+                        'cm_get_proc', 'cm_make_current', 'cm_platform_initialize', 'cm_platform_shutdown',
+                        'cm_set_swap_interval', 'cm_share', 'cm_swap', 'cm_swap_control', 'cm_wait_swap')
             self.assertEqual(info['exports'], sorted(decoration + n for n in (
                 'GlxExtensionInit', 'ciuki_riva_capture_count', 'ciuki_riva_capture_error',
                 'ciuki_riva_flush', 'ciuki_riva_register', 'ciuki_riva_reset',
                 'ciuki_riva_client_create', 'ciuki_riva_client_destroy', 'ciuki_riva_client_stats',
-                'ciuki_riva_drm_close', 'ciuki_riva_drm_open', 'ciuki_riva_drm_query')))
+                'ciuki_riva_drm_close', 'ciuki_riva_drm_open', 'ciuki_riva_drm_query', 'ciuki_riva_glue_stats',
+                *((('CgDllMain@12',) + boundary) if profile == 'pe' else ()))))
             library = folder / info['library']
             definitions = self.TARGET['defined_globals'](library)
             allowed = decoration + 'gpuhist_riva128_'
             self.assertFalse([s for s in definitions if not s.startswith(allowed) and s not in info['exports']
                               and definitions[s] not in 'WVwv'][:5])
-            for sample in ('gl_create_context', 'glBegin', 'XSMesaCreateVisual', 'RivaTriangle3D03'):
+            for sample in ('gl_create_context', 'glBegin', 'XSMesaCreateVisual', 'RivaTriangle3D03',
+                           'ciuki_utah_proc', 'ciuki_utah_context_create'):
                 self.assertIn(decoration + 'gpuhist_riva128_' + sample, definitions)
+            if profile == 'native':   # the cm_* boundary stays inside the namespace of the ELF library
+                self.assertIn('gpuhist_riva128_cm_create', definitions)
+                self.assertNotIn('cm_create', definitions)
             header = subprocess.check_output(['objdump', '-f', str(library)], text=True)
             self.assertEqual(header.count('file format ' + ('pe-i386' if profile == 'pe' else 'elf32-i386')),
                              info['units'])
@@ -265,6 +276,13 @@ class UtahTargets(unittest.TestCase):
                 for archive in ('libc.a', 'libm.a', 'libciuki.a', 'libcompiler.a'):
                     provided |= set(self.TARGET['defined_globals'](lib / archive))
                 self.assertEqual(sorted(set(dependencies) - provided), [])
+            if profile == 'pe':
+                module = info['module']
+                self.assertEqual(module['exports'], sorted(boundary))      # 26 required names + cm_flipped
+                self.assertEqual(sorted(module['imports']), ['msvcrt.dll'])
+                crt = set(json.loads((ROOT / 'sdk/mesa/compat-pe/msvcrt-exports.json').read_text())['exports'])
+                self.assertTrue(set(module['imports']['msvcrt.dll']) <= crt)
+                self.assertEqual(hashlib.sha256((folder / module['file']).read_bytes()).hexdigest(), module['sha256'])
             print(f'{profile}: {info["units"]} objects, {info["external_definitions"]} isolated definitions; '
                   f'{len(dependencies)} runtime dependencies (libc/libm only)', flush=True)
 

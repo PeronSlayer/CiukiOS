@@ -48,6 +48,11 @@ struct ciuki_riva_attachment {
 /* Called by the embedding server before GlxExtensionInit. */
 int ciuki_riva_register(const struct ciuki_riva_attachment *);
 
+/* Totals since the process started (never reset by a session): FIFO pairs recorded, triangles the
+ * driver triggered (FogAndIndex draw bits), CPU pixel accesses of the software fallbacks. */
+struct ciuki_riva_glue_stats { unsigned long long pairs, draws, cpu_pixels; };
+void ciuki_riva_glue_stats(struct ciuki_riva_glue_stats *);
+
 /* Capture state, for the host tests and the module. */
 unsigned int ciuki_riva_capture_count(void);
 int ciuki_riva_capture_error(void);

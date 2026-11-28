@@ -543,7 +543,7 @@ definitions, not the SiS300 grammar.
 | --- | --- | --- |
 | ViRGE | Original Mesa release; historical DRM and complete DDX directory; all 14 client units plus complete matching core link; bounded staging/error rollback; explicit original SAREA field conversion; whole three-unit DRI host provider and shared native GLX/window/protocol services; actual 28-import shared DMA/SAREA adapter and kernel context/file ownership; whole original DRI DDX host/target binding with eight GLX templates, all 17 setup allocation failures, exact retained DMA INIT, staging-only buffer views, PCI-owner error handling and busy/revoke/lower-cleanup retention; mandatory verified-DMA publication, idle-before-alias-revoke reclaim, retained grant rollback and one stable final drain with retryable rejected-INIT cleanup; serialized copied 608-to-616 client-state submission with original client/DDX/kernel host and i386 layout oracles; colour primitive model and copied colour-state stream validator bound to the original DMA host gate; author-only notices accepted by the owner in Round 9; authenticated native client/file cleanup before DIX destruction, per-file alias/grant reclaim through the original ViRGE semaphore path, retained failure/revocation and foreign-file isolation; scoped ordinary context/drawable/fullscreen cleanup with one idle proof and retained preflight refusal | Production client/server SAREA lifetime and transport admission; target/WGL packaging, production DDX and physical BO/MMIO/registry owner binding, full D5 state/resource verifier and owner/revoke/hang integration; textures/depth/other states; board evidence |
 | Trio3D/2X | Existing 2D path and bounded source search | Exact 3D engine/source coverage; no model triangle or runtime admission |
-| NV03 Riva 128 | Rounds 14-15: whole Utah-GLX driver, Mesa 3.2 core and server GLX layer as one module built for the host, the native SDK and PE (pinned X11 client headers, committed generated decoder); capture transport, D5 verifier/executor and the retained 3D session (depth 15, copied streams, durable marker, VRAM claim, revoke, idle proof, 2D hand-back through the upstream `RivaResetGraphics`) in RIVA128.CKM on the production owner; chip model to a rendered triangle on the owner's own VRAM partition (see "Round 15") | opengl32/WGL family registration (a `cm_driver` for private DRM id 16 whose context is the Utah module's GLX path), the embedding server's XFree86 3.3 record layouts, exact-chip evidence (Round 16 records the frontend) |
+| NV03 Riva 128 | Rounds 14-15: whole Utah-GLX driver, Mesa 3.2 core and server GLX layer as one module built for the host, the native SDK and PE (pinned X11 client headers, committed generated decoder); capture transport, D5 verifier/executor and the retained 3D session (depth 15, copied streams, durable marker, VRAM claim, revoke, idle proof, 2D hand-back through the upstream `RivaResetGraphics`) in RIVA128.CKM on the production owner; chip model to a rendered triangle on the owner's own VRAM partition (see "Round 15") | image packaging of `ciukigl-riva128.dll` (built and host-verified in round 17, not staged), exact-chip evidence (Round 16 records the frontend, Round 17 the opengl32 registration) |
 | Trident | Original Mesa release, historical DRM skeleton and whole DDX/server source; all five client units and matching core link; the same complete DRI host provider, actual 28-import DMA/SAREA device adapter and guarded native teardown as ViRGE; original HIDE_X_CONTEXT swaps and three setup OOM rollbacks; complete original DRI DDX host/target-object binding with immutable version/exact register descriptors, native deferred loader startup, all fifteen setup OOM paths and retained DDX visual/info lifetime; i1/XP application colour triangles/quads; bounded Mesa CPU fallback for primitive/state/texture/depth paths; independent kernel decoder of both copied colour grammars with owned-surface/clip/vertex checks; copied submission and ordered colour execution on the existing shared DMA core, real context/file checks, bounded drain/deadline, retained write/revoke/idle failures and host pixel model; authenticated native client/file teardown, contextless alias/grant reclaim, native generation reuse and stable per-file destructor proofs; scoped ordinary cleanup and drawable/fullscreen refusal propagation | Hardware texture/depth, other Blade encodings, target/WGL packaging, production DDX and physical BO/MMIO/registry owner binding, full verifier/owner/revoke/hang integration and exact-chip evidence |
 | i740 | Primary Intel/DRI/XFree86/Utah search; Mesa inventories; cached Intel 290617-003 API/performance manual inspected | No open GL renderer located; no source hash or first 3D triangle can be claimed |
 | SiS 315/330 | Primary DRI/Utah/DDX search and existing SiS DDX bytes | Preliminary DDX infrastructure only; no open `sis315` GL renderer located |
@@ -3038,3 +3038,133 @@ library and exchange adapter, both targets build), host tests. Open: `cm_driver`
 opengl32 (the context is the Utah GLX path, which needs the decision-2 records or a module-private server
 context); decision 2; the i740 and SiS 315/330 renderers; Trident XP; the ViRGE/Trident runtime
 integration; exact-chip evidence.
+
+## Round 17: the Riva 128 module in opengl32, and the ViRGE/Trident runtime audit (2026-11-28)
+
+Lead decisions of round 17: (1) the Utah module enters opengl32 as a separate module like the Gallium
+`ciukigl-<family>.dll` ones and implements the whole `cm_*` boundary, selected by the display driver's family
+as the others are; (2) CiukiOS has no X11 GLX clients, so the XFree86 3.3 records are a module-private
+emulation for WGL (no xddx GLX bridge); (3) i740, SiS 315/330 and Trident XP leave this lane (fx-i740,
+fx-sis315, fx-tridentxp); this lane keeps the Riva 128 WGL registration and the ViRGE/Trident runtime
+integration; (4) the VRAM view alias type and the post-upload barrier stay hardware items.
+
+### Sources read
+
+Microsoft, [Loading an OpenGL Installable Client Driver](https://learn.microsoft.com/en-us/windows-hardware/drivers/display/loading-an-opengl-installable-client-driver)
+(opengl32 loads the ICD DLL the display driver names and calls it through a table of entry points; `module.c`
+adapts it: the kernel's DRM QUERY/OPEN reply names the family, the family names the DLL); the Utah-GLX 0.0 cvs
+sources of the pinned Debian snapshot (`glxmesa.c` `GlxExtensionInit`, `glxcmds.c` `GLSwapBuffers`,
+`glxvisual.c` `GLFinalizeVisuals`, `xsmesa1.c`/`xsmesa2.c`, `hwglx/nv/riva_glx.c`, `riva_ctx.c`); Mesa 3.2's
+`context.c`/`api1.c` (`gl_get_current_context`, `gl_error`, the C entry points); `sdk/win32/opengl32/{mesa,module,
+present}.c`, `sdk/mesa/device.c` and `sdk/voodoo/mesa/frontend.c` (the precedent of a second GL core behind the
+same boundary); the Gallium modules' link recipe (`sdk/gallium/profiles.py link_pe`).
+
+### The module (`sdk/utah-historical`)
+
+| Unit | Role |
+| --- | --- |
+| `riva_gl.{h,c}` | the module-private XFree86 3.3 server emulation (records, services, four GC operations), the original `GlxExtensionInit` selection per session, context/visual/buffer lifecycle, swap (`GLSwapBuffers`: flush the vertex buffer, `RivaSwapBuffers`, flush the stream), finish, error |
+| `riva_module.c` | the 26 `cm_*` functions plus the optional `cm_flipped`, over `riva_gl.c` and the round-16 DRM client (`riva_wire.c`, `riva_client.c`); `CgDllMain` for the PE link |
+| `riva_procs.c` (generated by `build.py`) | the sorted table behind `cm_get_proc`: every `gl[A-Z]*` function the Mesa 3.2 core defines (465 entries). Against opengl32's dispatch: 372 of its 379 core names resolve; the seven `glCompressedTex*ARB`/`glGetCompressedTexImageARB` have no Mesa 3.2 counterpart and raise `GL_INVALID_OPERATION` as for any missing entry |
+
+`target.py --profile pe` links `ciukigl-riva128.dll` with the Gallium modules' own `link_pe` (lld in MinGW mode, base
+0x6A000000, `msvcrt.dll` only; no `kernel32` import at all): 27 exports (26 required `cm_*` + `cm_flipped`),
+1.18 MB. The native ELF library keeps every `cm_*` inside the `gpuhist_riva128_` namespace (a program linking it beside
+the classic Mesa must not meet two `cm_create`).
+
+Behaviour of the boundary, each point tested in `tests/host/riva_module_test.c` (the cm_* level) and
+`riva_wgl_test.c` (the production WGL front end):
+
+- **Device.** `cm_device_open` requires the one mode of the session (16 bit colour, 16 bit depth, at most 1600x1200),
+  opens the DRM client (`ciuki_riva_drm_open`: QUERY-checked layout, OPEN with the lease tuple, RAM shadow, first heap
+  read) and then the Utah session. One per process (the glue is a singleton). `cm_device_probe` is a QUERY only; a
+  capability context gets the same driver on a client library whose transport accepts no stream (the card reads as
+  zeros, nothing is accepted, the engine is always idle), so it does no hardware work, as `sdk/mesa/device.c` does for its
+  probe devices. A capability context and a rendering device exclude each other (one Utah session).
+- **Contexts.** Visual, nv context and window buffer as the server's `GLFinalizeVisuals` creates them
+  (`ximage_flag` true: the XImage back buffer that `RivaCreateImage` serves from the leased plane), RGB, no alpha
+  buffer (`nvInitVisuals`: "No alpha buffer": a context asking for one is refused and gets the software provider),
+  software stencil up to 8 bits (`nvInitVisuals`: "faked in SW"), sharing at creation only (Mesa 3.2 has no
+  share-after-the-fact: `cm_share` answers 0, `cm_device_context(share)` shares). A software fallback (stencil test,
+  stippling) draws through `GetPixel/PutPixel` into the back plane and through the emulated server's GC operations
+  into the front plane, both on the checked `ciuki_riva_pixel`; the client library now completes CPU-written planes and
+  texels at `idle` (round 17 change), so a frame that ends without another stream (front-buffer fallback plus
+  `glFinish`) is complete on the card. Measured on the chip model: the stencil fallback covers the same 41002 pixels
+  as the hardware path's 41010 and the analytic 41000.
+- **Swap.** `RivaSwapBuffers`: `SetSurfaces2D(front, back)` and a screen-to-screen copy through the window clip, on
+  the card. The kernel presents nothing for this family, so `cm_flipped` answers 1 and opengl32 asks for no PRESENT;
+  `cm_device_present(FRONT)` is a no-op, BACK and windowed presents are `-EOPNOTSUPP`. A single-buffered context
+  finishes instead of swapping (no blit of stale back-buffer content).
+- **Lease.** `cm_device_follow` keeps the lease the device was opened on (1 for the same tuple, -1 otherwise);
+  `cm_device_can_follow` is 0. The kernel ends the session at a revoke, and a texture replay is not part of the
+  original driver, so the context is lost until recreated (the same limit as every family without a `rebound` hook).
+  Tested: a stream refused with -EACCES surfaces as the error of `cm_finish`/`cm_swap` and in `cm_get_cost`.
+- **Cost.** `submissions` and `upload_bytes` from the client library, `command_bytes` (8 per FIFO pair) and `draws`
+  (triangle triggers: FogAndIndex with draw bits) from the glue, `software_spans` is the count of CPU pixel accesses.
+
+### What had to change in opengl32 (three findings)
+
+1. **The 5:5:5 admission.** `present.c gl_mesa_lease` refuses a 16-bit lease whose format is XRGB1555 for every family
+   (`q3gl16`: the 16-bit DRM colour buffers of the classic families are RGB565, so scanning them out on a 5:5:5 mode
+   shows wrong colours). The Riva 128 runs at depth 15 only (round 15, decision 3), so its 16-bit lease is always
+   XRGB1555 and the refusal would have kept it on the software provider for good. `mesa.c gl_mesa_lease_555_family`
+   asks the kernel with one QUERY (token 0, no side effect) which family the display has and `module.c
+   gl_module_family_555` lifts the refusal for family 16 only; another family, a refused QUERY or a plain host
+   model without the adapter keeps `"format"`. Tests: `other-family` (QUERY names a classic family: the refusal
+   stands, nothing opened, software provider), `fullscreen`.
+2. **Optional `cm_flipped`.** `mesa.c` called the classic `cm_flipped` on the selected module's context, which is
+   a type confusion for every module whose context is not the classic one (the Gallium families read
+   `c->driver->flipped` through a `cg_family` pointer). It is now an optional export (`gl_module_flipped`: the
+   module's own, 0 when the module has none, not part of the all-or-nothing resolution). This corrects the
+   Gallium path as well. Tests: `riva128`, `no-flipped` (`gallium_module_select_test.c`), and both orders in
+   `riva_wgl_test.c` (with it no present is asked, without it the module's present is).
+3. **`GL_MODULE_FAMILY_RIVA128` = 16** (`module.h`), `gl_module_dll(16)` = `ciukigl-riva128.dll`; the kernel's
+   private DRM driver id 16 (`nv3_3d_drm.h`). No syscall, message or ABI-header number is used.
+
+### Evidence
+
+`tests/host/test_riva_module.py` (ASan + UBSan, i386): `riva_module_test.c` (scenarios `proc`, `probe`, `render`,
+`stencil`, then all in one process: refusals before any kernel request, one session, the analytic triangle at 41010
+covered pixels, the feature scene, a shared second context, destroy and close, a new session on a new generation,
+a refused stream, shutdown with the context still open, the capability context), the generated table against the
+dispatch names, `gallium_module_select_test.c` (family 16, the optional export) and `riva_wgl_test.c` (production
+`sdk/win32/opengl32` with the real module: the 5:5:5 admission, the classic adapter's open-and-close of family 16, the
+module's open, a hardware frame on the leased front plane, `cm_flipped` both ways, a shared context, a single-buffered
+context, the capability context). The closure is built with `-fno-sanitize=pointer-overflow`: `RivaCreateImage` leaves
+`GLXImage.data` NULL and `get_buffer_size` (`xsmesa2.c:204`) offsets it without ever dereferencing it. The kernel side
+of the records is the model's own reading of `nv3_3d_drm.c` (the production driver keeps its 64-bit adapter test).
+
+### ViRGE and Trident runtime integration: what exists and what the owner still lacks
+
+Audited, no code change (the missing providers cannot be written from the sources in the tree):
+
+- Present and tested: the original DDX and the original DRM DMA module on the shared DRI1 core in S3.CKM / TRIDENT.CKM,
+  the retained owner transaction (`dri_owner.c`: pool, DMA platform record, family DMA device, shared server, copied
+  transport, close order), the physical entries `s3virge_dri_open_native(config, layout)` / `trident_dri_open_native(config)`
+  with the named close, the boot-statics fix, the colour-only D5 verifier (`s3v_verify.c`, `trident_verify.c`), the
+  Mesa 6.5.3 clients for the native and PE targets, and the copied client transport.
+- Absent: no production caller of either `*_dri_open_native` exists (`git grep` over `src/`); the drivers keep
+  `render3d` NULL. A caller has to supply, for the owner's `gpuhist_dri_owner_config`, the providers the header says
+  have no default: `hardware.verify` and `hardware.revoke`, `pin_resources`/`unpin_resources` over the owner's real
+  VRAM partition (for ViRGE `struct gpuhist_s3v_layout{back, depth, texture, texture_bytes}`, no planner computes it:
+  the original DDX's layout rules, `s3v_driver.c` and `trident_dri.c`, are only checked, never run), a measured pool
+  budget, the DRM frontend (a `render3d_backend` with `struct drm_driver` open/close/control/transfer as
+  `nv3_3d_drm.c` is for NV03), and the process side (SAREA, DMA buffers and framebuffer as client aliases whose
+  revocation `revoke` proves).
+- The verifier grammar is the blocker that cannot be settled here: the ViRGE state registers `0xb4d4..0xb500`
+  (`z_base, dest_base, clip, strides, tex_base, tex_bdr_clr, fog_clr, color0/1, cmd_set`) are checked for a colour-only
+  command (`0x83000007`, Z off, no texture); depth and texture need the command-word fields of `s3v_regs.h`
+  (texture format bits 5-7, mip level 8-11, filter 12-14, blend 15-16, fog 17, alpha 18-19, Z compare 20-22, Z update 23,
+  Z mode 24-25, wrap 26, command 27-30) bound to pinned Z and texture extents, and the question what the chip reads
+  for a texture coordinate outside the texture with wrap off (needs DB019-B, whose PDF could not be read in earlier
+  rounds). Writing that grammar from the register header alone would invent hardware behaviour.
+- No planner exists, and the original arithmetic cannot be ported as it stands. `s3v_driver.c:1630-1688` places the
+  cursor at `videoRambytes - 1024`, then textures, depth and back below it as
+  `(previous - size + S3V_BUFFER_ALIGN) & ~S3V_BUFFER_ALIGN` with `S3V_BUFFER_ALIGN` 0xfff (`s3v.h:111`), which
+  rounds **up**. On the 4 MiB default (`texSize` 640 KiB, `bufferSize` 800*600*2 = 960000) the texture heap becomes
+  0x360000-0x400000 (its last 1024 bytes are the cursor) and depth/back overlap the buffer above them by 0x600 bytes
+  (back 0x18c000, depth 0x276000, texture 0x360000); the source itself says `FIXME: alignment`. The owner's
+  `layout_valid` (round 13) refuses such a layout, so a CiukiOS planner has to round down and keep the heap below the
+  cursor page, and the defaults exist only for 2 MiB (248 KiB textures, 512*400*2 buffers) and 4 MiB boards at 16 bit:
+  a mode policy decision for the lead, not a transcription.
+- Trident: the same shape (`trident_verify.c` colour surfaces, XP unspecified: fx-tridentxp).

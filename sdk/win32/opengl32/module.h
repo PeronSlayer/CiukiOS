@@ -20,6 +20,19 @@
 #define GL_MODULE_FAMILY_SVGA 13u
 #define GL_MODULE_FAMILY_I915 14u
 #define GL_MODULE_FAMILY_SOFTPIPE 0x8001u
+/* fx-gpuhist round 17: the Riva 128 (NV03), the kernel's private DRM driver 16 (nv3_3d_drm.h
+ * RIVA128_DRM_DRIVER_ID, the next number after the 3dfx board's 15), served by the Utah-GLX NV03
+ * module ciukigl-riva128.dll (Mesa 3.2 core, sdk/utah-historical/riva_module.c). Unlike the Gallium
+ * families it is a family of the display's own DRM device (the kernel reports it as the OPEN reply's
+ * driver), so it is selected the same way: the classic adapter refuses family 16, gl_module_dll
+ * names the DLL and the OPEN is repeated through it (mesa.c reselect). */
+#define GL_MODULE_FAMILY_RIVA128 16u
+
+/* fx-gpuhist round 17: nonzero for a family whose colour buffer is X1R5G5B5 on a 15-bit mode, so that
+ * opengl32 may use it on a lease whose format is XRGB1555 (present.c gl_mesa_lease refuses that
+ * format for every family with RGB565 16-bit buffers, q3gl16). Only the Riva 128: the XFree86 nv
+ * driver runs the NV03 at depth 15 and the kernel's 3D session admits no other 16-bit mode. */
+int gl_module_family_555(uint32_t family);
 
 /* The DLL that serves a Gallium family ("ciukigl-r300.dll", ...), NULL for
  * the classic families and unknown numbers. */
@@ -122,6 +135,11 @@ int gl_module_device_window_present(const struct cm_device *);
 int gl_module_device_follow(struct cm_device *, const struct ciuki_w32_render3d_args *);
 void gl_module_device_state(const struct cm_device *, struct cm_device_status *);
 int gl_module_device_can_follow(const struct cm_device *);
+/* fx-gpuhist round 17: cm_flipped (ciuki_mesa.h: the swap already showed its frame, no PRESENT
+ * follows) is an optional export of a module: 1 from a module that says so, 0 from the others. It
+ * belongs to the selected module's own context type; the classic cm_flipped read through a foreign
+ * module's context was a hazard of the previous boundary. */
+int gl_module_flipped(struct cm_context *);
 
 #ifndef GL_MODULE_IMPLEMENTATION
 #define cm_platform_initialize gl_module_platform_initialize
@@ -148,5 +166,6 @@ int gl_module_device_can_follow(const struct cm_device *);
 #define cm_device_follow gl_module_device_follow
 #define cm_device_state gl_module_device_state
 #define cm_device_can_follow gl_module_device_can_follow
+#define cm_flipped gl_module_flipped
 #endif
 #endif

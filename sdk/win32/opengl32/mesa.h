@@ -27,6 +27,8 @@ void gl_mesa_window_swapping(struct gl_context *);
 /* fx-d3dsav round 5 (present.c): the window drawable's DRM_OPEN was refused
  * (ERROR, negative errno): the region goes back, the refusal is the reason. */
 void gl_mesa_window_refused(struct gl_context *, int error);
+/* fx-gpuhist round 17 (mesa.c): the display's family renders 5:5:5, so a XRGB1555 lease is usable. */
+int gl_mesa_lease_555_family(unsigned width, unsigned height);
 extern const char *gl_mesa_lease_refusal; /* fx-hlplay-gl: target, window, refused, size; fx-d3dsav round 5: window-open */
 extern int gl_mesa_lease_error;
 void gl_mesa_shutdown(void);
