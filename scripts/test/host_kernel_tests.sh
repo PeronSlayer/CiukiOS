@@ -1356,6 +1356,21 @@ clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
     "$root/tests/host/fs/test_writeback_drained.c" \
     -o "$out/fs/test_writeback_drained"
 "$out/fs/test_writeback_drained"
+# fx-quiesce2: a probe (test-selector) boot starts storage without the writer;
+# a probe's write gate starts it, so its write-behind is written and the
+# drained record is published as in ordinary boots (acc-t23 B10 downloads).
+clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
+    -ffunction-sections -fdata-sections -Wl,--gc-sections \
+    -DFS_HOST -D_POSIX_C_SOURCE=200809L -pthread \
+    -I "$root/src/kernel/include" -I "$root/src/kernel/fs" \
+    "$root/src/kernel/fs/fs_port.c" "$root/src/kernel/fs/blkreq.c" "$root/src/kernel/fs/cache.c" \
+    "$root/src/kernel/fs/partition.c" "$root/src/kernel/fs/path.c" "$root/src/kernel/fs/fat.c" \
+    "$root/src/kernel/fs/vfs.c" "$root/src/kernel/fs/fs_ro.c" "$root/src/kernel/fs/iso9660.c" \
+    "$root/src/kernel/fs/ntfs_fs.c" "$root/src/kernel/fs/ntfs_ro.c" "$root/src/kernel/fs/mount.c" \
+    "$root/src/kernel/drivers/blkpart.c" "$root/src/kernel/lib/fmt.c" \
+    "$root/tests/host/fs/test_probe_writer.c" \
+    -o "$out/fs/test_probe_writer"
+"$out/fs/test_probe_writer"
 # fx-ota: the update agent over interrupted media (staging, apply, rollback).
 # fx-reboot-busy: the reboot's end stage (proc/power_end.c) over the production
 # storage, namespace, credentials and update staging (a remote shell's reboot).

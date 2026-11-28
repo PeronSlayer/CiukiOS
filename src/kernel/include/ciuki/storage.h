@@ -182,6 +182,10 @@ struct storage {
     /* f9-01 Setup mode (cd-setup-plan.md 3.2/3.3): every ATA volume stays
      * read-only; C: is the boot CD's image view, D: its ISO 9660 tree. */
     bool setup_mode;
+    /* fx-quiesce2: a test-selector (probe) boot. Its writer starts when a
+     * probe opens a write gate and keeps the probe contract of no disk sink
+     * (black box, boot status, boot log) unless the probe opens one. */
+    bool probe_boot;
     unsigned boot_cd_slot;
     struct cdview boot_cd;
     struct storage_disk raw[STORAGE_DISKS];
@@ -419,7 +423,15 @@ uint64_t storage_disk_writes(struct storage *, unsigned disk); /* raw + volume s
 bool storage_volume_pagefile(const struct storage *, const struct fat_volume *);
 int storage_publish_locked(struct storage *, unsigned disk, unsigned drive,
                            const struct partition *, uint32_t *reasons);
+/* Starts the shared storage writer once (idempotent): f9-02 Setup
+ * publication, disk leases, resize, and (fx-quiesce2) a write gate opened
+ * on a boot that started read-only, as probe boots do. */
 int storage_writer_start(struct storage *);
+#ifdef FS_HOST
+/* fx-quiesce2: host harnesses that model the writer define this; without
+ * it storage_writer_start changes nothing (no task exists on the host). */
+int storage_host_writer_create(struct storage *) __attribute__((weak));
+#endif
 
 /* Production probe helpers: no hardware or records in these decisions. */
 bool storage_probe_readonly(const char *selector, unsigned length);

@@ -2742,6 +2742,16 @@ int storage_enable_write(struct storage *s, unsigned d)
     if (s->writer_error) return s->writer_error;
     if (v->error) return v->error;
     if (v->writes_before_gate) { v->refused++; return -FS_EROFS; }
+    /* fx-quiesce2 (acc-t23 B10 d4150b8e, beta-download-small/-chunked: no
+     * "[storage] writeback drained" record in any test-selector boot): a
+     * probe boot starts storage read-only without the writer (f9-01
+     * storage_start_policy), and a probe that opened this gate then wrote
+     * behind with nobody to write its debt, finish a deferred gate's census
+     * or publish the record. Windows 98's lazy writer serves every writable
+     * volume (Resource Kit ch. 10, VCACHE). As for disk leases (f9-02),
+     * reserve/start the writer before exposing a writable volume, so a
+     * failure publishes nothing. Idempotent: ordinary boots have it. */
+    if (!s->setup_mode) { int writer=storage_writer_start(s); if (writer) return writer; }
     /* Large fixed volumes publish their read-only header mount now. The
      * worker opens the write session only after the full integrity gate. */
     vfs_lock(&s->vfs,vfs_drive_mask(d));
@@ -2829,6 +2839,13 @@ int storage_activate_removable(struct storage *s, struct blkdev *dev)
             !v->error && v->read_gate && !v->writes_before_gate && !s->setup_mode && !s->writer_error;
         vfs_unlock(&s->vfs);
         if (!candidate) continue;
+        /* fx-quiesce2: a removable volume written behind needs the writer
+         * too (probe boots start without it); none, no writable volume. */
+        int writer=storage_writer_start(s);
+        if (writer) {
+            klog("[storage] removable drive=%c mode=ro reason=writer_unavailable result=%d",'A'+d,writer);
+            continue;
+        }
         vfs_lock(&s->vfs,vfs_drive_mask(d)); vfs_tag_locked(&s->vfs,"mount"); vfs_site_locked(&s->vfs,"mount");
         int e=-FS_ENOENT; bool dirty=false;
         if (v->present && v->part.parent==dev && v->fat.mounted) {
@@ -3198,8 +3215,9 @@ void storage_writer_progress(struct storage *s, const char *stage)
 {
     if (!s || s != system_storage) return;
     if (!strncmp(stage, "start", 6)) {
-        /* The stall poll's persistence runs on its own flusher (blackbox.c). */
-        if (blackbox_flusher_start) (void)blackbox_flusher_start();
+        /* The stall poll's persistence runs on its own flusher (blackbox.c).
+         * fx-quiesce2: a probe boot's writer opens no disk sink. */
+        if (blackbox_flusher_start && !s->probe_boot) (void)blackbox_flusher_start();
         __atomic_store_n(&writer_task, g_current, __ATOMIC_RELEASE);
     }
     else if (!strncmp(stage, "stop", 5)) __atomic_store_n(&writer_task, (struct task *)0, __ATOMIC_RELEASE);
@@ -3933,9 +3951,15 @@ static void storage_timer(void *arg)
          * or pagefile setup inside the final bounded integrity step. */
         storage_writer_progress(s,"boot-services");
         storage_boot_services_service(s);
-        bool log_due=bootlog_due((uint32_t)now);
+        /* fx-quiesce2: a probe boot's writer (started by a probe's write
+         * gate) keeps the probe contract: no black box, boot status or boot
+         * log writes from this task; a probe that activates the boot log
+         * drains it itself (f3-48 dos-conformance, f1 bootlog). */
+        bool sinks=!s->probe_boot;
+        bool log_due=sinks && bootlog_due((uint32_t)now);
         /* fx-testerlogs: diagnostic logging writes the raw black box every 250 ms (the writer's idle cadence). */
-        bool due = cache_writeback_due(&s->cache, now) || log_due || (uint32_t)(now-last_raw)>=(bootlog_diagnostic() ? 250u : 1000u);
+        bool due = sinks && (cache_writeback_due(&s->cache, now) || log_due ||
+                             (uint32_t)(now-last_raw)>=(bootlog_diagnostic() ? 250u : 1000u));
         if (due && !s->stopped) {
             /* Disk waits/writeback run on this P_DEVICE task, never on the
              * shared bounded work queue. fs_service/ATA yield within work. */
@@ -4023,6 +4047,7 @@ void storage_init(void)
     if (!e) e=cache_adaptive_enable(&s->cache,memory.zone[ZONE_NORMAL].usable);
     if (e) { klog("[storage] unavailable error=%d", e); return; }
     bool probe = (g_boot.flags & CBI_F_TEST_REQUEST) && storage_probe_readonly(g_boot.test_request, g_boot.test_request_len);
+    s->probe_boot = probe;   /* fx-quiesce2 */
     s->setup_mode = storage_setup_requested();
     storage_scandisk_policy(s,g_boot.flags,boot_option("autoscan=0"));
     struct storage_start_policy policy = storage_start_policy(probe, s->setup_mode);
@@ -4122,7 +4147,20 @@ void storage_init(void) { }
 bool storage_setup_requested(void) { return false; }
 void storage_setup_media(struct storage *s, struct ata_device *devices[STORAGE_DISKS]) { (void)s; (void)devices; }
 void storage_setup_records(struct ata_device *devices[STORAGE_DISKS]) { (void)devices; }
-int storage_writer_start(struct storage *s) { (void)s; return 0; }
+/* fx-quiesce2: the same reservation as the kernel's; the task is the
+ * harness's (storage_host_writer_create), and without one nothing changes. */
+int storage_writer_start(struct storage *s)
+{
+    if (!storage_host_writer_create || !s || s != system_storage) return 0;
+    vfs_lock(&s->vfs,0);
+    bool start = s->ready && !s->stopped && !s->cache.writer_online;
+    if (start) s->cache.writer_online = true;
+    vfs_unlock(&s->vfs);
+    if (!start) return 0;
+    int e = storage_host_writer_create(s);
+    if (e) { vfs_lock(&s->vfs,0); s->cache.writer_online = false; vfs_unlock(&s->vfs); }
+    return e;
+}
 #endif
 
 /* G29b: per-file exclusive maintenance; requests never borrow userspace
