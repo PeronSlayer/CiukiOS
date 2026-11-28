@@ -424,7 +424,7 @@ void *ldrm_dma_alloc_attrs(struct device *d, size_t size, dma_addr_t *handle, gf
     struct ldrm_run *r = run_alloc(order, limit);
     if (!r) {
         if (!(attrs & DMA_ATTR_NO_WARN) && order)
-            ldrm_record("[linuxdrm] dma_alloc_attrs: no contiguous run of %zu bytes", size);
+            ldrm_record("[linuxdrm] dma_alloc_attrs: no contiguous run of %lu bytes", (unsigned long)size);
         return NULL;
     }
     /* dma_alloc_wc: the CPU view write-combined where the platform can
@@ -518,15 +518,16 @@ void __iomem *ldrm_ioremap(resource_size_t addr, size_t size, int caching)
         } else if (maker == LDRM_IOMAP_OWNER) {
             v = d->owner.io_map(d->owner.io_ctx, b, (uint32_t)(addr - base), (uint32_t)size, caching);
             if (!v) {
-                ldrm_record("[linuxdrm] ioremap 0x%llx+0x%zx refused by the owner", (unsigned long long)addr, size);
+                ldrm_record("[linuxdrm] ioremap 0x%llx+0x%lx refused by the owner", (unsigned long long)addr,
+                            (unsigned long)size);
                 return NULL;
             }
         } else {
             int applied = LINUXDRM_CACHING_UC;
             v = caching == LINUXDRM_CACHING_CACHED ? NULL : (p->ioremap)(p->ctx, addr, (uint32_t)size, caching, &applied)   /* ioremap is a macro here */;
             if (!v) {
-                ldrm_record("[linuxdrm] ioremap 0x%llx+0x%zx (caching %d) refused by the platform",
-                            (unsigned long long)addr, size, caching);
+                ldrm_record("[linuxdrm] ioremap 0x%llx+0x%lx (caching %d) refused by the platform",
+                            (unsigned long long)addr, (unsigned long)size, caching);
                 return NULL;
             }
         }
@@ -535,7 +536,10 @@ void __iomem *ldrm_ioremap(resource_size_t addr, size_t size, int caching)
         mem.iomaps[slot].maker = (uint8_t)maker;
         return v;
     }
-    ldrm_record("[linuxdrm] ioremap 0x%llx+0x%zx refused: outside the owner's BARs", (unsigned long long)addr, size);
+    /* Sizes as %lx/%lu: every src/kernel literal stays in fmt.c's set
+     * (tests/host/test_klog_formats.py); ldrm_vsnprintf prints them the same. */
+    ldrm_record("[linuxdrm] ioremap 0x%llx+0x%lx refused: outside the owner's BARs", (unsigned long long)addr,
+                (unsigned long)size);
     return NULL;
 }
 

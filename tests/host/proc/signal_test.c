@@ -89,6 +89,7 @@ void crit_label(const char *section) { (void)section; }
 #define task_set_audio_class timing_task_set_audio_class
 #define task_set_share_group timing_task_set_share_group
 #define task_start timing_task_start
+#define task_frame_boost timing_task_frame_boost   /* fx-animsmooth: defined in the task.c slice too */
 #include <ciuki/work.h>
 static kwork_fn signal_work;
 static void *signal_work_arg;
@@ -102,6 +103,7 @@ void task_start(struct task *);
 #include <signal_scheduler.inc>
 #undef task_set_class
 #undef task_set_base
+#undef task_frame_boost
 #undef task_focus
 #undef task_input_delivered
 #undef task_device_deadline

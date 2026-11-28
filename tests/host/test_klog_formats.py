@@ -3,7 +3,8 @@
 1. tests/host/klog_format_test.c runs src/kernel/lib/fmt.c against the C
    library's snprintf (ASan/UBSan on).
 2. Every conversion specification in a string literal of src/kernel (comments
-   removed) is one fmt.c implements: flags '-' and '0', a width and a
+   removed) is one fmt.c implements: flags '-' and '0' ('#' with x/X only,
+   fx-integfix10 for fx-audioemu10k1's emuproc.c), a width and a
    precision (decimal or '*'), the l/ll length modifiers and s c d i u x X p %.
    A specification fmt.c does not implement prints itself and leaves its
    argument unconsumed, which shifts every later field of the record (the
@@ -25,6 +26,10 @@ SPEC = re.compile(r'%([-+ #0]*)(\*|\d+)?(?:\.(\*|\d*))?(hh|h|ll|l|z|j|t|L|q)?([A
 SUPPORTED_FLAGS = set('-0')
 SUPPORTED_LENGTH = {None, 'l', 'll'}
 SUPPORTED_CONVERSIONS = set('scdiuxXp%')
+# '#' is C11's alternative form only where fmt.c implements it (0x/0X on a
+# nonzero %x/%X); with any other conversion it stays unsupported.
+ALT_CONVERSIONS_FLAG = set('#')
+ALT_CONVERSIONS = set('xX')
 
 
 def literals(text):
@@ -65,7 +70,8 @@ def unsupported(literal):
         flags, _, _, length, conversion = m.groups()
         if conversion == '%' and m.group(0) == '%%':
             continue
-        if set(flags) - SUPPORTED_FLAGS or length not in SUPPORTED_LENGTH or \
+        allowed = SUPPORTED_FLAGS | (ALT_CONVERSIONS_FLAG if conversion in ALT_CONVERSIONS else set())
+        if set(flags) - allowed or length not in SUPPORTED_LENGTH or \
                 conversion not in SUPPORTED_CONVERSIONS:
             bad.append(m.group(0))
     return bad
@@ -85,7 +91,8 @@ class KlogFormatTests(unittest.TestCase):
 
     def test_scanner_finds_the_old_defect_class(self):
         self.assertEqual(unsupported('peer=%u:%.15s'), [])
-        self.assertEqual(unsupported('%zu %hu %lu %+d %#x %Lf'), ['%zu', '%hu', '%+d', '%#x', '%Lf'])
+        self.assertEqual(unsupported('%zu %hu %lu %+d %#x %Lf'), ['%zu', '%hu', '%+d', '%Lf'])
+        self.assertEqual(unsupported('%#X %#08x %#d %#u %#s %#p %#zx'), ['%#d', '%#u', '%#s', '%#p', '%#zx'])
         self.assertEqual(literals('a("x%u"); /* "%zu" */ // "%hu"\n b(\'"\', "y%s")'), [(1, 'x%u'), (2, 'y%s')])
 
     def test_every_kernel_format_is_implemented(self):

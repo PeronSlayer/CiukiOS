@@ -55,6 +55,18 @@ class PresenterTests(unittest.TestCase):
         # family's WGL host test runs the windowed case against that rule, and
         # the WGL tests' mirrored tables agree with the kernel's.
         import re
+        # The CiukiOS driver table is V/drm/drm.h's struct drm_driver. The
+        # Linux 6.1.100 units of the shared layer (fx-gpuplat round 2) see
+        # upstream's struct drm_driver under the same spelling (renamed
+        # drm_driver_linux by linuxdrm/include/ciuki_linuxdrm.h): i915's
+        # ciuki_i915_drm_driver (fx-i915) and vmwgfx's placeholder (fx-svga)
+        # are not tables of this rule. A designated table belongs to drm.h only
+        # when every field it names is a drm.h member; positional tables are
+        # drm.h tables, as before.
+        header=re.sub(r'/\*.*?\*/|//[^\n]*','',(ROOT/'src/kernel/drivers/video/drm/drm.h').read_text(),flags=re.S)
+        body=re.search(r'struct\s+drm_driver\s*\{(.*?)\};',header,flags=re.S).group(1)
+        members={m.group(1) for m in re.finditer(r'(\w+)\s*(?:\)\s*\(|;)',body)}
+        self.assertTrue({'id','open','present_window','control_ref','control_out'}<=members,members)
         def tables(path):
             text=re.sub(r'/\*.*?\*/|//[^\n]*','',path.read_text(),flags=re.S)
             for m in re.finditer(r'const\s+struct\s+drm_driver\s+(\w+)\s*=\s*\{',text):
@@ -68,6 +80,7 @@ class PresenterTests(unittest.TestCase):
                     else: cur+=ch
                 if cur.strip(): parts.append(cur.strip())
                 fields={p[1:].split('=',1)[0].strip():p.split('=',1)[1].strip() for p in parts if p.startswith('.')}
+                if fields and not set(fields)<=members: continue
                 value=fields.get('present_window') if fields else (parts[8] if len(parts)>8 else None)
                 yield m.group(1),value not in (None,'NULL','0')
         kernel={}
@@ -78,7 +91,11 @@ class PresenterTests(unittest.TestCase):
         tests={'i810':['mesa_i810_wgl_test.c'],'mach64':['mesa_mach64_wgl_test.c'],'matrox':['mesa_mga_wgl_test.c'],
                'nv2d':['mesa_nouveau_wgl_test.c','mesa_nouveau_wgl_kernel_test.c'],'radeon2d':['mesa_radeon_wgl_test.c'],
                'rage128':['mesa_r128_wgl_test.c'],'s3savage':['mesa_wgl_test.c'],'sis':['mesa_sis_wgl_test.c'],
-               'tdfx':['mesa_tdfx_wgl_test.c'],'unichrome':['mesa_unichrome_wgl_test.c']}
+               'tdfx':['mesa_tdfx_wgl_test.c'],'unichrome':['mesa_unichrome_wgl_test.c'],
+               # fx-gpuplat round 2: the shared layer's CiukiOS adapter
+               # (linuxdrm/adapter.c linuxdrm_ciuki_driver) serves every Linux
+               # module; fx-i915's WGL kernel test drives it, windowed case included.
+               'linuxdrm':['mesa_i915_wgl_kernel_test.c']}
         self.assertEqual(set(kernel),set(tests))
         for family,files in tests.items():
             for name in files:
@@ -93,13 +110,18 @@ class PresenterTests(unittest.TestCase):
         # sdk/mesa/driver.h); it must name exactly the kernel families that
         # present windows.
         adapters={'savage':'s3savage','mga':'matrox','i810':'i810','sis':'sis','unichrome':'unichrome','r128':'rage128',
-                  'radeon':'radeon2d','tdfx':'tdfx','mach64':'mach64','nouveau':'nv2d'}
+                  'radeon':'radeon2d','tdfx':'tdfx','mach64':'mach64','nouveau':'nv2d',
+                  'i915':'linuxdrm'}   # fx-i915: classic i915 over the layer's adapter
         mesa={}
         for folder in sorted((ROOT/'sdk/mesa/drivers').iterdir()):
             text=re.sub(r'/\*.*?\*/|//[^\n]*','',(folder/(folder.name+'.c')).read_text(),flags=re.S)
             m=re.search(r'const\s+struct\s+cm_driver\s+\w+\s*=\s*\{([^;]*)\};',text)
             fields=[f.strip() for f in m.group(1).split(',')]
-            mesa[folder.name]=len(fields)>12 and fields[12] not in ('0','')
+            named={f[1:].split('=',1)[0].strip():f.split('=',1)[1].strip() for f in fields if f.startswith('.')}
+            if named:   # designated (fx-i915's cm_i915_driver): the member by name
+                mesa[folder.name]=named.get('window_present','0') not in ('0','','NULL')
+            else:
+                mesa[folder.name]=len(fields)>12 and fields[12] not in ('0','')
         self.assertEqual(set(mesa),set(adapters))
         self.assertEqual({adapters[a] for a,w in mesa.items() if w},{k for k,(_,p) in kernel.items() if p},mesa)
         for name in ('mesa_wgl_test.c','mesa_window_refusal.h'):

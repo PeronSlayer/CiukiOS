@@ -886,6 +886,8 @@ static const struct cp_setting_name cp_setting_search[] = {
     {CP_INTERNET, "Always | Sempre"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_INTERNET, "Apply or cancel your Internet changes before opening Default Programs. | Applicare o annullare le modifiche alle impostazioni Internet prima di aprire Programmi predefiniti."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_INTERNET, "Apply or cancel your Internet changes before opening Desktop Web. | Applica o annulla le modifiche Internet prima di aprire Web sul desktop."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_INTERNET, "Automatic proxy configuration URL: | URL di configurazione automatica del proxy:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_INTERNET, "Automatically | Automaticamente"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_INTERNET, "Back | Indietro"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_INTERNET, "Background: | Sfondo:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_INTERNET, "Block these exact host names in every zone (separate with ;). | Blocca questi nomi host esatti in tutte le aree (separati da ;)."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
@@ -895,6 +897,7 @@ static const struct cp_setting_name cp_setting_search[] = {
     {CP_INTERNET, "Bypass proxy for local intranet addresses | Ignora il proxy per gli indirizzi della intranet locale"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_INTERNET, "COM port                 Baud                          Idle timeout (seconds) | Porta COM                Baud                          Timeout inattività (secondi)"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_INTERNET, "COM: 1..8; baud: 1..115200; idle: 0..86400 seconds. | COM: 1..8; baud: 1..115200; inattività: 0..86400 secondi."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_INTERNET, "Cache Settings... | Impostazioni cache..."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_INTERNET, "Cancel | Annulla"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_INTERNET, "Category settings kept. Choose Apply to save. | Impostazioni di categoria mantenute. Scegliere Applica per salvare."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_INTERNET, "Category | Categoria"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
@@ -907,8 +910,10 @@ static const struct cp_setting_name cp_setting_search[] = {
     {CP_INTERNET, "Certificates... | Certificati..."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_INTERNET, "Certification authority | Autorità di certificazione"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_INTERNET, "Changes are pending. Choose Apply to save. | Modifiche in sospeso. Scegliere Applica per salvarle."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_INTERNET, "Check for newer versions of stored pages: | Cerca versioni più recenti delle pagine memorizzate:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_INTERNET, "Check the Secure proxy address, its port and the exceptions. | Controllare l'indirizzo del proxy Protetto, la porta e le eccezioni."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_INTERNET, "Choose Apply on Internet Properties to save. | Scegliere Applica in Proprietà Internet per salvare."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_INTERNET, "Choose an absolute local folder path. | Scegliere un percorso assoluto per una cartella locale."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_INTERNET, "Choose the Web browser, e-mail program and music player CiukiOS uses by default. | Scegliere il browser Web, il programma di posta elettronica e il lettore musicale che CiukiOS utilizza per impostazione predefinita."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_INTERNET, "Choose the allowed categories and values. | Scegliere le categorie e i valori consentiti."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_INTERNET, "Clear History | Cancella cronologia"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
@@ -937,18 +942,22 @@ static const struct cp_setting_name cp_setting_search[] = {
     {CP_INTERNET, "Default search page (http or https) | Pagina di ricerca predefinita (http o https)"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_INTERNET, "Desktop Web could not be opened. | Impossibile aprire Web sul desktop."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_INTERNET, "Desktop Web... | Web sul desktop..."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_INTERNET, "Dial when a network connection is not present | Connetti se non è presente una connessione di rete"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_INTERNET, "Dial-Up Networking... | Accesso remoto..."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_INTERNET, "Dial-Up connection name: | Nome della connessione di accesso remoto:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_INTERNET, "Dial-up connected | Accesso remoto connesso"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_INTERNET, "Dialing | Composizione in corso"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_INTERNET, "Direct serial cable (no dial) | Cavo seriale diretto (senza composizione)"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_INTERNET, "Disconnect | Disconnetti"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_INTERNET, "Disconnected | Disconnesso"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_INTERNET, "Disk space to use (0 to 16 MB): | Spazio su disco da usare (da 0 a 16 MB):"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_INTERNET, "Do not use proxy server for addresses beginning with: | Non usare il server proxy per gli indirizzi che iniziano con:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_INTERNET, "Downloads | Download"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_INTERNET, "Enable RSACi content ratings | Attiva le classificazioni del contenuto RSACi"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_INTERNET, "Enable an action for each zone. Restricted sites take precedence. | Attivare un'azione per ciascuna area. I siti con restrizioni hanno la precedenza."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_INTERNET, "Enable software compression | Abilita compressione software"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_INTERNET, "Enter a COM number, baud and idle timeout. | Immettere numero COM, baud e timeout di inattività."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_INTERNET, "Enter a cache folder and a disk allowance from 0 to 16 MB. | Immettere una cartella per la cache e un limite di spazio su disco da 0 a 16 MB."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_INTERNET, "Enter an allowed minimum and maximum within the service scale. | Immettere un minimo e un massimo consentiti all'interno della scala del servizio."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_INTERNET, "Enter colors as #rrggbb, for example #0000ff. | Immettere i colori nel formato #rrggbb, ad esempio #0000ff."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_INTERNET, "Enter exact approved host names separated by semicolons. | Immettere i nomi host approvati esatti, separati da punto e virgola."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
@@ -957,11 +966,14 @@ static const struct cp_setting_name cp_setting_search[] = {
     {CP_INTERNET, "Enter valid category limits before leaving. | Immettere limiti di categoria validi prima di uscire."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_INTERNET, "Enter valid home, search, proxy, history and security settings. | Immettere impostazioni valide per pagina iniziale, ricerca, proxy, cronologia e protezione."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_INTERNET, "Enter valid limits within the service scale. | Immettere limiti validi all'interno della scala del servizio."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_INTERNET, "Every time the browser starts | A ogni avvio del browser"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_INTERNET, "Every visit to the page | A ogni visita alla pagina"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_INTERNET, "Export certificate | Esporta certificato"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_INTERNET, "Export... | Esporta..."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_INTERNET, "File Types / Open With... | Tipi di file / Apri con..."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_INTERNET, "File Types could not be opened. | Impossibile aprire Tipi di file."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_INTERNET, "File Types opened in Files. | Tipi di file aperto in File."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_INTERNET, "Folder (blank uses your browser profile): | Cartella (vuota per usare il profilo del browser):"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_INTERNET, "Fonts used for pages that do not specify their own. | Tipi di carattere usati per le pagine che non specificano i propri."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_INTERNET, "Fonts | Caratteri"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_INTERNET, "Fonts... | Caratteri..."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
@@ -999,7 +1011,6 @@ static const struct cp_setting_name cp_setting_search[] = {
     {CP_INTERNET, "It can authenticate secure websites for your account. | Potrà autenticare siti Web protetti per l'account."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_INTERNET, "Keep category settings | Mantieni impostazioni categoria"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_INTERNET, "LAN Settings... | Impostazioni LAN..."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_INTERNET, "LAN connection uses the proxy configured on General. | La connessione LAN usa il proxy configurato in Generale."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_INTERNET, "Language Preference | Preferenze lingua"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_INTERNET, "Language | Linguaggio"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_INTERNET, "Languages (for example it-IT, en-US): | Lingue (ad esempio it-IT, en-US):"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
@@ -1014,7 +1025,6 @@ static const struct cp_setting_name cp_setting_search[] = {
     {CP_INTERNET, "Maximum: | Massimo:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_INTERNET, "Medium | Medio"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_INTERNET, "Medium-low | Medio-bassa"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_INTERNET, "Memory cache (0 to 16 MB) | Cache in memoria (da 0 a 16 MB)"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_INTERNET, "Modem or cable | Modem o cavo"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_INTERNET, "Multimedia | Multimedia"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_INTERNET, "Name | Nome"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
@@ -1034,8 +1044,8 @@ static const struct cp_setting_name cp_setting_search[] = {
     {CP_INTERNET, "Prompt | Chiedi"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_INTERNET, "Proxy Settings | Impostazioni proxy"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_INTERNET, "Proxy host (blank connects directly), port | Host proxy (vuoto per la connessione diretta), porta"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_INTERNET, "Proxy password (leave unchanged to keep the saved password) | Password proxy (lasciare invariata per mantenere la password salvata)"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_INTERNET, "Proxy user name (Basic authentication) | Nome utente proxy (autenticazione di base)"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_INTERNET, "Proxy password | Password del proxy"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_INTERNET, "Proxy user name | Nome utente del proxy"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_INTERNET, "Publishers | Autori"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_INTERNET, "Rating service and category | Servizio di classificazione e categoria"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_INTERNET, "Ratings | Classificazioni"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
@@ -1076,6 +1086,8 @@ static const struct cp_setting_name cp_setting_search[] = {
     {CP_INTERNET, "Smallest | Molto piccolo"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_INTERNET, "Some Web sites offer content in several languages. List the languages you prefer, most preferred first. | Alcuni siti Web offrono contenuti in più lingue. Elencare le lingue preferite, a partire dalla preferita."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_INTERNET, "Submit forms | Invio moduli"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_INTERNET, "Temporary Internet Files (0 to 16 MB) | File temporanei Internet (da 0 a 16 MB)"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_INTERNET, "Temporary Internet Files | File temporanei Internet"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_INTERNET, "Text size: | Dimensioni testo:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_INTERNET, "Text: | Testo:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_INTERNET, "The Dial-Up service could not start. | Impossibile avviare il servizio Accesso remoto."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
@@ -1116,6 +1128,7 @@ static const struct cp_setting_name cp_setting_search[] = {
     {CP_INTERNET, "Visited links: | Collegamenti visitati:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_INTERNET, "Web and HTML file associations are shared with Files. | Le associazioni dei file Web e HTML sono condivise con File."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_INTERNET, "Web page font: | Carattere pagina Web:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_INTERNET, "Work Offline | Non in linea"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_INTERNET, "Working | Operazione in corso"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_INTERNET, "Your Internet settings were saved, but only administrators can change Content Advisor: that change was not saved. | Le impostazioni Internet sono state salvate, ma solo gli amministratori possono modificare Supervisore contenuto: questa modifica non è stata salvata."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_JOYSTICK, " - in use/unavailable |  - in uso/non disponibile"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
@@ -1614,7 +1627,9 @@ static const struct cp_setting_name cp_setting_search[] = {
     {CP_PERFORMANCE, "Configured: virtual memory disabled | Configurata: memoria virtuale disattivata"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_PERFORMANCE, "Desktop computer | Computer desktop"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_PERFORMANCE, "Disable virtual memory | Disattiva memoria virtuale"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_PERFORMANCE, "Disable write-behind caching for all drives | Disattiva la cache write-behind per tutte le unità"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_PERFORMANCE, "Disk Compression: | Compressione disco:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_PERFORMANCE, "Enable write-behind caching on all removable disk drives | Attiva la cache write-behind su tutte le unità disco rimovibili"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_PERFORMANCE, "Enter minimum and maximum sizes in KB. | Immettere le dimensioni minima e massima in KB."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_PERFORMANCE, "Enter one drive letter, C through Z. The drive must be a writable fixed FAT volume. | Immettere una lettera di unità da C a Z. L'unità deve essere un volume FAT fisso e scrivibile."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_PERFORMANCE, "File System Properties | Proprietà file system"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
@@ -1625,6 +1640,7 @@ static const struct cp_setting_name cp_setting_search[] = {
     {CP_PERFORMANCE, "Graphics | Grafica"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_PERFORMANCE, "Graphics... | Grafica..."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_PERFORMANCE, "Graphics: | Grafica:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_PERFORMANCE, "Hard Disk | Disco rigido"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_PERFORMANCE, "Hard disk (C..Z): | Disco rigido (C..Z):"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_PERFORMANCE, "Hardware acceleration | Accelerazione hardware"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_PERFORMANCE, "Let me specify my own settings | Specifica impostazioni personalizzate"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
@@ -1644,11 +1660,13 @@ static const struct cp_setting_name cp_setting_search[] = {
     {CP_PERFORMANCE, "Performance status | Stato delle prestazioni"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_PERFORMANCE, "Performance | Prestazioni"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_PERFORMANCE, "Read-ahead | Lettura anticipata"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_PERFORMANCE, "Removable Disk | Disco rimovibile"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_PERFORMANCE, "Restart required. Manual settings use the selected fixed FAT drive.\nDisabling virtual memory reduces available program memory. | Riavvio necessario. Le impostazioni manuali usano l'unità FAT fissa selezionata.\nLa disattivazione della memoria virtuale riduce la memoria disponibile per i programmi."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_PERFORMANCE, "Settings saved. Restart the computer for the changes to take effect. | Impostazioni salvate. Riavviare il computer per rendere effettive le modifiche."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_PERFORMANCE, "Settings saved. Restart the computer to apply them. | Impostazioni salvate. Riavviare il computer per applicarle."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_PERFORMANCE, "Settings | Impostazioni"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_PERFORMANCE, "System Resources: | Risorse di sistema:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_PERFORMANCE, "Troubleshooting | Risoluzione dei problemi"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_PERFORMANCE, "Typical role of this computer; read-ahead: None, 16, 32 or 64 KB. | Ruolo tipico del computer; lettura anticipata: Nessuna, 16, 32 o 64 KB."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_PERFORMANCE, "Unavailable | Non disponibile"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_PERFORMANCE, "Use 0 <= minimum <= maximum <= 1048576 KB; maximum must be at least 4 KB. | Usare 0 <= minimo <= massimo <= 1048576 KB; il massimo deve essere almeno 4 KB."}, /* l10n-ignore: bilingual index from marked source text; never displayed */

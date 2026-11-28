@@ -107,6 +107,10 @@ uint32_t pmm_alloc_contig(uint32_t pages)
     }
     return 0;
 }
+/* fx-netport2: netif_attach_isa asks the 24-bit DMA zone first for an ISA
+ * bus master (3c515). This fixture's RAM starts at HOST_PHYS = 16 MiB, above
+ * that zone: there is no low run, so the driver takes its NORMAL fallback. */
+uint32_t pmm_alloc_dma_run(uint32_t pages, uint32_t alignment) { (void)pages; (void)alignment; return 0; }
 void pmm_free(uint32_t phys)
 {
     unsigned i = (phys - HOST_PHYS) / PAGE_SIZE; CHECK(i < HOST_DMA_PAGES && allocated[i]);

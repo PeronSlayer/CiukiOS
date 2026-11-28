@@ -4,7 +4,6 @@ root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
 out="$root/build/host"
 mkdir -p "$out"
 source "$root/tests/host/runner.sh"
-host_run_group audio-symbol-namespace python3 -B -m unittest tests.host.audio.test_symbol_namespace
 emu10k1_units="$(python3 - "$root" <<'PYEMU'
 from pathlib import Path
 import runpy
@@ -14,6 +13,109 @@ print(' '.join(path.stem for path in recipe['sources']()))
 PYEMU
 )"
 read -r -a emu10k1_units <<< "$emu10k1_units"
+# The production driver units and their fixture seams that audio_test.c links
+# (fx-audiocrystal, fx-audioqual, fx-audiomore, fx-audiotrident,
+# fx-audioemu10k1, fx-audioroute). Every builder of audio_test.c takes them
+# from here: build_test below, and --objects for the Python builders
+# (tests/host/test_play_observer.py, tests/host/irq_work_replay.py,
+# tests/host/security/test_devices.py). Fills audio_objects.
+build_audio_objects() {
+ local objdir="$1"; shift
+ mkdir -p "$objdir"
+ local -a audioroute_objects=()
+ local audioroute_out="$objdir/audioroute"
+ mkdir -p "$audioroute_out"
+ python3 "$root/src/kernel/drivers/audioroute/build.py" "$audioroute_out/generated"
+ for unit in intel8x0 via82xx services codec native; do
+  clang -std=gnu17 -g -Wall -Wextra -Werror -fno-sanitize-recover=all "$@" \
+   -include "$root/tests/host/audio/crystal_shim.h" -I "$root/src/kernel/include" \
+   -I "$root/src/kernel/drivers/audioroute/compat" \
+   -DCIUKI_AUDIOROUTE_INTEL_SOURCE=\""$audioroute_out/generated/intel8x0.inc"\" \
+   -DCIUKI_AUDIOROUTE_VIA_SOURCE=\""$audioroute_out/generated/via82xx.inc"\" \
+   -c "$root/src/kernel/drivers/audioroute/$unit.c" -o "$audioroute_out/$unit.o"
+  audioroute_objects+=("$audioroute_out/$unit.o")
+ done
+ local -a crystal_objects=()
+ for unit in native port firmware cs4281 cs46xx probe dsp scb; do
+  clang -std=gnu17 -g -Wall -Wextra -Werror -fno-sanitize-recover=all "$@" \
+   -DFS_HOST -include "$root/tests/host/audio/crystal_shim.h" -I "$root/src/kernel/include" \
+   -I "$root/src/kernel/drivers/crystal/compat" \
+   -c "$root/src/kernel/drivers/crystal/$unit.c" -o "$objdir/crystal_$unit.o"
+  crystal_objects+=("$objdir/crystal_$unit.o")
+ done
+ clang -std=gnu17 -g -Wall -Wextra -Werror -fno-sanitize-recover=all "$@" \
+  -DFS_HOST -include "$root/tests/host/audio/crystal_shim.h" -I "$root/src/kernel/include" \
+  -I "$root/src/kernel/drivers/crystal/compat" \
+  -c "$root/tests/host/audio/crystal_test.c" -o "$objdir/crystal_test.o"
+ # fx-audioqual: the unmodified Linux Maestro3/Allegro unit over the same seam.
+ local -a maestro3_objects=()
+ for unit in native port firmware upstream; do
+  clang -std=gnu17 -g -Wall -Wextra -Werror -fno-sanitize-recover=all "$@" \
+   -DFS_HOST -include "$root/tests/host/audio/crystal_shim.h" -I "$root/src/kernel/include" \
+   -I "$root/src/kernel/drivers/maestro3/compat" \
+   -c "$root/src/kernel/drivers/maestro3/$unit.c" -o "$objdir/maestro3_$unit.o"
+  maestro3_objects+=("$objdir/maestro3_$unit.o")
+ done
+ clang -std=gnu17 -g -Wall -Wextra -Werror -fno-sanitize-recover=all "$@" \
+  -DFS_HOST -include "$root/tests/host/audio/crystal_shim.h" -I "$root/src/kernel/include" \
+  -I "$root/src/kernel/drivers/maestro3/compat" \
+  -c "$root/tests/host/audio/maestro3_test.c" -o "$objdir/maestro3_test.o"
+ local -a audiomore_objects=()
+ for unit in $(python3 -c "import runpy; print(' '.join(runpy.run_path('$root/src/kernel/drivers/audiomore/build.py')['UNITS']))"); do
+  clang -std=gnu17 -g -Wall -Wextra -Werror -fno-sanitize-recover=all "$@" \
+   -DFS_HOST -include "$root/tests/host/audio/crystal_shim.h" -I "$root/src/kernel/include" \
+   -I "$root/src/kernel/drivers/audiomore/compat" \
+   -c "$root/src/kernel/drivers/audiomore/$unit.c" -o "$objdir/audiomore_$unit.o"
+  audiomore_objects+=("$objdir/audiomore_$unit.o")
+ done
+ clang -std=gnu17 -g -Wall -Wextra -Werror -fno-sanitize-recover=all "$@" \
+  -DFS_HOST -include "$root/tests/host/audio/crystal_shim.h" -I "$root/src/kernel/include" \
+  -I "$root/src/kernel/drivers/audiomore/compat" \
+  -c "$root/tests/host/audio/audiomore_test.c" -o "$objdir/audiomore_test.o"
+ clang -std=gnu17 -g -Wall -Wextra -Werror -fno-sanitize-recover=all "$@" \
+  -DFS_HOST -include "$root/tests/host/audio/crystal_shim.h" -I "$root/src/kernel/include" \
+  -I "$root/src/kernel/drivers/audiomore/compat" \
+  -c "$root/tests/host/audio/awe_test.c" -o "$objdir/audiomore_awe_test.o"
+ local -a at_objects=()
+ for unit in native port trident trident_main trident_memory ens1370 ens1371 ak4531 util_mem; do
+  clang -std=gnu17 -g -Wall -Wextra -Werror -fno-sanitize-recover=all "$@" \
+   -DCIUKI_AT_HOST -include "$root/tests/host/audio/crystal_shim.h" -I "$root/src/kernel/include" \
+   -I "$root/src/kernel/drivers/audiotrident/compat" \
+   -c "$root/src/kernel/drivers/audiotrident/$unit.c" -o "$objdir/audiotrident_$unit.o"
+  at_objects+=("$objdir/audiotrident_$unit.o")
+ done
+ clang -std=gnu17 -g -Wall -Wextra -Werror -fno-sanitize-recover=all "$@" \
+  -DCIUKI_AT_HOST -include "$root/tests/host/audio/crystal_shim.h" -I "$root/src/kernel/include" \
+  -I "$root/src/kernel/drivers/audiotrident/compat" \
+  -c "$root/tests/host/audio/audiotrident_test.c" -o "$objdir/audiotrident_test.o"
+ local -a emu10k1_objects=()
+ for unit in "${emu10k1_units[@]}"; do
+  clang -std=gnu17 -g -Wall -Wextra -Werror -fno-sanitize-recover=all "$@" \
+   -DFS_HOST -DCIUKI_EMU_HOST -include "$root/tests/host/audio/crystal_shim.h" -I "$root/src/kernel/include" \
+   -I "$root/src/kernel/drivers/emu10k1/compat" \
+   -c "$root/src/kernel/drivers/emu10k1/$unit.c" -o "$objdir/emu10k1_$unit.o"
+  emu10k1_objects+=("$objdir/emu10k1_$unit.o")
+ done
+ clang -std=gnu17 -g -Wall -Wextra -Werror -fno-sanitize-recover=all "$@" \
+  -DFS_HOST -DCIUKI_EMU_HOST -include "$root/tests/host/audio/crystal_shim.h" -I "$root/src/kernel/include" \
+  -I "$root/src/kernel/drivers/emu10k1/compat" \
+  -c "$root/tests/host/audio/emu10k1_test.c" -o "$objdir/emu10k1_test.o"
+ audio_objects=("$objdir/crystal_test.o" "${crystal_objects[@]}" "$objdir/maestro3_test.o" "${maestro3_objects[@]}"
+  "$objdir/audiotrident_test.o" "${at_objects[@]}" "${audiomore_objects[@]}" "$objdir/audiomore_test.o"
+  "$objdir/audiomore_awe_test.o" "${audioroute_objects[@]}" "$objdir/emu10k1_test.o" "${emu10k1_objects[@]}")
+}
+# --objects <objdir> <list> <flags...>: build the driver objects with the
+# caller's flags into <objdir>, generate the AC97 upstream oracle
+# <objdir>/audioroute_ids.inc (audioroute_test.inc includes it) and write
+# one object path per line to <list>.
+if [[ ${1:-} == --objects ]]; then
+ objects_dir="$2"; objects_list="$3"; shift 3
+ build_audio_objects "$objects_dir" "$@"
+ python3 "$root/tests/host/audio/audioroute_upstream.py" "$objects_dir/audioroute_ids.inc" >/dev/null
+ printf '%s\n' "${audio_objects[@]}" > "$objects_list"
+ exit 0
+fi
+host_run_group audio-symbol-namespace python3 -B -m unittest tests.host.audio.test_symbol_namespace
 target_flags=(--target=i686-unknown-elf -march=pentiumpro -O2 -ffreestanding
  -fno-pic -fno-pie -fno-builtin -mno-sse -mno-sse2 -mno-mmx -mno-80387
  -fstack-protector-strong -mstack-protector-guard=global -mstack-alignment=4
@@ -35,84 +137,7 @@ for header in audio.h display.h font.h registry.h devices.h; do
 done
 build_test() {
  local binary="$1"; shift
- local -a audioroute_objects=()
- local audioroute_out="$out/audioroute"
- mkdir -p "$audioroute_out"
- python3 "$root/src/kernel/drivers/audioroute/build.py" "$audioroute_out/generated"
- for unit in intel8x0 via82xx services codec native; do
-  clang -std=gnu17 -g -Wall -Wextra -Werror -fno-sanitize-recover=all "$@" \
-   -include "$root/tests/host/audio/crystal_shim.h" -I "$root/src/kernel/include" \
-   -I "$root/src/kernel/drivers/audioroute/compat" \
-   -DCIUKI_AUDIOROUTE_INTEL_SOURCE=\""$audioroute_out/generated/intel8x0.inc"\" \
-   -DCIUKI_AUDIOROUTE_VIA_SOURCE=\""$audioroute_out/generated/via82xx.inc"\" \
-   -c "$root/src/kernel/drivers/audioroute/$unit.c" -o "$audioroute_out/$unit.o"
-  audioroute_objects+=("$audioroute_out/$unit.o")
- done
- local -a crystal_objects=()
- for unit in native port firmware cs4281 cs46xx probe dsp scb; do
-  clang -std=gnu17 -g -Wall -Wextra -Werror -fno-sanitize-recover=all "$@" \
-   -DFS_HOST -include "$root/tests/host/audio/crystal_shim.h" -I "$root/src/kernel/include" \
-   -I "$root/src/kernel/drivers/crystal/compat" \
-   -c "$root/src/kernel/drivers/crystal/$unit.c" -o "$out/crystal_$unit.o"
-  crystal_objects+=("$out/crystal_$unit.o")
- done
- clang -std=gnu17 -g -Wall -Wextra -Werror -fno-sanitize-recover=all "$@" \
-  -DFS_HOST -include "$root/tests/host/audio/crystal_shim.h" -I "$root/src/kernel/include" \
-  -I "$root/src/kernel/drivers/crystal/compat" \
-  -c "$root/tests/host/audio/crystal_test.c" -o "$out/crystal_test.o"
- # fx-audioqual: the unmodified Linux Maestro3/Allegro unit over the same seam.
- local -a maestro3_objects=()
- for unit in native port firmware upstream; do
-  clang -std=gnu17 -g -Wall -Wextra -Werror -fno-sanitize-recover=all "$@" \
-   -DFS_HOST -include "$root/tests/host/audio/crystal_shim.h" -I "$root/src/kernel/include" \
-   -I "$root/src/kernel/drivers/maestro3/compat" \
-   -c "$root/src/kernel/drivers/maestro3/$unit.c" -o "$out/maestro3_$unit.o"
-  maestro3_objects+=("$out/maestro3_$unit.o")
- done
- clang -std=gnu17 -g -Wall -Wextra -Werror -fno-sanitize-recover=all "$@" \
-  -DFS_HOST -include "$root/tests/host/audio/crystal_shim.h" -I "$root/src/kernel/include" \
-  -I "$root/src/kernel/drivers/maestro3/compat" \
-  -c "$root/tests/host/audio/maestro3_test.c" -o "$out/maestro3_test.o"
- local -a audiomore_objects=()
- for unit in $(python3 -c "import runpy; print(' '.join(runpy.run_path('$root/src/kernel/drivers/audiomore/build.py')['UNITS']))"); do
-  clang -std=gnu17 -g -Wall -Wextra -Werror -fno-sanitize-recover=all "$@" \
-   -DFS_HOST -include "$root/tests/host/audio/crystal_shim.h" -I "$root/src/kernel/include" \
-   -I "$root/src/kernel/drivers/audiomore/compat" \
-   -c "$root/src/kernel/drivers/audiomore/$unit.c" -o "$out/audiomore_$unit.o"
-  audiomore_objects+=("$out/audiomore_$unit.o")
- done
- clang -std=gnu17 -g -Wall -Wextra -Werror -fno-sanitize-recover=all "$@" \
-  -DFS_HOST -include "$root/tests/host/audio/crystal_shim.h" -I "$root/src/kernel/include" \
-  -I "$root/src/kernel/drivers/audiomore/compat" \
-  -c "$root/tests/host/audio/audiomore_test.c" -o "$out/audiomore_test.o"
- clang -std=gnu17 -g -Wall -Wextra -Werror -fno-sanitize-recover=all "$@" \
-  -DFS_HOST -include "$root/tests/host/audio/crystal_shim.h" -I "$root/src/kernel/include" \
-  -I "$root/src/kernel/drivers/audiomore/compat" \
-  -c "$root/tests/host/audio/awe_test.c" -o "$out/audiomore_awe_test.o"
- local -a at_objects=()
- for unit in native port trident trident_main trident_memory ens1370 ens1371 ak4531 util_mem; do
-  clang -std=gnu17 -g -Wall -Wextra -Werror -fno-sanitize-recover=all "$@" \
-   -DCIUKI_AT_HOST -include "$root/tests/host/audio/crystal_shim.h" -I "$root/src/kernel/include" \
-   -I "$root/src/kernel/drivers/audiotrident/compat" \
-   -c "$root/src/kernel/drivers/audiotrident/$unit.c" -o "$out/audiotrident_$unit.o"
-  at_objects+=("$out/audiotrident_$unit.o")
- done
- clang -std=gnu17 -g -Wall -Wextra -Werror -fno-sanitize-recover=all "$@" \
-  -DCIUKI_AT_HOST -include "$root/tests/host/audio/crystal_shim.h" -I "$root/src/kernel/include" \
-  -I "$root/src/kernel/drivers/audiotrident/compat" \
-  -c "$root/tests/host/audio/audiotrident_test.c" -o "$out/audiotrident_test.o"
- local -a emu10k1_objects=()
- for unit in "${emu10k1_units[@]}"; do
-  clang -std=gnu17 -g -Wall -Wextra -Werror -fno-sanitize-recover=all "$@" \
-   -DFS_HOST -DCIUKI_EMU_HOST -include "$root/tests/host/audio/crystal_shim.h" -I "$root/src/kernel/include" \
-   -I "$root/src/kernel/drivers/emu10k1/compat" \
-   -c "$root/src/kernel/drivers/emu10k1/$unit.c" -o "$out/emu10k1_$unit.o"
-  emu10k1_objects+=("$out/emu10k1_$unit.o")
- done
- clang -std=gnu17 -g -Wall -Wextra -Werror -fno-sanitize-recover=all "$@" \
-  -DFS_HOST -DCIUKI_EMU_HOST -include "$root/tests/host/audio/crystal_shim.h" -I "$root/src/kernel/include" \
-  -I "$root/src/kernel/drivers/emu10k1/compat" \
-  -c "$root/tests/host/audio/emu10k1_test.c" -o "$out/emu10k1_test.o"
+ build_audio_objects "$out" "$@"
  clang -std=c17 -g -Wall -Wextra -Werror "$@" \
  -include "$root/apps/desktop/master_registry.h" -c "$root/sdk/libreg/transport.c" -o "$out/audio_preference_transport.o"
  clang -std=c17 -g -Wall -Wextra -Werror -Wno-macro-redefined "$@" \
@@ -122,7 +147,7 @@ build_test() {
  -ffunction-sections -fdata-sections -Wl,--gc-sections,--wrap=fs_lock_acquired \
  -DFS_HOST -DCIUKI_DEVICE_PREFERENCES_TEST -D_POSIX_C_SOURCE=200809L -pthread -I "$out" -I "$root/src/kernel/include" -I "$root/src/kernel/fs" -I "$pref_include" \
  "$root/apps/desktop/settings_io.c" "$out/audio_preference_store.o" "$out/audio_preference_transport.o" \
- "$root/tests/host/audio/audio_test.c" "$out/crystal_test.o" "${crystal_objects[@]}" "$out/maestro3_test.o" "${maestro3_objects[@]}" "$out/audiotrident_test.o" "${at_objects[@]}" "${audiomore_objects[@]}" "$out/audiomore_test.o" "$out/audiomore_awe_test.o" "${audioroute_objects[@]}" "$out/emu10k1_test.o" "${emu10k1_objects[@]}" "$root/tests/host/proc/signal_legacy.c" \
+ "$root/tests/host/audio/audio_test.c" "${audio_objects[@]}" "$root/tests/host/proc/signal_legacy.c" \
  "$root/src/kernel/audio/registry_master.c" \
  "$root/src/kernel/audio/midi.c" "$root/src/kernel/audio/midi_service.c" "$root/src/kernel/audio/opl3.c" \
  "$root/src/kernel/lib/sha256.c" \

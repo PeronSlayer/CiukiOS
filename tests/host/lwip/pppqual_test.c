@@ -26,6 +26,7 @@
 #include <sys/random.h>
 #include <ciuki/com.h>
 #include <ciuki/security.h>
+#include <ciuki/boot_buffers.h>   /* lwip_buffers_reserve (fx-bootmap3) */
 #include "lwip/tcpip.h"
 #include "lwip/api.h"
 #include "lwip/netif.h"
@@ -169,6 +170,8 @@ int main(int argc,char **argv)
             vpn_flag=CIUKI_DUN_VPN;
         }
     }
+    /* fx-bootmap3: kmain reserves the lwIP pools and sync backing before any semaphore or the workspace. */
+    assert(!lwip_buffers_reserve());
     assert(sys_sem_new(&initialized,0)==ERR_OK);assert(!cu_workspace_init());tcpip_init(ready,NULL);
     assert(sys_arch_sem_wait(&initialized,2000)!=SYS_ARCH_TIMEOUT);sys_sem_free(&initialized);assert(!net_dialup_init());
     if(lan_fd>=0) {assert(tcpip_callback_wait(lan_setup,NULL)==ERR_OK);sys_thread_new("lan",lan_reader,NULL,16384,0);}
