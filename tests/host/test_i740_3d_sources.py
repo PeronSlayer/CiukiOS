@@ -103,7 +103,11 @@ class I740ThreeDCensus(unittest.TestCase):
         text = json.dumps(family).lower()
         for needle in ('round 17', '290617', 'exact-chip', 'instruction', 'i740-3d-commands.md', 'lp_fifo'):
             self.assertIn(needle, text)
-        self.assertEqual(family['functions']['opengl']['tier'], 'absent')
+        # fx-i740 round 3: renderer, verifier, owner wiring, DRM id 19 and the WGL module exist with
+        # host-model evidence only: partial, never implemented without exact-chip evidence.
+        self.assertEqual(family['functions']['opengl']['tier'], 'partial')
+        for needle in ('id 19', 'ciukigl-i740', 'batch', 'agp'):
+            self.assertIn(needle, text)
 
 
 if __name__ == '__main__':

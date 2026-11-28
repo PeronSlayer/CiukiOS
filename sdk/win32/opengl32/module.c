@@ -88,6 +88,7 @@ const char *gl_module_dll(uint32_t family) {
     case GL_MODULE_FAMILY_SVGA: return "ciukigl-svga.dll";
     case GL_MODULE_FAMILY_I915: return "ciukigl-i915.dll";
     case GL_MODULE_FAMILY_SOFTPIPE: return "ciukigl-softpipe.dll";
+    case GL_MODULE_FAMILY_I740: return "ciukigl-i740.dll";
     default: return 0;
     }
 }

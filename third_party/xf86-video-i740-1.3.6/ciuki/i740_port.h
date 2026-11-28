@@ -15,6 +15,7 @@ int i740_port_suspend(struct xddx *);
 bool i740_port_suspended(const struct xddx *);
 int i740_port_resume(struct xddx *);
 unsigned i740_port_capabilities(const struct xddx *);
+uint32_t i740_port_offscreen_end(const struct xddx *);
 int i740_port_sync(struct xddx *);
 int i740_port_fill(struct xddx *, int, int, int, int, uint32_t);
 int i740_port_copy(struct xddx *, int, int, int, int, int, int);

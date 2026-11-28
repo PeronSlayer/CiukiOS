@@ -23,6 +23,10 @@ Inputs (retrieved 2026-11-28 from the shot.org mirror of Intel's driver archive,
 | `pv3_2w.exe` (PV3.2, 1998-12) | `0463706f1252d65556b3d051b8df0817e371e50456f9f69d7fd252ae8c059a59` | cross-check (same file set) |
 | `21WIN9X.exe` (PV2.1, 1998-08) | `3dbe7ea522b9ba09d240730734c23d18b65de897a8163a4338bcb1cb97d5b136` | cross-check |
 | `20_WINNT.exe` (NT 4.0 PV2.0) | `712b5b692b2690cbbc6089e8f55575a7976bc1026977d7113a16c28f903eb0b0` | not used yet |
+| `PV40V_9x.exe` (PV4.0 variant) | `abf8dbed46e0b2972f1dfd217c5521602cca76e0452e8a7640d1ec195f7a8d95` | round 3: INF device list |
+| `pv30w_nt.exe` (NT 4.0 PV3.0) | `3b190b5ad802bd94760ef535b5d91c7e37dbe51fd0b8a4c5db7e988c6a223d3d` | round 3: INF device list |
+| `740_PV1_5_Win9x.exe` (PV1.5) | `b4d8bb35beb931f37af2e6b70918e76ff236ba61de8cda9b95ba4b26b3743a6f` | round 3: INF device list |
+| `win2k10.exe` (Windows 2000 1.0) | `f7c8d09f3b415dda21979f97cdd4b932a1066cdb477fa2422b23ad6c63377155` | round 3: INF device list |
 
 Files of PV4.0 that matter (SHA-256 of the extracted members):
 
@@ -31,6 +35,9 @@ Files of PV4.0 that matter (SHA-256 of the extracted members):
 | `gfxglicd.dll` | OpenGL ICD (SGI sample-implementation core, `Drv*` exports) | `5be1f70ad96290a4f9106caae3cc3c4750bfe31f1f860d39313206fe3fb693d8` |
 | `gfxgldev.dll` | i740 "Raster" layer: builds every 3D instruction (`RasterCreateContext` ...) | `5f210bf0e360e5d17924603617e54dfca7b8f3a3030e5c004b6434240cc83d0a` |
 | `gfxdd32.dll` | DirectDraw/Direct3D HAL; owns the DMA buffers (`__glDrv*` exports) | `3d7bd375fbb4674c70ebdd180c3d89feb4464708e84f4f009a526bac93cd20d9` |
+| `GFX.vxd` | kernel driver; allocates the DMA blocks (round 3) | `736634cc6f02fb38d0919ebd2106a62293d6d435d0eb034f36b3d01f43c6a4cd` |
+| `gfx.inf` | installation; device list (round 3) | `c507473f11fb4eb81324a1947e16810cb8ad4108087404866f265ff002539bf5` |
+| `readme.txt` | system requirements (round 3) | `5d0c9f304d9fe81eb73289d0e1526dc7ea4289ab03829bde072c7b6cad61ea96` |
 
 Dynamic analysis: `tests/host/i740_vendor/` is an i386 PE loader with Win32 shims (Windows 98
 `GetVersion`, TLS at TEB+0x88, `GetpWin16Lock`/`_EnterSysLevel`/`_LeaveSysLevel` by KERNEL32
@@ -61,7 +68,24 @@ of the three DLLs; addresses below are image-base virtual addresses (`gfxgldev` 
 - Textures live in AGP memory obtained with `__glDrvAgpAlloc(ctx, size, &bus)`; texture addresses
   in instructions are AGP bus addresses (C:texture).
 
-CiukiOS does not use the batch-buffer path (see "Execution in CiukiOS").
+- Where the DMA buffers live (fx-i740 round 3): `gfxdd32` takes them in 128 KiB blocks
+  (D:B00EDE18, `0x20000`) from `\\.\GFX` (GFX.vxd) through `DeviceIoControl` code `0x0A`
+  (D:B00BD580; code `0x0D` frees, D:B00BD620), which returns the block's linear address and its
+  physical address (stored at block + `0x1FFF8`, D:B00EDE33); the 8 KiB buffers are carved from the
+  block (D:B01071F4..B0107233, step `0x2000`). The only physically contiguous allocation in GFX.vxd
+  is `_PageAllocate(n, PG_SYS, 0, 0, 0, maxPhys 0x100000, &phys, PAGEZEROINIT | PAGEUSEALIGN |
+  PAGECONTIG | PAGEFIXED)` (GFX.vxd file offset 0x556B..0x5583, VMM service `0x00010053`):
+  batch buffers are fixed, contiguous **system** pages fetched by physical address, not AGP memory.
+  Each block starts with a store-dword instruction (D:B00EDDDE).
+- Driver coverage (fx-i740 round 3): every Intel package retrieved (PV1.5, PV2.1, PV3.2, PV4.0,
+  PV4.0V for Windows 9x; NT 4.0 PV2.0 and PV3.0; Windows 2000 1.0) binds only `PCI\VEN_8086&DEV_7800`
+  in its INF (`gfx.inf`/`gfxw.inf`/`i740nt5.inf`), and the PV4.0 readme requires a 440LX/BX/GX-class
+  AGPset. The PCI boards (8086:00d1, e.g. Real3D StarFighter PCI) are not driven by Intel's driver:
+  their board vendor put on-card texture memory behind its own PCI-to-AGP bridge so that the i740,
+  which textures only from AGP memory, finds it there (Microprocessor Report 12(2), 1998-02-16,
+  https://www.cecs.uci.edu/~papers/mpr/MPR/19980216/120201.pdf; https://vintage3d.org/i740.php).
+
+CiukiOS uses the same batch-buffer path (see "Execution in CiukiOS").
 
 ## Instruction header
 
@@ -190,18 +214,43 @@ DirectDraw blit back to front (C:swap), i.e. the display owner's 2D copy.
 
 ## Execution in CiukiOS
 
-The CiukiOS i740 owner does not hand the chip AGP batch buffers: it copies a verified stream and
-writes it through the LP FIFO window (`LP_FIFO` 0x1000, depth 16, `LP_FIFO_COUNT` 0x3040 as the
-XFree86 `WAIT_LP_FIFO`), the path the 2D owner already uses for the same 12-dword 2D packet. Clients
-may not send client 4 instructions other than the flush; the kernel emits none either. Texture
-addresses in a client stream must lie in the texture range the owner grants.
+fx-i740 round 3 (lead decision 1: copy the working sequence). The CiukiOS i740 owner
+(`src/kernel/drivers/video/i740/owner.c`, `i740_3d_owner.c`, `i740_3d_exec.c`) copies the client's
+stream once, verifies it whole, and lays it out as Intel's driver does: chained 8 KiB batch buffers
+in one 128 KiB run of contiguous, pinned system pages (`pmm_alloc_contig`, `mm_pin`), each buffer
+holding whole instructions and ending with the vendor's tail (a NOP to an odd count, one more NOP,
+`0x80020000 | (q-1)` on a qword boundary, the next buffer's bus address; `q = (n+4)/2` for `n`
+instruction dwords). The last buffer ends with the kernel's pipeline flush and the store-dword
+fence `0x80000001, fence address, sequence`, padded to a qword. The kernel writes the first batch
+instruction and its address into `LP_FIFO` after the XFree86 `WAIT_LP_FIFO(2)` rule, after the CPU
+cache write-back (`wbinvd`, as `i810_dma_publish` and Linux `flush_agp_cache`), then waits for the
+fence (cache written back before each read) and for the DDX's idle proof, within a 1 s budget; a
+miss quarantines the engine. A single instruction is limited to 2044 dwords (one buffer less its
+tail; the verifier refuses longer ones). Clients never send client 4 words other than the flush;
+every batch, chain and fence word is the kernel's.
+
+Textures live in an AGP range of 8 MiB (at most half the aperture) that the owner allocates and
+binds through the agpgart port (`ciuki_agp_drm_alloc`/`bind`, the bridge brought up with the i740
+as requester, AGP 1x, under the same `display3d.cfg` agp switch the Savage port follows); the
+client's uploads reach it only through the kernel (`CIUKI_DRM_AGP_TEXTURE`, `ciuki_agp_write`).
+Without a range (switch off, bring-up refused, or a PCI board) the session has no texture range and
+the verifier refuses every texture record, so the renderer draws textured state through its
+software fallback.
+
+The 3D planes start at the first page above everything the 2D owner uses (`i740_port_offscreen_end`:
+the scanout, the DDX's cursor and overlay area, every framebuffer-manager allocation), so the
+session never overlaps the DDX's own video memory.
 
 ## Exact-chip items
 
-1. 3D client words written directly to `LP_FIFO` execute as they do from a batch buffer (the vendor
-   path always uses DMA). Needed by the CiukiOS executor.
-2. Whether textures may live in local memory (the vendor driver uses AGP only; the PCI i740 boards
-   and CiukiOS without an AGP GART need local textures). Address-space bit or range unknown.
+1. The kernel's batch chain in contiguous system pages runs and stores its fence as the vendor's
+   does: whether the i740's batch fetch and its fence store are snooped by the host bridge (CiukiOS
+   writes the caches back before the kick and before each fence read), and the AGP mode (CiukiOS
+   enables 1x).
+2. PCI i740 boards (8086:00d1): the address window of the on-card texture memory behind the board's
+   own PCI-to-AGP bridge, and how that bridge is set up. No public document describes it and
+   agpgart has no driver for it; such sessions run without a texture range. Only the board vendor's
+   driver or documentation (e.g. Real3D's StarFighter PCI driver) could settle it.
 3. Meanings of registers 01, 02, 08, 0B, 0C, 14, 17, 1B..1F, 20..26 (emitted at their defaults).
 4. Alpha reference low three bits; colour-buffer `info` bit 26; texture `format` bit 8.
 5. Behaviour on a malformed instruction (`INST_PARSER_ERROR` in IIR) and how to recover.

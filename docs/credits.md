@@ -76,7 +76,7 @@ Status: **image** is installed in the image, **build only** is used to build or 
 | libdrm headers | 2.4.134 | MIT | `third_party/libdrm-headers/NOTICE.txt` | image |
 | libdrm_nouveau | 2.4.33 | MIT | `third_party/libdrm-nouveau/NOTICE.txt` | image |
 | Mesa DRI drivers and headers | 7.11.2 | MIT; GPL-3.0+ exception | `third_party/mesa-7.11.2/NOTICE.txt` | image |
-| Mesa historical DRI clients | 6.5.3 | MIT; per-driver notices | `third_party/mesa-6.5.3-historical/NOTICE.txt` | build only |
+| Mesa historical DRI clients | 6.5.3 | MIT; per-driver notices | `third_party/mesa-6.5.3-historical/NOTICE.txt` | image |
 | Historical DRI protocol headers | 6.5.3 | MIT; per-file notices | `third_party/mesa-6.5.3-historical/NOTICE.txt` | image |
 | Historical S3 ViRGE DRM | b41983cae938 | Author-only; core MIT | `third_party/historical-dri1-drm/s3v/NOTICE.txt` | image |
 | Historical Trident DRM | 774076fdf655 | MIT-style | `third_party/historical-dri1-drm/trident/NOTICE.txt` | source only |

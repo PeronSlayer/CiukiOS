@@ -81,6 +81,9 @@ def main():
     # fx-voodoo12 round 4: the Voodoo Graphics/Voodoo2 GL modules and Glide
     # DLLs (build/apps/win32/voodoo, cached on their inputs; not builtins).
     load("win32_voodoo", ROOT / "scripts/win32/voodoo.py").build()
+    # fx-i740 round 3: the Intel740 GL module (DRM family 19; build/apps/win32/i740,
+    # cached on its inputs; not a builtin).
+    load("win32_i740", ROOT / "scripts/win32/i740.py").build()
     load("apps_w32srv_build", ROOT / "apps/w32srv/build_w32srv.py").build()
     load("apps_netsurf_build", ROOT / "sdk/netsurf/build.py").build()
     load("apps_accounts_build", ROOT / "apps/accounts/build_accounts.py").build()

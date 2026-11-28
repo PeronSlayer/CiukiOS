@@ -689,6 +689,18 @@ void i740_destroy_context(GLcontext *ctx)
     FREE(c);
 }
 
+void i740_context_lost(GLcontext *ctx)
+{
+    struct i740_context *c = I740_CONTEXT(ctx);
+    c->emit.n = 0;              /* nothing of the old session is resubmitted */
+    c->emit.overflow = 0;
+    c->hw_known = GL_FALSE;
+    c->buffers_sent = GL_FALSE;
+    c->stats.error = 0;
+}
+
+unsigned i740_fallback_reasons(GLcontext *ctx) { return I740_CONTEXT(ctx)->fallback_reasons; }
+
 void i740_get_stats(GLcontext *ctx, struct i740_stats *out)
 {
     *out = I740_CONTEXT(ctx)->stats;

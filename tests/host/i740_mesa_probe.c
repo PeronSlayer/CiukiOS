@@ -21,6 +21,11 @@
 #include "vbo/vbo.h"
 #include "drivers/common/driverfuncs.h"
 #include "i740_3d_model.h"
+#ifdef I740_PROBE_LOADER
+#include "device.h"
+#include "ciuki_mesa.h"
+#include "i740_wire.h"
+#endif
 
 enum { W = 320, H = 200, PITCH = 640, LOCAL = 2u << 20, TEXBUS = 0x10000000u, TEXBYTES = 1u << 20 };
 static struct i740_3d_binding bind;
@@ -86,6 +91,17 @@ static void setup(void)
     _mesa_add_depth_renderbuffer(NULL, fb, 16);
     _mesa_resize_framebuffer(ctx, fb, W, H);
     _mesa_make_current(ctx, fb, fb);
+}
+
+#ifdef I740_PROBE_LOADER
+static struct cm_context *loader_gl;   /* the loader phase's context (cm_swap) */
+#endif
+static void swap_now(void)
+{
+#ifdef I740_PROBE_LOADER
+    if (loader_gl) { CHECK(cm_swap(loader_gl) == 0); return; }
+#endif
+    i740_swap_buffers(ctx);
 }
 
 static void ortho(void)
@@ -193,7 +209,7 @@ static void scene_features(void)
     glBegin(GL_POINTS);
     glColor3f(0, 1, 1); glVertex2f(5.5f, 5.5f);
     glEnd();
-    if (!software_pass) i740_swap_buffers(ctx);
+    if (!software_pass) swap_now();
     glFinish();
     glDeleteTextures(1, &tex);
 }
@@ -260,6 +276,117 @@ static void compare_with_software(void (*scene)(void), uint32_t hw_base, const c
     _mesa_make_current(ctx, fb, fb);
 }
 
+
+#ifdef I740_PROBE_LOADER
+/* ---- fx-i740 round 3: the DRI bootstrap and the DRM wire -----------------
+ * The same GL programs through the module's boundary (i740_module.c cm_*),
+ * the DRI loader (i740_dri.c, cm_driver 19) and the shared copied device
+ * (sdk/mesa/device.c), whose requests reach this fake kernel: DRM QUERY/OPEN
+ * answer the layout the kernel frontend reports (i740_3d_drm.c fill_info),
+ * CONTROL SUBMIT goes through the kernel verifier and the chip model, UPLOAD
+ * into CIUKI_DRM_AGP_TEXTURE lands in the model's AGP range, and the span
+ * planes travel as packed rows (CIUKI_DRM_READ/UPLOAD of FRONT/BACK/DEPTH). */
+static unsigned wire_controls, wire_idles, wire_uploads, wire_reads, wire_writes, wire_presents, wire_opens, wire_closes;
+static int wire(void *opaque, struct ciuki_w32_render3d_args *a, void *data)
+{
+    (void)opaque;
+    switch (a->kind) {
+    case CIUKI_DRM_QUERY: case CIUKI_DRM_OPEN: {
+        struct ciuki_drm_info *i = data;
+        if (a->bytes != sizeof(*i) || a->width != W || a->height != H) return -95;
+        *i = (struct ciuki_drm_info){.version = CIUKI_DRM_VERSION, .driver = CM_I740_DRIVER_ID, .chipset = CM_I740_CHIPSET,
+            .generation = a->generation, .width = W, .height = H, .color_bits = 16, .depth_bits = 16,
+            .heap_first = bind.back, .heap_bytes = bind.depth + PITCH * H - bind.back, .front = bind.front,
+            .back = bind.back, .depth = bind.depth, .color_pitch = PITCH, .depth_pitch = PITCH,
+            .aperture_pitch = W * 4, .agp_texture = TEXBUS, .agp_texture_bytes = TEXBYTES};
+        if (a->kind == CIUKI_DRM_OPEN) { a->context = 77; wire_opens++; }
+        return 0;
+    }
+    case CIUKI_DRM_CLOSE: wire_closes++; return 0;
+    case CIUKI_DRM_CONTROL:
+        if (a->resource == CM_I740_CMD_IDLE) { wire_idles++; return a->bytes ? -22 : 0; }
+        if (a->resource != CM_I740_CMD_SUBMIT || !a->bytes || a->bytes % 4u) return -25;
+        wire_controls++;
+        return submit(0, data, a->bytes / 4u);
+    case CIUKI_DRM_UPLOAD: case CIUKI_DRM_READ: {
+        unsigned plane = a->format, off = a->resource, n = a->bytes;
+        uint8_t *p = data;
+        if (plane == CIUKI_DRM_AGP_TEXTURE) {
+            if (a->kind != CIUKI_DRM_UPLOAD || off > TEXBYTES || n > TEXBYTES - off) return -22;
+            memcpy(texmem + off, data, n); wire_uploads++; return 0;
+        }
+        if (plane < CIUKI_DRM_FRONT || plane > CIUKI_DRM_DEPTH || (off | n) & 1u) return -22;
+        uint32_t base = plane == CIUKI_DRM_FRONT ? bind.front : plane == CIUKI_DRM_BACK ? bind.back : bind.depth;
+        unsigned row = W * 2u;
+        if (off > row * H || n > row * H - off) return -22;
+        for (unsigned k = 0; k < n; ++k) {
+            uint8_t *v = local + base + ((off + k) / row) * PITCH + (off + k) % row;
+            if (a->kind == CIUKI_DRM_UPLOAD) *v = p[k]; else p[k] = *v;
+        }
+        if (a->kind == CIUKI_DRM_UPLOAD) wire_writes++; else wire_reads++;
+        return 0;
+    }
+    case CIUKI_DRM_PRESENT: case CIUKI_DRM_PRESENT_PLANE: wire_presents++; return 0;
+    default: return -22;
+    }
+}
+
+static void loader_scenes(void)
+{
+    struct ciuki_w32_render3d_args req = {.token = 1, .generation = 1, .width = W, .height = H, .format = 16, .levels = 16};
+    unsigned before_refused = refused;
+    memset(local, 0, LOCAL); memset(texmem, 0, TEXBYTES); memset(&vstate, 0, sizeof vstate);
+    model_init(&model, &bind, local, texmem);
+    struct cm_device *probe = cm_device_probe(wire, 0, &req);
+    CHECK(probe && cm_device_info(probe)->driver == CM_I740_DRIVER_ID && !wire_opens);
+    cm_device_close(probe);
+    struct cm_device *dev = cm_device_open(wire, 0, &req);
+    CHECK(dev && wire_opens == 1);
+    if (!dev) return;
+    struct cm_context *gl = cm_device_context(dev, NULL, 1, 0, 0);
+    CHECK(gl != NULL);
+    if (!gl) { cm_device_close(dev); return; }
+    CHECK(cm_make_current(gl) == 1);
+    loader_gl = gl;
+    /* the first triangle, then the swap packet and the present */
+    scene_triangle();
+    CHECK(cm_swap(gl) == 0 && cm_device_present(dev) == 0 && wire_presents == 1);
+    CHECK(refused == before_refused && wire_controls > 0 && wire_idles > 0 && model.violations == 0);
+    CHECK(glpx(bind.front, 22, 22) >> 11 >= 29 && ((glpx(bind.front, 175, 22) >> 5) & 63) >= 56 &&
+          (glpx(bind.front, 22, 175) & 31) >= 29 && glpx(bind.front, 150, 150) == 0);
+    printf("i740 loader: first triangle through cm_driver 19, %u SUBMIT records, %u IDLE\n", wire_controls, wire_idles);
+    /* the feature scene: the texture travels to the AGP range through the device */
+    memset(local, 0, LOCAL);
+    scene_features();
+    CHECK(refused == before_refused && model.violations == 0 && wire_uploads > 0);
+    CHECK(glpx(bind.front, 300, 195) == 0x0010 && glpx(bind.front, 50, 130) == 0xf800);
+    CHECK(glpx(bind.front, 242, 122) == 0x07e0 && glpx(bind.front, 250, 122) == 0xf800);
+    CHECK(glpx(bind.front, 25, 15) == 0xffe0 && glpx(bind.front, 270, 90) == 0xffe0);
+    /* CPU spans: a stippled line has no register; swrast draws it into the planes the
+     * device read back, and the device writes them to the kernel afterwards */
+    unsigned reads = wire_reads, writes = wire_writes;
+    glDrawBuffer(GL_FRONT);
+    ortho();
+    glClearColor(0, 0, 0, 1); glClear(GL_COLOR_BUFFER_BIT); glFinish();
+    glEnable(GL_LINE_STIPPLE); glLineStipple(1, 0xffff);
+    glColor3f(1, 1, 1);
+    glBegin(GL_LINES); glVertex2f(10.5f, 100.5f); glVertex2f(110.5f, 100.5f); glEnd();
+    glDisable(GL_LINE_STIPPLE);
+    glFinish();
+    struct cm_cost cost; cm_get_cost(gl, &cost);
+    CHECK(wire_reads > reads && wire_writes > writes && cost.software_spans > 0 && !cost.error);
+    CHECK(glpx(bind.front, 50, 100) == 0xffff && glpx(bind.front, 50, 110) == 0);
+    printf("i740 loader: feature scene and CPU spans (%u READ, %u UPLOAD of planes, %u texture uploads), cost %llu submissions\n",
+           wire_reads, wire_writes, wire_uploads, (unsigned long long)cost.submissions);
+    glDrawBuffer(GL_BACK);
+    CHECK(cm_make_current(NULL) == 1);
+    loader_gl = NULL;
+    cm_destroy(gl);
+    cm_device_close(dev);
+    CHECK(wire_closes == 1);
+}
+#endif
+
 int main(int argc, char **argv)
 {
     setup();
@@ -318,6 +445,9 @@ int main(int argc, char **argv)
     i740_destroy_context(ctx);
     _mesa_unreference_framebuffer(&fb);
     _mesa_destroy_visual(vis);
+#ifdef I740_PROBE_LOADER
+    loader_scenes();
+#endif
     if (failures) { fprintf(stderr, "%d failures\n", failures); return 1; }
     printf("i740 mesa probe: all checks passed\n");
     return 0;

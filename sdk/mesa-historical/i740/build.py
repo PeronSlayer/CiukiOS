@@ -12,6 +12,10 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[2]
 HISTORICAL = runpy.run_path(str(HERE.parent / 'build.py'))
 SOURCES = [HERE / 'i740_context.c']
+# fx-i740 round 3: the DRI bootstrap, the module boundary and the shared copied
+# device (sdk/mesa/device.c, compiled unchanged as in every GL module).
+LOADER = [HERE / 'i740_dri.c', HERE / 'i740_module.c']
+DEVICE = ROOT / 'sdk/mesa/device.c'
 
 
 def unit_exceptions(source):
@@ -49,13 +53,32 @@ def build_core(out, mesa, jobs=4):
     return archive, len(objects)
 
 
-def build_driver(out, mesa):
+def loader_flags(mesa):
+    """The CiukiOS loader units: warnings are errors; sdk/mesa/device.h brings
+    the kernel's abi.h after the C library (its errno names redefine the host's,
+    the rule of every GL module: -Wno-macro-redefined)."""
+    return [*HISTORICAL['flags'](mesa), '-Wall', '-Wextra', '-Werror', '-Wno-unused-parameter',
+            '-Wno-sign-compare', '-Wno-macro-redefined', '-I', str(HERE), '-I', str(ROOT / 'sdk/mesa'),
+            '-I', str(ROOT / 'src/kernel/include')]
+
+
+def build_driver(out, mesa, loader=True):
     flags = HISTORICAL['flags'](mesa)
     objects = []
     for source in SOURCES:
         obj = out / (source.stem + '.o')
         subprocess.run(['clang', *flags, '-Wall', '-Wextra', '-Werror', '-Wno-unused-parameter',
                         '-Wno-sign-compare', '-I', str(HERE), '-c', str(source), '-o', str(obj)], check=True)
+        objects.append(obj)
+    if loader:
+        for source in LOADER:
+            obj = out / (source.stem + '.o')
+            subprocess.run(['clang', *loader_flags(mesa), '-c', str(source), '-o', str(obj)], check=True)
+            objects.append(obj)
+        obj = out / 'device.o'
+        # sdk/mesa/device.c unchanged (its own warning level, as sdk/gallium compiles it)
+        subprocess.run(['clang', *HISTORICAL['flags'](mesa), '-Wno-macro-redefined', '-I', str(ROOT / 'sdk/mesa'),
+                        '-I', str(ROOT / 'src/kernel/include'), '-c', str(DEVICE), '-o', str(obj)], check=True)
         objects.append(obj)
     return objects
 
@@ -64,8 +87,10 @@ def build_probe(out, mesa, core, driver):
     flags = HISTORICAL['flags'](mesa)
     probe = out / 'i740_mesa_probe.o'
     verify = out / 'i740_3d_verify.o'
-    subprocess.run(['clang', *flags, '-Wall', '-Wno-unused-function', '-I', str(HERE), '-I',
-                    str(ROOT / 'src/kernel/include'), '-I', str(ROOT / 'tests/host'), '-c',
+    loader = any(o.name == 'i740_dri.o' for o in driver)
+    subprocess.run(['clang', *flags, '-Wall', '-Wno-unused-function', '-Wno-macro-redefined', '-I', str(HERE),
+                    '-I', str(ROOT / 'src/kernel/include'), '-I', str(ROOT / 'tests/host'),
+                    '-I', str(ROOT / 'sdk/mesa'), *(['-DI740_PROBE_LOADER'] if loader else []), '-c',
                     str(ROOT / 'tests/host/i740_mesa_probe.c'), '-o', str(probe)], check=True)
     subprocess.run(['clang', '-std=c17', '-O1', '-g', '-fsanitize=address,undefined', '-fno-sanitize-recover=all',
                     '-I', str(ROOT / 'src/kernel/include'), '-c',
@@ -75,3 +100,89 @@ def build_probe(out, mesa, core, driver):
                     str(probe), *map(str, driver), str(verify), str(core), '-lm', '-lpthread', '-o', str(binary)],
                    check=True)
     return binary
+
+
+# ---- fx-i740 round 3: ciukigl-i740.dll (the WGL module of DRM family 19) ----
+# The Mesa 6.5.3 core (CORE_SOURCES and drivers/common/driverfuncs.c, the
+# units the renderer uses; the DRI COMMON_SOURCES need a libdrm screen the
+# copied device replaces), the renderer, the DRI bootstrap, the module
+# boundary and sdk/mesa/device.c, built with the Gallium PE profile and linked
+# by its link_pe, as the Voodoo Graphics/Voodoo2 modules are
+# (sdk/voodoo/mesa/build.py): opengl32 loads it by name for family 19
+# (sdk/win32/opengl32/module.c gl_module_dll).
+MODULE = 'ciukigl-i740'
+PE_PLATFORM = ('pe_runtime.c', 'pe_pthread.c', 'pe_files.c', 'pe_math.c', 'pe_libc.c')
+
+
+def _profiles():
+    import importlib.util
+    import sys
+    spec = importlib.util.spec_from_file_location('ciuki_gallium_profiles', ROOT / 'sdk/gallium/profiles.py')
+    module = importlib.util.module_from_spec(spec)
+    previous, sys.dont_write_bytecode = sys.dont_write_bytecode, True
+    try:
+        spec.loader.exec_module(module)
+    finally:
+        sys.dont_write_bytecode = previous
+    return module
+
+
+def pe_flags(mesa):
+    """Mesa's include directories with the PE profile's toolchain (no host
+    sanitizer, no host include path); -O2 with exact IEEE (-ffp-contract=off)."""
+    host = HISTORICAL['flags'](mesa)
+    includes = [a for i, a in enumerate(host) if a == '-I' or (i and host[i - 1] == '-I')]
+    toolchain = [f for f in _profiles().target_flags('pe', 'c') if f not in ('-O2', '-g0')]
+    return ['-std=gnu99', '-D_GNU_SOURCE', '-DIN_DRI_DRIVER', '-O2', '-g0', '-ffunction-sections', '-fdata-sections',
+            '-fno-strict-aliasing', '-ffp-contract=off', *toolchain, *includes]
+
+
+def build_pe(out, jobs=4):
+    """out/ciukigl-i740.dll; returns its path. out must not exist."""
+    out = Path(out).resolve()
+    out.mkdir(parents=True, exist_ok=False)
+    mesa = HISTORICAL['extract'](out)
+    flags = pe_flags(mesa)
+    # -w: the 2007 core's idioms under a current clang, not changed behaviour.
+    # <strings.h>: glibc's <string.h> declares ffs (main/imports.c _mesa_ffs);
+    # the PE profile's C library declares it in <strings.h> only.
+    quiet = ['-w', '-include', 'strings.h']
+    work = []
+    core = HISTORICAL['core_sources'](mesa) + [mesa / 'src/mesa/drivers/common/driverfuncs.c']
+    for index, source in enumerate(core):
+        work.append((out / f'core-{index}.o', source, [*flags, *quiet, '-UIN_DRI_DRIVER']))
+    glue_flags = [*flags, '-Wall', '-Wextra', '-Werror', '-Wno-unused-parameter', '-Wno-sign-compare',
+                  '-Wno-macro-redefined', '-I', str(HERE), '-I', str(ROOT / 'sdk/mesa'),
+                  '-I', str(ROOT / 'src/kernel/include')]
+    glue = [(out / 'glue-i740_context.o', HERE / 'i740_context.c', [*flags, '-Wall', '-Wextra', '-Werror',
+             '-Wno-unused-parameter', '-Wno-sign-compare', '-I', str(HERE)])]
+    glue += [(out / ('glue-' + s.stem + '.o'), s, glue_flags) for s in LOADER]
+    # device.c unchanged, with its PE errno rule (sdk/gallium/profiles.py PE_KERNEL_ERRNO_UNITS)
+    glue.append((out / 'glue-device.o', DEVICE, [*flags, '-Wno-macro-redefined', '-I', str(ROOT / 'sdk/mesa'),
+                 '-I', str(ROOT / 'src/kernel/include')]))
+    glue += [(out / ('glue-' + n.replace('.c', '.o')), ROOT / 'sdk/gallium/platform' / n,
+              [*flags, '-Wno-#warnings']) for n in PE_PLATFORM]
+
+    def compile_one(item):
+        obj, source, cmd = item
+        done = subprocess.run(['nice', '-n', '19', 'clang', *cmd, '-c', str(source), '-o', str(obj)],
+                              capture_output=True, text=True)
+        if done.returncode:
+            raise RuntimeError(str(source) + '\n' + done.stderr[-4000:])
+        return obj
+
+    with ThreadPoolExecutor(max(1, jobs)) as pool:
+        core_objects = list(pool.map(compile_one, work))
+        glue_objects = list(pool.map(compile_one, glue))
+    core_archive, glue_archive = out / 'libmesa653-core.a', out / 'libi740-glue.a'
+    subprocess.run(['llvm-ar', 'rcsD', str(core_archive), *map(str, core_objects)], check=True)
+    subprocess.run(['llvm-ar', 'rcsD', str(glue_archive), *map(str, glue_objects)], check=True)
+    return _profiles().link_pe(out, glue_archive, [core_archive], MODULE)
+
+
+if __name__ == '__main__':
+    import argparse
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument('--pe', type=Path, required=True, help='new output directory for ciukigl-i740.dll')
+    ap.add_argument('--jobs', type=int, default=4)
+    print(build_pe(ap.parse_args().pe, ap.parse_args().jobs))

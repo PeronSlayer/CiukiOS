@@ -19,7 +19,7 @@ static uint8_t *local, *texmem;
 
 static void setup(void)
 {
-    CHECK(i740_3d_plan(W, H, 16, PITCH, 0, LOCAL, TEXBUS, TEXBYTES, &layout) == 0);
+    CHECK(i740_3d_plan(W, H, 16, PITCH, 0, 0, LOCAL, TEXBUS, TEXBYTES, &layout) == 0);
     bind = (struct i740_3d_binding){.owner = 7, .generation = 1, .width = W, .height = H, .pitch = PITCH,
         .front = layout.front, .back = layout.back, .depth = layout.depth, .local_bytes = LOCAL,
         .texture_bus = TEXBUS, .texture_bytes = TEXBYTES};
@@ -138,10 +138,16 @@ static void test_layout_and_info(void)
     CHECK(i740_tex_byte(16, 16, 4, 0) == 0x100 && i740_tex_byte(16, 16, 0, 1) == 8);
     CHECK(i740_tex_byte(16, 4, 4, 0) == 0x100);  /* 32x4: strip stride 256 */
     struct i740_3d_layout l;
-    CHECK(i740_3d_plan(640, 480, 16, 1280, 0, 4u << 20, TEXBUS, TEXBYTES, &l) == 0 && l.back == 0x96000 && l.depth == 0x12c000);
-    CHECK(i740_3d_plan(640, 480, 16, 1280, 0, 1u << 20, TEXBUS, TEXBYTES, &l) == -ENOSPC);
-    CHECK(i740_3d_plan(640, 480, 32, 2560, 0, 8u << 20, TEXBUS, TEXBYTES, &l) == -EOPNOTSUPP);
-    CHECK(i740_3d_plan(640, 480, 16, 1280, 0, 4u << 20, TEXBUS, 4096, &l) == -EINVAL);
+    CHECK(i740_3d_plan(640, 480, 16, 1280, 0, 0, 4u << 20, TEXBUS, TEXBYTES, &l) == 0 && l.back == 0x96000 && l.depth == 0x12c000);
+    CHECK(i740_3d_plan(640, 480, 16, 1280, 0, 1u << 20, 4u << 20, TEXBUS, TEXBYTES, &l) == 0 && l.back == 0x100000 && l.depth == 0x196000);
+    /* the DDX's cursor page after the scanout pushes the planes up one page */
+    CHECK(i740_3d_plan(640, 480, 16, 1280, 0, 0x97000, 4u << 20, TEXBUS, TEXBYTES, &l) == 0 && l.back == 0x97000);
+    CHECK(i740_3d_plan(640, 480, 16, 1280, 0, 0, 1u << 20, TEXBUS, TEXBYTES, &l) == -ENOSPC);
+    CHECK(i740_3d_plan(640, 480, 16, 1280, 0, 3u << 20, 4u << 20, TEXBUS, TEXBYTES, &l) == -ENOSPC);
+    CHECK(i740_3d_plan(640, 480, 32, 2560, 0, 0, 8u << 20, TEXBUS, TEXBYTES, &l) == -EOPNOTSUPP);
+    CHECK(i740_3d_plan(640, 480, 16, 1280, 0, 0, 4u << 20, TEXBUS, 4096, &l) == -EINVAL);
+    /* no AGP: a session without texture range; the verifier refuses texture records */
+    CHECK(i740_3d_plan(640, 480, 16, 1280, 0, 0, 4u << 20, 0, 0, &l) == 0 && !l.texture_bytes);
 }
 
 static void test_verifier_rules(void)
@@ -226,13 +232,79 @@ static void test_verifier_rules(void)
 #undef TRI
 }
 
+/* fx-i740 round 3: no texture range, and the one-buffer instruction cap */
+static void test_round3_rules(void)
+{
+    static uint32_t b[4096];
+    struct i740_emit e;
+    struct i740_3d_state s;
+    struct i740_3d_binding plain = bind;
+    plain.texture_bus = 0; plain.texture_bytes = 0;
+    i740_emit_init(&e, b, 4096); i740_emit_colour(&e, layout.back, PITCH, H);
+    { const uint32_t bus[1] = { TEXBUS }; i740_emit_texture(&e, 1, I740_TF_RGB565, 0x0100u, 3, 3, bus); }
+    memset(&s, 0, sizeof s); CHECK(i740_3d_verify(&bind, &s, b, e.n) == 0);
+    memset(&s, 0, sizeof s); CHECK(i740_3d_verify(&plain, &s, b, e.n) == -EINVAL);
+    i740_emit_init(&e, b, 4096); i740_emit_colour(&e, layout.back, PITCH, H);
+    memset(&s, 0, sizeof s); CHECK(i740_3d_verify(&plain, &s, b, e.n) == 0); /* untextured streams still verify */
+    for (unsigned tris = 85; tris <= 86; ++tris) {
+        i740_emit_init(&e, b, 4096); i740_emit_colour(&e, layout.back, PITCH, H);
+        uint32_t *v = i740_emit_prim(&e, I740_KIND_TRIANGLES, tris);
+        for (unsigned k = 0; k < tris * 3u; ++k) i740_vertex(v + k * 8u, 1 + (k % 3u) * 4, 1 + (k % 2u) * 4, 0, 1, 0, 0, 0, 0);
+        memset(&s, 0, sizeof s);
+        /* 85 triangles: 2042 dwords (fits); 86: 2066 (no 8 KiB buffer holds it) */
+        CHECK(i740_3d_verify(&bind, &s, b, e.n) == (tris == 85 ? 0 : -EINVAL));
+        CHECK(i740_3d_insn_dwords(b + 3, e.n - 3) == tris * 24u + 2u);
+    }
+}
+
 /* ---- executor ---- */
-struct fake_io { uint32_t written[16384]; unsigned n, stall_after, used; int idle_rc; uint64_t clock; };
+/* The fake chip: LP FIFO entries, then the batch chain the kick names, read
+ * from the fake system memory with every length, alignment and tail checked
+ * as docs/design/i740-3d-commands.md "Transport" describes it. */
+#define BATCH_BUS 0x00400000u
+#define FENCE_BUS (BATCH_BUS + I740_3D_BATCH_BYTES)
+static uint32_t batch_mem[I740_3D_BATCH_BYTES / 4 + 1024];
+struct fake_io {
+    uint32_t written[16384]; unsigned n;   /* the instruction words the chip executed */
+    uint32_t kick[2]; unsigned kicks, fifo_words, buffers;
+    unsigned stall_fifo, drop_fence, used, publishes, chain_errors, kernel_flushes;
+    int idle_rc; uint64_t clock; uint32_t fence;
+};
+static struct i740_3d_batch test_batch = { batch_mem, BATCH_BUS, &batch_mem[I740_3D_BATCH_BYTES / 4], FENCE_BUS };
+static void chip_run(struct fake_io *f)
+{
+    uint32_t q = (f->kick[0] & 0xffffu) + 1u, bus = f->kick[1];
+    if ((f->kick[0] & 0xffff0000u) != I740_3D_BATCH) { f->chain_errors++; return; }
+    for (unsigned hops = 0; hops < I740_3D_BUFFERS + 1; ++hops) {
+        if (bus < BATCH_BUS || (bus & 7u) || bus - BATCH_BUS + q * 8u > I740_3D_BATCH_BYTES) { f->chain_errors++; return; }
+        const uint32_t *b = batch_mem + (bus - BATCH_BUS) / 4u;
+        unsigned len = q * 2u, at = 0;
+        f->buffers++;
+        bus = 0;
+        while (at < len) {
+            unsigned k = i740_3d_insn_dwords(b + at, len - at);
+            if (!k) { f->chain_errors++; return; }
+            if (b[at] >> 16 == I740_3D_BATCH >> 16) {
+                if (at + 2u != len || (at & 1u)) { f->chain_errors++; return; } /* last, qword aligned */
+                q = (b[at] & 0xffffu) + 1u; bus = b[at + 1];
+            } else if (b[at] == I740_3D_STORE) {
+                /* the kernel's closing flush precedes its fence: not a client word */
+                if (f->n && f->written[f->n - 1] == I740_3D_FLUSH && at && b[at - 1] == I740_3D_FLUSH) { f->n--; f->kernel_flushes++; }
+                if (b[at + 1] == FENCE_BUS && !f->drop_fence) f->fence = b[at + 2];
+            } else if (b[at] != I740_3D_NOP) {
+                for (unsigned i = 0; i < k && f->n < 16384; ++i) f->written[f->n++] = b[at + i];
+            }
+            at += k;
+        }
+        if (!bus) return;
+    }
+    f->chain_errors++;
+}
 static uint8_t fio_read8(void *c, uint32_t off)
 {
     struct fake_io *f = c;
     if (off != I740_3D_LP_FIFO_COUNT) abort();
-    if (f->stall_after && f->n >= f->stall_after) return 15;
+    if (f->stall_fifo) return 15;
     f->used = 0; /* drains as soon as it is read */
     return (uint8_t)f->used;
 }
@@ -240,25 +312,58 @@ static void fio_write32(void *c, uint32_t off, uint32_t v)
 {
     struct fake_io *f = c;
     if (off != I740_3D_LP_FIFO) abort();
-    if (f->n < 16384) f->written[f->n++] = v;
     if (++f->used > 15) abort(); /* overflow of the 16-entry FIFO */
+    f->kick[f->fifo_words++ & 1u] = v;
+    if (!(f->fifo_words & 1u)) { f->kicks++; chip_run(f); }
 }
 static uint64_t fio_now(void *c) { struct fake_io *f = c; return f->clock += 10; }
 static int fio_idle(void *c) { struct fake_io *f = c; return f->idle_rc; }
+static void fio_publish(void *c) { struct fake_io *f = c; f->publishes++; }
+static uint32_t fio_fence(void *c) { struct fake_io *f = c; return f->fence; }
+static unsigned pauses;
+static void fio_pause(void *c) { (void)c; pauses++; }
+#define FAKE_IO(f) { &(f), fio_read8, fio_write32, fio_now, fio_idle, fio_publish, fio_fence, fio_pause }
 
 static void test_executor(void)
 {
     static struct fake_io f;
-    struct i740_3d_io io = { &f, fio_read8, fio_write32, fio_now, fio_idle };
-    uint32_t words[40];
+    static uint32_t big[I740_3D_MAX_DWORDS];
+    struct i740_3d_io io = FAKE_IO(f);
+    uint32_t words[40], kick[2];
     for (unsigned i = 0; i < 40; ++i) words[i] = 0x20000000u | i;
     memset(&f, 0, sizeof f);
-    CHECK(i740_3d_execute(&io, words, 40, 1000) == 0 && f.n == 40 && !memcmp(f.written, words, sizeof words));
-    memset(&f, 0, sizeof f); f.stall_after = 16;
-    CHECK(i740_3d_execute(&io, words, 40, 1000) == -EBUSY && f.n == 16);
+    CHECK(i740_3d_execute(&io, &test_batch, words, 40, 5, 100000) == 0 && f.n == 40 &&
+          !memcmp(f.written, words, sizeof words) && f.fence == 5 && f.kicks == 1 && f.buffers == 1 &&
+          f.publishes == 1 && !f.chain_errors && f.kernel_flushes == 1);
+    /* one buffer: 40 words, fence (3), pad to a qword: 44 dwords = 22 qwords */
+    CHECK(f.kick[0] == (I740_3D_BATCH | 21u) && f.kick[1] == BATCH_BUS);
+    memset(&f, 0, sizeof f); f.stall_fifo = 1;
+    CHECK(i740_3d_execute(&io, &test_batch, words, 40, 6, 1000) == -EBUSY && f.fifo_words == 0);
+    memset(&f, 0, sizeof f); f.drop_fence = 1; pauses = 0;
+    CHECK(i740_3d_execute(&io, &test_batch, words, 40, 7, 1000) == -EBUSY && f.kicks == 1 && pauses > 0);
     memset(&f, 0, sizeof f); f.idle_rc = -EIO;
-    CHECK(i740_3d_execute(&io, words, 40, 1000) == -EIO && f.n == 40);
-    CHECK(i740_3d_execute(&io, words, 0, 1000) == -EINVAL);
+    CHECK(i740_3d_execute(&io, &test_batch, words, 40, 8, 100000) == -EIO && f.n == 40);
+    CHECK(i740_3d_execute(&io, &test_batch, words, 0, 9, 1000) == -EINVAL);
+    CHECK(i740_3d_execute(&io, &test_batch, words, 40, 0, 1000) == -EINVAL);
+    /* a full stream of one-dword instructions: five chained buffers, every word in order */
+    for (unsigned i = 0; i < I740_3D_MAX_DWORDS; ++i) big[i] = 0x20000000u | (i & 0xffffu);
+    memset(&f, 0, sizeof f);
+    CHECK(i740_3d_execute(&io, &test_batch, big, I740_3D_MAX_DWORDS, 10, 100000) == 0 &&
+          f.n == I740_3D_MAX_DWORDS && !memcmp(f.written, big, sizeof big) && f.buffers == 5 && !f.chain_errors);
+    /* worst packing: 1023-dword instructions, one per buffer; odd and even counts both chain */
+    for (unsigned k = 0; k < 8; ++k) {
+        big[k * 1023u] = I740_3D_PRIM(I740_3D_KIND_TRIANGLES, 1021u);
+        for (unsigned i = 1; i < 1023u; ++i) big[k * 1023u + i] = k * 4096u + i;
+    }
+    memset(&f, 0, sizeof f);
+    CHECK(i740_3d_execute(&io, &test_batch, big, 8u * 1023u, 11, 100000) == 0 && f.n == 8u * 1023u &&
+          !memcmp(f.written, big, 8u * 1023u * 4u) && f.buffers == 8 && !f.chain_errors && f.fence == 11);
+    big[0] = I740_3D_PRIM(I740_3D_KIND_TRIANGLES, 1022u); /* 1024 + 1023: still one per buffer */
+    CHECK(i740_3d_batch_build(&test_batch, big, 1024u, 12, kick) == 1);
+    big[0] = I740_3D_PRIM(I740_3D_KIND_TRIANGLES, 2043u); /* 2045 dwords: no buffer holds it */
+    CHECK(i740_3d_batch_build(&test_batch, big, 2045u, 12, kick) == 0);
+    struct i740_3d_batch odd = test_batch; odd.bus += 4u;
+    CHECK(i740_3d_batch_build(&odd, words, 40, 12, kick) == 0);
 }
 
 /* ---- owner ---- */
@@ -272,7 +377,7 @@ static void test_owner(void)
 {
     static struct i740_3d_owner o;
     static uint32_t frame[4096];
-    struct i740_3d_owner_ops ops = { .ctx = 0, .io = { &ofio, fio_read8, fio_write32, fio_now, fio_idle },
+    struct i740_3d_owner_ops ops = { .ctx = 0, .io = FAKE_IO(ofio), .batch = test_batch,
         .copy_from = copy_ok, .reset_graphics = reset_ok, .quarantine = quarantine };
     unsigned gen = 0, n = feature_scene(frame, 4096, 1);
     CHECK(n > 0);
@@ -291,11 +396,12 @@ static void test_owner(void)
     CHECK(i740_3d_owner_submit(&o, 9, gen, frame, n) == -EINVAL && ofio.n == before && o.refusals == 1);
     frame[5] ^= 0x40u;
     CHECK(i740_3d_owner_submit(&o, 9, gen, frame, n) == 0 && ofio.n == before + n);
-    /* a stall quarantines; later submissions are refused until revoke proves idle */
-    ofio.stall_after = ofio.n + 4;
+    CHECK(o.fence_seq == 3 && ofio.fence == 3 && !ofio.chain_errors);
+    /* a lost fence quarantines; later submissions are refused until revoke proves idle */
+    ofio.drop_fence = 1;
     CHECK(i740_3d_owner_submit(&o, 9, gen, frame, n) == -EBUSY && o.quarantined && quarantines == 1);
     CHECK(i740_3d_owner_submit(&o, 9, gen, frame, n) == -EIO);
-    ofio.stall_after = 0;
+    ofio.drop_fence = 0;
     CHECK(i740_3d_owner_close(&o) == -EBUSY);
     CHECK(i740_3d_owner_revoke(&o) == 0 && !o.quarantined);
     CHECK(i740_3d_owner_submit(&o, 9, gen, frame, n) == -ESTALE);
@@ -401,6 +507,7 @@ int main(void)
     setup();
     test_layout_and_info();
     test_verifier_rules();
+    test_round3_rules();
     test_executor();
     test_owner();
     test_model();

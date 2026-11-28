@@ -3144,3 +3144,50 @@ this section records the decisions.
 6. **Not done in this round:** the Mesa 6.5.3 renderer (only its encoder, `sdk/mesa-historical/i740/
    i740_hw.h`), the owner wiring and DRM frontend (private driver id 19), the WGL registration. The
    ledger keeps OpenGL `absent`.
+
+## Round 19: Intel i740 execution, owner wiring, DRM id 19 and WGL (fx-i740 round 3, 2026-11-28)
+
+Lead decisions of round 3 (driver rule 2: copy the working sequence): (1) 3D commands reach the chip
+from kernel-built batch buffers as Intel's driver sends them; (2) textures in AGP memory taken from
+agpgart, and on PCI boards whatever Intel's driver does; (3) the probe-only sanitizer exceptions for
+three unmodified Mesa 6.5.3 units are accepted; (4) the vendor archives stay ignored.
+
+1. **Where Intel's driver puts its batch buffers.** `gfxdd32.dll` takes 128 KiB blocks from GFX.vxd
+   (`DeviceIoControl` 0x0A) and carves 8 KiB buffers from them; GFX.vxd's only contiguous allocation
+   is `_PageAllocate(PG_SYS, PAGEZEROINIT|PAGEUSEALIGN|PAGECONTIG|PAGEFIXED, maxPhys 4 GiB)`: fixed
+   contiguous system pages fetched by physical address, not AGP memory. CiukiOS does the same:
+   one 128 KiB run of pinned contiguous pages plus a fence page (evidence and addresses:
+   `docs/design/i740-3d-commands.md`, "Transport").
+2. **PCI boards.** Every Intel package (PV1.5 to PV4.0, NT 4.0, Windows 2000) binds only 8086:7800;
+   the 00d1 boards relied on their vendor's PCI-to-AGP bridge with on-card texture memory (MPR
+   1998-02-16; vintage3d). agpgart has no driver for that bridge and no public document describes it:
+   a 00d1 session gets no texture range and textured state falls back to software (decision listed
+   in the report; ledger exact-chip item 2).
+3. **Kernel** (`INTEL.CKM`): `i740_3d_exec` builds the vendor's chain (tail: NOP to an odd count, NOP,
+   `0x80020000|(q-1)`, next address; last buffer: flush, store-dword fence, pad), publishes it with
+   `wbinvd`, kicks it through `LP_FIFO`, waits for the fence and the DDX idle proof; the verifier caps
+   one instruction at 2044 dwords. `owner.c` wires the session as Riva 128's `driver.c`: durable
+   marker `i740-3d` (`display_attempt_marker`), presenter section, planes above
+   `i740_port_offscreen_end` (new shared `xddx_fbman_end`), batch pages, AGP range (bring-up with the
+   i740 as requester, AGP 1x, `display3d.cfg` agp switch), MMIO through the platform's lease-checked
+   register transport, 2D yield in fill/copy/pattern/sync, stop, `attempt_retire`, module release
+   guard, `render3d_family` `R3D_UNQUALIFIED` with its backend. `i740_3d_drm.c` is the DRM frontend
+   (private driver id 19): QUERY/OPEN, CONTROL SUBMIT/IDLE, UPLOAD/READ of the planes (packed rows)
+   and of `CIUKI_DRM_AGP_TEXTURE`, PRESENT and PRESENT_PLANE, CLOSE, stop.
+4. **Renderer binding** (`sdk/mesa-historical/i740`): `i740_dri.c` (cm_driver 19 on
+   `sdk/mesa/device.c`, transport, CPU spans over the device's RAM aperture), `i740_module.c` (the
+   `cm_*` boundary over Mesa 6.5.3), `build_pe` producing `ciukigl-i740.dll` with the Gallium PE
+   profile (imports msvcrt/kernel32 only, exports the 26 boundary functions).
+5. **WGL and image.** `sdk/win32/opengl32/module.{h,c}`: `GL_MODULE_FAMILY_I740` 19 names
+   `ciukigl-i740.dll` (selected like a Gallium family through `reselect()`); `scripts/win32/i740.py`
+   builds it in `make apps` and `scripts/build_image.py` stages `C:\WINDOWS\SYSTEM\CIUKIGL-I740.DLL`;
+   the release inventory lists the DLL under Mesa 6.5.3 (its notices were already staged).
+6. **Host evidence.** `tests/host/i740_3d_test.c` (batch chains checked by a fake chip: lengths,
+   alignment, tails, fence; worst-case packing; the 5959-mutant sweep); `test_i740_ddx.py`
+   `test_owner_3d` (the production owner on the real XFree86 DDX register model with the real
+   drm.c/render3d.c: QUERY/OPEN, AGP upload, a stream through prologue, batch chain and the 3D chip
+   model with the expected pixels, refusal, IDLE, packed-row transfers, PRESENT_PLANE, the 2D yield,
+   CLOSE, stop, a hung fence quarantining the device); `i740_mesa_probe` loader phase (GL through
+   cm_* -> cm_driver 19 -> device.c -> the DRM wire, textures through the AGP region, CPU spans through
+   READ/UPLOAD); `test_i740_3d.py` (wire numbers of kernel/client/opengl32, the PE module and its
+   staging). No QEMU, no hardware.

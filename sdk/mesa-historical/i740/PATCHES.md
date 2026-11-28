@@ -37,8 +37,32 @@ interoperability; no vendor code or tables).
 | `swrast/*.c` (`s_blend.c:150`, `s_span.c:834`, ...) | signed left shifts in blending and stipple masks | `-fno-sanitize=shift` |
 | `main/image.c:790` | `byte << 24` in `int` while unpacking a polygon stipple whose row starts with a byte >= 0x80 | none: the probe's stipple keeps those bytes below 0x80 |
 
+## fx-i740 round 3 additions (new files, MIT; upstream files still unchanged)
+
+4. `i740_wire.h`: the client's numbers of the DRM wire (driver id 19, chipset 0x7800, CONTROL
+   commands SUBMIT/IDLE), compared with the kernel's `i740_3d_drm.h` by `tests/host/test_i740_3d.py`.
+5. `i740_dri.c`: the DRI bootstrap on the shared copied device (`sdk/mesa/device.c`, `driver.h`), the
+   part a DRI1 loader plays for the same-era drivers (`drivers/dri/common/dri_util.c` and the drivers'
+   span setup such as `i810span.c`): `struct cm_driver` id 19 (create/destroy/make_current/swap/
+   finish/cost/share/rebound); the transport (`SUBMIT` as one `CIUKI_DRM_CONTROL` record per stream,
+   `IDLE` for glFinish, texels written into the device's RAM image of the AGP range and copied with
+   `display.upload` so a reopened lease replays them); the framebuffer's renderbuffers over the
+   device's RAM aperture (RGB565 colour planes, 16-bit depth) with Get/Put span functions, and
+   swrast `SpanRenderStart`/`SpanRenderFinish` that flush the stream and move the planes through
+   `display.span` (`CIUKI_DRM_READ`/`UPLOAD`, packed rows).
+6. `i740_module.c`: the `cm_*` boundary of `ciukigl-i740.dll` over Mesa 6.5.3 (the counterpart of
+   `sdk/mesa/loader.c`), `cm_drivers` with the one family; its `struct cm_context` starts with the
+   driver pointer as the classic one does (opengl32 calls `cm_flipped` without a module rename).
+7. `i740_context.c` / `.h`: `i740_context_lost` (a reopened lease resends every register and record)
+   and `i740_fallback_reasons` (cost accounting).
+8. `build.py`: `loader_flags`, the loader/device units in the host probe, and `build_pe` (the
+   PE DLL with the Gallium PE profile and `link_pe`, as `sdk/voodoo/mesa/build.py`). The core units
+   are compiled with `-include strings.h` on PE only: glibc's `<string.h>` declares `ffs`
+   (`main/imports.c` `_mesa_ffs`), the PE profile's C library declares it in `<strings.h>`. No
+   source change.
+9. `scripts/win32/i740.py`: the cached build and image staging of `CIUKIGL-I740.DLL`
+   (`C:\WINDOWS\SYSTEM`), loaded by opengl32 for DRM family 19 (`sdk/win32/opengl32/module.c`).
+
 ## Not done
 
-The DRI screen bootstrap and the binding to the CiukiOS DRM transport (private driver id 19), the
-CPU span functions for the software fallback on the leased surfaces (the client has no mapping of
-local memory: fallbacks need the transport's READ/UPLOAD as Savage/Riva), and the WGL registration.
+Hardware qualification (the ledger's exact-chip items); WineD3D over this module is not checked.

@@ -8,6 +8,9 @@
 #include <stdint.h>
 
 #define I740_3D_MAX_DWORDS 8192u
+/* The largest single instruction: one vendor DMA buffer (8 KiB) less its
+ * four-dword chaining tail (docs: Transport; fx-i740 round 3). */
+#define I740_3D_MAX_INSN 2044u
 #define I740_3D_FLUSH 0x80080000u
 #define I740_3D_NOP 0xA0000000u
 #define I740_3D_BLT 0x6000000Au      /* 2D packet, 12 dwords (XFree86 i740_accel.c) */
@@ -60,6 +63,10 @@ struct i740_3d_state {
 uint32_t i740_3d_colour_info(unsigned pitch_bytes, unsigned height);
 /* Bytes one mip level occupies in the strip layout (docs: texture memory layout). */
 uint32_t i740_3d_level_bytes(unsigned format, unsigned log2_long, unsigned log2_short, unsigned level);
+/* The dword length of the instruction at p (left dwords available) by its
+ * client header alone, 0 when the header names no instruction or it does not
+ * fit. Grammar only: a nonzero length is not a verification. */
+unsigned i740_3d_insn_dwords(const uint32_t *p, unsigned left);
 /* copy is immutable kernel storage. An invalid instruction anywhere refuses the
  * WHOLE stream and leaves *state untouched. Zero dwords is not a submission.
  * Success grants no lease or execution authority. */

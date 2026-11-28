@@ -99,6 +99,50 @@ class I740ThreeD(unittest.TestCase):
             if 'diagnostic' in line:
                 print(line)
 
+    def test_wire_numbers_agree(self):
+        """fx-i740 round 3: DRM family 19 and its commands, kernel / client / opengl32."""
+        kernel = (I740 / 'i740_3d_drm.h').read_text()
+        client = (ROOT / 'sdk/mesa-historical/i740/i740_wire.h').read_text()
+        module = (ROOT / 'sdk/win32/opengl32/module.h').read_text()
+        source = (ROOT / 'sdk/win32/opengl32/module.c').read_text()
+        num = lambda text, name: int(re.search(r'#define %s (0x[0-9A-Fa-f]+|\d+)u' % name, text)[1], 0)
+        for k, c in (('I740_DRM_DRIVER_ID', 'CM_I740_DRIVER_ID'), ('I740_DRM_CHIPSET', 'CM_I740_CHIPSET'),
+                     ('I740_DRM_CMD_SUBMIT', 'CM_I740_CMD_SUBMIT'), ('I740_DRM_CMD_IDLE', 'CM_I740_CMD_IDLE')):
+            self.assertEqual(num(kernel, k), num(client, c), k)
+        self.assertEqual(num(kernel, 'I740_DRM_DRIVER_ID'), 19)
+        self.assertEqual(num(module, 'GL_MODULE_FAMILY_I740'), 19)
+        self.assertIn('case GL_MODULE_FAMILY_I740: return "ciukigl-i740.dll";', source)
+        self.assertEqual(num(client, 'CM_I740_MAX_DWORDS'),
+                         num((I740 / 'i740_3d_verify.h').read_text(), 'I740_3D_MAX_DWORDS'))
+
+    def test_pe_module_and_staging(self):
+        """fx-i740 round 3: CIUKIGL-I740.DLL builds from the repository, exports the
+        whole cm_* boundary opengl32 resolves, imports only msvcrt/kernel32, is
+        accepted from its cache and staged in C:\\WINDOWS\\SYSTEM."""
+        if not shutil.which('lld-link'):
+            self.skipTest('no lld-link')
+        spec = runpy.run_path(str(ROOT / 'scripts/win32/i740.py'))
+        out = self.out / 'apps'
+        log = []
+        data = spec['build'](out, 4, log.append)
+        record = data['dlls']['CIUKIGL-I740.DLL']
+        self.assertEqual(sorted(record['imports']), ['kernel32.dll', 'msvcrt.dll'])
+        boundary = (ROOT / 'sdk/win32/opengl32/module.c').read_text()
+        names = re.findall(r'"(cm_[a-z_]+)"', boundary[boundary.index('exports[] = {'):boundary.index('_Static_assert')])
+        self.assertEqual(len(names), 26)
+        self.assertFalse(set(names) - set(record['exports']))
+        self.assertFalse({n for n in record['exports'] if not n.startswith('cm_')})
+        self.assertEqual(data['drm_family'], 19)
+        self.assertFalse((out / 'work').exists())
+        again = []
+        spec['build'](out, 4, again.append)
+        self.assertTrue(again and 'cached' in again[-1])
+        staged = spec['stage'](out)
+        self.assertEqual(list(staged), ['/WINDOWS/SYSTEM/CIUKIGL-I740.DLL'])
+        build_image = (ROOT / 'scripts/build_image.py').read_text()
+        self.assertIn('sources.update(i740_recipe().stage(folder / "i740"))', build_image)
+        self.assertIn('scripts/win32/i740.py', (ROOT / 'apps/build_apps.py').read_text())
+
     def _vendor_dir(self):
         if not VENDOR_ARCHIVE.is_file():
             self.skipTest('vendor archive absent (build/downloads/i740-vendor, see docs/design/i740-3d-commands.md)')

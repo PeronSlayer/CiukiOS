@@ -177,6 +177,9 @@ static void scenario_gallium(void) {
            !strcmp(gl_module_dll(13), "ciukigl-svga.dll") && !strcmp(gl_module_dll(14), "ciukigl-i915.dll") &&
            !strcmp(gl_module_dll(GL_MODULE_FAMILY_SOFTPIPE), "ciukigl-softpipe.dll") && !gl_module_dll(10) &&
            !gl_module_dll(15));
+    /* fx-i740 round 3: the Intel740's Mesa 6.5.3 module (DRM family 19); 16-18 have none yet */
+    assert(!strcmp(gl_module_dll(GL_MODULE_FAMILY_I740), "ciukigl-i740.dll") && GL_MODULE_FAMILY_I740 == 19u &&
+           !gl_module_dll(16) && !gl_module_dll(17) && !gl_module_dll(18) && !gl_module_dll(20));
     assert(gl_module_select(11) == 1);
     assert(loads == 1 && gallium_initialized == 1 && !strcmp(gl_module_name(), "ciukigl-r300.dll"));
     unsigned before = classic_calls;

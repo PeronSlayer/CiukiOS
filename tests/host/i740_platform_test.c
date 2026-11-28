@@ -444,6 +444,308 @@ restored:
     printf("i740 native publication scenario %u: snapshot, authority, return PASS\n",scenario);
     return 0;
 }
+/* ---- fx-i740 round 3: the 3D session on the production owner -------------
+ * The DRM frontend (i740_3d_drm.c, private driver id 19) on owner.c and the real
+ * shared transport (drm.c, render3d.c): QUERY/OPEN through the display lease,
+ * the durable 3D marker, kernel batch pages and the AGP texture range from the
+ * agpgart seam, a copied CONTROL stream through the real verifier and executor
+ * into kernel batch buffers that the register model hands to the 3D chip model,
+ * the fence, packed-row plane transfers, AGP texture uploads, PRESENT_PLANE,
+ * refusal, a 2D operation ending the session, CLOSE and the owner's stop. */
+#include "../../src/kernel/drivers/video/render3d.h"
+#include "../../src/kernel/drivers/video/drm/drm.h"
+#include "../../src/kernel/drivers/video/i740/i740_3d_drm.h"
+#include "../../src/kernel/drivers/video/i740/i740_3d_exec.h"
+#include "../../sdk/mesa-historical/i740/i740_wire.h"
+#include "../../sdk/mesa-historical/i740/i740_hw.h"
+#include "drm_transport_model.h"
+#include "i740_3d_chip.h"
+#include <ciuki/agp.h>
+#include <ciuki/ledger.h>
+int i740_3d_active(void);
+struct task *g_current; /* task_current() (task.h): one task in the fixture */
+static struct task fixture_task;
+#define DMA_PHYS 0x00800000u
+#define DMA_PAGES (I740_3D_BATCH_BYTES / 4096u + 1u)
+#define AGP_BUS 0x40000000u
+#define AGP_BYTES (8u << 20)
+static uint8_t *dma_mem, *agp_mem;
+static unsigned dma_allocs, dma_frees, pins, unpins, wbinvds, markers_set, markers_cleared, enters, leaves;
+static bool dma_live, marker_present, in_section, agp_switch = true, agp_allocated, hang_in_section;
+static const struct accel_ops *owner_ops;
+int fbdev_render3d_enter(uint32_t generation)
+{
+    CHECK(!in_section);
+    if (generation != live_frame.generation) return -EBUSY;
+    in_section = true; enters++;
+    /* the real presenter section proves the engine idle through the 2D owner's sync */
+    int e = owner_ops && owner_ops->sync ? owner_ops->sync(owner_ops->ctx) : 0;
+    if (e) { in_section = false; return e; }
+    if (hang_in_section) model.hang = true; /* the stall starts once the section is held */
+    return 0;
+}
+void fbdev_render3d_leave(void) { CHECK(in_section); in_section = false; leaves++; }
+int display_attempt_marker(struct vfs *v, const char *id, uint16_t vendor, uint16_t device, const char *legacy,
+                           bool clear, bool *previous, const char *diagnostic)
+{
+    (void)v; (void)legacy; (void)diagnostic;
+    CHECK(!strcmp(id, "i740-3d") && vendor == 0x8086 && device == 0x7800 && !in_section);
+    if (clear) { marker_present = false; markers_cleared++; return 0; }
+    *previous = marker_present;
+    if (!marker_present) { marker_present = true; markers_set++; }
+    return 0;
+}
+uint32_t pmm_alloc_contig(uint32_t pages)
+{
+    if (dma_live || pages != DMA_PAGES) return 0;
+    dma_live = true; dma_allocs++; memset(dma_mem, 0xa5, DMA_PAGES * 4096u);
+    return DMA_PHYS;
+}
+void pmm_free(uint32_t phys)
+{
+    CHECK(dma_live && phys >= DMA_PHYS && phys < DMA_PHYS + DMA_PAGES * 4096u && !(phys & 4095u));
+    if (++dma_frees % DMA_PAGES == 0) dma_live = false;
+}
+int mm_pin(struct mm_pin *p) { CHECK(p->first_pfn == DMA_PHYS / 4096u && p->pages == DMA_PAGES); p->ticket = 1; pins++; return 0; }
+int mm_unpin(struct mm_pin *p, uint32_t generation) { CHECK(p->ticket && generation == p->generation); p->ticket = 0; unpins++; return 0; }
+void *i740_test_p2v(uint32_t phys)
+{ CHECK(phys >= DMA_PHYS && phys < DMA_PHYS + DMA_PAGES * 4096u); return dma_mem + (phys - DMA_PHYS); }
+void i740_test_wbinvd(void) { wbinvds++; }
+bool system_agp_enabled(void) { return agp_switch; }
+int ciuki_agp_bringup(const struct ciuki_agp_pci *r, struct ciuki_agp_status *s)
+{ CHECK(r->vendor == 0x8086 && r->device == 0x7800); s->up = true; s->reason = "up"; return 0; }
+int ciuki_agp_set_master(void) { return 0; }
+int ciuki_agp_pci_master(const struct ciuki_agp_pci *r) { (void)r; return 0; }
+int ciuki_agp_drm_acquire(void) { return 0; }
+int ciuki_agp_drm_release(void) { return 0; }
+int ciuki_agp_drm_info(struct ciuki_agp_info *o)
+{ *o = (struct ciuki_agp_info){.mode = 0x1f000203u, .aperture_base = AGP_BUS, .aperture_bytes = 64u << 20}; return 0; }
+int ciuki_agp_drm_enable(uint32_t mode) { CHECK((mode & 7u) == 1u); return 0; }
+int ciuki_agp_drm_alloc(uint32_t bytes, uint32_t *handle) { CHECK(bytes == AGP_BYTES && !agp_allocated); agp_allocated = true; *handle = 1; return 0; }
+int ciuki_agp_drm_bind(uint32_t handle, uint32_t offset, uint32_t *bus) { CHECK(handle == 1 && !offset); *bus = AGP_BUS; return 0; }
+int ciuki_agp_drm_free(uint32_t handle) { CHECK(handle == 1 && agp_allocated); agp_allocated = false; return 0; }
+int ciuki_agp_ready(uint32_t handle) { return handle == 1 && agp_allocated ? 0 : -EIO; }
+int ciuki_agp_write(uint32_t handle, uint32_t offset, const void *data, uint32_t bytes)
+{ CHECK(handle == 1 && offset + bytes <= AGP_BYTES); memcpy(agp_mem + offset, data, bytes); wbinvds++; return 0; }
+int ciuki_agp_read(uint32_t handle, uint32_t offset, void *data, uint32_t bytes)
+{ CHECK(handle == 1 && offset + bytes <= AGP_BYTES); memcpy(data, agp_mem + offset, bytes); return 0; }
+int render3d_scalar_slice(const struct render3d_request *q, struct render3d_resource *const r[R3D_REFS],
+                          struct render3d_job *j, const struct render3d_host *h)
+{ (void)q; (void)r; (void)j; (void)h; return -EOPNOTSUPP; }
+/* The chip's batch engine: the chain the kick names, every length and tail checked;
+ * the instructions run on the 3D chip model; the fence store lands in system memory. */
+static unsigned batch_runs, batch_buffers, batch_errors;
+static uint32_t batch_words[I740_3D_MAX_DWORDS + 64];
+static void batch_engine(void *ctx, uint32_t head, uint32_t bus)
+{
+    (void)ctx;
+    uint32_t q = (head & 0xffffu) + 1u;
+    unsigned n = 0;
+    batch_runs++;
+    for (unsigned hop = 0; hop <= I740_3D_BUFFERS; ++hop) {
+        if (bus < DMA_PHYS || (bus & 7u) || bus - DMA_PHYS + q * 8u > I740_3D_BATCH_BYTES) { batch_errors++; return; }
+        const uint32_t *b = (const uint32_t *)(dma_mem + (bus - DMA_PHYS));
+        unsigned len = q * 2u, at = 0;
+        uint32_t next = 0;
+        batch_buffers++;
+        while (at < len) {
+            unsigned k = i740_3d_insn_dwords(b + at, len - at);
+            if (!k) { batch_errors++; return; }
+            if (b[at] >> 16 == I740_3D_BATCH >> 16) {
+                if (at + 2u != len || (at & 1u)) { batch_errors++; return; }
+                q = (b[at] & 0xffffu) + 1u; next = b[at + 1];
+            } else if (b[at] == I740_3D_STORE) {
+                if (i740_chip3d_run(batch_words, n)) batch_errors++;
+                n = 0;
+                uint32_t to = b[at + 1];
+                if (to < DMA_PHYS || to + 4u > DMA_PHYS + DMA_PAGES * 4096u) { batch_errors++; return; }
+                memcpy(dma_mem + (to - DMA_PHYS), &b[at + 2], 4);
+            } else if (b[at] != I740_3D_NOP) {
+                for (unsigned i = 0; i < k; ++i) batch_words[n++] = b[at + i];
+            }
+            at += k;
+        }
+        if (!next) break;
+        bus = next;
+    }
+    if (n) batch_errors++; /* every chain ends with the kernel's fence */
+}
+static struct render3d_service svc;
+static void *host_alloc(void *c, size_t n) { (void)c; return calloc(1, n); }
+static void host_free(void *c, void *p) { (void)c; free(p); }
+static uint64_t host_now(void *c) { (void)c; return model.time; }
+static const struct render3d_host drm_host = {.alloc = host_alloc, .free = host_free, .now_us = host_now};
+static struct ciuki_w32_render3d_args drm_args(unsigned kind, uint32_t token, uint32_t context, uint32_t bytes)
+{
+    return (struct ciuki_w32_render3d_args){.action = CIUKI_R3D_DRM, .kind = kind, .token = token,
+        .generation = live_frame.generation, .context = context, .width = 640, .height = 480, .bytes = bytes};
+}
+static int drm_call(struct ciuki_w32_render3d_args *a, void *data, bool lease)
+{ return drm_model_dispatch(&svc, 50, a, data, &live_frame, lease); }
+static uint16_t vram16(uint32_t at) { uint16_t v; memcpy(&v, model.frame + at, 2); return v; }
+
+static unsigned scene(uint32_t *w, const struct ciuki_drm_info *i, int textured)
+{
+    struct i740_emit e;
+    i740_emit_init(&e, w, 1024);
+    i740_emit_flush(&e);
+    i740_emit_colour(&e, i->back, i->color_pitch, i->height);
+    i740_emit_depth(&e, i->depth, i->depth_pitch);
+    i740_emit_fill(&e, i->color_pitch, i->back, 0x0010, i->width, i->height);
+    i740_emit_fill(&e, i->depth_pitch, i->depth, 0xffff, i->width, i->height);
+    i740_emit_reg(&e, I740_R_ZTEST, 1); i740_emit_reg(&e, I740_R_ZMODE, 3);
+    uint32_t *v = i740_emit_prim(&e, I740_KIND_TRIANGLES, 1);
+    i740_vertex(v, 20, 20, 0.5f, 1, 0xffff0000u, 0xff000000u, 0, 0);
+    i740_vertex(v + 8, 200, 20, 0.5f, 1, 0xffff0000u, 0xff000000u, 0, 0);
+    i740_vertex(v + 16, 20, 200, 0.5f, 1, 0xffff0000u, 0xff000000u, 0, 0);
+    if (textured) {
+        const uint32_t bus[1] = {i->agp_texture};
+        i740_emit_texture(&e, 1, I740_TF_RGB565, I740_TL_WIDE, 3, 3, bus);
+        i740_emit_reg(&e, I740_R_TEXTURE, 1); i740_emit_reg(&e, I740_R_TEXBLEND, 0);
+        v = i740_emit_prim(&e, I740_KIND_TRIANGLES, 1);
+        i740_vertex(v, 300, 300, 0.25f, 1, 0xffffffffu, 0xff000000u, 0, 0);
+        i740_vertex(v + 8, 364, 300, 0.25f, 1, 0xffffffffu, 0xff000000u, 1, 0);
+        i740_vertex(v + 16, 300, 364, 0.25f, 1, 0xffffffffu, 0xff000000u, 0, 1);
+        i740_emit_reg(&e, I740_R_TEXTURE, 0);
+    }
+    i740_emit_flush(&e);
+    return e.overflow ? 0 : e.n;
+}
+
+static int owner_3d(void)
+{
+    setup(); live_frame = frame(); live_gpu = gpu(); g_boot.display.vram_bytes = I740_RAM;
+    model.width = 640; model.height = 480; model.pitch = 1280;
+    model.cr[1] = 79; model.cr[0x12] = 0xdf; model.cr[0x31] = 1; model.cr[0x13] = 160; model.xr[0x81] = 5; model.xr[0x20] = 0x10;
+    resources[0].end = I740_FB + live_frame.size;
+    memset(&volume_vfs, 0, sizeof(volume_vfs)); memset(&volume, 0, sizeof(volume));
+    volume.mounted = true; volume_vfs.volumes[2] = &volume;
+    dma_mem = calloc(1, DMA_PAGES * 4096u); agp_mem = calloc(1, AGP_BYTES);
+    g_current = &fixture_task;
+    model.batch = batch_engine;
+    const struct display_driver *d = display_driver_bind(&live_frame); CHECK(d == &i740_driver);
+    CHECK(d->render3d && d->render3d->status == R3D_UNQUALIFIED && d->render3d->backend);
+    CHECK(d->eligible(&live_frame) && !d->attempt_begin(&volume_vfs));
+    owner_ops = d->start(&live_frame, &volume_vfs); CHECK(owner_ops && !d->attempt_end(&volume_vfs));
+    /* the wire numbers of the kernel, the client and opengl32 agree */
+    CHECK(I740_DRM_DRIVER_ID == CM_I740_DRIVER_ID && I740_DRM_CHIPSET == CM_I740_CHIPSET &&
+          I740_DRM_CMD_SUBMIT == CM_I740_CMD_SUBMIT && I740_DRM_CMD_IDLE == CM_I740_CMD_IDLE &&
+          I740_3D_MAX_DWORDS == CM_I740_MAX_DWORDS);
+    const struct render3d_backend *b = d->render3d->backend();
+    CHECK(b->drm && b->drm->id == 19);
+    CHECK(!b->attach(&svc, &drm_host, live_frame.generation) && b->qualified(svc.device, live_frame.generation));
+    /* QUERY: the layout only (planes above the DDX's offscreen end, the AGP range planned) */
+    struct ciuki_drm_info info = {0};
+    struct ciuki_w32_render3d_args a = drm_args(CIUKI_DRM_QUERY, 0, 0, sizeof(info)); a.generation = 0;
+    CHECK(!drm_call(&a, &info, false));
+    CHECK(info.driver == 19 && info.chipset == 0x7800 && info.width == 640 && info.height == 480 && info.front == 0 &&
+          info.color_pitch == 1280 && info.back >= 640u * 480u * 2u && !(info.back & 4095u) &&
+          info.depth >= info.back + 1280u * 480u && info.depth + 1280u * 480u <= I740_RAM &&
+          info.aperture_pitch == 640u * 4u && info.agp_texture_bytes == AGP_BYTES && !info.texture_bytes);
+    CHECK(!marker_present && !dma_live && !agp_allocated && !i740_3d_active());
+    /* OPEN: marker, batch pages, AGP range, owner session */
+    a = drm_args(CIUKI_DRM_OPEN, CIUKI_DRM_DESKTOP_TOKEN, 0, sizeof(info));
+    CHECK(drm_call(&a, &info, true) == -EOPNOTSUPP && !marker_present);
+    a = drm_args(CIUKI_DRM_OPEN, 0x77, 0, sizeof(info)); a.width = 320;
+    CHECK(drm_call(&a, &info, true) == -EOPNOTSUPP && !marker_present);
+    a = drm_args(CIUKI_DRM_OPEN, 0x77, 0, sizeof(info));
+    CHECK(!drm_call(&a, &info, true) && a.context);
+    CHECK(i740_3d_active() && marker_present && markers_set == 1 && dma_live && dma_allocs == 1 && pins == 1 &&
+          agp_allocated && info.agp_texture == AGP_BUS);
+    CHECK(enters == leaves && !in_section);
+    uint32_t handle = a.context;
+    struct i740_3d_binding bind = {.owner = 1, .generation = 1, .width = 640, .height = 480, .pitch = 1280,
+        .front = info.front, .back = info.back, .depth = info.depth, .local_bytes = I740_RAM,
+        .texture_bus = info.agp_texture, .texture_bytes = info.agp_texture_bytes};
+    i740_chip3d_bind(&bind, model.frame, agp_mem);
+    /* the texture reaches the AGP range through the kernel (CIUKI_DRM_AGP_TEXTURE) */
+    uint16_t img[64]; uint8_t strip[2048] = {0};
+    for (unsigned y = 0; y < 8; ++y) for (unsigned x = 0; x < 8; ++x) img[y * 8 + x] = ((x ^ y) & 1) ? 0xf800 : 0x07e0;
+    i740_tex_store(I740_TF_RGB565, 8, 8, img, strip);
+    struct ciuki_w32_render3d_args up = drm_args(CIUKI_DRM_UPLOAD, 0x77, handle, sizeof(strip));
+    up.format = CIUKI_DRM_AGP_TEXTURE; up.resource = 0;
+    { int ue = drm_call(&up, strip, true); if (ue) fprintf(stderr, "agp upload %d\n", ue); CHECK(!ue && !memcmp(agp_mem, strip, sizeof(strip))); }
+    /* CONTROL SUBMIT: copied, verified, laid out in batch buffers, kicked, fenced, idle-proved */
+    uint32_t words[1024];
+    unsigned n = scene(words, &info, 1);
+    CHECK(n > 0);
+    unsigned before = model.batches;
+    struct ciuki_w32_render3d_args c = drm_args(CIUKI_DRM_CONTROL, 0x77, handle, n * 4u);
+    c.resource = I740_DRM_CMD_SUBMIT;
+    CHECK(!drm_call(&c, words, true));
+    CHECK(model.batches == before + 2 && batch_runs == 2 && !batch_errors && !i740_chip3d_violations()); /* prologue, stream */
+    uint32_t fence; memcpy(&fence, dma_mem + I740_3D_BATCH_BYTES, 4); CHECK(fence == 2);
+    CHECK(wbinvds >= 4);
+    CHECK(vram16(info.back + 50u * 1280u + 50u * 2u) == 0xf800);                /* the red triangle */
+    CHECK(vram16(info.back + 400u * 1280u + 600u * 2u) == 0x0010);              /* the clear */
+    CHECK(vram16(info.back + 301u * 1280u + 301u * 2u) == 0x07e0 &&            /* texel (0,0) green */
+          vram16(info.back + 301u * 1280u + 309u * 2u) == 0xf800);             /* texel (1,0) red */
+    CHECK(vram16(info.depth + 50u * 1280u + 50u * 2u) == 0x8000 || vram16(info.depth + 50u * 1280u + 50u * 2u) == 0x7fff);
+    /* a forged depth record is refused whole: nothing reaches the chip */
+    unsigned runs = batch_runs;
+    words[5] ^= 0x1000u;
+    CHECK(drm_call(&c, words, true) == -EINVAL && batch_runs == runs);
+    words[5] ^= 0x1000u;
+    /* IDLE, plane transfers (packed rows onto the pitch), PRESENT_PLANE */
+    c = drm_args(CIUKI_DRM_CONTROL, 0x77, handle, 0); c.resource = I740_DRM_CMD_IDLE;
+    CHECK(!drm_call(&c, NULL, true));
+    uint8_t row[1280 + 64];
+    for (unsigned i = 0; i < sizeof row; ++i) row[i] = (uint8_t)(i * 7u + 3u);
+    struct ciuki_w32_render3d_args t = drm_args(CIUKI_DRM_UPLOAD, 0x77, handle, sizeof row);
+    t.format = CIUKI_DRM_BACK; t.resource = 10u * 1280u;   /* packed row 10 (640*2 bytes) and 64 bytes of row 11 */
+    CHECK(!drm_call(&t, row, true));
+    CHECK(!memcmp(model.frame + info.back + 10u * 1280u, row, 1280) &&
+          !memcmp(model.frame + info.back + 11u * 1280u, row + 1280, 64));
+    uint8_t back_row[1280];
+    t = drm_args(CIUKI_DRM_READ, 0x77, handle, sizeof back_row); t.format = CIUKI_DRM_BACK; t.resource = 10u * 1280u;
+    CHECK(!drm_call(&t, back_row, true) && !memcmp(back_row, row, 1280));
+    t = drm_args(CIUKI_DRM_READ, 0x77, handle, 64); t.format = CIUKI_DRM_BACK; t.resource = 640u * 480u * 2u - 32u;
+    CHECK(drm_call(&t, back_row, true) == -EINVAL);                             /* past the plane */
+    struct ciuki_w32_render3d_args pp = drm_args(CIUKI_DRM_PRESENT_PLANE, 0x77, handle, 0); pp.resource = CIUKI_DRM_BACK;
+    CHECK(!drm_call(&pp, NULL, true) && !memcmp(model.frame + info.front, model.frame + info.back, 1280u * 480u));
+    struct ciuki_w32_render3d_args pr = drm_args(CIUKI_DRM_PRESENT, 0x77, handle, 0);
+    CHECK(!drm_call(&pr, NULL, true));
+    /* a 2D operation ends the session (idle proof, hand-back, memory returned) */
+    CHECK(!owner_ops->fill_rect(owner_ops->ctx, &(struct fb_rect){0, 0, 4, 4}, 0x1234));
+    CHECK(!i740_3d_active() && !dma_live && unpins == 1 && !agp_allocated && model_pixel(&model, 1, 1) == 0x1234);
+    c = drm_args(CIUKI_DRM_CONTROL, 0x77, handle, n * 4u); c.resource = I740_DRM_CMD_SUBMIT;
+    CHECK(drm_call(&c, words, true) == -ESTALE);
+    struct ciuki_w32_render3d_args cl = drm_args(CIUKI_DRM_CLOSE, 0x77, handle, 0);
+    { int ce = drm_call(&cl, NULL, true); if (ce) fprintf(stderr, "close %d\n", ce); CHECK(!ce && !marker_present && markers_cleared == 1); }
+    /* a second session, then the owner's stop closes the client and keeps the marker owed */
+    a = drm_args(CIUKI_DRM_OPEN, 0x77, 0, sizeof(info));
+    CHECK(!drm_call(&a, &info, true) && i740_3d_active() && marker_present);
+    CHECK(!owner_ops->stop(owner_ops->ctx) && !i740_3d_active() && !dma_live && !agp_allocated);
+    CHECK(marker_present);                                                      /* no file I/O under the presenter */
+    CHECK(d->attempt_retire && !d->attempt_retire(&volume_vfs) && !marker_present);
+    /* a stream whose fence never arrives (the chip hangs) quarantines the owner and
+     * ends the device for this boot; the marker stays for the next boot */
+    resources[0].generation++; live_frame.generation++;
+    CHECK(d->eligible(&live_frame) && !d->attempt_begin(&volume_vfs));
+    owner_ops = d->start(&live_frame, &volume_vfs); CHECK(owner_ops && !d->attempt_end(&volume_vfs));
+    memset(&svc, 0, sizeof(svc));
+    CHECK(!b->attach(&svc, &drm_host, live_frame.generation));
+    a = drm_args(CIUKI_DRM_OPEN, 0x78, 0, sizeof(info));
+    CHECK(!drm_call(&a, &info, true) && i740_3d_active());
+    n = scene(words, &info, 0);
+    c = drm_args(CIUKI_DRM_CONTROL, 0x78, a.context, n * 4u); c.resource = I740_DRM_CMD_SUBMIT;
+    hang_in_section = true;
+    int hung = drm_call(&c, words, true);
+    hang_in_section = false;
+    if (hung != -EIO || !svc.quarantined) fprintf(stderr, "hung %d quarantined %d marker %d\n", hung, (int)svc.quarantined, (int)marker_present);
+    CHECK(hung == -EIO && svc.quarantined && marker_present);
+    model.hang = false;
+    CHECK(drm_call(&c, words, true) == -EACCES);                               /* the service refuses everything now */
+    struct ciuki_w32_render3d_args cl2 = drm_args(CIUKI_DRM_CLOSE, 0x78, a.context, 0);
+    (void)drm_call(&cl2, NULL, true);
+    (void)owner_ops->stop(owner_ops->ctx);
+    CHECK(marker_present);                                                      /* the next boot does not retry */
+    model_fini(&model);
+    free(dma_mem); free(agp_mem);
+    printf("i740 3D owner: DRM id 19 query/open/submit/fence/transfers/present/refusal/2D yield/stop, %u batches, %u buffers PASS\n",
+           batch_runs, batch_buffers);
+    return 0;
+}
 #endif
 int main(int argc,char **argv)
 {
@@ -455,6 +757,7 @@ int main(int argc,char **argv)
     if(argc==3 && !strcmp(argv[1],"--owner-publish"))return owner_publication((unsigned)strtoul(argv[2],NULL,10));
     if(argc==2 && !strcmp(argv[1],"--owner-marker"))return owner_fixture();
     if(argc==2 && !strcmp(argv[1],"--owner"))return owner_healthy();
+    if(argc==2 && !strcmp(argv[1],"--owner-3d"))return owner_3d();
 #else
     (void)argc;(void)argv;
 #endif

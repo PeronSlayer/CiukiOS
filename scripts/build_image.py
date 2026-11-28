@@ -299,6 +299,14 @@ def voodoo_recipe():
     return module
 
 
+def i740_recipe():
+    """scripts/win32/i740.py (fx-i740 round 3), loaded by path as voodoo_recipe."""
+    spec = importlib.util.spec_from_file_location("ciuki_i740_recipe", ROOT / "scripts/win32/i740.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
 def desktop_license_payloads(nouveau61_link=None):
     """Desktop dependencies' licence/notice/provenance inventory.
     nouveau61_link: the kernel switch the notices follow (None: the value in
@@ -1542,6 +1550,9 @@ def win32_payloads(folder=None):
     # against build/apps/win32/voodoo/voodoo.json; scripts/win32/voodoo.py).
     voodoo = voodoo_recipe()
     sources.update(voodoo.stage(folder / "voodoo"))
+    # fx-i740 round 3: the Intel740 GL module, loaded by opengl32 for DRM family
+    # 19 (sdk/win32/opengl32/module.c), a plain system DLL beside the Voodoo ones.
+    sources.update(i740_recipe().stage(folder / "i740"))
     fixtures=json.loads((folder / "fixtures.json").read_text())
     sources["/System/Win32/Fixtures/fixtures.json"]=folder / "fixtures.json"
     for name,digest in fixtures["files"].items():

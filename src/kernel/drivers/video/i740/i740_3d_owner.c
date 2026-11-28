@@ -6,23 +6,27 @@
 static uint64_t align_up(uint64_t v) { return (v + I740_3D_ALIGN - 1u) & ~(uint64_t)(I740_3D_ALIGN - 1u); }
 
 int i740_3d_plan(unsigned width, unsigned height, unsigned bpp, unsigned pitch_bytes,
-                 unsigned front_offset, unsigned local_bytes, uint32_t texture_bus,
+                 unsigned front_offset, unsigned reserved_end, unsigned local_bytes, uint32_t texture_bus,
                  uint32_t texture_bytes, struct i740_3d_layout *out)
 {
-    uint64_t size, back, depth;
+    uint64_t size, back, depth, first;
     if (!out) return -EINVAL;
     if (bpp != 16 || width < 320u || width > 1600u || height < 200u || height > 1200u ||
         pitch_bytes < width * 2u || (pitch_bytes & 7u) || pitch_bytes > 4088u || (front_offset & 7u))
         return -EOPNOTSUPP;
-    if (texture_bytes < I740_3D_MIN_TEXTURE_BYTES || (texture_bus & 4095u) ||
-        (uint64_t)texture_bus + texture_bytes > 0x100000000ull)
+    if ((texture_bytes || texture_bus) &&
+        (texture_bytes < I740_3D_MIN_TEXTURE_BYTES || (texture_bus & 4095u) ||
+         (uint64_t)texture_bus + texture_bytes > 0x100000000ull))
         return -EINVAL;
     size = (uint64_t)pitch_bytes * height;
-    back = align_up((uint64_t)front_offset + size);
+    first = (uint64_t)front_offset + size;
+    if (reserved_end > first) first = reserved_end;
+    back = align_up(first);
     depth = align_up(back + size);
     if (depth + size > local_bytes) return -ENOSPC;
     *out = (struct i740_3d_layout){.width = width, .height = height, .pitch = pitch_bytes,
-        .local_bytes = local_bytes, .front = front_offset, .back = (unsigned)back, .depth = (unsigned)depth,
+        .local_bytes = local_bytes, .reserved_end = reserved_end, .front = front_offset,
+        .back = (unsigned)back, .depth = (unsigned)depth,
         .texture_bus = texture_bus, .texture_bytes = texture_bytes};
     return 0;
 }
@@ -46,9 +50,11 @@ unsigned i740_3d_prologue(uint32_t *out, unsigned room)
 static void clear_session(struct i740_3d_owner *o)
 {
     unsigned last = o->generation > o->last_generation ? o->generation : o->last_generation;
+    uint32_t seq = o->fence_seq;
     unsigned char *p = (unsigned char *)o;
     for (unsigned long i = 0; i < sizeof(*o); ++i) p[i] = 0;
     o->last_generation = last;
+    o->fence_seq = seq; /* a late store of an earlier session never matches a new value */
 }
 
 int i740_3d_owner_open(struct i740_3d_owner *o, const struct i740_3d_layout *l,
@@ -56,12 +62,14 @@ int i740_3d_owner_open(struct i740_3d_owner *o, const struct i740_3d_layout *l,
 {
     struct i740_3d_layout check;
     if (!o || !l || !ops || !client || !generation || !ops->io.read8 || !ops->io.write32 ||
-        !ops->io.now_us || !ops->io.idle || !ops->copy_from || !ops->reset_graphics || !ops->quarantine)
+        !ops->io.now_us || !ops->io.idle || !ops->io.publish || !ops->io.fence || !ops->copy_from ||
+        !ops->reset_graphics || !ops->quarantine || !ops->batch.cpu || !ops->batch.fence_cpu ||
+        (ops->batch.bus & 4095u) || (ops->batch.fence_bus & 3u))
         return -EINVAL;
     if (o->state != I740_3D_CLOSED) return -EBUSY;
     /* Recompute from the display owner's numbers: anything else is not the owner's layout. */
-    if (i740_3d_plan(l->width, l->height, 16, l->pitch, l->front, l->local_bytes, l->texture_bus,
-                     l->texture_bytes, &check)) return -EINVAL;
+    if (i740_3d_plan(l->width, l->height, 16, l->pitch, l->front, l->reserved_end, l->local_bytes,
+                     l->texture_bus, l->texture_bytes, &check)) return -EINVAL;
     if (check.back != l->back || check.depth != l->depth) return -EINVAL;
     if (o->last_generation == 0xffffffffu) return -EOVERFLOW;
     clear_session(o);
@@ -91,11 +99,13 @@ static int run(struct i740_3d_owner *o, const uint32_t *words, unsigned n)
 {
     int e;
     o->engine_touched = 1;
-    e = i740_3d_execute(&o->ops.io, words, n, o->budget_us);
+    if (++o->fence_seq == 0) o->fence_seq = 1;
+    e = i740_3d_execute(&o->ops.io, &o->ops.batch, words, n, o->fence_seq, o->budget_us);
+    if (e == -EINVAL) return e; /* the batch layout refused it before any write: no engine state changed */
     if (e) {
         o->executions_failed++;
         o->quarantined = 1;
-        o->ops.quarantine(o->ops.ctx, e == -EBUSY ? "i740 3D FIFO stalled" : "i740 3D idle proof failed");
+        o->ops.quarantine(o->ops.ctx, e == -EBUSY ? "i740 3D batch stalled" : "i740 3D idle proof failed");
         return e == -EBUSY ? -EBUSY : -EIO;
     }
     return 0;

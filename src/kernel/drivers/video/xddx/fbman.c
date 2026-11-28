@@ -76,6 +76,24 @@ FBLinearPtr xf86AllocateOffscreenLinear(ScreenPtr pScreen,int length,int granula
     node->next=*at;*at=node;
     return &node->record;
 }
+/* fx-i740 round 3: the first framebuffer byte past every linear (and so every
+ * area and the borrowed mono pattern, which live in linears) of the port's
+ * screens; 0 when none. Read-only, existing display reservation held. A 3D
+ * session of the same owner places its planes at or above it. */
+uint32_t xddx_fbman_end(const struct xddx *p)
+{
+    uint64_t end = 0;
+    if (!p) return 0;
+    for (unsigned i = 0; i < XDDX_MAX_SCREENS; ++i) {
+        const struct xddx_screen *s = &p->screens[i];
+        unsigned cpp = s->scrn && s->scrn->bitsPerPixel >= 8 ? (unsigned)s->scrn->bitsPerPixel / 8u : 0;
+        for (const struct xddx_linear *n = s->linears; n && cpp; n = n->next) {
+            uint64_t e = ((uint64_t)(unsigned)n->record.offset + (unsigned)n->record.size) * cpp;
+            if (e > end) end = e;
+        }
+    }
+    return end > UINT32_MAX ? UINT32_MAX : (uint32_t)end;
+}
 void xf86FreeOffscreenLinear(FBLinearPtr area)
 {
     if (!area || !xddx_current || xddx_current->framebuffer_owner) return;

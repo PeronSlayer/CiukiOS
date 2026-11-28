@@ -200,9 +200,26 @@ static int binding_ok(const struct i740_3d_binding *b)
     if ((b->front & 7u) || (b->back & 7u) || (b->depth & 7u) ||
         b->front + size > b->local_bytes || b->back + size > b->local_bytes || b->depth + size > b->local_bytes)
         return 0;
-    if (!b->texture_bytes || (b->texture_bus & 7u) || (uint64_t)b->texture_bus + b->texture_bytes > 0x100000000ull)
+    /* No texture range (no AGP): every texture record is refused (in_texture_range). */
+    if ((b->texture_bus & 7u) || (uint64_t)b->texture_bus + b->texture_bytes > 0x100000000ull)
         return 0;
     return 1;
+}
+
+unsigned i740_3d_insn_dwords(const uint32_t *p, unsigned left)
+{
+    unsigned len;
+    if (!p || !left) return 0;
+    switch (p[0] >> 29) {
+    case 0: len = 2u + (p[0] & 0xffffu); break;
+    case 1: len = (p[0] >> 16) & 0x80u ? 2u + (p[0] & 0xffffu) : 1u; break;
+    case 2: len = 2u + (p[0] & 0xffffu); break;
+    case 3: len = 12u; break;
+    case 4: len = p[0] == 0x80000001u ? 3u : (p[0] >> 16) == 0x8002u ? 2u : 1u; break;
+    case 5: len = 1u; break;
+    default: return 0;
+    }
+    return len <= left ? len : 0;
 }
 
 int i740_3d_verify(const struct i740_3d_binding *b, struct i740_3d_state *state,
@@ -279,6 +296,7 @@ int i740_3d_verify(const struct i740_3d_binding *b, struct i740_3d_state *state,
         default:
             return -EINVAL;
         }
+        if (len > I740_3D_MAX_INSN) return -EINVAL; /* must fit one 8 KiB batch buffer */
         at += len;
     }
     *state = s;
