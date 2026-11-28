@@ -1,5 +1,17 @@
 # Linux stable v6.1.100 radeon (R300/R4xx KMS) in CiukiOS: changes to upstream
 
+Round 13 continuation 13, platform glue only: new radeon2d/kms_front.c
+adapts the existing actual front-BO access to fbdev's delegated publication
+service. It queries the retained TTM mapping inside the real reservation,
+converts only the three admitted exact little-endian UAPI layouts to native
+geometry, and forwards the actual extent/physical/applied cache metadata.
+The shared fbdev service owns its contained registry view and presenter;
+no second claim, persistent alias, new DMA/GPU algorithm or upstream code
+is supplied. K2's RADEON.CKM composition includes this small provider.
+The native activation/rendering worker and DRI client/event lifetimes still
+need integration. See family contract 21.20. No pinned upstream bytes,
+patches, manifests, firmware or archives change.
+
 Round 13 continuation 12, platform glue only: the aperture owner retains each
 mapping's physical interval and actual kernel WC/UC result. The private
 grant/owner/platform chain forwards an optional query and retains the grant's

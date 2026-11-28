@@ -387,8 +387,9 @@ class RealTree(unittest.TestCase):
             self.assertIn(f"{table}_references", self.res["scanners"], name)
             self.assertTrue(release == "none" or release in ex, name)
         for name in ("irq_chain_add", "ktimer_arm", "task_create_kernel", "kwork_queue", "hangdiag_display_reporter",
-                     "gameport_admit_borrowed"):
+                     "gameport_admit_borrowed", "fbdev_native_publish"):
             self.assertIsNotNone(ex[name]["retains"], name)
+        self.assertEqual(ex["fbdev_native_publish"]["retains"], ("fbdev_native", "fbdev_native_withdraw"))
 
     def test_addin_schema_matches_the_loader_contract(self):
         root = self.res["schemas"][self.res["classes"][K.CLASS_VALUES["CKM_ADDIN"]]]

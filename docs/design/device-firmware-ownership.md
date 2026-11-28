@@ -177,6 +177,20 @@ and activation consume the token. Failed stop/mapping retains exclusion and
 quarantine. This is not delegated native front-BO publication or native driver
 admission; see [the transaction contract](f7-family-radeon-r300.md#2117-continuation-round-10-fbdev-aperture-transaction).
 
+**[F7, fx-r300 continuation 13]** The private `fbdev_native_*` service
+publishes metadata and scoped CPU access under that same aperture owner.
+It retains a page-covering view, validates the actual provider BO's complete
+geometry/extent/layout and applied UC/WC mapping, and holds the presenter
+through the provider's reservation/mapping callback. It creates no persistent
+CPU alias and never republishes the console's direct pointer. The lifecycle
+worker retains BO/file/module/binding until successful withdrawal; K2 scans
+the retained provider/context addresses. Withdrawal invalidates access,
+drains synchronous callbacks and closes the view before the worker releases
+the BO and attempts the stopped-DMA/confirmed-firmware return. A failed close
+retains references for retry; quarantine never revives the parent. This service
+does not itself activate a native DDX or reopen legacy drawing. See
+[the delegated-front contract](f7-family-radeon-r300.md#2120-continuation-round-13-delegated-front-publication-and-withdrawal).
+
 ## Physical and virtual interrupts
 
 **[F0]** Only the PIC service MUST program the 8259A pair: master vectors

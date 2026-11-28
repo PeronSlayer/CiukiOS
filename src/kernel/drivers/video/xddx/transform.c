@@ -91,7 +91,7 @@ Bool xddx_transform_position(const struct pict_f_transform *transform, int x, in
     return TRUE;
 }
 
-/* The pristine server's record ownership and transform order. T1-T3 only
+/* The pristine server's record ownership and transform order. R1-R3 only
  * adapt the shared native vocabulary, float abs and checked wrapper names. */
 #include "gen/rrtransform.c.inc"
 #undef F

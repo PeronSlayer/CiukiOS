@@ -18,6 +18,7 @@ static inline uint64_t fb_read_tsc(void)
 #include <ciuki/mm.h>
 #include <ciuki/registry.h>
 #include <ciuki/fbdev.h>
+#include <ciuki/fbdev_native.h>
 #include <ciuki/accel.h>
 #include <ciuki/display_driver.h>
 #include <ciuki/swdib.h>
@@ -105,6 +106,17 @@ static bool initialized, changing;
 static enum { APERTURE_NONE, APERTURE_HELD, APERTURE_STOPPING, APERTURE_STOPPED,
               APERTURE_FAILED } aperture_phase;
 static struct fbdev_aperture_lease aperture_lease;
+/* A delegated native front never installs an unreserved console/device
+ * pointer. Its only CPU mapping lives inside a synchronous provider call. */
+static struct {
+    enum { NATIVE_NONE, NATIVE_VALIDATING, NATIVE_LIVE, NATIVE_DRAINING } state;
+    gen_t publication;
+    struct fb_device frame;
+    struct registry_mmio_view view;
+    fbdev_native_provider_fn provider;
+    void *ctx;
+    bool busy;
+} native_front;
 static struct vfs *accel_vfs;
 static bool accel_queued, accel_initializing;
 static bool accel_blocked;
@@ -2120,6 +2132,7 @@ bool fbdev_change_pending(void)
 }
 static int change_begin(bool recovery, bool reset)
 {
+    if (native_front.busy) return -EBUSY;
     bool eligible=initialized && !changing && !render3d_mode_waiting && !__atomic_load_n(&render3d_draining,__ATOMIC_ACQUIRE);
     bool drained=false;
     if (eligible && __atomic_load_n(&accel_inflight,__ATOMIC_ACQUIRE) && inflight_owner!=g_current) {
@@ -2340,7 +2353,7 @@ int fbdev_change_take_aperture(uint32_t start, uint32_t bytes, const char *owner
 {
     if (!out || !owner || !*owner || !start || !bytes ||
         ((start | bytes) & (PAGE_SIZE - 1u)) || bytes > UINT32_MAX - start) return -EINVAL;
-    if (presenter.owner && presenter.owner == g_current) return -EBUSY;
+    if (native_front.busy || (presenter.owner && presenter.owner == g_current)) return -EBUSY;
     kmutex_lock(&presenter);
     int e = -EBUSY;
     if (!initialized || !changing || aperture_phase != APERTURE_NONE || device.windowed ||
@@ -2361,10 +2374,11 @@ done:
 int fbdev_aperture_quiesce(const struct fbdev_aperture_lease *lease, registry_idle_proof_fn proof)
 {
     if (!lease || !proof) return -EINVAL;
+    if (native_front.busy) return -EBUSY;
     if (presenter.owner && presenter.owner == g_current) return -EBUSY;
     kmutex_lock(&presenter);
     if (!aperture_matches(lease)) { presenter_unlock(); return -EINVAL; }
-    if (aperture_phase != APERTURE_HELD) { presenter_unlock(); return -EBUSY; }
+    if (aperture_phase != APERTURE_HELD || native_front.state != NATIVE_NONE) { presenter_unlock(); return -EBUSY; }
     /* The caller's token can be modified by its callback. Use the retained
      * immutable copy after unlocking; recursive calls see STOPPING. */
     struct fbdev_aperture_lease snapshot = aperture_lease;
@@ -2384,10 +2398,151 @@ int fbdev_aperture_quiesce(const struct fbdev_aperture_lease *lease, registry_id
     return e;
 }
 
+/* No mapping outlives provider access. With the presenter held and access
+ * excluded, closing the private view needs no GPU wait or retained proof. */
+static bool native_view_idle(void *ctx)
+{
+    (void)ctx;
+    return !native_front.busy;
+}
+static bool native_valid(void)
+{
+    return aperture_matches(&aperture_lease) && aperture_phase == APERTURE_HELD &&
+        registry_mmio_view_valid(&native_front.view);
+}
+struct native_access {
+    fbdev_native_pixels_fn fn;
+    void *ctx;
+    unsigned calls;
+    int error;
+};
+static int native_pixels(void *argument, const struct fb_device *mapped, int applied)
+{
+    struct native_access *q = argument;
+    if (q->calls++) return q->error = -EIO;
+    struct fb_device frame = native_front.frame;
+    if (!mapped || !native_valid() || !geometry_valid(mapped) || mapped->windowed ||
+        mapped->phys != frame.phys || mapped->size != frame.size ||
+        mapped->width != frame.width || mapped->height != frame.height || mapped->pitch != frame.pitch ||
+        mapped->bpp != frame.bpp || mapped->red_size != frame.red_size || mapped->red_pos != frame.red_pos ||
+        mapped->green_size != frame.green_size || mapped->green_pos != frame.green_pos ||
+        mapped->blue_size != frame.blue_size || mapped->blue_pos != frame.blue_pos ||
+        mapped->rsvd_size != frame.rsvd_size || mapped->rsvd_pos != frame.rsvd_pos ||
+        (applied != VMM_CACHE_UC && applied != VMM_CACHE_WC)) return q->error = -EIO;
+    frame.mapped = mapped->mapped;
+    if (q->fn) q->error = q->fn(q->ctx, &frame);
+    /* Drain while the provider still holds the mapping and reservation,
+     * including callback failure or ownership loss within the callback. */
+    framebuffer_write_drain();
+    if (!native_valid()) q->error = -EIO;
+    return q->error;
+}
+static int native_access(fbdev_native_pixels_fn fn, void *ctx)
+{
+    struct native_access q = {.fn = fn, .ctx = ctx};
+    native_front.busy = true;
+    int e = native_front.provider(native_front.ctx, native_pixels, &q);
+    native_front.busy = false;
+    if (!e) e = q.error;
+    if (!e && (q.calls != 1 || !native_valid())) e = -EIO;
+    return e > 0 ? -EIO : e;
+}
+int fbdev_native_publish(const struct fbdev_aperture_lease *lease, const struct fb_device *frame,
+                         fbdev_native_provider_fn provider, void *ctx, gen_t *publication)
+{
+    if (!lease || !frame || !provider || !publication || !layout_valid(frame) || frame->mapped ||
+        frame->windowed || (frame->bpp != 16 && frame->bpp != 32) || !frame->size ||
+        (uint64_t)frame->pitch * frame->height != frame->size ||
+        (uint64_t)frame->phys + frame->size + PAGE_SIZE - 1u > UINT32_MAX) return -EINVAL;
+    if (native_front.busy || (presenter.owner && presenter.owner == g_current)) return -EBUSY;
+    kmutex_lock(&presenter);
+    int e = -EINVAL;
+    if (!aperture_matches(lease)) goto done;
+    if (aperture_phase != APERTURE_HELD || native_front.state != NATIVE_NONE ||
+        device.present || device.mapped || acceleration || accel_initializing || accel_inflight ||
+        render3d_preparing || batch_owner || drawing) { e = -EBUSY; goto done; }
+    if (frame->phys < lease->start || frame->phys >= lease->end ||
+        frame->size > lease->end - frame->phys) goto done;
+    struct registry_mmio_view view;
+    e = registry_mmio_view_open(lease->handle, lease->generation,
+        frame->phys & ~(PAGE_SIZE - 1u), PAGE_ALIGN_UP(frame->phys + frame->size), &view);
+    if (e) goto done;
+    native_front.frame = *frame;
+    native_front.frame.handle = lease->handle;
+    native_front.frame.generation = lease->generation;
+    native_front.frame.present = true;
+    native_front.view = view;
+    native_front.provider = provider;
+    native_front.ctx = ctx;
+    native_front.state = NATIVE_VALIDATING;
+    e = native_access(NULL, NULL);
+    gen_t next = e ? 0 : gen_alloc();
+    if (!e && !next) e = -ENOSPC;
+    if (e) {
+        native_front.state = NATIVE_DRAINING;
+        /* A broken provider that returns with IF=0 cannot cause an unsafe
+         * release. Retain the record for withdraw(lease, 0) on that error. */
+        int close = registry_mmio_view_close(&native_front.view, native_view_idle, NULL);
+        if (!close) memset(&native_front, 0, sizeof(native_front));
+    } else {
+        native_front.publication = next;
+        native_front.state = NATIVE_LIVE;
+        *publication = next;
+    }
+done:
+    presenter_unlock();
+    return e;
+}
+int fbdev_native_snapshot(gen_t publication, struct fb_device *out)
+{
+    if (!publication || !out) return -EINVAL;
+    if (native_front.busy || (presenter.owner && presenter.owner == g_current)) return -EBUSY;
+    kmutex_lock(&presenter);
+    int e = -EINVAL;
+    if (native_front.state == NATIVE_LIVE && native_front.publication == publication) {
+        e = native_valid() ? 0 : -EIO;
+        if (!e) *out = native_front.frame;
+    }
+    presenter_unlock();
+    return e;
+}
+int fbdev_native_access(gen_t publication, fbdev_native_pixels_fn fn, void *ctx)
+{
+    if (!publication || !fn) return -EINVAL;
+    if (native_front.busy || (presenter.owner && presenter.owner == g_current)) return -EBUSY;
+    kmutex_lock(&presenter);
+    int e = -EINVAL;
+    if (native_front.state == NATIVE_LIVE && native_front.publication == publication)
+        e = native_valid() ? native_access(fn, ctx) : -EIO;
+    presenter_unlock();
+    return e;
+}
+int fbdev_native_withdraw(const struct fbdev_aperture_lease *lease, gen_t publication)
+{
+    if (!lease) return -EINVAL;
+    if (native_front.busy || (presenter.owner && presenter.owner == g_current)) return -EBUSY;
+    kmutex_lock(&presenter);
+    int e = -EINVAL;
+    if (aperture_matches(lease) && native_front.state != NATIVE_NONE &&
+        native_front.publication == publication) {
+        native_front.state = NATIVE_DRAINING;
+        e = registry_mmio_view_close(&native_front.view, native_view_idle, NULL);
+        if (!e) memset(&native_front, 0, sizeof(native_front));
+    }
+    presenter_unlock();
+    return e;
+}
+unsigned fbdev_native_references(uint32_t lo, uint32_t hi)
+{
+    if (native_front.state == NATIVE_NONE) return 0;
+    uint32_t fn = (uint32_t)(uintptr_t)native_front.provider, ctx = (uint32_t)(uintptr_t)native_front.ctx;
+    return (native_front.provider && fn >= lo && fn < hi) + (native_front.ctx && ctx >= lo && ctx < hi);
+}
+
 int fbdev_aperture_restore(const struct fbdev_aperture_lease *lease, const struct fb_device *confirmed)
 {
     if (!lease || !confirmed) return -EINVAL;
-    if (presenter.owner && presenter.owner == g_current) return -EBUSY;
+    if (native_front.busy || (presenter.owner && presenter.owner == g_current)) return -EBUSY;
     kmutex_lock(&presenter);
     int e = -EINVAL;
     if (!aperture_matches(lease)) goto done;
@@ -2685,6 +2840,7 @@ int fbdev_windowed_start(void)
 
 void fbdev_change_end(void)
 {
+    if (native_front.busy) return;
     kmutex_lock(&presenter);
     if (aperture_phase != APERTURE_NONE) { presenter_unlock(); return; }
     changing = false;
@@ -4348,6 +4504,7 @@ static bool slot_in(const void *p, uint32_t lo, uint32_t hi)
 static unsigned display_ops_slots(uint32_t lo, uint32_t hi)
 {
     unsigned n = 0;
+    n += fbdev_native_references(lo, hi);
     n += slot_in(acceleration, lo, hi) + slot_in(adapter, lo, hi) + slot_in(accel_recovered_2d, lo, hi);
     n += slot_in(scanout_ops, lo, hi) + slot_in(lease_flip.ops, lo, hi) + slot_in(module_page.ops, lo, hi);
     n += slot_in((const void *)render3d_cancel_prepare, lo, hi) + slot_in(render3d_pin_acceleration, lo, hi);

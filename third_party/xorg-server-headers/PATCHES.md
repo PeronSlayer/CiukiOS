@@ -1151,6 +1151,14 @@ Timing preferences, rotation/reflection order and CRTC clipping
 remain the original algorithms. The one shared crtc.c includes this view.
 Native xorgGetVersion returns the pinned server version.
 
+| ID | Adaptation | Rationale |
+| --- | --- | --- |
+| C1 | xf86Crtc.c | xf86OutputFindClosestMode returns NULL for a NULL output/desired mode or a screen without a native CRTC configuration. |
+| C2 | xf86Crtc.c | xf86_crtc_clip_video_helper refuses a missing native configuration, NULL destination/coordinate/region pointers and non-positive dimensions. |
+| C3 | xf86Crtc.c | A failed REGION_INTERSECT (allocation failure) releases the local CRTC region and refuses the clip instead of using a broken region. |
+| C4 | xf86Crtc.c | xf86CrtcSetScreenSubpixelOrder acts only on the current server's registered native screen with a CRTC configuration. |
+| C5 | xf86Crtc.c, rrtransform.c | Remove trailing whitespace from the generated view only (a whole-file pass recorded in each view's header). No semantic change. |
+
 The server role's ARGB cursor dispatch now stops before ShowCursor when an
 upload latches a new recoverable fault, as the mono upload already does.
 A failing native TTM cursor view must never appear successful or be shown.
@@ -1247,6 +1255,17 @@ No upstream file is modified. The deterministic view adaptations are:
   that omits this output cannot reuse a previous bank's length or expose
   an uninitialized size; W11 refuses it and retains damage.
 
+| ID | Adaptation | Rationale |
+| --- | --- | --- |
+| W7 | shrotate.c | Read the zero-origin CPU shadow pixmap's validated devPrivate.ptr/devKind/bitsPerPixel instead of fbGetDrawable (as W3). |
+| W8 | shrotate.c | Rename the definition to the private core xddx_shadow_rotate_core; the public shadowUpdateRotatePacked enters the guarded transaction. |
+| W9 | shrotate.c | Declare the source position as signed 64-bit word indices instead of FbBits pointers. |
+| W10 | shrotate.c | Compute the first source line as an index; no pointer is formed outside the source. |
+| W11 | shrotate.c | Refuse NULL, unaligned, empty or non-whole-word bank windows and stop on a platform fault before writing; latch shadow_window_failed. |
+| W12 | shrotate.c | Track the absolute output pixel of the rounded output word. |
+| W13 | shrotate.c | Read no source pixel for the word-rounded output padding beyond the logical width; a whole-word bpp (32) shifts by zero, not by the type width. |
+| W14 | shrotate.c | Reset the returned bank size before every window callback. |
+
 The native binding accepts this routine's 1/4/8/16/32-bit inputs and the
 pinned `shadowAdd` degree-to-RandR normalization (0/90/180/270). It checks
 one rotation plus optional reflections and reuses the existing VT/instance,
@@ -1272,15 +1291,19 @@ geometry, using the existing floating matrix record. It exposes the original
 lifecycle/classification API and a checked native compute entry point.
 
 - **I1** comments the source includes, as for the other views.
-- **T1** uses the existing `struct pict_f_transform` name in the selected
+- **R1** uses the existing `struct pict_f_transform` name in the selected
   source; its matrix field layout matches the pinned pixman helpers.
-- **T2** changes integer `abs(double)` in RRTransformRescale to floating
+- **R2** changes integer `abs(double)` in RRTransformRescale to floating
   `fabs(double)`. Fractional maxima must not be truncated before rescaling.
-- **T3** gives the six original exported definitions private core names and
+- **R3** gives the six original exported definitions private core names and
   static linkage, with their internal SetFilter calls adjusted. Checked
   wrappers own the native boundary. Original composition order, arithmetic
   and overflow rescaling otherwise remain intact.
-- **T4** removes trailing whitespace in the generated view only.
+- **R4** removes trailing whitespace in the generated view only.
+- These four were labelled T1-T4 until fx-r300 continuation 14. T1-T8
+  already identify the `fi1236.c`/`msp3430.c`/`tda9885.c` rows above, so
+  the generator and the table now use R1-R4. No generated code byte changed;
+  only the view's `Patches applied` comment did.
 - Native wrappers check NULL/negative/overflowing parameter sizes before
   allocation, keep deep-copy/alias-safe replacement and OOM rollback, avoid
   zero-length memcmp on NULL parameters, initialize the whole record, and
@@ -1291,6 +1314,13 @@ lifecycle/classification API and a checked native compute entry point.
 - CRTC creation initializes both transform records; destruction finalizes
   both. The existing identity-only CRTC path now uses the checked shared
   matrix service and keeps its prior shadow/compositor refusal.
+
+| ID | Adaptation | Rationale |
+| --- | --- | --- |
+| R1 | rrtransform.c | Use the native `struct pict_f_transform` name; its matrix layout matches the pinned pixman helpers. |
+| R2 | rrtransform.c | RRTransformRescale uses floating `fabs` instead of integer `abs` on a double maximum, so fractional maxima are not truncated. |
+| R3 | rrtransform.c | The six exported definitions become static private cores (internal SetFilter calls adjusted); checked wrappers in transform.c own the native boundary. |
+| R4 | rrtransform.c | Remove trailing whitespace from the generated view only. No semantic change. |
 
 The independent host oracle covers composition/forward/inverse geometry for
 all rotation/reflection combinations and affine/projective client matrices,

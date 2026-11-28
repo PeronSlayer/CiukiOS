@@ -265,7 +265,7 @@ def kernel_tier():
     video = ROOT / "src/kernel/drivers/video"
     peers = []
     for rel in ("radeon2d/driver.c", "radeon2d/engine.c", "radeon2d/cursor.c", "radeon2d/kms_host.c",
-                "radeon2d/kms_vram.c", "linuxdrm/adapter.c", "linuxdrm/kernel.c",
+                "radeon2d/kms_vram.c", "radeon2d/kms_front.c", "linuxdrm/adapter.c", "linuxdrm/kernel.c",
                 # gpuplat round 6: the kernel platform's interrupt route and
                 # firmware hook (N6), linked with it
                 "linuxdrm/irq_kernel.c", "linuxdrm/firmware_kernel.c",
@@ -307,6 +307,7 @@ def kernel_tier():
     radeon = [m for m in build["MODULES"] if m["name"] == "RADEON.CKM"]
     assert len(radeon) == 1 and "radeon_kms" in radeon[0].get("prebuilt", ()), radeon
     assert "drivers/video/radeon2d/kms_host.c" in radeon[0]["sources"], radeon
+    assert radeon[0]["sources"].count("drivers/video/radeon2d/kms_front.c") == 1, radeon
     print(f"link dry run: staged object (text/data/bss {'/'.join(map(str, shared['sizes']))}, large statics "
           f"{shared['large']}) against {len(peers)} kernel files of radeon2d and the layer: no name defined twice; "
           f"{len(weak_refs)} weak references of radeon2d into the module all defined by it "
@@ -464,9 +465,38 @@ def host_tier(common=None):
     # glue over fake kernel ops.
     vram = hdir / "kms_vram.o"
     run(["clang", *kernel_host, "-std=c17", "-c", ROOT / "src/kernel/drivers/video/radeon2d/kms_vram.c", "-o", vram])
+    native_front = hdir / "kms_front.o"
+    run(["clang", *kernel_host, "-std=c17", "-c", ROOT / "src/kernel/drivers/video/radeon2d/kms_front.c", "-o", native_front])
+    native_front_test = hdir / "kms_front_test.o"
+    run(["clang", *kernel_host, "-std=c17", "-I", ROOT / "tests/host", "-c",
+         ROOT / "tests/host/radeon_kms_native_front_test.c", "-o", native_front_test])
+    # The fbdev fixture and the model's existing kernel boundary each define
+    # scheduler/registry stubs. Isolate the former once, retaining only its
+    # explicit test entry; all actual BO/module/provider objects stay shared.
+    # Audit raw definitions before ld -r so neither namespace nor GC hides
+    # duplicate definitions within the included-C composition.
+    front_fixture_objects, front_definitions = [], {}
+    for index, name in enumerate(("radeon_kms_native_fbdev_test.c", "fbdev_aperture_registry.c")):
+        obj = hdir / f"native-fbdev-{index}.o"
+        run(["clang", *kernel_host, "-std=c17", "-ffunction-sections", "-fdata-sections",
+             "-c", ROOT / "tests/host" / name, "-o", obj])
+        for line in nm(obj, "-g", "--defined-only"):
+            fields = line.split()
+            if len(fields) != 3 or fields[1].upper() in {"W", "V", "C"} or fields[2].startswith("__asan_"):
+                continue
+            assert fields[2] not in front_definitions, (fields[2], name, front_definitions.get(fields[2]))
+            front_definitions[fields[2]] = name
+        front_fixture_objects.append(obj)
+    front_fixture = hdir / "native-fbdev.o"
+    run(["ld", "-m", "elf_i386" if "-m32" in common else "elf_x86_64", "-r", *front_fixture_objects, "-o", front_fixture])
+    rename = hdir / "native-fbdev-symbols.txt"
+    rename.write_text("".join(f"{name} rkfb_{name}\n" for name in sorted(front_definitions)
+                              if name != "rk_native_fbdev_test"))
+    run(["llvm-objcopy", "--redefine-syms=" + str(rename), front_fixture])
     # Linked into the binary, outside the module's symbol classification
     # (the glue uses the host C library).
-    backend_objects = [backend, glue, vram, *native_ddx_objects(hdir, common, objects + lobjs)]
+    backend_objects = [backend, glue, vram, native_front, native_front_test, front_fixture,
+                       *native_ddx_objects(hdir, common, objects + lobjs + [native_front, native_front_test, front_fixture])]
     defined, undefined = set(), set()
     for o in objects + lobjs:
         for line in nm(o):
@@ -490,8 +520,16 @@ def host_tier(common=None):
                      f'return {target}(); }}')
     stubs.write_text("\n".join(lines) + "\n")
     binary = hdir / "radeon_kms_cp_test"
+    # clang links an i386 ASan executable with --export-dynamic (x86_64 uses
+    # the runtime's .syms dynamic list), which makes every global function a
+    # --gc-sections root: the native DDX/fbdev fixture objects' unreached
+    # definitions then demand services this executable never calls. GNU ld
+    # still exports the symbols the linked shared libraries reference (the
+    # sanitizer's malloc interposition), so the ILP32 roots match LP64's.
+    exports = ["-Wl,--no-export-dynamic"] if "-m32" in common else []
     run(["clang", *link_flags(common), "-Wno-incompatible-library-redeclaration", "-fno-builtin", test, model, stubs,
-         *objects, *backend_objects, *lobjs, gallium_bridge, "-Wl,--gc-sections", "-lm", "-ldl", "-pthread", "-o", binary])
+         *objects, *backend_objects, *lobjs, gallium_bridge, "-Wl,--gc-sections", *exports, "-lm", "-ldl", "-pthread",
+         "-o", binary])
     runtime_env = dict(ENV)
     runtime_env.pop("CIUKI_R300_GALLIUM_DDX_MODULE", None)
     if connected:

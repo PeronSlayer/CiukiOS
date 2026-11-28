@@ -2669,3 +2669,203 @@ tracks memory types to avoid conflicting aliases. The retained v6.1.100
 `radeon_ttm.c:268-295` supplies that request. Neither proves the platform's
 applied type. Preserve the platform result, without changing those upstream
 bytes. This prerequisite does not enable native activation or publication.
+
+### 21.20 Continuation round 13: delegated front publication and withdrawal
+
+Add private fbdev native-front services within the outstanding aperture
+transaction. A publication owns a page-covering registry view under that
+same exclusive aperture; it never makes a second exclusive framebuffer
+claim or a persistent CPU alias. Its provider retains the actual front BO,
+primary file, module and binding until successful withdrawal. Publication
+first validates the front geometry and a synchronous access to the real
+BO, including authoritative physical/applied UC or WC mapping metadata.
+The mapping callback describes the actual BO's byte extent and every
+geometry/colour-layout field; compare these with the requested publication
+before invoking any pixel callback. A contained physical address alone
+cannot establish that the BO backs the complete requested frame.
+No retained mapping or callback invocation on failure is reported as success.
+
+The private API is `fbdev_native_publish(aperture, frame, provider, ctx,
+publication)`, `fbdev_native_snapshot(publication, out)`,
+`fbdev_native_access(publication, pixels_callback, ctx)` and
+`fbdev_native_withdraw(aperture, publication)` (fbdev_native.h). The mapping
+provider type is `int (*)(void *, fbdev_native_map_fn, void *)`; its mapping
+callback receives `const struct fb_device *actual` and an applied cache type.
+The pixel callback is `int (*)(void *, const struct fb_device *)`.
+
+The provider's access operation calls its supplied mapping callback exactly
+once, under the real BO reservation and after testing every reader/writer
+fence. The callback sees only a local fb_device copy and a transient pointer;
+neither may escape. fbdev holds its presenter throughout provider access,
+validates the view both before and after the callback, drains CPU stores
+before the provider unmaps/unreserves, rejects reentry and normalizes
+positive provider errors to EIO. Descriptor and query outputs remain
+unchanged on failure. Cache information is an applied platform result, not
+TTM's request. The Radeon bridge uses the existing real front access and
+linuxdrm_iomap_query within that access; it supplies no new map or GPU code.
+
+Publication has a fresh nonreused generation. Snapshot returns geometry
+without a mapping. Legacy fbdev and console mappings remain withdrawn:
+their direct pointers, including the console's panic writer, cannot be
+published as a BO-reservation protocol. The future native rendering worker
+must consume the scoped service for every CPU operation before native
+activation is admitted. This service does not end the aperture transaction,
+pretend to run ATI ScreenInit, or enable the existing UMS Probe's provider.
+
+Withdrawal takes the presenter, refuses reentry, invalidates the publication
+before closing its registry view, and closes only after all synchronous
+access has returned/unmapped. It never drops the provider's BO itself;
+the worker releases that pin after successful withdrawal, then stops DMA,
+settles fences, and uses aperture_quiesce/confirmed aperture_restore. A
+quarantined parent remains quarantined after withdrawal. Retained provider
+function/context addresses participate in K2's module-reference scan until
+successful withdrawal, including error paths. A failed close retains them
+and excludes access. No callback address or context survives successful
+withdrawal. A stale token cannot access a later publication at the same BO
+or CPU address.
+If validation fails and closing the unpublished view also fails, retain
+the internal record with token zero and leave the caller's output untouched;
+`withdraw(aperture, 0)` is its explicit cleanup. Zero cannot withdraw a
+successful publication. Generation exhaustion is a bounded refusal, never
+token reuse.
+
+Research: Linux 6.1 [aperture ownership](https://docs.kernel.org/6.1/driver-api/aperture.html),
+[KMS object lifetimes](https://docs.kernel.org/6.1/gpu/drm-kms.html),
+[reservation synchronization](https://docs.kernel.org/6.1/driver-api/dma-buf.html)
+and [PAT alias rules](https://docs.kernel.org/6.1/x86/pat.html) establish the
+single owner, retained BO and scoped mapping requirements. Compare with
+retained v6.1.100 drm_framebuffer_lookup/put, radeon_bo_pin/unpin and TTM
+kmap/kunmap. The native token/callback protocol is CiukiOS platform glue.
+X.Org's [VT lifecycle](https://www.x.org/releases/X11R7.6/doc/xorg-server/DESIGN.txt)
+requires withdrawing access on ownership loss; its online 1.9.3 description
+does not replace the pinned 1.7.7 ABI. No upstream source or pin changes.
+
+### 21.21 Continuation round 14: DRI1/GLX entry points without a DRI1 screen
+
+The native KMS link still imports seven DRI1 server-module entry points
+and the GLX visual hook. They are referenced by `radeon_dri.c`,
+`radeon_accel.c`, `radeon_crtc.c` and `radeon_driver.c`, which build
+in the same ATI 6.14.6 objects. They are never used on a KMS screen:
+`RADEONPreInit_KMS` (`radeon_kms.c` 660-679) opens the DRM master and
+initializes DRI2 only, and `RADEONScreenInit_KMS` (`radeon_kms.c` 941-943)
+initializes only `radeon_dri2_screen_init`. On Linux with xorg-server
+1.7.7, the DRI1 module is loaded and resolves these entry points. However,
+it creates no DRI1 screen private for a KMS screen.
+
+The shared server provides that state. `DRIScreenInit` keeps its refusal
+and publishes no `DRIScreenPrivKey` private (pinned `dri.c` 362-366).
+Every screen's `DRI_SCREEN_PRIV` therefore stays NULL. The server defines
+the pinned entry points with the branch upstream reaches for a NULL private:
+
+| Entry point | Pinned xorg-server 1.7.7 source | Result without a DRI1 screen |
+| --- | --- | --- |
+| `DRIGetContext` | `dri.c` 2246-2253 | 0 |
+| `DRIGetSAREAPrivate` | `dri.c` 2237-2244 | NULL |
+| `DRILock`, `DRIUnlock` | `dri.c` 2191-2197, 2212-2218 | Return without DRM or SAREA access |
+| `DRICloseScreen` | `dri.c` 640-763: whole body inside `if (pDRIPriv)` | No effect |
+| `GlxSetVisualConfigs` | `glx/glxscreens.c` 228-233: compatibility stub kept for DDX drivers | No effect |
+
+Two upstream entry points dereference the private without checking it:
+`DRIFinishScreenInit` at `dri.c` 597-598 and `DRIGetDeviceInfo` at
+`dri.c` 1569. Upstream reaches them only after a successful
+`DRIScreenInit`, so calling them on a screen without DRI1 is a driver
+error. CiukiOS has no panic path for it. It latches the current server
+fault (`dri1_screen_absent`) and returns FALSE, without writing any
+output. The xddx README lists this deviation.
+
+`xf86LoaderCheckSymbol` still reports neither `GlxSetVisualConfigs` nor
+`drmAvailable`. A GLX extension module is absent, so `RADEONDRIGetVersion`
+(`radeon_dri.c` 1348) keeps disabling DRI1 at its first check. The
+visual hook does not advertise GLX or DRI1, and none of these entry
+points opens, maps, locks or authenticates DRM.
+
+After this change the KMS link has 14 imports instead of 22. Eleven are
+the module's native transport operations. Three are missing shared services:
+`radeon_dri2_frame_event_handler` and `radeon_dri2_flip_event_handler`
+(DRI2 v4 scheduling, 21.8), and `xf86ForceHWCursor`. The last needs the
+ramdac sprite state (`CurrentCursor`/`SWCursor`/`ForceHWCursorCount`/
+`HWCursorForced`, pinned `ramdac/xf86Cursor.c` 405-435). The shared cursor
+model does not keep that state; it decides per request. This change does
+not admit native activation, a DRI1 provider or the GLX extension.
+
+#### 21.21.1 Lane regressions found by full suites and the official ILP32 tier
+
+The earlier sandboxed continuations ran only selected suites and an LP64
+model, so four of this lane's own changes broke tests nobody reran.
+This continuation found and fixed them:
+
+- **Shared LeaveVT** (`xddx/server.c`, 3822368e3). The lane made any fault keep
+  the screen ACTIVE, so that a failed DropMaster does not hand back the
+  display. That also changed the earlier contract for a non-physical port
+  whose quiesce had already failed (a failed EXA marker). In that case
+  LeaveVT completes, the VT is left and the error is still reported
+  (`tests/host/mga_ddx_test.c` scenario). The fix compares the fault latch
+  before and after LeaveVT. Only a fault that LeaveVT itself latches keeps
+  ACTIVE/vtSema. Both contracts are tested: MGA leave, and Radeon's failed
+  DropMaster in `radeon_kms_ddx_libdrm_test.c`. Remaining edge: if quiesce
+  has already latched a fault, a later LeaveVT failure cannot latch its own,
+  so that port still leaves the VT. Closing this needs a per-callback fault
+  record in the shared server.
+- **xf86Crtc.c view** (C1-C4) and **shrotate.c view** (W7-W14). These were
+  documented as prose but not as `| ID |` rows in
+  `third_party/xorg-server-headers/PATCHES.md`, which the shared-view
+  provenance test requires. The rows are added; no generated byte changes.
+- **Shared CRTC fixture** (`test_openchrome_ddx.py`). It compiled the server
+  without the production `SERVER_DEFINES`. Without `RENDER`, the pinned
+  `xf86CrtcSetScreenSubpixelOrder` body is compiled out, so the lane's
+  subpixel-order assertions could not pass. The fixture now uses the
+  production configuration and its `native_helpers.c` unit.
+- **Official ILP32 KMS tier** (`test_radeon_kms.py`, the first lead rerun).
+  It did not link. For i386 ASan, clang passes `--export-dynamic`, while
+  x86_64 uses the runtime's `.syms` list. Every global function then
+  becomes a `--gc-sections` root, and the native DDX/fbdev fixture objects
+  pull in services the executable never calls. The ILP32 link adds
+  `--no-export-dynamic`; GNU ld still exports symbols that linked shared
+  libraries reference, including the sanitizer's malloc. The USERPTR case for
+  an address above 4 GiB now follows Linux i386, the kernel's own model:
+  `radeon_gem_userptr_ioctl` checks no range, and
+  `mmu_interval_notifier_insert`, `get_user_pages` and `find_vma` take
+  `unsigned long`, so the address is truncated to the caller's own memory.
+  On LP64 it stays -EFAULT. The live Gallium fixture now opens its module
+  with `RTLD_NODELETE`, as a process keeps it until exit. Before this,
+  repeated dlclose unmapped Mesa's `pthread_once` globals and LSan reported
+  their allocations as unsymbolizable leaks. Only the existing named upstream
+  suppression remains.
+
+#### 21.21.2 Completion after the interrupted final run (2026-11-28)
+
+The final sequential rerun was cut short when systemd-oomd stopped every
+lane at 00:26 on 2026-11-28, during `test_render3d.py`. The rerun was
+finished, and every other host suite that compiles `fbdev.c`, includes
+`display_test.c` or `fbdev_test.c`, or checks the shared generated views
+was run as well. That found three more defects from this lane, all fixed:
+
+- **`display_test.c` generation stub** (continuation 13). The fixture
+  gained `gen_alloc` for `fbdev_native_publish`. The three present-mode
+  includers (`display_present_modes_test.c`, `display_present_frames_test.c`,
+  `display_capture_system_test.c`) define their own counting allocator, so
+  they stopped compiling (`test_render3d.py` owner test,
+  `test_presenter_display.py`). The stub is now compiled only without
+  `DISPLAY_PRESENT_MODE_TEST`. It stays unreachable in this fixture,
+  because the registry view it follows is refused.
+- **Shared-view provenance in `test_vesa_ddx.py`**. The pixman matrix
+  view (continuation 5) has its own patch namespace
+  (`third_party/pixman/PATCHES.md`, M1-M5) and no `Patches applied` line.
+  `C5` (the trailing-whitespace pass) had no table row. The expected ID set
+  lacked C1-C5, H26-H28 and W7-W14. The test now checks the pixman view
+  against its own document. The C5 row and the missing IDs are added.
+- **Reused patch IDs**. Continuation 8 labelled the `rrtransform.c`
+  adaptations T1-T4, but T1-T8 already identify the `fi1236.c`,
+  `msp3430.c` and `tda9885.c` rows. Set-based provenance checks cannot
+  see such a collision, and the table attributed rrtransform's changes to
+  other files. The generator and PATCHES.md now use R1-R4, with table
+  rows. Only the view's header comment changed, not a code byte.
+
+Three failures in the same runs are not from this lane and are identical
+on `main`. `test_render3d.py` `test_registry` expects the literal
+`nv2d_nv61_backend()` call, which fx-kmod K2 (84addcd82) moved behind the
+NV61 operations table. `test_presenter_display.py`
+`test_window_present_families` finds DRM driver tables in `intel2d`,
+`linuxdrm` and `vmwaresvga`, which its family list does not name.
+`test_bootmap3.py` expects `{voodoo_buffers_reserve,` in `core/main.c`.
+They are reported to the lead and not edited here.

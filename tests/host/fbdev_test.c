@@ -210,6 +210,13 @@ void *vmm_replace_framebuffer(void *p, uint32_t capacity, uint32_t phys, uint32_
 #ifndef DISPLAY_REGISTRY_FIXTURE_REAL
 int registry_replace_mmio(int h, gen_t g, uint32_t s, uint32_t e, const char *o, gen_t *next)
 { (void)h; (void)g; (void)s; (void)e; (void)o; (void)next; return -EINVAL; }
+/* Scoped native fronts use the real registry in fbdev_native_test.c. */
+gen_t gen_alloc(void) { return 0; }
+int registry_mmio_view_open(int h, gen_t g, uint32_t s, uint32_t e, struct registry_mmio_view *out)
+{ (void)h; (void)g; (void)s; (void)e; (void)out; return -EINVAL; }
+bool registry_mmio_view_valid(const struct registry_mmio_view *view) { (void)view; return false; }
+int registry_mmio_view_close(const struct registry_mmio_view *view, registry_mmio_view_proof_fn fn, void *ctx)
+{ (void)view; (void)fn; (void)ctx; return -EINVAL; }
 int registry_quiesce(int h, gen_t g, registry_idle_proof_fn proof)
 {
     if (!windowed_fixture) return -EINVAL;

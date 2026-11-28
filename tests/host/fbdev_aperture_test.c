@@ -122,7 +122,10 @@ static void confirm_return(void)
     CHECK(fbdev_aperture_restore(&token, &confirmed_frame) == -EINVAL);
     fbdev_change_end(); CHECK(!changing && live() && !locks);
 }
-int main(void)
+#ifndef FBDEV_APERTURE_MAIN
+#define FBDEV_APERTURE_MAIN main
+#endif
+int FBDEV_APERTURE_MAIN(void)
 {
     fake_lfb = calloc(1, 2u << 20); test_window = calloc(1, 2u << 20);
     CHECK(fake_lfb && test_window);

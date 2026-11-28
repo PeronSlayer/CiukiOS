@@ -290,6 +290,10 @@ static int native_shadow(ScreenPtr screen, RADEONInfoPtr info)
 /* This advances the real CRTC ioctls and ATI VT callbacks. It deliberately
  * does not represent a complete PreInit/ScreenInit or native fbdev takeover. */
 struct front_context { int fd, calls, fail, applied; struct radeon_kms_front *held; };
+int rk_native_front_provider(int fd, const struct radeon_kms_front *held);
+int rk_native_fbdev_test(int fd, const struct radeon_kms_front *held);
+int rk_ddx_native_master(int fd, int acquire)
+{ return acquire ? drmSetMaster(fd) : drmDropMaster(fd); }
 static int front_pixels(void *argument, void *pixels, const struct radeon_kms_front *front)
 {
     struct front_context *q = argument;
@@ -361,6 +365,7 @@ static int native_front(int fd, unsigned fb, unsigned crtc, struct radeon_kms_fr
     FRONT_CHECK(!radeon_kms_ddx_front_access(fd, held, front_pixels, &q) && q.calls == 1);
     q.calls = 0; q.applied = 0;
     rk_iomap_fault(0);
+    FRONT_CHECK(!rk_native_front_provider(fd, held));
     peer = drmOpen("radeon", "pci:0000:00:00.0"); FRONT_CHECK(peer > 0);
     FRONT_CHECK(radeon_kms_ddx_front_access(peer, held, front_pixels, &q) == -22 && !q.calls);
     FRONT_CHECK(radeon_kms_ddx_front_release(peer, held) == -22);
@@ -467,8 +472,10 @@ static int native_modeset(int fd, struct radeon_bo_manager *manager)
     struct radeon_kms_front held;
     int front = native_front(fd, info.drmmode.fb_id, kernel_crtc->crtc_id, &held);
     MODE_CHECK(!front);
+    MODE_CHECK(!rk_native_fbdev_test(fd, &held));
     MODE_CHECK(!radeon_bo_map(info.front_bo, 0));
     MODE_CHECK(((const unsigned *)info.front_bo->ptr)[0] == 0x12345678);
+    MODE_CHECK(((const unsigned *)info.front_bo->ptr)[1] == 0x00aabbcc);
     MODE_CHECK(!radeon_bo_unmap(info.front_bo));
     int copy = native_active_copy(&s->screen, &info);
     MODE_CHECK(!copy);

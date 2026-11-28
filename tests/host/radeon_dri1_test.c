@@ -52,8 +52,13 @@ static const struct xddx_services sv = {.alloc = allocate, .free = release};
 __attribute__((noreturn)) void radeon_forbidden_drm(void)
 { fputs("unexpected DRM/hardware call on DRI refusal\n", stderr); abort(); }
 #define FORBID(name) __asm__(".globl " #name "\n.set " #name ", radeon_forbidden_drm\n")
-FORBID(DRICloseScreen); FORBID(DRIFinishScreenInit); FORBID(DRIGetContext);
-FORBID(DRIGetDeviceInfo); FORBID(DRIGetSAREAPrivate);
+/* The server's DRI1 entry points without a DRI1 screen (design 21.21) are
+ * real now; the DDX's references are wrapped (test_radeon_ddx.py) so the
+ * refused registration still reaches none of them. no_screen_tests() calls
+ * the actual definitions through __real_. */
+FORBID(__wrap_DRICloseScreen); FORBID(__wrap_DRIFinishScreenInit); FORBID(__wrap_DRIGetContext);
+FORBID(__wrap_DRIGetDeviceInfo); FORBID(__wrap_DRIGetSAREAPrivate);
+FORBID(__wrap_DRILock); FORBID(__wrap_DRIUnlock);
 
 FORBID(drmAddBufs); FORBID(drmAddMap); FORBID(drmAgpAcquire);
 FORBID(drmAgpAlloc); FORBID(drmAgpBase); FORBID(drmAgpBind);
@@ -71,7 +76,7 @@ FORBID(RADEONEnableBackBuffer); FORBID(RADEONDisableBackBuffer);
 FORBID(RADEONWaitForIdleMMIO); FORBID(RADEONWaitForFifoFunction);
 FORBID(xf86ForceHWCursor); FORBID(RADEONCPReleaseIndirect);
 FORBID(RADEONChangeSurfaces); FORBID(RADEONOUTMC); FORBID(RADEONMinBits);
-void GlxSetVisualConfigs(int count, __GLXvisualConfig *configs, void **privates)
+void __wrap_GlxSetVisualConfigs(int count, __GLXvisualConfig *configs, void **privates)
 {
     assert(count > 0 && configs && privates && !visual_private);
     visuals = configs; visual_private = privates; visual_count = (unsigned)count; visual_calls++;
@@ -204,11 +209,62 @@ static void region_tests(void)
     assert(region && REGION_NAR(region) && !live); refuse = 0;
     REGION_DESTROY(NULL, region);
 }
+drm_context_t __real_DRIGetContext(ScreenPtr);
+void *__real_DRIGetSAREAPrivate(ScreenPtr);
+void __real_DRILock(ScreenPtr, int);
+void __real_DRIUnlock(ScreenPtr);
+void __real_DRICloseScreen(ScreenPtr);
+Bool __real_DRIFinishScreenInit(ScreenPtr);
+Bool __real_DRIGetDeviceInfo(ScreenPtr, drm_handle_t *, int *, int *, int *, int *, void **);
+void __real_GlxSetVisualConfigs(int, __GLXvisualConfig *, void **);
+/* xorg-server 1.7.7 dri.c/glxscreens.c branches for a NULL DRI screen
+ * private; DRIScreenInit never publishes one (design 21.21). */
+static void no_screen_tests(void)
+{
+    ScreenRec screen = {.myNum = 0, .CloseScreen = close_screen};
+    ScrnInfoRec scrn = {.scrnIndex = 0};
+    setup(&screen, &scrn);
+    int descriptor = 77;
+    assert(!DRIScreenInit(&screen, NULL, &descriptor) && descriptor == 77);
+    unsigned calls = visual_calls, before = live;
+    for (int round = 0; round < 3; round++) {
+        assert(__real_DRIGetContext(&screen) == 0 && __real_DRIGetContext(NULL) == 0);
+        assert(!__real_DRIGetSAREAPrivate(&screen) && !__real_DRIGetSAREAPrivate(NULL));
+        __real_DRILock(&screen, 0); __real_DRILock(&screen, 1); __real_DRIUnlock(&screen);
+        __real_DRIUnlock(&screen); __real_DRICloseScreen(&screen); __real_DRICloseScreen(NULL);
+        __GLXvisualConfig config = {0}; void *private_config = &config;
+        __real_GlxSetVisualConfigs(1, &config, &private_config);
+        __real_GlxSetVisualConfigs(0, NULL, NULL);
+        assert(private_config == &config && !instance.fault && live == before && visual_calls == calls);
+        assert(screen.CloseScreen == close_screen && descriptor == 77);
+    }
+    /* GLX and the DRM library remain absent to the DDX's version gate. */
+    assert(!xf86LoaderCheckSymbol("GlxSetVisualConfigs") && !xf86LoaderCheckSymbol("drmAvailable"));
+    /* Unchecked upstream dereferences become a bounded refusal. */
+    drm_handle_t handle = 0x1234; int origin = 5, size = 6, stride = 7, private_size = 8;
+    void *private_record = &handle;
+    assert(!__real_DRIGetDeviceInfo(&screen, &handle, &origin, &size, &stride, &private_size, &private_record));
+    assert(instance.fault && !strcmp(instance.fault, "dri1_screen_absent"));
+    assert(handle == 0x1234 && origin == 5 && size == 6 && stride == 7 && private_size == 8 &&
+           private_record == &handle);
+    instance.fault = "earlier";
+    assert(!__real_DRIFinishScreenInit(&screen) && !strcmp(instance.fault, "earlier"));
+    instance.fault = NULL;
+    assert(!__real_DRIFinishScreenInit(&screen) && instance.fault && !strcmp(instance.fault, "dri1_screen_absent"));
+    assert(screen.CloseScreen == close_screen && live == before);
+    instance.fault = NULL;
+    xddx_current = NULL;                  /* no bound server: still no write */
+    assert(!__real_DRIFinishScreenInit(&screen));
+    assert(!__real_DRIGetDeviceInfo(&screen, &handle, &origin, &size, &stride, &private_size, &private_record));
+    assert(handle == 0x1234 && private_record == &handle);
+    xddx_current = &instance;
+    assert(!instance.fault);
+}
 int main(void)
 {
     xddx_current = &instance; instance.sv = &sv;
-    record_tests(); initializer_tests(); visual_tests(); region_tests();
+    record_tests(); initializer_tests(); visual_tests(); region_tests(); no_screen_tests();
     xddx_free_all(); assert(!live);
-    puts("Radeon DRI1: pinned init refusal/OOM/retry, records/visuals/regions/errno PASS; no DRM admission");
+    puts("Radeon DRI1: pinned init refusal/OOM/retry, records/visuals/regions/errno, no-DRI1-screen entry points PASS; no DRM admission");
     return 0;
 }

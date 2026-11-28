@@ -110,8 +110,11 @@ static void device_paths(void)
     CHECK(drmGetCap(fd, DRM_CAP_SYNCOBJ, &value) == 0 && value == 0);
     value = 9;
     CHECK(drmGetCap(fd, DRM_CAP_DUMB_BUFFER, &value) == -1 && errno == EOPNOTSUPP && value == 9);
-    CHECK(drmSetClientCap(fd, DRM_CLIENT_CAP_UNIVERSAL_PLANES, 1) == -1 && errno == EOPNOTSUPP);
-    printf("libdrm: drmGetCap (monotonic 1, PRIME 0, syncobj 0, KMS -EOPNOTSUPP), drmSetClientCap refused PASS\n");
+    /* A DRIVER_RENDER module's client opens the render minor (fx-r300 D13,
+     * linuxdrm_open). SET_CLIENT_CAP has no DRM_RENDER_ALLOW (Linux v6.1.100
+     * drm_ioctl.c 582), so drm_ioctl_permit refuses it first (547-550). */
+    CHECK(drmSetClientCap(fd, DRM_CLIENT_CAP_UNIVERSAL_PLANES, 1) == -1 && errno == EACCES);
+    printf("libdrm: drmGetCap (monotonic 1, PRIME 0, syncobj 0, KMS -EOPNOTSUPP), drmSetClientCap refused on the render node PASS\n");
 
     /* The module's own ioctls through drmCommand*. */
     struct drm_ciukitest_create c = { .size = 5000 };
@@ -125,11 +128,13 @@ static void device_paths(void)
     struct drm_ciukitest_info info;
     memset(&info, 0xff, sizeof(info));
     CHECK(drmCommandRead(fd, DRM_CIUKITEST_INFO, &info, sizeof(info)) == 0);
-    CHECK(info.objects == 1 && info.is_master && info.authenticated && !info.render);
-    CHECK(drmCommandNone(fd, DRM_CIUKITEST_MASTER) == 0);
+    /* The render node (D13): no master, not authenticated (capable() is
+     * false for clients), DRM_MASTER ioctls refused by drm_ioctl_permit. */
+    CHECK(info.objects == 1 && !info.is_master && !info.authenticated && info.render);
+    CHECK(drmCommandNone(fd, DRM_CIUKITEST_MASTER) == -EACCES);
     CHECK(drmCommandNone(fd, 0x30) == -EINVAL);           /* no such driver ioctl */
     printf("libdrm: drmCommand{WriteRead,Read,None} reach the module's drm_ioctl_desc table (GEM create, "
-           "mmap offset, master, -EINVAL replies copied back) PASS\n");
+           "mmap offset, render-node master refusal, -EINVAL replies copied back) PASS\n");
 
     /* User pointers inside an argument: the module's copy_from_user and
      * copy_to_user read and write this process's memory. */
@@ -156,6 +161,8 @@ static void device_paths(void)
 
     /* GEM handles, global names and PRIME. */
     struct drm_gem_flink flink = { .handle = c.handle };
+    /* A module without GEM names (no KMS provider): the layer refuses
+     * FLINK before upstream dispatch (linuxdrm/device.c), as before. */
     CHECK(drmIoctl(fd, DRM_IOCTL_GEM_FLINK, &flink) == -1 && errno == EOPNOTSUPP && !flink.name);
     int prime = -5;
     CHECK(drmPrimeHandleToFD(fd, c.handle, 0, &prime) == -1 && errno == EOPNOTSUPP && prime == -5);

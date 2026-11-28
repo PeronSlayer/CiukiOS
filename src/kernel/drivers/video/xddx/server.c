@@ -561,8 +561,14 @@ int xddx_leave(struct xddx *p)
     /* xf86VTSwitch, leaving. As in the X server the mappings stay: the driver
      * touches none of them until the next EnterVT. */
     xddx_dri2_invalidate(&s->screen);
+    /* A fault LeaveVT itself latches (a failed DropMaster) keeps the screen
+     * ACTIVE/vtSema: ownership was not handed back. A non-physical port's
+     * earlier quiesce fault (a failed EXA marker) stays the reported error
+     * while the completed LeaveVT still leaves the VT, as before
+     * (tests/host/mga_ddx_test.c scenario; f7-family-radeon-r300.md 21.21). */
+    const char *before_leave = p->fault;
     s->scrn->LeaveVT(s->scrn->scrnIndex, 0);
-    if (p->fault) return result(p);
+    if (p->fault && !before_leave) return result(p);
     s->scrn->vtSema = FALSE;
     p->state = XDDX_AWAY;
     return result(p);

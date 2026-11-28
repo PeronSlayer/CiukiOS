@@ -317,8 +317,12 @@ class RadeonDdxTests(unittest.TestCase):
         run([binary], timeout=60)
 
     def test_dri1_refusal_and_helpers(self):
+        # Design 21.21: the server's no-DRI1-screen entry points are real;
+        # the DDX's references stay trapped so refusal reaches none of them.
+        wraps = ('xf86LoaderCheckSymbol', 'GlxSetVisualConfigs', 'DRICloseScreen', 'DRIFinishScreenInit',
+                 'DRIGetContext', 'DRIGetDeviceInfo', 'DRIGetSAREAPrivate', 'DRILock', 'DRIUnlock')
         self._fixture('dri1-refusal', 'radeon_dri1_test.c', dri1=True,
-                      link=['-Wl,--wrap=xf86LoaderCheckSymbol'])
+                      link=['-Wl,' + ','.join('--wrap=' + name for name in wraps)])
 
     def test_dri1_target_compilation_and_symbol_isolation(self):
         self._target_compilation_and_symbol_isolation(True, False)
@@ -405,9 +409,14 @@ class RadeonDdxTests(unittest.TestCase):
         self.assertFalse((resolved - unified_missing) & missing, sorted((resolved - unified_missing) & missing))
         # Source links resolve; full lifecycle/DRI/KMS admission remains a
         # separate gate. No source-stage import may broaden the kernel ABI.
-        conditional = set("""DRICloseScreen DRIFinishScreenInit DRIGetContext DRIGetDeviceInfo
-            DRIGetSAREAPrivate DRILock DRIUnlock GlxSetVisualConfigs
-            R600CopyToVRAM R600DisplayTexturedVideo R600LoadShaders
+        # Design 21.21: DRICloseScreen, DRIFinishScreenInit, DRIGetContext,
+        # DRIGetDeviceInfo, DRIGetSAREAPrivate, DRILock, DRIUnlock and
+        # GlxSetVisualConfigs resolve to the shared server's entry points
+        # without a DRI1 screen; they must never reappear as imports.
+        no_dri1_screen = set("""DRICloseScreen DRIFinishScreenInit DRIGetContext DRIGetDeviceInfo
+            DRIGetSAREAPrivate DRILock DRIUnlock GlxSetVisualConfigs""".split())
+        self.assertFalse(no_dri1_screen & missing, sorted(no_dri1_screen & missing))
+        conditional = set("""R600CopyToVRAM R600DisplayTexturedVideo R600LoadShaders
             drmAddBufs drmAddMap drmAgpAcquire drmAgpAlloc drmAgpBase drmAgpBind drmAgpDeviceId
             drmAgpEnable drmAgpFree drmAgpGetMode drmAgpRelease drmAgpUnbind drmAgpVendorId
             drmClose drmCommandNone drmCommandWrite drmCommandWriteRead drmCtlInstHandler
@@ -427,9 +436,8 @@ class RadeonDdxTests(unittest.TestCase):
             conditional -= {'ExaOffscreenMarkUsed', 'PictureTransformPoint'}
         if kms:
             # Explicit source-stage imports, NOT a production allowlist.
-            expected = set("""AddGeneralSocket DRI2CloseScreen DRI2ScreenInit DRICloseScreen DRIFinishScreenInit DRIGetContext
-                DRIGetDeviceInfo DRIGetSAREAPrivate DRILock DRIUnlock ExaOffscreenMarkUsed FlushCallback
-                GlxSetVisualConfigs PictureTransformPoint RegisterBlockAndWakeupHandlers ciuki_ddx_libdrm_drmAddBufs ciuki_ddx_libdrm_drmAddMap ciuki_ddx_libdrm_drmAgpAcquire
+            expected = set("""AddGeneralSocket DRI2CloseScreen DRI2ScreenInit ExaOffscreenMarkUsed FlushCallback
+                PictureTransformPoint RegisterBlockAndWakeupHandlers ciuki_ddx_libdrm_drmAddBufs ciuki_ddx_libdrm_drmAddMap ciuki_ddx_libdrm_drmAgpAcquire
                 ciuki_ddx_libdrm_drmAgpAlloc ciuki_ddx_libdrm_drmAgpBase ciuki_ddx_libdrm_drmAgpBind ciuki_ddx_libdrm_drmAgpDeviceId ciuki_ddx_libdrm_drmAgpEnable ciuki_ddx_libdrm_drmAgpFree
                 ciuki_ddx_libdrm_drmAgpGetMode ciuki_ddx_libdrm_drmAgpRelease ciuki_ddx_libdrm_drmAgpUnbind ciuki_ddx_libdrm_drmAgpVendorId ciuki_ddx_libdrm_drmCtlInstHandler ciuki_ddx_libdrm_drmCtlUninstHandler
                 ciuki_ddx_libdrm_drmDMA ciuki_ddx_libdrm_drmGetInterruptFromBusID ciuki_ddx_libdrm_drmMap ciuki_ddx_libdrm_drmMapBufs ciuki_ddx_libdrm_drmScatterGatherAlloc ciuki_ddx_libdrm_drmScatterGatherFree

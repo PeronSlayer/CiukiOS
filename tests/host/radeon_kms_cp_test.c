@@ -39,6 +39,7 @@
  * test). The model checks structure (what the CP would fetch and write),
  * not rendering or timing. */
 #define _GNU_SOURCE 1   /* memfd_create (round 7: the model VRAM the on-demand aperture mappings alias) */
+#include <limits.h>
 #include <stdarg.h>
 #include <stdbool.h>
 #include <stdint.h>
@@ -3375,7 +3376,20 @@ static void test_userptr(void)
     /* Invalid flags/alignments and non-anonymous memory never get pins. */
     CHECK(rk_gem_userptr_at(f,USER_ADDR+1,8192,14,&h)==-22);
     CHECK(rk_gem_userptr_at(f,0,8192,14,&h)==-14);
+#if ULONG_MAX > 0xffffffffu
     CHECK(rk_gem_userptr_at(f,0x140000000ull,8192,14,&h)==-14);
+#else
+    /* ILP32, the kernel's own model: radeon_gem_userptr_ioctl checks no
+     * address range (Linux v6.1.100 radeon_gem.c 363-408) and
+     * mmu_interval_notifier_insert/get_user_pages/find_vma take an unsigned
+     * long, so Linux i386 drops the upper half: this names USER_ADDR, the
+     * caller's own anonymous memory. Its pin and notifier end with the BO. */
+    h=0;
+    CHECK(rk_gem_userptr_at(f,0x140000000ull,8192,14,&h)==0 && h && user_live==1);
+    CHECK(rk_bo_where(f,h,&mem,&gpu,&pinned)==0 && mem==TTM_PL_TT && gpu_ptr(gpu,8192)==user_backing);
+    CHECK(!linuxdrm_user_release(0) && !user_live);
+    CHECK(!rk_gem_close(f,h) && !linuxdrm_user_watched());
+#endif
     CHECK(rk_gem_userptr_at(f,0xfffff000ull,8192,14,&h)==-14);
     CHECK(rk_gem_userptr_at(f,USER_ADDR,8192,0,&h)==-13);
     CHECK(rk_gem_userptr_at(f,USER_ADDR,8192,15,&h)==-22);

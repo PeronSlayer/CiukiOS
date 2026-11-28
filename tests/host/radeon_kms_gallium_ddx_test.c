@@ -62,7 +62,12 @@ int rk_gallium_render_back(int fd, unsigned name, unsigned pitch, unsigned width
     abort(); } } while (0)
     const char *path = getenv("CIUKI_R300_GALLIUM_DDX_MODULE");
     CHECK(path && *path);
-    void *module = dlopen(path, RTLD_NOW | RTLD_LOCAL);
+    /* A process keeps its Gallium module mapped until exit, as CiukiOS's
+     * per-process loader does. NODELETE keeps that lifetime across this
+     * fixture's repeated frames: dlclose would otherwise unmap the module's
+     * pthread_once-initialized globals (still referenced, never freed by
+     * upstream Mesa) and turn them into unsymbolizable leak reports. */
+    void *module = dlopen(path, RTLD_NOW | RTLD_LOCAL | RTLD_NODELETE);
     if (!module) fprintf(stderr, "dlopen: %s\n", dlerror());
     CHECK(module);
 #define ENTRY(ret, name, args) ret (*name) args = (ret (*) args)dlsym(module, #name); CHECK(name)

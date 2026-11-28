@@ -11,6 +11,15 @@ extends that vocabulary, using checked services, `xddx_crtc_mode` resolved
 timings, standard VGA (`vga_mode.c`, `vgahw.c`), options (`services.c`),
 resource ownership (`resources.c`) and DRI1 lifecycle (`dri1.c`).
 
+`dri.c` keeps `DRIScreenInit`'s refusal and supplies the DRI1 module's
+other entry points as xorg-server 1.7.7 behaves without a DRI1 screen
+private: context 0, no SAREA, lock/unlock/close without effect, and the
+GLX `GlxSetVisualConfigs` compatibility stub. `DRIFinishScreenInit` and
+`DRIGetDeviceInfo` dereference the private unchecked upstream. Here they
+latch the `dri1_screen_absent` fault and return FALSE without writing any
+output (deviation, f7-family-radeon-r300.md 21.21). `xf86LoaderCheckSymbol`
+still reports GLX and the DRM library absent.
+
 `fbman.c` supplies qualified pinned offscreen areas
 and framebuffer-cached mono patterns (`driver_offscreen`, false by default);
 the i740 fixture qualifies the new path. Reservations share the linear
