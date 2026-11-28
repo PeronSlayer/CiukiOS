@@ -227,3 +227,4 @@ Documenti di design, validazione, fonti esterne.
 | [Decisioni del proprietario sulla beta, integrazione del 25 novembre e prima build canonica con i nuovi driver](2026-11-25-02-decisioni-proprietario-integrazione-build.md) | 25 novembre 2026 | decisione, integrazione, correzione |
 | [Pacchetto B: collaudo completo, cause trovate e moduli del kernel K2 nell'integrazione](2026-11-26-01-pacchetto-b-collaudo-moduli-k2.md) | 26–27 novembre 2026 | decisione, integrazione, correzione, prova QEMU |
 | [Write-behind come VCACHE, Point and Print come Windows 98, aggiornamenti upd12u e upd12v](2026-11-27-01-decisioni-vcache-point-and-print-upd12u-upd12v.md) | 27 novembre 2026 | decisione, integrazione, correzione |
+| [Aggiornamento upd12w, causa del crash di NetSurf (flex 2.7.9), decisioni su SiS 315 e sul server X, difetti DOS e Files segnalati](2026-11-28-01-upd12w-netsurf-flex-decisioni-sis-xserver.md) | 28 novembre 2026 | decisione, integrazione, correzione |
