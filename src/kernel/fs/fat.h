@@ -161,6 +161,7 @@ struct fat_volume {
     _Alignas(8) uint64_t chain_stamp;
     enum fat_publication_stage publication_stage;
     bool publication_pending, write_through;
+    bool directory_fill; /* fx-dosclose round 3: writesec zeroes a directory cluster */
     /* Logical FAT bypasses transaction images. Retain a mirror intent until
      * every copy (including a split FAT12 entry) has been published. The
      * writer turn serializes repair with mutations and durable commits. */

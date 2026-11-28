@@ -7,6 +7,7 @@ the -drive node names and that the marker line came first).
 SPDX-License-Identifier: GPL-2.0-only
 """
 import json
+import re
 import shutil
 import subprocess
 import sys
@@ -234,13 +235,47 @@ class CandidateSuiteTests(unittest.TestCase):
         self.assertTrue(spec['pattern'].search('[launch-stage] name=dosbox pid=12 stage=vm-create window=DosClose'))
         self.assertFalse(spec['pattern'].search('[launch-stage] name=dosbox pid=12 stage=vm-create window=Other'))
         import acceptance
+        # fx-dosclose round 3: the case validates as a whole (round 2's
+        # assertion bound "boot" named no step and the runner refused it).
+        self.assertEqual(runner.case_kind(case), 'acceptance')
         original = json.loads(path.read_text())['cases'][0]
-        for change in ({'fault': {**original['fault'], 'arm': None}},
-                       {'fault': {k: v for k, v in original['fault'].items() if k != 'arm'} | {'event': 'write_aio'}},
-                       {'fixtures': original['fixtures'] * 2},
-                       {'fixtures': [{**original['fixtures'][0], 'transport': 'ide'}]}):
-            with self.subTest(change=list(change)), self.assertRaises(res.Refusal):
+        for change, reason in (({'fault': {**original['fault'], 'arm': None}}, 'arm'),
+                               ({'fault': {k: v for k, v in original['fault'].items() if k != 'arm'} | {'event': 'write_aio'}}, 'event|arm'),
+                               ({'fixtures': original['fixtures'] * 2}, 'fixture'),
+                               ({'fixtures': [{**original['fixtures'][0], 'transport': 'ide'}]}, 'USB|usb')):
+            with self.subTest(change=list(change)), self.assertRaisesRegex(res.Refusal, reason):
                 acceptance.validate_case({**original, **change}, ROOT)
+
+    def test_candidate_round3_answer_and_lines(self):
+        """Round 3: the INT 24h answer works for Fail and for Abort, the
+        abort path relaunches without re-arming, and the waits match the
+        kernel's write-fault record (mount.c, resident= field)."""
+        path = ROOT / 'tests/suites/fx-dosclose.json'
+        (case,) = runner.load(path)['cases']
+        steps = {s.get('name'): s for s in case['steps']}
+        keys = [a['keys'] for a in steps['answer']['actions'] if 'keys' in a]
+        self.assertEqual(keys, ['f', 'a', 'esc'])
+        self.assertNotIn('fail-key', steps)
+        self.assertIs(steps['aborted']['required'], False)
+        for name in ('re-run', 're-type', 're-vm', 're-focus'):
+            self.assertEqual(steps[name]['requires'], ['aborted'])
+            self.assertEqual(steps[name]['check'], 'abort-path')
+        spec = fault_arm.validate(case)
+        relaunch = '[launch-stage] name=dosbox pid=40 stage=vm-create window=DosClose2'
+        self.assertTrue(re.search(steps['re-vm']['wait'], relaunch))
+        self.assertFalse(spec['pattern'].search(relaunch))
+        retry = '[storage] write fault drive=E disk=3 faults=1 lost=0 hard_error=recorded scope=sector fallback=retry resident=0'
+        lost = '[storage] write fault drive=E disk=3 faults=3 lost=1 hard_error=recorded scope=sector fallback=lost resident=0'
+        self.assertTrue(re.search(steps['recorded']['wait'], retry))
+        self.assertTrue(re.search(steps['lost']['wait'], lost))
+        self.assertFalse(re.search(steps['lost']['wait'], lost.replace('resident=0', 'resident=1')))
+        # The kernel's format string produces exactly these fields.
+        mount = (ROOT / 'src/kernel/fs/mount.c').read_text()
+        self.assertIn('"[storage] write fault drive=%c disk=%u faults=%u lost=%u hard_error=%s scope=sector '
+                      'fallback=%s resident=%u"', mount)
+        bounds = {a['name']: (a['from'], a['to']) for a in case['assertions']}
+        self.assertEqual(bounds['no-mutation-fault'][0], 'answer')
+        self.assertEqual(bounds['no-revocation'][0], 'start')
 
 
 @unittest.skipUnless(tools_available(), 'mkfs.fat/mcopy unavailable')

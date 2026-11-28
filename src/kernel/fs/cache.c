@@ -226,6 +226,43 @@ static void fault_loss(struct cache_device *s) {
     s->attempts=0;
     if (s->accepted>s->fault_high) s->fault_high=s->accepted;
 }
+/* fx-dosclose round 3 (docs/design/fat-metadata-write-behind.md "Round 3:
+ * retry policy and lost metadata"): a given-up metadata sector keeps its
+ * newer image resident, so the session never re-reads the older disk copy
+ * (a stale FAT sector could hand out a cluster twice before ScanDisk). The
+ * slot leaves the victim scans, the trim and layout conversion until the
+ * file system unmounts (cache_fault_mark(..., 0)), a later write of the
+ * sector succeeds (the disk then holds a newer image) or the medium goes
+ * (invalidation). File data keeps MS-DOS's lost-buffer rule: its owner was
+ * told, a later read sees the disk (MS-DOS 4.0 BUF.ASM). */
+static struct cache_device *device_find(struct block_cache *c, struct blkdev *d) {
+    if (d) for (unsigned i=0;i<CACHE_DEVICES;i++) if (c->devices[i].dev==d) return &c->devices[i];
+    return 0;
+}
+static uint32_t lost_limit(const struct block_cache *c) {
+    uint32_t eighth=c->blocks/8;
+    if (!eighth) eighth=1;
+    return eighth<CACHE_LOST_RESIDENT ? eighth : CACHE_LOST_RESIDENT;
+}
+static void lost_release(struct block_cache *c, struct cache_block *b) {
+    if (!b->lost) return;
+    b->lost=false;
+    if (c->lost_resident) c->lost_resident--;
+    struct cache_device *s=device_find(c,b->dev);
+    if (s && s->resident) s->resident--;
+}
+/* The write of b is about to be given up. False: b is metadata and the bound
+ * is full; the fault stops being recoverable (sticky below, the volume is
+ * revoked as before round 2) and b stays dirty. */
+static bool fault_resident(struct block_cache *c, struct cache_device *s, struct cache_block *b) {
+    if (b->lost || !(b->meta || b->phased || b->ordered_stage>CACHE_DATA)) return true;
+    if (c->lost_resident>=lost_limit(c)) {
+        s->overflow=true; s->recoverable=false; s->retry_wait=false;
+        return false;
+    }
+    b->lost=true; c->lost_resident++; s->resident++;
+    return true;
+}
 static void fault_abandon(struct block_cache *c, struct cache_device *s, struct cache_block *b) {
     fault_loss(s);
     if (b->phased) b->phase_pending&=(uint16_t)~(1u<<s->ordered_drain);
@@ -311,7 +348,7 @@ static void clean(struct block_cache *c, struct cache_block *b) {
             c->reserved_bytes+=b->sector_size;
         }
     }
-    lru_unlink(c,b); b->dirty=false; b->ordered_stage=0; lru_newest(c,b);
+    lru_unlink(c,b); b->dirty=false; b->ordered_stage=0; b->meta=false; lru_newest(c,b);
 }
 /* Local timed event wait: preserve the port's event sequence handshake, but
  * do not turn a missing writer into an unbounded reader allocation wait. */
@@ -478,15 +515,18 @@ static int write_block(struct block_cache *c, struct cache_block *b) {
     if (!e && (b->invalid || generation!=d->media_generation || d->quarantined)) e=-FS_EIO;
     b->busy=false;
     bool fault=e && !b->invalid && fault_recoverable(s,d,e,epoch,generation);
+    /* fx-dosclose round 3: no room to keep lost metadata: sticky below. */
+    if (fault && fault_final(s) && !fault_resident(c,s,b)) fault=false;
     if (fault && fault_final(s)) { fault_abandon(c,s,b); e=0; fault=false; }   /* fx-dosclose round 2 */
     else if (e) { b->since=since; if (!fault && !b->invalid && generation==d->media_generation) remember(c,d,e); }
-    else { clean(c,b); b->io_error=0; c->writes++; }
+    else { clean(c,b); lost_release(c,b); b->io_error=0; c->writes++; }
     if (b->invalid) { clean(c,b); unhash(c,b); b->io_error=e; }
     fs_event_wake(&c->changed);
     return fault ? fault_record(c,d,s,e,false) : e;
 }
 static void unhash(struct block_cache *c, struct cache_block *b) {
     prefetch_finish(c,b,false);
+    lost_release(c,b);
     if (!b->dev) return;
     struct cache_block **p=slot(c,bucket(c,b->dev,b->lba));
     unsigned work=0;
@@ -602,7 +642,7 @@ static int convert_half(struct block_cache *c, struct cache_page *pg, unsigned h
      * write may sleep, so restart the complete half preflight afterwards. */
     for (unsigned k=0;k<SLOTS_512;k++) {
         struct cache_block *b=&pg->b[h*SLOTS_512+k];
-        if (b->busy || b->waiters || b->pins) return -FS_EBUSY;
+        if (b->busy || b->waiters || b->pins || b->lost) return -FS_EBUSY;
         if (b->dirty) {
             if (!stage_ready(device(c,b->dev),b)) return -FS_EBUSY;
             int e=write_block(c,b); if (e) return e;
@@ -713,7 +753,10 @@ retry:
             if (x->capacity<d->sector_size) continue;
             if (x->busy || x->waiters || x->pins || page_pinned(x->data)) { pending=true; continue; }
             struct cache_device *owner=x->dirty ? device(c,x->dev) : 0;
-            if (!x->dirty) { b=x; break; }
+            if (!x->dirty) {
+                if (x->lost) continue;   /* fx-dosclose round 3: resident */
+                b=x; break;
+            }
             if (owner && !owner->error && !x->phased && stage_ready(owner,x)) { dirty=x; break; }
             else if (owner && !owner->error && owner->ordered_pending) {
                 if (read) {
@@ -886,7 +929,7 @@ static bool reclaim_page(struct block_cache *c, struct cache_page *pg) {
     for (unsigned i=0;i<CACHE_PAGE_SLOTS;i++) {
         if (pg->layout[i/SLOTS_512] && i%SLOTS_512) continue;
         struct cache_block *b=&pg->b[i];
-        pinned|=b->busy || b->waiters || b->pins;
+        pinned|=b->busy || b->waiters || b->pins || b->lost;
         if (b->speculative) speculative+=b->sector_size;
         if (b->dirty) {
             dirty=true; struct cache_device *s=device(c,b->dev);
@@ -972,7 +1015,7 @@ void cache_reclaim_step(struct block_cache *c, bool speculative, struct reclaim_
     for (unsigned i=0;i<CACHE_PAGE_SLOTS;i++) {
         if (pg->layout[i/SLOTS_512] && i%SLOTS_512) continue;
         struct cache_block *b=&pg->b[i];
-        out->pinned|=b->waiters!=0 || b->pins!=0; out->inflight|=b->busy;
+        out->pinned|=b->waiters!=0 || b->pins!=0 || b->lost; out->inflight|=b->busy;
         if (b->dev && !b->speculative) unused=false;
         if (b->speculative) spec+=b->sector_size;
         if (b->dirty) {
@@ -1197,7 +1240,7 @@ bool cache_prefetch_tick(struct block_cache *c) {
     for (unsigned i=0;i<count;i++) if (find(c,d,s->lba+i) || filling(c,d,s->lba+i)) { count=i; break; }
     struct cache_block *blocks[CACHE_WRITEBACK_BLOCKS]; unsigned n=0;
     for (struct cache_block *b=c->lru[0].oldest;b && n<count;b=b->next) {
-        if (b->busy || b->waiters || b->pins || b->dirty || b->speculative || page_pinned(b->data)) continue;
+        if (b->busy || b->waiters || b->pins || b->dirty || b->speculative || b->lost || page_pinned(b->data)) continue;
         unhash(c,b); b->dev=d; b->lba=s->lba+n; b->generation=d->media_generation;
         b->sector_size=512; b->invalid=false; b->io_error=0; b->busy=true;
         struct cache_block **head=slot(c,bucket(c,d,b->lba)); b->hash_next=*head; *head=b; blocks[n++]=b;
@@ -1380,7 +1423,7 @@ int cache_read_run(struct block_cache *c, struct blkdev *d, uint64_t lba, uint32
                 for (struct cache_block *x=c->lru[list].oldest; x; x=x->next) {
                     scan_service(&work);
                     if (x->capacity<ss) continue;
-                    if (!x->busy && !x->waiters && !x->pins && !x->dirty && !page_pinned(x->data)) { b=x; break; }
+                    if (!x->busy && !x->waiters && !x->pins && !x->dirty && !x->lost && !page_pinned(x->data)) { b=x; break; }
                 }
             if (!b) continue;
             unhash(c,b); b->dev=d; b->lba=lba+j; b->generation=generation; b->sector_size=(uint16_t)ss;
@@ -1577,7 +1620,7 @@ int cache_reserve_ordered(struct block_cache *c, struct blkdev *d,
         struct cache_block *spare[CACHE_RESERVE_MAX*(CACHE_HINT-1)];
         unsigned available=0, work=0;
         if (!e) for (struct cache_block *b=first_block(c);b && available<needed;b=next_block(c,b)) {
-            if (b->capacity==512 && !b->dirty && !b->pins && !b->busy && !b->waiters && !page_pinned(b->data)) {
+            if (b->capacity==512 && !b->dirty && !b->pins && !b->busy && !b->waiters && !b->lost && !page_pinned(b->data)) {
                 b->pins=1; spare[available++]=b;
             }
             scan_service(&work);
@@ -1708,6 +1751,7 @@ int cache_publish(struct cache_reservation *r, const struct cache_image *images,
             if (stage) stage=accepted;
             if (!b->phased) b->order=group;
             if (r->prepared) b->prepared=true;
+            if (r->metadata&(1u<<images[i].slot)) b->meta=true;   /* fx-dosclose round 3 */
             if (stage) ordered_accept(c,s,b,stage);
             r->filled&=~(1u<<images[i].slot);
             if (!b->dirty) {
@@ -1758,7 +1802,7 @@ void cache_release(struct cache_reservation *r) {
     struct block_cache *c=r->cache;
     (void)fs_lock_retake(&c->lock,VFS_WAIT_CACHE); release_locked(r); fs_lock_drop(&c->lock);
 }
-static int write_cached(struct block_cache *c, struct blkdev *d, uint64_t lba, const void *buf, unsigned stage) {
+static int write_cached(struct block_cache *c, struct blkdev *d, uint64_t lba, const void *buf, unsigned stage, bool meta) {
     if (c->refresh) c->refresh(c->refresh_ctx,d);
     if (!buf || !blkdev_durable(d)) return d && d->quarantined ? -FS_EQUARANTINED : -FS_EROFS;
     int admission=fs_lock_take_request(&c->lock,VFS_WAIT_CACHE); if (admission) return admission;
@@ -1829,6 +1873,7 @@ retry_slot:
         s->accepted++; s->buffered_completions++;
         phase_publish(b,buf,stage ? stage : CACHE_DIRECTORY);
         if (!b->phased) b->order=s->frontier;
+        if (meta) b->meta=true;   /* fx-dosclose round 3 */
         if (stage) ordered_accept(c,s,b,stage);
         if (!b->dirty) {
             b->since=fs_now_ms();
@@ -1842,18 +1887,26 @@ retry_slot:
     fs_lock_drop(&c->lock); return e;
 }
 int cache_write(struct block_cache *c, struct blkdev *d, uint64_t lba, const void *buf) {
-    return write_cached(c,d,lba,buf,0);
+    return write_cached(c,d,lba,buf,0,false);
 }
-int cache_write_ordered(struct block_cache *c, struct blkdev *d, uint64_t lba,
-                         const void *buf, enum cache_ordered_stage stage) {
+static int write_ordered(struct block_cache *c, struct blkdev *d, uint64_t lba,
+                         const void *buf, enum cache_ordered_stage stage, bool meta) {
     if (stage<CACHE_RETIRE || stage>CACHE_PREPARED) return -FS_EINVAL;
-    if (stage==CACHE_DATA) return write_cached(c,d,lba,buf,stage);
+    if (stage==CACHE_DATA) return write_cached(c,d,lba,buf,stage,meta);
     struct cache_reserve_sector set={.lba=lba}; struct cache_reservation r;
     int e=cache_reserve_ordered(c,d,&set,1,&r,stage);
     if (e) return e;
+    r.metadata=meta ? 1u : 0u;
     struct cache_image image={0,buf};
     do { e=cache_publish(&r,&image,1,0); if (e==-FS_EAGAIN) e=cache_reservation_wait(&r); else break; } while (!e);
     cache_release(&r); return e;
+}
+int cache_write_ordered(struct block_cache *c, struct blkdev *d, uint64_t lba,
+                         const void *buf, enum cache_ordered_stage stage) {
+    return write_ordered(c,d,lba,buf,stage,false);
+}
+int cache_write_metadata(struct block_cache *c, struct blkdev *d, uint64_t lba, const void *buf, unsigned stage) {
+    return stage ? write_ordered(c,d,lba,buf,(enum cache_ordered_stage)stage,true) : write_cached(c,d,lba,buf,0,true);
 }
 static void select_dirty(struct block_cache *c, struct blkdev *d, struct cache_block *b,
                          struct cache_block **blocks, unsigned *count, unsigned limit)
@@ -1943,7 +1996,9 @@ static int write_batch(struct block_cache *c, struct blkdev *d, uint32_t *flushe
             for (unsigned j=i;j<end;j++) if (blocks[j]->invalid) e=-FS_EIO;
         }
         if (e && fault_recoverable(s,d,e,epoch,generation)) {
-            if (end==i+1 && fault_final(s)) {
+            /* fx-dosclose round 3: lost metadata stays resident; with the
+             * bound full the fault is no longer recoverable (sticky below). */
+            if (end==i+1 && fault_final(s) && fault_resident(c,s,blocks[i])) {
                 /* The mark is durable and this sector failed again: it is
                  * lost, as MS-DOS's failed buffer; the batch goes on. */
                 fault_abandon(c,s,blocks[i]); blocks[i]->busy=false;
@@ -1954,13 +2009,16 @@ static int write_batch(struct block_cache *c, struct blkdev *d, uint32_t *flushe
                 completed=end; abandoned=true; fs_event_wake(&c->changed);
                 i=end; continue;
             }
-            fault=e; result=e; break;
+            if (s->recoverable) { fault=e; result=e; break; }
         }
         if (e && s->epoch==epoch && generation==d->media_generation) remember(c,d,e);
         if (e) { result=e; break; }
         for (unsigned j=i;j<end;j++) {
             if (blocks[j]->phased) blocks[j]->phase_pending&=(uint16_t)~(1u<<s->ordered_drain);
             else clean(c,blocks[j]);
+            /* Phase images are cumulative: the disk now holds every change
+             * a given-up earlier image carried (fx-dosclose round 3). */
+            lost_release(c,blocks[j]);
             blocks[j]->io_error=0; c->writes++; *flushed+=d->sector_size;
             blocks[j]->busy=false;
         }
@@ -2388,7 +2446,20 @@ int cache_fault_mark(struct block_cache *c, struct blkdev *d, const struct cache
     (void)fs_lock_retake(&c->lock,VFS_WAIT_CACHE);
     struct cache_device *s=device(c,d); int e=s ? 0 : -FS_ENOSPC;
     if (s && m) { s->mark=*m; s->recoverable=true; }
-    else if (s) { memset(&s->mark,0,sizeof(s->mark)); s->recoverable=false; }
+    else if (s) {
+        memset(&s->mark,0,sizeof(s->mark)); s->recoverable=false;
+        /* fx-dosclose round 3: the file system unmounted; its lost metadata
+         * images are no longer the session's view (the next mount reads the
+         * disk and the hard-error bit sends it to ScanDisk). */
+        if (s->resident) {
+            unsigned work=0; struct cache_scan scan={0};
+            for (struct cache_block *b;(b=scan_next(c,&scan));) {
+                scan_service(&work);
+                if (b->dev==d && b->lost) lost_release(c,b);
+            }
+            s->resident=0;
+        }
+    }
     fs_lock_drop(&c->lock); return e;
 }
 int cache_fault_state(struct block_cache *c, struct blkdev *d, struct cache_fault_state *out) {
@@ -2396,8 +2467,9 @@ int cache_fault_state(struct block_cache *c, struct blkdev *d, struct cache_faul
     memset(out,0,sizeof(*out));
     (void)fs_lock_retake(&c->lock,VFS_WAIT_CACHE);
     struct cache_device *s=device(c,d); int e=s ? 0 : -FS_ENOSPC;
-    if (s) *out=(struct cache_fault_state){.faults=s->faults,.lost=s->lost,.fault=s->fault,
-        .recoverable=s->recoverable,.marked=s->marked,.retrying=s->retry_wait || (s->attempts && !s->error)};
+    if (s) *out=(struct cache_fault_state){.faults=s->faults,.lost=s->lost,.resident=s->resident,.fault=s->fault,
+        .recoverable=s->recoverable,.marked=s->marked,.retrying=s->retry_wait || (s->attempts && !s->error),
+        .overflow=s->overflow};
     fs_lock_drop(&c->lock); return e;
 }
 uint32_t cache_dirty_bytes(struct block_cache *c, struct blkdev *d) {

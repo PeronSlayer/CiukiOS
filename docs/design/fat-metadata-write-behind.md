@@ -580,10 +580,9 @@ Rules (`cache.c`, `cache.h`, `fat.c`, `mount.c`, `vfs.c`, `fdtable.c`,
    (`cache_completion` `fault`, `fault_low`, `fault_high`). A device flush that
    keeps failing is treated the same way (the captured writes are of unknown
    durability). The attempt count restarts for the next failing sector.
-   The abandoned image stays in the cache as a clean block; nothing keeps it
-   resident, so an evicted FAT or directory sector whose disk copy still reads
-   back may show its old bytes until the next start's ScanDisk (open decision
-   in the round 2 report: keep lost metadata resident, or revoke).
+   The abandoned image stays in the cache as a clean block. Round 3 (below,
+   rule R3-2) keeps an abandoned metadata image resident until unmount; file
+   data keeps this rule (a later read sees the disk's bytes).
 5. **Explicit durability** (68h, 6Ch auto-commit, FlushFileBuffers, fsync,
    FAT ordering checkpoints, drive flush, shutdown) retries at once instead of
    waiting, finishes its frontier with the failed sectors abandoned and returns
@@ -608,7 +607,8 @@ Rules (`cache.c`, `cache.h`, `fat.c`, `mount.c`, `vfs.c`, `fdtable.c`,
    the error and leaves the volume dirty as well. The storage writer's drained
    record counts the device's losses, and the serial wire names each change:
    `[storage] write fault drive=%c disk=%u faults=%u lost=%u
-   hard_error=recorded|pending scope=sector fallback=retry|lost`.
+   hard_error=recorded|pending scope=sector fallback=retry|lost resident=%u`
+   (`resident=` since round 3: rule R3-2).
 8. **Drivers.** The rules need a per-request error. USB mass storage fails only
    the command and keeps the medium (`usb_storage.c` fx-17, Linux sd model).
    The parallel ATA driver (`ata.c` `failure`) and the native SATA driver
@@ -636,3 +636,94 @@ Write ordering restated:
   real-ScanDisk repair at every cut.
 
 Check counts of the gates (validation record, round 2): unchanged or higher.
+
+## Round 3: retry policy and lost metadata (fx-dosclose round 3)
+
+Lead decisions of 2026-11-28 (directive fx-dosclose "Round 3"): the IDE/SATA
+channel lock after a failed data command moves to its own lane (fx-ataerr);
+lost metadata sectors stay resident in the cache until unmount; the shutdown
+flush behaviour of rule 7 is accepted; the retry count follows Linux libata's
+error handling. Written 2026-11-28.
+
+Sources (Linux v6.12, read from the tagged tree
+`https://raw.githubusercontent.com/gregkh/linux/v6.12/<path>`):
+
+| ID | Source | What it establishes |
+| --- | --- | --- |
+| LX1 | `include/linux/libata.h` (enum near line 395) | `ATA_EH_DEV_TRIES = 3`, `ATA_EH_PMP_TRIES = 5`, `ATA_EH_PMP_LINK_TRIES = 3`. |
+| LX2 | `drivers/ata/libata-eh.c` `ata_eh_recover` (lines ~3750-3757) and `ata_eh_handle_dev_fail` (lines ~3655-3700) | Each EH run gives a device `ATA_EH_DEV_TRIES` recovery tries (`ATA_LFLAG_NO_RETRY`: one); every failure but `-EAGAIN` uses one; on the last try (`tries == 1`) libata slows the link and drops to PIO "better to slow down than lose it"; at zero the device is disabled (`ata_dev_disable`). |
+| LX3 | `drivers/ata/libata-eh.c` `ata_eh_worth_retry` (line ~1952) and `ata_eh_link_autopsy` (line ~2155) | A failed command is retried unless it is a media error (`AC_ERR_MEDIA`: "don't retry media errors"); anything else from the file-system stack (`ATA_QCFLAG_IO`) is retried. |
+| LX4 | `drivers/ata/libata-eh.c` `ata_eh_analyze_tf` (lines ~1633-1663) | ERR or DF in the status register set `AC_ERR_DEV`; UNC or AMNF set `AC_ERR_MEDIA`, IDNF `AC_ERR_INVALID`, ICRC `AC_ERR_ATA_BUS`. |
+| LX5 | `drivers/ata/libata-eh.c` `ata_eh_qc_complete`/`ata_eh_qc_retry` (lines ~1199-1223), `ata_eh_finish` (line ~3985) | A completed command sets `retries = allowed` (no midlayer retry); a retried one goes back to the SCSI midlayer, which retries it only while `retries < allowed` (the error mask keeps `allowed` from growing). |
+| LX6 | `drivers/scsi/sd.h` `SD_MAX_RETRIES 5`; `drivers/scsi/sd.c` `cmd->allowed = sdkp->max_retries`; `drivers/scsi/scsi_error.c` `scsi_cmd_retry_allowed`, `scsi_check_sense` `MEDIUM_ERROR` | The disk driver allows 5 midlayer retries of a read/write; an unrecovered read error (ASC 11h/13h/14h) is final, any other medium error (a write error included) is retried within that allowance. |
+
+### R3-1 Retry policy
+
+- `CACHE_WRITE_ATTEMPTS` stays **3**, now with a source: libata gives a
+  device `ATA_EH_DEV_TRIES` (3) tries before it gives up on it (LX1, LX2);
+  the cache gives a failing sector the same three writes before it gives the
+  sector up. The cache sits above the driver and sees only `-FS_EIO` (no
+  `AC_ERR_*` class), so it cannot apply LX3's "no retry for media errors"
+  itself: the driver below already applies its own command retries (libata
+  LX3/LX5, sd's 5 midlayer retries LX6 for USB sticks behind a SCSI-like
+  transport), and the cache's three attempts are the error-handler level
+  above them, as libata's device tries are above the command retries.
+- The count is per sector and restarts for the next failing sector (round 2
+  fix), as libata re-arms `tries` for each EH run (LX2).
+- The lazy writer waits one dirty age (1 s) between attempts; explicit
+  durability retries at once (rule 5). Linux has no retry interval to align
+  with: the midlayer requeues a retried command at once after EH, and EH's
+  own spacing (`ATA_EH_RESET_COOL_DOWN`, 5 s) is between resets, not between
+  command retries. The dirty-age spacing is kept as CiukiOS policy (it bounds
+  the time a failing stick spends in error handling per lazy pass).
+
+### R3-2 Lost metadata stays resident until unmount
+
+1. **What is metadata.** The FAT driver says which writes are metadata
+   (`fat_metadata_sector`): the reserved area, every FAT copy and the fixed
+   root directory (below `data_sector`), every write of a publication stage
+   other than DATA (directory entries, chains, links, FSInfo, the FAT[1]
+   flags) and the zeroed clusters of a new or grown directory
+   (`directory_fill`). It passes this to the cache with each write
+   (`cache_write_metadata`, or the reservation's `metadata` slot mask before
+   `cache_publish`). The cache also treats a phased block or an ordered stage
+   above DATA as metadata. File data is never kept: its owner is told (rule 6)
+   and a later read sees the disk (MS-DOS lost buffer, DOS2).
+2. **Residency.** When a metadata sector is given up (rule 4), its block keeps
+   its newer image as a clean block marked `lost`. A lost block is never a
+   victim: the miss path's clean-slot scan, the read-run reservation, the
+   read-ahead slot scan, the phase-image spare scan, layout conversion and both
+   page trims (`reclaim_page`, `cache_reclaim_step`) skip it. Every later read
+   of the sector in the session is served from that image, so the session
+   never sees the older disk copy (a stale FAT sector could hand out a cluster
+   twice before ScanDisk). Host evidence: on round-2 sources the given-up
+   directory sector is re-read from disk after cache pressure and the new
+   file disappears (`stat` = -2); with R3-2 the entry stays visible.
+3. **End of residency.** (a) A later successful write of the sector: the disk
+   then holds a newer image (phase images are cumulative, so a later phase
+   carries every change of an abandoned earlier one). (b) Unmount: the file
+   system withdraws its mark (`cache_fault_mark(..., 0)`) and every lost slot
+   of the device is released; the next mount reads the disk, and the HrdErr
+   bit sends it through ScanDisk Thorough first (rule 7). (c) Media loss or a
+   forced detach (`cache_invalidate`, which unhashes the slots).
+4. **Memory bound.** At most `CACHE_LOST_RESIDENT` (128) lost slots in the
+   whole cache and never more than one slot in eight
+   (`min(128, slots/8)`). A resident 512-byte slot also keeps its 4 KiB data
+   page from the adaptive trim, so the worst case is 128 pinned pages
+   (512 KiB), a quarter of the 2 MiB cache floor, and 64 KiB of images. The
+   bound is shared by every device of the cache.
+5. **Beyond the bound.** A metadata loss that finds the bound full cannot be
+   kept and would leave the session with older metadata than it accepted. The
+   cache then does not give the sector up: the fault becomes sticky
+   (`cache_fault_state.overflow`, `recoverable` cleared) and the volume is
+   revoked read-only, which is the pre-round-2 behaviour (rule 1's sticky
+   path) and is recorded on the serial wire as before
+   (`[storage] readonly reason=write_error`). Windows 98 gives no bound to
+   copy (round 2 source limits); this fallback is listed as a decision for
+   the lead in the round 3 report.
+6. **Accounting.** `cache_fault_state.resident` (per device) and
+   `block_cache.lost_resident` (whole cache); the storage writer's
+   `[storage] write fault ... resident=%u` field.
+
+Write ordering is unchanged (O1-O4): residency only changes which clean
+blocks may be reused, never what is written or when.

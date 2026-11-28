@@ -3370,9 +3370,11 @@ int storage_writeback(struct storage *s, uint32_t now)
             /* A new medium or device epoch restarted the counters. */
             v->faults_logged=faults.faults; v->lost_logged=faults.lost;
         } else if (fault_state && (faults.faults!=v->faults_logged || faults.lost!=v->lost_logged)) {
-            klog("[storage] write fault drive=%c disk=%u faults=%u lost=%u hard_error=%s scope=sector fallback=%s",
+            /* fx-dosclose round 3: resident = given-up metadata sectors the
+             * cache keeps until unmount (cache.h CACHE_LOST_RESIDENT). */
+            klog("[storage] write fault drive=%c disk=%u faults=%u lost=%u hard_error=%s scope=sector fallback=%s resident=%u",
                  'A'+d,v->disk,faults.faults,faults.lost,faults.marked ? "recorded" : "pending",
-                 faults.lost!=v->lost_logged ? "lost" : "retry");
+                 faults.lost!=v->lost_logged ? "lost" : "retry",faults.resident);
             v->faults_logged=faults.faults; v->lost_logged=faults.lost;
         }
         /* Healthy volume reservations may be held by a throttled writer

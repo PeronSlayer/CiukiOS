@@ -327,6 +327,121 @@ static void fault_mark_cuts(struct fake *f) {
     f->reorder=false;
     printf("PASS fx-dosclose round 2 FAT%u cuts during the hard-error mark=%u: crosslinks=0, real ScanDisk repair\n",vol.type,trials);
 }
+/* fx-dosclose round 3 (docs/design/fat-metadata-write-behind.md "Round 3:
+ * retry policy and lost metadata"): a given-up metadata sector stays
+ * resident until unmount, so no later read sees the older disk copy; file
+ * data keeps MS-DOS's lost-buffer rule; the residency has a memory bound. */
+static unsigned round3_checks;
+#define R3(x) do { CHECK(x); round3_checks++; } while (0)
+/* Every slot of the cache is reused at least twice by reads of other
+ * sectors (the victim scan, the read-run reservation and the trim all
+ * look for clean slots). */
+static void cache_pressure(struct block_cache *c, struct blkdev *d, uint64_t keep_lo, uint64_t keep_hi) {
+    uint8_t b[512]; uint64_t lba=keep_hi;
+    for (uint32_t i=0;i<3u*c->blocks;i++) {
+        if (++lba>=d->capacity) lba=1;
+        if (lba>=keep_lo && lba<keep_hi) lba=keep_hi;
+        if (lba>=d->capacity) lba=1;
+        OK(cache_read(c,d,lba,b));
+    }
+}
+static void fault_metadata_resident(struct fake *f) {
+    OK(cache_init(&cache,1024u*1024u)); cache.write_faults=true;
+    OK(fat_mount(&vol,&cache,&f->dev,0,f->dev.capacity,true));
+    vfs_init(&vfs); OK(vfs_attach(&vfs,2,&vol)); OK(vfs_table_init(&vfs,&table,2));
+    cache.writer_online=true; size_t n;
+    OK(vfs_mkdir(&table,"C:/RDIR",0)); seed_file("C:/RDATA.BIN",0x61); OK(vfs_flush_drive(&table,2));
+    uint64_t dir=first_sector("C:/RDIR"), data=first_sector("C:/RDATA.BIN");
+    uint8_t disk_dir[512],disk_data[512],img[512];
+    OK(fake_raw_read(f,dir,disk_dir)); OK(fake_raw_read(f,data,disk_data));
+    /* The directory sector that receives the new entry never takes a write. */
+    f->fail_write=dir;
+    int h=make_file("C:/RDIR/NEWENTRY.BIN"); OK(vfs_close(&table,h));
+    /* Each ordered phase of the sector (its name, then its directory
+     * record) is a write of its own: each is given up after its attempts. */
+    struct cache_fault_state st; unsigned ticks=0;
+    do { vcache_clock+=2000; (void)cache_writeback_tick(&cache,vcache_clock); OK(cache_fault_state(&cache,vol.dev,&st)); }
+    while ((st.retrying || cache.dirty_bytes || cache.phase_bytes) && ++ticks<8*CACHE_WRITE_ATTEMPTS);
+    R3(st.lost>=1 && st.faults==st.lost*CACHE_WRITE_ATTEMPTS && st.resident==1 && cache.lost_resident==1 && !st.overflow && st.recoverable);
+    unsigned lost=st.lost;
+    R3(!cache.dirty_bytes && !cache.phase_bytes && !cache_error(&cache,vol.dev) && !vol.readonly);
+    OK(fake_raw_read(f,dir,img)); R3(!memcmp(img,disk_dir,512));          /* the disk kept the old directory */
+    /* File data given up meanwhile follows MS-DOS (old bytes on a re-read). */
+    f->fail_write=data;
+    int d=vfs_open(&table,"C:/RDATA.BIN",VFS_READ|VFS_WRITE,VFS_DENY_NONE,0); CHECK(d>=0);
+    memset(big,0x62,512); OK(vfs_write(&table,d,big,512,&n)); CHECK(n==512);
+    for (unsigned i=0;i<CACHE_WRITE_ATTEMPTS+1;i++) { vcache_clock+=2000; (void)cache_writeback_tick(&cache,vcache_clock); }
+    OK(cache_fault_state(&cache,vol.dev,&st)); R3(st.lost==lost+1 && st.resident==1);   /* data is not kept */
+    R3(vfs_close(&table,d)==-FS_EIO);                                       /* its owner was told */
+    f->fail_write=UINT64_MAX;
+    cache_pressure(&cache,vol.dev,dir,dir+1);
+    /* No stale re-read of the metadata: the session keeps the entry. */
+    OK(cache_read(&cache,vol.dev,dir,img)); R3(memcmp(img,disk_dir,512) != 0);
+    struct fat_entry e; R3(vfs_stat(&table,"C:/RDIR/NEWENTRY.BIN",&e)==0);
+    OK(cache_read(&cache,vol.dev,data,img)); R3(!memcmp(img,disk_data,512));  /* data: the disk's bytes */
+    OK(cache_fault_state(&cache,vol.dev,&st)); R3(st.resident==1 && cache.lost_resident==1);
+    /* The volume stays writable; a later successful write of the sector puts
+     * the newer image on disk and ends its residency. */
+    OK(vfs_mkdir(&table,"C:/RDIR/SUB",0)); OK(vfs_flush_drive(&table,2));
+    OK(cache_fault_state(&cache,vol.dev,&st)); R3(st.resident==0 && cache.lost_resident==0);
+    OK(fake_raw_read(f,dir,img)); OK(cache_read(&cache,vol.dev,dir,big)); R3(!memcmp(img,big,512));
+    uint32_t reads=3u*cache.blocks;
+    vfs_table_destroy(&table); OK(vfs_detach(&vfs,2)); vfs_destroy(&vfs); cache_destroy(&cache);
+    flags_are(f,true,true); next_start(f); fake_reset(f);
+    printf("PASS fx-dosclose round 3 FAT%u lost metadata resident: directory sector kept over %u reads of other sectors (entry visible, disk old), file data re-read from disk, owner told, rewrite ends residency, next start ScanDisk thorough\n",vol.type,reads);
+}
+/* Release at unmount, and the bound: limit=min(CACHE_LOST_RESIDENT,
+ * slots/8) given-up metadata sectors stay; one more makes the fault sticky
+ * (the volume is revoked as before round 2), never a silent stale read; a
+ * forced detach (media loss) releases them as well. */
+static void bound_mount(struct fake *f) {
+    OK(cache_init(&cache,256u*1024u)); cache.write_faults=true;
+    OK(fat_mount(&vol,&cache,&f->dev,0,f->dev.capacity,true));
+    vfs_init(&vfs); OK(vfs_attach(&vfs,2,&vol)); OK(vfs_table_init(&vfs,&table,2));
+    cache.writer_online=true;
+}
+/* Raw metadata images in a free tail of the volume, written as the file
+ * system writes metadata (cache_write_metadata); every one is given up. */
+static uint32_t bound_fill(struct fake *f, uint64_t *base_out) {
+    uint32_t limit=cache.blocks/8; if (limit>CACHE_LOST_RESIDENT) limit=CACHE_LOST_RESIDENT;
+    R3(limit>=8);
+    uint64_t base=f->dev.capacity-limit-4; uint8_t img[512];
+    f->fail_write=base; f->fail_write_end=base+limit+1;
+    for (uint32_t i=0;i<limit;i++) { memset(img,0xa0+(i&15),512); OK(cache_write_metadata(&cache,vol.dev,base+i,img,0)); }
+    R3(cache_barrier(&cache,vol.dev)==-FS_EIO);                            /* the explicit request is told */
+    struct cache_fault_state st; OK(cache_fault_state(&cache,vol.dev,&st));
+    R3(st.resident==limit && cache.lost_resident==limit && st.recoverable && !st.overflow && !cache_error(&cache,vol.dev));
+    *base_out=base; return limit;
+}
+static void lost_bound(struct fake *f) {
+    uint64_t base; uint8_t disk[512],img[512];
+    bound_mount(f);
+    OK(fake_raw_read(f,f->dev.capacity-4-(cache.blocks/8<CACHE_LOST_RESIDENT ? cache.blocks/8 : CACHE_LOST_RESIDENT),disk));
+    uint32_t limit=bound_fill(f,&base);
+    f->fail_write=UINT64_MAX; f->fail_write_end=0;
+    cache_pressure(&cache,vol.dev,base,base+limit);
+    for (uint32_t i=0;i<limit;i++) { OK(cache_read(&cache,vol.dev,base+i,img)); R3(img[0]==0xa0+(i&15) && img[511]==img[0]); }
+    /* A clean unmount withdraws the mark and releases every resident slot. */
+    vfs_table_destroy(&table); R3(vfs_detach(&vfs,2)==0); R3(cache.lost_resident==0);
+    vfs_destroy(&vfs); cache_destroy(&cache);
+    OK(fake_raw_read(f,base,img)); R3(!memcmp(img,disk,512));              /* the disk kept the old bytes */
+    fake_reset(f);
+    /* Full bound, then one more lost metadata sector: no room, sticky. */
+    bound_mount(f); limit=bound_fill(f,&base);
+    f->fail_write=base+limit; f->fail_write_end=0;
+    memset(img,0x5a,512); OK(cache_write_metadata(&cache,vol.dev,base+limit,img,0));
+    R3(cache_barrier(&cache,vol.dev)==-FS_EIO);
+    struct cache_fault_state st; OK(cache_fault_state(&cache,vol.dev,&st));
+    R3(st.overflow && !st.recoverable && st.resident==limit && cache_error(&cache,vol.dev)==-FS_EIO);
+    R3(fs_error_device(vfs_mkdir(&table,"C:/NOPE",0)) && vol.readonly);
+    for (uint32_t i=0;i<limit;i++) { OK(cache_read(&cache,vol.dev,base+i,img)); R3(img[0]==0xa0+(i&15)); }
+    /* A revoked volume cannot unmount cleanly; media loss/forced detach
+     * (cache_invalidate) ends the residency. */
+    f->fail_write=UINT64_MAX;
+    cache_invalidate(&cache,vol.dev,false); R3(cache.lost_resident==0);
+    f->cut=true; abandon(); fake_power_loss(f); fake_reset(f);
+    printf("PASS fx-dosclose round 3 FAT%u residency bound: %u resident sectors survive pressure, unmount releases them, the %uth loss is sticky (read-only revocation), invalidation releases them\n",vol.type,limit,limit+1);
+}
 static void role_age(struct fake *f) {
     const unsigned age[]={1000,500,2000};
     for (unsigned role=0;role<3;role++) {
@@ -353,9 +468,11 @@ int main(int argc,char **argv) {
         phase_cuts_faults=true; phase_cuts(f); phase_cuts_faults=false;
         if (vol.type!=12) { fault_transient(f); fault_lost(f); fault_commit(f); fault_mark_cuts(f); }
         fault_unrecorded(f);
+        if (vol.type!=12) { fault_metadata_resident(f); lost_bound(f); }
         fake_close(f); free(f);
     }
     printf("PASS fx-dosclose round 2 checks=%u\n",round2_checks);
+    printf("PASS fx-dosclose round 3 checks=%u\n",round3_checks);
     CHECK(!fs_host_contig_live && !fs_host_memory_live());
     puts("PASS fx-vcache phases/policy: zero live allocations"); return 0;
 }

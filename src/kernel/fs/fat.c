@@ -71,6 +71,9 @@ struct fat_transaction {
     uint64_t open_group, last_published;
     bool undurable;
     uint16_t fill;
+    /* fx-dosclose round 3: sectors holding metadata (fat_metadata_sector):
+     * kept resident by the cache if their write is given up. */
+    uint16_t metadata;
     /* f1-89 Amendment 1 item 4: a data operation (its own chain and entry,
      * claimed clusters) gives the writer turn up while it waits for device
      * I/O and rebases on resume. free_synced: the view's free count at the
@@ -521,6 +524,16 @@ static void census_mark(struct fat_volume *v, uint64_t s) {
     if (!(__atomic_fetch_or(&c->dirty[i/32],bit,__ATOMIC_ACQ_REL)&bit))
         __atomic_add_fetch(&c->pending,1,__ATOMIC_RELEASE);
 }
+/* fx-dosclose round 3: a sector the file system reads back as structure:
+ * the reserved area, every FAT copy and the fixed root directory (below
+ * data_sector), every write of a non-DATA publication stage (directory
+ * entries, chains, links, FSInfo, the FAT[1] flags), and the zeroed clusters
+ * of a new or grown directory (directory_fill). The cache keeps such a
+ * sector's image resident if its write is given up after a write fault
+ * (cache.h CACHE_LOST_RESIDENT); file data keeps MS-DOS's lost-buffer rule. */
+static bool fat_metadata_sector(const struct fat_volume *v, uint64_t s) {
+    return s<v->data_sector || v->publication_stage!=FAT_P_DATA || v->directory_fill;
+}
 static int writesec(struct fat_volume *v, uint64_t s, const void *b) {
     int interrupted=fs_request_check(); if (interrupted) return write_error(v,interrupted);
     if (v->transaction) {
@@ -543,11 +556,13 @@ static int writesec(struct fat_volume *v, uint64_t s, const void *b) {
         if (i==t->count) {
             t->sectors[t->count++]=s;
             if (fill) t->fill|=(uint16_t)(1u<<i); else t->fill&=(uint16_t)~(1u<<i);
+            t->metadata&=(uint16_t)~(1u<<i);
             /* The resident bytes this image was built from: the caller read
              * them under the turn, and we have not published over them. */
             if (!cache_peek(v->cache,v->dev,v->start+s,tx_base(t,i))) t->based|=(uint16_t)(1u<<i);
             else t->based&=(uint16_t)~(1u<<i);
         } else if (!fill) t->fill&=(uint16_t)~(1u<<i);
+        if (fat_metadata_sector(v,s)) t->metadata|=(uint16_t)(1u<<i);
         memcpy(tx_image(t,i),b,512); v->publication_pending=true;
         /* The block queue applies its measured-service command cap. At most
          * 8 KiB of cached images are published in one short CPU-only turn. */
@@ -564,6 +579,7 @@ static int writesec(struct fat_volume *v, uint64_t s, const void *b) {
     v->write_credit=v->credit;
     e=v->preparing ? blkdev_request(v->dev,BLK_WRITE,v->start+s,1,(void *)b,BLK_BACKGROUND,v->publication_frontier) :
         v->dev->logical ? logical_device(v,BLK_WRITE,v->start+s,1,(void *)b) :
+        fat_metadata_sector(v,s) ? cache_write_metadata(v->cache,v->dev,v->start+s,b,v->write_behind ? (unsigned)write_stage(v) : 0u) :
         v->write_behind ? cache_write_ordered(v->cache,v->dev,v->start+s,b,write_stage(v)) :
         cache_write(v->cache,v->dev,v->start+s,b);
     if (v->dev->logical || v->preparing) blkdev_fat_changed(v->dev); /* even a failed write may have landed */
@@ -1443,7 +1459,11 @@ static int zero_chain(struct fat_volume *v, uint32_t c) {
     int stage_error=publication_stage(v,FAT_P_DATA); if (stage_error) return stage_error;
     uint8_t b[512]; memset(b,0,sizeof(b));
     for (uint32_t i=0;i<v->clusters;i++) {
-        for (unsigned s=0;s<v->spc;s++) { int e=writesec(v,cluster_sector(v,c)+s,b); if (e) return e; }
+        /* Only directories are zeroed here (fx-dosclose round 3). */
+        for (unsigned s=0;s<v->spc;s++) {
+            v->directory_fill=true; int e=writesec(v,cluster_sector(v,c)+s,b); v->directory_fill=false;
+            if (e) return e;
+        }
         uint32_t n; int e=fat_get_cluster(v,c,&n); if (e) return write_error(v,e);
         if (eoc(v,n)) return barrier(v); if (!valid(v,n)) return corrupt(v,"chain_link",n); c=n;
     }
@@ -1523,8 +1543,9 @@ static int finish_directory_growth(struct fat_volume *v, uint32_t tail, uint32_t
      * a previous transaction may have lost its durability wait to a retryable
      * cancellation. This transaction must own a real barrier of its own. */
     uint8_t zero[512]={0};
-    if ((e=publication_stage(v,v->write_behind ? FAT_P_NAMES : FAT_P_DATA)) ||
-        (e=writesec(v,cluster_sector(v,next),zero))) return e;
+    if ((e=publication_stage(v,v->write_behind ? FAT_P_NAMES : FAT_P_DATA))) return e;
+    v->directory_fill=true; e=writesec(v,cluster_sector(v,next),zero); v->directory_fill=false;
+    if (e) return e;
     return barrier(v);
 }
 /* A live caller may retry after a timeout without remounting. Do not let
@@ -3831,6 +3852,7 @@ retry:
     if (e) return e;
     if (merging) transaction_merge(v);
     reservation.group_hint=t->open_group;
+    reservation.metadata=t->metadata;   /* fx-dosclose round 3 */
     if (!v->write_behind) reservation.ordered_stage=0;
     for (;;) {
         e=transaction_enter(t);
@@ -3933,7 +3955,7 @@ retry:
     }
     cache_release(&reservation);
     if (suspended) transaction_resume(t);
-    if (!e) { t->count=0; t->fill=0; t->based=0; if (durable) v->publication_pending=false; }
+    if (!e) { t->count=0; t->fill=0; t->based=0; t->metadata=0; if (durable) v->publication_pending=false; }
     return write_error(v,e);
 }
 /* fx-q3io: a publication's reservation, merge and cache publication are
