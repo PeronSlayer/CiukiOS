@@ -344,6 +344,9 @@ class HistoricalGPU(unittest.TestCase):
                             str(ROOT / 'tests/host/gpuhist_dri_backend_device.c'),
                             str(ROOT / 'tests/host/gpuhist_dri_owner_test.c'),
                             str(ROOT / 'tests/host/gpuhist_dri_owner_native_test.c'),
+                            str(ROOT / 'src/kernel/drivers/video/historical/trident_3d_owner.c'),
+                            str(ROOT / 'src/kernel/drivers/video/historical/trident_layout.c'),
+                            str(ROOT / 'src/kernel/drivers/video/historical/dri_alias.c'),
                             *map(str, objects), '-o', str(binary)], check=True)
             subprocess.run([str(binary)], check=True, timeout=60)
             target_symbols = set()
@@ -687,6 +690,9 @@ class HistoricalGPU(unittest.TestCase):
                         str(ROOT / 'src/kernel/drivers/video/drm/dri1_irq.c'),
                         str(ROOT / 'src/kernel/drivers/video/drm/dri1_server.c'),
                         str(ROOT / 'src/kernel/drivers/video/historical/s3v_verify.c'),
+                        str(ROOT / 'src/kernel/drivers/video/historical/s3v_layout.c'),
+                        str(ROOT / 'src/kernel/drivers/video/historical/s3v_3d_owner.c'),
+                        str(ROOT / 'src/kernel/drivers/video/historical/dri_alias.c'),
                         str(modules[0]), '-lm', '-lexpat', '-o', str(binary)], check=True)
         subprocess.run([str(binary)], check=True)
         target = out / 'dma-target'

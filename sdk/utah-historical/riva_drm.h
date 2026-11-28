@@ -20,4 +20,17 @@ int ciuki_riva_drm_open(ciuki_riva_exchange, void *ctx, unsigned token, unsigned
                         unsigned width, unsigned height, struct ciuki_riva_config *out);
 /* Streams, planes and heap are idle and handed back (kernel CLOSE), the shadow is freed. */
 int ciuki_riva_drm_close(void);
+/* fx-gpuhist round 18: the lease the session was opened on was revoked (a mode change, another
+ * program's activation): the kernel refuses every lease-bound request of the old session with -EACCES.
+ * The first such refusal marks the session lost; while it is lost every request but CLOSE is accepted
+ * and discarded (the program keeps running, its frames are dropped), as the other families' client
+ * does (sdk/mesa/device.c exchange). 1 when lost, 0 otherwise. */
+int ciuki_riva_drm_lost(void);
+/* Another lease (token, generation) of the same display layout: OPEN on it, check the answer is the
+ * layout this session was built for, move the client library to the new transport and replay (the
+ * client library's rebind). 0 on success (not lost any more); -EBUSY/-ETIMEDOUT and the like from the
+ * kernel while the new lease is still activating or the old session is still alive (nothing changes,
+ * ask again); -ENODEV when the new session answers another layout (it is closed again); the replay's
+ * -errno otherwise (the new session is closed, the old one stays lost). *replayed: bytes uploaded. */
+int ciuki_riva_drm_rebind(unsigned token, unsigned generation, unsigned long long *replayed);
 #endif

@@ -299,6 +299,14 @@ def voodoo_recipe():
     return module
 
 
+def glmodules_recipe():
+    """scripts/win32/glmodules.py (fx-gpuhist round 18), loaded by path like voodoo_recipe."""
+    spec = importlib.util.spec_from_file_location("ciuki_glmodules_recipe", ROOT / "scripts/win32/glmodules.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
 def desktop_license_payloads(nouveau61_link=None):
     """Desktop dependencies' licence/notice/provenance inventory.
     nouveau61_link: the kernel switch the notices follow (None: the value in
@@ -474,6 +482,9 @@ def desktop_license_payloads(nouveau61_link=None):
     # Glide3x notices above.
     voodoo = voodoo_recipe()
     sources.update(voodoo.notice_sources())
+    # fx-gpuhist round 18: Mesa 21.3.9 (Gallium core of the family modules), libdrm 2.4.110, the Utah-GLX
+    # NV03 driver and the X11 client headers compiled into ciukigl-riva128.dll.
+    sources.update(glmodules_recipe().notice_sources())
     # The integrated SATA adapters use the retained Linux v6.12 sequences.
     sources["/system/licenses/Linux-SATA-NOTICE.txt"] = ROOT / "third_party/linux-sata/README.md"
     sources["/system/licenses/Linux-SATA-GPL-2.txt"] = ROOT / "third_party/linux-sata/upstream/LICENSES/preferred/GPL-2.0"
@@ -1542,6 +1553,10 @@ def win32_payloads(folder=None):
     # against build/apps/win32/voodoo/voodoo.json; scripts/win32/voodoo.py).
     voodoo = voodoo_recipe()
     sources.update(voodoo.stage(folder / "voodoo"))
+    # fx-gpuhist round 18: the GL modules opengl32 loads by name for the display driver model's families
+    # (Gallium softpipe/svga/i915/nv30, Utah-GLX Riva 128), verified against
+    # build/apps/win32/glmodules/glmodules.json (scripts/win32/glmodules.py).
+    sources.update(glmodules_recipe().stage(folder / "glmodules"))
     fixtures=json.loads((folder / "fixtures.json").read_text())
     sources["/System/Win32/Fixtures/fixtures.json"]=folder / "fixtures.json"
     for name,digest in fixtures["files"].items():

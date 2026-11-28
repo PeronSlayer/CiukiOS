@@ -9,6 +9,7 @@
 #include "../../src/kernel/drivers/video/historical/dri_owner.h"
 #include "../../src/kernel/drivers/video/historical/s3v_dma.h"
 #include "../../src/kernel/drivers/video/historical/trident_submit.h"
+#include "../../src/kernel/drivers/video/historical/trident_3d_owner.h"
 #include "../../src/kernel/drivers/video/linuxdrm/linuxdrm.h"
 static struct gpuhist_dri_owner owner;
 static struct model {
@@ -214,6 +215,9 @@ static void lifecycle(bool s3)
     assert(!gpuhist_dri_owner_open(&owner,&c));
     assert(owner.generation == 7 && owner.native_pending && owner.server.open && owner.server.bus_set);
     assert(!owner.transport.current && model.master == (unsigned)s3);
+    /* Round 18: the Trident owner's measured pool budget is exactly what the real core charged (this
+     * configuration's family has no private allocation: 4 buffers of 4 KiB). */
+    if (!s3) assert(owner.pool.charged == gpuhist_trident_3d_budget(4, 4096) && owner.pool.count == 1 + 5 + 4);
     uint32_t token=0, magic=0, context_id=0;
     assert(!gpuhist_dri_file_open(&owner.transport,&model,123,&token));
     assert(!gpuhist_dri_file_magic(&owner.transport,&model,123,&magic));

@@ -1,0 +1,63 @@
+/* SPDX-License-Identifier: MIT
+ * fx-gpuhist round 18: the ViRGE 3D owner's resources, pins and providers (decision 4 and the round's
+ * runtime integration). One record per 3D session, under the display reservation, no allocation:
+ *
+ *  - the VRAM partition: front buffer (the display), back buffer, 16-bit depth buffer and texture heap,
+ *    planned by s3v_layout.c from the live mode (never from a client record);
+ *  - the providers the DRI1 owner requires and has no default for (dri_owner.h): pin_resources and
+ *    unpin_resources (one pinned binding per submission, built from the partition and the authenticated
+ *    owner/generation), verify (the DB019-B grammar of s3v_verify.c on exactly that binding) and revoke
+ *    (every client alias of an owner proven gone, also after the display generation was lost);
+ *  - the measured pool budget of the owner's storage (gpuhist_s3v_3d_budget).
+ * Policy: hardware 3D is full screen (the clip is the whole surface), 16 bits per pixel, one client at a
+ * time (the DRM lock): no per-window clip authority exists in the kernel, only the X server's DRI records,
+ * which a CiukiOS WGL client does not have. */
+#ifndef CIUKI_GPUHIST_S3V_3D_OWNER_H
+#define CIUKI_GPUHIST_S3V_3D_OWNER_H
+#include <stdbool.h>
+#include <stddef.h>
+#include "../drm/dri1_dma.h"
+#include "dri_alias.h"
+#include "s3v_layout.h"
+#include "s3v_verify.h"
+
+#define GPUHIST_S3V_3D_PINS 2u
+/* Upper bound of the original module's one private record (allocated by s3v_dma_init through s3v_alloc): the
+ * host test measures 152 bytes on x86-64 and asserts it stays below this. */
+#define GPUHIST_S3V_3D_FAMILY_BYTES 256u
+struct gpuhist_s3v_3d_pin {
+    bool used;
+    unsigned serial, owner, generation;
+    struct gpuhist_s3v_binding binding;
+};
+struct gpuhist_s3v_3d {
+    struct gpuhist_dri_physical physical; /* the borrowed snapshot the layout was planned from */
+    struct gpuhist_s3v_layout layout;
+    unsigned buffer_bytes;      /* one back or depth buffer (a page multiple) */
+    unsigned generation;        /* the display registers generation planned for: pins refuse any other */
+    struct gpuhist_dri_alias aliases;     /* the frontend's alias ledger and teardown (dri_alias.h) */
+    struct gpuhist_s3v_3d_pin pins[GPUHIST_S3V_3D_PINS];
+    struct gpuhist_s3v_3d_pin *current; /* the pin verify() reads: the transaction in progress */
+    unsigned serial;
+    unsigned pinned, unpinned, verified, rejected, revoked;
+    bool planned;
+};
+/* Plans the partition from the snapshot. Starts from a zeroed record or one whose previous session was
+ * released. -22 for a record in use or impossible facts, -19 for another chip than 5631, -28 when the
+ * three buffers and the minimum heap do not fit (see gpuhist_s3v_layout_plan); *s is unchanged on error. */
+int gpuhist_s3v_3d_plan(struct gpuhist_s3v_3d *, const struct gpuhist_dri_physical *, unsigned texture_bytes);
+/* Fills hardware.ctx, verify, revoke, pin_resources and unpin_resources (every other member is the
+ * caller's: live, idle, I/O). The record must outlive the owner (retained until close succeeded). */
+void gpuhist_s3v_3d_providers(struct gpuhist_s3v_3d *, struct dri1_dma_platform *hardware);
+/* The frontend's alias ledger. add: -16 when the table is full. remove: -22 for an unknown alias. */
+int gpuhist_s3v_3d_alias_add(struct gpuhist_s3v_3d *, unsigned owner);
+int gpuhist_s3v_3d_alias_remove(struct gpuhist_s3v_3d *, unsigned owner);
+/* End of the session after the owner closed: -16 while a pin or an alias is outstanding. */
+int gpuhist_s3v_3d_release(struct gpuhist_s3v_3d *);
+/* Bytes the owner's pool must be able to charge for a DMA configuration: the DRI1 core's SAREA map, the
+ * buffers + 1 DMA allocations (the last is the kernel address table), one staging copy per buffer, the
+ * family module's private record and the one copied submission (a buffer plus the SAREA snapshot) that can
+ * be in flight. Exact: gpuhist_dma_pool_charge summed over those allocations; the host test measures the
+ * real core and the original s3v module against it. 0 on an invalid configuration. */
+size_t gpuhist_s3v_3d_budget(unsigned buffers, unsigned bytes, unsigned sarea_bytes, size_t family_bytes);
+#endif

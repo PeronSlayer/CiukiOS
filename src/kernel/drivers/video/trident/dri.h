@@ -31,4 +31,15 @@ int trident_dri_open(const struct gpuhist_dri_owner_config *);
 int trident_dri_open_native(const struct gpuhist_dri_owner_config *);
 int trident_dri_close(void);
 struct gpuhist_dri_owner *trident_dri_current(void);
+/* sizeof(XF86DRISAREARec) and sizeof(TRIDENTSAREAPriv) of the pinned DRI headers. */
+unsigned gpuhist_trident_sarea_offset(void);
+unsigned gpuhist_trident_sarea_bytes(void);
+/* fx-gpuhist round 18: the production caller (see s3virge/dri.h s3virge_3d_session_open): describes the live
+ * mode, plans the partition (trident_layout.c; i1 only, 16 or 32 bpp), builds the owner configuration
+ * (measured pool budget, the providers over that partition, DMA and server records) and opens the retained
+ * owner through trident_dri_open_native. The record stays until trident_3d_session_close succeeded. */
+struct gpuhist_trident_3d;
+int trident_3d_session_open(void);
+int trident_3d_session_close(void);
+const struct gpuhist_trident_3d *trident_3d_session(void);
 #endif

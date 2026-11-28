@@ -263,6 +263,18 @@ void ciuki_utah_session_end(void)
 
 unsigned ciuki_utah_contexts(void) { return context_count; }
 
+int ciuki_utah_session_rebind(void)
+{
+    struct ctx *x;
+    if (!live) return E_INVAL;
+    ciuki_riva_reset();                 /* whatever was captured for the lost session is dropped */
+    rivaContext.bufRender = 0;          /* riva_ctx.c RivaUpdateState03: the render surfaces are sent again */
+    rivaReload3D = rivaSyncPix = 1;     /* the triangle object's state and the pixel sync, as riva_glx.c:938 */
+    for (x = contexts; x; x = x->next)
+        if (x->c && x->c->gl_ctx) x->c->gl_ctx->NewState = ~0u;   /* RivaUpdateState03 runs at the next draw */
+    return 0;
+}
+
 void *ciuki_utah_context_create(const struct ciuki_utah_target *t, void *share)
 {
     struct ctx *x, *s = NULL;

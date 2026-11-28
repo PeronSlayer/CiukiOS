@@ -21,6 +21,13 @@ struct ciuki_utah_target {
 int ciuki_utah_session_begin(const struct ciuki_riva_config *);
 /* Destroys every context still alive and ends the session. */
 void ciuki_utah_session_end(void);
+/* fx-gpuhist round 18: the kernel moved the session to a new lease of the same layout (the client library
+ * already replayed the texture heap). The driver caches the hardware's 3D state (the render surfaces, the
+ * triangle object's state, the pixel sync): drop the capture of the lost session and force the original
+ * full reload (rivaContext.bufRender, rivaReload3D, rivaSyncPix, every context's NewState) so that the
+ * next draw of every context re-emits all of it. Contexts, textures and Mesa state are untouched.
+ * 0, or -EINVAL without a live session. */
+int ciuki_utah_session_rebind(void);
 unsigned ciuki_utah_contexts(void);
 
 /* A context (visual, Mesa/nv context, window buffer), left current. NULL: refused (an alpha

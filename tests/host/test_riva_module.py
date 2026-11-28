@@ -32,7 +32,7 @@ KERNEL = ROOT / 'src/kernel/drivers/video/riva128'
 # replaces GetPixel/PutPixel); every other check of the sanitizers stays on.
 SAN = ['-fsanitize=address,undefined', '-fno-sanitize=pointer-overflow', '-fno-sanitize-recover=undefined',
        '-fno-omit-frame-pointer']
-SCENARIOS = ('proc', 'probe', 'render', 'stencil')
+SCENARIOS = ('proc', 'probe', 'render', 'stencil', 'rebind')
 # Mesa 3.2 predates compressed textures: opengl32's seven ARB entries have nothing to forward to and
 # raise GL_INVALID_OPERATION (mesa_dispatch.inc).
 ABSENT = ['glCompressedTexImage1DARB', 'glCompressedTexImage2DARB', 'glCompressedTexImage3DARB',
@@ -88,6 +88,7 @@ class RivaModule(unittest.TestCase):
         self.assertIn('module: feature scene', out)
         self.assertIn('module: stencil software triangle', out)
         self.assertIn('module: single-buffered stencil', out)
+        self.assertIn('module: rebind 2 revokes', out)
 
     def test_entry_table_is_what_the_core_defines(self):
         table = (self.out / 'gen/riva_procs.c').read_text()

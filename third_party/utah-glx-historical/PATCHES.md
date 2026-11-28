@@ -90,7 +90,7 @@ One more counted build-copy edit (`sdk/utah-historical/build.py`, `patch_build_c
 
 ## Round 17 (2026-11-28)
 
-No further edit of the Utah sources (the build-copy patch count stays at five). Platform glue, listed
+No further edit of the Utah sources (the build-copy patch count stayed at five in this round; round 18 adds two). Platform glue, listed
 here because decision 2 of round 15 asked for it to be named as glue and not as a change to Utah:
 
 - `sdk/utah-historical/riva_gl.{h,c}`: the module-private emulation of the XFree86 3.3 server for WGL
@@ -135,3 +135,21 @@ PGRAPH tables (compared entry by entry: identical, including the 3D objects
 0x80000005, 0x80000006 and 0x80000013) but dropped the `Tri03` FIFO pointer and
 `SetSurfaces3D`, which `riva_glue.c` and the verifier now reconstruct from the
 4.1.0 originals.
+
+## Round 18 (2026-11-28)
+
+Two more counted build-copy edits (`sdk/utah-historical/build.py`, `patch_server_layer`), lead decision 6
+of round 18 (a GL driver must not install process signal handlers under WGL):
+
+6. `serverglx/glxmesa.c` `glxInitLogs`: `OldSignalHandler = signal(SIGSEGV,glxSignalHandler);` becomes
+   `OldSignalHandler = SIG_DFL;`. Upstream hooked SIGSEGV of the X server to flush a debug log (stolen
+   from the mga driver, as its own comment says) and chained to the previous handler; the module's
+   `log_*` macros are empty (`GLX_LOG` undefined), so the handler was never useful and, inside a game
+   process, it replaced the game's own handler for SIGSEGV. `glxSignalHandler` stays defined and unused.
+7. `serverglx/glx_config.c` `glx_readconf`: the `Cannot open /etc/glx.conf: ...` message on stderr is
+   removed; the return value (`CONFIG_NOTREAD`) and every other message are unchanged. The file does not
+   exist on CiukiOS and the message was printed at each session start.
+
+The build-copy patch count is now seven (the five of rounds 14-16 and these). `signal` leaves the list of
+libc externals the closure may reference (`build.py` `LIBC`), so the native and PE target builds and the
+host build refuse any later reference to it.

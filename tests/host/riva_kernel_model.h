@@ -9,7 +9,7 @@
 #define RIVA_KERNEL_MODEL_H
 #include "riva_wire.h"
 
-static struct { int open; unsigned token, generation, opens, closes, uploads, reads, queries, family; int force_submit_error; } kernel;
+static struct { int open; unsigned token, generation, opens, closes, uploads, reads, queries, family, revokes; int force_submit_error; } kernel;
 static unsigned plane_base(unsigned region, unsigned *bytes)
 {
     switch (region) {
@@ -34,6 +34,14 @@ static void reset_model(void)
     memset(&vstate, 0, sizeof(vstate));
     memset(&chip, 0, sizeof(chip));
     control_word = 0;
+}
+/* The display owner ended the 3D session (a revoke, a mode change): nothing of it is kept. Every request
+ * of the old session is refused with -EACCES; the video memory it used holds garbage for the next one. */
+static void kernel_revoke(void)
+{
+    kernel.open = 0;
+    ++kernel.revokes;
+    memset(vram + layout.front, 0xa5, layout.usable_bytes - layout.front);
 }
 static int kernel_call(void *unused, struct ciuki_w32_render3d_args *a, void *data)
 {

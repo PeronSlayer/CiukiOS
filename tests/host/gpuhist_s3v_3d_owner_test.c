@@ -1,0 +1,151 @@
+/* fx-gpuhist round 18: the ViRGE 3D owner's partition, pins and providers (s3v_3d_owner.c) driven the way the
+ * DRI1 owner drives them: pin, verify the copied stream on exactly that pin, unpin; revoke on every path. */
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <ciuki/abi.h>
+#include "s3v_3d_owner.h"
+
+static int failures;
+#define CHECK(c) do { if (!(c)) { printf("FAIL %s:%d %s\n", __FILE__, __LINE__, #c); ++failures; if (failures > 20) exit(1); } } while (0)
+#define HDR_STATE ((0xb4d4u << 14) | 12u)
+#define HDR_TRI ((0xb53cu << 14) | 17u)
+#define HDR_TEXTRI ((0xb504u << 14) | 31u)
+#define CMD(op, zmode, extra) (0x80000007u | ((op) << 27) | ((zmode) << 24) | (extra))
+
+static struct gpuhist_dri_physical physical(void)
+{
+    return (struct gpuhist_dri_physical){.generation = 7, .registers = 0xe1000000u, .register_bytes = 0x10000,
+        .framebuffer = 0xe0000000u, .framebuffer_bytes = 0x400000u, .visible_bytes = 640 * 480 * 2,
+        .width = 640, .height = 480, .pitch = 1280, .bpp = 16, .device = 0x5631};
+}
+
+static unsigned stream(uint32_t *w, const struct gpuhist_s3v_3d *s, uint32_t dest, uint32_t cmd, uint32_t tex_base, unsigned textured)
+{
+    unsigned n = 0;
+    w[n++] = HDR_STATE;
+    w[n++] = s->layout.depth; w[n++] = dest; w[n++] = 639; w[n++] = 479;
+    w[n++] = (1280u << 16) | (textured ? 128u : 0u); w[n++] = 1280; w[n++] = tex_base; w[n++] = 0; w[n++] = 0; w[n++] = 0; w[n++] = 0;
+    w[n++] = cmd;
+    if (textured) { w[n++] = HDR_TEXTRI; for (unsigned i = 0; i < 14; ++i) w[n++] = i; }
+    else w[n++] = HDR_TRI;
+    uint32_t r[17] = {0};
+    r[9] = 0; r[10] = 100u << 20; r[11] = 0; r[12] = 100u << 20; r[13] = 0; r[14] = 140u << 20; r[15] = 50; r[16] = (3u << 16) | 2u;
+    memcpy(w + n, r, sizeof r);
+    return n + 17;
+}
+
+static int unmapped, unmap_error, unmap_removes;
+static struct gpuhist_s3v_3d *current_session;
+static int unmap(void *ctx, unsigned owner)
+{
+    ++unmapped;
+    if (unmap_error) return unmap_error;
+    if (unmap_removes) while (!gpuhist_s3v_3d_alias_remove(current_session, owner)) {}
+    return 0;
+}
+
+int main(void)
+{
+    struct gpuhist_s3v_3d s;
+    struct gpuhist_dri_physical p = physical();
+    memset(&s, 0, sizeof s);
+    current_session = &s;
+    /* planning */
+    CHECK(!gpuhist_s3v_3d_plan(&s, &p, 0));
+    CHECK(s.planned && s.layout.texture_bytes == 640u * 1024 && s.buffer_bytes == 614400u && s.generation == 7);
+    CHECK(gpuhist_s3v_3d_plan(&s, &p, 0) == -EINVAL);                        /* a live session is not replanned */
+    CHECK(!gpuhist_s3v_3d_release(&s) && !s.planned);
+    struct gpuhist_dri_physical bad = p;
+    bad.device = 0x8a01; CHECK(gpuhist_s3v_3d_plan(&s, &bad, 0) == -ENODEV);
+    bad = p; bad.bpp = 32; CHECK(gpuhist_s3v_3d_plan(&s, &bad, 0) == -EINVAL);
+    bad = p; bad.width = 1024; bad.height = 768; bad.pitch = 2048; bad.visible_bytes = 1572864;
+    CHECK(gpuhist_s3v_3d_plan(&s, &bad, 0) == -28);                          /* three 1.5 MiB buffers do not fit 4 MiB */
+    bad = p; bad.generation = 0; CHECK(gpuhist_s3v_3d_plan(&s, &bad, 0) == -EINVAL);
+    bad = p; bad.visible_bytes = 1000; CHECK(gpuhist_s3v_3d_plan(&s, &bad, 0) == -EINVAL);
+    CHECK(!s.planned);
+    CHECK(!gpuhist_s3v_3d_plan(&s, &p, 0));
+    struct dri1_dma_platform hw;
+    memset(&hw, 0, sizeof hw);
+    gpuhist_s3v_3d_providers(&s, &hw);
+    CHECK(hw.ctx == &s && hw.verify && hw.revoke && hw.pin_resources && hw.unpin_resources && !hw.live && !hw.idle);
+
+    uint32_t w[128];
+    void *pin = NULL;
+    unsigned n = stream(w, &s, s.layout.back, CMD(0, 0, 0), 0, 0);
+    /* pin the back buffer, verify, unpin */
+    CHECK(!hw.pin_resources(&s, 9, 7, w, n, NULL, 0, &pin) && pin);
+    CHECK(!hw.verify(&s, 9, 7, w, n, NULL, 0));
+    void *other = NULL;
+    CHECK(hw.pin_resources(&s, 9, 7, w, n, NULL, 0, &other) == -EBUSY && !other);   /* one transaction at a time */
+    CHECK(hw.verify(&s, 8, 7, w, n, NULL, 0) == -EACCES);                           /* another owner */
+    CHECK(hw.verify(&s, 9, 6, w, n, NULL, 0) == -EACCES);                           /* another generation */
+    CHECK(!hw.unpin_resources(&s, pin) && hw.unpin_resources(&s, pin) == -EINVAL);   /* once */
+    CHECK(hw.verify(&s, 9, 7, w, n, NULL, 0) == -EACCES);                           /* nothing pinned */
+    /* front buffer */
+    n = stream(w, &s, 0, CMD(0, 0, 0), 0, 0);
+    CHECK(!hw.pin_resources(&s, 9, 7, w, n, NULL, 0, &pin) && !hw.verify(&s, 9, 7, w, n, NULL, 0) && !hw.unpin_resources(&s, pin));
+    /* the destination can only be one of the two surfaces the owner pins */
+    for (uint32_t dest = 8; dest < 0x400000u; dest += 0x10008u) {
+        if (dest == s.layout.back) continue;
+        n = stream(w, &s, dest, CMD(0, 0, 0), 0, 0);
+        pin = NULL;
+        CHECK(hw.pin_resources(&s, 9, 7, w, n, NULL, 0, &pin) == -EINVAL && pin);   /* pin retained on failure */
+        CHECK(!hw.unpin_resources(&s, pin));
+    }
+    /* depth and texturing on the pinned partition */
+    uint32_t cmd = CMD(2, 0, (6u << 8) | (2u << 5) | (4u << 12) | (6u << 20));
+    n = stream(w, &s, s.layout.back, cmd, s.layout.texture + 0x1000, 1);
+    CHECK(!hw.pin_resources(&s, 9, 7, w, n, NULL, 0, &pin) && !hw.verify(&s, 9, 7, w, n, NULL, 0) && !hw.unpin_resources(&s, pin));
+    w[7] = s.layout.texture + s.layout.texture_bytes;                               /* beyond the heap */
+    CHECK(!hw.pin_resources(&s, 9, 7, w, n, NULL, 0, &pin) && hw.verify(&s, 9, 7, w, n, NULL, 0) == -EINVAL && !hw.unpin_resources(&s, pin));
+    n = stream(w, &s, s.layout.back, CMD(0, 0, 0), 0, 0);
+    w[1] = s.layout.back;                                                           /* z_base inside the colour surface */
+    CHECK(!hw.pin_resources(&s, 9, 7, w, n, NULL, 0, &pin) && hw.verify(&s, 9, 7, w, n, NULL, 0) == -EINVAL && !hw.unpin_resources(&s, pin));
+    CHECK(s.rejected == 2 && s.verified == 3);
+    /* refusals of the pin itself */
+    n = stream(w, &s, s.layout.back, CMD(0, 0, 0), 0, 0);
+    CHECK(hw.pin_resources(&s, 0, 7, w, n, NULL, 0, &pin) == -EACCES && pin && !hw.unpin_resources(&s, pin));       /* no owner */
+    CHECK(hw.pin_resources(&s, 9, 6, w, n, NULL, 0, &pin) == -EACCES && pin && !hw.unpin_resources(&s, pin));       /* stale generation */
+    CHECK(hw.pin_resources(&s, 9, 7, w, 12, NULL, 0, &pin) == -EINVAL && pin && !hw.unpin_resources(&s, pin));      /* short */
+    w[0] ^= 1;
+    CHECK(hw.pin_resources(&s, 9, 7, w, n, NULL, 0, &pin) == -EINVAL && pin && !hw.unpin_resources(&s, pin));       /* not a state block */
+    CHECK(hw.pin_resources(&s, 9, 7, NULL, 0, NULL, 0, &pin) == -EINVAL && pin && !hw.unpin_resources(&s, pin));
+    CHECK(hw.pin_resources(&s, 9, 7, w, n, NULL, 0, NULL) == -EINVAL);
+    CHECK(hw.unpin_resources(&s, (void *)&hw) == -EINVAL);                           /* a foreign token */
+    CHECK(s.pinned == s.unpinned && !s.current);
+    /* a session with a pin outstanding cannot be released */
+    n = stream(w, &s, s.layout.back, CMD(0, 0, 0), 0, 0);
+    CHECK(!hw.pin_resources(&s, 9, 7, w, n, NULL, 0, &pin) && gpuhist_s3v_3d_release(&s) == -EBUSY);
+    CHECK(!hw.unpin_resources(&s, pin));
+
+    /* aliases: the ledger, revoke with and without a teardown, after generation loss (the ledger is all it reads) */
+    CHECK(!hw.revoke(&s, 9) && !hw.revoke(&s, 0));                                   /* nothing to remove */
+    CHECK(!gpuhist_s3v_3d_alias_add(&s, 9) && !gpuhist_s3v_3d_alias_add(&s, 9) && !gpuhist_s3v_3d_alias_add(&s, 11));
+    CHECK(gpuhist_s3v_3d_alias_add(&s, 0) == -EINVAL);
+    CHECK(hw.revoke(&s, 9) == -EBUSY && gpuhist_s3v_3d_release(&s) == -EBUSY);       /* aliases and no way to remove them */
+    s.aliases.unmap = unmap;
+    unmap_error = -5; CHECK(hw.revoke(&s, 9) == -5);
+    unmap_error = 3; CHECK(hw.revoke(&s, 9) == -EIO);
+    unmap_error = 0; unmap_removes = 0; CHECK(hw.revoke(&s, 9) == -EBUSY);           /* teardown that removed nothing */
+    unmap_removes = 1; unmapped = 0;
+    CHECK(!hw.revoke(&s, 9) && unmapped == 1);                                       /* only owner 9 */
+    CHECK(!gpuhist_s3v_3d_alias_remove(&s, 11) && gpuhist_s3v_3d_alias_remove(&s, 11) == -EINVAL);
+    CHECK(!gpuhist_s3v_3d_alias_add(&s, 12) && !gpuhist_s3v_3d_alias_add(&s, 13));
+    unmapped = 0; CHECK(!hw.revoke(&s, 0) && unmapped == 2);                          /* zero: every owner */
+    for (unsigned i = 0; i < GPUHIST_DRI_ALIAS_OWNERS; ++i) CHECK(!gpuhist_s3v_3d_alias_add(&s, 20 + i));
+    CHECK(gpuhist_s3v_3d_alias_add(&s, 40) == -EBUSY);
+    CHECK(!hw.revoke(&s, 0));
+    CHECK(!gpuhist_s3v_3d_release(&s) && !s.planned);
+    CHECK(hw.verify(&s, 9, 7, w, n, NULL, 0) == -EACCES && gpuhist_s3v_3d_release(NULL) == -EINVAL);
+
+    /* budget */
+    size_t a = gpuhist_s3v_3d_budget(16, 65536, 616, 1024);
+    CHECK(a > 16 * 65536u && a < 4u * 1024 * 1024);
+    CHECK(!gpuhist_s3v_3d_budget(0, 65536, 616, 1024) && !gpuhist_s3v_3d_budget(257, 65536, 616, 1024) &&
+          !gpuhist_s3v_3d_budget(16, 8192, 616, 1024) && !gpuhist_s3v_3d_budget(16, 65536, 0, 1024) &&
+          !gpuhist_s3v_3d_budget(16, 65536, 616, 0));
+    CHECK(gpuhist_s3v_3d_budget(32, 65536, 616, 1024) > a && gpuhist_s3v_3d_budget(16, 4096, 616, 1024) < a);
+    puts(failures ? "FAIL" : "gpuhist_s3v_3d_owner_test PASS");
+    return failures != 0;
+}

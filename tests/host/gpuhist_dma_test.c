@@ -13,6 +13,8 @@
 #include "../../src/kernel/drivers/video/historical/s3v_verify.h"
 #include "../../src/kernel/drivers/video/drm/dri1_server.h"
 #include "../../sdk/mesa-historical/probe.h"
+#include "../../src/kernel/drivers/video/historical/s3v_3d_owner.h"
+#include "../../src/kernel/drivers/video/historical/dma_pool.h"
 
 static drm_device_t device, other;
 static struct dri1_server server;
@@ -282,6 +284,25 @@ static void start(struct model *m, struct dri1_dma_platform *p)
     drm_s3v_init_t i = init_record();
     assert(gpuhist_s3v_dma_open(&device, p, &c, &i) == 0);
     assert(m->live == 35 && !m->writes && device.dev_private && m->logs);
+    /* Round 18: the owner's pool budget is what the real core and the original module charge. The ledger holds
+     * the SAREA map (8 KiB, 4 KiB aligned), 17 DMA buffers (aligned to their size), 16 staging copies and the
+     * module's one private record; the budget adds the one copied submission that can be in flight. */
+    {
+        size_t total = 0, family = 0;
+        for (unsigned i = 0; i < 80; ++i) {
+            const struct allocation *a = &m->allocations[i];
+            if (!a->ptr) continue;
+            bool known = a->dma ? a->bytes == c.bytes : (a->bytes == 8192 || a->bytes == c.bytes);
+            unsigned align = a->dma ? (unsigned)a->bytes : a->bytes == 8192 ? 4096u : 4u;
+            if (!known) { assert(!family); family = a->bytes; }
+            total += gpuhist_dma_pool_charge(a->bytes, align, a->dma);
+        }
+        assert(family && family <= GPUHIST_S3V_3D_FAMILY_BYTES);
+        size_t submission = gpuhist_dma_pool_charge(c.bytes + c.sarea_bytes, 4, false);
+        assert(gpuhist_s3v_3d_budget(c.buffers, c.bytes, c.sarea_bytes, family) == total + submission);
+        printf("owner pool budget (16 x 64 KiB buffers, module record %zu bytes): %zu bytes, %zu of them in flight\n",
+               family, total + submission, submission);
+    }
     assert(device.maps[0].type == 2 && device.maps[0].flags == 0x20);
     const dri1_hw_lock *lock = device.maps[0].handle;
     assert(lock->lock == 0);

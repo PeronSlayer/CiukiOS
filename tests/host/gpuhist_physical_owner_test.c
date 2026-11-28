@@ -6,8 +6,15 @@
 #include <assert.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #ifdef GPUHIST_PHYSICAL_S3V
 #include "../../src/kernel/drivers/video/s3virge/driver.c"
+#include "../../src/kernel/drivers/video/historical/dri_alias.c"
+#include "../../src/kernel/drivers/video/historical/s3v_layout.c"
+#include "../../src/kernel/drivers/video/historical/s3v_verify.c"
+#include "../../src/kernel/drivers/video/historical/s3v_3d_owner.c"
+#include "../../src/kernel/drivers/video/s3virge/dri_session.c"
+unsigned gpuhist_s3v_sarea_offset(void) { return 2200; } /* sizeof(XF86DRISAREARec): 2 locks, 256 drawables, frame, context */
 #define OPEN s3virge_dri_open
 #define OPEN_NATIVE(c) s3virge_dri_open_native(c, &native_layout)
 #define NATIVE_PREPARE gpuhist_s3v_native_prepare
@@ -33,6 +40,12 @@
 #define VENDOR 0x5333u
 #else
 #include "../../src/kernel/drivers/video/trident/driver.c"
+#include "../../src/kernel/drivers/video/historical/dri_alias.c"
+#include "../../src/kernel/drivers/video/historical/trident_layout.c"
+#include "../../src/kernel/drivers/video/historical/trident_3d_owner.c"
+#include "../../src/kernel/drivers/video/trident/dri_session.c"
+unsigned gpuhist_trident_sarea_offset(void) { return 2200; }
+unsigned gpuhist_trident_sarea_bytes(void) { return 12; }
 #define OPEN trident_dri_open
 #define OPEN_NATIVE(c) trident_dri_open_native(c)
 #define NATIVE_PREPARE gpuhist_trident_native_prepare
@@ -133,7 +146,7 @@ int NATIVE_PREPARE(const struct gpuhist_dri_physical *p,
         p->generation == state.generations[C_REGISTERS] && p->device == gpu.device &&
         p->register_token == (void *)state.mapped[C_REGISTERS]);
 #ifdef GPUHIST_PHYSICAL_S3V
-    assert(layout == &native_layout);
+    assert(layout == &native_layout || layout == &session.layout);   /* round 18: the production session's plan */
 #endif
     ++native_prepares;
     if (native_prepare_error) return native_prepare_error;
@@ -536,6 +549,134 @@ static void native_setup(void)
     native_release_error = 0;
     assert(!CLOSE() && !state.dri_native && cpu_ready(&state.native));
 }
+#ifdef GPUHIST_PHYSICAL_S3V
+/* Round 18: the production caller of s3virge_dri_open_native. */
+static void mode(unsigned vram, unsigned w, unsigned h, unsigned pitch, unsigned bpp)
+{
+    state.vram = vram;
+    frame.width = w; frame.height = h; frame.pitch = pitch; frame.bpp = bpp; frame.size = pitch * h;
+    state.native.fb = frame;
+}
+static void session_flow(void)
+{
+    reset(); mode(4u << 20, 640, 480, 1280, 16);
+    assert(!s3virge_3d_session() && !s3virge_3d_session_close());
+    assert(!s3virge_3d_session_open(0));
+    const struct gpuhist_s3v_3d *s = s3virge_3d_session();
+    assert(s && s == &session && s->planned && opens == 1 && state.dri_native && dri_gen() == 100u + C_REGISTERS);
+    struct gpuhist_dri_owner_config *c = &captured;
+    struct dri1_dma_platform providers = {0};
+    struct gpuhist_s3v_3d probe = {0};
+    gpuhist_s3v_3d_providers(&probe, &providers);
+    assert(c->storage == NULL && c->hardware.ctx == &session && c->hardware.live == LIVE &&
+        c->hardware.verify == providers.verify && c->hardware.revoke == providers.revoke &&
+        c->hardware.pin_resources == providers.pin_resources && c->hardware.unpin_resources == providers.unpin_resources);
+    /* measured budget, DMA and server records from the plan, never from a client */
+    assert(c->budget == gpuhist_s3v_3d_budget(S3V_DMA_BUF_NR, S3V_DMA_BUF_SZ, sizeof(drm_s3v_sarea_t), GPUHIST_S3V_3D_FAMILY_BYTES));
+    assert(c->dma.generation == s->generation && c->dma.buffers == 16 && c->dma.bytes == 65536 &&
+        c->dma.sarea_offset == 2200 && c->dma.sarea_bytes == sizeof(drm_s3v_sarea_t) &&
+        c->dma.register_token == (void *)mmio && c->dma.register_bytes == REGISTER_BYTES && c->dma.register_handle == 0x1000);
+    assert(c->server.generation == s->generation && c->server.owner == 0x53330001u && c->server.framebuffer == gpu.bar[0] &&
+        c->server.framebuffer_bytes == 4u << 20 && c->server.registers == gpu.bar[0] + 0x1000000u &&
+        !strcmp(c->server.driver, "s3v") && !strcmp(c->server.busid, "PCI:2:3:1") && c->server.version->major == 2);
+    const drm_s3v_init_t *i = c->init;
+    assert(i && i->func == S3V_INIT_DMA && i->pcimode == 1 && i->mmio_offset == 0x1000 && i->sarea_priv_offset == 2200 &&
+        i->front_offset == 0 && i->front_width == 640 && i->front_height == 480 && i->front_pitch == 1280 &&
+        i->back_offset == s->layout.back && i->depth_offset == s->layout.depth && i->texture_offset == s->layout.texture &&
+        i->back_pitch == 1280 && i->depth_pitch == 1280 && i->back_width == 640 && i->depth_height == 480);
+    assert(s->layout.texture_bytes == 640u * 1024 && !(s->layout.back & 4095) && s->layout.back >= 614400);
+    /* a second session, a close that fails, then the proof */
+    assert(s3virge_3d_session_open(0) == -EBUSY && opens == 1);
+    close_error = -ETIMEDOUT;
+    assert(s3virge_3d_session_close() == -ETIMEDOUT && s3virge_3d_session() && state.dri_native);
+    close_error = 0;
+    assert(!s3virge_3d_session_close() && !s3virge_3d_session() && !state.dri_native && !session.planned);
+    /* refusals before the owner is entered: not the exact chip's 16 bit 2/4 MiB board, or no room */
+    for (unsigned k = 0; k < 4; ++k) {
+        reset();
+        if (k == 0) mode(8u << 20, 640, 480, 1280, 16);
+        if (k == 1) mode(4u << 20, 640, 480, 2560, 32);
+        if (k == 2) mode(4u << 20, 1024, 768, 2048, 16);
+        if (k == 3) { mode(4u << 20, 640, 480, 1280, 16); gpu.device = 0x8a01; }
+        unsigned before = opens;
+        assert(s3virge_3d_session_open(0) && opens == before && !s3virge_3d_session() && !state.dri_native);
+        assert(!s3virge_3d_session_close());
+    }
+    /* an open the owner refuses and rolled back leaves nothing, and may be retried */
+    reset(); mode(4u << 20, 640, 480, 1280, 16); open_error = -ENOMEM;
+    assert(s3virge_3d_session_open(0) == -ENOMEM && !s3virge_3d_session() && !state.dri_native && native_releases == 1);
+    open_error = 0;
+    assert(!s3virge_3d_session_open(0) && !s3virge_3d_session_close());
+    /* a retained owner whose close also fails keeps the session record (its providers live in it) until the close
+     * is proved; an owner whose first close succeeds leaves nothing */
+    reset(); mode(4u << 20, 640, 480, 1280, 16); open_error = -ENOMEM; retain_open = true;
+    assert(s3virge_3d_session_open(0) == -ENOMEM && !state.dri_native && !dri_gen() && !session.planned && !open_pending);
+    reset(); mode(4u << 20, 640, 480, 1280, 16); open_error = -ENOMEM; retain_open = true; close_error = -EBUSY;
+    assert(s3virge_3d_session_open(0) == -ENOMEM && state.dri_native && dri_gen() && session.planned && open_pending);
+    assert(s3virge_3d_session_open(0) == -EBUSY && s3virge_3d_session());
+    assert(s3virge_3d_session_close() == -EBUSY && session.planned);
+    close_error = 0;
+    assert(!s3virge_3d_session_close() && !session.planned && !state.dri_native && !open_pending);
+    reset();
+}
+#else
+static void mode(unsigned vram, unsigned w, unsigned h, unsigned pitch, unsigned bpp)
+{
+    state.vram = vram;
+    frame.width = w; frame.height = h; frame.pitch = pitch; frame.bpp = bpp; frame.size = pitch * h;
+    state.native.fb = frame;
+}
+static void session_flow(void)
+{
+    reset(); mode(8u << 20, 640, 480, 1280, 16);
+    assert(!trident_3d_session() && !trident_3d_session_close());
+    assert(!trident_3d_session_open());
+    const struct gpuhist_trident_3d *s = trident_3d_session();
+    assert(s && s == &session && s->planned && opens == 1 && state.dri_native && dri_gen() == 100u + C_REGISTERS);
+    const struct gpuhist_dri_owner_config *c = &captured;
+    struct dri1_dma_platform providers = {0};
+    struct gpuhist_trident_3d probe = {0};
+    gpuhist_trident_3d_providers(&probe, &providers);
+    assert(c->storage == NULL && c->hardware.ctx == &session && c->hardware.live == LIVE &&
+        c->hardware.verify == providers.verify && c->hardware.revoke == providers.revoke &&
+        c->hardware.pin_resources == providers.pin_resources && c->hardware.unpin_resources == providers.unpin_resources);
+    assert(c->budget == gpuhist_trident_3d_budget(4, 4096) && !c->init);
+    assert(c->dma.generation == s->generation && c->dma.buffers == 4 && c->dma.bytes == 4096 &&
+        c->dma.sarea_offset == 2200 && c->dma.sarea_bytes == 12 && c->dma.register_token == (void *)mmio &&
+        c->dma.register_bytes == REGISTER_BYTES && c->dma.register_handle == 0x1000);
+    assert(c->server.generation == s->generation && c->server.owner == 0x54520001u && c->server.framebuffer == gpu.bar[0] &&
+        c->server.framebuffer_bytes == 8u << 20 && c->server.registers == gpu.bar[1] &&
+        c->server.register_bytes == REGISTER_BYTES && !strcmp(c->server.driver, "trident_dri") &&
+        !strcmp(c->server.busid, "PCI:2:3:1") && c->server.version->major == 1);
+    assert(s->layout.back == (8u << 20) - 4096 - 2 * 614400u && s->layout.depth == (8u << 20) - 4096 - 614400u);
+    assert(trident_3d_session_open() == -EBUSY && opens == 1);
+    close_error = -ETIMEDOUT;
+    assert(trident_3d_session_close() == -ETIMEDOUT && trident_3d_session() && state.dri_native);
+    close_error = 0;
+    assert(!trident_3d_session_close() && !trident_3d_session() && !state.dri_native && !session.planned);
+    for (unsigned k = 0; k < 4; ++k) {
+        reset();
+        if (k == 0) { mode(8u << 20, 640, 480, 1280, 16); gpu.device = 0x9910; state.pci.device = 0x9910; }   /* XP: fx-tridentxp */
+        if (k == 1) mode(8u << 20, 640, 480, 1920, 24);
+        if (k == 2) mode(1u << 20, 640, 480, 1280, 16);
+        if (k == 3) mode(8u << 20, 640, 480, 1281, 16);
+        unsigned before = opens;
+        assert(trident_3d_session_open() && opens == before && !trident_3d_session() && !state.dri_native);
+        assert(!trident_3d_session_close());
+    }
+    reset(); mode(8u << 20, 640, 480, 1280, 16); open_error = -ENOMEM;
+    assert(trident_3d_session_open() == -ENOMEM && !trident_3d_session() && !state.dri_native && native_releases == 1);
+    open_error = 0;
+    assert(!trident_3d_session_open() && !trident_3d_session_close());
+    reset(); mode(8u << 20, 640, 480, 1280, 16); open_error = -ENOMEM; retain_open = true; close_error = -EBUSY;
+    assert(trident_3d_session_open() == -ENOMEM && state.dri_native && dri_gen() && session.planned && open_pending);
+    assert(trident_3d_session_open() == -EBUSY && trident_3d_session());
+    assert(trident_3d_session_close() == -EBUSY && session.planned);
+    close_error = 0;
+    assert(!trident_3d_session_close() && !session.planned && !state.dri_native && !open_pending);
+    reset();
+}
+#endif
 static void physical_io(void)
 {
     reset();
@@ -831,6 +972,7 @@ static void retention(void)
 }
 int main(void)
 {
+    session_flow();
     admission(); native_setup(); physical_io(); upstream_restore(); physical_completion(); retention();
     puts("Historical physical owner: exact registry/screen admission, bounded ordered MMIO/time, retained cleanup, same-owner OOM/reentry/retirement, 2D/mode guards PASS");
     return 0;

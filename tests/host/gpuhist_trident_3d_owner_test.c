@@ -1,0 +1,89 @@
+/* fx-gpuhist round 18: the Trident 3D owner (trident_3d_owner.c): partition, kernel binding, providers, budget. */
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <ciuki/abi.h>
+#include "trident_3d_owner.h"
+
+static int failures;
+#define CHECK(c) do { if (!(c)) { printf("FAIL %s:%d %s\n", __FILE__, __LINE__, #c); ++failures; if (failures > 20) exit(1); } } while (0)
+
+static struct gpuhist_dri_physical physical(unsigned bpp)
+{
+    unsigned cpp = bpp / 8;
+    return (struct gpuhist_dri_physical){.generation = 7, .registers = 0xe1000000u, .register_bytes = 0x20000,
+        .framebuffer = 0xe0000000u, .framebuffer_bytes = 0x800000u, .visible_bytes = 640 * cpp * 480,
+        .width = 640, .height = 480, .pitch = 640 * cpp, .bpp = bpp, .device = 0x8500};
+}
+static unsigned unmapped; static struct gpuhist_trident_3d *cur;
+static int unmap(void *ctx, unsigned owner) { ++unmapped; while (!gpuhist_trident_3d_alias_remove(cur, owner)) {} return 0; }
+
+int main(void)
+{
+    struct gpuhist_trident_3d s;
+    struct gpuhist_dri_physical p = physical(16);
+    memset(&s, 0, sizeof s);
+    cur = &s;
+    CHECK(!gpuhist_trident_3d_plan(&s, &p) && s.planned && s.generation == 7);
+    CHECK(s.layout.buffer_bytes == 614400u && s.layout.depth == 0x800000u - 4096 - 614400u &&
+          s.layout.back == s.layout.depth - 614400u && s.layout.pitch == 1280 && s.layout.cpp == 2);
+    CHECK(gpuhist_trident_3d_plan(&s, &p) == -EINVAL);
+    CHECK(!gpuhist_trident_3d_release(&s));
+    struct gpuhist_dri_physical bad = p;
+    bad.device = 0x9910; CHECK(gpuhist_trident_3d_plan(&s, &bad) == -EOPNOTSUPP);        /* XP: the fx-tridentxp lane */
+    bad = p; bad.bpp = 24; CHECK(gpuhist_trident_3d_plan(&s, &bad) == -EINVAL);
+    bad = p; bad.generation = 0; CHECK(gpuhist_trident_3d_plan(&s, &bad) == -EINVAL);
+    bad = p; bad.pitch = 1281; CHECK(gpuhist_trident_3d_plan(&s, &bad) == -EINVAL);
+    bad = p; bad.framebuffer_bytes = 0x100000u; CHECK(gpuhist_trident_3d_plan(&s, &bad) == -28);   /* 3 x 600 KiB > 1 MiB */
+    CHECK(!s.planned);
+    memset(&s, 0, sizeof s);
+    struct gpuhist_dri_physical p32 = physical(32);
+    CHECK(!gpuhist_trident_3d_plan(&s, &p32));
+    CHECK(s.layout.cpp == 4 && s.layout.pitch == 2560 && s.layout.buffer_bytes == 1228800u);
+    CHECK(!gpuhist_trident_3d_release(&s));
+    bad = p; bad.width = 1024; bad.height = 768; bad.pitch = 2048; bad.visible_bytes = 1572864; bad.framebuffer_bytes = 0x400000u;
+    CHECK(gpuhist_trident_3d_plan(&s, &bad) == -28);                                       /* 3 x 1.5 MiB + page > 4 MiB */
+    CHECK(!gpuhist_trident_3d_plan(&s, &p));
+
+    /* the kernel binding of a submission */
+    struct gpuhist_trident_binding b;
+    CHECK(!gpuhist_trident_3d_binding(&s, 9, 7, true, &b));
+    CHECK(b.owner == 9 && b.generation == 7 && b.device == 0x8500 && b.width == 640 && b.height == 480 &&
+          b.framebuffer_bytes == 0x800000u && b.x1 == 0 && b.y1 == 0 && b.x2 == 640 && b.y2 == 480);
+    CHECK(b.colour.owner == 9 && b.colour.generation == 7 && b.colour.offset == s.layout.back &&
+          b.colour.bytes == 614400u && b.colour.pitch == 1280 && b.colour.cpp == 2);
+    CHECK(b.depth.owner == 9 && b.depth.offset == s.layout.depth && b.depth.bytes == 614400u && b.depth.pitch == 1280);
+    CHECK(!gpuhist_trident_3d_binding(&s, 9, 7, false, &b) && b.colour.offset == 0 && b.colour.bytes == 1280u * 480);
+    CHECK(gpuhist_trident_3d_binding(&s, 9, 6, true, &b) == -EACCES && gpuhist_trident_3d_binding(&s, 0, 7, true, &b) == -EINVAL &&
+          gpuhist_trident_3d_binding(&s, 9, 0, true, &b) == -EINVAL && gpuhist_trident_3d_binding(&s, 9, 7, true, NULL) == -EINVAL &&
+          gpuhist_trident_3d_binding(NULL, 9, 7, true, &b) == -EINVAL);
+
+    struct dri1_dma_platform hw;
+    memset(&hw, 0, sizeof hw);
+    gpuhist_trident_3d_providers(&s, &hw);
+    CHECK(hw.ctx == &s && hw.verify && hw.revoke && hw.pin_resources && hw.unpin_resources && !hw.live && !hw.idle);
+    void *pin = NULL, *p2 = NULL, *p3 = NULL;
+    CHECK(!hw.pin_resources(&s, 9, 7, NULL, 0, NULL, 0, &pin) && pin && !hw.pin_resources(&s, 9, 7, NULL, 0, NULL, 0, &p2));
+    CHECK(hw.pin_resources(&s, 9, 7, NULL, 0, NULL, 0, &p3) == -EBUSY && !p3);
+    CHECK(gpuhist_trident_3d_release(&s) == -EBUSY);
+    CHECK(!hw.unpin_resources(&s, pin) && hw.unpin_resources(&s, pin) == -EINVAL && !hw.unpin_resources(&s, p2));
+    CHECK(hw.pin_resources(&s, 0, 7, NULL, 0, NULL, 0, &pin) == -EACCES && pin && !hw.unpin_resources(&s, pin));
+    CHECK(hw.pin_resources(&s, 9, 6, NULL, 0, NULL, 0, &pin) == -EACCES && pin && !hw.unpin_resources(&s, pin));
+    CHECK(hw.pin_resources(&s, 9, 7, NULL, 0, NULL, 0, NULL) == -EINVAL && hw.unpin_resources(&s, (void *)&hw) == -EINVAL);
+    CHECK(hw.verify(&s, 9, 7, NULL, 0, NULL, 0) == -EOPNOTSUPP);                           /* the pair stream is not a word copy */
+    /* aliases */
+    CHECK(!hw.revoke(&s, 9) && !gpuhist_trident_3d_alias_add(&s, 9) && hw.revoke(&s, 9) == -EBUSY &&
+          gpuhist_trident_3d_release(&s) == -EBUSY);
+    s.aliases.unmap = unmap;
+    CHECK(!hw.revoke(&s, 0) && unmapped == 1 && s.revoked == 2);
+    CHECK(!gpuhist_trident_3d_release(&s) && !s.planned);
+    CHECK(gpuhist_trident_3d_binding(&s, 9, 7, true, &b) == -EINVAL);
+
+    /* budget: the core's SAREA map, buffers + 1 DMA allocations, one staging copy per buffer */
+    size_t a = gpuhist_trident_3d_budget(4, 4096);
+    CHECK(a == 4096 + 56 + 0 || a > 4 * 4096);
+    CHECK(!gpuhist_trident_3d_budget(0, 4096) && !gpuhist_trident_3d_budget(257, 4096) && !gpuhist_trident_3d_budget(4, 8192));
+    CHECK(gpuhist_trident_3d_budget(8, 4096) > a && gpuhist_trident_3d_budget(4, 65536) > a);
+    puts(failures ? "FAIL" : "gpuhist_trident_3d_owner_test PASS");
+    return failures != 0;
+}

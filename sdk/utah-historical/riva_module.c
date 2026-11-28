@@ -23,9 +23,10 @@
  * its probe devices. Only one Utah session can exist, so a capability context and a rendering device
  * exclude each other (the later request is refused).
  * Limits recorded in docs/design/gpu-historical-ports.md (round 17): no alpha buffer (nvInitVisuals),
- * no sharing after creation (Mesa 3.2 shares at create time), no rebinding to a new lease
- * (cm_device_follow keeps the lease the device was opened on: the kernel ends the session at revoke,
- * and a texture replay is not part of the original driver), no swap interval. */
+ * no sharing after creation (Mesa 3.2 shares at create time), no swap interval. Round 18: lease rebinding
+ * (cm_device_follow opens the new lease's session, riva_client.c replays the texture heap and riva_gl.c makes
+ * the driver reload its 3D state; the planes are the new session's); no windowed contexts (the kernel has no
+ * windowed present for this family). */
 #include <stdlib.h>
 #include <string.h>
 #ifdef CIUKI_UTAH_PE
@@ -48,6 +49,7 @@
 #include "riva_wire.h"
 
 #define E_NOMEM (-12)
+#define E_NODEV (-19)
 #define E_ACCES (-13)
 #define E_BUSY (-16)
 #define E_INVAL (-22)
@@ -61,6 +63,11 @@ struct cm_device {
     int probe;
     int begun;                         /* the client library and the Utah session exist */
     int error;                         /* the last transport error of a swap or finish */
+    /* round 18 (lease rebinding), the fields of sdk/mesa/device.c's device */
+    unsigned rebinds;
+    unsigned long long replayed;
+    int follow_error;                  /* the last OPEN of a follow */
+    unsigned refused_token, refused_generation;
 };
 struct cm_context {
     struct cm_device *device;
@@ -299,22 +306,48 @@ int cm_device_present_window(struct cm_device *d, unsigned plane, unsigned out[4
 }
 int cm_device_lease_gamma(const struct cm_device *d) { (void)d; return 0; }
 int cm_device_window_present(const struct cm_device *d) { (void)d; return 0; }
+/* The classic device's follow (sdk/mesa/device.c cm_device_follow): 1 the lease the device is on, 0 it
+ * is lost and the new one is not there yet, 2 moved to a new lease of the same layout, -1 refused. A
+ * revoke ends the kernel session; the next grant of the same mode opens a new one, the client library
+ * replays the texture heap and the Utah driver reloads its 3D state, so the HGLRC survives a
+ * deactivation as a Windows ICD's context does. The planes are the new session's (the program redraws). */
 int cm_device_follow(struct cm_device *d, const struct ciuki_w32_render3d_args *a)
 {
+    unsigned long long replayed = 0;
+    int e;
     if (!d || !a || !known(d) || d->probe) return -1;
-    return d->request.token == a->token && d->request.generation == a->generation &&
-           d->request.width == a->width && d->request.height == a->height &&
-           d->request.format == a->format && d->request.levels == a->levels ? 1 : -1;
+    if (d->request.width != a->width || d->request.height != a->height || d->request.format != a->format ||
+        d->request.levels != a->levels)
+        return -1;
+    if (d->request.token == a->token && d->request.generation == a->generation) return ciuki_riva_drm_lost() ? 0 : 1;
+    if (d->refused_token == a->token && d->refused_generation == a->generation) return -1;
+    e = ciuki_riva_drm_rebind(a->token, a->generation, &replayed);
+    d->follow_error = e;
+    if (e == E_NODEV) {                /* another layout: this lease is not for this device */
+        d->refused_token = a->token;
+        d->refused_generation = a->generation;
+        return -1;
+    }
+    if (e) return ciuki_riva_drm_lost() ? 0 : 1;   /* still activating, or already gone: ask again */
+    d->request.token = a->token;
+    d->request.generation = a->generation;
+    d->replayed += replayed;
+    ++d->rebinds;
+    (void)ciuki_utah_session_rebind();
+    return 2;
 }
 void cm_device_state(const struct cm_device *d, struct cm_device_status *out)
 {
     memset(out, 0, sizeof(*out));
     if (!d || !known(d)) return;
-    out->error = d->error;
+    out->error = d->follow_error ? d->follow_error : d->error;
     out->token = d->request.token;
     out->generation = d->request.generation;
+    out->lost = d->probe ? 0 : ciuki_riva_drm_lost();
+    out->rebinds = d->rebinds;
+    out->replayed_bytes = d->replayed;
 }
-int cm_device_can_follow(const struct cm_device *d) { (void)d; return 0; }
+int cm_device_can_follow(const struct cm_device *d) { return d && known(d) && !d->probe; }
 
 #ifdef CIUKI_UTAH_PE
 /* The link's entry (sdk/gallium/profiles.py link_pe: /entry:CgDllMain@12): nothing to do per

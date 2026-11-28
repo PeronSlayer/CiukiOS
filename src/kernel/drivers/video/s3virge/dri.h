@@ -33,4 +33,15 @@ int s3virge_dri_open(const struct gpuhist_dri_owner_config *);
 int s3virge_dri_open_native(const struct gpuhist_dri_owner_config *, const struct gpuhist_s3v_layout *);
 int s3virge_dri_close(void);
 struct gpuhist_dri_owner *s3virge_dri_current(void);
+/* sizeof(XF86DRISAREARec) of the pinned DRI headers: the offset of the module-private SAREA. */
+unsigned gpuhist_s3v_sarea_offset(void);
+/* fx-gpuhist round 18: the production caller. Under the display reservation: describes the live mode, plans
+ * the VRAM partition (s3v_layout.c; 16 bpp, at most 1024 wide, 2 or 4 MiB), builds the owner configuration
+ * (measured pool budget, the verify/revoke/pin/unpin providers over that partition, the DMA and server
+ * records from the plan) and opens the retained owner through s3virge_dri_open_native. The session record
+ * stays until s3virge_3d_session_close succeeded, also after a failed open (the owner may be retained). */
+struct gpuhist_s3v_3d;
+int s3virge_3d_session_open(unsigned texture_bytes);
+int s3virge_3d_session_close(void);
+const struct gpuhist_s3v_3d *s3virge_3d_session(void);
 #endif

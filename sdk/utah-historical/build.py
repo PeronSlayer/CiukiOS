@@ -33,7 +33,7 @@ EXCLUDED = ('serverglx/glx_log.c',)
 # Externals the closure may leave: libc/libm only.
 LIBC = set('''__assert_fail __ctype_b_loc __ctype_toupper_loc __errno_location __isoc99_sscanf abort bcmp
 calloc close cos exp fclose fopen fprintf fputc fputs free frexp fstat fwrite
-getc getenv log malloc memcpy memmove memset open pow printf puts qsort read realloc signal sin sprintf
+getc getenv log malloc memcpy memmove memset open pow printf puts qsort read realloc sin sprintf
 sqrt sqrtf stderr strcasecmp strcat strcmp strcpy strdup strerror strlen strncmp strncpy strtok strtol
 ungetc'''.split())
 
@@ -152,6 +152,15 @@ def patch_server_layer(tree):
     # glx_clients.c clears GLX_MAX_CLIENTS + 1 entries of a GLX_MAX_CLIENTS array
     # (found by UBSan in the host harness): bound the loop to the array.
     replace(tree / 'servGL/serverglx/glx_clients.c', 'i < (GLX_MAX_CLIENTS + 1); i++', 'i < GLX_MAX_CLIENTS; i++')
+    # Round 18 (decision 6): a GL driver under WGL runs inside the game process and must not install
+    # a process signal handler (glxInitLogs hooks SIGSEGV to flush a log the module never writes, then
+    # chains to the previous handler) nor write the missing /etc/glx.conf to the game's stderr (the
+    # file does not exist on CiukiOS and every session start printed the message).
+    replace(tree / 'servGL/serverglx/glxmesa.c', 'OldSignalHandler = signal(SIGSEGV,glxSignalHandler);',
+            'OldSignalHandler = SIG_DFL; /* CiukiOS: no process signal handler under WGL */')
+    replace(tree / 'servGL/serverglx/glx_config.c',
+            '    fprintf(stderr,"Cannot open %s: %s\\n",filename,strerror(errno));\n    return CONFIG_NOTREAD;',
+            '    return CONFIG_NOTREAD; /* CiukiOS: no /etc/glx.conf is the normal case; no message */')
 
 
 GENERATED = HERE / 'generated'

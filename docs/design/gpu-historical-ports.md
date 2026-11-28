@@ -3168,3 +3168,130 @@ Audited, no code change (the missing providers cannot be written from the source
   cursor page, and the defaults exist only for 2 MiB (248 KiB textures, 512*400*2 buffers) and 4 MiB boards at 16 bit:
   a mode policy decision for the lead, not a transcription.
 - Trident: the same shape (`trident_verify.c` colour surfaces, XP unspecified: fx-tridentxp).
+
+## Round 18: image staging, the ViRGE/Trident owner, Riva 128 lease rebinding (2026-11-28)
+
+Lead decisions of round 18 applied: (1) stage every GL module the display driver model selects; (2)-(3) the 5:5:5
+admission by QUERY and `cm_flipped` as an optional export stand; (4) the ViRGE/Trident layout planner rounds down, and the
+Z/texture verifier grammar is read from DB019-B; (5) the `riva_*` exemption stands; (6) `GlxExtensionInit`'s
+`signal(SIGSEGV)` handler and the `/etc/glx.conf` message are patched out. Status: partial; see "Not done" below.
+
+### Image staging of the GL modules (decision 1)
+
+`scripts/win32/glmodules.py` (built by `make apps`, staged by `build_image.py win32_payloads`, the same path as the 3dfx
+modules of `scripts/win32/voodoo.py`) builds and stages five DLLs into `C:\WINDOWS\SYSTEM`: `CIUKIGL-SOFTPIPE.DLL`
+(softpipe, the selectable software provider, family 0x8001), `-SVGA` (13), `-I915` (14), `-NV30` (12) from
+`sdk/gallium` (`build_profile(..., 'pe', family)`: Mesa 21.3.9 Gallium core + libdrm 2.4.110) and `-RIVA128` (16) from
+`sdk/utah-historical/target.py`. None of the Gallium modules was staged before this round: every Gallium family fell
+back to the software provider. Measured on the build host: 8.6-9.0 MB per Gallium module, 1.18 MB for the Riva 128 one
+(about 36 MB of image payload), each importing only `msvcrt.dll` and `kernel32.dll` (the Utah module `msvcrt.dll` only),
+every name in Wine 10.0's export list or the reviewed kernel32 list. **Still falling back to software: family 11 (ATI
+R300)**: `sdk/gallium/profiles.py` `MODULE_FAMILIES` has no r300 module (the fx-r300 lane owns it); `FALLBACK` in the recipe
+records it and `tests/host/test_glmodules_image.py` fails when opengl32's family table gains a family with neither a staged
+module nor a recorded fallback (the host check asked for: every family `gl_module_dll` names, every `CG_FAMILY_*` and the
+kernel's Riva 128 driver id). The System File Checker baseline covers `/windows/system/`; `release-sources.json` flips
+`mesa-21.3.9`, `utah-glx-historical` and `xorg-client-headers` to shipped binaries with their notices installed under
+`/system/licenses`, `cd-components.json` lists the five paths and puts the three trees in the source archive (python-mako
+stays a build-time generator), `docs/credits.md` / the About list gain the Mesa 21.3.9 row and the Utah rows become `image`.
+No QEMU, no image build was run: the staging is proved by the recipe's own build, the manifest/stage tests and the
+inventories, not by a booted guest.
+
+### Utah patches (decision 6)
+
+Two more counted build-copy edits (now seven, listed in `third_party/utah-glx-historical/PATCHES.md`): `glxInitLogs` no
+longer calls `signal(SIGSEGV, ...)` and `glx_readconf` no longer prints the missing `/etc/glx.conf`. `signal` left the allowed
+externals, so every host, native and PE build refuses a later reference.
+
+### Research: S3 ViRGE databook DB019-B (decision 4)
+
+`DB019-B ViRGE Integrated 3D Accelerator`, S3 Incorporated, August 1996 (384 pages), from the bitsavers mirror
+`https://archive.decromancer.ca/bitsavers.org/components/s3/DB019-B_ViRGE_Integrated_3D_Accelerator_Aug1996.pdf`
+(bitsavers.org itself refused the host with 403), SHA-256
+`d9caf3430ced5db7b7985b5ef3bc4a283c457c75f78026887e06e47d151cd602`, read as text (`pdftotext -layout`; not vendored: it is
+not redistributable source). What the grammar takes from it: 15.4.6 Z-buffering (16 bits per pixel at Z_BASE, compare in
+CMD_SET bits 22-20, update bit 23, MUX buffering needs z in the colour words); 15.4.8.1-3 texturing (texture at TEX_BASE,
+quadword aligned; level 0 is 2^s square with s in bits 11-8, s <= 9; filters M1TPP..M8TPP mipmapped, 1TPP/4TPP one level;
+"if texture wrapping is disabled and the texture map is smaller than the area to be textured, the texel color is taken from
+the Texture Border Color register": the answer to the open question of round 17, no read outside the texture); 19.4 register
+descriptions (Z_BASE, DEST_BASE, clip registers, DEST_SRC_STR with the SOURCE STRIDE in bits 11-0 and the destination stride
+in 27-16, Z_STRIDE, TEX_BASE, TEX_BDR_CLR, FOG_CLR, COLOR0/1, CMD_SET fields, "fogging is not available for Gouraud shaded
+triangles or if source alpha is used"). The databook does **not** give the mipmap chain layout; the verifier bounds it
+conservatively (see the ledger item). Mesa 6.5.3's `s3v_texstate.c` stacks the levels at one pitch (power of two >= 32
+bytes) and always programs TEX_BASE, the border colour, Z_BASE (`depthOffset`, also with Z off) and a 12-register state block
+before every primitive switch (`s3v_render.c`/`s3v_tris.c`), plus `3DTRI_BASEV` 31-register textured and `3DTRI_GBX`
+17-register plain triangle packets (`s3v_tritmp.h`).
+
+### Layout planners (decision 4)
+
+`historical/s3v_layout.c`: front [0, visible), back, depth, texture heap below the last page that holds no cursor byte; each
+buffer is the plane rounded UP to a page and each offset is the previous one minus a size, all exact page multiples (the
+original rounds every offset up: on 4 MiB at 800x600x16 it gives back 0x18c000, depth 0x276000, texture 0x360000: depth/back
+overlap by 0x600 bytes and the heap covers the cursor; `PATCHES.md` of `historical-dri1-ddx/s3v`). Defaults 248 KiB (2 MiB)
+and 640 KiB (4 MiB) shrink to what fits (minimum 64 KiB), an explicit size that does not fit is refused, 3D only at 16 bpp, at
+most 1024 wide, 2 or 4 MiB. The host sweep (22 025 planned, 27 815 refused modes) checks a page-ownership oracle and counts
+4 107 default-heap modes in which the original arithmetic overlaps. `historical/trident_layout.c` evaluates the original
+Trident formulas on 64-bit values and refuses a mode whose back buffer would overlap the front buffer or take the last
+page (5 751 planned, 12 729 refused).
+
+### Verifier grammar (ViRGE)
+
+`s3v_verify.c` keeps the colour-only grammar for a binding without grants (all earlier tests unchanged) and, when the owner
+pinned a depth buffer and/or texture heap (`gpuhist_s3v_binding.depth_*`, `texture_*`), admits Gouraud, unlit/lit textured and
+perspective textured triangles (commands 0, 1, 2, 5, 6) with normal Z (mode 0) or none (mode 3), the 12-register state
+block repeated anywhere in the stream and `3DTRI_BASEV` textured packets: Z_BASE equals the pinned depth offset (zero without a
+grant), DEST_BASE the pinned colour surface, the clip the whole surface, Z_STRIDE and the destination stride the pitch,
+TEX_BASE zero or a quadword inside the heap and, whenever a textured command is live, the whole chain
+(`2^(s+1)` rows of the SOURCE STRIDE for mip filters, `2^s` for flat ones, plus the format's row bytes) inside the heap;
+texel formats ARGB8888/4444/1555, filters except V2TPP/reserved, `s <= 9`; border/fog/colour registers carry 24-bit colours
+only; the grants must be disjoint and inside VRAM below the cursor page. Refused: MUX buffering, lines, video textures,
+NOP, 2D commands, fog with Gouraud or source alpha. `tests/host/gpuhist_s3v_3d_test.c`: positive streams, dozens of targeted
+refusals, and a 200 000-mutation sweep (112 508 accepted, 87 492 refused) whose oracle re-checks every accepted stream's
+effects independently; of 22 hand mutants of the verifier seven first survived, six were then killed by added cases (grants that alias the colour surface or each other with a matching stream, a missing TEX_BASE, a depth grant that runs into the cursor page, bad geometry inside a textured packet, a textured packet without a texture grant) and the seventh (`s > 9`) is equivalent: s = 10..15 already fails the heap bound.
+
+### The owner, its providers and the production caller
+
+`historical/s3v_3d_owner.c` / `trident_3d_owner.c`: one record per session under the display reservation, no allocation.
+ViRGE: `pin_resources` selects the colour surface from the stream's DEST_BASE among the two surfaces it owns (front or back),
+builds the binding from the partition and the authenticated owner and generation (the SAREA and the rest of the copy select
+nothing), keeps the pin on every failure (core contract), `verify` runs the grammar on exactly that binding, `unpin` returns
+the slot; all pins are one transaction at a time. Trident: `gpuhist_trident_3d_binding` builds the kernel-owned binding for
+`gpuhist_trident_dma_submit`; the platform pin/unpin are a token ledger and `verify` refuses (the pair stream is verified by
+the submission itself). `dri_alias.c`: the alias ledger behind `revoke` (the copied transport creates none; a frontend that
+maps pages registers them and supplies the teardown; revoke succeeds only on an empty ledger, also after generation loss).
+Pool budget: `gpuhist_dma_pool_charge` (the allocator's own arithmetic, now an inline in `dma_pool.h`) summed over the
+core's SAREA map, buffers + 1 DMA runs, one staging copy per buffer, the family record and the one in-flight copy:
+ViRGE 16 x 64 KiB buffers = 3 287 829 bytes measured (x86-64 host, module record 152 bytes; 3 287 109 on i686; the budget
+adds a 256-byte bound for the record, 3 287 933 / 3 287 213), checked against the real core and the original module's
+allocation ledger in `gpuhist_dma_test.c`; Trident 4 x 4 KiB = 49 723 bytes (49 523 on i686), asserted equal to the real pool's
+charge in `gpuhist_dri_owner_test.c`. `s3virge/dri_session.c` and `trident/dri_session.c` are the production callers of
+`*_dri_open_native` (`s3virge_3d_session_open/close`, `trident_3d_session_open/close`: describe, plan, build the configuration,
+open; a failed open leaves nothing or a retained owner that keeps its session record until the close is proved), exercised in
+`gpuhist_physical_owner_test.c` for both families (captured configuration, refusals, retry, retained close). The Trident
+session opens the i1 engine (8500) only.
+
+### Riva 128: lease rebinding
+
+`cm_device_follow` now follows the classic device's contract (1 same lease, 0 lost, 2 moved, -1 refused) and
+`cm_device_can_follow` answers yes. After a revoke the kernel ends the session; the module marks itself lost at the first
+refused request (-EACCES), discards later requests (the program keeps running) and, when the next lease of the same layout
+arrives, opens its session (`ciuki_riva_drm_rebind`), replays the whole texture heap from the client library's RAM shadow and
+the CPU-written plane rows (`ciuki_riva_client_rebind`), and makes the driver reload its cached 3D state
+(`ciuki_utah_session_rebind`: `rivaContext.bufRender`, `rivaReload3D`, `rivaSyncPix`, every context's `NewState`). The planes
+are the new session's (the program redraws). Host test (`riva_module_test.c`, scenario `rebind`, `kernel_revoke` wipes the
+session's video memory with 0xa5): a textured scene drawn, the session revoked twice (once noticed by a refused request, once
+followed before any request), the scene redrawn without specifying the texture again gives the identical picture and the
+module reports 4 636 672 bytes replayed; three hand mutants (no texture replay, no `bufRender` reset, no `NewState` loop)
+are killed, the fourth (`rivaReload3D = rivaSyncPix = 1`) survives because `RivaUpdateState03` sets the same flag. The kernel
+side is unchanged: the production adapter test (`riva128_adapter_test.c`) covers CLOSE then OPEN with a new lease, no test links
+the real kernel adapter with the module's follow.
+
+### Not done (state of this round)
+
+- ViRGE/Trident frontend: the `render3d_backend` + `drm_driver` of the two families, the client library that runs the Mesa
+  6.5.3 clients over a CiukiOS DRM transport (the SDK's `s3v_transport.c` is RAM staging, not a wire), the cm_* module and
+  its opengl32 family number, and the creation of contexts/drawables without an X11 client (the kernel server's drawables
+  carry no clip list: the owner's policy is full screen). Nothing calls `s3virge_3d_session_open` yet. 3D lines/points for
+  ViRGE are refused (the Mesa client emits them as 3D lines: it needs a line grammar from DB019-B 15.4.5.1/19.4, not read).
+- Riva 128 windowed contexts: the kernel has no windowed present for this family (a session that owns the display has no
+  desktop clip or window copy); `cm_device_present_window` stays unsupported.
+- Exact-chip evidence for everything in the ledger rows of `display.s3.virge` and `display.nvidia.riva128`.

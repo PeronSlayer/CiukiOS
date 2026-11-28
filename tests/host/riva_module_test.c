@@ -282,14 +282,21 @@ static void scenario_render(void)
     if (!c) { cm_device_close(d); return; }
     CHECK(bind_entries());
     CHECK(cm_flipped(c) == 1 && cm_swap_control(c) == 0 && cm_set_swap_interval(c, 1) < 0 && cm_wait_swap(c) < 0);
-    CHECK(!cm_device_lease_gamma(d) && !cm_device_window_present(d) && !cm_device_can_follow(d));
-    /* the lease: the same tuple is followed, another is not (the kernel session cannot move) */
+    CHECK(!cm_device_lease_gamma(d) && !cm_device_window_present(d) && cm_device_can_follow(d));
+    /* the lease: the same tuple is followed; another one is asked for (OPEN) and, while the old session is
+     * alive, the kernel says busy: the device keeps its lease and stays usable (1); a lease of another
+     * layout is refused (-1) */
     CHECK(cm_device_follow(d, &l) == 1);
     {
         struct ciuki_w32_render3d_args other = l;
+        unsigned opens = kernel.opens;
         other.generation = 8;
-        CHECK(cm_device_follow(d, &other) == -1);
+        CHECK(cm_device_follow(d, &other) == 1 && kernel.opens == opens);
         other = l; other.token = 0x78;
+        CHECK(cm_device_follow(d, &other) == 1 && kernel.opens == opens);
+        other = l; other.width = 320;
+        CHECK(cm_device_follow(d, &other) == -1);
+        other = l; other.format = 32;
         CHECK(cm_device_follow(d, &other) == -1);
     }
     cm_device_state(d, &st);
@@ -375,23 +382,39 @@ static void scenario_render(void)
         }
     }
     CHECK(cm_make_current(c));
-    /* the lease is gone: every stream the kernel refuses is an error the caller sees */
+    /* the lease is gone: the first refused request marks the device lost and everything after it is discarded
+     * (the program keeps running, its frames are dropped) until the next grant is followed */
     kernel.force_submit_error = -13;
     draw_triangle();
-    CHECK(cm_finish(c) == -13);
-    CHECK(cm_swap(c) != 0);
-    cm_get_cost(c, &cost);
-    cm_device_state(d, &st);
-    CHECK(st.error == -13 || st.error != 0);
+    CHECK(cm_finish(c) == 0);
     kernel.force_submit_error = 0;
+    cm_device_state(d, &st);
+    CHECK(st.lost == 1 && st.rebinds == 0);
+    CHECK(cm_device_follow(d, &l) == 0);                          /* lost: the same lease is not it */
     (void)ciuki_riva_flush();
+    {
+        /* the kernel really ends the session; the next grant (another token and generation, same layout) opens
+         * a new one and the device follows it */
+        struct ciuki_w32_render3d_args next = lease(0x78, 8);
+        unsigned uploaded = kernel.uploads;
+        kernel_revoke();
+        CHECK(cm_device_follow(d, &next) == 2);
+        cm_device_state(d, &st);
+        CHECK(!st.lost && st.rebinds == 1 && st.token == 0x78 && st.generation == 8 && st.replayed_bytes >= layout.texture_bytes);
+        CHECK(kernel.open && kernel.token == 0x78 && kernel.generation == 8 && kernel.uploads > uploaded);
+        CHECK(cm_device_follow(d, &next) == 1);
+        CHECK(cm_make_current(c));
+        draw_triangle();
+        CHECK(!cm_swap(c) && rejected_streams == 0);
+    }
+    cm_get_cost(c, &cost);
     cm_destroy(c);
     /* close hands the session back; a new device on a new generation works again */
     cm_device_close(d);
     CHECK(!kernel.open && kernel.closes == 1);
     l = lease(0x78, 9);
     second = cm_device_open(kernel_call, 0, &l);
-    CHECK(second && kernel.opens == 2 && kernel.generation == 9);
+    CHECK(second && kernel.opens == 3 && kernel.generation == 9);
     if (second) {
         struct cm_context *n = cm_device_context(second, 0, 1, 0, 0);
         CHECK(n);
@@ -406,6 +429,98 @@ static void scenario_render(void)
         cm_platform_shutdown();
         CHECK(!kernel.open && kernel.closes == 2);
     }
+}
+
+/* Round 18, lease rebinding: a scene that needs the texture heap and the render state of the driver, drawn on
+ * a session, the session revoked (the card's memory is garbage afterwards), the next grant followed: the same
+ * scene drawn again WITHOUT specifying the texture again gives the same picture. */
+static unsigned char picture[2][WIDTH * HEIGHT * 2];
+static void draw_textured_only(int specify)
+{
+    static unsigned char texels[64 * 64 * 4];
+    unsigned i;
+    for (i = 0; i < sizeof(texels); ++i) texels[i] = (unsigned char)(i * 37u + (i >> 8));
+    enable(GL_DEPTH_TEST);
+    depth_func(GL_LESS);
+    clear_color(0.1f, 0.2f, 0.3f, 0.0f);
+    clear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+    enable(GL_TEXTURE_2D);
+    tex_parameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    tex_parameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    if (specify) tex_image2d(GL_TEXTURE_2D, 0, GL_RGB, 64, 64, 0, GL_RGB, GL_UNSIGNED_BYTE, texels);
+    tex_envi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_MODULATE);
+    begin(GL_QUADS);
+    color3f(1, 1, 1);
+    tex_coord2f(0, 0); vertex3f(100, 100, 0.1f);
+    tex_coord2f(1, 0); vertex3f(300, 100, 0.1f);
+    tex_coord2f(1, 1); vertex3f(300, 300, 0.1f);
+    tex_coord2f(0, 1); vertex3f(100, 300, 0.1f);
+    end();
+    begin(GL_TRIANGLES);
+    color3f(1, 0, 0); vertex3f(350, 100, 0.2f);
+    color3f(0, 1, 0); vertex3f(550, 120, 0.2f);
+    color3f(0, 0, 1); vertex3f(450, 380, 0.2f);
+    end();
+    disable(GL_TEXTURE_2D);
+}
+static void scenario_rebind(void)
+{
+    struct ciuki_w32_render3d_args l = lease(0x91, 21), next = lease(0x92, 22), third = lease(0x93, 23);
+    struct cm_device *d = cm_device_open(kernel_call, 0, &l);
+    struct cm_context *c;
+    struct cm_device_status st;
+    unsigned before_state;
+    CHECK(d);
+    if (!d) return;
+    c = cm_device_context(d, 0, 1, 0, 0);
+    CHECK(c && bind_entries() && cm_make_current(c));
+    if (!c) { cm_device_close(d); return; }
+    draw_textured_only(1);
+    CHECK(!cm_swap(c) && rejected_streams == 0);
+    memcpy(picture[0], vram + FRONT, sizeof(picture[0]));
+    CHECK(coverage(vram + FRONT) > 30000u);
+    /* the first revoke: the texels exist only in the client library's shadow now */
+    kernel_revoke();
+    CHECK(coverage(vram + FRONT) > 30000u);                            /* garbage, but not zero: proves the wipe */
+    CHECK(cm_device_follow(d, &l) == 1);                               /* nothing refused yet */
+    CHECK(cm_make_current(c));
+    draw_textured_only(0);
+    CHECK(!cm_swap(c));                                                /* discarded: the program keeps running */
+    cm_device_state(d, &st);
+    CHECK(st.lost == 1 && st.rebinds == 0);
+    CHECK(cm_device_follow(d, &l) == 0);
+    before_state = rejected_streams;
+    CHECK(cm_device_follow(d, &next) == 2);
+    cm_device_state(d, &st);
+    CHECK(!st.lost && st.rebinds == 1 && st.token == 0x92 && st.generation == 22 && st.replayed_bytes >= layout.texture_bytes);
+    CHECK(kernel.open && kernel.token == 0x92);
+    CHECK(cm_make_current(c));
+    draw_textured_only(0);                                             /* no tex_image2d: the heap was replayed */
+    CHECK(!cm_swap(c) && rejected_streams == before_state && !ciuki_riva_capture_error());
+    memcpy(picture[1], vram + FRONT, sizeof(picture[1]));
+    CHECK(!memcmp(picture[0], picture[1], sizeof(picture[0])));        /* the same picture */
+    CHECK(get_error() == 0);
+    /* a second revoke, followed before any request notices it (the grant arrives first): the session is
+     * moved at once and the picture is the same again */
+    kernel_revoke();
+    CHECK(cm_device_follow(d, &third) == 2);
+    CHECK(cm_make_current(c));
+    draw_textured_only(0);
+    CHECK(!cm_swap(c) && !memcmp(picture[0], vram + FRONT, sizeof(picture[0])));
+    cm_device_state(d, &st);
+    CHECK(!st.lost && st.rebinds == 2 && st.generation == 23 && kernel.generation == 23);
+    printf("module: rebind 2 revokes, %llu bytes replayed, the picture is the same (%u pixels shown)\n",
+           (unsigned long long)st.replayed_bytes, coverage(vram + FRONT));
+    /* a grant of another layout is refused without a kernel request */
+    {
+        struct ciuki_w32_render3d_args odd = lease(0x94, 24);
+        unsigned opens = kernel.opens;
+        odd.width = 320;
+        CHECK(cm_device_follow(d, &odd) == -1 && kernel.opens == opens);
+    }
+    cm_destroy(c);
+    cm_device_close(d);
+    CHECK(!kernel.open);
 }
 
 /* Software stencil (nvInitVisuals: faked in SW): a context asking for it is served. */
@@ -475,6 +590,7 @@ int main(int argc, char **argv)
     if (!strcmp(which, "all") || !strcmp(which, "proc")) scenario_proc_table();
     if (!strcmp(which, "all") || !strcmp(which, "render")) scenario_render();
     if (!strcmp(which, "all") || !strcmp(which, "stencil")) scenario_stencil();
+    if (!strcmp(which, "all") || !strcmp(which, "rebind")) scenario_rebind();
     printf("riva-module %s: %s\n", which, failures ? "FAIL" : "PASS");
     return failures ? 1 : 0;
 }

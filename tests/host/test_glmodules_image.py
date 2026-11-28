@@ -1,0 +1,236 @@
+"""fx-gpuhist round 18 (decision 1): the GL modules of the display driver model are staged in the image
+(scripts/win32/glmodules.py).
+
+1. coverage: every module family opengl32 knows (sdk/win32/opengl32/module.c gl_module_dll), every Gallium
+   family of sdk/gallium/ciuki_gallium.h and the kernel's Riva 128 DRM driver id either has its module
+   staged or is a recorded software fallback (FALLBACK); no staged name is unknown to the loader, and the
+   Gallium recipe's MODULE_FAMILIES are exactly the staged Gallium families;
+2. wiring: `make apps` builds it, build_image.py stages it from the manifest and installs the notices, the
+   System File Checker baseline covers /windows/system/, the release inventories classify the sources it
+   compiles (mesa-21.3.9, utah-glx-historical, xorg-client-headers) as shipped, the Setup CD component
+   lists the five paths and the source tree includes the vendored trees, the credits list Mesa 21.3.9;
+3. recipe (builds once into build/host/glmodules-test, cached on the inputs): each DLL imports only
+   msvcrt.dll and kernel32.dll with every imported name in Wine 10.0's msvcrt export list or the reviewed
+   kernel32 list / CiukiOS's kernel32 sources, the Gallium modules export exactly the cm_* boundary and the
+   Riva 128 module the boundary plus the optional cm_flipped, stage() names the five image paths and refuses
+   a changed DLL.
+No guest, no image, no hardware.
+"""
+from pathlib import Path
+import importlib.util
+import json
+import re
+import sys
+import unittest
+
+ROOT = Path(__file__).resolve().parents[2]
+
+
+def load(name, path):
+    spec = importlib.util.spec_from_file_location(name, path)
+    module = importlib.util.module_from_spec(spec)
+    previous, sys.dont_write_bytecode = sys.dont_write_bytecode, True
+    try:
+        spec.loader.exec_module(module)
+    finally:
+        sys.dont_write_bytecode = previous
+    return module
+
+
+glm = load('ciuki_glmodules_image', ROOT / 'scripts/win32/glmodules.py')
+GALLIUM = load('ciuki_glmodules_profiles', ROOT / 'sdk/gallium/profiles.py')
+MODULE_C = (ROOT / 'sdk/win32/opengl32/module.c').read_text()
+MODULE_H = (ROOT / 'sdk/win32/opengl32/module.h').read_text()
+
+
+def opengl32_families():
+    """{family number: DLL name} of gl_module_dll's switch, the numbers from module.h and ciuki_gallium.h."""
+    numbers = {name: int(value.rstrip('uU'), 0)
+               for name, value in re.findall(r'#define (GL_MODULE_FAMILY_\w+) +(0x[0-9a-fA-F]+u?|\d+u?)', MODULE_H)}
+    body = MODULE_C[MODULE_C.index('const char *gl_module_dll('):]
+    body = body[:body.index('\n}\n')]
+    return {numbers[n]: dll for n, dll in re.findall(r'case (GL_MODULE_FAMILY_\w+): return "([^"]+)";', body)}
+
+
+class Coverage(unittest.TestCase):
+    def test_every_family_has_a_module_or_a_recorded_fallback(self):
+        families = opengl32_families()
+        self.assertEqual(sorted(families), [11, 12, 13, 14, 16, 0x8001])
+        staged = {number: source for _, (_f, number, source) in glm.MODULES.items()}
+        for number, dll in families.items():
+            with self.subTest(family=number, dll=dll):
+                if number in glm.FALLBACK:
+                    self.assertNotIn(number, staged)
+                    self.assertTrue(glm.FALLBACK[number].strip())
+                else:
+                    self.assertEqual(staged.get(number), dll)
+        # Nothing staged is unknown to the loader, and no fallback names a family that also has a module.
+        self.assertEqual(set(staged) | set(glm.FALLBACK), set(families))
+        self.assertFalse(set(staged) & set(glm.FALLBACK))
+
+    def test_gallium_and_kernel_family_numbers(self):
+        header = (ROOT / 'sdk/gallium/ciuki_gallium.h').read_text()
+        gallium = {name: int(value.rstrip('uU'), 0) for name, value in re.findall(
+            r'#define (CG_FAMILY_\w+) +(0x[0-9a-fA-F]+u?|\d+u?)', header)}
+        families = opengl32_families()
+        for name, number in gallium.items():
+            self.assertIn(number, families, name)
+            self.assertTrue(number in glm.FALLBACK or number in {n for _f, n, _s in glm.MODULES.values()}, name)
+        kernel = (ROOT / 'src/kernel/drivers/video/riva128/nv3_3d_drm.h').read_text()
+        riva = int(re.search(r'#define RIVA128_DRM_DRIVER_ID (\d+)u', kernel).group(1))
+        self.assertEqual(riva, 16)
+        self.assertEqual(families[riva], 'ciukigl-riva128.dll')
+        self.assertIn(riva, {n for _f, n, _s in glm.MODULES.values()})
+        # The recipe's Gallium families are the staged Gallium modules (one module per family, decision D1).
+        staged_gallium = {family for _n, (family, _num, _s) in glm.MODULES.items() if family != 'riva128'}
+        self.assertEqual(staged_gallium, set(GALLIUM.MODULE_FAMILIES))
+        for name, (family, number, source) in glm.MODULES.items():
+            self.assertEqual(name.lower(), source)
+            self.assertEqual(source, 'ciukigl-' + family + '.dll')
+        # R300's absence is the recipe's: no r300 module family exists upstream of this lane.
+        self.assertNotIn('r300', GALLIUM.MODULE_FAMILIES)
+
+
+class Wiring(unittest.TestCase):
+    def test_build_and_image(self):
+        apps = (ROOT / 'apps/build_apps.py').read_text()
+        self.assertLess(apps.index('load("win32_voodoo"'),
+                        apps.index('load("win32_glmodules", ROOT / "scripts/win32/glmodules.py").build()'))
+        self.assertLess(apps.index('scripts/win32/builtins.py'), apps.index('win32_glmodules'))
+        image = (ROOT / 'scripts/build_image.py').read_text()
+        payloads = image[image.index('def win32_payloads('):]
+        self.assertIn('sources.update(glmodules_recipe().stage(folder / "glmodules"))',
+                      payloads[:payloads.index('\ndef ', 10)])
+        self.assertIn('sources.update(glmodules_recipe().notice_sources())', image)
+        self.assertEqual(glm.OUT, ROOT / 'build/apps/win32/glmodules')
+        self.assertEqual(glm.SYSTEM, '/WINDOWS/SYSTEM/')
+        self.assertIn('"/windows/system/"', image)          # the System File Checker baseline
+
+    def test_system_file_checker_baseline(self):
+        image = load('ciuki_glmodules_build_image', ROOT / 'scripts/build_image.py')
+        import tempfile
+        with tempfile.TemporaryDirectory(prefix='glmod-sfc-', dir=ROOT / 'build/host') as temp:
+            sources = {glm.SYSTEM + name: Path(temp) / name for name in glm.MODULES}
+            for path in sources.values():
+                path.write_bytes(b'x' * 16)
+            self.assertEqual(image.stage_sfc(Path(temp) / 'sfc', sources), len(glm.MODULES))
+
+    def test_notices_and_inventories(self):
+        notices = glm.notice_sources()
+        for path, source in notices.items():
+            self.assertTrue(path.startswith('/system/licenses/') and source.is_file(), path)
+        sources = json.loads((ROOT / 'config/release-sources.json').read_text())['vendored']
+        installed = {str(p.relative_to(ROOT)) for p in notices.values()}
+        for name in ('mesa-21.3.9', 'utah-glx-historical', 'xorg-client-headers'):
+            row = sources[name]
+            self.assertEqual((row['shipped'], row['source']), ('binary', 'CIUKIOS.TXZ'), name)
+            self.assertLessEqual(set(row['notices']), installed, name)
+            self.assertTrue(any('ciukigl-' in x for x in row['in']), name)
+        self.assertTrue(any('ciukigl-i915' in x for x in sources['libdrm-intel']['in']))
+        self.assertTrue(any('ciukigl-nv30' in x for x in sources['libdrm-2.4.110']['in']))
+        config = json.loads((ROOT / 'config/cd-components.json').read_text())
+        include = config['source_tree']['include']
+        for tree in ('third_party/mesa-21.3.9/', 'third_party/utah-glx-historical/',
+                     'third_party/xorg-client-headers/', 'third_party/libdrm-2.4.110/', 'third_party/libdrm-intel/'):
+            self.assertIn(tree, include)
+        excluded = ' '.join(config['source_tree']['excluded'])
+        for tree in ('mesa-21.3.9', 'utah-glx-historical', 'xorg-client-headers'):
+            self.assertNotIn(tree, excluded)
+        component = next(c for c in config['components'] if 'CIUKIGL-VOODOO*' in ' '.join(c['paths']))
+        for name in glm.MODULES:
+            self.assertIn(glm.SYSTEM + name, component['paths'])
+        credits = (ROOT / 'docs/credits.md').read_text()
+        about = (ROOT / 'apps/desktop/credits.inc').read_text()
+        self.assertIn('| Mesa Gallium core and drivers | 21.3.9 | MIT; BSD, BSL, Apache '
+                      '| `third_party/mesa-21.3.9/NOTICE.txt` | image |', credits)
+        self.assertIn('CREDIT(0, "Mesa Gallium core and drivers", "21.3.9", "MIT; BSD, BSL, '
+                      'Apache")', about)
+        self.assertIn('| Utah-GLX Riva 128 GLX driver | cvs-20010702 | NVIDIA grant; MIT/XFree86 | '
+                      '`third_party/utah-glx-historical/NOTICE.txt` | image |', credits)
+
+
+def win32_names(folder):
+    text = ''
+    for path in (ROOT / 'sdk/win32' / folder).rglob('*'):
+        if path.suffix in ('.c', '.h', '.inc', '.def', '.S'):
+            text += path.read_text(errors='replace')
+    recipe = ROOT / 'scripts/win32' / (folder + '.py')
+    if recipe.is_file():
+        text += recipe.read_text()
+    return set(re.findall(r'[A-Za-z_][A-Za-z0-9_]*', text))
+
+
+class Recipe(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        folder = ROOT / 'build/host/glmodules-test'
+        folder.parent.mkdir(parents=True, exist_ok=True)
+        cls.out = folder
+        cls.log = []
+        cls.data = glm.build(cls.out, log=cls.log.append)
+
+    def test_1_dlls_imports_and_exports(self):
+        self.assertEqual(set(self.data['dlls']), set(glm.MODULES))
+        self.assertFalse((self.out / 'work').exists())                 # work tree removed
+        crt = set(json.loads((ROOT / 'sdk/mesa/compat-pe/msvcrt-exports.json').read_text())['exports'])
+        kernel32 = win32_names('kernel32') | win32_names('ntdll')
+        reviewed = {n.split('@')[0] for n in GALLIUM.KERNEL32}
+        device = set(re.findall(r'\b(cm_device_[a-z_]+)\(', (ROOT / 'sdk/mesa/device.h').read_text()))
+        boundary = {'cm_create', 'cm_destroy', 'cm_make_current', 'cm_swap', 'cm_finish', 'cm_get_proc',
+                    'cm_get_cost', 'cm_share', 'cm_error', 'cm_platform_initialize', 'cm_platform_shutdown',
+                    'cm_swap_control', 'cm_set_swap_interval', 'cm_wait_swap'} | device
+        listing = MODULE_C[MODULE_C.index('exports[] = {'):]
+        loader = set(re.findall(r'"(cm_[a-z_]+)"', listing[:listing.index('};')]))
+        self.assertEqual(len(loader), 26)
+        for name, (family, number, source) in glm.MODULES.items():
+            with self.subTest(dll=name):
+                entry = self.data['dlls'][name]
+                self.assertEqual((entry['source'], entry['family'], entry['opengl32_family']), (source, family, number))
+                # Gallium modules: msvcrt + kernel32 (threads, TLS, VirtualAlloc); the Utah module is
+                # single-threaded and imports msvcrt only.
+                self.assertEqual(entry['imports'], ['msvcrt.dll'] if family == 'riva128'
+                                 else ['kernel32.dll', 'msvcrt.dll'])
+                functions = glm.imported_functions(self.out / 'pe' / name)
+                self.assertEqual([n for n in functions['msvcrt.dll'] if n not in crt], [])
+                self.assertEqual([n for n in functions.get('kernel32.dll', []) if n not in kernel32], [])
+                if family != 'riva128':                                 # the reviewed list of the Gallium PE profile
+                    self.assertEqual([n for n in functions['kernel32.dll'] if n not in reviewed], [])
+                    self.assertEqual(set(entry['exports']), boundary)
+                else:
+                    # opengl32's own list (module.c exports[]) plus the optional cm_flipped
+                    self.assertEqual(set(entry['exports']), loader | {'cm_flipped'})
+                self.assertGreater(entry['size'], 100000)
+
+    def test_2_cached(self):
+        log = []
+        glm.build(self.out, log=log.append)
+        self.assertEqual(log, ['[glmodules] cached GL modules current'])
+
+    def test_3_stage(self):
+        staged = glm.stage(self.out)
+        self.assertEqual(sorted(staged), sorted('/WINDOWS/SYSTEM/' + n for n in glm.MODULES))
+        for path, source in staged.items():
+            self.assertTrue(source.is_file(), path)
+        victim = self.out / 'pe' / 'CIUKIGL-RIVA128.DLL'
+        raw = victim.read_bytes()
+        victim.write_bytes(raw + b'\0')
+        try:
+            with self.assertRaises(ValueError):
+                glm.stage(self.out)
+        finally:
+            victim.write_bytes(raw)
+        self.assertTrue(glm.manifest_ok(self.out))
+
+    def test_4_every_selected_family_has_its_staged_module(self):
+        families = opengl32_families()
+        staged = {self.data['dlls'][n]['source']: self.data['dlls'][n]['opengl32_family'] for n in self.data['dlls']}
+        for number, dll in families.items():
+            if number in glm.FALLBACK:
+                self.assertIn(str(number), self.data['fallback'])
+            else:
+                self.assertEqual(staged[dll], number)
+                self.assertTrue((self.out / 'pe' / dll.upper()).is_file(), dll)
+
+
+if __name__ == '__main__':
+    unittest.main(verbosity=2)

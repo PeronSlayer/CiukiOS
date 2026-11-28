@@ -36,7 +36,8 @@ static struct {
     ciuki_riva_exchange call;
     void *ctx;
     struct ciuki_w32_render3d_args request; /* token, generation, size, context */
-    int open;
+    struct ciuki_riva_layout layout;        /* what the session was built for (rebinding keeps it) */
+    int open, lost;
 } s;
 
 static int exchange(unsigned kind, unsigned resource, unsigned format, unsigned bytes, void *data)
@@ -54,7 +55,17 @@ static int exchange(unsigned kind, unsigned resource, unsigned format, unsigned 
     a.resource = resource;
     a.format = format;
     a.bytes = bytes;
-    return s.call(s.ctx, &a, data);
+    /* round 18: a lost session discards everything but its CLOSE; the first -EACCES on a lease-bound
+     * request of an open session is the revoke (the kernel ended it) */
+    if (s.lost && kind != CIUKI_DRM_CLOSE) return 0;
+    {
+        int e = s.call(s.ctx, &a, data);
+        if (e == -13 && s.open && kind != CIUKI_DRM_CLOSE) {
+            s.lost = 1;
+            return 0;
+        }
+        return e;
+    }
 }
 
 static int dev_submit(void *ctx, const void *pairs, unsigned bytes)
@@ -76,6 +87,15 @@ static int dev_read(void *ctx, unsigned region, unsigned offset, void *data, uns
 {
     (void)ctx;
     return exchange(CIUKI_DRM_READ, offset, region, bytes, data);
+}
+
+static void make_device(struct ciuki_riva_device *dev)
+{
+    memset(dev, 0, sizeof(*dev));
+    dev->submit = dev_submit;
+    dev->idle = dev_idle;
+    dev->upload = dev_upload;
+    dev->read = dev_read;
 }
 
 static int layout_of(const struct ciuki_drm_info *i, unsigned width, unsigned height,
@@ -153,15 +173,70 @@ int ciuki_riva_drm_open(ciuki_riva_exchange call, void *ctx, unsigned token, uns
     e = layout_of(&info, width, height, &layout);
     if (!e && info.generation != generation) e = E_NODEV;
     if (!e) {
-        memset(&dev, 0, sizeof(dev));
-        dev.submit = dev_submit;
-        dev.idle = dev_idle;
-        dev.upload = dev_upload;
-        dev.read = dev_read;
+        make_device(&dev);
+        s.layout = layout;
         e = ciuki_riva_client_create(&dev, &layout, out);
     }
     if (e) (void)ciuki_riva_drm_close();
     return e;
+}
+
+int ciuki_riva_drm_lost(void) { return s.open && s.lost; }
+
+int ciuki_riva_drm_rebind(unsigned token, unsigned generation, unsigned long long *replayed)
+{
+    struct ciuki_drm_info info;
+    struct ciuki_riva_layout layout;
+    struct ciuki_riva_device dev;
+    struct ciuki_w32_render3d_args a, c;
+    int e;
+    if (!s.open) return E_INVAL;
+    memset(&info, 0, sizeof(info));
+    memset(&a, 0, sizeof(a));
+    a.header = (struct ciuki_w32_header){1, sizeof(a), W32_RENDER3D, 0};
+    a.action = CIUKI_R3D_DRM;
+    a.kind = CIUKI_DRM_OPEN;
+    a.token = token;
+    a.generation = generation;
+    a.width = s.request.width;
+    a.height = s.request.height;
+    a.format = 16;
+    a.levels = 16;
+    a.bytes = sizeof(info);
+    e = s.call(s.ctx, &a, &info);          /* not exchange(): the old session's lost flag must not hide it */
+    if (e) return e;
+    c = a;
+    c.kind = CIUKI_DRM_CLOSE;
+    c.bytes = 0;
+    e = layout_of(&info, s.request.width, s.request.height, &layout);
+    if (!e && info.generation != generation) e = E_NODEV;
+    if (!e && memcmp(&layout, &s.layout, sizeof(layout))) e = E_NODEV;
+    if (e) {
+        (void)s.call(s.ctx, &c, 0);
+        return E_NODEV;
+    }
+    make_device(&dev);
+    {
+        int saved = s.lost;
+        unsigned long long bytes = 0;
+        unsigned oldtoken = s.request.token, oldgen = s.request.generation, oldctx = s.request.context;
+        s.request.token = token;
+        s.request.generation = generation;
+        s.request.context = a.context;
+        s.lost = 0;
+        e = ciuki_riva_client_rebind(&dev, &layout, &bytes);
+        if (e) {
+            /* nothing half-bound: the new session goes back and the old tuple (lost) stays */
+            (void)s.call(s.ctx, &c, 0);
+            s.request.token = oldtoken;
+            s.request.generation = oldgen;
+            s.request.context = oldctx;
+            s.lost = saved;
+            return e;
+        }
+        if (replayed) *replayed = bytes;
+    }
+    return 0;
 }
 
 int ciuki_riva_drm_close(void)

@@ -29,6 +29,14 @@ struct gpuhist_s3v_binding {
     unsigned y1;
     unsigned x2;
     unsigned y2;
+    /* Round 18 (S3 databook DB019-B 15.4.6, 15.4.8, 19.4): the 16-bit depth buffer and the texture
+     * heap this owner pinned for the same context. A zero byte count grants nothing: the stream then
+     * keeps the colour-only grammar. Both are kernel-pinned extents, never client records, and must
+     * be disjoint from the colour surface and from each other. */
+    unsigned depth_offset;
+    unsigned depth_bytes;
+    unsigned texture_offset;
+    unsigned texture_bytes;
 };
 /* Full copied stream, including mandatory state: a bare geometry packet
  * cannot inherit another context's destination/stride/command. No writes,

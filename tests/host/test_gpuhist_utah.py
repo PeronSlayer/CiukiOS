@@ -59,6 +59,22 @@ class UtahNV03(unittest.TestCase):
     def tearDownClass(cls):
         shutil.rmtree(cls.temp, ignore_errors=True)
 
+    def test_no_process_signal_handler_and_no_glx_conf_message(self):
+        """Round 18 decision 6: a GL driver under WGL runs in the game process. The patched copy never
+        calls signal() (and the allowed-externals list no longer admits it, so every target build
+        gates it), and a missing /etc/glx.conf is silent."""
+        tree = self.result['tree']
+        mesa = (tree / 'servGL/serverglx/glxmesa.c').read_text()
+        self.assertNotIn('signal(SIGSEGV', mesa)
+        self.assertIn('OldSignalHandler = SIG_DFL;', mesa)
+        config = (tree / 'servGL/serverglx/glx_config.c').read_text()
+        self.assertNotIn('Cannot open', config)
+        self.assertIn('return CONFIG_NOTREAD;', config)
+        self.assertNotIn('signal', RECIPE['LIBC'])
+        for unit in self.result['objects']:
+            names = subprocess.run(['nm', '-u', str(unit)], capture_output=True, text=True, check=True).stdout
+            self.assertNotRegex(names, r'\bsignal\b', unit)
+
     def test_module_composition(self):
         """Every unit of the selected configuration is linked; the only
         externals are libc/libm; the replaced loaders are really absent."""

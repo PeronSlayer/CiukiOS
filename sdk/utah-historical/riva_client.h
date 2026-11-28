@@ -37,7 +37,17 @@ int ciuki_riva_client_create(const struct ciuki_riva_device *, const struct ciuk
                              struct ciuki_riva_config *out);
 /* Frees the shadow. The register()ed attachment must not be used afterwards. */
 void ciuki_riva_client_destroy(void);
+/* fx-gpuhist round 18 (lease rebinding): the kernel ended the session (a revoke) and started another on
+ * a new lease of the SAME layout. The shadow and the attachment stay (the Utah session keeps its
+ * pointers); only the transport changes. Everything the card held that the CPU side owns is replayed
+ * to the new session: the whole texture heap (the shadow is the authority for it), then the plane rows
+ * the CPU had written and not yet sent; the plane contents of the old session are gone, so every plane
+ * reads back from the card at its next CPU access. -22 for another layout or no live client; the
+ * transport's -errno if the replay fails (the caller then ends the new session: nothing half-bound).
+ * *replayed gets the bytes uploaded. */
+int ciuki_riva_client_rebind(const struct ciuki_riva_device *, const struct ciuki_riva_layout *,
+                             unsigned long long *replayed);
 /* Counters for the host test: streams, uploaded and read bytes, diff passes. */
-struct ciuki_riva_client_stats { unsigned streams, uploads, reads, diffs, upload_bytes, read_bytes, errors; };
+struct ciuki_riva_client_stats { unsigned streams, uploads, reads, diffs, upload_bytes, read_bytes, errors, rebinds; };
 void ciuki_riva_client_stats(struct ciuki_riva_client_stats *);
 #endif

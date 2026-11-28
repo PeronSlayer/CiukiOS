@@ -248,6 +248,33 @@ int ciuki_riva_client_create(const struct ciuki_riva_device *dev, const struct c
     return 0;
 }
 
+int ciuki_riva_client_rebind(const struct ciuki_riva_device *dev, const struct ciuki_riva_layout *lay,
+                             unsigned long long *replayed)
+{
+    unsigned i, before;
+    int e;
+    if (!c.live || !dev || !lay || !dev->submit || !dev->idle || !dev->upload || !dev->read) return fail(-22);
+    if (memcmp(&c.lay, lay, sizeof(c.lay))) return fail(-22);      /* the same layout, or it is not this client's */
+    c.dev = *dev;
+    before = c.st.upload_bytes;
+    /* The shadow is the authority for the texture heap: send all of it, then the diff baseline is the shadow. */
+    e = upload(CIUKI_RIVA_REGION_TEXTURE, c.lay.texture, 0, c.lay.texture_bytes);
+    if (e) return e;
+    for (i = 0; i < c.pages; ++i) {
+        unsigned n = c.lay.texture_bytes - i * PAGE < PAGE ? c.lay.texture_bytes - i * PAGE : PAGE;
+        c.hash[i] = page_hash(c.shadow + c.lay.texture + i * PAGE, n);
+    }
+    c.texture_armed = 0;
+    /* CPU-written plane rows that never reached the old card are real pixels: send them now, then the
+     * planes are the new card's (every plane is read back at its next CPU access). */
+    e = sync_planes();
+    if (e) return e;
+    for (i = 0; i < PLANES; ++i) c.stale[i] = 1;
+    ++c.st.rebinds;
+    if (replayed) *replayed = c.st.upload_bytes - before;
+    return 0;
+}
+
 void ciuki_riva_client_destroy(void)
 {
     free(c.shadow);
