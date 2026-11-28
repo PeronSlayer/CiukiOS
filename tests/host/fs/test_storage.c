@@ -40,6 +40,7 @@ static unsigned readonly_reports;
 static char readonly_record[256];
 static char log_repair_record[256];
 static char writeback_record[256];
+static char fault_record[256]; /* fx-dosclose round 2: the last "[storage] write fault " record */
 static char writeback_progress_record[512];
 static char shutdown_record[256];
 static char busy_record[256];
@@ -54,6 +55,7 @@ void klog(const char *fmt, ...) {
     if (!strncmp(line,"[storage] readonly ",19)) { readonly_reports++; memcpy(readonly_record,line,sizeof(readonly_record)); }
     if (!strncmp(line,"[storage] log_repair ",21)) memcpy(log_repair_record,line,sizeof(log_repair_record));
     if (strstr(line,"failure stage=writeback")) memcpy(writeback_record,line,sizeof(writeback_record));
+    if (!strncmp(line,"[storage] write fault ",22)) snprintf(fault_record,sizeof(fault_record),"%s",line);
     if (!strncmp(line,"[storage] writeback ",20)) memcpy(writeback_progress_record,line,sizeof(line));
     if (blackbox_capture) { blackbox_capture(line,strlen(line));blackbox_capture("\n",1); }
     bootlog_capture(line,strlen(line)); bootlog_capture("\n",1);
@@ -444,8 +446,39 @@ static void log_tests(void) {
     OK(bootlog_shutdown()); bootlog_reset();
     printf("PASS boot log: SYSTEM/LOGS after gate, protected prefix/backfill/zero padding, runtime ring, bounded RAM, durable reopen/fresh qualified boot\n");
 }
+/* fx-dosclose round 2 (Windows 98 model, docs/design/fat-metadata-write-
+ * behind.md "Write faults after round 2"): a sector that never takes a write
+ * records the hard error in FAT[1] (Resource Kit ch. 10, wrkc10_1.htm: the
+ * error flag runs ScanDisk with a surface scan at the next start), is retried,
+ * then abandoned; the volume stays writable and its clean shutdown keeps the
+ * hard-error bit for the next start. */
+static void failure_survives(void) {
+    struct storage *s=start(); struct storage_volume *v=storage_volume(s,2); OK(storage_enable_write(s,2));
+    uint8_t buf[512]={0}; OK(cache_write(&s->cache,&v->io,2,buf));
+    media[0].fail_write=2; fault_record[0]=0;
+    CHECK(storage_writeback(s,fs_now_ms()+5001)==-FS_EIO);
+    CHECK(!v->fat.readonly && !(v->fat.ro_reasons&FAT_RO_WRITE_ERROR) && !cache_error(&s->cache,&v->io));
+    CHECK(strstr(fault_record,"drive=C ") && strstr(fault_record," faults=1 lost=0 hard_error=recorded scope=sector fallback=retry"));
+    OK(fake_raw_read(&media[0],v->fat.reserved,buf)); CHECK(!(fs_rd32(buf+4)&0x0c000000));   /* in use, hard error */
+    for (unsigned i=2;i<=4;i++) (void)storage_writeback(s,fs_now_ms()+5001u*i);
+    struct cache_fault_state st; OK(cache_fault_state(&s->cache,&v->io,&st));
+    if (!(st.marked && st.lost==1 && st.faults==CACHE_WRITE_ATTEMPTS && !st.retrying))
+        fprintf(stderr,"fx-dosclose round 2: fault state marked=%u lost=%u faults=%u retrying=%u (%s)\n",st.marked,st.lost,st.faults,st.retrying,fault_record);
+    CHECK(st.marked && st.lost==1 && st.faults==CACHE_WRITE_ATTEMPTS && !st.retrying);
+    CHECK(strstr(fault_record," lost=1 ") && strstr(fault_record,"fallback=lost"));
+    OK(vfs_mkdir(&table,"C:/AFTER",0)); OK(vfs_rmdir(&table,"C:/AFTER"));
+    vfs_table_destroy(&table); int e=storage_shutdown(s);
+    if (e) fprintf(stderr,"fx-dosclose round 2: storage_shutdown after the abandoned sector: %d\n",e);
+    CHECK(!e && !v->fat.mounted);
+    OK(fake_raw_read(&media[0],v->fat.reserved,buf)); CHECK((fs_rd32(buf+4)&0x0c000000)==0x08000000);   /* clean, hard error kept */
+    storage_destroy(s); reset();
+    puts("PASS fx-dosclose round 2 delayed write fault: FAT[1] hard error before the retry, volume writable, sector abandoned after 3 attempts, clean shutdown keeps the hard-error bit");
+}
 static void failure_tests(void) {
-    for(unsigned fault=0;fault<2;fault++) {
+    failure_survives();
+    /* No durable record possible (a flush that never succeeds): the error
+     * stays sticky and the volume is revoked, as before round 2. */
+    for(unsigned fault=1;fault<2;fault++) {
         struct storage *s=start(); struct storage_volume *v=storage_volume(s,2); OK(storage_enable_write(s,2));
         uint8_t buf[512]={0}; OK(cache_write(&s->cache,&v->io,2,buf));
         if(fault) media[0].fail_flush=true; else media[0].fail_write=2;
@@ -473,11 +506,19 @@ static void writeback_isolation(void) {
         OK(storage_enable_write(s,3));
         uint8_t data[512]={0};OK(cache_write(&s->cache,&bad->io,2,data));
         if (fault) media[2].fail_flush=true; else media[2].fail_write=2;
-        writeback_record[0]=0;
+        writeback_record[0]=0; fault_record[0]=0;
         CHECK(storage_writeback(s,fs_now_ms()+5001)==-FS_EIO);
-        CHECK(bad->fat.readonly && !s->writer_error);
-        CHECK(strstr(writeback_record,"drive=D disk=2 result=-5 scope=volume fallback=readonly"));
-        CHECK(cache_error(&s->cache,&bad->io)==-FS_EIO);
+        if (fault) {
+            CHECK(bad->fat.readonly && !s->writer_error);
+            CHECK(strstr(writeback_record,"drive=D disk=2 result=-5 scope=volume fallback=readonly"));
+            CHECK(cache_error(&s->cache,&bad->io)==-FS_EIO);
+        } else {
+            /* fx-dosclose round 2: a bad sector is recorded in FAT[1] and
+             * retried; the removable volume stays writable. */
+            CHECK(!bad->fat.readonly && !s->writer_error && !writeback_record[0]);
+            CHECK(strstr(fault_record,"drive=D disk=2 faults=1 lost=0 hard_error=recorded scope=sector fallback=retry"));
+            CHECK(!cache_error(&s->cache,&bad->io));
+        }
         OK(storage_enable_write(s,2));
         CHECK(!boot->fat.readonly && !cache_error(&s->cache,&boot->io));
         OK(vfs_mkdir(&table,"C:/HEALTHY",0));

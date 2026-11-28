@@ -664,8 +664,11 @@ int file_sync_locked(struct file_description *d)
     if (!vfs_identity_live(d->node->space->vfs,d->identity)) return -EIO;
     if (d->node->ro) return px_error(VFS_IO(d->node->space->vfs,fs_ro_sync(d->node->ro))); /* fx-bc-ntfsw */
     if (!d->node->volume) return -EINVAL;
-    return px_error(px_fat_transaction_locked ? px_fat_transaction_locked(d->node,d->node->parent,0,
-        (struct fat_transaction_args){.op=FAT_TX_COMMIT,.entry=&d->node->entry}) : VFS_IO(d->node->space->vfs,fat_commit(d->node->volume)));
+    int err=px_fat_transaction_locked ? px_fat_transaction_locked(d->node,d->node->parent,0,
+        (struct fat_transaction_args){.op=FAT_TX_COMMIT,.entry=&d->node->entry}) : VFS_IO(d->node->space->vfs,fat_commit(d->node->volume));
+    /* fx-dosclose round 2: fsync/FlushFileBuffers settled this description. */
+    vfs_description_committed_locked(d->node->space->vfs,&d->lock_description,d->node->volume,err);
+    return px_error(err);
 }
 int files_stdio(struct process *p)
 {

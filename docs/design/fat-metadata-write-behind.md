@@ -229,6 +229,9 @@ may interrupt a drain without discarding accepted data, pending frees or
 final device-flush debt. Report stable completion only after all applicable
 classes and final flush succeed. Physical errors stay sticky and revoke only
 the affected writable volume/device. No new panic or silent rollback promise.
+(Amended by [Write faults after round 2](#write-faults-after-round-2-fx-dosclose-round-2):
+a write fault the file system can record in FAT[1] is not sticky and does not
+revoke the volume; every other physical error keeps this rule.)
 
 ## Dirty volumes, recovery and removable media
 
@@ -506,6 +509,9 @@ Rules (implemented in `vfs.c`, `dos_storage_request.h`, `dos_file.c`,
    drained record still counts the error. Delete and rename of a file whose
    close reported the error are no longer refused as "in use"; on the failed
    volume they meet its recorded write error like any other change.
+   (Superseded for faults the volume can record by
+   [Write faults after round 2](#write-faults-after-round-2-fx-dosclose-round-2):
+   the volume stays writable.)
 
 Not changed, decision for the lead: fx-vcache's rule that a physical write
 error stays sticky and revokes the writable volume until it is remounted.
@@ -513,4 +519,120 @@ Windows 98 keeps a FAT volume writable after an I/O error and records it in
 FAT[1] for ScanDisk (HrdErrBitMask, Microsoft FAT specification; RK10d); MS-DOS
 discards the failed buffer after INT 24h (DOS2). Adopting that model changes
 the cache's error state, its checkpoint ordering guarantees and the FAT
-revocation, and is outside this amendment.
+revocation, and is outside this amendment. (Decided by the lead in round 2 of
+fx-dosclose: follow Windows 98; see the next section.)
+
+## Write faults after round 2 (fx-dosclose round 2)
+
+Amendment of 2026-11-28, [fx-dosclose](../directives/fx-dosclose.md) round 2,
+lead decision 1 (owner decision 2026-11-27: VCACHE as Windows 98). Evidence in
+[fx-dosclose](../validation/fx-dosclose.md#round-2-volume-survives-a-write-fault).
+It replaces fx-vcache's "a physical write error stays sticky and revokes the
+writable volume until it is remounted" for the faults a FAT volume can record.
+
+Sources (the licensed Resource Kit text is paraphrased, not copied):
+
+| ID | Source | Established behaviour |
+| --- | --- | --- |
+| RK10e | Windows 98 Resource Kit ch. 10, `wrkc10_1.htm`, opening section on the file system | Besides the improper-shutdown check, a disk read or write error met during normal Windows 98 operation sets a flag so that real-mode ScanDisk runs with a surface scan at the next start. Windows 98 keeps running; nothing says the volume becomes read-only. |
+| RK10f | Ch. 10, `wrkc10_6.htm`, "How Win.com Determines Improper Shutdown" / "Hard Sector Error" | VFAT clears the FAT[1] clean bit while it writes and sets it again on a proper exit; the hard-error bit is toggled for a hard sector error, and at startup ScanDisk runs with a surface scan. The two indications are separate. |
+| RK10g | Ch. 10, `wrkc10_5.htm`, "Using ScanDisk" | ScanDisk checks the physical surface of the drive (bad sectors); Thorough adds the surface check to the file-system check. The bad sector is ScanDisk's to handle at that start. |
+| MS7 | Microsoft FAT specification 1.03, FAT[1] | ClnShutBitMask (FAT16 0x8000, FAT32 0x08000000) and HrdErrBitMask (FAT16 0x4000, FAT32 0x04000000): a cleared HrdErr bit means the file system met a disk I/O error; FAT12 has no such bits. |
+| DOS2 | MS-DOS 4.0 `BUF.ASM` `CHECKFLUSH`/`BufWrite`, `DISK2.ASM` `DWRITE` (as in the round 1 table) | A failed buffer write is reported through INT 24h; after Fail the buffer is left free ("lost"): the data is dropped, the error is not kept for later operations, the volume stays usable. |
+| DDK2 | Windows 95 DDK: VCache services (`S352C.HTM`: `VCache_Register` registers a buffer discard function), "About Port Drivers" (`S2F85.HTM`: the port driver does adapter-level error recovery and logging) | The FSD owns its cache blocks through VCache; error recovery is the port driver's. No page documents how a failed lazy write is reported, retried or recorded. |
+
+Source limits: no source gives the number of retries of a failed lazy write,
+whether VFAT discards the data afterwards, or how Windows 98 bounds the
+delivery of a lazy-write failure to the program that wrote the data (round 2
+decision 3: the conservative report window of rule 6 stays). The attempt count
+and the retry delay below are CiukiOS policy, modelled on MS-DOS's report then
+discard (DOS2).
+
+Rules (`cache.c`, `cache.h`, `fat.c`, `mount.c`, `vfs.c`, `fdtable.c`,
+`dos_storage_request.h`):
+
+1. **Where it applies.** A physical FAT16/FAT32 volume made writable on the
+   storage service's cache (`block_cache.write_faults`, set by
+   `storage_setup`) registers its hard-error mark with the cache
+   (`cache_fault_mark`: the FAT[1] HrdErrBitMask of each FAT copy, at most
+   two). FAT12 (no bit), private logical DOS disks, volumes being prepared
+   (format, conversion) and caches outside the storage service keep the
+   sticky error and the revocation, unchanged; so do write protection,
+   quarantine, media change and any error other than `-FS_EIO`.
+2. **First failure: record before anything else.** A write or device flush
+   that fails with `-FS_EIO` on the current device leaves no sticky error: the
+   failed sectors stay dirty. Before any later write of the device the cache
+   makes the mark durable: a read-modify-write of each FAT[1] sector that
+   clears only the HrdErr bit, then a device flush; every cached image of
+   those sectors (and their phase copies) is patched so no later write-back
+   can set the bit again. When the mark itself fails with a device error, the
+   failure becomes sticky and the volume is revoked as before: no record could
+   carry it to ScanDisk.
+3. **Retry.** After a fault the device writes one sector per command and the
+   lazy writer waits one dirty age before the next attempt. Sectors are taken
+   in LBA order and a pass stops at the failing sector, so nothing behind it in
+   the same stage is written ahead of it.
+4. **Abandon.** A sector that fails its third write (`CACHE_WRITE_ATTEMPTS`)
+   once the mark is durable is given up: its pending image is dropped (the
+   disk keeps the old bytes, like MS-DOS's lost buffer), the device counts it
+   as lost and records the window of changes it may hold: accepted after the
+   durable frontier of the first loss and not after the latest loss
+   (`cache_completion` `fault`, `fault_low`, `fault_high`). A device flush that
+   keeps failing is treated the same way (the captured writes are of unknown
+   durability). The attempt count restarts for the next failing sector.
+   The abandoned image stays in the cache as a clean block; nothing keeps it
+   resident, so an evicted FAT or directory sector whose disk copy still reads
+   back may show its old bytes until the next start's ScanDisk (open decision
+   in the round 2 report: keep lost metadata resident, or revoke).
+5. **Explicit durability** (68h, 6Ch auto-commit, FlushFileBuffers, fsync,
+   FAT ordering checkpoints, drive flush, shutdown) retries at once instead of
+   waiting, finishes its frontier with the failed sectors abandoned and returns
+   the error to its caller (`cache_completion.recorded`). The FAT driver then
+   treats the frontier as complete (`publication_durable` advances, transaction
+   ordering proceeds) and does not revoke the volume. The committer's
+   description is settled: its close does not report the same loss again.
+6. **Owner report.** A close reports the loss to a description whose
+   unsettled changes, accepted in `[lazy_first, lazy_version]`, meet the loss
+   window; a later change of the same description (an FCB close stamp, a
+   timestamp publication) never hides an earlier lost change. DOS 3Eh, FCB and
+   IFS closes treat it as final (`dos_storage_close_final`: no Retry can bring
+   the sector back): handle retired, one INT 24h write fault, Fail only (round
+   1 rules 3 and 4). A successful commit leaves a loss recorded before it owed
+   to the close.
+7. **Volume record (no silent loss).** The HrdErr bit is durable from the first
+   failure. A clean shutdown sets the clean bit and keeps the HrdErr bit
+   (`set_clean_copy_durable`), so the next start sees `FAT_RO_IO_FLAG` and runs
+   ScanDisk Thorough (surface scan: unreadable clusters marked bad, readable
+   sectors moved) before the volume becomes writable; that repair sets the bit
+   again (RK10e-RK10g). A loss recorded during the final shutdown flush returns
+   the error and leaves the volume dirty as well. The storage writer's drained
+   record counts the device's losses, and the serial wire names each change:
+   `[storage] write fault drive=%c disk=%u faults=%u lost=%u
+   hard_error=recorded|pending scope=sector fallback=retry|lost`.
+8. **Drivers.** The rules need a per-request error. USB mass storage fails only
+   the command and keeps the medium (`usb_storage.c` fx-17, Linux sd model).
+   The parallel ATA driver (`ata.c` `failure`) and the native SATA driver
+   (`sata_native.c`) quarantine the whole channel after a failed data command,
+   so on those disks a bad sector still ends in quarantine, a failed mark and
+   the sticky revocation of rule 1. Changing that classification is a driver
+   decision outside this amendment (validation record, decisions).
+
+Write ordering restated:
+
+- **O1** Without a fault the fx-vcache stage order is unchanged: each phase
+  (retire, data, init, reclaim, directory, hint) is written and flushed before
+  the next starts; ordinary success still means cache acceptance.
+- **O2** After a fault, no write of the device is issued until the mark is
+  durable (the failing pass stops; the mark runs under the cache's batch
+  ownership, then its device flush).
+- **O3** A fault inside an ordered checkpoint keeps the checkpoint's phase
+  cursor (`barrier_pending`, `ordered_drain`): the next stage starts only after
+  the failed stage's sectors are written or abandoned and its device flush has
+  succeeded or been abandoned.
+- **O4** An abandoned sector can leave metadata the next start must repair; the
+  HrdErr and dirty indications guarantee that the repair (ScanDisk with surface
+  scan) runs before the volume is writable again. The power-cut suites with the
+  storage policy and the cuts during the mark show no cross-link and a
+  real-ScanDisk repair at every cut.
+
+Check counts of the gates (validation record, round 2): unchanged or higher.

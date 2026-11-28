@@ -3520,27 +3520,67 @@ static int lazy_state(struct vfs *v, struct fat_volume *vol, struct cache_comple
     return v->active ? VFS_IO(v,cache_completion(vol->cache,vol->dev,state)) :
                        cache_completion(vol->cache,vol->dev,state);
 }
+/* fx-dosclose round 2: the description's unsettled changes, accepted in
+ * [lazy_first, lazy_version], meet the device's recorded loss window
+ * (fault_low, fault_high]: one of them may be in an abandoned sector. A
+ * conservative test (the window spans every change accepted between the
+ * durable frontier of the first loss and the latest loss); an unknown count
+ * is at risk. */
+static bool lazy_lost(const struct vfs_description *d, const struct cache_completion *s) {
+    if (!s->fault || !d->lazy_version) return false;
+    return d->lazy_version==UINT64_MAX || (d->lazy_version>s->fault_low && d->lazy_first<=s->fault_high);
+}
+static void lazy_settle(struct vfs_description *d) { d->lazy_version=0; d->lazy_first=0; }
 void vfs_description_changed_locked(struct vfs *v, struct vfs_description *d, struct fat_volume *vol) {
     if (!lazy_tracked(d,vol)) return;
     struct cache_completion state={0};
     int e=lazy_state(v,vol,&state);
-    /* The count bounds every earlier change of this description too. An
-     * unknown frontier is at risk; a durable one (write-through, an explicit
-     * commit inside the change) covers all of them. */
-    if (e) d->lazy_version=UINT64_MAX;
-    else d->lazy_version=state.accepted>state.durable ? state.accepted : 0;
+    /* An unknown frontier is at risk, and stays so until it is settled. */
+    if (e || d->lazy_version==UINT64_MAX) { d->lazy_version=UINT64_MAX; return; }
+    uint64_t now=state.accepted>state.durable ? state.accepted : 0;
+    /* Earlier changes still at risk, or covered by a recorded loss: keep the
+     * oldest, extend the newest (round 2: an FCB close stamp after the loss
+     * must not hide the lost write before it). */
+    if (d->lazy_version && (d->lazy_version>state.durable || lazy_lost(d,&state))) {
+        if (now>d->lazy_version) d->lazy_version=now;
+        return;
+    }
+    /* Every earlier change is durable and outside any loss: the count bounds
+     * this change alone; a durable one (write-through, an explicit commit
+     * inside the change) leaves nothing at risk. */
+    d->lazy_version=now; d->lazy_first=now;
 }
 int vfs_description_delayed_locked(struct vfs *v, struct vfs_description *d, struct fat_volume *vol) {
     if (!d || !d->lazy_version) return 0;
-    if (!lazy_tracked(d,vol)) { d->lazy_version=0; return 0; }
+    if (!lazy_tracked(d,vol)) { lazy_settle(d); return 0; }
     struct cache_completion state={0};
     int e=lazy_state(v,vol,&state);
     /* A busy or cancelled query decides nothing: report it, keep the debt. */
     if (e && e!=-FS_EIO) return e;
     int error=e ? e : state.error;
-    if (d->lazy_version!=UINT64_MAX && d->lazy_version<=state.durable) { d->lazy_version=0; return 0; }
+    /* fx-dosclose round 2: the device survived its write fault (Windows 98
+     * model); an abandoned sector is reported to the descriptions whose
+     * change it may hold (lazy_lost). Checked before the durable frontier,
+     * which the finished checkpoint advanced past the lost sector. */
+    if (!error && lazy_lost(d,&state)) { lazy_settle(d); return state.fault; }
+    if (d->lazy_version!=UINT64_MAX && d->lazy_version<=state.durable) { lazy_settle(d); return 0; }
     if (!error) return 0;              /* still owed to the lazy writer, no failure */
-    d->lazy_version=0; return error;   /* reported once, to this description */
+    lazy_settle(d); return error;      /* reported once, to this description */
+}
+/* fx-dosclose round 2: an explicit commit (68h, FlushFileBuffers, fsync)
+ * settles this description's changes. On success they are durable, unless a
+ * loss recorded before the commit covers one of them: that stays owed to the
+ * close. When the commit itself returned the abandoned write of a surviving
+ * device, the loss has been reported to this caller, as MS-DOS's failed
+ * buffer is gone after the commit's INT 24h Fail, so the close does not
+ * report it again. */
+void vfs_description_committed_locked(struct vfs *v, struct vfs_description *d, struct fat_volume *vol, int e) {
+    if (!d || !d->lazy_version || !lazy_tracked(d,vol)) return;
+    if (e && !fs_error_device(e)) return;
+    struct cache_completion state={0};
+    if (lazy_state(v,vol,&state) || state.error) return;
+    if (!e) { if (!lazy_lost(d,&state)) lazy_settle(d); return; }
+    if (lazy_lost(d,&state)) lazy_settle(d);
 }
 int vfs_delayed_error(struct vfs_table *t, int h) {
     int e=handle_lock(t,h); if (e) return e;
@@ -3826,7 +3866,10 @@ int vfs_commit(struct vfs_table *t, int h) {
     int handled=0,net=vn_handle(t,h,2,0,0,0,0,0,&handled); if(handled) return net;
     int admission=handle_lock(t,h); if (admission) return admission; operation_tag(t->vfs,"commit"); struct vfs_description *d=get(t,h);
     int e=!d ? -FS_EBADF : (d->node->generation!=t->vfs->generation[d->node->drive] || !vfs_identity_live(t->vfs,d->node->identity)) ? -FS_EIO : d->node->ro ? ro_handle(t->vfs,d->node) : finish_shrink_locked(t,d);
-    if (!e && !d->node->ro) e=vfs_fat_transaction_locked(t->vfs,d->node->volume,(struct fat_transaction_args){.op=FAT_TX_COMMIT});
+    if (!e && !d->node->ro) {
+        e=vfs_fat_transaction_locked(t->vfs,d->node->volume,(struct fat_transaction_args){.op=FAT_TX_COMMIT});
+        vfs_description_committed_locked(t->vfs,d,d->node->volume,e);
+    }
     else if (!e) e=VFS_IO(t->vfs,fs_ro_sync(d->node->ro)); /* fx-bc-ntfsw: no-op when read-only */
     vfs_unlock(t->vfs); return e;
 }

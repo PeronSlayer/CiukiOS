@@ -1,0 +1,274 @@
+{
+ "schema_version": 1,
+ "image": "full",
+ "host_tests": true,
+ "cases": [
+  {
+   "id": "candidate-dosclose-lost-write",
+   "kind": "acceptance",
+   "probe": "acceptance",
+   "profile": "qemu-t23",
+   "item": 3,
+   "title": "A DOS program's lazy write to a USB stick sector that never takes a write: one write fault at its close, the stick stays writable",
+   "timeout": 1200,
+   "expected": {
+    "evidence_kind": "acceptance"
+   },
+   "note": "Candidate only (fx-dosclose round 2). The lead runs this separate suite. The runner arms a blkdebug write fault (scripts/test/fault_arm.py: QMP blockdev-add + blockdev-reopen) on the first data sector of F00000.TXT of the generated USB stick when the DOS Box's vm-create line appears, so the boot and the mount write nothing that fails. TYPE CON >> E:\\F00000.TXT keeps the file open (FreeCOM cmd/type.c writes each line to handle 1): the appended line reaches VCACHE, the lazy writer records the hard error in FAT[1], retries and abandons the sector, then Ctrl+Z ends TYPE and COMMAND's close of the redirection (2F/1106h) reports one write fault (59h=29, INT 24h Fail only). Delete and rename on the same stick then succeed. Unverified on QEMU: the DOS Box E: write policy for a present stick and the FreeCOM INT 24h prompt key; adjust the steps on the first run.",
+   "fixtures": [
+    {
+     "generator": "mkfs.fat",
+     "fat_type": 16,
+     "seed": 1,
+     "transport": "usb",
+     "files": 2
+    }
+   ],
+   "fault": {
+    "layer": "host-block-backend",
+    "target": "usb",
+    "arm": {
+     "after": "^\\[launch-stage\\] name=dosbox pid=\\d+ stage=vm-create window=DosClose$"
+    },
+    "iotype": "write",
+    "errno": 5,
+    "once": false,
+    "file": "F00000.TXT"
+   },
+   "forbid": [
+    "^\\[storage\\] failure stage=writeback .*fallback=readonly",
+    "^\\[launch\\] name=dosbox pid=\\d+ error="
+   ],
+   "steps": [
+    {
+     "template": "boot",
+     "prefix": "b1",
+     "check": "boot",
+     "settle": 15
+    },
+    {
+     "name": "stick",
+     "check": "boot",
+     "required": false,
+     "since": "boot",
+     "timeout": 120,
+     "wait": "^\\[storage\\] removable drive=(?P<usb>[A-Z]) mode=rw ",
+     "note": "the generated stick mounted writable (mount.c removable record); evidence only"
+    },
+    {
+     "name": "dos-run",
+     "check": "dosclose",
+     "actions": [
+      {
+       "keys": "meta_l+r"
+      }
+     ],
+     "screen_settle": {
+      "changed": true,
+      "stable": 1.5,
+      "timeout": 30,
+      "small_px": 16384
+     },
+     "note": "Win+R opens Run"
+    },
+    {
+     "name": "dos-type",
+     "check": "dosclose",
+     "actions": [
+      {
+       "text": "dosbox --name=DosClose"
+      },
+      {
+       "keys": "ret"
+      }
+     ]
+    },
+    {
+     "name": "dos-vm",
+     "check": "dosclose",
+     "timeout": 240,
+     "wait": [
+      "^\\[launch-stage\\] name=dosbox pid=(?P<dos_pid>\\d+) stage=vm-create window=DosClose$",
+      "^\\[dosvm-window\\] video vm=\\d+ gen=\\d+ vbe=[0-9a-f]+ width=\\d+ height=\\d+ text=[01]$"
+     ],
+     "note": "the runner arms the fault at the first of these lines"
+    },
+    {
+     "name": "dos-focus",
+     "check": "dosclose",
+     "since": "boot",
+     "timeout": 60,
+     "settle": 5,
+     "wait": "^\\[user \\d+\\] \\[desktop\\] focus pid=<<dos_pid>> window=\\d+ "
+    },
+    {
+     "name": "append",
+     "check": "dosclose",
+     "actions": [
+      {
+       "text": "TYPE CON >> E:\\F00000.TXT"
+      },
+      {
+       "keys": "ret"
+      },
+      {
+       "sleep": 2
+      },
+      {
+       "text": "lost by the lazy writer"
+      },
+      {
+       "keys": "ret"
+      },
+      {
+       "sleep": 1
+      }
+     ],
+     "note": "the line is written to the open file; its sector is the armed one"
+    },
+    {
+     "name": "recorded",
+     "check": "dosclose",
+     "timeout": 120,
+     "wait": "^\\[storage\\] write fault drive=[A-Z] disk=\\d+ faults=1 lost=0 hard_error=recorded scope=sector fallback=retry$",
+     "note": "first failure: FAT[1] hard-error bit durable before any retry"
+    },
+    {
+     "name": "lost",
+     "check": "dosclose",
+     "timeout": 180,
+     "wait": "^\\[storage\\] write fault drive=[A-Z] disk=\\d+ faults=\\d+ lost=1 hard_error=recorded scope=sector fallback=lost$",
+     "note": "the sector is abandoned after its last attempt (cache.c CACHE_WRITE_ATTEMPTS)"
+    },
+    {
+     "name": "close",
+     "check": "dosclose",
+     "actions": [
+      {
+       "keys": "ctrl+z"
+      },
+      {
+       "keys": "ret"
+      },
+      {
+       "sleep": 2
+      }
+     ],
+     "note": "TYPE ends; COMMAND closes the redirection: the owner's close"
+    },
+    {
+     "name": "close-fault",
+     "check": "dosclose",
+     "timeout": 60,
+     "wait": "^\\[dosvm\\] ifs-fail fn=1106 err=-?\\d+ name=\\S* dos=29 vm=\\d+ generation=\\d+$",
+     "note": "one write fault (29) reported to the owner, handle already retired"
+    },
+    {
+     "name": "fail-key",
+     "check": "dosclose",
+     "actions": [
+      {
+       "keys": "f"
+      },
+      {
+       "sleep": 2
+      }
+     ],
+     "note": "Fail at COMMAND's critical-error prompt (Retry is not offered: AH=09h)"
+    },
+    {
+     "name": "mutate",
+     "check": "dosclose",
+     "actions": [
+      {
+       "text": "DEL E:\\F00000.TXT"
+      },
+      {
+       "keys": "ret"
+      },
+      {
+       "sleep": 2
+      },
+      {
+       "text": "REN E:\\F00001.TXT KEPT.TXT"
+      },
+      {
+       "keys": "ret"
+      },
+      {
+       "sleep": 2
+      },
+      {
+       "text": "ECHO written after the fault> E:\\AFTER.TXT"
+      },
+      {
+       "keys": "ret"
+      },
+      {
+       "sleep": 3
+      }
+     ],
+     "note": "the stick stays writable: delete, rename and a new file"
+    },
+    {
+     "name": "exit",
+     "check": "dosclose",
+     "actions": [
+      {
+       "text": "EXIT"
+      },
+      {
+       "keys": "ret"
+      }
+     ]
+    },
+    {
+     "name": "dos-cleanup",
+     "check": "dosclose",
+     "timeout": 120,
+     "wait": "^\\[dosvm\\] lifecycle stage=cleanup vm=\\d+ generation=\\d+ result=0 "
+    },
+    {
+     "name": "desktop",
+     "check": "dosclose",
+     "settle": 3,
+     "dismiss_low_resources": "dos-cleanup",
+     "screen": {
+      "geometry": [
+       1024,
+       768
+      ],
+      "desktop": true
+     }
+    }
+   ],
+   "assertions": [
+    {
+     "name": "one-close-fault",
+     "check": "dosclose",
+     "from": "append",
+     "to": "desktop",
+     "pattern": "^\\[dosvm\\] ifs-fail fn=1106 ",
+     "min": 1,
+     "max": 1
+    },
+    {
+     "name": "no-mutation-fault",
+     "check": "dosclose",
+     "from": "fail-key",
+     "to": "desktop",
+     "pattern": "^\\[dosvm\\] ifs-fail fn=11(?:11|13|16|17) ",
+     "max": 0
+    },
+    {
+     "name": "no-revocation",
+     "check": "dosclose",
+     "from": "boot",
+     "to": "desktop",
+     "pattern": "^\\[storage\\] readonly reason=(?:write_error|device_quarantined) ",
+     "max": 0
+    }
+   ]
+  }
+ ]
+}

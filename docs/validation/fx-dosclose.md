@@ -119,3 +119,82 @@ and the FAT[1] in-use mark stay (ScanDisk at the next start).
 | `close_save_backend` pass 6 (Win32/native) | FAIL: flushed file's `CloseHandle` 1117 | PASS |
 
 Exact commands and the regression suites are in the report.
+
+## Round 2: volume survives a write fault
+
+Lead decisions of 2026-11-27 23:55 (directive, round 2): follow Windows 98 for
+the volume after a lazy-write error (decision 1), one INT 24h with Fail only at
+close (decision 2, unchanged), the conservative report window kept (decision
+3). Implementation 2026-11-28 (workstation `date` checked). Rules:
+[Write faults after round 2](../design/fat-metadata-write-behind.md#write-faults-after-round-2-fx-dosclose-round-2).
+
+### Sources (round 2)
+
+- Windows 98 Resource Kit (owner's extraction, read-only, paraphrased): ch. 10
+  `wrkc10_1.htm` (a disk read/write error during normal operation sets the
+  flag for real-mode ScanDisk with a surface scan at the next start; the
+  system keeps running), `wrkc10_6.htm` "Hard Sector Error" (the FAT[1]
+  hard-error bit; ScanDisk with a surface test at startup; separate from the
+  clean-shutdown bit), `wrkc10_5.htm` "Using ScanDisk" (Thorough checks the
+  physical surface for bad sectors).
+- Microsoft FAT specification 1.03, FAT[1] ClnShutBitMask/HrdErrBitMask
+  (already in the design table MS7).
+- MS-DOS 4.0 `BUF.ASM`/`DISK2.ASM` (round 1 list): a failed buffer is reported
+  once and left free (lost); no sticky error.
+- Windows 95 DDK (https://techshelps.github.io/MSDN/WIN95DDK/HTML/S352C.HTM,
+  VCache services: `VCache_Register` registers a buffer discard function;
+  https://techshelps.github.io/MSDN/WIN95DDK/HTML/S2F85.HTM, "About Port
+  Drivers": adapter-level error recovery and logging belong to the port
+  driver; https://techshelps.github.io/MSDN/WIN95DDK/HTML/S2F56.HTM and
+  https://techshelps.github.io/MSDN/DNWIN95/HTML/S678E.HTM, IOS and the block
+  I/O subsystem: no retry or lazy-write error statement). Read 2026-11-28.
+- QEMU, for the runner feature: "block: Allow changing bs->file on reopen"
+  (Alberto Garcia, pulled by Kevin Wolf 2021-06-30,
+  https://lore.kernel.org/all/20210630160206.276439-15-kwolf@redhat.com/,
+  with iotest 245 inserting a filter between a format node and its file node
+  by `blockdev-reopen`); "blkdebug: Add @iotype error option" (QEMU 4.1,
+  https://patchew.org/QEMU/20190410205715.2209-1-mreitz@redhat.com/20190410205715.2209-4-mreitz@redhat.com).
+
+Not found: the retry count of a failed VCACHE/VFAT lazy write, whether its data
+is discarded, and how Windows 98 bounds the delivery of the failure to programs
+(decision 3: the report window stays conservative; the design says so).
+
+### Device drivers checked
+
+| Driver | Failed data command | Round-2 path reachable |
+| --- | --- | --- |
+| USB mass storage (`usb_storage.c` 752-768, fx-17) | CHECK CONDITION with sense: the request fails with `-FS_EIO`, the medium stays mounted (Linux sd model) | yes |
+| Parallel ATA (`ata.c` 326-345 `failure`) | the whole channel is stopped and both devices quarantined after any issued failure (a DMA failure first retries once by PIO, `ata.c` 296-323) | no: quarantine, the mark cannot be written, sticky revocation |
+| Native SATA (`sata_native.c` 270-280) | a failed write quarantines the port and stops the channel | no |
+| Host fixtures (`fake.c`, `dos_file_api_test.c`, close-save backend) | per request | yes (host evidence below) |
+
+### Host evidence (round 2)
+
+"Before" = the same new tests compiled against HEAD `5e7e2869c` (round 1) sources exported read-only.
+
+| Test | Before (round 1 sources) | After |
+| --- | --- | --- |
+| `dos_file_api_test --dosclose-unrelated` / `--dosclose-owner` (write-fault policy, one data sector never takes a write) | FAIL: `DEL` (41h) of the owner's file raises INT 24h, volume read-only | PASS: owner close reported once, delete/rename from DOS (41h/56h) and native succeed, FAT[1] clean and hard-error bits clear in both copies |
+| `dos_file_api_test --dosclose-ifs-unrelated` / `--dosclose-ifs-owner` | FAIL: IFS 1113h delete error 29 with INT 24h, volume read-only | PASS: IFS delete and native rename succeed |
+| `close_save_backend` pass 7 (Win32/native, write-fault policy) | FAIL: DeleteFile path of the owner's file -5 (EIO) | PASS: CloseHandle 1117 once for the owner, unrelated closes clean, DeleteFile/MoveFile paths succeed, volume writable, sector lost=1 |
+| `test_vcache` round 2 groups (FAT12/16/32) | new cache API (not buildable on round 1) | PASS, checks=246: transient fault (mark durable before the retry, no owner report), persistent fault (3 attempts, mark before the frontier goes on, old bytes kept, owner told once, drained errors=1), explicit commit, 16 cuts during the mark per FAT16/FAT32 (no cross-link, real ScanDisk repair), FAT12 and failing-flush keep the revocation; next start runs ScanDisk Thorough |
+| `test_storage` `failure_survives` | (round 1 expected revocation) | PASS: FAT[1] hard error before the retry, volume writable, sector abandoned, clean shutdown keeps the hard-error bit |
+
+Gate counts (same harnesses as fx-vcache/round 1, unchanged or higher):
+
+| Gate | Round 1 | Round 2 |
+| --- | --- | --- |
+| STORAGE NAMESPACE checks | 2169 | 2169 |
+| STORAGE checks | 5073 | 5107 |
+| LOG RECOVERY checks | 11200 | 11200 |
+| POWER CUT checks | 4941814 | 4941814 |
+| storage-transition PASS lines | 119 | 120 |
+| VCACHE cuts FAT12/16/32 (default policy) | 264/176/184 | 264/176/184 |
+| VCACHE cuts FAT12/16/32 (storage write-fault policy) | n/a | 264/176/184 |
+| Cuts during the hard-error mark FAT16/FAT32 | n/a | 16/16 |
+
+The canonical `writeback` group's CPU-time bound (mean ≤ 1 ms per 64 KiB append)
+failed once with the host at load 18-19 from other lanes; under that load the
+round 1 sources measured 997 µs and 1248 µs, this tree 926 µs and 1190 µs; at
+load 10.8 this tree passed with 716 µs (round 1 record: 684 µs). Exact commands
+and logs: `build/codex/dosclose-report.md`, Round 2.

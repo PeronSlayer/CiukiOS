@@ -322,6 +322,7 @@ class Kernel32Files(unittest.TestCase):
             self.assertIn('PASS VCACHE native/Win32 delayed close errors:',result.stdout)
             self.assertIn('PASS fx-vcachefix process end:',result.stdout)   # B6 acc-installer-cab-sfx/iexpress
             self.assertIn('PASS fx-dosclose Win32/native:',result.stdout)   # one failed lazy write, owner-only report
+            self.assertIn('PASS fx-dosclose round 2 Win32/native:',result.stdout)   # volume survives: DeleteFile/MoveFile succeed
             print(result.stdout,end='')
 
     def test_drive_service_on_real_vfs(self):
