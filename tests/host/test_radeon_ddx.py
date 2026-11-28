@@ -526,6 +526,33 @@ class RadeonDdxTests(unittest.TestCase):
             # composition's two event handler definitions.
             expected -= {'xf86ForceHWCursor', 'radeon_dri2_frame_event_handler', 'radeon_dri2_flip_event_handler'}
             self.assertEqual(missing, expected)
+            # fx-r300 continuation 18 (f7-family-radeon-r300.md 21.29): RADEON.CKM's port recipe is
+            # this composition; module_port_object links it against the kernel's one server
+            # (imported names) with the transport imports resolved inside the module.
+            production = runpy.run_path(str(VIDEO / 'radeon2d/build.py'))
+            self.assertEqual(set(production['MODULE_IMPORTS']), missing)
+            self.assertEqual([Path(s) for s in production['sources']()], [Path(s) for s in RECIPE['sources'](kms=True)])
+            self.assertEqual(production['flags'](4096), RECIPE['flags'](4096, kms=True))
+            server_names = RECIPE['XDDX']['server_globals'](self._server_objects(True))
+            port = RECIPE['XDDX']['link_ports'](run, [], [(driver_objects, production['EXPORTS'])],
+                out / 'radeon2d_ddxport.o', allowed=set(RECIPE['XDDX']['ALLOWED_UNDEFINED']) | missing,
+                imported=server_names)
+            port_listing = run(['llvm-nm', '--defined-only', '--extern-only', port], capture_output=True, text=True).stdout
+            self.assertEqual({line.split()[-1] for line in port_listing.splitlines()},
+                             {'ciuki_radeon_kms_activate', 'ciuki_radeon_kms_deactivate', 'ciuki_radeon_kms_idle',
+                              'ciuki_radeon_kms_scanout', 'ciuki_radeon_kms_driver'})
+            port_undefined = {line.split()[-1] for line in run(['llvm-nm', '-u', port], capture_output=True,
+                                                                  text=True).stdout.splitlines()}
+            self.assertLessEqual(port_undefined, server_names | set(RECIPE['XDDX']['ALLOWED_UNDEFINED']) | missing)
+            self.assertLessEqual(missing, port_undefined)
+            self.assertEqual(build['audit_disassembly'](run(['llvm-objdump', '-d', '--no-show-raw-insn', port],
+                             capture_output=True, text=True).stdout, {}), [])
+            fields = run(['llvm-size', port], capture_output=True, text=True).stdout.splitlines()[-1].split()
+            module_port = dict(zip(('text', 'data', 'bss'), map(int, fields[:3])))
+            module_port['server_imports'] = len(port_undefined & server_names)
+            (ROOT / 'build/codex/radeon-kms-module-port-size.json').write_text(json.dumps(module_port, indent=2) + '\n')
+            print('RADEON.CKM port (radeon2d/build.py): exports ciuki_radeon_kms_*, transport imports inside the '
+                  'module, server imported, no FPU/SIMD; size', json.dumps(module_port))
         else:
             self.assertEqual(missing, unified_missing | (conditional if dri1 else set()))
         self.assertNotIn('ioctl', needed)  # always the private DRM provider, never a host syscall
@@ -584,8 +611,10 @@ class RadeonDdxTests(unittest.TestCase):
         print('one server / four native ports: PASS; target sizes', json.dumps(sizes))
         print('raw nm: no duplicate strong definitions before localization; nm + real link: all six DDX ports, no external collisions')
         exports = 'copy + inventory exports' if kms else 'only inventory export'
+        # Continuation 18: the KMS profile is RADEON.CKM's port; the display owner's call is design 21.29.
+        state = 'RADEON.CKM port linked, owner call pending (design 21.29)' if kms else 'lifecycle not admitted'
         print(f'Radeon {profile.upper()}: {len(objects)} target objects, no FPU/SIMD; {exports}; '
-              f'{len(missing)} imports beyond kernel C; lifecycle not admitted')
+              f'{len(missing)} imports beyond kernel C; {state}')
 
 
 if __name__ == '__main__':

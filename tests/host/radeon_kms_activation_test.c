@@ -29,6 +29,8 @@
 
 typedef int (*rk_activation_scanout_fn)(void *ctx, unsigned x, unsigned y, uint32_t *pixel);
 int rk_ddx_activation(unsigned device, rk_activation_scanout_fn scanout, void *ctx);
+/* tests/host/radeon_kms_ddx_ops_test.c (kernel headers; same composition). */
+int rk_ddx_accel_ops(struct xddx *p, unsigned device, rk_activation_scanout_fn scanout, void *ctx);
 
 static unsigned long live;
 static unsigned forbidden;
@@ -186,6 +188,11 @@ int rk_ddx_activation(unsigned device, rk_activation_scanout_fn scanout, void *c
     ACT_CHECK(!xddx_fill(p, 600, 440, 40, 40, 0x00123456u) && !xddx_sync(p) && xddx_dispatch(p) >= 0);
     ACT_CHECK(!scanout(ctx, 639, 479, &shown) && (shown & 0xffffffu) == 0x00123456u);
     ACT_CHECK(!scanout(ctx, 599, 479, &shown) && !(shown & 0xffffffu));
+    /* Continuation 18 (design 21.29): RADEON.CKM's display-owner accel_ops
+     * (radeon2d/kms_ddx.c) on this server. */
+    int ops = rk_ddx_accel_ops(p, device, scanout, ctx);
+    if (ops) fprintf(stderr, "activation (%04x): accel ops failed at line %d\n", device, ops);
+    ACT_CHECK(!ops);
 
     /* A second activation while this server lives is refused. */
     struct xddx *second = NULL;

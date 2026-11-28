@@ -3495,3 +3495,177 @@ Decision 1 for the lead: confirm that the activated ATI KMS driver replaces
 radeon2d's native 2D owner on R300/R4xx whenever RADEON.CKM's KMS module is
 selected (the round-12 rule implies it; it moves 2D acceleration of these
 boards from radeon2d's engine code to ATI's EXA on the module).
+
+### 21.29 Continuation 18: RADEON.CKM's KMS port, the provider owner and the owner's accel_ops
+
+Lead decisions of 2026-11-28 16:55 applied: (1) the ATI KMS driver is the
+2D owner on R300/R4xx whenever RADEON.CKM's KMS path is selected (driver
+rule 3: the complete upstream DDX + DRM replace radeon2d there; radeon2d
+stays for the boards KMS does not drive); (2) no fixed size budget for
+RADEON.CKM, which loads only on Radeon boards; its size is recorded in the
+module inventory below.
+
+**Implemented (host-proved).**
+
+1. **Module recipe.** `src/kernel/drivers/video/radeon2d/build.py` is the
+   module-recipe interface `module_port_object` reads: `sources()`,
+   `flags()`, `includes()` are exactly `ddx_build.py`'s KMS composition
+   (`sources(kms=True)`), `EXPORTS = "ciuki_radeon_kms_*"`. RADEON.CKM's
+   `MODULES` entry gains `"recipes": ["drivers/video/radeon2d/build.py"]`.
+   A recipe may now name `MODULE_IMPORTS`: names another object of the same
+   module defines. `module_port_object` allows them undefined in the port
+   object, and the module link resolves them. For RADEON.CKM these are the
+   eleven `radeon_kms_ddx_*` transport operations of the staged
+   `radeon_kms` object (`ddx_transport.h`), never kernel imports. The port
+   imports the kernel's one X server (305 names) and exports
+   `ciuki_radeon_kms_activate`, `_deactivate`, `_idle`, `_scanout` and
+   `_driver`.
+   **Module inventory (decision 2):** the port object adds text 959,272,
+   data 37,432 and bss 1,884 bytes (`radeon-kms-module-port-size.json`,
+   `test_radeon_ddx.py` KMS target, kernel CFLAGS, 4 KiB frames, no FPU/SIMD).
+   That is about 235 RO pages on top of the 113 RO pages
+   `docs/validation/fx-kmod-k2.md` measured for RADEON.CKM, so about 350
+   pages, which makes RADEON.CKM the largest display module (SIS.CKM was
+   129). The KM6 band guard (largest display + largest audio + two
+   largest NIC + largest add-in ≤ 1,024 pages, `kmod_build.band_guard`)
+   leaves about 670 pages for the other terms. The canonical build checks
+   it and fails if it is exceeded. Its `kmod_build.report` gives the exact
+   figure for the image.
+2. **Activation helpers** (`ciuki/radeon_kms_activation.c`, KMS
+   composition):
+   - `ciuki_radeon_kms_idle(x)` is upstream's CPU-access precondition
+     (`RADEONPrepareAccess_CS`, `radeon_exa.c:355-359`):
+     `radeon_cs_flush_indirect`, then `radeon_bo_wait` on the front (the
+     wait libdrm's `bo_map` performs; `radeon_dri2.c:484` throttles the
+     same way).
+   - `ciuki_radeon_kms_scanout(x, out)` gives the DRM file ATI opened, the
+     framebuffer `drmmode_set_desired_modes` attached and the first enabled
+     CRTC scanning it (`drmmode_crtc->mode_crtc->crtc_id`), plus the
+     front's layout. These are what `radeon_kms_ddx_front_acquire` takes.
+3. **The owner's accel_ops** (`radeon2d/kms_ddx.c`, a RADEON.CKM source),
+   the rage128 `ddx.c` pattern on the shared server's entry points:
+   - `fill_rect`/`copy_rect` go through `xddx_fill`/`xddx_copy` (EXA
+     `RADEONPrepareSolid/Solid`, `RADEONPrepareCopy/Copy`) and complete
+     with `ciuki_radeon_kms_idle`. The KMS `WaitMarker` returns at once
+     (`RADEONSync`), so this keeps the legacy accel contract ("success
+     proves completion").
+   - `pattern_rect` is -EOPNOTSUPP: EXA 1.7.7 has no mono 8x8 hook, and
+     nothing is submitted.
+   - The cursor is the 32x32 accel cursor as X's CurrentCursor: ARGB plus
+     the mono bitmaps for `xddx_cursor_set` (drmmode's CRTC cursor through
+     `xf86_cursors_init`), with the accel contract's visibility kept.
+   - `dpms` is the server's DPMSSet.
+   - `power` is LeaveVT/EnterVT, as X.Org 1.7.7 `xf86PM.c` does for a
+     driver without PMEvent.
+   - `stop` makes the engine idle and hides the cursor. The VT and the
+     server stay for the worker's deactivation.
+   - A server fault or timeout quarantines the ops.
+4. **The provider owner** (`radeon_kms/provider.c`, staged with the
+   module):
+   - The module is the display's KMS provider: `kms_provider`, heap
+     `[0, VRAM size)` (device.c refuses anything else), CRTCs and CP for
+     the whole load. There is no 2D save/restore and no per-CS presenter
+     section, as in Linux, where radeon.ko owns the chip from probe to
+     remove.
+   - Load checks the identity and the family's microcode, binds the port
+     and runs `radeon_kms_load`. A board without acceleration is unloaded
+     again (-19).
+   - Unload refuses with -16 while a DRM file or front lease is live.
+     Otherwise it runs `radeon_kms_unload`, unbinds, then turns bus
+     mastering off and reads it back.
+   - The BIOS scratch words that the load changes
+     (`radeon_combios_initialize_bios_scratch_regs`: DRV_LOADED, display
+     switching off) go back through the module's own D9 restore in
+     `device.c`, as Linux's suspend/resume pair does
+     (`radeon_device.c:1614, 1694`; `radeon_atombios.c:4101-4127`). The
+     test checks them after unload. A first draft of the provider also
+     saved and restored them itself; the deliberate control
+     (`provider-no-scratch`) showed that copy was redundant, so it was
+     removed.
+   - The guest owner's binding excludes it (`radeon_kms_bind` -16).
+   - A fault makes it LOST: the caller's quarantine hook runs, and unload
+     only goes through a mapping the caller still vouches for.
+
+**Host evidence:**
+- `test_radeon_kms.py` display tier, all 7 boards:
+  - `radeon_kms_ddx_ops_test.c` runs on the activated server: fills, a
+    plain and an overlapping copy, refusals, the CRTC cursor, DPMS, the
+    power pair, stop;
+  - `test_provider_owner` covers provider load, a live-file refusal,
+    ATI's activation and the accel ops on the provider, unload, scratch
+    back, bus mastering off, the guest exclusion and the identity
+    refusals.
+- `test_radeon_ddx.py` KMS target: the production recipe's port link.
+- `test_xddx.py`: `module_port_object` for every module recipe, now
+  including RADEON.CKM.
+
+**Not yet the production call.** Nothing calls `radeon2d_kms_ops_start` or
+`radeon_kms_provider_load` in the kernel yet. Analysing the call showed two
+shared-core prerequisites that design 21.28 did not name:
+
+- (P1) **The presenter over a native publication.** `fbdev_native_publish`
+  keeps every legacy writer withdrawn (21.20: no console or device
+  pointer). After publication the desktop, the console and DOS windows
+  have nothing to draw into; 21.28's "the presenter moves through the
+  delegated publication" has no fbdev implementation.
+  - Recommended design, from two existing precedents: the writers draw
+    into a kernel RAM shadow, and a display task presents the damage into
+    the real front inside `fbdev_native_access` (scoped CPU access under
+    the BO reservation, fences checked).
+    - Precedent 1: fbdev's windowed frame buffer (fx-vesaddx, `fbdev.c`
+      "windowed (banked) frame buffer": the writers draw into a RAM
+      shadow; `window_round` presents it about 30 times a second).
+    - Precedent 2: ATI 6.14.6's own KMS ShadowFB (`radeon_kms.c:174-180,
+      286-293, 982-999`: `fbScreenInit` on a calloc'd shadow and
+      `shadowUpdatePackedWeak` into the front BO).
+  - The accel_ops of item 3 would then serve the presenter's queued
+    commands (`write_rect` through `xddx_image`, EXA `UploadToScreen`)
+    instead of drawing behind the shadow.
+- (P2) **The display service's transaction.** Activation must run inside
+  a stopped mode change (`fbdev_change_begin` stops radeon2d's native
+  owner and releases its claims). The hand-back to firmware (VBE mode set,
+  DOS, power) must run:
+  1. deactivation (`ciuki_radeon_kms_deactivate`);
+  2. front release;
+  3. `radeon_kms_provider_unload`;
+  4. `fbdev_aperture_quiesce` with the provider's stopped proof;
+  5. the firmware broker's mode set;
+  6. `fbdev_aperture_restore`.
+
+  `core/display.c` runs every change today, and none of these steps has a
+  caller there.
+
+**The worker sequence**, a RADEON.CKM file once P1 and P2 are decided.
+Every step undoes the previous ones on failure, and radeon2d's native
+owner, or VESA with D7 quarantine, keeps the display.
+1. `fbdev_change_begin`.
+2. Claim BAR2 and map it (the provider host's register window).
+3. `fbdev_change_take_aperture(BAR0, VRAM)`, then activate the lease.
+4. `radeon_kms_provider_load` (io_map/io_query: kms_host.c's freeable
+   ioremap with the applied-type record).
+5. `ciuki_radeon_kms_activate`:
+   - services: alloc/free/log/now only; map, register and port access
+     refused, since the KMS DDX never maps a BAR (`PreInit_KMS`
+     `info->MMIO = NULL`);
+   - pid/generation: a display generation's lease;
+   - layout/mode: the firmware mode.
+6. `ciuki_radeon_kms_scanout` → `radeon_kms_ddx_front_acquire` →
+   `fbdev_native_publish(radeon_kms_native_front_access)`.
+7. `radeon2d_kms_ops_start`, then the presenter of P1.
+
+Teardown runs in reverse: ops stop, withdraw, front release, deactivate,
+provider unload, quiesce, firmware restore, aperture restore, change end.
+
+Decisions for the lead: P1's design (shadow presentation recommended) and
+P2's owner (core/display.c's change transaction or a display-service
+worker). Both are shared-core changes outside this lane's files, and P1
+also serves the other KMS lanes (i915, nouveau61).
+
+Research: xf86-video-ati 6.14.6 `radeon_exa.c:340-382`,
+`radeon_exa_funcs.c:72-80`, `radeon_dri2.c:470-487`, `radeon_kms.c:157-218,
+286-293, 865-1000`, `drmmode_display.h:69-78`; libdrm 2.4.110
+`radeon_bo_gem.c bo_map`, `radeon_bo.h radeon_bo_wait`; Linux 6.1.100
+`radeon_atombios.c:4101-4127`, `radeon_combios.c:3416-3438`, `radeon_device.c:1008, 1052, 1608-1700`; xorg-server 1.7.7
+`hw/xfree86/common/xf86PM.c` (suspend/resume as LeaveVT/EnterVT),
+`exa/exa.h` (ExaDriverRec: no mono pattern hook), `miext/shadow` and X.Org
+DESIGN (VT lifecycle). No upstream source changes.

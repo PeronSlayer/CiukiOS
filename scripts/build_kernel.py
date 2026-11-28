@@ -459,6 +459,12 @@ def stage_radeon_kms(obj_dir: Path, library=None, kernel_objects=None) -> dict:
     backend_sources = [SRC / "drivers/video/radeon2d" / name for name in ("kms_owner.c",)]
     owner = obj_dir / "radeon_kms_owner.o"
     sh(["clang", *CFLAGS, *recipe["owner_includes"](), "-c", *owner_sources, "-o", owner])
+    # fx-r300 continuation 18 (f7-family-radeon-r300.md 21.29): the module
+    # as the display's KMS provider (the ATI KMS DDX's owner), beside the
+    # guest owner; the same glue rules and includes.
+    provider_sources = [SRC / "drivers/video/radeon_kms" / name for name in ("provider.c",)]
+    provider = obj_dir / "radeon_kms_provider.o"
+    sh(["clang", *CFLAGS, *recipe["owner_includes"](), "-c", *provider_sources, "-o", provider])
     # Round 5: radeon2d's render3d backend, an ordinary kernel file.
     backend = obj_dir / "radeon2d_kms_owner.o"
     sh(["clang", *CFLAGS, "-I", SRC / "include", *recipe["owner_includes"](), "-c", *backend_sources, "-o", backend])
@@ -471,7 +477,8 @@ def stage_radeon_kms(obj_dir: Path, library=None, kernel_objects=None) -> dict:
     module = combine["combine_module"](lambda cmd: sh(cmd), objects, obj_dir / "radeon_kms.o", recipe["EXPORTS"],
                                        names, linker)
     staged = obj_dir / "radeon_kms_staged.o"
-    sh(["ld.lld", "-m", "elf_i386", "-r", "-o", staged, *([lib] if library is None else []), module, owner, backend])
+    sh(["ld.lld", "-m", "elf_i386", "-r", "-o", staged, *([lib] if library is None else []), module, owner, provider,
+        backend])
     namespaced = {combine["NAMESPACE"] + n for n in names}
     leftover = {line.split()[-1] for line in nm(staged, "-u")} - KERNEL_LIBC - KMS_OWNER_KERNEL_IMPORTS
     leftover -= namespaced | {n for n in leftover if n.startswith("linuxdrm_") and not n.startswith("linuxdrm__")}
@@ -699,7 +706,11 @@ MODULES = [
      "sources": ["drivers/video/rage128/driver.c", "drivers/video/rage128/engine.c", "drivers/video/rage128/ddx.c", "drivers/video/rage128/rage3d.c", "drivers/video/rage128/mesa_drm.c", "drivers/video/rage128/mesa_owner.c", "drivers/video/rage128/mesa_cce.c", "drivers/video/rage128/mesa_platform.c", "drivers/video/rage128/module.c"],
      "recipes": ["drivers/video/rage128/build.py"]},
     {"name": "RADEON.CKM", "class": "display",
-     "sources": ["drivers/video/radeon2d/engine.c", "drivers/video/radeon2d/cursor.c", "drivers/video/radeon2d/driver.c", "drivers/video/radeon2d/radeon3d.c", "drivers/video/radeon2d/radeon3d_owner.c", "drivers/video/radeon2d/mesa_owner.c", "drivers/video/radeon2d/mesa_platform.c", "drivers/video/radeon2d/kms_vram.c", "drivers/video/radeon2d/kms_host.c", "drivers/video/radeon2d/kms_front.c", "drivers/video/radeon2d/module.c"],
+     "sources": ["drivers/video/radeon2d/engine.c", "drivers/video/radeon2d/cursor.c", "drivers/video/radeon2d/driver.c", "drivers/video/radeon2d/radeon3d.c", "drivers/video/radeon2d/radeon3d_owner.c", "drivers/video/radeon2d/mesa_owner.c", "drivers/video/radeon2d/mesa_platform.c", "drivers/video/radeon2d/kms_vram.c", "drivers/video/radeon2d/kms_host.c", "drivers/video/radeon2d/kms_front.c", "drivers/video/radeon2d/kms_ddx.c", "drivers/video/radeon2d/module.c"],
+     # fx-r300 continuation 18 (f7-family-radeon-r300.md 21.29): the ATI
+     # 6.14.6 KMS composition, whose libdrm transport resolves inside the
+     # module against the staged radeon_kms object (MODULE_IMPORTS).
+     "recipes": ["drivers/video/radeon2d/build.py"],
      "prebuilt": ["radeon_dri1", "radeon_kms"]},
     # NVIDIA.CKM: the Linux 6.1.100 port (nouveau61, with its platform glue
     # nouveau61_platform.c defining nv2d_nv61_port) only with NOUVEAU61_LINK;
@@ -815,8 +826,13 @@ def module_port_object(recipe_path: str, obj_dir: Path, run_cmd=None, server_dir
     xddx = runpy.run_path(str(XDDX_BUILD))
     objects, exports, native = ddx_port_objects(recipe_path, obj_dir, run_cmd)
     imported = xddx["server_globals"](xddx_server_objects(server_dir or obj_dir, run_cmd)) if native else None
+    # fx-r300 continuation 18: a recipe's MODULE_IMPORTS are names another
+    # object of the same module defines (RADEON.CKM: the DDX's libdrm
+    # transport over the staged radeon_kms object); they stay undefined in
+    # the port object and resolve in the module link, never from the kernel.
+    module_imports = set(runpy.run_path(str(SRC / recipe_path)).get("MODULE_IMPORTS", ()))
     return xddx["link_ports"](run_cmd, [], [(objects, exports)], obj_dir / (xddx_family(recipe_path) + "_ddxport.o"),
-                              imported=imported)
+                              allowed=set(xddx["ALLOWED_UNDEFINED"]) | module_imports, imported=imported)
 
 
 def kernel_weak_undefined(objects) -> set[str]:
@@ -1402,7 +1418,7 @@ def main(argv: list[str] | None = None) -> int:
                     [SRC / "drivers/video/linuxdrm" / name for name in ("adapter.c", "kernel.c", "irq_kernel.c", "firmware_kernel.c", "agp_kernel.c")] +
                     [SRC / "drivers/video/xddx" / name for name in ("services.c", "vga_mode.c", "vgahw.c", "resources.c", "dri1.c")] +
                     [SRC / "drivers/video/s3savage" / name for name in ("register.c", "owner.c", "savage3d.c", "savage3d_owner.c", "mesa_drm.c", "platform.c", "engine_ddx.c")] +
-                    [SRC / "drivers/video/radeon2d" / name for name in ("engine.c", "cursor.c", "driver.c", "radeon3d.c", "radeon3d_owner.c", "mesa_owner.c", "mesa_platform.c", "kms_vram.c", "kms_host.c", "kms_front.c")] +
+                    [SRC / "drivers/video/radeon2d" / name for name in ("engine.c", "cursor.c", "driver.c", "radeon3d.c", "radeon3d_owner.c", "mesa_owner.c", "mesa_platform.c", "kms_vram.c", "kms_host.c", "kms_front.c", "kms_ddx.c")] +
                     [SRC / "drivers/video/nv2d" / name for name in ("adapter.c", "engine.c", "hardware.c", "dma_hw.c", "mesa_owner.c", "mesa_platform.c")] +
                     [SRC / "drivers/video/riva128" / name for name in ("driver.c", "engine.c")] +
                     [SRC / "drivers/video/matrox" / name for name in ("engine.c", "driver.c", "ddx.c", "matrox3d.c", "matrox3d_owner.c", "mesa_drm.c", "mesa_dma.c", "mesa_owner.c")] +

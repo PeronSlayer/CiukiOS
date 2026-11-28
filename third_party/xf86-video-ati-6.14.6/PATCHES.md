@@ -499,3 +499,23 @@ and 128); a full table refuses before anything is opened or mapped. The
 new `ciuki_radeon_drm_exit` releases them as Linux's process exit does:
 `exit_mm` before `exit_files`, then the generation's lease. ATI never
 closes its DRM file or unmaps its front BO itself.
+
+## fx-r300 Continuation 18 (2026-11-28): RADEON.CKM's port and two display-owner helpers
+
+No upstream source changes. The KMS composition is RADEON.CKM's DDX port
+(`src/kernel/drivers/video/radeon2d/build.py`, exports `ciuki_radeon_kms_*`;
+its libdrm transport imports resolve inside the module).
+
+`ciuki/radeon_kms_activation.c` and `.h` (private glue) gain two entry
+points for the display owner (f7-family-radeon-r300.md 21.29):
+
+- `ciuki_radeon_kms_idle` performs upstream's CPU-access precondition:
+  `radeon_cs_flush_indirect`, then `radeon_bo_wait` on the front, as
+  `RADEONPrepareAccess_CS` (`radeon_exa.c:355-359`) does through libdrm's
+  `bo_map`;
+- `ciuki_radeon_kms_scanout` reads the DRM file, the framebuffer
+  (`drmmode->fb_id`) and the first enabled CRTC scanning it
+  (`drmmode_crtc->mode_crtc`), and the front's layout.
+
+The header now includes `xddx_port.h` by its relative path, as
+`r128_port.h` does, so that kernel glue can include it.

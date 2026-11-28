@@ -438,7 +438,11 @@ def activation_ddx_object(hdir, common):
     ddx = runpy.run_path(str(ROOT / "src/kernel/drivers/video/radeon2d/ddx_build.py"))
     shared = ddx["XDDX"]
     server_sources = set(shared["server_sources"]())
-    sources = [*ddx["sources"](kms=True), ROOT / "tests/host/radeon_kms_activation_test.c"]
+    # Continuation 18 (design 21.29): RADEON.CKM's display-owner accel_ops
+    # (a kernel file, compiled with the kernel headers as the other radeon2d
+    # files of this tier) and its fixture, on the activated server.
+    kernel_units = {ROOT / "src/kernel/drivers/video/radeon2d/kms_ddx.c", ROOT / "tests/host/radeon_kms_ddx_ops_test.c"}
+    sources = [*ddx["sources"](kms=True), ROOT / "tests/host/radeon_kms_activation_test.c", *sorted(kernel_units)]
     folder = hdir / "activation"
     folder.mkdir(exist_ok=True)
 
@@ -453,6 +457,9 @@ def activation_ddx_object(hdir, common):
         includes = shared["server_includes"](False) if is_server else ddx["includes"](False, kms=True)
         if source.name == "radeon_kms_activation_test.c":
             includes = [*includes, "-I", PORT]
+        if source in kernel_units:
+            exempt, flags = [], ["-std=c17", "-D__user=", "-Wall", "-Wextra", "-Werror"]
+            includes = ["-I", ROOT, "-I", ROOT / "src/kernel/include"]
         result = subprocess.run([str(a) for a in ["clang", *common, *exempt, "-ffp-contract=off",
                                  "-ffunction-sections", "-fdata-sections", *flags, *includes, "-c", source, "-o", obj]],
                                 capture_output=True, text=True)
@@ -515,6 +522,10 @@ def host_tier(common=None):
     owner = hdir / "owner.o"
     run(["clang", *plain, "-DCIUKI_RADEON_KMS_OWNER_HOST", "-I", LAYER, "-c", PORT / "owner.c", "-o", owner])
     objects.append(owner)
+    # Continuation 18 (design 21.29): the module as the display's KMS provider.
+    provider = hdir / "provider.o"
+    run(["clang", *plain, "-I", LAYER, "-c", PORT / "provider.c", "-o", provider])
+    objects.append(provider)
     # Round 5 (directive item 2): radeon2d's render3d backend (a kernel file,
     # built as tests/host/test_linuxdrm.py builds adapter.c) and its host
     # glue (the kernel names it imports, plain-C wrappers for the test).

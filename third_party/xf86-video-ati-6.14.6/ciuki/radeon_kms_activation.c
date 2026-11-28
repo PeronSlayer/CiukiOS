@@ -30,6 +30,9 @@
 #include "radeon_drm_native.h"
 #include "radeon_kms_activation.h"
 #include "xf86drm.h"
+#include "xf86Crtc.h"
+#include "drmmode_display.h"
+#include "radeon_bo.h"
 
 extern DriverRec RADEON;
 
@@ -129,4 +132,55 @@ int ciuki_radeon_kms_deactivate(struct xddx *p)
     int e = xddx_close(p);
     if (e) return e;
     return finish(p);
+}
+
+/* fx-r300 continuation 18 (design 21.29): what the display owner needs of
+ * the activated server beyond the server's own entry points (xddx_port.h).
+ *
+ * The CPU-access precondition of upstream's RADEONPrepareAccess_CS
+ * (radeon_exa.c:355-359): radeon_cs_flush_indirect sends every queued
+ * command to the module, then radeon_bo_map, whose libdrm bo_map waits for
+ * the buffer object (radeon_bo_gem.c bo_map: GEM_SET_DOMAIN); the DRI2 copy
+ * throttles on the front the same way (radeon_dri2.c:484 radeon_bo_wait).
+ * The KMS WaitMarker returns at once (radeon_exa_funcs.c RADEONSync), so a
+ * synchronous 2D entry point of the owner ends with this. */
+int ciuki_radeon_kms_idle(struct xddx *p)
+{
+    if (!p || p != xddx_current || !p->current || xddx_state(p) != XDDX_ACTIVE) return -22;
+    ScrnInfoPtr scrn = p->current->scrn;
+    RADEONInfoPtr info = scrn ? RADEONPTR(scrn) : NULL;
+    if (!info || !info->kms_enabled || !info->front_bo || !info->cs) return -19;
+    if (p->fault) return -5;
+    radeon_cs_flush_indirect(scrn);
+    if (p->fault) return -5;
+    int e = radeon_bo_wait(info->front_bo);
+    if (p->fault) return -5;
+    return e > 0 ? -5 : e;
+}
+
+/* The scanout the server's front is shown on: the DRM file ATI opened
+ * (pRADEONEnt->fd, radeon_kms.c:436-484), the framebuffer
+ * drmmode_set_desired_modes attached (drmmode->fb_id) and the first enabled
+ * CRTC that scans it (drmmode_crtc->mode_crtc, the kernel's crtc id), as
+ * radeon_kms_ddx_front_acquire takes them. Width/height/pitch/bpp of the
+ * front for the owner's publication. */
+int ciuki_radeon_kms_scanout(struct xddx *p, struct ciuki_radeon_kms_scanout *out)
+{
+    if (!p || !out || p != xddx_current || !p->current || xddx_state(p) != XDDX_ACTIVE) return -22;
+    ScrnInfoPtr scrn = p->current->scrn;
+    RADEONInfoPtr info = scrn ? RADEONPTR(scrn) : NULL;
+    if (!info || !info->kms_enabled || !info->drmmode.fb_id || info->dri2.drm_fd <= 0) return -19;
+    xf86CrtcConfigPtr config = XF86_CRTC_CONFIG_PTR(scrn);
+    for (int i = 0; config && i < config->num_crtc; i++) {
+        xf86CrtcPtr crtc = config->crtc[i];
+        drmmode_crtc_private_ptr dc = crtc ? crtc->driver_private : NULL;
+        if (!crtc || !crtc->enabled || !dc || !dc->mode_crtc || crtc->rotatedData) continue;
+        *out = (struct ciuki_radeon_kms_scanout){
+            .fd = info->dri2.drm_fd, .framebuffer = info->drmmode.fb_id, .crtc = dc->mode_crtc->crtc_id,
+            .width = (unsigned)scrn->virtualX, .height = (unsigned)scrn->virtualY,
+            .pitch = (unsigned)(scrn->displayWidth * (scrn->bitsPerPixel / 8)), .bpp = (unsigned)scrn->bitsPerPixel,
+            .depth = (unsigned)scrn->depth};
+        return 0;
+    }
+    return -19;
 }

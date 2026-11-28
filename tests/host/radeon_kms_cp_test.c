@@ -54,6 +54,7 @@
 #include "ciuki_radeon_kms.h"
 #include "linuxdrm.h"
 #include "owner.h"
+#include "provider.h"
 #include "ddx_transport.h"
 #include "radeon_kms_harness.h"
 #include "radeon_kms_r300_model.h"
@@ -3571,6 +3572,131 @@ static int scanout_pixel(void *ctx, unsigned x, unsigned y, uint32_t *pixel)
     return 0;
 }
 
+/* Continuation 18 (design 21.29): the module as the display's KMS provider
+ * (radeon_kms/provider.c) on every board: the whole VRAM, the BIOS scratch
+ * words given back, bus mastering off after the unload, ATI's own KMS
+ * activation on it, and the refusals. The caller's register window and
+ * on-demand aperture maps are the model's (vram_io_map: real aliases). */
+static struct { int valid, quarantines; const char *reason; unsigned maps;
+                struct { void *at; unsigned phys, bytes; } live[64]; } pvh;
+static int pvh_valid(void *c) { (void)c; return pvh.valid; }
+static void pvh_quarantine(void *c, const char *why) { (void)c; pvh.quarantines++; pvh.reason = why; }
+static void *pvh_map(void *c, unsigned offset, unsigned bytes, int caching)
+{
+    (void)c;
+    int wc = 0;
+    void *v = vram_io_map(APER_BASE + offset, bytes, caching == LINUXDRM_CACHING_UC, &wc);
+    if (!v) return NULL;
+    for (unsigned i = 0; i < 64; i++) if (!pvh.live[i].at) {
+        pvh.live[i].at = v; pvh.live[i].phys = APER_BASE + offset; pvh.live[i].bytes = bytes; pvh.maps++;
+        return v;
+    }
+    vram_io_unmap(v, bytes);
+    return NULL;
+}
+static void pvh_unmap(void *c, void *at, unsigned bytes)
+{
+    (void)c;
+    for (unsigned i = 0; i < 64; i++) if (pvh.live[i].at == at) pvh.live[i].at = NULL;
+    vram_io_unmap(at, bytes);
+}
+static int pvh_query(void *c, const void *at, unsigned bytes, unsigned long long *physical, int *applied)
+{
+    (void)c;
+    for (unsigned i = 0; i < 64; i++) {
+        uintptr_t first = (uintptr_t)pvh.live[i].at, a = (uintptr_t)at;
+        if (!first || a < first || a - first >= pvh.live[i].bytes || bytes > pvh.live[i].bytes - (a - first)) continue;
+        *physical = pvh.live[i].phys + (a - first);
+        *applied = LINUXDRM_CACHING_WC;
+        return 0;
+    }
+    return -2;
+}
+static struct radeon_kms_provider_host provider_host(unsigned device)
+{
+    return (struct radeon_kms_provider_host){
+        .services = &services, .vendor = 0x1002, .device = device, .irq = 11, .aperture_base = APER_BASE,
+        .aperture_bytes = VRAM_BYTES, .register_base = REG_BASE, .register_window = register_window,
+        .register_bytes = REG_BYTES, .read = reg_read, .write = reg_write, .read8 = o_read8, .write8 = o_write8,
+        .config = p_config, .rom = p_rom, .rom_release = p_rom_release, .io_map = pvh_map, .io_unmap = pvh_unmap,
+        .io_query = pvh_query, .valid = pvh_valid, .quarantine = pvh_quarantine};
+}
+static void provider_board(const struct board *board)
+{
+    unsigned family = 0, flags = 0;
+    rk_identify(board->device, &family, &flags);
+    model_reset(board->device, board->bus, family);
+    make_rom(board->atom);
+    memset(&pvh, 0, sizeof(pvh));
+    pvh.valid = 1;
+    config_fail = 0;
+    for (unsigned i = 0; i < 8; i++) m.reg[(0x10u + 4u * i) / 4] = 0x5c000000u | i;   /* the firmware's scratch */
+}
+static int scratch_back(void)
+{
+    for (unsigned i = 0; i < 8; i++) if (m.reg[(0x10u + 4u * i) / 4] != (0x5c000000u | i)) return 0;
+    return 1;
+}
+static void test_provider_owner(void)
+{
+    CHECK(radeon_kms_unbind() == 0);   /* the harness's own binding: the provider binds its platform */
+    const unsigned long long before = live_allocs;
+    /* Refusals before anything is bound or touched. */
+    struct radeon_kms_provider_host h = provider_host(0x4e44);
+    CHECK(radeon_kms_provider_load(NULL) == -22);
+    h.io_map = NULL;
+    CHECK(radeon_kms_provider_load(&h) == -22);
+    h = provider_host(0x5159);                          /* R100: the DRI1 port's, not this module's */
+    CHECK(radeon_kms_provider_load(&h) == -95);
+    provider_board(&boards[0]);
+    h = provider_host(boards[0].device);
+    pvh.valid = 0;
+    CHECK(radeon_kms_provider_load(&h) == -19 && !strcmp(radeon_kms_provider_reason(), "register_mapping_invalid"));
+    CHECK(radeon_kms_provider_state() == RADEON_KMS_PROVIDER_IDLE && !pvh.maps && !m.faults);
+    /* The guest owner's binding excludes the provider. */
+    CHECK(radeon_kms_bind(&platform) == 0);
+    pvh.valid = 1;
+    CHECK(radeon_kms_provider_load(&h) == -16 && radeon_kms_provider_state() == RADEON_KMS_PROVIDER_IDLE);
+    CHECK(radeon_kms_unbind() == 0);
+    for (unsigned i = 0; i < sizeof(boards) / sizeof(boards[0]); i++) {
+        const struct board *board = &boards[i];
+        provider_board(board);
+        h = provider_host(board->device);
+        int e = radeon_kms_provider_load(&h);
+        if (e) fprintf(stderr, "provider %04x: load %d reason=%s\n", board->device, e, radeon_kms_provider_reason());
+        CHECK(!e && radeon_kms_provider_state() == RADEON_KMS_PROVIDER_LOADED);
+        if (e) continue;
+        struct radeon_kms_status st;
+        radeon_kms_status(&st);
+        CHECK(st.loaded && st.accel_working && st.heap_first == 0 && st.heap_end == VRAM_BYTES);
+        CHECK(radeon_kms_provider_load(&h) == -16);
+        /* A live DRM file keeps the provider loaded; nothing changes. */
+        int fd = radeon_kms_ddx_open(9100 + i, 60 + i);
+        CHECK(fd > 0 && radeon_kms_provider_unload() == -16 && radeon_kms_provider_state() == RADEON_KMS_PROVIDER_LOADED);
+        CHECK(!radeon_kms_ddx_close(fd) && !radeon_kms_ddx_end(60 + i));
+        /* ATI's own KMS PreInit/ScreenInit, the accel ops and the server's
+         * exit, on the provider (continuation 16 fixture). */
+        rk_ddx_model_2d_state();
+        unsigned faults_before = m.faults;
+        ddc_reset();
+        ddc_edid = ddc_crt();
+        int activation = rk_ddx_activation(board->device, scanout_pixel, NULL);
+        ddc_edid = NULL;
+        if (activation) fprintf(stderr, "provider %04x: activation failed at fixture line %d\n", board->device, activation);
+        CHECK(!activation && m.faults == faults_before);
+        CHECK(!radeon_kms_provider_unload() && radeon_kms_provider_state() == RADEON_KMS_PROVIDER_IDLE);
+        CHECK(scratch_back());                          /* the module's D9 restore (device.c) */
+        CHECK(!(m.config[4] & 4));                      /* bus mastering off, read back */
+        CHECK(!pvh.quarantines && !m.faults);
+        for (unsigned j = 0; j < 64; j++) CHECK(!pvh.live[j].at);
+        CHECK(radeon_kms_provider_unload() == 0);       /* idempotent when idle */
+    }
+    CHECK(live_allocs == before);
+    CHECK(radeon_kms_bind(&platform) == 0);
+    puts("provider owner: whole-VRAM KMS provider on 7 boards, ATI KMS activation on it, live-file refusal, "
+         "BIOS scratch back, bus mastering off, guest exclusion and identity refusals PASS");
+}
+
 static void test_display_provider(void)
 {
     struct radeon_kms_params p = params();
@@ -3765,6 +3891,7 @@ int main(int argc, char **argv)
     test_failures();
 display:
     test_display_provider();
+    test_provider_owner();
     CHECK(radeon_kms_unbind() == 0);
     CHECK(live_allocs == layer_allocs);
     CHECK(rk_trap_failures == 0);

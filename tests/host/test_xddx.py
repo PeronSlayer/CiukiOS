@@ -193,7 +193,11 @@ class SharedServerTests(unittest.TestCase):
                     # A native port compiles none of the server's sources and defines none of its names.
                     self.assertFalse(any(o.name.startswith(family + 'ddx_xserver') for o in objects), family)
                     self.assertFalse(defined & server_names, family)
-                    self.assertLessEqual(undefined, server_names | xddx['ALLOWED_UNDEFINED'], family)
+                    # fx-r300 continuation 18: a recipe's MODULE_IMPORTS resolve inside its module
+                    # (RADEON.CKM: the ATI KMS DDX's libdrm transport over the staged radeon_kms object).
+                    inside = set(runpy.run_path(str(ROOT / 'src/kernel' / recipe_path)).get('MODULE_IMPORTS', ()))
+                    self.assertLessEqual(undefined, server_names | xddx['ALLOWED_UNDEFINED'] | inside, family)
+                    self.assertFalse(inside & server_names, family)
                     imported |= undefined & server_names
                 else:
                     self.assertEqual(family, 's3savage')       # its own server view, nothing imported from it

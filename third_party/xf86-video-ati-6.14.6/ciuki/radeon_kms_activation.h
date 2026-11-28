@@ -3,7 +3,7 @@
  * kernel interface, not a userspace or SDK ABI. SPDX-License-Identifier: MIT */
 #ifndef CIUKI_RADEON_KMS_ACTIVATION_H
 #define CIUKI_RADEON_KMS_ACTIVATION_H
-#include "xddx_port.h"
+#include "../../../src/kernel/drivers/video/xddx/include/xddx_port.h"
 
 /* The ATI driver as the shared server loads it: DriverRec RADEON with its
  * libpciaccess probe (radeon_probe.c), the KMS DRM hooks of DRI2 and the
@@ -28,4 +28,16 @@ int ciuki_radeon_kms_activate(const struct xddx_pci *, const struct xddx_service
  * generation's lease, then FreeScreen and the server's memory. A refusal
  * (busy front, quarantined device) keeps the instance for a retry. */
 int ciuki_radeon_kms_deactivate(struct xddx *);
+/* Continuation 18 (design 21.29). Upstream's CPU-access precondition
+ * (RADEONPrepareAccess_CS: radeon_cs_flush_indirect, then the front BO
+ * waited for): 0 once every queued command reached the module and the
+ * front is idle; -5 on a latched server fault. */
+int ciuki_radeon_kms_idle(struct xddx *);
+/* The DRM file, framebuffer and kernel CRTC of the active scanout (what
+ * radeon_kms_ddx_front_acquire takes) and the front's layout. */
+struct ciuki_radeon_kms_scanout {
+    int fd;
+    unsigned framebuffer, crtc, width, height, pitch, bpp, depth;
+};
+int ciuki_radeon_kms_scanout(struct xddx *, struct ciuki_radeon_kms_scanout *);
 #endif
