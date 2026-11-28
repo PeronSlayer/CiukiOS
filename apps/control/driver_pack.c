@@ -244,16 +244,19 @@ static int fields(const struct document *d,const char *raw,char out[DP_LINE],cha
     }
     return count;
 }
-static int add_file(struct parser *p,const char *source,const char *dest)
+/* any_type: a CopyFiles file (round 11: copied to its INF-named destination
+ * and never executed by the installer, so any type is data); otherwise an
+ * INF the parser itself loads, whose types stay restricted. */
+static int add_file(struct parser *p,const char *source,const char *dest,int any_type)
 {
     struct dp_plan *plan=p->plan; struct ndp_manifest *m=&plan->manifest;
     if(!ndp_relative(source) || strlen(source)>=sizeof(plan->source[0]) || !ndp_component(dest)) return fail(p,_("Unsafe dependency path."));
     const char *ext=strrchr(dest,'.');
-    if(!ext || !(equal(ext,".inf") || equal(ext,".sys") || equal(ext,".bin") || equal(ext,".dat") || equal(ext,".fw")))
+    if(!any_type && (!ext || !(equal(ext,".inf") || equal(ext,".sys") || equal(ext,".bin") || equal(ext,".dat") || equal(ext,".fw"))))
         return fail(p,_("Unsupported dependency type; helper installation is not implemented."));
     const char *source_ext=strrchr(source,'.');
-    if(!source_ext || !(equal(source_ext,".inf") || equal(source_ext,".sys") || equal(source_ext,".bin") || equal(source_ext,".dat") || equal(source_ext,".fw") ||
-        equal(source_ext,".in_") || equal(source_ext,".sy_") || equal(source_ext,".bi_") || equal(source_ext,".da_") || equal(source_ext,".f_") || equal(source_ext,".cab")))
+    if(!any_type && (!source_ext || !(equal(source_ext,".inf") || equal(source_ext,".sys") || equal(source_ext,".bin") || equal(source_ext,".dat") || equal(source_ext,".fw") ||
+        equal(source_ext,".in_") || equal(source_ext,".sy_") || equal(source_ext,".bi_") || equal(source_ext,".da_") || equal(source_ext,".f_") || equal(source_ext,".cab"))))
         return fail(p,_("Unsupported source dependency type."));
     if(equal(dest,"manifest.ndp") || equal(dest,"registry.ndp") || equal(dest,"transaction.ndp")) return fail(p,_("Reserved package filename."));
     for(unsigned i=0;i<m->file_count;i++) if(equal(m->files[i].name,dest)) {
@@ -336,7 +339,7 @@ static struct document *load(struct parser *p,const char *name)
         if(!next) break;
         line=next;
     }
-    int f=add_file(p,name,name); if(f<0) return NULL;
+    int f=add_file(p,name,name,0); if(f<0) return NULL;
     p->plan->manifest.files[f].bytes=(uint32_t)size;
     memcpy(p->plan->manifest.files[f].hash,source_hash,32);
     return d;
@@ -635,7 +638,26 @@ static int delreg(struct parser *p,struct document *d,const char *section,const 
     }
     return 0;
 }
-static int copyfile(struct parser *p,struct document *d,const char *dest,const char *source)
+/* [DestinationDirs] (Microsoft INF DestinationDirs; Resource Kit Appendix C
+ * wrkappc_6.htm): section=dirid[,subdir], else DefaultDestDir, else the
+ * system directory, DIRID 11 (Wine get_destination_dir: GetSystemDirectory). */
+static int destination(struct parser *p,struct document *d,const char *section,uint32_t *dirid,char subdir[64])
+{
+    INF_SCRATCH();if(!scratch) return fail(p,_("Not enough memory for INF parser."));
+    char *raw=scratch->b;*dirid=11;subdir[0]=0;
+    if((section && !value(d,"DestinationDirs",section,raw,DP_LINE)) || !value(d,"DestinationDirs","DefaultDestDir",raw,DP_LINE)) { /* l10n-ignore: INF keywords */
+        char *v[4];int n=fields(d,raw,scratch->a,v,4);
+        if(n<1 || n>2 || !*v[0] || number(v[0],dirid)) return fail(p,_("Malformed DestinationDirs entry."));
+        if(!ndp_dirid_known(*dirid)) return fail(p,_("Unsupported destination directory identifier (DIRID)."));
+        if(n>1 && *v[1]) {
+            const char *dir=v[1];if(*dir=='\\') dir++;
+            if(*dir && (!ndp_relative(dir) || copy(subdir,64,dir))) return fail(p,_("Unsafe destination subdirectory."));
+        }
+    }
+    return 0;
+}
+static int copyfile(struct parser *p,struct document *d,const char *dest,const char *source,
+                    uint32_t dirid,const char *subdir,uint32_t copyflags)
 {
     INF_SCRATCH();if(!scratch) return fail(p,_("Not enough memory for INF parser."));
 
@@ -671,8 +693,14 @@ static int copyfile(struct parser *p,struct document *d,const char *dest,const c
            (*cab && snprintf(cabinet,sizeof(cabinet),"%s%s%s/%s",subdir,*subdir?"/":"",cab,source)>=(int)sizeof(cabinet)))
             return fail(p,_("Source path too long."));
     }
-    int index=add_file(p,path,dest);if(index<0) return -EINVAL;
+    int index=add_file(p,path,dest,1);if(index<0) return -EINVAL;
     struct dp_plan *plan=p->plan;
+    /* One destination per package file (setup_files.h): the first
+     * declaration fixes it; another target or other flags refuse. */
+    struct ndp_destination *to=&plan->manifest.destinations[index];
+    if(to->dirid && (to->dirid!=dirid || !equal(to->subdir,subdir) || to->flags!=copyflags))
+        return fail(p,_("A file is copied to two destinations or with conflicting flags."));
+    to->dirid=dirid;to->flags=copyflags;copy(to->subdir,sizeof(to->subdir),subdir);
     if((plan->cabinet[index][0] && !equal(plan->cabinet[index],cabinet)) ||
        (plan->source_size[index] && plan->source_size[index]!=source_size)) return fail(p,_("Conflicting source media declarations."));
     copy(plan->cabinet[index],sizeof(plan->cabinet[index]),cabinet);
@@ -683,17 +711,51 @@ static int copyfiles(struct parser *p,struct document *d,const char *section)
 {
     INF_SCRATCH();if(!scratch) return fail(p,_("Not enough memory for INF parser."));
 
-    if(*section=='@') return copyfile(p,d,section+1,section+1);
+    uint32_t dirid;char subdir[64];
+    /* @file: the DefaultDestDir (Microsoft CopyFiles, Resource Kit). */
+    if(*section=='@') return destination(p,d,NULL,&dirid,subdir) || copyfile(p,d,section+1,section+1,dirid,subdir,0)?-EINVAL:0;
     if(!has_section(d,section)) return fail(p,_("Missing CopyFiles section."));
+    if(destination(p,d,section,&dirid,subdir)) return -EINVAL;
     for(unsigned i=0;i<d->count;i++) if(equal(d->rows[i].section,section)) {
         char *text=scratch->a; char *v[8];
         if(row_text(d,i,text)) return -EINVAL;
         int n=fields(d,text,text,v,8);uint32_t flags=0;
-        if(n<1 || (n>2 && *v[2]) || n>4 || (n>3 && *v[3] && number(v[3],&flags)) ||
-           flags>2u) return fail(p,_("Unsupported CopyFiles operation."));
+        /* destination[,source[,temporary[,flags]]]: the temporary name is
+         * "no longer supported" (Microsoft CopyFiles) and ignored, as Wine
+         * does. NODECOMP would need the compressed bytes copied verbatim;
+         * staging always decodes, so it refuses rather than mis-copies. */
+        if(n<1 || n>4 || (n>3 && *v[3] && number(v[3],&flags)) || (flags&~NDP_COPYFLG_KNOWN) ||
+           ((flags&NDP_COPYFLG_NO_OVERWRITE) && flags!=NDP_COPYFLG_NO_OVERWRITE)) return fail(p,_("Unsupported CopyFiles operation."));
+        if(flags&NDP_COPYFLG_NODECOMP) return fail(p,_("CopyFiles NODECOMP (copy compressed bytes) is not supported."));
         /* WARN_IF_SKIP/NOSKIP: staging requires every file and never offers
          * a partial package after an error. */
-        if(copyfile(p,d,v[0],n>1&&*v[1]?v[1]:v[0])) return -EINVAL;
+        if(copyfile(p,d,v[0],n>1&&*v[1]?v[1]:v[0],dirid,subdir,flags)) return -EINVAL;
+    }
+    return 0;
+}
+/* DelFiles=section: name[,,,flags] (Microsoft INF DelFiles: DELFLG_IN_USE,
+ * DELFLG_IN_USE1), the directory from DestinationDirs. The SYSTEM transaction
+ * deletes the file (or at the next restart when in use) and keeps its bytes
+ * so rollback and removal restore it. */
+static int delfiles(struct parser *p,struct document *d,const char *section)
+{
+    INF_SCRATCH();if(!scratch) return fail(p,_("Not enough memory for INF parser."));
+    if(*section=='@' || !has_section(d,section)) return fail(p,_("Missing DelFiles section."));
+    uint32_t dirid;char subdir[64];
+    if(destination(p,d,section,&dirid,subdir)) return -EINVAL;
+    struct ndp_manifest *m=&p->plan->manifest;
+    for(unsigned i=0;i<d->count;i++) if(equal(d->rows[i].section,section)) {
+        char *v[8];if(row_text(d,i,scratch->a)) return -EINVAL;
+        int n=fields(d,scratch->a,scratch->a,v,8);uint32_t flags=0;
+        if(n<1 || n>4 || !ndp_component(v[0]) || (n>3 && *v[3] && number(v[3],&flags)) || (flags&~NDP_DELFLG_KNOWN))
+            return fail(p,_("Malformed DelFiles entry."));
+        int seen=0;
+        for(unsigned k=0;k<m->delete_count;k++)
+            if(m->deletes[k].dirid==dirid && equal(m->deletes[k].subdir,subdir) && equal(m->deletes[k].name,v[0])) seen=1;
+        if(seen) continue;
+        if(m->delete_count==NDP_DELETES) return fail(p,_("Too many DelFiles entries."));
+        struct ndp_delete *e=&m->deletes[m->delete_count++];
+        e->dirid=dirid;e->flags=flags;copy(e->subdir,sizeof(e->subdir),subdir);copy(e->name,sizeof(e->name),v[0]);
     }
     return 0;
 }
@@ -752,6 +814,13 @@ static int delservice(struct parser *p,char **v,int n)
     for(unsigned i=0;i<p->deleted_count;i++) if(equal(p->deleted[i],v[0])) return 0;
     if(p->deleted_count==DP_DELETED_SERVICES) return fail(p,_("Too many DelService directives."));
     copy(p->deleted[p->deleted_count++],sizeof(p->deleted[0]),v[0]);
+    /* Round 10 decision 1 (v5): recorded for the SYSTEM transaction, which
+     * applies it to another installed package's service as SetupAPI does. */
+    struct ndp_manifest *m=&p->plan->manifest;
+    struct ndp_service_delete *e=&m->service_deletes[m->service_delete_count++];
+    e->flags=flags;copy(e->name,sizeof(e->name),v[0]);
+    if(n>2) copy(e->event_type,sizeof(e->event_type),v[2]);
+    if(n>3) copy(e->event_name,sizeof(e->event_name),v[3]);
     return 0;
 }
 static int walk(struct parser *,struct document *,const char *,const char *,int);
@@ -766,7 +835,7 @@ static int service(struct parser *p,struct document *d,char **v,int n)
     const char *ext=strrchr(binary,'.'); if(!ext || !equal(ext,".sys")) return fail(p,_("Service binary is not a .sys file."));
     int index=-1;
     for(unsigned i=0;i<m->file_count;i++) if(equal(m->files[i].name,binary+5)) index=(int)i;
-    if(index<0) { if(copyfile(p,d,binary+5,binary+5)) return -EINVAL; index=(int)m->file_count-1; }
+    if(index<0) { if(copyfile(p,d,binary+5,binary+5,12,"",0)) return -EINVAL; index=(int)m->file_count-1; }
     m->binary=(uint32_t)index;
     if(walk(p,d,v[2],"service/",2)) return -EINVAL;
     /* Optional event-log HKR metadata stays private; Ciuki's native event
@@ -818,6 +887,8 @@ static int walk(struct parser *p,struct document *d,const char *section,const ch
             for(int j=0;j<n;j++) if(delreg(p,d,v[j],view)) return -EINVAL;
         } else if(equal(key,"CopyFiles") && mode==0) {
             for(int j=0;j<n;j++) if(copyfiles(p,d,v[j])) return -EINVAL;
+        } else if(equal(key,"DelFiles") && mode==0) { /* l10n-ignore: INF keywords */
+            for(int j=0;j<n;j++) if(delfiles(p,d,v[j])) return -EINVAL;
         } else if(equal(key,"AddReg") && mode!=1) {
             for(int j=0;j<n;j++) if(addreg(p,d,v[j],view)) return -EINVAL;
         } else if(equal(key,"BitReg") && mode!=1) {
@@ -907,10 +978,8 @@ static int parse_language(struct dp_plan *plan,const char *inf,const struct ndp_
         fail(p,_("DelService would delete the package's own miniport service."));goto done;
     }
     if(!valid_label(m->name) || !valid_label(m->provider)) { fail(p,_("Invalid display name or provider.")); goto done; }
-    for(unsigned i=0;i<m->file_count;i++) {
-        const char *ext=strrchr(m->files[i].name,'.');
-        if(ext && equal(ext,".sys") && i!=m->binary) { fail(p,_("Additional kernel service binary is prohibited.")); goto done; }
-    }
+    /* Another .sys is an ordinary destination file (round 11): only the
+     * associated miniport service is ever started. */
     /* The INF basename is descriptive; BDF makes each adapter's package unique. */
     char stem[33]; size_t len=strcspn(inf,"."); if(len>24) len=24; memcpy(stem,inf,len); stem[len]=0;
     if(snprintf(m->package,sizeof(m->package),"%s-%02x-%02x-%x",stem,device->bus,device->slot,device->function)>=(int)sizeof(m->package) || !ndp_component(m->package)) { fail(p,_("Unsafe package directory.")); goto done; }
@@ -984,6 +1053,9 @@ int dp_verify_staged(const struct ndp_manifest *m,ndp_reader read,void *ctx,char
         f->bytes=actual->bytes;memcpy(f->hash,actual->hash,32);
     }
     expected->version=m->version;expected->size=m->size;expected->enabled=m->enabled;
+    /* v1-v4 packages predate INF-named destinations: they were installed
+     * package-local, so their reparse comparison excludes the v5 records. */
+    if(m->version<5) memset((uint8_t *)expected+NDP_V4_BYTES,0,sizeof(*expected)-NDP_V4_BYTES);
     strcpy(expected->reason,m->reason);
     memcpy(expected->ownership_hash,m->ownership_hash,32);ndp_seal(expected);
     if(memcmp(expected,m,sizeof(*m))) { e=-EILSEQ;goto mismatch; }

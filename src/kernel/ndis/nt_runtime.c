@@ -27,11 +27,18 @@ int ndis_nt_init(struct ndis_nt_runtime *r,struct ndis_user_host *h,const struct
        !mm_pin_valid(pin,h->generation) || !bytes || (arena&4095) || (bytes&4095) ||
        arena<0x10000 || arena>=0xc0000000 || bytes>0xc0000000-arena || (pin_offset&4095) ||
        (uint64_t)pin_offset+bytes>pin->pages*4096ull) return 0;
-    *r=(struct ndis_nt_runtime){.host=h,.ops=*ops,.arena=arena,.bytes=bytes,.pin=*pin,.pin_offset=pin_offset};return 1;
+    if(r->member) ndis_nt_namespace_leave(r); /* a previous incarnation's references */
+    *r=(struct ndis_nt_runtime){.host=h,.ops=*ops,.arena=arena,.bytes=bytes,.pin=*pin,.pin_offset=pin_offset};
+    r->allocation=r->allocation_initial;r->allocation_capacity=NDIS_NT_ALLOCS;
+    r->run=r->run_initial;r->run_capacity=NDIS_NT_RUNS;r->run_count=1;
+    r->run[0]=(struct ndis_nt_run){.address=arena,.pages=bytes/4096,
+        .physical=pin->first_pfn*4096+pin_offset,.pin=*pin,.used=true};
+    return 1;
 }
 void ndis_nt_stop(struct ndis_nt_runtime *r)
 {
     if(!r || !r->host) return;
+    ndis_nt_namespace_leave(r); /* before its deferred entries are dropped */
     for(unsigned i=0;i<NDIS_NT_OBJECTS;i++) {
         if(r->dpc[i].queued) (void)r->ops.cancel(r->ops.context,r->dpc[i].token);
         r->dpc[i].queued=false;r->dpc[i].running_token=0;r->timer[i].armed=false;r->lock[i].held=false;
@@ -94,38 +101,167 @@ int ndis_nt_unlock(struct ndis_nt_runtime *r,uint32_t address,bool at_dpc,uint8_
     }
     return bad(r,"nt-unlock-uninitialized");
 }
+/* Pool: Microsoft ExAllocatePoolWithTag. A request below PAGE_SIZE is 8-byte
+ * aligned inside one page; PAGE_SIZE or more is page aligned; NULL when the
+ * free pool cannot satisfy it. The initial arena is Windows' initial nonpaged
+ * pool; when it is exhausted the pool grows per allocation, as Windows'
+ * expansion nonpaged pool does: a new page of small allocations, or a run of
+ * its own for a large one, charged to the host's quota by ops.grow. Freed
+ * expansion runs return to the system. Records are kernel-private, sorted by
+ * address, and their storage grows through ops.store under the same quota. */
+static unsigned lower_bound(const struct ndis_nt_runtime *r,uint32_t address)
+{
+    unsigned lo=0,hi=r->allocation_count;
+    while(lo<hi) { unsigned mid=lo+(hi-lo)/2;if(r->allocation[mid].address<address) lo=mid+1;else hi=mid; }
+    return lo;
+}
+static int allocation(const struct ndis_nt_runtime *r,uint32_t address)
+{
+    unsigned i=lower_bound(r,address);
+    return i<r->allocation_count && r->allocation[i].address==address?(int)i:-1;
+}
+static int containing(const struct ndis_nt_runtime *r,uint32_t address,uint32_t bytes)
+{
+    unsigned i=lower_bound(r,address);
+    if(i<r->allocation_count && r->allocation[i].address==address) return extent(address,bytes,address,r->allocation[i].bytes)?(int)i:-1;
+    if(!i) return -1;
+    i--;return extent(address,bytes,r->allocation[i].address,r->allocation[i].bytes)?(int)i:-1;
+}
+const struct ndis_nt_allocation *ndis_nt_allocation_at(const struct ndis_nt_runtime *r,uint32_t address)
+{ int i=r?allocation(r,address):-1;return i<0?NULL:&r->allocation[i]; }
+const struct ndis_nt_allocation *ndis_nt_allocation_containing(const struct ndis_nt_runtime *r,uint32_t address,uint32_t bytes)
+{ int i=r?containing(r,address,bytes):-1;return i<0?NULL:&r->allocation[i]; }
+static int run_of(const struct ndis_nt_runtime *r,uint32_t address,uint32_t bytes)
+{
+    for(unsigned u=0;u<r->run_count;u++) if(r->run[u].used && extent(address,bytes,r->run[u].address,r->run[u].pages*4096)) return (int)u;
+    return -1;
+}
+bool ndis_nt_pool_physical(const struct ndis_nt_runtime *r,uint32_t address,uint32_t bytes,uint32_t *physical,const struct mm_pin **pin)
+{
+    int u=r && physical?run_of(r,address,bytes):-1;
+    if(u<0) return false;
+    *physical=r->run[u].physical+(address-r->run[u].address);
+    if(pin) *pin=&r->run[u].pin;
+    return true;
+}
+int ndis_nt_pool_run_of(const struct ndis_nt_runtime *r,uint32_t physical,uint32_t bytes)
+{
+    if(!r || !bytes) return -1;
+    for(unsigned u=0;u<r->run_count;u++) if(r->run[u].used && !r->run[u].retained &&
+        extent(physical,bytes,r->run[u].physical,r->run[u].pages*4096)) return (int)u;
+    return -1;
+}
+/* Kernel-private storage growth: double, copy, release the old block. */
+static bool grow_store(struct ndis_nt_runtime *r,void **items,unsigned *capacity,unsigned count,
+                       size_t size,const void *initial)
+{
+    if(!r->ops.store || *capacity>UINT32_MAX/2/size) return false;
+    unsigned next=*capacity*2;uint32_t bytes=(uint32_t)(next*size);
+    if(r->store_bytes>UINT32_MAX-bytes) return false;
+    void *p=r->ops.store(r->ops.context,NULL,0,bytes);
+    if(!p) return false;
+    memcpy(p,*items,count*size);
+    if(*items!=initial) {
+        r->store_bytes-=(uint32_t)(*capacity*size);
+        (void)r->ops.store(r->ops.context,*items,(uint32_t)(*capacity*size),0);
+    }
+    r->store_bytes+=bytes;*items=p;*capacity=next;return true;
+}
+static bool reserve_record(struct ndis_nt_runtime *r)
+{
+    return r->allocation_count<r->allocation_capacity ||
+        grow_store(r,(void **)&r->allocation,&r->allocation_capacity,r->allocation_count,
+                   sizeof(r->allocation[0]),r->allocation_initial);
+}
+static bool fit(const struct ndis_nt_runtime *r,unsigned u,uint32_t bytes,uint32_t alignment,uint32_t *out)
+{
+    const struct ndis_nt_run *run=&r->run[u];
+    uint32_t base=run->address,end=base+run->pages*4096,cursor=base;
+    unsigned i=lower_bound(r,base);
+    for(;;) {
+        uint32_t next=i<r->allocation_count && r->allocation[i].address<end?r->allocation[i].address:end;
+        uint32_t at=(cursor+alignment-1)&~(alignment-1);
+        /* NT small pool allocations do not cross a page. */
+        if(bytes<4096 && (at&4095)+bytes>4096) at=(at+4095)&~4095u;
+        if(at>=cursor && at<next && bytes<=next-at) { *out=at;return true; }
+        if(next==end) return false;
+        cursor=r->allocation[i].address+r->allocation[i].bytes;i++;
+    }
+}
+static bool window_bit(const struct ndis_nt_runtime *r,unsigned page)
+{ return (r->window_used[page/32]>>(page%32))&1u; }
+static void window_mark(struct ndis_nt_runtime *r,uint32_t address,uint32_t pages,bool used)
+{
+    unsigned first=(address-r->window)/4096;
+    for(unsigned p=first;p<first+pages;p++) {
+        if(used) r->window_used[p/32]|=1u<<(p%32);else r->window_used[p/32]&=~(1u<<(p%32));
+    }
+}
+static int expand(struct ndis_nt_runtime *r,uint32_t pages,bool small)
+{
+    if(!r->ops.grow || !r->ops.shrink || !r->window_bytes || !pages || pages>r->window_bytes/4096) return -1;
+    unsigned total=r->window_bytes/4096,first=total;
+    for(unsigned p=0,span=0;p<total;p++) {
+        span=window_bit(r,p)?0:span+1;
+        if(span==pages) { first=p+1-pages;break; }
+    }
+    if(first==total) return -1;
+    unsigned u=1;while(u<r->run_count && r->run[u].used) u++;
+    if(u==r->run_count) {
+        if(r->run_count==r->run_capacity && !grow_store(r,(void **)&r->run,&r->run_capacity,r->run_count,
+            sizeof(r->run[0]),r->run_initial)) return -1;
+        r->run[r->run_count++]=(struct ndis_nt_run){0};
+    }
+    uint32_t va=r->window+first*4096,physical=0;struct mm_pin pin={0};
+    if(r->ops.grow(r->ops.context,va,pages,&physical,&pin) || !physical || (physical&4095)) {
+        while(r->run_count>1 && !r->run[r->run_count-1].used) r->run_count--;
+        return -1;
+    }
+    window_mark(r,va,pages,true);
+    r->run[u]=(struct ndis_nt_run){.address=va,.pages=pages,.physical=physical,.pin=pin,.used=true,.small=small};
+    r->committed+=pages*4096;if(r->committed>r->peak) r->peak=r->committed;
+    return (int)u;
+}
+static void release_run(struct ndis_nt_runtime *r,unsigned u)
+{
+    struct ndis_nt_run *run=&r->run[u];
+    if(!u || !run->used || run->live || run->views || run->retained) return;
+    if(r->ops.shrink(r->ops.context,run->address,run->pages,run->physical,&run->pin)) { run->retained=true;return; }
+    window_mark(r,run->address,run->pages,false);r->committed-=run->pages*4096;
+    *run=(struct ndis_nt_run){0};
+    while(r->run_count>1 && !r->run[r->run_count-1].used) r->run_count--;
+}
+static void remove_record(struct ndis_nt_runtime *r,unsigned i)
+{
+    unsigned u=r->allocation[i].run;
+    memmove(&r->allocation[i],&r->allocation[i+1],(r->allocation_count-i-1)*sizeof(r->allocation[0]));
+    r->allocation[--r->allocation_count]=(struct ndis_nt_allocation){0};
+    if(u<r->run_count && r->run[u].live) { r->run[u].live--;release_run(r,u); }
+}
 uint32_t ndis_nt_pool(struct ndis_nt_runtime *r,uint32_t type,uint32_t bytes,uint32_t tag)
 {
     if(!live(r)) return 0;
     if(type>1 || (type==1 && r->host->irql>1) || r->host->irql>2 || !bytes)
         { bad(r,"nt-pool-type-or-irql");return 0; }
-    if(bytes>r->bytes || bytes>UINT32_MAX-7) return 0;
-    bytes=(bytes+7)&~7u;unsigned slot=0;
-    while(slot<NDIS_NT_ALLOCS && r->allocation[slot].live) slot++;
-    if(slot==NDIS_NT_ALLOCS) return 0;
-    uint32_t alignment=bytes>=4096?4096:8;
-    for(uint32_t offset=0;offset<=r->bytes-bytes;) {
-        offset=(offset+alignment-1)&~(alignment-1);
-        if(offset>r->bytes-bytes) break;
-        /* NT small pool allocations cannot cross a page. */
-        if(bytes<4096 && (offset&4095)+bytes>4096) { offset=(offset+4095)&~4095u;continue; }
-        uint32_t next=offset;bool conflict=false;
-        for(unsigned i=0;i<NDIS_NT_ALLOCS;i++) if(r->allocation[i].live &&
-            r->arena+offset<r->allocation[i].address+r->allocation[i].bytes &&
-            r->allocation[i].address<r->arena+offset+bytes) {
-            uint32_t end=r->allocation[i].address-r->arena+r->allocation[i].bytes;
-            if(end>next) next=end;conflict=true;
-        }
-        if(conflict) { offset=next;continue; }
-        r->allocation[slot].address=r->arena+offset;r->allocation[slot].bytes=bytes;
-        r->allocation[slot].tag=tag;r->allocation[slot].paged=type==1;r->allocation[slot].live=true;
-        r->allocation[slot].host=false;
-        return r->arena+offset;
+    if(bytes>UINT32_MAX-4095) return 0;
+    bytes=(bytes+7)&~7u;
+    uint32_t alignment=bytes>=4096?4096:8,at=0;bool small=bytes<4096;
+    if(!reserve_record(r)) return 0;
+    int u=-1;
+    for(unsigned i=0;i<r->run_count && u<0;i++) if(r->run[i].used && !r->run[i].retained &&
+        (!i || (small && r->run[i].small)) && fit(r,i,bytes,alignment,&at)) u=(int)i;
+    if(u<0) {
+        u=expand(r,small?1:(bytes+4095)/4096,small);
+        if(u<0) return 0;
+        at=r->run[u].address;
     }
-    return 0;
+    unsigned i=lower_bound(r,at);
+    memmove(&r->allocation[i+1],&r->allocation[i],(r->allocation_count-i)*sizeof(r->allocation[0]));
+    r->allocation[i]=(struct ndis_nt_allocation){.address=at,.bytes=bytes,.tag=tag,.run=(uint32_t)u,
+        .paged=type==1,.live=true};
+    r->allocation_count++;r->run[u].live++;
+    return at;
 }
-static int allocation(struct ndis_nt_runtime *r,uint32_t address)
-{ for(unsigned i=0;i<NDIS_NT_ALLOCS;i++) if(r->allocation[i].live && r->allocation[i].address==address) return (int)i;return -1; }
 int ndis_nt_free(struct ndis_nt_runtime *r,uint32_t address)
 {
     if(!live(r)) return 0;
@@ -134,7 +270,45 @@ int ndis_nt_free(struct ndis_nt_runtime *r,uint32_t address)
     for(unsigned j=0;j<NDIS_NT_OBJECTS;j++) if(r->mdl[j].live &&
         (r->mdl[j].address==address || extent(r->mdl[j].buffer,r->mdl[j].bytes,address,r->allocation[i].bytes)))
         return bad(r,"nt-pool-mdl-still-owned");
-    r->allocation[i].live=false;return 1;
+    remove_record(r,(unsigned)i);return 1;
+}
+int ndis_nt_pool_window(struct ndis_nt_runtime *r,uint32_t window,uint32_t bytes)
+{
+    if(!r || !r->host || !r->ops.grow || !r->ops.shrink || r->window_bytes || !bytes || ((window|bytes)&4095) ||
+       bytes>NDIS_NT_POOL_WINDOW_LIMIT || window<0x10000 || window>=0xc0000000 || bytes>0xc0000000-window ||
+       (window<r->arena+r->bytes && r->arena<window+bytes)) return 0;
+    r->window=window;r->window_bytes=bytes;memset(r->window_used,0,sizeof(r->window_used));return 1;
+}
+int ndis_nt_pool_view(struct ndis_nt_runtime *r,unsigned u,bool add)
+{
+    if(!r || u>=r->run_count || !r->run[u].used) return 0;
+    if(add) { if(r->run[u].views==UINT32_MAX) return 0;r->run[u].views++;return 1; }
+    if(!r->run[u].views) return 0;
+    r->run[u].views--;release_run(r,u);return 1;
+}
+int ndis_nt_pool_release(struct ndis_nt_runtime *r)
+{
+    if(!r || !r->run) return 1;
+    int ok=1;
+    for(unsigned u=1;u<r->run_count;u++) {
+        struct ndis_nt_run *run=&r->run[u];
+        if(!run->used || run->retained) { if(run->retained) ok=0;continue; }
+        if(!r->ops.shrink || r->ops.shrink(r->ops.context,run->address,run->pages,run->physical,&run->pin)) { run->retained=true;ok=0;continue; }
+        r->committed-=run->pages*4096;*run=(struct ndis_nt_run){0};
+    }
+    if(!ok) return 0; /* retained runs keep their records and storage */
+    r->allocation_count=0;r->run_count=1;
+    if(r->allocation!=r->allocation_initial && r->ops.store)
+        (void)r->ops.store(r->ops.context,r->allocation,(uint32_t)(r->allocation_capacity*sizeof(r->allocation[0])),0);
+    if(r->run!=r->run_initial && r->ops.store) {
+        r->run_initial[0]=r->run[0];
+        (void)r->ops.store(r->ops.context,r->run,(uint32_t)(r->run_capacity*sizeof(r->run[0])),0);
+    }
+    r->allocation=r->allocation_initial;r->allocation_capacity=NDIS_NT_ALLOCS;
+    memset(r->allocation_initial,0,sizeof(r->allocation_initial));
+    r->run=r->run_initial;r->run_capacity=NDIS_NT_RUNS;r->store_bytes=0;
+    memset(r->window_used,0,sizeof(r->window_used));
+    return 1;
 }
 int ndis_nt_dpc_init(struct ndis_nt_runtime *r,uint32_t object,uint32_t function,uint32_t context)
 {
@@ -371,11 +545,9 @@ void ndis_nt_poll(struct ndis_nt_runtime *r)
 }
 uint32_t ndis_nt_mdl(struct ndis_nt_runtime *r,uint32_t buffer,uint32_t bytes)
 {
-    if(!live(r) || !extent(buffer,bytes,r->arena,r->bytes) || bytes>UINT32_MAX-(buffer&4095)-4095) return 0;
-    bool owned=false;
-    for(unsigned i=0;i<NDIS_NT_ALLOCS;i++) if(r->allocation[i].live &&
-        extent(buffer,bytes,r->allocation[i].address,r->allocation[i].bytes)) owned=true;
-    if(!owned) return 0;
+    uint32_t first=0;
+    if(!live(r) || !bytes || bytes>UINT32_MAX-(buffer&4095)-4095 || containing(r,buffer,bytes)<0 ||
+       !ndis_nt_pool_physical(r,buffer,bytes,&first,NULL)) return 0;
     unsigned slot=0;while(slot<NDIS_NT_OBJECTS && r->mdl[slot].live) slot++;
     if(slot==NDIS_NT_OBJECTS) return 0;
     uint32_t pages=(bytes+(buffer&4095)+4095)/4096,span=28+pages*4;
@@ -386,7 +558,7 @@ uint32_t ndis_nt_mdl(struct ndis_nt_runtime *r,uint32_t buffer,uint32_t bytes)
         .start=buffer&~4095u,.bytes=bytes,.offset=buffer&4095};
     if(!write_mem(r,address,&mdl,28)) { bad(r,"nt-mdl-write");return 0; }
     for(uint32_t i=0;i<pages;i++) {
-        uint32_t pfn=r->pin.first_pfn+r->pin_offset/4096+((buffer-r->arena)/4096)+i;
+        uint32_t pfn=(first-(buffer&4095))/4096+i;
         if(!write_mem(r,address+28+i*4,&pfn,4)) { bad(r,"nt-mdl-write");return 0; }
     }
     r->mdl[slot].address=address;r->mdl[slot].buffer=buffer;r->mdl[slot].bytes=bytes;r->mdl[slot].live=true;
@@ -484,7 +656,9 @@ int ndis_nt_dma_start(struct ndis_nt_runtime *r,unsigned index,uint32_t mdl,enum
     unsigned m=0;while(m<NDIS_NT_OBJECTS && (!r->mdl[m].live || r->mdl[m].address!=mdl)) m++;
     if(m==NDIS_NT_OBJECTS) return 0;
     for(unsigned i=0;i<r->map_registers;i++) if(r->dma[i].active && r->dma[i].mdl==mdl) return 0;
-    uint64_t first=(uint64_t)r->pin.first_pfn*4096+r->pin_offset+r->mdl[m].buffer-r->arena;
+    uint32_t base=0;
+    if(!ndis_nt_pool_physical(r,r->mdl[m].buffer,r->mdl[m].bytes,&base,NULL)) return 0;
+    uint64_t first=base;
     struct ndis_nt_mdl32 descriptor;
     if(!read_mem(r,mdl,&descriptor,sizeof(descriptor)) || descriptor.mapped!=r->mdl[m].buffer ||
        descriptor.offset!=(r->mdl[m].buffer&4095) || descriptor.start!=(r->mdl[m].buffer&~4095u) ||
@@ -554,7 +728,7 @@ uint32_t ndis_nt_host_pool(struct ndis_nt_runtime *r,uint32_t bytes,uint32_t tag
     r->allocation[i].host=true;return at;
 }
 void ndis_nt_host_free(struct ndis_nt_runtime *r,uint32_t at)
-{ int i=r?allocation(r,at):-1;if(i>=0 && r->allocation[i].host) r->allocation[i].live=false; }
+{ int i=r?allocation(r,at):-1;if(i>=0 && r->allocation[i].host) remove_record(r,(unsigned)i); }
 static uint32_t identity(struct ndis_nt_runtime *r,uint32_t tag)
 {
     uint32_t at=ndis_nt_host_pool(r,16,tag);
@@ -585,10 +759,46 @@ static int registration_index(const struct ndis_nt_runtime *r,uint32_t address)
     for(unsigned i=0;i<NDIS_NT_REGISTRATIONS;i++) if(r->registration[i].live && r->registration[i].address==address) return (int)i;
     return -1;
 }
+/* Round 11: the kernel's \Callback namespace. Microsoft "Callback Objects":
+ * a driver creates a callback object and other drivers request notification
+ * for it; ExCreateCallback opens an existing object on behalf of the caller,
+ * AllowMultipleCallbacks is ignored when opening, OBJ_PERMANENT keeps it.
+ * A record lives while a host's proxy references it, or while permanent. */
+static struct ndis_nt_global {
+    uint16_t name[NDIS_NT_CALLBACK_NAME];
+    uint8_t units;
+    bool live,multiple,permanent;
+    uint32_t hosts,serial;
+} globals[NDIS_NT_GLOBAL_CALLBACKS];
+static struct ndis_nt_runtime *members[NDIS_HOST_MAX];
+static uint32_t global_serial,registration_clock,chain_clock;
+static bool member_of(const struct ndis_nt_runtime *r)
+{ for(unsigned i=0;r && i<NDIS_HOST_MAX;i++) if(members[i]==r) return true;return false; }
+static int global_find(const uint16_t *text,unsigned units,bool fold)
+{
+    for(unsigned g=0;g<NDIS_NT_GLOBAL_CALLBACKS;g++)
+        if(globals[g].live && units_equal(text,units,globals[g].name,globals[g].units,fold)) return (int)g;
+    return -1;
+}
+static void global_drop(unsigned global,uint32_t serial)
+{
+    if(!global || global>NDIS_NT_GLOBAL_CALLBACKS) return;
+    struct ndis_nt_global *g=&globals[global-1];
+    if(!g->live || g->serial!=serial || !g->hosts) return;
+    if(!--g->hosts && !g->permanent) *g=(struct ndis_nt_global){0};
+}
 static void callback_release(struct ndis_nt_runtime *r,unsigned i)
 {
     if(r->callback[i].references || r->callback[i].permanent) return;
+    global_drop(r->callback[i].global,r->callback[i].global_serial);
     identity_release(r,r->callback[i].address);r->callback[i]=(struct ndis_nt_callback){0};
+}
+/* The proxy's shared record, or 0 for a host-local/system object. */
+static unsigned proxy_global(const struct ndis_nt_runtime *r,uint32_t object,uint32_t *serial)
+{
+    int c=callback_index(r,object);
+    if(c<0 || !r->callback[c].global) return 0;
+    *serial=r->callback[c].global_serial;return r->callback[c].global;
 }
 uint32_t ndis_nt_callback_create(struct ndis_nt_runtime *r,uint32_t output,uint32_t attributes,bool create,bool multiple)
 {
@@ -619,7 +829,14 @@ uint32_t ndis_nt_callback_create(struct ndis_nt_runtime *r,uint32_t output,uint3
         (system?r->callback[i].system==system:
          !r->callback[i].system && units_equal(text,units,r->callback[i].name,r->callback[i].units,fold))) found=(int)i;
     if(found<0) {
-        if(!create && !system) return NT_STATUS_OBJECT_NAME_NOT_FOUND;
+        /* A driver name another host created is opened through the kernel. */
+        int g=!system && r->member?global_find(text,units,fold):-1;
+        if(!create && !system && g<0) return NT_STATUS_OBJECT_NAME_NOT_FOUND;
+        if(!system && r->member && g<0) {
+            unsigned free_slot=0;while(free_slot<NDIS_NT_GLOBAL_CALLBACKS && globals[free_slot].live) free_slot++;
+            if(free_slot==NDIS_NT_GLOBAL_CALLBACKS || global_serial==UINT32_MAX) return NT_STATUS_INSUFFICIENT_RESOURCES;
+            g=(int)free_slot;
+        }
         unsigned slot=0;while(slot<NDIS_NT_CALLBACKS && r->callback[slot].live) slot++;
         uint32_t at=slot<NDIS_NT_CALLBACKS?identity(r,NT_TAG_OBJECT):0;
         if(!at) return live(r)?NT_STATUS_INSUFFICIENT_RESOURCES:NDIS_NT_CANCELLED;
@@ -629,6 +846,16 @@ uint32_t ndis_nt_callback_create(struct ndis_nt_runtime *r,uint32_t output,uint3
             .multiple=system?true:multiple,.permanent=system || (oa[3]&NT_OBJ_PERMANENT)};
         if(system) c->units=(uint8_t)ascii_units(system_callbacks[system-1].name,c->name);
         else { memcpy(c->name,text,units*2);c->units=(uint8_t)units; }
+        if(g>=0) {
+            struct ndis_nt_global *o=&globals[g];
+            if(!o->live) { /* created here: name, multiplicity and permanence as requested */
+                *o=(struct ndis_nt_global){.units=(uint8_t)units,.live=true,.multiple=multiple,
+                    .permanent=(oa[3]&NT_OBJ_PERMANENT)!=0,.serial=++global_serial};
+                memcpy(o->name,text,units*2);
+            }
+            o->hosts++;c->global=(uint8_t)(g+1);c->global_serial=o->serial;
+            c->multiple=o->multiple;c->permanent=o->permanent; /* opening ignores AllowMultipleCallbacks */
+        }
         found=(int)slot;
     }
     struct ndis_nt_callback *c=&r->callback[found];
@@ -645,6 +872,16 @@ int ndis_nt_object_reference(struct ndis_nt_runtime *r,uint32_t object,bool add,
     else { if(!c->references) return bad(r,"nt-object-underflow");c->references--; }
     *count=c->references;callback_release(r,(unsigned)i);return 1;
 }
+/* A live registration of a shared record in any member host. */
+static bool global_registered(unsigned global,uint32_t serial)
+{
+    for(unsigned m=0;m<NDIS_HOST_MAX;m++) {
+        struct ndis_nt_runtime *h=members[m];uint32_t s=0;
+        if(h && live(h)) for(unsigned i=0;i<NDIS_NT_REGISTRATIONS;i++)
+            if(h->registration[i].live && proxy_global(h,h->registration[i].object,&s)==global && s==serial) return true;
+    }
+    return false;
+}
 uint32_t ndis_nt_callback_register(struct ndis_nt_runtime *r,uint32_t object,uint32_t function,uint32_t context)
 {
     if(!live(r)) return 0;
@@ -655,11 +892,27 @@ uint32_t ndis_nt_callback_register(struct ndis_nt_runtime *r,uint32_t object,uin
         if(r->registration[i].live && r->registration[i].object==object && !r->callback[c].multiple) return 0;
         if(!r->registration[i].live && slot==NDIS_NT_REGISTRATIONS) slot=i;
     }
-    if(slot==NDIS_NT_REGISTRATIONS || r->callback[c].references==UINT32_MAX || r->registration_sequence==UINT32_MAX) return 0;
+    /* A single-callback shared object takes one registration in all hosts. */
+    if(r->callback[c].global && !r->callback[c].multiple &&
+       global_registered(r->callback[c].global,r->callback[c].global_serial)) return 0;
+    if(slot==NDIS_NT_REGISTRATIONS || r->callback[c].references==UINT32_MAX || registration_clock==UINT32_MAX) return 0;
     uint32_t at=identity(r,NT_TAG_REGISTRATION);
     if(!at) return 0;
-    r->registration[slot]=(struct ndis_nt_registration){at,object,function,context,++r->registration_sequence,true};
+    /* One clock for every host: a shared object's routines run in global
+     * registration order. */
+    r->registration[slot]=(struct ndis_nt_registration){at,object,function,context,++registration_clock,true};
+    r->registration_sequence=registration_clock;
     r->callback[c].references++;return at;
+}
+/* A notifier waiting on this host's step proceeds without it (the step
+ * returned, was cancelled, or this host stopped). */
+static void remote_complete(const struct ndis_nt_deferred *e)
+{
+    struct ndis_nt_runtime *a=e->source;
+    if(e->kind!=NDIS_NT_DEFERRED_REMOTE || !member_of(a) || !live(a) || e->source_depth>=NDIS_HOST_DEPTH) return;
+    __typeof__(a->wait[0]) *w=&a->wait[e->source_depth];
+    if(!w->active || !w->notify || !w->remote || w->notify_chain!=e->source_chain) return;
+    w->remote=false;w->remote_done=true;a->ops.wake(a->ops.context);
 }
 int ndis_nt_callback_unregister(struct ndis_nt_runtime *r,uint32_t address)
 {
@@ -667,15 +920,15 @@ int ndis_nt_callback_unregister(struct ndis_nt_runtime *r,uint32_t address)
     if(i<0 || r->host->irql>2) return bad(r,"nt-callback-unregister");
     /* ExUnregisterCallback waits for a routine in progress. A routine still
      * running in this single host thread could never finish: a self-wait. */
-    for(unsigned d=0;d<NDIS_HOST_DEPTH;d++) if(r->wait[d].active && r->wait[d].notify &&
+    for(unsigned d=0;d<NDIS_HOST_DEPTH;d++) if(r->wait[d].active && r->wait[d].notify && !r->wait[d].remote &&
         r->wait[d].notify_object==r->registration[i].object && r->wait[d].notify_sequence==r->registration[i].sequence)
         return bad(r,"nt-callback-unregister-busy");
     for(unsigned j=0;j<NDIS_NT_DEFERRED;j++) {
         struct ndis_nt_deferred *e=&r->deferred[j];
-        if(e->kind!=NDIS_NT_DEFERRED_NOTIFY || e->registration!=address) continue;
+        if((e->kind!=NDIS_NT_DEFERRED_NOTIFY && e->kind!=NDIS_NT_DEFERRED_REMOTE) || e->registration!=address) continue;
         if(e->state==NDIS_NT_DEFERRED_RUNNING) return bad(r,"nt-callback-unregister-busy");
         if(e->state==NDIS_NT_DEFERRED_QUEUED && !r->ops.cancel(r->ops.context,e->token)) return bad(r,"nt-callback-cancel");
-        *e=(struct ndis_nt_deferred){0};
+        remote_complete(e);*e=(struct ndis_nt_deferred){0};
     }
     int c=callback_index(r,r->registration[i].object);
     if(c<0 || !r->callback[c].references) return bad(r,"nt-callback-object-lost");
@@ -690,6 +943,27 @@ static int next_registration(const struct ndis_nt_runtime *r,uint32_t object,uin
         r->registration[i].sequence>after && (best<0 || r->registration[i].sequence<r->registration[best].sequence)) best=(int)i;
     return best;
 }
+/* The next routine of a chain: this host's own object, or a shared record's
+ * registrations in every member host by the global clock. */
+struct chain_pick { struct ndis_nt_runtime *host; int index; };
+static struct chain_pick chain_next(struct ndis_nt_runtime *r,unsigned d,uint32_t after)
+{
+    struct chain_pick best={r,-1};
+    uint32_t serial=0;unsigned global=r->wait[d].notify_global;
+    if(!global) { best.index=next_registration(r,r->wait[d].notify_object,after);return best; }
+    if(!globals[global-1].live) return best;
+    serial=globals[global-1].serial;
+    for(unsigned m=0;m<NDIS_HOST_MAX;m++) {
+        struct ndis_nt_runtime *h=members[m];uint32_t s=0;
+        if(!h || !live(h)) continue;
+        for(unsigned i=0;i<NDIS_NT_REGISTRATIONS;i++) {
+            const struct ndis_nt_registration *g=&h->registration[i];
+            if(!g->live || g->sequence<=after || proxy_global(h,g->object,&s)!=global || s!=serial) continue;
+            if(best.index<0 || g->sequence<best.host->registration[best.index].sequence) { best.host=h;best.index=(int)i; }
+        }
+    }
+    return best;
+}
 static int notify_call(struct ndis_nt_runtime *r,unsigned d,int i)
 {
     uint32_t args[3]={r->registration[i].context,r->wait[d].notify_arguments[0],r->wait[d].notify_arguments[1]},token=0;
@@ -698,35 +972,105 @@ static int notify_call(struct ndis_nt_runtime *r,unsigned d,int i)
     r->wait[d].notify_sequence=r->registration[i].sequence;r->wait[d].notify_call=token;
     r->host->inline_token[d]=token;return 1;
 }
+static struct ndis_nt_deferred *deferred_slot(struct ndis_nt_runtime *);
+static void deferred_pump(struct ndis_nt_runtime *);
+/* Another host's routine runs in that host (its own isolated address space),
+ * at PASSIVE_LEVEL, or DISPATCH_LEVEL for a DISPATCH notifier, while the
+ * caller stays parked. A host that cannot take the step is faulted and its
+ * routines leave the chain. */
+static bool remote_queue(struct ndis_nt_runtime *r,unsigned d,struct chain_pick p)
+{
+    struct ndis_nt_runtime *b=p.host;
+    if(!b->ops.call) { bad(b,"nt-callback-remote-unsupported");return false; }
+    struct ndis_nt_deferred *e=deferred_slot(b);
+    if(!e) { bad(b,"nt-callback-backlog");return false; }
+    const struct ndis_nt_registration *g=&b->registration[p.index];
+    e->kind=NDIS_NT_DEFERRED_REMOTE;e->registration=g->address;e->function=g->function;
+    e->arguments[0]=g->context;e->arguments[1]=r->wait[d].notify_arguments[0];e->arguments[2]=r->wait[d].notify_arguments[1];
+    e->argc=3;e->dispatch=r->wait[d].notify_irql>=2;e->source=r;e->source_depth=(uint8_t)d;e->source_chain=r->wait[d].notify_chain;
+    r->wait[d].remote=true;r->wait[d].remote_done=false;r->wait[d].notify_sequence=g->sequence;
+    deferred_pump(b);
+    if(!live(b)) { r->wait[d].remote=false;return false; }
+    return true;
+}
+/* 1 a step is pending, 0 a contained fault of the caller, 2 the chain ended. */
+static int notify_step(struct ndis_nt_runtime *r,unsigned d,struct chain_pick p)
+{
+    while(p.index>=0) {
+        if(p.host==r) return notify_call(r,d,p.index)?1:0;
+        uint32_t sequence=p.host->registration[p.index].sequence;
+        if(remote_queue(r,d,p)) return 1;
+        if(!live(r)) return 0;
+        p=chain_next(r,d,sequence);
+    }
+    return 2;
+}
 uint32_t ndis_nt_callback_notify(struct ndis_nt_runtime *r,uint32_t object,uint32_t argument1,uint32_t argument2)
 {
     if(!live(r)) return NDIS_NT_CANCELLED;
-    if(callback_index(r,object)<0 || r->host->irql>2 || !r->host->depth || !r->ops.call || !r->ops.result) {
+    int c=callback_index(r,object);
+    if(c<0 || r->host->irql>2 || !r->host->depth || !r->ops.call || !r->ops.result) {
         bad(r,"nt-callback-notify");return NDIS_NT_INVALID;
     }
-    int first=next_registration(r,object,0);
-    if(first<0) return NDIS_NT_SUCCESS;
     unsigned d=r->host->depth-1;
     if(r->wait[d].active || r->host->inline_token[d]) { bad(r,"nt-callback-notify-reentry");return NDIS_NT_INVALID; }
     memset(&r->wait[d],0,sizeof(r->wait[d]));
     r->wait[d].notify=true;r->wait[d].notify_object=object;
     r->wait[d].notify_arguments[0]=argument1;r->wait[d].notify_arguments[1]=argument2;
+    r->wait[d].notify_global=r->callback[c].global;r->wait[d].notify_irql=r->host->irql;
+    r->wait[d].notify_chain=++chain_clock;
     r->wait[d].token=r->host->active[d].token;r->wait[d].generation=r->host->generation;
-    if(!notify_call(r,d,first)) return NDIS_NT_INVALID;
+    struct chain_pick first=chain_next(r,d,0);
+    int step=first.index<0?2:notify_step(r,d,first);
+    if(step!=1) { r->wait[d].notify=false;return step?NDIS_NT_SUCCESS:NDIS_NT_INVALID; }
     r->wait[d].active=true;return NDIS_NT_PENDING;
 }
 static int notify_resume(struct ndis_nt_runtime *r,unsigned d,struct trap_frame *tf)
 {
-    uint32_t value;
-    if(!r->ops.result || !r->ops.result(r->ops.context,r->wait[d].notify_call,&value)) return -1;
-    r->host->inline_token[d]=0;
+    if(r->wait[d].remote) return -1; /* the other host's routine has not returned */
+    if(!r->wait[d].remote_done) {
+        uint32_t value;
+        if(!r->ops.result || !r->ops.result(r->ops.context,r->wait[d].notify_call,&value)) return -1;
+        r->host->inline_token[d]=0;
+    }
+    r->wait[d].remote_done=false;
     if(r->wait[d].generation!=r->host->generation || r->wait[d].token!=r->host->active[d].token) {
         bad(r,"nt-wait-generation");return -1;
     }
-    int next=next_registration(r,r->wait[d].notify_object,r->wait[d].notify_sequence);
-    if(next>=0) { (void)notify_call(r,d,next);return -1; }
+    int step=notify_step(r,d,chain_next(r,d,r->wait[d].notify_sequence));
+    if(step!=2) return -1;
     *tf=r->wait[d].frame;tf->eax=0;tf->edx=0; /* VOID */
     r->wait[d].active=r->wait[d].notify=false;return 1;
+}
+int ndis_nt_namespace_hosts(const char *name)
+{
+    uint16_t text[NDIS_NT_CALLBACK_NAME];unsigned units=name?ascii_units(name,text):0;
+    int g=units?global_find(text,units,false):-1;
+    return g<0?-1:(int)globals[g].hosts;
+}
+int ndis_nt_namespace_join(struct ndis_nt_runtime *r)
+{
+    if(!r || !r->host) return 0;
+    if(member_of(r)) { r->member=true;return 1; }
+    for(unsigned i=0;i<NDIS_HOST_MAX;i++) if(!members[i]) { members[i]=r;r->member=true;return 1; }
+    return 0;
+}
+void ndis_nt_namespace_leave(struct ndis_nt_runtime *r)
+{
+    if(!r || !member_of(r)) { if(r) r->member=false;return; }
+    for(unsigned i=0;i<NDIS_NT_DEFERRED;i++) if(r->deferred[i].kind==NDIS_NT_DEFERRED_REMOTE) {
+        if(r->deferred[i].state==NDIS_NT_DEFERRED_QUEUED) (void)r->ops.cancel(r->ops.context,r->deferred[i].token);
+        struct ndis_nt_deferred e=r->deferred[i];r->deferred[i]=(struct ndis_nt_deferred){0};
+        remote_complete(&e);
+    }
+    for(unsigned i=0;i<NDIS_NT_CALLBACKS;i++) if(r->callback[i].live && r->callback[i].global) {
+        global_drop(r->callback[i].global,r->callback[i].global_serial);
+        r->callback[i].global=0;r->callback[i].global_serial=0;
+    }
+    for(unsigned i=0;i<NDIS_HOST_MAX;i++) if(members[i]==r) members[i]=NULL;
+    r->member=false;
+    /* Callers parked on this host's steps now continue; wake them. */
+    for(unsigned m=0;m<NDIS_HOST_MAX;m++) if(members[m] && live(members[m])) members[m]->ops.wake(members[m]->ops.context);
 }
 /* Pending entries enter the bounded host queue in FIFO order; a full queue
  * leaves them pending for the next poll, never drops or reorders them. */
@@ -739,7 +1083,7 @@ static void deferred_pump(struct ndis_nt_runtime *r)
         if(pick<0) return;
         struct ndis_nt_deferred *e=&r->deferred[pick];uint32_t token=0;
         if(!r->ops.call) { bad(r,"nt-deferred-unsupported");return; }
-        if(!r->ops.call(r->ops.context,NDIS_HOST_PASSIVE,e->function,e->argc,e->arguments,&token) || !token) return;
+        if(!r->ops.call(r->ops.context,e->dispatch?NDIS_HOST_DPC:NDIS_HOST_PASSIVE,e->function,e->argc,e->arguments,&token) || !token) return;
         e->token=token;e->state=NDIS_NT_DEFERRED_QUEUED;
     }
 }
@@ -795,7 +1139,9 @@ bool ndis_nt_void_done(struct ndis_nt_runtime *r,uint32_t token)
     if(!r || !token) return false;
     for(unsigned i=0;i<NDIS_NT_OBJECTS;i++) if(r->dpc[i].running_token==token) { r->dpc[i].running_token=0;return true; }
     for(unsigned i=0;i<NDIS_NT_DEFERRED;i++) if(r->deferred[i].state==NDIS_NT_DEFERRED_RUNNING && r->deferred[i].token==token) {
+        struct ndis_nt_deferred e=r->deferred[i];
         r->deferred[i]=(struct ndis_nt_deferred){0};
+        remote_complete(&e);
         if(live(r)) deferred_pump(r);
         return true;
     }

@@ -515,3 +515,160 @@ NdisAllocateMemoryWithTag of 0x240C0 bytes plus its 4-byte header (RVA 0x84b7,
 147,652 bytes), above the 64 KiB NT pool (`NT_POOL_BYTES`), so its
 MiniportInitialize would receive NDIS_STATUS_RESOURCES; the pool size is a
 measured memory-budget decision, not changed here.
+
+## Round 11: driver pool, physical-memory views, the global \Callback namespace, power policy
+
+Lead decisions of 2026-11-27 (directive fx-ndis, Round 11). Host-tested;
+no original miniport has run (the runtime evidence is the lead's).
+
+### Driver memory: measurement first (AGENTS.md)
+
+Measured on this source state, with the canonical kernel flags
+(`scripts/build_kernel.py` CFLAGS, i686) and the owner's driver:
+
+| Item | Bytes | Pages | Source |
+| --- | ---: | ---: | --- |
+| `struct installed` (per adapter, `kpages` MM_NET) | 301,388 | 74 | i686 `sizeof` (NDP v5 manifest included; 292,736 / 72 pages before the v5 file effects) |
+| of which `struct ndis_native` / flag table / flag workspace | 43,988 / 24,624 / 65,552 | | i686 `sizeof` |
+| `struct ndis_channel_shared` | 50,320 | 13 | i686 `sizeof` |
+| host runtime (dispatch, veneers, 8 stacks, channel, initial 64 KiB pool) | 163,840 | 40 | `ndis_native_prepare` |
+| `yk51x86.sys` image (SizeOfImage 0x38380) | 233,472 | 57 | PE header |
+| Yukon adapter context (one NdisAllocateMemoryWithTag, RVA 0x84b7) | 147,652 | 37 | disassembly |
+| Yukon-2 per-port control blocks (MaxReceives x 0xd8, x 24; MaxTransmits x 0xd8; INF defaults 256/256) | 116,748 | 29 | disassembly + `yk51x86.inf` `[yk51x86.TxRxLE.params]` |
+| Yukon-2 common buffers (RX 256 x buffer size, TX 256 x 1536 rounded to 128, list/status rings) | about 850,000 | about 208 | disassembly (RVA 0x12397, 0x126e3, 0x12820, 0x12053, 0x1157a); buffer sizes are runtime values |
+
+Committed per Yukon-2 port at default parameters: about 1.8 MiB
+(fixed host about 0.7 MiB, driver about 1.1 MiB), within one F6 promise.
+Available memory on the baseline (`docs/design/hardware-baseline.md`): the
+reference gate is 128 MiB; the repository's 128 MiB model leaves 56,983,552
+free bytes with a full 16 MiB cache (`docs/validation/2026-10-19-f3-47-disk-cache.md`),
+the T23 (512 MiB) boot records 126,816 free NORMAL pages
+(`docs/validation/f1-70-fat-mount-budget.md`). No 64 MiB measurement exists
+(the 64 MiB gate is not established, hardware-baseline contract issue 1). The
+network promise is 1024 MM_NET pages (4 MiB, `docs/validation/fx-bootmap.md`);
+the image's net region and the moved lwIP objects were 522 pages (2,138,112
+bytes) in the last built `VMM.ELF` (main, 2026-10-29), leaving about 1.9 MiB
+for NDIS hosts. A Yukon-2 at default parameters therefore fits; a dual-port
+card or larger MaxReceives may not, and then fails as Windows does (NULL from
+the pool, NDIS_STATUS_RESOURCES from MiniportInitialize), never by a fixed
+64 KiB bound. Lead run to confirm: `ndis-yk51x86-memory` (below).
+
+### Driver memory: the pool grows per allocation
+
+Microsoft [ExAllocatePoolWithTag](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/wdm/nf-wdm-exallocatepoolwithtag):
+"returns NULL if there is insufficient memory in the free pool"; a request
+of PAGE_SIZE or more is page aligned, smaller ones are 8-byte aligned and
+"do not cross page boundaries". No size bound is documented. The NT runtime
+(`nt_runtime.c`) now keeps the 64 KiB arena as Windows' initial nonpaged pool
+and, when it cannot satisfy a request, grows like the expansion nonpaged
+pool: a new page for small requests, or a physically contiguous run of its
+own for a request of a page or more, at the host's expansion window
+(`runtime_base + 0x04000000`, at most 4 MiB, the F6 promise). `native.c`
+`nt_grow` takes zeroed contiguous pages, charges them to MM_NET only while
+the live ledger stays within the 1024-page promise, pins them and borrows them
+writable into the host; `nt_shrink` returns a run when its last allocation is
+freed (an uncertain unpin keeps the run retained, never reused). Records are
+kernel-private, sorted by address (binary search) and grow through `nt_store`
+(`kpages`, MM_NET, same promise): there is no allocation-count bound either.
+MDL PFNs, DMA segments and NdisMAllocateSharedMemory physical addresses come
+from the buffer's own run. The quota, the PMM and the promise are the only
+limits; exhaustion is an ordinary NULL/NDIS_STATUS_RESOURCES.
+
+### Physical-memory views
+
+`\Device\PhysicalMemory` now serves what a driver legitimately maps, with the
+isolation kept: firmware pages (read-only, the ACPI table-window policy), the
+host's own pool runs (its allocations and common buffers; write-back,
+read-write with SECTION_MAP_WRITE and PAGE_READWRITE) and its own device's
+admitted memory BARs (the BAR grant's cache attributes). A pool view holds
+its run until unmapped. Any other range is refused with STATUS_ACCESS_DENIED
+and the log line `[ndis] physical view refused driver=<file> range=0x...-0x...
+access=read|read-write`, so a driver that needs more shows up. Firmware stays
+read-only (a writable view of ACPI/NVS would let a driver corrupt tables the
+kernel uses). Microsoft [ZwMapViewOfSection](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/wdm/nf-wdm-zwmapviewofsection)
+warns against mapping `\Device\PhysicalMemory` ranges a driver did not
+allocate, and [MmMapIoSpace](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/wdm/nf-wdm-mmmapiospace)
+is the documented path to device registers; both classes are served. View
+space: 64 MiB at 0xB0000000, eight views, first fit.
+
+### The global \Callback namespace
+
+Microsoft [Callback Objects](https://learn.microsoft.com/en-us/windows-hardware/drivers/kernel/callback-objects):
+"A driver can create a callback object, and other drivers can request
+notification"; [ExCreateCallback](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/wdm/nf-wdm-excreatecallback)
+opens an existing object on behalf of the caller and ignores
+AllowMultipleCallbacks when opening. Driver-created objects are now kernel
+records (16) shared by every driver host that joined the namespace; each host
+holds a proxy identity in its own pool. Ownership is that of other named
+objects: the record lives while a host's proxy references it, or while it is
+permanent (OBJ_PERMANENT); names compare case-insensitively only with
+OBJ_CASE_INSENSITIVE. One registration clock orders all hosts' routines. An
+ExNotifyCallback chain runs the caller's own routines INLINE (as before) and
+another host's routines in that host (its isolated address space) as a
+PASSIVE step, or a DISPATCH step for a DISPATCH_LEVEL caller, while the caller
+stays parked; a single-callback object takes one registration across hosts. A
+host that stops leaves the namespace: its references drop and a caller parked
+on its step continues without it; a step that never returns is the caller's
+callback watchdog's.
+
+### ZwPowerInformation levels 0, 1 and 8
+
+SYSTEM_POWER_POLICY (232 bytes; Microsoft [SYSTEM_POWER_POLICY](https://learn.microsoft.com/en-us/windows/win32/api/winnt/ns-winnt-system_power_policy),
+[POWER_ACTION_POLICY](https://learn.microsoft.com/en-us/windows/win32/api/winnt/ns-winnt-power_action_policy),
+[SYSTEM_POWER_LEVEL](https://learn.microsoft.com/en-us/windows/win32/api/winnt/ns-winnt-system_power_level);
+NUM_DISCHARGE_POLICIES 4 and the enumerations from Wine's `winnt.h`; Revision
+1 as ReactOS powrprof validates). Level 0 is the AC policy, 1 the battery
+policy, 8 the policy of the source in use (battery only when the provider
+reports the AC line off). The settings are the console desktop's: call 73
+POLICY version 2 (`struct ciuki_power_policy2`, abi.h) carries the active
+scheme's timers for both sources, the alarms, the machine's power button, lid
+and hibernation and the standby password; before a desktop reported them the
+kernel uses the CiukiOS defaults (`ndis_nt_power_defaults`, checked against
+`apps/desktop/power_policy.c` by a host test). Mapping: Shut down
+PowerActionShutdownOff, Stand by PowerActionSleep (S1) when available,
+Hibernate PowerActionHibernate when available and enabled, otherwise Shut down
+(CiukiOS's own fallback); Flags QUERY_ALLOWED|UI_ALLOWED, LOCK_CONSOLE and
+WinLogonFlags LOCK_ON_SLEEP with the standby password; Idle is the "System
+standby" timer while Stand by is available; VideoTimeout and SpindownTimeout
+are the monitor and disk timers; the critical and low alarms are
+DischargePolicy[0] and [1] (EventCode TEXT/SOUND, OVERRIDE_APPS for "Force");
+BroadcastCapacityResolution 3 (G11's 3 % steps); throttles 100 (never
+throttled). Setting the policy through levels 0/1 with an input buffer returns
+STATUS_NOT_IMPLEMENTED (a driver changing the user's settings needs a lead
+decision).
+
+### \Callback\SetSystemTime
+
+Microsoft [system-defined callback objects](https://learn.microsoft.com/en-us/windows-hardware/drivers/kernel/using-a-system-defined-callback-object):
+SetSystemTime routines run whenever the system time changes; neither
+argument is used. The kernel clock (`proc/clock.c`) now counts steps of the
+system time (`file_clock_generation`: a set, a non-slew adjustment such as
+an SNTP step or Date/Time Properties, the reseed after resume; slews do not
+count) and each driver host's tick (`native.c` `time_changed`, beside the
+A/C poll) notifies `\Callback\SetSystemTime` with (0, 0) once per change it
+observes: one PASSIVE call per registration, in registration order. Host
+tests: the counter in `tests/host/proc/localtime_test.c`, the delivery in
+`tests/host/ndis/nt_runtime_test.c`.
+
+### Lead runtime evidence (Round 11)
+
+Host tests cover the mechanisms above; these runs are the lead's QEMU or
+hardware step (none ran in this lane):
+
+* `ndis-yk51x86-memory`: install the Marvell/SysKonnect package disabled on a
+  Yukon-2 (1148:4320), enable it, and record the driver host's committed
+  pages (pool runs, image, runtime) and the MM_NET ledger after
+  MiniportInitialize; expected within the 1024-page promise at the INF
+  defaults, NDIS_STATUS_RESOURCES (never a host fault) when larger
+  MaxReceives exceed it.
+* `ndis-physmem-views`: the same driver's `\Device\PhysicalMemory` use on the
+  T23/E500 firmware (RSDP scan 0xE0000-0xFFFFF, RSDT and `ASF!` views
+  read-only) and one refused RAM range with its `physical view refused` log
+  line.
+* `ndis-callback-shared`: two installed miniports, one creating a named
+  callback object and the other registering on it; a notification reaches
+  the second host's routine in global registration order, and stopping one
+  host leaves the other's registration working.
+* `ndis-powerpolicy-levels`: a miniport querying ZwPowerInformation levels
+  0, 1 and 8 before and after the user changes the power scheme in Power
+  Management Properties; the returned timers and actions follow the scheme.

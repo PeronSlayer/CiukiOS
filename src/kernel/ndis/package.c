@@ -75,6 +75,7 @@ size_t ndp_manifest_bytes(uint32_t version,uint32_t size)
     if(version==1 && size==NDP_V1_BYTES) return NDP_V1_BYTES;
     if(version==2 && size==NDP_V2_BYTES) return NDP_V2_BYTES;
     if(version==3 && size==NDP_V3_BYTES) return NDP_V3_BYTES;
+    if(version==4 && size==NDP_V4_BYTES) return NDP_V4_BYTES;
     return version==NDP_VERSION && size==sizeof(struct ndp_manifest)?size:0;
 }
 int ndp_registry_copy(const struct ndp_manifest *m,size_t offset,void *out,size_t bytes)
@@ -159,6 +160,66 @@ int ndp_multi_remove(const uint8_t *base,uint32_t base_bytes,const char *remove,
     }
     *bytes=(uint32_t)(end?end+1:2);memcpy(out,work,NDP_DATA);return 1;
 }
+static int zero(const void *p,size_t n) { const uint8_t *b=p;for(size_t i=0;i<n;i++) if(b[i]) return 0;return 1; }
+static int optional_relative(const char *s,size_t n) { return terminated(s,n) && (!*s || ndp_relative(s)); }
+/* Target identity of a destination: DIRID, subdirectory and name, compared
+ * case-insensitively with either separator (the FAT namespace folds case). */
+static int same_target(uint32_t da,const char *sa,const char *na,uint32_t db,const char *sb,const char *nb)
+{
+    if(da!=db || !same_id(na,nb)) return 0;
+    for(;;) {
+        unsigned x=lower((unsigned char)*sa),y=lower((unsigned char)*sb);
+        if(x=='/') x='\\';
+        if(y=='/') y='\\';
+        if(x!=y) return 0;
+        if(!x) return 1;
+        sa++;sb++;
+    }
+}
+/* v5 file effects (package.h): each declared destination maps, its flags are
+ * a documented combination, no two copies name one target, and every unused
+ * entry is zero. NODECOMP is not represented: staging always decodes. */
+static int file_effects_valid(const struct ndp_manifest *m)
+{
+    if(m->version<5) return 1;
+    if(m->delete_count>NDP_DELETES || m->service_delete_count>NDP_SERVICE_DELETES) return 0;
+    for(unsigned i=0;i<NDP_FILES;i++) {
+        const struct ndp_destination *d=&m->destinations[i];
+        if(i>=m->file_count) { if(!zero(d,sizeof(*d))) return 0;continue; }
+        if(!optional_relative(d->subdir,sizeof(d->subdir))) return 0;
+        if(!d->dirid) { if(d->flags || d->subdir[0]) return 0;continue; }
+        if(!ndp_dirid_known(d->dirid) || (d->flags&~NDP_COPYFLG_KNOWN) || (d->flags&NDP_COPYFLG_NODECOMP) ||
+           ((d->flags&NDP_COPYFLG_NO_OVERWRITE) && d->flags!=NDP_COPYFLG_NO_OVERWRITE)) return 0;
+        for(unsigned j=0;j<i;j++)
+            if(m->destinations[j].dirid && same_target(d->dirid,d->subdir,m->files[i].name,
+                    m->destinations[j].dirid,m->destinations[j].subdir,m->files[j].name)) return 0;
+    }
+    for(unsigned i=0;i<NDP_DELETES;i++) {
+        const struct ndp_delete *d=&m->deletes[i];
+        if(i>=m->delete_count) { if(!zero(d,sizeof(*d))) return 0;continue; }
+        if(!ndp_dirid_known(d->dirid) || (d->flags&~NDP_DELFLG_KNOWN) || !optional_relative(d->subdir,sizeof(d->subdir)) ||
+           !terminated(d->name,sizeof(d->name)) || !ndp_component(d->name)) return 0;
+        for(unsigned j=0;j<i;j++)
+            if(same_target(d->dirid,d->subdir,d->name,m->deletes[j].dirid,m->deletes[j].subdir,m->deletes[j].name)) return 0;
+    }
+    for(unsigned i=0;i<NDP_SERVICE_DELETES;i++) {
+        const struct ndp_service_delete *d=&m->service_deletes[i];
+        if(i>=m->service_delete_count) { if(!zero(d,sizeof(*d))) return 0;continue; }
+        if(!terminated(d->name,sizeof(d->name)) || !ndp_component(d->name) || same_id(d->name,m->service) ||
+           !terminated(d->event_type,sizeof(d->event_type)) || !terminated(d->event_name,sizeof(d->event_name)) ||
+           (d->event_type[0] && !same_id(d->event_type,"System") && !same_id(d->event_type,"Security") &&
+            !same_id(d->event_type,"Application")) || (d->event_name[0] && !ndp_component(d->event_name))) return 0;
+        for(unsigned j=0;j<i;j++) if(same_id(d->name,m->service_deletes[j].name)) return 0;
+    }
+    return 1;
+}
+int ndp_manifest_file_effects(const struct ndp_manifest *m)
+{
+    if(!m || m->version<5) return 0;
+    if(m->delete_count || m->service_delete_count) return 1;
+    for(unsigned i=0;i<m->file_count && i<NDP_FILES;i++) if(m->destinations[i].dirid) return 1;
+    return 0;
+}
 static void manifest_hash(const struct ndp_manifest *m,uint8_t hash[32])
 {
     struct sha256_ctx ctx;sha256_init(&ctx);
@@ -196,6 +257,7 @@ int ndp_manifest_valid(const struct ndp_manifest *m)
             if(same_id(a,b)) return 0;
         }
     }
+    if(!file_effects_valid(m)) return 0;
     for(unsigned i=0;i<m->parameter_count;i++) {
         const struct ndp_parameter *p=ndp_parameter_at(m,i);
         if(!terminated(p->key,sizeof(p->key)) || !terminated(p->name,sizeof(p->name))) return 0;

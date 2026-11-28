@@ -5,7 +5,13 @@
 #include "userhost.h"
 #include <ciuki/ledger.h>
 #define NDIS_NT_OBJECTS 32u
+/* Pool bookkeeping: the initial record and run storage; both grow through
+ * ops.store (Windows' nonpaged pool has no allocation-count bound). */
 #define NDIS_NT_ALLOCS 128u
+#define NDIS_NT_RUNS 8u
+/* Expansion window of the pool (Windows' expansion nonpaged pool): at most
+ * the host's whole quota, the F6 network ceiling (NDIS_IMAGE_LIMIT). */
+#define NDIS_NT_POOL_WINDOW_LIMIT (4u*1024u*1024u)
 #define NDIS_NT_MAP_REGISTERS 64u
 #define NDIS_NT_DMA_RESERVATION (128u*1024u)
 #define NDIS_NT_SUCCESS 0u
@@ -27,7 +33,13 @@ enum ndis_nt_system_callback { NDIS_NT_CALLBACK_DRIVER=0, NDIS_NT_CALLBACK_POWER
 /* \Callback\PowerState Argument1 values (wdm.h PO_CB_*). */
 #define NDIS_NT_PO_CB_AC_STATUS 1u
 #define NDIS_NT_PO_CB_SYSTEM_STATE_LOCK 3u
-enum ndis_nt_deferred_kind { NDIS_NT_DEFERRED_FREE=0, NDIS_NT_DEFERRED_WORK=1, NDIS_NT_DEFERRED_NOTIFY=2 };
+/* Round 11: the \\Callback namespace is global, as on Windows; driver-created
+ * objects are kernel records shared by every driver host (each host holds a
+ * proxy identity in its own pool). Bounded; exhaustion is an ordinary
+ * STATUS_INSUFFICIENT_RESOURCES. */
+#define NDIS_NT_GLOBAL_CALLBACKS 16u
+enum ndis_nt_deferred_kind { NDIS_NT_DEFERRED_FREE=0, NDIS_NT_DEFERRED_WORK=1, NDIS_NT_DEFERRED_NOTIFY=2,
+                             NDIS_NT_DEFERRED_REMOTE=3 /* another host's ExNotifyCallback step */ };
 enum ndis_nt_deferred_state { NDIS_NT_DEFERRED_PENDING=1, NDIS_NT_DEFERRED_QUEUED=2, NDIS_NT_DEFERRED_RUNNING=3 };
 struct ndis_nt_string { uint16_t length,maximum; uint32_t buffer; };
 struct ndis_nt_mdl32 {
@@ -55,25 +67,61 @@ struct ndis_nt_ops {
     /* Optional: the time of day KeQuerySystemTime reports (NT epoch), even
      * while system_time is withheld from absolute timers. 0: unknown. */
     uint64_t (*time_of_day)(void *);
+    /* Optional: Windows' expansion nonpaged pool. grow backs `pages` zeroed,
+     * physically contiguous, pinned pages at the user address va, charged to
+     * the host's quota, and returns their physical base and original ledger
+     * token; shrink unmaps, unpins and frees them (0 on success; a failure
+     * keeps the run retained, never reused). Absent: the initial arena is the
+     * whole pool. */
+    int (*grow)(void *,uint32_t va,uint32_t pages,uint32_t *physical,struct mm_pin *pin);
+    int (*shrink)(void *,uint32_t va,uint32_t pages,uint32_t physical,struct mm_pin *pin);
+    /* Optional: zeroed kernel-private bookkeeping storage charged to the same
+     * quota (bytes > 0), or the release of `old` (bytes == 0). */
+    void *(*store)(void *,void *old,uint32_t old_bytes,uint32_t bytes);
+};
+/* One pool allocation; records are kept sorted by address. */
+struct ndis_nt_allocation { uint32_t address,bytes,tag,run; bool paged,live,host; };
+/* A physically contiguous pool run: run 0 is the initial arena, the others
+ * are expansion runs (one page of small allocations, or one large one). */
+struct ndis_nt_run {
+    uint32_t address,pages,physical,live,views;
+    struct mm_pin pin; /* the run's original ledger token */
+    bool used,small,retained;
 };
 struct ndis_nt_callback {
     uint32_t address,references;
     uint16_t name[NDIS_NT_CALLBACK_NAME];
     uint8_t units,system;
     bool multiple,permanent,live;
+    uint8_t global; /* 1 + the kernel record of a shared driver object; 0 host-local or system */
+    uint32_t global_serial;
 };
 struct ndis_nt_registration { uint32_t address,object,function,context,sequence; bool live; };
+struct ndis_nt_runtime;
 struct ndis_nt_deferred {
     uint32_t function,arguments[3],token,item,registration,serial;
     uint8_t kind,state,argc;
+    /* REMOTE: the notifying host, its parked depth and chain identity; the
+     * routine runs at PASSIVE_LEVEL, or DISPATCH_LEVEL for a DISPATCH caller. */
+    uint8_t dispatch,source_depth;
+    struct ndis_nt_runtime *source;
+    uint32_t source_chain;
 };
 struct ndis_nt_runtime {
     struct ndis_user_host *host;
     struct ndis_nt_ops ops;
     uint32_t arena,bytes,pin_offset;
     struct mm_pin pin; /* allocator's original token, never user-supplied */
-    /* host: an object identity the driver may not free as pool memory. */
-    struct { uint32_t address,bytes,tag; bool paged,live,host; } allocation[NDIS_NT_ALLOCS];
+    /* host: an object identity the driver may not free as pool memory.
+     * allocation[0..allocation_count) are live, sorted by address. */
+    struct ndis_nt_allocation *allocation;
+    unsigned allocation_count,allocation_capacity;
+    struct ndis_nt_run *run;
+    unsigned run_count,run_capacity;
+    uint32_t window,window_bytes,committed,store_bytes,peak;
+    uint32_t window_used[NDIS_NT_POOL_WINDOW_LIMIT/4096/32];
+    struct ndis_nt_allocation allocation_initial[NDIS_NT_ALLOCS];
+    struct ndis_nt_run run_initial[NDIS_NT_RUNS];
     struct { uint32_t address,holder; uint8_t old_irql; bool initialized,held,dpc; } lock[NDIS_NT_OBJECTS];
     struct { uint32_t address,callback,context,token,running_token; bool live,queued; } dpc[NDIS_NT_OBJECTS];
     struct { uint32_t address; int32_t count,limit; bool live,notification; } event[NDIS_NT_OBJECTS];
@@ -93,11 +141,17 @@ struct ndis_nt_runtime {
          * at a time at the caller's IRQL, the caller parked meanwhile. */
         bool notify;
         uint32_t notify_object,notify_arguments[2],notify_sequence,notify_call;
+        /* A shared object's chain spans hosts in global registration order:
+         * remote, a step queued in another host; remote_done, it returned. */
+        bool remote,remote_done;
+        uint8_t notify_global,notify_irql;
+        uint32_t notify_chain;
     } wait[NDIS_HOST_DEPTH];
     struct ndis_nt_callback callback[NDIS_NT_CALLBACKS];
     struct ndis_nt_registration registration[NDIS_NT_REGISTRATIONS];
     struct ndis_nt_deferred deferred[NDIS_NT_DEFERRED];
     uint32_t registration_sequence,deferred_serial;
+    bool member; /* joined the global \\Callback namespace */
 };
 int ndis_nt_init(struct ndis_nt_runtime *,struct ndis_user_host *,const struct ndis_nt_ops *,
                   uint32_t arena,uint32_t bytes,const struct mm_pin *,uint32_t pin_offset);
@@ -109,6 +163,25 @@ int ndis_nt_lock(struct ndis_nt_runtime *,uint32_t address,bool at_dpc,uint8_t *
 int ndis_nt_unlock(struct ndis_nt_runtime *,uint32_t address,bool at_dpc,uint8_t old);
 uint32_t ndis_nt_pool(struct ndis_nt_runtime *,uint32_t type,uint32_t bytes,uint32_t tag);
 int ndis_nt_free(struct ndis_nt_runtime *,uint32_t address);
+/* Enable expansion at [window, window+bytes): page aligned, outside the
+ * initial arena, at most NDIS_NT_POOL_WINDOW_LIMIT. Requires ops.grow/shrink. */
+int ndis_nt_pool_window(struct ndis_nt_runtime *,uint32_t window,uint32_t bytes);
+/* The allocation starting exactly at address, or NULL. */
+const struct ndis_nt_allocation *ndis_nt_allocation_at(const struct ndis_nt_runtime *,uint32_t address);
+/* The allocation wholly containing [address, address+bytes), or NULL. */
+const struct ndis_nt_allocation *ndis_nt_allocation_containing(const struct ndis_nt_runtime *,uint32_t address,uint32_t bytes);
+/* Physical address of [address, address+bytes) when it lies inside one pool
+ * run (each run is physically contiguous); the run's ledger token in *pin. */
+bool ndis_nt_pool_physical(const struct ndis_nt_runtime *,uint32_t address,uint32_t bytes,
+                           uint32_t *physical,const struct mm_pin **pin);
+/* The pool run wholly containing the physical range, or -1 (views). */
+int ndis_nt_pool_run_of(const struct ndis_nt_runtime *,uint32_t physical,uint32_t bytes);
+/* A user view of a run's pages exists: the run is not released until the
+ * view goes, even when its last allocation is freed. */
+int ndis_nt_pool_view(struct ndis_nt_runtime *,unsigned run,bool add);
+/* Return every expansion run and the grown bookkeeping storage (discard).
+ * 0 when a run's unpin failed: those pages stay retained. */
+int ndis_nt_pool_release(struct ndis_nt_runtime *);
 int ndis_nt_dpc_init(struct ndis_nt_runtime *,uint32_t object,uint32_t function,uint32_t context);
 int ndis_nt_dpc_insert(struct ndis_nt_runtime *,uint32_t object,uint32_t arg1,uint32_t arg2);
 int ndis_nt_dpc_remove(struct ndis_nt_runtime *,uint32_t object);
@@ -147,6 +220,14 @@ int ndis_nt_callback_unregister(struct ndis_nt_runtime *,uint32_t registration);
 /* ExNotifyCallback: 0 when no routine is registered, NDIS_NT_PENDING when the
  * calling continuation parks until every registration has returned. */
 uint32_t ndis_nt_callback_notify(struct ndis_nt_runtime *,uint32_t object,uint32_t argument1,uint32_t argument2);
+/* Join/leave the kernel's global \\Callback namespace. Without joining, driver
+ * objects stay host-local (single-host fixtures). Leaving (also at stop)
+ * drops this host's references and releases callers waiting on its steps. */
+int ndis_nt_namespace_join(struct ndis_nt_runtime *);
+void ndis_nt_namespace_leave(struct ndis_nt_runtime *);
+/* Diagnostics: hosts referencing the shared record named (exact ASCII), or
+ * -1 when no record exists (a permanent record may have none). */
+int ndis_nt_namespace_hosts(const char *name);
 /* ObfReferenceObject/ObfDereferenceObject on an object this host issued. */
 int ndis_nt_object_reference(struct ndis_nt_runtime *,uint32_t object,bool add,uint32_t *count);
 /* Kernel producer: every registration on a system object is called at

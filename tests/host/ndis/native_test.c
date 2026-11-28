@@ -85,7 +85,8 @@ bool kwait_wait_until(struct kwait *q,kwait_cond_fn p,void *a,uint64_t d)
 { (void)q;(void)p;(void)a;(void)d;assert(0);return false; }
 void kwait_wake_irq(struct kwait *q,bool io) { (void)q;(void)io; }
 int udelay(uint32_t us) { (void)us;assert(0);return -1; }
-void klog(const char *fmt,...) { assert(fmt); }
+static char last_log[160];
+void klog(const char *fmt,...) { assert(fmt);va_list ap;va_start(ap,fmt);vsnprintf(last_log,sizeof(last_log),fmt,ap);va_end(ap); }
 static void worker(void *ctx) { (void)ctx;worker_wakes++; }
 static void tx(void *ctx,uint32_t token,int status) { (void)ctx;assert(token && status==-1);tx_done++; }
 #include "src/kernel/ndis/native.c"
@@ -96,9 +97,33 @@ bool acpi_firmware_extent(const struct ciuki_e820 *m,unsigned c,uint32_t p,uint3
 { (void)m;(void)c;assert(tail);return l && p>=0xe0000 && l<=0x100000-p; }
 bool vmm_cache_alias_ok(uint32_t p,uint32_t b,uint32_t f) { (void)p;(void)b;return !f; }
 bool pmm_is_reserved(uint32_t p) { return p>=0xe0000 && p<0x100000; }
+/* Round 11: expansion pool pages live at a fixed low host mapping, so the
+ * fixture's identity P2V is a real address (below ASan's low shadow). */
+#include <sys/mman.h>
+#define POOL_HOST 0x40000000u
+#define POOL_VA (0x20000000u+NDIS_NT_POOL_WINDOW_OFFSET)
+static uint32_t net_resident,pool_maps,pool_revokes,pins,unpins,frees,contig_pages,view_maps,view_flags;
+static bool map_fails,unpin_fails;
+void ledger_snapshot(struct mm_ledger *l) { memset(l,0,sizeof(*l));l->zone[1].resident[MM_NET]=net_resident; }
+uint32_t pmm_alloc_contig(uint32_t pages) { if(pages>16) return 0;contig_pages=pages;return POOL_HOST; }
+void pmm_free(uint32_t p) { assert(p>=POOL_HOST && p<POOL_HOST+65536);frees++; }
+int mm_pin(struct mm_pin *p) { assert(p->first_pfn==POOL_HOST/4096 && p->generation==9);p->ticket=77;pins++;return 0; }
+int mm_unpin(struct mm_pin *p,uint32_t g) { assert(p->ticket==77 && g==9);unpins++;return unpin_fails?-1:0; }
 int as_map_borrowed(struct aspace *a,uint32_t va,uint32_t p,uint32_t f)
-{ assert(a==&task.as && va>=0xb0000000u && !(f&PTE_W) && (f&PTE_U) && p>=0xe0000);firmware_maps++;return 0; }
-int as_revoke_borrowed(struct aspace *a,uint32_t va,uint32_t p) { assert(a==&task.as && va>=0xb0000000u && p);firmware_revokes++;return 0; }
+{
+    assert(a==&task.as && (f&PTE_U));
+    if(va>=POOL_VA && va<POOL_VA+NDIS_NT_POOL_WINDOW_LIMIT) {
+        assert((f&PTE_W) && p>=POOL_HOST && !(p&4095));if(map_fails && pool_maps==1) return -1;pool_maps++;return 0;
+    }
+    if(va>=0xb0000000u && (f&PTE_W)) { view_maps++;view_flags=f;return 0; } /* round-11 pool/BAR views */
+    assert(va>=0xb0000000u && !(f&PTE_W) && p>=0xe0000);firmware_maps++;return 0;
+}
+int as_revoke_borrowed(struct aspace *a,uint32_t va,uint32_t p)
+{
+    assert(a==&task.as && p);
+    if(va>=POOL_VA && va<POOL_VA+NDIS_NT_POOL_WINDOW_LIMIT) { pool_revokes++;return 0; }
+    assert(va>=0xb0000000u);firmware_revokes++;return 0;
+}
 int ndis_package_driver_file(const struct ndp_manifest *m,const char *r,uint32_t o,void *out,uint32_t b,uint32_t *size)
 { (void)m;(void)r;(void)o;(void)out;(void)b;(void)size;return -ENOENT; }
 void power_source_snapshot(struct power_source_snapshot *s)
@@ -122,9 +147,52 @@ static void round10_glue(void)
     assert(nt_time_of_day(&probe)==(1+11644473600ull)*10000000+5);
     puts("PASS native round-10 glue: firmware views (policy, read-only, revoke), power facts, time of day");
 }
+static void round11_glue(void)
+{
+    void *host=mmap((void *)(uintptr_t)POOL_HOST,65536,PROT_READ|PROT_WRITE,MAP_PRIVATE|MAP_ANONYMOUS|MAP_FIXED_NOREPLACE,-1,0);
+    assert(host==(void *)(uintptr_t)POOL_HOST);memset(host,0xa5,65536);
+    struct ndis_native probe={.task=&task};probe.memory.generation=9;
+    uint32_t physical=0;struct mm_pin pin={0};
+    /* The F6 promise: 1020 MM_NET pages resident leaves room for four. */
+    net_resident=1020;
+    assert(nt_grow(&probe,POOL_VA,5,&physical,&pin)==-ENOMEM && !pins);
+    assert(!nt_grow(&probe,POOL_VA,4,&physical,&pin) && physical==POOL_HOST && pin.pages==4 && pins==1 && pool_maps==4 && contig_pages==4);
+    assert(((uint8_t *)host)[0]==0 && ((uint8_t *)host)[16383]==0 && ((uint8_t *)host)[16384]==0xa5); /* zeroed run */
+    assert(!nt_shrink(&probe,POOL_VA,4,physical,&pin) && pool_revokes==4 && unpins==1 && frees==4);
+    /* A failed PTE install unwinds the mapped pages, the pin and the pages. */
+    net_resident=0;map_fails=true;pool_maps=0;
+    assert(nt_grow(&probe,POOL_VA,3,&physical,&pin)==-ENOMEM && pool_revokes==5 && unpins==2 && frees==7);
+    map_fails=false;
+    /* An uncertain unpin keeps the pages (never freed). */
+    assert(!nt_grow(&probe,POOL_VA,2,&physical,&pin));unpin_fails=true;
+    assert(nt_shrink(&probe,POOL_VA,2,physical,&pin)==-EBUSY && frees==7);unpin_fails=false;
+    /* Bookkeeping storage is charged to the same promise. */
+    net_resident=1024;assert(!nt_store(&probe,NULL,0,4096));
+    net_resident=1000;void *table=nt_store(&probe,NULL,0,8192);assert(table);(void)nt_store(&probe,table,8192,0);
+    assert(ndis_net_resident_pages()==1000);
+    munmap(host,65536);
+    /* Views: the adapter's own memory BAR (grant cache attributes), its pool
+     * pages, firmware read-only; everything else is NONE. */
+    probe.memory.grant[2]=(struct ndis_user_grant){.view={.va=0x80000000u,.physical=0xfe000000u,.bytes=0x4000,
+        .kind=NDIS_HOST_BAR,.uncached=true},.admitted=true};
+    assert(nt_classify(&probe,0xfe001000u,0x2000)==NDIS_NT_VIEW_BAR && nt_classify(&probe,0xfe003000u,0x2000)==NDIS_NT_VIEW_NONE);
+    assert(nt_classify(&probe,0xe0000,0x1000)==NDIS_NT_VIEW_FIRMWARE && nt_classify(&probe,0x100000,0x1000)==NDIS_NT_VIEW_NONE);
+    assert(!nt_install(&probe,NDIS_NT_VIEW_BAR,0xfe001000u,0x2000,0xb0100000u,true,true) && view_maps==2 &&
+           (view_flags&(PTE_PCD|PTE_PWT))==(PTE_PCD|PTE_PWT));
+    assert(nt_install(&probe,NDIS_NT_VIEW_BAR,0xfe003000u,0x2000,0xb0100000u,true,true)==-EACCES);
+    assert(!nt_install(&probe,NDIS_NT_VIEW_POOL,0x700000,0x1000,0xb0200000u,true,true) && view_maps==3 && !(view_flags&PTE_PCD));
+    assert(nt_install(&probe,NDIS_NT_VIEW_FIRMWARE,0xe0000,0x1000,0xb0300000u,true,true)==-EACCES);
+    assert(nt_install(&probe,NDIS_NT_VIEW_NONE,0x100000,0x1000,0xb0300000u,false,true)==-EACCES);
+    struct ntimage named={.file="yk51x86.sys"};probe.host.image=&named;
+    nt_refused(&probe,0x100000,0x1000,false); /* the log line names driver and range */
+    assert(!strcmp(last_log,"[ndis] physical view refused driver=yk51x86.sys range=0x00100000-0x00100fff access=read"));
+    puts("PASS native round-11 glue: expansion runs within the F6 promise, zeroed, writable, unwound, uncertain unpin kept, "
+         "store charged; views of own BAR (uncached) and pool, firmware read-only, others refused");
+}
 int main(void)
 {
     round10_glue();
+    round11_glue();
     task.state=task2.state=T_BLOCKED;task.user=task2.user=true;
     struct ndis_flag_table sites={.sealed=true};
     struct ntimage image={.loaded=true,.platform={.user_host=true,.flag_table=&sites},.pe={.base=0x100000,

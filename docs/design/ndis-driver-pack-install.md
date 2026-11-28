@@ -1,6 +1,8 @@
 # f6-07 local driver package import
 
-Current Round 9 continuation: NDP v4 captures the NT installation language;
+Current state: Round 11 (last section): NDP v5 with INF-named destination
+files, DelFiles and DelService applied by the SYSTEM transaction. Earlier:
+Round 9 continuation: NDP v4 captures the NT installation language;
 NDP v3's 192 private records and exact v1/v2/v3 readers and seals remain. Global
 registry declarations and the ownership-ledger digest retain their v2 layout.
 The live broker participant now drives the private SYSTEM store journal through
@@ -1401,3 +1403,135 @@ imports still include 19 unimplemented NDIS/NT services (see
 [the pack inventory](ndis-pack-inventory.md)), so admission refuses it before
 any original entry runs. No host, broker, SYSTEM transaction, F6 memory or
 evidence-gate behavior changes.
+
+## Round 11: INF-named destination files, DelFiles and DelService
+
+Lead decision 5 of 2026-11-27 (the CopyFiles/DelFiles plan, approved) and
+the Round 10 decisions 1 (DelService of another package's service, executed
+as SetupAPI does inside an administrator install) and 2 (DIRID 12 is
+`C:\WINDOWS\SYSTEM32\DRIVERS`; SetupAPI copy semantics; the replaced
+original kept). Written 2026-11-28; host-tested; no QEMU or hardware run.
+
+Research. Microsoft [DestinationDirs](https://learn.microsoft.com/en-us/windows-hardware/drivers/install/inf-destinationdirs-section)
+(`file-list-section=dirid[,subdir]`, `DefaultDestDir`; `CopyFiles=@file`
+uses DefaultDestDir), [CopyFiles](https://learn.microsoft.com/en-us/windows-hardware/drivers/install/inf-copyfiles-directive)
+(entry `destination[,source[,unused[,flags]]]`, the third field "no longer
+supported"; COPYFLG values; NO_OVERWRITE "cannot be combined with any other
+flags"; "If the target file is not an executable or resource image, or the
+file does not contain file version information, then device install assumes
+that the target file is older"; FORCE_FILE_IN_USE copies "with a temporary
+name so that it can be renamed and used when the next restart occurs";
+IN_USE_RENAME completes "during the next system restart"),
+[DelFiles](https://learn.microsoft.com/en-us/windows-hardware/drivers/install/inf-delfiles-directive)
+(entry `name[,,,flag]`, DELFLG_IN_USE 0x1 queues an in-use deletion until
+restart, "otherwise, such a file will not be deleted"; DELFLG_IN_USE1
+0x10000), [DelService](https://learn.microsoft.com/en-us/windows-hardware/drivers/install/inf-delservice-directive)
+and [Using Dirids](https://learn.microsoft.com/en-us/windows-hardware/drivers/install/using-dirids).
+Wine's [queue.c](https://raw.githubusercontent.com/wine-mirror/wine/master/dlls/setupapi/queue.c)
+`get_destination_dir` returns the system directory when neither the section
+nor DefaultDestDir is listed; it reads DelFiles/CopyFiles flags from field 4.
+The local Resource Kit, Appendix C `wrkappc_6.htm`, defines DestinationDirs
+and the Windows 98 LDIDs (10 Windows, 11 System, 12 Iosubsys, 17 INF,
+18 Help, 20 Fonts) and the `@file` DefaultDestDir rule. The Windows 98 DDK
+remains unavailable.
+
+NDP v5 (159,432 bytes; `CIUKI_DRIVER_PACK_MANIFEST_BYTES`, abi.h) keeps the
+exact v4 prefix (152,576 bytes) and adds, per package file, its destination
+(DIRID, subdirectory, COPYFLG bits; DIRID 0 for the INF itself and every
+v1-v4 file), up to 16 DelFiles entries and up to 16 DelService entries
+(name, SPSVCINST flags, event-log type and name). v1-v4 records keep their
+readers and seals; their reparse comparison excludes the v5 records (they
+were installed package-local). Mapped DIRIDs (`ndp_dirid_folder`, below the
+Windows folder, folder ID 77): 10 the Windows directory, 11 `SYSTEM`
+(Windows 98's system directory), 12 `SYSTEM32\DRIVERS`, 17 `INF`, 18 `HELP`,
+20 `FONTS`; another DIRID refuses with a reason. The importer now accepts
+any file type as a CopyFiles destination (the installer never executes it;
+the INF's own loads keep their restricted types), the ignored temporary-name
+field, every documented COPYFLG combination, DelFiles sections and records
+DelService names; COPYFLG_NODECOMP (copy compressed bytes verbatim) refuses
+because staging always decodes; a file named for two destinations refuses.
+
+SYSTEM transaction (`fs/sysvc_drivers.c`, both the call-99 route and the
+REGISTRY participant route used by Device Manager):
+
+* Before BEGIN, under the store lock and after complete staging: the plan
+  (`_ndp.transaction/files.ndp`, self-sealed, bound to BEGIN's next/previous
+  seals and removal flag), the next package's owned record
+  (`<stage>/files.ndp`) and originals (`oNN.ndp`), then the before-image of
+  every target the transaction modifies (`bNN.ndp`). Each sealed inventory is
+  written before the files it lists, so an interrupted preparation is removed
+  exactly from it. Recovery requires the plan whenever either manifest has
+  file effects.
+* Decisions follow `ndis/setup_files.c` (`ndp_copy_decide`,
+  `ndp_delete_decide`): identical bytes are not rewritten; a newer
+  VS_FIXEDFILEINFO target is kept (and equal with OVERWRITE_OLDER_ONLY);
+  no version on either side treats the target as older; NO_OVERWRITE and
+  REPLACEONLY as documented; an open target (a deny-all open fails with a
+  sharing violation) or REPLACE_BOOT_FILE is replaced at the next restart.
+* After the namespace switch, before COMMIT: each write goes through a
+  temporary file in the target directory (`~nd<plan><step>.tmp`) and a
+  rename, on a VFS table bound to the initiating administrator, so SYSTEM
+  writes exactly where that administrator's own open could (host test:
+  another user's profile is accepted or refused identically). Missing
+  destination directories are created and never removed, as SetupAPI.
+  Restart operations keep their temporary file beside the target and a
+  sealed record in `_ndp.pending`; the first `sysvc_pack_recover` of each
+  boot applies them (MOVEFILE_DELAY_UNTIL_REBOOT), keeps one whose target is
+  still open, and drops one whose owning package (name and seal) is no longer
+  installed, so a removal or update before the restart cancels it.
+* Recovery before COMMIT reverses each step: a target that holds this
+  transaction's bytes, or that it removed, gets its before-image back; a
+  foreign change is kept; this plan's restart records are withdrawn.
+* Ownership. The owned record lists, per target, the package's bytes (or its
+  deletion) and the original. An update takes over the previous package's
+  claim and original, and so does a package installing bytes another
+  installed package already placed there. Removal (and an update that drops
+  a target) restores the original, or deletes a target the package created,
+  only while the target still holds the package's bytes and no other
+  installed package claims them; a DelFiles deletion is restored when the
+  target is still absent. Removal of the package directory deletes the
+  originals it lists.
+* DelService: a name matching another installed package's associated
+  service (identical adapters share a service name, as Windows devices share
+  one service, so every match) writes `<that package>/deleted.ndp`
+  (`struct ndp_deleted_marker`: deleting package, flags, event-log fields,
+  plan seal); recovery before COMMIT removes it; a name matching nothing is
+  success; every case is a line of the install log. Admission
+  (`ndis/package_kernel.c`) skips a marked package with a log line; Device
+  Manager's Driver File Details names the deleting package. Removing the
+  deleting package does not restore the service (Windows does not);
+  reinstalling or updating the deleted package creates a fresh directory,
+  as AddService re-creates the service. The replaced package of the same
+  adapter is retired by the replacement and never marked.
+
+Device Manager's Driver File Details lists each file's destination
+(`Windows\SYSTEM32\DRIVERS`, ...) and the DelFiles entries.
+
+Original packages (read-only preview of the owner's pack): 3Com Typhoon
+`Driver/D/EL99x_NT.inf` (10B7:9902) now passes with `EL99XN51.SYS` and
+`EL99XRUN.OUT` to DIRID 12 (NOSKIP); Intel PRO/1000 `Driver/D/e1000325.inf`
+(8086:1000, 1014:0119) passes with `e1000325.sys` to DIRID 12 and
+`Prounstl.exe`/`e1000325.din` to DIRID 11; Marvell `yk51x86.inf` records its
+`yukon`/`sk98wxp` DelService entries (flags 0xCC), which resolve as absent on
+a system without those packages. Static parsing only; no original entry ran.
+
+Known gaps, stated: (1) STOPSERVICE cannot stop the deleted package's
+running host at once: the SYSTEM service has no driver-queue stop request,
+so the host keeps running until it is disabled or the machine restarts (the
+flag is recorded and logged); interface needed: a SYSTEM-side
+`ops->stop(ctx, device)` that queues the existing Device Manager disable
+request and waits for its completion. (2) DELETEEVENTLOGENTRY is recorded in
+the marker; the deleted package's private event-log view stays in its
+sealed `registry.ndp` and is unused while the package is not admitted.
+(3) Destination subdirectories and names use the package name rules
+(`[A-Za-z0-9_.-]`, 63 characters per component); a destination with spaces
+or other characters still refuses. (4) A target larger than 64 MiB refuses
+(transaction-time bound for its before-image and original copies).
+
+Lead runtime evidence for this section (QEMU or hardware, not run here):
+`ndis-destfiles-intel` (install the Intel PRO/1000 package through Device
+Manager: `C:\WINDOWS\SYSTEM\Prounstl.exe`, `e1000325.din` and
+`SYSTEM32\DRIVERS\e1000325.sys` appear; removal restores the previous state),
+`ndis-destfiles-restart` (one destination held open by a program during the
+install: replaced at the next boot, not before), and `ndis-delservice-marvell`
+(the Marvell install logs `yukon`/`sk98wxp` as absent).

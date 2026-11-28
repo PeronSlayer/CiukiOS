@@ -39,6 +39,20 @@ class PackageTests(unittest.TestCase):
                         'src/kernel/lib/sha256.c', '-o', str(binary)], cwd=ROOT, check=True)
         subprocess.run([binary], cwd=ROOT, check=True, env=dict(os.environ), timeout=60)
 
+    def test_setup_files(self):
+        """Round 11: DIRIDs, VS_FIXEDFILEINFO and CopyFiles/DelFiles decisions (setup_files.c)."""
+        OUT.mkdir(parents=True, exist_ok=True)
+        binary = OUT/'setup-files'
+        subprocess.run(['clang', '-std=c17', '-O1', '-g', '-Wall', '-Wextra', '-Werror',
+                        '-fsanitize=address,undefined', '-fno-sanitize-recover=all',
+                        '-I.', '-Isrc/kernel/include', 'tests/host/ndis/setup_files_test.c',
+                        'src/kernel/ndis/setup_files.c', 'src/kernel/ndis/package.c',
+                        'src/kernel/lib/sha256.c', '-o', str(binary)], cwd=ROOT, check=True)
+        result = subprocess.run([binary], cwd=ROOT, capture_output=True, text=True, timeout=60,
+                                env=dict(os.environ, ASAN_OPTIONS='detect_leaks=1'))
+        self.assertEqual(result.returncode, 0, result.stdout+result.stderr)
+        self.assertIn('PASS setup files', result.stdout)
+
     def test_lossless_inf_encodings(self):
         OUT.mkdir(parents=True, exist_ok=True)
         binary = OUT/'inf-encodings'

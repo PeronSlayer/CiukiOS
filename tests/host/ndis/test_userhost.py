@@ -91,6 +91,23 @@ class UserHostTests(unittest.TestCase):
                      "src/kernel/ndis/nt_services.c", "src/kernel/ndis/exports.c",
                      "tests/host/ndis/nt_runtime_test.c"], sanitizer)
 
+    def test_power_policy_map(self):
+        """Round 11: kernel SYSTEM_POWER_POLICY defaults equal apps/desktop/power_policy.c's."""
+        OUT.mkdir(parents=True, exist_ok=True)
+        binary = OUT/'power-policy-map'
+        subprocess.run(['clang', '-std=c17', '-O1', '-g', '-Wall', '-Wextra', '-Werror',
+                        '-DCIUKI_NDIS_HOST_MODEL', '-fsanitize=address,undefined',
+                        '-fno-sanitize-recover=all', '-ffunction-sections', '-fdata-sections',
+                        '-Wl,--gc-sections', '-I.', '-Isrc/kernel/include', '-Iapps/desktop',
+                        'tests/host/ndis/power_policy_map_test.c', 'src/kernel/ndis/nt_services.c',
+                        'src/kernel/ndis/nt_runtime.c', 'src/kernel/ndis/userhost.c', 'src/kernel/ndis/ntimage.c',
+                        'src/kernel/ndis/exports.c', 'src/kernel/ndis/flags.c', 'src/kernel/ndis/scan.c',
+                        'apps/desktop/power_policy.c', 'sdk/pe/pe.c', '-o', str(binary)], cwd=ROOT, check=True)
+        result = subprocess.run([binary], cwd=ROOT, capture_output=True, text=True, timeout=30,
+                                env=dict(os.environ, ASAN_OPTIONS='detect_leaks=1'))
+        self.assertEqual(result.returncode, 0, result.stdout+result.stderr)
+        self.assertIn('PASS NT SYSTEM_POWER_POLICY', result.stdout)
+
     def test_nt_undefined(self): self.nt_runtime("undefined")
     def test_nt_sanitizers(self): self.nt_runtime("address,undefined")
 

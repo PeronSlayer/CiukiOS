@@ -120,9 +120,8 @@ static int start(void *ctx)
     struct installed *s=ctx;struct ndis_native *n=&s->native;
     uint32_t bytes=s->package.files[s->package.binary].bytes;
     void *file=desktop_buffer_alloc(bytes,MM_NET);if(!file) return 0;
-    struct mm_ledger ledger;ledger_snapshot(&ledger);uint32_t used=0;
-    for(unsigned z=0;z<3;z++) used+=ledger.zone[z].resident[MM_NET];
-    uint32_t remaining=used<1024?(1024-used)*4096u:0;
+    uint32_t used=ndis_net_resident_pages();
+    uint32_t remaining=used<NDIS_NET_BUDGET_PAGES?(NDIS_NET_BUDGET_PAGES-used)*4096u:0;
     n->memory.flag_table=&s->flags;n->memory.flag_workspace=&s->workspace;
     int ok=ndis_package_read_file(&s->package,s->package.binary,file,bytes) && generation!=UINT32_MAX &&
         ndis_native_prepare(n,&s->image,file,bytes,s->path,generation++,remaining,IMAGE_BASE,RUNTIME_BASE);

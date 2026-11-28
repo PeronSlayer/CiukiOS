@@ -171,6 +171,7 @@ static void numeric_types(struct dp_plan *p)
         /* Historical extents keep their old vocabulary and seal policy. */
         if(!ndp_legacy_type(v->type)) for(unsigned version=1;version<=3;version++) {
             p->manifest.version=version;p->manifest.size=version==1?NDP_V1_BYTES:version==2?NDP_V2_BYTES:NDP_V3_BYTES;
+            memset((uint8_t *)&p->manifest+NDP_V4_BYTES,0,sizeof(p->manifest)-NDP_V4_BYTES); /* round 11: v5 records */
             p->manifest.language=0;ndp_seal(&p->manifest);assert(!ndp_manifest_valid(&p->manifest));
         }
     }

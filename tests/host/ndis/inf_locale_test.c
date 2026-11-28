@@ -156,7 +156,9 @@ int main(int argc,char **argv)
         struct ndp_parameter *included=(struct ndp_parameter *)param(p,"Included");
         memset(included->data,0,sizeof(included->data));strcpy((char *)included->data,"independent-neutral");included->bytes=20;
         p->manifest.version=version;p->manifest.size=version==1?NDP_V1_BYTES:version==2?NDP_V2_BYTES:NDP_V3_BYTES;
-        p->manifest.language=0;seal(p);
+        p->manifest.language=0;
+        memset((uint8_t *)&p->manifest+NDP_V4_BYTES,0,sizeof(p->manifest)-NDP_V4_BYTES); /* v5 file effects postdate them */
+        seal(p);
         assert(!dp_verify_staged(&p->manifest,reader,&p->manifest,reason));
     }
     assert(dp_parse_language(p,"model.inf",&device,2,0,fetch,NULL,reason)==-EINVAL);

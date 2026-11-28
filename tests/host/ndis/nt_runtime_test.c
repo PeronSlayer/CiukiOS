@@ -2,6 +2,7 @@
  * SPDX-License-Identifier: GPL-2.0-only */
 #include <assert.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include "src/kernel/ndis/nt_runtime.h"
 #include "src/kernel/ndis/nt_services.h"
@@ -49,12 +50,25 @@ static void simple(void *c) { (void)c; }
 static void retain(void *c) { (void)c;ndis_nt_stop(&r); }
 static void detach(void *c,uint32_t gen) { (void)c;(void)gen; }
 static void record(void *c,const char *s,uint32_t v,uint32_t e) { (void)c;(void)s;(void)v;(void)e; }
+/* Round 11: the pool's expansion window on the model address space; only
+ * pages the grow model mapped are readable/writable, as borrowed PTEs are. */
+#define WINDOW_BASE 0x400000u
+#define WINDOW_BYTES (1024u*1024u)
+static uint8_t expansion[WINDOW_BYTES];
+static bool expansion_mapped[WINDOW_BYTES/4096];
+static uint8_t *model_at(uint32_t address,uint32_t bytes)
+{
+    if(address>=0x200000 && address-0x200000<=sizeof(memory) && bytes<=sizeof(memory)-(address-0x200000))
+        return memory+(address-0x200000);
+    if(address<WINDOW_BASE || address-WINDOW_BASE>=WINDOW_BYTES || bytes>WINDOW_BYTES-(address-WINDOW_BASE)) return NULL;
+    for(uint32_t at=(address-WINDOW_BASE)&~4095u;bytes && at<address-WINDOW_BASE+bytes;at+=4096)
+        if(!expansion_mapped[at/4096]) return NULL;
+    return expansion+(address-WINDOW_BASE);
+}
 static int rd(void *c,uint32_t address,void *out,uint32_t bytes)
-{ (void)c;if(address<0x200000 || address-0x200000>sizeof(memory) || bytes>sizeof(memory)-(address-0x200000)) return 0;
-  memcpy(out,memory+(address-0x200000),bytes);return 1; }
+{ (void)c;uint8_t *at=model_at(address,bytes);if(!at) return 0;memcpy(out,at,bytes);return 1; }
 static int wr(void *c,uint32_t address,const void *in,uint32_t bytes)
-{ (void)c;if(address<0x200000 || address-0x200000>sizeof(memory) || bytes>sizeof(memory)-(address-0x200000)) return 0;
-  memcpy(memory+(address-0x200000),in,bytes);return 1; }
+{ (void)c;uint8_t *at=model_at(address,bytes);if(!at) return 0;memcpy(at,in,bytes);return 1; }
 static uint64_t clock_now(void *c) { (void)c;return now; }
 static uint64_t clock_wall(void *c) { (void)c;return wall; }
 static int queue(void *c,uint32_t fn,unsigned argc,const uint32_t *args,uint32_t *token)
@@ -96,7 +110,7 @@ static void setup(void)
     h=(struct ndis_user_host){.image=&image,.generation=7,.state=NDIS_HOST_LIVE,.dirql=5,.virtual_if=true,
         .ops={.owned=owned,.mask=mask,.fence=fence,.detach=detach,.retain=retain,.cancel=simple,.record=record,.notify=simple}};
     memset(calls,0,sizeof(calls));calls_refused=false;
-    struct ndis_nt_ops ops={0,rd,wr,clock_now,clock_wall,queue,cancel,wait,wake,foreign_call,foreign_result,time_of_day};
+    struct ndis_nt_ops ops={0,rd,wr,clock_now,clock_wall,queue,cancel,wait,wake,foreign_call,foreign_result,time_of_day,0,0,0};
     assert(ndis_nt_init(&r,&h,&ops,0x200000,sizeof(memory),&pin,0));h.nt=&r;
     uint32_t token;struct ndis_host_event e;assert(ndis_host_enqueue(&h,NDIS_HOST_PASSIVE,0x100000,0,now/10,&token));
     assert(ndis_host_take(&h,now/10,&e));
@@ -221,32 +235,84 @@ static void power_tests(void)
     args[0]=4;assert(call("ZwPowerInformation",args,5)==0xc0000023u); /* 0x20 < 0x4c */
     args[4]=0x4c;assert(call("ZwPowerInformation",args,5)==0 && rd(0,0x203600,record,0x4c) && record[11]==1 && !record[0]);
     args[1]=0x203700;assert(call("ZwPowerInformation",args,5)==NDIS_NT_INVALID);args[1]=0;
-    args[0]=8;args[4]=0xe8;assert(call("ZwPowerInformation",args,5)==0xc0000002u); /* policy: not implemented */
+    /* Round 11: SYSTEM_POWER_POLICY (0 AC, 1 DC, 8 the source in use) from the
+     * desktop's settings, or the CiukiOS defaults before it reported them. */
+    uint8_t policy[0xe8];
+    args[0]=8;args[4]=0xe7;assert(call("ZwPowerInformation",args,5)==0xc0000023u);
+    args[4]=0xe8;memset(memory+0x3600,0xcc,0x100);
+    assert(call("ZwPowerInformation",args,5)==0 && rd(0,0x203600,policy,0xe8) && memory[0x36e8]==0xcc);
+    /* APM, mains, one bay, no Stand by: Portable/Laptop defaults on AC. */
+    assert(pe_u32(policy)==1 && pe_u32(policy+4)==6 && pe_u32(policy+8)==3 && !pe_u32(policy+12)); /* ShutdownOff, QUERY|UI */
+    assert(!pe_u32(policy+16) && !pe_u32(policy+28) && !pe_u32(policy+40)); /* no sleep button action, lid none */
+    assert(!pe_u32(policy+48) && !pe_u32(policy+60) && !pe_u32(policy+68) && !pe_u32(policy+72) && !pe_u32(policy+80));
+    assert(pe_u32(policy+92)==3 && pe_u32(policy+192)==900 && !pe_u32(policy+212));
+    assert(policy[96]==1 && pe_u32(policy+100)==3 && pe_u32(policy+104)==6 && pe_u32(policy+108)==2 && pe_u32(policy+112)==3);
+    assert(policy[120]==1 && pe_u32(policy+124)==10 && !pe_u32(policy+128) && !pe_u32(policy+132) && pe_u32(policy+136)==1);
+    assert(!policy[144] && !policy[168] && policy[217]==100 && policy[218]==100 && policy[219]==100 && !pe_u32(policy+220));
+    args[1]=0x203700;assert(call("ZwPowerInformation",args,5)==NDIS_NT_INVALID); /* level 8 takes no input */
+    args[0]=0;assert(call("ZwPowerInformation",args,5)==0xc0000002u);args[1]=0; /* setting the policy */
+    /* The desktop's settings on an ACPI laptop on battery with Stand by and hibernation. */
+    power_facts.acpi=true;power_facts.apm=false;power_facts.standby=power_facts.hibernate=true;power_facts.ac=0;
+    power_facts.settings_valid=true;
+    power_facts.settings=(struct ciuki_power_policy2){.standby_seconds={1200,300},.monitor_seconds={900,120},.disk_timeout={1800,180},
+        .power_button=CIUKI_POWER_ACTION_STANDBY,.lid=CIUKI_POWER_ACTION_HIBERNATE,
+        .settings=CIUKI_POWER_SETTINGS_PASSWORD|CIUKI_POWER_SETTINGS_HIBERNATE,
+        .low={1,10,CIUKI_POWER_ACTION_STANDBY,CIUKI_POWER_ALARM_MESSAGE},
+        .critical={1,3,CIUKI_POWER_ACTION_HIBERNATE,CIUKI_POWER_ALARM_FORCE|CIUKI_POWER_ALARM_SOUND}};
+    args[0]=8;assert(call("ZwPowerInformation",args,5)==0 && rd(0,0x203600,policy,0xe8));
+    assert(pe_u32(policy+4)==2 && pe_u32(policy+8)==0x20000003u && pe_u32(policy+16)==2 && pe_u32(policy+28)==3);
+    assert(pe_u32(policy+48)==2 && pe_u32(policy+60)==300 && pe_u32(policy+192)==120 && pe_u32(policy+212)==180); /* DC */
+    assert(pe_u32(policy+68)==2 && pe_u32(policy+72)==5 && pe_u32(policy+76)==2 && pe_u32(policy+80)==1);
+    assert(pe_u32(policy+104)==3 && pe_u32(policy+108)==6 && pe_u32(policy+112)==2 && pe_u32(policy+116)==2); /* critical */
+    assert(pe_u32(policy+128)==2 && pe_u32(policy+132)==2 && pe_u32(policy+136)==1 && pe_u32(policy+140)==2); /* low */
+    uint8_t dc[0xe8];memcpy(dc,policy,sizeof(dc));
+    args[0]=1;assert(call("ZwPowerInformation",args,5)==0 && rd(0,0x203600,policy,0xe8) && !memcmp(policy,dc,0xe8));
+    args[0]=0;assert(call("ZwPowerInformation",args,5)==0 && rd(0,0x203600,policy,0xe8));
+    assert(pe_u32(policy+60)==1200 && pe_u32(policy+192)==900 && pe_u32(policy+212)==1800); /* AC */
+    /* Hibernation disabled: hibernate actions shut down; the deepest state is S1. */
+    power_facts.settings.settings=0;args[0]=8;
+    assert(call("ZwPowerInformation",args,5)==0 && rd(0,0x203600,policy,0xe8));
+    assert(pe_u32(policy+28)==6 && pe_u32(policy+72)==2 && !pe_u32(policy+80) && pe_u32(policy+8)==3 && pe_u32(policy+104)==6);
+    power_facts=(struct ndis_nt_power_facts){.apm=true,.ac=1,.batteries=1};
+    power_facts.battery[0]=(__typeof__(power_facts.battery[0])){1,2,2,100,57,UINT32_MAX,UINT32_MAX,UINT32_MAX};
     services.power=0;args[0]=5;args[4]=0x20;
     assert(call("ZwPowerInformation",args,5)==0 && rd(0,0x203600,record,0x20) && record[0]==1 && !record[1]);
     assert(h.state==NDIS_HOST_LIVE);
     h.irql=2;args[0]=4;args[4]=0x4c;assert(call("ZwPowerInformation",args,5)==NDIS_NT_INVALID && h.state==NDIS_HOST_QUARANTINED);
-    puts("PASS NT ZwPowerInformation: capabilities/battery records from provider facts, unit conversion, unknown encodings, statuses");
+    puts("PASS NT ZwPowerInformation: capabilities/battery records from provider facts, unit conversion, unknown encodings, statuses; "
+         "SYSTEM_POWER_POLICY levels 0/1/8 from the desktop settings or the CiukiOS defaults");
 }
-static struct { uint32_t physical,bytes,va;bool live; } firmware_views[8];
-static int fake_firmware(void *c,uint32_t physical,uint32_t bytes,uint32_t va,bool map)
+/* Round 11 view classes: firmware [0xe0000,0x100000), one 16 KiB memory BAR
+ * at 0xfe000000; the pool is the runtime's own (the initial arena at PFN 128). */
+static struct { uint32_t physical,bytes,va;unsigned kind;bool write,live; } firmware_views[8];
+static unsigned view_refusals;static uint32_t refused_physical,refused_bytes;static bool refused_write;
+static unsigned fake_classify(void *c,uint32_t physical,uint32_t bytes)
+{
+    (void)c;
+    if(physical>=0xfe000000u && physical-0xfe000000u<0x4000 && bytes<=0x4000-(physical-0xfe000000u)) return NDIS_NT_VIEW_BAR;
+    return physical>=0xe0000 && bytes<=0x100000-physical?NDIS_NT_VIEW_FIRMWARE:NDIS_NT_VIEW_NONE;
+}
+static int fake_install(void *c,unsigned kind,uint32_t physical,uint32_t bytes,uint32_t va,bool write,bool map)
 {
     (void)c;
     if(!map) {
-        for(unsigned i=0;i<8;i++) if(firmware_views[i].live && firmware_views[i].va==va &&
+        for(unsigned i=0;i<8;i++) if(firmware_views[i].live && firmware_views[i].va==va && firmware_views[i].kind==kind &&
             firmware_views[i].physical==physical && firmware_views[i].bytes==bytes) { firmware_views[i].live=false;return 0; }
         return -1;
     }
-    if(physical<0xe0000 || physical+bytes>0x100000) return -13; /* firmware window only */
+    assert(kind!=NDIS_NT_VIEW_FIRMWARE || !write); /* firmware stays read-only */
     for(unsigned i=0;i<8;i++) if(!firmware_views[i].live) { firmware_views[i].physical=physical;firmware_views[i].bytes=bytes;
-        firmware_views[i].va=va;firmware_views[i].live=true;return 0; }
+        firmware_views[i].va=va;firmware_views[i].kind=kind;firmware_views[i].write=write;firmware_views[i].live=true;return 0; }
     return -12;
 }
+static void fake_refused(void *c,uint32_t physical,uint32_t bytes,bool write)
+{ (void)c;view_refusals++;refused_physical=physical;refused_bytes=bytes;refused_write=write; }
 static uint32_t put_name(const char *);
 static uint32_t put_attributes(uint32_t,uint32_t,uint32_t,uint32_t);
 static void section_tests(void)
 {
-    setup();services=(struct ndis_nt_services){.runtime=&r,.firmware=fake_firmware};memset(firmware_views,0,sizeof(firmware_views));
+    setup();services=(struct ndis_nt_services){.runtime=&r,.classify=fake_classify,.install=fake_install,.refused=fake_refused};
+    memset(firmware_views,0,sizeof(firmware_views));view_refusals=0;
     uint32_t out=ndis_nt_pool(&r,0,32,1),args[10];
     uint32_t exact=put_attributes(put_name("\\Device\\PhysicalMemory"),0x600,0,24);
     uint32_t folded=put_attributes(put_name("\\device\\physicalmemory"),0x640,0,24);
@@ -254,9 +320,11 @@ static void section_tests(void)
     uint32_t section;assert(rd(0,out,&section,4) && section);
     args[2]=put_attributes(put_name("\\device\\physicalmemory"),0x600,0,24);assert(call("ZwOpenSection",args,3)==0xc0000034u);
     args[2]=put_attributes(put_name("\\Device\\Other"),0x640,0,24);assert(call("ZwOpenSection",args,3)==0xc0000034u);
-    args[2]=folded;args[1]=6;assert(call("ZwOpenSection",args,3)==0xc0000022u); /* SECTION_MAP_WRITE */
+    args[2]=folded;args[1]=0x20;assert(call("ZwOpenSection",args,3)==0xc0000022u); /* undefined access bit */
+    args[1]=6;assert(call("ZwOpenSection",args,3)==0); /* SECTION_MAP_READ|SECTION_MAP_WRITE */
+    uint32_t writable;assert(rd(0,out,&writable,4) && writable && writable!=section);
     args[1]=0x80000000u;assert(call("ZwOpenSection",args,3)==0); /* GENERIC_READ */
-    uint32_t second;assert(rd(0,out,&second,4) && second && second!=section);
+    uint32_t second;assert(rd(0,out,&second,4) && second && second!=writable);
     args[2]=put_attributes(put_name("\\Device\\PhysicalMemory"),0x600,4,24);args[1]=4;assert(call("ZwOpenSection",args,3)==0xc0000008u);
     args[2]=put_attributes(put_name("\\Device\\PhysicalMemory"),0x601,0,24);assert(call("ZwOpenSection",args,3)==NDIS_NT_INVALID);
     /* Yukon's own call: 0x1ffff bytes at 0xe0000, PAGE_READONLY, ViewShare. */
@@ -265,28 +333,53 @@ static void section_tests(void)
     uint32_t map[10]={section,0xffffffffu,base,0,0x1ffff,offset,size,1,0,2};
     assert(call("ZwMapViewOfSection",map,10)==0);
     uint32_t view;assert(rd(0,base,&view,4) && view==NDIS_NT_VIEW_BASE && rd(0,size,&bytes,4) && bytes==0x20000);
-    assert(firmware_views[0].live && firmware_views[0].physical==0xe0000 && firmware_views[0].bytes==0x20000);
+    assert(firmware_views[0].live && firmware_views[0].physical==0xe0000 && firmware_views[0].bytes==0x20000 &&
+           firmware_views[0].kind==NDIS_NT_VIEW_FIRMWARE && !firmware_views[0].write);
     off[0]=0xf5a10;bytes=0x2000;assert(wr(0,base,&zero,4) && wr(0,offset,off,8) && wr(0,size,&bytes,4));
     assert(call("ZwMapViewOfSection",map,10)==0 && rd(0,offset,got,8) && got[0]==0xf5000 && !got[1]);
-    assert(rd(0,size,&bytes,4) && bytes==0x3000 && rd(0,base,&view,4) && view==NDIS_NT_VIEW_BASE+NDIS_NT_VIEW_LIMIT);
+    assert(rd(0,size,&bytes,4) && bytes==0x3000 && rd(0,base,&view,4) && view==NDIS_NT_VIEW_BASE+0x20000); /* first fit */
+    /* Ordinary RAM outside the host stays outside: refused and recorded. */
     off[0]=0x100000;bytes=0x1000;assert(wr(0,base,&zero,4) && wr(0,offset,off,8) && wr(0,size,&bytes,4));
-    assert(call("ZwMapViewOfSection",map,10)==0xc0000022u); /* ordinary RAM stays outside the host */
+    assert(call("ZwMapViewOfSection",map,10)==0xc0000022u && view_refusals==1 && refused_physical==0x100000 &&
+           refused_bytes==0x1000 && !refused_write);
     off[0]=0xe0000;assert(wr(0,offset,off,8));
-    map[9]=4;assert(call("ZwMapViewOfSection",map,10)==0xc000004eu);map[9]=0x10;assert(call("ZwMapViewOfSection",map,10)==0xc0000045u);map[9]=2;
+    /* PAGE_READWRITE needs a writable section; firmware is never writable. */
+    map[9]=4;assert(call("ZwMapViewOfSection",map,10)==0xc0000022u && view_refusals==1);
+    map[0]=writable;assert(call("ZwMapViewOfSection",map,10)==0xc0000022u && view_refusals==2 && refused_write);
+    map[0]=section;map[9]=8;assert(call("ZwMapViewOfSection",map,10)==0xc000004eu);
+    map[9]=0x10;assert(call("ZwMapViewOfSection",map,10)==0xc0000045u);map[9]=2;
     uint32_t nonzero=0x30000000;assert(wr(0,base,&nonzero,4) && call("ZwMapViewOfSection",map,10)==0xc0000018u);
     assert(wr(0,base,&zero,4));bytes=0;assert(wr(0,size,&bytes,4) && call("ZwMapViewOfSection",map,10)==0xc000001fu);
-    bytes=NDIS_NT_VIEW_LIMIT+1;assert(wr(0,size,&bytes,4) && call("ZwMapViewOfSection",map,10)==0xc000009au);
+    bytes=NDIS_NT_VIEW_SPACE+1;assert(wr(0,size,&bytes,4) && call("ZwMapViewOfSection",map,10)==0xc000009au);
     map[1]=0;bytes=0x1000;assert(wr(0,size,&bytes,4) && call("ZwMapViewOfSection",map,10)==0xc0000008u);map[1]=0xffffffffu;
-    map[5]=0;assert(call("ZwMapViewOfSection",map,10)==0xc0000022u && h.state==NDIS_HOST_LIVE); /* NULL offset: page 0, RAM */
+    map[5]=0;assert(call("ZwMapViewOfSection",map,10)==0xc0000022u && h.state==NDIS_HOST_LIVE && view_refusals==3); /* NULL offset: page 0 */
     map[5]=offset;
-    uint32_t unmap[2]={0xffffffffu,NDIS_NT_VIEW_BASE+0x123};assert(call("ZwUnmapViewOfSection",unmap,2)==0 && !firmware_views[0].live);
+    /* The driver's own pool (a common buffer in the arena), read-write. */
+    uint32_t own=ndis_nt_pool(&r,0,8192,9),own_physical=0;
+    assert(ndis_nt_pool_physical(&r,own,8192,&own_physical,NULL) && own_physical==128*4096+(own-0x200000));
+    off[0]=own_physical+0x10;bytes=0x1000;map[0]=writable;map[9]=4;
+    assert(wr(0,base,&zero,4) && wr(0,offset,off,8) && wr(0,size,&bytes,4) && call("ZwMapViewOfSection",map,10)==0);
+    assert(rd(0,base,&view,4) && view==NDIS_NT_VIEW_BASE+0x23000 && rd(0,size,&bytes,4) && bytes==0x2000);
+    assert(firmware_views[2].live && firmware_views[2].kind==NDIS_NT_VIEW_POOL && firmware_views[2].write && r.run[0].views==1);
+    /* Its own device's memory BAR; a range leaving the BAR is refused. */
+    off[0]=0xfe001000;bytes=0x2000;assert(wr(0,base,&zero,4) && wr(0,offset,off,8) && wr(0,size,&bytes,4));
+    assert(call("ZwMapViewOfSection",map,10)==0 && firmware_views[3].kind==NDIS_NT_VIEW_BAR && firmware_views[3].write);
+    off[0]=0xfe003000;assert(wr(0,base,&zero,4) && wr(0,offset,off,8) && wr(0,size,&bytes,4));
+    assert(call("ZwMapViewOfSection",map,10)==0xc0000022u && view_refusals==4 && refused_physical==0xfe003000 && refused_bytes==0x2000);
+    /* A pool range that leaves the arena is not "own" memory. */
+    off[0]=128*4096+0xf000;assert(wr(0,offset,off,8) && call("ZwMapViewOfSection",map,10)==0xc0000022u && view_refusals==5);
+    map[0]=section;map[9]=2;off[0]=0xe0000;assert(wr(0,offset,off,8));
+    uint32_t unmap[2]={0xffffffffu,NDIS_NT_VIEW_BASE+0x23004};
+    assert(call("ZwUnmapViewOfSection",unmap,2)==0 && !firmware_views[2].live && !r.run[0].views);
+    unmap[1]=NDIS_NT_VIEW_BASE+0x123;assert(call("ZwUnmapViewOfSection",unmap,2)==0 && !firmware_views[0].live);
     assert(call("ZwUnmapViewOfSection",unmap,2)==0xc0000019u);
     unmap[0]=0;assert(call("ZwUnmapViewOfSection",unmap,2)==0xc0000008u);
     args[0]=section;assert(call("ZwClose",args,1)==0 && call("ZwMapViewOfSection",map,10)==0xc0000008u);
-    assert(firmware_views[1].live); /* views outlive their section handle */
+    assert(firmware_views[1].live && firmware_views[3].live); /* views outlive their section handle */
     assert(h.state==NDIS_HOST_LIVE);
     h.irql=1;assert(call("ZwUnmapViewOfSection",unmap,2)==NDIS_NT_INVALID && h.state==NDIS_HOST_QUARANTINED);
-    puts("PASS NT \\Device\\PhysicalMemory: exact/folded names, read-only access, page-rounded firmware views, RAM refused, statuses, unmap");
+    puts("PASS NT \\Device\\PhysicalMemory: names, access rights, firmware read-only, own pool and own BAR read-write, "
+         "first-fit view space, other RAM refused with a record, statuses, unmap");
 }
 static uint32_t put_name(const char *text)
 {
@@ -397,6 +490,164 @@ static void callback_object_tests(void)
     }
     puts("PASS NT callback faults: seven contained misuse cases quarantine the host");
 }
+/* Round 11: the global \Callback namespace across two isolated hosts. The
+ * second host's memory is modelled at 0x600000 (separate address spaces in
+ * the kernel; one model space here). */
+static struct ndis_nt_runtime r2;
+static struct ndis_user_host h2;
+static struct ntimage image2;
+static uint8_t memory2[65536];
+static struct { uint32_t token,fn,args[3];unsigned argc;enum ndis_host_kind kind;bool live,done; } calls2[16];
+static unsigned notices2;
+static int rd2(void *c,uint32_t address,void *out,uint32_t bytes)
+{ (void)c;if(address<0x600000 || address-0x600000>sizeof(memory2) || bytes>sizeof(memory2)-(address-0x600000)) return 0;
+  memcpy(out,memory2+(address-0x600000),bytes);return 1; }
+static int wr2(void *c,uint32_t address,const void *in,uint32_t bytes)
+{ (void)c;if(address<0x600000 || address-0x600000>sizeof(memory2) || bytes>sizeof(memory2)-(address-0x600000)) return 0;
+  memcpy(memory2+(address-0x600000),in,bytes);return 1; }
+static int queue2(void *c,uint32_t fn,unsigned argc,const uint32_t *args,uint32_t *token)
+{ (void)c;assert(argc==4 && args);return ndis_host_enqueue(&h2,NDIS_HOST_DPC,fn,args[0],now/10,token); }
+static bool cancel2(void *c,uint32_t token) { (void)c;return ndis_host_cancel_queued(&h2,7,token); }
+static void wake2(void *c) { (void)c;notices2++; }
+static int call2(void *c,enum ndis_host_kind kind,uint32_t fn,unsigned argc,const uint32_t *args,uint32_t *token)
+{
+    (void)c;unsigned i=0;while(i<16 && calls2[i].live) i++;assert(i<16 && argc<=3);
+    if(!ndis_host_enqueue(&h2,kind,fn,0,now/10,token)) return 0;
+    calls2[i].token=*token;calls2[i].fn=fn;calls2[i].argc=argc;calls2[i].kind=kind;calls2[i].live=true;calls2[i].done=false;
+    memset(calls2[i].args,0,sizeof(calls2[i].args));if(argc) memcpy(calls2[i].args,args,argc*4);return 1;
+}
+static int call2_index(uint32_t token);
+static int result2(void *c,uint32_t token,uint32_t *value)
+{ (void)c;int i=call2_index(token);if(i<0 || !calls2[i].done) return 0;*value=0;calls2[i].live=false;return 1; }
+static void retain2(void *c) { (void)c;ndis_nt_stop(&r2); }
+static void setup_second(void)
+{
+    memset(memory2,0,sizeof(memory2));memset(calls2,0,sizeof(calls2));notices2=0;
+    image2=image;
+    h2=(struct ndis_user_host){.image=&image2,.generation=7,.state=NDIS_HOST_LIVE,.dirql=5,.virtual_if=true,
+        .ops={.owned=owned,.mask=mask,.fence=fence,.detach=detach,.retain=retain2,.cancel=simple,.record=record,.notify=simple}};
+    struct ndis_nt_ops ops={0,rd2,wr2,clock_now,clock_wall,queue2,cancel2,wait,wake2,call2,result2,time_of_day,0,0,0};
+    assert(ndis_nt_init(&r2,&h2,&ops,0x600000,sizeof(memory2),&pin,0));h2.nt=&r2;
+}
+static uint32_t create_in(struct ndis_nt_runtime *rt,const char *text,uint32_t attributes,bool make,bool multiple,uint32_t *object)
+{
+    unsigned n=(unsigned)strlen(text);
+    uint32_t at=ndis_nt_pool(rt,0,8+2*n+2+24+4,1);assert(at);
+    struct ndis_nt_string str={(uint16_t)(2*n),(uint16_t)(2*n+2),at+8};
+    int (*write)(void *,uint32_t,const void *,uint32_t)=rt==&r2?wr2:wr;
+    int (*read)(void *,uint32_t,void *,uint32_t)=rt==&r2?rd2:rd;
+    assert(write(0,at,&str,8));
+    for(unsigned i=0;i<=n;i++) { uint16_t c=(uint8_t)text[i];assert(write(0,at+8+2*i,&c,2)); }
+    uint32_t oa=at+8+2*n+2,out=oa+24,attr[6]={24,0,at,attributes,0,0},sentinel=0x5a5a5a5a;
+    assert(write(0,oa,attr,24) && write(0,out,&sentinel,4));
+    uint32_t status=ndis_nt_callback_create(rt,out,oa,make,multiple);
+    assert(read(0,out,object,4));
+    return status;
+}
+static int call2_index(uint32_t token)
+{ for(unsigned i=0;i<16;i++) if(calls2[i].live && calls2[i].token==token) return (int)i;return -1; }
+/* The second host runs its queued step and returns (void). */
+static void run_second(enum ndis_host_kind kind,uint32_t fn,uint32_t context,uint32_t a1,uint32_t a2)
+{
+    struct ndis_host_event e;h2.depth=0;assert(ndis_host_take(&h2,now/10,&e) && e.kind==kind);
+    int i=call2_index(e.token);assert(i>=0 && calls2[i].fn==fn && calls2[i].argc==3);
+    assert(calls2[i].args[0]==context && calls2[i].args[1]==a1 && calls2[i].args[2]==a2);
+    assert(ndis_host_complete(&h2,7,e.token,now/10));calls2[i].live=false;
+    assert(ndis_nt_void_done(&r2,e.token));
+}
+/* A host's thread enters a PASSIVE callback (depth 1), as setup() does. */
+static void enter(struct ndis_user_host *host)
+{
+    uint32_t token;struct ndis_host_event e;host->depth=0;
+    assert(ndis_host_enqueue(host,NDIS_HOST_PASSIVE,0x100000,0,now/10,&token) && ndis_host_take(host,now/10,&e) && host->depth==1);
+}
+/* This host runs another host's queued step (PASSIVE or DPC) and returns. */
+static void run_first(enum ndis_host_kind kind,uint32_t fn,uint32_t context,uint32_t a1,uint32_t a2)
+{
+    struct ndis_host_event e;h.depth=0;assert(ndis_host_take(&h,now/10,&e) && e.kind==kind);
+    int i=call_index(e.token);assert(i>=0 && calls[i].fn==fn && calls[i].argc==3);
+    assert(calls[i].args[0]==context && calls[i].args[1]==a1 && calls[i].args[2]==a2);
+    assert(ndis_host_complete(&h,7,e.token,now/10));calls[i].live=false;
+    assert(ndis_nt_void_done(&r,e.token));
+}
+/* hosts+1 of the shared record named, 0 when none (kernel diagnostics). */
+static unsigned global_hosts(const char *name) { return (unsigned)(ndis_nt_namespace_hosts(name)+1); }
+static void global_namespace_tests(void)
+{
+    setup();setup_second();enter(&h2);
+    uint32_t a=0,b=0,again=0,count=0;
+    /* Without joining, a driver name stays host-local. */
+    assert(create_in(&r,"\\Callback\\Shared",0x40,true,true,&a)==0);
+    assert(create_in(&r2,"\\Callback\\Shared",0x40,false,false,&b)==0xc0000034u);
+    assert(ndis_nt_object_reference(&r,a,false,&count) && !count && !global_hosts("\\Callback\\Shared"));
+    assert(ndis_nt_namespace_join(&r) && ndis_nt_namespace_join(&r2) && ndis_nt_namespace_join(&r));
+    /* Created in one host, opened by name in the other (case folding on request). */
+    assert(create_in(&r,"\\Callback\\Shared",0x40,true,true,&a)==0 && global_hosts("\\Callback\\Shared")==2);
+    assert(create_in(&r2,"\\CALLBACK\\SHARED",0,false,false,&b)==0xc0000034u);
+    assert(create_in(&r2,"\\CALLBACK\\SHARED",0x40,true,false,&b)==0 && b>=0x600000 && global_hosts("\\Callback\\Shared")==3);
+    unsigned cb=0;while(r2.callback[cb].address!=b) cb++;
+    assert(r2.callback[cb].global && r2.callback[cb].multiple); /* opening ignores AllowMultipleCallbacks */
+    assert(create_in(&r2,"\\Callback\\Shared",0x40,false,false,&again)==0 && again==b); /* one proxy per host */
+    /* Routines run in global registration order, each in its own host. */
+    uint32_t rb=ndis_nt_callback_register(&r2,b,0x100040,21),ra=ndis_nt_callback_register(&r,a,0x100050,11);
+    assert(rb && ra);
+    struct trap_frame tf={.cs=0x1b,.eip=0x100090,.eflags=0x202,.user_esp=0x20f000,.ebx=77};
+    assert(ndis_nt_callback_notify(&r,a,7,8)==NDIS_NT_PENDING && r.wait[0].remote && !h.inline_token[0]);
+    assert(ndis_nt_wait_park(&r,&tf) && ndis_nt_wait_resume(&r,&tf)==-1);
+    unsigned woken=notices;tf.ebx=0;
+    run_second(NDIS_HOST_PASSIVE,0x100040,21,7,8);
+    assert(notices>woken && !r.wait[0].remote && r.wait[0].remote_done);
+    assert(ndis_nt_wait_resume(&r,&tf)==-1); /* now this host's own routine */
+    int k=call_index(h.inline_token[0]);assert(k>=0 && calls[k].fn==0x100050 && calls[k].args[0]==11 && calls[k].args[1]==7);
+    finish_inline(&tf,1);assert(tf.ebx==77 && tf.eip==0x100090 && !r.wait[0].active);
+    /* The other host notifies: its own routine inline, then this host's as a step here. */
+    struct trap_frame tf2={.cs=0x1b,.eip=0x100094,.eflags=0x202,.user_esp=0x60f000,.ebx=5};
+    enter(&h2);
+    assert(ndis_nt_callback_notify(&r2,b,1,2)==NDIS_NT_PENDING && !r2.wait[0].remote && h2.inline_token[0]);
+    assert(ndis_nt_wait_park(&r2,&tf2));
+    struct ndis_host_event e;assert(ndis_host_take(&h2,now/10,&e) && e.kind==NDIS_HOST_INLINE);
+    int i2=call2_index(e.token);assert(i2>=0 && calls2[i2].fn==0x100040 && calls2[i2].args[1]==1);
+    assert(ndis_host_complete(&h2,7,e.token,now/10));calls2[i2].done=true;
+    tf2.ebx=0;assert(ndis_nt_wait_resume(&r2,&tf2)==-1 && r2.wait[0].remote);
+    woken=notices2;run_first(NDIS_HOST_PASSIVE,0x100050,11,1,2);
+    assert(notices2>woken && ndis_nt_wait_resume(&r2,&tf2)==1 && tf2.ebx==5 && !r2.wait[0].active);
+    /* A DISPATCH_LEVEL notifier's step runs at DISPATCH_LEVEL in the other host. */
+    enter(&h);uint8_t old;assert(ndis_nt_raise(&r,2,&old));
+    assert(ndis_nt_callback_notify(&r,a,3,4)==NDIS_NT_PENDING && ndis_nt_wait_park(&r,&tf));
+    run_second(NDIS_HOST_DPC,0x100040,21,3,4);
+    assert(ndis_nt_wait_resume(&r,&tf)==-1);k=call_index(h.inline_token[0]);assert(k>=0 && calls[k].args[1]==3);
+    finish_inline(&tf,1);assert(ndis_nt_lower(&r,old));
+    /* A single-callback shared object takes one registration in all hosts. */
+    uint32_t sa=0,sb=0;
+    assert(create_in(&r,"\\Callback\\Single",0,true,false,&sa)==0 && create_in(&r2,"\\Callback\\Single",0,false,true,&sb)==0);
+    uint32_t only=ndis_nt_callback_register(&r,sa,0x100060,1);
+    assert(only && !ndis_nt_callback_register(&r2,sb,0x100064,2) && ndis_host_live(&h2));
+    /* Lifetime: the record lives while any host references it. */
+    assert(ndis_nt_callback_unregister(&r,ra) && ndis_nt_object_reference(&r,a,false,&count) && !count);
+    assert(global_hosts("\\Callback\\Shared")==2);
+    assert(create_in(&r,"\\Callback\\Shared",0x40,false,false,&a)==0 && global_hosts("\\Callback\\Shared")==3);
+    assert(ndis_nt_callback_unregister(&r2,rb) && ndis_nt_object_reference(&r2,b,false,&count) && count==1);
+    assert(ndis_nt_object_reference(&r2,b,false,&count) && !count && global_hosts("\\Callback\\Shared")==2);
+    assert(ndis_nt_object_reference(&r,a,false,&count) && !count && !global_hosts("\\Callback\\Shared"));
+    assert(create_in(&r,"\\Callback\\Shared",0x40,false,false,&a)==0xc0000034u);
+    uint32_t pa=0,pb=0;
+    assert(create_in(&r,"\\Callback\\KeptShared",0x50,true,true,&pa)==0 && create_in(&r2,"\\Callback\\KeptShared",0x40,false,false,&pb)==0);
+    assert(ndis_nt_object_reference(&r,pa,false,&count) && ndis_nt_object_reference(&r2,pb,false,&count));
+    assert(global_hosts("\\Callback\\KeptShared") && create_in(&r2,"\\Callback\\KeptShared",0x40,false,false,&pb)==0);
+    /* A host that stops releases a notifier parked on its step; its routines leave the chain. */
+    uint32_t c1=0,c2=0;
+    assert(create_in(&r2,"\\Callback\\Chain",0,true,true,&c2)==0 && create_in(&r,"\\Callback\\Chain",0,false,false,&c1)==0);
+    assert(ndis_nt_callback_register(&r2,c2,0x100070,31) && ndis_nt_callback_register(&r,c1,0x100074,41));
+    assert(global_hosts("\\Callback\\Chain")==3);
+    assert(ndis_nt_callback_notify(&r,c1,9,9)==NDIS_NT_PENDING && r.wait[0].remote && ndis_nt_wait_park(&r,&tf));
+    woken=notices;ndis_host_stop(&h2,"test-stop",0,0,now/10);
+    assert(!ndis_host_live(&h2) && !r2.member && notices>woken && !r.wait[0].remote && global_hosts("\\Callback\\Chain")==2);
+    assert(ndis_nt_wait_resume(&r,&tf)==-1);k=call_index(h.inline_token[0]);assert(k>=0 && calls[k].fn==0x100074);
+    finish_inline(&tf,1);assert(ndis_host_live(&h));
+    ndis_nt_namespace_leave(&r);assert(!r.member && !global_hosts("\\Callback\\Chain") && global_hosts("\\Callback\\KeptShared"));
+    puts("PASS NT global \\Callback namespace: names shared across hosts, global registration order, remote PASSIVE/DISPATCH "
+         "steps, single-callback across hosts, record lifetime, permanent records, a stopped host leaves the chain");
+}
 static void deferred_tests(void)
 {
     /* \\Callback\\PowerState from the kernel: PASSIVE calls, registration
@@ -419,6 +670,16 @@ static void deferred_tests(void)
     assert(ndis_nt_callback_system(&r,NDIS_NT_CALLBACK_POWER_STATE,NDIS_NT_PO_CB_AC_STATUS,1)==2 && h.count==2);
     assert(ndis_nt_callback_unregister(&r,a) && h.count==1 && !ndis_nt_callback_idle(&r));
     assert(ndis_nt_callback_unregister(&r,b) && h.count==0 && ndis_nt_callback_idle(&r));
+    /* Round 11: \\Callback\\SetSystemTime, produced when the system clock
+     * steps (ndis/native.c time_changed): one PASSIVE call per registration
+     * with both arguments 0. */
+    uint32_t clock;assert(create("\\Callback\\SetSystemTime",0x40,false,false,&clock)==0);
+    uint32_t timed=ndis_nt_callback_register(&r,clock,0x100058,23);
+    assert(timed && !h.depth && !h.count); /* the setup call already returned above */
+    assert(ndis_nt_callback_system(&r,NDIS_NT_CALLBACK_SET_SYSTEM_TIME,0,0)==1 && ndis_host_take(&h,now/10,&e) && e.kind==NDIS_HOST_PASSIVE);
+    { int q=call_index(e.token);assert(q>=0 && calls[q].fn==0x100058 && calls[q].args[0]==23 && !calls[q].args[1] && !calls[q].args[2]);
+      assert(ndis_host_complete(&h,7,e.token,now/10) && ndis_nt_void_done(&r,e.token));calls[q].live=false; }
+    assert(ndis_nt_callback_idle(&r) && ndis_nt_callback_unregister(&r,timed));
     /* NdisScheduleWorkItem: Routine(WorkItem, Context) at PASSIVE; a full
      * host queue keeps it pending in order, never drops it. */
     uint32_t item=ndis_nt_pool(&r,0,40,1),header[2]={0x55,0x100060};assert(wr(0,item,header,8));
@@ -500,9 +761,122 @@ static void continuation_wait_tests(void)
     assert(ndis_nt_wait_park(&r,&tf));ndis_host_watchdog(&h,h.active[0].deadline);
     assert(image.quarantined && !r.wait[0].active); /* indefinite wait never extends callback budget */
 }
+/* Windows' expansion nonpaged pool: grow/shrink/store models with a page
+ * quota (the F6 promise in the kernel), runs at scattered physical bases. */
+static uint32_t model_budget,model_committed,grows,shrinks,next_physical;
+static bool shrink_fails;
+static unsigned store_live;
+static int model_grow(void *c,uint32_t va,uint32_t pages,uint32_t *physical,struct mm_pin *p)
+{
+    (void)c;if(pages>model_budget-model_committed) return -12;
+    assert(!(va&4095) && va>=WINDOW_BASE && va-WINDOW_BASE<=WINDOW_BYTES-pages*4096);
+    for(uint32_t i=0;i<pages;i++) {
+        unsigned page=(va-WINDOW_BASE)/4096+i;assert(!expansion_mapped[page]);
+        expansion_mapped[page]=true;memset(expansion+page*4096,0,4096);
+    }
+    *physical=next_physical;next_physical+=pages*4096+8192; /* runs are not adjacent */
+    *p=(struct mm_pin){.generation=7,.first_pfn=*physical/4096,.pages=pages,.ticket=1000+grows};
+    model_committed+=pages;grows++;return 0;
+}
+static int model_shrink(void *c,uint32_t va,uint32_t pages,uint32_t physical,struct mm_pin *p)
+{
+    (void)c;if(shrink_fails) return -16;
+    assert(p->first_pfn==physical/4096 && p->pages==pages);
+    for(uint32_t i=0;i<pages;i++) { unsigned page=(va-WINDOW_BASE)/4096+i;assert(expansion_mapped[page]);expansion_mapped[page]=false; }
+    model_committed-=pages;shrinks++;return 0;
+}
+static void *model_store(void *c,void *old,uint32_t old_bytes,uint32_t bytes)
+{
+    (void)c;(void)old_bytes;
+    if(!bytes) { assert(old && store_live);free(old);store_live--;return NULL; }
+    void *p=calloc(1,bytes);if(p) store_live++;return p;
+}
+static void growth_setup(uint32_t budget)
+{
+    setup();memset(expansion_mapped,0,sizeof(expansion_mapped));
+    model_budget=budget;model_committed=grows=shrinks=0;next_physical=0x1000000;shrink_fails=false;
+    r.ops.grow=model_grow;r.ops.shrink=model_shrink;r.ops.store=model_store;
+    assert(!ndis_nt_pool_window(&r,0x20f000,8192));        /* overlaps the initial arena */
+    assert(!ndis_nt_pool_window(&r,WINDOW_BASE+8,4096));    /* unaligned */
+    assert(!ndis_nt_pool_window(&r,WINDOW_BASE,NDIS_NT_POOL_WINDOW_LIMIT+4096));
+    assert(ndis_nt_pool_window(&r,WINDOW_BASE,WINDOW_BYTES));
+    assert(!ndis_nt_pool_window(&r,WINDOW_BASE,WINDOW_BYTES)); /* configured once */
+}
+static void pool_growth_tests(void)
+{
+    /* Without the grow/shrink ops the initial arena is the whole pool. */
+    setup();assert(!ndis_nt_pool_window(&r,WINDOW_BASE,WINDOW_BYTES) && !ndis_nt_pool(&r,0,65537,1) && ndis_host_live(&h));
+    growth_setup(256);
+    /* Marvell yk51x86.sys adapter context: one 0x240C0+4-byte block (RVA 0x84b7). */
+    uint32_t context=ndis_nt_pool(&r,0,147652,0x65476b53),physical=0;const struct mm_pin *pin=NULL;
+    assert(context>=WINDOW_BASE && !(context&4095) && grows==1 && model_committed==37 && r.committed==37*4096);
+    assert(ndis_nt_pool_physical(&r,context+5000,100,&physical,&pin) && physical==pin->first_pfn*4096+5000 && pin->pages==37);
+    assert(wr(0,context+147651,"x",1) && !wr(0,context+37*4096,"x",1));
+    assert(ndis_nt_allocation_at(&r,context)->bytes==147656 && !ndis_nt_allocation_at(&r,context+8));
+    assert(ndis_nt_allocation_containing(&r,context+100,147556) && !ndis_nt_allocation_containing(&r,context+100,147557));
+    /* The initial 64 KiB first, then a new expansion page for small requests. */
+    uint32_t page[16];
+    for(unsigned i=0;i<16;i++) { page[i]=ndis_nt_pool(&r,0,4096,1);assert(page[i]==0x200000+i*4096); }
+    uint32_t small=ndis_nt_pool(&r,0,20,2),small2=ndis_nt_pool(&r,0,20,2);
+    assert(small>=WINDOW_BASE && grows==2 && small2==small+24); /* 8-byte granules, same page */
+    /* Records outgrow the initial table through ops.store; each small
+     * request stays inside one page (ExAllocatePoolWithTag). */
+    static uint32_t many[600];
+    for(unsigned i=0;i<600;i++) { many[i]=ndis_nt_pool(&r,0,200,3);assert(many[i] && (many[i]&4095)+200<=4096); }
+    assert(r.allocation_capacity>NDIS_NT_ALLOCS && r.run_capacity>NDIS_NT_RUNS && store_live==2 && r.allocation_count==1+16+2+600);
+    for(unsigned i=0;i+1<r.allocation_count;i++)
+        assert(r.allocation[i].live && r.allocation[i].address+r.allocation[i].bytes<=r.allocation[i+1].address);
+    /* MDL PFNs and DMA addresses come from the buffer's own run. */
+    uint32_t buffer=ndis_nt_pool(&r,0,6000,4);
+    assert(buffer && !(buffer&4095) && ndis_nt_pool_physical(&r,buffer,6000,&physical,&pin));
+    uint32_t mdl=ndis_nt_mdl(&r,buffer+100,5000),pfn[2];
+    assert(mdl && rd(0,mdl+28,pfn,8) && pfn[0]==physical/4096 && pfn[1]==physical/4096+1);
+    assert(ndis_nt_dma_reserve(&r,4,8192));struct ndis_nt_segment segments[8];unsigned count=8;
+    assert(ndis_nt_dma_start(&r,0,mdl,MM_PIN_TO_DEVICE,UINT32_MAX,1,0,8192,segments,&count) && count==1);
+    assert(segments[0].physical==physical+100 && segments[0].bytes==5000);
+    assert(ndis_nt_dma_complete(&r,0,7,r.dma[0].pin.ticket) && ndis_nt_dma_release(&r) && ndis_nt_free_mdl(&r,mdl));
+    /* An MDL never spans two allocations or leaves the pool. */
+    assert(!ndis_nt_mdl(&r,buffer+4000,4000) && !ndis_nt_mdl(&r,0x380000,16));
+    /* The quota is the limit: an exhausted grow is an ordinary NULL. */
+    uint32_t quota=model_budget;model_budget=model_committed;
+    assert(!ndis_nt_pool(&r,0,8192,5) && ndis_host_live(&h));
+    model_budget=quota;
+    /* Freeing returns expansion runs to the system. */
+    unsigned before=shrinks;
+    assert(ndis_nt_free(&r,context) && shrinks==before+1 && !expansion_mapped[(context-WINDOW_BASE)/4096]);
+    assert(ndis_nt_free(&r,buffer) && shrinks==before+2);
+    for(unsigned i=0;i<600;i++) assert(ndis_nt_free(&r,many[i]));
+    assert(ndis_nt_free(&r,small) && ndis_nt_free(&r,small2));
+    assert(model_committed==0 && r.committed==0 && r.peak>=39*4096);
+    /* A view of a run's pages keeps the run until the view goes. */
+    uint32_t viewed=ndis_nt_pool(&r,0,8192,6);
+    assert(viewed>=WINDOW_BASE && ndis_nt_pool_physical(&r,viewed,8192,&physical,NULL));
+    int run=ndis_nt_pool_run_of(&r,physical,8192);
+    assert(run>0 && ndis_nt_pool_run_of(&r,physical+4096,8192)<0 && ndis_nt_pool_view(&r,(unsigned)run,true));
+    assert(ndis_nt_free(&r,viewed) && model_committed==2 && expansion_mapped[(viewed-WINDOW_BASE)/4096]);
+    assert(ndis_nt_pool_view(&r,(unsigned)run,false) && model_committed==0 && !ndis_nt_pool_view(&r,(unsigned)run,false));
+    for(unsigned i=0;i<16;i++) assert(ndis_nt_free(&r,page[i]));
+    /* Double free and foreign addresses stay contained faults. */
+    assert(ndis_nt_pool_release(&r) && store_live==0 && r.allocation_capacity==NDIS_NT_ALLOCS);
+    uint32_t once=ndis_nt_pool(&r,0,16,1);assert(ndis_nt_free(&r,once) && !ndis_nt_free(&r,once) && image.quarantined);
+    /* An uncertain shrink keeps the run retained and never reused. */
+    growth_setup(64);
+    uint32_t a=ndis_nt_pool(&r,0,65536,1);assert(a==0x200000);
+    uint32_t kept=ndis_nt_pool(&r,0,12288,7);assert(kept>=WINDOW_BASE);
+    shrink_fails=true;assert(ndis_nt_free(&r,kept) && model_committed==3);
+    uint32_t next=ndis_nt_pool(&r,0,12288,7);assert(next && next!=kept && model_committed==6);
+    assert(ndis_nt_free(&r,next));                       /* retained too while shrink fails */
+    assert(!ndis_nt_pool_release(&r) && model_committed==6);
+    shrink_fails=false;
+    for(unsigned u=1;u<r.run_count;u++) r.run[u].retained=false; /* the boot owner reclaims them */
+    assert(ndis_nt_free(&r,a) && ndis_nt_pool_release(&r) && model_committed==0 && store_live==0);
+    puts("PASS NT expansion pool: Yukon 147,652-byte context, initial arena then expansion pages, records grown, "
+         "run-local MDL/DMA physical, quota NULL, runs returned, views keep runs, retained uncertain runs");
+}
 int main(int argc,char **argv)
 {
     equality_tests();
+    pool_growth_tests();
     setup();uint8_t old;uint32_t a,b;
     assert(ndis_nt_lock_init(&r,0x200100));
     assert(ndis_nt_lock(&r,0x200100,false,&old) && old==0 && h.irql==2);
@@ -557,6 +931,7 @@ int main(int argc,char **argv)
     power_tests();
     section_tests();
     callback_object_tests();
+    global_namespace_tests();
     deferred_tests();
     continuation_wait_tests();
     if(argc==2) {

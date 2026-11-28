@@ -85,7 +85,7 @@ def qualify(args):
                  'src/kernel/fs/path.c','src/kernel/fs/fat.c','src/kernel/fs/vfs.c',
                  'src/kernel/fs/fs_ro.c','src/kernel/fs/iso9660.c','tests/host/fs/fake.c',
                  'src/kernel/probes/f2_probes_files.c','src/kernel/lib/sha256.c',
-                 'src/kernel/net/ipx_config.c','src/kernel/ndis/package.c','src/kernel/lib/tzrule.c',*model['OWNER']]
+                 'src/kernel/net/ipx_config.c','src/kernel/ndis/package.c','src/kernel/ndis/setup_files.c','src/kernel/lib/tzrule.c',*model['OWNER']]
         run([*flags,'-Wno-macro-redefined',*sources,'-o',out/'services'])
         run([out/'services',*private_fat(32,16)])
     elif args.group=='notice':

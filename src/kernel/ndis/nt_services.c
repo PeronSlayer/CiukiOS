@@ -117,18 +117,103 @@ static uint64_t divide(struct ndis_nt_services *s,uint64_t a,uint64_t b)
     }
     return neg?0-q:q;
 }
-/* ZwPowerInformation records (Microsoft CallNtPowerInformation levels 4 and
- * 5; winnt.h SYSTEM_POWER_CAPABILITIES/SYSTEM_BATTERY_STATE). Only cached
- * provider facts are reported; unknown values use the BATTERY_UNKNOWN_*
- * encodings. ReactOS NtPowerInformation for the input/size statuses. */
+/* ZwPowerInformation records (Microsoft CallNtPowerInformation levels 0, 1,
+ * 4, 5 and 8; winnt.h SYSTEM_POWER_POLICY, SYSTEM_POWER_CAPABILITIES and
+ * SYSTEM_BATTERY_STATE). Only cached provider facts and the settings the
+ * console desktop reported are used; unknown battery values use the
+ * BATTERY_UNKNOWN_* encodings. ReactOS NtPowerInformation for the input/size
+ * statuses (it leaves levels 0, 1 and 8 unimplemented). */
 #define NT_STATUS_NOT_IMPLEMENTED 0xc0000002u
 #define NT_STATUS_BUFFER_TOO_SMALL 0xc0000023u
-uint32_t ndis_nt_power_record(const struct ndis_nt_power_facts *f,uint32_t level,uint8_t out[0x4c],uint32_t *bytes)
+/* winnt.h (Wine; Microsoft POWER_ACTION_POLICY, SYSTEM_POWER_LEVEL). */
+enum { NT_POWER_ACTION_NONE=0, NT_POWER_ACTION_SLEEP=2, NT_POWER_ACTION_HIBERNATE=3, NT_POWER_ACTION_SHUTDOWN_OFF=6 };
+enum { NT_POWER_SYSTEM_UNSPECIFIED=0, NT_POWER_SYSTEM_SLEEPING1=2, NT_POWER_SYSTEM_HIBERNATE=5 };
+#define NT_POWER_ACTION_QUERY_ALLOWED 0x1u
+#define NT_POWER_ACTION_UI_ALLOWED 0x2u
+#define NT_POWER_ACTION_OVERRIDE_APPS 0x4u
+#define NT_POWER_ACTION_LOCK_CONSOLE 0x20000000u
+#define NT_POWER_LEVEL_USER_NOTIFY_TEXT 0x1u
+#define NT_POWER_LEVEL_USER_NOTIFY_SOUND 0x2u
+#define NT_WINLOGON_LOCK_ON_SLEEP 0x1u
+#define NT_DISCHARGE_POLICY_CRITICAL 0u
+#define NT_DISCHARGE_POLICY_LOW 1u
+void ndis_nt_power_defaults(const struct ndis_nt_power_facts *f,struct ciuki_power_policy2 *out)
+{
+    /* power_policy.c builtin[]: {standby, monitor, disks} per source. */
+    static const uint32_t schemes[3][2][3]={{{1200,900,0},{1200,900,0}},{{1200,900,0},{300,120,0}},{{0,900,0},{0,900,0}}};
+    unsigned k=f && f->batteries?1:f && f->apm?2:0;
+    *out=(struct ciuki_power_policy2){.power_button=CIUKI_POWER_ACTION_SHUTDOWN,.lid=CIUKI_POWER_ACTION_NONE,
+        .settings=CIUKI_POWER_SETTINGS_HIBERNATE,
+        .low={1,10,CIUKI_POWER_ACTION_NONE,CIUKI_POWER_ALARM_MESSAGE},
+        .critical={1,3,CIUKI_POWER_ACTION_STANDBY,CIUKI_POWER_ALARM_SOUND|CIUKI_POWER_ALARM_MESSAGE}};
+    for(unsigned i=0;i<2;i++) {
+        out->standby_seconds[i]=schemes[k][i][0];out->monitor_seconds[i]=schemes[k][i][1];out->disk_timeout[i]=schemes[k][i][2];
+    }
+}
+static void put_action(uint8_t *at,uint32_t action,uint32_t flags,uint32_t event)
+{ pe_put32(at,action);pe_put32(at+4,flags);pe_put32(at+8,event); }
+/* A CiukiOS action as Windows' POWER_ACTION, with CiukiOS's fallback: an
+ * unavailable Stand by or Hibernate shuts down (power_policy.c). */
+static uint32_t nt_action(const struct ndis_nt_power_facts *f,bool hibernate,uint32_t action)
+{
+    if(action==CIUKI_POWER_ACTION_STANDBY) return f->standby?NT_POWER_ACTION_SLEEP:NT_POWER_ACTION_SHUTDOWN_OFF;
+    if(action==CIUKI_POWER_ACTION_HIBERNATE) return hibernate?NT_POWER_ACTION_HIBERNATE:NT_POWER_ACTION_SHUTDOWN_OFF;
+    return action==CIUKI_POWER_ACTION_SHUTDOWN?NT_POWER_ACTION_SHUTDOWN_OFF:NT_POWER_ACTION_NONE;
+}
+static uint32_t action_flags(uint32_t nt,bool password)
+{
+    uint32_t flags=nt?NT_POWER_ACTION_QUERY_ALLOWED|NT_POWER_ACTION_UI_ALLOWED:0;
+    if(password && (nt==NT_POWER_ACTION_SLEEP || nt==NT_POWER_ACTION_HIBERNATE)) flags|=NT_POWER_ACTION_LOCK_CONSOLE;
+    return flags;
+}
+static void policy_record(const struct ndis_nt_power_facts *f,unsigned source,uint8_t *out)
+{
+    struct ciuki_power_policy2 d;const struct ciuki_power_policy2 *p=&f->settings;
+    if(!f->settings_valid) { ndis_nt_power_defaults(f,&d);p=&d; }
+    bool hibernate=f->hibernate && (p->settings&CIUKI_POWER_SETTINGS_HIBERNATE);
+    bool password=(p->settings&CIUKI_POWER_SETTINGS_PASSWORD)!=0;
+    uint32_t sleepiest=hibernate?NT_POWER_SYSTEM_HIBERNATE:f->standby?NT_POWER_SYSTEM_SLEEPING1:NT_POWER_SYSTEM_UNSPECIFIED;
+    uint32_t lightest=f->standby?NT_POWER_SYSTEM_SLEEPING1:sleepiest;
+    pe_put32(out,1); /* Revision (powrprof's policy revision) */
+    uint32_t a=nt_action(f,hibernate,p->power_button);put_action(out+4,a,action_flags(a,password),0);
+    /* No sleep-button setting: a sleep key is a Stand by request (G11 PW-8). */
+    a=f->standby?NT_POWER_ACTION_SLEEP:NT_POWER_ACTION_NONE;put_action(out+16,a,action_flags(a,password),0);
+    a=nt_action(f,hibernate,p->lid);put_action(out+28,a,action_flags(a,password),0);
+    pe_put32(out+40,NT_POWER_SYSTEM_UNSPECIFIED); /* LidOpenWake: no CiukiOS setting; firmware decides */
+    /* Idle: the desktop's "System standby" timer, only while Stand by is available. */
+    uint32_t idle=f->standby?p->standby_seconds[source]:0;
+    a=idle?NT_POWER_ACTION_SLEEP:NT_POWER_ACTION_NONE;put_action(out+48,a,action_flags(a,password),0);
+    pe_put32(out+60,idle);
+    out[64]=0;out[65]=0; /* IdleSensitivity: input inactivity, no activity threshold; PO_THROTTLE_NONE */
+    pe_put32(out+68,lightest);pe_put32(out+72,sleepiest);pe_put32(out+76,lightest);
+    pe_put32(out+80,password?NT_WINLOGON_LOCK_ON_SLEEP:0);
+    pe_put32(out+88,0);  /* DozeS4Timeout: no standby-to-hibernate timer */
+    pe_put32(out+92,3);  /* BroadcastCapacityResolution: PBT_APMPOWERSTATUSCHANGE in 3 % steps (G11) */
+    const struct ciuki_power_alarm_policy *alarm[2]={&p->critical,&p->low};
+    for(unsigned i=0;i<2;i++) {
+        uint8_t *level=out+96+(i==0?NT_DISCHARGE_POLICY_CRITICAL:NT_DISCHARGE_POLICY_LOW)*24;
+        level[0]=alarm[i]->enabled!=0;pe_put32(level+4,alarm[i]->level);
+        a=nt_action(f,hibernate,alarm[i]->action);
+        put_action(level+8,a,(a?NT_POWER_ACTION_UI_ALLOWED:0)|(alarm[i]->flags&CIUKI_POWER_ALARM_FORCE?NT_POWER_ACTION_OVERRIDE_APPS:0),
+                   (alarm[i]->flags&CIUKI_POWER_ALARM_MESSAGE?NT_POWER_LEVEL_USER_NOTIFY_TEXT:0)|
+                   (alarm[i]->flags&CIUKI_POWER_ALARM_SOUND?NT_POWER_LEVEL_USER_NOTIFY_SOUND:0));
+        pe_put32(level+20,a==NT_POWER_ACTION_SLEEP || a==NT_POWER_ACTION_HIBERNATE?lightest:NT_POWER_SYSTEM_UNSPECIFIED);
+    }
+    pe_put32(out+192,p->monitor_seconds[source]);
+    pe_put32(out+212,p->disk_timeout[source]);
+    out[217]=100;out[218]=100;out[219]=100; /* the processor is never throttled */
+}
+uint32_t ndis_nt_power_record(const struct ndis_nt_power_facts *f,uint32_t level,uint8_t out[NDIS_NT_POWER_RECORD],uint32_t *bytes)
 {
     struct ndis_nt_power_facts none={.ac=1};if(!f) f=&none;
-    for(unsigned i=0;i<0x4c;i++) out[i]=0;
+    for(unsigned i=0;i<NDIS_NT_POWER_RECORD;i++) out[i]=0;
     unsigned present=0;
     for(unsigned i=0;i<f->batteries && i<NDIS_NT_POWER_BATTERIES;i++) if(f->battery[i].present==1) present++;
+    if(level==0 || level==1 || level==8) {
+        /* Level 8 is the policy of the source in use: battery only when the
+         * provider reports the AC line off (unknown is mains). */
+        *bytes=NDIS_NT_POWER_RECORD;policy_record(f,level==8?(f->ac==0?1u:0u):level,out);return 0;
+    }
     if(level==4) {
         *bytes=0x4c;
         out[0]=f->acpi;           /* PowerButtonPresent: ACPI fixed or control-method button */
@@ -170,19 +255,26 @@ uint32_t ndis_nt_power_record(const struct ndis_nt_power_facts *f,uint32_t level
 static uint64_t power_information(struct ndis_nt_services *s,const uint32_t *a)
 {
     if(s->runtime->host->irql) return fault(s,"nt-power-irql");
-    struct ndis_nt_power_facts facts={.ac=1};uint8_t record[0x4c];uint32_t bytes=0;
+    struct ndis_nt_power_facts facts={.ac=1};uint8_t record[NDIS_NT_POWER_RECORD];uint32_t bytes=0;
     if(s->power && !s->power(s->context,&facts)) facts=(struct ndis_nt_power_facts){.ac=UINT32_MAX};
     uint32_t status=ndis_nt_power_record(&facts,a[0],record,&bytes);
     if(status) return status;
+    /* Levels 0 and 1 with an input buffer set the system power policy
+     * (CallNtPowerInformation); a driver changing the user's settings is
+     * not implemented. Level 8 and the others take no input. */
+    if((a[0]==0 || a[0]==1) && (a[1] || a[2])) return NT_STATUS_NOT_IMPLEMENTED;
     if(a[1] || a[2]) return NDIS_NT_INVALID;
     if(a[4]<bytes) return NT_STATUS_BUFFER_TOO_SMALL;
     return wr(s,a[3],record,bytes)?0:fault(s,"nt-power-output");
 }
 /* ZwOpenSection/ZwMapViewOfSection/ZwUnmapViewOfSection (Microsoft wdm
- * pages): the only named section is \\Device\\PhysicalMemory. Views are
- * read-only, page granular (offset rounded down, size rounded up and written
- * back) and limited to firmware pages; ordinary RAM and device memory stay
- * outside the isolated host. */
+ * pages): the only named section is \\Device\\PhysicalMemory. Views are page
+ * granular (offset rounded down, size rounded up and written back). Served:
+ * firmware pages read-only, the host's own pool runs (its allocations and
+ * common buffers) and its own device's memory BARs, read-only or read-write
+ * as the protection and the section access allow. Other RAM is refused with
+ * STATUS_ACCESS_DENIED and a record naming the driver and the range, so a
+ * driver that needs more shows up in the log (lead decision, round 11). */
 #define NT_STATUS_ACCESS_DENIED 0xc0000022u
 #define NT_STATUS_OBJECT_NAME_NOT_FOUND 0xc0000034u
 #define NT_STATUS_CONFLICTING_ADDRESSES 0xc0000018u
@@ -210,14 +302,28 @@ static uint64_t open_section(struct ndis_nt_services *s,const uint32_t *a)
         if(x!=y) match=false;
     }
     if(!match) return NT_STATUS_OBJECT_NAME_NOT_FOUND;
-    /* SECTION_QUERY/MAP_READ/MAP_EXECUTE, READ_CONTROL, SYNCHRONIZE and
-     * GENERIC_READ/EXECUTE only: the host never grants a writable view. */
-    if(a[1]&~(0x1u|0x4u|0x8u|0x20000u|0x100000u|0x80000000u|0x20000000u)) return NT_STATUS_ACCESS_DENIED;
+    /* SECTION_QUERY/MAP_WRITE/MAP_READ/MAP_EXECUTE/EXTEND_SIZE, the standard
+     * rights, MAXIMUM_ALLOWED and the generic rights (winnt.h); MAP_WRITE or
+     * GENERIC_WRITE/ALL permit PAGE_READWRITE views of the served classes. */
+    if(a[1]&~(0x1fu|0x1f0000u|0x02000000u|0xf0000000u)) return NT_STATUS_ACCESS_DENIED;
     unsigned slot=0;while(slot<NDIS_NT_SECTIONS && s->section[slot].live) slot++;
     if(slot==NDIS_NT_SECTIONS || s->next_handle==UINT32_MAX) return NT_STATUS_INSUFFICIENT_RESOURCES;
     uint32_t handle=s->next_handle+1;
     if(!wr(s,a[0],&handle,4)) return fault(s,"nt-section-output");
     s->next_handle=handle;s->section[slot].value=handle;s->section[slot].access=a[1];s->section[slot].live=true;return 0;
+}
+#define NT_SECTION_WRITE (0x2u|0x40000000u|0x10000000u|0x02000000u) /* MAP_WRITE, GENERIC_WRITE/ALL, MAXIMUM_ALLOWED */
+/* First free page-aligned hole of the view space (views kept disjoint). */
+static uint32_t view_address(const struct ndis_nt_services *s,uint32_t bytes)
+{
+    uint32_t at=NDIS_NT_VIEW_BASE;
+    for(bool moved=true;moved;) {
+        moved=false;
+        for(unsigned i=0;i<NDIS_NT_VIEWS;i++) if(s->view[i].live && at<s->view[i].va+s->view[i].bytes && s->view[i].va<at+bytes)
+            { at=s->view[i].va+s->view[i].bytes;moved=true; }
+        if(at-NDIS_NT_VIEW_BASE>NDIS_NT_VIEW_SPACE-bytes) return 0;
+    }
+    return at;
 }
 static uint64_t map_section(struct ndis_nt_services *s,const uint32_t *a)
 {
@@ -227,20 +333,33 @@ static uint64_t map_section(struct ndis_nt_services *s,const uint32_t *a)
     int section=section_index(s,a[0]);
     if(section<0 || a[1]!=NT_CURRENT_PROCESS) return 0xc0000008u;
     if(a[7]<1 || a[7]>2) return NDIS_NT_INVALID; /* ViewShare or ViewUnmap */
-    if((a[9]&~0x200u)!=0x02u) return (a[9]&0xffu)==0x04u || (a[9]&0xffu)==0x08u || (a[9]&0xffu)==0x40u?
-        NT_STATUS_SECTION_PROTECTION:NT_STATUS_INVALID_PAGE_PROTECTION; /* PAGE_READONLY */
-    if(!(s->section[section].access&(0x4u|0x80000000u))) return NT_STATUS_ACCESS_DENIED;
+    uint32_t protect=a[9]&~0x200u; /* PAGE_NOCACHE follows the served class */
+    if(protect!=0x02u && protect!=0x04u) return (protect&0xffu)==0x08u || (protect&0xffu)==0x40u?
+        NT_STATUS_SECTION_PROTECTION:NT_STATUS_INVALID_PAGE_PROTECTION;
+    bool write=protect==0x04u; /* PAGE_READWRITE needs map-read and map-write access */
+    if(!(s->section[section].access&(0x4u|0x80000000u|0x10000000u|0x02000000u))) return NT_STATUS_ACCESS_DENIED;
+    if(write && !(s->section[section].access&NT_SECTION_WRITE)) return NT_STATUS_ACCESS_DENIED;
     if(base) return NT_STATUS_CONFLICTING_ADDRESSES;
     if(!size) return NT_STATUS_INVALID_VIEW_SIZE;
     uint32_t delta=offset[0]&4095u,first=offset[0]-delta;
-    if(offset[1] || size>NDIS_NT_VIEW_LIMIT || delta+size>NDIS_NT_VIEW_LIMIT) return NT_STATUS_INSUFFICIENT_RESOURCES;
+    if(offset[1] || size>NDIS_NT_VIEW_SPACE || delta+size>NDIS_NT_VIEW_SPACE) return NT_STATUS_INSUFFICIENT_RESOURCES;
     uint32_t bytes=(delta+size+4095u)&~4095u;
     if(bytes>UINT32_MAX-first) return NT_STATUS_INVALID_VIEW_SIZE;
     unsigned slot=0;while(slot<NDIS_NT_VIEWS && s->view[slot].live) slot++;
-    if(slot==NDIS_NT_VIEWS) return NT_STATUS_INSUFFICIENT_RESOURCES;
-    uint32_t va=NDIS_NT_VIEW_BASE+slot*NDIS_NT_VIEW_LIMIT;
-    if(!s->firmware || s->firmware(s->context,first,bytes,va,true)) return NT_STATUS_ACCESS_DENIED;
-    s->view[slot].va=va;s->view[slot].physical=first;s->view[slot].bytes=bytes;s->view[slot].live=true;
+    uint32_t va=slot<NDIS_NT_VIEWS?view_address(s,bytes):0;
+    if(!va) return NT_STATUS_INSUFFICIENT_RESOURCES;
+    int run=ndis_nt_pool_run_of(s->runtime,first,bytes);
+    unsigned kind=run>=0?NDIS_NT_VIEW_POOL:s->classify?s->classify(s->context,first,bytes):NDIS_NT_VIEW_NONE;
+    if(kind==NDIS_NT_VIEW_NONE || (kind==NDIS_NT_VIEW_FIRMWARE && write) || !s->install ||
+       s->install(s->context,kind,first,bytes,va,write,true)) {
+        if(s->refused) s->refused(s->context,first,bytes,write);
+        return NT_STATUS_ACCESS_DENIED;
+    }
+    if(run>=0 && !ndis_nt_pool_view(s->runtime,(unsigned)run,true)) {
+        (void)s->install(s->context,kind,first,bytes,va,write,false);return NT_STATUS_INSUFFICIENT_RESOURCES;
+    }
+    s->view[slot].va=va;s->view[slot].physical=first;s->view[slot].bytes=bytes;s->view[slot].kind=(uint8_t)kind;
+    s->view[slot].run=run>=0?(uint32_t)run:UINT32_MAX;s->view[slot].write=write;s->view[slot].live=true;
     offset[0]=first;
     if(!wr(s,a[2],&va,4) || (a[5] && !wr(s,a[5],offset,8)) || !wr(s,a[6],&bytes,4)) return fault(s,"nt-section-output");
     return 0;
@@ -250,8 +369,10 @@ static uint64_t unmap_section(struct ndis_nt_services *s,const uint32_t *a)
     if(s->runtime->host->irql) return fault(s,"nt-section-unmap");
     if(a[0]!=NT_CURRENT_PROCESS) return 0xc0000008u;
     for(unsigned i=0;i<NDIS_NT_VIEWS;i++) if(s->view[i].live && a[1]>=s->view[i].va && a[1]-s->view[i].va<s->view[i].bytes) {
-        if(s->firmware && s->firmware(s->context,s->view[i].physical,s->view[i].bytes,s->view[i].va,false))
+        if(!s->install || s->install(s->context,s->view[i].kind,s->view[i].physical,s->view[i].bytes,s->view[i].va,s->view[i].write,false))
             return fault(s,"nt-section-revoke");
+        if(s->view[i].kind==NDIS_NT_VIEW_POOL && !ndis_nt_pool_view(s->runtime,s->view[i].run,false))
+            return fault(s,"nt-section-pool-view");
         s->view[i].live=false;return 0;
     }
     return NT_STATUS_NOT_MAPPED_VIEW;
@@ -466,8 +587,9 @@ void ndis_nt_services_stop(struct ndis_nt_services *s)
 {
     if(!s) return;
     for(unsigned i=0;i<NDIS_NT_SECTIONS;i++) s->section[i].live=false;
-    /* Firmware views stay borrowed, read-only, in the retained address
-     * space until it is destroyed; nothing is freed through them. */
+    /* Views stay borrowed in the retained address space until it is
+     * destroyed; nothing is freed through them, and a pool view keeps its
+     * run's reference (the run is retained with the host). */
     for(unsigned i=0;i<NDIS_NT_OBJECTS;i++) {
         s->handle[i].live=false;
         if(s->irp[i].live) {

@@ -39,6 +39,10 @@ static int read_package(void *arg,const char *name,uint32_t offset,void *out,siz
     if(vfs_close(&r->table,fd)) e=-1;
     return e;
 }
+/* fx-ndis round 11 (Round 10 decision 1): another package's INF DelService
+ * deleted this package's service (deleted.ndp, sysvc_drivers.c). */
+static int service_deleted(struct package_reader *r)
+{ uint8_t byte;size_t got=0;return !read_package(r,"deleted.ndp",0,&byte,1,&got) && got==1; }
 static int match_device(const struct ndp_device *d,const struct pci_func *p)
 {
     if(!p || p->class_code!=2 || p->subclass!=0 || d->bus!=p->bus || d->slot!=p->dev || d->function!=p->fn ||
@@ -118,6 +122,10 @@ int ndis_package_find(const struct pci_func *p,struct ndp_manifest *out,char pat
            ndp_read_manifest(&q->m,"manifest.ndp",read_package,&q->reader) &&
            ndp_manifest_valid(&q->m) && q->m.enabled && !strncmp(name,q->m.package,sizeof(q->m.package)) &&
            match_device(&q->m.device,p) && ndp_id_rank(q->m.hardware_id,&q->m.device,0)) {
+            if(service_deleted(&q->reader)) {
+                klog("[ndis] package %s not loaded: its driver service was deleted by another driver installation",name);
+                e=vfs_find_next(&q->reader.table,&q->find,&q->entry);continue;
+            }
             char candidate[240];
             ksnprintf(candidate,sizeof(candidate),NDP_ROOT "/%s/%s",name,q->m.files[q->m.binary].name);
             if(ndis_package_admit(candidate,q->m.files[q->m.binary].hash,p,q->m.seal)) {

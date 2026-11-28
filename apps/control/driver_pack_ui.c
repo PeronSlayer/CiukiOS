@@ -36,8 +36,24 @@ static void files(struct cp_app *a)
     struct ndp_manifest *m=&a->pack->manifest;
     unsigned first=a->pack_file_page*12,end=first+12;
     if(end>m->file_count) end=m->file_count;
+    if(!a->pack_file_page && a->pack_show_installed && a->pack_deleted_by[0]) {
+        int n=snprintf(body,sizeof(body),_("The driver service was deleted by the installation of %s. Update or reinstall this driver.\n\n"),a->pack_deleted_by);
+        if(n>0 && (size_t)n<sizeof(body)) at=(size_t)n;
+    }
     for(unsigned i=first;i<end;i++) {
-        int n=snprintf(body+at,sizeof(body)-at,"%s\n",m->files[i].name);
+        /* fx-ndis round 11: the INF-named destination, as Windows' Driver
+         * File Details lists each file's installed path. */
+        const struct ndp_destination *d=m->version>=5?&m->destinations[i]:NULL;
+        const char *folder=d && d->dirid?ndp_dirid_folder(d->dirid):NULL;
+        int n=folder?snprintf(body+at,sizeof(body)-at,"%s  (Windows%s%s%s%s)\n",m->files[i].name,*folder?"\\":"",folder,
+                               d->subdir[0]?"\\":"",d->subdir):
+                     snprintf(body+at,sizeof(body)-at,"%s\n",m->files[i].name);
+        if(n<0 || (size_t)n>=sizeof(body)-at) break;
+        at+=(size_t)n;
+    }
+    for(unsigned i=0;!a->pack_file_page && m->version>=5 && i<m->delete_count;i++) {
+        const char *folder=ndp_dirid_folder(m->deletes[i].dirid);
+        int n=snprintf(body+at,sizeof(body)-at,_("Deleted: Windows%s%s\\%s\n"),folder && *folder?"\\":"",folder?folder:"",m->deletes[i].name);
         if(n<0 || (size_t)n>=sizeof(body)-at) break;
         at+=(size_t)n;
     }
@@ -80,6 +96,8 @@ int cp_pack_event(struct cp_app *a,const struct du_event *e)
         if(!a->pack) a->pack=calloc(1,sizeof(*a->pack));
         struct ndp_device device=identity(d);
         if(!a->pack || a->host.pack_details(a->host.ctx,&device,&a->pack->manifest)) { message(a,_("No installed driver package is available."));return 1; }
+        a->pack_deleted_by[0]=0;
+        if(a->host.pack_service_deleted && a->host.pack_service_deleted(a->host.ctx,&device,a->pack_deleted_by)!=1) a->pack_deleted_by[0]=0;
         a->pack_valid=1;a->pack_show_installed=1;a->pack_file_page=0;files(a);return 1;
     }
     if((e->id==CP_PACK_INSTALL || e->id==CP_PACK_REMOVE) && e->type==DU_EV_ACTIVATE) {

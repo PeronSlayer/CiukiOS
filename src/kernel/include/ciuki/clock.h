@@ -25,6 +25,10 @@ void file_clock_set_utc(int64_t);
 void file_clock_adjust_ms(int64_t offset, bool slew);
 uint64_t file_clock_realtime_wait(uint64_t ms);
 bool file_clock_resync(void); /* RTC reseed after a firmware suspend; false: unchanged */
+/* fx-ndis round 11: incremented whenever the system time steps (set, a
+ * non-slew adjustment, the resume reseed); slews do not count. Weak for
+ * harnesses without proc/clock.c. */
+uint32_t file_clock_generation(void) __attribute__((weak));
 void file_clock_tick(void); /* PIT, once per scheduled 1 ms quantum */
 int file_clock_now(uint32_t clock, const struct process *, struct ciuki_timespec *out);
 int file_clock_res(uint32_t clock, struct ciuki_timespec *out);

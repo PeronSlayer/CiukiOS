@@ -388,12 +388,30 @@ int dp_details(const struct ndp_device *dev,const char *store,struct ndp_manifes
     if(!dev || !out) return -EINVAL;
     char path[DP_PATH];return device_package(dev,store,path,out,0);
 }
+int dp_service_deleted(const struct ndp_device *dev,const char *store,char by[64])
+{
+    if(!dev || !by) return -EINVAL;
+    by[0]=0;char path[DP_PATH],marker[DP_PATH];
+    struct ndp_manifest *m=malloc(sizeof(*m));if(!m) return -ENOMEM;
+    int e=device_package(dev,store,path,m,0);free(m);
+    if(e) return e;
+    if(join(marker,path,"deleted.ndp")) return -errno;
+    struct ndp_deleted_marker d;
+    int fd=open(marker,O_RDONLY);if(fd<0) return errno==ENOENT?0:-errno;
+    ssize_t got=read(fd,&d,sizeof(d));close(fd);
+    if(got==(ssize_t)sizeof(d) && !memcmp(d.magic,"NDS1",4) && memchr(d.by,0,sizeof(d.by))) snprintf(by,64,"%s",d.by);
+    else snprintf(by,64,"%s","?");
+    return 1;
+}
 int dp_install(const struct dp_plan *plan,const char *root,const char *store,char reason[160])
 {
     if(!plan) return -EINVAL;
     const struct ndp_manifest *m=&plan->manifest;
     if(!ndp_manifest_valid(m) || strcmp(m->reason,m->enabled?NDP_QUALIFIED:NDP_DISABLED) || root_ok(root) || root_ok(store)) { snprintf(reason,160,_("Invalid or unauthorized package plan.")); return -EINVAL; }
     if(!ndp_manifest_local_only(m)) { snprintf(reason,160,_("Global registry effects require the SYSTEM registry transaction participant.")); return -EOPNOTSUPP; }
+    /* fx-ndis round 11: INF-named destination files, DelFiles and DelService
+     * are applied only by the SYSTEM driver-pack transaction. */
+    if(ndp_manifest_file_effects(m)) { snprintf(reason,160,_("Destination files require the SYSTEM driver package transaction.")); return -EOPNOTSUPP; }
     for(unsigned i=0;i<m->file_count;i++) if(!memchr(plan->source[i],0,sizeof(plan->source[i])) || !ndp_relative(plan->source[i])) {
         snprintf(reason,160,_("Unsafe source path in package plan.")); return -EINVAL;
     }

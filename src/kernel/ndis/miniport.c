@@ -172,9 +172,9 @@ uint32_t ndis_mp_packet_stack(struct ndis_miniport *m,uint32_t packet,bool drive
     bool owned=driver_object || (m->transfer.live && m->transfer.packet==packet);
     for(unsigned i=0;i<NDIS_RING_SLOTS;i++) if((m->tx[i].live && m->tx[i].packet==packet) ||
         (m->returns[i].live && m->returns[i].packet==packet)) owned=true;
-    for(unsigned i=0;i<NDIS_NT_ALLOCS;i++) if(m->nt->allocation[i].live && !m->nt->allocation[i].host &&
-        m->nt->allocation[i].address==packet && m->nt->allocation[i].bytes>=NDIS_PACKET_BYTES+NDIS_PACKET_STACK_BYTES)
-        return owned?packet+m->nt->allocation[i].bytes-NDIS_PACKET_STACK_BYTES:0;
+    const struct ndis_nt_allocation *a=ndis_nt_allocation_at(m->nt,packet);
+    if(a && !a->host && a->bytes>=NDIS_PACKET_BYTES+NDIS_PACKET_STACK_BYTES)
+        return owned?packet+a->bytes-NDIS_PACKET_STACK_BYTES:0;
     return 0;
 }
 int ndis_mp_oid(struct ndis_miniport *m,bool set,uint32_t oid,const void *buffer,uint32_t bytes)
@@ -309,9 +309,8 @@ static int startup_result(struct ndis_miniport *m)
 static int packet_chain(struct ndis_miniport *m,uint32_t address,uint8_t *out,unsigned *length,uint32_t *status)
 {
     struct ndis_packet32 p;
-    uint32_t allocation_bytes=0;
-    for(unsigned i=0;i<NDIS_NT_ALLOCS;i++) if(m->nt->allocation[i].live && m->nt->allocation[i].address==address)
-        allocation_bytes=m->nt->allocation[i].bytes;
+    const struct ndis_nt_allocation *a=ndis_nt_allocation_at(m->nt,address);
+    uint32_t allocation_bytes=a?a->bytes:0;
     if(!rd(m,address,&p,56) || p.oob<56 || p.oob>512 || address>UINT32_MAX-p.oob-32 ||
        (uint32_t)p.oob+32>allocation_bytes ||
        !rd(m,address+p.oob+28,status,4)) return 0;

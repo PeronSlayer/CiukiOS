@@ -4,15 +4,20 @@
 #define CIUKI_NDIS_PACKAGE_H
 #include <stdint.h>
 #include <stddef.h>
-#define NDP_VERSION 4u
+#define NDP_VERSION 5u
 #define NDP_V1_BYTES 48088u
 #define NDP_V2_BYTES 108796u
 #define NDP_V3_BYTES 152572u
+#define NDP_V4_BYTES 152576u
 #define NDP_EFFECTS 96u
 #define NDP_FILES 32u
 #define NDP_LEGACY_PARAMS 96u
 #define NDP_PARAMS 192u
 #define NDP_DATA 256u
+/* v5 (fx-ndis round 11): INF DelFiles entries and DelService entries naming
+ * services other than the package's own (SetupAPI semantics). */
+#define NDP_DELETES 16u
+#define NDP_SERVICE_DELETES 16u
 #define NDP_ROOT "/System/drivers"
 #define NDP_DISABLED "Installed disabled. Enable in Device Manager to start."
 #define NDP_QUALIFIED "INF selected; functional bring-up required. Native driver keeps priority."
@@ -69,6 +74,59 @@ struct ndp_reg_effect {
     char inf[64], section[96];
     uint32_t line;
 };
+/* v5: the INF-named destination of files[i] (CopyFiles with DestinationDirs;
+ * Microsoft INF DestinationDirs, CopyFiles; Wine get_destination_dir uses the
+ * system directory when neither the section nor DefaultDestDir is listed).
+ * dirid 0: the file stays only in the package directory (the INF itself and
+ * every v1-v4 file). flags are the entry's COPYFLG_* bits (setup_files.h). */
+struct ndp_destination { uint32_t dirid, flags; char subdir[64]; };
+/* v5: one DelFiles entry (Microsoft INF DelFiles: name and DELFLG_* flags,
+ * the directory from DestinationDirs). */
+struct ndp_delete { uint32_t dirid, flags; char subdir[64], name[64]; };
+/* v5: one DelService entry for a service the package does not install
+ * (Microsoft INF DelService: name, SPSVCINST_* flags, event-log type/name). */
+struct ndp_service_delete { uint32_t flags; char name[64], event_type[16], event_name[64]; };
+/* INF CopyFiles flags (Microsoft INF CopyFiles directive). */
+#define NDP_COPYFLG_WARN_IF_SKIP 0x0001u
+#define NDP_COPYFLG_NOSKIP 0x0002u
+#define NDP_COPYFLG_NOVERSIONCHECK 0x0004u
+#define NDP_COPYFLG_FORCE_FILE_IN_USE 0x0008u
+#define NDP_COPYFLG_NO_OVERWRITE 0x0010u
+#define NDP_COPYFLG_NO_VERSION_DIALOG 0x0020u
+#define NDP_COPYFLG_OVERWRITE_OLDER_ONLY 0x0040u
+#define NDP_COPYFLG_REPLACEONLY 0x0400u
+#define NDP_COPYFLG_NODECOMP 0x0800u
+#define NDP_COPYFLG_REPLACE_BOOT_FILE 0x1000u
+#define NDP_COPYFLG_NOPRUNE 0x2000u
+#define NDP_COPYFLG_IN_USE_RENAME 0x4000u
+#define NDP_COPYFLG_KNOWN 0x7c7fu
+/* INF DelFiles flags (Microsoft INF DelFiles directive). */
+#define NDP_DELFLG_IN_USE 0x00001u
+#define NDP_DELFLG_IN_USE1 0x10000u
+#define NDP_DELFLG_KNOWN 0x10001u
+/* DelService flags (Microsoft INF DelService directive). */
+#define NDP_SPSVCINST_DELETEEVENTLOGENTRY 0x0004u
+#define NDP_SPSVCINST_STOPSERVICE 0x0200u
+/* The destination DIRIDs CiukiOS maps, below the Windows folder: 10 the
+ * Windows directory, 11 SYSTEM (Windows 98's system directory), 12
+ * SYSTEM32\\DRIVERS (where Windows 98 keeps WDM drivers; lead decision,
+ * round 10), 17 INF, 18 HELP, 20 FONTS. NULL for any other DIRID. */
+static inline const char *ndp_dirid_folder(uint32_t dirid)
+{
+    return dirid==10?"":dirid==11?"SYSTEM":dirid==12?"SYSTEM32\\DRIVERS":dirid==17?"INF":dirid==18?"HELP":dirid==20?"FONTS":0;
+}
+static inline int ndp_dirid_known(uint32_t dirid) { return ndp_dirid_folder(dirid)!=0; }
+/* <package>/deleted.ndp: written by the SYSTEM driver-pack transaction when
+ * another package's INF DelService names this package's service (SetupAPI
+ * deletes a service another INF installed). The package is no longer
+ * admitted; updating or reinstalling it creates a fresh directory, as
+ * AddService re-creates a deleted service. seal: SHA-256 of the bytes before it. */
+struct ndp_deleted_marker {
+    char magic[4];                 /* "NDS1" */
+    uint32_t version, size, flags; /* flags: the DelService SPSVCINST_* bits */
+    char by[64], service[64], event_type[16], event_name[64];
+    uint8_t plan_seal[32], seal[32];
+};
 struct ndp_manifest {
     uint32_t version, size, enabled, file_count, parameter_count, binary;
     struct ndp_device device;
@@ -90,6 +148,12 @@ struct ndp_manifest {
     /* v4 freezes NT Strings selection across staging, locale changes and
      * recovery. Old versions retain their historical substitution policy. */
     uint32_t language;
+    /* v5 file effects: destinations[i] belongs to files[i]; entries past
+     * file_count, delete_count and service_delete_count are zero. */
+    struct ndp_destination destinations[NDP_FILES];
+    uint32_t delete_count, service_delete_count;
+    struct ndp_delete deletes[NDP_DELETES];
+    struct ndp_service_delete service_deletes[NDP_SERVICE_DELETES];
 };
 _Static_assert(sizeof(struct ndp_device)==32,"package device layout");
 _Static_assert(sizeof(struct ndp_file)==100,"package file layout");
@@ -99,9 +163,12 @@ _Static_assert(sizeof(struct ndp_reg_effect)==632,"package effect layout");
 _Static_assert(offsetof(struct ndp_manifest,effect_count)==NDP_V1_BYTES,"v1 prefix layout");
 _Static_assert(offsetof(struct ndp_manifest,extra_parameters)==NDP_V2_BYTES,"v2 prefix layout");
 _Static_assert(offsetof(struct ndp_manifest,language)==NDP_V3_BYTES,"v3 prefix layout");
-_Static_assert(sizeof(struct ndp_manifest)==152576,"package manifest layout");
+_Static_assert(offsetof(struct ndp_manifest,destinations)==NDP_V4_BYTES,"v4 prefix layout");
+_Static_assert(sizeof(struct ndp_destination)==72 && sizeof(struct ndp_delete)==136 &&
+               sizeof(struct ndp_service_delete)==148,"v5 file effect layout");
+_Static_assert(sizeof(struct ndp_manifest)==159432,"package manifest layout");
 static inline unsigned ndp_parameter_limit(uint32_t version)
-{ return version==1 || version==2?NDP_LEGACY_PARAMS:version==3 || version==NDP_VERSION?NDP_PARAMS:0; }
+{ return version==1 || version==2?NDP_LEGACY_PARAMS:version>=3 && version<=NDP_VERSION?NDP_PARAMS:0; }
 static inline const struct ndp_parameter *ndp_parameter_at(const struct ndp_manifest *m,unsigned i)
 {
     if(!m || i>=NDP_PARAMS) return NULL;
@@ -113,7 +180,7 @@ static inline struct ndp_parameter *ndp_parameter_mut(struct ndp_manifest *m,uns
     return i<NDP_LEGACY_PARAMS?&m->parameters[i]:&m->extra_parameters[i-NDP_LEGACY_PARAMS];
 }
 static inline int ndp_manifest_extent(size_t bytes)
-{ return bytes==NDP_V1_BYTES || bytes==NDP_V2_BYTES || bytes==NDP_V3_BYTES || bytes==sizeof(struct ndp_manifest); }
+{ return bytes==NDP_V1_BYTES || bytes==NDP_V2_BYTES || bytes==NDP_V3_BYTES || bytes==NDP_V4_BYTES || bytes==sizeof(struct ndp_manifest); }
 static inline size_t ndp_registry_head_bytes(const struct ndp_manifest *m)
 { return (m->parameter_count<NDP_LEGACY_PARAMS?m->parameter_count:NDP_LEGACY_PARAMS)*sizeof(struct ndp_parameter); }
 /* Copy an exact logical registry-file range. No allocation or partial output
@@ -123,6 +190,9 @@ int ndp_component(const char *);
 int ndp_relative(const char *);
 int ndp_manifest_valid(const struct ndp_manifest *);
 int ndp_manifest_local_only(const struct ndp_manifest *);
+/* v5: the package declares an INF-named destination file, a DelFiles entry or
+ * a DelService entry: the SYSTEM transaction applies file/service effects. */
+int ndp_manifest_file_effects(const struct ndp_manifest *);
 int ndp_registry_path(const char *);
 int ndp_effect_valid(const struct ndp_reg_effect *);
 /* Bounded MULTI_SZ append, using NT simple-uppercase data comparison. Inputs

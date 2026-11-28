@@ -7,6 +7,15 @@
 #include "nt_services.h"
 #include "ndis_services.h"
 struct ndis_native;
+/* The F6 network promise (docs/design/ndis-admission.md): every MM_NET page,
+ * the lwIP region included, stays within 1024 pages (4 MiB). The driver host's
+ * expansion pool and its bookkeeping are charged against it page by page. */
+#define NDIS_NET_BUDGET_PAGES 1024u
+/* MM_NET pages resident now (every zone). */
+uint32_t ndis_net_resident_pages(void);
+/* The NT pool's expansion window, NDIS_NT_POOL_WINDOW_LIMIT bytes from here
+ * (above the runtime, below BAR views at 0x80000000). */
+#define NDIS_NT_POOL_WINDOW_OFFSET 0x04000000u
 /* Kernel-owned resources measured at enumeration, never binary evidence. */
 struct ndis_hardware {
     const char *name;
@@ -50,6 +59,7 @@ struct ndis_native {
     struct kwait nt_wait;
     /* Last AC line state delivered to \\Callback\\PowerState (PO_CB_AC_STATUS). */
     bool ac_known,ac_online;
+    bool clock_known; uint32_t clock_generation; /* \Callback\SetSystemTime producer */
     struct ndis_miniport miniport;
     struct ndis_services ndis;
     struct netif *netif;

@@ -574,6 +574,8 @@ static int pack_scan(void *ctx,const char *root,char names[][192],unsigned capac
 { (void)ctx; return dp_scan(root,names,capacity); }
 static int pack_details(void *ctx,const struct ndp_device *d,struct ndp_manifest *out)
 { (void)ctx;return dp_details(d,NDP_ROOT,out); }
+static int pack_service_deleted(void *ctx,const struct ndp_device *d,char by[64])
+{ (void)ctx;return dp_service_deleted(d,NDP_ROOT,by); }
 static int pack_control(void *ctx,const struct ciuki_device_record *d,int enabled)
 {
     (void)ctx;struct ndp_manifest *m=calloc(1,sizeof(*m));if(!m) return -ENOMEM;
@@ -2117,7 +2119,7 @@ static int control_init(struct cp_main *m,int channel,int page,unsigned game,con
 #endif
     h->menu_begin=menu_begin_io;h->menu_poll=menu_poll_io;h->menu_explore=menu_explore;
     h->pack_scan=pack_scan; h->pack_preview=pack_preview;
-    h->pack_install=pack_install; h->pack_remove=pack_remove; h->pack_details=pack_details; h->network_adapter_name=network_adapter_name; h->pack_control=pack_control;
+    h->pack_install=pack_install; h->pack_remove=pack_remove; h->pack_details=pack_details; h->pack_service_deleted=pack_service_deleted; h->network_adapter_name=network_adapter_name; h->pack_control=pack_control;
     h->startup_list=startup_list; h->startup_enable=startup_enable;
     h->programs_page=programs_page; h->programs_refresh=programs_refresh; h->programs_scanning=programs_scanning; h->uninstall_list=win32_uninstall_list; h->program_remove=program_remove; h->log=program_log;
     h->dos_programs_state=dos_programs_state;h->windows_programs_state=windows_programs_state;

@@ -90,6 +90,12 @@ int pp_scheme_delete(struct pp_config *, int index);                    /* built
 void pp_alarm_fix(struct pp_config *);
 /* An action that is not available (standby) falls back to Shut down. */
 int pp_action_effective(int action, int standby_available);
+/* fx-ndis round 11: the call-73 POLICY version 2 record of the settings in
+ * force: the active scheme's timers for both power sources, the battery
+ * alarms, the power button, the lid, hibernation and the standby password;
+ * policy.disk_seconds is the current source's drive timer (version 1's
+ * meaning). The kernel describes it to drivers as SYSTEM_POWER_POLICY. */
+void pp_policy_record(const struct pp_config *, const struct pp_summary *, struct ciuki_power_policy2 *);
 
 /* ---- sec-k08 (lead decision U4-6): the machine's power buttons. In a
  * LOGON session the power-button and lid actions are machine settings,

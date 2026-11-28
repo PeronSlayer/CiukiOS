@@ -38,6 +38,9 @@ typedef int (*dp_busy_check)(void *,const struct ndp_device *);
 int dp_uninstall_checked(const struct ndp_device *,const char *store,dp_busy_check,void *,char reason[160]);
 int dp_installed(const struct ndp_device *,const char *store);
 int dp_details(const struct ndp_device *,const char *store,struct ndp_manifest *);
+/* fx-ndis round 11: 1 when another package's DelService deleted this
+ * adapter's driver service (by: that package), 0 when not, or -errno. */
+int dp_service_deleted(const struct ndp_device *,const char *store,char by[64]);
 /* Installed packages (G30 Add New Hardware catalogue): display name and service of each valid manifest in the
  * store, sorted by name. Returns the count, 0 for a missing store, or -errno. */
 struct dp_entry { char name[128], service[64]; };

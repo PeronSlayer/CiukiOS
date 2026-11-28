@@ -358,3 +358,25 @@ adapter context is one 0x240C0-byte allocation (RVA 0x84b7), larger than the
 host's 64 KiB NT pool, so MiniportInitialize is expected to fail with
 NDIS_STATUS_RESOURCES until the pool budget is decided from measurements; the
 hardware-ledger rows keep their partial status.
+
+Round 11 (lead decision): the NT pool now grows per allocation like Windows'
+expansion nonpaged pool within the F6 promise, so the 147,652-byte context is
+one 37-page expansion run. Measured demand at the INF defaults
+(`[yk51x86.TxRxLE.params]` MaxReceives/MaxTransmits 256): about 1.8 MiB per
+Yukon-2 port including the fixed host, against about 1.9 MiB left by the
+network stack in the F6 promise ([user host](ndis-user-host.md), "Round 11").
+The Marvell runtime is still unproven; the ledger rows stay partial.
+
+Round 11 continuation (lead decision 5, Round 10 decisions 1 and 2): INF-named
+destinations, DelFiles and DelService are recorded in NDP v5 and applied by
+the SYSTEM transaction ([install](ndis-driver-pack-install.md), "Round 11").
+Read-only previews of the owner's pack (`build/codex/ndis-r11-preview.json`,
+`build/codex/ndis-r11-dest-preview.log`): 3Com Typhoon `Driver/D/EL99x_NT.inf`
+(10B7:9902) now passes with 99 private values, `EL99XN51.SYS` and
+`EL99XRUN.OUT` to DIRID 12; Intel PRO/1000 `Driver/D/e1000325.inf`
+(8086:1000, subsystem 1014:0119) passes with 97 values, `e1000325.sys` to
+DIRID 12 and `Prounstl.exe`/`e1000325.din` to DIRID 11 (no DestinationDirs
+entry other than the INF's own); Marvell `yk51x86.inf` keeps 102 values and
+records `yukon`/`sk98wxp` DelService (flags 0xCC, absent unless such packages
+are installed); Broadcom/Accton/SiS unchanged at 84/59/135. These are parsing
+results; no original miniport entry ran and the ledger rows keep their status.

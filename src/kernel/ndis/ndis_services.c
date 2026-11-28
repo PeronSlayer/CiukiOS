@@ -581,12 +581,13 @@ uint32_t ndis_service(struct ndis_services *s,uint32_t op,uint32_t arguments)
             ndis_nt_dma_complete(r,a[2],m->generation,r->dma[a[2]].pin.ticket)?0:fault(s,"ndis-dma-complete");
     case NDIS_OP_NdisMAllocateSharedMemory: {
         uint32_t at=0,physical[2]={0};unsigned i=0;while(i<16 && s->shared[i].live) i++;
-        /* WB aliases use the existing pinned arena. UC requests cannot alias
-         * its WB direct map; fail allocation rather than invent UC memory. */
+        /* WB aliases use a pinned pool run (the initial arena or an expansion
+         * run; each is physically contiguous). UC requests cannot alias its
+         * WB direct map; fail allocation rather than invent UC memory. */
         if(a[0]==m->adapter && m->attributes_set && (m->attributes&NDIS_BUS_MASTER) && a[2]==1 && i<16 && a[1]) {
             at=pool_alloc(s,a[1]);
+            if(at && !ndis_nt_pool_physical(r,at,a[1],&physical[0],NULL)) { ndis_nt_free(r,at);at=0; }
             if(at) {
-                physical[0]=r->pin.first_pfn*4096+r->pin_offset+at-r->arena;
                 struct mm_pin p={.generation=m->generation,.first_pfn=physical[0]/4096,
                     .pages=((physical[0]&4095)+a[1]+4095)/4096,.direction=MM_PIN_BIDIRECTIONAL,.alignment=1,.address_mask=UINT32_MAX};
                 if(!mm_pin || mm_pin(&p)) { ndis_nt_free(r,at);at=0;physical[0]=0; }

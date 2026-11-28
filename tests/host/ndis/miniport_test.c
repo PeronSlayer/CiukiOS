@@ -595,6 +595,27 @@ static uint32_t open_named(const char *text,uint32_t *handle,uint32_t *length)
     uint32_t status;assert(rd(0,at+8,&status,4) && rd(0,at+12,handle,4) && rd(0,at+16,length,4));
     return status;
 }
+/* Round 11: a common buffer larger than the initial pool comes from one
+ * physically contiguous expansion run (Yukon RX buffers, 256 x 1536 bytes). */
+static void shared_memory_growth(void)
+{
+    mp_setup(false);
+    memset(expansion_mapped,0,sizeof(expansion_mapped));model_budget=256;model_committed=grows=shrinks=0;
+    next_physical=0x1000000;shrink_fails=false;
+    r.ops.grow=model_grow;r.ops.shrink=model_shrink;r.ops.store=model_store;
+    assert(ndis_nt_pool_window(&r,WINDOW_BASE,WINDOW_BYTES));
+    mp.attributes_set=true;mp.attributes|=NDIS_BUS_MASTER;
+    uint32_t out=ndis_nt_pool(&r,0,16,1),va=0,physical[2]={0,0},run_physical=0;
+    uint32_t a[5]={mp.adapter,393216,1,out,out+4};
+    assert(!svc(NDIS_OP_NdisMAllocateSharedMemory,a,5) && rd(0,out,&va,4) && rd(0,out+4,physical,8));
+    assert(va>=WINDOW_BASE && !(va&4095) && !physical[1] && model_committed==96 && grows==1);
+    assert(ndis_nt_pool_physical(&r,va,393216,&run_physical,NULL) && run_physical==physical[0]);
+    assert(wr(0,va+393215,"x",1));
+    uint32_t f[6]={mp.adapter,393216,1,va,physical[0],0};
+    assert(!svc(NDIS_OP_NdisMFreeSharedMemory,f,6) && model_committed==0 && shrinks==1);
+    assert(ndis_nt_free(&r,out) && ndis_nt_pool_release(&r) && store_live==0 && ndis_host_live(&h));
+    puts("PASS NDIS shared memory: a 384 KiB common buffer from one contiguous expansion run, returned at free");
+}
 static void file_and_packet_stack_services(void)
 {
     mp_setup(false);uint32_t handle,length,status,mapped,out=ndis_nt_pool(&r,0,8,1);
@@ -822,7 +843,7 @@ static void legacy_registration(void)
 int main(void)
 {
     legacy_registration();
-    functional_admission();power_sleep_test(); census_resolution();refusal_paths();instance_names();configuration_values();configuration_subkeys();configuration_network_address();configuration_faults();original_package_services();list_time_work_services();file_and_packet_stack_services();
+    functional_admission();power_sleep_test(); census_resolution();refusal_paths();instance_names();configuration_values();configuration_subkeys();configuration_network_address();configuration_faults();original_package_services();list_time_work_services();file_and_packet_stack_services();shared_memory_growth();
     mp_setup(false);uint8_t frame[60]={0};frame[12]=8;uint32_t token;
     assert(ndis_channel_send(&channel,frame,14,&token)==1);send_status=NDIS_RESOURCES;tick();assert(mp.tx_blocked && completed==0);
     uint32_t token2;assert(ndis_channel_send(&channel,frame,60,&token2)==1);tick();assert(mp.tx_consumed==1);

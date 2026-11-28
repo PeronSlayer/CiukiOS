@@ -63,6 +63,32 @@ int main(void)
     m->language=0x409;assert(!ndp_manifest_valid(m));m->language=0;
     /* Updating an old private package changes the schema without inventing
      * claims over same-spelling global keys, service entries or files. */
+    /* Round 11: v4 keeps its exact 152,576-byte extent and seal; v5 adds the
+     * file effects, which a v4 record cannot carry. */
+    m->version=4;m->size=NDP_V4_BYTES;m->language=0x410;
+    sha256_init(&hash);sha256_update(&hash,m,48056);
+    sha256_update(&hash,(const uint8_t *)m+48088,NDP_V4_BYTES-48088);sha256_final(&hash,m->seal);
+    in.bytes=NDP_V4_BYTES;assert(ndp_read_manifest(read,"manifest.ndp",read_bytes,&in) && !memcmp(m,read,sizeof(*m)));
+    assert(!ndp_manifest_file_effects(m));
+    m->destinations[0].dirid=12;ndp_seal(m);assert(!ndp_manifest_valid(m));m->destinations[0].dirid=0;
+    m->version=NDP_VERSION;m->size=sizeof(*m);m->language=0x410;
+    m->destinations[0].dirid=12;m->destinations[0].flags=NDP_COPYFLG_NOSKIP;ndp_seal(m);
+    assert(ndp_manifest_valid(m) && ndp_manifest_file_effects(m));
+    const struct { uint32_t dirid,flags; const char *subdir; } bad_dest[]={{13,0,""},{12,NDP_COPYFLG_NODECOMP,""},
+        {12,NDP_COPYFLG_NO_OVERWRITE|NDP_COPYFLG_NOSKIP,""},{12,0x80,""},{12,0,"..\\x"},{0,1,""},{0,0,"x"}};
+    for(unsigned i=0;i<sizeof(bad_dest)/sizeof(bad_dest[0]);i++) {
+        m->destinations[0].dirid=bad_dest[i].dirid;m->destinations[0].flags=bad_dest[i].flags;strcpy(m->destinations[0].subdir,bad_dest[i].subdir);
+        ndp_seal(m);assert(!ndp_manifest_valid(m));
+    }
+    memset(&m->destinations[0],0,sizeof(m->destinations[0]));
+    m->destinations[1].dirid=11;ndp_seal(m);assert(!ndp_manifest_valid(m));m->destinations[1].dirid=0; /* past file_count */
+    m->delete_count=1;m->deletes[0].dirid=10;strcpy(m->deletes[0].name,"old.hlp");m->deletes[0].flags=NDP_DELFLG_IN_USE1;ndp_seal(m);
+    assert(ndp_manifest_valid(m) && ndp_manifest_file_effects(m));
+    m->deletes[0].flags=2;ndp_seal(m);assert(!ndp_manifest_valid(m));m->deletes[0].flags=0;
+    m->service_delete_count=1;strcpy(m->service_deletes[0].name,"mini");ndp_seal(m);assert(!ndp_manifest_valid(m)); /* own service */
+    strcpy(m->service_deletes[0].name,"other");strcpy(m->service_deletes[0].event_type,"Bogus");ndp_seal(m);assert(!ndp_manifest_valid(m));
+    strcpy(m->service_deletes[0].event_type,"system");ndp_seal(m);assert(ndp_manifest_valid(m));
+    memset(m->deletes,0,sizeof(m->deletes));memset(m->service_deletes,0,sizeof(m->service_deletes));m->delete_count=m->service_delete_count=0;
     m->version=NDP_VERSION;m->size=sizeof(*m);m->language=0x410;ndp_seal(m);in.bytes=sizeof(*m);
     assert(ndp_read_manifest(read,"manifest.ndp",read_bytes,&in));
     m->language=0x409;assert(!ndp_manifest_valid(m));m->language=0x410;
@@ -121,5 +147,5 @@ int main(void)
     m->parameter_count=1;memset(m->extra_parameters,0,sizeof(m->extra_parameters));
     m->version=1;m->size=NDP_V1_BYTES;sha256(m,48056,m->seal);assert(!ndp_manifest_valid(m));
     in.bytes=NDP_V1_BYTES;assert(ndp_read_manifest(read,"manifest.ndp",read_bytes,&in));assert(!read->effect_count);
-    free(registry);free(extra);free(l);free(read);free(m);puts("PASS NDP versions: independent historical v1/v2/v3 seals, v4 captured locale, 192 records, split slices, duplicate/tail/locale corruption, migration and bounded reads");return 0;
+    free(registry);free(extra);free(l);free(read);free(m);puts("PASS NDP versions: independent historical v1/v2/v3/v4 seals, v4 captured locale, v5 destination/DelFiles/DelService validation, 192 records, split slices, duplicate/tail/locale corruption, migration and bounded reads");return 0;
 }

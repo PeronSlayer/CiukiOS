@@ -13,7 +13,9 @@
 #include <ciuki/cpu.h>
 #include <ciuki/power_source.h>
 #include <ciuki/power.h>
+#include <ciuki/power_system.h>
 #include <ciuki/mm.h>
+#include <ciuki/kpages.h>
 #include <ciuki/abi.h>
 static struct ndis_native *adapters[NDIS_HOST_MAX];
 extern bool ndis_installed_replaceable(const struct pci_func *) __attribute__((weak));
@@ -27,8 +29,54 @@ bool ndis_package_busy(const struct pci_func *p)
     }
     return false;
 }
+/* The initial NT pool (Windows' initial nonpaged pool); it grows per
+ * allocation through nt_grow (Windows' expansion nonpaged pool). */
 #define NT_POOL_BYTES 65536u
 static int nt_start(struct ndis_native *);
+uint32_t ndis_net_resident_pages(void)
+{
+    struct mm_ledger ledger;ledger_snapshot(&ledger);uint32_t used=0;
+    for(unsigned z=0;z<3;z++) used+=ledger.zone[z].resident[MM_NET];
+    return used;
+}
+static bool net_budget(uint32_t pages)
+{ uint32_t used=ndis_net_resident_pages();return used<=NDIS_NET_BUDGET_PAGES && pages<=NDIS_NET_BUDGET_PAGES-used; }
+/* Expansion pool run: zeroed, physically contiguous, pinned, charged to
+ * MM_NET within the F6 promise, borrowed writable into the host. */
+static int nt_grow(void *ctx,uint32_t va,uint32_t pages,uint32_t *physical,struct mm_pin *pin)
+{
+    struct ndis_native *n=ctx;
+    if(!n->task || !pages || !mm_pin || !mm_unpin || !net_budget(pages)) return -ENOMEM;
+    uint32_t p=pmm_alloc_contig(pages);
+    if(!p) return -ENOMEM;
+    mm_claim(p,pages,MM_NET);
+    *pin=(struct mm_pin){.first_pfn=p/4096,.pages=pages,.generation=n->memory.generation,
+        .address_mask=UINT32_MAX,.alignment=4096,.direction=MM_PIN_CPU};
+    if(mm_pin(pin)) { for(uint32_t at=0;at<pages*4096;at+=4096) mm_free(p+at,MM_NET);return -ENOMEM; }
+    memset(P2V(p),0,pages*4096);
+    for(uint32_t at=0;at<pages*4096;at+=4096) if(as_map_borrowed(&n->task->as,va+at,p+at,PTE_U|PTE_W)) {
+        while(at) { at-=4096;(void)as_revoke_borrowed(&n->task->as,va+at,p+at); }
+        if(mm_unpin(pin,n->memory.generation)) return -EBUSY; /* uncertain: never freed */
+        for(uint32_t f=0;f<pages*4096;f+=4096) mm_free(p+f,MM_NET);
+        return -ENOMEM;
+    }
+    *physical=p;return 0;
+}
+static int nt_shrink(void *ctx,uint32_t va,uint32_t pages,uint32_t physical,struct mm_pin *pin)
+{
+    struct ndis_native *n=ctx;
+    for(uint32_t at=0;at<pages*4096;at+=4096)
+        if(n->task && as_revoke_borrowed(&n->task->as,va+at,physical+at)) return -EBUSY;
+    if(!mm_unpin || mm_unpin(pin,n->memory.generation)) return -EBUSY;
+    for(uint32_t at=0;at<pages*4096;at+=4096) mm_free(physical+at,MM_NET);
+    return 0;
+}
+static void *nt_store(void *ctx,void *old,uint32_t old_bytes,uint32_t bytes)
+{
+    (void)ctx;
+    if(!bytes) { kpages_free_owner(old,old_bytes,MM_NET);return NULL; }
+    return net_budget((bytes+4095)/4096)?kpages_alloc_owner(bytes,MM_NET):NULL;
+}
 static bool owned(void *ctx,uint32_t generation)
 {
     struct ndis_native *n=ctx;
@@ -329,6 +377,10 @@ int ndis_native_init_hold(struct ndis_native *n,bool acquire)
 int ndis_native_discard(struct ndis_native *n)
 {
     if(!n || n->retained || (n->host.image && (n->host.image->entered || n->host.image->quarantined))) return 0;
+    /* The shared \\Callback namespace slot, then the expansion pool runs,
+     * while the task's address space exists. */
+    if(n->nt.host) ndis_nt_namespace_leave(&n->nt);
+    if(n->nt.host && !ndis_nt_pool_release(&n->nt)) { n->retained=true;return 0; }
     while(n->runtime_mapped) {
         uint32_t at=n->runtime_mapped-4096;
         if(as_revoke_borrowed(&n->task->as,n->runtime_base+at,n->runtime_physical+at)) {
@@ -446,7 +498,8 @@ static int nt_enqueue(void *ctx,uint32_t fn,unsigned argc,const uint32_t *args,u
 { return ndis_native_enqueue(ctx,NDIS_HOST_DPC,fn,argc,args,ndis_execution_now(),token); }
 static int nt_call(void *ctx,enum ndis_host_kind kind,uint32_t fn,unsigned argc,const uint32_t *args,uint32_t *token)
 {
-    if(kind!=NDIS_HOST_PASSIVE && kind!=NDIS_HOST_INLINE) return 0;
+    /* DPC: another host's ExNotifyCallback step from a DISPATCH_LEVEL caller. */
+    if(kind!=NDIS_HOST_PASSIVE && kind!=NDIS_HOST_INLINE && kind!=NDIS_HOST_DPC) return 0;
     return ndis_native_enqueue(ctx,kind,fn,argc,args,ndis_execution_now(),token);
 }
 static int nt_result(void *ctx,uint32_t token,uint32_t *value)
@@ -531,6 +584,8 @@ static bool nt_power(void *ctx,struct ndis_nt_power_facts *f)
         .standby=power_source_standby_reason()==CIUKI_POWER_STANDBY_AVAILABLE,
         .hibernate=power_source_can_hibernate(),.soft_off=power_source_can_off(),
         .lid=status.lid_open<=1,.ac=snapshot.active?snapshot.status.ac:UINT32_MAX};
+    /* fx-ndis round 11: the settings the console desktop last applied. */
+    f->settings_valid=power_settings_snapshot && power_settings_snapshot(&f->settings);
     unsigned count=status.battery_count<NDIS_NT_POWER_BATTERIES?status.battery_count:NDIS_NT_POWER_BATTERIES;
     for(unsigned i=0;i<count;i++) {
         const struct ciuki_power_battery *b=&status.batteries[i];
@@ -560,17 +615,74 @@ static int nt_firmware(void *ctx,uint32_t physical,uint32_t bytes,uint32_t va,bo
     }
     return 0;
 }
+/* Round 11 views (nt_services.h): the class of a range outside the pool. */
+static bool firmware_range(uint32_t physical,uint32_t bytes)
+{
+    unsigned count=g_boot.e820_count<CIUKI_E820_MAX?g_boot.e820_count:CIUKI_E820_MAX;
+    if(!acpi_firmware_extent(g_boot.e820,count,physical,bytes,true) || !vmm_cache_alias_ok(physical,bytes,0)) return false;
+    for(uint32_t at=0;at<bytes;at+=4096) if(!pmm_is_reserved(physical+at)) return false;
+    return true;
+}
+static const struct ndis_user_grant *bar_grant(struct ndis_native *n,uint32_t physical,uint32_t bytes)
+{
+    for(unsigned i=0;i<NDIS_HOST_MAPS;i++) {
+        const struct ndis_user_grant *g=&n->memory.grant[i];
+        if(g->admitted && g->view.kind==NDIS_HOST_BAR && physical>=g->view.physical &&
+           physical-g->view.physical<g->view.bytes && bytes<=g->view.bytes-(physical-g->view.physical) &&
+           ndis_user_mapping_owned(&n->memory,&g->view)) return g;
+    }
+    return NULL;
+}
+static unsigned nt_classify(void *ctx,uint32_t physical,uint32_t bytes)
+{
+    struct ndis_native *n=ctx;
+    if(!bytes || ((physical|bytes)&4095) || physical>UINT32_MAX-bytes) return NDIS_NT_VIEW_NONE;
+    if(bar_grant(n,physical,bytes)) return NDIS_NT_VIEW_BAR;
+    return firmware_range(physical,bytes)?NDIS_NT_VIEW_FIRMWARE:NDIS_NT_VIEW_NONE;
+}
+static int nt_install(void *ctx,unsigned kind,uint32_t physical,uint32_t bytes,uint32_t va,bool write,bool map)
+{
+    struct ndis_native *n=ctx;
+    if(kind==NDIS_NT_VIEW_FIRMWARE) return write?-EACCES:nt_firmware(ctx,physical,bytes,va,map);
+    if(!n->task || !bytes || ((physical|bytes|va)&4095) || physical>UINT32_MAX-bytes) return -EINVAL;
+    if(!map) {
+        for(uint32_t at=0;at<bytes;at+=4096) (void)as_revoke_borrowed(&n->task->as,va+at,physical+at);
+        return 0;
+    }
+    uint32_t flags=PTE_U|(write?PTE_W:0);
+    if(kind==NDIS_NT_VIEW_POOL) {
+        /* The runtime proved the range is one of this host's pinned runs. */
+        for(uint32_t at=0;at<bytes;at+=4096) if(!ledger_page_pinned((physical+at)/4096)) return -EACCES;
+    } else if(kind==NDIS_NT_VIEW_BAR) {
+        const struct ndis_user_grant *g=bar_grant(n,physical,bytes);
+        if(!g) return -EACCES;
+        if(g->view.uncached) flags|=PTE_PCD|PTE_PWT;
+    } else return -EACCES;
+    for(uint32_t at=0;at<bytes;at+=4096) if(as_map_borrowed(&n->task->as,va+at,physical+at,flags)) {
+        while(at) { at-=4096;(void)as_revoke_borrowed(&n->task->as,va+at,physical+at); }
+        return -ENOMEM;
+    }
+    return 0;
+}
+static void nt_refused(void *ctx,uint32_t physical,uint32_t bytes,bool write)
+{
+    struct ndis_native *n=ctx;
+    klog("[ndis] physical view refused driver=%s range=0x%08x-0x%08x access=%s",
+         n->host.image?n->host.image->file:"?",physical,physical+bytes-1,write?"read-write":"read");
+}
 static int nt_start(struct ndis_native *n)
 {
     kwait_init(&n->nt_wait);
     struct ndis_nt_ops ops={n,nt_read,nt_write,nt_now,nt_wall,nt_enqueue,nt_cancel,nt_wait,nt_wake,
-        nt_call,nt_result,nt_time_of_day};
+        nt_call,nt_result,nt_time_of_day,nt_grow,nt_shrink,nt_store};
     struct clock_seed seed;file_clock_snapshot(&seed);
     if(!seed.valid || !seed.qualified) ops.system_time=0;
     uint32_t offset=n->runtime_bytes-NT_POOL_BYTES;
-    if(!ndis_nt_init(&n->nt,&n->host,&ops,n->runtime_base+offset,NT_POOL_BYTES,&n->runtime_pin,offset)) return 0;
+    if(!ndis_nt_init(&n->nt,&n->host,&ops,n->runtime_base+offset,NT_POOL_BYTES,&n->runtime_pin,offset) ||
+       !ndis_nt_pool_window(&n->nt,n->runtime_base+NDIS_NT_POOL_WINDOW_OFFSET,NDIS_NT_POOL_WINDOW_LIMIT) ||
+       !ndis_nt_namespace_join(&n->nt)) return 0; /* the global \\Callback namespace */
     n->host.nt=&n->nt;n->services=(struct ndis_nt_services){.runtime=&n->nt,.context=n,
-        .port=nt_port,.mmio=nt_mmio,.stall=nt_stall,.power=nt_power,.firmware=nt_firmware};return 1;
+        .port=nt_port,.mmio=nt_mmio,.stall=nt_stall,.power=nt_power,.classify=nt_classify,.install=nt_install,.refused=nt_refused};return 1;
 }
 /* PO_CB_AC_STATUS on a change of the provider's cached AC line state
  * (Microsoft: TRUE on A/C power, FALSE on battery). Unknown is no change. */
@@ -582,6 +694,17 @@ static void ac_status(struct ndis_native *n)
     if(n->ac_known && n->ac_online!=online)
         (void)ndis_nt_callback_system(n->host.nt,NDIS_NT_CALLBACK_POWER_STATE,NDIS_NT_PO_CB_AC_STATUS,online);
     n->ac_known=true;n->ac_online=online;
+}
+/* \Callback\SetSystemTime (Microsoft, system-defined callback objects:
+ * routines run "whenever the system time changes"; both arguments unused):
+ * a step of the system clock since the last host tick. */
+static void time_changed(struct ndis_native *n)
+{
+    if(!file_clock_generation) return;
+    uint32_t generation=file_clock_generation();
+    if(n->clock_known && n->clock_generation!=generation)
+        (void)ndis_nt_callback_system(n->host.nt,NDIS_NT_CALLBACK_SET_SYSTEM_TIME,0,0);
+    n->clock_known=true;n->clock_generation=generation;
 }
 static bool state_lock_sent;
 void ndis_power_state_change(bool entering_s0)
@@ -613,7 +736,7 @@ void ndis_power_state_change(bool entering_s0)
 void ndis_native_tick(struct ndis_native *n)
 {
     if(!n || !n->runtime_physical || !ndis_host_live(&n->host)) return;
-    if(n->host.nt && n->miniport.power_phase != 4) { ac_status(n);ndis_nt_poll(n->host.nt); }
+    if(n->host.nt && n->miniport.power_phase != 4) { ac_status(n);time_changed(n);ndis_nt_poll(n->host.nt); }
     uint32_t *tick=(uint32_t *)((uint8_t *)P2V(n->runtime_physical)+8192);
     uint64_t value=g_ticks;
     __atomic_store_n(tick+2,(uint32_t)(value>>32),__ATOMIC_RELEASE);

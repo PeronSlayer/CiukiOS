@@ -89,6 +89,7 @@ static void parser(struct dp_plan *p)
         struct ndp_manifest saved=p->manifest;
         for(unsigned v=2;v<=3;v++) {
             p->manifest.version=v;p->manifest.size=v==2?NDP_V2_BYTES:NDP_V3_BYTES;p->manifest.language=0;
+            memset((uint8_t *)&p->manifest+NDP_V4_BYTES,0,sizeof(p->manifest)-NDP_V4_BYTES); /* round 11: v5 records */
             ndp_seal(&p->manifest);assert(!ndp_manifest_valid(&p->manifest));
         }
         p->manifest=saved;

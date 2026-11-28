@@ -364,8 +364,42 @@ static void test_brightness(void)
     pp_tooltip(&s, NULL, text, sizeof(text)); assert(!strcmp(text, "AC power, no battery installed"));
     puts("PASS fx-powerdisp brightness policy: nearest step, round trips, persistence, per-source restore, resume, Fn keys, read-only, battery lines");
 }
+/* fx-ndis round 11: the call-73 POLICY version 2 record of the settings in force. */
+static void test_policy_record(void)
+{
+    struct pp_config c; pp_defaults(&c); struct ciuki_power_policy2 r;
+    memset(&r, 0xa5, sizeof(r)); pp_policy_record(&c, NULL, &r);
+    assert(!r.policy.version && !r.policy.size && !r.policy.reserved && !r.policy.disk_seconds && !r.reserved);
+    assert(r.standby_seconds[0] == 1200 && r.standby_seconds[1] == 1200 && r.monitor_seconds[0] == 900 &&
+           r.monitor_seconds[1] == 900 && !r.disk_timeout[0] && !r.disk_timeout[1]);   /* Home/Office Desk */
+    assert(r.power_button == CIUKI_POWER_ACTION_SHUTDOWN && r.lid == CIUKI_POWER_ACTION_NONE &&
+           r.settings == CIUKI_POWER_SETTINGS_HIBERNATE);
+    assert(r.low.enabled == 1 && r.low.level == 10 && r.low.action == CIUKI_POWER_ACTION_NONE && r.low.flags == CIUKI_POWER_ALARM_MESSAGE);
+    assert(r.critical.enabled == 1 && r.critical.level == 3 && r.critical.action == CIUKI_POWER_ACTION_STANDBY &&
+           r.critical.flags == (CIUKI_POWER_ALARM_SOUND | CIUKI_POWER_ALARM_MESSAGE));
+    /* The active scheme's timers for both sources; disk_seconds follows the source. */
+    c.active = PP_PORTABLE; c.schemes[PP_PORTABLE].timer[PP_BATTERY][PP_DISKS] = 180;
+    c.schemes[PP_PORTABLE].timer[PP_AC][PP_DISKS] = 1800;
+    struct pp_summary s = {.valid = 1, .on_battery = 1};
+    pp_policy_record(&c, &s, &r);
+    assert(r.policy.disk_seconds == 180 && r.disk_timeout[0] == 1800 && r.disk_timeout[1] == 180 &&
+           r.standby_seconds[1] == 300 && r.monitor_seconds[1] == 120 && r.standby_seconds[0] == 1200);
+    s.on_battery = 0; pp_policy_record(&c, &s, &r); assert(r.policy.disk_seconds == 1800);
+    c.power_button = PP_BUTTON_STANDBY; c.lid = PP_LID_HIBERNATE; c.password = 1; c.hibernate = 0;
+    c.critical.force = 1; c.critical.action = PP_ACTION_HIBERNATE;
+    pp_policy_record(&c, &s, &r);
+    assert(r.power_button == CIUKI_POWER_ACTION_STANDBY && r.lid == CIUKI_POWER_ACTION_HIBERNATE &&
+           r.settings == CIUKI_POWER_SETTINGS_PASSWORD && r.critical.action == CIUKI_POWER_ACTION_HIBERNATE &&
+           (r.critical.flags & CIUKI_POWER_ALARM_FORCE));
+    c.power_button = PP_BUTTON_HIBERNATE; c.low.level = 150; c.low.enabled = 7; c.low.action = 9;
+    pp_policy_record(&c, &s, &r);
+    assert(r.power_button == CIUKI_POWER_ACTION_HIBERNATE && r.low.level == 100 && r.low.enabled == 1 &&
+           r.low.action == CIUKI_POWER_ACTION_NONE);
+    puts("PASS fx-ndis round 11 POLICY version 2 record: defaults, active scheme for both sources, buttons, lid, alarms, bounds");
+}
 int main(void)
 {
+    test_policy_record();   /* fx-ndis round 11 */
     test_machine_buttons();   /* sec-k08 */
     test_machine_hibernate();   /* fx-sshfix round 3 */
     test_schemes();

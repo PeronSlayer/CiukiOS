@@ -69,7 +69,7 @@ static struct actor alice, bob, admin, guest, interim, systemp;
 static void identity(struct actor *a,const char *name,uint32_t uid,unsigned count,uint32_t g0,uint32_t g1)
 {
     a->t=make_process(proc_supervisor(),&a->p); a->name=name;
-    /* 256 KiB of anonymous memory for service data (NDP v4 is 152576 bytes). */
+    /* 256 KiB of anonymous memory for service data (NDP v5 is 159432 bytes). */
     struct ciuki_mmap_args mapping={.size=sizeof(mapping),.length=256*1024,.prot=PROT_READ|PROT_WRITE,.flags=MAP_PRIVATE|MAP_ANONYMOUS,.fd=-1};
     a->data=(uint32_t)ua_mmap(a->p->memory,&mapping); CHECK(a->data>=CIUKI_MMAP_BASE && a->data<CIUKI_MMAP_LIMIT);
     struct ciuki_credential *c=&a->p->subject->credential;
@@ -375,6 +375,8 @@ static void test_user_logs(void)
 }
 
 /* ---- driver packs ---- */
+static void test_driver_pack_files(void);   /* fx-ndis round 11 */
+static int32_t sys_unlink_as(struct actor *,const char *);
 static int dev_present=1, dev_busy, dev_qualified;
 bool ndis_package_busy(const struct pci_func *f) { CHECK(f==&snapshot_pci);return dev_busy!=0; }
 bool ndis_qualified_package(const uint8_t hash[32],const struct pci_func *f,const uint8_t seal[32])
@@ -687,11 +689,199 @@ static void test_driver_packs(void)
     CHECK(!install(&admin,"/Program Files/pack",reason));
     CHECK(!kernel_read("C:/System/drivers/netpkg/manifest.ndp",observed,sizeof(*observed),&n) && n==sizeof(*observed));
     CHECK(observed->version==NDP_VERSION && !strcmp(observed->name,"V2 replacement"));CHECK(!uninstall(&admin,reason));replay_cases+=2;
+    test_driver_pack_files();   /* fx-ndis round 11 */
     free(observed);free(manifest); manifest=0;
     printf("H16 driver pack transactions: %u durable cut/reopen/repeated-recovery cases, same-name and renamed updates, removal, exact previous/new values PASS\n",replay_cases);
     puts("H16 driver pack record: adapter validation, administrator check first (standard user/Guest EPERM), device observation, reason returned PASS");
 }
 
+
+/* fx-ndis round 11 (lead decision 5): INF-named destination files (CopyFiles
+ * to DIRIDs 11/12, DelFiles of DIRID 10) through the real SYSTEM transaction
+ * and FAT/VFS: install, update, removal restoring originals, a durable cut at
+ * every boundary with repeated recovery, an in-use target replaced at the
+ * next restart (or dropped when the package is removed first), NO_OVERWRITE
+ * keeping a target the package then does not own, and a destination the
+ * administrator may not write refused with complete rollback. */
+extern void sysvc_pack_test_reboot(void);
+static const char helper_new[]="MZ helper version two", helper_old[]="old helper bytes", typhoon[]="3Com runtime image";
+#define DEST_HELPER "C:/Windows/SYSTEM/Prounstl.exe"
+#define DEST_DRIVER "C:/Windows/SYSTEM32/DRIVERS/netdrv.sys"
+#define DEST_RUNTIME "C:/Windows/SYSTEM32/DRIVERS/EL99XRUN.OUT"
+#define DEST_HELP "C:/Windows/old.hlp"
+static void make_dest_manifest(uint32_t helper_flags)
+{
+    make_manifest(0);
+    manifest->file_count=4;
+    strcpy(manifest->files[2].name,"Prounstl.exe");manifest->files[2].bytes=sizeof(helper_new)-1;
+    sha256(helper_new,sizeof(helper_new)-1,manifest->files[2].hash);
+    strcpy(manifest->files[3].name,"EL99XRUN.OUT");manifest->files[3].bytes=sizeof(typhoon)-1;
+    sha256(typhoon,sizeof(typhoon)-1,manifest->files[3].hash);
+    strcpy(sources[2],"Prounstl.exe");strcpy(sources[3],"EL99XRUN.OUT");
+    manifest->destinations[0].dirid=12;
+    manifest->destinations[2].dirid=11;manifest->destinations[2].flags=helper_flags;
+    manifest->destinations[3].dirid=12;
+    manifest->delete_count=1;manifest->deletes[0].dirid=10;strcpy(manifest->deletes[0].name,"old.hlp");
+    ndp_seal(manifest);CHECK(ndp_manifest_valid(manifest) && ndp_manifest_file_effects(manifest));
+}
+static bool same_file(const char *path,const void *data,size_t n)
+{ uint8_t buf[256];size_t got=0;return !kernel_read(path,buf,sizeof(buf),&got) && got==n && !memcmp(buf,data,n); }
+static bool dest_original(void)
+{
+    return same_file(DEST_HELPER,helper_old,sizeof(helper_old)-1) && same_file(DEST_HELP,"help",4) &&
+           !kernel_exists(DEST_DRIVER) && !kernel_exists(DEST_RUNTIME) && !kernel_exists("C:/System/drivers/netpkg") &&
+           !kernel_exists("C:/System/drivers/_ndp.transaction") && !kernel_exists("C:/System/drivers/netpkg.stage");
+}
+static bool dest_installed(void)
+{
+    return same_file(DEST_HELPER,helper_new,sizeof(helper_new)-1) && !kernel_exists(DEST_HELP) &&
+           same_file(DEST_DRIVER,driver_bytes,sizeof(driver_bytes)-1) && same_file(DEST_RUNTIME,typhoon,sizeof(typhoon)-1) &&
+           kernel_exists("C:/System/drivers/netpkg/files.ndp") && installed_valid() &&
+           !kernel_exists("C:/System/drivers/_ndp.transaction");
+}
+static void test_driver_pack_files(void)
+{
+    char reason[160];unsigned cases=0;
+    { int e=make_dir("/Windows/SYSTEM");CHECK(!e || e==-EEXIST); }
+    kernel_file("C:/Program Files/pack/Prounstl.exe",helper_new,sizeof(helper_new)-1);
+    kernel_file("C:/Program Files/pack/EL99XRUN.OUT",typhoon,sizeof(typhoon)-1);
+    kernel_file(DEST_HELPER,helper_old,sizeof(helper_old)-1);
+    kernel_file(DEST_HELP,"help",4);
+    make_dest_manifest(0);
+    CHECK(!install(&admin,"/Program Files/pack",reason) && dest_installed());
+    /* Owned in file order: the driver (no original), the replaced helper
+     * (o01.ndp), the runtime (none), then the deleted help file (o03.ndp). */
+    CHECK(!kernel_exists("C:/System/drivers/netpkg/o00.ndp") && same_file("C:/System/drivers/netpkg/o01.ndp",helper_old,sizeof(helper_old)-1));
+    CHECK(same_file("C:/System/drivers/netpkg/o03.ndp","help",4));
+    /* A same-name update takes over every owned target and its original. */
+    CHECK(!install(&admin,"/Program Files/pack",reason) && dest_installed());
+    CHECK(!uninstall(&admin,reason) && dest_original());cases+=3;
+    /* A durable cut at every boundary of an install, then two recoveries. */
+    const char *steps[]={"stage-verified","files-prepared","begin-prepared","begin-durable","next-published",
+        "files-applied","apply-durable","commit-durable","recovered-commit","journal-retired","journal-cleared"};
+    for(unsigned step=0;step<sizeof(steps)/sizeof(steps[0]);step++) {
+        make_dest_manifest(0);pack_cut_step=steps[step];pack_cut_hit=false;
+        CHECK(install(&admin,"/Program Files/pack",reason)==-EIO && pack_cut_hit);
+        pack_cut_step=NULL;pack_cut_hit=false;
+        CHECK(!sysvc_pack_recover(reason) && !sysvc_pack_recover(reason));
+        bool committed=step>=7;
+        if(committed) { CHECK(dest_installed());CHECK(!uninstall(&admin,reason)); }
+        CHECK(dest_original());cases++;
+    }
+    /* The same for a removal. */
+    const char *remove_steps[]={"files-prepared","begin-prepared","begin-durable","previous-detached","files-applied",
+        "apply-durable","commit-durable","recovered-commit","journal-retired","journal-cleared"};
+    for(unsigned step=0;step<sizeof(remove_steps)/sizeof(remove_steps[0]);step++) {
+        make_dest_manifest(0);CHECK(!install(&admin,"/Program Files/pack",reason) && dest_installed());
+        pack_cut_step=remove_steps[step];pack_cut_hit=false;
+        CHECK(uninstall(&admin,reason)==-EIO && pack_cut_hit);
+        pack_cut_step=NULL;pack_cut_hit=false;
+        CHECK(!sysvc_pack_recover(reason) && !sysvc_pack_recover(reason));
+        bool committed=step>=6;
+        if(!committed) { CHECK(dest_installed());CHECK(!uninstall(&admin,reason)); }
+        CHECK(dest_original());cases++;
+    }
+    /* Rollback after the files were applied, interrupted itself once. */
+    make_dest_manifest(0);pack_cut_step="files-applied";pack_cut_hit=false;
+    CHECK(install(&admin,"/Program Files/pack",reason)==-EIO && pack_cut_hit);
+    pack_cut_step="files-restored";pack_cut_hit=false;
+    CHECK(sysvc_pack_recover(reason)==-EIO && pack_cut_hit);
+    pack_cut_step=NULL;pack_cut_hit=false;
+    CHECK(!sysvc_pack_recover(reason) && dest_original());cases++;
+    /* In use: the helper is replaced at the next restart, not before. */
+    make_dest_manifest(0);
+    struct vfs_table t;CHECK(!vfs_table_init(&vfs,&t,2));
+    int busy=vfs_open(&t,DEST_HELPER,VFS_READ,VFS_DENY_NONE,0);CHECK(busy>=0);
+    CHECK(!install(&admin,"/Program Files/pack",reason));
+    CHECK(same_file(DEST_HELPER,helper_old,sizeof(helper_old)-1) && kernel_exists("C:/System/drivers/_ndp.pending"));
+    CHECK(same_file(DEST_DRIVER,driver_bytes,sizeof(driver_bytes)-1) && !kernel_exists(DEST_HELP));
+    sysvc_pack_test_reboot();CHECK(!sysvc_pack_recover(reason));          /* still open: waits again */
+    CHECK(same_file(DEST_HELPER,helper_old,sizeof(helper_old)-1) && kernel_exists("C:/System/drivers/_ndp.pending"));
+    CHECK(!vfs_close(&t,busy));
+    CHECK(!sysvc_pack_recover(reason) && same_file(DEST_HELPER,helper_old,sizeof(helper_old)-1)); /* not a restart */
+    sysvc_pack_test_reboot();CHECK(!sysvc_pack_recover(reason));
+    CHECK(same_file(DEST_HELPER,helper_new,sizeof(helper_new)-1) && !kernel_exists("C:/System/drivers/_ndp.pending"));
+    CHECK(!uninstall(&admin,reason) && dest_original());cases++;
+    /* Removed before the restart: the restart record is dropped. */
+    busy=vfs_open(&t,DEST_HELPER,VFS_READ,VFS_DENY_NONE,0);CHECK(busy>=0);
+    CHECK(!install(&admin,"/Program Files/pack",reason));
+    CHECK(!vfs_close(&t,busy));
+    CHECK(!uninstall(&admin,reason));
+    sysvc_pack_test_reboot();CHECK(!sysvc_pack_recover(reason));
+    CHECK(dest_original() && !kernel_exists("C:/System/drivers/_ndp.pending"));cases++;
+    vfs_table_destroy(&t);
+    /* NO_OVERWRITE keeps the existing helper; the package does not own it. */
+    make_dest_manifest(NDP_COPYFLG_NO_OVERWRITE);
+    CHECK(!install(&admin,"/Program Files/pack",reason));
+    CHECK(same_file(DEST_HELPER,helper_old,sizeof(helper_old)-1) && same_file(DEST_DRIVER,driver_bytes,sizeof(driver_bytes)-1));
+    kernel_file(DEST_HELPER,"user replaced",13);
+    CHECK(!uninstall(&admin,reason) && same_file(DEST_HELPER,"user replaced",13) && !kernel_exists(DEST_DRIVER));
+    CHECK(same_file(DEST_HELP,"help",4));
+    kernel_file(DEST_HELPER,helper_old,sizeof(helper_old)-1);cases++;
+    /* A foreign change after installation is kept by removal. */
+    make_dest_manifest(0);CHECK(!install(&admin,"/Program Files/pack",reason) && dest_installed());
+    kernel_file(DEST_RUNTIME,"other",5);
+    CHECK(!uninstall(&admin,reason) && same_file(DEST_RUNTIME,"other",5));
+    { struct vfs_table r;CHECK(!vfs_table_init(&vfs,&r,2));CHECK(!vfs_delete(&r,DEST_RUNTIME));vfs_table_destroy(&r); }
+    CHECK(dest_original());cases++;
+    /* The destination table is bound to the administrator: SYSTEM writes a
+     * target exactly when that administrator's own open could. Another
+     * user's profile is decided by the same OWNER policy either way. */
+    make_dest_manifest(0);manifest->destinations[3].dirid=10;strcpy(manifest->destinations[3].subdir,"Profiles\\u000003ef");
+    ndp_seal(manifest);
+    int32_t direct=sys_open_as(&admin,ALICE_HOME "/probe.dat",O_CREAT|O_RDWR);
+    if(direct>=0) { sys_close_as(&admin,direct);CHECK(!sys_unlink_as(&admin,ALICE_HOME "/probe.dat")); }
+    int profile=install(&admin,"/Program Files/pack",reason);
+    printf("fx-ndis round 11 H16 destination in another profile: administrator open=%d install=%d\n",(int)direct,profile);
+    CHECK((direct>=0)==(profile==0));
+    if(!profile) { CHECK(same_file("C:" ALICE_HOME "/EL99XRUN.OUT",typhoon,sizeof(typhoon)-1));CHECK(!uninstall(&admin,reason)); }
+    CHECK(dest_original() && !kernel_exists("C:" ALICE_HOME "/EL99XRUN.OUT"));cases++;
+    /* The guest account cannot write that profile: as the bound subject its
+     * refusal rolls the whole transaction back (SYSTEM never substitutes
+     * its own authority). The SYSTEM route itself installs as SYSTEM. */
+    int32_t guest_direct=sys_open_as(&guest,ALICE_HOME "/probe.dat",O_CREAT|O_RDWR);
+    CHECK(guest_direct<0);
+    /* Round 10 decision 1: DelService of another installed package's
+     * service is executed (marker), undone before COMMIT, kept by the
+     * deleting package's removal, gone with the deleted package itself. */
+    make_manifest(0);manifest->device.slot=4;strcpy(manifest->package,"otherpkg");strcpy(manifest->service,"oldsvc");ndp_seal(manifest);
+    CHECK(!install(&admin,"/Program Files/pack",reason));
+    struct ndp_manifest other=*manifest;
+    const char *marker="C:/System/drivers/otherpkg/deleted.ndp";
+    for(unsigned step=0;step<4;step++) {
+        make_manifest(0);manifest->service_delete_count=2;
+        strcpy(manifest->service_deletes[0].name,"OLDSVC");manifest->service_deletes[0].flags=0x204;
+        strcpy(manifest->service_deletes[0].event_type,"System");
+        strcpy(manifest->service_deletes[1].name,"absent");ndp_seal(manifest);CHECK(ndp_manifest_valid(manifest));
+        static const char *const service_cuts[]={NULL,"files-applied","commit-durable","journal-cleared"};
+        pack_cut_step=service_cuts[step];pack_cut_hit=false;
+        int r=install(&admin,"/Program Files/pack",reason);
+        CHECK(step?r==-EIO && pack_cut_hit:!r);
+        pack_cut_step=NULL;pack_cut_hit=false;
+        CHECK(!sysvc_pack_recover(reason) && !sysvc_pack_recover(reason));
+        bool committed=step!=1;
+        CHECK(kernel_exists(marker)==committed && kernel_exists("C:/System/drivers/netpkg/manifest.ndp")==committed);
+        if(committed) {
+            struct ndp_deleted_marker d;size_t n=0;CHECK(!kernel_read(marker,&d,sizeof(d),&n) && n==sizeof(d));
+            CHECK(!memcmp(d.magic,"NDS1",4) && !strcmp(d.by,"netpkg") && !strcmp(d.service,"OLDSVC") && d.flags==0x204 && !strcmp(d.event_type,"System"));
+            /* Removing the deleting package does not restore the service. */
+            CHECK(!uninstall(&admin,reason) && kernel_exists(marker));
+            /* A second deletion of an already deleted service keeps the first record. */
+            make_manifest(0);manifest->service_delete_count=1;strcpy(manifest->service_deletes[0].name,"oldsvc");ndp_seal(manifest);
+            CHECK(!install(&admin,"/Program Files/pack",reason) && !kernel_read(marker,&d,sizeof(d),&n) && d.flags==0x204);
+            CHECK(!uninstall(&admin,reason));
+            /* Reinstalling the deleted package re-creates its service. */
+            *manifest=other;CHECK(!install(&admin,"/Program Files/pack",reason) && !kernel_exists(marker));
+        }
+        cases++;
+    }
+    *manifest=other;CHECK(!uninstall(&admin,reason) && !kernel_exists("C:/System/drivers/otherpkg"));cases++;
+    make_manifest(0);
+    printf("fx-ndis round 11 H16 driver pack destination files: %u cases (install/update/removal, %u install and %u removal cuts, "
+           "interrupted rollback, restart replacement and cancellation, NO_OVERWRITE, foreign change, administrator-bound access, "
+           "DelService of an installed package's service across cuts) PASS\n",
+           cases,(unsigned)(sizeof(steps)/sizeof(steps[0])),(unsigned)(sizeof(remove_steps)/sizeof(remove_steps[0])));
+}
 /* Frozen-store calls use real service CONNECT/ACCEPT, retained endpoint leases,
  * production user copies and FAT/VFS. Only PCI hardware remains a fake. */
 struct snapshot_link { struct actor *client; struct ciuki_security_link near,far; };

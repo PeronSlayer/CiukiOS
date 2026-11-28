@@ -2,6 +2,7 @@
 #ifndef CIUKI_NDIS_NT_SERVICES_H
 #define CIUKI_NDIS_NT_SERVICES_H
 #include "nt_runtime.h"
+#include <ciuki/abi.h>
 struct ndis_user_export;
 #define NDIS_NT_EXPORTS 54u /* 53 functions and KeTickCount */
 struct ndis_nt_file { uint16_t name[256]; uint16_t bytes; bool present; };
@@ -18,16 +19,32 @@ struct ndis_nt_power_facts {
     uint32_t ac; /* 0 offline, 1 online, 2 backup, other unknown */
     unsigned batteries;
     struct { uint32_t present,unit,state,full,remaining,rate,voltage,seconds; } battery[NDIS_NT_POWER_BATTERIES];
+    /* The console desktop's power settings (call 73 POLICY version 2);
+     * without them, the CiukiOS defaults (ndis_nt_power_defaults). */
+    bool settings_valid;
+    struct ciuki_power_policy2 settings;
 };
-/* Windows records: SYSTEM_POWER_CAPABILITIES (0x4C) and SYSTEM_BATTERY_STATE
- * (0x20). Returns the NTSTATUS for the level; record bytes in *bytes. */
-uint32_t ndis_nt_power_record(const struct ndis_nt_power_facts *,uint32_t level,uint8_t out[0x4c],uint32_t *bytes);
-/* \\Device\\PhysicalMemory: read-only views of firmware pages (BIOS area,
- * E820 ACPI/NVS and the firmware reserved tail; acpi_firmware_extent). */
+/* The CiukiOS defaults as the desktop applies them before a user chose
+ * (apps/desktop/power_policy.c pp_defaults and pp_active): Portable/Laptop
+ * with battery bays, Always On on APM without one, Home/Office Desk. */
+void ndis_nt_power_defaults(const struct ndis_nt_power_facts *,struct ciuki_power_policy2 *);
+/* Windows records: SYSTEM_POWER_POLICY (0xE8; levels 0 AC, 1 DC, 8 the
+ * current source), SYSTEM_POWER_CAPABILITIES (0x4C, level 4) and
+ * SYSTEM_BATTERY_STATE (0x20, level 5). Returns the NTSTATUS for the level;
+ * record bytes in *bytes. */
+#define NDIS_NT_POWER_RECORD 0xe8u
+uint32_t ndis_nt_power_record(const struct ndis_nt_power_facts *,uint32_t level,uint8_t out[NDIS_NT_POWER_RECORD],uint32_t *bytes);
+/* \\Device\\PhysicalMemory views (lead decision 2026-11-27, round 11): the
+ * isolated host maps what a driver legitimately maps: firmware pages (BIOS
+ * area, E820 ACPI/NVS and the firmware reserved tail; acpi_firmware_extent),
+ * read-only; the driver's own pool and common buffers (its pool runs),
+ * write-back; its own device's memory BARs, with the BAR grant's cache
+ * attributes. Every other range is refused and recorded (driver, range). */
 #define NDIS_NT_SECTIONS 4u
-#define NDIS_NT_VIEWS 4u
-#define NDIS_NT_VIEW_LIMIT (128u*1024u)
+#define NDIS_NT_VIEWS 8u
 #define NDIS_NT_VIEW_BASE 0xb0000000u /* above BAR views, below the kernel */
+#define NDIS_NT_VIEW_SPACE (64u*1024u*1024u)
+enum ndis_nt_view_kind { NDIS_NT_VIEW_NONE=0, NDIS_NT_VIEW_FIRMWARE=1, NDIS_NT_VIEW_POOL=2, NDIS_NT_VIEW_BAR=3 };
 struct ndis_nt_services {
     struct ndis_nt_runtime *runtime;
     void *context;
@@ -36,11 +53,17 @@ struct ndis_nt_services {
     int (*stall)(void *,uint32_t us);
     /* Optional: cached provider facts; absent means no provider, mains power. */
     bool (*power)(void *,struct ndis_nt_power_facts *);
-    /* Optional: install (map) or revoke a read-only user view of firmware
-     * pages at va. Non-firmware ranges refuse; 0 on success. */
-    int (*firmware)(void *,uint32_t physical,uint32_t bytes,uint32_t va,bool map);
+    /* Optional: the class of a physical range outside the host's pool:
+     * NDIS_NT_VIEW_FIRMWARE, NDIS_NT_VIEW_BAR (inside one admitted memory BAR
+     * of this adapter) or NDIS_NT_VIEW_NONE. */
+    unsigned (*classify)(void *,uint32_t physical,uint32_t bytes);
+    /* Optional: install (map) or revoke a user view of `kind` at va,
+     * writable only when `write` (never for firmware); 0 on success. */
+    int (*install)(void *,unsigned kind,uint32_t physical,uint32_t bytes,uint32_t va,bool write,bool map);
+    /* Optional: record a refused view (driver, range, access) in the log. */
+    void (*refused)(void *,uint32_t physical,uint32_t bytes,bool write);
     struct { uint32_t value,access; bool live; } section[NDIS_NT_SECTIONS];
-    struct { uint32_t va,physical,bytes; bool live; } view[NDIS_NT_VIEWS];
+    struct { uint32_t va,physical,bytes,run; uint8_t kind; bool write,live; } view[NDIS_NT_VIEWS];
     struct ndis_nt_file file[NDIS_NT_OBJECTS]; /* installer-owned immutable names */
     struct { uint32_t value,share;unsigned file;bool live; } handle[NDIS_NT_OBJECTS];
     struct ndis_nt_irp irp[NDIS_NT_OBJECTS];

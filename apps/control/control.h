@@ -181,6 +181,9 @@ struct cp_host {
     int (*pack_install)(void *, const struct dp_plan *, const char *, char reason[160]);
     int (*pack_remove)(void *, const struct ndp_device *, char reason[160]);
     int (*pack_details)(void *,const struct ndp_device *,struct ndp_manifest *);
+    /* fx-ndis round 11: 1 when another package's DelService deleted the
+     * adapter's driver service (by: that package). Optional. */
+    int (*pack_service_deleted)(void *,const struct ndp_device *,char by[64]);
     int (*network_adapter_name)(void *,const struct ciuki_net_control *,char *,size_t);
     int (*pack_control)(void *,const struct ciuki_device_record *,int enabled);
     int (*load)(void *, char *text, size_t size, size_t *length); /* complete desktop.cfg; -1/errno on failure */
@@ -481,6 +484,7 @@ struct cp_app {
     char pack_root[DP_PATH], pack_names[32][192], pack_reason[160];
     int pack_count, pack_index, pack_valid, pack_show_installed;
     unsigned pack_file_page;
+    char pack_deleted_by[64]; /* fx-ndis round 11: Driver File Details status */
     struct ndp_device pack_device;
     struct desk_uninstall_entry uninstall[CP_PROGRAM_MAX];
     struct du_item uninstall_items[CP_PROGRAM_MAX];

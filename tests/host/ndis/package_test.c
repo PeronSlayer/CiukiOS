@@ -12,6 +12,21 @@
 #include <string.h>
 #include <sys/stat.h>
 #include <unistd.h>
+/* Round 11: dp_install writes a private store and cannot apply INF-named
+ * destination files (the SYSTEM transaction does; tests/host/security). The
+ * store-writer cases below install the same package without those effects;
+ * main() checks that the real call refuses them. */
+static int dp_install_local(const struct dp_plan *plan,const char *root,const char *store,char reason[160])
+{
+    struct dp_plan *local=malloc(sizeof(*local));assert(local);memcpy(local,plan,sizeof(*local));
+    struct ndp_manifest *m=&local->manifest;
+    memset(m->destinations,0,sizeof(m->destinations));memset(m->deletes,0,sizeof(m->deletes));
+    memset(m->service_deletes,0,sizeof(m->service_deletes));m->delete_count=m->service_delete_count=0;ndp_seal(m);
+    int r=dp_install(local,root,store,reason);free(local);return r;
+}
+static int dp_install_real(const struct dp_plan *plan,const char *root,const char *store,char reason[160])
+{ return dp_install(plan,root,store,reason); }
+#define dp_install dp_install_local
 static const struct ndp_device device={0,3,0,0x1234,0x5678,0x1111,0x2222,7};
 static const char inf[]=
 "; synthetic, no vendor payload\n[Version]\nSignature=\"$Windows NT$\"\nClass=Net\nProvider=%vendor%\nDriverVer=10/01/2001,1.2.3.4\n"
@@ -149,6 +164,10 @@ static int same_except_inf(const struct dp_plan *plan,const struct dp_plan *base
         if(!strcmp(copy->manifest.files[i].name,"synthetic.inf") && !strcmp(baseline->manifest.files[i].name,"synthetic.inf")) {
             copy->manifest.files[i]=baseline->manifest.files[i];found++;
         }
+    /* Round 11 (v5): DelService entries are recorded for the SYSTEM
+     * transaction; they are the only other difference these cases allow. */
+    copy->manifest.service_delete_count=baseline->manifest.service_delete_count;
+    memcpy(copy->manifest.service_deletes,baseline->manifest.service_deletes,sizeof(copy->manifest.service_deletes));
     int same=found==1 && !memcmp(copy,baseline,sizeof(*copy));free(copy);return same;
 }
 static void good_same(struct dp_plan *plan,const struct dp_plan *baseline,char reason[160],const char *needle,const char *replacement)
@@ -209,6 +228,13 @@ static unsigned delservice_cases(struct dp_plan *plan,const struct dp_plan *base
         }
     }
     good_same(plan,baseline,reason,"AddService=Synthetic,2,service","AddService=Synthetic,2,service\nDelService=old,0x204");
+    /* v5 records each distinct name once, with flags and event-log fields. */
+    good_same(plan,baseline,reason,"AddService=Synthetic,2,service",
+              "AddService=Synthetic,2,service\nDelService=old,0x200,Application,Old.Log\nDelService=OLD,4\nDelService=yukon,204");
+    assert(plan->manifest.service_delete_count==2 && !strcmp(plan->manifest.service_deletes[0].name,"old") &&
+           plan->manifest.service_deletes[0].flags==0x200 && !strcmp(plan->manifest.service_deletes[0].event_type,"Application") &&
+           !strcmp(plan->manifest.service_deletes[0].event_name,"Old.Log") && !strcmp(plan->manifest.service_deletes[1].name,"yukon") &&
+           plan->manifest.service_deletes[1].flags==204);
     /* Sixteen distinct names are the bound; a duplicate does not consume it. */
     char list[2048]="AddService=Synthetic,2,service";
     for(unsigned i=0;i<16;i++) { char line[48];snprintf(line,sizeof(line),"\nDelService=old%u\nDelService=OLD%u,0x200",i,i);strcat(list,line); }
@@ -501,6 +527,52 @@ static void cabinet_cases(struct dp_plan *plan,const char *media,const char *sto
     assert(!dp_preview(plan,media,"synthetic.inf",&device,reason));
     puts("PASS cabinet packages: source precedence/flags, Unicode members, unique basenames, ambiguous re-selection refusal, trusted reparse, ordinary installed bytes, removal and changed-source refusal");
 }
+/* Round 11: DestinationDirs, CopyFiles flags and DelFiles become v5 records. */
+static const struct ndp_destination *dest_of(const struct ndp_manifest *m,const char *name)
+{
+    for(unsigned i=0;i<m->file_count;i++) if(!strcmp(m->files[i].name,name)) return &m->destinations[i];
+    return NULL;
+}
+static void destination_cases(struct dp_plan *plan,char reason[160])
+{
+    /* No DestinationDirs: the system directory (11), the INF itself local. */
+    assert(!dp_parse(plan,"synthetic.inf",&device,2,fetch,NULL,reason));
+    assert(dest_of(&plan->manifest,"mini.sys")->dirid==11 && dest_of(&plan->manifest,"support.dat")->dirid==11);
+    assert(!dest_of(&plan->manifest,"synthetic.inf")->dirid && !plan->manifest.delete_count);
+    const char dirs[]="\n[DestinationDirs]\nDefaultDestDir=12\ndriver.files=11,Vendor\\Tools\nold.files=10,Help\n"
+                      "[old.files]\nold.hlp\nstale.dll,,,0x10000\nold.hlp\n";
+    char *base=replace(inf,"CopyFiles=driver.files","CopyFiles=driver.files,@extra.bin\nDelFiles=old.files");
+    char *text=malloc(strlen(base)+sizeof(dirs));assert(text);strcpy(text,base);strcat(text,dirs);free(base);
+    char *flagged=replace(text,"mini.sys\nsupport.dat","mini.sys,,tmp.sys,0x44\nsupport.dat");changed=flagged;
+    int r=dp_parse(plan,"synthetic.inf",&device,2,fetch_changed,NULL,reason);
+    if(r) fprintf(stderr,"destination case: %s\n",reason);
+    assert(!r);
+    const struct ndp_destination *mini=dest_of(&plan->manifest,"mini.sys"),*extra=dest_of(&plan->manifest,"extra.bin");
+    assert(mini->dirid==11 && !strcmp(mini->subdir,"Vendor\\Tools") && mini->flags==0x44);
+    assert(extra && extra->dirid==12 && !extra->subdir[0] && !extra->flags);
+    assert(plan->manifest.delete_count==2 && plan->manifest.deletes[0].dirid==10 && !strcmp(plan->manifest.deletes[0].subdir,"Help") &&
+           !strcmp(plan->manifest.deletes[0].name,"old.hlp") && plan->manifest.deletes[1].flags==0x10000);
+    free(flagged);
+    /* Refusals: unknown DIRID, unsafe subdirectory, NODECOMP, NO_OVERWRITE
+     * combined, unknown flags, malformed DelFiles. */
+    const char *const refused[][2]={
+        {"DefaultDestDir=12","DefaultDestDir=13"},{"driver.files=11,Vendor\\Tools","driver.files=11,..\\x"},
+        {"mini.sys,,tmp.sys,0x44","mini.sys,,,0x800"},{"mini.sys,,tmp.sys,0x44","mini.sys,,,0x12"},
+        {"mini.sys,,tmp.sys,0x44","mini.sys,,,0x80"},{"stale.dll,,,0x10000","stale.dll,,,2"},
+        {"stale.dll,,,0x10000","../stale.dll"},{"DelFiles=old.files","DelFiles=@old.hlp"},
+    };
+    for(unsigned i=0;i<sizeof(refused)/sizeof(refused[0]);i++) {
+        char *t1=replace(text,"mini.sys\nsupport.dat","mini.sys,,tmp.sys,0x44\nsupport.dat");
+        char *t2=replace(t1,refused[i][0],refused[i][1]);changed=t2;
+        assert(dp_parse(plan,"synthetic.inf",&device,2,fetch_changed,NULL,reason) && *reason);
+        free(t2);free(t1);
+    }
+    /* A file listed for two destinations refuses. */
+    char *twice=replace(text,"CopyFiles=driver.files,@extra.bin","CopyFiles=driver.files,@mini.sys");changed=twice;
+    assert(dp_parse(plan,"synthetic.inf",&device,2,fetch_changed,NULL,reason) && strstr(reason,"two destinations"));
+    free(twice);free(text);
+    puts("PASS INF destinations: DestinationDirs/DefaultDestDir/system default, @file, COPYFLG and DelFiles records, 9 refusals");
+}
 int main(int argc,char **argv)
 {
     assert(argc==2); struct dp_plan *plan=calloc(1,sizeof(*plan)),*other=calloc(1,sizeof(*other)); assert(plan && other); char reason[160];
@@ -575,7 +647,11 @@ int main(int argc,char **argv)
     bad(other,reason,"Needs=shared.defaults","Needs=absent");
     bad(other,reason,"Needs=shared.defaults","Needs=Card.NTx86");
     bad(other,reason,"mini.sys\nsupport.dat","mini.sys\n../support.dat");
-    bad(other,reason,"mini.sys\nsupport.dat","mini.sys\nsetup.exe");
+    /* Round 11: a non-driver file is an ordinary INF-named destination
+     * (never executed by the installer); default destination DIRID 11. */
+    char *helper=replace(inf,"mini.sys\nsupport.dat","mini.sys\nsetup.exe");changed=helper;
+    assert(!dp_parse(other,"synthetic.inf",&device,2,fetch_changed,NULL,reason));free(helper);
+    destination_cases(other,reason);
     char *compressed_inf=replace(inf,"mini.sys\nsupport.dat","mini.sys,mini.sy_\nsupport.dat");changed=compressed_inf;
     assert(!dp_parse(other,"synthetic.inf",&device,2,fetch_changed,NULL,reason));
     assert(!strcmp(other->source[other->manifest.binary],"mini.sy_"));free(compressed_inf);
@@ -596,6 +672,7 @@ int main(int argc,char **argv)
     put(media,"synthetic.inf",inf,strlen(inf)); put(media,"common.inf",common,strlen(common)); put(media,"support.dat","support",7);
     uint8_t pe[256]={0}; pe[0]='M'; pe[1]='Z'; pe[60]=64; memcpy(pe+64,"PE\0\0",4); pe[68]=0x4c; pe[69]=1; pe[88]=0x0b; pe[89]=1; pe[156]=1; put(media,"mini.sys",pe,sizeof(pe));
     assert(!dp_preview(plan,media,"synthetic.inf",&device,reason)); assert(ndp_manifest_valid(&plan->manifest));
+    assert(ndp_manifest_file_effects(&plan->manifest) && dp_install_real(plan,media,store,reason)==-EOPNOTSUPP && strstr(reason,"SYSTEM"));
     char names[32][192]; assert(dp_scan(media,names,32)==2);
     int descriptors=count("/proc/self/fd");
     unsigned failures=0;

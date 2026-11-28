@@ -171,6 +171,9 @@ static void ndtx_state(int installed)
                                  state_.bytes==manifest->effects[i].value.bytes &&
                                  !memcmp(state_.data,manifest->effects[i].value.data,state_.bytes));
     }
+    /* fx-ndis round 11: CopyFiles=@netdrv.sys without DestinationDirs is
+     * the system directory (DIRID 11), applied and undone with the hives. */
+    if(ndp_manifest_file_effects(manifest)) CHECK(kernel_exists("C:/Windows/SYSTEM/netdrv.sys")==(installed!=0));
     if(installed) {
         char path[256];snprintf(path,sizeof(path),"C:/System/drivers/%s/registry.ndp",manifest->package);
         size_t bytes=manifest->parameter_count*sizeof(struct ndp_parameter),got=0,head=ndp_registry_head_bytes(manifest);
@@ -331,7 +334,9 @@ static void test_joined_ndis_transaction_codec(struct snapshot_link *link,unsign
             *manifest=*original;manifest->version=mode-1;
             manifest->size=mode==2?NDP_V1_BYTES:mode==3?NDP_V2_BYTES:NDP_V3_BYTES;manifest->effect_count=0;manifest->language=0;
             if(mode<4) { manifest->parameter_count=NDP_LEGACY_PARAMS;memset(manifest->extra_parameters,0,sizeof(manifest->extra_parameters)); }
-            memset(manifest->effects,0,sizeof(manifest->effects));ndp_seal(manifest);
+            memset(manifest->effects,0,sizeof(manifest->effects));
+            /* fx-ndis round 11: v1-v3 records end before the v5 file effects. */
+            memset((uint8_t *)manifest+NDP_V4_BYTES,0,sizeof(*manifest)-NDP_V4_BYTES);ndp_seal(manifest);
             CHECK(!install(&admin,root,reason));*manifest=*original;
         } else CHECK(!ndtx_execute(slot,input,bytes));
         char path[256];snprintf(path,sizeof(path),"C:/System/drivers/%s/manifest.ndp",manifest->package);

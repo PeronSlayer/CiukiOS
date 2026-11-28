@@ -4,7 +4,7 @@
 #ifndef CIUKI_USER_POWER_H
 #define CIUKI_USER_POWER_H
 #include <ciuki/abi.h>
-#define __CIUKI_POWER_VERSION__ 5
+#define __CIUKI_POWER_VERSION__ 6
 /* action: CIUKI_POWER_REBOOT, CIUKI_POWER_OFF, CIUKI_POWER_QUERY,
  * CIUKI_POWER_STANDBY or CIUKI_POWER_CANCEL_STANDBY.
  * QUERY returns CIUKI_POWER_CAN_* and CIUKI_POWER_STOPPED/UNCERTAIN bits.
@@ -51,6 +51,11 @@ int ciuki_power_events(struct ciuki_power_events *events);
  * ciuki_power(CIUKI_POWER_STANDBY), ENOTSUP while QUERY lacks
  * CIUKI_POWER_CAN_STANDBY. */
 int ciuki_power_policy(struct ciuki_power_policy *policy);
+/* Version 6 (fx-ndis round 11): the same request with the settings the
+ * desktop applies (active scheme for both power sources, alarms, machine
+ * power button, lid and hibernation); the kernel describes them to drivers
+ * as Windows' SYSTEM_POWER_POLICY. Initializes version/size; desktop only. */
+int ciuki_power_policy2(struct ciuki_power_policy2 *policy);
 /* fx-powerdisp (version 3): the panel backlight. ciuki_backlight_get reads
  * the cached record (any native client, no firmware call);
  * ciuki_backlight_set queues `level` (0..levels-1) for the method's worker

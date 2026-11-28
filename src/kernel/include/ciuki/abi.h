@@ -3538,6 +3538,41 @@ struct ciuki_power_policy {
     int32_t error; /* out: negative errno of the first failure */
     uint32_t reserved;
 };
+/* fx-ndis round 11: POLICY version 2 also reports the power settings the
+ * console desktop applies (its active scheme for both power sources, the
+ * battery alarms, the machine's power button, lid and hibernation), so the
+ * kernel can describe them as Windows' SYSTEM_POWER_POLICY (NDIS miniports'
+ * ZwPowerInformation levels 0, 1 and 8). `policy` keeps version-1 meaning
+ * (disk_seconds of the current source; out fields); version 1 records stay
+ * accepted and leave the reported settings unchanged. */
+#define CIUKI_POWER_POLICY_VERSION2 2u
+#define CIUKI_POWER_ACTION_NONE 0u
+#define CIUKI_POWER_ACTION_STANDBY 1u
+#define CIUKI_POWER_ACTION_SHUTDOWN 2u
+#define CIUKI_POWER_ACTION_HIBERNATE 3u
+#define CIUKI_POWER_ALARM_SOUND 1u
+#define CIUKI_POWER_ALARM_MESSAGE 2u
+#define CIUKI_POWER_ALARM_FORCE 4u
+#define CIUKI_POWER_SETTINGS_PASSWORD 1u /* prompt for a password after standby */
+#define CIUKI_POWER_SETTINGS_HIBERNATE 2u /* hibernation enabled (power.cfg) */
+struct ciuki_power_alarm_policy {
+    uint32_t enabled; /* 0: 0 or 1 */
+    uint32_t level; /* 4: percent, 0..100 */
+    uint32_t action; /* 8: CIUKI_POWER_ACTION_* */
+    uint32_t flags; /* 12: CIUKI_POWER_ALARM_* */
+};
+struct ciuki_power_policy2 {
+    struct ciuki_power_policy policy; /* 0: version CIUKI_POWER_POLICY_VERSION2, size sizeof(*this) */
+    uint32_t standby_seconds[2]; /* 32: idle time before Stand by, [0] AC, [1] battery; 0 never */
+    uint32_t monitor_seconds[2]; /* 40: before the monitor turns off */
+    uint32_t disk_timeout[2]; /* 48: before the hard disks turn off */
+    uint32_t power_button; /* 56: CIUKI_POWER_ACTION_* (not NONE) */
+    uint32_t lid; /* 60: CIUKI_POWER_ACTION_* */
+    uint32_t settings; /* 64: CIUKI_POWER_SETTINGS_* */
+    uint32_t reserved; /* 68: zero */
+    struct ciuki_power_alarm_policy low; /* 72 */
+    struct ciuki_power_alarm_policy critical; /* 88 */
+};
 struct ciuki_power_events {
     uint32_t version;
     uint32_t size;
@@ -4255,7 +4290,7 @@ _Static_assert(sizeof(struct ciuki_system_log) == 96, "system log ABI");
 #define CIUKI_DRIVER_PACK_JOB_VERSION 1u
 #define CIUKI_DRIVER_PACK_INSTALL 1u
 #define CIUKI_DRIVER_PACK_REMOVE 2u
-#define CIUKI_DRIVER_PACK_MANIFEST_BYTES 152576u
+#define CIUKI_DRIVER_PACK_MANIFEST_BYTES 159432u /* NDP v5 (fx-ndis round 11: INF-named destinations, DelFiles, DelService) */
 #define CIUKI_DRIVER_PACK_SOURCE_BYTES 192u
 #define CIUKI_DRIVER_PACK_FILES 32u
 struct ciuki_driver_pack_job {
