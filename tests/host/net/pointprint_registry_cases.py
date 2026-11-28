@@ -3,13 +3,16 @@
 Value names, types and order follow Wine 10.0 (tag wine-10.0, b073859675060c9211fcbccfd90e4e87520dc2c2):
 dlls/localspl/provider.c fpAddPrinterDriverEx (the driver key: Version, Driver, Data File, Configuration File,
 Help File, Dependent Files, Monitor, Datatype, Previous Names, Print Processor) and dlls/winspool.drv/info.c
-AddPrinterW (the printer key, alphabetical, then Default DevMode). The env_win40 table gives "Windows 4.0" and
-"\\Version-0". This file is the only description of the expected bytes: it never reads the C sources.
+AddPrinterW (the printer key, alphabetical, then Default DevMode). Windows 9x has no Version-N subkey: the driver key
+is Environments\\Windows 4.0\\Drivers\\<name> (Wine documentation/psdrv.reg, the Windows 4.0 sample; MS-RPRN 2.2.1.5.2
+driver version 0 is the Windows 95/98/Me driver; continuation 17 decision 1). The broker never writes Monitors or
+Providers (user-security-kernel.md Point and Print exception). This file is the only description of the expected
+bytes: it never reads the C sources.
 """
 import hashlib
 import struct
 
-DRIVERS = r'System\CurrentControlSet\Control\Print\Environments\Windows 4.0\Drivers\Version-0'
+DRIVERS = r'System\CurrentControlSet\Control\Print\Environments\Windows 4.0\Drivers'
 PRINTERS = r'System\CurrentControlSet\Control\Print\Printers'
 SZ, BINARY, DWORD, MULTI = 1, 3, 4, 7
 

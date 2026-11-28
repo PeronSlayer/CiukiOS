@@ -372,6 +372,7 @@ def build():
                             "../libprint/pointprint_package.c", "../libprint/pointprint_package_stage.c",
                             "../libprint/pointprint_package_native.c", "../libprint/pointprint_connect.c", "../libprint/pointprint_local.c",
                             "../libprint/pointprint_store.c", "../libprint/pointprint_install.c",
+                            "../libprint/pointprint_client.c", "../logon/logon_proto.c", "../logon/client_ciuki.c",   # continuation 17: installer broker client
                             "../../src/kernel/lib/sha256.c"]
     sources["printspool"] = ["../printers/spool.c", "../libprint/print.c", "../libprint/render.c", "../libprint/emf.c", "../libprint/netprint.c", "../printers/spool_notify.c", "protocol.c"]   # fx-notify: print notifications
     sources["netshare"] = ["../netshare/"+name for name in ("main.c", "config.c", "secrets.c", "locks.c", "print.c", "auth.c", "metadata.c", "server.c", "browser.c", "election.c", "registration.c", "browse_client.c", "daemon.c", "ui.c")]

@@ -78,7 +78,8 @@ int pp_install_answer(struct pp_install *, enum pp_answer);
 int pp_install_ready(struct pp_install *);
 /* Applies the name, default flag and DOS capture, all at once and only here: validates them, rechecks the session,
  * runs the commit callback. Success -> COMMITTED. Failure before the callback returns, or the callback's error, ->
- * FAILED with nothing applied (the callback owns its own rollback). */
+ * FAILED with nothing applied (the callback owns its own rollback). The callback's -EAGAIN (the signature warning
+ * needs the user's Continue; nothing was applied) leaves the installation READY and is returned. */
 int pp_install_commit(struct pp_install *, const char *printer_name, unsigned make_default, unsigned capture,
                       struct pp_install_result *);
 /* After COMMITTED: a test page. Its failure never undoes the installation. */

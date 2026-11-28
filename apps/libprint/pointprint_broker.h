@@ -46,6 +46,9 @@ struct pp_broker_ops {
 struct pp_broker_request {
     struct pp_install_request install;   /* as the client built it: only a proposal, every field is rechecked */
     unsigned acknowledged;               /* the user pressed Continue on the signature warning of policy 1 */
+    /* 1: the broker does not create the printer: the initiating user's own process does, in its own profile, and
+     * answers with pp_broker_finish (continuation 17: the SYSTEM service never writes a user's profile). */
+    unsigned defer_printer;
 };
 struct pp_broker_result {
     struct pp_install_result install;
@@ -55,6 +58,11 @@ struct pp_broker_result {
     unsigned policy;
     unsigned reused;                     /* the generation was already published */
     unsigned published;                  /* 1 once the package generation is visible in the store */
+    /* defer_printer: 1 after the driver is registered and the printer is still to be created; what the finish needs. */
+    unsigned pending;
+    unsigned pending_driver_new;         /* this call wrote the driver key (a failed finish removes it again) */
+    char pending_driver_path[PP_PATH];
+    uint8_t pending_manifest[32];        /* the generation the printer will use: the installed one under KEEP */
 };
 /* One commit. `package` is the broker's own reopened snapshot of the candidate generation (never a client path).
  * Order and refusals, first failing wins, nothing is changed before the fence of step 6:
@@ -75,4 +83,8 @@ struct pp_broker_result {
 int pp_broker_commit(const char *store_root, const struct pp_broker_subject *, const struct pp_package *candidate,
                      const struct pp_broker_request *, const struct pp_trust_root *roots, size_t root_count,
                      const struct pp_broker_ops *, struct pp_broker_result *);
+/* The second half of a deferred commit. printer_error 0: the printer exists, PRINTER_CREATED is journalled (a journal
+ * failure is the recovery's, never a rollback). Nonzero: the driver key this call wrote is removed again (a replaced
+ * or kept key stays) and the error is returned unchanged. `result` is cleared of its pending state. */
+int pp_broker_finish(const struct pp_broker_ops *, struct pp_broker_result *result, int printer_error);
 #endif

@@ -54,7 +54,8 @@ static int commit(const char *store_root, const struct pp_broker_subject *who, c
     if (out) memset(out, 0, sizeof(*out));
     if (!store_root || !who || !candidate || !request || !ops || !out || !ops->now || !ops->poll || !ops->utc ||
         !ops->random || !ops->consent || !ops->signing_policy || !ops->in_use || !ops->registry_put ||
-        !ops->registry_remove || !ops->printer_create || !ops->fence) return -EINVAL;
+        !ops->registry_remove || !ops->fence || (!ops->printer_create && !request->defer_printer) ||
+        request->defer_printer > 1) return -EINVAL;
     if (!roots != !root_count) return -EINVAL;
     if (strnlen(store_root, PP_PATH) == PP_PATH) return -ENAMETOOLONG;
     const struct pp_install_request *q = &request->install;
@@ -148,6 +149,13 @@ static int commit(const char *store_root, const struct pp_broker_subject *who, c
     int driver_new = !keep && existing == PP_EXISTING_NONE;
     if ((e = fence(&run, PP_PHASE_DRIVER_REGISTERED, mf_p->digest)) || (e = live(&run))) goto rollback;
     unsigned index = 0;
+    if (request->defer_printer) {
+        out->pending = 1; out->pending_driver_new = (unsigned)driver_new;
+        snprintf(out->pending_driver_path, sizeof(out->pending_driver_path), "%s", driver->path);
+        memcpy(out->pending_manifest, keep ? existing_digest : mf_p->digest, 32);   /* the generation the printer will use */
+        out->install.replaced = !keep && existing == PP_EXISTING_DIFFERENT;
+        e = 0; goto freed;
+    }
     e = ops->printer_create(ops->ctx, who, printer, q->make_default, q->capture, &index);
     if (e > 0) e = -EPROTO;
     if (e) goto rollback;
@@ -162,4 +170,21 @@ done:
     pp_package_close(kept);
     if (e) memset(&out->install, 0, sizeof(out->install));
     return e;
+}
+int pp_broker_finish(const struct pp_broker_ops *ops, struct pp_broker_result *r, int printer_error)
+{
+    if (!ops || !r || !ops->registry_remove || !ops->fence || !r->pending) return -EINVAL;
+    unsigned fresh = r->pending_driver_new;
+    uint8_t manifest[32]; memcpy(manifest, r->pending_manifest, 32);
+    char path[PP_PATH]; memcpy(path, r->pending_driver_path, sizeof(path));
+    r->pending = 0; r->pending_driver_new = 0;
+    memset(r->pending_driver_path, 0, sizeof(r->pending_driver_path)); memset(r->pending_manifest, 0, 32);
+    if (printer_error > 0) printer_error = -EPROTO;
+    if (printer_error) {
+        if (fresh) (void)ops->registry_remove(ops->ctx, path);
+        memset(&r->install, 0, sizeof(r->install));
+        return printer_error;
+    }
+    (void)ops->fence(ops->ctx, PP_PHASE_PRINTER_CREATED, manifest);
+    return 0;
 }

@@ -237,6 +237,41 @@ int main(int argc, char **argv)
     }
     assert(successes == 1 && refusals > 3);
 
+    /* Continuation 17: the deferred printer (the user's own process creates it): the driver is registered, the printer
+     * callback is never called, and the finish journals the printer or removes the key this call wrote. */
+    kern_init(&k); fresh(root, scratch); rq = request(&a, PP_EXISTING_NONE, NULL, PP_ANSWER_NONE); rq.defer_printer = 1;
+    {
+        struct pp_broker_ops ops = ops_template; ops.ctx = &k; ops.printer_create = NULL;
+        int dr = pp_broker_commit(root, &user, a.package, &rq, NULL, 0, &ops, &res);
+        assert(!dr && res.pending && res.pending_driver_new &&
+               k.puts == 1 && k.printers == 0 && k.fences == 2 && !memcmp(res.pending_manifest, a.mf.digest, 32) &&
+               !strcmp(res.pending_driver_path, k.put_path) && res.published);
+        assert(!pp_broker_finish(&ops, &res, 0) && !res.pending && k.fences == 3 && k.phases[2] == PP_PHASE_PRINTER_CREATED && !k.removes);
+        assert(pp_broker_finish(&ops, &res, 0) == -EINVAL);                                        /* nothing pending */
+        kern_init(&k); fresh(root, scratch); ops.ctx = &k;
+        assert(!pp_broker_commit(root, &user, a.package, &rq, NULL, 0, &ops, &res) && res.pending);
+        assert(pp_broker_finish(&ops, &res, -ENOSPC) == -ENOSPC && !res.pending && k.removes == 1 && !strcmp(k.removed_path, k.put_path) &&
+               k.fences == 2 && generations(root, a.md.model) == 1);                                /* key removed, generation kept */
+        /* an existing driver: the finished-with-error rollback leaves the key (it describes a published generation) */
+        kern_init(&k); fresh(root, scratch); ops.ctx = &k;
+        assert(!run(root, &user, &a, &(struct pp_broker_request){.install = request(&a, PP_EXISTING_NONE, NULL, PP_ANSWER_NONE).install}, &k, &res));
+        rq = request(&a, PP_EXISTING_SAME, a.mf.digest, PP_ANSWER_NONE); rq.defer_printer = 1; k.removes = 0;
+        assert(!pp_broker_commit(root, &user, a.package, &rq, NULL, 0, &ops, &res) && res.pending && !res.pending_driver_new);
+        assert(pp_broker_finish(&ops, &res, -EIO) == -EIO && k.removes == 0);
+        /* KEEP: the printer will use the installed generation, whose digest is the pending one */
+        kern_init(&k); fresh(root, scratch); ops.ctx = &k;
+        assert(!run(root, &user, &b2, &(struct pp_broker_request){.install = request(&b2, PP_EXISTING_NONE, NULL, PP_ANSWER_NONE).install}, &k, &res));
+        rq = request(&a, PP_EXISTING_DIFFERENT, b2.mf.digest, PP_ANSWER_KEEP); rq.defer_printer = 1;
+        assert(!pp_broker_commit(root, &user, a.package, &rq, NULL, 0, &ops, &res) && res.pending && !memcmp(res.pending_manifest, b2.mf.digest, 32));
+        assert(!pp_broker_finish(&ops, &res, 0));
+        struct pp_broker_ops no_printer = ops; rq.defer_printer = 0;
+        assert(pp_broker_commit(root, &user, a.package, &rq, NULL, 0, &no_printer, &res) == -EINVAL);   /* no callback and no deferral */
+        /* a positive finish error is a protocol error, never success */
+        kern_init(&k); fresh(root, scratch); ops.ctx = &k; rq = request(&a, PP_EXISTING_NONE, NULL, PP_ANSWER_NONE); rq.defer_printer = 1;
+        assert(!pp_broker_commit(root, &user, a.package, &rq, NULL, 0, &ops, &res) && pp_broker_finish(&ops, &res, 5) == -EPROTO);
+        rq.defer_printer = 2; assert(pp_broker_commit(root, &user, a.package, &rq, NULL, 0, &ops, &res) == -EINVAL);
+    }
+    puts("PASS P6 deferred printer");
     destroy(&a); destroy(&b2); destroy(&c3); destroy(&cat); free(ne_bytes);
     puts("PASS P6 broker core");
     return 0;

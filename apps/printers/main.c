@@ -7,6 +7,10 @@
 #include "../libprint/pointprint_package.h"
 #include "../libprint/pointprint_stage.h"
 #include "../libprint/pointprint_install.h"
+#include "../libprint/pointprint_client.h"   /* continuation 17: the installer broker client */
+#if defined(__i386__)
+#include "../logon/sys_ciuki.h"
+#endif
 #include "../libdeskui/deskui.h"
 #include "../libdeskui/job.h"
 #include "../accessories/acc.h"
@@ -30,7 +34,7 @@ enum { LIST=1,JOBS,ADD,DEFAULT,PRINTER_PAUSE,PURGE,PAUSE,RESUME,CANCEL,STATUS,NA
 static int point_command(int c){return c>=POINT_DISCOVER && c<=POINT_TESTPAGE;}
 /* Modal dialogs of this window (libprint/dialog.c uses 31000..31002). */
 enum { CONNECT_DIALOG=33100,CAPTURE_DIALOG,POINT_CONFIRM };
-enum { POINT_ANSWER_CONFIRM,POINT_ANSWER_MEDIA,POINT_ANSWER_RETRY,POINT_ANSWER_PASSWORD,POINT_ANSWER_DISK,POINT_ANSWER_BROWSE,POINT_ANSWER_EXISTING,POINT_ANSWER_DOWNGRADE,POINT_ANSWER_DEFAULT,POINT_ANSWER_TESTPAGE };
+enum { POINT_ANSWER_CONFIRM,POINT_ANSWER_MEDIA,POINT_ANSWER_RETRY,POINT_ANSWER_PASSWORD,POINT_ANSWER_DISK,POINT_ANSWER_BROWSE,POINT_ANSWER_EXISTING,POINT_ANSWER_DOWNGRADE,POINT_ANSWER_DEFAULT,POINT_ANSWER_TESTPAGE,POINT_ANSWER_SIGNATURE };
 /* fx-netprint. Windows 98 connects a network printer when it is added
  * (WNetAddConnection2, RESOURCETYPE_PRINT) and asks for its password;
  * the kernel redirector keeps that connection and its password for this
@@ -102,6 +106,8 @@ struct printers {
     const char *store_root;
     char install_lock[PP_PATH],final_status[256];
     unsigned install_default,install_capture;
+    unsigned install_ack;              /* the user pressed Continue on the signature warning */
+    struct ppw_reply install_reply;    /* the broker's last verdict (signature, policy) */
     struct pp_local_disk *point_map;   /* sized by the INF's disk table (point_map_reserve) */
     unsigned point_map_count,point_map_capacity;
 #if defined(__i386__)
@@ -148,15 +154,66 @@ static void point_end(struct printers *a)
     pp_install_close(a->install);a->install=NULL;
     pp_package_close(a->point_package);a->point_package=NULL;
     pp_install_unlock(a->install_lock);a->install_lock[0]=0;
-    a->install_default=a->install_capture=0;a->install_cancel=0;
+    a->install_default=a->install_capture=0;a->install_cancel=0;a->install_ack=0;memset(&a->install_reply,0,sizeof(a->install_reply));
     pp_connect_close(a->point);a->point=NULL;
 }
 static uint64_t install_now(void *v){struct printers *a=v;return a->point_ops.now(a->point_ops.ctx);}
 static int install_poll(void *v){struct printers *a=v;return a->install_cancel ? -ECANCELED : a->point_ops.poll(a->point_ops.ctx);}
 /* No printer uses an external driver yet: those bindings arrive with the installer (printing-point-and-print.md). */
 static int install_in_use(void *v,const uint8_t digest[32]){(void)v;(void)digest;return 0;}
-/* The privileged publication/registration is the checked broker; without it nothing is applied. */
-static int install_commit_missing(void *v,const struct pp_install_request *r,struct pp_install_result *out){(void)v;(void)r;(void)out;return -ENOSYS;}
+/* The privileged publication and registration are the SYSTEM installer broker's (apps/printbroker); the printer itself is
+ * created here, in the user's own profile, between the broker's COMMIT and FINISH (pointprint_client.h). */
+static int install_create(void *v,const struct pp_install_request *r,unsigned *index)
+{
+    struct printers *a=v;unsigned i=0;
+    if(cp_init(a->root))return -(errno?errno:EIO);
+    if(cp_add_printer(a->root,r->printer_name,r->target,0,&i))return -(errno?errno:EIO);
+    /* The default flag and the DOS capture are the user's own queue settings: a failure of either leaves the printer
+     * installed and shows in the printer list, never as an installation rollback. */
+    if(r->make_default)(void)cp_set_default(a->root,i);
+    if(r->capture)(void)cp_capture_set(a->root,r->capture-1,i);
+    /* The binding of this printer to the installed generation (private sidecar; the print path reads it). */
+    char path[CP_PATH+32],line[PP_PATH+160],hex[65];static const char digits[]="0123456789abcdef";
+    for(unsigned k=0;k<32;k++){hex[2*k]=digits[r->manifest_digest[k]>>4];hex[2*k+1]=digits[r->manifest_digest[k]&15];}hex[64]=0;
+    if(snprintf(path,sizeof(path),"%s/pointprint.bind",a->root)<(int)sizeof(path) &&
+       snprintf(line,sizeof(line),"%u %s %s\n",i,hex,r->model)<(int)sizeof(line)){
+        int fd=open(path,O_WRONLY|O_CREAT|O_APPEND,0600);
+        if(fd>=0){ssize_t w=write(fd,line,strlen(line));(void)w;(void)fsync(fd);close(fd);}
+    }
+    *index=i;return 0;
+}
+#if defined(__i386__)
+static int install_commit_native(void *v,const struct pp_install_request *r,struct pp_install_result *out)
+{
+    struct printers *a=v;
+    if(!a->point_package)return -EINVAL;
+    const char *root=profile_root_path(),*temp=profile_temp();
+    if(!root || strncmp(temp,root,strlen(root)) || temp[strlen(root)]!='/')return -EACCES;
+    struct ppc c;ppc_init(&c,&lgn_client_ciuki);
+    struct pp_install_request q=*r;
+    struct pp_metadata *md=calloc(1,sizeof(*md));struct pp_manifest *mf=calloc(1,sizeof(*mf));struct pp_stage *stage=calloc(1,sizeof(*stage));
+    int e=!md||!mf||!stage ? -ENOMEM : 0;
+    uint8_t nonce[16];
+    extern int getentropy(void *,size_t);
+    /* The wizard's confirmation becomes the kernel's consent record for exactly this user, queue and manifest. */
+    if(!e)e=ppc_consent(&c,q.target,q.manifest_digest,&q.consent_ticket);
+    if(!e)e=pp_package_records(a->point_package,md,mf);
+    if(!e && getentropy(nonce,sizeof(nonce)))e=-errno;
+    if(!e)e=ppc_restage(a->point_package,temp,nonce,stage);
+    if(!e){
+        e=ppc_install(&c,&q,md,stage,a->install_ack,install_create,a,out,&a->install_reply);
+        pp_stage_abort(stage);
+        if(e)(void)ppc_revoke(&c,q.target,q.manifest_digest,q.consent_ticket);   /* a refusal leaves no consent behind */
+    }else if(q.consent_ticket)(void)ppc_revoke(&c,q.target,q.manifest_digest,q.consent_ticket);
+    ppc_close(&c);free(md);free(mf);free(stage);
+    return e;
+}
+#else
+/* Host builds have no broker; tests set install_commit_fn. install_create is the production callback of the native build. */
+static int install_commit_native(void *v,const struct pp_install_request *r,struct pp_install_result *out){(void)install_create;(void)v;(void)r;(void)out;return -ENOSYS;}
+#endif
+static int (*install_commit_fn)(void *,const struct pp_install_request *,struct pp_install_result *)=install_commit_native;
+static int install_commit(void *v,const struct pp_install_request *r,struct pp_install_result *out){return install_commit_fn(v,r,out);}
 static int install_test_page(void *v,unsigned index)
 {
     struct printers *a=v;static const char text[]="CiukiOS test page\nIf you can read this, the printer driver and the print queue work.\n";
@@ -686,6 +743,10 @@ static void event(struct du_ui *u,const struct du_event *e,void *v)
             a->install_default=e->index==0;a->install_capture=a->capture_new ? 1u : 0u;
             schedule(a,POINT_COMMIT);return;
         }
+        if(a->point_answer==POINT_ANSWER_SIGNATURE){
+            if(e->index!=0){a->install_cancel=1;point_stop(a,_("Printer setup cancelled."));return;}
+            a->install_ack=1;schedule(a,POINT_COMMIT);return;
+        }
         if(a->point_answer==POINT_ANSWER_TESTPAGE){
             if(e->index==0){schedule(a,POINT_TESTPAGE);return;}
             point_install_finish(a);return;
@@ -877,6 +938,17 @@ static int point_install_start(struct printers *a)
     schedule(a,POINT_DETECT);
     return 0;
 }
+/* The broker asks the user about the signature (Windows 98 Driver Signing policy 1): Continue or Cancel. */
+static void point_signature_prompt(struct printers *a)
+{
+    const char *buttons[]={_("Continue"),_("Cancel")};char text[512];
+    const char *what=a->install_reply.signature==PP_INVALID_SIGNATURE ? _("The digital signature of the driver software is not valid.") :
+                     a->install_reply.signature==PP_UNVERIFIED ? _("The digital signature of the driver software could not be verified.") :
+                     _("The driver software has not been digitally signed.");
+    if(point_dialog_next(a,POINT_ANSWER_SIGNATURE)){point_stop(a,_("Printer setup cancelled."));return;}
+    snprintf(text,sizeof(text),_("%s Installing it can make this computer unstable. Do you want to continue the installation?"),what);
+    du_message(&a->ui,a->point_dialog,_("Add Printer"),text,DU_DLG_ICON_WARNING,buttons,2,1,1);
+}
 static void point_install_done(struct printers *a,int command)
 {
     char text[320];
@@ -896,6 +968,11 @@ static void point_install_done(struct printers *a,int command)
         if(a->error){
             if(a->error==ECANCELED)du_set_text(du_get(&a->ui,STATUS),_("Printer setup cancelled."));
             else if(a->error==ENOSYS)du_set_text(du_get(&a->ui,STATUS),_("Installing a printer driver from a server is not available on this system yet. No printer was added."));
+            else if(a->error==EAGAIN){point_signature_prompt(a);return;}   /* nothing applied: the user decides, the install stays READY */
+            else if(a->error==EPERM)du_set_text(du_get(&a->ui,STATUS),_("The driver software is not digitally signed by a publisher this computer trusts, and the system policy does not allow installing it. No printer was added."));
+            else if(a->error==EBUSY)du_set_text(du_get(&a->ui,STATUS),_("The installed driver is used by other printers. Remove them or keep the existing driver. No printer was added."));
+            else if(a->error==EACCES)du_set_text(du_get(&a->ui,STATUS),_("You do not have permission to install printer drivers. No printer was added."));
+            else if(a->error==ESRCH)du_set_text(du_get(&a->ui,STATUS),_("The printer driver installation service is not running. No printer was added."));
             else{snprintf(text,sizeof(text),_("Cannot install the printer: %s. No printer was added."),ciuki_strerror(a->error));du_set_text(du_get(&a->ui,STATUS),text);}
             point_end(a);return;
         }
@@ -1105,7 +1182,7 @@ int main(int argc,char **argv)
     if(du_window_open(&a->window,&a->ui,channel,660,430,_("Printers"))){drop_free(a);free(a);return 1;}
     setup(a);a->window.message=message;a->window.close_request=close_request;a->window.query_end_session=query_end_session;a->window.user=a;
     a->store_root="/System/PrintDrivers";
-    a->install_ops=(struct pp_install_ops){a,install_now,install_poll,install_in_use,install_commit_missing,install_test_page};
+    a->install_ops=(struct pp_install_ops){a,install_now,install_poll,install_in_use,install_commit,install_test_page};
     du_window_accept_files(&a->window,1);
     wizard(a,0); printer_add_requested(a); du_timer_start(&a->ui,1,1000000000ull,1);schedule(a,a->drop_count?PRINT_DROP:0);
     int r=du_run(&a->window,idle,a);pp_connect_cancel(a->point);du_job_finish(&a->work);point_end(a);free(a->point_map);drop_free(a);cp_ui_destroy(&a->property);du_window_destroy(&a->window);free(a);return r<0;

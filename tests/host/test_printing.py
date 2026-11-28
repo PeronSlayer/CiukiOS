@@ -21,7 +21,8 @@ class PrintingTests(unittest.TestCase):
                             "apps/libprint/pointprint.c", "apps/libprint/pointprint_package.c",
                             "apps/libprint/pointprint_binary.c", "sdk/pe/pe.c", "sdk/win16/ne/ne.c", "src/kernel/lib/sha256.c"]
                 sources += ["apps/libprint/pointprint_" + name + ".c" for name in
-                            ("local", "inf", "media", "cab", "copy", "stage", "package_stage", "package_native", "store", "install")]
+                            ("local", "inf", "media", "cab", "copy", "stage", "package_stage", "package_native", "store", "install", "client")]
+                sources += ["apps/logon/logon_proto.c"]   # continuation 17: the installer broker client
                 sources += ["apps/libprint/pointprint_kwaj.c"] + ["sdk/win32/lz32/mspack/" + name + ".c" for name in
                             ("kwajd", "lzssd", "mszipd")]
                 sources += ["sdk/win32/lz32/mspack/lzxd.c"] + ["sdk/libzip/" + name + ".c" for name in

@@ -24,7 +24,11 @@ struct pp_reg_key {
     uint32_t count;
     struct pp_reg_value values[PP_REG_VALUES];
 };
-#define PP_REG_DRIVERS "System\\CurrentControlSet\\Control\\Print\\Environments\\Windows 4.0\\Drivers\\Version-0"
+#define PP_REG_DRIVERS "System\\CurrentControlSet\\Control\\Print\\Environments\\Windows 4.0\\Drivers"
+/* The other two Control\\Print keys of the layout (continuation 17). The broker only reads their existence: it never
+ * creates a monitor or a provider (user-security-kernel.md, Point and Print broker exception). */
+#define PP_REG_MONITORS "System\\CurrentControlSet\\Control\\Print\\Monitors"
+#define PP_REG_PROVIDERS "System\\CurrentControlSet\\Control\\Print\\Providers"
 #define PP_REG_PRINTERS "System\\CurrentControlSet\\Control\\Print\\Printers"
 /* The Windows 4.0 driver record of an exact discovered/selected package: the
  * values Wine's localspl writes for the "Windows 4.0" environment

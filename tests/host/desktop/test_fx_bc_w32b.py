@@ -97,11 +97,18 @@ class W32BShellTests(unittest.TestCase):
             'apps/files/registry_transport.c','apps/libprint/print.c','apps/libprint/render.c','apps/libprint/dialog.c',
             'apps/accessories/acc.c','apps/accessories/viewer_model.c','apps/accessories/viewer_stb.c',
             'apps/desktop/protocol.c','apps/desktop/compositor.c','apps/desktop/theme.c')]
+        # The Point and Print sources of apps/desktop/build_desktop.py (sources["printers"]); the list lagged behind since fx-pointprint.
+        sources+=[ROOT/'apps/libprint/pointprint.c']
+        sources+=[ROOT/('apps/libprint/pointprint_'+n+'.c') for n in ('copy','stage','native','inf','media','cab','kwaj','binary','package',
+            'package_stage','package_native','connect','local','store','install','client')]
+        sources+=[ROOT/'apps/logon/logon_proto.c',ROOT/'apps/logon/client_ciuki.c',ROOT/'sdk/pe/pe.c',ROOT/'sdk/win16/ne/ne.c',ROOT/'src/kernel/lib/sha256.c']
+        sources+=[ROOT/'sdk/win32/lz32/mspack'/(n+'.c') for n in ('lzxd','kwajd','lzssd','mszipd')]
+        sources+=[ROOT/'sdk/libzip'/(n+'.c') for n in ('inflate','inftrees','inffast','zutil','adler32','crc32')]
         sources+=sorted((ROOT/'apps/libdeskui').glob('*.c'))
         binary=out/'printers'
         subprocess.run([str(ROOT/'build/tools/ciuki-sdk/bin/ciuki-cc'),'-O2',
             '-Wall','-Wextra','-Werror','-ffunction-sections','-fdata-sections',
-            '-I'+str(ROOT/'apps/desktop'),'-I'+str(ROOT/'sdk/win32/include'),
+            '-I'+str(ROOT/'apps/desktop'),'-I'+str(ROOT/'sdk/win32/include'),'-DHAVE_INTTYPES_H=1','-I'+str(ROOT/'sdk/win32/lz32/mspack'),
             '-idirafter'+str(ROOT/'src/kernel/include'),*map(str,sources),'-lreg','-o',str(binary)],check=True)
         self.assertEqual(binary.read_bytes()[:7],b'\x7fELF\x01\x01\x01')
         print('PASS fx-bc native i686 Printers ELF: complete toolkit/registry/model/spool link, no image build')

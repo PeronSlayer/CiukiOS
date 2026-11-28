@@ -107,11 +107,12 @@ static void finish_drop(struct printers *a)
     idle(a);assert(!a->work.started && !a->drop_paths);
 }
 /* P4: the authored broker, use count and queue seam of the install steps. */
-static struct { int in_use,commit_error,test_error; unsigned commits,tests; struct pp_install_request last; } inst;
+static struct { int in_use,commit_error,test_error,warn; unsigned commits,tests; struct pp_install_request last; } inst;
 static int fake_in_use(void *v,const uint8_t d[32]){(void)v;(void)d;return inst.in_use;}
 static int fake_commit(void *v,const struct pp_install_request *r,struct pp_install_result *out)
 {
-    (void)v;inst.commits++;inst.last=*r;if(inst.commit_error)return inst.commit_error;
+    struct printers *p=v;inst.commits++;inst.last=*r;if(inst.commit_error)return inst.commit_error;
+    if(inst.warn && !p->install_ack){p->install_reply.signature=inst.warn==2 ? PP_INVALID_SIGNATURE : PP_UNSIGNED;return -EAGAIN;}   /* the broker's signature warning */
     out->printer_index=1;out->replaced=r->answer==PP_ANSWER_REPLACE||r->answer==PP_ANSWER_REPLACE_DOWNGRADE;return 0;
 }
 static int fake_test_page(void *v,unsigned index){(void)v;(void)index;inst.tests++;return inst.test_error;}
@@ -533,6 +534,26 @@ int main(void)
         assert(inst.commits==1 && !a->point && !a->install && strstr(du_get(&a->ui,STATUS)->text,"not available on this system yet") && !a->ui.dialog.kind);
         memset(&inst,0,sizeof(inst));inst.commit_error=-EIO;REACH();ANSWER(0);point_finish(a);
         assert(strstr(du_get(&a->ui,STATUS)->text,"Cannot install the printer") && !a->install && !inst.tests);
+        /* C2. The broker's signature warning (policy 1): Cancel applies nothing; Continue commits with the acknowledgement. */
+        e=(struct du_event){.type=DU_EV_ACTIVATE,.id=ADD};event(&a->ui,&e,a);e=(struct du_event){.type=DU_EV_SELECT,.id=KIND,.index=1};event(&a->ui,&e,a);
+        du_set_text(du_get(&a->ui,NAME),"Laser on SERVER");du_set_text(du_get(&a->ui,PORT),"\\\\SERVER\\LASER");
+        memset(&inst,0,sizeof(inst));inst.warn=1;REACH();ANSWER(0);point_finish(a);
+        assert(inst.commits==1 && a->ui.dialog.kind==DU_DLG_MESSAGE && a->point_answer==POINT_ANSWER_SIGNATURE && a->install && !a->install_ack &&
+               strstr(a->ui.dialog.text,"not been digitally signed") && strstr(a->ui.dialog.text,"unstable") && a->ui.dialog.cancel==1);
+        ANSWER(1);assert(!a->work.started && inst.commits==1 && strstr(du_get(&a->ui,STATUS)->text,"cancelled"));
+        memset(&inst,0,sizeof(inst));inst.warn=2;REACH();ANSWER(0);point_finish(a);
+        assert(a->point_answer==POINT_ANSWER_SIGNATURE && strstr(a->ui.dialog.text,"signature of the driver software is not valid"));
+        ANSWER(0);assert(a->work.started && a->command==POINT_COMMIT && a->install_ack);point_finish(a);
+        assert(inst.commits==2 && a->point_answer==POINT_ANSWER_TESTPAGE);ANSWER(1);settle(a);assert(!a->install_ack && !a->point);
+        /* C3. The refusals of the broker are visible and apply nothing. */
+        {   static const struct { int e; const char *text; } refused[]={{-EPERM,"policy does not allow"},{-EBUSY,"used by other printers"},{-EACCES,"do not have permission"},{-ESRCH,"service is not running"}};
+            for(unsigned k=0;k<sizeof(refused)/sizeof(*refused);k++){
+                e=(struct du_event){.type=DU_EV_ACTIVATE,.id=ADD};event(&a->ui,&e,a);e=(struct du_event){.type=DU_EV_SELECT,.id=KIND,.index=1};event(&a->ui,&e,a);
+                du_set_text(du_get(&a->ui,NAME),"Laser on SERVER");du_set_text(du_get(&a->ui,PORT),"\\\\SERVER\\LASER");
+                memset(&inst,0,sizeof(inst));inst.commit_error=refused[k].e;REACH();ANSWER(0);point_finish(a);
+                assert(inst.commits==1 && !a->install && strstr(du_get(&a->ui,STATUS)->text,refused[k].text) && strstr(du_get(&a->ui,STATUS)->text,"No printer was added"));
+            }
+        }
         /* D. Cancel at the default question applies nothing. */
         memset(&inst,0,sizeof(inst));REACH();ANSWER(2);
         assert(!a->work.started && !inst.commits && strstr(du_get(&a->ui,STATUS)->text,"cancelled"));

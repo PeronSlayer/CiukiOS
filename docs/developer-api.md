@@ -1864,6 +1864,32 @@ the last BEGIN. count: the pins held afterwards.
 #define CIUKI_SECURITY_PATH_PINS_VERSION 1u
 #define CIUKI_SECURITY_PATH_PINS_BEGIN 1u
 #define CIUKI_SECURITY_PATH_PINS_COMMIT 2u
+```
+
+fx-pointprint continuation 17: the Point and Print consent record (docs/design/printing-point-and-print.md,
+"Continuation 17"). One operation, three actions, one record in and back (256 bytes); every other argument
+field 0. GRANT: a live interactive Standard or Administrator session process (never SYSTEM, never Guest, EACCES)
+records its consent for one queue (target \\server\queue) and one manifest digest; the ticket returns in the
+record. The record is bound by the kernel to the caller's uid, session and session generation, expires
+after CIUKI_PRINT_CONSENT_TTL_MS and at the session's end, and is replaced by a later GRANT of the same target.
+REVOKE: the grantor withdraws the ticket (ENOENT when none, EACCES for another subject). CHECK: only the live SYSTEM
+process with role CIUKI_SECURITY_ROLE_PRINT (EPERM otherwise); endpoint_fd is its accepted link, whose
+kernel-retained peer is the subject the record must belong to. ENOENT: no such ticket; EACCES: another subject,
+target or digest; ESTALE: expired or the session ended. With CIUKI_PRINT_CONSENT_CONSUME the record is spent by a
+successful CHECK. A successful CHECK also returns the peer's committed profile path (profile, profile_bytes with the
+NUL): the only location the broker accepts a staged package from. The service itself is service CIUKI_SECURITY_SERVICE_PRINT (8), served by the role image
+/System/Services/printbroker.
+
+```c
+#define CIUKI_SECURITY_PRINT_CONSENT 25u
+#define CIUKI_SECURITY_PRINT_CONSENT_VERSION 1u
+#define CIUKI_PRINT_CONSENT_GRANT 1u
+#define CIUKI_PRINT_CONSENT_REVOKE 2u
+#define CIUKI_PRINT_CONSENT_CHECK 3u
+#define CIUKI_PRINT_CONSENT_CONSUME 1u
+#define CIUKI_PRINT_CONSENT_TTL_MS 600000u
+#define CIUKI_PRINT_CONSENT_MAX 16u
+#define CIUKI_PRINT_TARGET_MAX 128u
 #define CIUKI_PATH_ACCESS_READ 1u
 #define CIUKI_PATH_ACCESS_EXEC 2u
 #define CIUKI_PATH_ACCESS_TRAVERSE 4u
@@ -1903,6 +1929,13 @@ by PID 1 only when the trial configuration or the boot option enables it.
 
 ```c
 #define CIUKI_SECURITY_ROLE_SSHD 9u
+```
+
+fx-pointprint continuation 17: the Point and Print installer broker (/System/Services/printbroker), a SYSTEM role
+started by PID 1 beside the registry broker.
+
+```c
+#define CIUKI_SECURITY_ROLE_PRINT 10u
 #define CIUKI_SECURITY_SERVICE_AUTH 1u
 #define CIUKI_SECURITY_SERVICE_ACCOUNTS 2u
 #define CIUKI_SECURITY_SERVICE_OWNER 3u
@@ -1916,6 +1949,12 @@ session; admitted: a member of a REMOTE session with that session's uid.
 
 ```c
 #define CIUKI_SECURITY_SERVICE_DESKTOP 7u
+```
+
+fx-pointprint continuation 17: the Point and Print installer broker; admitted: any live process of a session.
+
+```c
+#define CIUKI_SECURITY_SERVICE_PRINT 8u
 #define CIUKI_SECURITY_SERVICE_BODY_MAX 8192u
 #define CIUKI_SECURITY_SERVICE_PENDING_MAX 8u
 #define CIUKI_SECURITY_SERVICE_FRAGMENT_MAX 192u
@@ -2250,6 +2289,79 @@ uint32_t count;
 ```
 
 12: 0 in; out: the pins held
+
+```c
+};
+```
+
+fx-pointprint continuation 17: CIUKI_SECURITY_PRINT_CONSENT (call 101 operation 25).
+
+```c
+struct ciuki_security_print_consent {
+    uint32_t version;
+```
+
+0: CIUKI_SECURITY_PRINT_CONSENT_VERSION
+
+```c
+uint32_t size;
+```
+
+4: 192
+
+```c
+uint32_t action;
+```
+
+8: CIUKI_PRINT_CONSENT_GRANT, _REVOKE or _CHECK
+
+```c
+uint32_t flags;
+```
+
+12: CHECK: CIUKI_PRINT_CONSENT_CONSUME; otherwise 0
+
+```c
+uint32_t ticket_lo;
+```
+
+16: REVOKE and CHECK in; GRANT out
+
+```c
+uint32_t ticket_hi;
+```
+
+20: as ticket_lo
+
+```c
+int32_t endpoint_fd;
+```
+
+24: CHECK: the broker's accepted link; otherwise 0
+
+```c
+uint32_t profile_bytes;
+```
+
+28: 0 in; CHECK out: the length of profile with its NUL
+
+```c
+uint8_t manifest[32];
+```
+
+32: the package manifest digest the consent covers
+
+```c
+char target[128];
+```
+
+64: the canonical \\server\queue, NUL-terminated
+
+```c
+char profile[64];
+```
+
+192: 0 in; CHECK out: the peer's committed profile path, NUL-terminated
 
 ```c
 };

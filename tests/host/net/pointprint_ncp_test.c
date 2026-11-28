@@ -30,6 +30,25 @@ static int fcall(void *v, const uint8_t *body, size_t n, uint8_t *reply, size_t 
 int main(int argc, char **argv)
 {
     uint8_t buf[512];
+    if (argc >= 6 && !strcmp(argv[1], "job")) {   /* job create <queue> <description> <record-hex> | job close <queue> <number> | job rep <hex> */
+        int n;
+        if (!strcmp(argv[2], "create")) {
+            struct pp_ncp_job j; memset(&j, 0, sizeof(j));
+            assert(strlen(argv[4]) < sizeof(j.description) || argc == 6);
+            snprintf(j.description, sizeof(j.description), "%s", argv[4]);
+            size_t r = unhex(argv[5], j.client_record, sizeof(j.client_record)); (void)r;
+            n = pp_ncp_create_job(buf, sizeof(buf), (uint32_t)strtoul(argv[3], 0, 0), &j);
+            printf("%d ", n); if (n > 0) hexout(buf, (size_t)n); puts(""); return 0;
+        }
+        if (!strcmp(argv[2], "close")) {
+            n = pp_ncp_close_job(buf, sizeof(buf), (uint32_t)strtoul(argv[3], 0, 0), (uint32_t)strtoul(argv[4], 0, 0));
+            printf("%d ", n); if (n > 0) hexout(buf, (size_t)n); puts(""); return 0;
+        }
+        uint8_t in[512]; size_t len = unhex(argv[3], in, sizeof(in)); struct pp_ncp_job_reply r;
+        int e = pp_ncp_parse_create_job(in, len, &r);
+        printf("%d %u ", e, r.job_number); hexout(r.entry_time, 6); printf(" "); hexout(r.position_raw, 2); printf(" "); hexout(r.flags_raw, 2);
+        printf(" %s ", r.file_name); hexout(r.file_handle_raw, 4); printf(" "); hexout(r.server_station_raw, 4); puts(""); return 0;
+    }
     if (argc >= 4 && !strcmp(argv[1], "req")) {
         int n;
         if (!strcmp(argv[2], "get")) n = pp_ncp_get_object_id(buf, sizeof(buf), (uint16_t)strtoul(argv[3], 0, 0), argv[4]);

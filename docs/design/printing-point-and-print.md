@@ -1426,3 +1426,113 @@ transport today.
 **Depends on the Win16 plan (after the beta).** Executing Windows 9x printer drivers (P7): the 16-bit printer DDI, the
 Unidrv minidriver interface and PSCRIPT inside the Win16 host; the DDI import inventory that decides "unsupported import
 or DDI" refusals. The broker core, the verifier and the registry projection do not depend on it.
+
+## Continuation 17: registry layout, the broker channel, wizard commit, NetWare queue jobs
+
+Implemented 2026-11-28 (`date -Is`). It supersedes the registry spelling of "Continuation 16" (decision 1 of the lead): the
+driver key has no `Version-N` level.
+
+**Registry layout (decision 1).** Windows 9x keeps printers and drivers under
+`HKLM\System\CurrentControlSet\Control\Print`: `Printers\<name>`, `Environments\Windows 4.0\Drivers\<driver name>`,
+`Monitors` and `Providers`. What the sources establish and what they do not:
+- Windows 95/98/Me use `HKLM\System\CurrentControlSet\Control\Print\Printers` (value `Default` names the default printer):
+  Microsoft Knowledge Base Q143274 ("Retrieve Printer Name from Windows 95/98/Me Registry in VB",
+  `GetCurrPrinter = RegGetString$(HKEY_CURRENT_CONFIG, "System\CurrentControlSet\Control\Print\Printers", "Default")`) and
+  MSDN Technical Article "Tip 146: Retrieving the Printer Name from the Windows 95 Registry" (31 Aug 1995).
+- The `Windows 4.0` environment name and driver version 0 for Windows 95/98/Me: [MS-RPRN] 2.2.1.5.2 DRIVER_INFO_3 (driver
+  version 0x00000000 is the Windows 95, Windows 98 and Windows Millennium Edition driver); Wine 10.0 `dlls/localspl`
+  environment table. The `Environments\Windows 4.0\Drivers\<name>` key with the value names Configuration File, Data
+  File, Driver, Datatype, Dependent Files, Help File, Monitor, Version: Wine `documentation/psdrv.reg` at tag
+  `wine-20000716` (a Windows 4.0 sample), and the printer key's Name, Port, Print Processor, Printer Driver, Attributes,
+  Priority, Status, Default Devmode from the same file and from Microsoft KB Q102966 "Registry Entries for Printing"
+  (the NT-era description of the per-printer key, Share Name included).
+- Not established by any source this project can cite: a Windows 98 export of these keys. The Windows 98 Resource Kit text
+  (build/rskt) has no `Control\Print` path; Microsoft TechNet's "Windows 95 Printing and Fonts: The Basics"
+  (cc751102) says only that "all information about an installed printer is stored in the Registry"; "Point and Print Setup
+  for Windows 95 Printers" (cc768076) names the PRINTER$ share and the NetWare bindery but no key. The `Services\Class\Printer\<nnnn>`
+  hardware-class key a Windows 9x client also keeps is therefore **not** written, and `Start Time`/`StartTime` (Wine's
+  2000 sample spells it with a space, NT without) stays the NT spelling. The owner's period export (Owner material 1) closes
+  both; until then the record is the one of the lead's decision.
+- `pp_reg_driver` now writes `...\Environments\Windows 4.0\Drivers\<model>` (constant `PP_REG_DRIVERS`);
+  `PP_REG_MONITORS` and `PP_REG_PROVIDERS` name the other two keys. The broker never creates a monitor or a provider
+  (user-security-kernel.md), so they are names for refusal tests and for the registry adapter's path allowlist.
+
+**Root store (decision 3), error mapping (decision 4).** Unchanged list (Mozilla NSS 3.4 and the two Microsoft roots).
+The broker's errno values are translated at the API boundary by `pp_win32_error` (pointprint_client.h), the table the
+Windows-facing callers (winspool AddPrinterDriver/AddPrinterConnection, the Add Printer wizard's text) use:
+
+| Broker result | errno | Win32 error | Why |
+| --- | --- | --- | --- |
+| Guest, no or foreign consent, protected store | EACCES | 5 ERROR_ACCESS_DENIED | |
+| Driver Signing policy 2 (Block) | EPERM | 5 ERROR_ACCESS_DENIED | a refusal by policy; no more specific documented code fits |
+| Policy 1 needs the user's Continue | EAGAIN | 1237 ERROR_RETRY | the wizard asks; an API caller retries with consent |
+| Replacing a driver other printers use | EBUSY | 3001 ERROR_PRINTER_DRIVER_IN_USE | Windows' own code |
+| Package, consent or installed state no longer matches | ESTALE | 13 ERROR_INVALID_DATA | |
+| Printer already exists | EEXIST | 1802 ERROR_PRINTER_ALREADY_EXISTS | Windows' own code |
+| No broker running | ESRCH | 1722 RPC_S_SERVER_UNAVAILABLE | the spooler service is unreachable |
+| Bad parameter, name too long, no memory, disk full, timeout, cancel, not implemented | EINVAL, ENAMETOOLONG, ENOMEM, ENOSPC, ETIMEDOUT, ECANCELED, ENOSYS | 87, 206, 14, 112, 1460, 1223, 120 | |
+| Anything else | | 31 ERROR_GEN_FAILURE | |
+
+Codes are from Microsoft's "System Error Codes" pages and Wine 10.0 `include/winerror.h`. The block case maps to
+ERROR_ACCESS_DENIED because I found no documented Windows code for "driver signing policy refused the install" that
+spooler clients receive (ERROR_PRINTER_DRIVER_BLOCKED, 3014, means a driver known to be unreliable): decision for the lead
+if a different code is wanted. The Win32 winspool entry points that would call it (AddPrinterDriver, AddPrinterConnection
+to an external driver) are not connected to the broker yet.
+
+**The broker channel.** Kernel: role `CIUKI_SECURITY_ROLE_PRINT` = 10, service `CIUKI_SECURITY_SERVICE_PRINT` = 8, call
+101 operation `CIUKI_SECURITY_PRINT_CONSENT` = 25 (the highest numbers on main are role 9, service 7, operation 24; no syscall
+or message number added), record `struct ciuki_security_print_consent` (256 bytes) and its table in
+`src/kernel/include/ciuki/print_consent.h`; rules in user-security-kernel.md "Point and Print broker channel". Service
+`apps/printbroker` (`main.c`, `server.c`, `registry_w32r.c`, `build_printbroker.py`): a CSC1 loop over the accounts
+`kernel_sys` seam like the registry broker's (accept, whole requests only, 5 s stream deadline, one reply), the request
+handling `pointprint_service.[ch]`, the registry effects through the registry broker's Win32 protocol (W32R CREATE, SET,
+DELETE_KEY and QUERY over `reg_remote_win32`, strings as UTF-16LE, only the driver key may be written or removed, the
+Driver Signing `Policy` is read). Client `pointprint_client.[ch]` over the logon CSC1 client (`lgn_client_*`, wire in
+`pointprint_wire.h`): COMMIT, FINISH, REMOVE. The sequence of one installation:
+1. The wizard's final confirmation calls GRANT (kernel consent for this user, queue and manifest digest).
+2. The client writes the verified package snapshot into a fresh sealed `pp-<nonce>` directory of its own profile Temp
+   (`ppc_restage`) and sends COMMIT (the request carries the install choices and the metadata proposal, never a subject).
+3. The broker asks the kernel for the link's peer and the consent (CHECK, not consuming; the answer carries the profile path),
+   refuses a stage outside that profile (`pps_stage_allowed`), reads `manifest.pp`, requires its digest to be the consented
+   one, snapshots the files into its own package (hashed against the manifest chain) and runs the checked commit sequence
+   (`pp_broker_commit` with `defer_printer`): signature policy, Keep/Replace, publication, journal PUBLISHED, driver key,
+   journal DRIVER_REGISTERED. The reply says `pending`, or carries the refusal and the verdict (a refusal travels in the
+   reply body; the CSC1 frame status is for malformed requests only).
+4. The user's own process creates the printer (`cp_add_printer`, default, capture, the binding line in
+   `<queue>/pointprint.bind`) and sends FINISH. On success the broker journals PRINTER_CREATED, records the reference
+   (uid, generation, printer name) and spends the consent; on a creation error it removes the driver key this call wrote
+   (a replaced or kept key stays) and the client returns that error. A client that vanishes between 3 and 4 leaves the
+   driver key and the generation (a complete published generation), no reference, a journal ending at DRIVER_REGISTERED.
+5. REMOVE releases a printer's reference (its owner, or an administrator); in-use counts come from the references, so a
+   driver other printers use can never be replaced (`EBUSY`).
+
+The core change that makes step 4 possible is `defer_printer`/`pp_broker_finish` in `pointprint_broker.[ch]`; under KEEP
+the pending generation is the installed one. `pp_install_commit` treats the callback's `-EAGAIN` (the signature warning,
+nothing applied) as "stay READY": the Printers app shows "Continue / Cancel" with the verdict, sets the acknowledgement and
+asks again; `EPERM`, `EBUSY`, `EACCES`, `ESRCH` have their own text (Italian catalog complete, `l10n.py check`).
+
+**NetWare queue jobs.** `pp_ncp_create_job`, `pp_ncp_parse_create_job`, `pp_ncp_close_job` (`pointprint_ncp.[ch]`): subfunction
+121 "Create Queue Job And File" (request: length word 285, subfunction, queue ID big-endian, the 280-byte NetWare 3.11+ job
+structure; reply: the first 78 bytes) and 127 "Close File And Start Queue Job" (length word 9, queue ID big-endian, job number
+little-endian). Sources: Ralf Brown's Interrupt List, Int 21/AX=F217h/SF=79h and Table 02210 (the 280-byte structure and the
+reply fields to offset 0x4E; it does not cover 127); ncpfs 2.2.6-9 `lib/queue.c` and `include/ncp/ncp.h` as fetched from
+`sources.debian.org/data/main/n/ncpfs/2.2.6-9/` (the same layout, `ncp_add_dword_hl` for the queue ID, `ncp_add_dword_lh` and
+`DVAL_LH` for the job number, 78 reply bytes). The Micro Focus NCP reference and Wireshark's `ncp2222.py` were unreachable
+(HTTP 403, a bot check), so the byte order of the other multi-byte fields is **not verified**: the encoder writes only values
+where order cannot matter (target server `FFFFFFFF`, execution time `FFFFFFFFFFFF`, type 0, flags 0, zero station, task
+and object fields) and the reply decoder returns every other multi-byte field raw. Still missing for P3: the printer
+property schema, the file-write calls that send the job bytes with the returned handle, and the IPX/NCP transport.
+
+**Package build.** `apps/printbroker/build_printbroker.py` is registered in `apps/build_apps.py` and `scripts/build_image.py`
+(`/system/services/` is already in the SFC set). The link of its sources with `ciuki-cc -lreg` has no unresolved symbol
+(verified with a shadow of this tree's `abi.h`, the installed SDK predating the new numbers).
+
+**What the host tests cover** (`test_pointprint.py`: `test_broker_channel`, `test_broker_core`, `test_netware_ncp_codec`,
+the credentials suite `fx-pointprint c17 H01`, the Printers UI suite): P1/P2 install through the real client, loop,
+service, core, store and registry adapter over an authored kernel; P5 tampered byte and forged metadata; signature policy
+read from the registry; P6 failure after registration, abandoned commit, Keep/Replace/in-use/release/replace, startup
+recovery; P8 Guest, missing, foreign, wrong-queue and wrong-digest consent, stage outside the profile, logoff, registry
+refusal and half-written key, the registry write allowlist; the kernel consent table (grantor, subject, expiry, bound,
+session end). **They do not cover** a real kernel boot of the role (QEMU/hardware), the SYSTEM process's view of the
+user's profile path (the kernel's profile string is opened as given), or the registry broker accepting W32R from the
+SYSTEM role (the host peer decodes the wire as documented in `w32/server.h`).

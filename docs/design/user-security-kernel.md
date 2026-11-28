@@ -828,6 +828,39 @@ This amendment specifies the authorized path; the Point and Print report
 must distinguish its tested private components from a connected production
 broker and from end-to-end acceptance.
 
+#### Point and Print broker channel (fx-pointprint continuation 17, 2026-11-28)
+
+The broker of the exception above is now a kernel role and a service; implementation record and tests in
+[printing-point-and-print.md](printing-point-and-print.md), "Continuation 17".
+
+- **Role and service.** `CIUKI_SECURITY_ROLE_PRINT` (10) is a sealed SYSTEM role image, `/System/Services/printbroker`,
+  started by PID 1 beside the registry broker (absent image: the boot goes on without it, `ENOENT`). Service
+  `CIUKI_SECURITY_SERVICE_PRINT` (8) is served by that role only (`SERVICE_LISTEN` from any other process is `EPERM`);
+  any process of a live console session may connect (`EACCES` without a session). The authority is not the connection:
+  the broker takes the subject from the kernel-retained peer credential (`QUERY_PEER`) and refuses Guest, SYSTEM,
+  sessionless and non-interactive peers itself.
+- **Consent record.** Call 101 operation `CIUKI_SECURITY_PRINT_CONSENT` (25), `struct ciuki_security_print_consent`
+  (256 bytes). `GRANT` by a live interactive Standard or Administrator session process (never SYSTEM, never Guest:
+  `EACCES`) records the user's confirmation for one queue and one manifest digest, bound by the kernel to the
+  caller's uid, session and session generation; it expires after ten minutes and with the session, is replaced by a
+  later GRANT of the same target and the table holds sixteen. `REVOKE` by the grantor only. `CHECK` only by the live
+  SYSTEM process with role PRINT, for the peer of one of its accepted links (`endpoint_fd`): the record must belong
+  to that peer and name the same target and digest (`EACCES`), must not be expired or of a session no longer live
+  (`ESTALE`, and the record is dropped), `ENOENT` for no such ticket; with `CIUKI_PRINT_CONSENT_CONSUME` a successful
+  CHECK spends it. A successful CHECK returns the peer's committed profile path, the only location the broker reads a
+  staged package from. The record is not a secret and not a capability: a ticket is useless to any other subject,
+  queue or digest. Windows XP's consent is policy, not an isolation boundary (a program of the same user can press
+  the same button); what the record guarantees is that the SYSTEM install can be reached only for a manifest the
+  user's session confirmed, and that nothing else of that session's authority is lent.
+- **What the broker does as SYSTEM.** Re-opens the staging directory itself, under the consenting user's own profile
+  Temp and nowhere else (canonical `pp-<32 hex>` attempt directory below the kernel-reported profile path), hashes
+  every byte into its own snapshot against the manifest chain bound to the consented digest, applies the
+  signature policy it reads from the registry, publishes into `/System/PrintDrivers/store` and writes exactly one
+  registry key, `Environments\Windows 4.0\Drivers\<model>`, through the registry broker. It writes no printer, no
+  default and no capture: the user's own process creates the printer in its own profile between the broker's two
+  replies, and the broker keeps the journal and the reference table in `/System/Security/PrintDrivers` (SYSTEM only).
+  It runs no vendor code.
+
 ## Devices, administration and authority migration
 
 No identity gains direct port I/O, MMIO, physical memory mapping, arbitrary

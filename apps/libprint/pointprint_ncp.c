@@ -144,3 +144,44 @@ int pp_ncp_read_value(const struct pp_ncp_ops *ops, uint16_t type, const char *n
     }
     return -E2BIG;
 }
+/* ---- queue job calls: 121 and 127 ---- */
+static void put32lh(struct w *w, uint32_t v) { put8(w, v); put8(w, v >> 8); put8(w, v >> 16); put8(w, v >> 24); }
+static uint32_t get32lh(const uint8_t *p) { return p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24; }
+int pp_ncp_create_job(uint8_t *out, size_t cap, uint32_t queue_id, const struct pp_ncp_job *job)
+{
+    if (!out || !job || !queue_id) return -EINVAL;
+    const char *end = memchr(job->description, 0, sizeof(job->description));
+    if (!end) return -EINVAL;
+    for (const char *c = job->description; c < end; c++) if ((unsigned char)*c < 32 || (unsigned char)*c >= 127) return -EINVAL;
+    struct w w; start(&w, out, cap, PP_NCP_SUB_CREATE_JOB);
+    put32hl(&w, queue_id);
+    /* the 280-byte job structure: in-use word and the two list links (0..9), client station/task/object ID (0x0A..0x15),
+     * target server (0x16), target execution time (0x1A), entry time (0x20), job number (0x26), type, position,
+     * control flags, file name (0x30), file handle, server station/task/object (0x3E..0x4D), description, record */
+    for (unsigned i = 0; i < 0x16; i++) put8(&w, 0);
+    for (unsigned i = 0; i < 4; i++) put8(&w, 0xff);      /* target server: any */
+    for (unsigned i = 0; i < 6; i++) put8(&w, 0xff);      /* execution time: first opportunity */
+    for (unsigned i = 0; i < 0x4e - 0x20; i++) put8(&w, 0); /* entry time ... server object ID: the queue manager sets them */
+    for (unsigned i = 0; i < PP_NCP_JOB_DESCRIPTION; i++) put8(&w, i <= (unsigned)(end - job->description) ? (unsigned char)job->description[i] : 0);
+    for (unsigned i = 0; i < PP_NCP_CLIENT_RECORD; i++) put8(&w, job->client_record[i]);
+    return w.e ? w.e : (w.n == 2 + 1 + 4 + PP_NCP_JOB_ENTRY ? finish(&w) : -EPROTO);
+}
+int pp_ncp_parse_create_job(const uint8_t *r, size_t n, struct pp_ncp_job_reply *out)
+{
+    if (!r || !out) return -EINVAL;
+    memset(out, 0, sizeof(*out));
+    if (n < PP_NCP_JOB_REPLY) return -EMSGSIZE;
+    out->job_number = get32lh(r + 0x26);
+    memcpy(out->entry_time, r + 0x20, 6); memcpy(out->position_raw, r + 0x2c, 2); memcpy(out->flags_raw, r + 0x2e, 2);
+    if (!memchr(r + 0x30, 0, 14)) { memset(out, 0, sizeof(*out)); return -EPROTO; }
+    memcpy(out->file_name, r + 0x30, 14); memcpy(out->file_handle_raw, r + 0x3e, 4); memcpy(out->server_station_raw, r + 0x42, 4);
+    if (!out->job_number) { memset(out, 0, sizeof(*out)); return -EPROTO; }
+    return 0;
+}
+int pp_ncp_close_job(uint8_t *out, size_t cap, uint32_t queue_id, uint32_t job_number)
+{
+    if (!out || !queue_id || !job_number) return -EINVAL;
+    struct w w; start(&w, out, cap, PP_NCP_SUB_CLOSE_JOB);
+    put32hl(&w, queue_id); put32lh(&w, job_number);
+    return finish(&w);
+}

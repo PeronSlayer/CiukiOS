@@ -107,6 +107,54 @@ def ncp_cases(test, binary):
     test.assertEqual(rep('seg', seg), f'0 {bytes(range(128)).hex()} 1 64'); cases += 1
     test.assertTrue(rep('seg', seg[:129]).startswith(f'{-errno.EMSGSIZE} ')); cases += 1
 
+    # Queue job calls (subfunctions 121 and 127). Layouts: Ralf Brown's Interrupt List (Int 21/AX=F217h/SF=79h, Table 02210
+    # NetWare v3.11+ job structure, 280 bytes) and ncpfs 2.2.6 lib/queue.c (queue id hi-lo, job number lo-hi, 78-byte reply).
+    def job_create(queue, desc, record=b''):
+        out = run_binary(binary, 'job', 'create', queue, desc if desc else '', record.ljust(152, b'\0').hex())
+        test.assertEqual(out.returncode, 0, out.stderr)
+        n, _, data = out.stdout.strip().partition(' ')
+        return int(n), data
+
+    def oracle_create(queue, desc, record=b''):
+        entry = bytearray(280)
+        entry[0x16:0x1a] = b'\xff' * 4          # target server: any
+        entry[0x1a:0x20] = b'\xff' * 6          # execution time: first opportunity
+        entry[0x4e:0x4e + len(desc)] = desc.encode()
+        entry[0x80:0x80 + len(record)] = record
+        return body(121, struct.pack('>I', queue) + bytes(entry))
+    for queue in (1, 0x0100002a, 0xffffffff):
+        for desc, record in (('', b''), ('Test page', b''), ('D' * 49, bytes(range(152)))):
+            want = oracle_create(queue, desc, record)
+            test.assertEqual(len(want), 287)
+            test.assertEqual(job_create(queue, desc, record), (287, want.hex())); cases += 1
+    test.assertEqual(oracle_create(0x0100002a, 'Test page')[:9].hex(), '011d790100002a000000'[:18]); cases += 1   # length 285, subfunction 121, queue id
+    for args in ((0, 'x'), (1, 'bad\x01name')):
+        test.assertEqual(job_create(*args)[0], -errno.EINVAL, args); cases += 1
+    def job_close(queue, number):
+        out = run_binary(binary, 'job', 'close', queue, number, 'x', 'x')
+        test.assertEqual(out.returncode, 0, out.stderr)
+        n, _, data = out.stdout.strip().partition(' ')
+        return int(n), data
+    for queue, number in ((1, 1), (0x0100002a, 999), (0xffffffff, 0x01020304)):
+        want = body(127, struct.pack('>I', queue) + struct.pack('<I', number))
+        test.assertEqual(job_close(queue, number), (len(want), want.hex())); cases += 1
+    test.assertEqual(job_close(0x0100002a, 0x00000203)[1], '00097f0100002a' + '03020000'); cases += 1
+    test.assertEqual(job_close(0, 1)[0], -errno.EINVAL); test.assertEqual(job_close(1, 0)[0], -errno.EINVAL); cases += 2
+    reply = bytearray(78)
+    reply[0x20:0x26] = bytes([26, 11, 28, 10, 30, 0]); struct.pack_into('<I', reply, 0x26, 777); reply[0x2c:0x2e] = b'\x00\x01'
+    reply[0x2e:0x30] = b'\x00\x00'; reply[0x30:0x30 + 8] = b'Q0000777'; reply[0x3e:0x42] = bytes([9, 8, 7, 6]); reply[0x42:0x46] = bytes([1, 0, 0, 0])
+    def job_rep(data):
+        out = run_binary(binary, 'job', 'rep', data.hex(), 'x', 'x')
+        test.assertEqual(out.returncode, 0, out.stderr)
+        return out.stdout.strip()
+    test.assertEqual(job_rep(bytes(reply)), '0 777 1a0b1c0a1e00 0001 0000 Q0000777 09080706 01000000'); cases += 1
+    test.assertEqual(job_rep(bytes(reply) + b'tail').split(' ')[:2], ['0', '777']); cases += 1
+    test.assertTrue(job_rep(bytes(reply[:77])).startswith(f'{-errno.EMSGSIZE} ')); cases += 1
+    zero = bytearray(reply); zero[0x26:0x2a] = bytes(4)
+    test.assertTrue(job_rep(bytes(zero)).startswith(f'{-errno.EPROTO} ')); cases += 1
+    unterminated = bytearray(reply); unterminated[0x30:0x3e] = b'A' * 14
+    test.assertTrue(job_rep(bytes(unterminated)).startswith(f'{-errno.EPROTO} ')); cases += 1
+
     # Whole-value assembly.
     def value(t, name, prop, cap, replies, env=None):
         out = run_binary(binary, 'value', t, name, prop, cap, *[r.hex() for r in replies], env=env)

@@ -17,7 +17,8 @@
 #define PP_NCP_MAX_SEGMENTS 32u      /* bound on a reassembled value (4 KiB); NCP allows 255 */
 #define PP_NCP_BODY 320u             /* the largest request body */
 enum { PP_NCP_USER = 1, PP_NCP_GROUP = 2, PP_NCP_PQUEUE = 3, PP_NCP_FSERVER = 4, PP_NCP_PSERVER = 7, PP_NCP_WILD = 0xffff };
-enum { PP_NCP_SUB_GET_ID = 53, PP_NCP_SUB_SCAN_OBJECT = 55, PP_NCP_SUB_SCAN_PROPERTY = 60, PP_NCP_SUB_READ_PROPERTY = 61 };
+enum { PP_NCP_SUB_GET_ID = 53, PP_NCP_SUB_SCAN_OBJECT = 55, PP_NCP_SUB_SCAN_PROPERTY = 60, PP_NCP_SUB_READ_PROPERTY = 61,
+       PP_NCP_SUB_CREATE_JOB = 121, PP_NCP_SUB_CLOSE_JOB = 127 };
 
 /* Request bodies (the bytes after the NCP function code): big-endian subfunction length (the subfunction byte plus
  * the arguments), the subfunction byte, then the arguments. Names are length-prefixed (Pascal strings) of 1..47
@@ -48,6 +49,36 @@ int pp_ncp_parse_object_id(const uint8_t *reply, size_t n, struct pp_ncp_object 
 int pp_ncp_parse_scan_object(const uint8_t *reply, size_t n, struct pp_ncp_object *out);
 int pp_ncp_parse_scan_property(const uint8_t *reply, size_t n, struct pp_ncp_property *out);
 int pp_ncp_parse_segment(const uint8_t *reply, size_t n, struct pp_ncp_segment *out);
+
+/* Queue job calls (continuation 17): subfunction 121 "Create Queue Job And File" and 127 "Close File And Start Queue Job".
+ * Layouts: the NetWare 3.11+ queue job structure of 280 bytes (Ralf Brown's Interrupt List, Int 21/AX=F217h/SF=79h and
+ * its Table 02210; ncpfs 2.2.6 include/ncp/ncp.h struct nw_queue_job_entry, lib/queue.c). Request 121: length word 285,
+ * subfunction 121, queue ID (big-endian, ncpfs ncp_add_dword_hl), the 280-byte entry; reply: its first 78 bytes (ncpfs
+ * ncp_reply_queue_job copies 78). Request 127: length word 9, subfunction 127, queue ID (big-endian), job number
+ * (little-endian: ncpfs ncp_add_dword_lh, and ncp_queue_job_2_out reads it with DVAL_LH). Only values whose byte order
+ * the sources leave open are kept at values where order is irrelevant (target server 0xFFFFFFFF, execution time
+ * 0xFFFFFFFFFFFF "first opportunity", job type 0, control flags 0, zeroed station/task/object fields the server
+ * fills); every other multi-byte reply field is returned raw. */
+#define PP_NCP_JOB_ENTRY 280u
+#define PP_NCP_JOB_REPLY 78u
+#define PP_NCP_JOB_DESCRIPTION 50u   /* ASCIZ, at most 49 characters */
+#define PP_NCP_CLIENT_RECORD 152u    /* opaque client record area (the print job record of the client) */
+struct pp_ncp_job {
+    char description[PP_NCP_JOB_DESCRIPTION];   /* printable ASCII, NUL terminated, may be empty */
+    uint8_t client_record[PP_NCP_CLIENT_RECORD];
+};
+struct pp_ncp_job_reply {
+    uint32_t job_number;                        /* offset 0x26, little-endian (ncpfs DVAL_LH): the id for subfunction 127 */
+    uint8_t entry_time[6];                      /* 0x20, set by the queue manager */
+    uint8_t position_raw[2], flags_raw[2];      /* 0x2C, 0x2E: byte order not verified, raw */
+    char file_name[14];                         /* 0x30, ASCIZ */
+    uint8_t file_handle_raw[4];                 /* 0x3E, the 4-byte handle ncpfs converts to a 6-byte NetWare file handle: raw */
+    uint8_t server_station_raw[4];              /* 0x42 */
+};
+/* Return the body length, or -EINVAL (queue id 0, description not printable) / -ENOSPC. */
+int pp_ncp_create_job(uint8_t *out, size_t cap, uint32_t queue_id, const struct pp_ncp_job *job);
+int pp_ncp_parse_create_job(const uint8_t *reply, size_t n, struct pp_ncp_job_reply *out);   /* -EMSGSIZE under 78, -EPROTO job number 0 */
+int pp_ncp_close_job(uint8_t *out, size_t cap, uint32_t queue_id, uint32_t job_number);
 
 struct pp_ncp_ops {
     void *ctx;

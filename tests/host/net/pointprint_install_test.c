@@ -131,6 +131,10 @@ int main(int argc, char **argv)
     assert(pp_install_commit(i, longname, 0, 0, &result) == -EINVAL);
     assert(pp_install_commit(i, "Laser", 2, 0, &result) == -EINVAL && pp_install_commit(i, "Laser", 0, 4, &result) == -EINVAL);
     assert(!broker.commits); state(i, PP_INSTALL_READY);
+    /* The signature warning (-EAGAIN) applied nothing: the installation stays READY and the commit is asked again. */
+    broker.commit_error = -EAGAIN;
+    assert(pp_install_commit(i, "Laser on SERVER", 1, 2, &result) == -EAGAIN && broker.commits == 1 && !result.printer_index);
+    state(i, PP_INSTALL_READY); broker.commit_error = 0; broker.commits = 0;
     assert(!pp_install_commit(i, "Laser on SERVER", 1, 2, &result) && result.printer_index == 3 && !result.replaced);
     assert(broker.commits == 1 && !strcmp(broker.last.printer_name, "Laser on SERVER") && broker.last.make_default == 1 &&
            broker.last.capture == 2 && broker.last.existing == PP_EXISTING_NONE && broker.last.consent_ticket == 11 &&

@@ -185,6 +185,9 @@ int pp_install_commit(struct pp_install *c, const char *name, unsigned make_defa
     c->working = 1;
     e = c->ops.commit(c->ops.ctx, &c->request, &result);
     c->working = 0;
+    /* -EAGAIN: the broker refused nothing but asks for the user's Continue on the signature warning. Nothing was
+     * applied, so the installation stays READY and the same commit is asked again once the user answered. */
+    if (e == -EAGAIN) { memset(out, 0, sizeof(*out)); return e; }
     if (e < 0) { c->view.state = e == -ECANCELED ? PP_INSTALL_CANCELLED : PP_INSTALL_FAILED; memset(out, 0, sizeof(*out)); return e; }
     /* A positive callback value is a protocol error, never a half success. */
     if (e > 0) { c->view.state = PP_INSTALL_FAILED; return -EPROTO; }

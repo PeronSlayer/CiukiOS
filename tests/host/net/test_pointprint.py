@@ -155,6 +155,21 @@ class PointPrintTests(unittest.TestCase):
         print('COMMAND:', ' '.join(command), flush=True)
         subprocess.run(command, check=True)
 
+        cls.channel_binary = OUT / 'pointprint-channel-test'
+        sources = ['tests/host/net/pointprint_channel_test.c', 'apps/printbroker/server.c', 'apps/printbroker/registry_w32r.c',
+                   'apps/libprint/pointprint_service.c', 'apps/libprint/pointprint_client.c', 'apps/logon/logon_proto.c',
+                   'apps/libprint/pointprint_broker.c', 'apps/libprint/pointprint_install.c',
+                   'apps/libprint/pointprint_registry.c', 'apps/libprint/pointprint_roots.c',
+                   'apps/libprint/pointprint_trust.c', 'apps/libprint/pointprint_store.c', 'apps/libprint/pointprint_stage.c',
+                   'apps/libprint/pointprint_package.c', 'apps/libprint/pointprint_package_stage.c',
+                   'apps/libprint/pointprint_binary.c', 'apps/libprint/pointprint.c', 'sdk/pe/pe.c', 'sdk/win16/ne/ne.c',
+                   'src/kernel/lib/sha256.c']
+        command = ['clang', *cls.flags, '-Wno-unused-parameter', '-Wno-sign-compare', '-Wno-implicit-fallthrough', '-Wno-macro-redefined',   # abi.h's _SC_* beside glibc's unistd.h
+                   '-I', str(bear / 'inc'), '-I', str(bear / 'src'), '-I', str(ROOT / 'apps/logon'), '-I', str(ROOT / 'apps/libprint'),
+                   *(str(ROOT / source) for source in sources), *map(str, bear_sources), '-o', str(cls.channel_binary)]
+        print('COMMAND:', ' '.join(command), flush=True)
+        subprocess.run(command, check=True)
+
         cls.ncp_binary = OUT / 'pointprint-ncp-test'
         sources = ['tests/host/net/pointprint_ncp_test.c', 'apps/libprint/pointprint_ncp.c']
         command = ['clang', *cls.flags, *(str(ROOT / source) for source in sources), '-o', str(cls.ncp_binary)]
@@ -628,7 +643,21 @@ class PointPrintTests(unittest.TestCase):
             work = Path(scratch) / 'work'
             work.mkdir()
             result = subprocess.run([str(self.broker_binary), str(driver), str(work)], capture_output=True, text=True)
-            self.assertEqual((result.returncode, result.stdout), (0, 'PASS P6 broker core\n'), result.stderr)
+            self.assertEqual((result.returncode, result.stdout), (0, 'PASS P6 deferred printer\nPASS P6 broker core\n'), result.stderr)
+
+    def test_broker_channel(self):
+        """Continuation 17: client, SYSTEM service loop, commit core, store and W32R registry adapter end to end."""
+        import runpy
+        import tempfile
+        ne = runpy.run_path(str(ROOT / 'tests/host/net/pointprint_binary_cases.py'))['ne']()
+        OUT.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix='channel-', dir=OUT) as scratch:
+            driver = Path(scratch) / 'driver.drv'
+            driver.write_bytes(bytes(ne))
+            result = subprocess.run([str(self.channel_binary), str(driver)], capture_output=True, text=True)
+            print(result.stdout, end='')
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertIn('PASS P1/P2/P6/P8 broker channel', result.stdout)
 
     def test_period_trust_roots(self):
         from pointprint_trust_cases import root_cases

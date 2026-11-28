@@ -268,6 +268,27 @@ msgid "A driver for %s is already installed on this computer. Replacing it can a
 msgstr "Un driver per %s è già installato in questo computer. Sostituirlo può influire sulle altre stampanti che lo usano."
 
 #: apps/printers/main.c
+msgid "Continue"
+msgstr "Continua"
+
+#: apps/printers/main.c
+msgid "The digital signature of the driver software is not valid."
+msgstr "La firma digitale del software del driver non è valida."
+
+#: apps/printers/main.c
+msgid "The digital signature of the driver software could not be verified."
+msgstr "Impossibile verificare la firma digitale del software del driver."
+
+#: apps/printers/main.c
+msgid "The driver software has not been digitally signed."
+msgstr "Il software del driver non è firmato digitalmente."
+
+#: apps/printers/main.c
+#, c-format
+msgid "%s Installing it can make this computer unstable. Do you want to continue the installation?"
+msgstr "%s L'installazione può rendere instabile il computer. Continuare l'installazione?"
+
+#: apps/printers/main.c
 #, c-format
 msgid "Cannot check the installed printer drivers: %s. No printer was added."
 msgstr "Impossibile controllare i driver di stampante installati: %s. Nessuna stampante aggiunta."
@@ -275,6 +296,22 @@ msgstr "Impossibile controllare i driver di stampante installati: %s. Nessuna st
 #: apps/printers/main.c
 msgid "Installing a printer driver from a server is not available on this system yet. No printer was added."
 msgstr "L'installazione di un driver di stampante da un server non è ancora disponibile in questo sistema. Nessuna stampante aggiunta."
+
+#: apps/printers/main.c
+msgid "The driver software is not digitally signed by a publisher this computer trusts, and the system policy does not allow installing it. No printer was added."
+msgstr "Il software del driver non è firmato digitalmente da un autore attendibile per il computer e i criteri di sistema non ne consentono l'installazione. Nessuna stampante è stata aggiunta."
+
+#: apps/printers/main.c
+msgid "The installed driver is used by other printers. Remove them or keep the existing driver. No printer was added."
+msgstr "Il driver installato è utilizzato da altre stampanti. Rimuoverle oppure mantenere il driver esistente. Nessuna stampante è stata aggiunta."
+
+#: apps/printers/main.c
+msgid "You do not have permission to install printer drivers. No printer was added."
+msgstr "Non si dispone dell'autorizzazione per installare i driver di stampa. Nessuna stampante è stata aggiunta."
+
+#: apps/printers/main.c
+msgid "The printer driver installation service is not running. No printer was added."
+msgstr "Il servizio di installazione dei driver di stampa non è in esecuzione. Nessuna stampante è stata aggiunta."
 
 #: apps/printers/main.c
 msgid "The printer was installed. Do you want to print a test page?"
@@ -302,10 +339,6 @@ msgstr "Impossibile leggere i file del driver da %s: %s. Inserire il supporto ri
 #, c-format
 msgid "Cannot set up the network printer: %s. No printer was added."
 msgstr "Impossibile installare la stampante di rete: %s. Nessuna stampante è stata aggiunta."
-
-#: apps/printers/main.c
-msgid "Continue"
-msgstr "Continua"
 
 #: apps/printers/main.c
 #, c-format
