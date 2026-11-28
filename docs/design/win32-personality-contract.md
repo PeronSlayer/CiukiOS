@@ -4808,6 +4808,65 @@ thread that captures while another thread's window is focused is accepted and
 its state is released at the next activation (Windows would keep that capture
 dormant in the background thread input).
 
+### Round 3 (2026-11-28): one pointer state per thread input, WM_ACTIVATEAPP and the lease follow the thread
+
+Decisions of the lead: (1) the pointer state is kept per thread input; a
+SetCapture from a thread whose input is not the foreground one is accepted and
+stays dormant until that input is the foreground one; (2) WM_ACTIVATEAPP and the
+DirectDraw lease "same application" check follow Wine's `set_active_window`.
+Sources re-read in the pinned Wine 10.0 tree (`build/external/wine-10.0`):
+
+| Wine 10.0 | What it does | CiukiOS |
+| --- | --- | --- |
+| `server/queue.c:3868 DECL_HANDLER(set_capture_window)` | stores the capture in `get_current_queue()->input`, the calling thread's input, whether or not that input is the foreground one; only a menu owner refuses it | the desktop accepts DESK_V3_POINTER from a window whose input is not the foreground one and keeps it in that client record (`v3_pointer`, `v3_clip`) |
+| `server/queue.c:1395 check_queue_input_window` | refuses (STATUS_ACCESS_DENIED) only a window of another thread input; never a background input | admission is "same thread input as the focus" or dormant; it is no longer refused (`desk_v3_receive`, `DESK_V3_POINTER`); SetCursorPos (WARP) keeps its focused-process admission |
+| `server/queue.c:1816-1842 find_hardware_message_window` | a mouse message uses `input_shm->capture` of the input it is processed for (the foreground input; the input of the window under the cursor otherwise) | the state is effective for the foreground input (`desk_pointer_wake` from `desk_focus`, and from an ATTACH); a press over a window of the holder's input activates it and wakes it. USER's `capture_for(root)` applies only the capture of that window's thread input |
+| `server/queue.c:650 set_foreground_input`, `:3815` | the clip is reset when the foreground input changes | a state woken for the new foreground input replaces the active one; the previous active state is released as in round 1 |
+| `dlls/win32u/input.c:1962-1985 set_active_window` | `old_thread = get_window_thread(previous)`, `new_thread = get_window_thread(hwnd)`; WM_ACTIVATEAPP(FALSE, new thread) to every top-level window of the old thread and WM_ACTIVATEAPP(TRUE, old thread) to those of the new one **only if `old_thread != new_thread`** | `desk_same_app_thread` (thread id, process fallback while the HWND report has not arrived) feeds DESK_V3_ACTIVATE's same-application word; USER keeps `app_active` per thread (`u32_thread`), so a window of another thread of the same process gets WM_ACTIVATEAPP as on Windows |
+| `dlls/wined3d/device.c:5599 device_process_message` | the DirectDraw/D3D device activates or deactivates its swap chains on WM_ACTIVATEAPP sent to its focus window; ddraw takes no other trigger | `lease_keeps_activation` (input.c): the lease survives an activation that stays in the holder window's thread and is revoked when it crosses to another thread; `c_lease_wanted` and `v3_revoke_keep_pointer` use the same thread rule |
+| `dlls/win32u/defwnd.c:2603` WM_CANCELMODE | a window that has the capture releases it on WM_CANCELMODE | unchanged (EnableWindow, windows.c) |
+
+Microsoft Learn SetCapture: "Only the foreground window can capture the mouse.
+When a background window attempts to do so, the window receives messages only
+for mouse events that occur when the cursor hot spot is within the visible
+portion of the window" (the call succeeds and returns the previous capture).
+
+Desktop (`apps/desktop/input.c`, `client.c`): `desk_pointer_input_foreground`,
+`desk_pointer_same_input`, `desk_pointer_wake`, `desk_same_app_thread`
+(declared in `desktop.h`; no ABI record, syscall or message number added). A
+request replaces the older state of the same thread input only: the other
+windows of that input are told `DESK_V3_POINTER_STATE` 0. A dormant state is
+woken by `desk_focus` (never while a modal window disables the holder, the
+power/logon gates or the switcher are up) and by an ATTACH that joins it to the
+foreground input; the clip is applied to the cursor at that moment.
+
+USER (`sdk/win32/user32/input.c`): `u32_thread.dormant_capture` and
+`u32_capture_of(thread)`: SetCapture from a thread whose input is not the
+foreground one (a foreground window of this process in a thread that does not
+share its input) sends the capture alone to the desktop, keeps the HWND dormant,
+returns the previous capture and is the thread's GetCapture / GetGUIThreadInfo /
+shared-input capture; `capture_wake` (called when that input is activated)
+makes it the live `u32_capture` and sends WM_CAPTURECHANGED to a capture the
+slot still held for the input that lost the foreground; ReleaseCapture, window
+destruction and a desktop drop (`u32_pointer_state_lost`) end a dormant capture
+(WM_CAPTURECHANGED on the drop). Without a known foreground window nothing is
+held back, as before.
+
+What changes where it was not before, and the tests that exercise it:
+
+- A lease is now revoked by an activation of a window of another thread of the
+  holder's process (before: kept, per process). Exercised by `hl_application_lease`,
+  `alt_tab_leaves_lease_holder`, `alttab_minimises_full_screen`,
+  `q3vid_lease_screen_test`, `lease_route_*`, `input_and_lease` (all windows of one
+  thread, all unchanged and green) and the new `deskfocus_round3`
+  (another thread revokes; same thread and attached threads keep). Whether the hl,
+  Quake III and Worms programs create all their windows from one thread is not verified on the guest (to confirm in the acceptance run).
+- A POINTER request from an unfocused window is now accepted (before: EPERM).
+
+Not modelled: the clip rectangle stored for a dormant state is computed from the
+window at request time and is not recomputed if the window moves before the
+state wakes (as for a kept state, round 1).
+
 ### Host evidence
 
 `docs/validation/fx-deskfocus.md`; implementer report

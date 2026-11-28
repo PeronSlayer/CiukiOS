@@ -70,3 +70,26 @@ on a same-program focus change and was updated to the new behaviour.
   ("fx-deskfocus round 2 USER").
 - Extra QEMU/acceptance cases: a program with a helper-thread window (activation of the helper window releases the
   capture; AttachThreadInput keeps it); Worms/Half-Life/Quake III as in the round 1 list (no thread change expected).
+
+## Round 3: dormant capture per thread input, WM_ACTIVATEAPP and lease per thread
+
+- `apps/desktop/input.c`: `desk_pointer_input_foreground`, `desk_pointer_same_input`, `desk_pointer_wake`
+  (called from `desk_focus` and after an ATTACH), `desk_same_app_thread` (DESK_V3_ACTIVATE's same-application word,
+  the "left application" pid, `c_lease_wanted`), `lease_keeps_activation` (the lease is kept when activation
+  stays in the holder window's thread). `client.c`: DESK_V3_POINTER from a window whose thread input is not the
+  foreground one is accepted and kept in the client record until its input is foreground; one state per thread
+  input; `v3_revoke_keep_pointer` follows the holder's thread input.
+- `sdk/win32/user32/input.c`, `internal.h`, `runtime.c`, `w32r4_ports.c`, `windows.c`: `u32_thread.dormant_capture`
+  and `app_active` (WM_ACTIVATEAPP per thread), `u32_capture_of`, `capture_wake`, `capture_for`.
+- Sources: Wine 10.0 `server/queue.c:3868`, `:1395`, `:1816-1842`, `:650`; `dlls/win32u/input.c:1962-1985`;
+  `dlls/wined3d/device.c:5599`; `defwnd.c:2603`; Microsoft Learn SetCapture. See the contract, Round 3.
+- Tests: `tests/host/desktop/v3_test.c deskfocus_round3` (dormant accepted; woken by activation and by a click;
+  one state per thread input; lease: another thread revokes, same thread and attached threads keep; WM_ACTIVATEAPP
+  word per thread) and `tests/host/win32/user32/user32_test.c` ("fx-deskfocus round 3 USER": dormant capture,
+  GetCapture, ReleaseCapture, desktop drop, WM_ACTIVATEAPP per thread).
+- Extra QEMU/acceptance cases: a program that calls SetCapture from a helper-thread window while the main window is
+  foreground (capture dormant, effective after the main thread's window is deactivated and the helper's activated;
+  GetCapture shows it only from that thread); a full-screen DirectDraw program with a second window created from
+  another thread (activating it now ends the exclusive mode, as on Windows); Worms, Half-Life, Quake III (their
+  thread layout is not verified on the guest; no change expected if each uses one thread).
+
