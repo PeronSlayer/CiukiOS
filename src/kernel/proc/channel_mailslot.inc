@@ -37,9 +37,6 @@ struct mailslot {
     struct kwait waiters; /* readers */
     struct channel *server;
     bool server_open;
-    /* fx-pollherd: the native poll entries of every end (server and
-     * clients); the key tells readers (POLLIN) from writers (POLLOUT). */
-    struct poll_head poll;
 };
 static struct mailslot *mailslots;
 static unsigned mailslot_count;
@@ -51,18 +48,13 @@ static void ms_message_free(struct ms_message *m)
 }
 static struct mailslot *mailslot_of(const struct desktop_description *d)
 { return d && d->kind == DESKTOP_CHANNEL && d->u.endpoint.channel ? d->u.endpoint.channel->mailslot : 0; }
-/* fx-pollherd: `events` as for npipe_changed: only this mailslot's native
- * polls scan again (before: net_fd_changed(0, 0), every poller). */
-static void mailslot_changed(struct mailslot *m, uint32_t events)
+static void mailslot_changed(struct mailslot *m)
 {
     kwait_wake_all(&m->waiters);
     if (m->server) channel_wake(m->server, 0);
-    uint32_t f = irq_save();
-    poll_wake(&m->poll, events);
-    irq_restore(f);
+    if (net_fd_changed) net_fd_changed(0, 0);
     if (w32_changed_wake) w32_changed_wake();
 }
-struct poll_head *mailslot_poll_head(struct desktop_description *d) { return &mailslot_of(d)->poll; }
 static struct mailslot *mailslot_lookup(const char *name, unsigned length)
 {
     for (struct mailslot *m = mailslots; m; m = m->next)
@@ -101,7 +93,7 @@ void mailslot_release(struct desktop_description *d)
         if (*at) { *at = m->next; mailslot_count--; }
         while (m->head) { struct ms_message *n = m->head->next; ms_message_free(m->head); m->head = n; }
         m->count = m->pages = 0; m->tail = 0;
-        mailslot_changed(m, 0);       /* writers: POLLERR | POLLHUP */
+        mailslot_changed(m);
     } else
         c->open[1] = false;
     security_subject_put(c->subjects[d->u.endpoint.side]);
@@ -249,7 +241,7 @@ static int mailslot_read(struct process *p, struct desktop_description *d, struc
             m->count--; m->pages -= msg->npages;
             a->result = msg->bytes;
             ms_message_free(msg);
-            mailslot_changed(m, POLLOUT); /* space for the writers */
+            mailslot_changed(m);
             return mailslot_end_op(o, 0);
         }
         if (!m->server_open) return mailslot_end_op(o, -EPIPE);
@@ -294,7 +286,7 @@ static int mailslot_write(struct process *p, struct desktop_description *d, stru
     if (m->tail) m->tail->next = msg; else m->head = msg;
     m->tail = msg; m->count++; m->pages += pages;
     a->result = a->bytes;
-    mailslot_changed(m, POLLIN);      /* the reader's message */
+    mailslot_changed(m);
     return mailslot_end_op(o, 0);
 }
 static int mailslot_info(struct desktop_description *d, struct ciuki_mailslot_args *a)
@@ -348,14 +340,14 @@ int mailslot_syscall(struct process *p, uint32_t address)
     case CIUKI_MAILSLOT_INFO: e = mailslot_info(d, &a); break;
     case CIUKI_MAILSLOT_SET_TIMEOUT:
         if (d->u.endpoint.side) e = -EINVAL;
-        else { mailslot_of(d)->timeout = a.timeout; mailslot_changed(mailslot_of(d), 0); e = 0; }
+        else { mailslot_of(d)->timeout = a.timeout; mailslot_changed(mailslot_of(d)); e = 0; }
         break;
     case CIUKI_MAILSLOT_CANCEL: {
         struct mailslot *m = mailslot_of(d);
         if (d->u.endpoint.side) { e = -EINVAL; break; }
         if (++m->cancel == 0) m->cancel = 1;
         a.cancel = m->cancel;
-        mailslot_changed(m, 0);
+        mailslot_changed(m);
         e = 0; break;
     }
     default: return -EINVAL;

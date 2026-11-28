@@ -25,7 +25,7 @@ static void receive(void *arg,const uint8_t *p,unsigned n,uint64_t now)
 {
     (void)ipx_set_framing(&stack,net_ipx_frame_type());
     (void)arg; if(now>stack.now)stack.now=now;
-    ipx_input(&stack,p,n); publish_network(); port->bridge.wire_framing=stack.framing; net_ipx_changed();
+    ipx_input(&stack,p,n); publish_network(); port->bridge.wire_framing=stack.framing; net_input_changed();
 }
 static void retire_idle(void)
 {
@@ -44,7 +44,7 @@ static void tick(void *arg,bool link,uint64_t now)
     bool changed=false;
     for(unsigned i=0;i<IPX_ENDPOINTS;i++)changed|=before[i]!=ipx_events(&stack,i);
     port->bridge.wire_framing=stack.framing; retire_idle();
-    if(changed)net_ipx_changed();
+    if(changed)net_input_changed();
 }
 static int acquire(bool create)
 {
@@ -55,7 +55,7 @@ static int acquire(bool create)
     net_ipx_port_start(p);
     (void)ipx_set_framing(&stack,net_ipx_frame_type()); import_network();return 0;
 }
-static void release(void) { net_bridge_port_release(port); net_ipx_changed(); }
+static void release(void) { net_bridge_port_release(port); net_input_changed(); }
 void net_ipx_port_start(struct net_bridge_port *p)
 {
     if (!p) return;

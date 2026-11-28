@@ -120,17 +120,12 @@ static void npipe_name_put(struct npipe_name *n)
     if (*at) *at = n->next;
     if (!n->waiting) kfree(n);
 }
-/* fx-pollherd: `events` are the poll events that may have become true on
- * this instance (ciuki/pollwait.h; 0: all, for a state change). Only the
- * native polls of this instance's two ends scan again; before, every
- * change called net_fd_changed(0, 0), every poller of the system. */
-static void npipe_changed(struct npipe *np, uint32_t events)
+static void npipe_changed(struct npipe *np)
 {
     channel_wake(np->channel, 0);
     channel_wake(np->channel, 1);
     if (np->name) kwait_wake_all(&np->name->waiters);
-    channel_poll(np->channel, 0, events);
-    channel_poll(np->channel, 1, events);
+    if (net_fd_changed) net_fd_changed(0, 0);
     if (w32_changed_wake) w32_changed_wake();
 }
 static struct npipe *npipe_of(const struct desktop_description *d)
@@ -172,7 +167,7 @@ void npipe_release(struct desktop_description *d)
         np->client_open = false; c->open[1] = false;
         if (np->state == CIUKI_NPIPE_CONNECTED) np->state = CIUKI_NPIPE_CLOSING;
     }
-    npipe_changed(np, 0);
+    npipe_changed(np);
     if (--np->refs) return;
     npipe_ring_free(&np->ring[0]);
     npipe_ring_free(&np->ring[1]);
@@ -302,7 +297,7 @@ static int npipe_open(struct process *p, struct ciuki_npipe_args *a)
         d->object.release(&d->object);        /* closes the connection again */
         return e;
     }
-    npipe_changed(np, 0);
+    npipe_changed(np);
     return 0;
 }
 
@@ -322,7 +317,7 @@ static void npipe_cleanup(void *arg)
         struct npipe_ring *r = o->ring;
         if (r->msg_count) r->msg[(r->msg_head + r->msg_count - 1) % CIUKI_NPIPE_MESSAGES_MAX] -= r->msg_open;
         r->msg_open = 0; r->writing = false;
-        npipe_changed(np, 0);
+        npipe_changed(np);
     }
     channel_cleanup(&o->op);
 }
@@ -422,7 +417,7 @@ static int npipe_read(struct process *p, struct desktop_description *d, struct c
         while (message && r->msg_count && !r->msg[r->msg_head] &&
                !(r->writing && r->msg_count == 1)) {
             r->msg_head = (r->msg_head + 1) % CIUKI_NPIPE_MESSAGES_MAX; r->msg_count--;
-            if (mread) { a->result = 0; a->message = 0; npipe_changed(np, POLLOUT); return npipe_end(o, 0); }
+            if (mread) { a->result = 0; a->message = 0; npipe_changed(np); return npipe_end(o, 0); }
         }
         if (message && mread && !w.want && r->msg_count) {
             a->result = 0; a->message = r->msg[r->msg_head];
@@ -448,7 +443,7 @@ static int npipe_read(struct process *p, struct desktop_description *d, struct c
             }
             a->result = n; a->message = mread ? left : 0;
             if (mread && left) a->state |= CIUKI_NPIPE_MORE;
-            npipe_changed(np, POLLOUT);   /* a read frees space for the writer */
+            npipe_changed(np);
             return npipe_end(o, 0);
         }
         if (state == CIUKI_NPIPE_CLOSING && !r->bytes && !r->msg_count) return npipe_end(o, -EPIPE);
@@ -512,7 +507,7 @@ static int npipe_write(struct process *p, struct desktop_description *d, struct 
             }
             r->bytes += n; done += n;
             if (o->streaming) r->msg_open -= n;
-            npipe_changed(np, POLLIN);    /* a write gives the reader data */
+            npipe_changed(np);
             if (done == a->bytes) {
                 if (o->streaming) { r->writing = false; o->streaming = false; }
                 a->result = done;
@@ -539,7 +534,7 @@ static int npipe_listen(struct process *p, struct desktop_description *d, struct
     if (np->state == CIUKI_NPIPE_CONNECTED) return -EISCONN;
     if (np->state == CIUKI_NPIPE_CLOSING) return -EPIPE;
     bool fresh = np->state == CIUKI_NPIPE_DISCONNECTED;
-    if (fresh) { np->state = CIUKI_NPIPE_LISTENING; npipe_changed(np, 0); }
+    if (fresh) { np->state = CIUKI_NPIPE_LISTENING; npipe_changed(np); }
     /* Nonblocking mode: success the first time after a disconnection (the
      * instance is available again), otherwise "listening". */
     if (npipe_nowait(np, d, a->mode)) return fresh && !(a->mode & CIUKI_NPIPE_NOWAIT) ? 0 : -EAGAIN;
@@ -571,7 +566,7 @@ static int npipe_disconnect(struct process *p, struct desktop_description *d)
     np->generation = ++npipe_generations ? npipe_generations : ++npipe_generations;
     np->channel->open[1] = false;
     np->cancel[1]++;
-    npipe_changed(np, 0);
+    npipe_changed(np);
     return 0;
 }
 
@@ -716,7 +711,7 @@ static int npipe_set_state(struct desktop_description *d, struct ciuki_npipe_arg
     if ((a->mode & CIUKI_NPIPE_READ_MESSAGE) && !(np->mode & CIUKI_NPIPE_MESSAGE)) return -EINVAL;
     if (side && d->maximum != np->generation) return -ENOTCONN;
     np->end_mode[side] = a->mode;
-    npipe_changed(np, 0);
+    npipe_changed(np);
     return 0;
 }
 
@@ -782,7 +777,7 @@ int npipe_syscall(struct process *p, uint32_t address)
         unsigned side = d->u.endpoint.side;
         if (++np->cancel[side] == 0) np->cancel[side] = 1;
         a.cancel = np->cancel[side];
-        npipe_changed(np, 0);
+        npipe_changed(np);
         e = 0; break;
     }
     default: return -EINVAL;

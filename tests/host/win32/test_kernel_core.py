@@ -128,26 +128,6 @@ class KernelCoreTests(unittest.TestCase):
                 self.assertIn(line, result.stdout)
             print(result.stdout, end='')
 
-    def test_pollherd_targeted_wakes(self):
-        # fx-pollherd: which native poll()/select() caller each kernel event makes
-        # runnable (every object class: channel, pipe, named pipe, mailslot,
-        # listening descriptor; production channel_poll_head and keyed poll
-        # entries) and the poller wakes per channel send of the desktop + Win32
-        # message storm (docs/validation/fx-pollherd.md).
-        expected = {
-            '--pollherd': ('PASS fx-pollherd classes:',),
-            '--pollherd-storm': ('fx-pollherd storm after: per channel send: pollers_made_runnable=0.429 '
-                                 'with_nothing_ready=0.000',
-                                 'PASS fx-pollherd storm:'),
-        }
-        for mode, lines in expected.items():
-            result = subprocess.run([str(self.program), mode], capture_output=True,
-                                    text=True, env=self.env, timeout=60)
-            self.assertEqual(result.returncode, 0, result.stdout+result.stderr)
-            for line in lines:
-                self.assertIn(line, result.stdout)
-            print(result.stdout, end='')
-
     def test_tray_session_services(self):
         for mode in ('--service-records', '--session-services'):
             result = subprocess.run([str(self.program), mode], capture_output=True,

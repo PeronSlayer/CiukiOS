@@ -27,15 +27,9 @@ void net_stack_driver_counters(unsigned, struct net_stack_counters *);
 void net_stack_watch(void);
 int net_stack_transmit(unsigned, const void *, unsigned);
 void net_stack_entropy(uint64_t);
-/* fx-pollherd: a descriptor of the process changed; only its polls of that
- * descriptor (CIUKI_OPEN_MAX: of any) scan again (lwip/sockets.c). */
 void net_fd_changed(struct process *, unsigned);
-/* The device class of native poll (input, mixer, media, session, /dev/net,
- * directory watches, IPX sockets), including IRQ producers: the class's
- * polls scan again, the walk deferred to the device worker. */
+/* Input publication, including IRQ producers: defer the poll waiter walk. */
 void net_input_changed(void);
-/* IPX endpoints: the device class and the adapter's blocking IPX calls. */
-void net_ipx_changed(void);
 uint32_t net_socket_count(void);
 void net_socket_snapshot(struct ciuki_net_socket_list *);
 int net_protocol_statistics(struct ciuki_net_statistics *);

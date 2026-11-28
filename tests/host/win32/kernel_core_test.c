@@ -2610,7 +2610,6 @@ static void test_win32_handover(void)
 #include "../security/win32_isolation_test.inc"
 #include "kernel_session_services_test.inc"
 #include "kernel_wake_test.inc"
-#include "kernel_pollherd_test.inc"
 #ifdef CIUKI_H11_IDENTITY /* sec-user-05: H11 identity facade over these kernel tokens */
 #include "../security/identity_kernel_test.inc"
 #endif
@@ -2644,15 +2643,6 @@ int main(int argc, char **argv)
         setvbuf(stdout,NULL,_IONBF,0);
         if(!strcmp(argv[1],"--w32wake"))test_w32wake_classes();else test_w32wake_storm();
         printf("fx-w32wake resources: pages=%u mappings=%u heap=%u\n",pages_used,g_user_mappings,heap_blocks);
-        CHECK(!pages_used&&!g_user_mappings&&heap_blocks==1);free(ram);return 0;
-    }
-    if(argc==2 && (!strcmp(argv[1],"--pollherd") || !strcmp(argv[1],"--pollherd-storm"))){
-        setvbuf(stdout,NULL,_IONBF,0);
-#ifndef POLLHERD_BASELINE
-        if(!strcmp(argv[1],"--pollherd"))test_pollherd_classes();else
-#endif
-        test_pollherd_storm();
-        printf("fx-pollherd resources: pages=%u mappings=%u heap=%u\n",pages_used,g_user_mappings,heap_blocks);
         CHECK(!pages_used&&!g_user_mappings&&heap_blocks==1);free(ram);return 0;
     }
     if(argc==2&&!strcmp(argv[1],"--security")){
