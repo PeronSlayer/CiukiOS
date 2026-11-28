@@ -564,7 +564,7 @@ unclassified entry: no string of this lane needs a class),
 Fail by design until the lead regenerates `apps/hwreport/log_schema.inc`:
 `scripts/gen_log_schema.py --check` and, with it,
 `tests/host/test_testerlogs.py` `test_schema_current` (its other eleven
-tests pass).
+tests pass). Regenerated in round 3 (below): both pass.
 
 ## Not covered on the host, round 2
 
@@ -577,3 +577,20 @@ tests pass).
   models of the latch for EMU10K1 and the DRM thread wake.
 - The registry probe on the real kernel: the lead's QEMU check (design 9.6,
   report R4).
+
+## Round 3 (2026-11-28): readers of `[irq] quarantined`
+
+No tracked tool parses the record. The one consumer it had was the tester
+bundle's privacy filter (`apps/hwreport/scrub.c`, an allow-list generated into
+`apps/hwreport/log_schema.inc`): with the schema of before this lane it removed
+`window=` and `mode=`, so `mode=poll` could not be told from `mode=masked`.
+Done: the schema regenerated; `scripts/test/irq_records.py` (`mode=poll` is a
+line disabled as Linux v6.12 `note_interrupt` does and its devices polled, not
+lost; `mode=masked` and a record without `mode=` are lost devices) with
+`tests/host/test_irq_records.py` (six tests, a mutant that counts poll as lost
+fails three, drift guard against `registry.c` and `registry.h`), in
+`scripts/test/host_kernel_tests.sh`; filter tests for the new records in
+`tests/host/test_testerlogs.py` (they fail on the old schema; the whole file
+passes, 14 tests); reading notes in `fx-irqstall.md`,
+`f1-71-shared-pci-interrupts.md` and `f0-40-reliability-audit.md`. Not
+reachable from here: the lead's untracked netlog/acceptance analysers.
