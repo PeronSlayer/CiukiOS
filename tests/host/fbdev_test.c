@@ -116,6 +116,8 @@ void task_sleep_ms(uint32_t ms) { CHECK(ms==1); g_ticks+=ms; if (sleep_hook) sle
 struct task *task_create_kernel(const char *name, void (*fn)(void *), void *arg, enum task_prio prio)
 {
     if (windowed_fixture && !strcmp(name, "display-window")) { CHECK(fn && !arg && prio == P_NORMAL && !locks); return fail_window_worker ? NULL : &window_worker; }
+    /* fx-r300 continuation 19: the shadow scanout's deferred-I/O task (fbdev_native_test.c). */
+    if (!strcmp(name, "display-scanout")) { CHECK(fn && !arg && prio == P_NORMAL && !locks); return &window_worker; }
     CHECK(!strcmp(name, "display-marker") && fn && !arg && prio == P_NORMAL && !locks);
     marker_worker_creates++;
     marker_worker.prio = prio;

@@ -390,6 +390,10 @@ class RealTree(unittest.TestCase):
                      "gameport_admit_borrowed", "fbdev_native_publish"):
             self.assertIsNotNone(ex[name]["retains"], name)
         self.assertEqual(ex["fbdev_native_publish"]["retains"], ("fbdev_native", "fbdev_native_withdraw"))
+        # fx-r300 continuation 19 (design f7-family-radeon-r300.md 21.30): the
+        # attached scanout's accelerator and the display's KMS provider record.
+        self.assertEqual(ex["fbdev_native_attach"]["retains"], ("fbdev_native", "fbdev_native_withdraw"))
+        self.assertEqual(ex["display_kms_register"]["retains"], ("display_kms", "display_kms_unregister"))
 
     def test_addin_schema_matches_the_loader_contract(self):
         root = self.res["schemas"][self.res["classes"][K.CLASS_VALUES["CKM_ADDIN"]]]

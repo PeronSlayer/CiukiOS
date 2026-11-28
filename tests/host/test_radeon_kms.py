@@ -441,7 +441,11 @@ def activation_ddx_object(hdir, common):
     # Continuation 18 (design 21.29): RADEON.CKM's display-owner accel_ops
     # (a kernel file, compiled with the kernel headers as the other radeon2d
     # files of this tier) and its fixture, on the activated server.
-    kernel_units = {ROOT / "src/kernel/drivers/video/radeon2d/kms_ddx.c", ROOT / "tests/host/radeon_kms_ddx_ops_test.c"}
+    kernel_units = {ROOT / "src/kernel/drivers/video/radeon2d/kms_ddx.c", ROOT / "tests/host/radeon_kms_ddx_ops_test.c",
+                    # Continuation 19 (design 21.30): RADEON.CKM's KMS scanout
+                    # worker and its fixture (display/fbdev service models).
+                    ROOT / "src/kernel/drivers/video/radeon2d/kms_worker.c",
+                    ROOT / "tests/host/radeon_kms_worker_test.c"}
     sources = [*ddx["sources"](kms=True), ROOT / "tests/host/radeon_kms_activation_test.c", *sorted(kernel_units)]
     folder = hdir / "activation"
     folder.mkdir(exist_ok=True)
@@ -486,10 +490,14 @@ def activation_ddx_object(hdir, common):
     whole.unlink()
     exported = sorted(line.split()[-1] for line in nm(combined, "-g", "--defined-only")
                       if len(line.split()) == 3 and not line.split()[-1].startswith("__"))
-    assert exported == ["rk_ddx_activation"], exported
+    assert exported == ["rk_ddx_activation", "rk_ddx_activation_worker"], exported
     undefined = {line.split()[-1] for line in nm(combined, "-u") if line.split()}
     module = sorted(n for n in undefined if n.startswith("radeon_kms_"))
-    assert all(n.startswith("radeon_kms_ddx_") for n in module), module
+    # The worker (continuation 19) also calls the provider (provider.c), the
+    # module's front state and the native front provider (kms_front.c), all
+    # RADEON.CKM objects of the same module.
+    allowed = ("radeon_kms_ddx_", "radeon_kms_provider_", "radeon_kms_front_live", "radeon_kms_native_front_access")
+    assert all(n.startswith(allowed) for n in module), module
     print(f"ATI KMS activation composition: {len(objects)} objects, no duplicate strong definitions, "
           f"one global entry, module imports {module}", flush=True)
     return combined

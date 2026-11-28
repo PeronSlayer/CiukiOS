@@ -57,7 +57,8 @@ class FbdevApertureTests(unittest.TestCase):
             definitions = subprocess.check_output(['llvm-nm', '--defined-only', '--extern-only', str(obj)], text=True)
             for name in ('fbdev_change_take_aperture', 'fbdev_aperture_quiesce', 'fbdev_aperture_restore',
                          'fbdev_native_publish', 'fbdev_native_snapshot', 'fbdev_native_access',
-                         'fbdev_native_withdraw', 'fbdev_native_references'):
+                         'fbdev_native_withdraw', 'fbdev_native_references',
+                         'fbdev_native_attach', 'fbdev_native_attached', 'fbdev_native_shadow_round'):
                 self.assertEqual(sum(line.split()[-1] == name for line in definitions.splitlines()), 1)
             subprocess.run(['llvm-size', str(obj)], check=True)
 

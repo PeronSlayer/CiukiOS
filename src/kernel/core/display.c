@@ -12,10 +12,20 @@
 #include <ciuki/bootlog.h>
 #include <ciuki/blackbox.h>
 #include <ciuki/display_driver.h>
+#include <ciuki/fbdev_native.h>   /* fx-r300 continuation 19: fbdev_native_attached */
 #include <ciuki/edid.h>
 #include <ciuki/vbe_timing.h>
 static uint32_t current_refresh,requested_refresh,previous_refresh;
 static void recovery_poll(void);
+/* fx-r300 continuation 19, P2 (design f7-family-radeon-r300.md 21.30). */
+static const struct display_kms_scanout *kms;
+static bool kms_attached;   /* the provider's front is the frame */
+static bool kms_returned;   /* handed back: the next commit is the provider's restore */
+static bool kms_latched;    /* DISPLAY_KMS_FAILURE_LIMIT failed hand-overs: off for the boot */
+static unsigned kms_failures, kms_handovers, kms_handbacks;
+static int change_begin_firmware(int (*begin)(void), bool mode_set);
+static int frame_commit(const struct fb_device *next);
+static void kms_poll(void);
 /* The actual BIOS clock need not equal the EDID request. Only the request
  * can be looked up again when a mode transaction must be restored. */
 static uint32_t current_refresh_request;
@@ -383,7 +393,7 @@ static int apply(uint16_t id, struct fb_device *out)
     const struct ciuki_boot_display_mode *m = listed(id);
     if (!m || m->width != out->width || m->height != out->height || m->bpp != out->bpp)
         return mode_failure(id,"mode-inventory",-EINVAL);
-    e=fbdev_change_commit(out);
+    e=frame_commit(out);
     if (!e) {current_refresh=rate;current_refresh_request=requested_refresh;fbdev_change_clear();} /* fx-q3vbe: the BIOS kept memory (D15) */
     return e ? mode_failure(id,"framebuffer-commit",e) : 0;
 }
@@ -423,7 +433,7 @@ int display_check_begin(uint16_t id)
     check_result = 0;
     int e = biosvm_video_prepare();
     if (e) return e;
-    e = fbdev_change_begin();
+    e = change_begin_firmware(fbdev_change_begin,true);
     if (e) return e;
     switching = true;
     check_display = true; /* includes restoration of a failed mode set */
@@ -486,7 +496,7 @@ int display_check_end(void)
     switching = true;
     irq_restore(flags);
     klog("[display] check_step=restore mode=%u",check_previous.mode_id);
-    int e = fbdev_change_begin();
+    int e = change_begin_firmware(fbdev_change_begin,true);
     if (!e) {
         e = check_restore();
         fbdev_change_end();
@@ -549,6 +559,7 @@ void display_watchdog_poll(void)
     if (display_present_active && display_present_active()) return;
     if (fullscreen_display) return;
     recovery_poll();
+    kms_poll();
     if (check_display) {
         if (deadline_passed(check_deadline)) {
             check_result = -ETIMEDOUT;
@@ -567,7 +578,7 @@ void display_watchdog_poll(void)
         else klog("[display] native_driver desktop_frame_timeout");
         awaiting_native_frame=false;
         awaiting_present_frame=false;
-    } else if (!fbdev_change_begin()) { restore(); fbdev_change_end(); }
+    } else if (!change_begin_firmware(fbdev_change_begin,true)) { restore(); fbdev_change_end(); }
     switching = false;
 }
 extern void w32_render3d_poll(void) __attribute__((weak));
@@ -641,7 +652,7 @@ static int display_set_impl(struct process *p, uint16_t id, bool delegated)
     const struct display_mode_provider *provider=present_provider;
     bool returning=provider!=0;
     if (returning && id!=present_previous.mode_id) return refuse(id,-EBUSY);
-    if (!returning && delegated && !requested_refresh) {
+    if (!returning && delegated && !requested_refresh && !kms_attached && !kms_returned) {
         int binding=display_driver_mode_bind(f,&provider);
         if (binding) return refuse(id,binding);
         /* fx-ddraw8b: an 8-bpp lease goes to a provider only through its own
@@ -679,7 +690,7 @@ static int display_set_impl(struct process *p, uint16_t id, bool delegated)
         return refuse(id,result);
     }
     if (grants_display_busy()) { switching = false; return refuse(id, -EBUSY); }
-    e = fbdev_change_begin();
+    e = change_begin_firmware(fbdev_change_begin,true);
     bool retry_prepare=delegated && mode_prepare_retryable(e);
     if (e) mode_failure(id,"framebuffer-begin",e);
     if (!e) {
@@ -1036,13 +1047,13 @@ static int recover_mode(uint16_t mode,bool orphan)
     /* Admission waits for initialization, then stops and proves the writer
      * idle. A nontransient writer failure earns a qualified reset admission;
      * busy/preparing owners never lose their resources to recovery. */
-    int e=fbdev_change_recover_begin();
+    int e=change_begin_firmware(fbdev_change_recover_begin,true);
     bool reset_tried=false;
     if (e && e!=-EBUSY && e!=-EAGAIN && e!=-EINTR && e!=-ETIMEDOUT && !present_provider) {
         bool admitted=false;
         reset_tried=true; e=recovery_reset(&admitted);
         if (e && admitted) fbdev_change_end();
-        if (e && fbdev_cpu_ready()) e=fbdev_change_recover_begin();
+        if (e && fbdev_cpu_ready()) e=change_begin_firmware(fbdev_change_recover_begin,true);
     }
     if (e) {
         switching=false;
@@ -1057,6 +1068,107 @@ static int recover_mode(uint16_t mode,bool orphan)
     if (e && (recovery.state!=CIUKI_DISPLAY_RECOVERY_BLOCKED || recovery.error!=e))
         recovery_record(CIUKI_DISPLAY_RECOVERY_BLOCKED,mode,e);
     return e;
+}
+
+/* ---- fx-r300 continuation 19, P2: the KMS scanout's hand-over and hand-back
+ * (design f7-family-radeon-r300.md 21.30). Linux runs the fbdev mode from
+ * its own helper: drm_fb_helper_lastclose -> restore_fbdev_mode_unlocked
+ * (radeon_kms.c:636-639) when the KMS client leaves, without stealing the
+ * display from an active master. Here every transaction that needs firmware
+ * video begins through change_begin_firmware, which hands the scanout back
+ * (ops stopped and mapping revoked by fbdev_change_begin, then the provider's
+ * withdraw/release/unload/quiesce); its firmware commit is the provider's
+ * aperture restore (frame_commit). Firmware-only operations that set no
+ * mode (DPMS, panel sync, power-state save) are refused while attached: the
+ * KMS front's CRTCs are the module's, and the accelerator's own dpms/power
+ * serve them (display_monitor_power_native, fbdev_power_begin). */
+static int change_begin_firmware(int (*begin)(void), bool mode_set)
+{
+    /* A hand-back whose firmware restore failed kept its change admitted
+     * (the aperture blocks change_end): the next transaction continues it. */
+    if (kms_returned) return mode_set ? 0 : -EBUSY;
+    if (kms_attached && !mode_set) return -EBUSY;
+    int e=begin();
+    if (e || !kms_attached) return e;
+    e=kms->handback(kms->ctx);
+    kms_handbacks++;
+    klog("[display] kms_handback provider=%s result=%d reattached=%u",kms->id,e,(unsigned)fbdev_native_attached());
+    if (!e) { kms_attached=false; kms_returned=true; return 0; }
+    if (!fbdev_native_attached()) { kms_attached=false; kms_latched=true; }
+    return e;
+}
+static int frame_commit(const struct fb_device *next)
+{
+    if (!kms_returned) return fbdev_change_commit(next);
+    int e=kms ? kms->restore(kms->ctx,next) : -ENODEV;
+    klog("[display] kms_restore provider=%s mode=%u result=%d",kms ? kms->id : "none",next->mode_id,e);
+    if (!e) kms_returned=false;
+    return e;
+}
+static bool kms_ready(void)
+{
+    const struct fb_device *f=fbdev_get();
+    return kms && !kms_attached && !kms_returned && !kms_latched && !switching && !fullscreen_display &&
+        !check_display && !awaiting_frame && !present_provider && !monitor_asleep && !requested_refresh &&
+        !grants_display_busy() && !(display_present_active && display_present_active()) &&
+        f->present && listed(f->mode_id);
+}
+static void kms_poll(void)
+{
+    if (!kms_ready()) return;
+    switching=true;
+    struct fb_device firmware=*fbdev_get();
+    bool owed=false;
+    int e=fbdev_change_begin(), recovered=0;
+    if (!e) {
+        e=kms->handover(kms->ctx,&firmware,&owed);
+        if (!e) { kms_attached=true; kms_failures=0; kms_handovers++; changed(); }
+        else {
+            /* The provider undid its steps; give the firmware frame back. */
+            if (owed) {
+                kms_returned=true;
+                uint32_t wanted=requested_refresh; requested_refresh=current_refresh_request;
+                struct fb_device restored;
+                recovered=apply(firmware.mode_id,&restored);
+                requested_refresh=wanted;
+            } else if (!fbdev_get()->present) recovered=fbdev_change_commit(&firmware);
+            fbdev_change_end();
+            if (!recovered) changed();
+            if (++kms_failures>=DISPLAY_KMS_FAILURE_LIMIT) kms_latched=true;
+        }
+    }
+    switching=false;
+    klog("[display] kms_handover provider=%s mode=%u result=%d firmware_owed=%u recovered=%d failures=%u latched=%u handovers=%u handbacks=%u",
+         kms->id,firmware.mode_id,e,(unsigned)owed,recovered,kms_failures,(unsigned)kms_latched,kms_handovers,kms_handbacks);
+}
+int display_kms_register(const struct display_kms_scanout *p)
+{
+    if (!p || !p->handover || !p->handback || !p->restore || !p->id) return -EINVAL;
+    if (kms && kms!=p) return -EBUSY;
+    kms=p;
+    int e=display_worker_start();
+    if (!e) display_worker_wake();
+    return e;
+}
+int display_kms_unregister(const struct display_kms_scanout *p)
+{
+    if (!p || kms!=p) return -EINVAL;
+    if (kms_attached || kms_returned || switching) return -EBUSY;
+    kms=0; kms_failures=0; kms_latched=false;
+    return 0;
+}
+bool display_kms_attached(void) { return kms_attached; }
+unsigned display_kms_references(uint32_t lo, uint32_t hi)
+{
+    if (!kms) return 0;
+    const void *slots[]={kms,kms->ctx,(const void *)kms->handover,(const void *)kms->handback,
+                         (const void *)kms->restore,kms->id};
+    unsigned n=0;
+    for (unsigned i=0;i<sizeof(slots)/sizeof(slots[0]);i++) {
+        uint32_t a=(uint32_t)(uintptr_t)slots[i];
+        if (slots[i] && a>=lo && a<hi) n++;
+    }
+    return n;
 }
 
 /* ---- fx-kmod K1: the display hand-back of a module binding (KM10.6) ----
@@ -1082,7 +1194,7 @@ int display_handback_admit(void)
     if (switching || fullscreen_display || check_display || present_provider || grants_display_busy()) return -EBUSY;
     switching=true;
     handback_mode=fbdev_get()->mode_id; handback_admitted=false;
-    int e=fbdev_change_recover_begin();
+    int e=change_begin_firmware(fbdev_change_recover_begin,true);
     if (!e) { handback_admitted=true; return 0; }
     if (e==-EBUSY || e==-EAGAIN || e==-EINTR || e==-ETIMEDOUT) { switching=false; return e; }
     return 1;   /* a settled non-transient stop failure: run takes the qualified reset */
@@ -1097,7 +1209,7 @@ void display_handback_run(struct display_handback *out)
         bool admitted=false;
         reset_tried=true; e=recovery_reset(&admitted);
         if (e && admitted) fbdev_change_end();
-        if (e && fbdev_cpu_ready()) e=fbdev_change_recover_begin();
+        if (e && fbdev_cpu_ready()) e=change_begin_firmware(fbdev_change_recover_begin,true);
         if (!e) handback_admitted=true;
     }
     if (handback_admitted) e=recover_ladder(handback_mode,false,reset_tried,&state);
@@ -1121,7 +1233,7 @@ unsigned display_slot_references(uint32_t lo, uint32_t hi)
     uint32_t a=(uint32_t)(uintptr_t)fullscreen_provider, b=(uint32_t)(uintptr_t)present_provider;
     if (fullscreen_provider && a>=lo && a<hi) n++;
     if (present_provider && b>=lo && b<hi) n++;
-    return n;
+    return n+display_kms_references(lo,hi);
 }
 void display_unbind_clear(void)
 {
@@ -1285,7 +1397,7 @@ static int monitor_power_run(int state)
         monitor_previous=*fbdev_get();
         e=grants_display_suspend(true);
         if (e) return e;
-        e=fbdev_change_begin();
+        e=change_begin_firmware(fbdev_change_begin,false);
         if (e) { (void)grants_display_suspend(false); return e; }
         switching=true;
     }
@@ -1337,7 +1449,7 @@ void display_panel_boot_sync(void)
     if (!e) e=biosvm_video_prepare();
     if (!e) {
         struct fb_device layout=*f;
-        e=fbdev_change_begin();
+        e=change_begin_firmware(fbdev_change_begin,false);
         if (!e) {
             switching=true;
             e=biosvm_video_panel_sync(true,&fix);
@@ -1404,7 +1516,7 @@ int display_power_suspend(void)
     power_display=*fbdev_get();power_refresh_request=current_refresh_request;
     e=power_suspend_kept();
     if(e<=0){if(e)(void)grants_display_suspend(false);return e;}
-    e=fbdev_change_begin();if(e){(void)grants_display_suspend(false);return e;}
+    e=change_begin_firmware(fbdev_change_begin,false);if(e){(void)grants_display_suspend(false);return e;}
     switching=true;
     const struct display_driver *driver=display_driver_bound();
     e=driver && driver->power ? driver->power(&power_display,false) : biosvm_video_power_state(false);
@@ -1776,7 +1888,7 @@ int display_fullscreen_begin(uint16_t mode)
         return fullscreen_windowed(-EOPNOTSUPP);
     }
     const struct display_mode_provider *provider=0;
-    int binding=display_driver_mode_bind(fbdev_get(),&provider);
+    int binding=kms_attached || kms_returned ? 0 : display_driver_mode_bind(fbdev_get(),&provider);
     if (binding) return fullscreen_windowed(binding);
     if (tuple && (!provider || !provider->bios_modes)) provider=0; /* DOS VBE uses the real card BIOS, including S3 panels. */
     bool native = provider != 0;
@@ -1805,7 +1917,7 @@ int display_fullscreen_begin(uint16_t mode)
     if (e) { switching=false; return fullscreen_windowed(e); }
     e=display_fullscreen_checkpoint("desktop-revoke",0);
     if (e) { grants_display_suspend(false); switching=false; return fullscreen_windowed(e); }
-    e=fbdev_change_begin();
+    e=change_begin_firmware(fbdev_change_begin,true);
     if (e) {
         /* fx-war2fs: the pre-operation watermark alone looked like a
          * successful revoke. Commit the driver's precise refusal as well. */
@@ -1967,8 +2079,8 @@ int display_fullscreen_end(void)
         if (!e) e=fbdev_mode_decode(previous.mode_id,info,&next);
     }
     if (!e && (next.width!=previous.width || next.height!=previous.height ||
-               next.pitch!=previous.pitch || next.bpp!=previous.bpp || next.phys!=previous.phys)) e=-EIO;
-    if (!e) e=fbdev_change_commit(&next);
+               next.pitch!=previous.pitch || next.bpp!=previous.bpp || (next.phys!=previous.phys && !kms_returned))) e=-EIO;
+    if (!e) e=frame_commit(&next);
     /* Native end revokes its aliases/releases CPU access leases even after
      * readback failure. Never bypass a quarantined firmware/registry owner:
      * the mediated switch must acquire its own leases and validate the mode. */

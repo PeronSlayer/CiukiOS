@@ -103,8 +103,12 @@ static bool initialized, changing;
 /* An outstanding native aperture keeps the mode transaction closed, even
  * if an unrelated caller tries change_end or a firmware video request.
  * No module address or callback is retained here. */
+/* fx-r300 continuation 19 (P1, design f7-family-radeon-r300.md 21.30):
+ * APERTURE_SCANOUT is a native publication attached as the display's frame
+ * (fbdev_native_attach), outside any change; change_begin returns it to
+ * HELD with the publication still live. */
 static enum { APERTURE_NONE, APERTURE_HELD, APERTURE_STOPPING, APERTURE_STOPPED,
-              APERTURE_FAILED } aperture_phase;
+              APERTURE_FAILED, APERTURE_SCANOUT } aperture_phase;
 static struct fbdev_aperture_lease aperture_lease;
 /* A delegated native front never installs an unreserved console/device
  * pointer. Its only CPU mapping lives inside a synchronous provider call. */
@@ -117,6 +121,26 @@ static struct {
     void *ctx;
     bool busy;
 } native_front;
+/* P1 (drm_fb_helper / radeonfb): the attached scanout. Direct: device.mapped
+ * is fbdev's own alias of the pinned front through the aperture, with the
+ * provider's applied cache type. Shadow (a BO the CPU cannot map, Linux
+ * drm_fbdev_use_shadow_fb): device.mapped is kernel RAM and the damage union
+ * (drm_fb_helper_damage) is copied into the front every 50 ms inside
+ * fbdev_native_access (drm_fbdev_defio .delay = HZ / 20). The packed clip is
+ * x1 | y1 << 16 | x2 << 32 | y2 << 48, updated by 64-bit compare-exchange:
+ * the console adds its rows without the presenter. */
+#define SCANOUT_CLIP_EMPTY 0x00000000ffffffffull
+static struct {
+    bool shadow;
+    int applied;
+    uint8_t *shadow_base;
+    uint32_t shadow_phys, shadow_bytes;
+    uint64_t rounds, copied_rows, refused;
+} scanout;
+/* cmpxchg8b needs the natural 8-byte alignment on this i686 target. */
+static uint64_t scanout_clip __attribute__((aligned(8))) = SCANOUT_CLIP_EMPTY;
+static void scanout_damage(uint32_t x1, uint32_t y1, uint32_t x2, uint32_t y2);
+static int scanout_revoke(void);
 static struct vfs *accel_vfs;
 static bool accel_queued, accel_initializing;
 static bool accel_blocked;
@@ -342,6 +366,8 @@ bool fbdev_console_begin(void)
 void fbdev_console_end(void)
 {
     framebuffer_write_drain();
+    if (scanout.shadow && aperture_phase == APERTURE_SCANOUT)
+        scanout_damage(0, 0, device.width, __atomic_load_n(&console_rows, __ATOMIC_ACQUIRE));
     __atomic_store_n(&drawing, 0, __ATOMIC_RELEASE);
 }
 
@@ -358,6 +384,9 @@ static bool present_begin(const struct fb_device *d, const struct fb_rect *c)
 static uint64_t present_end(const struct fb_device *d, const struct fb_rect *c, bool timed)
 {
     if (d == &device) framebuffer_write_drain();
+    if (d == &device && scanout.shadow && aperture_phase == APERTURE_SCANOUT && c->width > 0 && c->height > 0)
+        scanout_damage((uint32_t)(c->x < 0 ? 0 : c->x), (uint32_t)(c->y < 0 ? 0 : c->y),
+                       (uint32_t)c->x + (uint32_t)c->width, (uint32_t)c->y + (uint32_t)c->height);
     uint64_t end = timed ? framebuffer_cycles() : 0;
     if (d == &device && (acceleration || (unsigned)c->y < __atomic_load_n(&console_rows, __ATOMIC_ACQUIRE)))
         __atomic_store_n(&drawing, 0, __ATOMIC_RELEASE);
@@ -2277,6 +2306,15 @@ static int change_admit(bool recovery, bool reset)
         change_window = vmm_reserve_mmio(change_capacity);
         if (!change_window) { changing = false; presenter_unlock(); return -ENOMEM; }
     }
+    /* P1: an attached native scanout keeps its aperture lease (the hand-back
+     * quiesces it with the provider's DMA proof). Only the CPU mapping and
+     * the console go, as change_idle does for a firmware frame. */
+    if (aperture_phase == APERTURE_SCANOUT) {
+        int e = scanout_revoke();
+        if (e) changing = false;
+        presenter_unlock();
+        return e;
+    }
     /* A yielding stop/allocation may have changed a registry record. */
     retired=recovery && change_retired();
     int e = retired ? 0 : registry_quiesce(device.handle, device.generation, change_idle);
@@ -2340,7 +2378,7 @@ int fbdev_change_commit(const struct fb_device *next)
 
 static bool aperture_matches(const struct fbdev_aperture_lease *lease)
 {
-    if (!lease || aperture_phase == APERTURE_NONE || !changing ||
+    if (!lease || aperture_phase == APERTURE_NONE || (!changing && aperture_phase != APERTURE_SCANOUT) ||
         lease->handle != aperture_lease.handle || lease->generation != aperture_lease.generation ||
         lease->start != aperture_lease.start || lease->end != aperture_lease.end) return false;
     const struct resource *r = registry_get((unsigned)lease->handle);
@@ -2407,7 +2445,8 @@ static bool native_view_idle(void *ctx)
 }
 static bool native_valid(void)
 {
-    return aperture_matches(&aperture_lease) && aperture_phase == APERTURE_HELD &&
+    return aperture_matches(&aperture_lease) &&
+        (aperture_phase == APERTURE_HELD || aperture_phase == APERTURE_SCANOUT) &&
         registry_mmio_view_valid(&native_front.view);
 }
 struct native_access {
@@ -2415,6 +2454,7 @@ struct native_access {
     void *ctx;
     unsigned calls;
     int error;
+    int applied;
 };
 static int native_pixels(void *argument, const struct fb_device *mapped, int applied)
 {
@@ -2430,6 +2470,7 @@ static int native_pixels(void *argument, const struct fb_device *mapped, int app
         mapped->rsvd_size != frame.rsvd_size || mapped->rsvd_pos != frame.rsvd_pos ||
         (applied != VMM_CACHE_UC && applied != VMM_CACHE_WC)) return q->error = -EIO;
     frame.mapped = mapped->mapped;
+    q->applied = applied;
     if (q->fn) q->error = q->fn(q->ctx, &frame);
     /* Drain while the provider still holds the mapping and reservation,
      * including callback failure or ownership loss within the callback. */
@@ -2523,7 +2564,8 @@ int fbdev_native_withdraw(const struct fbdev_aperture_lease *lease, gen_t public
     if (native_front.busy || (presenter.owner && presenter.owner == g_current)) return -EBUSY;
     kmutex_lock(&presenter);
     int e = -EINVAL;
-    if (aperture_matches(lease) && native_front.state != NATIVE_NONE &&
+    if (aperture_phase == APERTURE_SCANOUT) e = -EBUSY; /* attached: a change detaches first */
+    else if (aperture_matches(lease) && native_front.state != NATIVE_NONE &&
         native_front.publication == publication) {
         native_front.state = NATIVE_DRAINING;
         e = registry_mmio_view_close(&native_front.view, native_view_idle, NULL);
@@ -2538,6 +2580,140 @@ unsigned fbdev_native_references(uint32_t lo, uint32_t hi)
     uint32_t fn = (uint32_t)(uintptr_t)native_front.provider, ctx = (uint32_t)(uintptr_t)native_front.ctx;
     return (native_front.provider && fn >= lo && fn < hi) + (native_front.ctx && ctx >= lo && ctx < hi);
 }
+
+/* ---- P1: the native scanout as the display's frame (21.30) ---- */
+/* Weak: the host fixtures that include this file without a scanout. */
+#pragma weak vmm_alias_write_combined
+#pragma weak vmm_replace_mmio
+static void scanout_damage(uint32_t x1, uint32_t y1, uint32_t x2, uint32_t y2)
+{
+    if (x2 > device.width) x2 = device.width;
+    if (y2 > device.height) y2 = device.height;
+    if (x1 >= x2 || y1 >= y2 || x2 > 0xffffu || y2 > 0xffffu) return;
+    uint64_t old = __atomic_load_n(&scanout_clip, __ATOMIC_ACQUIRE), next;
+    do {
+        uint32_t a = (uint32_t)old & 0xffffu, b = (uint32_t)(old >> 16) & 0xffffu;
+        uint32_t c = (uint32_t)(old >> 32) & 0xffffu, d = (uint32_t)(old >> 48) & 0xffffu;
+        next = (uint64_t)(x1 < a ? x1 : a) | (uint64_t)(y1 < b ? y1 : b) << 16 |
+               (uint64_t)(x2 > c ? x2 : c) << 32 | (uint64_t)(y2 > d ? y2 : d) << 48;
+    } while (!__atomic_compare_exchange_n(&scanout_clip, &old, next, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE));
+}
+/* Presenter held, no drawing claim: the CPU alias and the console go; the
+ * publication, its view and the aperture lease stay (the phase is HELD). */
+static int scanout_revoke(void)
+{
+    if (drawing) return -EBUSY;
+    framebuffer_write_drain();
+    console_framebuffer_revoke();
+    if (!scanout.shadow && device.mapped) vmm_revoke_mmio(device.mapped, device.size);
+    device.mapped = 0;
+    device.present = false;
+    __atomic_store_n(&scanout_clip, SCANOUT_CLIP_EMPTY, __ATOMIC_RELEASE);
+    aperture_phase = APERTURE_HELD;
+    return 0;
+}
+struct scanout_copy { uint32_t x1, y1, x2, y2; };
+static int scanout_copy_rows(void *ctx, const struct fb_device *front)
+{
+    const struct scanout_copy *c = ctx;
+    uint32_t bytes = (front->bpp + 7u) / 8u;
+    for (uint32_t y = c->y1; y < c->y2; y++)
+        memcpy(front->mapped + y * front->pitch + c->x1 * bytes,
+               scanout.shadow_base + y * device.pitch + c->x1 * bytes, (c->x2 - c->x1) * bytes);
+    return 0;
+}
+/* One deferred-I/O round (drm_fb_helper_damage_work): take the clip, copy
+ * the damaged rows into the front inside the provider's scoped access, and
+ * merge the clip back when the access is refused. Thread context, no lock. */
+int fbdev_native_shadow_round(void)
+{
+    if (aperture_phase != APERTURE_SCANOUT || !scanout.shadow) return -ENODEV;
+    uint64_t clip = __atomic_exchange_n(&scanout_clip, SCANOUT_CLIP_EMPTY, __ATOMIC_ACQ_REL);
+    struct scanout_copy c = {(uint32_t)clip & 0xffffu, (uint32_t)(clip >> 16) & 0xffffu,
+                             (uint32_t)(clip >> 32) & 0xffffu, (uint32_t)(clip >> 48) & 0xffffu};
+    if (c.x1 >= c.x2 || c.y1 >= c.y2) return 0;
+    int e = fbdev_native_access(native_front.publication, scanout_copy_rows, &c);
+    if (e) { scanout.refused++; scanout_damage(c.x1, c.y1, c.x2, c.y2); }
+    else { scanout.rounds++; scanout.copied_rows += c.y2 - c.y1; }
+    return e;
+}
+#define SCANOUT_PERIOD_MS 50u      /* drm_fbdev_defio .delay = HZ / 20 */
+static struct task *scanout_task;
+static void scanout_main(void *arg)
+{
+    (void)arg;
+    for (;;) { task_sleep_ms(SCANOUT_PERIOD_MS); (void)fbdev_native_shadow_round(); }
+}
+int fbdev_native_attach(const struct fbdev_aperture_lease *lease, gen_t publication, unsigned flags,
+                        const struct accel_ops *accel)
+{
+    if (!lease || !publication || (flags & ~FBDEV_NATIVE_SHADOW)) return -EINVAL;
+    bool shadow = flags & FBDEV_NATIVE_SHADOW;
+    if (shadow && accel) return -EINVAL;     /* an engine would draw behind the shadow */
+    if (native_front.busy || (presenter.owner && presenter.owner == g_current)) return -EBUSY;
+    if (shadow && !scanout_task) {
+        scanout_task = task_create_kernel("display-scanout", scanout_main, 0, P_NORMAL);
+        if (!scanout_task) return -ENOMEM;
+        task_start(scanout_task);
+    }
+    struct native_access q = {.applied = -1};
+    struct fb_device d;
+    kmutex_lock(&presenter);
+    int e = -EINVAL;
+    if (!aperture_matches(lease) || native_front.state != NATIVE_LIVE || native_front.publication != publication)
+        goto done;
+    e = -EBUSY;
+    if (aperture_phase != APERTURE_HELD || !changing || device.present || device.mapped || acceleration ||
+        accel_initializing || accel_inflight || render3d_preparing || batch_owner || drawing) goto done;
+    d = native_front.frame;
+    e = -EINVAL;
+    if (!change_window || (uint64_t)d.size + (d.phys & (PAGE_SIZE - 1u)) > change_capacity) goto done;
+    if (shadow && (!scanout.shadow_base || scanout.shadow_bytes < d.size)) {
+        if (!fbdev_window_alloc) { e = -ENODEV; goto done; }
+        if (scanout.shadow_base) { e = -E2BIG; goto done; } /* kept for the boot, as the window shadow */
+        scanout.shadow_base = fbdev_window_alloc(d.size, &scanout.shadow_phys, &scanout.shadow_bytes);
+        if (!scanout.shadow_base) { e = -ENOMEM; goto done; }
+    }
+    /* The provider still vouches for the pinned BO: actual geometry, range,
+     * fences and the applied memory type the alias below must repeat. */
+    native_front.busy = true;
+    e = native_front.provider(native_front.ctx, native_pixels, &q);
+    native_front.busy = false;
+    if (!e) e = q.error;
+    if (!e && (q.calls != 1 || !native_valid())) e = -EIO;
+    if (e) { e = e > 0 ? -EIO : e; goto done; }
+    if (shadow) {
+        memset(scanout.shadow_base, 0, d.size);
+        d.mapped = scanout.shadow_base;
+    } else {
+        d.mapped = q.applied == VMM_CACHE_WC && vmm_alias_write_combined ?
+                       vmm_alias_write_combined(change_window, change_capacity, d.phys, d.size) :
+                   q.applied == VMM_CACHE_UC && vmm_replace_mmio ?
+                       vmm_replace_mmio(change_window, change_capacity, d.phys, d.size) : 0;
+        if (!d.mapped) { e = -EIO; goto done; }
+    }
+    scanout.shadow = shadow;
+    scanout.applied = q.applied;
+    __atomic_store_n(&scanout_clip, SCANOUT_CLIP_EMPTY, __ATOMIC_RELEASE);
+    d.handle = aperture_lease.handle;
+    d.generation = aperture_lease.generation;
+    d.present = true;
+    d.windowed = false;
+    device = d;
+    console_framebuffer_changed(&device);
+    acceleration = accel;
+    batch_cursor_shape = false;
+    aperture_phase = APERTURE_SCANOUT;
+    changing = false;
+    e = 0;
+done:
+    presenter_unlock();
+    klog("[display] native_attach publication=%u %ux%ux%u pitch=%u shadow=%u applied=%d accel=%u result=%d",
+         publication, native_front.frame.width, native_front.frame.height, native_front.frame.bpp,
+         native_front.frame.pitch, shadow, q.applied, accel != 0, e);
+    return e;
+}
+bool fbdev_native_attached(void) { return aperture_phase == APERTURE_SCANOUT; }
 
 int fbdev_aperture_restore(const struct fbdev_aperture_lease *lease, const struct fb_device *confirmed)
 {
@@ -2668,7 +2844,7 @@ void fbdev_change_clear(void)
  * accelerator can exist. Read by the transaction's own thread. */
 bool fbdev_flip_firmware_ready(void)
 {
-    return initialized && device.present && !device.windowed && !changing && !acceleration && !accel_initializing;
+    return initialized && aperture_phase == APERTURE_NONE && device.present && !device.windowed && !changing && !acceleration && !accel_initializing;
 }
 /* fx-legacydrm round 5 (fbdev.h fbdev_power_begin): inside the power
  * transaction; power_parked: the accelerator's power(false) succeeded (its

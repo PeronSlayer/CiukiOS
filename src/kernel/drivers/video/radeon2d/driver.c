@@ -84,6 +84,10 @@ extern void radeon_kms_host_forget(void) __attribute__((weak));
 /* fx-r300 round 7 (D23): the module's attempt marker store and its hold. */
 extern void radeon_kms_host_bind_vfs(struct vfs *) __attribute__((weak));
 extern bool radeon_kms_host_attempt_retained(void) __attribute__((weak));
+/* fx-r300 continuation 19 (design 21.30): the KMS scanout worker (kms_worker.c),
+ * registered with the display's transaction from each R300/R4xx start. */
+extern void radeon_kms_host_worker_start(const struct fb_device *, const struct pci_func *) __attribute__((weak));
+extern int radeon_kms_host_worker_stop(void) __attribute__((weak));
 static const struct render3d_backend *family_backend(void)
 {
     const struct render3d_backend *b=radeon_kms_host_backend ? radeon_kms_host_backend() : 0;
@@ -371,6 +375,10 @@ static const struct accel_ops *start_with_io(const struct fb_device *d, struct v
     /* fx-r300 round 6: R300/R4xx: the KMS backend of this start (kms_host.c;
      * nothing unless the staged module is linked). */
     if (radeon_kms_host_start) radeon_kms_host_start(&engine,d,p,registers,register_bytes,vram);
+    /* Continuation 19: the display hands the scanout over to the ATI KMS
+     * driver on the module in its own transaction (core/display.c); this
+     * native owner keeps the firmware frame until then and after a hand-back. */
+    if (radeon_kms_host_worker_start) radeon_kms_host_worker_start(d,p);
     return &engine.ops;
 }
 static const struct accel_ops *start(const struct fb_device *d, struct vfs *vfs)
@@ -513,6 +521,7 @@ extern int radeon3d_probe_join(void);
 void radeon2d_module_exit(void)
 {
     (void)radeon3d_probe_join();
+    if (radeon_kms_host_worker_stop) (void)radeon_kms_host_worker_stop();
     if (!registers && !engine.cursor && reg_claim<0 && cursor_claim<0) {
         if (register_window) vmm_release_mmio(register_window,register_capacity);
         if (cursor_window) vmm_release_mmio(cursor_window,RADEON_CURSOR_BYTES);

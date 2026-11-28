@@ -39,4 +39,34 @@ CKM_EXPORT int fbdev_native_access(gen_t publication, fbdev_native_pixels_fn, vo
  * All services are thread-only, IF=1, no presenter held; reentry is refused. */
 CKM_EXPORT int fbdev_native_withdraw(const struct fbdev_aperture_lease *, gen_t publication);
 unsigned fbdev_native_references(uint32_t lo, uint32_t hi);
+
+/* fx-r300 continuation 19, P1 (design f7-family-radeon-r300.md 21.30; Linux
+ * radeonfb_create_pinned_object/radeonfb_create and drm_fb_helper): attach a
+ * LIVE publication of a pinned front as the display's frame buffer, so the
+ * console, the desktop presenter and DOS windows draw straight into it.
+ * Inside the stopped change that took the aperture, from the lifecycle
+ * worker. One provider access proves the BO first (geometry, range, fences,
+ * applied UC/WC); fbdev then maps the front through its own change window
+ * with that same memory type (radeonfb: screen_base = kptr of the pinned BO
+ * through the aperture). accel: the owner's accel_ops on this front, or NULL.
+ * FBDEV_NATIVE_SHADOW (a BO the CPU cannot map, drm_fbdev_use_shadow_fb):
+ * the writers draw into a kernel RAM shadow and the damage union is copied
+ * into the front every 50 ms through fbdev_native_access (deferred I/O); no
+ * accelerator then. Success ends the change; the aperture stays held until
+ * a later change (fbdev_change_begin revokes the mapping, the publication
+ * stays live) and the hand-back. Failure: nothing mapped, change admitted.
+ * fbdev_native_withdraw refuses -EBUSY while attached. */
+#define FBDEV_NATIVE_SHADOW 1u
+struct accel_ops;
+/* accel is retained as the live accelerator (scanned with the display's
+ * slots) until the next change; the hand-back then withdraws. */
+CKM_EXPORT_RETAINS(fbdev_native, fbdev_native_withdraw)
+int fbdev_native_attach(const struct fbdev_aperture_lease *, gen_t publication, unsigned flags,
+                                   const struct accel_ops *accel);
+/* True between a successful attach and the next fbdev_change_begin. */
+CKM_EXPORT bool fbdev_native_attached(void);
+/* One deferred-I/O round of a shadow scanout (the scanout task runs it every
+ * 50 ms): 0 copied or nothing to copy, -ENODEV not a shadow scanout, or the
+ * access error (the damage is kept for the next round). */
+int fbdev_native_shadow_round(void);
 #endif

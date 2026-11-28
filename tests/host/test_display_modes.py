@@ -76,6 +76,11 @@ class DisplayTests(unittest.TestCase):
     def test_kernel_switch(self):
         self.build_run(['tests/host/display_test.c'])
 
+    def test_kms_scanout(self):
+        # fx-r300 continuation 19, P2: the KMS scanout's hand-over/hand-back in
+        # the display transaction, on the real display service and fbdev.
+        self.build_run(['tests/host/display_kms_test.c'])
+
     def test_failed_power_save_restores_framebuffer(self):
         self.build_run(['tests/host/display_test.c'], run_args=['power-save'])
 

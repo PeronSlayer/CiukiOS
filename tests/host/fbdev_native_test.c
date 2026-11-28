@@ -16,7 +16,9 @@ static struct fb_device native_geometry;
 static int pixels(void *, const struct fb_device *);
 static int provider(void *ctx, fbdev_native_map_fn fn, void *arg)
 {
-    CHECK(ctx == &publication && locks == 1 && changing && !device.present && !console_mapping);
+    /* Continuation 19: an attached scanout (P1) is accessed outside a change. */
+    CHECK(ctx == &publication && locks == 1 &&
+          (fbdev_native_attached() ? device.present && !changing : changing && !device.present && !console_mapping));
     CHECK(native_front.busy && registry_mmio_view_valid(&native_front.view));
     CHECK(!provider_reserved && !provider_mapped);
     provider_calls++;
@@ -123,7 +125,164 @@ static void withdraw(void)
     CHECK(fbdev_native_withdraw(&token, publication) == -EINVAL && changing && !device.present);
     CHECK(!provider_mapped && !provider_reserved && !locks);
 }
-int main(void)
+/* ---- fx-r300 continuation 19, P1: the attached scanout (design 21.30) ---- */
+static unsigned wc_aliases, uc_maps, scan_stops, scan_fills, scan_syncs, shadow_allocs;
+static bool alias_fail;
+static uint8_t *shadow_ram;
+void *vmm_alias_write_combined(void *w, uint32_t cap, uint32_t phys, uint32_t bytes)
+{
+    CHECK(locks == 1 && w == test_window && cap == change_capacity && changing && !device.present && !console_mapping);
+    CHECK(phys == native_geometry.phys && bytes == native_geometry.size);
+    wc_aliases++; return alias_fail ? NULL : test_window + (phys & 4095);
+}
+void *vmm_replace_mmio(void *w, uint32_t cap, uint32_t phys, uint32_t bytes)
+{
+    CHECK(locks == 1 && w == test_window && cap == change_capacity && changing && !device.present);
+    CHECK(phys == native_geometry.phys && bytes == native_geometry.size);
+    uc_maps++; return alias_fail ? NULL : test_window + (phys & 4095);
+}
+uint8_t *fbdev_window_alloc(uint32_t bytes, uint32_t *phys, uint32_t *capacity)
+{
+    CHECK(locks == 1 && bytes == native_geometry.size && !shadow_ram);
+    shadow_allocs++; shadow_ram = calloc(1, 4096); CHECK(shadow_ram);
+    *phys = 0x00200000u; *capacity = 4096; return shadow_ram;
+}
+static int scan_stop(void *ctx) { CHECK(ctx == &scan_stops && locks == 1 && changing && device.present); scan_stops++; return 0; }
+static bool scan_cpu_ready(void *ctx) { (void)ctx; return true; }
+static unsigned scan_caps_value;
+static unsigned scan_caps(void *ctx) { (void)ctx; return scan_caps_value; }
+static int scan_sync(void *ctx) { (void)ctx; scan_syncs++; return 0; }
+static int scan_fill(void *ctx, const struct fb_rect *r, uint32_t colour)
+{
+    (void)ctx; CHECK(locks == 1 && r->x == 0 && r->y == 0 && colour == 0x00ff00); scan_fills++; return 0;
+}
+static const struct accel_ops scan_engine = {.ctx = &scan_stops, .stop = scan_stop, .cpu_ready = scan_cpu_ready,
+    .capabilities = scan_caps, .sync = scan_sync, .fill_rect = scan_fill};
+static void attached_check(uint8_t *mapping)
+{
+    CHECK(fbdev_native_attached() && aperture_phase == APERTURE_SCANOUT && !changing && !locks);
+    CHECK(device.present && device.mapped == mapping && console_mapping == mapping && live());
+    CHECK(device.width == 3 && device.height == 2 && device.pitch == 16 && device.phys == native_geometry.phys);
+    CHECK(device.handle == token.handle && device.generation == token.generation);
+    CHECK(native_front.state == NATIVE_LIVE && registry_get((unsigned)token.handle)->state == RS_ACTIVE);
+    /* No firmware video and no hand-back step while the KMS module owns it. */
+    CHECK(!fbdev_firmware_ready() && !fbdev_flip_firmware_ready());
+    CHECK(fbdev_native_withdraw(&token, publication) == -EBUSY && native_front.state == NATIVE_LIVE);
+    CHECK(fbdev_aperture_quiesce(&token, stop_native) == -EBUSY && !proofs);
+    CHECK(fbdev_aperture_restore(&token, &confirmed_frame) == -EBUSY);
+    CHECK(fbdev_change_commit(&confirmed_frame) == -EBUSY || fbdev_change_commit(&confirmed_frame) == -EINVAL);
+    CHECK(fbdev_native_attach(&token, publication, 0, NULL) == -EBUSY);
+}
+static void detach_by_change(void)
+{
+    unsigned stops = scan_stops, revokes = mapping_revokes, withdrawals = console_withdrawals;
+    bool engine = acceleration == &scan_engine, alias = !scanout.shadow;
+    CHECK(!fbdev_change_begin());
+    CHECK(changing && !device.present && !device.mapped && !console_mapping && !acceleration);
+    CHECK(scan_stops == stops + engine && mapping_revokes == revokes + alias && console_withdrawals == withdrawals + 1);
+    /* The lease is not quiesced here: that is the hand-back's DMA proof. */
+    CHECK(aperture_phase == APERTURE_HELD && !fbdev_native_attached() && native_front.state == NATIVE_LIVE);
+    CHECK(registry_get((unsigned)token.handle)->state == RS_ACTIVE && !proofs && !fbdev_firmware_ready());
+    fbdev_change_end(); CHECK(changing);   /* the aperture keeps the transaction closed */
+}
+static void scanout_tests(void)
+{
+    native_setup(); publish();
+    unsigned calls = provider_calls;
+    CHECK(fbdev_native_attach(NULL, publication, 0, NULL) == -EINVAL);
+    CHECK(fbdev_native_attach(&token, 0, 0, NULL) == -EINVAL);
+    CHECK(fbdev_native_attach(&token, publication, 2, NULL) == -EINVAL);
+    CHECK(fbdev_native_attach(&token, publication, FBDEV_NATIVE_SHADOW, &scan_engine) == -EINVAL);
+    CHECK(fbdev_native_attach(&token, publication + 1, 0, NULL) == -EINVAL);
+    struct fbdev_aperture_lease edited = token; edited.generation++;
+    CHECK(fbdev_native_attach(&edited, publication, 0, NULL) == -EINVAL);
+    CHECK(provider_calls == calls && !device.present && changing);
+    /* The provider's proof is required, and its memory type is repeated. */
+    before_error = -EBUSY;
+    CHECK(fbdev_native_attach(&token, publication, 0, NULL) == -EBUSY && provider_calls == calls + 1);
+    before_error = 0; cache_type = VMM_CACHE_WB;
+    CHECK(fbdev_native_attach(&token, publication, 0, NULL) == -EIO && !wc_aliases && !uc_maps);
+    cache_type = VMM_CACHE_WC; mapping_fault = 3;
+    CHECK(fbdev_native_attach(&token, publication, 0, NULL) == -EIO && !wc_aliases);
+    mapping_fault = 0; alias_fail = true;
+    CHECK(fbdev_native_attach(&token, publication, 0, NULL) == -EIO && wc_aliases == 1);
+    alias_fail = false;
+    CHECK(!device.present && !device.mapped && !console_mapping && changing && aperture_phase == APERTURE_HELD);
+    drawing = CONSOLE_BUSY;
+    CHECK(fbdev_native_attach(&token, publication, 0, NULL) == -EBUSY); drawing = 0;
+    struct task worker = {0}; g_current = &worker; presenter.owner = &worker; locks = 1;
+    CHECK(fbdev_native_attach(&token, publication, 0, NULL) == -EBUSY);
+    locks = 0; presenter.owner = NULL; g_current = NULL;
+    /* Direct, write-combined (radeonfb's kptr through the aperture). */
+    unsigned published = console_publications;
+    CHECK(!fbdev_native_attach(&token, publication, 0, &scan_engine) && wc_aliases == 2 && !uc_maps);
+    CHECK(console_publications == published + 1 && acceleration == &scan_engine && scanout.applied == VMM_CACHE_WC);
+    attached_check(test_window + 4093);
+    /* The desktop draws into the front: the engine first, the CPU when the
+     * engine declines, both at the mapped scanout. */
+    scan_caps_value = 1;
+    struct fb_rect all = {0, 0, 3, 2};
+    CHECK(!fbdev_fill(&all, 0x00ff00) && scan_fills == 1);
+    scan_caps_value = 0;
+    struct fb_rect pixel = {2, 1, 1, 1};
+    CHECK(!fbdev_fill(&pixel, 0x00abcdef) && scan_syncs == 1);
+    CHECK(test_window[4093 + 16 + 8] == 0xef && test_window[4093 + 16 + 9] == 0xcd && test_window[4093 + 16 + 10] == 0xab);
+    CHECK(fake_lfb[4093 + 16 + 8] == 0xa5);   /* nothing through the provider's own mapping */
+    /* A change detaches; the same publication may be attached again (UC). */
+    detach_by_change();
+    cache_type = VMM_CACHE_UC;
+    CHECK(!fbdev_native_attach(&token, publication, 0, NULL) && uc_maps == 1 && wc_aliases == 2 && !acceleration);
+    attached_check(test_window + 4093);
+    CHECK(fbdev_native_shadow_round() == -ENODEV);
+    detach_by_change();
+    /* The hand-back: withdraw, quiesce with the DMA proof, firmware frame. */
+    withdraw();
+    CHECK(!fbdev_aperture_quiesce(&token, stop_native) && proofs == 1);
+    console_publications = 0; confirm_return();
+    CHECK(!fbdev_native_attached() && aperture_phase == APERTURE_NONE);
+
+    /* Shadow (drm_fbdev_use_shadow_fb): RAM shadow, damage union, 50 ms copy. */
+    native_setup(); publish(); proofs = 0;
+    cache_type = VMM_CACHE_WC;
+    unsigned aliases = wc_aliases;
+    CHECK(!fbdev_native_attach(&token, publication, FBDEV_NATIVE_SHADOW, NULL));
+    CHECK(shadow_allocs == 1 && wc_aliases == aliases && scanout.shadow && !acceleration);
+    attached_check(shadow_ram);
+    CHECK(fbdev_native_shadow_round() == 0);             /* nothing damaged yet */
+    unsigned before = provider_calls;
+    CHECK(!fbdev_fill(&pixel, 0x00123456) && shadow_ram[16 + 8] == 0x56);
+    CHECK(fake_lfb[4093 + 16 + 8] == 0xa5 && provider_calls == before);
+    CHECK(scanout_clip == ((uint64_t)2 | (uint64_t)1 << 16 | (uint64_t)3 << 32 | (uint64_t)2 << 48));
+    before_error = -EBUSY;                               /* a refused copy keeps the damage */
+    CHECK(fbdev_native_shadow_round() == -EBUSY && scanout.refused == 1 && fake_lfb[4093 + 16 + 8] == 0xa5);
+    before_error = 0;
+    CHECK(!fbdev_native_shadow_round() && provider_calls == before + 2);
+    CHECK(fake_lfb[4093 + 16 + 8] == 0x56 && fake_lfb[4093 + 16 + 9] == 0x34 && fake_lfb[4093 + 16 + 10] == 0x12);
+    CHECK(fake_lfb[4093 + 16 + 4] == 0xa5 && fake_lfb[4093 + 16 + 12] == 0xa5);   /* only the damaged span */
+    CHECK(scanout_clip == SCANOUT_CLIP_EMPTY && scanout.rounds == 1 && scanout.copied_rows == 1);
+    CHECK(!fbdev_native_shadow_round() && provider_calls == before + 2);
+    /* The console's rows are damage too (drawn without the presenter). */
+    console_rows = 1;
+    CHECK(fbdev_console_begin()); shadow_ram[0] = 0x77; fbdev_console_end();
+    CHECK(scanout_clip == ((uint64_t)0 | (uint64_t)0 << 16 | (uint64_t)3 << 32 | (uint64_t)1 << 48));
+    CHECK(!fbdev_native_shadow_round() && fake_lfb[4093] == 0x77 && fake_lfb[4093 + 16] == 0xa5);
+    console_rows = 0;
+    detach_by_change();
+    CHECK(scanout_clip == SCANOUT_CLIP_EMPTY && fbdev_native_shadow_round() == -ENODEV);
+    /* The shadow is kept for the boot and reused. */
+    CHECK(!fbdev_native_attach(&token, publication, FBDEV_NATIVE_SHADOW, NULL) && shadow_allocs == 1);
+    CHECK(shadow_ram[16 + 8] == 0);                      /* cleared at attach */
+    detach_by_change();
+    withdraw();
+    CHECK(!fbdev_aperture_quiesce(&token, stop_native));
+    console_publications = 0; confirm_return();
+    scanout.shadow = false;
+    puts("fbdev native scanout (P1): direct WC/UC alias of the pinned front, engine and CPU drawing at the scanout, change detaches with the lease kept, re-attach, hand-back to the firmware frame; shadow damage union, refused copy kept, console rows, 50 ms rounds PASS");
+}
+#ifndef FBDEV_NATIVE_MAIN
+#define FBDEV_NATIVE_MAIN main
+#endif
+int FBDEV_NATIVE_MAIN(void)
 {
     fake_lfb = calloc(1, 2u << 20); test_window = calloc(1, 2u << 20);
     CHECK(fake_lfb && test_window);
@@ -237,7 +396,8 @@ int main(void)
     fbdev_registry_fixture_flags(0x200);
     CHECK(!fbdev_native_withdraw(&token, 0) && native_front.state == NATIVE_NONE);
     CHECK(!fbdev_aperture_quiesce(&token, stop_native)); confirm_return();
-    free(fake_lfb); free(test_window);
+    scanout_tests();
+    free(fake_lfb); free(test_window); free(shadow_ram);
     puts("fbdev native front: real registry/view + scoped provider, pixels/cache/identity/exclusion/reentry/withdrawal/quarantine/module slots PASS");
     return 0;
 }

@@ -3669,3 +3669,209 @@ Research: xf86-video-ati 6.14.6 `radeon_exa.c:340-382`,
 `hw/xfree86/common/xf86PM.c` (suspend/resume as LeaveVT/EnterVT),
 `exa/exa.h` (ExaDriverRec: no mono pattern hook), `miext/shadow` and X.Org
 DESIGN (VT lifecycle). No upstream source changes.
+
+### 21.30 Continuation 19: the KMS scanout as the display's frame (P1), the hand-over in the display transaction (P2), the RADEON.CKM worker
+
+Lead decisions of 2026-11-28 17:40 ("follow Linux"):
+
+- **P1.** Once the KMS front is published, the desktop, the console and
+  DOS windows draw straight into it. The pinned scanout buffer object is
+  mapped for CPU access through the aperture, as Linux `drm_fb_helper` /
+  radeonfb do. A RAM shadow with a damage copy is used only where Linux
+  uses one: deferred I/O, or a BO the CPU cannot map. This is a shared
+  display-core helper that the i915 and nouveau61 lanes can also use.
+- **P2.** The hand-over and the hand-back to VBE run in `core/display.c`'s
+  mode-change transaction: one owner of display transitions, as
+  `drm_fb_helper` restore and lastclose are in Linux.
+
+**Linux reference (primary sources).**
+- `drivers/gpu/drm/radeon/radeon_fb.c` (Linux 6.1.100, pinned in
+  `third_party/linux-radeon-6.1.100`):
+  - `radeonfb_create_pinned_object` (lines 127-211): creates the GEM
+    object in VRAM, pins it (`radeon_bo_pin_restricted`, line 191), then
+    calls `radeon_bo_kmap` (line 200). The mapping is kept while the
+    object stays pinned and released by `radeonfb_destroy_pinned_object`
+    (`radeon_bo_kunmap`, then unpin, lines 113-125).
+  - `radeonfb_create` (lines 213-305) sets `info->screen_base =
+    rbo->kptr` and `info->fix.smem_start = rdev->mc.aper_base +
+    (radeon_bo_gpu_offset(rbo) - rdev->mc.vram_start)` (lines 270-274):
+    fbcon draws into the aperture mapping of the pinned BO, with no
+    shadow.
+- `drivers/gpu/drm/drm_fb_helper.c` (Linux 6.1.100), the generic
+  emulation:
+  - `drm_fbdev_use_shadow_fb` uses a shadow only when
+    `mode_config.prefer_shadow_fbdev || prefer_shadow || fb->funcs->dirty`.
+  - `drm_fb_helper_generic_probe` otherwise uses `drm_client_buffer_vmap`
+    and `screen_base = map.vaddr_iomem`.
+  - The shadow case is `vzalloc` + `fb_deferred_io` with `drm_fbdev_defio
+    .delay = HZ / 20`.
+  - `drm_fb_helper_damage` accumulates the union clip, and
+    `drm_fb_helper_damage_work` / `drm_fb_helper_damage_blit` copy the
+    damaged rows into the BO under `drm_client_buffer_vmap`. A failed copy
+    merges the clip back for the next run.
+- Restore and lastclose:
+  - `drm_fb_helper_lastclose` → `drm_fb_helper_restore_fbdev_mode_unlocked`
+    → `drm_client_modeset_commit`. It never steals the display from an
+    active master (the comment in `drm_fb_helper_set_par`).
+  - `radeon_driver_lastclose_kms` (`radeon_kms.c:636-639`) only calls
+    `drm_fb_helper_lastclose`.
+
+**P1, `fbdev_native_attach` / scanout phase (drivers/fbdev.c; declared in
+`ciuki/fbdev_native.h`).**
+1. Inside the stopped change that took the aperture
+   (`fbdev_change_take_aperture`, registry lease activated), and after
+   `fbdev_native_publish` (a LIVE publication of the pinned front), the
+   lifecycle worker calls
+   `fbdev_native_attach(lease, publication, flags, accel)`.
+2. **Direct case (flags 0, radeonfb's case).**
+   - One scoped provider access proves that the provider still vouches
+     for the BO: actual geometry, physical range and an applied UC/WC
+     cache type, all fences signalled.
+   - fbdev then maps the published frame's physical range through its own
+     change window with the **same** applied type:
+     `vmm_alias_write_combined` for WC (the framebuffer MTRR must cover
+     it, as Linux `ioremap_wc` inside `arch_phys_wc_add`), `vmm_replace_mmio`
+     for UC. No MTRR is reprogrammed, so the provider's TTM mapping and
+     this one never disagree on the memory type.
+   - The frame becomes `device`: present, with the registry lease handle
+     and generation. `console_framebuffer_changed` publishes it.
+   - `accel` (the owner's `accel_ops` on that front, or NULL for CPU only)
+     becomes the live accelerator.
+   - The change ends, and `aperture_phase` is `APERTURE_SCANOUT`.
+3. **Shadow case (`FBDEV_NATIVE_SHADOW`, a BO the CPU cannot map: Linux
+   `drm_fbdev_use_shadow_fb`).**
+   - `device.mapped` is a zeroed kernel RAM shadow of the frame.
+   - Every fbdev writer's `present_end` and `fbdev_console_end` add their
+     rectangle (the console: its rows) to one union clip, as
+     `drm_fb_helper_damage` does.
+   - The scanout task copies the damaged rows into the front every 50 ms
+     (`HZ / 20`) inside `fbdev_native_access`, under the provider's
+     reservation and fence checks. A refused copy merges the clip back,
+     as `drm_fb_helper_damage_work` does.
+   - No accelerator is admitted on a shadow (the engine would draw behind
+     it).
+   - None of the three KMS lanes (radeon, i915, nouveau61) needs this
+     case today: their Linux fbdev maps the BO directly. It exists so that
+     a driver whose Linux fbdev has a `dirty` callback can use the same
+     helper.
+4. **Change while attached.**
+   - `fbdev_change_begin` stops the accelerator as for any frame. It then
+     revokes the scanout mapping (console withdrawn, writes drained) and
+     returns the phase to `APERTURE_HELD`. The publication stays LIVE, and
+     the registry lease is **not** quiesced (that is the hand-back's DMA
+     proof, step 3 of P2).
+   - The worker may then re-attach (a hand-back refused before it touched
+     anything), or withdraw and hand back.
+   - `fbdev_firmware_ready` stays false in the scanout phase and in HELD:
+     no VBE call while the KMS module owns the CRTCs.
+5. **Exclusions.**
+   - Attach requires the presenter free, no drawing claim, no engine
+     request, no batch, no 3D preparation, and no accelerator.
+   - A failed attach leaves the publication LIVE and the change admitted,
+     with nothing mapped.
+   - `fbdev_native_withdraw` refuses (-EBUSY) while attached.
+
+**P2, the display's KMS scanout owner (core/display.c; `ciuki/display.h`).**
+- A display driver registers one `struct display_kms_scanout` provider:
+  `handover(ctx, firmware)`, `handback(ctx)` and `restore(ctx, confirmed)`.
+- `display_kms_register` records the provider and wakes the display
+  worker. `display_kms_unregister` refuses (-EBUSY) while the scanout is
+  attached.
+- **Hand-over** (`display_kms_poll`, on the display worker, in the desktop
+  mode only):
+  - Preconditions: no switch, full screen, check, present lease, awaiting
+    frame, display grant, or failed-attempt latch.
+  - Sequence: `switching`, `fbdev_change_begin`, then `handover(ctx,
+    &firmware)`.
+  - Success: the provider attached, and the change ended inside
+    `fbdev_native_attach`.
+  - Failure: the provider undid every step it took and returned the
+    aperture to the firmware frame itself (quiesce, then `restore`). The
+    display then re-commits the firmware frame through `restore()` if it
+    is still revoked, and ends the change. After two failures in a row
+    the provider is latched off for the boot (design D7: bounded retries,
+    then VESA).
+- **Hand-back** (every display transaction that needs firmware video or a
+  native mode provider while the scanout is attached, as
+  `drm_fb_helper_restore_fbdev_mode` gives the display back):
+  - `display_set_impl` (present leases and VBE desktop mode changes),
+    `display_check_begin/end`, the frame watchdog's restore,
+    `recover_mode` and the firmware hand-back of an unbinding module all
+    begin through `change_begin_firmware()`.
+  - That function runs `fbdev_change_begin`, then, while the scanout is
+    attached, `handback(ctx)`: the provider's ops stop, withdraw, front
+    release, deactivate, provider unload, then `fbdev_aperture_quiesce`
+    with the provider's DMA-stopped proof. After it
+    `fbdev_firmware_ready()` is true.
+  - The firmware mode set follows (`apply`). Its commit becomes
+    `restore(ctx, confirmed)` (`fbdev_aperture_restore`), because the
+    retired frame's claim is still the aperture lease.
+  - A refused hand-back leaves the scanout attached with its ops stopped.
+    The provider re-attaches (`fbdev_native_attach` again), and the
+    transaction fails with the provider's error. No firmware call runs
+    beside a live KMS module.
+- **Re-hand-over.** When the desktop is back in a firmware mode and no
+  lease or full screen owns the display, the worker hands over again,
+  as an X server's EnterVT re-applies its modes. The radeon2d native
+  owner that `fbdev_change_end` restarted is stopped by that next change.
+
+**The RADEON.CKM worker (`src/kernel/drivers/video/radeon2d/kms_worker.c`).**
+- radeon2d's start registers it for R300/R4xx boards when the KMS module
+  is linked and selected (`radeon_kms_host_start` configured), and the
+  firmware layout is one ATI accepts (`kms_mode_valid`: 8/15/16/24-bit
+  depth, pitch a multiple of 64 pixels and at most 4096 pixels).
+- `handover` runs, every step undone on failure:
+  1. Claim and map BAR2 (the provider host's register window).
+  2. `fbdev_change_take_aperture(BAR0, VRAM)`, then activate the lease.
+  3. `radeon_kms_provider_load`.
+  4. `ciuki_radeon_kms_activate` (no map, register or port service; the
+     generation's lease; the firmware mode as the desired mode).
+  5. `ciuki_radeon_kms_scanout`, then `radeon_kms_ddx_front_acquire` (the
+     pin), then `fbdev_native_publish(radeon_kms_native_front_access)`.
+  6. `radeon2d_kms_ops_start`.
+  7. `fbdev_native_attach(lease, publication, 0, &ops)`.
+- `handback` runs the reverse: withdraw, front release, deactivate,
+  provider unload, then `fbdev_aperture_quiesce`. Its proof is the
+  provider's: bus mastering off, read back.
+- `restore` is `fbdev_aperture_restore` with the confirmed firmware frame,
+  then the BAR2 release.
+
+**Implemented in Continuation 19 (host-proved).**
+- **P1.** `fbdev_native_attach`, `fbdev_native_attached` and
+  `fbdev_native_shadow_round` (drivers/fbdev.c), with the
+  `APERTURE_SCANOUT` phase:
+  - `fbdev_change_begin` detaches without quiescing the lease;
+  - `fbdev_native_withdraw` refuses while attached;
+  - `fbdev_flip_firmware_ready` is false outside `APERTURE_NONE`.
+  - The new vmm references are weak, so the host fixtures that include
+    fbdev.c without a scanout link unchanged.
+  - Evidence: `tests/host/fbdev_native_test.c` `scanout_tests` on the
+    production fbdev and the real registry.
+- **P2.** `display_kms_register`, `display_kms_unregister`,
+  `display_kms_attached` and `display_kms_references` (counted with the
+  display slots), plus `change_begin_firmware`, `frame_commit` and the
+  `kms_poll` hand-over (core/display.c).
+  - Mode-setting transactions hand back: check begin/end, the watchdog's
+    restore, the desktop mode set and leases, the recovery ladder, the
+    module hand-back and the DOS full screen.
+  - Firmware-only operations are refused while attached: DPMS (the
+    accelerator's own DPMS is used first), panel sync, power-state save.
+  - A failed firmware restore keeps its change admitted for the recovery
+    ladder.
+  - Evidence: `tests/host/display_kms_test.c` (`test_display_modes.py
+    test_kms_scanout`) on the real display service and fbdev.
+- **The RADEON.CKM worker.** `radeon2d/kms_worker.c` (a RADEON.CKM
+  source), with its kernel environment in `kms_host.c`:
+  - BAR2 claim and mapping;
+  - configuration space and BIOS shadow shared with the guest path;
+  - the module's io maps over the aperture lease (kms_vram.c);
+  - X services for memory, clock and log only.
+  - radeon2d's start calls `radeon_kms_host_worker_start`, and the module
+    exit calls `radeon_kms_host_worker_stop`.
+  - Evidence: `tests/host/radeon_kms_worker_test.c` in the activation
+    composition on the module model, 7 boards (`test_provider_owner`).
+- **Registration is not yet admitted** (`kms_host.c scanout_admitted`
+  returns false). While the provider owns the module, the guest 3D
+  backend (`radeon_kms_bind` admits one owner) is unavailable until the
+  production Gallium PRESENT runs on the provider. This is the lead's
+  decision; see the Continuation 19 report.

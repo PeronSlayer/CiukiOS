@@ -3728,3 +3728,39 @@ mapping/module/BO and display/registry exclusion. See family contract 21.19
 and Linux [device I/O](https://docs.kernel.org/6.1/driver-api/device-io.html) /
 [PAT](https://docs.kernel.org/6.1/x86/pat.html). It never infers applied caching
 from TTM's request and changes no upstream source or public SDK ABI.
+
+## 26. fx-r300 Continuation 19: the shared KMS scanout helpers (2026-11-28)
+
+These are the display-core services that every KMS lane (radeon R300/R4xx,
+i915, nouveau61) uses to make its pinned scanout object the display's
+frame, following Linux `drm_fb_helper`. Contract and Linux references:
+`docs/design/f7-family-radeon-r300.md` 21.30.
+
+- **P1, `drivers/fbdev.c` (`ciuki/fbdev_native.h`).**
+  - `fbdev_native_attach(lease, publication, flags, accel)`: inside the
+    change that took the aperture, after `fbdev_native_publish`.
+  - **Direct case.** fbdev maps the front through its own window with the
+    provider's applied UC/WC type, so the console, the desktop and DOS
+    windows draw straight into it. This is radeonfb's / intel_fbdev's /
+    nouveau_fbcon's mapping of the pinned BO.
+  - **`FBDEV_NATIVE_SHADOW`** (a BO the CPU cannot map, Linux
+    `drm_fbdev_use_shadow_fb`): a RAM shadow whose damage union is copied
+    every 50 ms through `fbdev_native_access`.
+  - `fbdev_change_begin` detaches: the ops stop and the mapping is
+    revoked; the publication and the lease stay.
+  - `fbdev_native_attached()` and `fbdev_native_shadow_round()` complete
+    the interface.
+- **P2, `core/display.c` (`ciuki/display_driver.h`).**
+  - `display_kms_register(&struct display_kms_scanout{handover, handback,
+    restore})`. One provider at a time.
+  - The display worker hands over in the desktop mode. Every display
+    transaction that needs firmware video hands back first
+    (`change_begin_firmware`), and its commit is the provider's
+    `fbdev_aperture_restore` (`frame_commit`).
+  - Firmware-only operations that set no mode (DPMS, panel sync, power
+    state) are refused while the scanout is attached.
+  - Two failed hand-overs latch the provider off.
+  - `display_kms_unregister` refuses while the scanout is attached.
+- **Reference worker.** `src/kernel/drivers/video/radeon2d/kms_worker.c`
+  holds the sequence and its unwinding. A lane writes its own worker over
+  its DDX/module, with the same three steps.

@@ -706,7 +706,7 @@ MODULES = [
      "sources": ["drivers/video/rage128/driver.c", "drivers/video/rage128/engine.c", "drivers/video/rage128/ddx.c", "drivers/video/rage128/rage3d.c", "drivers/video/rage128/mesa_drm.c", "drivers/video/rage128/mesa_owner.c", "drivers/video/rage128/mesa_cce.c", "drivers/video/rage128/mesa_platform.c", "drivers/video/rage128/module.c"],
      "recipes": ["drivers/video/rage128/build.py"]},
     {"name": "RADEON.CKM", "class": "display",
-     "sources": ["drivers/video/radeon2d/engine.c", "drivers/video/radeon2d/cursor.c", "drivers/video/radeon2d/driver.c", "drivers/video/radeon2d/radeon3d.c", "drivers/video/radeon2d/radeon3d_owner.c", "drivers/video/radeon2d/mesa_owner.c", "drivers/video/radeon2d/mesa_platform.c", "drivers/video/radeon2d/kms_vram.c", "drivers/video/radeon2d/kms_host.c", "drivers/video/radeon2d/kms_front.c", "drivers/video/radeon2d/kms_ddx.c", "drivers/video/radeon2d/module.c"],
+     "sources": ["drivers/video/radeon2d/engine.c", "drivers/video/radeon2d/cursor.c", "drivers/video/radeon2d/driver.c", "drivers/video/radeon2d/radeon3d.c", "drivers/video/radeon2d/radeon3d_owner.c", "drivers/video/radeon2d/mesa_owner.c", "drivers/video/radeon2d/mesa_platform.c", "drivers/video/radeon2d/kms_vram.c", "drivers/video/radeon2d/kms_host.c", "drivers/video/radeon2d/kms_front.c", "drivers/video/radeon2d/kms_ddx.c", "drivers/video/radeon2d/kms_worker.c", "drivers/video/radeon2d/module.c"],
      # fx-r300 continuation 18 (f7-family-radeon-r300.md 21.29): the ATI
      # 6.14.6 KMS composition, whose libdrm transport resolves inside the
      # module against the staged radeon_kms object (MODULE_IMPORTS).
@@ -1418,7 +1418,7 @@ def main(argv: list[str] | None = None) -> int:
                     [SRC / "drivers/video/linuxdrm" / name for name in ("adapter.c", "kernel.c", "irq_kernel.c", "firmware_kernel.c", "agp_kernel.c")] +
                     [SRC / "drivers/video/xddx" / name for name in ("services.c", "vga_mode.c", "vgahw.c", "resources.c", "dri1.c")] +
                     [SRC / "drivers/video/s3savage" / name for name in ("register.c", "owner.c", "savage3d.c", "savage3d_owner.c", "mesa_drm.c", "platform.c", "engine_ddx.c")] +
-                    [SRC / "drivers/video/radeon2d" / name for name in ("engine.c", "cursor.c", "driver.c", "radeon3d.c", "radeon3d_owner.c", "mesa_owner.c", "mesa_platform.c", "kms_vram.c", "kms_host.c", "kms_front.c", "kms_ddx.c")] +
+                    [SRC / "drivers/video/radeon2d" / name for name in ("engine.c", "cursor.c", "driver.c", "radeon3d.c", "radeon3d_owner.c", "mesa_owner.c", "mesa_platform.c", "kms_vram.c", "kms_host.c", "kms_front.c", "kms_ddx.c", "kms_worker.c")] +
                     [SRC / "drivers/video/nv2d" / name for name in ("adapter.c", "engine.c", "hardware.c", "dma_hw.c", "mesa_owner.c", "mesa_platform.c")] +
                     [SRC / "drivers/video/riva128" / name for name in ("driver.c", "engine.c")] +
                     [SRC / "drivers/video/matrox" / name for name in ("engine.c", "driver.c", "ddx.c", "matrox3d.c", "matrox3d_owner.c", "mesa_drm.c", "mesa_dma.c", "mesa_owner.c")] +

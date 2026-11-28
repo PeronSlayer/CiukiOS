@@ -3559,6 +3559,9 @@ static void test_userptr(void)
  * CRTC_PITCH in units of 8 pixels; the enabled CRTC (CRTC_GEN_CNTL or
  * CRTC2_GEN_CNTL bit 25, CRTC_EN) scans that linear surface. */
 int rk_ddx_activation(unsigned device, int (*scanout)(void *, unsigned, unsigned, uint32_t *), void *ctx);
+/* Continuation 19 (design 21.30): RADEON.CKM's KMS scanout worker (radeon_kms_worker_test.c). */
+int rk_ddx_activation_worker(unsigned device, const struct radeon_kms_provider_host *tmpl,
+                             int (*scanout)(void *, unsigned, unsigned, uint32_t *), void *ctx);
 static int scanout_pixel(void *ctx, unsigned x, unsigned y, uint32_t *pixel)
 {
     (void)ctx;
@@ -3690,11 +3693,22 @@ static void test_provider_owner(void)
         CHECK(!pvh.quarantines && !m.faults);
         for (unsigned j = 0; j < 64; j++) CHECK(!pvh.live[j].at);
         CHECK(radeon_kms_provider_unload() == 0);       /* idempotent when idle */
+        /* Continuation 19: the worker's hand-over/hand-back cycles on the
+         * same board (the display transaction's provider). */
+        rk_ddx_model_2d_state();
+        ddc_reset();
+        ddc_edid = ddc_crt();
+        int worker = rk_ddx_activation_worker(board->device, &h, scanout_pixel, NULL);
+        ddc_edid = NULL;
+        if (worker) fprintf(stderr, "provider %04x: worker failed at fixture line %d\n", board->device, worker);
+        CHECK(!worker && radeon_kms_provider_state() == RADEON_KMS_PROVIDER_IDLE);
+        CHECK(scratch_back() && !(m.config[4] & 4) && !pvh.quarantines && !m.faults);
+        for (unsigned j = 0; j < 64; j++) CHECK(!pvh.live[j].at);
     }
     CHECK(live_allocs == before);
     CHECK(radeon_kms_bind(&platform) == 0);
     puts("provider owner: whole-VRAM KMS provider on 7 boards, ATI KMS activation on it, live-file refusal, "
-         "BIOS scratch back, bus mastering off, guest exclusion and identity refusals PASS");
+         "BIOS scratch back, bus mastering off, guest exclusion and identity refusals, KMS scanout worker cycles PASS");
 }
 
 static void test_display_provider(void)
