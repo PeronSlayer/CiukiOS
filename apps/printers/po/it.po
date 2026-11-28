@@ -10,6 +10,24 @@ msgstr ""
 "Plural-Forms: nplurals=2; plural=(n != 1);\n"
 
 #: apps/printers/main.c
+msgid "The last printer cannot be deleted. Add another printer first."
+msgstr "L'ultima stampante non può essere eliminata. Aggiungere prima un'altra stampante."
+
+#: apps/printers/main.c
+msgid "Documents of this printer are still being cancelled. Try again in a moment."
+msgstr "I documenti di questa stampante sono ancora in fase di annullamento. Riprovare tra un momento."
+
+#: apps/printers/main.c
+#, c-format
+msgid "Printer \"%s\" deleted. Its installed driver could not be released: %s."
+msgstr "Stampante \"%s\" eliminata. Il driver installato non è stato rilasciato: %s."
+
+#: apps/printers/main.c
+#, c-format
+msgid "Printer \"%s\" deleted."
+msgstr "Stampante \"%s\" eliminata."
+
+#: apps/printers/main.c
 msgid "Cannot start print queue worker."
 msgstr "Impossibile avviare il processo della coda di stampa."
 
@@ -186,6 +204,10 @@ msgid "Select a driver for this printer from your installation media."
 msgstr "Selezionare un driver per questa stampante dal supporto di installazione."
 
 #: apps/printers/main.c
+msgid "The selected printer is no longer available."
+msgstr "La stampante selezionata non è più disponibile."
+
+#: apps/printers/main.c
 msgid "The password is too long."
 msgstr "La password è troppo lunga."
 
@@ -229,6 +251,22 @@ msgstr "Cattura porta stampante"
 #: apps/printers/main.c
 msgid "Send this CiukiDOS-mode port to the selected printer (LPT1, LPT2 or LPT3). Leave it empty to end the capture."
 msgstr "Inviare questa porta della modalità CiukiDOS alla stampante selezionata (LPT1, LPT2 o LPT3). Lasciarla vuota per terminare la cattura."
+
+#: apps/printers/main.c
+#, c-format
+msgid "Are you sure you want to delete the printer \"%s\"? Its %u waiting document will be cancelled."
+msgid_plural "Are you sure you want to delete the printer \"%s\"? Its %u waiting documents will be cancelled."
+msgstr[0] "Eliminare la stampante \"%s\"? Il documento in attesa (%u) verrà annullato."
+msgstr[1] "Eliminare la stampante \"%s\"? I documenti in attesa (%u) verranno annullati."
+
+#: apps/printers/main.c
+#, c-format
+msgid "Are you sure you want to delete the printer \"%s\"?"
+msgstr "Eliminare la stampante \"%s\"?"
+
+#: apps/printers/main.c
+msgid "Delete Printer"
+msgstr "Elimina stampante"
 
 #: apps/printers/main.c
 msgid "Printers"
@@ -350,10 +388,6 @@ msgid "This printer driver is not supported. No printer was added."
 msgstr "Questo driver di stampante non è supportato. Nessuna stampante è stata aggiunta."
 
 #: apps/printers/main.c
-msgid "The selected printer is no longer available."
-msgstr "La stampante selezionata non è più disponibile."
-
-#: apps/printers/main.c
 #, c-format
 msgid "%u of %u document queued%s%s"
 msgid_plural "%u of %u documents queued%s%s"
@@ -423,6 +457,11 @@ msgstr "Cattura &porta stampante..."
 msgctxt "menu:printers printer"
 msgid "P&roperties"
 msgstr "P&roprietà"
+
+#: apps/printers/main.c
+msgctxt "menu:printers printer"
+msgid "D&elete Printer"
+msgstr "Elimina sta&mpante"
 
 #: apps/printers/main.c
 msgctxt "menu:printers document"

@@ -19,7 +19,9 @@ struct pp_broker_subject {
     enum pp_broker_role role;
 };
 /* Journal phases written (durably) before the next effect starts, so a crash is recoverable from the journal. */
-enum pp_broker_phase { PP_PHASE_PUBLISHED = 1, PP_PHASE_DRIVER_REGISTERED = 2, PP_PHASE_PRINTER_CREATED = 3 };
+/* PP_PHASE_RECONCILED (continuation 18): written by the service's recovery pass (pointprint_service.h pps_reconcile) once an
+ * abandoned registration (PUBLISHED or DRIVER_REGISTERED without a printer) has been settled. */
+enum pp_broker_phase { PP_PHASE_PUBLISHED = 1, PP_PHASE_DRIVER_REGISTERED = 2, PP_PHASE_PRINTER_CREATED = 3, PP_PHASE_RECONCILED = 4 };
 struct pp_broker_ops {
     void *ctx;
     uint64_t (*now)(void *);                 /* monotonic milliseconds */

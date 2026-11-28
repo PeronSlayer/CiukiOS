@@ -1536,3 +1536,103 @@ refusal and half-written key, the registry write allowlist; the kernel consent t
 session end). **They do not cover** a real kernel boot of the role (QEMU/hardware), the SYSTEM process's view of the
 user's profile path (the kernel's profile string is opened as given), or the registry broker accepting W32R from the
 SYSTEM role (the host peer decodes the wire as documented in `w32/server.h`).
+
+## Continuation 18: the broker's assumptions as host tests, deletion, the binding reader, recovery, NetWare transport
+
+Implemented 2026-11-28. No syscall, message, ABI constant or struct changed (the numbers of continuation 17 stand: role 10,
+service 8, call 101 operation 25; the lead reconciles them at merge).
+
+**Policy-2 refusal code (decision 2).** One search of Microsoft's driver-signing documentation and of the SetupAPI/spooler error
+lists found no code that spoolss or SetupAPI return for "the Driver Signing policy blocked this install": the pages describe the
+Block setting only as refusing the installation ("Troubleshooting Driver Signing Installation", "Code signing for device drivers",
+learn.microsoft.com / TechNet cc975910); the codes that appear are Windows 2000+ SetupAPI device-install codes (CM_PROB_UNSIGNED_DRIVER,
+0xE0000242-class) that belong to PnP device installation, not to the Windows 98 spooler. **Kept: ERROR_ACCESS_DENIED (5).**
+
+**Assumptions turned into host tests (decisions 3-5).**
+1. *Registry broker admission* (`tests/host/net/pointprint_registry_broker_test.c`, `test_pointprint.py::test_registry_broker_admission`):
+   the print broker's real registry client (`apps/printbroker/registry_w32r.c`) linked with the PRODUCTION registry broker
+   (`apps/registry/broker.c`), the production Win32 hive (`apps/w32srv/registry.c`, `storage.c`, `defaults.c`) and libreg's transport;
+   only the kernel boundary is a spy, answering exactly what `apps/registry/kernel_adapter.c` builds from QUERY_PEER for a SYSTEM service
+   (uid 0, session 0, not interactive, no groups, role 10). The SYSTEM print role is admitted (`rb_connect`, `admin()` treats uid 0 as an
+   administrator) and creates, replaces and removes `HKLM\System\CurrentControlSet\Control\Print\Environments\Windows 4.0\Drivers\<model>`:
+   the key is addressable in the Win32 hive view (`wr_walk`), values are UTF-16LE strings/MULTI_SZ/DWORD, a replace is complete, `Drivers` survives
+   a removal, the key is in the machine hive after `rb_flush` and after a reload (`wr_init_secure` on the bytes written, only below
+   `/System/Security/Registry/Machine/`), `Software\Microsoft\Driver Signing\Policy` is read (absent = Windows 98 default 0, an
+   administrator's value 2 is returned) and the client's allowlist refuses `Printers`, `Run`, `Monitors` and nested names. A Standard user and
+   a Guest read the Printers layout (HKLM open 0x20019) and cannot create, delete or open it for write (ERROR_ACCESS_DENIED, no hive write).
+2. *Path policy* (`tests/host/security/file_enforcement_test.c::test_printer_broker_paths`, in the existing H04 suite over the production
+   `security_policy.c`/OWNER/VFS): SYSTEM creates `/System/Security/PrintDrivers` (SECRET), a directory and a file below it, renames the journal
+   file in place and removes them; Administrator, Standard, Guest, REMOTE administrator and REMOTE member are refused open/create/mkdir/unlink/rename
+   (native and Win32). SYSTEM creates `/System/PrintDrivers/store/g-0001/<file>` (SEALED): every other subject reads it and none changes it.
+3. *SYSTEM's view of the user's profile path* (same function): `security_session_profile`, whose string the consent CHECK returns, is the string the session's
+   `USERPROFILE` carries (`spawn.c:547`, `profile_root_path`), and the namespace is one global tree: SYSTEM (uid 0) opens and reads
+   `<profile>/Temp/pp-<hex>/manifest.pp` that the consenting user created; a different standard user cannot. The profile root is an OWNER-recorded
+   PROFILE object, so `policy_check` reaches its `uid == 0` allowance (a profile *directory without an OWNER record* is DENY for everyone, including SYSTEM,
+   which is the case the production profile provisioning avoids).
+4. *Finding, for a decision*: the printer configuration is the MACHINE file `C:\WINDOWS\SPOOL\printers` (`print.c config_base`), and the same test records that the
+   path policy refuses a Standard user `O_TRUNC`, `printers.tmp` and `config.lock` below `/Windows/SPOOL` (read is allowed): every writer of the printer list
+   (`cp_add_printer`, `cp_remove_printer`, default, capture, the Printers app's user-side creation between the broker's COMMIT and FINISH) runs as the user, so on
+   an image a Standard user's Add Printer, Point and Print commit and Delete Printer fail with EACCES unless an administrator does them. Windows XP keeps per-user printer
+   *connections* in the user's profile and machine printers need Administrator rights. Needs a decision: (a) a per-user printer configuration under
+   `<profile>/Settings/Spool` that readers merge with the machine list, or (b) these operations are administrator-only on this image.
+
+**What still needs a QEMU boot (exact markers, for the lead).** Boot with an image carrying `/System/Services/printbroker` (`apps/printbroker`), then:
+- serial/klog: `[supervisor]` spawn of role 10 (no `[supervisor] ... unavailable` for the print role) and **`[printbroker] ready`**; the failure markers are
+  `[printbroker] refused: not the SYSTEM service`, `[printbroker] start failed: <errno>` and `[printbroker] journal recovery incomplete: <errno> (retried every minute)`.
+- as a Standard user in the Printers app: Add Printer > Network printer to a modelled server; the broker's accepted link (CSC1) and one COMMIT; the registry broker log
+  line `[registry] ...` for the SYSTEM link must not say `lease refused` (decision 4 of continuation 17); the machine hive must contain
+  `System\CurrentControlSet\Control\Print\Environments\Windows 4.0\Drivers\<model>` after `reg query`-style read from a user session (Registry Editor, read only).
+- `/System/PrintDrivers/store/p-<digest>` and `/System/Security/PrintDrivers/{journal,refs}` exist after the commit, are unreadable to the user (journal/refs) and readable
+  (store), and the stage `Temp/pp-<hex>` of the user is read by the broker without `EACCES` (decisions 3 and 5).
+- the finding 4 above: whether the Standard user's `cp_add_printer` succeeds on `/WINDOWS/SPOOL`.
+
+**Delete Printer (Printers app).** Printer menu "Delete Printer" (Delete key) and the printer context menu; the question names the printer and counts its waiting
+documents (the wording is not from the Resource Kit, which has no text for it; it follows the Windows 98 printers-folder prompt in sense only). Yes cancels the printer's
+documents (`cp_purge`), waits for the queue worker to clear them (5 s; a printer whose documents are still queued is never removed: `EBUSY`, "still being cancelled"),
+then `cp_remove_printer` (print.c): the printer leaves `printers`; a deleted default hands over to the first remaining printer (as `DeletePrinter` already did in
+the Win32 layer); the DOS capture of its slot, its offline flag and its driver binding go with it and are reset again whenever `cp_add_printer` reuses the slot, so nothing
+of a removed printer reaches the next one. The last printer cannot be deleted (`ENOTEMPTY`: every reader requires a default printer); it is stated in the UI. After the
+removal the broker's reference to the generation is released (`ppc_remove`; a failure is reported in the status line, the printer is gone either way, and the reference
+is the broker's to reconcile).
+
+**The binding reader.** `<config>/pointprint.bind`, one line `"<slot> <64-hex manifest digest> <model>\t<printer name>\n"` (format in `apps/libprint/binding.h`, shared by
+the native queue and the Win32 layer). `cp_binding_set/get/clear` (print.c) rewrite the whole file under `config.lock` (the old code appended and could not forget a slot); a line
+matches only with the printer's slot AND name; a damaged file means *unknown* binding (`EILSEQ`). The design rule "every reader must refuse an unknown external-driver
+binding rather than render as Text" is enforced for the readers of this tree: `cp_submit_text/image/doc` (through `options()`) and `cp_submit_emf`
+refuse a bound printer with `ENODEV` while no driver host is registered (`cp_bound_driver_host`, the seam the Win16/Win32 DDI host of P7 sets), and
+the Win32 layer (`sdk/win32/gdi32/printing.c`) refuses EMF `StartDocPrinter` and `CreateDC`/`CreateIC` for it with ERROR_UNKNOWN_PRINTER_DRIVER (1797); RAW jobs
+(`cp_submit_raw`, `cp_submit_file`, DOS capture, RAW datatype), `OpenPrinter`, enumeration and every property call are unaffected. `install_create` now writes the binding through `cp_binding_set` and removes the printer again
+when the binding cannot be written (it would print as a text printer). **Consequence for the user, stated plainly:** until the driver host exists, a Point and Print
+printer accepts RAW jobs only (and the wizard's test page, rendered text, is refused with the explanation "no driver host"). The kernel DOS capture reader
+(`src/kernel/vm/dosvm_print.c`) submits RAW and does not read the binding (not changed). `DeletePrinter` (Win32) and `AddPrinter` drop the slot's binding line.
+
+**Journal-driven recovery (broker).** Journal lines carry the UTC second (`"<phase> <hex> <uid> <utc>"`, old lines without it count as old); phase 4 `RECONCILED` is new.
+`pps_reconcile(min_age_s)` settles every group whose highest phase is PUBLISHED or DRIVER_REGISTERED, that no live pending commit holds (`pps.open`, one entry per
+COMMIT awaiting its FINISH) and whose last line is at least `min_age_s` old: a printer already references the generation -> the journal gets PRINTER_CREATED (the
+fence was lost), nothing else; another generation of the model is referenced -> the model's driver key is re-registered from that generation (an abandoned Replace
+must not leave the key describing files no printer uses); otherwise the key is removed (the published generation stays: no deletion of published generations exists).
+A group whose generation cannot be read, or whose registry effect fails, stays open and the pass returns the error ("repair needed", nothing guessed). The service
+runs the pass at startup with no age bound (no link can be pending after a restart; `pps_journal_compact` first drops closed groups) and every 60 s with the
+consent lifetime (`PPS_RECONCILE_AGE_S` = 600) as the bound; a startup pass that failed (registry not ready) retries without the bound. The abandoned commit of
+continuation 17 therefore still leaves the key and the journal at DRIVER_REGISTERED until the bound passes.
+
+**NetWare (P3).** Sources read for this round (ncpfs 2.2.6-9, `sources.debian.org/data/main/n/ncpfs/2.2.6-9/`, GPL, code not copied): `include/ncp/kernel/ncp.h`
+(NCP_PTYPE 0x11, NCP_PORT 0x0451, 0x1111/0x2222/0x5555/0x3333/0x9999, 7- and 8-byte headers), `lib/ncplib.c` (`do_ncp_call`: sequence per call, up to 20 sends, 3000 ms
+each, foreign replies dropped without using a retry; `ncp_connect_ipx_addr`/`ncp_finish_connect`; `ncp_login_encrypted` 23/24), `lib/filemgmt.c` (`ncp_write`,
+function 73: reserved byte, 6-byte handle, offset BE32, count BE16, data), `lib/queue.c` and `lib/ncplib_i.h` (`ncp_reply_queue_job`, `ConvertToNWfromDWORD`: the 6-byte
+handle is `(JobFileHandle+1)` LE16 then `JobFileHandle` LE32; the close call uses the job number only), `include/ncp/ncp.h` (`nw_queue_job_entry` offsets, 280 bytes),
+`include/ncp/ipxlib.h` and `lib/resolve.c` (SAP: IPX type 4, socket 0x0452, nearest 0x0003 / specific 0x000E queries, responses 0x0004/0x000F, 64-byte entries).
+`apps/libprint/pointprint_ncp_ipx.[ch]` implements SAP lookup, the NCP service connection over a datagram seam (`struct pp_ipx_ops`, to be bound to the kernel's AF_IPX socket),
+bindery reads over it (`pp_ncpc_bindery_ops` for `pp_ncp_read_value`) and `pp_ncpc_send_job` (create 23/121, writes in 512-byte pieces, close 23/127); tested against an authored server model
+(`tests/host/net/pointprint_ncpipx_test.c`: exact slot-request and header bytes, lost replies retransmitted once, stray/short/foreign replies ignored, completion codes, never-started job on failure,
+20 x 3000 ms before ETIMEDOUT, cancellation). **Not done, and why:** (1) the printer property schema: neither Novell's "Point and Print for Client 32" articles (ana19961107, ana19970505)
+nor Microsoft's TechNet "Point and Print Setup for Windows 95 Printers" (cc768076) names the bindery object, property, type or format; they say only that Setup Point and Print (an Admin/Supervisor
+equivalent) writes a driver path and a printer model and that `MSPRINT.INF` lists the files: **Owner material 4 is unchanged**, nothing is decoded or guessed; (2) login: the encrypted login needs
+`shuffle`/`nw_encrypt`, which were not read, and the plain 23/20 login would put a password on the wire in the clear: the transport takes an already authenticated connection; (3) removing a
+created-but-unfinished job (queue operator calls) and NDS; (4) binding the datagram seam to the kernel socket and a UI for NetWare queues. The earlier byte-order caveat on 121/127 is closed for what ncpfs
+shows (queue ID big-endian, job number little-endian, file handle little-endian dword).
+
+**Win32 winspool wiring to the broker (not done, interface stated).** `AddPrinterDriver`, `AddPrinterDriverEx` and `AddPrinterConnection` to an external driver are not implemented in the Win32 layer. A Win32 process runs the
+gdi32 code in its own address space with the Win32 file services only; it has no CSC1 client and no kernel security call. The connection needs a w32srv relay: a new W32 server request that carries
+the DRIVER_INFO_2/3 names, the source directory and the user's choices to the native Printers/broker client (`ppc_*`) of the same session, and returns `pp_win32_error` values. Until the lead decides to add that
+request (w32srv protocol numbers), the Win32 layer only honours what exists in the queue (bindings, deletion, refusals above).

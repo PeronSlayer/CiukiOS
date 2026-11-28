@@ -106,6 +106,9 @@ static void finish_drop(struct printers *a)
     }
     idle(a);assert(!a->work.started && !a->drop_paths);
 }
+/* Continuation 18: the broker's release of a deleted printer's driver reference. */
+static struct { int result; unsigned calls; uint8_t digest[32]; char name[64]; } rel;
+static int fake_release(void *v,const uint8_t d[32],const char *n){(void)v;rel.calls++;memcpy(rel.digest,d,32);snprintf(rel.name,sizeof(rel.name),"%s",n);return rel.result;}
 /* P4: the authored broker, use count and queue seam of the install steps. */
 static struct { int in_use,commit_error,test_error,warn; unsigned commits,tests; struct pp_install_request last; } inst;
 static int fake_in_use(void *v,const uint8_t d[32]){(void)v;(void)d;return inst.in_use;}
@@ -271,7 +274,7 @@ int main(void)
     du_set_text(&a->ui.dialog.items[21],"Cancelled rename");du_dialog_key(&a->ui,DU_KEY_ESC);
     assert(!a->property.active && !a->work.started && !strcmp(a->config.printers[1].name,"Office Laser"));
     du_focus(&a->ui,LIST);printer_key(a,DU_KEY_MENU,1);printer_key(a,DU_KEY_MENU,0);
-    assert(a->ui.popup && a->ui.popup_count==8);printer_key(a,DU_KEY_ESC,1);printer_key(a,DU_KEY_ESC,0);
+    assert(a->ui.popup && a->ui.popup_count==9);printer_key(a,DU_KEY_ESC,1);printer_key(a,DU_KEY_ESC,0);
     /* Alt+double-click can arrive while selection is refreshing the queue. */
     schedule(a,0);
     struct du_event inspect={.type=DU_EV_OPEN,.id=LIST,.index=1,.modifiers=DU_ALT};event(&a->ui,&inspect,a);
@@ -616,7 +619,70 @@ int main(void)
     answer.text="";event(&a->ui,&answer,a);du_job_finish(&a->work);publish(a);
     assert(!cp_capture_get(tmp,0,&captured) && captured==CP_PRINTERS && !cp_capture_get(tmp,1,&captured) && captured==CP_PRINTERS && !strcmp(a->port_labels[row],"\\\\SERVER\\LASER"));
     puts("PASS fx-netprint Add Printer network path, masked password, unavailable printer added offline, Connect, Capture Printer Port LPT1/LPT2 and end capture");
-    char path[256];snprintf(path,sizeof(path),"%s/capture",tmp);assert(!unlink(path));
+    char path[256];
+    /* Continuation 18: Delete Printer. */
+    {
+        struct du_event yes={.type=DU_EV_DIALOG,.id=DELETE_DIALOG,.index=0},no={.type=DU_EV_DIALOG,.id=DELETE_DIALOG,.index=1};
+        struct du_event ask={.type=DU_EV_ACTIVATE,.id=DELETE_PRINTER};
+        release_driver=fake_release;
+        uint8_t digest[32];memset(digest,0x5a,32);
+        assert(!cp_binding_set(tmp,network,"Laser on SERVER",digest,"Authored Laser Printer"));
+        du_get(&a->ui,LIST)->active=row;e.type=DU_EV_SELECT;e.id=LIST;event(&a->ui,&e,a);du_job_finish(&a->work);publish(a);assert(a->selected==network);
+        /* The menu item and the Delete key exist; the question names the printer and No changes nothing. */
+        assert(a->printer_menu[8].id==DELETE_PRINTER && a->printer_menu[8].key==DU_KEY_DELETE && !(a->printer_menu[8].flags&DU_ITEM_DISABLED));
+        event(&a->ui,&ask,a);assert(!a->work.started && a->ui.dialog.kind==DU_DLG_MESSAGE && strstr(a->ui.dialog.text,"Laser on SERVER") && !strstr(a->ui.dialog.text,"cancelled"));
+        du_dialog_close(&a->ui);event(&a->ui,&no,a);assert(!a->work.started && !rel.calls && a->config.printers[network].present);
+        /* A document waiting in the queue is announced and cancelled; until the worker clears it the printer stays. */
+        int waiting=cp_submit_raw(tmp,network,"waiting","zz",2,NULL,NULL);assert(waiting>0);
+        du_job_finish(&a->work);schedule(a,0);while(!du_job_ready(&a->work)){struct timespec pause={0,1000000};nanosleep(&pause,NULL);}idle(a);
+        du_job_finish(&a->work);publish(a);
+        event(&a->ui,&ask,a);assert(a->ui.dialog.kind==DU_DLG_MESSAGE && strstr(a->ui.dialog.text,"1 waiting document will be cancelled"));
+        du_dialog_close(&a->ui);event(&a->ui,&yes,a);assert(a->work.started && a->command==DELETE_PRINTER);du_job_finish(&a->work);
+        a->config=a->loaded_config;a->count=a->loaded_count;memcpy(a->jobs,a->loaded_jobs,a->count*sizeof(a->jobs[0]));refresh(a);
+        assert(a->config.printers[network].present && !rel.calls && strstr(du_get(&a->ui,STATUS)->text,"still being cancelled"));
+        for(unsigned i=0;i<20 && cp_service_step(tmp)>0;i++){}
+        struct cp_job gone;assert(cp_job_read(tmp,(unsigned)waiting,&gone)==-1);
+        /* Yes: the printer leaves the configuration, its capture/offline/binding go, the broker reference is released. */
+        assert(!cp_capture_set(tmp,2,network) && !cp_printer_offline(tmp,network,1));
+        du_job_finish(&a->work);schedule(a,0);while(!du_job_ready(&a->work)){struct timespec pause={0,1000000};nanosleep(&pause,NULL);}idle(a);du_job_finish(&a->work);publish(a);
+        event(&a->ui,&ask,a);assert(a->ui.dialog.kind==DU_DLG_MESSAGE && !strstr(a->ui.dialog.text,"cancelled"));
+        du_dialog_close(&a->ui);event(&a->ui,&yes,a);assert(a->work.started);du_job_finish(&a->work);publish(a);
+        assert(!a->config.printers[network].present && a->printers==2 && rel.calls==1 && !memcmp(rel.digest,digest,32) && !strcmp(rel.name,"Laser on SERVER"));
+        assert(strstr(du_get(&a->ui,STATUS)->text,"deleted.") && !strstr(du_get(&a->ui,STATUS)->text,"released"));
+        struct cp_binding gb;assert(cp_binding_get(tmp,network,"Laser on SERVER",&gb)==-1 && errno==ENOENT);
+        assert(!cp_capture_get(tmp,2,&captured) && captured==CP_PRINTERS && cp_printer_is_offline(tmp,network)==0);
+        /* A refused release is reported; the printer is gone either way. */
+        unsigned again=0;assert(!cp_add_printer(tmp,"Laser on SERVER","\\\\SERVER\\LASER",CP_TEXT,&again));
+        assert(!cp_binding_set(tmp,again,"Laser on SERVER",digest,"Authored Laser Printer"));
+        du_job_finish(&a->work);schedule(a,0);while(!du_job_ready(&a->work)){struct timespec pause={0,1000000};nanosleep(&pause,NULL);}idle(a);du_job_finish(&a->work);publish(a);
+        for(unsigned i=0;i<a->printers;i++)if(a->printer_ids[i]==again)du_get(&a->ui,LIST)->active=i;
+        e.type=DU_EV_SELECT;e.id=LIST;event(&a->ui,&e,a);du_job_finish(&a->work);publish(a);assert(a->selected==again);
+        rel.result=-ESRCH;event(&a->ui,&ask,a);du_dialog_close(&a->ui);event(&a->ui,&yes,a);du_job_finish(&a->work);publish(a);
+        assert(!a->config.printers[again].present && rel.calls==2 && strstr(du_get(&a->ui,STATUS)->text,"could not be released"));
+        /* The production creation callback of the Point and Print commit: the printer, its default/capture, and the driver binding
+         * the print path reads; a printer that cannot be bound is not left behind (it would print as a text printer). */
+        {
+            struct pp_install_request ir;memset(&ir,0,sizeof(ir));
+            strcpy(ir.printer_name,"Bound by install");strcpy(ir.target,"\\\\SERVER\\LASER");strcpy(ir.model,"Authored Laser Printer");memset(ir.manifest_digest,0x33,32);ir.make_default=1;ir.capture=2;
+            unsigned bound=CP_PRINTERS;assert(!install_create(a,&ir,&bound) && bound<CP_PRINTERS);
+            struct cp_binding gb2;assert(!cp_binding_get(tmp,bound,"Bound by install",&gb2) && !memcmp(gb2.digest,ir.manifest_digest,32) && !strcmp(gb2.model,"Authored Laser Printer"));
+            struct cp_config cfg;assert(!cp_config_load(tmp,&cfg) && cfg.default_printer==bound && !cp_capture_get(tmp,1,&captured) && captured==bound);
+            assert(cp_submit_text(tmp,bound,"t","x",1,NULL,NULL)==-1 && errno==ENODEV);            /* no driver host yet: not rendered as text */
+            assert(cp_submit_raw(tmp,bound,"raw","x",1,NULL,NULL)>0);       /* RAW is not rendered by a driver: accepted */
+            assert(!cp_purge(tmp,bound));for(unsigned i=0;i<20 && cp_service_step(tmp)>0;i++){}
+            char tmpbind[300];snprintf(tmpbind,sizeof(tmpbind),"%s/pointprint.bind.tmp",tmp);assert(!mkdir(tmpbind,0700));     /* the binding cannot be written */
+            struct pp_install_request ir2=ir;strcpy(ir2.printer_name,"Unbound");unsigned none=CP_PRINTERS;
+            assert(install_create(a,&ir2,&none)<0 && none==CP_PRINTERS);assert(!cp_config_load(tmp,&cfg));
+            for(unsigned i=0;i<CP_PRINTERS;i++)assert(!cfg.printers[i].present || strcmp(cfg.printers[i].name,"Unbound"));
+            assert(!rmdir(tmpbind));
+            assert(!cp_remove_printer(tmp,bound) && !cp_config_load(tmp,&cfg) && cfg.printers[cfg.default_printer].present);
+            snprintf(tmpbind,sizeof(tmpbind),"%s/pointprint.bind",tmp);(void)unlink(tmpbind);
+        }
+        release_driver=release_native;rel.result=0;
+        snprintf(path,sizeof(path),"%s/pointprint.bind",tmp);assert(cp_binding_clear(tmp,again)==0);(void)unlink(path);
+        puts("PASS Delete Printer: confirmation, queued documents cancelled first, printer, default, capture, offline and binding removed, broker reference released or the failure reported; install_create binds the printer and refuses to leave an unbound one");
+    }
+    snprintf(path,sizeof(path),"%s/capture",tmp);assert(!unlink(path));
     {char remove_store[300];snprintf(remove_store,sizeof(remove_store),"rm -rf '%s/driverstore'",tmp);assert(!system(remove_store));}   /* the P4 store */
     snprintf(path,sizeof(path),"%s/printers",tmp);unlink(path);snprintf(path,sizeof(path),"%s/printers.ext",tmp);unlink(path);snprintf(path,sizeof(path),"%s/printers",tmp);snprintf(path,sizeof(path),"%s/SERVICE.CRD",tmp);assert(!unlink(path));assert(!rmdir(tmp));free(pixels);free(a->point_map);free(a);puts("printers UI: PASS (wizard validation, drivers, default, printer pause, job controls, purge, repaint)");return 0;
 }

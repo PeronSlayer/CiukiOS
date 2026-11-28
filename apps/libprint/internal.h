@@ -3,6 +3,7 @@
 #define CIUKI_PRINT_INTERNAL_H
 #include "print.h"
 #include <stdio.h>
+int cp_bound_check(const char *root, unsigned printer, const char *name);
 FILE *cp_tempfile(const char *, char *, size_t);
 void cp_tempclose(FILE *, const char *);
 void cp_temp_remove(const char *);

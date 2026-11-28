@@ -9,6 +9,7 @@
 #include "details.h"
 #include "provider.h"
 #include "port.h"
+#include "binding.h"
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -249,6 +250,121 @@ int cp_init(const char *r)
     free(c);
     return e;
 }
+static int capture_load(const char *r,struct cp_capture *c);
+static int slot_reset(const char *r,unsigned i);
+
+/* ---- fx-pointprint continuation 18: the binding of a printer to an installed external driver, and printer removal ----
+ * <config>/pointprint.bind (binding.h has the line format). The file is rewritten as a whole (save_record: temporary file,
+ * backup, rename) under config.lock. */
+/* The whole file (or its backup) into buf: 0, or -1 with ENOENT when there is none. */
+static int bind_read(const char *r,char *buf,size_t cap,size_t *n)
+{
+    char p[CP_PATH+96];if(config_path(p,sizeof(p),r,CP_BIND_FILE))return -1;
+    for(unsigned pass=0;pass<2;pass++){
+        char q[CP_PATH+104];snprintf(q,sizeof(q),pass?"%s.bak":"%s",p);
+        int fd=open(q,O_RDONLY);if(fd<0){if(errno==ENOENT)continue;return -1;}
+        size_t at=0;int e=0;
+        for(;;){ssize_t k=read(fd,buf+at,cap-at);if(k<0&&errno==EINTR)continue;if(k<0){e=-1;break;}if(!k)break;at+=(size_t)k;if(at==cap){e=1;break;}}
+        if(close(fd))e=-1;
+        if(e==1){errno=EFBIG;return -1;}if(e)return -1;
+        *n=at;return 0;
+    }
+    errno=ENOENT;return -1;
+}
+/* All lines but those of `drop` (CP_PRINTERS: none), then the optional new line, back to the file. config.lock is held. */
+static int bind_rewrite(const char *r,unsigned drop,const struct cp_bind_line *add)
+{
+    char *buf=malloc(CP_BIND_BYTES+1),*out=malloc(CP_BIND_BYTES+CP_BIND_LINE);if(!buf || !out){free(buf);free(out);errno=ENOMEM;return -1;}
+    size_t n=0;int e=0,overflow=0;
+    if(bind_read(r,buf,CP_BIND_BYTES,&n)){if(errno==ENOENT || errno==EFBIG)n=0;else e=-1;}   /* an oversized file is replaced, it is never trusted */
+    size_t o=0;
+    if(!e){o=cp_bind_filter(buf,n,drop,add,out,CP_BIND_BYTES+CP_BIND_LINE,&overflow);if(overflow || o>CP_BIND_BYTES){errno=ENOSPC;e=-1;}}
+    if(!e){
+        char p[CP_PATH+96];
+        if(config_path(p,sizeof(p),r,CP_BIND_FILE))e=-1;
+        else if(!o){const char *suffix[]={"",".tmp",".bak"};for(unsigned k=0;k<3;k++){char q[CP_PATH+104];snprintf(q,sizeof(q),"%s%s",p,suffix[k]);if(unlink(q) && errno!=ENOENT)e=-1;}}
+        else e=save_record(p,out,o);
+    }
+    free(buf);free(out);return e;
+}
+int cp_binding_set(const char *r,unsigned slot,const char *name,const uint8_t digest[32],const char *model)
+{
+    if(slot>=CP_PRINTERS || !digest || !cp_bind_text_ok(name,64,1) || !cp_bind_text_ok(model,128,1)){errno=EINVAL;return -1;}
+    struct cp_bind_line b;memset(&b,0,sizeof(b));b.slot=slot;memcpy(b.digest,digest,32);strcpy(b.model,model);strcpy(b.name,name);
+    if(config_lock(r))return -1;
+    int e=bind_rewrite(r,slot,&b);config_unlock(r);return e;
+}
+int cp_binding_get(const char *r,unsigned slot,const char *name,struct cp_binding *out)
+{
+    if(slot>=CP_PRINTERS || !name || !out){errno=EINVAL;return -1;}
+    char *buf=malloc(CP_BIND_BYTES+1);if(!buf){errno=ENOMEM;return -1;}
+    size_t n=0;int e=0;
+    if(bind_read(r,buf,CP_BIND_BYTES,&n))e=-1;
+    else{
+        /* A damaged line is not skipped: the printer's binding is unknown, so the print path refuses it (print.h). */
+        int k=cp_bind_lookup(buf,n,slot,name,out);
+        if(k<0){errno=EILSEQ;e=-1;}else if(k>0){errno=ENOENT;e=-1;}
+    }
+    int saved=errno;free(buf);errno=saved;return e;
+}
+int cp_binding_clear(const char *r,unsigned slot)
+{
+    if(slot>=CP_PRINTERS){errno=EINVAL;return -1;}
+    if(config_lock(r))return -1;
+    int e=bind_rewrite(r,slot,NULL);config_unlock(r);return e;
+}
+/* The per-slot state a printer leaves behind: its DOS capture, its offline flag and its binding. config.lock is held. */
+static int slot_reset(const char *r,unsigned i)
+{
+    struct cp_capture c;int e=0;
+    if(!capture_load(r,&c)){
+        int dirty=0;for(unsigned port=0;port<3;port++)if(c.printer[port]==i){c.printer[port]=CP_PRINTERS;dirty=1;}
+        char p[CP_PATH+64];if(dirty && (path(p,sizeof(p),r,0,"capture") || save_record(p,&c,sizeof(c))))e=-1;
+    }else if(errno!=EINVAL && errno!=ENOENT)e=-1;
+    const char *suffix[]={"",".tmp",".bak"};
+    for(unsigned k=0;k<3;k++){
+        char leaf[48],p[CP_PATH+96];snprintf(leaf,sizeof(leaf),"offline%u%s",i,suffix[k]);
+        if(config_path(p,sizeof(p),r,leaf) || (unlink(p) && errno!=ENOENT))e=-1;
+    }
+    if(bind_rewrite(r,i,NULL))e=-1;
+    return e;
+}
+int (*cp_bound_driver_host)(const char *,unsigned,const struct cp_binding *);
+/* The print path's check before it renders for `printer` (named `name` in the configuration): 0 when the printer has no
+ * external driver or a host renders for it, otherwise -1 with ENODEV (no host) or the host's error; a damaged binding
+ * file refuses too (EILSEQ). RAW submissions do not call it. */
+int cp_bound_check(const char *r,unsigned printer,const char *name)
+{
+    struct cp_binding b;
+    if(cp_binding_get(r,printer,name,&b)){return errno==ENOENT ? 0 : -1;}
+    if(!cp_bound_driver_host){errno=ENODEV;return -1;}
+    return cp_bound_driver_host(r,printer,&b);
+}
+int cp_remove_printer(const char *r,unsigned i)
+{
+    if(i>=CP_PRINTERS){errno=EINVAL;return -1;}
+    if(config_lock(r))return -1;
+    struct cp_config *c=malloc(sizeof(*c));if(!c){config_unlock(r);return -1;}
+    int e=cp_config_load(r,c);
+    if(!e && !c->printers[i].present){errno=EINVAL;e=-1;}
+    unsigned remaining=0,first=CP_PRINTERS;
+    if(!e)for(unsigned k=0;k<CP_PRINTERS;k++)if(k!=i && c->printers[k].present){remaining++;if(first==CP_PRINTERS)first=k;}
+    /* Readers require a default printer (cp_config_load): the last printer cannot go. */
+    if(!e && !remaining){errno=ENOTEMPTY;e=-1;}
+    if(!e){
+        /* A document of this slot still in the queue would print on whatever printer takes the slot next. */
+        unsigned ids[CP_JOBS];int n=cp_job_ids(r,ids);
+        if(n<0)e=-1;
+        for(int k=0;!e && k<n;k++){struct cp_job j;if(!cp_job_read(r,ids[k],&j) && j.printer==i){errno=EBUSY;e=-1;}}
+    }
+    if(!e){
+        if(c->default_printer==i)c->default_printer=first;     /* the first remaining printer is the default */
+        memset(&c->printers[i],0,sizeof(c->printers[i]));
+        e=config_save(r,c);                                    /* the commit: from here the printer is gone */
+        if(!e)e=slot_reset(r,i);                               /* a failed cleanup is reported, the slot is reset again when it is reused */
+    }
+    free(c);config_unlock(r);if(!e)cp_service_notify(r);return e;
+}
 int cp_add_printer(const char *r,const char *name,const char *port,unsigned driver,unsigned *index)
 {
     if(!name || !*name || strlen(name)>=64 || !cp_port_valid(port) || driver>CP_PCL) { errno=EINVAL;return -1; }
@@ -257,7 +373,11 @@ int cp_add_printer(const char *r,const char *name,const char *port,unsigned driv
     int e=cp_config_load(r,c);unsigned i=0;
     if(!e){for(unsigned k=0;k<CP_PRINTERS;k++)if(c->printers[k].present && !strcmp(c->printers[k].name,name)){errno=EEXIST;e=-1;break;}}
     if(!e) { for(;i<CP_PRINTERS && c->printers[i].present;i++) {}if(i==CP_PRINTERS){errno=ENOSPC;e=-1;} }
-    if(!e){struct cp_printer *p=&c->printers[i];memset(p,0,sizeof(*p));p->present=1;p->driver=driver;strcpy(p->name,name);strcpy(p->port,port);cp_page_default(&p->page);e=config_save(r,c);if(!e && index)*index=i;}
+    if(!e){
+        /* A slot freed by cp_remove_printer carries nothing of its former printer into the new one (continuation 18). */
+        e=slot_reset(r,i);
+        if(!e){struct cp_printer *p=&c->printers[i];memset(p,0,sizeof(*p));p->present=1;p->driver=driver;strcpy(p->name,name);strcpy(p->port,port);cp_page_default(&p->page);e=config_save(r,c);if(!e && index)*index=i;}
+    }
     free(c);config_unlock(r);return e;
 }
 int cp_set_default(const char *r,unsigned i)
@@ -556,9 +676,20 @@ int cp_submit_raw(const char *r,unsigned printer,const char *title,const void *d
     if((!data && n)|| n>CP_MAX_BYTES){errno=EINVAL;return -1;}char temp[CP_PATH+96];FILE *f=cp_tempfile(r,temp,sizeof(temp));if(!f)return -1;
     int id=-1;if(fwrite(data,1,n,f)==n)id=submit(r,printer,title,f,p,target,0);cp_tempclose(f,temp);return id;
 }
+/* The documents GDI renders (EMF) go through the printer's driver: an external driver without a host refuses (cp_bound_check). */
+static int bound_guard(const char *r,unsigned printer)
+{
+    struct cp_config *c=malloc(sizeof(*c));if(!c)return -1;
+    int e=cp_config_load(r,c);
+    if(!e && printer==CP_PRINTERS)printer=c->default_printer;
+    if(!e && (printer>=CP_PRINTERS || !c->printers[printer].present)){errno=EINVAL;e=-1;}
+    if(!e)e=cp_bound_check(r,printer,c->printers[printer].name);
+    int saved=errno;free(c);errno=saved;return e;
+}
 int cp_submit_emf(const char *r,unsigned printer,const char *title,const void *data,size_t n,const struct cp_page *p,const char *target)
 {
     if(!data || !n || n>CP_MAX_BYTES){errno=EINVAL;return -1;}
+    if(bound_guard(r,printer))return -1;
     char temp[CP_PATH+96];FILE *f=cp_tempfile(r,temp,sizeof(temp));if(!f)return -1;
     int id=-1;if(fwrite(data,1,n,f)==n)id=submit(r,printer,title,f,p,target,1);cp_tempclose(f,temp);return id;
 }

@@ -17,9 +17,11 @@ int main(void)
     if (acct_sys_security(&a, NULL, 0, &self, 64) || self.uid || self.session_id) { acct_sys_log("[printbroker] refused: not the SYSTEM service"); return 1; }
     (void)mkdir("/System/PrintDrivers", 0700);
     int e = ppb_server_init(&server, STORE_ROOT, STATE_ROOT, &registry);
-    unsigned removed = 0;
-    if (!e) e = pps_recover(&server.pps, &removed);
+    unsigned removed = 0; int recovered = 0;
+    if (!e) e = pps_recover(&server.pps, &removed);            /* unpublished store attempts: a damaged one stops the service */
+    if (!e) recovered = ppb_server_recover(&server);           /* journal compaction and abandoned registrations: retried when the registry is not ready */
     if (e) { char line[96]; snprintf(line, sizeof(line), "[printbroker] start failed: %d", e); acct_sys_log(line); return 1; }
+    if (recovered) { char line[96]; snprintf(line, sizeof(line), "[printbroker] journal recovery incomplete: %d (retried every minute)", recovered); acct_sys_log(line); }
     acct_sys_log("[printbroker] ready");
     for (;;) ppb_server_step(&server, 1000);
 }

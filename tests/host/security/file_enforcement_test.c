@@ -411,6 +411,73 @@ static void test_printer_store(void)
     CHECK(!sys1(&systemp,CIUKI_SYS_UNLINK,"/System/PrintDrivers/broker.drv",0,0));
     puts("H04 Point and Print store: SYSTEM writes; Administrator/Standard/Guest/REMOTE native, Win32, DOS and resolved alias mutations denied PASS");
 }
+/* fx-pointprint continuation 18 (decisions 3-5): the paths of apps/printbroker/main.c under the production path
+ * policy. The SYSTEM role (uid 0, session 0) creates the SECRET journal tree and the SEALED store, and reads the
+ * staging directory the consenting user made in the profile string the kernel's consent CHECK returns
+ * (security_session_profile: the same string the session's USERPROFILE carries); no other subject touches them. */
+static void test_printer_broker_paths(void)
+{
+    const char *stage=ALICE_HOME "/Temp/pp-0123456789abcdef", *state="/System/Security/PrintDrivers";
+    CHECK(!sys1(&alice,CIUKI_SYS_MKDIR,ALICE_HOME "/Temp",0777,0));
+    CHECK(!sys1(&alice,CIUKI_SYS_MKDIR,stage,0777,0));
+    int fd=sys_open(&alice,ALICE_HOME "/Temp/pp-0123456789abcdef/manifest.pp",O_CREAT|O_WRONLY);CHECK(fd>=0);
+    CHECK(sys_rw(&alice,fd,true,"MANIFEST",8)==8);CHECK(!sys_close(&alice,fd));
+    /* SYSTEM's view of the user's profile: the string is opened as given; reading is allowed, other users' stages too
+     * (the broker's own pps_stage_allowed refuses a stage outside the consenting profile, tested in the channel test). */
+    fd=sys_open(&systemp,ALICE_HOME "/Temp/pp-0123456789abcdef/manifest.pp",O_RDONLY);CHECK(fd>=0);
+    CHECK(sys_rw(&systemp,fd,false,0,8)==8);
+    uint8_t got[8];CHECK(!ua_read(systemp.p->memory,got,DATA,8));CHECK(!memcmp(got,"MANIFEST",8));CHECK(!sys_close(&systemp,fd));
+    CHECK(sys_open(&bob,ALICE_HOME "/Temp/pp-0123456789abcdef/manifest.pp",O_RDONLY)==-EACCES);
+    /* The broker's state root: SYSTEM creates, replaces and removes; nobody else can even open it. */
+    CHECK(!sys1(&systemp,CIUKI_SYS_MKDIR,state,0700,0));
+    CHECK(!sys1(&systemp,CIUKI_SYS_MKDIR,"/System/Security/PrintDrivers/refs",0700,0));
+    fd=sys_open(&systemp,"/System/Security/PrintDrivers/journal.new",O_CREAT|O_WRONLY);CHECK(fd>=0);
+    CHECK(sys_rw(&systemp,fd,true,"JOURNAL",7)==7);CHECK(!sys_close(&systemp,fd));
+    CHECK(!sys_rename(&systemp,"/System/Security/PrintDrivers/journal.new","/System/Security/PrintDrivers/journal"));
+    struct actor *others[]={&admin,&alice,&bob,&guest,&remote,&member};
+    for(unsigned i=0;i<sizeof(others)/sizeof(*others);i++) {
+        struct actor *a=others[i];
+        CHECK(sys_open(a,"/System/Security/PrintDrivers/journal",O_RDONLY)==-EACCES);
+        CHECK(sys_open(a,"/System/Security/PrintDrivers/journal",O_WRONLY|O_TRUNC)==-EACCES);
+        CHECK(sys_open(a,"/System/Security/PrintDrivers/new",O_CREAT|O_WRONLY)==-EACCES);
+        CHECK(sys1(a,CIUKI_SYS_MKDIR,"/System/Security/PrintDrivers/mine",0777,0)==-EACCES);
+        CHECK(sys1(a,CIUKI_SYS_UNLINK,"/System/Security/PrintDrivers/journal",0,0)==-EACCES);
+        CHECK(sys_rename(a,"/System/Security/PrintDrivers/journal","/Documents/stolen.jnl")==-EACCES);
+        CHECK(w32(a,W32_F_OPEN,"C:/System/Security/PrintDrivers/journal",0x80000000u,3,NULL)==5);
+    }
+    /* The sealed store: SYSTEM builds a generation directory, every subject reads it, none changes it. */
+    CHECK(!sys1(&systemp,CIUKI_SYS_MKDIR,"/System/PrintDrivers/store",0755,0));
+    CHECK(!sys1(&systemp,CIUKI_SYS_MKDIR,"/System/PrintDrivers/store/g-0001",0755,0));
+    fd=sys_open(&systemp,"/System/PrintDrivers/store/g-0001/UNIDRV.DLL",O_CREAT|O_WRONLY);CHECK(fd>=0);
+    CHECK(sys_rw(&systemp,fd,true,"unidrv",6)==6);CHECK(!sys_close(&systemp,fd));
+    for(unsigned i=0;i<sizeof(others)/sizeof(*others);i++) {
+        struct actor *a=others[i];
+        fd=sys_open(a,"/System/PrintDrivers/store/g-0001/UNIDRV.DLL",O_RDONLY);CHECK(fd>=0);CHECK(!sys_close(a,fd));
+        CHECK(sys_open(a,"/System/PrintDrivers/store/g-0001/UNIDRV.DLL",O_WRONLY|O_TRUNC)==-EACCES);
+        CHECK(sys1(a,CIUKI_SYS_MKDIR,"/System/PrintDrivers/store/g-0002",0777,0)==-EACCES);
+        CHECK(sys1(a,CIUKI_SYS_UNLINK,"/System/PrintDrivers/store/g-0001/UNIDRV.DLL",0,0)==-EACCES);
+    }
+    CHECK(!sys1(&systemp,CIUKI_SYS_UNLINK,"/System/PrintDrivers/store/g-0001/UNIDRV.DLL",0,0));
+    CHECK(!sys1(&systemp,CIUKI_SYS_RMDIR,"/System/PrintDrivers/store/g-0001",0,0));
+    CHECK(!sys1(&systemp,CIUKI_SYS_RMDIR,"/System/PrintDrivers/store",0,0));
+    CHECK(!sys1(&systemp,CIUKI_SYS_UNLINK,"/System/Security/PrintDrivers/journal",0,0));
+    CHECK(!sys1(&systemp,CIUKI_SYS_RMDIR,"/System/Security/PrintDrivers/refs",0,0));
+    CHECK(!sys1(&systemp,CIUKI_SYS_RMDIR,state,0,0));
+    CHECK(!sys1(&alice,CIUKI_SYS_UNLINK,ALICE_HOME "/Temp/pp-0123456789abcdef/manifest.pp",0,0));
+    CHECK(!sys1(&alice,CIUKI_SYS_RMDIR,stage,0,0));CHECK(!sys1(&alice,CIUKI_SYS_RMDIR,ALICE_HOME "/Temp",0,0));
+    /* The printer configuration is the machine's C:\WINDOWS\SPOOL\printers (apps/libprint/print.c config_base); the path policy
+     * lets only an administrator or SYSTEM change it, as its comment says. Recorded for the lead (continuation 18, decision 2):
+     * a Standard user's own Printers process cannot create or change it, so the user-side printer creation of the Point and
+     * Print commit and the printer deletion need a per-user printer configuration or an administrator. */
+    CHECK(!sys1(&admin,CIUKI_SYS_MKDIR,"/Windows/SPOOL",0755,0));
+    fd=sys_open(&admin,"/Windows/SPOOL/printers",O_CREAT|O_WRONLY);CHECK(fd>=0);CHECK(sys_rw(&admin,fd,true,"cfg",3)==3);CHECK(!sys_close(&admin,fd));
+    CHECK(sys_open(&alice,"/Windows/SPOOL/printers",O_WRONLY|O_TRUNC)==-EACCES);
+    CHECK(sys_open(&alice,"/Windows/SPOOL/printers.tmp",O_CREAT|O_WRONLY)==-EACCES);
+    CHECK(sys_open(&alice,"/Windows/SPOOL/config.lock",O_CREAT|O_WRONLY)==-EACCES);
+    fd=sys_open(&alice,"/Windows/SPOOL/printers",O_RDONLY);CHECK(fd>=0);CHECK(!sys_close(&alice,fd));
+    CHECK(!sys1(&admin,CIUKI_SYS_UNLINK,"/Windows/SPOOL/printers",0,0));CHECK(!sys1(&admin,CIUKI_SYS_RMDIR,"/Windows/SPOOL",0,0));
+    puts("H04 Point and Print broker paths: SYSTEM creates /System/Security/PrintDrivers and the sealed store, reads the consenting user's staging directory; no other subject opens the state or changes the store PASS");
+}
 static void test_moves(void)
 {
     CHECK(sys_rename(&alice,ALICE_HOME "/a.txt","/Documents/a.txt")==-EACCES);
@@ -956,7 +1023,7 @@ int main(int argc,char **argv)
     test_files_profile_operations();
     test_private_recycle();
     test_profiles_native(); test_descriptions(); test_creator_roots(); test_moves(); test_unmanaged_and_guest();
-    test_printer_store();
+    test_printer_store(); test_printer_broker_paths();
     test_win32(); test_legacy_tables(); test_lease(); test_missing_subject(); test_remote_administrator();
     test_remote_session_member();
     test_path_check();   /* fx-instacc round 4 */

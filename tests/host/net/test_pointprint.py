@@ -170,6 +170,23 @@ class PointPrintTests(unittest.TestCase):
         print('COMMAND:', ' '.join(command), flush=True)
         subprocess.run(command, check=True)
 
+        cls.registry_broker_binary = OUT / 'pointprint-registry-broker-test'
+        sources = ['tests/host/net/pointprint_registry_broker_test.c', 'apps/printbroker/registry_w32r.c', 'apps/registry/broker.c',
+                   'apps/registry/restart.c', 'apps/w32srv/registry.c', 'apps/w32srv/storage.c', 'apps/w32srv/defaults.c',
+                   'apps/w32srv/directory.c', 'sdk/libreg/registry.c', 'sdk/libreg/transport.c', 'apps/libprint/pointprint.c',
+                   'src/kernel/lib/sha256.c']
+        command = ['clang', *cls.flags, '-DCIUKI_REG_REMOTE', '-DCIUKI_REG_TRANSPORT_FAKE', '-Wno-misleading-indentation',
+                   '-Wno-unused-parameter', '-Wno-sign-compare', '-Wno-macro-redefined', '-I', str(ROOT / 'sdk/win32/include'),
+                   '-I', str(ROOT / 'apps/libprint'), *(str(ROOT / source) for source in sources), '-o', str(cls.registry_broker_binary)]
+        print('COMMAND:', ' '.join(command), flush=True)
+        subprocess.run(command, check=True)
+
+        cls.ncpipx_binary = OUT / 'pointprint-ncpipx-test'
+        sources = ['tests/host/net/pointprint_ncpipx_test.c', 'apps/libprint/pointprint_ncp_ipx.c', 'apps/libprint/pointprint_ncp.c']
+        command = ['clang', *cls.flags, *(str(ROOT / source) for source in sources), '-o', str(cls.ncpipx_binary)]
+        print('COMMAND:', ' '.join(command), flush=True)
+        subprocess.run(command, check=True)
+
         cls.ncp_binary = OUT / 'pointprint-ncp-test'
         sources = ['tests/host/net/pointprint_ncp_test.c', 'apps/libprint/pointprint_ncp.c']
         command = ['clang', *cls.flags, *(str(ROOT / source) for source in sources), '-o', str(cls.ncp_binary)]
@@ -658,6 +675,20 @@ class PointPrintTests(unittest.TestCase):
             print(result.stdout, end='')
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             self.assertIn('PASS P1/P2/P6/P8 broker channel', result.stdout)
+
+    def test_netware_ipx_transport(self):
+        """Continuation 18: SAP lookup, NCP service connection over IPX, bindery reads and one print job against a model."""
+        result = subprocess.run([str(self.ncpipx_binary)], capture_output=True, text=True)
+        print(result.stdout, end='')
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn('PASS P3 NetWare IPX transport', result.stdout)
+
+    def test_registry_broker_admission(self):
+        """Continuation 18: the SYSTEM print role through the production registry broker and Win32 hive."""
+        result = subprocess.run([str(self.registry_broker_binary)], capture_output=True, text=True)
+        print(result.stdout, end='')
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn('PASS P6/P8 registry broker admission', result.stdout)
 
     def test_period_trust_roots(self):
         from pointprint_trust_cases import root_cases

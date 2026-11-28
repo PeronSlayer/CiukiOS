@@ -30,10 +30,11 @@
 #include "l10n.h"
 
 enum { LIST=1,JOBS,ADD,DEFAULT,PRINTER_PAUSE,PURGE,PAUSE,RESUME,CANCEL,STATUS,NAME,PORT,DRIVER,FINISH,BACK,INTRO,OFFLINE,NAME_LABEL,PORT_LABEL,PROPERTIES,SAVE_PROPERTIES,RESTART,REFRESH,ABOUT,PRINT_DROP,SHORTCUT,
-       KIND,PASSWORD,PASSWORD_LABEL,CAPTURE_NEW,CAPTURE,CONNECT,DRIVER_LABEL,KIND_LABEL,POINT_DISCOVER,POINT_COPY,POINT_MEDIA,POINT_PASSWORD,POINT_DETECT,POINT_COMMIT,POINT_TESTPAGE };
+       KIND,PASSWORD,PASSWORD_LABEL,CAPTURE_NEW,CAPTURE,CONNECT,DRIVER_LABEL,KIND_LABEL,POINT_DISCOVER,POINT_COPY,POINT_MEDIA,POINT_PASSWORD,POINT_DETECT,POINT_COMMIT,POINT_TESTPAGE,
+       DELETE_PRINTER };
 static int point_command(int c){return c>=POINT_DISCOVER && c<=POINT_TESTPAGE;}
 /* Modal dialogs of this window (libprint/dialog.c uses 31000..31002). */
-enum { CONNECT_DIALOG=33100,CAPTURE_DIALOG,POINT_CONFIRM };
+enum { DELETE_DIALOG=33010,CONNECT_DIALOG=33100,CAPTURE_DIALOG,POINT_CONFIRM };
 enum { POINT_ANSWER_CONFIRM,POINT_ANSWER_MEDIA,POINT_ANSWER_RETRY,POINT_ANSWER_PASSWORD,POINT_ANSWER_DISK,POINT_ANSWER_BROWSE,POINT_ANSWER_EXISTING,POINT_ANSWER_DOWNGRADE,POINT_ANSWER_DEFAULT,POINT_ANSWER_TESTPAGE,POINT_ANSWER_SIGNATURE };
 /* fx-netprint. Windows 98 connects a network printer when it is added
  * (WNetAddConnection2, RESOURCETYPE_PRINT) and asks for its password;
@@ -77,7 +78,7 @@ struct printers {
     struct cp_ui property;
     struct cp_printer edited;
     struct du_menu menus[4];
-    struct du_menu_item printer_menu[8],document_menu[4],view_menu[1],help_menu[1];
+    struct du_menu_item printer_menu[9],document_menu[4],view_menu[1],help_menu[1];
     const char *root;
     struct cp_config config,loaded_config;
     struct cp_job jobs[CP_JOBS],loaded_jobs[CP_JOBS];
@@ -127,6 +128,8 @@ struct printers {
     uint32_t pending_serial;
     int requested,close_pending,requested_properties;
     char requested_name[64], add_target[CP_PATH]; int requested_add;
+    char delete_name[64];              /* the printer the Delete Printer confirmation was asked for */
+    unsigned delete_wait_ms;           /* how long the removal waits for its cancelled documents to leave the queue */
     char shortcut[FM_PATH];
     int (*dispatch)(struct printers *,const char *);
 };
@@ -161,6 +164,45 @@ static uint64_t install_now(void *v){struct printers *a=v;return a->point_ops.no
 static int install_poll(void *v){struct printers *a=v;return a->install_cancel ? -ECANCELED : a->point_ops.poll(a->point_ops.ctx);}
 /* No printer uses an external driver yet: those bindings arrive with the installer (printing-point-and-print.md). */
 static int install_in_use(void *v,const uint8_t digest[32]){(void)v;(void)digest;return 0;}
+/* Delete Printer (continuation 18): the SYSTEM installer broker holds one reference per Point and Print printer; deleting the
+ * printer releases it (pointprint_client.h ppc_remove). Host tests replace the seam. */
+#if defined(__i386__)
+static int release_native(void *v,const uint8_t digest[32],const char *name)
+{
+    (void)v;struct ppc c;ppc_init(&c,&lgn_client_ciuki);int e=ppc_remove(&c,digest,name);ppc_close(&c);return e;
+}
+#else
+static int release_native(void *v,const uint8_t digest[32],const char *name){(void)v;(void)digest;(void)name;return -ENOSYS;}
+#endif
+static int (*release_driver)(void *,const uint8_t[32],const char *)=release_native;
+/* The removal itself, on the worker thread: cancel the printer's documents, wait for the queue worker to clear them, remove
+ * the printer, then release the broker's reference. Sets final_status; returns 0 or -1 with errno. */
+static int delete_printer(struct printers *a)
+{
+    if(a->selected>=CP_PRINTERS || !a->config.printers[a->selected].present || strcmp(a->delete_name,a->config.printers[a->selected].name)){errno=ENODEV;return -1;}
+    unsigned slot=a->selected;char name[64];snprintf(name,sizeof(name),"%s",a->config.printers[slot].name);
+    struct cp_binding b;int bound=!cp_binding_get(a->root,slot,name,&b);
+    (void)cp_purge(a->root,slot);
+    int e=-1;unsigned waited=0;
+    for(;;){
+        e=cp_remove_printer(a->root,slot);
+        if(!e || errno!=EBUSY || waited>=a->delete_wait_ms)break;
+        struct timespec pause={.tv_sec=0,.tv_nsec=20000000};nanosleep(&pause,NULL);waited+=20;
+    }
+    if(e){
+        int saved=errno;
+        const char *why=saved==ENOTEMPTY ? _("The last printer cannot be deleted. Add another printer first.") :
+            saved==EBUSY ? _("Documents of this printer are still being cancelled. Try again in a moment.") : NULL;
+        if(why)snprintf(a->final_status,sizeof(a->final_status),"%s",why);
+        errno=saved;return -1;
+    }
+    if(bound){
+        int r=release_driver(a,b.digest,name);
+        if(r)snprintf(a->final_status,sizeof(a->final_status),_("Printer \"%s\" deleted. Its installed driver could not be released: %s."),name,ciuki_strerror(-r));
+    }
+    if(!a->final_status[0])snprintf(a->final_status,sizeof(a->final_status),_("Printer \"%s\" deleted."),name);
+    return 0;
+}
 /* The privileged publication and registration are the SYSTEM installer broker's (apps/printbroker); the printer itself is
  * created here, in the user's own profile, between the broker's COMMIT and FINISH (pointprint_client.h). */
 static int install_create(void *v,const struct pp_install_request *r,unsigned *index)
@@ -172,14 +214,9 @@ static int install_create(void *v,const struct pp_install_request *r,unsigned *i
      * installed and shows in the printer list, never as an installation rollback. */
     if(r->make_default)(void)cp_set_default(a->root,i);
     if(r->capture)(void)cp_capture_set(a->root,r->capture-1,i);
-    /* The binding of this printer to the installed generation (private sidecar; the print path reads it). */
-    char path[CP_PATH+32],line[PP_PATH+160],hex[65];static const char digits[]="0123456789abcdef";
-    for(unsigned k=0;k<32;k++){hex[2*k]=digits[r->manifest_digest[k]>>4];hex[2*k+1]=digits[r->manifest_digest[k]&15];}hex[64]=0;
-    if(snprintf(path,sizeof(path),"%s/pointprint.bind",a->root)<(int)sizeof(path) &&
-       snprintf(line,sizeof(line),"%u %s %s\n",i,hex,r->model)<(int)sizeof(line)){
-        int fd=open(path,O_WRONLY|O_CREAT|O_APPEND,0600);
-        if(fd>=0){ssize_t w=write(fd,line,strlen(line));(void)w;(void)fsync(fd);close(fd);}
-    }
+    /* The binding of this printer to the installed generation: the print path reads it (cp_binding_get) and refuses to render
+     * the printer as text without a host for the driver. A printer that cannot be bound is not left behind unbound. */
+    if(cp_binding_set(a->root,i,r->printer_name,r->manifest_digest,r->model)){int e=errno?errno:EIO;(void)cp_remove_printer(a->root,i);return -e;}
     *index=i;return 0;
 }
 #if defined(__i386__)
@@ -395,6 +432,7 @@ static void background(void *v)
     case OFFLINE:e=cp_printer_offline(a->root,a->selected,!a->offline);break;
     case RESTART:e=cp_job_control(a->root,a->id,CP_RESTART);break;
     case SAVE_PROPERTIES:e=cp_printer_update(a->root,a->selected,&a->edited);break;
+    case DELETE_PRINTER:e=delete_printer(a);break;
     case FINISH:{
         unsigned index=0;a->notice=0;e=cp_add_printer(a->root,a->name,a->port,a->driver,&index);
         if(!e && a->network){
@@ -461,7 +499,7 @@ static void controls_sync(struct printers *a)
         struct du_widget *w=du_get(&a->ui,id);int disabled=busy || !job;
         if(w->disabled!=disabled) { w->disabled=disabled;du_invalidate_widget(&a->ui,w->id); }
     }
-    for(unsigned k=1;k<8;k++) {
+    for(unsigned k=1;k<9;k++) {
         unsigned flags=a->printer_menu[k].flags&~DU_ITEM_DISABLED;
         if(busy || !printer || (k==5 && !cp_port_network(a->config.printers[a->selected].port))) flags|=DU_ITEM_DISABLED;
         a->printer_menu[k].flags=flags;
@@ -794,6 +832,14 @@ static void event(struct du_ui *u,const struct du_event *e,void *v)
         }
         schedule(a,POINT_COPY);return;
     }
+    if(e->type==DU_EV_DIALOG && e->id==DELETE_DIALOG){
+        /* Yes deletes the printer named when the question was asked; any other answer leaves it as it is. */
+        if(e->index!=0 || a->work.started || a->handlers)return;
+        if(a->selected>=CP_PRINTERS || !a->config.printers[a->selected].present || strcmp(a->delete_name,a->config.printers[a->selected].name)){
+            du_set_text(du_get(u,STATUS),_("The selected printer is no longer available."));return;
+        }
+        schedule(a,DELETE_PRINTER);return;
+    }
     if(e->type==DU_EV_DIALOG && (e->id==CONNECT_DIALOG || e->id==CAPTURE_DIALOG)){
         if(e->index!=0){if(e->id==CONNECT_DIALOG)wipe(a->password,sizeof(a->password));return;}
         const char *text=e->text?e->text:"";
@@ -836,7 +882,7 @@ static void event(struct du_ui *u,const struct du_event *e,void *v)
        e->id==LIST && e->index>=0 && (unsigned)e->index<a->printers &&
        (e->type==DU_EV_CONTEXT || (e->type==DU_EV_OPEN && (e->modifiers&DU_ALT)))){
         du_get(u,LIST)->active=(unsigned)e->index;a->requested=0;refresh(a);
-        if(e->type==DU_EV_CONTEXT){if(!a->work.started)du_popup(u,a->printer_menu,8,e->x,e->y,LIST);}
+        if(e->type==DU_EV_CONTEXT){if(!a->work.started)du_popup(u,a->printer_menu,9,e->x,e->y,LIST);}
         else printer_properties(a);
         return;
     }
@@ -870,6 +916,15 @@ static void event(struct du_ui *u,const struct du_event *e,void *v)
         }
         du_input_box(u,CAPTURE_DIALOG,_("Capture Printer Port"),_("Send this CiukiDOS-mode port to the selected printer (LPT1, LPT2 or LPT3). Leave it empty to end the capture."),"LPT1");
         return;
+    }
+    if(e->id==DELETE_PRINTER){
+        if(!a->printers || a->selected>=CP_PRINTERS || !a->config.printers[a->selected].present)return;
+        unsigned waiting=0;for(unsigned k=0;k<a->count;k++)waiting+=a->jobs[k].printer==a->selected;
+        snprintf(a->delete_name,sizeof(a->delete_name),"%s",a->config.printers[a->selected].name);
+        char text[512];const char *buttons[]={_("Yes"),_("No")};
+        if(waiting)snprintf(text,sizeof(text),P_("Are you sure you want to delete the printer \"%s\"? Its %u waiting document will be cancelled.","Are you sure you want to delete the printer \"%s\"? Its %u waiting documents will be cancelled.",waiting),a->delete_name,waiting);
+        else snprintf(text,sizeof(text),_("Are you sure you want to delete the printer \"%s\"?"),a->delete_name);
+        du_message(u,DELETE_DIALOG,_("Delete Printer"),text,DU_DLG_ICON_QUESTION,buttons,2,1,1);return;
     }
     if(e->id==ABOUT){du_message(u,33000,_("Printers"),_("Documents print in the background. Use Printer Offline keeps jobs on this computer. Resume or Restart a document from the Document menu."),DU_DLG_ICON_INFO,NULL,0,0,0);return;}
     if(e->id==FINISH){
@@ -1099,10 +1154,11 @@ static void setup(struct printers *a)
     a->printer_menu[5]=(struct du_menu_item){C_("menu:printers printer", "Co&nnect..."),CONNECT,0,0,0};
     a->printer_menu[6]=(struct du_menu_item){C_("menu:printers printer", "Capture Printer Por&t..."),CAPTURE,0,0,0};
     a->printer_menu[7]=(struct du_menu_item){C_("menu:printers printer", "P&roperties"),PROPERTIES,DU_KEY_ENTER,DU_ALT,0};
+    a->printer_menu[8]=(struct du_menu_item){C_("menu:printers printer", "D&elete Printer"),DELETE_PRINTER,DU_KEY_DELETE,0,0};
     a->document_menu[0]=(struct du_menu_item){C_("menu:printers document", "&Pause"),PAUSE,0,0,0};a->document_menu[1]=(struct du_menu_item){C_("menu:printers document", "&Resume"),RESUME,0,0,0};
     a->document_menu[2]=(struct du_menu_item){C_("menu:printers document", "R&estart"),RESTART,0,0,0};a->document_menu[3]=(struct du_menu_item){C_("menu:printers document", "&Cancel"),CANCEL,0,0,0};
     a->view_menu[0]=(struct du_menu_item){C_("menu:printers view", "&Refresh"),REFRESH,DU_KEY_F5,0,0};a->help_menu[0]=(struct du_menu_item){C_("menu:printers help", "&About Printing"),ABOUT,0,0,0};
-    a->menus[0]=(struct du_menu){C_("menu:printers", "&Printer"),a->printer_menu,8};a->menus[1]=(struct du_menu){C_("menu:printers", "&Document"),a->document_menu,4};
+    a->menus[0]=(struct du_menu){C_("menu:printers", "&Printer"),a->printer_menu,9};a->menus[1]=(struct du_menu){C_("menu:printers", "&Document"),a->document_menu,4};
     a->menus[2]=(struct du_menu){C_("menu:printers", "&View"),a->view_menu,1};a->menus[3]=(struct du_menu){C_("menu:printers", "&Help"),a->help_menu,1};u->menus=a->menus;u->menu_count=4;
     struct du_widget *w=du_add(u,DU_LISTVIEW,LIST,(struct du_rect){12,32,636,80},"");w->view=DU_DETAILS;w->column_count=2;w->columns[0]=(struct du_column){_("Printer"),280,0};w->columns[1]=(struct du_column){_("Port / output file"),330,0};
     du_add(u,DU_BUTTON,ADD,(struct du_rect){12,120,116,26},_("Add Printer..."));
@@ -1149,7 +1205,7 @@ static void setup(struct printers *a)
 }
 int main(int argc,char **argv)
 {
-    struct printers *a=calloc(1,sizeof(*a));if(!a)return 1;
+    struct printers *a=calloc(1,sizeof(*a));if(!a)return 1;a->delete_wait_ms=5000;
     int channel=3;
     for(int i=1;i<argc;i++){
         int add=printer_add_argument(a,argv[i]);

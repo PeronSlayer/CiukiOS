@@ -27,6 +27,7 @@ static int options(const char *r,unsigned *printer,const struct cp_page *p,struc
     if(!e && *printer==CP_PRINTERS)*printer=c->default_printer;
     if(!e && (*printer>=CP_PRINTERS || !c->printers[*printer].present)){errno=EINVAL;e=-1;}
     if(!e){*out=p?*p:c->printers[*printer].page;*driver=c->printers[*printer].driver;if(!cp_page_valid(out) || (*driver==CP_PCL && !pcl_paper(out))){errno=EINVAL;e=-1;}}
+    if(!e)e=cp_bound_check(r,*printer,c->printers[*printer].name);   /* fx-pointprint c18: no text rendering for an external driver */
     if(!e)*source=source_of(r,c,*printer,*driver,o);
     free(c);return e;
 }

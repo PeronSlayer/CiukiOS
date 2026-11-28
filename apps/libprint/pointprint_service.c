@@ -80,6 +80,22 @@ static int replace_durable(const char *dir, const char *name, const char *data, 
     if (e) (void)unlink(tmp);
     return e;
 }
+static int replace_journal(struct pps *p, const char *data, size_t n)
+{
+    char path[PP_PATH + 16], tmp[PP_PATH + 16];
+    int e = path_join(path, p->state_root, "journal"); if (e) return e;
+    if ((e = path_join(tmp, p->state_root, "journal.new"))) return e;
+    if (!n) { if (unlink(path) && errno != ENOENT) return -errno; return 0; }
+    int fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC, 0600);
+    if (fd < 0) return -errno;
+    ssize_t w = write(fd, data, n);
+    e = w == (ssize_t)n ? 0 : (w < 0 ? -errno : -EIO);
+    if (!e && fsync(fd)) e = -errno;
+    if (close(fd) && !e) e = -errno;
+    if (!e && rename(tmp, path)) e = -errno;
+    if (e) (void)unlink(tmp);
+    return e;
+}
 static int ref_count(struct pps *p, const uint8_t digest[32], const char *only_name, uint32_t only_uid, int use_uid)
 {
     char *text; size_t n; int e = slurp(p->state_root, "refs", &text, &n);
@@ -150,6 +166,139 @@ int pps_recover(struct pps *p, unsigned *removed)
     if (stat(p->store_root, &st)) { if (errno != ENOENT) return -errno; if (mkdir(p->store_root, 0700)) return -errno; }
     const struct pp_store_ops sops = {p->env.ctx, p->env.now, poll_zero};
     return pp_store_recover(p->store_root, &sops, removed);
+}
+
+/* ---- open (pending) commits ---- */
+static void open_add(struct pps *p, const uint8_t digest[32])
+{ if (p->open_count < PPS_OPEN_MAX) memcpy(p->open[p->open_count++], digest, 32); }
+static void open_remove(struct pps *p, const uint8_t digest[32])
+{
+    for (unsigned i = 0; i < p->open_count; i++)
+        if (!memcmp(p->open[i], digest, 32)) { memmove(p->open[i], p->open[i + 1], (size_t)(p->open_count - i - 1) * 32); p->open_count--; return; }
+}
+static int open_has(const struct pps *p, const uint8_t digest[32])
+{ for (unsigned i = 0; i < p->open_count; i++) if (!memcmp(p->open[i], digest, 32)) return 1; return 0; }
+/* ---- the journal-driven recovery pass ---- */
+#define JOURNAL_GROUPS 512u
+struct jgroup { uint8_t digest[32]; unsigned phase; uint32_t uid; int64_t last; };
+static int unhex32(const char *s, uint8_t out[32])
+{
+    for (unsigned i = 0; i < 32; i++) {
+        int hi = s[2 * i] >= '0' && s[2 * i] <= '9' ? s[2 * i] - '0' : s[2 * i] >= 'a' && s[2 * i] <= 'f' ? s[2 * i] - 'a' + 10 : -1;
+        int lo = s[2 * i + 1] >= '0' && s[2 * i + 1] <= '9' ? s[2 * i + 1] - '0' : s[2 * i + 1] >= 'a' && s[2 * i + 1] <= 'f' ? s[2 * i + 1] - 'a' + 10 : -1;
+        if (hi < 0 || lo < 0) return -1;
+        out[i] = (uint8_t)(hi << 4 | lo);
+    }
+    return s[64] ? -1 : 0;
+}
+static int journal_groups(struct pps *p, struct jgroup *g, unsigned *count)
+{
+    char *text; size_t n; int e = slurp(p->state_root, "journal", &text, &n);
+    if (e) return e;
+    *count = 0;
+    for (char *line = text; line && *line;) {
+        char *nl = strchr(line, '\n'); if (nl) *nl = 0;
+        unsigned phase, uid; char dt[80]; long long when = 0;
+        int k = sscanf(line, "%u %64s %u %lld", &phase, dt, &uid, &when);
+        uint8_t digest[32];
+        if (k >= 3 && phase >= 1 && phase <= 4 && strlen(dt) == 64 && !unhex32(dt, digest)) {
+            unsigned i = 0; while (i < *count && memcmp(g[i].digest, digest, 32)) i++;
+            if (i == *count) {
+                if (*count == JOURNAL_GROUPS) { free(text); return -ENOSPC; }
+                memset(&g[i], 0, sizeof(g[i])); memcpy(g[i].digest, digest, 32); (*count)++;
+            }
+            if (phase > g[i].phase) g[i].phase = phase;
+            g[i].uid = uid; g[i].last = k == 4 ? (int64_t)when : 0;
+        }
+        line = nl ? nl + 1 : NULL;
+    }
+    free(text);
+    return 0;
+}
+static int journal_note(struct pps *p, enum pp_broker_phase phase, const uint8_t digest[32], uint32_t uid)
+{
+    char hex[65], line[160]; hex32(digest, hex);
+    snprintf(line, sizeof(line), "%u %s %u %lld\n", (unsigned)phase, hex, uid, (long long)p->env.utc(p->env.ctx));
+    return append_durable(p->state_root, "journal", line);
+}
+struct recon_work { struct pp_metadata md; struct pp_manifest mf; struct pp_reg_key key; struct pp_store_entry ents[16]; };
+static int reconcile_one(struct pps *p, const struct jgroup *g)
+{
+    int refs = pps_refs(p, g->digest);
+    if (refs < 0) return refs;
+    if (refs > 0) return journal_note(p, PP_PHASE_PRINTER_CREATED, g->digest, g->uid);   /* the printer exists: repair the journal */
+    const struct pp_store_ops sops = {p->env.ctx, p->env.now, poll_zero};
+    struct recon_work *w = calloc(1, sizeof(*w)); if (!w) return -ENOMEM;
+    struct pp_package *pkg = NULL, *other = NULL; int e = pp_store_get(p->store_root, g->digest, &sops, &pkg);
+    if (!e) e = pp_package_records(pkg, &w->md, &w->mf);
+    pp_package_close(pkg);
+    unsigned count = 0;
+    if (!e) e = pp_store_find(p->store_root, w->md.model, &sops, w->ents, 16, &count);
+    if (!e && count > 16) e = -E2BIG;            /* too many generations of the model to know which one a printer uses */
+    const struct pp_store_entry *best = NULL;
+    for (unsigned i = 0; !e && i < count; i++) {
+        if (!memcmp(w->ents[i].digest, g->digest, 32)) continue;
+        int r = pps_refs(p, w->ents[i].digest);
+        if (r < 0) { e = r; break; }
+        if (r > 0 && (!best || w->ents[i].revision > best->revision)) best = &w->ents[i];
+    }
+    if (!e && best) {
+        /* A printer still uses another generation: the key must describe that one. */
+        struct pp_metadata *md2 = calloc(1, sizeof(*md2)); struct pp_manifest *mf2 = calloc(1, sizeof(*mf2));
+        if (!md2 || !mf2) e = -ENOMEM;
+        if (!e) e = pp_store_get(p->store_root, best->digest, &sops, &other);
+        if (!e) e = pp_package_records(other, md2, mf2);
+        pp_package_close(other);
+        if (!e) e = pp_reg_driver(md2, md2->model, &w->key);
+        if (!e) e = p->env.registry_put(p->env.ctx, &w->key);
+        free(md2); free(mf2);
+    } else if (!e) {
+        e = pp_reg_driver(&w->md, w->md.model, &w->key);
+        if (!e) e = p->env.registry_remove(p->env.ctx, w->key.path);
+    }
+    memset(w, 0, sizeof(*w)); free(w);
+    if (e) return e;
+    return journal_note(p, PP_PHASE_RECONCILED, g->digest, g->uid);
+}
+int pps_reconcile(struct pps *p, int64_t min_age_s, unsigned *settled)
+{
+    if (!p || min_age_s < 0) return -EINVAL;
+    unsigned none = 0; if (!settled) settled = &none;
+    *settled = 0;
+    struct jgroup *g = malloc(JOURNAL_GROUPS * sizeof(*g)); if (!g) return -ENOMEM;
+    unsigned count = 0; int first = journal_groups(p, g, &count);
+    int64_t now = p->env.utc(p->env.ctx);
+    for (unsigned i = 0; !first && i < count; i++) {
+        if (g[i].phase >= PP_PHASE_PRINTER_CREATED || open_has(p, g[i].digest)) continue;
+        if (min_age_s && g[i].last && now - g[i].last < min_age_s) continue;
+        int e = reconcile_one(p, &g[i]);
+        if (!e) (*settled)++; else if (!first) first = e;
+    }
+    free(g);
+    return first;
+}
+int pps_journal_compact(struct pps *p)
+{
+    if (!p) return -EINVAL;
+    char *text; size_t n; int e = slurp(p->state_root, "journal", &text, &n);
+    if (e) return e;
+    struct jgroup *g = malloc(JOURNAL_GROUPS * sizeof(*g)); char *out = malloc(n + 1);
+    if (!g || !out) { free(g); free(out); free(text); return -ENOMEM; }
+    unsigned count = 0; e = journal_groups(p, g, &count);
+    size_t at = 0;
+    for (char *line = text; !e && line && *line;) {
+        char *nl = strchr(line, '\n'); if (nl) *nl = 0;
+        unsigned phase, uid; char dt[80]; uint8_t digest[32];
+        int keep = 0;
+        if (sscanf(line, "%u %64s %u", &phase, dt, &uid) == 3 && strlen(dt) == 64 && !unhex32(dt, digest)) {
+            for (unsigned i = 0; i < count; i++) if (!memcmp(g[i].digest, digest, 32)) keep = g[i].phase < PP_PHASE_PRINTER_CREATED;
+        }
+        if (keep) at += (size_t)snprintf(out + at, n + 1 - at, "%s\n", line);
+        line = nl ? nl + 1 : NULL;
+    }
+    if (!e) e = replace_journal(p, out, at);
+    free(g); free(out); free(text);
+    return e;
 }
 /* ---- the staging location ---- */
 int pps_stage_allowed(const char *profile, const char *stage)
@@ -238,8 +387,8 @@ static int c_put(void *v, const struct pp_reg_key *k) { struct call *c = v; retu
 static int c_remove(void *v, const char *path) { struct call *c = v; return c->p->env.registry_remove(c->p->env.ctx, path); }
 static int c_fence(void *v, enum pp_broker_phase phase, const uint8_t manifest[32])
 {
-    struct call *c = v; char hex[65], line[128]; hex32(manifest, hex);
-    snprintf(line, sizeof(line), "%u %s %u\n", (unsigned)phase, hex, c->uid);
+    struct call *c = v; char hex[65], line[160]; hex32(manifest, hex);
+    snprintf(line, sizeof(line), "%u %s %u %lld\n", (unsigned)phase, hex, c->uid, (long long)c->p->env.utc(c->p->env.ctx));
     return append_durable(c->p->state_root, "journal", line);
 }
 static void ops_of(struct call *c, struct pp_broker_ops *o)
@@ -268,6 +417,7 @@ struct commit_work {
 };
 static int do_commit(struct pps *p, struct pps_link *l, const struct ppw_commit *q, struct ppw_reply *reply)
 {
+    if (p->open_count >= PPS_OPEN_MAX) { fill_reply(reply, -EBUSY, NULL); return 0; }     /* too many commits awaiting their FINISH */
     struct commit_work *w = calloc(1, sizeof(*w)); if (!w) return -ENOMEM;
     struct pps_peer peer; struct call call = {p, l, 0};
     int e = p->env.peer(p->env.ctx, l->lease, &peer);
@@ -312,7 +462,7 @@ static int do_commit(struct pps *p, struct pps_link *l, const struct ppw_commit 
     e = pp_broker_commit(p->store_root, &who, pkg, &w->req, p->roots, p->root_count, &ops, &w->res);
     pp_package_close(pkg);
     if (!e && w->res.pending) {
-        l->has_pending = 1; l->pending = w->res; l->subject = peer;
+        l->has_pending = 1; l->pending = w->res; l->subject = peer; open_add(p, w->res.pending_manifest);
         snprintf(l->printer_name, sizeof(l->printer_name), "%s", q->printer_name); memcpy(l->manifest, w->res.pending_manifest, 32);   /* the kept generation under KEEP */
         l->ticket = q->ticket; memcpy(l->target, q->target, sizeof(l->target)); memcpy(l->consent_digest, q->manifest_digest, 32);
     }
@@ -332,7 +482,7 @@ static int do_finish(struct pps *p, struct pps_link *l, const struct ppw_finish 
     struct pp_broker_ops ops; ops_of(&call, &ops);
     struct pp_broker_result res = l->pending;
     unsigned replaced = res.install.replaced;
-    l->has_pending = 0; memset(&l->pending, 0, sizeof(l->pending));
+    l->has_pending = 0; memset(&l->pending, 0, sizeof(l->pending)); open_remove(p, l->manifest);
     e = pp_broker_finish(&ops, &res, q->printer_error);
     if (!e) {
         e = ref_add(p, l->subject.uid, l->manifest, l->printer_name);
@@ -383,7 +533,7 @@ int pps_handle(struct pps *p, struct pps_link *l, uint32_t op, const void *body,
 }
 void pps_link_gone(struct pps *p, struct pps_link *l)
 {
-    (void)p;
     if (!l) return;
+    if (p && l->has_pending) open_remove(p, l->manifest);   /* the abandoned commit is the recovery pass's, after its bound */
     memset(l, 0, sizeof(*l));
 }

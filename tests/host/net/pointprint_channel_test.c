@@ -16,6 +16,7 @@
 #include <string.h>
 #include <strings.h>
 #include <sys/stat.h>
+#include <time.h>
 #include <unistd.h>
 #include "../../../apps/printbroker/server.h"
 #include "../../../apps/libprint/pointprint_client.h"
@@ -192,7 +193,7 @@ int reg_remote_win32(struct reg_remote *r, const void *in, size_t n, void *out, 
     } else if (q.op == W32R_DELETE_KEY) {
         int k = handle_key(q.key); assert(k >= 0);
         char full[600]; snprintf(full, sizeof(full), "%s\\%s", keys[k].path, path);
-        int t = find_key(full); if (t < 0) rep.error = 2; else { memset(&keys[t], 0, sizeof(keys[t])); reg_writes++; }
+        int t = find_key(full); if (reg_fail_op == (int)q.op) rep.error = 5; else if (t < 0) rep.error = 2; else { memset(&keys[t], 0, sizeof(keys[t])); reg_writes++; }
     } else assert(!"unexpected W32R op");
     memcpy(out, &rep, sizeof(rep)); return 0;
 }
@@ -295,6 +296,32 @@ static void expect_driver(struct built *b)
 static unsigned count_dir(const char *path) { DIR *d = opendir(path); unsigned n = 0; if (!d) return 0; struct dirent *e; while ((e = readdir(d))) if (e->d_name[0] != '.') n++; closedir(d); return n; }
 static unsigned stage_leftovers(unsigned who) { char p[128]; snprintf(p, sizeof(p), "%s/Temp", sess[who].profile); return count_dir(p); }
 
+static int64_t fake_utc;
+static int64_t t_utc(void *ctx) { (void)ctx; return fake_utc; }
+static void journal_line(unsigned phase, const uint8_t digest[32], unsigned uid, int64_t when)
+{
+    char path[200], hex[65]; snprintf(path, sizeof(path), "%s/journal", state);
+    for (unsigned i = 0; i < 32; i++) snprintf(hex + 2 * i, 3, "%02x", digest[i]);
+    FILE *f = fopen(path, "ab"); assert(f); fprintf(f, "%u %s %u %lld\n", phase, hex, uid, (long long)when); assert(!fclose(f));
+}
+static unsigned journal_lines(void)
+{
+    char path[200], b[16384]; snprintf(path, sizeof(path), "%s/journal", state);
+    FILE *f = fopen(path, "rb"); if (!f) return 0; size_t n = fread(b, 1, sizeof(b) - 1, f); fclose(f); unsigned k = 0; for (size_t i = 0; i < n; i++) k += b[i] == '\n'; return k;
+}
+/* A COMMIT that the client never finishes: returns with the link still open when keep_open, else closed. */
+static void abandoned_commit(struct inst *x, struct built *b, const char *printer, struct lgn_client *link, int keep_open)
+{
+    inst_prepare(x, b, 0, printer, 1);
+    struct ppw_commit w; memset(&w, 0, sizeof(w)); w.version = 1; w.ticket = x->q.consent_ticket; strcpy(w.target, x->q.target);
+    memcpy(w.manifest_digest, b->mf.digest, 32); strcpy(w.model, b->md.model); strcpy(w.printer_name, printer); strcpy(w.environment, "Windows 4.0");
+    strcpy(w.driver, b->md.driver); strcpy(w.data, b->md.data); strcpy(w.config, b->md.config); strcpy(w.datatype, "RAW"); strcpy(w.source, b->md.source);
+    strcpy(w.stage, x->stage.path); w.peer = PP_NT; w.revision = 1;
+    struct ppw_reply r; size_t used; int st;
+    lgn_client_init(link, &client_sys, PPW_SERVICE, PPW_ROLE);
+    assert(!lgn_client_call(link, PPW_COMMIT, 0, &w, sizeof(w), &r, sizeof(r), &used, &st, 1000) && !st && !r.status && r.pending);
+    if (!keep_open) { lgn_client_close(link); ppb_server_step(&server, 0); }
+}
 int main(int argc, char **argv)
 {
     assert(argc == 2);
@@ -397,6 +424,73 @@ int main(int argc, char **argv)
     inst_prepare(&x, &a, 0, "After", 1); inst_same(&x); e = inst_run(&x, 0); assert(!e && pps_refs(&server.pps, a.mf.digest) == 1 && store_generations("Authored Laser") == 1); inst_done(&x);
     puts("P6 abandoned commit: driver key and generation kept, no reference, the next install of the same package succeeds PASS");
 
+
+    /* P6: the journal-driven recovery pass (continuation 18). */
+    {
+        const char *drv = "System\\CurrentControlSet\\Control\\Print\\Environments\\Windows 4.0\\Drivers\\Authored Laser";
+        unsigned settled;
+        /* An abandoned registration is reconciled only after its bound, never while a commit still waits for its FINISH. */
+        world_reset(); fake_utc = (int64_t)time(NULL); server.pps.env.utc = t_utc;
+        struct lgn_client link;
+        abandoned_commit(&x, &a, "Pending", &link, 1);
+        assert(!pps_reconcile(&server.pps, 0, &settled) && !settled && find_key(drv) >= 0);                     /* live pending commit: untouched */
+        lgn_client_close(&link); ppb_server_step(&server, 0); inst_done(&x);
+        expect_driver(&a); assert(pps_journal_phase(&server.pps, a.mf.digest) == PP_PHASE_DRIVER_REGISTERED && !pps_refs(&server.pps, a.mf.digest));
+        assert(!pps_reconcile(&server.pps, PPS_RECONCILE_AGE_S, &settled) && !settled && find_key(drv) >= 0);       /* younger than the bound */
+        fake_utc += PPS_RECONCILE_AGE_S - 1; assert(!pps_reconcile(&server.pps, PPS_RECONCILE_AGE_S, &settled) && !settled && find_key(drv) >= 0);
+        fake_utc += 1; assert(!pps_reconcile(&server.pps, PPS_RECONCILE_AGE_S, &settled) && settled == 1 && find_key(drv) < 0);   /* nothing uses the driver: the key goes */
+        assert(pps_journal_phase(&server.pps, a.mf.digest) == PP_PHASE_RECONCILED && store_generations("Authored Laser") == 1);    /* the generation stays */
+        assert(!pps_reconcile(&server.pps, 0, &settled) && !settled);                                                  /* idempotent */
+        inst_prepare(&x, &a, 0, "AfterRecovery", 1); inst_same(&x); e = inst_run(&x, 0); assert(!e && pps_refs(&server.pps, a.mf.digest) == 1); inst_done(&x); expect_driver(&a);
+        puts("P6 recovery: an abandoned registration is reconciled after the consent lifetime, never while pending; the key goes, the generation stays PASS");
+
+        /* A printer references the generation (its PRINTER_CREATED fence was lost): the journal is repaired, the registry untouched. */
+        world_reset(); fake_utc = (int64_t)time(NULL); server.pps.env.utc = t_utc;
+        inst_prepare(&x, &a, 0, "Kept", 1); assert(!inst_run(&x, 0)); inst_done(&x);
+        { char t[300]; snprintf(t, sizeof(t), "%s/journal", state); assert(!unlink(t)); }
+        journal_line(PP_PHASE_PUBLISHED, a.mf.digest, 1000, fake_utc - 5000); journal_line(PP_PHASE_DRIVER_REGISTERED, a.mf.digest, 1000, fake_utc - 5000);
+        unsigned writes = reg_writes;
+        assert(!pps_reconcile(&server.pps, 0, &settled) && settled == 1 && reg_writes == writes && find_key(drv) >= 0);
+        assert(pps_journal_phase(&server.pps, a.mf.digest) == PP_PHASE_PRINTER_CREATED && pps_refs(&server.pps, a.mf.digest) == 1); expect_driver(&a);
+        puts("P6 recovery: a group whose printer exists gets its journal repaired, the registry is untouched PASS");
+
+        /* A generation that cannot be read (never published) stays open and is reported: nothing is guessed. */
+        journal_line(PP_PHASE_DRIVER_REGISTERED, a2.mf.digest, 1000, fake_utc - 10000);
+        assert(pps_reconcile(&server.pps, 0, &settled) < 0 && !settled && pps_journal_phase(&server.pps, a2.mf.digest) == PP_PHASE_DRIVER_REGISTERED && find_key(drv) >= 0);
+        puts("P6 recovery: a group whose generation cannot be read stays open and is reported (repair needed), nothing guessed PASS");
+
+        /* Another generation of the model is in use: an abandoned Replace must not leave the key describing the wrong files. */
+        world_reset(); fake_utc = (int64_t)time(NULL); server.pps.env.utc = t_utc;
+        inst_prepare(&x, &a, 0, "InUse", 1); assert(!inst_run(&x, 0)); inst_done(&x);
+        { struct pp_store_ops so = {NULL, mem_now, mem_poll}; struct pp_store_result sr; uint8_t nonce[16] = {0x77};
+          assert(!pp_store_put(store, nonce, a2.package, NULL, &so, &sr)); }
+        { struct pp_reg_key k; assert(!pp_reg_driver(&a2.md, a2.md.model, &k) && !ppb_reg_put(&fake_remote, &k)); }
+        expect_driver(&a2);                                            /* the key was overwritten by the abandoned registration */
+        journal_line(PP_PHASE_PUBLISHED, a2.mf.digest, 1000, fake_utc - 5000);
+        journal_line(PP_PHASE_DRIVER_REGISTERED, a2.mf.digest, 1000, fake_utc - 5000);
+        assert(!pps_reconcile(&server.pps, PPS_RECONCILE_AGE_S, &settled) && settled == 1);
+        expect_driver(&a);                                             /* re-registered from the generation a printer uses */
+        assert(pps_journal_phase(&server.pps, a2.mf.digest) == PP_PHASE_RECONCILED && pps_refs(&server.pps, a.mf.digest) == 1);
+        puts("P6 recovery: an abandoned Replace re-registers the key from the generation a printer uses PASS");
+
+        /* A refused registry effect leaves the group open; the next pass settles it. A printer-less crash after PUBLISHED is settled too. */
+        world_reset(); fake_utc = (int64_t)time(NULL); server.pps.env.utc = t_utc;
+        abandoned_commit(&x, &a, "Fails", &link, 0); inst_done(&x); fake_utc += 1000;
+        reg_fail_op = W32R_DELETE_KEY; assert(pps_reconcile(&server.pps, 0, &settled) < 0 && !settled && find_key(drv) >= 0 && pps_journal_phase(&server.pps, a.mf.digest) == PP_PHASE_DRIVER_REGISTERED);
+        reg_fail_op = 0; assert(!pps_reconcile(&server.pps, 0, &settled) && settled == 1 && find_key(drv) < 0);
+        puts("P6 recovery: a refused registry effect leaves the group open, the next pass settles it PASS");
+
+        /* Startup compaction keeps only the open groups; the pass is the service's own (ppb_server_recover). */
+        world_reset(); fake_utc = (int64_t)time(NULL); server.pps.env.utc = t_utc;
+        inst_prepare(&x, &a, 0, "Closed", 1); assert(!inst_run(&x, 0)); inst_done(&x);                 /* PUBLISHED, DRIVER_REGISTERED, PRINTER_CREATED */
+        assert(journal_lines() == 3);
+        journal_line(PP_PHASE_DRIVER_REGISTERED, a2.mf.digest, 1000, fake_utc - 5000);                 /* an open group whose generation is missing */
+        assert(!pps_journal_compact(&server.pps) && journal_lines() == 1 && pps_journal_phase(&server.pps, a.mf.digest) == 0 &&
+               pps_journal_phase(&server.pps, a2.mf.digest) == PP_PHASE_DRIVER_REGISTERED);
+        assert(ppb_server_recover(&server) < 0 && server.startup_open && journal_lines() == 1);      /* unreadable group: reported, retried */
+        puts("P6 recovery: startup compaction drops closed groups, keeps open ones; an unreadable group is reported and retried PASS");
+        server.pps.env.utc = NULL; world_reset();
+    }
     /* P6: Keep/Replace, in-use pinning and reference-safe removal. */
     world_reset(); inst_prepare(&x, &a, 0, "First", 1); assert(!inst_run(&x, 0)); inst_done(&x);
     inst_prepare(&x, &a2, 0, "Second", 1); x.q.existing = PP_EXISTING_DIFFERENT; memcpy(x.q.existing_digest, a.mf.digest, 32);

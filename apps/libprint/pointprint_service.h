@@ -28,7 +28,14 @@ struct pps_env {
     int (*registry_put)(void *, const struct pp_reg_key *);
     int (*registry_remove)(void *, const char *path);
 };
+/* Commits whose FINISH is still awaited (a deferred printer): their registration is never reconciled. One per link. */
+#define PPS_OPEN_MAX 16u
+/* The age after which an abandoned registration is reconciled by the periodic pass: the lifetime of the consent that
+ * authorized it (CIUKI_PRINT_CONSENT_TTL_MS, 10 minutes), after which no retry can complete it. */
+#define PPS_RECONCILE_AGE_S 600
 struct pps {
+    uint8_t open[PPS_OPEN_MAX][32];
+    unsigned open_count;
     char store_root[PP_PATH];        /* the protected package store (p-<digest> generations) */
     char state_root[PP_PATH];        /* the broker's journal and reference table (outside the store) */
     struct pps_env env;
@@ -57,6 +64,22 @@ int pps_handle(struct pps *, struct pps_link *, uint32_t op, const void *body, s
 /* The link closed: a pending deferred commit is abandoned. The driver key already registered stays: it describes a
  * complete published generation, and the user's printer may or may not exist. */
 void pps_link_gone(struct pps *, struct pps_link *);
+/* The journal-driven recovery pass (continuation 18). Every journal group whose highest phase is PUBLISHED or
+ * DRIVER_REGISTERED (an abandoned or crashed commit: the client vanished between COMMIT and FINISH, the broker stopped
+ * between its steps, the printer could not be created) and whose last line is at least `min_age_s` old (0: any age, used
+ * at startup, when no link can still be pending), and that no live pending commit holds, is settled:
+ *   - a printer already references the generation: the journal is repaired (PRINTER_CREATED), nothing else changes;
+ *   - another generation of the same model is referenced: the model's driver key is re-registered from that generation
+ *     (an abandoned Replace must not leave the key describing files no printer uses);
+ *   - otherwise the model's driver key is removed (nothing uses the driver; the published generation stays in the store,
+ *     as no deletion of published generations exists).
+ * Each settled group gets a RECONCILED line. A group whose generation cannot be read, or whose registry effect fails, is
+ * left open for the next pass and the first error is returned ("repair needed", nothing guessed). *settled is the number
+ * of groups settled by this call (may be NULL). Journal lines carry the UTC second of the step (old lines have none and
+ * count as old). */
+int pps_reconcile(struct pps *, int64_t min_age_s, unsigned *settled);
+/* Startup compaction: rewrites the journal without the groups that are closed (PRINTER_CREATED or RECONCILED). 0 or -errno. */
+int pps_journal_compact(struct pps *);
 /* Printers (of any user) that reference the generation. */
 int pps_refs(struct pps *, const uint8_t digest[32]);
 /* Journal phases recorded for a manifest (tests and recovery): the highest phase, 0 when none. */

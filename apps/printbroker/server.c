@@ -176,8 +176,26 @@ static int frame(struct ppb_server *s, struct ppb_client *c, const struct ciuki_
     clear_body(c);
     return sent;
 }
+int ppb_server_recover(struct ppb_server *s)
+{
+    unsigned settled = 0;
+    int e = pps_journal_compact(&s->pps);
+    int r = e ? e : pps_reconcile(&s->pps, 0, &settled);
+    s->startup_open = r != 0;                    /* a registry that was not ready yet: the periodic pass retries without the bound */
+    s->next_reconcile = acct_sys_monotonic_ms() + PPB_RECONCILE_MS;
+    return r;
+}
+static void reconcile_tick(struct ppb_server *s)
+{
+    uint64_t now = acct_sys_monotonic_ms();
+    if (!s->next_reconcile || now < s->next_reconcile) return;
+    s->next_reconcile = now + PPB_RECONCILE_MS;
+    int e = pps_reconcile(&s->pps, s->startup_open ? 0 : PPS_RECONCILE_AGE_S, NULL);
+    if (!e) s->startup_open = 0;
+}
 void ppb_server_step(struct ppb_server *s, unsigned idle_ms)
 {
+    reconcile_tick(s);
     for (unsigned i = 0; i < PPB_LINKS; i++) {
         struct ppb_client *c = &s->clients[i];
         if (!c->used) continue;

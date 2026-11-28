@@ -1,0 +1,216 @@
+/* fx-pointprint continuation 18: the NetWare print transport (apps/libprint/pointprint_ncp_ipx.c) against an authored
+ * NetWare server model: SAP lookup, the NCP service connection with the ncpfs retransmit rule, bindery reads over it,
+ * and one print job (create, write in pieces, close and start). The model follows the wire facts of
+ * pointprint_ncp_ipx.h; it is written independently of the code under test. SPDX-License-Identifier: MIT */
+#include "../../../apps/libprint/pointprint_ncp_ipx.h"
+#include <assert.h>
+#include <errno.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+/* ---- the authored network and server ---- */
+#define QUEUE_ID 0x00123456u
+#define CONN 0x0102u
+static struct { uint8_t net[4], node[6]; const char *name; } servers[] = {
+    {{0, 0, 0, 1}, {0, 0, 0, 0, 0, 2}, "NW_SERVER"}, {{0, 0, 0, 3}, {0, 0, 0, 0, 0, 4}, "OTHER"}};
+struct dg { uint8_t d[600]; size_t n; };
+static struct dg replies[32]; static unsigned reply_head, reply_count;
+static unsigned long virtual_ms, sends, sap_queries, duplicates, cancel_after_sends;
+static unsigned drop_replies, noise, blackout, queue_full, write_fail_completion;
+static uint8_t last_seq; static unsigned last_valid; static struct dg last_reply;
+static unsigned conn_open, job_started, job_created; static uint8_t file[4096]; static size_t file_len; static uint8_t last_request[600];
+static uint8_t first_request[600]; static size_t first_request_len; static uint8_t captured_alloc[16]; static size_t captured_alloc_len;
+static void push(const void *d, size_t n) { assert(n <= sizeof(replies[0].d) && reply_count < 32); struct dg *r = &replies[(reply_head + reply_count++) % 32]; memcpy(r->d, d, n); r->n = n; }
+static void put16(uint8_t *p, unsigned v) { p[0] = (uint8_t)(v >> 8); p[1] = (uint8_t)v; }
+static void reply_ncp(const uint8_t *req, unsigned completion, const void *data, size_t n)
+{
+    struct dg r; memset(&r, 0, sizeof(r));
+    put16(r.d, 0x3333); r.d[2] = req[2]; r.d[3] = req[3]; r.d[4] = req[4]; r.d[5] = req[5]; r.d[6] = (uint8_t)completion; r.d[7] = 0;
+    if (n) memcpy(r.d + 8, data, n);
+    r.n = 8 + n; last_reply = r; last_valid = 1; last_seq = req[2];
+    if (blackout) return;
+    if (noise) {
+        uint8_t ack[8] = {0x99, 0x99, req[2], req[3], req[4], req[5], 0, 0}; push(ack, 8);                     /* positive acknowledgement */
+        uint8_t wrong_seq[8] = {0x33, 0x33, (uint8_t)(req[2] + 7), req[3], req[4], req[5], 0, 0}; push(wrong_seq, 8);
+        uint8_t wrong_conn[8] = {0x33, 0x33, req[2], (uint8_t)(req[3] + 1), req[4], req[5], 0, 0}; push(wrong_conn, 8);
+        uint8_t shorty[5] = {0x33, 0x33, req[2], req[3], req[4]}; push(shorty, 5);
+    }
+    if (drop_replies) { drop_replies--; return; }
+    push(r.d, r.n);
+}
+static void be32(uint8_t *p, uint32_t v) { p[0] = (uint8_t)(v >> 24); p[1] = (uint8_t)(v >> 16); p[2] = (uint8_t)(v >> 8); p[3] = (uint8_t)v; }
+static void function23(const uint8_t *req, size_t n)
+{
+    const uint8_t *b = req + 7; size_t bn = n - 7;
+    assert(bn >= 3); unsigned len = (unsigned)b[0] << 8 | b[1], sub = b[2]; assert(len == bn - 2);
+    if (sub == 53) {            /* Get Bindery Object ID: type BE, pstring name */
+        unsigned type = (unsigned)b[3] << 8 | b[4], l = b[5]; char name[64] = {0}; memcpy(name, b + 6, l);
+        if (type == 3 && !strcmp(name, "PQ_LASER")) {
+            uint8_t r[54]; memset(r, 0, sizeof(r)); be32(r, QUEUE_ID); put16(r + 4, 3); memcpy(r + 6, name, strlen(name)); reply_ncp(req, 0, r, sizeof(r));
+        } else reply_ncp(req, 0xfc, NULL, 0);
+    } else if (sub == 61) {      /* Read Property Value: type, pstring object, segment, pstring property */
+        unsigned l = b[5]; unsigned seg = b[6 + l]; unsigned pl = b[7 + l]; char prop[32] = {0}; memcpy(prop, b + 8 + l, pl);
+        if (strcmp(prop, "NW_TEST_PROP") || seg < 1 || seg > 2) { reply_ncp(req, 0xfb, NULL, 0); return; }
+        uint8_t r[130]; memset(r, 0, sizeof(r)); for (unsigned i = 0; i < 128; i++) r[i] = (uint8_t)(seg * 64 + i);
+        r[128] = seg == 1; r[129] = 0; reply_ncp(req, 0, r, sizeof(r));
+    } else if (sub == 121) {     /* Create Queue Job And File */
+        assert(len == 1 + 4 + 280 && b[3] == 0 && b[4] == 0x12 && b[5] == 0x34 && b[6] == 0x56);
+        if (queue_full) { reply_ncp(req, 0xd4, NULL, 0); return; }
+        const uint8_t *entry = b + 7; for (unsigned i = 0x16; i < 0x1a; i++) assert(entry[i] == 0xff);   /* target server: any */
+        uint8_t r[78]; memset(r, 0, sizeof(r)); r[0x26] = 7; r[0x3e] = 0x40;                              /* job 7, file handle 0x40 (little endian) */
+        memcpy(r + 0x30, "00000007.Q01", 13); reply_ncp(req, 0, r, sizeof(r));
+        job_created = 1; file_len = 0; job_started = 0;
+    } else if (sub == 127) {     /* Close File And Start Queue Job */
+        assert(len == 9 && b[3] == 0x00 && b[4] == 0x12 && b[5] == 0x34 && b[6] == 0x56 && b[7] == 7 && !b[8] && !b[9] && !b[10]);
+        assert(job_created); job_started = 1; reply_ncp(req, 0, NULL, 0);
+    } else assert(!"unexpected subfunction");
+}
+static void ncp_request(const uint8_t *p, size_t n)
+{
+    if (n >= 7 && n <= sizeof(last_request)) memcpy(last_request, p, n);
+    unsigned type = (unsigned)p[0] << 8 | p[1];
+    if (type == 0x1111) {
+        captured_alloc_len = n; memcpy(captured_alloc, p, n);
+        if (blackout) return;
+        conn_open = 1; last_valid = 0;
+        uint8_t r[8] = {0x33, 0x33, p[2], (uint8_t)CONN, 1, (uint8_t)(CONN >> 8), 0, 0}; push(r, 8); return;
+    }
+    if (type == 0x5555) { assert(conn_open); conn_open = 0; uint8_t r[8] = {0x33, 0x33, p[2], p[3], p[4], p[5], 0, 0}; push(r, 8); return; }
+    assert(type == 0x2222 && conn_open && n >= 7);
+    assert(p[3] == (uint8_t)CONN && p[5] == (uint8_t)(CONN >> 8) && p[4] == 1);       /* the connection number the server assigned */
+    if (!first_request_len) { first_request_len = n; memcpy(first_request, p, n); }
+    if (last_valid && p[2] == last_seq) { duplicates++; struct dg d = last_reply; if (!blackout) { if (drop_replies) drop_replies--; else push(d.d, d.n); } return; }   /* a retransmission: answered again, not executed again */
+    if (last_valid) assert(p[2] == (uint8_t)(last_seq + 1));
+    else assert(p[2] == 1);
+    if (p[6] == 23) function23(p, n);
+    else if (p[6] == 73) {
+        const uint8_t *b = p + 7; size_t bn = n - 7; assert(bn >= 13 && !b[0]);
+        static const uint8_t handle[6] = {0x41, 0x00, 0x40, 0x00, 0x00, 0x00}; assert(!memcmp(b + 1, handle, 6) && job_created && !job_started);
+        uint32_t off = (uint32_t)b[7] << 24 | (uint32_t)b[8] << 16 | (uint32_t)b[9] << 8 | b[10]; unsigned count = (unsigned)b[11] << 8 | b[12];
+        assert(count == bn - 13 && count <= 512 && off == file_len && file_len + count <= sizeof(file));
+        if (write_fail_completion) { reply_ncp(p, write_fail_completion, NULL, 0); return; }
+        memcpy(file + file_len, b + 13, count); file_len += count; reply_ncp(p, 0, NULL, 0);
+    } else assert(!"unexpected function");
+}
+static void sap_request(const uint8_t *p, size_t n)
+{
+    sap_queries++;
+    unsigned q = (unsigned)p[0] << 8 | p[1], type = (unsigned)p[2] << 8 | p[3];
+    uint8_t noise_r[576]; memset(noise_r, 0, sizeof(noise_r));
+    put16(noise_r, q == 3 ? 0x0002 : 0x0005); put16(noise_r + 2, 4); push(noise_r, 66);                     /* a response of another kind */
+    uint8_t r[576]; memset(r, 0, sizeof(r));
+    unsigned entries = 0;
+    for (unsigned i = 0; i < 2; i++) {
+        if (type != 4) continue;
+        if (q == 0x0e) {
+            assert(n == 60); for (unsigned k = 52; k < 60; k++) assert(p[k] == 0xff);
+            char want[49] = {0}; memcpy(want, p + 4, 48); if (strcmp(want, servers[i].name)) continue;      /* the name arrives upper case */
+        } else assert(q == 3 && n == 4);
+        uint8_t *e = r + 2 + entries * 64; put16(e, 4); memcpy(e + 2, servers[i].name, strlen(servers[i].name));
+        memcpy(e + 50, servers[i].net, 4); memcpy(e + 54, servers[i].node, 6); put16(e + 60, 0x0451); put16(e + 62, 1); entries++;
+        if (q == 3) break;
+    }
+    if (!entries) return;
+    put16(r, q == 3 ? 0x0004 : 0x000f); push(r, 2 + entries * 64 < 66 ? 66 : 2 + entries * 64);
+}
+static int t_poll(void *v) { (void)v; return cancel_after_sends && sends >= cancel_after_sends ? -ECANCELED : 0; }
+static int t_send(void *v, const struct pp_ipx_addr *to, uint8_t ptype, const void *data, size_t n)
+{
+    (void)v; sends++;
+    if (ptype == PP_IPX_PTYPE_SAP) { assert(to->socket == 0x0452 && to->node[0] == 0xff && !to->network[0]); sap_request(data, n); }
+    else { assert(ptype == PP_IPX_PTYPE_NCP && to->socket == 0x0451 && !memcmp(to->node, servers[0].node, 6)); ncp_request(data, n); }
+    return 0;
+}
+static int t_recv(void *v, struct pp_ipx_addr *from, void *buf, size_t cap, unsigned timeout_ms)
+{
+    (void)v;
+    if (!reply_count) { virtual_ms += timeout_ms; return 0; }
+    struct dg *r = &replies[reply_head]; reply_head = (reply_head + 1) % 32; reply_count--;
+    assert(r->n <= cap); memcpy(buf, r->d, r->n); memset(from, 0, sizeof(*from)); return (int)r->n;
+}
+static const struct pp_ipx_ops ops = {NULL, t_poll, t_send, t_recv};
+static void world_reset(void)
+{
+    reply_head = reply_count = 0; virtual_ms = sends = sap_queries = duplicates = cancel_after_sends = 0; drop_replies = noise = blackout = queue_full = write_fail_completion = 0;
+    last_valid = 0; conn_open = job_started = job_created = 0; file_len = 0; first_request_len = captured_alloc_len = 0;
+}
+int main(void)
+{
+    setvbuf(stdout, NULL, _IONBF, 0);
+    struct pp_sap_server s;
+    /* SAP: nearest, by name (case-insensitive), an answer of another kind first, no answer, bounds, cancellation. */
+    world_reset();
+    assert(!pp_sap_find(&ops, PP_SAP_FILE_SERVER, NULL, 2, 500, &s) && !strcmp(s.name, "NW_SERVER") && !memcmp(s.address.node, servers[0].node, 6) &&
+           s.address.socket == 0x0451 && !memcmp(s.address.network, servers[0].net, 4) && sap_queries == 1);
+    world_reset();
+    assert(!pp_sap_find(&ops, PP_SAP_FILE_SERVER, "other", 1, 500, &s) && !strcmp(s.name, "OTHER") && !memcmp(s.address.network, servers[1].net, 4));
+    world_reset();
+    assert(pp_sap_find(&ops, PP_SAP_FILE_SERVER, "NOPE", 3, 500, &s) == -ENOENT && sap_queries == 3 && virtual_ms == 3 * 500);
+    assert(pp_sap_find(&ops, 7, NULL, 1, 500, &s) == -ENOENT);                                 /* no server of another type answers */
+    char longname[64]; memset(longname, 'A', 48); longname[48] = 0;
+    assert(pp_sap_find(&ops, PP_SAP_FILE_SERVER, longname, 1, 500, &s) == -ENAMETOOLONG && pp_sap_find(&ops, 4, "a b", 1, 500, &s) == -EINVAL &&
+           pp_sap_find(&ops, 4, NULL, 0, 500, &s) == -EINVAL);
+    world_reset(); cancel_after_sends = 1; assert(pp_sap_find(&ops, PP_SAP_FILE_SERVER, "NOPE", 5, 500, &s) == -ECANCELED && sap_queries == 1);
+    puts("PASS NetWare SAP: nearest and specific (case-insensitive) queries, other answers skipped, no answer, bounds, cancellation");
+
+    /* Connection and bindery. */
+    world_reset();
+    struct pp_ncpc c; struct pp_ipx_addr addr; memset(&addr, 0, sizeof(addr)); memcpy(addr.node, servers[0].node, 6); memcpy(addr.network, servers[0].net, 4);
+    assert(!pp_ncpc_open(&c, &ops, &addr, 0, 0) && c.connection == CONN && c.retries == 20 && c.timeout_ms == 3000);
+    static const uint8_t alloc[] = {0x11, 0x11, 0x01, 0xff, 0x01, 0xff, 0x00};
+    assert(captured_alloc_len == sizeof(alloc) && !memcmp(captured_alloc, alloc, sizeof(alloc)));      /* ncpfs: 6 header bytes + 1 zero byte, connection 0xFFFF */
+    struct pp_ncp_ops bindery = pp_ncpc_bindery_ops(&c); uint8_t body[PP_NCP_BODY], reply[256];
+    int n = pp_ncp_get_object_id(body, sizeof(body), PP_NCP_PQUEUE, "PQ_LASER"); assert(n > 0);
+    int got = bindery.call(bindery.ctx, body, (size_t)n, reply, sizeof(reply)); struct pp_ncp_object obj;
+    assert(got == 54 && !pp_ncp_parse_object_id(reply, (size_t)got, &obj) && obj.id == QUEUE_ID && obj.type == PP_NCP_PQUEUE && !strcmp(obj.name, "PQ_LASER"));
+    assert(first_request_len > 7 && first_request[0] == 0x22 && first_request[1] == 0x22 && first_request[2] == 1 && first_request[3] == 0x02 && first_request[4] == 1 &&
+           first_request[5] == 0x01 && first_request[6] == 23);                                    /* header: type, sequence 1, connection 0x0102, task, function 23 */
+    n = pp_ncp_get_object_id(body, sizeof(body), PP_NCP_PQUEUE, "NOQUEUE"); got = bindery.call(bindery.ctx, body, (size_t)n, reply, sizeof(reply));
+    assert(got == -EIO && c.completion == 0xfc);
+    uint8_t value[512]; size_t length = 0;
+    assert(!pp_ncp_read_value(&bindery, PP_NCP_PQUEUE, "PQ_LASER", "NW_TEST_PROP", value, sizeof(value), &length) && length == 256 && value[0] == 64 && value[128] == 128 + 0 && value[255] == (uint8_t)(128 + 127));
+    assert(pp_ncp_read_value(&bindery, PP_NCP_PQUEUE, "PQ_LASER", "ABSENT", value, sizeof(value), &length) == -EIO && c.completion == 0xfb);
+    puts("PASS NetWare NCP connection: slot request bytes, assigned connection and sequence in every header, bindery object and property reads over the transport, completion codes");
+
+    /* A print job in pieces. */
+    uint8_t data[1300]; for (unsigned i = 0; i < sizeof(data); i++) data[i] = (uint8_t)(i * 7 + 3);
+    uint32_t job = 0; unsigned before = (unsigned)sends;
+    assert(!pp_ncpc_send_job(&c, QUEUE_ID, "Report", data, sizeof(data), &job) && job == 7 && job_started && file_len == sizeof(data) && !memcmp(file, data, sizeof(data)));
+    assert(sends - before == 1 + 3 + 1);                                                          /* create, three writes (512, 512, 276), close */
+    assert(last_request[6] == 23);                                                                /* the close was the last call */
+    world_reset(); assert(!pp_ncpc_open(&c, &ops, &addr, 0, 0));
+    assert(!pp_ncpc_send_job(&c, QUEUE_ID, "", NULL, 0, &job) && job_started && !file_len);       /* an empty job is created and started */
+    uint8_t h[6]; struct pp_ncp_job_reply jr; memset(&jr, 0, sizeof(jr)); jr.file_handle_raw[0] = 0xff; jr.file_handle_raw[1] = 0xff; pp_ncp_job_handle(&jr, h);
+    assert(h[0] == 0 && h[1] == 0 && h[2] == 0xff && h[3] == 0xff && !h[4] && !h[5]);            /* (sfd + 1) truncated to 16 bits, then sfd */
+    uint8_t wb[64]; assert(pp_ncp_write_body(wb, sizeof(wb), h, 0x01020304u, "abc", 3) == 16 && !wb[0] && wb[7] == 1 && wb[8] == 2 && wb[9] == 3 && wb[10] == 4 && !wb[11] && wb[12] == 3 && !memcmp(wb + 13, "abc", 3));
+    assert(pp_ncp_write_body(wb, 15, h, 0, "abc", 3) == -ENOSPC && pp_ncp_write_body(wb, sizeof(wb), h, 0, NULL, 1) == -EINVAL);
+    puts("PASS NetWare queue job: create, write in 512-byte pieces at sequential offsets, close and start; handle derived as ncpfs does; empty job");
+
+    /* Faults: lost replies are retransmitted with the same sequence and executed once; stray replies are ignored. */
+    world_reset(); noise = 1; assert(!pp_ncpc_open(&c, &ops, &addr, 0, 0));
+    drop_replies = 2; unsigned dup = (unsigned)duplicates;
+    assert(!pp_ncpc_send_job(&c, QUEUE_ID, "Lossy", data, sizeof(data), &job) && job_started && file_len == sizeof(data) && !memcmp(file, data, sizeof(data)));
+    assert(duplicates >= dup + 2);                                                                /* each lost reply cost one retransmission */
+    puts("PASS NetWare faults: lost replies retransmitted with the same sequence and executed once; positive acks, wrong sequence, wrong connection and short replies ignored");
+
+    /* Errors. */
+    n = pp_ncp_get_object_id(body, sizeof(body), PP_NCP_PQUEUE, "PQ_LASER"); assert(n > 0);
+    world_reset(); assert(!pp_ncpc_open(&c, &ops, &addr, 0, 0)); queue_full = 1;
+    assert(pp_ncpc_send_job(&c, QUEUE_ID, "Full", data, sizeof(data), &job) == -EIO && c.completion == 0xd4 && !job_started && !job_created && job == 0);
+    queue_full = 0; write_fail_completion = 0xff;
+    assert(pp_ncpc_send_job(&c, QUEUE_ID, "WriteFail", data, sizeof(data), &job) == -EIO && c.completion == 0xff && !job_started && job == 0);   /* never started */
+    write_fail_completion = 0;
+    blackout = 1; sends = 0; virtual_ms = 0; assert(pp_ncpc_call(&c, 23, body, (size_t)n, reply, sizeof(reply)) == -ETIMEDOUT && sends == 20 && virtual_ms == 20 * 3000);
+    blackout = 0; assert(!pp_ncpc_open(&c, &ops, &addr, 3, 100) && c.retries == 3 && c.timeout_ms == 100);
+    blackout = 1; sends = 0; virtual_ms = 0; assert(pp_ncpc_call(&c, 23, body, (size_t)n, reply, sizeof(reply)) == -ETIMEDOUT && sends == 3 && virtual_ms == 300);
+    blackout = 1; cancel_after_sends = sends + 2; assert(pp_ncpc_call(&c, 23, body, (size_t)n, reply, sizeof(reply)) == -ECANCELED);   /* polled before every send */
+    cancel_after_sends = 0; blackout = 0;
+    assert(pp_ncpc_call(&c, 23, body, (size_t)n, reply, 4) == -EMSGSIZE);                         /* the reply would not fit */
+    pp_ncpc_close(&c); assert(!conn_open);
+    assert(pp_ncpc_call(&c, 23, body, (size_t)n, reply, sizeof(reply)) == -EINVAL);               /* a closed connection is not used */
+    world_reset(); blackout = 1; assert(pp_ncpc_open(&c, &ops, &addr, 2, 50) == -ETIMEDOUT && virtual_ms == 100 && !c.open);                  /* an unanswered slot request */
+    puts("PASS NetWare errors: completion codes surface (-EIO, code kept), a failed job is never started, 20 sends of 3000 ms before ETIMEDOUT, cancellation, reply bounds, closed connection");
+    puts("PASS P3 NetWare IPX transport");
+    return 0;
+}

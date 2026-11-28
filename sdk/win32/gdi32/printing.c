@@ -302,6 +302,70 @@ static struct cp_config *config_load(void) {
   if(!areatest_print_root(test_root))profile_sync(c);
   return c;
 }
+/* fx-pointprint continuation 18: a printer bound to an external (Point and Print) driver. The print path of this layer is the
+ * native one (no driver DLLs), so GDI output and EMF jobs for such a printer wait for a driver host: they fail with
+ * ERROR_UNKNOWN_PRINTER_DRIVER (1797). RAW jobs, OpenPrinter and the other calls are unaffected. The file is
+ * <config>/pointprint.bind (apps/libprint/binding.h); a damaged file also refuses (the binding is unknown). */
+static int bind_path(char out[240]) {
+  char root[200];
+  if(!areatest_print_root(root))local_copy(root,sizeof(root),CP_ROOT);
+  local_copy(out,240,root);
+  unsigned n=w32_strlen(out);local_copy(out+n,240-n,"/" CP_BIND_FILE);
+  return 1;
+}
+/* The file's bytes (a missing file is empty): 0 failure, else 1; *n set. buf holds CP_BIND_BYTES+1. */
+static int bind_read(char *buf,size_t *n) {
+  char path[240];bind_path(path);*n=0;
+  void *f=CreateFileA(path,0x80000000u,3,0,3,0,0);
+  if(f==BAD_FILE){
+    DWORD e=GetLastError();
+    if(e==2 || e==3)return 1;
+    return 0;
+  }
+  DWORD got=0,total=0;int ok=1;
+  while(ok){
+    ok=ReadFile(f,buf+total,CP_BIND_BYTES+1-total,&got,0);
+    if(!ok || !got)break;
+    total+=got;
+    if(total>CP_BIND_BYTES){ok=0;fail(13);break;}
+  }
+  CloseHandle(f);*n=total;return ok;
+}
+static int printer_bound(unsigned index,const char *name) {
+  char *buf=gdi_alloc(CP_BIND_BYTES+1);
+  if(!buf)return -1;
+  size_t n=0;struct cp_binding b;
+  int r=bind_read(buf,&n) ? cp_bind_lookup(buf,n,index,name,&b) : -1;
+  gdi_free(buf,CP_BIND_BYTES+1);
+  return r<0 ? -1 : r==0;
+}
+/* The binding of a slot ends with its printer (DeletePrinter) or before another printer takes the slot (AddPrinter). */
+static void bind_drop(unsigned slot) {
+  char *buf=gdi_alloc(CP_BIND_BYTES+1),*out=gdi_alloc(CP_BIND_BYTES+CP_BIND_LINE);
+  if(buf && out){
+    size_t n=0;int overflow=0;
+    if(bind_read(buf,&n) && n){
+      size_t o=cp_bind_filter(buf,n,slot,0,out,CP_BIND_BYTES+CP_BIND_LINE,&overflow);
+      char path[240],tmp[250],bak[250];bind_path(path);
+      local_copy(tmp,sizeof(tmp),path);local_copy(tmp+w32_strlen(tmp),sizeof(tmp)-w32_strlen(tmp),".tmp");
+      local_copy(bak,sizeof(bak),path);local_copy(bak+w32_strlen(bak),sizeof(bak)-w32_strlen(bak),".bak");
+      if(!overflow){
+        if(!o){DeleteFileA(path);DeleteFileA(bak);DeleteFileA(tmp);}
+        else{
+          void *f=CreateFileA(tmp,0x40000000u,0,0,2,0,0);
+          if(f!=BAD_FILE){
+            int ok=io_write(f,out,(DWORD)o) && FlushFileBuffers(f);
+            if(!CloseHandle(f))ok=0;
+            if(ok){DeleteFileA(bak);if(MoveFileA(path,bak) || GetLastError()==2 || GetLastError()==3){if(MoveFileA(tmp,path))DeleteFileA(bak);}}
+            else DeleteFileA(tmp);
+          }
+        }
+      }
+    }
+  }
+  if(buf)gdi_free(buf,CP_BIND_BYTES+1);
+  if(out)gdi_free(out,CP_BIND_BYTES+CP_BIND_LINE);
+}
 static int select_printer(const struct cp_config *c, const char *name) {
   if (!name || !*name)
     return c->printers[c->default_printer].present ? (int)c->default_printer
@@ -466,6 +530,8 @@ DWORD W32API StartDocPrinterA(void *handle, DWORD level, const void *info) {
   int emf=d->pDatatype && !w32_stricmp(d->pDatatype,"EMF");
   if (d->pDatatype && w32_stricmp(d->pDatatype, "RAW") && !emf)
     return fail(1804);
+  if (emf && printer_bound(h->index, h->printer.name) != 0)   /* GDI output goes through the driver: no host yet */
+    return fail(1797);
   struct cp_job job = {.magic = CP_JOB_MAGIC,
                        .version = 1,
                        .printer = h->index,
@@ -1121,6 +1187,7 @@ static void *add_printer(int remote,DWORD level,const void *data,int wide){
     p->page=(struct cp_page){612,792,0,36,36,36,36,1,0,0};   /* cp_page_default (apps/libprint/print.c) */
     if(info->pDevMode)ok=device_mode(&p->page,info->pDevMode,wide) && printer_page_valid(p,&p->page);
     if(ok && !c->printers[c->default_printer].present)c->default_printer=slot;   /* the first printer becomes the default */
+    if(ok)bind_drop(slot);   /* a slot freed by a deletion carries no binding into the new printer */
     if(ok)ok=save_config(c);
   }
   gdi_free(c,sizeof(*c));config_unlock();
@@ -1482,6 +1549,11 @@ HDC gdi_printer_create(const char *driver, const char *device,
   if (!OpenPrinterA((char *)device, &handle, 0))
     return 0;
   struct printer_handle *h = lookup(handle);
+  if (printer_bound(h->index, h->printer.name) != 0) {      /* an external driver: its DDI host does not exist yet */
+    ClosePrinter(handle);
+    fail(1797);
+    return 0;
+  }
   if (!device_mode(&h->printer.page, mode, wide) || !printer_page_valid(&h->printer,&h->printer.page)) {
     ClosePrinter(handle);
     return 0;
@@ -2134,6 +2206,8 @@ BOOL W32API DeletePrinter(void *handle) {
           break;
         }
     ok = save_config(c);
+    if (ok)
+      bind_drop(h->index);                          /* its driver binding ends with it (continuation 18) */
   }
   gdi_free(c, sizeof(*c));
   config_unlock();

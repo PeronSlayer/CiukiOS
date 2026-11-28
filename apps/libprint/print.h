@@ -14,6 +14,7 @@
 #define CP_JOB_MAGIC 0x314a5043u
 #define CP_CONFIG_MAGIC 0x31435043u
 #define CP_MAX_BYTES (16u * 1024u * 1024u)
+#include "binding.h"   /* the pointprint.bind format and struct cp_binding (continuation 18) */
 enum cp_driver { CP_TEXT, CP_POSTSCRIPT, CP_PCL };
 enum cp_state { CP_QUEUED, CP_PAUSED, CP_PRINTING, CP_OFFLINE, CP_ERROR };
 enum cp_control { CP_PAUSE = 1, CP_RESUME, CP_CANCEL, CP_RESTART };
@@ -51,6 +52,23 @@ int cp_config_save(const char *root, const struct cp_config *);
 int cp_add_printer(const char *root, const char *name, const char *port, unsigned driver, unsigned *index);
 int cp_set_default(const char *root, unsigned printer);
 int cp_printer_pause(const char *root, unsigned printer, int pause);
+/* fx-pointprint continuation 18. Delete Printer as Windows 98's printer folder does: the printer leaves the configuration, a
+ * default printer is replaced by the first remaining one, and its DOS capture, offline flag and driver binding go with it.
+ * -1/errno: EINVAL (no such printer), ENOTEMPTY (the last printer: readers require a default), EBUSY (a document of the
+ * printer is still queued: cancel it with cp_purge and let the worker clear it first). The slot is reset again whenever
+ * cp_add_printer reuses it, so nothing of a removed printer reaches the next one. */
+int cp_remove_printer(const char *root, unsigned printer);
+/* The binding of a printer to an installed external driver (the Point and Print generation the SYSTEM broker holds):
+ * <config>/pointprint.bind, one "<slot> <digest> <model>\t<name>" line per printer. cp_binding_get matches slot and name;
+ * 0, or -1: ENOENT (not bound), EILSEQ (the file is damaged: the binding is unknown and the print path refuses the
+ * printer, never rendering it as a text printer), others as I/O. */
+int cp_binding_set(const char *root, unsigned printer, const char *name, const uint8_t digest[32], const char *model);
+int cp_binding_get(const char *root, unsigned printer, const char *name, struct cp_binding *);
+int cp_binding_clear(const char *root, unsigned printer);
+/* The driver host seam of the print path (design: "Print path after installation"). A printer bound to an external driver
+ * is rendered only by a host for that driver, which sets this hook (0 or -1/errno). Native text/image/document/EMF
+ * submissions to a bound printer fail with ENODEV while it is NULL; RAW submissions (DOS capture, RAW datatype) pass. */
+extern int (*cp_bound_driver_host)(const char *root, unsigned printer, const struct cp_binding *);
 /* Offline is a durable user choice, independent of printer/job pause. */
 int cp_printer_offline(const char *root, unsigned printer, int offline);
 int cp_printer_is_offline(const char *root, unsigned printer);
