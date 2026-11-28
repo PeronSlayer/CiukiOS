@@ -4,6 +4,8 @@ The existing ASan/LSan suites remain required. These checks also provide
 functional evidence on hosts whose sandbox prevents LeakSanitizer inspection.
 """
 from pathlib import Path
+import os
+import runpy
 import subprocess
 import tempfile
 import unittest
@@ -11,7 +13,7 @@ import unittest
 ROOT = Path(__file__).resolve().parents[3]
 
 class W32BShellTests(unittest.TestCase):
-    def run_case(self, name, sources, args=False):
+    def run_case(self, name, sources, args=False, extra_flags=(), env=None):
         out = ROOT/'build/host/fx-bc-w32b'
         out.mkdir(parents=True, exist_ok=True)
         binary = out/name
@@ -20,13 +22,13 @@ class W32BShellTests(unittest.TestCase):
                    '-fno-sanitize-recover=all', '-ffunction-sections', '-fdata-sections',
                    '-Wl,--gc-sections', '-pthread', '-I'+str(ROOT/'src/kernel/include'),
                    '-I'+str(ROOT/'sdk/win32/include'),
-                   '-idirafter', str(ROOT/'sdk/sysroot-overlay/include')]
+                   '-idirafter', str(ROOT/'sdk/sysroot-overlay/include'), *extra_flags]
         if name=='dos-ubsan':
             command += ['-include', str(ROOT/'tests/host/desktop/replay_base.h')]
         subprocess.run([*command, *(str(ROOT/s) for s in sources), '-o', str(binary)], check=True)
         with tempfile.TemporaryDirectory(dir=out) as scratch:
             result = subprocess.run([str(binary), *([scratch] if args else [])],
-                                    capture_output=True, text=True, timeout=60)
+                                    capture_output=True, text=True, timeout=120, env=env)
         print(result.stdout, end='')
         self.assertEqual(result.returncode, 0, result.stdout+result.stderr)
         self.assertIn('PASS', result.stdout)
@@ -37,14 +39,33 @@ class W32BShellTests(unittest.TestCase):
                                   'apps/libdeskui/clipboard.c', 'tests/host/desktop/dos_clipboard_test.c'])
 
     def test_printer_drop_ubsan(self):
+        # Printers is the Point and Print UI too: the same libprint sources and Have Disk media fixture as
+        # tests/host/test_printing.py (the maintained ASan build of this suite).
         sources = ['tests/host/desktop/printers_test.c', 'apps/libprint/print.c', 'apps/libprint/dialog.c',
                    'apps/files/model.c', 'apps/libprint/render.c', 'apps/accessories/acc.c',
                    'apps/accessories/viewer_model.c', 'apps/accessories/viewer_stb.c',
                    'apps/desktop/compositor.c', 'apps/desktop/theme.c', 'apps/desktop/protocol.c']
+        sources += ['apps/libprint/pointprint_connect.c', 'apps/libprint/pointprint_native.c',
+                    'apps/libprint/pointprint.c', 'apps/libprint/pointprint_package.c',
+                    'apps/libprint/pointprint_binary.c', 'sdk/pe/pe.c', 'sdk/win16/ne/ne.c', 'src/kernel/lib/sha256.c']
+        sources += ['apps/libprint/pointprint_'+n+'.c' for n in
+                    ('local', 'inf', 'media', 'cab', 'copy', 'stage', 'package_stage', 'package_native', 'kwaj', 'store', 'install')]
+        sources += ['sdk/win32/lz32/mspack/'+n+'.c' for n in ('kwajd', 'lzssd', 'mszipd', 'lzxd')]
+        sources += ['sdk/libzip/'+n+'.c' for n in ('inflate', 'inftrees', 'inffast', 'zutil', 'adler32', 'crc32')]
         sources += ['apps/libdeskui/'+s+'.c' for s in
-                    ('draw','widgets','list','menu','dialog','controls','textarea','icons','icon_map','iconx','fileicon')]
+                    ('draw','widgets','list','menu','dialog','controls','commdlg','textarea','icons','icon_map','iconx','fileicon')]
         sources += ['apps/w32srv/'+n+'.c' for n in ('registry','storage','defaults','directory','protocol','posix_io')]
-        self.run_case('printer-ubsan', sources)
+        out = ROOT/'build/host/fx-bc-w32b'
+        out.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix='media-', dir=out) as media_dir:
+            media = Path(media_dir)
+            (media/'disk').mkdir()
+            vectors = runpy.run_path(str(ROOT/'tests/host/net/pointprint_binary_cases.py'))
+            (media/'disk'/'SOURCE.DLL').write_bytes(vectors['ne']())
+            vectors = runpy.run_path(str(ROOT/'tests/host/net/pointprint_media_cases.py'))
+            (media/'Printer.INF').write_bytes(vectors['media_inf']().replace(b'Authored Printer', b'Authored Laser Printer'))
+            env = dict(os.environ, CIUKI_PR_MEDIA=str(media/'Printer.INF'))
+            self.run_case('printer-ubsan', sources, extra_flags=['-DHAVE_INTTYPES_H=1', '-I'+str(ROOT/'sdk/win32/lz32/mspack')], env=env)
 
     def test_shortcut_recovery_ubsan(self):
         sources = ['tests/host/desktop/file_operations_test.c', 'tests/host/desktop/fake_vfs.c', 'apps/files/model.c']

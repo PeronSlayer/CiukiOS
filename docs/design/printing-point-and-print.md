@@ -1301,3 +1301,128 @@ tables), the KWAJ sanitizer corpus (cancellation at every poll boundary,
 (password prompt, Insert Disk). The rest of P1 and P3-P8 is unchanged and listed in the report: they need the period
 registry oracle, the NetWare wire schema, the original HP/PostScript packages,
 the Win16 printer DDI host and the kernel broker channel.
+
+## Continuation 16: password prompt, install sequencing, registry layout, Authenticode, broker core, NetWare codec
+
+Implemented 2026-11-27/28 (dates from `date -Is`). It supersedes three statements of "Continuation 15": the disk
+table has no bound of 64 (decision 3 of the lead), the source password prompt does not stop after three refusals
+(decision 2) and chooses its fields from the server's security mode.
+
+**Source password as Windows 98.** The prompt follows "Enter Network Password": a password only for a share-level
+server, a user name and a password for a user-level (NT or Samba user security) server. The mode is the server's own
+answer: `CIUKI_NETWORK_SECURITY` (14, the next free number after `CIUKI_NETWORK_DOMAIN_LOGON` = 13 on main; every
+other value of that namespace is taken or a flag) makes the kernel run an SMB NEGOTIATE on a private connection and
+return `SecurityMode` bit 0 ([MS-CIFS] 2.2.4.52.2 "SMB_COM_NEGOTIATE (NT LM 0.12)": 1 user level, 0 share level) in `index`; no
+credential is sent and nothing is kept (`smb_server_security`, `np_server_security`, `network_print_security`). A
+server whose mode cannot be learned (no provider, timeout) gets the user-level form: an empty user name means the
+session's own account, so nothing is lost. `pp_connect_password` refuses a user name for a share-level server
+(EINVAL) and never limits attempts: a refused password keeps the controller in PASSWORD until the user cancels.
+Authority is unchanged: the initiating session's own mapping store, no SYSTEM credential.
+
+**P4: Keep/Replace, commit-only application, test page, one attempt per printer** (`pointprint_install.[ch]`,
+`pp_store_find`). Detection reads the checksummed records of the protected store's `p-<digest>` generations for the
+exact model (case-insensitive) and treats an unreadable record as repair-needed (fail closed, never "not installed").
+SAME (the candidate's own manifest digest anywhere in the list) needs no answer; DIFFERENT (the highest revision)
+asks "Keep existing driver (recommended)" or "Replace existing driver"; replacing a generation used by printers is
+EBUSY, replacing with a lower revision needs its own explicit answer (ESTALE otherwise). The printer name, the default
+flag and the DOS capture are only stored until the commit callback applies them together; a failed or cancelled
+attempt leaves nothing applied. The test page runs after the printer exists and its failure never undoes the
+installation. One attempt per printer across windows: an exclusive lock directory named from the canonical target, owned
+by the process and stolen only from a dead owner (EBUSY otherwise: the other window is raised). The wizard's commit
+callback is still the broker stub (ENOSYS: "not available on this system yet. No printer was added."): see the broker
+channel below. Sources: Resource Kit chapter 11 ("Installing a NetWare Printer with Point and Print", the Add Printer
+Wizard sections), Microsoft Q203604 (copy files, register the driver, add the printer are separate steps); the Keep/Replace
+wording is the Windows 98 Add Printer Wizard's, the English strings are proposed.
+
+**Registry layout** (`pointprint_registry.[ch]`, inert records, nothing is written). The Resource Kit text (build/rskt,
+searched for `Control\Print`, `Environments`, `Printers`, `PrinterPorts`) contains no Print registry path; it only
+mentions the WIN.INI sections `[ports]` and `[PrinterPorts]` (chapter 31, `wrkc31_3.htm`) and the spool directory
+`Windows System\Spool\Printers`. The layout therefore follows Wine 10.0 (tag `wine-10.0`, commit
+`b073859675060c9211fcbccfd90e4e87520dc2c2`): `dlls/localspl/provider.c` `fpAddPrinterDriverEx` (driver key values Version,
+Driver, Data File, Configuration File, Help File, Dependent Files, Monitor, Datatype, Previous Names, Print Processor)
+and `dlls/winspool.drv/info.c` `AddPrinterW` (printer key values in the alphabetical order Wine writes them, then
+Default DevMode); the environment table gives "Windows 4.0" with `\Version-0`. The independent oracle
+`pointprint_registry_cases.py` serializes the same values without reading the C sources. WIN.INI `[Devices]` and
+`[PrinterPorts]` text is `<driver stem>,<port>` and `<driver stem>,<port>,15,45` (RK chapter 31 lists the sections; the
+retry values are the Windows 9x convention). **Risk to qualify:** this is the NT/Wine registry spelling. To my
+knowledge, and not verified against a cited source, the Windows 9x client itself keeps the installed driver in the
+hardware class key `HKLM\System\CurrentControlSet\Services\Class\Printer\<nnnn>` beside `Control\Print\Printers\<name>`.
+The lead's period export (see "Owner material") decides whether the broker writes the NT layout, the 9x layout or both.
+
+**Authenticode** (`pointprint_trust.[ch]`, `pointprint_roots.c`). A bounded verifier authored for CiukiOS from Microsoft's
+"Windows Authenticode Portable Executable Signature Format", RFC 2315 (PKCS #7 SignedData, signature over the DER of the
+authenticated attributes with a SET OF tag), RFC 5280 (certificate fields, basicConstraints, keyUsage, extendedKeyUsage,
+times) and the structure of Wine 10.0 `dlls/wintrust/softpub.c` and `dlls/crypt32` (`msg.c`, `chain.c`): the signer is
+found by issuer and serial, the chain is built from the message's certificates to a trust anchor, a countersignature
+(`szOID_RSA_counterSign`) supplies the signing time. Wine's WinVerifyTrust is not linked (it needs the whole crypt32,
+advapi32 and bcrypt stack); the RSA PKCS #1 v1.5 verification and the hashes (MD5, SHA-1, SHA-256/384/512) are BearSSL 0.6
+(already vendored). Definite-length DER only (BER indefinite lengths and multi-byte tags are UNSUPPORTED, never
+accepted), no allocation, no I/O, bounded certificates (16) and chain (8), RSA up to 4096 bits. It returns a statement
+about bytes, never an installation decision: `PP_VERIFIED`, `PP_UNSIGNED` (no certificate table, or a Win16 NE
+driver, which cannot carry one), `PP_INVALID_SIGNATURE` (digest mismatch, bad signature, untrusted root, expired or
+not yet valid, wrong usage or CA) and `PP_UNVERIFIED` (unsupported algorithm or encoding, and any package with a `.cat`
+catalog: the Windows catalog verifier is not implemented, so a catalog is never reported as Signed). The policy table
+of "Copy integrity, signatures and execution" (L1: Windows 98's Driver Signing policy 0/1/2, default 0) is applied by
+`pp_signature_action` on this verdict, only where the policy asks for it; the stricter "refuse every invalid signature
+under policy 0" is not adopted. Trust anchors (`third_party/pointprint-roots/`, regenerated and checked by
+`generate_roots.py`): the 70 certificates of Mozilla NSS tag `NSS_3_4_RTM` (2001) whose trust object has
+`CKA_TRUST_CODE_SIGNING = CKT_NETSCAPE_TRUSTED_DELEGATOR`, plus the two Microsoft roots published at
+`microsoft.com/pki/certs` ("Microsoft Root Authority" 1997-2020, "Microsoft Root Certificate Authority" 2001-2021); the
+files' SHA-256 are in the README there. This is Mozilla's historical list standing in for the Windows 98 root store,
+which this repository does not hold (see "Owner material").
+
+**Broker core** (`pointprint_broker.[ch]`). The portable part of the SYSTEM broker of the user-security-kernel
+amendment: every privileged effect is a callback; the function decides and sequences. `pp_broker_commit` takes the
+subject from the kernel (never from the request), refuses Guest (EACCES) and an unknown role, validates the target
+grammar, rechecks the session, compares the request's manifest digest and model with the broker's own immutable
+snapshot (ESTALE), asks the consent callback (bound to subject, target and generation), re-detects the installed
+generation itself and refuses a client view that no longer matches (ESTALE), applies Keep/Replace/busy/downgrade again,
+applies the signature policy (BLOCK is EPERM, WARN without the user's Continue is EAGAIN with the verdict in the result;
+a kept driver is not re-judged), and only then, after a final session check, publishes into the store, journals
+PUBLISHED, registers the driver key (journals DRIVER_REGISTERED), checks the session again, creates the user's printer
+(journals PRINTER_CREATED). The store publication is content-addressed and never rolled back; a failed first-time
+registration removes only the driver key this call wrote; a replaced or kept key stays (it describes a complete
+published generation); a failure after the printer exists is never reported as a rollback. Host test: authority, stale view, policy, Keep/Replace, effect failures, plus
+a cancellation sweep over every poll position (success, or no printer and no leftover new driver key).
+
+**The broker channel (not implemented, interface needed).** Nothing delivers a request to the broker yet. The channel
+the lead must provide, by the pattern of the registry and ACCOUNTS brokers: a SYSTEM service that accepts a connection
+from the kernel's authenticated channel, receives `{subject (uid, session, role) from the kernel, struct
+pp_install_request, acknowledged, staging reference}` and returns `struct pp_broker_result` plus errno; the kernel
+consent record per (subject, target, manifest digest) that `ops->consent` reads and that the wizard's confirmation
+creates; `ops->poll` bound to the session's liveness; `registry_put`/`registry_remove` over the existing registry broker;
+`printer_create` into the initiating profile; a durable journal for `fence`. The staging reference must name a directory
+the broker re-opens with `pp_stage_package`/`pp_package_open` itself and verifies against the manifest digest (the
+package handed over is never a client path). The client side replaces `install_commit_missing` in `apps/printers/main.c`.
+
+**NetWare** (`pointprint_ncp.[ch]`). A bounded codec for the bindery read path, from ncpfs 2.2.6 (Debian
+`ncpfs/2.2.6-9`; `lib/ncplib.c` sha256 `fba8486f...cefeb8f`, `lib/queue.c`, `include/ncp/ncp.h`): NCP function 23 with the
+big-endian length of subfunction byte plus arguments (`fill_size`), subfunctions 53 (Get Bindery Object ID), 55 (Scan
+Bindery Object), 60 (Scan Property) and 61 (Read Property Value, segments of 128 bytes starting at segment 1 with the
+"more segments" flag), reply decoders with ncpfs's minimum lengths (54, 57, 24, 130) and strict name fields, and a whole
+value reader bounded to 32 segments. The NCP header and the transport (IPX or NCP over TCP/IP, signing) are the
+transport's. The Microsoft Point and Print property of the bindery queue (the driver model and the server or directory
+that holds the files) is private to Microsoft's Client for NetWare Networks: Resource Kit chapter 11 only says the
+information is stored "in the NetWare bindery or the NDS tree" and gives no property name or format, and no source this
+project can cite defines it; the decoder is therefore not written. The queue job calls (subfunctions 121 and 127,
+`ncp_create_queue_job_and_file`, `ncp_close_file_and_start_job`) are in the same source but need the 280-byte job
+entry layout of `nwcalls.h` and a transport; they are the next NetWare step, not done. CiukiOS has no IPX or NCP
+transport today.
+
+**Owner material** (what only the owner can provide):
+1. A period Windows 98 (or 98 SE) registry export after installing one local and one Point and Print printer
+   (`HKLM\System\CurrentControlSet\Control\Print`, `HKLM\System\CurrentControlSet\Services\Class\Printer`,
+   `HKLM\Software\Microsoft\Windows\CurrentVersion\Print` if present, `HKLM\Software\Microsoft\Driver Signing`,
+   `WIN.INI` `[Devices]`, `[PrinterPorts]`, `[ports]`).
+2. The Windows 98 root store: `HKLM\Software\Microsoft\SystemCertificates\ROOT\Certificates` (or the 98 `wintrust` and
+   `softpub` data) exported from the period installation, to replace the Mozilla NSS 3.4 stand-in list.
+3. The original driver packages: HP LaserJet (PCL, Unidrv minidriver) and a PostScript printer (PSCRIPT.DRV with its
+   PPD) for Windows 9x, from the owner's driver pack.
+4. A NetWare 3.x/4.x server capture (a pcap, or the bindery dump of a queue after "Set Printer Model") from a Windows 98
+   Client for NetWare Networks configured for Point and Print, to define the printer property.
+5. A Windows 98 install with a Point and Print connection to an NT server and to a Samba server, with a packet capture, to
+   qualify the SMB and RAP interoperability.
+
+**Depends on the Win16 plan (after the beta).** Executing Windows 9x printer drivers (P7): the 16-bit printer DDI, the
+Unidrv minidriver interface and PSCRIPT inside the Win16 host; the DDI import inventory that decides "unsupported import
+or DDI" refusals. The broker core, the verifier and the registry projection do not depend on it.

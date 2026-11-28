@@ -25,6 +25,9 @@ struct pp_connect_view {
      * and the state the attempt resumes in after a connection succeeds. */
     char denied[PP_PATH];
     enum pp_connect_state resume;
+    /* PASSWORD: 1 when the denied share's server uses user-level security (the prompt has a user name and a
+     * password; empty user = the session's account), 0 for share level (password only). Unknown = 1. */
+    unsigned user_level;
 };
 /* One retained initiating-user source per controller; no secrets, privilege,
  * registry, queue or driver-host authority. The source poll must check the
@@ -65,9 +68,12 @@ int pp_connect_local_media_disks(struct pp_connect *, uint64_t ticket, const cha
  * the initiating session's own mapping store (pp_native_connect_share), keeps
  * every other mapping and password choice, and returns to view.resume with the
  * same consent ticket (no repeated consent after a copy was confirmed; discovery
- * has no consent yet). A refused password stays in PASSWORD; the third refusal
- * in a row fails the attempt. The controller keeps no password: the caller
- * erases its buffers. Cancel via pp_connect_cancel. */
+ * has no consent yet). The server's security mode (view.user_level) is learned by a
+ * negotiate-only probe when PASSWORD is entered: share-level servers take a password
+ * only (a user name is EINVAL), user-level servers a user name and password. A refused
+ * password stays in PASSWORD with no attempt limit: as in Windows, the prompt returns
+ * until the user cancels (pp_connect_cancel). The controller keeps no password: the
+ * caller erases its buffers. */
 int pp_connect_password(struct pp_connect *, uint64_t ticket, const char *user,
                         const char *password, unsigned flags);
 /* Interactive disk switching (Windows 98 SetupAPI "Insert Disk"): when a

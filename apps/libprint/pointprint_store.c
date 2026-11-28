@@ -469,3 +469,71 @@ int pp_store_recover(const char *root, const struct pp_store_ops *ops, unsigned 
     if (!e) e = sync_path(w.root, &w);
     free(wire); free(r); free(names); return e;
 }
+
+static int fold_equal(const char *a, const char *b)
+{
+    for (;; a++, b++) {
+        unsigned x = (unsigned char)*a, y = (unsigned char)*b;
+        if (x >= 'A' && x <= 'Z') x += 32;
+        if (y >= 'A' && y <= 'Z') y += 32;
+        if (x != y) return 0;
+        if (!x) return 1;
+    }
+}
+static int generation_name(const char *s, uint8_t id[32])
+{
+    if (s[0] != 'p' || s[1] != '-' || strlen(s) != 66) return 0;
+    for (unsigned i = 0; i < 32; i++) {
+        int hi = -1, lo = -1;
+        char a = s[2 + 2*i], b = s[3 + 2*i];
+        hi = a >= '0' && a <= '9' ? a - '0' : a >= 'a' && a <= 'f' ? a - 'a' + 10 : -1;
+        lo = b >= '0' && b <= '9' ? b - '0' : b >= 'a' && b <= 'f' ? b - 'a' + 10 : -1;
+        if (hi < 0 || lo < 0) return 0;
+        id[i] = (uint8_t)(hi * 16 + lo);
+    }
+    return 1;
+}
+int pp_store_find(const char *root, const char *model, const struct pp_store_ops *ops,
+                  struct pp_store_entry *out, unsigned capacity, unsigned *count)
+{
+    if (!count) return -EINVAL;
+    *count = 0;
+    if (!model || !*model || strnlen(model, 128) == 128 || (capacity && !out)) return -EINVAL;
+    if (out && capacity) memset(out, 0, capacity * sizeof(*out));
+    struct work w; int e = start(&w, root, ops); if (e) return e;
+    e = type(w.root, 1, 0); if (e) return e;
+    char (*names)[67] = calloc(PP_STORE_ATTEMPTS, 67);
+    struct record *r = calloc(1, sizeof(*r)); uint8_t *wire = malloc(PP_STORE_RECORD_BYTES);
+    if (!names || !r || !wire) { free(names); free(r); free(wire); return -ENOMEM; }
+    DIR *d = opendir(w.root); unsigned found = 0, entries = 0;
+    if (!d) e = -errno;
+    while (d && !e) {
+        e = poll_work(&w); if (e) break;
+        errno = 0; struct dirent *de = readdir(d); if (!de) { if (errno) e = -errno; break; }
+        if (++entries > 4096) { e = -E2BIG; break; }
+        uint8_t id[32]; if (!generation_name(de->d_name, id)) continue;
+        if (found == PP_STORE_ATTEMPTS) { e = -E2BIG; break; }
+        strcpy(names[found++], de->d_name);
+    }
+    if (d && closedir(d) && !e) e = -errno;
+    unsigned matches = 0;
+    for (unsigned i = 0; !e && i < found; i++) {
+        char dir[PP_PATH]; uint8_t id[32];
+        if (!generation_name(names[i], id)) { e = -EINVAL; break; }
+        e = path(dir, w.root, names[i]); if (e) break;
+        e = type(dir, 1, 0); if (e) break;
+        size_t n = 0; e = read_record(dir, r, wire, &n, &w); if (e) break;
+        if (memcmp(id, r->manifest.digest, 32)) { e = -ESTALE; break; }
+        if (!fold_equal(r->metadata.model, model)) continue;
+        if (out && matches < capacity) {
+            memcpy(out[matches].digest, id, 32); out[matches].revision = r->metadata.revision;
+            memcpy(out[matches].model, r->metadata.model, sizeof(out[matches].model));
+            memcpy(out[matches].driver, r->metadata.driver, sizeof(out[matches].driver));
+        }
+        matches++;
+    }
+    if (!e) e = poll_work(&w);
+    free(wire); free(r); free(names);
+    if (e) { if (out && capacity) memset(out, 0, capacity * sizeof(*out)); return e; }
+    *count = matches; return 0;
+}

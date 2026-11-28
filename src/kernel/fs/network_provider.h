@@ -136,6 +136,8 @@ struct np_router {
     /* Fixed Point and Print discovery, private inert metadata only. */
     int (*print_callbacks[NP_PROVIDERS])(void *,const char *queue,unsigned kind,struct pp_metadata *);
     int (*snapshot_callbacks[NP_PROVIDERS])(void *,uint32_t,struct np_snapshot *);
+    /* NEGOTIATE-only server security level probe (Windows 98 password prompt shape). */
+    int (*security_callbacks[NP_PROVIDERS])(void *provider,const char *target,unsigned *user_level);
 };
 #define NP_CHANGE_FILE_NAME 0x001u
 #define NP_CHANGE_DIR_NAME 0x002u
@@ -181,6 +183,12 @@ struct np_domain_logon {
 int np_logon_register(struct np_router *,const char *,int (*)(void *,const struct np_domain_logon *));
 int np_domain_logon(struct np_router *,struct np_identity,const struct np_domain_logon *);
 int np_print_register(struct np_router *,const char *,int (*)(void *,const char *,unsigned,struct pp_metadata *));
+/* Windows 98 chooses the \"Enter Network Password\" fields from the server's security mode: user-level servers
+ * (user name and password) or share-level servers (password only). The provider only negotiates with the exact
+ * \\server of an exact \\server\share target; no credential is sent, no connection or mapping is kept. *user_level is
+ * 1 for user level. The caller checks its retained subject and supplies the filesystem request context. */
+int np_security_register(struct np_router *,const char *,int (*)(void *,const char *,unsigned *));
+int np_server_security(struct np_router *,struct np_identity,const char *target,unsigned *user_level);
 /* Private IPC$ connection, target-server credentials, no mapping changes.
  * Caller checks its retained subject before/after and supplies the ordinary
  * bounded filesystem request context. Every outcome releases this connection. */

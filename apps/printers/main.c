@@ -6,6 +6,7 @@
 #include "../libprint/pointprint_connect.h"
 #include "../libprint/pointprint_package.h"
 #include "../libprint/pointprint_stage.h"
+#include "../libprint/pointprint_install.h"
 #include "../libdeskui/deskui.h"
 #include "../libdeskui/job.h"
 #include "../accessories/acc.h"
@@ -25,10 +26,11 @@
 #include "l10n.h"
 
 enum { LIST=1,JOBS,ADD,DEFAULT,PRINTER_PAUSE,PURGE,PAUSE,RESUME,CANCEL,STATUS,NAME,PORT,DRIVER,FINISH,BACK,INTRO,OFFLINE,NAME_LABEL,PORT_LABEL,PROPERTIES,SAVE_PROPERTIES,RESTART,REFRESH,ABOUT,PRINT_DROP,SHORTCUT,
-       KIND,PASSWORD,PASSWORD_LABEL,CAPTURE_NEW,CAPTURE,CONNECT,DRIVER_LABEL,KIND_LABEL,POINT_DISCOVER,POINT_COPY,POINT_MEDIA,POINT_PASSWORD };
+       KIND,PASSWORD,PASSWORD_LABEL,CAPTURE_NEW,CAPTURE,CONNECT,DRIVER_LABEL,KIND_LABEL,POINT_DISCOVER,POINT_COPY,POINT_MEDIA,POINT_PASSWORD,POINT_DETECT,POINT_COMMIT,POINT_TESTPAGE };
+static int point_command(int c){return c>=POINT_DISCOVER && c<=POINT_TESTPAGE;}
 /* Modal dialogs of this window (libprint/dialog.c uses 31000..31002). */
 enum { CONNECT_DIALOG=33100,CAPTURE_DIALOG,POINT_CONFIRM };
-enum { POINT_ANSWER_CONFIRM,POINT_ANSWER_MEDIA,POINT_ANSWER_RETRY,POINT_ANSWER_PASSWORD,POINT_ANSWER_DISK,POINT_ANSWER_BROWSE };
+enum { POINT_ANSWER_CONFIRM,POINT_ANSWER_MEDIA,POINT_ANSWER_RETRY,POINT_ANSWER_PASSWORD,POINT_ANSWER_DISK,POINT_ANSWER_BROWSE,POINT_ANSWER_EXISTING,POINT_ANSWER_DOWNGRADE,POINT_ANSWER_DEFAULT,POINT_ANSWER_TESTPAGE };
 /* fx-netprint. Windows 98 connects a network printer when it is added
  * (WNetAddConnection2, RESOURCETYPE_PRINT) and asks for its password;
  * the kernel redirector keeps that connection and its password for this
@@ -90,8 +92,18 @@ struct printers {
     int point_dialog,point_answer;
     char point_inf[PP_PATH];
     int point_password_tried;
-    struct pp_local_disk point_map[PP_INF_DISKS];
-    unsigned point_map_count;
+    char point_user[128];
+    int point_save;
+    /* P4: the installation steps after a copied package (pointprint_install.h). */
+    struct pp_install *install;
+    struct pp_package *point_package;
+    int install_cancel;
+    struct pp_install_ops install_ops;
+    const char *store_root;
+    char install_lock[PP_PATH],final_status[256];
+    unsigned install_default,install_capture;
+    struct pp_local_disk *point_map;   /* sized by the INF's disk table (point_map_reserve) */
+    unsigned point_map_count,point_map_capacity;
 #if defined(__i386__)
     struct ciuki_credential point_subject;
 #endif
@@ -130,9 +142,30 @@ static int point_live(void *v)
 #endif
     return 0;
 }
+/* P4: the end of one Point and Print attempt: install state, the cross-window attempt lock and the controller. */
+static void point_end(struct printers *a)
+{
+    pp_install_close(a->install);a->install=NULL;
+    pp_package_close(a->point_package);a->point_package=NULL;
+    pp_install_unlock(a->install_lock);a->install_lock[0]=0;
+    a->install_default=a->install_capture=0;a->install_cancel=0;
+    pp_connect_close(a->point);a->point=NULL;
+}
+static uint64_t install_now(void *v){struct printers *a=v;return a->point_ops.now(a->point_ops.ctx);}
+static int install_poll(void *v){struct printers *a=v;return a->install_cancel ? -ECANCELED : a->point_ops.poll(a->point_ops.ctx);}
+/* No printer uses an external driver yet: those bindings arrive with the installer (printing-point-and-print.md). */
+static int install_in_use(void *v,const uint8_t digest[32]){(void)v;(void)digest;return 0;}
+/* The privileged publication/registration is the checked broker; without it nothing is applied. */
+static int install_commit_missing(void *v,const struct pp_install_request *r,struct pp_install_result *out){(void)v;(void)r;(void)out;return -ENOSYS;}
+static int install_test_page(void *v,unsigned index)
+{
+    struct printers *a=v;static const char text[]="CiukiOS test page\nIf you can read this, the printer driver and the print queue work.\n";
+    int r=cp_submit_text(a->root,index,"Test page",text,sizeof(text)-1,NULL,NULL);
+    return r<0 ? -(errno?errno:EIO) : 0;
+}
 static int point_open(struct printers *a,const char *target)
 {
-    pp_connect_close(a->point);a->point=NULL;a->point_dialog=0;
+    point_end(a);a->point_dialog=0;
     a->point_inf[0]=0;a->point_answer=POINT_ANSWER_CONFIRM;
     if(a->point_sequence>=(unsigned)(INT_MAX-POINT_CONFIRM))return -EOVERFLOW;
     unsigned sequence=++a->point_sequence;
@@ -150,6 +183,11 @@ static int point_open(struct printers *a,const char *target)
         a->point_ops=(struct pp_native_ops){a,point_now,point_live,NULL,NULL};
     }
     int e=pp_connect_open(target,PP_CONNECT_AUTO,&a->point_ops,&a->point);
+    if(!e){
+        /* One attempt per printer across windows: another live window already running it keeps it. */
+        e=pp_install_lock(a->root,target,a->install_lock);
+        if(e){pp_connect_close(a->point);a->point=NULL;}
+    }
     if(!e)a->point_dialog=POINT_CONFIRM+(int)sequence;
     return e;
 }
@@ -164,6 +202,14 @@ static int point_stage(struct pp_stage *stage)
     return pp_stage_init(stage,temp,nonce);
 }
 static int (*prepare_point_stage)(struct pp_stage *)=point_stage;
+/* The mounted-disk map has one root per INF disk; the INF decides how many (SetupAPI has no fixed limit). */
+static int point_map_reserve(struct printers *a,unsigned n)
+{
+    if(n<=a->point_map_capacity)return 0;
+    if(n>PP_INF_DISKS)return -E2BIG;
+    struct pp_local_disk *m=realloc(a->point_map,n*sizeof(*m));if(!m)return -ENOMEM;
+    a->point_map=m;a->point_map_capacity=n;return 0;
+}
 static int point_copy(struct printers *a)
 {
     struct pp_stage *stage=calloc(1,sizeof(*stage));if(!stage)return -ENOMEM;
@@ -270,11 +316,15 @@ static int print_file(struct printers *a,const char *path)
 static void background(void *v)
 {
     struct printers *a=v;int e=0;
-    if(a->command==POINT_DISCOVER || a->command==POINT_COPY || a->command==POINT_MEDIA || a->command==POINT_PASSWORD){
+    if(point_command(a->command)){
         if(a->command==POINT_PASSWORD){
             /* The entered password goes only to the initiating session's own connection to the denied share. */
-            e=pp_connect_password(a->point,a->point_view.ticket,"",a->password,0);wipe(a->password,sizeof(a->password));
-        }else e=a->command==POINT_DISCOVER ? pp_connect_discover(a->point) : point_copy(a);
+            e=pp_connect_password(a->point,a->point_view.ticket,a->point_user,a->password,a->point_save ? PP_PASSWORD_SAVE : 0u);
+            wipe(a->password,sizeof(a->password));wipe(a->point_user,sizeof(a->point_user));
+        }else if(a->command==POINT_DETECT)e=pp_install_detect(a->install);
+        else if(a->command==POINT_COMMIT){struct pp_install_result done;e=pp_install_commit(a->install,a->name,a->install_default,a->install_capture,&done);}
+        else if(a->command==POINT_TESTPAGE)e=pp_install_test_page(a->install);
+        else e=a->command==POINT_DISCOVER ? pp_connect_discover(a->point) : point_copy(a);
         a->error=e<0 ? -e : e;return;
     }
     if(cp_init(a->root))e=-1;
@@ -404,7 +454,9 @@ static void refresh(struct printers *a)
         a->job_items[n-1].text[5]=a->sizes[n-1];a->job_items[n-1].text[6]=a->submitted[n-1];
     }
     w=du_get(&a->ui,JOBS);w->items=a->job_items;w->count=n;if(w->active>=n)w->active=0;
-    du_set_text(du_get(&a->ui,STATUS),a->error?ciuki_strerror(a->error):_("Print jobs continue in the background. Offline jobs retry automatically."));
+    /* The outcome of an installation outlives the queue reload that follows it. */
+    du_set_text(du_get(&a->ui,STATUS),a->final_status[0]?a->final_status:a->error?ciuki_strerror(a->error):_("Print jobs continue in the background. Offline jobs retry automatically."));
+    a->final_status[0]=0;
     du_set_text(du_get(&a->ui,OFFLINE),a->offline?_("Use Printer Online"):_("Use Printer Offline"));
     du_set_text(du_get(&a->ui,PRINTER_PAUSE),a->config.printers[a->selected].paused?_("Resume Printer"):_("Pause Printer"));
     a->printer_menu[2].flags=a->config.printers[a->selected].paused?DU_ITEM_CHECKED:0;
@@ -427,7 +479,7 @@ static void wizard_kind(struct printers *a)
 }
 static void wizard(struct printers *a,int show)
 {
-    pp_connect_close(a->point);a->point=NULL;a->point_dialog=0;
+    point_end(a);a->point_dialog=0;
     a->wizard=show;
     du_get(&a->ui,SHORTCUT)->hidden=show;
     a->ui.menu_count=show?0:4;
@@ -493,15 +545,45 @@ static unsigned point_path_removable(const char *path)
 #endif
 }
 static unsigned (*classify_point_path)(const char *)=point_path_removable;
+/* The form's values are copied while the dialog still holds them (accept also runs for Cancel); the answer event
+ * then only carries the button. Slots follow the shared Enter Network Password sheet of the file dialogs. */
+static int point_password_accept(struct du_ui *u,int button,void *v)
+{
+    struct printers *a=v;
+    const char *user=u->dialog.items[5].text,*password=u->dialog.items[7].text;
+    int ok=!button && strlen(user)<sizeof(a->point_user) && strlen(password)<sizeof(a->password);
+    if(!button && !ok)return du_dialog_problem(u,DU_DLG_ICON_WARNING,"%s",_("The user name or password is too long."));
+    if(ok){
+        snprintf(a->point_user,sizeof(a->point_user),"%s",u->dialog.items[5].hidden ? "" : user);
+        snprintf(a->password,sizeof(a->password),"%s",password);a->point_save=u->dialog.items[8].value;
+    }
+    wipe(u->dialog.items[7].text,sizeof(u->dialog.items[7].text));
+    return 0;
+}
 static void point_password_prompt(struct printers *a)
 {
-    /* "Enter Network Password" for exactly the share that refused access. */
+    /* Windows 98 "Enter Network Password" for exactly the share that refused access: a user-level (NT or Samba
+     * user security) server takes a user name and a password, a share-level server only a password. The prompt
+     * returns until the user cancels. */
     char prompt[PP_PATH+96];
-    snprintf(prompt,sizeof(prompt),a->point_view.error==-EACCES && a->point_password_tried ?
-             _("The password for %s was not accepted. Enter the password again:") : _("Enter the password for %s:"),
-             a->point_view.denied);
+    int user_level=a->point_view.user_level!=0;
+    snprintf(prompt,sizeof(prompt),_("Enter the network password for %s"),a->point_view.denied);
     if(point_dialog_next(a,POINT_ANSWER_PASSWORD)){du_set_text(du_get(&a->ui,STATUS),_("Printer setup cancelled."));pp_connect_cancel(a->point);return;}
-    du_input_box(&a->ui,a->point_dialog,_("Enter Network Password"),prompt,"");a->ui.dialog.items[2].secret=1;
+    const char *buttons[]={_("OK"),_("Cancel")};
+    if(du_form_dialog(&a->ui,a->point_dialog,_("Enter Network Password"),prompt,500,user_level ? 256 : 224,buttons,2,1)){
+        a->point_dialog=0;pp_connect_cancel(a->point);return;
+    }
+    struct du_ui *u=&a->ui;int row=user_level ? 98 : 66;
+    u->dialog.accept=point_password_accept;u->dialog.accept_ctx=a;
+    du_property_control(u,4,DU_LABEL,0,(struct du_rect){14,66,94,22},_("User name:"));
+    du_property_control(u,5,DU_EDIT,9601,(struct du_rect){112,66,370,23},"");
+    du_property_control(u,6,DU_LABEL,0,(struct du_rect){14,row,94,22},_("Password:"));
+    du_property_control(u,7,DU_EDIT,9602,(struct du_rect){112,row,370,23},"")->secret=1;
+    du_property_control(u,8,DU_CHECKBOX,9603,(struct du_rect){14,row+38,468,23},_("Save this password in your password list"))->value=1;
+    du_property_control(u,9,DU_LABEL,0,(struct du_rect){14,row+66,468,36},
+        a->point_view.error==-EACCES && a->point_password_tried ? _("The network password is not correct. Try again.") : "");
+    if(!user_level)u->dialog.items[4].hidden=u->dialog.items[5].hidden=1;
+    u->dialog.focus=user_level ? 5 : 7;
 }
 /* Windows 98 SetupAPI "Insert Disk": name the disk (description and tag) or the
  * file that cannot be found and offer Retry, Browse and Cancel. Skip is not
@@ -560,18 +642,53 @@ static void point_have_disk(struct printers *a)
     if(!r)r=du_file_open(&a->ui,a->point_dialog,&options);
     if(r){a->point_dialog=0;du_set_text(du_get(&a->ui,STATUS),ciuki_strerror(-r));}
 }
+static void point_stop(struct printers *,const char *);
+static void point_default_prompt(struct printers *);
+static void point_install_finish(struct printers *);
 static void event(struct du_ui *u,const struct du_event *e,void *v)
 {
     struct printers *a=v;
     if(e->type==DU_EV_ACTIVATE && e->id==BACK && a->work.started &&
-       (a->command==POINT_DISCOVER || a->command==POINT_COPY || a->command==POINT_MEDIA || a->command==POINT_PASSWORD)){
-        pp_connect_cancel(a->point);du_set_text(du_get(u,STATUS),_("Cancelling printer setup..."));return;
+       (point_command(a->command))){
+        a->install_cancel=1;pp_connect_cancel(a->point);du_set_text(du_get(u,STATUS),_("Cancelling printer setup..."));return;
     }
     if(e->type==DU_EV_DIALOG && a->point_dialog && e->id==a->point_dialog){
         if(a->work.started || !a->point)return;
         a->point_dialog=0; /* one answer, bound to this window's attempt */
         if(!a->network || a->local_driver_selected || strcmp(a->point_view.target,du_get(u,PORT)->text)){
             pp_connect_cancel(a->point);du_set_text(du_get(u,STATUS),_("The printer selection changed. Choose Finish to try again."));return;
+        }
+        if(a->point_answer==POINT_ANSWER_EXISTING){
+            /* Keep existing driver (recommended) / Replace existing driver / Cancel. */
+            if(e->index==2 || e->index<0){a->install_cancel=1;point_stop(a,_("Printer setup cancelled."));return;}
+            int r=pp_install_answer(a->install,e->index==0 ? PP_ANSWER_KEEP : PP_ANSWER_REPLACE);
+            if(r==-ESTALE){
+                /* The server's driver is older than the installed one: a downgrade needs its own answer. */
+                const char *buttons[]={_("Yes"),_("No")};
+                if(point_dialog_next(a,POINT_ANSWER_DOWNGRADE)){point_stop(a,_("Printer setup cancelled."));return;}
+                du_message(u,a->point_dialog,_("Add Printer"),_("The installed driver is newer than the driver on the server. Replace it with the older driver?"),
+                           DU_DLG_ICON_WARNING,buttons,2,1,1);return;
+            }
+            if(r==-EBUSY){point_stop(a,_("The installed driver is used by other printers. Remove them or keep the existing driver."));return;}
+            if(r){char text[256];snprintf(text,sizeof(text),_("Cannot install the printer: %s. No printer was added."),ciuki_strerror(-r));point_stop(a,text);return;}
+            point_default_prompt(a);return;
+        }
+        if(a->point_answer==POINT_ANSWER_DOWNGRADE){
+            if(e->index!=0){a->install_cancel=1;point_stop(a,_("Printer setup cancelled."));return;}
+            int r=pp_install_answer(a->install,PP_ANSWER_REPLACE_DOWNGRADE);
+            if(r==-EBUSY){point_stop(a,_("The installed driver is used by other printers. Remove them or keep the existing driver."));return;}
+            if(r){char text[256];snprintf(text,sizeof(text),_("Cannot install the printer: %s. No printer was added."),ciuki_strerror(-r));point_stop(a,text);return;}
+            point_default_prompt(a);return;
+        }
+        if(a->point_answer==POINT_ANSWER_DEFAULT){
+            if(e->index==2 || e->index<0){a->install_cancel=1;point_stop(a,_("Printer setup cancelled."));return;}
+            /* Name, default flag and DOS capture are applied together, only by the commit. */
+            a->install_default=e->index==0;a->install_capture=a->capture_new ? 1u : 0u;
+            schedule(a,POINT_COMMIT);return;
+        }
+        if(a->point_answer==POINT_ANSWER_TESTPAGE){
+            if(e->index==0){schedule(a,POINT_TESTPAGE);return;}
+            point_install_finish(a);return;
         }
         if(a->point_answer==POINT_ANSWER_MEDIA){
             if(e->index!=0){pp_connect_cancel(a->point);du_set_text(du_get(u,STATUS),_("Printer setup cancelled."));return;}
@@ -582,10 +699,10 @@ static void event(struct du_ui *u,const struct du_event *e,void *v)
             strcpy(a->point_inf,path);a->point_map_count=0;schedule(a,POINT_MEDIA);return;
         }
         if(a->point_answer==POINT_ANSWER_PASSWORD){
-            const char *text=e->text ? e->text : "";
-            if(e->index!=0){pp_connect_cancel(a->point);du_set_text(du_get(u,STATUS),_("Printer setup cancelled."));return;}
-            if(strlen(text)>=sizeof(a->password)){du_set_text(du_get(u,STATUS),_("The password is too long."));pp_connect_cancel(a->point);return;}
-            snprintf(a->password,sizeof(a->password),"%s",text);a->point_password_tried=1;schedule(a,POINT_PASSWORD);return;
+            /* accept already copied the form (password_accept); Cancel ends the attempt. */
+            if(e->index!=0){wipe(a->password,sizeof(a->password));wipe(a->point_user,sizeof(a->point_user));
+                pp_connect_cancel(a->point);du_set_text(du_get(u,STATUS),_("Printer setup cancelled."));return;}
+            a->point_password_tried=1;schedule(a,POINT_PASSWORD);return;
         }
         if(a->point_answer==POINT_ANSWER_DISK){
             if(e->index==0){schedule(a,POINT_MEDIA);return;}
@@ -598,8 +715,9 @@ static void event(struct du_ui *u,const struct du_event *e,void *v)
             int r=point_disk_root(&a->point_view.need,e->text ? e->text : "",root);
             snprintf(folder,sizeof(folder),"%s",a->point_inf);char *slash=strrchr(folder,'/');
             if(slash==folder)folder[1]=0;else if(slash)*slash=0;
+            if(!r)r=point_map_reserve(a,a->point_view.need.disk_count);
             if(!r)r=pp_local_need_browse(&a->point_view.need,folder,root,classify_point_path(root),
-                                         a->point_map,&a->point_map_count,PP_INF_DISKS);
+                                         a->point_map,&a->point_map_count,a->point_map_capacity);
             if(r){du_set_text(du_get(u,STATUS),ciuki_strerror(-r));point_disk_prompt(a);return;}
             schedule(a,POINT_MEDIA);return;
         }
@@ -700,8 +818,10 @@ static void event(struct du_ui *u,const struct du_event *e,void *v)
         /* Shared network entry uses real discovery before any driver copy.
          * An explicit native renderer selection keeps its existing path. */
         if(a->network && !a->local_driver_selected){
+            /* The chosen name and DOS capture wait in the window until the commit applies them. */
+            snprintf(a->name,sizeof(a->name),"%s",name);a->capture_new=du_get(u,CAPTURE_NEW)->value;
             int r=point_open(a,port);
-            if(r){du_set_text(du_get(u,STATUS),ciuki_strerror(-r));return;}
+            if(r){du_set_text(du_get(u,STATUS),r==-EBUSY ? _("Setup of this printer is already running in another window.") : ciuki_strerror(-r));return;}
             schedule(a,POINT_DISCOVER);return;
         }
         const char *password=du_get(u,PASSWORD)->text;
@@ -717,12 +837,91 @@ static void event(struct du_ui *u,const struct du_event *e,void *v)
     if(((e->id>=PAUSE && e->id<=CANCEL) || e->id==RESTART) && !a->id)return;
     schedule(a,e->id);
 }
+/* ---- P4 steps after a copied package: existing driver, default printer, commit, test page ---- */
+static void point_stop(struct printers *a,const char *status){du_set_text(du_get(&a->ui,STATUS),status);pp_install_cancel(a->install);}
+static void point_default_prompt(struct printers *a)
+{
+    /* Windows 98 Add Printer: "Do you want your Windows-based programs to use this printer as the default printer?" */
+    const char *buttons[]={_("Yes"),_("No"),_("Cancel")};
+    if(point_dialog_next(a,POINT_ANSWER_DEFAULT)){point_stop(a,_("Printer setup cancelled."));return;}
+    du_message(&a->ui,a->point_dialog,_("Add Printer"),_("Do you want your Windows-based programs to use this printer as the default printer?"),
+               DU_DLG_ICON_QUESTION,buttons,3,2,2);
+}
+static void point_existing_prompt(struct printers *a)
+{
+    struct pp_install_view v;char text[512];
+    const char *buttons[]={_("Keep existing driver (recommended)"),_("Replace existing driver"),_("Cancel")};
+    if(pp_install_view(a->install,&v)||point_dialog_next(a,POINT_ANSWER_EXISTING)){point_stop(a,_("Printer setup cancelled."));return;}
+    snprintf(text,sizeof(text),_("A driver for %s is already installed on this computer. Replacing it can affect other printers that use it."),
+             a->point_view.metadata.model);
+    du_message(&a->ui,a->point_dialog,_("Add Printer"),text,DU_DLG_ICON_QUESTION,buttons,3,0,2);
+}
+static void point_install_finish(struct printers *a)
+{
+    snprintf(a->final_status,sizeof(a->final_status),"%s",du_get(&a->ui,STATUS)->text);
+    point_end(a);wizard(a,0);schedule(a,0);
+}
+/* The package is copied: pin it, look for an installed driver of the model and continue with the user's choices.
+ * Returns 0 once the detection runs; nothing is applied to the machine or the queue by any of these steps. */
+static int point_install_start(struct printers *a)
+{
+    struct pp_package *package=NULL;
+    int e=pp_connect_package(a->point,a->point_view.ticket,&package);
+    struct pp_metadata *m=calloc(1,sizeof(*m));struct pp_manifest *mf=calloc(1,sizeof(*mf));
+    if(!m || !mf)e=e?e:-ENOMEM;
+    if(!e)e=pp_package_records(package,m,mf);
+    if(!e)e=pp_install_open(a->store_root,m,mf,NULL,a->point_view.target,a->point_view.ticket,&a->install_ops,&a->install);
+    free(m);free(mf);
+    if(e){pp_package_close(package);return e;}
+    a->point_package=package;a->install_cancel=0;
+    schedule(a,POINT_DETECT);
+    return 0;
+}
+static void point_install_done(struct printers *a,int command)
+{
+    char text[320];
+    if(command==POINT_DETECT){
+        struct pp_install_view v;
+        if(a->error){
+            snprintf(text,sizeof(text),_("Cannot check the installed printer drivers: %s. No printer was added."),ciuki_strerror(a->error));
+            du_set_text(du_get(&a->ui,STATUS),text);point_end(a);return;
+        }
+        if(pp_install_view(a->install,&v)){point_end(a);return;}
+        if(v.existing==PP_EXISTING_DIFFERENT)point_existing_prompt(a);
+        else if(pp_install_ready(a->install))point_end(a);
+        else point_default_prompt(a);
+        return;
+    }
+    if(command==POINT_COMMIT){
+        if(a->error){
+            if(a->error==ECANCELED)du_set_text(du_get(&a->ui,STATUS),_("Printer setup cancelled."));
+            else if(a->error==ENOSYS)du_set_text(du_get(&a->ui,STATUS),_("Installing a printer driver from a server is not available on this system yet. No printer was added."));
+            else{snprintf(text,sizeof(text),_("Cannot install the printer: %s. No printer was added."),ciuki_strerror(a->error));du_set_text(du_get(&a->ui,STATUS),text);}
+            point_end(a);return;
+        }
+        const char *buttons[]={_("Yes"),_("No")};
+        if(point_dialog_next(a,POINT_ANSWER_TESTPAGE)){point_install_finish(a);return;}
+        du_message(&a->ui,a->point_dialog,_("Add Printer"),_("The printer was installed. Do you want to print a test page?"),
+                   DU_DLG_ICON_QUESTION,buttons,2,0,1);
+        return;
+    }
+    /* A test page that fails never undoes an installation. */
+    if(a->error){snprintf(text,sizeof(text),_("The printer was installed, but the test page could not be printed: %s."),ciuki_strerror(a->error));du_set_text(du_get(&a->ui,STATUS),text);}
+    else du_set_text(du_get(&a->ui,STATUS),_("The printer was installed and a test page was sent."));
+    point_install_finish(a);
+}
 static void idle(void *v)
 {
     struct printers *a=v;
     if(du_job_ready(&a->work)){
-        if(a->command==POINT_DISCOVER || a->command==POINT_COPY || a->command==POINT_MEDIA || a->command==POINT_PASSWORD){
+        if(point_command(a->command)){
             int command=a->command;du_job_finish(&a->work);
+            if(command==POINT_DETECT || command==POINT_COMMIT || command==POINT_TESTPAGE){
+                point_install_done(a,command);
+                a->command=0;controls_sync(a);
+                if(a->close_pending){a->close_pending=0;du_window_close(&a->window);}
+                return;
+            }
             int r=pp_connect_view(a->point,&a->point_view);
             if(!r && a->point_view.state==PP_CONNECT_CANCELLED){
                 du_set_text(du_get(&a->ui,STATUS),_("Printer setup cancelled."));
@@ -751,7 +950,7 @@ static void idle(void *v)
             }else{
                 /* Copying is not installation. Keep all machine/queue state
                  * unchanged until the real broker and printer DDI exist. */
-                pp_connect_close(a->point);a->point=NULL;
+                if(!point_install_start(a)){controls_sync(a);return;}   /* detection runs: keep its command */
                 du_set_text(du_get(&a->ui,STATUS),_("This printer driver is not supported. No printer was added."));
             }
             a->command=0;controls_sync(a);
@@ -905,7 +1104,9 @@ int main(int argc,char **argv)
     a->dispatch=launch_handler;
     if(du_window_open(&a->window,&a->ui,channel,660,430,_("Printers"))){drop_free(a);free(a);return 1;}
     setup(a);a->window.message=message;a->window.close_request=close_request;a->window.query_end_session=query_end_session;a->window.user=a;
+    a->store_root="/System/PrintDrivers";
+    a->install_ops=(struct pp_install_ops){a,install_now,install_poll,install_in_use,install_commit_missing,install_test_page};
     du_window_accept_files(&a->window,1);
     wizard(a,0); printer_add_requested(a); du_timer_start(&a->ui,1,1000000000ull,1);schedule(a,a->drop_count?PRINT_DROP:0);
-    int r=du_run(&a->window,idle,a);pp_connect_cancel(a->point);du_job_finish(&a->work);pp_connect_close(a->point);drop_free(a);cp_ui_destroy(&a->property);du_window_destroy(&a->window);free(a);return r<0;
+    int r=du_run(&a->window,idle,a);pp_connect_cancel(a->point);du_job_finish(&a->work);point_end(a);free(a->point_map);drop_free(a);cp_ui_destroy(&a->property);du_window_destroy(&a->window);free(a);return r<0;
 }

@@ -45,6 +45,20 @@ int pp_store_put(const char *root, const uint8_t nonce[16], const struct pp_pack
  * verdict is accepted. Failure clears *out. */
 int pp_store_get(const char *root, const uint8_t digest[32], const struct pp_store_ops *,
                  struct pp_package **out);
+/* Published generations of one printer model (case-insensitive exact model string), for installed-driver
+ * detection (Keep/Replace). Reads only the checksummed records of p-<digest> directories (no file bytes: pp_store_get
+ * revalidates a chosen generation in full), bounded to PP_STORE_ATTEMPTS generations and 4096 entries. A record that
+ * cannot be read or whose manifest digest differs from its directory name fails the whole call (fail closed:
+ * repair needed), never skipping it. At most `capacity` matches are returned in directory order; *count is the number
+ * of matching generations even when it exceeds capacity. Grants no authority and loads no package. */
+struct pp_store_entry {
+    uint8_t digest[32];     /* the manifest digest, the directory's identity */
+    uint32_t revision;
+    char model[128];
+    char driver[PP_NAME];
+};
+int pp_store_find(const char *root, const char *model, const struct pp_store_ops *,
+                  struct pp_store_entry *out, unsigned capacity, unsigned *count);
 /* At exclusive service startup, discard only recognized unpublished t-<nonce>
  * attempts. Validate their intent and complete namespace before deleting any
  * contents. Partial/corrupt intents, links, extra files or unknown entries in

@@ -189,7 +189,7 @@ static int source_native_poll(void *unused)
         return -ECANCELED;
     return client->subject->live ? 0 : -EACCES;
 }
-struct connect_fixture { struct pp_connect *connect; unsigned calls, ticks; int error, cancel, positive, clock; };
+struct connect_fixture { struct pp_connect *connect; unsigned calls, ticks, probes; int error, cancel, positive, clock; };
 static uint64_t connect_now(void *v)
 {
     struct connect_fixture *f=v;f->ticks++;
@@ -202,7 +202,15 @@ static int connect_poll(void *v)
 { struct connect_fixture *f=v;return f->positive ? 1 : source_native_poll(NULL); }
 static int connect_control(void *v,unsigned op,void *record,unsigned bytes)
 {
-    struct connect_fixture *f=v;f->calls++;
+    struct connect_fixture *f=v;
+    if(op==NET_PROVIDER_CONTROL && bytes==sizeof(struct ciuki_network_mapping) &&
+       ((struct ciuki_network_mapping *)record)->operation==CIUKI_NETWORK_SECURITY){
+        /* The negotiate-only security probe made when the password prompt is entered. */
+        struct ciuki_network_mapping *q=record;
+        CHECK(!strcmp(q->target,"\\\\server\\LASER") && !q->user[0] && !q->password[0] && !q->index);
+        f->probes++;q->index=1;return 0;
+    }
+    f->calls++;
     if(f->cancel)pp_connect_cancel(f->connect);
     if(op==NET_PRINT_DISCOVER){
         struct ciuki_print_discovery *q=record;
@@ -270,6 +278,7 @@ static void connect_cases(const struct pp_native_ops *native,struct pp_stage *st
             /* A refusal with the session still live asks for the share's password; no fallback ran. */
             CHECK(actual==-EACCES && f.calls==1 && view->state==PP_CONNECT_PASSWORD && !view->metadata.count);
             CHECK(!strcmp(view->denied,"\\\\server\\LASER") && view->resume==PP_CONNECT_SELECTED);
+            CHECK(f.probes==1 && view->user_level==1);
         }
         else {CHECK(actual==errors[i] && f.calls==1 && view->state==PP_CONNECT_FAILED && !view->metadata.count);}
         pp_connect_close(c);

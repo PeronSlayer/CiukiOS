@@ -66,22 +66,45 @@ msgid "My Printer"
 msgstr "La mia stampante"
 
 #: apps/printers/main.c
-#, c-format
-msgid "The password for %s was not accepted. Enter the password again:"
-msgstr "La password per %s non è stata accettata. Immettere di nuovo la password:"
+msgid "The user name or password is too long."
+msgstr "Il nome utente o la password è troppo lungo."
 
 #: apps/printers/main.c
 #, c-format
-msgid "Enter the password for %s:"
-msgstr "Immettere la password per %s:"
+msgid "Enter the network password for %s"
+msgstr "Immettere la password di rete per %s"
 
 #: apps/printers/main.c
 msgid "Printer setup cancelled."
 msgstr "Installazione della stampante annullata."
 
 #: apps/printers/main.c
+msgid "OK"
+msgstr "OK"
+
+#: apps/printers/main.c
+msgid "Cancel"
+msgstr "Annulla"
+
+#: apps/printers/main.c
 msgid "Enter Network Password"
 msgstr "Immissione password di rete"
+
+#: apps/printers/main.c
+msgid "User name:"
+msgstr "Nome utente:"
+
+#: apps/printers/main.c
+msgid "Password:"
+msgstr "Password:"
+
+#: apps/printers/main.c
+msgid "Save this password in your password list"
+msgstr "Salva questa password nell'elenco password"
+
+#: apps/printers/main.c
+msgid "The network password is not correct. Try again."
+msgstr "La password di rete non è corretta. Riprovare."
 
 #: apps/printers/main.c
 #, c-format
@@ -100,10 +123,6 @@ msgstr "Riprova"
 #: apps/printers/main.c
 msgid "Browse..."
 msgstr "Sfoglia..."
-
-#: apps/printers/main.c
-msgid "Cancel"
-msgstr "Annulla"
 
 #: apps/printers/main.c
 msgid "Add Printer - Insert Disk"
@@ -134,16 +153,41 @@ msgid "The printer selection changed. Choose Finish to try again."
 msgstr "La stampante selezionata è cambiata. Scegliere Fine per riprovare."
 
 #: apps/printers/main.c
+msgid "Yes"
+msgstr "Sì"
+
+#: apps/printers/main.c
+msgid "No"
+msgstr "No"
+
+#: apps/printers/main.c
+msgid "Add Printer"
+msgstr "Aggiungi stampante"
+
+#: apps/printers/main.c
+msgid "The installed driver is newer than the driver on the server. Replace it with the older driver?"
+msgstr "Il driver installato è più recente di quello presente sul server. Sostituirlo con il driver meno recente?"
+
+#: apps/printers/main.c
+msgid "The installed driver is used by other printers. Remove them or keep the existing driver."
+msgstr "Il driver installato è usato da altre stampanti. Rimuoverle oppure mantenere il driver esistente."
+
+#: apps/printers/main.c
+#, c-format
+msgid "Cannot install the printer: %s. No printer was added."
+msgstr "Impossibile installare la stampante: %s. Nessuna stampante aggiunta."
+
+#: apps/printers/main.c
 msgid "Choose an installation INF on a local disk or mounted installation media."
 msgstr "Scegliere un file INF di installazione su un disco locale o un supporto di installazione montato."
 
 #: apps/printers/main.c
-msgid "The password is too long."
-msgstr "La password è troppo lunga."
-
-#: apps/printers/main.c
 msgid "Select a driver for this printer from your installation media."
 msgstr "Selezionare un driver per questa stampante dal supporto di installazione."
+
+#: apps/printers/main.c
+msgid "The password is too long."
+msgstr "La password è troppo lunga."
 
 #: apps/printers/main.c
 msgid "Type LPT1, LPT2 or LPT3, or leave the port empty to end the capture."
@@ -203,6 +247,49 @@ msgid "Enter the network path of the printer, for example \\\\server\\printer."
 msgstr "Immettere il percorso di rete della stampante, ad esempio \\\\server\\stampante."
 
 #: apps/printers/main.c
+msgid "Setup of this printer is already running in another window."
+msgstr "L'installazione di questa stampante è già in corso in un'altra finestra."
+
+#: apps/printers/main.c
+msgid "Do you want your Windows-based programs to use this printer as the default printer?"
+msgstr "Usare questa stampante come stampante predefinita per i programmi Windows?"
+
+#: apps/printers/main.c
+msgid "Keep existing driver (recommended)"
+msgstr "Mantieni il driver esistente (consigliato)"
+
+#: apps/printers/main.c
+msgid "Replace existing driver"
+msgstr "Sostituisci il driver esistente"
+
+#: apps/printers/main.c
+#, c-format
+msgid "A driver for %s is already installed on this computer. Replacing it can affect other printers that use it."
+msgstr "Un driver per %s è già installato in questo computer. Sostituirlo può influire sulle altre stampanti che lo usano."
+
+#: apps/printers/main.c
+#, c-format
+msgid "Cannot check the installed printer drivers: %s. No printer was added."
+msgstr "Impossibile controllare i driver di stampante installati: %s. Nessuna stampante aggiunta."
+
+#: apps/printers/main.c
+msgid "Installing a printer driver from a server is not available on this system yet. No printer was added."
+msgstr "L'installazione di un driver di stampante da un server non è ancora disponibile in questo sistema. Nessuna stampante aggiunta."
+
+#: apps/printers/main.c
+msgid "The printer was installed. Do you want to print a test page?"
+msgstr "La stampante è stata installata. Stampare una pagina di prova?"
+
+#: apps/printers/main.c
+#, c-format
+msgid "The printer was installed, but the test page could not be printed: %s."
+msgstr "La stampante è stata installata, ma non è stato possibile stampare la pagina di prova: %s."
+
+#: apps/printers/main.c
+msgid "The printer was installed and a test page was sent."
+msgstr "La stampante è stata installata e una pagina di prova è stata inviata."
+
+#: apps/printers/main.c
 msgid "Have Disk..."
 msgstr "Disco driver..."
 
@@ -210,10 +297,6 @@ msgstr "Disco driver..."
 #, c-format
 msgid "Cannot read the driver files from %s: %s. Insert the required media, retry, or choose another installation INF."
 msgstr "Impossibile leggere i file del driver da %s: %s. Inserire il supporto richiesto, riprovare o scegliere un altro file INF di installazione."
-
-#: apps/printers/main.c
-msgid "Add Printer"
-msgstr "Aggiungi stampante"
 
 #: apps/printers/main.c
 #, c-format

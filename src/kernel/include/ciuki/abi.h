@@ -2025,6 +2025,11 @@ _Static_assert(sizeof(struct ciuki_network_admin2) == 548, "network admin v2 ABI
  * the account privilege (0 guest, 1 user, 2 administrator, 0xFFFFFFFF when the controller validated the session
  * but does not answer NetWkstaUserLogon); a refused password or account is EACCES. */
 #define CIUKI_NETWORK_DOMAIN_LOGON 13u
+/* fx-pointprint continuation 16: server security level for the Windows 98 "Enter Network Password" prompt. target
+ * holds an exact \\server\share, letter/flags/index/user/domain/password are zero; the kernel only negotiates with the
+ * server (no credential is sent, nothing is kept) and returns index 1 for a user-level server (user name and password)
+ * or 0 for a share-level server (password only). EOPNOTSUPP when no provider answers. */
+#define CIUKI_NETWORK_SECURITY 14u
 #define CIUKI_NETWORK_CACHE_SHARE 6u
 #define CIUKI_NETWORK_CACHE_ANY 256u
 #define CIUKI_NETWORK_REMEMBER 1u

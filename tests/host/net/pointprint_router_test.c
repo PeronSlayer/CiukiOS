@@ -71,6 +71,15 @@ static int discover(void *v,const char *queue,unsigned kind,struct pp_metadata *
     strcpy(m->datatype,"RAW");m->count=1;strcpy(m->files[0].name,"authored.drv");
     return 0;
 }
+static unsigned probes, probe_level=1;
+static int probe_fail;
+static int security(void *v,const char *target,unsigned *level)
+{
+    (void)v;assert(!strcmp(target,"\\\\server\\LASER") || !strcmp(target,"\\\\server\\print$"));probes++;
+    if(revoke)active->live=0;
+    if(probe_fail)return probe_fail;
+    *level=probe_level;return 0;
+}
 static const struct np_ops ops={"test",accepts,connect_peer,disconnect_peer,stat_peer,list_peer,open_peer,close_peer,
     io_peer,close_peer,truncate_peer,mutate_peer,lock_peer,NULL,NULL};
 static void request(struct ciuki_print_discovery *q,unsigned kind)
@@ -88,6 +97,7 @@ int main(void)
     struct np_router *r=calloc(1,sizeof(*r));struct vfs *v=calloc(1,sizeof(*v));
     struct ciuki_print_discovery *q=malloc(sizeof(*q));assert(r && v && q);v->network=r;
     np_init(r,(struct np_host){0});assert(!np_register(r,&ops,NULL));assert(!np_print_register(r,"test",discover));
+    assert(np_security_register(r,"nobody",security)==-ENOENT && !np_security_register(r,"test",security));
     struct security_subject first={{1000,5},1},second={{1001,6},1};
     struct np_cached *entry=calloc(1,sizeof(*entry));assert(entry);
     entry->type=NP_CACHE_NETWORK;strcpy(entry->resource,"\\\\server\\IPC$");
@@ -121,6 +131,24 @@ int main(void)
         if(bad==4)strcpy(q->target,"\\\\server\\..");
         if(bad==5)memset(q->target,'x',sizeof(q->target));
         assert(network_print_control(v,active,q)==-EINVAL);no_output(q);assert(discovered==before);
+    }
+    /* Server security probe (Windows 98 Enter Network Password): negotiate-only, identity-bound, no connection kept. */
+    {
+        unsigned level=9;active=&first;probes=0;
+        assert(!network_print_security(v,active,"\\\\server\\LASER",&level) && level==1 && probes==1 && opened==closed);
+        probe_level=0;assert(!network_print_security(v,active,"\\\\server\\print$",&level) && !level && probes==2);
+        probe_level=1;probe_fail=-EOPNOTSUPP;level=9;
+        assert(network_print_security(v,active,"\\\\server\\LASER",&level)==-EOPNOTSUPP && !level);
+        probe_fail=-ETIMEDOUT;assert(network_print_security(v,active,"\\\\server\\LASER",&level)==-ETIMEDOUT && !level);
+        probe_fail=0;revoke=1;level=9;
+        assert(network_print_security(v,active,"\\\\server\\LASER",&level)==-EACCES && !level);
+        revoke=0;first.live=1;unsigned before_probes=probes;
+        static const char *const bad[]={"\\\\server","\\\\server\\","\\\\\\LASER","\\\\server\\LA/SER","\\\\server\\..","\\\\.\\LASER","server\\LASER","\\\\server\\LASER\\x"};
+        for(unsigned i=0;i<sizeof(bad)/sizeof(bad[0]);i++){level=9;assert(network_print_security(v,active,bad[i],&level)==-EINVAL && !level);}
+        assert(network_print_security(v,active,NULL,&level)==-EINVAL && probes==before_probes);
+        active=&second;second.live=0;level=9;
+        assert(network_print_security(v,active,"\\\\server\\LASER",&level)==-EACCES && !level && probes==before_probes);
+        second.live=1;active=&first;
     }
     request(q,1);active=&second;np_logoff(r,second.identity);
     assert(network_print_control(v,active,q)==-EACCES);no_output(q);assert(opened==closed);

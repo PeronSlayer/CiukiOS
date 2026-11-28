@@ -107,6 +107,60 @@ class PointPrintTests(unittest.TestCase):
         print('COMMAND:', ' '.join(command), flush=True)
         subprocess.run(command, check=True)
 
+        cls.registry_binary = OUT / 'pointprint-registry-test'
+        sources = ['tests/host/net/pointprint_registry_test.c', 'apps/libprint/pointprint_registry.c',
+                   'apps/libprint/pointprint.c', 'src/kernel/lib/sha256.c']
+        command = ['clang', *cls.flags, *(str(ROOT / source) for source in sources), '-o', str(cls.registry_binary)]
+        print('COMMAND:', ' '.join(command), flush=True)
+        subprocess.run(command, check=True)
+
+        cls.install_binary = OUT / 'pointprint-install-test'
+        sources = ['tests/host/net/pointprint_install_test.c', 'apps/libprint/pointprint_install.c',
+                   'apps/libprint/pointprint_store.c', 'apps/libprint/pointprint_stage.c', 'apps/libprint/pointprint_package.c', 'apps/libprint/pointprint_package_stage.c',
+                   'apps/libprint/pointprint_binary.c', 'apps/libprint/pointprint.c', 'sdk/pe/pe.c', 'sdk/win16/ne/ne.c',
+                   'src/kernel/lib/sha256.c']
+        command = ['clang', *cls.flags, *(str(ROOT / source) for source in sources), '-o', str(cls.install_binary)]
+        print('COMMAND:', ' '.join(command), flush=True)
+        subprocess.run(command, check=True)
+
+        cls.trust_binary = OUT / 'pointprint-trust-test'
+        bear = ROOT / 'third_party/bearssl'
+        bear_sources = [bear / 'src' / n for n in (
+            'rsa/rsa_i31_pkcs1_vrfy.c', 'rsa/rsa_i31_pub.c', 'rsa/rsa_pkcs1_sig_unpad.c',
+            'int/i31_add.c', 'int/i31_bitlen.c', 'int/i31_decmod.c', 'int/i31_decode.c', 'int/i31_decred.c',
+            'int/i31_encode.c', 'int/i31_fmont.c', 'int/i31_iszero.c', 'int/i31_modpow.c', 'int/i31_montmul.c',
+            'int/i31_mulacc.c', 'int/i31_muladd.c', 'int/i31_ninv31.c', 'int/i31_reduce.c', 'int/i31_rshift.c',
+            'int/i31_sub.c', 'int/i31_tmont.c', 'int/i32_div32.c', 'int/i31_modpow2.c', 'hash/md5.c', 'hash/sha1.c', 'hash/sha2small.c',
+            'hash/sha2big.c', 'codec/dec32be.c', 'codec/dec32le.c', 'codec/enc32be.c', 'codec/enc32le.c',
+            'codec/dec64be.c', 'codec/enc64be.c', 'codec/ccopy.c', 'int/i31_moddiv.c')]
+        sources = ['tests/host/net/pointprint_trust_test.c', 'apps/libprint/pointprint_trust.c', 'apps/libprint/pointprint_roots.c',
+                   'apps/libprint/pointprint_package.c', 'apps/libprint/pointprint_binary.c', 'apps/libprint/pointprint.c',
+                   'sdk/pe/pe.c', 'sdk/win16/ne/ne.c', 'src/kernel/lib/sha256.c']
+        command = ['clang', *cls.flags, '-Wno-unused-parameter', '-Wno-sign-compare', '-Wno-implicit-fallthrough',
+                   '-I', str(bear / 'inc'), '-I', str(bear / 'src'),
+                   *(str(ROOT / source) for source in sources), *map(str, bear_sources), '-o', str(cls.trust_binary)]
+        print('COMMAND:', ' '.join(command), flush=True)
+        subprocess.run(command, check=True)
+
+        cls.broker_binary = OUT / 'pointprint-broker-test'
+        sources = ['tests/host/net/pointprint_broker_test.c', 'apps/libprint/pointprint_broker.c', 'apps/libprint/pointprint_install.c',
+                   'apps/libprint/pointprint_registry.c', 'apps/libprint/pointprint_roots.c',
+                   'apps/libprint/pointprint_trust.c', 'apps/libprint/pointprint_store.c', 'apps/libprint/pointprint_stage.c',
+                   'apps/libprint/pointprint_package.c', 'apps/libprint/pointprint_package_stage.c',
+                   'apps/libprint/pointprint_binary.c', 'apps/libprint/pointprint.c', 'sdk/pe/pe.c', 'sdk/win16/ne/ne.c',
+                   'src/kernel/lib/sha256.c']
+        command = ['clang', *cls.flags, '-Wno-unused-parameter', '-Wno-sign-compare', '-Wno-implicit-fallthrough',
+                   '-I', str(bear / 'inc'), '-I', str(bear / 'src'),
+                   *(str(ROOT / source) for source in sources), *map(str, bear_sources), '-o', str(cls.broker_binary)]
+        print('COMMAND:', ' '.join(command), flush=True)
+        subprocess.run(command, check=True)
+
+        cls.ncp_binary = OUT / 'pointprint-ncp-test'
+        sources = ['tests/host/net/pointprint_ncp_test.c', 'apps/libprint/pointprint_ncp.c']
+        command = ['clang', *cls.flags, *(str(ROOT / source) for source in sources), '-o', str(cls.ncp_binary)]
+        print('COMMAND:', ' '.join(command), flush=True)
+        subprocess.run(command, check=True)
+
         cls.cab_binary = OUT / 'pointprint-cab-test'
         sources = ['tests/host/net/pointprint_cab_test.c', 'apps/libprint/pointprint.c',
                    'src/kernel/lib/sha256.c'] + CAB_SOURCES
@@ -532,6 +586,53 @@ class PointPrintTests(unittest.TestCase):
     def test_mounted_disk_sets(self):
         from pointprint_disks_cases import disk_cases
         disk_cases(self, self.local_binary, OUT)
+
+    def test_registry_projection(self):
+        from pointprint_registry_cases import registry_cases
+        registry_cases(self, self.registry_binary)
+
+    def test_authenticode_verifier(self):
+        from pointprint_trust_cases import run_cases
+        count = run_cases(self, self.trust_binary)
+        self.assertGreater(count, 300)
+
+    def test_authenticode_package(self):
+        from pointprint_trust_cases import package_cases
+        self.assertGreater(package_cases(self, self.trust_binary), 5)
+
+    def test_install_sequencing(self):
+        import runpy
+        import tempfile
+        ne = runpy.run_path(str(ROOT / 'tests/host/net/pointprint_binary_cases.py'))['ne']()
+        OUT.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix='install-', dir=OUT) as scratch:
+            driver = Path(scratch) / 'driver.drv'
+            driver.write_bytes(bytes(ne))
+            work = Path(scratch) / 'work'
+            work.mkdir()
+            result = subprocess.run([str(self.install_binary), str(driver), str(work)], capture_output=True, text=True)
+            self.assertEqual((result.returncode, result.stdout), (0, 'PASS P4 install sequencing\n'), result.stderr)
+
+    def test_netware_ncp_codec(self):
+        from pointprint_ncp_cases import ncp_cases
+        self.assertGreater(ncp_cases(self, self.ncp_binary), 150)
+
+    def test_broker_core(self):
+        import runpy
+        import tempfile
+        ne = runpy.run_path(str(ROOT / 'tests/host/net/pointprint_binary_cases.py'))['ne']()
+        OUT.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix='broker-', dir=OUT) as scratch:
+            driver = Path(scratch) / 'driver.drv'
+            driver.write_bytes(bytes(ne))
+            work = Path(scratch) / 'work'
+            work.mkdir()
+            result = subprocess.run([str(self.broker_binary), str(driver), str(work)], capture_output=True, text=True)
+            self.assertEqual((result.returncode, result.stdout), (0, 'PASS P6 broker core\n'), result.stderr)
+
+    def test_period_trust_roots(self):
+        from pointprint_trust_cases import root_cases
+        root_cases(self, self.trust_binary)
 
     def test_kwaj_expansion(self):
         from pointprint_media_cases import kwaj, kwaj_mszip, qbasic_lzss

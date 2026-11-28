@@ -12,6 +12,9 @@
 #include <assert.h>
 #include <time.h>
 #include "../../../apps/w32srv/registry.h"
+#include <ciuki/sha256.h>
+#include "../../../apps/libprint/pointprint_store.h"
+#include "../../../apps/libprint/pointprint_local.h"
 #include <unistd.h>
 static struct wr_server registry;
 /* fx-netprint: the redirector connection made by Add Printer and Connect. */
@@ -28,15 +31,18 @@ static int fake_point_stage(struct pp_stage *stage)
 static uint64_t fake_point_now(void *v){(void)v;return 1000;}
 static int fake_point_poll(void *v){(void)v;return 0;}
 static int fake_point_close(void *v,int fd){(void)v;(void)fd;assert(0);return -EBADF;}
-static unsigned password_maps;static char password_seen[4][128],password_target[256];
+static unsigned password_maps,password_level=1,password_probes,password_saves;static char password_seen[8][128],password_user[8][128],password_target[256];
 static int fake_point_control(void *v,unsigned op,void *data,unsigned bytes)
 {
     (void)v;
     if(op==NET_PROVIDER_CONTROL){
         /* Source-password flow: only a device-less MAP of the denied share with the entered password. */
-        struct ciuki_network_mapping *q=data;assert(bytes==sizeof(*q) && q->operation==CIUKI_NETWORK_MAP &&
-                                                    !q->letter && !(q->flags&CIUKI_NETWORK_PRINT) && !q->user[0]);
-        assert(password_maps<4);snprintf(password_seen[password_maps++],128,"%s",q->password);
+        struct ciuki_network_mapping *q=data;assert(bytes==sizeof(*q));
+        if(q->operation==CIUKI_NETWORK_SECURITY){assert(!q->user[0] && !q->password[0] && !q->index);password_probes++;q->index=password_level;return 0;}
+        assert(q->operation==CIUKI_NETWORK_MAP && !q->letter && !(q->flags&CIUKI_NETWORK_PRINT));
+        assert(password_maps<8);snprintf(password_user[password_maps],128,"%s",q->user);
+        if(q->flags&CIUKI_NETWORK_SAVE_PASSWORD)password_saves++;
+        snprintf(password_seen[password_maps++],128,"%s",q->password);
         snprintf(password_target,sizeof(password_target),"%s",q->target);
         if(strcmp(q->password,"good"))return -EACCES;
         point_failure=0;return 0;
@@ -50,10 +56,19 @@ static int fake_point_control(void *v,unsigned op,void *data,unsigned bytes)
     strcpy(q->config,"authored.drv");strcpy(q->data,"authored.drv");
     strcpy(q->datatype,"RAW");strcpy(q->files[0],"authored.drv");return 0;
 }
+/* The controller's package copy ends (point_finish) and the installed-driver check that follows runs to its prompt. */
+static void point_package_ready(struct printers *a);
 static void point_finish(struct printers *a)
 {
     while(!du_job_ready(&a->work)){struct timespec pause={0,1000000};nanosleep(&pause,NULL);}
     idle(a);assert(!a->work.started);
+}
+static void point_package_ready(struct printers *a)
+{
+    while(!du_job_ready(&a->work)){struct timespec pause={0,1000000};nanosleep(&pause,NULL);}
+    idle(a);                                          /* package ready: the detection job starts */
+    assert(a->work.started && a->command==POINT_DETECT);
+    point_finish(a);                                  /* detection ends in its prompt */
 }
 static uint32_t registry_exchange(const void *in,uint32_t n,void *out,uint32_t cap,uint32_t *used)
 { size_t size=0;uint32_t e=wr_dispatch(&registry,42,in,n,out,cap,&size);*used=(uint32_t)size;return e; }
@@ -90,6 +105,50 @@ static void finish_drop(struct printers *a)
         assert(i<3000);struct timespec pause={0,1000000};nanosleep(&pause,NULL);
     }
     idle(a);assert(!a->work.started && !a->drop_paths);
+}
+/* P4: the authored broker, use count and queue seam of the install steps. */
+static struct { int in_use,commit_error,test_error; unsigned commits,tests; struct pp_install_request last; } inst;
+static int fake_in_use(void *v,const uint8_t d[32]){(void)v;(void)d;return inst.in_use;}
+static int fake_commit(void *v,const struct pp_install_request *r,struct pp_install_result *out)
+{
+    (void)v;inst.commits++;inst.last=*r;if(inst.commit_error)return inst.commit_error;
+    out->printer_index=1;out->replaced=r->answer==PP_ANSWER_REPLACE||r->answer==PP_ANSWER_REPLACE_DOWNGRADE;return 0;
+}
+static int fake_test_page(void *v,unsigned index){(void)v;(void)index;inst.tests++;return inst.test_error;}
+/* Waits for the running job, lets idle() react, and keeps going while it starts another (refresh after the wizard). */
+static void settle(struct printers *a)
+{
+    for(unsigned n=0;n<8;n++){
+        while(!du_job_ready(&a->work)){struct timespec pause={0,1000000};nanosleep(&pause,NULL);}
+        idle(a);if(!a->work.started)return;
+    }
+    assert(!"job chain did not settle");
+}
+/* In-memory generation of the discovered model, published into a real store (a different driver of the same model). */
+struct gen_mem { struct pp_metadata md; uint8_t *bytes[2]; uint32_t size[2]; };
+static uint64_t gen_now(void *v){(void)v;return 1000;}
+static int gen_poll(void *v){(void)v;return 0;}
+static int gen_open(void *v,const char *n,uint64_t e,uint32_t *h,uint32_t *sz,uint64_t *g){struct gen_mem *m=v;(void)e;for(unsigned i=0;i<2;i++)if(!strcmp(m->md.files[i].name,n)){*h=i+1;*sz=m->size[i];*g=1;return 0;}return -ENOENT;}
+static int gen_read(void *v,uint32_t h,uint32_t o,void *p,unsigned n,uint64_t e){struct gen_mem *m=v;(void)e;unsigned i=h-1;if(o>m->size[i])return -EINVAL;if(n>m->size[i]-o)n=m->size[i]-o;memcpy(p,m->bytes[i]+o,n);return (int)n;}
+static int gen_inspect(void *v,uint32_t h,uint64_t e,uint32_t *sz,uint64_t *g){struct gen_mem *m=v;(void)e;*sz=m->size[h-1];*g=1;return 0;}
+static int gen_close(void *v,uint32_t h){(void)v;(void)h;return 0;}
+static void publish_generation(const char *store,const char *ne_path,uint32_t revision,const char *marker,uint8_t seed)
+{
+    struct gen_mem *m=calloc(1,sizeof(*m));assert(m);struct pp_metadata *md=&m->md;
+    md->peer=PP_NT;md->revision=revision;md->count=2;strcpy(md->model,"Authored Laser Printer");strcpy(md->environment,PP_ENVIRONMENT);
+    strcpy(md->source,"\\\\server\\print$\\win40\\0");strcpy(md->datatype,"RAW");strcpy(md->driver,"driver.drv");strcpy(md->config,"driver.drv");strcpy(md->data,"model.dat");
+    strcpy(md->files[0].name,"driver.drv");strcpy(md->files[1].name,"model.dat");
+    FILE *f=fopen(ne_path,"rb");assert(f);fseek(f,0,SEEK_END);m->size[0]=(uint32_t)ftell(f);fseek(f,0,SEEK_SET);
+    m->bytes[0]=malloc(m->size[0]);assert(fread(m->bytes[0],1,m->size[0],f)==m->size[0]);fclose(f);
+    m->bytes[1]=(uint8_t *)strdup(marker);m->size[1]=(uint32_t)strlen(marker);
+    struct pp_manifest mf;memset(&mf,0,sizeof(mf));mf.count=2;
+    for(unsigned i=0;i<2;i++){struct sha256_ctx h;sha256_init(&h);sha256_update(&h,m->bytes[i],m->size[i]);mf.files[i].bytes=m->size[i];sha256_final(&h,mf.files[i].digest);mf.bytes+=m->size[i];}
+    assert(!pp_metadata_digest(md,mf.metadata));assert(!pp_manifest_digest(&mf,mf.digest));
+    struct pp_package_ops ops={m,gen_now,gen_poll,gen_open,gen_read,gen_inspect,gen_close};struct pp_package *pkg=NULL;
+    assert(!pp_package_open(md,NULL,&mf,&ops,&pkg));
+    uint8_t nonce[16]={seed};struct pp_store_ops so={NULL,gen_now,gen_poll};struct pp_store_result r;
+    assert(!pp_store_put(store,nonce,pkg,NULL,&so,&r));pp_package_close(pkg);
+    free(m->bytes[0]);free(m->bytes[1]);free(m);
 }
 int main(void)
 {
@@ -263,6 +322,9 @@ int main(void)
     assert(a->wizard && !a->work.started && strstr(du_get(&a->ui,STATUS)->text,"network path"));
     du_set_text(du_get(&a->ui,PORT),"\\\\SERVER\\LASER");du_set_text(du_get(&a->ui,PASSWORD),"secret");du_get(&a->ui,CAPTURE_NEW)->value=1;frame(a,"printers-add-network");
     a->point_ops=(struct pp_native_ops){NULL,fake_point_now,fake_point_poll,fake_point_control,fake_point_close};
+    char store_path[256];snprintf(store_path,sizeof(store_path),"%s/driverstore",tmp);assert(!mkdir(store_path,0700));
+    a->store_root=store_path;
+    a->install_ops=(struct pp_install_ops){a,install_now,install_poll,fake_in_use,fake_commit,fake_test_page};
     struct cp_config before_point=a->config;
     e.id=FINISH;event(&a->ui,&e,a);
     assert(a->wizard && a->work.started);point_finish(a);
@@ -272,23 +334,54 @@ int main(void)
     /* Enter Network Password: a refused discovery names the exact share, a wrong
      * password asks again, the right one resumes discovery and reaches consent. */
     point_failure=-EACCES;e.id=FINISH;event(&a->ui,&e,a);point_finish(a);
-    assert(a->ui.dialog.kind==DU_DLG_INPUT && a->ui.dialog.items[2].secret && a->point_view.state==PP_CONNECT_PASSWORD &&
+    /* A user-level server: the Windows 98 Enter Network Password form has a user name, a masked password and the
+     * password-list check box. The probe ran once; the form is answered with the real keyboard route. */
+    assert(a->ui.dialog.kind==DU_DLG_PROGRESS && a->ui.dialog.sheet==2 && a->ui.dialog.items[7].secret && a->point_view.state==PP_CONNECT_PASSWORD &&
            !strcmp(a->point_view.denied,"\\\\SERVER\\LASER") && strstr(a->ui.dialog.text,"\\\\SERVER\\LASER") &&
-           a->point_answer==POINT_ANSWER_PASSWORD);
-    int password_dialog=a->point_dialog;a->ui.dialog.kind=DU_DLG_NONE;
-    struct du_event pw={.type=DU_EV_DIALOG,.id=password_dialog,.index=0,.text="bad"};
-    event(&a->ui,&pw,a);assert(a->work.started && a->command==POINT_PASSWORD);point_finish(a);
-    assert(a->ui.dialog.kind==DU_DLG_INPUT && a->point_view.state==PP_CONNECT_PASSWORD && !a->password[0] &&
-           strstr(a->ui.dialog.text,"not accepted") && a->point_dialog!=password_dialog);
+           a->point_answer==POINT_ANSWER_PASSWORD && password_probes==1 && a->point_view.user_level==1 &&
+           !a->ui.dialog.items[5].hidden && !a->ui.dialog.items[4].hidden && a->ui.dialog.items[8].value==1);
+    frame(a,"printers-point-print-password-user");
+    int password_dialog=a->point_dialog;
+    du_set_text(&a->ui.dialog.items[5],"alice");du_set_text(&a->ui.dialog.items[7],"bad");a->ui.dialog.items[8].value=0;
+    a->ui.dialog.focus=0;du_dialog_key(&a->ui,DU_KEY_ENTER);
+    assert(a->work.started && a->command==POINT_PASSWORD && !a->ui.dialog.kind);point_finish(a);
+    assert(a->ui.dialog.kind==DU_DLG_PROGRESS && a->point_view.state==PP_CONNECT_PASSWORD && !a->password[0] && !a->point_user[0] &&
+           strstr(a->ui.dialog.items[9].text,"not correct") && a->point_dialog!=password_dialog &&
+           !a->ui.dialog.items[7].text[0]);
+    struct du_event pw={.type=DU_EV_DIALOG,.id=password_dialog,.index=0};
     event(&a->ui,&pw,a);assert(!a->work.started); /* the answered dialog is single-use */
-    pw.id=a->point_dialog;a->ui.dialog.kind=DU_DLG_NONE;pw.text="good";event(&a->ui,&pw,a);
+    du_set_text(&a->ui.dialog.items[5],"alice");du_set_text(&a->ui.dialog.items[7],"good");
+    a->ui.dialog.focus=0;du_dialog_key(&a->ui,DU_KEY_ENTER);
     assert(a->work.started);
     while(!du_job_ready(&a->work)){struct timespec pause={0,1000000};nanosleep(&pause,NULL);}
     idle(a);assert(a->work.started && a->command==POINT_DISCOVER); /* resumed by itself */
     point_finish(a);
     assert(password_maps==2 && !strcmp(password_seen[0],"bad") && !strcmp(password_seen[1],"good") &&
-           !strcmp(password_target,"\\\\SERVER\\LASER") && !a->password[0]);
+           !strcmp(password_user[0],"alice") && !strcmp(password_user[1],"alice") && password_saves==1 &&
+           !strcmp(password_target,"\\\\SERVER\\LASER") && !a->password[0] && !a->point_user[0]);
     assert(a->ui.dialog.kind==DU_DLG_MESSAGE && a->point_view.state==PP_CONNECT_CONFIRM && !memcmp(&a->config,&before_point,sizeof(before_point)));
+    /* The prompt returns after every refusal until the user cancels: no attempt limit. */
+    du_dialog_close(&a->ui);pp_connect_cancel(a->point);
+    point_failure=-EACCES;password_maps=0;password_saves=0;e.id=FINISH;event(&a->ui,&e,a);point_finish(a);
+    for(unsigned attempt=0;attempt<6;attempt++){
+        assert(a->ui.dialog.kind==DU_DLG_PROGRESS && a->point_view.state==PP_CONNECT_PASSWORD && a->point_view.user_level==1);
+        du_set_text(&a->ui.dialog.items[5],"");du_set_text(&a->ui.dialog.items[7],"wrong");
+        a->ui.dialog.focus=0;du_dialog_key(&a->ui,DU_KEY_ENTER);point_finish(a);
+    }
+    assert(password_maps==6 && a->point_view.state==PP_CONNECT_PASSWORD && !strcmp(password_user[5],"") && password_saves==6);
+    /* A share-level server asks only a password: the user-name controls are hidden and nothing else is sent. */
+    du_dialog_close(&a->ui);pp_connect_cancel(a->point);
+    password_level=0;password_maps=0;password_saves=0;password_probes=0;point_failure=-EACCES;e.id=FINISH;event(&a->ui,&e,a);point_finish(a);
+    assert(a->ui.dialog.kind==DU_DLG_PROGRESS && a->point_view.state==PP_CONNECT_PASSWORD && !a->point_view.user_level &&
+           password_probes==1 && a->ui.dialog.items[4].hidden && a->ui.dialog.items[5].hidden && a->ui.dialog.focus==7);
+    frame(a,"printers-point-print-password-share");
+    du_set_text(&a->ui.dialog.items[5],"ignored");du_set_text(&a->ui.dialog.items[7],"good");
+    a->ui.dialog.focus=0;du_dialog_key(&a->ui,DU_KEY_ENTER);
+    while(!du_job_ready(&a->work)){struct timespec pause={0,1000000};nanosleep(&pause,NULL);}
+    idle(a);assert(a->work.started && a->command==POINT_DISCOVER);point_finish(a);
+    assert(password_maps==1 && !password_user[0][0] && !strcmp(password_seen[0],"good") && password_saves==1 &&
+           a->point_view.state==PP_CONNECT_CONFIRM);
+    password_level=1;
     du_dialog_close(&a->ui);pp_connect_cancel(a->point);
     /* Cancelling the password dialog ends the attempt without queue changes. */
     point_failure=-EACCES;e.id=FINISH;event(&a->ui,&e,a);point_finish(a);
@@ -332,8 +425,13 @@ int main(void)
     retry_dialog=a->point_dialog;du_dialog_close(&a->ui);media_answer.id=retry_dialog;media_answer.index=1;event(&a->ui,&media_answer,a);
     assert(a->ui.dialog.kind==DU_DLG_OPEN && a->point_answer==POINT_ANSWER_MEDIA);
     source_dialog=a->point_dialog;du_dialog_close(&a->ui);media_answer.id=source_dialog;media_answer.index=0;media_answer.text=media_path;
-    event(&a->ui,&media_answer,a);assert(a->work.started);point_finish(a);
-    assert(!a->point && strstr(du_get(&a->ui,STATUS)->text,"not supported") && !memcmp(&a->config,&before_point,sizeof(before_point)));
+    event(&a->ui,&media_answer,a);assert(a->work.started);
+    /* The copied package is pinned and the installed-driver check runs; no installed driver, so the Windows 98
+     * default-printer question follows and nothing is applied until its answer. */
+    point_package_ready(a);
+    assert(a->ui.dialog.kind==DU_DLG_MESSAGE && a->point_answer==POINT_ANSWER_DEFAULT && !memcmp(&a->config,&before_point,sizeof(before_point)));
+    du_dialog_close(&a->ui);media_answer=(struct du_event){.type=DU_EV_DIALOG,.id=a->point_dialog,.index=2};event(&a->ui,&media_answer,a);
+    assert(!a->work.started && strstr(du_get(&a->ui,STATUS)->text,"cancelled") && !memcmp(&a->config,&before_point,sizeof(before_point)));
     /* Cancelling source selection leaves no prepared work or queue edits. */
     e.id=FINISH;event(&a->ui,&e,a);point_finish(a);du_dialog_close(&a->ui);
     media_answer.id=a->point_dialog;media_answer.index=0;event(&a->ui,&media_answer,a);assert(a->ui.dialog.kind==DU_DLG_OPEN);
@@ -368,8 +466,10 @@ int main(void)
         snprintf(from,sizeof(from),"%s/disk/SOURCE.DLL",alt);snprintf(to,sizeof(to),"%s/disk/saved",media_dir);(void)to;
         media_answer=(struct du_event){.type=DU_EV_DIALOG,.id=browse_dialog,.index=0,.text=from};
         event(&a->ui,&media_answer,a);assert(a->work.started && a->point_map_count==1 && a->point_map[0].disk==1 && !a->point_map[0].flags);
-        point_finish(a);
-        assert(!a->point && strstr(du_get(&a->ui,STATUS)->text,"not supported") && !memcmp(&a->config,&before_point,sizeof(before_point)));
+        point_package_ready(a);
+        assert(a->ui.dialog.kind==DU_DLG_MESSAGE && a->point_answer==POINT_ANSWER_DEFAULT && !memcmp(&a->config,&before_point,sizeof(before_point)));
+        du_dialog_close(&a->ui);media_answer=(struct du_event){.type=DU_EV_DIALOG,.id=a->point_dialog,.index=2};event(&a->ui,&media_answer,a);
+        assert(strstr(du_get(&a->ui,STATUS)->text,"cancelled"));
         /* Cancel on the Insert Disk prompt ends the attempt. */
         e=(struct du_event){.type=DU_EV_ACTIVATE,.id=FINISH};event(&a->ui,&e,a);point_finish(a);
         du_dialog_close(&a->ui);media_answer=(struct du_event){.type=DU_EV_DIALOG,.id=a->point_dialog,.index=0};event(&a->ui,&media_answer,a);
@@ -388,6 +488,95 @@ int main(void)
     assert(a->local_driver_selected&&a->driver==CP_POSTSCRIPT);
     du_combo_set(du_get(&a->ui,DRIVER),a->driver_items,3,CP_POSTSCRIPT);du_combo_drop(&a->ui,du_get(&a->ui,DRIVER),1);
     frame(a,"printers-point-print-local-driver");du_combo_drop(&a->ui,du_get(&a->ui,DRIVER),0);
+    /* P4: the steps after a copied package, through the Add Printer wizard. */
+    {
+        const char *media=getenv("CIUKI_PR_MEDIA");assert(media);
+        char driver_file[1100];snprintf(driver_file,sizeof(driver_file),"%s",media);*strrchr(driver_file,'/')=0;strcat(driver_file,"/disk/SOURCE.DLL");
+        point_model_only=1;point_temp_root=tmp;prepare_point_stage=fake_point_stage;
+        struct du_event ev;int dialog;
+        /* To the first install prompt: discovery, consent, Have Disk with the authored INF, copy, detection. */
+        #define REACH() do{ if(!a->wizard){ ev=(struct du_event){.type=DU_EV_ACTIVATE,.id=ADD};event(&a->ui,&ev,a);\
+            ev=(struct du_event){.type=DU_EV_SELECT,.id=KIND,.index=1};event(&a->ui,&ev,a);\
+            du_set_text(du_get(&a->ui,NAME),"Laser on SERVER");du_set_text(du_get(&a->ui,PORT),"\\\\SERVER\\LASER");} \
+            ev=(struct du_event){.type=DU_EV_ACTIVATE,.id=FINISH};event(&a->ui,&ev,a);point_finish(a);\
+            dialog=a->point_dialog;du_dialog_close(&a->ui);ev=(struct du_event){.type=DU_EV_DIALOG,.id=dialog,.index=0};event(&a->ui,&ev,a);\
+            assert(a->ui.dialog.kind==DU_DLG_OPEN);du_dialog_close(&a->ui);\
+            ev=(struct du_event){.type=DU_EV_DIALOG,.id=a->point_dialog,.index=0,.text=media};event(&a->ui,&ev,a);assert(a->work.started);\
+            point_package_ready(a);}while(0)
+        #define ANSWER(i) do{ dialog=a->point_dialog;du_dialog_close(&a->ui);ev=(struct du_event){.type=DU_EV_DIALOG,.id=dialog,.index=(i)};event(&a->ui,&ev,a);}while(0)
+        /* A. First installation of the model: default-printer question, commit, test page. Nothing is applied before the commit. */
+        e=(struct du_event){.type=DU_EV_ACTIVATE,.id=ADD};event(&a->ui,&e,a);e=(struct du_event){.type=DU_EV_SELECT,.id=KIND,.index=1};event(&a->ui,&e,a);
+        du_set_text(du_get(&a->ui,NAME),"Laser on SERVER");du_set_text(du_get(&a->ui,PORT),"\\\\SERVER\\LASER");du_get(&a->ui,CAPTURE_NEW)->value=1;
+        memset(&inst,0,sizeof(inst));REACH();
+        assert(a->ui.dialog.kind==DU_DLG_MESSAGE && a->point_answer==POINT_ANSWER_DEFAULT && !inst.commits && !memcmp(&a->config,&before_point,sizeof(before_point)));
+        frame(a,"printers-point-print-default");
+        ANSWER(0);assert(a->work.started && a->command==POINT_COMMIT);point_finish(a);
+        assert(inst.commits==1 && inst.last.make_default==1 && inst.last.capture==1 && inst.last.existing==PP_EXISTING_NONE &&
+               !strcmp(inst.last.target,"\\\\SERVER\\LASER") && !strcmp(inst.last.printer_name,"Laser on SERVER") && !strcmp(inst.last.model,"Authored Laser Printer"));
+        assert(a->ui.dialog.kind==DU_DLG_MESSAGE && a->point_answer==POINT_ANSWER_TESTPAGE && !inst.tests);
+        ANSWER(0);assert(a->work.started && a->command==POINT_TESTPAGE);settle(a);
+        assert(inst.tests==1 && !a->wizard && !a->point && !a->install && strstr(du_get(&a->ui,STATUS)->text,"test page was sent"));
+        /* B. Declining the test page, and a test page that fails: the printer stays installed either way. */
+        e=(struct du_event){.type=DU_EV_ACTIVATE,.id=ADD};event(&a->ui,&e,a);e=(struct du_event){.type=DU_EV_SELECT,.id=KIND,.index=1};event(&a->ui,&e,a);
+        du_set_text(du_get(&a->ui,NAME),"Laser on SERVER");du_set_text(du_get(&a->ui,PORT),"\\\\SERVER\\LASER");du_get(&a->ui,CAPTURE_NEW)->value=0;
+        memset(&inst,0,sizeof(inst));REACH();ANSWER(1);point_finish(a);        /* default: No */
+        assert(inst.commits==1 && inst.last.make_default==0 && inst.last.capture==0);ANSWER(1);settle(a);   /* test page: No */
+        assert(!inst.tests && !a->point);
+        e=(struct du_event){.type=DU_EV_ACTIVATE,.id=ADD};event(&a->ui,&e,a);e=(struct du_event){.type=DU_EV_SELECT,.id=KIND,.index=1};event(&a->ui,&e,a);
+        du_set_text(du_get(&a->ui,NAME),"Laser on SERVER");du_set_text(du_get(&a->ui,PORT),"\\\\SERVER\\LASER");
+        memset(&inst,0,sizeof(inst));inst.test_error=-EIO;REACH();ANSWER(0);point_finish(a);ANSWER(0);settle(a);
+        assert(inst.commits==1 && inst.tests==1 && strstr(du_get(&a->ui,STATUS)->text,"installed, but the test page could not be printed"));
+        /* C. A failing broker or none at all: a visible failure, nothing applied, no installed state. */
+        e=(struct du_event){.type=DU_EV_ACTIVATE,.id=ADD};event(&a->ui,&e,a);e=(struct du_event){.type=DU_EV_SELECT,.id=KIND,.index=1};event(&a->ui,&e,a);
+        du_set_text(du_get(&a->ui,NAME),"Laser on SERVER");du_set_text(du_get(&a->ui,PORT),"\\\\SERVER\\LASER");
+        memset(&inst,0,sizeof(inst));inst.commit_error=-ENOSYS;REACH();ANSWER(0);point_finish(a);
+        assert(inst.commits==1 && !a->point && !a->install && strstr(du_get(&a->ui,STATUS)->text,"not available on this system yet") && !a->ui.dialog.kind);
+        memset(&inst,0,sizeof(inst));inst.commit_error=-EIO;REACH();ANSWER(0);point_finish(a);
+        assert(strstr(du_get(&a->ui,STATUS)->text,"Cannot install the printer") && !a->install && !inst.tests);
+        /* D. Cancel at the default question applies nothing. */
+        memset(&inst,0,sizeof(inst));REACH();ANSWER(2);
+        assert(!a->work.started && !inst.commits && strstr(du_get(&a->ui,STATUS)->text,"cancelled"));
+        /* E. Another driver of the model is installed: Keep / Replace / busy / downgrade / cancel. */
+        publish_generation(store_path,driver_file,0,"older generation",1);
+        memset(&inst,0,sizeof(inst));REACH();
+        assert(a->ui.dialog.kind==DU_DLG_MESSAGE && a->point_answer==POINT_ANSWER_EXISTING && a->ui.dialog.buttons==3 &&
+               strstr(a->ui.dialog.text,"already installed") && !inst.commits);
+        frame(a,"printers-point-print-existing");
+        ANSWER(0);assert(a->point_answer==POINT_ANSWER_DEFAULT);ANSWER(0);point_finish(a);          /* Keep */
+        assert(inst.commits==1 && inst.last.answer==PP_ANSWER_KEEP && inst.last.existing==PP_EXISTING_DIFFERENT);ANSWER(1);settle(a);
+        memset(&inst,0,sizeof(inst));REACH();ANSWER(1);assert(a->point_answer==POINT_ANSWER_DEFAULT);ANSWER(0);point_finish(a);   /* Replace */
+        assert(inst.commits==1 && inst.last.answer==PP_ANSWER_REPLACE);ANSWER(1);settle(a);
+        memset(&inst,0,sizeof(inst));inst.in_use=2;REACH();ANSWER(1);                                 /* Replace an in-use driver */
+        assert(!a->work.started && !inst.commits && strstr(du_get(&a->ui,STATUS)->text,"used by other printers"));
+        memset(&inst,0,sizeof(inst));REACH();ANSWER(2);assert(!inst.commits && strstr(du_get(&a->ui,STATUS)->text,"cancelled"));
+        publish_generation(store_path,driver_file,9,"newer generation",2);                            /* installed is now revision 9 */
+        memset(&inst,0,sizeof(inst));REACH();ANSWER(1);
+        assert(a->ui.dialog.kind==DU_DLG_MESSAGE && a->point_answer==POINT_ANSWER_DOWNGRADE && strstr(a->ui.dialog.text,"newer than"));
+        ANSWER(1);assert(!inst.commits && strstr(du_get(&a->ui,STATUS)->text,"cancelled"));
+        memset(&inst,0,sizeof(inst));REACH();ANSWER(1);ANSWER(0);assert(a->point_answer==POINT_ANSWER_DEFAULT);ANSWER(0);point_finish(a);
+        assert(inst.commits==1 && inst.last.answer==PP_ANSWER_REPLACE_DOWNGRADE);ANSWER(1);settle(a);
+        /* F. One attempt per printer across windows. */
+        {
+            char other[PP_PATH];assert(!pp_install_lock(tmp,"\\\\SERVER\\LASER",other));
+            e=(struct du_event){.type=DU_EV_ACTIVATE,.id=ADD};event(&a->ui,&e,a);e=(struct du_event){.type=DU_EV_SELECT,.id=KIND,.index=1};event(&a->ui,&e,a);
+            du_set_text(du_get(&a->ui,NAME),"Laser on SERVER");du_set_text(du_get(&a->ui,PORT),"\\\\SERVER\\LASER");
+            ev=(struct du_event){.type=DU_EV_ACTIVATE,.id=FINISH};event(&a->ui,&ev,a);
+            assert(!a->work.started && !a->point && strstr(du_get(&a->ui,STATUS)->text,"already running in another window"));
+            pp_install_unlock(other);
+            ev=(struct du_event){.type=DU_EV_ACTIVATE,.id=FINISH};event(&a->ui,&ev,a);assert(a->work.started);point_finish(a);du_dialog_close(&a->ui);
+            ev=(struct du_event){.type=DU_EV_ACTIVATE,.id=BACK};event(&a->ui,&ev,a);               /* leaving the wizard ends the attempt and its lock */
+            char again[PP_PATH];assert(!pp_install_lock(tmp,"\\\\SERVER\\LASER",again));pp_install_unlock(again);
+        }
+        point_model_only=0;prepare_point_stage=point_stage;
+        /* Back to the network Add Printer form the following checks start from. */
+        e=(struct du_event){.type=DU_EV_ACTIVATE,.id=ADD};event(&a->ui,&e,a);e=(struct du_event){.type=DU_EV_SELECT,.id=KIND,.index=1};event(&a->ui,&e,a);
+        e.type=DU_EV_ACTIVATE;
+        du_set_text(du_get(&a->ui,NAME),"Laser on SERVER");du_set_text(du_get(&a->ui,PORT),"\\\\SERVER\\LASER");du_set_text(du_get(&a->ui,PASSWORD),"secret");du_get(&a->ui,CAPTURE_NEW)->value=1;
+        puts("PASS Point and Print install steps: existing driver Keep/Replace/busy/downgrade, default question, commit-only application, test page, failure and cancellation, one attempt per printer");
+    }
+    e=(struct du_event){.type=DU_EV_SELECT,.id=DRIVER,.index=CP_POSTSCRIPT};event(&a->ui,&e,a);
+    assert(a->local_driver_selected&&a->driver==CP_POSTSCRIPT);
+    du_combo_set(du_get(&a->ui,DRIVER),a->driver_items,3,CP_POSTSCRIPT);
     connect_result=EHOSTUNREACH;click(a,FINISH);
     assert(!a->wizard && !a->error && a->printers==3 && a->notice==EHOSTUNREACH && !strcmp(connected_target,"\\\\SERVER\\LASER") && !strcmp(connected_password,"secret") && !a->password[0]);
     unsigned network=CP_PRINTERS;for(unsigned i=0;i<CP_PRINTERS;i++)if(a->config.printers[i].present && !strcmp(a->config.printers[i].name,"Laser on SERVER"))network=i;
@@ -407,5 +596,6 @@ int main(void)
     assert(!cp_capture_get(tmp,0,&captured) && captured==CP_PRINTERS && !cp_capture_get(tmp,1,&captured) && captured==CP_PRINTERS && !strcmp(a->port_labels[row],"\\\\SERVER\\LASER"));
     puts("PASS fx-netprint Add Printer network path, masked password, unavailable printer added offline, Connect, Capture Printer Port LPT1/LPT2 and end capture");
     char path[256];snprintf(path,sizeof(path),"%s/capture",tmp);assert(!unlink(path));
-    snprintf(path,sizeof(path),"%s/printers",tmp);unlink(path);snprintf(path,sizeof(path),"%s/printers.ext",tmp);unlink(path);snprintf(path,sizeof(path),"%s/printers",tmp);snprintf(path,sizeof(path),"%s/SERVICE.CRD",tmp);assert(!unlink(path));assert(!rmdir(tmp));free(pixels);free(a);puts("printers UI: PASS (wizard validation, drivers, default, printer pause, job controls, purge, repaint)");return 0;
+    {char remove_store[300];snprintf(remove_store,sizeof(remove_store),"rm -rf '%s/driverstore'",tmp);assert(!system(remove_store));}   /* the P4 store */
+    snprintf(path,sizeof(path),"%s/printers",tmp);unlink(path);snprintf(path,sizeof(path),"%s/printers.ext",tmp);unlink(path);snprintf(path,sizeof(path),"%s/printers",tmp);snprintf(path,sizeof(path),"%s/SERVICE.CRD",tmp);assert(!unlink(path));assert(!rmdir(tmp));free(pixels);free(a->point_map);free(a);puts("printers UI: PASS (wizard validation, drivers, default, printer pause, job controls, purge, repaint)");return 0;
 }

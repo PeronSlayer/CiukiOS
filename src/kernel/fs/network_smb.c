@@ -413,6 +413,22 @@ static int print_discover(void *v,const char *queue,unsigned kind,struct pp_meta
     if(e>=0) {int checked=print_poll(c);if(checked)e=checked;}
     return e;
 }
+/* NEGOTIATE-only probe of the server's security mode for the Windows 98 password prompt: a private transport
+ * session, no credential, closed on every outcome. */
+static int server_security(void *ctx,const char *target,unsigned *user_level)
+{
+    struct np_smb_transport *t=ctx; struct smb_path *path=fs_contig_alloc(sizeof(*path));
+    struct np_smb_connection *c=fs_contig_alloc(sizeof(*c));
+    if(!path || !c) { fs_contig_free(path,sizeof(*path)); fs_contig_free(c,sizeof(*c)); return -ENOMEM; }
+    memset(c,0,sizeof(*c)); c->transport=t; struct smb_io io={0};
+    int e=smb_parse_unc(target,path);
+    if(!e) { memcpy(c->server,path->server,sizeof(c->server)); e=t->open(t->ctx,path,&io,&c->owner); }
+    if(!e) { begin(c); e=smb_server_security(client(c),io,user_level); t->close(t->ctx,c->owner); }
+    fs_contig_free(path,sizeof(*path));
+    volatile unsigned char *p=(void *)c; for(size_t i=0;i<sizeof(*c);i++) p[i]=0;
+    fs_contig_free(c,sizeof(*c));
+    return e;
+}
 int np_smb_register(struct np_router *r,struct np_smb_transport *t)
 {
     if(!t || !t->open || !t->close) return -EINVAL;
@@ -420,6 +436,7 @@ int np_smb_register(struct np_router *r,struct np_smb_transport *t)
     if(!e) e=np_identity_register(r,smb_ops.name,identity);
     if(!e) e=np_password_register(r,smb_ops.name,change_password);
     if(!e) e=np_print_register(r,smb_ops.name,print_discover);
+    if(!e) e=np_security_register(r,smb_ops.name,server_security);
     if(!e) e=np_snapshot_register(r,smb_ops.name,snapshot);
     return e ? e : np_logon_register(r,smb_ops.name,domain_logon);
 }
@@ -430,6 +447,7 @@ int vfs_network_smb_register(struct vfs *v,struct np_smb_transport *t,struct np_
     if(!e) e=np_identity_register(v->network,smb_ops.name,identity);
     if(!e) e=np_password_register(v->network,smb_ops.name,change_password);
     if(!e) e=np_print_register(v->network,smb_ops.name,print_discover);
+    if(!e) e=np_security_register(v->network,smb_ops.name,server_security);
     if(!e) e=np_snapshot_register(v->network,smb_ops.name,snapshot);
     return e ? e : np_logon_register(v->network,smb_ops.name,domain_logon);
 }

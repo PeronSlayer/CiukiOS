@@ -927,6 +927,45 @@ int np_print_discover(struct np_router *r,struct np_identity who,const char *tar
     if(e<0)memset(out,0,sizeof(*out));
     return e;
 }
+int np_security_register(struct np_router *r,const char *name,int (*callback)(void *,const char *,unsigned *))
+{
+    if(!r || !name || !callback)return -EINVAL;
+    fs_lock_take(&r->lock);int e=-ENOENT;
+    for(unsigned i=0;i<NP_PROVIDERS;i++)if(r->providers[i] && !strcmp(r->providers[i]->name,name)) {
+        r->security_callbacks[i]=callback;e=0;break;
+    }
+    fs_lock_drop(&r->lock);return e;
+}
+int np_server_security(struct np_router *r,struct np_identity who,const char *target,unsigned *user_level)
+{
+    if(!user_level)return -EINVAL;
+    *user_level=0;
+    if(!r || !who.session)return -EACCES;
+    if(!target || !bounded(target,512) || target[0]!='\\' || target[1]!='\\')return -EINVAL;
+    /* Exact \\server\share, the same grammar as discovery. */
+    unsigned n=0,q=0;const char *p=target+2;
+    while(p[n] && p[n]!='\\')n++;
+    if(!n || n>127 || p[n]!='\\')return -EINVAL;
+    const char *share=p+n+1;while(share[q])q++;
+    if(!q || q>127)return -EINVAL;
+    for(unsigned i=0;i<n+1+q;i++) {
+        unsigned c=(unsigned char)p[i];
+        if(i==n)continue;
+        if(c<33 || c>=127 || c=='\\' || c=='/' || c==':' || c=='*' || c=='?' || c=='"' ||
+           c=='<' || c=='>' || c=='|' || c=='%' || c=='~')return -EINVAL;
+    }
+    if((n==1 && p[0]=='.') || (n==2 && p[0]=='.' && p[1]=='.') ||
+       (q==1 && share[0]=='.') || (q==2 && share[0]=='.' && share[1]=='.'))return -EINVAL;
+    fs_lock_take(&r->lock);int e=-ENODEV;
+    if(r->installed!=3 || !r->bindings)e=-ENETDOWN;
+    else for(unsigned i=0;i<NP_PROVIDERS;i++)if(r->providers[i] && r->providers[i]->accepts(target)) {
+        e=r->security_callbacks[i] ? r->security_callbacks[i](r->provider_context[i],target,user_level) : -EOPNOTSUPP;
+        break;
+    }
+    fs_lock_drop(&r->lock);
+    if(e)*user_level=0;
+    return e;
+}
 int np_password_change(struct np_router *r,struct np_identity id,const char *server,const char *user,const char *old,const char *replacement)
 {
     if(!id.session || !server || !user || !old || !replacement)return -EINVAL;

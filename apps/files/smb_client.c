@@ -272,6 +272,21 @@ int smb_session_random(struct smb_client *c,struct smb_io io,const struct smb_pa
 int smb_session_printer(struct smb_client *c,struct smb_io io,const struct smb_path *path,const char *user,const char *password,const char *domain,
                         int (*random)(void *,void *,size_t),void *random_ctx)
 { return session(c,io,path,user,password,domain,random,random_ctx,1); }
+/* Windows 98 "Enter Network Password" asks for a user name only when the server uses user-level security. The
+ * NEGOTIATE reply (MS-CIFS 2.2.4.52.2, SecurityMode bit 0: 1 user level, 0 share level) tells which; no session is
+ * set up, no credential is sent. The connection is unusable afterwards: the owner closes it. */
+int smb_server_security(struct smb_client *c,struct smb_io io,unsigned *user_level)
+{
+    if(!c||!user_level||!io.send||!io.recv)return -EINVAL;
+    *user_level=0;
+    *c=(struct smb_client){.io=io,.max_buffer=SMB_WIRE,.flags2=0x4005};
+    begin(c,0x72,0);int r=append(c,"\2NT LM 0.12",12);if(!r)r=request(c);  /* l10n-ignore */
+    if(r)return r;if((r=words(c,17)))return r;
+    unsigned char *p=c->wire+33;
+    if(get16(p)!=0)return poison(c,-EPROTONOSUPPORT);
+    *user_level=p[2]&1u;c->dead=1;
+    return 0;
+}
 static int session(struct smb_client *c,struct smb_io io,const struct smb_path *path,const char *user,const char *password,const char *domain,
                    int (*random)(void *,void *,size_t),void *random_ctx,int printer)
 {

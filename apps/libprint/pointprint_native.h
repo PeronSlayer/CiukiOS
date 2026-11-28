@@ -27,6 +27,12 @@ struct pp_native_ops {
 #define PP_PASSWORD_SAVE 1u
 int pp_native_connect_share(const char *resource,const char *user,const char *password,unsigned flags,
                             const struct pp_native_ops *,uint64_t deadline);
+/* Windows 98 chooses the "Enter Network Password" fields from the server's security mode: *user_level is 1 when the
+ * server of this exact \\server\share uses user-level security (user name and password), 0 for share level
+ * (password only). Negotiate only: no credential is sent, nothing is connected or kept. Failures leave *user_level 0;
+ * a caller that cannot learn the mode (EOPNOTSUPP, timeouts) falls back to the user-level form because a user name
+ * can always be left empty to mean the session's account. */
+int pp_native_server_security(const char *resource,const struct pp_native_ops *,uint64_t deadline,unsigned *user_level);
 int pp_native_discover(const char *target,enum pp_peer,const struct pp_native_ops *,
                        uint64_t deadline,struct pp_metadata *);
 /* Pins metadata by value, re-discovers before/after copying, reads only its

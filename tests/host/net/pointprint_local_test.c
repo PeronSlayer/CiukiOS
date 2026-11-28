@@ -30,7 +30,7 @@ struct fixture {
     unsigned disk_count;
     const char *tag;
     /* password-flow scenario peer */
-    unsigned granted,exists,refusals,source_opens,source_denials;
+    unsigned granted,exists,refusals,source_opens,source_denials,level,probes,probe_error;
     char calls[16][24];
     unsigned call_count;
     char last_user[128];
@@ -84,6 +84,12 @@ static int password_control(struct fixture *f,unsigned op,void *data,unsigned by
         assert(q->version==CIUKI_NETWORK_VERSION && q->size==sizeof(*q) && !q->letter && !(q->flags&CIUKI_NETWORK_PRINT));
         assert(!strcmp(q->target,"\\\\server\\print$") || !strcmp(q->target,"\\\\server\\LASER"));
         assert(f->call_count<16);
+        if (q->operation==CIUKI_NETWORK_SECURITY) {
+            /* Negotiate-only: no credential, nothing kept. */
+            assert(!q->user[0] && !q->password[0] && !q->flags && !q->index);
+            f->probes++; if (f->probe_error) return -(int)f->probe_error;
+            q->index=f->level; return 0;
+        }
         if (q->operation==CIUKI_NETWORK_MAP) {
             snprintf(f->calls[f->call_count++],24,"MAP:%s",q->flags&CIUKI_NETWORK_SAVE_PASSWORD ? "save" : "plain");
             snprintf(f->last_user,sizeof(f->last_user),"%s",q->user); f->last_flags=q->flags;
@@ -168,7 +174,7 @@ int main(int argc,char **argv)
         struct pp_native_ops ops={f,now,poll,control,source_close};
         struct pp_connect_view *v=calloc(1,sizeof(*v)); assert(v);
         struct pp_connect *c=NULL; uint8_t nonce[16]={2};
-        f->armed=1;
+        f->armed=1; f->level=1;
         /* 1. Discovery refused: PASSWORD names the exact share, nothing else is possible. */
         assert(!pp_connect_open("\\\\server\\LASER",PP_CONNECT_NT,&ops,&c));
         assert(pp_connect_discover(c)==-EACCES && !pp_connect_view(c,v));
@@ -188,16 +194,44 @@ int main(int argc,char **argv)
         assert(pp_connect_password(c,ticket,"alice","good",0)==-EINVAL); /* not asking any more */
         assert(!pp_connect_discover(c) && !pp_connect_view(c,v) && v->state==PP_CONNECT_CONFIRM);
         pp_connect_close(c);
-        /* 3. Third refusal in a row fails the attempt. */
-        f->granted=0; f->refusals=0; c=NULL;
+        /* 3. Windows keeps prompting until the user cancels: no attempt limit. */
+        f->granted=0; f->refusals=0; f->call_count=0; c=NULL;
         assert(!pp_connect_open("\\\\server\\LASER",PP_CONNECT_NT,&ops,&c));
         assert(pp_connect_discover(c)==-EACCES && !pp_connect_view(c,v)); ticket=v->ticket;
-        for (unsigned i=0;i<3;i++) {
+        for (unsigned i=0;i<12;i++) {
             assert(pp_connect_password(c,ticket,"","bad",0)==-EACCES && !pp_connect_view(c,v));
-            assert(v->state==(i<2 ? PP_CONNECT_PASSWORD : PP_CONNECT_FAILED));
+            assert(v->state==PP_CONNECT_PASSWORD && !strcmp(v->denied,"\\\\server\\LASER") && v->error==-EACCES);
         }
-        assert(v->error==-EACCES && !v->denied[0] && pp_connect_password(c,ticket,"","good",0)==-EINVAL);
+        assert(f->refusals==12);
+        assert(!pp_connect_password(c,ticket,"","good",0) && !pp_connect_view(c,v) && v->state==PP_CONNECT_SELECTED);
         pp_connect_close(c);
+        /* 3b. The server's security mode picks the fields: user level asks a user name, share level only a password. */
+        f->granted=0; f->probes=0; f->level=1; c=NULL;
+        assert(!pp_connect_open("\\\\server\\LASER",PP_CONNECT_NT,&ops,&c));
+        assert(pp_connect_discover(c)==-EACCES && !pp_connect_view(c,v) && f->probes==1 && v->user_level==1);
+        pp_connect_close(c);
+        f->granted=0; f->probes=0; f->level=0; c=NULL;
+        assert(!pp_connect_open("\\\\server\\LASER",PP_CONNECT_NT,&ops,&c));
+        assert(pp_connect_discover(c)==-EACCES && !pp_connect_view(c,v) && f->probes==1 && !v->user_level &&
+               v->state==PP_CONNECT_PASSWORD); ticket=v->ticket;
+        f->call_count=0;
+        assert(pp_connect_password(c,ticket,"alice","good",0)==-EINVAL && !f->call_count && !f->granted); /* no user name */
+        assert(pp_connect_password(c,ticket,"","bad",0)==-EACCES && !pp_connect_view(c,v) && !v->user_level &&
+               v->state==PP_CONNECT_PASSWORD);
+        assert(!pp_connect_password(c,ticket,"","good",PP_PASSWORD_SAVE) && !pp_connect_view(c,v) &&
+               v->state==PP_CONNECT_SELECTED && !v->user_level && !f->last_user[0]);
+        pp_connect_close(c);
+        /* A server whose mode cannot be learned gets the full form; a probe never turns into a failure. */
+        static const unsigned probe_errors[]={EOPNOTSUPP,ENODEV,EPROTO,ETIMEDOUT,EIO};
+        for (unsigned i=0;i<sizeof(probe_errors)/sizeof(probe_errors[0]);i++) {
+            f->granted=0; f->probes=0; f->level=0; f->probe_error=probe_errors[i]; c=NULL;
+            assert(!pp_connect_open("\\\\server\\LASER",PP_CONNECT_NT,&ops,&c));
+            assert(pp_connect_discover(c)==-EACCES && !pp_connect_view(c,v) && f->probes==1);
+            assert(v->state==PP_CONNECT_PASSWORD && v->user_level==1); ticket=v->ticket;
+            assert(!pp_connect_password(c,ticket,"alice","good",0) && !strcmp(f->last_user,"alice"));
+            pp_connect_close(c);
+        }
+        f->probe_error=0; f->level=1;
         /* 4. A connection made earlier with another password is replaced; without a password it is kept. */
         f->granted=0; f->call_count=0; f->exists=1; c=NULL;
         assert(!pp_connect_open("\\\\server\\LASER",PP_CONNECT_NT,&ops,&c));

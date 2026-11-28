@@ -12,7 +12,7 @@ struct pp_connect {
     struct pp_package *package;
     enum pp_connect_protocol protocol;
     uint64_t last, end;
-    unsigned cancelled, refused;
+    unsigned cancelled;
     int model_only, working;
 };
 static int normalized(int e) { return e > 0 ? -EPROTO : e; }
@@ -94,6 +94,17 @@ static void denied(struct pp_connect *c,const char *resource,enum pp_connect_sta
     char root[PP_PATH]; share_root(resource,root);
     if(c->view.error!=-EACCES || !root[0] || lifetime(c)) return;
     memcpy(c->view.denied,root,sizeof(root)); c->view.resume=resume; c->view.state=PP_CONNECT_PASSWORD;
+    /* Windows 98 asks a user name only of user-level servers. A server whose mode cannot be learned gets the full
+     * form: an empty user name means the session's own account. */
+    c->view.user_level=1;
+    c->working=1; c->last=now(c);
+    int e=c->last>UINT64_MAX-PP_OPERATION_MS ? -ETIMEDOUT : 0;
+    if (!e) { c->end=c->last+PP_OPERATION_MS; e=poll(c); }
+    struct pp_native_ops ops=native(c); unsigned user_level=1;
+    if (!e) e=pp_native_server_security(root,&ops,c->end,&user_level);
+    int live=lifetime(c); c->working=0;
+    if (live) { c->view.error=live; c->view.denied[0]=0; c->view.state=live==-ECANCELED ? PP_CONNECT_CANCELLED : PP_CONNECT_FAILED; return; }
+    if (!e) c->view.user_level=user_level;
 }
 int pp_connect_open(const char *target,enum pp_connect_protocol protocol,
                      const struct pp_native_ops *source,struct pp_connect **out)
@@ -127,7 +138,7 @@ int pp_connect_discover(struct pp_connect *c)
     if (c->working) return -EBUSY;
     if (c->view.ticket==UINT64_MAX) return -EOVERFLOW;
     c->view.ticket++; c->model_only=0; memset(&c->view.need,0,sizeof(c->view.need));
-    c->view.denied[0]=0; c->view.resume=PP_CONNECT_SELECTED; c->refused=0;
+    c->view.denied[0]=0; c->view.resume=PP_CONNECT_SELECTED; c->view.user_level=0;
     pp_package_close(c->package); c->package=NULL;
     memset(&c->view.metadata,0,sizeof(c->view.metadata)); c->view.error=0;
     c->view.state=PP_CONNECT_DISCOVERING;
@@ -190,6 +201,8 @@ int pp_connect_password(struct pp_connect *c,uint64_t ticket,const char *user,co
     if (!user || !password) return -EINVAL;
     int e=expected(c,ticket); if (e) return e;
     if (c->view.state!=PP_CONNECT_PASSWORD || !c->view.denied[0]) return -EINVAL;
+    /* Share-level servers have no user name (the "Enter Network Password" box has one field). */
+    if (!c->view.user_level && *user) return -EINVAL;
     char resource[PP_PATH]; strcpy(resource,c->view.denied);
     enum pp_connect_state resume=c->view.resume;
     c->working=1; c->last=now(c);
@@ -200,11 +213,10 @@ int pp_connect_password(struct pp_connect *c,uint64_t ticket,const char *user,co
     int live=lifetime(c); if (!e && live) e=live;
     c->working=0;
     if (!e) {
-        c->refused=0; c->view.error=0; c->view.denied[0]=0; c->view.state=resume;
+        c->view.error=0; c->view.denied[0]=0; c->view.user_level=0; c->view.state=resume;
     } else if (e==-EACCES && !live) {
-        /* Refused credentials: ask again, up to three times in a row. */
+        /* Refused credentials: Windows keeps asking until the user cancels. */
         c->view.error=e;
-        if (++c->refused>=3) { c->view.state=PP_CONNECT_FAILED; c->view.denied[0]=0; }
     } else {
         c->view.error=e; c->view.denied[0]=0;
         c->view.state=e==-ECANCELED ? PP_CONNECT_CANCELLED : PP_CONNECT_FAILED;
@@ -225,7 +237,7 @@ int pp_connect_local_media_disks(struct pp_connect *c,uint64_t ticket,const char
     if (!path) return -EINVAL;
     size_t n=strnlen(path,PP_PATH); if (n==PP_PATH) return -ENAMETOOLONG;
     char selected[PP_PATH]; memcpy(selected,path,n+1);
-    if (count>PP_FILES) return -E2BIG;
+    if (count>PP_INF_DISKS) return -E2BIG;
     if (count && !disks) return -EINVAL;
     struct pp_local_disk *pinned=count ? malloc(count*sizeof(*pinned)) : NULL;
     if (count && !pinned) return -ENOMEM;

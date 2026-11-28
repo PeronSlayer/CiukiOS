@@ -474,6 +474,12 @@ MAP['devctl'] = {
                              'tests/host/net/network_profile_test.c::network_mapping_control(&vfs,other,&q)==-ENOENT'),
     'NET_LOGON_CONTROL': ('sealed SYSTEM ACCOUNT prepares/cancels; SYSTEM LOGON binds authenticated uid/session; QUERY own live uid/session',
                           'tests/host/net/network_logon_runtime_test.c::NET_LOGON_CONTROL'),
+    # fx-pointprint: Point and Print reads act as the caller's own logon session (retained subject checked before
+    # and after; a revoked or ended subject is EACCES, no output); they grant no install or machine-write right.
+    'NET_PRINT_DISCOVER': ('own logon session (retained subject; revoked subject EACCES, malformed target EINVAL, inert metadata only)',
+                           'tests/host/net/pointprint_router_test.c::network_print_control(v,active,q)==-EACCES'),
+    'NET_PRINT_SOURCE': ('own logon session (descriptor owned by the opener; foreign or stale descriptor EINVAL, read-only snapshot reads)',
+                         'tests/host/net/pointprint_native_test.c::network_print_source_control(client,&vfs,q)==-EINVAL'),
     # fx-bc-nw3: one NCB for the caller's own NetBIOS environment (its /dev/net description);
     # another environment's commands cannot be cancelled or read.
     'NET_NETBIOS': (ANY + ' (net fd; own NetBIOS environment, copied buffers)',

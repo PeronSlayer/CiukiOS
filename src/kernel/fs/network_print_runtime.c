@@ -76,6 +76,28 @@ int network_print_control(struct vfs *v,const struct security_subject *subject,s
     if(e)clear_result(q);
     fs_contig_free(m,sizeof(*m));return e;
 }
+/* CIUKI_NETWORK_SECURITY: is the server of \\server\share a user-level or a share-level security server (the
+ * Windows 98 "Enter Network Password" shape)? Negotiate only, no credential, retained subject checked before and
+ * after, under the same bounded request as discovery. *user_level is 1 for user level. */
+int network_print_security(struct vfs *v,const struct security_subject *subject,const char *target,unsigned *user_level)
+{
+    if(!v || !target || !user_level)return -EINVAL;
+    *user_level=0;
+    struct np_identity id;
+    int e=network_identity(subject,&id);
+    if(e)return e;
+    struct network_print_request context={subject,id,fs_request_current(),fs_now_ms()};
+    struct vfs_request request={.arg=&context,.deadline=(uint64_t)PP_OPERATION_MS*1000u,
+        .now=print_elapsed,.cancelled=print_cancelled,.operation="server security probe",.site="native"};
+    struct fs_request_scope scope;fs_request_enter(&scope,&request);
+    e=print_request_error(fs_request_check());
+    if(!e)e=network_session_restore(v,subject);
+    if(!e)e=np_server_security(v->network,id,target,user_level);
+    e=print_request_finish(&context,e);
+    fs_request_leave(&scope);
+    if(e)*user_level=0;
+    return e;
+}
 int network_print_user(struct process *p,struct vfs *v,uint32_t address,uint32_t bytes)
 {
     if(bytes!=sizeof(struct ciuki_print_discovery))return -EINVAL;

@@ -32,7 +32,7 @@ struct local_media {
         uint8_t tag_digest[32];
         uint32_t tag_bytes;
         uint64_t tag_generation;
-    } disks[PP_FILES];
+    } *disks;        /* one entry per mapped root, sized by the caller's map (at most one per INF disk) */
     unsigned disk_count;
     uint32_t tag_total;
     uint8_t media_digest[32];
@@ -241,10 +241,15 @@ static void number(struct sha256_ctx *h,uint32_t n)
     uint8_t bytes[4]={(uint8_t)n,(uint8_t)(n>>8),(uint8_t)(n>>16),(uint8_t)(n>>24)};
     sha256_update(h,bytes,sizeof(bytes));
 }
+static int bound(struct local_media *,struct pp_inf_plan *,unsigned *);
 static int bind_disks(struct local_media *c,struct pp_inf_plan *plan)
 {
     if (!c->disk_count) return 0;
-    unsigned used[PP_FILES]={0};
+    unsigned *used=calloc(c->disk_count,sizeof(*used)); if (!used) return -ENOMEM;
+    int e=bound(c,plan,used); free(used); return e;
+}
+static int bound(struct local_media *c,struct pp_inf_plan *plan,unsigned *used)
+{
     /* The lowest unmapped file disk is the one to ask for first. */
     uint32_t missing=0;
     for (unsigned i=0;i<plan->count;i++) {
@@ -395,12 +400,13 @@ int pp_local_media_package_need(const char *inf_path,const char *model,
     if (!inf_path || !model || !ops || !ops->now || !ops->poll || !stage || stage->owned) return -EINVAL;
     if (strnlen(inf_path,PP_PATH)==PP_PATH || strnlen(model,128)==128) return -ENAMETOOLONG;
     if (!*model) return -EINVAL;
-    if (count>PP_FILES) return -E2BIG;
+    if (count>PP_INF_DISKS) return -E2BIG;
     if (count && !disks) return -EINVAL;
     struct local_media *c=calloc(1,sizeof(*c)); if (!c) return -ENOMEM;
+    c->disks=calloc(count ? count : 1,sizeof(*c->disks)); if (!c->disks) { free(c); return -ENOMEM; }
     c->fd=c->root_fd=c->active_fd=-1; c->source=*ops; strcpy(c->model,model); strcpy(c->root,inf_path);
     c->disk_count=count;
-    for (unsigned i=0;i<PP_FILES;i++) c->disks[i].fd=-1;
+    for (unsigned i=0;i<count;i++) c->disks[i].fd=-1;
     for (unsigned i=0;i<count;i++) c->disks[i].source=disks[i];
     char *leaf=strrchr(c->root,'/'); int e=!leaf || !leaf[1] ? -EINVAL : pp_filename(leaf+1,c->inf);
     if (!e && (strchr(leaf+1,'\\') || strchr(leaf+1,':'))) e=-EINVAL;
@@ -453,7 +459,7 @@ int pp_local_media_package_need(const char *inf_path,const char *model,
     if (!e) e=poll(c);
     if (e) pp_package_close(package); else *out=package;
     if (need && e==-ENOENT && c->need_reason) need_fill(c,need);
-    free(c); return e;
+    free(c->disks); free(c); return e;
 }
 int pp_local_media_package_disks(const char *inf_path,const char *model,
                                   const struct pp_local_disk *disks,unsigned count,const struct pp_native_ops *ops,

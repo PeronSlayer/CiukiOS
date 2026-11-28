@@ -20,6 +20,7 @@ struct restored_session { struct np_identity id; char profile[64]; };
 static struct restored_session restored[CIUKI_SECURITY_SESSION_MAX + 2u * CIUKI_SECURITY_REMOTE_SESSION_MAX];
 #pragma weak security_session_query /* harnesses without security.c reap nothing */
 #pragma weak proc_supervisor
+#pragma weak network_print_security /* harnesses without the print runtime answer EOPNOTSUPP */
 /* fx-sshfix: releases the identity of every session that has ended. A
  * console session is released by PID 1's drain when it starts closing
  * (secure_console.c); a REMOTE session has no drain, so its identity (its
@@ -360,6 +361,14 @@ int network_mapping_control(struct vfs *v,const struct security_subject *s,struc
             if(!e) { q->letter=m->letter; q->flags=m->flags; q->connected=connected;
                 memcpy(q->target,m->target,sizeof(q->target)); memcpy(q->user,m->user,sizeof(q->user));
                 memcpy(q->domain,m->domain,sizeof(q->domain)); }
+            break;
+        }
+        case CIUKI_NETWORK_SECURITY: {
+            /* target: exact \\server\share. Output: index 1 for a user-level server, 0 for share level. */
+            unsigned user_level=0;
+            if(q->letter || q->flags || q->index || !terminated(q->target,sizeof(q->target))) { e=-EINVAL; break; }
+            e=network_print_security ? network_print_security(v,s,q->target,&user_level) : -EOPNOTSUPP;
+            if(!e) q->index=user_level;
             break;
         }
         case CIUKI_NETWORK_BROWSE: {

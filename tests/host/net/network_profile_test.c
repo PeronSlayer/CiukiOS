@@ -68,6 +68,14 @@ int main(void)
     CHECK(!network_mapping_control(&vfs,two,&q)&&!strcmp(q.target,"\\\\SERVER\\Data")&&!q.flags);
     q.index=1;strcpy(q.target,"\\\\SERVER");CHECK(!network_mapping_control(&vfs,two,&q)&&!strcmp(q.target,"\\\\SERVER\\Laser")&&q.flags==CIUKI_NETWORK_PRINT);
     q.index=2;q.flags=0;strcpy(q.target,"\\\\SERVER");CHECK(network_mapping_control(&vfs,two,&q)==-ENOENT);
+    /* Server security probe: input fields other than the target are refused; without the print runtime in this
+     * harness there is no answer (EOPNOTSUPP) and no index is returned. */
+    q=(struct ciuki_network_mapping){.version=1,.size=sizeof(q),.operation=CIUKI_NETWORK_SECURITY,.target="\\\\SERVER\\Laser"};
+    CHECK(network_mapping_control(&vfs,two,&q)==-EOPNOTSUPP && !q.index);
+    q.flags=CIUKI_NETWORK_REMEMBER;CHECK(network_mapping_control(&vfs,two,&q)==-EINVAL);
+    q.flags=0;q.letter='Z';CHECK(network_mapping_control(&vfs,two,&q)==-EINVAL);
+    q.letter=0;q.index=1;CHECK(network_mapping_control(&vfs,two,&q)==-EINVAL);
+    q.index=0;strcpy(q.password,"x");CHECK(network_mapping_control(&vfs,two,&q)==-EOPNOTSUPP && !q.password[0]);
     q=(struct ciuki_network_mapping){.version=1,.size=sizeof(q),.operation=CIUKI_NETWORK_DISCONNECT,.flags=CIUKI_NETWORK_REMEMBER,.letter='Z'};
     CHECK(!network_mapping_control(&vfs,two,&q));
     profile_logoff(two);

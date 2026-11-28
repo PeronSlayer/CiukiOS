@@ -83,6 +83,9 @@ int smb_wksta_user_logon(struct smb_client *, const char *user, const char *work
 /* \\controller\NETLOGON\<script> for a script path from the record; -EACCES for anything that is not a relative
  * path below NETLOGON (drive letters, UNC, "." or ".." components, control characters), -ENOENT when empty. */
 int smb_logon_script_unc(const char *controller, const char *script, char *out, size_t cap);
+/* NEGOTIATE only: *user_level = 1 for user-level security servers (SecurityMode bit 0), 0 for share level. The
+ * client is dead afterwards; no credential is sent. */
+int smb_server_security(struct smb_client *, struct smb_io, unsigned *user_level);
 int smb_session(struct smb_client *, struct smb_io, const struct smb_path *, const char *, const char *, const char *);
 /* random fills the requested bytes or returns negative errno. With a callback,
  * encrypted user authentication uses NTLMv2; there is no downgrade on failure. */

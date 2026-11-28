@@ -83,6 +83,19 @@ int pp_native_connect_share(const char *resource,const char *user,const char *pa
     } else if(e==-EEXIST)e=0;
     wipe(q,sizeof(*q));free(q);return e;
 }
+int pp_native_server_security(const char *resource,const struct pp_native_ops *ops,uint64_t deadline,unsigned *user_level)
+{
+    if(!user_level)return -EINVAL;
+    *user_level=0;
+    if(!resource || !ops || !ops->now || !ops->poll || (!!ops->control!=!!ops->close))return -EINVAL;
+    int e=share_valid(resource);if(e)return e;
+    struct ciuki_network_mapping *q=calloc(1,sizeof(*q));if(!q)return -ENOMEM;
+    e=share_call(ops,deadline,q,CIUKI_NETWORK_SECURITY,0,resource,"","");
+    if(!e) {
+        if(q->index>1u)e=-EPROTO;else *user_level=q->index;
+    }
+    wipe(q,sizeof(*q));free(q);return e;
+}
 int pp_native_discover(const char *target,enum pp_peer peer,const struct pp_native_ops *ops,
                        uint64_t deadline,struct pp_metadata *out)
 {

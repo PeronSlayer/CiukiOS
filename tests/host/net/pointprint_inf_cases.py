@@ -134,9 +134,13 @@ def inf_cases(test, binary):
     test.assertIn('DISKENT 2|Disk two|drivers2.cab|media|media\\drivers2.cab\n', result)
     test.assertIn('DISKENT 6|Layout cab|l.cab|lay|lay\\l.cab\n', result)
     test.assertNotIn('Layout two', result)
-    for total, expected in ((64, 0), (65, errno.E2BIG)):
+    # The disk table has no bound of its own (SetupAPI has none): it grows with the INF, whose line bound is the limit.
+    for total, expected in ((64, 0), (65, 0), (200, 0), (1500, 0), (2100, errno.E2BIG)):
         names = b''.join(f'{i}="d{i}",D{i}.CAB\n'.encode() for i in range(2, total + 1))
-        run(BASE.replace(b'1=%Disk%,,,', b'1=%Disk%,,,\n' + names), expected)
+        result = run(BASE.replace(b'1=%Disk%,,,', b'1=%Disk%,,,\n' + names), expected)
+        if not expected:
+            test.assertIn(f'TABLE {total}\n', result)
+            test.assertIn(f'DISKENT {total}|d{total}|d{total}.cab||d{total}.cab\n', result)
     with_local = with_layout.replace(b'[Strings]', b'[SourceDisksFiles]\nEXTRA.DAT=3\n[SourceDisksNames]\n3="Local media"\n[Strings]')
     test.assertIn('FILE extra.dat|extra.dat||3|0|0|Local media|\n', run(with_local, layout=layout))
     run(with_local.replace(b'EXTRA.DAT=3', b'EXTRA.DAT=%Missing%'), errno.EINVAL, layout=layout)

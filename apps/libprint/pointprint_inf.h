@@ -10,7 +10,9 @@
 #define PP_INF_REGS 128u
 #define PP_INF_REG_DATA 512u
 #define PP_INF_REG_TOTAL 16384u
-#define PP_INF_DISKS 64u
+/* No bound of its own: an INF cannot name more disks than it has lines (SetupAPI has no limit on
+ * SourceDisksNames entries), so the disk table is as large as the INF line bound. */
+#define PP_INF_DISKS PP_INF_LINES
 
 enum pp_inf_reg_type { PP_INF_KEY = 0, PP_INF_SZ = 1, PP_INF_BINARY = 3, PP_INF_DWORD = 4 };
 /* HKR only: the future printer class installer supplies the relative root.
