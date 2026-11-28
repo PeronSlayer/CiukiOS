@@ -40,6 +40,12 @@ Bool xddx_bind_pixmap_driver_private(PixmapPtr, pointer);
 Bool xddx_exa_storage_init(ScreenPtr);
 Bool xddx_exa_storage_fini(ScreenPtr);
 void xddx_exa_screen_private_fini(ScreenPtr);
+/* render.c (fx-r300 continuation 20): the Render private's teardown and
+ * the release of filter.c's names with the heap; weak for the harnesses
+ * that do not link the picture layer. */
+void xddx_render_screen_fini(ScreenPtr) __attribute__((weak));
+void xddx_render_release(void) __attribute__((weak));
+Bool xddx_exa_usable(ScreenPtr);
 Bool exaPixmapIsOffscreen(PixmapPtr);
 Bool exaDrawableIsOffscreen(DrawablePtr);
 void exaMoveInPixmap(PixmapPtr);

@@ -175,6 +175,7 @@ long long __fixdfdi(double);
 # no such header. The kernel profile's generated folder provides an empty one.
 KERNEL_TIME_H = '/* pixman-private.h:26 includes <time.h>; the kernel profile (timers=false) uses nothing from it. */\n'
 GLUE = HERE / 'pixman_glue.c'
+RENDER_BRIDGE = HERE / 'render_pixman.c'
 
 
 def sha256(path):
@@ -319,4 +320,7 @@ def kernel_units(frame_limit, folder, external=None):
         extra = ['-DPIXMAN_CIUKI_IMPLEMENTATION_UNIT'] if source.name == 'pixman-implementation.c' else []
         units.append((source, [*flags, *extra]))
     units.append((GLUE, flags))
+    # fx-r300 continuation 20: fbComposite's pixman half (render_pixman.c,
+    # design 21.31), compiled with pixman's headers like the glue.
+    units.append((RENDER_BRIDGE, flags))
     return units

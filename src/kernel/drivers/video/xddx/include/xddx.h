@@ -60,6 +60,7 @@ struct xddx_screen {
     ModifyPixmapHeaderProcPtr exa_modify_pixmap;
     struct exa_storage *exa_pixmaps;
     struct xddx_dri2 *dri2;
+    struct _PictureScreen *picture; /* render.c: the Render private (picturestr.h SetPictureScreen) */
     xf86CursorInfoPtr cursor;
     DPMSSetProcPtr dpms;
     xf86LoadPaletteProc *load_palette;
@@ -197,6 +198,10 @@ struct xddx_hooks {
     int (*dri2_master)(int fd); /* >0 only for the real current primary master */
     int (*dri2_auth)(int fd, unsigned magic); /* real DRM_AUTH_MAGIC, negative errno */
     int (*event_ready)(int fd); /* real nonblocking readiness: 1/0 or negative errno */
+    /* fx-r300 continuation 20: opt-in to the Render picture layer
+     * (render.c: fbPictureInit creates the screen's PictureScreenRec and
+     * exaComposite reaches the EXA Composite hooks), false. */
+    bool (*driver_render)(void);
 };
 /* The running port's hook `member`, or NULL (no server run, no hooks, or
  * the default). */
@@ -361,6 +366,7 @@ bool xddx_driver_i2c(void);
 Bool xddx_exa_pixmap_valid(PixmapPtr);
 void xddx_fbman_fini(struct xddx_screen *);
 bool xddx_driver_offscreen(void);
+bool xddx_driver_render(void); /* render.c, fx-r300 continuation 20 */
 int xddx_fbman_pattern(struct xddx_screen *, const uint8_t[8], int *, int *);
 /* After an owner idle proof, restore the native cache's borrowed bytes.
  * Failure retains the snapshot and reservation. No register programming. */
@@ -415,6 +421,10 @@ int xddx_cursor_decide(struct xddx_screen *, unsigned hot_x, unsigned hot_y);
 /* Shared pixman homogeneous transform and upstream cursor pixel rounding.
  * No output mutation on a singular/nonfinite/out-of-integer-range result. */
 Bool xddx_transform_position(const struct pict_f_transform *, int x, int y, int *out_x, int *out_y);
+/* xf86Rotate.c's pixman bounds behind range checks (transform.c, design
+ * 21.32, PATCHES.md X5); FALSE leaves the box unchanged. */
+Bool xddx_f_transform_bounds(const struct pict_f_transform *, BoxPtr);
+Bool xddx_transform_bounds(const PictTransform *, BoxPtr);
 void xddx_cursor_record_free(struct xddx_screen *);
 /* An ARGB cursor through UseHWCursorARGB/LoadCursorARGB (fx-svga round 2):
  * 0, -1 declined or no memory, -2 no ARGB cursors in this server or driver.

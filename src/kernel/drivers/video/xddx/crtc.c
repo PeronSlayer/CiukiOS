@@ -160,40 +160,27 @@ void xf86OutputDestroy(xf86OutputPtr o)
     xfree(o);
 }
 static Bool healthy(void) { return xddx_current && !xddx_current->fault; }
-/* xf86Rotate.c 1.7.7 identity branch. The native server admits no RandR
- * rotation/shadow compositor; refuse those requests without changing them.
- * Translation still needs both transforms: cursor/video clipping consume
- * them even for the ordinary unrotated KMS desktop. */
-Bool xf86CrtcRotate(xf86CrtcPtr crtc)
+/* xf86CrtcRotate (xf86Rotate.c 1.7.7 with the native admission checks) is
+ * rotate.c's (fx-r300 continuation 20, design 21.32). A rotation is
+ * admitted only where rotate.c can redisplay it: a Render screen and a
+ * driver with the three shadow hooks; otherwise refused as before. */
+static Bool rotation_admitted(xf86CrtcPtr crtc, Rotation rotation)
 {
-    xf86CrtcConfigPtr c = crtc ? config_for(crtc->scrn) : NULL;
-    if (!c || !healthy() || crtc->rotation != RR_Rotate_0 || crtc->transformPresent ||
-        crtc->x < 0 || crtc->y < 0 || crtc->x > 32767 || crtc->y > 32767 ||
-        crtc->mode.HDisplay <= 0 || crtc->mode.VDisplay <= 0 ||
-        crtc->mode.HDisplay > 32767 - crtc->x || crtc->mode.VDisplay > 32767 - crtc->y ||
-        crtc->x + crtc->mode.HDisplay > crtc->scrn->virtualX ||
-        crtc->y + crtc->mode.VDisplay > crtc->scrn->virtualY ||
-        ((crtc->rotatedPixmap || crtc->rotatedData) && (!crtc->funcs || !crtc->funcs->shadow_destroy)))
-        return FALSE;
-    PictTransform fixed;
-    struct pict_f_transform forward, inverse;
-    Bool needed;
-    if (!xddx_transform_compute(crtc->x, crtc->y, crtc->mode.HDisplay, crtc->mode.VDisplay,
-        crtc->rotation, NULL, &fixed, &forward, &inverse, &needed) || needed) return FALSE;
-    if (crtc->rotatedPixmap || crtc->rotatedData) {
-        crtc->funcs->shadow_destroy(crtc, crtc->rotatedPixmap, crtc->rotatedData);
-        if (!healthy()) return FALSE;
-        crtc->rotatedPixmap = NULL; crtc->rotatedData = NULL;
-    }
-    crtc->crtc_to_framebuffer = fixed;
-    crtc->f_crtc_to_framebuffer = forward;
-    crtc->f_framebuffer_to_crtc = inverse;
-    crtc->transform_in_use = FALSE;
-    xfree(crtc->params); crtc->params = NULL; crtc->nparams = 0;
-    crtc->filter = NULL; crtc->filter_width = crtc->filter_height = 0;
-    crtc->bounds = (BoxRec){crtc->x, crtc->y, crtc->x + crtc->mode.HDisplay,
-                          crtc->y + crtc->mode.VDisplay};
-    return TRUE;
+    if (rotation == RR_Rotate_0) return TRUE;
+    Rotation turn = rotation & (RR_Rotate_0 | RR_Rotate_90 | RR_Rotate_180 | RR_Rotate_270);
+    if (rotation & ~(Rotation)(RR_Rotate_0 | RR_Rotate_90 | RR_Rotate_180 | RR_Rotate_270 | RR_Reflect_X |
+                               RR_Reflect_Y) || !turn || (turn & (turn - 1))) return FALSE;
+    ScreenPtr screen = crtc->scrn->scrnIndex >= 0 && crtc->scrn->scrnIndex < MAXSCREENS ?
+        screenInfo.screens[crtc->scrn->scrnIndex] : NULL;
+    return screen && xddx_picture_screen(screen) && crtc->funcs->shadow_allocate &&
+        crtc->funcs->shadow_create && crtc->funcs->shadow_destroy;
+}
+/* xf86CrtcSetModeTransform and xf86CrtcSetOrigin call xf86CrtcRotate in the
+ * server's own path; natively only when the CRTC is or becomes transformed,
+ * so an unrotated port runs the transaction it ran before (design 21.32). */
+static Bool transformed(xf86CrtcPtr crtc)
+{
+    return crtc->rotation != RR_Rotate_0 || crtc->transform_in_use || crtc->rotatedPixmap || crtc->rotatedData;
 }
 /* xf86Crtc.c 1.7.7: outputs without a CRTC and disabled CRTCs are turned off
  * (DPMS Off), the disabled CRTCs forget their mode and become inactive. No
@@ -231,7 +218,7 @@ Bool xf86CrtcSetMode(xf86CrtcPtr crtc, DisplayModePtr mode, Rotation rotation, i
         xf86DisableUnusedFunctions(crtc->scrn);
         return healthy();
     }
-    if (!mode || rotation != RR_Rotate_0 || x < 0 || y < 0) return FALSE;
+    if (!mode || x < 0 || y < 0 || !rotation_admitted(crtc, rotation)) return FALSE;
     if (mode->Clock <= 0 || mode->HDisplay <= 0 || mode->VDisplay <= 0 ||
         mode->HSyncStart < mode->HDisplay || mode->HSyncEnd < mode->HSyncStart ||
         mode->HTotal < mode->HSyncEnd || mode->VSyncStart < mode->VDisplay ||
@@ -264,6 +251,7 @@ Bool xf86CrtcSetMode(xf86CrtcPtr crtc, DisplayModePtr mode, Rotation rotation, i
         if (o->crtc == crtc && (!o->funcs->mode_fixup(o, mode, adjusted) || !healthy())) goto done;
     }
     if (!f->mode_fixup(crtc, mode, adjusted) || !healthy()) goto done;
+    if (transformed(crtc) && !xf86CrtcRotate(crtc)) goto done; /* xf86Crtc.c 1.7.7 :329 */
     for (int i = 0; i < c->num_output; i++) {
         xf86OutputPtr o = c->output[i];
         if (o->crtc == crtc) { o->funcs->prepare(o); if (!healthy()) goto done; }
@@ -300,12 +288,15 @@ done:
 }
 void xf86CrtcSetOrigin(xf86CrtcPtr crtc, int x, int y)
 {
-    if (!crtc || !healthy() || x < 0 || y < 0 || crtc->rotation != RR_Rotate_0 ||
+    if (!crtc || !healthy() || x < 0 || y < 0 || !rotation_admitted(crtc, crtc->rotation) ||
         xddx_exa_access_active(crtc->scrn->pScreen)) return;
     if (crtc->funcs->set_origin) {
         xddx_dri2_invalidate(crtc->scrn->pScreen);
         int sx = crtc->x, sy = crtc->y;
-        crtc->x = x; crtc->y = y; crtc->funcs->set_origin(crtc, x, y);
+        crtc->x = x; crtc->y = y;
+        /* xf86Crtc.c 1.7.7 :418-420: the transform follows the origin. */
+        if (transformed(crtc) && !xf86CrtcRotate(crtc)) { crtc->x = sx; crtc->y = sy; return; }
+        crtc->funcs->set_origin(crtc, x, y);
         if (!healthy()) { crtc->x = sx; crtc->y = sy; }
     } else (void)xf86CrtcSetMode(crtc, &crtc->mode, crtc->rotation, x, y);
 }
@@ -472,6 +463,9 @@ Bool PictureSetSubpixelOrder(ScreenPtr screen, int order)
     struct xddx_screen *s = &xddx_current->screens[screen->myNum];
     if (&s->screen != screen || !s->scrn || s->scrn->pScreen != screen) return FALSE;
     screen->subpixel_order = order;
+    /* picture.c 501-511: the Render private's record too, when the port
+     * opted in to the picture layer (render.c, fx-r300 continuation 20). */
+    if (s->picture) s->picture->subpixel = order;
     return TRUE;
 }
 #include "gen/xf86Crtc.c.inc"

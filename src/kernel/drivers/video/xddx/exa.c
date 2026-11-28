@@ -20,6 +20,7 @@ static Bool usable(struct xddx_screen *s)
     if (s->exa_sync_failed && !p->fault) p->fault = "xddx_exa_sync_failed";
     return !p->fault;
 }
+Bool xddx_exa_usable(ScreenPtr pScreen) { return usable(screen(pScreen)); }
 ExaDriverPtr exaDriverAlloc(void) { return xcalloc(1, sizeof(ExaDriverRec)); }
 Bool exaDriverInit(ScreenPtr pScreen, ExaDriverPtr info)
 {

@@ -1327,3 +1327,74 @@ all rotation/reflection combinations and affine/projective client matrices,
 filter ownership, aliasing, OOM, malformed input, overflow/rescale and CRTC
 cleanup. The raw-object nm, target instruction and real sibling/module link
 checks remain required before any production admission.
+
+## Render picture layer (fx-r300 continuation 20)
+
+`render.c` includes generated views of whole functions of the pinned
+`render/picture.c` (SetPictureToDefaults, CreatePicture,
+xRenderColorToCard32, createSourcePicture, CreateSolidPicture, ChangePicture,
+transformIsIdentity, SetPictureTransform, ValidateOnePicture,
+ValidatePicture, FreePicture, ReduceCompositeOp, CompositePicture,
+PictureMatchFormat), `render/filter.c` (the filter-name table, filters,
+aliases, convolution validation, SetPictureFilter, SetPicturePictFilter),
+`render/mipict.c` (miCreatePicture through miComputeCompositeRegion; the
+selection of miDestroyPictureClip runs on through miChangePictureClip,
+because upstream closes the former with `}` followed by blanks),
+`dix/dixutils.c` (ISOLatin1ToLower, CompareISOLatin1Lowered) and
+`exa/exa_render.c` (exaOpReadsDestination, exaGetPixelFromRGBA,
+exaGetRGBAFromPixel). The five sources are imported byte for byte
+(UPSTREAM.json, SHA256SUMS). Names defined outside the selected functions
+(`NEXT_VAL`/`NEXT_PTR`, `BOUND`, filter.c's name table) and the protocol
+constants are the including unit's vocabulary, each citing its pinned
+header. fbpict.c's fbComposite is split at its one hand-over between the
+X records and pixman (`render.c` / `render_pixman.c`, both citing the
+upstream lines); exaComposite's driver dispatch is ported in `render.c`
+with the upstream lines cited. Design: `docs/design/f7-family-radeon-r300.md`
+21.31.
+
+| ID | Adaptation | Rationale |
+| --- | --- | --- |
+| K1 | picture.c `CreatePicture` | A drawable other than a pixmap, or a screen without a Render private, is refused with BadMatch before any allocation. The native server has no windows; the window branch would dereference window privates the stub record does not have. |
+| K2 | picture.c `CreatePicture`, `FreePicture` | The window branches (picture chained on the window private; unchained on free) are removed; K1 makes them unreachable. |
+| K3 | picture.c `FreePicture` | Free `filter_params` with the picture. 1.7.7 leaks them (SetPicturePictFilter allocates them; FreePicture never frees them); a rotated CRTC with a convolution filter would leak per redisplay. |
+| K4 | mipict.c `miValidatePicture` | The window composite-clip branch is compiled out (`#if 0` around it and its `else`); pixmap clipping is unchanged. K1 makes it unreachable. |
+| K5 | picture.c `xRenderColorToCard32` | The 16-bit alpha is converted to CARD32 before `>> 8 << 24`: the promoted int shift into bit 31 is undefined (C99 6.5.7; UBSan reported it on an alpha of 0x8000). The value is unchanged. |
+
+
+## CRTC rotation shadow, xf86Rotate.c (fx-r300 continuation 20, pixman step 4)
+
+`rotate.c` includes a generated view of whole functions of the pinned
+`hw/xfree86/modes/xf86Rotate.c` (xf86RotateCrtcRedisplay,
+xf86CrtcDamageShadow, xf86RotatePrepare, xf86RotateRedisplay,
+xf86RotateBlockHandler, xf86RotateDestroy, xf86RotateFreeShadow,
+xf86RotateCloseScreen, xf86CrtcFitsScreen, xf86CrtcRotate), imported byte for
+byte (UPSTREAM.json, SHA256SUMS). `compGetWindowVisual`/`compWindowFormat`
+(window helpers) are not selected. `EnableLimitedSchedulingLatency`/
+`DisableLimitedSchedulingLatency` are native no-ops in `rotate.c` (no client
+scheduler); `rotate.c` silences `-Wunused-but-set-variable` around the view
+(1.7.7's unused `rotation_active`). `xf86CrtcRotate` is a checked wrapper in `rotate.c` around the
+upstream body (X4); `crtc.c` calls it from `xf86CrtcSetMode`/
+`xf86CrtcSetOrigin` as `xf86CrtcSetModeTransform` (1.7.7 :329) and
+`xf86CrtcSetOrigin` (:418-420) do, when the CRTC is or becomes transformed;
+`randr.c`'s `xf86CrtcCloseScreen` calls `xf86RotateCloseScreen` (:745).
+Design: `docs/design/f7-family-radeon-r300.md` 21.32.
+
+Kept as pinned (reported to the lead, not patched): 1.7.7's
+`RRTransformCompute` translates rotations and reflections by `height-1`/
+`width-1` (rrtransform.c 186-241), so a rotated CRTC shows the frame shifted
+by one pixel; upstream fixed it in `80d1a548d6ce` (2010-06-22, "rotation: fix
+cursor and overlap of one pixel", first in 1.9.0; it also changes
+xf86Cursors.c's hotspot rounding). `xf86RotateDestroy` keys its damage
+cleanup on `transform_in_use`, which the identity branch clears after the
+call, so the rotation damage outlives an unrotation until close; upstream
+keys it on `rotatedData` since `245cb8e94fd1` (2011-10-03, first in 1.12.0).
+
+| ID | Adaptation | Rationale |
+| --- | --- | --- |
+| X1 | xf86Rotate.c `xf86RotateCrtcRedisplay` | The composite source is the screen pixmap (`GetScreenPixmap`) with the root visual's format (`xddx_root_picture_format`, PictureMatchVisual for the root visual), not the root window: the native server has no windows (K1). Without a compositing manager the root window with IncludeInferiors reads the screen pixmap's pixels. |
+| X2 | xf86Rotate.c `xf86RotateCrtcRedisplay` | Return when the CRTC has no shadow pixmap (`shadow_create` failed in `xf86RotatePrepare`, which 1.7.7 does not check) or no root format: 1.7.7 would build a picture on a NULL drawable. The next prepare retries `shadow_create` and damages the whole CRTC. |
+| X3 | xf86Rotate.c `xf86RotateCrtcRedisplay` | Free the source picture when the destination picture or `SetPictureTransform` fails (1.7.7 returns and leaks it at every redisplay). |
+| X4 | xf86Rotate.c `xf86CrtcRotate` | Renamed `xddx_xf86CrtcRotate_core` (static): `rotate.c` exports `xf86CrtcRotate` as the checked wrapper (16-bit geometry, a shadow only on a Render screen with the driver's three shadow hooks, the fault latch after the driver callbacks). |
+| X5 | xf86Rotate.c (four calls) | `pixman_f_transform_bounds`/`pixman_transform_bounds` are called as `xddx_f_transform_bounds`/`xddx_transform_bounds`: the pinned pixman bodies (pixman-matrix.c M1 selection, transform.c) behind corner range checks. The kernel also links the whole pixman library under the upstream names (render_pixman.c), so the server's copies keep private names. |
+| X7 | xf86Rotate.c `xf86RotateFreeShadow` | Renamed `xddx_xf86RotateFreeShadow_core` (static); `rotate.c` exports `xf86RotateFreeShadow`, which returns when the screen has no CRTC configuration (a driver's LeaveVT after a failed or 2D-only start; ATI's `RADEONLeaveVT_KMS` calls it with `HAVE_FREE_SHADOW`). 1.7.7 dereferences the configuration unconditionally. |
+| X6 | xf86Rotate.c `xf86RotateCloseScreen` | After destroying the shadows, unregister and destroy the rotation damage and restore the wrapped `BlockHandler`, even while a CRTC is still transformed (1.7.7's `xf86RotateDestroy` then returns early). Otherwise the next server generation would keep a damage pointer the generation's damage release freed and a stale wrap. Upstream later reached the same end differently: `61afe950e6a1` (2014, the damage is destroyed with the screen pixmap, close forgets it) and `3319e7041ff8` (2014, the block handler unwraps itself when no damage remains); the native screen pixmap is borrowed, never destroyed, so close releases it explicitly. |

@@ -138,3 +138,21 @@ so the three region instantiations use the same file.
 The kernel profile's other inputs are CiukiOS files, not changes to pixman:
 the generated `pixman-config.h` (`KERNEL_CONFIG`, `KERNEL_PLATFORM`), an empty
 generated `time.h` (`pixman-private.h:26`), and `xddx/pixman_glue.c`.
+
+# CRTC rotation bounds (fx-r300 continuation 20, pixman step 4)
+
+The original matrix file and release pin remain unchanged. M1 additionally
+selects `pixman_transform_bounds` and `pixman_f_transform_bounds`, which
+X.Org 1.7.7's `xf86Rotate.c` uses for the shadow's damage and redisplay
+boxes; M3 maps `struct pixman_box16` to the native `BoxRec` (same layout,
+four int16 members). transform.c supplies pixman.h's `pixman_fixed_e`,
+`pixman_fixed_1_minus_e`, `pixman_fixed_to_int`, `pixman_fixed_floor` and
+`pixman_fixed_ceil` (pixman.h 125-135) and a private `ceil` beside the
+private `floor`. No arithmetic or control flow is patched. The exported
+`xddx_f_transform_bounds`/`xddx_transform_bounds` first transform the four
+corners and refuse (box unchanged) non-finite results or corners whose
+floor/ceiling leave [-32768, 32767]: the upstream bodies convert those to
+`int` and store them in an int16 box, which would be undefined (C99
+6.3.1.4) or truncated. With those inputs the private floor/ceil helpers are
+exact. Host evidence: tests/host/xddx_render_test.c (bounds section and
+every rotation, -m32, ASan/UBSan).

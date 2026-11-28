@@ -105,6 +105,7 @@ void xddx_objects_screen_fini(ScreenPtr screen)
         screen->DestroyPixmap(pixmap);
     }
     xddx_exa_screen_private_fini(screen);
+    if (xddx_render_screen_fini) xddx_render_screen_fini(screen); /* fx-r300 c20 */
     dixFreePrivates(screen->pixmap.devPrivates);
     screen->pixmap.devPrivates = NULL;
     dixFreePrivates(screen->devPrivates);

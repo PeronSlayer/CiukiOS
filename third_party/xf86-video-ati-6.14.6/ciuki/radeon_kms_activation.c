@@ -62,7 +62,14 @@ static void kms_screen_dispose(ScrnInfoPtr scrn)
 }
 static const char *const kms_modules[] = {"fb", "exa", "ramdac", "shadow", "dri2", NULL};
 static const char *const *kms_driver_modules(void) { return kms_modules; }
+/* fx-r300 continuation 20 (f7-family-radeon-r300.md 21.31): the KMS
+ * server opts in to the shared Render picture layer, so fbPictureInit
+ * (radeon_kms.c ScreenInit) creates the screen's PictureScreenRec and
+ * exaComposite reaches the R300/R400 Composite hooks radeon_exa_funcs.c
+ * installs when RenderAccel is on (its default). */
+static bool kms_render(void) { return true; }
 static const struct xddx_hooks kms_hooks = {
+    .driver_render = kms_render,
     .screen_dispose = kms_screen_dispose,
     .driver_modules = kms_driver_modules,
     .dri2_master = drmIsMaster,

@@ -43,9 +43,20 @@ static double xddx_matrix_floor(double value)
     int32_t n = (int32_t)value;
     return n - ((double)n > value);
 }
+/* pixman.h 125-135 (0.46.4), for the selected pixman_transform_bounds. */
+#define pixman_fixed_e ((pixman_fixed_t)1)
+#define pixman_fixed_1_minus_e (pixman_fixed_1 - pixman_fixed_e)
+#define pixman_fixed_to_int(f) ((int)((f) >> 16))
+#define pixman_fixed_floor(f) ((f) & ~pixman_fixed_1_minus_e)
+#define pixman_fixed_ceil(f) pixman_fixed_floor((f) + pixman_fixed_1_minus_e)
+/* pixman_f_transform_bounds' ceil, the same bounded helper (its inputs are
+ * checked by xddx_f_transform_bounds below). */
+static double xddx_matrix_ceil(double value) { return -xddx_matrix_floor(-value); }
 #define floor xddx_matrix_floor
+#define ceil xddx_matrix_ceil
 #include "gen/pixman-matrix.c.inc"
 #undef floor
+#undef ceil
 #undef PIXMAN_EXPORT
 #undef force_inline
 #undef pixman_fixed_1
@@ -89,6 +100,42 @@ Bool xddx_transform_position(const struct pict_f_transform *transform, int x, in
         !rounded_coordinate(v.v[0], &tx) || !rounded_coordinate(v.v[1], &ty)) return FALSE;
     *out_x = tx; *out_y = ty;
     return TRUE;
+}
+
+/* xf86Rotate.c's bounds (fx-r300 continuation 20, design 21.32, PATCHES.md
+ * X5): the selected pixman_transform_bounds/pixman_f_transform_bounds run
+ * only after the four corners are known to land inside the 16-bit box the
+ * upstream body stores them in (floor/ceil of a non-finite or out-of-range
+ * double converted to int is undefined, C99 6.3.1.4; an int outside the
+ * BoxRec range would be truncated). A refusal leaves the box unchanged. */
+static Bool box_coordinate(double v) { return xddx_double_finite(v) && v >= -32768.0 && v <= 32767.0; }
+Bool xddx_f_transform_bounds(const struct pict_f_transform *transform, BoxPtr box)
+{
+    if (!transform || !box) return FALSE;
+    struct pict_f_transform t;
+    memcpy(t.m, transform->m, sizeof(t.m));
+    const int xs[4] = {box->x1, box->x2, box->x2, box->x1}, ys[4] = {box->y1, box->y1, box->y2, box->y2};
+    for (int i = 0; i < 4; i++) {
+        struct pixman_f_vector v = {{xs[i], ys[i], 1}};
+        if (!pixman_f_transform_point(&t, &v) || !box_coordinate(v.v[0]) || !box_coordinate(v.v[1])) return FALSE;
+    }
+    return pixman_f_transform_bounds(&t, box);
+}
+Bool xddx_transform_bounds(const PictTransform *transform, BoxPtr box)
+{
+    if (!transform || !box) return FALSE;
+    PictTransform t;
+    memcpy(t.matrix, transform->matrix, sizeof(t.matrix));
+    const int xs[4] = {box->x1, box->x2, box->x2, box->x1}, ys[4] = {box->y1, box->y1, box->y2, box->y2};
+    for (int i = 0; i < 4; i++) {
+        struct pixman_vector v = {{xs[i] * 65536, ys[i] * 65536, 65536}};
+        if (!pixman_transform_point(&t, &v)) return FALSE;
+        for (int a = 0; a < 2; a++) {
+            int lo = v.vector[a] >> 16; /* pixman_fixed_to_int; the ceiling is one more with a fraction */
+            if (lo < -32768 || lo > 32767 || (lo == 32767 && (v.vector[a] & 0xffff))) return FALSE;
+        }
+    }
+    return pixman_transform_bounds(&t, box);
 }
 
 /* The pristine server's record ownership and transform order. R1-R3 only

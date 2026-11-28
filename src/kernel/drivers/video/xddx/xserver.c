@@ -119,6 +119,7 @@ void xddx_free_all(void)
     if (xddx_cursors_release) xddx_cursors_release(~0ul);
     if (xddx_randr_release) xddx_randr_release(~0ul);
     xddx_i2c_forget(-1);
+    if (xddx_render_release) xddx_render_release();
     if (P) {
         P->atoms = NULL;
         P->atom_count = 0;
@@ -1606,12 +1607,9 @@ Bool fbScreenInit(ScreenPtr pScreen, pointer bits, int xsize, int ysize, int dpi
     pScreen->numVisuals = 1;
     return TRUE;
 }
-Bool fbPictureInit(ScreenPtr pScreen, PictFormatPtr formats, int nformats) { return TRUE; }
+/* fbPictureInit and GetPictureScreen: render.c (fx-r300 continuation 20). */
 /* fb/fbcmap_mi.c fbCreateDefColormap is miCreateDefColormap. */
 Bool fbCreateDefColormap(ScreenPtr pScreen) { return miCreateDefColormap(pScreen); }
-/* render/picturestr.h GetPictureScreenIfSet: fbPictureInit registers no
- * Render screen, so there is none to wrap. */
-PictureScreenPtr xddx_picture_screen(ScreenPtr pScreen) { return NULL; }
 /* os-support xf86BlockSIGIO/xf86UnblockSIGIO: no input arrives from a signal
  * handler here (xddx_dix.h). */
 int xf86BlockSIGIO(void) { return 0; }

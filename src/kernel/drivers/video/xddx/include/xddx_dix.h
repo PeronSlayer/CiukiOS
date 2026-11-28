@@ -298,23 +298,20 @@ typedef struct _PictFormatStub *PictFormatPtr;
 typedef uint32_t PictFormatShort;
 typedef int32_t xFixed;
 typedef struct { xFixed matrix[3][3]; } PictTransform, *PictTransformPtr;
-/* xorg-server 1.7.7 render/picturestr.h: filter indices. */
+/* xorg-server 1.7.7 render/picturestr.h: filter indices and PictFilterRec
+ * (fx-r300 continuation 20: the record the Render picture layer keeps). */
 #define PictFilterNearest 0
 #define PictFilterBilinear 1
 struct pict_f_transform { double m[3][3]; };
-typedef void *PictFilterPtr;
+typedef Bool (*PictFilterValidateParamsProcPtr)(ScreenPtr pScreen, int id, xFixed *params, int nparams,
+                                                int *width, int *height);
+typedef struct {
+    char *name;
+    int id;
+    PictFilterValidateParamsProcPtr ValidateParams;
+    int width, height;
+} PictFilterRec, *PictFilterPtr;
 typedef struct _damage *DamagePtr; /* miext/damage/damage.h (opaque here) */
-/* Private compilation vocabulary for RandR/EXA drivers. Native EXA screen
- * dispatch exists; RandR and family admission remain separate services.
- * struct _DrawableStub is the pinned DrawableRec below (fx-ddxintel). */
-struct _PictureStub {
-    DrawablePtr pDrawable;
-    PictFormatShort format;
-    PictTransform *transform;
-    int repeat, repeatType, filter, componentAlpha;
-    PictFormatPtr pFormat;
-    union _XddxSourcePict *pSourcePict;
-};
 typedef struct _DeviceIntStub *DeviceIntPtr;
 typedef struct _InputInfoStub *InputInfoPtr;
 typedef struct _PropertyStub *PropertyPtr;
@@ -339,6 +336,56 @@ typedef struct _Box { short x1, y1, x2, y2; } BoxRec, *BoxPtr;
 typedef struct _RegData { long size, numRects; } RegDataRec, *RegDataPtr;
 typedef struct _Region { BoxRec extents; RegDataPtr data; } RegionRec, *RegionPtr;
 #define NullBox ((BoxPtr)0)
+/* xorg-server 1.7.7 render/picturestr.h SourcePict and PictureRec, member
+ * for member (fx-r300 continuation 20: the Render picture layer, render.c,
+ * creates, validates and frees these; the DDX ports read them). The tag
+ * keeps the earlier stub's name, so every port's declarations stay. */
+typedef struct { xFixed x; xRenderColor color; } PictGradientStop, *PictGradientStopPtr;
+typedef struct { xFixed x, y, radius; } PictCircle, *PictCirclePtr;
+typedef union _XddxSourcePict {
+    unsigned int type;
+    struct { unsigned int type; unsigned int class; CARD32 color; } solidFill;
+    struct { unsigned int type; unsigned int class; int nstops; PictGradientStopPtr stops; int stopRange;
+             CARD32 *colorTable; int colorTableSize; } gradient;
+    struct { unsigned int type; unsigned int class; int nstops; PictGradientStopPtr stops; int stopRange;
+             CARD32 *colorTable; int colorTableSize; xPointFixed p1, p2; } linear;
+    struct { unsigned int type; unsigned int class; int nstops; PictGradientStopPtr stops; int stopRange;
+             CARD32 *colorTable; int colorTableSize; PictCircle c1, c2; double cdx, cdy, dr, A; } radial;
+    struct { unsigned int type; unsigned int class; int nstops; PictGradientStopPtr stops; int stopRange;
+             CARD32 *colorTable; int colorTableSize; xPointFixed center; xFixed angle; } conical;
+} SourcePict, *SourcePictPtr;
+struct _PictureStub {
+    DrawablePtr pDrawable;
+    PictFormatPtr pFormat;
+    PictFormatShort format;
+    int refcnt;
+    CARD32 id;
+    PicturePtr pNext;
+    unsigned int repeat : 1;
+    unsigned int graphicsExposures : 1;
+    unsigned int subWindowMode : 1;
+    unsigned int polyEdge : 1;
+    unsigned int polyMode : 1;
+    unsigned int freeCompClip : 1;
+    unsigned int clientClipType : 2;
+    unsigned int componentAlpha : 1;
+    unsigned int repeatType : 2;
+    unsigned int unused : 21;
+    PicturePtr alphaMap;
+    DDXPointRec alphaOrigin;
+    DDXPointRec clipOrigin;
+    pointer clientClip;
+    Atom dither;
+    unsigned long stateChanges;
+    unsigned long serialNumber;
+    RegionPtr pCompositeClip;
+    PrivateRec *devPrivates;
+    PictTransform *transform;
+    int filter;
+    xFixed *filter_params;
+    int filter_nparams;
+    SourcePictPtr pSourcePict;
+};
 void DamageDamageRegion(DrawablePtr, RegionPtr);
 /* scrnintstr.h (fx-svga round 2): the two screen functions a driver wraps
  * to exclude its hardware cursor from framebuffer reads (xf86-video-vmware
@@ -448,6 +495,9 @@ typedef struct _Screen {
     pointer shadow_private;
     int subpixel_order; /* native display metadata, no Render protocol object */
     RegionPtr (*BitmapToRegion)(PixmapPtr);
+    /* scrnintstr.h SourceValidate (miCompositeSourceValidate calls it when
+     * set; the native server sets none: no backing store or composite). */
+    void (*SourceValidate)(DrawablePtr, int x, int y, int width, int height);
 } ScreenRec;
 typedef struct { ScreenPtr screens[MAXSCREENS]; int numScreens; } ScreenInfo;
 typedef struct { unsigned short red, green, blue; } LOCO;

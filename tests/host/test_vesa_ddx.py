@@ -74,7 +74,11 @@ class VesaDdxTests(unittest.TestCase):
                           'T1', 'T2', 'T3', 'T4', 'T5', 'T6', 'T7', 'T8', 'U0', 'V1', 'V2', 'V3', 'W3', 'W4', 'W5', 'W6',
                           # fx-r300 shared views: xf86Crtc.c, cursor rotation, shrotate.c, rrtransform.c
                           'C1', 'C2', 'C3', 'C4', 'C5', 'H26', 'H27', 'H28', 'W7', 'W8', 'W9', 'W10', 'W11', 'W12',
-                          'W13', 'W14', 'R1', 'R2', 'R3', 'R4'})
+                          'W13', 'W14', 'R1', 'R2', 'R3', 'R4',
+                          # fx-r300 continuation 20: the Render picture layer views
+                          'K1', 'K2', 'K3', 'K4', 'K5',
+                          # fx-r300 continuation 20, pixman step 4: the xf86Rotate.c view
+                          'X1', 'X2', 'X3', 'X4', 'X5', 'X6', 'X7'})
 
     def test_driver_model(self):
         with self.folder() as temp:

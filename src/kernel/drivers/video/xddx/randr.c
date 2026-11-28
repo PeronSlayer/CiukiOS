@@ -68,6 +68,9 @@ static Bool native_close(int index, ScreenPtr screen)
     struct xddx_randr *state = screen ? screen->randr_private : NULL;
     if (!state || !state->owned || state->instance != xddx_current) return FALSE;
     CloseScreenProcPtr close = state->close;
+    /* xf86CrtcCloseScreen (xf86Crtc.c 1.7.7 :745): the rotation shadows and
+     * their damage go first (rotate.c, design 21.32). */
+    xf86RotateCloseScreen(screen);
     xddx_cursors_detach(state->scrn);
     xddx_randr_detach(screen);
     return close ? close(index, screen) : FALSE;

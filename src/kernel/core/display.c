@@ -22,6 +22,10 @@ static const struct display_kms_scanout *kms;
 static bool kms_attached;   /* the provider's front is the frame */
 static bool kms_returned;   /* handed back: the next commit is the provider's restore */
 static bool kms_latched;    /* DISPLAY_KMS_FAILURE_LIMIT failed hand-overs: off for the boot */
+/* Continuation 20: the firmware frame the last hand-over replaced. A DOS
+ * session's return restores that firmware layout, not the KMS front's (its
+ * pitch and base are the module's), so it is the one the return checks. */
+static struct fb_device kms_firmware;
 static unsigned kms_failures, kms_handovers, kms_handbacks;
 static int change_begin_firmware(int (*begin)(void), bool mode_set);
 static int frame_commit(const struct fb_device *next);
@@ -1122,7 +1126,7 @@ static void kms_poll(void)
     int e=fbdev_change_begin(), recovered=0;
     if (!e) {
         e=kms->handover(kms->ctx,&firmware,&owed);
-        if (!e) { kms_attached=true; kms_failures=0; kms_handovers++; changed(); }
+        if (!e) { kms_attached=true; kms_firmware=firmware; kms_failures=0; kms_handovers++; changed(); }
         else {
             /* The provider undid its steps; give the firmware frame back. */
             if (owed) {
@@ -1488,20 +1492,33 @@ static uint32_t power_refresh_request;
  * without a commit); without it (-EOPNOTSUPP) or on any failure the
  * accelerator is resumed and the transaction ended, and the caller takes
  * the stop path (P4). 0: suspended; 1: not taken; <0: refused. */
+/* fx-r300 Continuation 20 (lead decision 3, follow Linux): while the KMS
+ * scanout is attached the module owns the CRTCs, so the kept path is the
+ * module's own power path alone, as radeon_suspend_kms/radeon_resume_kms
+ * with drm_fb_helper_set_suspend are in Linux (ATI 6.14.6 KMS: LeaveVT and
+ * EnterVT, which re-applies the desired modes on the same front). No
+ * firmware state save or restore runs beside the module, and a suspend
+ * that path refuses aborts the whole suspend instead of falling back to
+ * the firmware stop path (which a live module forbids). */
 static int power_suspend_kept(void)
 {
     int e=fbdev_power_begin();
+    if(kms_attached && e){
+        klog("[display] power_kept phase=suspend kms=refused result=%d",e);
+        return e==-EOPNOTSUPP || e==-ENODEV ? -EBUSY : e;
+    }
     if(e==-EOPNOTSUPP || e==-ENODEV)return 1;
     if(e)return e;
     switching=true;
     e=fbdev_power_accel(false);
-    if(!e){
+    if(!e && !kms_attached){
         const struct display_driver *driver=display_driver_bound();
         e=driver && driver->power ? driver->power(&power_display,false) : biosvm_video_power_state(false);
         if(e){int resumed=fbdev_power_accel(true);if(resumed)klog("[display] power_kept step=undo error=%d",resumed);}
     }
     if(e){switching=false;fbdev_power_end();}
-    klog("[display] power_kept phase=suspend result=%d",e);
+    klog("[display] power_kept phase=suspend result=%d kms=%u",e,(unsigned)kms_attached);
+    if(e && kms_attached)return e>0 ? -EIO : e;   /* decision 3: the module refused, the suspend aborts */
     if(e==-EOPNOTSUPP || e==-EBUSY)return 1;   /* no firmware state, or the client cannot be kept */
     if(e)return e;
     power_kept=true;power_video_valid=true;power_display_saved=true;
@@ -1540,8 +1557,13 @@ int display_power_resume(void)
          * (P3: no commit, the generation kept), then the accelerator's resume
          * (2D state, its DRI1 module's resume paths). A firmware failure
          * leaves the transaction to the recovery of the mode. */
-        int e=driver && driver->power ? driver->power(&power_display,true) : biosvm_video_power_state(true);
+        /* Continuation 20: under KMS the module's resume (EnterVT) alone;
+         * its failure drops the accelerator and the recovery of the mode
+         * below hands the scanout back to the firmware. */
+        bool module=kms_attached;
+        int e=module ? 0 : driver && driver->power ? driver->power(&power_display,true) : biosvm_video_power_state(true);
         int a=e ? 0 : fbdev_power_accel(true);
+        if(module && a)e=a;
         power_kept=false;power_display_saved=false;power_video_valid=false;switching=false;
         fbdev_power_end();(void)grants_display_suspend(false);
         klog("[display] power_kept phase=resume firmware=%d accel=%d",e,a);
@@ -2078,8 +2100,11 @@ int display_fullscreen_end(void)
         e=biosvm_video_fullscreen_end(previous.mode_id,info);
         if (!e) e=fbdev_mode_decode(previous.mode_id,info,&next);
     }
-    if (!e && (next.width!=previous.width || next.height!=previous.height ||
-               next.pitch!=previous.pitch || next.bpp!=previous.bpp || (next.phys!=previous.phys && !kms_returned))) e=-EIO;
+    /* Continuation 20: after a KMS hand-back the firmware restores the
+     * frame the hand-over replaced (kms_firmware), not the module's front. */
+    const struct fb_device *expected=kms_returned ? &kms_firmware : &previous;
+    if (!e && (next.width!=expected->width || next.height!=expected->height ||
+               next.pitch!=expected->pitch || next.bpp!=expected->bpp || next.phys!=expected->phys)) e=-EIO;
     if (!e) e=frame_commit(&next);
     /* Native end revokes its aliases/releases CPU access leases even after
      * readback failure. Never bypass a quarantined firmware/registry owner:

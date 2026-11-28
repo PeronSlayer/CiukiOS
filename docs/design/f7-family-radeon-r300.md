@@ -3875,3 +3875,308 @@ Lead decisions of 2026-11-28 17:40 ("follow Linux"):
   backend (`radeon_kms_bind` admits one owner) is unavailable until the
   production Gallium PRESENT runs on the provider. This is the lead's
   decision; see the Continuation 19 report.
+
+### 21.31 Continuation 20: DOS full screen and the kept power path under KMS; pixman step 3, the Render picture layer
+
+Lead decisions of 2026-11-28 18:20: (1) the RADEON.CKM worker stays off
+until the production Gallium PRESENT lands, and is switched on in the same
+change; (2) hand over again after every desktop firmware mode change, as X
+does on VT return; (3) a suspend that the module's power path refuses
+aborts the suspend, as Linux does.
+
+**The kept power path while the scanout is attached (decision 3).**
+Linux suspends a KMS device with the driver's own path: the PCI driver's
+`radeon_suspend_kms` (fbdev set to suspended through
+`drm_fb_helper_set_suspend`, VRAM evicted, the CP stopped) and
+`radeon_resume_kms` (re-post, `drm_helper_resume_force_mode`); no VBIOS
+state save runs beside the driver. A failing driver callback fails the
+system suspend (`dpm_suspend` returns the callback's error). ATI 6.14.6 KMS
+registers no `PMEvent`; X.Org 1.7.7 `xf86PM.c` then suspends with LeaveVT
+and resumes with EnterVT, which re-applies the desired modes on the same
+front (`drmmode_set_desired_modes`). Hence, in `core/display.c`:
+
+- `power_suspend_kept` with `kms_attached`: `fbdev_power_begin`, then the
+  accelerator's power(false) (the KMS owner's `power_op`: LeaveVT) only.
+  No `driver->power` or `biosvm_video_power_state` call. The scanout stays
+  attached; `fbdev_firmware_ready` stays false throughout.
+- A refusal at either step (no power op: -EBUSY; the module's own error
+  otherwise) is the suspend's result: the grant suspension is undone and
+  the firmware stop path is not tried (it would need firmware video beside
+  the module). Before this continuation the kept path ran the firmware
+  state save while attached (production `biosvm_video_power_state` then
+  refused it through `video_owner`, so every suspend under KMS ended
+  refused by `change_begin_firmware`).
+- `display_power_resume` under KMS: the accelerator's power(true) only
+  (EnterVT). A failure drops the accelerator (fbdev's existing
+  `power_resume_failed` quarantine), and the recovery of the mode
+  (`recover_mode`) hands the scanout back to the firmware frame through
+  the P2 transaction.
+
+**The DOS full screen while attached.** `display_fullscreen_begin` already
+begins through `change_begin_firmware` (21.30 P2), so the hand-back runs
+before the video BIOS sets the DOS mode; a refused hand-back re-attaches
+and the VM continues windowed (-EBUSY: retried). The return restores the
+firmware frame the hand-over replaced, not the module's front: the
+display now records that frame at the hand-over (`kms_firmware`) and
+checks the BIOS's restored layout against it (pitch and base included),
+then commits it through the provider's `restore`. The worker hands over
+again after the desktop's first frame (decision 2).
+
+**Host evidence.** `tests/host/display_kms_test.c` (production display.c
+and fbdev.c): DOS entry/exit with the step trace (stop, hand-back,
+withdraw, DMA proof, BIOS DOS mode, provider restore, hand-over after the
+frame); refused hand-back at entry; failed restore at the return; the kept
+power cycle (LeaveVT/EnterVT only, no firmware save/restore, generation
+kept); refused module suspend (busy, error, missing power op: each
+returned as the suspend's error); failed EnterVT recovered through the
+hand-back. Deliberate controls: firmware save beside the module, no abort,
+the return checked against the module's front.
+
+**pixman step 3: the Render picture layer (`xddx/render.c`).**
+Upstream structure: `render/picture.c` creates and validates pictures and
+dispatches `CompositePicture` → `ReduceCompositeOp` → the screen's
+`ps->Composite`; `mi/mipict.c` (render/mipict.c) supplies the composite
+clip and region; `fb/fbpict.c` `fbComposite` turns pictures into pixman
+images and calls `pixman_image_composite`; EXA's `exaScreenInit` wraps
+`ps->Composite` with `exaComposite` (exa_render.c), which tries the
+driver's solid fill and `CheckComposite`/`PrepareComposite`/`Composite`/
+`DoneComposite` over the region's boxes, then falls back to
+`ExaCheckComposite` (CPU access, fbComposite).
+
+- **Records.** `PictureRec`, `SourcePict`, `PictFilterRec` (xddx_dix.h),
+  `PictFormatRec` and `PictureScreenRec` (xddx_render.h) are the pinned
+  1.7.7 records, member for member; slots for procedures this server does
+  not link (glyphs, trapezoids, triangles, indexed colormaps, window and
+  colormap wrappers) keep their place as typed pointers and stay NULL.
+  The picture record keeps the old stub's tag, so the ports' declarations
+  and designated initialisers are unchanged.
+- **Opt-in.** `struct xddx_hooks driver_render` (false by default). Without
+  it `fbPictureInit` stays the registration it was and `GetPictureScreen`
+  answers NULL, so the existing ports' Composite wrappers (VMware cursor,
+  SiS) keep their reviewed path. The ATI KMS descriptor opts in.
+- **Views** (generate.py, whole upstream functions, PATCHES.md K1-K5):
+  picture.c, filter.c, mipict.c, dixutils.c, exa_render.c, as listed
+  there. K1/K2/K4 remove the window branches (no windows: a picture is
+  created on a pixmap, a window drawable is refused with BadMatch), K3
+  frees `filter_params` in FreePicture (1.7.7 leaks them), K5 converts the
+  alpha before a shift into bit 31 (UBSan found the undefined shift).
+- **Native parts, upstream lines cited.** `PictureInit`/`miPictureInit`/
+  `fbPictureInit` (no resource types: no client creates IDs here); the
+  default formats follow `PictureCreateDefaultFormats` for the native
+  screen (the root TrueColor/DirectColor visual from the screen's masks
+  and offsets, the server's pixmap depths), with the table on the heap
+  (upstream's 8 KiB stack table breaks the 4 KiB frame limit);
+  `PictureCloseScreen`'s teardown runs in the screen fini, and filter.c's
+  name table is released with the server heap. `dixLookupResourceByType`
+  answers "no such resource" (no client resources), so ChangePicture's
+  alpha-map and clip-mask IDs refuse as an unknown ID does.
+- **fbComposite** is split at its one hand-over: `render.c` reads the
+  PicturePtr into plain records (`xddx_render_pixman.h`) exactly as
+  `create_bits_picture`/`set_image_properties` read it, and
+  `render_pixman.c`, compiled with pixman's own headers like
+  `pixman_glue.c`, builds the images and composites (fbpict.c 146-185,
+  210-226, 236-409). Gradient sources are not created by any selected
+  path; a picture without bits or a solid fill composites nothing.
+- **exaComposite**: the source repeat removal, `exaTryDriverSolidFill` (1x1
+  repeating or solid source with Src, or Over without source alpha; pixel
+  conversion through the selected `exaGetRGBAFromPixel`/
+  `exaGetPixelFromRGBA`), `exaTryDriverComposite` and the CPU fallback. No
+  migration (the native EXA keeps driver pixmaps resident); "accel
+  blocked" is the native EXA's `xddx_exa_pixmap_valid`. The copy
+  (`exaCopyNtoN`), tiled fill (`exaFillRegionTiled`) and two-pass
+  component-alpha shortcuts are not taken: upstream falls through to the
+  same driver composite or fallback when they fail, which draw the same
+  pixels.
+- **Linking.** render.c is a SHARED server unit; render_pixman.c is a
+  server library unit (pixman_build.py kernel_units), so the kernel and
+  module links resolve `xddx_pixman_composite`, which render.c references
+  weakly (ALLOWED_UNDEFINED in combined objects).
+
+**Host evidence.** `tests/host/test_xddx_render.py` (-m32, ASan/UBSan; the
+whole shared server, pixman 0.46.4 in the host-i386 profile,
+render_pixman.c): opt-in, default formats and filters, CreatePicture/
+ChangePicture/transforms/filters, ten composites (Src/Over/Add, clipping,
+negative origin, repeat, quarter turn, bilinear scale, a8 mask, solid
+source, op reduction) byte-identical to an independent pixman oracle
+(`xddx_render_oracle.c`), FreePicture and teardown with every heap block
+back, and exaComposite with a recording driver (the clipped region's
+boxes, refusals falling back after the engine wait, the solid path's
+converted pixel).
+
+**Not in this step.** ATI's R300 Composite hooks are now installed on a
+screen that has a picture screen (`radeon_exa_funcs.c` with RenderAccel)
+and are reached by `exaComposite`; their run on the activated KMS server
+against the CS checker and the R300 engine model is step 3b, with
+`xf86Rotate.c` (step 4) as the first in-server caller. Glyphs,
+trapezoids and triangles (render/glyph.c, mitrap.c, mitri.c, fbtrap.c) have
+no in-server caller and stay unlinked.
+
+Research: xorg-server 1.7.7 (pinned archive) `render/picture.c` 145-428,
+613-713, 715-806, 1062-1300, 1368-1420, 1505-1732; `render/filter.c`;
+`render/mipict.c` 41-490, 608-643; `fb/fbpict.c` 146-185, 210-409,
+486-501; `exa/exa.c` exaScreenInit (Composite wrap);
+`exa/exa_render.c` 130-349, 636-783, 887-1083; `exa/exa_unaccel.c`
+ExaCheckComposite; `hw/xfree86/common/xf86PM.c`; xf86-video-ati 6.14.6
+`radeon_kms.c` 1037 (fbPictureInit), `radeon_exa_funcs.c` 849-868 (R300
+hooks); Linux 6.1.100 `radeon_device.c` `radeon_suspend_kms`/
+`radeon_resume_kms`, `drm_fb_helper.c` `drm_fb_helper_set_suspend`;
+pixman 0.46.4 `pixman.h` (image, transform, filter, repeat API).
+
+### 21.32 Continuation 20 (second session): pixman step 4, `xf86Rotate.c` on the shared server
+
+Upstream structure (X.Org 1.7.7 `hw/xfree86/modes/xf86Rotate.c`, pinned
+archive): `xf86CrtcRotate` computes the CRTC's transform
+(`RRTransformCompute`); an untranslated identity that fits the screen
+retires any shadow (`xf86RotateDestroy`), anything else asks the driver for
+a per-CRTC shadow (`shadow_allocate` now, `shadow_create` at the next
+`xf86RotatePrepare`), creates the screen's rotation damage
+(`DamageCreate(..., DamageReportNone, ...)`) and wraps the screen's
+`BlockHandler`. `xf86RotateBlockHandler` → `xf86RotateRedisplay` registers
+that damage on the screen pixmap, intersects it with each transformed
+CRTC's `bounds` and composites the damaged boxes into the shadow
+(`xf86RotateCrtcRedisplay`: `CreatePicture` on the root, `SetPictureTransform`
+with `crtc_to_framebuffer`, the CRTC filter, `CompositePicture(PictOpSrc)`),
+then empties the damage. `xf86CrtcSetModeTransform` calls `xf86CrtcRotate`
+in the server's own modeset path; drivers with `set_mode_major` call it
+themselves (ATI 6.14.6 `drmmode_set_mode_major`, drmmode_display.c 397,
+which then scans out `rotate_fb_id`). `xf86CrtcSetOrigin` calls it before
+`set_origin`; `xf86CrtcCloseScreen` calls `xf86RotateCloseScreen`; ATI's
+LeaveVT calls `xf86RotateFreeShadow` when the server declares it
+(`HAVE_FREE_SHADOW`, configure.ac 220 `AC_CHECK_DECL` on `xf86Crtc.h`,
+which 1.7.7 declares at line 774).
+
+**Contract.**
+
+- **Source.** `hw/xfree86/modes/xf86Rotate.c` imported byte for byte into
+  `third_party/xorg-server-headers/src` (UPSTREAM.json, SHA256SUMS). A
+  generated view (`gen/xf86Rotate.c.inc`, whole functions:
+  xf86RotateCrtcRedisplay, xf86CrtcDamageShadow, xf86RotatePrepare,
+  xf86RotateRedisplay, xf86RotateBlockHandler, xf86RotateDestroy,
+  xf86RotateFreeShadow, xf86RotateCloseScreen, xf86CrtcFitsScreen,
+  xf86CrtcRotate) is included by a new server unit `xddx/rotate.c`.
+  Listed patches X1-X5 (PATCHES.md):
+  - X1: the composite source is the screen pixmap with the root visual's
+    format (`PictureMatchVisual`), not the root window: the native server
+    has no windows (K1). Without a compositing manager the root window's
+    contents with `IncludeInferiors` are the screen pixmap's pixels, so
+    the composite reads the same bits. `compGetWindowVisual`/
+    `compWindowFormat` are not selected.
+  - X2: a CRTC whose `shadow_create` returned no pixmap is skipped by the
+    redisplay (1.7.7 would build a picture on a NULL drawable); the next
+    prepare retries `shadow_create` and damages the whole CRTC.
+  - X3: the source picture is freed when the destination picture or the
+    transform fails (1.7.7 returns and leaks it per redisplay).
+    X2's and X3's defects are still in current xserver master (checked on
+    2026-11-28 through the GitHub mirror); an upstream report is the
+    owner's call, the reproductions are kept (host test and controls).
+  - X4: `xf86CrtcRotate` is renamed `xddx_xf86CrtcRotate_core` (static);
+    `rotate.c` exports `xf86CrtcRotate` as a checked wrapper (below).
+  - X5: the bounds helpers are the pinned pixman's `pixman_transform_bounds`
+    and `pixman_f_transform_bounds` (`pixman-matrix.c`, M1 selection),
+    reached as `xddx_transform_bounds`/`xddx_f_transform_bounds`, since
+    the kernel also links the whole pixman library under the upstream
+    names (render_pixman.c).
+  - X6: `xf86RotateCloseScreen` also unregisters and destroys the rotation
+    damage and restores the wrapped `BlockHandler` while a CRTC is still
+    transformed (1.7.7's `xf86RotateDestroy` returns early then). The
+    native screen pixmap is borrowed, never destroyed, so nothing else
+    would release that damage before the next generation, which would
+    otherwise inherit a freed damage pointer and a stale wrap. Upstream
+    reached the same end in 2014 (`61afe950e6a1`: the damage dies with the
+    screen pixmap and close forgets it; `3319e7041ff8`: the block handler
+    unwraps itself when no damage remains).
+  - X7: `xf86RotateFreeShadow` is renamed `xddx_xf86RotateFreeShadow_core`
+    behind a wrapper that returns when the screen has no CRTC
+    configuration: a driver's LeaveVT may run after a failed or 2D-only
+    start (the radeon CP fixture's LeaveVT does), and 1.7.7 dereferences
+    the configuration unconditionally.
+- **Kept as pinned, reported.** Two 1.7.7 behaviours stay, as the owner's
+  decision to keep the server at 1.7.7 implies; carrying their upstream
+  fixes is a lead decision:
+  - `RRTransformCompute` translates rotations and reflections by
+    `height-1`/`width-1` (rrtransform.c 186-241): a rotated CRTC shows the
+    frame shifted by one pixel, the opposite edge transparent. Upstream
+    `80d1a548d6ce` (2010-06-22, first in 1.9.0) uses `height`/`width` and
+    adjusts xf86Cursors.c's hotspot rounding with it (the shared cursor
+    transform of round 7 follows 1.7.7).
+  - The identity branch of `xf86CrtcRotate` calls `xf86RotateDestroy`
+    before clearing `transform_in_use`, so the screen's rotation damage
+    stays registered after an unrotation until close (harmless: the
+    redisplay skips untransformed CRTCs and empties it). Upstream keys the
+    cleanup on `rotatedData` since `245cb8e94fd1` (2011-10-03, first in
+    1.12.0).
+  Sources: the freedesktop xserver history through its GitHub mirror
+  `freedesktop-unofficial-mirror/xorg__xserver` (gitlab.freedesktop.org
+  and cgit refused automated access on 2026-11-28).
+- **Checked wrapper** (replaces crtc.c's identity-only service, 21.7).
+  Before the upstream body: the server is healthy, the CRTC's mode and
+  origin are inside the protocol's 16-bit coordinate space (as before), and
+  a CRTC that needs a shadow (rotation, reflection, a non-identity client
+  transform, or a translation that does not fit), and any CRTC with a client
+  transform at all, is admitted only when (a) the screen has
+  a Render private (`driver_render`, 21.31: only the ATI KMS descriptor
+  today) and (b) the driver supplies `shadow_allocate`, `shadow_create`
+  and `shadow_destroy`. Otherwise it is refused before any state changes,
+  exactly as before this step, so every other port keeps its behaviour
+  (1.7.7 would call a NULL `shadow_allocate`, or redisplay a screen that
+  has no Render private). After the body a latched server fault (a driver
+  callback failed) answers FALSE.
+- **Bounds.** `pixman_f_transform_bounds` converts `floor`/`ceil` of each
+  transformed corner to `int` and stores it in a 16-bit box. The wrapper
+  first transforms the four corners and refuses non-finite or
+  out-of-range (outside [-32768, 32767]) results before the upstream body
+  runs, so no conversion is undefined (C99 6.3.1.4). `floor`/`ceil` come
+  from transform.c's bounded private helpers, as M5 does.
+- **Modeset.** `xf86CrtcSetMode` admits a rotation; `crtc.c` follows
+  `xf86CrtcSetModeTransform`: the server's own path calls `xf86CrtcRotate`
+  after the mode fixups (a driver with `set_mode_major` calls it itself),
+  and a refusal restores the saved mode, origin and rotation. The native
+  server only calls it there when the CRTC is or becomes transformed
+  (rotation other than `RR_Rotate_0`, `transform_in_use`, or a shadow
+  present), so an unrotated mode_set port runs exactly the transaction it
+  ran before. `xf86CrtcSetOrigin` does the same before `set_origin`. The
+  firmware-kept path (fx-ddxr128) still refuses a rotation.
+- **Lifetimes.** `xf86RotateCloseScreen` runs in the native
+  `xf86CrtcCloseScreen` (randr.c `native_close`) before the RandR records
+  go, as 1.7.7 does; the rotation damage is owned by the server's damage
+  list (released with its owner at generation end like any damage). The
+  wrapped BlockHandler follows upstream (it stays wrapped; `fbScreenInit`
+  installs a fresh chain each generation). `EnableLimitedSchedulingLatency`/
+  `DisableLimitedSchedulingLatency` are native no-ops: the native server
+  has no client scheduler (dix/dispatch.c uses them to shorten client
+  time slices).
+- **ATI.** `ciuki/config.h` defines `HAVE_FREE_SHADOW` as upstream's
+  configure does against 1.7.7's `xf86Crtc.h`, so the KMS LeaveVT frees
+  the shadows (radeon_kms.c 1205-1207); listed in the ATI PATCHES.md.
+
+**Host proof** (`tests/host/xddx_render_test.c`, -m32, ASan/UBSan, the
+whole shared server and pixman): a CRTC with ATI-shaped shadow hooks
+(`set_mode_major` calling `xf86CrtcRotate` as drmmode_display.c does) on a
+Render screen. For RR_Rotate_90, 180, 270 and Reflect_X: the modeset
+allocates the shadow, the first block handler composites the whole CRTC,
+a later damaged rectangle recomposites only its transformed bounds, and
+each time the whole shadow equals the independent pixman oracle composited
+with the same `crtc_to_framebuffer` transform. Then: the return to
+RR_Rotate_0 retires the shadow and the damage; `shadow_allocate` failure
+restores the previous mode; `shadow_create` failure is skipped (X2) and
+recovers at the next prepare; `xf86CrtcSetOrigin` moves the transform
+and the shadow is redrawn; close while rotated releases shadow, damage and
+the wrap (X6); a screen without the Render opt-in, a driver without shadow
+hooks and an invalid rotation are refused with nothing changed; the
+bounds helpers refuse corners outside the 16-bit box; every heap block
+returns. The pixel comparison leaves out x8r8g8b8's unused byte, which
+pixman's 90/270-degree fast path copies and its general path sets.
+
+**Not in this step.** The ATI KMS run of the same transaction on the
+activated server against the radeon module model (`drmmode_crtc_shadow_*`
+through real libdrm/TTM, the rotated scanout read back) is step 4b, with
+step 3b (R300 Composite hooks under the CS checker). CiukiOS has no caller
+that requests a rotation: the desktop settings expose none, so the
+service is reachable only through the X server interfaces.
+
+Research: xorg-server 1.7.7 (pinned) `hw/xfree86/modes/xf86Rotate.c`
+46-527, `xf86Crtc.c` 253-423 and 737-760, `xf86Crtc.h` 649-681 and 774;
+`dix/dispatch.c` (`EnableLimitedSchedulingLatency`); xf86-video-ati 6.14.6
+`configure.ac` 220-223, `src/drmmode_display.c` 390-420 and 503-616,
+`src/radeon_kms.c` 1200-1210; pixman 0.46.4 `pixman-matrix.c` 586-640 and
+1014-1061.

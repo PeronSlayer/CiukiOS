@@ -120,7 +120,13 @@
     "src/fbfillsp.c": "fb/fbfillsp.c",
     "src/migc.c": "mi/migc.c",
     "include/dri2.h": "hw/xfree86/dri2/dri2.h",
-    "src/shrotate.c": "miext/shadow/shrotate.c"
+    "src/shrotate.c": "miext/shadow/shrotate.c",
+    "src/picture.c": "render/picture.c",
+    "src/filter.c": "render/filter.c",
+    "src/mipict.c": "render/mipict.c",
+    "src/fbpict.c": "fb/fbpict.c",
+    "src/exa_render.c": "exa/exa_render.c",
+    "src/xf86Rotate.c": "hw/xfree86/modes/xf86Rotate.c"
   },
   "users": [
     "third_party/xf86-video-vesa-2.3.0 (fx-vesaddx)",
@@ -135,7 +141,8 @@
     "third_party/xf86-video-mga-2.0.1 (fx-ddxmga)",
     "third_party/xf86-video-nv-2.1.17 (fx-ddxriva)",
     "third_party/xf86-video-openchrome-0.6.0 (fx-ddxchrome)",
-    "third_party/xf86-video-intel-2.21.15 (fx-ddxintel: legacy i810; DDC-only VBE broker, AGP ledger, DIX privates/callbacks/pixmaps, MI regions, XVideo clip)"
+    "third_party/xf86-video-intel-2.21.15 (fx-ddxintel: legacy i810; DDC-only VBE broker, AGP ledger, DIX privates/callbacks/pixmaps, MI regions, XVideo clip)",
+    "xddx Render picture layer (fx-r300 continuation 20: render/picture.c, filter.c, mipict.c, fb/fbpict.c, exa/exa_render.c; pixman step 4: hw/xfree86/modes/xf86Rotate.c)"
   ],
   "files": {
     "COPYING": "6309fd2eacb40c791cc4ea3b2d5a6ac096075c53803d77e1687b6d90aab0f888",
@@ -252,7 +259,13 @@
     "src/fbfillsp.c": "2fb2964942dd865dc9bb770c85d5f4dfe895dba10395f2a2ff997a3d488420d6",
     "src/migc.c": "92a31d23eaf6422021ed100672b0f80dbd531707563a1d4ade7e980539e90615",
     "include/dri2.h": "90ea6ae98be50121c482a9edb2318b901a6b3efbf91bd1286669def579d21d9f",
-    "src/shrotate.c": "8e57c06d7c3dbdf70ba4461c904304ef36923c421fc7bf098e8d52922352a748"
+    "src/shrotate.c": "8e57c06d7c3dbdf70ba4461c904304ef36923c421fc7bf098e8d52922352a748",
+    "src/picture.c": "65f743852c3e6ea2cda1af833550f6e9c26a011f4bfddfafc8aee5161887752e",
+    "src/filter.c": "401190c39c71e2c87161722d475fa27b6aa03dc7d46bd4d4a27ca07afe67315d",
+    "src/mipict.c": "ef08f5daacbf5913d46b741d201e84f831e95e4bab892d9f8f8c1feba524284a",
+    "src/fbpict.c": "bca14de7f4eb342a50bf6a9b4617876a5db42c18109535c075015dc55caf87a2",
+    "src/exa_render.c": "f400d2ae2440ab43de7e9ad0f3d6e88d4c146abe5c83cfa48e84fac05922c3bb",
+    "src/xf86Rotate.c": "5051fa6a165ff82d9b36641124748b5ff8efdad939c0bd7af9ca7245717ea7e2"
   },
   "archive": "xorg-server-1.7.7.tar.bz2"
 }

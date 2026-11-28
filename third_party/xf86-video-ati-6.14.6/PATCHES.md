@@ -519,3 +519,24 @@ points for the display owner (f7-family-radeon-r300.md 21.29):
 
 The header now includes `xddx_port.h` by its relative path, as
 `r128_port.h` does, so that kernel glue can include it.
+
+## fx-r300 continuation 20: the Render picture layer opt-in
+
+`ciuki/radeon_kms_activation.c` (private glue) sets the new
+`struct xddx_hooks driver_render` member of the KMS descriptor. Then
+`fbPictureInit` (`radeon_kms.c` ScreenInit) creates the screen's Render
+private on the shared server (`xddx/render.c`, design
+f7-family-radeon-r300.md 21.31), and `exaComposite` reaches the
+R300/R400 Composite hooks that `radeon_exa_funcs.c:849-868` installs while
+RenderAccel is on. No upstream byte changes.
+
+## fx-r300 continuation 20: `HAVE_FREE_SHADOW` (pixman step 4)
+
+`ciuki/config.h` defines `HAVE_FREE_SHADOW`, the answer of upstream's
+`configure.ac` 220-223 (`AC_CHECK_DECL(xf86RotateFreeShadow)` on the
+server's `xf86Crtc.h`; 1.7.7 declares it at line 774). The shared server now
+defines it (`xddx/rotate.c`, the xf86Rotate.c view, design
+f7-family-radeon-r300.md 21.32). `RADEONLeaveVT_KMS` (radeon_kms.c
+1205-1207) then frees the CRTC rotation shadows at VT leave, and the UMS
+`RADEONLeaveVT` (radeon_driver.c 6399-6401) calls the server's helper instead
+of its own equivalent loop. No upstream byte changes.

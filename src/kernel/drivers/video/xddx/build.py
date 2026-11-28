@@ -47,12 +47,17 @@ SHARED = (HERE / "xserver.c", HERE / "server.c", HERE / "softfloat.c", HERE / "c
           XSERVER / "ciuki/native_vbe.c",
           XSERVER / "ciuki/gen/vgaHW.c", XSERVER / "src/xaaROP.c",
           HERE / "math/rint.c", HERE / "dri.c", HERE / "dri2.c", HERE / "cursors.c", HERE / "transform.c", HERE / "randr.c", HERE / "randr_core.c",
-          HERE / "regions.c", HERE / "damage.c", HERE / "shadow.c", HERE / "io.c", HERE / "timers.c", HERE / "events.c")
+          HERE / "regions.c", HERE / "damage.c", HERE / "shadow.c", HERE / "io.c", HERE / "timers.c", HERE / "events.c",
+          HERE / "render.c", HERE / "rotate.c")
 # What a driver's combined object may leave undefined: the kernel's C
 # library subset, 64-bit division and the stack protector.
+# fx-r300 continuation 20: render.c's weak reference to fbComposite's pixman
+# half (render_pixman.c), a server library unit (server_library_units) that
+# the kernel and module links add beside the server objects; a composition
+# without it composites nothing in software (design 21.31).
 ALLOWED_UNDEFINED = {"memcpy", "memmove", "memset", "memcmp", "strlen",
                      "__divdi3", "__udivdi3", "__moddi3", "__umoddi3",
-                     "__stack_chk_fail", "__stack_chk_guard"}
+                     "__stack_chk_fail", "__stack_chk_guard", "xddx_pixman_composite"}
 
 
 def sources(driver_sources, shared=SHARED):

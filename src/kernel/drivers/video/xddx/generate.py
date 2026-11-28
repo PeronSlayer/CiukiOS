@@ -463,6 +463,135 @@ PATCHES += [('O7',
  ('L2', 'dri.c', '    if (DRIInfo->busIdString)', '    if (!DRIInfo) return;\n    if (DRIInfo->busIdString)')]
 
 SOURCES['xf86Cursors.c'] = (HEADERS / 'src' / 'xf86Cursors.c', 'xorg-server-1.7.7/hw/xfree86/modes/xf86Cursors.c')
+# fx-r300 continuation 20 (f7-family-radeon-r300.md 21.31): the Render
+# picture layer of the shared server (render.c includes these views; the
+# patches K1-K4 are listed in PATCHES.md).
+SOURCES.update({
+    'picture.c': (HEADERS / 'src/picture.c', 'xorg-server-1.7.7/render/picture.c'),
+    'filter.c': (HEADERS / 'src/filter.c', 'xorg-server-1.7.7/render/filter.c'),
+    'mipict.c': (HEADERS / 'src/mipict.c', 'xorg-server-1.7.7/render/mipict.c'),
+    'dixutils.c': (HEADERS / 'src/dixutils.c', 'xorg-server-1.7.7/dix/dixutils.c'),
+})
+SELECT['picture.c'] = ('void\nSetPictureToDefaults', 'PicturePtr\nCreatePicture',
+    'static CARD32 xRenderColorToCard32', 'static PicturePtr createSourcePicture',
+    'PicturePtr\nCreateSolidPicture', 'int\nChangePicture', 'static Bool\ntransformIsIdentity',
+    'int\nSetPictureTransform', 'static void\nValidateOnePicture', 'void\nValidatePicture',
+    'int\nFreePicture', 'static CARD8\nReduceCompositeOp', 'void\nCompositePicture',
+    'PictFormatPtr\nPictureMatchFormat')
+SELECT['filter.c'] = ('int\nPictureGetFilterId', 'static Bool\nPictureSetDefaultIds',
+    'char *\nPictureGetFilterName', 'static void\nPictureFreeFilterIds', 'int\nPictureAddFilter',
+    'Bool\nPictureSetFilterAlias', 'PictFilterPtr\nPictureFindFilter',
+    'static Bool\nconvolutionFilterValidateParams', 'Bool\nPictureSetDefaultFilters',
+    'void\nPictureResetFilters', 'int\nSetPictureFilter', 'int\nSetPicturePictFilter')
+# miDestroyPictureClip ends with '}    ' (trailing blanks): its selected
+# span runs on through miChangePictureClip, which is therefore not named.
+SELECT['mipict.c'] = ('int\nmiCreatePicture', 'void\nmiDestroyPicture', 'void\nmiDestroyPictureClip',
+    'void\nmiChangePicture', 'void\nmiValidatePicture',
+    'int\nmiChangePictureTransform', 'int\nmiChangePictureFilter',
+    'static inline pixman_bool_t\nmiClipPictureReg', 'static __inline Bool\nmiClipPictureSrc',
+    'void\nmiCompositeSourceValidate', 'Bool\nmiComputeCompositeRegion')
+SOURCES['exa_render.c'] = (HEADERS / 'src/exa_render.c', 'xorg-server-1.7.7/exa/exa_render.c')
+SELECT['exa_render.c'] = ('Bool\nexaOpReadsDestination', 'static Bool\nexaGetPixelFromRGBA',
+    'static Bool\nexaGetRGBAFromPixel')
+SELECT['dixutils.c'] = ('static unsigned char\nISOLatin1ToLower', 'int\nCompareISOLatin1Lowered')
+PATCHES += [
+    # K1: the native server has no windows; a picture is created on a pixmap.
+    ('K1', 'picture.c',
+     '    PictureScreenPtr\tps = GetPictureScreen(pDrawable->pScreen);\n\n    pPicture = (PicturePtr)xalloc(sizeof(PictureRec));',
+     '    PictureScreenPtr\tps = GetPictureScreen(pDrawable->pScreen);\n\n'
+     '    if (pDrawable->type != DRAWABLE_PIXMAP || !ps) { /* CiukiOS K1 */\n'
+     '\t*error = BadMatch;\n\treturn 0;\n    }\n    pPicture = (PicturePtr)xalloc(sizeof(PictureRec));'),
+    ('K2', 'picture.c',
+     '    else\n    {\n\tpPicture->pNext = GetPictureWindow(((WindowPtr) pDrawable));\n'
+     '\tSetPictureWindow(((WindowPtr) pDrawable), pPicture);\n    }\n',
+     ''),
+    ('K2', 'picture.c',
+     '            if (pPicture->pDrawable->type == DRAWABLE_WINDOW)\n            {\n'
+     '                WindowPtr\tpWindow = (WindowPtr) pPicture->pDrawable;\n'
+     '                PicturePtr\t*pPrev;\n\n'
+     '                for (pPrev = (PicturePtr *)dixLookupPrivateAddr\n'
+     '\t\t\t (&pWindow->devPrivates, PictureWindowPrivateKey);\n'
+     '                     *pPrev;\n                     pPrev = &(*pPrev)->pNext)\n                {\n'
+     '                    if (*pPrev == pPicture)\n                    {\n'
+     '                        *pPrev = pPicture->pNext;\n                        break;\n'
+     '                    }\n                }\n            }\n            else if',
+     '            if'),
+    # K3: a picture's filter parameters are freed with it (later upstream
+    # FreePicture; 1.7.7 leaks them).
+    ('K3', 'picture.c',
+     '\tif (pPicture->transform)\n\t    xfree (pPicture->transform);\n',
+     '\tif (pPicture->transform)\n\t    xfree (pPicture->transform);\n'
+     '\txfree (pPicture->filter_params); /* CiukiOS K3 */\n'),
+    # K5: the 16-bit alpha is converted to CARD32 before the shift into bit
+    # 31 (an int shift there is undefined, C99 6.5.7); the value is unchanged.
+    ('K5', 'picture.c', '        (c.alpha >> 8 << 24) |\n',
+     '        ((CARD32)c.alpha >> 8 << 24) | /* CiukiOS K5 */\n'),
+    # K4: no window drawables reach the composite clip (K1).
+    ('K4', 'mipict.c',
+     '\tif (pDrawable->type == DRAWABLE_WINDOW)\n\t{',
+     '#if 0 /* CiukiOS K4: pixmaps only (K1) */\n\tif (pDrawable->type == DRAWABLE_WINDOW)\n\t{'),
+    ('K4', 'mipict.c',
+     '\t}\t/* end of composite clip for a window */\n\telse\n',
+     '\t}\t/* end of composite clip for a window */\n\telse\n#endif /* CiukiOS K4 */\n'),
+]
+# fx-r300 continuation 20, pixman step 4 (f7-family-radeon-r300.md 21.32):
+# the CRTC rotation shadow of xf86Rotate.c on the shared server (rotate.c
+# includes this view; patches X1-X5 are listed in PATCHES.md).
+SOURCES['xf86Rotate.c'] = (HEADERS / 'src/xf86Rotate.c', 'xorg-server-1.7.7/hw/xfree86/modes/xf86Rotate.c')
+SELECT['xf86Rotate.c'] = ('static void\nxf86RotateCrtcRedisplay', 'static void\nxf86CrtcDamageShadow',
+    'static void\nxf86RotatePrepare', 'static Bool\nxf86RotateRedisplay', 'static void\nxf86RotateBlockHandler',
+    'void\nxf86RotateDestroy', 'void\nxf86RotateFreeShadow', 'void\nxf86RotateCloseScreen',
+    'static Bool\nxf86CrtcFitsScreen', 'Bool\nxf86CrtcRotate')
+PATCHES += [
+    # X1: the composite source is the screen pixmap with the root visual's
+    # format; the native server has no windows (K1).
+    ('X1', 'xf86Rotate.c',
+     '    WindowPtr\t\troot = WindowTable[screen->myNum];\n',
+     '    PixmapPtr\t\troot = (*screen->GetScreenPixmap)(screen); /* CiukiOS X1 */\n'),
+    ('X1', 'xf86Rotate.c',
+     '    PictFormatPtr\tformat = compWindowFormat (WindowTable[screen->myNum]);\n',
+     '    PictFormatPtr\tformat = xddx_root_picture_format (screen); /* CiukiOS X1 */\n'),
+    # X2: no shadow pixmap (shadow_create failed) or no root format: skip.
+    ('X2', 'xf86Rotate.c',
+     '    XID\t\t\tinclude_inferiors = IncludeInferiors;\n    \n    src = CreatePicture (None,',
+     '    XID\t\t\tinclude_inferiors = IncludeInferiors;\n    \n'
+     '    if (!dst_pixmap || !format) /* CiukiOS X2 */\n\treturn;\n    src = CreatePicture (None,'),
+    # X3: the source picture is freed on the later failures.
+    ('X3', 'xf86Rotate.c',
+     '    if (!dst)\n\treturn;\n\n    error = SetPictureTransform (src, &crtc->crtc_to_framebuffer);\n'
+     '    if (error)\n\treturn;\n',
+     '    if (!dst) {\n\tFreePicture (src, None); /* CiukiOS X3 */\n\treturn;\n    }\n\n'
+     '    error = SetPictureTransform (src, &crtc->crtc_to_framebuffer);\n'
+     '    if (error) {\n\tFreePicture (src, None); /* CiukiOS X3 */\n\tFreePicture (dst, None);\n\treturn;\n    }\n'),
+    # X4: the upstream body behind rotate.c's checked xf86CrtcRotate.
+    ('X4', 'xf86Rotate.c', 'Bool\nxf86CrtcRotate (xf86CrtcPtr crtc)',
+     'static Bool\nxddx_xf86CrtcRotate_core (xf86CrtcPtr crtc) /* CiukiOS X4 */'),
+    # X7: the upstream xf86RotateFreeShadow behind rotate.c's configuration check.
+    ('X7', 'xf86Rotate.c', 'void\nxf86RotateFreeShadow(ScrnInfoPtr pScrn)',
+     'static void\nxddx_xf86RotateFreeShadow_core(ScrnInfoPtr pScrn) /* CiukiOS X7 */'),
+    # X5: pixman's bounds helpers under the server's private names.
+    ('X5', 'xf86Rotate.c', 'pixman_f_transform_bounds (', 'xddx_f_transform_bounds (', 3),
+    ('X5', 'xf86Rotate.c', 'pixman_transform_bounds (', 'xddx_transform_bounds (', 1),
+    # X6: closing the screen releases the rotation damage and unwraps the
+    # block handler even while a CRTC is still transformed (1.7.7's
+    # xf86RotateDestroy returns early then, leaving both to a later
+    # generation as a dangling damage and a stale wrap).
+    ('X6', 'xf86Rotate.c',
+     '    for (c = 0; c < xf86_config->num_crtc; c++)\n\txf86RotateDestroy (xf86_config->crtc[c]);\n}',
+     '    for (c = 0; c < xf86_config->num_crtc; c++)\n\txf86RotateDestroy (xf86_config->crtc[c]);\n'
+     '    if (xf86_config->rotation_damage) /* CiukiOS X6 */\n    {\n'
+     '\tif (xf86_config->rotation_damage_registered)\n\t{\n'
+     '\t    DamageUnregister (&(*screen->GetScreenPixmap)(screen)->drawable,\n'
+     '\t\t\t      xf86_config->rotation_damage);\n'
+     '\t    xf86_config->rotation_damage_registered = FALSE;\n'
+     '\t    DisableLimitedSchedulingLatency();\n\t}\n'
+     '\tDamageDestroy (xf86_config->rotation_damage);\n'
+     '\txf86_config->rotation_damage = NULL;\n    }\n'
+     '    if (xf86_config->BlockHandler) /* CiukiOS X6 */\n    {\n'
+     '\tif (screen->BlockHandler == xf86RotateBlockHandler)\n'
+     '\t    screen->BlockHandler = xf86_config->BlockHandler;\n'
+     '\txf86_config->BlockHandler = NULL;\n    }\n}'),
+]
 SELECT['xf86Cursors.c'] = ('static int\ncursor_bitpos',
  'static CARD8\nget_bit',
  'static void\nset_bit',
@@ -1069,6 +1198,8 @@ def transform_helpers():
              'rounded_sdiv_128_by_49', 'fixed_64_16_to_int128',
              'fixed_112_16_to_fixed_48_16', 'pixman_transform_point_31_16',
              'pixman_transform_point', 'pixman_f_transform_point',
+             # fx-r300 continuation 20 (21.32, PATCHES.md X5): xf86Rotate.c's bounds.
+             'pixman_transform_bounds', 'pixman_f_transform_bounds',
              'pixman_transform_init_identity', 'pixman_transform_multiply',
              'pixman_transform_init_scale', 'fixed_inverse', 'pixman_transform_scale',
              'pixman_transform_init_rotate', 'pixman_transform_rotate',
@@ -1097,6 +1228,7 @@ def transform_helpers():
         # M3: one native record type at every call boundary; no alias casts.
         body = body.replace('struct pixman_transform', 'PictTransform')
         body = body.replace('struct pixman_f_transform', 'struct pict_f_transform')
+        body = body.replace('struct pixman_box16', 'BoxRec')
         if name == 'within_epsilon':
             body = body.replace('    pixman_fixed_t t = a - b;', '    int64_t t = (int64_t)a - b; /* M4 */')
         if name == 'pixman_transform_from_pixman_f_transform':

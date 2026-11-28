@@ -68,8 +68,19 @@ static bool ops_cpu_ready(void *ctx) { (void)ctx; return true; }
 static unsigned ops_caps(void *ctx) { (void)ctx; return 0; }
 static int ops_sync(void *ctx) { (void)ctx; return 0; }
 static int ops_dpms_fn(void *ctx, int mode) { (void)ctx; (void)mode; ops_dpms++; return 0; }
+/* Continuation 20: the module's power path (ATI KMS LeaveVT/EnterVT). */
+static unsigned ops_leaves, ops_enters;
+static int ops_leave_error, ops_enter_error;
+static int ops_power(void *ctx, bool resume)
+{
+    assert(ctx == &ops_stops && changing && display_kms_attached() && fbdev_native_attached());
+    /* No firmware video beside the module, before or after its power call. */
+    assert(!fbdev_firmware_ready());
+    if (resume) { ops_enters++; step('E'); return ops_enter_error; }
+    ops_leaves++; step('L'); return ops_leave_error;
+}
 static struct accel_ops kms_ops = {.ctx = &ops_stops, .stop = ops_stop, .cpu_ready = ops_cpu_ready,
-    .capabilities = ops_caps, .sync = ops_sync, .dpms = ops_dpms_fn};
+    .capabilities = ops_caps, .sync = ops_sync, .dpms = ops_dpms_fn, .power = ops_power};
 static unsigned front_accesses;
 static int front_access(void *ctx, fbdev_native_map_fn map, void *map_ctx)
 {
@@ -143,6 +154,8 @@ static void kms_fixture(void)
     memset(&lease, 0, sizeof(lease)); publication = 0; have_lease = published = false;
     fail_step = handback_error = restore_error = 0; handback_cannot_reattach = false; front_accesses = 0;
     ops_stops = ops_dpms = handovers_run = handbacks_run = restores_run = dma_proofs = views_open = 0;
+    ops_leaves = ops_enters = 0; ops_leave_error = ops_enter_error = 0; kms_ops.power = ops_power;
+    memset(&kms_firmware, 0, sizeof(kms_firmware));
     steps[0] = 0;
     kms = NULL; kms_attached = kms_returned = kms_latched = false; kms_failures = kms_handovers = kms_handbacks = 0;
     aperture_phase = APERTURE_NONE; memset(&native_front, 0, sizeof(native_front));
@@ -250,6 +263,117 @@ int main(void)
     assert(!recover_mode(0x118, false) && !strcmp(steps, "R") && !kms_returned && !changing);
     assert(fbdev_get()->present && fbdev_get()->mode_id == 0x118 && fbdev_get()->phys == 0xE0000000u);
     puts("PASS P2 attach refusal undone, failed firmware restore continued by the next transaction");
+
+    /* ---- Continuation 20, item 1: the DOS full screen while attached ----
+     * The entry hands the scanout back inside the full-screen transaction
+     * (ops stop, withdraw, DMA proof) before the video BIOS runs the DOS
+     * mode; the return restores the firmware frame the hand-over replaced
+     * (not the module's front: its pitch and base differ) through the
+     * provider's aperture restore; the worker hands over again only after
+     * the desktop's first frame. */
+    kms_fixture();
+    assert(!display_kms_register(&provider)); display_watchdog_poll(); attached();
+    const struct fb_device firmware_frame = kms_firmware;
+    assert(firmware_frame.phys == 0xE0000000u && firmware_frame.pitch != fbdev_get()->pitch);
+    steps[0] = 0;
+    assert(!display_fullscreen_begin(0x13));
+    assert(!strcmp(steps, "sBwq") && suspended && fullscreen_display && !fullscreen_native);
+    assert(!display_kms_attached() && kms_returned && !fbdev_native_attached() && !fbdev_get()->present);
+    assert(!switches && !restores_run);                       /* the DOS mode is the BIOS's, not a desktop switch */
+    display_watchdog_poll(); assert(handovers_run == 1);      /* never during the DOS session */
+    assert(!display_fullscreen_end());
+    assert(!strcmp(steps, "sBwqR") && restores_run == 1 && !switches && !suspended && !kms_returned);
+    assert(fbdev_get()->present && fbdev_get()->phys == firmware_frame.phys && fbdev_get()->pitch == firmware_frame.pitch);
+    assert(aperture_phase == APERTURE_NONE && awaiting_frame && !views_open);
+    assert(!strcmp(resources[fbdev_get()->handle].owner, "fbdev"));
+    display_watchdog_poll(); assert(handovers_run == 1);      /* waits for the desktop's frame */
+    display_frame_complete(fbdev_get()->generation, true);
+    steps[0] = 0; display_watchdog_poll();
+    assert(handovers_run == 2 && !strcmp(steps, "HmA")); attached();
+    puts("PASS C20 DOS full screen while attached: hand-back before the BIOS DOS mode, return through the provider's restore of the firmware frame, hand-over again after the desktop's frame");
+
+    /* A refused hand-back at DOS entry: the provider re-attaches, no video
+     * BIOS call runs, the grant is resumed and the VM stays windowed. */
+    kms_fixture();
+    assert(!display_kms_register(&provider)); display_watchdog_poll(); attached();
+    handback_error = -EBUSY; steps[0] = 0;
+    assert(display_fullscreen_begin(0x13) == -EBUSY);       /* transient: the parked VM retries */
+    assert(!strcmp(steps, "sBm") && !suspended && !fullscreen_display && !switches);
+    attached();
+    handback_error = -EIO; steps[0] = 0;
+    assert(display_fullscreen_begin(0x13) == DISPLAY_FULLSCREEN_WINDOWED && fullscreen_refusal == -EIO);
+    assert(!strcmp(steps, "sBm") && !suspended && !fullscreen_display && !switches);
+    attached();
+    handback_error = 0;
+    puts("PASS C20 refused hand-back at DOS entry: re-attached, no BIOS call; busy is retried, a module error continues windowed");
+
+    /* A failed provider restore at the DOS return: the fallback mode set
+     * continues the returned change through the provider's restore. */
+    kms_fixture();
+    assert(!display_kms_register(&provider)); display_watchdog_poll(); attached();
+    assert(!display_fullscreen_begin(0x13));
+    restore_error = -EIO; steps[0] = 0;
+    assert(display_fullscreen_end() == -EIO && kms_returned && !fbdev_get()->present);
+    assert(!strcmp(steps, "RR") && switches == 1 && called[0] == 0x118);
+    restore_error = 0; steps[0] = 0;
+    assert(!recover_mode(0x118, false) && !strcmp(steps, "R") && !kms_returned && fbdev_get()->present);
+    assert(fbdev_get()->phys == firmware_frame.phys && aperture_phase == APERTURE_NONE);
+    puts("PASS C20 failed restore at the DOS return: fallback through the provider, then the recovery ladder");
+
+    /* ---- Continuation 20, item 1: the kept power path while attached ----
+     * Decision 3 (follow Linux: radeon_suspend_kms/resume_kms with
+     * drm_fb_helper_set_suspend; ATI KMS LeaveVT/EnterVT): the module's
+     * power path alone, no firmware state save or restore beside it, the
+     * scanout kept attached across the cycle. */
+    kms_fixture();
+    assert(!display_kms_register(&provider)); display_watchdog_poll(); attached();
+    unsigned frame_generation = fbdev_get()->generation;
+    steps[0] = 0;
+    assert(!display_power_suspend());
+    assert(!strcmp(steps, "L") && ops_leaves == 1 && !power_state_saves && suspended && changing && switching);
+    assert(display_kms_attached() && fbdev_native_attached() && !fbdev_firmware_ready());
+    assert(display_set(&desktop, 0x111) == -EBUSY && !switches);       /* no mode change in the cycle */
+    display_watchdog_poll(); assert(handovers_run == 1 && handbacks_run == 0);
+    assert(!display_power_resume());
+    assert(!strcmp(steps, "LE") && ops_enters == 1 && !power_state_restores && !suspended && !switches);
+    attached();
+    assert(fbdev_get()->generation == frame_generation && !handbacks_run && !restores_run);
+    puts("PASS C20 kept power path while attached: module LeaveVT/EnterVT only, no firmware state save/restore, scanout and generation kept");
+
+    /* The module refuses the suspend: the suspend aborts (no firmware stop
+     * path beside a live module), the grant resumes, nothing handed back. */
+    kms_fixture();
+    assert(!display_kms_register(&provider)); display_watchdog_poll(); attached();
+    ops_leave_error = -EBUSY; steps[0] = 0;
+    assert(display_power_suspend() == -EBUSY);
+    assert(!strcmp(steps, "L") && !suspended && !power_state_saves && !switches && !handbacks_run);
+    attached();
+    ops_leave_error = -EIO;
+    assert(display_power_suspend() == -EIO && !suspended && !power_display_saved);
+    attached();
+    /* The module's own error is the suspend's (Linux returns the driver's
+     * pm callback error); never the firmware stop path's refusal. */
+    ops_leave_error = -EOPNOTSUPP; steps[0] = 0;
+    assert(display_power_suspend() == -EOPNOTSUPP && !strcmp(steps, "L") && !suspended && !switches);
+    attached();
+    /* An accelerator without a power path cannot keep the module: refused. */
+    ops_leave_error = 0; kms_ops.power = NULL;
+    assert(display_power_suspend() == -EBUSY && !suspended && !power_state_saves && !handbacks_run);
+    attached();
+    kms_ops.power = ops_power;
+    puts("PASS C20 refused module suspend aborts the suspend: no firmware save, no hand-back, grant resumed");
+
+    /* EnterVT fails on resume: the accelerator is dropped and the recovery
+     * of the mode hands the scanout back to the firmware frame. */
+    kms_fixture();
+    assert(!display_kms_register(&provider)); display_watchdog_poll(); attached();
+    assert(!display_power_suspend());
+    ops_enter_error = -EIO; steps[0] = 0;
+    assert(!display_power_resume());
+    assert(!strcmp(steps, "EBwqR") && !acceleration && !display_kms_attached() && !kms_returned);
+    assert(switches == 1 && called[0] == 0x118 && !power_state_restores && !suspended);
+    assert(fbdev_get()->present && fbdev_get()->phys == firmware_frame.phys && aperture_phase == APERTURE_NONE);
+    puts("PASS C20 failed module resume: accelerator dropped, scanout handed back through the recovery ladder");
 
     free(front_vram); free(aperture); free(window); free(firmware_window);
     puts("display KMS scanout host tests: PASS");
