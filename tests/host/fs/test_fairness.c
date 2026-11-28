@@ -3,9 +3,11 @@
  * SPDX-License-Identifier: GPL-2.0-only */
 #define main f182_fixture_main
 #define __wrap_cache_write f182_cache_write
+#define __wrap_cache_write_metadata f182_cache_write_metadata
 #include "test_writeback.c"
 #undef main
 #undef __wrap_cache_write
+#undef __wrap_cache_write_metadata
 #include <fcntl.h>
 #include <unistd.h>
 void f183_usb_source_open(void) __attribute__((weak));
@@ -72,6 +74,15 @@ int __wrap_cache_write(struct block_cache *c,struct blkdev *d,uint64_t lba,const
     if (!e && model_trial && !model_servicing && c==&model_trial->cache && c->dirty_bytes>=65536)
         CHECK(!cache_barrier(c,d));
     model_arrivals(); return e;
+}
+/* fx-dosclose round 3: FAT metadata written outside a transaction now uses
+ * cache_write_metadata (stage 0 = cache_write): the same replay charges. */
+int __wrap_cache_write_metadata(struct block_cache *c,struct blkdev *d,uint64_t lba,const void *data,unsigned stage) {
+    int e=f182_cache_write_metadata(c,d,lba,data,stage);
+    if (!e && !stage && model_trial && !model_servicing && c==&model_trial->cache && c->dirty_bytes>=65536)
+        CHECK(!cache_barrier(c,d));
+    if (!stage) model_arrivals();
+    return e;
 }
 void fs_host_service(void) { model_arrivals(); }
 uint32_t fs_host_clock_ms(void) {

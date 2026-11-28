@@ -14,7 +14,7 @@
    "expected": {
     "evidence_kind": "acceptance"
    },
-   "note": "Candidate only (fx-dosclose round 2). The lead runs this separate suite. The runner arms a blkdebug write fault (scripts/test/fault_arm.py: QMP blockdev-add + blockdev-reopen) on the first data sector of F00000.TXT of the generated USB stick when the DOS Box's vm-create line appears, so the boot and the mount write nothing that fails. TYPE CON >> E:\\F00000.TXT keeps the file open (FreeCOM cmd/type.c writes each line to handle 1): the appended line reaches VCACHE, the lazy writer records the hard error in FAT[1], retries and abandons the sector, then Ctrl+Z ends TYPE and COMMAND's close of the redirection (2F/1106h) reports one write fault (59h=29, INT 24h Fail only). Delete and rename on the same stick then succeed. Unverified on QEMU: the DOS Box E: write policy for a present stick and the FreeCOM INT 24h prompt key; adjust the steps on the first run.",
+   "note": "Candidate only (fx-dosclose rounds 2-3). The lead runs this separate suite. The runner arms a blkdebug write fault (scripts/test/fault_arm.py: QMP blockdev-add + blockdev-reopen) on the first data sector of F00000.TXT of the generated USB stick when the DOS Box's vm-create line appears, so the boot and the mount write nothing that fails. TYPE CON >> E:\\F00000.TXT keeps the file open (FreeCOM cmd/type.c writes each line to handle 1): the appended line reaches VCACHE, the lazy writer records the hard error in FAT[1], retries and abandons the sector (file data: resident=0), then Ctrl+Z ends TYPE and COMMAND's close of the redirection (2F/1106h) reports one write fault (59h=29, INT 24h AH=09h: write, Fail allowed, Retry and Ignore not). COMMAND's handler shows '(A)bort, (F)ail?' (FreeCOM criter/criter.asm, strings/DEFAULT.err KEYS_ABORT aA, KEYS_FAIL fF) or 'Abort, Fail?' (MS-DOS); the answer step accepts either outcome (round 3). E: in the DOS Box is the first removable native drive, mapped writable for a non-guest user (src/kernel/vm/dos_file_vm.c dos_e_drive + dfv2_ifs_map_host; src/kernel/fs/security_policy.c POLICY_REMOVABLE). Delete, rename and a new file on the same stick then succeed.",
    "fixtures": [
     {
      "generator": "mkfs.fat",
@@ -130,15 +130,15 @@
      "name": "recorded",
      "check": "dosclose",
      "timeout": 120,
-     "wait": "^\\[storage\\] write fault drive=[A-Z] disk=\\d+ faults=1 lost=0 hard_error=recorded scope=sector fallback=retry$",
+     "wait": "^\\[storage\\] write fault drive=[A-Z] disk=\\d+ faults=1 lost=0 hard_error=recorded scope=sector fallback=retry resident=0$",
      "note": "first failure: FAT[1] hard-error bit durable before any retry"
     },
     {
      "name": "lost",
      "check": "dosclose",
      "timeout": 180,
-     "wait": "^\\[storage\\] write fault drive=[A-Z] disk=\\d+ faults=\\d+ lost=1 hard_error=recorded scope=sector fallback=lost$",
-     "note": "the sector is abandoned after its last attempt (cache.c CACHE_WRITE_ATTEMPTS)"
+     "wait": "^\\[storage\\] write fault drive=[A-Z] disk=\\d+ faults=\\d+ lost=1 hard_error=recorded scope=sector fallback=lost resident=0$",
+     "note": "the sector is abandoned after its last attempt (cache.c CACHE_WRITE_ATTEMPTS = libata ATA_EH_DEV_TRIES); file data is not kept resident (resident=0)"
     },
     {
      "name": "close",
@@ -164,17 +164,92 @@
      "note": "one write fault (29) reported to the owner, handle already retired"
     },
     {
-     "name": "fail-key",
+     "name": "answer",
      "check": "dosclose",
      "actions": [
       {
        "keys": "f"
       },
       {
+       "sleep": 1
+      },
+      {
+       "keys": "a"
+      },
+      {
+       "sleep": 1
+      },
+      {
+       "keys": "esc"
+      },
+      {
        "sleep": 2
       }
      ],
-     "note": "Fail at COMMAND's critical-error prompt (Retry is not offered: AH=09h)"
+     "note": "round 3: either answer. F is Fail where the prompt offers it (FreeCOM '(A)bort, (F)ail?', MS-DOS 'Abort, Fail?' for AH=09h). If F was not taken (invalid keys only ring and re-read, criter.asm ?inputError), A answers Abort. If F was taken, A lands on COMMAND's line and Esc clears it (FreeCOM lib/cmdinput.c KEY_ESC, DOS 0Ah buffered input); Esc at the prompt is an invalid key."
+    },
+    {
+     "name": "aborted",
+     "check": "abort-path",
+     "required": false,
+     "timeout": 20,
+     "wait": "^\\[dosvm\\] lifecycle stage=cleanup vm=\\d+ generation=\\d+ result=-?\\d+ ",
+     "note": "evidence only: Abort ended the DOS Box. The FreeDOS kernel terminates even a self-parented process on Abort (kernel entry.asm CritErrAbort, 4C00h); return_user keeps a self-parented PSP's memory and files and resumes at its INT 22h address (kernel task.c), so the shell normally returns to its prompt and this optional step fails harmlessly"
+    },
+    {
+     "name": "re-run",
+     "check": "abort-path",
+     "requires": [
+      "aborted"
+     ],
+     "actions": [
+      {
+       "keys": "meta_l+r"
+      }
+     ],
+     "screen_settle": {
+      "changed": true,
+      "stable": 1.5,
+      "timeout": 30,
+      "small_px": 16384
+     },
+     "note": "Abort path only: Win+R opens Run"
+    },
+    {
+     "name": "re-type",
+     "check": "abort-path",
+     "requires": [
+      "aborted"
+     ],
+     "actions": [
+      {
+       "text": "dosbox --name=DosClose2"
+      },
+      {
+       "keys": "ret"
+      }
+     ]
+    },
+    {
+     "name": "re-vm",
+     "check": "abort-path",
+     "requires": [
+      "aborted"
+     ],
+     "timeout": 240,
+     "wait": "^\\[launch-stage\\] name=dosbox pid=(?P<dos_pid2>\\d+) stage=vm-create window=DosClose2$",
+     "note": "a second DOS Box on the same stick (the armed fault stays; this line does not match the arm marker)"
+    },
+    {
+     "name": "re-focus",
+     "check": "abort-path",
+     "requires": [
+      "aborted"
+     ],
+     "since": "boot",
+     "timeout": 60,
+     "settle": 5,
+     "wait": "^\\[user \\d+\\] \\[desktop\\] focus pid=<<dos_pid2>> window=\\d+ "
     },
     {
      "name": "mutate",
@@ -226,7 +301,8 @@
      "name": "dos-cleanup",
      "check": "dosclose",
      "timeout": 120,
-     "wait": "^\\[dosvm\\] lifecycle stage=cleanup vm=\\d+ generation=\\d+ result=0 "
+     "wait": "^\\[dosvm\\] lifecycle stage=cleanup vm=\\d+ generation=\\d+ result=0 ",
+     "note": "from the cursor after EXIT: the DOS Box that ran the mutations was alive until EXIT (a box that ended earlier left its cleanup line before the cursor)"
     },
     {
      "name": "desktop",
@@ -255,7 +331,7 @@
     {
      "name": "no-mutation-fault",
      "check": "dosclose",
-     "from": "fail-key",
+     "from": "answer",
      "to": "desktop",
      "pattern": "^\\[dosvm\\] ifs-fail fn=11(?:11|13|16|17) ",
      "max": 0
@@ -263,7 +339,7 @@
     {
      "name": "no-revocation",
      "check": "dosclose",
-     "from": "boot",
+     "from": "start",
      "to": "desktop",
      "pattern": "^\\[storage\\] readonly reason=(?:write_error|device_quarantined) ",
      "max": 0

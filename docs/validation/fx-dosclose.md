@@ -198,3 +198,76 @@ failed once with the host at load 18-19 from other lanes; under that load the
 round 1 sources measured 997 µs and 1248 µs, this tree 926 µs and 1190 µs; at
 load 10.8 this tree passed with 716 µs (round 1 record: 684 µs). Exact commands
 and logs: `build/codex/dosclose-report.md`, Round 2.
+
+## Round 3: retry policy, lost metadata, QEMU case
+
+Lead decisions of 2026-11-28 11:45 (directive, round 3). Implementation
+2026-11-28 (workstation `date` checked). Rules:
+[Round 3: retry policy and lost metadata](../design/fat-metadata-write-behind.md#round-3-retry-policy-and-lost-metadata-fx-dosclose-round-3).
+
+### Sources (round 3)
+
+- Linux v6.12 (`https://raw.githubusercontent.com/gregkh/linux/v6.12/<path>`,
+  read 2026-11-28): `include/linux/libata.h` (`ATA_EH_DEV_TRIES = 3`),
+  `drivers/ata/libata-eh.c` (`ata_eh_recover`, `ata_eh_handle_dev_fail`,
+  `ata_eh_worth_retry`, `ata_eh_analyze_tf`, `ata_eh_qc_complete`,
+  `ata_eh_qc_retry`, `ata_eh_finish`), `drivers/scsi/sd.h`
+  (`SD_MAX_RETRIES 5`), `drivers/scsi/sd.c` (`cmd->allowed =
+  sdkp->max_retries`), `drivers/scsi/scsi_error.c`
+  (`scsi_cmd_retry_allowed`, `scsi_check_sense` `MEDIUM_ERROR`). Design
+  table LX1-LX6.
+- FreeCOM (the CiukiDOS shell base, unpatched here: `third_party/freedos/
+  unified/ciuki/patches` touches neither file): `criter/criter.asm` (the
+  prompt lists Abort and only the allowed actions, `??allowFail` from AH bit
+  3; a key that is not offered rings and is read again, `?inputError`),
+  `strings/DEFAULT.err` (`(A)bort`, `(F)ail`, `KEYS_ABORT: aA`,
+  `KEYS_FAIL: fF`), `lib/cmdinput.c` `KEY_ESC` (clears the command line).
+- FreeDOS kernel (`third_party/freedos/kernel-master`): `kernel/entry.asm`
+  `CritErr10`-`CritErrAbort` (a disallowed Retry or Ignore becomes Fail, a
+  disallowed Fail becomes Abort; Abort terminates the current process with
+  4C00h, the self-parented check is disabled as in MS-DOS),
+  `kernel/task.c` `return_user` (a self-parented PSP keeps its memory and
+  files and resumes at its own INT 22h address).
+
+### DOS Box E: on the USB stick (code reading)
+
+`src/kernel/vm/dos_file_vm.c` `unified_mount_view` maps guest E: (guest 4) to
+`dos_e_drive`: the first native drive D:-Z: with `VFS_DRIVE_REMOVABLE` (else a
+mounted optical drive). For a user DOS Box (not the system identity) the map
+is `dfv2_ifs_map_host` with the user's gate, whose read-only flag is
+`!t->subject || fat->readonly || (ro volume && !writable)`
+(`dos_unified_ifs.c` 65-76). Mutations then pass the native policy:
+`security_policy.c` gives a removable volume's tree `POLICY_REMOVABLE`, which
+allows changes for every non-guest subject (only the volume root itself
+cannot be removed or renamed). Result: **E: is writable** in the case's DOS Box
+when the stick is the first removable drive, it mounted writable
+(`[storage] removable drive=X mode=rw`, the case's optional `stick` step) and
+the session user is not Guest; read-only when the user is Guest, when the FAT
+volume mounted read-only, or in a conformance-media VM (E: is then the fixed
+D48 provider, mapped read-only).
+
+### Host evidence (round 3)
+
+"Before" = the scenario compiled against HEAD `43c3373a7` (round 2) sources
+exported read-only (old API only, `build/codex/dosclose3-r3-probe.c`).
+
+| Test | Before (round 2 sources) | After |
+| --- | --- | --- |
+| Directory sector given up (3 attempts per phase), then 3x the cache's slot count of reads of other sectors, FAT16/FAT32 | FAIL: the directory sector is re-read from disk (old image) and `stat` of the new file returns -2 | PASS: the session's image is served, the entry stays visible, volume writable |
+| `test_vcache` round 3 `fault_metadata_resident` (FAT16/32) | new API | PASS: dir sector `resident=1` survives pressure, disk keeps the old bytes, a lost file-data sector is not kept (re-read = disk bytes, owner told -5 once), a later successful directory write ends the residency, next start ScanDisk Thorough |
+| `test_vcache` round 3 `lost_bound` (FAT16/32, 256 KiB cache: bound 43) | new API | PASS: 43 resident sectors survive pressure, a clean unmount releases them, the 44th loss is sticky (`overflow`, read-only revocation), `cache_invalidate` releases them |
+| `tests/host/test_runner_fault_arm.py` | case refused by the runner (`assertions no-revocation: from names a step`) | PASS (14 tests): the case validates as a whole, answer keys f/a/esc, abort path requires `aborted`, waits match the kernel's `resident=` format |
+
+Gate counts (unchanged from round 2):
+
+| Gate | Round 2 | Round 3 |
+| --- | --- | --- |
+| STORAGE NAMESPACE checks | 2169 | 2169 |
+| STORAGE checks | 5107 | 5107 |
+| LOG RECOVERY checks | 11200 | 11200 |
+| POWER CUT checks | 4941814 | 4941814 |
+| storage-transition PASS lines | 120 | 120 |
+| VCACHE cuts FAT12/16/32 (both policies) | 264/176/184 | 264/176/184 |
+| Cuts during the hard-error mark FAT16/FAT32 | 16/16 | 16/16 |
+| `writeback` CPU audit mean/max µs | 716/4242 | 679/3664 |
+| filesystem groups (`host_fs_tests.sh`) | n/a | 95/95 |
