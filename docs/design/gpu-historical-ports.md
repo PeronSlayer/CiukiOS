@@ -546,7 +546,7 @@ definitions, not the SiS300 grammar.
 | NV03 Riva 128 | Rounds 14-15: whole Utah-GLX driver, Mesa 3.2 core and server GLX layer as one module built for the host, the native SDK and PE (pinned X11 client headers, committed generated decoder); capture transport, D5 verifier/executor and the retained 3D session (depth 15, copied streams, durable marker, VRAM claim, revoke, idle proof, 2D hand-back through the upstream `RivaResetGraphics`) in RIVA128.CKM on the production owner; chip model to a rendered triangle on the owner's own VRAM partition (see "Round 15") | opengl32/WGL family registration (a `cm_driver` for private DRM id 16 whose context is the Utah module's GLX path), the embedding server's XFree86 3.3 record layouts, exact-chip evidence (Round 16 records the frontend) |
 | Trident | Original Mesa release, historical DRM skeleton and whole DDX/server source; all five client units and matching core link; the same complete DRI host provider, actual 28-import DMA/SAREA device adapter and guarded native teardown as ViRGE; original HIDE_X_CONTEXT swaps and three setup OOM rollbacks; complete original DRI DDX host/target-object binding with immutable version/exact register descriptors, native deferred loader startup, all fifteen setup OOM paths and retained DDX visual/info lifetime; i1/XP application colour triangles/quads; bounded Mesa CPU fallback for primitive/state/texture/depth paths; independent kernel decoder of both copied colour grammars with owned-surface/clip/vertex checks; copied submission and ordered colour execution on the existing shared DMA core, real context/file checks, bounded drain/deadline, retained write/revoke/idle failures and host pixel model; authenticated native client/file teardown, contextless alias/grant reclaim, native generation reuse and stable per-file destructor proofs; scoped ordinary cleanup and drawable/fullscreen refusal propagation | Hardware texture/depth, other Blade encodings, target/WGL packaging, production DDX and physical BO/MMIO/registry owner binding, full verifier/owner/revoke/hang integration and exact-chip evidence |
 | i740 | Primary Intel/DRI/XFree86/Utah search; Mesa inventories; cached Intel 290617-003 API/performance manual inspected | No open GL renderer located; no source hash or first 3D triangle can be claimed |
-| SiS 315/330 | Primary DRI/Utah/DDX search and existing SiS DDX bytes | Preliminary DDX infrastructure only; no open `sis315` GL renderer located |
+| SiS 315/330 | Primary DRI/Utah/DDX search and existing SiS DDX bytes; round 17 widened search (XGI DDX/DRM, DirectFB `sis315`, Linux DRM/fbdev, Mesa history, vendor/forum records) | No public source or document defines the 315/330 3D command grammar; renderer, verifier and owner not written (Round 17) |
 
 Source recovery, compilation, verified model rendering, kernel-owner wiring,
 target-module/ABI checks and real-board qualification are separate gates.
@@ -3038,3 +3038,66 @@ library and exchange adapter, both targets build), host tests. Open: `cm_driver`
 opengl32 (the context is the Utah GLX path, which needs the decision-2 records or a module-private server
 context); decision 2; the i740 and SiS 315/330 renderers; Trident XP; the ViRGE/Trident runtime
 integration; exact-chip evidence.
+
+## Round 17: SiS 315/330 re-search (fx-sis315, 2026-11-28)
+
+The owner decision of 2026-11-26 allows completing a renderer inside Mesa 6.5.3 where no complete historical
+source exists, but only "from the documented command grammar". This round re-searched wider for such a grammar.
+Result: **none is public**. No renderer, verifier or owner was written, because every one of them would have
+to invent the hardware's command words, and a verifier of invented words would certify nothing. The lane is not
+complete; the missing inputs are listed under "Exact-chip items" (and in `config/hardware-support.json`,
+`display.sis.315` notes, generated from `scripts/hwledger.py`).
+
+### Sources inspected (all fetched 2026-11-28)
+
+| Source | What it contains for 315/330 | 3D grammar? |
+| --- | --- | --- |
+| Retained `xf86-video-sis-0.12.0` `src/sis.h:195` | `#undef SIS315DRI /* define this if dri is adapted for 315/330 series */`: the DDX's own switch for 315 DRI is off | no |
+| Same, `src/sis_dri.c:88-104,335-340,439-446,520-530,609-620,699-745` and `src/sis_dri.h:54-110` | Client name `sis315`, idle poll of `Q_STATUS` (0x85CC) bit 15, default AGP 1X, a 2 MB AGP vertex buffer (`AGPVtxBufOffset/Size`), shared queue write pointer and queue offset in the SAREA; the 315 swap-context hook is a literal `/* ? */` | no (plumbing sizes only) |
+| Same, `src/sis310_accel.h` | 2D queue framing, `A3D_FUNCTION` 0x08 as "3D command ?", `A_3DFULLSCENE` 0x00180000 blend flag, queue status bits ("3D engine idle", "3D queue empty") | no |
+| Mesa 6.5.3 archive (`MesaLib-6.5.3.tar.gz`, hash pinned by the host suite) `src/mesa/drivers/dri/sis/` | SiS 6326 and 300-series client (`sis_reg.h`, `sis6326_reg.h`); `sis_screen.c` reads `deviceID` and has no 315 branch | no |
+| Mesa git history, `gitlab.freedesktop.org/mesa/mesa`, commit list for `src/mesa/drivers/dri/{xgi,sis315,xgixp,sis/sis315}` over all refs | empty for the first three names; the `sis` directory ends with e4344161 "dri: Remove all DRI1 drivers" (2011-08-26) | no |
+| Eric Anholt's SiS Mesa DRI rewrite, `people.freebsd.org/~anholt/dri/files/sis-9.diff` (SHA-256 `c6d9ae4b614a0d4d1d00f3b20f2ce113ac5eb71cbea5b018f78d50cd8b4c6323`, 474524 bytes) | 300-series; no 315/0x6325/Xabre device handling (the single textual `315` is a diff hunk header) | no |
+| Linux DRM `sis` ([commit 7981bf7d494a](https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/commit/?id=7981bf7d494a6c4d45e22c54b0da887e5a67e705), Hellstrom/Airlie 2006, "SiS 315 Awareness") and retained v6.1.100 `sis_drv.c/sis_mm.c` | PCI id table entry, `SIS_CHIP_315` memory-manager awareness (framebuffer/AGP allocation); no command submission | no |
+| Linux fbdev `sisfb` v6.12 (already in `import.json`) | modes, 2D accel, queue setup | no |
+| DirectFB `gfxdrivers/sis315` at `cd30bf919f1f3823fe97c85c238f9bbace7ef8e2` (`sis315_regs.h` SHA-256 `9633cbb7fa5bfe8e96ef375c0ae8a42b3df417a492a4a5e33fc7d02ad834b3d6`, `sis315.c` `774e056e...`, `sis315_accel.c` `b3983cc4...`) | 2D only: fill/draw rectangle, draw line, blit, stretch blit, colour keys; the `3D_FUNCTION` and `CLEAR_Z_BUFFER` command numbers appear only as enum names; `DFXL_FILLTRIANGLE` is explicitly not accelerated | no |
+| X.Org [`xf86-video-xgi`](https://gitlab.freedesktop.org/xorg/driver/xf86-video-xgi) and [`xf86-video-xgixp`](https://gitlab.freedesktop.org/xorg/driver/xf86-video-xgixp) trees (`src/xgi_dri.h`) | Volari V3/V5/V8 (XG40, derived from the 315 engine) DRI record: SAREA with AGP command and vertex buffer offsets, client name `xgi`; no Mesa client in the trees | no |
+| libdrm `linux-core/xgi_*.c` (2007 history of `mesa/drm`; XP10/XG47 "Volari 8300" only) | Different chip family; the DRM forwards a user-built command list | no, other chip |
+| [freedesktop bug 2761](https://bugs.freedesktop.org/show_bug.cgi?id=2761) (XGI source release) | attachments: Z7 DDX source and patches only | no |
+| Ian Romanick, xorg list 2008-04-11 | confirms `xf86-video-xgi` is a hacked `xf86-video-sis`; the XG40 has no open 3D client | no |
+| [DRI SiS wiki](https://wiki.freedesktop.org/dri/SiS/), DDX author's [document](https://www.x.org/releases/current/doc/SiS.txt) | 300 series only; 315/Xabre/Volari unsupported | no |
+| Launchpad linuxmint #301958 comment 19 (2009-04-01), Debian bug 347448 | a SiS-written closed 3D driver that does not use `__driDriverExtensions`; no source released | binary only, not available |
+| Utah-GLX FAQ/inventory (round 14 snapshot), Debian cvs-20010702 `servGL/hwglx` | `sis6326` only | no |
+
+Other searched, found empty: manufacturer register references (SiS posted chipset datasheets for the 530/620/630
+and the 300 series at vgamuseum/dosdays; none for the 315/330 3D engine), archive.org copies of vendor SDKs, BSD
+drivers (they ship the 300-series DRM and the same DDX), DirectFB 3D, Haiku.
+
+### Findings
+
+1. The 315/330/340 and Volari XG40 3D engine shares the 2D command queue with the 2D engine
+   (`sis310_accel.h`, `sis_dri.c`), has a separate 3D idle/queue status, and takes vertices from an AGP buffer. That is
+   the extent of the public record.
+2. Every open source touching the engine is 2D or plumbing. The renderer, if one was ever written, is the
+   closed SiS client; the DDX keeps its DRI switch off.
+3. The SiS 300 grammar (Mesa `sis_reg.h`, already used by `sis3d.c` through registers 0x8A20 and up) is a
+   different engine. The existing design rule (a verifier needs the missing exact command definitions, not the
+   SiS300 grammar) stands. Substituting it would, on a 315, send undefined words to a shared queue that also
+   drives the 2D engine and the framebuffer scan-out.
+4. No change to the kernel module, Mesa or WGL is therefore made. The 315/330 descriptor stays software GL;
+   `attempt_3d_mask` stays 0.
+
+### Exact-chip items (hardware-support ledger, `display.sis.315`)
+
+(1) the 3D command words and their framing in the queue; (2) the vertex layout and AGP vertex-buffer protocol;
+(3) the 3D state, texture and Z register map; (4) the 3D idle/reset sequence and its effects on the 2D engine
+and the shared write pointer; (5) whether Xabre shares the 315 grammar; (6) 3D pixel formats. Documents only the
+owner could provide: a SiS 315/330 3D programming guide, the SiS-written `sis315` client with its DRM, XGI Volari
+XG40 documentation, or a 315/330 board for hardware probing (a probing campaign is a separate directive).
+
+### Evidence
+
+`tests/host/test_gpuhist.py::test_sis315_no_public_3d_grammar` pins the offline-checkable facts (the DDX switch is
+off, the retained queue/3D flags, the Mesa 6.5.3 archive has no 315/XGI directory and no 315 branch in its SiS
+client, the SiS descriptor stays software). The online findings above are dated and hashed where a file was
+saved; they are not re-run by the suite.

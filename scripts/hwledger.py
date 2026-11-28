@@ -480,12 +480,20 @@ FAMILIES = [
       upstream="M7 sis/, Linux v6.1.100 drivers/gpu/drm/sis"),
     F("display.sis.315", "display", "SiS 315 / 330 / 650 / 661 / 740 / 741 / 760 family", "sis315",
       gpu("partial", "native 2D, separate descriptor",
-          "absent", "Mesa sis is not sis315; no complete Mesa/DRM pair; source-archaeology lane",
+          "absent", "R3D_NOT_IMPLEMENTED; Mesa sis is not sis315; no public source or document defines the 315/330 3D command grammar (docs/design/gpu-historical-ports.md Round 17: fx-sis315 research); software GL kept",
           "absent", D3D_NONE),
       source=T(V + "sis/register.c", "matches315"),
       ids=[I("1039", "0310", "SiS 315H"), I("1039", "0315", "SiS 315"), I("1039", "0325", "SiS 315PRO"),
            I("1039", "5315", "SiS 550"), I("1039", "6325", "SiS 650/651/661/740/741/760"), I("1039", "0330", "SiS 330 (Xabre)"),
-           I("1039", "6330", "SiS 661/741/760 (Mirage)")]),
+           I("1039", "6330", "SiS 661/741/760 (Mirage)")],
+      notes="Exact-chip items for the 315/330 3D engine, none defined by any public source (fx-sis315, docs/design/gpu-historical-ports.md "
+            "Round 17): (1) the 3D command words and their framing in the command queue (the open DDX only names the 2D command 0x08 "
+            "3D_FUNCTION and the 0x00180000 3D full-scene alpha flag); (2) the vertex layout and the AGP vertex-buffer protocol that "
+            "xf86-video-sis sizes at 2 MB for the never-published `sis315` client; (3) the 3D state, texture and Z-buffer register "
+            "map; (4) the 3D engine idle/reset sequence and its side effects on the 2D engine and on the shared queue write pointer; "
+            "(5) whether Xabre (SiS 330) shares the 315 grammar; (6) the pixel formats of the 3D engine. Documents only the owner can "
+            "provide: SiS 315/330 3D programming guide (SiS 'Series Programming Guide'), the SiS-written closed `sis315_dri` client "
+            "and matching DRM, or XGI Volari XG40 documentation, plus a 315/330 board for hardware probing."),
     F("display.via.unichrome", "display", "VIA/S3 UniChrome / UniChrome Pro", "unichrome",
       gpu("partial", "native 2D; no complete OpenChrome DDX",
           "partial", "complete Mesa 7.11.2 unichrome + verifier/PIO; AGP ring, IRQ/vblank, video DMA unported (docs/validation/fx-mesaunichrome.md)",

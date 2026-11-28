@@ -485,6 +485,45 @@ class HistoricalGPU(unittest.TestCase):
                     self.assertEqual(data, archive.extractfile(entry['path']).read())
         print('Original Mesa archive, complete exposed drivers, DRM Git blobs and snapshots PASS', flush=True)
 
+    def test_sis315_no_public_3d_grammar(self):
+        """fx-sis315 (docs/design/gpu-historical-ports.md Round 17).
+
+        Offline-checkable facts behind "no public source defines the SiS
+        315/330 3D command grammar": the DDX switch for 315 DRI is off, the
+        retained 2D/queue header only names a 3D function and flags, the
+        Mesa 6.5.3 SiS client has no 315/XGI code, and the CiukiOS 315
+        descriptor stays software (no 3D attempt, ledger absent).
+        """
+        sis = ROOT / 'third_party/xf86-video-sis-0.12.0/upstream/src'
+        header = (sis / 'sis.h').read_text(errors='replace')
+        self.assertRegex(header, r'(?m)^#undef SIS315DRI\b')
+        self.assertNotRegex(header, r'(?m)^#define SIS315DRI\b')
+        dri = (sis / 'sis_dri.c').read_text(errors='replace')
+        self.assertIn('static char SISClientDriverNameSiS315[] = "sis315"', dri)
+        self.assertIn('static char SISClientDriverNameXGI[]    = "xgi"', dri)
+        accel = (sis / 'sis310_accel.h').read_text(errors='replace')
+        self.assertIn('A3D_FUNCTION', accel)
+        self.assertIn('A_3DFULLSCENE', accel)
+        # Only a flag and a command number are named: no vertex, texture or
+        # 3D register definition exists in the 315 header.
+        self.assertIsNone(re.search(r'(?im)^#define\s+\w*(VERTEX|TEXTURE|ZBUF|TRIANGLE)\w*', accel))
+        with tarfile.open(MESA / 'MesaLib-6.5.3.tar.gz') as archive:
+            names = archive.getnames()
+            self.assertFalse(any('/drivers/dri/xgi' in name for name in names))
+            screen = archive.extractfile('Mesa-6.5.3/src/mesa/drivers/dri/sis/sis_screen.c').read().decode()
+            reg = archive.extractfile('Mesa-6.5.3/src/mesa/drivers/dri/sis/sis_reg.h').read().decode()
+        self.assertNotRegex(screen, r'0x0?(310|315|325|330|5315|6325|6330)\b')
+        self.assertNotRegex(screen, r'(?i)xabre|SIS315')
+        self.assertNotRegex(reg, r'(?i)xabre|\b315\b')
+        module = (ROOT / 'src/kernel/drivers/video/sis/module.c').read_text()
+        self.assertIn('.id = "sis315"', module)
+        self.assertRegex(module, r'\.id = "sis315".*\.attempt_3d_mask = 0\)', )
+        ledger = json.loads((ROOT / 'config/hardware-support.json').read_text())
+        family = next(f for f in ledger['families'] if f['id'] == 'display.sis.315')
+        self.assertEqual(family['functions']['opengl']['tier'], 'absent')
+        for item in ('3D command words', 'vertex layout', 'idle/reset sequence', 'Xabre'):
+            self.assertIn(item, family['notes'])
+
     def test_utah_glx_sources(self):
         manifest = json.loads((UTAH / 'UPSTREAM.json').read_text())
         for line in (UTAH / 'SHA256SUMS').read_text().splitlines():
