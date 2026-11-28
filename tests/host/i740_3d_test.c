@@ -470,6 +470,99 @@ static void test_model(void)
     printf("i740 model: feature scene %u dwords, %u fragments, %u instructions\n", n, m.pixels, m.instructions);
 }
 
+/* ---- fx-i740 round 5: the model's LOD and fill rules from Intel's driver ----
+ * A 16x16 RGB565 texture with five solid levels (16, 8, 4, 2, 1 texels: red, green,
+ * blue, white, yellow), drawn as axis-aligned squares whose size fixes the LOD:
+ * 16/size texels per pixel. Register 0x13 is the bias (0x78 nearest mip, 0x70 linear
+ * mip, as Intel's OpenGL layer writes them); the D3D HAL's 16 (bias - 1) maps 0x70 to
+ * Direct3D's bias 0. */
+static const uint16_t level_colour[5] = {0xf800, 0x07e0, 0x001f, 0xffff, 0xffe0};
+static uint16_t lod_square(float size, unsigned minf, unsigned mipmode, unsigned bias, float u0)
+{
+    static uint32_t frame[512];
+    uint32_t bus[5], at = 0;
+    struct i740_emit e;
+    struct i740_model m;
+    for (unsigned l = 0; l < 5; ++l) {
+        unsigned n = 16u >> l;
+        static uint16_t img[256];
+        for (unsigned i = 0; i < n * n; ++i) img[i] = level_colour[l];
+        bus[l] = TEXBUS + at;
+        i740_tex_store(I740_TF_RGB565, n, n, img, texmem + at);
+        at += i740_tex_level_bytes(16, 4, 4, l);
+    }
+    memset(local, 0, LOCAL);
+    i740_emit_init(&e, frame, 512);
+    i740_emit_colour(&e, layout.back, PITCH, H);
+    i740_emit_texture(&e, 5, I740_TF_RGB565, I740_TL_WIDE, 4, 4, bus);
+    i740_emit_reg(&e, I740_R_TEXTURE, 1);
+    i740_emit_reg(&e, I740_R_TEXBLEND, I740_TB_REPLACE);
+    i740_emit_reg(&e, I740_R_MINF, minf);
+    i740_emit_reg(&e, I740_R_MIPMODE, mipmode);
+    i740_emit_reg(&e, I740_R_MIPAUX, bias);
+    uint32_t *v = i740_emit_prim(&e, I740_KIND_TRIANGLES, 2);
+    float x0 = 100, y0 = 50, x1 = x0 + size, y1 = y0 + size;
+    i740_vertex(v + 0, x0, y0, 0, 1, 0xffffffffu, 0xff000000u, u0, 0);
+    i740_vertex(v + 8, x1, y0, 0, 1, 0xffffffffu, 0xff000000u, u0 + 1, 0);
+    i740_vertex(v + 16, x1, y1, 0, 1, 0xffffffffu, 0xff000000u, u0 + 1, 1);
+    i740_vertex(v + 24, x0, y0, 0, 1, 0xffffffffu, 0xff000000u, u0, 0);
+    i740_vertex(v + 32, x1, y1, 0, 1, 0xffffffffu, 0xff000000u, u0 + 1, 1);
+    i740_vertex(v + 40, x0, y1, 0, 1, 0xffffffffu, 0xff000000u, u0, 1);
+    /* the kernel verifier admits only the two values the renderer sends (0x70, 0x78);
+     * the other biases of the HAL's range exercise the model alone */
+    CHECK((verify(frame, e.n) == 0) == (bias == 0x70 || bias == 0x78));
+    model_init(&m, &bind, local, texmem);
+    CHECK(model_run(&m, frame, e.n) == 0 && m.violations == 0);
+    return px(layout.back, 100, 50);
+}
+static void test_model_lod_and_fill(void)
+{
+    /* nearest mip (minf 3, mip mode 4, bias 0x78): the nearest level, OpenGL's rule */
+    CHECK(lod_square(64, 3, 4, 0x78, 0) == level_colour[0]);    /* LOD -2: magnified, level 0 */
+    CHECK(lod_square(16, 3, 4, 0x78, 0) == level_colour[0]);    /* LOD 0 */
+    CHECK(lod_square(8, 3, 4, 0x78, 0) == level_colour[1]);     /* LOD 1 */
+    CHECK(lod_square(4, 3, 4, 0x78, 0) == level_colour[2]);     /* LOD 2 */
+    CHECK(lod_square(6.06f, 3, 4, 0x78, 0) == level_colour[1]); /* LOD 1.40: rounds down */
+    CHECK(lod_square(5.28f, 3, 4, 0x78, 0) == level_colour[2]); /* LOD 1.60: rounds up */
+    CHECK(lod_square(1, 3, 4, 0x78, 0) == level_colour[4]);     /* LOD 4: the last level */
+    /* register 0x13 as Direct3D's bias: 0x70 truncates (LOD 1.6 -> level 1), 0x00 is +1 level */
+    CHECK(lod_square(5.28f, 3, 4, 0x70, 0) == level_colour[1]);
+    CHECK(lod_square(8, 3, 4, 0x00, 0) == level_colour[2]);
+    CHECK(lod_square(4, 3, 4, 0x60, 0) == level_colour[1]);     /* -32: one level down */
+    /* linear mip (mip mode 0, bias 0x70): LOD 1.5 blends green and blue half and half */
+    uint16_t mix = lod_square(5.657f, 3, 0, 0x70, 0);
+    CHECK(((mix >> 5) & 63) >= 30 && ((mix >> 5) & 63) <= 33 && (mix & 31) >= 15 && (mix & 31) <= 16 && !(mix >> 11));
+    /* minification without mip levels (minf 1) stays on level 0 */
+    CHECK(lod_square(4, 1, 4, 0x78, 0) == level_colour[0]);
+    /* top-left rule: two triangles sharing the diagonal of a square cover its 64 pixels
+     * once each; the right column and bottom row (x = 108, y = 58) are outside */
+    {
+        static uint32_t frame[256];
+        struct i740_emit e;
+        struct i740_model m;
+        memset(local, 0, LOCAL);
+        i740_emit_init(&e, frame, 256);
+        i740_emit_colour(&e, layout.back, PITCH, H);
+        i740_emit_reg(&e, I740_R_BLEND, 1);
+        i740_emit_reg(&e, I740_R_SRCBLEND, I740_BF_ONE);
+        i740_emit_reg(&e, I740_R_DSTBLEND, I740_BF_ONE);
+        uint32_t *v = i740_emit_prim(&e, I740_KIND_TRIANGLES, 2);
+        i740_vertex(v + 0, 100, 50, 0, 1, 0x00100000u, 0xff000000u, 0, 0);
+        i740_vertex(v + 8, 108, 50, 0, 1, 0x00100000u, 0xff000000u, 0, 0);
+        i740_vertex(v + 16, 108, 58, 0, 1, 0x00100000u, 0xff000000u, 0, 0);
+        i740_vertex(v + 24, 100, 50, 0, 1, 0x00100000u, 0xff000000u, 0, 0);
+        i740_vertex(v + 32, 108, 58, 0, 1, 0x00100000u, 0xff000000u, 0, 0);
+        i740_vertex(v + 40, 100, 58, 0, 1, 0x00100000u, 0xff000000u, 0, 0);
+        CHECK(verify(frame, e.n) == 0);
+        model_init(&m, &bind, local, texmem);
+        CHECK(model_run(&m, frame, e.n) == 0 && m.violations == 0 && m.pixels == 64);
+        unsigned once = 0;
+        for (int y = 50; y < 58; ++y) for (int x = 100; x < 108; ++x) once += px(layout.back, x, y) == px(layout.back, 100, 50);
+        CHECK(once == 64 && px(layout.back, 100, 50) && !px(layout.back, 108, 54) && !px(layout.back, 104, 58));
+    }
+    printf("i740 model: LOD with register 0x13 bias (nearest/linear mip), top-left fill rule PASS\n");
+}
+
 /* ---- mutation sweep: every accepted mutant touches only owned memory ---- */
 static void test_mutations(void)
 {
@@ -507,6 +600,8 @@ static void test_mutations(void)
  * GFX.vxd IOCTL 0x13) and the display3d.cfg agp family default. */
 static unsigned fake_agp_setting = SYSTEM_AGP_AUTO;
 unsigned system_agp_setting(void) { return fake_agp_setting; }
+static unsigned fake_agp_rate = SYSTEM_AGP_RATE_AUTO;
+unsigned system_agp_rate_setting(void) { return fake_agp_rate; }
 static void test_round4_agp(void)
 {
     const uint32_t bx = 0x1f000203u, i740 = 0x07000203u;      /* 440BX: RQ 32, SBA, 2x|1x; i740: RQ 8, SBA, 2x|1x */
@@ -534,7 +629,13 @@ static void test_round4_agp(void)
     fake_agp_setting = SYSTEM_AGP_AUTO; CHECK(system_agp_family(true) && !system_agp_family(false));
     fake_agp_setting = SYSTEM_AGP_ON;   CHECK(system_agp_family(true) && system_agp_family(false));
     fake_agp_setting = SYSTEM_AGP_OFF;  CHECK(!system_agp_family(true) && !system_agp_family(false));
-    printf("i740 round 4: VGARTD AGP command, gfxdd32 texture budget, agp family default PASS\n");
+    /* fx-i740 round 5: display3d.cfg agp_rate=1x is VGARTD's Force1XRate. */
+    fake_agp_rate = SYSTEM_AGP_RATE_AUTO; CHECK(!system_agp_force_1x() && i740_agp_mode(bx, i740, system_agp_force_1x()) == 0x07000202u);
+    fake_agp_rate = SYSTEM_AGP_RATE_1X;   CHECK(system_agp_force_1x() && i740_agp_mode(bx, i740, system_agp_force_1x()) == 0x07000201u);
+    CHECK(i740_agp_mode(0x1f000201u, i740, system_agp_force_1x()) == 0x07000201u);
+    CHECK(!i740_agp_mode(0x1f000202u, i740, system_agp_force_1x()));   /* a 2x-only bridge forced to 1x: no common rate */
+    fake_agp_rate = SYSTEM_AGP_RATE_AUTO;
+    printf("i740 round 4: VGARTD AGP command, gfxdd32 texture budget, agp family default, agp_rate PASS\n");
 }
 
 int main(void)
@@ -546,6 +647,7 @@ int main(void)
     test_executor();
     test_owner();
     test_model();
+    test_model_lod_and_fill();
     test_mutations();
     test_round4_agp();
     free(local); free(texmem);

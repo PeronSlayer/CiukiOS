@@ -206,6 +206,10 @@ class I740Ddx(unittest.TestCase):
         binary = self.model_build(platform=True, owner=True)
         result = run([binary, '--owner-3d'], timeout=120, capture_output=True, text=True)
         self.assertIn('i740 3D owner:', result.stdout)
+        self.assertIn('agp 2x PASS', result.stdout)
+        # fx-i740 round 5: display3d.cfg agp_rate=1x, Intel's Force1XRate.
+        result = run([binary, '--owner-3d', '1x'], timeout=120, capture_output=True, text=True)
+        self.assertIn('agp 1x PASS', result.stdout)
 
     def test_publication(self):
         binary = self.model_build(platform=True, owner=True)

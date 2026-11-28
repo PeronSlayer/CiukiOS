@@ -23,11 +23,12 @@ static bool ssh_enabled;
 bool system_ssh_enabled(void) { return ssh_enabled; }
 /* display3d.cfg switches: AGP follows each family's automatic policy,
  * present_overlap defaults off, shadow auto. */
-static struct system_display3d display3d = {SYSTEM_AGP_AUTO, false, SYSTEM_SHADOW_AUTO};
+static struct system_display3d display3d = {SYSTEM_AGP_AUTO, false, SYSTEM_SHADOW_AUTO, SYSTEM_AGP_RATE_AUTO};
 bool system_agp_enabled(void) { return display3d.agp == SYSTEM_AGP_ON; }
 unsigned system_agp_setting(void) { return display3d.agp; }
 bool system_present_overlap_enabled(void) { return display3d.present_overlap; }
 unsigned system_shadow_setting(void) { return display3d.shadow; }
+unsigned system_agp_rate_setting(void) { return display3d.agp_rate; }
 /* fx-hangdiag2: watchdog.cfg switches (system_settings.h), defaults until read. */
 static struct system_watchdog watchdog = {SYSTEM_WD_DEFAULT, SYSTEM_WD_DEFAULT, SYSTEM_WD_DEFAULT};
 const struct system_watchdog *system_watchdog_settings(void) { return &watchdog; }
@@ -150,8 +151,8 @@ void system_settings_load(struct vfs *v)
     n = read_machine_setting(SYSTEM_DISPLAY3D_FILE);
     const char *source = n > 0 ? (system_display3d_parse(text, (size_t)n, &display3d) ? "display3d.cfg" : "invalid") : "default";
     if (n > 0 && source[0] == 'i') display3d = system_display3d_default();
-    klog("[settings] display3d agp=%s present_overlap=%u shadow=%s source=%s", system_agp_name(display3d.agp), display3d.present_overlap,
-         system_shadow_name(display3d.shadow), source);
+    klog("[settings] display3d agp=%s present_overlap=%u shadow=%s agp_rate=%s source=%s", system_agp_name(display3d.agp),
+         display3d.present_overlap, system_shadow_name(display3d.shadow), system_agp_rate_name(display3d.agp_rate), source);
     watchdog = (struct system_watchdog){SYSTEM_WD_DEFAULT, SYSTEM_WD_DEFAULT, SYSTEM_WD_DEFAULT};
     n = read_machine_setting(SYSTEM_WATCHDOG_FILE);
     source = n > 0 ? (system_watchdog_parse(text, (size_t)n, &watchdog) ? "watchdog.cfg" : "invalid") : "default";

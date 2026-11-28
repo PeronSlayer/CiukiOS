@@ -3220,3 +3220,33 @@ the R300 design's D27 proposes; the AGP mode and texture range follow Intel's AG
    `agp_generic_enable` onto both functions, pieces bound in place), `test_i740_ddx.py`
    `test_owner_3d` (no pages at open, one piece per first write, a write across a piece boundary,
    zero reads of untouched pieces, the end of the range, everything freed by the 2D yield and stop).
+
+## Round 21: Intel i740 rate override, texture memory, LOD and specular from Intel's driver (fx-i740 round 5, 2026-11-28)
+
+Lead decisions of 2026-11-28 20:10: `memory_allowed` stays upstream agpgart's; Intel's
+`Force1XRate` becomes a setting; the client's AGP image becomes sparse; a texture that cannot be
+committed is handled as Intel's driver handles it; the remaining gaps are closed from the vendor
+driver where it defines them.
+
+1. **`agp_rate=auto|1x`** in `display3d.cfg` (`system_settings.h` grammar and accessor
+   `system_agp_force_1x`, `system_settings.c`, `ciuki-update display3d`, the terminal `DISPLAY3D`,
+   which also keeps `agp=auto` now instead of rewriting it as `agp=0`); the Savage and R300/R4xx
+   fallbacks that rewrite the file keep the key. `owner.c` passes it to `i740_agp_mode`.
+2. **Sparse AGP image** (`sdk/mesa/device.c`, opt-in `cm_driver.agp_sparse`): the heap's address
+   space reserved at open, a 64 KiB granule backed at its first upload (PE modules: `VirtualAlloc`
+   reserve/commit; native: a geometrically grown `mprotect` prefix, because native extents never
+   merge and a process has at most 256), the family's bytes copied in for the replay. Families
+   without the flag (Savage and every other) keep the whole `calloc` image; `test_mesa_savage.py`
+   passes unchanged.
+3. **Texture memory** as `gfxdd32.dll`/`gfxgldev.dll` manage it (`docs/design/i740-3d-commands.md`
+   "Texture memory management"): one manager per device, page-rounded first fit, eviction by GL
+   priority then creation order (Intel's list is not LRU), a victim still referenced by an
+   unsubmitted stream flushed first, one flush/idle and retry, then software; agpgart's -ENOMEM
+   retried inside pages already written.
+4. **Rasterisation, LOD, specular** from the HAL's D3DPRIMCAPS and render-state handlers
+   (`docs/design/i740-3d-commands.md` "Rasterisation and texture LOD"): Direct3D pixel centres and
+   top-left rule in the host model; register 13 is a signed 7-bit LOD bias in 1/16 level; register
+   08 is specular enable, now used for OpenGL's colour sum on the chip (the verifier admits 0/1).
+5. **Not changed**: opengl32's classic-then-module double open (shared front-end code of every
+   module family; options for the lead in the fx-i740 report).
+

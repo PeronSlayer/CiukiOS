@@ -14,6 +14,10 @@ struct i740_target {
     unsigned width, height, pitch;     /* full-screen surfaces, 16 bits per pixel */
     uint32_t front, back, depth;       /* local-memory byte offsets */
     uint32_t texture_bus, texture_bytes; /* the AGP texture range */
+    /* fx-i740 round 5: contexts whose key is the same (the device: the DRI
+     * loader passes cm_display.opaque) share one texture memory manager over
+     * the range; NULL gives the context its own. */
+    void *heap_key;
 };
 /* The transport: the kernel copies, verifies and executes every stream. */
 struct i740_transport {
@@ -40,6 +44,9 @@ void i740_context_lost(struct __GLcontextRec *);
 /* Software fallback reasons now active (0: the hardware path). */
 unsigned i740_fallback_reasons(struct __GLcontextRec *);
 /* Diagnostics for probes: streams submitted, dwords, fallbacks entered, last error. */
-struct i740_stats { unsigned streams, dwords, fallbacks, uploads; int error; };
+struct i740_stats { unsigned streams, dwords, fallbacks, uploads; int error;
+    /* fx-i740 round 5: the device's texture memory: textures evicted, textures
+     * left non-resident (software), textures resident now and their bytes */
+    unsigned evictions, refusals, resident; uint32_t resident_bytes; };
 void i740_get_stats(struct __GLcontextRec *, struct i740_stats *);
 #endif

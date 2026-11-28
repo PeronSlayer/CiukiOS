@@ -19,7 +19,7 @@ interoperability; no vendor code or tables).
    `savagetris.c`; tnl render callbacks for points, lines, triangles and quads; software rasterisation
    through `_swsetup_Wakeup` for state the grammar has no register for (line stipple, logic op,
    stencil, polygon modes and offset, two-sided lighting, wide/smooth primitives, colour masks,
-   separate specular, texture env BLEND/ADD, more than one texture unit, unsupported wraps/formats).
+   separate specular (on the chip since round 5, item 10), texture env BLEND/ADD, more than one texture unit, unsupported wraps/formats).
    Clears are 2D fills, the swap is the 2D back-to-front copy, textures are converted to RGB565 or
    ARGB4444 and stored in the strip layout through the transport's upload. The transport
    (`struct i740_transport`) is the CiukiOS kernel session: submit, upload, idle.
@@ -63,6 +63,28 @@ interoperability; no vendor code or tables).
 9. `scripts/win32/i740.py`: the cached build and image staging of `CIUKIGL-I740.DLL`
    (`C:\WINDOWS\SYSTEM`), loaded by opengl32 for DRM family 19 (`sdk/win32/opengl32/module.c`).
 
+## fx-i740 round 5 additions (CiukiOS files only; upstream files still unchanged)
+
+10. `i740_context.c` / `.h`: the texture memory manager of Intel's raster layer (`gfxgldev.dll`
+    PV4.0, docs/design/i740-3d-commands.md "Texture memory management") in place of the bump
+    allocator: one manager per device (`struct i740_target.heap_key`, the DRI loader passes
+    `cm_display.opaque`), page-rounded first fit, eviction by GL priority then creation order
+    (Mesa's `PrioritizeTexture`/`TexParameter` hooks renumber a record as Intel's reposition does),
+    the unsubmitted stream that still references a victim flushed first, one flush/idle and retry,
+    then the software fallback; -ENOMEM from the kernel or the device retried inside written pages;
+    `IsTextureResident` for `glAreTexturesResident`; `i740_stats` gains evictions, refusals and the
+    resident count/bytes. OpenGL's colour sum (separate specular) on the chip: register 08
+    (Intel's HAL: D3DRENDERSTATE_SPECULARENABLE) and the secondary colour in the vertex specular RGB
+    (`EMIT_3UB_3F_BGR`), flat shading copying it from the provoking vertex; it is no longer a
+    software fallback reason.
+11. `i740_hw.h`: `I740_R_SPECULAR` (register 08).
+12. `i740_dri.c`: the transport hands the texel bytes to `display.upload`, and the family sets
+    `cm_driver.agp_sparse`, so the shared device keeps a sparse RAM image of the AGP range
+    (`sdk/mesa/device.c`, CiukiOS shared code: address space reserved, a 64 KiB granule backed at
+    its first upload; families without the flag unchanged).
+13. `build.py`: default parallelism 2 for the core and PE builds (workstation lane rule).
+
 ## Not done
 
-Hardware qualification (the ledger's exact-chip items); WineD3D over this module is not checked.
+Hardware qualification (the ledger's exact-chip items). WineD3D over this module is not run on
+the host; what it needs from this GL is listed in the fx-i740 report (round 5).

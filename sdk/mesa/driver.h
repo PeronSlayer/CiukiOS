@@ -51,7 +51,13 @@ struct cm_driver {
      * (cm_display.page_flip, Mesa's FLIP instead of the swap blit): every
      * swap then shows its frame itself and the kernel refuses PRESENT. */
     int (*flipped)(void *);
-
+    /* fx-i740 round 5, optional: the family writes its AGP heap's RAM image
+     * (cm_display.agp) only through display.upload, with its own source
+     * bytes; the device then keeps the image sparse (sdk/mesa/device.c
+     * agp_sparse_*: address space for the whole heap, a granule backed at
+     * its first upload, the bytes copied in for the replay). 0: the image is
+     * allocated whole and the family writes texels into it before upload. */
+    uint32_t agp_sparse;
 };
 extern const struct cm_driver *const cm_drivers[];
 int cm_option_set(void *,const char *,int);

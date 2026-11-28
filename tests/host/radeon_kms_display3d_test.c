@@ -47,5 +47,15 @@ int main(void)
     assert(!display3d(1, off) && !strcmp(written, "agp=0\npresent_overlap=0\nshadow=0\n"));
     unsigned before = writes;
     assert(display3d(1, bad) == 2 && writes == before);
-    puts("round 9 display3d CLI: auto/on/off, default, preserve overlap/shadow, invalid value refused PASS");
+    /* fx-i740 round 5: agp_rate=auto|1x (Intel's Force1XRate), written only
+     * when not auto, kept when another key changes, invalid values refused. */
+    char *force[] = {"agp_rate=1x"}, *rate_auto[] = {"agp_rate=auto"}, *rate_bad[] = {"agp_rate=2x"};
+    current = "agp=auto\npresent_overlap=0\n";
+    assert(!display3d(1, force) && !strcmp(written, "agp=auto\npresent_overlap=0\nagp_rate=1x\n"));
+    current = "agp=1\npresent_overlap=0\nshadow=0\nagp_rate=1x\n";
+    assert(!display3d(1, overlap) && !strcmp(written, "agp=1\npresent_overlap=1\nshadow=0\nagp_rate=1x\n"));
+    assert(!display3d(1, rate_auto) && !strcmp(written, "agp=1\npresent_overlap=0\nshadow=0\n"));
+    before = writes;
+    assert(display3d(1, rate_bad) == 2 && writes == before);
+    puts("round 9 display3d CLI: auto/on/off, default, preserve overlap/shadow/agp_rate, agp_rate=auto|1x, invalid value refused PASS");
 }

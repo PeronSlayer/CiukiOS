@@ -8,9 +8,10 @@
  *   - streams travel as CIUKI_DRM_CONTROL I740 SUBMIT records (i740_wire.h),
  *     copied, verified and executed by the kernel (src/kernel/drivers/video/
  *     i740/i740_3d_drm.c); IDLE is the glFinish barrier;
- *   - texels are written into the device's RAM image of the AGP texture range
- *     (cm_display.agp) and copied to the kernel's range with display.upload,
- *     so a reopened lease replays them (cm_device_follow);
+ *   - texels go to the kernel's range with display.upload; the device keeps
+ *     them in its sparse RAM image of the range (cm_display.agp, backed
+ *     granule by granule: cm_driver.agp_sparse, fx-i740 round 5), so a
+ *     reopened lease replays them (cm_device_follow);
  *   - the software fallback (swrast) draws into the device's RAM aperture:
  *     SpanRenderStart flushes the hardware stream and reads the three planes
  *     (display.span, CIUKI_DRM_READ), SpanRenderFinish writes them back
@@ -68,8 +69,9 @@ static int t_upload(void *ctx, uint32_t offset, const void *bytes, unsigned n)
     const struct cm_display *d = &c->display;
     if (d->read_only) return -EACCES;
     if (!d->agp || !d->upload || offset > d->agp_texture_bytes || n > d->agp_texture_bytes - offset) return -EINVAL;
-    memcpy(d->agp + offset, bytes, n);
-    int e = d->upload(d->opaque, d->agp_texture + offset, d->agp + offset, n);
+    /* fx-i740 round 5: the device backs its sparse RAM image of the range and
+     * keeps these bytes there for the replay (cm_driver.agp_sparse) */
+    int e = d->upload(d->opaque, d->agp_texture + offset, bytes, n);
     if (e) { c->cost.error = e; return e; }
     c->cost.upload_bytes += n;
     return 0;
@@ -282,7 +284,7 @@ static void *create(const struct cm_display *d, void *shared)
                                     0, 0, 0, 0, 1);
     if (!c->visual) goto fail;
     struct i740_target target = {d->width, d->height, d->color_pitch, d->front, d->back, d->depth,
-                                 d->agp_texture, d->agp_texture_bytes};
+                                 d->agp_texture, d->agp_texture_bytes, d->opaque};   /* one texture manager per device */
     struct i740_transport transport = {c, t_submit, t_upload, t_idle};
     c->gl = i740_create_context(c->visual, share ? share->gl : NULL, &target, &transport);
     if (!c->gl) goto fail;
@@ -350,4 +352,4 @@ static void rebound(void *device)
 }
 const struct cm_driver i740_cm_driver = {.id = CM_I740_DRIVER_ID, .create = create, .destroy = destroy,
     .make_current = make_current, .swap = swap, .finish = finish, .cost = cost, .wire_control = wire_control,
-    .share = share, .transfer_bytes = 65536, .rebound = rebound};
+    .share = share, .transfer_bytes = 65536, .rebound = rebound, .agp_sparse = 1};

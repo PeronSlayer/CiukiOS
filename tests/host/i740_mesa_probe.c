@@ -53,11 +53,25 @@ static int submit(void *ctx, const uint32_t *w, unsigned n)
     if (model_run(&model, w, n)) return -5;
     return 0;
 }
+/* fx-i740 round 5: the kernel range's commitment, modelled at 64 KiB: a
+ * piece is committed at its first write; with memory_full a write reaching an
+ * uncommitted piece fails -12 (agpgart out of memory) after the bytes before
+ * it, as gl3d_agp_transfer writes piece by piece. */
+enum { PIECE = 65536u };
+static uint8_t committed[TEXBYTES / PIECE];
+static int memory_full;
+static unsigned enomem_uploads;
 static int upload(void *ctx, uint32_t off, const void *bytes, unsigned n)
 {
     (void)ctx;
     if (off > TEXBYTES || n > TEXBYTES - off) return -14;
-    memcpy(texmem + off, bytes, n);
+    for (uint32_t at = off; at < off + n;) {
+        uint32_t piece = at / PIECE, end = (piece + 1u) * PIECE < off + n ? (piece + 1u) * PIECE : off + n;
+        if (!committed[piece] && memory_full) { enomem_uploads++; return -12; }
+        committed[piece] = 1;
+        memcpy(texmem + at, (const uint8_t *)bytes + (at - off), end - at);
+        at = end;
+    }
     return 0;
 }
 static int idle(void *ctx) { (void)ctx; return 0; }
@@ -79,7 +93,7 @@ static void setup(void)
     bind = (struct i740_3d_binding){ .owner = 1, .generation = 1, .width = W, .height = H, .pitch = PITCH,
         .front = 0, .back = 0x20000, .depth = 0x40000, .local_bytes = LOCAL, .texture_bus = TEXBUS,
         .texture_bytes = TEXBYTES };
-    target = (struct i740_target){ W, H, PITCH, bind.front, bind.back, bind.depth, TEXBUS, TEXBYTES };
+    target = (struct i740_target){ W, H, PITCH, bind.front, bind.back, bind.depth, TEXBUS, TEXBYTES, NULL };
     model_init(&model, &bind, local, texmem);
     vis = _mesa_create_visual(GL_TRUE, GL_TRUE, GL_FALSE, 5, 6, 5, 0, 0, 16, 0, 0, 0, 0, 0, 1);
     ctx = i740_create_context(vis, NULL, &target, &transport);
@@ -214,6 +228,165 @@ static void scene_features(void)
     glDeleteTextures(1, &tex);
 }
 
+/* ---- fx-i740 round 5: texture memory as Intel's raster layer manages it ----
+ * (i740_context.c make_resident; gfxgldev 0x1000A300/0x1000A8C0): first fit
+ * in page-rounded blocks, eviction by GL priority then creation order (not by
+ * use), a victim still read by the unsubmitted stream flushed first, -ENOMEM
+ * from the kernel retried inside written pages, software when nothing helps. */
+static GLuint solid_texture(unsigned size, GLubyte r, GLubyte g, GLubyte b)
+{
+    GLuint t;
+    GLubyte *img = malloc(size * size * 3);
+    for (unsigned i = 0; i < size * size; ++i) { img[3 * i] = r; img[3 * i + 1] = g; img[3 * i + 2] = b; }
+    glGenTextures(1, &t);
+    glBindTexture(GL_TEXTURE_2D, t);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGB, (GLsizei)size, (GLsizei)size, 0, GL_RGB, GL_UNSIGNED_BYTE, img);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    free(img);
+    return t;
+}
+static void textured_quad(GLuint t, float x, float y)
+{
+    glBindTexture(GL_TEXTURE_2D, t);
+    glTexEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_REPLACE);
+    glEnable(GL_TEXTURE_2D);
+    glBegin(GL_QUADS);
+    glTexCoord2f(0, 0); glVertex2f(x, y); glTexCoord2f(1, 0); glVertex2f(x + 8, y);
+    glTexCoord2f(1, 1); glVertex2f(x + 8, y + 8); glTexCoord2f(0, 1); glVertex2f(x, y + 8);
+    glEnd();
+    glDisable(GL_TEXTURE_2D);
+}
+static GLboolean resident(GLuint t) { GLboolean r = GL_FALSE; return glAreTexturesResident(1, &t, &r); }
+/* RGB565 of colour index i (0..15): distinct, exact in 5-6-5 */
+static void colour_of(unsigned i, GLubyte rgb[3]) { rgb[0] = (i & 1) ? 248 : 0; rgb[1] = (i & 2) ? 252 : (i & 8) ? 128 : 0; rgb[2] = (i & 4) ? 248 : 0; }
+static uint16_t c565(unsigned i) { GLubyte c[3]; colour_of(i, c); return (uint16_t)((c[0] >> 3) << 11 | (c[1] >> 2) << 5 | (c[2] >> 3)); }
+static void scene_texture_memory(void)
+{
+    struct i740_stats s0, s;
+    GLuint tex[9];
+    GLubyte c[3];
+    ortho();
+    glClearColor(0, 0, 0, 1); glClear(GL_COLOR_BUFFER_BIT);
+    i740_get_stats(ctx, &s0);
+    /* 256x256 RGB565 = 128 KiB: eight fill the 1 MiB range; the ninth evicts the
+     * oldest (tex[0]), whose quad is still in the unsubmitted stream: that stream
+     * goes before tex[8] overwrites tex[0]'s block */
+    for (unsigned i = 0; i < 9; ++i) { colour_of(i + 1, c); tex[i] = solid_texture(256, c[0], c[1], c[2]); }
+    for (unsigned i = 0; i < 9; ++i) textured_quad(tex[i], 10.0f + 20.0f * (float)i, 10);
+    glFinish();
+    i740_get_stats(ctx, &s);
+    CHECK(s.evictions == s0.evictions + 1 && s.refusals == s0.refusals && s.fallbacks == s0.fallbacks);
+    CHECK(s.resident == 8 && s.resident_bytes == 8u * 131072u);
+    for (unsigned i = 0; i < 9; ++i) CHECK(glpx(bind.back, 14 + 20 * (int)i, 14) == c565(i + 1));
+    CHECK(!resident(tex[0]) && resident(tex[1]) && resident(tex[8]));
+    /* not by use: tex[0] comes back and evicts tex[1], the oldest record */
+    textured_quad(tex[0], 10, 30);
+    glFinish();
+    CHECK(!resident(tex[1]) && resident(tex[0]) && resident(tex[2]));
+    CHECK(glpx(bind.back, 14, 34) == c565(1));
+    /* glPrioritizeTextures: a lower priority goes first (tex[5] before tex[0]) */
+    { GLclampf low = 0.5f; glPrioritizeTextures(1, &tex[5], &low); }
+    textured_quad(tex[1], 30, 30);
+    glFinish();
+    CHECK(!resident(tex[5]) && resident(tex[0]) && resident(tex[1]));
+    /* reprioritised at the same value: tex[0] becomes the newest of priority 1,
+     * so tex[2] is the next victim (Intel's reposition, 0x1000AA60) */
+    { GLclampf same = 1.0f; glPrioritizeTextures(1, &tex[0], &same); }
+    glTexParameterf(GL_TEXTURE_2D, GL_TEXTURE_PRIORITY, 1.0f);   /* tex[1] is bound: newest too */
+    textured_quad(tex[5], 50, 30);
+    glFinish();
+    CHECK(!resident(tex[2]) && resident(tex[0]) && resident(tex[1]) && resident(tex[5]));
+    CHECK(glpx(bind.back, 54, 34) == c565(6) && glpx(bind.back, 34, 34) == c565(2));
+    i740_get_stats(ctx, &s);
+    CHECK(s.evictions == s0.evictions + 4 && s.refusals == s0.refusals && model.violations == 0 && refused == 0);
+    glDeleteTextures(9, tex);
+    i740_get_stats(ctx, &s);
+    CHECK(s.resident == 0);
+    printf("i740 texture memory: first fit, eviction by priority then creation order, pending stream flushed, %u evictions\n",
+           s.evictions - s0.evictions);
+}
+/* fx-i740 round 5: separate specular (OpenGL 1.2 colour sum) on the chip through
+ * register 08: black diffuse, white specular with shininess 0, a red texture under
+ * GL_REPLACE: the colour sum makes it white; without it the quad stays red. */
+static void scene_specular(void)
+{
+    struct i740_stats s0, s;
+    GLfloat black[4] = {0, 0, 0, 1}, white[4] = {1, 1, 1, 1}, dir[4] = {0, 0, 1, 0};
+    GLuint t = solid_texture(8, 248, 0, 0);
+    ortho();
+    glClearColor(0, 0, 0, 1); glClear(GL_COLOR_BUFFER_BIT);
+    i740_get_stats(ctx, &s0);
+    glEnable(GL_LIGHTING); glEnable(GL_LIGHT0);
+    glLightfv(GL_LIGHT0, GL_POSITION, dir);
+    glLightfv(GL_LIGHT0, GL_AMBIENT, black); glLightfv(GL_LIGHT0, GL_DIFFUSE, black); glLightfv(GL_LIGHT0, GL_SPECULAR, white);
+    glLightModelfv(GL_LIGHT_MODEL_AMBIENT, black);
+    glMaterialfv(GL_FRONT_AND_BACK, GL_AMBIENT, black); glMaterialfv(GL_FRONT_AND_BACK, GL_DIFFUSE, black);
+    glMaterialfv(GL_FRONT_AND_BACK, GL_SPECULAR, white); glMaterialf(GL_FRONT_AND_BACK, GL_SHININESS, 0);
+    glNormal3f(0, 0, 1);
+    glLightModeli(GL_LIGHT_MODEL_COLOR_CONTROL, GL_SEPARATE_SPECULAR_COLOR);
+    textured_quad(t, 20, 20);
+    glLightModeli(GL_LIGHT_MODEL_COLOR_CONTROL, GL_SINGLE_COLOR);
+    textured_quad(t, 40, 20);
+    glDisable(GL_LIGHTING);
+    glFinish();
+    i740_get_stats(ctx, &s);
+    CHECK(s.fallbacks == s0.fallbacks && model.violations == 0 && refused == 0);
+    CHECK(glpx(bind.back, 24, 24) == 0xffff && glpx(bind.back, 44, 24) == 0xf800);
+    printf("i740 colour sum: separate specular added on the chip (register 08), no software fallback\n");
+    glDeleteTextures(1, &t);
+}
+/* agpgart out of memory: a second context (its own range manager, nothing written yet) */
+static void scene_texture_enomem(void)
+{
+    struct i740_transport transport = { 0, submit, upload, idle };
+    struct i740_target target = { W, H, PITCH, bind.front, bind.back, bind.depth, TEXBUS, TEXBYTES, NULL };
+    GLcontext *c2 = i740_create_context(vis, NULL, &target, &transport);
+    struct i740_stats s0, s;
+    GLuint t[3], d, big;
+    GLubyte c[3];
+    CHECK(c2 != NULL);
+    if (!c2) return;
+    memset(committed, 0, sizeof committed);
+    _mesa_make_current(c2, fb, fb);
+    ctx = c2;
+    ortho();
+    glClearColor(0, 0, 0, 1); glClear(GL_COLOR_BUFFER_BIT);
+    for (unsigned i = 0; i < 3; ++i) { colour_of(i + 1, c); t[i] = solid_texture(256, c[0], c[1], c[2]); textured_quad(t[i], 10.0f + 20.0f * (float)i, 50); }
+    glFinish();
+    i740_get_stats(c2, &s0);
+    CHECK(s0.resident == 3 && !s0.evictions && enomem_uploads == 0);
+    /* the next block is new memory the kernel cannot commit: tex t[0], the oldest,
+     * makes room inside written pages and d takes its place */
+    memory_full = 1;
+    colour_of(9, c); d = solid_texture(256, c[0], c[1], c[2]);
+    textured_quad(d, 70, 50);
+    glFinish();
+    i740_get_stats(c2, &s);
+    CHECK(enomem_uploads == 1 && s.evictions == 1 && s.refusals == 0 && s.fallbacks == s0.fallbacks);
+    CHECK(!resident(t[0]) && resident(d) && resident(t[1]) && glpx(bind.back, 74, 54) == c565(9));
+    /* 512x512 (512 KiB) is more than the 384 KiB written: everything is evicted,
+     * the stream flushed and idled, then the texture stays non-resident and the
+     * primitive is drawn in software (Intel's fallback bit 0x100) */
+    colour_of(10, c); big = solid_texture(512, c[0], c[1], c[2]);
+    textured_quad(big, 90, 50);
+    glFinish();
+    i740_get_stats(c2, &s);
+    CHECK(enomem_uploads == 2 && s.evictions == 4 && s.refusals == 1 && s.fallbacks == s0.fallbacks + 1 && !resident(big));
+    /* memory again: the same texture becomes resident and draws on the chip */
+    memory_full = 0;
+    glClear(GL_COLOR_BUFFER_BIT);
+    textured_quad(big, 110, 50);
+    glFinish();
+    i740_get_stats(c2, &s);
+    CHECK(resident(big) && s.refusals == 1 && glpx(bind.back, 114, 54) == c565(10) && model.violations == 0);
+    printf("i740 texture memory: agpgart out of memory -> eviction into written pages (%u evictions), then software (%u refusal)\n",
+           s.evictions, s.refusals);
+    glDeleteTextures(3, t); glDeleteTextures(1, &d); glDeleteTextures(1, &big);
+    _mesa_make_current(NULL, NULL, NULL);
+    i740_destroy_context(c2);
+}
+
 /* line stipple has no register: software path, no stream refusal */
 static void scene_fallback(void)
 {
@@ -339,6 +512,7 @@ static void loader_scenes(void)
     model_init(&model, &bind, local, texmem);
     struct cm_device *probe = cm_device_probe(wire, 0, &req);
     CHECK(probe && cm_device_info(probe)->driver == CM_I740_DRIVER_ID && !wire_opens);
+    CHECK(cm_device_agp_backed(probe) == 0);   /* fx-i740 round 5: the sparse image is only reserved */
     cm_device_close(probe);
     struct cm_device *dev = cm_device_open(wire, 0, &req);
     CHECK(dev && wire_opens == 1);
@@ -378,6 +552,23 @@ static void loader_scenes(void)
     CHECK(glpx(bind.front, 50, 100) == 0xffff && glpx(bind.front, 50, 110) == 0);
     printf("i740 loader: feature scene and CPU spans (%u READ, %u UPLOAD of planes, %u texture uploads), cost %llu submissions\n",
            wire_reads, wire_writes, wire_uploads, (unsigned long long)cost.submissions);
+    /* fx-i740 round 5: the device's sparse RAM image of the 1 MiB range backs
+     * only the granule the texture reached, and a reopened lease replays it
+     * from there (the kernel freed the range: zeros here) */
+    CHECK(cm_device_agp_backed(dev) == 65536u);
+    {
+        uint8_t saved[4096];
+        memcpy(saved, texmem, sizeof saved);
+        memset(texmem, 0, TEXBYTES);
+        unsigned uploads = wire_uploads;
+        struct ciuki_w32_render3d_args next = req; next.token = 2; next.generation = 2;
+        CHECK(cm_device_follow(dev, &next) == 2);
+        struct cm_device_status st; cm_device_state(dev, &st);
+        CHECK(wire_uploads == uploads + 1 && st.replayed_bytes == 65536u && !memcmp(texmem, saved, sizeof saved));
+        CHECK(cm_device_agp_backed(dev) == 65536u);
+        printf("i740 loader: sparse AGP image %u KiB backed of %u KiB, replayed on the next lease\n",
+               (unsigned)(cm_device_agp_backed(dev) / 1024u), TEXBYTES / 1024u);
+    }
     glDrawBuffer(GL_BACK);
     CHECK(cm_make_current(NULL) == 1);
     loader_gl = NULL;
@@ -438,6 +629,14 @@ int main(int argc, char **argv)
 
     scene_fallback();
     CHECK(refused == 0);
+    scene_texture_memory();
+    scene_specular();
+    {
+        GLcontext *main_ctx = ctx;
+        scene_texture_enomem();
+        ctx = main_ctx;
+        _mesa_make_current(ctx, fb, fb);
+    }
     struct i740_stats st;
     i740_get_stats(ctx, &st);
     printf("i740 mesa: %u streams, %u dwords, %u uploads, %u fallbacks, error %d\n", st.streams, st.dwords, st.uploads, st.fallbacks, st.error);

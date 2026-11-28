@@ -27,7 +27,7 @@ def unit_exceptions(source):
     return []
 
 
-def build_core(out, mesa, jobs=4):
+def build_core(out, mesa, jobs=2):
     flags = HISTORICAL['flags'](mesa)
     core = HISTORICAL['core_sources'](mesa)
     common = HISTORICAL['common_sources'](mesa)
@@ -137,7 +137,7 @@ def pe_flags(mesa):
             '-fno-strict-aliasing', '-ffp-contract=off', *toolchain, *includes]
 
 
-def build_pe(out, jobs=4):
+def build_pe(out, jobs=2):
     """out/ciukigl-i740.dll; returns its path. out must not exist."""
     out = Path(out).resolve()
     out.mkdir(parents=True, exist_ok=False)

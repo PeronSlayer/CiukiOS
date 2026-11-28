@@ -107,7 +107,10 @@ below are the image laid out with object *n* at `n * 0x100000` and its internal 
   (`i740_3d_owner.c`) computes the same command from the bridge status and the i740's own status
   (`ciuki_agp_info.device_mode`, a CiukiOS addition read as `agp_collect_device_status` reads it),
   and passes it with one rate bit to upstream `agp_generic_enable`, which programs both functions.
-  `Force1XRate` has no CiukiOS setting (its default, 0, is what CiukiOS does).
+  `Force1XRate` is `display3d.cfg` `agp_rate=1x` since round 5 (lead decision 2026-11-28 item 2;
+  default `auto`, Intel's default 0): read through `system_settings`, honoured by `i740_agp_mode`,
+  written by `ciuki-update display3d` and the terminal `DISPLAY3D` like `agp=`; the record
+  `[3d] i740 agp mode=... agp_rate=` names it.
 - **Aperture size** (V:30321C): read from `APSIZE` (`0xB4`, low 6 bits; 0x3F 4 MiB, 0x3E 8, 0x3C 16,
   0x38 32, 0x30 64, 0x20 128, 0x00 256 MiB) and the base from BAR 0, as the BIOS set them; GFX.vxd's
   `DeviceIoControl` 0x13 (dispatch table G:100D4C, handler G:101E90 -> G:1036D0) returns the same
@@ -183,6 +186,7 @@ change them.
 | 05 | 0000 | alpha test enable (C:alphatest) |
 | 06 | 0000 | blend enable (C:blend) |
 | 07 | 0000 | fog enable (C:fog, C:fogexp); the factor comes from the vertex specular alpha |
+| 08 | 0000 | specular enable: the vertex specular RGB is added after the texture blend (round 5: Intel's HAL writes D3DRENDERSTATE_SPECULARENABLE here, D:B00BF434; ShadeCaps D3DPSHADECAPS_SPECULARGOURAUDRGB, D:B0115B04); CiukiOS uses it for OpenGL's colour sum |
 | 09 | 0000 | polygon stipple enable (C:stipple) |
 | 0A | 0004 | texture mip mode: 0004 none or nearest mip, 0000 linear mip (C:tex_*) |
 | 0D | 0000 | texture enable (C:texture) |
@@ -191,13 +195,13 @@ change them.
 | 10 | 0001 | minification filter: 1 nearest, 2 linear, 3 nearest-of-mip, 4 linear-of-mip (C:tex_*) |
 | 11 | 0001 | magnification filter: 1 nearest, 2 linear (C:texture, C:tex_*) |
 | 12 | 0003 | texture blend: 3 modulate, 2 decal, 0 replace (C:texture, C:tex_* REPLACE/DECAL) |
-| 13 | 0078 | with mip mode: 0078 none or nearest mip, 0070 linear mip (C:tex_*) |
+| 13 | 0078 | LOD bias, signed 7 bits in 1/16 level: 0070 (-16) for linear mip, 0078 (-8) for none or nearest mip (C:tex_*); round 5: the HAL writes `clamp(16 (bias - 1), -64, 63)` for D3DRENDERSTATE_MIPMAPLODBIAS (D:B00BFA6A; see "Rasterisation and texture LOD") |
 | 15 | 0002 | source blend factor, D3DBLEND numbering 1 ZERO .. 11 SRCALPHASAT (C:blend, C:blendall) |
 | 16 | 0001 | destination blend factor, same numbering (C:blend, C:blendall) |
 | 18 | 0002 | Z compare function, D3DCMP numbering 1 NEVER .. 8 ALWAYS (C:funcs) |
 | 19 | 0000 | alpha reference, 8 bits; the driver writes round(255 a) & 0xF8 (C:funcs, C:alphatest) |
 | 1A | 0008 | alpha compare function, D3DCMP numbering (C:funcs) |
-| 01, 02, 08, 0B, 0C, 14, 17, 1B, 1C, 1D, 1E, 1F, 20, 21..26 | 0000 except 17=1, 1B=3, 1E=2, 20=1 | not changed by any GL 1.1 scene; emitted with these values only (exact-chip items) |
+| 01, 02, 0B, 0C, 14, 17, 1B, 1C, 1D, 1E, 1F, 20, 21..26 | 0000 except 17=1, 1B=3, 1E=2, 20=1 | not changed by any GL 1.1 scene; emitted with these values only (exact-chip items) |
 
 GL to hardware mapping used by the driver: blend factors ZERO 1, ONE 2, SRC_COLOR 3,
 ONE_MINUS_SRC_COLOR 4, SRC_ALPHA 5, ONE_MINUS_SRC_ALPHA 6, DST_ALPHA 7, ONE_MINUS_DST_ALPHA 8,
@@ -280,23 +284,118 @@ Without a range (agp=0, bring-up refused, or a PCI board) the session has no tex
 the verifier refuses every texture record, so the renderer draws textured state through its
 software fallback.
 
+Texture memory inside the range is managed as Intel's raster layer manages it (round 5, section
+"Texture memory management"), and the client's RAM image of the range is sparse
+(`sdk/mesa/device.c`, `cm_driver.agp_sparse`): a 64 KiB granule is backed at its first upload, so
+Intel's larger budget costs nothing until textures use it.
+
 The 3D planes start at the first page above everything the 2D owner uses (`i740_port_offscreen_end`:
 the scanout, the DDX's cursor and overlay area, every framebuffer-manager allocation), so the
 session never overlaps the DDX's own video memory.
+
+## Texture memory management (round 5)
+
+Lead decision 2026-11-28 round 5 item 4: a texture that cannot be committed is handled as Intel's
+driver handles it, not by the software path. `gfxdd32.dll` has no eviction: its AGP allocator
+(object at D:B0117570, 4 MiB chunks, 4 KiB pages) walks its heaps (D:B0109DF0), asks GFX.vxd for a
+new chunk (D:B00BD580) and returns 0 when that fails; `__glDrvAgpAlloc` (D:B01078F0) passes the 0
+on, and `__glDrvAgpFree` (D:B0107990) frees at once. The policy is in the raster layer
+`gfxgldev.dll` (addresses **R:addr**, image base 0x10000000):
+
+- Every texture record is in one process-wide list (head R:1001C2A0, lock R:1001C2A4 with
+  `InterlockedExchange`), kept in ascending GL texture priority (the float at +0x2C); a new record
+  goes after every record of a lower or equal priority (R:10009EF0..10009FD4), and a priority
+  change removes and reinserts the record the same way (R:1000AA60..1000AB8F). Nothing reorders
+  the list on use: it is not an LRU list.
+- `glTexImage` places a level with mode 1 (R:10008407): AGP memory if the allocation succeeds, else
+  system memory at once (`GlobalAlloc`, R:1000A3EE..1000A442), no eviction.
+- Before a primitive the bound texture is made resident (R:10008CB8 -> R:1000A8C0): each level not
+  in AGP memory is allocated with mode 0 (R:1000A300), page-rounded (R:1000A3B7..1000A3BD; a level
+  below a page leaves the rest of the page to the next level of the same texture,
+  R:1000A4A4..1000A4D1), and its system copy written there. On failure in mode 0 the list is walked
+  from its head, skipping the texture being loaded and records with no resident level
+  (`~flags & 0x7FF`, R:1000A447..1000A465); each such record is evicted whole (R:1000A6C0, levels
+  -1) and the allocation retried (R:1000A48A). Evicting copies the AGP texels back to system memory
+  (R:1000A726..1000A7EC), waits for the hardware when the texture may still be read by queued
+  commands (the context's referenced-texture list or a fence older than the texture's,
+  R:1000A81C..1000A873 -> R:10007C70: flush and wait), and frees the AGP memory (R:1000A640).
+  With the list exhausted the driver flushes and waits (R:1000A4EB -> R:10007C70) and retries once
+  (R:1000A500); if that fails the level stays in system memory and the context gets fallback bit
+  0x100 (R:10008CC4..10008CCE), which the triangle-function choice refuses (R:10006820..10006853),
+  so the primitive is drawn in software.
+
+CiukiOS (`sdk/mesa-historical/i740/i740_context.c` `make_resident`, CiukiOS addition listed in
+PATCHES.md): one texture manager per device (the contexts of one `cm_device` share it, as the
+process shares Intel's list), page-rounded first-fit blocks over the session's range, the same
+victim order (lowest `gl_texture_object.Priority`, then the oldest record; Mesa's
+`PrioritizeTexture` and `TexParameter(GL_TEXTURE_PRIORITY)` hooks renumber the record as Intel's
+reposition does), a victim still referenced by a context's unsubmitted stream makes that stream go
+first (the kernel executes and idles each stream before returning), and with nothing to evict one
+flush and idle and one more attempt, then the software fallback. Differences forced by the
+platform, not by choice: Mesa keeps every texel image in its own memory, so nothing is copied
+back; the kernel commits the range in 1 MiB pieces at their first write and keeps them until the
+session closes, so evicting frees range space but no agpgart memory. An upload that the kernel
+(agpgart out of memory) or the device (process out of memory for its RAM image) cannot back
+returns -ENOMEM; the retries of that validation then use only pages an earlier upload reached
+(backed already on both sides) and evict as above; the next validation tries a new allocation
+again, as Intel's allocator asks the GART for every allocation. `glAreTexturesResident` reports
+the manager's state. Host evidence: `tests/host/i740_mesa_probe.c` (eviction order, priorities,
+the pending-stream flush, -ENOMEM into written pages, software only when nothing helps) and
+`tests/host/i740_platform_test.c` (the kernel's -ENOMEM with agpgart refusing every allocation).
+
+## Rasterisation and texture LOD (round 5)
+
+From Intel's Direct3D HAL in `gfxdd32.dll`, whose render-state dispatch is a byte table at
+D:B00C284C over the jump table D:B00C2740 (index: render state - 1):
+
+- **Primitive capabilities** (D3DPRIMCAPS for lines D:B0115ACC and triangles D:B0115B04):
+  RasterCaps 0x6FA9 (DITHER, PAT, SUBPIXEL, FOGVERTEX, FOGTABLE, STIPPLE, ANTIALIASSORTDEPENDENT,
+  ANTIALIASSORTINDEPENDENT, MIPMAPLODBIAS, ZBIAS), ShadeCaps 0xC528A (colour flat/Gouraud RGB,
+  specular flat/Gouraud RGB, alpha flat/Gouraud blend, fog flat/Gouraud), TextureCaps 0xF
+  (PERSPECTIVE, POW2, ALPHA, TRANSPARENCY), TextureFilterCaps 0x0303033F (nearest, linear, both
+  mip filters and both blends, DX6 MIN/MIP/MAG point and linear), TextureAddressCaps 0x17 (WRAP,
+  MIRROR, CLAMP, INDEPENDENTUV), triangle MiscCaps 0x72 (MASKZ, cull none/CW/CCW), stipple 32x32.
+- **Pixel centres and fill rule.** The HAL holds no 0.5 or 1/256 constant (neither single nor
+  double precision; the only 0.5 constants of the package are the raster layer's colour rounding,
+  e.g. R:100019F8), so Direct3D vertices reach the chip as the application wrote them: the chip
+  rasterises with the Direct3D convention of its era, pixel centres at integer coordinates and the
+  top-left fill rule (Microsoft, "Rasterization Rules (Direct3D 9)",
+  https://learn.microsoft.com/en-us/windows/win32/direct3d9/rasterization-rules, the rules DirectX
+  5-7 share), with subpixel precision in both axes (SUBPIXEL, not SUBPIXELX). That is also why the
+  OpenGL layer subtracts 1/256 from y after its y flip: OpenGL's bottom-left-inclusive edges become
+  the chip's top-left ones. The host chip model (`tests/host/i740_3d_model.h`) uses this rule.
+- **LOD bias.** D3DRENDERSTATE_MIPMAPLODBIAS (46) is handled at D:B00BFA6A: register 13 :=
+  `clamp(ftol((bias - 1.0) * 16.0), -64, 63) & 0xFFFF` (the constant 16.0 at D:B00B1118). Register
+  13 is therefore a signed bias in 1/16 level, of which the chip uses 7 bits (the OpenGL layer's
+  0x70 and 0x78 and the HAL's 0xFFF0 for the same -16 agree in bits 6:0), and -16 is Direct3D's
+  bias 0. Intel's OpenGL layer writes -16 for linear mip filters and -8, half a level up, for
+  nearest ones, which makes the chip's level truncation pick the nearest level as OpenGL 1.1
+  section 3.8.1 requires. The host model selects `floor(lod + (r + 16) / 16)` (r the 7-bit value),
+  blends two levels with mip mode 0 (register 0A), applies the minification filter above LOD 0 and
+  the magnification filter at or below it. The kernel verifier still admits only 0x70 and 0x78,
+  the values the renderer sends.
+- **Specular.** D3DRENDERSTATE_SPECULARENABLE (29) writes register 08 (D:B00BF434), FOGENABLE (28)
+  register 07 (D:B00BF3DE, the fog register of the captures, which confirms the reading). The
+  renderer sets register 08 for OpenGL's colour sum (separate specular colour) and sends the
+  secondary colour in the vertex specular RGB, where it fell back to software before; the verifier
+  admits 0 and 1.
 
 ## Exact-chip items
 
 1. The kernel's batch chain in contiguous system pages runs and stores its fence as the vendor's
    does: whether the i740's batch fetch and its fence store are snooped by the host bridge (CiukiOS
    writes the caches back before the kick and before each fence read), and AGP 2x with sideband
-   addressing as VGARTD programs it (round 4; a board or bridge that misbehaves at 2x would need
-   VGARTD's `Force1XRate`, which CiukiOS does not offer).
+   addressing as VGARTD programs it (round 4; a board or bridge that misbehaves at 2x takes
+   `display3d.cfg` `agp_rate=1x`, VGARTD's `Force1XRate`, since round 5).
 2. PCI i740 boards (8086:00d1): the address window of the on-card texture memory behind the board's
    own PCI-to-AGP bridge, and how that bridge is set up. No public document describes it and
    agpgart has no driver for it; such sessions run without a texture range (accepted by the lead on
    2026-11-28, round 4, as a limit of the available sources). Only the board vendor's driver or
    documentation (e.g. Real3D's StarFighter PCI driver) could settle it.
-3. Meanings of registers 01, 02, 08, 0B, 0C, 14, 17, 1B..1F, 20..26 (emitted at their defaults).
+3. Meanings of registers 01, 02, 0B, 0C, 14, 17, 1B..1F, 20..26 (emitted at their defaults; round 5
+   identified 08 as specular enable and 13 as the LOD bias).
 4. Alpha reference low three bits; colour-buffer `info` bit 26; texture `format` bit 8.
 5. Behaviour on a malformed instruction (`INST_PARSER_ERROR` in IIR) and how to recover.
 6. Bulk palette entry width beyond the 16-bit values seen.
+7. The chip's own LOD estimate (which derivative measure, its precision) and its interpolation
+   precision; the host model uses the Direct3D convention above.

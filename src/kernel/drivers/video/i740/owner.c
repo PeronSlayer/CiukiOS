@@ -206,8 +206,9 @@ static bool gl3d_agp_screen(void)
     if (ciuki_agp_set_master) (void)ciuki_agp_set_master();
     if (ciuki_agp_drm_acquire()) { gl3d_agp.reason = "acquire"; return false; }
     if (ciuki_agp_drm_info(&info)) { gl3d_agp.reason = "info"; return false; }
-    /* VGARTD's command (i740_agp_mode): 2x where both sides report it, else 1x. */
-    gl3d_agp.mode = i740_agp_mode(info.mode, info.device_mode, false);
+    /* VGARTD's command (i740_agp_mode): 2x where both sides report it, else 1x;
+     * display3d.cfg agp_rate=1x is VGARTD's Force1XRate (fx-i740 round 5). */
+    gl3d_agp.mode = i740_agp_mode(info.mode, info.device_mode, system_agp_force_1x());
     gl3d_agp.bytes = i740_agp_texture_budget(pmm_total_usable(), info.aperture_bytes, info.memory_allowed);
     gl3d_agp.aperture = info.aperture_base;
     if (!gl3d_agp.mode || !gl3d_agp.bytes || (info.aperture_base & 4095u)) {
@@ -218,8 +219,9 @@ static bool gl3d_agp_screen(void)
         if (ciuki_agp_drm_release) (void)ciuki_agp_drm_release();
         gl3d_agp.reason = "enable"; return false;
     }
-    klog("[3d] i740 agp mode=%08x rate=%ux bridge=%08x device=%08x aperture=%08x bytes=%u ram_pages=%u allowed=%u texture_bytes=%u",
-         gl3d_agp.mode, gl3d_agp.mode & 2u ? 2u : 1u, info.mode, info.device_mode, info.aperture_base,
+    klog("[3d] i740 agp mode=%08x rate=%ux agp_rate=%s bridge=%08x device=%08x aperture=%08x bytes=%u ram_pages=%u allowed=%u texture_bytes=%u",
+         gl3d_agp.mode, gl3d_agp.mode & 2u ? 2u : 1u, system_agp_rate_name(system_agp_force_1x() ? SYSTEM_AGP_RATE_1X : SYSTEM_AGP_RATE_AUTO),
+         info.mode, info.device_mode, info.aperture_base,
          info.aperture_bytes, pmm_total_usable(), info.memory_allowed, gl3d_agp.bytes);
     gl3d_agp.up = true; gl3d_agp.reason = "on";
     return true;

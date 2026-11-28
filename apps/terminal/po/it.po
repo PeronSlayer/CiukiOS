@@ -2001,8 +2001,8 @@ msgstr "Programmi avviati con Windows (Configurazione di sistema, Avvio).\n\nSTA
 
 #: apps/terminal/admin_system.c
 #, c-format
-msgid "3D display settings read at the next start (%s).\n\nDISPLAY3D [AGP=0|1] [PRESENT_OVERLAP=0|1] [SHADOW=AUTO|0|1]\n"
-msgstr "Impostazioni dello schermo 3D lette al prossimo avvio (%s).\n\nDISPLAY3D [AGP=0|1] [PRESENT_OVERLAP=0|1] [SHADOW=AUTO|0|1]\n"
+msgid "3D display settings read at the next start (%s).\n\nDISPLAY3D [AGP=AUTO|0|1] [PRESENT_OVERLAP=0|1] [SHADOW=AUTO|0|1] [AGP_RATE=AUTO|1X]\n"
+msgstr "Impostazioni dello schermo 3D lette al prossimo avvio (%s).\n\nDISPLAY3D [AGP=AUTO|0|1] [PRESENT_OVERLAP=0|1] [SHADOW=AUTO|0|1] [AGP_RATE=AUTO|1X]\n"
 
 #: apps/terminal/admin_system.c
 msgid "Startup options of the next start (System Configuration).\n\nBOOTCFG [/QUERY]\nBOOTCFG /STARTUP NORMAL | DIAGNOSTIC | SELECTIVE [+class | -class ...]\nBOOTCFG /MENU ON|OFF    shows the Startup menu\nBOOTCFG /SCAN ASK|ON|OFF   ScanDisk after an improper shutdown\nBOOTCFG /SERIAL ON|OFF  the serial-port boot log\n  classes: DISPLAY SOUND NETWORK USB PORTS POWER STARTUP\n"

@@ -12,7 +12,8 @@ static const struct reg_rule rules[I740_3D_REGS] = {
     [0x00] = {.only = {0x0000, 0x000f}, .nonly = 2},   /* dither */
     [0x01] = {.only = {0}, .nonly = 1}, [0x02] = {.only = {0}, .nonly = 1},
     [0x03] = {.lo = 0, .hi = 1}, [0x04] = {.lo = 2, .hi = 3}, [0x05] = {.lo = 0, .hi = 1}, [0x06] = {.lo = 0, .hi = 1}, [0x07] = {.lo = 0, .hi = 1},
-    [0x08] = {.only = {0}, .nonly = 1}, [0x09] = {.lo = 0, .hi = 1},
+    [0x08] = {.lo = 0, .hi = 1},                                   /* specular enable (round 5: D3DRENDERSTATE_SPECULARENABLE) */
+    [0x09] = {.lo = 0, .hi = 1},
     [0x0a] = {.only = {0, 4}, .nonly = 2},             /* mip mode */
     [0x0b] = {.only = {0}, .nonly = 1}, [0x0c] = {.only = {0}, .nonly = 1},
     [0x0d] = {.lo = 0, .hi = 1},                                   /* texture enable */

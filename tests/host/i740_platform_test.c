@@ -524,6 +524,10 @@ void *i740_test_p2v(uint32_t phys)
 void i740_test_wbinvd(void) { wbinvds++; }
 bool system_agp_enabled(void) { return agp_switch; }
 unsigned system_agp_setting(void) { return SYSTEM_AGP_AUTO; }   /* agp=auto: the i740's family default (on) */
+/* fx-i740 round 5: display3d.cfg agp_rate (Intel's Force1XRate); `--owner-3d 1x` forces 1x. */
+static unsigned agp_rate_setting = SYSTEM_AGP_RATE_AUTO;
+static uint32_t agp_expected_mode = 0x07000202u;
+unsigned system_agp_rate_setting(void) { return agp_rate_setting; }
 uint32_t pmm_total_usable(void) { return AGP_RAM_PAGES; }
 int ciuki_agp_bringup(const struct ciuki_agp_pci *r, struct ciuki_agp_status *s)
 { CHECK(r->vendor == 0x8086 && r->device == 0x7800); s->up = true; s->reason = "up"; return 0; }
@@ -538,12 +542,14 @@ int ciuki_agp_drm_info(struct ciuki_agp_info *o)
         .memory_allowed = AGP_ALLOWED, .device_mode = 0x07000203u};
     return 0;
 }
-int ciuki_agp_drm_enable(uint32_t mode) { agp_enabled_mode = mode; CHECK(mode == 0x07000202u); return 0; }
+int ciuki_agp_drm_enable(uint32_t mode) { agp_enabled_mode = mode; CHECK(mode == agp_expected_mode); return 0; }
 /* agpgart pieces: handle = slot + 1, pages bound at their place in the window */
 static bool agp_slot(uint32_t handle) { return handle && handle <= AGP_PIECES && agp_live[handle - 1]; }
+static bool agp_out_of_memory;   /* fx-i740 round 5: agpgart refuses every new allocation */
 int ciuki_agp_drm_alloc(uint32_t bytes, uint32_t *handle)
 {
     CHECK(bytes == AGP_PIECE);
+    if (agp_out_of_memory) return -ENOMEM;
     for (unsigned i = 0; i < AGP_PIECES; ++i)
         if (!agp_live[i]) { agp_live[i] = true; agp_bound[i] = false; agp_allocs++; *handle = i + 1u; return 0; }
     return -ENOMEM;
@@ -690,7 +696,7 @@ static int owner_3d(void)
     CHECK(!drm_call(&a, &info, true) && a.context);
     CHECK(i740_3d_active() && marker_present && markers_set == 1 && dma_live && dma_allocs == 1 && pins == 1 &&
           !agp_allocated && info.agp_texture == AGP_BUS && info.agp_texture_bytes == AGP_BYTES &&
-          agp_enabled_mode == 0x07000202u);                                    /* reserved, nothing committed */
+          agp_enabled_mode == agp_expected_mode);                              /* reserved, nothing committed */
     CHECK(enters == leaves && !in_section);
     uint32_t handle = a.context;
     struct i740_3d_binding bind = {.owner = 1, .generation = 1, .width = 640, .height = 480, .pitch = 1280,
@@ -721,6 +727,16 @@ static int owner_3d(void)
         CHECK(!drm_call(&up, span, true) && agp_count() == 3 && !memcmp(agp_mem + AGP_BYTES - sizeof span, span, sizeof span));
         up.resource = AGP_BYTES - 2048u;
         CHECK(drm_call(&up, span, true) == -EINVAL && agp_count() == 3);    /* past the range */
+        /* fx-i740 round 5: agpgart out of memory. A write into a piece not yet
+         * committed comes back -ENOMEM with nothing committed (the client's
+         * texture manager then evicts into written pages, i740_context.c
+         * make_resident); writes into committed pieces still succeed. */
+        agp_out_of_memory = true;
+        up.resource = 7u * AGP_PIECE;
+        CHECK(drm_call(&up, span, true) == -ENOMEM && agp_count() == 3);
+        up.resource = AGP_PIECE - 2048u;
+        CHECK(!drm_call(&up, span, true) && agp_count() == 3);
+        agp_out_of_memory = false;
     }
     /* CONTROL SUBMIT: copied, verified, laid out in batch buffers, kicked, fenced, idle-proved */
     uint32_t words[1024];
@@ -799,8 +815,8 @@ static int owner_3d(void)
     CHECK(marker_present);                                                      /* the next boot does not retry */
     model_fini(&model);
     free(dma_mem); free(agp_mem);
-    printf("i740 3D owner: DRM id 19 query/open/submit/fence/transfers/present/refusal/2D yield/stop, %u batches, %u buffers PASS\n",
-           batch_runs, batch_buffers);
+    printf("i740 3D owner: DRM id 19 query/open/submit/fence/transfers/present/refusal/2D yield/stop, %u batches, %u buffers, agp %s PASS\n",
+           batch_runs, batch_buffers, agp_enabled_mode & 2u ? "2x" : "1x");
     return 0;
 }
 #endif
@@ -815,6 +831,9 @@ int main(int argc,char **argv)
     if(argc==2 && !strcmp(argv[1],"--owner-marker"))return owner_fixture();
     if(argc==2 && !strcmp(argv[1],"--owner"))return owner_healthy();
     if(argc==2 && !strcmp(argv[1],"--owner-3d"))return owner_3d();
+    if(argc==3 && !strcmp(argv[1],"--owner-3d") && !strcmp(argv[2],"1x")) {   /* agp_rate=1x */
+        agp_rate_setting = SYSTEM_AGP_RATE_1X; agp_expected_mode = 0x07000201u; return owner_3d();
+    }
 #else
     (void)argc;(void)argv;
 #endif

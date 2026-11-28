@@ -24,16 +24,40 @@
 
 #define I740_STREAM_DWORDS 8192u
 #define I740_STREAM_SLACK 512u          /* the largest single instruction we emit */
-#define I740_TEX_ALIGN 256u
+#define I740_TEX_PAGE 4096u            /* Intel's AGP texture allocations are page-rounded (0x1000A3B7) */
 #define I740_MAX_LEVELS 11u
+#define I740_KERNEL_ENOMEM (-12)        /* the kernel's ENOMEM, as every device error (sdk/mesa/device.c) */
 
+struct i740_context;
+struct i740_texheap;
+/* fx-i740 round 5: a texture's place in the device's texture memory, managed
+ * as Intel's raster layer manages it (gfxgldev.dll PV4.0; addresses in
+ * docs/design/i740-3d-commands.md "Texture memory management"). */
 struct i740_texture {
     GLboolean dirty;
-    GLuint generation;                  /* resident when it equals the heap's */
+    struct gl_texture_object *obj;      /* its GL object: Priority */
+    struct i740_texheap *heap;          /* resident there, NULL when not resident */
+    struct i740_texture *prev, *next;   /* the heap's resident textures in address order */
+    GLuint order;                       /* Intel's list position among equal priorities (creation, reprioritisation) */
+    struct i740_context *stream_ctx;    /* the context whose stream last referenced it */
+    GLuint stream;                      /* that context's stream serial then */
     unsigned format, layout, levels, log2_long, log2_short;
     uint32_t offset[I740_MAX_LEVELS];
-    uint32_t bytes;
+    uint32_t bytes, block;              /* texel bytes; the page-rounded allocation */
 };
+/* The AGP texture range of one device (shared by its contexts, as Intel's
+ * texture list is process-wide: gfxgldev 0x1001C2A0). */
+struct i740_texheap {
+    struct i740_texheap *next_heap;
+    void *key;
+    unsigned refs;
+    uint32_t bytes;
+    struct i740_texture *resident;      /* address order */
+    uint8_t *written;                   /* pages an upload has reached (backed by the kernel and the device) */
+    unsigned evictions, refusals;
+};
+static struct i740_texheap *heaps;
+static GLuint texture_order;
 
 struct i740_context {
     GLcontext *gl;
@@ -44,8 +68,8 @@ struct i740_context {
     uint16_t hw[I740_NREGS];            /* registers as the stream last left them */
     GLboolean hw_known, buffers_sent;
     uint32_t colour_offset;
-    uint32_t heap_next;                 /* bump allocator over the texture range */
-    GLuint heap_generation;             /* starts at 1; a reset evicts every texture */
+    struct i740_texheap *heap;          /* fx-i740 round 5: the device's texture memory */
+    GLuint serial;                      /* streams flushed so far */
     GLfloat hw_viewport[16];
     struct tnl_attr_map attrs[8];
     GLuint attr_count, vertex_dwords;
@@ -79,6 +103,7 @@ static void flush_stream(struct i740_context *c)
         }
     }
     i740_emit_init(&c->emit, c->stream, I740_STREAM_DWORDS);
+    c->serial++;
 }
 
 /* Room for `dwords` more; a new stream inherits the kernel's verified state. */
@@ -149,6 +174,11 @@ static GLuint compute_registers(struct i740_context *c, uint16_t *r)
         r[I740_R_DSTBLEND] = (uint16_t)(d ? d : I740_BF_ZERO);
     }
     if (ctx->Fog.Enabled) r[I740_R_FOG] = 1;
+    /* fx-i740 round 5: OpenGL's colour sum (separate specular, EXT_secondary_color)
+     * is Direct3D's specular add: Intel's HAL maps D3DRENDERSTATE_SPECULARENABLE to
+     * register 08 (gfxdd32 0xB00BF434) and the chip adds the vertex specular RGB
+     * (dword 5) after the texture blend (D3DPSHADECAPS_SPECULARGOURAUDRGB) */
+    if (NEED_SECONDARY_COLOR(ctx)) r[I740_R_SPECULAR] = 1;
     if (ctx->Polygon.StippleFlag) r[I740_R_STIPPLE] = 1;
     if (ctx->Texture._EnabledUnits) {
         const struct gl_texture_unit *u = &ctx->Texture.Unit[0];
@@ -183,7 +213,7 @@ static GLuint compute_registers(struct i740_context *c, uint16_t *r)
         ctx->Polygon.FrontMode != GL_FILL || ctx->Polygon.BackMode != GL_FILL ||
         ctx->Light.Model.TwoSide || ctx->Polygon.OffsetFill || ctx->Line.SmoothFlag ||
         ctx->Point.SmoothFlag || ctx->Polygon.SmoothFlag || ctx->Line.Width != 1.0F ||
-        ctx->Point._Size != 1.0F || NEED_SECONDARY_COLOR(ctx) ||
+        ctx->Point._Size != 1.0F ||
         !ctx->Color.ColorMask[RCOMP] || !ctx->Color.ColorMask[GCOMP] || !ctx->Color.ColorMask[BCOMP])
         fb |= FB_STATE;
     if (!ctx->DrawBuffer || ctx->DrawBuffer->_NumColorDrawBuffers[0] != 1 ||
@@ -231,11 +261,161 @@ static const struct gl_texture_format *choose_format(GLcontext *ctx, GLint inter
     }
 }
 
+/* ---- fx-i740 round 5: texture memory as Intel's raster layer manages it ----
+ * gfxgldev.dll (PV4.0, docs/design/i740-3d-commands.md "Texture memory
+ * management"): every texture record sits in one list ordered by its GL
+ * priority, equal priorities in the order the records were created or last
+ * reprioritised (0x10009EF0 insert, 0x1000AA60 reposition). Making a texture
+ * resident before a primitive (0x1000A8C0 -> 0x1000A300 mode 0) allocates
+ * page-rounded AGP memory; when that fails it evicts, from the head of that
+ * list, one texture at a time that is not the one being loaded and has a
+ * resident level (0x1000A447..A494), waiting for the hardware first when the
+ * victim may still be read by queued commands (0x1000A840..A873), and
+ * retries; with nothing left it flushes and waits (0x10007C70) and retries
+ * once (0x1000A4E6..A50C); if that fails too the texture is not resident and
+ * the primitive is drawn in software (0x10008CC4..CCE: fallback bit 0x100,
+ * which the triangle-function choice at 0x10006820 refuses).
+ * CiukiOS: the texture range is the session's (the kernel commits 1 MiB
+ * pieces on the first write and keeps them until the session closes), so a
+ * failed allocation is either no free range (evict, as Intel) or an upload
+ * the kernel or the device could not back (-ENOMEM: agpgart or the process
+ * out of memory). After -ENOMEM the retries of that validation reuse only
+ * pages an earlier upload reached, which the kernel and the device already
+ * back; the next validation tries a fresh allocation again, as Intel's
+ * allocator asks the GART for each one. Mesa keeps every texel image in its
+ * own memory, so an evicted texture needs no copy back (Intel copies AGP
+ * texels to system memory at 0x1000A6C0). The heap is the device's (one per
+ * cm_display.opaque), shared by its contexts. */
+static struct i740_texheap *heap_get(void *key, uint32_t bytes)
+{
+    struct i740_texheap *h;
+    if (key)
+        for (h = heaps; h; h = h->next_heap)
+            if (h->key == key && h->bytes == bytes) { h->refs++; return h; }
+    h = CALLOC_STRUCT(i740_texheap);
+    if (!h) return NULL;
+    h->written = _mesa_calloc(bytes / I740_TEX_PAGE / 8u + 1u);
+    if (!h->written) { FREE(h); return NULL; }
+    h->key = key; h->bytes = bytes; h->refs = 1;
+    h->next_heap = heaps; heaps = h;
+    return h;
+}
+static void heap_unlink(struct i740_texture *d)
+{
+    struct i740_texheap *h = d->heap;
+    if (!h) return;
+    if (d->prev) d->prev->next = d->next; else h->resident = d->next;
+    if (d->next) d->next->prev = d->prev;
+    d->prev = d->next = NULL; d->heap = NULL;
+}
+static void heap_put(struct i740_texheap *h)
+{
+    if (!h || --h->refs) return;
+    while (h->resident) heap_unlink(h->resident);
+    for (struct i740_texheap **p = &heaps; *p; p = &(*p)->next_heap)
+        if (*p == h) { *p = h->next_heap; break; }
+    _mesa_free(h->written);
+    FREE(h);
+}
+static GLboolean page_written(const struct i740_texheap *h, uint32_t page)
+{ return (h->written[page / 8u] >> (page % 8u)) & 1u; }
+static void mark_written(struct i740_texheap *h, uint32_t offset, uint32_t bytes)
+{
+    for (uint32_t p = offset / I740_TEX_PAGE; bytes && p <= (offset + bytes - 1u) / I740_TEX_PAGE; ++p)
+        h->written[p / 8u] |= (uint8_t)(1u << (p % 8u));
+}
+/* First fit in the gap [lo, hi); with `reuse`, inside pages already written. */
+static GLboolean gap_fit(const struct i740_texheap *h, uint32_t lo, uint32_t hi, uint32_t size, GLboolean reuse,
+                         uint32_t *out)
+{
+    uint32_t at = (lo + I740_TEX_PAGE - 1u) & ~(I740_TEX_PAGE - 1u);
+    while (at < hi && size <= hi - at) {
+        uint32_t p, end = (at + size - 1u) / I740_TEX_PAGE;
+        if (!reuse) { *out = at; return GL_TRUE; }
+        for (p = at / I740_TEX_PAGE; p <= end && page_written(h, p); ++p) {}
+        if (p > end) { *out = at; return GL_TRUE; }
+        at = (p + 1u) * I740_TEX_PAGE;
+    }
+    return GL_FALSE;
+}
+/* The lowest free block of `size` bytes; d is linked there on success. */
+static GLboolean heap_alloc(struct i740_texheap *h, struct i740_texture *d, uint32_t size, GLboolean reuse)
+{
+    struct i740_texture *prev = NULL, *t;
+    uint32_t lo = 0, at;
+    for (t = h->resident; ; prev = t, t = t->next) {
+        uint32_t hi = t ? t->offset[0] : h->bytes;
+        if (gap_fit(h, lo, hi, size, reuse, &at)) break;
+        if (!t) return GL_FALSE;
+        lo = t->offset[0] + t->block;
+    }
+    d->offset[0] = at; d->block = size; d->heap = h;
+    d->prev = prev; d->next = t;
+    if (prev) prev->next = d; else h->resident = d;
+    if (t) t->prev = d;
+    return GL_TRUE;
+}
+/* Queued commands of a context may still read d: its stream goes first
+ * (the kernel executes and idles each stream before it returns). */
+static void texture_quiesce(struct i740_texture *d)
+{
+    struct i740_context *q = d->stream_ctx;
+    if (q && q->serial == d->stream && q->emit.n) flush_stream(q);
+    d->stream_ctx = NULL;
+}
+/* Intel's victim: the head of the priority list, skipping the texture being loaded. */
+static struct i740_texture *choose_victim(struct i740_texheap *h, const struct i740_texture *loading)
+{
+    struct i740_texture *best = NULL;
+    for (struct i740_texture *t = h->resident; t; t = t->next) {
+        if (t == loading) continue;
+        if (!best || t->obj->Priority < best->obj->Priority ||
+            (t->obj->Priority == best->obj->Priority && t->order < best->order)) best = t;
+    }
+    return best;
+}
+static void evict(struct i740_context *c, struct i740_texture *d)
+{
+    texture_quiesce(d);
+    heap_unlink(d);
+    if (c->bound == d) c->bound = NULL;
+    c->heap->evictions++;
+}
+
 static struct i740_texture *tex_data(struct gl_texture_object *t)
 {
-    if (!t->DriverData) t->DriverData = CALLOC_STRUCT(i740_texture);
+    if (!t->DriverData) {
+        struct i740_texture *d = CALLOC_STRUCT(i740_texture);
+        if (d) { d->obj = t; d->order = ++texture_order; }   /* Intel inserts the record at creation (0x10009EF0) */
+        t->DriverData = d;
+    }
     if (t->DriverData) ((struct i740_texture *)t->DriverData)->dirty = GL_TRUE;
     return t->DriverData;
+}
+/* glPrioritizeTextures / glTexParameter(GL_TEXTURE_PRIORITY): Intel's
+ * reposition (0x1000AA60) puts the record after every record of a lower or
+ * equal priority, so it is the newest of its priority. */
+static void reprioritise(struct gl_texture_object *t)
+{
+    if (t->DriverData) ((struct i740_texture *)t->DriverData)->order = ++texture_order;
+}
+static void prioritize_texture(GLcontext *ctx, struct gl_texture_object *t, GLclampf priority)
+{
+    (void)ctx; (void)priority;
+    reprioritise(t);
+}
+static void tex_parameter(GLcontext *ctx, GLenum target, struct gl_texture_object *t, GLenum pname,
+                          const GLfloat *params)
+{
+    (void)ctx; (void)target; (void)params;
+    if (pname == GL_TEXTURE_PRIORITY) reprioritise(t);
+}
+
+/* glAreTexturesResident: in this device's texture memory with its current image. */
+static GLboolean is_texture_resident(GLcontext *ctx, struct gl_texture_object *t)
+{
+    const struct i740_texture *d = t->DriverData;
+    return d && d->heap && d->heap == I740_CONTEXT(ctx)->heap && !d->dirty;
 }
 
 static void tex_image_2d(GLcontext *ctx, GLenum target, GLint level, GLint internal, GLint w, GLint h,
@@ -257,13 +437,20 @@ static void tex_sub_image_2d(GLcontext *ctx, GLenum target, GLint level, GLint x
 static void delete_texture(GLcontext *ctx, struct gl_texture_object *t)
 {
     struct i740_context *c = I740_CONTEXT(ctx);
-    if (c && c->bound == t->DriverData) c->bound = NULL;
-    if (t->DriverData) { FREE(t->DriverData); t->DriverData = NULL; }
+    struct i740_texture *d = t->DriverData;
+    if (d) {
+        if (c && c->bound == d) c->bound = NULL;
+        texture_quiesce(d);       /* its memory may be reused at once */
+        heap_unlink(d);
+        FREE(d); t->DriverData = NULL;
+    }
     _mesa_delete_texture_object(ctx, t);
 }
 
 static int log2u(unsigned v) { int l = 0; while ((1u << l) < v) ++l; return (1u << l) == v ? l : -1; }
 
+static GLboolean make_resident(struct i740_context *c, struct gl_texture_object *t, struct i740_texture *d,
+                               unsigned first, unsigned bits);
 /* Uploads the bound texture in the strip layout; GL_FALSE means fallback. */
 static GLboolean validate_texture(struct i740_context *c)
 {
@@ -282,7 +469,7 @@ static GLboolean validate_texture(struct i740_context *c)
     if (base->TexFormat != &_mesa_texformat_rgb565 && base->TexFormat != &_mesa_texformat_argb4444) return GL_FALSE;
     d = t->DriverData ? t->DriverData : tex_data(t);
     if (!d) return GL_FALSE;
-    if (!d->dirty && d->generation == c->heap_generation) { c->bound = d; return GL_TRUE; }
+    if (!d->dirty && d->heap && d->heap == c->heap) { c->bound = d; return GL_TRUE; }
     last = first;
     if (t->MinFilter != GL_NEAREST && t->MinFilter != GL_LINEAR)
         last = t->_MaxLevel;
@@ -295,42 +482,85 @@ static GLboolean validate_texture(struct i740_context *c)
     bits = i740_format_bits(d->format);
     d->bytes = 0;
     for (unsigned l = 0; l < d->levels; ++l) d->bytes += i740_tex_level_bytes(bits, d->log2_long, d->log2_short, l);
-    if (d->bytes > c->target.texture_bytes) return GL_FALSE;
-    if (d->generation != c->heap_generation || d->dirty) {
-        if (c->heap_next + d->bytes > c->target.texture_bytes) {
-            /* the kernel idles each stream: nothing submitted still reads the heap */
-            flush_stream(c);
-            c->heap_next = 0;
-            c->heap_generation++;
-        }
-        d->offset[0] = c->heap_next;
-        c->heap_next = (c->heap_next + d->bytes + I740_TEX_ALIGN - 1u) & ~(I740_TEX_ALIGN - 1u);
-    }
+    if (!c->heap || d->bytes > c->target.texture_bytes) return GL_FALSE;
+    return make_resident(c, t, d, first, bits) ? (c->bound = d, GL_TRUE) : GL_FALSE;
+}
+
+/* Writes every level of t at d's block; 0 or the transport's error. */
+static int upload_levels(struct i740_context *c, struct gl_texture_object *t, struct i740_texture *d,
+                         unsigned first, unsigned bits)
+{
     for (unsigned l = 0, at = d->offset[0]; l < d->levels; ++l) {
         struct gl_texture_image *img = t->Image[0][first + l];
         uint32_t size = i740_tex_level_bytes(bits, d->log2_long, d->log2_short, l);
         uint8_t *tmp;
-        if (!img || !img->Data) return GL_FALSE;
+        int e;
+        if (!img || !img->Data) return -22;
         d->offset[l] = at;
         tmp = _mesa_calloc(size);
-        if (!tmp) return GL_FALSE;
+        if (!tmp) return I740_KERNEL_ENOMEM;
         if (img->RowStride == img->Width) i740_tex_store(d->format, img->Width, img->Height, img->Data, tmp);
         else {
             uint16_t *packed = _mesa_malloc(img->Width * img->Height * 2);
-            if (!packed) { _mesa_free(tmp); return GL_FALSE; }
+            if (!packed) { _mesa_free(tmp); return I740_KERNEL_ENOMEM; }
             for (GLuint y = 0; y < img->Height; ++y)
                 memcpy(packed + y * img->Width, (uint16_t *)img->Data + y * img->RowStride, img->Width * 2);
             i740_tex_store(d->format, img->Width, img->Height, packed, tmp);
             _mesa_free(packed);
         }
-        if (c->transport.upload(c->transport.ctx, at, tmp, size)) { _mesa_free(tmp); return GL_FALSE; }
-        c->stats.uploads++;
+        e = c->transport.upload(c->transport.ctx, at, tmp, size);
         _mesa_free(tmp);
+        if (e) return e;
+        mark_written(c->heap, at, size);
+        c->stats.uploads++;
         at += size;
     }
+    return 0;
+}
+
+/* Intel's 0x1000A8C0/0x1000A300 (mode 0), see the block comment above. */
+static GLboolean make_resident(struct i740_context *c, struct gl_texture_object *t, struct i740_texture *d,
+                               unsigned first, unsigned bits)
+{
+    struct i740_texheap *h = c->heap;
+    uint32_t size = (d->bytes + I740_TEX_PAGE - 1u) & ~(I740_TEX_PAGE - 1u);
+    GLboolean reuse = GL_FALSE, waited = GL_FALSE;
+    if (d->heap == h && d->block >= size) {             /* resident, its image changed: rewritten in place */
+        texture_quiesce(d);
+    } else {
+        if (d->heap) { texture_quiesce(d); heap_unlink(d); }
+        d->dirty = GL_TRUE;
+        for (;;) {
+            struct i740_texture *victim;
+            if (heap_alloc(h, d, size, reuse)) break;
+            if ((victim = choose_victim(h, d))) { evict(c, victim); continue; }
+            if (waited) { h->refusals++; return GL_FALSE; }   /* Intel's fallback bit 0x100: software */
+            flush_stream(c);                                  /* 0x10007C70, then one more try */
+            if (c->transport.idle) (void)c->transport.idle(c->transport.ctx);
+            waited = GL_TRUE;
+        }
+    }
+    for (;;) {
+        int e = upload_levels(c, t, d, first, bits);
+        struct i740_texture *victim;
+        if (!e) break;
+        heap_unlink(d);
+        if (e != I740_KERNEL_ENOMEM || reuse) {
+            /* another error, or no memory even for written pages: nothing to evict for */
+            if (e == I740_KERNEL_ENOMEM) h->refusals++;
+            return GL_FALSE;
+        }
+        reuse = GL_TRUE;                                      /* only pages already backed */
+        for (;;) {
+            if (heap_alloc(h, d, size, reuse)) break;
+            if ((victim = choose_victim(h, d))) { evict(c, victim); continue; }
+            if (waited) { h->refusals++; return GL_FALSE; }
+            flush_stream(c);
+            if (c->transport.idle) (void)c->transport.idle(c->transport.ctx);
+            waited = GL_TRUE;
+        }
+    }
     d->dirty = GL_FALSE;
-    d->generation = c->heap_generation;
-    c->bound = d;
     return GL_TRUE;
 }
 
@@ -340,6 +570,7 @@ static void emit_texture(struct i740_context *c)
     struct i740_texture *d = c->bound;
     for (unsigned l = 0; l < d->levels; ++l) bus[l] = c->target.texture_bus + d->offset[l];
     make_room(c, 4 + d->levels);
+    d->stream_ctx = c; d->stream = c->serial;            /* read by this stream until it is flushed */
     i740_emit_texture(&c->emit, d->levels, d->format, d->layout, d->log2_long, d->log2_short, bus);
 }
 
@@ -372,7 +603,8 @@ static void choose_vertex_format(struct i740_context *c)
     tnl->vb.AttribPtr[VERT_ATTRIB_POS] = tnl->vb.NdcPtr;
     ATTR(_TNL_ATTRIB_POS, EMIT_4F_VIEWPORT, 0);          /* x y z rhw */
     ATTR(_TNL_ATTRIB_COLOR0, EMIT_4UB_4F_BGRA, 0);       /* A R G B */
-    ATTR(0, EMIT_PAD, 3);                                /* specular RGB: 0 */
+    if (NEED_SECONDARY_COLOR(ctx)) ATTR(_TNL_ATTRIB_COLOR1, EMIT_3UB_3F_BGR, 0); /* specular R G B */
+    else ATTR(0, EMIT_PAD, 3);                           /* specular RGB: 0 */
     if (ctx->Fog.Enabled) ATTR(_TNL_ATTRIB_FOG, EMIT_1UB_1F, 0); /* fog factor in specular alpha */
     else ATTR(0, EMIT_PAD, 1);
     if (ctx->Texture._EnabledUnits & 1u) ATTR(_TNL_ATTRIB_TEX0, EMIT_2F, 0);
@@ -387,9 +619,10 @@ static uint32_t *vertex_at(struct i740_context *c, GLuint e)
 static void copy_vertex(struct i740_context *c, uint32_t *dst, GLuint e)
 {
     memcpy(dst, vertex_at(c, e), 32);
-    /* EMIT_PAD leaves holes untouched: specular RGB is 0, fog factor 1 when
-     * fog is off, u/v 0 when texturing is off */
-    dst[5] = c->gl->Fog.Enabled ? (dst[5] & 0xff000000u) : 0xff000000u;
+    /* EMIT_PAD leaves holes untouched: specular RGB is 0 without the colour
+     * sum, fog factor 1 when fog is off, u/v 0 when texturing is off */
+    dst[5] = (c->gl->Fog.Enabled ? (dst[5] & 0xff000000u) : 0xff000000u) |
+             (NEED_SECONDARY_COLOR(c->gl) ? (dst[5] & 0x00ffffffu) : 0u);
     if (!(c->gl->Texture._EnabledUnits & 1u)) dst[6] = dst[7] = 0;
 }
 
@@ -410,7 +643,10 @@ static GLboolean culled(struct i740_context *c, GLuint e0, GLuint e1, GLuint e2)
 static void flat_colour(struct i740_context *c, uint32_t *v, unsigned count)
 {
     if (c->gl->Light.ShadeModel != GL_FLAT) return;
-    for (unsigned i = 0; i + 1 < count; ++i) v[i * 8 + 4] = v[(count - 1) * 8 + 4];
+    for (unsigned i = 0; i + 1 < count; ++i) {
+        v[i * 8 + 4] = v[(count - 1) * 8 + 4];
+        v[i * 8 + 5] = (v[i * 8 + 5] & 0xff000000u) | (v[(count - 1) * 8 + 5] & 0x00ffffffu); /* specular too */
+    }
 }
 
 static void triangle(GLcontext *ctx, GLuint e0, GLuint e1, GLuint e2)
@@ -435,8 +671,9 @@ static void quad(GLcontext *ctx, GLuint e0, GLuint e1, GLuint e2, GLuint e3)
     copy_vertex(c, v, e0); copy_vertex(c, v + 8, e1); copy_vertex(c, v + 16, e3);
     copy_vertex(c, v + 24, e1); copy_vertex(c, v + 32, e2); copy_vertex(c, v + 40, e3);
     if (ctx->Light.ShadeModel == GL_FLAT) {
+        uint32_t spec = v[16 + 5] & 0x00ffffffu;          /* e3's specular, copied by copy_vertex */
         provoking = vertex_at(c, e3)[4];
-        for (unsigned i = 0; i < 6; ++i) v[i * 8 + 4] = provoking;
+        for (unsigned i = 0; i < 6; ++i) { v[i * 8 + 4] = provoking; v[i * 8 + 5] = (v[i * 8 + 5] & 0xff000000u) | spec; }
     }
 }
 static void line(GLcontext *ctx, GLuint e0, GLuint e1)
@@ -641,7 +878,8 @@ GLcontext *i740_create_context(const GLvisual *visual, GLcontext *share,
     c->target = *target;
     c->transport = *transport;
     i740_emit_init(&c->emit, c->stream, I740_STREAM_DWORDS);
-    c->heap_generation = 1;
+    c->heap = target->texture_bytes ? heap_get(target->heap_key, target->texture_bytes) : NULL;
+    if (target->texture_bytes && !c->heap) { FREE(c); return NULL; }
     _mesa_init_driver_functions(&functions);
     functions.GetString = get_string;
     functions.UpdateState = update_state;
@@ -652,8 +890,11 @@ GLcontext *i740_create_context(const GLvisual *visual, GLcontext *share,
     functions.TexImage2D = tex_image_2d;
     functions.TexSubImage2D = tex_sub_image_2d;
     functions.DeleteTexture = delete_texture;
+    functions.PrioritizeTexture = prioritize_texture;
+    functions.TexParameter = tex_parameter;
+    functions.IsTextureResident = is_texture_resident;
     ctx = _mesa_create_context(visual, share, &functions, c);
-    if (!ctx) { FREE(c); return NULL; }
+    if (!ctx) { heap_put(c->heap); FREE(c); return NULL; }
     c->gl = ctx;
     ctx->Const.MaxTextureUnits = 1;
     ctx->Const.MaxTextureImageUnits = 1;
@@ -680,12 +921,18 @@ void i740_destroy_context(GLcontext *ctx)
     struct i740_context *c;
     if (!ctx) return;
     c = I740_CONTEXT(ctx);
-    if (c) flush_stream(c);
+    if (c) {
+        flush_stream(c);
+        if (c->heap)
+            for (struct i740_texture *t = c->heap->resident; t; t = t->next)
+                if (t->stream_ctx == c) t->stream_ctx = NULL;
+    }
     _swsetup_DestroyContext(ctx);
     _tnl_DestroyContext(ctx);
     _vbo_DestroyContext(ctx);
     _swrast_DestroyContext(ctx);
     _mesa_destroy_context(ctx);
+    if (c) heap_put(c->heap);
     FREE(c);
 }
 
@@ -703,5 +950,10 @@ unsigned i740_fallback_reasons(GLcontext *ctx) { return I740_CONTEXT(ctx)->fallb
 
 void i740_get_stats(GLcontext *ctx, struct i740_stats *out)
 {
-    *out = I740_CONTEXT(ctx)->stats;
+    struct i740_context *c = I740_CONTEXT(ctx);
+    *out = c->stats;
+    if (c->heap) {
+        out->evictions = c->heap->evictions; out->refusals = c->heap->refusals;
+        for (const struct i740_texture *t = c->heap->resident; t; t = t->next) { out->resident++; out->resident_bytes += t->block; }
+    }
 }

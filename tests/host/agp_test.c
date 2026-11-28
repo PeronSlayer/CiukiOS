@@ -1003,11 +1003,11 @@ static void scenario_switches(void)
         {"AGP=1\n", false, false, false},
     };
     for (unsigned i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
-        struct system_display3d d = {true, true, 7};
+        struct system_display3d d = {true, true, 7, 9};
         bool ok = system_display3d_parse(cases[i].text, strlen(cases[i].text), &d);
         CHECK(ok == cases[i].ok);
         if (ok) CHECK(d.agp == cases[i].agp && d.present_overlap == cases[i].overlap && d.shadow == SYSTEM_SHADOW_AUTO);
-        else CHECK(d.agp && d.present_overlap && d.shadow == 7);  /* untouched: the caller keeps its defaults */
+        else CHECK(d.agp && d.present_overlap && d.shadow == 7 && d.agp_rate == 9);  /* untouched: the caller keeps its defaults */
     }
     /* fx-q3cpu round 6: shadow=auto|0|1 (X.Org Option "ShadowStatus"), auto by
      * default; any other value invalidates the file like the other keys. */
@@ -1024,24 +1024,42 @@ static void scenario_switches(void)
         CHECK(ok == shadow_cases[i].ok);
         if (ok) CHECK(d.shadow == shadow_cases[i].shadow);
     }
-    /* The writers' text: shadow only when not auto, parsed back unchanged. */
+    /* fx-i740 round 5: agp_rate=auto|1x (Intel's Force1XRate, vgartd.vxd),
+     * auto by default; any other value invalidates the file. */
+    static const struct { const char *text; bool ok; unsigned rate; } rate_cases[] = {
+        {"agp_rate=auto\n", true, SYSTEM_AGP_RATE_AUTO}, {"agp_rate=1x\r\n", true, SYSTEM_AGP_RATE_1X},
+        {"agp=auto\npresent_overlap=0\nshadow=1\nagp_rate=1x\n", true, SYSTEM_AGP_RATE_1X},
+        {"agp_rate=1x\nagp_rate=auto\n", true, SYSTEM_AGP_RATE_AUTO}, {"agp=1\n", true, SYSTEM_AGP_RATE_AUTO},
+        {"agp_rate=2x\n", false, 0}, {"agp_rate=1X\n", false, 0}, {"agp_rate=1\n", false, 0},
+        {"agp_rate=\n", false, 0}, {"agp_rate\n", false, 0}, {"AGP_RATE=1x\n", false, 0}, {"agp_rate=4x\n", false, 0},
+    };
+    for (unsigned i = 0; i < sizeof(rate_cases) / sizeof(rate_cases[0]); i++) {
+        struct system_display3d d = system_display3d_default();
+        bool ok = system_display3d_parse(rate_cases[i].text, strlen(rate_cases[i].text), &d);
+        CHECK(ok == rate_cases[i].ok);
+        if (ok) CHECK(d.agp_rate == rate_cases[i].rate);
+    }
+    CHECK(system_display3d_default().agp_rate == SYSTEM_AGP_RATE_AUTO);
+    /* The writers' text: shadow and agp_rate only when not auto, parsed back unchanged. */
     for (unsigned agp = 0; agp <= SYSTEM_AGP_AUTO; agp++)
-    for (unsigned bits = 0; bits < 6; bits++)
+    for (unsigned bits = 0; bits < 12; bits++)
     for (unsigned style = 0; style < 4; style++) {
-        struct system_display3d d = {agp, (bits & 1) != 0, bits >> 1}, back = {true, true, 7};
+        struct system_display3d d = {agp, (bits & 1) != 0, (bits >> 1) % 3, bits / 6}, back = {true, true, 7, 9};
         char text[160];
         size_t n = system_display3d_format(&d, style & 1 ? "written by a test" : NULL, style & 2, text, sizeof(text));
         CHECK(n == strlen(text) && n <= 127 && system_display3d_parse(text, n, &back));
-        CHECK(back.agp == d.agp && back.present_overlap == d.present_overlap && back.shadow == d.shadow);
+        CHECK(back.agp == d.agp && back.present_overlap == d.present_overlap && back.shadow == d.shadow && back.agp_rate == d.agp_rate);
         CHECK((strstr(text, "shadow=") != NULL) == (d.shadow != SYSTEM_SHADOW_AUTO));
+        CHECK((strstr(text, "agp_rate=") != NULL) == (d.agp_rate != SYSTEM_AGP_RATE_AUTO));
     }
-    struct system_display3d off = {false, true, SYSTEM_SHADOW_OFF};
+    struct system_display3d off = {false, true, SYSTEM_SHADOW_OFF, SYSTEM_AGP_RATE_AUTO};
     char text[128];
     CHECK(system_display3d_format(&off, "x", true, text, sizeof(text)) && !strcmp(text, "# x\r\nagp=0\r\npresent_overlap=1\r\nshadow=0\r\n"));
     CHECK(!system_display3d_format(&off, NULL, false, text, 20) && !text[0]);   /* too small: empty */
     /* Without the kernel's settings (weak, absent): agp/present_overlap off, shadow auto. */
     CHECK(!system_agp_switch() && !system_present_overlap_switch() && system_shadow_switch() == SYSTEM_SHADOW_AUTO);
-    puts("display3d.cfg switches: AGP auto default, overlap off, agp/shadow auto|0|1, comments/CRLF, invalid file keeps the defaults, all three AGP states round-trip PASS");
+    CHECK(!system_agp_force_1x());   /* agp_rate auto without the kernel's settings */
+    puts("display3d.cfg switches: AGP auto default, overlap off, agp/shadow auto|0|1, agp_rate auto|1x, comments/CRLF, invalid file keeps the defaults, all three AGP states round-trip PASS");
 }
 /* --------------------------------- fx-legacydrm round 6: i810 GTT --- */
 #define I810_PGETBL 0x2020u

@@ -319,9 +319,9 @@ scp -O -i legacy/local/ssh/lead_ed25519 CiukiUser@192.168.1.23:/Documents/shot.b
 
 #### 3D hardware-path switches (fx-agpport)
 
-Three switches in `C:\SYSTEM\SETTINGS\display3d.cfg` (the SETTINGS folder,
+Four switches in `C:\SYSTEM\SETTINGS\display3d.cfg` (the SETTINGS folder,
 `C:\CiukiOS\System\Settings` on a native layout), read at boot
-(`[settings] display3d agp= present_overlap= shadow= source=`). `agp` is
+(`[settings] display3d agp= present_overlap= shadow= agp_rate= source=`). `agp` is
 `auto` by default: each family's own default, on for the R300/R4xx module
 and the Intel740, off for the Savage and the other classic Mesa clients
 (for those, off is exactly the behaviour before fx-agpport).
@@ -340,6 +340,12 @@ and the Intel740, off for the Savage and the other classic Mesa clients
   1 MB at a time as textures are written and returned when the session
   ends (`[3d] i740 agp release committed= peak=`). With `agp=0` the i740
   draws without textures in hardware (`[3d] i740 session=... agp=switch_off`).
+- `agp_rate=auto|1x` (fx-i740 round 5): Intel's `Force1XRate`. `auto` (the
+  default, never written to the file) lets the family choose the fastest
+  rate both sides report; `1x` forces 1x on a board or bridge that fails at
+  2x (`[3d] i740 agp mode=... rate=1x agp_rate=1x`). Set it with
+  `ciuki-update display3d agp_rate=1x` or the terminal's
+  `DISPLAY3D AGP_RATE=1X`; `agp_rate=auto` removes it.
 - `present_overlap=1`: the 3D presentation keeps one frame in flight. With
   `present_overlap=0` it drains the engine every frame, as before.
 - `shadow=auto|0|1` (fx-q3cpu round 6): the Savage shadow status page,
