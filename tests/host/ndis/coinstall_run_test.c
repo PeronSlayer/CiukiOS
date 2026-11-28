@@ -194,7 +194,7 @@ static void orchestration(void)
      * co-installers for DIF_REMOVE, from their installed copies, only those
      * in the installed CoInstallers32 list; nothing is extracted. */
     {
-        struct ndp_tail *tail=(struct ndp_tail *)NDP_TAIL_MUT(m);uint32_t saved=tail->helper_phases;
+        struct ndp_tail *tail=&m->tail;uint32_t saved=tail->helper_phases;
         tail->helper_phases=(saved&~(3u<<2))|(NDP_HELPER_REGISTERED<<2);ndp_seal(m);   /* helper 1: replaced by DDInstall's AddReg */
         RESET();assert(!dp_coinstall_remove(&o,m,reason) && !reason[0]);
         assert(!strcmp(s.log,"R57+ S W R58 ") && !s.dirs && !s.extracted);

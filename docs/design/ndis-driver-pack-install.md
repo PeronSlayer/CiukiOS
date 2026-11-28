@@ -2219,3 +2219,126 @@ END, busy, seal mismatch, no run without helpers); `dif_test.c` (phase
 masks over install and removal sequences); the SYSTEM-services runner's
 joined transaction now stages the importer's v8 record (registry.ndp tail,
 checkpoint, recovery, removal) and its kernel-store fixtures the v7 layout.
+
+## Round 15: NDP v9, dynamic registry records, long lines, REG_LINK, large INFs
+
+Lead decisions of 2026-11-28 18:25 (directive fx-ndis, Round 15). Host
+evidence only; no Round 15 code has run on a guest.
+
+### Decision 1: the compact v9 record
+
+v8 kept the 162,060-byte v7 struct as its header (about 150 KiB of zero
+arrays per record). The 1998-2004 targets have 64-128 MiB, so v9
+(`NDP_VERSION` 9, `src/kernel/ndis/package.h`) keeps only the fixed v7
+fields (same names, types and meaning), `ownership_bytes`, a
+`struct ndp_origin` and the tail header: a 13,952-byte header
+(`NDP_V9_HEADER_BYTES`) followed by the v8 tail format (value records and
+pool, effect records and pool, canonical offsets, one byte image, one
+seal). Intel `e1e5132.inf` 8086:108B (180 values, 8 effects) is a
+58,524-byte record (v8: 217,068 for its 8086:105E model).
+
+Every in-memory manifest is v9. A v1-v8 `manifest.ndp` of an installed
+package is converted when read (`ndp_upgrade`, `ndp_load`): the origin
+records the file's version, its exact `manifest.ndp`/`registry.ndp`
+lengths, its own seal and the SHA-256 of its `registry.ndp`, and that
+version's rules keep applying (`ndp_rules`). The conversion is
+deterministic, so every reader of one installed file computes the same v9
+record and seal; a v2 `ownership.ndp` is converted to the v3 ledger below
+(`ndp_reg_ledger_upgrade`) and bound to the converted record.
+
+### Decision 2: a failed or missing co-installer blocks removal
+
+Accepted as implemented in Round 14 (Windows fails the removal when a
+co-installer fails DIF_REMOVE). No change.
+
+### Decision 3: new installations only in the current format
+
+A native v9 record has a zero origin. The REGISTRY broker refuses a staged
+next package that is not one (`apps/registry/driver_pack.c`, after
+`ndp_load_malloc`), the importer stages only v9 (`dp_verify_staged`), and
+the kernel's direct path accepts a new installation only as a native
+record (`sysvc_drivers.c`, `pack_current`); a package's own `manifest.ndp`
+must have a zero origin, only the journal's `old.ndp` (the previous
+package's in-memory record) may be a converted one. Installed records of
+v1-v8 stay readable.
+
+### Decision 4: registry plan, ownership ledger and capture without caps
+
+The v2 plan (192 changes of 804 bytes, 308,860 bytes), ledger (154,448)
+and capture (96 global and 192 private changes) held 256-byte values; a
+global value above 256 bytes was refused at plan preparation.
+
+* Registry records v3 (`src/kernel/ndis/reg_effects.h`): a 32-byte plan
+  header, `count` changes (object, before and after slots of 48 bytes
+  whose data sit in the record's pool at canonical 4-byte-aligned
+  offsets), the pool, the plan's v3 ownership ledger (a 64-byte header,
+  its records, pool and seal) and the plan's seal. Values up to
+  `NDP_VALUE_MAX` (64 KiB), counts bounded only by one record
+  (`NDP_REG_RECORD_MAX`, 4 MiB). The io callbacks exchange
+  `struct ndp_reg_state` with a data pointer (reads go to the caller's
+  64 KiB buffer); `ndp_reg_prepare` returns a malloc'ed sealed plan.
+* Capture v2 (`sdk/private/ndis_capture.h`, magic `NDC2`): header, global
+  effect records and pool, private records and pool, seal; at most
+  `NDP_CAPTURE_MAX` (4 MiB). Built by `dp_capture_add_private`,
+  `dp_capture_add_effect` and `dp_capture_finish`; `wr_ndp_delta` carries
+  a data pointer.
+* Checkpoint: NDJ1 word 32 is the plan's own length (between the smallest
+  plan, 160 bytes, and 4 MiB); the kernel's selection check
+  (`checkpoint_selection`) and journal binding (`journal_bound`) read the
+  plan header and its ledger at their recorded offsets.
+  `NDS_CHECKPOINT_MAX` grows from `+308,860` to `+4 MiB` for the plan
+  (installer scratch, not the F6 budget).
+
+### Other installer effects
+
+* **REG_LINK.** An INF line with flags `0x00060001` writes a value of
+  type 6 with the raw bytes given: Microsoft's AddReg directive allows any
+  type number in the high word with `FLG_ADDREG_BINVALUETYPE`; a REG_LINK
+  value is a link only in a key created with `REG_OPTION_CREATE_LINK`
+  ([RegCreateKeyEx](https://learn.microsoft.com/en-us/windows/win32/api/winreg/nf-winreg-regcreatekeyexa):
+  "The target path is assigned to the L"SymbolicLinkValue" value of the
+  key"), which no INF flag requests; Wine 10.0 `install.c` marks its own
+  link creation as "Wine extension: magic support for symlinks". So the
+  importer, the record validators (`ndp_data_valid`, `ndp_value_valid`,
+  `NDP_LINK`) and the registry server (`wr_put`, also `RegSetValueEx`)
+  store type 6 as data, as Windows does in an ordinary key; Windows 98's
+  registry has no links. The NDIS configuration services have no
+  representation for it (read fails, as for other raw types).
+* **Lines of any length.** SetupAPI bounds a field and a substituted
+  string at 4,096 characters with the NUL, not a line (Microsoft "General
+  Syntax Rules for INF Files"). Each loaded INF now sizes its line buffers
+  from its longest logical line (`struct document.line`, at least 4,096):
+  a 6,013-character binary AddReg line and a 4,556-character directive list
+  are read; directive and Include lists hold as many sections as the line
+  holds. A field of 4,096 characters or more, and a `[Strings]` value of
+  4,096 or more, refuse ("Oversized or malformed INF line.").
+* **Large INFs.** Broadcom's UTF-16 `bcmwl5.inf` (1,208,610 bytes, 22,615
+  entries; 555,872 bytes in another copy) was refused as a "missing or
+  oversized INF dependency": it exceeded the importer's 512 KiB INF bound
+  and its 8,192-entry table. It has no Include/Needs. Entries are now a
+  growing table, and `DP_INF_LIMIT` is 16 MiB (SetupAPI documents no INF
+  size limit; the bound keeps one INF's in-memory text, twice its size,
+  within installer memory). All three copies now preview (the 1.2 MB one
+  for its subsystem-specific model `PCI\VEN_14E4&DEV_4301&SUBSYS_12F3103C`).
+* **Values outside the system code page** stay refused (see the report's
+  decisions): the hive stores strings as UTF-16, but NDP string data,
+  identities, the plan's before-images and the NDIS configuration
+  conversion are CP1252 throughout.
+
+Census (read-only, `build/codex/ndis-r15-census.log`): 65 of the pack's 89
+Class=Net INFs preview (62 in Round 14); the remaining PCI refusals are
+Win9x-only INFs (Broadcom `bcmwl5a.inf`, Linksys `WMP54GSa.inf`, Realtek
+`NetrtOEM.inf`/`Netrtlx.inf`) and Intersil `PRISMNIC.inf` (co-installer DLL
+not copied to the system directory).
+
+Tests: `manifest_versions_test.c` (v1-v8 seals read and converted, v9
+compact record), `reg_effects_test.c` (4,096-character and 64 KiB values,
+300 effects, v3 plan/ledger, v2 ownership converted),
+`registry_participant_test.c` (live broker with v3 records, REG_LINK raw
+values through plan, eight hive cuts, restart and exact removal),
+`coinstaller_test.c` (v2 captures, 300 global changes and 3,000/4,000-byte
+values applied), `inf_operations_test.c` (REG_LINK, long lines, 9,000
+entries, the 4,095/4,096-character field edge), `parser_allocation_test.c`
+(row-table growth failures), the SYSTEM-services runner (v9 records, v3
+checkpoint plan) and `tests/host/win32/registry_test.c` (REG_LINK through
+`RegSetValueEx`/`RegQueryValueEx`/`RegGetValue`).

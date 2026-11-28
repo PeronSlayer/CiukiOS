@@ -182,8 +182,7 @@ static int driver_snapshot(struct process *p,struct security_subject *service,st
             if(!ndp_manifest_extent(r.manifest_bytes) ||
                !r.source_bytes || r.source_bytes%192 || r.source_bytes>NDP_FILES*192 ||
                r.root_bytes<2 || r.root_bytes>sizeof(root)) e=-EINVAL;
-            /* fx-ndis round 14: a record of its own length (NDP v8), at
-             * least a v7 struct so older versions keep their zero extension. */
+            /* fx-ndis round 14/15: a record of its own length (NDP v9). */
             if(!e) { record=r.manifest_bytes<sizeof(*m)?sizeof(*m):r.manifest_bytes;
                      m=fs_contig_alloc(record);sources=fs_contig_alloc(r.source_bytes);if(!m || !sources) e=-ENOMEM; }
             if(!e) { memset(m,0,sizeof(*m));e=copy_from_user(m,r.manifest,r.manifest_bytes); }

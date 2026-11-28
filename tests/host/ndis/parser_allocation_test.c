@@ -10,10 +10,15 @@ static void *tracked_malloc(size_t bytes)
 static void *tracked_calloc(size_t count,size_t bytes)
 { if(++calls==fail_at) return NULL;void *p=calloc(count,bytes);if(p) live++;return p; }
 static void tracked_free(void *p) { if(p) { assert(live);live--; }free(p); }
+/* fx-ndis round 15: the INF row table grows with realloc. */
+static void *tracked_realloc(void *p,size_t bytes)
+{ if(++calls==fail_at) return NULL;void *q=realloc(p,bytes);if(q && !p) live++;return q; }
+#define realloc tracked_realloc
 #define malloc tracked_malloc
 #define calloc tracked_calloc
 #define free tracked_free
 #include "apps/control/driver_pack.c"
+#undef realloc
 #undef free
 #undef calloc
 #undef malloc

@@ -13,7 +13,7 @@ static const char header[]=
     "[Card.NTx86]\nCopyFiles=@mini.sys\nNeeds=Operations\n"
     "[Card.NTx86.Services]\nAddService=Model,2,Service\n"
     "[Service]\nServiceType=1\nServiceBinary=%12%\\mini.sys\n";
-static char input[16384];static unsigned checks;
+static char input[262144];static unsigned checks;   /* round 15: room for >8,192 entries */
 static int fetch(void *ctx,const char *name,uint8_t **out,size_t *bytes)
 {
     (void)ctx;if(strcmp(name,"model.inf")) return -ENOENT;
@@ -165,7 +165,11 @@ static void private_metadata(struct dp_plan *p)
     assert(find(p,"adapter/Nested","EmptyNone")->type==NDP_NONE && !find(p,"adapter/Nested","EmptyNone")->bytes);
     for(unsigned i=0;i<p->manifest.file_count;i++) p->manifest.files[i].bytes=1;
     ndp_seal(&p->manifest);assert(ndp_manifest_valid(&p->manifest));
-    p->manifest.version=1;p->manifest.size=NDP_V1_BYTES;ndp_seal(&p->manifest);assert(!ndp_manifest_valid(&p->manifest));
+    {
+        /* v1 had neither EXPAND_SZ nor NONE values (nor private keys). */
+        struct ndp_manifest_v7 *image=malloc(sizeof(*image));assert(image);
+        ndp_test_legacy_image(image,&p->manifest,1);assert(!ndp_test_image_valid(image));free(image);
+    }
     assert(!parse(p,"HKR,,Expand,0x20000,original\n","","HKR,,Expand,0x20002,ignored\n"));
     assert(!strcmp((const char *)find(p,"adapter/","Expand")->data,"original"));
     assert(!parse(p,"HKR,,Expand,0x20000,original\nHKR,,None,0x20001,ff\n","HKR,,None\n","HKR,,Expand,0x20020,replaced\n"));
@@ -178,7 +182,9 @@ static void numeric_types(struct dp_plan *p)
         {0x50001,NDP_DWORD_BIG_ENDIAN,4,"12,34,56,78"},
         {0xb0001,NDP_QWORD,8,"ff,ee,dd,cc,bb,aa,99,88"},
         {0x80001,8,3,"00,ff,12"},{0x90001,9,0,""},{0xa0001,10,1,"ff"},
-        {0x380001,0x38,3,"00,ff,12"},{0xffff0001,65535,1,"ff"}
+        {0x380001,0x38,3,"00,ff,12"},{0xffff0001,65535,1,"ff"},
+        /* fx-ndis round 15: REG_LINK raw data (UTF-16 "\\R"), as SetupAPI. */
+        {0x60001,NDP_LINK,4,"5c,00,52,00"}
     };
     const char *roots[]={"HKR","HKLM","HKCU","HKCR"};
     for(unsigned root=0;root<4;root++) for(unsigned i=0;i<sizeof(cases)/sizeof(cases[0]);i++) {
@@ -193,17 +199,17 @@ static void numeric_types(struct dp_plan *p)
         ndp_seal(&p->manifest);assert(ndp_manifest_valid(&p->manifest));
         /* Historical extents keep their old vocabulary and seal policy. */
         if(!ndp_legacy_type(v->type)) {
-            struct ndp_manifest *current=ndp_manifest_clone(&p->manifest);assert(current);
-            for(unsigned version=1;version<=3;version++) {
-                ndp_test_legacy(&p->manifest,current,version);   /* the in-place layout of that version */
-                memset((uint8_t *)&p->manifest+NDP_V4_BYTES,0,sizeof(p->manifest)-NDP_V4_BYTES); /* round 11: v5 records */
-                p->manifest.language=0;ndp_seal(&p->manifest);assert(!ndp_manifest_valid(&p->manifest));
+            struct ndp_manifest_v7 *image=malloc(sizeof(*image));assert(image);
+            for(unsigned version=1;version<=4;version++) {
+                ndp_test_legacy_image(image,&p->manifest,version);   /* the in-place layout of that version */
+                /* A v1 file has no effects: a global declaration is not in it. */
+                assert(ndp_test_image_valid(image)==(version==4 || (version==1 && root)));
             }
-            memcpy(&p->manifest,current,current->size);free(current);
+            free(image);
         }
     }
     for(unsigned root=0;root<4;root++) {
-        const char *bad[]={"0x60001,01,00", "0x70001,61,00,00,00", "0x30000,x", "0x80000,x",
+        const char *bad[]={"0x60000,x", "0x70001,61,00,00,00", "0x30000,x", "0x80000,x",
             "0x50001,01,02,03", "0xb0001,01,02,03,04,05,06,07", "0xb0001,01,02,03,04,05,06,07,08,09",
             "0xb0001,18446744073709551616", "0x380009,ff", "0x390041,00", "0x50001,00,00,00,gg"};
         for(unsigned i=0;i<sizeof(bad)/sizeof(bad[0]);i++) {
@@ -226,7 +232,7 @@ static void numeric_types(struct dp_plan *p)
      * number for a native pointer, private key marker or executable action. */
     uint8_t bytes[NDP_DATA]={0};
     for(uint32_t type=0;type<=UINT16_MAX;type++) {
-        int raw=type==0 || type==3 || (type>=8 && type!=NDP_QWORD);
+        int raw=type==0 || type==3 || type==NDP_LINK || (type>=8 && type!=NDP_QWORD);   /* round 15: REG_LINK raw */
         assert(ndp_data_valid(type,bytes,0)==raw);
     }
     assert(!ndp_data_valid(UINT16_MAX+1u,bytes,0) && !ndp_data_valid(NDP_PRIVATE_KEY,bytes,0));
@@ -290,8 +296,13 @@ static void private_keys(struct dp_plan *p)
     ndp_seal(&p->manifest);assert(ndp_manifest_valid(&p->manifest));
     /* A private key carries no data (v8: its record's byte count). */
     ndp_test_value_record(&p->manifest,0)->bytes=4;ndp_seal(&p->manifest);assert(!ndp_manifest_valid(&p->manifest));
-    ndp_test_value_record(&p->manifest,0)->bytes=0;p->manifest.version=1;p->manifest.size=NDP_V1_BYTES;
-    ndp_seal(&p->manifest);assert(!ndp_manifest_valid(&p->manifest));
+    ndp_test_value_record(&p->manifest,0)->bytes=0;ndp_seal(&p->manifest);assert(ndp_manifest_valid(&p->manifest));
+    {
+        /* v1 had no private keys: a v1 file with one is refused. */
+        struct ndp_manifest_v7 *image=malloc(sizeof(*image));assert(image);
+        ndp_test_legacy_image(image,&p->manifest,1);assert(!ndp_test_image_valid(image));
+        ndp_test_legacy_image(image,&p->manifest,2);assert(ndp_test_image_valid(image));free(image);
+    }
     assert(!parse(p,"HKR,Empty,x,0,value\n","HKR,EMPTY,x\n",""));
     assert(p->manifest.parameter_count==1 && find(p,"adapter/EMPTY","")->type==NDP_PRIVATE_KEY);
     assert(!parse(p,"HKR,Parent\\Child,x,0,value\n","HKR,Parent\\Child\n",""));
@@ -404,8 +415,9 @@ static void installer_effects(struct dp_plan *p)
     assert(custom(p,"","[Card.NTx86]\nPort1DeviceNumber=32\n",reason) && !strcmp(reason,"Invalid multiport adapter port number."));
     assert(custom(p,"","[Card.NTx86]\nPort1FunctionNumber=8\n",reason) && custom(p,"","[Card.NTx86]\nPort1FunctionNumber=1,2\n",reason));
     assert(custom(p,"","[Card.NTx86]\nRegisterDlls=Dlls\n",reason) && strstr(reason,"Unsupported install directive"));
-    /* A line of DP_LINE (4096) characters or more refuses the installation
-     * only when the installation reads it (Intel e100b325.inf ControlFlags). */
+    /* fx-ndis round 15: a line has no length limit (SetupAPI); a field of
+     * 4,096 characters or more (with its NUL: Microsoft's field maximum)
+     * refuses the installation when the installation reads it. */
     static char longline[6000];memset(longline,'A',sizeof(longline)-1);longline[sizeof(longline)-1]=0;
     char *tail=malloc(sizeof(longline)+64);assert(tail);
     snprintf(tail,sizeof(longline)+64,"[ControlFlags]\nExcludeFromSelect=%s\n",longline);
@@ -415,6 +427,35 @@ static void installer_effects(struct dp_plan *p)
     longline[4094]=0;snprintf(tail,sizeof(longline)+64,"[Long]\nHKR,,%s\n",longline);
     assert(custom(p,"AddReg=Long\n",tail,reason)); /* 4,101 characters */
     free(tail);
+    /* Lines over 4,096 characters are read: 2,000 bytes of binary AddReg
+     * data (6,013 characters), a 70-section AddReg list (4,556 characters)
+     * and an INF of more than 8,192 entries (Broadcom bcmwl5.inf: 22,615). */
+    {
+        static char big[200000];int at=snprintf(big,sizeof(big),"[Long]\nHKR,,Blob,1");
+        for(unsigned i=0;i<2000;i++) at+=snprintf(big+at,sizeof(big)-(size_t)at,",%02x",(i*7)&255);
+        at+=snprintf(big+at,sizeof(big)-(size_t)at,"\n");assert(at>4096);
+        assert(!custom(p,"AddReg=Long\n",big,reason));
+        const struct ndp_value_view *blob=find(p,"adapter/","Blob");
+        assert(blob && blob->type==NDP_BINARY && blob->bytes==2000 && blob->data[1999]==((1999*7)&255));
+        static char list[8192];int n=snprintf(list,sizeof(list),"AddReg=");at=0;
+        for(unsigned i=0;i<70;i++) {
+            n+=snprintf(list+n,sizeof(list)-(size_t)n,"%sSection%02u_ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz",i?",":"",i);
+            at+=snprintf(big+at,sizeof(big)-(size_t)at,"[Section%02u_ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz]\nHKR,,V%02u,0,x\n",i,i);
+        }
+        n+=snprintf(list+n,sizeof(list)-(size_t)n,"\n");assert(n>4096);
+        assert(!custom(p,list,big,reason) && find(p,"adapter/","V00") && find(p,"adapter/","V69"));
+        at=snprintf(big,sizeof(big),"[Strings]\n");
+        for(unsigned i=0;i<9000;i++) at+=snprintf(big+at,sizeof(big)-(size_t)at,"s%u=x\n",i);
+        assert(!custom(p,"",big,reason));
+        /* A field of exactly 4,095 characters is read; one more refuses. */
+        memset(longline,'B',4095);longline[4095]=0;
+        at=snprintf(big,sizeof(big),"[Long]\nHKR,,Edge,0,%s\n",longline);
+        assert(!custom(p,"AddReg=Long\n",big,reason) && find(p,"adapter/","Edge")->bytes==4096);
+        memset(longline,'B',4096);longline[4096]=0;
+        at=snprintf(big,sizeof(big),"[Long]\nHKR,,Edge,0,%s\n",longline);
+        assert(custom(p,"AddReg=Long\n",big,reason) && !strcmp(reason,"Oversized or malformed INF line."));
+        checks+=6;
+    }
     /* Ndi\params Base 16: Min/Max/Step/Default are hexadecimal (Cisco
      * netX500.inf SSID1 Max "ffffffff"); the default is written as a DWORD. */
     const char *hex="AddReg=Hex\n";

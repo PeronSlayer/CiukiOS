@@ -404,19 +404,31 @@ static struct ndp_manifest *manifest;
 static char sources[NDP_FILES][192];
 static const char driver_bytes[]="MZ fake NT miniport image bytes for the package store";
 static const char inf_bytes[]="[Version]\nSignature=\"$Windows NT$\"\nClass=Net\n";
+/* fx-ndis round 15: the fixture's values (one DWORD, Speed) and declared
+ * effects (zero or one) in the v9 tail, keeping the header; unsealed. */
+static void set_values(uint8_t speed,int effect)
+{
+    struct ndp_build b={0};uint8_t v[4]={speed,0,0,0};
+    CHECK(!ndp_build_put(&b,0,"adapter","Speed",NDP_DWORD,v,4));
+    if(effect) {
+        struct ndp_effect_view e={NDP_HKLM,NDP_REG_SET,0,1,"netdrv.inf","Values",{"Software\\Fixture","Name",NDP_STRING,2,(const uint8_t *)"x"}};
+        CHECK(!ndp_build_effect(&b,&e));
+    }
+    CHECK(!ndp_build_finish_into(&b,manifest,NDP_MANIFEST_MAX));ndp_build_free(&b);
+}
 static void make_manifest(int enabled)
 {
     memset(manifest,0,sizeof(*manifest)); memset(sources,0,sizeof(sources));
-    /* The v7 in-place layout (the store reads and stages every valid
-     * version; v8 tail packages come from the importer, ndis_transaction.inc). */
-    manifest->version=7; manifest->size=NDP_V7_BYTES;manifest->language=0x0409; manifest->enabled=(uint32_t)enabled; manifest->file_count=2; manifest->binary=0;
-    manifest->parameter_count=1;
+    /* A native v9 record (round 15, lead decision 3: the only format a new
+     * installation takes; older installed records are planted by
+     * plant_legacy). */
+    manifest->language=0x0409; manifest->enabled=(uint32_t)enabled; manifest->file_count=2; manifest->binary=0;
     manifest->device=(struct ndp_device){0,3,0,0x10ec,0x8139,0x10ec,0x8139,0x10};
     strcpy(manifest->package,"netpkg"); strcpy(manifest->inf,"netdrv.inf"); strcpy(manifest->service,"netdrv");
     strcpy(manifest->name,"Fixture Fast Ethernet"); strcpy(manifest->provider,"Fixture"); strcpy(manifest->reason,enabled?NDP_QUALIFIED:NDP_DISABLED);
     strcpy(manifest->files[0].name,"netdrv.sys"); manifest->files[0].bytes=sizeof(driver_bytes)-1; sha256(driver_bytes,sizeof(driver_bytes)-1,manifest->files[0].hash);
     strcpy(manifest->files[1].name,"netdrv.inf"); manifest->files[1].bytes=sizeof(inf_bytes)-1; sha256(inf_bytes,sizeof(inf_bytes)-1,manifest->files[1].hash);
-    struct ndp_parameter *p=&manifest->parameters[0]; strcpy(p->key,"adapter"); strcpy(p->name,"Speed"); p->type=NDP_DWORD; p->bytes=4; p->data[0]=100;
+    set_values(100,0);
     strcpy(sources[0],"bin/netdrv.sys"); strcpy(sources[1],"netdrv.inf");
     ndp_seal(manifest);
 }
@@ -446,6 +458,30 @@ static bool installed_valid(void)
     bool ok=ndp_verify(manifest,&manifest->device,verify_read,r)!=0;
     vfs_table_destroy(&r->t); free(r); return ok;
 }
+/* fx-ndis round 15: an installed v1-v7 package as an older CiukiOS wrote
+ * it (a new installation takes only v9): the fixture installed, then its
+ * manifest.ndp and registry.ndp replaced by that version's file images. */
+static void plant_legacy(uint32_t version,const char *root,char reason[160])
+{
+    CHECK(!install(&admin,root,reason));
+    struct ndp_manifest_v7 *l=malloc(sizeof(*l));CHECK(l);ndp_test_legacy_image(l,manifest,version);
+    char path[192];snprintf(path,sizeof(path),"C:/System/drivers/%s/manifest.ndp",manifest->package);
+    kernel_file(path,l,l->size);
+    size_t head=l->parameter_count<NDP_LEGACY_PARAMS?l->parameter_count:NDP_LEGACY_PARAMS,tail=l->parameter_count-head;
+    uint8_t *registry=malloc((head+tail)*sizeof(struct ndp_parameter)+1);CHECK(registry);
+    memcpy(registry,l->parameters,head*sizeof(struct ndp_parameter));
+    memcpy(registry+head*sizeof(struct ndp_parameter),l->extra_parameters,tail*sizeof(struct ndp_parameter));
+    snprintf(path,sizeof(path),"C:/System/drivers/%s/registry.ndp",manifest->package);
+    kernel_file(path,registry,(head+tail)*sizeof(struct ndp_parameter));
+    free(registry);free(l);
+}
+/* A manifest.ndp image of any version reads and converts. */
+static bool installed_loads(const void *image,size_t bytes)
+{
+    size_t cap=bytes<NDP_V7_BYTES?NDP_V7_BYTES:bytes;uint8_t *raw=calloc(1,cap);CHECK(raw);memcpy(raw,image,bytes);
+    size_t n=ndp_upgrade_bytes(raw,bytes,cap);struct ndp_manifest *m=n?malloc(n):NULL;
+    bool ok=m && ndp_upgrade(raw,bytes,cap,m,n);free(m);free(raw);return ok;
+}
 static void test_driver_packs(void)
 {
     manifest=calloc(1,NDP_MANIFEST_MAX); CHECK(manifest); char reason[160];   /* round 14: room for a v8 record */
@@ -459,13 +495,8 @@ static void test_driver_packs(void)
     CHECK(!kernel_exists("C:/System/drivers"));
     /* A sealed v2 preview describes effects but cannot publish them without
      * the live broker participant. It cannot silently install only HKR. */
-    manifest->effect_count=1;
-    struct ndp_reg_effect *effect=&manifest->effects[0];
-    effect->root=NDP_HKLM;effect->operation=NDP_REG_SET;effect->line=1;
-    strcpy(effect->inf,"netdrv.inf");strcpy(effect->section,"Values");
-    strcpy(effect->value.key,"Software\\Fixture");strcpy(effect->value.name,"Name");
-    effect->value.type=NDP_STRING;effect->value.bytes=2;effect->value.data[0]='x';
-    ndp_seal(manifest);CHECK(ndp_manifest_valid(manifest));
+    set_values(100,1);
+    ndp_seal(manifest);CHECK(ndp_manifest_valid(manifest) && manifest->effect_count==1);
     CHECK(install(&admin,"/Program Files/pack",reason)==-EOPNOTSUPP && strstr(reason,"participant"));
     CHECK(install(&alice,"/Program Files/pack",reason)==-EPERM);
     CHECK(!kernel_exists("C:/System/drivers"));
@@ -518,12 +549,12 @@ static void test_driver_packs(void)
      * loaded again and is finished by the next request. */
     CHECK(!vfs_table_init(&vfs,&t,2));
     int out=vfs_open(&t,"C:/System/drivers/netpkg/remove.ndp",VFS_CREATE|VFS_WRITE,VFS_DENY_ALL,0); CHECK(out>=0);
-    size_t done; CHECK(!vfs_write(&t,out,manifest,sizeof(*manifest),&done) && done==sizeof(*manifest)); CHECK(!vfs_close(&t,out));
+    size_t done; CHECK(!vfs_write(&t,out,manifest,manifest->size,&done) && done==manifest->size); CHECK(!vfs_close(&t,out));
     CHECK(!vfs_delete(&t,"C:/System/drivers/netpkg/manifest.ndp")); vfs_table_destroy(&t);
     CHECK(!install(&admin,"/Program Files/pack",reason) && installed_valid()); /* finishes the removal, then installs */
     CHECK(!vfs_table_init(&vfs,&t,2));
     out=vfs_open(&t,"C:/System/drivers/netpkg/remove.ndp",VFS_CREATE|VFS_WRITE,VFS_DENY_ALL,0); CHECK(out>=0);
-    CHECK(!vfs_write(&t,out,manifest,sizeof(*manifest),&done)); CHECK(!vfs_close(&t,out));
+    CHECK(!vfs_write(&t,out,manifest,manifest->size,&done)); CHECK(!vfs_close(&t,out));
     CHECK(!vfs_delete(&t,"C:/System/drivers/netpkg/manifest.ndp")); vfs_table_destroy(&t);
     CHECK(!uninstall(&admin,reason) && !strcmp(reason,"Driver package removed.") && !kernel_exists("C:/System/drivers/netpkg"));
     /* An empty folder an interrupted removal left is reused; a foreign file is kept. */
@@ -538,25 +569,39 @@ static void test_driver_packs(void)
     /* The call-99 record through the adapter: validation, administrator check
      * before the device observation (no NIC in this fixture: EBUSY). */
     struct ciuki_driver_pack_job job={.version=1,.size=sizeof(job),.action=CIUKI_DRIVER_PACK_INSTALL,.manifest=alice.data,
-        .manifest_bytes=sizeof(*manifest),.sources=alice.data+sizeof(*manifest),.source_bytes=2*192};
+        .manifest_bytes=0,.sources=0,.source_bytes=2*192};
     strcpy(job.root,"/Program Files/pack"); make_manifest(0);
-    as(&alice); CHECK(!ua_write(alice.p->memory,alice.data,manifest,sizeof(*manifest)) && !ua_write(alice.p->memory,alice.data+sizeof(*manifest),sources,2*192));
+    job.manifest_bytes=manifest->size;job.sources=alice.data+manifest->size;
+    as(&alice); CHECK(!ua_write(alice.p->memory,alice.data,manifest,manifest->size) && !ua_write(alice.p->memory,alice.data+manifest->size,sources,2*192));
     CHECK(service(&alice,CIUKI_RECOVERY_DRIVER_PACK,&job,sizeof(job))==-EPERM && strstr(job.reason,"administrator"));
-    job.manifest=admin.data; job.sources=admin.data+sizeof(*manifest);
-    as(&admin); CHECK(!ua_write(admin.p->memory,admin.data,manifest,sizeof(*manifest)) && !ua_write(admin.p->memory,admin.data+sizeof(*manifest),sources,2*192));
+    job.manifest=admin.data; job.sources=admin.data+manifest->size;
+    as(&admin); CHECK(!ua_write(admin.p->memory,admin.data,manifest,manifest->size) && !ua_write(admin.p->memory,admin.data+manifest->size,sources,2*192));
     memset(job.reason,0,sizeof(job.reason));
     CHECK(service(&admin,CIUKI_RECOVERY_DRIVER_PACK,&job,sizeof(job))==-EBUSY && strstr(job.reason,"Device changed"));
-    manifest->version=1;manifest->size=NDP_V1_BYTES;manifest->language=0;ndp_seal(manifest);
-    CHECK(!ua_write(admin.p->memory,admin.data,manifest,NDP_V1_BYTES));job.manifest_bytes=NDP_V1_BYTES;
-    CHECK(service(&admin,CIUKI_RECOVERY_DRIVER_PACK,&job,sizeof(job))==-EBUSY && strstr(job.reason,"Device changed"));
-    /* The transport extent must agree with the sealed format, even when
-     * the old client's mapping contains readable bytes after its v1 image. */
-    job.manifest_bytes=sizeof(*manifest);
+    /* fx-ndis round 15 (lead decision 3): a new installation takes only the
+     * current format: a v1 image, and a converted (origin) record, are
+     * refused before the device is even looked at. */
+    {
+        struct ndp_manifest_v7 *legacy=malloc(sizeof(*legacy));CHECK(legacy);ndp_test_legacy_image(legacy,manifest,1);
+        job.sources=admin.data+NDP_V1_BYTES;
+        CHECK(!ua_write(admin.p->memory,admin.data,legacy,NDP_V1_BYTES) && !ua_write(admin.p->memory,job.sources,sources,2*192));
+        job.manifest_bytes=NDP_V1_BYTES;memset(job.reason,0,sizeof(job.reason));
+        CHECK(service(&admin,CIUKI_RECOVERY_DRIVER_PACK,&job,sizeof(job))==-EINVAL && !strstr(job.reason,"Device changed"));
+        struct ndp_manifest *converted=ndp_test_legacy(manifest,7);CHECK(converted && converted->origin.version==7);
+        job.sources=admin.data+converted->size;job.manifest_bytes=converted->size;
+        CHECK(!ua_write(admin.p->memory,admin.data,converted,converted->size) && !ua_write(admin.p->memory,job.sources,sources,2*192));
+        CHECK(service(&admin,CIUKI_RECOVERY_DRIVER_PACK,&job,sizeof(job))==-EINVAL);
+        free(converted);free(legacy);
+    }
+    /* The transport extent must agree with the sealed record. */
+    job.sources=admin.data+manifest->size+4;
+    CHECK(!ua_write(admin.p->memory,admin.data,manifest,manifest->size) && !ua_write(admin.p->memory,job.sources,sources,2*192));
+    job.manifest_bytes=manifest->size+4;
     CHECK(service(&admin,CIUKI_RECOVERY_DRIVER_PACK,&job,sizeof(job))==-EINVAL);
-    job.manifest_bytes=NDP_V1_BYTES+1;
+    job.manifest_bytes=manifest->size+1;
     CHECK(service(&admin,CIUKI_RECOVERY_DRIVER_PACK,&job,sizeof(job))==-EINVAL);
-    make_manifest(0);job.manifest_bytes=sizeof(*manifest);
-    CHECK(!ua_write(admin.p->memory,admin.data,manifest,sizeof(*manifest)));
+    make_manifest(0);job.manifest_bytes=manifest->size;job.sources=admin.data+manifest->size;
+    CHECK(!ua_write(admin.p->memory,admin.data,manifest,manifest->size) && !ua_write(admin.p->memory,job.sources,sources,2*192));
     job.source_bytes=3*192; CHECK(service(&admin,CIUKI_RECOVERY_DRIVER_PACK,&job,sizeof(job))==-EINVAL);
     job.source_bytes=2*192; job.root[0]='x'; CHECK(service(&admin,CIUKI_RECOVERY_DRIVER_PACK,&job,sizeof(job))==-EINVAL);
     struct ciuki_driver_pack_job remove={.version=1,.size=sizeof(remove),.action=CIUKI_DRIVER_PACK_REMOVE,.bus=0,.slot=3,.vendor=0x10ec,.device=0x8139,
@@ -572,7 +617,7 @@ static void test_driver_packs(void)
      * the SYSTEM store then replays exactly the durable namespace state. */
     const char *steps[]={"stage-verified","begin-prepared","begin-durable","previous-detached",
         "next-published","apply-durable","commit-durable","recovered-commit","journal-retired","journal-cleared"};
-    struct ndp_manifest *observed=calloc(1,sizeof(*observed)); CHECK(observed);
+    struct ndp_manifest *observed=calloc(1,NDP_MANIFEST_MAX); CHECK(observed);
     unsigned replay_cases=0;
     /* Reader/writer exclusion uses actual VFS share modes, not a process-local
      * Boolean: another SYSTEM table cannot mutate this package meanwhile. */
@@ -593,7 +638,7 @@ static void test_driver_packs(void)
     for(unsigned renamed=0;renamed<2;renamed++) for(unsigned step=0;step<sizeof(steps)/sizeof(steps[0]);step++) {
         make_manifest(0); strcpy(manifest->name,"Previous package"); ndp_seal(manifest);
         CHECK(!install(&admin,"/Program Files/pack",reason));
-        strcpy(manifest->name,"Replacement package"); manifest->parameters[0].data[0]=101;
+        strcpy(manifest->name,"Replacement package"); set_values(101,0);
         if(renamed) strcpy(manifest->package,"replacement");
         ndp_seal(manifest); pack_cut_step=steps[step];pack_cut_hit=false;
         CHECK(install(&admin,"/Program Files/pack",reason)==-EIO && pack_cut_hit);
@@ -603,10 +648,10 @@ static void test_driver_packs(void)
         bool committed=step>=6;
         const char *selected=committed && renamed?"replacement":"netpkg";
         char installed_path[128]; snprintf(installed_path,sizeof(installed_path),"C:/System/drivers/%s/manifest.ndp",selected);
-        size_t count=0; CHECK(!kernel_read(installed_path,observed,sizeof(*observed),&count) && count==sizeof(*observed));
+        size_t count=0; CHECK(!kernel_read(installed_path,observed,NDP_MANIFEST_MAX,&count) && count==observed->size);
         CHECK(ndp_manifest_valid(observed));
         CHECK(!strcmp(observed->name,committed?"Replacement package":"Previous package"));
-        CHECK(observed->parameters[0].data[0]==(committed?101:100));
+        CHECK(ndp_value_ref(observed,0)->data[0]==(committed?101:100));
         CHECK(!kernel_exists("C:/System/drivers/_ndp.transaction"));
         CHECK(!kernel_exists("C:/System/drivers/netpkg.remove") && !kernel_exists("C:/System/drivers/netpkg.stage"));
         CHECK(!kernel_exists("C:/System/drivers/replacement.stage"));
@@ -650,7 +695,7 @@ static void test_driver_packs(void)
         CHECK(sysvc_pack_recover(reason)==-EILSEQ && kernel_exists("C:/System/drivers/_ndp.transaction"));
         kernel_file(record,bad,n-1);CHECK(sysvc_pack_recover(reason)==-EINVAL);
         kernel_file(record,saved,n);CHECK(!sysvc_pack_recover(reason));
-        CHECK(!kernel_read("C:/System/drivers/netpkg/manifest.ndp",observed,sizeof(*observed),&n));
+        CHECK(!kernel_read("C:/System/drivers/netpkg/manifest.ndp",observed,NDP_MANIFEST_MAX,&n));
         CHECK(!strcmp(observed->name,commit?"Corruption fixture replacement":"Fixture Fast Ethernet"));
         CHECK(!uninstall(&admin,reason));replay_cases+=2;
     }
@@ -677,24 +722,23 @@ static void test_driver_packs(void)
     CHECK(sysvc_pack_recover(reason)==-EIO && pack_cut_hit);
     pack_cut_step=NULL;pack_cut_hit=false;
     CHECK(!sysvc_pack_recover(reason));
-    size_t n=0;CHECK(!kernel_read("C:/System/drivers/netpkg/manifest.ndp",observed,sizeof(*observed),&n));
+    size_t n=0;CHECK(!kernel_read("C:/System/drivers/netpkg/manifest.ndp",observed,NDP_MANIFEST_MAX,&n));
     CHECK(!strcmp(observed->name,"Fixture Fast Ethernet"));CHECK(!uninstall(&admin,reason));replay_cases++;
     /* The historical v1 layout is still readable inside the real publication
      * journal. A v2 replacement rolled back after BEGIN restores that exact
      * short manifest; a committed replacement then advances the schema. */
-    make_manifest(0);manifest->version=1;manifest->size=NDP_V1_BYTES;manifest->language=0;ndp_seal(manifest);
-    CHECK(!install(&admin,"/Program Files/pack",reason));
-    CHECK(!kernel_read("C:/System/drivers/netpkg/manifest.ndp",observed,sizeof(*observed),&n) && n==NDP_V1_BYTES);
+    make_manifest(0);plant_legacy(1,"/Program Files/pack",reason);
+    CHECK(!kernel_read("C:/System/drivers/netpkg/manifest.ndp",observed,NDP_MANIFEST_MAX,&n) && n==NDP_V1_BYTES);
     make_manifest(0);strcpy(manifest->name,"V2 replacement");ndp_seal(manifest);
     pack_cut_step="next-published";pack_cut_hit=false;
     CHECK(install(&admin,"/Program Files/pack",reason)==-EIO && pack_cut_hit);
     pack_cut_step=NULL;pack_cut_hit=false;CHECK(!sysvc_pack_recover(reason));
     memset(observed,0,sizeof(*observed));
-    CHECK(!kernel_read("C:/System/drivers/netpkg/manifest.ndp",observed,sizeof(*observed),&n) && n==NDP_V1_BYTES);
-    CHECK(observed->version==1 && ndp_manifest_valid(observed));
+    CHECK(!kernel_read("C:/System/drivers/netpkg/manifest.ndp",observed,NDP_MANIFEST_MAX,&n) && n==NDP_V1_BYTES);
+    CHECK(observed->version==1 && installed_loads(observed,n));
     CHECK(!install(&admin,"/Program Files/pack",reason));
-    CHECK(!kernel_read("C:/System/drivers/netpkg/manifest.ndp",observed,sizeof(*observed),&n) && n==sizeof(*observed));
-    CHECK(observed->version==7 && !strcmp(observed->name,"V2 replacement"));CHECK(!uninstall(&admin,reason));replay_cases+=2;
+    CHECK(!kernel_read("C:/System/drivers/netpkg/manifest.ndp",observed,NDP_MANIFEST_MAX,&n) && n==observed->size);
+    CHECK(observed->version==NDP_VERSION && ndp_manifest_valid(observed) && !strcmp(observed->name,"V2 replacement"));CHECK(!uninstall(&admin,reason));replay_cases+=2;
     /* fx-ndis round 11/12 destination files: their own runner (round 12
      * decision 4, test_driver_pack_files.py, test_driver_pack_files_suite). */
     free(observed);free(manifest); manifest=0;
@@ -1009,10 +1053,15 @@ static void test_driver_pack_round12(void)
     /* A long name needs a destination; a v5 record keeps v5's strict names. */
     manifest->destinations[2].dirid=0;memset(manifest->destinations[2].subdir,0,64);ndp_seal(manifest);CHECK(!ndp_manifest_valid(manifest));
     manifest->destinations[2].dirid=10;memset(manifest->destination_names[2],0,64);ndp_seal(manifest);CHECK(ndp_manifest_valid(manifest));
-    manifest->version=5;manifest->size=NDP_V5_BYTES;ndp_seal(manifest);CHECK(!ndp_manifest_valid(manifest)); /* "A B" */
-    strcpy(manifest->destinations[2].subdir,"Program_Files");ndp_seal(manifest);CHECK(!ndp_manifest_valid(manifest)); /* "Read Me.txt" */
-    strcpy(manifest->deletes[0].name,"ReadMe.txt");ndp_seal(manifest);CHECK(!ndp_manifest_valid(manifest)); /* "Old Tools" */
-    strcpy(manifest->deletes[0].subdir,"Old_Tools");ndp_seal(manifest);CHECK(ndp_manifest_valid(manifest));cases++;
+    {
+        /* A v5 file keeps v5's strict names (read and converted). */
+        struct ndp_manifest_v7 *l=malloc(sizeof(*l));CHECK(l);
+        ndp_test_legacy_image(l,manifest,5);CHECK(!ndp_test_image_valid(l)); /* "A B" */
+        strcpy(manifest->destinations[2].subdir,"Program_Files");ndp_test_legacy_image(l,manifest,5);CHECK(!ndp_test_image_valid(l)); /* "Read Me.txt" */
+        strcpy(manifest->deletes[0].name,"ReadMe.txt");ndp_test_legacy_image(l,manifest,5);CHECK(!ndp_test_image_valid(l)); /* "Old Tools" */
+        strcpy(manifest->deletes[0].subdir,"Old_Tools");ndp_test_legacy_image(l,manifest,5);CHECK(ndp_test_image_valid(l));cases++;
+        free(l);ndp_seal(manifest);
+    }
     { struct vfs_table r;CHECK(!vfs_table_init(&vfs,&r,2));CHECK(!vfs_delete(&r,"C:/Windows/Old Tools/Read Me.txt"));vfs_table_destroy(&r); }
     /* Decision 1: STOPSERVICE stops the deleted package's host after COMMIT. */
     make_manifest(0);manifest->device.slot=4;strcpy(manifest->package,"otherpkg");strcpy(manifest->service,"oldsvc");ndp_seal(manifest);
@@ -1083,7 +1132,7 @@ static int snapshot_begin(struct snapshot_link *l,const char *root,struct nds_re
 {
     *r=snapshot_request(l,NDS_OPEN);
     r->manifest=systemp.data;r->manifest_bytes=manifest->size;
-    r->sources=systemp.data+sizeof(*manifest);r->source_bytes=manifest->file_count*192;
+    r->sources=systemp.data+manifest->size;r->source_bytes=manifest->file_count*192;
     r->root=r->sources+r->source_bytes;r->root_bytes=(uint32_t)strlen(root)+1;
     as(&systemp);CHECK(!ua_write(systemp.p->memory,r->manifest,manifest,manifest->size));
     CHECK(!ua_write(systemp.p->memory,r->sources,sources,r->source_bytes));
@@ -1108,14 +1157,17 @@ static void pack_put32(uint8_t *p,uint32_t n)
 /* The kernel transports opaque trusted-broker bytes, not CRG/plan authority.
  * Here the bounded NDJ1 envelope has authored dummy plan/baseline contents;
  * the separate real participant test verifies all nested records and replay. */
+#define LIVE_PLAN_BYTES ((uint32_t)(sizeof(struct ndp_reg_plan)+NDP_REG_LEDGER_EMPTY+32u))
 static uint8_t *checkpoint_envelope(const struct nds_request *opened,size_t *bytes)
 {
     size_t next=opened->flags&NDS_NEXT?manifest->size:0,old=opened->flags&NDS_OLD?manifest->size:0;
-    *bytes=64+360+next+old+308860+64+40+32;
+    /* fx-ndis round 15: the smallest v3 plan (header, empty ledger, seal);
+     * live_envelope fills it. */
+    *bytes=64+360+next+old+LIVE_PLAN_BYTES+64+40+32;
     uint8_t *p=calloc(1,*bytes);CHECK(p);memcpy(p,"NDJ1",4);
     pack_put32(p+4,1);pack_put32(p+8,64);pack_put32(p+12,(uint32_t)*bytes);
     pack_put32(p+16,opened->flags);pack_put32(p+20,1);pack_put32(p+24,(uint32_t)next);
-    pack_put32(p+28,(uint32_t)old);pack_put32(p+32,308860);pack_put32(p+36,180);pack_put32(p+40,64);
+    pack_put32(p+28,(uint32_t)old);pack_put32(p+32,LIVE_PLAN_BYTES);pack_put32(p+36,180);pack_put32(p+40,64);
     pack_put32(p+64,1000);
     if(next) memcpy(p+424,manifest,next);
     if(old) {
@@ -1291,12 +1343,13 @@ static uint8_t *live_envelope(const struct nds_request *opened,size_t *bytes,str
     uint8_t *p=checkpoint_envelope(opened,bytes);
     size_t next=opened->flags&NDS_NEXT?manifest->size:0,old=opened->flags&NDS_OLD?manifest->size:0;
     struct ndp_reg_plan *plan=(void *)(p+424+next+old);
-    plan->version=2;plan->size=sizeof(*plan);
-    plan->owned.version=2;plan->owned.size=sizeof(plan->owned);plan->owned.uid=1000;plan->owned.owner[0]=1;
-    sha256(&plan->owned,offsetof(struct ndp_reg_ledger,seal),plan->owned.seal);
-    sha256(plan,offsetof(struct ndp_reg_plan,seal),plan->seal);
+    plan->version=NDP_REG_VERSION;plan->size=LIVE_PLAN_BYTES;plan->ledger=sizeof(*plan);
+    struct ndp_reg_ledger *owned=(struct ndp_reg_ledger *)(plan+1);
+    owned->version=NDP_REG_VERSION;owned->size=NDP_REG_LEDGER_EMPTY;owned->uid=1000;owned->owner[0]=1;
+    sha256(owned,sizeof(*owned),(uint8_t *)owned+sizeof(*owned));
+    sha256(plan,LIVE_PLAN_BYTES-32u,(uint8_t *)plan+LIVE_PLAN_BYTES-32u);
     CHECK(ndp_reg_plan_valid(plan));
-    if(bound) { *bound=*manifest;CHECK(!ndp_reg_bind(bound,&plan->owned)); }
+    if(bound) { memcpy(bound,manifest,manifest->size);CHECK(!ndp_reg_bind(bound,owned)); }
     sha256(p,*bytes-32,p+*bytes-32);return p;
 }
 static int live_action(struct snapshot_link *link,const struct nds_request *opened,unsigned action)
@@ -1323,7 +1376,7 @@ static void test_live_journal(struct snapshot_link *link)
 {
     const char *cuts[]={NULL,"ownership-prepared","ownership-unlinked","ownership-published","previous-detached",
         "next-published","apply-durable","commit-durable","recovered-commit","journal-retired","journal-cleared"};
-    unsigned cases=0;char reason[160];struct ndp_manifest *bound=malloc(sizeof(*bound)),*actual=malloc(sizeof(*actual));CHECK(bound && actual);
+    unsigned cases=0;char reason[160];struct ndp_manifest *bound=malloc(NDP_MANIFEST_MAX),*actual=malloc(NDP_MANIFEST_MAX);CHECK(bound && actual);
     for(unsigned mode=0;mode<3;mode++) for(unsigned cut=0;cut<sizeof(cuts)/sizeof(cuts[0]);cut++) {
         if((!mode && cut==4) || (mode==2 && cut>=1 && cut<=3)) continue;
         make_manifest(0);if(mode) CHECK(!install(&admin,"/Program Files/pack",reason));
@@ -1339,8 +1392,8 @@ static void test_live_journal(struct snapshot_link *link)
             CHECK(service(&systemp,CIUKI_RECOVERY_DRIVER_PACK,&read,sizeof(read))<0);
             CHECK(live_action(link,&opened,NDS_APPLY)==-ESTALE);
             if(mode!=2) {
-                size_t got=0;CHECK(!kernel_read("C:/System/drivers/netpkg/manifest.ndp",actual,sizeof(*actual),&got));
-                CHECK(got==sizeof(*bound) && !memcmp(actual,bound,sizeof(*bound)));
+                size_t got=0;CHECK(!kernel_read("C:/System/drivers/netpkg/manifest.ndp",actual,NDP_MANIFEST_MAX,&got));
+                CHECK(got==bound->size && !memcmp(actual,bound,bound->size));
                 CHECK(kernel_exists("C:/System/drivers/netpkg/ownership.ndp"));
             }
             e=live_action(link,&opened,NDS_COMMIT);
@@ -1447,7 +1500,7 @@ static void test_driver_snapshots(void)
         /* The userspace upload is outside the injected kernel allocation cut. */
         CHECK(!snapshot_begin(&link,"/Program Files/pack",&opened));CHECK(!snapshot_end(&link,&opened));
         r=snapshot_request(&link,NDS_OPEN);r.manifest=systemp.data;r.manifest_bytes=manifest->size;
-        r.sources=systemp.data+sizeof(*manifest);r.source_bytes=manifest->file_count*192;
+        r.sources=systemp.data+manifest->size;r.source_bytes=manifest->file_count*192;
         r.root=r.sources+r.source_bytes;r.root_bytes=sizeof("/Program Files/pack");
         if(kind) fs_host_contig_fail=cut;else alloc_fail=(int)cut-1;
         int e=service(&systemp,CIUKI_RECOVERY_DRIVER_PACK,&r,sizeof(r));

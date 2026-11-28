@@ -4863,10 +4863,6 @@ msgid "INF section is not lossless in the system ANSI code page."
 msgstr "La sezione INF non può essere rappresentata senza perdite nella tabella codici ANSI di sistema."
 
 #: apps/control/driver_pack.c
-msgid "Too many INF entries."
-msgstr "Troppe voci INF."
-
-#: apps/control/driver_pack.c
 msgid "Not enough memory for INF parser."
 msgstr "Memoria insufficiente per l'analisi del file INF."
 

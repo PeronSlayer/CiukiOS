@@ -17,10 +17,19 @@ static int profile_enabled=1; static const char *profile_driver;
 bool system_device_allowed(uint32_t id,const char *driver)
 { assert(id==0x10018); return profile_enabled && (!profile_driver || !driver || !strcmp(profile_driver,driver)); }
 static struct storage storage;
-static struct ndp_manifest manifest;
-/* fx-ndis round 14: the record the store serves (the v7 fixture, or its v8 form). */
-static const struct ndp_manifest *served=&manifest;
-static struct ndp_reg_ledger ownership;
+/* fx-ndis round 15: the package's v9 record (rebuilt by rebuild()) and
+ * what the store serves: a v9 record's bytes and registry region, or a v7
+ * file image and its in-place registry records (serve_legacy). */
+static struct ndp_manifest header,*manifest;
+static const void *served_image;static size_t served_bytes;
+static const void *served_registry;static size_t served_registry_bytes;
+static void serve(const struct ndp_manifest *m)
+{ served_image=m;served_bytes=m->size;served_registry=ndp_registry_tail(m);served_registry_bytes=ndp_registry_bytes(m); }
+static void serve_legacy(const struct ndp_manifest_v7 *l)
+{ served_image=l;served_bytes=l->size;served_registry=l->parameters;served_registry_bytes=l->parameter_count*sizeof(struct ndp_parameter); }
+/* fx-ndis round 15: an empty v3 ledger (header and seal). */
+static _Alignas(8) uint8_t ownership_record[NDP_REG_LEDGER_EMPTY];
+#define ownership (*(struct ndp_reg_ledger *)ownership_record)
 static int missing_ownership,tamper_ownership;
 static struct pci_func pci={.bus=0,.dev=3,.fn=0,.vendor=0x1234,.device=0x5678,.sub_vendor=0x1111,.sub_device=0x2222,.revision=7,.class_code=2};
 static struct netif native;
@@ -86,12 +95,10 @@ int vfs_read(struct vfs_table *t,int fd,void *out,size_t cap,size_t *got)
     (void)t; assert(handles[fd].live); if(fail_read) return -1;
     struct handle *h=&handles[fd]; const void *data; size_t n;
     switch(h->file) {
-    case 0: data=served; n=served->size; if(extra_manifest && h->at==n) { *(unsigned char *)out=1; *got=1; return 0; } break;
+    case 0: data=served_image; n=served_bytes; if(extra_manifest && h->at==n) { *(unsigned char *)out=1; *got=1; return 0; } break;
     case 1: data=binary; n=sizeof(binary); break;
-    case 2: n=ndp_registry_bytes(served);*got=h->at>=n?0:n-h->at;if(*got>cap) *got=cap;
-            assert(ndp_registry_copy(served,h->at,out,*got));if(*got && tamper_registry) *(uint8_t *)out^=1;
-            h->at+=*got;return 0;
-    case 5: data=&ownership;n=sizeof(ownership);break;
+    case 2: data=served_registry; n=served_registry_bytes; break;
+    case 5: data=ownership_record;n=sizeof(ownership_record);break;
     default: data=inf; n=sizeof(inf); break;
     }
     *got=h->at>=n?0:n-h->at; if(*got>cap) *got=cap;
@@ -104,18 +111,30 @@ int vfs_read(struct vfs_table *t,int fd,void *out,size_t cap,size_t *got)
 static const char *path="/System/drivers/synthetic-00-03-0/mini.sys";
 static int admit(const struct pci_func *p,const uint8_t *seal)
 { int r=ndis_package_admit(path,approved_hash,p,seal); assert(!opens && !tables && !allocations); return r; }
+/* manifest: the header with the value Value=<value> and, with effect,
+ * one declared global effect; sealed, served, ownership not bound. */
+static void rebuild(const char *value,int effect)
+{
+    struct ndp_build b={0};
+    assert(!ndp_build_put(&b,0,"adapter/","Value",NDP_STRING,(const uint8_t *)value,4));
+    if(effect) {
+        struct ndp_effect_view e={NDP_HKLM,NDP_REG_SET,0,1,"synthetic.inf","Global",
+                                  {"Software\\Synthetic","Value",NDP_STRING,4,(const uint8_t *)"one"}};
+        assert(!ndp_build_effect(&b,&e));
+    }
+    struct ndp_manifest *m=NULL;assert(!ndp_build_finish(&b,&header,&m));ndp_build_free(&b);
+    ndp_seal(m);assert(ndp_manifest_valid(m));free(manifest);manifest=m;serve(m);
+}
 int main(void)
 {
     storage.ready=true; native.pci=pci;
-    manifest.version=7; manifest.size=NDP_V7_BYTES;   /* the v7 in-place layout; v8 below */ manifest.language=0x0409;manifest.enabled=1; manifest.file_count=2; manifest.binary=0;
-    manifest.device=(struct ndp_device){0,3,0,0x1234,0x5678,0x1111,0x2222,7};
-    strcpy(manifest.package,"synthetic-00-03-0"); strcpy(manifest.inf,"synthetic.inf"); strcpy(manifest.service,"Synthetic");
-    strcpy(manifest.files[0].name,"mini.sys"); manifest.files[0].bytes=sizeof(binary); sha256(binary,sizeof(binary),manifest.files[0].hash);
-    strcpy(manifest.files[1].name,"synthetic.inf"); manifest.files[1].bytes=sizeof(inf); sha256(inf,sizeof(inf),manifest.files[1].hash);
-    manifest.parameter_count=1; strcpy(manifest.parameters[0].key,"adapter/"); strcpy(manifest.parameters[0].name,"Value");
-    manifest.parameters[0].type=NDP_STRING; manifest.parameters[0].bytes=4; memcpy(manifest.parameters[0].data,"one",4);
-    strcpy(manifest.hardware_id,"PCI\\VEN_1234&DEV_5678");
-    ndp_seal(&manifest); memcpy(approved_hash,manifest.files[0].hash,32); memcpy(approved_seal,manifest.seal,32);
+    header.language=0x0409;header.enabled=1; header.file_count=2; header.binary=0;
+    header.device=(struct ndp_device){0,3,0,0x1234,0x5678,0x1111,0x2222,7};
+    strcpy(header.package,"synthetic-00-03-0"); strcpy(header.inf,"synthetic.inf"); strcpy(header.service,"Synthetic");
+    strcpy(header.files[0].name,"mini.sys"); header.files[0].bytes=sizeof(binary); sha256(binary,sizeof(binary),header.files[0].hash);
+    strcpy(header.files[1].name,"synthetic.inf"); header.files[1].bytes=sizeof(inf); sha256(inf,sizeof(inf),header.files[1].hash);
+    strcpy(header.hardware_id,"PCI\\VEN_1234&DEV_5678");
+    rebuild("one",0); memcpy(approved_hash,manifest->files[0].hash,32); memcpy(approved_seal,manifest->seal,32);
     assert(admit(NULL,NULL)); assert(admit(&pci,approved_seal));
     catalog_locked=true;assert(!admit(&pci,approved_seal));catalog_locked=false;
     catalog_pending=true;assert(!admit(&pci,approved_seal));catalog_pending=false;
@@ -139,22 +158,30 @@ int main(void)
     pci.revision++; assert(!admit(NULL,NULL)); pci.revision--;
     pci.sub_vendor++; assert(!admit(&pci,approved_seal)); pci.sub_vendor--;
     pci.class_code=3; assert(!admit(NULL,NULL)); pci.class_code=2;
-    manifest.enabled=0; ndp_seal(&manifest); assert(!admit(NULL,NULL)); manifest.enabled=1; ndp_seal(&manifest);
-    manifest.parameters[0].data[0]='x'; ndp_seal(&manifest); assert(admit(NULL,NULL)); assert(!admit(&pci,approved_seal)); manifest.parameters[0].data[0]='o'; ndp_seal(&manifest);
-    manifest.files[1].hash[0]^=1; ndp_seal(&manifest); assert(!admit(NULL,NULL)); manifest.files[1].hash[0]^=1; ndp_seal(&manifest);
+    manifest->enabled=0; ndp_seal(manifest); assert(!admit(NULL,NULL)); manifest->enabled=1; ndp_seal(manifest);
+    rebuild("xne",0); assert(admit(NULL,NULL)); assert(!admit(&pci,approved_seal)); rebuild("one",0);
+    assert(!memcmp(manifest->seal,approved_seal,32));
+    manifest->files[1].hash[0]^=1; ndp_seal(manifest); assert(!admit(NULL,NULL)); manifest->files[1].hash[0]^=1; ndp_seal(manifest);
     uint8_t wrong[32]={0}; assert(!admit(&pci,wrong));
     const char *paths[]={"/System/drivers/../mini.sys","/System/drivers/synthetic-00-03-0/sub/mini.sys","/media/mini.sys","/System/drivers/synthetic-00-03-0/other.sys"};
     for(unsigned i=0;i<sizeof(paths)/sizeof(*paths);i++) assert(!ndis_package_admit(paths[i],approved_hash,NULL,NULL));
     for(unsigned i=0;i<100;i++) assert(admit(NULL,NULL));
-    manifest.effect_count=1;struct ndp_reg_effect *effect=&manifest.effects[0];
-    effect->root=NDP_HKLM;effect->operation=NDP_REG_SET;effect->line=1;
-    strcpy(effect->inf,"synthetic.inf");strcpy(effect->section,"Global");
-    strcpy(effect->value.key,"Software\\Synthetic");strcpy(effect->value.name,"Value");
-    effect->value.type=NDP_STRING;effect->value.bytes=4;memcpy(effect->value.data,"one",4);
-    ndp_seal(&manifest);assert(!admit(NULL,NULL)); /* unbound preview */
-    ownership.version=2;ownership.size=sizeof(ownership);ownership.uid=1000;ownership.owner[0]=1;
-    sha256(&ownership,offsetof(struct ndp_reg_ledger,seal),ownership.seal);
-    assert(!ndp_reg_bind(&manifest,&ownership) && admit(NULL,NULL));
+    /* An installed v7 package (no effects) is read, converted and admitted
+     * at the same seal every reader computes. */
+    {
+        struct ndp_manifest_v7 *l=malloc(sizeof(*l));assert(l);
+        ndp_test_legacy_image(l,manifest,7);serve_legacy(l);
+        struct ndp_manifest *converted=ndp_test_legacy(manifest,7);assert(converted && converted->origin.version==7);
+        assert(admit(NULL,NULL) && admit(&pci,converted->seal) && !admit(&pci,approved_seal));
+        tamper_registry=1;assert(!admit(NULL,NULL));tamper_registry=0;
+        l->parameters[0].data[1]='X';assert(!admit(NULL,NULL));                               /* its seal */
+        serve(manifest);free(converted);free(l);
+        puts("PASS installed v7 package converted at read: same seal for every reader, legacy registry.ndp bound by hash");
+    }
+    rebuild("one",1);assert(!admit(NULL,NULL)); /* unbound preview */
+    ownership.version=NDP_REG_VERSION;ownership.size=NDP_REG_LEDGER_EMPTY;ownership.uid=1000;ownership.owner[0]=1;
+    sha256(ownership_record,NDP_REG_LEDGER_EMPTY-32,ownership_record+NDP_REG_LEDGER_EMPTY-32);assert(ndp_reg_ledger_valid(&ownership));
+    assert(!ndp_reg_bind(manifest,&ownership) && admit(NULL,NULL));serve(manifest);
     missing_ownership=1;assert(!admit(NULL,NULL));missing_ownership=0;
     tamper_ownership=1;assert(!admit(NULL,NULL));tamper_ownership=0;
     catalog_pending=true;assert(!admit(NULL,NULL));catalog_pending=false;
@@ -162,25 +189,25 @@ int main(void)
     native_match=true;assert(!admit(NULL,NULL));native_match=false;
     assert(admit(NULL,NULL));
     puts("PASS bound NDIS effects: ledger required, exact ownership bytes, pending/live-writer/native priority refusal");
-    /* fx-ndis round 14 (NDP v8): the same package as a variable-length
-     * record (a 300-byte value, more values than the v7 record held) is read
-     * at its own length and admitted with its bound ledger. */
+    /* fx-ndis round 14/15: the same package with a 300-byte value and more
+     * values than the v7 record held is read at its own length and admitted
+     * with its bound ledger. */
     {
-        struct ndp_build b={0};assert(!ndp_build_load(&b,&manifest));
+        struct ndp_build b={0};assert(!ndp_build_load(&b,manifest));
         char text[300];memset(text,'v',299);text[299]=0;
         assert(!ndp_build_put(&b,b.count,"adapter/","Long",NDP_STRING,(const uint8_t *)text,300));
         for(unsigned i=0;i<200;i++) { char name[16];uint8_t v[4]={(uint8_t)i};snprintf(name,sizeof(name),"N%u",i);
                                       assert(!ndp_build_put(&b,b.count,"adapter/",name,NDP_DWORD,v,4)); }
-        struct ndp_manifest *v8=NULL;assert(!ndp_build_finish(&b,&manifest,&v8));ndp_build_free(&b);
-        memset(v8->ownership_hash,0,32);ndp_seal(v8);assert(ndp_manifest_valid(v8) && v8->version==8);
-        assert(!ndp_reg_bind(v8,&ownership));served=v8;
+        struct ndp_manifest *v8=NULL;assert(!ndp_build_finish(&b,manifest,&v8));ndp_build_free(&b);
+        memset(v8->ownership_hash,0,32);v8->ownership_bytes=0;ndp_seal(v8);assert(ndp_manifest_valid(v8) && v8->version==9);
+        assert(!ndp_reg_bind(v8,&ownership));serve(v8);
         assert(admit(NULL,NULL) && admit(&pci,v8->seal) && !admit(&pci,approved_seal));
         tamper_registry=1;assert(!admit(NULL,NULL));tamper_registry=0;
         extra_manifest=1;assert(!admit(NULL,NULL));extra_manifest=0;
         allocation_fail_after=1;assert(!admit(NULL,NULL));allocation_fail_after=-1;
-        served=&manifest;free(v8);
-        puts("PASS NDP v8 gate: variable-length record read at its size, registry tail verified, ledger bound");
+        serve(manifest);free(v8);
+        puts("PASS NDP v9 gate: variable-length record read at its size, registry tail verified, ledger bound");
     }
-    assert(!opens && !tables && !allocations);
+    assert(!opens && !tables && !allocations);free(manifest);
     puts("PASS installed NDIS gate: installed INF required before load/bind; no binary evidence oracle, exact present device and sealed parameters, all hashes, native owner precedence, bounded cleanup"); return 0;
 }

@@ -127,9 +127,12 @@ static int driver_owner(struct wr_server *s,struct wr_key *root,const struct ndp
     }
     return 0;
 }
-static int driver_read(void *ctx,const struct ndp_reg_object *o,struct ndp_reg_state *out)
+/* fx-ndis round 15 (lead decision 4): values up to NDP_VALUE_MAX, in the
+ * caller's buffer. */
+static int driver_read(void *ctx,const struct ndp_reg_object *o,struct ndp_reg_state *out,uint8_t *buffer)
 {
     struct wr_ndp_view *v=ctx;memset(out,0,sizeof(*out));
+    if(!buffer) return -EINVAL;
     if(!driver_object(o)) return -EINVAL;
     struct wr_key *root=driver_root(v,o);if(!root || root->deleted) return -EACCES;
     int lookup=0;struct wr_key *k=driver_lookup(v->server,root,o->key,0,&lookup);if(lookup) return lookup;
@@ -144,15 +147,16 @@ static int driver_read(void *ctx,const struct ndp_reg_object *o,struct ndp_reg_s
             if(data->bytes<2 || data->bytes%2 || data->data[data->bytes-1] || data->data[data->bytes-2]) return -EILSEQ;
             size_t produced,required;
             enum ciuki_ansi_result e=ciuki_ansi_from_utf16(ciuki_system_ansi_page(),data->data,data->bytes/2,
-                                                         out->data,sizeof(out->data),&produced,&required);
+                                                         buffer,NDP_VALUE_MAX,&produced,&required);
             if(e!=CIUKI_ANSI_OK) { memset(out,0,sizeof(*out));return e==CIUKI_ANSI_SHORT?-E2BIG:-EILSEQ; }
             out->bytes=(uint32_t)produced;
         } else {
-            if(data->bytes>NDP_DATA) return -E2BIG;
-            if(!ndp_data_valid(data->type,data->data,data->bytes)) return -EOPNOTSUPP;
-            out->bytes=data->bytes;memcpy(out->data,data->data,data->bytes);
+            if(data->bytes>NDP_VALUE_MAX) return -E2BIG;
+            if(!ndp_value_valid(data->type,data->data,data->bytes)) return -EOPNOTSUPP;
+            out->bytes=data->bytes;if(data->bytes) memcpy(buffer,data->data,data->bytes);
         }
-        if(!ndp_data_valid(out->type,out->data,out->bytes)) { memset(out,0,sizeof(*out));return -EILSEQ; }
+        out->data=buffer;
+        if(!ndp_value_valid(out->type,buffer,out->bytes)) { memset(out,0,sizeof(*out));return -EILSEQ; }
         out->present=1;
     }
     int e=driver_owner(v->server,root,o,out->owner);if(e) memset(out,0,sizeof(*out));return e;
@@ -172,7 +176,7 @@ static int driver_relative(const struct wr_key *k,const struct wr_key *root,char
 static int driver_enumerate(void *ctx,const struct ndp_reg_object *o,unsigned index,struct ndp_reg_object *out)
 {
     struct wr_ndp_view *v=ctx;
-    if(!driver_object(o) || index>NDP_REG_RECORDS) return -EINVAL;
+    if(!driver_object(o) || index>NDP_REG_RECORD_MAX/sizeof(struct ndp_reg_change)) return -EINVAL;   /* round 15: the plan bound */
     struct wr_key *root=driver_root(v,o);if(!root) return -EACCES;
     int lookup=0;struct wr_key *below=driver_lookup(v->server,root,o->key,0,&lookup);if(lookup) return lookup;if(!below) return 0;
     if(wr_reserved_key(below)) return -EACCES;
@@ -214,16 +218,19 @@ static int driver_set_owner(struct wr_ndp_view *v,struct wr_key *root,const stru
 }
 static int driver_exchange_inner(void *ctx,const struct ndp_reg_object *o,const struct ndp_reg_state *from,const struct ndp_reg_state *to)
 {
-    if(!driver_object(o) || !from || !to || to->present>1 || to->bytes>NDP_DATA ||
+    if(!driver_object(o) || !from || !to || to->present>1 || to->bytes>NDP_VALUE_MAX || (to->bytes && !to->data) ||
        (o->kind==NDP_OBJECT_KEY && !o->key[0] &&
         (!to->present || !driver_zero(to->owner,32))) ||
-       (!to->present && !driver_zero(to,sizeof(*to))) ||
+       (!to->present && (to->type || to->bytes || !driver_zero(to->owner,32))) ||
        (to->present && o->kind==NDP_OBJECT_KEY && (to->type || to->bytes)) ||
        (to->present && o->kind==NDP_OBJECT_VALUE &&
-        !ndp_data_valid(to->type,to->data,to->bytes))) return -EINVAL;
-    struct wr_ndp_view *v=ctx;struct ndp_reg_state live;int e=driver_read(ctx,o,&live);if(e) return e;
-    if(live.present!=from->present || live.type!=from->type || live.bytes!=from->bytes ||
-       memcmp(live.data,from->data,live.bytes) || memcmp(live.owner,from->owner,32)) return -ESTALE;
+        !ndp_value_valid(to->type,to->data,to->bytes))) return -EINVAL;
+    struct wr_ndp_view *v=ctx;struct ndp_reg_state live;
+    uint8_t *buffer=malloc(NDP_VALUE_MAX);if(!buffer) return -ENOMEM;
+    int e=driver_read(ctx,o,&live,buffer);
+    if(!e && (live.present!=from->present || live.type!=from->type || live.bytes!=from->bytes ||
+              (live.bytes && memcmp(live.data,from->data,live.bytes)) || memcmp(live.owner,from->owner,32))) e=-ESTALE;
+    free(buffer);if(e) return e;
     /* Only a detached stage may mutate. Live io is read/enumerate only. */
     if(v->server->ownership_active) return -EACCES;
     struct wr_key *root=driver_root(v,o),*k=driver_walk(v->server,root,o->key,0);
@@ -240,14 +247,15 @@ static int driver_exchange_inner(void *ctx,const struct ndp_reg_object *o,const 
         }
         if(wr_key_policy(v->server,k,2)) return -EACCES;
         if(o->kind==NDP_OBJECT_VALUE) {
-            uint8_t wide[NDP_DATA*2];const void *bytes=to->data;uint32_t n=to->bytes;
+            uint8_t *wide=NULL;const void *bytes=to->data;uint32_t n=to->bytes;
             if(to->type==NDP_STRING || to->type==NDP_EXPAND_STRING || to->type==NDP_MULTI_STRING) {
                 size_t produced,required;
-                if(ciuki_ansi_to_utf16(ciuki_system_ansi_page(),to->data,n,wide,sizeof(wide),&produced,&required)!=CIUKI_ANSI_OK) return -EILSEQ;
+                wide=malloc(2u*n+2u);if(!wide) return -ENOMEM;
+                if(ciuki_ansi_to_utf16(ciuki_system_ansi_page(),to->data,n,wide,2u*n+2u,&produced,&required)!=CIUKI_ANSI_OK) { free(wide);return -EILSEQ; }
                 bytes=wide;n=(uint32_t)produced;
             }
-            char utf8[192];if(!ciuki_reg_name_convert(o->name,0,utf8,sizeof(utf8))) return -EILSEQ;
-            uint32_t r=wr_put(v->server,k,utf8,to->type,bytes,n);if(r) return r==8?-ENOMEM:-EIO;
+            char utf8[192];if(!ciuki_reg_name_convert(o->name,0,utf8,sizeof(utf8))) { free(wide);return -EILSEQ; }
+            uint32_t r=wr_put(v->server,k,utf8,to->type,bytes,n);free(wide);if(r) return r==8?-ENOMEM:-EIO;
         }
     } else if(k) {
         if(wr_key_policy(v->server,k,o->kind==NDP_OBJECT_VALUE?2:0x10000)) return -EACCES;
@@ -485,6 +493,7 @@ struct delta_walk {
     unsigned hive;
     uint32_t root,uid;
     struct wr_ndp_delta d;
+    uint8_t *data;   /* NDP_VALUE_MAX: d.data of a SET */
     int (*emit)(void *,const struct wr_ndp_delta *);
     void *ctx;
 };
@@ -517,13 +526,14 @@ static int delta_value(struct delta_walk *w,const struct wr_key *k,const struct 
         if(v->type==NDP_STRING || v->type==NDP_EXPAND_STRING || v->type==NDP_MULTI_STRING) {
             if(v->bytes<2 || v->bytes%2 || v->data[v->bytes-1] || v->data[v->bytes-2]) return -EILSEQ;
             size_t produced,required;
-            enum ciuki_ansi_result r=ciuki_ansi_from_utf16(ciuki_system_ansi_page(),v->data,v->bytes/2,d->data,sizeof(d->data),&produced,&required);
+            enum ciuki_ansi_result r=ciuki_ansi_from_utf16(ciuki_system_ansi_page(),v->data,v->bytes/2,w->data,NDP_VALUE_MAX,&produced,&required);
             if(r!=CIUKI_ANSI_OK) return r==CIUKI_ANSI_SHORT?-E2BIG:-EILSEQ;
             d->bytes=(uint32_t)produced;
         } else {
-            if(v->bytes>NDP_DATA) return -E2BIG;
-            d->bytes=v->bytes;if(v->bytes) memcpy(d->data,v->data,v->bytes);
+            if(v->bytes>NDP_VALUE_MAX) return -E2BIG;
+            d->bytes=v->bytes;if(v->bytes) memcpy(w->data,v->data,v->bytes);
         }
+        d->data=w->data;
     }
     return w->emit(w->ctx,d);
 }
@@ -567,6 +577,7 @@ int wr_ndp_batch_diff(struct wr_ndp_batch *view,struct wr_ndp_batch *reference,
 {
     if(!view || !reference || !emit || view->view.count!=reference->view.count) return -EINVAL;
     struct delta_walk *w=calloc(1,sizeof(*w));if(!w) return -ENOMEM;
+    w->data=malloc(NDP_VALUE_MAX);if(!w->data) { free(w);return -ENOMEM; }
     w->emit=emit;w->ctx=ctx;
     int e=delta_index_build(&view->shadow,&w->view);
     if(!e) e=delta_index_build(&reference->shadow,&w->ref);
@@ -576,5 +587,5 @@ int wr_ndp_batch_diff(struct wr_ndp_batch *view,struct wr_ndp_batch *reference,
         w->hive=a->key->hive;w->root=a->root;w->uid=a->uid;w->view_root=a->key;w->ref_root=b->key;
         e=delta_recurse(w,a->key,b->key,0);
     }
-    free(w->view.keys);free(w->ref.keys);free(w);return e;
+    free(w->view.keys);free(w->ref.keys);free(w->data);free(w);return e;
 }

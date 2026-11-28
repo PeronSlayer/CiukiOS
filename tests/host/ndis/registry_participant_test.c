@@ -82,10 +82,36 @@ static struct ndp_reg_effect effect(unsigned root,const char *key,const char *na
     e.value.type=NDP_STRING;e.value.bytes=(uint32_t)strlen(text)+1;memcpy(e.value.data,text,e.value.bytes);return e;
 }
 static struct ndp_reg_object object(const struct ndp_reg_effect *e,uint32_t uid)
-{ struct ndp_reg_object o;assert(!ndp_reg_identity(e,uid,&o));return o; }
+{ struct ndp_reg_object o;struct ndp_effect_view v=ndp_reg_effect_view(e);assert(!ndp_reg_identity(&v,uid,&o));return o; }
+/* fx-ndis round 15: v3 registry records. Reads into a shared scratch
+ * buffer; prep/rprep replace *plan (NULL on refusal; old may point into
+ * it); the ledger of a plan is OWNED(plan). */
+static uint8_t scratch[NDP_VALUE_MAX];
+#define OWNED(plan) ndp_reg_plan_ledger(plan)
+static int prep(const struct ndp_reg_io *io,uint32_t uid,const uint8_t *who,const struct ndp_reg_ledger *old,
+                const struct ndp_reg_effect *e,unsigned n,struct ndp_reg_plan **plan)
+{
+    /* An invalid old ledger is passed as it is (the preparation refuses it). */
+    struct ndp_reg_ledger *copy=old?ndp_reg_ledger_clone(old):NULL;
+    struct ndp_effect_view *v=calloc(n+1,sizeof(*v));assert(v);
+    for(unsigned i=0;i<n;i++) v[i]=ndp_reg_effect_view(&e[i]);
+    struct ndp_reg_plan *fresh=NULL;int r=ndp_reg_prepare(io,uid,who,copy?copy:old,v,n,&fresh);
+    free(v);free(copy);free(*plan);*plan=fresh;return r;
+}
+static int rprep(struct rb_ndp_participant *p,const struct rb_ndp_package *next,const struct rb_ndp_package *old,
+                 const uint8_t *who,struct ndp_reg_plan **plan,char reason[160])
+{ free(*plan);*plan=NULL;return rb_ndp_prepare(p,next,old,who,plan,reason); }
+static struct ndp_reg_plan *empty_plan(uint32_t uid,const uint8_t who[32])
+{
+    size_t total=sizeof(struct ndp_reg_plan)+NDP_REG_LEDGER_EMPTY+32u;struct ndp_reg_plan *p=calloc(1,total);assert(p);
+    p->version=NDP_REG_VERSION;p->size=(uint32_t)total;p->ledger=sizeof(*p);
+    struct ndp_reg_ledger *l=(struct ndp_reg_ledger *)(p+1);
+    l->version=NDP_REG_VERSION;l->size=NDP_REG_LEDGER_EMPTY;l->uid=uid;memcpy(l->owner,who,32);
+    sha256(l,l->size-32,(uint8_t *)l+l->size-32);sha256(p,total-32,(uint8_t *)p+total-32);assert(ndp_reg_plan_valid(p));return p;
+}
 static void state(struct rb_ndp_participant *p,const struct ndp_reg_effect *e,uint32_t uid,const char *text,const uint8_t *owner)
 {
-    struct ndp_reg_object o=object(e,uid);struct ndp_reg_state s;assert(!p->io.read(p->io.ctx,&o,&s));
+    struct ndp_reg_object o=object(e,uid);struct ndp_reg_state s;assert(!p->io.read(p->io.ctx,&o,&s,scratch));
     if(!text) { assert(!s.present);return; }
     uint8_t zero[32]={0};assert(s.present && s.type==NDP_STRING && !strcmp((char *)s.data,text) && !memcmp(s.owner,owner?owner:zero,32));
 }
@@ -113,16 +139,18 @@ static void allocation_cuts(const struct ndp_reg_effect *effects)
     struct wr_key *user=wr_add_key(&s,s.roots[1],"S-1-5-21-1-2-3-100",5);assert(user);s.ownership_active=1;
     struct wr_ndp_view view={.server=&s,.count=2,.roots={{NDP_HKLM,0,s.roots[0]},{NDP_HKCU,100,user}}};
     struct ndp_reg_io live;assert(!wr_ndp_io(&view,&live));
-    struct ndp_reg_plan *plan=calloc(1,sizeof(*plan));assert(plan);assert(!ndp_reg_prepare(&live,100,owner,NULL,effects,3,plan));
+    struct ndp_reg_plan *plan=NULL;assert(!prep(&live,100,owner,NULL,effects,3,&plan));
     size_t before=live_allocations;unsigned attempts=0;
     for(unsigned cut=1;;cut++) {
         allocation=0;fail_allocation=cut;struct wr_ndp_batch *batch=NULL;struct ndp_reg_io io;
         int e=wr_ndp_stage(&view,&batch,&io);if(!e) e=ndp_reg_replay(&io,plan,1);
         fail_allocation=0;attempts=allocation;
-        if(e && batch) assert(wr_ndp_publish(batch,&s)==e);
+        /* A failed batch never publishes a change; replay's own buffer
+         * (round 15) can fail before any write, leaving nothing to publish. */
+        if(e && batch) { int published=wr_ndp_publish(batch,&s);assert(published==e || !published); }
         wr_ndp_drop(batch);
         assert(live_allocations==before);
-        struct ndp_reg_object o=object(&effects[0],0);struct ndp_reg_state state_;assert(!live.read(live.ctx,&o,&state_) && !state_.present);
+        struct ndp_reg_object o=object(&effects[0],0);struct ndp_reg_state state_;assert(!live.read(live.ctx,&o,&state_,scratch) && !state_.present);
         if(!e) break;
         assert(e==-ENOMEM || e==-EIO);assert(cut<1000);
     }
@@ -146,22 +174,31 @@ static const uint8_t staged_binary[]={0x4d,0x5a,1,2,3};
 struct staged_package {
     const struct ndp_reg_ledger *ledger;
     unsigned bad,mutate;
+    /* fx-ndis round 15: an installed v1-v7 package is served as its file
+     * image (manifest.ndp, in-place registry.ndp); manifest is then the v9
+     * record every reader converts it to. */
+    const struct ndp_manifest_v7 *legacy;
     struct ndp_manifest manifest;
-    uint8_t tail_room[NDP_MANIFEST_MAX-NDP_V7_BYTES];
+    uint8_t tail_room[NDP_MANIFEST_MAX-sizeof(struct ndp_manifest)];
 };
-static void legacy_manifest(struct ndp_manifest *m)
+/* v1's authored fixture predates empty-key records. Never manufacture a v1
+ * record with an unsupported v2 marker when testing exact migration: the v1
+ * file image of m's values without private keys and v2 types (*image, when
+ * asked) and its converted v9 record (malloc'ed). */
+static struct ndp_manifest *legacy_record(const struct ndp_manifest *m,struct ndp_manifest_v7 **image)
 {
-    /* v1's authored fixture predates empty-key records. Never manufacture a
-     * v1 record with an unsupported v2 marker when testing exact migration. */
-    struct ndp_manifest *source=ndp_manifest_clone(m);assert(source);
-    ndp_test_legacy(m,source,1);free(source);
-    unsigned kept=0,old=m->parameter_count;
-    for(unsigned i=0;i<old;i++) if(m->parameters[i].type!=NDP_PRIVATE_KEY && m->parameters[i].type!=NDP_NONE &&
-                                   m->parameters[i].type!=NDP_EXPAND_STRING) m->parameters[kept++]=m->parameters[i];
-    memset(m->parameters+kept,0,(old-kept)*sizeof(m->parameters[0]));m->parameter_count=kept;
-    m->version=1;m->size=NDP_V1_BYTES;m->effect_count=0;m->language=0;
-    memset((uint8_t *)m+NDP_V4_BYTES,0,sizeof(*m)-NDP_V4_BYTES); /* round 11: v5 records */
-    memset(m->effects,0,sizeof(m->effects));memset(m->ownership_hash,0,32);ndp_seal(m);
+    struct ndp_build b={0};
+    for(unsigned i=0;i<m->parameter_count;i++) {
+        const struct ndp_value_view *v=ndp_value_ref(m,i);assert(v);
+        if(v->type!=NDP_PRIVATE_KEY && v->type!=NDP_NONE && v->type!=NDP_EXPAND_STRING)
+            assert(!ndp_build_put(&b,b.count,v->key,v->name,v->type,v->data,v->bytes));
+    }
+    struct ndp_manifest *values=NULL;assert(!ndp_build_finish(&b,m,&values));ndp_build_free(&b);
+    struct ndp_manifest_v7 *l=malloc(sizeof(*l));assert(l);ndp_test_legacy_image(l,values,1);
+    size_t bytes=ndp_upgrade_bytes(l,l->size,sizeof(*l));struct ndp_manifest *out=bytes?malloc(bytes):NULL;
+    assert(out && ndp_upgrade(l,l->size,sizeof(*l),out,bytes) && out->origin.version==1);
+    free(values);if(image) *image=l;else free(l);
+    return out;
 }
 /* fx-ndis round 13: a package with a device co-installer. */
 static const char capture_model[]=
@@ -194,14 +231,19 @@ static int staged_read(void *ctx,const char *name,uint32_t offset,void *out,size
     struct staged_package *s=ctx;const uint8_t *data;size_t n;
     if(s->mutate) { peers[0].account_generation++;s->mutate=0; }
     *got=0;
+    if(!strcmp(name,"registry.ndp") && s->bad!=3 && s->legacy) {
+        /* a v1-v7 file: the in-place records */
+        n=s->legacy->parameter_count*sizeof(struct ndp_parameter);if(offset>=n) return 0;
+        n-=offset;if(n>cap) n=cap;if(n>31) n=31;memcpy(out,(const uint8_t *)s->legacy->parameters+offset,n);*got=n;return 0;
+    }
     if(!strcmp(name,"registry.ndp") && s->bad!=3) {
-        /* any version (round 14): the logical registry file */
+        /* the logical registry file of a v9 record */
         n=ndp_registry_bytes(&s->manifest);if(offset>=n) return 0;
         n-=offset;if(n>cap) n=cap;if(n>31) n=31;assert(ndp_registry_copy(&s->manifest,offset,out,n));*got=n;return 0;
     }
     if(!strcmp(name,"registry.ndp")) { data=(const uint8_t *)"";n=0; }
     else if(!strcmp(name,"ownership.ndp")) {
-        if(!s->ledger) return -ENOENT;data=(const uint8_t *)s->ledger;n=sizeof(*s->ledger);
+        if(!s->ledger) return -ENOENT;data=(const uint8_t *)s->ledger;n=s->ledger->size;
     } else if(staged_bytes(name,&data,&n)) return -ENOENT;
     if(s->bad==1 && !strcmp(name,"shared.inf")) return -ENOENT;
     if(s->bad==2 && !strcmp(name,"mini.sys") && offset==n) { assert(cap);*(uint8_t *)out=0;*got=1;return 0; }
@@ -234,8 +276,10 @@ static int wire_store(void *ctx,uintptr_t lease,struct nds_request *r,const void
     if(++store_reads==store_fail_read) return -EIO;
     struct staged_package *s=r->which?wire_old:wire_next;assert(s);
     if(!strcmp(r->name,"manifest.ndp")) {
-        assert(r->offset<=s->manifest.size);size_t n=s->manifest.size-r->offset;if(n>r->bytes) n=r->bytes;
-        memcpy(out,(uint8_t *)&s->manifest+r->offset,n);r->bytes=(uint32_t)n;return 0;
+        const uint8_t *file=s->legacy?(const uint8_t *)s->legacy:(const uint8_t *)&s->manifest;
+        size_t size=s->legacy?s->legacy->size:s->manifest.size;
+        assert(r->offset<=size);size_t n=size-r->offset;if(n>r->bytes) n=r->bytes;
+        memcpy(out,file+r->offset,n);r->bytes=(uint32_t)n;return 0;
     }
     size_t got=0;int e=staged_read(s,r->name,r->offset,out,r->bytes,&got);r->bytes=(uint32_t)got;return e;
 }
@@ -267,6 +311,7 @@ static struct rb_ndp_checkpoint *small_checkpoint(const struct rb_ndp_checkpoint
     struct rb_ndp_checkpoint *small=malloc(sizeof(*small));assert(small);*small=*c;
     /* round 14: the manifests are owned records of their own (drop frees them) */
     small->next=c->next?ndp_manifest_clone(c->next):NULL;small->old=c->old?ndp_manifest_clone(c->old):NULL;
+    small->plan=ndp_reg_plan_clone(c->plan);assert(small->plan);   /* round 15: its own record */
     assert(!c->next==!small->next && !c->old==!small->old);
     for(unsigned i=0;i<small->count;i++) {
         unsigned kind=small->hives[i].root==NDP_HKLM?0:1;
@@ -339,7 +384,7 @@ static void checkpoint_wire(struct rb_ndp_participant *p,const struct rb_ndp_che
     t.short_read=t.bad_hash=0;t.fail=0;
     for(unsigned decision=0;decision<2;decision++) {
         t.committed=(int)decision;assert(!rb_ndp_recovery_open(&store,&opened,&decoded));
-        assert(decoded && opened.flags==(decision?NDS_RECOVER_COMMITTED:0) && !memcmp(decoded->plan.seal,c->plan.seal,32));
+        assert(decoded && opened.flags==(decision?NDS_RECOVER_COMMITTED:0) && !memcmp(ndp_reg_plan_seal(decoded->plan),ndp_reg_plan_seal(c->plan),32));
         rb_ndp_checkpoint_drop(decoded);decoded=NULL;
         assert(!rb_ndp_recovery_end(&store,&opened,decision));assert(!t.opened);
     }
@@ -358,7 +403,7 @@ static void checkpoint_codec(struct rb_ndp_checkpoint *c)
     assert(!rb_ndp_checkpoint_encode(c,&again,&n) && n==bytes && !memcmp(image,again,n));free(again);
     c->subject.name[31]=name_tail;c->subject.profile[63]=profile_tail;
     assert(!rb_ndp_checkpoint_decode(image,bytes,&decoded));assert(decoded->count==c->count && decoded->flags==c->flags);
-    assert(!memcmp(&decoded->plan,&c->plan,sizeof(c->plan)) && !decoded->next==!c->next && !decoded->old==!c->old &&
+    assert(decoded->plan->size==c->plan->size && !memcmp(decoded->plan,c->plan,c->plan->size) && !decoded->next==!c->next && !decoded->old==!c->old &&
            (!c->next || (decoded->next->size==c->next->size && !memcmp(decoded->next,c->next,c->next->size))) &&
            (!c->old || (decoded->old->size==c->old->size && !memcmp(decoded->old,c->old,c->old->size))) && decoded->subject.uid==c->subject.uid);
     assert(!rb_ndp_checkpoint_accounts(&broker.authority,decoded));
@@ -394,7 +439,7 @@ static void checkpoint_codec(struct rb_ndp_checkpoint *c)
             assert(rb_ndp_checkpoint_decode(bad,bytes,&decoded)==-EILSEQ && !decoded);
         }
     }
-    size_t descriptors=64+360+rb_get32(image+24)+rb_get32(image+28)+sizeof(c->plan);
+    size_t descriptors=64+360+rb_get32(image+24)+rb_get32(image+28)+c->plan->size;
     const unsigned edits[]={0,4,8,12,16,20,32};
     for(unsigned i=0;i<sizeof(edits)/sizeof(edits[0]);i++) {
         memcpy(bad,image,bytes);bad[descriptors+edits[i]]^=0x80;reseal_checkpoint(bad,bytes);
@@ -423,17 +468,14 @@ static void checkpoint_codec(struct rb_ndp_checkpoint *c)
     /* Existing v1 selections and removal have no global ownership. Preserve
      * their exact prefix while decoding the absent v2 suffix as zero. */
     if(c->count==2) {
-        memset(&small->plan,0,sizeof(small->plan));small->plan.version=2;small->plan.size=sizeof(small->plan);
-        small->plan.owned.version=2;small->plan.owned.size=sizeof(small->plan.owned);small->plan.owned.uid=small->subject.uid;
-        memcpy(small->plan.owned.owner,owner,32);sha256(&small->plan.owned,offsetof(struct ndp_reg_ledger,seal),small->plan.owned.seal);
-        sha256(&small->plan,offsetof(struct ndp_reg_plan,seal),small->plan.seal);
-        legacy_manifest(small->next);
-        assert(!rb_ndp_checkpoint_encode(small,&image,&bytes) && rb_get32(image+24)==NDP_V1_BYTES);
-        assert(!rb_ndp_checkpoint_decode(image,bytes,&decoded) && decoded->next->version==1 && !decoded->next->effect_count);
+        free(small->plan);small->plan=empty_plan(small->subject.uid,owner);
+        struct ndp_manifest *v1=legacy_record(small->next,NULL);free(small->next);small->next=v1;
+        assert(!rb_ndp_checkpoint_encode(small,&image,&bytes) && rb_get32(image+24)==v1->size);
+        assert(!rb_ndp_checkpoint_decode(image,bytes,&decoded) && decoded->next->origin.version==1 && !decoded->next->effect_count);
         rb_ndp_checkpoint_drop(decoded);decoded=NULL;free(image);image=NULL;
         free(small->old);small->old=small->next;small->next=NULL;small->flags=NDS_OLD;
         assert(!rb_ndp_checkpoint_encode(small,&image,&bytes));assert(!rb_ndp_checkpoint_decode(image,bytes,&decoded));
-        assert(decoded->flags==NDS_OLD && decoded->old->version==1 && !decoded->plan.owned.count);
+        assert(decoded->flags==NDS_OLD && decoded->old->origin.version==1 && !OWNED(decoded->plan)->count);
         rb_ndp_checkpoint_drop(decoded);decoded=NULL;free(image);
     }
     rb_ndp_checkpoint_drop(small);
@@ -510,7 +552,7 @@ static void first_profile_baselines(struct rb_ndp_participant *p,const struct nd
     }
     unsigned before_io=io_step;
     assert(!rb_ndp_capture(p,plan,&c) && c->count==p->view.count);
-    assert(!memcmp(&c->plan,plan,sizeof(*plan)) && c->subject.uid==p->subject.uid && io_step==before_io);
+    assert(c->plan->size==plan->size && !memcmp(c->plan,plan,plan->size) && c->subject.uid==p->subject.uid && io_step==before_io);
     for(unsigned i=0;i<c->count;i++) {
         assert(c->hives[i].bytes>40 && !c->hives[i].slot && rb_get64(c->hives[i].image+12)==1);
         unsigned h=c->hives[i].root==NDP_HKLM?0:1;
@@ -577,11 +619,16 @@ static void wire_preparation(struct staged_package *s)
     }
     /* A native/v1 installed package contributes no global claims; kernel
      * selection supplies it for both update and removal, including another admin. */
-    struct staged_package *old=calloc(1,sizeof(*old));assert(old);*old=*s;legacy_manifest(&old->manifest);wire_old=old;
+    struct staged_package *old=calloc(1,sizeof(*old));assert(old);
+    {
+        struct ndp_manifest_v7 *image=NULL;struct ndp_manifest *v1=legacy_record(&s->manifest,&image);
+        *old=*s;memcpy(&old->manifest,v1,v1->size);old->legacy=image;free(v1);
+    }
+    wire_old=old;
     assert(!wire_prepare(slots[1],input,n,out));assert(rb_get32(out+4)==(NDS_NEXT|NDS_OLD));
     wire_next=NULL;uint8_t removal[64]={0};rb_put32(removal,1);rb_put32(removal+4,1);rb_put32(removal+8,32);memcpy(removal+32,&old->manifest.device,32);
     assert(!wire_prepare(slots[1],removal,sizeof(removal),out));assert(rb_get32(out+4)==NDS_OLD && !rb_get32(out+16));
-    free(old);wire_old=NULL;wire_next=s;
+    free((void *)old->legacy);free(old);wire_old=NULL;wire_next=s;
     /* Upload extents, wrong operation, a second begin, and short COMMIT all
      * refuse before the kernel is called, retaining an explicit abort route. */
     unsigned opens=store_opens;
@@ -609,9 +656,9 @@ static void checkpoint_restart(struct staged_package *s)
 {
     struct file initial[FILES];snapshot_files(initial);
     struct rb_ndp_package candidate={&s->manifest,staged_read,s,NULL};
-    struct ndp_reg_plan *plan=malloc(sizeof(*plan));assert(plan);char reason[160];
+    struct ndp_reg_plan *plan=NULL;char reason[160];
     start();struct rb_ndp_participant p;assert(!rb_ndp_open(&broker,slots[0],0,&p));checkpoint_preferences(&p);
-    assert(!rb_ndp_prepare(&p,&candidate,NULL,owner,plan,reason));struct rb_ndp_checkpoint *captured=NULL;
+    assert(!rprep(&p,&candidate,NULL,owner,&plan,reason));struct rb_ndp_checkpoint *captured=NULL;
     assert(!rb_ndp_capture(&p,plan,&captured));uint8_t *wire=NULL;size_t bytes=0;
     assert(!rb_ndp_checkpoint_encode(captured,&wire,&bytes));rb_ndp_checkpoint_drop(captured);
     rb_ndp_close(&p);stop();
@@ -623,7 +670,7 @@ static void checkpoint_restart(struct staged_package *s)
     struct rb_identity identities[2]={peers[0],peers[1]};
     for(unsigned decision=0;decision<2;decision++) for(unsigned cut=1;cut<=8;cut++) {
         restore_files(begin);start();assert(!rb_ndp_open(&broker,slots[0],0,&p));checkpoint_preferences(&p);
-        assert(!rb_ndp_prepare(&p,&candidate,NULL,owner,plan,reason));
+        assert(!rprep(&p,&candidate,NULL,owner,&plan,reason));
         io_step=0;io_fail=cut;assert(rb_ndp_apply(&p,plan,1)==-EIO);io_fail=0;
         rb_ndp_close(&p);stop();
         /* Decode only bytes retained by the immutable file. Original endpoint
@@ -638,7 +685,7 @@ static void checkpoint_restart(struct staged_package *s)
         start();assert(!rb_ndp_resume(&broker,c,&p));assert(broker.busy && broker.maintenance && broker.active_link==-1);
         uint8_t response[64];size_t used=0;
         assert(rb_exchange(&broker,slots[1],RB_MACHINE_ID,NULL,0,response,sizeof(response),&used)==-EAGAIN);
-        assert(!rb_ndp_apply(&p,&c->plan,(int)decision));assert(!rb_ndp_apply(&p,&c->plan,(int)decision));
+        assert(!rb_ndp_apply(&p,c->plan,(int)decision));assert(!rb_ndp_apply(&p,c->plan,(int)decision));
         struct ndp_reg_effect e=effect(NDP_HKLM,"Software\\StagedModel","Machine","declared");
         state(&p,&e,0,decision?"declared":NULL,decision?owner:NULL);
         e=effect(NDP_HKCU,"Software\\StagedModel","Personal","private");
@@ -656,7 +703,7 @@ static void checkpoint_restart(struct staged_package *s)
             assert(found && rb_get32(found->data)==0x44556600u+i);
         }
         struct rb_identity saved=peers[0];peers[0].account_generation++;
-        assert(rb_ndp_apply(&p,&c->plan,(int)decision)==-ESTALE);peers[0]=saved;
+        assert(rb_ndp_apply(&p,c->plan,(int)decision)==-ESTALE);peers[0]=saved;
         rb_ndp_close(&p);assert(!broker.busy && !broker.maintenance);stop();rb_ndp_checkpoint_drop(c);
         for(unsigned i=0;i<2;i++) peers[i]=identities[i];
     }
@@ -666,8 +713,8 @@ static void checkpoint_restart(struct staged_package *s)
 static void verified_preparation(void)
 {
     struct staged_package *s=calloc(1,sizeof(*s)),*old=calloc(1,sizeof(*old));assert(s && old);
-    struct dp_plan *parsed=malloc(sizeof(*parsed));struct ndp_reg_plan *plan=malloc(sizeof(*plan)),*alternate=malloc(sizeof(*alternate));
-    struct ndp_reg_ledger *ledger=malloc(sizeof(*ledger));assert(parsed && plan && alternate && ledger);
+    struct dp_plan *parsed=malloc(sizeof(*parsed));struct ndp_reg_plan *plan=NULL,*alternate=NULL;
+    struct ndp_reg_ledger *ledger=NULL;assert(parsed);
     const struct ndp_device d={.vendor=0x1234,.device=0x5678};char reason[160];
     assert(!dp_parse(parsed,"model.inf",&d,2,staged_fetch,NULL,reason));memcpy(&s->manifest,&parsed->manifest,parsed->manifest.size);
     for(unsigned i=0;i<s->manifest.file_count;i++) {
@@ -678,11 +725,11 @@ static void verified_preparation(void)
     struct rb_ndp_package candidate={&s->manifest,staged_read,s,NULL},previous={&old->manifest,staged_read,old,NULL};
     checkpoint_restart(s);
     start();wire_preparation(s);struct rb_ndp_participant p;assert(!rb_ndp_open(&broker,slots[0],0,&p));
-    assert(!rb_ndp_prepare(&p,&candidate,NULL,owner,plan,reason));assert(ndp_reg_plan_valid(plan));
+    assert(!rprep(&p,&candidate,NULL,owner,&plan,reason));assert(ndp_reg_plan_valid(plan));
     first_profile_baselines(&p,plan);
     struct ndp_reg_effect e=effect(NDP_HKLM,"Software\\StagedModel","Machine","declared");state(&p,&e,0,NULL,NULL);
-    assert(rb_ndp_prepare(&p,&candidate,NULL,owner,alternate,reason)==-EBUSY);
-    assert(!ndp_reg_prepare(&p.io,100,owner,NULL,&e,1,alternate));assert(rb_ndp_apply(&p,alternate,1)==-ESTALE);
+    assert(rprep(&p,&candidate,NULL,owner,&alternate,reason)==-EBUSY);
+    assert(!prep(&p.io,100,owner,NULL,&e,1,&alternate));assert(rb_ndp_apply(&p,alternate,1)==-ESTALE);
     /* A seal is an integrity checksum, not INF authority: every edited field
      * below is resealed and must still fail before changing the live hive. */
     rb_ndp_close(&p);struct ndp_manifest *saved=ndp_manifest_clone(&s->manifest);assert(saved);
@@ -700,20 +747,23 @@ static void verified_preparation(void)
         case 8: assert(!ndp_test_drop_effect(&s->manifest,NDP_MANIFEST_MAX));break;
         case 9: s->manifest.files[5].name[0]='x';break; /* undeclared unused bytes */
         }
-        ndp_seal(&s->manifest);assert(ndp_manifest_valid(&s->manifest));
+        ndp_seal(&s->manifest);
+        /* v9 (round 15): unused file slots are zero in a valid record. */
+        if(edit==9) { assert(!ndp_manifest_valid(&s->manifest));continue; }
+        assert(ndp_manifest_valid(&s->manifest));
         assert(!rb_ndp_open(&broker,slots[0],0,&p));
-        assert(rb_ndp_prepare(&p,&candidate,NULL,owner,plan,reason));assert(!ndp_reg_plan_valid(plan));state(&p,&e,0,NULL,NULL);rb_ndp_close(&p);
+        assert(rprep(&p,&candidate,NULL,owner,&plan,reason));assert(!ndp_reg_plan_valid(plan));state(&p,&e,0,NULL,NULL);rb_ndp_close(&p);
     }
     memcpy(&s->manifest,saved,saved->size);
     for(s->bad=1;s->bad<=3;s->bad++) {
-        assert(!rb_ndp_open(&broker,slots[0],0,&p));assert(rb_ndp_prepare(&p,&candidate,NULL,owner,plan,reason));
+        assert(!rb_ndp_open(&broker,slots[0],0,&p));assert(rprep(&p,&candidate,NULL,owner,&plan,reason));
         assert(!ndp_reg_plan_valid(plan));rb_ndp_close(&p);
     }
     s->bad=0;assert(!rb_ndp_open(&broker,slots[0],0,&p));
     unsigned cuts=0;size_t before=live_allocations;
     for(unsigned cut=1;;cut++) {
-        allocation=0;fail_allocation=cut;int result=rb_ndp_prepare(&p,&candidate,NULL,owner,plan,reason);
-        fail_allocation=0;cuts=allocation;assert(live_allocations==before);
+        allocation=0;fail_allocation=cut;int result=rprep(&p,&candidate,NULL,owner,&plan,reason);
+        fail_allocation=0;cuts=allocation;assert(!plan==!!result && live_allocations==before+(plan?1u:0u));   /* round 15: the plan is allocated */
         if(!result) break;
         assert(!ndp_reg_plan_valid(plan));state(&p,&e,0,NULL,NULL);assert(cut<1000);
     }
@@ -733,15 +783,15 @@ static void verified_preparation(void)
         case 5: peers[0].machine_sid[0]++;break;
         case 6: peers[0].group_count=0;break;
         }
-        assert(rb_ndp_prepare(&p,&candidate,NULL,owner,plan,reason)==-ESTALE);assert(!ndp_reg_plan_valid(plan));
+        assert(rprep(&p,&candidate,NULL,owner,&plan,reason)==-ESTALE);assert(!ndp_reg_plan_valid(plan));
         peers[0]=identity;rb_ndp_close(&p);
     }
     assert(!rb_ndp_open(&broker,slots[0],0,&p));s->mutate=1;
-    assert(rb_ndp_prepare(&p,&candidate,NULL,owner,plan,reason)==-ESTALE);assert(!ndp_reg_plan_valid(plan));peers[0]=identity;rb_ndp_close(&p);
-    assert(!rb_ndp_open(&broker,slots[0],0,&p));assert(!rb_ndp_prepare(&p,&candidate,NULL,owner,plan,reason));
-    assert(!rb_ndp_apply(&p,plan,1));*ledger=plan->owned;*old=*s;old->ledger=ledger;
+    assert(rprep(&p,&candidate,NULL,owner,&plan,reason)==-ESTALE);assert(!ndp_reg_plan_valid(plan));peers[0]=identity;rb_ndp_close(&p);
+    assert(!rb_ndp_open(&broker,slots[0],0,&p));assert(!rprep(&p,&candidate,NULL,owner,&plan,reason));
+    assert(!rb_ndp_apply(&p,plan,1));ledger=ndp_reg_ledger_clone(OWNED(plan));assert(ledger);*old=*s;old->ledger=ledger;
     assert(!ndp_reg_bind(&old->manifest,ledger));rb_ndp_close(&p);
-    assert(!rb_ndp_open(&broker,slots[1],100,&p));assert(!rb_ndp_prepare(&p,&candidate,&previous,other,plan,reason));
+    assert(!rb_ndp_open(&broker,slots[1],100,&p));assert(!rprep(&p,&candidate,&previous,other,&plan,reason));
     struct rb_ndp_checkpoint *checkpoint=NULL;assert(!rb_ndp_capture(&p,plan,&checkpoint));
     assert(checkpoint->count==3 && checkpoint->subject.uid==101 && checkpoint->previous.uid==100);
     checkpoint_codec(checkpoint);
@@ -752,10 +802,10 @@ static void verified_preparation(void)
     peers[0].account_generation++;assert(rb_ndp_apply(&p,plan,0)==-ESTALE);peers[0]=identity;
     assert(!rb_ndp_apply(&p,plan,0));state(&p,&e,0,"declared",owner);rb_ndp_close(&p);
     assert(!rb_ndp_open(&broker,slots[1],101,&p));
-    assert(rb_ndp_prepare(&p,NULL,&previous,other,plan,reason)==-ESTALE);assert(!ndp_reg_plan_valid(plan));rb_ndp_close(&p);
+    assert(rprep(&p,NULL,&previous,other,&plan,reason)==-ESTALE);assert(!ndp_reg_plan_valid(plan));rb_ndp_close(&p);
     assert(!rb_ndp_open(&broker,slots[0],100,&p));
-    old->ledger=NULL;assert(rb_ndp_prepare(&p,NULL,&previous,other,plan,reason)==-EILSEQ);old->ledger=ledger;
-    assert(!rb_ndp_prepare(&p,NULL,&previous,other,plan,reason));assert(!rb_ndp_apply(&p,plan,1));state(&p,&e,0,NULL,NULL);
+    old->ledger=NULL;assert(rprep(&p,NULL,&previous,other,&plan,reason)==-EILSEQ);old->ledger=ledger;
+    assert(!rprep(&p,NULL,&previous,other,&plan,reason));assert(!rb_ndp_apply(&p,plan,1));state(&p,&e,0,NULL,NULL);
     rb_ndp_close(&p);stop();
     free(saved);free(ledger);free(alternate);free(plan);free(parsed);free(old);free(s);
     puts("PASS authenticated preparation: frozen identities, update across administrators, ledger binding and removal");
@@ -781,7 +831,7 @@ static void names_and_types(void)
     assert(!ciuki_reg_compare("@",1,"`",0,0) && !ciuki_reg_compare("[",1,"{",0,0));
     char invalid[8]="keep";assert(!ciuki_reg_name_convert("\300\257",1,invalid,sizeof(invalid)) && !strcmp(invalid,"keep"));
     assert(!ciuki_reg_name_convert("\342\204\252",1,invalid,sizeof(invalid)) && !strcmp(invalid,"keep"));
-    struct ndp_reg_plan *plan=calloc(1,sizeof(*plan)),*next=calloc(1,sizeof(*next));assert(plan && next);
+    struct ndp_reg_plan *plan=NULL,*next=NULL;
     start();struct rb_ndp_participant p;assert(!rb_ndp_open(&broker,slots[0],0,&p));
     struct wr_key *software=wr_walk(&server,0,"Software"),*base=wr_add_key(&server,software,"NdpStra\303\237e",0);
     assert(base);struct wr_key *key=wr_add_key(&server,base,"Caf\303\251",0);assert(key);
@@ -793,17 +843,17 @@ static void names_and_types(void)
     static const uint8_t multi[]={0xe9,0,'B',0,0};
     for(unsigned i=0;i<2;i++) { effects[i].value.type=NDP_MULTI_STRING;effects[i].value.bytes=sizeof(multi);memcpy(effects[i].value.data,multi,sizeof(multi)); }
     effects[2].value.type=NDP_NONE;effects[2].value.bytes=0;effects[3].value.type=NDP_EXPAND_STRING;
-    assert(!ndp_reg_prepare(&p.io,100,owner,NULL,effects,4,plan));
-    assert(plan->owned.count==5); /* two created keys plus three values, aliases coalesce */
+    assert(!prep(&p.io,100,owner,NULL,effects,4,&plan));
+    assert(OWNED(plan)->count==5); /* two created keys plus three values, aliases coalesce */
     assert(!rb_ndp_apply(&p,plan,1));rb_ndp_close(&p);stop();
     start();assert(!rb_ndp_open(&broker,slots[0],0,&p));
     for(unsigned i=0;i<4;i++) {
         struct ndp_reg_object o=object(&effects[i],0);struct ndp_reg_state state_;
-        assert(!p.io.read(p.io.ctx,&o,&state_) && state_.present && state_.type==effects[i].value.type &&
+        assert(!p.io.read(p.io.ctx,&o,&state_,scratch) && state_.present && state_.type==effects[i].value.type &&
                state_.bytes==effects[i].value.bytes && !memcmp(state_.data,effects[i].value.data,state_.bytes));
     }
-    struct ndp_reg_effect competing=effects[0];assert(ndp_reg_prepare(&p.io,100,other,NULL,&competing,1,next)==-EBUSY);
-    assert(!ndp_reg_prepare(&p.io,100,owner,&plan->owned,NULL,0,next));assert(!rb_ndp_apply(&p,next,1));
+    struct ndp_reg_effect competing=effects[0];assert(prep(&p.io,100,other,NULL,&competing,1,&next)==-EBUSY);
+    assert(!prep(&p.io,100,owner,OWNED(plan),NULL,0,&next));assert(!rb_ndp_apply(&p,next,1));
     key=wr_walk(&server,0,"Software\\NdpStra\303\237e\\Caf\303\251");assert(key);
     struct wr_value *restored=key->values;assert(restored && !restored->next && restored->type==NDP_NONE &&
                                                restored->bytes==sizeof(original) && !memcmp(restored->data,original,sizeof(original)));
@@ -812,12 +862,12 @@ static void names_and_types(void)
      * identical-byte Unicode write. Removal must preserve the foreign value. */
     software=wr_walk(&server,0,"Software");key=wr_add_key(&server,software,"NdpAlias\342\204\252",0);assert(key);
     put_string(key,"\305\277","same");struct ndp_reg_effect alias=effect(NDP_HKLM,"Software\\NdpAliasK","S","same");
-    assert(!ndp_reg_prepare(&p.io,100,owner,NULL,&alias,1,plan));assert(!rb_ndp_apply(&p,plan,1));
+    assert(!prep(&p.io,100,owner,NULL,&alias,1,&plan));assert(!rb_ndp_apply(&p,plan,1));
     state(&p,&alias,0,"same",owner);put_string(key,"\305\277","same");state(&p,&alias,0,"same",NULL);
-    assert(!ndp_reg_prepare(&p.io,100,owner,&plan->owned,NULL,0,next));assert(!rb_ndp_apply(&p,next,1));
+    assert(!prep(&p.io,100,owner,OWNED(plan),NULL,0,&next));assert(!rb_ndp_apply(&p,next,1));
     state(&p,&alias,0,"same",NULL);
     struct ndp_reg_effect malformed=effects[0];malformed.value.bytes--;
-    assert(!ndp_effect_valid(&malformed) && ndp_reg_prepare(&p.io,100,owner,NULL,&malformed,1,next)==-EINVAL);
+    assert(!ndp_effect_valid(&malformed) && prep(&p.io,100,owner,NULL,&malformed,1,&next)==-EINVAL);
     software=wr_walk(&server,0,"Software");key=wr_add_key(&server,software,"NdpAppend",0);assert(key);
     static const char prior_list[]="base\0Caf\351\0",append_list[]="BASE\0caf\351\0CAF\311\0tail\0tail\0\337\0SS\0";
     static const char final_list[]="base\0Caf\351\0tail\0\337\0SS\0";
@@ -827,48 +877,51 @@ static void names_and_types(void)
     struct ndp_reg_effect append=effect(NDP_HKLM,"Software\\NdpAppend","List","");
     append.flags=NDP_REG_APPEND;append.value.type=NDP_MULTI_STRING;append.value.bytes=sizeof(append_list);
     memcpy(append.value.data,append_list,sizeof(append_list));
-    assert(!ndp_reg_prepare(&p.io,100,owner,NULL,&append,1,plan));assert(!rb_ndp_apply(&p,plan,1));
+    assert(!prep(&p.io,100,owner,NULL,&append,1,&plan));assert(!rb_ndp_apply(&p,plan,1));
     struct ndp_reg_object list=object(&append,0);struct ndp_reg_state current;
-    assert(!p.io.read(p.io.ctx,&list,&current) && current.bytes==sizeof(final_list) && !memcmp(current.data,final_list,sizeof(final_list)));
-    assert(!ndp_reg_prepare(&p.io,100,owner,&plan->owned,NULL,0,next));assert(!rb_ndp_apply(&p,next,1));
-    assert(!p.io.read(p.io.ctx,&list,&current) && current.bytes==sizeof(prior_list) && !memcmp(current.data,prior_list,sizeof(prior_list)));
+    assert(!p.io.read(p.io.ctx,&list,&current,scratch) && current.bytes==sizeof(final_list) && !memcmp(current.data,final_list,sizeof(final_list)));
+    assert(!prep(&p.io,100,owner,OWNED(plan),NULL,0,&next));assert(!rb_ndp_apply(&p,next,1));
+    assert(!p.io.read(p.io.ctx,&list,&current,scratch) && current.bytes==sizeof(prior_list) && !memcmp(current.data,prior_list,sizeof(prior_list)));
     struct ndp_reg_effect edits[2]={append,effect(NDP_HKLM,"Software\\NdpAppend","List","CAF\311")};
     static const char duplicate_list[]="Caf\351\0CAF\311\0keep\0",filtered[]="keep\0";
     edits[0].flags=0;edits[0].value.bytes=sizeof(duplicate_list);memset(edits[0].value.data,0,NDP_DATA);
     memcpy(edits[0].value.data,duplicate_list,sizeof(duplicate_list));edits[1].operation=NDP_REG_REMOVE_STRING;
     /* A deletion declaration alone preserves the unowned system value. */
-    assert(!ndp_reg_prepare(&p.io,100,owner,NULL,edits+1,1,plan) && !plan->owned.count);
-    assert(!rb_ndp_apply(&p,plan,1));assert(!p.io.read(p.io.ctx,&list,&current) && current.bytes==sizeof(prior_list));
-    assert(!ndp_reg_prepare(&p.io,100,owner,NULL,edits,2,plan) && !rb_ndp_apply(&p,plan,1));
+    assert(!prep(&p.io,100,owner,NULL,edits+1,1,&plan) && !OWNED(plan)->count);
+    assert(!rb_ndp_apply(&p,plan,1));assert(!p.io.read(p.io.ctx,&list,&current,scratch) && current.bytes==sizeof(prior_list));
+    assert(!prep(&p.io,100,owner,NULL,edits,2,&plan) && !rb_ndp_apply(&p,plan,1));
     rb_ndp_close(&p);stop();start();assert(!rb_ndp_open(&broker,slots[0],0,&p));
-    assert(!p.io.read(p.io.ctx,&list,&current) && current.type==NDP_MULTI_STRING && current.bytes==sizeof(filtered) &&
+    assert(!p.io.read(p.io.ctx,&list,&current,scratch) && current.type==NDP_MULTI_STRING && current.bytes==sizeof(filtered) &&
            !memcmp(current.data,filtered,sizeof(filtered)) && !memcmp(current.owner,owner,32));
-    assert(!ndp_reg_prepare(&p.io,100,owner,&plan->owned,NULL,0,next) && !rb_ndp_apply(&p,next,1));
-    assert(!p.io.read(p.io.ctx,&list,&current) && current.bytes==sizeof(prior_list) && !memcmp(current.data,prior_list,sizeof(prior_list)));
+    assert(!prep(&p.io,100,owner,OWNED(plan),NULL,0,&next) && !rb_ndp_apply(&p,next,1));
+    assert(!p.io.read(p.io.ctx,&list,&current,scratch) && current.bytes==sizeof(prior_list) && !memcmp(current.data,prior_list,sizeof(prior_list)));
     key=wr_walk(&server,0,"Software\\NdpAppend");assert(key);
-    /* Exact capacity succeeds; one more byte refuses during preparation,
-     * before either value or ownership changes. */
+    /* fx-ndis round 15 (lead decision 4): no 256-byte value bound; an
+     * appended list of 254, 255 or 4,000 bytes is planned, applied and
+     * undone exactly (the v2 plan refused 255). */
     memset(append.value.data,0,sizeof(append.value.data));memcpy(append.value.data,"x\0",3);append.value.bytes=3;
-    for(unsigned bytes=254;bytes<=255;bytes++) {
-        uint8_t large[NDP_DATA];memset(large,'q',bytes);large[bytes-2]=large[bytes-1]=0;
-        assert(ciuki_ansi_to_utf16(1252,large,bytes,wide,sizeof(wide),&produced,&required)==CIUKI_ANSI_OK);
-        assert(!wr_put(&server,key,"List",NDP_MULTI_STRING,wide,(uint32_t)produced));
-        int result=ndp_reg_prepare(&p.io,100,owner,NULL,&append,1,plan);
-        if(bytes==255) assert(result==-E2BIG && !ndp_reg_plan_valid(plan));
-        else {
-            assert(!result && !rb_ndp_apply(&p,plan,1));assert(!p.io.read(p.io.ctx,&list,&current) && current.bytes==NDP_DATA);
-            assert(!ndp_reg_prepare(&p.io,100,owner,&plan->owned,NULL,0,next));assert(!rb_ndp_apply(&p,next,1));
-        }
-        assert(!p.io.read(p.io.ctx,&list,&current) && current.bytes==bytes && !memcmp(current.data,large,bytes));
+    const unsigned sizes[]={254,255,4000};
+    uint8_t *large=malloc(4096),*wide_large=malloc(8200);assert(large && wide_large);
+    for(unsigned k=0;k<3;k++) {
+        unsigned bytes=sizes[k];memset(large,'q',bytes);large[bytes-2]=large[bytes-1]=0;
+        assert(ciuki_ansi_to_utf16(1252,large,bytes,wide_large,8200,&produced,&required)==CIUKI_ANSI_OK);
+        assert(!wr_put(&server,key,"List",NDP_MULTI_STRING,wide_large,(uint32_t)produced));
+        int result=prep(&p.io,100,owner,NULL,&append,1,&plan);
+        assert(!result && !rb_ndp_apply(&p,plan,1));
+        assert(!p.io.read(p.io.ctx,&list,&current,scratch) && current.bytes==bytes+2 && !memcmp(current.data,large,bytes-1) &&
+               !memcmp(current.data+bytes-1,"x\0\0",3));
+        assert(!prep(&p.io,100,owner,OWNED(plan),NULL,0,&next));assert(!rb_ndp_apply(&p,next,1));
+        assert(!p.io.read(p.io.ctx,&list,&current,scratch) && current.bytes==bytes && !memcmp(current.data,large,bytes));
     }
+    free(wide_large);free(large);
     assert(!wr_put(&server,key,"List",NDP_NONE,original,sizeof(original)));
-    assert(ndp_reg_prepare(&p.io,100,owner,NULL,&append,1,plan)==-EOPNOTSUPP);
+    assert(prep(&p.io,100,owner,NULL,&append,1,&plan)==-EOPNOTSUPP);
     rb_ndp_close(&p);stop();free(next);free(plan);
-    puts("PASS registry names/types: 65025 ACP pairs, expanding folds, non-ACP aliases, exact native before-images, restart, competing ownership, disown and bounded MULTI_SZ append");
+    puts("PASS registry names/types: 65025 ACP pairs, expanding folds, non-ACP aliases, exact native before-images, restart, competing ownership, disown and MULTI_SZ append past 256 bytes");
 }
 static void root_transactions(void)
 {
-    struct ndp_reg_plan *plan=malloc(sizeof(*plan)),*next=malloc(sizeof(*next));assert(plan && next);
+    struct ndp_reg_plan *plan=NULL,*next=NULL;
     start();struct rb_ndp_participant p;assert(!rb_ndp_open(&broker,slots[0],0,&p));
     struct wr_key *machine=server.roots[0],*user=p.view.roots[1].key;
     put_string(machine,"NdpRootBefore","system-before");put_string(user,"NdpRootBefore","user-before");
@@ -879,9 +932,9 @@ static void root_transactions(void)
         effect(NDP_HKLM,"Software\\Classes","NdpRootBefore","last-alias"),
         effect(NDP_HKLM,"","NdpRootNew","new"),effect(NDP_HKCU,"","NdpRootNew","private-new"),
         effect(NDP_HKLM,"","","installed-default"),effect(NDP_HKCU,"","","personal-default")};
-    assert(!ndp_reg_prepare(&p.io,100,owner,NULL,effects,8,plan));
-    assert(plan->owned.count==7);
-    for(unsigned i=0;i<plan->owned.count;i++) assert(plan->owned.records[i].object.kind==NDP_OBJECT_VALUE);
+    assert(!prep(&p.io,100,owner,NULL,effects,8,&plan));
+    assert(OWNED(plan)->count==7);
+    for(unsigned i=0;i<OWNED(plan)->count;i++) assert(ndp_reg_ledger_records(OWNED(plan))[i].object.kind==NDP_OBJECT_VALUE);
     assert(!rb_ndp_apply(&p,plan,1));assert(machine==server.roots[0] && user==p.view.roots[1].key);
     rb_ndp_close(&p);stop();start();assert(!rb_ndp_open(&broker,slots[0],0,&p));
     state(&p,&effects[0],0,"installed",owner);state(&p,&effects[1],100,"personal",owner);
@@ -890,7 +943,7 @@ static void root_transactions(void)
     /* Same-byte ordinary writes at an empty relative path must drop the
      * claim in the same CRG commit as the value. */
     put_string(server.roots[0],"NdpRootNew","new");state(&p,&effects[4],0,"new",NULL);
-    assert(!ndp_reg_prepare(&p.io,100,owner,&plan->owned,NULL,0,next) && !rb_ndp_apply(&p,next,1));
+    assert(!prep(&p.io,100,owner,OWNED(plan),NULL,0,&next) && !rb_ndp_apply(&p,next,1));
     state(&p,&effects[0],0,"system-before",NULL);state(&p,&effects[1],100,"user-before",NULL);
     state(&p,&effects[2],0,NULL,NULL);state(&p,&effects[4],0,"new",NULL);state(&p,&effects[5],100,NULL,NULL);
     state(&p,&effects[6],0,"system-default",NULL);state(&p,&effects[7],100,"user-default",NULL);
@@ -898,15 +951,15 @@ static void root_transactions(void)
      * of the plan validator. Failed batches cannot publish anything. */
     for(unsigned root=0;root<2;root++) for(unsigned claim=0;claim<2;claim++) {
         struct ndp_reg_object o={.root=root?NDP_HKCU:NDP_HKLM,.uid=root?100:0,.kind=NDP_OBJECT_KEY};
-        struct ndp_reg_state from,to={0};assert(!p.io.read(p.io.ctx,&o,&from) && from.present);
+        struct ndp_reg_state from,to={0};assert(!p.io.read(p.io.ctx,&o,&from,scratch) && from.present);
         if(claim) { to.present=1;memcpy(to.owner,owner,32); }
         struct wr_ndp_batch *batch=NULL;struct ndp_reg_io io;assert(!wr_ndp_stage(&p.view,&batch,&io));
         assert(io.compare_exchange(io.ctx,&o,&from,&to)==-EINVAL && wr_ndp_publish(batch,&server)==-EINVAL);
-        wr_ndp_drop(batch);assert(!p.io.read(p.io.ctx,&o,&to) && to.present && !memcmp(to.owner,(uint8_t[32]){0},32));
+        wr_ndp_drop(batch);assert(!p.io.read(p.io.ctx,&o,&to,scratch) && to.present && !memcmp(to.owner,(uint8_t[32]){0},32));
     }
     /* Root-only declarations are opens, with no claims or root replacement. */
     struct ndp_reg_effect key=effect(NDP_HKLM,"","","unused");key.operation=NDP_REG_KEY;memset(&key.value,0,sizeof(key.value));
-    assert(!ndp_reg_prepare(&p.io,100,owner,NULL,&key,1,next) && !next->owned.count && !rb_ndp_apply(&p,next,1));
+    assert(!prep(&p.io,100,owner,NULL,&key,1,&next) && !OWNED(next)->count && !rb_ndp_apply(&p,next,1));
     /* Root deletion is bounded by declared claims. Huge/opaque foreign
      * values, reserved ownership metadata and other users are not scanned. */
     for(unsigned root=0;root<2;root++) {
@@ -915,7 +968,7 @@ static void root_transactions(void)
         struct ndp_reg_effect sequence[]={effect(root?NDP_HKCU:NDP_HKLM,"","NdpRootBefore","temporary"),
             effect(root?NDP_HKCU:NDP_HKLM,"NdpTreeChild","Owned","child"),key};
         sequence[2].root=root?NDP_HKCU:NDP_HKLM;sequence[2].operation=NDP_REG_TREE;
-        assert(!ndp_reg_prepare(&p.io,100,owner,NULL,sequence,3,next) && !next->owned.count && !rb_ndp_apply(&p,next,1));
+        assert(!prep(&p.io,100,owner,NULL,sequence,3,&next) && !OWNED(next)->count && !rb_ndp_apply(&p,next,1));
         state(&p,&effects[root],root?100:0,root?"user-before":"system-before",NULL);
         state(&p,&sequence[1],root?100:0,NULL,NULL);
         struct wr_value *v=at->values;while(v && strcmp(v->name,"NdpOpaque")) v=v->next;
@@ -926,13 +979,14 @@ static void root_transactions(void)
 }
 static void numeric_type_recovery(void)
 {
-    const uint32_t types[]={NDP_DWORD_BIG_ENDIAN,NDP_QWORD,8,9,10,0x38,65535};
+    const uint32_t types[]={NDP_DWORD_BIG_ENDIAN,NDP_QWORD,NDP_LINK,8,9,10,0x38,65535};   /* round 15: REG_LINK raw */
     enum { count=sizeof(types)/sizeof(types[0]) };
-    struct ndp_reg_effect effects[count];struct ndp_reg_state before[count];
-    struct ndp_reg_plan *plan=calloc(1,sizeof(*plan)),*remove=calloc(1,sizeof(*remove));assert(plan && remove);
+    /* fx-ndis round 15: before-images with their own bytes. */
+    struct bstate { uint32_t present,type,bytes;uint8_t owner[32];uint8_t data[NDP_DATA]; };
+    struct ndp_reg_effect effects[count];struct bstate before[count];
+    struct ndp_reg_plan *plan=NULL,*remove=NULL;
     start();struct rb_ndp_participant p;assert(!rb_ndp_open(&broker,slots[0],0,&p));
     uint8_t invalid[8]={0};
-    assert(wr_put(&server,server.roots[0],"InvalidNumeric",6,invalid,2)==87);
     assert(wr_put(&server,server.roots[0],"InvalidNumeric",65536,invalid,0)==87);
     assert(wr_put(&server,server.roots[0],"InvalidNumeric",NDP_DWORD_BIG_ENDIAN,invalid,3)==87);
     assert(wr_put(&server,server.roots[0],"InvalidNumeric",NDP_QWORD,invalid,7)==87);
@@ -951,8 +1005,8 @@ static void numeric_type_recovery(void)
         assert(!wr_put(&server,keys[i%3],name,before[i].type,before[i].data,before[i].bytes));
     }
     assert(!rb_registry_step(&broker,NULL,NULL,0));
-    assert(!ndp_reg_prepare(&p.io,100,owner,NULL,effects,count,plan));
-    assert(plan->owned.count==count);struct file baseline[FILES];snapshot_files(baseline);
+    assert(!prep(&p.io,100,owner,NULL,effects,count,&plan));
+    assert(OWNED(plan)->count==count);struct file baseline[FILES];snapshot_files(baseline);
     rb_ndp_close(&p);stop();
     for(unsigned cut=0;cut<=8;cut++) for(unsigned forward=0;forward<2;forward++) {
         restore_files(baseline);start();assert(!rb_ndp_open(&broker,slots[0],0,&p));io_step=0;io_fail=cut;
@@ -961,17 +1015,19 @@ static void numeric_type_recovery(void)
         assert(!rb_ndp_apply(&p,plan,forward) && !rb_ndp_apply(&p,plan,forward));
         for(unsigned i=0;i<count;i++) {
             struct ndp_reg_object o=object(&effects[i],100);struct ndp_reg_state s;
-            assert(!p.io.read(p.io.ctx,&o,&s) && s.present);
+            assert(!p.io.read(p.io.ctx,&o,&s,scratch) && s.present);
             assert(s.type==(forward?effects[i].value.type:before[i].type) && s.bytes==(forward?effects[i].value.bytes:before[i].bytes));
             assert(!memcmp(s.data,forward?effects[i].value.data:before[i].data,s.bytes) && !memcmp(s.owner,forward?owner:before[i].owner,32));
         }
         if(forward) {
             /* Removal after a reopened commit restores each typed before-image. */
-            assert(!ndp_reg_prepare(&p.io,100,owner,&plan->owned,NULL,0,remove) && !rb_ndp_apply(&p,remove,1));
+            assert(!prep(&p.io,100,owner,OWNED(plan),NULL,0,&remove) && !rb_ndp_apply(&p,remove,1));
             rb_ndp_close(&p);stop();start();assert(!rb_ndp_open(&broker,slots[0],0,&p));
             for(unsigned i=0;i<count;i++) {
                 struct ndp_reg_object o=object(&effects[i],100);struct ndp_reg_state s;
-                assert(!p.io.read(p.io.ctx,&o,&s) && ndp_reg_state_equal(&s,&before[i]));
+                struct ndp_reg_state b={before[i].present,before[i].type,before[i].bytes,{0},before[i].data};
+                memcpy(b.owner,before[i].owner,32);
+                assert(!p.io.read(p.io.ctx,&o,&s,scratch) && ndp_reg_state_equal(&s,&b));
             }
         }
         rb_ndp_close(&p);stop();
@@ -1024,18 +1080,22 @@ static int wire_op(unsigned slot,unsigned op,const uint8_t *input,size_t n,uint8
     if(e) (void)upload(slot,RB_NDP_ABORT,(uint32_t)n,0,NULL,0,out);
     return e;
 }
-static const struct ndc_private *find_private(const struct ndp_capture *c,uint32_t op,const char *key,const char *name)
+/* fx-ndis round 15: v2 capture records, read through their views. */
+static int find_private(const struct ndp_capture *c,uint32_t op,const char *key,const char *name)
 {
-    for(unsigned i=0;i<c->private_count;i++)
-        if(c->privates[i].op==op && !strcmp(c->privates[i].value.key,key) && !strcmp(c->privates[i].value.name,name)) return &c->privates[i];
-    return NULL;
+    for(unsigned i=0;i<c->private_count;i++) {
+        uint32_t o;struct ndp_value_view v;assert(ndc_private_at(c,i,&o,&v));
+        if(o==op && !strcmp(v.key,key) && !strcmp(v.name,name)) return 1;
+    }
+    return 0;
 }
-static const struct ndp_reg_effect *find_effect(const struct ndp_capture *c,uint32_t root,uint32_t op,const char *key,const char *name)
+static int find_effect(const struct ndp_capture *c,uint32_t root,uint32_t op,const char *key,const char *name)
 {
-    for(unsigned i=0;i<c->effect_count;i++)
-        if(c->effects[i].root==root && c->effects[i].operation==op && !strcmp(c->effects[i].value.key,key) &&
-           !strcmp(c->effects[i].value.name,name)) return &c->effects[i];
-    return NULL;
+    for(unsigned i=0;i<c->effect_count;i++) {
+        struct ndp_effect_view e;assert(ndc_effect_at(c,i,&e));
+        if(e.root==root && e.operation==op && !strcmp(e.value.key,key) && !strcmp(e.value.name,name)) return 1;
+    }
+    return 0;
 }
 static void coinstaller_capture(void)
 {
@@ -1122,7 +1182,7 @@ static void coinstaller_capture(void)
     assert(upload(stranger,RB_NDP_CAPTURE_END,0,0,NULL,0,out)==-ENOENT);
     assert(!upload(slots[0],RB_NDP_CAPTURE_END,0,0,NULL,0,out));
     const struct ndp_capture *c=rb_ndp_capture_take(&broker,slots[0],base);assert(c);
-    assert(rb_get32(out+4)==c->effect_count && rb_get32(out+8)==c->private_count && !memcmp(out+32,c->seal,32));
+    assert(rb_get32(out+4)==c->effect_count && rb_get32(out+8)==c->private_count && !memcmp(out+32,dp_capture_seal_of(c),32));
     assert(c->dif_count==3 && c->dif[0].code==0x22 && c->dif[2].code==0x02);
     assert(find_private(c,NDC_SET,"adapter/","Teaming") && find_private(c,NDC_DELETE,"adapter/","Speed") &&
            find_private(c,NDC_SET,"device/","FriendlyName") && find_private(c,NDC_KEY,"device/Device Parameters","") &&
@@ -1182,13 +1242,14 @@ static void coinstaller_capture(void)
         assert(dp_capture_apply(captured,NDP_MANIFEST_MAX,base,rc,reason)==-EILSEQ);   /* never an installation's */
         /* The removal plan undoes nothing it does not own and applies the
          * change unowned. */
-        struct rb_ndp_participant rp;struct ndp_reg_plan *rplan=calloc(1,sizeof(*rplan));assert(rplan);
+        struct rb_ndp_participant rp;struct ndp_reg_plan *rplan=NULL;
         assert(!rb_ndp_open(&broker,slots[1],0,&rp));
         struct rb_ndp_package installed={&s->manifest,staged_read,s,rc};
-        assert(!rb_ndp_prepare(&rp,NULL,&installed,owner,rplan,reason) && ndp_reg_plan_valid(rplan) && !rplan->owned.count);
+        assert(!rprep(&rp,NULL,&installed,owner,&rplan,reason) && ndp_reg_plan_valid(rplan) && !OWNED(rplan)->count);
         unsigned seen=0;static const uint8_t none[32];
-        for(unsigned i=0;i<rplan->count;i++) if(!strcmp(rplan->changes[i].object.name,"Removed")) {
-            assert(rplan->changes[i].after.present && !memcmp(rplan->changes[i].after.owner,none,32) && !rplan->changes[i].before.present);seen++;
+        const struct ndp_reg_change *rc_changes=ndp_reg_plan_changes(rplan);
+        for(unsigned i=0;i<rplan->count;i++) if(!strcmp(rc_changes[i].object.name,"Removed")) {
+            assert(rc_changes[i].after.present && !memcmp(rc_changes[i].after.owner,none,32) && !rc_changes[i].before.present);seen++;
         }
         assert(seen==1);rb_ndp_close(&rp);free(rplan);
         opens=store_opens;e=wire_op(slots[0],RB_NDP_EXECUTE,removal,sizeof(removal),out);
@@ -1219,7 +1280,7 @@ int main(void)
     }
     peers[2]=peers[0];peers[2].process_generation=2;peers[3]=peers[1];peers[3].process_generation=2;
     verified_preparation();
-    struct ndp_reg_plan *plan=calloc(1,sizeof(*plan)),*next=calloc(1,sizeof(*next));assert(plan && next);
+    struct ndp_reg_plan *plan=NULL,*next=NULL;
     struct ndp_reg_effect effects[]={effect(NDP_HKLM,"Software\\NdpModel\\Child","Value","A\200\350"),
                                     effect(NDP_HKCU,"Software\\NdpModel","Personal","private"),
                                     effect(NDP_HKCR,"NdpModel.File","","association")};
@@ -1229,7 +1290,7 @@ int main(void)
      * baseline image, which is deliberately not claimed by this participant. */
     uint32_t preference=7;assert(!wr_put(&server,p.view.roots[1].key,"ExistingPreference",4,&preference,4));
     assert(!rb_registry_step(&broker,NULL,NULL,0));
-    assert(!ndp_reg_prepare(&p.io,100,owner,NULL,effects,3,plan));
+    assert(!prep(&p.io,100,owner,NULL,effects,3,&plan));
     state(&p,&effects[0],0,NULL,NULL);
     allocation_cuts(effects);
     struct file baseline[FILES];snapshot_files(baseline);
@@ -1256,56 +1317,56 @@ int main(void)
     /* Staging uses allocations; publication must use none and preserve the
      * key pointer of every pre-existing open handle. */
     struct ndp_reg_effect update=effects[0];strcpy((char *)update.value.data,"new");update.value.bytes=4;
-    assert(!ndp_reg_prepare(&p.io,100,owner,&plan->owned,&update,1,next));
+    assert(!prep(&p.io,100,owner,OWNED(plan),&update,1,&next));
     struct wr_ndp_batch *batch=NULL;struct ndp_reg_io io;assert(!wr_ndp_stage(&p.view,&batch,&io));assert(!ndp_reg_replay(&io,next,1));
     uint32_t foreign=3;assert(!wr_put(&server,server.roots[0],"Foreign",4,&foreign,4));
     assert(wr_ndp_publish(batch,&server)==-ESTALE);wr_ndp_drop(batch);state(&p,&effects[0],0,"A\200\350",owner);
     assert(!wr_ndp_stage(&p.view,&batch,&io));assert(!ndp_reg_replay(&io,next,1));
     in_publish=1;assert(!wr_ndp_publish(batch,&server));in_publish=0;wr_ndp_drop(batch);assert(h->key==key && !key->deleted);
-    assert(!rb_registry_step(&broker,NULL,NULL,0));state(&p,&effects[0],0,"new",owner);*plan=*next;
+    assert(!rb_registry_step(&broker,NULL,NULL,0));state(&p,&effects[0],0,"new",owner);free(plan);plan=ndp_reg_plan_clone(next);assert(plan);
     rb_ndp_close(&p);stop();start();assert(!rb_ndp_open(&broker,slots[0],0,&p));state(&p,&effects[0],0,"new",owner);
     key=wr_walk(&server,0,"Software\\NdpModel\\Child");assert(key);put_string(key,"Value","new");state(&p,&effects[0],0,"new",NULL);
     assert(!rb_registry_step(&broker,NULL,NULL,0));rb_ndp_close(&p);stop();start();assert(!rb_ndp_open(&broker,slots[0],0,&p));
     state(&p,&effects[0],0,"new",NULL);
-    assert(!ndp_reg_prepare(&p.io,100,owner,&plan->owned,NULL,0,next));assert(!rb_ndp_apply(&p,next,1));
+    assert(!prep(&p.io,100,owner,OWNED(plan),NULL,0,&next));assert(!rb_ndp_apply(&p,next,1));
     state(&p,&effects[0],0,"new",NULL);assert(wr_walk(&server,0,"Software\\NdpModel\\Child"));
     puts("PASS durable ownership: slot reopen, same-byte rewrite, shared parents, open handles, atomic publish");
     /* Update by another admin: old HKCU remains user 100, new HKCU is 101. */
-    assert(!ndp_reg_prepare(&p.io,100,owner,NULL,&effects[1],1,plan));assert(!rb_ndp_apply(&p,plan,1));rb_ndp_close(&p);
+    assert(!prep(&p.io,100,owner,NULL,&effects[1],1,&plan));assert(!rb_ndp_apply(&p,plan,1));rb_ndp_close(&p);
     assert(!rb_ndp_open(&broker,slots[1],100,&p));assert(p.subject.uid==101 && p.previous.uid==100 && p.view.count==3);
-    assert(!ndp_reg_prepare(&p.io,101,other,&plan->owned,&effects[1],1,next));assert(!rb_ndp_apply(&p,next,1));
+    assert(!prep(&p.io,101,other,OWNED(plan),&effects[1],1,&next));assert(!rb_ndp_apply(&p,next,1));
     state(&p,&effects[1],100,NULL,NULL);state(&p,&effects[1],101,"private",other);
     /* Flush failure retains memory, prevents success, and retries through the
      * same immutable before/after plan without a second claim. */
-    assert(!ndp_reg_prepare(&p.io,101,other,&next->owned,NULL,0,plan));io_step=0;io_fail=1;
+    assert(!prep(&p.io,101,other,OWNED(next),NULL,0,&plan));io_step=0;io_fail=1;
     assert(rb_ndp_apply(&p,plan,1)==-EIO);state(&p,&effects[1],101,NULL,NULL);io_fail=0;
     assert(!rb_ndp_apply(&p,plan,1));assert(barrier_begin==barrier_end);
     puts("PASS broker boundary: old/new HKCU, flush failure, retry, cache fence");
     /* An unsupported/unrepresentable before-image is a preparation error. */
     key=wr_walk(&server,0,"Software\\NdpModel\\Child");uint8_t invalid[]={0,1,0,0};assert(!wr_put(&server,key,"Value",1,invalid,4));
-    assert(ndp_reg_prepare(&p.io,101,other,NULL,effects,1,plan)==-EILSEQ);
-    assert(!wr_put(&server,key,"Value",2,invalid,4));assert(ndp_reg_prepare(&p.io,101,other,NULL,effects,1,plan)==-EILSEQ);
+    assert(prep(&p.io,101,other,NULL,effects,1,&plan)==-EILSEQ);
+    assert(!wr_put(&server,key,"Value",2,invalid,4));assert(prep(&p.io,101,other,NULL,effects,1,&plan)==-EILSEQ);
     struct wr_key *software=wr_walk(&server,0,"Software");assert(software);
     assert(wr_add_key(&server,software,"Ndp\342\204\252",0));
     struct ndp_reg_effect alias=effect(NDP_HKLM,"Software\\NdpK","Name","text");
-    assert(!ndp_reg_prepare(&p.io,101,other,NULL,&alias,1,plan));
+    assert(!prep(&p.io,101,other,NULL,&alias,1,&plan));
     /* Undo cannot remove a parent once someone else has added children. */
     struct ndp_reg_effect undo=effect(NDP_HKLM,"Software\\NdpUndo\\Child","Owned","value");
-    assert(!ndp_reg_prepare(&p.io,101,other,NULL,&undo,1,plan));assert(!rb_ndp_apply(&p,plan,1));
+    assert(!prep(&p.io,101,other,NULL,&undo,1,&plan));assert(!rb_ndp_apply(&p,plan,1));
     struct wr_key *meta=wr_walk(&server,0,WR_RESERVED_DRIVER_PACKS "\\Ownership");assert(meta && meta->values);
     struct wr_value *claim=meta->values;uint8_t saved[244];assert(claim->bytes==sizeof(saved));memcpy(saved,claim->data,sizeof(saved));
     uint8_t corrupt[244];memcpy(corrupt,saved,sizeof(corrupt));corrupt[0]^=1;
     assert(!wr_put(&server,meta,claim->name,3,corrupt,sizeof(corrupt)));
-    assert(ndp_reg_prepare(&p.io,101,other,NULL,&undo,1,next)==-EIO && !ndp_reg_plan_valid(next));
+    assert(prep(&p.io,101,other,NULL,&undo,1,&next)==-EIO && !ndp_reg_plan_valid(next));
     assert(!wr_put(&server,meta,claim->name,3,saved,sizeof(saved)));
     key=wr_walk(&server,0,"Software\\NdpUndo\\Child");assert(key);put_string(key,"Foreign","keep");
     assert(!rb_ndp_apply(&p,plan,0));state(&p,&undo,0,NULL,NULL);
     struct ndp_reg_effect foreign_value=effect(NDP_HKLM,"Software\\NdpUndo\\Child","Foreign","keep");state(&p,&foreign_value,0,"keep",NULL);
     struct ndp_reg_object parent=object(&undo,0);parent.kind=NDP_OBJECT_KEY;memset(parent.name,0,sizeof(parent.name));
-    struct ndp_reg_state shared;uint8_t zero[32]={0};assert(!p.io.read(p.io.ctx,&parent,&shared) && shared.present && !memcmp(shared.owner,zero,32));
+    struct ndp_reg_state shared;uint8_t zero[32]={0};assert(!p.io.read(p.io.ctx,&parent,&shared,scratch) && shared.present && !memcmp(shared.owner,zero,32));
     struct wr_key *reserved=wr_walk(&server,0,WR_RESERVED_DRIVER_PACKS);assert(reserved && wr_reserved_key(reserved));assert(wr_key_policy(&server,reserved,2)==5);
     struct ndp_reg_effect fenced=effect(NDP_HKLM,"Software\\NdpBarrier","Owned","value");
-    assert(!ndp_reg_prepare(&p.io,101,other,NULL,&fenced,1,plan));barrier_fail=1;
+    assert(!prep(&p.io,101,other,NULL,&fenced,1,&plan));barrier_fail=1;
     assert(rb_ndp_apply(&p,plan,1)==-EIO && broker.faulted);
     assert(rb_ndp_apply(&p,plan,1)==-EINVAL);barrier_fail=0;
     rb_ndp_close(&p);stop();start();assert(!rb_ndp_open(&broker,slots[1],0,&p));

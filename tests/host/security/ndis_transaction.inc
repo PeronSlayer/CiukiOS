@@ -161,10 +161,12 @@ static void ndtx_state(int installed)
 {
     struct rb_ndp_participant p;unsigned slot;CHECK(!rb_connect(&ndtx_broker,1,&slot));
     CHECK(!rb_ndp_open(&ndtx_broker,slot,0,&p));
+    uint8_t *scratch=malloc(NDP_VALUE_MAX);CHECK(scratch);   /* round 15: reads go to a value buffer */
     for(unsigned i=0;i<manifest->effect_count;i++) {
         struct ndp_reg_object object;struct ndp_reg_state state_;
-        struct ndp_reg_effect effect=ndp_test_reg_effect(ndp_effect_ref(manifest,i));   /* any version (round 14) */
-        CHECK(!ndp_reg_identity(&effect,1000,&object));CHECK(!p.io.read(p.io.ctx,&object,&state_));
+        const struct ndp_effect_view *effect_=ndp_effect_ref(manifest,i);CHECK(effect_);
+        struct ndp_effect_view effect=*effect_;   /* any version (round 14) */
+        CHECK(!ndp_reg_identity(&effect,1000,&object));CHECK(!p.io.read(p.io.ctx,&object,&state_,scratch));
         CHECK(state_.present==(uint32_t)installed);
         if(installed && !strcmp(object.name,"Bits"))
             CHECK(state_.type==NDP_BINARY && state_.bytes==3 && !memcmp(state_.data,"\x01\x7f\x92",3));
@@ -188,7 +190,7 @@ static void ndtx_state(int installed)
             CHECK(v->type==NDP_DWORD && v->bytes==4 && rb_get32(v->data)==0x12345678);foreign++;
         }
     CHECK(foreign==1);
-    rb_ndp_close(&p);
+    free(scratch);rb_ndp_close(&p);
 }
 static void ndtx_preference(void)
 { uint32_t pref=0x12345678;CHECK(!wr_put(&ndtx_tree,ndtx_tree.roots[0],"UnrelatedNdisPreference",NDP_DWORD,&pref,4)); }
@@ -200,7 +202,7 @@ static void ndtx_recover(void)
     ndtx_start();
     if(c) {
         struct rb_ndp_participant p;CHECK(!rb_ndp_resume(&ndtx_broker,c,&p));
-        CHECK(!rb_ndp_apply(&p,&c->plan,!!(opened.flags&NDS_RECOVER_COMMITTED)));
+        CHECK(!rb_ndp_apply(&p,c->plan,!!(opened.flags&NDS_RECOVER_COMMITTED)));
         CHECK(!rb_ndp_recovery_end(&ndtx_store,&opened,1));rb_ndp_close(&p);
     }
     rb_ndp_checkpoint_drop(c);
@@ -333,12 +335,19 @@ static void test_joined_ndis_transaction_codec(struct snapshot_link *link,unsign
         ndtx_clear_hives();ndtx_step=ndtx_fail=ndtx_apply_fail=0;ndtx_start();ndtx_preference();
         unsigned slot;CHECK(!rb_connect(&ndtx_broker,1,&slot));
         if(mode>=2) {
-            ndp_test_legacy(manifest,original,mode-1);manifest->effect_count=0;manifest->language=0;
-            if(mode<4) { manifest->parameter_count=NDP_LEGACY_PARAMS;memset(manifest->extra_parameters,0,sizeof(manifest->extra_parameters)); }
-            memset(manifest->effects,0,sizeof(manifest->effects));
-            /* fx-ndis round 11: v1-v3 records end before the v5 file effects. */
-            memset((uint8_t *)manifest+NDP_V4_BYTES,0,sizeof(*manifest)-NDP_V4_BYTES);ndp_seal(manifest);
-            CHECK(!install(&admin,root,reason));memcpy(manifest,original,original->size);
+            /* fx-ndis round 15: an installed v1-v3 package as those versions
+             * wrote it (planted: new installations take only v9), without
+             * effects (v1 had none; v2/v3 here migrate private records). */
+            struct ndp_build b={0};CHECK(!ndp_build_load(&b,original));
+            for(unsigned i=0;i<b.effect_count;i++) free(b.effects[i].value.data);
+            b.effect_count=0;b.helper_phases=0;CHECK(!ndp_build_finish_into(&b,manifest,NDP_MANIFEST_MAX));ndp_build_free(&b);
+            /* v1-v3 records end before the v5 file effects and v7 helpers. */
+            memset(manifest->destinations,0,sizeof(manifest->destinations));memset(manifest->deletes,0,sizeof(manifest->deletes));
+            memset(manifest->service_deletes,0,sizeof(manifest->service_deletes));manifest->delete_count=manifest->service_delete_count=0;
+            memset(manifest->destination_names,0,sizeof(manifest->destination_names));memset(manifest->helpers,0,sizeof(manifest->helpers));
+            manifest->helper_count=0;memset(manifest->capture_seal,0,32);
+            memset(manifest->ownership_hash,0,32);manifest->ownership_bytes=0;ndp_seal(manifest);CHECK(ndp_manifest_valid(manifest));
+            plant_legacy(mode-1,root,reason);memcpy(manifest,original,original->size);
         } else CHECK(!ndtx_execute(slot,input,bytes));
         char path[256];snprintf(path,sizeof(path),"C:/System/drivers/%s/manifest.ndp",manifest->package);
         size_t got=0;memset(prior,0,NDP_MANIFEST_MAX);CHECK(!kernel_read(path,prior,NDP_MANIFEST_MAX,&got) && got==prior->size);

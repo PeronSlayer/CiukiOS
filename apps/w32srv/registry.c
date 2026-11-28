@@ -123,8 +123,10 @@ uint32_t wr_put(struct wr_server *s, struct wr_key *k, const char *name, uint32_
 {
     if (!wr_name(name) || n > W32R_DATA || (!data && n)) return 87;
     /* INF numeric types persist through the same hive grammar as other raw
-     * values. REG_LINK needs unsupported link creation/resolution semantics. */
-    if (type > UINT16_MAX || type == 6) return 87;
+     * values. fx-ndis round 15: REG_LINK (6) is stored as data, as Windows
+     * stores it in a key not created with REG_OPTION_CREATE_LINK (this
+     * server has no link keys, as Windows 98's registry has none). */
+    if (type > UINT16_MAX) return 87;
     if ((type == 4 || type == 5) && n != 4) return 87;
     if (type == 11 && n != 8) return 87;
     struct wr_value *v = value(k, name);

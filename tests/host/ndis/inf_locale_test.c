@@ -151,16 +151,15 @@ int main(int argc,char **argv)
     /* Historical inventories use their exact previous neutral-first policy. */
     text("[Strings]\nvendor=default\nlabel=default\ndata=default\n"
          "[Strings.0409]\nvendor=localized\nlabel=localized\ndata=localized\n",0);
-    /* fx-ndis round 14: a package is staged only in the current format; an
-     * installed v1-v3 inventory is read (ndp_verify), never staged again. */
+    /* fx-ndis round 14/15 (lead decision 3): a package is staged only in
+     * the current format; an installed v1-v3 inventory is read and
+     * converted (origin), never staged again. */
     for(unsigned version=1;version<=3;version++) {
-        selected(p,0x410,"default","default");
-        struct ndp_manifest *current=ndp_manifest_clone(&p->manifest);assert(current);
-        ndp_test_legacy(&p->manifest,current,version);free(current);
-        p->manifest.language=0;
-        memset((uint8_t *)&p->manifest+NDP_V4_BYTES,0,sizeof(p->manifest)-NDP_V4_BYTES); /* v5 file effects postdate them */
-        seal(p);
-        assert(dp_verify_staged(&p->manifest,reader,&p->manifest,reason)==-EILSEQ);
+        selected(p,0x410,"default","default");seal(p);
+        struct ndp_manifest *old=ndp_test_legacy(&p->manifest,version);
+        assert(version==1 || (old && old->origin.version==version && !old->language));
+        if(old) assert(dp_verify_staged(old,reader,old,reason)==-EILSEQ);
+        free(old);
     }
     assert(dp_parse_language(p,"model.inf",&device,2,0,fetch,NULL,reason)==-EINVAL);
     assert(dp_parse_language(p,"model.inf",&device,2,0x407,fetch,NULL,reason)==-EINVAL);

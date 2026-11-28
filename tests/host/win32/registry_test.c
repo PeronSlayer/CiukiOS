@@ -1264,7 +1264,9 @@ static void upper_registry(void)
     size=sizeof(ansi);CHECK(!RegGetValueA(W32R_HKLM,"Software\\Upper","Path",2,&type,ansi,&size)&&!strcmp(ansi,"C:\\WINDOWS\\x")&&size==13);
     /* Installer numeric metadata shares this hive. ANSI/Unicode queries keep
      * raw bytes; ANY must include types without a dedicated RRF_RT_* bit. */
-    const uint32_t numeric_types[]={5,11,8,9,10,99,65535};
+    /* fx-ndis round 15: REG_LINK (6) is stored as raw data as Windows
+     * stores it in a key not created with REG_OPTION_CREATE_LINK. */
+    const uint32_t numeric_types[]={5,11,6,8,9,10,99,65535};
     const uint8_t numeric_bytes[]={0xff,0xee,0xdd,0xcc,0xbb,0xaa,0x99,0x88};
     for(unsigned i=0;i<sizeof(numeric_types)/sizeof(numeric_types[0]);i++) {
         uint32_t numeric=numeric_types[i],bytes=numeric==5?4:numeric==11?8:numeric==9?0:3;
@@ -1286,7 +1288,6 @@ static void upper_registry(void)
     }
     CHECK(RegSetValueExA(k,"Numeric",0,5,numeric_bytes,3)==87);
     CHECK(RegSetValueExW(k,L16("Numeric"),0,11,numeric_bytes,7)==87);
-    CHECK(RegSetValueExA(k,"Numeric",0,6,numeric_bytes,2)==87);
     CHECK(!RegDeleteValueW(k,L16("Numeric")));
     /* Trees. */
     uint32_t t=0;CHECK(!RegCreateKeyExA(k,"Tree\\A\\B",0,NULL,0,0xf003f,NULL,&t,NULL));CHECK(!RegSetValueExA(t,"v",0,1,(const uint8_t *)"x",2));CHECK(!RegCloseKey(t));

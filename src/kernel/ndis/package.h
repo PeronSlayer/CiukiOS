@@ -4,7 +4,7 @@
 #define CIUKI_NDIS_PACKAGE_H
 #include <stdint.h>
 #include <stddef.h>
-#define NDP_VERSION 8u
+#define NDP_VERSION 9u
 #define NDP_V1_BYTES 48088u
 #define NDP_V2_BYTES 108796u
 #define NDP_V3_BYTES 152572u
@@ -45,7 +45,7 @@ struct ndp_file {
     uint8_t hash[32];
 };
 enum ndp_type { NDP_NONE=0, NDP_STRING=1, NDP_EXPAND_STRING=2, NDP_BINARY=3, NDP_DWORD=4,
-                NDP_DWORD_BIG_ENDIAN=5, NDP_MULTI_STRING=7, NDP_QWORD=11 };
+                NDP_DWORD_BIG_ENDIAN=5, NDP_LINK=6, NDP_MULTI_STRING=7, NDP_QWORD=11 };
 /* v2 private namespace marker, not a Windows registry value type. */
 #define NDP_PRIVATE_KEY 0x80000000u
 /* Global registry bytes use the manifest's ACP, including every string NUL.
@@ -57,9 +57,10 @@ static inline int ndp_data_valid(uint32_t type,const uint8_t *data,uint32_t byte
     if(type==NDP_DWORD || type==NDP_DWORD_BIG_ENDIAN) return bytes==4;
     if(type==NDP_QWORD) return bytes==8;
     if(type==NDP_STRING || type==NDP_EXPAND_STRING) return bytes && !data[bytes-1];
-    /* Numeric INF types are a 16-bit high word. REG_LINK (6) needs real
-     * link creation/resolution, not an opaque value masquerading as a link. */
-    if(type!=NDP_MULTI_STRING) return type>=8 && type<=UINT16_MAX;
+    /* Numeric INF types are a 16-bit high word. fx-ndis round 15: REG_LINK
+     * (6) is raw data as Windows stores it on an ordinary key (a link needs
+     * a key created with REG_OPTION_CREATE_LINK, which no INF requests). */
+    if(type!=NDP_MULTI_STRING) return type==NDP_LINK || (type>=8 && type<=UINT16_MAX);
     if(bytes<2 || data[bytes-1] || data[bytes-2]) return 0;
     if(bytes==2) return !data[0];
     if(!data[0]) return 0;
@@ -74,7 +75,7 @@ static inline int ndp_value_valid(uint32_t type,const uint8_t *data,uint32_t byt
     if(type==NDP_NONE || type==NDP_BINARY) return 1;
     if(type==NDP_DWORD || type==NDP_DWORD_BIG_ENDIAN || type==NDP_QWORD) return 0;
     if(type==NDP_STRING || type==NDP_EXPAND_STRING) return !data[bytes-1];
-    if(type!=NDP_MULTI_STRING) return type>=8 && type<=UINT16_MAX;
+    if(type!=NDP_MULTI_STRING) return type==NDP_LINK || (type>=8 && type<=UINT16_MAX);
     if(data[bytes-1] || data[bytes-2] || !data[0]) return 0;
     for(uint32_t i=0;i+2<bytes;i++) if(!data[i] && !data[i+1]) return 0;
     return 1;
@@ -170,7 +171,9 @@ struct ndp_helper { uint32_t file; char entry[64]; };
  * NDP_HELPER_REGISTERED. */
 #define NDP_HELPER_REGISTERED 1u
 #define NDP_HELPER_INSTALLED 2u
-struct ndp_manifest {
+/* The v1-v8 on-disk layout (fx-ndis round 15: legacy, read and converted
+ * to v9 by ndp_upgrade; never built for an installation). */
+struct ndp_manifest_v7 {
     uint32_t version, size, enabled, file_count, parameter_count, binary;
     struct ndp_device device;
     char package[64], inf[64], models[96], install[96], services[96];
@@ -213,82 +216,106 @@ struct ndp_manifest {
     uint32_t helper_count;
     struct ndp_helper helpers[NDP_HELPERS];
     uint8_t capture_seal[32];
-    /* v8 (fx-ndis round 14): the record continues past this struct with
-     * the tail (NDP_TAIL): struct ndp_tail, then parameter_count struct
-     * ndp_value records and their data pool, then effect_count struct
-     * ndp_effect records and theirs (ndp_value_at, ndp_effect_at). The v7
-     * arrays parameters/extra_parameters/effects are zero; size counts the
-     * tail, and the seal covers it. An in-memory v8 manifest is one
-     * contiguous record of size bytes: a struct ndp_manifest embedded in a
-     * larger object (struct dp_plan) or allocated at its size; a lone
-     * struct ndp_manifest holds v1-v7 only. */
+    /* v8 (fx-ndis round 14): the record continued past this struct with
+     * the tail: struct ndp_tail, the value records and pool, the effect
+     * records and pool (the v9 tail format), the v7 arrays zero. */
 };
-#define NDP_TAIL(m) ((const uint8_t *)(m)+NDP_V7_BYTES)
-#define NDP_TAIL_MUT(m) ((uint8_t *)(m)+NDP_V7_BYTES)
 /* v8 tail. Each value's data starts at its offset in its pool, 4-byte
  * aligned and in record order with no gap (offset = the padded sizes of the
- * records before it); padding bytes are zero. registry.ndp of a v8 package
- * is the value records followed by the value pool. */
+ * records before it); padding bytes are zero. registry.ndp of a v8/v9
+ * package is the value records followed by the value pool. */
 struct ndp_tail { uint32_t value_pool, effect_pool, helper_phases; uint8_t reserved[20]; };
 struct ndp_value { char key[128], name[64]; uint32_t type, bytes, offset, reserved; };
 struct ndp_effect { uint32_t root, operation, flags, line; char inf[64], section[96]; struct ndp_value value; };
 _Static_assert(sizeof(struct ndp_tail)==32 && sizeof(struct ndp_value)==208 && sizeof(struct ndp_effect)==384,"v8 tail layout");
-/* Read-only views of a value or effect of any version (data inline in v1-v7,
- * in the pool in v8). Valid while the manifest is. */
-struct ndp_value_view { const char *key, *name; uint32_t type, bytes; const uint8_t *data; };
-struct ndp_effect_view { uint32_t root, operation, flags, line; const char *inf, *section; struct ndp_value_view value; };
 _Static_assert(sizeof(struct ndp_device)==32,"package device layout");
 _Static_assert(sizeof(struct ndp_file)==100,"package file layout");
 _Static_assert(sizeof(struct ndp_parameter)==456,"package parameter layout");
-_Static_assert(offsetof(struct ndp_manifest,seal)==48056,"package seal offset");
+_Static_assert(offsetof(struct ndp_manifest_v7,seal)==48056,"package seal offset");
 _Static_assert(sizeof(struct ndp_reg_effect)==632,"package effect layout");
-_Static_assert(offsetof(struct ndp_manifest,effect_count)==NDP_V1_BYTES,"v1 prefix layout");
-_Static_assert(offsetof(struct ndp_manifest,extra_parameters)==NDP_V2_BYTES,"v2 prefix layout");
-_Static_assert(offsetof(struct ndp_manifest,language)==NDP_V3_BYTES,"v3 prefix layout");
-_Static_assert(offsetof(struct ndp_manifest,destinations)==NDP_V4_BYTES,"v4 prefix layout");
+_Static_assert(offsetof(struct ndp_manifest_v7,effect_count)==NDP_V1_BYTES,"v1 prefix layout");
+_Static_assert(offsetof(struct ndp_manifest_v7,extra_parameters)==NDP_V2_BYTES,"v2 prefix layout");
+_Static_assert(offsetof(struct ndp_manifest_v7,language)==NDP_V3_BYTES,"v3 prefix layout");
+_Static_assert(offsetof(struct ndp_manifest_v7,destinations)==NDP_V4_BYTES,"v4 prefix layout");
 _Static_assert(sizeof(struct ndp_destination)==72 && sizeof(struct ndp_delete)==136 &&
                sizeof(struct ndp_service_delete)==148,"v5 file effect layout");
-_Static_assert(offsetof(struct ndp_manifest,destination_names)==NDP_V5_BYTES,"v5 prefix layout");
-_Static_assert(offsetof(struct ndp_manifest,helper_count)==NDP_V6_BYTES,"v6 prefix layout");
+_Static_assert(offsetof(struct ndp_manifest_v7,destination_names)==NDP_V5_BYTES,"v5 prefix layout");
+_Static_assert(offsetof(struct ndp_manifest_v7,helper_count)==NDP_V6_BYTES,"v6 prefix layout");
 _Static_assert(sizeof(struct ndp_helper)==68,"v7 helper layout");
-_Static_assert(sizeof(struct ndp_manifest)==NDP_V7_BYTES,"package manifest layout");
-/* The in-place parameter array of v1-v7 (zero in v8, whose values are
- * counted dynamically in the tail). */
+_Static_assert(sizeof(struct ndp_manifest_v7)==NDP_V7_BYTES,"package manifest layout");
+/* v9 (fx-ndis round 15, lead decision 1): the compact record. The fixed
+ * fields of v7 (same names, types and meaning) without the in-place value
+ * and effect arrays, then the v8 tail format: struct ndp_tail (in the
+ * header), parameter_count struct ndp_value records and their pool,
+ * effect_count struct ndp_effect records and theirs. size is the whole
+ * record (at least sizeof(struct ndp_manifest), 4-byte aligned, at most
+ * NDP_MANIFEST_MAX); the seal covers every byte except itself.
+ *
+ * Every in-memory manifest is v9. A v1-v8 manifest.ndp is converted when it
+ * is read (ndp_upgrade, ndp_load): origin then records the file's version,
+ * its exact manifest.ndp and registry.ndp lengths, its own seal and the
+ * SHA-256 of its registry.ndp, and the version-dependent rules of that
+ * version keep applying (ndp_rules). The conversion is deterministic, so
+ * every reader of one installed file computes the same v9 record and seal.
+ * A v9 manifest.ndp has a zero origin; new installations accept only
+ * that (lead decision 3). */
+struct ndp_origin {
+    uint32_t version, manifest_bytes, registry_bytes, reserved;
+    uint8_t seal[32], registry[32];
+};
+struct ndp_manifest {
+    uint32_t version, size, enabled, file_count, parameter_count, binary;
+    struct ndp_device device;
+    char package[64], inf[64], models[96], install[96], services[96];
+    char service[64], hardware_id[96], name[128], provider[128], driver_version[96];
+    char reason[96];
+    struct ndp_file files[NDP_FILES];
+    uint8_t seal[32];
+    uint32_t effect_count;
+    uint8_t ownership_hash[32];
+    uint32_t language;
+    struct ndp_destination destinations[NDP_FILES];
+    uint32_t delete_count, service_delete_count;
+    struct ndp_delete deletes[NDP_DELETES];
+    struct ndp_service_delete service_deletes[NDP_SERVICE_DELETES];
+    char destination_names[NDP_FILES][64];
+    uint32_t helper_count;
+    struct ndp_helper helpers[NDP_HELPERS];
+    uint8_t capture_seal[32];
+    /* The length of ownership.ndp, the ledger ownership_hash covers (zero
+     * with a zero hash). */
+    uint32_t ownership_bytes;
+    struct ndp_origin origin;
+    struct ndp_tail tail;
+};
+#define NDP_V9_HEADER_BYTES 13952u
+_Static_assert(sizeof(struct ndp_origin)==80,"v9 origin layout");
+_Static_assert(sizeof(struct ndp_manifest)==NDP_V9_HEADER_BYTES,"v9 header layout");
+_Static_assert(offsetof(struct ndp_manifest,tail)==NDP_V9_HEADER_BYTES-sizeof(struct ndp_tail),"v9 tail header");
+#define NDP_TAIL(m) ((const uint8_t *)(m)+sizeof(struct ndp_manifest))
+#define NDP_TAIL_MUT(m) ((uint8_t *)(m)+sizeof(struct ndp_manifest))
+/* The version whose rules a record follows: its origin's, else 9. */
+static inline uint32_t ndp_rules(const struct ndp_manifest *m) { return m->origin.version?m->origin.version:m->version; }
+/* Read-only views of a value or effect. Valid while the manifest is. */
+struct ndp_value_view { const char *key, *name; uint32_t type, bytes; const uint8_t *data; };
+struct ndp_effect_view { uint32_t root, operation, flags, line; const char *inf, *section; struct ndp_value_view value; };
+/* The in-place parameter array of a v1-v7 file. */
 static inline unsigned ndp_parameter_limit(uint32_t version)
 { return version==1 || version==2?NDP_LEGACY_PARAMS:version>=3 && version<=7?NDP_PARAMS:0; }
-/* v1-v7 in-place records only (NULL for v8: use ndp_value_at). */
-static inline const struct ndp_parameter *ndp_parameter_at(const struct ndp_manifest *m,unsigned i)
+/* Legacy (v1-v7) in-place records of a v7-layout file image. */
+static inline const struct ndp_parameter *ndp_parameter_at(const struct ndp_manifest_v7 *m,unsigned i)
 {
     if(!m || i>=NDP_PARAMS || m->version>7) return NULL;
     return i<NDP_LEGACY_PARAMS?&m->parameters[i]:&m->extra_parameters[i-NDP_LEGACY_PARAMS];
 }
-static inline struct ndp_parameter *ndp_parameter_mut(struct ndp_manifest *m,unsigned i)
+static inline struct ndp_parameter *ndp_parameter_mut(struct ndp_manifest_v7 *m,unsigned i)
 {
     if(!m || i>=NDP_PARAMS || m->version>7) return NULL;
     return i<NDP_LEGACY_PARAMS?&m->parameters[i]:&m->extra_parameters[i-NDP_LEGACY_PARAMS];
 }
-/* A record length some version can have (v8: the tail header at least, at
- * most NDP_MANIFEST_MAX); ndp_manifest_bytes checks it against the version. */
-static inline int ndp_manifest_extent(size_t bytes)
-{ return bytes==NDP_V1_BYTES || bytes==NDP_V2_BYTES || bytes==NDP_V3_BYTES || bytes==NDP_V4_BYTES || bytes==NDP_V5_BYTES ||
-         bytes==NDP_V6_BYTES || bytes==NDP_V7_BYTES ||
-         (bytes>=NDP_V7_BYTES+sizeof(struct ndp_tail) && bytes<=NDP_MANIFEST_MAX && !(bytes&3)); }
-/* registry.ndp: v1-v7 the in-place records (written as the two physical
- * ranges below); v8 the tail's value records and pool. */
-static inline size_t ndp_registry_head_bytes(const struct ndp_manifest *m)
-{ return m->version>7?0:(m->parameter_count<NDP_LEGACY_PARAMS?m->parameter_count:NDP_LEGACY_PARAMS)*sizeof(struct ndp_parameter); }
-/* v8: the registry.ndp bytes inside the tail (NULL for v1-v7). */
-/* Copy an exact logical registry-file range. No allocation or partial output
- * on invalid count/extent. A slice may cross the v3 physical record split. */
-int ndp_registry_copy(const struct ndp_manifest *,size_t,void *,size_t);
-/* Views of value/effect i of a manifest whose size is valid for its version
- * (bounds are checked again here). 1, or 0 for an index or record outside it. */
-/* v8: the CoInstallers32 origin bits of helper i (NDP_HELPER_*); v7 helpers
- * are NDP_HELPER_REGISTERED. */
-/* An effect's rules (ndp_effect_valid) on a view; v8 values up to NDP_VALUE_MAX. */
-int ndp_effect_view_valid(const struct ndp_effect_view *,uint32_t version);
-/* Size is validated independently before any untrusted record is read. */
-static inline size_t ndp_manifest_bytes(uint32_t version,uint32_t size)
+/* The exact manifest.ndp length of a (version, size) pair of any version,
+ * 0 when they are no valid pair. */
+static inline size_t ndp_file_bytes(uint32_t version,uint32_t size)
 {
     if(version==1 && size==NDP_V1_BYTES) return NDP_V1_BYTES;
     if(version==2 && size==NDP_V2_BYTES) return NDP_V2_BYTES;
@@ -297,36 +324,51 @@ static inline size_t ndp_manifest_bytes(uint32_t version,uint32_t size)
     if(version==5 && size==NDP_V5_BYTES) return NDP_V5_BYTES;
     if(version==6 && size==NDP_V6_BYTES) return NDP_V6_BYTES;
     if(version==7 && size==NDP_V7_BYTES) return NDP_V7_BYTES;
-    return version==8 && size>=NDP_V7_BYTES+sizeof(struct ndp_tail) && size<=NDP_MANIFEST_MAX && !(size&3)?size:0;
+    if(version==8) return size>=NDP_V7_BYTES+sizeof(struct ndp_tail) && size<=NDP_MANIFEST_MAX && !(size&3)?size:0;
+    return version==9 && size>=sizeof(struct ndp_manifest) && size<=NDP_MANIFEST_MAX && !(size&3)?size:0;
 }
-/* Inline (header) so units that only read values need not link the
- * package reader (the NDIS host models). */
-/* ---- v8 tail (fx-ndis round 14, lead decision 6) ---- */
+/* An in-memory (v9) record length; size is validated independently before
+ * any untrusted record is read. */
+static inline size_t ndp_manifest_bytes(uint32_t version,uint32_t size)
+{ return version==9?ndp_file_bytes(version,size):0; }
+/* A v9 record length (wire, checkpoint, upload). */
+static inline int ndp_manifest_extent(size_t bytes)
+{ return bytes>=sizeof(struct ndp_manifest) && bytes<=NDP_MANIFEST_MAX && !(bytes&3); }
+/* Copy an exact registry-bytes range (the value records and pool). No
+ * partial output on invalid extent. */
+int ndp_registry_copy(const struct ndp_manifest *,size_t,void *,size_t);
+/* An effect's rules (ndp_effect_valid) on a view under a version's rules
+ * (values up to NDP_VALUE_MAX from v8). */
+int ndp_effect_view_valid(const struct ndp_effect_view *,uint32_t version);
 struct ndp_tail_layout {
     const struct ndp_tail *head;
     const struct ndp_value *values;const uint8_t *value_pool;
     const struct ndp_effect *effects;const uint8_t *effect_pool;
 };
 static inline uint32_t ndp_pad4(uint32_t n) { return (n+3u)&~3u; }
-/* Bounds of the four regions; every multiplication is checked against the
- * record length first, so a hostile count cannot wrap. */
-static inline int ndp_tail_layout(const struct ndp_manifest *m,struct ndp_tail_layout *l)
+/* Bounds of the four tail regions after `head` in room bytes; every
+ * multiplication is checked against the room first, so a hostile count
+ * cannot wrap. Shared by v9 records and the v8 file reader. */
+static inline int ndp_tail_regions(const struct ndp_tail *t,const uint8_t *base,size_t room,uint32_t values,uint32_t effects,
+                                   struct ndp_tail_layout *l)
 {
-    if(!m || m->version!=8 || !ndp_manifest_bytes(m->version,m->size)) return 0;
-    size_t room=m->size-NDP_V7_BYTES-sizeof(struct ndp_tail);
-    const struct ndp_tail *t=(const struct ndp_tail *)NDP_TAIL(m);
-    if(m->parameter_count>room/sizeof(struct ndp_value)) return 0;
-    room-=(size_t)m->parameter_count*sizeof(struct ndp_value);
+    if(values>room/sizeof(struct ndp_value)) return 0;
+    room-=(size_t)values*sizeof(struct ndp_value);
     if(t->value_pool>room || (t->value_pool&3)) return 0;
     room-=t->value_pool;
-    if(m->effect_count>room/sizeof(struct ndp_effect)) return 0;
-    room-=(size_t)m->effect_count*sizeof(struct ndp_effect);
+    if(effects>room/sizeof(struct ndp_effect)) return 0;
+    room-=(size_t)effects*sizeof(struct ndp_effect);
     if(t->effect_pool!=room || (t->effect_pool&3)) return 0;
-    l->head=t;l->values=(const struct ndp_value *)(NDP_TAIL(m)+sizeof(*t));
-    l->value_pool=(const uint8_t *)(l->values+m->parameter_count);
+    l->head=t;l->values=(const struct ndp_value *)base;
+    l->value_pool=(const uint8_t *)(l->values+values);
     l->effects=(const struct ndp_effect *)(l->value_pool+t->value_pool);
-    l->effect_pool=(const uint8_t *)(l->effects+m->effect_count);
+    l->effect_pool=(const uint8_t *)(l->effects+effects);
     return 1;
+}
+static inline int ndp_tail_layout(const struct ndp_manifest *m,struct ndp_tail_layout *l)
+{
+    if(!m || !ndp_manifest_bytes(m->version,m->size)) return 0;
+    return ndp_tail_regions(&m->tail,NDP_TAIL(m),m->size-sizeof(*m),m->parameter_count,m->effect_count,l);
 }
 static inline int ndp_view_of(const struct ndp_value *v,const uint8_t *pool,uint32_t pool_bytes,struct ndp_value_view *out)
 {
@@ -336,50 +378,38 @@ static inline int ndp_view_of(const struct ndp_value *v,const uint8_t *pool,uint
 }
 static inline int ndp_value_at(const struct ndp_manifest *m,unsigned i,struct ndp_value_view *v)
 {
-    if(!m || !v) return 0;
-    if(m->version<=7) {
-        const struct ndp_parameter *p=ndp_parameter_at(m,i);
-        if(!p || i>=m->parameter_count || i>=ndp_parameter_limit(m->version)) return 0;
-        v->key=p->key;v->name=p->name;v->type=p->type;v->bytes=p->bytes;v->data=p->data;
-        return p->bytes<=NDP_DATA;
-    }
     struct ndp_tail_layout l;
-    return ndp_tail_layout(m,&l) && i<m->parameter_count && ndp_view_of(&l.values[i],l.value_pool,l.head->value_pool,v);
+    return m && v && ndp_tail_layout(m,&l) && i<m->parameter_count && ndp_view_of(&l.values[i],l.value_pool,l.head->value_pool,v);
 }
 static inline int ndp_effect_at(const struct ndp_manifest *m,unsigned i,struct ndp_effect_view *v)
 {
-    if(!m || !v) return 0;
-    if(m->version<=7) {
-        if(i>=m->effect_count || i>=NDP_EFFECTS) return 0;
-        const struct ndp_reg_effect *e=&m->effects[i];
-        v->root=e->root;v->operation=e->operation;v->flags=e->flags;v->line=e->line;v->inf=e->inf;v->section=e->section;
-        v->value.key=e->value.key;v->value.name=e->value.name;v->value.type=e->value.type;
-        v->value.bytes=e->value.bytes;v->value.data=e->value.data;
-        return e->value.bytes<=NDP_DATA;
-    }
     struct ndp_tail_layout l;
-    if(!ndp_tail_layout(m,&l) || i>=m->effect_count) return 0;
+    if(!m || !v || !ndp_tail_layout(m,&l) || i>=m->effect_count) return 0;
     const struct ndp_effect *e=&l.effects[i];
     v->root=e->root;v->operation=e->operation;v->flags=e->flags;v->line=e->line;v->inf=e->inf;v->section=e->section;
     return ndp_view_of(&e->value,l.effect_pool,l.head->effect_pool,&v->value);
 }
+/* The CoInstallers32 origin bits of helper i (NDP_HELPER_*); a record
+ * converted from v7 has NDP_HELPER_REGISTERED. */
 static inline uint32_t ndp_helper_phases(const struct ndp_manifest *m,unsigned i)
 {
-    if(!m || i>=NDP_HELPERS || m->version<7) return 0;
-    if(m->version==7) return NDP_HELPER_REGISTERED;
-    struct ndp_tail_layout l;
-    return ndp_tail_layout(m,&l)?(l.head->helper_phases>>(2*i))&3u:0;
+    if(!m || i>=NDP_HELPERS || m->version!=9) return 0;
+    return (m->tail.helper_phases>>(2*i))&3u;
 }
+/* registry.ndp of a v9 package: the tail's value records and pool. */
 static inline size_t ndp_registry_bytes(const struct ndp_manifest *m)
 {
-    if(!m) return 0;
-    if(m->version<=7) return ndp_parameter_limit(m->version) && m->parameter_count<=ndp_parameter_limit(m->version)?
-                              m->parameter_count*sizeof(struct ndp_parameter):0;
     struct ndp_tail_layout l;
-    return ndp_tail_layout(m,&l)?(size_t)m->parameter_count*sizeof(struct ndp_value)+l.head->value_pool:0;
+    return m && ndp_tail_layout(m,&l)?(size_t)m->parameter_count*sizeof(struct ndp_value)+l.head->value_pool:0;
 }
 static inline const uint8_t *ndp_registry_tail(const struct ndp_manifest *m)
-{ struct ndp_tail_layout l;return m && m->version==8 && ndp_tail_layout(m,&l)?(const uint8_t *)l.values:NULL; }
+{ struct ndp_tail_layout l;return m && ndp_tail_layout(m,&l)?(const uint8_t *)l.values:NULL; }
+/* The installed files' lengths: manifest.ndp and registry.ndp are the
+ * origin's for a converted record, the v9 record's otherwise. */
+static inline uint32_t ndp_disk_manifest_bytes(const struct ndp_manifest *m)
+{ return m->origin.version?m->origin.manifest_bytes:m->size; }
+static inline size_t ndp_disk_registry_bytes(const struct ndp_manifest *m)
+{ return m->origin.version?m->origin.registry_bytes:ndp_registry_bytes(m); }
 int ndp_component(const char *);
 int ndp_relative(const char *);
 /* fx-ndis round 12 (lead decision 2): a Windows long name, or a relative
@@ -399,7 +429,7 @@ int ndp_long_relative(const char *);
 static inline const char *ndp_destination_name(const struct ndp_manifest *m,unsigned i)
 {
     if(!m || i>=m->file_count || i>=NDP_FILES) return NULL;
-    return m->version>=6 && m->destination_names[i][0]?m->destination_names[i]:m->files[i].name;
+    return m->destination_names[i][0]?m->destination_names[i]:m->files[i].name;
 }
 int ndp_manifest_valid(const struct ndp_manifest *);
 int ndp_manifest_local_only(const struct ndp_manifest *);
@@ -422,15 +452,28 @@ int ndp_multi_remove_into(const uint8_t *,uint32_t,const char *,uint8_t *,uint32
  * always rank below another model's primary hardware ID. */
 unsigned ndp_id_rank(const char *, const struct ndp_device *, unsigned compatible);
 void ndp_seal(struct ndp_manifest *);
+/* The seal of a v1-v8 file image of bytes bytes (SHA-256 of the v1 prefix
+ * before the seal, then the file from NDP_V1_BYTES on), as those versions
+ * sealed it: fixtures and the historical-record tests. */
+void ndp_legacy_seal(void *raw,size_t bytes);
 /* Reader is rooted in the installed package, not in the source media. */
 typedef int (*ndp_reader)(void *, const char *, uint32_t, void *, size_t, size_t *);
-/* The record length of the manifest file (its version and size words), 0
- * when they are no valid pair; the caller allocates that much. */
-size_t ndp_read_size(const char *, ndp_reader, void *);
-/* Read and validate the whole manifest into m[0..capacity). */
-int ndp_read_manifest_into(struct ndp_manifest *, size_t capacity, const char *, ndp_reader, void *);
-/* v1-v7 only, into a v7-sized record (kept for fixed-size callers). */
-int ndp_read_manifest(struct ndp_manifest *, const char *, ndp_reader, void *);
+/* fx-ndis round 15 (v9). raw[0..bytes) is a complete manifest.ndp image of
+ * any version in a buffer of raw_capacity bytes; a v1-v8 image needs
+ * raw_capacity >= NDP_V7_BYTES with every byte past `bytes` zero (the v7
+ * layout read with its zero extension). ndp_upgrade_bytes: the length of
+ * its v9 record, 0 for an invalid image. ndp_upgrade: 1 and the valid v9
+ * record in out[0..capacity) (out must not overlap raw), else 0 with out
+ * unspecified. A v9 image is copied and must have a zero origin. */
+size_t ndp_upgrade_bytes(const void *raw,size_t bytes,size_t raw_capacity);
+int ndp_upgrade(const void *raw,size_t bytes,size_t raw_capacity,struct ndp_manifest *out,size_t capacity);
+/* Allocation of a kernel or user-space reader (alloc returns zeroed
+ * memory; release takes the allocated length). */
+struct ndp_allocator { void *ctx; void *(*alloc)(void *,size_t); void (*release)(void *,void *,size_t); };
+/* Read manifest file `name` (exactly its record, nothing after it) and
+ * return its v9 record in one allocation of exactly (*out)->size bytes.
+ * 0, -EINVAL (no valid manifest), -ENOMEM, -EIO (the reader failed). */
+int ndp_load(const char *name,ndp_reader,void *,const struct ndp_allocator *,struct ndp_manifest **out);
 int ndp_verify(const struct ndp_manifest *, const struct ndp_device *, ndp_reader, void *);
 #if __STDC_HOSTED__ || defined(__CIUKIOS__)
 /* v8 builder (user space: the importer, the capture application, tests).
@@ -451,14 +494,15 @@ int ndp_build_put(struct ndp_build *, unsigned index, const char *key, const cha
 void ndp_build_erase(struct ndp_build *, unsigned index);
 int ndp_build_effect(struct ndp_build *, const struct ndp_effect_view *);
 /* Replace the builder's contents with the values, effects and helper
- * phases of a valid manifest of any version. */
+ * phases of a valid manifest. */
 int ndp_build_load(struct ndp_build *, const struct ndp_manifest *);
 void ndp_build_free(struct ndp_build *);
 static inline void ndp_entry_view(const struct ndp_entry *e, struct ndp_value_view *v)
 { v->key=e->key; v->name=e->name; v->type=e->type; v->bytes=e->bytes; v->data=e->data; }
-/* The v8 manifest of header's fixed fields (its v7 arrays and counts are
- * replaced) with the builder's tail: one malloc'ed record of its size,
- * unsealed. 0, -E2BIG past NDP_MANIFEST_MAX, -ENOMEM. */
+/* The v9 manifest of header's fixed fields (its counts, origin and tail
+ * header are replaced: a built record is always a native v9 one) with the
+ * builder's tail: one malloc'ed record of its size, unsealed. 0, -E2BIG
+ * past NDP_MANIFEST_MAX, -ENOMEM. */
 int ndp_build_finish(const struct ndp_build *, const struct ndp_manifest *header, struct ndp_manifest **out);
 /* The same in place: m holds the header and has room for capacity bytes
  * (a struct dp_plan's manifest). 0, -E2BIG when the record exceeds it. */
@@ -467,11 +511,13 @@ int ndp_build_finish_into(const struct ndp_build *, struct ndp_manifest *m, size
 size_t ndp_build_bytes(const struct ndp_build *);
 /* A malloc'ed copy of a manifest record (size bytes). */
 struct ndp_manifest *ndp_manifest_clone(const struct ndp_manifest *);
+/* ndp_load with malloc (NULL and *error on refusal). */
+struct ndp_manifest *ndp_load_malloc(const char *name,ndp_reader,void *,int *error);
 #endif
 struct pci_func;
 int ndis_package_admit(const char *path, const uint8_t hash[32], const struct pci_func *, const uint8_t qualified_seal[32]);
 /* Installed catalogue, with no native takeover. *out: the manifest in a
- * kernel record of its own length (NDP v8), freed with ndis_package_release. */
+ * kernel record of its own length (NDP v9), freed with ndis_package_release. */
 int ndis_package_find(const struct pci_func *,struct ndp_manifest **out,char path[240]);
 void ndis_package_release(struct ndp_manifest *);
 int ndis_package_read_file(const struct ndp_manifest *,unsigned,void *,uint32_t);

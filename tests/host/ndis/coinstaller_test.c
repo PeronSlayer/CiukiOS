@@ -179,38 +179,52 @@ static void validation(struct dp_plan *p)
     ndp_seal(copy);assert(!ndp_manifest_valid(copy));                                           /* capture without helpers */
     /* A helper package never takes the package-local SYSTEM route. */
     assert(!ndp_manifest_local_only(m));
-    /* The exact v6 extent remains readable; its v7 fields must be zero. */
-    ndp_test_legacy(copy,m,6);memset((uint8_t *)copy+NDP_V6_BYTES,0,sizeof(*copy)-NDP_V6_BYTES);
-    ndp_seal(copy);assert(ndp_manifest_valid(copy) && ndp_manifest_extent(NDP_V6_BYTES));
-    copy->helper_count=1;assert(!ndp_manifest_valid(copy));
-    assert(ndp_manifest_bytes(6,NDP_V6_BYTES)==NDP_V6_BYTES && ndp_manifest_bytes(7,sizeof(*m))==sizeof(*m) &&
-           !ndp_manifest_bytes(7,NDP_V6_BYTES) && !ndp_manifest_bytes(6,sizeof(*m)));
+    /* The exact v6 file remains readable (converted); a converted v6 record
+     * has no v7 fields. */
+    {
+        struct ndp_manifest *v6=ndp_test_legacy(m,6);
+        assert(v6 && v6->origin.version==6 && !v6->helper_count && ndp_manifest_valid(v6));
+        v6->helper_count=1;v6->helpers[0]=m->helpers[0];v6->tail.helper_phases=NDP_HELPER_REGISTERED;ndp_seal(v6);
+        assert(!ndp_manifest_valid(v6));free(v6);
+    }
+    assert(ndp_file_bytes(6,NDP_V6_BYTES)==NDP_V6_BYTES && ndp_manifest_bytes(9,m->size)==m->size &&
+           !ndp_file_bytes(7,NDP_V6_BYTES) && !ndp_manifest_bytes(6,NDP_V6_BYTES) && !ndp_manifest_bytes(7,NDP_V7_BYTES));
     assert(ndp_helper_entry("CoDeviceInstall") && ndp_helper_entry("_Entry@16") && !ndp_helper_entry("") &&
            !ndp_helper_entry("a,b") && !ndp_helper_entry("a b") && !ndp_helper_entry("\"x\""));
     /* v8: helper phase bits only for counted helpers, never zero. */
-    COPY();((struct ndp_tail *)NDP_TAIL_MUT(copy))->helper_phases|=1u<<(2*copy->helper_count);ndp_seal(copy);assert(!ndp_manifest_valid(copy));
-    COPY();((struct ndp_tail *)NDP_TAIL_MUT(copy))->helper_phases&=~3u;ndp_seal(copy);assert(!ndp_manifest_valid(copy));
+    COPY();copy->tail.helper_phases|=1u<<(2*copy->helper_count);ndp_seal(copy);assert(!ndp_manifest_valid(copy));
+    COPY();copy->tail.helper_phases&=~3u;ndp_seal(copy);assert(!ndp_manifest_valid(copy));
 #undef COPY
     free(copy);checks+=14;
 }
-static struct ndp_capture *capture_for(const struct ndp_manifest *base)
+/* fx-ndis round 15 (capture v2): records built as the broker builds them,
+ * mutated through their layout. */
+static struct ndp_effect *cap_effects(struct ndp_capture *c) { return (struct ndp_effect *)(c+1); }
+static struct ndc_private *cap_privates(struct ndp_capture *c)
+{ struct ndc_layout l;assert(ndc_layout(c,&l));return (struct ndc_private *)l.privates; }
+static uint8_t *cap_private_data(struct ndp_capture *c,unsigned i)
+{ struct ndc_layout l;assert(ndc_layout(c,&l));return (uint8_t *)l.private_pool+l.privates[i].value.offset; }
+static struct ndp_capture *cap_dup(const struct ndp_capture *c)
+{ struct ndp_capture *d=malloc(c->size);assert(d);memcpy(d,c,c->size);return d; }
+static struct ndp_capture *capture_with(const struct ndp_manifest *base,unsigned effects)
 {
-    struct ndp_capture *c=calloc(1,sizeof(*c));assert(c);
-    memcpy(c->magic,"NDC1",4);c->version=NDC_VERSION;c->size=sizeof(*c);memcpy(c->base_seal,base->seal,32);
-    struct ndc_private *v=c->privates;
-    v[0]=(struct ndc_private){.op=NDC_SET,.value={.key="adapter/",.name="Speed",.type=NDP_STRING,.bytes=5,.data="1000"}};
-    v[1]=(struct ndc_private){.op=NDC_SET,.value={.key="adapter/Teaming",.name="Mode",.type=NDP_DWORD,.bytes=4,.data={3}}};
-    v[2]=(struct ndc_private){.op=NDC_DELETE,.value={.key="adapter/",.name="CoOnly"}};
-    v[3]=(struct ndc_private){.op=NDC_KEY,.value={.key="adapter/Empty",.type=NDP_PRIVATE_KEY}};
-    v[4]=(struct ndc_private){.op=NDC_SET,.value={.key="device/",.name="FriendlyName",.type=NDP_STRING,.bytes=6,.data="Card1"}};
-    c->private_count=5;
-    struct ndp_reg_effect *e=&c->effects[0];
-    e->root=NDP_HKLM;e->operation=NDP_REG_SET;strcpy(e->value.key,"Software\\Vendor\\Card");strcpy(e->value.name,"Installed");
-    e->value.type=NDP_DWORD;e->value.bytes=4;e->value.data[0]=1;strcpy(e->inf,base->inf);strcpy(e->section,NDC_SECTION);e->line=1;
-    c->effects[1]=*e;c->effects[1].root=NDP_HKCU;c->effects[1].line=2;c->effect_count=2;
-    c->dif_count=1;c->dif[0]=(struct ndc_dif){0x02,0,2,1};
-    dp_capture_seal(c);return c;
+    struct dp_capture_builder x;memset(&x,0,sizeof(x));
+    const uint8_t three[4]={3},one[4]={1};
+    assert(!dp_capture_add_private(&x,NDC_SET,"adapter/","Speed",NDP_STRING,(const uint8_t *)"1000",5));
+    assert(!dp_capture_add_private(&x,NDC_SET,"adapter/Teaming","Mode",NDP_DWORD,three,4));
+    assert(!dp_capture_add_private(&x,NDC_DELETE,"adapter/","CoOnly",0,NULL,0));
+    assert(!dp_capture_add_private(&x,NDC_KEY,"adapter/Empty","",NDP_PRIVATE_KEY,NULL,0));
+    assert(!dp_capture_add_private(&x,NDC_SET,"device/","FriendlyName",NDP_STRING,(const uint8_t *)"Card1",6));
+    for(unsigned i=0;i<effects;i++) {
+        struct ndp_effect_view v={.root=i==1?NDP_HKCU:NDP_HKLM,.operation=NDP_REG_SET,.line=i+1,.inf=base->inf,.section=NDC_SECTION,
+                                  .value={.key="Software\\Vendor\\Card",.name="Installed",.type=NDP_DWORD,.bytes=4,.data=one}};
+        assert(!dp_capture_add_effect(&x,&v));
+    }
+    const struct ndc_dif dif={0x02,0,2,1};struct ndp_capture *c=NULL;
+    assert(!dp_capture_finish(&x,base->seal,0,&dif,1,&c) && c);
+    dp_capture_builder_free(&x);return c;
 }
+static struct ndp_capture *capture_for(const struct ndp_manifest *base) { return capture_with(base,2); }
 static void apply_and_compare(struct dp_plan *p)
 {
     char reason[160];
@@ -219,7 +233,7 @@ static void apply_and_compare(struct dp_plan *p)
     struct ndp_capture *c=capture_for(base);
     struct ndp_manifest *m=calloc(1,NDP_MANIFEST_MAX),*bad=calloc(1,NDP_MANIFEST_MAX);assert(m && bad);
     assert(!dp_capture_apply(m,NDP_MANIFEST_MAX,base,c,reason) && ndp_manifest_valid(m));
-    assert(!memcmp(m->capture_seal,c->seal,32) && m->effect_count==base->effect_count+2);
+    assert(!memcmp(m->capture_seal,dp_capture_seal_of(c),32) && m->effect_count==base->effect_count+2);
     assert(m->version==NDP_VERSION && !strcmp(ndp_effect_ref(m,base->effect_count)->section,NDC_SECTION));
     const struct ndp_value_view *speed=find(m,"adapter/","Speed");
     assert(speed && !strcmp((const char *)speed->data,"1000") && find(m,"adapter/Teaming","Mode") &&
@@ -233,7 +247,7 @@ static void apply_and_compare(struct dp_plan *p)
     assert(!dp_verify_staged_capture(m,staged_read,m,c,reason));
     assert(dp_verify_staged(m,staged_read,m,reason)==-EILSEQ);
     assert(dp_verify_staged_capture(base,staged_read,base,c,reason)==-EILSEQ);
-    struct ndp_capture *other=capture_for(base);other->privates[0].value.data[0]='9';dp_capture_seal(other);
+    struct ndp_capture *other=capture_for(base);cap_private_data(other,0)[0]='9';dp_capture_seal(other);
     assert(dp_verify_staged_capture(m,staged_read,m,other,reason)==-EILSEQ);
     /* A captured manifest edited and resealed does not match its capture. */
     memcpy(bad,m,m->size);
@@ -243,25 +257,51 @@ static void apply_and_compare(struct dp_plan *p)
     /* Refusals: another base, a broken seal, a capture on a captured
      * manifest, malformed records, an overflowing effect list. */
     assert(dp_capture_apply(bad,NDP_MANIFEST_MAX,m,c,reason)==-EILSEQ);
-    struct ndp_capture *t=calloc(1,sizeof(*t));assert(t);
-    *t=*c;t->seal[0]^=1;assert(dp_capture_apply(bad,NDP_MANIFEST_MAX,base,t,reason)==-EILSEQ);
-    *t=*c;t->base_seal[0]^=1;dp_capture_seal(t);assert(dp_capture_apply(bad,NDP_MANIFEST_MAX,base,t,reason)==-EILSEQ);
-    *t=*c;t->effects[1].line=7;dp_capture_seal(t);assert(dp_capture_apply(bad,NDP_MANIFEST_MAX,base,t,reason)==-EILSEQ);
-    *t=*c;strcpy(t->effects[0].section,"Other");dp_capture_seal(t);assert(dp_capture_apply(bad,NDP_MANIFEST_MAX,base,t,reason)==-EILSEQ);
-    *t=*c;t->privates[0].op=9;dp_capture_seal(t);assert(dp_capture_apply(bad,NDP_MANIFEST_MAX,base,t,reason)==-EILSEQ);
-    *t=*c;t->privates[0].value.bytes=4;dp_capture_seal(t);assert(dp_capture_apply(bad,NDP_MANIFEST_MAX,base,t,reason)==-EILSEQ);
-    *t=*c;t->effect_count=NDP_EFFECTS;for(unsigned i=0;i<NDP_EFFECTS;i++) { t->effects[i]=c->effects[0];t->effects[i].line=i+1; }
+    struct ndp_capture *t=NULL;
+    free(t);t=cap_dup(c);((uint8_t *)t)[t->size-32]^=1;assert(dp_capture_apply(bad,NDP_MANIFEST_MAX,base,t,reason)==-EILSEQ);
+    free(t);t=cap_dup(c);t->base_seal[0]^=1;dp_capture_seal(t);assert(dp_capture_apply(bad,NDP_MANIFEST_MAX,base,t,reason)==-EILSEQ);
+    free(t);t=cap_dup(c);cap_effects(t)[1].line=7;dp_capture_seal(t);assert(dp_capture_apply(bad,NDP_MANIFEST_MAX,base,t,reason)==-EILSEQ);
+    free(t);t=cap_dup(c);strcpy(cap_effects(t)[0].section,"Other");dp_capture_seal(t);assert(dp_capture_apply(bad,NDP_MANIFEST_MAX,base,t,reason)==-EILSEQ);
+    free(t);t=cap_dup(c);cap_privates(t)[0].op=9;dp_capture_seal(t);assert(dp_capture_apply(bad,NDP_MANIFEST_MAX,base,t,reason)==-EILSEQ);
+    free(t);t=cap_dup(c);cap_privates(t)[0].value.bytes=4;dp_capture_seal(t);assert(dp_capture_apply(bad,NDP_MANIFEST_MAX,base,t,reason)==-EILSEQ);
+    free(t);t=capture_with(base,NDP_EFFECTS);
     /* fx-ndis round 14 (NDP v8): effects are counted dynamically, so a full
      * capture record appends to the INF's own effects. */
-    dp_capture_seal(t);assert(!dp_capture_apply(bad,NDP_MANIFEST_MAX,base,t,reason) && bad->effect_count==base->effect_count+NDP_EFFECTS);
-    assert(dp_capture_apply(bad,NDP_V7_BYTES,base,t,reason)==-E2BIG && strstr(reason,"more registry values"));
-    *t=*c;t->private_count=0;t->effect_count=0;dp_capture_seal(t);
+    assert(!dp_capture_apply(bad,NDP_MANIFEST_MAX,base,t,reason) && bad->effect_count==base->effect_count+NDP_EFFECTS);
+    assert(dp_capture_apply(bad,base->size,base,t,reason)==-E2BIG && strstr(reason,"more registry values"));
+    /* fx-ndis round 15 (lead decision 4, capture v2): no 96-change or
+     * 256-byte bound: 300 global changes, a 3,000-byte global binary value
+     * and a 4,000-byte private string are recorded and applied exactly. */
+    {
+        struct dp_capture_builder x;memset(&x,0,sizeof(x));
+        static uint8_t big[4000],blob[3000];
+        memset(big,'a',sizeof(big)-1);big[sizeof(big)-1]=0;for(unsigned i=0;i<sizeof(blob);i++) blob[i]=(uint8_t)(i*7);
+        assert(!dp_capture_add_private(&x,NDC_SET,"adapter/","Long",NDP_STRING,big,sizeof(big)));
+        for(unsigned i=0;i<300;i++) {
+            char name[16];snprintf(name,sizeof(name),"V%u",i);
+            struct ndp_effect_view v={.root=NDP_HKLM,.operation=NDP_REG_SET,.line=i+1,.inf=base->inf,.section=NDC_SECTION,
+                                      .value={.key="Software\\Vendor\\Card",.name=name,.type=NDP_BINARY,
+                                              .bytes=i==299?(uint32_t)sizeof(blob):4u,.data=blob}};
+            assert(!dp_capture_add_effect(&x,&v));
+        }
+        struct ndp_capture *large=NULL;
+        assert(!dp_capture_finish(&x,base->seal,0,NULL,0,&large) && large && large->effect_count==300 && large->private_count==1);
+        dp_capture_builder_free(&x);
+        assert(!dp_capture_apply(bad,NDP_MANIFEST_MAX,base,large,reason) && bad->effect_count==base->effect_count+300);
+        struct ndp_effect_view last;
+        assert(ndp_effect_at(bad,bad->effect_count-1,&last) && last.value.bytes==sizeof(blob) &&
+               !memcmp(last.value.data,blob,sizeof(blob)) && last.line==300);
+        const struct ndp_value_view *longv=find(bad,"adapter/","Long");
+        assert(longv && longv->bytes==sizeof(big) && !memcmp(longv->data,big,sizeof(big)));
+        free(large);checks+=4;
+    }
+    free(t);{ struct dp_capture_builder x;memset(&x,0,sizeof(x));assert(!dp_capture_finish(&x,base->seal,0,NULL,0,&t));dp_capture_builder_free(&x); }
     assert(!dp_capture_apply(bad,NDP_MANIFEST_MAX,base,t,reason) && bad->parameter_count==base->parameter_count && bad->effect_count==base->effect_count);
     /* A capture may only apply to a v7 package with helpers. */
     struct ndp_manifest *plain=calloc(1,NDP_MANIFEST_MAX);assert(plain);
     memcpy(plain,base,base->size);memset(plain->helpers,0,sizeof(plain->helpers));plain->helper_count=0;
-    ((struct ndp_tail *)NDP_TAIL_MUT(plain))->helper_phases=0;ndp_seal(plain);assert(ndp_manifest_valid(plain));
-    *t=*c;memcpy(t->base_seal,plain->seal,32);dp_capture_seal(t);assert(dp_capture_apply(bad,NDP_MANIFEST_MAX,plain,t,reason)==-EILSEQ);
+    plain->tail.helper_phases=0;ndp_seal(plain);assert(ndp_manifest_valid(plain));
+    free(t);t=cap_dup(c);memcpy(t->base_seal,plain->seal,32);dp_capture_seal(t);assert(dp_capture_apply(bad,NDP_MANIFEST_MAX,plain,t,reason)==-EILSEQ);
     free(plain);free(t);free(other);free(c);free(bad);free(m);checks+=20;
 }
 int main(void)

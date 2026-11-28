@@ -32,7 +32,9 @@ void wr_ndp_drop(struct wr_ndp_batch *);
  * key before its values and subkeys): NDC_SET/NDC_DELETE a value, NDC_KEY a
  * created key, NDC_TREE a removed key. Keys of other hives and the reserved
  * CiukiOS subtrees are not compared. ANSI identities, ACP string data. */
-struct wr_ndp_delta { uint32_t root,uid,op,type,bytes; char key[128],name[64]; uint8_t data[NDP_DATA]; };
+/* fx-ndis round 15: data points to bytes bytes (a SET's value, up to
+ * NDP_VALUE_MAX), valid during the emit call. */
+struct wr_ndp_delta { uint32_t root,uid,op,type,bytes; char key[128],name[64]; const uint8_t *data; };
 struct wr_server *wr_ndp_batch_server(struct wr_ndp_batch *);
 /* Make a freshly staged batch independent of the live key tree (its own
  * HKEY_USERS root, no HKCC/HKDD, no live map); it can then outlive the

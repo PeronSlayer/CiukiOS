@@ -12,15 +12,19 @@
 #include "../../sdk/private/ndis_capture.h"
 #include "l10n.h"
 #define DP_DOCS 8
-#define DP_ROWS 8192
 #define DP_LINE 4096
 /* Bound on distinct DelService names one installation may declare. */
 #define DP_DELETED_SERVICES 16u
 struct row { char *section,*text; };
 struct document {
-    char name[64]; char *text; struct row rows[DP_ROWS]; unsigned count;
+    /* fx-ndis round 15: as many entries as the INF has (heap). */
+    char name[64]; char *text; struct row *rows; unsigned count,row_cap;
     int wide; int *oom,*encoding,*oversized;
     uint32_t language; const char *strings; unsigned strings_rank;
+    /* fx-ndis round 15: the line buffers' size for this document, its
+     * longest logical line plus one and at least DP_LINE (SetupAPI has no
+     * line limit; Microsoft bounds a field and a substituted string). */
+    size_t line;
 };
 struct parser {
     struct document docs[DP_DOCS]; unsigned count;
@@ -47,18 +51,37 @@ struct parser {
 };
 /* Automatic cleanup also covers early parser refusals and allocation failure.
  * The supported Clang target implements cleanup for ordinary C scope exits. */
-/* fx-ndis round 14: as many fields as one DP_LINE line can hold ("x,"),
- * for binary AddReg data longer than the 256 bytes of the old record. */
-#define DP_FIELDS (DP_LINE/2u+1u)
+/* fx-ndis round 14: as many fields as one line can hold ("x,"), for
+ * binary AddReg data longer than the 256 bytes of the old record. Round
+ * 15: sized from the document's longest line. */
+#define DP_FIELDS(line) ((line)/2u+1u)
 #define DP_EXPANDED NDP_VALUE_MAX
-struct inf_scratch { char a[DP_LINE],b[DP_LINE]; };
-/* One AddReg line: its text, fields and their expansion (heap). */
-struct addreg_scratch { char line[DP_LINE];char *v[DP_FIELDS];char expanded[DP_EXPANDED]; };
+/* Two line buffers of d->line bytes and room for a line's fields (heap). */
+struct inf_scratch { char *a,*b; char **v; unsigned fields; };
+/* One AddReg line: its text, fields and their expansion (heap); the
+ * expansion holds a line twice over and at least one 64 KiB value. */
+struct addreg_scratch { char *line; char **v; unsigned fields; char *expanded; size_t expanded_cap; };
 static void addreg_scratch_free(struct addreg_scratch **s) { free(*s); }
 static void scratch_free(struct inf_scratch **s) { free(*s); }
+static struct inf_scratch *scratch_new(const struct document *d)
+{
+    size_t fields=DP_FIELDS(d->line);
+    struct inf_scratch *s=malloc(sizeof(*s)+fields*sizeof(char *)+2*d->line);
+    if(!s) { *d->oom=1;return NULL; }
+    s->v=(char **)(s+1);s->fields=(unsigned)fields;s->a=(char *)(s->v+fields);s->b=s->a+d->line;
+    return s;
+}
+static struct addreg_scratch *addreg_scratch_new(const struct document *d)
+{
+    size_t fields=DP_FIELDS(d->line),expanded=2*d->line>DP_EXPANDED?2*d->line:DP_EXPANDED;
+    struct addreg_scratch *s=malloc(sizeof(*s)+fields*sizeof(char *)+d->line+expanded);
+    if(!s) { *d->oom=1;return NULL; }
+    s->v=(char **)(s+1);s->fields=(unsigned)fields;s->line=(char *)(s->v+fields);
+    s->expanded=s->line+d->line;s->expanded_cap=expanded;
+    return s;
+}
 #define INF_SCRATCH() \
-    struct inf_scratch *scratch __attribute__((cleanup(scratch_free))) = malloc(sizeof(*scratch)); \
-    if(!scratch) *d->oom=1
+    struct inf_scratch *scratch __attribute__((cleanup(scratch_free))) = scratch_new(d)
 static int lower(int c) { return c>='A' && c<='Z' ? c+32 : c; }
 static int equal(const char *a,const char *b)
 { while(*a && lower(*a)==lower(*b)) { a++; b++; } return *a==*b; }
@@ -185,26 +208,30 @@ static int ansi_text(const struct document *d,const char *text,char *out,size_t 
 }
 /* An INF line has no length limit in SetupAPI (Wine 10.0 parser.c bounds
  * only a field, MAX_FIELD_LEN); Intel e100b325.inf has a 6,937-character
- * [ControlFlags] ExcludeFromSelect line. A line of DP_LINE characters or more
- * (UTF-16 units for a UTF-16 INF) is kept and refuses the installation only
- * when the installation reads it; the parser reports it at the end. */
+ * [ControlFlags] ExcludeFromSelect line. fx-ndis round 15: a document's line
+ * buffers hold its longest line (d->line), so every line is read; a text
+ * longer than them (never a row of d) is reported at the end. */
 static int oversized(const struct document *d,const char *s)
 {
-    size_t characters=0;
-    for(const unsigned char *c=(const unsigned char *)s;*c;c++) if(!d->wide || (*c&192)!=128) {
-        characters++;if(d->wide && *c>=0xf0) characters++;
-    }
-    if(characters<DP_LINE) return 0;
+    if(strlen(s)<d->line) return 0;
     *d->oversized=1;return 1;
 }
+/* The size of the document's line buffers: its longest row (internal
+ * bytes, never fewer than the ACP bytes it converts to) plus one. */
+static size_t line_size(const struct document *d)
+{
+    size_t line=DP_LINE;
+    for(unsigned i=0;i<d->count;i++) { size_t n=strlen(d->rows[i].text)+1u;if(n>line) line=n; }
+    return line;
+}
 static int row_text(const struct document *d,unsigned row,char *out)
-{ return oversized(d,d->rows[row].text) ? -1 : ansi_text(d,d->rows[row].text,out,DP_LINE); }
+{ return oversized(d,d->rows[row].text) ? -1 : ansi_text(d,d->rows[row].text,out,d->line); }
 static int lookup(const struct document *d,const char *section,const char *key,char *out,size_t cap,int unique)
 {
     INF_SCRATCH();if(!scratch) return -1;
     const char *name=key;
     if(d->wide) {
-        if(!ciuki_reg_name_convert(key,0,scratch->b,DP_LINE)) return -1;
+        if(!ciuki_reg_name_convert(key,0,scratch->b,d->line)) return -1;
         name=scratch->b;
     }
     int found=0;
@@ -216,7 +243,8 @@ static int lookup(const struct document *d,const char *section,const char *key,c
         size_t n=(size_t)(end-line);if(n!=strlen(name)) continue;
         size_t j=0;while(j<n && lower((unsigned char)line[j])==lower((unsigned char)name[j])) j++;
         if(j!=n) continue;
-        if(found || oversized(d,eq+1) || ansi_text(d,eq+1,scratch->a,DP_LINE) || copy(out,cap,trim(scratch->a))) return -1;
+        if(found || oversized(d,eq+1) || ansi_text(d,eq+1,scratch->a,d->line)) return -1;
+        if(copy(out,cap,trim(scratch->a))) return -2;   /* round 15: present but longer than out */
         found=1;if(!unique) break;
     }
     return found ? 0 : -1;
@@ -258,22 +286,27 @@ static int expand(const struct document *d,const char *in,char *out,size_t cap)
                 size_t n=strlen(in);if(n>=cap-at) return -1;
                 memcpy(out+at,in,n);at+=n;break;
             }
-            if(end-in-1>=DP_LINE) return -1;
+            if((size_t)(end-in-1)>=d->line) return -1;
             memcpy(key,in+1,(size_t)(end-in-1)); key[end-in-1]=0;
             /* Directory IDs are resolved by the restricted file policy. */
             if(equal(key,"12") || equal(key,"11")) {
                 if(at+(size_t)(end-in+1)>=cap) return -1;
                 memcpy(out+at,in,(size_t)(end-in+1)); at+=(size_t)(end-in+1);
             } else {
-                int result=d->language ? (!d->strings || string_value(d,d->strings,key,raw,DP_LINE)) :
+                /* A string is at most 4,096 characters with its NUL (Microsoft
+                 * "General Syntax Rules for INF Files"), whatever the line. */
+                int result=d->language ? (!d->strings ? 1 : string_value(d,d->strings,key,raw,DP_LINE)) :
                                           string_value(d,"Strings",key,raw,DP_LINE); /* l10n-ignore: INF keywords */
                 if(result && !d->language) {
                     const char *best=NULL;
                     for(unsigned i=0;i<d->count;i++) if(prefix(d->rows[i].section,"strings.") &&
                         (!best || strcmp(d->rows[i].section,best)<0) &&
                         !string_value(d,d->rows[i].section,key,raw,DP_LINE)) best=d->rows[i].section;
-                    result=!best || string_value(d,best,key,raw,DP_LINE);
+                    result=!best ? 1 : string_value(d,best,key,raw,DP_LINE);
                 }
+                /* Round 15: a string longer than that refuses, as an oversized
+                 * line did before lines were unlimited. */
+                if(result==-2) { *d->oversized=1;return -1; }
                 if(result) {
                     size_t n=(size_t)(end-in+1);if(n>=cap-at) return -1;
                     memcpy(out+at,in,n);at+=n;in=end+1;continue;
@@ -292,19 +325,26 @@ static int expand(const struct document *d,const char *in,char *out,size_t cap)
 static int expanded_value(const struct document *d,const char *section,const char *key,char *out,size_t cap)
 {
     INF_SCRATCH();if(!scratch) return -1;
-    char *raw=scratch->a; if(value(d,section,key,raw,DP_LINE)) return -1;
+    char *raw=scratch->a; if(value(d,section,key,raw,d->line)) return -1;
     unquote(raw); return expand(d,raw,out,cap);
 }
-/* out holds the expanded fields: out_cap bytes (DP_LINE for directives;
- * AddReg lines use DP_EXPANDED, as each field may be a 4,096-character
- * string after substitution, Microsoft "General Syntax Rules for INF Files"). */
+/* out holds the expanded fields: out_cap bytes (d->line for directives;
+ * AddReg lines use their larger expansion buffer, as each field may be a
+ * 4,096-character string after substitution, Microsoft "General Syntax
+ * Rules for INF Files"). */
 static int fields_into(const struct document *d,const char *raw,char *out,size_t out_cap,char **v,unsigned capacity)
 {
     INF_SCRATCH();if(!scratch) return -1;
 
-    char *tokens=scratch->a; if(copy(tokens,DP_LINE,raw)) return -1;
+    char *tokens=scratch->a; if(copy(tokens,d->line,raw)) return -1;
     int count=csv(tokens,v,capacity); size_t at=0;
     if(count<0) return -1;
+    /* fx-ndis round 15: a line has no limit, a field has: "The maximum
+     * length, in characters, of an INF file field, before string
+     * substitution and including a terminating NULL character, is 4096"
+     * (Microsoft "General Syntax Rules for INF Files"; CP1252: a byte is a
+     * character). */
+    for(int i=0;i<count;i++) if(strlen(v[i])>=DP_LINE) { *d->oversized=1;return -1; }
     /* Token contents belong to their original field. A localized comma or
      * semicolon must not create another directive argument. */
     for(int i=0;i<count;i++) {
@@ -313,8 +353,8 @@ static int fields_into(const struct document *d,const char *raw,char *out,size_t
     }
     return count;
 }
-static int fields(const struct document *d,const char *raw,char out[DP_LINE],char **v,unsigned capacity)
-{ return fields_into(d,raw,out,DP_LINE,v,capacity); }
+static int fields(const struct document *d,const char *raw,char *out,char **v,unsigned capacity)
+{ return fields_into(d,raw,out,d->line,v,capacity); }
 /* any_type: a CopyFiles file (round 11: copied to its INF-named destination
  * and never executed by the installer, so any type is data); otherwise an
  * INF the parser itself loads, whose types stay restricted. */
@@ -388,6 +428,7 @@ static struct document *load(struct parser *p,const char *name)
     char *a=d->text,*b=d->text;
     while(*a) { if(a[0]=='\\' && a[1]=='\n') a+=2; else if(a[0]=='\\' && a[1]=='\r' && a[2]=='\n') a+=3; else *b++=*a++; } *b=0;
     char *section=NULL,*line=d->text;
+    d->line=DP_LINE;   /* section headers keep the field bound; rows set it below */
     while(*line) {
         char *next=strchr(line,'\n'); if(next) *next++=0;
         int quoted=0; for(char *s=line;*s;s++) { if(*s=='"') quoted=!quoted; else if(*s==';' && !quoted) { *s=0; break; } }
@@ -401,12 +442,18 @@ static struct document *load(struct parser *p,const char *name)
             for(char *c=section;*c;c++) *c=(char)lower(*c);
             select_strings(d,section);
         } else if(*s && section) {
-            if(d->count==DP_ROWS) { fail(p,_("Too many INF entries.")); return NULL; }
+            if(d->count==d->row_cap) {
+                unsigned cap=d->row_cap?d->row_cap*2u:256u;
+                struct row *grown=cap>d->row_cap && (size_t)cap<=SIZE_MAX/sizeof(*grown)?realloc(d->rows,(size_t)cap*sizeof(*grown)):NULL;
+                if(!grown) { p->oom=1;fail(p,_("Not enough memory for INF.")); return NULL; }
+                d->rows=grown;d->row_cap=cap;
+            }
             d->rows[d->count++]=(struct row){section,s};
         }
         if(!next) break;
         line=next;
     }
+    d->line=line_size(d);
     int f=add_file(p,name,name,0); if(f<0) return NULL;
     p->plan->manifest.files[f].bytes=(uint32_t)size;
     memcpy(p->plan->manifest.files[f].hash,source_hash,32);
@@ -429,7 +476,7 @@ static int select_model(struct parser *p,struct document *d,unsigned minor)
     for(unsigned i=0;i<d->count;i++) if(equal(d->rows[i].section,"Manufacturer")) { /* l10n-ignore: INF keywords */
         char *line=scratch->a,*expanded=scratch->b;
         const char *entry=strchr(d->rows[i].text,'=');if(!entry) return fail(p,_("Malformed Manufacturer row."));
-        if(oversized(d,entry+1) || ansi_text(d,entry+1,line,DP_LINE)) return -EINVAL;
+        if(oversized(d,entry+1) || ansi_text(d,entry+1,line,d->line)) return -EINVAL;
         char *parts[16]; int count=fields(d,line,expanded,parts,16); if(count<1) return fail(p,_("Malformed Manufacturer decoration."));
         /* x86 permits an undecorated model table, but requires an explicit NT
          * DDInstall section and associated kernel service below. */
@@ -439,7 +486,7 @@ static int select_model(struct parser *p,struct document *d,unsigned minor)
         if(rank<0) continue;
         for(unsigned j=0;j<d->count;j++) if(equal(d->rows[j].section,section)) {
             char *eq=strchr(d->rows[j].text,'=');if(!eq) return fail(p,_("Malformed model row."));
-            if(oversized(d,eq+1) || ansi_text(d,eq+1,line,DP_LINE)) return -EINVAL;
+            if(oversized(d,eq+1) || ansi_text(d,eq+1,line,d->line)) return -EINVAL;
             int n=fields(d,line,expanded,parts,16); if(n<2) return fail(p,_("Malformed model hardware IDs."));
             for(int k=1;k<n;k++) {
                 int r=(int)ndp_id_rank(parts[k],&m->device,k>1); if(!r) continue;
@@ -456,7 +503,7 @@ static int select_model(struct parser *p,struct document *d,unsigned minor)
     /* Other devices and lower-ranked matches do not supply the selected
      * description. Decode that one label after ranking is complete. */
     char *eq=strchr(d->rows[best_row].text,'=');*eq=0;
-    int bad=ansi_text(d,d->rows[best_row].text,scratch->a,DP_LINE);*eq='=';
+    int bad=ansi_text(d,d->rows[best_row].text,scratch->a,d->line);*eq='=';
     if(bad) return -EINVAL;
     char *label=trim(scratch->a);unquote(label);
     if(expand(d,label,m->name,sizeof(m->name))) return fail(p,_("Unresolved or oversized model string."));
@@ -505,9 +552,11 @@ static int registry_value_type(uint32_t flags,uint32_t *type)
     default:
         if(!(flags&1) || (flags&0xfffeu)) return 0;
         *type=flags>>16;
-        /* Character types use their dedicated encodings. REG_LINK needs
-         * registry link semantics which the host does not implement. */
-        return *type>=NDP_BINARY && *type!=6 && *type!=NDP_MULTI_STRING;
+        /* Character types use their dedicated encodings. fx-ndis round 15:
+         * 0x00060001 is a raw REG_LINK value, as SetupAPI writes it with
+         * RegSetValueEx on an ordinary key (no INF flag creates a link key;
+         * Wine's link support is its own extension). */
+        return *type>=NDP_BINARY && *type!=NDP_MULTI_STRING;
     }
 }
 static int parameter_value(struct parser *p,struct ndp_entry *item,char **v,int n,uint32_t flags)
@@ -693,14 +742,14 @@ static int coinstaller_value(struct parser *p,char **v,int n,uint32_t phase)
 }
 static int addreg(struct parser *p,struct document *d,const char *section,const char *view)
 {
-    struct addreg_scratch *scratch __attribute__((cleanup(addreg_scratch_free)))=malloc(sizeof(*scratch));
-    if(!scratch) { *d->oom=1;return fail(p,_("Not enough memory for INF parser.")); }
+    struct addreg_scratch *scratch __attribute__((cleanup(addreg_scratch_free)))=addreg_scratch_new(d);
+    if(!scratch) return fail(p,_("Not enough memory for INF parser."));
 
     int absent=empty_section(p,d,section); if(absent) return absent<0?absent:0;
     for(unsigned i=0;i<d->count;i++) if(equal(d->rows[i].section,section)) {
         char *expanded=scratch->expanded; char **v=scratch->v;
         if(row_text(d,i,scratch->line)) return -EINVAL;
-        int n=fields_into(d,scratch->line,expanded,DP_EXPANDED,v,DP_FIELDS);
+        int n=fields_into(d,scratch->line,expanded,scratch->expanded_cap,v,scratch->fields);
         if(n<0) return fail(p,_("Unresolved or malformed AddReg string."));
         /* Missing optional subkey/name/flags fields have their empty defaults.
          * Data parsing still distinguishes omitted data from malformed data. */
@@ -784,7 +833,7 @@ static int destination(struct parser *p,struct document *d,const char *section,u
 {
     INF_SCRATCH();if(!scratch) return fail(p,_("Not enough memory for INF parser."));
     char *raw=scratch->b;*dirid=11;subdir[0]=0;
-    if((section && !value(d,"DestinationDirs",section,raw,DP_LINE)) || !value(d,"DestinationDirs","DefaultDestDir",raw,DP_LINE)) { /* l10n-ignore: INF keywords */
+    if((section && !value(d,"DestinationDirs",section,raw,d->line)) || !value(d,"DestinationDirs","DefaultDestDir",raw,d->line)) { /* l10n-ignore: INF keywords */
         char *v[4];int n=fields(d,raw,scratch->a,v,4);
         if(n<1 || n>2 || !*v[0] || number(v[0],dirid)) return fail(p,_("Malformed DestinationDirs entry."));
         if(!ndp_dirid_known(*dirid)) return fail(p,_("Unsupported destination directory identifier (DIRID)."));
@@ -804,13 +853,13 @@ static int copyfile(struct parser *p,struct document *d,const char *dest,const c
     if(!ndp_component(source)) return fail(p,_("Unsafe source file name."));
     char *raw=scratch->a,path[192],cabinet[192]="";uint32_t source_size=0,flags=0;
     copy(path,sizeof(path),source);
-    if(!value(d,"SourceDisksFiles.x86",source,raw,DP_LINE) || !value(d,"SourceDisksFiles",source,raw,DP_LINE)) {
+    if(!value(d,"SourceDisksFiles.x86",source,raw,d->line) || !value(d,"SourceDisksFiles",source,raw,d->line)) {
         char *v[8]; int n=fields(d,raw,raw,v,8);
         uint32_t diskid;
         if(n<1 || n>3 || !*v[0] || number(v[0],&diskid) ||
            (n>2 && number(v[2],&source_size))) return fail(p,_("Malformed SourceDisksFiles."));
         char *disk=scratch->b,subdir[128]="",cab[64]="";
-        if(!value(d,"SourceDisksNames.x86",v[0],disk,DP_LINE) || !value(d,"SourceDisksNames",v[0],disk,DP_LINE)) {
+        if(!value(d,"SourceDisksNames.x86",v[0],disk,d->line) || !value(d,"SourceDisksNames",v[0],disk,d->line)) {
             char *parts[8];int count=fields(d,disk,disk,parts,8);
             if(count<1 || count>6 || (count>4 && number(parts[4],&flags)) || (flags&~16u))
                 return fail(p,_("Unsupported SourceDisksNames flags or fields."));
@@ -1019,8 +1068,8 @@ static int walk(struct parser *p,struct document *d,const char *section,const ch
         char *line=scratch->a; if(row_text(d,i,line)) return -EINVAL;
         char *eq=strchr(line,'='); if(!eq) return fail(p,_("Malformed install directive.")); *eq++=0;
         if(equal(trim(line),"Include")) { /* l10n-ignore: INF keywords */
-            char *text=scratch->b; char *v[16];
-            int n=fields(d,eq,text,v,16); if(n<1) return fail(p,_("Malformed Include list."));
+            char *text=scratch->b; char **v=scratch->v;   /* round 15: as many as the line holds */
+            int n=fields(d,eq,text,v,scratch->fields); if(n<1) return fail(p,_("Malformed Include list."));
             for(int j=0;j<n;j++) { if(includes==DP_DOCS) return fail(p,_("Too many Include dependencies.")); included[includes]=load(p,v[j]); if(!included[includes++]) return -EINVAL; }
         }
     }
@@ -1036,7 +1085,7 @@ static int walk(struct parser *p,struct document *d,const char *section,const ch
         unsigned operation=equal(key,"Needs")?0u:equal(key,"DelReg")?1u:equal(key,"BitReg")?3u: /* l10n-ignore: INF keywords */
                            equal(key,"DelService")?4u:2u; /* l10n-ignore: INF keywords */
         if(operation!=phase) continue;
-        char *v[32]; int n=fields(d,trim(eq),text,v,32); if(n<1) return fail(p,_("Malformed directive list."));
+        char **v=scratch->v; int n=fields(d,trim(eq),text,v,scratch->fields); if(n<1) return fail(p,_("Malformed directive list."));
         if(equal(key,"Needs")) { /* l10n-ignore: INF keywords */
             needs=1;
             for(int j=0;j<n;j++) {
@@ -1218,7 +1267,7 @@ static int parse_language(struct dp_plan *plan,const char *inf,const struct ndp_
     char stem[33]; size_t len=strcspn(inf,"."); if(len>24) len=24; memcpy(stem,inf,len); stem[len]=0;
     if(snprintf(m->package,sizeof(m->package),"%s-%02x-%02x-%x",stem,device->bus,device->slot,device->function)>=(int)sizeof(m->package) || !ndp_component(m->package)) { fail(p,_("Unsafe package directory.")); goto done; }
     copy(m->reason,sizeof(m->reason),NDP_DISABLED);
-    /* NDP v8: the values and effects become the record's tail. */
+    /* NDP v8/v9: the values and effects become the record's tail. */
     {
         int e=ndp_build_finish_into(&p->build,m,DP_MANIFEST_CAPACITY);
         if(e) { build_failed(p,e);result=e==-ENOMEM?-ENOMEM:-EINVAL;goto done; }
@@ -1230,7 +1279,7 @@ static int parse_language(struct dp_plan *plan,const char *inf,const struct ndp_
     if(p->oversized) { fail(p,_("Oversized or malformed INF line."));result=-EINVAL; }
     if(p->encoding) { fail(p,_("Selected INF text is not lossless in the system ANSI code page."));result=-EINVAL; }
     if(p->oom) { fail(p,_("Not enough memory for INF parser."));result=-ENOMEM; }
-    for(unsigned i=0;i<p->count;i++) free(p->docs[i].text);
+    for(unsigned i=0;i<p->count;i++) { free(p->docs[i].text);free(p->docs[i].rows); }
     ndp_build_free(&p->build);free(p->value);free(p->combined);
     free(p); return result;
 }
@@ -1287,21 +1336,87 @@ void dp_instance_id(const struct ndp_device *d,char out[96])
     snprintf(out,96,"PCI\\VEN_%04X&DEV_%04X&SUBSYS_%04X%04X&REV_%02X\\3&%02X%02X%02X%02X&0&%02X",
              d->vendor,d->device,d->sub_device,d->sub_vendor,d->revision,bus[0],bus[1],bus[2],bus[3],(d->slot<<3)|d->function);
 }
-/* fx-ndis round 13: the capture record's own integrity (ndis_capture.h). */
+/* fx-ndis round 13/15: the capture record's own integrity (ndis_capture.h,
+ * v2): its layout, canonical offsets, zero padding and seal. */
+static uint8_t *capture_seal_at(struct ndp_capture *c) { return (uint8_t *)c+c->size-32; }
 void dp_capture_seal(struct ndp_capture *c)
-{ sha256(c,offsetof(struct ndp_capture,seal),c->seal); }
+{ sha256(c,c->size-32,capture_seal_at(c)); }
+static int canonical(const struct ndp_value *v,const uint8_t *pool,uint32_t pool_bytes,uint32_t *at)
+{
+    if(v->offset!=*at || v->reserved || v->bytes>NDP_VALUE_MAX || ndp_pad4(v->bytes)>pool_bytes-*at) return 0;
+    for(uint32_t i=v->bytes;i<ndp_pad4(v->bytes);i++) if(pool[*at+i]) return 0;
+    *at+=ndp_pad4(v->bytes);return 1;
+}
 static int capture_intact(const struct ndp_capture *c)
 {
-    uint8_t seal[32];
-    if(!c || memcmp(c->magic,"NDC1",4) || c->version!=NDC_VERSION || c->size!=sizeof(*c) || (c->reserved && c->reserved!=NDC_REMOVAL) ||
-       c->effect_count>NDP_EFFECTS || c->private_count>NDP_PARAMS || c->dif_count>NDC_DIF_MAX) return 0;
-    sha256(c,offsetof(struct ndp_capture,seal),seal);
-    return !memcmp(seal,c->seal,32);
+    struct ndc_layout l;uint8_t seal[32];
+    if(!c || memcmp(c->magic,"NDC2",4) || c->version!=NDC_VERSION || !ndc_layout(c,&l) ||
+       (c->reserved && c->reserved!=NDC_REMOVAL) || c->dif_count>NDC_DIF_MAX || c->pad[0] || c->pad[1]) return 0;
+    uint32_t at=0;
+    for(unsigned i=0;i<c->effect_count;i++) if(!canonical(&l.effects[i].value,l.effect_pool,c->effect_pool,&at)) return 0;
+    if(at!=c->effect_pool) return 0;
+    at=0;
+    for(unsigned i=0;i<c->private_count;i++) if(l.privates[i].reserved || !canonical(&l.privates[i].value,l.private_pool,c->private_pool,&at)) return 0;
+    if(at!=c->private_pool) return 0;
+    sha256(c,c->size-32,seal);
+    return !memcmp(seal,(const uint8_t *)c+c->size-32,32);
 }
-static int private_same(const struct ndp_entry *a,const struct ndp_parameter *b)
+const uint8_t *dp_capture_seal_of(const struct ndp_capture *c) { return (const uint8_t *)c+c->size-32; }
+/* ---- fx-ndis round 15: the capture record's builder ---- */
+int dp_capture_add_private(struct dp_capture_builder *x,uint32_t op,const char *key,const char *name,uint32_t type,
+                           const uint8_t *data,uint32_t bytes)
+{
+    if(!x) return -EINVAL;
+    if(x->build.count==x->ops_cap) {
+        unsigned cap=x->ops_cap?x->ops_cap*2:64;uint32_t *grown=realloc(x->ops,cap*sizeof(*grown));if(!grown) return -ENOMEM;
+        x->ops=grown;x->ops_cap=cap;
+    }
+    int e=ndp_build_put(&x->build,x->build.count,key,name,type,data,bytes);
+    if(!e) x->ops[x->build.count-1]=op;
+    return e;
+}
+int dp_capture_add_effect(struct dp_capture_builder *x,const struct ndp_effect_view *v)
+{ return x?ndp_build_effect(&x->build,v):-EINVAL; }
+void dp_capture_builder_free(struct dp_capture_builder *x)
+{ if(x) { ndp_build_free(&x->build);free(x->ops);memset(x,0,sizeof(*x)); } }
+static void capture_value(struct ndp_value *out,const struct ndp_entry *e,uint8_t *pool,uint32_t *at)
+{
+    memcpy(out->key,e->key,sizeof(out->key));memcpy(out->name,e->name,sizeof(out->name));
+    out->type=e->type;out->bytes=e->bytes;out->offset=*at;
+    if(e->bytes) memcpy(pool+*at,e->data,e->bytes);
+    *at+=ndp_pad4(e->bytes);
+}
+int dp_capture_finish(const struct dp_capture_builder *x,const uint8_t base_seal[32],uint32_t reserved,
+                      const struct ndc_dif *dif,unsigned dif_count,struct ndp_capture **out)
+{
+    if(!x || !base_seal || !out || dif_count>NDC_DIF_MAX || (dif_count && !dif)) return -EINVAL;
+    *out=NULL;
+    size_t effect_pool=0,private_pool=0;
+    for(unsigned i=0;i<x->build.effect_count;i++) effect_pool+=ndp_pad4(x->build.effects[i].value.bytes);
+    for(unsigned i=0;i<x->build.count;i++) private_pool+=ndp_pad4(x->build.values[i].bytes);
+    size_t total=sizeof(struct ndp_capture)+(size_t)x->build.effect_count*sizeof(struct ndp_effect)+effect_pool+
+                 (size_t)x->build.count*sizeof(struct ndc_private)+private_pool+32u;
+    if(total>NDP_CAPTURE_MAX) return -E2BIG;
+    struct ndp_capture *c=calloc(1,total);if(!c) return -ENOMEM;
+    memcpy(c->magic,"NDC2",4);c->version=NDC_VERSION;c->size=(uint32_t)total;memcpy(c->base_seal,base_seal,32);
+    c->effect_count=x->build.effect_count;c->private_count=x->build.count;c->dif_count=dif_count;c->reserved=reserved;
+    if(dif_count) memcpy(c->dif,dif,dif_count*sizeof(*dif));
+    c->effect_pool=(uint32_t)effect_pool;c->private_pool=(uint32_t)private_pool;
+    struct ndp_effect *effects=(struct ndp_effect *)(c+1);uint8_t *pool=(uint8_t *)(effects+c->effect_count);uint32_t at=0;
+    for(unsigned i=0;i<c->effect_count;i++) {
+        const struct ndp_entry_effect *e=&x->build.effects[i];struct ndp_effect *r=&effects[i];
+        r->root=e->root;r->operation=e->operation;r->flags=e->flags;r->line=e->line;
+        memcpy(r->inf,e->inf,sizeof(r->inf));memcpy(r->section,e->section,sizeof(r->section));
+        capture_value(&r->value,&e->value,pool,&at);
+    }
+    struct ndc_private *privates=(struct ndc_private *)(pool+effect_pool);uint8_t *ppool=(uint8_t *)(privates+c->private_count);at=0;
+    for(unsigned i=0;i<c->private_count;i++) { privates[i].op=x->ops[i];capture_value(&privates[i].value,&x->build.values[i],ppool,&at); }
+    dp_capture_seal(c);*out=c;return 0;
+}
+static int private_same(const struct ndp_entry *a,const struct ndp_value_view *b)
 { return ciuki_ndis_ansi_compare(a->key,b->key,0) && ciuki_ndis_ansi_compare(a->name,b->name,0); }
 /* Remove the matching entries, keeping order. */
-static void private_remove(struct ndp_build *b,const struct ndp_parameter *v,int tree)
+static void private_remove(struct ndp_build *b,const struct ndp_value_view *v,int tree)
 {
     size_t len=strlen(v->key);
     for(unsigned i=0;i<b->count;) {
@@ -1316,45 +1431,43 @@ static void private_remove(struct ndp_build *b,const struct ndp_parameter *v,int
  * seal is the capture's base_seal), in record order: private SET replaces or
  * appends the value, DELETE removes it, KEY records the key, TREE removes
  * the key and everything below; global changes append to the declared
- * effects. The result (NDP v8, into out[0..capacity), which may be base's
- * own record) carries capture_seal and a new seal. Nothing is written on
- * refusal. */
+ * effects. The result (NDP v9) carries capture_seal and a new seal. Nothing
+ * is written on refusal. */
 static int capture_apply(struct ndp_manifest **result,const struct ndp_manifest *base,const struct ndp_capture *c,char reason[160])
 {
     static const uint8_t zero[32];
     *result=NULL;
     snprintf(reason,160,"%s",_("The co-installer capture does not belong to this package."));
-    if(!capture_intact(c) || c->reserved || !ndp_manifest_valid(base) || base->version<7 || !base->helper_count ||
+    if(!capture_intact(c) || c->reserved || !ndp_manifest_valid(base) || base->origin.version || !base->helper_count ||
        memcmp(base->capture_seal,zero,32) || memcmp(base->seal,c->base_seal,32)) return -EILSEQ;
     struct ndp_build b={0};
     int e=ndp_build_load(&b,base);
     for(unsigned i=0;!e && i<c->private_count;i++) {
-        const struct ndc_private *op=&c->privates[i];const struct ndp_parameter *v=&op->value;
-        if(!memchr(v->key,0,sizeof(v->key)) || !memchr(v->name,0,sizeof(v->name))) { e=-EILSEQ;break; }
-        if(op->op==NDC_SET) {
-            if(v->type==NDP_PRIVATE_KEY || !ndp_data_valid(v->type,v->data,v->bytes)) { e=-EILSEQ;break; }
+        uint32_t op;struct ndp_value_view v;
+        if(!ndc_private_at(c,i,&op,&v) || !memchr(v.key,0,128) || !memchr(v.name,0,64)) { e=-EILSEQ;break; }
+        if(op==NDC_SET) {
+            if(v.type==NDP_PRIVATE_KEY || !ndp_value_valid(v.type,v.data,v.bytes)) { e=-EILSEQ;break; }
             unsigned at=0;
-            while(at<b.count && !(b.values[at].type!=NDP_PRIVATE_KEY && private_same(&b.values[at],v))) at++;
-            e=ndp_build_put(&b,at,v->key,v->name,v->type,v->data,v->bytes);
-        } else if(op->op==NDC_DELETE) private_remove(&b,v,0);
-        else if(op->op==NDC_TREE) private_remove(&b,v,1);
-        else if(op->op==NDC_KEY) {
-            if(v->type!=NDP_PRIVATE_KEY || v->name[0] || v->bytes) { e=-EILSEQ;break; }
+            while(at<b.count && !(b.values[at].type!=NDP_PRIVATE_KEY && private_same(&b.values[at],&v))) at++;
+            e=ndp_build_put(&b,at,v.key,v.name,v.type,v.data,v.bytes);
+        } else if(op==NDC_DELETE) private_remove(&b,&v,0);
+        else if(op==NDC_TREE) private_remove(&b,&v,1);
+        else if(op==NDC_KEY) {
+            if(v.type!=NDP_PRIVATE_KEY || v.name[0] || v.bytes) { e=-EILSEQ;break; }
             int found=0;
-            for(unsigned k=0;k<b.count;k++) if(ciuki_ndis_ansi_compare(b.values[k].key,v->key,1)) found=1;
-            if(!found) e=ndp_build_put(&b,b.count,v->key,"",NDP_PRIVATE_KEY,NULL,0);
+            for(unsigned k=0;k<b.count;k++) if(ciuki_ndis_ansi_compare(b.values[k].key,v.key,1)) found=1;
+            if(!found) e=ndp_build_put(&b,b.count,v.key,"",NDP_PRIVATE_KEY,NULL,0);
         } else e=-EILSEQ;
     }
     for(unsigned i=0;!e && i<c->effect_count;i++) {
-        const struct ndp_reg_effect *x=&c->effects[i];
-        if(!ndp_effect_valid(x) || strcmp(x->section,NDC_SECTION) || strcmp(x->inf,base->inf) || x->line!=i+1) { e=-EILSEQ;break; }
-        struct ndp_effect_view v={x->root,x->operation,x->flags,x->line,x->inf,x->section,
-                                  {x->value.key,x->value.name,x->value.type,x->value.bytes,x->value.data}};
+        struct ndp_effect_view v;
+        if(!ndc_effect_at(c,i,&v) || !ndp_effect_view_valid(&v,NDP_VERSION) || strcmp(v.section,NDC_SECTION) ||
+           strcmp(v.inf,base->inf) || v.line!=i+1) { e=-EILSEQ;break; }
         e=ndp_build_effect(&b,&v);
     }
     struct ndp_manifest *m=NULL;
     if(!e) e=ndp_build_finish(&b,base,&m);
-    if(!e) { memcpy(m->capture_seal,c->seal,32);ndp_seal(m);if(!ndp_manifest_valid(m)) e=-EILSEQ; }
+    if(!e) { memcpy(m->capture_seal,dp_capture_seal_of(c),32);ndp_seal(m);if(!ndp_manifest_valid(m)) e=-EILSEQ; }
     if(e==-E2BIG) snprintf(reason,160,"%s",_("The co-installers changed more registry values than a driver package can record."));
     ndp_build_free(&b);
     if(e) { free(m);return e; }
@@ -1380,13 +1493,14 @@ int dp_verify_staged_capture(const struct ndp_manifest *m,ndp_reader read,void *
     if(!reason) return -EINVAL;
     snprintf(reason,160,"%s",_("Staged package does not match its selected INF."));
     if(!m || !read || !ndp_verify(m,&m->device,read,ctx)) return -EILSEQ;
-    /* fx-ndis round 14: a package is staged only in the current format
-     * (installed v1-v7 packages are read, never staged again). */
-    if(m->version!=NDP_VERSION) return -EILSEQ;
+    /* fx-ndis round 14/15 (lead decision 3): a package is staged only in the
+     * current format, a native record (installed v1-v8 packages are read and
+     * converted, never staged again). */
+    if(m->version!=NDP_VERSION || m->origin.version) return -EILSEQ;
     if(strcmp(m->reason,m->enabled?NDP_QUALIFIED:NDP_DISABLED)) return -EINVAL;
     struct dp_plan *parsed=malloc(sizeof(*parsed));if(!parsed) return -ENOMEM;
     struct staged_inf source={m,read,ctx};
-    int e=parse_language(parsed,m->inf,&m->device,2,m->version>=4?m->language:0,fetch_staged_inf,&source,reason);
+    int e=parse_language(parsed,m->inf,&m->device,2,m->language,fetch_staged_inf,&source,reason);
     if(e) goto done;
     struct ndp_manifest *expected=&parsed->manifest;
     if(expected->file_count!=m->file_count) { e=-EILSEQ;goto mismatch; }
@@ -1400,20 +1514,20 @@ int dp_verify_staged_capture(const struct ndp_manifest *m,ndp_reader read,void *
     }
     expected->enabled=m->enabled;
     strcpy(expected->reason,m->reason);
-    memcpy(expected->ownership_hash,m->ownership_hash,32);ndp_seal(expected);
+    memcpy(expected->ownership_hash,m->ownership_hash,32);expected->ownership_bytes=m->ownership_bytes;ndp_seal(expected);
     /* fx-ndis round 13: a package with co-installers is the INF's manifest
      * plus exactly the broker's retained capture (its seal in capture_seal);
      * without a capture, only the INF-only form the run is prepared for. */
     {
         static const uint8_t none[32];
-        int captured=m->version>=7 && memcmp(m->capture_seal,none,32);
-        if(captured!=(capture!=NULL) || (capture && memcmp(capture->seal,m->capture_seal,32))) { e=-EILSEQ;goto mismatch; }
+        int captured=memcmp(m->capture_seal,none,32)!=0;
+        if(captured!=(capture!=NULL) || (capture && memcmp(dp_capture_seal_of(capture),m->capture_seal,32))) { e=-EILSEQ;goto mismatch; }
         if(capture) {
             char why[160];e=dp_capture_apply(expected,DP_MANIFEST_CAPACITY,expected,capture,why);
             if(e) { snprintf(reason,160,"%s",why);goto done; }
         }
     }
-    /* One canonical byte image per v8 manifest, tail included. */
+    /* One canonical byte image per v9 manifest, tail included. */
     if(expected->size!=m->size || memcmp(expected,m,m->size)) { e=-EILSEQ;goto mismatch; }
     reason[0]=0;goto done;
  mismatch:

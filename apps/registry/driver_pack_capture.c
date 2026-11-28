@@ -54,7 +54,7 @@ static void session_drop(struct rb_ndp_capture *s)
 {
     if(!s) return;
     wr_ndp_drop(s->view);wr_ndp_drop(s->reference);
-    if(s->record) { memset(s->record,0,sizeof(*s->record));free(s->record); }
+    if(s->record) { memset(s->record,0,s->record->size);free(s->record); }
     free(s->plan);free(s->base);memset(s,0,sizeof(*s));free(s);
 }
 static int object(struct ndp_reg_object *o,uint32_t root,uint32_t uid,uint32_t kind,const char *key,const char *name)
@@ -65,7 +65,14 @@ static int object(struct ndp_reg_object *o,uint32_t root,uint32_t uid,uint32_t k
     return 0;
 }
 static int same_state(const struct ndp_reg_state *a,const struct ndp_reg_state *b)
-{ return a->present==b->present && a->type==b->type && a->bytes==b->bytes && !memcmp(a->data,b->data,a->bytes); }
+{ return a->present==b->present && a->type==b->type && a->bytes==b->bytes && (!a->bytes || !memcmp(a->data,b->data,a->bytes)); }
+/* fx-ndis round 15: an object's state into a fresh NDP_VALUE_MAX buffer
+ * (freed by the caller, also on error). */
+static int read_now(const struct ndp_reg_io *io,const struct ndp_reg_object *o,struct ndp_reg_state *now,uint8_t **buffer)
+{
+    memset(now,0,sizeof(*now));*buffer=malloc(NDP_VALUE_MAX);
+    return *buffer?io->read(io->ctx,o,now,*buffer):-ENOMEM;
+}
 /* Every ancestor first, as RegCreateKeyEx creates intermediate keys. */
 static int ensure_key(const struct ndp_reg_io *io,uint32_t root,uint32_t uid,const char *key)
 {
@@ -73,22 +80,23 @@ static int ensure_key(const struct ndp_reg_io *io,uint32_t root,uint32_t uid,con
     for(size_t i=1;i<=n;i++) if(key[i]=='\\' || !key[i]) {
         char part[128];memcpy(part,key,i);part[i]=0;
         struct ndp_reg_object o;int e=object(&o,root,uid,NDP_OBJECT_KEY,part,NULL);if(e) return e;
-        struct ndp_reg_state now;e=io->read(io->ctx,&o,&now);if(e) return e;
-        if(now.present) continue;
+        struct ndp_reg_state now;uint8_t *buffer;e=read_now(io,&o,&now,&buffer);
+        if(e || now.present) { free(buffer);if(e) return e;continue; }
         struct ndp_reg_state to={.present=1};memcpy(to.owner,now.owner,32);
-        e=io->compare_exchange(io->ctx,&o,&now,&to);if(e) return e;
+        e=io->compare_exchange(io->ctx,&o,&now,&to);free(buffer);if(e) return e;
     }
     return 0;
 }
 /* Set exactly (a default handler's write), whatever the object held. */
 static int force(const struct ndp_reg_io *io,const struct ndp_reg_object *o,const struct ndp_reg_state *want)
 {
-    struct ndp_reg_state now;int e=io->read(io->ctx,o,&now);if(e) return e;
+    struct ndp_reg_state now;uint8_t *buffer;int e=read_now(io,o,&now,&buffer);if(e) { free(buffer);return e; }
     struct ndp_reg_state to=*want;memcpy(to.owner,now.owner,32);
-    if(same_state(&now,&to)) return 0;
-    if(to.present && (e=ensure_key(io,o->root,o->uid,o->key))) return e;
-    if(o->kind==NDP_OBJECT_KEY && to.present) return 0; /* ensure_key made it */
-    e=io->compare_exchange(io->ctx,o,&now,&to);
+    if(same_state(&now,&to)) { free(buffer);return 0; }
+    if(to.present && (e=ensure_key(io,o->root,o->uid,o->key))) { free(buffer);return e; }
+    if(o->kind==NDP_OBJECT_KEY && to.present) { free(buffer);return 0; } /* ensure_key made it */
+    /* ensure_key changed only keys; this value's state is still now. */
+    e=io->compare_exchange(io->ctx,o,&now,&to);free(buffer);
     /* A key the helper filled stays, as SetupAPI never removes another
      * writer's subkeys. */
     if(e==-ENOTEMPTY && o->kind==NDP_OBJECT_KEY && !to.present) e=0;
@@ -97,8 +105,8 @@ static int force(const struct ndp_reg_io *io,const struct ndp_reg_object *o,cons
 static int put(const struct ndp_reg_io *io,const char *key,const char *name,uint32_t type,const void *data,uint32_t bytes)
 {
     struct ndp_reg_object o;int e=object(&o,NDP_HKLM,0,NDP_OBJECT_VALUE,key,name);if(e) return e;
-    if(bytes>NDP_DATA || !ndp_data_valid(type,data,bytes)) return -E2BIG;
-    struct ndp_reg_state want={.present=1,.type=type,.bytes=bytes};memcpy(want.data,data,bytes);
+    if(bytes>NDP_VALUE_MAX || !ndp_value_valid(type,data,bytes)) return -E2BIG;
+    struct ndp_reg_state want={.present=1,.type=type,.bytes=bytes,.data=data};
     return force(io,&o,&want);
 }
 static int put_string(const struct ndp_reg_io *io,const char *key,const char *name,const char *text)
@@ -109,14 +117,15 @@ static int put_dword(const struct ndp_reg_io *io,const char *key,const char *nam
 static int put_absent(const struct ndp_reg_io *io,const char *key,const char *name,const char *text)
 {
     struct ndp_reg_object o;int e=object(&o,NDP_HKLM,0,NDP_OBJECT_VALUE,key,name);if(e) return e;
-    struct ndp_reg_state now;e=io->read(io->ctx,&o,&now);if(e) return e;
+    struct ndp_reg_state now;uint8_t *buffer;e=read_now(io,&o,&now,&buffer);free(buffer);if(e) return e;
     return now.present?0:put_string(io,key,name,text);
 }
-static uint32_t multi(uint8_t out[NDP_DATA],const char *const *list,unsigned n)
+/* A REG_MULTI_SZ list into out[cap]. */
+static uint32_t multi_into(uint8_t *out,size_t cap,const char *const *list,unsigned n)
 {
     size_t at=0;
     for(unsigned i=0;i<n;i++) {
-        size_t len=strlen(list[i])+1;if(at+len+1>NDP_DATA) return 0;
+        size_t len=strlen(list[i])+1;if(at+len+1>cap) return 0;
         memcpy(out+at,list[i],len);at+=len;
     }
     out[at++]=0;return (uint32_t)at;
@@ -138,7 +147,7 @@ static int pci_ids(const struct ndp_device *d,uint8_t hw[NDP_DATA],uint32_t *hw_
     snprintf(j,64,"PCI\\VEN_%04X",d->vendor);
     snprintf(k,64,"PCI\\CC_020000");snprintf(l,64,"PCI\\CC_0200");
     const char *hwl[]={a,b,c,e},*cpl[]={f,g,h,i,j,k,l};
-    *hw_bytes=multi(hw,hwl,4);*cp_bytes=multi(cp,cpl,7);
+    *hw_bytes=multi_into(hw,NDP_DATA,hwl,4);*cp_bytes=multi_into(cp,NDP_DATA,cpl,7);
     return *hw_bytes && *cp_bytes?0:-E2BIG;
 }
 static void names(struct rb_ndp_capture *s)
@@ -172,18 +181,21 @@ static int synth_device(const struct rb_ndp_capture *s,const struct ndp_reg_io *
 /* DIF_REGISTER_COINSTALLERS' default handler (SetupDiRegisterCoDeviceInstallers):
  * the driver key with CoInstallers32, named by the instance's Driver value. */
 /* The CoInstallers32 entries of the helpers with phase (NDP_HELPER_*). */
-static uint32_t coinstallers_value(const struct ndp_manifest *m,uint32_t phase,uint8_t value[NDP_DATA],unsigned *count)
+/* fx-ndis round 15: every CoInstallers32 entry ("file,entry", at most
+ * 63+1+63 bytes) of NDP_HELPERS helpers fits (no 256-byte value bound). */
+#define COINSTALLERS_BYTES (NDP_HELPERS*128u+2u)
+static uint32_t coinstallers_value(const struct ndp_manifest *m,uint32_t phase,uint8_t value[COINSTALLERS_BYTES],unsigned *count)
 {
     char entry[NDP_HELPERS][136];const char *list[NDP_HELPERS];unsigned n=0;
     for(unsigned i=0;i<m->helper_count;i++) if(ndp_helper_phases(m,i)&phase) {
         snprintf(entry[n],sizeof(entry[n]),"%s,%s",ndp_destination_name(m,m->helpers[i].file),m->helpers[i].entry);list[n]=entry[n];n++;
     }
     *count=n;
-    return n?multi(value,list,n):0;
+    return n?multi_into(value,COINSTALLERS_BYTES,list,n):0;
 }
 static int synth_register(const struct rb_ndp_capture *s,const struct ndp_reg_io *io)
 {
-    const struct ndp_manifest *m=s->base;uint8_t value[NDP_DATA];unsigned count;
+    const struct ndp_manifest *m=s->base;uint8_t value[COINSTALLERS_BYTES];unsigned count;
     /* fx-ndis round 14: the .CoInstallers section's entries only (a plain
      * DDInstall AddReg line writes its own at DIF_INSTALLDEVICE). */
     uint32_t n=coinstallers_value(m,NDP_HELPER_REGISTERED,value,&count);
@@ -209,9 +221,10 @@ static int synth_installed(const struct rb_ndp_capture *s,const struct ndp_reg_i
 static int synth_install(const struct rb_ndp_capture *s,const struct ndp_reg_io *io)
 {
     int e=0;
+    const struct ndp_reg_change *changes=ndp_reg_plan_changes(s->plan);
     for(unsigned i=0;!e && i<s->plan->count;i++) {
-        const struct ndp_reg_change *c=&s->plan->changes[i];
-        e=force(io,&c->object,&c->after);
+        struct ndp_reg_state after=ndp_reg_slot_state(&changes[i].after,ndp_reg_plan_pool(s->plan));
+        e=force(io,&changes[i].object,&after);
     }
     return e?e:synth_installed(s,io,0);
 }
@@ -254,7 +267,7 @@ static int synth_installed(const struct rb_ndp_capture *s,const struct ndp_reg_i
     /* fx-ndis round 14 (lead decision 8): DDInstall's AddReg writes the
      * driver key's CoInstallers32 when it names co-installers itself. */
     if(!e) {
-        uint8_t value[NDP_DATA],registered[NDP_DATA];unsigned count,before;
+        uint8_t value[COINSTALLERS_BYTES],registered[COINSTALLERS_BYTES];unsigned count,before;
         uint32_t n=coinstallers_value(m,NDP_HELPER_INSTALLED,value,&count),r=coinstallers_value(m,NDP_HELPER_REGISTERED,registered,&before);
         if(count && !n) e=-E2BIG;
         else if(count && (removal || n!=r || memcmp(value,registered,n))) e=put(io,DRIVER_KEY,"CoInstallers32",NDP_MULTI_STRING,value,n);
@@ -277,10 +290,10 @@ static int remove_tree(const struct ndp_reg_io *io,const char *key)
             found=1;
         }
         if(!found) return 0;
-        struct ndp_reg_state now,gone={0};
-        if((e=io->read(io->ctx,&deepest,&now))) return e;
-        if(!now.present) return -EIO;
-        if((e=io->compare_exchange(io->ctx,&deepest,&now,&gone))) return e;
+        struct ndp_reg_state now,gone={0};uint8_t *buffer;
+        if((e=read_now(io,&deepest,&now,&buffer))) { free(buffer);return e; }
+        if(!now.present) { free(buffer);return -EIO; }
+        e=io->compare_exchange(io->ctx,&deepest,&now,&gone);free(buffer);if(e) return e;
     }
     return -E2BIG;
 }
@@ -305,7 +318,7 @@ int rb_ndp_capture_build(struct rb_broker *b,unsigned slot,struct rb_ndp_partici
     if(!b || !p || !next || !plan || !out || slot>=RB_LINK_MAX) return -EINVAL;
     if(b->ndp_capture) return -EBUSY;
     if(!b->ndp || !b->ndp->entropy) return -EOPNOTSUPP;
-    if(next->version<7 || !next->helper_count) return -EINVAL;
+    if(next->origin.version || !next->helper_count) return -EINVAL;
     /* A removal reaches the installed CoInstallers32 list (round 14). */
     if(removal) {
         unsigned installed=0;for(unsigned i=0;i<next->helper_count;i++) if(ndp_helper_phases(next,i)&NDP_HELPER_INSTALLED) installed++;
@@ -313,9 +326,9 @@ int rb_ndp_capture_build(struct rb_broker *b,unsigned slot,struct rb_ndp_partici
     }
     struct rb_ndp_capture *s=calloc(1,sizeof(*s));if(!s) return -ENOMEM;
     int e=0;
-    s->base=ndp_manifest_clone(next);s->plan=malloc(sizeof(*s->plan));   /* round 14: the whole (v8) record */
+    s->base=ndp_manifest_clone(next);s->plan=ndp_reg_plan_clone(plan);   /* round 14/15: whole variable-length records */
     if(!s->base || !s->plan) { e=-ENOMEM;goto fail; }
-    *s->plan=*plan;names(s);
+    names(s);
     e=wr_ndp_stage(&p->view,&s->view,&s->view_io);
     if(!e) e=wr_ndp_stage(&p->view,&s->reference,&s->reference_io);
     /* Both copies outlive this request: no pointer into the live tree. */
@@ -418,7 +431,7 @@ reply:
     memcpy(out,&r,sizeof(r));*used=sizeof(r);return 0;
 }
 /* The view's differences from the reference, as capture records. */
-struct emitter { struct rb_ndp_capture *s;struct ndp_capture *r;int error; };
+struct emitter { struct rb_ndp_capture *s;struct dp_capture_builder *r;int error; };
 static int below(const char *key,const char *prefix,const char **rest)
 {
     size_t n=strlen(prefix);
@@ -431,7 +444,7 @@ static int below(const char *key,const char *prefix,const char **rest)
 }
 static int emit(void *ctx,const struct wr_ndp_delta *d)
 {
-    struct emitter *x=ctx;struct rb_ndp_capture *s=x->s;struct ndp_capture *r=x->r;
+    struct emitter *x=ctx;struct rb_ndp_capture *s=x->s;struct dp_capture_builder *r=x->r;
     const char *rest=NULL,*view=NULL;
     if(d->root==NDP_HKLM) {
         if(below(d->key,s->device,&rest)) view="device/";
@@ -442,31 +455,25 @@ static int emit(void *ctx,const struct wr_ndp_delta *d)
     /* A removal keeps only global changes: the device keys and the package's
      * private views go away with it (round 14, lead decision 5). */
     if(view && s->removal) return 0;
+    /* fx-ndis round 15 (lead decision 4): no count or 256-byte bound; a
+     * value is bounded by NDP_VALUE_MAX, the record by NDP_CAPTURE_MAX. */
     if(view) {
-        if(r->private_count==NDP_PARAMS) return -E2BIG;
-        struct ndc_private *p=&r->privates[r->private_count];memset(p,0,sizeof(*p));
-        int n=snprintf(p->value.key,sizeof(p->value.key),"%s%s",view,rest);
-        if(n<0 || (size_t)n>=sizeof(p->value.key)) return -E2BIG;
-        p->op=d->op;
-        if(d->op==NDC_SET || d->op==NDC_DELETE) {
-            strcpy(p->value.name,d->name);
-            if(d->op==NDC_SET) {
-                if(!ndp_data_valid(d->type,d->data,d->bytes)) return -EILSEQ;
-                p->value.type=d->type;p->value.bytes=d->bytes;memcpy(p->value.data,d->data,d->bytes);
-            }
-        } else if(d->op==NDC_KEY) p->value.type=NDP_PRIVATE_KEY;
-        r->private_count++;return 0;
+        char key[128];int n=snprintf(key,sizeof(key),"%s%s",view,rest);
+        if(n<0 || (size_t)n>=sizeof(key)) return -E2BIG;
+        if(d->op==NDC_SET) {
+            if(!ndp_value_valid(d->type,d->data,d->bytes)) return -EILSEQ;
+            return dp_capture_add_private(r,NDC_SET,key,d->name,d->type,d->data,d->bytes);
+        }
+        if(d->op==NDC_DELETE) return dp_capture_add_private(r,NDC_DELETE,key,d->name,0,NULL,0);
+        return dp_capture_add_private(r,d->op,key,"",d->op==NDC_KEY?NDP_PRIVATE_KEY:0,NULL,0);
     }
-    if(r->effect_count==NDP_EFFECTS) return -E2BIG;
-    struct ndp_reg_effect *e=&r->effects[r->effect_count];memset(e,0,sizeof(*e));
-    e->root=d->root;
-    e->operation=d->op==NDC_SET?NDP_REG_SET:d->op==NDC_DELETE?NDP_REG_DELETE:d->op==NDC_KEY?NDP_REG_KEY:NDP_REG_TREE;
-    strcpy(e->value.key,d->key);
-    if(d->op==NDC_SET || d->op==NDC_DELETE) strcpy(e->value.name,d->name);
-    if(d->op==NDC_SET) { e->value.type=d->type;e->value.bytes=d->bytes;memcpy(e->value.data,d->data,d->bytes); }
-    strcpy(e->inf,s->base->inf);strcpy(e->section,NDC_SECTION);e->line=r->effect_count+1;
-    if(!ndp_effect_valid(e)) return -EILSEQ;
-    r->effect_count++;return 0;
+    char name[64]="";
+    if(d->op==NDC_SET || d->op==NDC_DELETE) snprintf(name,sizeof(name),"%s",d->name);
+    struct ndp_effect_view e={d->root,d->op==NDC_SET?NDP_REG_SET:d->op==NDC_DELETE?NDP_REG_DELETE:d->op==NDC_KEY?NDP_REG_KEY:NDP_REG_TREE,
+                              0,r->build.effect_count+1,s->base->inf,NDC_SECTION,
+                              {d->key,name,d->op==NDC_SET?d->type:0,d->op==NDC_SET?d->bytes:0,d->op==NDC_SET?d->data:NULL}};
+    if(!ndp_effect_view_valid(&e,NDP_VERSION)) return -EILSEQ;
+    return dp_capture_add_effect(r,&e);
 }
 int rb_ndp_capture_end(struct rb_broker *b,unsigned slot,uint8_t out[64])
 {
@@ -474,25 +481,23 @@ int rb_ndp_capture_end(struct rb_broker *b,unsigned slot,uint8_t out[64])
     if(!owner(b,slot)) return -ENOENT;
     struct rb_ndp_capture *s=b->ndp_capture;
     if(s->state!=CAPTURE_JOINED || !(s->phases&(s->removal?PHASE_REMOVED:PHASE_INSTALLED))) return -EPROTO;
-    struct ndp_capture *r=calloc(1,sizeof(*r));struct ndp_manifest *check=NULL;
-    int e=r?0:-ENOMEM;
-    if(!e) {
-        memcpy(r->magic,"NDC1",4);r->version=NDC_VERSION;r->size=sizeof(*r);memcpy(r->base_seal,s->base->seal,32);
-        r->reserved=s->removal?NDC_REMOVAL:0;
-        for(unsigned i=0;i<s->dif_count;i++) r->dif[i].code=s->difs[i];
-        r->dif_count=s->dif_count;
-        struct emitter x={s,r,0};
-        e=wr_ndp_batch_diff(s->view,s->reference,emit,&x);
-    }
-    if(!e && !s->removal) { dp_capture_seal(r);char why[160];e=dp_capture_apply_new(&check,s->base,r,why); }
-    if(!e && s->removal) dp_capture_seal(r);   /* its effects were validated as they were emitted */
+    struct dp_capture_builder builder;memset(&builder,0,sizeof(builder));
+    struct ndp_capture *r=NULL;struct ndp_manifest *check=NULL;
+    struct ndc_dif dif[NDC_DIF_MAX];memset(dif,0,sizeof(dif));
+    for(unsigned i=0;i<s->dif_count;i++) dif[i].code=s->difs[i];
+    struct emitter x={s,&builder,0};
+    int e=wr_ndp_batch_diff(s->view,s->reference,emit,&x);
+    if(!e) e=dp_capture_finish(&builder,s->base->seal,s->removal?NDC_REMOVAL:0,dif,s->dif_count,&r);
+    dp_capture_builder_free(&builder);
+    /* A removal's effects were validated as they were emitted. */
+    if(!e && !s->removal) { char why[160];e=dp_capture_apply_new(&check,s->base,r,why); }
     free(check);
-    if(e) { if(r) { memset(r,0,sizeof(*r));free(r); }return e; }
+    if(e) { if(r) { memset(r,0,r->size);free(r); }return e; }
     /* The copies are no longer needed: EXECUTE applies the record. */
     wr_ndp_drop(s->view);wr_ndp_drop(s->reference);s->view=s->reference=NULL;
     s->record=r;s->state=CAPTURE_ENDED;s->helper_slot=RB_LINK_MAX;s->helper=0;
     memset(out,0,64);rb_put32(out,1);rb_put32(out+4,r->effect_count);rb_put32(out+8,r->private_count);
-    rb_put32(out+12,r->dif_count);memcpy(out+32,r->seal,32);return 0;
+    rb_put32(out+12,r->dif_count);memcpy(out+32,dp_capture_seal_of(r),32);return 0;
 }
 const struct ndp_capture *rb_ndp_capture_take(struct rb_broker *b,unsigned slot,const struct ndp_manifest *base)
 {

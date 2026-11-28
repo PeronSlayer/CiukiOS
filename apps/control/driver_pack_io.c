@@ -345,34 +345,12 @@ static int cleanup(const char *dir,const struct ndp_manifest *m)
     if(fault("rmdir") || rmdir(dir)) r=-1;
     return r;
 }
-/* m has room for capacity bytes (fx-ndis round 14: a v8 record is as long
- * as its size word says, at most NDP_MANIFEST_MAX). */
-static int load_record(const char *dir,const char *name,struct ndp_manifest *m,size_t capacity)
-{
-    int fd=source_open(dir,name); if(fd<0) return -errno;
-    size_t at=0,bytes=8; int r=-EINVAL;
-    memset(m,0,sizeof(*m));
-    while(at<bytes) {
-        ssize_t n=read(fd,(uint8_t *)m+at,bytes-at); if(n<=0) goto done; at+=(size_t)n;
-        if(at==8) { bytes=ndp_manifest_bytes(m->version,m->size);if(!bytes || bytes>capacity) goto done; }
-    }
-    uint8_t extra; if(read(fd,&extra,1) || !ndp_manifest_valid(m)) goto done;
-    r=0;
- done: if(close(fd) && !r) r=-errno; return r;
-}
-/* A record allocated at its own length (at least a v7 struct). */
+/* A record allocated at its own length (fx-ndis round 15: v9; a v1-v8
+ * file is converted, ndp_load). */
 static struct ndp_manifest *load_new(const char *dir,const char *name,int *error)
 {
-    uint32_t head[2];int fd=source_open(dir,name);
-    if(fd<0) { *error=-errno;return NULL; }
-    ssize_t n=read(fd,head,sizeof(head));close(fd);
-    size_t bytes=n==(ssize_t)sizeof(head)?ndp_manifest_bytes(head[0],head[1]):0;
-    if(!bytes) { *error=-EINVAL;return NULL; }
-    size_t capacity=bytes<sizeof(struct ndp_manifest)?sizeof(struct ndp_manifest):bytes;
-    struct ndp_manifest *m=malloc(capacity);
-    if(!m) { *error=-ENOMEM;return NULL; }
-    if((*error=load_record(dir,name,m,capacity))) { free(m);return NULL; }
-    return m;
+    struct read_context ctx={dir};
+    return ndp_load_malloc(name,reader,&ctx,error);
 }
 /* The package of dev: its directory and its manifest (malloc'ed, *m). */
 static int device_package(const struct ndp_device *dev,const char *store,char out[DP_PATH],struct ndp_manifest **m,int removed)
@@ -426,9 +404,9 @@ int dp_details(const struct ndp_device *dev,const char *store,struct ndp_manifes
 {
     if(!dev || !out || capacity<sizeof(*out)) return -EINVAL;
     struct ndp_manifest *m;char path[DP_PATH];int r=device_package(dev,store,path,&m,0);
-    size_t bytes=r?0:ndp_manifest_bytes(m->version,m->size);
+    size_t bytes=r?0:m->size;
     if(!r && bytes>capacity) r=-E2BIG;
-    if(!r) { memset(out,0,sizeof(*out));memcpy(out,m,bytes); }
+    if(!r) memcpy(out,m,bytes);
     free(m);return r;
 }
 struct ndp_manifest *dp_installed_manifest(const struct ndp_device *dev,const char *store,int *error)
@@ -464,7 +442,8 @@ int dp_install(const struct dp_plan *plan,const char *root,const char *store,cha
 {
     if(!plan) return -EINVAL;
     const struct ndp_manifest *m=&plan->manifest;
-    if(!ndp_manifest_valid(m) || strcmp(m->reason,m->enabled?NDP_QUALIFIED:NDP_DISABLED) || root_ok(root) || root_ok(store)) { snprintf(reason,160,_("Invalid or unauthorized package plan.")); return -EINVAL; }
+    if(!ndp_manifest_valid(m) || m->version!=NDP_VERSION || m->origin.version ||
+       strcmp(m->reason,m->enabled?NDP_QUALIFIED:NDP_DISABLED) || root_ok(root) || root_ok(store)) { snprintf(reason,160,_("Invalid or unauthorized package plan.")); return -EINVAL; }
     if(!ndp_manifest_local_only(m)) { snprintf(reason,160,_("Global registry effects require the SYSTEM registry transaction participant.")); return -EOPNOTSUPP; }
     /* fx-ndis round 11: INF-named destination files, DelFiles and DelService
      * are applied only by the SYSTEM driver-pack transaction. */
@@ -489,11 +468,8 @@ int dp_install(const struct dp_plan *plan,const char *root,const char *store,cha
     int r=-EIO;
     if(write_file(stage,"transaction.ndp",m,m->size)) goto rollback;
     for(unsigned i=0;i<m->file_count;i++) if(copy_file(root,plan->source[i],stage,&m->files[i])) goto rollback;
-    /* registry.ndp: v1-v7 the in-place records (two physical ranges), v8
-     * the tail's value records and pool (fx-ndis round 14). */
-    size_t head=ndp_registry_head_bytes(m),tail=ndp_registry_bytes(m)-head;
-    if((m->version>7?write_file(stage,"registry.ndp",ndp_registry_tail(m),ndp_registry_bytes(m)):
-        write_file_pair(stage,"registry.ndp",m->parameters,head,m->extra_parameters,tail)) ||
+    /* registry.ndp: the tail's value records and pool (a native v9 record). */
+    if(write_file(stage,"registry.ndp",ndp_registry_tail(m),ndp_registry_bytes(m)) ||
        write_file(stage,"manifest.ndp",m,m->size)) goto rollback;
     struct read_context ctx={stage};
     if(fault("verify") || !ndp_verify(m,&m->device,reader,&ctx)) goto rollback;

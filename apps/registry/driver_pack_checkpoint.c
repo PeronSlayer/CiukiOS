@@ -62,7 +62,8 @@ static int checkpoint_valid(const struct rb_ndp_checkpoint *c)
 {
     if(!c || !c->flags || (c->flags&~(NDS_NEXT|NDS_OLD)) || c->count<1 || c->count>3 ||
        !identity_valid(&c->subject) || !identity_valid(&c->previous) ||
-       !ndp_reg_plan_valid(&c->plan) || c->plan.owned.uid!=c->subject.uid) return -EILSEQ;
+       !c->plan || !ndp_reg_plan_valid(c->plan) || ndp_reg_plan_ledger(c->plan)->uid!=c->subject.uid) return -EILSEQ;
+    const struct ndp_reg_ledger *owned=ndp_reg_plan_ledger(c->plan);
     if(c->previous.uid && (c->previous.volume!=c->subject.volume ||
         memcmp(c->previous.machine_sid,c->subject.machine_sid,sizeof(c->subject.machine_sid)) ||
         (c->previous.uid==c->subject.uid && !profile_equal(&c->subject,&c->previous)))) return -EILSEQ;
@@ -70,12 +71,9 @@ static int checkpoint_valid(const struct rb_ndp_checkpoint *c)
         if(!c->next || !ndp_manifest_valid(c->next) || !all_zero(c->next->ownership_hash,32)) return -EILSEQ;
         /* Validate that every resulting ownership claim is declared by this
          * selection. The real final manifest is bound only by the coordinator. */
-        if(c->next->version==1) { if(c->plan.owned.count) return -EILSEQ; }
-        else {
-            struct ndp_manifest *bound=ndp_manifest_clone(c->next);if(!bound) return -ENOMEM;
-            int e=ndp_reg_bind(bound,&c->plan.owned);free(bound);if(e) return e;
-        }
-    } else if(c->next || c->plan.owned.count) return -EILSEQ;
+        if(ndp_rules(c->next)==1) { if(owned->count) return -EILSEQ; }
+        else { int e=ndp_reg_declared(c->next,owned);if(e) return e; }
+    } else if(c->next || owned->count) return -EILSEQ;
     if(c->flags&NDS_OLD) {
         if(!c->old || !ndp_manifest_valid(c->old)) return -EILSEQ;
         if((c->flags&NDS_NEXT) && memcmp(&c->next->device,&c->old->device,sizeof(c->old->device))) return -EILSEQ;
@@ -90,7 +88,7 @@ static int checkpoint_valid(const struct rb_ndp_checkpoint *c)
     for(unsigned i=0;i<2;i++) if(users[i] && (!i || users[i]!=users[0])) {
         if(c->hives[at].root!=NDP_HKCU || c->hives[at].uid!=users[i]) return -EILSEQ;at++;
     }
-    for(unsigned i=0;i<c->plan.count;i++) if(!object_scoped(c,&c->plan.changes[i].object)) return -EILSEQ;
+    for(unsigned i=0;i<c->plan->count;i++) if(!object_scoped(c,&ndp_reg_plan_changes(c->plan)[i].object)) return -EILSEQ;
     for(unsigned i=0;i<c->count;i++) {
         if(c->hives[i].slot>1) return -EILSEQ;
         int e=wr_ndp_baseline_valid(c->hives[i].image,c->hives[i].bytes,c->hives[i].root==NDP_HKLM?0:1);
@@ -103,19 +101,19 @@ int rb_ndp_checkpoint_encode(const struct rb_ndp_checkpoint *c,uint8_t **out,siz
     if(!out || !bytes) return -EINVAL;*out=NULL;*bytes=0;
     int e=checkpoint_valid(c);if(e) return e;
     size_t next=c->flags&NDS_NEXT?c->next->size:0,old=c->flags&NDS_OLD?c->old->size:0;
-    size_t fixed=NDJ_HEADER+2*NDJ_IDENTITY+next+old+sizeof(c->plan)+c->count*NDJ_HIVE;
+    size_t fixed=NDJ_HEADER+2*NDJ_IDENTITY+next+old+c->plan->size+c->count*NDJ_HIVE;
     size_t total=fixed+NDJ_DIGEST;
     for(unsigned i=0;i<c->count;i++) total+=c->hives[i].bytes;
     if(total>RB_NDP_CHECKPOINT_MAX || total>UINT32_MAX) return -E2BIG;
     uint8_t *p=calloc(1,total);if(!p) return -ENOMEM;
     memcpy(p,"NDJ1",4);rb_put32(p+4,1);rb_put32(p+8,NDJ_HEADER);rb_put32(p+12,(uint32_t)total);
     rb_put32(p+16,c->flags);rb_put32(p+20,c->count);rb_put32(p+24,(uint32_t)next);rb_put32(p+28,(uint32_t)old);
-    rb_put32(p+32,sizeof(c->plan));rb_put32(p+36,NDJ_IDENTITY);rb_put32(p+40,NDJ_HIVE);
+    rb_put32(p+32,c->plan->size);rb_put32(p+36,NDJ_IDENTITY);rb_put32(p+40,NDJ_HIVE);
     identity_put(p+NDJ_HEADER,&c->subject);identity_put(p+NDJ_HEADER+NDJ_IDENTITY,&c->previous);
     size_t at=NDJ_HEADER+2*NDJ_IDENTITY;
     if(next) { memcpy(p+at,c->next,next);at+=next; }
     if(old) { memcpy(p+at,c->old,old);at+=old; }
-    memcpy(p+at,&c->plan,sizeof(c->plan));at+=sizeof(c->plan);
+    memcpy(p+at,c->plan,c->plan->size);at+=c->plan->size;
     size_t body=fixed;
     for(unsigned i=0;i<c->count;i++,at+=NDJ_HIVE) {
         rb_put32(p+at,c->hives[i].root);rb_put32(p+at+4,c->hives[i].uid);rb_put32(p+at+8,c->hives[i].slot);
@@ -128,15 +126,17 @@ int rb_ndp_checkpoint_encode(const struct rb_ndp_checkpoint *c,uint8_t **out,siz
 int rb_ndp_checkpoint_decode(const uint8_t *p,size_t bytes,struct rb_ndp_checkpoint **out)
 {
     if(!out) return -EINVAL;*out=NULL;
+    /* fx-ndis round 15: the plan is a v3 record of its own size (word 32). */
     if(!p || bytes<NDJ_HEADER+2*NDJ_IDENTITY+sizeof(struct ndp_reg_plan)+NDJ_HIVE+NDJ_DIGEST ||
        bytes>RB_NDP_CHECKPOINT_MAX || memcmp(p,"NDJ1",4) || rb_get32(p+4)!=1 || rb_get32(p+8)!=NDJ_HEADER ||
        rb_get32(p+12)!=bytes || !rb_get32(p+16) || (rb_get32(p+16)&~(NDS_NEXT|NDS_OLD)) ||
-       !rb_get32(p+20) || rb_get32(p+20)>3 || rb_get32(p+32)!=sizeof(struct ndp_reg_plan) ||
+       !rb_get32(p+20) || rb_get32(p+20)>3 || rb_get32(p+32)<sizeof(struct ndp_reg_plan)+NDP_REG_LEDGER_EMPTY+32u ||
+       rb_get32(p+32)>NDP_REG_RECORD_MAX || (rb_get32(p+32)&3) ||
        rb_get32(p+36)!=NDJ_IDENTITY || rb_get32(p+40)!=NDJ_HIVE || !all_zero(p+44,20)) return -EILSEQ;
-    uint32_t flags=rb_get32(p+16),count=rb_get32(p+20),next=rb_get32(p+24),old=rb_get32(p+28);
+    uint32_t flags=rb_get32(p+16),count=rb_get32(p+20),next=rb_get32(p+24),old=rb_get32(p+28),plan=rb_get32(p+32);
     if((flags&NDS_NEXT)?!ndp_manifest_extent(next):next!=0) return -EILSEQ;
     if((flags&NDS_OLD)?!ndp_manifest_extent(old):old!=0) return -EILSEQ;
-    size_t fixed=NDJ_HEADER+2*NDJ_IDENTITY+(size_t)next+old+sizeof(struct ndp_reg_plan)+count*NDJ_HIVE;
+    size_t fixed=NDJ_HEADER+2*NDJ_IDENTITY+(size_t)next+old+plan+count*NDJ_HIVE;
     if(fixed>bytes-NDJ_DIGEST) return -EILSEQ;
     for(unsigned i=0;i<2;i++) {
         const uint8_t *id=p+NDJ_HEADER+i*NDJ_IDENTITY;
@@ -157,7 +157,9 @@ int rb_ndp_checkpoint_decode(const uint8_t *p,size_t bytes,struct rb_ndp_checkpo
     /* The counted extent must agree with each embedded manifest header. */
     e=-EILSEQ;
     if((next && c->next->size!=next) || (old && c->old->size!=old)) goto fail;
-    memcpy(&c->plan,p+at,sizeof(c->plan));at+=sizeof(c->plan);
+    c->plan=malloc(plan);if(!c->plan) { e=-ENOMEM;goto fail; }
+    memcpy(c->plan,p+at,plan);at+=plan;
+    if(c->plan->size!=plan) goto fail;
     size_t body=fixed;
     for(unsigned i=0;i<count;i++,at+=NDJ_HIVE) {
         c->hives[i].root=rb_get32(p+at);c->hives[i].uid=rb_get32(p+at+4);c->hives[i].slot=rb_get32(p+at+8);
@@ -213,7 +215,7 @@ static int persist(struct rb_ndp_participant *p,struct rb_ndp_store *store,uint3
 {
     if(!store || !store->call || !(lo|hi) || !c) return -EINVAL;
     int e=rb_ndp_validate(p);if(e) return e;
-    if(memcmp(p->prepared,c->plan.seal,32) || !profile_equal(&p->subject,&c->subject) ||
+    if(!c->plan || memcmp(p->prepared,ndp_reg_plan_seal(c->plan),32) || !profile_equal(&p->subject,&c->subject) ||
        !profile_equal(&p->previous,&c->previous) ||
        c->flags!=((p->next_manifest?NDS_NEXT:0)|(p->old_manifest?NDS_OLD:0)) ||
        (p->next_manifest && memcmp(p->next_seal,c->next->seal,32)) ||
@@ -244,7 +246,7 @@ int rb_ndp_execute(struct rb_ndp_participant *p,struct rb_ndp_store *store,uint3
     const unsigned actions[]={NDS_APPLY,NDS_COMMIT,NDS_FINISH};
     for(unsigned i=0;!e && i<3;i++) {
         e=rb_ndp_validate(p);if(e) break;
-        if(i==1) e=rb_ndp_apply(p,&c->plan,1);
+        if(i==1) e=rb_ndp_apply(p,c->plan,1);
         if(!e) e=rb_ndp_validate(p);
         if(!e) {
             struct nds_request r={.version=1,.size=sizeof(r),.action=actions[i],.token_lo=lo,.token_hi=hi};

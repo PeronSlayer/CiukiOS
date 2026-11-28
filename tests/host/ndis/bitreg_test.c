@@ -88,13 +88,12 @@ static void parser(struct dp_plan *p)
         assert(p->manifest.effect_count==1 && e->operation==NDP_REG_BITS && e->flags==NDP_REG_SETBITS &&
             e->value.type==NDP_BINARY && e->value.bytes==2 && e->value.data[0]==128 && e->value.data[1]==255 &&
             !strcmp(e->inf,"model.inf") && !strcmp(e->section,"Bits") && e->line);seal(&p->manifest);
-        /* A BitReg declaration in the v2/v3 in-place layout is refused. */
-        struct ndp_manifest *old=calloc(1,sizeof(*old));assert(old);
-        *old=p->manifest;old->effects[0]=ndp_test_reg_effect(e);
-        for(unsigned v=2;v<=3;v++) {
-            old->version=v;old->size=v==2?NDP_V2_BYTES:NDP_V3_BYTES;old->language=0;
-            memset((uint8_t *)old+NDP_V4_BYTES,0,sizeof(*old)-NDP_V4_BYTES); /* round 11: v5 records */
-            ndp_seal(old);assert(!ndp_manifest_valid(old));
+        /* A BitReg declaration in a v2/v3 file is refused (and accepted
+         * from v4 on). */
+        struct ndp_manifest_v7 *old=malloc(sizeof(*old));assert(old);
+        for(unsigned v=2;v<=4;v++) {
+            ndp_test_legacy_image(old,&p->manifest,v);
+            assert(old->effect_count==1 && old->effects[0].operation==NDP_REG_BITS && ndp_test_image_valid(old)==(v==4));
         }
         free(old);
         for(unsigned i=0;i<5;i++) {
@@ -108,33 +107,55 @@ static void parser(struct dp_plan *p)
         }
     }
 }
-struct model { struct ndp_reg_object object;struct ndp_reg_state state;unsigned writes;int cut; };
-static int read_state(void *ctx,const struct ndp_reg_object *o,struct ndp_reg_state *s)
+/* fx-ndis round 15: the model keeps the value's bytes inline. */
+struct mstate { uint32_t present,type,bytes;uint8_t owner[32];uint8_t data[NDP_DATA]; };
+struct model { struct ndp_reg_object object;struct mstate state;unsigned writes;int cut; };
+static int same(const struct mstate *a,const struct mstate *b)
+{ return a->present==b->present && a->type==b->type && a->bytes==b->bytes && !memcmp(a->owner,b->owner,32) && !memcmp(a->data,b->data,a->bytes); }
+static int read_state(void *ctx,const struct ndp_reg_object *o,struct ndp_reg_state *s,uint8_t *buffer)
 {
-    struct model *m=ctx;
+    struct model *m=ctx;memset(s,0,sizeof(*s));s->data=buffer;
     if(o->kind==NDP_OBJECT_KEY) {
         assert(o->root==m->object.root && o->uid==m->object.uid && !o->name[0]);
-        memset(s,0,sizeof(*s));s->present=1;return 0;
+        s->present=1;return 0;
     }
-    assert(ndp_reg_object_equal(o,&m->object));*s=m->state;return 0;
+    assert(ndp_reg_object_equal(o,&m->object));
+    s->present=m->state.present;s->type=m->state.type;s->bytes=m->state.bytes;memcpy(s->owner,m->state.owner,32);
+    memcpy(buffer,m->state.data,m->state.bytes);return 0;
 }
 static int exchange(void *ctx,const struct ndp_reg_object *o,const struct ndp_reg_state *before,const struct ndp_reg_state *after)
 {
-    struct model *m=ctx;assert(ndp_reg_object_equal(o,&m->object));if(!ndp_reg_state_equal(before,&m->state)) return -ESTALE;
-    if(m->cut==0) return -EIO;if(m->cut>0) m->cut--;m->state=*after;m->writes++;return 0;
+    struct model *m=ctx;assert(ndp_reg_object_equal(o,&m->object));
+    struct ndp_reg_state now={m->state.present,m->state.type,m->state.bytes,{0},m->state.data};memcpy(now.owner,m->state.owner,32);
+    if(!ndp_reg_state_equal(before,&now)) return -ESTALE;
+    if(m->cut==0) return -EIO;
+    if(m->cut>0) m->cut--;
+    assert(after->bytes<=NDP_DATA);
+    memset(&m->state,0,sizeof(m->state));m->state.present=after->present;m->state.type=after->type;m->state.bytes=after->bytes;
+    memcpy(m->state.owner,after->owner,32);if(after->bytes) memcpy(m->state.data,after->data,after->bytes);
+    m->writes++;return 0;
+}
+/* v3 plans (round 15): *plan replaced by the new one, NULL on refusal. */
+static int prepare(const struct ndp_reg_io *io,const uint8_t who[32],const struct ndp_reg_ledger *old,
+                   const struct ndp_reg_effect *e,unsigned n,struct ndp_reg_plan **plan)
+{
+    struct ndp_reg_ledger *copy=old?ndp_reg_ledger_clone(old):NULL;assert(!old || copy);
+    struct ndp_effect_view v=n?ndp_reg_effect_view(e):(struct ndp_effect_view){0};
+    struct ndp_reg_plan *fresh=NULL;int r=ndp_reg_prepare(io,100,who,copy,&v,n,&fresh);
+    free(copy);free(*plan);*plan=fresh;return r;
 }
 static void mechanism(struct dp_plan *p)
 {
-    struct ndp_reg_plan *plan=malloc(sizeof(*plan)),*undo=malloc(sizeof(*undo));assert(plan && undo);
+    struct ndp_reg_plan *plan=NULL,*undo=NULL;
     const uint8_t owner[32]={1},other[32]={2},zero[32]={0};
     struct model m={.cut=-1};struct ndp_reg_io io={&m,read_state,NULL,exchange};
     const char *roots[]={"HKLM","HKCU","HKCR"};
     for(unsigned root=0;root<3;root++) {
         char line[160];snprintf(line,sizeof(line),"%s,Software\\Model,Bytes,1,0x80,255\n",roots[root]);
         assert(!parse(p,"",line));seal(&p->manifest);struct ndp_reg_effect e=ndp_test_reg_effect(ndp_effect_ref(&p->manifest,0));
-        assert(!ndp_reg_identity(&e,100,&m.object));m.state=(struct ndp_reg_state){.present=1,.type=NDP_BINARY,.bytes=NDP_DATA};
+        struct ndp_effect_view ev=ndp_reg_effect_view(&e);assert(!ndp_reg_identity(&ev,100,&m.object));m.state=(struct mstate){.present=1,.type=NDP_BINARY,.bytes=NDP_DATA};
         for(unsigned i=0;i<NDP_DATA;i++) m.state.data[i]=(uint8_t)(i*17+root);
-        struct ndp_reg_state baseline=m.state;
+        struct mstate baseline=m.state;
         const uint8_t masks[]={0,1,0x80,0xff};
         for(unsigned index=0;index<NDP_DATA;index++) for(unsigned mask=0;mask<4;mask++) for(unsigned set=0;set<2;set++) {
             /* Cover every index; cover all mask classes at the first byte.
@@ -142,17 +163,17 @@ static void mechanism(struct dp_plan *p)
              * product adds no additional addressing/flag behavior. */
             if(index && mask!=1) continue;
             m.state=baseline;m.writes=0;e.flags=set;e.value.data[0]=masks[mask];e.value.data[1]=(uint8_t)index;
-            assert(!ndp_reg_prepare(&io,100,owner,NULL,&e,1,plan) && !m.writes && ndp_reg_state_equal(&m.state,&baseline));
+            assert(!prepare(&io,owner,NULL,&e,1,&plan) && !m.writes && same(&m.state,&baseline));
             assert(!ndp_reg_replay(&io,plan,1));
             unsigned expected=set?(baseline.data[index]|masks[mask]):(baseline.data[index]&~masks[mask]&255);
             assert(m.state.data[index]==expected && m.state.bytes==NDP_DATA);
             for(unsigned j=0;j<NDP_DATA;j++) if(j!=index) assert(m.state.data[j]==baseline.data[j]);
             assert(!memcmp(m.state.owner,expected==baseline.data[index]?zero:owner,32));
-            assert(!ndp_reg_replay(&io,plan,0) && ndp_reg_state_equal(&m.state,&baseline));checks++;
+            assert(!ndp_reg_replay(&io,plan,0) && same(&m.state,&baseline));checks++;
         }
         e.flags=1;e.value.data[0]=0x80;e.value.data[1]=0;m.state=baseline;m.state.data[0]=0;baseline=m.state;
-        assert(!ndp_reg_prepare(&io,100,owner,NULL,&e,1,plan) && plan->owned.count==1);
-        ndp_test_effect_store(&p->manifest,0,&e);ndp_seal(&p->manifest);assert(!ndp_reg_bind(&p->manifest,&plan->owned));
+        assert(!prepare(&io,owner,NULL,&e,1,&plan) && ndp_reg_plan_ledger(plan)->count==1);
+        ndp_test_effect_store(&p->manifest,0,&e);ndp_seal(&p->manifest);assert(!ndp_reg_bind(&p->manifest,ndp_reg_plan_ledger(plan)));
         for(unsigned cut=0;cut<=plan->count;cut++) for(unsigned forward=0;forward<2;forward++) {
             m.state=baseline;m.cut=(int)cut;(void)ndp_reg_replay(&io,plan,1);m.cut=-1;
             assert(!ndp_reg_replay(&io,plan,forward) && !ndp_reg_replay(&io,plan,forward));
@@ -160,19 +181,19 @@ static void mechanism(struct dp_plan *p)
         }
         m.state=baseline;assert(!ndp_reg_replay(&io,plan,1));
         struct ndp_reg_effect update=e;update.value.data[0]=0x40;
-        assert(!ndp_reg_prepare(&io,100,other,&plan->owned,&update,1,undo) && !ndp_reg_replay(&io,undo,1));
+        assert(!prepare(&io,other,ndp_reg_plan_ledger(plan),&update,1,&undo) && !ndp_reg_replay(&io,undo,1));
         assert(m.state.data[0]==0xc0 && !memcmp(m.state.owner,other,32));
-        assert(!ndp_reg_prepare(&io,100,owner,&undo->owned,NULL,0,plan) && !ndp_reg_replay(&io,plan,1));
-        assert(ndp_reg_state_equal(&m.state,&baseline));
-        m.state=(struct ndp_reg_state){0};assert(!ndp_reg_prepare(&io,100,owner,NULL,&e,1,plan) && !plan->owned.count);
+        assert(!prepare(&io,owner,ndp_reg_plan_ledger(undo),NULL,0,&plan) && !ndp_reg_replay(&io,plan,1));
+        assert(same(&m.state,&baseline));
+        m.state=(struct mstate){0};assert(!prepare(&io,owner,NULL,&e,1,&plan) && !ndp_reg_plan_ledger(plan)->count);
         m.state=baseline;m.state.type=NDP_DWORD;m.state.bytes=4;
-        assert(ndp_reg_prepare(&io,100,owner,NULL,&e,1,plan)==-EOPNOTSUPP && !plan->version);
-        m.state=baseline;m.state.bytes=0;assert(ndp_reg_prepare(&io,100,owner,NULL,&e,1,plan)==-ERANGE && !plan->version);
+        assert(prepare(&io,owner,NULL,&e,1,&plan)==-EOPNOTSUPP && !plan);
+        m.state=baseline;m.state.bytes=0;assert(prepare(&io,owner,NULL,&e,1,&plan)==-ERANGE && !plan);
         m.state=baseline;memcpy(m.state.owner,other,32);
-        assert(ndp_reg_prepare(&io,100,owner,NULL,&e,1,plan)==-EBUSY && !plan->version);
+        assert(prepare(&io,owner,NULL,&e,1,&plan)==-EBUSY && !plan);
         /* An intervening foreign write survives rollback/removal; stale
          * roll-forward cannot take its ownership. */
-        m.state=baseline;assert(!ndp_reg_prepare(&io,100,owner,NULL,&e,1,plan));
+        m.state=baseline;assert(!prepare(&io,owner,NULL,&e,1,&plan));
         assert(!ndp_reg_replay(&io,plan,1));m.state.data[0]=7;memcpy(m.state.owner,other,32);
         assert(!ndp_reg_replay(&io,plan,0) && m.state.data[0]==7 && !memcmp(m.state.owner,other,32));
         assert(ndp_reg_replay(&io,plan,1)==-ESTALE);

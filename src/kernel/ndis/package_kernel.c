@@ -56,6 +56,16 @@ static int match_device(const struct ndp_device *d,const struct pci_func *p)
     }
     return 1;
 }
+/* ndp_load allocations: the admission check's request buffers and the
+ * installed host's MM_NET records (released with the record's size). */
+static void *request_alloc(void *ctx,size_t bytes)
+{ (void)ctx;void *p=bytes<=UINT32_MAX?desktop_buffer_alloc((uint32_t)bytes,MM_IO_REQUEST):0;if(p) memset(p,0,bytes);return p; }
+static void request_release(void *ctx,void *p,size_t bytes) { (void)ctx;desktop_buffer_free(p,(uint32_t)bytes,MM_IO_REQUEST); }
+static void *net_alloc(void *ctx,size_t bytes)
+{ (void)ctx;void *p=bytes<=UINT32_MAX?desktop_buffer_alloc((uint32_t)bytes,MM_NET):0;if(p) memset(p,0,bytes);return p; }
+static void net_release(void *ctx,void *p,size_t bytes) { (void)ctx;desktop_buffer_free(p,(uint32_t)bytes,MM_NET); }
+static const struct ndp_allocator request_allocator={0,request_alloc,request_release};
+static const struct ndp_allocator net_allocator={0,net_alloc,net_release};
 int ndis_package_admit(const char *path,const uint8_t hash[32],const struct pci_func *p,const uint8_t qualified_seal[32])
 {
     const char *prefix=NDP_ROOT "/";
@@ -71,7 +81,7 @@ int ndis_package_admit(const char *path,const uint8_t hash[32],const struct pci_
        (name_bytes>=7 && !strncmp(name+name_bytes-7,".remove",8))) return 0;
     struct storage *storage=storage_get();
     if(!storage || !storage->ready || storage->stopped) return 0;
-    struct package_reader *r=desktop_buffer_alloc(sizeof(*r),MM_IO_REQUEST); struct ndp_manifest *m=0;size_t record=0;
+    struct package_reader *r=desktop_buffer_alloc(sizeof(*r),MM_IO_REQUEST); struct ndp_manifest *m=0;
     if(!r) return 0;
     int ok=0; memset(r,0,sizeof(*r));
     if(vfs_table_init(&storage->vfs,&r->table,2)) goto done;
@@ -80,14 +90,10 @@ int ndis_package_admit(const char *path,const uint8_t hash[32],const struct pci_
     if(!folder_path(r->directory,sizeof(r->directory),"C:",FOLDER_ID_DRIVERS,name)) goto close;
     uint8_t removed;size_t removed_bytes=0;
     if(!read_package(r,"remove.ndp",0,&removed,1,&removed_bytes)) goto close;
-    /* fx-ndis round 14: a record of its own length (NDP v8). */
-    record=ndp_read_size("manifest.ndp",read_package,r);
-    if(!record) goto close;
-    if(record<sizeof(*m)) record=sizeof(*m);
-    m=desktop_buffer_alloc((uint32_t)record,MM_IO_REQUEST);
-    if(!m || !ndp_read_manifest_into(m,record,"manifest.ndp",read_package,r)) goto close;
-    if(!ndp_manifest_valid(m) ||
-       !m->enabled || strncmp(m->package,name,sizeof(m->package)) || strncmp(m->files[m->binary].name,slash+1,64) || memcmp(m->files[m->binary].hash,hash,32) ||
+    /* fx-ndis round 14/15: a v9 record of its own length (older files
+     * converted, ndp_load). */
+    if(ndp_load("manifest.ndp",read_package,r,&request_allocator,&m)) goto close;
+    if(!m->enabled || strncmp(m->package,name,sizeof(m->package)) || strncmp(m->files[m->binary].name,slash+1,64) || memcmp(m->files[m->binary].hash,hash,32) ||
        (qualified_seal && memcmp(m->seal,qualified_seal,32))) goto close;
     /* Global declarations become installed authority only with the broker's
      * bound ledger. ndp_verify checks its exact bytes/hash below; a pending
@@ -103,23 +109,15 @@ int ndis_package_admit(const char *path,const uint8_t hash[32],const struct pci_
     }
     if(present && ndp_verify(m,&m->device,read_package,r) && catalog_idle(r,false)) ok=1;
  close: vfs_table_destroy(&r->table);
- done: if(m) desktop_buffer_free(m,(uint32_t)record,MM_IO_REQUEST); desktop_buffer_free(r,sizeof(*r),MM_IO_REQUEST); return ok;
+ done: if(m) desktop_buffer_free(m,m->size,MM_IO_REQUEST); desktop_buffer_free(r,sizeof(*r),MM_IO_REQUEST); return ok;
 }
-static size_t record_bytes(const struct ndp_manifest *m)
-{ size_t n=ndp_manifest_bytes(m->version,m->size);return n<sizeof(*m)?sizeof(*m):n; }
 void ndis_package_release(struct ndp_manifest *m)
-{ if(m) desktop_buffer_free(m,(uint32_t)record_bytes(m),MM_NET); }
+{ if(m) desktop_buffer_free(m,m->size,MM_NET); }
 /* One installed manifest read into a fresh MM_NET record (NULL on any refusal). */
 static struct ndp_manifest *package_load(struct package_reader *r)
 {
-    size_t bytes=ndp_read_size("manifest.ndp",read_package,r);
-    if(!bytes) return 0;
-    if(bytes<sizeof(struct ndp_manifest)) bytes=sizeof(struct ndp_manifest);
-    struct ndp_manifest *m=desktop_buffer_alloc((uint32_t)bytes,MM_NET);
-    if(!m) return 0;
-    memset(m,0,sizeof(*m));
-    if(ndp_read_manifest_into(m,bytes,"manifest.ndp",read_package,r) && record_bytes(m)==bytes) return m;
-    desktop_buffer_free(m,(uint32_t)bytes,MM_NET);return 0;
+    struct ndp_manifest *m=0;
+    return ndp_load("manifest.ndp",read_package,r,&net_allocator,&m)?0:m;
 }
 int ndis_package_find(const struct pci_func *p,struct ndp_manifest **out,char path[240])
 {

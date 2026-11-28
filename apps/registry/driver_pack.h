@@ -55,9 +55,10 @@ struct rb_ndp_package {
  * must retain verified immutable SYSTEM store snapshots. next NULL removes old;
  * old NULL installs fresh. The old ownership ledger is read from that snapshot,
  * never accepted as a caller's authority. No live effect is applied here. */
+/* fx-ndis round 15: *plan is the malloc'ed v3 plan (NULL on refusal). */
 int rb_ndp_prepare(struct rb_ndp_participant *,const struct rb_ndp_package *next,
                    const struct rb_ndp_package *old,const uint8_t owner[32],
-                   struct ndp_reg_plan *,char reason[160]);
+                   struct ndp_reg_plan **plan,char reason[160]);
 /* BEGIN must already contain the verified plan. Allocates only detached
  * staging before rb_registry_step. Flush errors retain the changed live
  * hive for retry and forbid the outer COMMIT. */
@@ -71,7 +72,8 @@ struct rb_ndp_checkpoint {
     /* fx-ndis round 14: malloc'ed records of their own size (NDP v8 is
      * variable-length), NULL when the flag is clear; freed by drop. */
     struct ndp_manifest *next,*old;
-    struct ndp_reg_plan plan;
+    /* fx-ndis round 15: the malloc'ed v3 plan record (freed by drop). */
+    struct ndp_reg_plan *plan;
     unsigned count;
     struct { uint32_t root,uid;unsigned slot;uint8_t *image;size_t bytes; } hives[3];
 };
@@ -83,7 +85,7 @@ void rb_ndp_checkpoint_drop(struct rb_ndp_checkpoint *);
  * to disk. Decode accepts exact lengths only, validates all nested records,
  * complete baseline CRGs, participant set and the outer SHA-256. These are
  * SYSTEM-store inputs, never an uploaded replay capability. */
-#define RB_NDP_CHECKPOINT_MAX (3u*(W32R_TEXT+40u)+2u*NDP_MANIFEST_MAX+sizeof(struct ndp_reg_plan)+1024u)
+#define RB_NDP_CHECKPOINT_MAX (3u*(W32R_TEXT+40u)+2u*NDP_MANIFEST_MAX+NDP_REG_RECORD_MAX+1024u)
 _Static_assert(RB_NDP_CHECKPOINT_MAX==NDS_CHECKPOINT_MAX,"shared checkpoint bound");
 int rb_ndp_checkpoint_encode(const struct rb_ndp_checkpoint *,uint8_t **,size_t *);
 int rb_ndp_checkpoint_decode(const uint8_t *,size_t,struct rb_ndp_checkpoint **);

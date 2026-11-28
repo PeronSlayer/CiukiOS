@@ -12,7 +12,12 @@ static bool defer_start,fail_initialize,attempt_marker;
 #include "tests/host/ndis/census_imports.h"
 static struct ndis_miniport mp;
 static struct ndis_services ns;
-static struct ndp_manifest configuration;
+/* fx-ndis round 15: the cases edit a v1-v7 style in-place configuration;
+ * config_sync gives the services its v9 record (values in the tail) before
+ * each service call. */
+static struct ndp_manifest_v7 configuration;
+static struct ndp_manifest *config_record;
+#define CONFIG ((const struct ndp_manifest *)(const void *)&configuration)
 static struct ndis_channel channel;
 static struct ndis_channel_shared shared;
 static struct { uint32_t token,fn,args[6],value;bool ready,live; } cq[32];
@@ -25,8 +30,25 @@ static unsigned device_refusals;
 static char refused_driver[32];
 static void mp_refuse(void *ctx,const char *driver) { (void)ctx;device_refusals++;snprintf(refused_driver,sizeof(refused_driver),"%s",driver); }
 enum { ENTRY=0,INIT=16,HALT=32,QUERY=48,SET=64,RESET=80,SEND=96,RETURN=112,HANG=128,TRANSFER=144,ISR=160,DPC=176,PNP=192,SHUTDOWN=208,SYNC=224 };
+static void config_sync(void)
+{
+    if(!ns.parameters || (ns.parameters!=CONFIG && ns.parameters!=config_record)) return;
+    unsigned n=configuration.parameter_count<NDP_PARAMS?configuration.parameter_count:NDP_PARAMS;size_t pool=0;
+    for(unsigned i=0;i<n;i++) pool+=ndp_pad4(ndp_parameter_at(&configuration,i)->bytes);
+    size_t total=sizeof(struct ndp_manifest)+n*sizeof(struct ndp_value)+pool;
+    free(config_record);config_record=calloc(1,total);assert(config_record);
+    config_record->version=NDP_VERSION;config_record->size=(uint32_t)total;config_record->parameter_count=n;
+    config_record->tail.value_pool=(uint32_t)pool;
+    struct ndp_value *values=(struct ndp_value *)NDP_TAIL_MUT(config_record);uint8_t *data=(uint8_t *)(values+n);uint32_t at=0;
+    for(unsigned i=0;i<n;i++) {
+        const struct ndp_parameter *p=ndp_parameter_at(&configuration,i);
+        memcpy(values[i].key,p->key,128);memcpy(values[i].name,p->name,64);values[i].type=p->type;values[i].bytes=p->bytes;
+        values[i].offset=at;memcpy(data+at,p->data,p->bytes);at+=ndp_pad4(p->bytes);
+    }
+    ns.parameters=config_record;
+}
 static uint32_t svc(unsigned op,const uint32_t *a,unsigned count)
-{ memcpy(memory+0xe000,a,count*4);return ndis_service(&ns,op,0x20e000); }
+{ config_sync();memcpy(memory+0xe000,a,count*4);return ndis_service(&ns,op,0x20e000); }
 static int mp_queue(void *ctx,enum ndis_host_kind kind,uint32_t fn,unsigned argc,const uint32_t *args,uint32_t *token)
 {
     (void)ctx;assert(argc<=6);unsigned i=0;while(i<32 && cq[i].live) i++;assert(i<32);
@@ -248,7 +270,7 @@ static void configuration_values(void)
     mp_setup(false);uint32_t buf=ndis_nt_pool(&r,0,256,1);assert(buf);
     unsigned baseline=live_allocations();uint32_t open[3]={buf,buf+4,mp.config},handle;
     assert(!svc(NDIS_OP_NdisOpenConfiguration,open,3) && rd(0,buf+4,&handle,4) && handle);
-    memset(&configuration,0,sizeof(configuration));configuration.version=7;configuration.parameter_count=1;ns.parameters=&configuration;
+    memset(&configuration,0,sizeof(configuration));configuration.version=7;configuration.parameter_count=1;ns.parameters=CONFIG;
     struct ndp_parameter *p=&configuration.parameters[0];strcpy(p->key,"adapter/");strcpy(p->name,"v\351");
     const uint16_t keyword[2]={'V',0xc9};struct ndis_nt_string name={4,4,buf+24};
     assert(wr(0,buf+16,&name,8) && wr(0,name.buffer,keyword,sizeof(keyword)));
@@ -329,7 +351,7 @@ static uint32_t config_read(uint32_t buf,uint32_t handle,const char *text,uint32
 }
 static void configuration_subkeys(void)
 {
-    mp_setup(false);memset(&configuration,0,sizeof(configuration));configuration.version=7;ns.parameters=&configuration;
+    mp_setup(false);memset(&configuration,0,sizeof(configuration));configuration.version=7;ns.parameters=CONFIG;
     const char *keys[]={"adapter/Caf\351\\Child","adapter/CAF\311\\Child","adapter/Caf\351Sibling",
                         "adapter/Empty","service/Caf\351\\Only","eventlog/Hidden","adapter/",
                         "adapter/Caf\351\\Child","adapter/"};
@@ -447,7 +469,7 @@ static void configuration_network_address(void)
     const char *texts[]={"000000000000","010203040506","02-11-22-33-44-55","12","1234","","---","0","zz","00ff0","\200"};
     const unsigned lengths[]={6,6,6,1,2,0,0,0,0,0,0};
     for(unsigned test=0;test<sizeof(texts)/sizeof(texts[0])+4;test++) {
-        mp_setup(false);memset(&configuration,0,sizeof(configuration));configuration.version=7;ns.parameters=&configuration;
+        mp_setup(false);memset(&configuration,0,sizeof(configuration));configuration.version=7;ns.parameters=CONFIG;
         configuration.parameter_count=1;struct ndp_parameter *p=&configuration.parameters[0];
         strcpy(p->key,"adapter/");strcpy(p->name,"NetworkAddress");p->type=NDP_STRING;
         unsigned length=0;
@@ -471,7 +493,7 @@ static void configuration_network_address(void)
         } else assert(!memcmp(outputs,sentinels,8) && live_allocations()==baseline+1 && ndis_host_live(&h));
         assert(!svc(NDIS_OP_NdisCloseConfiguration,&root,1) && live_allocations()==baseline && ndis_nt_free(&r,buf));
     }
-    mp_setup(false);memset(&configuration,0,sizeof(configuration));configuration.version=7;ns.parameters=&configuration;configuration.parameter_count=1;
+    mp_setup(false);memset(&configuration,0,sizeof(configuration));configuration.version=7;ns.parameters=CONFIG;configuration.parameter_count=1;
     struct ndp_parameter *p=&configuration.parameters[0];strcpy(p->key,"adapter/");strcpy(p->name,"NetworkAddress");
     p->type=NDP_STRING;p->bytes=13;strcpy((char *)p->data,"000000000000");
     uint32_t buf=ndis_nt_pool(&r,0,32,1);assert(buf);unsigned baseline=live_allocations();
@@ -485,7 +507,7 @@ static void configuration_network_address(void)
 static void configuration_faults(void)
 {
     for(unsigned test=0;test<11;test++) {
-        mp_setup(false);memset(&configuration,0,sizeof(configuration));configuration.version=7;ns.parameters=&configuration;
+        mp_setup(false);memset(&configuration,0,sizeof(configuration));configuration.version=7;ns.parameters=CONFIG;
         configuration.parameter_count=1;strcpy(configuration.parameters[0].key,"adapter/Empty");
         configuration.parameters[0].type=NDP_PRIVATE_KEY;
         uint32_t buf=ndis_nt_pool(&r,0,512,1);assert(buf);uint32_t root=config_root(buf);
@@ -873,5 +895,6 @@ int main(void)
     assert(ndis_channel_send(&channel,frame,60,&token)==1);tick();
     ndis_mp_fault(&mp,"injected-fault");assert(h.state==NDIS_HOST_QUARANTINED && completed==2 && !channel.live);
     ndis_mp_fault(&mp,"duplicate-fault");assert(completed==2);
+    free(config_record);
     puts("PASS synthetic NDIS initialize/attributes/IRQ, serialized/deserialized TX/RX, OIDs, reset, halt, TransferData and fault teardown");fflush(stdout);return 0;
 }

@@ -1,5 +1,5 @@
-/* fx-ndis round 14 (NDP v8): test access to a manifest's values and
- * effects of any version through the package views. Each call returns a
+/* fx-ndis round 14/15 (NDP v8/v9): test access to a manifest's values and
+ * effects through the package views. Each call returns a
  * pointer to one of 16 rotating view slots (valid for the next 15 calls);
  * NULL past the end. Tests only (not thread-safe).
  * SPDX-License-Identifier: GPL-2.0-only */
@@ -18,20 +18,19 @@ static inline const struct ndp_effect_view *ndp_effect_ref(const struct ndp_mani
     struct ndp_effect_view *v=&slot[next++%16];
     return ndp_effect_at(m,i,v)?v:0;
 }
-/* v8 tail records in place, for tamper tests (NULL for v1-v7). */
+/* Tail records in place, for tamper tests. */
 static inline struct ndp_value *ndp_test_value_record(struct ndp_manifest *m,unsigned i)
 {
-    if(m->version<8 || i>=m->parameter_count) return 0;
-    return (struct ndp_value *)(NDP_TAIL_MUT(m)+sizeof(struct ndp_tail))+i;
+    if(i>=m->parameter_count) return 0;
+    return (struct ndp_value *)NDP_TAIL_MUT(m)+i;
 }
 static inline struct ndp_effect *ndp_test_effect_record(struct ndp_manifest *m,unsigned i)
 {
-    if(m->version<8 || i>=m->effect_count) return 0;
-    const struct ndp_tail *t=(const struct ndp_tail *)NDP_TAIL(m);
-    uint8_t *effects=NDP_TAIL_MUT(m)+sizeof(*t)+(size_t)m->parameter_count*sizeof(struct ndp_value)+t->value_pool;
+    if(i>=m->effect_count) return 0;
+    uint8_t *effects=NDP_TAIL_MUT(m)+(size_t)m->parameter_count*sizeof(struct ndp_value)+m->tail.value_pool;
     return (struct ndp_effect *)effects+i;
 }
-/* The data bytes of a v8 tail record (its pool slot). */
+/* The data bytes of a tail record (its pool slot). */
 static inline uint8_t *ndp_test_effect_data(struct ndp_manifest *m,unsigned i)
 {
     struct ndp_effect *e=ndp_test_effect_record(m,i);
@@ -68,35 +67,61 @@ static inline void ndp_test_effect_store(struct ndp_manifest *m,unsigned i,const
     e->value.type=x->value.type;
     for(unsigned k=0;k<e->value.bytes && k<x->value.bytes;k++) data[k]=x->value.data[k];
 }
-/* A v1-v7 in-place record (into a v7-sized struct) of a manifest of any
- * version: the header, values and effects copied into the in-place arrays
- * (at most their legacy bounds, data within NDP_DATA). Unsealed. */
-static inline void ndp_test_legacy(struct ndp_manifest *out,const struct ndp_manifest *m,uint32_t version)
+/* fx-ndis round 15: a v1-v7 manifest.ndp image (the v7 layout, zero past
+ * the version's length) of a v9 record: its fixed fields, values and
+ * effects (at most the legacy bounds, data within NDP_DATA), sealed as that
+ * version sealed it. Fields the version did not have are dropped. */
+static inline void ndp_test_legacy_image(struct ndp_manifest_v7 *out,const struct ndp_manifest *m,uint32_t version)
 {
-    struct ndp_manifest header=*m;   /* v7 struct: m's fixed fields */
-    unsigned values=m->parameter_count,effects=m->effect_count;
-    for(unsigned i=0;i<sizeof(header.parameters);i++) ((uint8_t *)header.parameters)[i]=0;
-    for(unsigned i=0;i<sizeof(header.extra_parameters);i++) ((uint8_t *)header.extra_parameters)[i]=0;
-    for(unsigned i=0;i<sizeof(header.effects);i++) ((uint8_t *)header.effects)[i]=0;
-    header.version=version;header.size=version==1?NDP_V1_BYTES:version==2?NDP_V2_BYTES:version==3?NDP_V3_BYTES:
+    for(unsigned i=0;i<sizeof(*out);i++) ((uint8_t *)out)[i]=0;
+    out->version=version;out->size=version==1?NDP_V1_BYTES:version==2?NDP_V2_BYTES:version==3?NDP_V3_BYTES:
                    version==4?NDP_V4_BYTES:version==5?NDP_V5_BYTES:version==6?NDP_V6_BYTES:NDP_V7_BYTES;
+    out->enabled=m->enabled;out->file_count=m->file_count;out->binary=m->binary;out->device=m->device;
+#define NDP_TEST_COPY(f) for(unsigned k=0;k<sizeof(out->f);k++) ((uint8_t *)&out->f)[k]=((const uint8_t *)&m->f)[k]
+    NDP_TEST_COPY(package);NDP_TEST_COPY(inf);NDP_TEST_COPY(models);NDP_TEST_COPY(install);NDP_TEST_COPY(services);
+    NDP_TEST_COPY(service);NDP_TEST_COPY(hardware_id);NDP_TEST_COPY(name);NDP_TEST_COPY(provider);
+    NDP_TEST_COPY(driver_version);NDP_TEST_COPY(reason);NDP_TEST_COPY(files);NDP_TEST_COPY(ownership_hash);
+    NDP_TEST_COPY(destinations);NDP_TEST_COPY(deletes);NDP_TEST_COPY(service_deletes);NDP_TEST_COPY(destination_names);
+    NDP_TEST_COPY(helpers);NDP_TEST_COPY(capture_seal);
+#undef NDP_TEST_COPY
+    out->language=m->language;out->delete_count=m->delete_count;out->service_delete_count=m->service_delete_count;
+    out->helper_count=m->helper_count;
+    unsigned values=m->parameter_count,effects=m->effect_count;
     if(values>ndp_parameter_limit(version)) values=ndp_parameter_limit(version);
     if(effects>NDP_EFFECTS) effects=NDP_EFFECTS;
-    header.parameter_count=values;header.effect_count=effects;
+    out->parameter_count=values;out->effect_count=effects;
     for(unsigned i=0;i<values;i++) {
-        struct ndp_value_view v;struct ndp_parameter *p=ndp_parameter_mut(&header,i);
+        struct ndp_value_view v;struct ndp_parameter *p=ndp_parameter_mut(out,i);
         if(!ndp_value_at(m,i,&v)) break;
         for(unsigned k=0;k<sizeof(p->key) && v.key[k];k++) p->key[k]=v.key[k];
         for(unsigned k=0;k<sizeof(p->name) && v.name[k];k++) p->name[k]=v.name[k];
         p->type=v.type;p->bytes=v.bytes<=NDP_DATA?v.bytes:NDP_DATA;
         for(unsigned k=0;k<p->bytes;k++) p->data[k]=v.data[k];
     }
-    for(unsigned i=0;i<effects;i++) { const struct ndp_effect_view *e=ndp_effect_ref(m,i);if(e) header.effects[i]=ndp_test_reg_effect(e); }
-    *out=header;
+    for(unsigned i=0;i<effects;i++) { const struct ndp_effect_view *e=ndp_effect_ref(m,i);if(e) out->effects[i]=ndp_test_reg_effect(e); }
+    for(size_t k=out->size;k<sizeof(*out);k++) ((uint8_t *)out)[k]=0;
+    ndp_legacy_seal(out,out->size);
 }
 #if __STDC_HOSTED__
 #include <stdlib.h>
-/* The same v8 manifest without its last declared effect, in place (m has
+/* The v9 record a reader makes of that image (ndp_upgrade): malloc'ed,
+ * NULL when the image is refused. */
+static inline struct ndp_manifest *ndp_test_legacy(const struct ndp_manifest *m,uint32_t version)
+{
+    struct ndp_manifest_v7 *image=malloc(sizeof(*image));struct ndp_manifest *out=NULL;
+    if(!image) return NULL;
+    ndp_test_legacy_image(image,m,version);
+    size_t bytes=ndp_upgrade_bytes(image,image->size,sizeof(*image));
+    if(bytes && (out=malloc(bytes)) && !ndp_upgrade(image,image->size,sizeof(*image),out,bytes)) { free(out);out=NULL; }
+    free(image);return out;
+}
+/* Whether a reader accepts the v1-v7 file image (it converts). */
+static inline int ndp_test_image_valid(const struct ndp_manifest_v7 *image)
+{
+    size_t n=ndp_upgrade_bytes(image,image->size,sizeof(*image));struct ndp_manifest *m=n?malloc(n):NULL;
+    int ok=m && ndp_upgrade(image,image->size,sizeof(*image),m,n);free(m);return ok;
+}
+/* The same v9 manifest without its last declared effect, in place (m has
  * room for capacity bytes). */
 static inline int ndp_test_drop_effect(struct ndp_manifest *m,size_t capacity)
 {

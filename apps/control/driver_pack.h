@@ -2,7 +2,10 @@
 #ifndef CIUKI_DRIVER_PACK_H
 #define CIUKI_DRIVER_PACK_H
 #include "../../src/kernel/ndis/package.h"
-#define DP_INF_LIMIT (512u*1024)
+/* fx-ndis round 15: SetupAPI documents no INF size limit; Broadcom's
+ * UTF-16 bcmwl5.inf is 1,208,610 bytes (22,615 entries). This bound only
+ * keeps one INF's in-memory text (twice its size) within installer memory. */
+#define DP_INF_LIMIT (16u*1024u*1024u)
 #define DP_PATH 256u
 struct dp_plan {
     char source[NDP_FILES][192];
@@ -10,15 +13,15 @@ struct dp_plan {
      * any public ABI. Preview freezes the chosen source before staging. */
     char cabinet[NDP_FILES][192];
     uint32_t cabinet_only[NDP_FILES],source_size[NDP_FILES];
-    /* fx-ndis round 14 (NDP v8): the manifest is one contiguous record of
-     * manifest.size bytes, its variable tail continuing into tail_room, so
-     * &plan->manifest is the whole record (sealed, uploaded and written as
-     * it is). Keep these two members last and in this order. */
+    /* fx-ndis round 14/15 (NDP v9): the manifest is one contiguous record
+     * of manifest.size bytes, its variable tail continuing into tail_room,
+     * so &plan->manifest is the whole record (sealed, uploaded and written
+     * as it is). Keep these two members last and in this order. */
     struct ndp_manifest manifest;
-    uint8_t tail_room[NDP_MANIFEST_MAX-NDP_V7_BYTES];
+    uint8_t tail_room[NDP_MANIFEST_MAX-sizeof(struct ndp_manifest)];
 };
 #define DP_MANIFEST_CAPACITY ((size_t)NDP_MANIFEST_MAX)
-_Static_assert(offsetof(struct dp_plan,tail_room)==offsetof(struct dp_plan,manifest)+NDP_V7_BYTES,"plan manifest record is contiguous");
+_Static_assert(offsetof(struct dp_plan,tail_room)==offsetof(struct dp_plan,manifest)+sizeof(struct ndp_manifest),"plan manifest record is contiguous");
 /* Fetch relative INF bytes from the selected directory. Caller frees output. */
 typedef int (*dp_fetch)(void *,const char *,uint8_t **,size_t *);
 int dp_parse(struct dp_plan *,const char *inf,const struct ndp_device *,unsigned nt_minor,dp_fetch,void *,char reason[160]);
@@ -41,8 +44,20 @@ int dp_verify_staged(const struct ndp_manifest *,ndp_reader,void *,char reason[1
 struct ndp_capture;
 int dp_verify_staged_capture(const struct ndp_manifest *,ndp_reader,void *,const struct ndp_capture *,char reason[160]);
 /* The capture's seal over its bytes, and its application to the INF-only
- * manifest it ran for (out may alias base; nothing written on refusal). */
+ * manifest it ran for (out may alias base; nothing written on refusal).
+ * fx-ndis round 15: v2 records are variable length; the seal is their last
+ * 32 bytes (dp_capture_seal_of). */
 void dp_capture_seal(struct ndp_capture *);
+const uint8_t *dp_capture_seal_of(const struct ndp_capture *);
+/* A capture record built from net changes (malloc'ed, sealed). */
+struct dp_capture_builder { struct ndp_build build; uint32_t *ops; unsigned ops_cap; };
+int dp_capture_add_private(struct dp_capture_builder *,uint32_t op,const char *key,const char *name,uint32_t type,
+                           const uint8_t *data,uint32_t bytes);
+int dp_capture_add_effect(struct dp_capture_builder *,const struct ndp_effect_view *);
+void dp_capture_builder_free(struct dp_capture_builder *);
+struct ndc_dif;
+int dp_capture_finish(const struct dp_capture_builder *,const uint8_t base_seal[32],uint32_t reserved,
+                      const struct ndc_dif *,unsigned dif_count,struct ndp_capture **out);
 /* The device instance ID of the PCI function as co-installers see it
  * ("PCI\\VEN_v&DEV_d&SUBSYS_s&REV_r\\3&hash&0&devfn"), at most 95 bytes. */
 void dp_instance_id(const struct ndp_device *,char out[96]);

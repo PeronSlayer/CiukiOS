@@ -88,6 +88,18 @@ static void service_stop(void)
     card.native.netif=&netif;card.native.host.state=NDIS_HOST_LIVE;card.activation.state=NDIS_ACT_READY;unproved=true;
     assert(ndis_installed_service_stop(&card.pci)==-5 && faults==2);unproved=false;card.native.netif=NULL;
 }
+/* card.package rebuilt as a v9 record with `copies` adapter values (the
+ * first named name, the others Value1..), all of one type and data. */
+static void with_value(const char *name,uint32_t type,const uint8_t *data,uint32_t bytes,unsigned copies)
+{
+    struct ndp_build b={0};char n[64];
+    for(unsigned i=0;i<copies;i++) {
+        if(i) snprintf(n,sizeof(n),"Value%u",i);else snprintf(n,sizeof(n),"%s",name);
+        assert(!ndp_build_put(&b,b.count,"adapter/",n,type,data,bytes));
+    }
+    struct ndp_manifest *m=NULL;assert(!ndp_build_finish(&b,card.package,&m));ndp_build_free(&b);
+    free(card.package);card.package=m;
+}
 static void names(void)
 {
     strcpy(card.package->name,"Synthetic INF adapter");card.native.nt.ops.write=write_name;
@@ -100,46 +112,45 @@ static void names(void)
     fail_write=true;assert(!instance_name(&card) && writes==2 && freed==2);fail_write=false;
     strcpy(card.package->name,"INF \200\223\350 adapter");
     assert(instance_name(&card) && pe_u16(memory+8+8)==0x20ac && pe_u16(memory+8+10)==0x201c && pe_u16(memory+8+12)==0xe8);
-    /* fx-ndis round 14: the NT form of a stored value, measured and
-     * produced in pieces (ndis_config_measure/ndis_config_piece). */
-    card.package->parameter_count=1;
-    struct ndp_parameter *p=ndp_parameter_mut(card.package,0);uint8_t out[600];uint32_t type,bytes;
-    strcpy(p->key,"adapter/");strcpy(p->name,"Value\200");strcpy((char *)p->data,"\200\223\350");p->type=NDP_STRING;p->bytes=4;
+    /* fx-ndis round 14/15: the NT form of a stored value, measured and
+     * produced in pieces (ndis_config_measure/ndis_config_piece), on v9
+     * records rebuilt with each value (with_value). */
+    uint8_t out[600],data[256];uint32_t type,bytes;
     struct ndp_value_view v;
 #define VIEW() assert(ndp_value_at(card.package,0,&v))
+    strcpy((char *)data,"\200\223\350");with_value("Value\200",NDP_STRING,data,4,1);
     VIEW();assert(parameters(&card) && card.native.ndis.parameters==card.package && ndis_config_measure(&v,&type,&bytes));
     assert(type==2 && bytes==6 && ndis_config_piece(&v,0,out,6) && pe_u16(out)==0x20ac && pe_u16(out+2)==0x201c && pe_u16(out+4)==0xe8);
     assert(ndis_config_piece(&v,2,out,2) && pe_u16(out)==0x201c && !ndis_config_piece(&v,1,out,2) && !ndis_config_piece(&v,4,out,4));
     static const uint8_t multi[]={0xe9,0,0xff,0,0};
-    p->type=NDP_MULTI_STRING;p->bytes=sizeof(multi);memcpy(p->data,multi,sizeof(multi));
+    with_value("Value\200",NDP_MULTI_STRING,multi,sizeof(multi),1);
     VIEW();assert(parameters(&card) && ndis_config_measure(&v,&type,&bytes) && type==3 && bytes==10 && ndis_config_piece(&v,0,out,10));
     const uint16_t expected[]={0xe9,0,0xff,0,0};
     assert(!memcmp(out,expected,sizeof(expected)));
-    /* Every accepted 256-byte ACP value fits as counted UTF-16. */
+    /* Every 256-byte ACP value fits as counted UTF-16. */
     for(unsigned n=127;n<=256;n++) {
-        memset(p->data,'x',n);p->bytes=n;p->data[n-1]=p->data[n-2]=0;
+        memset(data,'x',n);data[n-1]=data[n-2]=0;with_value("Value\200",NDP_MULTI_STRING,data,n,1);
         VIEW();assert(parameters(&card));
         assert(ndis_config_measure(&v,&type,&bytes) && bytes==n*2 && ndis_config_piece(&v,0,out,bytes) && out[0]=='x' && !out[1]);
     }
-    p->type=NDP_BINARY;p->bytes=0;
+    with_value("Value\200",NDP_BINARY,data,0,1);
     VIEW();assert(parameters(&card) && ndis_config_measure(&v,&type,&bytes) && type==4 && !bytes);
-    p->type=NDP_EXPAND_STRING;p->bytes=1;p->data[0]=0;
+    data[0]=0;with_value("Value\200",NDP_EXPAND_STRING,data,1,1);
     VIEW();assert(parameters(&card) && !ndis_config_measure(&v,&type,&bytes));
-    p->type=NDP_NONE;p->bytes=0;
+    with_value("Value\200",NDP_NONE,data,0,1);
     VIEW();assert(parameters(&card) && !ndis_config_measure(&v,&type,&bytes));
     const uint32_t metadata[]={NDP_DWORD_BIG_ENDIAN,NDP_QWORD,8,9,10,0x38,65535};
+    memset(data,0,sizeof(data));
     for(unsigned i=0;i<sizeof(metadata)/sizeof(metadata[0]);i++) {
-        p->type=metadata[i];p->bytes=p->type==NDP_DWORD_BIG_ENDIAN?4:p->type==NDP_QWORD?8:0;
+        with_value("Value\200",metadata[i],data,metadata[i]==NDP_DWORD_BIG_ENDIAN?4:metadata[i]==NDP_QWORD?8:0,1);
         VIEW();assert(parameters(&card) && !ndis_config_measure(&v,&type,&bytes));
     }
 #undef VIEW
-    /* Bind all declared values without a duplicate 32-value runtime cache. */
-    p->type=NDP_BINARY;p->bytes=0;card.package->parameter_count=NDP_PARAMS;
-    for(unsigned i=1;i<NDP_PARAMS;i++) {
-        *ndp_parameter_mut(card.package,i)=*p;snprintf(ndp_parameter_mut(card.package,i)->name,64,"Value%u",i);
-    }
-    assert(parameters(&card) && card.native.ndis.parameters==card.package);
-    card.package->parameter_count=NDP_PARAMS+1;assert(!parameters(&card));card.package->parameter_count=1;
+    /* Bind all declared values without a duplicate 32-value runtime cache
+     * (v9: no fixed count). */
+    with_value("Value\200",NDP_BINARY,data,0,600);
+    assert(card.package->parameter_count==600 && parameters(&card) && card.native.ndis.parameters==card.package);
+    card.package->parameter_count++;assert(!parameters(&card));card.package->parameter_count--;
     /* v8: a 4,096-character string and a 40,000-character one (longer than
      * a UNICODE_STRING: no NDIS form, the adapter still starts). */
     {
@@ -195,10 +206,11 @@ static void controls(void)
 }
 int main(void)
 {
-    /* fx-ndis round 14: the host's package is a record of its own length;
-     * these cases use a v7 in-place one (and build a v8 record above). */
-    static struct ndp_manifest package;package.version=7;package.size=NDP_V7_BYTES;card.package=&package;
-    names();persistence();devices();controls();service_stop();
+    /* fx-ndis round 14/15: the host's package is a v9 record of its own
+     * length (with_value rebuilds it). */
+    card.package=calloc(1,sizeof(*card.package));assert(card.package);
+    card.package->version=NDP_VERSION;card.package->size=sizeof(*card.package);
+    names();persistence();devices();controls();service_stop();free(card.package);
     puts("PASS installed NDIS: INF friendly name, durable fault retry, skipped Device Manager state, update ownership, completed Disable/Enable and timeout, "
          "service stop (netif, halt, initializing, busy, halt timeout, unproved idle)");
 }

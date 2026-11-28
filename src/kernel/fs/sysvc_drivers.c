@@ -36,7 +36,7 @@
 #endif
 _Static_assert(NDP_MANIFEST_MAX == CIUKI_DRIVER_PACK_MANIFEST_BYTES, "driver pack manifest ABI");
 _Static_assert(NDP_FILES == CIUKI_DRIVER_PACK_FILES, "driver pack file bound");
-_Static_assert(NDS_CHECKPOINT_MAX==3u*(4u*1024u*1024u+40u)+2u*NDP_MANIFEST_MAX+sizeof(struct ndp_reg_plan)+1024u,
+_Static_assert(NDS_CHECKPOINT_MAX==3u*(4u*1024u*1024u+40u)+2u*NDP_MANIFEST_MAX+NDP_REG_RECORD_MAX+1024u,
                "private checkpoint extent bound");
 #define COPY_BYTES 4096u
 #define PACK_JOURNAL "_ndp.transaction"
@@ -231,27 +231,59 @@ static int checkpoint_hash(struct store *st,uint32_t bytes,uint8_t digest[32])
     int closed=sysvc_error(vfs_close(&st->t,fd));if(!e) e=closed;
     if(!e) sha256_final(&hash,digest);return e;
 }
-/* One whole record: a valid manifest image (manifest, remove, transaction). */
+/* One whole record: a valid manifest image (manifest, remove, transaction).
+ * fx-ndis round 15: a v1-v8 file is converted to its v9 record
+ * (ndp_upgrade) through a scratch copy of the file. */
 static int read_record(struct store *st, const char *directory, const char *name, struct pack_record *r)
 {
     int e = entry_path(st, directory, name, st->path);
     int fd = e ? e : vfs_open(&st->t, st->path, VFS_READ, VFS_DENY_WRITE, 0);
     if (fd < 0) return fd == -FS_ENOTDIR ? -ENOENT : sysvc_error(fd);
     struct fat_entry entry; uint64_t position; size_t at = 0;
+    uint32_t head[2] = { 0, 0 };
     e = sysvc_error(vfs_handle_stat(&st->t, fd, &entry, &position));
-    if (!e && !ndp_manifest_extent(entry.size)) e = -EINVAL;
-    if (!e) e = record_reserve(r, entry.size);
-    struct ndp_manifest *m = r->m;
-    if (m) memset(m, 0, sizeof(*m));
+    if (!e && (entry.size < sizeof(head) || entry.size > NDP_MANIFEST_MAX)) e = -EINVAL;
+    while (!e && at < sizeof(head)) {
+        size_t got = 0;
+        e = sysvc_error(vfs_read(&st->t, fd, (uint8_t *)head + at, sizeof(head) - at, &got));
+        if (!e && !got) e = -EIO;
+        at += got;
+    }
+    if (!e && ndp_file_bytes(head[0], head[1]) != entry.size) e = -EINVAL;
+    bool legacy = head[0] != NDP_VERSION;
+    size_t cap = !legacy || entry.size >= NDP_V7_BYTES ? entry.size : NDP_V7_BYTES;
+    uint8_t *raw = 0;
+    if (!e && legacy) { raw = fs_contig_alloc(cap); if (!raw) e = -ENOMEM; }
+    if (!e && !legacy) e = record_reserve(r, entry.size);
+    if (!e) {
+        if (!legacy) raw = (uint8_t *)r->m;
+        memset(raw, 0, cap); memcpy(raw, head, sizeof(head));
+    }
     while (!e && at < entry.size) {
         size_t got = 0;
-        e = sysvc_error(vfs_read(&st->t, fd, (uint8_t *)m + at, entry.size - at, &got));
+        e = sysvc_error(vfs_read(&st->t, fd, raw + at, entry.size - at, &got));
         if (!e && !got) e = -EIO;
         at += got;
     }
     int closed = sysvc_error(vfs_close(&st->t, fd));
     if (!e) e = closed;
-    return e ? e : entry.size == m->size && ndp_manifest_valid(m) ? 0 : -EINVAL;
+    if (!e && !legacy) {
+        /* A package's own file is the record (zero origin); the journal's
+         * old.ndp is the previous package's in-memory record, which is a
+         * converted one when that package was installed by an older
+         * version. */
+        struct ndp_manifest *m = r->m;
+        static const uint8_t none[sizeof(m->origin)];
+        bool converted_allowed = directory && equal(directory, PACK_JOURNAL) && equal(name, "old.ndp");
+        return entry.size == m->size && (converted_allowed || !memcmp(&m->origin, none, sizeof(none))) &&
+               ndp_manifest_valid(m) ? 0 : -EINVAL;
+    }
+    size_t total = e ? 0 : ndp_upgrade_bytes(raw, entry.size, cap);
+    if (!e && !total) e = -EINVAL;
+    if (!e) e = record_reserve(r, total);
+    if (!e && !ndp_upgrade(raw, entry.size, cap, r->m, r->cap)) e = -EINVAL;
+    if (raw) fs_contig_free(raw, cap);
+    return e;
 }
 static int write_new_pair(struct store *st, const char *directory, const char *name, const void *data, size_t bytes,
                           const void *tail,size_t extra)
@@ -377,24 +409,35 @@ static int checkpoint_read(struct store *,const char *,uint32_t,void *,size_t);
 static uint32_t checkpoint_u32(const uint8_t *);
 /* Derive, never upload, the final inventory. BEGIN binds the exact checkpoint
  * and original selection. Only the trusted REGISTRY writer can create v3. */
+/* fx-ndis round 15 (lead decision 4): the plan is a v3 record of its own
+ * size (checkpoint word 32) and its ledger is the v3 record at the plan's
+ * ledger offset, of its own size; released with ledger_release. */
+static void ledger_release(struct ndp_reg_ledger *l) { if (l) fs_contig_free(l, l->size); }
 static int journal_bound(struct store *st,struct ndp_manifest *m,struct ndp_reg_ledger **out)
 {
     *out=0;
-    if(m->version==1) return m->effect_count?-EILSEQ:0;
+    if(ndp_rules(m)==1) return m->effect_count?-EILSEQ:0;
     uint8_t h[64]={0},uid[4]={0};
     int e=checkpoint_read(st,"checkpoint.ndp",0,h,sizeof(h));
     if(!e) e=checkpoint_read(st,"checkpoint.ndp",64,uid,sizeof(uid));
-    uint32_t next=checkpoint_u32(h+24),old=checkpoint_u32(h+28);
-    uint64_t offset=424ull+next+old+offsetof(struct ndp_reg_plan,owned);
-    if(!e && (memcmp(h,"NDJ1",4) || checkpoint_u32(h+4)!=1 || checkpoint_u32(h+8)!=64 ||
-       next!=m->size || checkpoint_u32(h+32)!=sizeof(struct ndp_reg_plan) ||
-       offset+sizeof(struct ndp_reg_ledger)>st->begin.checkpoint_bytes)) e=-EILSEQ;
-    struct ndp_reg_ledger *l=e?0:fs_contig_alloc(sizeof(*l));
+    uint32_t next=checkpoint_u32(h+24),old=checkpoint_u32(h+28),plan_bytes=checkpoint_u32(h+32);
+    uint64_t plan_at=424ull+next+old;
+    if(!e && (memcmp(h,"NDJ1",4) || checkpoint_u32(h+4)!=1 || checkpoint_u32(h+8)!=64 || next!=m->size ||
+       plan_bytes<sizeof(struct ndp_reg_plan)+NDP_REG_LEDGER_EMPTY+32u || plan_bytes>NDP_REG_RECORD_MAX ||
+       plan_at+plan_bytes>st->begin.checkpoint_bytes)) e=-EILSEQ;
+    struct ndp_reg_plan head;memset(&head,0,sizeof(head));
+    if(!e) e=checkpoint_read(st,"checkpoint.ndp",(uint32_t)plan_at,&head,sizeof(head));
+    if(!e && (head.size!=plan_bytes || head.ledger<sizeof(head) || head.ledger>plan_bytes-32u-NDP_REG_LEDGER_EMPTY)) e=-EILSEQ;
+    uint8_t lh[8]={0};
+    if(!e) e=checkpoint_read(st,"checkpoint.ndp",(uint32_t)(plan_at+head.ledger),lh,sizeof(lh));
+    uint32_t bytes=checkpoint_u32(lh+4);
+    if(!e && (bytes<NDP_REG_LEDGER_EMPTY || bytes>plan_bytes-32u-head.ledger)) e=-EILSEQ;
+    struct ndp_reg_ledger *l=e?0:fs_contig_alloc(bytes);
     if(!e && !l) e=-ENOMEM;
-    if(!e) e=checkpoint_read(st,"checkpoint.ndp",(uint32_t)offset,l,sizeof(*l));
-    if(!e && (!ndp_reg_ledger_valid(l) || l->uid!=checkpoint_u32(uid))) e=-EILSEQ;
+    if(!e) e=checkpoint_read(st,"checkpoint.ndp",(uint32_t)(plan_at+head.ledger),l,bytes);
+    if(!e && (l->size!=bytes || !ndp_reg_ledger_valid(l) || l->uid!=checkpoint_u32(uid))) e=-EILSEQ;
     if(!e) e=ndp_reg_bind(m,l);
-    if(e) fs_contig_free(l,sizeof(*l));else *out=l;
+    if(e) { if(l) fs_contig_free(l,bytes); } else *out=l;
     return e;
 }
 /* Rollback may encounter either side of the manifest switch. The checkpoint
@@ -468,7 +511,7 @@ static int journal_recover(struct store *st)
     }
     if(b->version==3 && !b->removing) {
         struct ndp_reg_ledger *ledger=0;e=journal_bound(st,st->scratch.m,&ledger);
-        fs_contig_free(ledger,sizeof(*ledger));if(e) return e;
+        ledger_release(ledger);if(e) return e;
     }
     /* fx-ndis round 11: destination files first (their undo needs only the
      * journal's before-images), then the package namespace. */
@@ -1664,16 +1707,19 @@ static bool source_valid(const char *s)
     while (n < CIUKI_DRIVER_PACK_SOURCE_BYTES && s[n]) n++;
     return n < CIUKI_DRIVER_PACK_SOURCE_BYTES && ndp_relative(s);
 }
+/* fx-ndis round 15 (lead decision 3): a new installation is a native record
+ * of the current format; installed records of older versions stay readable
+ * (converted by read_record), never installed again. */
+static bool pack_current(const struct ndp_manifest *m)
+{ return m->version == NDP_VERSION && !m->origin.version; }
 static int stage_build(struct store *st, const struct sysvc_pack_ops *ops, const struct ndp_manifest *m,
                        const char (*sources)[192])
 {
     int e = write_new(st, st->stage, "transaction.ndp", m, m->size);
     for (unsigned i = 0; !e && i < m->file_count; i++) e = copy_in(st, ops, sources[i], &m->files[i]);
-    /* registry.ndp: v1-v7 the in-place records, v8 the tail's value records
-     * and pool (fx-ndis round 14). */
-    size_t head=ndp_registry_head_bytes(m),tail=ndp_registry_bytes(m)-head;
-    if (!e) e = m->version>7?write_new(st, st->stage, "registry.ndp",ndp_registry_tail(m),ndp_registry_bytes(m)):
-                             write_new_pair(st, st->stage, "registry.ndp",m->parameters,head,m->extra_parameters,tail);
+    /* registry.ndp: the tail's value records and pool (a new package is a
+     * native v9 record, pack_current). */
+    if (!e) e = write_new(st, st->stage, "registry.ndp",ndp_registry_tail(m),ndp_registry_bytes(m));
     if (!e) e = write_new(st, st->stage, "manifest.ndp", m, m->size);
     if (!e) e = verify_directory(st, st->stage, m);
     return e ? e : pack_barrier(st, "stage-verified");
@@ -1706,7 +1752,7 @@ int sysvc_pack_install(struct security_subject *s, const struct sysvc_pack_ops *
     reason_set(reason, "");
     if (!sysvc_admin(s)) { reason_set(reason, "You must be an administrator to install driver packages."); return -EPERM; }
     if (!ops || !ops->open || !ops->present || !ops->busy || !ops->qualified || !m || !sources ||
-        !ndp_manifest_valid(m) || equal(m->package, PACK_JOURNAL) || equal(m->package, PACK_LOCK) ||
+        !ndp_manifest_valid(m) || !pack_current(m) || equal(m->package, PACK_JOURNAL) || equal(m->package, PACK_LOCK) ||
         strncmp(m->reason, m->enabled ? NDP_QUALIFIED : NDP_DISABLED, sizeof(m->reason))) {
         reason_set(reason, "Invalid or unauthorized package plan."); return -EINVAL;
     }
@@ -1963,11 +2009,11 @@ static int frozen_open(struct pack_snapshot *p,unsigned which,const char *direct
     int e=sysvc_table(&f->table,0,&drive);if(e) return e;f->initialized=true;
     if(drive!=p->store->drive) return -ESTALE;
     f->volume=f->table.vfs->volumes[drive];memcpy(f->directory,directory,strlen(directory)+1);
-    e=frozen_add(p,which,directory,"manifest.ndp",m->size);
-    if(!e) e=frozen_add(p,which,directory,"registry.ndp",(uint32_t)ndp_registry_bytes(m));
+    e=frozen_add(p,which,directory,"manifest.ndp",ndp_disk_manifest_bytes(m));
+    if(!e) e=frozen_add(p,which,directory,"registry.ndp",(uint32_t)ndp_disk_registry_bytes(m));
     for(unsigned i=0;!e && i<m->file_count;i++) e=frozen_add(p,which,directory,m->files[i].name,m->files[i].bytes);
     uint8_t zero[32]={0};
-    if(!e && memcmp(m->ownership_hash,zero,32)) e=frozen_add(p,which,directory,"ownership.ndp",sizeof(struct ndp_reg_ledger));
+    if(!e && memcmp(m->ownership_hash,zero,32)) e=frozen_add(p,which,directory,"ownership.ndp",m->ownership_bytes);
     return e?e:verify_directory(p->store,directory,m);
 }
 static int snapshot_match(struct security_subject *service,struct security_subject *initiator,const struct nds_request *r)
@@ -2010,7 +2056,7 @@ int sysvc_pack_snapshot_open(struct security_subject *service,struct security_su
     if(ops->present(ops->ctx,d)!=1 || ops->busy(ops->ctx,d)!=0) { e=-EBUSY;goto fail; }
     if(m) {
         uint8_t zero[32]={0};
-        if(equal(m->package,PACK_JOURNAL) || equal(m->package,PACK_LOCK) || memcmp(m->ownership_hash,zero,32) ||
+        if(!pack_current(m) || equal(m->package,PACK_JOURNAL) || equal(m->package,PACK_LOCK) || memcmp(m->ownership_hash,zero,32) ||
            strncmp(m->reason,m->enabled?NDP_QUALIFIED:NDP_DISABLED,sizeof(m->reason))) { e=-EINVAL;goto fail; }
         for(unsigned i=0;i<m->file_count;i++) if(!source_valid(sources[i])) { e=-EINVAL;goto fail; }
     }
@@ -2106,11 +2152,15 @@ static int checkpoint_selection(struct pack_snapshot *p)
     struct store *st=p->store;uint8_t h[64],digest[32],saved[32];
     int e=checkpoint_read(st,"checkpoint.tmp",0,h,sizeof(h));if(e) return e;
     uint32_t next=p->flags&NDS_NEXT?p->next.m->size:0,old=p->flags&NDS_OLD?st->previous.m->size:0;
-    uint32_t count=checkpoint_u32(h+20),bytes=p->checkpoint_bytes;
-    if(bytes<64u+360u+next+old+308860u+64u+40u+32u ||
+    uint32_t count=checkpoint_u32(h+20),bytes=p->checkpoint_bytes,plan=checkpoint_u32(h+32);
+    /* fx-ndis round 15 (lead decision 4): the plan is a v3 record of its own
+     * size (word 32), between the smallest one (header, empty ledger, seal)
+     * and NDP_REG_RECORD_MAX; the broker validates its contents. */
+    if(plan<sizeof(struct ndp_reg_plan)+NDP_REG_LEDGER_EMPTY+32u || plan>NDP_REG_RECORD_MAX || (plan&3) ||
+       (uint64_t)bytes<64ull+360u+next+old+plan+64u+40u+32u ||
        memcmp(h,"NDJ1",4) || checkpoint_u32(h+4)!=1 || checkpoint_u32(h+8)!=64 ||
        checkpoint_u32(h+12)!=bytes || checkpoint_u32(h+16)!=p->flags || !count || count>3 ||
-       checkpoint_u32(h+24)!=next || checkpoint_u32(h+28)!=old || checkpoint_u32(h+32)!=308860 ||
+       checkpoint_u32(h+24)!=next || checkpoint_u32(h+28)!=old ||
        checkpoint_u32(h+36)!=180 || checkpoint_u32(h+40)!=64) return -EILSEQ;
     for(unsigned i=44;i<64;i++) if(h[i]) return -EILSEQ;
     e=checkpoint_read(st,"checkpoint.tmp",64,h,4);if(e) return e;
@@ -2273,7 +2323,7 @@ int sysvc_pack_live(struct security_subject *service,struct security_subject *in
         struct ndp_reg_ledger *ledger=0;
         if(!e && (p->flags&NDS_NEXT)) {
             e=record_set(&st->scratch,p->next.m);if(!e) e=journal_bound(st,st->scratch.m,&ledger);
-            if(!e && ledger) e=write_new(st,st->stage,"ownership.ndp",ledger,sizeof(*ledger));
+            if(!e && ledger) e=write_new(st,st->stage,"ownership.ndp",ledger,ledger->size);
             if(!e && ledger) e=write_new(st,PACK_JOURNAL,"bound.ndp",st->scratch.m,st->scratch.m->size);
             if(!e && ledger) e=pack_barrier(st,"ownership-prepared");
             if(!e && ledger) e=remove_entry(st,st->stage,"manifest.ndp");
@@ -2285,7 +2335,7 @@ int sysvc_pack_live(struct security_subject *service,struct security_subject *in
             if(!e && ledger) e=pack_barrier(st,"ownership-published");
             if(!e) e=verify_directory(st,st->stage,st->scratch.m);
         }
-        fs_contig_free(ledger,sizeof(*ledger));
+        ledger_release(ledger);
         if(!e) e=snapshot_match(service,initiator,r);
         if(!e && !sysvc_admin(initiator)) e=-EPERM;
         if(!e) e=live_eligible(p,ops);
@@ -2302,7 +2352,7 @@ int sysvc_pack_live(struct security_subject *service,struct security_subject *in
     } else if(!e && r->action==NDS_COMMIT) {
         if(p->flags&NDS_NEXT) {
             e=record_set(&st->scratch,p->next.m);struct ndp_reg_ledger *ledger=0;
-            e=journal_bound(st,st->scratch.m,&ledger);fs_contig_free(ledger,sizeof(*ledger));
+            e=journal_bound(st,st->scratch.m,&ledger);ledger_release(ledger);
             if(!e) e=record_matches(st,p->next.m->package,st->scratch.m->seal);
             if(!e) e=verify_directory(st,p->next.m->package,st->scratch.m);
         }
