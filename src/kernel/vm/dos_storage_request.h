@@ -35,14 +35,18 @@ static inline int dos_storage_close_status(struct vfs_table *t,int fd)
  * SFT", CLOSE.ASM Free_SFT/CloseFinish; FreeDOS dosfns.c DosClose). Retry is
  * kept only for a condition that a later attempt can still change; a
  * device-class failure on a shared physical volume whose device holds a
- * recorded write error (the cache keeps it until the volume is remounted)
- * cannot, so that close retires its handle and reports the error. */
+ * sticky error (a failure with no hard-error record, kept until the volume is
+ * remounted) or has abandoned a sector after its write fault cannot, so that
+ * close retires its handle and reports the error. */
 static inline bool dos_storage_close_final(struct vfs_table *t,int fd,int e)
 {
     if (!fs_error_device(e) || dos_storage_private_close(t,fd)) return false;
     struct cache_completion state;
     int q=vfs_completion(t,fd,&state);
-    return q==-FS_EIO || (!q && state.error);
+    /* fx-dosclose round 2: a device that survived its write fault has
+     * abandoned the sector after its last attempt (state.fault): Retry
+     * cannot bring it back either. */
+    return q==-FS_EIO || (!q && (state.error || state.fault));
 }
 static inline uint64_t dos_storage_now(void *arg) {
     struct dos_storage_scope *s=arg;

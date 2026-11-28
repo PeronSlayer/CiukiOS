@@ -111,6 +111,131 @@ static int remember(struct block_cache *c, struct blkdev *d, int e) {
     if (s && e && !s->error) s->error=e;
     return e;
 }
+/* fx-dosclose round 2: write faults as Windows 98 (docs/design/fat-metadata-
+ * write-behind.md "Write faults after round 2"). A disk read/write error met
+ * during normal Windows 98 operation sets a flag that runs real-mode ScanDisk
+ * with a surface scan at the next start (Windows 98 Resource Kit ch. 10,
+ * wrkc10_1.htm, paraphrased; the flag is FAT[1] HrdErrBitMask,
+ * wrkc10_6.htm "Hard Sector Error", Microsoft FAT specification); the volume
+ * keeps working. MS-DOS likewise reports a failed buffer write and then
+ * leaves the buffer "free (lost)" (MS-DOS 4.0 BUF.ASM). A device whose file
+ * system registered its mark therefore keeps no sticky error for an I/O
+ * failure of a write or flush: the debt stays and is retried, the mark is
+ * made durable before anything past the failure is written, and a sector
+ * that still fails on its CACHE_WRITE_ATTEMPTS-th write is abandoned. Write
+ * protection, quarantine, media change and a failed mark stay sticky. */
+static bool fault_recoverable(struct cache_device *s, struct blkdev *d, int e, uint32_t epoch, uint32_t generation) {
+    return s && s->recoverable && !s->error && e==-FS_EIO && current(s,d,epoch,generation);
+}
+/* A recorded fault is the lazy writer's to retry, never a producer's error. */
+static int fault_absorb(const struct cache_device *s, int e) {
+    return e && fs_error_device(e) && s && !s->error && s->recoverable ? 0 : e;
+}
+static void fault_patch(const struct cache_fault_mark *m, uint8_t *sector) {
+    uint8_t *p=sector+m->offset; uint32_t x=0;
+    for (unsigned i=0;i<m->bytes;i++) x|=(uint32_t)p[i]<<(8*i);
+    x&=~m->clear;
+    for (unsigned i=0;i<m->bytes;i++) p[i]=(uint8_t)(x>>(8*i));
+}
+static void fault_patch_cached(struct cache_block *b, const struct cache_fault_mark *m) {
+    fault_patch(m,b->data);
+    if (!b->phased) return;
+    struct cache_block *p=b->phase;
+    for (unsigned i=CACHE_RETIRE;i<CACHE_HINT && p;i++,p=p->hash_next) fault_patch(m,p->data);
+}
+static struct cache_fill *filling(struct block_cache *, struct blkdev *, uint64_t);
+static struct cache_block *find(struct block_cache *, struct blkdev *, uint64_t);
+static void clean(struct block_cache *, struct cache_block *);
+static void schedule_writeback(struct block_cache *, uint32_t);
+/* Cache lock held, batch_busy owned by the caller. Each copy: the disk sector
+ * is read, only the mark's bits change, it is written back; then one device
+ * flush. A cached copy is held busy meanwhile (no write-back, no admission),
+ * and every cached image is patched afterwards, including a copy a reader
+ * filled from the disk while the lock was dropped. */
+static int fault_mark_write(struct block_cache *c, struct blkdev *d, struct cache_device *s) {
+    uint32_t epoch=s->epoch, generation=d->media_generation;
+    struct cache_fault_mark m=s->mark;
+    uint8_t sector[512];
+    int e=0;
+    for (unsigned i=0;i<m.copies && !e;i++) {
+        struct cache_block *b;
+        while (!e && (b=find(c,d,m.lba[i])) && b->busy) e=fs_event_wait_request(&c->changed,&c->lock,VFS_WAIT_CACHE);
+        if (e) return e;                       /* nothing written yet */
+        if (!current(s,d,epoch,generation)) return -FS_EIO;
+        b=find(c,d,m.lba[i]); if (b) b->busy=true;
+        fs_lock_drop(&c->lock);
+        e=blkdev_request(d,BLK_READ,m.lba[i],1,sector,BLK_BACKGROUND,0);
+        if (!e) { fault_patch(&m,sector); e=blkdev_request(d,BLK_WRITE,m.lba[i],1,sector,BLK_BACKGROUND,0); }
+        (void)fs_lock_retake(&c->lock,VFS_WAIT_CACHE);
+        if (b) { b->busy=false; fs_event_wake(&c->changed); }
+        if (!e && !current(s,d,epoch,generation)) e=-FS_EIO;
+    }
+    if (!e && d->write_cache_state!=BLKDEV_CACHE_DISABLED) {
+        fs_lock_drop(&c->lock); e=blkdev_request(d,BLK_FLUSH,0,0,0,BLK_BACKGROUND,0); (void)fs_lock_retake(&c->lock,VFS_WAIT_CACHE);
+        if (!e && !current(s,d,epoch,generation)) e=-FS_EIO;
+    }
+    /* The disk may hold the mark already: patch every cached image, so no
+     * later write-back of the sector can clear it again. */
+    for (unsigned i=0;i<m.copies;i++) {
+        struct cache_block *b;
+        while (((b=find(c,d,m.lba[i])) && b->busy) || filling(c,d,m.lba[i])) fs_event_wait(&c->changed,&c->lock);
+        if (b) fault_patch_cached(b,&m);
+    }
+    return e ? (fs_error_device(e) ? e : -FS_EIO) : 0;
+}
+/* A write or flush failed on a recoverable device (lock held; own_batch: the
+ * caller holds batch_busy). The debt stays; later writes of the device go one
+ * sector per command (isolate) and wait for the retry deadline in the lazy
+ * writer. The first failure makes the mark durable; when that fails the
+ * failure becomes sticky as before (no record can carry it to ScanDisk). */
+static int fault_record(struct block_cache *c, struct blkdev *d, struct cache_device *s, int e, bool own_batch) {
+    s->faults++;
+    if (s->attempts<UINT8_MAX) s->attempts++;
+    s->isolate=true;
+    s->retry_at=fs_now_ms()+cache_dirty_age(); s->retry_wait=true;
+    if (!s->marked) {
+        uint32_t epoch=s->epoch;
+        if (!own_batch) {
+            while (c->batch_busy) {
+                int w=fs_event_wait_request(&c->changed,&c->lock,VFS_WAIT_CACHE);
+                if (w) { schedule_writeback(c,s->retry_at); return e; }
+            }
+            c->batch_busy=true;
+        }
+        int m=s->epoch==epoch ? fault_mark_write(c,d,s) : -FS_EIO;
+        if (!own_batch) { c->batch_busy=false; fs_event_wake(&c->changed); }
+        if (s->epoch!=epoch || s->dev!=d) return -FS_EIO;
+        if (m) {
+            if (fs_error_device(m)) { s->recoverable=false; s->retry_wait=false; remember(c,d,e); }
+            else schedule_writeback(c,s->retry_at);
+            return e;
+        }
+        s->marked=true;
+    }
+    schedule_writeback(c,s->retry_at);
+    return e;
+}
+/* The lost change is reported to the descriptions whose change it may hold:
+ * accepted after the durable frontier of the first loss, and not after the
+ * latest loss (vfs_description_delayed_locked). */
+static void fault_loss(struct cache_device *s) {
+    if (!s->lost) s->fault_low=s->durable;
+    s->lost++; s->faults++; s->fault=-FS_EIO;
+    /* The given-up sector's count ends here: the next failing sector gets
+     * its own CACHE_WRITE_ATTEMPTS (attempts is the device's current one). */
+    s->attempts=0;
+    if (s->accepted>s->fault_high) s->fault_high=s->accepted;
+}
+static void fault_abandon(struct block_cache *c, struct cache_device *s, struct cache_block *b) {
+    fault_loss(s);
+    if (b->phased) b->phase_pending&=(uint16_t)~(1u<<s->ordered_drain);
+    else clean(c,b);
+    b->io_error=0;
+}
+/* The failure being handled is the attempt that may give the sector up. */
+static bool fault_final(const struct cache_device *s) {
+    return s->marked && s->attempts+1u>=CACHE_WRITE_ATTEMPTS;
+}
 /* fx-t31-ui: a kick only has to end the writer's next wait. The writer
  * captures its wake ticket under the cache lock after clearing
  * writer_kick_pending (cache_writer_wait), and it re-checks
@@ -343,7 +468,7 @@ static int write_block(struct block_cache *c, struct cache_block *b) {
     if (!stage_ready(s,b)) return -FS_EBUSY;
     int e=b->generation!=d->media_generation ? -FS_EIO : blkdev_range(d,b->lba,1);
     if (e) return remember(c,d,e);
-    uint32_t generation=b->generation;
+    uint32_t generation=b->generation, epoch=s->epoch;
     uint32_t since=b->since;
     b->busy=true;
     fs_lock_drop(&c->lock);
@@ -352,9 +477,13 @@ static int write_block(struct block_cache *c, struct cache_block *b) {
     if (c->refresh) c->refresh(c->refresh_ctx,d);
     if (!e && (b->invalid || generation!=d->media_generation || d->quarantined)) e=-FS_EIO;
     b->busy=false;
-    if (e) { b->since=since; if (!b->invalid && generation==d->media_generation) remember(c,d,e); } else { clean(c,b); b->io_error=0; c->writes++; }
+    bool fault=e && !b->invalid && fault_recoverable(s,d,e,epoch,generation);
+    if (fault && fault_final(s)) { fault_abandon(c,s,b); e=0; fault=false; }   /* fx-dosclose round 2 */
+    else if (e) { b->since=since; if (!fault && !b->invalid && generation==d->media_generation) remember(c,d,e); }
+    else { clean(c,b); b->io_error=0; c->writes++; }
     if (b->invalid) { clean(c,b); unhash(c,b); b->io_error=e; }
-    fs_event_wake(&c->changed); return e;
+    fs_event_wake(&c->changed);
+    return fault ? fault_record(c,d,s,e,false) : e;
 }
 static void unhash(struct block_cache *c, struct cache_block *b) {
     prefetch_finish(c,b,false);
@@ -592,7 +721,7 @@ retry:
                      * worker owns the early pressure checkpoint. */
                     request_writeback(c,owner); pending|=c->writer_online;
                 } else {
-                    int e=barrier(c,x->dev,0,0,false); if (e) return e; goto retry;
+                    int e=fault_absorb(owner,barrier(c,x->dev,0,0,false)); if (e) return e; goto retry;
                 }
             }
             else if (owner && owner->error) blocked=owner->error;
@@ -1393,10 +1522,13 @@ int cache_reserve(struct block_cache *c, struct blkdev *d,
         if (!debt) { e=-FS_EAGAIN; break; }
         uint32_t flushed=0;
         { struct cost_probe *cost=fs_cost(); if (cost) cost->inline_batches++; } /* fx-q3io */
-        e=write_batch(c,debt->dev,&flushed);
+        /* fx-dosclose round 2: a recorded write fault is the lazy writer's
+         * debt, not this producer's error; each attempt counts toward the
+         * sector's abandonment, so the loop stays finite. */
+        e=fault_absorb(debt,write_batch(c,debt->dev,&flushed));
         if (e) break;
         if (!flushed) {
-            if (debt->ordered_pending) e=barrier(c,debt->dev,0,0,false);
+            if (debt->ordered_pending) e=fault_absorb(debt,barrier(c,debt->dev,0,0,false));
             else wait_changed(c,CACHE_CLEAN_WAIT_MS);
             if (e) break;
         }
@@ -1480,9 +1612,12 @@ int cache_reserve_ordered(struct block_cache *c, struct blkdev *d,
                 struct cache_device *debt=&c->devices[i];
                 if (!debt->dev || debt->barrier_active || debt->error) continue;
                 if (debt->ordered_pending || debt->barrier_pending) {
-                    e=barrier(c,debt->dev,0,0,debt->barrier_pending); progress=true;
+                    e=fault_absorb(debt,barrier(c,debt->dev,0,0,debt->barrier_pending)); progress=true;
                 } else if (debt->dirty_bytes) {
-                    uint32_t flushed=0; e=write_batch(c,debt->dev,&flushed); progress=flushed!=0;
+                    /* fx-dosclose round 2: an absorbed fault advanced the
+                     * failed sector's attempts: progress, never a loop. */
+                    uint32_t flushed=0; int w=write_batch(c,debt->dev,&flushed);
+                    e=fault_absorb(debt,w); progress=flushed!=0 || (w && !e);
                 }
             }
             if (!progress && !e) e=-FS_ENOMEM;
@@ -1610,7 +1745,7 @@ int cache_reservation_wait(struct cache_reservation *r) {
     while (!(e=reservation_status(r,&s))) {
         bool control=false;
         if (!r->ordered_stage) for (unsigned i=0;i<r->count;i++) control|=r->blocks[i] && r->blocks[i]->phase_used;
-        if ((s->barrier_pending || control) && !s->barrier_active) { e=barrier(c,r->dev,0,0,true); if (e) break; }
+        if ((s->barrier_pending || control) && !s->barrier_active) { e=fault_absorb(s,barrier(c,r->dev,0,0,true)); if (e) break; }
         bool busy=s->barrier_active;
         for (unsigned i=0;i<r->count;i++) if (r->blocks[i]) busy|=r->blocks[i]->busy;
         if (!busy) break;
@@ -1630,7 +1765,7 @@ static int write_cached(struct block_cache *c, struct blkdev *d, uint64_t lba, c
     struct cache_device *s=device(c,d); struct cache_block *b;
     int e=!s ? -FS_ENOSPC : s->error;
     uint32_t generation=d->media_generation, epoch=s ? s->epoch : 0;
-    if (!e && s->barrier_pending) e=barrier(c,d,0,0,true);
+    if (!e && s->barrier_pending) e=fault_absorb(s,barrier(c,d,0,0,true));
     if (!e && !current(s,d,epoch,generation)) e=-FS_EIO;
     if (!e && c->writer_online && s->dirty_bytes+s->phase_bytes>2*c->dirty_budget) {
         uint32_t start=fs_now_ms(); c->writer_waits++;
@@ -1642,9 +1777,9 @@ static int write_cached(struct block_cache *c, struct blkdev *d, uint64_t lba, c
                 /* The shared service may be waiting for this caller's volume
                  * to drain a boot log. Make progress on our own debt instead
                  * of retaining that reservation while waiting indefinitely. */
-                uint32_t flushed=0; e=write_batch(c,d,&flushed);
-                if (!e && flushed && !s->ordered_pending) e=flush_device(c,d);
-                if (!e && !flushed && s->ordered_pending) e=barrier(c,d,0,0,false);
+                uint32_t flushed=0; e=fault_absorb(s,write_batch(c,d,&flushed));
+                if (!e && flushed && !s->ordered_pending) e=fault_absorb(s,flush_device(c,d));
+                if (!e && !flushed && s->ordered_pending) e=fault_absorb(s,barrier(c,d,0,0,false));
                 if (e) break;
                 if (!flushed) wait_changed(c,CACHE_CLEAN_WAIT_MS);
             } else {
@@ -1786,10 +1921,13 @@ static int write_batch(struct block_cache *c, struct blkdev *d, uint32_t *flushe
         blocks[i]->busy=true;
         if (c->writeback_buffer) memcpy(c->writeback_buffer+i*d->sector_size,phase_data(blocks[i],s->ordered_drain),d->sector_size);
     }
-    int result=0; unsigned completed=0;
+    int result=0, fault=0; unsigned completed=0;
+    bool isolate=s->isolate, abandoned=false;
     for (unsigned i=0;i<n;) {
         unsigned end=i+1;
-        if (c->writeback_buffer) while (end<n && blocks[end]->lba==blocks[end-1]->lba+1 &&
+        /* fx-dosclose round 2: after a fault, one sector per command, so a
+         * retry finds the failing sector and writes every healthy one. */
+        if (c->writeback_buffer && !isolate) while (end<n && blocks[end]->lba==blocks[end-1]->lba+1 &&
             (blocks[end]->phased ? s->ordered_group : blocks[end]->order)==(blocks[i]->phased ? s->ordered_group : blocks[i]->order)) end++;
         if (c->refresh) c->refresh(c->refresh_ctx,d);
         int e=s->error;
@@ -1803,6 +1941,20 @@ static int write_batch(struct block_cache *c, struct blkdev *d, uint32_t *flushe
             if (c->refresh) c->refresh(c->refresh_ctx,d);
             if (!e && (s->epoch!=epoch || generation!=d->media_generation || d->quarantined)) e=-FS_EIO;
             for (unsigned j=i;j<end;j++) if (blocks[j]->invalid) e=-FS_EIO;
+        }
+        if (e && fault_recoverable(s,d,e,epoch,generation)) {
+            if (end==i+1 && fault_final(s)) {
+                /* The mark is durable and this sector failed again: it is
+                 * lost, as MS-DOS's failed buffer; the batch goes on. */
+                fault_abandon(c,s,blocks[i]); blocks[i]->busy=false;
+                /* Progress for every caller's loop (the dirty set shrank):
+                 * a batch whose only sector was abandoned must not read as
+                 * "nothing eligible" while healthy debt remains. */
+                *flushed+=d->sector_size;
+                completed=end; abandoned=true; fs_event_wake(&c->changed);
+                i=end; continue;
+            }
+            fault=e; result=e; break;
         }
         if (e && s->epoch==epoch && generation==d->media_generation) remember(c,d,e);
         if (e) { result=e; break; }
@@ -1821,6 +1973,8 @@ static int write_batch(struct block_cache *c, struct blkdev *d, uint32_t *flushe
         struct cache_block *b=blocks[i]; b->busy=false;
         if (b->invalid) { clean(c,b); unhash(c,b); b->io_error=-FS_EIO; }
     }
+    if (fault) result=fault_record(c,d,s,fault,true);
+    else if (!abandoned) { s->attempts=0; s->isolate=false; s->retry_wait=false; }
     c->batch_busy=false; fs_event_wake(&c->changed); return result;
 cancelled:
     for (unsigned i=0;i<n;i++) {
@@ -1843,6 +1997,13 @@ static int flush_device(struct block_cache *c, struct blkdev *d) {
         if (c->refresh) c->refresh(c->refresh_ctx,d);
         if (s->epoch!=epoch || generation!=d->media_generation) return -FS_EIO;
         if (!e && d->quarantined) e=-FS_EIO;
+        if (e && fault_recoverable(s,d,e,epoch,generation)) {
+            /* fx-dosclose round 2: a flush that keeps failing after the mark
+             * is durable leaves the captured writes of unknown durability:
+             * recorded as lost, the drain goes on. */
+            if (fault_final(s)) { fault_loss(s); return 0; }
+            return fault_record(c,d,s,e,false);
+        }
         if (e) return remember(c,d,e);
     }
     return 0;
@@ -1851,9 +2012,15 @@ static void completion_record(struct cache_device *s, struct cache_completion *o
     if (out) *out=(struct cache_completion){.accepted=s->accepted,.durable=s->durable,
         .group=s->frontier,.buffered_completions=s->buffered_completions,
         .durable_completions=s->durable_completions,.generation=s->generation,
-        .epoch=s->epoch,.error=s->error,.incomplete=s->durability_lost || s->barrier_pending || s->durable<s->accepted};
+        .epoch=s->epoch,.error=s->error,.incomplete=s->durability_lost || s->barrier_pending || s->durable<s->accepted,
+        .fault=s->fault,.fault_low=s->fault_low,.fault_high=s->fault_high};
 }
-static int barrier(struct block_cache *c, struct blkdev *d, struct cache_completion *out, uint64_t *bytes, bool completion) {
+/* explicit: a caller's durability request (cache_barrier_record). On a write
+ * fault it retries at once instead of leaving debt to the lazy writer, so the
+ * request ends with the captured frontier finished, failed sectors abandoned
+ * (fx-dosclose round 2); *recorded then says the error is such a loss. */
+static int barrier_run(struct block_cache *c, struct blkdev *d, struct cache_completion *out, uint64_t *bytes,
+                       bool completion, bool explicit, bool *recorded) {
     if (c->refresh) c->refresh(c->refresh_ctx,d);
     struct cache_device *s=device(c,d); if (!s) return -FS_ENOSPC;
     uint32_t epoch=s->epoch,generation=s->generation;
@@ -1869,6 +2036,7 @@ static int barrier(struct block_cache *c, struct blkdev *d, struct cache_complet
     if (!blkdev_durable(d)) return remember(c,d,-FS_EROFS);
     s->barrier_active=true;
     uint64_t version=s->accepted; /* finite: write admission is frozen */
+    uint32_t lost=s->lost;
     completion_record(s,out);
     int e=0;
     bool ordered=s->ordered_pending;
@@ -1877,6 +2045,9 @@ static int barrier(struct block_cache *c, struct blkdev *d, struct cache_complet
         if ((e=fs_request_check())) break;
         uint32_t flushed=0; e=write_batch(c,d,&flushed);
         if (bytes) *bytes+=flushed;
+        /* Each failure counts one attempt; the last one abandons the sector,
+         * so this retry ends. Unmarked (a cancelled mark) stops here. */
+        if (e && explicit && s->marked && fault_absorb(s,e)==0 && current(s,d,epoch,generation)) continue;
         if (e) break;
         if (!current(s,d,epoch,generation)) { e=-FS_EIO; break; }
         if (!flushed) {
@@ -1895,6 +2066,7 @@ static int barrier(struct block_cache *c, struct blkdev *d, struct cache_complet
                 bool hints_only=s->ordered_drain==CACHE_DIRECTORY && (s->ordered_used&(1u<<CACHE_HINT)) &&
                     !(s->ordered_used&(1u<<CACHE_RECLAIM));
                 if (!hints_only && (!ordered || (s->ordered_used&(1u<<s->ordered_drain)))) e=flush_device(c,d);
+                if (e && explicit && s->marked && fault_absorb(s,e)==0 && current(s,d,epoch,generation)) { e=0; continue; }
                 if (!e) s->ordered_drain++;
             }
         }
@@ -1925,6 +2097,12 @@ static int barrier(struct block_cache *c, struct blkdev *d, struct cache_complet
             if (s->ordered_tail) schedule_writeback(c,s->ordered_since+cache_dirty_age());
             s->ordered_pending=false; s->ordered_bytes=0; s->ordered_group=0;
         }
+        else if (fault_absorb(s,e)==0) {
+            /* fx-dosclose round 2: a recorded write fault keeps its debt and
+             * its phase cursor; the lazy writer retries after the backoff. */
+            s->barrier_pending=true; s->requested=true;
+            schedule_writeback(c,s->retry_wait ? s->retry_at : fs_now_ms());
+        }
         else if (fs_error_device(e)) s->durability_lost=true;
         else {
             /* Even a timeout after the last data write owes a device flush.
@@ -1933,8 +2111,16 @@ static int barrier(struct block_cache *c, struct blkdev *d, struct cache_complet
             schedule_writeback(c,fs_now_ms()); kick_writer(c);
         }
         s->barrier_active=false; completion_record(s,out);
+        /* The frontier is finished, but sectors of it were given up. */
+        if (!e && explicit && s->lost!=lost) {
+            e=s->fault ? s->fault : -FS_EIO;
+            if (recorded) *recorded=true;
+        }
     } else { e=-FS_EIO; if (out) { out->error=e; out->incomplete=true; } }
     fs_event_wake(&c->changed); return e ? e : fs_request_check();
+}
+static int barrier(struct block_cache *c, struct blkdev *d, struct cache_completion *out, uint64_t *bytes, bool completion) {
+    return barrier_run(c,d,out,bytes,completion,false,0);
 }
 int cache_barrier_record(struct block_cache *c, struct blkdev *d, struct cache_completion *out) {
     uint32_t start=fs_now_ms(); uint64_t bytes=0;
@@ -1943,8 +2129,9 @@ int cache_barrier_record(struct block_cache *c, struct blkdev *d, struct cache_c
     if (out) memset(out,0,sizeof(*out));
     int e=fs_lock_take_request(&c->lock,VFS_WAIT_CACHE);
     if (e) { if (out) { out->error=e; out->incomplete=true; } cost_switch(cost,phase); return e; }
-    e=barrier(c,d,out,&bytes,true);
-    if (out && e) { out->error=e; out->incomplete=true; }
+    bool recorded=false;
+    e=barrier_run(c,d,out,&bytes,true,true,&recorded);
+    if (out && e) { out->error=e; out->incomplete=!recorded; out->recorded=recorded; }
     struct cache_device *s=device(c,d);
     bool log=false;
     if (s) {
@@ -1985,7 +2172,7 @@ int cache_ordered_tick(struct block_cache *c, struct blkdev *d) {
          * the checkpoint; admission still assists under actual pressure.
          * Standalone caches without a service retain their finite fallback. */
         if (c->writer_online) request_writeback(c,s);
-        else e=barrier(c,d,0,0,false);
+        else e=fault_absorb(s,barrier(c,d,0,0,false));
     }
     fs_lock_drop(&c->lock); return e;
 }
@@ -2082,7 +2269,7 @@ static bool quiesce_debt(const struct block_cache *c, struct cache_quiesce *q) {
         const struct cache_device *s=&c->devices[i];
         if (!s->dev) continue;
         q->accepted+=s->accepted;
-        if (s->durability_lost || (s->error && s->accepted)) q->errors++;
+        if (s->durability_lost || (s->error && s->accepted) || s->lost) q->errors++;
         debt|=s->dirty_bytes || s->phase_bytes || s->barrier_active || s->barrier_pending ||
               s->ordered_pending || s->ordered_tail;
     }
@@ -2109,6 +2296,11 @@ int cache_writeback_tick(struct block_cache *c, uint32_t now) {
         struct cache_device *s=&c->devices[i];
         if (s->error || s->barrier_active ||
             (!s->dirty_bytes && !s->barrier_pending && !s->ordered_pending && !s->ordered_tail)) continue;
+        /* fx-dosclose round 2: a write fault is retried after its backoff. */
+        if (s->retry_wait) {
+            if ((int32_t)(now-s->retry_at)<0) continue;
+            s->retry_wait=false;
+        }
         if (s->barrier_pending) {
             if (s->barrier_active) continue;
             int e=barrier(c,d,0,0,true); if (e && !result) result=e;
@@ -2144,12 +2336,12 @@ int cache_writeback_tick(struct block_cache *c, uint32_t now) {
          * without issuing anything, starving the barrier owner and audio.
          * The barrier schedules any remaining flush debt before releasing it. */
         if (c->devices[i].barrier_active) continue;
-        if (c->devices[i].barrier_pending && !c->devices[i].error) schedule_writeback(c,now);
         struct cache_device *s=&c->devices[i];
+        if (s->barrier_pending && !s->error) schedule_writeback(c,s->retry_wait ? s->retry_at : now);
         /* Pressure may submit all DATA before its caller publishes metadata.
          * Device-cache flush debt survives an empty dirty list. */
         if (!s->error && (s->ordered_pending || s->ordered_tail))
-            schedule_writeback(c,ordered_due(s,now) ? now : s->ordered_since+cache_dirty_age());
+            schedule_writeback(c,s->retry_wait ? s->retry_at : ordered_due(s,now) ? now : s->ordered_since+cache_dirty_age());
     }
     /* fx-w32write: the dirty lists, not every descriptor; restarted as in
      * write_batch (recomputing a minimum twice is harmless). */
@@ -2170,6 +2362,7 @@ int cache_writeback_tick(struct block_cache *c, uint32_t now) {
                 uint32_t due=owner->ordered_pending ?
                     (ordered_due(owner,fs_now_ms()) ? fs_now_ms() : owner->ordered_since+cache_dirty_age()) :
                     owner->requested || owner->dirty_bytes>=c->dirty_budget ? fs_now_ms() : b->since+cache_dirty_age();
+                if (owner->retry_wait && (int32_t)(due-owner->retry_at)<0) due=owner->retry_at;
                 if (!scheduled || (int32_t)(due-earliest)<0) earliest=due;
                 scheduled=true;
             }
@@ -2187,6 +2380,25 @@ int cache_error(struct block_cache *c, struct blkdev *d) {
     if (d && d->quarantined) return -FS_EIO;
     (void)fs_lock_retake(&c->lock,VFS_WAIT_CACHE); struct cache_device *s=device(c,d);
     int e=s ? s->error : -FS_ENOSPC; fs_lock_drop(&c->lock); return e;
+}
+int cache_fault_mark(struct block_cache *c, struct blkdev *d, const struct cache_fault_mark *m) {
+    if (!c || !d) return -FS_EINVAL;
+    if (m && (!m->copies || m->copies>CACHE_FAULT_COPIES || !m->bytes || m->bytes>4 ||
+              (unsigned)m->offset+m->bytes>512 || !m->clear || d->sector_size!=512)) return -FS_EINVAL;
+    (void)fs_lock_retake(&c->lock,VFS_WAIT_CACHE);
+    struct cache_device *s=device(c,d); int e=s ? 0 : -FS_ENOSPC;
+    if (s && m) { s->mark=*m; s->recoverable=true; }
+    else if (s) { memset(&s->mark,0,sizeof(s->mark)); s->recoverable=false; }
+    fs_lock_drop(&c->lock); return e;
+}
+int cache_fault_state(struct block_cache *c, struct blkdev *d, struct cache_fault_state *out) {
+    if (!c || !d || !out) return -FS_EINVAL;
+    memset(out,0,sizeof(*out));
+    (void)fs_lock_retake(&c->lock,VFS_WAIT_CACHE);
+    struct cache_device *s=device(c,d); int e=s ? 0 : -FS_ENOSPC;
+    if (s) *out=(struct cache_fault_state){.faults=s->faults,.lost=s->lost,.fault=s->fault,
+        .recoverable=s->recoverable,.marked=s->marked,.retrying=s->retry_wait || (s->attempts && !s->error)};
+    fs_lock_drop(&c->lock); return e;
 }
 uint32_t cache_dirty_bytes(struct block_cache *c, struct blkdev *d) {
     (void)fs_lock_retake(&c->lock,VFS_WAIT_CACHE);

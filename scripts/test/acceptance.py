@@ -162,7 +162,7 @@ KIND = 'acceptance'
 CASE_KEYS = {'id', 'kind', 'probe', 'profile', 'timeout', 'expected', 'item', 'items', 'title', 'gate', 'devices',
              'media', 'resets', 'forbid', 'steps', 'assertions', 'figures', 'disk', 'pending', 'note',
              'browser_download', '_browser_ports', 'blocking', '_run_id', '_prune_keep', 'dos_game', 'dos_install', 'guests', '_lan', 'lan_fixture', 'winsock_probe', 'disk_resize', 'selftest', 'dos_extenders', 'play_gate',
-             'base_image', 'serial_log_bytes', 'private_payloads', 'dos_batchpause'}
+             'base_image', 'serial_log_bytes', 'private_payloads', 'dos_batchpause', 'fixtures', 'fault'}
 STEP_KEYS = {'name', 'check', 'wait', 'fail', 'since', 'timeout', 'wait_event', 'settle', 'actions',
              'screen_settle', 'screen', 'required', 'on_fail', 'known_failure', 'requires', 'unless', 'fallback',
              'arm', 'note', 'wizard', 'dismiss_low_resources', 'when', 'close_programs'}
@@ -715,6 +715,18 @@ def validate_case(case, root=ROOT):
     # explorations must equal that generated recipe (checked below and in
     # dos_calibrate.validate_case), and the stager writes the file.
     refuse(devices.get('network') in NICS, 'devices.network: ' + ', '.join(n for n in NICS if n))
+    if 'fixtures' in case or 'fault' in case:
+        # fx-dosclose round 2: one generated USB stick and, on it, a block-
+        # backend fault armed after a serial marker (fault_arm.py); a fault
+        # armed at open would fire during the boot.
+        fixtures = case.get('fixtures')
+        refuse(isinstance(fixtures, list) and len(fixtures) == 1 and isinstance(fixtures[0], dict) and
+               fixtures[0].get('generator') == 'mkfs.fat' and fixtures[0].get('transport') == 'usb',
+               'fixtures: exactly one USB mkfs.fat stick')
+        if 'fault' in case:
+            import fault_arm
+            refuse(fault_arm.armed(case), 'fault: only a fault armed after a serial marker')
+            refuse(fault_arm.validate(case)['target'] == 'usb', 'fault: the USB stick')
     if 'dos_batchpause' in case:
         refuse(case['dos_batchpause'] is True and case.get('profile') == 'qemu-t23',
                'dos_batchpause requires true and qemu-t23')

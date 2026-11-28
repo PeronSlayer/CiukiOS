@@ -204,8 +204,12 @@ struct vfs_description { struct vfs_node *node; uint64_t position; unsigned refs
      * change is not yet covered by a durable frontier; 0 when nothing of it
      * is at risk or its loss was already reported, UINT64_MAX when unknown.
      * A recorded lazy-write error reaches this description's close only when
-     * this count is newer than the device's last durable frontier. */
-    uint64_t lazy_version; };
+     * this count is newer than the device's last durable frontier.
+     * fx-dosclose round 2: lazy_first is the count of the oldest change not
+     * yet settled (durable outside every recorded loss, or reported); a later
+     * change extends lazy_version but never hides an earlier change that a
+     * recorded loss window (cache_completion fault_low/fault_high) covers. */
+    uint64_t lazy_version, lazy_first; };
 /* fx-chainwalk round 2: a legacy open (DOS 3Fh, unified IFS) matches a
  * vfs_node only while it is open, so an open, read, close per access learned
  * the chain from its first cluster every time. Recently read files keep their
@@ -696,6 +700,9 @@ int vfs_completion(struct vfs_table *, int, struct cache_completion *);
  * description with no such change gets 0 even on a failed device. */
 void vfs_description_changed_locked(struct vfs *, struct vfs_description *, struct fat_volume *);
 int vfs_description_delayed_locked(struct vfs *, struct vfs_description *, struct fat_volume *);
+/* fx-dosclose round 2: an explicit commit's result settles the description
+ * (durable, or its abandoned write already reported to the committer). */
+void vfs_description_committed_locked(struct vfs *, struct vfs_description *, struct fat_volume *, int);
 int vfs_delayed_error(struct vfs_table *, int);
 /* Identity calls serialize internally and retain no data pages. A mapping must
  * own a file/page reference independently of its descriptor. */

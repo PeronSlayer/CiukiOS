@@ -41,6 +41,8 @@ static uint64_t wall_time,monitor_time;
 static unsigned reads,writes,barriers,fail_read,fail_write,callbacks,aborts,pins;
 static uint64_t callback_token;
 static uint32_t fail_lba;
+static uint64_t fail_write_lba=UINT64_MAX; /* fx-dosclose round 2: a sector that never takes a write */
+static bool setup_write_faults;            /* fx-dosclose round 2: the storage service's cache policy */
 static unsigned fixture_generation=48, resident_allocations;
 static bool cancel_request;
 static bool provider_revoked;
@@ -73,6 +75,7 @@ static int block_write(struct blkdev *dev,uint64_t lba,uint32_t count,const void
     CHECK(!blkdev_range(dev,lba,count)); writes++; wall_time+=3; monitor_time++;
     int fault=fault_io(); if (fault) return fault;
     if (fail_write && !--fail_write) return -FS_EIO;
+    if (lba<=fail_write_lba && count>fail_write_lba-lba) return -FS_EIO;
     memcpy(disk+lba*512,buf,(size_t)count*512); return 0;
 }
 static int block_flush(struct blkdev *dev) { (void)dev; barriers++; int e=fault_io(); if (e) return e; return flush_fault && !--flush_fault ? -FS_EIO : 0; }
@@ -114,7 +117,13 @@ static void format(void) {
 static struct dos_file_far expanded(unsigned psp) { return (struct dos_file_far){0,(uint16_t)(psp+0x100)}; }
 static void setup(void) {
     format(); memset(guest,0xa7,sizeof(guest));
-    OK(cache_init(&cache,65536)); OK(fat_mount(&volume,&cache,&device,0,8192,true));
+    OK(cache_init(&cache,65536));
+#ifdef CACHE_WRITE_ATTEMPTS
+    cache.write_faults=setup_write_faults;
+#else
+    if (setup_write_faults) fprintf(stderr,"fx-dosclose round 2: no write-fault policy in these sources\n");
+#endif
+    OK(fat_mount(&volume,&cache,&device,0,8192,true));
     CHECK(volume.mounted && !volume.readonly && volume.type==16);
     vfs_init(&space); OK(vfs_attach(&space,2,&volume));
     OK(vfs_table_init(&space,&table,2)); OK(vfs_table_init(&space,&native_table,2));

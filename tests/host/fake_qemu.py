@@ -79,7 +79,9 @@ def emit(items=None):
     if serial is None:serial=open('serial.fifo','wb',buffering=0)
     for item in (scenario.get('records',[]) if items is None else items):
         seq+=1
-        if isinstance(item,str):line=item.replace('{run_id}',run_id).replace('{probe}',probe)
+        if isinstance(item,str):
+            line=item.replace('{run_id}',run_id).replace('{probe}',probe)
+            if 'FAULT-ARM' in line:scenario['fault_marker_emitted']=True   # fx-dosclose round 2
         else:
             record={'v':'1','run':run_id,'seq':f'{seq:06d}','probe':probe,**item}
             line='CIUKI_TEST '+' '.join(f'{k}={v}' for k,v in record.items())
@@ -245,9 +247,29 @@ for raw in stream:
                 hooks=scenario.get('on_key',{})
                 hook=hooks.get('%s#%d'%(code,key_counts[code]),hooks.get(code))
                 if hook:emit_mixed(hook)
-    if cmd in ('blockdev-change-medium','eject'):
+    if cmd in ('blockdev-add','blockdev-reopen'):
+        # fx-dosclose round 2 (scripts/test/fault_arm.py): the armed fault is
+        # a blkdebug node over the named lower node, then a reopen of the
+        # named format node onto it; both nodes come from -drive, the add
+        # strictly before the reopen, and only after the marker line.
+        arguments=request['arguments']
+        assert scenario.get('fault_marker_emitted'), 'armed before the marker line was written'
+        if cmd=='blockdev-add':
+            assert not qmp_counts.get('blockdev-add'), 'one armed fault per run'
+            assert arguments['driver']=='blkdebug' and arguments['node-name']=='ciuki-fault'
+            assert any('node-name='+arguments['image'] in a or '"node-name":"'+arguments['image']+'"' in a.replace(',,',',') for a in sys.argv), 'blkdebug image is not a -drive node'
+            rule=arguments['inject-error'][0]
+            assert rule['event']=='none' and rule['iotype'] in ('write','flush') and type(rule['errno']) is int
+        else:
+            assert qmp_counts.get('blockdev-add')==1, 'reopen before the blkdebug node exists'
+            node=arguments['options'][0]
+            assert node['driver']=='raw' and node['file']=='ciuki-fault'
+            assert any('node-name='+node['node-name'] in a or '"node-name":"'+node['node-name']+'"' in a.replace(',,',',') for a in sys.argv)
+        with Path('fake-faults.jsonl').open('a') as log:log.write(json.dumps({'execute':cmd,'arguments':arguments})+'\n')
+    if cmd in ('blockdev-change-medium','eject','blockdev-add','blockdev-reopen'):
         qmp_counts[cmd]=qmp_counts.get(cmd,0)+1
-        with Path('fake-media.jsonl').open('a') as log:log.write(json.dumps(request['arguments'])+'\n')
+        if cmd in ('blockdev-change-medium','eject'):
+            with Path('fake-media.jsonl').open('a') as log:log.write(json.dumps(request['arguments'])+'\n')
         hook=scenario.get('on_qmp',{}).get('%s#%d'%(cmd,qmp_counts[cmd]))
         if hook:emit_mixed(hook)
     if cmd=='send-key' and 'on_send_key' in scenario:
