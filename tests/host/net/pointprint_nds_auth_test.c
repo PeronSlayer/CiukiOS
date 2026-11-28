@@ -112,6 +112,9 @@ static int auth_verb(uint32_t verb, const uint8_t *m, size_t n, uint8_t *out, si
     return 0;
 }
 
+#ifdef NDS_AUTH_MAIN_NAME      /* c24: pointprint_nds_login_test.c includes this file and brings its own main */
+#define main NDS_AUTH_MAIN_NAME
+#endif
 int main(int argc, char **argv)
 {
     setvbuf(stdout, NULL, _IONBF, 0);
@@ -208,3 +211,6 @@ int main(int argc, char **argv)
     puts("PASS P3 NDS authentication");
     return 0;
 }
+#ifdef NDS_AUTH_MAIN_NAME
+#undef main
+#endif

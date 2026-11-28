@@ -65,7 +65,7 @@ static int nds_model(const uint8_t *p, size_t n)
     if (nds_stall) { reply_ncp(p, 0, NULL, 0); return 1; }
     if (!nds_receiving) {
         assert(handle == 0xffffffffu && bn >= 24 && rd(b + 4) == PP_NDS_FRAGMENT_PACKET - 8 && rd(b + 12) == 0);
-        nds_requests++; nds_verb = rd(b + 16); nds_replycap = rd(b + 20); assert(nds_replycap == 256 || nds_replycap == 4 || nds_replycap == 1024);          /* the sizes the client announced */ nds_want = rd(b + 8) - 12; nds_have = 0; nds_out_len = nds_out_at = 0;
+        nds_requests++; nds_verb = rd(b + 16); nds_replycap = rd(b + 20); assert(nds_replycap == 256 || nds_replycap == 4 || nds_replycap == 1024 || (nds_extra_verb && nds_replycap <= 0x10000u));          /* the sizes the client announced */ nds_want = rd(b + 8) - 12; nds_have = 0; nds_out_len = nds_out_at = 0;
         assert(nds_want <= sizeof(nds_msg) && bn - 24 <= nds_want);
         memcpy(nds_msg, b + 24, bn - 24); nds_have = bn - 24; nds_receiving = 1;
     } else if (nds_have < nds_want) {

@@ -154,6 +154,28 @@ int main(void)
             CHECK(!cache_op(s11,CIUKI_NETWORK_CACHE_GET,"NWNP32\\NEW",0,got) && !strcmp(got,"fresh"));profile_logoff(s11);
             free(legacy);
         }
+        /* fx-pointprint c24: the user's own password change re-seals the list (CIUKI_NETWORK_LOGON_REKEY): live session and file move to the new key */
+        {
+            uint8_t k33[32],k44[32],k55[32];memset(k33,0x33,32);memset(k44,0x44,32);memset(k55,0x55,32);
+            struct security_subject *s12=profile_subject(profile);struct np_identity id12=bind_key(s12,78,0x33);CHECK(!network_session_restore(&vfs,s12));
+            CHECK(!cache_op(s12,CIUKI_NETWORK_CACHE_GET,"NWNP32\\NEW",0,got) && !strcmp(got,"fresh"));
+            n1=pwl_read(t,pwl,a,8192);CHECK(n1==PWL_SEALED_BYTES(sizeof(struct np_cached)) && !memcmp(a,"PWL2",4));
+            CHECK(!network_pwl_rekey(&vfs,1000,k55,k44));                           /* an old key that is nobody's: nothing changes */
+            n2=pwl_read(t,pwl,b,8192);CHECK(n2==n1 && !memcmp(a,b,n1) && !np_session_key(vfs.network,id12,key) && key[0]==0x33);
+            CHECK(!network_pwl_rekey(&vfs,1000,k33,k44));                           /* the change: the file and the live session take the new key */
+            n2=pwl_read(t,pwl,b,8192);CHECK(n2==n1 && memcmp(a,b,n1) && !memcmp(b,"PWL2",4) && !contains(b,n2,"fresh") && !contains(b,n2,"nwuser"));
+            CHECK(!np_session_key(vfs.network,id12,key) && key[0]==0x44 && key[31]==0x44);
+            CHECK(!cache_op(s12,CIUKI_NETWORK_CACHE_GET,"NWNP32\\NEW",0,got) && !strcmp(got,"fresh"));
+            CHECK(!cache_op(s12,CIUKI_NETWORK_CACHE_SET,"NWNP32\\AFTER","after-change",0));   /* the session keeps saving, now under the new key */
+            profile_logoff(s12);
+            struct security_subject *s13=profile_subject(profile);bind_key(s13,79,0x44);CHECK(!network_session_restore(&vfs,s13));
+            CHECK(!cache_op(s13,CIUKI_NETWORK_CACHE_GET,"NWNP32\\NEW",0,got) && !strcmp(got,"fresh"));
+            CHECK(!cache_op(s13,CIUKI_NETWORK_CACHE_GET,"NWNP32\\AFTER",0,got) && !strcmp(got,"after-change"));profile_logoff(s13);
+            struct security_subject *s14=profile_subject(profile);bind_key(s14,80,0x33);CHECK(!network_session_restore(&vfs,s14));
+            CHECK(cache_op(s14,CIUKI_NETWORK_CACHE_GET,"NWNP32\\NEW",0,got)==-ENOENT);profile_logoff(s14);   /* the old password's key no longer opens it */
+            CHECK(!network_pwl_rekey(&vfs,1001,k33,k44));                           /* a user without a stored list: nothing to do */
+            CHECK(network_pwl_rekey(&vfs,0,k33,k44)==-EINVAL);
+        }
         free(a);free(b);
     }
     vfs_table_destroy(t);free(t);

@@ -109,6 +109,8 @@ struct np_logon;
 struct pp_metadata;
 struct np_router {
     fs_lock lock;
+    /* fx-pointprint c24: serializes np_logon_prepare (taken before, never under, the router lock) so the domain-logon callback runs without the router lock. */
+    fs_lock logon_gate;
     struct np_host host;
     const struct np_ops *providers[NP_PROVIDERS];
     void *provider_context[NP_PROVIDERS];
@@ -177,6 +179,8 @@ bool np_logon_ready(struct np_router *,uint32_t session);
 int np_logon_key(struct np_router *,struct ciuki_network_logon *);
 int np_session_key(struct np_router *,struct np_identity,uint8_t out[32]);
 int np_session_key_locked(struct np_router *,struct np_identity,uint8_t out[32]);
+/* fx-pointprint c24 (CIUKI_NETWORK_LOGON_REKEY): with the router lock held, move every logon record of the uid from the old key to the new one. */
+unsigned np_logon_rekey_locked(struct np_router *,uint32_t uid,const uint8_t old[32],const uint8_t next[32]);
 int np_password_change(struct np_router *,struct np_identity,const char *,const char *,const char *,const char *);
 /* fx-gap61 round 3 NW-12: the Windows 9x domain logon record (RAP NetWkstaUserLogon). The provider connects to
  * \\server\IPC$ with the caller's credentials, asks, disconnects, and returns script (the NETLOGON UNC of the

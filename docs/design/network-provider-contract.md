@@ -243,12 +243,22 @@ call; `np_map` puts its connection in the table (pending, never saved) before
 the server is asked, so duplicates see it. Provider calls run without any VFS
 namespace, volume or block-cache lock. Callbacks must not reenter the router
 otherwise. Transport callbacks enforce deadlines and cancellation. Still
-under the router mutex: the host's `save`/`save_cache` (local files) and
-`np_logon_prepare`'s domain-logon callback (the one remaining provider call
-held, a boot-time operation of the account service). Evidence:
+under the router mutex: the host's `save`/`save_cache` (local files). Since
+fx-pointprint c24 `np_logon_prepare` awaits the domain controller without the
+router mutex: its callers are serialized by a separate gate (`logon_gate`,
+taken before the router mutex and never while holding it), the empty slot
+chosen under the router mutex stays free (only this function fills one) and
+the finished record is published under the mutex again, so a duplicate of the
+same attempt waits at the gate and takes the idempotent path (the controller
+is asked once). The transport's policy readers (`network_binding_mask`,
+`network_name_policy_node`) take a consistent snapshot of the router fields
+under the mutex and release it before they use them; they are never called
+with the mutex held. Evidence:
 `tests/host/net/network_threads_test.c` (ASan/UBSan and ThreadSanitizer:
 isolation from a dead connect and from a call stuck mid-transfer, forced
-disconnect, close racing a write, churn).
+disconnect, close racing a write, churn, and a stuck domain controller: other
+router calls and a live print finish meanwhile, a duplicate prepare reuses the
+record).
 There are at most four providers, 26 live connections and 128 remote handles;
 exhaustion returns an error. Connections and handles allocate on demand.
 No panic is introduced. A device-less UNC connection may share an existing

@@ -103,6 +103,10 @@ struct acct_kernel {
     /* fx-pointprint c23: after network_logon staged the attempt, hands the kernel the key of the user's password list (acct_pwl_key, 32 bytes) for the
      * session this attempt creates. Best effort: without it the session has no persisted password list. NULL in host fixtures that do not record. */
     int (*network_key)(void *,uint32_t uid,uint64_t attempt,const uint8_t key[32]);
+    /* fx-pointprint c24: after a user's own password change is committed (the old password was proved), re-seals that user's stored password list from the
+     * key of the old password to the key of the new one (CIUKI_NETWORK_LOGON_REKEY). Best effort: a failure leaves the list unreadable under the new password,
+     * as after an administrator's reset; it never fails the change. NULL in host fixtures that do not record. */
+    int (*network_rekey)(void *,uint32_t uid,const uint8_t old_key[32],const uint8_t new_key[32]);
 };
 
 enum acct_owner_op { ACCT_OWNER_PREPARE = 1, ACCT_OWNER_COMMIT,

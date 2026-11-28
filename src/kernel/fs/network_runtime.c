@@ -196,6 +196,34 @@ static bool pwl_entries_valid(const struct np_cached *list,unsigned count,uint32
     }
     return true;
 }
+/* Read the user's stored list and open it under key. 0 with *count entries (*legacy set for a plaintext PWL1 list); -ENOENT without a file; any other error
+ * for a file that is damaged, sealed under another key or invalid. */
+static int pwl_load(struct vfs *v,struct np_identity id,const uint8_t key[PWL_KEY_BYTES],struct np_cached *list,unsigned *count,bool *legacy)
+{
+    uint8_t *raw=fs_contig_alloc(PWL_SEALED_MAX+sizeof(struct pwl_file)); struct vfs_table *t=fs_contig_alloc(sizeof(*t));
+    char path[64]; int e=!raw || !t ? -ENOMEM : pwl_path(id.uid,path,sizeof(path),false,"C:");
+    bool initialized=false; *count=0; *legacy=false;
+    if(!e) { e=px_error(vfs_table_init(v,t,2)); initialized=!e; }
+    int h=e ? e : vfs_open(t,path,VFS_READ,VFS_DENY_WRITE,0);
+    if(!e && h<0) e=px_error(h);
+    if(!e) {
+        size_t cap=PWL_SEALED_MAX+sizeof(struct pwl_file),got=0; memset(raw,0,cap); e=px_error(vfs_read(t,h,raw,cap,&got));
+        (void)vfs_close(t,h);
+        uint32_t magic=got>=4 ? (uint32_t)raw[0]|(uint32_t)raw[1]<<8|(uint32_t)raw[2]<<16|(uint32_t)raw[3]<<24 : 0;
+        if(!e && magic==PWL_MAGIC_V2) {
+            uint32_t n=0; e=pwl_open ? pwl_open(key,id.uid,sizeof(*list),NP_CACHE,raw,got,list,NP_CACHE*sizeof(*list),&n) : -EOPNOTSUPP;
+            if(!e) *count=n;
+        } else if(!e && magic==PWL_MAGIC_V1) {
+            const struct pwl_file *f=(const struct pwl_file *)raw;
+            if(got<12 || f->version!=1 || f->count>NP_CACHE || got!=12+f->count*sizeof(struct np_cached)) e=-EINVAL;
+            else { memcpy(list,f->entries,f->count*sizeof(*list)); *count=f->count; *legacy=true; }
+        } else if(!e) e=-EINVAL;
+        if(!e && !pwl_entries_valid(list,*count,id.uid)) e=-EINVAL;
+    }
+    if(initialized) vfs_table_destroy(t);
+    if(raw) { erase(raw,PWL_SEALED_MAX+sizeof(struct pwl_file)); fs_contig_free(raw,PWL_SEALED_MAX+sizeof(struct pwl_file)); }
+    fs_contig_free(t,sizeof(*t)); return e;
+}
 /* Logon: unlock the list into the router for this session. A missing list
  * is empty; a damaged one, one sealed under another key (the password changed) or without a key for this session is ignored (the user types
  * passwords again; the next save replaces it). A plaintext PWL1 list from the first kernel is read once under a key and rewritten sealed. */
@@ -203,35 +231,29 @@ static void load_cache(struct vfs *v,struct np_identity id)
 {
     uint8_t key[PWL_KEY_BYTES];
     if(np_session_key(v->network,id,key)) return;                      /* no key: no persisted list */
-    uint8_t *raw=fs_contig_alloc(PWL_SEALED_MAX+sizeof(struct pwl_file)); struct vfs_table *t=fs_contig_alloc(sizeof(*t));
-    struct np_cached *list=fs_contig_alloc(NP_CACHE*sizeof(*list));
-    char path[64]; int e=!raw || !t || !list ? -ENOMEM : pwl_path(id.uid,path,sizeof(path),false,"C:");
-    bool initialized=false; unsigned count=0; bool legacy=false;
-    if(!e) { e=px_error(vfs_table_init(v,t,2)); initialized=!e; }
-    int h=e ? e : vfs_open(t,path,VFS_READ,VFS_DENY_WRITE,0);
-    if(!e && h>=0) {
-        size_t cap=PWL_SEALED_MAX+sizeof(struct pwl_file),got=0; memset(raw,0,cap); e=px_error(vfs_read(t,h,raw,cap,&got));
-        (void)vfs_close(t,h);
-        uint32_t magic=got>=4 ? (uint32_t)raw[0]|(uint32_t)raw[1]<<8|(uint32_t)raw[2]<<16|(uint32_t)raw[3]<<24 : 0;
-        if(!e && magic==PWL_MAGIC_V2) {
-            uint32_t n=0; e=pwl_open ? pwl_open(key,id.uid,sizeof(*list),NP_CACHE,raw,got,list,NP_CACHE*sizeof(*list),&n) : -EOPNOTSUPP;
-            if(!e) count=n;
-        } else if(!e && magic==PWL_MAGIC_V1) {
-            const struct pwl_file *f=(const struct pwl_file *)raw;
-            if(got<12 || f->version!=1 || f->count>NP_CACHE || got!=12+f->count*sizeof(struct np_cached)) e=-EINVAL;
-            else { memcpy(list,f->entries,f->count*sizeof(*list)); count=f->count; legacy=true; }
-        } else if(!e) e=-EINVAL;
-        if(!e && !pwl_entries_valid(list,count,id.uid)) e=-EINVAL;
-        if(!e) {
-            (void)np_cache_unlock(v->network,id,list,count);
-            if(legacy) (void)pwl_write(v,id,key,list,count);               /* rewrite sealed */
-        }
+    struct np_cached *list=fs_contig_alloc(NP_CACHE*sizeof(*list)); unsigned count=0; bool legacy=false;
+    if(list && !pwl_load(v,id,key,list,&count,&legacy)) {
+        (void)np_cache_unlock(v->network,id,list,count);
+        if(legacy) (void)pwl_write(v,id,key,list,count);               /* rewrite sealed */
     }
     erase(key,sizeof(key));
-    if(initialized) vfs_table_destroy(t);
     if(list) { erase(list,NP_CACHE*sizeof(*list)); fs_contig_free(list,NP_CACHE*sizeof(*list)); }
-    if(raw) { erase(raw,PWL_SEALED_MAX+sizeof(struct pwl_file)); fs_contig_free(raw,PWL_SEALED_MAX+sizeof(struct pwl_file)); }
-    fs_contig_free(t,sizeof(*t));
+}
+/* fx-pointprint c24, CIUKI_NETWORK_LOGON_REKEY: the user changed their own account password (Windows 98 "Change Windows Password": the old password
+ * unlocks the list, the new one locks it). Under the router lock, which also serializes the list's saves: a live session of the user takes the new key,
+ * and a stored list that opens under the old key is rewritten under the new one. A missing list, or one that does not open under the old key (an earlier
+ * save of the live session already used the new key, a damaged file), is left as it is: the next save replaces it. Only a failure to write fails the call. */
+int network_pwl_rekey(struct vfs *v,uint32_t uid,const uint8_t old[PWL_KEY_BYTES],const uint8_t next[PWL_KEY_BYTES])
+{
+    if(!v || !v->network || !uid) return -EINVAL;
+    struct np_cached *list=fs_contig_alloc(NP_CACHE*sizeof(*list)); if(!list) return -ENOMEM;
+    struct np_identity id={uid,0}; unsigned count=0; bool legacy=false;
+    fs_lock_take(&v->network->lock);
+    (void)np_logon_rekey_locked(v->network,uid,old,next);
+    int e=pwl_load(v,id,old,list,&count,&legacy);
+    if(!e) e=pwl_write(v,id,next,list,count); else e=0;
+    fs_lock_drop(&v->network->lock);
+    erase(list,NP_CACHE*sizeof(*list)); fs_contig_free(list,NP_CACHE*sizeof(*list)); return e;
 }
 #ifndef FS_HOST
 /* fx-gap61 w32r4: changes another machine makes to a watched share are found
@@ -598,7 +620,14 @@ int network_admin_user(struct process *p,struct vfs *v,uint32_t address,uint32_t
     if(pinned)ua_unpin(p->memory,&pin);erase(x,sizeof(*x));kfree(x);return e;
 }
 uint32_t network_binding_mask(void)
-{struct vfs *v=system_vfs;return v && v->network && v->network->installed==3 ? v->network->bindings : 0;}
+{
+    /* fx-pointprint c24: a consistent snapshot of the router fields, taken under the router lock and released at once (c23 read them unlocked while a
+     * connect runs outside the lock). Callable from a provider callback, which holds no router lock. */
+    struct vfs *v=system_vfs;if(!v || !v->network)return 0;
+    struct np_router *r=v->network;fs_lock_take(&r->lock);
+    uint32_t mask=r->installed==3 ? r->bindings : 0;
+    fs_lock_drop(&r->lock);return mask;
+}
 
 /* fx-bc-nw6: Windows 98 NetBIOS node type (Resource Kit, MSTCP NodeType
  * and "Changing TCP/IP Node Types"): 1 b-node (broadcast), 2 p-node (WINS),
@@ -608,9 +637,12 @@ uint32_t network_binding_mask(void)
 unsigned network_name_policy_node(uint32_t wins[12],char scope[64],unsigned *node)
 {
     *node=1;struct vfs *v=system_vfs;if(!v || !v->network)return 0;
-    struct np_router *r=v->network;memcpy(scope,r->scope,64);scope[63]=0;   /* c23: read while a connect runs without the router lock; always terminated */
-    if(r->wins_mode==2)return 0;
-    if(r->wins_mode==1) {unsigned n=0;for(unsigned i=0;i<2;i++)if(r->wins[i])wins[n++]=r->wins[i];*node=n ? 8 : 1;return n;}
+    /* c24: scope, WINS mode and the two manual servers are one snapshot under the router lock (a configuration edit cannot be read half applied);
+     * the DHCP lookup below runs after the lock is released. */
+    struct np_router *r=v->network;uint32_t mode,manual[2];
+    fs_lock_take(&r->lock);memcpy(scope,r->scope,64);scope[63]=0;mode=r->wins_mode;manual[0]=r->wins[0];manual[1]=r->wins[1];fs_lock_drop(&r->lock);
+    if(mode==2)return 0;
+    if(mode==1) {unsigned n=0;for(unsigned i=0;i<2;i++)if(manual[i])wins[n++]=manual[i];*node=n ? 8 : 1;return n;}
     extern unsigned net_stack_netbios(uint32_t *,char *,unsigned *) __attribute__((weak));
     char acquired[64]={0};unsigned dhcp=0,count=net_stack_netbios ? net_stack_netbios(wins,acquired,&dhcp) : 0;
     if(!scope[0])memcpy(scope,acquired,64);

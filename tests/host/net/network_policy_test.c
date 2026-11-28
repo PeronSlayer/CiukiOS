@@ -22,7 +22,8 @@ int ksnprintf(char *b,size_t n,const char *f,...) {va_list a;va_start(a,f);int r
 int vfs_table_init(struct vfs *v,struct vfs_table *t,unsigned drive) {(void)v;(void)t;assert(drive==2);return 0;}
 void vfs_table_destroy(struct vfs_table *t) {(void)t;}
 int vfs_open(struct vfs_table *t,const char *p,unsigned flags,enum vfs_share share,uint8_t attr)
-{(void)t;(void)flags;(void)share;(void)attr;assert(!strcmp(p,fixture_settings("NETWORK.NEW")) || !strcmp(p,fixture_settings("NETWORK.CFG")));return p[strlen(p)-1]=='G' ? (durable.v1.magic ? 2 : -ENOENT) : 1;}
+{(void)t;(void)flags;(void)share;(void)attr;if(strstr(p,"PWL"))return -ENOENT;   /* fx-pointprint c24: the stored password list (REKEY) has no file in this model */
+ assert(!strcmp(p,fixture_settings("NETWORK.NEW")) || !strcmp(p,fixture_settings("NETWORK.CFG")));return p[strlen(p)-1]=='G' ? (durable.v1.magic ? 2 : -ENOENT) : 1;}
 int vfs_write(struct vfs_table *t,int h,const void *p,size_t n,size_t *done)
 {(void)t;assert(h==1 && n==sizeof(pending));writes++;if(fault==1)return -EIO;memcpy(&pending,p,n);*done=n;return 0;}
 int vfs_read(struct vfs_table *t,int h,void *p,size_t n,size_t *done)

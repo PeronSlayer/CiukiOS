@@ -2253,3 +2253,14 @@ ACCOUNT derives a 32-byte key from the logon password it has just verified (PBKD
 logon record, is bound to the session at BIND, is never returned to any caller and is wiped with the record at logoff, CANCEL or expiry. The kernel seals the user's stored password list
 (`/System/Security/PWL<uid>.PWL`, SYSTEM-only by path policy) with it (`src/kernel/fs/pwl_crypt.[ch]`); a session without a key keeps the list in memory only. Details and evidence:
 `docs/design/printing-point-and-print.md`, "Continuation 23".
+
+### Re-key on the user's own password change (fx-pointprint c24)
+
+Windows 98's "Change Windows Password" opens the password list with the old password and locks it with the new one. When a user changes their own password (the old password is proved:
+`ACCT_PASSWORD` with `self`), ACCOUNT derives the key of the old password (from the old salt) and of the new one (from the new salt, which `acct_set_password` draws) and, **after the new
+verifier is committed**, sends `NET_LOGON_CONTROL` operation `CIUKI_NETWORK_LOGON_REKEY` (9): ACCOUNT role only, `session` 0, `uid`, `length` 64, the old key in `data[0..31]` and the new one in
+`data[32..63]`. The kernel (`network_pwl_rekey`, under the router lock that also serializes the list's saves) moves every logon record of that uid whose key is the old one to the new key, so the live
+session keeps saving under the key of the password it now has, and rewrites the stored file when it opens under the old key. A missing file, or one that does not open under the old key (an
+earlier save of the live session already used the new key; a damaged file), is left alone. The call is best effort and never fails the password change; a crash between the commit and the call
+leaves a list that the next logon cannot open (the user types the network passwords again). An **administrator's reset** has no old password and sends no re-key: the list becomes unreadable, as
+after a reset in Windows 98. A Standard user's own change goes through the same path.

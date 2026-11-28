@@ -31,6 +31,40 @@ static void pwl_key_vectors(void)
     assert(acct_pwl_key(NULL,&r,other)==-EINVAL && acct_pwl_key("x",NULL,other)==-EINVAL && acct_pwl_key("x",&r,NULL)==-EINVAL);
     acct_wipe(key,sizeof(key));acct_wipe(other,sizeof(other));
 }
+/* fx-pointprint c24: the password list follows the user's own password change (network_rekey hook): old key from the old password and old salt, new key
+ * from the new password and new salt, handed over once after the commit; refused change, administrator reset and a service without the hook hand none. */
+static unsigned rekey_calls;static uint32_t rekey_uid;static uint8_t rekey_old[32],rekey_new[32];
+static int account_rekey(void *ctx,uint32_t uid,const uint8_t o[32],const uint8_t n[32])
+{ (void)ctx;rekey_calls++;rekey_uid=uid;memcpy(rekey_old,o,32);memcpy(rekey_new,n,32);return 0; }
+static const struct acct_record *record_of(const struct acct_service *s,uint32_t uid)
+{ for(unsigned i=0;i<s->db.count;i++)if(s->db.records[i].uid==uid)return &s->db.records[i];return NULL; }
+static void network_rekey_boundary(void)
+{
+    struct fake f;fake_init(&f);struct acct_service s;fake_boot(&f,&s);
+    struct acct_request q;struct acct_response r;
+    password(&s,1000,"","firstpass1");create_user(&s,"Bob",1,ACCT_STANDARD);
+    assert(!rekey_calls);                                              /* no hook: nothing handed over, nothing pending */
+    s.store.kernel.network_rekey=account_rekey;
+    struct acct_record before=*record_of(&s,1000);uint8_t want_old[32],want_new[32];
+    assert(!acct_pwl_key("firstpass1",&before,want_old));
+    f.now+=1001;password(&s,1000,"firstpass1","secondpass2");                      /* own change, old password proved */
+    const struct acct_record *after=record_of(&s,1000);assert(after && memcmp(after->salt,before.salt,16));      /* a new salt: the new key needs it */
+    assert(!acct_pwl_key("secondpass2",after,want_new));
+    assert(rekey_calls==1 && rekey_uid==1000 && !memcmp(rekey_old,want_old,32) && !memcmp(rekey_new,want_new,32) && memcmp(rekey_old,rekey_new,32));
+    assert(!s.rekey.pending && azero((const uint8_t *)&s.rekey,sizeof(s.rekey)));                                 /* the keys are wiped after the call */
+    /* a wrong old password changes nothing and hands over nothing */
+    f.now+=1001;fake_request(&q,ACCT_PASSWORD,s.db.generation,1000,NULL,"thirdpass3");strcpy(q.old_password,"wrong");
+    assert(fake_run(&s,1,&q,&r)==-EACCES && rekey_calls==1 && azero((const uint8_t *)&s.rekey,sizeof(s.rekey)));
+    /* an administrator's reset of another account has no old password: no re-key (the list becomes unreadable, as after a reset in Windows 98) */
+    f.now+=1001;password(&s,1001,NULL,"bobsnewpass1");
+    assert(rekey_calls==1 && azero((const uint8_t *)&s.rekey,sizeof(s.rekey)));
+    /* the next own change re-keys again, from the key of the password that is now current */
+    uint8_t second[32];assert(!acct_pwl_key("secondpass2",record_of(&s,1000),second));
+    f.now+=1001;password(&s,1000,"secondpass2","thirdpass3");
+    assert(rekey_calls==2 && !memcmp(rekey_old,second,32) && !acct_pwl_key("thirdpass3",record_of(&s,1000),want_new) && !memcmp(rekey_new,want_new,32));
+    acct_service_close(&s);fake_destroy(&f);
+    puts("PASS ACCOUNT password change: the stored password list follows the user's own change (old key from the old salt, new key from the new), refused change and reset hand none, keys wiped");
+}
 static void network_logon_boundary(void)
 {
     pwl_key_vectors();

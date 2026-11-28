@@ -27,6 +27,8 @@ struct ciuki_network_admin;
 int network_admin_user(struct process *,struct vfs *,uint32_t,uint32_t);
 int network_admin_control(struct vfs *,const struct security_subject *,struct ciuki_network_admin *);
 uint32_t network_binding_mask(void);
+/* fx-pointprint c24: CIUKI_NETWORK_LOGON_REKEY (own password change): re-seal the stored password list from the old key to the new one. */
+int network_pwl_rekey(struct vfs *,uint32_t uid,const uint8_t old[32],const uint8_t next[32]);
 unsigned network_name_policy(uint32_t [12],char [64]);
 /* fx-bc-nw6: also the NetBIOS node type (1 b, 2 p, 4 m, 8 h). */
 unsigned network_name_policy_node(uint32_t [12],char [64],unsigned *);

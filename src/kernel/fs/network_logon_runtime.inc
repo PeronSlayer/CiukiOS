@@ -24,6 +24,12 @@ int network_logon_user(struct process *p,struct vfs *v,uint32_t address,uint32_t
         if(!security_system(p) || security_role(p)!=CIUKI_SECURITY_ROLE_ACCOUNT || q->session)e=-EPERM;
         else e=np_logon_key(v->network,q);
         erase(q->data,sizeof(q->data));
+    } else if(!e && q->operation==CIUKI_NETWORK_LOGON_REKEY) {
+        /* fx-pointprint c24: the user's own password change: ACCOUNT only, after the new password is committed; both keys are in data[]. */
+        if(!security_system(p) || security_role(p)!=CIUKI_SECURITY_ROLE_ACCOUNT || q->session)e=-EPERM;
+        else if(!q->uid || q->length!=2*CIUKI_NETWORK_LOGON_KEY_BYTES)e=-EINVAL;
+        else e=network_pwl_rekey(v,q->uid,q->data,q->data+CIUKI_NETWORK_LOGON_KEY_BYTES);
+        erase(q->data,sizeof(q->data));
     } else if(!e && q->operation==CIUKI_NETWORK_LOGON_BIND) {
         struct ciuki_credential c;uint32_t state=0;
         if(!security_system(p) || security_role(p)!=CIUKI_SECURITY_ROLE_LOGON)e=-EPERM;

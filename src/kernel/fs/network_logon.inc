@@ -51,49 +51,58 @@ int np_logon_prepare(struct np_router *r,struct ciuki_network_logon *q)
     uint64_t attempt=(uint64_t)q->attempt_lo|((uint64_t)q->attempt_hi<<32);
     if(!q->uid || !attempt || !bounded(q->user,sizeof(q->user)) || !q->user[0] ||
        !bounded(q->password,sizeof(q->password)) || !bounded(q->controller,sizeof(q->controller)))return -EINVAL;
-    fs_lock_take(&r->lock);
+    /* fx-pointprint c24: the controller's answer is awaited WITHOUT the router lock (a dead domain controller no longer stalls every other network call).
+     * r->logon_gate serializes the callers of this function (order: gate, then router; the gate is taken before the router lock and never while holding
+     * it). Only this function fills an empty slot, so the slot chosen under the router lock is still free when the finished record is published; the
+     * record is private to this thread until then. The second of two concurrent prepares of one uid and attempt waits at the gate and then takes the
+     * idempotent path, so the controller is asked once. */
+    fs_lock_take(&r->logon_gate);fs_lock_take(&r->lock);
     unsigned slot=NP_LOGONS;
     for(unsigned i=0;i<NP_LOGONS;i++) {
         struct np_logon *l=r->logons[i];
         if(l && !l->identity.session && (int32_t)(fs_now_ms()-l->expires)>=0)logon_drop(r,i);
         l=r->logons[i];
         if(l && !l->identity.session && l->identity.uid==q->uid && l->attempt==attempt) {
-            logon_reply(l,q);fs_lock_drop(&r->lock);return 0; /* idempotent, no second validation */
+            logon_reply(l,q);fs_lock_drop(&r->lock);fs_lock_drop(&r->logon_gate);return 0; /* idempotent, no second validation */
         }
         if(l && !l->identity.session && l->identity.uid==q->uid) {logon_drop(r,i);l=0;}
         if(!l && slot==NP_LOGONS)slot=i;
     }
     int e=slot==NP_LOGONS ? -ENFILE : 0;
     struct np_logon *l=e ? 0 : fs_contig_alloc(sizeof(*l));if(!e && !l)e=-ENOMEM;
+    int (*callback)(void *,const struct np_domain_logon *)=0;void *provider=0;bool validate=false,reachable=false;
     if(!e) {
         memset(l,0,sizeof(*l));l->identity.uid=q->uid;l->attempt=attempt;l->expires=fs_now_ms()+30000;
         l->flags=r->logon_flags;
         memcpy(l->user,q->user,sizeof(l->user));memcpy(l->password,q->password,sizeof(l->password));
         if(r->logon_flags&NP_LOGON_DOMAIN)memcpy(l->domain,r->logon_domain,16);
-        bool validate=(r->installed&1) && r->primary_logon==NP_LOGON_CLIENT && (r->logon_flags&NP_LOGON_DOMAIN);
+        validate=(r->installed&1) && r->primary_logon==NP_LOGON_CLIENT && (r->logon_flags&NP_LOGON_DOMAIN);
+        reachable=r->installed==3 && r->bindings;
+        for(unsigned i=0;validate && i<NP_PROVIDERS;i++)if(r->providers[i] && r->logon_callbacks[i]) {callback=r->logon_callbacks[i];provider=r->provider_context[i];break;}
+    }
+    fs_lock_drop(&r->lock);
+    if(!e) {
         if(validate) {
             int result=-ENETUNREACH;unsigned privilege=0;
             l->data=fs_contig_alloc(CIUKI_NETWORK_LOGON_SCRIPT_MAX);
             if(!l->data)result=-ENOMEM;
-            else if(q->controller[0] && r->installed==3 && r->bindings) {
+            else if(q->controller[0] && reachable && callback) {
                 struct np_domain_logon d={.server=q->controller,.user=l->user,.domain=l->domain,.password=l->password,
                     .workstation="CIUKIOS",.script=l->script,.script_bytes=sizeof(l->script),.privilege=&privilege,
                     .data=l->data,.capacity=CIUKI_NETWORK_LOGON_SCRIPT_MAX,.bytes=&l->bytes,.script_error=&l->error};
-                for(unsigned i=0;i<NP_PROVIDERS;i++)if(r->providers[i] && r->logon_callbacks[i]) {
-                    for(unsigned tries=0;tries<2;tries++) {
-                        result=r->logon_callbacks[i](r->provider_context[i],&d);
-                        if(!result || result==-EACCES || result==-EINVAL || result==-EPROTO)break;
-                    }
-                    break;
+                for(unsigned tries=0;tries<2;tries++) {
+                    result=callback(provider,&d);
+                    if(!result || result==-EACCES || result==-EINVAL || result==-EPROTO)break;
                 }
             }
             l->state=!result ? CIUKI_NETWORK_LOGON_VALIDATED : result==-EACCES ? CIUKI_NETWORK_LOGON_PASSWORD : CIUKI_NETWORK_LOGON_UNAVAILABLE;
             if(result) {l->error=result;l->script[0]=0;l->bytes=0;}
         }
         if(!l->bytes && l->data) {wipe(l->data,CIUKI_NETWORK_LOGON_SCRIPT_MAX);fs_contig_free(l->data,CIUKI_NETWORK_LOGON_SCRIPT_MAX);l->data=0;}
-        l->finished=!l->bytes;r->logons[slot]=l;logon_reply(l,q);
+        l->finished=!l->bytes;
+        fs_lock_take(&r->lock);r->logons[slot]=l;logon_reply(l,q);fs_lock_drop(&r->lock);
     }
-    wipe(q->password,sizeof(q->password));fs_lock_drop(&r->lock);return e;
+    wipe(q->password,sizeof(q->password));fs_lock_drop(&r->logon_gate);return e;
 }
 int np_logon_bind(struct np_router *r,struct np_identity who,struct ciuki_network_logon *q)
 {
@@ -157,6 +166,21 @@ int np_logon_key(struct np_router *r,struct ciuki_network_logon *q)
         memcpy(l->key,q->data,CIUKI_NETWORK_LOGON_KEY_BYTES);l->has_key=true;e=0;break;
     }
     wipe(q->data,CIUKI_NETWORK_LOGON_KEY_BYTES);fs_lock_drop(&r->lock);return e;
+}
+/* CIUKI_NETWORK_LOGON_REKEY, router part (router lock held by the caller): every logon record of this uid whose key is the old one takes the new one, so a
+ * live session keeps sealing its list under the key of the password it now has. Returns how many records changed. The comparison does not stop at the
+ * first differing byte. */
+unsigned np_logon_rekey_locked(struct np_router *r,uint32_t uid,const uint8_t old[CIUKI_NETWORK_LOGON_KEY_BYTES],const uint8_t next[CIUKI_NETWORK_LOGON_KEY_BYTES])
+{
+    unsigned changed=0;
+    for(unsigned i=0;i<NP_LOGONS;i++) {
+        struct np_logon *l=r->logons[i];
+        if(!l || l->identity.uid!=uid || !l->has_key)continue;
+        unsigned char diff=0;for(unsigned k=0;k<CIUKI_NETWORK_LOGON_KEY_BYTES;k++)diff|=(unsigned char)(l->key[k]^old[k]);
+        if(diff)continue;
+        memcpy(l->key,next,CIUKI_NETWORK_LOGON_KEY_BYTES);changed++;
+    }
+    return changed;
 }
 /* The key of a bound session for the kernel's password list: -ENOENT without a logon record or key (a remote or restored session without a logon through
  * ACCOUNT, safe mode): the list then lives in memory for the session only. The _locked form is for callbacks that run under the router lock. */

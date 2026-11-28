@@ -70,7 +70,7 @@ static void logon_drop(struct np_router *,unsigned);
 static void default_password(struct np_router *,struct np_connection *);
 static bool np_logon_identity_locked(struct np_router *,unsigned,struct np_identity);
 void np_init(struct np_router *r,struct np_host host)
-{ memset(r,0,sizeof(*r)); fs_lock_init(&r->lock); r->host=host;r->installed=3;r->bindings=3;r->configuration_generation=1;
+{ memset(r,0,sizeof(*r)); fs_lock_init(&r->lock); fs_lock_init(&r->logon_gate); r->host=host;r->installed=3;r->bindings=3;r->configuration_generation=1;
   r->sharing=3;r->primary_logon=NP_LOGON_CLIENT; }
 void np_destroy(struct np_router *r)
 {
@@ -84,7 +84,7 @@ void np_destroy(struct np_router *r)
     for(unsigned i=0;i<NP_CONNECTIONS;i++) if(r->connections[i]) release(r->connections[i]);
     for(unsigned i=0;i<NP_CACHE;i++) if(r->cache[i]) cache_drop(r,i);
     for(unsigned i=0;i<NP_LOGONS;i++) if(r->logons[i]) logon_drop(r,i);
-    fs_lock_destroy(&r->lock); memset(r,0,sizeof(*r));
+    fs_lock_destroy(&r->logon_gate); fs_lock_destroy(&r->lock); memset(r,0,sizeof(*r));
 }
 int np_register(struct np_router *r,const struct np_ops *ops,void *ctx)
 {

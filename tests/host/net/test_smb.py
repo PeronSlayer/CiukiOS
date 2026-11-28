@@ -157,7 +157,7 @@ class SMBTests(unittest.TestCase):
         OUT.mkdir(parents=True, exist_ok=True)
         command = ["clang", "-std=c17", "-DFS_HOST", "-D_POSIX_C_SOURCE=200809L", "-O1", "-g", "-Wall", "-Wextra", "-Werror",
                    "-fsanitize=address,undefined", "-fno-sanitize-recover=all", "-pthread", "-I"+str(ROOT/"src/kernel/include"),
-                   str(ROOT/"tests/host/net/network_threads_test.c"), str(ROOT/"src/kernel/fs/network_provider.c"),
+                   str(ROOT/"tests/host/net/network_threads_test.c"), str(ROOT/"tests/host/net/network_threads_logon_abi.c"), str(ROOT/"src/kernel/fs/network_provider.c"),
                    str(ROOT/"src/kernel/fs/vfs_network.c"), "-o", str(OUT/"network-threads-test")]
         print("COMMAND:", " ".join(command), flush=True)
         subprocess.run(command, check=True)
@@ -168,7 +168,7 @@ class SMBTests(unittest.TestCase):
         OUT.mkdir(parents=True, exist_ok=True)
         command = ["clang", "-std=c17", "-DFS_HOST", "-D_POSIX_C_SOURCE=200809L", "-O1", "-g", "-Wall", "-Wextra", "-Werror",
                    "-fsanitize=thread", "-pthread", "-I"+str(ROOT/"src/kernel/include"),
-                   str(ROOT/"tests/host/net/network_threads_test.c"), str(ROOT/"src/kernel/fs/network_provider.c"),
+                   str(ROOT/"tests/host/net/network_threads_test.c"), str(ROOT/"tests/host/net/network_threads_logon_abi.c"), str(ROOT/"src/kernel/fs/network_provider.c"),
                    str(ROOT/"src/kernel/fs/vfs_network.c"), "-o", str(OUT/"network-threads-tsan")]
         print("COMMAND:", " ".join(command), flush=True)
         subprocess.run(command, check=True)

@@ -12,6 +12,9 @@
  *      after it.
  *   4. churn: threads print to shared printers while others force-disconnect them and the session logs off, over and over, under ASan/UBSan and ThreadSanitizer:
  *      the provider asserts one call at a time per context and never receives a call on a disconnected (freed) context.
+ *   5. (c24) the domain logon: np_logon_prepare awaits the controller without the router lock. While the controller's answer is stuck, other router calls (resolve,
+ *      logon control, a live printer's job) finish; a second prepare of the same attempt waits at the logon gate and then reuses the record, so the controller is
+ *      asked once.
  * Output is a few lines; nothing is accumulated. */
 #include <assert.h>
 #include <errno.h>
@@ -155,6 +158,22 @@ static void *churn_thread(void *v)
     return NULL;
 }
 
+/* c24: the domain-logon controller model: one call is counted and stays inside until released. */
+static atomic_int logon_in, logon_release;
+int logon_stuck_callback(void *ctx, const struct np_domain_logon *d)
+{
+    (void)ctx; (void)d; atomic_fetch_add(&logon_in, 1);
+    pthread_mutex_lock(&P.m); while (!atomic_load(&logon_release)) pthread_cond_wait(&P.c, &P.m); pthread_mutex_unlock(&P.m);
+    *d->privilege = 0; *d->bytes = 0; return 0;
+}
+/* the ABI record lives in network_threads_logon_abi.c (abi.h clashes with the host's <unistd.h>) */
+struct ciuki_network_logon *lq_new(unsigned, uint32_t, uint32_t, const char *, const char *, const char *);
+unsigned lq_state(const struct ciuki_network_logon *); int lq_password_blank(const struct ciuki_network_logon *);
+unsigned lq_op_query(void), lq_op_cancel(void), lq_state_validated(void);
+struct logon_job { struct ciuki_network_logon *q; int result; atomic_int done; };
+static void *logon_thread(void *v)
+{ struct logon_job *j = v; j->result = np_logon_prepare(router, j->q); atomic_store(&j->done, 1); return NULL; }
+
 int main(void)
 {
     pthread_mutex_init(&P.m, NULL); pthread_cond_init(&P.c, NULL);
@@ -221,6 +240,31 @@ int main(void)
         atomic_store(&churn_stop, 1); for (unsigned i = 0; i < CHURNERS; i++) assert(!pthread_join(ct[i], NULL));
         assert(atomic_load(&churn_ops) > 200);
         puts("PASS redirector churn: concurrent prints, forced disconnects, stats and logoffs; one call at a time per context, no call on a disconnected context");
+    }
+    /* 5. (c24) the domain logon with a controller that does not answer */
+    {
+        extern int logon_stuck_callback(void *, const struct np_domain_logon *);
+        assert(!np_logon_register(router, "SMB", logon_stuck_callback)); router->logon_flags = NP_LOGON_DOMAIN; strcpy(router->logon_domain, "CORP");
+        struct logon_job a = { lq_new(0, 1000, 1, "alice", "Secret", "Pdc"), 0, 0 }, b = { lq_new(0, 1000, 1, "alice", "Secret", "Pdc"), 0, 0 }; pthread_t ta, tb;
+        assert(!pthread_create(&ta, NULL, logon_thread, &a));
+        for (unsigned spin = 0; spin < 5000 && atomic_load(&logon_in) < 1; spin++) sleep_ms(1);
+        assert(atomic_load(&logon_in) == 1);                                                      /* the controller's call is running */
+        uint64_t b0 = now_ms(); char out[NP_PATH]; struct ciuki_network_logon *c = lq_new(lq_op_query(), 0, 0, 0, 0, 0);
+        assert(np_resolve(router, who, "\\\\live\\p0", out) == 1);                                  /* router calls are not blocked */
+        assert(np_logon_control(router, who, c) == -ENOENT);
+        assert(!np_cache_set(router, who, "\\\\x\\y", NP_CACHE_NETWORK, "u", "d", "p"));
+        assert(!print_job("\\\\live\\p2", 2));
+        assert(now_ms() - b0 < 1000 && !atomic_load(&a.done));
+        assert(!pthread_create(&tb, NULL, logon_thread, &b)); sleep_ms(100);
+        assert(!atomic_load(&b.done) && atomic_load(&logon_in) == 1);                             /* the duplicate waits at the gate, it does not ask again */
+        pthread_mutex_lock(&P.m); atomic_store(&logon_release, 1); pthread_cond_broadcast(&P.c); pthread_mutex_unlock(&P.m);
+        assert(!pthread_join(ta, NULL) && !pthread_join(tb, NULL));
+        assert(!a.result && !b.result && atomic_load(&logon_in) == 1 && lq_state(a.q) == lq_state_validated() && lq_state(b.q) == lq_state_validated());
+        assert(lq_password_blank(a.q) && lq_password_blank(b.q));
+        struct ciuki_network_logon *cancel = lq_new(lq_op_cancel(), 0, 1, 0, 0, 0);
+        assert(!np_logon_control(router, (struct np_identity){ 1000, 0 }, cancel));
+        free(a.q); free(b.q); free(c); free(cancel);
+        puts("PASS domain logon with a stuck controller: other router calls and a live print finish meanwhile, a duplicate prepare waits and reuses the record (one controller call)");
     }
     /* afterwards the router is as before: the dead server's slot is gone, the live printer still prints, everything unwinds */
     assert(!print_job("\\\\live\\p0", 2));

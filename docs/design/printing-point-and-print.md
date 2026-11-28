@@ -1975,7 +1975,7 @@ Design in `docs/design/network-provider-contract.md` ("Concurrency and failure")
   lost transport take the context away at once and the io holder disconnects it when its call ends, never under a running call; a forced disconnect never waits for a stuck server.
 - Provider-level callbacks (`np_password_change`, `np_domain_logon`, `np_server_security`, `np_print_discover`, `np_source_open`) run outside the router lock too. The SMB provider's DFS referral
   code used router-locked calldowns; it now calls `np_target_credentials`/`np_auth_refused`, which take the lock.
-- **Still under the router lock, on purpose:** the host's `save` and `save_cache` (local file writes), and `np_logon_prepare`'s domain-logon callback (an ACCOUNT worker's boot-time call; making it
+- **Still under the router lock, on purpose (c24: only the first; the domain-logon callback now runs without it, see Continuation 24):** the host's `save` and `save_cache` (local file writes), and `np_logon_prepare`'s domain-logon callback (an ACCOUNT worker's boot-time call; making it
   lock-free needs a slot reservation for the unpublished logon record, which this change does not attempt). The transport's policy readers (`network_binding_mask`, `network_name_policy_node`) read
   router fields without the lock, as before; they now run while a connect is in flight without it; a binding change is refused while a connect is pinned and the scope label is always terminated.
 - **Evidence.** `tests/host/net/network_threads_test.c` (ASan/UBSan, ThreadSanitizer; `CIUKI_NP_REQUIRE_ISOLATION` is now the default assertion): eight threads on their own and a shared printer
@@ -2007,7 +2007,7 @@ Design in `docs/design/network-provider-contract.md` ("Concurrency and failure")
   authentication id, other login data and keys that are not the user's are refused; the script generates two 512-bit RSA key pairs and recomputes **independently** the primitive vectors (a separate port
   of the hashes and the block cipher, both tables checked to be permutations), the RSA relation of the C private operation (Python `pow`) and the whole transcript (`y^e = H^h * c mod n` with the script's own
   hash of the identity and commitments). ASan/UBSan.
-- **Not built.** The login that turns the password into the user's private key (`__NWDSGetPrivateKey`: BeginLogin 57 / FinishLogin 58, `rsa_crypt2`'s RSA-wrapped password proof, the password hash, the
+- **Not built in c23 (the login, the attribute reads and the DN read are built in c24, see Continuation 24).** The login that turns the password into the user's private key (`__NWDSGetPrivateKey`: BeginLogin 57 / FinishLogin 58, `rsa_crypt2`'s RSA-wrapped password proof, the password hash, the
   decryption of the key the server returns); reading the `Public Key` attributes (an NDS read verb with attribute syntax decoding); the user's DN from the directory (`DSI_ENTRY_DN`); packet signing
   after authentication; SAP 0x0278 discovery; the Windows 98 Service for NDS configuration; linking any of it into the print worker. Each of the unbuilt items has ncpfs source to port; none changes the
   verified exchange above. A live NDS capture would confirm the wire shapes the authored model checks.
@@ -2016,3 +2016,62 @@ Design in `docs/design/network-provider-contract.md` ("Concurrency and failure")
 
 The wizard proposes the model name in the name field when a model is chosen from a disk, and again when another model is chosen, as long as the name is the one the wizard proposed (`hd_proposed`) or the
 untouched "My Printer"; a name the user typed is kept (`apps/printers/main.c`, `hd_chosen`; test in `printers_test.c`).
+
+## Continuation 24 (2026-11-28): re-key on password change, the domain logon without the router lock, policy snapshots, NDS password login and attribute reads
+
+Lead decisions of 2026-11-28 19:15: (1) operation 8 is reconciled by the lead at merge; (2) sessions without an interactive logon have no persisted list (accepted); (3) re-key the list when the
+account password changes; (4) `np_logon_prepare` must not hold the router lock across the domain-logon callback; (5) the transport's policy readers take a consistent snapshot; (6) NDS password
+login and attribute reads; (7) the final-block rule (hash or seed echo) stays as upstream.
+
+### 1. Re-key on the user's own password change
+
+`CIUKI_NETWORK_LOGON_REKEY = 9` (the next free operation after `CIUKI_NETWORK_LOGON_KEY = 8`; reconcile at merge), `struct ciuki_network_logon` unchanged: `uid`, `session` 0, `length` 64, old key in `data[0..31]`,
+new key in `data[32..63]`; ACCOUNT role only. Contract and failure model: `docs/design/user-security-kernel.md`, "Re-key on the user's own password change". ACCOUNT side (`apps/accounts/service.c`): in the
+`ACCT_PASSWORD` case with `self` (the old password proved) the key of the old password is derived from the old record before `acct_set_password` draws the new salt, the key of the new one from the new
+record, both held in `acct_service.rekey` (the commit can resume across jobs); `commit_mutation` hands them to the new `network_rekey` hook after the commit succeeded and wipes them on every exit path
+(`mutate` also clears a stale pair at its start). An administrator's reset and `ACCT_UPDATE` carry no old password and send nothing. Kernel side: `np_logon_rekey_locked` (every logon record of the uid
+whose key equals the old one, compared without early exit) and `network_pwl_rekey` (`network_runtime.c`: under the router lock, which also serializes the list's saves, it re-keys the live records and
+rewrites `PWL<uid>.PWL` when it opens under the old key; `pwl_load` is the file reader `load_cache` now shares). Source of the behaviour: the Windows 98 Resource Kit's account chapter on the password list
+and "Change Windows Password" (the list follows the new password; an administrator's reset loses it).
+Tests: `tests/host/security/network_logon_test.inc` (`network_rekey_boundary`: own change hands over exactly the independently derived old and new keys once, after the commit; wrong old password, reset and a
+service without the hook hand none; keys wiped; the next change re-keys from the current password), `tests/host/net/network_logon_runtime_test.c` (authorization of KEY and REKEY by role, session and
+length, the live session takes the new key, a stranger's records and a wrong old key change nothing, no key in the reply), `tests/host/net/network_profile_test.c` (on the real FAT volume: a wrong old key
+leaves the file as it is; the right one rewrites it, the live session keeps saving under the new key, the next logon with the new key reads both entries and the old key reads none; no list file: nothing to do).
+
+### 2. The domain logon without the router lock; policy snapshots
+
+`np_logon_prepare` took the router lock across the domain controller's answer. It now takes `logon_gate` (new in `struct np_router`; order gate, then router, never the reverse), chooses an empty slot and copies
+the callback and its context under the router lock, releases it, asks the controller with the record private to the thread, and publishes the finished record under the lock again. Only this function fills an
+empty slot, so the slot stays free; the second of two concurrent prepares of one uid and attempt waits at the gate and takes the idempotent path (one controller call). `network_binding_mask` and
+`network_name_policy_node` (scope, WINS mode and the two manual servers) read the router under its lock and release it before the DHCP lookup; neither is called with the router lock held (callers: the
+TCP/NetBIOS transport and the admin reply, which drops the lock first). Test: `network_threads_test.c` section 5 (ASan/UBSan, ThreadSanitizer): while the controller's answer is stuck, resolve, logon control,
+a cache write and a live printer's job finish; a duplicate prepare waits and the controller is asked once; the ABI view of the logon record is in `network_threads_logon_abi.c` because `ciuki/abi.h` clashes
+with the host's `<unistd.h>`.
+
+### 3. NDS password login and attribute reads (`pointprint_nds_login.[ch]`)
+
+- **Sources** (ncpfs 2.2.6-9, GPL-2.0-or-later, `sources.debian.org/data/main/n/ncpfs/2.2.6-9/`): `lib/ndslib.c` (`__NWEncryptWithSK`, `rsa_crypt2`, `__NWDSGetPrivateKey`, `get_public_key`, `nds_read_pk`),
+  `lib/ds/setkeys.c` (`nds_login`, `__NWDSHashPasswordUpper`), `lib/nwnet.c` (`__NWDSBeginLoginV0`, `__NWDSFinishLoginV2`, `__NWDSGetObjectDNUnicode`, `NWDSGetDSIRaw`, the attribute buffer rules: every item
+  rounded to four bytes), `lib/ds/dsread.c` (`__NWDSReadV1`), `lib/ncplib.c` (`ncp_send_nds_frag` maps an NDS result of -1..-255 to the NCP error 0x89xx, so `NWE_PASSWORD_EXPIRED` = 0x89DF is NDS -223).
+  Notice added to `docs/licenses/ncpfs-2.2.6-9-NOTICES.txt`.
+- **Built.** `pp_nds_encrypt_sk` (padding, hash, chained block encryption, 12-byte header); `pp_nds_wrap` (`rsa_crypt2`: the fixed heads, the 56-byte block `11 | 28 random | 11 x 11 | hash5 | hash2 | 5 random`
+  raised to the server's exponent, the data encrypted with the 28 random bytes); `pp_nds_password_hash` (upper-cased as `nds_login` does, shuffled with the **pseudo** ID the server gives; the password-change verbs
+  do not upper-case, `upper` = 0); BeginLogin request and reply; FinishLogin request (version 2, flags 0 when the login data is wanted, the wrapped proof of the seed encrypted under the password hash plus 1024 random
+  bytes) and reply (the 8 login-data bytes, then the outer layer opened with the hash of the proof, its hash and the echo of the four random bytes checked, the 1024-byte mask removed, the inner layer opened with
+  the password hash, the key rebuilt with its header and checked with its own `MA` hash); the `Public Key` attribute read (`DSV_READ` version 1, values only, typeless names) with its reply parser and the location of
+  the key in the value (`0x1a` plus the 16-bit word at byte 10, `MA` checked); the entry's distinguished name (`DSV_READ_ENTRY_INFO`, `DSI_ENTRY_DN`) as UTF-16LE, the login identity `pp_nds_finish_auth_message`
+  takes; on a connection `pp_nds_read_public_key`, `pp_nds_entry_dn` and `pp_nds_login` (a grace login, NDS -223, is a success flagged `grace`; a refused password is `-EACCES`; a reply that does not verify is
+  `-EPROTO`; the session and every internal buffer are wiped on failure).
+- **Differences from ncpfs, deliberate.** Every length the server sends is bounded before use (ncpfs trusts `n2`, `n3` and the value lengths); the outer and inner block lengths must be multiples of eight; a server
+  key whose modulus is wider than 56 bytes is refused with `-EPROTO` (ncpfs raises a 56-byte block and keeps 56 bytes of the result, which silently loses the top of the result for a wider modulus: NDS servers'
+  connection keys are 448-bit); decryption is done on a copy, never in the caller's reply. The callers supply the entropy (`PP_NDS_LOGIN_ENTROPY` = 1061 bytes).
+- **Tests.** `tests/host/net/pointprint_nds_login_test.c` + `test_pointprint_nds_login.py`: an authored directory-server model unwraps the proof with the server's private key (a 448-bit fixture), checks it against
+  the password it stores, and seals the user's real private key twice; it answers the `Public Key` reads and the DN read. The client logs in with a lower-case password, is refused with a wrong one (-669), takes a
+  grace login (-223), refuses a tampered reply (inside the outer layer; a self-consistent reply carrying a damaged key), a server key that cannot wrap, a missing user; every changed byte of a genuine reply is
+  refused except the 8 login-data bytes and the two header bytes nothing reads, and every truncation is refused. The script recomputes **independently**: the password hashes (its own port of `nwcrypt.c`'s shuffle,
+  tables extracted mechanically from the source text; lengths 0 to 70 including the 32-byte folding), the block-encryption vectors, the unwrapping of the request with Python big integers (the 56-byte block, both
+  hashes, the proof under the password hash, the 1024 random bytes) and the whole server reply (outer hash, echo, mask, inner layer, the user's private key byte for byte). Mutation check: dropping the echo check,
+  the key check or the upper-casing each fails the suite.
+- **Not built.** `__NWDSGetServerDN` (the server's own entry: the caller resolves it with `pp_nds_resolve`), the DSV_SET_KEYS / password-change verbs, packet signing after authentication, SAP 0x0278 discovery,
+  the Windows 98 Service for NDS configuration, and linking the login into the print worker (it needs the print worker's entropy and credential flow). A live capture against NetWare 4.x/5.x would confirm the
+  wire shapes the authored model checks.
