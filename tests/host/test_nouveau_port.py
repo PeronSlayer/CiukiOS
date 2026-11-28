@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
 """fx-mesanv stage 2: the Linux v3.3 nouveau DRM port (src/kernel/drivers/
-video/nv2d/mesa) built for the host from the unmodified upstream units and
-the CiukiOS glue, run on the NV04-NV2x model of tests/host/nouveau_gpu_model.h
+video/nv2d/mesa) built for the host from pinned upstream units, the explicit
+KMS refusal/unwind patches and the CiukiOS glue, run on the NV04-NV2x model of tests/host/nouveau_gpu_model.h
 (nouveau_port_test.c). Also verifies the vendored upstream bytes against
 their recorded hashes and that the i686 kernel object exports only nv_mesa_*.
 Default ASan/UBSan with leak detection; --ubsan for the independent tier.
---mesa adds the end-to-end run: the complete Mesa 7.11.2 nouveau_vieux driver
+Includes original CH7006/SIL164 lifecycle and KMS allocation-failure fixtures.
+--kms-only runs the focused KMS fixture; --mesa adds the end-to-end run: the complete Mesa 7.11.2 nouveau_vieux driver
 through the wire to the port (mesa_nouveau_kernel_test.c)."""
 from pathlib import Path
 import hashlib
@@ -15,7 +16,7 @@ import os
 import subprocess
 import sys
 ROOT = Path(__file__).resolve().parents[2]
-ENV = dict(os.environ, ASAN_OPTIONS='detect_leaks=1')
+ENV = dict(os.environ, ASAN_OPTIONS=os.environ.get('ASAN_OPTIONS', 'detect_leaks=1'))
 PORT = ROOT / 'src/kernel/drivers/video/nv2d/mesa'
 LINUX = ROOT / 'third_party/linux-nouveau-3.3'
 
@@ -70,10 +71,23 @@ def kernel_object():
     undefined = sorted(l.split()[-1] for l in subprocess.run(['llvm-nm', '-u', str(combined)], capture_output=True,
                        text=True, check=True).stdout.splitlines() if l.strip())
     assert exported and all(n.startswith('nv_mesa_') for n in exported), exported
-    allowed = {'memcpy', 'memset', 'memmove', 'memcmp', 'strlen', 'strcmp', 'strncmp', 'strncpy',
+    allowed = {'memcpy', 'memset', 'memmove', 'memcmp', 'strlen', 'strcmp', 'strncmp',
                '__stack_chk_fail', '__stack_chk_guard'}
     assert set(undefined) <= allowed, sorted(set(undefined) - allowed)
     print(f'i686 kernel object: {len(objs)} units, exports {exported}, needs only {undefined} PASS', flush=True)
+
+    def symbols(obj, *options):
+        rows = subprocess.run(['llvm-nm', *options, str(obj)], capture_output=True, text=True, check=True).stdout
+        return {l.split()[-1] for l in rows.splitlines() if l.strip()}
+    # The original LVDS detection (nouveau_connector.c, CONFIG_ACPI/CONFIG_ACPI_BUTTON
+    # only there) calls the glue's ACPI services; MXM is the original unit, not a stub.
+    lvds = {'nouveau_acpi_edid', 'acpi_lid_open'}
+    assert lvds <= symbols(out / 'nouveau_nouveau_connector.o', '-u')
+    assert lvds <= symbols(out / 'mesa_acpi.o', '--defined-only')
+    mxm = {'nouveau_mxm_init', 'nouveau_mxm_fini'}
+    assert mxm <= symbols(out / 'nouveau_nouveau_mxm.o', '--defined-only')
+    assert not mxm & symbols(out / 'mesa_excluded.o', '--defined-only')
+    print('original LVDS ACPI _DDC/lid call sites linked to the glue; original MXM unit, no stub PASS', flush=True)
 
 
 def host_build(san, out):
@@ -115,10 +129,66 @@ def main():
     common, lib = host_build(san, out)
     inc = ['-I', str(out), '-I', str(ROOT), '-I', str(PORT), '-I', str(LINUX / 'drivers/gpu/drm/nouveau'),
            '-I', str(LINUX / 'include/drm'), '-I', str(ROOT / 'tests/host')]
+    # Exercise the actual private AGP seam and original TTM backend before
+    # full GPU runs; no shared object localization hides the private APIs here.
+    recipe = load('nv_agp_port', PORT / 'build.py')
+    objects = [out / (c.parent.name + '_' + c.stem + '.o') for c in recipe.sources()]
+    pci_test = out / 'nouveau_pci_test'
+    subprocess.run(['clang', *common, '-ffreestanding', '-std=gnu11', '-Wall', '-Wextra', '-Werror',
+                    *recipe.flags(), *recipe.includes(),
+                    str(ROOT / 'tests/host/nouveau_pci_test.c'), *map(str, objects), '-o', str(pci_test)], check=True)
+    subprocess.run([str(pci_test)], check=True, cwd=ROOT, env=ENV)
+    kms_test = out / 'nouveau_kms_test'
+    subprocess.run(['clang', *common, '-ffreestanding', '-std=gnu11', '-Wall', '-Wextra', '-Werror',
+                    *recipe.flags(), *recipe.includes(),
+                    str(ROOT / 'tests/host/nouveau_kms_test.c'), *map(str, objects), '-o', str(kms_test)], check=True)
+    subprocess.run([str(kms_test)], check=True, cwd=ROOT, env=ENV)
+    i2c_test = out / 'nouveau_i2c_test'
+    subprocess.run(['clang', *common, '-ffreestanding', '-std=gnu11', '-Wall', '-Wextra', '-Werror',
+                    *recipe.flags(), *recipe.includes(),
+                    str(ROOT / 'tests/host/nouveau_i2c_test.c'), *map(str, objects), '-o', str(i2c_test)], check=True)
+    subprocess.run([str(i2c_test)], check=True, cwd=ROOT, env=ENV)
+    monitor_test = out / 'nouveau_monitor_test'
+    subprocess.run(['clang', *common, '-ffreestanding', '-std=gnu11', '-Wall', '-Wextra', '-Werror',
+                    *recipe.flags(), *recipe.includes(),
+                    str(ROOT / 'tests/host/nouveau_monitor_test.c'), *map(str, objects), '-o', str(monitor_test)], check=True)
+    subprocess.run([str(monitor_test)], check=True, cwd=ROOT, env=ENV)
+    if '--kms-only' in sys.argv:
+        return
+    agp_test = out / 'nouveau_agp_test'
+    subprocess.run(['clang', *common, '-ffreestanding', '-std=gnu11', '-Wall', '-Wextra', '-Werror',
+                    *recipe.flags(), *recipe.includes(),
+                    str(ROOT / 'tests/host/nouveau_agp_test.c'), *map(str, objects), '-o', str(agp_test)], check=True)
+    for mode in ([], ['unbind'], ['flush'], ['release'], ['free-error'], ['release-error'], ['rebind-free']):
+        subprocess.run([str(agp_test), *mode], check=True, cwd=ROOT, env=ENV)
     binary = out / 'nouveau_port_test'
     subprocess.run(['clang', *common, '-std=gnu11', '-Wall', '-Wextra', '-Werror', '-Wno-unused-function', '-D__user=', *inc,
                     str(ROOT / 'tests/host/nouveau_port_test.c'), str(lib), f'-Wl,-rpath,{out}', '-o', str(binary)], check=True)
+    if '--scanout-only' in sys.argv or '--scanout-fast' in sys.argv:
+        subprocess.run([str(binary), '--scanout'], check=True, cwd=ROOT, env=ENV)
+        subprocess.run([str(binary), '--scanout-dcb'], check=True, cwd=ROOT, env=ENV)
+        if '--scanout-fast' in sys.argv:
+            return
+        subprocess.run([str(binary), '--scanout-oom'], check=True, cwd=ROOT, env=ENV)
+        for chip in range(10):
+            for fault in ('scanout-hang', 'scanout-bus', 'scanout-start', 'scanout-restore'):
+                subprocess.run([str(binary), '--fault', str(chip), fault], check=True, cwd=ROOT, env=ENV)
+            for point in range(1, 9):
+                subprocess.run([str(binary), '--flip-oom', str(chip), str(point)], check=True, cwd=ROOT, env=ENV)
+        return
     subprocess.run([str(binary)], check=True, cwd=ROOT, env=ENV)
+    for mode in ('--unposted', '--pci-rom', '--compute-mem', '--refuse-mem', '--deferred-heap', '--deferred-refuse', '--routed', '--kms-oom',
+                 '--scanout', '--scanout-dcb', '--scanout-oom', '--pm', '--pm-no-cap'):
+        subprocess.run([str(binary), mode], check=True, cwd=ROOT, env=ENV)
+    for chip in range(10):
+        for fault in ('hang','bus','release','pci-power','pci-restore','post','heap','irq'):
+            subprocess.run([str(binary), '--pm-fault', str(chip), fault], check=True, cwd=ROOT, env=ENV)
+        for fault in ('init', 'hang', 'close', 'bus', 'dma', 'mismatch', 'rom', 'irq-detach', 'irq-queue', 'irq-bus',
+                      'irq-unhandled', 'aperture-map', 'aperture-unmap',
+                      'scanout-hang', 'scanout-bus', 'scanout-start', 'scanout-restore', 'borrow-hang', 'borrow-bus'):
+            subprocess.run([str(binary), '--fault', str(chip), fault], check=True, cwd=ROOT, env=ENV)
+        for point in range(1, 9):
+            subprocess.run([str(binary), '--flip-oom', str(chip), str(point)], check=True, cwd=ROOT, env=ENV)
     if '--mesa' in sys.argv:
         mesa = load('mesa_build', ROOT / 'sdk/mesa/build.py')
         nv = load('nv_recipe', ROOT / 'sdk/mesa/drivers/nouveau/recipe.py')
@@ -132,6 +202,13 @@ def main():
                         str(ROOT / 'tests/host/mesa_nouveau_kernel_test.c'), str(lib), f'-Wl,-rpath,{out}', str(mlib), '-lm', '-pthread',
                         '-o', str(e2e)], check=True)
         subprocess.run([str(e2e)], check=True, cwd=ROOT, env=ENV)
+        subprocess.run([str(e2e), '--agp'], check=True, cwd=ROOT, env=ENV)
+        subprocess.run([str(e2e), '--native'], check=True, cwd=ROOT, env=ENV)
+        subprocess.run([str(e2e), '--native-pm'], check=True, cwd=ROOT, env=ENV)
+        subprocess.run([str(e2e), '--agp-native-pm'], check=True, cwd=ROOT, env=ENV)
+        for chip in range(10):
+            for fault in ('--agp-hang', '--agp-bus'):
+                subprocess.run([str(e2e), fault, str(chip)], check=True, cwd=ROOT, env=ENV)
 
 
 main()

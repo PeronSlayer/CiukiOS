@@ -7,6 +7,7 @@
 #ifndef CIUKI_LINUXDRM_IRQ_KERNEL_H
 #define CIUKI_LINUXDRM_IRQ_KERNEL_H
 #include <stdint.h>
+#include <ciuki/ckm_export.h>
 struct linuxdrm_platform;
 struct pci_func;
 /* Fills the platform record's irq_attach, irq_detach, irq_save and
@@ -34,4 +35,20 @@ void linuxdrm_kernel_irq_state(struct linuxdrm_kernel_irq_state *);
  * owner (linuxdrm_active, linuxdrm_owner_of; found in the registry), or
  * NULL (no such function, or `irq` is not its line): the polled mode. */
 const struct linuxdrm_platform *linuxdrm_kernel_irq_default(uint32_t irq);
+/* A versioned DRM personality uses the same DRI1 route without a v6.1
+ * linuxdrm_device. pending is bounded hard-IRQ code: acknowledge/mask the
+ * device and return >0 for its source. service runs under the presenter
+ * reservation in thread context; it drains that source and rearms only on
+ * success. The record is copied, its name is copied, its callback/context
+ * references are scanned by K2. Thread context for bind/unbind; the caller
+ * masks its sources before unbind. A failed detach retains all references. */
+struct linuxdrm_irq_personality {
+    void *ctx;
+    int (*pending)(void *);
+    int (*service)(void *);
+};
+CKM_EXPORT_RETAINS(linuxdrm, linuxdrm_kernel_irq_personality_unbind)
+int linuxdrm_kernel_irq_personality_bind(const struct pci_func *, const char *, const struct linuxdrm_irq_personality *);
+CKM_EXPORT int linuxdrm_kernel_irq_personality_unbind(void *ctx);
+CKM_EXPORT int linuxdrm_kernel_irq_personality_status(void *ctx);
 #endif

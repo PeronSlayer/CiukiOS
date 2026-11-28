@@ -183,6 +183,51 @@ int registry_activate(int h, gen_t generation)
     return 0;
 }
 
+int registry_mmio_partition(int h, gen_t generation, uint32_t first, uint32_t end, int pieces[3])
+{
+    if (!pieces || first>=end || ((first|end)&0xfffu)) return -EINVAL;
+    uint32_t f=irq_save();
+    if (!matches(h,generation) || res[h].type!=RES_MMIO || res[h].shareable ||
+        res[h].state!=RS_QUIESCING || !idle_proven[h] ||
+        first<res[h].start || end>res[h].end) { irq_restore(f); return -EINVAL; }
+    uint32_t starts[3]={res[h].start,first,end}, ends[3]={first,end,res[h].end};
+    int slots[3]={-1,-1,-1};
+    gen_t generations[3]={0,0,0};
+    unsigned count=0, high=nres;
+    for (unsigned i=0;i<3;i++) if (starts[i]<ends[i]) {
+        int slot=h;
+        if (count) {
+            slot=-1;
+            for (unsigned j=0;j<MAX_RES;j++) {
+                if ((int)j==h || (j<nres && res[j].state!=RS_RELEASED)) continue;
+                bool used=false;
+                for (unsigned k=0;k<i;k++) if (slots[k]==(int)j) used=true;
+                if (!used) { slot=(int)j; break; }
+            }
+        }
+        if (slot<0) { irq_restore(f); return -ENOMEM; }
+        slots[i]=slot;count++;
+        if ((unsigned)slot>=high) high=(unsigned)slot+1;
+        generations[i]=gen_alloc();
+        if (!generations[i]) { irq_restore(f); return -ENOSPC; }
+    }
+    char owner[OWNER_BYTES];
+    ksync_copy_text(owner,sizeof(owner),res[h].owner);
+    /* No release/reclaim gap: every byte remains held while slots and
+     * generations change under the same registry exclusion. */
+    for (unsigned i=0;i<3;i++) if (slots[i]>=0) {
+        unsigned slot=(unsigned)slots[i];
+        ksync_copy_text(res_owner[slot],OWNER_BYTES,owner);
+        res[slot]=(struct resource){RES_MMIO,starts[i],ends[i],res_owner[slot],generations[i],RS_CLAIMED,false};
+        idle_proven[slot]=false;takeover_owner[slot][0]=0;takeover_revision[slot]++;
+    }
+    nres=high;counters.releases++;counters.claims+=count;counters.live+=count-1;
+    inventory_generation++;
+    for (unsigned i=0;i<3;i++) pieces[i]=slots[i];
+    irq_restore(f);
+    return 0;
+}
+
 int registry_quarantine(int h, gen_t generation)
 {
     uint32_t f = irq_save();
@@ -359,6 +404,8 @@ static int pci_index(const struct pci_func *f)
         if (pci[i].bus == f->bus && pci[i].dev == f->dev && pci[i].fn == f->fn) return (int)i;
     return -1;
 }
+
+bool pci_inventory_complete(void) { return !inventory_truncated; }
 
 uint32_t pci_bar_bytes(const struct pci_func *f, unsigned bar)
 {

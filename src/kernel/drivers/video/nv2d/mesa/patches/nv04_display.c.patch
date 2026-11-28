@@ -1,0 +1,47 @@
+--- a/drivers/gpu/drm/nouveau/nv04_display.c
++++ b/drivers/gpu/drm/nouveau/nv04_display.c
+@@ -126,16 +126,20 @@
+ 
+ 	nouveau_hw_save_vga_fonts(dev, 1);
+ 
+-	nv04_crtc_create(dev, 0);
+-	if (nv_two_heads(dev))
+-		nv04_crtc_create(dev, 1);
++	ret = nv04_crtc_create(dev, 0);
++	if (!ret && nv_two_heads(dev))
++		ret = nv04_crtc_create(dev, 1);
++	if (ret) goto fail;
+ 
+ 	for (i = 0; i < dcb->entries; i++) {
+ 		struct dcb_entry *dcbent = &dcb->entry[i];
+ 
+ 		connector = nouveau_connector_create(dev, dcbent->connector);
+-		if (IS_ERR(connector))
++		if (IS_ERR(connector)) {
++			ret = PTR_ERR(connector);
++			if (ret == -ENOMEM) goto fail;
+ 			continue;
++		}
+ 
+ 		switch (dcbent->type) {
+ 		case OUTPUT_ANALOG:
+@@ -156,6 +160,8 @@
+ 			continue;
+ 		}
+ 
++		if (dev->kms_init_error) ret = dev->kms_init_error;
++		if (ret == -ENOMEM) goto fail;
+ 		if (ret)
+ 			continue;
+ 	}
+@@ -182,6 +188,10 @@
+ 	nouveau_irq_register(dev, 24, nv04_vblank_crtc0_isr);
+ 	nouveau_irq_register(dev, 25, nv04_vblank_crtc1_isr);
+ 	return 0;
++fail:
++	/* No head state has been saved or mode programmed yet. */
++	nouveau_hw_save_vga_fonts(dev, 0);
++	return ret;
+ }
+ 
+ void

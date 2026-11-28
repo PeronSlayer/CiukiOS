@@ -16,12 +16,28 @@ void display_panel_record(const char *phase, const struct ciuki_panel_fix *fix);
 void display_panel_boot_sync(void);
 void display_monitor_log(void);
 int display_monitor_acpi(const uint8_t *,unsigned,unsigned panel_flags);
+/* fx-nvvieux: the ACPI worker's copy of the LCD output's _DDC buffer alone
+ * (Linux acpi_video_get_edid(ACPI_VIDEO_DISPLAY_LCD) takes the first
+ * LCD-flagged output with _DDC whatever its _DCS state). Leaves the monitor
+ * description and its change event to display_monitor_acpi: 0 or -EINVAL. */
+int display_monitor_acpi_panel(const uint8_t *,unsigned);
+/* fx-nvvieux: Linux acpi_video_get_edid(ACPI_VIDEO_DISPLAY_LCD) consumers
+ * (nouveau_acpi_edid) read the LCD output's _DDC buffer even when a VBE DDC
+ * EDID describes the boot monitor. Copies the cached panel copy the ACPI
+ * worker published (whole 128-byte blocks, at most `bytes`): bytes copied,
+ * -ENODEV without one, -EINVAL for a short buffer. Cache only, any context;
+ * never evaluates AML. */
+CKM_EXPORT int display_monitor_acpi_panel_edid(uint8_t *out, unsigned bytes);
 int display_refresh_query(struct ciuki_display_refresh *);
 /* fx-hlplay round 5: refresh of the programmed CRTC timing in mHz, 0 unknown. */
 uint32_t display_refresh_millihz(void);
 int display_query(struct ciuki_display_info *);
 int display_power_suspend(void);
 int display_power_resume(void);
+/* Adopt the bound native provider for the ordinary console before render
+ * initialization. Publishes a fresh framebuffer generation; callers must
+ * obtain fresh grants, never retag an existing drawable/present token. */
+CKM_EXPORT int display_render3d_adopt(uint32_t generation);
 int display_set(struct process *, uint16_t mode);
 /* Same desktop authority and rollback as call 74; a delegated mode does
  * not wait for a desktop frame until its lease is returned. */

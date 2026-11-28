@@ -43,6 +43,8 @@ def main():
              ROOT / 'tests/host/linuxdrm_agp_kernel_test.c', VIDEO / 'linuxdrm/agp_kernel.c', '-o', agp])
         run([agp])
         run([agp, 'refused'])
+        for mode in ('bound', 'bound-refused', 'bound-free', 'bound-release'):
+            run([agp, mode])
         kflags = runpy.run_path(str(ROOT / 'scripts/build_kernel.py'))['CFLAGS']
         for source in (VIDEO / 'linuxdrm/kernel.c', VIDEO / 'linuxdrm/adapter.c', VIDEO / 'linuxdrm/irq_kernel.c',
                        VIDEO / 'linuxdrm/firmware_kernel.c', VIDEO / 'linuxdrm/agp_kernel.c',

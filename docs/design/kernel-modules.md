@@ -3564,3 +3564,31 @@ are reviewed by name as upstream server globals: the former holds the
 DDX flush registration until NVCloseScreen/generation cleanup removes it;
 the latter is the server-owned DRI2 client identity. The callback manager
 and per-run registrations are reset before the root disappears.
+
+## 15. NV04-NV2x sub-owner stop proof (fx-nvvieux Round 9)
+
+NVIDIA.CKM includes nv2d's ROM borrower, v3.3 owner/platform and the
+55-unit nouveau/TTM/DRM combined object. The optional 6.1.100 port still
+uses its existing operations table; NOUVEAU61_LINK is unchanged.
+The provider declares its `accel-3d-nvvieux-10de-%04x.cfg` 3D attempt.
+
+The kernel-private display schema gains `unbind_ready`, an
+optional operation in worker context outside the presenter. It may retire
+bounded deferred session persistence after proved teardown; it starts no
+hardware work. KM10.4 calls it after task joining and
+render3d/X client teardown, before clearing provider slots. The bound
+provider supplies the operation even when 2D acceleration was withdrawn;
+task joining and X teardown use that same descriptor. A nonzero
+result follows the existing failed-stop quarantine path. A void exit
+cannot express this refusal. The NV04-NV2x sub-owner refuses pending,
+failed and retained ROM/AGP/backing/session state, even if every external
+client has closed. The generated layout/version changes with the schema.
+Clean exit alone unbinds AGP and releases the MMIO cookie and 2D windows.
+
+`linuxdrm_kernel_agp_bind` is a RETAINS export paired with
+`linuxdrm_kernel_agp_unbind`. The retained holder is scanned by
+`linuxdrm_kernel_agp_references` through `linuxdrm_kernel_references`.
+Failed/live acquisitions cannot be unbound or reset. `pci_bar_flags` is
+an exported read-only resource query used by the family ROM borrower.
+These are kernel-private interfaces; no public SDK or syscall ABI changes.
+The source rationale and evidence are in `../validation/fx-nvvieux.md`.

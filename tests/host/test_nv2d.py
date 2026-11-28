@@ -11,6 +11,49 @@ ROOT = Path(__file__).resolve().parents[2]
 DRIVER = ROOT / "src/kernel/drivers/video/nv2d"
 
 class NativeTests(unittest.TestCase):
+    def test_bound_pci_services(self):
+        folder = ROOT / 'build/host'
+        folder.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix='nvvieux-pci-', dir=folder) as tmp:
+            binary = Path(tmp) / 'pci'
+            sanitizer = 'address,undefined' if os.environ.get('CIUKI_DISPLAY_ASAN') else 'undefined'
+            subprocess.run(['clang', '-std=gnu11', '-O1', '-g', '-Wall', '-Wextra', '-Werror',
+                '-fsanitize=' + sanitizer, '-fno-sanitize-recover=undefined',
+                '-I', str(ROOT/'src/kernel/include'), str(ROOT/'tests/host/nouveau_pci_platform_test.c'),
+                '-o', str(binary)], check=True)
+            symbols = subprocess.check_output(['nm', '-g', '--defined-only', str(binary)], text=True)
+            names = [line.split()[-1] for line in symbols.splitlines() if len(line.split()) == 3]
+            self.assertEqual(len(names), len(set(names)))
+            subprocess.run([str(binary)], check=True)
+
+    def test_native_display_transaction(self):
+        folder = ROOT / 'build/host'
+        folder.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix='nvvieux-display-', dir=folder) as tmp:
+            binary = Path(tmp) / 'display'
+            sanitizer = 'address,undefined' if os.environ.get('CIUKI_DISPLAY_ASAN') else 'undefined'
+            video = ROOT / 'src/kernel/drivers/video'
+            subprocess.run(['clang', '-std=gnu11', '-O1', '-g', '-Wall', '-Wextra', '-Werror',
+                '-Wno-unused-function', '-fsanitize=' + sanitizer, '-fno-sanitize-recover=undefined',
+                '-I', str(ROOT), '-I', str(ROOT/'src/kernel/include'),
+                str(ROOT/'tests/host/nvvieux_display_test.c'), str(ROOT/'tests/host/nvvieux_display_platform.c'),
+                str(video/'nv2d/mesa_owner.c'), str(video/'drm/drm.c'), str(video/'render3d.c'),
+                '-o', str(binary)], check=True)
+            # Both fixtures include production .c files. Check the final
+            # executable: every external definition must be unique.
+            symbols = subprocess.check_output(['nm', '-g', '--defined-only', str(binary)], text=True)
+            names = [line.split()[-1] for line in symbols.splitlines() if len(line.split()) == 3]
+            self.assertEqual(len(names), len(set(names)))
+            subprocess.run([str(binary)], check=True)
+            subprocess.run([str(binary), '--same'], check=True)
+            subprocess.run([str(binary), '--console'], check=True)
+            subprocess.run([str(binary), '--dos'], check=True)
+            subprocess.run([str(binary), '--dos-post'], check=True)
+            subprocess.run([str(binary), '--sleep'], check=True)
+            subprocess.run([str(binary), '--console-post'], check=True)
+            subprocess.run([str(binary), '--console-oom'], check=True)
+            subprocess.run([str(binary), '--console-timeout'], check=True)
+
     def test_pci_contract(self):
         matches = [int(n, 16) for n in re.findall(r'\{0x10de,0x([0-9a-f]{4}),3,255\}',
             (DRIVER / "matches.h").read_text())]
@@ -195,7 +238,7 @@ class NativeTests(unittest.TestCase):
         folder = ROOT / "build/host"
         folder.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(prefix="nv2d-target-", dir=folder) as tmp:
-            for source in ("adapter.c", "engine.c", "hardware.c", "dma_hw.c"):
+            for source in ("adapter.c", "engine.c", "hardware.c", "dma_hw.c", "rom.c"):
                 subprocess.run(["clang", *module.CFLAGS, "-I", str(ROOT / "src/kernel/include"),
                     "-c", str(DRIVER / source), "-o", str(Path(tmp) / (source + ".o"))], check=True)
             symbols = subprocess.check_output(["nm", "-g", "--defined-only",

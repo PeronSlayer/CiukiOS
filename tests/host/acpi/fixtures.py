@@ -45,7 +45,8 @@ def generate(out):
              'crs-bad', 'mem64', 'large', 'module-loop', 'rsdt', 'rsdp-checksum', 'pnp-bad', 'no-acpi', 'eisa', 'ec', 'module-write', 'start-failure',
              'serial', 'serial-disabled', 'serial-cid', 'serial-level', 'serial-low', 'serial-variable',
              'preempted', 'preempted-wall', 'starved', 't23-load', 't23-load-over',
-             'ddc', 'ddc-extensions', 'ddc-short', 'ddc-checksum', 'ddc-inactive', 'ddc-base-only')
+             'ddc', 'ddc-extensions', 'ddc-short', 'ddc-checksum', 'ddc-inactive', 'ddc-base-only',
+             'ddc-crt-panel', 'ddc-two-panels')
     for case in cases:
         aml = base
         if case.startswith('ddc'):
@@ -65,6 +66,20 @@ def generate(out):
             ddc=pkg(b'\x14',b'_DDC\x01'+body)
             aml=scope(b'\\_SB_',device('LCD0',name('_ADR',integer(0x80000400))+
                       name('_DCS',integer(1 if case=='ddc-inactive' else 3))+ddc))
+            if case in ('ddc-crt-panel','ddc-two-panels'):
+                # fx-nvvieux: Linux acpi_video_get_edid(LCD) copies the first
+                # LCD-flagged output with _DDC, active or not; the description
+                # still comes from the first active output. EDID byte 10 (the
+                # product code) tells the outputs apart.
+                def output(dev,adr,dcs,product):
+                    e=bytearray(edid);e[10]=product;e[127]=0;e[127]=(-sum(e))&255
+                    return device(dev,name('_ADR',integer(adr))+name('_DCS',integer(dcs))+
+                                  pkg(b'\x14',b'_DDC\x01'+b'\xa4'+buffer(bytes(e))))
+                if case=='ddc-crt-panel':
+                    outputs=output('CRT0',0x80000100,3,0x11)+output('LCD0',0x80000400,1,0x22)
+                else:
+                    outputs=output('LCD0',0x80000400,1,0x22)+output('LCD1',0x110,3,0x33)
+                aml=scope(b'\\_SB_',outputs)
         if case.startswith('serial'):
             resources=b'\x4b\xf8\x03\x08\x23\x10\x00' + bytes([0 if case=='serial-level' else 9 if case=='serial-low' else 1]) + b'\x79\x00'
             if case=='serial-variable': resources=b'\x47\x01\xf8\x03\xf8\x04\x08\x08\x23\x10\x00\x01\x79\x00'

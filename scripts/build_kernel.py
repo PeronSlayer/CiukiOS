@@ -726,7 +726,7 @@ MODULES = [
     # without it nv61_absent.c defines the pointer as NULL (nv2d.h), so the
     # module never carries a weak or unexported reference to the port (KM2).
     {"name": "NVIDIA.CKM", "class": "display",
-     "sources": ["drivers/video/nv2d/adapter.c", "drivers/video/nv2d/engine.c", "drivers/video/nv2d/hardware.c", "drivers/video/nv2d/dma_hw.c", "drivers/video/nv2d/mesa_owner.c", "drivers/video/nv2d/mesa_platform.c",
+     "sources": ["drivers/video/nv2d/adapter.c", "drivers/video/nv2d/engine.c", "drivers/video/nv2d/hardware.c", "drivers/video/nv2d/dma_hw.c", "drivers/video/nv2d/rom.c", "drivers/video/nv2d/mesa_owner.c", "drivers/video/nv2d/mesa_platform.c",
                  *([] if NOUVEAU61_LINK else ["drivers/video/nv2d/nv61_absent.c"]), "drivers/video/nv2d/module.c"],
      "prebuilt": ["nouveau_drm", "nouveau61"],
      "recipes": ["drivers/video/nv2d/ddx/build.py"] if NOUVEAU61_LINK else []},
@@ -1424,7 +1424,7 @@ def main(argv: list[str] | None = None) -> int:
                     [SRC / "drivers/video/xddx" / name for name in ("services.c", "vga_mode.c", "vgahw.c", "resources.c", "dri1.c")] +
                     [SRC / "drivers/video/s3savage" / name for name in ("register.c", "owner.c", "savage3d.c", "savage3d_owner.c", "mesa_drm.c", "platform.c", "engine_ddx.c")] +
                     [SRC / "drivers/video/radeon2d" / name for name in ("engine.c", "cursor.c", "driver.c", "radeon3d.c", "radeon3d_owner.c", "mesa_owner.c", "mesa_platform.c", "kms_vram.c", "kms_host.c")] +
-                    [SRC / "drivers/video/nv2d" / name for name in ("adapter.c", "engine.c", "hardware.c", "dma_hw.c", "mesa_owner.c", "mesa_platform.c")] +
+                    [SRC / "drivers/video/nv2d" / name for name in ("adapter.c", "engine.c", "hardware.c", "dma_hw.c", "rom.c", "mesa_owner.c", "mesa_platform.c")] +
                     [SRC / "drivers/video/riva128" / name for name in ("driver.c", "engine.c")] +
                     [SRC / "drivers/video/matrox" / name for name in ("engine.c", "driver.c", "ddx.c", "matrox3d.c", "matrox3d_owner.c", "mesa_drm.c", "mesa_dma.c", "mesa_owner.c")] +
                     [SRC / "drivers/video/trident" / name for name in ("ddx.c", "driver.c")] +

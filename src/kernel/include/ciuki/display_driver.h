@@ -46,7 +46,9 @@ struct display_mode_provider {
     uint8_t indexed_dac_bits;
     /* Reprogram an existing DOS lease without replacing its desktop snapshot. */
     int (*set_mode)(uint16_t);
-    /* The DDX makes its own firmware/native choice inside SwitchMode. */
+    /* Accept firmware-listed DOS packed tuples. The provider selects the
+     * actual native/firmware path (DDX SwitchMode or KMS probed timings).
+     * Legacy VGA modes still hand back to the firmware. */
     bool bios_modes;
     int (*set_timing)(uint16_t, const uint8_t crtc[59]);
     int (*vbe)(struct biosvm_regs *, void *, unsigned);
@@ -77,6 +79,12 @@ struct display_mode_provider {
      * loads the DAC (lease_palette) and copies the frame those entries
      * belong to, so both reach the screen in the same refresh. */
     int (*lease_vblank)(void);
+    /* Retained native-console sleep, inside an admitted framebuffer change.
+     * suspend drains/revokes all CPU/GL aliases and retains the device.
+     * resume also handles an aborted preflight: returns a fresh publication
+     * for fbdev_change_commit, never revives an old framebuffer grant. */
+    int (*suspend)(void);
+    int (*resume)(struct fb_device *);
 };
 struct display_selftest_result {
     unsigned tried, passed, skipped, timeouts, completed;
@@ -240,14 +248,20 @@ struct CKM_SCHEMA(CKM_DISPLAY) display_driver {
      * function 0 is master (a Voodoo5's slave VSA-100), so that selection
      * counts one display, not two? Grants nothing: probe still decides. */
     bool (*companion)(const struct pci_func *master, const struct pci_func *f);
-    /* fx-kmod K2 (KM10.7.1 "Convert"; last member: the schema root's layout
-     * version changes with it), optional, outside presenter, cached state
+    /* fx-kmod K2 (KM10.7.1 "Convert"; the schema root's layout version
+     * covers provider operations), optional, outside presenter, cached state
      * only, no wait and no file I/O: the driver's background 3D
      * qualification, written as copies into *out (zeroed by the caller).
      * An unlocked reader (the self-test) calls it between
      * display_driver_enter and display_driver_leave; NULL means the adapter
      * has no qualified-3D owner to report. */
     void (*qualification_report)(struct display_3d_report *out);
+    /* K2: after the class drains entries, stops the engines and detaches
+     * render3d/X clients, before it clears provider slots. Worker context,
+     * outside presenter: bounded deferred session persistence is allowed,
+     * never new hardware work. A nonzero answer retains the binding in quarantine:
+     * private backing or a durable boot refusal must survive module exit. */
+    int (*unbind_ready)(void);
 };
 #define DISPLAY_CHECK_CURSOR (1u << 4)
 /* Selection is read-only, before any activation. Ambiguous PCI ownership

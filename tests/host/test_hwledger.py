@@ -167,7 +167,8 @@ class LedgerTests(unittest.TestCase):
         for name in ("opengl", "direct3d"):
             func = pcx["functions"][name]
             self.assertEqual(func["tier"], "runtime")
-            self.assertEqual(fams[func["runtime_families"]["NV1x-NV2x"]]["functions"][name]["tier"], "partial")
+            expected = "implemented" if name == "opengl" else "partial"
+            self.assertEqual(fams[func["runtime_families"]["NV1x-NV2x"]]["functions"][name]["tier"], expected)
             self.assertEqual(fams[func["runtime_families"]["NV3x-NV4x"]]["functions"][name]["tier"],
                              "partial")
         bad = copy.deepcopy(ledger)

@@ -531,6 +531,14 @@ static void board(void)
     cfg[0x34 / 4] = 0;                    /* no capability (the list is empty) */
     /* Round 7: the registry's enumeration sizes the BARs (core/registry.c
      * pci_size_bars, fx-gpuplat round 5) and the glue reads pci_bar_bytes. */
+    /* bootmap2 moved the production inventory from BSS to boot storage;
+     * this fixture supplies that storage before simulating enumeration. */
+    static struct pci_func inventory[MAX_PCI];
+    static struct resource resources[MAX_RES];
+    static struct irq_chain irq_chains[16];
+    pci = inventory;
+    res = resources;
+    chains = irq_chains;
     npci = 0;
     pci[npci++] = function;
     pci_size_bars(&pci[0], pci_bar_size[0], pci_bar_flag[0]);   /* round 8: the merged registry's flags */

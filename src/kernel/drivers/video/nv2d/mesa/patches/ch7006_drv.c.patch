@@ -1,0 +1,38 @@
+--- a/drivers/gpu/drm/i2c/ch7006_drv.c
++++ b/drivers/gpu/drm/i2c/ch7006_drv.c
+@@ -42,7 +42,8 @@
+ {
+ 	struct ch7006_priv *priv = to_ch7006_priv(encoder);
+ 
+-	drm_property_destroy(encoder->dev, priv->scale_property);
++	if (priv->scale_property)
++		drm_property_destroy(encoder->dev, priv->scale_property);
+ 
+ 	kfree(priv);
+ 	to_encoder_slave(encoder)->slave_priv = NULL;
+@@ -234,8 +235,9 @@
+ 		    ~mode->valid_norms & 1<<priv->norm)
+ 			continue;
+ 
+-		drm_mode_probed_add(connector,
+-				drm_mode_duplicate(encoder->dev, &mode->mode));
++		struct drm_display_mode *copy = drm_mode_duplicate(encoder->dev, &mode->mode);
++		if (!copy) return -ENOMEM;
++		drm_mode_probed_add(connector, copy);
+ 
+ 		n++;
+ 	}
+@@ -250,10 +252,12 @@
+ 	struct drm_device *dev = encoder->dev;
+ 	struct drm_mode_config *conf = &dev->mode_config;
+ 
+-	drm_mode_create_tv_properties(dev, NUM_TV_NORMS, ch7006_tv_norm_names);
++	if (drm_mode_create_tv_properties(dev, NUM_TV_NORMS, ch7006_tv_norm_names))
++		return -ENOMEM;
+ 
+ 	priv->scale_property = drm_property_create(dev, DRM_MODE_PROP_RANGE,
+ 						   "scale", 2);
++	if (!priv->scale_property) return -ENOMEM;
+ 	priv->scale_property->values[0] = 0;
+ 	priv->scale_property->values[1] = 2;
+ 

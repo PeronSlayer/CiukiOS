@@ -26,6 +26,9 @@ static int scanout_result;
 static struct render3d_window last_window;
 static struct ciuki_w32_render3d_args last_args;
 static uint32_t last_pid;
+static int prepare_result;
+static bool prepare_changes_generation;
+static unsigned prepares;
 static char last_log[256];
 static struct ciuki_present_drawable user_record;
 static struct ciuki_drm_info user_memory_stub[1];
@@ -86,6 +89,13 @@ static int fake_dispatch(void *s,uint32_t pid,struct ciuki_w32_render3d_args *a,
 }
 #include "../../src/kernel/core/display_drawable.c"
 
+int render3d_native_prepare(void)
+{
+    assert(!locked);prepares++;
+    if(prepare_changes_generation)device.generation++;
+    return prepare_result;
+}
+
 static struct ciuki_w32_display_args call(uint32_t pid,uint32_t token,unsigned first,uint32_t address)
 {
     return (struct ciuki_w32_display_args){.header={1,sizeof(struct ciuki_w32_display_args),W32_DISPLAY,0},
@@ -133,6 +143,16 @@ int main(void)
 
     /* Create: no boxes yet (the client has not swapped). */
     record(100,50,320,240,0,NULL);
+    a=call(client.pid,0,0,0x1000);
+    prepare_result=-EBUSY;
+    assert(display_drawable_call(&desktop,&a)==-EBUSY && !a.token && !next_handle);
+    prepare_result=-ETIMEDOUT;
+    assert(display_drawable_call(&desktop,&a)==-ETIMEDOUT && !a.token && !next_handle);
+    prepare_result=0;prepare_changes_generation=true;
+    assert(display_drawable_call(&desktop,&a)==-ENODEV && a.generation==9 && !a.token && !next_handle);
+    assert(device.generation==10 && prepares==3);
+    prepare_changes_generation=false;device.generation=9;
+    puts("PASS fx-nvvieux drawable preparation: no lock/token before POST, transient refusal, generation change requires fresh authority");
     a=call(client.pid,0,0,0x1000);
     assert(!display_drawable_call(&desktop,&a) && a.token && a.count);
     uint32_t handle=a.token, stamp=a.count;

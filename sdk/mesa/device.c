@@ -20,6 +20,7 @@ struct cm_device {
     unsigned char *staging; /* fx-q3mesa3: retained wire record (cm_device_staging) */
     size_t staging_bytes;
     int error,probe;
+    int bootstrapped;
     /* q3vid: the lease this device was opened on is gone (cm_device_follow). */
     int lost;
     unsigned rebinds;
@@ -276,9 +277,14 @@ void cm_device_close(struct cm_device *d) {
     free(d);
 }
 struct cm_context *cm_device_context(struct cm_device *d,struct cm_context *share,int double_buffer,unsigned alpha,unsigned stencil) {
-    if(!d) return NULL;
+    if(!d || d->error) return NULL;
     struct cm_display display=d->display; display.double_buffer=double_buffer;
     display.alpha_bits=alpha;display.stencil_bits=stencil;
+    if(!d->probe && !d->bootstrapped && d->driver->bootstrap) {
+        int e=d->driver->bootstrap(&display);
+        if(e) { d->error=e; return NULL; }
+        d->bootstrapped=1;
+    }
     return cm_create(&display,share);
 }
 int cm_device_present(struct cm_device *d) {
@@ -388,7 +394,7 @@ void cm_device_state(const struct cm_device *d,struct cm_device_status *out) {
     *out=(struct cm_device_status){0};
     if(!d) return;
     out->lost=d->lost; out->rebinds=d->rebinds; out->token=d->request.token; out->generation=d->request.generation;
-    out->replayed_bytes=d->replayed_bytes; out->error=d->last_follow_error;
+    out->replayed_bytes=d->replayed_bytes; out->error=d->error ? d->error : d->last_follow_error;
 }
 int cm_device_matches(const struct cm_device *d,const struct ciuki_w32_render3d_args *a) {
     return d && d->request.token==a->token && d->request.generation==a->generation &&

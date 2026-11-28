@@ -1,0 +1,171 @@
+--- a/drivers/gpu/drm/nouveau/nouveau_drv.c
++++ b/drivers/gpu/drm/nouveau/nouveau_drv.c
+@@ -26,6 +26,7 @@
+ #include <linux/module.h>
+ 
+ #include "drmP.h"
++#include "port.h"
+ #include "drm.h"
+ #include "drm_crtc_helper.h"
+ #include "nouveau_drv.h"
+@@ -207,7 +208,9 @@
+ 	}
+ 
+ 	NV_INFO(dev, "Evicting buffers...\n");
+-	ttm_bo_evict_mm(&dev_priv->ttm.bdev, TTM_PL_VRAM);
++	ret = ttm_bo_evict_mm(&dev_priv->ttm.bdev, TTM_PL_VRAM);
++	if (ret)
++		return ret;
+ 
+ 	NV_INFO(dev, "Idling channels...\n");
+ 	for (i = 0; i < pfifo->channels; i++) {
+@@ -217,6 +220,9 @@
+ 			nouveau_channel_idle(chan);
+ 	}
+ 
++	ret = ciuki_nv_pm_quiet(dev);
++	if (ret)
++		return ret;
+ 	pfifo->reassign(dev, false);
+ 	pfifo->disable(dev);
+ 	pfifo->unload_context(dev);
+@@ -247,10 +253,20 @@
+ 	}
+ 
+ 	NV_INFO(dev, "And we're gone!\n");
+-	pci_save_state(pdev);
+-	if (pm_state.event == PM_EVENT_SUSPEND) {
+-		pci_disable_device(pdev);
+-		pci_set_power_state(pdev, PCI_D3hot);
++	ret = ciuki_nv_pm_snapshot(dev);
++	if (ret)
++		return ret;
++	ret = pci_save_state(pdev);
++	if (ret)
++		return ret;
++	pci_disable_device(pdev);
++	ret = ciuki_nv_pm_release(dev);
++	if (ret)
++		return ret;
++	if (pm_state.event == PM_EVENT_SUSPEND && pci_find_capability(pdev, 1)) {
++		ret = pci_set_power_state(pdev, PCI_D3hot);
++		if (ret)
++			return ret;
+ 	}
+ 
+ 	return 0;
+@@ -279,15 +295,22 @@
+ 		return 0;
+ 
+ 	NV_INFO(dev, "We're back, enabling device...\n");
+-	pci_set_power_state(pdev, PCI_D0);
++	if (pci_find_capability(pdev, 1) && pci_set_power_state(pdev, PCI_D0))
++		return -EIO;
+ 	pci_restore_state(pdev);
+ 	if (pci_enable_device(pdev))
+ 		return -1;
+ 	pci_set_master(dev->pdev);
++	ret = ciuki_nv_pm_resume_begin(dev);
++	if (ret)
++		return ret;
+ 
+ 	/* Make sure the AGP controller is in a consistent state */
+-	if (dev_priv->gart_info.type == NOUVEAU_GART_AGP)
+-		nouveau_mem_reset_agp(dev);
++	if (dev_priv->gart_info.type == NOUVEAU_GART_AGP) {
++		ret = nouveau_mem_reset_agp(dev);
++		if (ret)
++			return ret;
++	}
+ 
+ 	/* Make the CRTCs accessible */
+ 	engine->display.early_init(dev);
+@@ -305,21 +328,38 @@
+ 		}
+ 	}
+ 
++	ret = ciuki_nv_pm_restore_backing(dev);
++	if (ret)
++		return ret;
++
+ 	NV_INFO(dev, "Restoring GPU objects...\n");
+ 	nouveau_gpuobj_resume(dev);
+ 
+ 	NV_INFO(dev, "Reinitialising engines...\n");
+ 	engine->instmem.resume(dev);
+-	engine->mc.init(dev);
+-	engine->timer.init(dev);
+-	engine->fb.init(dev);
++	ret = engine->mc.init(dev);
++	if (ret)
++		return ret;
++	ret = engine->timer.init(dev);
++	if (ret)
++		return ret;
++	ret = engine->fb.init(dev);
++	if (ret)
++		return ret;
+ 	for (i = 0; i < NVOBJ_ENGINE_NR; i++) {
+-		if (dev_priv->eng[i])
+-			dev_priv->eng[i]->init(dev, i);
+-	}
+-	engine->fifo.init(dev);
+-
+-	nouveau_irq_postinstall(dev);
++		if (dev_priv->eng[i]) {
++			ret = dev_priv->eng[i]->init(dev, i);
++			if (ret)
++				return ret;
++		}
++	}
++	ret = engine->fifo.init(dev);
++	if (ret)
++		return ret;
++
++	ret = nouveau_irq_postinstall(dev);
++	if (ret)
++		return ret;
+ 
+ 	/* Re-write SKIPS, they'll have been lost over the suspend */
+ 	if (nouveau_vram_pushbuf) {
+@@ -332,7 +372,7 @@
+ 				continue;
+ 
+ 			for (j = 0; j < NOUVEAU_DMA_SKIPS; j++)
+-				nouveau_bo_wr32(chan->pushbuf_bo, i, 0);
++				nouveau_bo_wr32(chan->pushbuf_bo, j, 0);
+ 		}
+ 	}
+ 
+@@ -346,7 +386,9 @@
+ 		if (!nouveau_fb || !nouveau_fb->nvbo)
+ 			continue;
+ 
+-		nouveau_bo_pin(nouveau_fb->nvbo, TTM_PL_FLAG_VRAM);
++		ret = nouveau_bo_pin(nouveau_fb->nvbo, TTM_PL_FLAG_VRAM);
++		if (ret)
++			return ret;
+ 	}
+ 
+ 	list_for_each_entry(crtc, &dev->mode_config.crtc_list, head) {
+@@ -355,14 +397,18 @@
+ 		ret = nouveau_bo_pin(nv_crtc->cursor.nvbo, TTM_PL_FLAG_VRAM);
+ 		if (!ret)
+ 			ret = nouveau_bo_map(nv_crtc->cursor.nvbo);
+-		if (ret)
++		if (ret) {
+ 			NV_ERROR(dev, "Could not pin/map cursor.\n");
++			return ret;
++		}
+ 	}
+ 
+ 	nouveau_fbcon_set_suspend(dev, 0);
+ 	nouveau_fbcon_zfill_all(dev);
+ 
+-	nouveau_display_init(dev);
++	ret = nouveau_display_init(dev);
++	if (ret)
++		return ret;
+ 
+ 	/* Force CLUT to get re-loaded during modeset */
+ 	list_for_each_entry(crtc, &dev->mode_config.crtc_list, head) {

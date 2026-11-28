@@ -172,6 +172,22 @@ IC-6. **The wake of a Linux DRM module's interrupt thread is a latch.**
    serves the hold that is pending when it runs (`lk.thread_pending`). A turn
    owed for a hold that already ended does nothing; a later hold raised
    while that turn is still owed folds into it.
+   Integration with fx-nvvieux round 10 (merged in its round 11,
+   2026-11-28): the same turn serves a bound IRQ personality (the routed
+   `nouveau_irq_handler` of the v3.3 port, `linuxdrm_kernel_irq_personality_bind`)
+   under the DRM reservation. Its `-EAGAIN` (presenter held by a mode
+   transition or a CPU writer) keeps the line held; after the 1 ms sleep
+   outside the reservation the worker raises the latch again while the hold
+   is still pending. That retry was a ring entry carrying the hold's token,
+   with `-ENOMEM` recorded as the personality's error on refusal; it now
+   has no failure path either.
+   Integration with fx-irqchain round 2 (fx-nvvieux round 12, 2026-11-28):
+   `lk_thread_complete` withdraws the owed turn (`kwork_latch_cancel`,
+   section 9.3) for the personality too. A completion from inside the turn
+   finds nothing raised (the worker cleared the bit); a detach or `free_irq`
+   after the `-EAGAIN` re-raise withdraws the retry; one during the 1 ms
+   sleep finds nothing raised and the worker, seeing no pending hold,
+   raises nothing.
 IC-7. **The EMU10K1 port's `schedule_work` is a latch per context.**
    `drivers/emu10k1/port.c` `work_latch[3]`, one per static
    `emu_linux_contexts[]` entry. A refusal set the context's sticky error

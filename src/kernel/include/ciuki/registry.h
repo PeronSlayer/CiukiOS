@@ -51,6 +51,8 @@ CKM_EXPORT unsigned registry_count(void);
 CKM_EXPORT const struct resource *registry_get(unsigned i);
 CKM_EXPORT unsigned pci_count(void);
 CKM_EXPORT const struct pci_func *pci_get(unsigned i);
+/* Resource assignment and unique-primary proofs require the full census. */
+bool pci_inventory_complete(void);
 /* fx-gpuplat round 5: the size in bytes of BAR `bar` of the function with
  * f's bus/device/function (an entry of pci_get or a copy of it), measured
  * once at enumeration (registry.c pci_size_bars, Linux __pci_read_base);
@@ -75,7 +77,7 @@ CKM_EXPORT uint32_t pci_bar_bytes(const struct pci_func *f, unsigned bar);
 #define PCI_RES_DISABLED 0x10000000u
 #define PCI_RES_UNSET 0x20000000u
 #define PCI_RES_ROM_ENABLE 0x00000001u
-uint32_t pci_bar_flags(const struct pci_func *f, unsigned bar);
+CKM_EXPORT uint32_t pci_bar_flags(const struct pci_func *f, unsigned bar);
 /* Read-only firmware route qualification (PIRQ plus ELCR); never steers an
  * interrupt or assumes that Interrupt Line alone proves level routing. */
 bool pci_irq_routed(const struct pci_func *function);
@@ -111,6 +113,14 @@ typedef bool (*registry_idle_proof_fn)(int handle, gen_t generation);
  * A false proof quarantines; ordinary release/reclaim cannot bypass it.
  * A stopped access lease needs a separate explicit takeover proof below. */
 CKM_EXPORT int registry_quiesce(int handle, gen_t generation, registry_idle_proof_fn proof);
+/* Split one idle-proven exclusive MMIO claim, atomically retaining its
+ * entire extent. pieces receives left, [first,end), right handles (-1 for
+ * empty sides), each CLAIMED with a fresh generation and the same owner.
+ * The caller has drained writers/revoked every CPU alias before quiesce
+ * completes. Activate/remap only retained subranges; an exact middle offer
+ * can then pass to fbdev without freeing unrelated BO backing. Refusal
+ * leaves the original quiesced claim intact. Kernel-only ownership API. */
+CKM_EXPORT int registry_mmio_partition(int handle, gen_t generation, uint32_t first, uint32_t end, int pieces[3]);
 CKM_EXPORT int registry_quarantine(int handle, gen_t generation);
 /* Explicit handoff of a stopped CPU access lease. The proof runs in thread
  * context, IF=1, after quarantine. Only an exact PORT/MMIO claim by the named
